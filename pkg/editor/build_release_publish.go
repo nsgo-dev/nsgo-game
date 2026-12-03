@@ -374,8 +374,12 @@ type ReleaseUploadRequest struct {
 	AppID string
 	// Description is -desc for a mini program or mini game destination; empty leaves nsgo publish miniprogram's default.
 	Description string
+	// MiniProgramAction is the legacy preview selector used by the editor preview workflow.
+	MiniProgramAction MiniProgramAction
 	// Preview, for a mini program or mini game destination, previews instead of uploading, writing the QR code to this PNG path (-preview).
 	Preview string
+	// PreviewQRPath is the QR destination used by the preview workflow.
+	PreviewQRPath string
 	// Check, for a mini program or mini game destination, runs only nsgo publish miniprogram -check: the tool, its login or the upload key, the AppID and WeChat's IP allowlist.
 	Check bool
 }
@@ -395,6 +399,8 @@ type ReleaseUploadResult struct {
 	Message     string
 	// PreviewImage is the QR code PNG a preview wrote, from the file:// URL nsgo publish miniprogram -preview prints.
 	PreviewImage string
+	// QRExpiresAt is when a mini program preview's QR image stops working, when the tool reports it.
+	QRExpiresAt time.Time
 }
 
 // ReleaseUploader uploads a single user-confirmed release artifact to a store destination.
@@ -1048,6 +1054,9 @@ func (e *Editor) StorePublishCredential(dest PublishDestination, account, secret
 	if err := e.activeKeychain().Set(PublishKeychainService, kcAccount, secret); err != nil {
 		return err
 	}
+	if _, mini := miniProgramProvider(dest); mini {
+		e.replaceMiniProgramKey(dest)
+	}
 	displayAccount := strings.TrimSpace(account)
 	if displayAccount == "" {
 		displayAccount = "stored in system keychain"
@@ -1249,15 +1258,6 @@ func (e *Editor) SetReleaseUploadDestination(platform string, dest PublishDestin
 	e.buildRelease.mu.Unlock()
 	e.notify()
 	return nil
-}
-
-// SetReleaseUploadDescription sets the description a mini program or mini game row uploads with (nsgo publish miniprogram -desc): at most 200 characters on one line, trimmed; empty lets nsgo publish use "nsgo <version>", which Douyin needs as it requires one.
-func (e *Editor) SetReleaseUploadDescription(platform, desc string) error {
-	desc = strings.TrimSpace(desc)
-	if err := validateMiniPublishDescription(desc); err != nil {
-		return err
-	}
-	return e.editMiniUploadItem(platform, func(it *ReleaseUploadItem) { it.Description = desc })
 }
 
 // SetReleaseUploadPreview makes a mini program or mini game row preview instead of upload when the person confirms Review uploads: the vendor tool uploads a preview build and writes its QR code, which the row then shows for a phone to scan. A preview is not recorded as a release.
@@ -1575,6 +1575,10 @@ func (e *Editor) ConfirmReleaseUploads(sessionID uint64) error {
 		e.buildRelease.mu.Unlock()
 		return ErrReleaseUploadRunning
 	}
+	if e.buildRelease.miniPrograms.run != nil {
+		e.buildRelease.mu.Unlock()
+		return ErrMiniProgramTaskRunning
+	}
 	if !rev.open || sessionID == 0 || rev.sessionID != sessionID {
 		e.buildRelease.mu.Unlock()
 		return ErrUploadRequiresConfirmation
@@ -1689,6 +1693,7 @@ func (e *Editor) executeConfirmedReleaseUploads(
 
 	for _, job := range jobs {
 		item := job.item
+		miniKeyGen := e.miniProgramKeyGen(item.Destination)
 		if ctx.Err() != nil {
 			e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
 				it.Status = UploadStatusCancelled
@@ -1772,7 +1777,7 @@ func (e *Editor) executeConfirmedReleaseUploads(
 		if target, ok := miniPublishTarget(item.Destination); ok {
 			if item.PreviewOnly {
 				req.Preview = miniPreviewPath(projectDir, outputDir, target)
-			} else {
+			} else if e.ReleaseUploader == nil {
 				// Ask the vendor first whether this machine may upload at all (the key's IP allowlist on WeChat, the tool's login on Douyin), so a refusal names the fix before the package goes anywhere.
 				check := req
 				check.Check = true
@@ -1787,6 +1792,9 @@ func (e *Editor) executeConfirmedReleaseUploads(
 							it.StatusMessage = "Cancelled"
 						})
 					} else {
+						if _, ok := miniPublishTarget(item.Destination); ok {
+							e.noteMiniProgramUploadFailure(item.Destination, miniKeyGen, cerr.Error())
+						}
 						if firstErr == nil {
 							firstErr = cerr
 						}
@@ -1814,6 +1822,9 @@ func (e *Editor) executeConfirmedReleaseUploads(
 		})
 
 		if uerr != nil {
+			if _, ok := miniPublishTarget(item.Destination); ok {
+				e.noteMiniProgramUploadFailure(item.Destination, miniKeyGen, uerr.Error())
+			}
 			if ctx.Err() != nil {
 				e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
 					it.Status = UploadStatusCancelled

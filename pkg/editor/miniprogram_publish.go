@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -22,9 +24,93 @@ type MiniProgramPreflight struct {
 	Provider    string
 	AppID       string
 	Version     string
+	Description string
 	UploadKey   string
 	RemoteIP    string
 	IPAllowlist []string
+}
+
+// MaxMiniProgramDescriptionLen is the most characters a WeChat or Douyin version description may have.
+const MaxMiniProgramDescriptionLen = 200
+
+const minMiniProgramUploadKeyLen = 16
+
+// ValidateMiniProgramDescription checks a version description accepted by WeChat and Douyin.
+func ValidateMiniProgramDescription(description string) error {
+	if !utf8.ValidString(description) {
+		return errors.New("editor: mini-program description is not valid UTF-8")
+	}
+	if n := utf8.RuneCountInString(description); n > MaxMiniProgramDescriptionLen {
+		return fmt.Errorf("editor: mini-program description has %d characters, more than the %d WeChat and Douyin accept", n, MaxMiniProgramDescriptionLen)
+	}
+	for _, r := range description {
+		if unicode.IsControl(r) {
+			return errors.New("editor: mini-program description must be one line without control characters")
+		}
+	}
+	return nil
+}
+
+func validateMiniProgramUploadKey(key string) error {
+	if len(key) < minMiniProgramUploadKeyLen {
+		return errors.New("editor: mini-program upload key is too short")
+	}
+	return nil
+}
+
+var miniProgramInvalidIPPattern = regexp.MustCompile(`(?i)invalid ip:?\s*([0-9a-f:.]+)`)
+
+// ParseMiniProgramRefusedIP returns the address reported by a provider's invalid-IP refusal.
+func ParseMiniProgramRefusedIP(text string) (netip.Addr, bool) {
+	m := miniProgramInvalidIPPattern.FindStringSubmatch(text)
+	if m == nil {
+		return netip.Addr{}, false
+	}
+	raw := m[1]
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		addr, err = netip.ParseAddr(strings.TrimRight(raw, "."))
+	}
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+var miniProgramKeyRejections = []string{"invalid signature", "signature error", "signature verification failed", "invalid private key", "invalid privatekey", "private key is invalid", "privatekey is invalid", "upload key rejected", "签名错误", "私钥错误", "密钥错误"}
+
+// IsMiniProgramKeyRejection reports whether provider output rejects the upload key itself.
+func IsMiniProgramKeyRejection(text string) bool {
+	lower := strings.ToLower(text)
+	for _, frag := range miniProgramKeyRejections {
+		if strings.Contains(lower, frag) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	miniProgramPEMPattern     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|\z)`)
+	miniProgramKeyPathPattern = regexp.MustCompile(`(?i)[^\s"'()<>\[\]{},;=|]*\.(?:key|pem|p8)\b`)
+)
+
+func scrubMiniProgramText(text string, secrets []string) string {
+	text = redactSecrets(text, miniProgramSecretFragments(secrets))
+	text = miniProgramPEMPattern.ReplaceAllString(text, "<redacted-private-key>")
+	return miniProgramKeyPathPattern.ReplaceAllString(text, "<redacted-key-path>")
+}
+
+func miniProgramSecretFragments(secrets []string) []string {
+	out := slices.Clone(secrets)
+	for _, s := range secrets {
+		for line := range strings.Lines(s) {
+			if line = strings.TrimSpace(line); len(line) >= minMiniProgramUploadKeyLen && !strings.HasPrefix(line, "-----") {
+				out = append(out, line)
+			}
+		}
+	}
+	return out
 }
 
 // maxMiniProgramAppIDLen bounds an AppID; WeChat's (wx…) and Douyin's (tt…) are 18 characters.
@@ -133,6 +219,9 @@ func ValidateMiniProgramPreflight(p MiniProgramPreflight) error {
 	}
 	if !isMajorMinorPatch(version) {
 		return fmt.Errorf("editor: mini-program version %q is not major.minor.patch (such as 1.2.3)", version)
+	}
+	if err := ValidateMiniProgramDescription(p.Description); err != nil {
+		return err
 	}
 	// Without a key nsgo publish miniprogram drives the logged-in WeChat DevTools, tmg or tma instead, so only a key that is there is checked.
 	if p.UploadKey != "" && len([]byte(p.UploadKey)) < 16 {

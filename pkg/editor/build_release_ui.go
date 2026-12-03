@@ -3084,6 +3084,22 @@ func buildMiniUploadControls(p theme.Palette, ed *Editor, it ReleaseUploadItem, 
 			},
 		},
 	}
+	// Person-started preview and IP-check actions remain available alongside the review toggle.
+	st := ed.MiniProgramStatus(it.Destination)
+	action := func(id, label string, start func(PublishDestination) error) core.Node {
+		return core.View{TestID: id, Role: core.RoleButton, Label: label, Style: core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 8), Background: p.LineRaised, CornerRadius: 5, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, OnPress: func(core.PressEvent) {
+			if !running && !st.Running {
+				ed.report(start(it.Destination))
+			}
+		}, Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: 11, Color: p.TextSecondary}}}}
+	}
+	children = append(children, core.View{Style: core.Style{Direction: core.Row, Gap: 6, Padding: core.Edges{Top: 4}}, Children: []core.Node{action("build-mini-preview-"+plat, ed.T("buildRelease.miniPreview"), ed.PreviewMiniProgram), action("build-mini-ipcheck-"+plat, ed.T("buildRelease.miniCheckIP"), ed.CheckMiniProgramUploadIP)}})
+	if st.KeyRejected {
+		children = append(children, core.Text{TestID: "build-mini-key-rejected-" + plat, Content: ed.T("buildRelease.miniKeyRejected", l10n.Param("dest", it.DestinationLabel)), Style: core.Style{FontSize: 11, Color: p.Warning.Fg}})
+	}
+	if pixels, version := ed.MiniProgramPreviewImage(it.Destination); pixels != nil {
+		children = append(children, core.Image{TestID: "build-mini-qr-" + plat, Source: core.ImageSource{Pixels: pixels, Version: version}, ResizeMode: core.Contain, Style: core.Style{Width: core.Pt(148), Height: core.Pt(148)}})
+	}
 	if it.PreviewImage != "" {
 		app := "WeChat"
 		if provider, _ := miniProgramProvider(it.Destination); provider == "douyin" {
