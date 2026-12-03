@@ -73,7 +73,7 @@ contributes:
 | `dependencies` | 否 | 必填依赖模组 ID 到版本约束的映射，例如 `com.example.core: ^1.0.0` |
 | `optionalDependencies` | 否（v2） | 可选依赖模组 ID 到版本约束的映射；对应模组存在时先加载并校验版本，缺席时忽略 |
 | `conflicts` | 否（v2） | 互斥模组 ID 到版本约束的映射；任意方向命中版本约束即拒绝同时加载（`ErrConflictingMods`） |
-| `platforms` | 否（v2） | 支持的目标平台列表（`macos`、`windows`、`linux`、`ios`、`tvos`、`watchos`、`android`、`harmonyos`、`web`、`miniprogram`）；省略表示全平台 |
+| `platforms` | 否（v2） | 支持的目标平台列表（`macos`、`windows`、`linux`、`ios`、`tvos`、`watchos`、`android`、`harmonyos`、`web`、`miniprogram`、`minigame`）；省略表示全平台 |
 | `contributes` | 否（v2） | 相对模组目录的 `/` 分隔内容目录：`assets`、`scenes`、`l10n`、`datatables` |
 
 版本约束支持 `*`、`=`、`>=`、`>`、`<=`、`<`、`^` 和 `~`（或直接写版本号，等价于 `=`），多个条件用空格或逗号连接。子句支持可选前导 `v` 和省略后缀的版本号（`MAJOR` 或 `MAJOR.MINOR`）：`^1.2` 等价于 `>=1.2.0 <2.0.0`，`^0.2` 和 `^0.0` 以下一个次版本为上界，`~1.2` 和 `1.2` 等价于 `>=1.2.0 <1.3.0`，`<=1.2` 等价于 `<1.3.0`，`>1.2` 等价于 `>=1.3.0`。所有比较按纯粹的 SemVer 2.0.0 优先级求值：忽略构建元数据，预发布版本（包括 Go 伪版本）只要落在区间边界内就会匹配（`>=1.0.0` 匹配 `1.1.0-beta`，不匹配 `1.0.0-beta`），而 `<2.0.0`（包括 `^1.0.0` 的上界）会匹配 `2.0.0-alpha`，如需排除可写成 `<2.0.0-0`。以 `>` 或 `*` 开头的值要加引号（`'>=0.2.0'`、`'*'`），因为 YAML 会把值开头的这两个字符分别当作折叠块和别名。

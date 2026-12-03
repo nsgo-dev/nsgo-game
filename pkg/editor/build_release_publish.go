@@ -122,6 +122,10 @@ const (
 	PublishDestWeChat PublishDestination = "wechat_miniprogram"
 	// PublishDestDouyin publishes a Douyin mini-program package through the developer tool API.
 	PublishDestDouyin PublishDestination = "douyin_miniprogram"
+	// PublishDestWeChatGame publishes a WeChat mini game (minigame_wechat) through nsgo publish miniprogram.
+	PublishDestWeChatGame PublishDestination = "wechat_minigame"
+	// PublishDestDouyinGame publishes a Douyin mini game (minigame_douyin) through nsgo publish miniprogram.
+	PublishDestDouyinGame PublishDestination = "douyin_minigame"
 )
 
 // AllPublishDestinations returns every supported store upload destination in display order.
@@ -132,13 +136,15 @@ func AllPublishDestinations() []PublishDestination {
 		PublishDestTestFlight,
 		PublishDestWeChat,
 		PublishDestDouyin,
+		PublishDestWeChatGame,
+		PublishDestDouyinGame,
 	}
 }
 
 // Valid reports whether d is a recognized PublishDestination.
 func (d PublishDestination) Valid() bool {
 	switch d {
-	case PublishDestItchIO, PublishDestGooglePlay, PublishDestTestFlight, PublishDestWeChat, PublishDestDouyin:
+	case PublishDestItchIO, PublishDestGooglePlay, PublishDestTestFlight, PublishDestWeChat, PublishDestDouyin, PublishDestWeChatGame, PublishDestDouyinGame:
 		return true
 	default:
 		return false
@@ -158,6 +164,10 @@ func (d PublishDestination) DisplayName() string {
 		return "WeChat Mini Program"
 	case PublishDestDouyin:
 		return "Douyin Mini Program"
+	case PublishDestWeChatGame:
+		return "WeChat Mini Game"
+	case PublishDestDouyinGame:
+		return "Douyin Mini Game"
 	default:
 		return string(d)
 	}
@@ -176,6 +186,10 @@ func DefaultPublishDestinationForPlatform(platform string) (PublishDestination, 
 		return PublishDestWeChat, "versioned upload"
 	case "miniprogram_douyin":
 		return PublishDestDouyin, "versioned upload"
+	case "minigame_wechat":
+		return PublishDestWeChatGame, "versioned upload"
+	case "minigame_douyin":
+		return PublishDestDouyinGame, "versioned upload"
 	case "web":
 		return PublishDestItchIO, "html5"
 	case "macos", "windows", "linux":
@@ -188,11 +202,11 @@ func DefaultPublishDestinationForPlatform(platform string) (PublishDestination, 
 	}
 }
 
-// defaultPublishDestinationForPreset returns the default store destination and track label of an export preset for platform whose NSGo targets resolve to resolvedTargets (expandPublishTargets). A miniprogram preset publishes to the destination of the first WeChat or Douyin target among resolvedTargets, so one that lists only miniprogram_douyin defaults to Douyin, and one that lists no targets, which NSGo builds for every mini program in its own order, defaults to WeChat. Every other preset, and a miniprogram preset with neither target, uses DefaultPublishDestinationForPlatform(platform).
+// defaultPublishDestinationForPreset returns the default store destination and track label of an export preset for platform whose NSGo targets resolve to resolvedTargets (expandPublishTargets). A miniprogram or minigame preset publishes to the destination of the first WeChat or Douyin target among resolvedTargets, so one that lists only miniprogram_douyin defaults to Douyin, and one that lists no targets, which NSGo builds for every mini program (or mini game) in its own order, defaults to WeChat. Every other preset, and a miniprogram preset with neither target, uses DefaultPublishDestinationForPlatform(platform).
 func defaultPublishDestinationForPreset(platform string, resolvedTargets []string) (PublishDestination, string) {
-	if platform == targets.MiniProgram {
+	if platform == targets.MiniProgram || platform == targets.MiniGame {
 		for _, t := range resolvedTargets {
-			if dest, track := DefaultPublishDestinationForPlatform(t); dest == PublishDestWeChat || dest == PublishDestDouyin {
+			if dest, track := DefaultPublishDestinationForPlatform(t); isMiniPublishDestination(dest) {
 				return dest, track
 			}
 		}
@@ -316,10 +330,14 @@ type ReleaseUploadItem struct {
 	StatusMessage     string              `json:"statusMessage,omitempty"`
 	ResultURL         string              `json:"resultUrl,omitempty"`
 	Err               string              `json:"err,omitempty"`
-	// AppID is the mini program AppID from nsgo.yaml's miniprogram.appid for a WeChat or Douyin destination, empty for other destinations or when nsgo.yaml sets none. It is not a secret.
+	// AppID is the mini program AppID from nsgo.yaml's miniprogram.appid for a WeChat or Douyin destination (minigame.appid, else miniprogram.appid, for a mini game), empty for other destinations or when nsgo.yaml sets none. It is not a secret.
 	AppID string `json:"appId,omitempty"`
-	// Description is a WeChat or Douyin upload's version description (SetReleaseUploadDescription).
+	// Description is the upload's description for a mini program or mini game destination, at most 200 characters (SetReleaseUploadDescription); empty lets nsgo publish miniprogram use "nsgo <version>".
 	Description string `json:"description,omitempty"`
+	// PreviewOnly makes a mini program or mini game row preview instead of uploading when the person confirms (SetReleaseUploadPreview): the vendor tool uploads a preview and writes its QR code, which PreviewImage then names.
+	PreviewOnly bool `json:"previewOnly,omitempty"`
+	// PreviewImage is the absolute path of the QR code PNG of the row's last preview, which nsgo publish miniprogram -preview printed as a file:// URL.
+	PreviewImage string `json:"previewImage,omitempty"`
 }
 
 // ReleaseUploadReviewSnapshot is a thread-safe value copy of the Review uploads confirmation dialog state.
@@ -354,12 +372,12 @@ type ReleaseUploadRequest struct {
 	Credential       PublishCredential
 	// AppID is the mini program AppID from nsgo.yaml for a WeChat or Douyin destination, empty otherwise.
 	AppID string
-	// MiniProgramAction is what a WeChat or Douyin request asks the developer tool to do: MiniProgramUpload, the zero value, or MiniProgramPreview.
-	MiniProgramAction MiniProgramAction
-	// Description is a mini program upload's version description, at most MaxMiniProgramDescriptionLen characters.
+	// Description is -desc for a mini program or mini game destination; empty leaves nsgo publish miniprogram's default.
 	Description string
-	// PreviewQRPath is where a MiniProgramPreview request writes the vendor's PNG QR image.
-	PreviewQRPath string
+	// Preview, for a mini program or mini game destination, previews instead of uploading, writing the QR code to this PNG path (-preview).
+	Preview string
+	// Check, for a mini program or mini game destination, runs only nsgo publish miniprogram -check: the tool, its login or the upload key, the AppID and WeChat's IP allowlist.
+	Check bool
 }
 
 // ReleaseUploadProgress reports incremental upload progress for one artifact.
@@ -375,8 +393,8 @@ type ReleaseUploadResult struct {
 	Version     string
 	URL         string
 	Message     string
-	// QRExpiresAt is when a mini program preview's QR image stops working, when the tool reports it.
-	QRExpiresAt time.Time
+	// PreviewImage is the QR code PNG a preview wrote, from the file:// URL nsgo publish miniprogram -preview prints.
+	PreviewImage string
 }
 
 // ReleaseUploader uploads a single user-confirmed release artifact to a store destination.
@@ -1048,8 +1066,6 @@ func (e *Editor) StorePublishCredential(dest PublishDestination, account, secret
 	e.buildRelease.uploadReview.keychainEditorOpen = false
 	e.buildRelease.rev++
 	e.buildRelease.mu.Unlock()
-	// A newer key has not been refused yet.
-	e.replaceMiniProgramKey(dest)
 	e.Status = fmt.Sprintf("Saved %s credential to system keychain", dest.DisplayName())
 	e.notify()
 	return nil
@@ -1102,7 +1118,6 @@ func (e *Editor) DeletePublishCredential(dest PublishDestination) error {
 	}
 	e.buildRelease.rev++
 	e.buildRelease.mu.Unlock()
-	e.replaceMiniProgramKey(dest)
 	e.notify()
 	return nil
 }
@@ -1236,6 +1251,49 @@ func (e *Editor) SetReleaseUploadDestination(platform string, dest PublishDestin
 	return nil
 }
 
+// SetReleaseUploadDescription sets the description a mini program or mini game row uploads with (nsgo publish miniprogram -desc): at most 200 characters on one line, trimmed; empty lets nsgo publish use "nsgo <version>", which Douyin needs as it requires one.
+func (e *Editor) SetReleaseUploadDescription(platform, desc string) error {
+	desc = strings.TrimSpace(desc)
+	if err := validateMiniPublishDescription(desc); err != nil {
+		return err
+	}
+	return e.editMiniUploadItem(platform, func(it *ReleaseUploadItem) { it.Description = desc })
+}
+
+// SetReleaseUploadPreview makes a mini program or mini game row preview instead of upload when the person confirms Review uploads: the vendor tool uploads a preview build and writes its QR code, which the row then shows for a phone to scan. A preview is not recorded as a release.
+func (e *Editor) SetReleaseUploadPreview(platform string, preview bool) error {
+	return e.editMiniUploadItem(platform, func(it *ReleaseUploadItem) { it.PreviewOnly = preview })
+}
+
+// editMiniUploadItem applies edit to the Review uploads row for platform, refusing while uploads run and for a row that is not a mini program or mini game destination.
+func (e *Editor) editMiniUploadItem(platform string, edit func(*ReleaseUploadItem)) error {
+	if e == nil {
+		return ErrNoProject
+	}
+	e.buildRelease.mu.Lock()
+	if e.buildRelease.uploadReview.run != nil {
+		e.buildRelease.mu.Unlock()
+		return ErrReleaseUploadRunning
+	}
+	for i := range e.buildRelease.uploadReview.items {
+		it := &e.buildRelease.uploadReview.items[i]
+		if it.Platform != platform {
+			continue
+		}
+		if !isMiniPublishDestination(it.Destination) {
+			e.buildRelease.mu.Unlock()
+			return fmt.Errorf("editor: %s is not a mini program or mini game destination", it.Destination.DisplayName())
+		}
+		edit(it)
+		e.buildRelease.rev++
+		e.buildRelease.mu.Unlock()
+		e.notify()
+		return nil
+	}
+	e.buildRelease.mu.Unlock()
+	return fmt.Errorf("editor: upload item for platform %q not found", platform)
+}
+
 // StartReleaseUpload unconditionally refuses to upload directly without confirmation in Review uploads.
 // Callers must open Review uploads (ReviewReleaseUploads) and have the person confirm via ConfirmReleaseUploads.
 func (e *Editor) StartReleaseUpload() error {
@@ -1283,6 +1341,16 @@ func (e *Editor) WaitReleaseUpload() error {
 	err := e.buildRelease.uploadReview.lastErr
 	e.buildRelease.mu.Unlock()
 	return err
+}
+
+// miniReleaseArtifact returns the directory nsgo build copies target's mini program or mini game project to under outDir (releaseplan.ReleaseTreeDir), its name relative to outDir, and its size in bytes, 0 before it is built.
+func miniReleaseArtifact(outDir, target string) (path, name string, size int64) {
+	path = releaseplan.ReleaseTreeDir(outDir, target)
+	name = filepath.ToSlash(filepath.Join("releases", strings.Replace(target, "_", string(filepath.Separator), 1)))
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		size = dirSizeBytes(path)
+	}
+	return path, name, size
 }
 
 // buildReviewUploadItems constructs the list of artifacts ready for Review uploads from the current presets.
@@ -1421,9 +1489,16 @@ func (e *Editor) buildReviewUploadItems() []ReleaseUploadItem {
 			track = itchChannelsLabel(p.Platform, p.Targets, nsgoCfg.ItchChannels)
 		}
 		cred := lookupCred(dest)
-		var appID string
-		if provider, ok := miniProgramProvider(dest); ok {
-			appID = nsgoCfg.MiniProgramAppID[provider]
+		appID := miniAppIDFor(nsgoCfg, dest)
+		if target, ok := miniPublishTarget(dest); ok {
+			// nsgo publish miniprogram uploads the project nsgo build copied to releases/<kind>/<platform>, a directory, not an archive.
+			artifactPath, artifactName, sizeBytes = miniReleaseArtifact(outDir, target)
+			relPath = artifactName
+			if dir != "" {
+				if rel, err := filepath.Rel(dir, artifactPath); err == nil && !strings.HasPrefix(rel, "..") {
+					relPath = filepath.ToSlash(rel)
+				}
+			}
 		}
 		items = append(items, ReleaseUploadItem{
 			Platform:          p.Platform,
@@ -1499,11 +1574,6 @@ func (e *Editor) ConfirmReleaseUploads(sessionID uint64) error {
 	if rev.run != nil {
 		e.buildRelease.mu.Unlock()
 		return ErrReleaseUploadRunning
-	}
-	if e.buildRelease.miniPrograms.run != nil {
-		// A preview or IP check is driving the same developer tool with the same key.
-		e.buildRelease.mu.Unlock()
-		return ErrMiniProgramTaskRunning
 	}
 	if !rev.open || sessionID == 0 || rev.sessionID != sessionID {
 		e.buildRelease.mu.Unlock()
@@ -1636,8 +1706,11 @@ func (e *Editor) executeConfirmedReleaseUploads(
 		})
 		notifyUI()
 
-		keyGen := e.miniProgramKeyGen(item.Destination)
 		secret, kerr := kc.Get(PublishKeychainService, job.kcAccount)
+		if errors.Is(kerr, keychain.ErrNotFound) && isMiniPublishDestination(item.Destination) {
+			// nsgo publish miniprogram takes no key for WeChat DevTools, tmg or tma, which use the login on this machine instead.
+			secret, kerr = "", nil
+		}
 		if kerr != nil {
 			errMsg := fmt.Sprintf("missing %s credential in system keychain", item.DestinationLabel)
 			if !errors.Is(kerr, keychain.ErrNotFound) {
@@ -1657,11 +1730,10 @@ func (e *Editor) executeConfirmedReleaseUploads(
 		}
 		if provider, ok := miniProgramProvider(item.Destination); ok {
 			if err := ValidateMiniProgramPreflight(MiniProgramPreflight{
-				Provider:    provider,
-				AppID:       item.AppID,
-				Version:     item.Version,
-				Description: item.Description,
-				UploadKey:   secret,
+				Provider:  provider,
+				AppID:     item.AppID,
+				Version:   item.Version,
+				UploadKey: secret,
 			}); err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -1697,12 +1769,40 @@ func (e *Editor) executeConfirmedReleaseUploads(
 				Secret:      secret,
 			},
 		}
-
-		_, mini := miniProgramProvider(item.Destination)
-		res, uerr := uploader.Upload(ctx, req, func(p ReleaseUploadProgress) {
-			if mini {
-				p.Message = scrubMiniProgramText(p.Message, []string{secret})
+		if target, ok := miniPublishTarget(item.Destination); ok {
+			if item.PreviewOnly {
+				req.Preview = miniPreviewPath(projectDir, outputDir, target)
+			} else {
+				// Ask the vendor first whether this machine may upload at all (the key's IP allowlist on WeChat, the tool's login on Douyin), so a refusal names the fix before the package goes anywhere.
+				check := req
+				check.Check = true
+				e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
+					it.StatusMessage = "Checking that this machine may upload…"
+				})
+				notifyUI()
+				if _, cerr := uploader.Upload(ctx, check, func(ReleaseUploadProgress) {}); cerr != nil {
+					if ctx.Err() != nil {
+						e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
+							it.Status = UploadStatusCancelled
+							it.StatusMessage = "Cancelled"
+						})
+					} else {
+						if firstErr == nil {
+							firstErr = cerr
+						}
+						e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
+							it.Status = UploadStatusFailed
+							it.Err = cerr.Error()
+							it.StatusMessage = "Preflight failed"
+						})
+					}
+					notifyUI()
+					continue
+				}
 			}
+		}
+
+		res, uerr := uploader.Upload(ctx, req, func(p ReleaseUploadProgress) {
 			frac := clampUploadFraction(p.Fraction)
 			e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
 				it.Progress = frac
@@ -1720,10 +1820,6 @@ func (e *Editor) executeConfirmedReleaseUploads(
 					it.StatusMessage = "Cancelled"
 				})
 			} else {
-				if mini {
-					uerr = errors.New(scrubMiniProgramText(uerr.Error(), []string{secret}))
-					e.noteMiniProgramUploadFailure(item.Destination, keyGen, uerr.Error())
-				}
 				if firstErr == nil {
 					firstErr = uerr
 				}
@@ -1737,10 +1833,21 @@ func (e *Editor) executeConfirmedReleaseUploads(
 			continue
 		}
 
-		uploadedCount++
-		if mini {
-			e.clearMiniProgramKeyRejected(item.Destination)
+		if req.Preview != "" {
+			// A preview is not a release: it is shown, not recorded.
+			uploadedCount++
+			e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
+				it.Status = UploadStatusDone
+				it.Progress = 1
+				it.StatusMessage = "Previewed"
+				it.PreviewImage = res.PreviewImage
+				it.Err = ""
+			})
+			notifyUI()
+			continue
 		}
+
+		uploadedCount++
 		msg := res.Message
 		if msg == "" {
 			msg = "Uploaded"
@@ -1850,14 +1957,6 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 	if err != nil {
 		return ReleaseUploadResult{}, err
 	}
-	redact := func(text string) string { return redactSecrets(text, secrets) }
-	_, mini := miniProgramProvider(req.Destination)
-	if mini {
-		redact = func(text string) string { return scrubMiniProgramText(text, secrets) }
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, miniProgramToolTimeout)
-		defer cancel()
-	}
 
 	bin, cmdArgs := resolveNSGoPublishCommand(projectDir, publishArgs)
 	cmd := exec.CommandContext(ctx, bin, cmdArgs...)
@@ -1872,7 +1971,7 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 		lastFrac    = 0.10
 		lastURL     string
 		lastMessage string
-		qrExpiresAt time.Time
+		previewPNG  string
 	)
 	const maxBufferedLines = 64
 
@@ -1881,13 +1980,8 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 		if cleaned == "" {
 			return
 		}
-		cleaned = redact(cleaned)
+		cleaned = redactSecrets(cleaned, secrets)
 		mu.Lock()
-		if mini {
-			if at, ok := parseMiniProgramQRExpiry(cleaned); ok {
-				qrExpiresAt = at
-			}
-		}
 		linesSeen++
 		if len(lines) >= maxBufferedLines {
 			copy(lines, lines[1:])
@@ -1897,6 +1991,11 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 		}
 		if u := extractPublishURL(cleaned); u != "" {
 			lastURL = u
+		}
+		if req.Preview != "" {
+			if p := previewImageFromLine(cleaned); p != "" {
+				previewPNG = p
+			}
 		}
 		lastMessage = cleaned
 		frac := lastFrac
@@ -1942,17 +2041,14 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 	capturedLines := slices.Clone(lines)
 	resultURL := lastURL
 	resultMsg := lastMessage
-	expiresAt := qrExpiresAt
+	resultPreview := previewPNG
 	mu.Unlock()
 
 	if runErr != nil {
 		if ctx.Err() != nil {
-			if mini && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return ReleaseUploadResult{}, fmt.Errorf("nsgo publish (%s): the developer tool did not finish within %s", req.DestinationLabel, miniProgramToolTimeout)
-			}
 			return ReleaseUploadResult{}, ctx.Err()
 		}
-		detail := redact(formatPublishFailureMessage(capturedLines, runErr, secrets))
+		detail := formatPublishFailureMessage(capturedLines, runErr, secrets)
 		return ReleaseUploadResult{}, fmt.Errorf("nsgo publish (%s): %s", req.DestinationLabel, detail)
 	}
 
@@ -1968,24 +2064,34 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 			Message:  resultMsg,
 		})
 	}
+	if req.Preview != "" && resultPreview == "" {
+		return ReleaseUploadResult{}, fmt.Errorf("nsgo publish (%s): the preview printed no file:// URL of its QR code", req.DestinationLabel)
+	}
 	return ReleaseUploadResult{
-		Destination: req.Destination,
-		Platform:    req.Platform,
-		Version:     req.Version,
-		URL:         resultURL,
-		Message:     resultMsg,
-		QRExpiresAt: expiresAt,
+		Destination:  req.Destination,
+		Platform:     req.Platform,
+		Version:      req.Version,
+		URL:          resultURL,
+		Message:      resultMsg,
+		PreviewImage: resultPreview,
 	}, nil
 }
 
-// parseMiniProgramQRExpiry reads the line `nsgo publish miniprogram -preview` prints with the QR image's expiry, "expires <RFC 3339 time>".
-func parseMiniProgramQRExpiry(line string) (time.Time, bool) {
-	rest, ok := strings.CutPrefix(strings.ToLower(line), "expires ")
-	if !ok {
-		return time.Time{}, false
+// previewImageFromLine returns the local path of the file:// URL line nsgo publish miniprogram -preview prints for the QR code it wrote, or "" for any other line.
+func previewImageFromLine(line string) string {
+	if !strings.HasPrefix(line, "file://") || strings.ContainsAny(line, " \t") {
+		return ""
 	}
-	at, err := time.Parse(time.RFC3339, strings.ToUpper(strings.TrimSpace(rest)))
-	return at, err == nil
+	u, err := url.Parse(line)
+	if err != nil || u.Scheme != "file" || u.Path == "" || (u.Host != "" && u.Host != "localhost") {
+		return ""
+	}
+	p := u.Path
+	// A Windows path comes as /C:/..., which the drive letter needs without its leading slash.
+	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	return filepath.FromSlash(p)
 }
 
 func resolveNSGoPublishCommand(projectDir string, publishArgs []string) (string, []string) {
@@ -2109,45 +2215,63 @@ func buildNSGoPublishArgs(req ReleaseUploadRequest) ([]string, error) {
 		}
 		return []string{"publish", "ios", safePositionalArg(projectRelativeArg(req.ProjectDir, ipaPath))}, nil
 
-	case PublishDestWeChat, PublishDestDouyin:
-		provider := "wechat"
-		target := "miniprogram_wechat"
-		if req.Destination == PublishDestDouyin {
-			provider = "douyin"
-			target = "miniprogram_douyin"
+	case PublishDestWeChat, PublishDestDouyin, PublishDestWeChatGame, PublishDestDouyinGame:
+		provider, _ := miniProgramProvider(req.Destination)
+		target, _ := miniPublishTarget(req.Destination)
+		version := strings.TrimSpace(req.Version)
+		if version == "" || strings.HasPrefix(version, "-") {
+			return nil, fmt.Errorf("editor: invalid %s mini-program version %q", provider, req.Version)
 		}
-		args := []string{"publish", "miniprogram", "-target", target}
-		switch req.MiniProgramAction {
-		case MiniProgramPreview:
-			qr := strings.TrimSpace(req.PreviewQRPath)
-			if qr == "" {
-				return nil, fmt.Errorf("editor: a %s mini-program preview needs a QR image path", provider)
-			}
-			args = append(args, "-preview", "-qr="+qr)
-		case MiniProgramUpload:
-			version := strings.TrimSpace(req.Version)
-			if !isMajorMinorPatch(version) {
-				return nil, fmt.Errorf("editor: invalid %s mini-program version %q", provider, req.Version)
-			}
-			if err := ValidateMiniProgramDescription(req.Description); err != nil {
-				return nil, err
-			}
-			args = append(args, "-version", version)
-			if desc := strings.TrimSpace(req.Description); desc != "" {
-				// The = form keeps a description that starts with a dash a value, not a flag.
-				args = append(args, "-description="+desc)
-			}
+		args := []string{"publish", "miniprogram", "-target", target, "-version", version}
+		switch {
+		case req.Check && req.Preview != "":
+			return nil, errors.New("editor: a mini program check and preview run on their own")
+		case req.Check:
+			args = append(args, "-check")
 		default:
-			return nil, fmt.Errorf("editor: unknown mini-program action %q", req.MiniProgramAction)
+			if desc := strings.TrimSpace(req.Description); desc != "" {
+				if err := validateMiniPublishDescription(desc); err != nil {
+					return nil, err
+				}
+				args = append(args, "-desc", desc)
+			}
+			if req.Preview != "" {
+				args = append(args, "-preview", safePositionalArg(projectRelativeArg(req.ProjectDir, req.Preview)))
+			}
 		}
-		if p := strings.TrimSpace(req.ArtifactPath); p != "" {
-			args = append(args, safePositionalArg(projectRelativeArg(req.ProjectDir, p)))
+		if built := miniBuiltProject(req, target); built != "" {
+			args = append(args, safePositionalArg(projectRelativeArg(req.ProjectDir, built)))
 		}
 		return args, nil
 
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrInvalidPublishDestination, req.Destination)
 	}
+}
+
+// miniBuiltProject returns the built project nsgo publish miniprogram uploads for target: the directory nsgo build copied it to under req.OutputDir, else req.ArtifactPath when that holds a built project (project.config.json); "" when neither does, which leaves nsgo publish to find the project's own release directory and name what is missing.
+func miniBuiltProject(req ReleaseUploadRequest, target string) string {
+	var candidates []string
+	if out := strings.TrimSpace(req.OutputDir); out != "" {
+		candidates = append(candidates, releaseplan.ReleaseTreeDir(out, target))
+	}
+	if p := strings.TrimSpace(req.ArtifactPath); p != "" {
+		candidates = append(candidates, p)
+	}
+	for _, dir := range candidates {
+		if info, err := os.Stat(filepath.Join(dir, "project.config.json")); err == nil && info.Mode().IsRegular() {
+			return dir
+		}
+	}
+	return ""
+}
+
+// miniPreviewPath is where a preview of target writes its QR code: beside the built project under releases/, as <kind>/<platform>-preview.png, so the image is never inside the package it previews.
+func miniPreviewPath(projectDir, outputDir, target string) string {
+	if strings.TrimSpace(outputDir) == "" {
+		outputDir = filepath.Join(projectDir, releaseplan.DefaultOutput)
+	}
+	return releaseplan.ReleaseTreeDir(outputDir, target) + "-preview.png"
 }
 
 func normalizeGooglePlayTrack(track string) string {
@@ -2233,11 +2357,14 @@ func unsetEnvVars(env []string, keys ...string) []string {
 
 func buildNSGoPublishEnv(baseEnv []string, req ReleaseUploadRequest) ([]string, []string, error) {
 	secret := strings.TrimSpace(req.Credential.Secret)
-	if secret == "" {
+	if secret == "" && !isMiniPublishDestination(req.Destination) {
 		return nil, nil, fmt.Errorf("editor: missing %s credential in system keychain", req.DestinationLabel)
 	}
 	env := slices.Clone(baseEnv)
-	secrets := []string{secret}
+	var secrets []string
+	if secret != "" {
+		secrets = []string{secret}
+	}
 	switch req.Destination {
 	case PublishDestItchIO:
 		env = unsetEnvVars(env, "BUTLER_API_KEY", "NSGO_PLAY_SERVICE_ACCOUNT", "NSGO_APP_STORE_KEY", "NSGO_APP_STORE_KEY_ID", "NSGO_APP_STORE_ISSUER")
@@ -2260,9 +2387,11 @@ func buildNSGoPublishEnv(baseEnv []string, req ReleaseUploadRequest) ([]string, 
 		if key != "" && key != secret {
 			secrets = append(secrets, key)
 		}
-	case PublishDestWeChat, PublishDestDouyin:
+	case PublishDestWeChat, PublishDestDouyin, PublishDestWeChatGame, PublishDestDouyinGame:
 		env = unsetEnvVars(env, "BUTLER_API_KEY", "NSGO_PLAY_SERVICE_ACCOUNT", "NSGO_APP_STORE_KEY", "NSGO_APP_STORE_KEY_ID", "NSGO_APP_STORE_ISSUER", "NSGO_MINIPROGRAM_UPLOAD_KEY")
-		env = setEnvVar(env, "NSGO_MINIPROGRAM_UPLOAD_KEY", secret)
+		if secret != "" {
+			env = setEnvVar(env, "NSGO_MINIPROGRAM_UPLOAD_KEY", secret)
+		}
 		env = unsetEnvVars(env, "NSGO_MINIPROGRAM_APP_ID")
 		if appID := strings.TrimSpace(req.AppID); appID != "" {
 			env = setEnvVar(env, "NSGO_MINIPROGRAM_APP_ID", appID)

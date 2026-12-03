@@ -1006,17 +1006,11 @@ strings:
   buildRelease.mcpBridgeDevice: MCP bridge · {device}
   buildRelease.metaLine: from {commit} on {branch} · last release {lastRelease}
   buildRelease.miniAppID: AppID {appid} · {track}
-  buildRelease.miniAppIDMissing: 'No AppID: set miniprogram.appid.{provider} in nsgo.yaml'
-  buildRelease.miniCheckIP: Check upload IP
-  buildRelease.miniDescription: Version description
-  buildRelease.miniIPAllowed: '{dest} accepts uploads from this address'
-  buildRelease.miniIPChecking: Checking upload IP…
-  buildRelease.miniIPRefused: '{dest} refused {ip}: add it to the upload IP allowlist'
-  buildRelease.miniKeyRejected: '{dest} rejected the saved upload key: save a newer one'
-  buildRelease.miniPreview: Preview on phone
-  buildRelease.miniPreviewing: Previewing…
-  buildRelease.miniQRExpires: Expires {time}
-  buildRelease.miniQRLabel: '{dest} preview QR code'
+  buildRelease.miniAppIDMissing: 'No AppID: set {key} in nsgo.yaml'
+  buildRelease.miniDescLabel: Upload description
+  buildRelease.miniDescPlaceholder: 'Default: nsgo <version>'
+  buildRelease.miniPreviewScan: Scan in {app} to open the preview
+  buildRelease.miniPreviewToggle: Preview instead of uploading
   buildRelease.neverInProjectFiles: Never written to project files
   buildRelease.noBuiltPackage: No built package
   buildRelease.noPresets: No export presets configured yet.
@@ -1089,15 +1083,12 @@ strings:
   buildRelease.stepCheckProject: Check project
   buildRelease.stepCompileGo: Compile Go
   buildRelease.stepDetailMeasure: size and frame time
-  buildRelease.stepDetailNoPluginHooks: no plugin hooks
   buildRelease.stepDetailPackAssets: atlases, audio, and scenes
   buildRelease.stepDetailSignMacOS: Developer ID · notarized
   buildRelease.stepDetailSmokeHeadless: headless main scene
   buildRelease.stepDetailSmokeRunner: requires playtest runner
   buildRelease.stepMeasure: Measure
   buildRelease.stepPackAssets: Pack assets
-  buildRelease.stepPluginsAfter: Plugins after build
-  buildRelease.stepPluginsBefore: Plugins before build
   buildRelease.stepSign: Sign
   buildRelease.stepSmokePlaytest: Smoke playtest
   buildRelease.stopServing: Stop serving
@@ -3860,10 +3851,6 @@ strings:
   projectSettings.physics.solverIter2DHelp: Constraint solver iterations per 2D step
   projectSettings.physics.solverIter3D: Solver iterations 3D
   projectSettings.physics.solverIter3DHelp: Constraint solver iterations per 3D step
-  projectSettings.pluginSettings.missingNote: Not built into this editor; its settings are kept as written.
-  projectSettings.pluginSettings.noSettingsNote: This plugin declares no settings; remove them from its entry in game.yaml.
-  projectSettings.pluginSettings.reset: Reset
-  projectSettings.pluginSettings.resetLabel: Reset {name} to its default
   projectSettings.plugins.empty: No editor plugins are registered in this binary.
   projectSettings.plugins.enableLabel: Enable plugin {name}
   projectSettings.plugins.listSep: ', '

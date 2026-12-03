@@ -1,6 +1,6 @@
 # Platform support
 
-NSGo Game targets six primary build targets (macOS, Windows, Linux, iOS, Android, and Web) and also compiles with NSGo's four experimental targets (HarmonyOS, tvOS, watchOS, and mini programs), though feature availability and CI test coverage differ by target. Every cell below is verified against NSGo `v0.3.4` and this repository's build tags and workflows, with links to the upstream issue tracking each gap.
+NSGo Game targets six primary build targets (macOS, Windows, Linux, iOS, Android, and Web) and also compiles with NSGo's experimental targets (HarmonyOS, tvOS, watchOS, mini programs, and mini games), though feature availability and CI test coverage differ by target. Every cell below is verified against NSGo `v0.3.4` and this repository's build tags and workflows, with links to the upstream issue tracking each gap.
 
 - **Supported**: works in NSGo `v0.3.4` and `nsgo-dev/game` without missing platform plumbing.
 - **Partial (N)**: works with platform limits or missing pieces explained in [Footnotes](#footnotes).
@@ -93,6 +93,8 @@ HarmonyOS, tvOS, watchOS, and mini programs are outside the first stage of NSGo 
 - **watchOS**: SwiftUI host with 2D `Canvas`, touch, motion sensors, local saves, and local notifications, but no Metal/GPU view, no audio, no gamepads, no haptics, no iCloud, and no Game Center ([nsgo#1318](https://github.com/nsgo-dev/nsgo/issues/1318)).
 - **Mini programs** (WeChat, QQ, Alipay, Douyin): logic-layer `js/wasm` with `nsgo_noshader` and a 2 MB package cap; no GPU view, no audio, no gamepads, no haptics, no motion sensors, and no standard browser `fetch` or `WebSocket` globals ([nsgo#1505](https://github.com/nsgo-dev/nsgo/issues/1505)).
 
+Mini games (`minigame_wechat`, `minigame_douyin`, the `minigame` export platform) came after the matrix above was verified and have no column in it. They run `js/wasm` on WeChat's and Douyin's game runtimes with `nsgo_noshader`: NSGo paints the view tree on the screen canvas, takes touches and text through the host keyboard, and plays audio through the host's audio contexts (`Env.CanPlayAudio()` is true), but there is no GPU view, no shader and no gamepad yet, and this repository's CI does not build them. The main package is held to 4 MB, so a game past it splits its resources into subpackages through an export preset's `delivery` ([Releasing in Mainland China](shipping-china.md#mini-games-wechat-douyin); [nsgo#2671](https://github.com/nsgo-dev/nsgo/issues/2671)).
+
 ## Upstream gaps
 
 Every "Not available" or runtime-blocked cell in the matrix points to an open tracking issue:
@@ -108,6 +110,7 @@ Every "Not available" or runtime-blocked cell in the matrix points to an open tr
 | [nsgo#1317](https://github.com/nsgo-dev/nsgo/issues/1317) | Apple TV (tvOS) remaining gaps (audio, GPU view) |
 | [nsgo#1318](https://github.com/nsgo-dev/nsgo/issues/1318) | Apple Watch (watchOS) remaining gaps |
 | [nsgo#1505](https://github.com/nsgo-dev/nsgo/issues/1505) | Mini programs larger apps and 2 MB package constraints |
+| [nsgo#2671](https://github.com/nsgo-dev/nsgo/issues/2671) | WeChat and Douyin mini game targets |
 | [nsgo#1208](https://github.com/nsgo-dev/nsgo/issues/1208) | Web motion sensors (`WatchMotion`) |
 | [nsgo#1228](https://github.com/nsgo-dev/nsgo/issues/1228) | Steam client, Steam Linux Runtime, Steam Deck, overlay, and Steam Input verification |
 | [game#1305](https://github.com/nsgo-dev/game/issues/1305) | Running the `nsgo-dev/game` test suite on Windows in CI |

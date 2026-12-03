@@ -235,6 +235,7 @@ var validPlatforms = []string{
 	"harmonyos",
 	"web",
 	"miniprogram",
+	"minigame",
 }
 
 // SupportedPlatforms returns a copy of the canonical target platform names accepted in a v2 manifest's platforms field.

@@ -26,6 +26,7 @@ The same review left the version check loose: the preflight accepted any non-emp
 - A preset that builds both WeChat and Douyin gets one row, pointed at whichever the preset lists first; the other vendor is reached only through `SetReleaseUploadDestination`, because rows are keyed by platform.
 - A preset whose targets are only `miniprogram_qq` or `miniprogram_alipay` still falls back to itch.io: #1931 leaves QQ and Alipay out of scope, and the manual-only row the editor has today is labelled for SteamPipe.
 - A project whose `appVersion` is not `major.minor.patch` (for example `1.0.0-beta`) now fails the mini program preflight before the tool runs, naming the expected form.
+- [Mini game targets and nsgo publish miniprogram in the editor](../feature/2026-12-04-minigame-targets-3078.md) later replaces the preview-unavailable line with a real preview and adds the upload description; the AppID source and default destination here still hold.
 
 ## Verification
 

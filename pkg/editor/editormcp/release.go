@@ -55,7 +55,7 @@ func releaseTools() []Tool {
 			Name:        ToolReleasePublishStatus,
 			Title:       "Read publish status",
 			Description: "Read the credential-free publish record and ordered go-live steps for one destination. This never uploads or confirms anything.",
-			InputSchema: []byte(`{"type":"object","additionalProperties":false,"required":["destination"],"properties":{"destination":{"type":"string","enum":["itch.io","google_play_internal","testflight","wechat_miniprogram","douyin_miniprogram"]}}}`),
+			InputSchema: []byte(`{"type":"object","additionalProperties":false,"required":["destination"],"properties":{"destination":{"type":"string","enum":["itch.io","google_play_internal","testflight","wechat_miniprogram","douyin_miniprogram","wechat_minigame","douyin_minigame"]}}}`),
 			Action:      ActionRead,
 			Handler:     releasePublishStatusTool,
 		},

@@ -231,6 +231,8 @@ func exportPlatformDisplayName(platform string) string {
 		return "Web"
 	case "miniprogram":
 		return "Mini Program"
+	case "minigame":
+		return "Mini Game"
 	default:
 		return platform
 	}

@@ -92,7 +92,8 @@
           "android",
           "harmonyos",
           "web",
-          "miniprogram"
+          "miniprogram",
+          "minigame"
         ]
       }
     },

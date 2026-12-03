@@ -245,6 +245,14 @@ func PreparePresetBuild(dir string, assets *project.Assets, pb PresetBuild) (cle
 		}
 	}
 
+	restoreNSGo, err := writeMiniGameSubpackages(dir, pb)
+	if err != nil {
+		return nil, err
+	}
+	if restoreNSGo != nil {
+		cleanups = append(cleanups, restoreNSGo)
+	}
+
 	if len(pb.Include) > 0 || len(pb.Exclude) > 0 {
 		// Regenerate the manifest with the preset's asset filters if configured, restoring the original bytes afterward.
 		if assets != nil && assets.Manifest != nil {
@@ -350,6 +358,62 @@ func PreparePresetBuild(dir string, assets *project.Assets, pb PresetBuild) (cle
 	}
 
 	return runCleanups, nil
+}
+
+// MiniGameSubpackagesFor returns the nsgo.yaml minigame.subpackages that lay out pb's mini game deliveries, and whether pb has any: nil and false when it builds no mini game target with a delivery. Every mini game delivery of one build must place its groups in the same subpackages, as nsgo.yaml holds one list for the build.
+func MiniGameSubpackagesFor(pb PresetBuild) ([]project.NSGoMiniGameSubpackage, bool, error) {
+	var (
+		subs  []project.NSGoMiniGameSubpackage
+		from  string
+		found bool
+	)
+	for _, dp := range pb.Deliveries {
+		if !toolingassets.NSGoLaysOutSubpackages(dp.Target) {
+			continue
+		}
+		got, err := toolingassets.MiniGameSubpackages(dp.Report)
+		if err != nil {
+			return nil, false, fmt.Errorf("asset delivery (%s): %w", dp.Target, err)
+		}
+		if !found {
+			subs, from, found = got, dp.Target, true
+			continue
+		}
+		if !slices.EqualFunc(subs, got, func(a, b project.NSGoMiniGameSubpackage) bool {
+			return a.Name == b.Name && a.Preload == b.Preload && slices.Equal(a.Resources, b.Resources)
+		}) {
+			return nil, false, fmt.Errorf("asset delivery: %s and %s place their asset groups in different mini game subpackages in one nsgo build; give each its own named preset", from, dp.Target)
+		}
+	}
+	return subs, found, nil
+}
+
+// writeMiniGameSubpackages writes the subpackages of pb's mini game deliveries into dir's nsgo.yaml as minigame.subpackages, so nsgo build lays them out, declares them and checks the package sizes with them in place, and returns the cleanup that puts nsgo.yaml back as it was; nil when pb has no mini game delivery, leaving nsgo.yaml (and any minigame.subpackages written by hand) alone.
+func writeMiniGameSubpackages(dir string, pb PresetBuild) (func() error, error) {
+	subs, ok, err := MiniGameSubpackagesFor(pb)
+	if err != nil || !ok {
+		return nil, err
+	}
+	nsgoPath := filepath.Join(dir, project.NSGoFileName)
+	orig, err := os.ReadFile(nsgoPath)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := project.SetNSGoMiniGameSubpackages(orig, subs)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(updated, orig) {
+		return nil, nil
+	}
+	info, err := os.Stat(nsgoPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(nsgoPath, updated, info.Mode().Perm()); err != nil {
+		return nil, err
+	}
+	return func() error { return os.WriteFile(nsgoPath, orig, info.Mode().Perm()) }, nil
 }
 
 // filterMeasuredResources removes files excluded by include/exclude from MeasureDir results before computing delivery layout and caps.

@@ -945,7 +945,7 @@ type Preset struct {
 	// Name identifies the preset (such as steam-demo); required once two presets share a platform, unique among presets, and free of spaces, path separators, or control characters.
 	Name string `yaml:"name,omitempty"`
 	// Platform is one of Platforms, such as "web" or "macos".
-	Platform string `yaml:"platform" schema:"required,enum=macos|windows|linux|ios|tvos|watchos|android|harmonyos|web|miniprogram"`
+	Platform string `yaml:"platform" schema:"required,enum=macos|windows|linux|ios|tvos|watchos|android|harmonyos|web|miniprogram|minigame"`
 	// Targets are the NSGo build targets of the platform to build, such as macos_arm64; empty builds the platform name itself, which NSGo expands to its default targets.
 	Targets []string `yaml:"targets,omitempty,flow"`
 	// Features are the preset's custom feature tags, such as demo or mobile, each listed once and exposed at run time via project.Features and project.HasFeature and used to merge top-level overrides via File.For.

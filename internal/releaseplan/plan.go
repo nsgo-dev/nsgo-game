@@ -45,7 +45,7 @@ type ExperimentalInfo struct {
 	IssueURL string
 }
 
-// Experimental is the single source of truth for NSGo platforms accepted as experimental by game.yaml export presets, game release, and the scene editor. None of these platforms are built or vetted in CI, and NSGo disables audio and GPU views on all four. When NSGo enables audio and a GPU view on one of them, remove it from this set and add it to .github/workflows/check.yml in the same pull request.
+// Experimental is the single source of truth for NSGo platforms accepted as experimental by game.yaml export presets, game release, and the scene editor. None of these platforms are built or vetted in CI, and NSGo has no GPU view on any of them (and no audio on any but minigame). When NSGo enables audio and a GPU view on one of them, remove it from this set and add it to .github/workflows/check.yml in the same pull request.
 var Experimental = map[string]ExperimentalInfo{
 	"tvos": {
 		Platform: "tvos",
@@ -66,6 +66,11 @@ var Experimental = map[string]ExperimentalInfo{
 		Platform: "miniprogram",
 		Missing:  "no audio, no GPU view, no gamepad, and not tested in CI",
 		IssueURL: "https://github.com/nsgo-dev/nsgo/issues/1505",
+	},
+	"minigame": {
+		Platform: "minigame",
+		Missing:  "no GPU view, no gamepad, a 4 MB main package, and not tested in CI",
+		IssueURL: "https://github.com/nsgo-dev/nsgo/issues/2671",
 	},
 }
 
@@ -337,6 +342,8 @@ type NSGoSettings struct {
 	SignProfile string
 	// Apple is nsgo.yaml's apple section.
 	Apple NSGoAppleConfig
+	// MiniGameAppID is minigame.appid, each mini game platform's AppID keyed by the name after minigame_ in its target (wechat, douyin), trimmed; nil when none is set. NSGo builds the mini game with it, else with miniprogram.appid's for the platform.
+	MiniGameAppID map[string]string
 	// MiniProgramAppID is miniprogram.appid, each mini program platform's AppID keyed by the name after miniprogram_ in its target (wechat, douyin, qq, alipay), trimmed; nil when none is set. NSGo writes it into the developer tool's project file when it builds the target.
 	MiniProgramAppID map[string]string
 }
@@ -376,6 +383,9 @@ func parseNSGoSettings(path string, data []byte) (NSGoSettings, error) {
 		MiniProgram struct {
 			AppID map[string]string `yaml:"appid"`
 		} `yaml:"miniprogram"`
+		MiniGame struct {
+			AppID map[string]string `yaml:"appid"`
+		} `yaml:"minigame"`
 	}
 	if err := yaml.Unmarshal(data, &file); err != nil {
 		return NSGoSettings{}, fmt.Errorf("%s: %w", path, err)
@@ -409,6 +419,7 @@ func parseNSGoSettings(path string, data []byte) (NSGoSettings, error) {
 		Apple:        file.Apple,
 
 		MiniProgramAppID: trimmedNonEmpty(file.MiniProgram.AppID),
+		MiniGameAppID:    trimmedNonEmpty(file.MiniGame.AppID),
 	}, nil
 }
 
@@ -1263,6 +1274,10 @@ func planDeliveriesForPresets(absDir string, targets []string, settings Settings
 			Groups:     fg,
 			MainExtras: fl,
 		})
+		if err == nil && toolingassets.NSGoLaysOutSubpackages(m.target) {
+			// Refuse at plan time what nsgo build would refuse once it reads the subpackages from nsgo.yaml.
+			_, err = toolingassets.MiniGameSubpackages(rep)
+		}
 		if err != nil {
 			label := m.target
 			if m.preset.Name != "" {
@@ -1315,32 +1330,71 @@ func ApplyDeliveries(p *Plan) ([]DeliveryPlan, error) {
 
 func applyDeliveriesSingle(p *Plan) ([]DeliveryPlan, error) {
 	out := make([]DeliveryPlan, 0, len(p.Deliveries))
-	for _, dp := range p.Deliveries {
-		pkgDir := sizecheck.PackageDir(p.OutputDir, p.AppName, p.AppVersion, dp.Target)
-		st, err := os.Stat(pkgDir)
-		if errors.Is(err, fs.ErrNotExist) || (err == nil && !st.IsDir()) {
-			out = append(out, dp)
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		remoteDir := ""
-		if len(dp.Report.Remote) > 0 {
-			remoteDir = filepath.Join(p.OutputDir, "remote", dp.Target)
-		}
-		measured, err := toolingassets.ApplyLayout(pkgDir, dp.Target, dp.Delivery, dp.Report, remoteDir, dp.RemoteBase)
-		if err != nil {
-			label := dp.Target
-			if dp.PresetName != "" {
-				label = dp.PresetName + "/" + dp.Target
+	for _, planned := range p.Deliveries {
+		// A preset that names only its platform, such as minigame, builds every target of it, each in a package of its own.
+		concrete := []DeliveryPlan{planned}
+		if _, _, hasArch := strings.Cut(planned.Target, "_"); !hasArch && toolingassets.SupportsSubpackages(planned.Target) {
+			concrete = nil
+			for _, t := range project.TargetsOf(planned.Target) {
+				dp := planned
+				dp.Target = t
+				concrete = append(concrete, dp)
 			}
-			return nil, fmt.Errorf("asset delivery (%s): %w", label, err)
 		}
-		dp.Report = measured
-		out = append(out, dp)
+		for _, dp := range concrete {
+			applied, err := applyDelivery(p, dp)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, applied)
+		}
 	}
 	return out, nil
+}
+
+// applyDelivery lays out the package nsgo build wrote for dp.Target and its copy under releases/, returning dp with the measured report, or dp as planned when the target was not built.
+func applyDelivery(p *Plan, dp DeliveryPlan) (DeliveryPlan, error) {
+	label := dp.Target
+	if dp.PresetName != "" {
+		label = dp.PresetName + "/" + dp.Target
+	}
+	pkgDir := sizecheck.PackageDir(p.OutputDir, p.AppName, p.AppVersion, dp.Target)
+	st, err := os.Stat(pkgDir)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && !st.IsDir()) {
+		return dp, nil
+	}
+	if err != nil {
+		return dp, err
+	}
+	remoteDir := ""
+	if len(dp.Report.Remote) > 0 {
+		remoteDir = filepath.Join(p.OutputDir, "remote", dp.Target)
+	}
+	measured, err := toolingassets.ApplyLayout(pkgDir, dp.Target, dp.Delivery, dp.Report, remoteDir, dp.RemoteBase)
+	if err != nil {
+		return dp, fmt.Errorf("asset delivery (%s): %w", label, err)
+	}
+	// nsgo build copies a mini program's or mini game's package to releases/ before this runs, and that copy is what nsgo publish miniprogram uploads, so it gets the same layout; the remote files were already written from the package above.
+	if releaseDir := ReleaseTreeDir(p.OutputDir, dp.Target); releaseDir != "" {
+		if st, err := os.Stat(releaseDir); err == nil && st.IsDir() {
+			if _, err := toolingassets.ApplyLayout(releaseDir, dp.Target, dp.Delivery, dp.Report, "", dp.RemoteBase); err != nil {
+				return dp, fmt.Errorf("asset delivery (%s, %s): %w", label, releaseDir, err)
+			}
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return dp, err
+		}
+	}
+	dp.Report = measured
+	return dp, nil
+}
+
+// ReleaseTreeDir is the directory nsgo build copies a mini program's or mini game's package to under outDir, releases/miniprogram/<platform> or releases/minigame/<platform>, which nsgo publish miniprogram uploads; "" for every other target.
+func ReleaseTreeDir(outDir, target string) string {
+	kind, platform, ok := strings.Cut(target, "_")
+	if !ok || platform == "" || (kind != "miniprogram" && kind != "minigame") {
+		return ""
+	}
+	return filepath.Join(outDir, "releases", kind, platform)
 }
 
 // WriteDryRun writes the exact dry-run lines printed by `game release -dry-run` for p.

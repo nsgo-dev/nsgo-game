@@ -108,7 +108,10 @@ func MeasureDir(resourcesDir string) (groups []Group, looseMain []File, err erro
 // ApplyLayout rearranges the built package directory pkgDir for target
 // according to planned:
 //
-//   - On targets that support subpackages (SupportsSubpackages(target)), each
+//   - On the mini game targets (NSGoLaysOutSubpackages(target)), nsgo build
+//     has already laid the subpackages out from nsgo.yaml's
+//     minigame.subpackages, so they are left where NSGo put them.
+//   - On other targets that support subpackages (SupportsSubpackages(target)), each
 //     subpackage's files are moved from <pkgDir>/resources/<path> to
 //     <pkgDir>/subpackages/<name>/resources/<path>, minimal entry files are
 //     ensured when absent, and <pkgDir>/game.json or <pkgDir>/app.json is
@@ -184,7 +187,7 @@ func ApplyLayout(pkgDir, target string, delivery *project.AssetDelivery, planned
 
 	// 2. Move subpackage files and write platform subpackage declarations.
 	var declaredSubpackages []string
-	if supportsSub && len(planned.Subpackages) > 0 {
+	if supportsSub && !NSGoLaysOutSubpackages(target) && len(planned.Subpackages) > 0 {
 		for _, sub := range planned.Subpackages {
 			subRoot := filepath.Join(pkgDir, SubpackagesDir, sub.Name)
 			moved := false

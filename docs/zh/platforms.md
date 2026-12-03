@@ -1,6 +1,6 @@
 # 平台支持
 
-NSGo Game 面向六个主要构建目标（macOS、Windows、Linux、iOS、Android 和 Web），同时也与 NSGo 的四个实验性目标（鸿蒙、tvOS、watchOS 和小程序）共用同一套代码，但各平台的功能可用性与 CI 测试覆盖并不一致。下表每个单元格都对照 NSGo `v0.3.4` 与本仓库当前的构建标签和工作流逐项核验，并为每一项缺失附上了对应的上游 issue 链接。
+NSGo Game 面向六个主要构建目标（macOS、Windows、Linux、iOS、Android 和 Web），同时也与 NSGo 的实验性目标（鸿蒙、tvOS、watchOS、小程序和小游戏）共用同一套代码，但各平台的功能可用性与 CI 测试覆盖并不一致。下表每个单元格都对照 NSGo `v0.3.4` 与本仓库当前的构建标签和工作流逐项核验，并为每一项缺失附上了对应的上游 issue 链接。
 
 - **支持**：在 NSGo `v0.3.4` 与 `nsgo-dev/game` 中已具备完整的平台支持。
 - **部分支持 (N)**：可用，但存在[脚注](#脚注)中说明的平台限制或待补全环节。
@@ -93,6 +93,8 @@ NSGo Game 面向六个主要构建目标（macOS、Windows、Linux、iOS、Andro
 - **watchOS**：SwiftUI 宿主，支持 2D `Canvas`、触摸、运动传感器、本地存档与本地通知，但无 Metal/GPU 视图、音频、手柄、触觉反馈、iCloud 与 Game Center（[nsgo#1318](https://github.com/nsgo-dev/nsgo/issues/1318)）。
 - **小程序**（微信、QQ、支付宝、抖音）：运行在逻辑层 `js/wasm` 中，带 `nsgo_noshader` 标签并受 2 MB 分包体积限制；无 GPU 视图、音频、手柄、触觉反馈、运动传感器，也没有浏览器标准的 `fetch` 与 `WebSocket` 全局对象（[nsgo#1505](https://github.com/nsgo-dev/nsgo/issues/1505)）。
 
+小游戏（`minigame_wechat`、`minigame_douyin`，导出平台为 `minigame`）在上面的矩阵核验之后才加入，矩阵中没有它们的列。它们以 `js/wasm` 运行在微信和抖音的小游戏运行时上，带 `nsgo_noshader` 标签：NSGo 把视图树绘制到屏幕画布上，通过宿主键盘接收触摸和文字输入，并通过宿主的音频上下文播放声音（`Env.CanPlayAudio()` 为 true），但目前没有 GPU 视图、着色器和手柄，本仓库的 CI 也不构建它们。主包上限为 4 MB，超出的游戏可以通过导出预设的 `delivery` 把资源拆到分包中（见[在中国大陆发布](shipping-china.md#小游戏微信抖音)；[nsgo#2671](https://github.com/nsgo-dev/nsgo/issues/2671)）。
+
 ## 上游能力缺口
 
 矩阵中每一项“不可用”或受运行时阻塞的功能均对应以下追踪 issue：
@@ -108,6 +110,7 @@ NSGo Game 面向六个主要构建目标（macOS、Windows、Linux、iOS、Andro
 | [nsgo#1317](https://github.com/nsgo-dev/nsgo/issues/1317) | Apple TV（tvOS）仍缺失的能力（音频、GPU 视图） |
 | [nsgo#1318](https://github.com/nsgo-dev/nsgo/issues/1318) | Apple Watch（watchOS）仍缺失的能力 |
 | [nsgo#1505](https://github.com/nsgo-dev/nsgo/issues/1505) | 小程序大型应用与 2 MB 分包体积约束 |
+| [nsgo#2671](https://github.com/nsgo-dev/nsgo/issues/2671) | 微信与抖音小游戏目标 |
 | [nsgo#1208](https://github.com/nsgo-dev/nsgo/issues/1208) | Web 运动传感器（`WatchMotion`） |
 | [nsgo#1228](https://github.com/nsgo-dev/nsgo/issues/1228) | Steam 客户端、Steam Linux Runtime、Steam Deck、叠加层与 Steam Input 验证 |
 | [game#1305](https://github.com/nsgo-dev/game/issues/1305) | 在 Windows CI 运行器上运行 `nsgo-dev/game` 测试套件 |

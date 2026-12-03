@@ -1,6 +1,6 @@
 # 在中国大陆发布
 
-为使用 NSGo Game 开发的游戏准备面向中国大陆玩家的发布工作：按顺序规划资质与备案流程、实现首次启动隐私同意弹窗与合规展示、处理缺少 Google Play 服务的 Android 设备，以及了解鸿蒙和小程序预览目标的现状。
+为使用 NSGo Game 开发的游戏准备面向中国大陆玩家的发布工作：按顺序规划资质与备案流程、实现首次启动隐私同意弹窗与合规展示、处理缺少 Google Play 服务的 Android 设备，以及了解鸿蒙、小程序和小游戏预览目标的现状。
 
 > 本页整理工程检查项、应用商店机制和官方入口链接，不构成法律意见。相关法规与各商店审核细则可能随时更新，提交前请以官方平台公告、出版单位或专业法律顾问的最新要求为准。
 
@@ -197,6 +197,26 @@ GOFLAGS=-tags=release go tool nsgo build -target miniprogram_wechat
 
 - **备案与审核**：小程序通过各宿主平台后台直接办理小程序备案。商业化/含内购的小游戏同样需要软著与版号（仅广告变现或非内购小游戏的最新规则请查阅各宿主平台官方文档）。
 - **NSGo `v0.3.4` 实验阶段限制**：如[平台支持](platforms.md)所述，小程序受 2 MB 压缩包体上限约束，且当前缺少 3D GPU 视图、音频、着色器（`nsgo_noshader`）、手柄，以及浏览器标准 `fetch`/`WebSocket` 全局对象（[nsgo#1505](https://github.com/nsgo-dev/nsgo/issues/1505)）。本地存档可通过 `save.StorageBackend(cx.Storage(), ...)` 写入宿主存储，NSGo 亦提供 `core.SignInMiniProgram` 用于宿主登录。
+
+### 小游戏（微信、抖音）
+
+NSGo 提供实验性目标 `minigame_wechat` 与 `minigame_douyin`（[nsgo#2671](https://github.com/nsgo-dev/nsgo/issues/2671)），`minigame` 同时指代两者，`all` 不包含它们。每个目标会在 `dist/releases/minigame/<platform>` 生成小游戏工程（`game.js`、`game.json`，以及 `compileType` 为 `game` 的 `project.config.json`），AppID 填在 `nsgo.yaml` 的 `minigame.appid` 下（小游戏的 AppID 与开发者小程序的不同；未设置时 NSGo 会回退到 `miniprogram.appid` 并给出警告），屏幕方向填在 `minigame.orientation`。`game.yaml` 中的 `minigame` 导出预设通过 `go tool game release` 构建它们：
+
+```yaml
+export:
+  presets:
+    - platform: minigame
+      targets: [minigame_wechat]
+      delivery:
+        main: [boot, ui]
+        subpackages:
+          chapter1: [level1, level2]
+          music: [music]
+```
+
+- **包体限制**：微信小游戏主包上限 4 MB、整个游戏上限 30 MB；抖音小游戏主包上限 4 MB，每个分包和整个游戏上限 20 MB。NSGo 把 Go 模块放在单独的分包中，任一包超限时构建失败。`game release` 运行期间，预设的 `delivery.subpackages` 会以 `nsgo.yaml` 的 `minigame.subpackages` 交给 NSGo，因此 NSGo 检查主包时这些资源组已经移出主包（见[资源交付与包容量上限](shipping.md#资源交付与包容量上限)）；未列出的资源组留在主包。
+- **发布**：`go tool nsgo publish miniprogram -target minigame_wechat -version 1.2.0 -desc "新关卡"` 上传构建好的工程，`-preview qr.png` 上传预览版本并写出二维码，`-check` 只询问这台机器能否上传（微信上传密钥的 IP 白名单、抖音的 `tmg login`）。编辑器的上传审核运行的是同一条命令（见[微信与抖音小游戏和小程序发布](shipping.md#微信与抖音小游戏和小程序发布)）。
+- **限制**：小游戏使用 `nsgo_noshader` 构建，目前没有 GPU 视图、着色器和手柄；它在屏幕画布上绘制，并通过宿主的音频上下文播放声音。见[平台支持](platforms.md)。
 
 ## 官方参考链接
 

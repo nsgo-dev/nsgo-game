@@ -1,6 +1,6 @@
 # Releasing in Mainland China
 
-Prepare a game built with NSGo Game for players in mainland China: plan regulatory registrations in order, implement first-launch privacy consent and required disclosures, handle Android devices without Google Play Services, and track HarmonyOS and mini program preview status.
+Prepare a game built with NSGo Game for players in mainland China: plan regulatory registrations in order, implement first-launch privacy consent and required disclosures, handle Android devices without Google Play Services, and track HarmonyOS, mini program and mini game preview status.
 
 > This page summarizes engineering checkpoints, store mechanics, and links to official portals. It is not legal advice; rules and store review checklists change frequently, so confirm current requirements with the official portals below, your publisher, or qualified counsel before submitting.
 
@@ -197,6 +197,26 @@ GOFLAGS=-tags=release go tool nsgo build -target miniprogram_wechat
 
 - **Filing and review**: mini programs complete mini-program filing (小程序备案) through their host platform console. Commercial/monetized mini-games also require software copyright and NPPA approval (check each host platform's current policies for non-IAP or ad-supported mini-games).
 - **Experimental limitations in NSGo `v0.3.4`**: as documented in [Platform support](platforms.md), mini programs enforce a 2 MB compressed package limit and currently lack 3D GPU views, audio, shaders (`nsgo_noshader`), gamepads, and standard browser `fetch`/`WebSocket` globals ([nsgo#1505](https://github.com/nsgo-dev/nsgo/issues/1505)). Local saves persist via `save.StorageBackend(cx.Storage(), ...)`, and NSGo exposes `core.SignInMiniProgram` for host sign-in.
+
+### Mini games (WeChat, Douyin)
+
+NSGo provides experimental targets `minigame_wechat` and `minigame_douyin` ([nsgo#2671](https://github.com/nsgo-dev/nsgo/issues/2671)), which `minigame` names together and `all` leaves out. Each writes a mini game project (`game.js`, `game.json`, `project.config.json` with `compileType` `game`) under `dist/releases/minigame/<platform>`, with the game's AppID under `minigame.appid` in `nsgo.yaml` (a mini game's AppID is not its developer's mini program's; NSGo falls back to `miniprogram.appid` with a warning) and the screen's orientation in `minigame.orientation`. A `minigame` export preset in `game.yaml` builds them through `go tool game release`:
+
+```yaml
+export:
+  presets:
+    - platform: minigame
+      targets: [minigame_wechat]
+      delivery:
+        main: [boot, ui]
+        subpackages:
+          chapter1: [level1, level2]
+          music: [music]
+```
+
+- **Package limits**: WeChat holds a mini game's main package to 4 MB and the whole game to 30 MB; Douyin holds the main package to 4 MB and each subpackage and the whole game to 20 MB. NSGo puts the Go module in a subpackage of its own and fails the build when a package is past its limit. A preset's `delivery.subpackages` reaches NSGo as `nsgo.yaml`'s `minigame.subpackages` during `game release`, so the groups are already out of the main package when NSGo checks it ([Asset delivery and package caps](shipping.md#asset-delivery-and-package-caps)); groups not named stay in the main package.
+- **Publishing**: `go tool nsgo publish miniprogram -target minigame_wechat -version 1.2.0 -desc "New levels"` uploads the built project, `-preview qr.png` uploads a preview and writes its QR code, and `-check` only asks whether this machine may upload (WeChat's IP allowlist for an upload key, Douyin's `tmg login`). The editor's Review uploads runs the same command ([WeChat and Douyin mini game and mini program publishing](shipping.md#wechat-and-douyin-mini-game-and-mini-program-publishing)).
+- **Limitations**: mini games build with `nsgo_noshader` and have no GPU view, shaders or gamepad yet; they draw on the screen canvas and play audio through the host's audio contexts. See [Platform support](platforms.md).
 
 ## Official resources
 

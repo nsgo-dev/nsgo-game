@@ -5,6 +5,7 @@ package assets
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -128,14 +129,64 @@ func (e *CapExceededError) Error() string {
 }
 
 // SupportsSubpackages reports whether platformOrTarget supports platform
-// subpackages (currently mini-program / mini-game targets). On targets where
-// it returns false, subpackage mappings collapse into the main package.
+// subpackages (the miniprogram and minigame platforms and their targets). On
+// targets where it returns false, subpackage mappings collapse into the main
+// package.
 func SupportsSubpackages(platformOrTarget string) bool {
 	p := strings.TrimSpace(platformOrTarget)
-	if p == "miniprogram" || strings.HasPrefix(p, "miniprogram_") {
-		return true
+	return p == "miniprogram" || strings.HasPrefix(p, "miniprogram_") || NSGoLaysOutSubpackages(p)
+}
+
+// NSGoLaysOutSubpackages reports whether nsgo build itself lays out a delivery's subpackages for platformOrTarget, from nsgo.yaml's minigame.subpackages (the minigame platform and its targets), before it checks the package sizes. For these the subpackages are written into nsgo.yaml before the build (MiniGameSubpackages) and ApplyLayout leaves them where NSGo put them; for the mini program targets NSGo has no such key, so ApplyLayout moves the files after the build.
+func NSGoLaysOutSubpackages(platformOrTarget string) bool {
+	p := strings.TrimSpace(platformOrTarget)
+	return p == "minigame" || strings.HasPrefix(p, "minigame_")
+}
+
+// maxMiniGameSubpackageName is the longest subpackage name nsgo.yaml's minigame.subpackages takes.
+const maxMiniGameSubpackageName = 64
+
+// MiniGameSubpackages returns the nsgo.yaml minigame.subpackages entries that make nsgo build lay out planned's subpackages: one per subpackage that holds files, named as the delivery names it, holding the asset groups (folders under resources/) its files belong to, in name order. NSGo loads each one the first time something reads one of its files. It refuses a name NSGo would refuse: letters, digits, _ and -, starting with a letter or digit, at most 64 characters, not nsgo-app, unique without regard to case.
+func MiniGameSubpackages(planned Report) ([]project.NSGoMiniGameSubpackage, error) {
+	var out []project.NSGoMiniGameSubpackage
+	seen := map[string]string{}
+	for _, sub := range planned.Subpackages {
+		if len(sub.Files) == 0 {
+			continue
+		}
+		if err := checkMiniGameSubpackageName(sub.Name); err != nil {
+			return nil, err
+		}
+		folded := strings.ToLower(sub.Name)
+		if prior, dup := seen[folded]; dup {
+			return nil, fmt.Errorf("assets: mini game subpackages %q and %q differ only in case", prior, sub.Name)
+		}
+		seen[folded] = sub.Name
+		var groups []string
+		for _, f := range sub.Files {
+			group, _, _ := strings.Cut(f.Path, "/")
+			if !slices.Contains(groups, group) {
+				groups = append(groups, group)
+			}
+		}
+		sort.Strings(groups)
+		out = append(out, project.NSGoMiniGameSubpackage{Name: sub.Name, Resources: groups})
 	}
-	return false
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func checkMiniGameSubpackageName(name string) error {
+	ok := name != "" && len(name) <= maxMiniGameSubpackageName && !strings.EqualFold(name, "nsgo-app")
+	for i := 0; ok && i < len(name); i++ {
+		c := name[i]
+		alnum := c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		ok = alnum || i > 0 && (c == '_' || c == '-')
+	}
+	if !ok {
+		return fmt.Errorf("assets: mini game subpackage name %q must be letters, digits, _ and -, start with a letter or digit, be at most %d characters and not be nsgo-app", name, maxMiniGameSubpackageName)
+	}
+	return nil
 }
 
 // LayoutOptions configures LayoutWithOptions.

@@ -91,7 +91,7 @@ func CheckStoreReadiness(platform, dir string, f *project.File) []ReadinessItem 
 // CheckStoreReadinessForPlan checks store readiness for a resolved release Plan: it always warns on
 // a template default title or broken/missing/placeholder files when store/capture.yaml or store/listing.yaml
 // is present, and warns on completely absent store media whenever the release targets a store destination
-// (channel "store", or iOS, Android or mini-program targets).
+// (channel "store", or iOS, Android, mini program or mini game targets).
 func CheckStoreReadinessForPlan(dir string, f *project.File, p *Plan) []ReadinessItem {
 	return checkStoreReadiness("", dir, f, planHasStoreDestination(p))
 }
@@ -107,7 +107,7 @@ func planHasStoreDestination(p *Plan) bool {
 	}
 	for _, t := range p.Targets {
 		switch PlatformOf(t) {
-		case "ios", "android", "miniprogram":
+		case "ios", "android", "miniprogram", "minigame":
 			return true
 		}
 	}
