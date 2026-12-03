@@ -3,9 +3,11 @@ package editor_test
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -273,5 +275,134 @@ func TestSetMiniProgramAppIDForAMiniGameWritesMiniGameAppID(t *testing.T) {
 	}
 	if got := miniGameItem(t, ed).AppID; got != testWeChatGameAppID {
 		t.Fatalf("item AppID = %q, want %q", got, testWeChatGameAppID)
+	}
+}
+
+// writeMiniGameDeliveryProject writes a minigame preset whose delivery moves level1 into a subpackage and caps the main package at 64 bytes, and returns the project directory and the nsgo.yaml bytes a build must put back.
+func writeMiniGameDeliveryProject(t *testing.T) (dir string, nsgoBefore []byte) {
+	t.Helper()
+	dir = writeMiniGameReleaseProject(t, `
+      targets: [minigame_wechat]
+      delivery:
+        main: [boot]
+        subpackages:
+          chapter1: [level1]
+        caps:
+          main: 64`, "name: Demo\nid: dev.example.demo\nversion: 1.0.0\nminigame:\n  appid:\n    wechat: "+testWeChatGameAppID+"\n")
+	for rel, body := range map[string]string{"resources/boot/logo.png": "boot", "resources/level1/map.tmj": "level"} {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := os.ReadFile(filepath.Join(dir, project.NSGoFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, before
+}
+
+// fakeMiniGameBuild stands in for nsgo build: it records nsgo.yaml's minigame.subpackages while it runs into *during and writes a main package larger than the 64-byte cap of writeMiniGameDeliveryProject.
+func fakeMiniGameBuild(dir string, builds *int, during *[]project.NSGoMiniGameSubpackage) func(context.Context, []string, io.Writer, io.Writer) error {
+	return func(context.Context, []string, io.Writer, io.Writer) error {
+		*builds++
+		data, err := os.ReadFile(filepath.Join(dir, project.NSGoFileName))
+		if err != nil {
+			return err
+		}
+		if *during, err = project.NSGoMiniGameSubpackages(data); err != nil {
+			return err
+		}
+		pkg := filepath.Join(dir, "dist", "Demo-1.0.0-minigame_wechat")
+		if err := os.MkdirAll(pkg, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(pkg, "game.json"), []byte("{}"), 0o644); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(pkg, "game.js"), []byte(strings.Repeat("x", 256)), 0o644)
+	}
+}
+
+func checkMiniGameDeliveryBuild(t *testing.T, dir string, before []byte, builds int, during []project.NSGoMiniGameSubpackage) {
+	t.Helper()
+	if builds != 1 {
+		t.Fatalf("nsgo build ran %d times, want once", builds)
+	}
+	if want := []project.NSGoMiniGameSubpackage{{Name: "chapter1", Resources: []string{"level1"}}}; !reflect.DeepEqual(during, want) {
+		t.Fatalf("nsgo.yaml during nsgo build listed %+v, want %+v", during, want)
+	}
+	if after, err := os.ReadFile(filepath.Join(dir, project.NSGoFileName)); err != nil || string(after) != string(before) {
+		t.Fatalf("nsgo.yaml after the build (%v):\n%s", err, after)
+	}
+}
+
+// TestReleaseBuildHandsAMiniGamesDeliveryToNSGoAndLaysOutTheBuild: Build & Release builds a minigame preset as game release does, with its delivery's subpackages in nsgo.yaml's minigame.subpackages for the length of nsgo build and nsgo.yaml put back afterwards, then holds the built package to the delivery, so a main package over the preset's cap fails the compile step.
+func TestReleaseBuildHandsAMiniGamesDeliveryToNSGoAndLaysOutTheBuild(t *testing.T) {
+	dir, before := writeMiniGameDeliveryProject(t)
+	ed, err := editor.New(nil, testResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ed.Close() })
+	ed.ReleaseCheckRunner = func(context.Context, string) ([]assetcheck.Problem, time.Duration, error) {
+		return nil, time.Millisecond, nil
+	}
+	ed.ReleaseReadinessInspector = func(string, string, *project.File) []editor.BuildReadinessItem { return nil }
+	var during []project.NSGoMiniGameSubpackage
+	builds := 0
+	ed.ExportCommandRunner = fakeMiniGameBuild(dir, &builds, &during)
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenBuildReleaseScreen(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.StartReleaseBuild(editor.BuildReleaseOptions{DryRun: false}); err != nil {
+		t.Fatal(err)
+	}
+	_ = ed.WaitReleaseBuild()
+
+	checkMiniGameDeliveryBuild(t, dir, before, builds, during)
+	var mini *editor.BuildPresetEntry
+	snap := ed.BuildReleaseSnapshot()
+	for i := range snap.Presets {
+		if snap.Presets[i].Platform == "minigame" {
+			mini = &snap.Presets[i]
+		}
+	}
+	if mini == nil {
+		t.Fatalf("no minigame preset: %+v", snap.Presets)
+	}
+	if mini.Status != editor.BuildPresetFailed || mini.Failure == nil || mini.Failure.StepID != editor.BuildStepCompile || mini.Failure.Headline != "Asset delivery failed" || !strings.Contains(mini.Failure.ErrorLine, "main is") {
+		t.Fatalf("minigame preset = %q, failure %+v, want the compile step failed on the delivery's main cap", mini.Status, mini.Failure)
+	}
+}
+
+// TestExportBuildLaysOutAMiniGamesBuild: the export panel, too, holds a minigame preset's built package to its delivery after nsgo build, as game release does.
+func TestExportBuildLaysOutAMiniGamesBuild(t *testing.T) {
+	dir, before := writeMiniGameDeliveryProject(t)
+	ed, err := editor.New(nil, testResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ed.Close() })
+	var during []project.NSGoMiniGameSubpackage
+	builds := 0
+	ed.ExportCommandRunner = fakeMiniGameBuild(dir, &builds, &during)
+	ed.OpenOutputFolder = func(string) error { return nil }
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.StartExportBuild(editor.ExportBuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	err = ed.WaitExportBuild()
+	checkMiniGameDeliveryBuild(t, dir, before, builds, during)
+	if err == nil || !strings.Contains(err.Error(), "main is") {
+		t.Fatalf("export of a package over the delivery's main cap = %v, want the cap error", err)
 	}
 }

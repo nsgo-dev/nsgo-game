@@ -2321,9 +2321,8 @@ func (e *Editor) executePresetBuild(
 				stepCommands = []string{plan.CommandLine}
 				logLine(plan.CommandLine)
 				if !dryRun {
-					if err := runners.cmd(ctx, slices.Clone(plan.Args), stream, stream); err != nil {
-						stepErr = fmt.Errorf("nsgo build: %w", err)
-						failureHeadline = "Compile failed"
+					failureHeadline, stepErr = runReleaseCompile(ctx, dir, proj, plan, runners, stream)
+					if stepErr != nil {
 						failureErrorLine = "error: " + stepErr.Error()
 					}
 					stream.Flush()
@@ -3500,6 +3499,34 @@ func shortStepFailureTag(id BuildStepID) string {
 	default:
 		return "failed"
 	}
+}
+
+// runReleaseCompile runs a preset's nsgo build the way game release does: the preset's delivery is written into nsgo.yaml for the build (a mini game's minigame.subpackages) and restored afterward, and the built packages, including the releases/ copy that Review uploads publishes, are then laid out by it. It returns the failure headline to show and the error.
+func runReleaseCompile(ctx context.Context, dir string, proj *project.File, plan *releaseplan.Plan, runners releaseBuildRunners, stream io.Writer) (headline string, err error) {
+	pb := releaseplan.PresetBuild{
+		Targets:     plan.Targets,
+		Env:         plan.Env,
+		Args:        plan.Args,
+		OutputDir:   plan.OutputDir,
+		CreditsPath: plan.CreditsPath,
+		Deliveries:  plan.Deliveries,
+	}
+	cleanup, err := releaseplan.PreparePresetBuild(dir, releaseplan.SettingsFromProject(proj).Assets, pb)
+	if err != nil {
+		return "Compile failed", fmt.Errorf("prepare preset build: %w", err)
+	}
+	buildErr := runners.cmd(ctx, slices.Clone(plan.Args), stream, stream)
+	cleanupErr := cleanup()
+	if buildErr != nil {
+		return "Compile failed", fmt.Errorf("nsgo build: %w", buildErr)
+	}
+	if cleanupErr != nil {
+		return "Compile failed", fmt.Errorf("cleanup preset build: %w", cleanupErr)
+	}
+	if _, err := releaseplan.ApplyDeliveries(plan); err != nil {
+		return "Asset delivery failed", err
+	}
+	return "", nil
 }
 
 func presetTargetsOrPlatform(p BuildPresetEntry) []string {

@@ -1192,6 +1192,12 @@ func (e *Editor) StartExportBuild(opts ExportBuildOptions) error {
 					fmt.Fprintf(stream, "wrote the credits of %d assets to %s\n", len(plan.Credits), name)
 				}
 			}
+			if runErr == nil {
+				// Lay out the built packages by each preset's delivery, as game release does.
+				if _, err := releaseplan.ApplyDeliveries(plan); err != nil {
+					runErr = err
+				}
+			}
 			stream.Flush()
 			if runErr != nil {
 				e.postExportUI(scope, func() {
