@@ -1008,7 +1008,9 @@ strings:
   buildRelease.miniAppID: AppID {appid} · {track}
   buildRelease.miniAppIDMissing: 'No AppID: set {key} in nsgo.yaml'
   buildRelease.miniDescLabel: Upload description
+  buildRelease.miniDescOneLine: The description must be one line.
   buildRelease.miniDescPlaceholder: 'Default: nsgo <version>'
+  buildRelease.miniDescTooLong: The description is {count} characters; WeChat and Douyin take at most {max}.
   buildRelease.miniPreviewScan: Scan in {app} to open the preview
   buildRelease.miniPreviewToggle: Preview instead of uploading
   buildRelease.neverInProjectFiles: Never written to project files

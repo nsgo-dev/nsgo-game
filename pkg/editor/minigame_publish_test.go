@@ -406,3 +406,52 @@ func TestExportBuildLaysOutAMiniGamesBuild(t *testing.T) {
 		t.Fatalf("export of a package over the delivery's main cap = %v, want the cap error", err)
 	}
 }
+
+// TestMiniUploadDescriptionFieldShowsWhatTheRowsCarry: the description field never shows text the mini game row will not upload. Reopening Review uploads empties it, as the rows start again without a description, and text over the limit is named under the field and blocks Confirm, so the row's last valid description is never uploaded in its place.
+func TestMiniUploadDescriptionFieldShowsWhatTheRowsCarry(t *testing.T) {
+	dir := writeMiniGameReleaseProject(t, "\n      targets: [minigame_wechat]", "name: Demo\nid: dev.example.demo\nversion: 1.0.0\nminigame:\n  appid:\n    wechat: "+testWeChatGameAppID+"\n")
+	ed := openMiniGameReleaseEditor(t, dir, keychain.NewMemory())
+	uploads := 0
+	ed.ReleaseUploader = editor.ReleaseUploaderFunc(func(context.Context, editor.ReleaseUploadRequest, func(editor.ReleaseUploadProgress)) (editor.ReleaseUploadResult, error) {
+		uploads++
+		return editor.ReleaseUploadResult{}, nil
+	})
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1440, 900))
+	app.Settle()
+
+	app.Type("id:build-upload-mini-desc", "New levels")
+	app.Settle()
+	if it := miniGameItem(t, ed); it.Description != "New levels" {
+		t.Fatalf("row description after typing = %q", it.Description)
+	}
+
+	ed.CloseReviewUploads()
+	app.Settle()
+	if err := ed.ReviewReleaseUploads(); err != nil {
+		t.Fatal(err)
+	}
+	app.Settle()
+	if got, it := app.Find("id:build-upload-mini-desc").Text, miniGameItem(t, ed); got != "" || it.Description != "" {
+		t.Fatalf("reopened review: field %q, row description %q, want both empty", got, it.Description)
+	}
+
+	app.Type("id:build-upload-mini-desc", strings.Repeat("关", 201))
+	app.Settle()
+	if !app.Exists("id:build-upload-mini-desc-error") {
+		t.Fatal("201 characters show no error under the field")
+	}
+	// Typed a character at a time, the row kept the last description that fit.
+	if it := miniGameItem(t, ed); it.Description != strings.Repeat("关", 200) {
+		t.Fatalf("row description with over-long text in the field = %q, want the 200 characters that fit", it.Description)
+	}
+	app.Press("id:build-review-uploads-confirm")
+	app.Settle()
+	if err := ed.WaitReleaseUpload(); err != nil {
+		t.Fatal(err)
+	}
+	if uploads != 0 {
+		t.Fatalf("Confirm uploaded %d times with an over-long description in the field", uploads)
+	}
+}

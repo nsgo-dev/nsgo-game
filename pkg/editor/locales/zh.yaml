@@ -1008,7 +1008,9 @@ strings:
   buildRelease.miniAppID: AppID {appid} · {track}
   buildRelease.miniAppIDMissing: 缺少 AppID：请在 nsgo.yaml 中设置 {key}
   buildRelease.miniDescLabel: 上传说明
+  buildRelease.miniDescOneLine: 说明只能写一行。
   buildRelease.miniDescPlaceholder: 默认：nsgo <版本号>
+  buildRelease.miniDescTooLong: 说明有 {count} 个字，微信和抖音最多 {max} 个字。
   buildRelease.miniPreviewScan: 用{app}扫码打开预览
   buildRelease.miniPreviewToggle: 预览而不上传
   buildRelease.neverInProjectFiles: 绝不写入项目文件

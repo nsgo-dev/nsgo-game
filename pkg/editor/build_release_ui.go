@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/game/internal/releaseplan"
 	"github.com/nsgo-dev/game/pkg/editor/internal/qrcode"
@@ -2563,11 +2564,18 @@ func buildReleaseReviewUploadsOverlay(cx *core.Scope, ed *Editor, brRev *core.Me
 		_ = brRev.Get()
 		return slices.ContainsFunc(ed.BuildReleaseSnapshot().UploadReview.Items, func(it ReleaseUploadItem) bool { return isMiniPublishDestination(it.Destination) })
 	})
+	// miniDescProblem is why the typed description cannot be sent, shown under the field and blocking Confirm, so the field never shows text the rows do not carry.
+	miniDescProblem := core.NewMemo(cx, func() string {
+		if !hasMini.Get() {
+			return ""
+		}
+		return miniUploadDescriptionProblem(ed, miniDesc.Get())
+	})
 	miniDescNode := core.Dynamic(func(cx *core.Scope) core.Node {
 		if !hasMini.Get() {
 			return nil
 		}
-		return buildMiniUploadDescription(cx, ed, miniDesc)
+		return buildMiniUploadDescription(cx, ed, miniDesc, miniDescProblem)
 	})
 
 	reviewOpen := core.NewMemo(cx, func() bool {
@@ -2582,16 +2590,27 @@ func buildReleaseReviewUploadsOverlay(cx *core.Scope, ed *Editor, brRev *core.Me
 
 	// Scrub typed secret/account state whenever the keychain drawer or Review uploads closes
 	// (including programmatic CloseReviewUploads or Play/project switch).
+	// The description field starts each review from what its mini rows carry, as ReviewReleaseUploads rebuilds them, and is emptied when the review closes.
+	wasOpen := false
 	cx.Effect(func() {
 		open := reviewOpen.Get()
 		kcOpen := keychainOpen.Get()
 		cx.Untrack(func() {
+			if open && !wasOpen {
+				if d := reviewMiniUploadDescription(ed); miniDesc.GetUntracked() != d {
+					miniDesc.Set(d)
+				}
+			}
+			wasOpen = open
 			if !open {
 				if kcSecret.GetUntracked() != "" {
 					kcSecret.Set("")
 				}
 				if kcAccount.GetUntracked() != "" {
 					kcAccount.Set("")
+				}
+				if miniDesc.GetUntracked() != "" {
+					miniDesc.Set("")
 				}
 			} else if !kcOpen {
 				if kcSecret.GetUntracked() != "" {
@@ -2916,7 +2935,7 @@ func buildReleaseReviewUploadsOverlay(cx *core.Scope, ed *Editor, brRev *core.Me
 		if rev.Running {
 			confirmLabel = ed.T("buildRelease.uploading")
 		}
-		canConfirm := !rev.Running && rev.SessionID != 0 && selectedCount > 0
+		canConfirm := !rev.Running && rev.SessionID != 0 && selectedCount > 0 && miniDescProblem.Get() == ""
 		confirmBg := cur.Accent.Fg
 		confirmFg := cur.Accent.OnFill
 		if !canConfirm {
@@ -3089,16 +3108,41 @@ func buildMiniUploadControls(p theme.Palette, ed *Editor, it ReleaseUploadItem, 
 	}
 }
 
-// buildMiniUploadDescription is Review uploads' description field for its mini program and mini game rows (SetReleaseUploadDescription), outside the rows so typing does not rebuild it: desc holds what was typed for this review.
-func buildMiniUploadDescription(cx *core.Scope, ed *Editor, desc *core.Signal[string]) core.Node {
+// reviewMiniUploadDescription is the description Review uploads' mini program and mini game rows carry, "" when they carry none.
+func reviewMiniUploadDescription(ed *Editor) string {
+	for _, it := range ed.BuildReleaseSnapshot().UploadReview.Items {
+		if isMiniPublishDestination(it.Destination) {
+			return it.Description
+		}
+	}
+	return ""
+}
+
+// miniUploadDescriptionProblem is why desc cannot be sent as a mini program or mini game upload description (validateMiniPublishDescription), in the editor's language, or "" when it can.
+func miniUploadDescriptionProblem(ed *Editor, desc string) string {
+	desc = strings.TrimSpace(desc)
+	if validateMiniPublishDescription(desc) == nil {
+		return ""
+	}
+	if n := utf8.RuneCountInString(desc); n > maxMiniPublishDescription {
+		return ed.T("buildRelease.miniDescTooLong", l10n.Param("count", n), l10n.Param("max", maxMiniPublishDescription))
+	}
+	return ed.T("buildRelease.miniDescOneLine")
+}
+
+// buildMiniUploadDescription is Review uploads' description field for its mini program and mini game rows (SetReleaseUploadDescription), outside the rows so typing does not rebuild it: desc holds what was typed for this review, and problem why it cannot be sent, shown under the field while the rows keep their last valid description.
+func buildMiniUploadDescription(cx *core.Scope, ed *Editor, desc *core.Signal[string], problem *core.Memo[string]) core.Node {
 	cur := ed.Palette(cx)
-	return specInputField(cx, ed, ui.Input{
+	field := specInputField(cx, ed, ui.Input{
 		TestID:      "build-upload-mini-desc",
 		Label:       ed.T("buildRelease.miniDescLabel"),
 		Placeholder: ed.T("buildRelease.miniDescPlaceholder"),
 		Value:       desc.Get,
 		OnChange: func(v string) {
 			desc.Set(v)
+			if miniUploadDescriptionProblem(ed, v) != "" {
+				return
+			}
 			for _, it := range ed.BuildReleaseSnapshot().UploadReview.Items {
 				if isMiniPublishDestination(it.Destination) {
 					ed.report(ed.SetReleaseUploadDescription(it.Platform, v))
@@ -3116,6 +3160,21 @@ func buildMiniUploadDescription(cx *core.Scope, ed *Editor, desc *core.Signal[st
 			FontSize:     12,
 		},
 	})
+	problemNode := core.Dynamic(func(cx *core.Scope) core.Node {
+		msg := problem.Get()
+		if msg == "" {
+			return nil
+		}
+		return core.Text{
+			TestID:  "build-upload-mini-desc-error",
+			Content: msg,
+			Style:   core.Style{FontSize: 11.5, Color: ed.Palette(cx).Removed.Fg},
+		}
+	})
+	return core.View{
+		Style:    core.Style{Gap: 4},
+		Children: []core.Node{field, problemNode},
+	}
 }
 
 func keychainAccountPlaceholder(dest PublishDestination) string {
