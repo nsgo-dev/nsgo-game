@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,7 +44,7 @@ type PublishStep struct {
 	Scope PublishStepScope `yaml:"scope"`
 }
 
-// PublishUpload records the artifact most recently uploaded to a destination.
+// PublishUpload records the artifact most recently uploaded to a destination. ArtifactSHA is the SHA-256 of the artifact file, or for a directory artifact (a mini game's or mini program's release directory) of its file list, as artifactSHA256 computes it.
 type PublishUpload struct {
 	Version      string `yaml:"version"`
 	BuildNumber  string `yaml:"buildNumber,omitempty"`
@@ -167,7 +169,7 @@ func (r *PublishRecord) RecordUpload(version, build, artifactName, artifactPath,
 	if r == nil {
 		return errors.New("editor: nil publish record")
 	}
-	sum, err := sha256File(artifactPath)
+	sum, err := artifactSHA256(artifactPath)
 	if err != nil {
 		return err
 	}
@@ -257,6 +259,45 @@ func (r PublishRecord) Status() PublishStatusReport {
 }
 
 // sha256File streams path through SHA-256 so a multi-gigabyte artifact is never held in memory.
+// artifactSHA256 is sha256File of a file artifact. For a directory it is the SHA-256 of one line per regular file, in byte order of their slash-separated paths relative to the directory: the path, a tab, and the file's sha256File. Symlinks are skipped, as dirSizeBytes skips them, so the digest covers what the size counts.
+func artifactSHA256(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return sha256File(path)
+	}
+	var lines []string
+	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(path, p)
+		if err != nil {
+			return err
+		}
+		sum, err := sha256File(p)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, filepath.ToSlash(rel)+"\t"+sum+"\n")
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	slices.Sort(lines)
+	h := sha256.New()
+	for _, line := range lines {
+		io.WriteString(h, line)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 func sha256File(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {

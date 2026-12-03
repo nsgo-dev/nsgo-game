@@ -153,3 +153,47 @@ func TestDefaultUploaderPicksUpThePreviewQRCode(t *testing.T) {
 		t.Fatal("a preview without a file:// URL passed")
 	}
 }
+
+// TestArtifactSHA256OfAReleaseDirectory: a mini game's artifact is its release directory, whose digest depends on its files' paths and contents and on nothing else.
+func TestArtifactSHA256OfAReleaseDirectory(t *testing.T) {
+	write := func(root string, files map[string]string) {
+		for rel, body := range files {
+			p := filepath.Join(root, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	files := map[string]string{"game.js": "x", "game.json": "{}", "subpackages/a/resources/m": "level"}
+	a, b := t.TempDir(), t.TempDir()
+	write(a, files)
+	write(b, files)
+	if err := os.MkdirAll(filepath.Join(b, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sumA, err := artifactSHA256(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sumB, err := artifactSHA256(b); err != nil || sumB != sumA {
+		t.Fatalf("same files, different digests: %s, %s (%v)", sumA, sumB, err)
+	}
+	write(b, map[string]string{"subpackages/a/resources/m": "level2"})
+	if sumB, _ := artifactSHA256(b); sumB == sumA {
+		t.Fatal("a changed file kept the digest")
+	}
+	write(a, map[string]string{"game.json": "", "subpackages/a/resources/m": ""})
+	if err := os.Rename(filepath.Join(a, "game.js"), filepath.Join(a, "main.js")); err != nil {
+		t.Fatal(err)
+	}
+	if sum, _ := artifactSHA256(a); sum == sumA {
+		t.Fatal("a renamed file kept the digest")
+	}
+	file := filepath.Join(a, "main.js")
+	if sum, err := artifactSHA256(file); err != nil || sum != "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881" {
+		t.Fatalf("file digest = %s, %v", sum, err)
+	}
+}

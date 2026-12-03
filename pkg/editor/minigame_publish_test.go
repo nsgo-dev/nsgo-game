@@ -127,6 +127,14 @@ func TestMiniGamePresetPublishesItsReleaseDirectory(t *testing.T) {
 // TestMiniGameUploadChecksThenUploadsWithoutAKey: with no key in the keychain a mini game still uploads, as nsgo publish miniprogram then drives the logged-in developer tool, and the upload follows a -check run and carries the description.
 func TestMiniGameUploadChecksThenUploadsWithoutAKey(t *testing.T) {
 	dir := writeMiniGameReleaseProject(t, "\n      targets: [minigame_wechat]", "name: Demo\nid: dev.example.demo\nversion: 1.0.0\nminigame:\n  appid:\n    wechat: "+testWeChatGameAppID+"\n")
+	// The record hashes the release directory nsgo build would have written.
+	built := filepath.Join(dir, "dist", "releases", "minigame", "wechat")
+	if err := os.MkdirAll(built, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(built, "game.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ed := openMiniGameReleaseEditor(t, dir, keychain.NewMemory())
 	if err := ed.SetReleaseUploadDescription("minigame", "  New levels  "); err != nil {
 		t.Fatal(err)
@@ -161,7 +169,7 @@ func TestMiniGameUploadChecksThenUploadsWithoutAKey(t *testing.T) {
 		t.Fatalf("item after upload = %+v", it)
 	}
 	if _, err := os.Stat(editor.PublishRecordPath(dir, editor.PublishDestWeChatGame)); err != nil {
-		t.Fatalf("the upload left no publish record: %v", err)
+		t.Fatalf("the upload left no publish record (item %+v): %v", miniGameItem(t, ed), err)
 	}
 }
 
