@@ -466,6 +466,18 @@
             "maximum": 3.4028234663852886e+38
           }
         },
+        "distance": {
+          "description": "Distance is the starting arc-length position for a \"splineik\" clip.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "toDistance": {
+          "description": "ToDistance is the ending arc-length position for a \"splineik\" clip.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
         "cutscene": {
           "description": "Cutscene is the project-relative path to a nested timeline cutscene file played by a \"control\" track clip.",
           "type": "string"
@@ -579,7 +591,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "Kind selects what the track drives: \"camera\", \"actor\", \"dialogue\", \"sound\", \"music\", \"signal\", \"activation\", \"animation\", \"control\", \"ik\" or a registered \"<namespace>.<name>\" track kind.",
+          "description": "Kind selects what the track drives: \"camera\", \"actor\", \"dialogue\", \"sound\", \"music\", \"signal\", \"activation\", \"animation\", \"control\", \"ik\", \"splineik\" or a registered \"<namespace>.<name>\" track kind.",
           "type": "string",
           "minLength": 1
         },
@@ -604,6 +616,13 @@
           "type": "array",
           "items": {
             "$ref": "#/definitions/IKLimit"
+          }
+        },
+        "chain": {
+          "description": "Chain lists the direct-child scene object IDs posed by a \"splineik\" track.",
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         },
         "group": {

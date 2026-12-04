@@ -60,6 +60,32 @@ func TestParseReadsTimelineFixture(t *testing.T) {
 	}
 }
 
+func TestSplineIKTrackRoundTripAndValidation(t *testing.T) {
+	valid := []byte("version: 2\nkind: timeline\nlength: 2s\ntracks:\n  - kind: splineik\n    chain: [root, joint, tip]\n    clips:\n      - start: 0s\n        duration: 2s\n        path: curve\n        distance: 0\n        toDistance: 0.8\n")
+	c, err := cutscene.Parse(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Tracks[0].Kind != cutscene.TrackSplineIK || len(c.Tracks[0].Chain) != 3 {
+		t.Fatalf("track = %#v", c.Tracks[0])
+	}
+	out, err := cutscene.Encode(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cutscene.Parse(out); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		"version: 2\nkind: timeline\nlength: 1s\ntracks:\n  - kind: splineik\n    chain: [root]\n",
+		"version: 2\nkind: timeline\nlength: 1s\ntracks:\n  - kind: splineik\n    chain: [root, tip]\n    clips: [{start: 0s, duration: 1s}]\n",
+	} {
+		if _, err := cutscene.Parse([]byte(bad)); err == nil {
+			t.Fatal("accepted invalid splineik")
+		}
+	}
+}
+
 func TestEncodeRoundTripsUnchanged(t *testing.T) {
 	for _, text := range []string{
 		intro,

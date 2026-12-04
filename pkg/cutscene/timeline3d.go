@@ -145,6 +145,28 @@ type path3DCurve struct {
 	closed bool
 }
 
+func (c *path3DCurve) Length() float32 {
+	if c == nil {
+		return 0
+	}
+	return c.total
+}
+func (c *path3DCurve) PointAtDistance(dist float32) math3d.Vec3 {
+	if c == nil || len(c.segs) == 0 {
+		return math3d.Vec3{}
+	}
+	i, local := c.locateDist(dist)
+	return c.segs[i].PointAtDistance(local)
+}
+func (c *path3DCurve) TangentAtDistance(dist float32) math3d.Vec3 {
+	if c == nil || len(c.segs) == 0 {
+		return math3d.Vec3Forward()
+	}
+	i, local := c.locateDist(dist)
+	return c.segs[i].TangentAtDistance(local)
+}
+func (c *path3DCurve) Closed() bool { return c != nil && c.closed }
+
 func newPath3DCurve(doc *sceneformat.Path3DDoc, xform math3d.Mat4) (*path3DCurve, error) {
 	if doc == nil || len(doc.Points) < 2 {
 		return nil, errors.New("cutscene: Path3D requires at least 2 points")

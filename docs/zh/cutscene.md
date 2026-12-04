@@ -236,6 +236,10 @@ tracks:
 - 没有 `limits` 时，目标在够得着的范围内，`end` 在绘制出的场景中落在目标上；够不着时链条完全伸直并指向目标。骨骼长度始终不变。链条在 `upper` 父对象的空间中、用场景绘制所用的矩阵求解，因此祖先可以有任意缩放（包括非均匀缩放），`lower` 与 `end` 也可以；`upper` 自身的各轴缩放必须相同。播放期间由 actor 或 animation 轨道把 `upper` 缩放为非均匀时不会被检查出来，`end` 会偏离目标。
 - `ik` 轨道与 `move3d` 一样只用于 3D。`Parse` 拒绝缺少 `upper`、`lower` 或 `end`、关节重复或带有轨道级 `target` 的轨道，也拒绝没有恰好一个 `target` 或 `targetPos`、缺少 `pole` 或含非有限坐标的片段；还拒绝 `joint` 不是该轨道的 `upper` 或 `lower`、或与另一项重复的限制，为零或非有限的 `axis`，缺少或非有限的 `max`，超出上述范围的铰链角度，带 `min` 的摆动锥，以及其他类型轨道上的 `limits`。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的对象、关节并非依次为前一个子对象的链条、缩放非均匀的 `upper`，以及属于该链条或位于其下方的 `target`。
 
+### 3D 样条 IK 轨道
+
+`kind: splineik` 轨道把由直接子对象组成的场景对象链条贴合到 `Path3D`。`distance` 与可选的 `toDistance` 让链条沿路径滑动，`easeIn` 与 `easeOut` 混合旋转。路径适配器向确定性的 `anim3d.SolveSplineIK` 求解器提供弧长、点和切线。
+
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
 ```yaml
