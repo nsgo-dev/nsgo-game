@@ -50,6 +50,8 @@ var physicsBody3DKinds = []string{"static", "kinematic", "dynamic", "trigger"}
 var physicsShapes2D = []string{"box", "circle", "sprite", "capsule", "segment"}
 var physicsShapes3D = []string{"box", "sphere", "capsule", "cylinder", "convex", "trimesh", "heightfield"}
 var physicsTriggerShapes3D = []string{"box", "sphere", "capsule", "cylinder", "convex"}
+var physicsAreaModes = []string{"none", "combine", "replace", "add"}
+var physicsGravityFalloffs = []string{"none", "linear", "inverse", "inverseSquare"}
 
 // PhysicsComponentNames returns the names of all built-in physics component types in canonical order.
 func PhysicsComponentNames() []string {
@@ -246,6 +248,28 @@ func Trigger3DComponent() ComponentType {
 			{Name: "maxVertices", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxHullVertices), Step: 8, Doc: "Maximum vertex count for convex hull triggers (0 uses physics3d.DefaultHullVertices)."},
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty matches all)."},
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this trigger detects (empty matches all)."},
+			{Name: "areaPriority", Kind: FieldInt, Default: 0, Doc: "Priority of this area volume over overlapping trigger areas."},
+			{Name: "gravityMode", Kind: FieldString, Default: "none", Enum: physicsAreaModes, Doc: `Gravity override mode: "none", "combine", "replace", or "add".`},
+			{Name: "gravityX", Kind: FieldFloat, Default: 0.0, Doc: "Directional gravity acceleration along X."},
+			{Name: "gravityY", Kind: FieldFloat, Default: 0.0, Doc: "Directional gravity acceleration along Y."},
+			{Name: "gravityZ", Kind: FieldFloat, Default: 0.0, Doc: "Directional gravity acceleration along Z."},
+			{Name: "pointGravity", Kind: FieldBool, Default: false, Doc: "Use radial gravity toward gravityPoint instead of directional gravity."},
+			{Name: "gravityPointX", Kind: FieldFloat, Default: 0.0, Doc: "Local X coordinate of the point-gravity centre."},
+			{Name: "gravityPointY", Kind: FieldFloat, Default: 0.0, Doc: "Local Y coordinate of the point-gravity centre."},
+			{Name: "gravityPointZ", Kind: FieldFloat, Default: 0.0, Doc: "Local Z coordinate of the point-gravity centre."},
+			{Name: "gravityStrength", Kind: FieldFloat, Default: 0.0, Doc: "Point-gravity acceleration magnitude. Negative values repel."},
+			{Name: "gravityFalloff", Kind: FieldString, Default: "none", Enum: physicsGravityFalloffs, Doc: `Point-gravity falloff: "none", "linear", "inverse", or "inverseSquare".`},
+			{Name: "gravityUnitDistance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Reference distance for inverse falloff, or linear cutoff radius (0 uses the shape radius)."},
+			{Name: "linearDampingMode", Kind: FieldString, Default: "none", Enum: physicsAreaModes, Doc: `Linear damping override mode: "none", "combine", "replace", or "add".`},
+			{Name: "linearDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Linear damping coefficient in this area."},
+			{Name: "angularDampingMode", Kind: FieldString, Default: "none", Enum: physicsAreaModes, Doc: `Angular damping override mode: "none", "combine", "replace", or "add".`},
+			{Name: "angularDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Angular damping coefficient in this area."},
+			{Name: "fluidDensity", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Fluid density for buoyancy in this area."},
+			{Name: "fluidLinearDrag", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Linear fluid drag coefficient in this area."},
+			{Name: "fluidAngularDrag", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Angular fluid drag coefficient in this area."},
+			{Name: "fluidVelocityX", Kind: FieldFloat, Default: 0.0, Doc: "Fluid flow velocity along X."},
+			{Name: "fluidVelocityY", Kind: FieldFloat, Default: 0.0, Doc: "Fluid flow velocity along Y."},
+			{Name: "fluidVelocityZ", Kind: FieldFloat, Default: 0.0, Doc: "Fluid flow velocity along Z."},
 		},
 		Events: []Event{
 			{Name: "enter", Doc: "Emitted when a matching body enters this trigger."},
@@ -1279,6 +1303,7 @@ func (ps *PhysicsScene) buildObject3D(
 		tb.Layer = layerMask
 		tb.Mask = maskBits
 		tb.IsTrigger = true
+		tb.Area = areaSettings3D(resolved, world)
 		stored := ps.World3D.AddBody(tb)
 		ps.Bodies3D[o.ID] = stored
 		ps.bodyID3D[stored.ID] = o.ID
@@ -1439,6 +1464,55 @@ func (ps *PhysicsScene) buildObject3D(
 		triggerComp: trigComp,
 	})
 	return nil
+}
+
+func areaSettings3D(resolved map[string]any, world math3d.Transform) physics3d.AreaSettings {
+	area := physics3d.AreaSettings{
+		Priority:            int(resolved["areaPriority"].(int)),
+		GravityMode:         areaOverrideMode(resolved["gravityMode"].(string)),
+		Gravity:             physics3d.Vec3{X: float32(resolved["gravityX"].(float64)), Y: float32(resolved["gravityY"].(float64)), Z: float32(resolved["gravityZ"].(float64))},
+		PointGravity:        resolved["pointGravity"].(bool),
+		GravityStrength:     float32(resolved["gravityStrength"].(float64)),
+		GravityFalloff:      gravityFalloff(resolved["gravityFalloff"].(string)),
+		GravityUnitDistance: float32(resolved["gravityUnitDistance"].(float64)),
+		LinearDampingMode:   areaOverrideMode(resolved["linearDampingMode"].(string)),
+		LinearDamping:       float32(resolved["linearDamping"].(float64)),
+		AngularDampingMode:  areaOverrideMode(resolved["angularDampingMode"].(string)),
+		AngularDamping:      float32(resolved["angularDamping"].(float64)),
+		FluidDensity:        float32(resolved["fluidDensity"].(float64)),
+		FluidLinearDrag:     float32(resolved["fluidLinearDrag"].(float64)),
+		FluidAngularDrag:    float32(resolved["fluidAngularDrag"].(float64)),
+		FluidVelocity:       physics3d.Vec3{X: float32(resolved["fluidVelocityX"].(float64)), Y: float32(resolved["fluidVelocityY"].(float64)), Z: float32(resolved["fluidVelocityZ"].(float64))},
+	}
+	point := world.TransformPoint(math3d.Vec3{X: float32(resolved["gravityPointX"].(float64)), Y: float32(resolved["gravityPointY"].(float64)), Z: float32(resolved["gravityPointZ"].(float64))})
+	area.GravityPoint = physics3d.Vec3{X: point.X, Y: point.Y, Z: point.Z}
+	return area
+}
+
+func areaOverrideMode(value string) physics3d.AreaOverrideMode {
+	switch value {
+	case "combine":
+		return physics3d.AreaOverrideCombine
+	case "replace":
+		return physics3d.AreaOverrideReplace
+	case "add":
+		return physics3d.AreaOverrideAdd
+	default:
+		return physics3d.AreaOverrideNone
+	}
+}
+
+func gravityFalloff(value string) physics3d.GravityFalloff {
+	switch value {
+	case "linear":
+		return physics3d.GravityFalloffLinear
+	case "inverse":
+		return physics3d.GravityFalloffInverse
+	case "inverseSquare":
+		return physics3d.GravityFalloffInverseSquare
+	default:
+		return physics3d.GravityFalloffNone
+	}
 }
 
 func body3DMaterialPath(objID string, resolved map[string]any) (string, error) {

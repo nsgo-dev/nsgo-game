@@ -26,6 +26,68 @@ func testPhysicsLayers(t *testing.T) *sceneformat.PhysicsLayerTable {
 	})
 }
 
+func TestTrigger3DAreaSettingsFromScene(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: 2,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "area", X: 10, Y: 2, PosZ: -3, Rotation: float32(math.Pi / 2),
+				Components: map[string]any{"trigger3d": map[string]any{
+					"version": 1, "shape": "box", "width": 4.0, "height": 4.0, "depth": 4.0,
+					"areaPriority": 7,
+					"gravityMode":  "replace", "gravityX": 1.0, "gravityY": 2.0, "gravityZ": 3.0,
+					"pointGravity": true, "gravityPointX": 1.0, "gravityPointY": 2.0, "gravityPointZ": 0.0,
+					"gravityStrength": 9.8, "gravityFalloff": "inverseSquare", "gravityUnitDistance": 2.0,
+					"linearDampingMode": "add", "linearDamping": 0.4,
+					"angularDampingMode": "combine", "angularDamping": 0.2,
+					"fluidDensity": 1000.0, "fluidLinearDrag": 3.0, "fluidAngularDrag": 4.0,
+					"fluidVelocityX": 5.0, "fluidVelocityY": 6.0, "fluidVelocityZ": 7.0,
+				}},
+			}},
+		}},
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	area := ps.Bodies3D["area"]
+	if area == nil || !area.IsTrigger {
+		t.Fatalf("area trigger missing: %+v", area)
+	}
+	if area.Area.Priority != 7 || area.Area.GravityMode != physics3d.AreaOverrideReplace || area.Area.Gravity != (physics3d.Vec3{X: 1, Y: 2, Z: 3}) {
+		t.Fatalf("gravity area not mapped: %+v", area.Area)
+	}
+	if !area.Area.PointGravity || area.Area.GravityFalloff != physics3d.GravityFalloffInverseSquare || area.Area.GravityStrength != 9.8 || area.Area.GravityUnitDistance != 2 {
+		t.Fatalf("point gravity not mapped: %+v", area.Area)
+	}
+	if area.Area.GravityPoint.Dist(physics3d.Vec3{X: 11, Y: 4, Z: -3}) > 1e-5 {
+		t.Fatalf("local point was not transformed to world space: %+v", area.Area.GravityPoint)
+	}
+	if area.Area.LinearDampingMode != physics3d.AreaOverrideAdd || area.Area.LinearDamping != 0.4 || area.Area.AngularDampingMode != physics3d.AreaOverrideCombine || area.Area.AngularDamping != 0.2 {
+		t.Fatalf("damping area not mapped: %+v", area.Area)
+	}
+	if area.Area.FluidDensity != 1000 || area.Area.FluidLinearDrag != 3 || area.Area.FluidAngularDrag != 4 || area.Area.FluidVelocity != (physics3d.Vec3{X: 5, Y: 6, Z: 7}) {
+		t.Fatalf("fluid area not mapped: %+v", area.Area)
+	}
+}
+
+func TestTrigger3DAreaFieldsValidate(t *testing.T) {
+	reg := sceneformat.PhysicsComponentRegistry()
+	for _, field := range []string{"linearDamping", "angularDamping", "fluidDensity", "fluidLinearDrag", "fluidAngularDrag", "gravityUnitDistance"} {
+		if err := reg.CheckComponent("trigger3d", map[string]any{field: -1.0}); err == nil {
+			t.Errorf("trigger3d.%s accepted a negative value", field)
+		}
+	}
+	if err := reg.CheckComponent("trigger3d", map[string]any{"gravityMode": "invalid"}); err == nil {
+		t.Error("trigger3d.gravityMode accepted an unknown enum value")
+	}
+}
+
 const canonicalPhysicsSceneYAML = `# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
 version: 2
 name: Physics Arena
