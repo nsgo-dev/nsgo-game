@@ -334,10 +334,6 @@ type ReleaseUploadItem struct {
 	AppID string `json:"appId,omitempty"`
 	// Description is the upload's description for a mini program or mini game destination, at most 200 characters (SetReleaseUploadDescription); empty lets nsgo publish miniprogram use "nsgo <version>".
 	Description string `json:"description,omitempty"`
-	// PreviewOnly makes a mini program or mini game row preview instead of uploading when the person confirms (SetReleaseUploadPreview): the vendor tool uploads a preview and writes its QR code, which PreviewImage then names.
-	PreviewOnly bool `json:"previewOnly,omitempty"`
-	// PreviewImage is the absolute path of the QR code PNG of the row's last preview, which nsgo publish miniprogram -preview printed as a file:// URL.
-	PreviewImage string `json:"previewImage,omitempty"`
 }
 
 // ReleaseUploadReviewSnapshot is a thread-safe value copy of the Review uploads confirmation dialog state.
@@ -372,16 +368,12 @@ type ReleaseUploadRequest struct {
 	Credential       PublishCredential
 	// AppID is the mini program AppID from nsgo.yaml for a WeChat or Douyin destination, empty otherwise.
 	AppID string
-	// Description is -desc for a mini program or mini game destination; empty leaves nsgo publish miniprogram's default.
-	Description string
-	// MiniProgramAction is the legacy preview selector used by the editor preview workflow.
+	// MiniProgramAction is what a mini program or mini game request asks nsgo publish miniprogram to do: MiniProgramUpload, the zero value, MiniProgramPreview or MiniProgramCheck.
 	MiniProgramAction MiniProgramAction
-	// Preview, for a mini program or mini game destination, previews instead of uploading, writing the QR code to this PNG path (-preview).
-	Preview string
-	// PreviewQRPath is the QR destination used by the preview workflow.
+	// Description is a mini program or mini game upload's or preview's description (-desc), at most MaxMiniProgramDescriptionLen characters; empty leaves nsgo publish miniprogram's default, "nsgo <version>".
+	Description string
+	// PreviewQRPath is where a MiniProgramPreview request writes the vendor's PNG QR image (-preview).
 	PreviewQRPath string
-	// Check, for a mini program or mini game destination, runs only nsgo publish miniprogram -check: the tool, its login or the upload key, the AppID and WeChat's IP allowlist.
-	Check bool
 }
 
 // ReleaseUploadProgress reports incremental upload progress for one artifact.
@@ -397,8 +389,6 @@ type ReleaseUploadResult struct {
 	Version     string
 	URL         string
 	Message     string
-	// PreviewImage is the QR code PNG a preview wrote, from the file:// URL nsgo publish miniprogram -preview prints.
-	PreviewImage string
 	// QRExpiresAt is when a mini program preview's QR image stops working, when the tool reports it.
 	QRExpiresAt time.Time
 }
@@ -1127,6 +1117,7 @@ func (e *Editor) DeletePublishCredential(dest PublishDestination) error {
 	}
 	e.buildRelease.rev++
 	e.buildRelease.mu.Unlock()
+	e.replaceMiniProgramKey(dest)
 	e.notify()
 	return nil
 }
@@ -1258,40 +1249,6 @@ func (e *Editor) SetReleaseUploadDestination(platform string, dest PublishDestin
 	e.buildRelease.mu.Unlock()
 	e.notify()
 	return nil
-}
-
-// SetReleaseUploadPreview makes a mini program or mini game row preview instead of upload when the person confirms Review uploads: the vendor tool uploads a preview build and writes its QR code, which the row then shows for a phone to scan. A preview is not recorded as a release.
-func (e *Editor) SetReleaseUploadPreview(platform string, preview bool) error {
-	return e.editMiniUploadItem(platform, func(it *ReleaseUploadItem) { it.PreviewOnly = preview })
-}
-
-// editMiniUploadItem applies edit to the Review uploads row for platform, refusing while uploads run and for a row that is not a mini program or mini game destination.
-func (e *Editor) editMiniUploadItem(platform string, edit func(*ReleaseUploadItem)) error {
-	if e == nil {
-		return ErrNoProject
-	}
-	e.buildRelease.mu.Lock()
-	if e.buildRelease.uploadReview.run != nil {
-		e.buildRelease.mu.Unlock()
-		return ErrReleaseUploadRunning
-	}
-	for i := range e.buildRelease.uploadReview.items {
-		it := &e.buildRelease.uploadReview.items[i]
-		if it.Platform != platform {
-			continue
-		}
-		if !isMiniPublishDestination(it.Destination) {
-			e.buildRelease.mu.Unlock()
-			return fmt.Errorf("editor: %s is not a mini program or mini game destination", it.Destination.DisplayName())
-		}
-		edit(it)
-		e.buildRelease.rev++
-		e.buildRelease.mu.Unlock()
-		e.notify()
-		return nil
-	}
-	e.buildRelease.mu.Unlock()
-	return fmt.Errorf("editor: upload item for platform %q not found", platform)
 }
 
 // StartReleaseUpload unconditionally refuses to upload directly without confirmation in Review uploads.
@@ -1735,10 +1692,11 @@ func (e *Editor) executeConfirmedReleaseUploads(
 		}
 		if provider, ok := miniProgramProvider(item.Destination); ok {
 			if err := ValidateMiniProgramPreflight(MiniProgramPreflight{
-				Provider:  provider,
-				AppID:     item.AppID,
-				Version:   item.Version,
-				UploadKey: secret,
+				Provider:    provider,
+				AppID:       item.AppID,
+				Version:     item.Version,
+				Description: item.Description,
+				UploadKey:   secret,
 			}); err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -1774,43 +1732,11 @@ func (e *Editor) executeConfirmedReleaseUploads(
 				Secret:      secret,
 			},
 		}
-		if target, ok := miniPublishTarget(item.Destination); ok {
-			if item.PreviewOnly {
-				req.Preview = miniPreviewPath(projectDir, outputDir, target)
-			} else if e.ReleaseUploader == nil {
-				// Ask the vendor first whether this machine may upload at all (the key's IP allowlist on WeChat, the tool's login on Douyin), so a refusal names the fix before the package goes anywhere.
-				check := req
-				check.Check = true
-				e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
-					it.StatusMessage = "Checking that this machine may upload…"
-				})
-				notifyUI()
-				if _, cerr := uploader.Upload(ctx, check, func(ReleaseUploadProgress) {}); cerr != nil {
-					if ctx.Err() != nil {
-						e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
-							it.Status = UploadStatusCancelled
-							it.StatusMessage = "Cancelled"
-						})
-					} else {
-						if _, ok := miniPublishTarget(item.Destination); ok {
-							e.noteMiniProgramUploadFailure(item.Destination, miniKeyGen, cerr.Error())
-						}
-						if firstErr == nil {
-							firstErr = cerr
-						}
-						e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
-							it.Status = UploadStatusFailed
-							it.Err = cerr.Error()
-							it.StatusMessage = "Preflight failed"
-						})
-					}
-					notifyUI()
-					continue
-				}
-			}
-		}
-
+		_, mini := miniProgramProvider(item.Destination)
 		res, uerr := uploader.Upload(ctx, req, func(p ReleaseUploadProgress) {
+			if mini {
+				p.Message = scrubMiniProgramText(p.Message, []string{secret})
+			}
 			frac := clampUploadFraction(p.Fraction)
 			e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
 				it.Progress = frac
@@ -1822,15 +1748,16 @@ func (e *Editor) executeConfirmedReleaseUploads(
 		})
 
 		if uerr != nil {
-			if _, ok := miniPublishTarget(item.Destination); ok {
-				e.noteMiniProgramUploadFailure(item.Destination, miniKeyGen, uerr.Error())
-			}
 			if ctx.Err() != nil {
 				e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
 					it.Status = UploadStatusCancelled
 					it.StatusMessage = "Cancelled"
 				})
 			} else {
+				if mini {
+					uerr = errors.New(scrubMiniProgramText(uerr.Error(), []string{secret}))
+					e.noteMiniProgramUploadFailure(item.Destination, miniKeyGen, uerr.Error())
+				}
 				if firstErr == nil {
 					firstErr = uerr
 				}
@@ -1844,21 +1771,10 @@ func (e *Editor) executeConfirmedReleaseUploads(
 			continue
 		}
 
-		if req.Preview != "" {
-			// A preview is not a release: it is shown, not recorded.
-			uploadedCount++
-			e.updateUploadItemLocked(run, item.Platform, func(it *ReleaseUploadItem) {
-				it.Status = UploadStatusDone
-				it.Progress = 1
-				it.StatusMessage = "Previewed"
-				it.PreviewImage = res.PreviewImage
-				it.Err = ""
-			})
-			notifyUI()
-			continue
-		}
-
 		uploadedCount++
+		if mini {
+			e.clearMiniProgramKeyRejected(item.Destination)
+		}
 		msg := res.Message
 		if msg == "" {
 			msg = "Uploaded"
@@ -1968,6 +1884,14 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 	if err != nil {
 		return ReleaseUploadResult{}, err
 	}
+	redact := func(text string) string { return redactSecrets(text, secrets) }
+	_, mini := miniProgramProvider(req.Destination)
+	if mini {
+		redact = func(text string) string { return scrubMiniProgramText(text, secrets) }
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, miniProgramToolTimeout)
+		defer cancel()
+	}
 
 	bin, cmdArgs := resolveNSGoPublishCommand(projectDir, publishArgs)
 	cmd := exec.CommandContext(ctx, bin, cmdArgs...)
@@ -1982,7 +1906,7 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 		lastFrac    = 0.10
 		lastURL     string
 		lastMessage string
-		previewPNG  string
+		qrExpiresAt time.Time
 	)
 	const maxBufferedLines = 64
 
@@ -1991,8 +1915,13 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 		if cleaned == "" {
 			return
 		}
-		cleaned = redactSecrets(cleaned, secrets)
+		cleaned = redact(cleaned)
 		mu.Lock()
+		if mini {
+			if at, ok := parseMiniProgramQRExpiry(cleaned); ok {
+				qrExpiresAt = at
+			}
+		}
 		linesSeen++
 		if len(lines) >= maxBufferedLines {
 			copy(lines, lines[1:])
@@ -2002,11 +1931,6 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 		}
 		if u := extractPublishURL(cleaned); u != "" {
 			lastURL = u
-		}
-		if req.Preview != "" {
-			if p := previewImageFromLine(cleaned); p != "" {
-				previewPNG = p
-			}
 		}
 		lastMessage = cleaned
 		frac := lastFrac
@@ -2052,14 +1976,17 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 	capturedLines := slices.Clone(lines)
 	resultURL := lastURL
 	resultMsg := lastMessage
-	resultPreview := previewPNG
+	expiresAt := qrExpiresAt
 	mu.Unlock()
 
 	if runErr != nil {
 		if ctx.Err() != nil {
+			if mini && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return ReleaseUploadResult{}, fmt.Errorf("nsgo publish (%s): the developer tool did not finish within %s", req.DestinationLabel, miniProgramToolTimeout)
+			}
 			return ReleaseUploadResult{}, ctx.Err()
 		}
-		detail := formatPublishFailureMessage(capturedLines, runErr, secrets)
+		detail := redact(formatPublishFailureMessage(capturedLines, runErr, secrets))
 		return ReleaseUploadResult{}, fmt.Errorf("nsgo publish (%s): %s", req.DestinationLabel, detail)
 	}
 
@@ -2075,34 +2002,24 @@ func (defaultReleaseUploader) Upload(ctx context.Context, req ReleaseUploadReque
 			Message:  resultMsg,
 		})
 	}
-	if req.Preview != "" && resultPreview == "" {
-		return ReleaseUploadResult{}, fmt.Errorf("nsgo publish (%s): the preview printed no file:// URL of its QR code", req.DestinationLabel)
-	}
 	return ReleaseUploadResult{
-		Destination:  req.Destination,
-		Platform:     req.Platform,
-		Version:      req.Version,
-		URL:          resultURL,
-		Message:      resultMsg,
-		PreviewImage: resultPreview,
+		Destination: req.Destination,
+		Platform:    req.Platform,
+		Version:     req.Version,
+		URL:         resultURL,
+		Message:     resultMsg,
+		QRExpiresAt: expiresAt,
 	}, nil
 }
 
-// previewImageFromLine returns the local path of the file:// URL line nsgo publish miniprogram -preview prints for the QR code it wrote, or "" for any other line.
-func previewImageFromLine(line string) string {
-	if !strings.HasPrefix(line, "file://") || strings.ContainsAny(line, " \t") {
-		return ""
+// parseMiniProgramQRExpiry reads the line `nsgo publish miniprogram -preview` prints with the QR image's expiry, "expires <RFC 3339 time>".
+func parseMiniProgramQRExpiry(line string) (time.Time, bool) {
+	rest, ok := strings.CutPrefix(strings.ToLower(line), "expires ")
+	if !ok {
+		return time.Time{}, false
 	}
-	u, err := url.Parse(line)
-	if err != nil || u.Scheme != "file" || u.Path == "" || (u.Host != "" && u.Host != "localhost") {
-		return ""
-	}
-	p := u.Path
-	// A Windows path comes as /C:/..., which the drive letter needs without its leading slash.
-	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
-		p = p[1:]
-	}
-	return filepath.FromSlash(p)
+	at, err := time.Parse(time.RFC3339, strings.ToUpper(strings.TrimSpace(rest)))
+	return at, err == nil
 }
 
 func resolveNSGoPublishCommand(projectDir string, publishArgs []string) (string, []string) {
@@ -2230,25 +2147,30 @@ func buildNSGoPublishArgs(req ReleaseUploadRequest) ([]string, error) {
 		provider, _ := miniProgramProvider(req.Destination)
 		target, _ := miniPublishTarget(req.Destination)
 		version := strings.TrimSpace(req.Version)
-		if version == "" || strings.HasPrefix(version, "-") {
+		if !isMajorMinorPatch(version) {
 			return nil, fmt.Errorf("editor: invalid %s mini-program version %q", provider, req.Version)
 		}
 		args := []string{"publish", "miniprogram", "-target", target, "-version", version}
-		switch {
-		case req.Check && req.Preview != "":
-			return nil, errors.New("editor: a mini program check and preview run on their own")
-		case req.Check:
+		switch req.MiniProgramAction {
+		case MiniProgramCheck:
 			args = append(args, "-check")
-		default:
+		case MiniProgramPreview, MiniProgramUpload:
+			if err := ValidateMiniProgramDescription(req.Description); err != nil {
+				return nil, err
+			}
 			if desc := strings.TrimSpace(req.Description); desc != "" {
-				if err := validateMiniPublishDescription(desc); err != nil {
-					return nil, err
+				// The = form keeps a description that starts with a dash a value, not a flag.
+				args = append(args, "-desc="+desc)
+			}
+			if req.MiniProgramAction == MiniProgramPreview {
+				qr := strings.TrimSpace(req.PreviewQRPath)
+				if qr == "" {
+					return nil, fmt.Errorf("editor: a %s mini-program preview needs a QR image path", provider)
 				}
-				args = append(args, "-desc", desc)
+				args = append(args, "-preview="+projectRelativeArg(req.ProjectDir, qr))
 			}
-			if req.Preview != "" {
-				args = append(args, "-preview", safePositionalArg(projectRelativeArg(req.ProjectDir, req.Preview)))
-			}
+		default:
+			return nil, fmt.Errorf("editor: unknown mini-program action %q", req.MiniProgramAction)
 		}
 		if built := miniBuiltProject(req, target); built != "" {
 			args = append(args, safePositionalArg(projectRelativeArg(req.ProjectDir, built)))
@@ -2275,14 +2197,6 @@ func miniBuiltProject(req ReleaseUploadRequest, target string) string {
 		}
 	}
 	return ""
-}
-
-// miniPreviewPath is where a preview of target writes its QR code: beside the built project under releases/, as <kind>/<platform>-preview.png, so the image is never inside the package it previews.
-func miniPreviewPath(projectDir, outputDir, target string) string {
-	if strings.TrimSpace(outputDir) == "" {
-		outputDir = filepath.Join(projectDir, releaseplan.DefaultOutput)
-	}
-	return releaseplan.ReleaseTreeDir(outputDir, target) + "-preview.png"
 }
 
 func normalizeGooglePlayTrack(track string) string {

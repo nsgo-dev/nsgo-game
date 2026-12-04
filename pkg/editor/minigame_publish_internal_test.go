@@ -1,10 +1,8 @@
 package editor
 
 import (
-	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -27,11 +25,13 @@ func TestBuildNSGoPublishArgsForMiniGames(t *testing.T) {
 		want []string
 	}{
 		{"upload", func(*ReleaseUploadRequest) {}, []string{"publish", "miniprogram", "-target", "minigame_wechat", "-version", "1.2.0", "dist/releases/minigame/wechat"}},
-		{"upload with a description", func(r *ReleaseUploadRequest) { r.Description = " New levels " }, []string{"publish", "miniprogram", "-target", "minigame_wechat", "-version", "1.2.0", "-desc", "New levels", "dist/releases/minigame/wechat"}},
-		{"check", func(r *ReleaseUploadRequest) { r.Check = true; r.Description = "ignored" }, []string{"publish", "miniprogram", "-target", "minigame_wechat", "-version", "1.2.0", "-check", "dist/releases/minigame/wechat"}},
+		{"upload with a description", func(r *ReleaseUploadRequest) { r.Description = " New levels " }, []string{"publish", "miniprogram", "-target", "minigame_wechat", "-version", "1.2.0", "-desc=New levels", "dist/releases/minigame/wechat"}},
+		{"description that starts with a dash", func(r *ReleaseUploadRequest) { r.Description = "-check" }, []string{"publish", "miniprogram", "-target", "minigame_wechat", "-version", "1.2.0", "-desc=-check", "dist/releases/minigame/wechat"}},
+		{"check", func(r *ReleaseUploadRequest) { r.MiniProgramAction = MiniProgramCheck; r.Description = "ignored" }, []string{"publish", "miniprogram", "-target", "minigame_wechat", "-version", "1.2.0", "-check", "dist/releases/minigame/wechat"}},
 		{"preview", func(r *ReleaseUploadRequest) {
-			r.Preview = filepath.Join(out, "releases", "minigame", "wechat-preview.png")
-		}, []string{"publish", "miniprogram", "-target", "minigame_wechat", "-version", "1.2.0", "-preview", "dist/releases/minigame/wechat-preview.png", "dist/releases/minigame/wechat"}},
+			r.MiniProgramAction = MiniProgramPreview
+			r.PreviewQRPath = filepath.Join(out, "minigame_wechat-preview.png")
+		}, []string{"publish", "miniprogram", "-target", "minigame_wechat", "-version", "1.2.0", "-preview=dist/minigame_wechat-preview.png", "dist/releases/minigame/wechat"}},
 		{"douyin not built", func(r *ReleaseUploadRequest) { r.Destination = PublishDestDouyinGame }, []string{"publish", "miniprogram", "-target", "minigame_douyin", "-version", "1.2.0"}},
 		{"mini program keeps its target", func(r *ReleaseUploadRequest) { r.Destination = PublishDestDouyin }, []string{"publish", "miniprogram", "-target", "miniprogram_douyin", "-version", "1.2.0"}},
 		{"built project given as the artifact", func(r *ReleaseUploadRequest) { r.OutputDir = ""; r.ArtifactPath = built }, []string{"publish", "miniprogram", "-target", "minigame_wechat", "-version", "1.2.0", "dist/releases/minigame/wechat"}},
@@ -52,10 +52,12 @@ func TestBuildNSGoPublishArgsForMiniGames(t *testing.T) {
 		})
 	}
 	for name, edit := range map[string]func(*ReleaseUploadRequest){
-		"check and preview":      func(r *ReleaseUploadRequest) { r.Check = true; r.Preview = "qr.png" },
-		"description too long":   func(r *ReleaseUploadRequest) { r.Description = strings.Repeat("a", 201) },
-		"multi-line description": func(r *ReleaseUploadRequest) { r.Description = "a\nb" },
-		"flag-like version":      func(r *ReleaseUploadRequest) { r.Version = "-check" },
+		"preview without a QR path":     func(r *ReleaseUploadRequest) { r.MiniProgramAction = MiniProgramPreview },
+		"unknown action":                func(r *ReleaseUploadRequest) { r.MiniProgramAction = "publish" },
+		"description too long":          func(r *ReleaseUploadRequest) { r.Description = strings.Repeat("a", 201) },
+		"multi-line description":        func(r *ReleaseUploadRequest) { r.Description = "a\nb" },
+		"flag-like version":             func(r *ReleaseUploadRequest) { r.Version = "-check" },
+		"version not major.minor.patch": func(r *ReleaseUploadRequest) { r.Version = "1.2" },
 	} {
 		req := base
 		edit(&req)
@@ -93,74 +95,6 @@ func TestBuildNSGoPublishEnvForMiniGames(t *testing.T) {
 	}
 	if _, _, err := buildNSGoPublishEnv(base, ReleaseUploadRequest{Destination: PublishDestItchIO}); err == nil {
 		t.Fatal("itch.io without a key accepted")
-	}
-}
-
-func TestPreviewImageFromLine(t *testing.T) {
-	for line, want := range map[string]string{
-		"file:///tmp/dist/releases/minigame/wechat-preview.png": filepath.FromSlash("/tmp/dist/releases/minigame/wechat-preview.png"),
-		"file:///tmp/my%20game/qr.png":                          filepath.FromSlash("/tmp/my game/qr.png"),
-		"file://localhost/tmp/qr.png":                           filepath.FromSlash("/tmp/qr.png"),
-		"https://example.com/qr.png":                            "",
-		"✓ previewed WeChat mini game wx0123456789abcdef":       "",
-		"file://evil.example/tmp/qr.png":                        "",
-		"see file:///tmp/qr.png":                                "",
-	} {
-		if got := previewImageFromLine(line); got != want {
-			t.Errorf("previewImageFromLine(%q) = %q, want %q", line, got, want)
-		}
-	}
-	if got := previewImageFromLine("file:///C:/dist/qr.png"); got != filepath.FromSlash("C:/dist/qr.png") {
-		t.Errorf("Windows drive path = %q", got)
-	}
-}
-
-// TestDefaultUploaderPicksUpThePreviewQRCode runs the uploader against a stand-in nsgo on PATH that prints what nsgo publish miniprogram -preview prints, and checks the arguments it got and the QR code path it reports.
-func TestDefaultUploaderPicksUpThePreviewQRCode(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the stand-in nsgo is a shell script")
-	}
-	project := t.TempDir()
-	bin := t.TempDir()
-	argsLog := filepath.Join(bin, "args")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argsLog + "\necho '✓ previewed WeChat mini game wx0123456789abcdef'\necho \"file://$(pwd -P)/dist/releases/minigame/wechat-preview.png\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "nsgo"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	req := ReleaseUploadRequest{
-		ProjectDir:       project,
-		OutputDir:        filepath.Join(project, "dist"),
-		Destination:      PublishDestWeChatGame,
-		DestinationLabel: PublishDestWeChatGame.DisplayName(),
-		Version:          "1.2.0",
-		Preview:          miniPreviewPath(project, filepath.Join(project, "dist"), "minigame_wechat"),
-	}
-	res, err := defaultReleaseUploader{}.Upload(context.Background(), req, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolved, err := filepath.EvalSymlinks(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := filepath.Join(resolved, "dist", "releases", "minigame", "wechat-preview.png"); res.PreviewImage != want {
-		t.Fatalf("PreviewImage = %q, want %q", res.PreviewImage, want)
-	}
-	logged, err := os.ReadFile(argsLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "publish\nminiprogram\n-target\nminigame_wechat\n-version\n1.2.0\n-preview\ndist/releases/minigame/wechat-preview.png\n"; string(logged) != want {
-		t.Fatalf("nsgo got %q, want %q", logged, want)
-	}
-
-	// A preview whose output names no QR code is a failure, not a silent success.
-	if err := os.WriteFile(filepath.Join(bin, "nsgo"), []byte("#!/bin/sh\necho previewed\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := (defaultReleaseUploader{}).Upload(context.Background(), req, nil); err == nil {
-		t.Fatal("a preview without a file:// URL passed")
 	}
 }
 

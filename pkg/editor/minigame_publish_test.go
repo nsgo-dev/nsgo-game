@@ -117,7 +117,7 @@ func TestMiniGamePresetPublishesItsReleaseDirectory(t *testing.T) {
 				return editor.EditorView(cx, ed)
 			}, nsgotest.Size(1440, 900))
 			app.Settle()
-			for _, sel := range []string{"id:build-upload-preview-minigame", "id:build-upload-mini-desc"} {
+			for _, sel := range []string{"id:build-mini-preview-minigame", "id:build-mini-ipcheck-minigame", "id:build-upload-mini-desc"} {
 				if !app.Exists(sel) {
 					t.Errorf("Review uploads has no %s", sel)
 				}
@@ -126,8 +126,8 @@ func TestMiniGamePresetPublishesItsReleaseDirectory(t *testing.T) {
 	}
 }
 
-// TestMiniGameUploadChecksThenUploadsWithoutAKey: with no key in the keychain a mini game still uploads, as nsgo publish miniprogram then drives the logged-in developer tool, and the upload follows a -check run and carries the description.
-func TestMiniGameUploadChecksThenUploadsWithoutAKey(t *testing.T) {
+// TestMiniGameUploadsWithoutAKey: with no key in the keychain a mini game still uploads, as nsgo publish miniprogram then drives the logged-in developer tool, and the upload carries the description.
+func TestMiniGameUploadsWithoutAKey(t *testing.T) {
 	dir := writeMiniGameReleaseProject(t, "\n      targets: [minigame_wechat]", "name: Demo\nid: dev.example.demo\nversion: 1.0.0\nminigame:\n  appid:\n    wechat: "+testWeChatGameAppID+"\n")
 	// The record hashes the release directory nsgo build would have written.
 	built := filepath.Join(dir, "dist", "releases", "minigame", "wechat")
@@ -159,8 +159,8 @@ func TestMiniGameUploadChecksThenUploadsWithoutAKey(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(reqs) != 2 || !reqs[0].Check || reqs[1].Check || reqs[1].Preview != "" {
-		t.Fatalf("requests = %+v, want a check and then an upload", reqs)
+	if len(reqs) != 1 || reqs[0].MiniProgramAction != editor.MiniProgramUpload {
+		t.Fatalf("requests = %+v, want one upload", reqs)
 	}
 	for _, req := range reqs {
 		if req.Destination != editor.PublishDestWeChatGame || req.AppID != testWeChatGameAppID || req.Credential.Secret != "" || req.Description != "New levels" {
@@ -175,68 +175,71 @@ func TestMiniGameUploadChecksThenUploadsWithoutAKey(t *testing.T) {
 	}
 }
 
-func TestMiniGameFailedCheckStopsTheUpload(t *testing.T) {
+// TestMiniGamePreviewAndIPCheckRunOnTheReleaseDirectory: Preview on phone previews a mini game's release directory without a key, through the logged-in tool, and shows the QR image without recording a release; Check upload IP needs the key, runs -check on the same directory and reads the address from nsgo publish's refusal.
+func TestMiniGamePreviewAndIPCheckRunOnTheReleaseDirectory(t *testing.T) {
 	dir := writeMiniGameReleaseProject(t, "\n      targets: [minigame_wechat]", "name: Demo\nid: dev.example.demo\nversion: 1.0.0\nminigame:\n  appid:\n    wechat: "+testWeChatGameAppID+"\n")
 	ed := openMiniGameReleaseEditor(t, dir, keychain.NewMemory())
-	uploads := 0
-	ed.ReleaseUploader = editor.ReleaseUploaderFunc(func(_ context.Context, req editor.ReleaseUploadRequest, _ func(editor.ReleaseUploadProgress)) (editor.ReleaseUploadResult, error) {
-		if req.Check {
-			return editor.ReleaseUploadResult{}, errors.New("WeChat refuses this upload key from 203.0.113.9")
-		}
-		uploads++
-		return editor.ReleaseUploadResult{}, nil
-	})
-	if err := ed.ConfirmReleaseUploads(ed.BuildReleaseSnapshot().UploadReview.SessionID); err != nil {
+	built := miniGameItem(t, ed).ArtifactPath
+	if err := os.MkdirAll(built, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := ed.WaitReleaseUpload(); err == nil || !strings.Contains(err.Error(), "203.0.113.9") {
-		t.Fatalf("upload after a failed check = %v, want the check's error", err)
-	}
-	if it := miniGameItem(t, ed); uploads != 0 || it.Status != editor.UploadStatusFailed || it.StatusMessage != "Preflight failed" {
-		t.Fatalf("uploads %d, item %+v", uploads, it)
-	}
-}
-
-// TestMiniGamePreviewShowsTheQRCodeAndRecordsNothing: a row switched to preview previews instead of uploading, without a check, into a PNG beside the release directory, then shows the QR code nsgo publish wrote and records no release.
-func TestMiniGamePreviewShowsTheQRCodeAndRecordsNothing(t *testing.T) {
-	dir := writeMiniGameReleaseProject(t, "\n      targets: [minigame_douyin]", "name: Demo\nid: dev.example.demo\nversion: 1.0.0\nminigame:\n  appid:\n    douyin: "+testDouyinAppID+"\n")
-	ed := openMiniGameReleaseEditor(t, dir, keychain.NewMemory())
-	if err := ed.SetReleaseUploadPreview("minigame", true); err != nil {
-		t.Fatal(err)
-	}
-	qr := filepath.Join(t.TempDir(), "qr.png")
-	writeSolidPNG(t, qr, 8, 8)
-	var reqs []editor.ReleaseUploadRequest
+	var (
+		mu   sync.Mutex
+		reqs []editor.ReleaseUploadRequest
+	)
 	ed.ReleaseUploader = editor.ReleaseUploaderFunc(func(_ context.Context, req editor.ReleaseUploadRequest, _ func(editor.ReleaseUploadProgress)) (editor.ReleaseUploadResult, error) {
+		mu.Lock()
 		reqs = append(reqs, req)
-		return editor.ReleaseUploadResult{PreviewImage: qr}, nil
+		mu.Unlock()
+		if req.MiniProgramAction == editor.MiniProgramCheck {
+			return editor.ReleaseUploadResult{}, errors.New("publish miniprogram: WeChat refuses this upload key from 203.0.113.9: add the address to the key's IP allowlist")
+		}
+		return editor.ReleaseUploadResult{}, writeQRPNG(req.PreviewQRPath)
 	})
-	if err := ed.ConfirmReleaseUploads(ed.BuildReleaseSnapshot().UploadReview.SessionID); err != nil {
+
+	if err := ed.CheckMiniProgramUploadIP(editor.PublishDestWeChatGame); err == nil {
+		t.Fatal("an IP check started without an upload key")
+	}
+	if err := ed.PreviewMiniProgram(editor.PublishDestWeChatGame); err != nil {
 		t.Fatal(err)
 	}
-	if err := ed.WaitReleaseUpload(); err != nil {
+	if err := ed.WaitMiniProgramTask(); err != nil {
 		t.Fatal(err)
 	}
-	if len(reqs) != 1 || reqs[0].Check || !strings.HasSuffix(filepath.ToSlash(reqs[0].Preview), "/releases/minigame/douyin-preview.png") {
-		t.Fatalf("requests = %+v, want one preview beside the release directory", reqs)
+	if err := ed.StorePublishCredential(editor.PublishDestWeChatGame, "", testMiniUploadKey); err != nil {
+		t.Fatal(err)
 	}
-	it := miniGameItem(t, ed)
-	if it.PreviewImage != qr || it.Status != editor.UploadStatusDone || it.StatusMessage != "Previewed" {
-		t.Fatalf("item after preview = %+v", it)
+	if err := ed.CheckMiniProgramUploadIP(editor.PublishDestWeChatGame); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(editor.PublishRecordPath(dir, editor.PublishDestDouyinGame)); !errors.Is(err, fs.ErrNotExist) {
+	if err := ed.WaitMiniProgramTask(); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %+v, want a preview and a check", reqs)
+	}
+	for i, want := range []struct {
+		action editor.MiniProgramAction
+		secret string
+	}{{editor.MiniProgramPreview, ""}, {editor.MiniProgramCheck, testMiniUploadKey}} {
+		req := reqs[i]
+		if req.MiniProgramAction != want.action || req.Destination != editor.PublishDestWeChatGame || req.Platform != "minigame" || !reflect.DeepEqual(req.Targets, []string{"minigame_wechat"}) || req.ArtifactPath != built || req.AppID != testWeChatGameAppID || req.Credential.Secret != want.secret || req.Version != "1.0.0" {
+			t.Fatalf("request %d = %+v", i, req)
+		}
+	}
+	st := ed.MiniProgramStatus(editor.PublishDestWeChatGame)
+	if st.QRVersion == 0 || st.ReportedIP != "203.0.113.9" || st.IPAllowed {
+		t.Fatalf("status = %+v, want the preview's QR image and the refused address", st)
+	}
+	if _, err := os.Stat(editor.PublishRecordPath(dir, editor.PublishDestWeChatGame)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a preview was recorded as a release: %v", err)
 	}
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return editor.EditorView(cx, ed)
-	}, nsgotest.Size(1440, 900))
-	app.Settle()
-	if !app.Exists("id:build-upload-preview-qr-minigame") {
-		t.Fatal("Review uploads does not show the preview's QR code")
-	}
 }
 
-func TestSetReleaseUploadDescriptionAndPreviewRefuseWhatTheyCannotSend(t *testing.T) {
+func TestSetReleaseUploadDescriptionRefusesWhatItCannotSend(t *testing.T) {
 	dir := writeBuildReleaseProject(t, "export:\n  presets:\n    - platform: web\n    - platform: minigame\n")
 	ed := openMiniGameReleaseEditor(t, dir, keychain.NewMemory())
 	if err := ed.SetReleaseUploadDescription("minigame", strings.Repeat("关", 200)); err != nil {
@@ -251,11 +254,8 @@ func TestSetReleaseUploadDescriptionAndPreviewRefuseWhatTheyCannotSend(t *testin
 	if err := ed.SetReleaseUploadDescription("web", "itch"); err == nil {
 		t.Fatal("a description set on an itch.io row")
 	}
-	if err := ed.SetReleaseUploadPreview("web", true); err == nil {
-		t.Fatal("a preview set on an itch.io row")
-	}
-	if err := ed.SetReleaseUploadPreview("nonesuch", true); err == nil {
-		t.Fatal("a preview set on a missing row")
+	if err := ed.SetReleaseUploadDescription("nonesuch", "x"); err == nil {
+		t.Fatal("a description set on a missing row")
 	}
 }
 

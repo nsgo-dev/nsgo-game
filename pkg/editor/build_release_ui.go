@@ -3053,73 +3053,106 @@ func buildReleaseReviewUploadsOverlay(cx *core.Scope, ed *Editor, brRev *core.Me
 	}
 }
 
-// buildMiniUploadControls is a mini program or mini game row's preview switch and, after a preview, the QR code the vendor tool wrote, shown as that image: the editor never encodes a URL of its own.
-func buildMiniUploadControls(p theme.Palette, ed *Editor, it ReleaseUploadItem, running bool) core.Node {
+// buildMiniProgramRowExtras is the part of a WeChat or Douyin row in Review uploads that other destinations lack: Preview on phone with the QR image the developer tool returned (never a URL the editor encodes itself), Check upload IP, and what the vendor said about the address and the key.
+func buildMiniProgramRowExtras(p theme.Palette, ed *Editor, it ReleaseUploadItem, uploading bool) core.Node {
 	plat := it.Platform
-	var boxBg core.Color
-	boxBorder, boxBorderW := p.TextFaint, core.Points(1.5)
-	var boxChildren []core.Node
-	if it.PreviewOnly {
-		boxBg, boxBorder, boxBorderW = p.Accent.Fg, p.Accent.Fg, 0
-		boxChildren = []core.Node{buildSpecIcon(lucide.Check(), 9, p.Accent.OnFill)}
+	dest := it.Destination
+	st := ed.MiniProgramStatus(dest)
+	taskRunning := ed.MiniProgramTaskRunning()
+	busy := uploading || taskRunning
+
+	previewLabel := ed.T("buildRelease.miniPreview")
+	if st.Running && st.Task == MiniProgramTaskPreview {
+		previewLabel = ed.T("buildRelease.miniPreviewing")
 	}
-	label := ed.T("buildRelease.miniPreviewToggle")
-	children := []core.Node{
-		core.View{
-			TestID: "build-upload-preview-" + plat,
-			Role:   core.RoleCheckbox,
+	checkLabel := ed.T("buildRelease.miniCheckIP")
+	if st.Running && st.Task == MiniProgramTaskIPCheck {
+		checkLabel = ed.T("buildRelease.miniIPChecking")
+	}
+	action := func(testID, label string, start func(PublishDestination) error) core.Node {
+		fg := p.TextSecondary
+		if busy {
+			fg = p.TextFaint
+		}
+		return core.View{
+			TestID: testID,
+			Role:   core.RoleButton,
 			Label:  label,
-			Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, FocusVisible: p.FocusRing(2)},
+			Style: core.Style{
+				Height:         core.Pt(26),
+				FlexShrink:     core.NoShrink,
+				Padding:        core.Symmetric(0, 10),
+				CornerRadius:   6,
+				Background:     p.LineRaised,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyCenter,
+				FocusVisible:   p.FocusRing(2),
+			},
 			OnPress: func(core.PressEvent) {
-				if !running {
-					ed.report(ed.SetReleaseUploadPreview(plat, !it.PreviewOnly))
+				if !busy {
+					ed.report(start(dest))
 				}
 			},
+			Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: 11.5, Color: fg}}},
+		}
+	}
+
+	children := []core.Node{
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 			Children: []core.Node{
-				core.View{
-					Style:    core.Style{Width: core.Pt(14), Height: core.Pt(14), CornerRadius: 3, Background: boxBg, BorderWidth: boxBorderW, BorderColor: boxBorder, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-					Children: boxChildren,
-				},
-				core.Text{Content: label, Style: core.Style{FontSize: 11, Color: p.TextSecondary}},
+				action("build-mini-preview-"+plat, previewLabel, ed.PreviewMiniProgram),
+				action("build-mini-ipcheck-"+plat, checkLabel, ed.CheckMiniProgramUploadIP),
 			},
 		},
 	}
-	// Person-started preview and IP-check actions remain available alongside the review toggle.
-	st := ed.MiniProgramStatus(it.Destination)
-	action := func(id, label string, start func(PublishDestination) error) core.Node {
-		return core.View{TestID: id, Role: core.RoleButton, Label: label, Style: core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 8), Background: p.LineRaised, CornerRadius: 5, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, OnPress: func(core.PressEvent) {
-			if !running && !st.Running {
-				ed.report(start(it.Destination))
-			}
-		}, Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: 11, Color: p.TextSecondary}}}}
+	note := func(testID, content string, color core.Color) {
+		children = append(children, core.Text{TestID: testID, Content: content, Style: core.Style{FontSize: 11, Color: color}})
 	}
-	children = append(children, core.View{Style: core.Style{Direction: core.Row, Gap: 6, Padding: core.Edges{Top: 4}}, Children: []core.Node{action("build-mini-preview-"+plat, ed.T("buildRelease.miniPreview"), ed.PreviewMiniProgram), action("build-mini-ipcheck-"+plat, ed.T("buildRelease.miniCheckIP"), ed.CheckMiniProgramUploadIP)}})
 	if st.KeyRejected {
-		children = append(children, core.Text{TestID: "build-mini-key-rejected-" + plat, Content: ed.T("buildRelease.miniKeyRejected", l10n.Param("dest", it.DestinationLabel)), Style: core.Style{FontSize: 11, Color: p.Warning.Fg}})
+		note("build-mini-key-rejected-"+plat, ed.T("buildRelease.miniKeyRejected", l10n.Param("dest", it.DestinationLabel)), p.Warning.Fg)
 	}
-	if pixels, version := ed.MiniProgramPreviewImage(it.Destination); pixels != nil {
-		children = append(children, core.Image{TestID: "build-mini-qr-" + plat, Source: core.ImageSource{Pixels: pixels, Version: version}, ResizeMode: core.Contain, Style: core.Style{Width: core.Pt(148), Height: core.Pt(148)}})
+	switch {
+	case st.Running:
+	case st.ReportedIP != "":
+		note("build-mini-ip-refused-"+plat, ed.T("buildRelease.miniIPRefused", l10n.Param("dest", it.DestinationLabel), l10n.Param("ip", st.ReportedIP)), p.Warning.Fg)
+	case st.IPAllowed:
+		note("build-mini-ip-allowed-"+plat, ed.T("buildRelease.miniIPAllowed", l10n.Param("dest", it.DestinationLabel)), p.TextMuted)
 	}
-	if it.PreviewImage != "" {
-		app := "WeChat"
-		if provider, _ := miniProgramProvider(it.Destination); provider == "douyin" {
-			app = "Douyin"
+	if st.Err != "" && !st.Running {
+		note("build-mini-error-"+plat, ed.T("buildRelease.uploadError", l10n.Param("error", st.Err)), p.Removed.Fg)
+	}
+	if pixels, version := ed.MiniProgramPreviewImage(dest); pixels != nil {
+		qrLabel := ed.T("buildRelease.miniQRLabel", l10n.Param("dest", it.DestinationLabel))
+		qr := []core.Node{
+			core.Image{
+				TestID:     "build-mini-qr-" + plat,
+				Source:     core.ImageSource{Pixels: pixels, Version: version},
+				ResizeMode: core.Contain,
+				Label:      qrLabel,
+				Style: core.Style{
+					Width:        core.Pt(148),
+					Height:       core.Pt(148),
+					FlexShrink:   core.NoShrink,
+					CornerRadius: 6,
+					Background:   theme.Light().Raised, // A QR code scans only on a light ground, in either appearance.
+				},
+			},
+		}
+		if !st.QRExpiresAt.IsZero() {
+			qr = append(qr, core.Text{
+				TestID:  "build-mini-qr-expires-" + plat,
+				Content: ed.T("buildRelease.miniQRExpires", l10n.Param("time", st.QRExpiresAt.Local().Format("15:04"))),
+				Style:   core.Style{FontSize: 11, Color: p.TextMuted},
+			})
 		}
 		children = append(children, core.View{
-			Style: core.Style{Gap: 4},
-			Children: []core.Node{
-				core.Image{
-					TestID:     "build-upload-preview-qr-" + plat,
-					Source:     core.ImageSource{URI: it.PreviewImage},
-					ResizeMode: core.Contain,
-					Style:      core.Style{Width: core.Pt(148), Height: core.Pt(148), CornerRadius: 6},
-				},
-				core.Text{Content: ed.T("buildRelease.miniPreviewScan", l10n.Param("app", app)), Style: core.Style{FontSize: 11, Color: p.TextMuted}},
-			},
+			Style:    core.Style{Direction: core.Row, AlignItems: core.AlignEnd, Gap: 10},
+			Children: qr,
 		})
 	}
 	return core.View{
-		Style:    core.Style{Gap: 8, Padding: core.Edges{Left: 28}},
+		Style:    core.Style{Gap: 6, Padding: core.Edges{Left: 28}},
 		Children: children,
 	}
 }
@@ -3134,14 +3167,14 @@ func reviewMiniUploadDescription(ed *Editor) string {
 	return ""
 }
 
-// miniUploadDescriptionProblem is why desc cannot be sent as a mini program or mini game upload description (validateMiniPublishDescription), in the editor's language, or "" when it can.
+// miniUploadDescriptionProblem is why desc cannot be sent as a mini program or mini game upload description (ValidateMiniProgramDescription), in the editor's language, or "" when it can.
 func miniUploadDescriptionProblem(ed *Editor, desc string) string {
 	desc = strings.TrimSpace(desc)
-	if validateMiniPublishDescription(desc) == nil {
+	if ValidateMiniProgramDescription(desc) == nil {
 		return ""
 	}
-	if n := utf8.RuneCountInString(desc); n > maxMiniPublishDescription {
-		return ed.T("buildRelease.miniDescTooLong", l10n.Param("count", n), l10n.Param("max", maxMiniPublishDescription))
+	if n := utf8.RuneCountInString(desc); n > MaxMiniProgramDescriptionLen {
+		return ed.T("buildRelease.miniDescTooLong", l10n.Param("count", n), l10n.Param("max", MaxMiniProgramDescriptionLen))
 	}
 	return ed.T("buildRelease.miniDescOneLine")
 }
@@ -3470,7 +3503,7 @@ func buildReviewUploadItemRow(p theme.Palette, ed *Editor, it ReleaseUploadItem,
 	}
 
 	if mini {
-		rowChildren = append(rowChildren, buildMiniUploadControls(p, ed, it, running))
+		rowChildren = append(rowChildren, buildMiniProgramRowExtras(p, ed, it, running))
 	}
 	if it.Err != "" {
 		rowChildren = append(rowChildren, core.Text{
@@ -3615,6 +3648,10 @@ func localizedBuildStepLabel(ed *Editor, label string) string {
 		return ed.T("buildRelease.stepSmokePlaytest")
 	case "Measure":
 		return ed.T("buildRelease.stepMeasure")
+	case "Plugins before build":
+		return ed.T("buildRelease.stepPluginsBefore")
+	case "Plugins after build":
+		return ed.T("buildRelease.stepPluginsAfter")
 	default:
 		return label
 	}
@@ -3636,6 +3673,8 @@ func localizedBuildStepDetail(ed *Editor, detail string) string {
 		return ed.T("buildRelease.deltaNotMeasured")
 	case "size and frame time":
 		return ed.T("buildRelease.stepDetailMeasure")
+	case "no plugin hooks":
+		return ed.T("buildRelease.stepDetailNoPluginHooks")
 	default:
 		return detail
 	}

@@ -1007,12 +1007,19 @@ strings:
   buildRelease.metaLine: 基于 {branch} 分支的 {commit} · 上次发布 {lastRelease}
   buildRelease.miniAppID: AppID {appid} · {track}
   buildRelease.miniAppIDMissing: 缺少 AppID：请在 nsgo.yaml 中设置 {key}
+  buildRelease.miniCheckIP: 检查上传 IP
   buildRelease.miniDescLabel: 上传说明
   buildRelease.miniDescOneLine: 说明只能写一行。
   buildRelease.miniDescPlaceholder: 默认：nsgo <版本号>
   buildRelease.miniDescTooLong: 说明有 {count} 个字，微信和抖音最多 {max} 个字。
-  buildRelease.miniPreviewScan: 用{app}扫码打开预览
-  buildRelease.miniPreviewToggle: 预览而不上传
+  buildRelease.miniIPAllowed: '{dest} 接受来自当前地址的上传'
+  buildRelease.miniIPChecking: 正在检查上传 IP…
+  buildRelease.miniIPRefused: '{dest} 拒绝了 {ip}：请把它加入上传 IP 白名单'
+  buildRelease.miniKeyRejected: '{dest} 拒绝了已保存的上传密钥：请保存新的密钥'
+  buildRelease.miniPreview: 手机预览
+  buildRelease.miniPreviewing: 正在预览…
+  buildRelease.miniQRExpires: '{time} 失效'
+  buildRelease.miniQRLabel: '{dest} 预览二维码'
   buildRelease.neverInProjectFiles: 绝不写入项目文件
   buildRelease.noBuiltPackage: 没有构建产物
   buildRelease.noPresets: 尚未配置任何导出预设。
@@ -1085,12 +1092,15 @@ strings:
   buildRelease.stepCheckProject: 检查项目
   buildRelease.stepCompileGo: 编译 Go 代码
   buildRelease.stepDetailMeasure: 体积与帧时间
+  buildRelease.stepDetailNoPluginHooks: 没有插件钩子
   buildRelease.stepDetailPackAssets: 图集、音频与场景
   buildRelease.stepDetailSignMacOS: Developer ID · 已公证
   buildRelease.stepDetailSmokeHeadless: 无头运行主场景
   buildRelease.stepDetailSmokeRunner: 需要试玩运行器
   buildRelease.stepMeasure: 性能测量
   buildRelease.stepPackAssets: 打包资源
+  buildRelease.stepPluginsAfter: 构建后插件钩子
+  buildRelease.stepPluginsBefore: 构建前插件钩子
   buildRelease.stepSign: 签名
   buildRelease.stepSmokePlaytest: 冒烟试玩
   buildRelease.stopServing: 停止服务
@@ -3853,6 +3863,10 @@ strings:
   projectSettings.physics.solverIter2DHelp: 每个 2D 物理步长的约束求解器迭代次数
   projectSettings.physics.solverIter3D: 3D 求解器迭代次数
   projectSettings.physics.solverIter3DHelp: 每个 3D 物理步长的约束求解器迭代次数
+  projectSettings.pluginSettings.missingNote: 此编辑器未编译该插件，其设置按原样保留。
+  projectSettings.pluginSettings.noSettingsNote: 该插件未声明任何设置，请从 game.yaml 中它的条目里移除这些设置。
+  projectSettings.pluginSettings.reset: 重置
+  projectSettings.pluginSettings.resetLabel: 将 {name} 重置为默认值
   projectSettings.plugins.empty: 此编辑器二进制文件中未注册任何插件。
   projectSettings.plugins.enableLabel: 启用插件 {name}
   projectSettings.plugins.listSep: 、

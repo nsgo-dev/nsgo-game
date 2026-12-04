@@ -1071,7 +1071,7 @@ func main() {
 			os.Exit(1)
 		}
 		for _, a := range args {
-			if qr, ok := strings.CutPrefix(a, "-qr="); ok {
+			if qr, ok := strings.CutPrefix(a, "-preview="); ok {
 				f, err := os.Create(qr)
 				if err != nil {
 					fmt.Fprintln(os.Stderr, err)
@@ -1079,7 +1079,8 @@ func main() {
 				}
 				_ = png.Encode(f, image.NewGray(image.Rect(0, 0, 21, 21)))
 				_ = f.Close()
-				fmt.Fprintln(os.Stdout, "expires 2026-12-03T10:25:00Z")
+				// nsgo publish miniprogram -preview prints the QR image as a file URL.
+				fmt.Fprintln(os.Stdout, "file://"+filepath.ToSlash(qr))
 			}
 		}
 		fmt.Fprintln(os.Stdout, "done")

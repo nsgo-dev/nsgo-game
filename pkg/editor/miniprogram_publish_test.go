@@ -62,7 +62,7 @@ func TestValidateMiniProgramPreflight(t *testing.T) {
 	}
 }
 
-// TestMiniProgramPresetDefaultsToItsDestination: opening Review uploads from the Build and Release screen, with no destination chosen through the API, points a miniprogram preset at the WeChat or Douyin destination its targets name (WeChat when it lists none, since NSGo then builds every mini program, WeChat first), shows that row with nsgo.yaml's AppID and its preview switch, and keeps a web preset on itch.io.
+// TestMiniProgramPresetDefaultsToItsDestination: opening Review uploads from the Build and Release screen, with no destination chosen through the API, points a miniprogram preset at the WeChat or Douyin destination its targets name (WeChat when it lists none, since NSGo then builds every mini program, WeChat first), shows that row with nsgo.yaml's AppID and its Preview on phone, Check upload IP and the Review uploads description field, and keeps a web preset on itch.io.
 func TestMiniProgramPresetDefaultsToItsDestination(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -109,7 +109,9 @@ func TestMiniProgramPresetDefaultsToItsDestination(t *testing.T) {
 			for _, sel := range []string{
 				"id:build-review-uploads-list >> text:" + tc.dest.DisplayName(),
 				"id:build-review-uploads-list >> text:AppID " + tc.appID,
-				"id:build-upload-preview-miniprogram",
+				"id:build-mini-preview-miniprogram",
+				"id:build-mini-ipcheck-miniprogram",
+				"id:build-upload-mini-desc",
 			} {
 				if !app.Exists(sel) {
 					t.Errorf("Review uploads has no %s", sel)
@@ -234,14 +236,8 @@ func TestMiniProgramAppIDComesFromNSGoYAMLNotTheKeychainLabel(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	// The upload is preceded by nsgo publish miniprogram -check with the same AppID and key.
-	if len(reqs) != 2 || !reqs[0].Check || reqs[1].Check {
-		t.Fatalf("uploader requests = %+v, want a check and then the upload", reqs)
-	}
-	for _, req := range reqs {
-		if req.AppID != testWeChatAppID || req.Credential.Secret != uploadKey {
-			t.Fatalf("uploader request = %+v, want AppID %q and the keychain key", req, testWeChatAppID)
-		}
+	if len(reqs) != 1 || reqs[0].AppID != testWeChatAppID || reqs[0].Credential.Secret != uploadKey {
+		t.Fatalf("uploader requests = %+v, want one with AppID %q and the keychain key", reqs, testWeChatAppID)
 	}
 
 	// A new session reads the same AppID from nsgo.yaml and the key from the keychain.
@@ -275,8 +271,8 @@ func TestMiniProgramAppIDSavedToNSGoYAMLKeyToKeychain(t *testing.T) {
 	if !app.Exists("id:build-upload-appid-missing-miniprogram") {
 		t.Fatal("Review uploads should say the AppID is missing from nsgo.yaml")
 	}
-	if !app.Exists("id:build-upload-preview-miniprogram") {
-		t.Fatal("Review uploads should offer a phone preview")
+	if !app.Exists("id:build-mini-preview-miniprogram") {
+		t.Fatal("Review uploads should offer Preview on phone")
 	}
 
 	const uploadKey = "douyin-upload-key-0123456789"

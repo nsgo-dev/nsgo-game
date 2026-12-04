@@ -8,7 +8,6 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -238,6 +237,8 @@ func TestParseMiniProgramRefusedIP(t *testing.T) {
 		{"upload refused: invalid ip 198.51.100.20.", "198.51.100.20"},
 		{"INVALID IP: 2001:db8::7 (add it to the allowlist)", "2001:db8::7"},
 		{"invalid ip: ::ffff:192.0.2.1", "192.0.2.1"},
+		{"publish miniprogram: WeChat refuses this upload key from 198.51.100.9: add the address to the key's IP allowlist", "198.51.100.9"},
+		{"publish miniprogram: WeChat refuses this upload key from 2001:db8::9: add the address to the key's IP allowlist", "2001:db8::9"},
 		{"invalid signature", ""},
 		{"invalid ip: not-an-address", ""},
 	} {
@@ -254,34 +255,25 @@ func TestParseMiniProgramRefusedIP(t *testing.T) {
 	}
 }
 
-// TestMiniProgramIPCheckReportsTheRefusedAddress: Check upload IP previews a throwaway two-file project, reports the address from WeChat's "invalid ip" refusal as the one to allowlist, deletes the project, and reports the address as allowed once the vendor accepts it.
+// TestMiniProgramIPCheckReportsTheRefusedAddress: Check upload IP runs nsgo publish miniprogram -check on the built package with the saved key, reports the address from WeChat's "invalid ip" refusal as the one to allowlist, and reports the address as allowed once the vendor accepts it.
 func TestMiniProgramIPCheckReportsTheRefusedAddress(t *testing.T) {
 	ed, _ := openWeChatMiniGame(t, testMiniUploadKey)
+	built := miniProgramItem(t, ed).ArtifactPath
 	var (
-		mu      sync.Mutex
-		scratch []string
-		refuse  = true
+		mu     sync.Mutex
+		refuse = true
 	)
 	ed.ReleaseUploader = editor.ReleaseUploaderFunc(func(_ context.Context, req editor.ReleaseUploadRequest, _ func(editor.ReleaseUploadProgress)) (editor.ReleaseUploadResult, error) {
-		entries, err := os.ReadDir(req.ArtifactPath)
-		if err != nil {
-			return editor.ReleaseUploadResult{}, err
-		}
-		var names []string
-		for _, entry := range entries {
-			names = append(names, entry.Name())
-		}
-		if !slices.Equal(names, []string{"game.js", "game.json"}) || req.MiniProgramAction != editor.MiniProgramPreview {
-			t.Errorf("IP check previewed %v with action %q, want the two-file throwaway project", names, req.MiniProgramAction)
+		if req.MiniProgramAction != editor.MiniProgramCheck || req.ArtifactPath != built || req.Credential.Secret != testMiniUploadKey || req.PreviewQRPath != "" {
+			t.Errorf("IP check request = %+v, want -check on the built package %s with the saved key", req, built)
 		}
 		mu.Lock()
-		scratch = append(scratch, req.ArtifactPath)
 		r := refuse
 		mu.Unlock()
 		if r {
 			return editor.ReleaseUploadResult{}, errors.New(`nsgo publish (WeChat Mini Program): {"errCode":-10008,"errMsg":"invalid ip: 203.0.113.7, reference: https://developers.weixin.qq.com/miniprogram/dev/devtools/ci.html"}`)
 		}
-		return editor.ReleaseUploadResult{}, writeQRPNG(req.PreviewQRPath)
+		return editor.ReleaseUploadResult{}, nil
 	})
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -315,11 +307,6 @@ func TestMiniProgramIPCheckReportsTheRefusedAddress(t *testing.T) {
 	}
 	if st := ed.MiniProgramStatus(editor.PublishDestWeChat); !st.IPAllowed || st.ReportedIP != "" || st.QRVersion != 0 {
 		t.Fatalf("status after an accepted IP check = %+v", st)
-	}
-	for _, dir := range scratch {
-		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("throwaway project %s left behind: %v", dir, err)
-		}
 	}
 }
 
@@ -496,7 +483,7 @@ func TestMiniProgramKeyNeverLeaks(t *testing.T) {
 		}
 	}
 
-	// The same default uploader previews through nsgo publish and reads the QR image and its expiry back.
+	// The same default uploader previews through nsgo publish -preview and reads the QR image back.
 	t.Setenv("FAKE_MINI_FAIL", "")
 	if err := ed.PreviewMiniProgram(editor.PublishDestWeChat); err != nil {
 		t.Fatal(err)
@@ -505,7 +492,7 @@ func TestMiniProgramKeyNeverLeaks(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := ed.MiniProgramStatus(editor.PublishDestWeChat)
-	if st.QRVersion == 0 || !st.QRExpiresAt.Equal(time.Date(2026, 12, 3, 10, 25, 0, 0, time.UTC)) || st.KeyRejected {
+	if st.QRVersion == 0 || st.KeyRejected {
 		t.Fatalf("status after a default-uploader preview = %+v", st)
 	}
 }

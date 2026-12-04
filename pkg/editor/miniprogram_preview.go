@@ -17,10 +17,9 @@ import (
 	"github.com/nsgo-dev/game/internal/releaseplan"
 	"github.com/nsgo-dev/game/pkg/editor/keychain"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/targets"
 )
 
-// MiniProgramAction says what a request to a WeChat or Douyin destination asks the vendor's developer tool to do.
+// MiniProgramAction says what a request to a WeChat or Douyin mini program or mini game destination asks nsgo publish miniprogram, and through it the vendor's developer tool, to do.
 type MiniProgramAction string
 
 const (
@@ -28,6 +27,8 @@ const (
 	MiniProgramUpload MiniProgramAction = ""
 	// MiniProgramPreview previews the package: the tool writes a QR image to ReleaseUploadRequest.PreviewQRPath that only the app's administrators, developers and testers can scan.
 	MiniProgramPreview MiniProgramAction = "preview"
+	// MiniProgramCheck only checks that this machine may upload (-check): the tool, its login or the upload key, the AppID and, for WeChat with an upload key, its IP allowlist, whose refusal names the address the vendor saw.
+	MiniProgramCheck MiniProgramAction = "check"
 )
 
 // MiniProgramTask names a person-started task on a mini program destination outside Review uploads.
@@ -36,7 +37,7 @@ type MiniProgramTask string
 const (
 	// MiniProgramTaskPreview previews the built package and keeps the QR image beside it.
 	MiniProgramTaskPreview MiniProgramTask = "preview"
-	// MiniProgramTaskIPCheck previews a throwaway two-file project to learn the address the vendor sees.
+	// MiniProgramTaskIPCheck runs nsgo publish miniprogram -check on the built package to learn whether the vendor takes uploads from this machine, and which address it sees when it does not.
 	MiniProgramTaskIPCheck MiniProgramTask = "ip_check"
 )
 
@@ -238,7 +239,7 @@ func (e *Editor) PreviewMiniProgram(dest PublishDestination) error {
 	return e.startMiniProgramTask(dest, MiniProgramTaskPreview)
 }
 
-// CheckMiniProgramUploadIP previews a throwaway two-file project with dest's upload key to learn the address the vendor sees, which it names in its "invalid ip" refusal (MiniProgramStatus.ReportedIP) when the address is missing from the upload IP allowlist. A public-IP lookup would report a proxy's address instead. Only the person can start it, never an agent.
+// CheckMiniProgramUploadIP runs nsgo publish miniprogram -check with dest's upload key on the built package, which previews a throwaway project to learn the address the vendor sees and names it in its "invalid ip" refusal (MiniProgramStatus.ReportedIP) when the address is missing from the upload IP allowlist. A public-IP lookup would report a proxy's address instead. Only the person can start it, never an agent.
 func (e *Editor) CheckMiniProgramUploadIP(dest PublishDestination) error {
 	return e.startMiniProgramTask(dest, MiniProgramTaskIPCheck)
 }
@@ -314,11 +315,16 @@ func (e *Editor) startMiniProgramTask(dest PublishDestination, task MiniProgramT
 	if err := ValidateMiniProgramAppID(provider, appID); err != nil {
 		return err
 	}
-	if !e.HasPublishCredential(dest) {
+	// A preview without a key drives the vendor tool logged in on this machine; the IP allowlist belongs to the key, so checking it needs one.
+	if task == MiniProgramTaskIPCheck && !e.HasPublishCredential(dest) {
 		return fmt.Errorf("editor: save the %s upload key in the system keychain first", dest.DisplayName())
 	}
 	projectDir := filepath.Dir(e.ProjectPath)
-	target := targets.MiniProgram + "_" + provider
+	target, _ := miniPublishTarget(dest)
+	action := MiniProgramPreview
+	if task == MiniProgramTaskIPCheck {
+		action = MiniProgramCheck
+	}
 	job := miniProgramTaskJob{
 		dest:      dest,
 		task:      task,
@@ -326,16 +332,16 @@ func (e *Editor) startMiniProgramTask(dest PublishDestination, task MiniProgramT
 		kcAccount: e.publishKeychainAccount(dest),
 		req: ReleaseUploadRequest{
 			ProjectDir:        projectDir,
-			Platform:          targets.MiniProgram,
+			Platform:          releaseplan.PlatformOf(target),
 			Targets:           []string{target},
 			Destination:       dest,
 			DestinationLabel:  dest.DisplayName(),
-			MiniProgramAction: MiniProgramPreview,
+			MiniProgramAction: action,
 			AppID:             appID,
 		},
 	}
 	switch task {
-	case MiniProgramTaskPreview:
+	case MiniProgramTaskPreview, MiniProgramTaskIPCheck:
 		item, ok := e.miniProgramUploadItem(dest, target)
 		if !ok {
 			return fmt.Errorf("editor: no export preset builds %s", target)
@@ -345,7 +351,7 @@ func (e *Editor) startMiniProgramTask(dest PublishDestination, task MiniProgramT
 			return err
 		}
 		if _, err := os.Stat(artifact); err != nil {
-			return fmt.Errorf("editor: build %s before previewing it (%s not found)", target, item.ArtifactName)
+			return fmt.Errorf("editor: build %s before previewing or checking it (%s not found)", target, item.ArtifactName)
 		}
 		outDir := filepath.Join(projectDir, releaseplan.DefaultOutput)
 		if nsgoCfg, err := releaseplan.ReadNSGoSettings(projectDir); err == nil {
@@ -358,13 +364,15 @@ func (e *Editor) startMiniProgramTask(dest PublishDestination, task MiniProgramT
 		job.req.ArtifactPath = artifact
 		job.req.ArtifactName = item.ArtifactName
 		job.req.SizeBytes = item.SizeBytes
+		job.req.Description = item.Description
+		if task == MiniProgramTaskIPCheck {
+			break
+		}
 		job.qrPath = filepath.Join(outDir, target+"-preview.png")
 		job.qrRelPath = job.qrPath
 		if rel, err := filepath.Rel(projectDir, job.qrPath); err == nil && !strings.HasPrefix(rel, "..") {
 			job.qrRelPath = filepath.ToSlash(rel)
 		}
-	case MiniProgramTaskIPCheck:
-		job.req.ArtifactName = "ip-check"
 	default:
 		return fmt.Errorf("editor: unknown mini-program task %q", task)
 	}
@@ -444,6 +452,9 @@ func (e *Editor) runMiniProgramTask(ctx context.Context, scope *core.Scope, run 
 	keyGen := e.miniProgramKeyGen(job.dest)
 	secret, kerr := kc.Get(PublishKeychainService, job.kcAccount)
 	switch {
+	case kerr != nil && errors.Is(kerr, keychain.ErrNotFound) && job.task == MiniProgramTaskPreview:
+		// nsgo publish miniprogram previews with the vendor tool logged in on this machine.
+		secret = ""
 	case kerr != nil && errors.Is(kerr, keychain.ErrNotFound):
 		taskErr = fmt.Errorf("editor: missing %s credential in system keychain", job.dest.DisplayName())
 	case kerr != nil:
@@ -517,22 +528,13 @@ func (e *Editor) runMiniProgramTask(ctx context.Context, scope *core.Scope, run 
 	}
 }
 
-// runMiniProgramTool runs the uploader's preview for job, bounded by miniProgramToolTimeout. A preview's QR image is written to a temporary name beside its final one, decoded, and renamed into place only when it is a PNG; an IP check's throwaway project and QR image are removed afterwards.
+// runMiniProgramTool runs the uploader's preview or check for job, bounded by miniProgramToolTimeout. A preview's QR image is written to a temporary name beside its final one, decoded, and renamed into place only when it is a PNG.
 func (e *Editor) runMiniProgramTool(ctx context.Context, job *miniProgramTaskJob, uploader ReleaseUploader) (*image.RGBA, time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, miniProgramToolTimeout)
 	defer cancel()
 
 	var finalQR string
-	switch job.task {
-	case MiniProgramTaskIPCheck:
-		dir, err := writeMiniProgramIPCheckProject()
-		if err != nil {
-			return nil, time.Time{}, err
-		}
-		defer func() { _ = os.RemoveAll(dir) }()
-		job.req.ArtifactPath = dir
-		job.req.PreviewQRPath = filepath.Join(dir, "qr.png")
-	default:
+	if job.task == MiniProgramTaskPreview {
 		if err := os.MkdirAll(filepath.Dir(job.qrPath), 0o755); err != nil {
 			return nil, time.Time{}, err
 		}
@@ -566,25 +568,6 @@ func (e *Editor) runMiniProgramTool(ctx context.Context, job *miniProgramTaskJob
 		return nil, time.Time{}, err
 	}
 	return pixels, res.QRExpiresAt, nil
-}
-
-// writeMiniProgramIPCheckProject writes the throwaway mini game an IP check previews: game.json and game.js in a new temporary directory.
-func writeMiniProgramIPCheckProject() (string, error) {
-	dir, err := os.MkdirTemp("", "nsgo-minigame-ip-check-")
-	if err != nil {
-		return "", err
-	}
-	files := map[string]string{
-		"game.json": "{\"deviceOrientation\": \"portrait\"}\n",
-		"game.js":   "// Upload IP check: this project is previewed once and deleted.\n",
-	}
-	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			_ = os.RemoveAll(dir)
-			return "", err
-		}
-	}
-	return dir, nil
 }
 
 // readMiniProgramQR reads and decodes the PNG QR image the developer tool wrote.
