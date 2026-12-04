@@ -6,6 +6,74 @@ import (
 	"github.com/nsgo-dev/game/pkg/math3d"
 )
 
+// SplineIKCurve is the arc-length portion of math3d.Curve3D needed by the
+// deterministic spline IK solver.
+type SplineIKCurve interface {
+	Length() float32
+	PointAtDistance(float32) math3d.Vec3
+	TangentAtDistance(float32) math3d.Vec3
+	Closed() bool
+}
+
+// SolveSplineIK fits a chain of joints along curve starting at distance. Bone
+// lengths are preserved by bisecting arc distance against each chord length.
+// The input is never modified. Invalid curves or chains return a copy.
+func SolveSplineIK(joints []math3d.Vec3, curve SplineIKCurve, distance float32) []math3d.Vec3 {
+	out := append([]math3d.Vec3(nil), joints...)
+	if len(out) < 2 || curve == nil || !isFiniteFloat32(distance) {
+		return out
+	}
+	length := curve.Length()
+	if !isFiniteFloat32(length) || length <= 1e-7 {
+		return out
+	}
+	point := func(d float32) math3d.Vec3 {
+		if curve.Closed() {
+			d = float32(math.Mod(float64(d), float64(length)))
+			if d < 0 {
+				d += length
+			}
+			return curve.PointAtDistance(d)
+		}
+		if d <= length {
+			return curve.PointAtDistance(maxFloat32(0, d))
+		}
+		end := curve.PointAtDistance(length)
+		t := curve.TangentAtDistance(length).Norm()
+		return end.Add(t.Scale(d - length))
+	}
+	out[0] = point(distance)
+	for i := 1; i < len(out); i++ {
+		bone := joints[i].Sub(joints[i-1]).Len()
+		if bone <= 1e-7 || !isFiniteFloat32(bone) {
+			out[i] = out[i-1]
+			continue
+		}
+		lo, hi := distance, distance+length
+		if !curve.Closed() && distance >= length {
+			hi = distance + bone + 1
+		}
+		for range 20 {
+			mid := (lo + hi) * 0.5
+			if point(mid).Sub(out[i-1]).Len() < bone {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		distance = (lo + hi) * 0.5
+		out[i] = point(distance)
+	}
+	return out
+}
+
+func maxFloat32(a, b float32) float32 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 // SolveTwoBoneIK analytically solves a two-bone inverse kinematics chain
 // (root -> mid -> end) to place the end effector as close as possible to target
 // while bending the hinge joint toward the pole target position in the
