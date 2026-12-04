@@ -919,7 +919,7 @@ type DecalDoc struct {
 	Layers int `yaml:"layers,omitempty" schema:"minimum=0"`
 }
 
-// Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene format records it; Build does not create an emitter from it yet.
+// Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver and exposes its CPU emitter on Built.Emitters3D.
 type Particles3DRef struct {
 	// File is the slash-separated path from the project root to the particle emitter resource. Required.
 	File string `yaml:"file" schema:"required,minLength=1"`

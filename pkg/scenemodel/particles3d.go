@@ -33,7 +33,7 @@ var errEmitterNotFound = errors.New("scenemodel: 3D particle emitter not found")
 func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	resolver, ok := b.models.(Particles3DResolver)
 	if !ok {
-		return &objectFieldError{field: "particles3d", err: fmt.Errorf("particles3d %q requires a ModelResolver that is also a Particles3DResolver", o.Particles3D.File)}
+		return &objectFieldError{field: "particles3d", path: []string{"file"}, err: fmt.Errorf("particles3d %q requires a ModelResolver that is also a Particles3DResolver", o.Particles3D.File)}
 	}
 	cfg, err := resolver.Particles3D(o.Particles3D.File)
 	if err != nil {
