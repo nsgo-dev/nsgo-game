@@ -378,13 +378,14 @@ func buildHelmet(t *testing.T, sun bool, env *sceneformat.EnvironmentDoc) (*scen
 func helmetMaterial(t *testing.T, built *scenemodel.Built) *scenemodel.Material {
 	t.Helper()
 	for _, d := range built.Drawables {
-		for i := range d.Parts {
-			m := &d.Parts[i].Material
-			if m.MetallicRoughnessTexture == nil || m.OcclusionTexture == nil || m.EmissiveTexture == nil {
-				t.Fatalf("helmet material lacks a map: %+v", m)
-			}
-			return m
+		if len(d.Parts) == 0 {
+			continue
 		}
+		m := &d.Parts[0].Material
+		if m.MetallicRoughnessTexture == nil || m.OcclusionTexture == nil || m.EmissiveTexture == nil {
+			t.Fatalf("helmet material lacks a map: %+v", m)
+		}
+		return m
 	}
 	t.Fatal("helmet has no part")
 	return nil
