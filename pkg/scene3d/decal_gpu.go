@@ -88,6 +88,10 @@ type GPUDecalOptions struct {
 	// DepthFormat is the depth attachment format of the forward render pass, or
 	// gpu.FormatUndefined when drawing without a depth buffer.
 	DepthFormat gpu.TextureFormat
+	// ColorFormat is the color attachment format of the forward render pass. Zero uses the device surface format.
+	ColorFormat gpu.TextureFormat
+	// SampleCount is the color/depth attachment sample count. Zero and one use single sampling.
+	SampleCount int
 	// CameraLayout is an optional bind group layout for @group(0) matching
 	// [DecalWGSL] (such as render3d.CameraBuffer.Layout()). When nil, the
 	// renderer owns its own camera uniform buffer updated via
@@ -278,6 +282,10 @@ func NewGPUDecalRenderer(cx *core.Scope, dev *gpu.Device, opts GPUDecalOptions) 
 	if opts.DoubleSided {
 		cull = gpu.CullNone
 	}
+	colorFormat := opts.ColorFormat
+	if colorFormat == gpu.FormatUndefined {
+		colorFormat = dev.SurfaceFormat()
+	}
 	desc := gpu.PipelineDesc{
 		Label:         label,
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
@@ -290,9 +298,10 @@ func NewGPUDecalRenderer(cx *core.Scope, dev *gpu.Device, opts GPUDecalOptions) 
 			CullMode:  cull,
 		},
 		Targets: []gpu.ColorTargetState{{
-			Format: dev.SurfaceFormat(),
+			Format: colorFormat,
 			Blend:  gpu.BlendAlpha(),
 		}},
+		SampleCount: opts.SampleCount,
 	}
 	if opts.DepthFormat != gpu.FormatUndefined {
 		depthBias := opts.DepthBias

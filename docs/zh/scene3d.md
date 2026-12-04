@@ -117,6 +117,8 @@ if hit, ok := scene3d.Pick(sc, cam, pointerX, pointerY, viewW, viewH, scene3d.La
 
 需要按由近到远获取全部命中时使用 `PickAll`，底层基于 `cam.ScreenRay(screenX, screenY, viewW, viewH)`；将 3D 世界坐标投影回 2D 视口坐标请使用 `cam.WorldToScreen`。
 
+`scenemodel.Build` 会解析场景对象的 `decal.texture` 并将其记录到 `Built.Decals`，`scenemodel.Renderer` 会在不透明几何体之后投射贴花。`decal.normal` 会被解析以供未来法线贴图支持，但当前不会采样。设置 `decal.layers` 可限制接收图层，留空或为零时匹配所有图层。
+
 ## 盒投影 3D 贴花
 
 使用 `Decal`、`DecalPool`、`ProjectDecal` 与 `GPUDecalRenderer` 在场景几何体表面投射弹痕、焦痕、圆形脚底阴影（blob shadow）与溅射贴花。贴花沿自身局部 `-Z` 方向投射到朝向 `+Z` 的表面，借助 BVH 盒体重叠查询与 6 平面 Sutherland–Hodgman 多边形裁剪直接生成前向渲染三角形网格——无需延迟渲染 G-Buffer、计算着色器或深度缓冲回读，因此在 WebGPU、Metal、Vulkan、OpenGL ES 3.0 和 WebGL 2 上行为完全一致。

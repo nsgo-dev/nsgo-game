@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
 	"math"
 	"slices"
 	"strings"
@@ -583,11 +585,13 @@ type Renderer struct {
 	ptShadowScratch   [render3d.PointShadowUniformSize]byte
 	skyScratch        [skyboxUniformSize]byte
 
-	gpuTimer     *render3d.GPUTimer
-	frameCapture *render3d.FrameCapture
-	shadowTarget timedShadowTarget
-	passColors   []gpu.ColorAttachment
-	fogVols      fogVolumeState
+	gpuTimer      *render3d.GPUTimer
+	frameCapture  *render3d.FrameCapture
+	shadowTarget  timedShadowTarget
+	passColors    []gpu.ColorAttachment
+	fogVols       fogVolumeState
+	decalRenderer *scene3d.GPUDecalRenderer
+	decalGeom     scene3d.DecalGeometry
 
 	visTracker        render3d.VisibilityTracker
 	objNames          []string
@@ -736,6 +740,11 @@ func (r *Renderer) setup(opts RendererOptions) error {
 	if err := r.setupSceneResources(nil, label, opts); err != nil {
 		return err
 	}
+	if len(r.built.Decals) > 0 {
+		if err := r.setupDecals(opts); err != nil {
+			return err
+		}
+	}
 	if r.drawLayout, err = dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
 		Label: label + ".draw",
 		Entries: []gpu.BindGroupLayoutEntry{
@@ -777,6 +786,71 @@ func (r *Renderer) setup(opts RendererOptions) error {
 	}
 	r.fixedTextureBytes += r.sceneTextureBytes()
 	return nil
+}
+
+func (r *Renderer) setupDecals(opts RendererOptions) error {
+	depth := opts.DepthFormat
+	if depth == gpu.FormatUndefined {
+		depth = gpu.FormatDepth24Plus
+	}
+	decals, err := scene3d.NewGPUDecalRenderer(nil, r.dev, scene3d.GPUDecalOptions{
+		Label: "scenemodel.decals", ColorFormat: opts.ColorFormat, DepthFormat: depth,
+		SampleCount: opts.SampleCount, CameraLayout: r.cam.Layout(), Retained: opts.Retained,
+	})
+	if err != nil {
+		return fmt.Errorf("scenemodel: decal renderer: %w", err)
+	}
+	r.decalRenderer = decals
+	for i, d := range r.built.Decals {
+		if d.Texture == nil {
+			continue
+		}
+		bounds := d.Texture.Bounds()
+		if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
+			continue
+		}
+		rgba := image.NewRGBA(bounds)
+		draw.Draw(rgba, bounds, d.Texture, bounds.Min, draw.Src)
+		if err := decals.UploadTextureRGBA(uint32(i+1), uint32(bounds.Dx()), uint32(bounds.Dy()), rgba.Pix); err != nil {
+			return fmt.Errorf("scenemodel: decal texture %q: %w", d.Doc.Texture, err)
+		}
+		d.Value.TextureID = uint32(i + 1)
+	}
+	return nil
+}
+
+func (r *Renderer) prepareDecals() {
+	if r.decalRenderer == nil || len(r.built.Decals) == 0 {
+		return
+	}
+	r.decalGeom.Reset()
+	for _, d := range r.built.Decals {
+		if d.Node != nil {
+			d.Value.Transform = d.Node.WorldTransform()
+		}
+		for _, drawable := range r.built.Drawables {
+			if drawable.Node == nil || drawable.Node == d.Node {
+				continue
+			}
+			for _, part := range drawable.Parts {
+				mesh := part.Mesh
+				if len(mesh.Positions) < 3 {
+					continue
+				}
+				receiver := &scene3d.DecalReceiverMesh{Positions: mesh.Positions, Normals: mesh.Normals, Indices: mesh.Indices}
+				scene3d.ProjectDecalOntoReceiver(d.Value, receiver, drawable.Node.WorldMatrix(), &r.decalGeom)
+			}
+		}
+	}
+	_ = r.decalRenderer.Upload(&r.decalGeom)
+}
+
+func (r *Renderer) drawDecals(pass *gpu.RenderPass) {
+	if r.decalRenderer == nil || len(r.built.Decals) == 0 {
+		return
+	}
+	r.prepareDecals()
+	r.decalRenderer.DrawWithCamera(pass, r.cam.BindGroup())
 }
 
 // ensureLightmapPipelines creates the dynamic-only light buffer, material defaults, bind group layout, fallback texture and sampler and the PBR lightmap pipelines (pkg/render3d/pbr_lightmap.go) every Built carrying baked lightmaps draws with, the first time one is registered, and with mirrored their mirroredPipeline variants too. It creates only what an earlier failed call left missing.
@@ -2628,6 +2702,7 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if len(r.plan.Opaque) > 0 || len(r.terrains) > 0 {
 		r.DrawOpaque(pass)
 	}
+	r.drawDecals(pass)
 	if len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() {
 		r.DrawTransparent(pass)
 	}
@@ -2910,7 +2985,10 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 		runPass("sky", "sky", preserve, true, r.DrawSky)
 		preserve = true
 	}
-	runPass("opaque", "opaque", preserve, hasTransparent, r.DrawOpaque)
+	runPass("opaque", "opaque", preserve, hasTransparent, func(pass *gpu.RenderPass) {
+		r.DrawOpaque(pass)
+		r.drawDecals(pass)
+	})
 	preserve = true
 	if hasTransparent {
 		runPass("transparent", "transparent", preserve, false, r.DrawTransparent)
@@ -2967,6 +3045,10 @@ func (r *Renderer) Close() error {
 	}
 	if r.lmLightBuf != nil {
 		err = errors.Join(err, r.lmLightBuf.Close())
+	}
+	if r.decalRenderer != nil {
+		err = errors.Join(err, r.decalRenderer.Close())
+		r.decalRenderer = nil
 	}
 	for _, sm := range r.materials {
 		if sm != nil && sm.group != nil {

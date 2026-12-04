@@ -26,6 +26,17 @@ import (
 // AttachmentKey is the scene3d.Node attachment under which Build stores the *Drawable of each node that draws geometry, so code that holds a node, such as an editor's picking, can find what it draws with scene3d.AttachmentAs.
 const AttachmentKey = "scenemodel.drawable"
 
+// Decal is a scene decal resolved by Build. Value is the projection used by
+// scene3d, while Texture and Normal retain the source images for a renderer.
+type Decal struct {
+	Node    *scene3d.Node
+	Object  string
+	Doc     sceneformat.DecalDoc
+	Value   scene3d.Decal
+	Texture image.Image
+	Normal  image.Image
+}
+
 // Material is the surface a Part draws with, in glTF 2.0's metallic-roughness terms.
 type Material struct {
 	// BaseColor is the linear RGBA base color, multiplied by BaseColorTexture's texels.
@@ -154,6 +165,8 @@ type Built struct {
 	LightmapSidecar *render3d.LightmapSidecarDoc
 	// FogVolumes are the scene's local analytic 3D fog volume objects in depth-first document order, linked to their scene3d nodes.
 	FogVolumes []*FogVolume
+	// Decals are the projected textures declared by scene objects, in document order.
+	Decals []*Decal
 	// Environment holds the resolved sky, ambient/IBL lighting, fog, tone mapping and exposure from SceneDoc.Environment.
 	Environment Environment
 	// Meshes and Materials count the distinct MeshID and MaterialID values the parts use.
@@ -484,6 +497,9 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) e
 	if err := b.buildLightProbeGrid(o, n); err != nil {
 		return err
 	}
+	if err := b.buildDecal(o, n); err != nil {
+		return err
+	}
 	inCSGCombiner := parentObj != nil && parentObj.CSG != nil && parentObj.CSG.Shape == ""
 	switch {
 	case o.CSG != nil:
@@ -528,6 +544,41 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) e
 		}
 	}
 	b.buildObjectOccluders(o, n, startDrawables)
+	return nil
+}
+
+func (b *builder) buildDecal(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
+	if o.Decal == nil {
+		return nil
+	}
+	ir, ok := b.models.(ImageResolver)
+	if !ok {
+		return &objectFieldError{field: "decal.texture", err: fmt.Errorf("decal.texture requires a ModelResolver that is also an ImageResolver")}
+	}
+	texture, err := ir.Image(o.Decal.Texture)
+	if err != nil {
+		return &objectFieldError{field: "decal.texture", err: err}
+	}
+	var normal image.Image
+	if o.Decal.Normal != "" {
+		normal, err = ir.Image(o.Decal.Normal)
+		if err != nil {
+			return &objectFieldError{field: "decal.normal", err: err}
+		}
+	}
+	v := scene3d.NewDecal()
+	v.Transform = n.WorldTransform()
+	v.HalfExtents = math3d.Vec3{X: o.Decal.Size[0] * 0.5, Y: o.Decal.Size[1] * 0.5, Z: o.Decal.Size[2] * 0.5}
+	if v.HalfExtents == (math3d.Vec3{}) {
+		v.HalfExtents = math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}
+	}
+	if o.Decal.Far > 0 && o.Decal.Far < v.HalfExtents.Z*2 {
+		v.HalfExtents.Z = o.Decal.Far * 0.5
+	}
+	if o.Decal.Layers != 0 {
+		v.LayerMask = uint32(o.Decal.Layers)
+	}
+	b.built.Decals = append(b.built.Decals, &Decal{Node: n, Object: o.ID, Doc: *o.Decal, Value: v, Texture: texture, Normal: normal})
 	return nil
 }
 

@@ -903,11 +903,11 @@ func (l *LightmapDoc) EffectiveTexelScale() float32 {
 	return l.TexelScale
 }
 
-// DecalDoc places a projected texture on nearby geometry (ObjectDoc.Decal). The scene format records it; Build does not create a decal from it yet.
+// DecalDoc places a projected texture on nearby geometry (ObjectDoc.Decal). Build resolves the texture and creates a scene3d decal. Normal is retained for future normal-map projection and is not sampled by the current renderer.
 type DecalDoc struct {
 	// Texture is the slash-separated path from the project root to the projected color texture. Required.
 	Texture string `yaml:"texture" schema:"required,minLength=1"`
-	// Normal is the slash-separated path from the project root to an optional normal map projected with Texture.
+	// Normal is the slash-separated path from the project root to an optional normal map. It is resolved and retained by Build, but the current renderer does not sample it.
 	Normal string `yaml:"normal,omitempty"`
 	// Size is the projection box's width, height and depth in local units; each must be finite and non-negative.
 	Size [3]float32 `yaml:"size,omitempty"`

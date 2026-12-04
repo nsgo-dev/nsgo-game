@@ -147,6 +147,8 @@ decalRenderer.DrawWithCamera(pass, camBuf.BindGroup())
 
 Create `GPUDecalRenderer` once in `gpu.View`'s `OnReady` with `NewGPUDecalRenderer(cx, dev, opts)`. Pass `render3d.CameraBuffer.Layout()` as `CameraLayout` to share the frame's camera bind group (`DrawWithCamera`), or leave `CameraLayout` nil to use the renderer's own camera buffer (`WriteCamera` + `Draw`). Bind custom textures per `Decal.TextureID` with `SetTexture` or `UploadTextureRGBA`; consecutive batches sharing a texture merge into a single `DrawIndexed` call.
 
+`scenemodel.Build` resolves a scene object's `decal.texture`, records it in `Built.Decals`, and `scenemodel.Renderer` projects it after opaque geometry. `decal.normal` is resolved for future normal-map support but is not sampled yet. Set `decal.layers` to restrict receivers, or leave it zero to match every layer.
+
 ## Scene lighting limits per target
 
 When a 3D scene file is built and rendered through [`scenemodel.Renderer`](scenemodel.md#light-limits-per-target), its visible directional lights (up to 4) and first shadow-casting point and spot lights stay in the `render3d.LightRig` uniform block, while every other visible point and spot light is shaded through `render3d.ClusteredLightSystem`:
