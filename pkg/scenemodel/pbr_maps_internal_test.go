@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/render3d"
@@ -157,11 +158,17 @@ func TestRendererAsyncUploadWaitsForEveryMap(t *testing.T) {
 	if sm.state != resPending || sm.group != nil {
 		t.Fatalf("material state %v with group %v before any upload, want pending with no bind group", sm.state, sm.group)
 	}
-	for i := 0; i < 1000 && !h.Ready(); i++ {
+	// The uploader decodes on worker goroutines, so step until the handle is ready or a deadline passes.
+	deadline := time.Now().Add(10 * time.Second)
+	for !h.Ready() && h.Err() == nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for uploads (pending=%d)", u.Pending())
+		}
 		u.Step()
 		if !sm.texturesReady() && sm.state != resPending {
 			t.Fatalf("material state %v while a map is still uploading", sm.state)
 		}
+		time.Sleep(time.Millisecond)
 	}
 	if !h.Ready() || h.Err() != nil {
 		t.Fatalf("handle ready=%v err=%v after uploads", h.Ready(), h.Err())
