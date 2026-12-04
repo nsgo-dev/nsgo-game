@@ -406,7 +406,7 @@ type Clip struct {
 	State string `yaml:"state,omitempty"`
 	// Crossfade is the optional anim3d crossfade duration for an actor "state" or "move3d" clip, written as a Go duration string such as "200ms".
 	Crossfade Duration `yaml:"crossfade,omitempty"`
-	// Speed is the optional travel speed in world units per second for a 2D actor "patrol" clip; when omitted, patrol completes one full round-trip over Duration.
+	// Speed is the optional travel speed in world units per second for a 2D actor "patrol" clip, or resource seconds advanced per timeline second on an "animation" clip; when omitted, the default is context-dependent.
 	Speed *float32 `yaml:"speed,omitempty" schema:"exclusiveMinimum=0"`
 	// Line is the localization key (for example "intro.knight.01") shown by a dialogue clip; text lives in the l10n tables, not in the cutscene file.
 	Line string `yaml:"line,omitempty"`
@@ -422,10 +422,12 @@ type Clip struct {
 	FadeIn Duration `yaml:"fadeIn,omitempty"`
 	// FadeOut is the fade-out duration for a music clip, as a Go duration string such as "1s".
 	FadeOut Duration `yaml:"fadeOut,omitempty"`
-	// Loop repeats a music clip until its duration ends.
+	// Loop repeats a music clip until its duration ends, or wraps an animation resource for this clip.
 	Loop bool `yaml:"loop,omitempty"`
 	// Animation is the project-relative path to a resource.Animation file played by an "animation" track clip.
 	Animation string `yaml:"animation,omitempty"`
+	// ClipOffset is the non-negative resource time sampled at the start of an animation clip.
+	ClipOffset Duration `yaml:"clipOffset,omitempty"`
 	// EaseIn is the blend-in duration at the start of an "animation", "ik", "aim", "copy" or custom track clip, as a Go duration string such as "200ms".
 	EaseIn Duration `yaml:"easeIn,omitempty"`
 	// EaseOut is the blend-out duration at the end of an "animation", "ik", "aim", "copy" or custom track clip, as a Go duration string such as "200ms".
@@ -1126,7 +1128,7 @@ func hasAny3DFields(cl *Clip) bool {
 }
 
 func hasExtendedClipFields(cl *Clip) bool {
-	return cl.Animation != "" || cl.EaseIn != 0 || cl.EaseOut != 0 || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Velocity != nil || hasCopyClipFields(cl)
+	return cl.Animation != "" || cl.ClipOffset != 0 || cl.EaseIn != 0 || cl.EaseOut != 0 || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Velocity != nil || hasCopyClipFields(cl)
 }
 
 // hasIKClipFields reports whether cl sets a field only ik, aim or splineik clips use.
@@ -1673,11 +1675,17 @@ func checkEaseBlend(cPath, prefix, kindLabel string, cl *Clip) error {
 }
 
 func checkAnimationClip(cPath, prefix string, cl *Clip) error {
-	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Velocity != nil || hasCopyClipFields(cl) {
+	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Velocity != nil || hasCopyClipFields(cl) {
 		return loaderr.Errorf(cPath, "remove fields that do not belong on an animation clip", "%s (animation): uses fields belonging to another track kind", prefix)
 	}
 	if strings.TrimSpace(cl.Animation) == "" {
 		return loaderr.Errorf(loaderr.Join(cPath, "animation"), "set animation to a project-relative animation resource path", "%s (animation): requires animation resource path", prefix)
+	}
+	if cl.Speed != nil && *cl.Speed <= 0 {
+		return loaderr.Errorf(loaderr.Join(cPath, "speed"), "set speed to a positive number", "%s (animation): speed must be positive, got %v", prefix, *cl.Speed)
+	}
+	if cl.ClipOffset < 0 {
+		return loaderr.Errorf(loaderr.Join(cPath, "clipOffset"), "set clipOffset to a non-negative duration", "%s (animation): negative clipOffset %v", prefix, time.Duration(cl.ClipOffset))
 	}
 	return checkEaseBlend(cPath, prefix, "animation", cl)
 }

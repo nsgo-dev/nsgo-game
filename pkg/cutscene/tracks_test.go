@@ -372,6 +372,33 @@ func TestActivationTrackWithScrubbing(t *testing.T) {
 	}
 }
 
+func TestAnimationClipRetiming(t *testing.T) {
+	doc := makeSceneForTracks()
+	anim := &resource.Animation{
+		Header: resource.NewHeader(resource.KindAnimation), Length: 1,
+		Tracks: []resource.Track{{Property: "x", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 1, Value: 100}}}},
+	}
+	data, err := resource.Encode(anim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := fstest.MapFS{"anims/linear.anim.yaml": {Data: data}}
+	c := cutscene.Cutscene{Version: 2, Kind: cutscene.KindTimeline, Length: 4 * cutscene.Duration(time.Second), Tracks: []cutscene.Track{{Kind: cutscene.TrackAnimation, Target: "knight", Clips: []cutscene.Clip{{Start: 0, Duration: 4 * cutscene.Duration(time.Second), Animation: "anims/linear.anim.yaml", Speed: func() *float32 { v := float32(0.5); return &v }(), ClipOffset: cutscene.Duration(250 * time.Millisecond), Loop: true}}}}}
+	tp, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: doc, FS: fsys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	knight := &doc.Layers[0].Objects[0]
+	tp.Seek(time.Second)
+	if math.Abs(float64(knight.X-75)) > 1e-4 {
+		t.Fatalf("t=1s x=%v, want 75", knight.X)
+	}
+	tp.Seek(2 * time.Second)
+	if math.Abs(float64(knight.X-25)) > 1e-4 {
+		t.Fatalf("t=2s x=%v, want 25", knight.X)
+	}
+}
+
 func TestAnimationTrackEaseInOutHoldAndScrubbing(t *testing.T) {
 	doc := makeSceneForTracks()
 	anim := &resource.Animation{
@@ -1264,4 +1291,35 @@ tracks:
 	if len(pDirect.ActiveParticleEmitters()) != 1 {
 		t.Fatal("expected active emitter after huge Seek")
 	}
+}
+
+func TestAnimationClipRetimingValidation(t *testing.T) {
+	base := `version: 2
+kind: timeline
+length: 2s
+tracks:
+  - kind: animation
+    target: knight
+    clips:
+      - start: 0s
+        duration: 2s
+        animation: anims/a.anim.yaml
+`
+	for name, extra := range map[string]string{"zero speed": "        speed: 0\n", "negative offset": "        clipOffset: -1ms\n"} {
+		if _, err := cutscene.Parse([]byte(base + extra)); err == nil || !strings.Contains(err.Error(), "tracks[0].clips[0]") {
+			t.Fatalf("%s: err=%v", name, err)
+		}
+	}
+	anim := &resource.Animation{Header: resource.NewHeader(resource.KindAnimation), Length: 1, Tracks: []resource.Track{{Property: "x", Keys: []resource.Key{{Time: 0, Value: 0}}}}}
+	data, err := resource.Encode(anim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cutscene.Cutscene{Version: 2, Kind: cutscene.KindTimeline, Length: 2 * cutscene.Duration(time.Second), Tracks: []cutscene.Track{{Kind: cutscene.TrackAnimation, Target: "knight", Clips: []cutscene.Clip{{Duration: 2 * cutscene.Duration(time.Second), Animation: "a.anim.yaml", ClipOffset: 2 * cutscene.Duration(time.Second)}}}}}
+	_, err = cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: makeSceneForTracks(), LoadAnimation: func(string) (*resource.Animation, error) { return resource.ParseAs[*resource.Animation](data) }})
+	var fieldErr *cutscene.TimelineFieldError
+	if err == nil || !errors.As(err, &fieldErr) || fieldErr.Field != "tracks[0].clips[0].clipOffset" {
+		t.Fatalf("offset beyond animation length err=%v field=%v", err, fieldErr)
+	}
+
 }

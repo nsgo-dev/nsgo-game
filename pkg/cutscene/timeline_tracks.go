@@ -357,6 +357,9 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 				if err != nil {
 					return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "clips", ci, "animation"), fmt.Sprintf("cutscene: track %d clip %d: %v", ti, ci, err), err)
 				}
+				if time.Duration(cl.ClipOffset) > time.Duration(float64(anim.Length)*float64(time.Second)) {
+					return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "clipOffset"), fmt.Sprintf("cutscene: track %d clip %d: clipOffset %v exceeds animation length %gs", ti, ci, time.Duration(cl.ClipOffset), anim.Length))
+				}
 				for ai := range anim.Tracks {
 					atr := &anim.Tracks[ai]
 					objID := atr.Target
@@ -616,6 +619,32 @@ func clipBlendWeight(local, dur, easeIn, easeOut time.Duration, easing Easing) f
 	return w
 }
 
+func animationClipTime(anim *resource.Animation, clip Clip, local time.Duration) float32 {
+	if anim == nil || anim.Length <= 0 {
+		return 0
+	}
+	speed := 1.0
+	if clip.Speed != nil {
+		speed = float64(*clip.Speed)
+	}
+	t := float64(time.Duration(clip.ClipOffset).Seconds()) + local.Seconds()*speed
+	length := float64(anim.Length)
+	if clip.Loop || anim.Loop {
+		t = math.Mod(t, length)
+		if t < 0 {
+			t += length
+		}
+	} else {
+		if t < 0 {
+			t = 0
+		}
+		if t > length {
+			t = length
+		}
+	}
+	return float32(t)
+}
+
 func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 	if len(p.animClips) == 0 {
 		return nil
@@ -653,7 +682,7 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 		if weight <= 0 {
 			continue
 		}
-		tSec := float32(local.Seconds())
+		tSec := animationClipTime(ac.anim, ac.clip, local)
 		ac.anim.Sample(tSec, func(target, property string, value float32) {
 			id := target
 			if id == "" {

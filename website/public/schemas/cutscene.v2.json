@@ -455,7 +455,7 @@
           "type": "string"
         },
         "speed": {
-          "description": "Speed is the optional travel speed in world units per second for a 2D actor \"patrol\" clip; when omitted, patrol completes one full round-trip over Duration.",
+          "description": "Speed is the optional travel speed in world units per second for a 2D actor \"patrol\" clip, or resource seconds advanced per timeline second on an \"animation\" clip; when omitted, the default is context-dependent.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "exclusiveMinimum": 0,
@@ -492,11 +492,15 @@
           "type": "string"
         },
         "loop": {
-          "description": "Loop repeats a music clip until its duration ends.",
+          "description": "Loop repeats a music clip until its duration ends, or wraps an animation resource for this clip.",
           "type": "boolean"
         },
         "animation": {
           "description": "Animation is the project-relative path to a resource.Animation file played by an \"animation\" track clip.",
+          "type": "string"
+        },
+        "clipOffset": {
+          "description": "ClipOffset is the non-negative resource time sampled at the start of an animation clip.",
           "type": "string"
         },
         "easeIn": {
