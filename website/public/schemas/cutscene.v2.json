@@ -524,6 +524,14 @@
             "maximum": 3.4028234663852886e+38
           }
         },
+        "blend": {
+          "description": "Blend selects replacement (the default) or additive composition for an \"animation\" track clip.",
+          "type": "string",
+          "enum": [
+            "replace",
+            "add"
+          ]
+        },
         "targetPos": {
           "description": "TargetPos is the world point [x, y, z] an \"ik\" or \"aim\" clip uses instead of a target object.",
           "type": "array",

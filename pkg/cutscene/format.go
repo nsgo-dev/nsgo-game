@@ -252,6 +252,16 @@ func (e Easing) At(u float64) float64 {
 	}
 }
 
+// Blend selects how an animation track clip combines its keyed values with the pose below it.
+type Blend string
+
+const (
+	// BlendReplace writes the keyed values, blending from the pose below during ease-in and ease-out.
+	BlendReplace Blend = "replace"
+	// BlendAdd adds keyed offsets to the pose below. Scale keys use 1 as the identity value.
+	BlendAdd Blend = "add"
+)
+
 // Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy or a registered custom kind) holding timed clips or signal markers.
 type Track struct {
 	// ID optionally identifies the track for tools and editors; non-empty track IDs must be unique within the cutscene.
@@ -436,6 +446,8 @@ type Clip struct {
 	Hold bool `yaml:"hold,omitempty"`
 	// Velocity is an optional initial linear velocity [x, y, z] in m/s given to a "ragdoll" clip's bodies when the clip starts (refused on other kinds).
 	Velocity *[3]float32 `yaml:"velocity,omitempty,flow"`
+	// Blend selects replacement (the default) or additive composition for an "animation" track clip.
+	Blend Blend `yaml:"blend,omitempty" schema:"enum=replace|add"`
 	// TargetPos is the world point [x, y, z] an "ik" or "aim" clip uses instead of a target object.
 	TargetPos *[3]float32 `yaml:"targetPos,omitempty,flow"`
 	// Axis selects full 3D aiming or yaw-only aiming. Empty means full.
@@ -1677,6 +1689,9 @@ func checkEaseBlend(cPath, prefix, kindLabel string, cl *Clip) error {
 func checkAnimationClip(cPath, prefix string, cl *Clip) error {
 	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Velocity != nil || hasCopyClipFields(cl) {
 		return loaderr.Errorf(cPath, "remove fields that do not belong on an animation clip", "%s (animation): uses fields belonging to another track kind", prefix)
+	}
+	if cl.Blend != "" && cl.Blend != BlendReplace && cl.Blend != BlendAdd {
+		return loaderr.Errorf(loaderr.Join(cPath, "blend"), "set blend to replace or add", "%s (animation): unknown blend %q (want replace or add)", prefix, cl.Blend)
 	}
 	if strings.TrimSpace(cl.Animation) == "" {
 		return loaderr.Errorf(loaderr.Join(cPath, "animation"), "set animation to a project-relative animation resource path", "%s (animation): requires animation resource path", prefix)

@@ -362,6 +362,9 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 				}
 				for ai := range anim.Tracks {
 					atr := &anim.Tracks[ai]
+					if cl.Blend == BlendAdd && (len(atr.Frames) > 0 || len(atr.Colors) > 0 || atr.Property == "flipX" || atr.Property == "flipY") {
+						return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "blend"), fmt.Sprintf("cutscene: track %d clip %d: additive animation cannot key discrete property %q", ti, ci, atr.Property))
+					}
 					objID := atr.Target
 					if objID == "" {
 						objID = tr.Target
@@ -371,6 +374,19 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 					}
 					if hasScene && p.docObjects[objID] == nil {
 						return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation"), fmt.Sprintf("cutscene: track %d clip %d: animation %q targets missing scene object %q", ti, ci, cl.Animation, objID))
+					}
+					if cl.Blend == BlendAdd {
+						if comp, field, ok := strings.Cut(atr.Property, "."); ok {
+							if obj := p.docObjects[objID]; obj != nil {
+								if cm, ok := obj.Components[comp].(map[string]any); ok {
+									if value, ok := cm[field]; ok {
+										if _, ok := value.(bool); ok {
+											return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "blend"), fmt.Sprintf("cutscene: track %d clip %d: additive animation cannot key boolean component field %q", ti, ci, atr.Property))
+										}
+									}
+								}
+							}
+						}
 					}
 					if snap := p.initObjects[objID]; snap != nil {
 						snap.touchedByAnimation = true
@@ -692,7 +708,7 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 			if id == "" {
 				id = ac.target
 			}
-			if p.applyAnimNumeric(id, property, float64(value), weight) {
+			if p.applyAnimNumeric(id, property, float64(value), weight, ac.clip.Blend == BlendAdd) {
 				dirty[id] = true
 				if strings.HasPrefix(property, "light.") {
 					lightsWritten[id] = true
@@ -756,63 +772,75 @@ func blendFloat32(base float32, target float64, weight float64) float32 {
 	return float32(float64(base) + (target-float64(base))*weight)
 }
 
-func (p *TimelinePlayer) applyAnimNumeric(id, property string, val, weight float64) bool {
+func (p *TimelinePlayer) applyAnimNumeric(id, property string, val, weight float64, additive bool) bool {
 	o := p.docObjects[id]
 	if o == nil {
 		return false
+	}
+	apply := func(base float32) float32 {
+		if additive {
+			return base + float32(val*weight)
+		}
+		return blendFloat32(base, val, weight)
+	}
+	applyScale := func(base float32) float32 {
+		if additive {
+			return base * float32(1+weight*(val-1))
+		}
+		return blendFloat32(base, val, weight)
 	}
 	switch property {
 	case "light.intensity":
 		if o.Light == nil {
 			return false
 		}
-		v := max(blendFloat32(o.Light.EffectiveIntensity(), val, weight), 0)
+		v := max(apply(o.Light.EffectiveIntensity()), 0)
 		o.Light.Intensity = &v
 	case "light.range":
 		if o.Light == nil || o.Light.Kind == sceneformat.LightDirectional {
 			return false
 		}
-		o.Light.Range = max(blendFloat32(o.Light.Range, val, weight), 0)
+		o.Light.Range = max(apply(o.Light.Range), 0)
 	case "light.innerCone":
 		if o.Light == nil || o.Light.Kind != sceneformat.LightSpot {
 			return false
 		}
-		o.Light.InnerCone = blendFloat32(o.Light.InnerCone, val, weight)
+		o.Light.InnerCone = apply(o.Light.InnerCone)
 	case "light.outerCone":
 		if o.Light == nil || o.Light.Kind != sceneformat.LightSpot {
 			return false
 		}
-		v := blendFloat32(o.Light.EffectiveOuterCone(), val, weight)
+		v := apply(o.Light.EffectiveOuterCone())
 		o.Light.OuterCone = &v
 	case "x":
-		o.X = blendFloat32(o.X, val, weight)
+		o.X = apply(o.X)
 	case "y":
-		o.Y = blendFloat32(o.Y, val, weight)
+		o.Y = apply(o.Y)
 	case "posZ":
-		o.PosZ = blendFloat32(o.PosZ, val, weight)
+		o.PosZ = apply(o.PosZ)
 	case "originX":
-		o.OriginX = blendFloat32(o.OriginX, val, weight)
+		o.OriginX = apply(o.OriginX)
 	case "originY":
-		o.OriginY = blendFloat32(o.OriginY, val, weight)
+		o.OriginY = apply(o.OriginY)
 	case "rotation":
-		o.Rotation = blendFloat32(o.Rotation, val, weight)
+		o.Rotation = apply(o.Rotation)
 	case "rotX":
-		o.RotX = blendFloat32(o.RotX, val, weight)
+		o.RotX = apply(o.RotX)
 	case "rotY":
-		o.RotY = blendFloat32(o.RotY, val, weight)
+		o.RotY = apply(o.RotY)
 	case "rotZ":
-		o.RotZ = blendFloat32(o.RotZ, val, weight)
+		o.RotZ = apply(o.RotZ)
 	case "scaleX":
-		v := blendFloat32(o.EffectiveScaleX(), val, weight)
+		v := applyScale(o.EffectiveScaleX())
 		o.ScaleX = &v
 	case "scaleY":
-		v := blendFloat32(o.EffectiveScaleY(), val, weight)
+		v := applyScale(o.EffectiveScaleY())
 		o.ScaleY = &v
 	case "scaleZ":
-		v := blendFloat32(o.EffectiveScaleZ(), val, weight)
+		v := applyScale(o.EffectiveScaleZ())
 		o.ScaleZ = &v
 	case "alpha":
-		v := blendFloat32(o.EffectiveAlpha(), val, weight)
+		v := apply(o.EffectiveAlpha())
 		if v < 0 {
 			v = 0
 		}
@@ -821,10 +849,16 @@ func (p *TimelinePlayer) applyAnimNumeric(id, property string, val, weight float
 		}
 		o.Alpha = &v
 	case "flipX":
+		if additive {
+			return false
+		}
 		if weight >= 0.5 {
 			o.FlipX = val >= 0.5
 		}
 	case "flipY":
+		if additive {
+			return false
+		}
 		if weight >= 0.5 {
 			o.FlipY = val >= 0.5
 		}
@@ -843,14 +877,33 @@ func (p *TimelinePlayer) applyAnimNumeric(id, property string, val, weight float
 		}
 		switch c := cur.(type) {
 		case float64:
-			cm[field] = c + (val-c)*weight
+			if additive {
+				cm[field] = c + val*weight
+			} else {
+				cm[field] = c + (val-c)*weight
+			}
 		case float32:
-			cm[field] = float32(float64(c) + (val-float64(c))*weight)
+			if additive {
+				cm[field] = float32(float64(c) + val*weight)
+			} else {
+				cm[field] = float32(float64(c) + (val-float64(c))*weight)
+			}
 		case int:
-			cm[field] = int(math.Round(float64(c) + (val-float64(c))*weight))
+			if additive {
+				cm[field] = int(math.Round(float64(c) + val*weight))
+			} else {
+				cm[field] = int(math.Round(float64(c) + (val-float64(c))*weight))
+			}
 		case int64:
-			cm[field] = int64(math.Round(float64(c) + (val-float64(c))*weight))
+			if additive {
+				cm[field] = int64(math.Round(float64(c) + val*weight))
+			} else {
+				cm[field] = int64(math.Round(float64(c) + (val-float64(c))*weight))
+			}
 		case bool:
+			if additive {
+				return false
+			}
 			if weight >= 0.5 {
 				cm[field] = val >= 0.5
 			}
