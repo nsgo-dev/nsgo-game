@@ -28,7 +28,7 @@ func Effect(pos vec2) vec4 {
 	if scale <= 0.0 {
 		scale = 1.0
 	}
-	factor := (1.0 + K1*r2 + K2*r2*r2) * scale
+	factor := (1.0 + K1*r2 + K2*r2*r2) / scale
 	return Input(center + p*factor)
 }
 `
@@ -53,6 +53,6 @@ func lensDistortionReference(in Input, u core.Uniforms, x, y float64) [4]float64
 	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale <= 0 {
 		scale = 1
 	}
-	factor := (1 + Float(u, "K1")*r2 + Float(u, "K2")*r2*r2) * scale
+	factor := (1 + Float(u, "K1")*r2 + Float(u, "K2")*r2*r2) / scale
 	return in.At(cx+dx*factor, cy+dy*factor)
 }

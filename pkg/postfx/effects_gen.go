@@ -267,7 +267,7 @@ var lensDistortionTemplate = effectTemplate{
 		{kind: segUniform, text: "K1"},
 		{kind: segLiteral, text: "*r2 + "},
 		{kind: segUniform, text: "K2"},
-		{kind: segLiteral, text: "*r2*r2) * scale\n\treturn "},
+		{kind: segLiteral, text: "*r2*r2) / scale\n\treturn "},
 		{kind: segInput},
 		{kind: segLiteral, text: "(center + p*factor)\n}"},
 	},
