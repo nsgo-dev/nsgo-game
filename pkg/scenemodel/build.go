@@ -145,6 +145,8 @@ type Part struct {
 	Lightmap *PartLightmap
 	// LODs are the detail levels for this part, ordered from finest (index 0, matching Mesh and MeshID) to coarsest. Empty when the part has only one detail level.
 	LODs []PartLOD
+	// Skin holds the joint influences of each of Mesh's vertices when the part is skinned to its Drawable's Skin, or nil for a rigid part. A skinned part never has LODs.
+	Skin *PartSkin
 
 	// lodLevels is the prebuilt render3d.LODLevel slice for AppendDrawItems so frame submission does not allocate.
 	lodLevels []render3d.LODLevel
@@ -171,6 +173,8 @@ type Drawable struct {
 	ExtraCullMargin float32
 	// SkipOcclusion exempts the drawable from CPU software occlusion culling (#1370).
 	SkipOcclusion bool
+	// Skin is the skeleton that deforms the parts that have a PartSkin, or nil when the drawable is rigid. Several drawables of one model share the *Skin of the glTF skin they name.
+	Skin *Skin
 }
 
 // Built is a scene's 3D node tree with the geometry, lights, cameras and environment each scene declares, from Build.
@@ -220,7 +224,7 @@ type Built struct {
 //   - ObjectDoc.GridMap, a 3D grid map loaded through a GridMapResolver and its glTF mesh library through models, instanced with world3d.GridMap.BuildInstances as child nodes of the object's node sharing the tile meshes and materials, with the built *world3d.GridMap recorded in Built.GridMaps.
 //   - ObjectDoc.Particles3D, a 3D particle emitter definition loaded through a Particles3DResolver, recorded as a CPU-simulated *Emitter3D on Built.Emitters3D that follows the object's node.
 //
-// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws in its bind pose with its meshes' default morph weights applied, or the node's weights, with the object's MorphWeights replacing the weights of the targets it names; skins, cameras, lights and animations are not used, nor are points and lines. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
+// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws with its meshes' default morph weights applied, or the node's weights, with the object's MorphWeights replacing the weights of the targets it names; cameras, lights and animations are not used, nor are points and lines. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
 //
@@ -767,10 +771,10 @@ func (b *builder) materialID(k materialKey) uint32 {
 	return id
 }
 
-// attach records parts as what node n of object id draws, when there are any.
-func (b *builder) attach(id string, n *scene3d.Node, parts []Part) {
+// attach records parts as what node n of object id draws, when there are any, and returns their drawable, or nil when there are none.
+func (b *builder) attach(id string, n *scene3d.Node, parts []Part) *Drawable {
 	if len(parts) == 0 {
-		return
+		return nil
 	}
 	bounds := math3d.AABBEmpty()
 	for i := range parts {
@@ -780,6 +784,7 @@ func (b *builder) attach(id string, n *scene3d.Node, parts []Part) {
 	n.SetLocalBounds(bounds)
 	n.SetAttachment(AttachmentKey, d)
 	b.built.Drawables = append(b.built.Drawables, d)
+	return d
 }
 
 // errNoModelResolver is why Build cannot load a model without a ModelResolver.
@@ -837,6 +842,12 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 			}
 		}()
 	}
+	// Joints may be built after the meshes they skin, so skins are bound once the whole model is built.
+	defer func() {
+		if buildErr == nil {
+			g.bindSkins()
+		}
+	}()
 	if len(sidecarLODs) > 0 && hasExplicitLODTargets(sidecarLODs) {
 		return g.buildExplicitSidecarLODs(o, n, sidecarLODs)
 	}
@@ -1128,6 +1139,9 @@ type gltfObject struct {
 	morph map[string]float32
 	// morphUsed records the keys of morph that named a target of a mesh meshParts built.
 	morphUsed map[string]bool
+	// nodes maps each glTF node index built so far to its scene3d node, and skinned lists the drawables of skinned nodes, both for bindSkins.
+	nodes   map[int]*scene3d.Node
+	skinned []pendingSkin
 }
 
 // nodeWithConsumed builds glTF node ni: under n as a new child node with the glTF node's transform when child is true, and on n itself otherwise. Any coarser _LOD sibling nodes listed in primary[ni] are attached as Part.LODs instead of being emitted as separate nodes, and nodes in consumed are skipped.
@@ -1144,7 +1158,20 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
 	}
-	if gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) {
+	if g.nodes == nil {
+		g.nodes = make(map[int]*scene3d.Node)
+	}
+	g.nodes[ni] = at
+	if gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) && gn.Skin >= 0 && gn.Skin < len(g.doc.Skins) {
+		// A skinned mesh has no LODs: its coarser _LOD siblings stay consumed and are not drawn.
+		parts, err := g.meshPartsSkinned(gn.Mesh, gn.Weights, &g.doc.Skins[gn.Skin])
+		if err != nil {
+			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
+		}
+		if d := g.attach(g.object, at, parts); d != nil {
+			g.skinned = append(g.skinned, pendingSkin{drawable: d, skin: gn.Skin})
+		}
+	} else if gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) {
 		parts, err := g.meshParts(gn.Mesh, gn.Weights)
 		if err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
@@ -1178,6 +1205,11 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 
 // meshParts returns a part for each triangle primitive of mesh mi, with morph weights, when non-empty, in place of the mesh's own.
 func (g *gltfObject) meshParts(mi int, weights []float32) ([]Part, error) {
+	return g.meshPartsSkinned(mi, weights, nil)
+}
+
+// meshPartsSkinned is meshParts giving each primitive with JOINTS_0 and WEIGHTS_0 a PartSkin against skin, when skin is not nil.
+func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin) ([]Part, error) {
 	gm := &g.doc.Meshes[mi]
 	weights = g.morphWeights(gm, weights)
 	var parts []Part
@@ -1219,7 +1251,13 @@ func (g *gltfObject) meshParts(mi int, weights []float32) ([]Part, error) {
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
-		parts = append(parts, Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey})
+		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey}
+		if skin != nil {
+			if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
+				return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
+			}
+		}
+		parts = append(parts, part)
 	}
 	return parts, nil
 }

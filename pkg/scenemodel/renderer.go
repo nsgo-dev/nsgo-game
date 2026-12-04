@@ -2379,6 +2379,10 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 				pipeline |= mirroredPipeline
 				mirrored = true
 			}
+			bounds := p.Mesh.Bounds()
+			if pr.skin != nil {
+				bounds = r.poseSkinnedPart(pr, writeGPU)
+			}
 			r.items = append(r.items, render3d.DrawItem{
 				ID:              uint64(hSlot)<<32 | uint64(uint32(pi)),
 				MeshID:          pr.meshSlot,
@@ -2391,7 +2395,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 				SkipOcclusion:   d.SkipOcclusion,
 				Visibility:      d.VisibilityRange,
 				Transform:       world,
-				WorldBounds:     p.Mesh.Bounds().Transform(world),
+				WorldBounds:     bounds.Transform(world),
 				Triangles:       pr.triangles,
 				Vertices:        pr.vertices,
 				LODs:            pr.lodLevels,
