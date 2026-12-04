@@ -722,6 +722,41 @@
               "items": {
                 "$ref": "#/definitions/ColorKey"
               }
+            },
+            "noise": {
+              "description": "Noise adds deterministic seeded fractal noise to a numeric Keys track.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TrackNoise"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "TrackNoise": {
+          "description": "TrackNoise configures deterministic fractal noise added to a numeric track.",
+          "type": "object",
+          "properties": {
+            "amplitude": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "frequency": {
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "seed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709552000
+            },
+            "octaves": {
+              "type": "integer",
+              "minimum": -9223372036854776000,
+              "maximum": 9223372036854776000
             }
           },
           "additionalProperties": false
@@ -5301,6 +5336,41 @@
           "items": {
             "$ref": "#/definitions/ColorKey"
           }
+        },
+        "noise": {
+          "description": "Noise adds deterministic seeded fractal noise to a numeric Keys track.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TrackNoise"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TrackNoise": {
+      "description": "TrackNoise configures deterministic fractal noise added to a numeric track.",
+      "type": "object",
+      "properties": {
+        "amplitude": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "frequency": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "octaves": {
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
         }
       },
       "additionalProperties": false
