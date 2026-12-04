@@ -12,24 +12,20 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// RenderImageOptions configures RenderImage.
+// RenderImageOptions configures RenderImage and NewImageRenderer.
 type RenderImageOptions struct {
 	Width, Height int
 	CameraID      string
 	Shading       Shading
 	MSAA          int
-	// HDR renders the scene into a linear HDR target and resolves it with a PostTarget, which applies the environment's color adjustments and LUT. RenderImage takes this path by itself when the scene sets environment.adjustments; without adjustments it stays within 2/255 per channel of the default in-shader tone map. It needs ShadingLit.
+	// HDR renders the scene into a linear HDR target and resolves it with a PostTarget, which applies the environment's color adjustments and LUT. RenderImage and NewImageRenderer take this path by themselves when the scene's environment needs a tone map pass (Environment.RequiresToneMapPass); without one it stays within 2/255 per channel of the default in-shader tone map. It needs ShadingLit.
 	HDR bool
 	// Region renders only this rectangle of the Width x Height frame, in its pixels, like Blender's render region with "Crop to Render Region". The returned image has bounds image.Rect(0, 0, Region.Dx(), Region.Dy()) and its pixels match the same rectangle of the full render: the camera keeps the full frame's aspect, level of detail and shadows are chosen for the full frame, and only the region's pixels are rasterized. The zero value renders the whole frame; any other rectangle must be non-empty and lie inside the frame.
 	Region image.Rectangle
 }
 
-// RenderImage builds a scene and renders one deterministic frame with the software GPU.
-// The scene must contain a visible 3D camera unless CameraID names one explicitly.
-func RenderImage(doc *sceneformat.SceneDoc, assets ModelResolver, opts RenderImageOptions) (*image.RGBA, error) {
-	if doc == nil {
-		return nil, errors.New("scenemodel: nil scene")
-	}
+// normalize fills in the defaults and resolves a zero Region to the whole frame.
+func (opts *RenderImageOptions) normalize() error {
 	if opts.Width <= 0 {
 		opts.Width = 1280
 	}
@@ -43,264 +39,367 @@ func RenderImage(doc *sceneformat.SceneDoc, assets ModelResolver, opts RenderIma
 	if opts.Region == (image.Rectangle{}) {
 		opts.Region = frame
 	} else if opts.Region.Empty() || !opts.Region.In(frame) {
-		return nil, fmt.Errorf("scenemodel: render region %v is empty or outside the %dx%d frame", opts.Region, opts.Width, opts.Height)
+		return fmt.Errorf("scenemodel: render region %v is empty or outside the %dx%d frame", opts.Region, opts.Width, opts.Height)
+	}
+	return nil
+}
+
+// RenderImage builds a scene and renders one deterministic frame with the software GPU.
+// The scene must contain a visible 3D camera unless CameraID names one explicitly.
+func RenderImage(doc *sceneformat.SceneDoc, assets ModelResolver, opts RenderImageOptions) (*image.RGBA, error) {
+	if doc == nil {
+		return nil, errors.New("scenemodel: nil scene")
+	}
+	if err := opts.normalize(); err != nil {
+		return nil, err
 	}
 	scene := scene3d.NewScene()
 	built, err := Build(doc, scene.Root(), assets)
 	if err != nil {
 		return nil, err
 	}
-	// render3d.SSRPass reads single-sampled color and depth textures, which RenderImage does not resolve from MSAA attachments, so refuse the combination SSR cannot support.
-	if built.Environment.HasSSR && opts.MSAA > 1 {
-		return nil, errors.New("scenemodel: SSR requires MSAA=1")
+	// Resolve the camera before creating the renderer, so a missing camera is reported as such rather than after the GPU setup.
+	if _, err := imageCameraObject(built, opts.CameraID); err != nil {
+		return nil, err
 	}
-	var cam *scene3d.Camera
-	var cameraDoc *Camera
-	if opts.CameraID != "" {
-		for _, c := range built.Cameras {
-			if c != nil && c.Object == opts.CameraID {
-				cameraDoc = c
-				cam = c.SceneCamera(float32(opts.Width) / float32(opts.Height))
-				break
-			}
-		}
-		if cam == nil {
-			return nil, errors.New("scenemodel: camera not found: " + opts.CameraID)
-		}
-	} else {
-		var ok bool
-		cameraDoc, ok = built.ActiveCameraObject()
-		if !ok {
-			return nil, errors.New("scenemodel: scene has no active camera")
-		}
-		cam = cameraDoc.SceneCamera(float32(opts.Width) / float32(opts.Height))
-	}
-	if opts.Region != frame {
-		w, h := float32(opts.Width), float32(opts.Height)
-		cam.Projection.Region = scene3d.ProjectionRegion{
-			MinX: float32(opts.Region.Min.X) / w,
-			MinY: float32(opts.Region.Min.Y) / h,
-			MaxX: float32(opts.Region.Max.X) / w,
-			MaxY: float32(opts.Region.Max.Y) / h,
-		}
-	}
-	// The software target and every viewport below are the region's size; the camera above keeps the full frame's aspect.
-	width, height := opts.Region.Dx(), opts.Region.Dy()
-	var dof render3d.DepthOfFieldConfig
-	hasDOF := false
-	if cameraDoc != nil {
-		dof, hasDOF = cameraDoc.DepthOfField(cam, 1)
-	}
-	if hasDOF && opts.MSAA > 1 {
-		return nil, errors.New("scenemodel: depth of field requires MSAA 1")
-	}
-	if opts.HDR || (built.Environment.RequiresToneMapPass() && opts.Shading == ShadingLit) {
-		return renderImageHDR(built, cam, width, height, dof, hasDOF, opts)
-	}
-	hasSSR := built.Environment.HasSSR && opts.Shading == ShadingLit
-	depthFormat := gpu.FormatDepth24Plus
-	if hasDOF || hasSSR {
-		depthFormat = gpu.FormatDepth32Float
-	}
-	sr := gpu.NewSoftwareRendererWithConfig(width, height, gpu.FormatRGBA8Unorm, depthFormat, opts.MSAA)
-	defer sr.Close()
-	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: depthFormat, SampleCount: opts.MSAA})
+	ir, err := NewImageRenderer(built, opts)
 	if err != nil {
 		return nil, err
 	}
-	defer r.Close()
+	defer ir.Close()
+	return ir.RenderSceneCamera()
+}
+
+// ImageRenderer renders one already-built scene repeatedly into software images. It owns the software device, the scene Renderer and, on the HDR path, the PostTarget, so a caller rendering a frame sequence builds the scene and its GPU resources once and changes node poses or the camera between frames. Each frame is drawn exactly as RenderImage draws it, including Region, screen-space reflections and, through RenderSceneCamera, the camera's depth of field.
+type ImageRenderer struct {
+	sr    *gpu.SoftwareRenderer
+	post  *PostTarget
+	r     *Renderer
+	built *Built
+	opts  RenderImageOptions
+	// width and height are the software target's size, the size of opts.Region.
+	width, height int
+	depthFormat   gpu.TextureFormat
+}
+
+// NewImageRenderer creates a reusable software renderer for built. It takes the HDR path when opts.HDR is set or when the scene's environment needs a tone map pass and opts.Shading is ShadingLit, as RenderImage does. The caller must Close it.
+func NewImageRenderer(built *Built, opts RenderImageOptions) (*ImageRenderer, error) {
+	if built == nil {
+		return nil, errors.New("scenemodel: nil built scene")
+	}
+	if err := opts.normalize(); err != nil {
+		return nil, err
+	}
+	// render3d.SSRPass reads single-sampled color and depth textures, which the image renderer does not resolve from MSAA attachments, so refuse the combination SSR cannot support.
+	if built.Environment.HasSSR && opts.MSAA > 1 {
+		return nil, errors.New("scenemodel: SSR requires MSAA=1")
+	}
+	ir := &ImageRenderer{built: built, opts: opts, width: opts.Region.Dx(), height: opts.Region.Dy(), depthFormat: gpu.FormatDepth24Plus}
+	// Depth of field and SSR sample the depth buffer, which needs a Depth32Float target. The format is fixed for the renderer's lifetime, so it is chosen for any camera object that may be drawn with depth of field.
+	if (built.Environment.HasSSR && opts.Shading == ShadingLit) || anyCameraHasDOF(built) {
+		ir.depthFormat = gpu.FormatDepth32Float
+	}
+	var err error
+	if opts.HDR || (built.Environment.RequiresToneMapPass() && opts.Shading == ShadingLit) {
+		err = ir.initHDR()
+	} else {
+		err = ir.initDirect()
+	}
+	if err != nil {
+		ir.Close()
+		return nil, err
+	}
+	ir.r.SetViewport(float32(ir.width), float32(ir.height))
+	return ir, nil
+}
+
+func anyCameraHasDOF(built *Built) bool {
+	for _, c := range built.Cameras {
+		if _, ok := c.DepthOfField(nil, 1); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (ir *ImageRenderer) initDirect() error {
+	opts := ir.opts
+	ir.sr = gpu.NewSoftwareRendererWithConfig(ir.width, ir.height, gpu.FormatRGBA8Unorm, ir.depthFormat, opts.MSAA)
+	r, err := NewRenderer(nil, ir.sr.Device(), ir.built, RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: ir.depthFormat, SampleCount: opts.MSAA})
+	if err != nil {
+		return err
+	}
+	ir.r = r
 	// A pipeline whose sample count differs from the pass's draws nothing, so refuse rather than write an empty frame.
 	if got := r.SampleCount(); got != opts.MSAA {
-		return nil, fmt.Errorf("scenemodel: renderer uses %d samples per pixel, want %d", got, opts.MSAA)
+		return fmt.Errorf("scenemodel: renderer uses %d samples per pixel, want %d", got, opts.MSAA)
 	}
-	if err := r.SetShading(opts.Shading); err != nil {
+	return r.SetShading(opts.Shading)
+}
+
+// initHDR sets up the PostTarget path: the scene is recorded into a linear HDR target of the region's size, then tone-mapped and graded into the RGBA8 software swapchain. When environment.ssr or a depth of field camera is present, the target stores Depth32Float so SSR and depth of field can run in linear HDR before the tone map reads it.
+func (ir *ImageRenderer) initHDR() error {
+	opts := ir.opts
+	// Unlit shading writes display colors, which a second tone map would distort.
+	if opts.Shading != ShadingLit {
+		return fmt.Errorf("scenemodel: HDR rendering needs lit shading, not %s", opts.Shading)
+	}
+	ir.sr = gpu.NewSoftwareRendererWithConfig(ir.width, ir.height, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	dev := ir.sr.Device()
+	post, err := NewPostTarget(nil, dev, ir.built, PostTargetOptions{Width: ir.width, Height: ir.height, SampleCount: opts.MSAA, TargetFormat: gpu.FormatRGBA8Unorm, DepthFormat: ir.depthFormat})
+	if err != nil {
+		return err
+	}
+	ir.post = post
+	if got := post.SampleCount(); got != opts.MSAA {
+		return fmt.Errorf("scenemodel: HDR target uses %d samples per pixel, want %d", got, opts.MSAA)
+	}
+	r, err := NewRenderer(nil, dev, ir.built, RendererOptions{ColorFormat: post.ColorFormat(), DepthFormat: post.DepthFormat(), SampleCount: opts.MSAA, LinearOutput: true})
+	if err != nil {
+		return err
+	}
+	ir.r = r
+	if got := r.SampleCount(); got != opts.MSAA {
+		return fmt.Errorf("scenemodel: renderer uses %d samples per pixel, want %d", got, opts.MSAA)
+	}
+	return nil
+}
+
+// Close releases the renderer, the post target and the software device.
+func (ir *ImageRenderer) Close() {
+	if ir == nil {
+		return
+	}
+	if ir.r != nil {
+		ir.r.Close()
+		ir.r = nil
+	}
+	if ir.post != nil {
+		ir.post.Close()
+		ir.post = nil
+	}
+	if ir.sr != nil {
+		ir.sr.Close()
+		ir.sr = nil
+	}
+}
+
+func imageCameraObject(built *Built, cameraID string) (*Camera, error) {
+	if cameraID != "" {
+		for _, c := range built.Cameras {
+			if c != nil && c.Object == cameraID {
+				return c, nil
+			}
+		}
+		return nil, errors.New("scenemodel: camera not found: " + cameraID)
+	}
+	c, ok := built.ActiveCameraObject()
+	if !ok {
+		return nil, errors.New("scenemodel: scene has no active camera")
+	}
+	return c, nil
+}
+
+// RenderSceneCamera draws the built scene's current pose from the camera object the options select, read from the built nodes now: the one named by CameraID, or the scene's active camera. The camera's authored depth of field applies, as in RenderImage.
+func (ir *ImageRenderer) RenderSceneCamera() (*image.RGBA, error) {
+	if ir == nil || ir.r == nil {
+		return nil, errors.New("scenemodel: image renderer is closed")
+	}
+	c, err := imageCameraObject(ir.built, ir.opts.CameraID)
+	if err != nil {
 		return nil, err
 	}
-	r.SetViewport(float32(width), float32(height))
-	if _, err := r.PrepareScene(cam); err != nil {
+	cam := c.SceneCamera(float32(ir.opts.Width) / float32(ir.opts.Height))
+	dof, hasDOF := c.DepthOfField(cam, 1)
+	return ir.render(cam, dof, hasDOF)
+}
+
+// Render draws the built scene's current pose from cam, such as a camera a timeline posed, and returns a copy of the frame. cam is not a scene camera object, so no depth of field applies; use RenderSceneCamera for the scene's own camera. cam is not modified.
+func (ir *ImageRenderer) Render(cam *scene3d.Camera) (*image.RGBA, error) {
+	if ir == nil || ir.r == nil {
+		return nil, errors.New("scenemodel: image renderer is closed")
+	}
+	if cam == nil {
+		return nil, errors.New("scenemodel: nil camera")
+	}
+	return ir.render(cam, render3d.DepthOfFieldConfig{}, false)
+}
+
+func (ir *ImageRenderer) render(cam *scene3d.Camera, dof render3d.DepthOfFieldConfig, hasDOF bool) (*image.RGBA, error) {
+	if hasDOF && ir.opts.MSAA > 1 {
+		return nil, errors.New("scenemodel: depth of field requires MSAA 1")
+	}
+	if frame := image.Rect(0, 0, ir.opts.Width, ir.opts.Height); ir.opts.Region != frame {
+		w, h := float32(ir.opts.Width), float32(ir.opts.Height)
+		regional := *cam
+		regional.Projection.Region = scene3d.ProjectionRegion{
+			MinX: float32(ir.opts.Region.Min.X) / w,
+			MinY: float32(ir.opts.Region.Min.Y) / h,
+			MaxX: float32(ir.opts.Region.Max.X) / w,
+			MaxY: float32(ir.opts.Region.Max.Y) / h,
+		}
+		cam = &regional
+	}
+	if _, err := ir.r.PrepareScene(cam); err != nil {
 		return nil, err
 	}
-	dev := sr.Device()
+	dev := ir.sr.Device()
 	enc := dev.BeginEncoder()
+	// Per-frame passes and targets close only after the encoder is submitted and the device has finished with them.
+	var closers []func()
+	defer func() {
+		for _, c := range closers {
+			c()
+		}
+	}()
+	var err error
+	if ir.post != nil {
+		closers, err = ir.recordHDR(enc, dof, hasDOF)
+	} else {
+		closers, err = ir.recordDirect(enc, dof, hasDOF)
+	}
+	if err != nil {
+		return nil, err
+	}
+	dev.Submit(enc.Finish())
+	ir.sr.WaitIdle()
+	if err := ir.sr.LastError(); err != nil {
+		return nil, err
+	}
+	src := ir.sr.Image()
+	out := image.NewRGBA(src.Bounds())
+	copy(out.Pix, src.Pix)
+	return out, nil
+}
+
+// recordDirect records a frame drawn straight into the RGBA8 software swapchain, with SSR and/or depth of field when the scene asks for them.
+func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func(), err error) {
+	r, dev := ir.r, ir.sr.Device()
+	width, height := ir.width, ir.height
+	hasSSR := ir.built.Environment.HasSSR && ir.opts.Shading == ShadingLit
 	if hasSSR {
 		sceneRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
 			Label:       "scenemodel.render_image.ssr.scene",
 			Width:       uint32(width),
 			Height:      uint32(height),
 			ColorFormat: gpu.FormatRGBA8Unorm,
-			DepthFormat: depthFormat,
+			DepthFormat: ir.depthFormat,
 		})
 		if err != nil {
-			return nil, err
+			return closers, err
 		}
-		defer sceneRT.Close()
+		closers = append(closers, sceneRT.Close)
 		r.RecordScene(enc, gpu.RenderPassDesc{
 			Label:            "scenemodel.render_image.scene",
 			ColorAttachments: []gpu.ColorAttachment{{Texture: sceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x000000))}},
 			DepthStencil:     &gpu.DepthStencilAttachment{Texture: sceneRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
 		})
-		if hasDOF {
-			ssrRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
-				Label:       "scenemodel.render_image.ssr.out",
-				Width:       uint32(width),
-				Height:      uint32(height),
-				ColorFormat: gpu.FormatRGBA8Unorm,
-			})
-			if err != nil {
-				return nil, err
-			}
-			defer ssrRT.Close()
-			if err := r.RecordPost(enc, sceneRT.Color, sceneRT.Depth, ssrRT.Color); err != nil {
-				return nil, err
-			}
-			dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{
-				Label:        "scenemodel.render_image.dof",
-				Width:        uint32(width),
-				Height:       uint32(height),
-				ColorFormat:  gpu.FormatRGBA8Unorm,
-				OutputFormat: gpu.FormatRGBA8Unorm,
-				Config:       dof,
-			})
-			if err != nil {
-				return nil, err
-			}
-			defer dofPass.Close()
-			if err := dofPass.Apply(dev, enc, ssrRT.Color, sceneRT.Depth, nil); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := r.RecordPost(enc, sceneRT.Color, sceneRT.Depth, nil); err != nil {
-				return nil, err
-			}
+		if !hasDOF {
+			return closers, r.RecordPost(enc, sceneRT.Color, sceneRT.Depth, nil)
 		}
+		ssrRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+			Label:       "scenemodel.render_image.ssr.out",
+			Width:       uint32(width),
+			Height:      uint32(height),
+			ColorFormat: gpu.FormatRGBA8Unorm,
+		})
+		if err != nil {
+			return closers, err
+		}
+		closers = append(closers, ssrRT.Close)
+		if err := r.RecordPost(enc, sceneRT.Color, sceneRT.Depth, ssrRT.Color); err != nil {
+			return closers, err
+		}
+		dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{
+			Label:        "scenemodel.render_image.dof",
+			Width:        uint32(width),
+			Height:       uint32(height),
+			ColorFormat:  gpu.FormatRGBA8Unorm,
+			OutputFormat: gpu.FormatRGBA8Unorm,
+			Config:       dof,
+		})
+		if err != nil {
+			return closers, err
+		}
+		closers = append(closers, dofPass.Close)
+		return closers, dofPass.Apply(dev, enc, ssrRT.Color, sceneRT.Depth, nil)
+	}
+	var post *render3d.PostStack3D
+	if hasDOF {
+		post, err = render3d.NewPostStack3D(nil, dev, render3d.PostStack3DOptions{
+			Width: uint32(width), Height: uint32(height),
+			ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float,
+			OutputFormat: gpu.FormatRGBA8Unorm, EnableDoF: true, DoF: dof,
+		})
+		if err != nil {
+			return closers, err
+		}
+		closers = append(closers, post.Close)
+	}
+	// Same order as the editor viewport: the shadow maps are recorded before the main pass samples them, and a `sky: color` scene clears to its sky color.
+	r.RecordShadows(enc)
+	var pass *gpu.RenderPass
+	if post != nil {
+		pass = post.BeginScenePass(enc, r.ClearColor(core.RGB(0x000000)))
 	} else {
-		var post *render3d.PostStack3D
-		if hasDOF {
-			post, err = render3d.NewPostStack3D(nil, dev, render3d.PostStack3DOptions{
-				Width: uint32(width), Height: uint32(height),
-				ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float,
-				OutputFormat: gpu.FormatRGBA8Unorm, EnableDoF: true, DoF: dof,
-			})
-			if err != nil {
-				return nil, err
-			}
-			defer post.Close()
-		}
-		// Same order as the editor viewport: the shadow maps are recorded before the main pass samples them, and a `sky: color` scene clears to its sky color.
-		r.RecordShadows(enc)
-		var pass *gpu.RenderPass
-		if post != nil {
-			pass = post.BeginScenePass(enc, r.ClearColor(core.RGB(0x000000)))
-		} else {
-			pass = enc.BeginRenderPass(gpu.RenderPassDesc{
-				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x000000))}},
-				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
-			})
-		}
-		if pass == nil {
-			return nil, errors.New("scenemodel: failed to begin render pass")
-		}
-		r.DrawSky(pass)
-		r.Draw(pass)
-		pass.End()
-		if post != nil {
-			if err := post.ApplyScene(dev, enc, nil); err != nil {
-				return nil, err
-			}
-		}
+		pass = enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x000000))}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
 	}
-	dev.Submit(enc.Finish())
-	sr.WaitIdle()
-	if err := sr.LastError(); err != nil {
-		return nil, err
+	if pass == nil {
+		return closers, errors.New("scenemodel: failed to begin render pass")
 	}
-	src := sr.Image()
-	out := image.NewRGBA(src.Bounds())
-	copy(out.Pix, src.Pix)
-	return out, nil
+	r.DrawSky(pass)
+	r.Draw(pass)
+	pass.End()
+	if post != nil {
+		return closers, post.ApplyScene(dev, enc, nil)
+	}
+	return closers, nil
 }
 
-// renderImageHDR is RenderImage through a PostTarget: the scene is recorded into a linear HDR target of width x height, then tone-mapped and graded into the RGBA8 software swapchain. When environment.ssr or hasDOF is set, the target stores Depth32Float and runs SSR and/or depth of field in linear HDR before the tone map reads it.
-func renderImageHDR(built *Built, cam *scene3d.Camera, width, height int, dof render3d.DepthOfFieldConfig, hasDOF bool, opts RenderImageOptions) (*image.RGBA, error) {
-	// Unlit shading writes display colors, which a second tone map would distort.
-	if opts.Shading != ShadingLit {
-		return nil, fmt.Errorf("scenemodel: HDR rendering needs lit shading, not %s", opts.Shading)
-	}
-	sr := gpu.NewSoftwareRendererWithConfig(width, height, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
-	defer sr.Close()
-	dev := sr.Device()
-	hasSSR := built.Environment.HasSSR
-	depthFormat := gpu.FormatDepth24Plus
-	if hasDOF || hasSSR {
-		depthFormat = gpu.FormatDepth32Float
-	}
-	post, err := NewPostTarget(nil, dev, built, PostTargetOptions{Width: width, Height: height, SampleCount: opts.MSAA, TargetFormat: gpu.FormatRGBA8Unorm, DepthFormat: depthFormat})
-	if err != nil {
-		return nil, err
-	}
-	defer post.Close()
-	if got := post.SampleCount(); got != opts.MSAA {
-		return nil, fmt.Errorf("scenemodel: HDR target uses %d samples per pixel, want %d", got, opts.MSAA)
-	}
-	r, err := NewRenderer(nil, dev, built, RendererOptions{ColorFormat: post.ColorFormat(), DepthFormat: post.DepthFormat(), SampleCount: opts.MSAA, LinearOutput: true})
-	if err != nil {
-		return nil, err
-	}
-	defer r.Close()
-	if got := r.SampleCount(); got != opts.MSAA {
-		return nil, fmt.Errorf("scenemodel: renderer uses %d samples per pixel, want %d", got, opts.MSAA)
-	}
-	r.SetViewport(float32(width), float32(height))
-	if _, err := r.PrepareScene(cam); err != nil {
-		return nil, err
-	}
-	enc := dev.BeginEncoder()
+// recordHDR records a frame into the PostTarget's linear HDR target, runs SSR and/or depth of field there, then tone-maps and grades it into the RGBA8 software swapchain.
+func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func(), err error) {
+	r, post, dev := ir.r, ir.post, ir.sr.Device()
 	r.RecordScene(enc, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
 	color := post.HDRTarget().ColorTexture()
 	w, h := post.HDRTarget().Width(), post.HDRTarget().Height()
 	if r.HasSSR() {
 		ssrOut, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{Label: "scenemodel.render_image.ssr.out", Width: w, Height: h, ColorFormat: post.ColorFormat()})
 		if err != nil {
-			return nil, err
+			return closers, err
 		}
-		defer ssrOut.Close()
+		closers = append(closers, ssrOut.Close)
 		if err := r.RecordPost(enc, color, post.DepthTexture(), ssrOut.Color); err != nil {
-			return nil, err
+			return closers, err
 		}
 		color = ssrOut.Color
 	}
 	if hasDOF {
 		dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{Label: "scenemodel.render_image.dof", Width: w, Height: h, ColorFormat: post.ColorFormat(), OutputFormat: post.ColorFormat(), Config: dof})
 		if err != nil {
-			return nil, err
+			return closers, err
 		}
-		defer dofPass.Close()
+		closers = append(closers, dofPass.Close)
 		blurred, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{Label: "scenemodel.render_image.dof.out", Width: w, Height: h, ColorFormat: post.ColorFormat()})
 		if err != nil {
-			return nil, err
+			return closers, err
 		}
-		defer blurred.Close()
+		closers = append(closers, blurred.Close)
 		if err := dofPass.Apply(dev, enc, color, post.DepthTexture(), blurred.Color); err != nil {
-			return nil, err
+			return closers, err
 		}
 		color = blurred.Color
 	}
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
 	if pass == nil {
-		return nil, errors.New("scenemodel: failed to begin render pass")
+		return closers, errors.New("scenemodel: failed to begin render pass")
 	}
 	if err := post.ResolveTexture(pass, color); err != nil {
 		pass.End()
-		return nil, err
+		return closers, err
 	}
 	pass.End()
-	dev.Submit(enc.Finish())
-	sr.WaitIdle()
-	if err := sr.LastError(); err != nil {
-		return nil, err
-	}
-	src := sr.Image()
-	out := image.NewRGBA(src.Bounds())
-	copy(out.Pix, src.Pix)
-	return out, nil
+	return closers, nil
 }

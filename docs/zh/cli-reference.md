@@ -299,6 +299,10 @@ go tool game render [flags] <scene.yaml>
 | `-out string` | `render.png` | PNG file to write |
 | `-shading string` | `lit` | shading mode: lit or unlit |
 | `-size string` | `1280x720` | output size in pixels as WxH |
+| `-timeline string` |  | timeline cutscene file to pose before rendering |
+| `-time string` | `0` | timeline position in seconds for one frame |
+| `-fps int` | `0` | frame rate when writing a sequence |
+| `-frames int` | `0` | number of frames to write into `-out` |
 
 ## game new
 

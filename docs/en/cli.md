@@ -938,3 +938,5 @@ go tool game render -size 1920x1080 -camera overview -shading unlit -out build/l
 ```
 
 The scene must include an active 3D camera, or pass `-camera` with its object ID. `-size` defaults to `1280x720`, `-shading` to `lit`, and `-msaa` accepts `1` or `4` samples.
+
+A timeline render accepts `-timeline cutscene.yaml -time 1.5` for one posed frame. Add `-fps 24 -frames 48` to write `frame-000001.png` through `frame-000048.png` and a validated `movie.yaml` into `-out`. The renderer builds the scene and software device once for the sequence.
