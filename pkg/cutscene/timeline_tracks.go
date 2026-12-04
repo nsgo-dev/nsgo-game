@@ -357,7 +357,7 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 				if err != nil {
 					return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "clips", ci, "animation"), fmt.Sprintf("cutscene: track %d clip %d: %v", ti, ci, err), err)
 				}
-				if time.Duration(cl.ClipOffset) > time.Duration(float64(anim.Length)*float64(time.Second)) {
+				if float64(time.Duration(cl.ClipOffset).Seconds()) > float64(anim.Length) {
 					return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "clipOffset"), fmt.Sprintf("cutscene: track %d clip %d: clipOffset %v exceeds animation length %gs", ti, ci, time.Duration(cl.ClipOffset), anim.Length))
 				}
 				for ai := range anim.Tracks {
