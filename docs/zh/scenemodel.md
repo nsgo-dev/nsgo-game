@@ -43,7 +43,7 @@ layers:
 | `modelNode` | 版本 2，需要 `model`。模型中第一个叫这个名字的节点，画在对象的节点上，它的后代作为子节点；对象自己的变换取代该节点的变换。 |
 | `modelMesh` | 版本 2，需要 `model`，不能与 `modelNode` 同时使用。模型中第一个叫这个名字的网格，画在对象原点。 |
 | `gridMap` | 版本 2。模块化 3D [`*.gridmap.yaml` 文件](world3d.md#模块化-3d-gridmap)，用从项目根目录起、以斜杠分隔的路径指定。`Build` 加载网格地图及其 glTF `meshLibrary`，调用 `world3d.GridMap.BuildInstances`，为每个瓦片实例创建共用 `MeshID` 和 `MaterialID` 的子节点，并按 `GridMap.Bounds()` 设置对象节点的 `LocalBounds`。不能与 `mesh` 或 `model` 同时使用。 |
-| `material` | 一个[材质文件](resources.md)。用在基本形体上时它就是表面，没有时为白色、非金属、完全粗糙；用在模型或网格地图上时它替换模型或瓦片库的所有材质。它的基础色和自发光颜色是 sRGB，会转换为线性光；不透明度乘到基础色的 alpha 上，小于 1 时表面按混合绘制；`metallic`、`roughness`、`doubleSided`、`filter`、`repeat` 与贴图（`texture`、`normalMap`、`ormMap`、`emissiveMap`，支持 PNG、JPEG 或 `.ktx2`）按原样使用。`uv.scale` 与 `uv.offset` 会平铺和平移它采样的每张纹理（`uv * scale + offset`，未设置的 scale 视为 `[1, 1]`），按每次绘制叠加在网格自身的 UV 上，因此 `scale: [10, 10]` 的 10 米平面或 CSG 地面会在两个方向上各重复十次纹理；`uv.triplanar` 目前还不会被绘制。它的 2D 混合模式和 `unlit` 在 3D 中不适用。 |
+| `material` | 一个[材质文件](resources.md)。用在基本形体上时它就是表面，没有时为白色、非金属、完全粗糙；用在模型或网格地图上时它替换模型或瓦片库的所有材质。它的基础色和自发光颜色是 sRGB，会转换为线性光；不透明度乘到基础色的 alpha 上，小于 1 时表面按混合绘制；`metallic`、`roughness`、`doubleSided`、`filter`、`repeat` 与贴图（`texture`、`normalMap`、`ormMap`、`emissiveMap`，支持 PNG、JPEG 或 `.ktx2`）按原样使用。它的 2D 混合模式和 `unlit` 在 3D 中不适用。 |
 | `occluder` | 版本 2。将对象标记为 `render3d.OcclusionBuffer` 的 3D 遮挡体：`{ mode: model }` 使用对象自身的 `mesh` 或 `model` 几何体（存在多级 LOD 时取最粗糙的一级）；`{ mode: box, center: [x, y, z], size: [w, h, d] }` 使用对象局部空间中的显式包围盒（默认居中 `[1, 1, 1]`）。可选的 `doubleSided: true` 表示正反两面均光栅化。 |
 | `castShadow` | 版本 4。逐对象阴影投射模式：`on`（省略时的默认值）、`off`（主通道绘制、不投射阴影）、`doubleSided`（阴影通道禁用背面剔除）或 `only`（仅投射阴影、主通道不绘制）。 |
 | `layers` | 版本 4。写入对象 `scene3d.Node.Layer` 及其可绘制节点的 32 位渲染图层位掩码（0 默认为图层 0 / `scene3d.LayerDefault`），用于与 `Renderer.SetLayerMask`、`light.lightMask` 和 `light.shadowMask` 匹配。 |
@@ -123,11 +123,9 @@ r.Draw(pass)
 pass.End()
 ```
 
-它的着色器（`ShaderWGSL`）集成了 render3d 的金属度-粗糙度直接光照、方向光/聚光/点光阴影贴图、基于图像的光照（IBL）、距离雾与高度雾，以及场景色调映射和曝光（`none`、`reinhard`、`aces`、`neutral`、`agx`；`environment.adjustments` 及其 LUT 需要 [HDR 后处理目标](#hdr-后处理目标与调色)），并支持基础色纹理、alpha 镂空、从观察者一侧照亮的双面表面与半透明混合。移动、隐藏或显示节点（包括光源或相机节点）会在下一次 `PrepareScene` 或 `Prepare` 中生效。编辑器的 3D 视口复用同一条 `Renderer` 管线，因此光源、阴影、天空、雾效、色调映射与当前 3D 相机在编辑器中的画面与游戏第一帧保持一致（[编辑器](editor.md#3d-视口890)）。
+它的着色器（`ShaderWGSL`）集成了 render3d 的金属度-粗糙度直接光照、方向光/聚光/点光阴影贴图、基于图像的光照（IBL）、距离雾与高度雾，以及场景色调映射和曝光（`none`、`reinhard`、`aces`、`neutral`、`agx`），并支持基础色纹理、alpha 镂空、从观察者一侧照亮的双面表面与半透明混合。移动、隐藏或显示节点（包括光源或相机节点）会在下一次 `PrepareScene` 或 `Prepare` 中生效。编辑器的 3D 视口复用同一条 `Renderer` 管线，因此光源、阴影、天空、雾效、色调映射与当前 3D 相机在编辑器中的画面与游戏第一帧保持一致（[编辑器](editor.md#3d-视口890)）。
 
 `SetShading` 切换 `Draw` 对部件的着色方式：默认的 `ShadingLit`，或 `ShadingUnlit`，后者以每个表面带纹理的基础色加自发光色绘制、不考虑光源，就像编辑器的无光照视图那样；它的管线在第一次切换到它时创建。
-
-负缩放会镜像对象：`scaleX: -1` 的基本体 `mesh`、CSG 对象、glTF `model` 或它的某个 `modelNode` 绘制成未镜像对象的镜像，剔除的面、光照（包括双面表面）、烘焙光照贴图以及方向光、聚光灯和点光源阴影都与未镜像时一致。世界矩阵的行列式为负（翻转一个或三个轴）时，每个三角形在屏幕上的绕序都会反过来，所以 `Renderer` 用把顺时针三角形当作正面的管线变体绘制这样的部件，阴影贴图也同样处理；翻转两个轴相当于旋转，仍用普通管线。这项判断在每次 `Prepare` 时进行，因此运行时或过场动画改变的缩放会在下一帧生效。这些变体在第一个镜像部件被准备时才创建，没有镜像部件的场景不会创建它们。
 
 渲染器绘制的每个通道，其附件的每像素采样数都必须等于 `RendererOptions.SampleCount`：0 和 1 表示单采样，2 及以上经 `render3d.ClampSampleCount` 处理（设备支持 `Features.MSAA4x` 时为 4，否则为 1），与 `render3d.NewMSAATarget` 一致；`Renderer.SampleCount()` 返回处理后的采样数。NSGo 会跳过管线与通道不匹配的绘制，所以渲染器在采样数不同的通道里什么也画不出来。`Built.Environment.Antialiasing` 是场景 `environment.antialiasing` 要求的 `render3d.AAMode`；渲染目标归调用方所有，渲染器不会自行应用它。`msaa2x` 与 `msaa4x` 时，用 `Antialiasing.SampleCount()` 创建 `render3d.MSAATarget`（或交换链），并把同一个采样数传给 `RendererOptions.SampleCount`；`fxaa` 时以单采样绘制，再对结果运行 `render3d.FXAAPass`（[抗锯齿](render3d.md#抗锯齿msaatargetfxaapass)）。带局部雾体积的 `Built` 需要单采样的渲染器，因为雾体积通道要采样场景深度；否则 `NewRenderer` 返回错误。
 
@@ -135,53 +133,7 @@ pass.End()
 
 `Renderer` 同时遵循逐对象阴影模式（`castShadow`）、渲染图层（`layers`，主通道通过 `SetLayerMask` 过滤，光照与阴影通过 `light.lightMask` 和 `light.shadowMask` 过滤）以及 `visibilityRange`（距离剔除与 Bayer 屏幕门抖动淡出）。每次 `Prepare` / `PrepareScene` 都会通过内置的 `render3d.VisibilityTracker` 跨帧比对逐对象在屏可见性，可通过 `Visible(objectID)`、`EnteredObjects()`、`ExitedObjects()`、防重入且稳态零分配的 `DispatchVisibility(onEnter, onExit)` 以及 `ResetVisibility()` 读取或重置。
 
-### HDR 后处理目标与调色
-
-着色器内的色调映射只应用环境的算子和曝光。要同时应用 `environment.adjustments`（`brightness`、`contrast`、`saturation`、`lut`、`lutStrength`），请通过 `PostTarget` 渲染：`NewPostTarget(cx, dev, built, PostTargetOptions{Width, Height, SampleCount, TargetFormat, DepthFormat})` 创建带深度纹理的线性 `render3d.HDRTarget`（`gpu.FormatRGBA16Float`，不支持时回退到 `RGBA8Unorm`）、面向 `TargetFormat` 的 `render3d.ToneMapPass`，并把 `Environment.LUTImage` 上传为 LUT 条带。以 `LinearOutput: true` 和目标的格式创建渲染器，把场景录制到 `RenderPassDesc(clear)` 中，再在绘制到屏幕的通道里调用 `Resolve(pass)`；它应用 `Environment.ToneMap`（算子、曝光以及全部调整，含 LUT）：
-
-```go
-post, err := scenemodel.NewPostTarget(cx, dev, built, scenemodel.PostTargetOptions{Width: w, Height: h})
-r, err := scenemodel.NewRenderer(cx, dev, built, scenemodel.RendererOptions{
-	ColorFormat:  post.ColorFormat(),
-	DepthFormat:  post.DepthFormat(),
-	LinearOutput: true,
-})
-// 每帧
-r.PrepareScene(cam)
-r.RecordScene(frame, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
-pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
-post.Resolve(pass)
-pass.End()
-```
-
-在 `LinearOutput` 下，`ClearColor` 返回 `sky: color` 的线性颜色，`DrawSky` 再以完整浮点精度重绘它，因此背景和几何体经过同一套调色。场景通道会保存深度，后续通道可以采样 `DepthTexture()`（`SampleCount` 大于 1 时为多重采样纹理）。`RenderPassDesc` 和 `Resolve` 在稳态下不分配内存，`Resize` 随视图尺寸调整。没有调整时，对每种算子、天空和雾效，结果与着色器内色调映射的差异每通道不超过 2/255。编辑器视口和直接使用的 `Renderer` 保留着色器内色调映射。
-
-`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整或 LUT；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。自动曝光、泛光、SSAO 和 SSR 尚未接入场景文件；相机的景深已经接入（见下文）。
-
-### 景深
-
-`Camera.DepthOfField(cam, pixelScale)` 把相机的 `dof` 解析为针对 `cam` 的 `render3d.DepthOfFieldConfig`。`cam` 是用 `SceneCamera` 从该相机构建的 `*scene3d.Camera`，它的投影提供裁剪面以及深度是否为正交。省略的 `focusDistance` 与 `focusRange` 取 5 和 2。`maxBlur` 是以输出像素计的半径，渲染目标为输出分辨率的 `pixelScale` 倍时乘以 `pixelScale`（0 或更小的值按 1 处理）。相机没有 `dof` 或 `maxBlur` 为 0 时返回 false。`Built.ActiveDepthOfField(aspect, pixelScale)` 对当前活动相机做同样的解析。
-
-`RenderImage` 会应用所选相机（`CameraID` 指定的相机或活动相机）的景深，直接路径和 HDR 路径都会应用，因此调色后的场景同样保留模糊。景深通道采样单采样深度，所以启用景深时 `RenderImage` 拒绝大于 1 的 MSAA 采样数。没有 `dof` 的场景渲染结果与以前完全相同。
-
-自行录制场景通道的调用方（例如编辑器视口）以单采样把场景渲染到一张可采样的颜色纹理和一张由通道存储的 `gpu.FormatDepth32Float` 深度纹理（`RendererOptions.DepthFormat` 设为同一格式），然后用解析出的配置调用 `render3d.DepthOfFieldPass.Apply(dev, enc, color, depth, dst)`，或在 `render3d.PostStack3D` 上用 `EnableDoF` 启用它。使用 `PostTarget` 时，以 `DepthFormat: gpu.FormatDepth32Float` 创建它，从 `HDRTarget().ColorTexture()` 和 `DepthTexture()` 把景深应用到一张尺寸相同、格式为 `ColorFormat()` 的纹理，再用 `ResolveTexture(pass, texture)` 代替 `Resolve` 对这张纹理做色调映射：
-
-```go
-dof, ok := built.ActiveDepthOfField(float32(w)/float32(h), 1)
-// post was created with PostTargetOptions{..., DepthFormat: gpu.FormatDepth32Float}; blurred is a w x h render target in post.ColorFormat(); dofPass is a render3d.DepthOfFieldPass with ColorFormat and OutputFormat set to post.ColorFormat().
-r.RecordScene(frame, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
-src := post.HDRTarget().ColorTexture()
-if ok {
-	dofPass.SetConfig(dof)
-	dofPass.Apply(dev, frame, src, post.DepthTexture(), blurred.Color)
-	src = blurred.Color
-}
-pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
-post.ResolveTexture(pass, src)
-pass.End()
-```
-
-`RenderImageOptions.Region` 只渲染 `Width x Height` 画面中的一个矩形，单位是该画面的像素。`RenderImage` 按完整画面的宽高比构建相机，把 `Projection.Region` 设为该矩形除以画面尺寸，并按区域尺寸分配软件渲染目标，因此只光栅化区域内的像素；返回图像的边界是 `image.Rect(0, 0, Region.Dx(), Region.Dy())`。边界是整像素，所以每个采样点的位置都与完整画面一致，LOD 级别和阴影也按完整画面选择，因此无论是否开启 MSAA，区域与完整渲染中同一矩形的差异每通道不超过 1，分块渲染拼接后没有接缝。零值矩形渲染完整画面；其他矩形必须非空且位于画面之内，否则 `RenderImage` 返回错误，不进行渲染。
+`Environment.SSAO` 与 `HasSSAO` 使用 `render3d.DefaultSSAOConfig` 解析 `environment.ssao`；关闭特效的质量预设会禁用它。渲染器深度预通道集成仍是后续工作。
 
 ### 阴影设置
 
@@ -268,7 +220,3 @@ world.Root().RemoveChild(projNode)
 ### 管线预热
 
 `NewRenderer` 通过设备上已连接的管线缓存编译；设备没有缓存时，它用 `render3d.AttachPipelineCache` 连接一个，因此第二次启动会从 `cx.CacheDir()/pipelines` 读取已编译的管线。游戏先连接的缓存会被保留，并由该设备上的所有渲染器共用。在加载阶段构造渲染器，使内置的 lit 管线在第一帧前完成编译。如果游戏会切换到 `ShadingUnlit`，设置 `RendererOptions.PrecompileUnlit`，让 `NewRenderer` 一并创建这组管线，游戏过程中的 `SetShading` 就不会再编译。`PipelineCacheStats` 报告缓存的命中、未命中与编译次数。
-
-### 屏幕空间反射
-
-无头 `RenderImage` 目前还不绘制屏幕空间反射，因此启用 `environment.ssr` 的场景渲染出来没有反射（#3240）。启用 `environment.ssr` 且 `MSAA` 大于 1 时，它返回错误，因为 SSR 通道读取单采样的颜色与深度，而 `RenderImage` 不会把多重采样目标解析成这样的纹理。

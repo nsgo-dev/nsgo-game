@@ -23,70 +23,6 @@ func renderSceneWithCamera(t *testing.T, built *scenemodel.Built, w, h int, cam 
 	return renderSceneSampled(t, built, w, h, cam, 1)
 }
 
-func TestCameraDepthOfFieldResolvesDefaultsAndProjection(t *testing.T) {
-	c := &scenemodel.Camera{Doc: sceneformat.Camera3DDoc{DOF: &sceneformat.DOFDoc{MaxBlur: 8}}}
-	cam := scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(60), 1, 0.25, 80)
-	cfg, ok := c.DepthOfField(cam, 2)
-	if !ok {
-		t.Fatal("DepthOfField returned disabled")
-	}
-	if cfg.FocusDistance != 5 || cfg.FocusRange != 2 || cfg.MaxBlurRadius != 16 || !math3d.ApproxEqual(cfg.Near, 0.25, 1e-4) || !math3d.ApproxEqual(cfg.Far, 80, 0.01) || cfg.Orthographic {
-		t.Fatalf("DepthOfField config = %+v", cfg)
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("DepthOfField config invalid: %v", err)
-	}
-	c.Doc.DOF.FocusDistance = 11
-	c.Doc.DOF.FocusRange = 3
-	cfg, ok = c.DepthOfField(cam, 1)
-	if !ok || cfg.FocusDistance != 11 || cfg.FocusRange != 3 || cfg.MaxBlurRadius != 8 {
-		t.Fatalf("explicit DepthOfField config = %+v, enabled=%v", cfg, ok)
-	}
-	c.Doc.DOF.MaxBlur = 0
-	if _, ok := c.DepthOfField(cam, 1); ok {
-		t.Fatal("zero maxBlur should disable depth of field")
-	}
-}
-
-func TestCameraDepthOfFieldOrthographic(t *testing.T) {
-	c := &scenemodel.Camera{Doc: sceneformat.Camera3DDoc{DOF: &sceneformat.DOFDoc{FocusDistance: 4, FocusRange: 1, MaxBlur: 3}}}
-	cam := scene3d.NewOrthographicCamera(math3d.Vec3Zero(), 10, 1, 0.5, 40)
-	cfg, ok := c.DepthOfField(cam, 1)
-	if !ok || !cfg.Orthographic || !math3d.ApproxEqual(cfg.Near, 0.5, 1e-4) || !math3d.ApproxEqual(cfg.Far, 40, 0.01) {
-		t.Fatalf("orthographic DepthOfField config = %+v, enabled=%v", cfg, ok)
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("orthographic DepthOfField config invalid: %v", err)
-	}
-}
-
-func TestBuiltActiveDepthOfField(t *testing.T) {
-	built, err := scenemodel.Build(withDOF(renderImageDoc(false), "cam_top", focusOnBox()), scene3d.NewScene().Root(), nil)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	// The active camera is cam_main, which has no dof; cam_top's does not leak into it.
-	if cfg, ok := built.ActiveDepthOfField(1.5, 1); ok {
-		t.Fatalf("ActiveDepthOfField without dof on the active camera = %+v, want disabled", cfg)
-	}
-	built, err = scenemodel.Build(withDOF(renderImageDoc(false), "cam_main", focusOnBox()), scene3d.NewScene().Root(), nil)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	cfg, ok := built.ActiveDepthOfField(1.5, 2)
-	if !ok || cfg.FocusDistance != 5 || cfg.FocusRange != 0.5 || cfg.MaxBlurRadius != 12 || cfg.Orthographic {
-		t.Fatalf("ActiveDepthOfField = %+v, enabled=%v", cfg, ok)
-	}
-	// cam_main leaves near and far at 0.1 and 1000; far comes back from the float32 projection matrix within a few units.
-	if !math3d.ApproxEqual(cfg.Near, 0.1, 1e-4) || !math3d.ApproxEqual(cfg.Far, 1000, 5) {
-		t.Fatalf("ActiveDepthOfField clip planes = %v, %v, want 0.1, 1000", cfg.Near, cfg.Far)
-	}
-	var nilBuilt *scenemodel.Built
-	if _, ok := nilBuilt.ActiveDepthOfField(1, 1); ok {
-		t.Fatal("nil Built reports depth of field")
-	}
-}
-
 // renderSceneSampled is renderSceneWithCamera on a software GPU whose swapchain has samples samples per pixel, drawn by a Renderer created with the same RendererOptions.SampleCount.
 func renderSceneSampled(t *testing.T, built *scenemodel.Built, w, h int, cam *scene3d.Camera, samples int) *image.RGBA {
 	t.Helper()
@@ -333,35 +269,6 @@ func TestBuildAndRenderHDRSkyAndIBL(t *testing.T) {
 	}
 }
 
-func TestHDRSkyRadianceSize(t *testing.T) {
-	fsys := fstest.MapFS{"env/studio.hdr": {Data: makeTinyHDRBytes()}}
-	base := &sceneformat.SceneDoc{
-		Version:     sceneformat.CurrentVersion,
-		Environment: &sceneformat.EnvironmentDoc{Sky: &sceneformat.SkyDoc{Kind: sceneformat.SkyHDR, HDR: "env/studio.hdr"}},
-		Layers:      []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "cam", Camera: &sceneformat.Camera3DDoc{Current: true}}}}},
-	}
-	built, err := scenemodel.Build(base, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
-	if err != nil {
-		t.Fatalf("Build default HDR: %v", err)
-	}
-	if got := built.Environment.SkyCubemap.Size; got != 16 {
-		t.Fatalf("default tiny HDR face size = %d, want 16", got)
-	}
-
-	doc := base.Clone()
-	doc.Environment.Sky.RadianceSize = 128
-	built, err = scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
-	if err != nil {
-		t.Fatalf("Build requested HDR: %v", err)
-	}
-	if got := built.Environment.SkyCubemap.Size; got != 128 {
-		t.Fatalf("requested HDR face size = %d, want 128", got)
-	}
-	if built.Environment.IBLPrefilter == nil || built.Environment.IBLPrefilter.Size != 16 {
-		t.Fatalf("HDR IBL prefilter size = %v, want 16", built.Environment.IBLPrefilter)
-	}
-}
-
 func TestActiveCameraObjectSkipsHiddenAndDisabled(t *testing.T) {
 	doc := &sceneformat.SceneDoc{
 		Version: sceneformat.CurrentVersion,
@@ -591,40 +498,21 @@ func TestEnvironmentAntialiasingSelectsSampleCount(t *testing.T) {
 	}
 }
 
-func TestEnvironmentRequiresToneMapPass(t *testing.T) {
-	if (scenemodel.Environment{}).RequiresToneMapPass() {
-		t.Fatal("empty environment requires tone map pass")
+func TestBuildEnvironmentSSAOAndQuality(t *testing.T) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Environment: &sceneformat.EnvironmentDoc{SSAO: &sceneformat.SSAODoc{Radius: 0.8, Intensity: 2, Samples: 8}}}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
 	}
-	e := scenemodel.Environment{ColorAdjust: render3d.ColorAdjust{Enabled: true}}
-	if !e.RequiresToneMapPass() {
-		t.Fatal("color adjustments not detected")
+	if !built.Environment.HasSSAO || built.Environment.SSAO.Radius != 0.8 || built.Environment.SSAO.Intensity != 2 || built.Environment.SSAO.SampleCount != 8 {
+		t.Fatalf("SSAO = %+v, enabled=%v", built.Environment.SSAO, built.Environment.HasSSAO)
 	}
-	lut := scenemodel.Environment{LUTImage: image.NewNRGBA(image.Rect(0, 0, 4, 2))}
-	if !lut.RequiresToneMapPass() {
-		t.Fatal("LUT without enabled color adjustments not detected")
+	low := built.Environment.ForQuality(quality.DefaultPreset(quality.Low))
+	if low.HasSSAO {
+		t.Fatal("low quality kept SSAO")
 	}
-
-	build := func(env *sceneformat.EnvironmentDoc) scenemodel.Environment {
-		t.Helper()
-		doc := &sceneformat.SceneDoc{
-			Version:     sceneformat.CurrentVersion,
-			Name:        "ToneMap",
-			Environment: env,
-			Layers:      []sceneformat.LayerDoc{{Name: "world"}},
-		}
-		built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
-		if err != nil {
-			t.Fatalf("Build: %v", err)
-		}
-		return built.Environment
-	}
-	if build(nil).RequiresToneMapPass() {
-		t.Error("scene without an environment requires a tone map pass")
-	}
-	if build(&sceneformat.EnvironmentDoc{Tonemapping: sceneformat.TonemapACES}).RequiresToneMapPass() {
-		t.Error("environment without adjustments requires a tone map pass")
-	}
-	if !build(&sceneformat.EnvironmentDoc{Adjustments: &sceneformat.ColorAdjustDoc{Saturation: 0.5}}).RequiresToneMapPass() {
-		t.Error("environment.adjustments not detected")
+	high := built.Environment.ForQuality(quality.DefaultPreset(quality.High))
+	if !high.HasSSAO {
+		t.Fatal("high quality disabled SSAO")
 	}
 }

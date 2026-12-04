@@ -43,7 +43,7 @@ layers:
 | `modelNode` | Version 2, with `model`. The first node of the model with this name, drawn on the object's node with its descendants as child nodes; the object's transform replaces the node's own. |
 | `modelMesh` | Version 2, with `model`, not with `modelNode`. The first mesh of the model with this name, drawn at the object's origin. |
 | `gridMap` | Version 2. A modular 3D [`*.gridmap.yaml` file](world3d.md#modular-3d-gridmap), named by its slash-separated path from the project root. `Build` loads the grid map and its glTF `meshLibrary`, calls `world3d.GridMap.BuildInstances`, creates child nodes for each tile instance sharing `MeshID` and `MaterialID`, and sets the object node's `LocalBounds` from `GridMap.Bounds()`. Cannot be combined with `mesh` or `model`. |
-| `material` | A [material file](resources.md). On a primitive it is the surface, white, non-metallic and fully rough without one; on a model or grid map it replaces every material of the model or tile library. Its base color and emissive colors are sRGB and are converted to linear light, its opacity multiplies the base color's alpha and blends the surface when below 1, and its `metallic`, `roughness`, `doubleSided`, `filter`, `repeat` and texture maps (`texture`, `normalMap`, `ormMap`, `emissiveMap` — PNG, JPEG, or `.ktx2`) are used as written. `uv.scale` and `uv.offset` tile and shift every texture it samples (`uv * scale + offset`, an unset scale being `[1, 1]`), applied per draw on top of the mesh's own UVs, so a 10 m plane or CSG floor with `scale: [10, 10]` repeats a texture ten times each way; `uv.triplanar` is not drawn yet. Its 2D blend mode and `unlit` do not apply in 3D. |
+| `material` | A [material file](resources.md). On a primitive it is the surface, white, non-metallic and fully rough without one; on a model or grid map it replaces every material of the model or tile library. Its base color and emissive colors are sRGB and are converted to linear light, its opacity multiplies the base color's alpha and blends the surface when below 1, and its `metallic`, `roughness`, `doubleSided`, `filter`, `repeat` and texture maps (`texture`, `normalMap`, `ormMap`, `emissiveMap` — PNG, JPEG, or `.ktx2`) are used as written. Its 2D blend mode and `unlit` do not apply in 3D. |
 | `occluder` | Version 2. Marks the object as a 3D occluder for `render3d.OcclusionBuffer`: `{ mode: model }` uses the object's `mesh` or `model` geometry (at its coarsest LOD when available), and `{ mode: box, center: [x, y, z], size: [w, h, d] }` uses an explicit box in the object's local space (defaulting to centered `[1, 1, 1]`). Optional `doubleSided: true` rasterizes both faces. |
 | `castShadow` | Version 4. Per-object shadow casting mode: `on` (default when omitted), `off` (visible in main pass, skipped in shadows), `doubleSided` (no face culling in shadow passes), or `only` (casts shadows without drawing in the main pass). |
 | `layers` | Version 4. 32-bit render layer bitmask stamped on the object's `scene3d.Node.Layer` and its drawable nodes (0 defaults to layer 0 / `scene3d.LayerDefault`). Matched against `Renderer.SetLayerMask`, `light.lightMask`, and `light.shadowMask`. |
@@ -123,11 +123,9 @@ r.Draw(pass)
 pass.End()
 ```
 
-Its shader (`ShaderWGSL`) combines render3d's metallic-roughness direct lighting, directional/spot/point shadow maps, image-based lighting (IBL), distance and height fog, and scene tone mapping and exposure (`none`, `reinhard`, `aces`, `neutral`, `agx`; `environment.adjustments` and its LUT need the [HDR post target](#hdr-post-target-and-color-grading)), with base color textures, alpha cutouts, double-sided surfaces lit from the side the viewer sees, and alpha blending. Moving, hiding or showing a node (including a light or camera node) takes effect on the next `PrepareScene` or `Prepare`. The editor's 3D viewport draws a scene's build with the same `Renderer` pipeline so lights, shadows, sky, fog, tonemapping and the active 3D camera match the game's first frame ([Editor](editor.md#3d-viewport-890)).
+Its shader (`ShaderWGSL`) combines render3d's metallic-roughness direct lighting, directional/spot/point shadow maps, image-based lighting (IBL), distance and height fog, and scene tone mapping and exposure (`none`, `reinhard`, `aces`, `neutral`, `agx`), with base color textures, alpha cutouts, double-sided surfaces lit from the side the viewer sees, and alpha blending. Moving, hiding or showing a node (including a light or camera node) takes effect on the next `PrepareScene` or `Prepare`. The editor's 3D viewport draws a scene's build with the same `Renderer` pipeline so lights, shadows, sky, fog, tonemapping and the active 3D camera match the game's first frame ([Editor](editor.md#3d-viewport-890)).
 
 `SetShading` switches how `Draw` shades the parts: `ShadingLit`, the default, or `ShadingUnlit`, which draws each surface at its textured base color plus its emissive color and ignores the lights, as an editor's unlit view does; its pipelines are created on the first switch to it.
-
-A negative scale mirrors an object: a primitive `mesh`, a CSG object, a glTF `model` or one of its `modelNode`s at `scaleX: -1` draws as the mirror image of the unmirrored object, with the same faces culled, the same lighting (double-sided surfaces included), the same baked lightmap and the same directional, spot and point shadows. A world matrix whose determinant is negative (one or three axes negated) reverses every triangle's winding on screen, so `Renderer` draws such a part with variants of its pipelines that take clockwise triangles as front faces, and the shadow maps draw it the same way; mirroring on two axes is a rotation and uses the ordinary pipelines. The test runs every `Prepare`, so a scale changed at run time or by a cutscene takes effect on the next frame. The variants are created when the first mirrored part is prepared, so a scene without one never creates them.
 
 Every pass the renderer draws in must have attachments with `RendererOptions.SampleCount` samples per pixel: 0 and 1 are single-sampled, and 2 or more go through `render3d.ClampSampleCount` (4 on a device with `Features.MSAA4x`, 1 otherwise), as `render3d.NewMSAATarget` does; `Renderer.SampleCount()` reports the resolved count. NSGo skips a draw whose pipeline does not match the pass, so a renderer drawing into a pass with another sample count draws nothing. `Built.Environment.Antialiasing` is the `render3d.AAMode` that the scene's `environment.antialiasing` asks for; the renderer does not apply it by itself, because the caller owns the target. For `msaa2x` and `msaa4x`, create a `render3d.MSAATarget` (or a swapchain) with `Antialiasing.SampleCount()` and pass the same count as `RendererOptions.SampleCount`; for `fxaa`, draw single-sampled and run `render3d.FXAAPass` over the result ([Anti-aliasing](render3d.md#anti-aliasing-msaatarget-fxaapass)). A `Built` with local fog volumes needs a single-sampled renderer, because the fog volume pass samples the scene depth; `NewRenderer` returns an error otherwise.
 
@@ -135,53 +133,7 @@ Every pass the renderer draws in must have attachments with `RendererOptions.Sam
 
 `Renderer` also honors per-object shadow modes (`castShadow`), render layers (`layers`, filtered in the main pass with `SetLayerMask` and in lighting/shadows via `light.lightMask` and `light.shadowMask`), and `visibilityRange` (culling and Bayer screen-door dithering). Each `Prepare` / `PrepareScene` call diffs per-object on-screen visibility through an internal `render3d.VisibilityTracker`, queryable with `Visible(objectID)`, `EnteredObjects()`, `ExitedObjects()`, `DispatchVisibility(onEnter, onExit)` (re-entrancy safe, zero steady-state allocations), and `ResetVisibility()`.
 
-### HDR post target and color grading
-
-The in-shader tone map applies only the environment's operator and exposure. To also apply `environment.adjustments` (`brightness`, `contrast`, `saturation`, `lut`, `lutStrength`), render through a `PostTarget`: `NewPostTarget(cx, dev, built, PostTargetOptions{Width, Height, SampleCount, TargetFormat, DepthFormat})` creates a linear `render3d.HDRTarget` (`gpu.FormatRGBA16Float`, falling back to `RGBA8Unorm`) with a depth texture, a `render3d.ToneMapPass` for `TargetFormat`, and uploads `Environment.LUTImage` as the LUT strip. Create the renderer with `LinearOutput: true` and the target's formats, record the scene into `RenderPassDesc(clear)`, and call `Resolve(pass)` in the pass that draws to the screen; it applies `Environment.ToneMap` (operator, exposure and every adjustment, with the LUT):
-
-```go
-post, err := scenemodel.NewPostTarget(cx, dev, built, scenemodel.PostTargetOptions{Width: w, Height: h})
-r, err := scenemodel.NewRenderer(cx, dev, built, scenemodel.RendererOptions{
-	ColorFormat:  post.ColorFormat(),
-	DepthFormat:  post.DepthFormat(),
-	LinearOutput: true,
-})
-// each frame
-r.PrepareScene(cam)
-r.RecordScene(frame, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
-pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
-post.Resolve(pass)
-pass.End()
-```
-
-Under `LinearOutput`, `ClearColor` returns the linear `sky: color` color and `DrawSky` redraws it at full float precision, so the background goes through the same grade as the geometry. The scene pass stores its depth, so later passes can sample `DepthTexture()` (multisampled when `SampleCount` is above 1). `RenderPassDesc` and `Resolve` allocate nothing in steady state, and `Resize` follows the view's size. Without adjustments, the result stays within 2/255 per channel of the in-shader tone map for every operator, sky and fog. The editor viewport and a plain `Renderer` keep the in-shader tone map.
-
-`Environment.RequiresToneMapPass()` reports whether the built environment carries adjustments or a LUT that only this path applies; a render loop can use it to draw through a `PostTarget` only when the scene needs one. `RenderImage` takes this path when it returns true (that is, when the scene sets `environment.adjustments`), or always with `RenderImageOptions.HDR`; it refuses unlit shading and an MSAA count the HDR target cannot match rather than render ungraded. Auto exposure, bloom, SSAO and SSR are not wired to scene files yet; a camera's depth of field is (see below).
-
-### Depth of field
-
-`Camera.DepthOfField(cam, pixelScale)` resolves a camera's `dof` into a `render3d.DepthOfFieldConfig` for `cam`, the `*scene3d.Camera` built from it with `SceneCamera`, whose projection supplies the clip planes and whether depth is orthographic. Omitted `focusDistance` and `focusRange` use 5 and 2. `maxBlur` is a radius in output pixels, multiplied by `pixelScale` for a target rendered at `pixelScale` times the output resolution (a value of 0 or less means 1). It returns false when the camera has no `dof` or `maxBlur` is 0. `Built.ActiveDepthOfField(aspect, pixelScale)` does the same for the active camera.
-
-`RenderImage` applies the selected camera's depth of field, the one `CameraID` names or the active camera, on both its direct path and its HDR path, so a graded scene keeps its blur. The pass samples single-sampled depth, so `RenderImage` refuses an MSAA count above 1 when depth of field is on. A scene without `dof` renders exactly as before.
-
-A caller that records its own scene pass, such as an editor viewport, renders the scene single-sampled into a color texture it can sample and a `gpu.FormatDepth32Float` depth texture the pass stores (`RendererOptions.DepthFormat` set to match), then calls `render3d.DepthOfFieldPass.Apply(dev, enc, color, depth, dst)` with the resolved config, or enables it on a `render3d.PostStack3D` with `EnableDoF`. With a `PostTarget`, create it with `DepthFormat: gpu.FormatDepth32Float`, apply the pass from `HDRTarget().ColorTexture()` and `DepthTexture()` into a texture in `ColorFormat()` of the same size, and tone-map that texture with `ResolveTexture(pass, texture)` in place of `Resolve`:
-
-```go
-dof, ok := built.ActiveDepthOfField(float32(w)/float32(h), 1)
-// post was created with PostTargetOptions{..., DepthFormat: gpu.FormatDepth32Float}; blurred is a w x h render target in post.ColorFormat(); dofPass is a render3d.DepthOfFieldPass with ColorFormat and OutputFormat set to post.ColorFormat().
-r.RecordScene(frame, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
-src := post.HDRTarget().ColorTexture()
-if ok {
-	dofPass.SetConfig(dof)
-	dofPass.Apply(dev, frame, src, post.DepthTexture(), blurred.Color)
-	src = blurred.Color
-}
-pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
-post.ResolveTexture(pass, src)
-pass.End()
-```
-
-`RenderImageOptions.Region` renders only one rectangle of the `Width x Height` frame, in its pixels. `RenderImage` builds the camera for the full frame's aspect, sets `Projection.Region` to the rectangle divided by the frame size, and allocates the software target at the region's size, so only the region's pixels are rasterized; the returned image has bounds `image.Rect(0, 0, Region.Dx(), Region.Dy())`. Because the bounds are whole pixels, every sample lands where it does in the full frame, and LOD levels and shadows are chosen for the full frame, so a region matches the same rectangle of the full render within 1 per channel, with or without MSAA, and tiles stitch without seams. The zero rectangle renders the whole frame; any other rectangle must be non-empty and lie inside the frame, or `RenderImage` returns an error and renders nothing.
+`Environment.SSAO` and `HasSSAO` resolve `environment.ssao` using `render3d.DefaultSSAOConfig`; quality presets with effects disabled turn it off. The renderer depth prepass integration is still a follow-up.
 
 ### Shadow settings
 
@@ -268,7 +220,3 @@ A model's import sidecar can record clip slices and material remaps beside the g
 ### Pipeline warm-up
 
 `NewRenderer` compiles through the pipeline cache attached to the device, and attaches one with `render3d.AttachPipelineCache` when the device has none, so a second launch reads the compiled pipelines from `cx.CacheDir()/pipelines`. A cache the game attached first is kept and shared by every renderer on the device. Construct the renderer during loading so its built-in lit pipeline is compiled before the first frame. If a game switches to `ShadingUnlit`, set `RendererOptions.PrecompileUnlit` so `NewRenderer` creates that set too and `SetShading` compiles nothing during play. `PipelineCacheStats` reports the cache's hits, misses and compilations.
-
-### Screen-space reflections
-
-Headless `RenderImage` does not draw screen-space reflections yet, so a scene with `environment.ssr` renders without them (#3240). It returns an error when `environment.ssr` is enabled with `MSAA` above 1, because the SSR pass reads single-sampled color and depth and `RenderImage` does not resolve multisampled targets into them.
