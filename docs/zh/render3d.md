@@ -1605,7 +1605,7 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 
 ## 程序化与物理天空
 
-天空文档除 `color`、`gradient` 与 `hdr` 外还支持 `procedural` 与 `physical` 类型，可设置 `top`（CSS 颜色，其他类型会拒绝）、`horizonCurve`、`rotation`、`update`（`automatic`、`incremental`、`everyFrame`）、`radianceSize`（取值 `[16, 2048]`）与 `sunDiskScale`。对于 `hdr`，`radianceSize` 控制可见天空立方体面的尺寸。省略时，渲染器使用全景图宽度的四分之一并限制在 `[16, 1024]`。解析时会拒绝未知的更新模式、超出范围的尺寸以及负数或非有限值。场景格式为烘焙器记录 `procedural` 与 `physical` 天空；`scenemodel` 目前尚不为这些类型绘制天空或生成基于图像的光照。
+天空文档除 `color`、`gradient` 与 `hdr` 外还支持 `procedural` 与 `physical` 类型，可设置 `top`（CSS 颜色，其他类型会拒绝）、`horizonCurve`、`rotation`、`update`（`automatic`、`incremental`、`everyFrame`）、`radianceSize`（取值 `[16, 2048]`）与 `sunDiskScale`。对于 `hdr`，`radianceSize` 控制可见天空立方体面的尺寸。省略时，渲染器使用全景图宽度的四分之一并限制在 `[16, 1024]`。`rotation` 是按固定 X、Y、Z 轴排列的弧度值，组合顺序为 `Rz * Ry * Rx`。`scenemodel` 在烘焙 gradient 与 HDR 立方体贴图时使用其逆旋转采样源，因此天空盒、漫反射辐照度与镜面预过滤会一起转动。颜色天空与方向无关。解析时会拒绝未知的更新模式、超出范围的尺寸以及负数或非有限值。场景格式为烘焙器记录 `procedural` 与 `physical` 天空；`scenemodel` 目前尚不为这些类型绘制天空或生成基于图像的光照。
 
 ## GPU 调试分组、帧捕获与实时资源列表
 

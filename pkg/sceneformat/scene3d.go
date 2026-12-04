@@ -349,7 +349,7 @@ type SkyDoc struct {
 	Top string `yaml:"top,omitempty"`
 	// HorizonCurve shapes how a procedural or physical sky blends toward the horizon; must be non-negative. Recorded for sky bakers; the renderer does not read it yet.
 	HorizonCurve float32 `yaml:"horizonCurve,omitempty" schema:"minimum=0"`
-	// Rotation rotates the sky about the X, Y and Z axes, for example to turn a day-night cycle. Recorded for sky bakers; the renderer does not read it yet.
+	// Rotation rotates gradient and HDR skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx, and applies the inverse when sampling the source so the skybox and image-based lighting turn together. Color skies are direction-invariant; procedural and physical skies are reserved for future bakers.
 	Rotation [3]float32 `yaml:"rotation,omitempty"`
 	// Update selects when the sky's radiance is recomputed: "automatic", "incremental" or "everyFrame"; empty leaves it to the renderer.
 	Update string `yaml:"update,omitempty" schema:"enum=automatic|incremental|everyFrame"`

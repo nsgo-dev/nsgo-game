@@ -294,6 +294,69 @@ func TestHDRImageCodecAndEquirectangular(t *testing.T) {
 	}
 }
 
+func TestRotatedSkyCubemaps(t *testing.T) {
+	const size = 16
+	colors := [3]float32{1, 0.2, 0.05}
+	horizon := [3]float32{0.5, 0.5, 0.5}
+	ground := [3]float32{0.1, 0.1, 0.1}
+	identity, err := render3d.GradientSkyHDRCubemap(colors, horizon, ground, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rotation := range []math3d.Mat4{math3d.RotateX(math.Pi / 2), math3d.RotateY(math.Pi / 2), math3d.RotateZ(math.Pi / 2)} {
+		rotated, err := render3d.GradientSkyHDRCubemapRotated(colors, horizon, ground, size, rotation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := math3d.Vec3{X: 0.31, Y: 0.72, Z: -0.61}.Norm()
+		want := identity.Sample(rotation.Transpose().TransformDir(dir))
+		got := rotated.Sample(dir)
+		for ch := range 3 {
+			if !math3d.ApproxEqual(got[ch], want[ch], 0.08) {
+				t.Fatalf("rotated sample channel %d = %v, want %v", ch, got[ch], want[ch])
+			}
+		}
+	}
+	zero, err := render3d.GradientSkyHDRCubemapRotated(colors, horizon, ground, size, math3d.Mat4Identity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for face := range 6 {
+		for i := range identity.Faces[face] {
+			if identity.Faces[face][i] != zero.Faces[face][i] {
+				t.Fatalf("identity rotation changed face %d texel %d", face, i)
+			}
+		}
+	}
+
+	pano, err := render3d.NewHDRImage(64, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for y := range pano.Height {
+		for x := range pano.Width {
+			pano.Set(x, y, [3]float32{float32(x) / float32(pano.Width), float32(y) / float32(pano.Height), 0.25})
+		}
+	}
+	base, err := render3d.CubemapFromHDREquirectangular(pano, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotation := math3d.RotateY(0.7).Mul(math3d.RotateX(-0.4))
+	turned, err := render3d.CubemapFromHDREquirectangularRotated(pano, size, rotation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := math3d.Vec3{X: -0.41, Y: 0.67, Z: 0.58}.Norm()
+	want := base.Sample(rotation.Transpose().TransformDir(dir))
+	got := turned.Sample(dir)
+	for ch := range 3 {
+		if !math3d.ApproxEqual(got[ch], want[ch], 0.04) {
+			t.Fatalf("rotated HDR sample channel %d = %v, want %v", ch, got[ch], want[ch])
+		}
+	}
+}
+
 func TestHDRCubemapValidationAndBaking(t *testing.T) {
 	// Validation edge cases.
 	var nilCM *render3d.HDRCubemap

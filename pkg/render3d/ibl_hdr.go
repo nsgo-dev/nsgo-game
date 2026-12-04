@@ -1028,6 +1028,18 @@ func HDRCubemapFromCubemap(cm *Cubemap) (*HDRCubemap, error) {
 
 // GradientSkyHDRCubemap builds a procedural 3-band linear HDR sky cubemap interpolating smoothly from horizon to zenith across the upper hemisphere (y >= 0) and from horizon to ground across the lower hemisphere (y < 0). Unlike [GradientSkyCubemap], linear RGB values above 1.0 are preserved without clamping.
 func GradientSkyHDRCubemap(zenith, horizon, ground [3]float32, faceSize int) (*HDRCubemap, error) {
+	return gradientSkyHDRCubemap(zenith, horizon, ground, faceSize, nil)
+}
+
+// GradientSkyHDRCubemapRotated is [GradientSkyHDRCubemap] with the source sky
+// rotated by rotation. The matrix must contain a rotation without scale or
+// translation. A direction in the output cubemap samples the source at the
+// inverse-rotated direction, so the visible sky and its lighting turn together.
+func GradientSkyHDRCubemapRotated(zenith, horizon, ground [3]float32, faceSize int, rotation math3d.Mat4) (*HDRCubemap, error) {
+	return gradientSkyHDRCubemap(zenith, horizon, ground, faceSize, &rotation)
+}
+
+func gradientSkyHDRCubemap(zenith, horizon, ground [3]float32, faceSize int, rotation *math3d.Mat4) (*HDRCubemap, error) {
 	if faceSize <= 0 {
 		return nil, fmt.Errorf("%w: faceSize %d must be positive", ErrInvalidCubemap, faceSize)
 	}
@@ -1048,6 +1060,9 @@ func GradientSkyHDRCubemap(zenith, horizon, ground [3]float32, faceSize int) (*H
 			for px := range faceSize {
 				u := float32((float64(px) + 0.5) * invSize)
 				d := CubeFaceDirection(face, u, v)
+				if rotation != nil {
+					d = rotation.Transpose().TransformDir(d)
+				}
 				var col [3]float64
 				if d.Y >= 0 {
 					t := math.Pow(clamp64(float64(d.Y), 0, 1), 0.6)
@@ -1067,6 +1082,17 @@ func GradientSkyHDRCubemap(zenith, horizon, ground [3]float32, faceSize int) (*H
 //
 // Longitude u = 0.5 + atan2(z, x) / (2*pi) maps +X to u = 0.5 and +Z to u = 0.75; latitude v = acos(y) / pi maps +Y (zenith) to the top row (v = 0) and -Y (nadir) to the bottom row (v = 1).
 func CubemapFromHDREquirectangular(img *HDRImage, faceSize int) (*HDRCubemap, error) {
+	return cubemapFromHDREquirectangular(img, faceSize, nil)
+}
+
+// CubemapFromHDREquirectangularRotated is [CubemapFromHDREquirectangular]
+// with the source panorama rotated by rotation. The matrix must contain a
+// rotation without scale or translation.
+func CubemapFromHDREquirectangularRotated(img *HDRImage, faceSize int, rotation math3d.Mat4) (*HDRCubemap, error) {
+	return cubemapFromHDREquirectangular(img, faceSize, &rotation)
+}
+
+func cubemapFromHDREquirectangular(img *HDRImage, faceSize int, rotation *math3d.Mat4) (*HDRCubemap, error) {
 	if err := img.Validate(); err != nil {
 		return nil, err
 	}
@@ -1085,6 +1111,9 @@ func CubemapFromHDREquirectangular(img *HDRImage, faceSize int) (*HDRCubemap, er
 			for px := range faceSize {
 				u := float32((float64(px) + 0.5) * invSize)
 				d := CubeFaceDirection(face, u, v)
+				if rotation != nil {
+					d = rotation.Transpose().TransformDir(d)
+				}
 				phi := math.Atan2(float64(d.Z), float64(d.X))
 				theta := math.Acos(clamp64(float64(d.Y), -1, 1))
 				eu := 0.5 + phi/(2*math.Pi)

@@ -48,7 +48,7 @@
 | `Label3D` | `render3d.Label3D`、`GPUSDFTextAtlas` 与 `GPUSDFTextBatch`，基于 `text.SDFFont.AppendWorldQuads` 实现深度测试的 SDF/MSDF/MTSDF 3D 文本，支持描边、投影、固定屏幕尺寸与可选 `LightRig` 光照 | [3D 渲染](render3d.md#深度测试-gpu-公告板sprite3danimatedsprite3d-与-label3d)、[text](text.md#3d-世界空间中的文字) |
 | `FogVolume` | 仅片元解析实现的 `render3d.FogVolume` + `render3d.FogVolumePass`（支持盒体、椭球、圆柱，带密度、颜色、发光、高度衰减、边缘淡化、Henyey-Greenstein 各向异性与可选平行光阴影光束）以及场景对象 `fogVolume`，无需计算着色器即可运行于 WebGL 2 / GLES 3.0；Godot 的 froxel 体积网格、3D 密度纹理与 GI 注入不在范围内 | [3D 渲染](render3d.md#局部雾体积) |
 | `Resource`、`.tres`、`ResourceLoader`（`duplicate(true)`、`resource_local_to_scene`、`load_threaded_request`） | 放进 `resource.Library` 的 YAML 资源文件（用 `Release`/`Retain` 卸载未用文件）、按对象深拷贝的 `resource.Clone`、场景对象的 `localMaterial: true`，以及后台加载进库的 `assets.Group.AddResource` 与 `assets.GroupResource`；图像和声音放在 `resources/` 下 | [resource](resources.md)、[assets](assets.md) |
-| `ProceduralSkyMaterial`、`PhysicalSkyMaterial`、天空旋转 | `sceneformat.SkyDoc` 的 procedural/physical 类型与更新字段 | [3D 渲染](render3d.md) |
+| `ProceduralSkyMaterial`、`PhysicalSkyMaterial`、天空旋转 | `sceneformat.SkyDoc` 的 procedural/physical 类型与更新字段；scenemodel 会渲染 gradient 与 HDR 天空旋转 | [3D 渲染](render3d.md) |
 | 环境色彩调整、LUT、自动曝光与 SSR | `render3d.ColorAdjust`（通过 `ParseCubeLUT` / `UploadCubeLUT` 支持 2D 条带与 `.cube` LUT）、`render3d.AutoExposurePass`、`PostStack3D` 中的 `render3d.SSRPass`、`EnvironmentDoc.adjustments`/`autoExposure`/`ssr` 及 `Environment.ForQuality`（`quality.Low` 自动关闭 SSR 与自动曝光） | [3D 渲染](render3d.md#色彩分级lut自动曝光与-ssr) |
 | `Environment`、`CameraAttributesPractical`、`Compositor` | 场景文件中的环境 glow/SSAO/AA 与相机 `dof` 设置 | [3D 渲染](render3d.md) |
 | 信号、`connect`、`emit` | `flow.Bus` 的 `Subscribe` 与 `Publish`；界面状态用 `core.Signal` | [flow](flow.md) |
