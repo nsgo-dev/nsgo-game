@@ -24,8 +24,10 @@ type l10nIndex struct {
 }
 
 type sceneObjInfo struct {
-	hasCamera bool
-	hasPath3D bool
+	hasCamera    bool
+	modelCameras map[string]bool
+	model        bool
+	hasPath3D    bool
 	// parent is the ID of the object's parent object, or "" at the top of a layer.
 	parent string
 	// scale is the object's local scale (scaleX, scaleY, scaleZ, each 1 when unset).
@@ -131,6 +133,15 @@ func (c *checker) checkCutscene(p string) {
 				checkClipDim(tIdx, cIdx, cl, ci)
 				if cl.Target != "" && sInfo != nil {
 					obj, exists := sInfo.objects[cl.Target]
+					if !exists && cl.Action == cutscene.ActionUseCamera {
+						if slash := strings.IndexByte(cl.Target, '/'); slash > 0 {
+							base, node := cl.Target[:slash], cl.Target[slash+1:]
+							if baseInfo, ok := sInfo.objects[base]; ok && baseInfo.model && baseInfo.modelCameras[node] {
+								exists = true
+								obj = sceneObjInfo{hasCamera: true}
+							}
+						}
+					}
 					if !exists {
 						c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene camera target %q: scene %q has no object %q", cl.Target, doc.Scene, cl.Target)
 					} else if cl.Action == cutscene.ActionUseCamera && !obj.hasCamera {
@@ -504,6 +515,67 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 			info := sceneObjInfo{
 				hasCamera: o.Camera != nil,
 				hasPath3D: o.Path3D != nil,
+			}
+			if o.Model != "" && o.ModelMesh == "" {
+				modelPath, resolveErr := resolve(proj, o.Model)
+				if resolveErr != nil {
+					modelPath = ""
+				}
+				if modelPath != "" {
+					if model := c.loadModel(modelPath); model != nil {
+						info.model = true
+						info.modelCameras = make(map[string]bool)
+						allowed := func(ni int) bool {
+							if o.ModelNode == "" {
+								return true
+							}
+							root := -1
+							for i := range model.Nodes {
+								if model.Nodes[i].Name == o.ModelNode {
+									root = i
+									break
+								}
+							}
+							if root < 0 {
+								return false
+							}
+							seen := map[int]bool{root: true}
+							stack := []int{root}
+							for len(stack) > 0 {
+								cur := stack[len(stack)-1]
+								stack = stack[:len(stack)-1]
+								for _, child := range model.Nodes[cur].Children {
+									if !seen[child] {
+										seen[child] = true
+										stack = append(stack, child)
+									}
+								}
+							}
+							return seen[ni]
+						}
+						for ni := range model.Nodes {
+							n := &model.Nodes[ni]
+							if allowed(ni) && n.Camera >= 0 && n.Camera < len(model.Cameras) {
+								name := strings.TrimSpace(n.Name)
+								duplicate := false
+								if name != "" {
+									for oi := range model.Nodes {
+										if oi != ni && model.Nodes[oi].Camera >= 0 && strings.TrimSpace(model.Nodes[oi].Name) == name {
+											duplicate = true
+											break
+										}
+									}
+									if !duplicate {
+										info.modelCameras[name] = true
+									}
+								}
+								if name == "" || duplicate {
+									info.modelCameras[fmt.Sprintf("#%d", ni)] = true
+								}
+							}
+						}
+					}
+				}
 			}
 			if po != nil {
 				info.parent = po.ID

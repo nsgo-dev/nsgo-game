@@ -34,6 +34,10 @@ type Camera struct {
 	Node *scene3d.Node
 	// Object is the ID of the scene object the camera belongs to.
 	Object string
+	// ModelNode is the glTF node name when this camera comes from a model. It is empty for scene-file cameras.
+	ModelNode string
+	// ModelCamera reports whether this camera came from a glTF model, including an unnamed model node.
+	ModelCamera bool
 	// Doc is a copy of the source camera definition.
 	Doc sceneformat.Camera3DDoc
 }
@@ -158,7 +162,7 @@ func (b *Built) ActiveCameraObject() (*Camera, bool) {
 	if b == nil || len(b.Cameras) == 0 {
 		return nil, false
 	}
-	var first *Camera
+	var firstScene, firstModel *Camera
 	for _, c := range b.Cameras {
 		if c == nil || c.Node == nil || !c.Node.EffectiveVisible() || !c.Node.EffectiveEnabled() {
 			continue
@@ -166,12 +170,19 @@ func (b *Built) ActiveCameraObject() (*Camera, bool) {
 		if c.Doc.Current {
 			return c, true
 		}
-		if first == nil {
-			first = c
+		if !c.ModelCamera {
+			if firstScene == nil {
+				firstScene = c
+			}
+		} else if firstModel == nil {
+			firstModel = c
 		}
 	}
-	if first != nil {
-		return first, true
+	if firstScene != nil {
+		return firstScene, true
+	}
+	if firstModel != nil {
+		return firstModel, true
 	}
 	return nil, false
 }

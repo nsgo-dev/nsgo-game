@@ -513,7 +513,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 		case TrackCamera:
 			for ci := range tr.Clips {
 				cl := &tr.Clips[ci]
-				if cl.Target != "" && hasScene3D && !p.hasObject3D(cl.Target) {
+				if cl.Target != "" && hasScene3D && cl.Action != ActionUseCamera && !p.hasObject3D(cl.Target) {
 					return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "target"), fmt.Sprintf("cutscene: track %d clip %d: 3D scene has no camera target %q", ti, ci, cl.Target))
 				}
 				if cl.Action == ActionUseCamera {

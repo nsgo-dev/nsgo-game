@@ -199,13 +199,17 @@ func (b *binding) activeCamera() *scene3d.Camera {
 			return c
 		}
 	}
-	if built := b.activeBuilt(); built != nil && len(built.Cameras) > 0 && built.Cameras[0] != nil {
+	if built := b.activeBuilt(); built != nil {
+		active, ok := built.ActiveCameraObject()
+		if !ok || active == nil {
+			return nil
+		}
 		vw, vh := b.viewSize()
 		aspect := float32(16.0 / 9.0)
 		if vw > 0 && vh > 0 {
 			aspect = vw / vh
 		}
-		return built.Cameras[0].SceneCamera(aspect)
+		return active.SceneCamera(aspect)
 	}
 	return nil
 }

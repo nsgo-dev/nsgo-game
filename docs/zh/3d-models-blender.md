@@ -55,7 +55,7 @@ Blender 默认使用右手 **Z-up** 视口（`+X` 向右、`+Y` 朝屏幕内、`
 打开 `File → Export → glTF 2.0 (.glb/.gltf)`，核对以下选项：
 
 - **Format**：选择 `glTF Binary (.glb)`。
-- **Include**：勾选 `Selected Objects`（或 `Active Collection`），避免把场景里的相机、灯光或辅助空物体一并导出。
+- **Include**：需要限制导出内容时勾选 `Selected Objects`（或 `Active Collection`）。导出的 glTF 相机可作为场景相机使用；除非需要，否则不要导出灯光和辅助空物体。
 - **Transform**：勾选 **`+Y Up`**。
 - **Data → Mesh**：
   - 勾选 `Apply Modifiers`（自动烘焙 Subdivision、Mirror、Bevel、Weighted Normal 等修改器）。

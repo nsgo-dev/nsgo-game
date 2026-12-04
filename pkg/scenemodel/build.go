@@ -224,7 +224,7 @@ type Built struct {
 //   - ObjectDoc.GridMap, a 3D grid map loaded through a GridMapResolver and its glTF mesh library through models, instanced with world3d.GridMap.BuildInstances as child nodes of the object's node sharing the tile meshes and materials, with the built *world3d.GridMap recorded in Built.GridMaps.
 //   - ObjectDoc.Particles3D, a 3D particle emitter definition loaded through a Particles3DResolver, recorded as a CPU-simulated *Emitter3D on Built.Emitters3D that follows the object's node.
 //
-// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws with its meshes' default morph weights applied, or the node's weights, with the object's MorphWeights replacing the weights of the targets it names; cameras, lights and animations are not used, nor are points and lines. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
+// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws with its meshes' default morph weights applied, or the node's weights, with the object's MorphWeights replacing the weights of the targets it names; lights and animations are not used, nor are points and lines. Cameras on glTF nodes are added to Built.Cameras and can be selected by their model-object/node ID. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
 //
@@ -1144,6 +1144,56 @@ type gltfObject struct {
 	skinned []pendingSkin
 }
 
+func (g *gltfObject) modelCameraID(ni int) string {
+	gn := &g.doc.Nodes[ni]
+	name := strings.TrimSpace(gn.Name)
+	if name != "" {
+		duplicate := false
+		for i := range g.doc.Nodes {
+			if i != ni && g.doc.Nodes[i].Camera >= 0 && strings.TrimSpace(g.doc.Nodes[i].Name) == name {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			return g.object + "/" + name
+		}
+	}
+	return fmt.Sprintf("%s/#%d", g.object, ni)
+}
+
+func (g *gltfObject) appendModelCamera(ni int, at *scene3d.Node) error {
+	gn := &g.doc.Nodes[ni]
+	if gn.Camera < 0 || gn.Camera >= len(g.doc.Cameras) {
+		return nil
+	}
+	id := g.modelCameraID(ni)
+	if _, exists := g.built.Nodes3D.Objects[id]; exists {
+		return fmt.Errorf("model camera object ID %q conflicts with a scene object", id)
+	}
+	gc := &g.doc.Cameras[gn.Camera]
+	doc := sceneformat.Camera3DDoc{}
+	switch gc.Type {
+	case gltf.CameraOrthographic:
+		doc.Projection = sceneformat.ProjectionOrthographic
+		h := 2 * gc.YMag
+		doc.OrthoHeight = &h
+	case gltf.CameraPerspective:
+		fov := math3d.RadToDeg(gc.YFOV)
+		doc.FOV = &fov
+	default:
+		return fmt.Errorf("model camera %d has unsupported type %q", gn.Camera, gc.Type)
+	}
+	near := gc.ZNear
+	doc.Near = &near
+	if gc.ZFar > 0 {
+		far := gc.ZFar
+		doc.Far = &far
+	}
+	g.built.Cameras = append(g.built.Cameras, &Camera{Node: at, Object: id, ModelNode: gn.Name, ModelCamera: true, Doc: doc})
+	return nil
+}
+
 // nodeWithConsumed builds glTF node ni: under n as a new child node with the glTF node's transform when child is true, and on n itself otherwise. Any coarser _LOD sibling nodes listed in primary[ni] are attached as Part.LODs instead of being emitted as separate nodes, and nodes in consumed are skipped.
 func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consumed map[int]bool, primary map[int][]int) error {
 	gn := &g.doc.Nodes[ni]
@@ -1190,6 +1240,9 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
 		g.attach(g.object, at, parts)
+	}
+	if err := g.appendModelCamera(ni, at); err != nil {
+		return err
 	}
 	childPrimary, childConsumed := groupSiblingLODs(g.doc, gn.Children)
 	for _, c := range gn.Children {

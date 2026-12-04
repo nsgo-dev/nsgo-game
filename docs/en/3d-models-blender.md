@@ -55,7 +55,7 @@ Blender uses a right-handed **Z-up** viewport (`+X` right, `+Y` into screen, `+Z
 Open `File → Export → glTF 2.0 (.glb/.gltf)` and verify these settings:
 
 - **Format**: `glTF Binary (.glb)`.
-- **Include**: enable `Selected Objects` (or `Active Collection`) so cameras, lights, and guide empties stay out of the asset.
+- **Include**: enable `Selected Objects` (or `Active Collection`) when you want to limit the export. Cameras in the exported glTF can be used as scene cameras; lights and guide empties stay out unless needed.
 - **Transform**: check **`+Y Up`**.
 - **Data → Mesh**:
   - Check `Apply Modifiers` (bakes Subdivision, Mirror, Bevel, and Weighted Normal modifiers).
