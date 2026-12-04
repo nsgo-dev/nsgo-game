@@ -1221,3 +1221,22 @@ root:
 		t.Fatalf("graph after Reset = %q, want idle", graph.CurrentState())
 	}
 }
+
+func TestParseCameraShakeClip(t *testing.T) {
+	raw := []byte(`version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: camera
+    clips:
+      - {start: 0s, duration: 1s, action: shake, posAmplitude: [0.2, 0.1, 0.1], rotAmplitude: [1, 2, 3], frequency: 12, decay: 1, strength: 1, seed: 7}
+`)
+	c, err := cutscene.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := c.Tracks[0].Clips[0]
+	if cl.Action != cutscene.ActionShake || cl.ShakeSeed != 7 || cl.ShakeFrequency == nil {
+		t.Fatalf("shake clip = %+v", cl)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/anim3d"
+	"github.com/nsgo-dev/game/pkg/camera"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -1121,6 +1122,47 @@ func (p *TimelinePlayer) evalCamera3D(at time.Duration) scene3d.Camera {
 					cam.Projection.FOVY = math3d.DegToRad(*cl.FOV)
 				}
 			}
+		}
+	}
+
+	// Shake clips layer over the resolved camera pose in a second pass so track order cannot replace them.
+	for _, tr := range p.camTracks {
+		for i := range tr.Clips {
+			cl := &tr.Clips[i]
+			if cl.Action != ActionShake {
+				continue
+			}
+			start, dur := time.Duration(cl.Start), time.Duration(cl.Duration)
+			if at < start || at >= start+dur {
+				continue
+			}
+			local := float32(at-start) / float32(time.Second)
+			strength := float32(1)
+			if cl.ShakeStrength != nil {
+				strength = *cl.ShakeStrength
+			}
+			decay := float32(camera.DefaultImpulseProfile().Decay)
+			if cl.ShakeDecay != nil {
+				decay = *cl.ShakeDecay
+			}
+			power := strength - decay*local
+			if power <= 0 {
+				continue
+			}
+			profile := camera.DefaultImpulseProfile()
+			if cl.ShakePosAmplitude != nil {
+				profile.PositionAmplitude = vec3FromArr(*cl.ShakePosAmplitude)
+			}
+			if cl.ShakeRotAmplitude != nil {
+				a := *cl.ShakeRotAmplitude
+				profile.RotationAmplitude = math3d.Vec3{X: math3d.DegToRad(a[0]), Y: math3d.DegToRad(a[1]), Z: math3d.DegToRad(a[2])}
+			}
+			if cl.ShakeFrequency != nil {
+				profile.Frequency = *cl.ShakeFrequency
+			}
+			pos, rot := camera.SampleImpulse(profile, cl.ShakeSeed, local, power, float32(cl.Easing.At(float64(local/float32(dur/time.Second)))))
+			cam.Pos = cam.Pos.Add(pos)
+			cam.Rot = cam.Rot.Mul(math3d.QuatFromEuler(rot.X, rot.Y, rot.Z)).Norm()
 		}
 	}
 

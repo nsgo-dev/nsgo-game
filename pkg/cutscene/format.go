@@ -178,6 +178,8 @@ const (
 	ActionOrbit Action = "orbit"
 	// ActionDolly moves the 3D camera along a Path3D object while looking at a target object, lookAt point or the path tangent.
 	ActionDolly Action = "dolly"
+	// ActionShake adds deterministic seeded camera shake over the active 3D camera pose.
+	ActionShake Action = "shake"
 	// ActionUseCamera switches the 3D camera to a 3D camera object in the scene.
 	ActionUseCamera Action = "useCamera"
 	// ActionWalk moves a 2D actor between coordinates over the clip's duration.
@@ -205,7 +207,7 @@ func (a Action) Is2DOnly() bool {
 // Is3DOnly reports whether a is a 3D-only camera or actor action (requiring a version 4+ 3D scene).
 func (a Action) Is3DOnly() bool {
 	switch a {
-	case ActionShot, ActionMove, ActionOrbit, ActionDolly, ActionUseCamera, ActionMove3D:
+	case ActionShot, ActionMove, ActionOrbit, ActionDolly, ActionUseCamera, ActionShake, ActionMove3D:
 		return true
 	default:
 		return false
@@ -314,8 +316,8 @@ type Clip struct {
 	Duration Duration `yaml:"duration" schema:"required"`
 	// Easing is the interpolation curve for motion, camera pans and blend ramps: "linear" (default), "easeIn", "easeOut", "easeInOut", "hold", or a named resource interp that needs no key handles ("smooth", "step", and "sine", "quad", "cubic", "expo", "back", "bounce" or "elastic" with "_in", "_out" or "_in_out"). "bezier" is refused because a clip has no key handles.
 	Easing Easing `yaml:"easing,omitempty" schema:"enum=linear|easeIn|easeOut|easeInOut|hold|smooth|step|sine_in|sine_out|sine_in_out|quad_in|quad_out|quad_in_out|cubic_in|cubic_out|cubic_in_out|expo_in|expo_out|expo_in_out|back_in|back_out|back_in_out|bounce_in|bounce_out|bounce_in_out|elastic_in|elastic_out|elastic_in_out"`
-	// Action selects the operation on a camera track ("hold", "pan", "follow" in 2D; "shot", "move", "orbit", "dolly", "useCamera" in 3D) or actor track ("walk", "state", "drop", "patrol" in 2D; "move3d", "state" in 3D).
-	Action Action `yaml:"action,omitempty" schema:"enum=hold|pan|follow|shot|move|orbit|dolly|useCamera|walk|state|drop|patrol|move3d"`
+	// Action selects the operation on a camera track ("hold", "pan", "follow" in 2D; "shot", "move", "orbit", "dolly", "useCamera", "shake" in 3D) or actor track ("walk", "state", "drop", "patrol" in 2D; "move3d", "state" in 3D).
+	Action Action `yaml:"action,omitempty" schema:"enum=hold|pan|follow|shot|move|orbit|dolly|useCamera|shake|walk|state|drop|patrol|move3d"`
 	// Target is the scene object ID a camera clip holds on, pans to, follows, looks at, orbits or activates ("useCamera"), the goal object whose world position an "ik" or "aim" clip uses, the source object whose world transform a "copy" clip copies, or an optional target object ID for a particle control clip.
 	Target string `yaml:"target,omitempty"`
 	// Location lists the world location axes a "copy" clip copies from its source, as distinct letters from "xyz" such as "xz"; empty leaves location alone.
@@ -362,6 +364,18 @@ type Clip struct {
 	ToEuler *[3]float32 `yaml:"toEuler,omitempty,flow"`
 	// Offset is an optional 3D world-space offset [x, y, z] added to a 3D camera clip's or "aim" clip's target object position, or to the location a "copy" clip copies, on its listed location axes only.
 	Offset *[3]float32 `yaml:"offset,omitempty,flow"`
+	// ShakePosAmplitude is the world-space position amplitude for a seeded shake clip.
+	ShakePosAmplitude *[3]float32 `yaml:"posAmplitude,omitempty,flow"`
+	// ShakeRotAmplitude is the pitch, yaw and roll amplitude in degrees for a seeded shake clip.
+	ShakeRotAmplitude *[3]float32 `yaml:"rotAmplitude,omitempty,flow"`
+	// ShakeFrequency is the noise frequency in cycles per second.
+	ShakeFrequency *float32 `yaml:"frequency,omitempty"`
+	// ShakeDecay is the linear strength decay per second.
+	ShakeDecay *float32 `yaml:"decay,omitempty"`
+	// ShakeStrength is the initial shake strength.
+	ShakeStrength *float32 `yaml:"strength,omitempty"`
+	// ShakeSeed selects the deterministic shake pattern.
+	ShakeSeed uint64 `yaml:"seed,omitempty"`
 	// FOV is the optional vertical field of view in degrees, in (0, 180), for 3D camera clips ("shot", "move", "orbit", "dolly", "useCamera").
 	FOV *float32 `yaml:"fov,omitempty" schema:"exclusiveMinimum=0,exclusiveMaximum=180"`
 	// FromFOV is the optional starting vertical field of view in degrees, in (0, 180), for a 3D camera "move" clip.
@@ -1089,7 +1103,7 @@ func has3DCameraFields(cl *Clip) bool {
 		cl.FromEuler != nil || cl.ToEuler != nil ||
 		cl.Offset != nil || cl.FOV != nil || cl.FromFOV != nil ||
 		cl.Path != "" || cl.Radius != nil || cl.Height != nil ||
-		cl.StartAngle != nil || cl.EndAngle != nil
+		cl.StartAngle != nil || cl.EndAngle != nil || cl.ShakePosAmplitude != nil || cl.ShakeRotAmplitude != nil || cl.ShakeFrequency != nil || cl.ShakeDecay != nil || cl.ShakeStrength != nil || cl.ShakeSeed != 0
 }
 
 func has3DActorFields(cl *Clip) bool {
@@ -1340,6 +1354,18 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 		if strings.TrimSpace(cl.Target) == "" {
 			return loaderr.Errorf(loaderr.Join(cPath, "target"), "set target to the scene object id to follow", "%s (camera follow): requires target", prefix)
 		}
+	case ActionShake:
+		if has2DCameraFields(cl) || cl.Pos != nil || cl.LookAt != nil || cl.Euler != nil || cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.Offset != nil || cl.FOV != nil || cl.FromFOV != nil || cl.Path != "" || cl.Radius != nil || cl.Height != nil || cl.StartAngle != nil || cl.EndAngle != nil || strings.TrimSpace(cl.Target) != "" {
+			return loaderr.Errorf(cPath, "remove pose fields from a camera shake clip", "%s (camera shake): pose fields are not valid", prefix)
+		}
+		for name, v := range map[string]*float32{"frequency": cl.ShakeFrequency, "decay": cl.ShakeDecay, "strength": cl.ShakeStrength} {
+			if v != nil && (*v < 0 || math.IsNaN(float64(*v)) || math.IsInf(float64(*v), 0)) {
+				return loaderr.Errorf(loaderr.Join(cPath, name), "set a finite non-negative value", "%s (camera shake): %s must be finite and non-negative", prefix, name)
+			}
+		}
+		if cl.ShakeFrequency != nil && *cl.ShakeFrequency == 0 {
+			return loaderr.Errorf(loaderr.Join(cPath, "frequency"), "set frequency above zero", "%s (camera shake): frequency must be positive", prefix)
+		}
 	case ActionShot:
 		if has2DCameraFields(cl) {
 			return loaderr.Errorf(cPath, "remove 2D camera fields from a 3D shot clip", "%s (camera shot): 2D fields are not valid on 3D shot", prefix)
@@ -1456,7 +1482,7 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 			return loaderr.Errorf(loaderr.Join(cPath, "target"), "set target to the 3D camera object id in the scene", "%s (camera useCamera): requires target", prefix)
 		}
 	default:
-		return loaderr.Errorf(loaderr.Join(cPath, "action"), "set action to hold, pan, follow, shot, move, orbit, dolly or useCamera", "%s (camera): unknown action %q (want hold, pan, follow, shot, move, orbit, dolly or useCamera)", prefix, cl.Action)
+		return loaderr.Errorf(loaderr.Join(cPath, "action"), "set action to hold, pan, follow, shot, move, orbit, dolly or useCamera", "%s (camera): unknown action %q (want hold, pan, follow, shot, move, orbit, dolly, useCamera or shake)", prefix, cl.Action)
 	}
 	return nil
 }

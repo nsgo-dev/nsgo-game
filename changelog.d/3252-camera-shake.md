@@ -1,0 +1,1 @@
+- Add deterministic seeded shake clips for 3D cutscene cameras.

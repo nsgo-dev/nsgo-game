@@ -234,6 +234,10 @@ A `chain` form extends an IK track to three or more direct-child scene objects f
       pole: [0, 2, 1]
 ```
 
+### Seeded camera shake (3D)
+
+A camera track can use `action: shake` to add deterministic seeded position and rotation noise over the active 3D camera pose. Set `posAmplitude` in world units, `rotAmplitude` as pitch/yaw/roll degrees, and optional positive `frequency`, non-negative `decay`, `strength`, and `seed`. Shake clips are evaluated from clip-local time, layer across tracks, and do not replace the shot.
+
 ### Two-bone IK tracks (3D)
 
 A `kind: ik` track poses a chain of three scene objects, each the direct child of the one before, so that the last one reaches a goal: a rider's leg following a pedal, an arm reaching for a lever, a foot staying planted while the hip moves. It works on the objects of a 3D scene (CSG parts, primitives, models parented joint to joint) through `anim3d.SolveTwoBoneIK`, not on glTF skeletons, which `anim3d`'s `TwoBoneIK` modifier poses.

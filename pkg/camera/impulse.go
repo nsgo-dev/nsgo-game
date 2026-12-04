@@ -157,3 +157,18 @@ func hashSigned(seed uint64, x int64) float64 {
 	const denom = float64(uint64(1) << 53)
 	return (float64(z>>11)/denom)*2 - 1
 }
+
+// SampleImpulse evaluates deterministic position and rotation shake for an impulse at elapsed seconds.
+func SampleImpulse(profile ImpulseProfile, seed uint64, elapsed, power, scale float32) (pos, rot math3d.Vec3) {
+	if power <= 0 || scale <= 0 {
+		return math3d.Vec3{}, math3d.Vec3{}
+	}
+	_, _, freq, _ := profile.resolved(Dim3D)
+	amp := float64(power) * float64(power) * float64(scale)
+	phase := float64(elapsed) * freq
+	if seed == 0 {
+		seed = 1
+	}
+	n := func(s uint64, x float64) float64 { return noise1D(seed^s, phase+x) }
+	return math3d.Vec3{X: float32(n(0x9e3779b97f4a7c15, 0) * amp * float64(profile.PositionAmplitude.X)), Y: float32(n(0xbf58476d1ce4e5b9, 31.7) * amp * float64(profile.PositionAmplitude.Y)), Z: float32(n(0x94d049bb133111eb, 67.3) * amp * float64(profile.PositionAmplitude.Z))}, math3d.Vec3{X: float32(n(0xd6e8feb86659fd93, 103.1) * amp * float64(profile.RotationAmplitude.X)), Y: float32(n(0xa5a3564e27f8862d, 149.9) * amp * float64(profile.RotationAmplitude.Y)), Z: float32(n(0x517cc1b727220a95, 191.3) * amp * float64(profile.RotationAmplitude.Z))}
+}

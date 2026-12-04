@@ -138,6 +138,7 @@
             "orbit",
             "dolly",
             "useCamera",
+            "shake",
             "walk",
             "state",
             "drop",
@@ -308,6 +309,48 @@
             "minimum": -3.4028234663852886e+38,
             "maximum": 3.4028234663852886e+38
           }
+        },
+        "posAmplitude": {
+          "description": "ShakePosAmplitude is the world-space position amplitude for a seeded shake clip.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "rotAmplitude": {
+          "description": "ShakeRotAmplitude is the pitch, yaw and roll amplitude in degrees for a seeded shake clip.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "frequency": {
+          "description": "ShakeFrequency is the noise frequency in cycles per second.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "decay": {
+          "description": "ShakeDecay is the linear strength decay per second.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "strength": {
+          "description": "ShakeStrength is the initial shake strength.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "seed": {
+          "description": "ShakeSeed selects the deterministic shake pattern.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
         },
         "fov": {
           "description": "FOV is the optional vertical field of view in degrees, in (0, 180), for 3D camera clips (\"shot\", \"move\", \"orbit\", \"dolly\", \"useCamera\").",
