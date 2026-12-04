@@ -19,11 +19,11 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// ModelEntry is one model the asset browser lists for placing in 3D (Models): a built-in primitive, which an object draws through sceneformat.ObjectDoc.Mesh, or a glTF file of the open project, which it draws through sceneformat.ObjectDoc.Model. Exactly one of Mesh and Path is set.
+// ModelEntry is one model the asset browser lists for placing in 3D (Models): a built-in primitive, which an object draws through sceneformat.ObjectDoc.Mesh, or a model file of the open project, which it draws through sceneformat.ObjectDoc.Model. Exactly one of Mesh and Path is set.
 type ModelEntry struct {
 	// Mesh names the built-in primitive, one of sceneformat.MeshPrimitives, or is empty for a file.
 	Mesh string
-	// Path is the slash-separated path of the .gltf or .glb file from the project root, such as "models/crate.glb", or is empty for a primitive.
+	// Path is the slash-separated path of a .gltf, .glb, .obj or .stl file from the project root, such as "models/crate.glb", or is empty for a primitive.
 	Path string
 	// Output says Path is what a model target of game.yaml's assets section writes (project.ModelTarget.Out), which `game assets` builds and the asset browser lists before it has been built.
 	Output bool
@@ -73,7 +73,7 @@ func (m ModelEntry) valid() error {
 			return fmt.Errorf("editor: model %q must be a slash-separated path relative to the project root", m.Path)
 		}
 		if !sceneformat.IsModelPath(m.Path) {
-			return fmt.Errorf("editor: model %q must be a glTF file ending in .gltf or .glb", m.Path)
+			return fmt.Errorf("editor: model %q must be a model file ending in .gltf, .glb, .obj or .stl", m.Path)
 		}
 	default:
 		return errors.New("editor: model entry names neither a mesh nor a file")
@@ -87,7 +87,7 @@ type modelFileCache struct {
 	paths []string
 }
 
-// ProjectModels returns the slash-separated paths of the open project's glTF models, sorted: every .gltf and .glb file ProjectFiles lists, and the output of every model target of game.yaml's assets section (project.ModelTarget.Out), whether or not `game assets` has built it yet. It returns nil without a project. The files are listed again only when the editor changes which files the project holds or reloads its built assets (ReloadAssets), or after RefreshSearch.
+// ProjectModels returns the slash-separated paths of the open project's model files, sorted: every .gltf, .glb, .obj and .stl file ProjectFiles lists, and the output of every model target of game.yaml's assets section (project.ModelTarget.Out), whether or not `game assets` has built it yet. It returns nil without a project. The files are listed again only when the editor changes which files the project holds or reloads its built assets (ReloadAssets), or after RefreshSearch.
 func (e *Editor) ProjectModels() []string {
 	if e == nil || e.Project == nil || e.ProjectPath == "" {
 		return nil

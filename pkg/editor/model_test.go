@@ -16,7 +16,7 @@ func TestPlaceObjectChecksMeshAndModel(t *testing.T) {
 	}{
 		{"unknown primitive", sceneformat.ObjectDoc{ID: "a", Mesh: "cube"}, `mesh "cube" is not a built-in primitive`},
 		{"mesh and model", sceneformat.ObjectDoc{ID: "a", Mesh: "box", Model: "models/crate.glb"}, "names both mesh"},
-		{"model not glTF", sceneformat.ObjectDoc{ID: "a", Model: "models/crate.obj"}, "must be a glTF file"},
+		{"model unsupported extension", sceneformat.ObjectDoc{ID: "a", Model: "models/crate.fbx"}, "must be a model file"},
 		{"node without model", sceneformat.ObjectDoc{ID: "a", ModelNode: "Lid"}, "requires model"},
 		{"child", sceneformat.ObjectDoc{ID: "a", Children: []sceneformat.ObjectDoc{{ID: "b", Mesh: "cube"}}}, `object "b" mesh "cube"`},
 	}
