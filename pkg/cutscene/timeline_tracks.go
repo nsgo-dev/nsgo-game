@@ -1062,7 +1062,7 @@ func (p *TimelinePlayer) validateCameraAnimation(id string, tr *resource.Track, 
 		if field == "orthoHeight" && v <= 0 {
 			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value"), "cutscene: camera.orthoHeight animation values must be positive")
 		}
-		if field == "near" && v <= 0 {
+		if field == "near" && cam.EffectiveProjection() == sceneformat.ProjectionPerspective && v <= 0 {
 			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value"), "cutscene: camera.near animation values must be positive")
 		}
 	}
@@ -1107,7 +1107,9 @@ func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight
 		v = max(v, 0.001)
 		cam.OrthoHeight = &v
 	case "near":
-		v = max(v, 0.001)
+		if cam.EffectiveProjection() == sceneformat.ProjectionPerspective {
+			v = max(v, 0.001)
+		}
 		cam.Near = &v
 		if cam.Far != nil && *cam.Far <= v {
 			far := v + 0.001
