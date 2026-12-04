@@ -91,7 +91,7 @@ if err != nil {
 
 构建出的节点没有 `Collider`，因此 `scene3d` 拾取（`Scene.Raycast`、`RaycastFirst`、`Pick`、`PickAll` 以及 `game3d_raycast` 智能体工具）命中的是绘制节点的 `LocalBounds` 包围盒：圆形或凹形几何体四角的空白处也算命中，法线总是与坐标轴对齐，`TriangleIndex` 为 -1。要拾取实际绘制的三角形，可在 `BuildWith` 中设置 `BuildOptions.PickColliders`，或对 `Build`、`BuildObject`、`BuildPrefab` 的结果调用 `Built.AttachMeshColliders()`。两者都会为每个绘制节点挂载一个 `*scene3d.MeshCollider`，其中是节点空间中各部件的三角形；只有一个部件的 drawable 按 `MeshID` 共用同一个三角形切片。该功能默认关闭，因为三角形是从网格中复制出来的，内存开销与场景中不同几何体的总量成正比。
 
-模型以绑定姿势绘制，并应用网格的默认变形权重。三角形带和三角形扇会展开成三角形列表，没有法线的图元按 glTF 的规定做平直着色，基础色纹理的 UV 集和 `KHR_texture_transform` 会应用到 UV 上。蒙皮、相机、灯光、动画、顶点颜色、点和线不会被使用。
+模型以绑定姿势绘制，并应用网格的默认变形权重。三角形带和三角形扇会展开成三角形列表，没有法线的图元按 glTF 的规定做平直着色，基础色纹理的 UV 集和 `KHR_texture_transform` 会应用到 UV 上。蒙皮、相机、灯光、动画、点和线不会被使用。glTF 图元带有 `COLOR_0` 时，`Part.VertexColors` 会按网格顶点顺序保留线性 RGBA 值，供使用带顶点颜色管线的渲染器使用。
 
 glTF 材质的所有贴图都保留在部件的 `Material` 中：`BaseColorTexture`、`MetallicRoughnessTexture`、带 `NormalScale` 的 `NormalTexture`、带 `OcclusionStrength` 的 `OcclusionTexture` 以及 `EmissiveTexture`，每个都是共享的 `*Texture`（基础色和自发光为 sRGB，其余为线性数据）。`Renderer` 目前只采样基础色贴图；游戏自己的渲染器可以直接上传其余贴图，无需重新解析模型。网格 UV 只应用基础色贴图的 UV 集和变换。
 

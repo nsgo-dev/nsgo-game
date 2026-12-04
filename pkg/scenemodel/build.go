@@ -123,6 +123,10 @@ type Texture struct {
 type Part struct {
 	// Mesh is the triangle geometry in the space of the node that draws it.
 	Mesh render3d.Mesh
+	// VertexColors preserves glTF COLOR_0 values in primitive vertex order for
+	// renderers that opt into render3d's colored vertex pipeline. It is empty
+	// when the primitive has no COLOR_0 attribute.
+	VertexColors []math3d.Vec4
 	// MeshID identifies Mesh among the meshes of one Built, from 0 up: parts that draw the same glTF primitive or primitive shape share it, as render3d.DrawItem.MeshID expects.
 	MeshID uint32
 	// Material is the surface Mesh draws with.
@@ -208,7 +212,7 @@ type Built struct {
 //   - ObjectDoc.GridMap, a 3D grid map loaded through a GridMapResolver and its glTF mesh library through models, instanced with world3d.GridMap.BuildInstances as child nodes of the object's node sharing the tile meshes and materials, with the built *world3d.GridMap recorded in Built.GridMaps.
 //   - ObjectDoc.Particles3D, a 3D particle emitter definition loaded through a Particles3DResolver, recorded as a CPU-simulated *Emitter3D on Built.Emitters3D that follows the object's node.
 //
-// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws in its bind pose with its meshes' default morph weights applied; skins, cameras, lights, animations and vertex colors are not used, nor are points and lines. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
+// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws in its bind pose with its meshes' default morph weights applied; skins, cameras, lights and animations are not used, nor are points and lines. glTF COLOR_0 values are preserved on Part.VertexColors for renderers that support the colored vertex pipeline. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
 //
@@ -1150,9 +1154,18 @@ func (g *gltfObject) meshParts(mi int, weights []float32) ([]Part, error) {
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
-		parts = append(parts, Part{Mesh: mesh, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey})
+		parts = append(parts, Part{Mesh: mesh, VertexColors: primitiveVertexColors(prim), MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey})
 	}
 	return parts, nil
+}
+
+// primitiveVertexColors copies glTF COLOR_0 so a renderer can select its
+// colored vertex pipeline without retaining the model document's backing data.
+func primitiveVertexColors(prim *gltf.Primitive) []math3d.Vec4 {
+	if prim == nil || len(prim.Colors0) == 0 {
+		return nil
+	}
+	return slices.Clone(prim.Colors0)
 }
 
 // anyNonZero reports whether any weight is not zero.
