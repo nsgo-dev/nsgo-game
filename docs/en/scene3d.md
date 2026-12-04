@@ -183,7 +183,7 @@ layers:
 
 ## Scene-authored 3D objects
 
-Scene objects can carry `decal`, `particles3d`, `label3d`, `sprite3d` and `path3d` records. Validation checks project-relative asset paths, finite non-negative sizes and ranges, positive sprite frame grids, supported billboard modes and at least two finite path points. Paths use explicit points with in/out handles and tilt, while labels and sprites keep their texture/font paths and billboard settings in text for deterministic tooling. `scenemodel` builds and draws `decal` records ([Scene decals](scenemodel.md#scene-decals)); runtime construction and rendering of the others remain follow-up work.
+Scene objects can carry `decal`, `particles3d`, `label3d`, `sprite3d` and `path3d` records. Validation checks project-relative asset paths, finite non-negative sizes and ranges, positive sprite frame grids, supported billboard modes and at least two finite path points. Paths use explicit points with in/out handles and tilt, while labels and sprites keep their texture/font paths and billboard settings in text for deterministic tooling. `scenemodel` builds and draws `decal` records ([Scene decals](scenemodel.md#scene-decals)). `scenemodel.Build` loads `particles3d.file` through a `Particles3DResolver` such as `scenemodel.Assets` and exposes one CPU emitter in `Built.Emitters3D` per object, in document order. `autostart` controls whether it emits immediately. Call `Built.StepParticles`, `StartEmitter` and `StopEmitter` from a game loop, or `SeekParticles` with a fixed step for deterministic offline poses. GPU drawing of particles and runtime construction and rendering of the other records remain follow-up work.
 
 ## On-screen visibility notifier (`VisibleOnScreenNotifier3D`)
 

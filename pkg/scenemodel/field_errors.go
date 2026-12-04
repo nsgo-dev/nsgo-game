@@ -11,6 +11,7 @@ import (
 // Build attaches the object's document path before returning the error.
 type objectFieldError struct {
 	field string
+	path  []string
 	err   error
 }
 
@@ -30,7 +31,9 @@ func locateBuildError(err error, root []string) error {
 		if root == nil {
 			return oe.err
 		}
-		return &sceneformat.FieldError{Path: append(slices.Clone(root), oe.field), Err: oe.err}
+		path := append(slices.Clone(root), oe.field)
+		path = append(path, oe.path...)
+		return &sceneformat.FieldError{Path: path, Err: oe.err}
 	}
 	return locateCSGError(err, root)
 }

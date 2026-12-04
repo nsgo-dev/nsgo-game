@@ -193,6 +193,8 @@ type Built struct {
 	FogVolumes []*FogVolume
 	// Decals are the projected textures declared by scene objects, in depth-first document order. Renderer draws the decals of the Built it was created with; it does not draw those of a Built passed to Renderer.Add, whose parts still receive decals.
 	Decals []*Decal
+	// Emitters3D are the scene's CPU-simulated 3D particle emitters in depth-first document order.
+	Emitters3D []*Emitter3D
 	// Environment holds the resolved sky, ambient/IBL lighting, fog, tone mapping and exposure from SceneDoc.Environment.
 	Environment Environment
 	// Meshes and Materials count the distinct MeshID and MaterialID values the parts use.
@@ -507,6 +509,11 @@ type builder struct {
 
 // object gives the object o, built at node n, its geometry, optional occluder, light and 3D camera.
 func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) error {
+	if o.Particles3D != nil {
+		if err := b.particles3D(o, n); err != nil {
+			return err
+		}
+	}
 	startDrawables := len(b.built.Drawables)
 	if o.Light != nil {
 		b.built.Lights = append(b.built.Lights, &Light{Node: n, Object: o.ID, Doc: *o.Light.Clone()})

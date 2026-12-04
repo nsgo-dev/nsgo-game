@@ -17,6 +17,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/importsettings"
 	"github.com/nsgo-dev/game/pkg/ktx2"
 	"github.com/nsgo-dev/game/pkg/lfs"
+	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -31,6 +32,11 @@ const maxTextureFileBytes = 128 << 20
 // The ModelResolver given to Build, BuildObject or BuildPrefab may also implement sceneformat.MaterialResolver, to resolve the material files objects name in ObjectDoc.Material, ImageResolver, to load the PNG or JPEG textures those material files name, KTX2Resolver, to load the KTX2 textures those material files name, GridMapResolver, to load the 3D grid maps objects name in ObjectDoc.GridMap, TerrainResolver, to load the 3D terrains objects name in ObjectDoc.Terrain, ImportSettingsResolver, to read a model's *.import.yaml sidecar for LOD definitions, HDRResolver, to load Radiance .hdr sky panoramas named in EnvironmentDoc.Sky.HDR, LUTResolver, to load color LUTs named in EnvironmentDoc.Adjustments.LUT, LightProbeGridResolver, to load baked light probe grids, LightmapSidecarResolver, to load baked *.lightmaps.yaml sidecars, BytesResolver, to read raw UV2 buffer files, and sceneformat.SceneResolver, to load prefab or instanced scene files. Assets implements all of them, as well as sceneformat.TerrainResolver so heightfield colliders share the same decoded heightmap.
 type ModelResolver interface {
 	Model(path string) (*gltf.Document, error)
+}
+
+// Particles3DResolver loads a versioned 3D particle emitter definition named by a scene object.
+type Particles3DResolver interface {
+	Particles3D(path string) (particles.Emitter3DConfig, error)
 }
 
 // GridMapResolver loads the 3D grid map files objects name in sceneformat.ObjectDoc.GridMap.
@@ -161,6 +167,22 @@ func (a *Assets) Model(path string) (*gltf.Document, error) {
 	}
 	a.models[path] = doc
 	return doc, nil
+}
+
+// Particles3D loads the particles3d YAML definition at path.
+func (a *Assets) Particles3D(path string) (particles.Emitter3DConfig, error) {
+	if err := a.check(path); err != nil {
+		return particles.Emitter3DConfig{}, err
+	}
+	data, err := fs.ReadFile(a.fsys, path)
+	if err != nil {
+		return particles.Emitter3DConfig{}, fmt.Errorf("scenemodel: 3D particles %s: %w", path, err)
+	}
+	cfg, err := particles.UnmarshalConfig3DYAML(data)
+	if err != nil {
+		return particles.Emitter3DConfig{}, fmt.Errorf("scenemodel: parse 3D particles %s: %w", path, err)
+	}
+	return cfg, nil
 }
 
 // Scene reads and parses the scene or prefab YAML file at path on first use and returns the same document after that. It lets Assets serve as a sceneformat.SceneResolver for BuildPrefab and sceneformat.Resolve.
