@@ -69,7 +69,7 @@ keys:
     value: 0
 ```
 
-`Curve.Eval(t)` 返回 `t` 处的值，在第一个和最后一个关键帧之外保持端点的值；它的方法值可以直接用作 `tween.EaseFunc`。
+`Curve.Eval(t)` 返回 `t` 处的值。可将 `extrapolate` 设为 `constant`（默认）、`linear`、`cycle`、`cycleOffset` 或 `pingPong`，让数值关键帧在范围外继续；`cycleOffset` 每次重复累加首尾差值，`pingPong` 交替改变方向。数值动画轨道也支持此字段，帧轨道和颜色轨道保持端点值。它的方法值可以直接用作 `tween.EaseFunc`。
 
 ### gradient
 
@@ -136,7 +136,7 @@ clips:
     clip: anims/ember_burst.animation.yaml
 ```
 
-`Animation.Sample(t, set)` 先把 `t` 循环或钳制到片段范围内（`ClipTime`），再以每条数值轨道的 target、property 和值调用 `set`；`Animation.SampleFrames(t, set)` 对离散帧轨道做同样处理（`Track.IsFrameTrack`、`Track.EvalFrame`）；`Animation.SampleColors(t, set)` 对颜色轨道做同样处理（`Track.IsColorTrack`、`Track.EvalColor`）。[animclip](animclip.md) 在场景对象上播放片段，并按已注册的组件类型检查其属性；[编辑器的动画面板](editor.md#动画编辑器)用于打关键帧和保存片段。
+`Animation.Sample(t, set)` 先把 `t` 循环或钳制到片段范围内（`ClipTime`），再按每条数值轨道的 `extrapolate` 模式求值，以 target、property 和值调用 `set`；`Animation.SampleFrames(t, set)` 对离散帧轨道做同样处理（`Track.IsFrameTrack`、`Track.EvalFrame`）；`Animation.SampleColors(t, set)` 对颜色轨道做同样处理（`Track.IsColorTrack`、`Track.EvalColor`）。[animclip](animclip.md) 在场景对象上播放片段，并按已注册的组件类型检查其属性；[编辑器的动画面板](editor.md#动画编辑器)用于打关键帧和保存片段。
 
 ### theme
 

@@ -48,7 +48,7 @@ player.Play()
 player.Update(dt)
 ```
 
-`NewPlayer` 把片段转换为一个 `tween.Timeline`：每对相邻关键帧对应一个补间，按前一个关键帧的 `interp`（`linear`、`smooth`、`step`、带单帧 `in`/`out` 控制点手柄的 `bezier`，或 `resource.Interp` 上的任意具名缓动曲线，如 `back_out`、`expo_out`、`bounce_out`、`elastic_out`）缓动，因此播放与其他[时间轴](tween.md)运行在同一个确定性时钟上。`NewPlayerProps(clip, props, bind)` 与 `CheckProps(clip, props)` 可针对显式属性列表（如 `ScreenProperties()`）而不是场景组件注册表来校验并播放片段。轨道在第一个关键帧之前保持其值，在最后一个关键帧之后保持最后的值，与 `Animation.Sample` 一致。带 [`noise`](resources.md#animation) 块的数值轨道会变成覆盖整个片段的一个补间，在每个片段时间叠加带种子的噪声，因此它在第一个关键帧之前和最后一个关键帧之后也会变化，结果与 `Animation.Sample` 和 `Track.Eval` 一致。在第一次 `Seek` 或 `Update` 之前，播放器不会写入任何值。
+`NewPlayer` 把片段转换为一个 `tween.Timeline`：每对相邻关键帧对应一个补间，按前一个关键帧的 `interp`（`linear`、`smooth`、`step`、带单帧 `in`/`out` 控制点手柄的 `bezier`，或 `resource.Interp` 上的任意具名缓动曲线，如 `back_out`、`expo_out`、`bounce_out`、`elastic_out`）缓动，因此播放与其他[时间轴](tween.md)运行在同一个确定性时钟上。`NewPlayerProps(clip, props, bind)` 与 `CheckProps(clip, props)` 可针对显式属性列表（如 `ScreenProperties()`）而不是场景组件注册表来校验并播放片段。轨道默认在第一个关键帧之前保持第一个值，在最后一个关键帧之后保持最后的值。数值轨道可将 `extrapolate` 设为 `linear`、`cycle`、`cycleOffset` 或 `pingPong`，与 `Animation.Sample` 保持一致。带 [`noise`](resources.md#animation) 块的数值轨道会变成覆盖整个片段的一个补间，在每个片段时间叠加带种子的噪声，因此它在第一个关键帧之前和最后一个关键帧之后也会变化，结果与 `Animation.Sample` 和 `Track.Eval` 一致。在第一次 `Seek` 或 `Update` 之前，播放器不会写入任何值。
 
 - `Play`、`Pause` 和 `Restart` 开始、暂停和重新播放；`Done` 表示不循环的片段已播放到结尾、队列中没有等待播放的后续片段，且它启动的不循环嵌套片段也都已播完。
 - `Seek(at)` 写入每条轨道在 `at` 处的值，不触发事件、音效或嵌套片段。循环片段把早于 `0` 或晚于 `Length` 的时间折回 `[0, Length)`，恰好为 `Length` 时显示片段末尾，因此拖到末尾的播放头显示最后的关键帧；不循环的片段则将 `at` 钳制。

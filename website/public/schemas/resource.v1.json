@@ -372,6 +372,17 @@
           "description": "Name is an optional human-readable name.",
           "type": "string"
         },
+        "extrapolate": {
+          "description": "Extrapolate controls values outside the first and last key. Empty means constant.",
+          "type": "string",
+          "enum": [
+            "constant",
+            "linear",
+            "cycle",
+            "cycleOffset",
+            "pingPong"
+          ]
+        },
         "keys": {
           "description": "Keys are the curve's keys in strictly increasing Time order; there must be at least one.",
           "type": "array",
@@ -697,6 +708,17 @@
             "target": {
               "description": "Target names the object the track drives, such as the ID of an object in a scene (animclip binds it that way); empty is the object the clip plays on.",
               "type": "string"
+            },
+            "extrapolate": {
+              "description": "Extrapolate controls values outside the first and last numeric key. Empty means constant.",
+              "type": "string",
+              "enum": [
+                "constant",
+                "linear",
+                "cycle",
+                "cycleOffset",
+                "pingPong"
+              ]
             },
             "property": {
               "description": "Property names the property, such as \"x\", \"rotation\", \"alpha\", \"tint\" or \"sprite.frame\".",
@@ -5311,6 +5333,17 @@
         "target": {
           "description": "Target names the object the track drives, such as the ID of an object in a scene (animclip binds it that way); empty is the object the clip plays on.",
           "type": "string"
+        },
+        "extrapolate": {
+          "description": "Extrapolate controls values outside the first and last numeric key. Empty means constant.",
+          "type": "string",
+          "enum": [
+            "constant",
+            "linear",
+            "cycle",
+            "cycleOffset",
+            "pingPong"
+          ]
         },
         "property": {
           "description": "Property names the property, such as \"x\", \"rotation\", \"alpha\", \"tint\" or \"sprite.frame\".",

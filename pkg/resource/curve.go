@@ -17,6 +17,32 @@ import (
 // Interp is how a key's value moves to the next key's.
 type Interp string
 
+// Extrapolate controls how keyed values continue before the first key and after the last key.
+type Extrapolate string
+
+const (
+	// ExtrapolateConstant holds the first and last key values.
+	ExtrapolateConstant Extrapolate = "constant"
+	// ExtrapolateLinear continues the end slope beyond the keyed range.
+	ExtrapolateLinear Extrapolate = "linear"
+	// ExtrapolateCycle repeats the keyed range.
+	ExtrapolateCycle Extrapolate = "cycle"
+	// ExtrapolateCycleOffset repeats the keyed range and adds the value delta each cycle.
+	ExtrapolateCycleOffset Extrapolate = "cycleOffset"
+	// ExtrapolatePingPong repeats the keyed range forwards and backwards.
+	ExtrapolatePingPong Extrapolate = "pingPong"
+)
+
+// Valid reports whether e is a supported extrapolation mode. The empty value is accepted as the default constant mode.
+func (e Extrapolate) Valid() bool {
+	switch e {
+	case "", ExtrapolateConstant, ExtrapolateLinear, ExtrapolateCycle, ExtrapolateCycleOffset, ExtrapolatePingPong:
+		return true
+	default:
+		return false
+	}
+}
+
 const (
 	// InterpLinear moves in a straight line; it is the default when a key leaves interp empty.
 	InterpLinear Interp = "linear"
@@ -554,8 +580,43 @@ func evalColorKeys(colors []ColorKey, t float32) core.Color {
 	return LerpColor(ca, cb, a.Interp.Eval(u))
 }
 
-// evalKeys returns the value of keys at t, holding the first and last values beyond the ends.
-func evalKeys(keys []Key, t float32) float32 {
+// evalKeys returns the value of keys at t using the requested extrapolation mode.
+func evalKeys(keys []Key, mode Extrapolate, t float32) float32 {
+	n := len(keys)
+	if n == 0 {
+		return 0
+	}
+	if math.IsNaN(float64(t)) || n == 1 || !mode.Valid() || mode == "" || mode == ExtrapolateConstant {
+		return evalKeysRange(keys, t)
+	}
+	first, last := keys[0].Time, keys[n-1].Time
+	if t >= first && t <= last {
+		return evalKeysRange(keys, t)
+	}
+	period := float64(last - first)
+	if period <= 0 || math.IsInf(period, 0) || math.IsNaN(period) {
+		return evalKeysRange(keys, t)
+	}
+	if mode == ExtrapolateLinear {
+		if t < first {
+			return keys[0].Value + float32((float64(t)-float64(first))*keySlope(keys, true))
+		}
+		return keys[n-1].Value + float32((float64(t)-float64(last))*keySlope(keys, false))
+	}
+	x := (float64(t) - float64(first)) / period
+	cycle := math.Floor(x)
+	local := float64(first) + (x-cycle)*period
+	if mode == ExtrapolatePingPong && int64(math.Abs(cycle))%2 != 0 {
+		local = float64(last) - (local - float64(first))
+	}
+	value := float64(evalKeysRange(keys, float32(local)))
+	if mode == ExtrapolateCycleOffset {
+		value += cycle * float64(keys[n-1].Value-keys[0].Value)
+	}
+	return float32(value)
+}
+
+func evalKeysRange(keys []Key, t float32) float32 {
 	n := len(keys)
 	if n == 0 {
 		return 0
@@ -566,7 +627,6 @@ func evalKeys(keys []Key, t float32) float32 {
 	if t >= keys[n-1].Time {
 		return keys[n-1].Value
 	}
-	// The first key after t; t is strictly inside (keys[i-1].Time, keys[i].Time].
 	i := sort.Search(n, func(i int) bool { return keys[i].Time > t })
 	a, b := keys[i-1], keys[i]
 	if a.Interp == InterpStep {
@@ -581,11 +641,31 @@ func evalKeys(keys []Key, t float32) float32 {
 	return float32(float64(a.Value) + (float64(b.Value)-float64(a.Value))*e)
 }
 
+func keySlope(keys []Key, before bool) float64 {
+	if len(keys) < 2 {
+		return 0
+	}
+	if before {
+		a, b := keys[0], keys[1]
+		if a.Interp == InterpBezier && a.Out != nil && a.Out[0] > 0 {
+			return keyFloat64(a.Out[1]) / keyFloat64(a.Out[0])
+		}
+		return (keyFloat64(b.Value) - keyFloat64(a.Value)) / (keyFloat64(b.Time) - keyFloat64(a.Time))
+	}
+	a, b := keys[len(keys)-2], keys[len(keys)-1]
+	if a.Interp == InterpBezier && b.In != nil && b.In[0] < 0 {
+		return keyFloat64(b.In[1]) / keyFloat64(b.In[0])
+	}
+	return (keyFloat64(b.Value) - keyFloat64(a.Value)) / (keyFloat64(b.Time) - keyFloat64(a.Time))
+}
+
 // Curve is a value keyed over time, such as an easing, a particle's size over its life or damage over distance.
 type Curve struct {
 	Header `yaml:",inline"`
 	// Name is an optional human-readable name.
 	Name string `yaml:"name,omitempty"`
+	// Extrapolate controls values outside the first and last key. Empty means constant.
+	Extrapolate Extrapolate `yaml:"extrapolate,omitempty" schema:"enum=constant|linear|cycle|cycleOffset|pingPong"`
 	// Keys are the curve's keys in strictly increasing Time order; there must be at least one.
 	Keys []Key `yaml:"keys"`
 }
@@ -601,6 +681,9 @@ func (c *Curve) Validate() error {
 	if err := c.Header.validate(KindCurve); err != nil {
 		return err
 	}
+	if !c.Extrapolate.Valid() {
+		return loaderr.Errorf("extrapolate", `set extrapolate to "constant", "linear", "cycle", "cycleOffset" or "pingPong"`, "resource: curve has unknown extrapolate %q", c.Extrapolate)
+	}
 	return validateKeys("keys", "curve", c.Keys, -math.MaxFloat32, math.MaxFloat32)
 }
 
@@ -609,7 +692,7 @@ func (c *Curve) Eval(t float32) float32 {
 	if c == nil {
 		return 0
 	}
-	return evalKeys(c.Keys, t)
+	return evalKeys(c.Keys, c.Extrapolate, t)
 }
 
 // Animation is a clip of property tracks keyed over its length, played on a scene object or node.
@@ -663,6 +746,8 @@ type Event struct {
 type Track struct {
 	// Target names the object the track drives, such as the ID of an object in a scene (animclip binds it that way); empty is the object the clip plays on.
 	Target string `yaml:"target,omitempty"`
+	// Extrapolate controls values outside the first and last numeric key. Empty means constant.
+	Extrapolate Extrapolate `yaml:"extrapolate,omitempty" schema:"enum=constant|linear|cycle|cycleOffset|pingPong"`
 	// Property names the property, such as "x", "rotation", "alpha", "tint" or "sprite.frame".
 	Property string `yaml:"property"`
 	// Keys are the track's numeric keys, with times from 0 to the clip's Length. A track sets one of Keys, Frames or Colors.
@@ -739,6 +824,9 @@ func (a *Animation) Validate() error {
 		if tr.Property == "" {
 			return loaderr.Errorf(tPath+".property", "set property to the animated property name such as x, rotation, or sprite.frame", "resource: animation track %d has an empty property", i)
 		}
+		if !tr.Extrapolate.Valid() {
+			return loaderr.Errorf(tPath+".extrapolate", `set extrapolate to "constant", "linear", "cycle", "cycleOffset" or "pingPong"`, "resource: animation track %d has unknown extrapolate %q", i, tr.Extrapolate)
+		}
 		p := pair{tr.Target, tr.Property}
 		if _, dup := seen[p]; dup {
 			return loaderr.Errorf(tPath+".property", "merge or remove the duplicate track for this target and property", "resource: animation has two tracks for target %q property %q", tr.Target, tr.Property)
@@ -764,6 +852,9 @@ func (a *Animation) Validate() error {
 		}
 		if len(tr.Colors) > 0 && (len(tr.Keys) > 0 || len(tr.Frames) > 0) {
 			return loaderr.Errorf(tPath, "use only one of keys (numeric track), frames (sprite frame track) or colors (color track) on a track", "resource: %s cannot combine colors with keys or frames", where)
+		}
+		if tr.Extrapolate != "" && (len(tr.Frames) > 0 || len(tr.Colors) > 0) {
+			return loaderr.Errorf(tPath+".extrapolate", "leave extrapolate empty on frame and color tracks", "resource: animation track %d cannot extrapolate non-numeric keys", i)
 		}
 		switch {
 		case len(tr.Frames) > 0:
@@ -906,7 +997,7 @@ func (tr *Track) Eval(t float32) float32 {
 }
 
 func evalTrack(tr *Track, t float32) float32 {
-	value := evalKeys(tr.Keys, t)
+	value := evalKeys(tr.Keys, tr.Extrapolate, t)
 	if tr.Noise == nil {
 		return value
 	}

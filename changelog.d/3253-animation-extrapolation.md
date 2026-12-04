@@ -1,0 +1,1 @@
+- Add per-track and curve extrapolation modes for linear, cycle, cycleOffset and ping-pong numeric animation.

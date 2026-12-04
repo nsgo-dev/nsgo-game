@@ -119,6 +119,7 @@ type Player struct {
 	queue       []*compiledClip
 	// sharedSounds marks a nested sub-player whose soundCache belongs to its root player, which releases it.
 	sharedSounds bool
+	extrapolated []func(time.Duration)
 }
 
 // maxSeconds is the longest clip time a time.Duration holds.
@@ -201,6 +202,12 @@ func (p *Player) compileClip(clip *resource.Animation) (*compiledClip, error) {
 			return nil, fmt.Errorf("animclip: bind track %d (target %q property %q): binder returned no setter", i, tr.Target, tr.Property)
 		}
 		apply := func(v float64) { set(prop.Convert(v)) }
+		if tr.Extrapolate != "" && tr.Extrapolate != resource.ExtrapolateConstant {
+			track := tr
+			p.extrapolated = append(p.extrapolated, func(at time.Duration) {
+				set(prop.Convert(float64(track.Eval(float32(at) / float32(time.Second)))))
+			})
+		}
 		switch prop.Kind {
 		case KindFrame:
 			frames := tr.Frames
@@ -549,6 +556,13 @@ func (p *Player) Seek(at time.Duration) {
 		}
 	}
 	p.tl.Seek(at)
+	p.applyExtrapolated(at)
+}
+
+func (p *Player) applyExtrapolated(at time.Duration) {
+	for _, apply := range p.extrapolated {
+		apply(at)
+	}
 }
 
 // Update advances a playing clip by dt (scaled by Speed), writes every track's value at the new position, fires events, sounds and nested clip keys crossed during the step, and advances to queued clips as non-looping clips finish.
@@ -607,6 +621,7 @@ func (p *Player) Update(dt time.Duration) {
 
 		prevPos := p.tl.Time()
 		p.tl.Update(step)
+		p.applyExtrapolated(p.tl.Time())
 
 		if p.seekGen != gen || p.paused {
 			p.pendingSubs = nil

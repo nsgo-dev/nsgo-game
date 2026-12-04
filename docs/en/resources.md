@@ -69,7 +69,7 @@ keys:
     value: 0
 ```
 
-`Curve.Eval(t)` returns the value at `t`, holding the end values beyond the first and last keys; its method value fits `tween.EaseFunc`.
+`Curve.Eval(t)` returns the value at `t`. Set `extrapolate` to `constant` (the default), `linear`, `cycle`, `cycleOffset`, or `pingPong` to continue numeric keys outside their keyed range. `cycleOffset` adds the keyed value delta on each repetition, while `pingPong` alternates direction. The same field is available on numeric animation tracks; frame and color tracks keep their end values. Its method value fits `tween.EaseFunc`.
 
 ### gradient
 
@@ -136,7 +136,7 @@ clips:
     clip: anims/ember_burst.animation.yaml
 ```
 
-`Animation.Sample(t, set)` wraps or clamps `t` to the clip (`ClipTime`) and calls `set` with each numeric track's target, property and value; `Animation.SampleFrames(t, set)` does the same for discrete frame tracks (`Track.IsFrameTrack`, `Track.EvalFrame`); and `Animation.SampleColors(t, set)` does the same for color tracks (`Track.IsColorTrack`, `Track.EvalColor`). [animclip](animclip.md) plays a clip on scene objects, with its properties checked against the registered component types, and the [editor's animation panel](editor.md#animation-editor) keys and saves clips.
+`Animation.Sample(t, set)` wraps or clamps `t` to the clip (`ClipTime`), then applies each numeric track's `extrapolate` mode before calling `set` with its target, property and value; `Animation.SampleFrames(t, set)` does the same for discrete frame tracks (`Track.IsFrameTrack`, `Track.EvalFrame`); and `Animation.SampleColors(t, set)` does the same for color tracks (`Track.IsColorTrack`, `Track.EvalColor`). [animclip](animclip.md) plays a clip on scene objects, with its properties checked against the registered component types, and the [editor's animation panel](editor.md#animation-editor) keys and saves clips.
 
 ### theme
 
