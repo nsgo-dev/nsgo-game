@@ -232,3 +232,28 @@ func TestRenderImageDepthOfFieldRejectsMSAA(t *testing.T) {
 		})
 	}
 }
+
+
+func TestImageRendererRendersBuiltSceneRepeatedly(t *testing.T) {
+	const w, h = 48, 32
+	built, err := scenemodel.Build(renderImageDoc(false), scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	renderer, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("NewImageRenderer: %v", err)
+	}
+	defer renderer.Close()
+	first, err := renderer.Render("")
+	if err != nil {
+		t.Fatalf("first Render: %v", err)
+	}
+	second, err := renderer.Render("")
+	if err != nil {
+		t.Fatalf("second Render: %v", err)
+	}
+	if !bytes.Equal(first.Pix, second.Pix) {
+		t.Fatal("reusing ImageRenderer changed a deterministic frame")
+	}
+}
