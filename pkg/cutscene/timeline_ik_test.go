@@ -107,6 +107,57 @@ func TestTimelineIKReachesTargetAndFollowsItInTheSameFrame(t *testing.T) {
 	}
 }
 
+func TestTimelineIKLimitsRoundTripAndClampHinge(t *testing.T) {
+	const doc = `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: ik
+    upper: hip
+    lower: knee
+    end: ankle
+    limits:
+      - {joint: knee, axis: [1, 0, 0], min: 0, max: 25}
+    clips:
+      - {start: 0s, duration: 1s, targetPos: [0.9, 0.3, -0.8], pole: [0, 0.5, -2]}
+`
+	c, err := cutscene.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	out, err := cutscene.Encode(c)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	back, err := cutscene.Parse(out)
+	if err != nil || len(back.Tracks[0].Limits) != 1 {
+		t.Fatalf("round trip: %v, %+v\n%s", err, back, out)
+	}
+	built := buildIKRig(t)
+	tl := newIKPlayer(t, doc, built)
+	tl.Seek(time.Second)
+	q := built.Objects["knee"].Local.Rot
+	rel := q // rest rotation is identity in this fixture
+	angle := 2 * math.Atan2(math.Abs(float64(rel.X)), float64(rel.W)) * 180 / math.Pi
+	if angle > 25.01 {
+		t.Fatalf("knee hinge angle = %g degrees, want <= 25", angle)
+	}
+}
+
+func TestTimelineIKLimitsRejectInvalidEntries(t *testing.T) {
+	base := "version: 2\nkind: timeline\nlength: 1s\ntracks:\n  - kind: ik\n    upper: hip\n    lower: knee\n    end: ankle\n    limits:\n"
+	for name, entry := range map[string]string{
+		"unknown joint": "      - {joint: ankle, max: 10}\n",
+		"cone min":      "      - {joint: knee, min: 1, max: 10}\n",
+		"bad max":       "      - {joint: knee, max: 181}\n",
+		"zero axis":     "      - {joint: knee, axis: [0, 0, 0], max: 10}\n",
+	} {
+		if _, err := cutscene.Parse([]byte(base + entry)); err == nil {
+			t.Errorf("%s: parsed invalid limit", name)
+		}
+	}
+}
+
 func TestTimelineIKFollowsAnAncestorMovedByAnActorTrack(t *testing.T) {
 	const doc = `version: 2
 kind: timeline

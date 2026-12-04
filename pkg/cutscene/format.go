@@ -255,12 +255,22 @@ type Track struct {
 	Lower string `yaml:"lower,omitempty"`
 	// End is the scene object ID of the end of an "ik" track's chain (the ankle or wrist), a direct child of Lower, which the track places on the goal; its own rotation is left alone (required on "ik" tracks, refused on others).
 	End string `yaml:"end,omitempty"`
+	// Limits constrains the local rotations of the upper and lower joints on an "ik" track. Angles are degrees relative to the scene pose.
+	Limits []IKLimit `yaml:"limits,omitempty"`
 	// Group is the default mixer group for audio clips on a "sound" or "music" track (defaults to "sfx" for sound and "music" for music).
 	Group string `yaml:"group,omitempty"`
 	// Clips are the timed clips on this track, in non-decreasing start order. Omitted on "signal" tracks.
 	Clips []Clip `yaml:"clips,omitempty"`
 	// Markers are the timed signal cues on a "signal" track, in non-decreasing time order. Omitted on non-signal tracks.
 	Markers []Marker `yaml:"markers,omitempty"`
+}
+
+// IKLimit constrains one joint on an IK track. Axis selects hinge mode when provided; without it the limit is a swing cone.
+type IKLimit struct {
+	Joint string      `yaml:"joint" schema:"required,minLength=1"`
+	Axis  *[3]float32 `yaml:"axis,omitempty,flow"`
+	Min   *float32    `yaml:"min,omitempty"`
+	Max   *float32    `yaml:"max" schema:"required"`
 }
 
 // Clip is one timed action or cue on a cutscene timeline track.
@@ -749,7 +759,7 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 		}
 	}
 
-	if tr.Kind != TrackIK && (tr.Upper != "" || tr.Lower != "" || tr.End != "") {
+	if tr.Kind != TrackIK && (tr.Upper != "" || tr.Lower != "" || tr.End != "" || len(tr.Limits) > 0) {
 		field := "upper"
 		if tr.Upper == "" {
 			field = "lower"
@@ -757,7 +767,10 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 				field = "end"
 			}
 		}
-		return loaderr.Errorf(loaderr.Join(tPath, field), "remove upper, lower and end from tracks that are not ik tracks", "cutscene: track %d (%s): upper, lower and end are only valid on ik tracks", ti, tr.Kind)
+		if len(tr.Limits) > 0 && tr.Upper == "" && tr.Lower == "" && tr.End == "" {
+			field = "limits"
+		}
+		return loaderr.Errorf(loaderr.Join(tPath, field), "remove upper, lower, end and limits from tracks that are not ik tracks", "cutscene: track %d (%s): upper, lower, end and limits are only valid on ik tracks", ti, tr.Kind)
 	}
 
 	if tr.Group != "" && tr.Kind != TrackSound && tr.Kind != TrackMusic {
@@ -1419,7 +1432,56 @@ func checkIKTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 		return loaderr.Errorf(loaderr.Join(tPath, "kind"), "use ik tracks only in a 3D cutscene, or remove the 2D actions", "cutscene: track %d (ik): ik tracks are 3D only and the cutscene uses 2D actions", ti)
 	}
 	*seen3D = true
+	seen := map[string]bool{}
+	for i := range tr.Limits {
+		lim := &tr.Limits[i]
+		path := loaderr.Path("tracks", ti, "limits", i)
+		if strings.TrimSpace(lim.Joint) == "" {
+			return loaderr.Errorf(loaderr.Join(path, "joint"), "set joint to upper or lower", "cutscene: track %d (ik): limit %d requires joint", ti, i)
+		}
+		if lim.Joint != tr.Upper && lim.Joint != tr.Lower {
+			return loaderr.Errorf(loaderr.Join(path, "joint"), "use the track's upper or lower joint", "cutscene: track %d (ik): limit joint %q must be upper %q or lower %q", ti, lim.Joint, tr.Upper, tr.Lower)
+		}
+		if seen[lim.Joint] {
+			return loaderr.Errorf(loaderr.Join(path, "joint"), "keep one limit per joint", "cutscene: track %d (ik): duplicate limit for joint %q", ti, lim.Joint)
+		}
+		seen[lim.Joint] = true
+		if lim.Max == nil {
+			return loaderr.Errorf(loaderr.Join(path, "max"), "set max in degrees", "cutscene: track %d (ik): limit %d requires max", ti, i)
+		}
+		if err := checkFinite(loaderr.Join(path, "max"), fmt.Sprintf("cutscene: track %d limit %d", ti, i), "max", *lim.Max); err != nil {
+			return err
+		}
+		if *lim.Max <= 0 || *lim.Max > 180 {
+			return loaderr.Errorf(loaderr.Join(path, "max"), "set max in (0, 180] degrees", "cutscene: track %d (ik): limit %d max must be in (0, 180]", ti, i)
+		}
+		if lim.Min != nil {
+			if err := checkFinite(loaderr.Join(path, "min"), fmt.Sprintf("cutscene: track %d limit %d", ti, i), "min", *lim.Min); err != nil {
+				return err
+			}
+			if lim.Axis == nil {
+				return loaderr.Errorf(loaderr.Join(path, "min"), "omit min for a swing cone", "cutscene: track %d (ik): cone limits cannot set min", ti)
+			}
+			if *lim.Min < -180 || *lim.Min > 180 || *lim.Min > *lim.Max {
+				return loaderr.Errorf(loaderr.Join(path, "min"), "set min between -180 and max degrees", "cutscene: track %d (ik): limit %d min is outside [-180, max]", ti, i)
+			}
+		}
+		if lim.Axis != nil {
+			if !finiteVec3(*lim.Axis) || lim.Axis[0] == 0 && lim.Axis[1] == 0 && lim.Axis[2] == 0 {
+				return loaderr.Errorf(loaderr.Join(path, "axis"), "set axis to a non-zero finite vector", "cutscene: track %d (ik): limit %d axis must be finite and non-zero", ti, i)
+			}
+		}
+	}
 	return nil
+}
+
+func finiteVec3(v [3]float32) bool {
+	for _, x := range v {
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // checkIKClip checks an ik clip: exactly one of target or targetPos, a pole, optional easeIn and easeOut, and no field of another track kind.

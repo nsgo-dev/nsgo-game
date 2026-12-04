@@ -1054,6 +1054,26 @@ func clampJointLimit(localRot, restRot math3d.Quat, lim resolvedLimit) math3d.Qu
 	return restRot.Mul(math3d.QuatFromAxisAngle(axis, clamped)).Norm()
 }
 
+// ClampJointLimit applies a JointLimit to a local rotation relative to restRot.
+// Angles in lim are radians. This is shared by animation modifiers and
+// timeline IK tracks so both paths use the same hinge and swing-cone semantics.
+func ClampJointLimit(localRot, restRot math3d.Quat, lim JointLimit) math3d.Quat {
+	minAngle, maxAngle := lim.MinAngle, lim.MaxAngle
+	if !isFiniteFloat32(minAngle) {
+		minAngle = -math.Pi
+	}
+	if !isFiniteFloat32(maxAngle) {
+		maxAngle = math.Pi
+	}
+	axis := lim.Axis
+	resolved := resolvedLimit{hasLimit: true, minAngle: minAngle, maxAngle: maxAngle}
+	if axis.IsFinite() && axis.LenSq() > 1e-12 {
+		resolved.hasAxis = true
+		resolved.axis = axis.Norm()
+	}
+	return clampJointLimit(localRot, restRot, resolved)
+}
+
 // RayFunc casts a world-space ray segment from from to to and returns the hit
 // position, surface normal, and whether a surface was hit.
 type RayFunc func(from, to math3d.Vec3) (hit, normal math3d.Vec3, ok bool)
