@@ -100,30 +100,7 @@ type activeImpulse struct {
 }
 
 func (a *activeImpulse) sample(scale float64) (pos, rot math3d.Vec3) {
-	if a.power <= 0 || scale <= 0 {
-		return math3d.Vec3{}, math3d.Vec3{}
-	}
-	amp := a.power * a.power * scale
-	phase := a.elapsed * a.freq
-	seed := a.seed
-	if seed == 0 {
-		seed = 1
-	}
-	nx := noise1D(seed^0x9e3779b97f4a7c15, phase)
-	ny := noise1D(seed^0xbf58476d1ce4e5b9, phase+31.7)
-	nz := noise1D(seed^0x94d049bb133111eb, phase+67.3)
-	rx := noise1D(seed^0xd6e8feb86659fd93, phase+103.1)
-	ry := noise1D(seed^0xa5a3564e27f8862d, phase+149.9)
-	rz := noise1D(seed^0x517cc1b727220a95, phase+191.3)
-	return math3d.Vec3{
-		X: float32(nx * amp * float64(a.posAmp.X)),
-		Y: float32(ny * amp * float64(a.posAmp.Y)),
-		Z: float32(nz * amp * float64(a.posAmp.Z)),
-	}, math3d.Vec3{
-		X: float32(rx * amp * float64(a.rotAmp.X)),
-		Y: float32(ry * amp * float64(a.rotAmp.Y)),
-		Z: float32(rz * amp * float64(a.rotAmp.Z)),
-	}
+	return SampleImpulse(ImpulseProfile{PositionAmplitude: a.posAmp, RotationAmplitude: a.rotAmp, Frequency: float32(a.freq), Decay: float32(a.decay)}, a.seed, float32(a.elapsed), float32(a.power), float32(scale))
 }
 
 func (a *activeImpulse) advance(dtSec float64) bool {
