@@ -91,6 +91,8 @@ stops:
 
 A clip of property tracks keyed from `0` to `length` seconds. `target` names the object a track drives, the ID of an object in the scene when [animclip](animclip.md) plays it (empty is the object the clip plays on), and each target and property pair has one track. A track sets exactly one of numeric `keys` (`time`, `value`, optional `interp`, and optional Bezier `in`/`out` `[dt, dv]` handles), discrete sprite `frames` (`time`, `frame`), or RGBA `colors` (`time`, CSS `color`, optional non-bezier `interp`); numeric tracks may add a `noise` block with positive `amplitude`, positive `frequency`, optional `seed`, and `octaves` from `0` to `8`. Noise is seeded fractal simplex noise evaluated at clip time and added to the keyed value, with `octaves: 0` meaning one layer. It is pure under `Seek`, and looping clips restart the noise at each loop seam. `frames` steps through atlas frame names without interpolation, used for `sprite.frame` flipbook tracks, and `colors` interpolates RGBA channels for `tint` or `FieldColor` component tracks. `events` are named cues in non-decreasing `time` order with optional scalar-only `args` (`string`, number, or `bool`), `sounds` schedule project-relative sound resources (`time`, `sound`), and `clips` start nested animation clips on targets (`time`, optional `target`, `clip`).
 
+3D camera objects accept the numeric properties `camera.fov`, `camera.orthoHeight`, `camera.near` and `camera.far` in animation tracks.
+
 ```yaml
 type: animation
 version: 1
