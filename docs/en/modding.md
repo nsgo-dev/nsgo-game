@@ -190,7 +190,7 @@ hudPanels := mgr.PanelsView("hud")
 _ = hudPanels
 ```
 
-Control individual mods at runtime with `Enable`, `Disable`, `Install`, `InstallFS`, `Uninstall`, `Load`, `Unload`, `Reload`, `SetGrant`, `Emit`, `Call`, `Run`, `List`, `Info`, and `Logs`. A panicking or throwing mod transitions to `StateFailed` while the host game and sibling mods keep running. `Run(id, fn)` calls `fn` in a loaded mod's sandbox scope, as the manager calls its hooks, so a host can call a callback the mod handed to one of its host modules; a panic or uncaught throw fails that mod alone and `Run` returns it.
+Control individual mods at runtime with `Enable`, `Disable`, `Install`, `InstallFS`, `Uninstall`, `Load`, `Unload`, `Reload`, `SetGrant`, `Emit`, `Call`, `Run`, `List`, `Info`, and `Logs`. A panicking or throwing mod transitions to `StateFailed` while the host game and sibling mods keep running. `Run(id, fn)` calls `fn` in a loaded mod's sandbox scope, as the manager calls its hooks, so a host can call a callback the mod handed to one of its host modules; a panic or uncaught throw fails that mod alone and `Run` returns it. A node a mod's code returns renders under the host tree, so a host that mounts one itself, outside `PanelsView`, passes it through `BindNode(id, node)` first: the game API calls its JSX makes as it renders then still find the mod.
 
 A manager loads the mods of one host, `ManagerOptions.Target`: `TargetGame` when empty, or `TargetEditor` for the editor's script plugins, which package `pkg/editor/scriptplugin` runs. A mod whose `target` names the other host fails discovery, `Install` and `Reload` with `ErrWrongTarget`.
 

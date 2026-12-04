@@ -832,6 +832,46 @@ mountPanel("score-badge", () => (
 	}
 }
 
+// A panel's JSX reads its getters as the host tree renders it, under the host's owner rather than the mod's scope, so the game API it calls there must still find the mod.
+func TestPanelCallsTheGameAPIAsItRenders(t *testing.T) {
+	fsys := modFS(map[string]string{
+		"hud/mod.yaml": `manifestVersion: 1
+id: hud-mod
+name: HUD Mod
+version: "1.0.0"
+entry: mod.tsx
+capabilities: [ui, readState]
+`,
+		"hud/mod.tsx": `import { Text } from "nsgo";
+import { getState, modInfo, mountPanel } from "game";
+
+mountPanel("info", () => <Text testID="mod-info">{"mod " + modInfo().id}</Text>, "hud");
+mountPanel("ticks", () => <Text testID="mod-ticks">{() => "ticks " + (getState("ticks") ?? 0)}</Text>, "hud");`,
+	})
+
+	var mgr *modding.Manager
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = modding.NewManager(cx, modding.ManagerOptions{})
+		if _, err := mgr.DiscoverFS(fsys); err != nil {
+			t.Fatalf("DiscoverFS: %v", err)
+		}
+		if err := mgr.LoadAll(); err != nil {
+			t.Fatalf("LoadAll: %v", err)
+		}
+		return core.View{Children: []core.Node{mgr.PanelsView("hud")}}
+	})
+
+	if info, _ := mgr.Info("hud-mod"); info.State != modding.StateLoaded {
+		t.Fatalf("mod state = %s (%v), want loaded", info.State, info.Error)
+	}
+	if got := app.Find("id:mod-info").Text; got != "mod hud-mod" {
+		t.Fatalf("info panel text = %q, want %q\n%s", got, "mod hud-mod", app.Dump())
+	}
+	if got := app.Find("id:mod-ticks").Text; got != "ticks 0" {
+		t.Fatalf("ticks panel text = %q, want %q\n%s", got, "ticks 0", app.Dump())
+	}
+}
+
 func TestGameAPIDTSAndDeclarations(t *testing.T) {
 	for _, want := range []string{
 		`declare module "game"`,
