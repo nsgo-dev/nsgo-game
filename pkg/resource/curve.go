@@ -733,8 +733,8 @@ func (a *Animation) Validate() error {
 		seen[p] = struct{}{}
 		where := fmt.Sprintf("animation track %q %q", tr.Target, tr.Property)
 		if tr.Noise != nil {
-			if len(tr.Frames) > 0 || len(tr.Colors) > 0 {
-				return loaderr.Errorf(tPath+".noise", "put noise only on a numeric keys track", "resource: %s noise requires keys", where)
+			if len(tr.Keys) == 0 {
+				return loaderr.Errorf(tPath+".noise", "attach noise to a numeric track with at least one key", "resource: %s noise requires numeric keys", where)
 			}
 			if !isFinite(tr.Noise.Amplitude) || tr.Noise.Amplitude <= 0 {
 				return loaderr.Errorf(tPath+".noise.amplitude", "set amplitude to a finite positive value", "resource: %s noise amplitude %v must be finite and positive", where, tr.Noise.Amplitude)
@@ -850,7 +850,7 @@ func (a *Animation) Sample(t float32, set func(target, property string, value fl
 		if len(tr.Keys) == 0 {
 			continue
 		}
-		set(tr.Target, tr.Property, tr.Eval(ct))
+		set(tr.Target, tr.Property, evalTrack(tr, ct))
 	}
 }
 
@@ -889,7 +889,15 @@ func (tr *Track) Eval(t float32) float32 {
 	if tr == nil {
 		return 0
 	}
-	return evalKeys(tr.Keys, t) + tr.Noise.sample(t)
+	return evalTrack(tr, t)
+}
+
+func evalTrack(tr *Track, t float32) float32 {
+	value := evalKeys(tr.Keys, t)
+	if tr.Noise == nil {
+		return value
+	}
+	return value + tr.Noise.sample(t)
 }
 
 // EvalFrame returns the discrete frame track's frame name at clip time t, holding the first frame before it and stepping at each key's time without interpolation.
