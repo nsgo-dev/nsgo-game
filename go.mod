@@ -12,6 +12,7 @@ require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/go-text/typesetting v0.3.5
 	github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50
+	github.com/hschendel/stl v1.0.5
 	github.com/huin/goupnp v1.3.1
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
@@ -20,6 +21,7 @@ require (
 	github.com/pb33f/libopenapi-validator v0.16.5
 	github.com/quic-go/quic-go v0.66.0
 	github.com/quic-go/webtransport-go v0.13.0
+	github.com/udhos/gwob v1.1.0
 	github.com/xuri/excelize/v2 v2.11.1
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.59.0

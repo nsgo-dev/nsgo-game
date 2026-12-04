@@ -100,7 +100,7 @@ type BytesResolver interface {
 	Bytes(path string) ([]byte, error)
 }
 
-// Assets loads models, scenes and prefabs, grid maps, terrains, material files, images, KTX2 textures, model import sidecars, Radiance HDR panoramas/cubemaps, color LUTs, baked light probe grids, baked lightmap sidecars and binary buffers from a project's files, such as os.DirFS(projectRoot) or an embed.FS, and keeps each one it loaded (along with decoded glTF and material textures), so it serves Build, BuildObject and BuildPrefab as a ModelResolver, a sceneformat.SceneResolver, a GridMapResolver, a TerrainResolver, a sceneformat.TerrainResolver, a sceneformat.MaterialResolver, an ImageResolver, a KTX2Resolver, an ImportSettingsResolver, an HDRResolver, a LUTResolver, a LightProbeGridResolver, a LightmapSidecarResolver and a BytesResolver. Models load with gltf.LoadFS, so a .gltf file's separate buffers and images are read from beside it; scenes and prefabs parse with sceneformat.ParseWith; grid maps parse with world3d.ParseGridMapWith; terrains load with world3d.LoadTerrainFS and render3d.TerrainMaterialFromDoc; material files load through a resource.Library, which shares one value per path; images decode as PNG or JPEG while KTX2 textures are validated and kept encoded for render3d.LoadKTX2; sidecars load through importsettings.Parse; HDR skies and reflection probes decode with render3d.DecodeHDR; .cube and strip LUTs decode via render3d.LoadCubeLUT or image.Decode; light probe grids load with render3d.LoadLightProbeGridFS; lightmap sidecars load with render3d.LoadLightmapSidecarFS.
+// Assets loads models, scenes and prefabs, grid maps, terrains, material files, images, KTX2 textures, model import sidecars, Radiance HDR panoramas/cubemaps, color LUTs, baked light probe grids, baked lightmap sidecars and binary buffers from a project's files, such as os.DirFS(projectRoot) or an embed.FS, and keeps each one it loaded (along with decoded glTF and material textures), so it serves Build, BuildObject and BuildPrefab as a ModelResolver, a sceneformat.SceneResolver, a GridMapResolver, a TerrainResolver, a sceneformat.TerrainResolver, a sceneformat.MaterialResolver, an ImageResolver, a KTX2Resolver, an ImportSettingsResolver, an HDRResolver, a LUTResolver, a LightProbeGridResolver, a LightmapSidecarResolver and a BytesResolver. Models load with gltf.LoadModelFS, so .gltf files read separate buffers and images from beside them and OBJ/STL files are converted in memory; scenes and prefabs parse with sceneformat.ParseWith; grid maps parse with world3d.ParseGridMapWith; terrains load with world3d.LoadTerrainFS and render3d.TerrainMaterialFromDoc; material files load through a resource.Library, which shares one value per path; images decode as PNG or JPEG while KTX2 textures are validated and kept encoded for render3d.LoadKTX2; sidecars load through importsettings.Parse; HDR skies and reflection probes decode with render3d.DecodeHDR; .cube and strip LUTs decode via render3d.LoadCubeLUT or image.Decode; light probe grids load with render3d.LoadLightProbeGridFS; lightmap sidecars load with render3d.LoadLightmapSidecarFS.
 //
 // Its methods are safe to call from any goroutine.
 type Assets struct {
@@ -161,7 +161,7 @@ func (a *Assets) Model(path string) (*gltf.Document, error) {
 	if err := a.lfsContentError(path); err != nil {
 		return nil, fmt.Errorf("scenemodel: model %s: %w", path, err)
 	}
-	doc, err := gltf.LoadFS(a.fsys, path)
+	doc, err := gltf.LoadModelFS(a.fsys, path)
 	if err != nil {
 		return nil, err
 	}

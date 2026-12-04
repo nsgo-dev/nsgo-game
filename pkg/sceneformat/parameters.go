@@ -423,7 +423,7 @@ func checkAssetKindForBinding(b ParameterBinding, assetPath string) error {
 	switch b.Field {
 	case "model":
 		if !IsModelPath(assetPath) {
-			return fmt.Errorf("asset %q bound to model must be a glTF file ending in .gltf or .glb", assetPath)
+			return fmt.Errorf("asset %q bound to model must be a model file ending in .gltf, .glb, .obj or .stl", assetPath)
 		}
 	case "gridMap":
 		if !IsGridMapPath(assetPath) {

@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
-	"path"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -738,10 +736,9 @@ func GLTFTriangles(doc *gltf.Document) []math3d.Vec3 {
 	return g.verts
 }
 
-// IsModelPath reports whether p names a glTF model, a .gltf or .glb file, as a scene object's model does (sceneformat.IsModelPath).
+// IsModelPath reports whether p names a model file accepted by sceneformat, including glTF, OBJ and STL.
 func IsModelPath(p string) bool {
-	ext := strings.ToLower(path.Ext(p))
-	return ext == ".gltf" || ext == ".glb"
+	return sceneformat.IsModelPath(p)
 }
 
 // gltfObjectTriangles returns the local-space triangles of doc selected by modelNode or modelMesh (or the default scene when both are empty).
@@ -876,7 +873,7 @@ func SceneMeshes(fsys fs.FS) NodeMesh {
 						return nil, errors.New("navbake3d: no file system to load models from")
 					}
 					var err error
-					doc, err = gltf.LoadFS(fsys, o.Model)
+					doc, err = gltf.LoadModelFS(fsys, o.Model)
 					if err != nil {
 						return nil, err
 					}
@@ -924,7 +921,7 @@ func (g *Geometry) AddSceneFile(doc *sceneformat.SceneDoc, fsys fs.FS) (SourceID
 		if fsys == nil {
 			return nil, errors.New("navbake3d: no file system to load models from")
 		}
-		d, err := gltf.LoadFS(fsys, p)
+		d, err := gltf.LoadModelFS(fsys, p)
 		if err != nil {
 			return nil, err
 		}

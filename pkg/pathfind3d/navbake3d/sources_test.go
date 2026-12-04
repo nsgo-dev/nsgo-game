@@ -358,7 +358,7 @@ func TestGLTFTriangles(t *testing.T) {
 	if !onFloor(nm, 5, 5) {
 		t.Fatal("the mirrored box's top is not walkable")
 	}
-	if !navbake3d.IsModelPath("Models/Level.GLB") || navbake3d.IsModelPath("level.obj") {
+	if !navbake3d.IsModelPath("Models/Level.GLB") || !navbake3d.IsModelPath("level.obj") || !navbake3d.IsModelPath("part.STL") {
 		t.Fatal("IsModelPath")
 	}
 }

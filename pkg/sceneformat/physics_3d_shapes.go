@@ -54,7 +54,7 @@ func (c *physics3DAssetCache) model(p string) (*gltf.Document, error) {
 	if mr, ok := c.resolver.(ModelResolver); ok {
 		doc, err = mr.Model(p)
 	} else if fr, ok := c.resolver.(FileResolver); ok {
-		doc, err = gltf.LoadFS(fileResolverFS{fr: fr}, p)
+		doc, err = gltf.LoadModelFS(fileResolverFS{fr: fr}, p)
 	} else {
 		return nil, fmt.Errorf("model %q requires a ModelResolver or FileResolver", p)
 	}

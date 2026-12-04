@@ -141,7 +141,7 @@ func TestModelsInScenes(t *testing.T) {
 		{"model does not load", func(fsys fstest.MapFS) { replace(t, fsys, "models/robot.gltf", `"count": 3`, `"count": 30`) }, "models/robot.gltf", `"meshes"`, "accessor", 1},
 		{"model not glTF", func(fsys fstest.MapFS) {
 			replace(t, fsys, "scenes/yard.scene.yaml", "        model: models/robot.gltf\n        modelMesh", "        model: models/robot.obj\n        modelMesh")
-		}, "scenes/yard.scene.yaml", "model: models/robot.obj", "must be a glTF file ending in .gltf or .glb", 1},
+		}, "scenes/yard.scene.yaml", "model: models/robot.obj", `model "models/robot.obj": not found`, 1},
 		{"unknown primitive", func(fsys fstest.MapFS) { replace(t, fsys, "scenes/yard.scene.yaml", "mesh: box", "mesh: cube") }, "scenes/yard.scene.yaml", "mesh: cube", `mesh "cube" is not a built-in primitive`, 1},
 		{"override names a missing model", func(fsys fstest.MapFS) {
 			fsys["scenes/pen.scene.yaml"] = &fstest.MapFile{Data: []byte("version: 2\nname: Pen\nlayers:\n  - name: level\n    objects:\n      - id: yard\n        scene: scenes/yard.scene.yaml\n        overrides:\n          whole:\n            model: models/gone.glb\n")}

@@ -42,7 +42,7 @@ func TestModelFieldsAreValidated(t *testing.T) {
 		{"mesh_without_model", objectScene("2", "modelMesh: LidMesh"), "modelMesh", "modelMesh: LidMesh", `modelMesh "LidMesh" requires model`},
 		{"model_escapes_root", objectScene("2", "model: ../x.glb"), "model", "model: ../x.glb", "must be a slash-separated path"},
 		{"model_absolute", objectScene("2", "model: /x.glb"), "model", "model: /x.glb", "must be a slash-separated path"},
-		{"model_not_gltf", objectScene("2", "model: x.obj"), "model", "model: x.obj", "must be a glTF file ending in .gltf or .glb"},
+		{"model_not_gltf", objectScene("2", "model: x.ply"), "model", "model: x.ply", "must be a model file ending in .gltf, .glb, .obj or .stl"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

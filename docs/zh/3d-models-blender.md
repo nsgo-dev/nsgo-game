@@ -1,6 +1,6 @@
 # 从 Blender 导入 3D 模型
 
-在 Blender 4.x 中准备静态、蒙皮和带动画的 3D 模型，或将其他工具导出的 FBX 与 OBJ 资产转换为符合 NSGo 3D 约定的 glTF 2.0（`.glb`/`.gltf`），并通过仓库内置的两个往返校验示例模型验证管线。
+在 Blender 4.x 中准备静态、蒙皮和带动画的 3D 模型，或将 FBX 资产转换为符合 NSGo 3D 约定的 glTF 2.0（`.glb`/`.gltf`）。场景文件也可以直接加载 OBJ+MTL 和 STL；发布时仍推荐使用 `.glb`。
 
 > NSGo 的 3D 渲染层位于[概览](index.md)中的阶段 2（[nsgo#1059](https://github.com/nsgo-dev/nsgo/issues/1059)）。本页给出统一的坐标、导出与 glTF 2.0 资产约定，便于提前制作、批量转换与校验 3D 模型，避免后续返工重导。
 

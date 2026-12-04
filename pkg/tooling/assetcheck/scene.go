@@ -1296,7 +1296,7 @@ func (c *checker) loadModel(p string) *gltf.Document {
 		c.models[p] = nil
 		return nil
 	}
-	doc, err := gltf.LoadFS(c.fsys, p)
+	doc, err := gltf.LoadModelFS(c.fsys, p)
 	if err != nil && c.modelFileUnusable(p) {
 		// checkRefs reports the missing or unfetched buffer or image at the line of the .gltf file that names it, which says more than the load error.
 		err = nil

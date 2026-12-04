@@ -2813,9 +2813,9 @@ var meshPrimitives = []string{MeshBox, MeshCapsule, MeshCylinder, MeshPlane, Mes
 func MeshPrimitives() []string { return slices.Clone(meshPrimitives) }
 
 // modelExtensions are the file extensions ObjectDoc.Model accepts, compared without case.
-var modelExtensions = []string{".glb", ".gltf"}
+var modelExtensions = []string{".glb", ".gltf", ".obj", ".stl"}
 
-// IsModelPath reports whether p names a glTF 2.0 file by its extension, .gltf or .glb in any case, as ObjectDoc.Model requires.
+// IsModelPath reports whether p names a model file by its extension, .gltf, .glb, .obj or .stl in any case, as ObjectDoc.Model requires.
 func IsModelPath(p string) bool {
 	return slices.Contains(modelExtensions, strings.ToLower(path.Ext(p)))
 }
@@ -2868,7 +2868,7 @@ func validateModel(p []string, where string, o *ObjectDoc) error {
 			return fieldErr(at(p, "model"), "sceneformat: %s model %q must be a slash-separated path relative to the project root", where, o.Model)
 		}
 		if !IsModelPath(o.Model) {
-			return fieldErr(at(p, "model"), "sceneformat: %s model %q must be a glTF file ending in .gltf or .glb", where, o.Model)
+			return fieldErr(at(p, "model"), "sceneformat: %s model %q must be a model file ending in .gltf, .glb, .obj or .stl", where, o.Model)
 		}
 		if o.Mesh != "" {
 			return fieldErr(at(p, "mesh"), "sceneformat: %s names both mesh %q and model %q; keep one", where, o.Mesh, o.Model)

@@ -1,6 +1,6 @@
 # 3D Models from Blender
 
-Prepare static, skinned, and animated 3D models in Blender 4.x or convert FBX and OBJ assets into glTF 2.0 (`.glb`/`.gltf`) matching NSGo's 3D conventions, verified against two committed round-trip sample models.
+Prepare static, skinned, and animated 3D models in Blender 4.x or convert FBX assets into glTF 2.0 (`.glb`/`.gltf`) matching NSGo's 3D conventions. Scene files can also load OBJ+MTL and STL directly; `.glb` remains the recommended shipping format.
 
 > NSGo's 3D rendering layer is Stage 2 of the [overview](index.md) ([nsgo#1059](https://github.com/nsgo-dev/nsgo/issues/1059)). The conventions and glTF 2.0 asset contract on this page let you author, convert, and validate 3D assets ahead of time so they load cleanly without re-exporting.
 
@@ -114,7 +114,7 @@ for action in bpy.data.actions:
 
 ## Converting FBX and OBJ from other tools
 
-Assets from Maya, 3ds Max, ZBrush, Mixamo, or third-party marketplaces frequently arrive as `.fbx` or `.obj`, often in **centimeters** (`100×` too large) or **Z-up** orientation. Convert them to `.glb` during asset preparation instead of parsing FBX or OBJ at runtime.
+Assets from Maya, 3ds Max, ZBrush, Mixamo, or third-party marketplaces frequently arrive as `.fbx` or `.obj`, often in **centimeters** (`100×` too large) or **Z-up** orientation. Convert them to `.glb` for shipping when practical. Scene files can parse OBJ and STL directly, while FBX still requires conversion.
 
 ### Headless Blender CLI conversion
 

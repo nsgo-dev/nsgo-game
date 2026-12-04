@@ -1,6 +1,6 @@
 # scenemodel
 
-`game/scenemodel` 为[场景文件](editor.md)中的对象提供 3D 外观，让 3D 关卡和 2D 关卡一样，是一个人和 AI 都能编辑、能在代码审查中阅读的文本文件，而不必在 Go 代码里拼装。对象在 `mesh` 中指定一个内置基本形体，在 `model` 中指定一个 glTF 2.0 模型，或在 `gridMap` 中指定一个模块化 3D 网格地图，`scenemodel.Build` 把场景变成一棵 `scene3d` 节点树，节点上带着各自的几何体、材质和包围盒，可直接交给 `render3d.Queue` 或本包自己的 `Renderer`。
+`game/scenemodel` 为[场景文件](editor.md)中的对象提供 3D 外观，让 3D 关卡和 2D 关卡一样，是一个人和 AI 都能编辑、能在代码审查中阅读的文本文件，而不必在 Go 代码里拼装。对象在 `mesh` 中指定一个内置基本形体，在 `model` 中指定一个 glTF、OBJ 或 STL 模型，或在 `gridMap` 中指定一个模块化 3D 网格地图，`scenemodel.Build` 把场景变成一棵 `scene3d` 节点树，节点上带着各自的几何体、材质和包围盒，可直接交给 `render3d.Queue` 或本包自己的 `Renderer`。
 
 ```go
 import "github.com/nsgo-dev/game/pkg/scenemodel"
@@ -39,7 +39,7 @@ layers:
 | 字段 | 含义 |
 | --- | --- |
 | `mesh` | 内置基本形体：`box`（边长 1）、`sphere`（直径 1）、`plane`（XZ 平面上 1 × 1，朝向 +Y）、`cylinder`（直径 1、高 1）或 `capsule`（直径 1、高 2），以对象原点为中心，圆形的轴沿 Y，因此对象的缩放就是以米为单位的大小。其他取值会被拒绝。 |
-| `model` | 版本 2。对象绘制的 glTF 2.0 模型：`.gltf` 文件（它的单独缓冲区和图片从同一目录读取）或 `.glb` 文件，用从项目根目录起、以斜杠分隔的路径指定。没有 `modelNode` 或 `modelMesh` 时，对象绘制模型默认场景（没有默认场景时取第一个场景，没有场景时取所有没有父节点的节点）的每个节点，每个都作为对象的子节点，带有它的 glTF 变换。不能与 `mesh` 同时使用。 |
+| `model` | 版本 2。对象绘制的模型：`.gltf` 文件（它的单独缓冲区和图片从同一目录读取）或 `.glb` 文件，用从项目根目录起、以斜杠分隔的路径指定。没有 `modelNode` 或 `modelMesh` 时，对象绘制模型默认场景（没有默认场景时取第一个场景，没有场景时取所有没有父节点的节点）的每个节点，每个都作为对象的子节点，带有它的 glTF 变换。不能与 `mesh` 同时使用。 |
 | `modelNode` | 版本 2，需要 `model`。模型中第一个叫这个名字的节点，画在对象的节点上，它的后代作为子节点；对象自己的变换取代该节点的变换。 |
 | `modelMesh` | 版本 2，需要 `model`，不能与 `modelNode` 同时使用。模型中第一个叫这个名字的网格，画在对象原点。 |
 | `morphWeights` | 版本 4，需要 `model`。对象所绘制网格的变形目标权重，以目标名（来自 glTF 网格的 `extras.targetNames`）或索引（`"0"`、`"1"`……）为键，例如 `{ thin: 0.0, angle: 1.0 }`。每个权重取代所有拥有该目标的已绘制网格上该目标的权重，同一目标同时用名字和索引指定时以名字为准，没有指定的目标保留 glTF 文件中的权重。权重必须是有限值，`Build` 会把没有任何已绘制网格拥有的键报告为 `morphWeights` 处的错误。在覆盖中它替换整个映射，`{}` 会清空它。 |
@@ -90,7 +90,7 @@ if err != nil {
 }
 ```
 
-`Build` 像 `sceneformat.BuildNodes3D` 一样构建图层和对象，然后为每个对象补上外观、光源、相机与场景环境。它通过 `ModelResolver` 加载模型，就像 `sceneformat.Build` 通过 `MaterialResolver` 加载材质；有对象指定 `gridMap` 文件时，解析器还必须是 `GridMapResolver`；有对象指定材质文件时，还必须是 `sceneformat.MaterialResolver`；材质文件指定 PNG 或 JPEG 纹理时还必须是 `ImageResolver`，指定 `.ktx2` 纹理时还必须是 `KTX2Resolver`；读取模型 LOD 边车时还可使用 `ImportSettingsResolver`；当 `environment.sky.kind` 为 `hdr` 时还必须是 `HDRResolver`；加载烘焙光照探针网格时还必须是 `LightProbeGridResolver`；构建预制体或实例化其他场景的对象时还需实现 `sceneformat.SceneResolver`。`Assets` 基于项目的文件同时实现以上全部接口：模型用 `gltf.LoadFS` 加载（同时支持必需和可选的 `KHR_texture_basisu` KTX2 纹理），场景与预制体用 `sceneformat.ParseWith` 解析，网格地图用 `world3d.ParseGridMapWith` 加载，材质文件通过 `resource.Library` 加载，PNG/JPEG 图片按 `image.Decode` 解码，KTX2 纹理（按魔数识别）原样保存在 `Texture.KTX2` 中交由 `render3d.LoadKTX2` 上传并遵循其 `game.filter`，边车用 `importsettings.Parse` 解析，Radiance HDR 天空通过 `render3d.DecodeHDR` 解码，光照探针网格通过 `render3d.LoadLightProbeGridFS` 加载，每个只加载一次，并在多次构建间共享已解码的 glTF 与材质 `*Texture`。传给 `Build` 的场景如果实例化或继承了其他场景，必须先经过 `sceneformat.Resolve`。出现任何错误时（例如模型无法加载、HDR 天空解码失败、KTX2 容器损坏、模型里没有 `modelNode` 指定的节点，或网格地图引用了不存在的瓦片），`Build` 返回带有图层和对象的错误，并且不改动父节点。
+`Build` 像 `sceneformat.BuildNodes3D` 一样构建图层和对象，然后为每个对象补上外观、光源、相机与场景环境。它通过 `ModelResolver` 加载模型，就像 `sceneformat.Build` 通过 `MaterialResolver` 加载材质；有对象指定 `gridMap` 文件时，解析器还必须是 `GridMapResolver`；有对象指定材质文件时，还必须是 `sceneformat.MaterialResolver`；材质文件指定 PNG 或 JPEG 纹理时还必须是 `ImageResolver`，指定 `.ktx2` 纹理时还必须是 `KTX2Resolver`；读取模型 LOD 边车时还可使用 `ImportSettingsResolver`；当 `environment.sky.kind` 为 `hdr` 时还必须是 `HDRResolver`；加载烘焙光照探针网格时还必须是 `LightProbeGridResolver`；构建预制体或实例化其他场景的对象时还需实现 `sceneformat.SceneResolver`。`Assets` 基于项目的文件同时实现以上全部接口：模型用 `gltf.LoadModelFS` 加载（支持 glTF、OBJ 和 STL，glTF 同时支持必需和可选的 `KHR_texture_basisu` KTX2 纹理），场景与预制体用 `sceneformat.ParseWith` 解析，网格地图用 `world3d.ParseGridMapWith` 加载，材质文件通过 `resource.Library` 加载，PNG/JPEG 图片按 `image.Decode` 解码，KTX2 纹理（按魔数识别）原样保存在 `Texture.KTX2` 中交由 `render3d.LoadKTX2` 上传并遵循其 `game.filter`，边车用 `importsettings.Parse` 解析，Radiance HDR 天空通过 `render3d.DecodeHDR` 解码，光照探针网格通过 `render3d.LoadLightProbeGridFS` 加载，每个只加载一次，并在多次构建间共享已解码的 glTF 与材质 `*Texture`。传给 `Build` 的场景如果实例化或继承了其他场景，必须先经过 `sceneformat.Resolve`。出现任何错误时（例如模型无法加载、HDR 天空解码失败、KTX2 容器损坏、模型里没有 `modelNode` 指定的节点，或网格地图引用了不存在的瓦片），`Build` 返回带有图层和对象的错误，并且不改动父节点。
 
 对象的 `model`、`modelNode`、`modelMesh` 或 `material` 构建失败时，`Build` 返回 `*sceneformat.FieldError`，其 `Path` 以指出缺失或无效资源的字段结尾，工具无需解析错误消息就能定位 YAML 字段。CSG 子对象继承的材质会指向声明 `material` 的祖先对象。原始原因仍在错误链中，因此 `errors.Is` 仍能识别文件不存在。
 
