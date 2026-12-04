@@ -1116,6 +1116,9 @@ func (s *sceneCheck) objectsInCSG(objs []sceneformat.ObjectDoc, inCSGCombiner bo
 			if o.Particles != nil {
 				s.particlesRef(o.Particles, append(slices.Clip(op), "particles")...)
 			}
+			if o.Particles3D != nil {
+				s.particles3DRef(o.Particles3D, append(slices.Clip(op), "particles3d")...)
+			}
 			if o.Model != "" {
 				at := func(key string) int { return s.line(append(slices.Clip(op), key)...) }
 				s.model(o.Model, o.ModelNode, o.ModelMesh, at("model"), at("modelNode"), at("modelMesh"), true)
@@ -1727,6 +1730,27 @@ func (s *sceneCheck) particlesRef(ref *sceneformat.ParticlesRef, steps ...string
 		return
 	}
 	s.checkParticleFramesOn(s.path, atlasLine, ref.File, ref.Atlas, atlas, *cfg)
+}
+
+// particles3DRef checks that an object's 3D particle emitter file exists and parses.
+// The diagnostic points at the scene field so a malformed resource is actionable
+// from the scene that references it.
+func (s *sceneCheck) particles3DRef(ref *sceneformat.Particles3DRef, steps ...string) {
+	if ref == nil || ref.File == "" {
+		return
+	}
+	fileLine := s.line(append(slices.Clip(steps), "file")...)
+	p, ok := s.fileRef(s.path, fileLine, s.project, ref.File, "particles3d")
+	if !ok {
+		return
+	}
+	data, ok := s.readFile(p)
+	if !ok {
+		return
+	}
+	if _, err := particles.UnmarshalConfig3DYAML(data); err != nil {
+		s.problem(s.path, fileLine, "particles3d file %q: %v", ref.File, err)
+	}
 }
 
 // effectRef checks that an object's particle effect file exists and parses, that its file-backed emitters exist and that an atlas named for it holds their frames, and that the object's params match the effect's declared parameters.
