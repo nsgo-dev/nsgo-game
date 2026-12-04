@@ -242,9 +242,11 @@ go tool game assets -preset steam-demo
 
 当 `game.yaml` 中的导出预设声明了 `delivery`（`main`、`subpackages`、`remote` 与 `caps`）时，`go tool game release` 会在构建前按 `resources/` 校验资源组映射，在 `nsgo build` 完成后按目标平台摆放构建产物，并校验预设的 `caps`（主包 `main` 与打包总量 `total`，不含 `remote`）：
 
-- 在小程序目标（`miniprogram_*`）上，分包资源组会移至 `subpackages/<name>/resources/`，并按确定顺序将分包声明合并写入 `app.json` 或 `game.json`（保留 NSGo 自带的 `nsgo-app` 模块分包）。
+- 在小游戏目标（`minigame_wechat`、`minigame_douyin`）上，`game release` 会在 `nsgo build` 运行期间把分包写入 `nsgo.yaml` 的 `minigame.subpackages`（每个分包沿用预设中的名字，包含其资源组在 `resources/` 下的文件夹），构建结束后再把 `nsgo.yaml` 恢复原样。这样由 NSGo 自己把文件移到 `subpackages/<name>/resources/`、在 `game.json` 中声明、为运行时建立映射，并在文件已移出主包之后检查微信和抖音的包体限制。NSGo 会在游戏第一次读取某个分包中的文件时加载该分包。分包名必须是 NSGo 接受的形式：字母、数字、`_` 和 `-`，以字母或数字开头，最多 64 个字符，且不能是 `nsgo-app`。没有 `delivery` 时，`game release` 不改动 `nsgo.yaml`，手写的 `minigame.subpackages` 照常生效。
+- 在小程序目标（`miniprogram_*`）上，NSGo 没有对应的键，因此 `game release` 在构建后把分包资源组移至 `subpackages/<name>/resources/`，并按确定顺序将分包声明合并写入 `app.json`（保留 NSGo 自带的 `nsgo-app` 模块分包）。
+- 两者的摆放都会同时作用于构建包和 `nsgo build` 复制到 `<output>/releases/minigame/<platform>` 或 `<output>/releases/miniprogram/<platform>` 的副本（`nsgo publish miniprogram` 上传的就是这份副本）；只写平台名（`minigame`、`miniprogram`）的预设会对它构建的每个目标分别摆放。
 - 在不支持分包的 Web、桌面端和移动端目标上，`subpackages` 会折叠回主包，一份 `game.yaml` 即可服务全部平台。
-- 列入 `remote` 的资源组会从构建包中移除，并连同内容哈希文件名和规范 `remote.yaml` 清单导出到 `<output>/remote/<target>/`，供 CDN 分发与运行时 `pkg/assets/remote` 的 `remote.With` 加载。
+- 列入 `remote` 的资源组会从构建包中移除（在 `nsgo build` 之后进行，因此在小游戏上它们仍计入 NSGo 自身的主包检查），并连同内容哈希文件名和规范 `remote.yaml` 清单导出到 `<output>/remote/<target>/`，供 CDN 分发与运行时 `pkg/assets/remote` 的 `remote.With` 加载。
 - 若主包或总包体积超过 `caps.main` 或 `caps.total`，`game release` 会失败并输出超限字节数以及每个包中最大的文件列表。YAML 格式与运行时 `SubpackageHost` 加载见[资源交付](project.md#资源交付)与[资源](assets.md#按导出预设交付)。
 
 ### 插件构建钩子
@@ -277,7 +279,7 @@ GitHub Releases 不附带 iOS `.ipa` 构建，因为 iOS 分发需要通过 Test
 
 ## 各目标平台说明
 
-下表说明六个主要构建目标的打包与商店分发格式；各平台具体的运行时功能支持情况、实验性目标（鸿蒙、tvOS、watchOS 与小程序）状态及上游缺口见[平台支持](platforms.md)。
+下表说明六个主要构建目标的打包与商店分发格式；各平台具体的运行时功能支持情况、实验性目标（鸿蒙、tvOS、watchOS、小程序与小游戏）状态及上游缺口见[平台支持](platforms.md)。
 
 | 平台 | 目标名 | 直接分发（`-channel direct`） | 商店发布（`-channel store`） | 构建主机要求 |
 | --- | --- | --- | --- | --- |
@@ -534,21 +536,22 @@ go tool nsgo build -target android_arm64
 - **中国大陆商店（无 Google Play 服务）与鸿蒙**：关于版号与 ISBN、工信部 APP 备案、首次启动隐私弹窗、华为/小米/OPPO/vivo/荣耀/TapTap 等渠道的已签名 `.apk` 分发、无 Google 服务时各在线包的替代方案，以及鸿蒙与小程序预览状态，详见[在中国大陆发布](shipping-china.md)。
 - **屏幕方向**：清单不固定屏幕方向；游戏在运行时通过 `cx.RequestOrientation` 请求游玩时的方向（见[手机上的屏幕方向](screen.md#手机上的屏幕方向)）。
 
-### 微信与抖音小游戏发布
+### 微信与抖音小游戏和小程序发布
 
-“构建与发布”界面的上传审核提供微信与抖音小程序目标（`PublishDestWeChat`、`PublishDestDouyin`）。`miniprogram` 导出预设的条目上传到该预设所列第一个 `miniprogram_wechat` 或 `miniprogram_douyin` 目标对应的目的地；未列出目标的预设会构建全部小程序（微信在前），因此上传到微信。`SetReleaseUploadDestination` 可以把条目改指其他目的地。小程序的 AppID 从 `nsgo.yaml` 的 `miniprogram.appid.wechat` 或 `miniprogram.appid.douyin` 读取，NSGo 生成开发者工具工程时用的也是这个键（见[在中国大陆发布](shipping-china.md)）；该行会显示 AppID，缺失时指出要设置的键。AppID 不是机密：在密钥表单的账号栏中输入的 AppID，或传给 `SetMiniProgramAppID` 的 AppID，会先经过校验（`wx` 或 `tt` 开头，后接字母和数字），再写入 `nsgo.yaml`，其他键和注释保持不变；上传密钥只保存在系统钥匙串中。
+“构建与发布”界面的上传审核提供微信与抖音小游戏目的地（`PublishDestWeChatGame`、`PublishDestDouyinGame`）和小程序目的地（`PublishDestWeChat`、`PublishDestDouyin`）。`minigame` 或 `miniprogram` 导出预设的条目上传到该预设所列第一个微信或抖音目标对应的目的地；未列出目标的预设会构建该平台的全部目标（微信在前），因此上传到微信。`SetReleaseUploadDestination` 可以把条目改指其他目的地。条目的产物是 `nsgo build` 复制工程所到的目录 `<output>/releases/minigame/<platform>` 或 `<output>/releases/miniprogram/<platform>`，也就是 `nsgo publish miniprogram` 上传的内容。
 
-该行另有三个控件：
+AppID 从 `nsgo.yaml` 中 NSGo 构建时使用的键读取（见[在中国大陆发布](shipping-china.md)）：小游戏读 `minigame.appid.wechat` 或 `minigame.appid.douyin`，未设置时与 `nsgo build` 一样回退到 `miniprogram.appid.<platform>`；小程序读 `miniprogram.appid.<platform>`。该行会显示 AppID，缺失时指出要设置的键。AppID 不是机密：在密钥表单的账号栏中输入的 AppID，或传给 `SetMiniProgramAppID` 的 AppID，会先经过校验（`wx` 或 `tt` 开头，后接字母和数字），再写入 `nsgo.yaml` 的对应键，其他键和注释保持不变；上传密钥只保存在系统钥匙串中。
 
-- **版本描述**（`SetReleaseUploadDescription`）：一行，至多 200 个字符，随上传一起发送。
-- **手机预览**（`PreviewMiniProgram`）：把构建好的包作为预览发送。开发者工具返回一张只有该应用的管理员、开发者和体验者能扫描的二维码图片；该行显示这张图片，工具报告了失效时间时一并显示，并把图片作为 `<target>-preview.png` 保存在构建输出目录中、与包放在一起。编辑器从不自行编码二维码。
-- **检查上传 IP**（`CheckMiniProgramUploadIP`）：预览一个临时的两文件工程（`game.json` 和 `game.js`，用后删除）。当前地址不在上传 IP 白名单中时，厂商会以 `invalid ip: <地址>` 拒绝，该行会指出这个需要加入白名单的地址（`MiniProgramStatus.ReportedIP`、`ParseMiniProgramRefusedIP`）。这是厂商看到的地址；公网 IP 查询服务报告的可能是代理的地址。
+上传密钥是可选的。有密钥时，微信上传用它运行 `miniprogram-ci`，抖音小程序把它作为 `tma` 的令牌；没有密钥时，`nsgo publish miniprogram` 调用本机已登录的微信开发者工具、`tmg`（抖音小游戏，不使用密钥）或 `tma`。条目下方的说明栏（`SetReleaseUploadDescription`）设置 `-desc`，一行，至多 200 个字符；留空时 `nsgo publish` 使用 `nsgo <版本号>`。
 
-小程序的 AppID 通过 `NSGO_MINIPROGRAM_APP_ID` 传入；小游戏不设置该变量，并移除从编辑器环境继承来的同名变量，由 `nsgo publish` 像 `nsgo build` 一样读取 `nsgo.yaml`。
+每个条目另有两个控件，都作用于构建好的发布目录：
+
+- **手机预览**（`PreviewMiniProgram`）：运行 `nsgo publish miniprogram -preview=<png>`，上传一个预览版本。平台工具写出一张只有该应用的管理员、开发者和体验者能扫描的二维码图片；该行显示这张图片，并把它作为 `<target>-preview.png` 保存在构建输出目录中。编辑器从不自行编码二维码，预览也不会记为一次发布。
+- **检查上传 IP**（`CheckMiniProgramUploadIP`）：用已保存的密钥运行 `nsgo publish miniprogram -check`，它预览一个临时工程，询问微信该密钥的 IP 白名单是否接受本机。不接受时，该行会指出厂商看到的地址，即需要加入白名单的地址（`MiniProgramStatus.ReportedIP`、`ParseMiniProgramRefusedIP`）；公网 IP 查询服务报告的可能是代理的地址。
 
 预览、IP 检查或上传如果因密钥本身被厂商拒绝（`IsMiniProgramKeyRejection`），已保存的密钥会被标记为已拒绝（`MiniProgramStatus.KeyRejected`）；保存新的密钥后标记清除。只有开发者本人能发起预览、IP 检查或上传：无论权限配置如何，代理的调用都会被拒绝（`ErrMiniProgramPersonOnly`、`ErrUploadRequiresPersonConfirmation`）。密钥绝不会出现在快照、日志行或报错中：工具输出中密钥本身及其每一行、PEM 块以及密钥文件路径都会被移除。
 
-在用户确认的上传开始前，`ValidateMiniProgramPreflight` 会检查 AppID、`major.minor.patch` 形式的版本（如 `1.2.3`）、描述以及至少 16 字节的上传密钥；如果传入了来源 IP 和白名单，还会检查该地址是否落在某个白名单前缀内。上传会运行 `nsgo publish miniprogram -target <target> -version <version> [-description=<文本>] <包>`，预览会运行 `nsgo publish miniprogram -target <target> -preview -qr=<png> <包>`，并从 `expires <RFC 3339 时间>` 一行读取二维码的失效时间；两者都通过 `NSGO_MINIPROGRAM_UPLOAD_KEY` 传入密钥、通过 `NSGO_MINIPROGRAM_APP_ID` 传入 AppID，并在 180 秒后终止。`nsgo publish` 目前还没有小程序命令（[nsgo-dev/nsgo#2723](https://github.com/nsgo-dev/nsgo/issues/2723)），因此使用默认上传器时，预览、IP 检查和上传在它实现前都会失败；自行设置的 `Editor.ReleaseUploader` 会收到同样的请求（`ReleaseUploadRequest.MiniProgramAction`、`Description`、`PreviewQRPath`）。
+在用户确认的上传开始前，`ValidateMiniProgramPreflight` 会检查 AppID、`major.minor.patch` 形式的版本（如 `1.2.3`）、说明，有密钥时还检查它至少 16 字节；如果传入了来源 IP 和白名单，还会检查该地址是否落在某个白名单前缀内。上传会运行 `nsgo publish miniprogram -target <target> -version <version> [-desc=<文本>] <发布目录>`。上传、预览和检查都通过 `NSGO_MINIPROGRAM_UPLOAD_KEY` 传递密钥，并在 180 秒后停止。小程序的 AppID 通过 `NSGO_MINIPROGRAM_APP_ID` 传递；小游戏的编辑器不设置它，并移除从环境继承的值，由 `nsgo publish` 像 `nsgo build` 一样读取 `nsgo.yaml`。自定义的 `Editor.ReleaseUploader` 收到的是同样的请求（`ReleaseUploadRequest.MiniProgramAction`、`Description`、`PreviewQRPath`）。
 
 ### Epic Games Store
 

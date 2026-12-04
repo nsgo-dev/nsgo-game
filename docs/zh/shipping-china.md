@@ -215,7 +215,7 @@ export:
 ```
 
 - **包体限制**：微信小游戏主包上限 4 MB、整个游戏上限 30 MB；抖音小游戏主包上限 4 MB，每个分包和整个游戏上限 20 MB。NSGo 把 Go 模块放在单独的分包中，任一包超限时构建失败。`game release` 运行期间，预设的 `delivery.subpackages` 会以 `nsgo.yaml` 的 `minigame.subpackages` 交给 NSGo，因此 NSGo 检查主包时这些资源组已经移出主包（见[资源交付与包容量上限](shipping.md#资源交付与包容量上限)）；未列出的资源组留在主包。
-- **发布**：`go tool nsgo publish miniprogram -target minigame_wechat -version 1.2.0 -desc "新关卡"` 上传构建好的工程，`-preview qr.png` 上传预览版本并写出二维码，`-check` 只询问这台机器能否上传（微信上传密钥的 IP 白名单、抖音的 `tmg login`）。编辑器的上传审核运行的是同一条命令（见[微信与抖音小游戏和小程序发布](shipping.md#微信与抖音小游戏发布)）。
+- **发布**：`go tool nsgo publish miniprogram -target minigame_wechat -version 1.2.0 -desc "新关卡"` 上传构建好的工程，`-preview qr.png` 上传预览版本并写出二维码，`-check` 只询问这台机器能否上传（微信上传密钥的 IP 白名单、抖音的 `tmg login`）。编辑器的上传审核运行的是同一条命令（见[微信与抖音小游戏和小程序发布](shipping.md#微信与抖音小游戏和小程序发布)）。
 - **限制**：小游戏使用 `nsgo_noshader` 构建，目前没有 GPU 视图、着色器和手柄；它在屏幕画布上绘制，并通过宿主的音频上下文播放声音。见[平台支持](platforms.md)。
 
 ## 官方参考链接

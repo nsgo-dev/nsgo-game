@@ -123,6 +123,9 @@ export:
 plugins:
   - name: healthkit
     module: example.com/healthkit
+    settings:
+      maxHP: 120
+      showWardOverlay: true
   - name: health
     module: example.com/caverun
 assets:
@@ -161,7 +164,7 @@ assets:
 | `physics` | 项目级 2D 与 3D 物理默认设置：`gravity2D`（`x`、`y`）、`gravity3D`（`x`、`y`、`z`）、`solverIterations2D`、`solverIterations3D`、具名碰撞层 `layers`（将人类可读的 `name` 如 `player`、`walls`、`coins` 映射到唯一的位索引 `0..31` / `LayerMask`），以及 `ldtkIntGrid` 规则（将 LDtk IntGrid 标识符/分组名称 `name` 或数值 `value` 映射到 `solid`、`oneWay` 与自定义 `flags` 位；通过 `File.LDtkOptions` 供 `tilemap.LoadLDtkWith` 使用，并由 `project.Resolver` 在 `sceneformat.Build` 加载 `.ldtk` 地图时自动应用）。 |
 | `autoload` | 启动时加载的 `scenes`（场景格式的 YAML 文件）和其他 `resources`，每项都有唯一的 `name` 和项目内以斜杠分隔的 `path`；`mainScene` 指定游戏启动时进入的场景。 |
 | `export` | 构建输出目录 `output`，以及每个平台一个预设：主要目标（`macos`、`windows`、`linux`、`ios`、`android`、`web`）和实验性目标（`tvos`、`watchos`、`harmonyos`、`miniprogram`、`minigame`；见[平台支持](platforms.md#实验性目标平台)），每个预设列出该平台要构建的 NSGo `targets`；不列目标的预设直接构建平台名，由 NSGo 展开为它的默认目标。`game release` 会为每个构建的实验性平台打印一次警告（`-strict` 将警告转为错误以供 CI 使用），场景编辑器也会为实验性预设显示“实验性”标记而不阻止构建。 |
-| `plugins` | 本项目启用的 Go 插件列表，按启用顺序排列。每项仅记录 `name`（1 到 64 个小写 ASCII 字母、数字和 `-`，以字母或数字开头，唯一）与 `module`（插件的 Go 模块路径；手写接入的项目内置插件则填项目自身的模块路径）。版本号仅由 `go.mod` 决定。[`game plugin`](cli.md#plugin) 负责维护该列表并生成 `plugins_gen.go` 与 `editor_plugins_gen.go`。 |
+| `plugins` | 本项目启用的 Go 插件列表，按启用顺序排列。每项记录 `name`（1 到 64 个小写 ASCII 字母、数字和 `-`，以字母或数字开头，唯一）、`module`（插件的 Go 模块路径；手写接入的项目内置插件则填项目自身的模块路径），以及可选的 `settings`：插件自己的选项，是由普通 YAML 值（布尔值、数字、字符串、`null`，以及由它们组成的列表和以字符串为键的映射）构成的映射，按键排序写出。只保存有人设置过的键，默认值由插件自己提供；编辑器编译了该插件时按插件声明的字段检查它们，未编译时原样保留（见[编辑器插件](editor.md#编辑器插件492898)）。游戏通过 `File.PluginSettings(name)` 读取，它返回所存键的副本，没有时返回 nil。版本号仅由 `go.mod` 决定。[`game plugin`](cli.md#plugin) 负责维护该列表并生成 `plugins_gen.go` 与 `editor_plugins_gen.go`。 |
 | `assets` | `game assets` 构建的目标，每个列表都可省略：从一个 PNG 图片目录打包的 `atlases`（`name`、`in`、`out` 以及 `padding`、`extrude`、`maxWidth`、`maxHeight`、`scale` 或 `scales`、`trim`），编码为 KTX2 的 `textures`（`in`、`out`、`format` 取 `rgba8`、`bc1`、`bc3`、`bc7`、`etc2`、`etc2-rgba`、`astc4x4` 或 `uastc`、`mipmaps`、`srgb`），从 WAV 转换的 `audio`（`in`、`out`、`format` 取 `wav`、`aac` 或 `mp3`、`rate`、`channels`、`peakDB` 或 `rmsDB`、`bitrate`），从 TrueType 或 OpenType、或从 PNG 字形图片目录烘焙为 AngelCode BMFont 的 `fonts`（`in`、`out` 为 `.fnt` 文件、`size`、`chars`、`padding`，字形目录另有 `glyphs`、`spacing`、`align`），从 glTF 打包为单个 GLB 文件的 `models`（`in`、`out`、`scale`、`animations`，以及将模型纹理转为 `KHR_texture_basisu` KTX2 的 `textureFormat` `uastc`），按已注册的 Go 行类型裁剪规范 YAML 数据表的 `dataTables`（`in`、`out`、`side` 取 `client` 或 `server`，经由项目编辑器命令运行，遇到 `in` 下未注册的数据表即报错失败），最后生成的 `manifest`（`in`、`out`、`package`、`prefix`、`embed`、`embedDir`），以及构建缓存路径 `cache`，省略时为 `.game/assets-cache.yaml`。路径以斜杠分隔且位于项目内。图片、声音、字体或模型还可以在旁边的导入设置附属文件（`hero.png.import.yaml`）里带上自己的设置，覆盖其目标的设置；任何资源都可以在其中记录作者和许可证，`game release` 会把它们列入随发布附带的署名文件。各设置的作用见[命令行](cli.md#assets)。 |
 | `navigation` | [`game navmesh`](cli.md#navmesh) 烘焙场景[导航网格](navbake3d.md)时使用的设置和代理类型：体素的 `cellSize` 和 `cellHeight`、`minRegionArea`、`maxEdgeLength`、`maxSimplificationError`、`maxVertsPerPoly`（3 到 12）、`detailSampleDistance`（不小于 `cellSize`）和 `detailSampleMaxError`，以及 `agents`，每种代理类型有唯一的 `name` 及其 `radius`、`height`、`maxSlope`（角度，小于 90）和 `maxClimb`。省略的尺寸取 navbake3d 的默认值，没有代理类型时烘焙一种名为 `default` 的代理类型。 |
 | `tags` | 项目的 [Gameplay 标签注册表](tags.md)：`file` 为项目内以斜杠分隔的 1 版 YAML 标签注册表路径（如 `data/tags.yaml`）。省略时若项目根目录存在 `tags.yaml` 则自动使用。`game check` 会据此检查各玩法 YAML 文件中的标签，移动注册表文件时 `game mv` 也会同步更新 `tags.file`。 |
