@@ -119,6 +119,15 @@ postfx.View{
 - Each point reads its input at most once, so `CRT` can follow multi-tap passes such as `Bloom` without multiplying their taps, and chains with `VignetteEffect` when darkened corners are also wanted.
 - `CRT` carries its own `Reference`, so a chain with it draws a reference picture headless.
 
+## Lens distortion
+
+`LensDistortionEffect()` applies radial Brown-Conrady distortion around the frame center. `K1` and `K2` are the quadratic and quartic coefficients, and `Scale` zooms the sampled image so a barrel-distorted edge can stay inside the frame. Leaving all three uniforms out gives the identity transform, with `Scale` defaulting to 1. Positive coefficients pull samples toward the edges, while negative coefficients push them inward. Samples outside the input frame are transparent, and the effect carries a `Reference` for headless rendering.
+
+```go
+post := postfx.MustCompile(postfx.LensDistortionEffect())
+postfx.View{Chain: post, Frame: src, Uniforms: []core.Uniforms{{"K1": 0.08, "K2": 0.02, "Scale": 0.94}}}
+```
+
 ## Vignette, flash and shake
 
 The package ships three effects with their `Reference` functions, so a chain of them draws reference pictures. Each returns a fresh `Effect` to put in a chain.

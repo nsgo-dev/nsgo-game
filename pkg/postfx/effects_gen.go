@@ -10,6 +10,7 @@ var builtinTemplates = map[string]*effectTemplate{
 	paletteRampSource:            &paletteRampTemplate,
 	shakeSource:                  &shakeTemplate,
 	vignetteSource:               &vignetteTemplate,
+	lensDistortionSource:         &lensDistortionTemplate,
 	colorVisionPassThroughSource: &colorVisionPassThroughTemplate,
 }
 
@@ -244,6 +245,31 @@ var vignetteTemplate = effectTemplate{
 		{kind: segLiteral, text: "(pos)\n\treturn c + (vec4(clamp("},
 		{kind: segUniform, text: "Color"},
 		{kind: segLiteral, text: ", 0.0, 1.0)*c.a, c.a)-c)*k\n}"},
+	},
+}
+
+var lensDistortionTemplate = effectTemplate{
+	uniforms: []string{"K1", "K2", "Scale"},
+	segments: []effectSegment{
+		{kind: segLiteral, text: "// K1 and K2 are the radial distortion coefficients. Positive values pull the\n// sampled image toward the frame edges, while negative values push it inward.\nvar "},
+		{kind: segUniform, text: "K1"},
+		{kind: segLiteral, text: " float\nvar "},
+		{kind: segUniform, text: "K2"},
+		{kind: segLiteral, text: " float\n\n// Scale zooms the sampled image so the transparent outside of a distorted\n// frame can be hidden. Its default is 1.\nvar "},
+		{kind: segUniform, text: "Scale"},
+		{kind: segLiteral, text: " float\n\nfunc "},
+		{kind: segDecl, text: "Effect"},
+		{kind: segLiteral, text: "(pos vec2) vec4 {\n\tsize := "},
+		{kind: segInputSize},
+		{kind: segLiteral, text: "()\n\tcenter := size * 0.5\n\tp := pos - center\n\tr := length(p) / max(length(size)*0.5, 0.0001)\n\tr2 := r * r\n\tscale := "},
+		{kind: segUniform, text: "Scale"},
+		{kind: segLiteral, text: "\n\tif scale <= 0.0 {\n\t\tscale = 1.0\n\t}\n\tfactor := (1.0 + "},
+		{kind: segUniform, text: "K1"},
+		{kind: segLiteral, text: "*r2 + "},
+		{kind: segUniform, text: "K2"},
+		{kind: segLiteral, text: "*r2*r2) * scale\n\treturn "},
+		{kind: segInput},
+		{kind: segLiteral, text: "(center + p*factor)\n}"},
 	},
 }
 

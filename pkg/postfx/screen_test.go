@@ -78,12 +78,12 @@ func TestEachEffectDrawsItsReferencePicture(t *testing.T) {
 }
 
 func TestTheEffectsCompileAloneAndChained(t *testing.T) {
-	all := []postfx.Effect{postfx.ShakeEffect(), postfx.VignetteEffect(), postfx.FlashEffect()}
+	all := []postfx.Effect{postfx.ShakeEffect(), postfx.VignetteEffect(), postfx.FlashEffect(), postfx.LensDistortionEffect()}
 	chain, err := postfx.Compile(all...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, names := range [][]string{{"Amplitude", "Time", "Frequency", "Phase"}, {"Strength", "Radius", "Softness", "Color"}, {"Amount", "Color"}} {
+	for i, names := range [][]string{{"Amplitude", "Time", "Frequency", "Phase"}, {"Strength", "Radius", "Softness", "Color"}, {"Amount", "Color"}, {"K1", "K2", "Scale"}} {
 		for _, name := range names {
 			if !chain.HasUniform(i, name) {
 				t.Errorf("effect %d (%s) has no uniform %s", i, all[i].Name, name)

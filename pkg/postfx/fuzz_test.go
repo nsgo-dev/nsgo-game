@@ -42,19 +42,20 @@ func FuzzCompile(f *testing.F) {
 	})
 }
 
-// FuzzScreenEffects checks that vignette, flash and shake draw a premultiplied picture at any uniforms, NaN and infinities among them, and that the shake moves the frame no farther than its amplitude.
+// FuzzScreenEffects checks that screen effects draw a premultiplied picture at any uniforms, NaN and infinities among them, and that the shake moves the frame no farther than its amplitude.
 func FuzzScreenEffects(f *testing.F) {
 	f.Add(0.9, 0.35, 0.6, 0.4, 3.0, 0.05, 12.0, 0.3)
 	f.Add(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
 	f.Add(-1.0, 2.0, -3.0, -0.5, 1e9, 1e6, -5.0, 100.0)
 	f.Add(math.NaN(), math.Inf(1), math.Inf(-1), math.NaN(), math.Inf(1), math.NaN(), 1.0, math.NaN())
-	chain := postfx.MustCompile(postfx.ShakeEffect(), postfx.VignetteEffect(), postfx.FlashEffect())
+	chain := postfx.MustCompile(postfx.ShakeEffect(), postfx.VignetteEffect(), postfx.FlashEffect(), postfx.LensDistortionEffect())
 	shake := postfx.MustCompile(postfx.ShakeEffect())
 	f.Fuzz(func(t *testing.T, strength, radius, softness, amount, amplitude, seconds, frequency, phase float64) {
 		u := []core.Uniforms{
 			{"Amplitude": amplitude, "Time": seconds, "Frequency": frequency, "Phase": []float64{phase, -phase, 2 * phase, 0}},
 			{"Strength": strength, "Radius": radius, "Softness": softness, "Color": []float64{softness, radius, strength}},
 			{"Amount": amount, "Color": core.RGB(0x80ff40)},
+			{"K1": radius, "K2": softness, "Scale": strength},
 		}
 		img, err := chain.Reference(sceneFrame(), 16, 9, u)
 		if err != nil {
