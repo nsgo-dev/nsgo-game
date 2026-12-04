@@ -141,6 +141,12 @@ struct PBRDrawUniform {
 @group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
 @group(3) @binding(0) var base_tex: texture_2d<f32>;
 @group(3) @binding(1) var base_samp: sampler;
+@group(3) @binding(2) var mr_tex: texture_2d<f32>;
+@group(3) @binding(3) var mr_samp: sampler;
+@group(3) @binding(4) var occlusion_tex: texture_2d<f32>;
+@group(3) @binding(5) var occlusion_samp: sampler;
+@group(3) @binding(6) var emissive_tex: texture_2d<f32>;
+@group(3) @binding(7) var emissive_samp: sampler;
 
 struct FoliageVertexIn {
 	@location(0) pos: vec3<f32>,
@@ -319,7 +325,7 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 					gp.src = fp
 					gp.pipelineID = DrawPipeline(fp.Material)
 
-					matSlot, _, err := r.acquireMaterial(t.Object, makeMaterialResKey(r.built, fp.materialKey, fp.MaterialID), &fp.Material, handleRef{}, false)
+					matSlot, _, err := r.acquireMaterial(t.Object, makeMaterialResKey(r.built, fp.materialKey, fp.MaterialID, &fp.Material), &fp.Material, handleRef{}, false)
 					if err != nil {
 						return fmt.Errorf("scenemodel: terrain %q foliage %q material: %w", t.Object, fl.Name, err)
 					}
@@ -339,7 +345,7 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 						Label:    fmt.Sprintf("%s.foliage.%d.%d.%d.draw", label, ti, fi, pi),
 						Size:     render3d.PBRDrawUniformSize,
 						Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-						Data:     u.Encode(r.drawScratch[:]),
+						Data:     encodeDrawUniform(&u, &fp.Material, r.drawScratch[:]),
 						Retained: opts.Retained,
 					})
 					if err != nil {

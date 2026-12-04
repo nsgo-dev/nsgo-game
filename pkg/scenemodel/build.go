@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"maps"
 	"math"
 	"slices"
@@ -74,15 +75,15 @@ type Material struct {
 	Emissive math3d.Vec3
 	// BaseColorTexture is the sRGB base color image, or nil for none.
 	BaseColorTexture *Texture
-	// MetallicRoughnessTexture is the glTF metallic-roughness or material ormMap image, roughness in green and metalness in blue, multiplied by Roughness and Metallic, or nil for none.
+	// MetallicRoughnessTexture is the glTF metallic-roughness or material ormMap image, roughness in green and metalness in blue, multiplied by Roughness and Metallic, or nil for none. Renderer samples it in ShadingLit; a material file's metallicMap and roughnessMap are composed into one such image at build time.
 	MetallicRoughnessTexture *Texture
 	// RoughnessTexture is a separate linear roughness map from a material file's roughnessMap field, multiplied by Roughness, or nil for none.
 	RoughnessTexture *Texture
 	// NormalTexture is the tangent-space normal map, or nil for none. Renderer does not sample it yet.
 	NormalTexture *Texture
-	// OcclusionTexture is the ambient occlusion image, occlusion in red, or nil for none. Renderer does not sample it yet.
+	// OcclusionTexture is the ambient occlusion image, occlusion in red, or nil for none. Renderer samples it in ShadingLit and applies it, scaled by OcclusionStrength, to the ambient and image-based light only, never to direct light.
 	OcclusionTexture *Texture
-	// EmissiveTexture is the sRGB emissive image, multiplied by Emissive, or nil for none. Renderer does not sample it yet.
+	// EmissiveTexture is the sRGB emissive image, multiplied by Emissive, or nil for none. Renderer samples it in ShadingLit and ShadingUnlit.
 	EmissiveTexture *Texture
 	// NormalScale scales the normal map's X and Y, as glTF's normalTexture.scale; it is 0 when NormalTexture is nil.
 	NormalScale float32
@@ -504,7 +505,10 @@ func makeGLTFMaterialKey(modelPath string, doc *gltf.Document, matIdx int, unlit
 
 // fileTexKey identifies a material file texture loaded with one sampler setup.
 type fileTexKey struct {
-	path           string
+	path string
+	// roughness is the roughnessMap path when composite is set, which makes path the metallicMap path (either may be empty) and the texture the two composed into one metallic-roughness image.
+	roughness      string
+	composite      bool
 	sampler        render3d.SamplerOptions
 	mipmaps        bool
 	explicitFilter bool
@@ -1787,6 +1791,12 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 		m.MetallicRoughnessTexture = tex
 		m.OcclusionTexture = tex
 		m.OcclusionStrength = 1
+	} else if rm.MetallicMap != "" || rm.RoughnessMap != "" {
+		tex, err := b.cachedFileTexture(fileTexKey{path: rm.MetallicMap, roughness: rm.RoughnessMap, composite: true, sampler: opts, mipmaps: mips, explicitFilter: explicitFilter})
+		if err != nil {
+			return Material{}, err
+		}
+		m.MetallicRoughnessTexture = tex
 	}
 	if rm.RoughnessMap != "" {
 		tex, err := b.fileTexture(rm.RoughnessMap, opts, mips, explicitFilter)
@@ -1812,7 +1822,11 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 }
 
 func (b *builder) fileTexture(texPath string, baseOpts render3d.SamplerOptions, baseMips, explicitFilter bool) (*Texture, error) {
-	key := fileTexKey{path: texPath, sampler: baseOpts, mipmaps: baseMips, explicitFilter: explicitFilter}
+	return b.cachedFileTexture(fileTexKey{path: texPath, sampler: baseOpts, mipmaps: baseMips, explicitFilter: explicitFilter})
+}
+
+// cachedFileTexture returns the material file texture key, loading it once per Build, or once per Assets when the builder has one.
+func (b *builder) cachedFileTexture(key fileTexKey) (*Texture, error) {
 	if b.assets != nil {
 		return b.assets.fileTexture(key)
 	}
@@ -1829,35 +1843,13 @@ func (b *builder) fileTexture(texPath string, baseOpts render3d.SamplerOptions, 
 
 // loadFileTexture loads the material file texture key.path through models' ImageResolver or KTX2Resolver with key's sampler setup.
 func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
+	if key.composite {
+		return composeMetallicRoughness(models, key)
+	}
 	texPath := key.path
-	var (
-		img image.Image
-		raw []byte
-		err error
-	)
-	if tr, ok := models.(textureDataResolver); ok {
-		img, raw, err = tr.loadTextureData(texPath)
-		if err != nil {
-			return nil, err
-		}
-	} else if strings.HasSuffix(strings.ToLower(texPath), ".ktx2") {
-		kr, ok := models.(KTX2Resolver)
-		if !ok {
-			return nil, fmt.Errorf("requires a ModelResolver that is also a KTX2Resolver")
-		}
-		raw, err = kr.KTX2(texPath)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		ir, ok := models.(ImageResolver)
-		if !ok {
-			return nil, fmt.Errorf("requires a ModelResolver that is also an ImageResolver")
-		}
-		img, err = ir.Image(texPath)
-		if err != nil {
-			return nil, err
-		}
+	img, raw, err := loadFileTextureData(models, texPath)
+	if err != nil {
+		return nil, err
 	}
 	cacheKey := textureKey{file: key, valid: true}
 	if len(raw) > 0 {
@@ -1876,6 +1868,74 @@ func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
 		return &Texture{Name: texPath, KTX2: &KTX2Data{Bytes: raw}, Sampler: samp, Mipmaps: h.LevelCount > 1, key: cacheKey}, nil
 	}
 	return &Texture{Name: texPath, Image: img, Sampler: key.sampler, Mipmaps: key.mipmaps, key: cacheKey}, nil
+}
+
+// loadFileTextureData reads the material file texture texPath through models: its decoded image, or its encoded KTX2 bytes when it is a KTX2 container.
+func loadFileTextureData(models ModelResolver, texPath string) (img image.Image, raw []byte, err error) {
+	if tr, ok := models.(textureDataResolver); ok {
+		return tr.loadTextureData(texPath)
+	}
+	if strings.HasSuffix(strings.ToLower(texPath), ".ktx2") {
+		kr, ok := models.(KTX2Resolver)
+		if !ok {
+			return nil, nil, fmt.Errorf("requires a ModelResolver that is also a KTX2Resolver")
+		}
+		raw, err = kr.KTX2(texPath)
+		return nil, raw, err
+	}
+	ir, ok := models.(ImageResolver)
+	if !ok {
+		return nil, nil, fmt.Errorf("requires a ModelResolver that is also an ImageResolver")
+	}
+	img, err = ir.Image(texPath)
+	return img, nil, err
+}
+
+// composeMetallicRoughness builds the linear glTF metallic-roughness image of a material file's metallicMap (key.path) and roughnessMap (key.roughness): roughness from the roughness image's red channel into green, metalness from the metallic image's red channel into blue, and 1 where a map is absent. Its errors are *sceneformat.FieldError values whose Path is the offending field of the material file.
+func composeMetallicRoughness(models ModelResolver, key fileTexKey) (*Texture, error) {
+	type source struct {
+		field, path string
+		img         image.Image
+	}
+	sources := []*source{{field: "metallicMap", path: key.path}, {field: "roughnessMap", path: key.roughness}}
+	var size image.Point
+	var sized *source
+	for _, src := range sources {
+		if src.path == "" {
+			continue
+		}
+		img, raw, err := loadFileTextureData(models, src.path)
+		if err != nil {
+			return nil, &sceneformat.FieldError{Path: []string{src.field}, Err: fmt.Errorf("%s %q: %w", src.field, src.path, err)}
+		}
+		if img == nil || len(raw) > 0 {
+			return nil, &sceneformat.FieldError{Path: []string{src.field}, Err: fmt.Errorf("%s %q must be a PNG or JPEG image, because it is composed with the other map into one metallic-roughness texture; use ormMap for a KTX2 texture", src.field, src.path)}
+		}
+		src.img = img
+		if sized == nil {
+			size, sized = img.Bounds().Size(), src
+		} else if got := img.Bounds().Size(); got != size {
+			return nil, &sceneformat.FieldError{Path: []string{src.field}, Err: fmt.Errorf("%s %q is %dx%d but %s %q is %dx%d; give both maps the same size", src.field, src.path, got.X, got.Y, sized.field, sized.path, size.X, size.Y)}
+		}
+	}
+	out := image.NewNRGBA(image.Rect(0, 0, size.X, size.Y))
+	for y := range size.Y {
+		for x := range size.X {
+			o := out.PixOffset(x, y)
+			out.Pix[o], out.Pix[o+1], out.Pix[o+2], out.Pix[o+3] = 255, 255, 255, 255
+			for i, src := range sources {
+				if src.img == nil {
+					continue
+				}
+				b := src.img.Bounds()
+				c := color.NRGBAModel.Convert(src.img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+				// Metalness goes to blue and roughness to green, as glTF's metallicRoughnessTexture has them.
+				out.Pix[o+2-i] = c.R
+			}
+		}
+	}
+	name := key.path + " + " + key.roughness
+	return &Texture{Name: strings.Trim(name, " +"), Image: out, Sampler: key.sampler, Mipmaps: key.mipmaps, key: textureKey{file: key, valid: true}}, nil
 }
 
 // srgbToLinear converts one sRGB channel from 0 to 1 into linear light.

@@ -250,6 +250,13 @@ func (m *Material) Validate() error {
 			return loaderr.Errorf(f.field, "set a slash-separated texture path relative to the project root", "resource: material %s %q must be a slash-separated path", f.field, f.path)
 		}
 	}
+	if m.ORMMap != "" {
+		for _, f := range []struct{ field, path string }{{"metallicMap", m.MetallicMap}, {"roughnessMap", m.RoughnessMap}} {
+			if f.path != "" {
+				return loaderr.Errorf(f.field, "remove "+f.field+", or remove ormMap and give metallicMap and roughnessMap instead; ormMap already holds roughness in green and metallic in blue", "resource: material %s cannot be combined with ormMap", f.field)
+			}
+		}
+	}
 	if m.NormalMap != nil {
 		if err := validateTextureMap("normalMap", m.NormalMap); err != nil {
 			return err

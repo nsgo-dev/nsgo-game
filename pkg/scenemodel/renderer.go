@@ -192,6 +192,12 @@ struct PBRDrawUniform {
 @group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
 @group(3) @binding(0) var base_tex: texture_2d<f32>;
 @group(3) @binding(1) var base_samp: sampler;
+@group(3) @binding(2) var mr_tex: texture_2d<f32>;
+@group(3) @binding(3) var mr_samp: sampler;
+@group(3) @binding(4) var occlusion_tex: texture_2d<f32>;
+@group(3) @binding(5) var occlusion_samp: sampler;
+@group(3) @binding(6) var emissive_tex: texture_2d<f32>;
+@group(3) @binding(7) var emissive_samp: sampler;
 
 struct VertexIn {
 	@location(0) pos: vec3<f32>,
@@ -224,6 +230,9 @@ const litFragmentBodyWGSL = `
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	// Sample in uniform control flow, before the cutout's discard.
 	let texel = textureSample(base_tex, base_samp, in.uv);
+	let mr_texel = textureSample(mr_tex, mr_samp, in.uv);
+	let occlusion_texel = textureSample(occlusion_tex, occlusion_samp, in.uv);
+	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
@@ -234,6 +243,11 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 			discard;
 		}
 	}
+	// glTF: roughness in green, metalness in blue, occlusion in red blended by its strength (visibility.w, as f32 bits), emission multiplied by the emissive texel.
+	let metallic = pbr_draw.pbr_params.x * mr_texel.b;
+	let roughness = pbr_draw.pbr_params.y * mr_texel.g;
+	let ao = 1.0 + bitcast<f32>(pbr_draw.visibility.w) * (occlusion_texel.r - 1.0);
+	let emissive = pbr_draw.emissive.rgb * emissive_texel.rgb;
 	var n = normalize(in.world_normal);
 	if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
 		n = -n;
@@ -251,9 +265,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (scene_env.extra.x > 0.5) {
 		spot_vis = sample_spot_shadow(in.world_pos, n);
 	}
-	var lit = shade_pbr_clustered_layered(in.world_pos, n, view_dir, base.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + pbr_draw.emissive.rgb;
+	// Occlusion darkens the ambient term shade_pbr_clustered_layered adds and the image-based light, never direct light.
+	var lit = shade_pbr_clustered_layered(in.world_pos, n, view_dir, base.rgb, metallic, roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + lights.ambient.xyz * base.rgb * (ao - 1.0) + emissive;
 	if (probe_ibl.params.x > 0.0) {
-		lit = lit + evaluate_probe_ibl(in.world_pos, n, view_dir, base.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0);
+		lit = lit + evaluate_probe_ibl(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao);
 	}
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 `
@@ -349,6 +364,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	// Sample in uniform control flow, before the cutout's discard.
 	let texel = textureSample(base_tex, base_samp, in.uv);
+	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
@@ -363,7 +379,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	if (pbr_draw.emissive.w > 0.5) {
 		alpha = base.a;
 	}
-	return vec4<f32>(linear_to_srgb(base.rgb + pbr_draw.emissive.rgb), alpha);
+	return vec4<f32>(linear_to_srgb(base.rgb + pbr_draw.emissive.rgb * emissive_texel.rgb), alpha);
 }
 `
 )
@@ -623,7 +639,8 @@ type Renderer struct {
 	skyCube    *render3d.GPUCubemap
 	skyGroup   *gpu.BindGroup
 
-	drawLayout    *gpu.BindGroupLayout
+	drawLayout *gpu.BindGroupLayout
+	// texLayout is the material bind group at BaseColorGroup: the base color, metallic-roughness, occlusion and emissive textures, each followed by its sampler.
 	texLayout     *gpu.BindGroupLayout
 	terrainLayout *gpu.BindGroupLayout
 	// terrainIDLayout is the terrainObjectIDGroup layout of the ShadingObjectID terrain pipeline (ensureTerrainObjectIDGroups).
@@ -886,7 +903,13 @@ func (r *Renderer) setup(opts RendererOptions) error {
 	}); err != nil {
 		return fmt.Errorf("scenemodel: draw layout: %w", err)
 	}
-	if r.texLayout, err = render3d.TextureBindingLayout(nil, dev); err != nil {
+	matEntries := make([]gpu.BindGroupLayoutEntry, 0, 2*(1+materialMapCount))
+	for b := uint32(0); b < 2*(1+materialMapCount); b += 2 {
+		matEntries = append(matEntries,
+			gpu.BindGroupLayoutEntry{Binding: b, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			gpu.BindGroupLayoutEntry{Binding: b + 1, Visibility: gpu.StageFragment, Type: gpu.BindingSampler})
+	}
+	if r.texLayout, err = dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{Label: label + ".material", Entries: matEntries}); err != nil {
 		return fmt.Errorf("scenemodel: texture layout: %w", err)
 	}
 	if err := r.initSharedResources(label, opts.Retained); err != nil {
@@ -2132,6 +2155,19 @@ func ObjectIDColor(id string) core.Color {
 	return core.RGBA(objectIDHash(id), 1)
 }
 
+// drawOcclusionStrengthOffset is the byte offset of visibility.w in the PBRDrawUniform block, which render3d leaves zero and the scenemodel shaders read as the f32 bits of the occlusion strength.
+const drawOcclusionStrengthOffset = 188
+
+// encodeDrawUniform encodes u into dst as PBRDrawUniform.Encode does, with m's occlusion strength in visibility.w: 0 when m has no OcclusionTexture, so the shader's occlusion factor is exactly 1.
+func encodeDrawUniform(u *render3d.PBRDrawUniform, m *Material, dst []byte) []byte {
+	out := u.Encode(dst)
+	var strength float32
+	if m.OcclusionTexture != nil && !math.IsNaN(float64(m.OcclusionStrength)) {
+		strength = min(max(m.OcclusionStrength, 0), 1)
+	}
+	binary.LittleEndian.PutUint32(out[drawOcclusionStrengthOffset:], math.Float32bits(strength))
+	return out
+}
 func (r *Renderer) internObjectName(name string) uint64 {
 	if r.objByName == nil {
 		r.objByName = make(map[string]uint64)
@@ -2608,7 +2644,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		d, p, pd := pr.drawable, pr.part, &pr.draw
 		world := d.Node.WorldMatrix()
 		u := drawUniform(d, p, rd.Layer, rd.Fade)
-		drawEncoded := u.Encode(r.drawScratch[:])
+		drawEncoded := encodeDrawUniform(&u, &p.Material, r.drawScratch[:])
 		if writeGPU {
 			r.dev.WriteBuffer(pd.drawBuf, 0, drawEncoded)
 			if pd.lm != nil {

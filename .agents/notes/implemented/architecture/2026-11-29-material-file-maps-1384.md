@@ -17,4 +17,4 @@ Extend `resource.Material` with strict, optional map and mode fields. `TextureMa
 
 ## Consequences
 
-Material files can now describe the data needed by future scenemodel and renderer mapping work. This slice validates and round-trips the format. Loading the map images into `scenemodel.Material` and selecting pipeline variants remains follow-up work.
+Material files can now describe the data needed by future scenemodel and renderer mapping work. This slice validates and round-trips the format. `scenemodel` loads the maps into `scenemodel.Material`, and `scenemodel.Renderer` samples `ormMap`, `metallicMap`/`roughnessMap` and `emissiveMap` ([renderer PBR maps](../feature/2026-12-05-scenemodel-renderer-pbr-maps-3212.md)); selecting pipeline variants for the other fields remains follow-up work.

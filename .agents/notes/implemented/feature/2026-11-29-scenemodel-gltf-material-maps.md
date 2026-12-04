@@ -18,4 +18,4 @@ The first version also added a `VertexColors` field that nothing set; it was rem
 
 ## Consequences
 
-Custom renderers can upload every map. `scenemodel.Renderer` still samples only the base color texture, so #1382's goal of drawing scene models with every map, vertex colors, skinning and morph targets remains open work.
+Custom renderers can upload every map. `scenemodel.Renderer` samples the metallic-roughness, occlusion and emissive maps ([renderer PBR maps](2026-12-05-scenemodel-renderer-pbr-maps-3212.md)) but not yet the normal map, so drawing scene models with normal maps, vertex colors, skinning and morph targets remains open work.

@@ -104,3 +104,17 @@ func TestMaterialMapsRefuseNonFiniteControls(t *testing.T) {
 		})
 	}
 }
+
+// TestMaterialMapsRefuseORMWithSeparateMaps checks that ormMap cannot be combined with metallicMap or roughnessMap, since it already holds both, while the separate maps together are accepted.
+func TestMaterialMapsRefuseORMWithSeparateMaps(t *testing.T) {
+	for _, field := range []string{"metallicMap", "roughnessMap"} {
+		_, err := resource.Parse([]byte("type: material\nversion: 1\normMap: textures/orm.png\n" + field + ": textures/m.png\n"))
+		var le *loaderr.Error
+		if !errors.As(err, &le) || le.Field != field {
+			t.Errorf("ormMap with %s: Parse error = %v, want a *loaderr.Error for field %s", field, err, field)
+		}
+	}
+	if _, err := resource.Parse([]byte("type: material\nversion: 1\nmetallicMap: textures/m.png\nroughnessMap: textures/r.png\n")); err != nil {
+		t.Errorf("metallicMap with roughnessMap: %v", err)
+	}
+}

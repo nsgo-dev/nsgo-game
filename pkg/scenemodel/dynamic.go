@@ -80,12 +80,30 @@ type materialResKey struct {
 	canonical   materialKey
 	manualBuilt *Built
 	manualID    uint32
+	// maps are the keys of the metallic-roughness, occlusion and emissive textures, so two materials that differ only in those get bind groups of their own.
+	maps [materialMapCount]textureResKey
 }
 
 type textureResKey struct {
 	canonical textureKey
 	manualPtr *Texture
 	srgb      bool
+}
+
+// The texture maps a material samples besides its base color, in the order of their bindings after base_tex and base_samp in the material bind group.
+const (
+	materialMapMetallicRoughness = iota
+	materialMapOcclusion
+	materialMapEmissive
+	materialMapCount
+)
+
+// materialMapSRGB says which of the maps hold sRGB color rather than linear data.
+var materialMapSRGB = [materialMapCount]bool{materialMapEmissive: true}
+
+// materialMaps returns m's metallic-roughness, occlusion and emissive textures, each nil when m has none.
+func materialMaps(m *Material) [materialMapCount]*Texture {
+	return [materialMapCount]*Texture{m.MetallicRoughnessTexture, m.OcclusionTexture, m.EmissiveTexture}
 }
 
 func makeMeshResKey(b *Built, mk meshKey, localID uint32) meshResKey {
@@ -95,11 +113,17 @@ func makeMeshResKey(b *Built, mk meshKey, localID uint32) meshResKey {
 	return meshResKey{manualBuilt: b, manualID: localID}
 }
 
-func makeMaterialResKey(b *Built, mk materialKey, localID uint32) materialResKey {
+func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material) materialResKey {
+	k := materialResKey{manualBuilt: b, manualID: localID}
 	if mk.valid {
-		return materialResKey{canonical: mk}
+		k = materialResKey{canonical: mk}
 	}
-	return materialResKey{manualBuilt: b, manualID: localID}
+	for i, t := range materialMaps(mat) {
+		if t != nil {
+			k.maps[i] = makeTextureResKey(t, materialMapSRGB[i])
+		}
+	}
+	return k
 }
 
 func makeTextureResKey(t *Texture, srgb bool) textureResKey {
@@ -137,12 +161,14 @@ type sharedSampler struct {
 }
 
 type sharedMaterial struct {
-	key          materialResKey
-	slot         uint32
-	group        *gpu.BindGroup
-	tex          *sharedTexture // nil when using r.white
-	sampler      *sharedSampler // nil when using r.defaultSampler
-	roughSrc     *Texture       // source RoughnessTexture or MetallicRoughnessTexture, uploaded lazily when SSR runs
+	key     materialResKey
+	slot    uint32
+	group   *gpu.BindGroup
+	tex     *sharedTexture // nil when using r.white
+	sampler *sharedSampler // nil when using r.defaultSampler
+	// maps are the metallic-roughness, occlusion and emissive textures and samplers, each nil when using r.white and r.defaultSampler.
+	maps         [materialMapCount]sharedMaterialMap
+	roughSrc     *Texture // source MetallicRoughnessTexture or RoughnessTexture, uploaded lazily when SSR runs
 	roughGroup   *gpu.BindGroup
 	roughTex     *sharedTexture
 	roughSampler *sharedSampler
@@ -150,6 +176,11 @@ type sharedMaterial struct {
 	state        resState
 	err          error
 	waiters      []handleRef
+}
+
+type sharedMaterialMap struct {
+	tex     *sharedTexture
+	sampler *sharedSampler
 }
 
 type partRecord struct {
@@ -417,7 +448,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				return rollback(fmt.Errorf("scenemodel: object %q material ID %d is out of range for %d materials", d.Object, p.MaterialID, b.Materials))
 			}
 
-			matKey := makeMaterialResKey(b, p.materialKey, p.MaterialID)
+			matKey := makeMaterialResKey(b, p.materialKey, p.MaterialID, &p.Material)
 			matSlot, matPending, err := r.acquireMaterial(d.Object, matKey, &p.Material, ref, allowAsync)
 			if err != nil {
 				return rollback(err)
@@ -482,7 +513,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				Label:    fmt.Sprintf("%s.draw.%d.%d.%d", r.label, slot, di, pi),
 				Size:     render3d.PBRDrawUniformSize,
 				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-				Data:     u.Encode(r.drawScratch[:]),
+				Data:     encodeDrawUniform(&u, &p.Material, r.drawScratch[:]),
 				Retained: r.opts.Retained,
 			})
 			if err != nil {
@@ -943,14 +974,10 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 	waiters := st.waiters
 	st.waiters = nil
 	for _, sm := range waiters {
-		if sm.refs <= 0 || sm.state != resPending {
+		if sm.refs <= 0 || sm.state != resPending || !sm.texturesReady() {
 			continue
 		}
-		samp := r.defaultSampler
-		if sm.sampler != nil {
-			samp = sm.sampler.gpu
-		}
-		bg, bindErr := render3d.BindTexture(nil, r.dev, r.texLayout, st.gpu, samp)
+		bg, bindErr := r.bindMaterial(sm)
 		if bindErr != nil {
 			r.failMaterial(sm, bindErr)
 			continue
@@ -978,60 +1005,48 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		}
 	}
 
-	var st *sharedTexture
-	var ss *sharedSampler
-	tex := r.white
-	samp := r.defaultSampler
-
+	sm := &sharedMaterial{key: key, refs: 1}
 	if t := mat.BaseColorTexture; t != nil {
-		ss, err = r.acquireSampler(t.Sampler)
-		if err != nil {
-			return 0, false, fmt.Errorf("scenemodel: object %q texture %s sampler: %w", obj, t.Name, err)
-		}
-		st, err = r.acquireTexture(obj, t, true, allowAsync)
-		if err != nil {
-			r.releaseSampler(ss)
+		if sm.tex, sm.sampler, err = r.acquireMaterialTexture(obj, t, true, allowAsync); err != nil {
 			return 0, false, err
 		}
-		samp = ss.gpu
-		if st.state == resReady {
-			tex = st.gpu
+	}
+	for i, t := range materialMaps(mat) {
+		if t == nil {
+			continue
+		}
+		mm := &sm.maps[i]
+		if mm.tex, mm.sampler, err = r.acquireMaterialTexture(obj, t, materialMapSRGB[i], allowAsync); err != nil {
+			r.releaseMaterialTextures(sm)
+			return 0, false, err
 		}
 	}
 
-	roughSrc := mat.RoughnessTexture
+	roughSrc := mat.MetallicRoughnessTexture
 	if roughSrc == nil {
-		roughSrc = mat.MetallicRoughnessTexture
+		roughSrc = mat.RoughnessTexture
 	}
 
 	slot = r.allocMatSlot()
-	sm := &sharedMaterial{
-		key:      key,
-		slot:     slot,
-		tex:      st,
-		sampler:  ss,
-		roughSrc: roughSrc,
-		refs:     1,
-	}
-
-	if st != nil && st.state == resPending {
+	sm.slot = slot
+	sm.roughSrc = roughSrc
+	if !sm.texturesReady() {
 		sm.state = resPending
 		sm.waiters = append(sm.waiters, waiter)
 		r.materials[slot] = sm
 		r.matByKey[key] = slot
-		st.waiters = append(st.waiters, sm)
+		for _, st := range sm.textures() {
+			if st != nil && st.state == resPending {
+				st.waiters = append(st.waiters, sm)
+			}
+		}
 		return slot, true, nil
 	}
 
-	bg, err := render3d.BindTexture(nil, r.dev, r.texLayout, tex, samp)
+	bg, err := r.bindMaterial(sm)
 	if err != nil {
 		r.freeMatSlots = append(r.freeMatSlots, slot)
-		if st != nil {
-			r.releaseTexture(st)
-		}
-		if ss != nil {
-			r.releaseSampler(ss)
-		}
+		r.releaseMaterialTextures(sm)
 		return 0, false, fmt.Errorf("scenemodel: object %q material bind group: %w", obj, err)
 	}
 	sm.group = bg
@@ -1039,6 +1054,83 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 	r.materials[slot] = sm
 	r.matByKey[key] = slot
 	return slot, false, nil
+}
+
+// acquireMaterialTexture acquires t, uploaded as sRGB color or linear data, and its sampler for a material.
+func (r *Renderer) acquireMaterialTexture(obj string, t *Texture, srgb, allowAsync bool) (*sharedTexture, *sharedSampler, error) {
+	ss, err := r.acquireSampler(t.Sampler)
+	if err != nil {
+		return nil, nil, fmt.Errorf("scenemodel: object %q texture %s sampler: %w", obj, t.Name, err)
+	}
+	st, err := r.acquireTexture(obj, t, srgb, allowAsync)
+	if err != nil {
+		r.releaseSampler(ss)
+		return nil, nil, err
+	}
+	return st, ss, nil
+}
+
+// textures returns the shared textures sm samples, base color first, nil for those it leaves to r.white.
+func (sm *sharedMaterial) textures() [1 + materialMapCount]*sharedTexture {
+	ts := [1 + materialMapCount]*sharedTexture{sm.tex}
+	for i := range sm.maps {
+		ts[1+i] = sm.maps[i].tex
+	}
+	return ts
+}
+
+// texturesReady reports whether every texture sm samples is uploaded.
+func (sm *sharedMaterial) texturesReady() bool {
+	for _, st := range sm.textures() {
+		if st != nil && st.state != resReady {
+			return false
+		}
+	}
+	return true
+}
+
+// bindMaterial creates sm's bind group at BaseColorGroup: the base color, metallic-roughness, occlusion and emissive textures and samplers, r.white and r.defaultSampler standing in for those sm does not have.
+func (r *Renderer) bindMaterial(sm *sharedMaterial) (*gpu.BindGroup, error) {
+	entries := make([]gpu.BindGroupEntry, 0, 2*(1+materialMapCount))
+	add := func(st *sharedTexture, ss *sharedSampler) {
+		tex, samp := r.white, r.defaultSampler
+		if st != nil {
+			tex = st.gpu
+		}
+		if ss != nil {
+			samp = ss.gpu
+		}
+		b := uint32(len(entries))
+		entries = append(entries, gpu.BindGroupEntry{Binding: b, Texture: tex.Texture()}, gpu.BindGroupEntry{Binding: b + 1, Sampler: samp.Sampler()})
+	}
+	add(sm.tex, sm.sampler)
+	for i := range sm.maps {
+		add(sm.maps[i].tex, sm.maps[i].sampler)
+	}
+	return r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{Label: r.label + ".material", Layout: r.texLayout, Entries: entries})
+}
+
+// releaseMaterialTextures releases every texture and sampler sm holds.
+func (r *Renderer) releaseMaterialTextures(sm *sharedMaterial) {
+	if sm.tex != nil {
+		r.releaseTexture(sm.tex)
+		sm.tex = nil
+	}
+	if sm.sampler != nil {
+		r.releaseSampler(sm.sampler)
+		sm.sampler = nil
+	}
+	for i := range sm.maps {
+		mm := &sm.maps[i]
+		if mm.tex != nil {
+			r.releaseTexture(mm.tex)
+			mm.tex = nil
+		}
+		if mm.sampler != nil {
+			r.releaseSampler(mm.sampler)
+			mm.sampler = nil
+		}
+	}
 }
 
 func (r *Renderer) releaseMaterial(slot uint32) {
@@ -1076,14 +1168,7 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 		sm.roughSampler = nil
 	}
 	sm.roughSrc = nil
-	if sm.tex != nil {
-		r.releaseTexture(sm.tex)
-		sm.tex = nil
-	}
-	if sm.sampler != nil {
-		r.releaseSampler(sm.sampler)
-		sm.sampler = nil
-	}
+	r.releaseMaterialTextures(sm)
 }
 
 func (r *Renderer) failMaterial(sm *sharedMaterial, err error) {
