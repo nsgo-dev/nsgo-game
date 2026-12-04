@@ -767,7 +767,7 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 	p.evalSplineIK(at)
 
 	// 3. Evaluate 3D camera tracks and optional BlendOut.
-	if len(p.camTracks) > 0 || (p.c.BlendOut > 0 && p.hadCam3D) {
+	if len(p.camTracks) > 0 || p.hasCameraAnimation || (p.c.BlendOut > 0 && p.hadCam3D) {
 		cam := p.evalCamera3D(at)
 		p.curCam3D = cam
 		p.hasCam3DPose = true
@@ -1004,6 +1004,11 @@ func (p *TimelinePlayer) defaultProjection3D(base scene3d.Projection, fovDeg *fl
 
 func (p *TimelinePlayer) evalCamera3D(at time.Duration) scene3d.Camera {
 	cam := p.initCam3D
+	if p.hasCameraAnimation {
+		if active, ok := p.activeSceneCamera3D(); ok {
+			cam = active
+		}
+	}
 	for _, tr := range p.camTracks {
 		for i := range tr.Clips {
 			cl := &tr.Clips[i]
@@ -1193,6 +1198,38 @@ func sampleShake(cl *Clip, local time.Duration, scale float64) (pos, rot math3d.
 	return camera.SampleImpulse(profile, cl.ShakeSeed, sec, strength-decay*sec, scale*envelope)
 }
 
+func (p *TimelinePlayer) activeSceneCamera3D() (scene3d.Camera, bool) {
+	if s3 := p.target.Scene3D; s3 != nil && s3.Built != nil {
+		var first, current *scenemodel.Camera
+		for _, c := range s3.Built.Cameras {
+			if c == nil {
+				continue
+			}
+			if first == nil {
+				first = c
+			}
+			if c.Doc.Current && current == nil {
+				current = c
+			}
+		}
+		if current == nil {
+			current = first
+		}
+		if current != nil {
+			if cam := current.SceneCamera(p.aspect3D); cam != nil {
+				return *cam, true
+			}
+		}
+	}
+	if p.target.Doc != nil {
+		return p.activeDocCamera3D(p.target.Doc)
+	}
+	if s3 := p.target.Scene3D; s3 != nil && s3.Doc != nil {
+		return p.activeDocCamera3D(s3.Doc)
+	}
+	return scene3d.Camera{}, false
+}
+
 func (p *TimelinePlayer) reset3D() {
 	for id, initTr := range p.initNodes3D {
 		if n := p.nodes3D[id]; n != nil {
@@ -1248,6 +1285,11 @@ func (p *TimelinePlayer) trackObject3D(id string) {
 	}
 	if o != nil && p.initObjects[id] == nil {
 		p.initObjects[id] = snapshotObjectDoc(o)
+	}
+	if p.initObjects[id] == nil {
+		if c := p.cameras3D[id]; c != nil {
+			p.initObjects[id] = &objectSnapshot{camera: c.Doc.Clone()}
+		}
 	}
 }
 

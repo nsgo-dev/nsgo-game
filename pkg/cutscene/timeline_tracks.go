@@ -48,6 +48,7 @@ type objectSnapshot struct {
 	spriteFrame        string
 	hasSprite          bool
 	components         map[string]map[string]any
+	camera             *sceneformat.Camera3DDoc
 	touchedByAnimation bool
 	touchedByActivate  bool
 	light              *sceneformat.LightDoc
@@ -127,6 +128,9 @@ func snapshotObjectDoc(o *sceneformat.ObjectDoc) *objectSnapshot {
 		alpha:    cloneFloat32PtrCopy(o.Alpha),
 		effAlpha: o.EffectiveAlpha(),
 	}
+	if o.Camera != nil {
+		snap.camera = o.Camera.Clone()
+	}
 	if o.Sprite != nil {
 		snap.hasSprite = true
 		snap.spriteFrame = o.Sprite.Frame
@@ -169,7 +173,15 @@ func (p *TimelinePlayer) snapshotComponentField(id, comp, field string) {
 func (p *TimelinePlayer) restoreObjectSnapshot(id string) {
 	o := p.docObjects[id]
 	snap := p.initObjects[id]
-	if o == nil || snap == nil {
+	if snap == nil {
+		return
+	}
+	if o == nil {
+		if snap.camera != nil {
+			if c := p.cameras3D[id]; c != nil {
+				c.Doc = *snap.camera.Clone()
+			}
+		}
 		return
 	}
 	o.X = snap.x
@@ -201,6 +213,12 @@ func (p *TimelinePlayer) restoreObjectSnapshot(id string) {
 			for k, v := range fields {
 				cm[k] = v
 			}
+		}
+	}
+	if snap.camera != nil {
+		o.Camera = snap.camera.Clone()
+		if c := p.cameras3D[id]; c != nil {
+			c.Doc = *snap.camera.Clone()
 		}
 	}
 	if bo := p.builtObjects[id]; bo != nil {
@@ -398,6 +416,12 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 							}
 						}
 						continue
+					}
+					if strings.HasPrefix(atr.Property, "camera.") {
+						if err := p.validateCameraAnimation(objID, atr, ti, ci, ai); err != nil {
+							return err
+						}
+						p.hasCameraAnimation = true
 					}
 					if comp, field, isComp := strings.Cut(atr.Property, "."); isComp && atr.Property != "sprite.frame" {
 						p.snapshotComponentField(objID, comp, field)
@@ -774,6 +798,9 @@ func blendFloat32(base float32, target float64, weight float64) float32 {
 
 func (p *TimelinePlayer) applyAnimNumeric(id, property string, val, weight float64, additive bool) bool {
 	o := p.docObjects[id]
+	if strings.HasPrefix(property, "camera.") && oCameraDoc(p, id) != nil {
+		return p.applyCameraAnimNumeric(id, property, val, weight)
+	}
 	if o == nil {
 		return false
 	}
@@ -999,6 +1026,104 @@ func lightTrackProblem(o *sceneformat.ObjectDoc, tr *resource.Track) string {
 		}
 	}
 	return ""
+}
+
+func (p *TimelinePlayer) validateCameraAnimation(id string, tr *resource.Track, ti, ci, ai int) error {
+	cam := oCameraDoc(p, id)
+	if cam == nil {
+		if o := p.docObjects[id]; o != nil {
+			if cm, ok := o.Components["camera"].(map[string]any); ok {
+				if _, exists := cm[strings.TrimPrefix(tr.Property, "camera.")]; exists {
+					return nil
+				}
+			}
+		}
+		return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "property"), fmt.Sprintf("cutscene: animation track camera property %q requires a 3D camera", tr.Property))
+	}
+	field := strings.TrimPrefix(tr.Property, "camera.")
+	valid := field == "fov" || field == "orthoHeight" || field == "near" || field == "far"
+	if !valid {
+		return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "property"), fmt.Sprintf("cutscene: unsupported camera animation property %q (want camera.fov, camera.orthoHeight, camera.near or camera.far)", tr.Property))
+	}
+	if field == "fov" && cam.EffectiveProjection() == sceneformat.ProjectionOrthographic {
+		return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "property"), "cutscene: camera.fov requires a perspective camera")
+	}
+	if field == "orthoHeight" && cam.EffectiveProjection() != sceneformat.ProjectionOrthographic {
+		return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "property"), "cutscene: camera.orthoHeight requires an orthographic camera")
+	}
+	for ki, key := range tr.Keys {
+		v := key.Value
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value"), "cutscene: camera animation values must be finite")
+		}
+		if field == "fov" && (v <= 0 || v >= 180) {
+			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value"), "cutscene: camera.fov animation values must be in (0, 180)")
+		}
+		if field == "orthoHeight" && v <= 0 {
+			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value"), "cutscene: camera.orthoHeight animation values must be positive")
+		}
+		if field == "near" && v <= 0 {
+			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value"), "cutscene: camera.near animation values must be positive")
+		}
+	}
+	return nil
+}
+
+func oCameraDoc(p *TimelinePlayer, id string) *sceneformat.Camera3DDoc {
+	if o := p.docObjects[id]; o != nil && o.Camera != nil {
+		return o.Camera
+	}
+	if c := p.cameras3D[id]; c != nil {
+		return &c.Doc
+	}
+	return nil
+}
+
+func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight float64) bool {
+	cam := oCameraDoc(p, id)
+	if cam == nil {
+		return false
+	}
+	field := strings.TrimPrefix(property, "camera.")
+	var cur float32
+	switch field {
+	case "fov":
+		cur = cam.EffectiveFOV()
+	case "orthoHeight":
+		cur = cam.EffectiveOrthoHeight()
+	case "near":
+		cur = cam.EffectiveNear()
+	case "far":
+		cur = cam.EffectiveFar()
+	default:
+		return false
+	}
+	v := blendFloat32(cur, val, weight)
+	switch field {
+	case "fov":
+		v = min(max(v, 0.001), 179.999)
+		cam.FOV = &v
+	case "orthoHeight":
+		v = max(v, 0.001)
+		cam.OrthoHeight = &v
+	case "near":
+		v = max(v, 0.001)
+		cam.Near = &v
+		if cam.Far != nil && *cam.Far <= v {
+			far := v + 0.001
+			cam.Far = &far
+		}
+	case "far":
+		near := cam.EffectiveNear()
+		v = max(v, near+0.001)
+		cam.Far = &v
+	}
+	if o := p.docObjects[id]; o != nil && o.Camera != nil {
+		if c := p.cameras3D[id]; c != nil {
+			c.Doc = *o.Camera.Clone()
+		}
+	}
+	return true
 }
 
 func (p *TimelinePlayer) applyAnimFrame(id, property, frame string) bool {
