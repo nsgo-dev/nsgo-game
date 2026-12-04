@@ -883,8 +883,11 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 				return fieldErr(at(ep, "ssao", name), "sceneformat: ssao %s %v must be finite and non-negative", name, value)
 			}
 		}
-		if env.SSAO.Samples < 0 {
-			return fieldErr(at(ep, "ssao", "samples"), "sceneformat: ssao samples must be non-negative")
+		if env.SSAO.Samples != 0 && (env.SSAO.Samples < 4 || env.SSAO.Samples > 16) {
+			return fieldErr(at(ep, "ssao", "samples"), "sceneformat: ssao samples must be 0 or in [4, 16]")
+		}
+		if env.SSAO.Intensity > 4 {
+			return fieldErr(at(ep, "ssao", "intensity"), "sceneformat: ssao intensity %v must be in [0, 4]", env.SSAO.Intensity)
 		}
 	}
 	if env.Antialiasing != "" && !slices.Contains([]string{"none", "fxaa", "msaa2x", "msaa4x"}, env.Antialiasing) {

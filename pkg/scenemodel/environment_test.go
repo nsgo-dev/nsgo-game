@@ -628,3 +628,22 @@ func TestEnvironmentRequiresToneMapPass(t *testing.T) {
 		t.Error("environment.adjustments not detected")
 	}
 }
+
+func TestBuildEnvironmentSSAOAndQuality(t *testing.T) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Environment: &sceneformat.EnvironmentDoc{SSAO: &sceneformat.SSAODoc{Radius: 0.8, Intensity: 2, Samples: 8}}}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !built.Environment.HasSSAO || built.Environment.SSAO.Radius != 0.8 || built.Environment.SSAO.Intensity != 2 || built.Environment.SSAO.SampleCount != 8 {
+		t.Fatalf("SSAO = %+v, enabled=%v", built.Environment.SSAO, built.Environment.HasSSAO)
+	}
+	low := built.Environment.ForQuality(quality.DefaultPreset(quality.Low))
+	if low.HasSSAO {
+		t.Fatal("low quality kept SSAO")
+	}
+	high := built.Environment.ForQuality(quality.DefaultPreset(quality.High))
+	if !high.HasSSAO {
+		t.Fatal("high quality disabled SSAO")
+	}
+}

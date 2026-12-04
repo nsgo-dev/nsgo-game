@@ -220,6 +220,8 @@ pass.End()
 
 `RenderImageOptions.Region` renders only one rectangle of the `Width x Height` frame, in its pixels. `RenderImage` builds the camera for the full frame's aspect, sets `Projection.Region` to the rectangle divided by the frame size, and allocates the software target at the region's size, so only the region's pixels are rasterized; the returned image has bounds `image.Rect(0, 0, Region.Dx(), Region.Dy())`. Because the bounds are whole pixels, every sample lands where it does in the full frame, and LOD levels and shadows are chosen for the full frame, so a region matches the same rectangle of the full render within 1 per channel, with or without MSAA, and tiles stitch without seams. The zero rectangle renders the whole frame; any other rectangle must be non-empty and lie inside the frame, or `RenderImage` returns an error and renders nothing.
 
+`Environment.SSAO` and `HasSSAO` resolve `environment.ssao` using `render3d.DefaultSSAOConfig`; quality presets with effects disabled turn it off. The renderer depth prepass integration is still a follow-up.
+
 ### Shadow settings
 
 `RendererOptions.ShadowResolution` sets the width and height in texels of the directional and spot shadow maps (0 is `scenemodel.DefaultShadowResolution`, 512) and `RendererOptions.PointShadowResolution` those of each of a point shadow map's six faces (0 is `scenemodel.DefaultPointShadowResolution`, 256). A non-zero value must be a power of two in `[render3d.MinShadowResolution, render3d.MaxShadowResolution]` (16 to 8192), or `NewRenderer` returns an error. `RenderStats.TextureBytes` counts the maps at their real size.
