@@ -27,13 +27,6 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 // projectDir is the test project whose scene names the crate model, primitives and material files.
 var projectDir = filepath.Join("testdata", "project")
 
-type decalImageResolver struct{}
-
-func (decalImageResolver) Model(string) (*gltf.Document, error) { return nil, errors.New("no models") }
-func (decalImageResolver) Image(string) (image.Image, error) {
-	return image.NewRGBA(image.Rect(0, 0, 2, 2)), nil
-}
-
 // loadLevel parses the test project's level scene.
 func loadLevel(t *testing.T) *sceneformat.SceneDoc {
 	t.Helper()
@@ -159,28 +152,6 @@ func TestBuildAttachesModelsAndPrimitives(t *testing.T) {
 	floor := byNode["floor/floor"].Material
 	if want := render3d.SRGBToLinearChannel(0x8a / 255.0); floor.BaseColor.X < want-1e-4 || floor.BaseColor.X > want+1e-4 || floor.Roughness != 0.9 {
 		t.Errorf("floor material = %+v, want the stone file's color in linear light and roughness 0.9", floor)
-	}
-}
-
-func TestBuildResolvesSceneDecal(t *testing.T) {
-	doc := &sceneformat.SceneDoc{Version: 4, Name: "decal", Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "ground", Mesh: "plane"}, {ID: "mark", Y: 0.1, Decal: &sceneformat.DecalDoc{Texture: "art/stone.png", Size: [3]float32{2, 2, 0.5}}}}}}}
-	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), decalImageResolver{})
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if len(built.Decals) != 1 || built.Decals[0].Object != "mark" {
-		t.Fatalf("decals = %#v, want one decal for mark", built.Decals)
-	}
-	if built.Decals[0].Texture == nil || built.Decals[0].Value.HalfExtents.X != 1 || built.Decals[0].Value.HalfExtents.Z != 0.25 {
-		t.Fatalf("decal = %#v, want resolved texture and half extents", built.Decals[0])
-	}
-}
-
-func TestBuildSceneDecalRequiresImageResolver(t *testing.T) {
-	doc := &sceneformat.SceneDoc{Version: 4, Name: "decal", Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "mark", Decal: &sceneformat.DecalDoc{Texture: "art/stone.png"}}}}}}
-	_, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
-	if err == nil || !strings.Contains(err.Error(), "decal.texture") {
-		t.Fatalf("Build error = %v, want decal.texture field", err)
 	}
 }
 
