@@ -272,6 +272,18 @@
             "mesh"
           ]
         },
+        "bevel": {
+          "description": "Bevel is the radius a box's 12 edges and 8 corners are rounded with; 0 keeps the sharp box. It must be finite, non-negative and less than half of every size component, and is valid only on shape box.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "bevelSegments": {
+          "description": "BevelSegments is the number of segments across each rounded edge of a box with a positive bevel; 0 uses 4, values above 8 are clamped to 8, and 1 gives a flat 45-degree chamfer. Valid only on shape box.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
         "size": {
           "description": "Size is a box's or plane's width, height and depth; each must be positive for those shapes and finite and non-negative otherwise.",
           "type": "array",
