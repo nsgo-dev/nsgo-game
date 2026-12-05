@@ -58,7 +58,8 @@ layers:
 `scenemodel.Build` 会自动填充 `DrawItem.LODs` 并提取遮挡体几何体，使 YAML 编写的 3D 关卡无需编写 Go 胶水代码即可同时获得细节层次切换与软件遮挡剔除：
 
 - **节点/网格命名约定**：拥有相同基础名并带有 `_LOD1`、`_LOD2`……后缀的同级 glTF 节点或网格（由 `gltf.ParseLODNodeName` 解析，不区分大小写，并忽略 Blender 的 `.001` 后缀）会自动与基础（`_LOD0` 或无后缀）网格配对。未显式配置阈值时使用 `scenemodel.DefaultLODScreenRatio`（`0.25`、`0.10`、`0.04`、`0.015`，最粗糙一级为 `0`）。
-- **导入附属文件（`*.import.yaml`）**：当解析器实现 `ImportSettingsResolver`（`scenemodel.Assets` 已实现）时，`Build` 会读取 `<模型>.import.yaml`（`importsettings.Model.LODs` 与 `LODHysteresis`）。每条 LOD 记录可指定 `minScreenRatio`（投影包围球直径与视口高度之比）和/或 `maxDistance`，也可使用 `ratio`（以及可选的 `maxError`）通过网格简化生成几何体，既可覆盖命名约定发现的 `_LODn` 阈值，也可显式指向同模型内的 `node`/`mesh` 或独立的 `.gltf`/`.glb` `model` 文件。
+- **导入附属文件（`*.import.yaml`）**：当解析器实现 `ImportSettingsResolver`（`scenemodel.Assets` 已实现）时，`Build` 会读取 `<模型>.import.yaml`（`importsettings.Model.LODs` 与 `LODHysteresis`）。每条 LOD 记录可指定 `minScreenRatio`（投影包围球直径与视口高度之比）和/或 `maxDistance`，既可覆盖命名约定发现的 `_LODn` 阈值，也可显式指向同模型内的 `node`/`mesh` 或独立的 `.gltf`/`.glb` `model` 文件。
+- **生成的细节层级（预留）**：`lods[0]` 之后的 LOD 记录可设置取值在 (0, 1) 的 `ratio`（简化后保留 LOD 0 三角形的比例）以及可选的 `maxError` 误差上限。`ratio` 不能与 `model`、`node` 或 `mesh` 同时使用，且各生成层级的 ratio 必须逐级递减。导入附属文件会校验这些字段，但网格简化尚未实现，因此当模型的附属文件设置了 `ratio` 时，`Build` 会报错拒绝（#3211）。
 - **遮挡体**：带有 `occluder` 的对象会生成 `Built.Occluders`。可调用 `Built.AppendOccluders(dst)` 或 `Built.RasterizeOccluders(buf, viewProj)` 直接供给 `render3d.OcclusionBuffer`；`scenemodel.Renderer` 在 `Prepare` 中会自动把 `Built.Occluders` 光栅化到内部 `render3d.OcclusionBuffer`（除非设置了 `RendererOptions.DisableOcclusion`），并通过 `Renderer.Plan()` 暴露包含 `Stats.Occluded` 的 `render3d.RenderPlan`。
 
 ## 构建
