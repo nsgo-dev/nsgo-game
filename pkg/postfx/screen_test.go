@@ -58,6 +58,7 @@ var (
 	vignetteUniforms = core.Uniforms{"Strength": 0.9, "Radius": 0.35, "Softness": 0.6, "Color": core.RGB(0x100820)}
 	flashUniforms    = core.Uniforms{"Amount": 0.4, "Color": core.RGB(0xffffff)}
 	shakeUniforms    = core.Uniforms{"Amplitude": 3, "Time": 0.05, "Frequency": 12, "Phase": []float64{0.3, 1.7, 2.9, 4.1}}
+	lensUniforms     = core.Uniforms{"K1": 0.3, "K2": 0.1, "Scale": 1.4}
 )
 
 func TestEachEffectDrawsItsReferencePicture(t *testing.T) {
@@ -69,6 +70,7 @@ func TestEachEffectDrawsItsReferencePicture(t *testing.T) {
 		{"vignette", []postfx.Effect{postfx.VignetteEffect()}, []core.Uniforms{vignetteUniforms}},
 		{"flash", []postfx.Effect{postfx.FlashEffect()}, []core.Uniforms{flashUniforms}},
 		{"shake", []postfx.Effect{postfx.ShakeEffect()}, []core.Uniforms{shakeUniforms}},
+		{"lens-distortion", []postfx.Effect{postfx.LensDistortionEffect()}, []core.Uniforms{lensUniforms}},
 		{"shake-vignette-flash", []postfx.Effect{postfx.ShakeEffect(), postfx.VignetteEffect(), postfx.FlashEffect()}, []core.Uniforms{shakeUniforms, vignetteUniforms, flashUniforms}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
