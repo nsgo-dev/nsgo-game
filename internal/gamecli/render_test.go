@@ -1,11 +1,18 @@
 package gamecli
 
 import (
+	"bytes"
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 )
 
 const renderTestScene = `version: 4
@@ -114,5 +121,143 @@ func TestRenderUnknownCamera(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "x.png")); !os.IsNotExist(err) {
 		t.Fatalf("x.png stat err = %v, want not written", err)
+	}
+}
+
+// renderTestPan swings the camera around the box while it keeps looking at it, so every frame of a sequence sees the box from another side.
+const renderTestPan = `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: camera
+    clips:
+      - start: 0s
+        duration: 1s
+        easing: linear
+        action: move
+        fromPos: [0, 2, 4]
+        fromLookAt: [0, 0.5, 0]
+        toPos: [4, 2, 0]
+        toLookAt: [0, 0.5, 0]
+`
+
+func writeRenderTimeline(t *testing.T, dir, name, text string) string {
+	t.Helper()
+	path := filepath.Join(dir, "cutscenes", name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRenderTimelineWritesSequence(t *testing.T) {
+	dir := writeRenderProject(t)
+	timeline := writeRenderTimeline(t, dir, "pan.cutscene.yaml", renderTestPan)
+	scene := filepath.Join(dir, "scenes", "level.scene.yaml")
+	builds := 0
+	defer func(build func(*sceneformat.SceneDoc, *scene3d.Node, scenemodel.ModelResolver) (*scenemodel.Built, error)) {
+		renderBuild = build
+	}(renderBuild)
+	renderBuild = func(doc *sceneformat.SceneDoc, root *scene3d.Node, assets scenemodel.ModelResolver) (*scenemodel.Built, error) {
+		builds++
+		return scenemodel.Build(doc, root, assets)
+	}
+
+	const fps, frames = 4, 4
+	a, stdout, stderr := newTestApp(t)
+	if code := run([]string{"render", "-in", dir, "-size", "32x24", "-timeline", timeline, "-fps", "4", "-frames", "4", "-out", "frames", scene}, a); code != 0 {
+		t.Fatalf("render exit %d (stderr: %s)", code, stderr.String())
+	}
+	if builds != 1 {
+		t.Fatalf("the sequence built the scene %d times, want once", builds)
+	}
+	out := filepath.Join(dir, "frames")
+	if !strings.Contains(stdout.String(), out+": 4 frames at 32x24") {
+		t.Errorf("stdout = %q, want the output directory and frame count", stdout.String())
+	}
+	data, err := os.ReadFile(filepath.Join(out, "movie.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := gamedebug.ParseMovieManifest(data)
+	if err != nil {
+		t.Fatalf("ParseMovieManifest: %v", err)
+	}
+	if m.FPS != fps || m.Frames != frames || m.Size.Width != 32 || m.Size.Height != 24 {
+		t.Fatalf("movie.yaml = %+v, want %d frames at %d fps and 32x24", m, frames, fps)
+	}
+	pngs := make([][]byte, frames+1)
+	for k := 1; k <= frames; k++ {
+		if pngs[k], err = os.ReadFile(filepath.Join(out, fmt.Sprintf("frame-%06d.png", k))); err != nil {
+			t.Fatal(err)
+		}
+		if k > 1 && bytes.Equal(pngs[k], pngs[k-1]) {
+			t.Errorf("frame %d equals frame %d, want the camera track to move the view", k, k-1)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(out, fmt.Sprintf("frame-%06d.png", frames+1))); !os.IsNotExist(err) {
+		t.Fatalf("frame %d stat err = %v, want only %d frames", frames+1, err, frames)
+	}
+
+	// Frame k is posed at k/fps, so it is byte-identical to a single -time render at that time, written as a fraction or in seconds.
+	for k, at := range map[int]string{1: "1/4", 2: "0.5", 4: "4/4"} {
+		a, _, stderr := newTestApp(t)
+		single := fmt.Sprintf("single-%d.png", k)
+		if code := run([]string{"render", "-in", dir, "-size", "32x24", "-timeline", timeline, "-time", at, "-out", single, scene}, a); code != 0 {
+			t.Fatalf("render -time %s exit %d (stderr: %s)", at, code, stderr.String())
+		}
+		got, err := os.ReadFile(filepath.Join(dir, single))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, pngs[k]) {
+			t.Errorf("-time %s differs from frame %d of the sequence", at, k)
+		}
+	}
+	if builds != 4 {
+		t.Fatalf("builds = %d after three single renders, want one per run", builds)
+	}
+}
+
+func TestRenderTimelineRejectsInvalidFlags(t *testing.T) {
+	dir := writeRenderProject(t)
+	timeline := writeRenderTimeline(t, dir, "pan.cutscene.yaml", renderTestPan)
+	video := writeRenderTimeline(t, dir, "intro.cutscene.yaml", "version: 1\nsource: asset:intro.mp4\n")
+	outside := filepath.Join(t.TempDir(), "pan.cutscene.yaml")
+	if err := os.WriteFile(outside, []byte(renderTestPan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scene := filepath.Join(dir, "scenes", "level.scene.yaml")
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"time without timeline", []string{"-time", "1"}, 2, "need -timeline"},
+		{"frames without timeline", []string{"-fps", "24", "-frames", "2", "-out", "f"}, 2, "need -timeline"},
+		{"bad time", []string{"-timeline", timeline, "-time", "soon"}, 2, "invalid time"},
+		{"negative time", []string{"-timeline", timeline, "-time", "-1"}, 2, "invalid time"},
+		{"zero denominator", []string{"-timeline", timeline, "-time", "1/0"}, 2, "invalid time"},
+		{"frames without fps", []string{"-timeline", timeline, "-frames", "2", "-out", "f"}, 2, "positive -fps"},
+		{"fps without frames", []string{"-timeline", timeline, "-fps", "24"}, 2, "-fps needs -frames"},
+		{"time with frames", []string{"-timeline", timeline, "-time", "1", "-fps", "24", "-frames", "2", "-out", "f"}, 2, "pass one or the other"},
+		{"frames without out", []string{"-timeline", timeline, "-fps", "24", "-frames", "2"}, 2, "-frames needs -out"},
+		{"video cutscene", []string{"-timeline", video}, 2, "want kind: timeline"},
+		{"timeline outside project", []string{"-timeline", outside}, 1, "is not inside the project directory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, stderr := newTestApp(t)
+			args := append(append([]string{"render", "-in", dir, "-size", "16x16"}, tc.args...), scene)
+			if code := run(args, a); code != tc.code {
+				t.Fatalf("render exit %d, want %d (stderr: %s)", code, tc.code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), tc.want)
+			}
+		})
 	}
 }

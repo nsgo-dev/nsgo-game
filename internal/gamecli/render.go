@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -26,17 +27,20 @@ var renderCommand = &command{
 	complete: map[string]completion{"": filePaths},
 }
 
+// renderBuild builds the scene a timeline render poses; tests replace it to count builds.
+var renderBuild = scenemodel.Build
+
 func defineRender(a *app, fs *flag.FlagSet) func() error {
 	inArg := inFlag(fs, "", "project directory from which the scene's paths start")
-	outArg := outFlag(fs, "render.png", "PNG file to write")
+	outArg := outFlag(fs, "render.png", "PNG file to write, or the directory a -frames sequence is written into")
 	sizeArg := fs.String("size", "1280x720", "output size in pixels as WxH")
 	cameraArg := fs.String("camera", "", "camera object ID")
 	shadingArg := fs.String("shading", "lit", "shading mode: lit or unlit")
 	msaaArg := fs.Int("msaa", 1, "software renderer sample count")
-	timelineArg := fs.String("timeline", "", "timeline cutscene file to pose before rendering")
-	timeArg := fs.String("time", "0", "timeline position to render in seconds")
-	fpsArg := fs.Int("fps", 0, "timeline frame rate when writing a sequence")
-	framesArg := fs.Int("frames", 0, "number of timeline frames to write")
+	timelineArg := fs.String("timeline", "", "timeline cutscene file that poses the scene")
+	timeArg := fs.String("time", "", "timeline position to render, in seconds or as a fraction such as 3/24")
+	fpsArg := fs.Int("fps", 0, "frame rate of a -frames sequence")
+	framesArg := fs.Int("frames", 0, "number of timeline frames to write; frame k is posed at k/fps seconds")
 	return func() error {
 		if fs.NArg() != 1 {
 			return usagef("expected one scene file, got %d arguments", fs.NArg())
@@ -64,6 +68,32 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		if *msaaArg != 1 && *msaaArg != 4 {
 			return usagef("msaa must be 1 or 4")
 		}
+		outSet := false
+		fs.Visit(func(f *flag.Flag) { outSet = outSet || f.Name == "out" })
+		var at time.Duration
+		if *timelineArg == "" {
+			if *timeArg != "" || *fpsArg != 0 || *framesArg != 0 {
+				return usagef("-time, -fps and -frames need -timeline")
+			}
+		} else {
+			switch {
+			case *framesArg < 0:
+				return usagef("-frames must be positive")
+			case *framesArg > 0 && *timeArg != "":
+				return usagef("-time renders one frame; -frames poses frame k at k/fps, so pass one or the other")
+			case *framesArg > 0 && *fpsArg <= 0:
+				return usagef("-frames needs a positive -fps")
+			case *framesArg == 0 && *fpsArg != 0:
+				return usagef("-fps needs -frames")
+			case *framesArg > 0 && !outSet:
+				return usagef("-frames needs -out naming the directory to write the frames into")
+			}
+			if *timeArg != "" {
+				if at, err = parseRenderTime(*timeArg); err != nil {
+					return err
+				}
+			}
+		}
 		dir, err := projectDir(*inArg)
 		if err != nil {
 			return err
@@ -84,25 +114,15 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
 		}
-		assets := scenemodel.NewAssets(os.DirFS(dir))
-		scene := scene3d.NewScene()
-		built, err := scenemodel.Build(resolved, scene.Root(), assets)
-		if err != nil {
-			return fmt.Errorf("%s: %w", rel, err)
+		out := *outArg
+		if !filepath.IsAbs(out) {
+			out = filepath.Join(dir, out)
 		}
-		renderer, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: width, Height: height, CameraID: *cameraArg, Shading: shading, MSAA: *msaaArg})
-		if err != nil {
-			return fmt.Errorf("%s: %w", rel, err)
-		}
-		defer renderer.Close()
-		if *timelineArg == "" && *fpsArg == 0 && *framesArg == 0 && strings.TrimSpace(*timeArg) == "0" {
-			img, err := renderer.Render("")
+		opts := scenemodel.RenderImageOptions{Width: width, Height: height, CameraID: *cameraArg, Shading: shading, MSAA: *msaaArg}
+		if *timelineArg == "" {
+			img, err := scenemodel.RenderImage(resolved, scenemodel.NewAssets(os.DirFS(dir)), opts)
 			if err != nil {
 				return fmt.Errorf("%s: %w", rel, err)
-			}
-			out := *outArg
-			if !filepath.IsAbs(out) {
-				out = filepath.Join(dir, out)
 			}
 			if err := writeRenderPNG(out, img); err != nil {
 				return err
@@ -110,39 +130,63 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 			fmt.Fprintf(a.stdout, "%s: %dx%d\n", out, width, height)
 			return nil
 		}
-		if *timelineArg == "" {
-			return usagef("-time, -fps and -frames require -timeline")
+
+		timelineRel, err := projectPath(dir, *timelineArg)
+		if err != nil {
+			return err
 		}
-		timeSeconds, err := strconv.ParseFloat(strings.TrimSpace(*timeArg), 64)
-		if err != nil || timeSeconds < 0 {
-			return usagef("invalid time %q, want non-negative seconds", *timeArg)
-		}
-		timelineTime := time.Duration(timeSeconds * float64(time.Second))
-		timelineData, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(*timelineArg)))
+		timelineData, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(timelineRel)))
 		if err != nil {
 			return err
 		}
 		c, err := cutscene.Parse(timelineData)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", timelineRel, err)
 		}
 		if c.EffectiveKind() != cutscene.KindTimeline {
-			return usagef("timeline file must be a timeline cutscene")
+			return usagef("%s is a %s cutscene, want kind: timeline", timelineRel, c.EffectiveKind())
 		}
-		target := cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: resolved}, FS: os.DirFS(dir)}
-		player, err := cutscene.NewTimelinePlayer(c, target)
+		built, err := renderBuild(resolved, scene3d.NewScene().Root(), scenemodel.NewAssets(os.DirFS(dir)))
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", rel, err)
 		}
-		if *framesArg == 0 {
-			player.Seek(timelineTime)
-			img, err := renderer.Render("")
-			if err != nil {
-				return err
+		renderer, err := scenemodel.NewImageRenderer(built, opts)
+		if err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
+		}
+		defer renderer.Close()
+		player, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
+			Scene3D:      &cutscene.Scene3DTarget{Built: built, Doc: resolved, Aspect: float32(width) / float32(height)},
+			FS:           os.DirFS(dir),
+			CutscenePath: timelineRel,
+		})
+		if err != nil {
+			return fmt.Errorf("%s: %w", timelineRel, err)
+		}
+		// Camera tracks and blendOut pose the player's own camera rather than a scene node, so the frame is drawn from it unless -camera names a camera object; otherwise the camera is read from the built nodes the timeline has just posed.
+		timelineCamera := c.BlendOut > 0
+		for _, tr := range c.Tracks {
+			timelineCamera = timelineCamera || tr.Kind == cutscene.TrackCamera
+		}
+		timelineCamera = timelineCamera && *cameraArg == ""
+		renderAt := func(at time.Duration) (*image.RGBA, error) {
+			player.Seek(at)
+			if timelineCamera {
+				if cam, ok := player.Camera3D(); ok {
+					return renderer.Render(&cam)
+				}
 			}
-			out := *outArg
-			if !filepath.IsAbs(out) {
-				out = filepath.Join(dir, out)
+			cam, err := renderer.Camera()
+			if err != nil {
+				return nil, err
+			}
+			return renderer.Render(cam)
+		}
+
+		if *framesArg == 0 {
+			img, err := renderAt(at)
+			if err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
 			}
 			if err := writeRenderPNG(out, img); err != nil {
 				return err
@@ -150,27 +194,16 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 			fmt.Fprintf(a.stdout, "%s: %dx%d\n", out, width, height)
 			return nil
 		}
-		if *fpsArg <= 0 {
-			return usagef("-fps must be positive when writing frames")
-		}
-		if *framesArg < 1 {
-			return usagef("-frames must be positive")
-		}
-		outDir := *outArg
-		if !filepath.IsAbs(outDir) {
-			outDir = filepath.Join(dir, outDir)
-		}
-		if err := os.MkdirAll(outDir, 0o755); err != nil {
+		if err := os.MkdirAll(out, 0o755); err != nil {
 			return err
 		}
-		for i := 0; i < *framesArg; i++ {
-			player.Seek(time.Duration(i) * time.Second / time.Duration(*fpsArg))
-			img, err := renderer.Render("")
+		// Frame k is posed at k/fps, as gamedebug.RecordMovie writes frame k after stepping k frames, so it equals a -time k/fps render.
+		for k := 1; k <= *framesArg; k++ {
+			img, err := renderAt(renderFrameTime(int64(k), int64(*fpsArg)))
 			if err != nil {
-				return err
+				return fmt.Errorf("%s: frame %d: %w", rel, k, err)
 			}
-			name := filepath.Join(outDir, fmt.Sprintf("frame-%06d.png", i+1))
-			if err := writeRenderPNG(name, img); err != nil {
+			if err := writeRenderPNG(filepath.Join(out, fmt.Sprintf("frame-%06d.png", k)), img); err != nil {
 				return err
 			}
 		}
@@ -178,12 +211,35 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(outDir, "movie.yaml"), manifest, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(out, "movie.yaml"), manifest, 0o644); err != nil {
 			return err
 		}
-		fmt.Fprintf(a.stdout, "%s: %d frames\n", outDir, *framesArg)
+		fmt.Fprintf(a.stdout, "%s: %d frames at %dx%d\n", out, *framesArg, width, height)
 		return nil
 	}
+}
+
+// parseRenderTime parses -time as non-negative seconds ("1.5") or a fraction of seconds ("3/24"), rounding to the nearest nanosecond the same way renderFrameTime does.
+func parseRenderTime(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if num, den, ok := strings.Cut(s, "/"); ok {
+		n, errN := strconv.ParseInt(strings.TrimSpace(num), 10, 64)
+		d, errD := strconv.ParseInt(strings.TrimSpace(den), 10, 64)
+		if errN != nil || errD != nil || n < 0 || d <= 0 {
+			return 0, usagef("invalid time %q, want non-negative seconds or a fraction such as 3/24", s)
+		}
+		return renderFrameTime(n, d), nil
+	}
+	sec, err := strconv.ParseFloat(s, 64)
+	if err != nil || !(sec >= 0 && sec <= math.MaxInt64/float64(time.Second)) {
+		return 0, usagef("invalid time %q, want non-negative seconds or a fraction such as 3/24", s)
+	}
+	return time.Duration(math.Round(sec * float64(time.Second))), nil
+}
+
+// renderFrameTime returns n/d seconds rounded to the nearest nanosecond.
+func renderFrameTime(n, d int64) time.Duration {
+	return time.Duration(math.Round(float64(n) * float64(time.Second) / float64(d)))
 }
 
 func writeRenderPNG(path string, img image.Image) error {
@@ -194,6 +250,9 @@ func writeRenderPNG(path string, img image.Image) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return png.Encode(f, img)
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
