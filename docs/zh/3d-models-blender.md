@@ -269,6 +269,7 @@ gltf.ApplyMorphWeights(prim, weights, &morphed)
 ```
 
 - `ResolveWeights` 与 `ResolveWeightsInto` 按 glTF 2.0 优先级解析权重（`node.Weights` 覆盖 `mesh.Weights`；缺省时返回与图元变形目标数量一致的零值切片）。
+- `Mesh.TargetNames` 返回网格 `extras.targetNames` 中的目标名（Blender 导出器按形态键名写入），网格没有时返回 nil。场景对象的 [`morphWeights`](scenemodel.md) 按这些名字查找目标。
 - `SampleMorphWeights` 按每个关键帧解包 `N` 个目标权重（`CUBICSPLINE` 按 `[inTangent, value, outTangent]` 顺序解包每关键帧 `3 * N` 个浮点值），超出关键帧时间范围时钳制到首尾帧。
 - `EvaluateMorphTangents` 混合切线的 `XYZ` 增量并重新归一化，同时原样保留 `W` 手性符号，与 `EvaluateMorphPositions` 和 `EvaluateMorphNormals` 配套。
 - 如需在 NSGo `gpu.View` 中绘制带动画的变形网格，可将基础图元与变形目标上传到 `render3d.GPUMorphMesh`（见 [`render3d`](render3d.md#变形目标网格morphmeshgpumorphmesh)）。测试套件使用 Khronos `AnimatedMorphCube` 示例模型验证了完整动画播放与像素回读。
