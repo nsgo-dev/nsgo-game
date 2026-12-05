@@ -585,7 +585,7 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 		t.Errorf("ObjectOverride has %d fields, want %d", len(overrideKeys), ot.NumField()-len(notOverridable))
 	}
 
-	// Setting every override field changes every overridable field of a zero object. The 3D look fields exclude each other (a primitive, a model narrowed to a node or to a mesh, or a grid map), so each variant sets one valid combination of them, and together they set them all; modelLights and modelLightIntensity need model, so only the model variants set them. CSG excludes the others too, so only the variant whose look names csg sets it. Subdivide needs a primitive or CSG, so only those variants set it.
+	// Setting every override field changes every overridable field of a zero object. The 3D look fields exclude each other (a primitive, a model narrowed to a node or to a mesh, or a grid map), so each variant sets one valid combination of them, and together they set them all; modelLights and modelLightIntensity need model, so only the model variants set them. CSG excludes the others too, so only the variant whose look names csg sets it. Subdivide needs a primitive or CSG, so only those variants set it. Fur needs mesh or model, so only the variants that name one set it.
 	variants := []map[string]string{
 		{"mesh": "box", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "terrain": "", "grid": "", "subdivide": "set", "skin": "set", "modelLights": "false", "modelLightIntensity": ""},
 		{"mesh": "", "model": "m.glb", "modelNode": "n", "modelMesh": "", "gridMap": "", "terrain": "", "grid": ""},
@@ -678,6 +678,11 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 						e.Set(reflect.ValueOf(sceneformat.SmokeDomainDoc{Resolution: 16, StepRate: 24, Boundary: sceneformat.SmokeBoundaryOpen, Buoyancy: 1.0, Density: sceneformat.Float32(2), Color: "#9a9a9a"}))
 					case reflect.TypeFor[sceneformat.DecalDoc]():
 						e.Set(reflect.ValueOf(sceneformat.DecalDoc{Texture: "fx/decal.png", Size: [3]float32{1, 1, 1}}))
+					case reflect.TypeFor[sceneformat.FurDoc]():
+						if look["mesh"] == "" && look["model"] == "" {
+							continue
+						}
+						e.Set(reflect.ValueOf(sceneformat.FurDoc{Count: 3, Length: 0.1}))
 					case reflect.TypeFor[sceneformat.Particles3DRef]():
 						e.Set(reflect.ValueOf(sceneformat.Particles3DRef{File: "fx/smoke.particles3d.yaml"}))
 					case reflect.TypeFor[sceneformat.Label3DDoc]():
