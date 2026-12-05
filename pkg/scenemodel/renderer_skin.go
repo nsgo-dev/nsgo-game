@@ -55,3 +55,29 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) math3d.AABB {
 	}
 	return s.bounds
 }
+
+// poseSkinnedParts poses every visible skinned part for the frame before anything reads their bounds, so the directional shadow fit, culling and probe sampling all see the pose.
+func (r *Renderer) poseSkinnedParts(writeGPU bool) {
+	for _, hSlot := range r.activeHandles {
+		he := &r.handles[hSlot]
+		for pi := range he.parts {
+			pr := &he.parts[pi]
+			if pr.skin == nil {
+				continue
+			}
+			n := pr.drawable.Node
+			if n == nil || !n.EffectiveVisible() || !n.EffectiveEnabled() {
+				continue
+			}
+			r.poseSkinnedPart(pr, writeGPU)
+		}
+	}
+}
+
+// partBounds returns pr's mesh bounds in its drawable node's space: the posed bounds for a skinned part, which poseSkinnedParts has posed this frame.
+func partBounds(pr *partRecord) math3d.AABB {
+	if pr.skin != nil && pr.skin.valid {
+		return pr.skin.bounds
+	}
+	return pr.part.Mesh.Bounds()
+}

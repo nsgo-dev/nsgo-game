@@ -2244,6 +2244,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	if r.cam == nil || r.clustered == nil {
 		return render3d.RenderStats{}, errors.New("scenemodel: Prepare on a closed renderer")
 	}
+	r.poseSkinnedParts(writeGPU)
 	vpW, vpH := r.effectiveViewport()
 	camSSR := render3d.SSRConfigFromCamera(cam)
 	r.ssrCamProj = camSSR.ProjMatrix
@@ -2379,10 +2380,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 				pipeline |= mirroredPipeline
 				mirrored = true
 			}
-			bounds := p.Mesh.Bounds()
-			if pr.skin != nil {
-				bounds = r.poseSkinnedPart(pr, writeGPU)
-			}
+			bounds := partBounds(pr)
 			r.items = append(r.items, render3d.DrawItem{
 				ID:              uint64(hSlot)<<32 | uint64(uint32(pi)),
 				MeshID:          pr.meshSlot,
@@ -2465,7 +2463,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			}
 		}
 
-		worldCenter := world.TransformPoint(p.Mesh.Bounds().Center())
+		worldCenter := world.TransformPoint(partBounds(pr).Center())
 		blend := render3d.ProbeBlendResult{SkyWeight: 1}
 		var sh render3d.IrradianceSH
 		hasLPG := false

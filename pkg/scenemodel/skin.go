@@ -2,6 +2,7 @@ package scenemodel
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/nsgo-dev/game/pkg/anim3d"
 	"github.com/nsgo-dev/game/pkg/gltf"
@@ -62,6 +63,20 @@ func (s *Skin) JointMatrices(dst []math3d.Mat4, at *scene3d.Node) []math3d.Mat4 
 		dst = append(dst, inv.Mul(m))
 	}
 	return dst
+}
+
+// checkPartSkin reports why p cannot be skinned to s: a hand-filled PartSkin or Skin (#3258) that does not give every vertex its influences or holds a nil joint node.
+func checkPartSkin(s *Skin, p *Part) error {
+	n := len(p.Mesh.Positions)
+	if len(p.Skin.Joints) != n || len(p.Skin.Weights) != n {
+		return fmt.Errorf("skin has %d joint and %d weight entries for %d vertices", len(p.Skin.Joints), len(p.Skin.Weights), n)
+	}
+	for i, j := range s.Joints {
+		if j == nil {
+			return fmt.Errorf("skin %q joint %d has no node", s.Name, i)
+		}
+	}
+	return nil
 }
 
 // pendingSkin is a drawable of a skinned glTF node waiting for bindSkins.
@@ -196,4 +211,14 @@ func primitiveSkin(prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin,
 		ps.Weights[v] = render3d.NormalizeSkinWeights(prim.Weights0[s])
 	}
 	return ps, nil
+}
+
+// isJoint reports whether glTF node ni is a joint of one of doc's skins. Build makes a ModelNode that is a joint a child of the object's node, so posing it moves the skeleton and leaves the object's node where the scene file puts it.
+func isJoint(doc *gltf.Document, ni int) bool {
+	for si := range doc.Skins {
+		if slices.Contains(doc.Skins[si].Joints, ni) {
+			return true
+		}
+	}
+	return false
 }

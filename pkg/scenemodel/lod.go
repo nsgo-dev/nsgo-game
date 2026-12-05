@@ -75,6 +75,10 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 		return
 	}
 	for pi := range baseParts {
+		// A skinned part never has LODs: the coarser meshes are rigid and would not follow the joints.
+		if baseParts[pi].Skin != nil {
+			continue
+		}
 		lods := make([]PartLOD, 0, 1+len(coarseParts))
 		lods = append(lods, partLODEntry(baseParts[pi], ratios[0], dists[0]))
 		droppedCoarsest := false
@@ -444,7 +448,7 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 		if ni < 0 {
 			return &objectFieldError{field: "modelNode", err: fmt.Errorf("model %q has no node %q", o.Model, o.ModelNode)}
 		}
-		if err := g.nodeWithConsumed(ni, n, false, consumed, nil); err != nil {
+		if err := g.nodeWithConsumed(ni, n, isJoint(g.doc, ni), consumed, nil); err != nil {
 			return err
 		}
 		fallbackBase = g.doc.Nodes[ni].Name

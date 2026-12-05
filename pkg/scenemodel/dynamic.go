@@ -426,6 +426,10 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID)
 			skinned := p.Skin != nil && d.Skin != nil
 			if skinned {
+				if err := checkPartSkin(d.Skin, p); err != nil {
+					r.releaseMaterial(matSlot)
+					return rollback(fmt.Errorf("scenemodel: object %q drawable %d part %d: %w", d.Object, di, pi, err))
+				}
 				meshKeyVal = meshResKey{skinned: p}
 			}
 			meshSlot, meshPending, err := r.acquireMesh(d.Object, meshKeyVal, p.Mesh, ref, allowAsync)
@@ -1145,7 +1149,7 @@ func (r *Renderer) worldBounds() (math3d.AABB, bool) {
 				continue
 			}
 			world := n.WorldMatrix()
-			b := pr.part.Mesh.Bounds()
+			b := partBounds(pr)
 			if b.Empty() {
 				continue
 			}
