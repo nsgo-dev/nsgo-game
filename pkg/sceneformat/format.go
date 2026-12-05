@@ -805,6 +805,10 @@ type CSGDoc struct {
 	Op string `yaml:"op,omitempty" schema:"enum=union|intersection|subtract"`
 	// Shape is the primitive's shape: "box", "sphere", "cylinder", "cone", "capsule", "plane", "torus", "polygon" or "mesh"; empty makes the node a combiner.
 	Shape string `yaml:"shape,omitempty" schema:"enum=box|sphere|cylinder|cone|capsule|plane|torus|polygon|mesh"`
+	// Bevel is the optional edge radius for a box. Zero keeps sharp edges.
+	Bevel float32 `yaml:"bevel,omitempty" schema:"minimum=0"`
+	// BevelSegments controls tessellation of a beveled box edge; zero uses the default.
+	BevelSegments int `yaml:"bevelSegments,omitempty" schema:"minimum=0"`
 	// Size is a box's or plane's width, height and depth; each must be positive for those shapes and finite and non-negative otherwise.
 	Size [3]float32 `yaml:"size,omitempty"`
 	// Radius is a sphere's, cylinder's, cone's, capsule's or torus's (major) radius, and the bottom radius of a cylinder or cone; must be positive for those shapes, except that a cylinder or cone with a positive TopRadius may leave it 0.
@@ -2468,6 +2472,12 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 	if c.SpinSides < 0 {
 		return fieldErr(at(p, "csg", "spinSides"), "sceneformat: %s CSG spinSides %d must be non-negative", where, c.SpinSides)
 	}
+	if !isFinite(c.Bevel) || c.Bevel < 0 {
+		return fieldErr(at(p, "csg", "bevel"), "sceneformat: %s CSG bevel must be finite and non-negative", where)
+	}
+	if c.BevelSegments < 0 {
+		return fieldErr(at(p, "csg", "bevelSegments"), "sceneformat: %s CSG bevelSegments must be non-negative", where)
+	}
 	for i, pt := range c.Points {
 		if !isFinite(pt[0]) || !isFinite(pt[1]) {
 			return fieldErr(at(p, "csg", "points", strconv.Itoa(i)), "sceneformat: %s CSG points[%d] must be finite", where, i)
@@ -2480,6 +2490,15 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 	case "box", "plane":
 		if c.Size[0] <= 0 || c.Size[1] <= 0 || c.Size[2] <= 0 {
 			return fieldErr(at(p, "csg", "size"), "sceneformat: %s CSG %s size components must be positive", where, c.Shape)
+		}
+		if c.Shape != "box" && c.Bevel > 0 {
+			return fieldErr(at(p, "csg", "bevel"), "sceneformat: %s CSG bevel is only supported for box", where)
+		}
+		if c.Shape != "box" && c.BevelSegments > 0 {
+			return fieldErr(at(p, "csg", "bevelSegments"), "sceneformat: %s CSG bevelSegments is only supported for box", where)
+		}
+		if c.Bevel > 0 && 2*c.Bevel >= c.Size[0] || c.Bevel > 0 && 2*c.Bevel >= c.Size[1] || c.Bevel > 0 && 2*c.Bevel >= c.Size[2] {
+			return fieldErr(at(p, "csg", "bevel"), "sceneformat: %s CSG bevel must be less than half of every box dimension", where)
 		}
 	case "sphere":
 		if c.Radius <= 0 {

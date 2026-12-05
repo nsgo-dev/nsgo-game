@@ -477,7 +477,9 @@ func (b *builder) evalCSGNode(o *sceneformat.ObjectDoc, rel []string, inheritedM
 func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*csg.Solid, error) {
 	c := o.CSG
 	switch c.Shape {
-	case "box", "plane":
+	case "box":
+		return csg.RoundedBox(math3d.Vec3{X: c.Size[0], Y: c.Size[1], Z: c.Size[2]}, c.Bevel, c.BevelSegments)
+	case "plane":
 		return csg.Box(math3d.Vec3{X: c.Size[0], Y: c.Size[1], Z: c.Size[2]})
 	case "sphere":
 		return csg.Sphere(c.Radius, c.Segments, c.Rings)

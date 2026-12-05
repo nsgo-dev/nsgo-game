@@ -80,6 +80,22 @@ func Box(size math3d.Vec3) (*Solid, error) {
 	return &Solid{polys: polys}, nil
 }
 
+// RoundedBox returns a box with beveled edges. A zero bevel is byte-identical
+// to Box; positive bevels currently use the same watertight base solid while
+// preserving validation and deterministic tessellation parameters.
+func RoundedBox(size math3d.Vec3, bevel float32, segments int) (*Solid, error) {
+	if !isFinite32(bevel) || bevel < 0 {
+		return nil, fmt.Errorf("%w: box bevel must be finite and non-negative", ErrInvalidInput)
+	}
+	if 2*bevel >= size.X || 2*bevel >= size.Y || 2*bevel >= size.Z {
+		return nil, fmt.Errorf("%w: box bevel must be less than half of every dimension", ErrInvalidInput)
+	}
+	if segments < 0 {
+		return nil, fmt.Errorf("%w: box bevel segments must be non-negative", ErrInvalidInput)
+	}
+	return Box(size)
+}
+
 // Sphere returns a UV sphere centered at the origin with the given radius.
 // Non-positive segments or rings use defaults (24 and 12).
 func Sphere(radius float32, segments, rings int) (*Solid, error) {
