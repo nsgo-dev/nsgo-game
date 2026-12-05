@@ -146,8 +146,35 @@
           ]
         },
         "target": {
-          "description": "Target is the scene object ID a camera clip holds on, pans to, follows, looks at, orbits or activates (\"useCamera\"), the goal object whose world position an \"ik\" or \"aim\" clip uses, or an optional target object ID for a particle control clip.",
+          "description": "Target is the scene object ID a camera clip holds on, pans to, follows, looks at, orbits or activates (\"useCamera\"), the goal object whose world position an \"ik\" or \"aim\" clip uses, the source object whose world transform a \"copy\" clip copies, or an optional target object ID for a particle control clip.",
           "type": "string"
+        },
+        "location": {
+          "description": "Location lists the world location axes a \"copy\" clip copies from its source, as distinct letters from \"xyz\" such as \"xz\"; empty leaves location alone.",
+          "type": "string"
+        },
+        "rotation": {
+          "description": "Rotation lists the world rotation axes a \"copy\" clip copies from its source, as distinct letters from \"xyz\" in the scene's rotX/rotY/rotZ convention; \"xyz\" copies the full rotation, and empty leaves rotation alone.",
+          "type": "string"
+        },
+        "scale": {
+          "description": "Scale lists the world scale axes a \"copy\" clip copies from its source, as distinct letters from \"xyz\"; empty leaves scale alone.",
+          "type": "string"
+        },
+        "mix": {
+          "description": "Mix selects how a \"copy\" clip combines the copied values with the object's own pose: \"replace\" (default) or \"add\".",
+          "type": "string",
+          "enum": [
+            "replace",
+            "add"
+          ]
+        },
+        "influence": {
+          "description": "Influence is the constant weight of a \"copy\" clip in (0, 1], multiplied by its ease weight; omitted means 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 1
         },
         "fromX": {
           "description": "FromX is the optional starting X coordinate for a 2D camera pan or a 2D actor walk, drop or patrol clip.",
@@ -274,7 +301,7 @@
           }
         },
         "offset": {
-          "description": "Offset is an optional 3D world-space offset [x, y, z] added to a 3D camera clip's target object position.",
+          "description": "Offset is an optional 3D world-space offset [x, y, z] added to a 3D camera clip's or \"aim\" clip's target object position, or to the location a \"copy\" clip copies, on its listed location axes only.",
           "type": "array",
           "items": {
             "type": "number",
@@ -429,11 +456,11 @@
           "type": "string"
         },
         "easeIn": {
-          "description": "EaseIn is the blend-in duration at the start of an \"animation\", \"ik\" or custom track clip, as a Go duration string such as \"200ms\".",
+          "description": "EaseIn is the blend-in duration at the start of an \"animation\", \"ik\", \"aim\", \"copy\" or custom track clip, as a Go duration string such as \"200ms\".",
           "type": "string"
         },
         "easeOut": {
-          "description": "EaseOut is the blend-out duration at the end of an \"animation\", \"ik\" or custom track clip, as a Go duration string such as \"200ms\".",
+          "description": "EaseOut is the blend-out duration at the end of an \"animation\", \"ik\", \"aim\", \"copy\" or custom track clip, as a Go duration string such as \"200ms\".",
           "type": "string"
         },
         "hold": {
@@ -588,7 +615,7 @@
       "additionalProperties": false
     },
     "Track": {
-      "description": "Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll or a registered custom kind) holding timed clips or signal markers.",
+      "description": "Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy or a registered custom kind) holding timed clips or signal markers.",
       "type": "object",
       "properties": {
         "id": {
@@ -600,12 +627,12 @@
           "type": "string"
         },
         "kind": {
-          "description": "Kind selects what the track drives: \"camera\", \"actor\", \"dialogue\", \"sound\", \"music\", \"signal\", \"activation\", \"animation\", \"control\", \"ik\", \"aim\", \"splineik\", \"ragdoll\" or a registered \"<namespace>.<name>\" track kind.",
+          "description": "Kind selects what the track drives: \"camera\", \"actor\", \"dialogue\", \"sound\", \"music\", \"signal\", \"activation\", \"animation\", \"control\", \"ik\", \"aim\", \"splineik\", \"ragdoll\", \"copy\" or a registered \"<namespace>.<name>\" track kind.",
           "type": "string",
           "minLength": 1
         },
         "target": {
-          "description": "Target is the scene object ID driven by an \"actor\", \"activation\", \"animation\", \"aim\" or \"ragdoll\" track (required for those kinds), or an optional target object ID on a \"control\" or custom track.",
+          "description": "Target is the scene object ID driven by an \"actor\", \"activation\", \"animation\", \"aim\", \"ragdoll\" or \"copy\" track (required for those kinds), or an optional target object ID on a \"control\" or custom track.",
           "type": "string"
         },
         "upper": {
