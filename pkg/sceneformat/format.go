@@ -800,6 +800,12 @@ func (t *TilemapDoc) TileLayer(name string) *TileLayerDoc {
 }
 
 // CSGDoc describes one constructive-solid-geometry node or primitive (ObjectDoc.CSG). A combiner sets no Shape and combines its CSG children in order, starting from the first and applying each later child with that child's Op; a primitive sets Shape and has no children. A primitive whose parent is not a combiner is valid and is evaluated on its own as a root CSG object, with its Op ignored. Package scenemodel evaluates CSG subtrees with pkg/world3d/csg into meshes and optional physics3d.TriMeshCollider colliders.
+// CSGShellDoc describes a wall shell applied to a convex CSG primitive.
+type CSGShellDoc struct {
+	Thickness float32  `yaml:"thickness"`
+	Open      []string `yaml:"open,omitempty"`
+}
+
 type CSGDoc struct {
 	// Op is how this node combines with the CSG siblings before it in its parent combiner: "union", "intersection" or "subtract", default "union", on a combiner and a primitive alike. It has no effect on a CSG node that is not inside a combiner, nor on the first CSG child of a combiner, which starts the result; game check reports a value other than "union" in either place.
 	Op string `yaml:"op,omitempty" schema:"enum=union|intersection|subtract"`
@@ -843,6 +849,8 @@ type CSGDoc struct {
 	Joined bool `yaml:"joined,omitempty"`
 	// Mesh is the slash-separated project-relative path to a .gltf or .glb model for a "mesh" shape.
 	Mesh string `yaml:"mesh,omitempty"`
+	// Shell hollows a supported convex primitive.
+	Shell *CSGShellDoc `yaml:"shell,omitempty"`
 	// Collision asks the scene builder to generate a physics3d.TriMeshCollider for the combined geometry.
 	Collision bool `yaml:"collision,omitempty"`
 	// CollisionLayer is the optional physics layer bitmask for the generated collider; 0 uses the default layer.
@@ -2431,6 +2439,24 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 		return nil
 	}
 	c := o.CSG
+	if c.Shell != nil {
+		if c.Shape != "box" && c.Shape != "sphere" && c.Shape != "cylinder" && c.Shape != "cone" && c.Shape != "capsule" {
+			return fieldErr(at(p, "csg", "shell"), "sceneformat: %s CSG shell is only valid for box, sphere, cylinder, cone or capsule", where)
+		}
+		if !isFinite(c.Shell.Thickness) || c.Shell.Thickness <= 0 {
+			return fieldErr(at(p, "csg", "shell", "thickness"), "sceneformat: %s CSG shell thickness must be finite and positive", where)
+		}
+		seen := map[string]bool{}
+		for i, side := range c.Shell.Open {
+			if side != "top" && side != "bottom" {
+				return fieldErr(at(p, "csg", "shell", "open", strconv.Itoa(i)), "sceneformat: %s CSG shell open must be top or bottom", where)
+			}
+			if seen[side] {
+				return fieldErr(at(p, "csg", "shell", "open", strconv.Itoa(i)), "sceneformat: %s CSG shell open entries must be unique", where)
+			}
+			seen[side] = true
+		}
+	}
 	if c.Op != "" && c.Op != "union" && c.Op != "intersection" && c.Op != "subtract" {
 		return fieldErr(at(p, "csg", "op"), "sceneformat: %s CSG op %q must be union, intersection or subtract", where, c.Op)
 	}
