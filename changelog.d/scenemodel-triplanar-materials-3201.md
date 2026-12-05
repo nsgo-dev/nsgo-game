@@ -1,3 +1,3 @@
-### Changed
+### Added
 
-- `scenemodel`: carry `uv.triplanar` from material files into rendered materials (#3201).
+- `scenemodel`: `Material.Triplanar` carries a material file's `uv.triplanar`; `Renderer` does not draw it yet (#3201).
