@@ -903,19 +903,19 @@ func (l *LightmapDoc) EffectiveTexelScale() float32 {
 	return l.TexelScale
 }
 
-// DecalDoc places a projected texture on nearby geometry (ObjectDoc.Decal). Build resolves the texture and creates a scene3d decal. Normal is retained for future normal-map projection and is not sampled by the current renderer.
+// DecalDoc places a projected texture on nearby geometry (ObjectDoc.Decal). The box is centered on the object and projects along its local -Z; scenemodel.Build resolves the textures into a scenemodel.Decal that scenemodel.Renderer draws.
 type DecalDoc struct {
 	// Texture is the slash-separated path from the project root to the projected color texture. Required.
 	Texture string `yaml:"texture" schema:"required,minLength=1"`
-	// Normal is the slash-separated path from the project root to an optional normal map. It is resolved and retained by Build, but the current renderer does not sample it.
+	// Normal is the slash-separated path from the project root to an optional normal map. Build resolves it, but the renderer does not sample it yet.
 	Normal string `yaml:"normal,omitempty"`
-	// Size is the projection box's width, height and depth in local units; each must be finite and non-negative.
+	// Size is the projection box's width, height and depth in local units; each must be finite and non-negative, and 0 means 1.
 	Size [3]float32 `yaml:"size,omitempty"`
-	// Near and Far bound the projection along its depth; both must be finite and non-negative, and Near no greater than a non-zero Far.
+	// Near and Far bound the projection along its depth, measured from the box's front (+Z) face; both must be finite and non-negative, and Near less than the depth Far leaves.
 	Near float32 `yaml:"near,omitempty" schema:"minimum=0"`
-	// Far is the far end of the projection; 0 leaves it to the renderer.
+	// Far is the far end of the projection; 0 uses the full box depth.
 	Far float32 `yaml:"far,omitempty" schema:"minimum=0"`
-	// Layers is the bit mask of render layers the decal projects onto; 0 leaves it to the renderer.
+	// Layers is the bit mask of render layers whose geometry receives the decal; 0 means every layer.
 	Layers int `yaml:"layers,omitempty" schema:"minimum=0"`
 }
 

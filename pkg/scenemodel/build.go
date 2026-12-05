@@ -26,15 +26,41 @@ import (
 // AttachmentKey is the scene3d.Node attachment under which Build stores the *Drawable of each node that draws geometry, so code that holds a node, such as an editor's picking, can find what it draws with scene3d.AttachmentAs.
 const AttachmentKey = "scenemodel.drawable"
 
-// Decal is a scene decal resolved by Build. Value is the projection used by
-// scene3d, while Texture and Normal retain the source images for a renderer.
+// Decal is a scene object's projected texture, from ObjectDoc.Decal. Renderer projects Value onto the parts of every drawn receiver whose layer matches Value.LayerMask, placing the box from Node's current world transform, so game code moves a decal by moving Node and fades it through Value.Opacity or Value.Albedo.
 type Decal struct {
-	Node    *scene3d.Node
-	Object  string
-	Doc     sceneformat.DecalDoc
-	Value   scene3d.Decal
+	// Node is the scene object's node; the decal is not drawn while Node or an ancestor is hidden or disabled.
+	Node *scene3d.Node
+	// Object is the ID of the scene object that declares the decal.
+	Object string
+	// Doc is the decal record as the scene file wrote it.
+	Doc sceneformat.DecalDoc
+	// Value is the scene3d projection: its box is DecalDoc.Size (a zero component counts as 1) trimmed to DecalDoc.Near and DecalDoc.Far, and its LayerMask is DecalDoc.Layers, or scene3d.LayerAll when that is 0. Renderer overwrites Value.Transform and Value.TextureID.
+	Value scene3d.Decal
+	// Texture is the resolved DecalDoc.Texture image.
 	Texture image.Image
-	Normal  image.Image
+	// Normal is the resolved DecalDoc.Normal image, nil when the record names none. Renderer does not sample it yet.
+	Normal image.Image
+
+	// depthOffset is the box center's offset from Node along local Z, in Node's unscaled units, that Near and Far move it by.
+	depthOffset float32
+}
+
+// WorldTransform returns the transform Value's projection box takes from Node's current world transform: Node's, moved along its local Z so the box covers DecalDoc.Near to DecalDoc.Far.
+func (d *Decal) WorldTransform() math3d.Transform {
+	t := d.Node.WorldTransform()
+	if d.depthOffset == 0 {
+		return t
+	}
+	scaleZ := t.Scale.Z
+	if t.Scale == (math3d.Vec3{}) {
+		scaleZ = 1
+	}
+	rot := t.Rot
+	if rot.LenSq() < 1e-12 {
+		rot = math3d.QuatIdentity()
+	}
+	t.Pos = t.Pos.Add(rot.Norm().RotateVec3(math3d.Vec3{Z: d.depthOffset * scaleZ}))
+	return t
 }
 
 // Material is the surface a Part draws with, in glTF 2.0's metallic-roughness terms.
@@ -165,7 +191,7 @@ type Built struct {
 	LightmapSidecar *render3d.LightmapSidecarDoc
 	// FogVolumes are the scene's local analytic 3D fog volume objects in depth-first document order, linked to their scene3d nodes.
 	FogVolumes []*FogVolume
-	// Decals are the projected textures declared by scene objects, in document order.
+	// Decals are the projected textures declared by scene objects, in depth-first document order. Renderer draws the decals of the Built it was created with; it does not draw those of a Built passed to Renderer.Add, whose parts still receive decals.
 	Decals []*Decal
 	// Environment holds the resolved sky, ambient/IBL lighting, fog, tone mapping and exposure from SceneDoc.Environment.
 	Environment Environment
@@ -547,38 +573,50 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) e
 	return nil
 }
 
+// buildDecal resolves o's decal texture and normal map through the ImageResolver and records the projection in Built.Decals. The box spans DecalDoc.Size, centered on n, projecting along n's local -Z; Near and Far, measured from the box's front (+Z) face into it, trim that depth.
 func (b *builder) buildDecal(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
-	if o.Decal == nil {
+	doc := o.Decal
+	if doc == nil {
 		return nil
 	}
 	ir, ok := b.models.(ImageResolver)
 	if !ok {
 		return &objectFieldError{field: "decal.texture", err: fmt.Errorf("decal.texture requires a ModelResolver that is also an ImageResolver")}
 	}
-	texture, err := ir.Image(o.Decal.Texture)
+	if int64(doc.Layers) > math.MaxUint32 {
+		return &objectFieldError{field: "decal.layers", err: fmt.Errorf("decal.layers %d exceeds the 32 render layers", doc.Layers)}
+	}
+	size := doc.Size
+	for i := range size {
+		if size[i] == 0 {
+			size[i] = 1
+		}
+	}
+	far := size[2]
+	if doc.Far > 0 && doc.Far < far {
+		far = doc.Far
+	}
+	if doc.Near >= far {
+		return &objectFieldError{field: "decal.near", err: fmt.Errorf("decal.near %g leaves nothing of the projection depth %g", doc.Near, far)}
+	}
+	texture, err := ir.Image(doc.Texture)
 	if err != nil {
 		return &objectFieldError{field: "decal.texture", err: err}
 	}
 	var normal image.Image
-	if o.Decal.Normal != "" {
-		normal, err = ir.Image(o.Decal.Normal)
-		if err != nil {
+	if doc.Normal != "" {
+		if normal, err = ir.Image(doc.Normal); err != nil {
 			return &objectFieldError{field: "decal.normal", err: err}
 		}
 	}
-	v := scene3d.NewDecal()
-	v.Transform = n.WorldTransform()
-	v.HalfExtents = math3d.Vec3{X: o.Decal.Size[0] * 0.5, Y: o.Decal.Size[1] * 0.5, Z: o.Decal.Size[2] * 0.5}
-	if v.HalfExtents == (math3d.Vec3{}) {
-		v.HalfExtents = math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}
+	d := &Decal{Node: n, Object: o.ID, Doc: *doc, Texture: texture, Normal: normal, depthOffset: size[2]*0.5 - (doc.Near+far)*0.5}
+	d.Value = scene3d.NewDecal()
+	d.Value.HalfExtents = math3d.Vec3{X: size[0] * 0.5, Y: size[1] * 0.5, Z: (far - doc.Near) * 0.5}
+	if doc.Layers != 0 {
+		d.Value.LayerMask = uint32(doc.Layers)
 	}
-	if o.Decal.Far > 0 && o.Decal.Far < v.HalfExtents.Z*2 {
-		v.HalfExtents.Z = o.Decal.Far * 0.5
-	}
-	if o.Decal.Layers != 0 {
-		v.LayerMask = uint32(o.Decal.Layers)
-	}
-	b.built.Decals = append(b.built.Decals, &Decal{Node: n, Object: o.ID, Doc: *o.Decal, Value: v, Texture: texture, Normal: normal})
+	d.Value.Transform = d.WorldTransform()
+	b.built.Decals = append(b.built.Decals, d)
 	return nil
 }
 
