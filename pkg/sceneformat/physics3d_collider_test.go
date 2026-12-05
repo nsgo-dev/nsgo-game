@@ -582,3 +582,36 @@ func TestBuildPhysics3DCyclicGLTFNodeGraphDoesNotOverflow(t *testing.T) {
 		t.Fatalf("cyclic_trimesh = %+v, want non-empty TriMeshCollider", tm)
 	}
 }
+
+// TestPhysics3DMeshCollidersFromOBJAndSTL checks that convex and trimesh colliders build from OBJ and STL models through a FileResolver, as from glTF.
+func TestPhysics3DMeshCollidersFromOBJAndSTL(t *testing.T) {
+	fsys := fstest.MapFS{
+		"models/rock.obj": &fstest.MapFile{Data: []byte("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n")},
+		"models/ramp.stl": &fstest.MapFile{Data: []byte("solid r\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 0 0 4\nvertex 4 0 0\nendloop\nendfacet\nendsolid r\n")},
+	}
+	resolver := sceneformat.FSAssets{FS: fsys}
+	static := func(id, model, shape string) sceneformat.ObjectDoc {
+		return sceneformat.ObjectDoc{ID: id, Model: model, Components: map[string]any{
+			"body3d":     map[string]any{"version": 1, "kind": "static"},
+			"collider3d": map[string]any{"version": 1, "shape": shape},
+		}}
+	}
+	doc := &sceneformat.SceneDoc{Version: 3, Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{
+		static("rock", "models/rock.obj", "convex"),
+		static("ramp", "models/ramp.stl", "trimesh"),
+	}}}}
+	built, err := sceneformat.Build(doc, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, resolver)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	if b := ps.Bodies3D["rock"]; b == nil || b.Shape.Kind != physics3d.ShapeConvexHull {
+		t.Fatalf("rock body = %+v, want ShapeConvexHull", b)
+	}
+	if tm := ps.TriMeshes3D["ramp"]; tm == nil || len(tm.Triangles) != 1 {
+		t.Fatalf("ramp = %+v, want a one-triangle TriMeshCollider", tm)
+	}
+}

@@ -273,3 +273,34 @@ func replace(t testing.TB, fsys fstest.MapFS, name, old, new string) {
 	}
 	fsys[name] = &fstest.MapFile{Data: []byte(strings.Replace(text, old, new, 1))}
 }
+
+// TestOBJAndSTLModelsInScenes checks that game check loads OBJ and STL models through the same path as glTF: one that loads passes, an OBJ object is a node modelNode can name, and one that does not parse is a problem.
+func TestOBJAndSTLModelsInScenes(t *testing.T) {
+	obj := "o Body\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+	stl := "solid part\n facet normal 0 0 1\n  outer loop\n   vertex 0 0 0\n   vertex 1 0 0\n   vertex 0 1 0\n  endloop\n endfacet\nendsolid part\n"
+	scene := "version: 2\nname: Yard\nlayers:\n  - name: level\n    objects:\n      - id: body\n        model: models/robot.obj\n        modelNode: Body\n      - id: part\n        model: models/part.stl\n"
+	newProject := func() fstest.MapFS {
+		fsys := project(t)
+		fsys["scenes/yard.scene.yaml"] = &fstest.MapFile{Data: []byte(scene)}
+		fsys["models/robot.obj"] = &fstest.MapFile{Data: []byte(obj)}
+		fsys["models/part.stl"] = &fstest.MapFile{Data: []byte(stl)}
+		return fsys
+	}
+	if r := mustCheck(t, newProject()); !r.OK() {
+		t.Fatalf("problems in a project whose OBJ and STL models load:\n%s", problems(r))
+	}
+	for _, tc := range []struct{ name, file, data, msg string }{
+		{"OBJ index out of range", "models/robot.obj", "o Body\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\n", "line=5"},
+		{"OBJ node missing", "models/robot.obj", "o Trunk\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", `modelNode "Body" is not a node`},
+		{"STL truncated", "models/part.stl", "solid part\n facet normal 0 0 1\n  outer loop\n   vertex 0 0 0\n", "parse STL models/part.stl: line "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := newProject()
+			fsys[tc.file] = &fstest.MapFile{Data: []byte(tc.data)}
+			r := mustCheck(t, fsys)
+			if len(r.Problems) != 1 || !strings.Contains(r.Problems[0].Message, tc.msg) {
+				t.Fatalf("problems:\n%s\nwant one containing %q", problems(r), tc.msg)
+			}
+		})
+	}
+}

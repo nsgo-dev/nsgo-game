@@ -570,3 +570,28 @@ func TestAddSceneFileSkipsMovingBodyChildrenAndKeepsNavLinks(t *testing.T) {
 		t.Fatalf("SceneMeshes baked %d triangles, want 12 (floor only)", got)
 	}
 }
+
+// TestAddSceneFileOBJAndSTLModels checks that OBJ and STL models add their triangles like glTF ones, and that modelNode selects an OBJ object.
+func TestAddSceneFileOBJAndSTLModels(t *testing.T) {
+	fsys := fstest.MapFS{
+		"models/parts.obj": &fstest.MapFile{Data: []byte("v 0 0 0\nv 10 0 0\nv 10 0 10\nv 0 0 10\no floor\nf 1 3 2\nf 1 4 3\no pillar\nf 1 2 3\n")},
+		"models/part.stl":  &fstest.MapFile{Data: []byte("solid p\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 0 0 1\nvertex 1 0 0\nendloop\nendfacet\nendsolid p\n")},
+	}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "floor", Model: "models/parts.obj", ModelNode: "floor"},
+				{ID: "part", Model: "models/part.stl"},
+			},
+		}},
+	}
+	var g navbake3d.Geometry
+	if _, err := g.AddSceneFile(doc, fsys); err != nil {
+		t.Fatalf("AddSceneFile: %v", err)
+	}
+	if n := g.TriangleCount(); n != 3 {
+		t.Fatalf("added %d triangles, want the OBJ floor's 2 and the STL's 1", n)
+	}
+}
