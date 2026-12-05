@@ -148,6 +148,7 @@ tracks:
 | `control` | `id`、`name`、`kind`，可选 `target`、`clips` | 在 `cutscene`（嵌套时间轴过场动画路径，防循环且上限为 `MaxNestingDepth`）与 `particles`（2D 粒子定义路径，可选片段 `target`、`offsetX`、`offsetY`）中二选一。 |
 | `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end`（场景对象 ID，每个都是前一个的子对象）、`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（中间关节弯向的 `[x, y, z]` 世界坐标点），可选 `easeIn`、`easeOut`、`easing`。见下文“两段骨骼 IK 轨道（3D）”。 |
 | `aim`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 在 `target` 与 `targetPos` 中二选一，可选 `offset`、`axis: full|yaw`、`easeIn`、`easeOut`、`easing`。使对象的 -Z 轴朝向目标。 |
+| `copy`（3D，预留） | `id`、`name`、`kind`、`target`（被约束的场景对象）、`clips` | `target`（来源场景对象），`location`、`rotation`、`scale` 中至少一个（如 `xz` 这样的轴），可选 `mix: replace|add`、`offset`、`influence`、`easeIn`、`easeOut`、`easing`。格式已定义并会校验；`TimelinePlayer` 目前还不执行它。见下文“复制轨道（3D）”。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
 
 `kind: aim` 轨道在每次 `Update` 与 `Seek` 中让场景对象的本地 -Z 轴朝向移动目标或世界坐标点。`axis: yaw` 只绕 +Y 旋转，保留俯仰与滚转；对象与目标必须是 3D 场景对象，且不能把自身或子对象作为目标。
@@ -234,6 +235,32 @@ tracks:
 - 求解只写入 `upper` 与 `lower` 的局部旋转（同时写到它们的 `scene3d.Node` 与场景对象上）；`end` 保留自身的旋转。在整个过场动画期间（不只是片段内），每一帧开始时、其他轨道与求解运行之前，`upper` 与 `lower` 的局部旋转都会重置为 `NewTimelinePlayer` 时的值，因此游戏在播放期间给它们设置的旋转会被覆盖；它们的位置与缩放不受影响。片段之间与片段之外，关节保持其他轨道给出的旋转。每一帧都从该姿态开始求解，因此 `Seek(t)` 与逐步推进到 `t` 得到相同姿态，`Reset` 会还原关节。在嵌套过场动画（`control` 片段）中，嵌套播放器只在父过场动画处于该片段的时间窗口内时才设置姿态，因此在窗口之前与之后，`Seek` 与逐步推进可能留下不同的姿态，与嵌套过场动画的其他轨道相同。
 - 目标在够得着的范围内时，`end` 在绘制出的场景中落在目标上；够不着时链条完全伸直并指向目标。骨骼长度始终不变。链条在 `upper` 父对象的空间中、用场景绘制所用的矩阵求解，因此祖先可以有任意缩放（包括非均匀缩放），`lower` 与 `end` 也可以；`upper` 自身的各轴缩放必须相同。播放期间由 actor 或 animation 轨道把 `upper` 缩放为非均匀时不会被检查出来，`end` 会偏离目标。
 - `ik` 轨道与 `move3d` 一样只用于 3D。`Parse` 拒绝缺少 `upper`、`lower` 或 `end`、关节重复或带有轨道级 `target` 的轨道，也拒绝没有恰好一个 `target` 或 `targetPos`、缺少 `pole` 或含非有限坐标的片段。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的对象、关节并非依次为前一个子对象的链条、缩放非均匀的 `upper`，以及属于该链条或位于其下方的 `target`。
+
+### 复制轨道（3D）
+
+`kind: copy` 轨道让一个场景对象按每个片段列出的轴，复制另一个对象的世界位置、旋转或缩放，类似 Blender 的 Copy Location、Copy Rotation 与 Copy Scale 约束：例如挂在推车上的灯笼、只在 X 与 Z 上跟随角色的阴影圆片。轨道的 `target` 是被约束的对象；每个片段的 `target` 是被复制世界变换的来源对象。
+
+```yaml
+- id: lamp_rides_cart
+  kind: copy
+  target: lamp              # 被约束的对象
+  clips:
+    - id: ride
+      start: 1s
+      duration: 3s
+      target: cart          # 复制其世界变换的来源对象
+      location: xz          # 要复制的轴；省略表示不复制该通道
+      rotation: "y"         # y 要加引号，YAML 1.1 工具会把它读成布尔值
+      mix: replace          # "replace"（默认）或 "add"
+      offset: [0, 0, 0.5]   # 可选的世界偏移，只作用于列出的位置轴
+      influence: 1          # 可选的固定权重，取值 (0, 1]，默认 1
+      easeIn: 500ms         # 可选的混合，与 animation 和 ik 片段相同
+      easeOut: 500ms
+```
+
+- 该格式目前为预留：`Parse`、`Encode` 与 JSON Schema 都接受它，但 `NewTimelinePlayer` 还不执行复制轨道，遇到含复制轨道的过场动画会以该轨道 `kind` 的字段路径报错，而不是在没有约束的情况下播放；出于同样的原因，`game check` 也会报告这样的过场动画。
+- `location`、`rotation`、`scale` 各自由 `xyz` 中互不重复的字母组成（顺序不限），或者省略；`rotation` 使用场景的 `rotX`/`rotY`/`rotZ` 约定。三者至少要有一个。
+- `copy` 轨道与 `move3d`、`ik` 一样只用于 3D。`Parse` 拒绝缺少 `target` 的轨道，也拒绝缺少 `target`、把轨道自身的对象作为 `target`、没有任何通道、轴字母重复或未知、`mix` 未知、`influence` 不在 (0, 1] 内或非有限、没有 `location` 却设置了 `offset`、设置了 `hold`，或带有其他轨道类型字段的片段。其他所有轨道类型的片段都会拒绝这些复制字段。
 
 ### 信号标记、激活、动画片段、控制与自定义轨道
 

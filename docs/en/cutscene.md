@@ -148,6 +148,7 @@ Clip easing is `linear` (the default), `easeIn`, `easeOut`, `easeInOut` or `hold
 | `control` | `id`, `name`, `kind`, optional `target`, `clips` | Exactly one of `cutscene` (nested timeline cutscene path, guarded against cycles and capped at `MaxNestingDepth`) or `particles` (2D particle definition path, optional clip `target`, `offsetX`, `offsetY`). |
 | `ik` (3D, scene v4+) | `id`, `name`, `kind`, `upper`, `lower`, `end` (scene object IDs, each the child of the one before), `clips` | Exactly one of `target` (scene object ID) or `targetPos` (`[x, y, z]` world point), `pole` (`[x, y, z]` world point the middle joint bends towards), optional `easeIn`, `easeOut`, `easing`. See Two-bone IK tracks (3D) below. |
 | `aim` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID), `clips` | Exactly one of `target` and `targetPos`, optional `offset`, `axis: full|yaw`, `easeIn`, `easeOut`, `easing`; turns the object's local -Z axis toward the target. |
+| `copy` (3D, reserved) | `id`, `name`, `kind`, `target` (the scene object it constrains), `clips` | `target` (the source scene object), at least one of `location`, `rotation`, `scale` (axes such as `xz`), optional `mix: replace|add`, `offset`, `influence`, `easeIn`, `easeOut`, `easing`. The format is defined and checked; `TimelinePlayer` does not evaluate it yet. See Copy tracks (3D) below. |
 | `<namespace>.<name>` | `id`, `name`, `kind`, optional `target`, `clips` | Registered via `cutscene.RegisterTrackKind(spec)`; clip parameters live under `custom:` (deterministic key order) with optional `easeIn`, `easeOut`, `easing` and `hold`. |
 
 An `aim` track turns a scene object's local -Z axis toward a moving scene object or world point on every `Update` and `Seek`. `axis: yaw` turns only around +Y, preserving pitch and roll. Aim tracks require 3D scene objects and reject the object itself or a descendant as a target.
@@ -234,6 +235,32 @@ A `kind: ik` track poses a chain of three scene objects, each the direct child o
 - The solve writes only the local rotations of `upper` and `lower` (on their `scene3d.Node` and on their scene object); `end` keeps its own rotation. For the whole cutscene, not only during clips, the local rotations of `upper` and `lower` are reset to their values at `NewTimelinePlayer` at the start of every frame, before the other tracks and the solve run, so a rotation the game sets on them during playback is overwritten; their position and scale are left alone. Between and outside clips the joints keep the rotation the other tracks give. Each frame is solved from that pose, so `Seek(t)` gives the same pose as stepping to `t`, and `Reset` restores the joints. Inside a nested cutscene (a `control` clip) the nested player poses only while the parent is inside the clip's window, so there `Seek` and stepping can leave different poses before and after the window, as for the nested cutscene's other tracks.
 - A goal within reach puts `end` on it, where the scene is drawn; one out of reach points the chain straight at it, fully stretched. Bone lengths never change. The chain is solved in the space of `upper`'s parent with the matrices the scene is drawn with, so ancestors may have any scale, non-uniform included, and `lower` and `end` may too; `upper` itself must scale every axis alike. An actor or animation track that scales `upper` unevenly during playback is not caught and leaves `end` off the goal.
 - `ik` tracks are 3D only, like `move3d`. `Parse` refuses a track without `upper`, `lower` or `end`, with a repeated joint or a track-level `target`, and a clip without exactly one of `target` and `targetPos`, without `pole`, or with a non-finite point. `NewTimelinePlayer` and `game check` refuse an object the scene does not have, a chain whose joints are not each the child of the one before, an `upper` with non-uniform scale, and a `target` that is part of the chain or below it.
+
+### Copy tracks (3D)
+
+A `kind: copy` track makes one scene object copy another's world location, rotation or scale on the axes each clip lists, like Blender's Copy Location, Copy Rotation and Copy Scale constraints: a lantern riding a cart, a shadow blob following a character on X and Z only. The track's `target` is the object it constrains; each clip's `target` is the source whose world transform it copies.
+
+```yaml
+- id: lamp_rides_cart
+  kind: copy
+  target: lamp              # the object being constrained
+  clips:
+    - id: ride
+      start: 1s
+      duration: 3s
+      target: cart          # source object whose world transform is copied
+      location: xz          # axes to copy; omitted = channel not copied
+      rotation: "y"         # quote y, which YAML 1.1 tools read as a boolean
+      mix: replace          # "replace" (default) or "add"
+      offset: [0, 0, 0.5]   # optional world offset, applied on the listed location axes
+      influence: 1          # optional constant weight in (0, 1], default 1
+      easeIn: 500ms         # optional blend, as on animation and ik clips
+      easeOut: 500ms
+```
+
+- The format is reserved: `Parse`, `Encode` and the JSON Schema accept it, but `NewTimelinePlayer` does not evaluate copy tracks yet and refuses a cutscene that has one, with the field path of the track's `kind`, instead of playing it without the constraint; `game check` reports such a cutscene for the same reason.
+- `location`, `rotation` and `scale` each hold distinct letters from `xyz` in any order, or are omitted; `rotation` uses the scene's `rotX`/`rotY`/`rotZ` convention. At least one of the three is required.
+- `copy` tracks are 3D only, like `move3d` and `ik`. `Parse` refuses a track without `target`, and a clip without `target`, with the track's own object as `target`, without a channel, with a repeated or unknown axis letter, an unknown `mix`, an `influence` outside (0, 1] or not finite, `offset` without `location`, `hold`, or a field of another track kind. The copy fields are refused on clips of every other track kind.
 
 ### Signal markers, activation, animation, control and custom tracks
 

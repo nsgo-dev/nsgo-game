@@ -200,6 +200,9 @@ func (c *checker) checkCutscene(p string) {
 					}
 				}
 			}
+		case cutscene.TrackCopy:
+			// Parse accepts the reserved copy track format, but NewTimelinePlayer refuses it until the player evaluates copy tracks, so report it here instead of passing a cutscene that cannot play.
+			c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene copy track: cutscene.TimelinePlayer does not evaluate copy tracks yet, so this cutscene cannot play")
 		case cutscene.TrackIK:
 			if sInfo != nil {
 				c.checkIKTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
