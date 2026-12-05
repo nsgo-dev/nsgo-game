@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -854,5 +855,74 @@ func TestCSGBevel(t *testing.T) {
 	}
 	if rounded == hash("csg: {shape: box, size: [1, 1, 1], bevel: 0.1, bevelSegments: 2}") {
 		t.Fatal("LightmapSceneHash ignores csg.bevelSegments")
+	}
+}
+
+const csgTubeScene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: route
+        path3d:
+          points:
+            - {p: [-2, 0, 0], out: [1, 1.5, 0]}
+            - {p: [0, 0.5, -1], in: [-1, 0, 0.5], out: [1, 0, -0.5]}
+            - {p: [2, 0, 0], in: [-1, 1.5, 0]}
+      - id: pipe
+        csg:
+          shape: tube
+          path: route
+          radius: 0.15
+          segments: 24
+          interval: 0.05
+`
+
+func TestCSGTubeValidation(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(csgTubeScene))
+	if err != nil {
+		t.Fatalf("valid tube refused: %v", err)
+	}
+	encoded, err := sceneformat.Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	schema, err := sceneformat.SceneSchema(nil)
+	if err != nil {
+		t.Fatalf("SceneSchema: %v", err)
+	}
+	if err := schema.ValidateYAML(encoded); err != nil {
+		t.Fatalf("SceneSchema rejected a tube: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		body  string
+		field string
+	}{
+		"missing radius":   {"csg: {shape: tube, path: p}", "radius"},
+		"zero radius":      {"csg: {shape: tube, path: p, radius: 0}", "radius"},
+		"missing path":     {"csg: {shape: tube, radius: 1}", "path"},
+		"points":           {"csg: {shape: tube, path: p, radius: 1, points: [[0, 0], [1, 0], [0, 1]]}", "points"},
+		"mode":             {"csg: {shape: tube, path: p, radius: 1, mode: path}", "mode"},
+		"depth":            {"csg: {shape: tube, path: p, radius: 1, depth: 1}", "depth"},
+		"spinDegrees":      {"csg: {shape: tube, path: p, radius: 1, spinDegrees: 90}", "spinDegrees"},
+		"spinSides":        {"csg: {shape: tube, path: p, radius: 1, spinSides: 8}", "spinSides"},
+		"size":             {"csg: {shape: tube, path: p, radius: 1, size: [1, 1, 1]}", "size"},
+		"height":           {"csg: {shape: tube, path: p, radius: 1, height: 1}", "height"},
+		"topRadius":        {"csg: {shape: tube, path: p, radius: 1, topRadius: 1}", "topRadius"},
+		"tubeRadius":       {"csg: {shape: tube, path: p, radius: 1, tubeRadius: 0.5}", "tubeRadius"},
+		"unknown rotation": {"csg: {shape: tube, path: p, radius: 1, rotation: tilt}", "rotation"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := "version: 4\nlayers: [{name: world, objects: [{id: o, " + tc.body + "}]}]\n"
+			_, err := sceneformat.Parse([]byte(data))
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) {
+				t.Fatalf("Parse(%s) err = %v, want a *FieldError", tc.body, err)
+			}
+			want := []string{"layers", "0", "objects", "0", "csg", tc.field}
+			if !slices.Equal(fe.Path, want) {
+				t.Fatalf("Parse(%s) path = %v, want %v", tc.body, fe.Path, want)
+			}
+		})
 	}
 }

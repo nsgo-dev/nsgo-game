@@ -258,7 +258,7 @@
           ]
         },
         "shape": {
-          "description": "Shape is the primitive's shape: \"box\", \"sphere\", \"cylinder\", \"cone\", \"capsule\", \"plane\", \"torus\", \"polygon\" or \"mesh\"; empty makes the node a combiner.",
+          "description": "Shape is the primitive's shape: \"box\", \"sphere\", \"cylinder\", \"cone\", \"capsule\", \"plane\", \"torus\", \"polygon\", \"tube\" or \"mesh\"; empty makes the node a combiner.",
           "type": "string",
           "enum": [
             "box",
@@ -269,6 +269,7 @@
             "plane",
             "torus",
             "polygon",
+            "tube",
             "mesh"
           ]
         },
@@ -294,7 +295,7 @@
           }
         },
         "radius": {
-          "description": "Radius is a sphere's, cylinder's, cone's, capsule's or torus's (major) radius, and the bottom radius of a cylinder or cone; must be positive for those shapes, except that a cylinder or cone with a positive TopRadius may leave it 0.",
+          "description": "Radius is a sphere's, cylinder's, cone's, capsule's or torus's (major) radius, the bottom radius of a cylinder or cone, and a tube's cross-section radius; must be positive for those shapes, except that a cylinder or cone with a positive TopRadius may leave it 0.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
@@ -318,7 +319,7 @@
           "maximum": 3.4028234663852886e+38
         },
         "segments": {
-          "description": "Segments is the optional radial tessellation count for round shapes; 0 uses the shape default.",
+          "description": "Segments is the optional radial tessellation count for round shapes, including the sides around a tube; 0 uses the shape default.",
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854776000
@@ -369,17 +370,17 @@
           "maximum": 9223372036854776000
         },
         "path": {
-          "description": "Path names a Path3D object ID in the scene for a \"polygon\" shape in \"path\" mode.",
+          "description": "Path names a Path3D object ID in the scene for a \"polygon\" shape in \"path\" mode or a \"tube\" shape, which requires it.",
           "type": "string"
         },
         "interval": {
-          "description": "Interval is the arc-length step between cross-sections for a \"polygon\" shape in \"path\" mode; 0 picks a default.",
+          "description": "Interval is the arc-length step between cross-sections for a \"polygon\" shape in \"path\" mode or a \"tube\" shape; 0 picks a default.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "rotation": {
-          "description": "Rotation controls cross-section orientation along Path for a \"polygon\" shape in \"path\" mode: \"polygon\", \"path\" (default) or \"pathFollow\".",
+          "description": "Rotation controls cross-section orientation along Path for a \"polygon\" shape in \"path\" mode or a \"tube\" shape: \"polygon\", \"path\" (default) or \"pathFollow\".",
           "type": "string",
           "enum": [
             "polygon",
@@ -388,7 +389,7 @@
           ]
         },
         "joined": {
-          "description": "Joined closes a \"polygon\" path sweep seamlessly back to its first cross-section without end caps.",
+          "description": "Joined closes a \"polygon\" path sweep or a \"tube\" seamlessly back to its first cross-section without end caps.",
           "type": "boolean"
         },
         "mesh": {

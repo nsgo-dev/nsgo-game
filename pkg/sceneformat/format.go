@@ -803,7 +803,7 @@ func (t *TilemapDoc) TileLayer(name string) *TileLayerDoc {
 type CSGDoc struct {
 	// Op is how this node combines with the CSG siblings before it in its parent combiner: "union", "intersection" or "subtract", default "union", on a combiner and a primitive alike. It has no effect on a CSG node that is not inside a combiner, nor on the first CSG child of a combiner, which starts the result; game check reports a value other than "union" in either place.
 	Op string `yaml:"op,omitempty" schema:"enum=union|intersection|subtract"`
-	// Shape is the primitive's shape: "box", "sphere", "cylinder", "cone", "capsule", "plane", "torus", "polygon" or "mesh"; empty makes the node a combiner.
+	// Shape is the primitive's shape: "box", "sphere", "cylinder", "cone", "capsule", "plane", "torus", "polygon", "tube" or "mesh"; empty makes the node a combiner.
 	Shape string `yaml:"shape,omitempty" schema:"enum=box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh"`
 	// Bevel is the radius a box's 12 edges and 8 corners are rounded with; 0 keeps the sharp box. It must be finite, non-negative and less than half of every size component, and is valid only on shape box.
 	Bevel float32 `yaml:"bevel,omitempty" schema:"minimum=0"`
@@ -811,7 +811,7 @@ type CSGDoc struct {
 	BevelSegments int `yaml:"bevelSegments,omitempty" schema:"minimum=0"`
 	// Size is a box's or plane's width, height and depth; each must be positive for those shapes and finite and non-negative otherwise.
 	Size [3]float32 `yaml:"size,omitempty"`
-	// Radius is a sphere's, cylinder's, cone's, capsule's or torus's (major) radius, and the bottom radius of a cylinder or cone; must be positive for those shapes, except that a cylinder or cone with a positive TopRadius may leave it 0.
+	// Radius is a sphere's, cylinder's, cone's, capsule's or torus's (major) radius, the bottom radius of a cylinder or cone, and a tube's cross-section radius; must be positive for those shapes, except that a cylinder or cone with a positive TopRadius may leave it 0.
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
 	// TubeRadius is a torus's minor (tube) radius; must be positive and smaller than Radius for a torus.
 	TubeRadius float32 `yaml:"tubeRadius,omitempty" schema:"minimum=0"`
@@ -819,7 +819,7 @@ type CSGDoc struct {
 	TopRadius float32 `yaml:"topRadius,omitempty" schema:"minimum=0"`
 	// Height is a cylinder's, cone's or capsule's height; must be positive for those shapes.
 	Height float32 `yaml:"height,omitempty" schema:"minimum=0"`
-	// Segments is the optional radial tessellation count for round shapes; 0 uses the shape default.
+	// Segments is the optional radial tessellation count for round shapes, including the sides around a tube; 0 uses the shape default.
 	Segments int `yaml:"segments,omitempty" schema:"minimum=0"`
 	// Rings is the optional ring count for sphere, capsule or torus shapes; 0 uses the shape default.
 	Rings int `yaml:"rings,omitempty" schema:"minimum=0"`
@@ -833,13 +833,13 @@ type CSGDoc struct {
 	SpinDegrees float32 `yaml:"spinDegrees,omitempty" schema:"minimum=0,maximum=360"`
 	// SpinSides is the angular step count for a "polygon" shape in "spin" mode; 0 uses the default.
 	SpinSides int `yaml:"spinSides,omitempty" schema:"minimum=0"`
-	// Path names a Path3D object ID in the scene for a "polygon" shape in "path" mode.
+	// Path names a Path3D object ID in the scene for a "polygon" shape in "path" mode or a "tube" shape, which requires it.
 	Path string `yaml:"path,omitempty"`
-	// Interval is the arc-length step between cross-sections for a "polygon" shape in "path" mode; 0 picks a default.
+	// Interval is the arc-length step between cross-sections for a "polygon" shape in "path" mode or a "tube" shape; 0 picks a default.
 	Interval float32 `yaml:"interval,omitempty" schema:"minimum=0"`
-	// Rotation controls cross-section orientation along Path for a "polygon" shape in "path" mode: "polygon", "path" (default) or "pathFollow".
+	// Rotation controls cross-section orientation along Path for a "polygon" shape in "path" mode or a "tube" shape: "polygon", "path" (default) or "pathFollow".
 	Rotation string `yaml:"rotation,omitempty" schema:"enum=polygon|path|pathFollow"`
-	// Joined closes a "polygon" path sweep seamlessly back to its first cross-section without end caps.
+	// Joined closes a "polygon" path sweep or a "tube" seamlessly back to its first cross-section without end caps.
 	Joined bool `yaml:"joined,omitempty"`
 	// Mesh is the slash-separated project-relative path to a .gltf or .glb model for a "mesh" shape.
 	Mesh string `yaml:"mesh,omitempty"`
@@ -2523,11 +2523,23 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 		if c.Path == "" {
 			return fieldErr(at(p, "csg", "path"), "sceneformat: %s CSG tube requires a path object ID", where)
 		}
-		if len(c.Points) > 0 {
-			return fieldErr(at(p, "csg", "points"), "sceneformat: %s CSG tube does not accept points", where)
-		}
-		if c.Mode != "" {
-			return fieldErr(at(p, "csg", "mode"), "sceneformat: %s CSG tube does not accept mode", where)
+		for _, f := range []struct {
+			name string
+			set  bool
+		}{
+			{"points", len(c.Points) > 0},
+			{"mode", c.Mode != ""},
+			{"depth", c.Depth != 0},
+			{"spinDegrees", c.SpinDegrees != 0},
+			{"spinSides", c.SpinSides != 0},
+			{"size", c.Size != [3]float32{}},
+			{"height", c.Height != 0},
+			{"topRadius", c.TopRadius != 0},
+			{"tubeRadius", c.TubeRadius != 0},
+		} {
+			if f.set {
+				return fieldErr(at(p, "csg", f.name), "sceneformat: %s CSG tube does not accept %s", where, f.name)
+			}
 		}
 	case "polygon":
 		if len(c.Points) < 3 {
