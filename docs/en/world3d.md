@@ -216,9 +216,8 @@ In scene files, a combiner sets `csg: {collision: true, collisionLayer, collisio
 - id: room
   csg: {collision: true}
   children:
-    - {id: shell, csg: {shape: box, size: [10, 4, 8]}, material: materials/plaster.material.yaml}
-    - {id: hollow, csg: {shape: box, size: [9.6, 3.8, 7.6], op: subtract}}
-    - {id: door, csg: {shape: box, size: [1, 2.2, 1], op: subtract}, x: 4.8, y: -0.8, posZ: 0}
+    - {id: walls, csg: {shape: box, size: [10, 4, 8], shell: {thickness: 0.2}}, material: materials/plaster.material.yaml}
+    - {id: door, csg: {shape: box, size: [1, 2.2, 1], op: subtract}, x: 4.8, y: -0.7, posZ: 0}
 ```
 
 A `cylinder` or `cone` takes `radius` as its bottom radius and an optional `topRadius` for its top (`CylinderCone`), so `csg: {shape: cylinder, radius: 1, topRadius: 0.5, height: 2}` is a frustum and `csg: {shape: cone, radius: 0, topRadius: 1, height: 2}` an upside-down cone; without `topRadius` a cylinder stays straight and a cone closes to a point, and the two radii must not both be 0.
@@ -238,11 +237,20 @@ A `tube` sweeps a round cross-section of `radius` along the `path3d` object its 
   csg: {shape: tube, path: route, radius: 0.15, segments: 24, interval: 0.05}
 ```
 
+A `box`, `sphere`, `cylinder`, `cone` or `capsule` primitive can be hollowed with `shell: {thickness, open}` (`Solid.ConvexShell` in code), so a cup, pipe or room needs no second, smaller copy subtracted from it: the inner solid is the primitive with every face moved inward by `thickness` along its normal, so the wall is `thickness` thick everywhere, the sloped side of a cone or frustum included, and its inner faces take the primitive's material. `open` lists the caps to remove, `top` (+Y) and/or `bottom` (-Y); it is valid on a box, cylinder or cone whose end has a positive radius, not on a sphere or capsule. The shelled primitive works on its own and inside a combiner with any `op`, and `collision: true` and `go tool game bake csg` use the hollow mesh:
+
+```yaml
+- id: cup
+  csg: {shape: cylinder, radius: 0.5, height: 1, segments: 48, shell: {thickness: 0.05, open: [top]}}
+```
+
+`game check` reports, with file and line, a `shell` on a `plane`, `torus`, `polygon` or `mesh` at `csg.shell`; a `thickness` that is not finite and positive, or not below half of each box size, a sphere's or capsule's radius, or a cylinder's radius and half its height (its whole height with one cap open), at `csg.shell.thickness`; and an unknown or repeated `open` entry, one on a sphere or capsule, or one at a cone's pointed end, at that entry. A thickness that leaves no inner solid in a cone or tapered cylinder is found while building and reported by `scenemodel.Build` and `scenemodel.BakeCSG` at `csg.shell.thickness`.
+
 An object's `csg` is its only geometry: a CSG combiner or primitive cannot also set `mesh`, `model`, `gridMap` or `terrain`, and the scene fails to load with an error at the object's `csg` field naming both (keep one, or move the other geometry to a child object).
 
 `scenemodel.Build` evaluates each CSG combiner once and caches its mesh by a SHA-256 hash of the document subtree so unchanged CSG is not rebuilt. Setting `collision: true` records a world-space `*physics3d.TriMeshCollider` in `Built.CSGColliders` (register all of them with `Built.AddCSGCollidersToWorld`). A primitive outside a combiner is valid and is evaluated on its own as a root CSG object (its `op` is ignored), so a single blockout box needs no one-child `union`; `game check`, `sceneformat.Validate` and `scenemodel.Build` all accept it. `game check` validates `csg.mesh` files and `csg.path` references to `Path3D` objects, and `go tool game bake csg <scene.yaml> <object>` writes the combined mesh as a `.glb` (preserving materials and `extras.collider` metadata) and replaces the CSG subtree with a `model:` object.
 
-A polygon's `points` must form a simple outline: at least three finite points (consecutive repeats count once) with non-zero area, no edge crossing or touching another, and at most 2048 points; with `mode: spin`, every point must have X >= 0 and at least one X > 0, since the outline is revolved around the Y axis. `sceneformat.Validate`, and so `Parse` and `game check`, report a broken rule at `csg.points` (or at the point at fault, with its line), and `csg.ValidatePolygon` applies the same rules to an outline built in code. A CSG error that only evaluation finds, such as a failed combine, a `csg.path` that does not name a `Path3D` or a `csg.mesh` that does not load, comes back from `scenemodel.Build` and `scenemodel.BakeCSG` as a `*sceneformat.FieldError` whose `Path` leads to the failing object's `csg` field (or its `op`, `path` or `mesh`), so a tool can point at the line.
+A polygon's `points` must form a simple outline: at least three finite points (consecutive repeats count once) with non-zero area, no edge crossing or touching another, and at most 2048 points; with `mode: spin`, every point must have X >= 0 and at least one X > 0, since the outline is revolved around the Y axis. `sceneformat.Validate`, and so `Parse` and `game check`, report a broken rule at `csg.points` (or at the point at fault, with its line), and `csg.ValidatePolygon` applies the same rules to an outline built in code. A CSG error that only evaluation finds, such as a failed combine, a `csg.path` that does not name a `Path3D` or a `csg.mesh` that does not load, comes back from `scenemodel.Build` and `scenemodel.BakeCSG` as a `*sceneformat.FieldError` whose `Path` leads to the failing object's `csg` field (or its `op`, `path`, `mesh` or `shell.thickness`), so a tool can point at the line.
 
 ## Feeding instanced rendering
 

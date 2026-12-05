@@ -216,9 +216,8 @@ _, _, _ = err, res, collider
 - id: room
   csg: {collision: true}
   children:
-    - {id: shell, csg: {shape: box, size: [10, 4, 8]}, material: materials/plaster.material.yaml}
-    - {id: hollow, csg: {shape: box, size: [9.6, 3.8, 7.6], op: subtract}}
-    - {id: door, csg: {shape: box, size: [1, 2.2, 1], op: subtract}, x: 4.8, y: -0.8, posZ: 0}
+    - {id: walls, csg: {shape: box, size: [10, 4, 8], shell: {thickness: 0.2}}, material: materials/plaster.material.yaml}
+    - {id: door, csg: {shape: box, size: [1, 2.2, 1], op: subtract}, x: 4.8, y: -0.7, posZ: 0}
 ```
 
 `cylinder` 和 `cone` 以 `radius` 作为底面半径，可选的 `topRadius` 指定顶面半径（对应 `CylinderCone`）：`csg: {shape: cylinder, radius: 1, topRadius: 0.5, height: 2}` 是圆台，`csg: {shape: cone, radius: 0, topRadius: 1, height: 2}` 是倒置的圆锥；省略 `topRadius` 时圆柱上下等粗、圆锥收为尖顶，两个半径不能同时为 0。
@@ -238,11 +237,20 @@ _, _, _ = err, res, collider
   csg: {shape: tube, path: route, radius: 0.15, segments: 24, interval: 0.05}
 ```
 
+`box`、`sphere`、`cylinder`、`cone` 和 `capsule` 形状可以用 `shell: {thickness, open}` 挖空（代码中对应 `Solid.ConvexShell`），杯子、管道或房间不必再减去一个更小的副本：内部实体是把形状的每个面沿法线向内移动 `thickness` 得到的，因此各处壁厚都是 `thickness`，圆锥或圆台的斜面也一样，内表面使用该形状的材质。`open` 列出要去掉的端面，`top`（+Y）和/或 `bottom`（-Y），只能用于该端半径为正的 box、cylinder 或 cone，不能用于 sphere 或 capsule。挖空后的形状既可以单独使用，也可以放在组合节点中配合任意 `op`，`collision: true` 与 `go tool game bake csg` 都使用挖空后的网格：
+
+```yaml
+- id: cup
+  csg: {shape: cylinder, radius: 0.5, height: 1, segments: 48, shell: {thickness: 0.05, open: [top]}}
+```
+
+`game check` 会按文件和行号报告：`plane`、`torus`、`polygon` 或 `mesh` 上的 `shell` 报在 `csg.shell`；不是有限正数的 `thickness`，或不小于盒子每个尺寸的一半、球体或胶囊体的半径、圆柱的半径与高度的一半（开一端时为整个高度）的 `thickness`，报在 `csg.shell.thickness`；未知或重复的 `open` 项、用在 sphere 或 capsule 上的项、以及开在圆锥尖端的项，报在该项上。圆锥或锥形圆柱的壁厚大到没有内部实体时，要到构建时才能发现，由 `scenemodel.Build` 与 `scenemodel.BakeCSG` 报在 `csg.shell.thickness`。
+
 设置了 `csg` 的对象只以 CSG 作为几何：CSG 组合节点或形状不能同时设置 `mesh`、`model`、`gridMap` 或 `terrain`，否则场景加载失败，错误指向该对象的 `csg` 字段并写出两者（保留其一，或把另一份几何移到子对象上）。
 
 `scenemodel.Build` 会按文档子树的 SHA-256 哈希缓存 CSG 结果，避免重复构建未改动的灰盒。设置 `collision: true` 会在 `Built.CSGColliders` 中生成世界空间 `*physics3d.TriMeshCollider`（可用 `Built.AddCSGCollidersToWorld` 批量注册到物理世界）。放在组合节点之外的 CSG 形状是合法的，会作为独立的根 CSG 对象单独求值（忽略其 `op`），因此单个灰盒方块无需再包一层只有一个子对象的 `union`；`game check`、`sceneformat.Validate` 与 `scenemodel.Build` 对此结论一致。`game check` 会校验 `csg.mesh` 模型路径与 `csg.path` 指向的 `Path3D` 对象；`go tool game bake csg <scene.yaml> <object>` 将组合结果烘焙为 `.glb`（保留材质与 `extras.collider` 碰撞元数据），并把场景中的 CSG 子树替换为 `model:` 对象。
 
-多边形的 `points` 必须构成简单轮廓：至少三个有限点（连续重复的点只算一个），面积不为零，任何边都不与其他边相交或接触，且最多 2048 个点；`mode: spin` 时轮廓绕 Y 轴旋转，因此每个点的 X 都必须 >= 0，且至少有一个点 X > 0。`sceneformat.Validate`（以及 `Parse` 与 `game check`）会在 `csg.points`（或出错的那个点，附带行号）报告违反的规则，`csg.ValidatePolygon` 对代码中构造的轮廓应用同一套规则。只有求值时才能发现的 CSG 错误，例如组合失败、`csg.path` 指向的不是 `Path3D`、`csg.mesh` 无法加载，会由 `scenemodel.Build` 与 `scenemodel.BakeCSG` 以 `*sceneformat.FieldError` 返回，其 `Path` 指向出错对象的 `csg` 字段（或其 `op`、`path`、`mesh`），工具可据此定位到行。
+多边形的 `points` 必须构成简单轮廓：至少三个有限点（连续重复的点只算一个），面积不为零，任何边都不与其他边相交或接触，且最多 2048 个点；`mode: spin` 时轮廓绕 Y 轴旋转，因此每个点的 X 都必须 >= 0，且至少有一个点 X > 0。`sceneformat.Validate`（以及 `Parse` 与 `game check`）会在 `csg.points`（或出错的那个点，附带行号）报告违反的规则，`csg.ValidatePolygon` 对代码中构造的轮廓应用同一套规则。只有求值时才能发现的 CSG 错误，例如组合失败、`csg.path` 指向的不是 `Path3D`、`csg.mesh` 无法加载，会由 `scenemodel.Build` 与 `scenemodel.BakeCSG` 以 `*sceneformat.FieldError` 返回，其 `Path` 指向出错对象的 `csg` 字段（或其 `op`、`path`、`mesh`、`shell.thickness`），工具可据此定位到行。
 
 ## 为实例化渲染提供数据
 
