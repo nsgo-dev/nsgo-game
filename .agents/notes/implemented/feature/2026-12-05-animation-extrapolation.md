@@ -8,7 +8,7 @@ Numeric resource keys stopped at their first and last values, so a short cycle c
 
 ## Decision
 
-`resource.Track` and `resource.Curve` carry an optional `extrapolate` mode. Numeric evaluation supports constant, linear, cycle, cycleOffset and pingPong continuation while frame and color tracks retain endpoint behavior. Animation clip time still wraps first, then each numeric track applies its own mode.
+`resource.Track` and `resource.Curve` carry an optional `extrapolate` mode. Numeric evaluation supports constant, linear, cycle, cycleOffset and pingPong continuation while frame and color tracks retain endpoint behavior. Animation clip time still wraps first, then each numeric track applies its own mode. An animclip player keeps its tween timeline for the keyed range and stores one setter per extrapolated track on the compiled clip, so a queued clip writes nothing until it is installed; after every Seek, Update, Restart and queue advance it writes those tracks at the timeline time, which is already clamped or wrapped to the clip, so the player matches `Animation.Sample`.
 
 ## Alternatives considered
 

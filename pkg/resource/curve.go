@@ -627,6 +627,7 @@ func evalKeysRange(keys []Key, t float32) float32 {
 	if t >= keys[n-1].Time {
 		return keys[n-1].Value
 	}
+	// The first key after t; t is strictly inside (keys[i-1].Time, keys[i].Time].
 	i := sort.Search(n, func(i int) bool { return keys[i].Time > t })
 	a, b := keys[i-1], keys[i]
 	if a.Interp == InterpStep {
