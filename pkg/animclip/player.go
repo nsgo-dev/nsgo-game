@@ -232,6 +232,15 @@ func (p *Player) compileClip(clip *resource.Animation) (*compiledClip, error) {
 				tl.Add(start, tween.New(ColorValue(parsed[j]), ColorValue(parsed[j+1]), Seconds(colors[j+1].Time)-start, core.Linear, lerpColorFor(colors[j].Interp), apply))
 			}
 		default:
+			if tr.Noise != nil {
+				// Noise varies with clip time across the whole clip, so one tween spans the clip and evaluates the track (keys plus noise) the way resource.Animation.Sample does.
+				noisy := *tr
+				clipLen := KeyValue(clip.Length)
+				tl.Add(0, tween.New(0.0, clipLen, length, core.Linear, lerpLinear, func(ct float64) {
+					apply(float64(noisy.Eval(float32(ct))))
+				}))
+				continue
+			}
 			keys := tr.Keys
 			if len(keys) == 1 {
 				v := KeyValue(keys[0].Value)
