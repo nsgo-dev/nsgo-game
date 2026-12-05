@@ -2,24 +2,26 @@ package anim3d
 
 import (
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 )
 
-// SplineIKCurve is the arc-length portion of math3d.Curve3D needed by the
-// deterministic spline IK solver.
+// SplineIKCurve is the arc-length part of math3d.Curve3D that SolveSplineIK needs, so math3d curves satisfy it directly. PointAtDistance and TangentAtDistance take an arc length in [0, Length()].
 type SplineIKCurve interface {
 	Length() float32
-	PointAtDistance(float32) math3d.Vec3
-	TangentAtDistance(float32) math3d.Vec3
+	PointAtDistance(dist float32) math3d.Vec3
+	TangentAtDistance(dist float32) math3d.Vec3
 	Closed() bool
 }
 
-// SolveSplineIK fits a chain of joints along curve starting at distance. Bone
-// lengths are preserved by bisecting arc distance against each chord length.
-// The input is never modified. Invalid curves or chains return a copy.
+// SolveSplineIK lays a chain of joints along curve, root first, and returns the fitted positions; joints is not modified.
+//
+// Joint 0 is placed at arc length distance. Each next joint is placed on the curve further along than the previous one, at the first arc length where its straight-line distance from the previous joint equals the bone's rest length |joints[i] - joints[i-1]| (the chord fit Blender's Spline IK uses), so bone lengths never change. Before the start or past the end of an open curve the curve continues as a straight line along its tangent there; a closed curve wraps. On a closed curve too small for a bone (no point of one loop is a bone length away from the previous joint) the joint is placed a bone length from the previous joint towards the farthest point of that loop, off the curve.
+//
+// A nil or zero-length curve, a non-finite distance or a chain of fewer than two joints returns a copy of joints.
 func SolveSplineIK(joints []math3d.Vec3, curve SplineIKCurve, distance float32) []math3d.Vec3 {
-	out := append([]math3d.Vec3(nil), joints...)
+	out := slices.Clone(joints)
 	if len(out) < 2 || curve == nil || !isFiniteFloat32(distance) {
 		return out
 	}
@@ -27,51 +29,74 @@ func SolveSplineIK(joints []math3d.Vec3, curve SplineIKCurve, distance float32) 
 	if !isFiniteFloat32(length) || length <= 1e-7 {
 		return out
 	}
+	closed := curve.Closed()
 	point := func(d float32) math3d.Vec3 {
-		if curve.Closed() {
+		switch {
+		case closed:
 			d = float32(math.Mod(float64(d), float64(length)))
 			if d < 0 {
 				d += length
 			}
 			return curve.PointAtDistance(d)
+		case d < 0:
+			return curve.PointAtDistance(0).Add(curve.TangentAtDistance(0).Norm().Scale(d))
+		case d > length:
+			return curve.PointAtDistance(length).Add(curve.TangentAtDistance(length).Norm().Scale(d - length))
 		}
-		if d <= length {
-			return curve.PointAtDistance(maxFloat32(0, d))
-		}
-		end := curve.PointAtDistance(length)
-		t := curve.TangentAtDistance(length).Norm()
-		return end.Add(t.Scale(d - length))
+		return curve.PointAtDistance(d)
 	}
 	out[0] = point(distance)
 	for i := 1; i < len(out); i++ {
 		bone := joints[i].Sub(joints[i-1]).Len()
-		if bone <= 1e-7 || !isFiniteFloat32(bone) {
+		if !isFiniteFloat32(bone) || bone <= 1e-7 {
 			out[i] = out[i-1]
 			continue
 		}
-		lo, hi := distance, distance+length
-		if !curve.Closed() && distance >= length {
-			hi = distance + bone + 1
-		}
-		for range 20 {
-			mid := (lo + hi) * 0.5
-			if point(mid).Sub(out[i-1]).Len() < bone {
-				lo = mid
-			} else {
-				hi = mid
-			}
-		}
-		distance = (lo + hi) * 0.5
-		out[i] = point(distance)
+		distance, out[i] = splineIKNextJoint(point, out[i-1], distance, bone, length, closed)
 	}
 	return out
 }
 
-func maxFloat32(a, b float32) float32 {
-	if a > b {
-		return a
+// splineIKNextJoint finds the first arc length past from at which point is bone away from prev, and returns it with the joint position.
+//
+// A chord is never longer than its arc, so the first such arc length is at least from+bone. The search marches forward from there in steps of at most a quarter bone (and at least 1/256 of the curve, to bound the work) until the chord reaches bone, then bisects the last step. An open curve's straight extension always gets there; on a closed curve the march stops after one loop.
+func splineIKNextJoint(point func(float32) math3d.Vec3, prev math3d.Vec3, from, bone, length float32, closed bool) (float32, math3d.Vec3) {
+	chord := func(d float32) float32 { return point(d).Sub(prev).Len() }
+	step := max(bone/4, length/256)
+	lo := from + bone
+	if chord(lo) >= bone {
+		return lo, point(lo)
 	}
-	return b
+	maxSteps := int(math.Ceil(float64((2*length+bone)/step))) + 4
+	if closed {
+		maxSteps = int(math.Ceil(float64(length/step))) + 1
+	}
+	best, bestChord := lo, chord(lo)
+	for range maxSteps {
+		hi := lo + step
+		if c := chord(hi); c >= bone {
+			for range 32 {
+				mid := lo + (hi-lo)*0.5
+				if mid <= lo || mid >= hi {
+					break
+				}
+				if chord(mid) < bone {
+					lo = mid
+				} else {
+					hi = mid
+				}
+			}
+			return hi, point(hi)
+		} else if c > bestChord {
+			best, bestChord = hi, c
+		}
+		lo = hi
+	}
+	dir := point(best).Sub(prev)
+	if dir.LenSq() < 1e-12 {
+		dir = point(best + step).Sub(point(best))
+	}
+	return best, prev.Add(dir.Norm().Scale(bone))
 }
 
 // SolveTwoBoneIK analytically solves a two-bone inverse kinematics chain
