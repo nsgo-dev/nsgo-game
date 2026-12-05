@@ -149,6 +149,8 @@ tracks:
     upper: hip
     lower: knee
     end: ankle
+    limits:
+      - {joint: knee, axis: [1, 0, 0], min: -150, max: 0}
     clips:
       - {start: 0s, duration: 1s, target: pedal, pole: [0, 0.5, 2]}
       - {start: 1s, duration: 1s, targetPos: [0, 0.2, 0.3], pole: [0, 0.5, 2]}
@@ -169,7 +171,8 @@ tracks:
 		`cutscenes/pedal.cutscene.yaml:11:12 cutscene ik upper "hip" in scenes/rig.scene.yaml`,
 		`cutscenes/pedal.cutscene.yaml:12:12 cutscene ik lower "knee" in scenes/rig.scene.yaml`,
 		`cutscenes/pedal.cutscene.yaml:13:10 cutscene ik end "ankle" in scenes/rig.scene.yaml`,
-		`cutscenes/pedal.cutscene.yaml:15:43 cutscene target "pedal" in scenes/rig.scene.yaml`,
+		`cutscenes/pedal.cutscene.yaml:15:17 cutscene ik limit "knee" in scenes/rig.scene.yaml`,
+		`cutscenes/pedal.cutscene.yaml:17:43 cutscene target "pedal" in scenes/rig.scene.yaml`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

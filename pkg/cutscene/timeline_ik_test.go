@@ -107,20 +107,40 @@ func TestTimelineIKReachesTargetAndFollowsItInTheSameFrame(t *testing.T) {
 	}
 }
 
-func TestTimelineIKLimitsRoundTripAndClampHinge(t *testing.T) {
-	const doc = `version: 2
+// ikLimitDoc is a 2s cutscene with one ik track on the rig whose goal is in reach and whose pole is in front of the leg, so the unlimited knee bends about 72 degrees about -X; limits is the track's limits block (or "").
+func ikLimitDoc(limits, clipExtra string) string {
+	return `version: 2
 kind: timeline
-length: 1s
+length: 2s
 tracks:
   - kind: ik
     upper: hip
     lower: knee
     end: ankle
-    limits:
-      - {joint: knee, axis: [1, 0, 0], min: 0, max: 25}
-    clips:
-      - {start: 0s, duration: 1s, targetPos: [0.9, 0.3, -0.8], pole: [0, 0.5, -2]}
+` + limits + `    clips:
+      - {start: 0s, duration: 2s, targetPos: [0, 0.3, -0.4], pole: [0, 0.5, -2]` + clipExtra + `}
 `
+}
+
+// hingeAngle returns q's signed rotation in degrees about axis (a unit vector) and the length of its vector part off that axis, both measured from the identity rest rotation of the rig's joints.
+func hingeAngle(q math3d.Quat, axis math3d.Vec3) (deg, off float64) {
+	q = q.Norm()
+	if q.W < 0 {
+		q = math3d.Quat{X: -q.X, Y: -q.Y, Z: -q.Z, W: -q.W}
+	}
+	v := math3d.Vec3{X: q.X, Y: q.Y, Z: q.Z}
+	along := v.Dot(axis)
+	return 2 * math.Atan2(float64(along), float64(q.W)) * 180 / math.Pi, float64(v.Sub(axis.Scale(along)).Len())
+}
+
+// swingAngle returns q's total rotation from the identity in degrees.
+func swingAngle(q math3d.Quat) float64 {
+	q = q.Norm()
+	return 2 * math.Atan2(float64(math3d.Vec3{X: q.X, Y: q.Y, Z: q.Z}.Len()), math.Abs(float64(q.W))) * 180 / math.Pi
+}
+
+func TestIKLimitsRoundTrip(t *testing.T) {
+	doc := ikLimitDoc("    limits:\n      - {joint: hip, max: 40}\n      - {joint: knee, axis: [1, 0, 0], min: -150, max: 0}\n", "")
 	c, err := cutscene.Parse([]byte(doc))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -130,32 +150,135 @@ tracks:
 		t.Fatalf("Encode: %v", err)
 	}
 	back, err := cutscene.Parse(out)
-	if err != nil || len(back.Tracks[0].Limits) != 1 {
-		t.Fatalf("round trip: %v, %+v\n%s", err, back, out)
+	if err != nil {
+		t.Fatalf("Parse(Encode): %v\n%s", err, out)
 	}
-	built := buildIKRig(t)
-	tl := newIKPlayer(t, doc, built)
-	tl.Seek(time.Second)
-	q := built.Objects["knee"].Local.Rot
-	rel := q // rest rotation is identity in this fixture
-	angle := 2 * math.Atan2(math.Abs(float64(rel.X)), float64(rel.W)) * 180 / math.Pi
-	if angle > 25.01 {
-		t.Fatalf("knee hinge angle = %g degrees, want <= 25", angle)
+	out2, err := cutscene.Encode(back)
+	if err != nil {
+		t.Fatalf("Encode again: %v", err)
+	}
+	if string(out) != string(out2) {
+		t.Fatalf("round trip changed the file:\n%s\nthen:\n%s", out, out2)
+	}
+	lims := back.Tracks[0].Limits
+	if len(lims) != 2 || lims[0].Joint != "hip" || lims[0].Axis != nil || lims[0].Min != nil || *lims[0].Max != 40 ||
+		lims[1].Joint != "knee" || *lims[1].Axis != [3]float32{1, 0, 0} || *lims[1].Min != -150 || *lims[1].Max != 0 {
+		t.Fatalf("limits = %+v", lims)
 	}
 }
 
-func TestTimelineIKLimitsRejectInvalidEntries(t *testing.T) {
-	base := "version: 2\nkind: timeline\nlength: 1s\ntracks:\n  - kind: ik\n    upper: hip\n    lower: knee\n    end: ankle\n    limits:\n"
-	for name, entry := range map[string]string{
-		"unknown joint": "      - {joint: ankle, max: 10}\n",
-		"cone min":      "      - {joint: knee, min: 1, max: 10}\n",
-		"bad max":       "      - {joint: knee, max: 181}\n",
-		"zero axis":     "      - {joint: knee, axis: [0, 0, 0], max: 10}\n",
+func TestTimelineIKClampsTheKneeToAHingeRange(t *testing.T) {
+	xAxis := math3d.Vec3{X: 1}
+	free := buildIKRig(t)
+	newIKPlayer(t, ikLimitDoc("", ""), free).Seek(time.Second)
+	assertVec3Near(t, "unlimited ankle", worldPos(free.Objects["ankle"]), math3d.Vec3{Y: 0.3, Z: -0.4}, 1e-3)
+	if deg, _ := hingeAngle(free.Objects["knee"].Local.Rot, xAxis); deg > -60 {
+		t.Fatalf("unlimited knee angle = %g degrees, want a bend past -60 for the limit to clamp", deg)
+	}
+
+	built := buildIKRig(t)
+	newIKPlayer(t, ikLimitDoc("    limits:\n      - {joint: knee, axis: [1, 0, 0], min: -30, max: 0}\n", ""), built).Seek(time.Second)
+	deg, off := hingeAngle(built.Objects["knee"].Local.Rot, xAxis)
+	if math.Abs(deg+30) > 0.05 || off > 1e-4 {
+		t.Fatalf("limited knee = %g degrees about X with %g off the axis, want -30 and 0", deg, off)
+	}
+	// Nothing re-solves after the clamp, so the straighter leg falls short of the goal.
+	if d := worldPos(built.Objects["ankle"]).Dist(math3d.Vec3{Y: 0.3, Z: -0.4}); d < 0.05 {
+		t.Fatalf("limited ankle is %g from the goal, want the clamp to keep it short", d)
+	}
+}
+
+func TestTimelineIKClampsTheHipToASwingCone(t *testing.T) {
+	free := buildIKRig(t)
+	newIKPlayer(t, ikLimitDoc("", ""), free).Seek(time.Second)
+	if a := swingAngle(free.Objects["hip"].Local.Rot); a < 20 {
+		t.Fatalf("unlimited hip swing = %g degrees, want more than the 10 degree cone", a)
+	}
+
+	built := buildIKRig(t)
+	newIKPlayer(t, ikLimitDoc("    limits:\n      - {joint: hip, max: 10}\n", ""), built).Seek(time.Second)
+	if a := swingAngle(built.Objects["hip"].Local.Rot); math.Abs(a-10) > 0.05 {
+		t.Fatalf("limited hip swing = %g degrees, want 10", a)
+	}
+	assertQuatNear(t, "knee keeps its unlimited solve", built.Objects["knee"].Local.Rot, free.Objects["knee"].Local.Rot, 1e-4)
+}
+
+func TestTimelineIKLimitsBlendSeekMatchesSteppingAndResetRestores(t *testing.T) {
+	doc := ikLimitDoc("    limits:\n      - {joint: hip, max: 10}\n      - {joint: knee, axis: [1, 0, 0], min: -30, max: 0}\n", ", easeIn: 500ms, easeOut: 500ms")
+	built := buildIKRig(t)
+	tl := newIKPlayer(t, doc, built)
+	hip, knee := built.Objects["hip"], built.Objects["knee"]
+	restHip, restKnee := hip.Local, knee.Local
+
+	tl.Seek(time.Second)
+	fullHip, fullKnee := hip.Local.Rot, knee.Local.Rot
+	if deg, _ := hingeAngle(fullKnee, math3d.Vec3{X: 1}); math.Abs(deg+30) > 0.05 {
+		t.Fatalf("knee at full weight = %g degrees, want -30", deg)
+	}
+	tl.Seek(250 * time.Millisecond)
+	assertQuatNear(t, "hip at half weight", hip.Local.Rot, restHip.Rot.Slerp(fullHip, 0.5), 1e-4)
+	assertQuatNear(t, "knee at half weight", knee.Local.Rot, restKnee.Rot.Slerp(fullKnee, 0.5), 1e-4)
+
+	tl.Reset()
+	tl.Play()
+	for range 25 {
+		tl.Update(50 * time.Millisecond)
+	}
+	steppedHip, steppedKnee := hip.Local, knee.Local
+	tl.Reset()
+	if hip.Local != restHip || knee.Local != restKnee {
+		t.Fatalf("after Reset hip = %v, knee = %v, want %v, %v", hip.Local, knee.Local, restHip, restKnee)
+	}
+	tl.Seek(2 * time.Second)
+	tl.Seek(1250 * time.Millisecond)
+	if hip.Local != steppedHip || knee.Local != steppedKnee {
+		t.Fatalf("Seek(1.25s) hip = %v, knee = %v, stepped %v, %v", hip.Local, knee.Local, steppedHip, steppedKnee)
+	}
+}
+
+func TestParseAcceptsNonPositiveHingeRanges(t *testing.T) {
+	for _, entry := range []string{
+		"      - {joint: knee, axis: [1, 0, 0], min: -150, max: 0}\n",
+		"      - {joint: knee, axis: [-1, 0, 0], min: -90, max: -10}\n",
+		"      - {joint: knee, axis: [0, 0, 2], max: -180}\n",
 	} {
-		if _, err := cutscene.Parse([]byte(base + entry)); err == nil {
-			t.Errorf("%s: parsed invalid limit", name)
+		if _, err := cutscene.Parse([]byte(ikLimitDoc("    limits:\n"+entry, ""))); err != nil {
+			t.Errorf("Parse(%q): %v", entry, err)
 		}
 	}
+}
+
+func TestParseRefusesBadIKLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, limits, field string
+	}{
+		{"blank joint", "      - {joint: ' ', max: 10}\n", "tracks[0].limits[0].joint"},
+		{"end joint", "      - {joint: ankle, max: 10}\n", "tracks[0].limits[0].joint"},
+		{"duplicate joint", "      - {joint: knee, max: 10}\n      - {joint: knee, axis: [1, 0, 0], max: 10}\n", "tracks[0].limits[1].joint"},
+		{"zero axis", "      - {joint: knee, axis: [0, 0, 0], max: 10}\n", "tracks[0].limits[0].axis"},
+		{"non-finite axis", "      - {joint: knee, axis: [1, .inf, 0], max: 10}\n", "tracks[0].limits[0].axis[1]"},
+		{"no max", "      - {joint: knee, axis: [1, 0, 0], min: 0}\n", "tracks[0].limits[0].max"},
+		{"non-finite max", "      - {joint: knee, axis: [1, 0, 0], max: .nan}\n", "tracks[0].limits[0].max"},
+		{"non-finite min", "      - {joint: knee, axis: [1, 0, 0], min: -.inf, max: 0}\n", "tracks[0].limits[0].min"},
+		{"cone min", "      - {joint: knee, min: 1, max: 10}\n", "tracks[0].limits[0].min"},
+		{"cone max zero", "      - {joint: knee, max: 0}\n", "tracks[0].limits[0].max"},
+		{"cone max over 180", "      - {joint: knee, max: 181}\n", "tracks[0].limits[0].max"},
+		{"hinge max over 180", "      - {joint: knee, axis: [1, 0, 0], max: 190}\n", "tracks[0].limits[0].max"},
+		{"hinge max under -180", "      - {joint: knee, axis: [1, 0, 0], max: -190}\n", "tracks[0].limits[0].max"},
+		{"hinge min above max", "      - {joint: knee, axis: [1, 0, 0], min: 20, max: 10}\n", "tracks[0].limits[0].min"},
+		{"hinge min under -180", "      - {joint: knee, axis: [1, 0, 0], min: -200, max: 10}\n", "tracks[0].limits[0].min"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(ikLimitDoc("    limits:\n"+tc.limits, ""))
+			_, err := cutscene.Parse(data)
+			loaderrtest.ExpectField(t, err, "", data, tc.field)
+		})
+	}
+	t.Run("limits on another kind", func(t *testing.T) {
+		data := []byte("version: 2\nkind: timeline\nlength: 1s\ntracks:\n  - kind: activation\n    target: hip\n    limits:\n      - {joint: hip, max: 10}\n")
+		_, err := cutscene.Parse(data)
+		loaderrtest.ExpectField(t, err, "", data, "tracks[0].limits")
+	})
 }
 
 func TestTimelineIKFollowsAnAncestorMovedByAnActorTrack(t *testing.T) {
