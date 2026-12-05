@@ -101,3 +101,43 @@ func TestImpulseSpatialAttenuation(t *testing.T) {
 		t.Fatalf("impulse within MaxDistance should activate, got %d", d.ActiveImpulses())
 	}
 }
+
+func TestSampleImpulseMatchesDirectorImpulse(t *testing.T) {
+	profile := camera.ImpulseProfile{
+		PositionAmplitude: math3d.Vec3{X: 1, Y: 0.5, Z: 0.25},
+		RotationAmplitude: math3d.Vec3{X: 0.05, Y: 0.1, Z: 0.2},
+		Frequency:         15,
+		Decay:             2,
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 5}, math3d.DegToRad(60), 16.0/9.0, 0.1, 200)
+	d := camera.NewDirector3D(cam)
+	d.Add(camera.NewFixed3D("base", math3d.Vec3{Z: 5}, math3d.QuatIdentity()), 1)
+	d.Snap()
+	d.Impulse(&camera.ImpulseSource{Seed: 99, Profile: profile}, 0.5)
+	d.Step(50 * time.Millisecond)
+
+	// After one 50ms step the Director's impulse has elapsed 0.05s and power 0.5 - 2*0.05.
+	pos, rot := camera.SampleImpulse(profile, 99, 0.05, 0.5-2*0.05, 1)
+	if pos == (math3d.Vec3{}) || rot == (math3d.Vec3{}) {
+		t.Fatalf("SampleImpulse returned no shake: %v %v", pos, rot)
+	}
+	if got := d.ImpulseOffset3D(); got != pos {
+		t.Fatalf("Director position offset %v, SampleImpulse %v", got, pos)
+	}
+	if got := d.ImpulseRotation3D(); got != rot {
+		t.Fatalf("Director rotation offset %v, SampleImpulse %v", got, rot)
+	}
+
+	again, _ := camera.SampleImpulse(profile, 99, 0.05, 0.4, 1)
+	if again != pos {
+		t.Fatalf("SampleImpulse is not deterministic: %v vs %v", again, pos)
+	}
+	if other, _ := camera.SampleImpulse(profile, 100, 0.05, 0.4, 1); other == pos {
+		t.Fatalf("seed 100 gives the same offset as seed 99: %v", other)
+	}
+	for _, tc := range []struct{ power, scale float64 }{{0, 1}, {-1, 1}, {0.4, 0}, {0.4, -1}} {
+		if p, r := camera.SampleImpulse(profile, 99, 0.05, tc.power, tc.scale); p != (math3d.Vec3{}) || r != (math3d.Vec3{}) {
+			t.Fatalf("power %v scale %v: offset %v %v, want zero", tc.power, tc.scale, p, r)
+		}
+	}
+}
