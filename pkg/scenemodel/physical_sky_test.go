@@ -169,7 +169,7 @@ func TestPhysicalSkyGolden(t *testing.T) {
 		{"physical_sky_sunset", -0.05},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			img, err := scenemodel.RenderImage(parsePhysicalSky(t, "", tc.rotX, 0.6), nil, scenemodel.RenderImageOptions{Width: 320, Height: 200})
+			img, err := scenemodel.RenderImage(parsePhysicalSky(t, "", tc.rotX, 0.6), nil, scenemodel.RenderImageOptions{Width: 160, Height: 100})
 			if err != nil {
 				t.Fatalf("RenderImage: %v", err)
 			}
