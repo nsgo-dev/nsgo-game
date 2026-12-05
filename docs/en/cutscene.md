@@ -148,6 +148,7 @@ Clip easing is `linear` (the default), `easeIn`, `easeOut`, `easeInOut` or `hold
 | `control` | `id`, `name`, `kind`, optional `target`, `clips` | Exactly one of `cutscene` (nested timeline cutscene path, guarded against cycles and capped at `MaxNestingDepth`) or `particles` (2D particle definition path, optional clip `target`, `offsetX`, `offsetY`). |
 | `ik` (3D, scene v4+) | `id`, `name`, `kind`, `upper`, `lower`, `end` (scene object IDs, each the child of the one before), optional `limits`, `clips` | Exactly one of `target` (scene object ID) or `targetPos` (`[x, y, z]` world point), `pole` (`[x, y, z]` world point the middle joint bends towards), optional `easeIn`, `easeOut`, `easing`. See Two-bone IK tracks (3D) below. |
 | `aim` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID), `clips` | Exactly one of `target` and `targetPos`, optional `offset`, `axis: full|yaw`, `easeIn`, `easeOut`, `easing`; turns the object's local -Z axis toward the target. |
+| `splineik` (3D, scene v4+) | `id`, `name`, `kind`, `chain` (two or more scene object IDs, root first, each the child of the one before), `clips` | `path` (`Path3D` scene object ID), optional `distance`, `toDistance` (arc lengths in scene units), `easeIn`, `easeOut`, `easing`. See Spline IK tracks (3D) below. |
 | `<namespace>.<name>` | `id`, `name`, `kind`, optional `target`, `clips` | Registered via `cutscene.RegisterTrackKind(spec)`; clip parameters live under `custom:` (deterministic key order) with optional `easeIn`, `easeOut`, `easing` and `hold`. |
 
 An `aim` track turns a scene object's local -Z axis toward a moving scene object or world point on every `Update` and `Seek`. `axis: yaw` turns only around +Y, preserving pitch and roll. Aim tracks require 3D scene objects and reject the object itself or a descendant as a target.
@@ -238,7 +239,26 @@ A `kind: ik` track poses a chain of three scene objects, each the direct child o
 
 ### Spline IK tracks (3D)
 
-A `kind: splineik` track fits a direct-child chain of scene objects along a `Path3D`. The `distance` and optional `toDistance` fields slide the chain along the path, while `easeIn` and `easeOut` blend the rotations. The path adapter exposes arc length, points and tangents to the deterministic `anim3d.SolveSplineIK` solver.
+A `kind: splineik` track lays a chain of scene objects of any length along a `Path3D`, each the direct child of the one before: a tail, a tentacle, a spine, a rope or a snake. Sliding the chain along the path gives crawling and slithering motion. Like the `ik` track it works on the objects of a 3D scene through `anim3d.SolveSplineIK`, not on glTF skeletons.
+
+```yaml
+- id: tail
+  kind: splineik
+  chain: [t0, t1, t2, t3]   # root first, each the child of the one before
+  clips:
+    - id: slither
+      start: 0s
+      duration: 2s
+      path: tail_curve      # a Path3D scene object ID
+      distance: 0           # arc length where the root sits, default 0
+      toDistance: 0.8       # optional: where the root is at the end of the clip
+      easeIn: 200ms         # optional blend, as on ik clips
+```
+
+- The root sits at arc length `distance` along `path`, in scene units; with `toDistance` it moves there over the clip, following `easing`. Each next joint is placed on the path further along, at the first point whose straight-line distance from the previous joint is the bone's rest length, so bone lengths never change. Before the start or past the end of an open path the chain continues straight along the path's tangent there; a closed path wraps. `easeIn`, `easeOut` and `easing` blend the solved pose over the one the joints would otherwise have; `hold` is not accepted.
+- The solve writes the root's local position and the local rotation of every joint but the tip, which keeps its own rotation; each rotation is the smallest turn that lays its bone along the path. They are reset to their values at `NewTimelinePlayer` at the start of every frame, so `Seek(t)` gives the same pose as stepping to `t` and `Reset` restores the chain, as for `ik` tracks. The track is solved after actor, animation, activation, aim and `ik` tracks, in file order, and before camera tracks, so a chain ancestor that an actor track moves in the same frame is followed.
+- The path is read once, at its pose when `NewTimelinePlayer` runs, as for `dolly` and `move3d`; its points' `tilt` does not roll the chain. Every joint but the tip must scale every axis alike; ancestors may have any scale, though a non-uniformly scaled ancestor stretches the bones away from the path.
+- `splineik` tracks are 3D only. `Parse` refuses a `chain` of fewer than two objects or with a blank or repeated entry, `chain` on other track kinds, `target`, `upper`, `lower` or `end` on a `splineik` track, a clip without `path`, a non-finite `distance` or `toDistance`, `distance` or `toDistance` on other track kinds, and any field of another track kind on a clip, such as `offset`. `NewTimelinePlayer` and `game check` refuse a chain object the scene does not have, a joint that is not the direct child of the one before, a joint other than the tip with non-uniform scale, and a `path` that is not a `Path3D` object, at `tracks[i].chain[k]` and `tracks[i].clips[j].path`.
 
 ### Signal markers, activation, animation, control and custom tracks
 
@@ -377,10 +397,11 @@ Unlike video cutscenes, `PlayTimeline` leaves `Options.Loop` and `Options.Mixer`
 - Verifies that every actor, camera, activation, animation, control and custom track `target` (and `path` on `dolly` / `move3d`) names an object in the referenced scene (including inherited and instanced scenes), that `useCamera` targets a 3D camera object, and that `dolly` / `move3d` `path` names a `Path3D` object.
 - Refuses 2D-only actions (`hold`, `pan`, `follow`, `walk`, `drop`, `patrol`) in a 3D scene and 3D-only actions (`shot`, `move`, `orbit`, `dolly`, `useCamera`, `move3d`) in a 2D or pre-v4 scene, naming the clip.
 - Verifies that an `ik` track runs against a v4+ 3D scene, that its `upper`, `lower`, `end` and clip `target` objects exist, that each joint is the direct child of the one before, and that no clip `target` is part of the chain or below it.
+- Verifies that a `splineik` track runs against a v4+ 3D scene, that its `chain` objects exist, that each is the direct child of the one before, that every joint but the tip scales every axis alike, and that each clip `path` names a `Path3D` object.
 - Detects recursive nested cutscene cycles and nesting beyond `cutscene.MaxNestingDepth`.
 - Verifies that every dialogue clip `line` ID exists in the project's YAML localization string tables (`l10n.ParseYAML`), reporting missing IDs with file and line.
 
-`tooling/refs` (`game mv` and `game index`) tracks `scene`, project-relative video `source`, timeline audio `source`, animation `animation`, nested `cutscene`, and `particles` paths in `*.cutscene.yaml` files so moving an asset rewrites cutscene references in place. It also lists every scene object ID a cutscene names (track and clip `target`, clip `path`, and an `ik` track's `upper`, `lower`, `end` and each `limits` entry's `joint`) with its file, line and column in `Project.CutsceneObjects`.
+`tooling/refs` (`game mv` and `game index`) tracks `scene`, project-relative video `source`, timeline audio `source`, animation `animation`, nested `cutscene`, and `particles` paths in `*.cutscene.yaml` files so moving an asset rewrites cutscene references in place. It also lists every scene object ID a cutscene names (track and clip `target`, clip `path`, an `ik` track's `upper`, `lower`, `end` and each `limits` entry's `joint`, and a `splineik` track's `chain`) with its file, line and column in `Project.CutsceneObjects`.
 
 ## Playing a video cutscene
 

@@ -117,6 +117,7 @@ sm.OnEvent(func(ev anim3d.FiredEvent) {
 - **双骨骼 IK**（手臂/腿部）：`newMid, newEnd, rootRot, midRot := anim3d.SolveTwoBoneIK(hip, knee, ankle, footTarget, kneePole)` 精确解析铰链弯曲并朝向极向量 `pole`。若其中一根骨骼长度为零，则仅用另一根骨骼对准目标。
 - **FABRIK**（脊柱、尾巴、触手等任意关节链）：`solved := anim3d.SolveFABRIK(jointPositions, target, 10, 0.001)`。
 - **CCD**（面向世界坐标点链的循环坐标下降）：`solved := anim3d.SolveCCD(jointPositions, target, 10, 0.001)`。
+- **样条 IK**（沿曲线摆放的尾巴、绳索、蛇与线缆）：`fitted := anim3d.SolveSplineIK(jointPositions, curve, distance)` 把根关节放在 `curve` 上弧长为 `distance` 处。`curve` 可以是任何 `anim3d.SplineIKCurve`（`Length`、`PointAtDistance`、`TangentAtDistance`、`Closed`，每个 `math3d.Curve3D` 都具备）。之后每个关节都放在曲线上更靠后的位置，即与前一个关节直线距离等于该段骨骼静止长度的第一个点，与 Blender 的 Spline IK 相同，因此骨骼长度始终不变。在开放曲线的起点之前或终点之后，链条沿该处切线直线延伸；闭合曲线会绕回，若骨骼长于闭合曲线所能容纳的距离，则保持骨骼长度并指向该圈上最远的点。它只返回位置，关节的转动由调用者处理，过场动画的 `splineik` 轨道就是这样做的。曲线为 nil 或长度为零、距离非有限、或关节少于两个时，返回输入的副本。
 - **根骨骼运动（Root Motion）**：从动画片段提取每帧位移与偏航旋转增量，从采样姿态中剥离根位移以避免双重移动，再应用到角色世界变换：
 
 ```go
@@ -264,4 +265,3 @@ _ = pose
 - **层节点与时间修改器**：层支持 `machine`（状态支持 `clip`、`blend1d`、`blend2d`、`speed`、`loop`、`timeScale`、`timeSeek` 以及 `*` 通配过渡）、`oneShot`、`clip`、`blend1d`、`blend2d`、`blend`（按 `weight` 或浮点 `param` 混合两个片段）与 `add`（按名称引用叠加片段，可选以 `ref` 片段第 0 帧为参考姿态，由 `amount` 或浮点 `param` 控制强度）。状态片段、混合空间、`clip`、`add` 与 `blend` 默认循环，设 `loop: false` 可单次播放；`oneShot` 始终只播一遍并自动淡出恢复。
 - **独立节点与 `Travel`**：同类运行时节点也可直接在 Go 中组合使用：`OneShot`（按 `FadeIn` / `FadeOut` 淡入淡出并在播完后自动回到 `Base` 或在 `LayerStack` 中归零）、`TimeScale`（`Scale: 0` 暂停）、`TimeSeek`、`AddNode` 与 `BlendNode`；`StateMachine.Travel`（以及 `Graph.Travel` / `Graph.TravelLayer`）会沿已注册过渡的最短路径逐跳交叉淡化到目标状态，并在到达前暂停冲突的自动条件过渡。
 - **可选 `modifiers` 节**：在顶层 `modifiers:` 下按骨骼名称声明动画后 `lookAt`、`twoBoneIK`、`chainIK`（`solver: fabrik` 或 `ccd`，支持 `limits`）、`footPlacement` 以及 `springBones`（可手工列出 `chains` / `colliders` / `wind`，也可设 `fromGLTF: true` 导入 `VRMC_springBone`）修改器，每个修改器支持固定 `influence` 或浮点参数 `influenceParam`。`LoadGraph` / `ParseGraph`（及 `game check`）会校验每个修改器的骨骼名称与链层级并报告文件与行号；运行时通过 `g.SetModifierTarget` 设置目标、`g.SetFootPlacementRay` 挂载射线回调、`g.SetSpringWind` 设置风力，再调用 `pose = g.ApplyModifiers(pose, modelWorld, dt)`。
-- `SolveSplineIK` 将任意长度的关节点链拟合到按弧长参数化的曲线上，同时保持每段骨骼长度。它是确定性的，朝向由调用者处理。

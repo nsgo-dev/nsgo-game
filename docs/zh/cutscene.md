@@ -148,6 +148,7 @@ tracks:
 | `control` | `id`、`name`、`kind`，可选 `target`、`clips` | 在 `cutscene`（嵌套时间轴过场动画路径，防循环且上限为 `MaxNestingDepth`）与 `particles`（2D 粒子定义路径，可选片段 `target`、`offsetX`、`offsetY`）中二选一。 |
 | `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end`（场景对象 ID，每个都是前一个的子对象）、可选 `limits`、`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（中间关节弯向的 `[x, y, z]` 世界坐标点），可选 `easeIn`、`easeOut`、`easing`。见下文“两段骨骼 IK 轨道（3D）”。 |
 | `aim`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 在 `target` 与 `targetPos` 中二选一，可选 `offset`、`axis: full|yaw`、`easeIn`、`easeOut`、`easing`。使对象的 -Z 轴朝向目标。 |
+| `splineik`（3D，场景 v4+） | `id`、`name`、`kind`、`chain`（两个或更多场景对象 ID，根关节在前，每个都是前一个的子对象）、`clips` | `path`（`Path3D` 场景对象 ID），可选 `distance`、`toDistance`（以场景单位计的弧长）、`easeIn`、`easeOut`、`easing`。见下文“3D 样条 IK 轨道”。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
 
 `kind: aim` 轨道在每次 `Update` 与 `Seek` 中让场景对象的本地 -Z 轴朝向移动目标或世界坐标点。`axis: yaw` 只绕 +Y 旋转，保留俯仰与滚转；对象与目标必须是 3D 场景对象，且不能把自身或子对象作为目标。
@@ -238,7 +239,26 @@ tracks:
 
 ### 3D 样条 IK 轨道
 
-`kind: splineik` 轨道把由直接子对象组成的场景对象链条贴合到 `Path3D`。`distance` 与可选的 `toDistance` 让链条沿路径滑动，`easeIn` 与 `easeOut` 混合旋转。路径适配器向确定性的 `anim3d.SolveSplineIK` 求解器提供弧长、点和切线。
+`kind: splineik` 轨道把任意长度的场景对象链条（每个都是前一个的直接子对象）沿 `Path3D` 摆放：尾巴、触手、脊柱、绳索或蛇。让链条沿路径滑动即可得到爬行、蜿蜒的动作。与 `ik` 轨道一样，它通过 `anim3d.SolveSplineIK` 作用于 3D 场景里的对象，而不是 glTF 骨骼。
+
+```yaml
+- id: tail
+  kind: splineik
+  chain: [t0, t1, t2, t3]   # 根关节在前，每个都是前一个的子对象
+  clips:
+    - id: slither
+      start: 0s
+      duration: 2s
+      path: tail_curve      # Path3D 场景对象 ID
+      distance: 0           # 根关节所在的弧长，默认 0
+      toDistance: 0.8       # 可选：片段结束时根关节所在的弧长
+      easeIn: 200ms         # 可选混合，与 ik 片段相同
+```
+
+- 根关节位于 `path` 上弧长为 `distance` 处（场景单位）；设置 `toDistance` 时，根关节在片段期间按 `easing` 移动到该处。之后每个关节都放在路径上更靠后的位置，即与前一个关节直线距离等于该段骨骼静止长度的第一个点，因此骨骼长度始终不变。在开放路径的起点之前或终点之后，链条沿该处切线直线延伸；闭合路径会绕回。`easeIn`、`easeOut` 与 `easing` 把求解出的姿态混合到关节原本的姿态上；不接受 `hold`。
+- 求解写入根关节的局部位置，以及除末端外每个关节的局部旋转，末端保留自身的旋转；每个旋转都是让该段骨骼沿路径摆放的最小转动。每一帧开始时它们都会重置为 `NewTimelinePlayer` 时的值，因此 `Seek(t)` 与逐步推进到 `t` 得到相同姿态，`Reset` 会还原链条，与 `ik` 轨道相同。该轨道按文件顺序在 actor、animation、activation、aim 与 `ik` 轨道之后、相机轨道之前求解，因此能在同一帧内跟随 actor 轨道移动的链条祖先。
+- 路径只读取一次，取 `NewTimelinePlayer` 运行时的姿态，与 `dolly` 和 `move3d` 相同；路径点的 `tilt` 不会让链条滚转。除末端外每个关节的各轴缩放必须相同；祖先可以有任意缩放，但非均匀缩放的祖先会把骨骼拉离路径。
+- `splineik` 轨道只用于 3D。`Parse` 拒绝少于两个对象、含空白或重复条目的 `chain`，其他轨道类型上的 `chain`，`splineik` 轨道上的 `target`、`upper`、`lower` 或 `end`，缺少 `path` 的片段，非有限的 `distance` 或 `toDistance`，其他轨道类型上的 `distance` 或 `toDistance`，以及片段上属于其他轨道类型的字段（例如 `offset`）。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的链条对象、并非前一个关节直接子对象的关节、末端以外缩放非均匀的关节，以及不是 `Path3D` 对象的 `path`，字段路径为 `tracks[i].chain[k]` 与 `tracks[i].clips[j].path`。
 
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
@@ -377,10 +397,11 @@ player.Step(dt)
 - 校验每个角色、相机、激活、动画、控制与自定义轨道的 `target`（以及 `dolly` / `move3d` 的 `path`）是否存在于引用场景（含继承和实例化的场景）中，且 `useCamera` 指向 3D 相机对象、`dolly` / `move3d` 的 `path` 指向 `Path3D` 对象。
 - 拒绝在 3D 场景中使用 2D 专属动作（`hold`、`pan`、`follow`、`walk`、`drop`、`patrol`），以及在 2D 或版本低于 4 的场景中使用 3D 专属动作（`shot`、`move`、`orbit`、`dolly`、`useCamera`、`move3d`），并在报错中指明片段。
 - 校验 `ik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `upper`、`lower`、`end` 与片段 `target` 对象都存在，每个关节都是前一个的直接子对象，且没有片段 `target` 属于该链条或位于其下方。
+- 校验 `splineik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `chain` 对象都存在，每个都是前一个的直接子对象，除末端外每个关节的各轴缩放相同，且每个片段的 `path` 都是 `Path3D` 对象。
 - 检测嵌套过场动画的递归循环引用及超过 `cutscene.MaxNestingDepth` 的嵌套深度。
 - 校验每个对白片段的 `line` ID 是否存在于项目的 YAML 本地化字符串表（`l10n.ParseYAML`）中，缺失时报告精确的文件与行号。
 
-`tooling/refs`（`game mv` 与 `game index`）会跟踪 `*.cutscene.yaml` 中的 `scene`、项目相对路径的视频 `source`、时间轴音频 `source`、动画 `animation`、嵌套 `cutscene` 与粒子 `particles` 路径，在移动资源时原地重写过场动画中的路径引用。它还会在 `Project.CutsceneObjects` 中列出过场动画提到的每个场景对象 ID（轨道与片段的 `target`、片段的 `path`，以及 `ik` 轨道的 `upper`、`lower`、`end` 与每个 `limits` 项的 `joint`），附带文件、行号与列号。
+`tooling/refs`（`game mv` 与 `game index`）会跟踪 `*.cutscene.yaml` 中的 `scene`、项目相对路径的视频 `source`、时间轴音频 `source`、动画 `animation`、嵌套 `cutscene` 与粒子 `particles` 路径，在移动资源时原地重写过场动画中的路径引用。它还会在 `Project.CutsceneObjects` 中列出过场动画提到的每个场景对象 ID（轨道与片段的 `target`、片段的 `path`，`ik` 轨道的 `upper`、`lower`、`end` 与每个 `limits` 项的 `joint`，以及 `splineik` 轨道的 `chain`），附带文件、行号与列号。
 
 ## 播放视频过场动画
 
