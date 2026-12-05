@@ -1,1 +1,0 @@
-- Validate the complete `body3d` and `collider3d` scene contracts used by the 3D physics runtime, including materials, terrain, transforms, masks, and motion settings.
