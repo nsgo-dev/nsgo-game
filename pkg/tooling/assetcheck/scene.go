@@ -1671,14 +1671,37 @@ func (s *sceneCheck) material(ref string, steps ...string) {
 		if mat.ORMMap != "" {
 			s.imageRef(p, yamlLine(&root, []string{"ormMap"}), s.project, mat.ORMMap, "ormMap")
 		}
-		if mat.MetallicMap != "" {
-			s.imageRef(p, yamlLine(&root, []string{"metallicMap"}), s.project, mat.MetallicMap, "metallicMap")
-		}
-		if mat.RoughnessMap != "" {
-			s.imageRef(p, yamlLine(&root, []string{"roughnessMap"}), s.project, mat.RoughnessMap, "roughnessMap")
-		}
+		s.metallicRoughnessMaps(p, &root, mat)
 		if mat.EmissiveMap != nil {
 			s.imageRef(p, yamlLine(&root, []string{"emissiveMap", "texture"}), s.project, mat.EmissiveMap.Texture, "emissiveMap texture")
+		}
+	}
+}
+
+// metallicRoughnessMaps checks a material file's metallicMap and roughnessMap the way scenemodel.Build composes them into one metallic-roughness texture: each must be an image that decodes, neither may be a KTX2 container, and the two must have the same size.
+func (s *sceneCheck) metallicRoughnessMaps(p string, root *yaml.Node, mat *resource.Material) {
+	var sized *imageInfo
+	var sizedField, sizedRef string
+	for _, m := range []struct{ field, ref string }{{"metallicMap", mat.MetallicMap}, {"roughnessMap", mat.RoughnessMap}} {
+		if m.ref == "" {
+			continue
+		}
+		line := yamlLine(root, []string{m.field})
+		img := s.imageRef(p, line, s.project, m.ref, m.field)
+		if img == nil {
+			continue
+		}
+		if strings.EqualFold(path.Ext(m.ref), ".ktx2") {
+			s.problem(p, line, "%s %q must be a PNG or JPEG image, because it is composed with the other map into one metallic-roughness texture; use ormMap for a KTX2 texture", m.field, m.ref)
+			continue
+		}
+		if !img.sized {
+			continue
+		}
+		if sized == nil {
+			sized, sizedField, sizedRef = img, m.field, m.ref
+		} else if img.width != sized.width || img.height != sized.height {
+			s.problem(p, line, "%s %q is %dx%d but %s %q is %dx%d; give both maps the same size", m.field, m.ref, img.width, img.height, sizedField, sizedRef, sized.width, sized.height)
 		}
 	}
 }

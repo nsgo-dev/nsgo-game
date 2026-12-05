@@ -264,6 +264,50 @@ func TestCheckKTX2MaterialAndGLTFBasisU(t *testing.T) {
 	})
 }
 
+func TestCheckMetallicRoughnessMapsMatchBuild(t *testing.T) {
+	ktx, err := ktx2.Encode(image.NewNRGBA(image.Rect(0, 0, 8, 8)), ktx2.Options{Format: ktx2.FormatRGBA8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scene := []byte("version: 2\nlayers:\n  - name: world\n    objects:\n      - id: floor\n        mesh: plane\n        material: materials/metal.material.yaml\n")
+	for _, tc := range []struct {
+		name, material, want string
+	}{
+		{"same size PNGs pass", "metallic: 1\nmetallicMap: textures/m8.png\nroughnessMap: textures/r8.png\n", ""},
+		{"KTX2 metallicMap", "metallic: 1\nmetallicMap: textures/m.ktx2\n", `metallicMap "textures/m.ktx2" must be a PNG or JPEG image`},
+		{"KTX2 roughnessMap", "roughnessMap: textures/m.ktx2\n", `roughnessMap "textures/m.ktx2" must be a PNG or JPEG image`},
+		{"different sizes", "metallic: 1\nmetallicMap: textures/m8.png\nroughnessMap: textures/r4.png\n", `roughnessMap "textures/r4.png" is 4x4 but metallicMap "textures/m8.png" is 8x8; give both maps the same size`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			material := "type: material\nversion: 1\n" + tc.material
+			fsys := fstest.MapFS{
+				"scenes/level.scene.yaml":       {Data: scene},
+				"materials/metal.material.yaml": {Data: []byte(material)},
+				"textures/m8.png":               {Data: pngBytes(t, 8, 8)},
+				"textures/r8.png":               {Data: pngBytes(t, 8, 8)},
+				"textures/r4.png":               {Data: pngBytes(t, 4, 4)},
+				"textures/m.ktx2":               {Data: ktx},
+			}
+			r, err := assetcheck.Check(fsys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if !r.OK() {
+					t.Fatalf("unexpected problems:\n%s", problems(r))
+				}
+				return
+			}
+			for _, p := range r.Problems {
+				if p.File == "materials/metal.material.yaml" && strings.Contains(p.Message, tc.want) {
+					return
+				}
+			}
+			t.Fatalf("no problem containing %q:\n%s", tc.want, problems(r))
+		})
+	}
+}
+
 // replace replaces the first old in fsys's file name with new, failing when it is not there.
 func replace(t testing.TB, fsys fstest.MapFS, name, old, new string) {
 	t.Helper()
