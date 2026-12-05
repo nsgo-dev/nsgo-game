@@ -3359,6 +3359,13 @@
           "items": {
             "$ref": "#/definitions/ObjectDoc"
           }
+        },
+        "morphWeights": {
+          "description": "MorphWeights optionally sets glTF morph target weights by target name or numeric index. Requires model; values must be finite.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
         }
       },
       "required": [
@@ -3759,6 +3766,13 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "morphWeights": {
+          "description": "MorphWeights optionally sets glTF morph target weights by target name or numeric index. Requires model; values must be finite.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
           }
         }
       },

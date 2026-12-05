@@ -1,0 +1,1 @@
+- Scene objects can set glTF morph target weights with `morphWeights`, by target name or numeric index.
