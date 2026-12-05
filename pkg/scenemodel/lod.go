@@ -128,6 +128,16 @@ func (b *builder) loadImportSettings(modelPath string) (*importsettings.File, er
 	return f, nil
 }
 
+// generatedLODIndex returns the index of the first sidecar LOD level that asks for generated geometry (ratio set), or -1 when none does. Build refuses such levels until mesh simplification exists, so a ratio-only entry is never mistaken for a threshold override of discovered _LODn siblings.
+func generatedLODIndex(lods []importsettings.ModelLOD) int {
+	for i, lv := range lods {
+		if lv.Ratio > 0 {
+			return i
+		}
+	}
+	return -1
+}
+
 func hasExplicitLODTargets(lods []importsettings.ModelLOD) bool {
 	for _, lv := range lods {
 		if lv.Model != "" || lv.Node != "" || lv.Mesh != "" {

@@ -1,6 +1,7 @@
 package scenemodel_test
 
 import (
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -439,5 +440,36 @@ func TestModelOccluderUsesCoarsestLOD(t *testing.T) {
 	wantTris := len(low.Indices) / 3
 	if gotTris := len(ro.Indices) / 3; gotTris != wantTris {
 		t.Fatalf("model occluder triangle count = %d, want coarsest LOD %d (LOD0 has %d)", gotTris, wantTris, len(high.Indices)/3)
+	}
+}
+
+// TestSidecarGeneratedLODRefused verifies that Build refuses a sidecar LOD level that sets ratio, instead of treating the ratio-only entry as a threshold override of the discovered _LOD1 sibling, because mesh simplification does not exist yet (nsgo-dev/game#3211).
+func TestSidecarGeneratedLODRefused(t *testing.T) {
+	modelDoc, _, _ := twoLODModelDoc(t, "Statue")
+	resolver := &mapModelResolver{
+		models: map[string]*gltf.Document{"models/statue.glb": modelDoc},
+		sidecars: map[string]*importsettings.File{
+			"models/statue.glb": {
+				Version: importsettings.CurrentVersion,
+				Model: &importsettings.Model{
+					LODs: []importsettings.ModelLOD{
+						{MinScreenRatio: 0.3},
+						{Ratio: 0.25, MinScreenRatio: 0.08},
+						{Ratio: 0.05},
+					},
+				},
+			},
+		},
+	}
+	sceneDoc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "world",
+			Objects: []sceneformat.ObjectDoc{{ID: "statue", Model: "models/statue.glb"}},
+		}},
+	}
+	_, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), resolver)
+	if err == nil || !strings.Contains(err.Error(), "lods[1] sets ratio") || !strings.Contains(err.Error(), "not supported yet") {
+		t.Fatalf("Build error = %v, want it to refuse the generated LOD level lods[1]", err)
 	}
 }
