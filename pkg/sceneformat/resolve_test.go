@@ -686,8 +686,6 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 						e.Set(reflect.ValueOf(sceneformat.LightmapDoc{Static: true, TexelScale: 2}))
 					case reflect.TypeFor[sceneformat.VisibilityRangeDoc]():
 						e.Set(reflect.ValueOf(sceneformat.VisibilityRangeDoc{Begin: 1, End: 20, EndMargin: 2, Fade: sceneformat.VisibilityFadeSelf}))
-					case reflect.TypeFor[sceneformat.ArrayDoc]():
-						e.Set(reflect.ValueOf(sceneformat.ArrayDoc{Count: 2}))
 					default:
 						t.Fatalf("unhandled struct override field type %v", e.Type())
 					}
