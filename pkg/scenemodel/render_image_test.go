@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
@@ -234,26 +235,50 @@ func TestRenderImageDepthOfFieldRejectsMSAA(t *testing.T) {
 }
 
 
+// An ImageRenderer draws the same frame as RenderImage on every call, on the plain path and on the HDR path a graded scene takes, and follows a node moved between calls.
 func TestImageRendererRendersBuiltSceneRepeatedly(t *testing.T) {
 	const w, h = 48, 32
-	built, err := scenemodel.Build(renderImageDoc(false), scene3d.NewScene().Root(), nil)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	renderer, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: w, Height: h})
-	if err != nil {
-		t.Fatalf("NewImageRenderer: %v", err)
-	}
-	defer renderer.Close()
-	first, err := renderer.Render("")
-	if err != nil {
-		t.Fatalf("first Render: %v", err)
-	}
-	second, err := renderer.Render("")
-	if err != nil {
-		t.Fatalf("second Render: %v", err)
-	}
-	if !bytes.Equal(first.Pix, second.Pix) {
-		t.Fatal("reusing ImageRenderer changed a deterministic frame")
+	for name, doc := range map[string]func() *sceneformat.SceneDoc{
+		"plain":  func() *sceneformat.SceneDoc { return renderImageDoc(false) },
+		"graded": func() *sceneformat.SceneDoc { return gradedDoc(reproAdjust()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := scenemodel.RenderImageOptions{Width: w, Height: h}
+			want, err := scenemodel.RenderImage(doc(), nil, opts)
+			if err != nil {
+				t.Fatalf("RenderImage: %v", err)
+			}
+			built, err := scenemodel.Build(doc(), scene3d.NewScene().Root(), nil)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			renderer, err := scenemodel.NewImageRenderer(built, opts)
+			if err != nil {
+				t.Fatalf("NewImageRenderer: %v", err)
+			}
+			defer renderer.Close()
+			render := func() []byte {
+				t.Helper()
+				cam, err := renderer.Camera()
+				if err != nil {
+					t.Fatalf("Camera: %v", err)
+				}
+				img, err := renderer.Render(cam)
+				if err != nil {
+					t.Fatalf("Render: %v", err)
+				}
+				return img.Pix
+			}
+			for i := range 2 {
+				if got := render(); !bytes.Equal(got, want.Pix) {
+					t.Fatalf("render %d differs from RenderImage", i)
+				}
+			}
+			box := built.Objects["box"]
+			box.SetPosition(box.Local.Pos.Add(math3d.Vec3{X: 1.5}))
+			if got := render(); bytes.Equal(got, want.Pix) {
+				t.Fatal("moving the box between renders left the frame unchanged")
+			}
+		})
 	}
 }
