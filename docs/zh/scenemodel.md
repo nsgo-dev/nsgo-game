@@ -129,7 +129,7 @@ pass.End()
 
 `SetShading` 切换 `Draw` 对部件的着色方式：默认的 `ShadingLit`，或 `ShadingUnlit`，后者以每个表面带纹理的基础色加自发光色绘制、不考虑光源，就像编辑器的无光照视图那样；它的管线在第一次切换到它时创建。
 
-对象的 `tint`、`modulate` 与 `selfModulate` 会给它绘制的部件着色，两种着色方式下都生效，规则与 2D 精灵相同：每个部件的基础色乘以该对象及其所有祖先对象的 `modulate`，再乘以对象自身的 `selfModulate` 与 `tint`；这些颜色在 sRGB 中相乘，再像材质文件的 `baseColor` 那样转换到线性光，因此白色材质加 `tint: "#f2a93a"` 的绘制结果与 `baseColor: '#f2a93a'` 的材质相同。glTF 模型的各节点、网格地图的瓦片以及 CSG 结果都取绘制它们的对象的颜色；`modulate` 会传给子对象，`selfModulate` 与 `tint` 不会。只有红、绿、蓝三个通道生效：3D 中忽略这些颜色的 alpha 与对象的 `alpha`，自发光色也不相乘。相乘发生在每次绘制上，所以共用同一材质文件的对象仍共用同一个 GPU 材质。渲染器在每次 `PrepareScene` 或 `Prepare` 时从对象文档读取这些颜色，因此直接写 `ObjectDoc.Tint`、`Modulate` 或 `SelfModulate`，或用过场动画的 `animation` 轨道为 `tint` 设关键帧，都会在下一帧生效，无需重新构建。以 `ShadingLit` 绘制的带烘焙光照贴图的部件和地形不会被着色。
+对象的 `tint`、`modulate` 与 `selfModulate` 会给它绘制的部件着色，两种着色方式下都生效，规则与 2D 精灵相同：每个部件的基础色乘以该对象及其所有祖先对象的 `modulate`，再乘以对象自身的 `selfModulate` 与 `tint`；这些颜色在 sRGB 中相乘，再像材质文件的 `baseColor` 那样转换到线性光，因此白色材质加 `tint: "#f2a93a"` 的绘制结果与 `baseColor: '#f2a93a'` 的材质相同。glTF 模型的各节点、网格地图的瓦片以及 CSG 结果都取绘制它们的对象的颜色；`modulate` 会传给子对象，`selfModulate` 与 `tint` 不会。只有红、绿、蓝三个通道生效：3D 中忽略这些颜色的 alpha 与对象的 `alpha`，自发光色也不相乘。相乘发生在每次绘制上，所以共用同一材质文件的对象仍共用同一个 GPU 材质。渲染器在每次 `PrepareScene` 或 `Prepare` 时从对象文档读取这些颜色，因此直接写 `ObjectDoc.Tint`、`Modulate` 或 `SelfModulate`，或用 `animclip` 属性轨道为 `tint`（`animclip.PropertyTint`）设关键帧，都会在下一帧生效，无需重新构建。以 `ShadingLit` 绘制的带烘焙光照贴图的部件和地形不会被着色。
 
 负缩放会镜像对象：`scaleX: -1` 的基本体 `mesh`、CSG 对象、glTF `model` 或它的某个 `modelNode` 绘制成未镜像对象的镜像，剔除的面、光照（包括双面表面）、烘焙光照贴图以及方向光、聚光灯和点光源阴影都与未镜像时一致。世界矩阵的行列式为负（翻转一个或三个轴）时，每个三角形在屏幕上的绕序都会反过来，所以 `Renderer` 用把顺时针三角形当作正面的管线变体绘制这样的部件，阴影贴图也同样处理；翻转两个轴相当于旋转，仍用普通管线。这项判断在每次 `Prepare` 时进行，因此运行时或过场动画改变的缩放会在下一帧生效。这些变体在第一个镜像部件被准备时才创建，没有镜像部件的场景不会创建它们。
 

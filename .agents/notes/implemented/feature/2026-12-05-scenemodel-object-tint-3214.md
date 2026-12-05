@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-A scene object's `tint`, `modulate` and `selfModulate` recolored 2D sprites ([scene modulate](2026-12-02-scene-modulate-visibility-layers-1368.md)) but `scenemodel` never read them, so a 3D object could only change color through its own material file. Recoloring meant one material file per color, two objects sharing a material could not differ in color, and a cutscene track keying `tint` did nothing in 3D (#3214).
+A scene object's `tint`, `modulate` and `selfModulate` recolored 2D sprites ([scene modulate](2026-12-02-scene-modulate-visibility-layers-1368.md)) but `scenemodel` never read them, so a 3D object could only change color through its own material file. Recoloring meant one material file per color, two objects sharing a material could not differ in color, and an `animclip` track keying `tint` did nothing in 3D (#3214).
 
 ## Decision
 
@@ -25,4 +25,4 @@ Because the multiply is in the per-draw uniform, `Part.Material`, `MaterialID` a
 
 ## Consequences
 
-Primitives, glTF models, grid map tiles and CSG results take their object's color in `ShadingLit` and `ShadingUnlit`. Parts drawn through the lit lightmap pipeline use a material uniform shared by `MaterialID` and are not recolored, nor is terrain, which has its own uniform; both are documented. Each prepared part walks its node's ancestors and parses up to three colors per object on that path, which is small next to the uniform upload it feeds. `pkg/scenemodel/tint_internal_test.go` covers the composition, propagation, model child nodes, parity with a material's `baseColor` and a live write; `pkg/scenemodel/tint_test.go` renders two boxes sharing one material in two colors and a tint written between two frames of one renderer.
+Primitives, glTF models, grid map tiles and CSG results take their object's color in `ShadingLit` and `ShadingUnlit`. Parts drawn through the lit lightmap pipeline use a material uniform shared by `MaterialID` and are not recolored, nor is terrain, which has its own uniform; both are documented. Cutscene timeline `animation` tracks apply only numeric and sprite-frame properties (`applyAnimNumeric` in `pkg/cutscene/timeline_tracks.go`), so they cannot key `tint` yet; that is a cutscene change, outside this one. Each prepared part walks its node's ancestors and parses up to three colors per object on that path, which is small next to the uniform upload it feeds. `pkg/scenemodel/tint_internal_test.go` covers the composition, propagation, model child nodes, parity with a material's `baseColor` and a live write; `pkg/scenemodel/tint_test.go` renders two boxes sharing one material in two colors and a tint written between two frames of one renderer.
