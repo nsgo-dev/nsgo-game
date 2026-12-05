@@ -119,6 +119,19 @@ postfx.View{
 - 每个点最多读取输入一次，因此 `CRT` 可以放在 `Bloom` 等多次采样通道之后而不会放大其采样次数；需要四角压暗时可以再串联 `VignetteEffect`。
 - `CRT` 自带 `Reference`，因此包含它的效果链可以在无头环境下绘制参考图。
 
+## 镜头畸变
+
+`LensDistortionEffect()` 以画面中心为基准应用径向 Brown–Conrady 畸变，半径以画面半对角线为单位。
+
+- `K1` 和 `K2` 分别是二次和四次径向系数，默认为 0。正值产生桶形畸变，从更靠外的位置采样，使画面向外鼓起、四角变为透明；负值产生枕形畸变。NaN 视为 0，超出 -16 到 16 的值会被截断。
+- `Scale` 缩放采样画面，默认为 1。大于 1 时放大，可隐藏桶形畸变留下的透明四角：设为 `1 + K1 + K2` 即可让四角留在画面内。小于 1 时缩小。0 及以下或 NaN 视为 1，超出 1/16 到 16 的值会被截断。
+- 三个 uniform 都未设置时保持原样。输入画面以外的采样点透明，效果自带 `Reference`，可用于无头渲染。
+
+```go
+post := postfx.MustCompile(postfx.LensDistortionEffect())
+postfx.View{Chain: post, Frame: src, Uniforms: []core.Uniforms{{"K1": 0.08, "K2": 0.02, "Scale": 1.1}}}
+```
+
 ## 暗角、闪屏与震屏
 
 本包自带三个效果及其 `Reference` 函数，因此由它们组成的效果链可以绘制参考图。每个函数都返回一个新的 `Effect`，可直接放进效果链。

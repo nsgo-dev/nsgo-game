@@ -163,6 +163,7 @@ func TestBuiltinTemplatesMatchReferenceAndHitFastPath(t *testing.T) {
 		PaletteRamp(core.ImageSource{}),
 		ShakeEffect(),
 		VignetteEffect(),
+		LensDistortionEffect(),
 		ColorVisionEffect(ColorVisionNone, 1.0, false),
 		ColorVisionEffect(ColorVisionHighContrast, 0.75, true),
 		ColorVisionEffect(ColorVisionProtanopia, 0.8, false),

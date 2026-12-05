@@ -10,6 +10,7 @@ var builtinTemplates = map[string]*effectTemplate{
 	paletteRampSource:            &paletteRampTemplate,
 	shakeSource:                  &shakeTemplate,
 	vignetteSource:               &vignetteTemplate,
+	lensDistortionSource:         &lensDistortionTemplate,
 	colorVisionPassThroughSource: &colorVisionPassThroughTemplate,
 }
 
@@ -244,6 +245,39 @@ var vignetteTemplate = effectTemplate{
 		{kind: segLiteral, text: "(pos)\n\treturn c + (vec4(clamp("},
 		{kind: segUniform, text: "Color"},
 		{kind: segLiteral, text: ", 0.0, 1.0)*c.a, c.a)-c)*k\n}"},
+	},
+}
+
+var lensDistortionTemplate = effectTemplate{
+	uniforms: []string{"K1", "K2", "Scale"},
+	segments: []effectSegment{
+		{kind: segLiteral, text: "// K1 and K2 are the quadratic and quartic radial coefficients: positive values give barrel distortion, negative values pincushion. NaN acts as 0, and values outside -16 to 16 are clamped.\nvar "},
+		{kind: segUniform, text: "K1"},
+		{kind: segLiteral, text: " float\nvar "},
+		{kind: segUniform, text: "K2"},
+		{kind: segLiteral, text: " float\n\n// Scale zooms the sampled image: above 1 zooms in, below 1 zooms out. 0 or less, or NaN, acts as 1, and values outside 1/16 to 16 are clamped.\nvar "},
+		{kind: segUniform, text: "Scale"},
+		{kind: segLiteral, text: " float\n\nfunc "},
+		{kind: segDecl, text: "Effect"},
+		{kind: segLiteral, text: "(pos vec2) vec4 {\n\tk1 := 0.0\n\tif "},
+		{kind: segUniform, text: "K1"},
+		{kind: segLiteral, text: " >= -16.0 {\n\t\tk1 = min("},
+		{kind: segUniform, text: "K1"},
+		{kind: segLiteral, text: ", 16.0)\n\t} else if "},
+		{kind: segUniform, text: "K1"},
+		{kind: segLiteral, text: " < -16.0 {\n\t\tk1 = -16.0\n\t}\n\tk2 := 0.0\n\tif "},
+		{kind: segUniform, text: "K2"},
+		{kind: segLiteral, text: " >= -16.0 {\n\t\tk2 = min("},
+		{kind: segUniform, text: "K2"},
+		{kind: segLiteral, text: ", 16.0)\n\t} else if "},
+		{kind: segUniform, text: "K2"},
+		{kind: segLiteral, text: " < -16.0 {\n\t\tk2 = -16.0\n\t}\n\tscale := "},
+		{kind: segUniform, text: "Scale"},
+		{kind: segLiteral, text: "\n\tif !(scale > 0.0) {\n\t\tscale = 1.0\n\t}\n\tif scale < 0.0625 {\n\t\tscale = 0.0625\n\t}\n\tif scale > 16.0 {\n\t\tscale = 16.0\n\t}\n\tsize := "},
+		{kind: segInputSize},
+		{kind: segLiteral, text: "()\n\tcenter := size * 0.5\n\tp := pos - center\n\tr := length(p) / max(length(size)*0.5, 0.0001)\n\tr2 := r * r\n\tfactor := (1.0 + k1*r2 + k2*r2*r2) / scale\n\treturn "},
+		{kind: segInput},
+		{kind: segLiteral, text: "(center + p*factor)\n}"},
 	},
 }
 
