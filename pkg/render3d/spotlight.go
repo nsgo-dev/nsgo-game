@@ -10,6 +10,8 @@ import (
 const (
 	// MaxSpotLights is the maximum number of spot lights a [LightRig] encodes into the GPU uniform block.
 	MaxSpotLights = 8
+	// MaxShadowedSpotLights is the number of spot-light shadow tiles reserved by the scene-model shadow atlas.
+	MaxShadowedSpotLights = 4
 
 	// maxSpotConeAngle is the largest outer cone half-angle glTF KHR_lights_punctual allows (pi/2).
 	maxSpotConeAngle = math.Pi / 2

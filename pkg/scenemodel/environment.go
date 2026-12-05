@@ -525,6 +525,67 @@ func (b *Built) appendSceneLightsFiltered(dst []render3d.ClusterLight, sc *scene
 	return rig, dst, firstErr
 }
 
+// ShadowedSpotLight is a spot light picked for a spot-shadow atlas tile by Built.ShadowedSpotLights.
+type ShadowedSpotLight struct {
+	// Object is the ID of the scene object the light belongs to.
+	Object string
+	// Light is the light converted for render3d, as a LightRig spot slot would hold it.
+	Light render3d.SpotLight
+	// Shadow is a copy of the light's sceneformat.LightDoc.Shadow settings, such as its bias and normalBias.
+	Shadow sceneformat.ShadowSettings
+}
+
+// isShadowedSpot reports whether l is a visible and enabled spot light with shadows enabled.
+func isShadowedSpot(l *Light) bool {
+	return l != nil && l.Doc.Kind == sceneformat.LightSpot && l.Doc.Shadows && l.Node != nil && l.Node.EffectiveVisible() && l.Node.EffectiveEnabled()
+}
+
+// ShadowedSpotLights returns up to render3d.MaxShadowedSpotLights visible and enabled spot lights with shadows enabled, in document order, each with its object ID and shadow settings. The result is suitable for assigning spot-shadow atlas tiles; additional shadow-requesting spots are omitted deterministically, and ShadowedSpotLightCount reports how many requested shadows.
+func (b *Built) ShadowedSpotLights() []ShadowedSpotLight {
+	if b == nil {
+		return nil
+	}
+	spots := make([]ShadowedSpotLight, 0, min(len(b.Lights), render3d.MaxShadowedSpotLights))
+	for _, l := range b.Lights {
+		if !isShadowedSpot(l) {
+			continue
+		}
+		wt := l.Node.WorldTransform()
+		dir := wt.Rot.Norm().RotateVec3(math3d.Vec3Forward())
+		if dir.LenSq() <= 1e-12 {
+			dir = math3d.Vec3Forward()
+		}
+		spots = append(spots, ShadowedSpotLight{
+			Object: l.Object,
+			Light: render3d.SpotLight{
+				Position: wt.Pos, Direction: dir, Color: parseCSSLinearRGB(l.Doc.EffectiveColor()),
+				Intensity: l.Doc.EffectiveIntensity(), Range: l.Doc.Range,
+				InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone), OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
+				LightMask: l.Doc.LightMask, ShadowMask: l.Doc.ShadowMask,
+			},
+			Shadow: l.Doc.Shadow,
+		})
+		if len(spots) == render3d.MaxShadowedSpotLights {
+			break
+		}
+	}
+	return spots
+}
+
+// ShadowedSpotLightCount reports how many visible and enabled spot lights request shadows, including lights beyond the atlas capacity, so tools can warn when it exceeds render3d.MaxShadowedSpotLights.
+func (b *Built) ShadowedSpotLightCount() int {
+	if b == nil {
+		return 0
+	}
+	n := 0
+	for _, l := range b.Lights {
+		if isShadowedSpot(l) {
+			n++
+		}
+	}
+	return n
+}
+
 // ShadowLights returns the first visible shadow-casting directional, point and spot lights in b, matching slot 0 of each LightRig slice.
 func (b *Built) ShadowLights() (dir *render3d.DirectionalLight, point *render3d.PointLight, spot *render3d.SpotLight) {
 	dir, point, spot, _ = b.shadowLights()
