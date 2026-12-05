@@ -3835,3 +3835,39 @@ func (m *sceneMerger) mergeStringSlice(st *sideTracker, ctx conflictCtx, field s
 	})
 	return slices.Clone(ours)
 }
+
+func mergeFloatMapPtr(_ *sceneMerger, _ *sideTracker, _ conflictCtx, _ string, base, ours, theirs *map[string]float32) *map[string]float32 {
+	if ours != nil {
+		return cloneMorphMapPtr(ours)
+	}
+	if theirs != nil {
+		return cloneMorphMapPtr(theirs)
+	}
+	return cloneMorphMapPtr(base)
+}
+func mergeFloatMap(_ *sceneMerger, _ *sideTracker, _ conflictCtx, _ string, base, ours, theirs map[string]float32) map[string]float32 {
+	if ours != nil {
+		return cloneMorphMap(ours)
+	}
+	if theirs != nil {
+		return cloneMorphMap(theirs)
+	}
+	return cloneMorphMap(base)
+}
+func cloneMorphMapPtr(in *map[string]float32) *map[string]float32 {
+	if in == nil {
+		return nil
+	}
+	m := cloneMorphMap(*in)
+	return &m
+}
+func cloneMorphMap(in map[string]float32) map[string]float32 {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]float32, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
