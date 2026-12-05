@@ -373,6 +373,14 @@
           "description": "Mesh is the slash-separated project-relative path to a .gltf or .glb model for a \"mesh\" shape.",
           "type": "string"
         },
+        "shell": {
+          "description": "Shell hollows a \"box\", \"sphere\", \"cylinder\", \"cone\" or \"capsule\" primitive to a wall of Shell.Thickness, as if the same shape with every face moved inward by the thickness along its normal were subtracted from it; omitted keeps the primitive solid.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/CSGShellDoc"
+            }
+          ]
+        },
         "collision": {
           "description": "Collision asks the scene builder to generate a physics3d.TriMeshCollider for the combined geometry.",
           "type": "boolean"
@@ -388,6 +396,28 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 4294967295
+        }
+      },
+      "additionalProperties": false
+    },
+    "CSGShellDoc": {
+      "description": "CSGShellDoc hollows a convex CSG primitive (CSGDoc.Shell). Package scenemodel builds it with pkg/world3d/csg's Solid.ConvexShell, so the wall is Thickness thick measured along each face normal, including the sloped side of a cone, and the inner faces take the primitive's material.",
+      "type": "object",
+      "properties": {
+        "thickness": {
+          "description": "Thickness is the wall thickness in the primitive's local units; must be finite and positive and leave a non-empty inner solid: less than half of each box size, a sphere's or capsule's radius, and a cylinder's radius and half its height (its height with one cap open). A thickness too large for a cone or tapered cylinder is reported when the scene is built.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "open": {
+          "description": "Open lists the caps to remove: \"top\" (+Y) and/or \"bottom\" (-Y), each at most once. Valid on a box, cylinder or cone whose radius at that end is positive (a cone's top needs a positive topRadius); not on a sphere or capsule.",
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
