@@ -127,7 +127,7 @@ go tool nsgo check -target macos,windows,linux,android,web
 go tool nsgo check -target ios,ios_simulator   # on a Mac with Xcode
 ```
 
-The repository's CI runs both for every chapter on each change that can affect the tutorial, with every chapter's tests on Linux, macOS and Windows, as `.github/workflows/examples.yml` shows.
+The repository's CI runs both for every chapter on each change that can affect the tutorial, with every chapter's tests on Linux, macOS and Windows, as `.github/workflows/ci.yml` shows.
 
 ## Build release packages
 

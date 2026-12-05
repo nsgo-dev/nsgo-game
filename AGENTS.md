@@ -16,6 +16,7 @@ Every file a game's author creates or edits is plain text that a person and an A
 
 - Each task in its own Git worktree and branch, never the main checkout; conventional commits; a PR per issue.
 - Vet and test from the repository root with `go tool nsgo check` and `go tool nsgo test`, never `go vet` or `go test` directly.
+- CI shares the organization's twenty concurrent jobs (five on macOS) with every other repository, so a pull request runs `.github/workflows/ci.yml`: one job per system (`Test (Linux)`, `Check and examples (Linux)`, `Test (Windows)`, `Test (macOS)`) after a scope job, with the examples the change can affect. Add a check as a step of the job for its system rather than as a new job or matrix entry, and put a heavy or slow check (race, fuzzing, benchmarks, size budgets, simulators, emulators, browsers, load tests) in `.github/workflows/nightly.yml`.
 - Keep `docs/en` and `docs/zh` equivalent, and update them with the code.
 - Record a user-visible change in a fragment under `changelog.d/`, never in `CHANGELOG.md` directly (`changelog.d/README.md`).
 - Give a non-trivial change (behavior, architecture, a cross-file contract, process and tooling, testing strategy, or an on-disk, wire or configuration format) a note under `.agents/notes`, as the write-notes-like-deepseek skill (`.agents/skills/write-notes-like-deepseek/SKILL.md`) describes, and check it with `bun run verify-notes`.

@@ -1,0 +1,1103 @@
+name: Nightly
+
+# The checks too heavy or too slow for every pull request, run each night on main and on demand on any branch: the CI workflow with every example selected; the race detector, sharded; the whole suite and the tools module on macOS, with the iOS IPA size budget and Cave Run's Steam depots; the performance baselines; the WebAssembly, Android and Cave Run size budgets and Starburst's web startup budget; the file loaders' fuzz targets; Cave Run and ch09-ship smoke-run on an iOS simulator, an Android emulator and in headless Chromium; and NetArena's load test. Benchmarks and size budgets compare with the commit main was at a day before (base, below), so a night reports what the day's merges changed.
+#
+# Pull requests run only ci.yml: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md.
+on:
+  schedule:
+    # Every day at 02:00 Asia/Tokyo (UTC+09:00).
+    - cron: '0 17 * * *'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The commit to compare benchmarks and size budgets with; empty for the commit the branch was at 24 hours before.
+        required: false
+        default: ""
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Every example and every lane, as a push to main that touches everything would run them.
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+
+  # The commit benchmarks and size budgets compare with: the dispatch input, or the last commit on the branch from at least 24 hours before, or the parent of HEAD when the branch has nothing that old.
+  base:
+    name: Choose the comparison commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.base.outputs.sha }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose the commit
+        id: base
+        env:
+          INPUT_BASE: ${{ inputs.base }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_BASE" ]; then
+            base=$(git rev-parse --verify "$INPUT_BASE^{commit}")
+          else
+            base=$(git rev-list -1 --before="24 hours ago" HEAD)
+          fi
+          [ -n "$base" ] || base=$(git rev-parse HEAD^1)
+          git log -1 --format='Comparing with %H %cI %s' "$base" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+
+  # pkg/editor's tests run one at a time and take about 40 minutes under -race, so its test binary is split by test name across shards: each shard is one test binary that must finish inside go test's -timeout, which nsgo test forwards after --. The last shard skips what the others run, so a test whose name fits no range still runs.
+  race-linux:
+    name: Race detector (Linux, ${{ matrix.shard.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - name: packages 1/3
+            packages: other
+            index: 1
+            flags: ""
+          - name: packages 2/3
+            packages: other
+            index: 2
+            flags: ""
+          - name: packages 3/3
+            packages: other
+            index: 3
+            flags: ""
+          - name: editor A-C
+            packages: editor
+            flags: -run=^Test([0-9]|[A-C])
+          - name: editor D-G
+            packages: editor
+            flags: -run=^Test[D-G]
+          - name: editor H-L
+            packages: editor
+            flags: -run=^Test[H-L]
+          - name: editor M-P
+            packages: editor
+            flags: -run=^Test[M-P]
+          - name: editor Q-S
+            packages: editor
+            flags: -run=^Test[Q-S]
+          - name: editor rest
+            packages: editor
+            flags: -skip=^Test([0-9]|[A-S])
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Race test the root module
+        env:
+          SHARD_PACKAGES: ${{ matrix.shard.packages }}
+          SHARD_INDEX: ${{ matrix.shard.index }}
+          SHARD_FLAGS: ${{ matrix.shard.flags }}
+        run: |
+          if [ "$SHARD_PACKAGES" = editor ]; then
+            pkgs=./pkg/editor
+          else
+            # Every other package, dealt round-robin into three shards so none runs the whole module (17 minutes in one job, 13-14 in each of two halves).
+            pkgs=$(go list ./... | grep -vx 'github.com/nsgo-dev/game/pkg/editor' | awk -v i="$SHARD_INDEX" -v n=3 'NR % n == i % n')
+          fi
+          # shellcheck disable=SC2086 # one argument per package
+          go tool nsgo test $pkgs -- -race -timeout=25m ${SHARD_FLAGS:+"$SHARD_FLAGS"}
+
+  benchmarks:
+    name: Performance baselines
+    needs: base
+    runs-on: ubuntu-24.04
+    # -against runs every benchmark six times, three on each checkout, so the job's length follows the machine: 5 minutes on an AMD EPYC 9R45, 7 to 14 on an EPYC 9R14 or an Intel Xeon 6975P-C, and past 15 on a slow one of those, which cut runs off before they reached ./pkg/physics. The limit only stops a hung run.
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      # This runner label hands out machines whose speed differs by up to 30% for the same commit even with the same processor (AMD EPYC 9R45 96-Core Processor), and by 35-85% across processors, so stored times cannot hold ns/op to 25%. game bench -against runs the benchmarks of the commit this one is based on interleaved with this commit's on the same machine and holds ns/op to those; this line shows which machine a run got.
+      - name: Show the runner's CPU
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          nproc
+      - name: Check out the commit to compare times with
+        env:
+          BASE: ${{ needs.base.outputs.sha }}
+        run: |
+          base="$BASE"
+          git fetch --no-tags --depth=1 origin "$base"
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          git -C "$RUNNER_TEMP/base" log -1 --format='%H %s'
+      - name: Run benchmarks and check baselines
+        run: go tool game bench -baseline benchmarks/baseline.yaml -against "$RUNNER_TEMP/base" ./pkg/sprite ./pkg/tilemap ./pkg/bullets ./pkg/rts ./pkg/pathfind3d/navbake3d ./pkg/physics ./pkg/entities
+      # A 1024x1024 A* search takes about 32 ms, so the default 200ms benchtime runs it only 7 times and a single stray runtime allocation of about 40 bytes during the timed loop reads as 6 B/op against a baseline of 0. A fixed 100 iterations keeps such a one-off allocation below 1 B/op while a real per-search allocation still shows.
+      - name: Check A* and HPA* search baselines
+        run: go tool game bench -baseline benchmarks/hpa-baseline.yaml -against "$RUNNER_TEMP/base" -benchtime=100x -bench 'Benchmark(AStar|HPA)1024$' ./pkg/pathfind
+      - name: Check 3D physics broadphase and solver baselines
+        run: go tool game bench -baseline benchmarks/physics3d-baseline.yaml -against "$RUNNER_TEMP/base" -bench 'BenchmarkWorld(2000Boxes|10000Boxes|10000Sparse|Sleeping)$' ./pkg/physics3d
+      - name: Check 2D and 3D 1000-agent NavCrowd baselines
+        run: go tool game bench -baseline benchmarks/navcrowd-baseline.yaml -against "$RUNNER_TEMP/base" -bench 'BenchmarkNavCrowd(2D|3D)Step1000$' ./pkg/ai ./pkg/pathfind3d
+      - name: Check the self-hosted leaderboard's 50 ms query budget on a million entries
+        run: go test -run='^$' -bench='Top|Around|Friends' -benchtime=50x ./pkg/online/leaderboard/selfhost
+      - name: Check KTX2 UASTC 1024x1024 transcoding budget (native and js/wasm)
+        run: |
+          go test -run='^$' -bench='BenchmarkTranscodeUASTC/.*/1024$' -benchtime=3x ./pkg/ktx2
+          goroot="$(go env GOROOT)"
+          wasm_exec="$goroot/lib/wasm/go_js_wasm_exec"
+          if [ ! -x "$wasm_exec" ]; then
+            wasm_exec="$goroot/misc/wasm/go_js_wasm_exec"
+          fi
+          env -i PATH="$PATH" HOME="$HOME" GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" GOOS=js GOARCH=wasm \
+            go test -exec="$wasm_exec" -run='^$' -bench='BenchmarkTranscodeUASTC/.*/1024$' -benchtime=2x ./pkg/ktx2
+
+  web-size-budget:
+    name: WebAssembly size budget
+    needs: base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Check wasm size against budget
+        env:
+          BASE_SHA: ${{ needs.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          base_root=""
+          base_dir=""
+          base_json=""
+          cleanup() {
+            if [ -n "$base_dir" ]; then
+              git worktree remove --force "$base_dir" >/dev/null 2>&1 || true
+            fi
+            if [ -n "$base_root" ]; then
+              rm -rf "$base_root"
+            fi
+          }
+          trap cleanup EXIT
+          if [ -n "${BASE_SHA:-}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            base_root=$(mktemp -d)
+            base_dir="$base_root/worktree"
+            candidate="$base_root/base.json"
+            if git worktree add --detach "$base_dir" "$BASE_SHA" >/dev/null 2>&1; then
+              (cd "$base_dir" && go tool game size -kind wasm -budget benchmarks/web-budget.json -json > "$candidate" 2>/dev/null) || true
+              if [ -s "$candidate" ] && grep -q '"raw_bytes"' "$candidate"; then
+                base_json="$candidate"
+              fi
+            fi
+          fi
+          if [ -n "$base_json" ]; then
+            go tool game size -kind wasm -budget benchmarks/web-budget.json -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            go tool game size -kind wasm -budget benchmarks/web-budget.json -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  caverun-web-size-budget:
+    name: Cave Run WebAssembly size budget
+    needs: base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: examples/caverun/go.mod
+          cache: true
+          cache-dependency-path: |
+            examples/caverun/go.sum
+            go.sum
+      - name: Build Cave Run web bundle and check size budget
+        env:
+          BASE_SHA: ${{ needs.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          base_root=""
+          base_dir=""
+          base_json=""
+          cleanup() {
+            rm -rf examples/caverun/.sizecheck-web
+            if [ -n "$base_dir" ]; then
+              git worktree remove --force "$base_dir" >/dev/null 2>&1 || true
+            fi
+            if [ -n "$base_root" ]; then
+              rm -rf "$base_root"
+            fi
+          }
+          trap cleanup EXIT
+          if [ -n "${BASE_SHA:-}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            base_root=$(mktemp -d)
+            base_dir="$base_root/worktree"
+            candidate="$base_root/base.json"
+            if git worktree add --detach "$base_dir" "$BASE_SHA" >/dev/null 2>&1; then
+              (
+                cd "$base_dir"
+                go run ./cmd/game release -target web -output "$base_root/base-web" examples/caverun >/dev/null 2>&1
+                base_wasm=$(find "$base_root/base-web" -type f -name '*.wasm' -print -quit)
+                [ -n "$base_wasm" ]
+                go tool game size -kind wasm -budget benchmarks/caverun-web-budget.json -wasm "$base_wasm" -json > "$candidate" 2>/dev/null
+              ) || true
+              if [ -s "$candidate" ] && grep -q '"raw_bytes"' "$candidate"; then
+                base_json="$candidate"
+              fi
+            fi
+          fi
+          go run ./cmd/game release -target web -output examples/caverun/.sizecheck-web examples/caverun
+          wasm=$(find examples/caverun/.sizecheck-web -type f -name '*.wasm' -print -quit)
+          if [ -z "$wasm" ]; then
+            echo "no Cave Run WebAssembly binary produced" >&2
+            exit 1
+          fi
+          if [ -n "$base_json" ]; then
+            go tool game size -kind wasm -budget benchmarks/caverun-web-budget.json -wasm "$wasm" -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            go tool game size -kind wasm -budget benchmarks/caverun-web-budget.json -wasm "$wasm" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  caverun-android-size-budget:
+    name: Cave Run Android AAB size budget
+    needs: base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: examples/caverun/go.mod
+          cache: true
+          cache-dependency-path: |
+            examples/caverun/go.sum
+            go.sum
+      - name: Build Cave Run Android AAB and check size budget
+        working-directory: examples/caverun
+        env:
+          BASE_SHA: ${{ needs.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          base_root=""
+          base_dir=""
+          base_json=""
+          cleanup() {
+            rm -rf .sizecheck-android
+            if [ -n "$base_dir" ]; then
+              git worktree remove --force "$base_dir" >/dev/null 2>&1 || true
+            fi
+            if [ -n "$base_root" ]; then
+              rm -rf "$base_root"
+            fi
+          }
+          trap cleanup EXIT
+          if [ -n "${BASE_SHA:-}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            base_root=$(mktemp -d)
+            base_dir="$base_root/worktree"
+            candidate="$base_root/base.json"
+            if git worktree add --detach "$base_dir" "$BASE_SHA" >/dev/null 2>&1; then
+              (
+                cd "$base_dir/examples/caverun"
+                GOFLAGS=-tags=release go tool nsgo build -target android -channel store -output "$base_root/base-android" . >/dev/null 2>&1
+                base_aab=$(find "$base_root/base-android/releases" -maxdepth 1 -name '*.aab' -print -quit)
+                [ -n "$base_aab" ]
+                go run ../../cmd/game size -kind aab -budget ../../benchmarks/caverun-android-aab-budget.json -json "$base_aab" > "$candidate" 2>/dev/null
+              ) || true
+              if [ -s "$candidate" ] && grep -q '"archive_bytes"' "$candidate"; then
+                base_json="$candidate"
+              fi
+            fi
+          fi
+          GOFLAGS=-tags=release go tool nsgo build -target android -channel store -output .sizecheck-android .
+          aab=$(find .sizecheck-android/releases -maxdepth 1 -name '*.aab' -print -quit)
+          test -n "$aab"
+          if [ -n "$base_json" ]; then
+            go run ../../cmd/game size -kind aab -budget ../../benchmarks/caverun-android-aab-budget.json -baseline "$base_json" -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            go run ../../cmd/game size -kind aab -budget ../../benchmarks/caverun-android-aab-budget.json -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  android-size-budget:
+    name: Android AAB size budget
+    needs: base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Build Android AAB and check size budget
+        env:
+          BASE_SHA: ${{ needs.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          base_root=""
+          base_dir=""
+          base_json=""
+          cleanup() {
+            rm -rf ./internal/sizeprobe/.sizecheck-android
+            if [ -n "$base_dir" ]; then
+              git worktree remove --force "$base_dir" >/dev/null 2>&1 || true
+            fi
+            if [ -n "$base_root" ]; then
+              rm -rf "$base_root"
+            fi
+          }
+          trap cleanup EXIT
+          if [ -n "${BASE_SHA:-}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            base_root=$(mktemp -d)
+            base_dir="$base_root/worktree"
+            candidate="$base_root/base.json"
+            if git worktree add --detach "$base_dir" "$BASE_SHA" >/dev/null 2>&1; then
+              (
+                cd "$base_dir"
+                GOFLAGS=-tags=release go tool nsgo build -target android -channel store -output "$base_root/base-android" ./internal/sizeprobe >/dev/null 2>&1
+                base_aab=$(find "$base_root/base-android/releases" -maxdepth 1 -name '*.aab' | head -n 1)
+                [ -n "$base_aab" ]
+                go tool game size -kind aab -budget benchmarks/android-aab-budget.json -json "$base_aab" > "$candidate" 2>/dev/null
+              ) || true
+              if [ -s "$candidate" ] && grep -q '"archive_bytes"' "$candidate"; then
+                base_json="$candidate"
+              fi
+            fi
+          fi
+          GOFLAGS=-tags=release go tool nsgo build -target android -channel store -output .sizecheck-android ./internal/sizeprobe
+          aab=$(find ./internal/sizeprobe/.sizecheck-android/releases -maxdepth 1 -name '*.aab' | head -n 1)
+          if [ -z "$aab" ]; then
+            echo "no Android .aab produced" >&2
+            exit 1
+          fi
+          if [ -n "$base_json" ]; then
+            go tool game size -kind aab -budget benchmarks/android-aab-budget.json -baseline "$base_json" -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            go tool game size -kind aab -budget benchmarks/android-aab-budget.json -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  starburst-web-startup-budget:
+    name: Starburst web startup budget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: examples/starburst/go.mod
+          cache: true
+          cache-dependency-path: |
+            examples/starburst/go.sum
+            tools/go.sum
+            go.sum
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      # The browser download is kept between nights, keyed on the Playwright version that picks it; install --with-deps still installs its system packages.
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-1.65.1-chromium
+      - name: Install Chromium
+        run: bunx --bun --package=playwright@1.65.1 playwright install --with-deps chromium
+      - name: Build Starburst for the web and check startup budget
+        run: |
+          set -euo pipefail
+          out_dir=$(mktemp -d)
+          cleanup() {
+            rm -rf "$out_dir"
+          }
+          trap cleanup EXIT
+          go run ./cmd/game release -target web -output "$out_dir" examples/starburst
+          web_dir=$(find "$out_dir" -maxdepth 1 -type d -name '*-web' -print -quit)
+          if [ -z "$web_dir" ]; then
+            echo "no Starburst web bundle directory produced" >&2
+            exit 1
+          fi
+          measured="$out_dir/measured.json"
+          bunx --bun --package=playwright@1.65.1 node tools/startupcheck/measure-web.mjs "$web_dir" benchmarks/startup-budget.json > "$measured"
+          go run ./tools/startupcheck -budget benchmarks/startup-budget.json -measured "$measured" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # One Mac for the whole suite and the tools module on macOS, the iOS IPA size budget and Cave Run's Steam depots; ci.yml's Test (macOS) vets iOS and tests the examples on every change.
+  macos:
+    name: macOS suite, IPA size budget and Steam depots
+    needs: base
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      # The tools module's tests run beside the root suite, so the Mac is held for less time; either failing fails the step. Never pass -short: TestGeneratedProjectCIWorkflowRuns runs the generated project's CI on each OS.
+      - name: Test the root and tools modules
+        env:
+          GAME_CHECK_ISSUE_LINKS: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          (cd tools && go tool nsgo test ./...) >"$RUNNER_TEMP/tools.log" 2>&1 &
+          tools_pid=$!
+          set +e
+          go tool nsgo test ./... -- -timeout=25m
+          root=$?
+          wait "$tools_pid"
+          tools=$?
+          set -e
+          echo "::group::tools module"
+          cat "$RUNNER_TEMP/tools.log"
+          echo "::endgroup::"
+          exit $(( root || tools ))
+      - name: Build iOS IPA and check size budget
+        if: ${{ !cancelled() }}
+        env:
+          BASE_SHA: ${{ needs.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          base_root=""
+          base_dir=""
+          base_json=""
+          cleanup() {
+            rm -rf ./internal/sizeprobe/.sizecheck-ios
+            if [ -n "$base_dir" ]; then
+              git worktree remove --force "$base_dir" >/dev/null 2>&1 || true
+            fi
+            if [ -n "$base_root" ]; then
+              rm -rf "$base_root"
+            fi
+          }
+          trap cleanup EXIT
+          if [ -n "${BASE_SHA:-}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            base_root=$(mktemp -d)
+            base_dir="$base_root/worktree"
+            candidate="$base_root/base.json"
+            if git worktree add --detach "$base_dir" "$BASE_SHA" >/dev/null 2>&1; then
+              (
+                cd "$base_dir"
+                GOFLAGS=-tags=release go tool nsgo build -target ios -output "$base_root/base-ios" ./internal/sizeprobe >/dev/null 2>&1
+                base_ipa=$(find "$base_root/base-ios/releases" -maxdepth 1 -name '*.ipa' | head -n 1)
+                [ -n "$base_ipa" ]
+                go tool game size -kind ipa -budget benchmarks/ios-ipa-budget.json -json "$base_ipa" > "$candidate" 2>/dev/null
+              ) || true
+              if [ -s "$candidate" ] && grep -q '"archive_bytes"' "$candidate"; then
+                base_json="$candidate"
+              fi
+            fi
+          fi
+          GOFLAGS=-tags=release go tool nsgo build -target ios -output .sizecheck-ios ./internal/sizeprobe
+          ipa=$(find ./internal/sizeprobe/.sizecheck-ios/releases -maxdepth 1 -name '*.ipa' | head -n 1)
+          if [ -z "$ipa" ]; then
+            echo "no iOS .ipa produced" >&2
+            exit 1
+          fi
+          if [ -n "$base_json" ]; then
+            go tool game size -kind ipa -budget benchmarks/ios-ipa-budget.json -baseline "$base_json" -markdown "$ipa" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            go tool game size -kind ipa -budget benchmarks/ios-ipa-budget.json -markdown "$ipa" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      # Exercises the Steam depot build command documented in docs/en/steam.md without uploading to SteamPipe.
+      - name: Build Cave Run's Steam desktop depots with game release
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/caverun-steam"
+          go run ./cmd/game release -channel steam -target macos_universal,windows_x64,linux_x64 -output "$out" examples/caverun
+          test -d "$out/Cave Run-0.1.0-macos_universal/Cave Run.app"
+          test -f "$out/Cave Run-0.1.0-windows_x64/Cave Run.exe"
+          test -f "$out/Cave Run-0.1.0-windows_x64/THIRD_PARTY_NOTICES.txt"
+          test -f "$out/Cave Run-0.1.0-linux_x64/Cave Run"
+          test -x "$out/Cave Run-0.1.0-linux_x64/steam-launch.sh"
+          test -f "$out/Cave Run-0.1.0-linux_x64/nsgo-gtk/licenses/NOTICE"
+          test -z "$(find "$out" -iname 'steam_appid.txt')"
+
+  # Each leg fuzzes its share of the file loaders one target at a time for 10 s, so every target gets the same run as on a single VM; the legs are balanced by measured step time, and each package stays in one leg so its fuzz binary compiles once. internal/repocheck's TestNightlyFuzzTargets checks that every listed target exists and none is listed twice.
+  fuzz:
+    name: Fuzz file loaders (${{ matrix.leg }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: 1/4
+            targets: |
+              pkg/sprite FuzzLoadAtlas
+              pkg/tilemap FuzzLoadTiled
+              pkg/tilemap FuzzLoadTiledTMX
+              pkg/tilemap FuzzLoadTiledCompressed
+              pkg/tilemap FuzzLoadLDtk
+              pkg/tilemap FuzzParseTiledWorld
+              pkg/tilemap FuzzDecodeChunk
+              pkg/replay FuzzDecode
+              pkg/modding FuzzParseManifest
+              pkg/text FuzzLoadSDFFont
+              pkg/text FuzzLoadBMFont
+              pkg/fog FuzzUnmarshalJSON
+              pkg/framedata FuzzParse
+          - leg: 2/4
+            targets: |
+              pkg/bullets FuzzParse
+              pkg/cards FuzzParseBoardDoc
+              pkg/procgen FuzzParseRules
+              pkg/tooling/bench FuzzDecode
+              pkg/tooling/assetcheck FuzzCheckScene
+              pkg/tooling/assetcheck FuzzCheckTiledMap
+              pkg/online/netplay FuzzDecodeHello
+              pkg/online/netplay FuzzDecodeServerHandshake
+              pkg/online/netplay FuzzRelayTransportIngest
+              pkg/online/netplay FuzzReadWSFrame
+              pkg/online/netplay FuzzParseSealed
+              pkg/online/accounts/authtoken FuzzVerify
+              pkg/online/liveops FuzzDecodeCloudSave
+          - leg: 3/4
+            targets: |
+              pkg/gltf FuzzLoad
+              pkg/ktx2 FuzzDecodeKTX2
+              pkg/render3d FuzzDecodeHDR
+              pkg/render3d FuzzDecodeCubemapHDR
+              pkg/render3d FuzzParseLightProbeGrid
+              pkg/tooling/audioconv FuzzDecodeWAV
+              pkg/anim3d FuzzLoadEventsFromGLTFExtras
+              pkg/anim3d FuzzLoadEventsSidecar
+              pkg/world3d FuzzLoadMeshLibraryFromGLTF
+              pkg/world3d FuzzParseGridMap
+              pkg/world3d FuzzParseTerrain
+              pkg/world3d FuzzParseFoliage
+              pkg/gameui FuzzParseScreen
+              pkg/save FuzzStoreLoad
+          - leg: 4/4
+            targets: |
+              pkg/l10n FuzzParseYAML
+              pkg/l10n FuzzCatalogLoadJSON
+              pkg/input FuzzParseTouchLayout
+              pkg/ai FuzzParseBehaviorTree
+              pkg/ai FuzzParseGOAP
+              pkg/ai FuzzParseUtility
+              pkg/dialogue FuzzParseYarn
+              pkg/voxel FuzzParse
+              pkg/tooling/hotreload FuzzParseMaterialRoundTrip
+              pkg/animclip FuzzParseStateMachine
+              pkg/sceneformat FuzzParseConflict
+              pkg/tooling/playtest FuzzParseConfig
+              pkg/tooling/playtest FuzzParseReport
+              pkg/entities FuzzLoadWorld
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Fuzz this leg's targets
+        env:
+          TARGETS: ${{ matrix.targets }}
+        # A failing target is reported and the leg goes on, so one failure does not hide the rest of the leg.
+        run: |
+          set -euo pipefail
+          while read -r pkg target; do
+            [ -n "$pkg" ] || continue
+            echo "::group::$pkg $target"
+            go tool nsgo test "./$pkg" -- -run='^$' -fuzz="^${target}\$" -fuzztime=10s || { echo "::error::fuzz $pkg $target failed"; failed=1; }
+            echo ::endgroup::
+          done <<<"$TARGETS"
+          exit "${failed:-0}"
+
+  mobile-smoke-ios:
+    name: Smoke-run examples (iOS simulator)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create and start booting a fresh iOS simulator
+        run: |
+          set -euo pipefail
+          runtime=$(xcrun simctl list runtimes -j | jq -r '
+            [.runtimes[] | select(.isAvailable == true and (.identifier | contains("SimRuntime.iOS-")))]
+            | sort_by(.version | split(".") | map(tonumber))
+            | last | .identifier // empty
+          ')
+          if [ -z "$runtime" ]; then
+            echo "::error::No available iOS simulator runtime found on runner"
+            xcrun simctl list runtimes
+            exit 1
+          fi
+          devicetype=$(xcrun simctl list devicetypes -j | jq -r '
+            ([.devicetypes[] | select(.name == "iPhone 16")][0].identifier)
+            // ([.devicetypes[] | select(.productFamily == "iPhone")][0].identifier)
+            // empty
+          ')
+          if [ -z "$devicetype" ]; then
+            echo "::error::No iPhone simulator device type found on runner"
+            exit 1
+          fi
+          udid=$(xcrun simctl create "nsgo-smoke" "$devicetype" "$runtime")
+          echo "Created simulator $udid ($devicetype on $runtime)"
+          echo "SMOKE_SIM_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            examples/caverun/go.sum
+            examples/tutorial/go.sum
+            go.sum
+      - name: Wait for iOS simulator SpringBoard
+        run: xcrun simctl bootstatus "$SMOKE_SIM_UDID" -b
+      - name: Smoke-run Cave Run on iOS simulator
+        working-directory: examples/caverun
+        run: go tool nsgo test -target ios_simulator -device "$SMOKE_SIM_UDID" -timeout 3m -run Smoke ./
+      - name: Smoke-run Star Catcher (ch09-ship) on iOS simulator
+        working-directory: examples/tutorial/ch09-ship
+        run: go tool nsgo test -target ios_simulator -device "$SMOKE_SIM_UDID" -timeout 3m -run Smoke ./
+      - name: Verify iOS simulator screenshots exist
+        run: |
+          test -f examples/caverun/.nsgo/test/screenshots/ios_simulator/caverun-smoke.png
+          test -f examples/tutorial/ch09-ship/.nsgo/test/screenshots/ios_simulator/ch09-ship-smoke.png
+      - name: Upload iOS simulator screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-smoke-ios-screenshots
+          path: |
+            examples/caverun/.nsgo/test/screenshots
+            examples/tutorial/ch09-ship/.nsgo/test/screenshots
+          if-no-files-found: warn
+      - name: Shut down and delete iOS simulator
+        if: always()
+        run: |
+          set +e
+          if [ -n "${SMOKE_SIM_UDID:-}" ]; then
+            xcrun simctl shutdown "$SMOKE_SIM_UDID" || true
+            xcrun simctl delete "$SMOKE_SIM_UDID" || true
+          fi
+          xcrun simctl shutdown all || true
+
+  mobile-smoke-android:
+    name: Smoke-run examples (Android emulator)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ANDROID_API: "30"
+      ANDROID_SYSTEM_IMAGE: default
+      ANDROID_ABI: x86_64
+      ANDROID_NDK_VERSION: 27.2.12479018
+      AVD_NAME: nsgo-smoke-api30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            examples/caverun/go.sum
+            examples/tutorial/go.sum
+            go.sum
+      - name: Configure KVM and Android SDK paths
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$sdk" ]; then
+            if [ -d /usr/local/lib/android/sdk ]; then
+              sdk=/usr/local/lib/android/sdk
+            else
+              sdk="$HOME/Android/Sdk"
+            fi
+          fi
+          export ANDROID_EMULATOR_HOME="$RUNNER_TEMP/android-emulator"
+          export ANDROID_AVD_HOME="$ANDROID_EMULATOR_HOME/avd"
+          echo "ANDROID_EMULATOR_HOME=$ANDROID_EMULATOR_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$sdk" "$ANDROID_AVD_HOME"
+          mkdir -p "$ANDROID_EMULATOR_HOME"
+          {
+            echo "ANDROID_HOME=$sdk"
+            echo "ANDROID_SDK_ROOT=$sdk"
+            echo "ANDROID_NDK_HOME=$sdk/ndk/$ANDROID_NDK_VERSION"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$sdk/cmdline-tools/latest/bin"
+            echo "$sdk/platform-tools"
+            echo "$sdk/emulator"
+          } >> "$GITHUB_PATH"
+
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+            sudo udevadm control --reload-rules || true
+            sudo udevadm trigger --name-match=kvm || true
+            sudo chmod 666 /dev/kvm || true
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            ls -l /dev/kvm
+            echo "ANDROID_KVM=true" >> "$GITHUB_ENV"
+          else
+            echo "::notice::/dev/kvm is not available on this ubuntu-24.04 runner; running the Android emulator in software mode (-accel off)."
+            echo "ANDROID_KVM=false" >> "$GITHUB_ENV"
+            echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
+          fi
+      - name: Cache Android AVD and emulator image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/android-emulator
+            ${{ env.ANDROID_HOME }}/system-images/android-30/default/x86_64
+            ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          key: android-smoke-v2-${{ runner.os }}-${{ runner.arch }}-api30-default-x86_64-ndk27.2.12479018
+      - name: Install Android SDK components and create AVD
+        run: |
+          set -euo pipefail
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            if ! command -v java >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install -y openjdk-17-jre-headless unzip
+            fi
+            tools_zip="$RUNNER_TEMP/cmdline-tools.zip"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$tools_zip"
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            unzip -q "$tools_zip" -d "$RUNNER_TEMP/cmdline-tools-stage"
+            rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+            mv "$RUNNER_TEMP/cmdline-tools-stage/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+          yes | sdkmanager --licenses >/dev/null || true
+          packages=()
+          [ -x "$ANDROID_HOME/platform-tools/adb" ] || packages+=("platform-tools")
+          [ -x "$ANDROID_HOME/emulator/emulator" ] || packages+=("emulator")
+          [ -d "$ANDROID_HOME/platforms/android-$ANDROID_API" ] || packages+=("platforms;android-$ANDROID_API")
+          [ -d "$ANDROID_HOME/system-images/android-$ANDROID_API/$ANDROID_SYSTEM_IMAGE/$ANDROID_ABI" ] || packages+=("system-images;android-$ANDROID_API;$ANDROID_SYSTEM_IMAGE;$ANDROID_ABI")
+          [ -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" ] || packages+=("ndk;$ANDROID_NDK_VERSION")
+          if [ "${#packages[@]}" -gt 0 ]; then
+            sdkmanager --install "${packages[@]}"
+          fi
+          if [ ! -f "$ANDROID_AVD_HOME/${AVD_NAME}.ini" ]; then
+            echo no | avdmanager create avd --force \
+              --name "$AVD_NAME" \
+              --package "system-images;android-$ANDROID_API;$ANDROID_SYSTEM_IMAGE;$ANDROID_ABI" \
+              --device pixel_6
+          fi
+      - name: Pre-warm Android x86_64 Go build cache
+        run: |
+          set -euo pipefail
+          for dir in examples/caverun examples/tutorial/ch09-ship; do
+            (cd "$dir" && go tool nsgo check -target android_x64)
+          done
+      - name: Start Android emulator and wait for boot
+        run: |
+          set -euo pipefail
+          accel_flags=(-accel on)
+          emu_cores=4
+          if [ "${ANDROID_KVM:-false}" != true ]; then
+            accel_flags=(-accel off)
+            emu_cores=2
+          fi
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" \
+            -avd "$AVD_NAME" \
+            -port 5554 \
+            "${accel_flags[@]}" \
+            -no-window \
+            -gpu swiftshader_indirect \
+            -no-audio \
+            -no-boot-anim \
+            -camera-back none \
+            -camera-front none \
+            -no-snapshot \
+            -memory 3072 \
+            -cores "$emu_cores" \
+            >"$RUNNER_TEMP/android-emulator.log" 2>&1 &
+          emu_pid=$!
+          echo "$emu_pid" > "$RUNNER_TEMP/android-emulator.pid"
+
+          booted=0
+          screen_ready=0
+          for _ in $(seq 1 450); do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then
+              echo "::error::Android emulator exited before finishing boot"
+              cat "$RUNNER_TEMP/android-emulator.log"
+              exit 1
+            fi
+            state=$(adb -s emulator-5554 get-state 2>/dev/null || true)
+            if [ "$state" = device ]; then
+              done_prop=$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+              anim_prop=$(adb -s emulator-5554 shell getprop init.svc.bootanim 2>/dev/null | tr -d '\r' || true)
+              if [ "$done_prop" = "1" ] && [ "$anim_prop" != "running" ]; then
+                booted=1
+                timeout 15 adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+                timeout 15 adb -s emulator-5554 shell wm dismiss-keyguard >/dev/null 2>&1 || true
+                power=$(timeout 15 adb -s emulator-5554 shell dumpsys power 2>/dev/null | tr -d '\r' || true)
+                policy=$(timeout 15 adb -s emulator-5554 shell dumpsys window policy 2>/dev/null | tr -d '\r' || true)
+                trust=$(timeout 15 adb -s emulator-5554 shell dumpsys trust 2>/dev/null | tr -d '\r' || true)
+                if grep -Eq 'mWakefulness=(Awake|Asleep|Dozing|Dreaming)' <<<"$power" \
+                  && grep -Eq '^[[:space:]]*(showing|inputRestricted|mInputRestricted)=(true|false)$' <<<"$policy" \
+                  && grep -Eq '\(current\):.*deviceLocked=[01]' <<<"$trust"; then
+                  screen_ready=1
+                  break
+                fi
+              fi
+            fi
+            sleep 2
+          done
+          if [ "$booted" -ne 1 ] || [ "$screen_ready" -ne 1 ]; then
+            echo "::error::Android emulator did not finish booting and exposing screen/keyguard state within timeout (booted=$booted screen_ready=$screen_ready)"
+            adb -s emulator-5554 shell dumpsys power 2>&1 | head -n 40 || true
+            adb -s emulator-5554 shell dumpsys window policy 2>&1 || true
+            adb -s emulator-5554 shell dumpsys trust 2>&1 || true
+            tail -n 200 "$RUNNER_TEMP/android-emulator.log" || true
+            exit 1
+          fi
+          adb -s emulator-5554 shell svc bluetooth disable || true
+          adb -s emulator-5554 shell settings put global bluetooth_on 0 || true
+          adb -s emulator-5554 shell settings put global stay_on_while_plugged_in 3 || true
+          adb -s emulator-5554 shell settings put system screen_off_timeout 1800000 || true
+          adb -s emulator-5554 shell settings put global verifier_verify_adb_installs 0 || true
+          adb -s emulator-5554 shell settings put global package_verifier_enable 0 || true
+          adb -s emulator-5554 shell settings put global window_animation_scale 0 || true
+          adb -s emulator-5554 shell settings put global transition_animation_scale 0 || true
+          adb -s emulator-5554 shell settings put global animator_duration_scale 0 || true
+          adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP || true
+          adb -s emulator-5554 shell wm dismiss-keyguard || true
+      - name: Smoke-run Cave Run on Android emulator
+        working-directory: examples/caverun
+        run: |
+          if [ "${ANDROID_KVM:-false}" != true ]; then
+            export GOMAXPROCS=2
+          fi
+          go tool nsgo test -target android -device "$AVD_NAME" -timeout 5m -run Smoke ./ || {
+            adb -s emulator-5554 shell dumpsys power 2>&1 | head -n 40 || true
+            adb -s emulator-5554 shell dumpsys window policy 2>&1 || true
+            adb -s emulator-5554 shell dumpsys trust 2>&1 || true
+            adb -s emulator-5554 logcat -d -v brief -s nsgo:V AndroidRuntime:E SystemServer:W ActivityManager:E Watchdog:E libc:F DEBUG:F || true
+            exit 1
+          }
+      - name: Smoke-run Star Catcher (ch09-ship) on Android emulator
+        working-directory: examples/tutorial/ch09-ship
+        run: |
+          if [ "${ANDROID_KVM:-false}" != true ]; then
+            export GOMAXPROCS=2
+          fi
+          go tool nsgo test -target android -device "$AVD_NAME" -timeout 5m -run Smoke ./ || {
+            adb -s emulator-5554 shell dumpsys power 2>&1 | head -n 40 || true
+            adb -s emulator-5554 shell dumpsys window policy 2>&1 || true
+            adb -s emulator-5554 shell dumpsys trust 2>&1 || true
+            adb -s emulator-5554 logcat -d -v brief -s nsgo:V AndroidRuntime:E SystemServer:W ActivityManager:E Watchdog:E libc:F DEBUG:F || true
+            exit 1
+          }
+      - name: Verify Android emulator screenshots exist
+        run: |
+          test -f examples/caverun/.nsgo/test/screenshots/android/caverun-smoke.png
+          test -f examples/tutorial/ch09-ship/.nsgo/test/screenshots/android/ch09-ship-smoke.png
+      - name: Upload Android emulator screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-smoke-android-screenshots
+          path: |
+            examples/caverun/.nsgo/test/screenshots
+            examples/tutorial/ch09-ship/.nsgo/test/screenshots
+          if-no-files-found: warn
+      - name: Shut down Android emulator
+        if: always()
+        run: |
+          set +e
+          adb -s emulator-5554 emu kill || true
+          if [ -f "$RUNNER_TEMP/android-emulator.pid" ]; then
+            pid=$(cat "$RUNNER_TEMP/android-emulator.pid")
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+          fi
+          adb kill-server || true
+
+  web-smoke:
+    name: Smoke-run examples (Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            examples/caverun/go.sum
+            examples/tutorial/go.sum
+            tools/go.sum
+            go.sum
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      # The browser download is kept between nights, keyed on the Playwright version that picks it; install --with-deps still installs its system packages.
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-1.65.1-chromium
+      - name: Install Chromium
+        run: bunx --bun --package=playwright@1.65.1 playwright install --with-deps chromium
+      # Cave Run is built the way caverun-release builds it, and ch09-ship the way tutorial-web does.
+      - name: Build Cave Run and Star Catcher (ch09-ship) for the web
+        run: |
+          set -euo pipefail
+          go run ./cmd/game release -target web -output "$RUNNER_TEMP/caverun" examples/caverun
+          (cd examples/tutorial && GOFLAGS=-tags=release go tool nsgo build -target web -output "$RUNNER_TEMP/ch09-ship" ./ch09-ship)
+          # Each build writes its bundle to <name>-<version>-web inside its output directory.
+          for game in caverun ch09-ship; do
+            bundle=$(find "$RUNNER_TEMP/$game" -maxdepth 1 -type d -name '*-web' -print -quit)
+            if [ -z "$bundle" ]; then
+              echo "::error::no web bundle directory in $RUNNER_TEMP/$game"
+              exit 1
+            fi
+            echo "WEB_BUNDLE_${game//-/_}=$bundle" >> "$GITHUB_ENV"
+          done
+      - name: Smoke-run Cave Run in Chromium
+        run: bunx --bun --package=playwright@1.65.1 node tools/startupcheck/smoke-web.mjs "$WEB_BUNDLE_caverun" caverun "$RUNNER_TEMP/web-smoke-screenshots"
+      - name: Smoke-run Star Catcher (ch09-ship) in Chromium
+        run: bunx --bun --package=playwright@1.65.1 node tools/startupcheck/smoke-web.mjs "$WEB_BUNDLE_ch09_ship" starcatcher "$RUNNER_TEMP/web-smoke-screenshots"
+      - name: Upload Chromium screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-smoke-screenshots
+          path: ${{ runner.temp }}/web-smoke-screenshots
+          if-no-files-found: warn
+
+  netarena-loadtest:
+    name: Load-test NetArena (16 clients over WebSocket and UDP)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: examples/netarena/go.mod
+          cache: true
+          cache-dependency-path: |
+            examples/netarena/go.sum
+            go.sum
+      - name: Run 16-client WebSocket and UDP load tests against netarena server
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/game" ./cmd/game
+          (cd examples/netarena && go build -o "$RUNNER_TEMP/netarena-server" ./cmd/server)
+
+          run_case() {
+            local mode="$1"
+            local cfg="$2"
+            local out="$3"
+            local srvlog="$RUNNER_TEMP/server-${mode}.log"
+            local srvpid=""
+            if [ "$mode" = "ws" ]; then
+              "$RUNNER_TEMP/netarena-server" -ws 127.0.0.1:18443 -udp "" -metrics 127.0.0.1:18081 -token-prefix netarena-bot 2>"$srvlog" &
+            else
+              "$RUNNER_TEMP/netarena-server" -ws "" -udp 127.0.0.1:18444 -metrics 127.0.0.1:18081 -token-prefix netarena-bot 2>"$srvlog" &
+            fi
+            srvpid=$!
+            trap 'kill "$srvpid" 2>/dev/null || true; wait "$srvpid" 2>/dev/null || true' RETURN
+
+            for _ in $(seq 1 40); do
+              if curl -sf http://127.0.0.1:18081/readyz >/dev/null 2>&1; then break; fi
+              sleep 0.25
+            done
+            curl -sf http://127.0.0.1:18081/readyz >/dev/null
+
+            if [ "$mode" = "ws" ]; then
+              "$RUNNER_TEMP/game" loadtest -dir examples/netarena \
+                -target ws://127.0.0.1:18443/game \
+                -metrics-url http://127.0.0.1:18081/metrics \
+                -out "$out" \
+                run "$cfg"
+            else
+              local pubkey
+              pubkey=$(sed -n 's/.*pubkey=\([0-9a-fA-F]*\).*/\1/p' "$srvlog" | head -n1)
+              test -n "$pubkey"
+              "$RUNNER_TEMP/game" loadtest -dir examples/netarena \
+                -target udp://127.0.0.1:18444 \
+                -udp-pubkey "$pubkey" \
+                -metrics-url http://127.0.0.1:18081/metrics \
+                -out "$out" \
+                run "$cfg"
+            fi
+            grep -q "connected: 16" "$out"
+            grep -q "rejected: 0" "$out"
+            grep -q "disconnects: 0" "$out"
+          }
+
+          run_case ws examples/netarena/loadtest.yaml "$RUNNER_TEMP/ws.report.yaml"
+          run_case udp examples/netarena/loadtest-udp.yaml "$RUNNER_TEMP/udp.report.yaml"

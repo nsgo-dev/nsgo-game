@@ -77,7 +77,7 @@ jobs:
               await github.rest.issues.deleteComment({ owner, repo, comment_id: previous.id });
             }
 
-            // Keep exactly one type label in step with the title, so retitling feat -> fix does not leave "enhancement" behind. "breaking" is added when the title carries "!" and left alone when absent so check.yml's api job (or a maintainer) can apply it without triage stripping it.
+            // Keep exactly one type label in step with the title, so retitling feat -> fix does not leave "enhancement" behind. "breaking" is added when the title carries "!" and left alone when absent so ci.yml's API comparison (or a maintainer) can apply it without triage stripping it.
             // Read the labels now rather than from the event payload: a re-run replays the original payload, whose labels may already be gone, and removing a missing label fails with 404.
             const live = await github.paginate(github.rest.issues.listLabelsOnIssue, { owner, repo, issue_number, per_page: 100 });
             const current = new Set(live.map((l) => l.name));

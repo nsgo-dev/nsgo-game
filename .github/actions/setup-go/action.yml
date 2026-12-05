@@ -1,0 +1,59 @@
+name: Set up Go with a per-job cache
+description: Sets up Go from a go.mod and restores the module and build caches under a key of the job's own, so jobs that build different things do not overwrite each other's cache. The job saves the cache with actions/cache/save and this action's outputs at its end; only runs outside pull requests save, once a day per job and set of go.sum files.
+
+# actions/setup-go's own cache keys on the OS and the go.sum files only, so every job on one OS shares one key: whichever job finishes first saves its build cache, and the others restore a cache built for other packages. This action keys the cache on the job as well, and on the day, so the build cache follows main instead of staying at whatever was built when go.sum last changed; a pull request restores the newest cache of its job for the same go.sum files, or any of its job when they differ.
+
+inputs:
+  go-version-file:
+    description: The go.mod whose go directive sets the toolchain.
+    default: go.mod
+  job:
+    description: Names the job's cache; jobs that build the same packages may share one.
+    required: true
+
+outputs:
+  key:
+    description: The key to save the cache under.
+    value: ${{ steps.key.outputs.key }}
+  path:
+    description: The module and build cache directories, one per line.
+    value: ${{ steps.key.outputs.path }}
+  hit:
+    description: Whether the cache under key was restored, in which case saving it again is skipped.
+    value: ${{ steps.restore.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ inputs.go-version-file }}
+        cache: false
+    - name: Resolve the cache key
+      id: key
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+        SUMS: ${{ hashFiles('**/go.sum') }}
+      run: |
+        set -euo pipefail
+        prefix="go-$RUNNER_OS-$RUNNER_ARCH-$(go env GOVERSION)-$JOB"
+        {
+          echo "prefix=$prefix-"
+          echo "sums=$prefix-$SUMS-"
+          echo "key=$prefix-$SUMS-$(date -u +%Y%m%d)"
+          echo "path<<EOF"
+          go env GOMODCACHE
+          go env GOCACHE
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+    - name: Restore the module and build caches
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: |
+          ${{ steps.key.outputs.sums }}
+          ${{ steps.key.outputs.prefix }}

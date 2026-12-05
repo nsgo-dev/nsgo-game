@@ -1,0 +1,3 @@
+### Changed
+
+- CI: a pull request runs one CI workflow with one job per system (`Test (Linux)`, `Check and examples (Linux)`, `Test (Windows)`, `Test (macOS)`) instead of the Check, Test, Quality, Examples and Notes workflows, about seven jobs instead of about a hundred. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in `nightly.yml`; CodeQL and the website build run on a pull request only when it changes their inputs, and the admin console's browser smoke runs on `main`.

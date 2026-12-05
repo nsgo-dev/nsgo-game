@@ -25,6 +25,8 @@ The Test workflow (`.github/workflows/test.yml`) held its runners longer than it
 - Each package lands in exactly one race shard by the modulo deal. D-G and H-L partition D-L, and `editor rest` still catches a name outside every range.
 - Push to `main` still runs every lane, since the `full` gate is true there.
 
+The workflow layout above is superseded in part by [CI one job per system](2026-12-06-ci-one-job-per-system.md): pull requests and pushes run `.github/workflows/ci.yml`, one job per system, and the heavy checks run in `.github/workflows/nightly.yml`; what this note decides about the template CI tests, the tools module and the race shards still holds there.
+
 ## Alternatives considered
 
 - **Keep `template-ci` and pass `-short` to the Test step** — it would keep the generated project's CI in a lane named for it, but it would add a macOS job per commit back and make the Test step's coverage depend on a flag. Running the tests once where they already ran is the same coverage for less runner time.

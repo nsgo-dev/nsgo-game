@@ -12,23 +12,22 @@ import (
 	"strings"
 )
 
-// allExamplePaths are files every example's CI run reads in a way no package graph shows: the root module and workspace files (the toolchain version, every dependency and the nsgo tool's version), and the Examples workflow itself.
+// allExamplePaths are files every example's CI run reads in a way no package graph shows: the root module and workspace files (the toolchain version, every dependency and the nsgo tool's version), and the CI workflow itself.
 var allExamplePaths = []string{
-	".github/workflows/examples.yml",
+	".github/workflows/ci.yml",
 	"go.mod",
 	"go.sum",
 	"go.work",
 	"go.work.sum",
 }
 
-// exampleExtraRoots are packages outside an example's module that the Examples workflow builds or tests in that example's jobs, so a change to anything they load runs the example as well: the game command, which checks every example's data and builds Cave Run's web bundle, mod kit and Steam depots, Field Medic's release build and NetArena's load test, and the packages the release build tag job tests with -tags release. Keep it in step with .github/workflows/examples.yml.
+// exampleExtraRoots are packages outside an example's module that the CI workflow builds or tests in that example's steps, so a change to anything they load runs the example as well: the game command, which checks every example's data and builds Cave Run's web bundle and mod kit and Field Medic's release build, and the packages the release build tag step tests with -tags release. Keep it in step with .github/workflows/ci.yml; what nightly.yml runs (NetArena's load test, Cave Run's Steam depots, the smoke runs) runs for every example each night.
 var exampleExtraRoots = map[string][]string{
 	"caverun":    {"cmd/game"},
 	"fieldmedic": {"cmd/game", "pkg/physics", "pkg/physics3d", "pkg/tooling/devstate", "pkg/tooling/gamedebug", "pkg/tooling/hotreload"},
-	"netarena":   {"cmd/game"},
 }
 
-// depTargets are the platforms the Examples workflow builds, tests or checks the examples for, as nsgo sets GOOS, GOARCH and CGO_ENABLED for them; each is loaded with and without the release tag, the only build tag the repository's files use besides platforms.
+// depTargets are the platforms the CI workflow builds, tests or checks the examples for, as nsgo sets GOOS, GOARCH and CGO_ENABLED for them; each is loaded with and without the release tag, the only build tag the repository's files use besides platforms.
 var depTargets = []struct{ goos, goarch, cgo string }{
 	{"linux", "amd64", "0"},
 	{"darwin", "arm64", "0"},
@@ -58,11 +57,11 @@ func selectExamples(paths, names []string, load func() (layout, error)) ([]strin
 		p := strings.TrimSpace(raw)
 		switch {
 		case p == "" || isDoc(p) || slices.Contains(fullDocs, p):
-			// The examples' tests read no documentation; the Test workflow runs the tests that do.
+			// The examples' tests read no documentation; the CI workflow's light lane runs the tests that do.
 		case slices.Contains(allExamplePaths, p) || strings.HasPrefix(p, "internal/ciscope/"):
 			return names, nil
 		case strings.HasPrefix(p, ".github/workflows/"):
-			// Another workflow's file cannot change what the Examples workflow runs.
+			// Another workflow's file cannot change what the CI workflow runs for the examples.
 		case strings.HasPrefix(p, ".github/"):
 			return names, nil
 		case strings.HasPrefix(p, "examples/"):

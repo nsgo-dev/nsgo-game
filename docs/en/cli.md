@@ -381,7 +381,7 @@ When the checked directory is a project with its own editor command (either a `m
 
 The project editor command also checks YAML data tables that match `editorcmd.Options.DataTables`, printing `file:line:column` when the source position is known. In a project without a compatible editor command, `game check` prints a note that the typed data table checks were skipped. See [Data tables](datatable.md) for the registry API.
 
-The Examples workflow runs `game check` on the sample games. To run it in a game's own CI, add the command as a tool as above and run `go tool game check` from the game's directory. The checks are also a package, `github.com/nsgo-dev/game/pkg/tooling/assetcheck`, whose `Check` takes an `fs.FS` and returns the problems as values, and whose `CheckWith` takes the game's component registry so tests (such as `action3d`'s `TestScenesCheck`) can check events and handlers directly without an editor command.
+The CI workflow runs `game check` on the sample games. To run it in a game's own CI, add the command as a tool as above and run `go tool game check` from the game's directory. The checks are also a package, `github.com/nsgo-dev/game/pkg/tooling/assetcheck`, whose `Check` takes an `fs.FS` and returns the problems as values, and whose `CheckWith` takes the game's component registry so tests (such as `action3d`'s `TestScenesCheck`) can check events and handlers directly without an editor command.
 
 To check recorded frames or replays for photosensitive general flashes, saturated-red flashes, and high-contrast stripe patterns (WCAG 2.3.1 / XAG 118), run `game check flashes`:
 

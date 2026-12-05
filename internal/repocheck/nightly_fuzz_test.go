@@ -12,21 +12,21 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// qualityWorkflow is the workflow whose fuzz job lists its targets by hand in a matrix.
-const qualityWorkflow = ".github/workflows/quality.yml"
+// nightlyWorkflow is the workflow whose fuzz job lists its targets by hand in a matrix.
+const nightlyWorkflow = ".github/workflows/nightly.yml"
 
-// TestQualityFuzzTargets checks the hand-split fuzz matrix in quality.yml: every listed package and target pair names a func Target(f *testing.F) in that package's test files, and no pair is listed twice, so a renamed or mistyped target fails here instead of fuzzing nothing.
-func TestQualityFuzzTargets(t *testing.T) {
-	pairs := qualityFuzzPairs(t)
+// TestNightlyFuzzTargets checks the hand-split fuzz matrix in nightly.yml: every listed package and target pair names a func Target(f *testing.F) in that package's test files, and no pair is listed twice, so a renamed or mistyped target fails here instead of fuzzing nothing.
+func TestNightlyFuzzTargets(t *testing.T) {
+	pairs := nightlyFuzzPairs(t)
 	if len(pairs) == 0 {
-		t.Fatalf("%s: the fuzz job lists no targets", qualityWorkflow)
+		t.Fatalf("%s: the fuzz job lists no targets", nightlyWorkflow)
 	}
 	seen := map[string]string{}
 	targetsByPkg := map[string]map[string]bool{}
 	for _, p := range pairs {
 		key := p.pkg + " " + p.target
 		if leg, ok := seen[key]; ok {
-			t.Errorf("%s: fuzz target %s is listed in leg %s and again in leg %s", qualityWorkflow, key, leg, p.leg)
+			t.Errorf("%s: fuzz target %s is listed in leg %s and again in leg %s", nightlyWorkflow, key, leg, p.leg)
 			continue
 		}
 		seen[key] = p.leg
@@ -36,7 +36,7 @@ func TestQualityFuzzTargets(t *testing.T) {
 			targetsByPkg[p.pkg] = targets
 		}
 		if !targets[p.target] {
-			t.Errorf("%s: leg %s lists %s, but no _test.go file in %s declares func %s(f *testing.F)", qualityWorkflow, p.leg, key, p.pkg, p.target)
+			t.Errorf("%s: leg %s lists %s, but no _test.go file in %s declares func %s(f *testing.F)", nightlyWorkflow, p.leg, key, p.pkg, p.target)
 		}
 	}
 }
@@ -45,10 +45,10 @@ type fuzzPair struct {
 	leg, pkg, target string
 }
 
-// qualityFuzzPairs reads the fuzz job's matrix include entries from quality.yml and splits each entry's targets into package and target pairs.
-func qualityFuzzPairs(t *testing.T) []fuzzPair {
+// nightlyFuzzPairs reads the fuzz job's matrix include entries from nightly.yml and splits each entry's targets into package and target pairs.
+func nightlyFuzzPairs(t *testing.T) []fuzzPair {
 	t.Helper()
-	data, err := os.ReadFile(qualityWorkflow)
+	data, err := os.ReadFile(nightlyWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,16 +65,16 @@ func qualityFuzzPairs(t *testing.T) []fuzzPair {
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(data, &wf); err != nil {
-		t.Fatalf("%s: %v", qualityWorkflow, err)
+		t.Fatalf("%s: %v", nightlyWorkflow, err)
 	}
 	job, ok := wf.Jobs["fuzz"]
 	if !ok {
-		t.Fatalf("%s: no fuzz job", qualityWorkflow)
+		t.Fatalf("%s: no fuzz job", nightlyWorkflow)
 	}
 	var pairs []fuzzPair
 	for _, inc := range job.Strategy.Matrix.Include {
 		if inc.Leg == "" {
-			t.Errorf("%s: a fuzz matrix entry has no leg", qualityWorkflow)
+			t.Errorf("%s: a fuzz matrix entry has no leg", nightlyWorkflow)
 		}
 		for line := range strings.SplitSeq(inc.Targets, "\n") {
 			fields := strings.Fields(line)
@@ -82,7 +82,7 @@ func qualityFuzzPairs(t *testing.T) []fuzzPair {
 				continue
 			}
 			if len(fields) != 2 || !strings.HasPrefix(fields[1], "Fuzz") {
-				t.Errorf("%s: leg %s: %q is not a <package> <FuzzName> line", qualityWorkflow, inc.Leg, line)
+				t.Errorf("%s: leg %s: %q is not a <package> <FuzzName> line", nightlyWorkflow, inc.Leg, line)
 				continue
 			}
 			pairs = append(pairs, fuzzPair{leg: inc.Leg, pkg: fields[0], target: fields[1]})

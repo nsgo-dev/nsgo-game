@@ -16,6 +16,8 @@ The Examples workflow ran its macOS work, besides the mobile smoke run, in four 
 
 This replaces the separate `examples-ios` job described in [the examples iOS targets note](2026-11-27-examples-ios-targets.md); that note's platform declarations and repocheck guard are unchanged.
 
+The workflow layout above is superseded in part by [CI one job per system](2026-12-06-ci-one-job-per-system.md): pull requests and pushes run `.github/workflows/ci.yml`, one job per system, and the heavy checks run in `.github/workflows/nightly.yml`; what this note decides about running the examples' macOS work in one job still holds there.
+
 ## Alternatives considered
 
 - **Keep the jobs separate and rely on parallelism**: the jobs do run in parallel once they have runners, which is the strongest argument for keeping them, and a failure is reported under its own check name. But the runners are the scarce part: four parallel jobs wait for four runners, and the run ends after the slowest wait, so parallelism makes the workflow slower here, not faster. Step names in the merged job's log still say which check failed.

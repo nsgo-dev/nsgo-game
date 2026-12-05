@@ -13,6 +13,8 @@ After #1306, `.github/workflows/examples.yml` played Cave Run and Star Catcher (
 - **Shared helpers**: `tools/startupcheck/browser.mjs` holds loading Playwright under `bunx`, launching Chromium (honouring `CHROMIUM_EXECUTABLE_PATH`) and serving a bundle through `go run ./tools/startupcheck -serve`; `measure-web.mjs` and `smoke-web.mjs` both use it.
 - **Scope**: `internal/ciscope` writes `web_smoke`, true wherever `mobile_smoke` is and also for `tools/startupcheck/`, the code the job runs. The job uses a job-level `if:` on it, and `Examples Required CI` requires `success` when `web_smoke=true` and accepts `skipped` only when it is false, as for the mobile smoke jobs.
 
+The workflow layout above is superseded in part by [CI one job per system](../process/2026-12-06-ci-one-job-per-system.md): pull requests and pushes run `.github/workflows/ci.yml`, one job per system, and the heavy checks run in `.github/workflows/nightly.yml`; what this note decides about the Chromium smoke run still holds there.
+
 ## Alternatives considered
 
 - **`go tool nsgo test -target web -run Smoke` with the existing `TestMobileSmoke`**: one test for every target, and it reads the player's position rather than only pixels. Rejected for this job because it runs a test build, not the bundle `game release` ships, and does not watch the page for console errors; the issue asked for the shipped bundle in Playwright's Chromium.

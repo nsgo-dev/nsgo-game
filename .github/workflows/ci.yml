@@ -1,0 +1,675 @@
+name: CI
+
+# The checks every pull request and every push to main runs, one job per system as far as the work allows: Test (Linux) runs the root and tools modules' tests, the Postgres stores, the TypeScript wire codecs, the input recordings, the agent notes and every template; Check and examples (Linux) checks formatting and generated files, vets every target but iOS (one GOOS after another), runs staticcheck, nilness, govulncheck and the exported API comparison, and tests and checks the examples the change can affect; Test (Windows) runs the root and tools modules' tests, a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
+#
+# The organization's twenty concurrent jobs (five on macOS) are shared by every repository, so a job here is a whole system's work rather than one check: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Classifies the change once (internal/ciscope): a pull request against its base, a push against the commit main was at before it, and any other run (a manual run, the nightly run) as full with every example. A documentation-only change runs only Test (Linux), in its light lane; the examples list selects the example modules the change can affect.
+  scope:
+    name: Classify change scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+      examples: ${{ steps.scope.outputs.examples }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Selecting examples by package lists every example's packages with go list, which downloads their modules.
+      - name: Set up Go
+        id: go
+        uses: ./.github/actions/setup-go
+        with:
+          job: scope
+      - name: Classify changed files and select examples
+        id: scope
+        env:
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: go run ./internal/ciscope -examples
+      - name: Save the Go caches
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
+
+  linux:
+    name: Test (Linux)
+    needs: scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # The Postgres stores' tests skip without a database, so the job gives them one.
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+        env:
+          POSTGRES_PASSWORD: accounts-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      # Two commits deep, so the light lane's whitespace check can diff the pull request's merge commit against its first parent, the base branch it merges into.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Set up Go
+        id: go
+        uses: ./.github/actions/setup-go
+        with:
+          job: linux
+      # The note scripts are TypeScript using only Node's built-in modules, and the wire codecs' tests are Bun tests, so Bun runs both without installing the website's dependencies.
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      # The game command's completion tests drive each shell it writes a script for, and fish is the one the runners lack. Its packages are kept between runs, keyed on the package list, so a run installs them without apt-get update; a runner image whose packages moved on falls back to apt.
+      - name: Restore the apt packages
+        if: needs.scope.outputs.full == 'true'
+        id: apt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-debs
+          key: apt-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-fish
+      - name: Install fish
+        if: needs.scope.outputs.full == 'true'
+        run: |
+          set -euo pipefail
+          debs="$HOME/.cache/apt-debs"
+          if compgen -G "$debs/*.deb" >/dev/null && sudo apt-get install -y --no-install-recommends "$debs"/*.deb; then
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends -o APT::Keep-Downloaded-Packages=true fish
+          mkdir -p "$debs"
+          rm -f "$debs"/*.deb
+          cp /var/cache/apt/archives/*.deb "$debs"/
+      - name: Save the apt packages
+        if: needs.scope.outputs.full == 'true' && steps.apt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-debs
+          key: ${{ steps.apt.outputs.cache-primary-key }}
+      - name: Restore pinned actionlint
+        if: needs.scope.outputs.full == 'true'
+        id: actionlint
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/actionlint
+          key: actionlint-${{ runner.os }}-${{ runner.arch }}-v1.7.12
+      - name: Install pinned actionlint
+        if: needs.scope.outputs.full == 'true'
+        env:
+          ACTIONLINT_VERSION: v1.7.12
+        run: |
+          [ -x "$HOME/.cache/actionlint/actionlint" ] || GOBIN="$HOME/.cache/actionlint" go install "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"
+          echo "$HOME/.cache/actionlint" >> "$GITHUB_PATH"
+      - name: Save pinned actionlint
+        if: needs.scope.outputs.full == 'true' && steps.actionlint.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/actionlint
+          key: ${{ steps.actionlint.outputs.cache-primary-key }}
+      # Never pass -short here: TestGeneratedProjectCIWorkflowRuns, which runs the generated project's CI, runs only in this step. internal/gamecli builds and tests a project from every template, which takes it past go test's default 10-minute package timeout. REQUIRE_BUN_E2E makes the Go ServerWorld to TypeScript decoder test fail rather than skip without Bun.
+      - name: Test
+        if: needs.scope.outputs.full == 'true'
+        env:
+          GAME_CHECK_ISSUE_LINKS: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+          REQUIRE_ACTIONLINT: "1"
+          REQUIRE_BUN_E2E: "1"
+        run: go tool nsgo test ./... -- -timeout=25m
+      # The tools module (changelog, agenteval, gameschema, gameapi) is its own module, which ./... from the root does not reach; go tool nsgo test takes one directory, so it tests the module root.
+      - name: Test the tools module
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        working-directory: tools
+        run: go tool nsgo test ./...
+      # Each store's tests run on their own against the one database, as the stores share table names.
+      - name: Test the Postgres stores
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        env:
+          DSN: postgres://postgres:accounts-ci@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          ACCOUNTS_POSTGRES_DSN="$DSN" go tool nsgo test ./pkg/online/accounts/pgstore/...
+          CLOUDSAVE_POSTGRES_DSN="$DSN" go tool nsgo test ./pkg/online/cloudsave/pgstore/...
+          LEADERBOARD_POSTGRES_DSN="$DSN" go tool nsgo test ./pkg/online/leaderboard/selfhost/pgstore/...
+          ECONOMY_POSTGRES_DSN="$DSN" go tool nsgo test ./pkg/online/economy/pgstore/...
+          SOCIAL_POSTGRES_DSN="$DSN" go tool nsgo test ./pkg/online/social/pgstore/...
+          WECHATPAY_POSTGRES_DSN="$DSN" go tool nsgo test ./pkg/online/storeverify/wechatpay/pgstore/...
+      - name: Test the TypeScript wire codecs against the shared golden vectors
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        run: bun test pkg/online/netplay/wire/testdata/ts examples/ts-replication-client
+      - name: Play the input recordings headless
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        run: go tool game replay ./pkg/replay
+      # One game per template game new offers, from the template directories on disk: starter in template/template and every other template in template/<name>/template, which TestTemplatesMatchTemplateModules keeps the same as the registry in internal/gamecli/templates.go. A game made with nsgo init -template builds against the game module version go.mod.tmpl pins, not this checkout; a template that declares a gallery cover (store/capture.yaml) fails when this checkout's game no longer draws the committed cover, beyond capturetest.GalleryTolerance; a template that ships playtest.yaml plays it twice and requires the same report.
+      - name: Test a game made from each template against its pinned modules
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        env:
+          GOLDEN_DIFF_DIR: ${{ runner.temp }}/gallery-drift
+        run: |
+          set -euo pipefail
+          game_bin="$RUNNER_TEMP/game"
+          go build -o "$game_bin" ./cmd/game
+          failed=0
+          for dir in template/template template/*/template; do
+            [ -d "$dir" ] || continue
+            name="${dir#template/}"
+            name="${name%/template}"
+            [ "$name" = template ] && name=starter
+            echo "::group::$name"
+            if ! (
+              set -euo pipefail
+              if [ -f "$dir/store/capture.yaml" ]; then
+                go tool nsgo test "./$dir" -- -tags gallery -run '^TestGalleryCover$' -count=1
+              fi
+              game="$RUNNER_TEMP/${name}game"
+              cp -R "$dir" "$game"
+              sed "s|{{.Module}}|example.com/${name}game|" "$game/go.mod.tmpl" > "$game/go.mod"
+              rm "$game/go.mod.tmpl"
+              cd "$game"
+              GOWORK=off go tool nsgo test ./...
+              if [ -f playtest.yaml ]; then
+                GOWORK=off "$game_bin" playtest -out "$RUNNER_TEMP/$name-playtest-1.report.yaml" -recordings "$RUNNER_TEMP/$name-playtest-recordings"
+                GOWORK=off "$game_bin" playtest -out "$RUNNER_TEMP/$name-playtest-2.report.yaml" -recordings "$RUNNER_TEMP/$name-playtest-recordings"
+                diff -u "$RUNNER_TEMP/$name-playtest-1.report.yaml" "$RUNNER_TEMP/$name-playtest-2.report.yaml"
+              fi
+            ); then
+              echo "::error::the $name template failed"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Upload the drifted gallery covers
+        if: failure() && needs.scope.outputs.full == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gallery-drift
+          path: ${{ runner.temp }}/gallery-drift
+          if-no-files-found: ignore
+      # Every template pins the same NSGo version as the root module, so the root go.mod keys the downloads.
+      - name: Make NSGo's pinned downloads ready
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        uses: ./.github/actions/nsgo-downloads
+        with:
+          files: appimage-runtime
+      # A template with serve.go is its own server (-serve), so it is also built for Linux desktop and WebAssembly, where serve_js.go stands in.
+      - name: Build the templates that serve themselves for Linux and the web
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        run: |
+          set -euo pipefail
+          for dir in template/*/template; do
+            [ -f "$dir/serve.go" ] || continue
+            name="${dir#template/}"
+            name="${name%/template}"
+            for target in linux_x64 web; do
+              echo "::group::$name ($target)"
+              game="$RUNNER_TEMP/${name}-${target}"
+              cp -R "$dir" "$game"
+              sed "s|{{.Module}}|example.com/${name}game|" "$game/go.mod.tmpl" > "$game/go.mod"
+              rm "$game/go.mod.tmpl"
+              (cd "$game" && GOWORK=off go tool nsgo build -target "$target" -output "$RUNNER_TEMP/${name}-build-${target}" .)
+              echo "::endgroup::"
+            done
+          done
+      # Online peers stay in sync only while every architecture computes versus2d's simulation bit for bit, so its determinism tests and golden checksum trace also run under WebAssembly here and on arm64 in Test (macOS). nsgo test builds its own tool with the environment's GOOS, so the wasm run goes through go test and Node, which the runner provides.
+      - name: Check versus2d's simulation under WebAssembly
+        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        env:
+          GOWORK: "off"
+          TESTS: TestGoldenChecksumTrace|TestSimulationIsDeterministic|TestSaveLoadRewindsExactly|TestKnockedOutFighterMovesThroughTheOutro
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/versus2d-wasm"
+          cp -R template/versus2d/template "$dir"
+          sed "s|{{.Module}}|example.com/versus2dgame|" "$dir/go.mod.tmpl" > "$dir/go.mod"
+          rm "$dir/go.mod.tmpl"
+          cd "$dir"
+          GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -run "$TESTS" .
+
+      # The light lane, when the change is documentation only: the repocheck suite (the README, catalogs, formats, skills, docs parity, issue links and the privacy scan) and every other test that reads a page under docs/, which internal/repocheck's TestDocsReadersRunInTheLightLane keeps listed here.
+      - name: Test the repository checks and the tests that read docs/
+        if: needs.scope.outputs.full != 'true'
+        env:
+          GAME_CHECK_ISSUE_LINKS: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          go tool nsgo test ./internal/repocheck
+          go tool nsgo test ./internal/apiref -- -run '^(TestModuleReference)$'
+          go tool nsgo test ./internal/gamecli -- -run '^(TestReference|TestTemplatesListedInDocs|TestTroubleshootingDocumentsGameErrors)$'
+          go tool nsgo test ./pkg/editor -- -run '^(TestShortcutDocsMatchRegistry)$'
+          go tool nsgo test ./pkg/editor/editormcp -- -run '^(TestEditorToolReferenceMatchesServer)$'
+          go tool nsgo test ./pkg/loot -- -run '^(TestGuideExamplesParse)$'
+          go tool nsgo test ./pkg/particles -- -run '^(TestEffectPlaybackScreenshots)$'
+          go tool nsgo test ./pkg/placeholder -- -run '^(TestExamplesUseCreditedAssets)$'
+      # The append-only seal check reads the notes' manifest at the commit before the change: the base for a pull request, the previous tip for a push. A run with neither (a manual or nightly run, or a push that creates the branch) checks the seals against disk only.
+      - name: Verify the agent notes
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          AGENT_NOTE_ROOT: ${{ github.workspace }}/.agents/notes
+        run: |
+          set -euo pipefail
+          if [ -n "$BASE" ] && [ -n "${BASE//0/}" ]; then
+            git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE"
+            export AGENT_NOTE_ARCHIVE_BASE_REF="$BASE"
+          fi
+          bun run verify-notes
+      # The checkout of a pull request is its merge commit, whose first parent is the base branch, so HEAD^1..HEAD is exactly what the pull request changes.
+      - name: Check the changed files for whitespace errors
+        if: needs.scope.outputs.full != 'true' && github.event_name == 'pull_request'
+        run: git diff --check HEAD^1 HEAD
+      - name: Save the Go caches
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
+
+  # Each work step runs unless the run is cancelled, so one failing check does not hide the others, and the job still fails when any of them fails.
+  check:
+    name: Check and examples (Linux)
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # The API comparison needs the base commit and the release tags.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Set up Go
+        id: go
+        uses: ./.github/actions/setup-go
+        with:
+          job: check
+      - name: Check Go formatting
+        run: |
+          unformatted=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l)
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+      # Every generated file, schema and OpenAPI description; the OpenAPI tests run with the rest of the suite in Test (Linux).
+      - name: Check the generated files
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          go run ./tools/gameschema -check
+          go run ./tools/clipinventory -check -out library/packs/cc0-adventurers/README.md library/packs/cc0-adventurers/knight.gltf library/packs/cc0-adventurers/mage.gltf
+          go run ./cmd/game wire -in pkg/online/netplay/wire -out pkg/online/netplay/wire -self -check
+          go run ./cmd/game wire -lang ts -in pkg/online/netplay/wire -out pkg/online/netplay/wire/ts -check
+          # Package console embeds the web build of pkg/online/admin/console/internal/web; this fails when dist.inputs, what the committed build was made from, differs from the sources.
+          go run ./pkg/online/admin/console/internal/consolebuild -check
+      # Every target but iOS is vetted here, one GOOS after another; iOS builds need cgo against Xcode's SDKs, so Test (macOS) vets iOS. Vetting all five targets with one build cache once ran the filesystem out of inodes, the cache's many small files, so each target gets a build cache of its own that is removed after it.
+      - name: Build and vet every target but iOS
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for target in macos windows linux android web; do
+            echo "::group::$target"
+            GOCACHE="$RUNNER_TEMP/vet-cache-$target" go tool nsgo check -target "$target" || { echo "::error::go tool nsgo check -target $target failed"; failed=1; }
+            rm -rf "$RUNNER_TEMP/vet-cache-$target"
+            echo "::endgroup::"
+          done
+          df -h / && df -i /
+          exit "$failed"
+      # Pinned staticcheck (with the repository root's staticcheck.conf), nilness and govulncheck over the root and tools modules, run with go run so go.mod does not change; vulncheck.yml repeats govulncheck weekly.
+      - name: Run staticcheck, nilness and govulncheck on the root and tools modules
+        if: ${{ !cancelled() }}
+        env:
+          STATICCHECK: honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          NILNESS: golang.org/x/tools/go/analysis/passes/nilness/cmd/nilness@v0.53.0
+          GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.10.0
+        run: |
+          set -euo pipefail
+          failed=0
+          for tool in "$STATICCHECK" "$NILNESS" "$GOVULNCHECK"; do
+            for dir in . tools; do
+              echo "::group::${tool%%@*} ($dir)"
+              (cd "$dir" && go run "$tool" ./...) || { echo "::error::${tool%%@*} failed in $dir"; failed=1; }
+              echo "::endgroup::"
+            done
+          done
+          exit "$failed"
+      # Compares the exported API of every package in docs/en/stability.md at the base and the head (tools/apidiffcheck, docs/en/stability.md): a stable package's incompatible change fails unless every affected identifier carried a Deprecated: paragraph in the last release tag, an experimental one's (or a removed/moved package) needs a changelog.d bullet naming the package, and breaking pull requests get the breaking label.
+      - name: Install pinned apidiff
+        if: ${{ !cancelled() }}
+        env:
+          APIDIFF_VERSION: v0.0.0-20261128033645-f63ec7c7eed0
+        run: go install "golang.org/x/exp/cmd/apidiff@$APIDIFF_VERSION"
+      - name: Compare the base and head exports
+        id: compare
+        if: ${{ !cancelled() }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if git rev-parse --verify -q HEAD^2 >/dev/null; then
+            base_rev=$(git rev-parse HEAD^1)
+          else
+            base_rev="$BASE_SHA"
+          fi
+          if [ -z "$base_rev" ] || [ -z "${base_rev//0/}" ]; then
+            echo "No base commit for this run, so no API baseline is available." >> "$GITHUB_STEP_SUMMARY"
+            echo "breaking=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="$RUNNER_TEMP/game-api-base"
+          git worktree add --detach "$base" "$base_rev"
+          last_release_tag=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          last_release=""
+          last_release_args=()
+          if [ -n "$last_release_tag" ]; then
+            if [ "$(git rev-parse "$last_release_tag^{commit}")" = "$(git rev-parse "$base_rev^{commit}")" ]; then
+              last_release_args=(-last-release "$base")
+            else
+              last_release="$RUNNER_TEMP/game-api-last-release"
+              git worktree add --detach "$last_release" "$last_release_tag"
+              last_release_args=(-last-release "$last_release")
+            fi
+          fi
+          trap 'git worktree remove --force "$base" 2>/dev/null || true; if [ -n "$last_release" ]; then git worktree remove --force "$last_release" 2>/dev/null || true; fi' EXIT
+          report="$RUNNER_TEMP/api-report.md"
+          set +e
+          go run ./tools/apidiffcheck \
+            -base "$base" \
+            -head "$GITHUB_WORKSPACE" \
+            "${last_release_args[@]}" \
+            -apidiff "$(go env GOPATH)/bin/apidiff" \
+            -out "$report" \
+            -github-output "$GITHUB_OUTPUT"
+          status=$?
+          set -e
+          if [ -f "$report" ]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      - name: Label a breaking pull request
+        if: ${{ !cancelled() && steps.compare.outputs.breaking == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const live = await github.paginate(github.rest.issues.listLabelsOnIssue, { owner, repo, issue_number, per_page: 100 });
+            if (!live.some((l) => l.name === 'breaking')) {
+              await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ['breaking'] });
+            }
+      - name: Note the breaking label for a fork pull request
+        if: ${{ !cancelled() && steps.compare.outputs.breaking == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: echo "Incompatible API changes detected on a fork pull request; apply the \`breaking\` label manually." >> "$GITHUB_STEP_SUMMARY"
+
+      # The examples the change can affect, as scope selected them: each one's tests, and its build and vet for every target but iOS.
+      - name: Test and check the selected examples
+        if: ${{ !cancelled() && needs.scope.outputs.examples != '[]' }}
+        env:
+          EXAMPLES: ${{ needs.scope.outputs.examples }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for example in $(jq -r '.[]' <<<"$EXAMPLES"); do
+            echo "::group::examples/$example"
+            (
+              set -euo pipefail
+              cd "examples/$example"
+              go tool nsgo test ./...
+              go tool nsgo check -target macos,windows,linux,android,web
+            ) || { echo "::error::examples/$example failed"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Validate the tutorial's store listings
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'tutorial') }}
+        working-directory: examples/tutorial/ch09-ship
+        run: go tool nsgo publish -store all -dry-run
+      # Checks every example: Cave Run is selected whenever the game command changes, so this runs whenever an example's data or the checker can have changed.
+      - name: Check the examples' scenes, maps and atlases
+        if: ${{ !cancelled() && needs.scope.outputs.examples != '[]' }}
+        run: go run ./cmd/game check examples
+      # Built through game release, so that its go -C <dir> tool nsgo build runs against a real game module.
+      - name: Build Cave Run's web bundle with game release
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'caverun') }}
+        run: |
+          go run ./cmd/game release -target web -output examples/caverun/dist examples/caverun
+          test -f examples/caverun/dist/releases/cave-run-0.1.0-web.zip
+      - name: Upload Cave Run's web artifact
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'caverun') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: caverun-web
+          path: examples/caverun/dist
+          if-no-files-found: error
+      - name: Build Cave Run's mod kit and verify its sample mod
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'caverun') }}
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/game" ./cmd/game
+          kit="dist/caverun-mod-kit"
+          "$RUNNER_TEMP/game" mod sdk -out "$kit" examples/caverun
+          "$RUNNER_TEMP/game" mod check -kit "$kit" "$kit/sample-mod"
+          "$RUNNER_TEMP/game" mod test -kit "$kit" "$kit/sample-mod"
+          "$RUNNER_TEMP/game" mod pack -out "$RUNNER_TEMP/caverun-sample-mod.zip" "$kit/sample-mod"
+          test -f "$RUNNER_TEMP/caverun-sample-mod.zip"
+      - name: Upload Cave Run's mod kit artifact
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'caverun') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: caverun-mod-kit
+          path: dist/caverun-mod-kit
+          if-no-files-found: error
+      - name: Build every chapter of the tutorial for the web
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'tutorial') }}
+        working-directory: examples/tutorial
+        run: |
+          for chapter in ch*/; do
+            GOFLAGS=-tags=release go tool nsgo build -target web -output "$GITHUB_WORKSPACE/dist/tutorial/${chapter%/}" "./${chapter%/}"
+          done
+      - name: Upload the finished game's web artifact
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'tutorial') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: starcatcher-web
+          path: dist/tutorial/ch09-ship
+          if-no-files-found: error
+      - name: Make NSGo's pinned downloads ready
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'fieldmedic') }}
+        uses: ./.github/actions/nsgo-downloads
+        with:
+          files: appimage-runtime
+          go-mod: examples/fieldmedic/go.mod
+      # Builds an example that imports pkg/tooling/gamedebug for the host desktop target via game release, verifying both GOFLAGS=-tags=release propagation and pkg/tooling/gamedebug's release stub.
+      - name: Build Field Medic for Linux with game release
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'fieldmedic') }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/fieldmedic-release"
+          go run ./cmd/game release -target linux_x64 -output "$out" examples/fieldmedic
+          bin="$out/Field Medic-0.1.0-linux_x64/Field Medic"
+          test -f "$bin"
+          go version -m "$bin" | grep -E '^\s*build\s+-tags=(.*,)?release(,|$)'
+      - name: Verify the tooling release stubs under -tags release
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'fieldmedic') }}
+        run: |
+          set -euo pipefail
+          for pkg in ./pkg/tooling/gamedebug ./pkg/tooling/hotreload ./pkg/tooling/devstate; do
+            GOFLAGS=-tags=release go tool nsgo test "$pkg"
+          done
+          for pkg in ./pkg/physics ./pkg/physics3d; do
+            GOFLAGS=-tags=release go tool nsgo test "$pkg" -- -run Release
+          done
+      - name: Save the Go caches
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
+
+  windows:
+    name: Test (Windows)
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: windows-2025
+    # Windows runs the suite several times more slowly than Linux, mostly in pkg/editor, whose tests run one at a time.
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Keep text fixtures in repository line-ending form
+        shell: pwsh
+        run: |
+          git config core.autocrlf false
+          git checkout --force HEAD
+      - name: Set up Go
+        id: go
+        uses: ./.github/actions/setup-go
+        with:
+          job: windows
+      - name: Test
+        env:
+          GAME_CHECK_ISSUE_LINKS: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go tool nsgo test ./... -- -timeout=40m
+      - name: Test the tools module
+        if: ${{ !cancelled() }}
+        working-directory: tools
+        run: go tool nsgo test ./...
+      # A template's .gitattributes keeps canonical YAML files on LF when a Windows teammate clones a project created with game new under Git for Windows' default core.autocrlf=true, so the template is committed into a fresh repository and cloned that way.
+      - name: Test a template cloned with core.autocrlf=true
+        if: ${{ !cancelled() }}
+        env:
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          temp_dir=$(cygpath -u "$RUNNER_TEMP")
+          src="$temp_dir/platformer2d-src"
+          clone="$temp_dir/platformer2d-clone"
+          cp -R template/platformer2d/template "$src"
+          sed 's|{{.Module}}|example.com/platformer2dgame|' "$src/go.mod.tmpl" > "$src/go.mod"
+          rm "$src/go.mod.tmpl"
+          git -C "$src" init -b main
+          git -C "$src" config user.name "CI"
+          git -C "$src" config user.email "ci@example.com"
+          git -C "$src" add .
+          git -C "$src" commit -m "init"
+          git -c core.autocrlf=true clone "$src" "$clone"
+          cd "$clone"
+          go tool nsgo test ./...
+      - name: Test the selected examples
+        if: ${{ !cancelled() && needs.scope.outputs.examples != '[]' }}
+        env:
+          EXAMPLES: ${{ needs.scope.outputs.examples }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for example in $(jq -r '.[]' <<<"$EXAMPLES"); do
+            echo "::group::examples/$example"
+            (cd "examples/$example" && go tool nsgo test ./...) || { echo "::error::examples/$example failed"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Save the Go caches
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
+
+  # The scarce macOS runners do only what needs a Mac: vetting iOS, which needs cgo against Xcode's SDKs, the examples on macOS and iOS, and versus2d's simulation on arm64. The whole suite on macOS runs each night in nightly.yml.
+  macos:
+    name: Test (macOS)
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        id: go
+        uses: ./.github/actions/setup-go
+        with:
+          job: macos
+      - name: Build and vet iOS
+        run: go tool nsgo check -target ios,ios_simulator
+      - name: Check versus2d's simulation on arm64
+        if: ${{ !cancelled() }}
+        env:
+          GOWORK: "off"
+          TESTS: TestGoldenChecksumTrace|TestSimulationIsDeterministic|TestSaveLoadRewindsExactly|TestKnockedOutFighterMovesThroughTheOutro
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/versus2d"
+          cp -R template/versus2d/template "$dir"
+          sed "s|{{.Module}}|example.com/versus2dgame|" "$dir/go.mod.tmpl" > "$dir/go.mod"
+          rm "$dir/go.mod.tmpl"
+          cd "$dir"
+          go tool nsgo test -run "$TESTS" .
+      # Cave Run and every chapter of the tutorial are tested on macOS as well; every selected example's iOS targets are checked.
+      - name: Test and check the selected examples on macOS and iOS
+        if: ${{ !cancelled() && needs.scope.outputs.examples != '[]' }}
+        env:
+          EXAMPLES: ${{ needs.scope.outputs.examples }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for example in $(jq -r '.[]' <<<"$EXAMPLES"); do
+            echo "::group::examples/$example"
+            (
+              set -euo pipefail
+              cd "examples/$example"
+              case "$example" in
+                caverun|tutorial) go tool nsgo test ./... ;;
+              esac
+              go tool nsgo check -target ios,ios_simulator
+            ) || { echo "::error::examples/$example failed"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Save the Go caches
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}

@@ -207,7 +207,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows runs the suite several times more slowly than Linux, mostly in pkg/editor, so it splits as test.yml's test job does: pkg/editor by test name, and the other packages dealt alternately into four shards.
+        # Windows runs the suite several times more slowly than Linux, mostly in pkg/editor, so it splits: pkg/editor by test name, and the other packages dealt alternately into four shards.
         include:
           - os: ubuntu-24.04
             shard: ""
@@ -1133,7 +1133,7 @@ jobs:
           cat "$RUNNER_TEMP/matrix.json"
           echo "matrix=$(cat "$RUNNER_TEMP/matrix.json")" >> "$GITHUB_OUTPUT"
 
-  # After publishing, makes a project from the tag's own game new as a newcomer does: no checkout, no workspace, and modules only from the public proxy and checksum database. The template tests in test.yml run inside the repository and cannot see a pin nobody can download, which shipped in v0.1.0 (#1665).
+  # After publishing, makes a project from the tag's own game new as a newcomer does: no checkout, no workspace, and modules only from the public proxy and checksum database. The template tests in ci.yml run inside the repository and cannot see a pin nobody can download, which shipped in v0.1.0 (#1665).
   smoke:
     name: Smoke-test game new (${{ matrix.template }})
     needs:

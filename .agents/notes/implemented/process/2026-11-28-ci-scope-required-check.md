@@ -15,6 +15,8 @@ Every pull request started every heavy lane, including one that edits only prose
 - The `check` and `apple` jobs keep running, so their names always report, and skip setting up Go and every Go step when the scope is not full, and `apple` its checkout too. The Depot runner label check always runs. The `apple` job has since moved into `quality.yml`'s `ios-size-budget` and `check` became a per-target matrix beside a `generated` job ([iOS vet on the IPA budget Mac](2026-12-04-ios-vet-with-ipa-budget-and-parallel-lanes.md)).
 - `Required CI` runs after its dependencies settle and is skipped when the workflow run itself is cancelled. Its `if: ${{ always() && !cancelled() }}` guard prevents a superseded run from publishing a misleading failed required check. It needs `secrets`, `scope`, `check` and `apple`, and fails unless every one of them succeeded.
 
+The workflow layout above is superseded in part by [CI one job per system](2026-12-06-ci-one-job-per-system.md): pull requests and pushes run `.github/workflows/ci.yml`, one job per system, and the heavy checks run in `.github/workflows/nightly.yml`; what this note decides about the classification still holds there.
+
 ## Alternatives considered
 
 - **Workflow-level `paths` filters**: they save the runner start-up too, but a skipped required workflow never reports and blocks the merge.

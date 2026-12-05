@@ -124,13 +124,13 @@ Any omitted or `<= 0` field is left unbounded.
 
 ## CI enforcement
 
-[`.github/workflows/quality.yml`](../../.github/workflows/quality.yml) runs five dedicated size budget jobs and one web startup budget job on every push to `main` and every pull request:
+[`.github/workflows/nightly.yml`](../../.github/workflows/nightly.yml) runs the size budget jobs and the web startup budget job each night on `main`, and on demand on any branch; pull requests do not run them, as each holds a runner for a full release build:
 
 1. **`web-size-budget`** (`ubuntu-24.04`): builds `./internal/sizeprobe` for `GOOS=js GOARCH=wasm` and checks `benchmarks/web-budget.json`.
 2. **`caverun-web-size-budget`** (`ubuntu-24.04`): runs `game release -target web` for `examples/caverun`, then checks its generated `.wasm` against `benchmarks/caverun-web-budget.json`.
 3. **`caverun-android-size-budget`** (`ubuntu-24.04`): builds Cave Run's store AAB and checks it against `benchmarks/caverun-android-aab-budget.json`.
 4. **`android-size-budget`** (`ubuntu-24.04`): runs `go tool nsgo build -target android -channel store ./internal/sizeprobe`, inspects the generated `.aab` against `benchmarks/android-aab-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`.
-5. **`ios-size-budget`** (`macos-15`): first vets the `ios` and `ios_simulator` targets with `go tool nsgo check -target ios,ios_simulator`, on pull requests too, since this is the only job that vets iOS. On `main` and on manual runs it then runs `go tool nsgo build -target ios ./internal/sizeprobe`, inspects the generated `.ipa` against `benchmarks/ios-ipa-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`, even when the vet failed. The IPA step is skipped on pull requests to keep them on a single macOS runner.
+5. **`macos`** (`macos-15`): after the macOS test suite, runs `go tool nsgo build -target ios ./internal/sizeprobe`, inspects the generated `.ipa` against `benchmarks/ios-ipa-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`, even when the tests failed. The CI workflow's `Test (macOS)` job vets the `ios` and `ios_simulator` targets on every pull request.
 6. **`starburst-web-startup-budget`** (`ubuntu-24.04`): runs `game release -target web` for `examples/starburst`, serves the precompressed bundle over local HTTP, launches headless Chromium throttled to the slow-4G profile in [`benchmarks/startup-budget.json`](../../benchmarks/startup-budget.json), verifies first frame and first playable timings against the stored budget, and appends the Markdown summary to `$GITHUB_STEP_SUMMARY`.
 
 ## Startup time budgets
@@ -156,7 +156,7 @@ Any omitted or `<= 0` field is left unbounded.
 
 Unknown fields, unsupported versions, non-positive limits, or a `max_first_playable_ms` smaller than `max_first_frame_ms` are refused by `tools/startupcheck`. Android emulator startup enforcement follows once the mobile emulator CI lane ([#1306](https://github.com/nsgo-dev/game/issues/1306)) lands.
 
-On pull requests, each job also measures the pull request's base commit in a temporary worktree and passes `-baseline` to `game size` so `$GITHUB_STEP_SUMMARY` shows the byte and percentage delta introduced by the pull request.
+Each job also measures the commit `main` was at a day before (or the commit given to a manual run) in a temporary worktree and passes `-baseline` to `game size` so `$GITHUB_STEP_SUMMARY` shows the byte and percentage delta of the day's changes.
 
 When a budget fails, `game size` still renders the full violation list, delta, category table, per-ABI table, and top-10 largest files into the job summary before exiting with code `1`.
 
@@ -170,6 +170,6 @@ When a budget fails, `game size` still renders the full violation list, delta, c
 
 ## Cave Run budgets
 
-Besides the probe, the quality workflow builds Cave Run, a real game, and checks its WebAssembly binary against [`benchmarks/caverun-web-budget.json`](../../benchmarks/caverun-web-budget.json) and its store AAB against [`benchmarks/caverun-android-aab-budget.json`](../../benchmarks/caverun-android-aab-budget.json), both on `ubuntu-24.04`.
+Besides the probe, the nightly workflow builds Cave Run, a real game, and checks its WebAssembly binary against [`benchmarks/caverun-web-budget.json`](../../benchmarks/caverun-web-budget.json) and its store AAB against [`benchmarks/caverun-android-aab-budget.json`](../../benchmarks/caverun-android-aab-budget.json), both on `ubuntu-24.04`.
 
 Release tooling and the editor's Build and Release screen use the same `tooling/sizecheck` package as `game size`: `MeasureBuiltArtifact` measures a built package by category, `EvaluateBudget` checks a WebAssembly measurement against a budget file, and `CheckMobilePackage` checks a mobile archive, returning a `*BudgetExceededError` when it is over budget.

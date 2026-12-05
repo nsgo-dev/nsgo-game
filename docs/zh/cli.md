@@ -381,7 +381,7 @@ README.md: warning: README.md is still template "cards2d"'s; rewrite it for this
 
 项目编辑器命令还会检查匹配 `editorcmd.Options.DataTables` 的 YAML 数据表，并在可定位时以 `file:line:column` 格式打印问题。如果项目没有兼容的编辑器命令，`game check` 会提示已跳过带类型的数据表检查。注册表 API 见[数据表](datatable.md)。
 
-Examples 工作流会对示例游戏运行 `game check`。要在自己游戏的 CI 中运行它，按上文把命令作为工具加入模块，然后在游戏目录下运行 `go tool game check`。这些检查也是一个包，`github.com/nsgo-dev/game/pkg/tooling/assetcheck`，它的 `Check` 接受一个 `fs.FS`，以值的形式返回问题；它的 `CheckWith` 还接受游戏的组件注册表，便于在测试中直接检查事件和处理函数（例如 `action3d` 模板中的 `TestScenesCheck`），无需编辑器命令。
+CI 工作流会对示例游戏运行 `game check`。要在自己游戏的 CI 中运行它，按上文把命令作为工具加入模块，然后在游戏目录下运行 `go tool game check`。这些检查也是一个包，`github.com/nsgo-dev/game/pkg/tooling/assetcheck`，它的 `Check` 接受一个 `fs.FS`，以值的形式返回问题；它的 `CheckWith` 还接受游戏的组件注册表，便于在测试中直接检查事件和处理函数（例如 `action3d` 模板中的 `TestScenesCheck`），无需编辑器命令。
 
 要检查录制帧或回放中的光敏常规闪烁、高饱和红光闪烁和高对比条纹图案（WCAG 2.3.1 / XAG 118），可运行 `game check flashes`：
 

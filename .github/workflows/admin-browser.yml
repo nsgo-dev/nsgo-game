@@ -1,18 +1,8 @@
 name: Admin browser smoke
 
+# Drives the operator console of the account, cloud save and leaderboard daemons in headless Chromium after a push to main that changes them, and on demand. Pull requests do not run it: the daemons' and console's Go tests run in ci.yml, and a browser run per pull request held a runner the organization's other jobs wait for (.agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md).
+
 on:
-  pull_request:
-    paths:
-      - "cmd/accountsd/**"
-      - "cmd/cloudsaved/**"
-      - "cmd/leaderboardd/**"
-      - "pkg/online/admin/**"
-      - "pkg/online/accounts/**"
-      - "pkg/online/cloudsave/**"
-      - "pkg/online/leaderboard/**"
-      - "pkg/online/audit/**"
-      - "tools/adminconsole-smoke/**"
-      - ".github/workflows/admin-browser.yml"
   push:
     branches:
       - main
@@ -27,6 +17,7 @@ on:
       - "pkg/online/audit/**"
       - "tools/adminconsole-smoke/**"
       - ".github/workflows/admin-browser.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -55,6 +46,12 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
+      # The browser download is kept between runs, keyed on the Playwright version that picks it.
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-1.65.1-chromium
       - name: Install Chromium
         run: bunx --bun --package=playwright@1.65.1 playwright install --with-deps chromium
       - name: Run browser smoke test

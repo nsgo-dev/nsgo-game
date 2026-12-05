@@ -1,4 +1,7 @@
 .DS_Store
+._*
+Thumbs.db
+desktop.ini
 # The nsgo tool's caches and build output
 .nsgo/
 .game/

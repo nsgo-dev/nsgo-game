@@ -1,4 +1,4 @@
-// Command ciscope classifies what a pull request changed so CI can skip the heavy steps a documentation-only change cannot affect. It writes full, mobile, mobile_smoke, web_smoke and docs to GITHUB_OUTPUT, and with -examples also examples, the example modules the change can affect (examples.go); anything it cannot classify, including a diff it cannot compute, is full (with mobile_smoke and web_smoke enabled and every example selected).
+// Command ciscope classifies what a pull request, or a push to main, changed so the CI workflow can skip the jobs and steps a change cannot affect. It writes full and docs to GITHUB_OUTPUT, and with -examples also examples, the example modules the change can affect (examples.go); anything it cannot classify, including a diff it cannot compute, a push with no previous commit and every other event (a manual run, the nightly run), is full with every example selected.
 package main
 
 import (
@@ -13,8 +13,8 @@ import (
 	"strings"
 )
 
-// Result is the scope of a change. Full runs every heavy step; Mobile marks Android or iOS code, platform build files or size budgets; MobileSmoke marks paths that can affect the iOS simulator and Android emulator smoke runs in examples.yml; WebSmoke marks paths that can affect its Chromium smoke run; Docs marks that at least one documentation file changed.
-type Result struct{ Full, Mobile, MobileSmoke, WebSmoke, Docs bool }
+// Result is the scope of a change. Full runs every job and heavy step; Docs marks that at least one documentation file changed.
+type Result struct{ Full, Docs bool }
 
 // DocDelta is a documentation file's content at the merge base and at the head of the pull request; a side where the file does not exist is empty.
 type DocDelta struct{ Before, After string }
@@ -54,15 +54,6 @@ func classify(paths []string, docs map[string]DocDelta) Result {
 		seen = true
 		if !isDoc(p) {
 			r.Full = true
-			if isMobile(p) {
-				r.Mobile = true
-			}
-			if isMobileSmoke(p) {
-				r.MobileSmoke = true
-			}
-			if isWebSmoke(p) {
-				r.WebSmoke = true
-			}
 			continue
 		}
 		r.Docs = true
@@ -72,13 +63,11 @@ func classify(paths []string, docs map[string]DocDelta) Result {
 	}
 	if !seen {
 		r.Full = true
-		r.MobileSmoke = true
-		r.WebSmoke = true
 	}
 	return r
 }
 
-// fullDocs are documentation files that tests outside internal/repocheck read too widely for the light lane to name them: the format reference pages, whose entries every format package's tests load through internal/formattest (formattest.DocPages), and CHANGELOG.md, which the tools module's changelog tests parse. A change to one of them runs the full suite. A page that only a handful of tests read stays light, and the Test workflow's light lane runs those tests (internal/repocheck's TestDocsReadersRunInTheLightLane keeps that list complete).
+// fullDocs are documentation files that tests outside internal/repocheck read too widely for the light lane to name them: the format reference pages, whose entries every format package's tests load through internal/formattest (formattest.DocPages), and CHANGELOG.md, which the tools module's changelog tests parse. A change to one of them runs the full suite. A page that only a handful of tests read stays light, and the CI workflow's light lane runs those tests (internal/repocheck's TestDocsReadersRunInTheLightLane keeps that list complete).
 var fullDocs = []string{
 	"CHANGELOG.md",
 	"docs/en/formats.md",
@@ -100,31 +89,6 @@ func isDoc(p string) bool {
 		}
 	}
 	return strings.EqualFold(path.Ext(p), ".md")
-}
-
-func isMobile(p string) bool {
-	for _, token := range strings.FieldsFunc(strings.ToLower(p), func(r rune) bool {
-		return r == '/' || r == '_' || r == '-' || r == '.'
-	}) {
-		switch token {
-		case "android", "ios", "aab", "ipa", "gradle", "xcodeproj", "plist":
-			return true
-		}
-	}
-	return false
-}
-
-// isMobileSmoke reports whether p should trigger the iOS simulator and Android emulator smoke jobs in .github/workflows/examples.yml.
-func isMobileSmoke(p string) bool {
-	return strings.HasPrefix(p, "examples/") ||
-		strings.HasPrefix(p, "pkg/input/") ||
-		strings.HasPrefix(p, "pkg/render") ||
-		p == ".github/workflows/examples.yml"
-}
-
-// isWebSmoke reports whether p should trigger the Chromium smoke job in .github/workflows/examples.yml: what triggers the mobile smoke jobs, and the scripts and bundle server that job runs.
-func isWebSmoke(p string) bool {
-	return isMobileSmoke(p) || strings.HasPrefix(p, "tools/startupcheck/")
 }
 
 func documentationContractChanged(before, after string) bool {
@@ -186,7 +150,7 @@ func fileAt(rev, p string) string {
 	return out
 }
 
-// changedPaths returns the merge base of base and HEAD and every path the pull request changes, each on its own, with renames split into the deleted and the added path, so a rename out of a code tree counts both trees.
+// changedPaths returns the merge base of base and HEAD and every path the change makes, each on its own, with renames split into the deleted and the added path, so a rename out of a code tree counts both trees.
 func changedPaths(base string) (string, []string, error) {
 	mergeBase, err := git("merge-base", base, "HEAD")
 	if err != nil {
@@ -206,7 +170,7 @@ func changedPaths(base string) (string, []string, error) {
 	return mergeBase, paths, nil
 }
 
-// scope classifies the pull request against base.
+// scope classifies the change from base to HEAD.
 func scope(base string) (Result, error) {
 	mergeBase, paths, err := changedPaths(base)
 	if err != nil {
@@ -226,29 +190,34 @@ func classifyAt(mergeBase string, paths []string) Result {
 	return classify(paths, docs)
 }
 
+// diffBase returns the commit to diff a change against, or why the change is not diffed: a pull request is diffed against its base and a push against the commit the branch was at before it, while every other event (a manual run, the nightly run) and a push that creates the branch, whose before is all zeros, run the full suite.
+func diffBase(event, base string) (string, string) {
+	base = strings.TrimSpace(base)
+	switch {
+	case event != "pull_request" && event != "push":
+		return "", "a " + event + " event"
+	case base == "" || strings.Trim(base, "0") == "":
+		return "", "no base commit"
+	}
+	return base, ""
+}
+
 func main() {
-	withExamples := flag.Bool("examples", false, "also write examples, the JSON list of the example modules under examples/ that the change can affect (every one outside a pull request)")
+	withExamples := flag.Bool("examples", false, "also write examples, the JSON list of the example modules under examples/ that the change can affect (every one when the change cannot be diffed)")
 	flag.Parse()
-	r := Result{Full: true, MobileSmoke: true, WebSmoke: true}
+	r := Result{Full: true}
 	var mergeBase string
 	var paths []string
 	diffed := false
-	base := strings.TrimSpace(os.Getenv("CI_BASE_SHA"))
-	switch {
-	case os.Getenv("GITHUB_EVENT_NAME") != "pull_request":
-		fmt.Fprintln(os.Stderr, "ciscope: not a pull request, running the full suite")
-	case base == "":
-		fmt.Fprintln(os.Stderr, "ciscope: no pull request base, running the full suite")
-	default:
-		mb, ps, err := changedPaths(base)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ciscope: %v; running the full suite\n", err)
-		} else {
-			r = classifyAt(mb, ps)
-			mergeBase, paths, diffed = mb, ps, true
-		}
+	if base, why := diffBase(os.Getenv("GITHUB_EVENT_NAME"), os.Getenv("CI_BASE_SHA")); why != "" {
+		fmt.Fprintf(os.Stderr, "ciscope: %s, running the full suite\n", why)
+	} else if mb, ps, err := changedPaths(base); err != nil {
+		fmt.Fprintf(os.Stderr, "ciscope: %v; running the full suite\n", err)
+	} else {
+		r = classifyAt(mb, ps)
+		mergeBase, paths, diffed = mb, ps, true
 	}
-	lines := fmt.Sprintf("full=%t\nmobile=%t\nmobile_smoke=%t\nweb_smoke=%t\ndocs=%t\n", r.Full, r.Mobile, r.MobileSmoke, r.WebSmoke, r.Docs)
+	lines := fmt.Sprintf("full=%t\ndocs=%t\n", r.Full, r.Docs)
 	if *withExamples {
 		names, err := exampleModules()
 		if err != nil {

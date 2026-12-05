@@ -26,7 +26,7 @@
 ## Wiring it in
 
 - Light (personal / no git): the first two scripts are enough; archive seals take effect naturally after the first archive.
-- Full (team): `bun run verify-notes` runs all three in CI and fails on any error. This repository runs them in `.github/workflows/notes.yml`; for another host, this skill's `templates/verify-notes.yml` is a starting point to copy into `.github/workflows/` and adjust the script paths in.
+- Full (team): `bun run verify-notes` runs all three in CI and fails on any error. This repository runs them in the `Test (Linux)` job of `.github/workflows/ci.yml`; for another host, this skill's `templates/verify-notes.yml` is a starting point to copy into `.github/workflows/` and adjust the script paths in.
 
 The three check scripts follow the method of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), trimmed for a monolingual host: no bilingual triplets and no DSH repository-migration exemptions. The anchor check is an optional soft report, not a DSH gate.
 

@@ -1,6 +1,6 @@
 name: Vulnerability scan
 
-# Runs govulncheck on a weekly schedule and on demand so new advisories against an unchanged main branch are noticed. Pull requests and pushes run the same check in check.yml.
+# Runs govulncheck on a weekly schedule and on demand so new advisories against an unchanged main branch are noticed. Pull requests and pushes run the same check in ci.yml's Check and examples (Linux) job.
 on:
   schedule:
     # Every Monday at 00:00 Asia/Tokyo (UTC+09:00).

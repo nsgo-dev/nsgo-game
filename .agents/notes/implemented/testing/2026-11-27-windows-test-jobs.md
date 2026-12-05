@@ -17,6 +17,8 @@ Add `windows-2025` to the existing test jobs, changing no test code:
 - `timeout-minutes` stays 20 for every job; it is raised only if a measured Windows run needs it.
 - CONTRIBUTING.md's CI summary and the tutorial's ship chapter (English and Chinese) now say tests run on Linux, macOS and Windows.
 
+The workflow layout above is superseded in part by [CI one job per system](../process/2026-12-06-ci-one-job-per-system.md): pull requests and pushes run `.github/workflows/ci.yml`, one job per system, and the heavy checks run in `.github/workflows/nightly.yml`; what this note decides about testing on Windows still holds there.
+
 ## Alternatives considered
 
 - **Extend the per-example `examples` matrix job in `examples.yml` with an os dimension**: covers every example on Windows, but the matrix comes from `fromJSON(needs.example-list.outputs.matrix)`, so adding an os axis means restructuring `example-list`'s output, and it doubles a matrix whose non-Cave-Run, non-tutorial examples exercise no platform-specific code the root module's own Windows run does not already cover. The `apple` job's fixed caverun/tutorial matrix is the established pattern for testing the playable examples on a second OS.

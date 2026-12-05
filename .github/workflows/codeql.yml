@@ -1,6 +1,6 @@
 name: CodeQL
 
-# Runs CodeQL over the Go modules in go.work and over the workflows themselves (the actions language), on pull requests to main, pushes to main, a daily schedule and by hand.
+# Runs CodeQL over the Go modules in go.work and over the workflows themselves (the actions language) on pushes to main, a daily schedule and by hand. A pull request to main that changes Go code or module files runs the Go analysis only, one job; the workflows are analysed once they reach main and each day (.agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md).
 #
 # This workflow only produces analysis results; whether they gate merging is up to the repository's rulesets, configured separately. The workflow is the signal and repository policy decides whether it is a gate; keep the two apart.
 on:
@@ -12,13 +12,18 @@ on:
       - '**/*.md'
       - docs/**
       - design/**
+  # Only the files the Go analysis reads; documentation, assets and workflow-only changes do not start it. CodeQL is not a required check, so skipping by path never leaves a pull request waiting for a report that never comes.
   pull_request:
     branches:
       - main
-    paths-ignore:
-      - '**/*.md'
-      - docs/**
-      - design/**
+    paths:
+      - '**/*.go'
+      - '**/go.mod'
+      - '**/go.sum'
+      - '**/go.mod.tmpl'
+      - go.work
+      - go.work.sum
+      - .github/workflows/codeql.yml
   schedule:
     # Every day at 00:00 Asia/Tokyo (UTC+09:00).
     - cron: '0 15 * * *'
@@ -44,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [actions, go]
+        language: ${{ fromJSON(github.event_name == 'pull_request' && '["go"]' || '["actions","go"]') }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +61,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: '**/go.sum'
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:

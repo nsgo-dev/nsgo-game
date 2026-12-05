@@ -23,22 +23,12 @@ on:
       - "package.json"
       - "bun.lock"
       - ".github/workflows/website.yml"
+  # A pull request builds the site only when the site or its pages change. The site also reads the Go packages' doc comments (the API reference), the examples (the playground) and the templates' metadata; a change there is built when it reaches main, which the push trigger above covers (.agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md).
   pull_request:
     paths:
       - "website/**"
       - "docs/**"
-      - "examples/**"
-      - "template/**/template.yaml"
-      - "*.go"
-      - "go.mod"
-      - "go.sum"
-      - "cmd/**"
-      - "internal/**"
-      - "pkg/**"
       - "tools/gameapi/**"
-      - "tools/go.mod"
-      - "tools/go.sum"
-      - "go.work"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/website.yml"
@@ -67,6 +57,13 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
+      # Bun's package cache, keyed on the lockfile, so an install links packages instead of downloading them.
+      - name: Cache Bun's packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies
         run: bun install --frozen-lockfile
       # The playground's examples and the API reference's pages and api.json, which tools/gameapi generates, need Go.

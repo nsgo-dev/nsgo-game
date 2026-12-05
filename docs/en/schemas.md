@@ -117,7 +117,7 @@ A resource file is one schema with a `oneOf` over each built-in kind, so its `ty
 go run ./tools/gameschema
 ```
 
-The Check workflow runs `go run ./tools/gameschema -check`, which fails when a committed schema differs from what the Go types generate, when one is missing, or when the directory holds a schema it no longer generates. A test in `tools/gameschema` does the same check under `go tool nsgo test` run in the `tools` module.
+The CI workflow runs `go run ./tools/gameschema -check`, which fails when a committed schema differs from what the Go types generate, when one is missing, or when the directory holds a schema it no longer generates. A test in `tools/gameschema` does the same check under `go tool nsgo test` run in the `tools` module.
 
 `TestEveryFormattestFormatHasASchemaOrAReason` in `internal/repocheck` fails when a format with conformance checks is in neither its `schemaDocs` map nor its `programWrittenDocs` allowlist, and when an authored format is neither in `schemaDocs` nor on its checked-in `authoredSchemaDebt` list: a new authored format adds a schema and its docs URL in the same change, while a file a program writes for itself is listed with that reason, and `authoredSchemaDebt` only shrinks as the formats already on it gain schemas.
 

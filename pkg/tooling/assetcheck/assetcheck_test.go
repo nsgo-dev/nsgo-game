@@ -588,7 +588,7 @@ func TestCheckFailsWithoutRoot(t *testing.T) {
 	}
 }
 
-// TestExamples checks the repository's sample games, as the Examples workflow does with game check.
+// TestExamples checks the repository's sample games, as the CI workflow does with game check.
 func TestExamples(t *testing.T) {
 	r, err := assetcheck.Check(os.DirFS("../../../examples"))
 	if err != nil {

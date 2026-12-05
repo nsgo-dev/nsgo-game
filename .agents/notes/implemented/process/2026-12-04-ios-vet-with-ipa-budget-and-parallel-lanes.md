@@ -22,6 +22,8 @@ This replaces the explicit-step layout of [the shared allocation-bounded fuzz ha
 
 Legs are balanced by measured step time (`LoadAtlas` 22 s, `ParseManifest` 18 s, the assetcheck scene target 16 s, `ParseScreen` 15 s, the others 12 to 14 s), at 13 or 14 targets and about three minutes of fuzzing each. A package's targets never span two legs (for example `pkg/tilemap`, `pkg/tooling/assetcheck`, `pkg/online/netplay`, `pkg/world3d`), so each package's fuzz binary compiles once. A new target goes in the leg that already holds its package, or else in the lightest leg.
 
+The workflow layout above is superseded in part by [CI one job per system](2026-12-06-ci-one-job-per-system.md): pull requests and pushes run `.github/workflows/ci.yml`, one job per system, and the heavy checks run in `.github/workflows/nightly.yml`; what this note decides about the fuzz legs and their guard still holds there.
+
 ## Alternatives considered
 
 - **Keep `apple` in Check and only parallelize Linux** — keeps each workflow self-contained and the iOS vet's check name unchanged. Rejected because the iOS Mac queue is what bounds Check's wall time, and on `main` two Macs per commit doubled the exposure to that queue for 2.4 min of work that the IPA budget's Mac does in about 40 s more, since the IPA build reuses the packages the vet compiles.

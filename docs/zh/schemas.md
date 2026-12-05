@@ -117,7 +117,7 @@ Schema 一次只看一个文件，因此跨越整个文档的规则仍由 `Parse
 go run ./tools/gameschema
 ```
 
-Check 工作流会运行 `go run ./tools/gameschema -check`：提交的 Schema 与 Go 类型生成的结果不一致、缺少某个 Schema，或目录里有不再生成的 Schema 时都会失败。`tools/gameschema` 中的一个测试在 `tools` 模块里运行 `go tool nsgo test` 时做同样的检查。
+CI 工作流会运行 `go run ./tools/gameschema -check`：提交的 Schema 与 Go 类型生成的结果不一致、缺少某个 Schema，或目录里有不再生成的 Schema 时都会失败。`tools/gameschema` 中的一个测试在 `tools` 模块里运行 `go tool nsgo test` 时做同样的检查。
 
 `internal/repocheck` 中的 `TestEveryFormattestFormatHasASchemaOrAReason` 会在某个带一致性检查的格式既不在 `schemaDocs` 中、也不在 `programWrittenDocs` 许可清单中时失败，也会在某个手工编写的格式既不在 `schemaDocs` 中、也不在签入的 `authoredSchemaDebt` 列表中时失败：新增的人工编写格式必须在同一次改动中补上 Schema 与文档 URL，程序为自己写出的文件则要列明理由，而 `authoredSchemaDebt` 只会在其中已有格式补上 Schema 时缩短。
 

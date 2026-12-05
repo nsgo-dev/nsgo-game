@@ -53,9 +53,9 @@ NSGo Game 面向六个主要构建目标（macOS、Windows、Linux、iOS、Andro
 17. **Android 游戏服务**：Go 侧线协议（`gameservices_android.go`）已就位，但 NSGo `v0.3.4` 预构建的 `NsgoView.java` 尚未置位 Play Games Services 能力位（`more & 64`），因此 `Env.CanUseGameServices()` 目前为 `false`，在 Java 反射挂钩落地前 `achievements` 与 `leaderboard` 会返回 `ErrUnsupported`（`docs/architecture/gameservices.md`）。
 18. **Linux 与 Web 本地通知**：即时通知可用且 `Env.CanScheduleNotifications()` 为 `true`，但定时通知由 `driver.NotificationScheduler` 保存在内存中，仅在应用或页面保持打开期间触发（`linux/env.go`、`web/env.go`、`docs/architecture/services.md`）。
 19. **Steam 集成**：`pkg/online/presence`（经 `purego` 调用 `ISteamFriends`）、`pkg/modding`（经 `purego` 调用 `SteamWorkshop`）和 `liveops.DirCloud`（Steam Auto-Cloud）可在 macOS、Windows 与 Linux 上编译运行，但在 Steam 客户端、Steam Linux Runtime、Steam Deck / gamescope、Steam 叠加层与 Steam Input 下的真机验证仍在 [nsgo#1228](https://github.com/nsgo-dev/nsgo/issues/1228) 中推进。
-20. **Windows CI**：`.github/workflows/check.yml` 使用 `go tool nsgo check` 交叉编译并检查 `windows`，但 `.github/workflows/test.yml` 尚未在 Windows 运行器上执行 `go tool nsgo test ./...`（追踪 issue：[game#1305](https://github.com/nsgo-dev/game/issues/1305)）。
-21. **iOS 与 Android CI**：`.github/workflows/check.yml` 使用 `go tool nsgo check` 编译并检查 `ios`、`ios_simulator` 与 `android`，但 iOS 模拟器与 Android 模拟器上的运行测试和示例冒烟测试尚未接入 CI（追踪 issue：[game#1306](https://github.com/nsgo-dev/game/issues/1306)）。
-22. **Web CI**：`.github/workflows/check.yml` 使用 `go tool nsgo check` 交叉编译并检查 `web`，`.github/workflows/website.yml` 会构建 WebAssembly 演练场示例，但无头浏览器运行时测试尚未接入 `nsgo-dev/game` 的 CI。
+20. **Windows CI**：`.github/workflows/ci.yml` 使用 `go tool nsgo check` 交叉编译并检查 `windows`，并在 Windows 运行器上执行 `go tool nsgo test ./...` 和受影响示例的测试（[game#1305](https://github.com/nsgo-dev/game/issues/1305)），但没有在 Windows 窗口中对示例做冒烟测试。
+21. **iOS 与 Android CI**：`.github/workflows/ci.yml` 使用 `go tool nsgo check` 编译并检查 `ios`、`ios_simulator` 与 `android`，`.github/workflows/nightly.yml` 每晚在 iOS 模拟器和 Android 模拟器上对 Cave Run 和教程最后一章做冒烟测试（[game#1306](https://github.com/nsgo-dev/game/issues/1306)），但两者上都不运行测试套件。
+22. **Web CI**：`.github/workflows/ci.yml` 使用 `go tool nsgo check` 交叉编译并检查 `web`，`.github/workflows/website.yml` 会构建 WebAssembly 演练场示例，`.github/workflows/nightly.yml` 每晚在无头 Chromium 中对 Cave Run 和教程最后一章做冒烟测试，但测试套件不在浏览器中运行。
 
 ## 各行的判定依据
 
@@ -82,7 +82,7 @@ NSGo Game 面向六个主要构建目标（macOS、Windows、Linux、iOS、Andro
 | 远程推送 | NSGo `v0.3.4` 尚无公开 API | NSGo `docs/architecture/remote-push.md` |
 | Steam 集成 | `//go:build (darwin && !ios) \|\| (linux && !android) \|\| windows` | 本仓库 [`pkg/online/presence/steam_unix.go`](../../pkg/online/presence/steam_unix.go)、[`pkg/online/presence/steam_windows.go`](../../pkg/online/presence/steam_windows.go)、[`pkg/online/presence/steam_unsupported.go`](../../pkg/online/presence/steam_unsupported.go)、[`pkg/modding/workshop_steam.go`](../../pkg/modding/workshop_steam.go) |
 | 场景编辑器 | `//go:build ios \|\| android \|\| js`（禁用桩） | 本仓库 [`pkg/editor/agent_runner_other.go`](../../pkg/editor/agent_runner_other.go)、[`pkg/editor/run_game_unsupported.go`](../../pkg/editor/run_game_unsupported.go)、[`pkg/editor/build_device_other.go`](../../pkg/editor/build_device_other.go) |
-| CI 测试覆盖 | CI 工作流矩阵与 `nsgo check` 目标列表 | 本仓库 [`.github/workflows/test.yml`](../../.github/workflows/test.yml)、[`.github/workflows/check.yml`](../../.github/workflows/check.yml) |
+| CI 测试覆盖 | CI 工作流任务与 `nsgo check` 目标列表 | 本仓库 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)、[`.github/workflows/nightly.yml`](../../.github/workflows/nightly.yml) |
 
 ## 实验性目标平台
 

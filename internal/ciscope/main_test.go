@@ -13,43 +13,43 @@ import (
 
 func TestClassify(t *testing.T) {
 	cases := []struct {
-		name                                          string
-		paths                                         []string
-		deltas                                        map[string]DocDelta
-		full, mobile, mobileSmoke, webSmoke, docsSeen bool
+		name           string
+		paths          []string
+		deltas         map[string]DocDelta
+		full, docsSeen bool
 	}{
-		{"go", []string{"pkg/game.go"}, nil, true, false, false, false, false},
-		{"module", []string{"go.mod"}, nil, true, false, false, false, false},
-		{"template", []string{"template/starter/x.go"}, nil, true, false, false, false, false},
-		{"template readme", []string{"template/rpg2d/README.md"}, nil, true, false, false, false, false},
-		{"skill", []string{"skills/nsgo-game/SKILL.md"}, nil, true, false, false, false, false},
-		{"workflow", []string{".github/workflows/test.yml"}, nil, true, false, false, false, false},
-		{"examples workflow", []string{".github/workflows/examples.yml"}, nil, true, false, true, true, false},
-		{"example code", []string{"examples/caverun/game.go"}, nil, true, false, true, true, false},
-		{"pkg input", []string{"pkg/input/touchcontrols.go"}, nil, true, false, true, true, false},
-		{"pkg render", []string{"pkg/render/batch.go"}, nil, true, false, true, true, false},
-		{"pkg render3d", []string{"pkg/render3d/scene.go"}, nil, true, false, true, true, false},
-		{"web smoke script", []string{"tools/startupcheck/smoke-web.mjs"}, nil, true, false, false, true, false},
-		{"docs", []string{"docs/en/editor.md", "docs/zh/editor.md"}, map[string]DocDelta{"docs/en/editor.md": {Before: "old prose", After: "new prose"}}, false, false, false, false, true},
-		{"format reference", []string{"docs/zh/formats.md"}, map[string]DocDelta{"docs/zh/formats.md": {Before: "old prose", After: "new prose"}}, true, false, false, false, false},
-		{"changelog", []string{"CHANGELOG.md"}, map[string]DocDelta{"CHANGELOG.md": {Before: "a", After: "b"}}, true, false, false, false, false},
-		{"library pack readme", []string{"library/packs/cc0-adventurers/README.md"}, nil, true, false, false, false, false},
-		{"docs about ios", []string{"docs/en/ios.md"}, nil, false, false, false, false, true},
-		{"root markdown", []string{"README.md", "CONTRIBUTING.md"}, map[string]DocDelta{"README.md": {Before: "a", After: "b"}}, false, false, false, false, true},
-		{"shell block", []string{"docs/en/getting-started.md"}, map[string]DocDelta{"docs/en/getting-started.md": {Before: "```sh\ngame build\n```", After: "```sh\ngame build -target web\n```"}}, true, false, false, false, true},
-		{"prose next to a shell block", []string{"docs/en/getting-started.md"}, map[string]DocDelta{"docs/en/getting-started.md": {Before: "Old.\n\n```sh\ngame build\n```", After: "New.\n\n```sh\ngame build\n```"}}, false, false, false, false, true},
-		{"go block", []string{"docs/en/scenes.md"}, map[string]DocDelta{"docs/en/scenes.md": {Before: "```go\nx := 1\n```", After: "```go\nx := 2\n```"}}, false, false, false, false, true},
-		{"command", []string{"README.md"}, map[string]DocDelta{"README.md": {Before: "Run go tool game new old.", After: "Run go tool game new new."}}, true, false, false, false, true},
-		{"rename", []string{"docs/en/old.md", "docs/en/new.md"}, nil, false, false, false, false, true},
-		{"rename out of code", []string{"pkg/game/README.md", "docs/en/game.md"}, nil, true, false, false, false, true},
-		{"size budget", []string{"benchmarks/ios-ipa-budget.json"}, nil, true, true, false, false, false},
-		{"unknown", []string{"some/new.file"}, nil, true, false, false, false, false},
-		{"empty", nil, nil, true, false, true, true, false},
+		{"go", []string{"pkg/game.go"}, nil, true, false},
+		{"module", []string{"go.mod"}, nil, true, false},
+		{"template", []string{"template/starter/x.go"}, nil, true, false},
+		{"template readme", []string{"template/rpg2d/README.md"}, nil, true, false},
+		{"skill", []string{"skills/nsgo-game/SKILL.md"}, nil, true, false},
+		{"workflow", []string{".github/workflows/nightly.yml"}, nil, true, false},
+		{"ci workflow", []string{".github/workflows/ci.yml"}, nil, true, false},
+		{"example code", []string{"examples/caverun/game.go"}, nil, true, false},
+		{"pkg input", []string{"pkg/input/touchcontrols.go"}, nil, true, false},
+		{"pkg render", []string{"pkg/render/batch.go"}, nil, true, false},
+		{"pkg render3d", []string{"pkg/render3d/scene.go"}, nil, true, false},
+		{"web smoke script", []string{"tools/startupcheck/smoke-web.mjs"}, nil, true, false},
+		{"docs", []string{"docs/en/editor.md", "docs/zh/editor.md"}, map[string]DocDelta{"docs/en/editor.md": {Before: "old prose", After: "new prose"}}, false, true},
+		{"format reference", []string{"docs/zh/formats.md"}, map[string]DocDelta{"docs/zh/formats.md": {Before: "old prose", After: "new prose"}}, true, false},
+		{"changelog", []string{"CHANGELOG.md"}, map[string]DocDelta{"CHANGELOG.md": {Before: "a", After: "b"}}, true, false},
+		{"library pack readme", []string{"library/packs/cc0-adventurers/README.md"}, nil, true, false},
+		{"docs about ios", []string{"docs/en/ios.md"}, nil, false, true},
+		{"root markdown", []string{"README.md", "CONTRIBUTING.md"}, map[string]DocDelta{"README.md": {Before: "a", After: "b"}}, false, true},
+		{"shell block", []string{"docs/en/getting-started.md"}, map[string]DocDelta{"docs/en/getting-started.md": {Before: "```sh\ngame build\n```", After: "```sh\ngame build -target web\n```"}}, true, true},
+		{"prose next to a shell block", []string{"docs/en/getting-started.md"}, map[string]DocDelta{"docs/en/getting-started.md": {Before: "Old.\n\n```sh\ngame build\n```", After: "New.\n\n```sh\ngame build\n```"}}, false, true},
+		{"go block", []string{"docs/en/scenes.md"}, map[string]DocDelta{"docs/en/scenes.md": {Before: "```go\nx := 1\n```", After: "```go\nx := 2\n```"}}, false, true},
+		{"command", []string{"README.md"}, map[string]DocDelta{"README.md": {Before: "Run go tool game new old.", After: "Run go tool game new new."}}, true, true},
+		{"rename", []string{"docs/en/old.md", "docs/en/new.md"}, nil, false, true},
+		{"rename out of code", []string{"pkg/game/README.md", "docs/en/game.md"}, nil, true, true},
+		{"size budget", []string{"benchmarks/ios-ipa-budget.json"}, nil, true, false},
+		{"unknown", []string{"some/new.file"}, nil, true, false},
+		{"empty", nil, nil, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := classify(tc.paths, tc.deltas)
-			want := Result{Full: tc.full, Mobile: tc.mobile, MobileSmoke: tc.mobileSmoke, WebSmoke: tc.webSmoke, Docs: tc.docsSeen}
+			want := Result{Full: tc.full, Docs: tc.docsSeen}
 			if r != want {
 				t.Fatalf("classify(%q) = %+v, want %+v", tc.paths, r, want)
 			}
@@ -57,7 +57,29 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-// TestFormatReferencePagesAreFull keeps fullDocs naming the pages internal/formattest reads, because every format package's tests load their entries and the Test workflow's light lane does not run those packages.
+// TestDiffBase keeps pull requests and pushes diffed against their base and every other event, or a push without a previous commit, on the full suite.
+func TestDiffBase(t *testing.T) {
+	sha := "8f3c1d2e4b5a69788796a5b4c3d2e1f001234567"
+	cases := []struct {
+		event, base, want string
+		full              bool
+	}{
+		{"pull_request", sha, sha, false},
+		{"push", " " + sha + "\n", sha, false},
+		{"push", "0000000000000000000000000000000000000000", "", true},
+		{"pull_request", "", "", true},
+		{"schedule", sha, "", true},
+		{"workflow_dispatch", sha, "", true},
+	}
+	for _, tc := range cases {
+		got, why := diffBase(tc.event, tc.base)
+		if got != tc.want || (why != "") != tc.full {
+			t.Errorf("diffBase(%q, %q) = %q, %q; want %q, full %t", tc.event, tc.base, got, why, tc.want, tc.full)
+		}
+	}
+}
+
+// TestFormatReferencePagesAreFull keeps fullDocs naming the pages internal/formattest reads, because every format package's tests load their entries and the CI workflow's light lane does not run those packages.
 func TestFormatReferencePagesAreFull(t *testing.T) {
 	for _, page := range formattest.DocPages {
 		if !slices.Contains(fullDocs, page) {
@@ -148,9 +170,9 @@ func TestSelectExamples(t *testing.T) {
 		{"root module", []string{"go.mod"}, names, false},
 		{"root sum", []string{"go.sum"}, names, false},
 		{"workspace", []string{"go.work"}, names, false},
-		{"examples workflow", []string{".github/workflows/examples.yml"}, names, false},
+		{"ci workflow", []string{".github/workflows/ci.yml"}, names, false},
 		{"composite action", []string{".github/actions/nsgo-downloads/action.yml"}, names, false},
-		{"other workflow", []string{".github/workflows/test.yml"}, []string{}, false},
+		{"other workflow", []string{".github/workflows/nightly.yml"}, []string{}, false},
 		{"classifier", []string{"internal/ciscope/examples.go"}, names, false},
 		{"root package", []string{"pkg/online/netplay/conn.go"}, []string{"netarena"}, true},
 		{"shared package", []string{"pkg/audio/mixer.go"}, []string{"caverun", "tutorial"}, true},

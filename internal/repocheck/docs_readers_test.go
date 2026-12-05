@@ -17,9 +17,9 @@ import (
 )
 
 // testWorkflow is the workflow whose light lane runs, on a documentation-only pull request, the tests that read docs/.
-const testWorkflow = ".github/workflows/test.yml"
+const testWorkflow = ".github/workflows/ci.yml"
 
-// docsReaders are the test files outside internal/repocheck that read a documentation file internal/ciscope keeps light (a page under docs/, say), each with the tests in it that do. A documentation-only pull request skips the full test run, so the Test workflow's light lane runs exactly these tests; a docs edit that breaks one of them fails the pull request instead of main.
+// docsReaders are the test files outside internal/repocheck that read a documentation file internal/ciscope keeps light (a page under docs/, say), each with the tests in it that do. A documentation-only pull request skips the full test run, so the CI workflow's light lane runs exactly these tests; a docs edit that breaks one of them fails the pull request instead of main.
 var docsReaders = map[string][]string{
 	"internal/apiref/apiref_test.go":           {"TestModuleReference"},
 	"internal/gamecli/reference_test.go":       {"TestReference"},
@@ -113,7 +113,7 @@ func testFilesNamingDocs(t *testing.T) map[string][]string {
 	return found
 }
 
-// TestDocsReadersRunInTheLightLane keeps docsReaders complete and the Test workflow's light lane running every test it lists: a test file that names a documentation path (docsPathLiteral) must be listed as a reader or a non-reader, each listed test must exist, and the workflow must run each package's listed tests.
+// TestDocsReadersRunInTheLightLane keeps docsReaders complete and the CI workflow's light lane running every test it lists: a test file that names a documentation path (docsPathLiteral) must be listed as a reader or a non-reader, each listed test must exist, and the workflow must run each package's listed tests.
 func TestDocsReadersRunInTheLightLane(t *testing.T) {
 	found := testFilesNamingDocs(t)
 	for file := range found {
