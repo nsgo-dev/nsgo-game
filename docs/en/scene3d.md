@@ -187,6 +187,8 @@ Scene objects can carry `decal`, `particles3d`, `label3d`, `sprite3d` and `path3
 
 `particles3d` objects also build at run time. `scenemodel.Build` loads `particles3d.file` through a `Particles3DResolver` such as `scenemodel.Assets` and exposes one CPU emitter in `Built.Emitters3D` per object, in document order. `autostart` controls whether it emits immediately. Call `Built.StepParticles`, `StartEmitter` and `StopEmitter` from a game loop, or `SeekParticles` with a fixed step for deterministic offline poses: a seek resets every emitter to its `autostart` state. Each step follows the object's world transform, and the node rotation composes with the file's `rotation`. GPU drawing of these emitters remains renderer follow-up work.
 
+`game check` parses every `*.particles3d.yaml` file a scene object names and reports a malformed or missing one at its `particles3d.file` line. Moving the file with `game mv` or in the editor rewrites `particles3d.file` in scenes, prefabs, overrides and nested objects, including scenes open in the editor.
+
 ## On-screen visibility notifier (`VisibleOnScreenNotifier3D`)
 
 `VisibleOnScreenNotifier3D` tracks whether a 3D `Node`'s world-space bounding box (either its `LocalBounds` or an explicit `LocalBounds` override) is visible to any of the cameras passed to `Update(cams ...*Camera)` (or to a custom view-projection matrix via `UpdateView`). Optional `BeginDistance` / `EndDistance` restrict visibility by camera distance, and `Margin` adds a one-directional hysteresis band when exiting so an object near a frustum edge does not flap. State commits before `OnEnter` / `OnExit` fire, so re-entrant callbacks observe consistent state without double-firing, and steady-state `Update` allocates zero heap memory.
