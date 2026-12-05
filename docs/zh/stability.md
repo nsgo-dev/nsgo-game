@@ -264,6 +264,7 @@
 | `game/pkg/platformer` | 实验性 | [platformer](platformer.md) |
 | `game/pkg/postfx` | 实验性 | [postfx](postfx.md) |
 | `game/pkg/procgen` | 实验性 | [procgen](procgen.md) |
+| `game/pkg/proctex` | 实验性 | [resources](resources.md) |
 | `game/pkg/progression` | 实验性 | [progression](progression.md) |
 | `game/pkg/project` | 实验性 | [Project File](project.md) |
 | `game/pkg/quality` | 实验性 | [quality](quality.md) |

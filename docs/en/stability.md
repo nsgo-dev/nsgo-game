@@ -264,6 +264,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/platformer` | Experimental | [platformer](platformer.md) |
 | `game/pkg/postfx` | Experimental | [postfx](postfx.md) |
 | `game/pkg/procgen` | Experimental | [procgen](procgen.md) |
+| `game/pkg/proctex` | Experimental | [resources](resources.md) |
 | `game/pkg/progression` | Experimental | [progression](progression.md) |
 | `game/pkg/project` | Experimental | [Project File](project.md) |
 | `game/pkg/quality` | Experimental | [quality](quality.md) |
