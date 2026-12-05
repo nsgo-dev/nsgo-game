@@ -158,3 +158,26 @@ func TestTubeBooleansWithBox(t *testing.T) {
 		}
 	}
 }
+
+// TestTubeFlippedWindingKeepsOutwardNormals covers PathRotationPolygon along +Z, where the sweep flips its winding: the tube's side normals still point away from the path.
+func TestTubeFlippedWindingKeepsOutwardNormals(t *testing.T) {
+	plusZ := math3d.NewCubicBezier3D(math3d.Vec3{}, math3d.Vec3{Z: 2}, math3d.Vec3{Z: 4}, math3d.Vec3{Z: 6})
+	solid, err := csg.Tube{Path: plusZ, Radius: 0.5, Segments: 8, Interval: 1, Rotation: csg.PathRotationPolygon}.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := solid.ToMesh()
+	assertValidMesh(t, res)
+	if res.Volume() <= 0 {
+		t.Fatalf("volume = %v, want > 0", res.Volume())
+	}
+	for i, p := range res.Mesh.Positions {
+		n := res.Mesh.Normals[i]
+		if math.Abs(float64(n.Z)) > 0.5 {
+			continue
+		}
+		if dot := float64(n.X*p.X + n.Y*p.Y); dot <= 0 {
+			t.Fatalf("side vertex %v has normal %v pointing inward", p, n)
+		}
+	}
+}
