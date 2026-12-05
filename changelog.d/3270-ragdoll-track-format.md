@@ -1,0 +1,1 @@
+- `cutscene`: reserve and validate the `ragdoll` track format, including optional initial velocity.

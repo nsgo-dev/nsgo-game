@@ -104,6 +104,8 @@ const (
 	TrackAnimation TrackKind = "animation"
 	// TrackControl plays time-synced nested timeline cutscene files or particle emitter definitions.
 	TrackControl TrackKind = "control"
+	// TrackRagdoll simulates a scene-file ragdoll hierarchy. 3D scenes only.
+	TrackRagdoll TrackKind = "ragdoll"
 	// TrackIK poses a two-bone chain of 3D scene objects (upper, lower, end), or an arbitrary direct-child chain, so the end reaches a goal object or world point. 3D scenes only.
 	TrackIK TrackKind = "ik"
 	// TrackAim turns a 3D scene object to face a moving target object or world point.
@@ -394,6 +396,8 @@ type Clip struct {
 	EaseOut Duration `yaml:"easeOut,omitempty"`
 	// Hold keeps the clip's final pose after an "animation" or custom track clip ends instead of restoring the pre-clip values.
 	Hold bool `yaml:"hold,omitempty"`
+	// Velocity is an optional initial linear velocity [x, y, z] in m/s for a ragdoll clip.
+	Velocity *[3]float32 `yaml:"velocity,omitempty,flow"`
 	// TargetPos is the world point [x, y, z] an "ik" or "aim" clip uses instead of a target object.
 	TargetPos *[3]float32 `yaml:"targetPos,omitempty,flow"`
 	// Axis selects full 3D aiming or yaw-only aiming. Empty means full.
@@ -712,7 +716,7 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 	var customSpec TrackKindSpec
 	isCustom := false
 	switch tr.Kind {
-	case TrackCamera, TrackActor, TrackDialogue, TrackSound, TrackMusic, TrackSignal, TrackActivation, TrackAnimation, TrackControl, TrackIK, TrackAim, TrackSplineIK:
+	case TrackCamera, TrackActor, TrackDialogue, TrackSound, TrackMusic, TrackSignal, TrackActivation, TrackAnimation, TrackControl, TrackIK, TrackAim, TrackSplineIK, TrackRagdoll:
 	default:
 		if spec, ok := LookupTrackKind(tr.Kind); ok {
 			customSpec = spec
@@ -756,6 +760,10 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 	case TrackControl:
 		if tr.Target != "" && strings.TrimSpace(tr.Target) == "" {
 			return loaderr.Errorf(loaderr.Join(tPath, "target"), "set target to a non-blank scene object id or omit it", "cutscene: track %d (control): target cannot be blank", ti)
+		}
+	case TrackRagdoll:
+		if strings.TrimSpace(tr.Target) == "" {
+			return loaderr.Errorf(loaderr.Join(tPath, "target"), "set target to the scene object carrying ragdoll3d", "cutscene: track %d: ragdoll track requires target", ti)
 		}
 	case TrackIK:
 		if err := checkIKTrack(ti, tr, seen2D, seen3D); err != nil {
@@ -977,7 +985,7 @@ func checkClip(ti, ci int, tr *Track, cl *Clip, length time.Duration, clipIDs ma
 		{"offset", cl.Offset},
 		{"fromRot", cl.FromRot}, {"toRot", cl.ToRot},
 		{"fromScale", cl.FromScale}, {"toScale", cl.ToScale},
-		{"targetPos", cl.TargetPos}, {"pole", cl.Pole},
+		{"targetPos", cl.TargetPos}, {"pole", cl.Pole}, {"velocity", cl.Velocity},
 	} {
 		if err := checkFiniteVec3Ptr(cPath, prefix, vp.name, vp.v); err != nil {
 			return err
@@ -1019,6 +1027,8 @@ func checkClip(ti, ci int, tr *Track, cl *Clip, length time.Duration, clipIDs ma
 		return checkAimClip(cPath, prefix, cl)
 	case TrackSplineIK:
 		return checkSplineIKClip(cPath, prefix, cl)
+	case TrackRagdoll:
+		return checkRagdollClip(cPath, prefix, cl)
 	}
 	return nil
 }
@@ -1689,4 +1699,11 @@ func checkFiniteVec3Ptr(cPath, prefix, field string, p *[3]float32) error {
 		}
 	}
 	return nil
+}
+
+func checkRagdollClip(cPath, prefix string, cl *Clip) error {
+	if cl.Action != "" || cl.Target != "" || cl.TargetPos != nil || cl.Pole != nil || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 {
+		return loaderr.Errorf(cPath, "keep only velocity, easeIn, easeOut, hold and easing on a ragdoll clip", "%s (ragdoll): uses fields belonging to another track kind", prefix)
+	}
+	return checkEaseBlend(cPath, prefix, "ragdoll", cl)
 }
