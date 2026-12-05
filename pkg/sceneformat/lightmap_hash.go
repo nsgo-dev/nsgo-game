@@ -177,6 +177,15 @@ func hashCSGForLightmap(h hash.Hash, c *CSGDoc, children []ObjectDoc) {
 		writeTag(h, "topRadius")
 		writeFloat32(h, c.TopRadius)
 	}
+	// Shell is hashed only when set, for the same reason.
+	if c.Shell != nil {
+		writeTag(h, "shell")
+		writeFloat32(h, c.Shell.Thickness)
+		writeInt(h, len(c.Shell.Open))
+		for _, side := range c.Shell.Open {
+			writeString(h, side)
+		}
+	}
 	// Include CSG children of a static CSG combiner even if they omit lightmap.static.
 	if c.Shape == "" {
 		for i := range children {

@@ -362,6 +362,12 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 	writeStringHash(h, c.Rotation)
 	writeBoolHash(h, c.Joined)
 	writeStringHash(h, c.Mesh)
+	writeBoolHash(h, c.Shell != nil)
+	if c.Shell != nil {
+		writeFloat32Hash(h, c.Shell.Thickness)
+		writeBoolHash(h, slices.Contains(c.Shell.Open, "top"))
+		writeBoolHash(h, slices.Contains(c.Shell.Open, "bottom"))
+	}
 
 	// Resolve and hash external Path3D curve in the shape's local space.
 	if c.Shape == "polygon" && c.Mode == "path" {
@@ -436,7 +442,18 @@ func (b *builder) evalCSGNode(o *sceneformat.ObjectDoc, rel []string, inheritedM
 		if err != nil {
 			return nil, &csgError{rel: csgAt(rel, "csg"), err: fmt.Errorf("csg shape %q: %w", o.ID, err)}
 		}
-		return solid.WithMaterial(prep.materialID(matPath)), nil
+		solid = solid.WithMaterial(prep.materialID(matPath))
+		if sh := c.Shell; sh != nil {
+			solid, err = solid.ConvexShell(float64(sh.Thickness), slices.Contains(sh.Open, "top"), slices.Contains(sh.Open, "bottom"))
+			if err != nil {
+				field := csgAt(rel, "csg", "shell")
+				if errors.Is(err, csg.ErrShellTooThick) {
+					field = csgAt(field, "thickness")
+				}
+				return nil, &csgError{rel: field, err: fmt.Errorf("csg shell %q: %w", o.ID, err)}
+			}
+		}
+		return solid, nil
 	}
 	var acc *csg.Solid
 	for i := range o.Children {

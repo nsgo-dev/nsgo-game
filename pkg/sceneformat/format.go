@@ -839,12 +839,22 @@ type CSGDoc struct {
 	Joined bool `yaml:"joined,omitempty"`
 	// Mesh is the slash-separated project-relative path to a .gltf or .glb model for a "mesh" shape.
 	Mesh string `yaml:"mesh,omitempty"`
+	// Shell hollows a "box", "sphere", "cylinder", "cone" or "capsule" primitive to a wall of Shell.Thickness, as if the same shape with every face moved inward by the thickness along its normal were subtracted from it; omitted keeps the primitive solid.
+	Shell *CSGShellDoc `yaml:"shell,omitempty"`
 	// Collision asks the scene builder to generate a physics3d.TriMeshCollider for the combined geometry.
 	Collision bool `yaml:"collision,omitempty"`
 	// CollisionLayer is the optional physics layer bitmask for the generated collider; 0 uses the default layer.
 	CollisionLayer uint32 `yaml:"collisionLayer,omitempty"`
 	// CollisionMask is the optional physics collision mask for the generated collider; 0 uses the default mask.
 	CollisionMask uint32 `yaml:"collisionMask,omitempty"`
+}
+
+// CSGShellDoc hollows a convex CSG primitive (CSGDoc.Shell). Package scenemodel builds it with pkg/world3d/csg's Solid.ConvexShell, so the wall is Thickness thick measured along each face normal, including the sloped side of a cone, and the inner faces take the primitive's material.
+type CSGShellDoc struct {
+	// Thickness is the wall thickness in the primitive's local units; must be finite and positive and leave a non-empty inner solid: less than half of each box size, a sphere's or capsule's radius, and a cylinder's radius and half its height (its height with one cap open). A thickness too large for a cone or tapered cylinder is reported when the scene is built.
+	Thickness float32 `yaml:"thickness" schema:"exclusiveMinimum=0"`
+	// Open lists the caps to remove: "top" (+Y) and/or "bottom" (-Y), each at most once. Valid on a box, cylinder or cone whose radius at that end is positive (a cone's top needs a positive topRadius); not on a sphere or capsule.
+	Open []string `yaml:"open,omitempty" schema:"maxItems=2"`
 }
 
 // SoundEmitterDoc places a looping or one-shot sound resource in a scene.
@@ -2506,6 +2516,74 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 		}
 	default:
 		return fieldErr(at(p, "csg", "shape"), "sceneformat: %s CSG shape %q is unsupported", where, c.Shape)
+	}
+	return validateCSGShell(p, where, c)
+}
+
+// validateCSGShell checks a primitive's shell (CSGDoc.Shell) after its shape parameters are known to be valid: a supported shape, a finite positive thickness below the shape's closed-form limit, and unique open caps that the shape has.
+func validateCSGShell(p []string, where string, c *CSGDoc) error {
+	sh := c.Shell
+	if sh == nil {
+		return nil
+	}
+	if c.Shape != "box" && c.Shape != "sphere" && c.Shape != "cylinder" && c.Shape != "cone" && c.Shape != "capsule" {
+		return fieldErr(at(p, "csg", "shell"), "sceneformat: %s CSG shell is only valid on a box, sphere, cylinder, cone or capsule, not a %s", where, c.Shape)
+	}
+	var openTop, openBottom bool
+	for i, side := range sh.Open {
+		ip := at(p, "csg", "shell", "open", strconv.Itoa(i))
+		switch side {
+		case "top", "bottom":
+		default:
+			return fieldErr(ip, "sceneformat: %s CSG shell open %q must be top or bottom", where, side)
+		}
+		if (side == "top" && openTop) || (side == "bottom" && openBottom) {
+			return fieldErr(ip, "sceneformat: %s CSG shell open lists %s more than once", where, side)
+		}
+		if c.Shape == "sphere" || c.Shape == "capsule" {
+			return fieldErr(ip, "sceneformat: %s CSG %s shell has no flat cap to open", where, c.Shape)
+		}
+		if c.Shape == "cylinder" || c.Shape == "cone" {
+			// A cylinder's top radius is Radius unless TopRadius is set; a cone's top is a point unless TopRadius is set.
+			top := c.TopRadius
+			if top == 0 && c.Shape == "cylinder" {
+				top = c.Radius
+			}
+			if (side == "top" && top == 0) || (side == "bottom" && c.Radius == 0) {
+				return fieldErr(ip, "sceneformat: %s CSG %s shell cannot open its %s, which is a point", where, c.Shape, side)
+			}
+		}
+		openTop = openTop || side == "top"
+		openBottom = openBottom || side == "bottom"
+	}
+	t := sh.Thickness
+	tp := at(p, "csg", "shell", "thickness")
+	if !isFinite(t) || t <= 0 {
+		return fieldErr(tp, "sceneformat: %s CSG shell thickness %v must be finite and positive", where, t)
+	}
+	// heightLimit is the largest thickness the Y extent h allows: half of it with both caps closed, all of it with one open, and no limit with both open.
+	heightLimit := func(h float32) float32 {
+		switch {
+		case openTop && openBottom:
+			return float32(math.Inf(1))
+		case openTop || openBottom:
+			return h
+		}
+		return h / 2
+	}
+	limit := float32(math.Inf(1))
+	switch c.Shape {
+	case "box":
+		limit = min(c.Size[0]/2, c.Size[2]/2, heightLimit(c.Size[1]))
+	case "sphere", "capsule":
+		limit = c.Radius
+	case "cylinder":
+		if c.TopRadius == 0 || c.TopRadius == c.Radius {
+			limit = min(c.Radius, heightLimit(c.Height))
+		}
+	}
+	if t >= limit {
+		return fieldErr(tp, "sceneformat: %s CSG %s shell thickness %v must be less than %v to leave an inner solid", where, c.Shape, t, limit)
 	}
 	return nil
 }

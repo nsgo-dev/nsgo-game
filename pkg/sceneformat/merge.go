@@ -345,20 +345,7 @@ func mergePtr[T comparable](m *sceneMerger, st *sideTracker, ctx conflictCtx, fi
 
 func mergeScene3DPtr[T any](m *sceneMerger, st *sideTracker, ctx conflictCtx, field string, base, ours, theirs *T) *T {
 	equal := func(a, b *T) bool { return reflect.DeepEqual(a, b) }
-	clone := func(v *T) *T {
-		if v == nil {
-			return nil
-		}
-		out := *v
-		if p, ok := any(out).(Path3DDoc); ok {
-			p.Points = slices.Clone(p.Points)
-			out = any(p).(T)
-		} else if c, ok := any(out).(CSGDoc); ok {
-			c.Points = slices.Clone(c.Points)
-			out = any(c).(T)
-		}
-		return &out
-	}
+	clone := cloneScene3D[T]
 	if equal(ours, theirs) {
 		if !equal(ours, base) {
 			st.mark(true, true)
@@ -3502,6 +3489,11 @@ func cloneScene3D[T any](v *T) *T {
 		out = any(p).(T)
 	} else if c, ok := any(out).(CSGDoc); ok {
 		c.Points = slices.Clone(c.Points)
+		if c.Shell != nil {
+			sh := *c.Shell
+			sh.Open = slices.Clone(sh.Open)
+			c.Shell = &sh
+		}
 		out = any(c).(T)
 	}
 	return &out
