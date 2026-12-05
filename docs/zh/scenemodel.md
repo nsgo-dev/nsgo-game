@@ -220,7 +220,7 @@ pass.End()
 
 `RenderImageOptions.Region` 只渲染 `Width x Height` 画面中的一个矩形，单位是该画面的像素。`RenderImage` 按完整画面的宽高比构建相机，把 `Projection.Region` 设为该矩形除以画面尺寸，并按区域尺寸分配软件渲染目标，因此只光栅化区域内的像素；返回图像的边界是 `image.Rect(0, 0, Region.Dx(), Region.Dy())`。边界是整像素，所以每个采样点的位置都与完整画面一致，LOD 级别和阴影也按完整画面选择，因此无论是否开启 MSAA，区域与完整渲染中同一矩形的差异每通道不超过 1，分块渲染拼接后没有接缝。零值矩形渲染完整画面；其他矩形必须非空且位于画面之内，否则 `RenderImage` 返回错误，不进行渲染。
 
-`Environment.SSAO` 与 `HasSSAO` 使用 `render3d.DefaultSSAOConfig` 解析 `environment.ssao`；关闭特效的质量预设会禁用它。渲染器深度预通道集成仍是后续工作。
+`Environment.SSAO` 与 `HasSSAO` 解析 `environment.ssao`：写出 `ssao` 块即开启 SSAO，以 `render3d.DefaultSSAOConfig` 为起点，`radius`、`intensity`、`samples` 非零时覆盖默认值（0 或省略的字段保留默认值；要关闭 SSAO 请省略整个块）。关闭特效的质量预设会禁用它。渲染器深度预通道集成仍是后续工作。
 
 ### 阴影设置
 

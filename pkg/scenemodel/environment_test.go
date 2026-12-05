@@ -647,3 +647,21 @@ func TestBuildEnvironmentSSAOAndQuality(t *testing.T) {
 		t.Fatal("high quality disabled SSAO")
 	}
 }
+
+func TestBuildEnvironmentSSAOZeroFieldsKeepDefaults(t *testing.T) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Environment: &sceneformat.EnvironmentDoc{SSAO: &sceneformat.SSAODoc{}}}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if want := render3d.DefaultSSAOConfig(); !built.Environment.HasSSAO || built.Environment.SSAO != want {
+		t.Fatalf("SSAO = %+v, enabled=%v, want the defaults %+v and enabled", built.Environment.SSAO, built.Environment.HasSSAO, want)
+	}
+	none, err := scenemodel.Build(&sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Environment: &sceneformat.EnvironmentDoc{}}, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build without ssao: %v", err)
+	}
+	if none.Environment.HasSSAO {
+		t.Fatal("an environment without an ssao block enabled SSAO")
+	}
+}

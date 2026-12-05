@@ -131,9 +131,9 @@ type Environment struct {
 	SSR render3d.SSRConfig
 	// HasSSR reports whether screen-space reflections are enabled for this environment.
 	HasSSR bool
-	// SSAO holds the resolved screen-space ambient occlusion configuration.
+	// SSAO holds the resolved screen-space ambient occlusion configuration: render3d.DefaultSSAOConfig with Doc.SSAO's non-zero radius, intensity and samples applied.
 	SSAO render3d.SSAOConfig
-	// HasSSAO reports whether screen-space ambient occlusion is enabled for this environment.
+	// HasSSAO reports whether screen-space ambient occlusion is enabled for this environment: true whenever Doc.SSAO is set, since a zero field there keeps the default rather than turning the effect off.
 	HasSSAO bool
 	// Antialiasing is the anti-aliasing mode Doc.Antialiasing asks for, render3d.AANone when it is empty or "none". Renderer does not apply it by itself, because the caller owns the render target: for an MSAA mode, create the target with Antialiasing.SampleCount() (render3d.NewMSAATarget) and pass the same count as RendererOptions.SampleCount; for render3d.AAFXAA, draw into a single-sampled texture and run render3d.FXAAPass over it.
 	Antialiasing render3d.AAMode
@@ -738,7 +738,7 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 		if err := ssao.Validate(); err != nil {
 			return Environment{}, fmt.Errorf("scenemodel: environment ssao: %w", err)
 		}
-		env.SSAO, env.HasSSAO = ssao, ssao.Intensity > 0
+		env.SSAO, env.HasSSAO = ssao, true
 	}
 
 	if doc.SSR != nil {
