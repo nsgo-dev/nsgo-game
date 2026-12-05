@@ -337,3 +337,7 @@ if r.HasSSR() {
 
 - **仅支持单采样（不支持 MSAA）**：`SSRPass` 采样单采样的颜色与深度纹理。当 `Built.Environment.HasSSR` 为 true 且 `RendererOptions.SampleCount > 1` 时，`NewRenderer` 返回错误；启用 `environment.ssr` 且 `RenderImageOptions.MSAA > 1` 时，`RenderImage` 返回错误。
 - **色彩空间**：在默认直接路径下（`RendererOptions.LinearOutput: false`，包括未启用 `HDR` 或 `environment.adjustments` 的 `RenderImage` 以及编辑器 3D 视口），光照着色器已在片元阶段完成色调映射与 sRGB 编码，因此 SSR 在显示编码颜色上混合反射。通过 `PostTarget` 搭配 `RendererOptions.LinearOutput: true` 渲染时（以及启用 `HDR: true` 或 `environment.adjustments` 的 `RenderImage`），`RecordPost` 在 `PostTarget.ResolveTexture` 做色调映射与调色之前的线性 HDR 空间运行。
+
+### glTF 动画导出契约
+
+未来的场景导出器可以使用 `gltf.Animation.ValidateForExport` 验证采样动画。契约要求名称、受支持的平移/旋转/缩放/权重路径、严格递增且有限的关键帧时间，以及与插值方式和步长匹配的值数组。采样由调用方负责；此辅助函数不会修改或重新排序通道。

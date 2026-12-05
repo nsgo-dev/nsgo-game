@@ -1,0 +1,1 @@
+- Add deterministic glTF animation export validation for sampled channels.

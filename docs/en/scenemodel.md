@@ -337,3 +337,7 @@ Constraints:
 
 - **Single-sampled only (no MSAA)**: `SSRPass` samples single-sampled color and depth textures. `NewRenderer` returns an error when `Built.Environment.HasSSR` is true and `RendererOptions.SampleCount > 1`, and `RenderImage` returns an error when `environment.ssr` is enabled with `RenderImageOptions.MSAA > 1`.
 - **Color space**: on the default direct path (`RendererOptions.LinearOutput: false`, including `RenderImage` without `HDR` or `environment.adjustments` and the editor 3D viewport), the lit shader tone-maps and sRGB-encodes in the fragment stage, so SSR blends display-encoded colors. When rendering through `PostTarget` with `RendererOptions.LinearOutput: true` (and in `RenderImage` with `HDR: true` or `environment.adjustments`), `RecordPost` runs in linear HDR space before `PostTarget.ResolveTexture` tone-maps and grades the frame.
+
+### glTF animation export contract
+
+Future scene exporters can validate sampled animations with `gltf.Animation.ValidateForExport`. The contract requires a name, supported translation/rotation/scale/weights paths, strictly increasing finite keyframe times, and value arrays matching interpolation and stride. Sampling remains the caller's responsibility; this helper does not mutate or reorder channels.
