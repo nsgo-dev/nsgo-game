@@ -40,6 +40,19 @@ type sceneCutsceneInfo struct {
 	objects map[string]sceneObjInfo
 }
 
+// hasModelCamera reports whether target names a camera on a glTF node of a model object, written "<object>/<node>" as scenemodel registers it. An object from an instanced scene has an ID with a '/' in it ("<instance>/<id>") and a glTF node name may contain one too, so every split is tried, the longest object ID first.
+func (s *sceneCutsceneInfo) hasModelCamera(target string) bool {
+	for i := len(target) - 1; i > 0; i-- {
+		if target[i] != '/' {
+			continue
+		}
+		if o, ok := s.objects[target[:i]]; ok && o.model && o.modelCameras[target[i+1:]] {
+			return true
+		}
+	}
+	return false
+}
+
 func cutsceneClipName(cl *cutscene.Clip, ci int) string {
 	if cl.ID != "" {
 		return cl.ID
@@ -133,14 +146,9 @@ func (c *checker) checkCutscene(p string) {
 				checkClipDim(tIdx, cIdx, cl, ci)
 				if cl.Target != "" && sInfo != nil {
 					obj, exists := sInfo.objects[cl.Target]
-					if !exists && cl.Action == cutscene.ActionUseCamera {
-						if slash := strings.IndexByte(cl.Target, '/'); slash > 0 {
-							base, node := cl.Target[:slash], cl.Target[slash+1:]
-							if baseInfo, ok := sInfo.objects[base]; ok && baseInfo.model && baseInfo.modelCameras[node] {
-								exists = true
-								obj = sceneObjInfo{hasCamera: true}
-							}
-						}
+					if !exists && cl.Action == cutscene.ActionUseCamera && sInfo.hasModelCamera(cl.Target) {
+						exists = true
+						obj = sceneObjInfo{hasCamera: true}
 					}
 					if !exists {
 						c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene camera target %q: scene %q has no object %q", cl.Target, doc.Scene, cl.Target)
