@@ -50,6 +50,7 @@ layers:
 | `visibilityRange` | Version 4. Distance culling and optional screen-door fade (`begin`, `end`, `beginMargin`, `endMargin`, `fade`: `disabled` / `self` / `dependencies`). |
 | `skipOcclusion` | Version 4. When `true`, exempts the object from CPU software occlusion culling. |
 | `extraCullMargin` | Version 4. Expands the world-space AABB by this distance for frustum and occlusion culling (for example, displaced or animated bounds). |
+| `limits` | Bounds on the object's local transform (`x`, `y`, `posZ`, `rotX`, `rotY`, `rotZ`, `scaleX`, `scaleY`, `scaleZ`), each `{min, max}`. `Build` clamps the node's local transform to them, so a crate written at `x: 5` with `limits: {x: {max: 2}}` builds at x 2 ([scene files](editor.md)). |
 
 An override (`overrides`) can replace each of these fields on an object of an instanced or inherited scene. The merged object must still follow the rules above, so an override that turns a primitive into a model or grid map writes `mesh: ""` beside its `model` or `gridMap`, and one that keeps a `modelNode` or `modelMesh` while it changes `model` needs that part in the new model. `scene.v2.json` describes them for editors and AI tools ([schemas](schemas.md)).
 

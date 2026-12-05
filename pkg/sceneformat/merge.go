@@ -1356,6 +1356,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		ScaleX:           mergePtr(m, st, ctx, fn("scaleX"), b.ScaleX, o.ScaleX, t.ScaleX),
 		ScaleY:           mergePtr(m, st, ctx, fn("scaleY"), b.ScaleY, o.ScaleY, t.ScaleY),
 		ScaleZ:           mergePtr(m, st, ctx, fn("scaleZ"), b.ScaleZ, o.ScaleZ, t.ScaleZ),
+		Limits:           m.mergeLimitsPtr(st, ctx, fn("limits"), b.Limits, o.Limits, t.Limits),
 		Depth:            mergePtr(m, st, ctx, fn("depth"), b.Depth, o.Depth, t.Depth),
 		Mesh:             mergePtr(m, st, ctx, fn("mesh"), b.Mesh, o.Mesh, t.Mesh),
 		Model:            mergePtr(m, st, ctx, fn("model"), b.Model, o.Model, t.Model),
@@ -2567,6 +2568,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		ScaleX:           mergePtr(m, st, ctx, "scaleX", b.ScaleX, o.ScaleX, t.ScaleX),
 		ScaleY:           mergePtr(m, st, ctx, "scaleY", b.ScaleY, o.ScaleY, t.ScaleY),
 		ScaleZ:           mergePtr(m, st, ctx, "scaleZ", b.ScaleZ, o.ScaleZ, t.ScaleZ),
+		Limits:           m.mergeLimits(st, ctx, "limits", b.Limits, o.Limits, t.Limits),
 		Depth:            mergeScalar(m, st, ctx, "depth", b.Depth, o.Depth, t.Depth),
 		Mesh:             mergeScalar(m, st, ctx, "mesh", b.Mesh, o.Mesh, t.Mesh),
 		Model:            mergeScalar(m, st, ctx, "model", b.Model, o.Model, t.Model),
@@ -3195,6 +3197,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.ScaleX, b.ScaleX) &&
 		ptrEqual(a.ScaleY, b.ScaleY) &&
 		ptrEqual(a.ScaleZ, b.ScaleZ) &&
+		limitsPtrEqual(a.Limits, b.Limits) &&
 		ptrEqual(a.Depth, b.Depth) &&
 		ptrEqual(a.Mesh, b.Mesh) &&
 		ptrEqual(a.Model, b.Model) &&
@@ -3264,6 +3267,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		ptrEqual(a.ScaleX, b.ScaleX) &&
 		ptrEqual(a.ScaleY, b.ScaleY) &&
 		ptrEqual(a.ScaleZ, b.ScaleZ) &&
+		limitsEqual(a.Limits, b.Limits) &&
 		a.Depth == b.Depth &&
 		a.Mesh == b.Mesh &&
 		a.Model == b.Model &&
@@ -3443,6 +3447,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		ScaleX:           clonePtr(o.ScaleX),
 		ScaleY:           clonePtr(o.ScaleY),
 		ScaleZ:           clonePtr(o.ScaleZ),
+		Limits:           cloneLimitsPtr(o.Limits),
 		Depth:            clonePtr(o.Depth),
 		Mesh:             clonePtr(o.Mesh),
 		Model:            clonePtr(o.Model),
@@ -3516,6 +3521,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.ScaleX = clonePtr(o.ScaleX)
 	cp.ScaleY = clonePtr(o.ScaleY)
 	cp.ScaleZ = clonePtr(o.ScaleZ)
+	cp.Limits = cloneLimits(o.Limits)
 	cp.Alpha = clonePtr(o.Alpha)
 	cp.Visible = clonePtr(o.Visible)
 	cp.VisibilityLayers = slices.Clone(o.VisibilityLayers)
@@ -3837,4 +3843,61 @@ func (m *sceneMerger) mergeStringSlice(st *sideTracker, ctx conflictCtx, field s
 		Message: fmt.Sprintf("both sides changed %s differently", field),
 	})
 	return slices.Clone(ours)
+}
+
+func limitsEqual(a, b map[string]TransformLimit) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == len(b)
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func limitsPtrEqual(a, b *map[string]TransformLimit) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return limitsEqual(*a, *b)
+}
+
+func limitAt(m map[string]TransformLimit, key string) *TransformLimit {
+	l, ok := m[key]
+	if !ok {
+		return nil
+	}
+	return &l
+}
+
+// mergeLimits merges an object's limits key by key, so a bound one side adds on x and a bound the other adds on rotY both survive; a key both sides changed differently is a conflict on limits.<key>.
+func (m *sceneMerger) mergeLimits(st *sideTracker, ctx conflictCtx, field string, base, ours, theirs map[string]TransformLimit) map[string]TransformLimit {
+	var out map[string]TransformLimit
+	for _, k := range unionKeys(base, ours, theirs) {
+		v := mergeScene3DPtr(m, st, ctx, field+"."+k, limitAt(base, k), limitAt(ours, k), limitAt(theirs, k))
+		if v == nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]TransformLimit)
+		}
+		out[k] = TransformLimit{Min: clonePtr(v.Min), Max: clonePtr(v.Max)}
+	}
+	return out
+}
+
+// mergeLimitsPtr merges an override's limits. An override replaces the whole map, so when both sides set one it merges key by key as mergeLimits does; when a side leaves it unset, the set or unset value merges as a whole.
+func (m *sceneMerger) mergeLimitsPtr(st *sideTracker, ctx conflictCtx, field string, base, ours, theirs *map[string]TransformLimit) *map[string]TransformLimit {
+	if ours != nil && theirs != nil {
+		var b map[string]TransformLimit
+		if base != nil {
+			b = *base
+		}
+		out := m.mergeLimits(st, ctx, field, b, *ours, *theirs)
+		if out == nil {
+			out = map[string]TransformLimit{}
+		}
+		if base == nil {
+			st.mark(true, true)
+		}
+		return &out
+	}
+	return cloneLimitsPtr(mergeScene3DPtr(m, st, ctx, field, base, ours, theirs))
 }

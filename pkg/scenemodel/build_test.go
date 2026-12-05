@@ -231,6 +231,40 @@ func TestBuildErrorsLeaveParentUnchanged(t *testing.T) {
 	}
 }
 
+// TestBuildClampsTransformLimits builds a crate authored at x 5 with limits.x.max 2 (the case in #3255) and checks its node sits at x 2, with its rotation and scale clamped too.
+func TestBuildClampsTransformLimits(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: level
+    objects:
+      - id: crate
+        x: 5
+        "y": 0.5
+        rotY: 3
+        scaleZ: 0.1
+        mesh: box
+        limits:
+          rotY: {max: 0.8}
+          scaleZ: {min: 0.5}
+          x: {min: -2, max: 2}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := scene3d.NewScene()
+	built, err := scenemodel.Build(doc, sc.Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	local := built.Objects["crate"].Local
+	if !local.Pos.ApproxEqual(math3d.Vec3{X: 2, Y: 0.5}, 1e-6) || !local.Scale.ApproxEqual(math3d.Vec3{X: 1, Y: 1, Z: 0.5}, 1e-6) {
+		t.Errorf("crate node at %v scale %v, want (2, 0.5, 0) scale (1, 1, 0.5)", local.Pos, local.Scale)
+	}
+	if want := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.8); !local.Rot.ApproxEqual(want, 1e-6) {
+		t.Errorf("crate rotation = %v, want rotY 0.8 (%v)", local.Rot, want)
+	}
+}
+
 // modelsOnly is a ModelResolver that is not a MaterialResolver.
 type modelsOnly struct{ a *scenemodel.Assets }
 

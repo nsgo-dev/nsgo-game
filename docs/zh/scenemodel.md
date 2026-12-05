@@ -50,6 +50,7 @@ layers:
 | `visibilityRange` | 版本 4。按距离剔除及可选的屏幕门抖动淡出（`begin`、`end`、`beginMargin`、`endMargin`、`fade`：`disabled` / `self` / `dependencies`）。 |
 | `skipOcclusion` | 版本 4。设为 `true` 时豁免 CPU 软件遮挡剔除。 |
 | `extraCullMargin` | 版本 4。按该距离向外扩展世界空间 AABB 进行视锥与遮挡剔除（例如顶点偏移或骨骼动画包围盒）。 |
+| `limits` | 对象局部变换的取值范围（`x`、`y`、`posZ`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY`、`scaleZ`），每项为 `{min, max}`。`Build` 会把节点的局部变换夹到这些范围内，因此写在 `x: 5` 且带 `limits: {x: {max: 2}}` 的箱子会构建在 x 为 2 处（[场景文件](editor.md)）。 |
 
 覆盖项（`overrides`）可以在被实例化或被继承的场景的对象上替换上面每个字段。合并后的对象仍要遵守上面的规则，所以把基本形体换成模型或网格地图的覆盖项要在 `model` 或 `gridMap` 旁边写上 `mesh: ""`；只改 `model` 而保留 `modelNode` 或 `modelMesh` 的覆盖项，新模型里也要有那个部分。`scene.v2.json` 为编辑器和 AI 工具描述了这些字段（[schemas](schemas.md)）。
 

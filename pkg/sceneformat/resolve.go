@@ -619,6 +619,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	setPointer(&o.ScaleX, ov.ScaleX)
 	setPointer(&o.ScaleY, ov.ScaleY)
 	setPointer(&o.ScaleZ, ov.ScaleZ)
+	if ov.Limits != nil {
+		o.Limits = cloneLimits(*ov.Limits)
+	}
 	setValue(&o.Depth, ov.Depth)
 	setValue(&o.Mesh, ov.Mesh)
 	setValue(&o.Model, ov.Model)
@@ -898,6 +901,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.ScaleX = clonePtr(o.ScaleX)
 	out.ScaleY = clonePtr(o.ScaleY)
 	out.ScaleZ = clonePtr(o.ScaleZ)
+	out.Limits = cloneLimits(o.Limits)
 	out.Alpha = clonePtr(o.Alpha)
 	out.Visible = clonePtr(o.Visible)
 	out.VisibilityLayers = slices.Clone(o.VisibilityLayers)
@@ -951,6 +955,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.ScaleX = clonePtr(ov.ScaleX)
 		c.ScaleY = clonePtr(ov.ScaleY)
 		c.ScaleZ = clonePtr(ov.ScaleZ)
+		c.Limits = cloneLimitsPtr(ov.Limits)
 		c.Depth = clonePtr(ov.Depth)
 		c.Mesh = clonePtr(ov.Mesh)
 		c.Model = clonePtr(ov.Model)
@@ -1125,4 +1130,28 @@ func cloneAny(v any) any {
 	default:
 		return v
 	}
+}
+
+// cloneLimits deep copies m, bounds included; an empty map becomes nil, as ObjectDoc.Limits treats both alike.
+func cloneLimits(m map[string]TransformLimit) map[string]TransformLimit {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]TransformLimit, len(m))
+	for k, l := range m {
+		out[k] = TransformLimit{Min: clonePtr(l.Min), Max: clonePtr(l.Max)}
+	}
+	return out
+}
+
+// cloneLimitsPtr deep copies an override's limits, keeping a set empty map (which clears inherited limits) distinct from nil.
+func cloneLimitsPtr(m *map[string]TransformLimit) *map[string]TransformLimit {
+	if m == nil {
+		return nil
+	}
+	c := cloneLimits(*m)
+	if c == nil {
+		c = map[string]TransformLimit{}
+	}
+	return &c
 }

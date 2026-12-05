@@ -2094,6 +2094,13 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "limits": {
+          "description": "Limits optionally bounds the object's local transform, keyed by the field it bounds as written in the scene file: \"x\", \"y\", \"posZ\", \"rotation\", \"rotX\", \"rotY\", \"rotZ\", \"scaleX\", \"scaleY\" or \"scaleZ\" (TransformLimitKeys). The runtime transform (LocalTransform, ClampedTransform2D, ObjectLocalTransform3D, SpawnEntities and package scenemodel's Build) clamps each bounded field, and the authored field keeps the value written. A scale limit bounds the effective scale, so an unset scale counts as 1.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/TransformLimit"
+          }
+        },
         "depth": {
           "description": "Depth is the optional 3D extent along the Z axis in world units; 0 uses a default extent.",
           "type": "number",
@@ -2658,6 +2665,13 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "limits": {
+          "description": "Limits replaces the object's whole limits map rather than key by key; set to an empty map to clear inherited limits.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/TransformLimit"
+          }
         },
         "depth": {
           "description": "Depth replaces the object's 3D extent along the Z axis.",
@@ -4061,6 +4075,25 @@
           "description": "When true, the timer starts running as soon as the scene is connected.",
           "type": "boolean",
           "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "TransformLimit": {
+      "description": "TransformLimit bounds one transform field of an object (ObjectDoc.Limits). Each bound is optional and uses the field's own units and space: world units in the parent's space for positions, radians for rotations, and the scale factor for scales.",
+      "type": "object",
+      "properties": {
+        "min": {
+          "description": "Min is the smallest value the field takes; nil leaves it unbounded below.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "max": {
+          "description": "Max is the largest value the field takes; nil leaves it unbounded above.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false

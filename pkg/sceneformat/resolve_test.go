@@ -625,6 +625,8 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 					if e.Type() == reflect.TypeFor[[]string]() {
 						e.Set(reflect.ValueOf([]string{"p1"}))
 					}
+				case reflect.Map:
+					e.Set(reflect.ValueOf(map[string]sceneformat.TransformLimit{"x": {Max: sceneformat.Float32(2)}}))
 				case reflect.Float32:
 					e.SetFloat(0.25)
 				case reflect.Int:

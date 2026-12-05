@@ -103,12 +103,13 @@ func SpawnEntitiesWith(doc *SceneDoc, w *entities.World, opts SpawnOptions) (map
 			spawned[o.ID] = e
 			layerByID[o.ID] = l.Name
 			created = append(created, e)
+			x, y, rotation, scaleX, scaleY := o.ClampedTransform2D()
 			h.SetLocal(e, entities.Transform2D{
-				X:        o.X,
-				Y:        o.Y,
-				Rotation: o.Rotation,
-				ScaleX:   o.EffectiveScaleX(),
-				ScaleY:   o.EffectiveScaleY(),
+				X:        x,
+				Y:        y,
+				Rotation: rotation,
+				ScaleX:   scaleX,
+				ScaleY:   scaleY,
 				Hidden:   (hidden && parent == nil) || !o.IsVisible(),
 			})
 			refs.Set(e, ObjectRef{ID: o.ID, Layer: l.Name, Entity: e})
@@ -323,21 +324,22 @@ func BuildNodes3D(doc *SceneDoc, parent *scene3d.Node) (*Nodes3D, error) {
 	return out, nil
 }
 
-// ObjectLocalTransform3D returns o's 3D transform relative to its parent (or to its layer for a top-level object): position (X, Y, PosZ), rotation RotX then RotY then RotZ about fixed axes (the quaternion Rz * Ry * Rx, matching the editor's 3D viewport), and scale (ScaleX, ScaleY, ScaleZ).
+// ObjectLocalTransform3D returns o's 3D transform relative to its parent (or to its layer for a top-level object): position (X, Y, PosZ), rotation RotX then RotY then RotZ about fixed axes (the quaternion Rz * Ry * Rx, matching the editor's 3D viewport), and scale (ScaleX, ScaleY, ScaleZ), each held inside o's Limits.
 func ObjectLocalTransform3D(o *ObjectDoc) math3d.Transform {
 	if o == nil {
 		return math3d.TransformIdentity()
 	}
 	rot := math3d.QuatIdentity()
-	if o.RotX != 0 || o.RotY != 0 || o.RotZ != 0 {
-		rx := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, o.RotX)
-		ry := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, o.RotY)
-		rz := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, o.RotZ)
-		rot = rz.Mul(ry).Mul(rx)
+	rx, ry, rz := o.ClampLimit("rotX", o.RotX), o.ClampLimit("rotY", o.RotY), o.ClampLimit("rotZ", o.RotZ)
+	if rx != 0 || ry != 0 || rz != 0 {
+		qx := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, rx)
+		qy := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, ry)
+		qz := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, rz)
+		rot = qz.Mul(qy).Mul(qx)
 	}
 	return math3d.Transform{
-		Pos:   math3d.Vec3{X: o.X, Y: o.Y, Z: o.PosZ},
+		Pos:   math3d.Vec3{X: o.ClampLimit("x", o.X), Y: o.ClampLimit("y", o.Y), Z: o.ClampLimit("posZ", o.PosZ)},
 		Rot:   rot,
-		Scale: math3d.Vec3{X: o.EffectiveScaleX(), Y: o.EffectiveScaleY(), Z: o.EffectiveScaleZ()},
+		Scale: math3d.Vec3{X: o.ClampLimit("scaleX", o.EffectiveScaleX()), Y: o.ClampLimit("scaleY", o.EffectiveScaleY()), Z: o.ClampLimit("scaleZ", o.EffectiveScaleZ())},
 	}
 }
