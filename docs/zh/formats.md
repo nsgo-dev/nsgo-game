@@ -5886,7 +5886,7 @@ entries:
 
 | 文件 | 读取函数 | 指南 |
 | --- | --- | --- |
-| glTF 2.0（`.gltf` 及其缓冲区文件，或 `.glb`），包括 Draco 和 meshopt 压缩 | `gltf.Load`、`gltf.LoadFS` | [从 Blender 导入 3D 模型](3d-models-blender.md) |
+| glTF 2.0（`.gltf` 及其缓冲区文件，或 `.glb`），包括 Draco 和 meshopt 压缩；OBJ（`.obj`）和 STL（`.stl`）模型文件 | `gltf.Load`、`gltf.LoadFS`、`gltf.LoadModelFS` | [从 Blender 导入 3D 模型](3d-models-blender.md) |
 
 <!-- format: world3d -->
 ### 网格地图网格库

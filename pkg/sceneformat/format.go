@@ -1033,7 +1033,7 @@ type ObjectDoc struct {
 	Depth float32 `yaml:"depth,omitempty" schema:"minimum=0"`
 	// Mesh optionally names the built-in primitive the object draws in 3D: "box", "sphere", "plane", "capsule" or "cylinder" (MeshPrimitives lists them, and package scenemodel builds them). It cannot be combined with Model; scale the object to size the primitive.
 	Mesh string `yaml:"mesh,omitempty" schema:"enum=box|sphere|plane|capsule|cylinder"`
-	// Model optionally names the glTF 2.0 model the object draws in 3D, a .gltf or .glb file named by its slash-separated path from the project root, such as "models/crate.glb". Without ModelNode or ModelMesh the object draws every node of the model's default scene; package scenemodel loads it through a ModelResolver. Version 2.
+	// Model optionally names the model the object draws in 3D, a glTF 2.0 (.gltf or .glb), OBJ (.obj) or STL (.stl) file named by its slash-separated path from the project root, such as "models/crate.glb"; OBJ and STL files are converted to glTF on load (gltf.LoadModelFS). Without ModelNode or ModelMesh the object draws every node of the model's default scene; package scenemodel loads it through a ModelResolver. Version 2.
 	Model string `yaml:"model,omitempty"`
 	// ModelNode optionally names one node of Model, the first with that name in the file, which the object draws with its descendants in place of the whole model; the object's own transform replaces the node's. It requires Model and cannot be combined with ModelMesh. Version 2.
 	ModelNode string `yaml:"modelNode,omitempty"`

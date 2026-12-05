@@ -114,7 +114,7 @@ for action in bpy.data.actions:
 
 ## 从其他工具转换 FBX 与 OBJ
 
-来自 Maya、3ds Max、ZBrush、Mixamo 或素材商店的模型通常是 `.fbx` 或 `.obj`，经常带有**厘米单位**（放大了 `100×`）或 **Z-up 朝向**。推荐在资产准备阶段统一离线转换为 `.glb`，不要在游戏运行时解析 FBX 或 OBJ。
+来自 Maya、3ds Max、ZBrush、Mixamo 或素材商店的模型通常是 `.fbx` 或 `.obj`，经常带有**厘米单位**（放大了 `100×`）或 **Z-up 朝向**。条件允许时，发布前把它们转换为 `.glb`。场景文件可以直接加载 OBJ 和 STL，FBX 仍需转换。
 
 ### 无头 Blender CLI 批量转换
 

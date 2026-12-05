@@ -2824,7 +2824,7 @@
           ]
         },
         "model": {
-          "description": "Model optionally names the glTF 2.0 model the object draws in 3D, a .gltf or .glb file named by its slash-separated path from the project root, such as \"models/crate.glb\". Without ModelNode or ModelMesh the object draws every node of the model's default scene; package scenemodel loads it through a ModelResolver. Version 2.",
+          "description": "Model optionally names the model the object draws in 3D, a glTF 2.0 (.gltf or .glb), OBJ (.obj) or STL (.stl) file named by its slash-separated path from the project root, such as \"models/crate.glb\"; OBJ and STL files are converted to glTF on load (gltf.LoadModelFS). Without ModelNode or ModelMesh the object draws every node of the model's default scene; package scenemodel loads it through a ModelResolver. Version 2.",
           "type": "string"
         },
         "modelNode": {
