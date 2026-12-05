@@ -34,6 +34,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/assets` | Experimental | Async per-scene asset groups, `Manager`, reactive loading progress, `LoadingScreen`, subpackage hooks (no `net/http` dependency) |
 | `game/pkg/assets/remote` | Experimental | Remote loose assets (`remote.yaml`, quota-bounded `DirCache`/`MemoryCache`, `With`) and signed DLC packs (`DLCManager`, `Catalog`, HTTP Range resume) |
 | `game/pkg/resource` | Experimental | Shared YAML resources (materials, curves, gradients, clips, UI themes, physics materials) and `Library` |
+| `game/pkg/proctex` | Experimental | Checker, gradient and tileable noise base color textures from a material file's `procedural` spec, byte-identical on every platform |
 | `game/pkg/text` | Experimental | AngelCode BMFont bitmap fonts, 2D/3D MSDF/SDF fonts, `DrawPlatform`, rich text, Unicode UAX #14 line breaking (CJK kinsoku, SEA syllables), `Overrun`/ellipsis and `MaxLines` |
 | `game/pkg/particles` | Experimental | Seeded deterministic 2D `Emitter` and 3D `Emitter3D` + `GPUParticles3D` / `GPUMeshParticles3D` / `GPUParticleTrails3D` with shapes (points, mesh surface), velocity curves, 3D collision, attractors, curl turbulence, flipbooks, trails, sub-emitters, and versioned YAML definitions |
 | `game/pkg/pixelfx` | Experimental | Go port of pixelfx: painter, frames and light, simulation, rig and acts, effect registry, sprite sheet export, `View` |
