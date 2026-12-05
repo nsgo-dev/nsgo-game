@@ -255,6 +255,15 @@ type Track struct {
 	Lower string `yaml:"lower,omitempty"`
 	// End is the scene object ID of the end of an "ik" track's chain (the ankle or wrist), a direct child of Lower, which the track places on the goal; its own rotation is left alone (required on "ik" tracks, refused on others).
 	End string `yaml:"end,omitempty"`
+	// Chain is the ordered root-to-tip form of an IK chain. A three-entry chain
+	// is adapted to upper/lower/end by the current runtime; longer chains are
+	// reserved for the arbitrary-chain solver.
+	Chain []string `yaml:"chain,omitempty"`
+	// Solver selects the arbitrary-chain solver (fabrik or ccd). It is reserved
+	// until the multi-joint runtime is available.
+	Solver string `yaml:"solver,omitempty"`
+	Iterations int `yaml:"iterations,omitempty"`
+	Tolerance float64 `yaml:"tolerance,omitempty"`
 	// Group is the default mixer group for audio clips on a "sound" or "music" track (defaults to "sfx" for sound and "music" for music).
 	Group string `yaml:"group,omitempty"`
 	// Clips are the timed clips on this track, in non-decreasing start order. Omitted on "signal" tracks.
@@ -749,7 +758,7 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 		}
 	}
 
-	if tr.Kind != TrackIK && (tr.Upper != "" || tr.Lower != "" || tr.End != "") {
+	if tr.Kind != TrackIK && (tr.Upper != "" || tr.Lower != "" || tr.End != "" || len(tr.Chain) > 0 || tr.Solver != "" || tr.Iterations != 0 || tr.Tolerance != 0) {
 		field := "upper"
 		if tr.Upper == "" {
 			field = "lower"
@@ -1401,6 +1410,37 @@ func checkControlClip(cPath, prefix string, cl *Clip) error {
 // checkIKTrack checks an ik track's chain fields: upper, lower and end are set, non-blank and distinct, the track names no target of its own, and the cutscene is not a 2D one. Whether they exist and form a parent chain depends on the scene, which NewTimelinePlayer and game check check.
 func checkIKTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 	tPath := loaderr.Path("tracks", ti)
+	if len(tr.Chain) > 0 {
+		if len(tr.Chain) < 3 {
+			return loaderr.Errorf(loaderr.Join(tPath, "chain"), "name at least three scene objects from root to tip", "cutscene: track %d (ik): chain must contain at least three joints", ti)
+		}
+		for i, id := range tr.Chain {
+			if strings.TrimSpace(id) == "" {
+				return loaderr.Errorf(loaderr.Join(tPath, "chain", i), "set each chain entry to a scene object id", "cutscene: track %d (ik): chain entry %d is blank", ti, i)
+			}
+			for j := 0; j < i; j++ {
+				if tr.Chain[j] == id {
+					return loaderr.Errorf(loaderr.Join(tPath, "chain", i), "name distinct scene objects in chain", "cutscene: track %d (ik): chain entry %q is repeated", ti, id)
+				}
+			}
+		}
+		if tr.Upper != "" || tr.Lower != "" || tr.End != "" {
+			return loaderr.Errorf(loaderr.Join(tPath, "chain"), "use chain instead of upper, lower and end", "cutscene: track %d (ik): chain cannot be combined with upper, lower or end", ti)
+		}
+		if tr.Solver != "" && tr.Solver != "fabrik" && tr.Solver != "ccd" {
+			return loaderr.Errorf(loaderr.Join(tPath, "solver"), "set solver to fabrik or ccd", "cutscene: track %d (ik): unknown solver %q", ti, tr.Solver)
+		}
+		if tr.Iterations < 0 || tr.Iterations > 64 {
+			return loaderr.Errorf(loaderr.Join(tPath, "iterations"), "set iterations between 1 and 64", "cutscene: track %d (ik): iterations out of range", ti)
+		}
+		if tr.Tolerance < 0 || math.IsNaN(tr.Tolerance) || math.IsInf(tr.Tolerance, 0) {
+			return loaderr.Errorf(loaderr.Join(tPath, "tolerance"), "set tolerance to a finite non-negative distance", "cutscene: track %d (ik): invalid tolerance", ti)
+		}
+		if len(tr.Chain) != 3 {
+			return loaderr.Errorf(loaderr.Join(tPath, "chain"), "use exactly three joints until arbitrary-chain IK support lands", "cutscene: track %d (ik): chains longer than three joints are not supported yet", ti)
+		}
+		tr.Upper, tr.Lower, tr.End = tr.Chain[0], tr.Chain[1], tr.Chain[2]
+	}
 	if tr.Target != "" {
 		return loaderr.Errorf(loaderr.Join(tPath, "target"), "name the goal on each ik clip's target or targetPos, and the chain with upper, lower and end", "cutscene: track %d (ik): target is not valid on ik tracks", ti)
 	}

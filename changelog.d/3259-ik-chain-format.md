@@ -1,0 +1,1 @@
+- cutscene: accept and validate three-joint `ik.chain` declarations, adapting them to the existing two-bone solver; longer chains report a clear follow-up error.
