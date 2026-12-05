@@ -121,11 +121,15 @@ postfx.View{
 
 ## 镜头畸变
 
-`LensDistortionEffect()` 以画面中心为基准应用径向 Brown–Conrady 畸变。`K1` 和 `K2` 分别是二次和四次径向系数，`Scale` 放大采样画面，让桶形畸变的边缘留在画面内。三个 uniform 都未设置时保持原样，`Scale` 的默认值为 1。正系数把采样点拉向边缘，负系数把采样点推向中心。输入画面以外的采样点透明，效果自带 `Reference`，可用于无头渲染。
+`LensDistortionEffect()` 以画面中心为基准应用径向 Brown–Conrady 畸变，半径以画面半对角线为单位。
+
+- `K1` 和 `K2` 分别是二次和四次径向系数，默认为 0。正值产生桶形畸变，从更靠外的位置采样，使画面向外鼓起、四角变为透明；负值产生枕形畸变。NaN 视为 0，超出 -16 到 16 的值会被截断。
+- `Scale` 缩放采样画面，默认为 1。大于 1 时放大，可隐藏桶形畸变留下的透明四角：设为 `1 + K1 + K2` 即可让四角留在画面内。小于 1 时缩小。0 及以下或 NaN 视为 1，超出 1/16 到 16 的值会被截断。
+- 三个 uniform 都未设置时保持原样。输入画面以外的采样点透明，效果自带 `Reference`，可用于无头渲染。
 
 ```go
 post := postfx.MustCompile(postfx.LensDistortionEffect())
-postfx.View{Chain: post, Frame: src, Uniforms: []core.Uniforms{{"K1": 0.08, "K2": 0.02, "Scale": 0.94}}}
+postfx.View{Chain: post, Frame: src, Uniforms: []core.Uniforms{{"K1": 0.08, "K2": 0.02, "Scale": 1.1}}}
 ```
 
 ## 暗角、闪屏与震屏

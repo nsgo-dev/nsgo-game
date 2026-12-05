@@ -121,11 +121,15 @@ postfx.View{
 
 ## Lens distortion
 
-`LensDistortionEffect()` applies radial Brown-Conrady distortion around the frame center. `K1` and `K2` are the quadratic and quartic coefficients, and `Scale` zooms the sampled image so a barrel-distorted edge can stay inside the frame. Leaving all three uniforms out gives the identity transform, with `Scale` defaulting to 1. Positive coefficients pull samples toward the edges, while negative coefficients push them inward. Samples outside the input frame are transparent, and the effect carries a `Reference` for headless rendering.
+`LensDistortionEffect()` applies radial Brown-Conrady distortion around the frame center, with the radius measured in half-diagonals of the frame.
+
+- `K1` and `K2` are the quadratic and quartic coefficients, 0 by default. Positive values give barrel distortion, pulling samples from farther out so the image bulges and the corners turn transparent; negative values give pincushion distortion. NaN acts as 0, and values outside -16 to 16 are clamped.
+- `Scale` zooms the sampled image, 1 by default. Above 1 zooms in, which hides the transparent corners barrel distortion leaves: set it to `1 + K1 + K2` to keep the corners inside the frame. Below 1 zooms out. 0 or less, or NaN, acts as 1, and values outside 1/16 to 16 are clamped.
+- Leaving all three uniforms out gives the identity transform. Samples outside the input frame are transparent, and the effect carries a `Reference` for headless rendering.
 
 ```go
 post := postfx.MustCompile(postfx.LensDistortionEffect())
-postfx.View{Chain: post, Frame: src, Uniforms: []core.Uniforms{{"K1": 0.08, "K2": 0.02, "Scale": 0.94}}}
+postfx.View{Chain: post, Frame: src, Uniforms: []core.Uniforms{{"K1": 0.08, "K2": 0.02, "Scale": 1.1}}}
 ```
 
 ## Vignette, flash and shake
