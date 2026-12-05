@@ -189,14 +189,16 @@ func TestMaterialFromFileCarriesUVTransform(t *testing.T) {
 		name string
 		uv   resource.UVSettings
 		want render3d.UVTransform
+		tri  bool
 	}{
-		{"unset", resource.UVSettings{}, render3d.UVTransform{}},
-		{"scale and offset", resource.UVSettings{Scale: [2]float32{10, 4}, Offset: [2]float32{0.25, -0.5}}, render3d.UVTransform{Scale: [2]float32{10, 4}, Offset: [2]float32{0.25, -0.5}}},
-		{"offset only", resource.UVSettings{Offset: [2]float32{0.5, 0.25}}, render3d.UVTransform{Scale: [2]float32{1, 1}, Offset: [2]float32{0.5, 0.25}}},
+		{"unset", resource.UVSettings{}, render3d.UVTransform{}, false},
+		{"scale and offset", resource.UVSettings{Scale: [2]float32{10, 4}, Offset: [2]float32{0.25, -0.5}}, render3d.UVTransform{Scale: [2]float32{10, 4}, Offset: [2]float32{0.25, -0.5}}, false},
+		{"offset only", resource.UVSettings{Offset: [2]float32{0.5, 0.25}}, render3d.UVTransform{Scale: [2]float32{1, 1}, Offset: [2]float32{0.5, 0.25}}, false},
+		{"triplanar", resource.UVSettings{Triplanar: true}, render3d.UVTransform{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := scenemodel.MaterialFromFile(&resource.Material{UV: tc.uv})
-			if m.UVTransform != tc.want {
+			if m.UVTransform != tc.want || m.Triplanar != tc.tri {
 				t.Errorf("UVTransform = %+v, want %+v", m.UVTransform, tc.want)
 			}
 			if tc.uv.Scale == [2]float32{} && m.UVTransform.Normalized().Scale != [2]float32{1, 1} {
