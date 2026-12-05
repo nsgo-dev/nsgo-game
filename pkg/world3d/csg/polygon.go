@@ -96,33 +96,48 @@ type Polygon struct {
 	Joined bool
 }
 
-// Tube describes a round cross-section swept along a 3D curve.
+// Tube describes a round cross-section swept along a 3D curve into a closed Solid: a pipe, cable or rope. It sweeps a regular polygon of Segments sides with the same frames as Polygon in PolygonPath mode, but gives each side vertex the radial normal of its frame, so the side is smooth-shaded instead of faceted.
 type Tube struct {
+	// Path is the 3D curve the tube follows.
 	Path math3d.Curve3D
+	// Radius is the cross-section's radius; must be finite and positive.
 	Radius float32
+	// Segments is the number of sides around the circumference (<= 0 picks 24, clamped to [3, 128]).
 	Segments int
+	// Interval is the arc-length spacing between cross-sections (<= 0 picks a default).
 	Interval float32
+	// Rotation controls the cross-section's orientation along Path (default PathRotationPath).
 	Rotation PathRotation
+	// Joined connects the last cross-section back to the first without end caps.
 	Joined bool
 }
 
-// Build constructs a closed tube solid. Segments <= 0 uses the default round tessellation.
+// Build constructs a closed Solid from t: the side, plus a flat disc cap at each end unless Joined. The side's U runs around the circumference in [0, 1] and its V along the arc length in [0, 1].
 func (t Tube) Build() (*Solid, error) {
 	if !isFinite32(t.Radius) || t.Radius <= 0 {
 		return nil, fmt.Errorf("%w: tube radius %v must be finite and positive", ErrInvalidInput, t.Radius)
 	}
 	seg := clampSegments(t.Segments, defaultRoundSegments)
-	pts := make([]math3d.Vec2, seg)
+	ring := make([]math3d.Vec2, seg)
 	for i := range seg {
 		a := 2 * math.Pi * float64(i) / float64(seg)
-		pts[i] = math3d.Vec2{X: t.Radius * float32(math.Cos(a)), Y: t.Radius * float32(math.Sin(a))}
+		ring[i] = math3d.Vec2{X: t.Radius * float32(math.Cos(a)), Y: t.Radius * float32(math.Sin(a))}
 	}
-	return Polygon{Points: pts, Mode: PolygonPath, Path: t.Path, Interval: t.Interval, Rotation: t.Rotation, Joined: t.Joined}.Build()
-}
-
-// Tube creates a round cross-section swept along curve.
-func TubeSolid(curve math3d.Curve3D, radius float32, segments int, interval float32, rotation PathRotation, joined bool) (*Solid, error) {
-	return Tube{Path: curve, Radius: radius, Segments: segments, Interval: interval, Rotation: rotation, Joined: joined}.Build()
+	pts, err := normalizePolygon(ring, PolygonPath)
+	if err != nil {
+		return nil, err
+	}
+	tris, err := triangulate2D(pts)
+	if err != nil {
+		return nil, err
+	}
+	// The ring is centred on the origin, so each point's direction is its radial normal in the cross-section's plane.
+	radial := make([]v2, len(pts))
+	for i, p := range pts {
+		l := math.Hypot(p.x, p.y)
+		radial[i] = v2{p.x / l, p.y / l}
+	}
+	return extrudePath(pts, tris, t.Path, t.Interval, t.Rotation, t.Joined, radial)
 }
 
 // Build constructs a closed Solid from p.
@@ -141,7 +156,7 @@ func (p Polygon) Build() (*Solid, error) {
 	case PolygonSpin:
 		return extrudeSpin(pts, tris, p.SpinDegrees, p.SpinSides)
 	case PolygonPath:
-		return extrudePath(pts, tris, p.Path, p.Interval, p.Rotation, p.Joined)
+		return extrudePath(pts, tris, p.Path, p.Interval, p.Rotation, p.Joined, nil)
 	default:
 		return nil, fmt.Errorf("%w: unsupported polygon mode %d", ErrInvalidInput, int(p.Mode))
 	}
@@ -492,7 +507,8 @@ type sweepFrame struct {
 	dist  float64
 }
 
-func extrudePath(pts []v2, tris [][3]int, curve math3d.Curve3D, interval float32, rotation PathRotation, joined bool) (*Solid, error) {
+// extrudePath sweeps the CCW outline pts (triangulated by tris for the caps) along curve. With radial nil, each side quad gets its edge's outward normal; otherwise radial[i] is point i's normal in the cross-section's XY plane, mapped through each frame, which shades a round outline smoothly.
+func extrudePath(pts []v2, tris [][3]int, curve math3d.Curve3D, interval float32, rotation PathRotation, joined bool, radial []v2) (*Solid, error) {
 	if curve == nil {
 		return nil, fmt.Errorf("%w: polygon path mode requires a non-nil Path", ErrInvalidInput)
 	}
@@ -646,10 +662,15 @@ func extrudePath(pts []v2, tris [][3]int, curve math3d.Curve3D, interval float32
 				n0 = n0.neg()
 				n1 = n1.neg()
 			}
-			va := vertex{pos: mapPoint(pi, f0), nrm: n0, uv: v2{perim[i], v0t}}
-			vb := vertex{pos: mapPoint(pi, f1), nrm: n1, uv: v2{perim[i], v1t}}
-			vc := vertex{pos: mapPoint(pj, f1), nrm: n1, uv: v2{perim[i+1], v1t}}
-			vd := vertex{pos: mapPoint(pj, f0), nrm: n0, uv: v2{perim[i+1], v0t}}
+			na0, nb1, nc1, nd0 := n0, n1, n1, n0
+			if radial != nil {
+				na0, nd0 = radialNormal(radial[i], f0), radialNormal(radial[j], f0)
+				nb1, nc1 = radialNormal(radial[i], f1), radialNormal(radial[j], f1)
+			}
+			va := vertex{pos: mapPoint(pi, f0), nrm: na0, uv: v2{perim[i], v0t}}
+			vb := vertex{pos: mapPoint(pi, f1), nrm: nb1, uv: v2{perim[i], v1t}}
+			vc := vertex{pos: mapPoint(pj, f1), nrm: nc1, uv: v2{perim[i+1], v1t}}
+			vd := vertex{pos: mapPoint(pj, f0), nrm: nd0, uv: v2{perim[i+1], v0t}}
 			if flipWinding {
 				if p, ok := newPoly([]vertex{va, vc, vb}, 0); ok {
 					polys = append(polys, p)
@@ -710,4 +731,12 @@ func extrudePath(pts []v2, tris [][3]int, curve math3d.Curve3D, interval float32
 	}
 
 	return &Solid{polys: polys}, nil
+}
+
+// radialNormal maps the cross-section direction d through frame f's right and up axes.
+func radialNormal(d v2, f sweepFrame) v3 {
+	if n, ok := f.right.scale(d.x).add(f.up.scale(d.y)).norm(); ok {
+		return n
+	}
+	return f.right
 }
