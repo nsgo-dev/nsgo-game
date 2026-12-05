@@ -1,0 +1,1 @@
+- Import sidecars now accept `model.lods[].ratio` and optional `maxError` for generated model LOD levels, with validation for ordering and incompatible geometry targets.

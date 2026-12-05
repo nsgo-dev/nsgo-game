@@ -583,6 +583,10 @@ type ModelLOD struct {
 	Node string `yaml:"node,omitempty"`
 	// Mesh optionally names a mesh inside the model (this file, or Model when set) providing this level's geometry; cannot be combined with Node.
 	Mesh string `yaml:"mesh,omitempty"`
+	// Ratio requests a generated level by simplifying the preceding/base geometry to this triangle fraction; it cannot be combined with Model, Node or Mesh.
+	Ratio float32 `yaml:"ratio,omitempty" schema:"exclusiveMinimum=0,maximum=1"`
+	// MaxError optionally bounds the object-space error for generated geometry.
+	MaxError float32 `yaml:"maxError,omitempty" schema:"minimum=0"`
 	// MinScreenRatio is the minimum projected viewport-height fraction in [0, 1] at which this level is drawn (render3d.LODLevel.MinScreenRatio). Levels must strictly decrease in MinScreenRatio; 0 marks an unbounded coarsest fallback.
 	MinScreenRatio float32 `yaml:"minScreenRatio,omitempty" schema:"minimum=0,maximum=1"`
 	// MaxDistance is an optional maximum camera distance in world units at which this level is drawn (render3d.LODLevel.MaxDistance); 0 disables distance-based switching for this level.
@@ -1079,6 +1083,20 @@ func (m *Model) validate() error {
 				return loaderr.Errorf(lPath+".model", "point model to a .gltf or .glb file", "importsettings: model: lods[%d]: model %q must be a glTF file ending in .gltf or .glb", i, lv.Model)
 			}
 		}
+		if math.IsNaN(float64(lv.Ratio)) || math.IsInf(float64(lv.Ratio), 0) || lv.Ratio < 0 || lv.Ratio >= 1 {
+			if lv.Ratio != 0 || math.IsNaN(float64(lv.Ratio)) || math.IsInf(float64(lv.Ratio), 0) {
+				return loaderr.Errorf(lPath+".ratio", "set ratio to a finite number greater than 0 and less than 1", "importsettings: model: lods[%d]: ratio %v must be finite and in (0, 1)", i, lv.Ratio)
+			}
+		}
+		if math.IsNaN(float64(lv.MaxError)) || math.IsInf(float64(lv.MaxError), 0) || lv.MaxError < 0 {
+			return loaderr.Errorf(lPath+".maxError", "set maxError to 0 or a finite non-negative error", "importsettings: model: lods[%d]: maxError %v must be finite and non-negative", i, lv.MaxError)
+		}
+		if lv.Ratio > 0 && (lv.Model != "" || lv.Node != "" || lv.Mesh != "") {
+			return loaderr.Errorf(lPath+".ratio", "remove model, node or mesh when generating an LOD", "importsettings: model: lods[%d]: ratio may not be combined with model, node or mesh", i)
+		}
+		if lv.MaxError > 0 && lv.Ratio == 0 {
+			return loaderr.Errorf(lPath+".maxError", "set ratio when using maxError", "importsettings: model: lods[%d]: maxError requires ratio", i)
+		}
 		if lv.Node != "" && lv.Mesh != "" {
 			return loaderr.Errorf(lPath, "set either node or mesh on the LOD entry, not both", "importsettings: model: lods[%d]: node %q and mesh %q may not both be set", i, lv.Node, lv.Mesh)
 		}
@@ -1093,6 +1111,9 @@ func (m *Model) validate() error {
 		}
 		if i > 0 {
 			prev := m.LODs[i-1]
+			if prev.Ratio > 0 && lv.Ratio > 0 && lv.Ratio >= prev.Ratio {
+				return loaderr.Errorf(lPath+".ratio", fmt.Sprintf("order generated LOD levels from finest to coarsest so ratio is less than %v", prev.Ratio), "importsettings: model: lods[%d]: ratio %v must be less than lods[%d] (%v)", i, lv.Ratio, i-1, prev.Ratio)
+			}
 			if prev.MinScreenRatio > 0 && lv.MinScreenRatio > 0 && lv.MinScreenRatio >= prev.MinScreenRatio {
 				return loaderr.Errorf(lPath+".minScreenRatio", fmt.Sprintf("order LOD levels from finest to coarsest so minScreenRatio is less than %v", prev.MinScreenRatio), "importsettings: model: lods[%d]: minScreenRatio %v must be less than lods[%d] (%v)", i, lv.MinScreenRatio, i-1, prev.MinScreenRatio)
 			}

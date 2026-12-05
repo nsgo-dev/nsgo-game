@@ -592,6 +592,18 @@
           "description": "Mesh optionally names a mesh inside the model (this file, or Model when set) providing this level's geometry; cannot be combined with Node.",
           "type": "string"
         },
+        "ratio": {
+          "description": "Ratio requests a generated level by simplifying the base geometry to this triangle fraction in (0, 1).",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "maxError": {
+          "description": "MaxError optionally bounds object-space error for generated geometry.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
         "minScreenRatio": {
           "description": "MinScreenRatio is the minimum projected viewport-height fraction in [0, 1] at which this level is drawn (render3d.LODLevel.MinScreenRatio). Levels must strictly decrease in MinScreenRatio; 0 marks an unbounded coarsest fallback.",
           "type": "number",
