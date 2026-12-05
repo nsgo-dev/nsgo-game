@@ -1732,9 +1732,7 @@ func (s *sceneCheck) particlesRef(ref *sceneformat.ParticlesRef, steps ...string
 	s.checkParticleFramesOn(s.path, atlasLine, ref.File, ref.Atlas, atlas, *cfg)
 }
 
-// particles3DRef checks that an object's 3D particle emitter file exists and parses.
-// The diagnostic points at the scene field so a malformed resource is actionable
-// from the scene that references it.
+// particles3DRef checks that an object's 3D particle emitter file exists and parses. The diagnostic points at the scene field so a malformed resource is actionable from the scene that references it.
 func (s *sceneCheck) particles3DRef(ref *sceneformat.Particles3DRef, steps ...string) {
 	if ref == nil || ref.File == "" {
 		return
