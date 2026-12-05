@@ -176,12 +176,15 @@ func (p *TimelinePlayer) restoreObjectSnapshot(id string) {
 	if snap == nil {
 		return
 	}
-	if o == nil {
-		if snap.camera != nil {
-			if c := p.cameras3D[id]; c != nil {
-				c.Doc = *snap.camera.Clone()
-			}
+	if snap.camera != nil {
+		if o != nil && o.Camera != nil {
+			*o.Camera = *snap.camera.Clone()
 		}
+		if c := p.cameras3D[id]; c != nil {
+			c.Doc = *snap.camera.Clone()
+		}
+	}
+	if o == nil {
 		return
 	}
 	o.X = snap.x
@@ -213,12 +216,6 @@ func (p *TimelinePlayer) restoreObjectSnapshot(id string) {
 			for k, v := range fields {
 				cm[k] = v
 			}
-		}
-	}
-	if snap.camera != nil {
-		o.Camera = snap.camera.Clone()
-		if c := p.cameras3D[id]; c != nil {
-			c.Doc = *snap.camera.Clone()
 		}
 	}
 	if bo := p.builtObjects[id]; bo != nil {
@@ -417,11 +414,13 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 						}
 						continue
 					}
-					if strings.HasPrefix(atr.Property, "camera.") {
+					if hasScene && strings.HasPrefix(atr.Property, "camera.") {
 						if err := p.validateCameraAnimation(objID, atr, ti, ci, ai); err != nil {
 							return err
 						}
-						p.hasCameraAnimation = true
+						if objID == p.baseCam3DID && oCameraDoc(p, objID) != nil {
+							p.baseCam3DAnimated = true
+						}
 					}
 					if comp, field, isComp := strings.Cut(atr.Property, "."); isComp && atr.Property != "sprite.frame" {
 						p.snapshotComponentField(objID, comp, field)
@@ -1028,42 +1027,41 @@ func lightTrackProblem(o *sceneformat.ObjectDoc, tr *resource.Track) string {
 	return ""
 }
 
+// validateCameraAnimation checks a camera.* animation track against the object it keys. An object with a typed 3D camera accepts camera.fov, camera.orthoHeight, camera.near and camera.far within their projection's ranges; an object with only a component map named camera keeps the generic component behavior.
 func (p *TimelinePlayer) validateCameraAnimation(id string, tr *resource.Track, ti, ci, ai int) error {
+	propPath := loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "property")
 	cam := oCameraDoc(p, id)
 	if cam == nil {
 		if o := p.docObjects[id]; o != nil {
-			if cm, ok := o.Components["camera"].(map[string]any); ok {
-				if _, exists := cm[strings.TrimPrefix(tr.Property, "camera.")]; exists {
-					return nil
-				}
+			if _, ok := o.Components["camera"].(map[string]any); ok {
+				return nil
 			}
 		}
-		return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "property"), fmt.Sprintf("cutscene: animation track camera property %q requires a 3D camera", tr.Property))
+		return timelineFieldError(propPath, fmt.Sprintf("cutscene: animation track property %q targets object %q, which has no 3D camera; fix: give %q a camera section or key a property it has", tr.Property, id, id))
 	}
 	field := strings.TrimPrefix(tr.Property, "camera.")
-	valid := field == "fov" || field == "orthoHeight" || field == "near" || field == "far"
-	if !valid {
-		return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "property"), fmt.Sprintf("cutscene: unsupported camera animation property %q (want camera.fov, camera.orthoHeight, camera.near or camera.far)", tr.Property))
+	if field != "fov" && field != "orthoHeight" && field != "near" && field != "far" {
+		return timelineFieldError(propPath, fmt.Sprintf("cutscene: unsupported camera animation property %q; fix: use camera.fov, camera.orthoHeight, camera.near or camera.far", tr.Property))
 	}
-	if field == "fov" && cam.EffectiveProjection() == sceneformat.ProjectionOrthographic {
-		return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "property"), "cutscene: camera.fov requires a perspective camera")
+	ortho := cam.EffectiveProjection() == sceneformat.ProjectionOrthographic
+	if field == "fov" && ortho {
+		return timelineFieldError(propPath, fmt.Sprintf("cutscene: camera.fov keys orthographic camera %q; fix: key camera.orthoHeight or make the camera perspective", id))
 	}
-	if field == "orthoHeight" && cam.EffectiveProjection() != sceneformat.ProjectionOrthographic {
-		return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "property"), "cutscene: camera.orthoHeight requires an orthographic camera")
+	if field == "orthoHeight" && !ortho {
+		return timelineFieldError(propPath, fmt.Sprintf("cutscene: camera.orthoHeight keys perspective camera %q; fix: key camera.fov or make the camera orthographic", id))
 	}
 	for ki, key := range tr.Keys {
-		v := key.Value
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value"), "cutscene: camera animation values must be finite")
-		}
-		if field == "fov" && (v <= 0 || v >= 180) {
-			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value"), "cutscene: camera.fov animation values must be in (0, 180)")
-		}
-		if field == "orthoHeight" && v <= 0 {
-			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value"), "cutscene: camera.orthoHeight animation values must be positive")
-		}
-		if field == "near" && cam.EffectiveProjection() == sceneformat.ProjectionPerspective && v <= 0 {
-			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value"), "cutscene: camera.near animation values must be positive")
+		valuePath := loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "keys", ki, "value")
+		v := float64(key.Value)
+		switch {
+		case math.IsNaN(v) || math.IsInf(v, 0):
+			return timelineFieldError(valuePath, fmt.Sprintf("cutscene: %s key value %v is not finite; fix: use a finite number", tr.Property, v))
+		case field == "fov" && (v <= 0 || v >= 180):
+			return timelineFieldError(valuePath, fmt.Sprintf("cutscene: camera.fov key value %v is outside (0, 180); fix: use a field of view in degrees between 0 and 180", v))
+		case field == "orthoHeight" && v <= 0:
+			return timelineFieldError(valuePath, fmt.Sprintf("cutscene: camera.orthoHeight key value %v is not positive; fix: use a height above 0", v))
+		case field == "near" && !ortho && v <= 0:
+			return timelineFieldError(valuePath, fmt.Sprintf("cutscene: camera.near key value %v is not positive on a perspective camera; fix: use a near plane above 0", v))
 		}
 	}
 	return nil
@@ -1111,7 +1109,7 @@ func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight
 			v = max(v, 0.001)
 		}
 		cam.Near = &v
-		if cam.Far != nil && *cam.Far <= v {
+		if cam.EffectiveFar() <= v {
 			far := v + 0.001
 			cam.Far = &far
 		}

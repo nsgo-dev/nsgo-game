@@ -156,27 +156,30 @@ type TimelinePlayer struct {
 	poseGen uint64
 
 	// 3D mode state (populated when running against a 3D scene or 3D actions).
-	mode3D             bool
-	nodes3D            map[string]*scene3d.Node
-	initNodes3D        map[string]math3d.Transform
-	initVisible3D      map[string]bool
-	initDoc3D          map[string]docPose3D
-	initActors3D       map[string]actorPose3D
-	curActors3D        map[string]actorPose3D
-	initAnimStates     map[string]string
-	paths3D            map[string]*path3DCurve
-	cameras3D          map[string]*scenemodel.Camera
-	lights3D           map[string]*scenemodel.Light
-	docParents         map[string]*sceneformat.ObjectDoc
-	initCam3D          scene3d.Camera
-	curCam3D           scene3d.Camera
-	hadCam3D           bool
-	hasCam3DPose       bool
-	hasCameraAnimation bool
-	aspect3D           float32
-	near3D             float32
-	far3D              float32
-	dirVCam            *camera.VirtualCamera
+	mode3D         bool
+	nodes3D        map[string]*scene3d.Node
+	initNodes3D    map[string]math3d.Transform
+	initVisible3D  map[string]bool
+	initDoc3D      map[string]docPose3D
+	initActors3D   map[string]actorPose3D
+	curActors3D    map[string]actorPose3D
+	initAnimStates map[string]string
+	paths3D        map[string]*path3DCurve
+	cameras3D      map[string]*scenemodel.Camera
+	lights3D       map[string]*scenemodel.Light
+	docParents     map[string]*sceneformat.ObjectDoc
+	initCam3D      scene3d.Camera
+	curCam3D       scene3d.Camera
+	hadCam3D       bool
+	hasCam3DPose   bool
+	aspect3D       float32
+	near3D         float32
+	far3D          float32
+	dirVCam        *camera.VirtualCamera
+
+	// baseCam3DID is the scene camera object initCam3D was taken from, empty for GameplayCamera or no scene camera; baseCam3DAnimated reports that a camera.* animation curve keys its lens.
+	baseCam3DID       string
+	baseCam3DAnimated bool
 }
 
 // TimelineFieldError identifies the timeline field that caused a scene-target

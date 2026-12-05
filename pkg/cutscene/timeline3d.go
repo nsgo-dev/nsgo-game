@@ -462,14 +462,16 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 		p.initCam3D = s3.GameplayCamera()
 		p.hadCam3D = true
 	} else if s3 != nil && s3.Built != nil {
-		if cam, ok := s3.Built.ActiveCamera(p.aspect3D); ok {
-			p.initCam3D = *cam
+		if c, ok := s3.Built.ActiveCameraObject(); ok {
+			p.initCam3D = *c.SceneCamera(p.aspect3D)
 			p.hadCam3D = true
+			p.baseCam3DID = c.Object
 		}
 	} else if doc3D != nil {
-		if cam, ok := p.activeDocCamera3D(doc3D); ok {
-			p.initCam3D = cam
+		if o := activeDocCameraObject(doc3D); o != nil {
+			p.initCam3D = p.camera3DFromDoc(o)
 			p.hadCam3D = true
+			p.baseCam3DID = o.ID
 		}
 	}
 	p.curCam3D = p.initCam3D
@@ -667,7 +669,8 @@ func (p *TimelinePlayer) docWorldTransform3D(id string) math3d.Transform {
 	return world
 }
 
-func (p *TimelinePlayer) activeDocCamera3D(doc *sceneformat.SceneDoc) (scene3d.Camera, bool) {
+// activeDocCameraObject returns the object whose 3D camera doc is current, or the first camera object when none is current, or nil when doc has no 3D camera.
+func activeDocCameraObject(doc *sceneformat.SceneDoc) *sceneformat.ObjectDoc {
 	var first *sceneformat.ObjectDoc
 	var current *sceneformat.ObjectDoc
 	for li := range doc.Layers {
@@ -683,14 +686,10 @@ func (p *TimelinePlayer) activeDocCamera3D(doc *sceneformat.SceneDoc) (scene3d.C
 			return true
 		})
 	}
-	chosen := current
-	if chosen == nil {
-		chosen = first
+	if current != nil {
+		return current
 	}
-	if chosen == nil {
-		return scene3d.Camera{}, false
-	}
-	return p.camera3DFromDoc(chosen), true
+	return first
 }
 
 func (p *TimelinePlayer) camera3DFromDoc(o *sceneformat.ObjectDoc) scene3d.Camera {
@@ -767,7 +766,7 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 	p.evalSplineIK(at)
 
 	// 3. Evaluate 3D camera tracks and optional BlendOut.
-	if len(p.camTracks) > 0 || p.hasCameraAnimation || (p.c.BlendOut > 0 && p.hadCam3D) {
+	if len(p.camTracks) > 0 || p.baseCam3DAnimated || (p.c.BlendOut > 0 && p.hadCam3D) {
 		cam := p.evalCamera3D(at)
 		p.curCam3D = cam
 		p.hasCam3DPose = true
@@ -1004,10 +1003,8 @@ func (p *TimelinePlayer) defaultProjection3D(base scene3d.Projection, fovDeg *fl
 
 func (p *TimelinePlayer) evalCamera3D(at time.Duration) scene3d.Camera {
 	cam := p.initCam3D
-	if p.hasCameraAnimation {
-		if active, ok := p.activeSceneCamera3D(); ok {
-			cam = active
-		}
+	if p.baseCam3DAnimated {
+		cam.Projection = p.baseCam3DProjection()
 	}
 	for _, tr := range p.camTracks {
 		for i := range tr.Clips {
@@ -1198,36 +1195,12 @@ func sampleShake(cl *Clip, local time.Duration, scale float64) (pos, rot math3d.
 	return camera.SampleImpulse(profile, cl.ShakeSeed, sec, strength-decay*sec, scale*envelope)
 }
 
-func (p *TimelinePlayer) activeSceneCamera3D() (scene3d.Camera, bool) {
-	if s3 := p.target.Scene3D; s3 != nil && s3.Built != nil {
-		var first, current *scenemodel.Camera
-		for _, c := range s3.Built.Cameras {
-			if c == nil {
-				continue
-			}
-			if first == nil {
-				first = c
-			}
-			if c.Doc.Current && current == nil {
-				current = c
-			}
-		}
-		if current == nil {
-			current = first
-		}
-		if current != nil {
-			if cam := current.SceneCamera(p.aspect3D); cam != nil {
-				return *cam, true
-			}
-		}
+// baseCam3DProjection rebuilds the projection of the scene camera initCam3D was taken from, so camera.* animation curves on that camera reach the timeline's camera while its pose stays at initCam3D.
+func (p *TimelinePlayer) baseCam3DProjection() scene3d.Projection {
+	if c := p.cameras3D[p.baseCam3DID]; c != nil {
+		return c.SceneCamera(p.aspect3D).Projection
 	}
-	if p.target.Doc != nil {
-		return p.activeDocCamera3D(p.target.Doc)
-	}
-	if s3 := p.target.Scene3D; s3 != nil && s3.Doc != nil {
-		return p.activeDocCamera3D(s3.Doc)
-	}
-	return scene3d.Camera{}, false
+	return p.camera3DFromDoc(p.docObjects[p.baseCam3DID]).Projection
 }
 
 func (p *TimelinePlayer) reset3D() {
@@ -1286,9 +1259,14 @@ func (p *TimelinePlayer) trackObject3D(id string) {
 	if o != nil && p.initObjects[id] == nil {
 		p.initObjects[id] = snapshotObjectDoc(o)
 	}
-	if p.initObjects[id] == nil {
-		if c := p.cameras3D[id]; c != nil {
-			p.initObjects[id] = &objectSnapshot{camera: c.Doc.Clone()}
+	if c := p.cameras3D[id]; c != nil {
+		snap := p.initObjects[id]
+		if snap == nil {
+			snap = &objectSnapshot{}
+			p.initObjects[id] = snap
+		}
+		if snap.camera == nil {
+			snap.camera = c.Doc.Clone()
 		}
 	}
 }
