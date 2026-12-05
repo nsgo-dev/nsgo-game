@@ -1,6 +1,9 @@
 package scenemodel_test
 
 import (
+	"math"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
@@ -42,5 +45,112 @@ func TestModelCamerasBecomeBuiltCameras(t *testing.T) {
 	active, ok := built.ActiveCameraObject()
 	if !ok || active.Object != "room/ShotCam" {
 		t.Fatalf("ActiveCameraObject = %v, %v", active, ok)
+	}
+}
+
+func cameraNode(name string, cam int) gltf.Node {
+	return gltf.Node{Name: name, Camera: cam, Parent: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()}
+}
+
+func buildModelScene(t *testing.T, doc *gltf.Document, objects ...sceneformat.ObjectDoc) (*scenemodel.Built, error) {
+	t.Helper()
+	resolver := &mapModelResolver{models: map[string]*gltf.Document{"room.glb": doc}}
+	scene := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: objects}}}
+	return scenemodel.Build(scene, scene3d.NewScene().Root(), resolver)
+}
+
+func TestModelCamerasDuplicateNamesAndModelNode(t *testing.T) {
+	rig := cameraNode("Rig", -1)
+	rig.Children = []int{3}
+	inner := cameraNode("Inner", 0)
+	inner.Parent = 2
+	doc := &gltf.Document{
+		Scene:   0,
+		Scenes:  []gltf.Scene{{Roots: []int{0, 1, 2}}},
+		Nodes:   []gltf.Node{cameraNode("Dup", 0), cameraNode("Dup", 0), rig, inner},
+		Cameras: []gltf.Camera{{Type: gltf.CameraPerspective, YFOV: 1, ZNear: 0.1, ZFar: 100}},
+	}
+	built, err := buildModelScene(t, doc, sceneformat.ObjectDoc{ID: "room", Model: "room.glb"}, sceneformat.ObjectDoc{ID: "sub", Model: "room.glb", ModelNode: "Rig"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	var got []string
+	for _, c := range built.Cameras {
+		got = append(got, c.Object)
+	}
+	want := []string{"room/#0", "room/#1", "room/Inner", "sub/Inner"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("camera IDs = %v, want %v", got, want)
+	}
+}
+
+func TestModelCameraIDCollisionIsAnError(t *testing.T) {
+	doc := &gltf.Document{
+		Scene:   0,
+		Scenes:  []gltf.Scene{{Roots: []int{0}}},
+		Nodes:   []gltf.Node{cameraNode("Cam", 0)},
+		Cameras: []gltf.Camera{{Type: gltf.CameraPerspective, YFOV: 1, ZNear: 0.1, ZFar: 100}},
+	}
+	_, err := buildModelScene(t, doc, sceneformat.ObjectDoc{ID: "room", Model: "room.glb"}, sceneformat.ObjectDoc{ID: "room/Cam"})
+	if err == nil || !strings.Contains(err.Error(), `"room/Cam" conflicts`) {
+		t.Fatalf("Build err = %v, want ID conflict", err)
+	}
+}
+
+func TestSceneCameraWinsOverEarlierModelCamera(t *testing.T) {
+	doc := &gltf.Document{
+		Scene:   0,
+		Scenes:  []gltf.Scene{{Roots: []int{0}}},
+		Nodes:   []gltf.Node{cameraNode("Cam", 0)},
+		Cameras: []gltf.Camera{{Type: gltf.CameraPerspective, YFOV: 1, ZNear: 0.1, ZFar: 100}},
+	}
+	built, err := buildModelScene(t, doc, sceneformat.ObjectDoc{ID: "room", Model: "room.glb"}, sceneformat.ObjectDoc{ID: "main_cam", Camera: &sceneformat.Camera3DDoc{}})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(built.Cameras) != 2 || built.Cameras[0].Object != "room/Cam" {
+		t.Fatalf("Cameras = %v, want the model camera first", built.Cameras)
+	}
+	if active, ok := built.ActiveCameraObject(); !ok || active.Object != "main_cam" {
+		t.Fatalf("ActiveCameraObject = %v, %v, want main_cam", active, ok)
+	}
+}
+
+func TestModelCameraValuesAreChecked(t *testing.T) {
+	for name, cam := range map[string]gltf.Camera{
+		"zero yfov":       {Type: gltf.CameraPerspective, YFOV: 0, ZNear: 0.1, ZFar: 100},
+		"NaN yfov":        {Type: gltf.CameraPerspective, YFOV: float32(math.NaN()), ZNear: 0.1, ZFar: 100},
+		"zero znear":      {Type: gltf.CameraPerspective, YFOV: 1, ZNear: 0, ZFar: 100},
+		"zero ymag":       {Type: gltf.CameraOrthographic, YMag: 0, ZNear: 0, ZFar: 100},
+		"far before near": {Type: gltf.CameraOrthographic, YMag: 1, ZNear: 50, ZFar: 10},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := &gltf.Document{
+				Scene:   0,
+				Scenes:  []gltf.Scene{{Roots: []int{0}}},
+				Nodes:   []gltf.Node{cameraNode("Cam", 0)},
+				Cameras: []gltf.Camera{cam},
+			}
+			_, err := buildModelScene(t, doc, sceneformat.ObjectDoc{ID: "room", Model: "room.glb"})
+			if err == nil || !strings.Contains(err.Error(), `model "room.glb" node 0 ("Cam") camera 0`) {
+				t.Fatalf("Build err = %v, want a camera error naming the model and node", err)
+			}
+		})
+	}
+}
+
+func TestModelCameraInfiniteFarStaysPastNear(t *testing.T) {
+	doc := &gltf.Document{
+		Scene:   0,
+		Scenes:  []gltf.Scene{{Roots: []int{0}}},
+		Nodes:   []gltf.Node{cameraNode("Cam", 0)},
+		Cameras: []gltf.Camera{{Type: gltf.CameraPerspective, YFOV: 1, ZNear: 2000}},
+	}
+	built, err := buildModelScene(t, doc, sceneformat.ObjectDoc{ID: "room", Model: "room.glb"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if d := built.Cameras[0].Doc; d.EffectiveFar() <= d.EffectiveNear() {
+		t.Fatalf("far %v, want past near %v", d.EffectiveFar(), d.EffectiveNear())
 	}
 }

@@ -1189,6 +1189,13 @@ func (g *gltfObject) appendModelCamera(ni int, at *scene3d.Node) error {
 	if gc.ZFar > 0 {
 		far := gc.ZFar
 		doc.Far = &far
+	} else if gc.Type == gltf.CameraPerspective && near >= doc.EffectiveFar() {
+		// A perspective camera without zfar has an infinite far plane; the default far would put it at or before near, so push it well past near instead.
+		far := near * 1000
+		doc.Far = &far
+	}
+	if err := sceneformat.CheckObjectCamera3D(&sceneformat.ObjectDoc{ID: id, Camera: &doc}); err != nil {
+		return fmt.Errorf("model %q node %d (%q) camera %d: %w", g.modelPath, ni, gn.Name, gn.Camera, err)
 	}
 	g.built.Cameras = append(g.built.Cameras, &Camera{Node: at, Object: id, ModelNode: gn.Name, ModelCamera: true, Doc: doc})
 	return nil
