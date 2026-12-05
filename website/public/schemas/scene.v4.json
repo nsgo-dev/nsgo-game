@@ -372,6 +372,21 @@
             }
           }
         },
+        "holes": {
+          "description": "Holes are inner outlines cut out of a \"polygon\" shape's profile: each is a simple outline of finite points with non-zero area, lies strictly inside Points, and does not cross, touch or contain another hole; Points and every hole together have at most 2048 points.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -3.4028234663852886e+38,
+                "maximum": 3.4028234663852886e+38
+              }
+            }
+          }
+        },
         "mode": {
           "description": "Mode selects how a \"polygon\" shape is extruded: \"depth\" (default), \"spin\" or \"path\".",
           "type": "string",

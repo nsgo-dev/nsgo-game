@@ -229,6 +229,18 @@ _, _, _ = err, res, collider
 
 多边形的 `points` 必须构成简单轮廓：至少三个有限点（连续重复的点只算一个），面积不为零，任何边都不与其他边相交或接触，且最多 2048 个点；`mode: spin` 时轮廓绕 Y 轴旋转，因此每个点的 X 都必须 >= 0，且至少有一个点 X > 0。`sceneformat.Validate`（以及 `Parse` 与 `game check`）会在 `csg.points`（或出错的那个点，附带行号）报告违反的规则，`csg.ValidatePolygon` 对代码中构造的轮廓应用同一套规则。只有求值时才能发现的 CSG 错误，例如组合失败、`csg.path` 指向的不是 `Path3D`、`csg.mesh` 无法加载，会由 `scenemodel.Build` 与 `scenemodel.BakeCSG` 以 `*sceneformat.FieldError` 返回，其 `Path` 指向出错对象的 `csg` 字段（或其 `op`、`path`、`mesh`），工具可据此定位到行。
 
+多边形还可以用 `holes` 从截面中挖去内孔，例如垫圈的中孔、窗框或空心管。每个孔是与 `points` 位于同一 XY 平面的轮廓，写成点列表，顺时针或逆时针均可。孔本身必须按上述规则构成简单轮廓，它的每个点都必须严格位于 `points` 之内，且不得与外轮廓或其他孔相交或接触，也不得位于另一个孔之内；外轮廓与所有孔合计最多 2048 个点。每种模式都会让孔贯穿整个实体：每个孔周围生成一圈侧壁，端面（depth 模式的两面、不足一周的 spin 以及非闭合 path 的起止两端）也会被孔切开。在 `polygon` 以外的形状上设置 `holes` 会在 `csg.holes` 报错；违反孔规则时，针对单个点的规则报告在 `csg.holes.<h>.<i>`，针对整个孔的规则报告在 `csg.holes.<h>`。`csg.ValidatePolygonHoles` 在代码中应用同一套规则，并用 `*csg.PolygonHoleError` 指明出错的孔。
+
+```yaml
+- id: washer
+  csg:
+    shape: polygon
+    depth: 0.3
+    points: [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+    holes:
+      - [[-0.4, -0.4], [-0.4, 0.4], [0.4, 0.4], [0.4, -0.4]]
+```
+
 ## 为实例化渲染提供数据
 
 `FoliageField.CollectVisible` 和 `GridMap.BuildInstances` 返回分组变换。将每组数据写入 `render3d.InstanceBuffer`，再为对应的 `GPUMesh` 绘制一次。植被的 `Fade` 可写入实例自定义 `vec4`，材质无需逐对象更新 uniform 就能淡出远处实例。

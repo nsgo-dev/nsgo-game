@@ -177,6 +177,18 @@ func hashCSGForLightmap(h hash.Hash, c *CSGDoc, children []ObjectDoc) {
 		writeTag(h, "topRadius")
 		writeFloat32(h, c.TopRadius)
 	}
+	// Holes are hashed only when set, for the same reason.
+	if len(c.Holes) > 0 {
+		writeTag(h, "holes")
+		writeInt(h, len(c.Holes))
+		for _, ring := range c.Holes {
+			writeInt(h, len(ring))
+			for _, pt := range ring {
+				writeFloat32(h, pt[0])
+				writeFloat32(h, pt[1])
+			}
+		}
+	}
 	// Include CSG children of a static CSG combiner even if they omit lightmap.static.
 	if c.Shape == "" {
 		for i := range children {

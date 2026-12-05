@@ -821,6 +821,8 @@ type CSGDoc struct {
 	Rings int `yaml:"rings,omitempty" schema:"minimum=0"`
 	// Points are the 2D XY cross-section vertices for a "polygon" shape: at least three finite points forming a simple outline with non-zero area whose edges do not cross or touch; in "spin" mode every point has X >= 0 and at least one has X > 0.
 	Points [][2]float32 `yaml:"points,omitempty"`
+	// Holes are inner outlines cut out of a "polygon" shape's profile: each is a simple outline of finite points with non-zero area, lies strictly inside Points, and does not cross, touch or contain another hole; Points and every hole together have at most 2048 points.
+	Holes [][][2]float32 `yaml:"holes,omitempty"`
 	// Mode selects how a "polygon" shape is extruded: "depth" (default), "spin" or "path".
 	Mode string `yaml:"mode,omitempty" schema:"enum=depth|spin|path"`
 	// Depth is the Z extrusion distance for a "polygon" shape in "depth" mode.
@@ -2457,6 +2459,9 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 			return fieldErr(at(p, "csg", "points", strconv.Itoa(i)), "sceneformat: %s CSG points[%d] must be finite", where, i)
 		}
 	}
+	if len(c.Holes) > 0 && c.Shape != "polygon" {
+		return fieldErr(at(p, "csg", "holes"), "sceneformat: %s CSG holes are only valid for polygon shapes", where)
+	}
 	if c.Shape == "" {
 		return nil
 	}
@@ -2510,23 +2515,48 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 	return nil
 }
 
-// validateCSGOutline checks a polygon's points with the rules pkg/world3d/csg builds it by (internal/csgpoly): a simple outline with non-zero area that does not cross itself, and in spin mode every point at X >= 0 with one at X > 0. A rule about one point is reported at that point, any other at points.
+// validateCSGOutline checks a polygon's points and holes with the rules pkg/world3d/csg builds it by (internal/csgpoly): a simple outline with non-zero area that does not cross itself, and in spin mode every point at X >= 0 with one at X > 0. A rule about one point is reported at that point, any other at points.
 func validateCSGOutline(p []string, where string, c *CSGDoc) error {
 	outline := make([]csgpoly.Point, len(c.Points))
 	for i, pt := range c.Points {
 		outline[i] = csgpoly.Point{X: float64(pt[0]), Y: float64(pt[1])}
 	}
-	_, perr := csgpoly.Normalize(outline)
+	norm, perr := csgpoly.Normalize(outline)
 	if perr == nil && c.Mode == "spin" {
 		perr = csgpoly.CheckSpin(outline)
 	}
 	if perr == nil {
-		return nil
+		return validateCSGHoles(p, where, c, norm)
 	}
 	if perr.Index >= 0 {
 		return fieldErr(at(p, "csg", "points", strconv.Itoa(perr.Index)), "sceneformat: %s CSG %s", where, perr.Reason)
 	}
 	return fieldErr(at(p, "csg", "points"), "sceneformat: %s CSG %s", where, perr.Reason)
+}
+
+// validateCSGHoles checks a polygon's holes against its outline norm, which csgpoly.Normalize has returned. A rule about one hole point is reported at that point, a rule about a whole hole at that hole, and the point limit at holes.
+func validateCSGHoles(p []string, where string, c *CSGDoc, norm []csgpoly.Point) error {
+	if len(c.Holes) == 0 {
+		return nil
+	}
+	holes := make([][]csgpoly.Point, len(c.Holes))
+	for h, ring := range c.Holes {
+		holes[h] = make([]csgpoly.Point, len(ring))
+		for i, pt := range ring {
+			holes[h][i] = csgpoly.Point{X: float64(pt[0]), Y: float64(pt[1])}
+		}
+	}
+	_, h, perr := csgpoly.NormalizeHoles(norm, holes)
+	switch {
+	case perr == nil:
+		return nil
+	case h < 0:
+		return fieldErr(at(p, "csg", "holes"), "sceneformat: %s CSG %s", where, perr.Reason)
+	case perr.Index >= 0:
+		return fieldErr(at(p, "csg", "holes", strconv.Itoa(h), strconv.Itoa(perr.Index)), "sceneformat: %s CSG hole %d: %s", where, h, perr.Reason)
+	default:
+		return fieldErr(at(p, "csg", "holes", strconv.Itoa(h)), "sceneformat: %s CSG hole %d: %s", where, h, perr.Reason)
+	}
 }
 
 // validateCSGChildren checks that a CSG combiner has children to combine and a CSG primitive has none. It runs on objects in the document only: an override replaces an instanced object's csg but not its children, so validateCSG cannot see them.

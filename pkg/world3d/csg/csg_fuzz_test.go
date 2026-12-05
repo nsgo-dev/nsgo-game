@@ -1,6 +1,7 @@
 package csg_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -69,11 +70,17 @@ func FuzzCSGBooleans(f *testing.F) {
 }
 
 func FuzzPolygonExtrude(f *testing.F) {
-	f.Add(float32(0), float32(0), float32(2), float32(0), float32(1), float32(2), float32(1.5), uint8(0))
-	f.Add(float32(1), float32(-1), float32(2), float32(-1), float32(2), float32(1), float32(180), uint8(1))
-	f.Fuzz(func(t *testing.T, x0, y0, x1, y1, x2, y2, param float32, mode uint8) {
+	f.Add(float32(0), float32(0), float32(2), float32(0), float32(1), float32(2), float32(1.5), uint8(0), float32(0), float32(0), float32(0), float32(0))
+	f.Add(float32(1), float32(-1), float32(2), float32(-1), float32(2), float32(1), float32(180), uint8(1), float32(0), float32(0), float32(0), float32(0))
+	f.Add(float32(0), float32(0), float32(4), float32(0), float32(2), float32(4), float32(1), uint8(2), float32(1.5), float32(1), float32(2.5), float32(1.5))
+	f.Add(float32(1), float32(-2), float32(5), float32(-2), float32(3), float32(2), float32(90), uint8(3), float32(2.5), float32(-1), float32(3.5), float32(0))
+	f.Fuzz(func(t *testing.T, x0, y0, x1, y1, x2, y2, param float32, mode uint8, hx0, hy0, hx1, hy1 float32) {
 		pts := []math3d.Vec2{{X: x0, Y: y0}, {X: x1, Y: y1}, {X: x2, Y: y2}}
 		p := csg.Polygon{Points: pts}
+		if mode&2 != 0 {
+			// A triangular hole from two corners and the midpoint of their top edge.
+			p.Holes = [][]math3d.Vec2{{{X: hx0, Y: hy0}, {X: hx1, Y: hy0}, {X: (hx0 + hx1) / 2, Y: hy1}}}
+		}
 		switch mode % 2 {
 		case 0:
 			p.Mode = csg.PolygonDepth
@@ -85,6 +92,9 @@ func FuzzPolygonExtrude(f *testing.F) {
 		}
 		s, err := p.Build()
 		if err != nil {
+			if !errors.Is(err, csg.ErrInvalidInput) && !errors.Is(err, csg.ErrComplexityLimit) {
+				t.Fatalf("Build error %v wraps neither ErrInvalidInput nor ErrComplexityLimit", err)
+			}
 			return
 		}
 		res := s.ToMesh()

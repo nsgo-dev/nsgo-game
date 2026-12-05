@@ -78,6 +78,8 @@ const (
 type Polygon struct {
 	// Points are the 2D XY vertices of a simple closed polygon (at least 3 points).
 	Points []math3d.Vec2
+	// Holes are inner outlines cut out of the cross-section: each a simple closed polygon strictly inside Points that does not cross, touch or contain another hole. Every extrusion mode builds a wall around each hole and cuts it out of the caps.
+	Holes [][]math3d.Vec2
 	// Mode selects Depth, Spin, or Path extrusion (default PolygonDepth).
 	Mode PolygonMode
 	// Depth is the extrusion distance along Z for PolygonDepth.
@@ -98,21 +100,22 @@ type Polygon struct {
 
 // Build constructs a closed Solid from p.
 func (p Polygon) Build() (*Solid, error) {
-	pts, err := normalizePolygon(p.Points, p.Mode)
+	pts, holes, err := normalizePolygon(p.Points, p.Holes, p.Mode)
 	if err != nil {
 		return nil, err
 	}
-	tris, err := triangulate2D(pts)
+	all, tris, err := triangulateWithHoles(pts, holes)
 	if err != nil {
 		return nil, err
 	}
+	loops := append([][]v2{pts}, holes...)
 	switch p.Mode {
 	case PolygonDepth:
-		return extrudeDepth(pts, tris, p.Depth)
+		return extrudeDepth(all, loops, tris, p.Depth)
 	case PolygonSpin:
-		return extrudeSpin(pts, tris, p.SpinDegrees, p.SpinSides)
+		return extrudeSpin(all, loops, tris, p.SpinDegrees, p.SpinSides)
 	case PolygonPath:
-		return extrudePath(pts, tris, p.Path, p.Interval, p.Rotation, p.Joined)
+		return extrudePath(all, loops, tris, p.Path, p.Interval, p.Rotation, p.Joined)
 	default:
 		return nil, fmt.Errorf("%w: unsupported polygon mode %d", ErrInvalidInput, int(p.Mode))
 	}
@@ -120,9 +123,33 @@ func (p Polygon) Build() (*Solid, error) {
 
 // ValidatePolygon checks that points form an outline Polygon.Build accepts for mode: a simple polygon of 3 to 2048 finite points with non-zero area that does not cross or touch itself, and for PolygonSpin every point at X >= 0 with at least one at X > 0. It does not build the solid, so it does not check the parameters other than the outline. An error about one point is a *PolygonPointError naming it; every error wraps ErrInvalidInput, or ErrComplexityLimit for too many points.
 func ValidatePolygon(points []math3d.Vec2, mode PolygonMode) error {
-	_, err := normalizePolygon(points, mode)
+	_, _, err := normalizePolygon(points, nil, mode)
 	return err
 }
+
+// ValidatePolygonHoles checks that points and holes form a cross-section Polygon.Build accepts for mode: points as ValidatePolygon checks them, and holes by the rules Polygon.Holes lists, with points and every hole together at most 2048 points. An error about the outline is what ValidatePolygon returns; an error about one hole, or one point in it, is a *PolygonHoleError naming it; every error wraps ErrInvalidInput, or ErrComplexityLimit for too many points.
+func ValidatePolygonHoles(points []math3d.Vec2, holes [][]math3d.Vec2, mode PolygonMode) error {
+	_, _, err := normalizePolygon(points, holes, mode)
+	return err
+}
+
+// PolygonHoleError reports the hole at Hole, or its point at Index, that breaks a Polygon rule. It wraps ErrInvalidInput.
+type PolygonHoleError struct {
+	// Hole is the hole's index in Polygon.Holes.
+	Hole int
+	// Index is the point's index in Polygon.Holes[Hole], or -1 when the rule is about the hole as a whole.
+	Index int
+	// Reason describes the broken rule.
+	Reason string
+}
+
+// Error returns the error's message.
+func (e *PolygonHoleError) Error() string {
+	return fmt.Sprintf("%s: hole %d: %s", ErrInvalidInput.Error(), e.Hole, e.Reason)
+}
+
+// Unwrap returns ErrInvalidInput.
+func (e *PolygonHoleError) Unwrap() error { return ErrInvalidInput }
 
 // PolygonPointError reports the outline point at Index that breaks a Polygon rule. It wraps ErrInvalidInput.
 type PolygonPointError struct {
@@ -150,26 +177,56 @@ func polygonError(e *csgpoly.Error) error {
 	}
 }
 
-// normalizePolygon validates the outline in for mode with the rules in internal/csgpoly, which sceneformat also applies, deduplicates consecutive points and returns them counter-clockwise in the XY plane.
-func normalizePolygon(in []math3d.Vec2, mode PolygonMode) ([]v2, error) {
-	outline := make([]csgpoly.Point, len(in))
-	for i, p := range in {
-		outline[i] = csgpoly.Point{X: float64(p.X), Y: float64(p.Y)}
-	}
+// normalizePolygon validates the outline in and its holes for mode with the rules in internal/csgpoly, which sceneformat also applies, deduplicates consecutive points and returns the outline counter-clockwise and each hole clockwise in the XY plane.
+func normalizePolygon(in []math3d.Vec2, holes [][]math3d.Vec2, mode PolygonMode) ([]v2, [][]v2, error) {
+	outline := toCSGPolyPoints(in)
 	norm, perr := csgpoly.Normalize(outline)
 	if perr != nil {
-		return nil, polygonError(perr)
+		return nil, nil, polygonError(perr)
 	}
 	if mode == PolygonSpin {
 		if perr := csgpoly.CheckSpin(outline); perr != nil {
-			return nil, polygonError(perr)
+			return nil, nil, polygonError(perr)
 		}
 	}
 	pts := make([]v2, len(norm))
 	for i, p := range norm {
 		pts[i] = v2{p.X, p.Y}
 	}
-	return pts, nil
+	if len(holes) == 0 {
+		return pts, nil, nil
+	}
+	holePts := make([][]csgpoly.Point, len(holes))
+	for h, ring := range holes {
+		holePts[h] = toCSGPolyPoints(ring)
+	}
+	normHoles, h, perr := csgpoly.NormalizeHoles(norm, holePts)
+	switch {
+	case perr == nil:
+	case perr.TooComplex:
+		return nil, nil, fmt.Errorf("%w: %s", ErrComplexityLimit, perr.Reason)
+	case h < 0:
+		return nil, nil, fmt.Errorf("%w: %s", ErrInvalidInput, perr.Reason)
+	default:
+		return nil, nil, &PolygonHoleError{Hole: h, Index: perr.Index, Reason: perr.Reason}
+	}
+	out := make([][]v2, len(normHoles))
+	for h, ring := range normHoles {
+		out[h] = make([]v2, len(ring))
+		for i, p := range ring {
+			// csgpoly returns holes counter-clockwise; a hole loop runs clockwise so the solid stays on its left.
+			out[h][len(ring)-1-i] = v2{p.X, p.Y}
+		}
+	}
+	return pts, out, nil
+}
+
+func toCSGPolyPoints(in []math3d.Vec2) []csgpoly.Point {
+	out := make([]csgpoly.Point, len(in))
+	for i, p := range in {
+		out[i] = csgpoly.Point{X: float64(p.X), Y: float64(p.Y)}
+	}
+	return out
 }
 
 func cross2D(a, b, c v2) float64 {
@@ -194,6 +251,12 @@ func triangulate2D(pts []v2) ([][3]int, error) {
 	for i := range n {
 		idx[i] = i
 	}
+	return earClip(pts, idx)
+}
+
+// earClip triangulates the simple CCW polygon that visits pts in the order idx. An index may appear more than once, as where a bridge joins a hole to the outline; a vertex is never tested against a triangle that uses its own index.
+func earClip(pts []v2, idx []int) ([][3]int, error) {
+	n := len(idx)
 	tris := make([][3]int, 0, n-2)
 	maxIter := n * n
 	for len(idx) > 3 && maxIter > 0 {
@@ -289,14 +352,13 @@ func perimeterCoords(pts []v2) []float64 {
 	return u
 }
 
-func extrudeDepth(pts []v2, tris [][3]int, depth float32) (*Solid, error) {
+func extrudeDepth(all []v2, loops [][]v2, tris [][3]int, depth float32) (*Solid, error) {
 	if !isFinite32(depth) || depth <= 0 {
 		return nil, fmt.Errorf("%w: polygon depth %v must be finite and positive", ErrInvalidInput, depth)
 	}
 	h := float64(depth) * 0.5
-	minX, minY, invW, invH := polygonUVBounds(pts)
-	perim := perimeterCoords(pts)
-	polys := make([]*poly, 0, len(tris)*2+len(pts)*2)
+	minX, minY, invW, invH := polygonUVBounds(loops[0])
+	polys := make([]*poly, 0, len(tris)*2+len(all)*2)
 
 	capUV := func(p v2) v2 { return v2{(p.x - minX) * invW, (p.y - minY) * invH} }
 
@@ -304,7 +366,7 @@ func extrudeDepth(pts []v2, tris [][3]int, depth float32) (*Solid, error) {
 	frontN := v3{0, 0, 1}
 	backN := v3{0, 0, -1}
 	for _, t := range tris {
-		a, b, c := pts[t[0]], pts[t[1]], pts[t[2]]
+		a, b, c := all[t[0]], all[t[1]], all[t[2]]
 		if p, ok := newPoly([]vertex{
 			{pos: v3{a.x, a.y, h}, nrm: frontN, uv: capUV(a)},
 			{pos: v3{b.x, b.y, h}, nrm: frontN, uv: capUV(b)},
@@ -321,26 +383,29 @@ func extrudeDepth(pts []v2, tris [][3]int, depth float32) (*Solid, error) {
 		}
 	}
 
-	// Side walls.
-	for i := range pts {
-		j := (i + 1) % len(pts)
-		pi, pj := pts[i], pts[j]
-		nrm, ok := (v3{pj.y - pi.y, -(pj.x - pi.x), 0}).norm()
-		if !ok {
-			continue
-		}
-		v0 := vertex{pos: v3{pi.x, pi.y, h}, nrm: nrm, uv: v2{perim[i], 0}}
-		v1 := vertex{pos: v3{pi.x, pi.y, -h}, nrm: nrm, uv: v2{perim[i], 1}}
-		v2v := vertex{pos: v3{pj.x, pj.y, -h}, nrm: nrm, uv: v2{perim[i+1], 1}}
-		v3v := vertex{pos: v3{pj.x, pj.y, h}, nrm: nrm, uv: v2{perim[i+1], 0}}
-		if p, ok := newPoly([]vertex{v0, v1, v2v, v3v}, 0); ok {
-			polys = append(polys, p)
+	// Side walls, around the outline and every hole.
+	for _, pts := range loops {
+		perim := perimeterCoords(pts)
+		for i := range pts {
+			j := (i + 1) % len(pts)
+			pi, pj := pts[i], pts[j]
+			nrm, ok := (v3{pj.y - pi.y, -(pj.x - pi.x), 0}).norm()
+			if !ok {
+				continue
+			}
+			v0 := vertex{pos: v3{pi.x, pi.y, h}, nrm: nrm, uv: v2{perim[i], 0}}
+			v1 := vertex{pos: v3{pi.x, pi.y, -h}, nrm: nrm, uv: v2{perim[i], 1}}
+			v2v := vertex{pos: v3{pj.x, pj.y, -h}, nrm: nrm, uv: v2{perim[i+1], 1}}
+			v3v := vertex{pos: v3{pj.x, pj.y, h}, nrm: nrm, uv: v2{perim[i+1], 0}}
+			if p, ok := newPoly([]vertex{v0, v1, v2v, v3v}, 0); ok {
+				polys = append(polys, p)
+			}
 		}
 	}
 	return &Solid{polys: polys}, nil
 }
 
-func extrudeSpin(pts []v2, tris [][3]int, spinDegrees float32, spinSides int) (*Solid, error) {
+func extrudeSpin(all []v2, loops [][]v2, tris [][3]int, spinDegrees float32, spinSides int) (*Solid, error) {
 	deg := float64(spinDegrees)
 	if deg == 0 {
 		deg = 360
@@ -367,8 +432,7 @@ func extrudeSpin(pts []v2, tris [][3]int, spinDegrees float32, spinSides int) (*
 		radTotal = 2.0 * math.Pi
 	}
 
-	minX, minY, invW, invH := polygonUVBounds(pts)
-	perim := perimeterCoords(pts)
+	minX, minY, invW, invH := polygonUVBounds(loops[0])
 	capUV := func(p v2) v2 { return v2{(p.x - minX) * invW, (p.y - minY) * invH} }
 
 	ringPoint := func(p v2, step int) v3 {
@@ -391,7 +455,8 @@ func extrudeSpin(pts []v2, tris [][3]int, spinDegrees float32, spinSides int) (*
 		return v3{v.x*c + v.z*s, v.y, -v.x*s + v.z*c}
 	}
 
-	estPolys := sides*len(pts)*2 + len(tris)*2
+	perims := loopPerimeters(loops)
+	estPolys := sides*len(all)*2 + len(tris)*2
 	if estPolys > maxPolygonBudget {
 		return nil, ErrComplexityLimit
 	}
@@ -400,32 +465,35 @@ func extrudeSpin(pts []v2, tris [][3]int, spinDegrees float32, spinSides int) (*
 	for s := range sides {
 		v0t := float64(s) / float64(sides)
 		v1t := float64(s+1) / float64(sides)
-		for i := range pts {
-			j := (i + 1) % len(pts)
-			pi, pj := pts[i], pts[j]
-			edgeN, ok := (v3{pj.y - pi.y, -(pj.x - pi.x), 0}).norm()
-			if !ok {
-				continue
-			}
-			n0 := rotVec(edgeN, s)
-			n1 := rotVec(edgeN, s+1)
+		for l, pts := range loops {
+			perim := perims[l]
+			for i := range pts {
+				j := (i + 1) % len(pts)
+				pi, pj := pts[i], pts[j]
+				edgeN, ok := (v3{pj.y - pi.y, -(pj.x - pi.x), 0}).norm()
+				if !ok {
+					continue
+				}
+				n0 := rotVec(edgeN, s)
+				n1 := rotVec(edgeN, s+1)
 
-			p0 := ringPoint(pi, s)
-			p1 := ringPoint(pi, s+1)
-			p2 := ringPoint(pj, s+1)
-			p3 := ringPoint(pj, s)
+				p0 := ringPoint(pi, s)
+				p1 := ringPoint(pi, s+1)
+				p2 := ringPoint(pj, s+1)
+				p3 := ringPoint(pj, s)
 
-			va := vertex{pos: p0, nrm: n0, uv: v2{perim[i], v0t}}
-			vb := vertex{pos: p1, nrm: n1, uv: v2{perim[i], v1t}}
-			vc := vertex{pos: p2, nrm: n1, uv: v2{perim[i+1], v1t}}
-			vd := vertex{pos: p3, nrm: n0, uv: v2{perim[i+1], v0t}}
+				va := vertex{pos: p0, nrm: n0, uv: v2{perim[i], v0t}}
+				vb := vertex{pos: p1, nrm: n1, uv: v2{perim[i], v1t}}
+				vc := vertex{pos: p2, nrm: n1, uv: v2{perim[i+1], v1t}}
+				vd := vertex{pos: p3, nrm: n0, uv: v2{perim[i+1], v0t}}
 
-			// Emit non-degenerate triangles (handles vertices lying directly on the Y axis cleanly).
-			if p, ok := newPoly([]vertex{va, vb, vc}, 0); ok {
-				polys = append(polys, p)
-			}
-			if p, ok := newPoly([]vertex{va, vc, vd}, 0); ok {
-				polys = append(polys, p)
+				// Emit non-degenerate triangles (handles vertices lying directly on the Y axis cleanly).
+				if p, ok := newPoly([]vertex{va, vb, vc}, 0); ok {
+					polys = append(polys, p)
+				}
+				if p, ok := newPoly([]vertex{va, vc, vd}, 0); ok {
+					polys = append(polys, p)
+				}
 			}
 		}
 	}
@@ -434,7 +502,7 @@ func extrudeSpin(pts []v2, tris [][3]int, spinDegrees float32, spinSides int) (*
 		startN := v3{0, 0, 1}
 		endN := rotVec(v3{0, 0, -1}, sides)
 		for _, t := range tris {
-			a, b, c := pts[t[0]], pts[t[1]], pts[t[2]]
+			a, b, c := all[t[0]], all[t[1]], all[t[2]]
 			if p, ok := newPoly([]vertex{
 				{pos: ringPoint(a, 0), nrm: startN, uv: capUV(a)},
 				{pos: ringPoint(b, 0), nrm: startN, uv: capUV(b)},
@@ -463,7 +531,7 @@ type sweepFrame struct {
 	dist  float64
 }
 
-func extrudePath(pts []v2, tris [][3]int, curve math3d.Curve3D, interval float32, rotation PathRotation, joined bool) (*Solid, error) {
+func extrudePath(all []v2, loops [][]v2, tris [][3]int, curve math3d.Curve3D, interval float32, rotation PathRotation, joined bool) (*Solid, error) {
 	if curve == nil {
 		return nil, fmt.Errorf("%w: polygon path mode requires a non-nil Path", ErrInvalidInput)
 	}
@@ -586,14 +654,14 @@ func extrudePath(pts []v2, tris [][3]int, curve math3d.Curve3D, interval float32
 		}
 	}
 
-	minX, minY, invW, invH := polygonUVBounds(pts)
-	perim := perimeterCoords(pts)
+	minX, minY, invW, invH := polygonUVBounds(loops[0])
 	capUV := func(p v2) v2 { return v2{(p.x - minX) * invW, (p.y - minY) * invH} }
 	mapPoint := func(p v2, f sweepFrame) v3 {
 		return f.pos.add(f.right.scale(p.x)).add(f.up.scale(p.y))
 	}
 
-	estPolys := steps*len(pts)*2 + len(tris)*2
+	perims := loopPerimeters(loops)
+	estPolys := steps*len(all)*2 + len(tris)*2
 	if estPolys > maxPolygonBudget {
 		return nil, ErrComplexityLimit
 	}
@@ -604,36 +672,39 @@ func extrudePath(pts []v2, tris [][3]int, curve math3d.Curve3D, interval float32
 		f1 := frames[k+1]
 		v0t := f0.dist / length
 		v1t := f1.dist / length
-		for i := range pts {
-			j := (i + 1) % len(pts)
-			pi, pj := pts[i], pts[j]
-			dx, dy := pj.x-pi.x, pj.y-pi.y
-			n0, ok0 := f0.right.scale(dy).add(f0.up.scale(-dx)).norm()
-			n1, ok1 := f1.right.scale(dy).add(f1.up.scale(-dx)).norm()
-			if !ok0 || !ok1 {
-				continue
-			}
-			if flipWinding {
-				n0 = n0.neg()
-				n1 = n1.neg()
-			}
-			va := vertex{pos: mapPoint(pi, f0), nrm: n0, uv: v2{perim[i], v0t}}
-			vb := vertex{pos: mapPoint(pi, f1), nrm: n1, uv: v2{perim[i], v1t}}
-			vc := vertex{pos: mapPoint(pj, f1), nrm: n1, uv: v2{perim[i+1], v1t}}
-			vd := vertex{pos: mapPoint(pj, f0), nrm: n0, uv: v2{perim[i+1], v0t}}
-			if flipWinding {
-				if p, ok := newPoly([]vertex{va, vc, vb}, 0); ok {
-					polys = append(polys, p)
+		for l, pts := range loops {
+			perim := perims[l]
+			for i := range pts {
+				j := (i + 1) % len(pts)
+				pi, pj := pts[i], pts[j]
+				dx, dy := pj.x-pi.x, pj.y-pi.y
+				n0, ok0 := f0.right.scale(dy).add(f0.up.scale(-dx)).norm()
+				n1, ok1 := f1.right.scale(dy).add(f1.up.scale(-dx)).norm()
+				if !ok0 || !ok1 {
+					continue
 				}
-				if p, ok := newPoly([]vertex{va, vd, vc}, 0); ok {
-					polys = append(polys, p)
+				if flipWinding {
+					n0 = n0.neg()
+					n1 = n1.neg()
 				}
-			} else {
-				if p, ok := newPoly([]vertex{va, vb, vc}, 0); ok {
-					polys = append(polys, p)
-				}
-				if p, ok := newPoly([]vertex{va, vc, vd}, 0); ok {
-					polys = append(polys, p)
+				va := vertex{pos: mapPoint(pi, f0), nrm: n0, uv: v2{perim[i], v0t}}
+				vb := vertex{pos: mapPoint(pi, f1), nrm: n1, uv: v2{perim[i], v1t}}
+				vc := vertex{pos: mapPoint(pj, f1), nrm: n1, uv: v2{perim[i+1], v1t}}
+				vd := vertex{pos: mapPoint(pj, f0), nrm: n0, uv: v2{perim[i+1], v0t}}
+				if flipWinding {
+					if p, ok := newPoly([]vertex{va, vc, vb}, 0); ok {
+						polys = append(polys, p)
+					}
+					if p, ok := newPoly([]vertex{va, vd, vc}, 0); ok {
+						polys = append(polys, p)
+					}
+				} else {
+					if p, ok := newPoly([]vertex{va, vb, vc}, 0); ok {
+						polys = append(polys, p)
+					}
+					if p, ok := newPoly([]vertex{va, vc, vd}, 0); ok {
+						polys = append(polys, p)
+					}
 				}
 			}
 		}
@@ -655,7 +726,7 @@ func extrudePath(pts []v2, tris [][3]int, curve math3d.Curve3D, interval float32
 			endN = endN.neg()
 		}
 		for _, t := range tris {
-			a, b, c := pts[t[0]], pts[t[1]], pts[t[2]]
+			a, b, c := all[t[0]], all[t[1]], all[t[2]]
 			sa := vertex{pos: mapPoint(a, fStart), nrm: startN, uv: capUV(a)}
 			sb := vertex{pos: mapPoint(b, fStart), nrm: startN, uv: capUV(b)}
 			sc := vertex{pos: mapPoint(c, fStart), nrm: startN, uv: capUV(c)}

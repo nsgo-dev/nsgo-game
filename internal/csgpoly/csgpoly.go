@@ -145,3 +145,65 @@ func selfIntersecting(pts []Point) bool {
 	}
 	return false
 }
+
+// NormalizeHoles checks holes against outer, an outline Normalize has returned: the outline's and holes' points together number at most MaxPoints, each hole is an outline Normalize accepts, every hole point lies strictly inside outer, no hole crosses or touches outer or another hole, and no hole lies inside another. It returns each hole normalized as Normalize does (counter-clockwise). On failure hole is the index of the hole at fault, or -1 for a rule about the holes as a whole (the point limit), and the error's Index is the point within that hole, or -1 for a rule about the whole hole.
+func NormalizeHoles(outer []Point, holes [][]Point) (norm [][]Point, hole int, err *Error) {
+	total := len(outer)
+	for _, ring := range holes {
+		total += len(ring)
+	}
+	if total > MaxPoints {
+		return nil, -1, &Error{Index: -1, TooComplex: true, Reason: fmt.Sprintf("polygon and its holes have %d points (max %d)", total, MaxPoints)}
+	}
+	norm = make([][]Point, len(holes))
+	for h, ring := range holes {
+		n, e := Normalize(ring)
+		if e != nil {
+			return nil, h, e
+		}
+		for i, p := range ring {
+			if !pointInStrict(p, outer) {
+				return nil, h, &Error{Index: i, Reason: fmt.Sprintf("polygon hole point %d must lie strictly inside the outline", i)}
+			}
+		}
+		if ringsTouch(n, outer) {
+			return nil, h, &Error{Index: -1, Reason: "polygon hole crosses or touches the outline"}
+		}
+		for g := range h {
+			if ringsTouch(norm[g], n) || pointInStrict(norm[g][0], n) || pointInStrict(n[0], norm[g]) {
+				return nil, h, &Error{Index: -1, Reason: fmt.Sprintf("polygon hole crosses, touches or contains hole %d", g)}
+			}
+		}
+		norm[h] = n
+	}
+	return norm, -1, nil
+}
+
+// pointInStrict reports whether p lies inside ring and not on its boundary.
+func pointInStrict(p Point, ring []Point) bool {
+	inside := false
+	for i, a := range ring {
+		b := ring[(i+1)%len(ring)]
+		if segmentsIntersect(a, b, p, p) {
+			return false
+		}
+		if (a.Y > p.Y) != (b.Y > p.Y) && p.X < (b.X-a.X)*(p.Y-a.Y)/(b.Y-a.Y)+a.X {
+			inside = !inside
+		}
+	}
+	return inside
+}
+
+// ringsTouch reports whether an edge of a crosses or touches an edge of b.
+func ringsTouch(a, b []Point) bool {
+	for i, p := range a {
+		q := a[(i+1)%len(a)]
+		for j, r := range b {
+			s := b[(j+1)%len(b)]
+			if segmentsIntersect(p, q, r, s) {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -55,6 +55,40 @@ layers:
 	}
 }
 
+// TestCSGHoleEditMissesCache pins that moving one hole point changes the subtree hash, so the mesh is rebuilt rather than taken from the cache.
+func TestCSGHoleEditMissesCache(t *testing.T) {
+	ClearCSGCache()
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: washer
+        csg:
+          shape: polygon
+          depth: 0.5
+          points: [[-2, -2], [2, -2], [2, 2], [-2, 2]]
+          holes:
+            - [[-1, -1], [-1, 1], [1, 1], [1, -1]]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(doc, scene3d.NewNode("r1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	edited := doc.Clone()
+	edited.Layers[0].Objects[0].CSG.Holes[0][2] = [2]float32{1.2, 1}
+	if doc.Layers[0].Objects[0].CSG.Holes[0][2] != [2]float32{1, 1} {
+		t.Fatal("Clone shares hole points with the original document")
+	}
+	if _, err := Build(edited, scene3d.NewNode("r2"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if hits, misses := csgCacheStats(); hits != 0 || misses != 2 {
+		t.Fatalf("after editing a hole point: hits=%d misses=%d, want 0/2", hits, misses)
+	}
+}
+
 func TestCSGSubtreeCacheConcurrent(t *testing.T) {
 	ClearCSGCache()
 	yamlSrc := `version: 4

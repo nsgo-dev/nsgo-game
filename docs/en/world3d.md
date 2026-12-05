@@ -229,6 +229,18 @@ An object's `csg` is its only geometry: a CSG combiner or primitive cannot also 
 
 A polygon's `points` must form a simple outline: at least three finite points (consecutive repeats count once) with non-zero area, no edge crossing or touching another, and at most 2048 points; with `mode: spin`, every point must have X >= 0 and at least one X > 0, since the outline is revolved around the Y axis. `sceneformat.Validate`, and so `Parse` and `game check`, report a broken rule at `csg.points` (or at the point at fault, with its line), and `csg.ValidatePolygon` applies the same rules to an outline built in code. A CSG error that only evaluation finds, such as a failed combine, a `csg.path` that does not name a `Path3D` or a `csg.mesh` that does not load, comes back from `scenemodel.Build` and `scenemodel.BakeCSG` as a `*sceneformat.FieldError` whose `Path` leads to the failing object's `csg` field (or its `op`, `path` or `mesh`), so a tool can point at the line.
 
+A polygon may also cut `holes` out of its profile, such as the middle of a washer, a window frame or a hollow pipe. Each hole is an outline in the same XY plane as `points`, written as a list of points in either winding. A hole must itself be a simple outline by the rules above, every one of its points must lie strictly inside `points`, and it must not cross or touch the outline or another hole, or lie inside another hole; the outline and all holes together have at most 2048 points. Every mode builds the hole through the solid: a wall runs around each hole, and the caps (both faces in depth mode, the start and end of a partial spin or an open path) are cut by it. `holes` on any shape other than `polygon` is an error at `csg.holes`; a broken hole rule is reported at `csg.holes.<h>.<i>` for the point at fault or at `csg.holes.<h>` for the whole hole, and `csg.ValidatePolygonHoles` applies the same rules in code, naming the hole in a `*csg.PolygonHoleError`.
+
+```yaml
+- id: washer
+  csg:
+    shape: polygon
+    depth: 0.3
+    points: [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+    holes:
+      - [[-0.4, -0.4], [-0.4, 0.4], [0.4, 0.4], [0.4, -0.4]]
+```
+
 ## Feeding instanced rendering
 
 `FoliageField.CollectVisible` and `GridMap.BuildInstances` return grouped transforms. Pass each group to a `render3d.InstanceBuffer` and draw the matching `GPUMesh` once. Foliage's `Fade` belongs in the instance custom `vec4`, so a material can fade distant copies without a per-object uniform update.

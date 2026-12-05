@@ -355,6 +355,7 @@ func mergeScene3DPtr[T any](m *sceneMerger, st *sideTracker, ctx conflictCtx, fi
 			out = any(p).(T)
 		} else if c, ok := any(out).(CSGDoc); ok {
 			c.Points = slices.Clone(c.Points)
+			c.Holes = cloneCSGHoles(c.Holes)
 			out = any(c).(T)
 		}
 		return &out
@@ -3502,6 +3503,7 @@ func cloneScene3D[T any](v *T) *T {
 		out = any(p).(T)
 	} else if c, ok := any(out).(CSGDoc); ok {
 		c.Points = slices.Clone(c.Points)
+		c.Holes = cloneCSGHoles(c.Holes)
 		out = any(c).(T)
 	}
 	return &out
@@ -3837,4 +3839,13 @@ func (m *sceneMerger) mergeStringSlice(st *sideTracker, ctx conflictCtx, field s
 		Message: fmt.Sprintf("both sides changed %s differently", field),
 	})
 	return slices.Clone(ours)
+}
+
+// cloneCSGHoles deep-copies a polygon's hole outlines so a merged document shares no backing array with its inputs.
+func cloneCSGHoles(holes [][][2]float32) [][][2]float32 {
+	out := slices.Clone(holes)
+	for i := range out {
+		out[i] = slices.Clone(out[i])
+	}
+	return out
 }

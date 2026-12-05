@@ -353,6 +353,14 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 		writeFloat32Hash(h, pt[0])
 		writeFloat32Hash(h, pt[1])
 	}
+	writeUint32Hash(h, uint32(len(c.Holes)))
+	for _, ring := range c.Holes {
+		writeUint32Hash(h, uint32(len(ring)))
+		for _, pt := range ring {
+			writeFloat32Hash(h, pt[0])
+			writeFloat32Hash(h, pt[1])
+		}
+	}
 	writeStringHash(h, c.Mode)
 	writeFloat32Hash(h, c.Depth)
 	writeFloat32Hash(h, c.SpinDegrees)
@@ -505,12 +513,21 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 		for i, pt := range c.Points {
 			pts[i] = math3d.Vec2{X: pt[0], Y: pt[1]}
 		}
+		var holes [][]math3d.Vec2
+		for _, ring := range c.Holes {
+			hole := make([]math3d.Vec2, len(ring))
+			for i, pt := range ring {
+				hole[i] = math3d.Vec2{X: pt[0], Y: pt[1]}
+			}
+			holes = append(holes, hole)
+		}
 		var curve math3d.Curve3D
 		if mode == csg.PolygonPath {
 			curve = prep.curves[o]
 		}
 		return csg.Polygon{
 			Points:      pts,
+			Holes:       holes,
 			Mode:        mode,
 			Depth:       c.Depth,
 			SpinDegrees: c.SpinDegrees,
