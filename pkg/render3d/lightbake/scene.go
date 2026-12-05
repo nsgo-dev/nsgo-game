@@ -70,16 +70,7 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 			p := &d.Parts[pi]
 			partIdx := partCounters[d.Object]
 			partCounters[d.Object] = partIdx + 1
-			mat := Material{
-				BaseColor:   p.Material.BaseColor.XYZ(),
-				Metallic:    p.Material.Metallic,
-				Roughness:   p.Material.Roughness,
-				Emissive:    p.Material.Emissive,
-				DoubleSided: p.Material.DoubleSided,
-			}
-			if p.Material.BaseColorTexture != nil {
-				mat.BaseColorTexture = p.Material.BaseColorTexture.Image
-			}
+			mat := partMaterial(p)
 			hasUV2 := len(p.Mesh.UV2s) == len(p.Mesh.Positions) && len(p.Mesh.UV2s) > 0
 			staticMeshes = append(staticMeshes, StaticMesh{
 				Object:     d.Object,
@@ -154,34 +145,9 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 		if l.Doc.Bake != "static" {
 			continue
 		}
-		wt := l.Node.WorldTransform()
-		dir := wt.Rot.Norm().RotateVec3(math3d.Vec3Forward())
-		if dir.LenSq() <= 1e-12 {
-			dir = math3d.Vec3Forward()
+		if sl, ok := staticLightFromScene(l); ok {
+			staticLights = append(staticLights, sl)
 		}
-		col := lightLinearColor(&l.Doc)
-		intensity := l.Doc.EffectiveIntensity()
-		var kind LightKind
-		switch l.Doc.Kind {
-		case sceneformat.LightDirectional:
-			kind = LightDirectional
-		case sceneformat.LightPoint:
-			kind = LightPoint
-		case sceneformat.LightSpot:
-			kind = LightSpot
-		default:
-			continue
-		}
-		staticLights = append(staticLights, StaticLight{
-			Kind:           kind,
-			Position:       wt.Pos,
-			Direction:      dir,
-			Color:          col,
-			Intensity:      intensity,
-			Range:          l.Doc.Range,
-			InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
-			OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
-		})
 	}
 
 	sky := buildBakeSky(&built.Environment)
@@ -343,6 +309,51 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 		Files:       files,
 		Stats:       stats,
 	}, nil
+}
+
+// partMaterial converts a built part's material into the tracer's Lambertian Material.
+func partMaterial(p *scenemodel.Part) Material {
+	mat := Material{
+		BaseColor:   p.Material.BaseColor.XYZ(),
+		Metallic:    p.Material.Metallic,
+		Roughness:   p.Material.Roughness,
+		Emissive:    p.Material.Emissive,
+		DoubleSided: p.Material.DoubleSided,
+	}
+	if p.Material.BaseColorTexture != nil {
+		mat.BaseColorTexture = p.Material.BaseColorTexture.Image
+	}
+	return mat
+}
+
+// staticLightFromScene converts a built light at its node's current world transform into a StaticLight; it reports false for light kinds the tracer does not evaluate.
+func staticLightFromScene(l *scenemodel.Light) (StaticLight, bool) {
+	var kind LightKind
+	switch l.Doc.Kind {
+	case sceneformat.LightDirectional:
+		kind = LightDirectional
+	case sceneformat.LightPoint:
+		kind = LightPoint
+	case sceneformat.LightSpot:
+		kind = LightSpot
+	default:
+		return StaticLight{}, false
+	}
+	wt := l.Node.WorldTransform()
+	dir := wt.Rot.Norm().RotateVec3(math3d.Vec3Forward())
+	if dir.LenSq() <= 1e-12 {
+		dir = math3d.Vec3Forward()
+	}
+	return StaticLight{
+		Kind:           kind,
+		Position:       wt.Pos,
+		Direction:      dir,
+		Color:          lightLinearColor(&l.Doc),
+		Intensity:      l.Doc.EffectiveIntensity(),
+		Range:          l.Doc.Range,
+		InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
+		OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
+	}, true
 }
 
 func insetProbeBounds(b math3d.AABB) math3d.AABB {

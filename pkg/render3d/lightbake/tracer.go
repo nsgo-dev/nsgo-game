@@ -104,9 +104,16 @@ func (s *Sky) eval(dir math3d.Vec3) math3d.Vec3 {
 	if s == nil {
 		return math3d.Vec3Zero()
 	}
-	out := s.Ambient
 	if !s.Enabled {
-		return out
+		return s.Ambient
+	}
+	return s.Ambient.Add(s.background(dir))
+}
+
+// background returns the sky radiance seen along dir without the Ambient term, which models irradiance rather than a visible background.
+func (s *Sky) background(dir math3d.Vec3) math3d.Vec3 {
+	if s == nil || !s.Enabled {
+		return math3d.Vec3Zero()
 	}
 	scale := s.Intensity
 	if scale == 0 {
@@ -132,7 +139,7 @@ func (s *Sky) eval(dir math3d.Vec3) math3d.Vec3 {
 	default:
 		skyCol = s.SolidColor
 	}
-	return out.Add(skyCol.Scale(scale))
+	return skyCol.Scale(scale)
 }
 
 func sampleHDRCubemapDir(cm *render3d.HDRCubemap, dir math3d.Vec3) [3]float32 {
@@ -342,21 +349,6 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 		if world == (math3d.Mat4{}) {
 			world = math3d.Mat4Identity()
 		}
-		nm3, okNM := math3d.NormalMatrix(world)
-		transformNormal := func(n math3d.Vec3) math3d.Vec3 {
-			if !okNM {
-				return n
-			}
-			out := math3d.Vec3{
-				X: nm3[0]*n.X + nm3[3]*n.Y + nm3[6]*n.Z,
-				Y: nm3[1]*n.X + nm3[4]*n.Y + nm3[7]*n.Z,
-				Z: nm3[2]*n.X + nm3[5]*n.Y + nm3[8]*n.Z,
-			}
-			if l := out.Len(); l > 1e-8 {
-				return out.Scale(1 / l)
-			}
-			return math3d.Vec3{Y: 1}
-		}
 
 		// Map triangle index -> chart ID for chart-isolated denoising.
 		m := sm.Mesh
@@ -386,39 +378,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 		uv2Data := objUV2s[i]
 		perCorner := objPerCorner[i]
 		pl := placements[i]
-		hasNormals := len(m.Normals) == len(m.Positions)
-		hasUV0 := len(m.UVs) == len(m.Positions)
-
-		for t := range triCount {
-			var idx [3]uint32
-			if len(m.Indices) > 0 {
-				idx[0], idx[1], idx[2] = m.Indices[t*3], m.Indices[t*3+1], m.Indices[t*3+2]
-			} else {
-				idx[0], idx[1], idx[2] = uint32(t*3), uint32(t*3+1), uint32(t*3+2)
-			}
-			p0 := world.TransformPoint(m.Positions[idx[0]])
-			p1 := world.TransformPoint(m.Positions[idx[1]])
-			p2 := world.TransformPoint(m.Positions[idx[2]])
-			e1 := p1.Sub(p0)
-			e2 := p2.Sub(p0)
-			cross := e1.Cross(e2)
-			area2 := cross.Len()
-			if !(area2 > 1e-10) || math.IsInf(float64(area2), 0) {
-				continue
-			}
-			fn := cross.Scale(1 / area2)
-			var n0, n1, n2 math3d.Vec3
-			if hasNormals {
-				n0 = transformNormal(m.Normals[idx[0]])
-				n1 = transformNormal(m.Normals[idx[1]])
-				n2 = transformNormal(m.Normals[idx[2]])
-			} else {
-				n0, n1, n2 = fn, fn, fn
-			}
-			var uv0_0, uv0_1, uv0_2 math3d.Vec2
-			if hasUV0 {
-				uv0_0, uv0_1, uv0_2 = m.UVs[idx[0]], m.UVs[idx[1]], m.UVs[idx[2]]
-			}
+		forEachWorldTriangle(m, world, func(t int, idx [3]uint32, tri bvhTriangle) {
 			var luv [3]math3d.Vec2
 			for k := range 3 {
 				var raw math3d.Vec2
@@ -432,27 +392,10 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 					Y: raw.Y*pl.Scale[1] + pl.Offset[1],
 				}
 			}
-
-			box := math3d.AABBEmpty().ExpandPoint(p0).ExpandPoint(p1).ExpandPoint(p2)
-			origIdx := len(bvhTris)
-			bvhTris = append(bvhTris, bvhTriangle{
-				v0:          p0,
-				e1:          e1,
-				e2:          e2,
-				n0:          n0,
-				n1:          n1,
-				n2:          n2,
-				uv0:         uv0_0,
-				uv1:         uv0_1,
-				uv2:         uv0_2,
-				faceNormal:  fn,
-				centroid:    p0.Add(p1).Add(p2).Scale(1.0 / 3.0),
-				bounds:      box,
-				area:        0.5 * area2,
-				matIdx:      i,
-				doubleSided: sm.Material.DoubleSided,
-				origIdx:     origIdx,
-			})
+			tri.matIdx = i
+			tri.doubleSided = sm.Material.DoubleSided
+			tri.origIdx = len(bvhTris)
+			bvhTris = append(bvhTris, tri)
 			triAtlas = append(triAtlas, triAtlasInfo{
 				atlasIdx: pl.AtlasIndex,
 				chartID:  triChart[t],
@@ -460,7 +403,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 				uv1:      luv[1],
 				uv2:      luv[2],
 			})
-		}
+		})
 	}
 
 	bvh := buildBVH(bvhTris)
@@ -579,6 +522,77 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 			CoveredTexels:   totalCovered,
 		},
 	}, nil
+}
+
+// forEachWorldTriangle transforms every triangle of m by world and calls emit, in triangle order, with the mesh-local triangle index, its vertex indices and its world-space geometry; degenerate triangles are skipped. emit sets matIdx, doubleSided and origIdx.
+func forEachWorldTriangle(m render3d.Mesh, world math3d.Mat4, emit func(t int, idx [3]uint32, tri bvhTriangle)) {
+	nm3, okNM := math3d.NormalMatrix(world)
+	transformNormal := func(n math3d.Vec3) math3d.Vec3 {
+		if !okNM {
+			return n
+		}
+		out := math3d.Vec3{
+			X: nm3[0]*n.X + nm3[3]*n.Y + nm3[6]*n.Z,
+			Y: nm3[1]*n.X + nm3[4]*n.Y + nm3[7]*n.Z,
+			Z: nm3[2]*n.X + nm3[5]*n.Y + nm3[8]*n.Z,
+		}
+		if l := out.Len(); l > 1e-8 {
+			return out.Scale(1 / l)
+		}
+		return math3d.Vec3{Y: 1}
+	}
+	triCount := len(m.Positions) / 3
+	if len(m.Indices) > 0 {
+		triCount = len(m.Indices) / 3
+	}
+	hasNormals := len(m.Normals) == len(m.Positions)
+	hasUV0 := len(m.UVs) == len(m.Positions)
+	for t := range triCount {
+		var idx [3]uint32
+		if len(m.Indices) > 0 {
+			idx[0], idx[1], idx[2] = m.Indices[t*3], m.Indices[t*3+1], m.Indices[t*3+2]
+		} else {
+			idx[0], idx[1], idx[2] = uint32(t*3), uint32(t*3+1), uint32(t*3+2)
+		}
+		p0 := world.TransformPoint(m.Positions[idx[0]])
+		p1 := world.TransformPoint(m.Positions[idx[1]])
+		p2 := world.TransformPoint(m.Positions[idx[2]])
+		e1 := p1.Sub(p0)
+		e2 := p2.Sub(p0)
+		cross := e1.Cross(e2)
+		area2 := cross.Len()
+		if !(area2 > 1e-10) || math.IsInf(float64(area2), 0) {
+			continue
+		}
+		fn := cross.Scale(1 / area2)
+		var n0, n1, n2 math3d.Vec3
+		if hasNormals {
+			n0 = transformNormal(m.Normals[idx[0]])
+			n1 = transformNormal(m.Normals[idx[1]])
+			n2 = transformNormal(m.Normals[idx[2]])
+		} else {
+			n0, n1, n2 = fn, fn, fn
+		}
+		var uv0_0, uv0_1, uv0_2 math3d.Vec2
+		if hasUV0 {
+			uv0_0, uv0_1, uv0_2 = m.UVs[idx[0]], m.UVs[idx[1]], m.UVs[idx[2]]
+		}
+		emit(t, idx, bvhTriangle{
+			v0:         p0,
+			e1:         e1,
+			e2:         e2,
+			n0:         n0,
+			n1:         n1,
+			n2:         n2,
+			uv0:        uv0_0,
+			uv1:        uv0_1,
+			uv2:        uv0_2,
+			faceNormal: fn,
+			centroid:   p0.Add(p1).Add(p2).Scale(1.0 / 3.0),
+			bounds:     math3d.AABBEmpty().ExpandPoint(p0).ExpandPoint(p1).ExpandPoint(p2),
+			area:       0.5 * area2,
+		})
+	}
 }
 
 func meshWorldArea(m render3d.Mesh, world math3d.Mat4) float32 {
