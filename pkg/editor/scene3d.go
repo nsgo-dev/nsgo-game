@@ -12,6 +12,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/importsettings"
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -196,6 +197,20 @@ func (a scene3DAssets) LightProbeGrid(path string) (*render3d.LightProbeGrid, er
 		return nil, errNoProjectFiles
 	}
 	return a.files.LightProbeGrid(path)
+}
+
+// Particles3D loads the 3D particle emitter definition at path through ModelResolver or Resolver when it is a scenemodel.Particles3DResolver, and from the project's files otherwise.
+func (a scene3DAssets) Particles3D(path string) (particles.Emitter3DConfig, error) {
+	if r, ok := a.models.(scenemodel.Particles3DResolver); ok {
+		return r.Particles3D(path)
+	}
+	if r, ok := a.resolver.(scenemodel.Particles3DResolver); ok {
+		return r.Particles3D(path)
+	}
+	if a.files == nil {
+		return particles.Emitter3DConfig{}, errNoProjectFiles
+	}
+	return a.files.Particles3D(path)
 }
 
 // Scene3D returns the open scene built in 3D by scenemodel.Build, the geometry and materials the 3D viewport draws and picks by, with its nodes posed as the viewport shows them: by the open animation clip at the playhead, by the running game while playing, and with the objects hidden in the editor (SetObjectHidden) and screen-space layers invisible. It returns nil and the error when the scene does not build, such as when a model it names does not load.
