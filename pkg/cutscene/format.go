@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -107,7 +108,7 @@ const (
 	TrackIK TrackKind = "ik"
 	// TrackAim turns a 3D scene object to face a moving target object or world point.
 	TrackAim TrackKind = "aim"
-	// TrackSplineIK fits a chain of 3D scene objects along a Path3D.
+	// TrackSplineIK lays a chain of 3D scene objects of any length along a Path3D, each the direct child of the one before, keeping every bone's length; sliding the chain's distance along the path gives crawling motion. 3D scenes only.
 	TrackSplineIK TrackKind = "splineik"
 )
 
@@ -247,7 +248,7 @@ type Track struct {
 	ID string `yaml:"id,omitempty"`
 	// Name is an optional human-readable display label for the track.
 	Name string `yaml:"name,omitempty"`
-	// Kind selects what the track drives: "camera", "actor", "dialogue", "sound", "music", "signal", "activation", "animation", "control", "ik", "splineik" or a registered "<namespace>.<name>" track kind.
+	// Kind selects what the track drives: "camera", "actor", "dialogue", "sound", "music", "signal", "activation", "animation", "control", "ik", "aim", "splineik" or a registered "<namespace>.<name>" track kind.
 	Kind TrackKind `yaml:"kind" schema:"required,minLength=1"`
 	// Target is the scene object ID driven by an "actor", "activation" or "animation" track (required for those kinds), or an optional target object ID on a "control" or custom track.
 	Target string `yaml:"target,omitempty"`
@@ -259,8 +260,8 @@ type Track struct {
 	End string `yaml:"end,omitempty"`
 	// Limits constrains the local rotations of upper and lower on an "ik" track, at most one entry per joint (optional on "ik" tracks, refused on others).
 	Limits []IKLimit `yaml:"limits,omitempty"`
-	// Chain lists the direct-child scene object IDs posed by a "splineik" track.
-	Chain []string `yaml:"chain,omitempty"`
+	// Chain lists the scene object IDs a "splineik" track lays along its path, root first, each the direct child of the one before; the last is the tip, whose own rotation is left alone (at least two, required on "splineik" tracks, refused on others).
+	Chain []string `yaml:"chain,omitempty,flow"`
 	// Group is the default mixer group for audio clips on a "sound" or "music" track (defaults to "sfx" for sound and "music" for music).
 	Group string `yaml:"group,omitempty"`
 	// Clips are the timed clips on this track, in non-decreasing start order. Omitted on "signal" tracks.
@@ -335,7 +336,7 @@ type Clip struct {
 	FOV *float32 `yaml:"fov,omitempty" schema:"exclusiveMinimum=0,exclusiveMaximum=180"`
 	// FromFOV is the optional starting vertical field of view in degrees, in (0, 180), for a 3D camera "move" clip.
 	FromFOV *float32 `yaml:"fromFov,omitempty" schema:"exclusiveMinimum=0,exclusiveMaximum=180"`
-	// Path names a Path3D scene object ID followed by a 3D camera "dolly" clip or a 3D actor "move3d" clip.
+	// Path names a Path3D scene object ID followed by a 3D camera "dolly" clip, a 3D actor "move3d" clip or a "splineik" clip.
 	Path string `yaml:"path,omitempty"`
 	// Radius is the orbit distance (positive) around the target or lookAt center for a 3D camera "orbit" clip.
 	Radius *float32 `yaml:"radius,omitempty" schema:"exclusiveMinimum=0"`
@@ -393,9 +394,9 @@ type Clip struct {
 	Axis string `yaml:"axis,omitempty" schema:"enum=full|yaw"`
 	// Pole is the world point [x, y, z] the middle joint of an "ik" clip's chain bends towards (required on "ik" clips).
 	Pole *[3]float32 `yaml:"pole,omitempty,flow"`
-	// Distance is the starting arc-length position for a "splineik" clip.
+	// Distance is the arc length along a "splineik" clip's path, in scene units, at which the chain's root sits (default 0). Before the start or past the end of an open path the chain continues along the path's tangent there; a closed path wraps.
 	Distance *float32 `yaml:"distance,omitempty"`
-	// ToDistance is the ending arc-length position for a "splineik" clip.
+	// ToDistance is the arc length the root of a "splineik" clip's chain reaches at the end of the clip, interpolated from Distance with Easing; omitted, the chain stays at Distance.
 	ToDistance *float32 `yaml:"toDistance,omitempty"`
 	// Cutscene is the project-relative path to a nested timeline cutscene file played by a "control" track clip.
 	Cutscene string `yaml:"cutscene,omitempty"`
@@ -759,20 +760,9 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 			return err
 		}
 	case TrackSplineIK:
-		if len(tr.Chain) < 2 {
-			return loaderr.Errorf(loaderr.Join(tPath, "chain"), "set chain to at least two scene object ids", "cutscene: track %d: splineik chain needs at least two objects", ti)
+		if err := checkSplineIKTrack(ti, tr, seen2D, seen3D); err != nil {
+			return err
 		}
-		seen := map[string]bool{}
-		for i, id := range tr.Chain {
-			if strings.TrimSpace(id) == "" || seen[id] {
-				return loaderr.Errorf(loaderr.Join(tPath, "chain", i), "set distinct non-blank scene object ids", "cutscene: track %d: invalid splineik chain entry", ti)
-			}
-			seen[id] = true
-		}
-		if tr.Target != "" {
-			return loaderr.Errorf(loaderr.Join(tPath, "target"), "remove target from splineik tracks", "cutscene: track %d: splineik tracks do not use target", ti)
-		}
-		*seen3D = true
 	default:
 		if isCustom {
 			if customSpec.RequiresTarget && strings.TrimSpace(tr.Target) == "" {
@@ -950,6 +940,7 @@ func checkClip(ti, ci int, tr *Track, cl *Clip, length time.Duration, clipIDs ma
 		{"radius", cl.Radius}, {"height", cl.Height}, {"startAngle", cl.StartAngle}, {"endAngle", cl.EndAngle},
 		{"fromYaw", cl.FromYaw}, {"toYaw", cl.ToYaw},
 		{"speed", cl.Speed}, {"volume", cl.Volume},
+		{"distance", cl.Distance}, {"toDistance", cl.ToDistance},
 	} {
 		if err := checkFinitePtr(cPath, prefix, fp.name, fp.p); err != nil {
 			return err
@@ -1048,8 +1039,14 @@ func hasExtendedClipFields(cl *Clip) bool {
 	return cl.Animation != "" || cl.EaseIn != 0 || cl.EaseOut != 0 || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl)
 }
 
+// hasIKClipFields reports whether cl sets a field only ik, aim or splineik clips use.
 func hasIKClipFields(cl *Clip) bool {
-	return cl.TargetPos != nil || cl.Pole != nil
+	return cl.TargetPos != nil || cl.Pole != nil || hasSplineIKClipFields(cl)
+}
+
+// hasSplineIKClipFields reports whether cl sets a field only splineik clips use.
+func hasSplineIKClipFields(cl *Clip) bool {
+	return cl.Distance != nil || cl.ToDistance != nil
 }
 
 func checkAimTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
@@ -1072,7 +1069,7 @@ func hasAimOther3DFields(cl *Clip) bool {
 }
 
 func checkAimClip(cPath, prefix string, cl *Clip) error {
-	if cl.Action != "" || has2DCameraFields(cl) || hasAimOther3DFields(cl) || has3DActorFields(cl) || cl.State != "" || cl.Crossfade != 0 || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || cl.Pole != nil || len(cl.Custom) > 0 {
+	if cl.Action != "" || has2DCameraFields(cl) || hasAimOther3DFields(cl) || has3DActorFields(cl) || cl.State != "" || cl.Crossfade != 0 || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || cl.Pole != nil || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 {
 		return loaderr.Errorf(cPath, "keep only target or targetPos, offset, axis, easeIn, easeOut and easing on an aim clip", "%s (aim): uses fields belonging to another track kind", prefix)
 	}
 	hasTarget := strings.TrimSpace(cl.Target) != ""
@@ -1518,9 +1515,33 @@ func checkIKLimits(ti int, tr *Track) error {
 	return nil
 }
 
+// checkSplineIKTrack checks a splineik track's chain field: at least two non-blank, distinct scene object ids, no target of the track's own, and a cutscene that is not a 2D one. Whether the objects exist and each is the direct child of the one before depends on the scene, which NewTimelinePlayer and game check check.
+func checkSplineIKTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
+	tPath := loaderr.Path("tracks", ti)
+	if tr.Target != "" {
+		return loaderr.Errorf(loaderr.Join(tPath, "target"), "name the chain with chain and the curve with each clip's path", "cutscene: track %d (splineik): target is not valid on splineik tracks", ti)
+	}
+	if len(tr.Chain) < 2 {
+		return loaderr.Errorf(loaderr.Join(tPath, "chain"), "set chain to at least two scene object ids, root first", "cutscene: track %d (splineik): chain needs at least two objects, got %d", ti, len(tr.Chain))
+	}
+	for i, id := range tr.Chain {
+		if strings.TrimSpace(id) == "" {
+			return loaderr.Errorf(loaderr.Join(tPath, "chain", i), "set each chain entry to a scene object id", "cutscene: track %d (splineik): chain[%d] is blank", ti, i)
+		}
+		if j := slices.Index(tr.Chain[:i], id); j >= 0 {
+			return loaderr.Errorf(loaderr.Join(tPath, "chain", i), "name each chain object once", "cutscene: track %d (splineik): chain[%d] %q is also chain[%d]", ti, i, id, j)
+		}
+	}
+	if *seen2D {
+		return loaderr.Errorf(loaderr.Join(tPath, "kind"), "use splineik tracks only in a 3D cutscene, or remove the 2D actions", "cutscene: track %d (splineik): splineik tracks are 3D only and the cutscene uses 2D actions", ti)
+	}
+	*seen3D = true
+	return nil
+}
+
 // checkIKClip checks an ik clip: exactly one of target or targetPos, a pole, optional easeIn and easeOut, and no field of another track kind.
 func checkIKClip(cPath, prefix string, cl *Clip) error {
-	if cl.Action != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 {
+	if cl.Action != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 {
 		return loaderr.Errorf(cPath, "keep only target or targetPos, pole, easeIn, easeOut and easing on an ik clip", "%s (ik): uses fields belonging to another track kind", prefix)
 	}
 	hasTarget := strings.TrimSpace(cl.Target) != ""
@@ -1533,19 +1554,20 @@ func checkIKClip(cPath, prefix string, cl *Clip) error {
 	return checkEaseBlend(cPath, prefix, "ik", cl)
 }
 
+// checkSplineIKClip checks a splineik clip: a path, optional distance, toDistance, easing other than hold, easeIn and easeOut, and no field of another track kind. Whether path names a Path3D depends on the scene, which NewTimelinePlayer and game check check.
 func checkSplineIKClip(cPath, prefix string, cl *Clip) error {
-	if cl.Path == "" {
-		return loaderr.Errorf(loaderr.Join(cPath, "path"), "set path to a Path3D scene object id", "%s (splineik): path is required", prefix)
+	other3D := *cl
+	other3D.Path = ""
+	if cl.Action != "" || cl.Target != "" || cl.TargetPos != nil || cl.Pole != nil || cl.Axis != "" || has2DCameraFields(cl) || hasAny3DFields(&other3D) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 {
+		return loaderr.Errorf(cPath, "keep only path, distance, toDistance, easeIn, easeOut and easing on a splineik clip", "%s (splineik): uses fields belonging to another track kind", prefix)
 	}
-	if cl.Target != "" || cl.TargetPos != nil || cl.Pole != nil || cl.Offset != nil || cl.Action != "" || cl.Easing == EaseHold || cl.Hold || cl.EaseIn < 0 || cl.EaseOut < 0 {
-		return loaderr.Errorf(cPath, "remove fields that do not belong on a splineik clip", "%s (splineik): uses fields belonging to another track kind", prefix)
+	if strings.TrimSpace(cl.Path) == "" {
+		return loaderr.Errorf(loaderr.Join(cPath, "path"), "set path to a Path3D scene object id", "%s (splineik): requires path", prefix)
 	}
-	for name, value := range map[string]*float32{"distance": cl.Distance, "toDistance": cl.ToDistance} {
-		if value != nil && (math.IsNaN(float64(*value)) || math.IsInf(float64(*value), 0)) {
-			return loaderr.Errorf(loaderr.Join(cPath, name), "set a finite distance", "%s (splineik): %s must be finite", prefix, name)
-		}
+	if cl.Easing == EaseHold {
+		return loaderr.Errorf(loaderr.Join(cPath, "easing"), "use linear, easeIn, easeOut or easeInOut on a splineik clip", "%s (splineik): easing hold is not valid on splineik clips", prefix)
 	}
-	return nil
+	return checkEaseBlend(cPath, prefix, "splineik", cl)
 }
 
 func checkCustomClip(cPath, prefix string, tr *Track, cl *Clip, spec TrackKindSpec) error {
