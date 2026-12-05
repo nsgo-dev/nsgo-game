@@ -413,7 +413,7 @@ func (e *Editor) DropModelFiles(uris []string, sx, sy, w, h float32) ([]string, 
 			return nil, err
 		}
 		if !sceneformat.IsModelPath(rel) {
-			return nil, fmt.Errorf("editor: %s is not a glTF model (.gltf or .glb)", rel)
+			return nil, fmt.Errorf("editor: %s is not a model file (.gltf, .glb, .obj or .stl)", rel)
 		}
 		entries = append(entries, ModelEntry{Path: rel})
 	}

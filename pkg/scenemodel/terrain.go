@@ -292,7 +292,7 @@ func (b *builder) terrain(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 }
 
 // foliageParts loads the mesh and material parts for a terrain foliage layer,
-// supporting glTF/GLB models and built-in primitive shape names, and returns the
+// supporting model files (glTF, OBJ, STL) and built-in primitive shape names, and returns the
 // flattened parts along with a bounding sphere radius around the pivot at scale 1.
 func (b *builder) foliageParts(objectID string, fl world3d.FoliageLayerDoc) ([]FoliagePart, float32, error) {
 	if !sceneformat.IsModelPath(fl.Mesh) {

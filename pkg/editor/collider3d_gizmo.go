@@ -779,10 +779,10 @@ func (r physicsAssetResolver) Model(path string) (*gltf.Document, error) {
 		return r.assets.files.Model(path)
 	}
 	if fr, ok := r.resolver.(sceneformat.FileResolver); ok {
-		return gltf.LoadFS(editorFileResolverFS{fr: fr}, path)
+		return gltf.LoadModelFS(editorFileResolverFS{fr: fr}, path)
 	}
 	if r.fsys != nil {
-		return gltf.LoadFS(r.fsys, path)
+		return gltf.LoadModelFS(r.fsys, path)
 	}
 	return nil, errNoProjectFiles
 }

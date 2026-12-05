@@ -425,12 +425,11 @@ func (s *sceneCheck) componentResourceField(objID, compName, fieldName, resource
 			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q does not parse as skeleton: %v", objID, compName, fieldName, ref, err)
 		}
 	case "model":
-		ext := strings.ToLower(path.Ext(p))
-		if ext != ".gltf" && ext != ".glb" {
-			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q is not a glTF/GLB model (want model)", objID, compName, fieldName, ref)
+		if !sceneformat.IsModelPath(p) {
+			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q is not a model file (.gltf, .glb, .obj or .stl)", objID, compName, fieldName, ref)
 			return
 		}
-		if _, err := gltf.LoadFS(s.fsys, p); err != nil {
+		if _, err := gltf.LoadModelFS(s.fsys, p); err != nil {
 			s.problemOnObject(s.path, line, col, objID, "sceneformat: object %q component %q field %q: resource %q does not parse as model: %v", objID, compName, fieldName, ref, err)
 		}
 	case "tileset":

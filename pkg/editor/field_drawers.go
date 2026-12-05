@@ -223,7 +223,7 @@ func resourceKindExtensions(kind string) string {
 	case "effect":
 		return ".effect.yaml,.effect.yml"
 	case "model":
-		return ".gltf,.glb"
+		return ".gltf,.glb,.obj,.stl"
 	case "tileset":
 		return ".tileset.yaml,.tileset.yml"
 	case "tilemap":
