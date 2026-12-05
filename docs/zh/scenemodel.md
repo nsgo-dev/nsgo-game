@@ -57,6 +57,7 @@ layers:
 | `extraCullMargin` | 版本 4。按该距离向外扩展世界空间 AABB 进行视锥与遮挡剔除（例如顶点偏移或骨骼动画包围盒）。 |
 | `deform` | 版本 4。`Build` 在对象空间中依次应用到对象已构建网格上的扭转、弯曲和锥化列表，时机在 CSG 求值或 glTF 变形权重之后、上传之前，语义参照 Blender 的 Simple Deform。每一项有 `kind`（`twist`、`bend` 或 `taper`）、`axis`（`x`、默认的 `y` 或 `z`）、以度为单位的 `angle`（twist、bend：在变形范围内的总转角；twist 绕 +axis 逆时针旋转，bend 让 +axis 弯向 +X（axis 为 `x` 时弯向 +Y），并保持长度不变）、`factor`（taper：高端截面缩放为 `1 + factor` 倍，至少为 -1，-1 即收成一点）、`limits: [lo, hi]`（变形覆盖的、沿轴向包围盒的比例范围，默认 `[0, 1]`：低于它的部分不变，高于它的部分刚性跟随）和 `slices`（先沿轴向把网格切成这么多段，让低面数形体也能平滑弯曲：0 表示 16，1 表示不切，最多 256）。每个变形都按前一个变形的结果测量包围盒。只能用在绘制 `mesh`、CSG 根（不是 CSG 组合节点操作数的 `csg` 对象）或带 `modelMesh` 的 `model` 的对象上；`gridMap`、`terrain`、`modelNode`、整个模型和 CSG 操作数都会被拒绝。变形后的部件拥有自己的网格和 `MeshID`，每一级 LOD 和 `{ mode: model }` 遮挡体同样被变形，节点的 `LocalBounds`、拾取碰撞体和 CSG 碰撞体都来自变形后的网格。与 `array` 同用时，每个副本在自己的局部空间中变形，所有副本弯曲方式相同，而不是整个阵列作为一个形体弯曲。 |
 | `skin` | 版本 4，需搭配 `mesh` 或根级 `csg` 基本体/组合器使用（不能用在组合器内部的 CSG 子节点上，也不能与 `model`、`gridMap` 或 `terrain` 同时使用）。通过自动包络权重将对象的几何体绑定到场景关节对象：`joints`（1 到 128 个不重复的场景对象 ID，按骨骼链顺序排列，不能包含蒙皮对象自身或其后代）、可选 `radius`（米为单位的包络衰减半径，0 表示按静止包围盒自动选取）以及可选 `subdivisions`（0 到 256，沿蒙皮内置基本体 Y 轴插入的额外环数；0 对 `capsule` 和 `cylinder` 默认取 16）。 |
+| `fur` | 版本 2，需要 `mesh` 或 `model`。散布在对象表面上的静态毛发；见[毛发](#毛发)。场景格式会记录它，但 `Build` 目前还不会据此生成毛发。 |
 
 一排间隔 1 米的九个立方体，以及绕第一个球后方 4 米处的点每次转 30° 的一圈十二个球：
 
@@ -81,6 +82,51 @@ layers:
 - 不做单位或坐标轴转换：OBJ 按 Y 轴朝上读取，STL 按文件原样读取。Z 轴朝上、以毫米为单位的 CAD 零件需要在其对象上设置 `rotX: -1.5708` 和 `scaleX`/`scaleY`/`scaleZ: 0.001`。
 
 格式错误的文件、越界索引、缺失的 `.mtl` 或纹理，以及被截断的二进制 STL 都会报错，错误中给出文件以及行号或字节偏移。发布时仍推荐使用 `.glb`。
+
+### 毛发
+
+`fur` 在对象的 `mesh` 或 `model` 表面散布静态的毛发、头发或草状细丝。散布由种子决定，同一个文件总是得到同样的毛发。场景格式会解析、校验、覆盖和合并它；`Build` 目前还不会据此生成毛发（#3271），所以带 `fur` 的场景可以正常加载，但只画出对象本身。
+
+```yaml
+version: 2
+name: FurBall
+layers:
+  - name: level
+    objects:
+      - id: floor
+        scaleX: 6
+        scaleZ: 6
+        mesh: plane
+      - id: ball
+        "y": 0.6
+        mesh: sphere
+        fur:
+          count: 20000
+          seed: 7
+          length: 0.12
+          lengthVariation: 0.3
+          rootWidth: 0.004
+          tipWidth: 0
+          rootColor: "#3b2a1a"
+          tipColor: "#c8a070"
+          segments: 4
+          droop: 0.3
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `count` | 必填。散布的毛发数量，1 到 200000。 |
+| `seed` | 散布的种子，无符号 64 位整数；省略时为 0。 |
+| `length` | 必填。每根毛发的长度（米），大于 0。 |
+| `lengthVariation` | 0 到 1：每根毛发被随机缩短的最大比例。 |
+| `rootWidth` | 毛发根部的宽度（米），不小于 0。 |
+| `tipWidth` | 毛发尖端的宽度（米），不小于 0；省略时为 0，即尖头。 |
+| `rootColor`、`tipColor` | 根部和尖端的 sRGB 颜色，`#rrggbb` 或 `#rrggbbaa`；沿毛发线性插值。 |
+| `segments` | 每根毛发的分段数，1 到 16；省略时为 4。 |
+| `droop` | 0 到 1：让每根毛发沿长度以抛物线向对象局部 −Y 方向弯曲。 |
+| `normalJitter` | 0 到 1：让每根毛发随机偏离表面法线。 |
+
+在版本 1 场景中、在没有 `mesh` 或 `model` 的对象上、带有未知字段或取值超出上述范围的 `fur` 都会被校验拒绝，返回的 `sceneformat.FieldError` 带有字段路径，例如 `layers`、`0`、`objects`、`1`、`fur`、`count`。覆盖项会整体替换对象的 `fur`。
 
 ## LOD 级别与遮挡体（#904）
 
@@ -444,9 +490,6 @@ if r.HasSSR() {
 
 - **仅支持单采样（不支持 MSAA）**：`SSRPass` 采样单采样的颜色与深度纹理。当 `Built.Environment.HasSSR` 为 true 且 `RendererOptions.SampleCount > 1` 时，`NewRenderer` 返回错误；启用 `environment.ssr` 且 `RenderImageOptions.MSAA > 1` 时，`RenderImage` 返回错误。
 - **色彩空间**：在默认直接路径下（`RendererOptions.LinearOutput: false`，包括未启用 `HDR` 或 `environment.adjustments` 的 `RenderImage` 以及编辑器 3D 视口），光照着色器已在片元阶段完成色调映射与 sRGB 编码，因此 SSR 在显示编码颜色上混合反射。通过 `PostTarget` 搭配 `RendererOptions.LinearOutput: true` 渲染时（以及启用 `HDR: true` 或 `environment.adjustments` 的 `RenderImage`），`RecordPost` 在 `PostTarget.ResolveTexture` 做色调映射与调色之前的线性 HDR 空间运行。
-
-### 静态毛发
-对象可声明 `fur`（版本 2），设置确定性的数量、种子、长度、宽度、颜色、分段、下垂和法线抖动。毛发只能用于网格或模型对象，并在构建时确定性生成。
 
 ## 3D 物理
 

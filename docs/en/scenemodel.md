@@ -57,6 +57,7 @@ layers:
 | `extraCullMargin` | Version 4. Expands the world-space AABB by this distance for frustum and occlusion culling (for example, displaced or animated bounds). |
 | `deform` | Version 4. An ordered list of twist, bend and taper deforms `Build` applies to the object's built mesh in object space, after CSG evaluation or glTF morph weights and before upload, modelled on Blender's Simple Deform. Each entry has `kind` (`twist`, `bend` or `taper`), `axis` (`x`, `y` by default, or `z`), `angle` in degrees (twist, bend: the total turn across the deformed range; a twist turns counter-clockwise about +axis, a bend curves +axis towards +X, or towards +Y for axis `x`, keeping its length), `factor` (taper: the cross-section at the high end is scaled by `1 + factor`, at least -1, so -1 tapers to a point), `limits: [lo, hi]` (the fraction of the bounds along the axis the deform covers, default `[0, 1]`: below it the mesh is unchanged, above it the mesh follows rigidly) and `slices` (the bands the mesh is cut into along the axis first so low-poly shapes bend smoothly: 0 means 16, 1 adds no cuts, at most 256). Each deform measures the bounds of the previous one's result. Allowed only on an object that draws `mesh`, a CSG root (`csg` on an object that is not an operand of a CSG combiner) or `model` with `modelMesh`; `gridMap`, `terrain`, `modelNode`, a whole model and CSG operands are refused. The deformed part gets its own mesh and `MeshID`, every LOD level and the `{ mode: model }` occluder are deformed too, and the node's `LocalBounds`, pick colliders and CSG collision come from the deformed mesh. With `array`, each copy is deformed in its own local space, so every copy bends the same way rather than the array bending as one shape. |
 | `skin` | Version 4, with `mesh` or a root `csg` primitive/combiner (not a CSG child inside a combiner, not with `model`, `gridMap` or `terrain`). Binds the object's geometry to scene joint objects with automatic envelope weights: `joints` (1 to 128 unique scene object IDs in chain order, excluding the skinned object and its descendants), optional `radius` in meters (0 picks one from the rest bounds), and optional `subdivisions` (0 to 256 extra rings inserted along a skinned primitive's Y axis; 0 defaults to 16 on `capsule` and `cylinder`). |
+| `fur` | Version 2, with `mesh` or `model`. Static strands scattered over the object's surface; see [Fur](#fur). The scene format records it; `Build` does not create strands from it yet. |
 
 A row of nine boxes one meter apart, and a ring of twelve spheres turned 30° each about a point 4 meters behind the first:
 
@@ -81,6 +82,51 @@ An override (`overrides`) can replace each of these fields on an object of an in
 - No unit or axis conversion: OBJ is read as Y-up and STL as written. A Z-up millimeter CAD part needs `rotX: -1.5708` and `scaleX`/`scaleY`/`scaleZ: 0.001` on its object.
 
 A malformed file, an out-of-range index, a missing `.mtl` or texture, and a truncated binary STL are errors naming the file and the line or byte offset. `.glb` stays the recommended format to ship.
+
+### Fur
+
+`fur` scatters static fur, hair or grass-like strands over the object's `mesh` or `model`. The scatter is seeded, so the same file always gives the same strands. The scene format parses, validates, overrides and merges it; `Build` does not create strands from it yet (#3271), so a scene with `fur` loads without error and draws only the object.
+
+```yaml
+version: 2
+name: FurBall
+layers:
+  - name: level
+    objects:
+      - id: floor
+        scaleX: 6
+        scaleZ: 6
+        mesh: plane
+      - id: ball
+        "y": 0.6
+        mesh: sphere
+        fur:
+          count: 20000
+          seed: 7
+          length: 0.12
+          lengthVariation: 0.3
+          rootWidth: 0.004
+          tipWidth: 0
+          rootColor: "#3b2a1a"
+          tipColor: "#c8a070"
+          segments: 4
+          droop: 0.3
+```
+
+| Field | Meaning |
+| --- | --- |
+| `count` | Required. How many strands to scatter, from 1 to 200000. |
+| `seed` | The seed of the scatter, an unsigned 64-bit integer; 0 when omitted. |
+| `length` | Required. A strand's length in meters, greater than 0. |
+| `lengthVariation` | From 0 to 1: the largest fraction by which a strand is randomly shortened. |
+| `rootWidth` | A strand's width at its root in meters, 0 or more. |
+| `tipWidth` | A strand's width at its tip in meters, 0 or more; 0, a pointed tip, when omitted. |
+| `rootColor`, `tipColor` | sRGB colors, `#rrggbb` or `#rrggbbaa`, at the root and at the tip; the color is interpolated linearly along the strand. |
+| `segments` | How many segments make up a strand, from 1 to 16; 4 when omitted. |
+| `droop` | From 0 to 1: bends each strand toward the object's local −Y as a parabola along its length. |
+| `normalJitter` | From 0 to 1: tilts each strand randomly away from the surface normal. |
+
+Validation refuses `fur` in a version 1 scene, on an object without `mesh` or `model`, with an unknown field, or with a value outside these ranges, and the returned `sceneformat.FieldError` carries the path to the field, such as `layers`, `0`, `objects`, `1`, `fur`, `count`. An override replaces an object's `fur` whole.
 
 ## LOD levels and occluders (#904)
 
@@ -444,9 +490,6 @@ Constraints:
 
 - **Single-sampled only (no MSAA)**: `SSRPass` samples single-sampled color and depth textures. `NewRenderer` returns an error when `Built.Environment.HasSSR` is true and `RendererOptions.SampleCount > 1`, and `RenderImage` returns an error when `environment.ssr` is enabled with `RenderImageOptions.MSAA > 1`.
 - **Color space**: on the default direct path (`RendererOptions.LinearOutput: false`, including `RenderImage` without `HDR` or `environment.adjustments` and the editor 3D viewport), the lit shader tone-maps and sRGB-encodes in the fragment stage, so SSR blends display-encoded colors. When rendering through `PostTarget` with `RendererOptions.LinearOutput: true` (and in `RenderImage` with `HDR: true` or `environment.adjustments`), `RecordPost` runs in linear HDR space before `PostTarget.ResolveTexture` tone-maps and grades the frame.
-
-### Static fur strands
-Objects may declare `fur` (version 2) with a deterministic strand count, seed, length, widths, colors, segments, droop and normal jitter. Fur is authored on mesh or model objects and is generated deterministically at build time.
 
 ## 3D physics
 
