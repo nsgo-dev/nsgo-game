@@ -766,3 +766,93 @@ func TestCSGTopRadius(t *testing.T) {
 		t.Fatal("LightmapSceneHash ignores csg.topRadius")
 	}
 }
+
+func TestCSGBevel(t *testing.T) {
+	scene := func(body string) []byte {
+		return []byte("version: 4\nlayers: [{name: world, objects: [{id: o, csg: {op: union}, children: [{id: c, " + body + "}]}]}]\n")
+	}
+	for name, body := range map[string]string{
+		"rounded box":        "csg: {shape: box, size: [1, 1, 1], bevel: 0.15, bevelSegments: 4}",
+		"chamfered box":      "csg: {shape: box, size: [1, 2, 3], bevel: 0.2, bevelSegments: 1}",
+		"default segments":   "csg: {shape: box, size: [1, 1, 1], bevel: 0.49}",
+		"segments clamped":   "csg: {shape: box, size: [1, 1, 1], bevel: 0.1, bevelSegments: 100}",
+		"zero bevel kept":    "csg: {shape: box, size: [1, 1, 1], bevel: 0}",
+		"segments w/o bevel": "csg: {shape: box, size: [1, 1, 1], bevelSegments: 3}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := sceneformat.Parse(scene(body))
+			if err != nil {
+				t.Fatalf("Parse refused %s: %v", body, err)
+			}
+			encoded, err := sceneformat.Encode(doc)
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			again, err := sceneformat.Parse(encoded)
+			if err != nil {
+				t.Fatalf("re-Parse: %v", err)
+			}
+			got, want := again.Layers[0].Objects[0].Children[0].CSG, doc.Layers[0].Objects[0].Children[0].CSG
+			if got.Bevel != want.Bevel || got.BevelSegments != want.BevelSegments {
+				t.Fatalf("bevel after round trip = %v/%d, want %v/%d", got.Bevel, got.BevelSegments, want.Bevel, want.BevelSegments)
+			}
+			schema, err := sceneformat.SceneSchema(nil)
+			if err != nil {
+				t.Fatalf("SceneSchema: %v", err)
+			}
+			if err := schema.ValidateYAML(encoded); err != nil {
+				t.Fatalf("SceneSchema rejected %s: %v", encoded, err)
+			}
+		})
+	}
+	const child = "layers.0.objects.0.children.0.csg"
+	for name, tc := range map[string]struct{ body, path string }{
+		"bevel at half the size":      {"csg: {shape: box, size: [1, 0.3, 1], bevel: 0.15}", child + ".bevel"},
+		"bevel above half the size":   {"csg: {shape: box, size: [1, 1, 1], bevel: 0.6}", child + ".bevel"},
+		"negative bevel":              {"csg: {shape: box, size: [1, 1, 1], bevel: -0.1}", child + ".bevel"},
+		"infinite bevel":              {"csg: {shape: box, size: [1, 1, 1], bevel: .inf}", child + ".bevel"},
+		"NaN bevel":                   {"csg: {shape: box, size: [1, 1, 1], bevel: .nan}", child + ".bevel"},
+		"negative bevelSegments":      {"csg: {shape: box, size: [1, 1, 1], bevel: 0.1, bevelSegments: -1}", child + ".bevelSegments"},
+		"bevel on plane":              {"csg: {shape: plane, size: [1, 0.1, 1], bevel: 0.01}", child + ".bevel"},
+		"bevel on sphere":             {"csg: {shape: sphere, radius: 1, bevel: 0.2}", child + ".bevel"},
+		"bevelSegments on cylinder":   {"csg: {shape: cylinder, radius: 1, height: 2, bevelSegments: 4}", child + ".bevelSegments"},
+		"bevelSegments on polygon":    {"csg: {shape: polygon, points: [[0, 0], [1, 0], [0, 1]], depth: 1, bevelSegments: 4}", child + ".bevelSegments"},
+		"bevel on torus":              {"csg: {shape: torus, radius: 1, tubeRadius: 0.2, bevel: 0.1}", child + ".bevel"},
+		"bevel on capsule":            {"csg: {shape: capsule, radius: 0.5, height: 2, bevel: 0.1}", child + ".bevel"},
+		"bevel on cone":               {"csg: {shape: cone, radius: 1, height: 2, bevel: 0.1}", child + ".bevel"},
+		"bevel on mesh":               {"csg: {shape: mesh, mesh: models/a.glb, bevel: 0.1}", child + ".bevel"},
+		"bevel on a combiner":         {"csg: {op: union, bevel: 0.1}, children: [{id: d, csg: {shape: box, size: [1, 1, 1]}}]", child + ".bevel"},
+		"bevelSegments on a combiner": {"csg: {op: union, bevelSegments: 2}, children: [{id: d, csg: {shape: box, size: [1, 1, 1]}}]", child + ".bevelSegments"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := sceneformat.Parse(scene(tc.body))
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) {
+				t.Fatalf("Parse(%s) error = %v, want a FieldError", tc.body, err)
+			}
+			if got := strings.Join(fe.Path, "."); got != tc.path {
+				t.Fatalf("FieldError path = %s, want %s (%v)", got, tc.path, err)
+			}
+		})
+	}
+
+	// A baked lightmap goes stale when a static box changes its bevel, and boxes without one keep their hash.
+	hash := func(body string) string {
+		doc, err := sceneformat.Parse([]byte("version: 4\nlayers: [{name: world, objects: [{id: o, lightmap: {static: true}, csg: {op: union}, children: [{id: c, " + body + "}]}]}]\n"))
+		if err != nil {
+			t.Fatalf("Parse(%s): %v", body, err)
+		}
+		return sceneformat.LightmapSceneHash(doc)
+	}
+	plain := hash("csg: {shape: box, size: [1, 1, 1]}")
+	if plain != hash("csg: {shape: box, size: [1, 1, 1], bevel: 0}") {
+		t.Fatal("LightmapSceneHash changed for bevel: 0, which is the same as omitting it")
+	}
+	rounded := hash("csg: {shape: box, size: [1, 1, 1], bevel: 0.1}")
+	if rounded == plain || rounded == hash("csg: {shape: box, size: [1, 1, 1], bevel: 0.2}") {
+		t.Fatal("LightmapSceneHash ignores csg.bevel")
+	}
+	if rounded == hash("csg: {shape: box, size: [1, 1, 1], bevel: 0.1, bevelSegments: 2}") {
+		t.Fatal("LightmapSceneHash ignores csg.bevelSegments")
+	}
+}
