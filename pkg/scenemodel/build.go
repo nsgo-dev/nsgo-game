@@ -549,19 +549,8 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) e
 				return err
 			}
 		}
-	case o.Mesh != "":
-		mesh, err := b.shape(o.Mesh)
-		if err != nil {
-			return err
-		}
-		mat, matID, matKey, err := b.primitiveMaterial(o.Material)
-		if err != nil {
-			return &objectFieldError{field: "material", err: err}
-		}
-		mk := meshKey{primitive: o.Mesh, uvFrom: -1, valid: true}
-		b.attach(o.ID, n, []Part{{Mesh: mesh, MeshID: b.meshID(mk), Material: mat, MaterialID: matID, meshKey: mk, materialKey: matKey}})
-	case o.Model != "":
-		if err := b.model(o, n); err != nil {
+	case o.Mesh != "", o.Model != "":
+		if err := b.arrayGeometry(o, n); err != nil {
 			return err
 		}
 	case o.GridMap != "":
@@ -633,6 +622,53 @@ func (b *builder) buildDecal(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	d.Value.Transform = d.WorldTransform()
 	b.built.Decals = append(b.built.Decals, d)
 	return nil
+}
+
+// arrayGeometry builds the mesh or model of o at node n, or, when o.Array asks for more than one copy, once per copy on a child node "<id>_array_<i>" of n placed by arrayCopyTransform. A count of 1 builds the same nodes as no array.
+func (b *builder) arrayGeometry(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
+	if o.Array == nil || o.Array.Count == 1 {
+		return b.meshOrModel(o, n)
+	}
+	for i := range o.Array.Count {
+		cn := scene3d.NewNode(fmt.Sprintf("%s_array_%d", o.ID, i))
+		cn.Local = arrayCopyTransform(o.Array, i)
+		if err := n.AddChild(cn); err != nil {
+			return &objectFieldError{field: "array", err: fmt.Errorf("copy %d: %w", i, err)}
+		}
+		if err := b.meshOrModel(o, cn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// meshOrModel builds the primitive mesh or glTF model of o at node n.
+func (b *builder) meshOrModel(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
+	if o.Mesh == "" {
+		return b.model(o, n)
+	}
+	mesh, err := b.shape(o.Mesh)
+	if err != nil {
+		return err
+	}
+	mat, matID, matKey, err := b.primitiveMaterial(o.Material)
+	if err != nil {
+		return &objectFieldError{field: "material", err: err}
+	}
+	mk := meshKey{primitive: o.Mesh, uvFrom: -1, valid: true}
+	b.attach(o.ID, n, []Part{{Mesh: mesh, MeshID: b.meshID(mk), Material: mat, MaterialID: matID, meshKey: mk, materialKey: matKey}})
+	return nil
+}
+
+// arrayCopyTransform returns the local transform of copy i of a, T(pivot) · R(i·rotate) · T(-pivot) · T(i·offset), with R composed as sceneformat.ObjectLocalTransform3D composes rotX, rotY and rotZ.
+func arrayCopyTransform(a *sceneformat.ArrayDoc, i int) math3d.Transform {
+	k := float32(i)
+	rot := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, k*a.Rotate[2]).
+		Mul(math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, k*a.Rotate[1])).
+		Mul(math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, k*a.Rotate[0]))
+	pivot := math3d.Vec3{X: a.Pivot[0], Y: a.Pivot[1], Z: a.Pivot[2]}
+	step := math3d.Vec3{X: k * a.Offset[0], Y: k * a.Offset[1], Z: k * a.Offset[2]}
+	return math3d.Transform{Pos: pivot.Add(rot.RotateVec3(step.Sub(pivot))), Rot: rot, Scale: math3d.Vec3One()}
 }
 
 func shadowModeFromDoc(m sceneformat.CastShadowMode) render3d.ShadowMode {
