@@ -37,6 +37,7 @@ game 是用纯 Go 编写的 [NSGo](https://nsgo.dev/zh/) 应用 2D 与 3D 游戏
 | `tooling/refs` | `github.com/nsgo-dev/game/pkg/tooling/refs` | [稳定引用](project.md#稳定引用) | 稳定文件 ID、项目索引，以及改写所有引用的文件移动，供 `game mv`、`game index` 和 `game check` 使用 |
 | `assets` | `github.com/nsgo-dev/game/pkg/assets` | [assets](assets.md) | 按场景异步加载的资源组、响应式进度与 `LoadingScreen` |
 | `resource` | `github.com/nsgo-dev/game/pkg/resource` | [resource](resources.md) | 共享 YAML 资源文件（材质、曲线、渐变、动画片段、UI 主题、总线布局、物理材质），以及共享并重载它们的 `Library` |
+| `proctex` | `github.com/nsgo-dev/game/pkg/proctex` | [resource](resources.md#程序化纹理) | 根据材质文件的 `procedural` 规格生成棋盘格、渐变与可平铺噪声基础色纹理，在所有平台上逐字节一致 |
 | `importsettings` | `github.com/nsgo-dev/game/pkg/importsettings` | [导入设置旁注文件](formats.md#导入设置旁注文件) | 图片、声音、字体或模型旁边的 `.import.yaml` 旁注文件，说明 `game assets` 如何导入它，并覆盖目标的设置 |
 | `ktx2` | `github.com/nsgo-dev/game/pkg/ktx2` | [tex](cli.md#tex) | KTX2 纹理容器的编码与解码、mipmap 链、Basis Universal ETC1S 与 UASTC 编解码，以及转码为 BC、ETC2 和 ASTC 块 |
 | `loaderr` | `github.com/nsgo-dev/game/pkg/loaderr` | [可据以行动的错误](errors.md) | 每个加载器在文件无法使用时返回的错误：文件、行、列、字段、期望的内容以及修复方法 |

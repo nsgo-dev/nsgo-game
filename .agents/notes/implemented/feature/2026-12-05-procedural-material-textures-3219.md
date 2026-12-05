@@ -18,13 +18,14 @@ A material file could only name its base color texture as an image path. An agen
 - Noise is `random.NewNoise(seed).FBM2D`, made tileable by blending four samples one period apart, weighted by the pixel's position, and divided by the root of the summed squared weights so the middle keeps the edges' contrast. The samples are shifted off the integer lattice lines (`latticeOffsetX`, `latticeOffsetY`): sampled on them, the wrap edges stepped measurably faster than other columns, and `texseam.Check` failed for some seeds.
 - Radial gradients measure distance from the texture center to pixel centers, normalized by half the size and clamped to 1.
 
-`scenemodel` generates the texture in `builder.materialFromFile`. `fileTexKey` has a `procedural` field holding the canonical JSON of the resolved spec with colors written as `#rrggbbaa`, so specs that differ only in defaults or color notation share a key. The key goes through the same `materialTexture` cache as file textures, in the builder or in `Assets`, and `loadFileTexture` generates instead of reading when the field is set. The texture gets the material's sampler and mipmap setup from `materialSampler`, so `filter` and `repeat` apply as they do to image textures.
+`scenemodel` generates the texture in `builder.materialFromFile`. `fileTexKey` has a `procedural` field holding the canonical form of the resolved spec (`proceduralKey`), with colors written as `#rrggbbaa`, so specs that differ only in defaults or color notation share a key. The key goes through the same `materialTexture` cache as file textures, in the builder or in `Assets`; the cache takes a load function, which reads the image for a path key and calls `proctex.Generate` with the material's spec for a procedural one, so the key never has to be decoded back into a spec. The texture gets the material's sampler and mipmap setup from `materialSampler`, so `filter` and `repeat` apply as they do to image textures.
 
 ## Alternatives considered
 
 - **A custom WGSL shader per pattern** — no CPU texture at all, but `scenemodel` does not draw material-file shaders yet, and a shader pattern could not be cached, sampled with mipmaps or checked with `texseam`.
 - **`math.Pow` for the sRGB curve** — shorter and exact to the last bit on one machine, but Go does not promise the same bits on arm64 and amd64 for code that may be contracted, and the pinned SHA-256 per kind would then fail on one CI architecture.
 - **Mixing stops in sRGB** — what the first draft did and simpler, but a red to blue gradient then darkens in the middle (128 instead of 188 per channel), unlike every DCC tool's ramp.
+- **Encoding the spec as JSON in the key and decoding it in `loadFileTexture`** — keeps the loader's signature, but makes `scenemodel` a JSON decoder that `internal/repocheck`'s formats check expects to document a file format, for a string that never leaves the process.
 - **Keying the cache by the raw spec** — no normalization code, but `size: 256` and an unset size, or `#fff` and `#ffffff`, would generate and upload the same texture twice.
 
 ## Consequences
