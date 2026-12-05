@@ -116,6 +116,8 @@ for action in bpy.data.actions:
 
 Assets from Maya, 3ds Max, ZBrush, Mixamo, or third-party marketplaces frequently arrive as `.fbx` or `.obj`, often in **centimeters** (`100×` too large) or **Z-up** orientation. Convert them to `.glb` for shipping when practical. Scene files can parse OBJ and STL directly, while FBX still requires conversion.
 
+When a scene loads an OBJ directly, the importer preserves the file's normals when they are present. If an OBJ omits normals, each face receives its own generated flat normal; shared positions are split at those corners so adjacent faces keep their hard edge. This is useful for low-poly props, while smooth shading still requires exporting vertex normals (or converting to glTF in Blender).
+
 ### Headless Blender CLI conversion
 
 You can batch-convert `.fbx` and `.obj` files reproducibly in CI or a local script using Blender's headless CLI (`blender --background`). Save the following helper as `tools/convert_to_glb.py`:

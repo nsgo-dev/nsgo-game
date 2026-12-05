@@ -116,6 +116,8 @@ for action in bpy.data.actions:
 
 来自 Maya、3ds Max、ZBrush、Mixamo 或素材商店的模型通常是 `.fbx` 或 `.obj`，经常带有**厘米单位**（放大了 `100×`）或 **Z-up 朝向**。条件允许时，发布前把它们转换为 `.glb`。场景文件可以直接加载 OBJ 和 STL，FBX 仍需转换。
 
+场景直接加载 OBJ 时，导入器会保留文件中已有的法线。如果 OBJ 没有法线，每个面都会生成自己的平直法线；共享位置会在这些角点拆开，因此相邻面仍保持硬边。这适合低多边形道具；若要平滑着色，请导出顶点法线（或先在 Blender 中转换为 glTF）。
+
 ### 无头 Blender CLI 批量转换
 
 利用 Blender 的无头模式（`blender --background`）可以在本地或 CI 中稳定复现 `.fbx`/`.obj` → `.glb` 转换。将以下脚本保存为 `tools/convert_to_glb.py`：
