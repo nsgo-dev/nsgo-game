@@ -300,7 +300,7 @@ func lerpAngleRad(from, to float32, t float64) float32 {
 func cutsceneHasDimensions(c Cutscene) (has2D, has3D bool) {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK {
+		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll {
 			has3D = true
 		}
 		for ci := range tr.Clips {
@@ -538,6 +538,9 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 			if err := p.initSplineIKTrack(ti, tr, hasScene3D); err != nil {
 				return err
 			}
+		case TrackRagdoll:
+			// The ragdoll format is reserved ahead of its runtime (#3270); refuse the track rather than load it and silently do nothing.
+			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (ragdoll): ragdoll tracks cannot be played yet", ti))
 		}
 	}
 	return nil
@@ -546,7 +549,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if !sceneIs3D && (tr.Kind == TrackIK || tr.Kind == TrackSplineIK) {
+		if !sceneIs3D && (tr.Kind == TrackIK || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll) {
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (%s): %s tracks are not valid in a 2D scene", ti, tr.Kind, tr.Kind))
 		}
 		for ci := range tr.Clips {
@@ -565,7 +568,7 @@ func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 func first3DVersionError(c Cutscene, version int) error {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK {
+		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll {
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (%s): %s tracks require a version 4+ 3D scene, got scene version %d", ti, tr.Kind, tr.Kind, version))
 		}
 		for ci := range tr.Clips {
