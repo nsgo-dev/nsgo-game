@@ -2,10 +2,13 @@ package scenemodel_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/anim3d"
@@ -364,4 +367,98 @@ func TestSkinnedModelPosesWithoutGPUCompute(t *testing.T) {
 	if largest, over := maxPixelDiff(full, noCompute, 3); over > 0 {
 		t.Fatalf("full and NoGPUCompute profiles differ at %d pixels (largest %d)", over, largest)
 	}
+}
+
+// riggedSimpleEdited returns the RiggedSimple sample with edit applied to its decoded glTF JSON.
+func riggedSimpleEdited(t *testing.T, edit func(doc map[string]any)) fstest.MapFS {
+	t.Helper()
+	gltfJSON, err := os.ReadFile(filepath.Join(riggedSimpleDir, "RiggedSimple.gltf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, err := os.ReadFile(filepath.Join(riggedSimpleDir, "RiggedSimple0.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(gltfJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	edit(doc)
+	if gltfJSON, err = json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	return fstest.MapFS{"RiggedSimple.gltf": {Data: gltfJSON}, "RiggedSimple0.bin": {Data: bin}}
+}
+
+// TestFlatShadedSkinnedModelKeepsInfluencesPerCorner drops RiggedSimple's normals, so the cylinder is flat-shaded with a vertex per triangle corner: every corner keeps the position, joints and weights of the vertex it came from.
+func TestFlatShadedSkinnedModelKeepsInfluencesPerCorner(t *testing.T) {
+	fsys := riggedSimpleEdited(t, func(doc map[string]any) {
+		prim := doc["meshes"].([]any)[0].(map[string]any)["primitives"].([]any)[0].(map[string]any)
+		delete(prim["attributes"].(map[string]any), "NORMAL")
+	})
+	assets := scenemodel.NewAssets(fsys)
+	built, err := scenemodel.Build(skinnedDoc(true), scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	src, err := assets.Model("RiggedSimple.gltf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prim := &src.Meshes[0].Primitives[0]
+	d := skinnedDrawable(t, built, "man", "Cylinder")
+	p := d.Parts[0]
+	if d.Skin == nil || p.Skin == nil || len(p.Mesh.Positions) != len(prim.Indices) || len(p.Skin.Joints) != len(prim.Indices) {
+		t.Fatalf("%d mesh vertices with a skin of %d entries, want one per corner of %d", len(p.Mesh.Positions), len(p.Skin.Joints), len(prim.Indices))
+	}
+	for v, i := range prim.Indices {
+		if p.Mesh.Positions[v] != prim.Positions[i] || p.Skin.Joints[v] != prim.Joints0[i] || p.Skin.Weights[v] != render3d.NormalizeSkinWeights(prim.Weights0[i]) {
+			t.Fatalf("corner %d does not match its source vertex %d", v, i)
+		}
+	}
+	bendElbow(t, built)
+	renderSkinned(t, built)
+}
+
+// TestModelNodeJointKeepsTheObjectInPlace moves the cylinder under its root joint "Bone" and names that joint as modelNode: Build makes the joint a child of the object's node, so applying a clip's pose moves the skeleton and not the object.
+func TestModelNodeJointKeepsTheObjectInPlace(t *testing.T) {
+	fsys := riggedSimpleEdited(t, func(doc map[string]any) {
+		nodes := doc["nodes"].([]any)
+		nodes[1].(map[string]any)["children"] = []any{3}
+		nodes[3].(map[string]any)["children"] = []any{4, 2}
+	})
+	assets := scenemodel.NewAssets(fsys)
+	doc := skinnedDoc(false)
+	o := skinnedObject()
+	o.ModelNode = "Bone"
+	doc.Layers[0].Objects = append(doc.Layers[0].Objects, o)
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	obj := built.Objects["man"]
+	placed := obj.Local
+	bone := joint(t, built, "man", "Bone")
+	if bone == obj || bone.Parent() != obj {
+		t.Fatal("the joint named by modelNode is not a child of the object's node")
+	}
+	d := skinnedDrawable(t, built, "man", "Cylinder")
+	if d.Skin == nil || d.Skin.Joints[0] != bone {
+		t.Fatal("the cylinder is not skinned to the Bone child node")
+	}
+	model, err := assets.Model("RiggedSimple.gltf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	player, err := anim3d.NewPlayer(model)
+	if err != nil {
+		t.Fatalf("NewPlayer: %v", err)
+	}
+	player.Seek(time.Second)
+	d.Skin.ApplyPose(player.Pose())
+	if obj.Local != placed {
+		t.Fatalf("ApplyPose moved the object's node from %+v to %+v", placed, obj.Local)
+	}
+	renderSkinned(t, built)
 }
