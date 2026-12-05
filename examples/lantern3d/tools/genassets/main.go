@@ -18,7 +18,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/nsgo-dev/game/pkg/ktx2"
 )
@@ -820,6 +819,7 @@ func buildLanternShrineGLB() ([]byte, error) {
 	return b.pack()
 }
 
+// defaultAssetsDir is examples/lantern3d/assets relative to the working directory: the generator runs from the repository root, as Usage shows.
 func defaultAssetsDir() string {
 	return filepath.Join("examples", "lantern3d", "assets")
 }

@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -253,7 +252,7 @@ func setupDiffRepo(t *testing.T) string {
 	return dir
 }
 
-// diffGoldenPath returns the path of a golden file beside this test, wherever the test binary runs from.
+// diffGoldenPath returns the path of a golden file beside this test, relative to the working directory, which go test sets to the package directory.
 func diffGoldenPath(t *testing.T, name string) string {
 	t.Helper()
 	return filepath.Join("testdata", "diff", name)
