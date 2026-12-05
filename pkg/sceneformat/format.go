@@ -1041,6 +1041,8 @@ type ObjectDoc struct {
 	ModelMesh string `yaml:"modelMesh,omitempty"`
 	// Array optionally repeats the object's mesh or model, as ArrayDoc describes; package scenemodel builds each copy on a child node "<id>_array_<i>". It requires Mesh or Model and cannot be combined with GridMap, Terrain or CSG. The object's children are not repeated. Version 4.
 	Array *ArrayDoc `yaml:"array,omitempty"`
+	// MorphWeights optionally sets the morph target weights of the meshes Model draws, keyed by target name (from the glTF mesh's extras.targetNames) or by target index ("0", "1", ...); a target it does not name keeps the weight the glTF file gives it. Each weight applies to every drawn mesh that has that target, and package scenemodel reports a key that no drawn mesh has. It requires Model, and every weight must be finite. Version 4.
+	MorphWeights map[string]float32 `yaml:"morphWeights,omitempty"`
 	// GridMap optionally names a 3D grid map file (*.gridmap.yaml or *.gridmap.yml) by its slash-separated path from the project root, such as "levels/dungeon.gridmap.yaml". Package scenemodel loads it and instances its tiles with world3d.GridMap.BuildInstances. It cannot be combined with Mesh or Model. Version 2.
 	GridMap string `yaml:"gridMap,omitempty"`
 	// Terrain optionally names a terrain height and material file (*.terrain.yaml or *.terrain.yml). It cannot be combined with Mesh, Model or GridMap. Version 4.
@@ -1177,6 +1179,8 @@ type ObjectOverride struct {
 	ModelMesh *string `yaml:"modelMesh,omitempty"`
 	// Array replaces the object's array. An override may set it alone on an object whose mesh or model comes from the scene it changes; the resolved object must have one.
 	Array *ArrayDoc `yaml:"array,omitempty"`
+	// MorphWeights replaces the object's whole morph target weight map; an empty map clears it. Version 4.
+	MorphWeights *map[string]float32 `yaml:"morphWeights,omitempty"`
 	// GridMap replaces the 3D grid map file the object draws, a slash-separated path from the project root; "" removes it.
 	GridMap *string `yaml:"gridMap,omitempty"`
 	// Terrain replaces the terrain file the object draws.
@@ -2371,6 +2375,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	if err := validateObjectVisibility(version, path, where, o); err != nil {
 		return err
 	}
+	if err := validateMorphWeights(version, path, where, o.MorphWeights); err != nil {
+		return err
+	}
 	if o.Tint != "" {
 		if _, err := core.ParseColor(o.Tint); err != nil {
 			return fieldErr(at(path, "tint"), "sceneformat: %s tint %q: %w", where, o.Tint, err)
@@ -2953,7 +2960,7 @@ func validateOccluder(p []string, where string, occ *OccluderDoc) error {
 	return nil
 }
 
-// CheckObjectModel checks the fields of o that say what it draws in 3D and how it occludes, as Validate checks them in a version 2 scene: Mesh is "" or one of MeshPrimitives, Model is "" or a slash-separated path to a .gltf or .glb file, Mesh and Model are not both set, nor CSG with Mesh, Model, GridMap or Terrain, nor ModelNode and ModelMesh, ModelNode and ModelMesh require Model, Occluder (when set) is valid with mode "model" requiring Mesh or Model, and Array (when set) has a count from 1 to MaxArrayCount and finite vectors, requires Mesh or Model and is not combined with GridMap, Terrain or CSG. It does not check o's descendants, and lets a caller such as an editor refuse an object before it reaches a document.
+// CheckObjectModel checks the fields of o that say what it draws in 3D and how it occludes, as Validate checks them in a version 2 scene: Mesh is "" or one of MeshPrimitives, Model is "" or a slash-separated path to a .gltf or .glb file, Mesh and Model are not both set, nor CSG with Mesh, Model, GridMap or Terrain, nor ModelNode and ModelMesh, ModelNode, ModelMesh and MorphWeights require Model, Occluder (when set) is valid with mode "model" requiring Mesh or Model, and Array (when set) has a count from 1 to MaxArrayCount and finite vectors, requires Mesh or Model and is not combined with GridMap, Terrain or CSG. It does not check o's descendants, and lets a caller such as an editor refuse an object before it reaches a document.
 func CheckObjectModel(o *ObjectDoc) error {
 	where := fmt.Sprintf("object %q", o.ID)
 	if err := validateModel(nil, where, o); err != nil {
@@ -2970,6 +2977,8 @@ func checkModelRefs(p []string, where string, o *ObjectDoc) error {
 			return fieldErr(at(p, "modelNode"), "sceneformat: %s modelNode %q requires model", where, o.ModelNode)
 		case o.ModelMesh != "":
 			return fieldErr(at(p, "modelMesh"), "sceneformat: %s modelMesh %q requires model", where, o.ModelMesh)
+		case len(o.MorphWeights) > 0:
+			return fieldErr(at(p, "morphWeights"), "sceneformat: %s morphWeights requires model", where)
 		}
 	}
 	if o.Occluder != nil && o.Occluder.Mode == OccluderModel && o.Mesh == "" && o.Model == "" {
@@ -2977,6 +2986,26 @@ func checkModelRefs(p []string, where string, o *ObjectDoc) error {
 	}
 	if o.Array != nil && o.Mesh == "" && o.Model == "" {
 		return fieldErr(at(p, "array"), "sceneformat: %s array requires mesh or model", where)
+	}
+	return nil
+}
+
+// validateMorphWeights checks an object's or override's morph target weights, found at path p: version 4, non-empty keys and finite weights. Whether a key names a target of the model is checked by package scenemodel, which loads it.
+func validateMorphWeights(version int, p []string, where string, weights map[string]float32) error {
+	if weights == nil {
+		return nil
+	}
+	mp := at(p, "morphWeights")
+	if version < 4 {
+		return fieldErr(mp, "sceneformat: %s: morphWeights needs version 4, not %d", where, version)
+	}
+	for _, name := range slices.Sorted(maps.Keys(weights)) {
+		if strings.TrimSpace(name) == "" {
+			return fieldErr(mp, "sceneformat: %s morphWeights contains an empty target name", where)
+		}
+		if !isFinite(weights[name]) {
+			return fieldErr(at(mp, name), "sceneformat: %s morphWeights %q weight %v must be finite", where, name, weights[name])
+		}
 	}
 	return nil
 }

@@ -1348,6 +1348,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		Model:            mergePtr(m, st, ctx, fn("model"), b.Model, o.Model, t.Model),
 		ModelNode:        mergePtr(m, st, ctx, fn("modelNode"), b.ModelNode, o.ModelNode, t.ModelNode),
 		ModelMesh:        mergePtr(m, st, ctx, fn("modelMesh"), b.ModelMesh, o.ModelMesh, t.ModelMesh),
+		MorphWeights:     mergeMorphWeightsPtr(m, st, ctx, fn("morphWeights"), b.MorphWeights, o.MorphWeights, t.MorphWeights),
 		GridMap:          mergePtr(m, st, ctx, fn("gridMap"), b.GridMap, o.GridMap, t.GridMap),
 		Array:            mergePtr(m, st, ctx, fn("array"), b.Array, o.Array, t.Array),
 		Terrain:          mergePtr(m, st, ctx, fn("terrain"), b.Terrain, o.Terrain, t.Terrain),
@@ -2560,6 +2561,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		Model:            mergeScalar(m, st, ctx, "model", b.Model, o.Model, t.Model),
 		ModelNode:        mergeScalar(m, st, ctx, "modelNode", b.ModelNode, o.ModelNode, t.ModelNode),
 		ModelMesh:        mergeScalar(m, st, ctx, "modelMesh", b.ModelMesh, o.ModelMesh, t.ModelMesh),
+		MorphWeights:     mergeMorphWeights(m, st, ctx, "morphWeights", b.MorphWeights, o.MorphWeights, t.MorphWeights),
 		GridMap:          mergeScalar(m, st, ctx, "gridMap", b.GridMap, o.GridMap, t.GridMap),
 		Array:            mergePtr(m, st, ctx, "array", b.Array, o.Array, t.Array),
 		Terrain:          mergeScalar(m, st, ctx, "terrain", b.Terrain, o.Terrain, t.Terrain),
@@ -3189,6 +3191,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.Model, b.Model) &&
 		ptrEqual(a.ModelNode, b.ModelNode) &&
 		ptrEqual(a.ModelMesh, b.ModelMesh) &&
+		morphWeightsPtrEqual(a.MorphWeights, b.MorphWeights) &&
 		ptrEqual(a.GridMap, b.GridMap) &&
 		ptrEqual(a.Array, b.Array) &&
 		ptrEqual(a.Terrain, b.Terrain) &&
@@ -3259,6 +3262,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		a.Model == b.Model &&
 		a.ModelNode == b.ModelNode &&
 		a.ModelMesh == b.ModelMesh &&
+		maps.Equal(a.MorphWeights, b.MorphWeights) &&
 		a.GridMap == b.GridMap &&
 		ptrEqual(a.Array, b.Array) &&
 		a.Terrain == b.Terrain &&
@@ -3439,6 +3443,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		Model:            clonePtr(o.Model),
 		ModelNode:        clonePtr(o.ModelNode),
 		ModelMesh:        clonePtr(o.ModelMesh),
+		MorphWeights:     cloneMorphWeightsPtr(o.MorphWeights),
 		GridMap:          clonePtr(o.GridMap),
 		Array:            clonePtr(o.Array),
 		Terrain:          clonePtr(o.Terrain),
@@ -3515,6 +3520,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.ScaleZ = clonePtr(o.ScaleZ)
 	cp.Alpha = clonePtr(o.Alpha)
 	cp.Visible = clonePtr(o.Visible)
+	cp.MorphWeights = maps.Clone(o.MorphWeights)
 	cp.VisibilityLayers = slices.Clone(o.VisibilityLayers)
 	cp.LightMask = clonePtr(o.LightMask)
 	cp.Sprite = cloneSprite(o.Sprite)
@@ -3836,38 +3842,74 @@ func (m *sceneMerger) mergeStringSlice(st *sideTracker, ctx conflictCtx, field s
 	return slices.Clone(ours)
 }
 
-func mergeFloatMapPtr(_ *sceneMerger, _ *sideTracker, _ conflictCtx, _ string, base, ours, theirs *map[string]float32) *map[string]float32 {
-	if ours != nil {
-		return cloneMorphMapPtr(ours)
+func morphWeightsPtrEqual(a, b *map[string]float32) bool {
+	if a == nil || b == nil {
+		return a == b
 	}
-	if theirs != nil {
-		return cloneMorphMapPtr(theirs)
-	}
-	return cloneMorphMapPtr(base)
+	return maps.Equal(*a, *b)
 }
-func mergeFloatMap(_ *sceneMerger, _ *sideTracker, _ conflictCtx, _ string, base, ours, theirs map[string]float32) map[string]float32 {
-	if ours != nil {
-		return cloneMorphMap(ours)
-	}
-	if theirs != nil {
-		return cloneMorphMap(theirs)
-	}
-	return cloneMorphMap(base)
-}
-func cloneMorphMapPtr(in *map[string]float32) *map[string]float32 {
-	if in == nil {
+
+func cloneMorphWeightsPtr(p *map[string]float32) *map[string]float32 {
+	if p == nil {
 		return nil
 	}
-	m := cloneMorphMap(*in)
-	return &m
+	c := maps.Clone(*p)
+	if c == nil {
+		c = map[string]float32{}
+	}
+	return &c
 }
-func cloneMorphMap(in map[string]float32) map[string]float32 {
-	if in == nil {
-		return nil
+
+// mergeMorphWeights merges an object's whole MorphWeights map as one value: a side that left it as base takes the other's, and two different changes conflict.
+func mergeMorphWeights(m *sceneMerger, st *sideTracker, ctx conflictCtx, field string, base, ours, theirs map[string]float32) map[string]float32 {
+	if maps.Equal(ours, theirs) {
+		if !maps.Equal(ours, base) {
+			st.mark(true, true)
+		}
+		return maps.Clone(ours)
 	}
-	out := make(map[string]float32, len(in))
-	for k, v := range in {
-		out[k] = v
+	if maps.Equal(ours, base) {
+		st.mark(false, true)
+		return maps.Clone(theirs)
 	}
-	return out
+	if maps.Equal(theirs, base) {
+		st.mark(true, false)
+		return maps.Clone(ours)
+	}
+	var baseVal any
+	if m.hasBase && len(base) > 0 {
+		baseVal = base
+	}
+	m.addConflict(MergeConflict{Kind: ConflictField, Scope: ctx.scope, Layer: ctx.layer, Object: ctx.object, Target: ctx.target, Field: field, Base: toYAMLValue(baseVal), Ours: toYAMLValue(ours), Theirs: toYAMLValue(theirs)})
+	return maps.Clone(ours)
+}
+
+// mergeMorphWeightsPtr merges an override's MorphWeights the way mergeMorphWeights merges an object's, with nil (unset) distinct from an empty map (cleared).
+func mergeMorphWeightsPtr(m *sceneMerger, st *sideTracker, ctx conflictCtx, field string, base, ours, theirs *map[string]float32) *map[string]float32 {
+	if morphWeightsPtrEqual(ours, theirs) {
+		if !morphWeightsPtrEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return cloneMorphWeightsPtr(ours)
+	}
+	if morphWeightsPtrEqual(ours, base) {
+		st.mark(false, true)
+		return cloneMorphWeightsPtr(theirs)
+	}
+	if morphWeightsPtrEqual(theirs, base) {
+		st.mark(true, false)
+		return cloneMorphWeightsPtr(ours)
+	}
+	var baseVal, oursVal, theirsVal any
+	if m.hasBase && base != nil {
+		baseVal = *base
+	}
+	if ours != nil {
+		oursVal = *ours
+	}
+	if theirs != nil {
+		theirsVal = *theirs
+	}
+	m.addConflict(MergeConflict{Kind: ConflictField, Scope: ctx.scope, Layer: ctx.layer, Object: ctx.object, Target: ctx.target, Field: field, Base: toYAMLValue(baseVal), Ours: toYAMLValue(oursVal), Theirs: toYAMLValue(theirsVal)})
+	return cloneMorphWeightsPtr(ours)
 }

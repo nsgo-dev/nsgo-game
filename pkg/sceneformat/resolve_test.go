@@ -625,6 +625,12 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 					if e.Type() == reflect.TypeFor[[]string]() {
 						e.Set(reflect.ValueOf([]string{"p1"}))
 					}
+				case reflect.Map:
+					// MorphWeights requires a model, so only the variants that name one set it.
+					if look["model"] == "" {
+						continue
+					}
+					e.Set(reflect.ValueOf(map[string]float32{"0": 0.5}))
 				case reflect.Float32:
 					e.SetFloat(0.25)
 				case reflect.Int:
