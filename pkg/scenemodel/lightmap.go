@@ -350,6 +350,9 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 				if err != nil {
 					return fmt.Errorf("scenemodel: lightmap sidecar %q object %q uv2: %w", sidecarPath, entry.Object, err)
 				}
+				if len(part.Mesh.Indices) > 0 {
+					part.VertexColors = cornerColors(part.VertexColors, part.Mesh)
+				}
 				part.Mesh = expanded
 			} else {
 				if len(uv2s) != len(part.Mesh.Positions) {

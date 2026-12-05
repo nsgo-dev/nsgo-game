@@ -123,9 +123,7 @@ type Texture struct {
 type Part struct {
 	// Mesh is the triangle geometry in the space of the node that draws it.
 	Mesh render3d.Mesh
-	// VertexColors preserves glTF COLOR_0 values in primitive vertex order for
-	// renderers that opt into render3d's colored vertex pipeline. It is empty
-	// when the primitive has no COLOR_0 attribute.
+	// VertexColors holds the glTF primitive's COLOR_0 values as linear RGBA, one per vertex of Mesh (so they follow Mesh when a primitive without normals is flat-shaded or a lightmap sidecar expands it per corner), for a renderer that draws with render3d's colored vertex pipeline. Renderer does not draw them yet. It is nil when the primitive has no COLOR_0, and for parts that are not from glTF models.
 	VertexColors []math3d.Vec4
 	// MeshID identifies Mesh among the meshes of one Built, from 0 up: parts that draw the same glTF primitive or primitive shape share it, as render3d.DrawItem.MeshID expects.
 	MeshID uint32
@@ -212,7 +210,7 @@ type Built struct {
 //   - ObjectDoc.GridMap, a 3D grid map loaded through a GridMapResolver and its glTF mesh library through models, instanced with world3d.GridMap.BuildInstances as child nodes of the object's node sharing the tile meshes and materials, with the built *world3d.GridMap recorded in Built.GridMaps.
 //   - ObjectDoc.Particles3D, a 3D particle emitter definition loaded through a Particles3DResolver, recorded as a CPU-simulated *Emitter3D on Built.Emitters3D that follows the object's node.
 //
-// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws in its bind pose with its meshes' default morph weights applied; skins, cameras, lights and animations are not used, nor are points and lines. glTF COLOR_0 values are preserved on Part.VertexColors for renderers that support the colored vertex pipeline. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
+// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws in its bind pose with its meshes' default morph weights applied; skins, cameras, lights and animations are not used, nor are points and lines. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
 //
@@ -1150,22 +1148,31 @@ func (g *gltfObject) meshParts(mi int, weights []float32) ([]Part, error) {
 			weightKey = fmt.Sprint(weights)
 		}
 		key := makeGLTFMeshKey(g.modelPath, g.doc, mi, pi, uvFrom, weightKey)
-		mesh, err := g.primitiveMesh(prim, uvRef, lmRef, weights)
+		mesh, colors, err := g.primitiveMesh(prim, uvRef, lmRef, weights)
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
-		parts = append(parts, Part{Mesh: mesh, VertexColors: primitiveVertexColors(prim), MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey})
+		parts = append(parts, Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey})
 	}
 	return parts, nil
 }
 
-// primitiveVertexColors copies glTF COLOR_0 so a renderer can select its
-// colored vertex pipeline without retaining the model document's backing data.
-func primitiveVertexColors(prim *gltf.Primitive) []math3d.Vec4 {
-	if prim == nil || len(prim.Colors0) == 0 {
+// cornerColors returns colors laid out for the vertices flatShaded or expandMeshWithCornerUV2 makes from m: one per triangle corner, read through m's indices (or, without indices, the vertices of m's whole triangles). It returns nil when colors is empty, and colors unchanged when an index is out of range, which the mesh's own expansion reports.
+func cornerColors(colors []math3d.Vec4, m render3d.Mesh) []math3d.Vec4 {
+	if len(colors) == 0 {
 		return nil
 	}
-	return slices.Clone(prim.Colors0)
+	if len(m.Indices) == 0 {
+		return slices.Clone(colors[:len(colors)-len(colors)%3])
+	}
+	out := make([]math3d.Vec4, len(m.Indices))
+	for i, v := range m.Indices {
+		if int(v) >= len(colors) {
+			return colors
+		}
+		out[i] = colors[v]
+	}
+	return out
 }
 
 // anyNonZero reports whether any weight is not zero.
@@ -1178,8 +1185,8 @@ func anyNonZero(weights []float32) bool {
 	return false
 }
 
-// primitiveMesh converts a glTF triangle primitive into a triangle list, with UVs from uvRef's UV set and transform when it is not nil, UV2s from lmRef (or TEXCOORD_1 when present), and morph weights applied.
-func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, weights []float32) (render3d.Mesh, error) {
+// primitiveMesh converts a glTF triangle primitive into a triangle list, with UVs from uvRef's UV set and transform when it is not nil, UV2s from lmRef (or TEXCOORD_1 when present), and morph weights applied. It also returns the primitive's COLOR_0 values, one per vertex of the returned mesh, or nil when it has none.
+func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, weights []float32) (render3d.Mesh, []math3d.Vec4, error) {
 	m := render3d.Mesh{Positions: prim.Positions, Normals: prim.Normals, UVs: prim.TexCoords0}
 	if len(prim.Targets) > 0 && anyNonZero(weights) {
 		m.Positions = gltf.EvaluateMorphPositions(*prim, weights, nil)
@@ -1190,14 +1197,14 @@ func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef,
 	if uvRef != nil {
 		uvs, err := g.doc.TransformTexCoords(*prim, uvRef, nil)
 		if err != nil {
-			return render3d.Mesh{}, err
+			return render3d.Mesh{}, nil, err
 		}
 		m.UVs = uvs
 	}
 	if lmRef != nil {
 		uv2, _, err := g.doc.LightmapTexCoords(*prim, lmRef)
 		if err != nil {
-			return render3d.Mesh{}, err
+			return render3d.Mesh{}, nil, err
 		}
 		m.UV2s = uv2
 	} else if len(prim.TexCoords1) == len(m.Positions) && len(prim.TexCoords1) > 0 {
@@ -1205,16 +1212,21 @@ func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef,
 	}
 	indices, err := triangleList(prim.Mode, prim.Indices, len(m.Positions))
 	if err != nil {
-		return render3d.Mesh{}, err
+		return render3d.Mesh{}, nil, err
 	}
 	m.Indices = indices
+	colors := slices.Clone(prim.Colors0)
 	if len(m.Normals) == 0 {
+		colors = cornerColors(colors, m)
 		m = flatShaded(m)
 	}
 	if err := m.Validate(); err != nil {
-		return render3d.Mesh{}, err
+		return render3d.Mesh{}, nil, err
 	}
-	return m, nil
+	if len(colors) != 0 && len(colors) != len(m.Positions) {
+		return render3d.Mesh{}, nil, fmt.Errorf("%d COLOR_0 values for %d positions", len(colors), len(m.Positions))
+	}
+	return m, colors, nil
 }
 
 // triangleList returns the indices of a triangle list drawing the triangles of mode, with indices or, when it has none, its count vertices in order. A list keeps its indices, nil when it has none; a strip or fan is unrolled, with every other strip triangle's first two vertices swapped to keep its winding.
