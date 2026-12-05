@@ -1054,9 +1054,7 @@ func clampJointLimit(localRot, restRot math3d.Quat, lim resolvedLimit) math3d.Qu
 	return restRot.Mul(math3d.QuatFromAxisAngle(axis, clamped)).Norm()
 }
 
-// ClampJointLimit applies a JointLimit to a local rotation relative to restRot.
-// Angles in lim are radians. This is shared by animation modifiers and
-// timeline IK tracks so both paths use the same hinge and swing-cone semantics.
+// ClampJointLimit clamps localRot, measured from restRot, to lim exactly as ChainIK clamps its joints: a hinge about lim.Axis to [MinAngle, MaxAngle] radians, or with a zero Axis a swing cone up to MaxAngle. lim.Bone is ignored, and a non-finite MinAngle or MaxAngle means -π or π.
 func ClampJointLimit(localRot, restRot math3d.Quat, lim JointLimit) math3d.Quat {
 	minAngle, maxAngle := lim.MinAngle, lim.MaxAngle
 	if !isFiniteFloat32(minAngle) {
