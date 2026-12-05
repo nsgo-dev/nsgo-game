@@ -168,6 +168,20 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 		})
 	})
 
+	t.Run("material_procedural", func(t *testing.T) {
+		h := resource.NewHeader(resource.KindMaterial)
+		h.UID = testCloneUID
+		orig := &resource.Material{
+			Header:     h,
+			Name:       "Marble",
+			Procedural: &resource.ProceduralTexture{Kind: "noise", Size: 64, Scale: 4, Colors: []string{"#f2efe9", "#4a4744"}, Seed: 42, Octaves: 3},
+		}
+		assertCloneEncodeAndIsolation(t, orig, func(c *resource.Material) {
+			c.Procedural.Colors[0] = "#000000"
+			c.Procedural.Seed = 7
+		})
+	})
+
 	t.Run("material_shader", func(t *testing.T) {
 		h := resource.NewHeader(resource.KindMaterial)
 		h.UID = testCloneUID

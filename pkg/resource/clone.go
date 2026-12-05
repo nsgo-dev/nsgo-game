@@ -83,6 +83,11 @@ func cloneMaterial(m *Material) *Material {
 	out.Opacity = clonePtr(m.Opacity)
 	out.Roughness = clonePtr(m.Roughness)
 	out.Params = cloneShaderParams(m.Params)
+	if m.Procedural != nil {
+		p := *m.Procedural
+		p.Colors = slices.Clone(m.Procedural.Colors)
+		out.Procedural = &p
+	}
 	out.NormalMap = cloneTextureMap(m.NormalMap)
 	out.EmissiveMap = cloneTextureMap(m.EmissiveMap)
 	out.Alpha.Cutoff = clonePtr(m.Alpha.Cutoff)

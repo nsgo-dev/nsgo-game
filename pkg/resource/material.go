@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -54,17 +55,104 @@ type DepthSettings struct {
 	Test *bool `yaml:"test,omitempty"`
 }
 
-// UVSettings controls texture coordinate scale, offset and triplanar sampling.
+// ProceduralTexture describes a base color texture that is generated from the spec when the scene is built, instead of being read from an image file.
 type ProceduralTexture struct {
-	Kind      string   `yaml:"kind"`
-	Size      int      `yaml:"size,omitempty"`
-	Scale     float64  `yaml:"scale,omitempty"`
-	Colors    []string `yaml:"colors"`
-	Seed      int64    `yaml:"seed,omitempty"`
-	Octaves   int      `yaml:"octaves,omitempty"`
-	Direction string   `yaml:"direction,omitempty"`
+	// Kind is checker, gradient or noise.
+	Kind string `yaml:"kind"`
+	// Size is the texture's width and height in pixels, a power of two from 16 through 2048; 0 is 256.
+	Size int `yaml:"size,omitempty"`
+	// Scale is the number of cells per side for checker, which must divide Size, or the base frequency per texture for noise; 0 is 8 for checker and 4 for noise. Gradient takes no scale.
+	Scale float64 `yaml:"scale,omitempty"`
+	// Colors are CSS colors in sRGB: exactly two for checker, two through eight evenly spaced ramp stops for gradient and noise.
+	Colors []string `yaml:"colors"`
+	// Seed selects the noise pattern; noise only.
+	Seed uint64 `yaml:"seed,omitempty"`
+	// Octaves is the number of noise layers, 1 through 8; 0 is 4. Noise only.
+	Octaves int `yaml:"octaves,omitempty"`
+	// Direction is horizontal, vertical or radial; empty is horizontal. Gradient only.
+	Direction string `yaml:"direction,omitempty"`
 }
 
+// Resolved returns p with every unset field that has a default for p's kind filled in.
+func (p ProceduralTexture) Resolved() ProceduralTexture {
+	if p.Size == 0 {
+		p.Size = 256
+	}
+	switch p.Kind {
+	case "checker":
+		if p.Scale == 0 {
+			p.Scale = 8
+		}
+	case "noise":
+		if p.Scale == 0 {
+			p.Scale = 4
+		}
+		if p.Octaves == 0 {
+			p.Octaves = 4
+		}
+	case "gradient":
+		if p.Direction == "" {
+			p.Direction = "horizontal"
+		}
+	}
+	return p
+}
+
+// Validate checks the kind, the ranges, the color count for the kind and that each set field applies to the kind.
+func (p *ProceduralTexture) Validate() error {
+	if p.Kind != "checker" && p.Kind != "gradient" && p.Kind != "noise" {
+		return loaderr.Errorf("procedural.kind", "set kind to checker, gradient or noise", "resource: material procedural kind %q is unknown", p.Kind)
+	}
+	r := p.Resolved()
+	if r.Size < 16 || r.Size > 2048 || r.Size&(r.Size-1) != 0 {
+		return loaderr.Errorf("procedural.size", "set size to a power of two from 16 through 2048", "resource: material procedural size %d is not a power of two from 16 through 2048", r.Size)
+	}
+	switch p.Kind {
+	case "checker":
+		if r.Scale != math.Trunc(r.Scale) || r.Scale < 1 || r.Scale > float64(r.Size) || r.Size%int(r.Scale) != 0 {
+			return loaderr.Errorf("procedural.scale", "set scale to a whole number of checker cells that divides size", "resource: material procedural checker scale %g does not divide size %d", r.Scale, r.Size)
+		}
+	case "noise":
+		if math.IsNaN(r.Scale) || math.IsInf(r.Scale, 0) || r.Scale <= 0 {
+			return loaderr.Errorf("procedural.scale", "set scale to a finite number above 0", "resource: material procedural noise scale %g must be finite and above 0", r.Scale)
+		}
+	case "gradient":
+		if p.Scale != 0 {
+			return loaderr.Errorf("procedural.scale", "remove scale: it applies only to checker and noise", "resource: material procedural scale applies only to checker and noise")
+		}
+	}
+	if p.Kind == "checker" && len(p.Colors) != 2 {
+		return loaderr.Errorf("procedural.colors", "set exactly two colors for a checker", "resource: material procedural checker has %d colors, want 2", len(p.Colors))
+	}
+	if p.Kind != "checker" && (len(p.Colors) < 2 || len(p.Colors) > 8) {
+		return loaderr.Errorf("procedural.colors", "set two through eight colors", "resource: material procedural %s has %d colors, want 2 through 8", p.Kind, len(p.Colors))
+	}
+	for i, c := range p.Colors {
+		if _, err := core.ParseColor(c); err != nil {
+			field := fmt.Sprintf("procedural.colors[%d]", i)
+			return loaderr.Errorf(field, "set "+field+" to a valid CSS color such as #3a3a3a", "resource: material %s %q: %w", field, c, err)
+		}
+	}
+	if p.Kind != "noise" {
+		if p.Seed != 0 {
+			return loaderr.Errorf("procedural.seed", "remove seed: it applies only to noise", "resource: material procedural seed applies only to noise")
+		}
+		if p.Octaves != 0 {
+			return loaderr.Errorf("procedural.octaves", "remove octaves: they apply only to noise", "resource: material procedural octaves apply only to noise")
+		}
+	} else if r.Octaves < 1 || r.Octaves > 8 {
+		return loaderr.Errorf("procedural.octaves", "set octaves from 1 through 8", "resource: material procedural octaves %d is not from 1 through 8", r.Octaves)
+	}
+	if p.Kind != "gradient" && p.Direction != "" {
+		return loaderr.Errorf("procedural.direction", "remove direction: it applies only to gradient", "resource: material procedural direction applies only to gradient")
+	}
+	if p.Kind == "gradient" && !contains([]string{"horizontal", "vertical", "radial"}, r.Direction) {
+		return loaderr.Errorf("procedural.direction", "set direction to horizontal, vertical or radial", "resource: material procedural direction %q is unknown", p.Direction)
+	}
+	return nil
+}
+
+// UVSettings controls texture coordinate scale, offset and triplanar sampling.
 type UVSettings struct {
 	// Scale multiplies texture coordinates; [0, 0] is unset.
 	Scale [2]float32 `yaml:"scale,omitempty"`
@@ -93,7 +181,8 @@ type Material struct {
 	// BaseColor is a CSS color parsed with core.ParseColor; empty is opaque white.
 	BaseColor string `yaml:"baseColor,omitempty"`
 	// Texture is an optional slash-separated path to the surface's image, relative to the project root.
-	Texture    string             `yaml:"texture,omitempty"`
+	Texture string `yaml:"texture,omitempty"`
+	// Procedural optionally generates the base color texture from a spec instead of reading an image; it may not be combined with Texture or Shader.
 	Procedural *ProceduralTexture `yaml:"procedural,omitempty"`
 	// Opacity multiplies the alpha of everything drawn with the material, from 0 to 1; nil is 1.
 	Opacity *float32 `yaml:"opacity,omitempty"`
@@ -113,7 +202,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, metallic, roughness, transmission, ior, emissive, unlit, the maps, shading, toon and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, roughness, transmission, ior, emissive, unlit, the maps, shading, toon and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -198,48 +287,11 @@ func (m *Material) Validate() error {
 		return err
 	}
 	if m.Procedural != nil {
-		p := m.Procedural
-		size := p.Size
-		if size == 0 {
-			size = 256
+		if m.Texture != "" {
+			return loaderr.Errorf("procedural", "remove texture or procedural: a material takes its base color texture from one of them", "resource: material procedural cannot be combined with texture")
 		}
-		scale := p.Scale
-		if scale == 0 {
-			scale = 8
-		}
-		if p.Kind == "noise" && p.Scale == 0 {
-			scale = 4
-		}
-		if p.Kind != "checker" && p.Kind != "gradient" && p.Kind != "noise" {
-			return loaderr.Errorf("procedural.kind", "set kind to checker, gradient or noise", "resource: unknown procedural kind %q", p.Kind)
-		}
-		if size < 16 || size > 2048 || size&(size-1) != 0 {
-			return loaderr.Errorf("procedural.size", "set a power of two from 16 through 2048", "resource: invalid procedural size %d", size)
-		}
-		if scale <= 0 || (p.Kind == "checker" && (scale != float64(int(scale)) || size%int(scale) != 0)) {
-			return loaderr.Errorf("procedural.scale", "set a positive scale; checker scale must divide size", "resource: invalid procedural scale %g", scale)
-		}
-		if p.Kind == "checker" && len(p.Colors) != 2 || p.Kind != "checker" && (len(p.Colors) < 2 || len(p.Colors) > 8) {
-			return loaderr.Errorf("procedural.colors", "set two colors for checker or two through eight colors", "resource: invalid procedural color count %d", len(p.Colors))
-		}
-		for _, c := range p.Colors {
-			if _, err := core.ParseColor(c); err != nil {
-				return loaderr.Errorf("procedural.colors", "set valid CSS colors", "resource: invalid color %q", c)
-			}
-		}
-		if p.Kind == "noise" {
-			o := p.Octaves
-			if o == 0 {
-				o = 4
-			}
-			if o < 1 || o > 8 {
-				return loaderr.Errorf("procedural.octaves", "set octaves from 1 through 8", "resource: invalid octaves")
-			}
-		} else if p.Octaves != 0 || p.Seed != 0 {
-			return loaderr.Errorf("procedural", "seed and octaves apply only to noise", "resource: noise-only field")
-		}
-		if p.Kind == "gradient" && p.Direction != "" && p.Direction != "horizontal" && p.Direction != "vertical" && p.Direction != "radial" {
-			return loaderr.Errorf("procedural.direction", "set horizontal, vertical or radial", "resource: invalid direction")
+		if err := m.Procedural.Validate(); err != nil {
+			return err
 		}
 	}
 	if m.Shader != "" {
@@ -250,7 +302,7 @@ func (m *Material) Validate() error {
 			name string
 			set  bool
 		}{
-			{"texture", m.Texture != ""}, {"metallic", m.Metallic != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
+			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", m.Toon != ToonSettings{}},
 		} {
