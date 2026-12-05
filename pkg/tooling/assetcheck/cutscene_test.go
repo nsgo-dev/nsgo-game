@@ -890,3 +890,31 @@ tracks:
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
 	}
 }
+
+func TestCheckCutsceneCopyTrackCannotPlayYet(t *testing.T) {
+	const copyCutscene = `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: copy
+    target: lamp
+    clips:
+      - {start: 0s, duration: 1s, target: cart, location: xz}
+`
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                    {Data: []byte("name: test\n")},
+		"cutscenes/copy.cutscene.yaml": {Data: []byte(copyCutscene)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{`cutscenes/copy.cutscene.yaml:5: cutscene copy track: cutscene.TimelinePlayer does not evaluate copy tracks yet, so this cutscene cannot play`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}
