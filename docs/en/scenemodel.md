@@ -340,4 +340,4 @@ Constraints:
 
 ### glTF animation export contract
 
-Future scene exporters can validate sampled animations with `gltf.Animation.ValidateForExport`. The contract requires a name, supported translation/rotation/scale/weights paths, strictly increasing finite keyframe times, and value arrays matching interpolation and stride. Sampling remains the caller's responsibility; this helper does not mutate or reorder channels.
+Scene exporters can validate a sampled animation with `gltf.Animation.ValidateForExport` before encoding it. It requires a name and at least one channel; for each channel, a non-negative target node, a translation, rotation, scale or weights path with the stride that path needs (3, 4, 3, or any positive count for weights), a LINEAR, STEP or CUBICSPLINE interpolation, at least one keyframe, finite, non-negative and strictly increasing times, finite values, and as many values as keyframes times stride (times 3 for CUBICSPLINE). It does not check a weights stride against the target mesh's morph target count. Sampling remains the caller's responsibility, and the function does not mutate or reorder channels.

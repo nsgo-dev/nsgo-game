@@ -340,4 +340,4 @@ if r.HasSSR() {
 
 ### glTF 动画导出契约
 
-未来的场景导出器可以使用 `gltf.Animation.ValidateForExport` 验证采样动画。契约要求名称、受支持的平移/旋转/缩放/权重路径、严格递增且有限的关键帧时间，以及与插值方式和步长匹配的值数组。采样由调用方负责；此辅助函数不会修改或重新排序通道。
+场景导出器可以在编码前用 `gltf.Animation.ValidateForExport` 验证采样动画。它要求动画有名称且至少有一个通道；每个通道要求目标节点非负，路径为 translation、rotation、scale 或 weights 且步长符合该路径（依次为 3、4、3，weights 为任意正数），插值为 LINEAR、STEP 或 CUBICSPLINE，至少有一个关键帧，时间有限、非负且严格递增，值都是有限数，值的个数等于关键帧数乘以步长（CUBICSPLINE 再乘 3）。它不会对照目标网格的变形目标数检查 weights 的步长。采样由调用方负责，此函数不会修改或重新排序通道。
