@@ -93,6 +93,9 @@ type Material struct {
 	DoubleSided bool
 	// UVTransform scales and offsets the texture coordinates every texture is sampled at (uv * Scale + Offset), as a material file's uv block sets it; Renderer applies it per draw, so parts that share a mesh keep sharing it. The zero value is the identity.
 	UVTransform render3d.UVTransform
+	// Shader and ShaderParams identify a custom shader material. Renderer binding is planned for a follow-up.
+	Shader       string
+	ShaderParams *resource.ShaderParams
 }
 
 // KTX2Data holds the encoded bytes of a KTX2 container shared across materials that sample it.
@@ -1488,6 +1491,14 @@ func MaterialFromFile(rm *resource.Material) Material {
 		AlphaMode:   render3d.AlphaOpaque,
 		AlphaCutoff: 0.5,
 		DoubleSided: rm.DoubleSided,
+		Shader:      rm.Shader,
+		ShaderParams: func() *resource.ShaderParams {
+			if rm.Shader == "" {
+				return nil
+			}
+			p := rm.Params
+			return &p
+		}(),
 	}
 	if m.BaseColor.W < 1 {
 		m.AlphaMode = render3d.AlphaBlend

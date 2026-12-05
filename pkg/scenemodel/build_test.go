@@ -345,8 +345,12 @@ func TestPrimitiveMeshes(t *testing.T) {
 func TestMaterialFromFile(t *testing.T) {
 	op := float32(0.25)
 	rough := float32(0.3)
-	m := scenemodel.MaterialFromFile(&resource.Material{BaseColor: "#ffffff", Emissive: "#ff0000", Opacity: &op, Metallic: 0.7, Roughness: &rough, DoubleSided: true, Blend: "multiply", Unlit: true})
+	m := scenemodel.MaterialFromFile(&resource.Material{Shader: "shaders/test.wgsl", Params: resource.ShaderParams{Scalars: map[string]float32{"gain": 2}}, BaseColor: "#ffffff", Emissive: "#ff0000", Opacity: &op, Metallic: 0.7, Roughness: &rough, DoubleSided: true, Blend: "multiply", Unlit: true})
 	want := scenemodel.Material{BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 0.25}, Metallic: 0.7, Roughness: 0.3, Emissive: math3d.Vec3{X: 1}, AlphaMode: render3d.AlphaBlend, AlphaCutoff: 0.5, DoubleSided: true}
+	if m.Shader != "shaders/test.wgsl" || m.ShaderParams == nil || m.ShaderParams.Scalars["gain"] != 2 {
+		t.Fatalf("shader metadata not carried: %+v", m)
+	}
+	m.ShaderParams = nil
 	if m != want {
 		t.Fatalf("MaterialFromFile = %+v, want %+v", m, want)
 	}
