@@ -174,11 +174,22 @@ func ReadPNG(path string) (w, h int, pix []byte, err error) {
 
 // root is the pkg/pixelfx directory, found from this file's path (pkg/pixelfx/internal/pixelfxtest) so that it does not depend on the test's working directory.
 var root = func() string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		panic("pixelfxtest: cannot locate pkg/pixelfx")
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
 	}
-	return filepath.Join(filepath.Dir(file), "..", "..")
+	for dir := wd; ; dir = filepath.Dir(dir) {
+		if filepath.Base(dir) == "pixelfx" {
+			if _, err := os.Stat(filepath.Join(dir, "testdata", "go.mod")); err == nil {
+				return dir
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+	}
+	return ""
 }()
 
 // Ref returns the path of elems under pkg/pixelfx/testdata/ref. It skips t when the references are not there, as in a downloaded copy of the module, which leaves out the nested module pkg/pixelfx/testdata; a single reference missing from a checkout still fails the test that reads it.

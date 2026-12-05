@@ -60,9 +60,6 @@ func main() {
 }
 
 func defaultDir(sub string) string {
-	if _, file, _, ok := runtime.Caller(0); ok {
-		return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", sub))
-	}
 	return filepath.Join("examples", "caverun", sub)
 }
 

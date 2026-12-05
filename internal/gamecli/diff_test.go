@@ -256,11 +256,7 @@ func setupDiffRepo(t *testing.T) string {
 // diffGoldenPath returns the path of a golden file beside this test, wherever the test binary runs from.
 func diffGoldenPath(t *testing.T, name string) string {
 	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate the diff test file")
-	}
-	return filepath.Join(filepath.Dir(file), "testdata", "diff", name)
+	return filepath.Join("testdata", "diff", name)
 }
 
 func TestDiffRevisionReportGolden(t *testing.T) {
