@@ -1277,6 +1277,23 @@ go tool game bake lightmaps scenes/level.scene.yaml
 | --- | --- |
 | ![烘焙光照贴图前的房间渲染](../screenshots/render3d-lightmaps/before.png) | ![烘焙光照贴图后的房间渲染，带有柔和阴影、红绿间接溢色与探针照亮的动态球体](../screenshots/render3d-lightmaps/after.png) |
 
+## 路径追踪摄像机渲染
+
+`lightbake.RenderCamera` 用光照贴图烘焙器所用的同一个确定性纯 Go 路径追踪器，追踪摄像机看到的已构建场景，作为光栅化器之外的离线参考渲染；`lightbake.RenderCameraImage` 再把结果色调映射为 `*image.RGBA`。两者都是实验性的。`game render -renderer pathtrace` 在命令行中调用它们（参见[无窗口渲染 3D 场景](cli.md#无窗口渲染-3d-场景)）。
+
+```go
+built, _ := scenemodel.Build(doc, scene3d.NewNode(""), assets)
+cam, _ := built.ActiveCamera(16.0 / 9.0)
+img, err := lightbake.RenderCameraImage(built, cam, lightbake.CameraRenderOptions{Width: 640, Height: 360, Samples: 64, Seed: 1})
+```
+
+摄像机可以是任意 `*scene3d.Camera`，例如 `scenemodel.Camera.SceneCamera` 或 `Built.ActiveCamera` 返回的摄像机；透视和正交投影都支持。与 `BakeScene` 不同，渲染不需要 `lightmap` 块或 UV2：它采用所有可见且启用的可绘制对象，以及所有可见、启用且 `bake` 不是 `off` 的光源，再加上环境的天空和自发光表面。
+
+- **着色**：表面按 Lambert 漫反射处理。像素的线性辐射度等于表面自发光，加上漫反射反照率乘以从光源、自发光表面和 `Bounces` 次余弦加权漫反射弹射（默认 `3`；`DirectOnly` 不追踪弹射）收集到的辐照度 / π，这正是光栅化器 PBR 着色中的漫反射项。没有击中任何几何体的主光线返回天空，不含环境的环境光项。
+- **输出**：`RenderCamera` 以 `CameraImage` 返回每个像素平均后的线性辐射度；`RenderCameraImage` 通过 `render3d.ApplyToneMap` 应用 `built.Environment.ToneMap`（曝光、色调映射算子和颜色调整）。
+- **确定性**：每个采样的随机数生成器由 `(Seed, x, y, sample)` 决定，图像按固定图块划分，因此任意 `Workers` 取值、同一 `Seed` 的每次运行输出的字节都相同，换一个 `Seed` 只改变噪点。
+- **不支持**：镜面反射与金属反射（BRDF 保持 Lambert，`metallic` 和烘焙时一样只会压暗反照率）、透射与透明度、环境的 LUT 与雾、景深、运动模糊、降噪，以及蒙皮或变形网格（按绑定姿势渲染）。两种渲染之间的差异预期就是光栅化器的 GGX 镜面反射与菲涅尔权重。
+
 ## 点光源与聚光灯阴影（`SpotShadowMap`、`PointShadowMap`）
 
 `SpotShadowMap` 与 `PointShadowMap` 为 `LightRig` 的第一盏聚光灯（`rig.Spot[0]`）和第一盏点光源（`rig.Point[0]`）生成阴影。它们根据光照组自身的 `SpotLight` 与 `PointLight` 渲染纯深度 `FormatDepth32Float` 阴影贴图，带阴影的 PBR 管线再把该光源的贡献乘以阴影可见度，因此带阴影的光源与 `LitPBRWGSL` 中同一光源的着色完全一致（Cook-Torrance GGX、能量守恒的 Lambert、`PointLightAttenuation`、glTF 锥角衰减）。所有功能在每个 NSGo 后端上都能运行，包括 WebGL 2 / OpenGL ES 3.0 配置（`nsgotest.NoGPUCompute`）与软件渲染器：

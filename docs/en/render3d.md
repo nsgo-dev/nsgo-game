@@ -1277,6 +1277,23 @@ At run time, `scenemodel.Build` (via `SceneDoc.Lightmaps`) or `scenemodel.BuildW
 | --- | --- |
 | ![Room before lightmap baking](../screenshots/render3d-lightmaps/before.png) | ![Room after lightmap baking with baked shadows, red/green color bleed, and probe-lit dynamic orb](../screenshots/render3d-lightmaps/after.png) |
 
+## Path-traced camera renders
+
+`lightbake.RenderCamera` path-traces a camera's view of a built scene with the same deterministic pure-Go tracer the lightmap baker uses, as an offline reference render beside the rasterizer, and `lightbake.RenderCameraImage` tone-maps the result into an `*image.RGBA`. Both are experimental. `game render -renderer pathtrace` runs them from the command line (see [Render a 3D scene](cli.md#render-a-3d-scene)).
+
+```go
+built, _ := scenemodel.Build(doc, scene3d.NewNode(""), assets)
+cam, _ := built.ActiveCamera(16.0 / 9.0)
+img, err := lightbake.RenderCameraImage(built, cam, lightbake.CameraRenderOptions{Width: 640, Height: 360, Samples: 64, Seed: 1})
+```
+
+The camera is any `*scene3d.Camera`, such as `scenemodel.Camera.SceneCamera` or `Built.ActiveCamera` returns; perspective and orthographic projections both work. Unlike `BakeScene`, the render needs no `lightmap` blocks or UV2: it takes every visible, enabled drawable and every visible, enabled light whose `bake` is not `off`, plus the environment's sky and emissive surfaces.
+
+- **Shading**: surfaces are Lambertian. A pixel's linear radiance is the surface's emission plus its diffuse albedo times the irradiance / π gathered from lights, emissive surfaces and `Bounces` cosine-weighted diffuse bounces (default `3`; `DirectOnly` traces none), which is the diffuse term of the rasterizer's PBR shading. A primary ray that hits nothing returns the sky without the environment's ambient term.
+- **Output**: `RenderCamera` returns the averaged linear radiance per pixel in a `CameraImage`; `RenderCameraImage` applies `built.Environment.ToneMap` (exposure, tone-mapping operator and color adjustments) through `render3d.ApplyToneMap`.
+- **Determinism**: each sample seeds its RNG from `(Seed, x, y, sample)` and the image is split into fixed tiles, so the bytes are the same for any `Workers` value and on every run with the same `Seed`, and a different `Seed` changes only the noise.
+- **Not modeled**: specular and metallic reflection (the BRDF stays Lambertian, and `metallic` darkens the albedo as it does in bakes), transmission and alpha, the environment's LUT and fog, depth of field, motion blur, denoising, and skinned or morphed meshes, which render in their bind pose. Expect the rasterizer's GGX specular and Fresnel weighting to be the difference between the two renders.
+
 ## Point and spot light shadows (`SpotShadowMap`, `PointShadowMap`)
 
 `SpotShadowMap` and `PointShadowMap` shadow the first spot light (`rig.Spot[0]`) and the first point light (`rig.Point[0]`) of a `LightRig`. They render depth-only `FormatDepth32Float` maps from the rig's own `SpotLight` and `PointLight`, and the lit PBR pipelines multiply that light's contribution by the shadow, so a shadowed light is shaded exactly like the same light in `LitPBRWGSL` (Cook-Torrance GGX, energy-conserving Lambert, `PointLightAttenuation`, glTF cone falloff). Everything runs on every NSGo backend, the WebGL 2 / OpenGL ES 3.0 profile (`nsgotest.NoGPUCompute`) and the software renderer included:
