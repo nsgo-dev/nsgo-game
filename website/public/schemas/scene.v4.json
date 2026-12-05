@@ -138,6 +138,49 @@
   ],
   "additionalProperties": false,
   "definitions": {
+    "ArrayDoc": {
+      "description": "ArrayDoc repeats the mesh or model of an object in Count copies, a fixed step apart. Copy i (from 0) gets the local transform T(Pivot) · R(i·Rotate) · T(-Pivot) · T(i·Offset) relative to the object, so the steps do not compound and copy 0 is the object itself.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "description": "Count is the number of copies, the original included, from 1 to MaxArrayCount.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "offset": {
+          "description": "Offset is the translation of each step, in object-local units.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "rotate": {
+          "description": "Rotate is the rotation of each step, in radians about X, Y and Z, composed as the object's rotX, rotY and rotZ are.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "pivot": {
+          "description": "Pivot is the object-local point each step's rotation turns about.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        }
+      },
+      "required": [
+        "count"
+      ],
+      "additionalProperties": false
+    },
     "AutoExposureDoc": {
       "description": "AutoExposureDoc configures adapted exposure limits and response speed (EnvironmentDoc.AutoExposure).",
       "type": "object",
@@ -2792,6 +2835,14 @@
           "description": "ModelMesh optionally names one mesh of Model, the first with that name in the file, which the object draws at its origin in place of the whole model. It requires Model and cannot be combined with ModelNode. Version 2.",
           "type": "string"
         },
+        "array": {
+          "description": "Array optionally repeats the object's mesh or model, as ArrayDoc describes; package scenemodel builds each copy on a child node \"<id>_array_<i>\". It requires Mesh or Model and cannot be combined with GridMap, Terrain or CSG. The object's children are not repeated. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ArrayDoc"
+            }
+          ]
+        },
         "gridMap": {
           "description": "GridMap optionally names a 3D grid map file (*.gridmap.yaml or *.gridmap.yml) by its slash-separated path from the project root, such as \"levels/dungeon.gridmap.yaml\". Package scenemodel loads it and instances its tiles with world3d.GridMap.BuildInstances. It cannot be combined with Mesh or Model. Version 2.",
           "type": "string"
@@ -3435,6 +3486,14 @@
         "modelMesh": {
           "description": "ModelMesh replaces the mesh of the model the object draws.",
           "type": "string"
+        },
+        "array": {
+          "description": "Array replaces the object's array. An override may set it alone on an object whose mesh or model comes from the scene it changes; the resolved object must have one.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ArrayDoc"
+            }
+          ]
         },
         "gridMap": {
           "description": "GridMap replaces the 3D grid map file the object draws, a slash-separated path from the project root; \"\" removes it.",

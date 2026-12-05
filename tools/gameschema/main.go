@@ -119,9 +119,12 @@ var sceneV4Fields = map[string]bool{
 	"ExtraCullMargin": true,
 }
 
-// isSceneV4Field reports whether f was added in scene format version 4, including ObjectDoc.Camera and ObjectOverride.Camera (distinct from SceneDoc.Camera, which is version 1) and ObjectDoc.Layers / ObjectOverride.Layers (distinct from SceneDoc.Layers and DecalDoc.Layers).
+// isSceneV4Field reports whether f was added in scene format version 4, including ObjectDoc.Camera and ObjectOverride.Camera (distinct from SceneDoc.Camera, which is version 1), ObjectDoc.Layers / ObjectOverride.Layers (distinct from SceneDoc.Layers and DecalDoc.Layers), and ObjectDoc.Array / ObjectOverride.Array.
 func isSceneV4Field(f reflect.StructField) bool {
 	if sceneV4Fields[f.Name] {
+		return true
+	}
+	if f.Type == reflect.TypeFor[*sceneformat.ArrayDoc]() {
 		return true
 	}
 	if f.Name == "Camera" && f.Type == reflect.TypeFor[*sceneformat.Camera3DDoc]() {
