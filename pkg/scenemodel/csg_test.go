@@ -1,6 +1,7 @@
 package scenemodel_test
 
 import (
+	"fmt"
 	"image"
 	"math"
 	"reflect"
@@ -368,5 +369,77 @@ func TestCSGCylinderAndConeTopRadius(t *testing.T) {
 	_, second := csgRingRadii(buildCSGShape(t, "{shape: cylinder, radius: 1, topRadius: 0.75, height: 2}"), 2)
 	if math.Abs(float64(first-0.5)) > 1e-4 || math.Abs(float64(second-0.75)) > 1e-4 {
 		t.Fatalf("top radii across cached builds = %v then %v, want 0.5 then 0.75", first, second)
+	}
+}
+
+// csgTubeYAML is issue #3205's repro: a tube of radius r and the given segments swept along the Path3D "route", whose middle point sits at midY.
+func csgTubeYAML(r float32, segments int, midY float32) string {
+	return fmt.Sprintf(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: route
+        path3d:
+          points:
+            - {p: [-2, 0, 0], out: [1, 1.5, 0]}
+            - {p: [0, %g, -1], in: [-1, 0, 0.5], out: [1, 0, -0.5]}
+            - {p: [2, 0, 0], in: [-1, 1.5, 0]}
+      - id: pipe
+        csg:
+          shape: tube
+          path: route
+          radius: %g
+          segments: %d
+          interval: 0.05
+          collision: true
+`, midY, r, segments)
+}
+
+// TestCSGTubeBuildBakeAndCache pins that a tube resolves its Path3D: it builds and bakes, and its cached mesh changes with its radius, its segments and the path's points.
+func TestCSGTubeBuildBakeAndCache(t *testing.T) {
+	scenemodel.ClearCSGCache()
+	build := func(t *testing.T, src string) *physics3d.TriMeshCollider {
+		t.Helper()
+		doc, err := sceneformat.Parse([]byte(src))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewNode("root"), csgTestAssets())
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		if len(built.Drawables) != 1 {
+			t.Fatalf("drawables = %d, want 1", len(built.Drawables))
+		}
+		c := built.CSGColliders["pipe"]
+		if c == nil || len(c.Triangles) == 0 {
+			t.Fatal("missing collider for the tube")
+		}
+		return c
+	}
+	base := build(t, csgTubeYAML(0.15, 24, 0.5))
+	if again := build(t, csgTubeYAML(0.15, 24, 0.5)); !reflect.DeepEqual(again.Triangles, base.Triangles) {
+		t.Error("rebuilding the same tube changed its mesh")
+	}
+	for name, src := range map[string]string{
+		"radius":   csgTubeYAML(0.2, 24, 0.5),
+		"segments": csgTubeYAML(0.15, 12, 0.5),
+		"path":     csgTubeYAML(0.15, 24, 1.5),
+	} {
+		if c := build(t, src); reflect.DeepEqual(c.Triangles, base.Triangles) {
+			t.Errorf("changing the tube's %s reused the cached mesh", name)
+		}
+	}
+
+	doc, err := sceneformat.Parse([]byte(csgTubeYAML(0.15, 24, 0.5)))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	glb, tris, err := scenemodel.BakeCSG(doc, "pipe", csgTestAssets())
+	if err != nil {
+		t.Fatalf("BakeCSG: %v", err)
+	}
+	if tris == 0 || len(glb) == 0 {
+		t.Fatalf("BakeCSG returned empty output: tris=%d bytes=%d", tris, len(glb))
 	}
 }

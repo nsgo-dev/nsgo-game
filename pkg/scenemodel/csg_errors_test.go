@@ -65,6 +65,22 @@ layers:
 			path:    append(slices.Clone(base), "path"),
 			message: `path "rail" does not name a Path3D object`,
 		},
+		{
+			name: "tube path naming an object that is not a Path3D",
+			edit: func(c *sceneformat.CSGDoc) {
+				*c = sceneformat.CSGDoc{Shape: "tube", Radius: 0.2, Path: "rail"}
+			},
+			path:    append(slices.Clone(base), "path"),
+			message: `path "rail" does not name a Path3D object`,
+		},
+		{
+			name: "tube path naming no object",
+			edit: func(c *sceneformat.CSGDoc) {
+				*c = sceneformat.CSGDoc{Shape: "tube", Radius: 0.2, Path: "missing"}
+			},
+			path:    append(slices.Clone(base), "path"),
+			message: `"missing"`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := func(t *testing.T, err error) {
