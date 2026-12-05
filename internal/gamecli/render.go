@@ -1,6 +1,7 @@
 package gamecli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"image"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/render3d/lightbake"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
@@ -41,6 +43,10 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 	timeArg := fs.String("time", "", "timeline position to render, in seconds or as a fraction such as 3/24")
 	fpsArg := fs.Int("fps", 0, "frame rate of a -frames sequence")
 	framesArg := fs.Int("frames", 0, "number of timeline frames to write; frame k is posed at k/fps seconds")
+	rendererArg := fs.String("renderer", "raster", "renderer: raster (software GPU) or pathtrace (experimental offline path tracer)")
+	sppArg := fs.Int("spp", 64, "path tracer samples per pixel")
+	bouncesArg := fs.Int("bounces", 3, "path tracer indirect bounces")
+	seedArg := fs.Uint64("seed", 1, "path tracer random seed")
 	return func() error {
 		if fs.NArg() != 1 {
 			return usagef("expected one scene file, got %d arguments", fs.NArg())
@@ -68,8 +74,8 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		if *msaaArg != 1 && *msaaArg != 4 {
 			return usagef("msaa must be 1 or 4")
 		}
-		outSet := false
-		fs.Visit(func(f *flag.Flag) { outSet = outSet || f.Name == "out" })
+		set := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 		var at time.Duration
 		if *timelineArg == "" {
 			if *timeArg != "" || *fpsArg != 0 || *framesArg != 0 {
@@ -85,7 +91,7 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 				return usagef("-frames needs a positive -fps")
 			case *framesArg == 0 && *fpsArg != 0:
 				return usagef("-fps needs -frames")
-			case *framesArg > 0 && !outSet:
+			case *framesArg > 0 && !set["out"]:
 				return usagef("-frames needs -out naming the directory to write the frames into")
 			}
 			if *timeArg != "" {
@@ -93,6 +99,36 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 					return err
 				}
 			}
+		}
+		var pathtrace bool
+		switch strings.ToLower(strings.TrimSpace(*rendererArg)) {
+		case "raster":
+			for _, name := range []string{"spp", "bounces", "seed"} {
+				if set[name] {
+					return usagef("-%s needs -renderer pathtrace", name)
+				}
+			}
+		case "pathtrace":
+			pathtrace = true
+			for _, name := range []string{"msaa", "shading"} {
+				if set[name] {
+					return usagef("-%s does not apply to -renderer pathtrace", name)
+				}
+			}
+			if *sppArg < 1 || *sppArg > lightbake.MaxCameraSamples {
+				return usagef("spp must be within 1..%d", lightbake.MaxCameraSamples)
+			}
+			if *bouncesArg < 0 || *bouncesArg > lightbake.MaxCameraBounces {
+				return usagef("bounces must be within 0..%d", lightbake.MaxCameraBounces)
+			}
+			if *seedArg == 0 {
+				return usagef("seed must be positive")
+			}
+			if width > lightbake.MaxCameraImageSize || height > lightbake.MaxCameraImageSize {
+				return usagef("size must be at most %dx%d with -renderer pathtrace", lightbake.MaxCameraImageSize, lightbake.MaxCameraImageSize)
+			}
+		default:
+			return usagef("invalid renderer %q, want raster or pathtrace", *rendererArg)
 		}
 		dir, err := projectDir(*inArg)
 		if err != nil {
@@ -119,8 +155,14 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 			out = filepath.Join(dir, out)
 		}
 		opts := scenemodel.RenderImageOptions{Width: width, Height: height, CameraID: *cameraArg, Shading: shading, MSAA: *msaaArg}
+		ptOpts := lightbake.CameraRenderOptions{Width: width, Height: height, Samples: *sppArg, Bounces: *bouncesArg, DirectOnly: *bouncesArg == 0, Seed: *seedArg}
 		if *timelineArg == "" {
-			img, err := scenemodel.RenderImage(resolved, scenemodel.NewAssets(os.DirFS(dir)), opts)
+			var img *image.RGBA
+			if pathtrace {
+				img, err = renderPathTraced(resolved, scenemodel.NewAssets(os.DirFS(dir)), *cameraArg, ptOpts)
+			} else {
+				img, err = scenemodel.RenderImage(resolved, scenemodel.NewAssets(os.DirFS(dir)), opts)
+			}
 			if err != nil {
 				return fmt.Errorf("%s: %w", rel, err)
 			}
@@ -150,13 +192,17 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
 		}
-		renderer, err := scenemodel.NewImageRenderer(built, opts)
-		if err != nil {
-			return fmt.Errorf("%s: %w", rel, err)
+		var renderer *scenemodel.ImageRenderer
+		if !pathtrace {
+			renderer, err = scenemodel.NewImageRenderer(built, opts)
+			if err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
+			}
+			defer renderer.Close()
 		}
-		defer renderer.Close()
+		aspect := float32(width) / float32(height)
 		player, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
-			Scene3D:      &cutscene.Scene3DTarget{Built: built, Doc: resolved, Aspect: float32(width) / float32(height)},
+			Scene3D:      &cutscene.Scene3DTarget{Built: built, Doc: resolved, Aspect: aspect},
 			FS:           os.DirFS(dir),
 			CutscenePath: timelineRel,
 		})
@@ -171,6 +217,21 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		timelineCamera = timelineCamera && *cameraArg == ""
 		renderAt := func(at time.Duration) (*image.RGBA, error) {
 			player.Seek(at)
+			if pathtrace {
+				var cam *scene3d.Camera
+				if timelineCamera {
+					if c3d, ok := player.Camera3D(); ok {
+						cam = &c3d
+					}
+				}
+				if cam == nil {
+					var err error
+					if cam, err = resolveBuiltCamera(built, *cameraArg, aspect); err != nil {
+						return nil, err
+					}
+				}
+				return lightbake.RenderCameraImage(built, cam, ptOpts)
+			}
 			if timelineCamera {
 				if cam, ok := player.Camera3D(); ok {
 					return renderer.Render(&cam)
@@ -214,7 +275,6 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		return nil
 	}
 }
-
 // parseRenderTime parses -time as non-negative seconds ("1.5") or a fraction of seconds ("3/24"), rounding to the nearest nanosecond the same way renderFrameTime does.
 func parseRenderTime(s string) (time.Duration, error) {
 	s = strings.TrimSpace(s)
@@ -251,4 +311,33 @@ func writeRenderPNG(path string, img image.Image) error {
 		return err
 	}
 	return f.Close()
+}
+
+// renderPathTraced builds doc and path-traces the camera named cameraID, or the scene's active camera when it is empty, with lightbake.RenderCameraImage.
+func renderPathTraced(doc *sceneformat.SceneDoc, assets scenemodel.ModelResolver, cameraID string, opts lightbake.CameraRenderOptions) (*image.RGBA, error) {
+	built, err := renderBuild(doc, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		return nil, err
+	}
+	cam, err := resolveBuiltCamera(built, cameraID, float32(opts.Width)/float32(opts.Height))
+	if err != nil {
+		return nil, err
+	}
+	return lightbake.RenderCameraImage(built, cam, opts)
+}
+
+func resolveBuiltCamera(built *scenemodel.Built, cameraID string, aspect float32) (*scene3d.Camera, error) {
+	if cameraID != "" {
+		for _, c := range built.Cameras {
+			if c != nil && c.Object == cameraID {
+				return c.SceneCamera(aspect), nil
+			}
+		}
+		return nil, errors.New("camera not found: " + cameraID)
+	}
+	cam, ok := built.ActiveCamera(aspect)
+	if !ok {
+		return nil, errors.New("scene has no active camera")
+	}
+	return cam, nil
 }

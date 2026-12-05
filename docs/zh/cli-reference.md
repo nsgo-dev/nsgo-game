@@ -293,14 +293,18 @@ go tool game render [flags] <scene.yaml>
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
+| `-bounces int` | `3` | path tracer indirect bounces |
 | `-camera string` |  | camera object ID |
 | `-fps int` |  | frame rate of a -frames sequence |
 | `-frames int` |  | number of timeline frames to write; frame k is posed at k/fps seconds |
 | `-in string` |  | project directory from which the scene's paths start |
 | `-msaa int` | `1` | software renderer sample count |
 | `-out string` | `render.png` | PNG file to write, or the directory a -frames sequence is written into |
+| `-renderer string` | `raster` | renderer: raster (software GPU) or pathtrace (experimental offline path tracer) |
+| `-seed uint` | `1` | path tracer random seed |
 | `-shading string` | `lit` | shading mode: lit or unlit |
 | `-size string` | `1280x720` | output size in pixels as WxH |
+| `-spp int` | `64` | path tracer samples per pixel |
 | `-time string` |  | timeline position to render, in seconds or as a fraction such as 3/24 |
 | `-timeline string` |  | timeline cutscene file that poses the scene |
 

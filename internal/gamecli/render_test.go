@@ -84,6 +84,39 @@ func TestRenderWritesPNGAtRequestedSize(t *testing.T) {
 	}
 }
 
+func TestRenderPathTraceWritesDeterministicPNG(t *testing.T) {
+	dir := writeRenderProject(t)
+	render := func(out, seed string) []byte {
+		t.Helper()
+		a, stdout, stderr := newTestApp(t)
+		if code := run([]string{"render", "-in", dir, "-renderer", "pathtrace", "-spp", "2", "-seed", seed, "-out", out, "-size", "24x16", filepath.Join(dir, "scenes", "level.scene.yaml")}, a); code != 0 {
+			t.Fatalf("render exit %d (stderr: %s)", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), ": 24x16") {
+			t.Errorf("stdout = %q, want the output size", stdout.String())
+		}
+		data, err := os.ReadFile(filepath.Join(dir, out))
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("decode rendered PNG: %v", err)
+		}
+		if b := img.Bounds(); b.Dx() != 24 || b.Dy() != 16 {
+			t.Fatalf("PNG size = %dx%d, want 24x16", b.Dx(), b.Dy())
+		}
+		return data
+	}
+	a := render("a.png", "3")
+	if b := render("b.png", "3"); !bytes.Equal(a, b) {
+		t.Fatal("two path-traced renders with the same seed differ")
+	}
+	if c := render("c.png", "4"); bytes.Equal(a, c) {
+		t.Fatal("a different seed produced the same image")
+	}
+}
+
 func TestRenderRejectsInvalidFlags(t *testing.T) {
 	dir := writeRenderProject(t)
 	for _, tc := range []struct {
@@ -97,6 +130,13 @@ func TestRenderRejectsInvalidFlags(t *testing.T) {
 		{"bad height", []string{"render", "-in", dir, "-size", "64xabc", "scenes/level.scene.yaml"}, "invalid height"},
 		{"bad shading", []string{"render", "-in", dir, "-shading", "wireframe", "scenes/level.scene.yaml"}, "invalid shading"},
 		{"bad msaa", []string{"render", "-in", dir, "-msaa", "2", "scenes/level.scene.yaml"}, "msaa must be 1 or 4"},
+		{"bad renderer", []string{"render", "-in", dir, "-renderer", "cycles", "scenes/level.scene.yaml"}, "invalid renderer"},
+		{"pathtrace with msaa", []string{"render", "-in", dir, "-renderer", "pathtrace", "-msaa", "4", "scenes/level.scene.yaml"}, "-msaa does not apply to -renderer pathtrace"},
+		{"pathtrace with shading", []string{"render", "-in", dir, "-renderer", "pathtrace", "-shading", "lit", "scenes/level.scene.yaml"}, "-shading does not apply to -renderer pathtrace"},
+		{"spp with raster", []string{"render", "-in", dir, "-spp", "4", "scenes/level.scene.yaml"}, "-spp needs -renderer pathtrace"},
+		{"zero spp", []string{"render", "-in", dir, "-renderer", "pathtrace", "-spp", "0", "scenes/level.scene.yaml"}, "spp must be within"},
+		{"negative bounces", []string{"render", "-in", dir, "-renderer", "pathtrace", "-bounces", "-1", "scenes/level.scene.yaml"}, "bounces must be within"},
+		{"zero seed", []string{"render", "-in", dir, "-renderer", "pathtrace", "-seed", "0", "scenes/level.scene.yaml"}, "seed must be positive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _, stderr := newTestApp(t)
