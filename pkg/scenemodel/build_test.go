@@ -354,3 +354,16 @@ func TestMaterialFromFile(t *testing.T) {
 		t.Fatalf("empty material file = %+v, want opaque white, fully rough", m)
 	}
 }
+
+func TestMaterialFromFileShader(t *testing.T) {
+	m := scenemodel.MaterialFromFile(&resource.Material{Shader: "shaders/water.wgsl", Params: resource.ShaderParams{Scalars: map[string]float32{"gain": 2}, Textures: map[string]string{"noise": "textures/noise.png"}}, DoubleSided: true})
+	if m.Shader != "shaders/water.wgsl" || m.ShaderParams == nil || m.ShaderParams.Scalars["gain"] != 2 || m.ShaderParams.Textures["noise"] != "textures/noise.png" {
+		t.Fatalf("shader metadata not carried: %+v", m)
+	}
+	if !m.DoubleSided || m.AlphaMode != render3d.AlphaOpaque {
+		t.Fatalf("shader material surface = %+v, want double-sided and opaque", m)
+	}
+	if m := scenemodel.MaterialFromFile(&resource.Material{Params: resource.ShaderParams{Scalars: map[string]float32{"gain": 2}}}); m.Shader != "" || m.ShaderParams != nil {
+		t.Fatalf("material without a shader = %+v, want no shader metadata", m)
+	}
+}
