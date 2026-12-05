@@ -427,7 +427,7 @@ scenes/room.scene.yaml:11:13: sceneformat: object "hero" component "body" field 
 
 ### 内置物理组件（#817）
 
-`sceneformat` 内置六个带版本号的物理组件（`PhysicsComponentVersion = 1`），可通过 `RegisterPhysicsComponents(reg)` 或 `PhysicsComponentRegistry()` 一起注册：
+`sceneformat` 内置七个带版本号的物理组件（`PhysicsComponentVersion = 1`），可通过 `RegisterPhysicsComponents(reg)` 或 `PhysicsComponentRegistry()` 一起注册：
 
 | 组件 | 维度 | 主要字段 |
 | --- | --- | --- |
@@ -437,6 +437,7 @@ scenes/room.scene.yaml:11:13: sceneformat: object "hero" component "body" field 
 | `body3d` | 3D | `version`（`1`）、`kind`（`static`、`kinematic`、`dynamic`、`trigger`）、`mass`、`gravityScale`、`vx`、`vy`、`vz`、`friction`、`restitution`、`linearDamping`、`angularDamping`、`lockRotation`、`layer`、`mask`（`[]string`）、`material`、`physicsMaterial`；声明事件 `enter`、`stay`、`exit` |
 | `collider3d` | 3D | `version`（`1`）、`shape`（`box`、`sphere`、`capsule`、`cylinder`、`convex`、`trimesh`、`heightfield`）、`width`、`height`、`depth`、`radius`、`offsetX`、`offsetY`、`offsetZ`、`rotX`、`rotY`、`rotZ`、`terrain`、`maxVertices`、`layer`、`mask`（`[]string`）、`isTrigger`；声明事件 `enter`、`stay`、`exit` |
 | `trigger3d` | 3D | `version`（`1`）、`shape`（`box`、`sphere`、`capsule`、`cylinder`、`convex`）、`width`、`height`、`depth`、`radius`、`offsetX`、`offsetY`、`offsetZ`、`rotX`、`rotY`、`rotZ`、`maxVertices`、`layer`、`mask`（`[]string`）；声明事件 `enter`、`stay`、`exit` |
+| `joint3d` | 3D | `version`（`1`）、`kind`（`hinge`、`ball`、`slider`、`fixed`、`distance`、`swingTwist`）、`bodyA`、`bodyB`（对象 ID；`bodyA` 为空表示关节所在的对象）、`anchorX`、`anchorY`、`anchorZ`、`axisX`、`axisY`、`axisZ`（全为零时 `hinge` 与 `swingTwist` 取 +Y，`slider` 取 +X）、`limits`、`min`、`max`、`minDistance`、`maxDistance`、`stiffness`、`damping`、`motorTargetVel`、`motorMax`、`driveTarget`、`driveStiffness`、`driveDamping`、`driveMax`、`swingMin1`、`swingMax1`、`swingMin2`、`swingMax2`、`minTwist`、`maxTwist`、`breakForce`、`breakTorque`、`collideConnected`；`BuildPhysics` 尚未构建关节，遇到使用它的场景会报错（#3267） |
 
 - **具名碰撞层**：`layer` 与 `mask` 直接引用 [`game.yaml`](project.md) 中 `physics.layers` 声明的易读层名，而非原始位掩码（适用于 `collider2d`、`trigger2d`、`body3d`、`collider3d` 和 `trigger3d`）。向 `sceneformat.ParseWith` 传入 `ParseOptions{File: ..., PhysicsLayers: proj.PhysicsLayerTable()}`（`project.File.LoadAutoloads` 与 `Editor.OpenProject` 会自动传入）：任何拼错或未知的层名都会加载失败，并返回带有精确文件路径、从 1 开始的行号、列号、字段路径及合法层列表的 `*loaderr.Error`。
 - **构建与步进（`BuildPhysics`）**：`ps, err := sceneformat.BuildPhysics(built, proj.PhysicsSettings(), lib)` 会构造匹配的 `physics.World`、`physics.RigidWorld` 和 `physics3d.World`（应用项目重力、求解器迭代次数、具名 `Layer`/`Mask` 位掩码、通过 `PhysicsMaterialResolver` 解析的 `*.physics.yaml` 资源、通过 `ModelResolver` 或 `FileResolver` 加载的 `convex`/静态 `trimesh` 模型网格以及通过 `TerrainResolver` 或 `FileResolver` 加载的静态 `*.terrain.yaml` 高度场，并记录到 `ps.Bodies3D`、`ps.TriMeshes3D` 和 `ps.Heightfields3D`）。调用 `ps.Step(dt)` 会推进 2D 运动学与刚体、2D 触发器以及 3D 刚体与触发器，将更新后的局部坐标位姿写回 `BuiltObject.Doc`，并把 `PhysicsTriggerEvent`（`TriggerEnter`、`TriggerStay`、`TriggerExit`）派发到 `ps.OnTrigger` 及已连接的 `ps.Signals`（`enter` / `stay` / `exit`）。

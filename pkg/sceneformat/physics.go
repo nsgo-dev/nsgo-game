@@ -37,6 +37,8 @@ const (
 	Collider3DComponentName = "collider3d"
 	// Trigger3DComponentName is the built-in 3D non-solid trigger sensor component (box, sphere, capsule, cylinder, or convex).
 	Trigger3DComponentName = "trigger3d"
+	// Joint3DComponentName is a built-in 3D rigid-body constraint.
+	Joint3DComponentName = "joint3d"
 )
 
 // PhysicsMaterialResolver may optionally be implemented by an AssetResolver (such as *resource.Library)
@@ -60,6 +62,7 @@ func PhysicsComponentNames() []string {
 		Body3DComponentName,
 		Collider3DComponentName,
 		Trigger3DComponentName,
+		Joint3DComponentName,
 	}
 }
 
@@ -67,7 +70,7 @@ func PhysicsComponentNames() []string {
 func IsPhysicsComponent(name string) bool {
 	switch name {
 	case Body2DComponentName, Collider2DComponentName, Trigger2DComponentName,
-		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName:
+		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName, Joint3DComponentName:
 		return true
 	default:
 		return false
@@ -255,7 +258,7 @@ func Trigger3DComponent() ComponentType {
 	}
 }
 
-// RegisterPhysicsComponents registers all six built-in 2D and 3D physics component types on reg.
+// RegisterPhysicsComponents registers all built-in 2D and 3D physics component types on reg.
 func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 	for _, ct := range []ComponentType{
 		Body2DComponent(),
@@ -264,6 +267,7 @@ func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 		Body3DComponent(),
 		Collider3DComponent(),
 		Trigger3DComponent(),
+		Joint3DComponent(),
 	} {
 		if err := reg.Register(ct); err != nil {
 			return err
@@ -1238,6 +1242,10 @@ func (ps *PhysicsScene) buildObject3D(
 	assetCache *physics3DAssetCache,
 ) error {
 	o := bo.Doc
+	// joint3d is a registered schema so scenes and tools can describe constraints, but nothing builds it into a physics3d joint yet (#3267); refuse it rather than leave the bodies silently unconstrained.
+	if _, hasJoint := o.Components[Joint3DComponentName]; hasJoint {
+		return &ComponentError{Object: o.ID, Component: Joint3DComponentName, Msg: "BuildPhysics does not build joint3d constraints yet (#3267)"}
+	}
 	rawBody, hasBody := o.Components[Body3DComponentName]
 	rawCol, hasCol := o.Components[Collider3DComponentName]
 	rawTrig, hasTrig := o.Components[Trigger3DComponentName]
