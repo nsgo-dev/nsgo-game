@@ -90,6 +90,8 @@ type Sky struct {
 	Zenith   math3d.Vec3
 	Horizon  math3d.Vec3
 	Ground   math3d.Vec3
+	// GradientRotation, when non-nil, turns the gradient sky by this pure rotation: a ray direction d reads the gradient at GradientRotation^-1 * d, matching render3d.GradientSkyHDRCubemapRotated.
+	GradientRotation *math3d.Mat4
 	// Cubemap samples a linear HDR sky cubemap when non-nil.
 	Cubemap *render3d.HDRCubemap
 	// Intensity scales sky radiance (0 defaults to 1 when Enabled is true).
@@ -116,6 +118,9 @@ func (s *Sky) eval(dir math3d.Vec3) math3d.Vec3 {
 		c := sampleHDRCubemapDir(s.Cubemap, dir)
 		skyCol = math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}
 	case s.Gradient:
+		if s.GradientRotation != nil {
+			dir = s.GradientRotation.Transpose().TransformDir(dir)
+		}
 		y := math3d.Clamp(dir.Y, -1, 1)
 		if y >= 0 {
 			t := float32(math.Sqrt(float64(y)))

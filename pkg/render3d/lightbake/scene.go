@@ -389,6 +389,9 @@ func buildBakeSky(env *scenemodel.Environment) Sky {
 		s.Zenith = parseCSSLinearRGB(env.Doc.Sky.EffectiveZenith())
 		s.Horizon = parseCSSLinearRGB(env.Doc.Sky.EffectiveHorizon())
 		s.Ground = parseCSSLinearRGB(env.Doc.Sky.EffectiveGround())
+		if rotation, ok := scenemodel.SkyRotationMatrix(env.Doc.Sky.Rotation); ok {
+			s.GradientRotation = &rotation
+		}
 	case sceneformat.SkyHDR:
 		s.Cubemap = env.SkyCubemap
 		if env.IBLIntensity > 0 {
