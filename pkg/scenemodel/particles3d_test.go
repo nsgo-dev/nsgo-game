@@ -2,12 +2,14 @@ package scenemodel
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 )
@@ -85,17 +87,125 @@ func TestBuildParticles3DWorldParticlesSurviveNodeMove(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	built.StepParticles(time.Second)
-	parts := built.Emitters3D[0].Emitter.AppendParticles(nil)
-	if len(parts) == 0 {
+	before := built.Emitters3D[0].Emitter.AppendParticles(nil)
+	if len(before) == 0 {
 		t.Fatal("autostart emitter stayed empty")
 	}
-	before := parts[0].Position
 	node := built.Objects["sparks"]
 	node.SetPosition(node.Local.Pos.Add(math3d.Vec3{X: 10}))
-	after := built.Emitters3D[0].Emitter.AppendParticles(nil)[0].Position
-	if before != after {
-		t.Fatalf("world particle moved with emitter: before=%v after=%v", before, after)
+	const dt = 100 * time.Millisecond
+	built.StepParticles(dt)
+	after := built.Emitters3D[0].Emitter.AppendParticles(nil)
+	if len(after) <= len(before) {
+		t.Fatalf("no particles spawned after the move: %d -> %d", len(before), len(after))
 	}
+	for i, p := range before {
+		want := p.Position.Add(p.Velocity.Scale(float32(dt.Seconds())))
+		if !vecNear(after[i].Position, want, 1e-4) {
+			t.Fatalf("existing world particle %d followed the node: got %v, want %v", i, after[i].Position, want)
+		}
+	}
+	for i, p := range after[len(before):] {
+		if p.Position.X < 10 {
+			t.Fatalf("new particle %d spawned at %v, want at the moved origin x>=10", i, p.Position)
+		}
+	}
+}
+
+func TestBuildParticles3DFollowsNodeRotation(t *testing.T) {
+	quarterZ := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, math.Pi/2)
+	tests := []struct {
+		name  string
+		extra string
+		want  math3d.Vec3
+	}{
+		{name: "world", want: math3d.Vec3{Y: 1}},
+		{name: "world with file rotation", extra: "rotation: {z: 0.70710677, w: 0.70710677}\n", want: math3d.Vec3{X: -1}},
+		{name: "local", extra: "space: local\n", want: math3d.Vec3{Y: 1}},
+		{name: "local with file rotation", extra: "space: local\nrotation: {z: 0.70710677, w: 0.70710677}\n", want: math3d.Vec3{X: -1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assets := NewAssets(fstest.MapFS{"fx/sparks.particles3d.yaml": &fstest.MapFile{Data: []byte(testParticles3D + tt.extra)}})
+			built, err := Build(particles3DScene(true), scene3d.NewScene().Root(), assets)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			built.Objects["sparks"].SetRotation(quarterZ)
+			// Particles spawn at the origin at the end of a step, so the second step gives the first batch a travel direction.
+			built.StepParticles(time.Second)
+			built.StepParticles(500 * time.Millisecond)
+			em := built.Emitters3D[0].Emitter
+			moved := 0
+			for i := range em.Count() {
+				offset := em.ParticleWorldPos(i).Sub(em.Position)
+				if offset.Len() < 1e-3 {
+					continue
+				}
+				moved++
+				dir := offset.Norm()
+				if !vecNear(dir, tt.want, 1e-4) {
+					t.Fatalf("particle %d travels along %v, want %v", i, dir, tt.want)
+				}
+			}
+			if moved == 0 {
+				t.Fatal("no particle moved away from the emitter")
+			}
+		})
+	}
+}
+
+func TestBuildParticles3DKeepsZeroSeed(t *testing.T) {
+	const noSeed = `version: 1
+rate: 10
+maxParticles: 32
+lifetimeMin: 2s
+lifetimeMax: 2s
+speedMin: 1
+speedMax: 3
+spread: 1
+`
+	assets := NewAssets(fstest.MapFS{"fx/sparks.particles3d.yaml": &fstest.MapFile{Data: []byte(noSeed)}})
+	built, err := Build(particles3DScene(true), scene3d.NewNode("root"), assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if got := built.Emitters3D[0].Emitter.Seed; got != 0 {
+		t.Fatalf("Seed = %d, want the file's 0", got)
+	}
+	cfg, err := particles.UnmarshalConfig3DYAML([]byte(noSeed))
+	if err != nil {
+		t.Fatalf("UnmarshalConfig3DYAML: %v", err)
+	}
+	direct := particles.NewEmitter3D(cfg)
+	built.StepParticles(time.Second)
+	direct.Step(time.Second)
+	got, want := built.Emitters3D[0].Emitter.AppendParticles(nil), direct.AppendParticles(nil)
+	if !slices.Equal(got, want) {
+		t.Fatalf("scene emitter diverged from the file's emitter:\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestSeekParticlesRestoresAutostart(t *testing.T) {
+	built, err := Build(particles3DScene(false), scene3d.NewNode("root"), particleAssets())
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if err := built.StartEmitter("sparks"); err != nil {
+		t.Fatalf("StartEmitter: %v", err)
+	}
+	built.SeekParticles(time.Second, 100*time.Millisecond)
+	if got := built.Emitters3D[0].Emitter.Count(); got != 0 {
+		t.Fatalf("seek of a non-autostart emitter produced %d particles", got)
+	}
+	if built.Emitters3D[0].Running {
+		t.Fatal("seek left the emitter running despite autostart: false")
+	}
+}
+
+func vecNear(a, b math3d.Vec3, eps float32) bool {
+	d := a.Sub(b)
+	return d.X*d.X+d.Y*d.Y+d.Z*d.Z <= eps*eps
 }
 
 func TestSeekParticlesIsDeterministic(t *testing.T) {
