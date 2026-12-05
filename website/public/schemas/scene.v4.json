@@ -1320,7 +1320,7 @@
           "maximum": 3.4028234663852886e+38
         },
         "iblIntensity": {
-          "description": "IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR and 0 otherwise. Must be finite and non-negative.",
+          "description": "IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR and SkyPhysical and 0 otherwise. Must be finite and non-negative.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
@@ -5324,17 +5324,17 @@
           "type": "string"
         },
         "top": {
-          "description": "Top is the CSS color at the top of a procedural or physical sky. The scene format records it for sky bakers; the renderer does not read it yet.",
+          "description": "Top is the CSS color at the top of a procedural or physical sky. The scene format records it for sky bakers; the renderer does not read it yet, and the physical sky bake ignores it.",
           "type": "string"
         },
         "horizonCurve": {
-          "description": "HorizonCurve shapes how a procedural or physical sky blends toward the horizon; must be non-negative. Recorded for sky bakers; the renderer does not read it yet.",
+          "description": "HorizonCurve shapes how a procedural or physical sky blends toward the horizon; must be non-negative. Recorded for sky bakers; the renderer does not read it yet, and the physical sky bake ignores it.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "rotation": {
-          "description": "Rotation rotates gradient and HDR skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx, and applies the inverse when sampling the source so the skybox and image-based lighting turn together. Color skies are direction-invariant; procedural and physical skies are reserved for future bakers.",
+          "description": "Rotation rotates gradient, HDR and physical skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx (matching an object's rotX, rotY and rotZ), and applies the inverse when sampling the source so the skybox and image-based lighting turn together (including the physical sun disk). Color skies are direction-invariant; procedural skies record it for future bakers.",
           "type": "array",
           "items": {
             "type": "number",
@@ -5352,13 +5352,13 @@
           ]
         },
         "radianceSize": {
-          "description": "RadianceSize is the edge length in pixels of an HDR sky's visible radiance cubemap, in [16, 2048]. When zero, the renderer derives the size from one quarter of the panorama width and clamps it to [16, 1024].",
+          "description": "RadianceSize is the edge length in pixels of an HDR or physical sky's visible radiance cubemap, in [16, 2048]. When zero, the renderer derives an HDR sky's size from one quarter of the panorama width (clamped to [16, 1024]) and bakes a physical sky at 32.",
           "type": "integer",
           "minimum": 0,
           "maximum": 2048
         },
         "sunDiskScale": {
-          "description": "SunDiskScale scales the sun disk drawn in a procedural or physical sky; must be non-negative.",
+          "description": "SunDiskScale scales the sun disk drawn in a procedural or physical sky: 0 hides it and 1 draws the real disk, about 0.53 degrees across. Must be non-negative.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38

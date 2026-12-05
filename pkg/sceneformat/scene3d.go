@@ -376,7 +376,7 @@ const (
 	SkyHDR SkyKind = "hdr"
 	// SkyProcedural describes an artist-tuned procedural sky (SkyDoc.Top, HorizonCurve, SunDiskScale). The scene format records it for sky bakers; the renderer draws no sky for it yet.
 	SkyProcedural SkyKind = "procedural"
-	// SkyPhysical describes a physically based atmospheric sky baked for the skybox and image-based lighting.
+	// SkyPhysical describes a physically based atmospheric sky lit by the scene's first directional light. scenemodel bakes it once at build time into the skybox cubemap and image-based lighting (SkyDoc.Rotation, RadianceSize and SunDiskScale); a sun moved after the build does not re-bake it.
 	SkyPhysical SkyKind = "physical"
 )
 
@@ -394,17 +394,17 @@ type SkyDoc struct {
 	Ground string `yaml:"ground,omitempty"`
 	// HDR is the slash-separated path from the project root to an equirectangular Radiance .hdr or .pic panorama for a SkyHDR sky, such as "env/studio.hdr". Required for SkyHDR and refused on other sky kinds.
 	HDR string `yaml:"hdr,omitempty"`
-	// Top is the CSS color at the top of a procedural or physical sky. The scene format records it for sky bakers; the renderer does not read it yet.
+	// Top is the CSS color at the top of a procedural or physical sky. The scene format records it for sky bakers; the renderer does not read it yet, and the physical sky bake ignores it.
 	Top string `yaml:"top,omitempty"`
-	// HorizonCurve shapes how a procedural or physical sky blends toward the horizon; must be non-negative. Recorded for sky bakers; the renderer does not read it yet.
+	// HorizonCurve shapes how a procedural or physical sky blends toward the horizon; must be non-negative. Recorded for sky bakers; the renderer does not read it yet, and the physical sky bake ignores it.
 	HorizonCurve float32 `yaml:"horizonCurve,omitempty" schema:"minimum=0"`
-	// Rotation rotates gradient and HDR skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx, and applies the inverse when sampling the source so the skybox and image-based lighting turn together. Color skies are direction-invariant; procedural and physical skies are reserved for future bakers.
+	// Rotation rotates gradient, HDR and physical skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx (matching an object's rotX, rotY and rotZ), and applies the inverse when sampling the source so the skybox and image-based lighting turn together (including the physical sun disk). Color skies are direction-invariant; procedural skies record it for future bakers.
 	Rotation [3]float32 `yaml:"rotation,omitempty"`
 	// Update selects when the sky's radiance is recomputed: "automatic", "incremental" or "everyFrame"; empty leaves it to the renderer.
 	Update string `yaml:"update,omitempty" schema:"enum=automatic|incremental|everyFrame"`
-	// RadianceSize is the edge length in pixels of an HDR sky's visible radiance cubemap, in [16, 2048]. When zero, the renderer derives the size from one quarter of the panorama width and clamps it to [16, 1024].
+	// RadianceSize is the edge length in pixels of an HDR or physical sky's visible radiance cubemap, in [16, 2048]. When zero, the renderer derives an HDR sky's size from one quarter of the panorama width (clamped to [16, 1024]) and bakes a physical sky at 32.
 	RadianceSize uint32 `yaml:"radianceSize,omitempty" schema:"maximum=2048"`
-	// SunDiskScale scales the sun disk drawn in a procedural or physical sky; must be non-negative.
+	// SunDiskScale scales the sun disk drawn in a procedural or physical sky: 0 hides it and 1 draws the real disk, about 0.53 degrees across. Must be non-negative.
 	SunDiskScale float32 `yaml:"sunDiskScale,omitempty" schema:"minimum=0"`
 }
 
