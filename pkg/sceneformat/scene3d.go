@@ -376,7 +376,7 @@ const (
 	SkyHDR SkyKind = "hdr"
 	// SkyProcedural describes an artist-tuned procedural sky (SkyDoc.Top, HorizonCurve, SunDiskScale). The scene format records it for sky bakers; the renderer draws no sky for it yet.
 	SkyProcedural SkyKind = "procedural"
-	// SkyPhysical describes a physically based atmospheric sky. The scene format records it for sky bakers; the renderer draws no sky for it yet.
+	// SkyPhysical describes a physically based atmospheric sky baked for the skybox and image-based lighting.
 	SkyPhysical SkyKind = "physical"
 )
 
@@ -733,7 +733,7 @@ type EnvironmentDoc struct {
 	AmbientColor string `yaml:"ambientColor,omitempty"`
 	// AmbientIntensity scales the uniform ambient fill light; nil defaults to 0.25. Must be finite and non-negative.
 	AmbientIntensity *float32 `yaml:"ambientIntensity,omitempty" schema:"minimum=0"`
-	// IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR and 0 otherwise. Must be finite and non-negative.
+	// IBLIntensity scales diffuse spherical-harmonic and specular prefiltered image-based lighting derived from Sky; nil defaults to 1 for SkyHDR and SkyPhysical and 0 otherwise. Must be finite and non-negative.
 	IBLIntensity *float32 `yaml:"iblIntensity,omitempty" schema:"minimum=0"`
 	// Fog configures 3D distance and analytical height fog; nil leaves fog disabled.
 	Fog *FogDoc `yaml:"fog,omitempty"`
@@ -771,7 +771,7 @@ func (e *EnvironmentDoc) EffectiveAmbientIntensity() float32 {
 	return *e.AmbientIntensity
 }
 
-// EffectiveIBLIntensity returns e.IBLIntensity when set, 1 when Sky is SkyHDR, and 0 otherwise.
+// EffectiveIBLIntensity returns e.IBLIntensity when set, 1 when Sky is SkyHDR or SkyPhysical, and 0 otherwise.
 func (e *EnvironmentDoc) EffectiveIBLIntensity() float32 {
 	if e == nil {
 		return 0
@@ -779,7 +779,7 @@ func (e *EnvironmentDoc) EffectiveIBLIntensity() float32 {
 	if e.IBLIntensity != nil {
 		return *e.IBLIntensity
 	}
-	if e.Sky != nil && e.Sky.Kind == SkyHDR {
+	if e.Sky != nil && (e.Sky.Kind == SkyHDR || e.Sky.Kind == SkyPhysical) {
 		return 1
 	}
 	return 0
