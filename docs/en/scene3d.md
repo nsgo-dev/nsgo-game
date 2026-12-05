@@ -147,7 +147,7 @@ decalRenderer.DrawWithCamera(pass, camBuf.BindGroup())
 
 Create `GPUDecalRenderer` once in `gpu.View`'s `OnReady` with `NewGPUDecalRenderer(cx, dev, opts)`. Pass `render3d.CameraBuffer.Layout()` as `CameraLayout` to share the frame's camera bind group (`DrawWithCamera`), or leave `CameraLayout` nil to use the renderer's own camera buffer (`WriteCamera` + `Draw`). Bind custom textures per `Decal.TextureID` with `SetTexture` or `UploadTextureRGBA`; consecutive batches sharing a texture merge into a single `DrawIndexed` call.
 
-`scenemodel.Build` resolves a scene object's `decal.texture`, records it in `Built.Decals`, and `scenemodel.Renderer` projects it after opaque geometry. `decal.normal` is resolved for future normal-map support but is not sampled yet. Set `decal.layers` to restrict receivers, or leave it zero to match every layer.
+`GPUDecalOptions.ColorFormat` and `SampleCount` match the pipeline to the pass it draws in (zero is the surface format and single sampling), and `LinearOutput` decodes the sRGB texture and tint to linear color for a floating-point HDR target that is tone mapped later. A scene file's `decal` objects are drawn by `scenemodel.Renderer` ([Scene decals](scenemodel.md#scene-decals)).
 
 ## Scene lighting limits per target
 
@@ -183,7 +183,7 @@ layers:
 
 ## Scene-authored 3D objects
 
-Scene objects can carry `decal`, `particles3d`, `label3d`, `sprite3d` and `path3d` records. Validation checks project-relative asset paths, finite non-negative sizes and ranges, positive sprite frame grids, supported billboard modes and at least two finite path points. Paths use explicit points with in/out handles and tilt, while labels and sprites keep their texture/font paths and billboard settings in text for deterministic tooling. Runtime construction and rendering remain follow-up work.
+Scene objects can carry `decal`, `particles3d`, `label3d`, `sprite3d` and `path3d` records. Validation checks project-relative asset paths, finite non-negative sizes and ranges, positive sprite frame grids, supported billboard modes and at least two finite path points. Paths use explicit points with in/out handles and tilt, while labels and sprites keep their texture/font paths and billboard settings in text for deterministic tooling. `scenemodel` builds and draws `decal` records ([Scene decals](scenemodel.md#scene-decals)); runtime construction and rendering of the others remain follow-up work.
 
 ## On-screen visibility notifier (`VisibleOnScreenNotifier3D`)
 

@@ -135,6 +135,12 @@ pass.End()
 
 `Renderer` 同时遵循逐对象阴影模式（`castShadow`）、渲染图层（`layers`，主通道通过 `SetLayerMask` 过滤，光照与阴影通过 `light.lightMask` 和 `light.shadowMask` 过滤）以及 `visibilityRange`（距离剔除与 Bayer 屏幕门抖动淡出）。每次 `Prepare` / `PrepareScene` 都会通过内置的 `render3d.VisibilityTracker` 跨帧比对逐对象在屏可见性，可通过 `Visible(objectID)`、`EnteredObjects()`、`ExitedObjects()`、防重入且稳态零分配的 `DispatchVisibility(onEnter, onExit)` 以及 `ResetVisibility()` 读取或重置。
 
+### 场景贴花
+
+对象的 `decal` 记录会成为 `Built.Decals` 中的 `scenemodel.Decal`：`Build` 通过 `ImageResolver` 解析 `decal.texture` 与 `decal.normal`（找不到图像时返回指明 `decal.texture` 或 `decal.normal` 的字段错误），并构建一个 `scene3d.Decal`，其投影盒为按对象缩放的 `decal.size`（分量为零时视为 1），以对象为中心，沿其局部 `-Z` 投射。`near` 与 `far` 从投影盒前表面起算，裁剪其深度（`far: 0` 保留完整深度，`near` 使深度不剩任何部分时报错）；`layers` 成为 `LayerMask`，0 表示所有图层。法线贴图会被解析，但目前尚不采样。
+
+`Renderer` 对每张贴花贴图只上传一次，并在 `DrawOpaque` 末尾绘制贴花，因此所有绘制不透明几何体的路径（`Draw`、带或不带 GPU 计时器或帧捕获的 `RecordScene`、雾体积、`CaptureFrame`）都会绘制贴花，并使用渲染器的颜色格式、采样数与 `LinearOutput`。`PrepareScene` 与 `Prepare` 会把每个贴花投射到所有已注册 `Built`（基础 `Built` 及通过 `Add` 添加的）中满足以下条件的部件上：节点可见且启用，图层同时匹配贴花的 `LayerMask` 与 `SetLayerMask`，且世界包围盒与投影盒重叠；贴花跟随其节点的世界变换，游戏代码可通过 `Value.Opacity` 或 `Value.Albedo` 使其淡出。仅当贴花、接收者的变换、图层或可见性，或图层掩码发生变化时才重新投射，并复用几何体容量。只有基础 `Built` 的贴花会被绘制：通过 `Add` 传入的 `Built` 中的贴花以及地形块不会参与投射。
+
 ### HDR 后处理目标与调色
 
 着色器内的色调映射只应用环境的算子和曝光。要同时应用 `environment.adjustments`（`brightness`、`contrast`、`saturation`、`lut`、`lutStrength`），请通过 `PostTarget` 渲染：`NewPostTarget(cx, dev, built, PostTargetOptions{Width, Height, SampleCount, TargetFormat, DepthFormat})` 创建带深度纹理的线性 `render3d.HDRTarget`（`gpu.FormatRGBA16Float`，不支持时回退到 `RGBA8Unorm`）、面向 `TargetFormat` 的 `render3d.ToneMapPass`，并把 `Environment.LUTImage` 上传为 LUT 条带。以 `LinearOutput: true` 和目标的格式创建渲染器，把场景录制到 `RenderPassDesc(clear)` 中，再在绘制到屏幕的通道里调用 `Resolve(pass)`；它应用 `Environment.ToneMap`（算子、曝光以及全部调整，含 LUT）：

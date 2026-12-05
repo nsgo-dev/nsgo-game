@@ -117,8 +117,6 @@ if hit, ok := scene3d.Pick(sc, cam, pointerX, pointerY, viewW, viewH, scene3d.La
 
 需要按由近到远获取全部命中时使用 `PickAll`，底层基于 `cam.ScreenRay(screenX, screenY, viewW, viewH)`；将 3D 世界坐标投影回 2D 视口坐标请使用 `cam.WorldToScreen`。
 
-`scenemodel.Build` 会解析场景对象的 `decal.texture` 并将其记录到 `Built.Decals`，`scenemodel.Renderer` 会在不透明几何体之后投射贴花。`decal.normal` 会被解析以供未来法线贴图支持，但当前不会采样。设置 `decal.layers` 可限制接收图层，留空或为零时匹配所有图层。
-
 ## 盒投影 3D 贴花
 
 使用 `Decal`、`DecalPool`、`ProjectDecal` 与 `GPUDecalRenderer` 在场景几何体表面投射弹痕、焦痕、圆形脚底阴影（blob shadow）与溅射贴花。贴花沿自身局部 `-Z` 方向投射到朝向 `+Z` 的表面，借助 BVH 盒体重叠查询与 6 平面 Sutherland–Hodgman 多边形裁剪直接生成前向渲染三角形网格——无需延迟渲染 G-Buffer、计算着色器或深度缓冲回读，因此在 WebGPU、Metal、Vulkan、OpenGL ES 3.0 和 WebGL 2 上行为完全一致。
@@ -148,6 +146,8 @@ decalRenderer.DrawWithCamera(pass, camBuf.BindGroup())
 ```
 
 在 `gpu.View` 的 `OnReady` 中通过 `NewGPUDecalRenderer(cx, dev, opts)` 创建一次渲染器即可。传入 `render3d.CameraBuffer.Layout()` 作为 `CameraLayout` 可直接共享帧相机绑定组（`DrawWithCamera`），留空则使用内部相机缓冲（`WriteCamera` + `Draw`）。通过 `SetTexture` 或 `UploadTextureRGBA` 按 `Decal.TextureID` 绑定贴图；相邻使用同一贴图的批次会自动合并为单次 `DrawIndexed` 调用。
+
+`GPUDecalOptions.ColorFormat` 与 `SampleCount` 使管线与其绘制的通道一致（零值为表面格式与单重采样），`LinearOutput` 则将 sRGB 贴图与着色解码为线性颜色，用于之后再做色调映射的浮点 HDR 目标。场景文件中的 `decal` 对象由 `scenemodel.Renderer` 绘制（[场景贴花](scenemodel.md#场景贴花)）。
 
 ## 各目标平台场景光源上限
 
@@ -183,7 +183,7 @@ layers:
 
 ## 场景中的 3D 对象
 
-场景对象可包含 `decal`、`particles3d`、`label3d`、`sprite3d` 与 `path3d` 记录。校验会检查项目相对资源路径、有限且非负的尺寸与范围、正数精灵帧网格、支持的广告牌模式以及至少两个有限的路径点。路径使用带进出控制柄和倾斜的显式点，标签与精灵在文本中保存纹理/字体路径及广告牌设置，便于确定性工具处理。运行时构建和渲染仍留待后续实现。
+场景对象可包含 `decal`、`particles3d`、`label3d`、`sprite3d` 与 `path3d` 记录。校验会检查项目相对资源路径、有限且非负的尺寸与范围、正数精灵帧网格、支持的广告牌模式以及至少两个有限的路径点。路径使用带进出控制柄和倾斜的显式点，标签与精灵在文本中保存纹理/字体路径及广告牌设置，便于确定性工具处理。`scenemodel` 会构建并绘制 `decal` 记录（[场景贴花](scenemodel.md#场景贴花)）；其余记录的运行时构建和渲染仍留待后续实现。
 
 ## 3D 在屏可见性通知器（`VisibleOnScreenNotifier3D`）
 
