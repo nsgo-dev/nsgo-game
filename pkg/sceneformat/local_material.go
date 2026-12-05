@@ -2,6 +2,7 @@ package sceneformat
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/nsgo-dev/game/pkg/resource"
 )
@@ -21,6 +22,9 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.Name, b.Name, src.Name)
 	mergeLocalScalar(&local.BaseColor, b.BaseColor, src.BaseColor)
 	mergeLocalScalar(&local.Texture, b.Texture, src.Texture)
+	if proceduralEqual(local.Procedural, b.Procedural) && !proceduralEqual(src.Procedural, b.Procedural) {
+		local.Procedural = cloneProcedural(src.Procedural)
+	}
 	mergeLocalPtr(&local.Opacity, b.Opacity, src.Opacity)
 	mergeLocalScalar(&local.Blend, b.Blend, src.Blend)
 	mergeLocalScalar(&local.Metallic, b.Metallic, src.Metallic)
@@ -68,6 +72,7 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 		Colors:   maps.Clone(m.Params.Colors),
 		Textures: maps.Clone(m.Params.Textures),
 	}
+	out.Procedural = cloneProcedural(m.Procedural)
 	out.NormalMap = cloneTextureMapCopy(m.NormalMap)
 	out.EmissiveMap = cloneTextureMapCopy(m.EmissiveMap)
 	out.Alpha.Cutoff = clonePtr(m.Alpha.Cutoff)
@@ -86,6 +91,23 @@ func mergeLocalPtr[T comparable](local **T, base, src *T) {
 	if ptrEqual(*local, base) && !ptrEqual(src, base) {
 		*local = clonePtr(src)
 	}
+}
+
+// cloneProcedural copies p with its own colors; a procedural spec merges as one value, since its fields only make sense together.
+func cloneProcedural(p *resource.ProceduralTexture) *resource.ProceduralTexture {
+	if p == nil {
+		return nil
+	}
+	out := *p
+	out.Colors = slices.Clone(p.Colors)
+	return &out
+}
+
+func proceduralEqual(a, b *resource.ProceduralTexture) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Kind == b.Kind && a.Size == b.Size && a.Scale == b.Scale && slices.Equal(a.Colors, b.Colors) && a.Seed == b.Seed && a.Octaves == b.Octaves && a.Direction == b.Direction
 }
 
 func cloneTextureMapCopy(m *resource.TextureMap) *resource.TextureMap {
@@ -172,6 +194,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.Name == b.Name &&
 		a.BaseColor == b.BaseColor &&
 		a.Texture == b.Texture &&
+		proceduralEqual(a.Procedural, b.Procedural) &&
 		ptrEqual(a.Opacity, b.Opacity) &&
 		a.Blend == b.Blend &&
 		a.Metallic == b.Metallic &&

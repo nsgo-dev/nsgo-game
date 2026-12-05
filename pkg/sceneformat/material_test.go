@@ -410,3 +410,32 @@ func TestLocalMaterialHotReloadMergesShaderParamsKeyByKey(t *testing.T) {
 		t.Errorf("old key still present after reload removed it: %v", got)
 	}
 }
+
+func TestLocalMaterialHotReloadUpdatesAnUnmodifiedProceduralSpec(t *testing.T) {
+	v1 := "type: material\nversion: 1\nprocedural:\n  kind: checker\n  colors: ['#ffffff', '#000000']\n"
+	v2 := "type: material\nversion: 1\nprocedural:\n  kind: noise\n  seed: 3\n  colors: ['#ffffff', '#000000']\n"
+	lib := resource.NewLibrary(fstest.MapFS{"materials/floor.material.yaml": &fstest.MapFile{Data: []byte(v1)}})
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "Floor",
+		Layers: []sceneformat.LayerDoc{{Name: "level", Objects: []sceneformat.ObjectDoc{
+			{ID: "kept", Material: "materials/floor.material.yaml", LocalMaterial: true},
+			{ID: "edited", Material: "materials/floor.material.yaml", LocalMaterial: true},
+		}}},
+	}
+	built, err := sceneformat.Build(doc, materialResolver{AtlasMap: caveResolver, Library: lib})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	built.Object("edited").Material.Procedural.Colors[1] = "#ff0000"
+	if loaded, err := lib.Reload("materials/floor.material.yaml", []byte(v2)); !loaded || err != nil {
+		t.Fatalf("Reload: %v, %v", loaded, err)
+	}
+	built.SyncMaterials()
+	if p := built.Object("kept").Material.Procedural; p == nil || p.Kind != "noise" || p.Seed != 3 {
+		t.Errorf("unmodified spec after reload = %+v, want the reloaded noise", p)
+	}
+	if p := built.Object("edited").Material.Procedural; p == nil || p.Kind != "checker" || p.Colors[1] != "#ff0000" {
+		t.Errorf("locally edited spec after reload = %+v, want the local checker kept", p)
+	}
+}
