@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
@@ -570,5 +571,26 @@ func TestEvaluateMorphTangentsAndDegenerateCases(t *testing.T) {
 	// Empty base tangents returns empty slice.
 	if got := gltf.EvaluateMorphTangents(gltf.Primitive{}, []float32{1}, nil); len(got) != 0 {
 		t.Fatalf("empty prim tangents len = %d, want 0", len(got))
+	}
+}
+
+func TestMeshTargetNames(t *testing.T) {
+	cases := []struct {
+		name   string
+		extras string
+		want   []string
+	}{
+		{"none", "", nil},
+		{"named", `{"targetNames":["thin","angle"],"other":1}`, []string{"thin", "angle"}},
+		{"without names", `{"author":"x"}`, nil},
+		{"not an object", `"free text"`, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := gltf.Mesh{Extras: json.RawMessage(tc.extras)}
+			if got := m.TargetNames(); !slices.Equal(got, tc.want) {
+				t.Fatalf("TargetNames() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

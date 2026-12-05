@@ -56,6 +56,21 @@ type Mesh struct {
 	Extras     json.RawMessage
 }
 
+// TargetNames returns the names of the mesh's morph targets from its extras.targetNames, the convention Blender and most exporters write, in target order, or nil when its extras give none.
+func (m *Mesh) TargetNames() []string {
+	if len(m.Extras) == 0 {
+		return nil
+	}
+	var extras struct {
+		TargetNames []string `json:"targetNames"`
+	}
+	// Extras is free-form application data, so a value of another shape names no targets.
+	if json.Unmarshal(m.Extras, &extras) != nil {
+		return nil
+	}
+	return extras.TargetNames
+}
+
 // Skin defines skeletal joints and their inverse bind matrices.
 // Skeleton is -1 when unset.
 type Skin struct {
