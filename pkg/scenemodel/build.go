@@ -20,6 +20,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -154,6 +155,8 @@ type Drawable struct {
 	Node *scene3d.Node
 	// Object is the ID of the scene object the drawable belongs to.
 	Object string
+	// Tint is the owning object's RGB tint.
+	Tint core.Color
 	// Parts are what the node draws, in the order the model lists them.
 	Parts []Part
 	// Shadow controls how the drawable participates in shadow and main passes (#1370).
@@ -732,7 +735,11 @@ func (b *builder) attach(id string, n *scene3d.Node, parts []Part) {
 	for i := range parts {
 		bounds = bounds.Union(parts[i].Mesh.Bounds())
 	}
-	d := &Drawable{Node: n, Object: id, Parts: parts}
+	var tint core.Color
+	if o, ok := n.UserData.(*sceneformat.ObjectDoc); ok {
+		tint = o.EffectiveTint()
+	}
+	d := &Drawable{Node: n, Object: id, Parts: parts, Tint: tint}
 	n.SetLocalBounds(bounds)
 	n.SetAttachment(AttachmentKey, d)
 	b.built.Drawables = append(b.built.Drawables, d)

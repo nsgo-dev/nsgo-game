@@ -1868,6 +1868,12 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 		Emissive:  m.Emissive,
 	})
 	u.BaseColor.W = min(max(m.BaseColor.W, 0), 1)
+	if d.Tint != 0 && d.Tint != core.RGB(0xffffff) {
+		c := d.Tint
+		u.BaseColor.X *= render3d.SRGBToLinearChannel(float32((c>>24)&0xff) / 255)
+		u.BaseColor.Y *= render3d.SRGBToLinearChannel(float32((c>>16)&0xff) / 255)
+		u.BaseColor.Z *= render3d.SRGBToLinearChannel(float32((c>>8)&0xff) / 255)
+	}
 	if m.AlphaMode == render3d.AlphaMask {
 		// A cutoff of 0 keeps every fragment, as glTF's comparison alpha < cutoff does.
 		u.PBRParams.Z = max(m.AlphaCutoff, 0)
