@@ -137,7 +137,7 @@ tracks:
 | 轨道类型 | 轨道字段 | 片段动作与字段 |
 | --- | --- | --- |
 | `camera`（2D） | `id`、`name`、`kind`、`clips` | `action: hold`（`target` 或 `toX`/`toY`，可选 `offsetX`/`offsetY`、`zoom`）、`action: pan`（`target` 或 `toX`/`toY`，可选 `fromX`/`fromY`、`offsetX`/`offsetY`、`zoom`、`easing`）、`action: follow`（`target`，可选 `offsetX`/`offsetY`、`zoom`）。 |
-| `camera`（3D，场景 v4+） | `id`、`name`、`kind`、`clips` | `action: shot`（`pos` 加带可选 `offset` 的 `target`、`lookAt` 或 `euler` 角度，可选 `fov`）、`action: move`（`fromPos`/`toPos`、`fromLookAt`/`toLookAt`、`fromEuler`/`toEuler` 或 `target`+`offset`，可选 `fromFov`/`fov`、`easing`）、`action: orbit`（`target`+`offset` 或 `lookAt`、`radius`、`endAngle`，可选 `startAngle`、`height`、`fov`、`easing`）、`action: dolly`（指向 `Path3D` 对象的 `path`，可选 `target`+`offset` 或 `lookAt`、`fov`、`easing`）、`action: useCamera`（指向 3D 相机对象的 `target`，可选 `fov`）。顶层 `blendOut` 在 `[length - blendOut, length]` 区间内通过 `scene3d.Camera.Lerp` 平滑过渡回游戏相机。 |
+| `camera`（3D，场景 v4+） | `id`、`name`、`kind`、`clips` | `action: shot`（`pos` 加带可选 `offset` 的 `target`、`lookAt` 或 `euler` 角度，可选 `fov`）、`action: move`（`fromPos`/`toPos`、`fromLookAt`/`toLookAt`、`fromEuler`/`toEuler` 或 `target`+`offset`，可选 `fromFov`/`fov`、`easing`）、`action: orbit`（`target`+`offset` 或 `lookAt`、`radius`、`endAngle`，可选 `startAngle`、`height`、`fov`、`easing`）、`action: dolly`（指向 `Path3D` 对象的 `path`，可选 `target`+`offset` 或 `lookAt`、`fov`、`easing`）、`action: useCamera`（指向 3D 相机对象的 `target`，可选 `fov`）、`action: shake`（可选 `posAmplitude`、`rotAmplitude`、`frequency`、`decay`、`strength`、`seed`、`easing`；在其他相机片段给出的姿态上叠加带种子的偏移）。顶层 `blendOut` 在 `[length - blendOut, length]` 区间内通过 `scene3d.Camera.Lerp` 平滑过渡回游戏相机。 |
 | `actor`（2D 与 3D） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 2D：`action: walk`（`toX`/`toY`，可选 `fromX`/`fromY`、`state`、`easing`）、`action: drop`（`toY`，可选 `fromY`/`fromX`/`toX`、`state`、`easing`）、`action: patrol`（`toX`/`toY`，可选 `fromX`/`fromY`、`speed`、`state`、`easing`）。3D（场景 v4+）：`action: move3d`（`toPos` 及可选 `fromPos`，或指向 `Path3D` 对象的 `path`；可选角度 `fromYaw`/`toYaw`，或 `toRot` 及可选 `fromRot`，即以度为单位的 `[x, y, z]`，按场景 `rotX`/`rotY`/`rotZ` 的方式应用并做球面插值；可选 `toScale` 及可选 `fromScale`，即 `[x, y, z]`；`state`、`crossfade`、`easing`；`toPos`、`path`、`toYaw`、`toRot`、`toScale` 至少设置一项）。2D 与 3D 通用：`action: state`（`state`，可选用于 `anim3d` 的 `crossfade` 过渡时长）。 |
 | `dialogue` | `id`、`name`、`kind`、`clips` | `line`（必填的本地化键——文本只存放在 l10n 表中，不内联），可选 `speaker`。 |
 | `sound` | `id`、`name`、`kind`，可选 `group`（默认 `sfx`）、`clips` | `source`（音频路径或 URI），可选 `group`、`volume`（`[0, 1]`）。 |
@@ -162,7 +162,7 @@ tracks:
 
 ### 3D 时间轴过场动画（版本 4+ 场景）
 
-3D 时间轴过场动画沿用相同的 `version: 2` 格式（`cutscene.v2.json`），引用版本 4 及以上的 3D 场景，使用 3D 相机动作（`shot`、`move`、`orbit`、`dolly`、`useCamera`）、3D 角色移动（`move3d`）、骨骼动画状态（带 `crossfade` 的 `state`）以及可选的顶层 `blendOut`：
+3D 时间轴过场动画沿用相同的 `version: 2` 格式（`cutscene.v2.json`），引用版本 4 及以上的 3D 场景，使用 3D 相机动作（`shot`、`move`、`orbit`、`dolly`、`useCamera`、`shake`）、3D 角色移动（`move3d`）、骨骼动画状态（带 `crossfade` 的 `state`）以及可选的顶层 `blendOut`：
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
@@ -233,6 +233,41 @@ tracks:
       targetPos: [1, 1.2, 0]
       pole: [0, 2, 1]
 ```
+
+### 带种子的相机震动（3D）
+
+`action: shake` 的 3D 相机片段在其他相机片段给出的姿态上叠加一个确定性的、逐渐衰减的偏移，用于撞击、落地和手持镜头。它只取决于片段内的本地时间和种子，因此无论按什么顺序 `Seek` 或逐帧推进，`Seek(t)` 给出的姿态都相同；逐帧用 `Seek` 摆放姿态的无头渲染器看到的震动与完整播放时一致。
+
+```yaml
+  - id: impact
+    kind: camera
+    clips:
+      - id: hit
+        start: 600ms
+        duration: 800ms
+        action: shake
+        posAmplitude: [0.3, 0.3, 0.1]
+        rotAmplitude: [1.5, 1.5, 2]
+        frequency: 18
+        decay: 1.25
+        seed: 7
+```
+
+| 字段 | 含义 | 默认值 |
+| --- | --- | --- |
+| `posAmplitude` | 世界空间位置振幅 `[x, y, z]`，不能为负 | 取 `camera.DefaultImpulseProfile()` 的值 |
+| `rotAmplitude` | 俯仰、偏航、横滚振幅（角度），不能为负 | 取 `camera.DefaultImpulseProfile()` 的值 |
+| `frequency` | 噪声频率（每秒周期数），必须为正 | 18 |
+| `decay` | 每秒损失的强度，不能为负；`0` 表示强度保持不变 | 2.5 |
+| `strength` | 初始强度，不能为负；振幅随它的平方缩放 | 1 |
+| `seed` | 选择噪声图样；`0` 使用固定的默认种子 | 0 |
+| `easing` | 在片段内淡出震动：偏移乘以 `1 - easing(u)`，`u` 在片段开始时为 0、结束时为 1，因此 `linear` 匀速淡出，`easeOut` 留下平滑的尾巴，`hold` 保持满强度直到结束 | `linear` |
+
+片段开始 `local` 秒后的强度为 `strength - decay * local`，降到零后该片段不再产生偏移。噪声通道和种子处理使用 `camera.SampleImpulse`，即 `Director` 冲击所用的同一个采样函数，因此同样的参数和种子在两处震动方式相同。位置偏移加在世界空间中，旋转偏移作为本地的俯仰、偏航、横滚施加在基础旋转之后。
+
+震动片段在所有姿态片段之后求值，不论位于哪条相机轨道，因此震动轨道排在姿态轨道之前时仍会生效，不同轨道上重叠的震动片段会相加。在 `[start, start + duration)` 之外，震动片段不产生任何偏移。震动片段不算姿态片段：相机片段只有震动的时间轴会震动场景相机，`blendOut` 从震动后的姿态开始混合。设置了 `TimelineTarget.Director` 时，偏移会乘以 `Director.ImpulseScale()`（它的 `ImpulseGain`，在开启减少动态效果时再乘以 `ReducedMotionImpulseScale`），因此减少动态效果的设置对过场动画震动与对 `Director` 冲击同样生效。
+
+`Parse` 会拒绝震动片段上的姿态字段（`pos`、`lookAt`、`euler`、`target`、`offset`、`fov`、`path` 等）、其他动作和轨道类型上的震动字段、`frequency <= 0`、为负的 `decay`、`strength` 或振幅分量、非有限数值，以及在 2D 过场动画中使用 `shake`。
 
 ### 两段骨骼 IK 轨道（3D）
 
@@ -446,7 +481,7 @@ player.Step(dt)
 - 解析并校验过场动画格式。
 - 校验 `scene`（如有）及每个项目相对路径的视频、音频、动画、嵌套过场动画与粒子文件是否存在且解析合法。
 - 校验每个角色、相机、激活、动画、控制与自定义轨道的 `target`（以及 `dolly` / `move3d` 的 `path`）是否存在于引用场景（含继承和实例化的场景）中，且 `useCamera` 指向 3D 相机对象、`dolly` / `move3d` 的 `path` 指向 `Path3D` 对象。
-- 拒绝在 3D 场景中使用 2D 专属动作（`hold`、`pan`、`follow`、`walk`、`drop`、`patrol`），以及在 2D 或版本低于 4 的场景中使用 3D 专属动作（`shot`、`move`、`orbit`、`dolly`、`useCamera`、`move3d`），并在报错中指明片段。
+- 拒绝在 3D 场景中使用 2D 专属动作（`hold`、`pan`、`follow`、`walk`、`drop`、`patrol`），以及在 2D 或版本低于 4 的场景中使用 3D 专属动作（`shot`、`move`、`orbit`、`dolly`、`useCamera`、`shake`、`move3d`），并在报错中指明片段。
 - 校验 `ik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `upper`、`lower`、`end` 与片段 `target` 对象都存在，每个关节都是前一个的直接子对象，且没有片段 `target` 属于该链条或位于其下方。
 - 校验 `splineik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `chain` 对象都存在，每个都是前一个的直接子对象，除末端外每个关节的各轴缩放相同，且每个片段的 `path` 都是 `Path3D` 对象。
 - 检测嵌套过场动画的递归循环引用及超过 `cutscene.MaxNestingDepth` 的嵌套深度。

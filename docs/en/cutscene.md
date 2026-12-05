@@ -137,7 +137,7 @@ Clip easing is `linear` (the default), `easeIn`, `easeOut`, `easeInOut` or `hold
 | Track kind | Track fields | Clip actions & fields |
 | --- | --- | --- |
 | `camera` (2D) | `id`, `name`, `kind`, `clips` | `action: hold` (`target` or `toX`/`toY`, optional `offsetX`/`offsetY`, `zoom`), `action: pan` (`target` or `toX`/`toY`, optional `fromX`/`fromY`, `offsetX`/`offsetY`, `zoom`, `easing`), `action: follow` (`target`, optional `offsetX`/`offsetY`, `zoom`). |
-| `camera` (3D, scene v4+) | `id`, `name`, `kind`, `clips` | `action: shot` (`pos` plus `target` with optional `offset`, `lookAt` or `euler` degrees, optional `fov`), `action: move` (`fromPos`/`toPos`, `fromLookAt`/`toLookAt`, `fromEuler`/`toEuler` or `target`+`offset`, optional `fromFov`/`fov`, `easing`), `action: orbit` (`target`+`offset` or `lookAt`, `radius`, `endAngle`, optional `startAngle`, `height`, `fov`, `easing`), `action: dolly` (`path` naming a `Path3D` object, optional `target`+`offset` or `lookAt`, `fov`, `easing`), `action: useCamera` (`target` naming a 3D camera object, optional `fov`). Top-level `blendOut` smoothly blends back to the gameplay camera with `scene3d.Camera.Lerp` over `[length - blendOut, length]`. |
+| `camera` (3D, scene v4+) | `id`, `name`, `kind`, `clips` | `action: shot` (`pos` plus `target` with optional `offset`, `lookAt` or `euler` degrees, optional `fov`), `action: move` (`fromPos`/`toPos`, `fromLookAt`/`toLookAt`, `fromEuler`/`toEuler` or `target`+`offset`, optional `fromFov`/`fov`, `easing`), `action: orbit` (`target`+`offset` or `lookAt`, `radius`, `endAngle`, optional `startAngle`, `height`, `fov`, `easing`), `action: dolly` (`path` naming a `Path3D` object, optional `target`+`offset` or `lookAt`, `fov`, `easing`), `action: useCamera` (`target` naming a 3D camera object, optional `fov`), `action: shake` (optional `posAmplitude`, `rotAmplitude`, `frequency`, `decay`, `strength`, `seed`, `easing`; adds a seeded offset to the pose of the other camera clips). Top-level `blendOut` smoothly blends back to the gameplay camera with `scene3d.Camera.Lerp` over `[length - blendOut, length]`. |
 | `actor` (2D & 3D) | `id`, `name`, `kind`, `target` (scene object ID), `clips` | 2D: `action: walk` (`toX`/`toY`, optional `fromX`/`fromY`, `state`, `easing`), `action: drop` (`toY`, optional `fromY`/`fromX`/`toX`, `state`, `easing`), `action: patrol` (`toX`/`toY`, optional `fromX`/`fromY`, `speed`, `state`, `easing`). 3D (scene v4+): `action: move3d` (`toPos` with optional `fromPos`, or `path` naming a `Path3D` object; optional `fromYaw`/`toYaw` in degrees, or `toRot` with optional `fromRot` as `[x, y, z]` degrees applied like the scene's `rotX`/`rotY`/`rotZ` and slerped; optional `toScale` with optional `fromScale` as `[x, y, z]`; `state`, `crossfade`, `easing`; at least one of `toPos`, `path`, `toYaw`, `toRot` or `toScale`). Both 2D & 3D: `action: state` (`state`, optional `crossfade` duration for `anim3d`). |
 | `dialogue` | `id`, `name`, `kind`, `clips` | `line` (required l10n key — text lives in the localization tables, never inline), optional `speaker`. |
 | `sound` | `id`, `name`, `kind`, optional `group` (default `sfx`), `clips` | `source` (audio path or URI), optional `group`, `volume` (`[0, 1]`). |
@@ -162,7 +162,7 @@ A `driver` track sets one channel of its `target` from a number-valued `pkg/expr
 
 ### 3D timeline cutscenes (version 4+ scenes)
 
-A 3D timeline cutscene uses the same `version: 2` format (`cutscene.v2.json`), referencing a version 4+ 3D scene, with 3D camera actions (`shot`, `move`, `orbit`, `dolly`, `useCamera`), 3D actor motion (`move3d`), skeletal animation states (`state` with `crossfade`), and an optional top-level `blendOut`:
+A 3D timeline cutscene uses the same `version: 2` format (`cutscene.v2.json`), referencing a version 4+ 3D scene, with 3D camera actions (`shot`, `move`, `orbit`, `dolly`, `useCamera`, `shake`), 3D actor motion (`move3d`), skeletal animation states (`state` with `crossfade`), and an optional top-level `blendOut`:
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
@@ -236,7 +236,38 @@ A `chain` form extends an IK track to three or more direct-child scene objects f
 
 ### Seeded camera shake (3D)
 
-A camera track can use `action: shake` to add deterministic seeded position and rotation noise over the active 3D camera pose. Set `posAmplitude` in world units, `rotAmplitude` as pitch/yaw/roll degrees, and optional positive `frequency`, non-negative `decay`, `strength`, and `seed`. Shake clips are evaluated from clip-local time, layer across tracks, and do not replace the shot.
+A 3D camera clip with `action: shake` adds a deterministic, decaying offset to the pose the other camera clips produce, for impacts, landings and handheld shots. It is a pure function of clip-local time and the seed, so `Seek(t)` gives the same pose whatever order frames are seeked or stepped in, and a headless renderer that poses each frame with `Seek` sees the same shake as a full playback.
+
+```yaml
+  - id: impact
+    kind: camera
+    clips:
+      - id: hit
+        start: 600ms
+        duration: 800ms
+        action: shake
+        posAmplitude: [0.3, 0.3, 0.1]
+        rotAmplitude: [1.5, 1.5, 2]
+        frequency: 18
+        decay: 1.25
+        seed: 7
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `posAmplitude` | World-space position amplitude `[x, y, z]`, non-negative | `camera.DefaultImpulseProfile()`'s |
+| `rotAmplitude` | Pitch, yaw and roll amplitude in degrees, non-negative | `camera.DefaultImpulseProfile()`'s |
+| `frequency` | Noise frequency in cycles per second, positive | 18 |
+| `decay` | Strength lost per second, non-negative; `0` keeps the strength constant | 2.5 |
+| `strength` | Initial strength, non-negative; amplitudes scale with its square | 1 |
+| `seed` | Selects the noise pattern; `0` uses a fixed default | 0 |
+| `easing` | Fades the shake out over the clip: the offset is multiplied by `1 - easing(u)` for `u` from 0 at the clip's start to 1 at its end, so `linear` fades evenly, `easeOut` leaves a smooth tail and `hold` keeps full strength until the end | `linear` |
+
+At `local` seconds into the clip the strength is `strength - decay * local`; once it reaches zero the clip adds nothing. The noise channels and seeding are `camera.SampleImpulse`, the sampler `Director` impulses use, so the same profile and seed shake the same way in both. The position offset is added in world space and the rotation offset is applied as a local pitch, yaw and roll after the base rotation.
+
+Shake clips are evaluated after every pose clip, on any camera track, so a shake track listed before the pose track still shakes it, and overlapping shake clips on different tracks add up. Outside `[start, start + duration)` a shake clip contributes nothing. A shake clip is not a pose clip: a timeline whose only camera clips are shakes shakes the scene camera, and `blendOut` blends from the shaken pose. When `TimelineTarget.Director` is set, the offset is multiplied by `Director.ImpulseScale()` (its `ImpulseGain` times `ReducedMotionImpulseScale` while reduced motion is on), so the reduced-motion setting turns cutscene shake down as it does Director impulses.
+
+`Parse` refuses pose fields (`pos`, `lookAt`, `euler`, `target`, `offset`, `fov`, `path`, ...) on a shake clip, shake fields on every other action and track kind, `frequency <= 0`, negative `decay`, `strength` or amplitude components, non-finite values, and `shake` in a 2D cutscene.
 
 ### Two-bone IK tracks (3D)
 
@@ -450,7 +481,7 @@ Unlike video cutscenes, `PlayTimeline` leaves `Options.Loop` and `Options.Mixer`
 - Parses and validates the cutscene schema.
 - Verifies that `scene` (when set) and every project-relative video, audio, animation, nested cutscene or particle file exists and parses cleanly.
 - Verifies that every actor, camera, activation, animation, control and custom track `target` (and `path` on `dolly` / `move3d`) names an object in the referenced scene (including inherited and instanced scenes), that `useCamera` targets a 3D camera object, and that `dolly` / `move3d` `path` names a `Path3D` object.
-- Refuses 2D-only actions (`hold`, `pan`, `follow`, `walk`, `drop`, `patrol`) in a 3D scene and 3D-only actions (`shot`, `move`, `orbit`, `dolly`, `useCamera`, `move3d`) in a 2D or pre-v4 scene, naming the clip.
+- Refuses 2D-only actions (`hold`, `pan`, `follow`, `walk`, `drop`, `patrol`) in a 3D scene and 3D-only actions (`shot`, `move`, `orbit`, `dolly`, `useCamera`, `shake`, `move3d`) in a 2D or pre-v4 scene, naming the clip.
 - Verifies that an `ik` track runs against a v4+ 3D scene, that its `upper`, `lower`, `end` and clip `target` objects exist, that each joint is the direct child of the one before, and that no clip `target` is part of the chain or below it.
 - Verifies that a `splineik` track runs against a v4+ 3D scene, that its `chain` objects exist, that each is the direct child of the one before, that every joint but the tip scales every axis alike, and that each clip `path` names a `Path3D` object.
 - Detects recursive nested cutscene cycles and nesting beyond `cutscene.MaxNestingDepth`.
