@@ -1919,23 +1919,71 @@ func composeMetallicRoughness(models ModelResolver, key fileTexKey) (*Texture, e
 		}
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, size.X, size.Y))
-	for y := range size.Y {
-		for x := range size.X {
-			o := out.PixOffset(x, y)
-			out.Pix[o], out.Pix[o+1], out.Pix[o+2], out.Pix[o+3] = 255, 255, 255, 255
-			for i, src := range sources {
-				if src.img == nil {
-					continue
-				}
-				b := src.img.Bounds()
-				c := color.NRGBAModel.Convert(src.img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
-				// Metalness goes to blue and roughness to green, as glTF's metallicRoughnessTexture has them.
-				out.Pix[o+2-i] = c.R
-			}
+	for i := range out.Pix {
+		out.Pix[i] = 255
+	}
+	for i, src := range sources {
+		if src.img == nil {
+			continue
+		}
+		// Metalness goes to blue and roughness to green, as glTF's metallicRoughnessTexture has them.
+		for p, v := range redChannel(src.img) {
+			out.Pix[4*p+2-i] = v
 		}
 	}
 	name := key.path + " + " + key.roughness
 	return &Texture{Name: strings.Trim(name, " +"), Image: out, Sampler: key.sampler, Mipmaps: key.mipmaps, key: textureKey{file: key, valid: true}}, nil
+}
+
+// redChannel returns the red channel of img as non-premultiplied 8-bit values, row by row from its bounds' minimum point, as color.NRGBAModel converts its pixels. It reads the pixel memory of the image types PNG and JPEG decode to directly, because going through image.Image.At allocates per pixel and takes seconds on a 4K map.
+func redChannel(img image.Image) []byte {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	red := make([]byte, w*h)
+	switch m := img.(type) {
+	case *image.Gray:
+		for y := range h {
+			o := m.PixOffset(b.Min.X, b.Min.Y+y)
+			copy(red[y*w:(y+1)*w], m.Pix[o:o+w])
+		}
+	case *image.NRGBA:
+		for y := range h {
+			o := m.PixOffset(b.Min.X, b.Min.Y+y)
+			for x := range w {
+				red[y*w+x] = m.Pix[o+4*x]
+			}
+		}
+	case *image.RGBA:
+		for y := range h {
+			o := m.PixOffset(b.Min.X, b.Min.Y+y)
+			for x := range w {
+				r, a := uint32(m.Pix[o+4*x]), uint32(m.Pix[o+4*x+3])
+				switch a {
+				case 255:
+					red[y*w+x] = byte(r)
+				case 0:
+					red[y*w+x] = 0
+				default:
+					// The same un-premultiplication color.NRGBAModel does on the 16-bit values.
+					red[y*w+x] = byte((r * 0x101 * 0xffff / (a * 0x101)) >> 8)
+				}
+			}
+		}
+	case *image.YCbCr:
+		for y := range h {
+			for x := range w {
+				r, _, _, _ := m.YCbCrAt(b.Min.X+x, b.Min.Y+y).RGBA()
+				red[y*w+x] = byte(r >> 8)
+			}
+		}
+	default:
+		for y := range h {
+			for x := range w {
+				red[y*w+x] = color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA).R
+			}
+		}
+	}
+	return red
 }
 
 // srgbToLinear converts one sRGB channel from 0 to 1 into linear light.

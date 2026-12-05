@@ -181,3 +181,44 @@ func TestRendererAsyncUploadWaitsForEveryMap(t *testing.T) {
 		t.Errorf("ORM sRGB=%v emissive sRGB=%v, want linear and sRGB", mr.gpu.SRGB(), em.gpu.SRGB())
 	}
 }
+
+func TestRedChannelMatchesNRGBAModel(t *testing.T) {
+	r := image.Rect(-2, 3, 9, 10)
+	gray := image.NewGray(r)
+	nrgba := image.NewNRGBA(r)
+	rgba := image.NewRGBA(r)
+	ycbcr := image.NewYCbCr(r, image.YCbCrSubsampleRatio420)
+	gray16 := image.NewGray16(r)
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			v := uint8(37*x + 11*y)
+			gray.SetGray(x, y, color.Gray{Y: v})
+			nrgba.SetNRGBA(x, y, color.NRGBA{R: v, G: v / 2, B: 3, A: uint8(23 * y)})
+			a := uint8(29*x + 7*y)
+			rgba.SetRGBA(x, y, color.RGBA{R: min(v, a), G: 0, B: 0, A: a})
+			gray16.SetGray16(x, y, color.Gray16{Y: uint16(v) * 251})
+		}
+	}
+	for i := range ycbcr.Y {
+		ycbcr.Y[i] = uint8(13 * i)
+	}
+	for i := range ycbcr.Cb {
+		ycbcr.Cb[i], ycbcr.Cr[i] = uint8(41*i), uint8(255-17*i)
+	}
+	sub := image.Rect(0, 4, 7, 9)
+	for _, img := range []image.Image{gray, nrgba, rgba, ycbcr, gray16, gray.SubImage(sub), nrgba.SubImage(sub), rgba.SubImage(sub), ycbcr.SubImage(sub)} {
+		b := img.Bounds()
+		got := redChannel(img)
+		if len(got) != b.Dx()*b.Dy() {
+			t.Fatalf("%T %v: %d values, want %d", img, b, len(got), b.Dx()*b.Dy())
+		}
+		for y := range b.Dy() {
+			for x := range b.Dx() {
+				want := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA).R
+				if g := got[y*b.Dx()+x]; g != want {
+					t.Fatalf("%T %v at (%d, %d): red %d, want %d", img, b, x, y, g, want)
+				}
+			}
+		}
+	}
+}
