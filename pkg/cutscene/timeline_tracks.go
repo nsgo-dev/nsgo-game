@@ -623,6 +623,10 @@ func animationClipTime(anim *resource.Animation, clip Clip, local time.Duration)
 	if anim == nil || anim.Length <= 0 {
 		return 0
 	}
+	// A clip without retiming fields keeps the original float32 clip-local time so Animation.ClipTime wraps or clamps it exactly as before these fields existed.
+	if clip.Speed == nil && clip.ClipOffset == 0 && !clip.Loop {
+		return float32(local.Seconds())
+	}
 	speed := 1.0
 	if clip.Speed != nil {
 		speed = float64(*clip.Speed)
