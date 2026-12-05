@@ -17,6 +17,42 @@ type ikTrackRuntime struct {
 	resolved bool
 }
 
+func (p *TimelinePlayer) initialLocalRot3D(id string) math3d.Quat {
+	if tr, ok := p.initNodes3D[id]; ok {
+		return tr.Rot
+	}
+	if d, ok := p.initDoc3D[id]; ok {
+		return sceneformat.ObjectLocalTransform3D(&sceneformat.ObjectDoc{RotX: d.rotX, RotY: d.rotY, RotZ: d.rotZ}).Rot
+	}
+	return math3d.QuatIdentity()
+}
+
+func ikLimitFor(tr *Track, joint string) *IKLimit {
+	for i := range tr.Limits {
+		if tr.Limits[i].Joint == joint {
+			return &tr.Limits[i]
+		}
+	}
+	return nil
+}
+
+func applyIKLimit(local, rest math3d.Quat, lim *IKLimit) math3d.Quat {
+	if lim == nil || lim.Max == nil {
+		return local
+	}
+	min := float32(-180)
+	if lim.Min != nil {
+		min = *lim.Min
+	}
+	max := *lim.Max
+	degToRad := float32(math.Pi / 180)
+	axis := math3d.Vec3{}
+	if lim.Axis != nil {
+		axis = math3d.Vec3{X: lim.Axis[0], Y: lim.Axis[1], Z: lim.Axis[2]}
+	}
+	return anim3d.ClampJointLimit(local, rest, anim3d.JointLimit{Axis: axis, MinAngle: min * degToRad, MaxAngle: max * degToRad})
+}
+
 // initIKTrack checks ik track ti against the scene when there is one (every object exists, upper, lower and end form a parent chain, upper scales every axis alike, and no clip's target is part of the chain or below it) and records it for evalIK in file order.
 func (p *TimelinePlayer) initIKTrack(ti int, tr *Track, hasScene3D bool) error {
 	joints := []struct{ field, id string }{{"upper", tr.Upper}, {"lower", tr.Lower}, {"end", tr.End}}
@@ -231,6 +267,8 @@ func (p *TimelinePlayer) solveIK(tr *Track, cl *Clip, weight float64) {
 	newUpper := upperDelta.Mul(upperL.Rot).Norm()
 	// Lower's parent frame in this space is upper's new rotation.
 	newLower := newUpper.Inverse().Mul(lowerDelta).Mul(newUpper).Mul(lowerL.Rot).Norm()
+	newUpper = applyIKLimit(newUpper, p.initialLocalRot3D(tr.Upper), ikLimitFor(tr, tr.Upper))
+	newLower = applyIKLimit(newLower, p.initialLocalRot3D(tr.Lower), ikLimitFor(tr, tr.Lower))
 
 	if weight < 1 {
 		newUpper = upperL.Rot.Slerp(newUpper, float32(weight)).Norm()

@@ -486,6 +486,39 @@
       ],
       "additionalProperties": false
     },
+    "IKLimit": {
+      "description": "IKLimit constrains one joint on an IK track. Axis selects hinge mode when provided; without it the limit is a swing cone.",
+      "type": "object",
+      "properties": {
+        "joint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "axis": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "min": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "max": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "joint",
+        "max"
+      ],
+      "additionalProperties": false
+    },
     "Marker": {
       "description": "Marker is one timed signal cue on a \"signal\" timeline track.",
       "type": "object",
@@ -561,6 +594,13 @@
         "end": {
           "description": "End is the scene object ID of the end of an \"ik\" track's chain (the ankle or wrist), a direct child of Lower, which the track places on the goal; its own rotation is left alone (required on \"ik\" tracks, refused on others).",
           "type": "string"
+        },
+        "limits": {
+          "description": "Limits constrains the local rotations of the upper and lower joints on an \"ik\" track. Angles are degrees relative to the scene pose.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/IKLimit"
+          }
         },
         "group": {
           "description": "Group is the default mixer group for audio clips on a \"sound\" or \"music\" track (defaults to \"sfx\" for sound and \"music\" for music).",
