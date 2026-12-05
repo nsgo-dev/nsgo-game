@@ -25,8 +25,8 @@ func Generate(p resource.ProceduralTexture) *image.NRGBA {
 	cols := make([]color.NRGBA, len(p.Colors))
 	for i, s := range p.Colors {
 		c, _ := core.ParseColor(s)
-		r, g, b, a := c.RGBA()
-		cols[i] = color.NRGBA{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8), uint8(a >> 8)}
+		v := uint32(c)
+		cols[i] = color.NRGBA{uint8(v >> 24), uint8(v >> 16), uint8(v >> 8), uint8(v)}
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, size, size))
 	n := random.NewNoise(uint64(p.Seed))
