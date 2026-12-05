@@ -805,9 +805,9 @@ type CSGDoc struct {
 	Op string `yaml:"op,omitempty" schema:"enum=union|intersection|subtract"`
 	// Shape is the primitive's shape: "box", "sphere", "cylinder", "cone", "capsule", "plane", "torus", "polygon" or "mesh"; empty makes the node a combiner.
 	Shape string `yaml:"shape,omitempty" schema:"enum=box|sphere|cylinder|cone|capsule|plane|torus|polygon|mesh"`
-	// Bevel is the optional edge radius for a box. Zero keeps sharp edges.
+	// Bevel is the radius a box's 12 edges and 8 corners are rounded with; 0 keeps the sharp box. It must be finite, non-negative and less than half of every size component, and is valid only on shape box.
 	Bevel float32 `yaml:"bevel,omitempty" schema:"minimum=0"`
-	// BevelSegments controls tessellation of a beveled box edge; zero uses the default.
+	// BevelSegments is the number of segments across each rounded edge of a box with a positive bevel; 0 uses 4, values above 8 are clamped to 8, and 1 gives a flat 45-degree chamfer. Valid only on shape box.
 	BevelSegments int `yaml:"bevelSegments,omitempty" schema:"minimum=0"`
 	// Size is a box's or plane's width, height and depth; each must be positive for those shapes and finite and non-negative otherwise.
 	Size [3]float32 `yaml:"size,omitempty"`
@@ -2473,15 +2473,21 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 		return fieldErr(at(p, "csg", "spinSides"), "sceneformat: %s CSG spinSides %d must be non-negative", where, c.SpinSides)
 	}
 	if !isFinite(c.Bevel) || c.Bevel < 0 {
-		return fieldErr(at(p, "csg", "bevel"), "sceneformat: %s CSG bevel must be finite and non-negative", where)
+		return fieldErr(at(p, "csg", "bevel"), "sceneformat: %s CSG bevel %v must be finite and non-negative", where, c.Bevel)
 	}
 	if c.BevelSegments < 0 {
-		return fieldErr(at(p, "csg", "bevelSegments"), "sceneformat: %s CSG bevelSegments must be non-negative", where)
+		return fieldErr(at(p, "csg", "bevelSegments"), "sceneformat: %s CSG bevelSegments %d must be non-negative", where, c.BevelSegments)
 	}
 	for i, pt := range c.Points {
 		if !isFinite(pt[0]) || !isFinite(pt[1]) {
 			return fieldErr(at(p, "csg", "points", strconv.Itoa(i)), "sceneformat: %s CSG points[%d] must be finite", where, i)
 		}
+	}
+	if c.Shape != "box" && c.Bevel != 0 {
+		return fieldErr(at(p, "csg", "bevel"), "sceneformat: %s CSG bevel applies only to shape box, not %q", where, c.Shape)
+	}
+	if c.Shape != "box" && c.BevelSegments != 0 {
+		return fieldErr(at(p, "csg", "bevelSegments"), "sceneformat: %s CSG bevelSegments applies only to shape box, not %q", where, c.Shape)
 	}
 	if c.Shape == "" {
 		return nil
@@ -2491,14 +2497,8 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 		if c.Size[0] <= 0 || c.Size[1] <= 0 || c.Size[2] <= 0 {
 			return fieldErr(at(p, "csg", "size"), "sceneformat: %s CSG %s size components must be positive", where, c.Shape)
 		}
-		if c.Shape != "box" && c.Bevel > 0 {
-			return fieldErr(at(p, "csg", "bevel"), "sceneformat: %s CSG bevel is only supported for box", where)
-		}
-		if c.Shape != "box" && c.BevelSegments > 0 {
-			return fieldErr(at(p, "csg", "bevelSegments"), "sceneformat: %s CSG bevelSegments is only supported for box", where)
-		}
-		if c.Bevel > 0 && 2*c.Bevel >= c.Size[0] || c.Bevel > 0 && 2*c.Bevel >= c.Size[1] || c.Bevel > 0 && 2*c.Bevel >= c.Size[2] {
-			return fieldErr(at(p, "csg", "bevel"), "sceneformat: %s CSG bevel must be less than half of every box dimension", where)
+		if 2*c.Bevel >= min(c.Size[0], c.Size[1], c.Size[2]) {
+			return fieldErr(at(p, "csg", "bevel"), "sceneformat: %s CSG bevel %v must be less than half of every box size component", where, c.Bevel)
 		}
 	case "sphere":
 		if c.Radius <= 0 {

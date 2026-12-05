@@ -177,6 +177,12 @@ func hashCSGForLightmap(h hash.Hash, c *CSGDoc, children []ObjectDoc) {
 		writeTag(h, "topRadius")
 		writeFloat32(h, c.TopRadius)
 	}
+	// Bevel and BevelSegments are hashed only when set for the same reason.
+	if c.Bevel != 0 || c.BevelSegments != 0 {
+		writeTag(h, "bevel")
+		writeFloat32(h, c.Bevel)
+		writeInt(h, c.BevelSegments)
+	}
 	// Include CSG children of a static CSG combiner even if they omit lightmap.static.
 	if c.Shape == "" {
 		for i := range children {

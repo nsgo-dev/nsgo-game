@@ -362,6 +362,12 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 	writeStringHash(h, c.Rotation)
 	writeBoolHash(h, c.Joined)
 	writeStringHash(h, c.Mesh)
+	// Bevel and BevelSegments are hashed only when set so that the hash of every box without them stays the same.
+	if c.Bevel != 0 || c.BevelSegments != 0 {
+		writeStringHash(h, "bevel")
+		writeFloat32Hash(h, c.Bevel)
+		writeUint32Hash(h, uint32(c.BevelSegments))
+	}
 
 	// Resolve and hash external Path3D curve in the shape's local space.
 	if c.Shape == "polygon" && c.Mode == "path" {
