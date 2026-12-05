@@ -1868,11 +1868,10 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 		Emissive:  m.Emissive,
 	})
 	u.BaseColor.W = min(max(m.BaseColor.W, 0), 1)
-	if d.Tint != 0 && d.Tint != core.RGB(0xffffff) {
-		c := d.Tint
-		u.BaseColor.X *= render3d.SRGBToLinearChannel(float32((c>>24)&0xff) / 255)
-		u.BaseColor.Y *= render3d.SRGBToLinearChannel(float32((c>>16)&0xff) / 255)
-		u.BaseColor.Z *= render3d.SRGBToLinearChannel(float32((c>>8)&0xff) / 255)
+	if c, ok := objectColor(d.Node); ok {
+		u.BaseColor.X *= c.X
+		u.BaseColor.Y *= c.Y
+		u.BaseColor.Z *= c.Z
 	}
 	if m.AlphaMode == render3d.AlphaMask {
 		// A cutoff of 0 keeps every fragment, as glTF's comparison alpha < cutoff does.
@@ -1888,6 +1887,38 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 	u.Fade = fade
 	u.UVTransform = m.UVTransform
 	return u
+}
+
+// objectColor returns the linear RGB color that the object owning node n multiplies its parts' base colors by, read from the live documents so an edit or animation shows on the next PrepareScene: the modulate of the owner and every ancestor object, times the owner's selfModulate and tint, composed in sRGB as sceneformat composes a sprite's color and then converted to linear light as MaterialFromFile converts a material file's base color. The owner is the nearest node at or above n whose UserData is a *sceneformat.ObjectDoc, so the nodes made for a model's nodes and a grid map's tiles take their object's color. The alpha channels are ignored. It reports false when the color is white, leaving the base color untouched.
+func objectColor(n *scene3d.Node) (math3d.Vec3, bool) {
+	for n != nil {
+		if _, ok := n.UserData.(*sceneformat.ObjectDoc); ok {
+			break
+		}
+		n = n.Parent()
+	}
+	if n == nil {
+		return math3d.Vec3{}, false
+	}
+	owner := n.UserData.(*sceneformat.ObjectDoc)
+	c := colorRGB(owner.EffectiveSelfModulate())
+	if t := owner.EffectiveTint(); t != 0 {
+		c = c.Mul(colorRGB(t))
+	}
+	for ; n != nil; n = n.Parent() {
+		if o, ok := n.UserData.(*sceneformat.ObjectDoc); ok {
+			c = c.Mul(colorRGB(o.EffectiveModulate()))
+		}
+	}
+	if c == (math3d.Vec3{X: 1, Y: 1, Z: 1}) {
+		return math3d.Vec3{}, false
+	}
+	return math3d.Vec3{X: render3d.SRGBToLinearChannel(c.X), Y: render3d.SRGBToLinearChannel(c.Y), Z: render3d.SRGBToLinearChannel(c.Z)}, true
+}
+
+// colorRGB returns c's red, green and blue channels from 0 to 1.
+func colorRGB(c core.Color) math3d.Vec3 {
+	return math3d.Vec3{X: float32(c>>24&0xff) / 255, Y: float32(c>>16&0xff) / 255, Z: float32(c>>8&0xff) / 255}
 }
 
 func (r *Renderer) internObjectName(name string) uint64 {

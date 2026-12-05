@@ -2150,11 +2150,11 @@
           "maximum": 1
         },
         "modulate": {
-          "description": "Modulate is an optional hex color (\"#rrggbb\" or \"#rrggbbaa\") multiplying this object and its children; empty defaults to opaque white.",
+          "description": "Modulate is an optional hex color (\"#rrggbb\" or \"#rrggbbaa\") multiplying this object and its children; empty defaults to opaque white. In 3D it multiplies the base color of every part the object and its children draw, RGB only.",
           "type": "string"
         },
         "selfModulate": {
-          "description": "SelfModulate is an optional hex color (\"#rrggbb\" or \"#rrggbbaa\") multiplying only this object's own drawables (not inherited by children); empty defaults to opaque white.",
+          "description": "SelfModulate is an optional hex color (\"#rrggbb\" or \"#rrggbbaa\") multiplying only this object's own drawables (not inherited by children); empty defaults to opaque white. In 3D it multiplies the base color of every part the object draws, RGB only.",
           "type": "string"
         },
         "visible": {
@@ -2169,7 +2169,7 @@
           }
         },
         "tint": {
-          "description": "Tint is an optional CSS color string parsed with core.ParseColor (such as \"#ff4040\" or \"rgba(255, 64, 64, 1)\") that multiplies the object's sprite channels; empty leaves the sprite untinted.",
+          "description": "Tint is an optional CSS color string parsed with core.ParseColor (such as \"#ff4040\" or \"rgba(255, 64, 64, 1)\") that multiplies the object's sprite channels, and in 3D the base color of every part the object draws (RGB only, not inherited by children); empty leaves the object untinted.",
           "type": "string"
         },
         "lightMask": {

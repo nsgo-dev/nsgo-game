@@ -16,7 +16,7 @@ import (
 // PropertySpriteFrame is the discrete object property that steps a sprite's atlas frame name without interpolation.
 const PropertySpriteFrame = "sprite.frame"
 
-// PropertyTint is the object color property that multiplies a sprite's RGBA channels.
+// PropertyTint is the object color property that multiplies a sprite's RGBA channels and, in 3D, the RGB base color of every part the object draws.
 const PropertyTint = "tint"
 
 // MaxNestedClipDepth caps nested clip recursion depth to prevent runaway nesting chains.
@@ -127,7 +127,7 @@ var objectProperties = []Property{
 	{Name: "scaleX", Kind: KindFloat, Doc: "Horizontal scale about the origin; negative mirrors."},
 	{Name: "scaleY", Kind: KindFloat, Doc: "Vertical scale about the origin; negative mirrors."},
 	{Name: "alpha", Kind: KindFloat, Min: ptr(0), Max: ptr(1), Doc: "Opacity from 0 to 1."},
-	{Name: PropertyTint, Kind: KindColor, Doc: "Sprite tint color multiplying each RGBA channel; empty is untinted."},
+	{Name: PropertyTint, Kind: KindColor, Doc: "Tint color multiplying a sprite's RGBA channels, or a 3D object's base color (RGB only); empty is untinted."},
 	{Name: "originX", Kind: KindFloat, Doc: "Pivot's horizontal offset inside the sprite's frame."},
 	{Name: "originY", Kind: KindFloat, Doc: "Pivot's vertical offset inside the sprite's frame."},
 	{Name: "flipX", Kind: KindBool, Doc: "Mirrors the sprite horizontally."},

@@ -1034,15 +1034,15 @@ type ObjectDoc struct {
 	FlipY bool `yaml:"flipY,omitempty"`
 	// Alpha is the object's opacity in [0, 1]; nil defaults to 1.
 	Alpha *float32 `yaml:"alpha,omitempty" schema:"minimum=0,maximum=1"`
-	// Modulate is an optional hex color ("#rrggbb" or "#rrggbbaa") multiplying this object and its children; empty defaults to opaque white.
+	// Modulate is an optional hex color ("#rrggbb" or "#rrggbbaa") multiplying this object and its children; empty defaults to opaque white. In 3D it multiplies the base color of every part the object and its children draw, RGB only.
 	Modulate string `yaml:"modulate,omitempty"`
-	// SelfModulate is an optional hex color ("#rrggbb" or "#rrggbbaa") multiplying only this object's own drawables (not inherited by children); empty defaults to opaque white.
+	// SelfModulate is an optional hex color ("#rrggbb" or "#rrggbbaa") multiplying only this object's own drawables (not inherited by children); empty defaults to opaque white. In 3D it multiplies the base color of every part the object draws, RGB only.
 	SelfModulate string `yaml:"selfModulate,omitempty"`
 	// Visible controls whether this object and its entire subtree are drawn and hit-tested; nil defaults to true.
 	Visible *bool `yaml:"visible,omitempty"`
 	// VisibilityLayers lists named visibility layers (from game.yaml) matched against viewport cull masks; empty draws in every viewport.
 	VisibilityLayers []string `yaml:"visibilityLayers,omitempty,flow"`
-	// Tint is an optional CSS color string parsed with core.ParseColor (such as "#ff4040" or "rgba(255, 64, 64, 1)") that multiplies the object's sprite channels; empty leaves the sprite untinted.
+	// Tint is an optional CSS color string parsed with core.ParseColor (such as "#ff4040" or "rgba(255, 64, 64, 1)") that multiplies the object's sprite channels, and in 3D the base color of every part the object draws (RGB only, not inherited by children); empty leaves the object untinted.
 	Tint string `yaml:"tint,omitempty"`
 	// LightMask is an optional 32-bit 2D light mask bitmask matched against Light.ItemMask; nil inherits the containing layer's LightMask and 0 marks an unlit object, drawn right after its layer's light pass. Version 4.
 	LightMask *uint32 `yaml:"lightMask,omitempty"`
@@ -1297,6 +1297,22 @@ func (o *ObjectDoc) EffectiveTint() core.Color {
 		return 0
 	}
 	return c
+}
+
+// EffectiveModulate returns Modulate parsed as a core.Color, or opaque white when empty or invalid.
+func (o *ObjectDoc) EffectiveModulate() core.Color {
+	if o == nil {
+		return opaqueWhite
+	}
+	return parseColorOrWhite(o.Modulate)
+}
+
+// EffectiveSelfModulate returns SelfModulate parsed as a core.Color, or opaque white when empty or invalid.
+func (o *ObjectDoc) EffectiveSelfModulate() core.Color {
+	if o == nil {
+		return opaqueWhite
+	}
+	return parseColorOrWhite(o.SelfModulate)
 }
 
 // SpriteRef identifies one frame inside a named sprite.Atlas.
