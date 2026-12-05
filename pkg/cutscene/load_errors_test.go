@@ -33,6 +33,29 @@ func TestParseLoadErrors(t *testing.T) {
 	})
 }
 
+// blend belongs to animation clips only: every other track kind refuses it on the clip's blend field.
+func TestParseRefusesBlendOutsideAnimationClips(t *testing.T) {
+	ensureTestLightsRegistered(t)
+	for _, track := range []string{
+		"kind: camera",
+		"kind: actor\n    target: hero",
+		"kind: dialogue",
+		"kind: sound",
+		"kind: music",
+		"kind: activation\n    target: hero",
+		"kind: control",
+		"kind: ik\n    upper: a\n    lower: b\n    end: c",
+		"kind: aim\n    target: hero",
+		"kind: testgame.lights",
+	} {
+		t.Run(track, func(t *testing.T) {
+			data := []byte("version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - " + track + "\n    clips:\n      - start: 0s\n        duration: 1s\n        blend: add\n")
+			_, err := cutscene.Parse(data)
+			loaderrtest.ExpectField(t, err, "", data, "tracks[0].clips[0].blend")
+		})
+	}
+}
+
 func TestParseDurationErrorsNameTheirField(t *testing.T) {
 	cases := []struct {
 		name, data, field string

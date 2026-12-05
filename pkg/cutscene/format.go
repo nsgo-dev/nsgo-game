@@ -1071,6 +1071,9 @@ func checkClip(ti, ci int, tr *Track, cl *Clip, length time.Duration, clipIDs ma
 	if cl.Path != "" && strings.TrimSpace(cl.Path) == "" {
 		return loaderr.Errorf(loaderr.Join(cPath, "path"), "set path to a non-blank Path3D scene object id or omit it", "%s: path cannot be blank", prefix)
 	}
+	if cl.Blend != "" && (isCustom || kind != TrackAnimation) {
+		return loaderr.Errorf(loaderr.Join(cPath, "blend"), "remove blend; it is only valid on animation track clips", "%s (%s): blend is only valid on animation clips", prefix, kind)
+	}
 
 	if isCustom {
 		return checkCustomClip(cPath, prefix, tr, cl, customSpec)
