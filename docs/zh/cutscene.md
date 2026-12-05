@@ -147,7 +147,10 @@ tracks:
 | `animation` | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | `animation`（`resource.Animation` 文件路径），可选 `easeIn`、`easeOut`、`easing` 与 `hold`（为 `false` 时在片段结束后恢复原值）。3D 场景中，`x`、`y`、`posZ`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY` 与 `scaleZ` 同时驱动目标的 `scene3d.Node`，`light.intensity`、`light.range`、`light.innerCone`、`light.outerCone` 与 `light.color` 驱动其灯光。 |
 | `control` | `id`、`name`、`kind`，可选 `target`、`clips` | 在 `cutscene`（嵌套时间轴过场动画路径，防循环且上限为 `MaxNestingDepth`）与 `particles`（2D 粒子定义路径，可选片段 `target`、`offsetX`、`offsetY`）中二选一。 |
 | `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end`（场景对象 ID，每个都是前一个的子对象）、可选 `limits`、`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（中间关节弯向的 `[x, y, z]` 世界坐标点），可选 `easeIn`、`easeOut`、`easing`。见下文“两段骨骼 IK 轨道（3D）”。 |
+| `aim`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 在 `target` 与 `targetPos` 中二选一，可选 `offset`、`axis: full|yaw`、`easeIn`、`easeOut`、`easing`。使对象的 -Z 轴朝向目标。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
+
+`kind: aim` 轨道在每次 `Update` 与 `Seek` 中让场景对象的本地 -Z 轴朝向移动目标或世界坐标点。`axis: yaw` 只绕 +Y 旋转，保留俯仰与滚转；对象与目标必须是 3D 场景对象，且不能把自身或子对象作为目标。
 
 ### 3D 时间轴过场动画（版本 4+ 场景）
 
@@ -228,10 +231,10 @@ tracks:
 
 - 每个片段恰好指定一个目标：`target`（取该场景对象当前的世界坐标）或 `targetPos`（世界坐标点），以及 `pole`，即中间关节弯向的世界坐标点。`easeIn`、`easeOut` 与 `easing` 把求解出的旋转混合到关节原本的旋转上，与 animation 片段相同；不接受 `hold`。
 - 每次 `Update` 与 `Seek` 时，该轨道在 actor、animation 与 activation 轨道之后求解，因此它从这些轨道留下的姿态出发转动 `upper` 与 `lower`，并在同一帧内跟随这些轨道移动的目标或链条祖先。多条 `ik` 轨道按文件顺序求解，且都在相机轨道之前。
-- 轨道可用 `limits` 限制相对场景初始旋转的关节。`{joint, axis, min, max}` 是绕非零局部 `axis` 的角度限制（单位为度），`{joint, max}` 是限制总摆动角的锥形限制。限制在解析求解后应用，并保持 `Seek` 的确定性。
 - 求解只写入 `upper` 与 `lower` 的局部旋转（同时写到它们的 `scene3d.Node` 与场景对象上）；`end` 保留自身的旋转。在整个过场动画期间（不只是片段内），每一帧开始时、其他轨道与求解运行之前，`upper` 与 `lower` 的局部旋转都会重置为 `NewTimelinePlayer` 时的值，因此游戏在播放期间给它们设置的旋转会被覆盖；它们的位置与缩放不受影响。片段之间与片段之外，关节保持其他轨道给出的旋转。每一帧都从该姿态开始求解，因此 `Seek(t)` 与逐步推进到 `t` 得到相同姿态，`Reset` 会还原关节。在嵌套过场动画（`control` 片段）中，嵌套播放器只在父过场动画处于该片段的时间窗口内时才设置姿态，因此在窗口之前与之后，`Seek` 与逐步推进可能留下不同的姿态，与嵌套过场动画的其他轨道相同。
-- 目标在够得着的范围内时，`end` 在绘制出的场景中落在目标上；够不着时链条完全伸直并指向目标。骨骼长度始终不变。链条在 `upper` 父对象的空间中、用场景绘制所用的矩阵求解，因此祖先可以有任意缩放（包括非均匀缩放），`lower` 与 `end` 也可以；`upper` 自身的各轴缩放必须相同。播放期间由 actor 或 animation 轨道把 `upper` 缩放为非均匀时不会被检查出来，`end` 会偏离目标。
-- `ik` 轨道与 `move3d` 一样只用于 3D。`Parse` 拒绝缺少 `upper`、`lower` 或 `end`、关节重复或带有轨道级 `target` 的轨道，也拒绝没有恰好一个 `target` 或 `targetPos`、缺少 `pole` 或含非有限坐标的片段。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的对象、关节并非依次为前一个子对象的链条、缩放非均匀的 `upper`，以及属于该链条或位于其下方的 `target`。
+- 轨道级的可选 `limits` 列表约束 `upper` 与 `lower`，每个关节至多一项，均相对该关节在 `NewTimelinePlayer` 时的局部旋转计算。带 `axis` 的项是铰链：`{joint: knee, axis: [1, 0, 0], min: -150, max: 0}` 把绕非零局部 `axis` 的旋转限制在 `min` 到 `max` 度之间（`-180 <= min <= max <= 180`，`min` 默认为 -180），并去掉偏离该轴的旋转。不带 `axis` 的项是摆动锥：`{joint: hip, max: 60}` 把关节的总旋转限制在 `max` 度以内（`0 < max <= 180`），不接受 `min`。限制作用于求解出的旋转，在 `easeIn` 与 `easeOut` 混合之前；之后不会重新求解，因此受限的链条可能让 `end` 够不到本可够到的目标。
+- 没有 `limits` 时，目标在够得着的范围内，`end` 在绘制出的场景中落在目标上；够不着时链条完全伸直并指向目标。骨骼长度始终不变。链条在 `upper` 父对象的空间中、用场景绘制所用的矩阵求解，因此祖先可以有任意缩放（包括非均匀缩放），`lower` 与 `end` 也可以；`upper` 自身的各轴缩放必须相同。播放期间由 actor 或 animation 轨道把 `upper` 缩放为非均匀时不会被检查出来，`end` 会偏离目标。
+- `ik` 轨道与 `move3d` 一样只用于 3D。`Parse` 拒绝缺少 `upper`、`lower` 或 `end`、关节重复或带有轨道级 `target` 的轨道，也拒绝没有恰好一个 `target` 或 `targetPos`、缺少 `pole` 或含非有限坐标的片段；还拒绝 `joint` 不是该轨道的 `upper` 或 `lower`、或与另一项重复的限制，为零或非有限的 `axis`，缺少或非有限的 `max`，超出上述范围的铰链角度，带 `min` 的摆动锥，以及其他类型轨道上的 `limits`。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的对象、关节并非依次为前一个子对象的链条、缩放非均匀的 `upper`，以及属于该链条或位于其下方的 `target`。
 
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
@@ -373,7 +376,7 @@ player.Step(dt)
 - 检测嵌套过场动画的递归循环引用及超过 `cutscene.MaxNestingDepth` 的嵌套深度。
 - 校验每个对白片段的 `line` ID 是否存在于项目的 YAML 本地化字符串表（`l10n.ParseYAML`）中，缺失时报告精确的文件与行号。
 
-`tooling/refs`（`game mv` 与 `game index`）会跟踪 `*.cutscene.yaml` 中的 `scene`、项目相对路径的视频 `source`、时间轴音频 `source`、动画 `animation`、嵌套 `cutscene` 与粒子 `particles` 路径，在移动资源时原地重写过场动画中的路径引用。它还会在 `Project.CutsceneObjects` 中列出过场动画提到的每个场景对象 ID（轨道与片段的 `target`、片段的 `path`，以及 `ik` 轨道的 `upper`、`lower` 与 `end`），附带文件、行号与列号。
+`tooling/refs`（`game mv` 与 `game index`）会跟踪 `*.cutscene.yaml` 中的 `scene`、项目相对路径的视频 `source`、时间轴音频 `source`、动画 `animation`、嵌套 `cutscene` 与粒子 `particles` 路径，在移动资源时原地重写过场动画中的路径引用。它还会在 `Project.CutsceneObjects` 中列出过场动画提到的每个场景对象 ID（轨道与片段的 `target`、片段的 `path`，以及 `ik` 轨道的 `upper`、`lower`、`end` 与每个 `limits` 项的 `joint`），附带文件、行号与列号。
 
 ## 播放视频过场动画
 
