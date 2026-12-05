@@ -259,7 +259,7 @@ func Trigger3DComponent() ComponentType {
 			{Name: "gravityPointZ", Kind: FieldFloat, Default: 0.0, Doc: "Local Z coordinate of the point-gravity centre."},
 			{Name: "gravityStrength", Kind: FieldFloat, Default: 0.0, Doc: "Point-gravity acceleration magnitude. Negative values repel."},
 			{Name: "gravityFalloff", Kind: FieldString, Default: "none", Enum: physicsGravityFalloffs, Doc: `Point-gravity falloff: "none", "linear", "inverse", or "inverseSquare".`},
-			{Name: "gravityUnitDistance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Reference distance for inverse falloff, or linear cutoff radius (0 uses the shape radius)."},
+			{Name: "gravityUnitDistance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Reference distance for inverse falloff, or linear cutoff radius (0 uses the shape radius), in the trigger's local units: it is multiplied by the largest absolute axis scale."},
 			{Name: "linearDampingMode", Kind: FieldString, Default: "none", Enum: physicsAreaModes, Doc: `Linear damping override mode: "none", "combine", "replace", or "add".`},
 			{Name: "linearDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Doc: "Linear damping coefficient in this area."},
 			{Name: "angularDampingMode", Kind: FieldString, Default: "none", Enum: physicsAreaModes, Doc: `Angular damping override mode: "none", "combine", "replace", or "add".`},
@@ -1303,7 +1303,7 @@ func (ps *PhysicsScene) buildObject3D(
 		tb.Layer = layerMask
 		tb.Mask = maskBits
 		tb.IsTrigger = true
-		tb.Area = areaSettings3D(resolved, world)
+		tb.Area = areaSettings3D(resolved, world, max(sx, sy, sz))
 		stored := ps.World3D.AddBody(tb)
 		ps.Bodies3D[o.ID] = stored
 		ps.bodyID3D[stored.ID] = o.ID
@@ -1466,23 +1466,36 @@ func (ps *PhysicsScene) buildObject3D(
 	return nil
 }
 
-func areaSettings3D(resolved map[string]any, world math3d.Transform) physics3d.AreaSettings {
+// areaSettings3D resolves a trigger3d component's area fields. The point-gravity centre and unit distance are local to the trigger: the centre goes through the trigger's world transform (a zero scale axis counts as 1, as it does for the trigger's shape) and the unit distance is multiplied by maxScale, the largest absolute axis scale of the shape. A trigger without point gravity keeps a zero GravityPoint so its AreaSettings, and the world checksum, match a trigger without area fields.
+func areaSettings3D(resolved map[string]any, world math3d.Transform, maxScale float32) physics3d.AreaSettings {
 	area := physics3d.AreaSettings{
-		Priority:            int(resolved["areaPriority"].(int)),
-		GravityMode:         areaOverrideMode(resolved["gravityMode"].(string)),
-		Gravity:             physics3d.Vec3{X: float32(resolved["gravityX"].(float64)), Y: float32(resolved["gravityY"].(float64)), Z: float32(resolved["gravityZ"].(float64))},
-		PointGravity:        resolved["pointGravity"].(bool),
-		GravityStrength:     float32(resolved["gravityStrength"].(float64)),
-		GravityFalloff:      gravityFalloff(resolved["gravityFalloff"].(string)),
-		GravityUnitDistance: float32(resolved["gravityUnitDistance"].(float64)),
-		LinearDampingMode:   areaOverrideMode(resolved["linearDampingMode"].(string)),
-		LinearDamping:       float32(resolved["linearDamping"].(float64)),
-		AngularDampingMode:  areaOverrideMode(resolved["angularDampingMode"].(string)),
-		AngularDamping:      float32(resolved["angularDamping"].(float64)),
-		FluidDensity:        float32(resolved["fluidDensity"].(float64)),
-		FluidLinearDrag:     float32(resolved["fluidLinearDrag"].(float64)),
-		FluidAngularDrag:    float32(resolved["fluidAngularDrag"].(float64)),
-		FluidVelocity:       physics3d.Vec3{X: float32(resolved["fluidVelocityX"].(float64)), Y: float32(resolved["fluidVelocityY"].(float64)), Z: float32(resolved["fluidVelocityZ"].(float64))},
+		Priority:           resolved["areaPriority"].(int),
+		GravityMode:        areaOverrideMode(resolved["gravityMode"].(string)),
+		Gravity:            physics3d.Vec3{X: float32(resolved["gravityX"].(float64)), Y: float32(resolved["gravityY"].(float64)), Z: float32(resolved["gravityZ"].(float64))},
+		LinearDampingMode:  areaOverrideMode(resolved["linearDampingMode"].(string)),
+		LinearDamping:      float32(resolved["linearDamping"].(float64)),
+		AngularDampingMode: areaOverrideMode(resolved["angularDampingMode"].(string)),
+		AngularDamping:     float32(resolved["angularDamping"].(float64)),
+		FluidDensity:       float32(resolved["fluidDensity"].(float64)),
+		FluidLinearDrag:    float32(resolved["fluidLinearDrag"].(float64)),
+		FluidAngularDrag:   float32(resolved["fluidAngularDrag"].(float64)),
+		FluidVelocity:      physics3d.Vec3{X: float32(resolved["fluidVelocityX"].(float64)), Y: float32(resolved["fluidVelocityY"].(float64)), Z: float32(resolved["fluidVelocityZ"].(float64))},
+	}
+	if !resolved["pointGravity"].(bool) {
+		return area
+	}
+	area.PointGravity = true
+	area.GravityStrength = float32(resolved["gravityStrength"].(float64))
+	area.GravityFalloff = gravityFalloff(resolved["gravityFalloff"].(string))
+	area.GravityUnitDistance = float32(resolved["gravityUnitDistance"].(float64)) * maxScale
+	if world.Scale.X == 0 {
+		world.Scale.X = 1
+	}
+	if world.Scale.Y == 0 {
+		world.Scale.Y = 1
+	}
+	if world.Scale.Z == 0 {
+		world.Scale.Z = 1
 	}
 	point := world.TransformPoint(math3d.Vec3{X: float32(resolved["gravityPointX"].(float64)), Y: float32(resolved["gravityPointY"].(float64)), Z: float32(resolved["gravityPointZ"].(float64))})
 	area.GravityPoint = physics3d.Vec3{X: point.X, Y: point.Y, Z: point.Z}
