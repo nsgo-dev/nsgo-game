@@ -107,7 +107,7 @@ type Environment struct {
 	SkyColor math3d.Vec3
 	// SkyClearColor is the display-space clear color for SkyColor, tone-mapped with exposure and the operator but not ColorAdjust, for a Renderer drawing straight to the screen.
 	SkyClearColor core.Color
-	// SkyCubemap is the linear HDR cubemap for SkyGradient or SkyHDR skies, or nil.
+	// SkyCubemap is the linear HDR cubemap for SkyGradient, SkyHDR or SkyPhysical skies, or nil.
 	SkyCubemap *render3d.HDRCubemap
 	// IBLIrradiance is the L2 spherical-harmonic diffuse irradiance when IBLIntensity > 0.
 	IBLIrradiance render3d.IrradianceSH
@@ -913,6 +913,63 @@ func resolveEnvironmentLUT(lutPath string, resolver ModelResolver) (*image.NRGBA
 		}
 	}
 	return nil, fmt.Errorf("scenemodel: environment adjustments lut %q: %w", lutPath, errNoLUTResolver)
+}
+
+// physicalSkyDefaultSun is the direction toward the sun of a physical sky in a scene without a directional light: 45 degrees above the horizon toward -Z.
+var physicalSkyDefaultSun = math3d.Vec3{Y: 1, Z: -1}.Norm()
+
+// physicalSkyGroundAlbedo is the linear albedo of the ground a physical sky shows below the horizon.
+var physicalSkyGroundAlbedo = [3]float32{0.2, 0.2, 0.2}
+
+// physicalSkyDefaultFaceSize is the cubemap face size of a physical sky whose radianceSize is 0, the same as for an HDR sky.
+const physicalSkyDefaultFaceSize = 32
+
+// bakePhysicalSky bakes b's SkyPhysical sky into Environment.SkyCubemap, and its image-based lighting when IBLIntensity > 0. It runs once the objects are built, because the sun is the first visible, enabled directional light in b.Lights: its color times its intensity, shining from the direction opposite the one it points in. Without one, the sun is white with intensity 1 at physicalSkyDefaultSun. Light directions are taken in the scene's own frame, before Build attaches the layers to their parent.
+func (b *Built) bakePhysicalSky() error {
+	env := &b.Environment
+	if env.SkyKind != sceneformat.SkyPhysical || env.Doc.Sky == nil {
+		return nil
+	}
+	sky := env.Doc.Sky
+	p := render3d.PhysicalSky{
+		SunDirection: physicalSkyDefaultSun,
+		SunColor:     [3]float32{1, 1, 1},
+		SunDiskScale: sky.SunDiskScale,
+		Rotation:     physicalSkyRotation(sky.Rotation),
+		GroundColor:  physicalSkyGroundAlbedo,
+	}
+	for _, l := range b.Lights {
+		if l == nil || l.Node == nil || l.Doc.Kind != sceneformat.LightDirectional || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
+			continue
+		}
+		dir := l.Node.WorldTransform().Rot.Norm().RotateVec3(math3d.Vec3Forward())
+		if dir.LenSq() > 1e-12 {
+			p.SunDirection = dir.Scale(-1)
+		}
+		p.SunColor = vec3ToArray(parseCSSLinearRGB(l.Doc.EffectiveColor()).Scale(l.Doc.EffectiveIntensity()))
+		break
+	}
+	size := physicalSkyDefaultFaceSize
+	if sky.RadianceSize != 0 {
+		size = int(sky.RadianceSize)
+	}
+	cube, err := render3d.PhysicalSkyHDRCubemap(p, size)
+	if err != nil {
+		return fmt.Errorf("scenemodel: environment physical sky: %w", err)
+	}
+	env.SkyCubemap = cube
+	if env.IBLIntensity > 0 {
+		return computeEnvIBL(env, cube)
+	}
+	return nil
+}
+
+// physicalSkyRotation converts SkyDoc.Rotation, radians about the X, Y and Z axes, to a quaternion in the same order as an object's rotX, rotY and rotZ (Rz * Ry * Rx).
+func physicalSkyRotation(r [3]float32) math3d.Quat {
+	rx := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, r[0])
+	ry := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, r[1])
+	rz := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, r[2])
+	return rz.Mul(ry).Mul(rx)
 }
 
 func computeEnvIBL(env *Environment, cube *render3d.HDRCubemap) error {

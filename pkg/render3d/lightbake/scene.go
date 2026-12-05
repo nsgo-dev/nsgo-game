@@ -403,7 +403,7 @@ func buildBakeSky(env *scenemodel.Environment) Sky {
 		if rotation, ok := scenemodel.SkyRotationMatrix(env.Doc.Sky.Rotation); ok {
 			s.GradientRotation = &rotation
 		}
-	case sceneformat.SkyHDR:
+	case sceneformat.SkyHDR, sceneformat.SkyPhysical:
 		s.Cubemap = env.SkyCubemap
 		if env.IBLIntensity > 0 {
 			s.Intensity = env.IBLIntensity
