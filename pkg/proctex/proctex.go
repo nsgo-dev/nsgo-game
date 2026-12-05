@@ -1,3 +1,4 @@
+// Package proctex is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 // Package proctex generates the base color textures that material files describe with resource.ProceduralTexture: checkers, color ramps and tileable noise.
 //
 // The output is byte-identical on every platform. Every intermediate float64 product is wrapped in an explicit float64 conversion, so the compiler cannot fuse it into an FMA instruction on arm64 and round it differently than amd64 does, and the only library math is math.Sqrt and math.Floor, which IEEE-754 rounds exactly.
