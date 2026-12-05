@@ -772,6 +772,9 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 	var sidecarLODs []importsettings.ModelLOD
 	if sidecar != nil && sidecar.Model != nil {
 		sidecarLODs = sidecar.Model.LODs
+		if i := generatedLODIndex(sidecarLODs); i >= 0 {
+			return fmt.Errorf("model %q: import sidecar lods[%d] sets ratio, but generating LOD geometry by mesh simplification is not supported yet (nsgo-dev/game#3211); point the level at a node, mesh or model instead", o.Model, i)
+		}
 		if sidecar.Model.LODHysteresis > b.built.LODHysteresis {
 			b.built.LODHysteresis = sidecar.Model.LODHysteresis
 		}
