@@ -989,6 +989,14 @@ type Path3DPoint struct {
 	Tilt float32 `yaml:"tilt,omitempty"`
 }
 
+// ArrayDoc repeats a mesh or model with a fixed per-copy transform.
+type ArrayDoc struct {
+	Count  int        `yaml:"count" schema:"minimum=1,maximum=4096"`
+	Offset [3]float32 `yaml:"offset,omitempty"`
+	Rotate [3]float32 `yaml:"rotate,omitempty"`
+	Pivot  [3]float32 `yaml:"pivot,omitempty"`
+}
+
 // ObjectDoc is one entity or visual object placed on a layer.
 type ObjectDoc struct {
 	// ID uniquely identifies the object across the entire scene.
@@ -1027,6 +1035,8 @@ type ObjectDoc struct {
 	ModelNode string `yaml:"modelNode,omitempty"`
 	// ModelMesh optionally names one mesh of Model, the first with that name in the file, which the object draws at its origin in place of the whole model. It requires Model and cannot be combined with ModelNode. Version 2.
 	ModelMesh string `yaml:"modelMesh,omitempty"`
+	// Array optionally repeats this object geometry. Version 4.
+	Array *ArrayDoc `yaml:"array,omitempty"`
 	// GridMap optionally names a 3D grid map file (*.gridmap.yaml or *.gridmap.yml) by its slash-separated path from the project root, such as "levels/dungeon.gridmap.yaml". Package scenemodel loads it and instances its tiles with world3d.GridMap.BuildInstances. It cannot be combined with Mesh or Model. Version 2.
 	GridMap string `yaml:"gridMap,omitempty"`
 	// Terrain optionally names a terrain height and material file (*.terrain.yaml or *.terrain.yml). It cannot be combined with Mesh, Model or GridMap. Version 4.
@@ -1161,6 +1171,8 @@ type ObjectOverride struct {
 	ModelNode *string `yaml:"modelNode,omitempty"`
 	// ModelMesh replaces the mesh of the model the object draws.
 	ModelMesh *string `yaml:"modelMesh,omitempty"`
+	// Array replaces the object array repetition settings.
+	Array *ArrayDoc `yaml:"array,omitempty"`
 	// GridMap replaces the 3D grid map file the object draws, a slash-separated path from the project root; "" removes it.
 	GridMap *string `yaml:"gridMap,omitempty"`
 	// Terrain replaces the terrain file the object draws.
@@ -2807,7 +2819,29 @@ func IsTerrainPath(p string) bool {
 }
 
 // validateModel checks the 3D look fields of o, found at path in the document; where names it in errors.
+func validateArray(p []string, where string, a *ArrayDoc) error {
+	if a.Count < 1 || a.Count > 4096 {
+		return fieldErr(at(p, "count"), "sceneformat: %s array count must be between 1 and 4096", where)
+	}
+	for name, vals := range map[string][3]float32{"offset": a.Offset, "rotate": a.Rotate, "pivot": a.Pivot} {
+		for i, v := range vals {
+			if !isFinite(v) {
+				return fieldErr(at(p, name, strconv.Itoa(i)), "sceneformat: %s array %s must be finite", where, name)
+			}
+		}
+	}
+	return nil
+}
+
 func validateModel(p []string, where string, o *ObjectDoc) error {
+	if o.Array != nil {
+		if err := validateArray(at(p, "array"), where, o.Array); err != nil {
+			return err
+		}
+		if o.Mesh == "" && o.Model == "" {
+			return fieldErr(at(p, "array"), "sceneformat: %s array requires mesh or model", where)
+		}
+	}
 	if o.Mesh != "" && !slices.Contains(meshPrimitives, o.Mesh) {
 		return fieldErr(at(p, "mesh"), "sceneformat: %s mesh %q is not a built-in primitive (want one of %s); name a glTF file in model instead", where, o.Mesh, strings.Join(meshPrimitives, ", "))
 	}
@@ -2846,6 +2880,9 @@ func validateModel(p []string, where string, o *ObjectDoc) error {
 		if o.Mesh != "" || o.Model != "" || o.GridMap != "" {
 			return fieldErr(at(p, "terrain"), "sceneformat: %s names terrain with another 3D geometry source; keep one", where)
 		}
+	}
+	if o.Array != nil && (o.GridMap != "" || o.Terrain != "" || o.CSG != nil) {
+		return fieldErr(at(p, "array"), "sceneformat: %s array cannot be combined with gridMap, terrain or csg", where)
 	}
 	if o.CSG != nil {
 		// scenemodel builds the CSG node and nothing else, so another geometry source on the same object would be dropped without a word.

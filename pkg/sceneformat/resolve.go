@@ -624,6 +624,10 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	setValue(&o.Model, ov.Model)
 	setValue(&o.ModelNode, ov.ModelNode)
 	setValue(&o.ModelMesh, ov.ModelMesh)
+	if ov.Array != nil {
+		a := *ov.Array
+		o.Array = &a
+	}
 	setValue(&o.GridMap, ov.GridMap)
 	setValue(&o.Terrain, ov.Terrain)
 	if ov.Occluder != nil {
@@ -894,6 +898,10 @@ func (o *ObjectDoc) Clone() ObjectDoc {
 // cloneObjectFields deep copies o's own fields, overrides included, and leaves its children nil.
 func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out := *o
+	if o.Array != nil {
+		a := *o.Array
+		out.Array = &a
+	}
 	out.Groups = slices.Clone(o.Groups)
 	out.ScaleX = clonePtr(o.ScaleX)
 	out.ScaleY = clonePtr(o.ScaleY)
@@ -956,6 +964,10 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.Model = clonePtr(ov.Model)
 		c.ModelNode = clonePtr(ov.ModelNode)
 		c.ModelMesh = clonePtr(ov.ModelMesh)
+		if ov.Array != nil {
+			a := *ov.Array
+			c.Array = &a
+		}
 		c.GridMap = clonePtr(ov.GridMap)
 		c.Terrain = clonePtr(ov.Terrain)
 		c.Occluder = cloneOccluder(ov.Occluder)
