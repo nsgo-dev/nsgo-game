@@ -208,9 +208,9 @@ collider := room.Collider() // *physics3d.TriMeshCollider
 _, _, _ = err, res, collider
 ```
 
-Shape generators include `Box`, `RoundedBox`, `Sphere`, `Cylinder`, `Cone`, `CylinderCone`, `Capsule`, `Torus`, arbitrary meshes (`FromMesh`), and `Polygon` extrusion (`PolygonDepth` along Z, `PolygonSpin` lathe around Y with `SpinDegrees` and `SpinSides`, and `PolygonPath` swept along any `math3d.Curve3D` with `Interval`, `PathRotationPath` / `PathRotationPathFollow` / `PathRotationPolygon`, and `Joined` closed loops).
+Shape generators include `Box`, `RoundedBox`, `Sphere`, `Cylinder`, `Cone`, `CylinderCone`, `Capsule`, `Torus`, arbitrary meshes (`FromMesh`), and `Polygon` extrusion (`PolygonDepth` along Z, `PolygonSpin` lathe around Y with `SpinDegrees` and `SpinSides`, and `PolygonPath` swept along any `math3d.Curve3D` with `Interval`, `PathRotationPath` / `PathRotationPathFollow` / `PathRotationPolygon`, and `Joined` closed loops), and `Tube`, a round cross-section of `Radius` and `Segments` swept along a `Path` the same way with smooth radial normals.
 
-In scene files, a combiner sets `csg: {collision: true, collisionLayer, collisionMask}` and no `shape`, and combines its CSG children (`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|mesh`, or nested combiners, each with its own transform and optional `material`) in order: the first CSG child starts the result, and each later one is applied to it with its own `op` (`union`, `intersection` or `subtract`, default `union`). `op` therefore has no effect on the first CSG child of a combiner, nor on a combiner that is not inside another combiner, and `game check` reports a value other than `union` in either place with file and line:
+In scene files, a combiner sets `csg: {collision: true, collisionLayer, collisionMask}` and no `shape`, and combines its CSG children (`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh`, or nested combiners, each with its own transform and optional `material`) in order: the first CSG child starts the result, and each later one is applied to it with its own `op` (`union`, `intersection` or `subtract`, default `union`). `op` therefore has no effect on the first CSG child of a combiner, nor on a combiner that is not inside another combiner, and `game check` reports a value other than `union` in either place with file and line:
 
 ```yaml
 - id: room
@@ -224,6 +224,19 @@ In scene files, a combiner sets `csg: {collision: true, collisionLayer, collisio
 A `cylinder` or `cone` takes `radius` as its bottom radius and an optional `topRadius` for its top (`CylinderCone`), so `csg: {shape: cylinder, radius: 1, topRadius: 0.5, height: 2}` is a frustum and `csg: {shape: cone, radius: 0, topRadius: 1, height: 2}` an upside-down cone; without `topRadius` a cylinder stays straight and a cone closes to a point, and the two radii must not both be 0.
 
 A `box` takes an optional `bevel`, the radius its 12 edges and 8 corners are rounded with (`RoundedBox`), and `bevelSegments`, the number of segments across each rounded edge: `csg: {shape: box, size: [1, 1, 1], bevel: 0.15, bevelSegments: 4}` is a rounded cube. `bevelSegments` 0 or omitted uses 4, values above 8 are clamped to 8 so the box stays within the boolean polygon budget, and `bevelSegments: 1` gives a flat 45-degree chamfer (6 faces, 12 chamfer strips and 8 corner triangles). `bevel` must be finite, non-negative and less than half of every `size` component; 0 or omitted keeps the sharp box exactly as before. The rounded box is one closed convex solid with smooth normals on its curved parts, so it works as an operand of every `op`. `bevel` and `bevelSegments` on any other shape, `plane` included, or on a combiner are errors that `sceneformat.Validate`, `Parse` and `game check` report at the field.
+
+A `tube` sweeps a round cross-section of `radius` along the `path3d` object its `path` names (`csg.Tube`): a pipe, cable, rope or handrail. `segments` sets the sides around it (24 by default), and `interval`, `rotation` and `joined` work as for a `polygon` in `mode: path`. Each side vertex gets the radial normal of its sweep frame, so the tube shades round instead of faceted; it has a flat cap at each end unless `joined`. `radius` and `path` are required, and the polygon, box, cylinder and torus fields (`points`, `mode`, `depth`, `spinDegrees`, `spinSides`, `size`, `height`, `topRadius`, `tubeRadius`) are refused on a tube. Use a `polygon` in `mode: path` for a cross-section that is not round.
+
+```yaml
+- id: route
+  path3d:
+    points:
+      - {p: [-2, 0, 0], out: [1, 1.5, 0]}
+      - {p: [0, 0.5, -1], in: [-1, 0, 0.5], out: [1, 0, -0.5]}
+      - {p: [2, 0, 0], in: [-1, 1.5, 0]}
+- id: pipe
+  csg: {shape: tube, path: route, radius: 0.15, segments: 24, interval: 0.05}
+```
 
 An object's `csg` is its only geometry: a CSG combiner or primitive cannot also set `mesh`, `model`, `gridMap` or `terrain`, and the scene fails to load with an error at the object's `csg` field naming both (keep one, or move the other geometry to a child object).
 

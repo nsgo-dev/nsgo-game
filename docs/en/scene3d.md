@@ -183,7 +183,7 @@ layers:
 
 ## Scene-authored 3D objects
 
-Scene objects can carry `decal`, `particles3d`, `label3d`, `sprite3d` and `path3d` records. Validation checks project-relative asset paths, finite non-negative sizes and ranges, positive sprite frame grids, supported billboard modes and at least two finite path points. Paths use explicit points with in/out handles and tilt, while labels and sprites keep their texture/font paths and billboard settings in text for deterministic tooling. `scenemodel` builds and draws `decal` records ([Scene decals](scenemodel.md#scene-decals)); runtime construction and rendering of the others remain follow-up work.
+Scene objects can carry `decal`, `particles3d`, `label3d`, `sprite3d` and `path3d` records. Validation checks project-relative asset paths, finite non-negative sizes and ranges, positive sprite frame grids, supported billboard modes and at least two finite path points. Paths use explicit points with in/out handles and tilt, while labels and sprites keep their texture/font paths and billboard settings in text for deterministic tooling. `scenemodel` builds and draws `decal` records ([Scene decals](scenemodel.md#scene-decals)); runtime construction and rendering of the others remain follow-up work. To draw a `path3d` curve, sweep a CSG `shape: tube` or a `shape: polygon` with `mode: path` along it (see [CSG](world3d.md)).
 
 `particles3d` objects also build at run time. `scenemodel.Build` loads `particles3d.file` through a `Particles3DResolver` such as `scenemodel.Assets` and exposes one CPU emitter in `Built.Emitters3D` per object, in document order. `autostart` controls whether it emits immediately. Call `Built.StepParticles`, `StartEmitter` and `StopEmitter` from a game loop, or `SeekParticles` with a fixed step for deterministic offline poses: a seek resets every emitter to its `autostart` state. Each step follows the object's world transform, and the node rotation composes with the file's `rotation`. GPU drawing of these emitters remains renderer follow-up work.
 
@@ -231,5 +231,3 @@ dir3d.Step(16 * time.Millisecond)
 ![3D Orbit camera before switching to arena Group framing](../screenshots/virtual-cameras/action3d-before.png)
 
 ![3D Director blended to arena Group camera inside Confiner3D](../screenshots/virtual-cameras/action3d-after.png)
-
-A `csg` object with `shape: tube` sweeps a round section along a `path3d` object. Set `radius`, optional `segments` (24 by default), `interval`, `rotation`, and `joined`; the tube is capped unless joined. Use `shape: polygon`, `mode: path` for non-round profiles.

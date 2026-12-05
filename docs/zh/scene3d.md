@@ -183,7 +183,7 @@ layers:
 
 ## 场景中的 3D 对象
 
-场景对象可包含 `decal`、`particles3d`、`label3d`、`sprite3d` 与 `path3d` 记录。校验会检查项目相对资源路径、有限且非负的尺寸与范围、正数精灵帧网格、支持的广告牌模式以及至少两个有限的路径点。路径使用带进出控制柄和倾斜的显式点，标签与精灵在文本中保存纹理/字体路径及广告牌设置，便于确定性工具处理。`scenemodel` 会构建并绘制 `decal` 记录（[场景贴花](scenemodel.md#场景贴花)）；其余记录的运行时构建和渲染仍留待后续实现。
+场景对象可包含 `decal`、`particles3d`、`label3d`、`sprite3d` 与 `path3d` 记录。校验会检查项目相对资源路径、有限且非负的尺寸与范围、正数精灵帧网格、支持的广告牌模式以及至少两个有限的路径点。路径使用带进出控制柄和倾斜的显式点，标签与精灵在文本中保存纹理/字体路径及广告牌设置，便于确定性工具处理。`scenemodel` 会构建并绘制 `decal` 记录（[场景贴花](scenemodel.md#场景贴花)）；其余记录的运行时构建和渲染仍留待后续实现。要画出 `path3d` 曲线，可沿它扫掠 CSG 的 `shape: tube`，或 `mode: path` 的 `shape: polygon`（见 [CSG](world3d.md)）。
 
 `particles3d` 对象也会在运行时构建。`scenemodel.Build` 通过 `scenemodel.Assets` 等 `Particles3DResolver` 加载 `particles3d.file`，并按文档顺序在 `Built.Emitters3D` 中为每个对象暴露一个 CPU 发射器。`autostart` 控制是否立即发射。游戏循环可调用 `Built.StepParticles`、`StartEmitter` 和 `StopEmitter`，离线渲染可用固定步长调用 `SeekParticles` 来获得确定性的时间点状态：跳转会把每个发射器恢复为它的 `autostart` 状态。每次推进都跟随对象的世界变换，节点旋转会与文件中的 `rotation` 组合。这些发射器的 GPU 绘制仍由后续渲染器工作实现。
 
@@ -231,5 +231,3 @@ dir3d.Step(16 * time.Millisecond)
 ![切换为竞技场群组取景前的 3D Orbit 相机画面](../screenshots/virtual-cameras/action3d-before.png)
 
 ![在 Confiner3D 约束下混合到竞技场 Group 相机的 3D Director 画面](../screenshots/virtual-cameras/action3d-after.png)
-
-`csg` 对象使用 `shape: tube` 可沿 `path3d` 对象扫掠圆形截面。设置 `radius`、可选的 `segments`（默认 24）、`interval`、`rotation` 和 `joined`；除非 joined，否则管道带端盖。非圆截面请使用 `shape: polygon` 与 `mode: path`。

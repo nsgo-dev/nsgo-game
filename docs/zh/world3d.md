@@ -208,9 +208,9 @@ collider := room.Collider() // *physics3d.TriMeshCollider
 _, _, _ = err, res, collider
 ```
 
-内置形状生成器包含 `Box`、`RoundedBox`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh`），以及 `Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`）。
+内置形状生成器包含 `Box`、`RoundedBox`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh`），以及 `Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`），以及 `Tube`：以同样方式沿 `Path` 扫掠由 `Radius` 与 `Segments` 决定的圆形截面，并使用平滑的径向法线。
 
-在场景文件中，组合节点设置 `csg: {collision: true, collisionLayer, collisionMask}` 且不设 `shape`，并按顺序组合其 CSG 子对象（`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|mesh`，或嵌套的组合节点，可各自指定变换和 `material`）：第一个 CSG 子对象作为结果的起点，之后的每个子对象按自身的 `op`（`union`、`intersection` 或 `subtract`，默认 `union`）作用到结果上。因此 `op` 对组合节点的第一个 CSG 子对象、以及不在其他组合节点之内的组合节点都不起作用，`game check` 会按文件和行号报告这两处取值不是 `union` 的 `op`：
+在场景文件中，组合节点设置 `csg: {collision: true, collisionLayer, collisionMask}` 且不设 `shape`，并按顺序组合其 CSG 子对象（`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh`，或嵌套的组合节点，可各自指定变换和 `material`）：第一个 CSG 子对象作为结果的起点，之后的每个子对象按自身的 `op`（`union`、`intersection` 或 `subtract`，默认 `union`）作用到结果上。因此 `op` 对组合节点的第一个 CSG 子对象、以及不在其他组合节点之内的组合节点都不起作用，`game check` 会按文件和行号报告这两处取值不是 `union` 的 `op`：
 
 ```yaml
 - id: room
@@ -224,6 +224,19 @@ _, _, _ = err, res, collider
 `cylinder` 和 `cone` 以 `radius` 作为底面半径，可选的 `topRadius` 指定顶面半径（对应 `CylinderCone`）：`csg: {shape: cylinder, radius: 1, topRadius: 0.5, height: 2}` 是圆台，`csg: {shape: cone, radius: 0, topRadius: 1, height: 2}` 是倒置的圆锥；省略 `topRadius` 时圆柱上下等粗、圆锥收为尖顶，两个半径不能同时为 0。
 
 `box` 可选 `bevel` 与 `bevelSegments`：`bevel` 是 12 条棱和 8 个角的倒圆半径（对应 `RoundedBox`），`bevelSegments` 是每条倒圆棱上的分段数，`csg: {shape: box, size: [1, 1, 1], bevel: 0.15, bevelSegments: 4}` 即圆角立方体。`bevelSegments` 为 0 或省略时取 4，大于 8 时截到 8，使盒子不超出布尔运算的多边形预算；`bevelSegments: 1` 得到 45 度平直倒角（6 个面、12 条倒角带和 8 个角三角形）。`bevel` 必须有限、非负，且小于 `size` 每个分量的一半；为 0 或省略时与原来的直角盒子完全相同。圆角盒子是一个封闭的凸实体，曲面部分使用平滑法线，可作为任意 `op` 的操作数。在其他形状（包括 `plane`）或组合节点上设置 `bevel`、`bevelSegments` 都是错误，`sceneformat.Validate`、`Parse` 和 `game check` 会在该字段处报告。
+
+`tube` 沿其 `path` 所指的 `path3d` 对象扫掠半径为 `radius` 的圆形截面（对应 `csg.Tube`），可用于管道、线缆、绳索或扶手。`segments` 指定一圈的边数（默认 24），`interval`、`rotation` 与 `joined` 的含义与 `mode: path` 的 `polygon` 相同。侧面的每个顶点使用其扫掠坐标系下的径向法线，因此管道呈现平滑的圆形着色而不是棱面；除非设置 `joined`，两端各有一个平面端盖。`radius` 与 `path` 必填，多边形、方块、圆柱和圆环的字段（`points`、`mode`、`depth`、`spinDegrees`、`spinSides`、`size`、`height`、`topRadius`、`tubeRadius`）在 `tube` 上会被拒绝。截面不是圆形时请使用 `mode: path` 的 `polygon`。
+
+```yaml
+- id: route
+  path3d:
+    points:
+      - {p: [-2, 0, 0], out: [1, 1.5, 0]}
+      - {p: [0, 0.5, -1], in: [-1, 0, 0.5], out: [1, 0, -0.5]}
+      - {p: [2, 0, 0], in: [-1, 1.5, 0]}
+- id: pipe
+  csg: {shape: tube, path: route, radius: 0.15, segments: 24, interval: 0.05}
+```
 
 设置了 `csg` 的对象只以 CSG 作为几何：CSG 组合节点或形状不能同时设置 `mesh`、`model`、`gridMap` 或 `terrain`，否则场景加载失败，错误指向该对象的 `csg` 字段并写出两者（保留其一，或把另一份几何移到子对象上）。
 
