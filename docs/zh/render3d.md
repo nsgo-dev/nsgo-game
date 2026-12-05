@@ -1624,7 +1624,13 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 
 ## 程序化与物理天空
 
-天空文档除 `color`、`gradient` 与 `hdr` 外还支持 `procedural` 与 `physical` 类型，可设置 `top`（CSS 颜色，其他类型会拒绝）、`horizonCurve`、`rotation`、`update`（`automatic`、`incremental`、`everyFrame`）、`radianceSize`（取值 `[16, 2048]`）与 `sunDiskScale`。对于 `hdr`，`radianceSize` 控制可见天空立方体面的尺寸。省略时，渲染器使用全景图宽度的四分之一并限制在 `[16, 1024]`。`rotation` 是按固定 X、Y、Z 轴排列的弧度值，组合顺序为 `Rz * Ry * Rx`。`scenemodel` 在烘焙 gradient 与 HDR 立方体贴图时使用其逆旋转采样源，因此天空盒、漫反射辐照度与镜面预过滤会一起转动；`lightbake` 也按同一旋转转动其解析渐变天空，使烘焙的光照贴图与探针保持一致。颜色天空与方向无关。解析时会拒绝未知的更新模式、超出范围的尺寸以及负数或非有限值。场景格式为烘焙器记录 `procedural` 与 `physical` 天空；`scenemodel` 目前尚不为这些类型绘制天空或生成基于图像的光照。
+天空文档除 `color`、`gradient` 与 `hdr` 外还支持 `procedural` 与 `physical` 类型，可设置 `top`（CSS 颜色，其他类型会拒绝）、`horizonCurve`、`rotation`、`update`（`automatic`、`incremental`、`everyFrame`）、`radianceSize`（取值 `[16, 2048]`）与 `sunDiskScale`。对于 `hdr`，`radianceSize` 控制可见天空立方体面的尺寸；省略时，渲染器使用全景图宽度的四分之一并限制在 `[16, 1024]`。`rotation` 是按固定 X、Y、Z 轴排列的弧度值，组合顺序为 `Rz * Ry * Rx`。`scenemodel` 在烘焙 gradient、HDR 与 physical 立方体贴图时使用其逆旋转采样源，因此天空盒、漫反射辐照度与镜面预过滤会一起转动；`lightbake` 也按同一旋转转动其解析渐变天空，使烘焙的光照贴图与探针保持一致。颜色天空与方向无关。解析时会拒绝未知的更新模式、超出范围的尺寸以及负数或非有限值。`scenemodel` 目前尚不绘制 `procedural` 天空。
+
+`scenemodel.Build` 在构建完场景物体后，用 `render3d.PhysicalSkyHDRCubemap` 将 `physical` 天空烘焙一次：这是一次确定性的 CPU 积分，计算单次 Rayleigh 散射（地球海平面系数，标高 8 km）与 Mie 散射（标高 1.2 km，Henyey-Greenstein g = 0.76），观察者位于半径 6360 km 的星球地面上方 1 m，大气层厚 60 km。太阳取第一个可见且启用的方向光：从与光照方向相反的方向照来，颜色为光源颜色乘以强度；没有方向光的场景使用强度为 1 的白色太阳，位于 -Z 方向、地平线以上 45 度。结果写入 `Environment.SkyCubemap`，渲染器把它画成天空盒，光照贴图烘焙器也会采样它；除非 `iblIntensity` 为 0，它还是基于图像的光照的来源。与 `hdr` 天空一样，物理天空的 `iblIntensity` 默认为 1。`radianceSize` 设置立方体贴图的面尺寸（为 0 时取 32）；`rotation` 以弧度绕 X、Y、Z 轴旋转整个天空（包括太阳），顺序与物体的 `rotX`、`rotY`、`rotZ` 相同；`sunDiskScale` 绘制带临边昏暗的太阳圆盘，0 表示隐藏，1 表示真实的 0.53 度圆盘。地平线以下的地面反照率为 0.2 的灰色，由太阳和天空照亮。`top` 与 `horizonCurve` 属于程序化天空，烘焙会忽略它们，也会忽略 `update`：构建之后移动太阳不会重新烘焙天空。由于只计算单次散射，天空会比按阳光照射表面曝光的照片暗一些，太阳落下后天空会变黑。
+
+| 正午 | 日落 |
+| --- | --- |
+| ![#3228 复现场景在正午的物理天空下](../screenshots/render3d-physical-sky/noon.png) | ![太阳刚好位于地平线上方时的同一场景](../screenshots/render3d-physical-sky/sunset.png) |
 
 ## GPU 调试分组、帧捕获与实时资源列表
 
