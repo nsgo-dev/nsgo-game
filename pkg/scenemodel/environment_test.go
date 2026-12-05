@@ -76,6 +76,23 @@ func makeTinyHDRBytes() []byte {
 	return buf.Bytes()
 }
 
+func TestEnvironmentResolvesSSAO(t *testing.T) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Environment: &sceneformat.EnvironmentDoc{
+		SSAO: &sceneformat.SSAODoc{Radius: 1.1, Intensity: 2.25, Samples: 8},
+	}}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !built.Environment.HasSSAO {
+		t.Fatal("HasSSAO = false")
+	}
+	got := built.Environment.SSAO
+	if got.Radius != 1.1 || got.Intensity != 2.25 || got.SampleCount != 8 {
+		t.Fatalf("SSAO = %+v", got)
+	}
+}
+
 func TestBuildAndRenderLightsSkyFogTonemapAndCamera(t *testing.T) {
 	doc := &sceneformat.SceneDoc{
 		Version: sceneformat.CurrentVersion,
