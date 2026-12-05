@@ -1,1 +1,0 @@
-- scenemodel now builds and controls deterministic `particles3d` emitters with start, stop, step, and seek APIs.
