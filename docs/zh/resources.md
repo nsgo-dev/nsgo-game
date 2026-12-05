@@ -407,7 +407,7 @@ w.WatchResources(lib, func(path string, err error) {
 
 ### 3D 材质贴图与模式
 
-材质资源支持可选的 `normalMap`、`ormMap`（或单独的 `metallicMap` 与 `roughnessMap`）、`emissiveMap`、`alpha`、`cull`、`depth`、`uv`、`filter`、`repeat`、`vertexColors`、`shading` 与 `toon` 字段。纹理路径必须相对于项目根目录，并在 `resource.Parse` 时校验。`scenemodel` 会把各类贴图、`filter`、`repeat`、`uv.scale`、`uv.offset`、`unlit` 与 `shading: unlit` 映射到它构建的材质上（见 [scenemodel](scenemodel.md)）：`scenemodel.Renderer` 会采样 `ormMap`、`metallicMap` 与 `roughnessMap`（合成为一张金属度-粗糙度贴图）以及 `emissiveMap`，尚不采样 `normalMap`；`ormMap` 不能与 `metallicMap` 或 `roughnessMap` 同时使用，`resource.Parse` 会拒绝这种组合。其余字段（包括 `uv.triplanar` 与 `shading: toon`）以及标量字段 `transmission` 与 `ior` 会被校验，但目前还不会被绘制。`alpha.mode` 支持 `opaque`、`cutout`、`hash` 和 `blend`，`shading` 支持 `pbr`、`unlit` 和 `toon`。
+材质资源支持可选的 `normalMap`、`ormMap`（或单独的 `metallicMap` 与 `roughnessMap`）、`emissiveMap`、`alpha`、`cull`、`depth`、`uv`、`filter`、`repeat`、`vertexColors`、`shading` 与 `toon` 字段。纹理路径必须相对于项目根目录，并在 `resource.Parse` 时校验。`scenemodel` 会把各类贴图、`filter`、`repeat`、`uv.scale`、`uv.offset`、`unlit` 与 `shading: unlit` 映射到它构建的材质上（见 [scenemodel](scenemodel.md)）：`scenemodel.Renderer` 会采样 `ormMap`、`metallicMap` 与 `roughnessMap`（合成为一张金属度-粗糙度贴图）以及 `emissiveMap`，尚不采样 `normalMap`；金属度-粗糙度的值会乘以 `metallic` 与 `roughness`，因此要让 `metallicMap` 或 `ormMap` 生效需设置 `metallic`（通常为 `1`）；`ormMap` 不能与 `metallicMap` 或 `roughnessMap` 同时使用，`resource.Parse` 会拒绝这种组合。其余字段（包括 `uv.triplanar` 与 `shading: toon`）以及标量字段 `transmission` 与 `ior` 会被校验，但目前还不会被绘制。`alpha.mode` 支持 `opaque`、`cutout`、`hash` 和 `blend`，`shading` 支持 `pbr`、`unlit` 和 `toon`。
 
 ## 插件资源类型
 
