@@ -74,3 +74,34 @@ layers:
 		t.Fatal("changing light bake mode did not change hash")
 	}
 }
+
+func TestLightmapSceneHashCoversMorphWeights(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: statue
+        model: models/statue.glb
+        lightmap:
+          static: true
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	plain := sceneformat.LightmapSceneHash(doc)
+
+	posed := doc.Clone()
+	posed.Layers[0].Objects[0].MorphWeights = map[string]float32{"smile": 1, "blink": 0.5}
+	h := sceneformat.LightmapSceneHash(posed)
+	if h == plain {
+		t.Fatal("setting morph weights on a static model did not change the hash")
+	}
+	if got := sceneformat.LightmapSceneHash(posed.Clone()); got != h {
+		t.Fatalf("hash with morph weights not deterministic: %q vs %q", got, h)
+	}
+	reposed := posed.Clone()
+	reposed.Layers[0].Objects[0].MorphWeights["smile"] = 0.25
+	if got := sceneformat.LightmapSceneHash(reposed); got == h {
+		t.Fatal("changing a morph weight on a static model did not change the hash")
+	}
+}

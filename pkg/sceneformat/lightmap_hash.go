@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"hash"
+	"maps"
 	"math"
+	"slices"
 )
 
 // LightmapSceneHash returns a deterministic SHA-256 digest ("sha256:<64 hex>") of every field
@@ -104,6 +106,14 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 			writeString(h, o.Model)
 			writeString(h, o.ModelNode)
 			writeString(h, o.ModelMesh)
+			// Only objects that set morph weights hash them, so the digest of every other scene stays as it was.
+			if len(o.MorphWeights) > 0 {
+				writeTag(h, "morph")
+				for _, key := range slices.Sorted(maps.Keys(o.MorphWeights)) {
+					writeString(h, key)
+					writeFloat32(h, o.MorphWeights[key])
+				}
+			}
 			writeString(h, o.Material)
 			writeString(h, o.GridMap)
 			if a := o.Array; a != nil {
