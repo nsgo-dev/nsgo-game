@@ -306,7 +306,7 @@ func moveProjectPaths(f *project.File, move func(*string)) {
 	f.EachPath(func(_ string, p *string) { move(p) })
 }
 
-// moveScenePaths applies move to every file path doc holds: the scene it inherits, its navigation mesh file, environment sky HDR, tilemap sources and tileset files, and the scenes, prefabs, materials, models, grid maps, particles, reflection probes, light probe grids, skeletal rigs, and component FieldScene/FieldResource fields of objects and overrides.
+// moveScenePaths applies move to every file path doc holds: the scene it inherits, its navigation mesh file, environment sky HDR, tilemap sources and tileset files, and the scenes, prefabs, materials, models, grid maps, particles, 3D particles, reflection probes, light probe grids, skeletal rigs, and component FieldScene/FieldResource fields of objects and overrides.
 func moveScenePaths(doc *sceneformat.SceneDoc, reg *sceneformat.ComponentRegistry, move func(*string)) {
 	if doc == nil {
 		return
@@ -345,6 +345,9 @@ func moveScenePaths(doc *sceneformat.SceneDoc, reg *sceneformat.ComponentRegistr
 			move(&o.Terrain)
 			if o.Particles != nil {
 				move(&o.Particles.File)
+			}
+			if o.Particles3D != nil {
+				move(&o.Particles3D.File)
 			}
 			if o.ReflectionProbe != nil {
 				move(&o.ReflectionProbe.Cubemap)
@@ -402,7 +405,7 @@ func moveComponentPaths(comps map[string]any, reg *sceneformat.ComponentRegistry
 	}
 }
 
-// moveOverrides applies move to the prefab, material, model, gridMap, particles, reflectionProbe, lightProbeGrid, skeletal rig, and component FieldScene/FieldResource paths of every override in ovs.
+// moveOverrides applies move to the prefab, material, model, gridMap, particles, particles3d, reflectionProbe, lightProbeGrid, skeletal rig, and component FieldScene/FieldResource paths of every override in ovs.
 func moveOverrides(ovs map[string]sceneformat.ObjectOverride, reg *sceneformat.ComponentRegistry, move func(*string)) {
 	for id, ov := range ovs {
 		for _, p := range []**string{&ov.Prefab, &ov.Material, &ov.Model, &ov.GridMap, &ov.Terrain} {
@@ -416,6 +419,11 @@ func moveOverrides(ovs map[string]sceneformat.ObjectOverride, reg *sceneformat.C
 			cp := *ov.Particles
 			move(&cp.File)
 			ov.Particles = &cp
+		}
+		if ov.Particles3D != nil {
+			cp := *ov.Particles3D
+			move(&cp.File)
+			ov.Particles3D = &cp
 		}
 		if ov.ReflectionProbe != nil {
 			cp := ov.ReflectionProbe.Clone()
