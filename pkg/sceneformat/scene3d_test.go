@@ -926,3 +926,30 @@ func TestCSGTubeValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestSSAORefusesValuesOutsideTheRendererRange(t *testing.T) {
+	for name, tc := range map[string]struct{ data, path string }{
+		"few samples":  {"version: 4\nenvironment: {ssao: {samples: 2}}\n", "environment.ssao.samples"},
+		"many samples": {"version: 4\nenvironment: {ssao: {samples: 17}}\n", "environment.ssao.samples"},
+		"intensity":    {"version: 4\nenvironment: {ssao: {intensity: 5}}\n", "environment.ssao.intensity"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := sceneformat.Parse([]byte(tc.data))
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) {
+				t.Fatalf("Parse error = %v, want a FieldError", err)
+			}
+			if got := strings.Join(fe.Path, "."); got != tc.path {
+				t.Fatalf("FieldError path = %s, want %s (%v)", got, tc.path, err)
+			}
+		})
+	}
+	for _, data := range []string{
+		"version: 4\nenvironment: {ssao: {samples: 4, intensity: 4}}\n",
+		"version: 4\nenvironment: {ssao: {samples: 16, intensity: 0}}\n",
+	} {
+		if _, err := sceneformat.Parse([]byte(data)); err != nil {
+			t.Errorf("Parse(%q) = %v, want the boundary accepted", data, err)
+		}
+	}
+}
