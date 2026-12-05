@@ -1323,3 +1323,134 @@ tracks:
 	}
 
 }
+
+func TestAnimationClipRetimingRejectedOnOtherKinds(t *testing.T) {
+	ensureFieldErrorKindRegistered(t)
+	head := "version: 2\nkind: timeline\nlength: 2s\ntracks:\n"
+	for name, track := range map[string]string{
+		"control": "  - kind: control\n    clips:\n      - {start: 0s, duration: 1s, cutscene: child.cutscene.yaml, clipOffset: 1s}\n",
+		"ik":      "  - kind: ik\n    upper: hip\n    lower: knee\n    end: ankle\n    clips:\n      - {start: 0s, duration: 1s, target: goal, clipOffset: 1s}\n",
+		"aim":     "  - kind: aim\n    target: turret\n    clips:\n      - {start: 0s, duration: 1s, target: ship, clipOffset: 1s}\n",
+		"custom":  "  - kind: testfield.player\n    clips:\n      - {start: 0s, duration: 1s, clipOffset: 1s}\n",
+	} {
+		if _, err := cutscene.Parse([]byte(head + track)); err == nil || !strings.Contains(err.Error(), "uses fields belonging to") {
+			t.Errorf("%s clip with clipOffset: err=%v, want foreign field refusal", name, err)
+		}
+	}
+}
+
+func TestAnimationClipRetimingRoundTrip(t *testing.T) {
+	src := `version: 2
+kind: timeline
+length: 4s
+tracks:
+  - kind: animation
+    target: knight
+    clips:
+      - start: 0s
+        duration: 4s
+        animation: anims/linear.anim.yaml
+        speed: 0.5
+        clipOffset: 250ms
+        loop: true
+`
+	c, err := cutscene.Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cutscene.Encode(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := cutscene.Parse(out)
+	if err != nil {
+		t.Fatalf("re-parse encoded cutscene: %v\n%s", err, out)
+	}
+	cl := c2.Tracks[0].Clips[0]
+	if cl.Speed == nil || *cl.Speed != 0.5 || time.Duration(cl.ClipOffset) != 250*time.Millisecond || !cl.Loop {
+		t.Fatalf("round trip clip = speed %v clipOffset %v loop %v\n%s", cl.Speed, time.Duration(cl.ClipOffset), cl.Loop, out)
+	}
+	out2, err := cutscene.Encode(c2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out, out2) {
+		t.Fatalf("second encode differs:\n%s\nvs\n%s", out, out2)
+	}
+}
+
+func TestAnimationClipRetimingSpeedValidation(t *testing.T) {
+	base := "version: 2\nkind: timeline\nlength: 2s\ntracks:\n  - kind: animation\n    target: knight\n    clips:\n      - {start: 0s, duration: 2s, animation: a.anim.yaml, speed: %s}\n"
+	for _, v := range []string{"0", "-1"} {
+		_, err := cutscene.Parse([]byte(fmt.Sprintf(base, v)))
+		var le *loaderr.Error
+		if err == nil || !errors.As(err, &le) || le.Field != "tracks[0].clips[0].speed" || !strings.Contains(err.Error(), "speed must be positive") {
+			t.Errorf("speed %s: err=%v, want positive speed refusal at tracks[0].clips[0].speed", v, err)
+		}
+	}
+}
+
+func retimedAnimFS(t *testing.T, loop bool) fstest.MapFS {
+	t.Helper()
+	anim := &resource.Animation{
+		Header: resource.NewHeader(resource.KindAnimation), Length: 1, Loop: loop,
+		Tracks: []resource.Track{
+			{Property: "x", Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 1, Value: 100}}},
+			{Property: "sprite.frame", Frames: []resource.FrameKey{{Time: 0, Frame: "a"}, {Time: 0.5, Frame: "b"}}},
+		},
+	}
+	data, err := resource.Encode(anim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fstest.MapFS{"anims/linear.anim.yaml": {Data: data}}
+}
+
+func TestAnimationClipRetimingHoldPastEnd(t *testing.T) {
+	doc := makeSceneForTracks()
+	c := cutscene.Cutscene{Version: 2, Kind: cutscene.KindTimeline, Length: 4 * cutscene.Duration(time.Second), Tracks: []cutscene.Track{{Kind: cutscene.TrackAnimation, Target: "knight", Clips: []cutscene.Clip{{Start: 0, Duration: cutscene.Duration(time.Second), Animation: "anims/linear.anim.yaml", Speed: f32Ptr(0.5), ClipOffset: cutscene.Duration(100 * time.Millisecond), Hold: true}}}}}
+	tp, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: doc, FS: retimedAnimFS(t, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	knight := &doc.Layers[0].Objects[0]
+	tp.Seek(3 * time.Second)
+	// Held at local = duration: 0.1 + 1 * 0.5 = 0.6 resource seconds.
+	if math.Abs(float64(knight.X-60)) > 1e-3 || knight.Sprite.Frame != "b" {
+		t.Fatalf("held x=%v frame=%q, want 60 and b", knight.X, knight.Sprite.Frame)
+	}
+}
+
+// Seek(t) must leave the scene exactly as Play followed by stepped Update reaching t, for times before, inside, between and after retimed clips with eases and a frame track.
+func TestAnimationClipRetimingSeekMatchesStepping(t *testing.T) {
+	for _, resLoop := range []bool{false, true} {
+		clips := []cutscene.Clip{
+			{Start: cutscene.Duration(500 * time.Millisecond), Duration: cutscene.Duration(1500 * time.Millisecond), Animation: "anims/linear.anim.yaml", Speed: f32Ptr(1.7), ClipOffset: cutscene.Duration(300 * time.Millisecond), EaseIn: cutscene.Duration(400 * time.Millisecond), EaseOut: cutscene.Duration(300 * time.Millisecond)},
+			{Start: cutscene.Duration(2500 * time.Millisecond), Duration: cutscene.Duration(2 * time.Second), Animation: "anims/linear.anim.yaml", Speed: f32Ptr(0.35), ClipOffset: cutscene.Duration(900 * time.Millisecond), Loop: true, EaseIn: cutscene.Duration(200 * time.Millisecond)},
+		}
+		c := cutscene.Cutscene{Version: 2, Kind: cutscene.KindTimeline, Length: 6 * cutscene.Duration(time.Second), Tracks: []cutscene.Track{{Kind: cutscene.TrackAnimation, Target: "knight", Clips: clips}}}
+		const step = 1000 * time.Second / 60
+		for _, at := range []time.Duration{200 * time.Millisecond, 700 * time.Millisecond, 1400 * time.Millisecond, 2200 * time.Millisecond, 3 * time.Second, 4400 * time.Millisecond, 5500 * time.Millisecond} {
+			at = at / step * step
+			seekDoc := makeSceneForTracks()
+			seeker, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: seekDoc, FS: retimedAnimFS(t, resLoop)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seeker.Seek(at)
+			stepDoc := makeSceneForTracks()
+			stepper, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: stepDoc, FS: retimedAnimFS(t, resLoop)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stepper.Play()
+			for e := time.Duration(0); e < at; e += step {
+				stepper.Update(step)
+			}
+			got, want := seekDoc.Layers[0].Objects[0], stepDoc.Layers[0].Objects[0]
+			if math.Float32bits(got.X) != math.Float32bits(want.X) || got.Sprite.Frame != want.Sprite.Frame {
+				t.Errorf("resource loop=%v at=%v: Seek x=%v frame=%q, stepped x=%v frame=%q", resLoop, at, got.X, got.Sprite.Frame, want.X, want.Sprite.Frame)
+			}
+		}
+	}
+}
