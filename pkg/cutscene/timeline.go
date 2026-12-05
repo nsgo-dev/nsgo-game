@@ -128,6 +128,7 @@ type TimelinePlayer struct {
 	customClips      []*customClipRuntime
 	ikTracks         []ikTrackRuntime
 	aimTracks        []aimTrackRuntime
+	splineIKTracks   []splineIKTrackRuntime
 	touchedOrder     []string
 
 	// Live playback state.
@@ -638,6 +639,7 @@ func (p *TimelinePlayer) applyPose(at time.Duration, notify, fromSeek bool) {
 		// Restore base snapshots for objects and nodes touched by animation, activation or ik tracks before actors and animations write over them.
 		p.restoreIKJoints()
 		p.restoreAimTracks()
+		p.restoreSplineIKJoints()
 		for _, id := range p.touchedOrder {
 			p.restoreObjectSnapshot(id)
 			if snap := p.initObjects[id]; snap != nil && snap.touchedByAnimation {
