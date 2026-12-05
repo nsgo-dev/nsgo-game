@@ -150,6 +150,7 @@ Clip easing is `linear` (the default), `easeIn`, `easeOut`, `easeInOut` or `hold
 | `aim` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID), `clips` | Exactly one of `target` and `targetPos`, optional `offset`, `axis: full|yaw`, `easeIn`, `easeOut`, `easing`; turns the object's local -Z axis toward the target. |
 | `splineik` (3D, scene v4+) | `id`, `name`, `kind`, `chain` (two or more scene object IDs, root first, each the child of the one before), `clips` | `path` (`Path3D` scene object ID), optional `distance`, `toDistance` (arc lengths in scene units), `easeIn`, `easeOut`, `easing`. See Spline IK tracks (3D) below. |
 | `ragdoll` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID at the root of the ragdoll), `clips` | Optional `velocity` (`[x, y, z]` initial linear velocity in m/s), `easeIn`, `easeOut`, `easing`, `hold`. Format only for now; see below. |
+| `copy` (3D, reserved) | `id`, `name`, `kind`, `target` (the scene object it constrains), `clips` | `target` (the source scene object), at least one of `location`, `rotation`, `scale` (axes such as `xz`), optional `mix: replace|add`, `offset`, `influence`, `easeIn`, `easeOut`, `easing`. The format is defined and checked; `TimelinePlayer` does not evaluate it yet. See Copy tracks (3D) below. |
 | `<namespace>.<name>` | `id`, `name`, `kind`, optional `target`, `clips` | Registered via `cutscene.RegisterTrackKind(spec)`; clip parameters live under `custom:` (deterministic key order) with optional `easeIn`, `easeOut`, `easing` and `hold`. |
 
 An `aim` track turns a scene object's local -Z axis toward a moving scene object or world point on every `Update` and `Seek`. `axis: yaw` turns only around +Y, preserving pitch and roll. Aim tracks require 3D scene objects and reject the object itself or a descendant as a target.
@@ -280,6 +281,32 @@ A `kind: splineik` track lays a chain of scene objects of any length along a `Pa
 - The solve writes the root's local position and the local rotation of every joint but the tip, which keeps its own rotation; each rotation is the smallest turn that lays its bone along the path. They are reset to their values at `NewTimelinePlayer` at the start of every frame, so `Seek(t)` gives the same pose as stepping to `t` and `Reset` restores the chain, as for `ik` tracks. The track is solved after actor, animation, activation, aim and `ik` tracks, in file order, and before camera tracks, so a chain ancestor that an actor track moves in the same frame is followed.
 - The path is read once, at its pose when `NewTimelinePlayer` runs, as for `dolly` and `move3d`; its points' `tilt` does not roll the chain. Every joint but the tip must scale every axis alike; ancestors may have any scale, though a non-uniformly scaled ancestor stretches the bones away from the path.
 - `splineik` tracks are 3D only. `Parse` refuses a `chain` of fewer than two objects or with a blank or repeated entry, `chain` on other track kinds, `target`, `upper`, `lower` or `end` on a `splineik` track, a clip without `path`, a non-finite `distance` or `toDistance`, `distance` or `toDistance` on other track kinds, and any field of another track kind on a clip, such as `offset`. `NewTimelinePlayer` and `game check` refuse a chain object the scene does not have, a joint that is not the direct child of the one before, a joint other than the tip with non-uniform scale, and a `path` that is not a `Path3D` object, at `tracks[i].chain[k]` and `tracks[i].clips[j].path`.
+
+### Copy tracks (3D)
+
+A `kind: copy` track makes one scene object copy another's world location, rotation or scale on the axes each clip lists, like Blender's Copy Location, Copy Rotation and Copy Scale constraints: a lantern riding a cart, a shadow blob following a character on X and Z only. The track's `target` is the object it constrains; each clip's `target` is the source whose world transform it copies.
+
+```yaml
+- id: lamp_rides_cart
+  kind: copy
+  target: lamp              # the object being constrained
+  clips:
+    - id: ride
+      start: 1s
+      duration: 3s
+      target: cart          # source object whose world transform is copied
+      location: xz          # axes to copy; omitted = channel not copied
+      rotation: "y"         # quote y, which YAML 1.1 tools read as a boolean
+      mix: replace          # "replace" (default) or "add"
+      offset: [0, 0, 0.5]   # optional world offset, applied on the listed location axes
+      influence: 1          # optional constant weight in (0, 1], default 1
+      easeIn: 500ms         # optional blend, as on animation and ik clips
+      easeOut: 500ms
+```
+
+- The format is reserved: `Parse`, `Encode` and the JSON Schema accept it, but `NewTimelinePlayer` does not evaluate copy tracks yet and refuses a cutscene that has one, with the field path of the track's `kind`, instead of playing it without the constraint; `game check` reports such a cutscene for the same reason.
+- `location`, `rotation` and `scale` each hold distinct letters from `xyz` in any order, or are omitted; `rotation` uses the scene's `rotX`/`rotY`/`rotZ` convention. At least one of the three is required.
+- `copy` tracks are 3D only, like `move3d` and `ik`. `Parse` refuses a track without `target`, and a clip without `target`, with the track's own object as `target`, without a channel, with a repeated or unknown axis letter, an unknown `mix`, an `influence` outside (0, 1] or not finite, `offset` without `location`, `hold`, or a field of another track kind. The copy fields are refused on clips of every other track kind.
 
 ### Signal markers, activation, animation, control and custom tracks
 
