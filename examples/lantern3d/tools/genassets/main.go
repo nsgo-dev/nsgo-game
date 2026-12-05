@@ -18,7 +18,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/nsgo-dev/game/pkg/ktx2"
 )
@@ -821,9 +820,6 @@ func buildLanternShrineGLB() ([]byte, error) {
 }
 
 func defaultAssetsDir() string {
-	if _, file, _, ok := runtime.Caller(0); ok {
-		return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "assets"))
-	}
 	return filepath.Join("examples", "lantern3d", "assets")
 }
 
