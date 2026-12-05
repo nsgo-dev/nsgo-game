@@ -350,6 +350,17 @@ func TestMaterialFromFile(t *testing.T) {
 	if m != want {
 		t.Fatalf("MaterialFromFile = %+v, want %+v", m, want)
 	}
+
+	cut := float32(0.25)
+	if m := scenemodel.MaterialFromFile(&resource.Material{Alpha: resource.AlphaSettings{Mode: "cutout", Cutoff: &cut}}); m.AlphaMode != render3d.AlphaMask || m.AlphaCutoff != cut {
+		t.Fatalf("cutout = %+v", m)
+	}
+	if m := scenemodel.MaterialFromFile(&resource.Material{Alpha: resource.AlphaSettings{Mode: "blend"}}); m.AlphaMode != render3d.AlphaBlend {
+		t.Fatalf("blend = %+v", m)
+	}
+	if m := scenemodel.MaterialFromFile(&resource.Material{Opacity: &op, Alpha: resource.AlphaSettings{Mode: "opaque"}}); m.AlphaMode != render3d.AlphaOpaque {
+		t.Fatalf("opaque = %+v", m)
+	}
 	if m := scenemodel.MaterialFromFile(&resource.Material{}); m.AlphaMode != render3d.AlphaOpaque || m.Roughness != 1 || m.BaseColor.W != 1 {
 		t.Fatalf("empty material file = %+v, want opaque white, fully rough", m)
 	}
