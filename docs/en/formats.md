@@ -2180,6 +2180,7 @@ tracks:
         offset: [0, 1.2, 0]
         fov: 55
         path: cam_path
+        # orient: tangent follows the Path3D frame and its point tilt
   - id: hero
     kind: actor
     target: hero

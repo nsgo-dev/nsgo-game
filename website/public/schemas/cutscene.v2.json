@@ -373,6 +373,15 @@
           "description": "Path names a Path3D scene object ID followed by a 3D camera \"dolly\" clip, a 3D actor \"move3d\" clip or a \"splineik\" clip.",
           "type": "string"
         },
+        "orient": {
+          "description": "Orient selects how a path-following move3d or dolly clip aligns its rotation. Empty defaults to yaw for move3d and level for dolly.",
+          "type": "string",
+          "enum": [
+            "yaw",
+            "level",
+            "tangent"
+          ]
+        },
         "radius": {
           "description": "Radius is the orbit distance (positive) around the target or lookAt center for a 3D camera \"orbit\" clip.",
           "type": "number",

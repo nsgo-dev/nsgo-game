@@ -149,3 +149,75 @@ tracks:
 		t.Fatalf("doc after Reset = rot (%v, %v, %v) scale (%v, %v, %v), want the authored values", seekObj.RotX, seekObj.RotY, seekObj.RotZ, seekObj.ScaleX, seekObj.ScaleY, seekObj.ScaleZ)
 	}
 }
+
+func TestTimeline3DPathOrientModes(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{
+			{ID: "path", Path3D: &sceneformat.Path3DDoc{Points: []sceneformat.Path3DPoint{
+				{P: [3]float32{-2, 0, 0}, Out: [3]float32{2, 2, 0}, Tilt: 0},
+				{P: [3]float32{2, 2, 0}, In: [3]float32{-2, 2, 0}, Tilt: 45},
+			}}},
+			{ID: "actor", Mesh: "box"},
+		}}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parse := func(orient string) *cutscene.TimelinePlayer {
+		c := cutscene.Cutscene{Version: cutscene.CurrentVersion, Kind: cutscene.KindTimeline, Length: cutscene.Duration(2 * time.Second), Tracks: []cutscene.Track{{Kind: cutscene.TrackActor, Target: "actor", Clips: []cutscene.Clip{{Start: 0, Duration: cutscene.Duration(2 * time.Second), Action: cutscene.ActionMove3D, Path: "path", Orient: orient}}}}}
+		p, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	level := parse("level")
+	level.Seek(time.Second)
+	levelForward := built.Objects["actor"].Local.Rot.RotateVec3(math3d.Vec3Forward()).Norm()
+	if levelForward.Y < 0.2 {
+		t.Fatalf("level orientation did not follow climb: forward=%v", levelForward)
+	}
+	tangent := parse("tangent")
+	tangent.Seek(time.Second)
+	tangentForward := built.Objects["actor"].Local.Rot.RotateVec3(math3d.Vec3Forward()).Norm()
+	if tangentForward.Y < 0.2 {
+		t.Fatalf("tangent orientation did not follow climb: forward=%v", tangentForward)
+	}
+}
+
+func TestParsePathOrientValidation(t *testing.T) {
+	cases := map[string]string{
+		"unknown": `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: actor
+    target: hero
+    clips:
+      - {start: 0s, duration: 1s, action: move3d, path: p, orient: nope}`,
+		"without path": `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: actor
+    target: hero
+    clips:
+      - {start: 0s, duration: 1s, action: move3d, toPos: [1, 0, 0], orient: level}`,
+		"dolly target": `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: camera
+    clips:
+      - {start: 0s, duration: 1s, action: dolly, path: p, target: hero, orient: tangent}`,
+	}
+	for name, text := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := cutscene.Parse([]byte(text)); err == nil {
+				t.Fatal("Parse accepted invalid orient")
+			}
+		})
+	}
+}

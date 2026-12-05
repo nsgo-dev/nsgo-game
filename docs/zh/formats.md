@@ -2180,6 +2180,7 @@ tracks:
         offset: [0, 1.2, 0]
         fov: 55
         path: cam_path
+        # orient: tangent 跟随 Path3D 框架和路径点倾斜
   - id: hero
     kind: actor
     target: hero
