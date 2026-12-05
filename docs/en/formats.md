@@ -2180,7 +2180,6 @@ tracks:
         offset: [0, 1.2, 0]
         fov: 55
         path: cam_path
-        # orient: tangent follows the Path3D frame and its point tilt
   - id: hero
     kind: actor
     target: hero
@@ -2201,6 +2200,8 @@ tracks:
         state: idle
         crossfade: 200ms
 ```
+
+For a path-following 3D actor, `move3d` accepts `orient: yaw|level|tangent`; `yaw` is the default, `level` follows the full 3D tangent with world up, and `tangent` follows the rotation-minimizing frame and point tilt. A `dolly` clip accepts `orient: level|tangent`, with `level` as the default.
 
 <!-- format: rooms -->
 ### Room map
