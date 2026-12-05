@@ -918,3 +918,50 @@ tracks:
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
 	}
 }
+
+func TestCheckCutsceneAnimationClipOffsetPastLength(t *testing.T) {
+	const anim = `type: animation
+version: 1
+length: 1
+tracks:
+  - property: x
+    keys:
+      - {time: 0, value: 0}
+      - {time: 1, value: 100}
+`
+	const cs = `version: 2
+kind: timeline
+scene: scenes/level_01.scene.yaml
+length: 4s
+tracks:
+  - kind: animation
+    target: knight
+    clips:
+      - start: 0s
+        duration: 2s
+        animation: anims/wave.anim.yaml
+        clipOffset: 1s
+      - start: 2s
+        duration: 2s
+        animation: anims/wave.anim.yaml
+        clipOffset: 1500ms
+`
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                    {Data: []byte("name: test\n")},
+		"scenes/level_01.scene.yaml":   {Data: []byte(testCutsceneScene)},
+		"anims/wave.anim.yaml":         {Data: []byte(anim)},
+		"cutscenes/main.cutscene.yaml": {Data: []byte(cs)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{`cutscenes/main.cutscene.yaml:16: cutscene animation "anims/wave.anim.yaml": clipOffset 1.5s exceeds animation length 1s`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}

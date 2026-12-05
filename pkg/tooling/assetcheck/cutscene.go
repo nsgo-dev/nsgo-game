@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -188,11 +189,16 @@ func (c *checker) checkCutscene(p string) {
 						anim, perr := resource.ParseAs[*resource.Animation](raw)
 						if perr != nil {
 							c.problem(p, line, "cutscene animation %q: %v", cl.Animation, perr)
-						} else if sInfo != nil {
-							for _, atr := range anim.Tracks {
-								if atr.Target != "" {
-									if _, exists := sInfo.objects[atr.Target]; !exists {
-										c.problem(p, line, "cutscene animation %q target %q: scene %q has no object %q", cl.Animation, atr.Target, doc.Scene, atr.Target)
+						} else {
+							if offset := time.Duration(cl.ClipOffset); offset.Seconds() > float64(anim.Length) {
+								c.problem(p, lineAt("tracks", tIdx, "clips", strconv.Itoa(ci), "clipOffset"), "cutscene animation %q: clipOffset %v exceeds animation length %gs", cl.Animation, offset, anim.Length)
+							}
+							if sInfo != nil {
+								for _, atr := range anim.Tracks {
+									if atr.Target != "" {
+										if _, exists := sInfo.objects[atr.Target]; !exists {
+											c.problem(p, line, "cutscene animation %q target %q: scene %q has no object %q", cl.Animation, atr.Target, doc.Scene, atr.Target)
+										}
 									}
 								}
 							}
