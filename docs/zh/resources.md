@@ -42,6 +42,7 @@ roughness: 0.9
 | `name` | | 可选的显示名称。 |
 | `baseColor` | 白色 | CSS 颜色。 |
 | `texture` | | 从项目根目录起、以斜杠分隔的图片路径。 |
+| `procedural` | | 按规格生成、而不是从图片读取的基础色纹理（见[程序化纹理](#程序化纹理)）。不能与 `texture` 或 `shader` 同时设置。 |
 | `opacity` | `1` | 与使用该材质绘制的内容的 alpha 相乘，取值 `0` 到 `1`。 |
 | `blend` | `sourceOver` | 驼峰形式的画布合成操作，例如 `multiply`、`screen` 或 `lighter`（见 `resource.BlendModes`）。 |
 | `metallic` | `0` | PBR 金属度，取值 `0` 到 `1`。 |
@@ -403,7 +404,34 @@ w.WatchResources(lib, func(path string, err error) {
 
 ### 着色器材质
 
-将 `shader` 设置为项目相对的 `.wgsl` 或 `.kage` 文件，并使用 `params.float`、`params.vec2`、`params.vec3`、`params.vec4`、`params.color` 与 `params.texture` 提供类型化 uniform 值。着色器材质不能设置内置表面字段（`texture`、`metallic`、`roughness`、`transmission`、`ior`、`emissive`、`unlit`、各类贴图、`vertexColors`、`shading` 与 `toon`），`params` 也必须与 `shader` 一起使用。每个参数名（即 uniform 名）只能出现在一个映射中，数值必须是有限数，映射按键名排序写出。目前还没有流程会根据材质文件绘制着色器材质：`scenemodel` 尚不会把它绑定到 `render3d.CustomMaterial`。
+将 `shader` 设置为项目相对的 `.wgsl` 或 `.kage` 文件，并使用 `params.float`、`params.vec2`、`params.vec3`、`params.vec4`、`params.color` 与 `params.texture` 提供类型化 uniform 值。着色器材质不能设置内置表面字段（`texture`、`procedural`、`metallic`、`roughness`、`transmission`、`ior`、`emissive`、`unlit`、各类贴图、`vertexColors`、`shading` 与 `toon`），`params` 也必须与 `shader` 一起使用。每个参数名（即 uniform 名）只能出现在一个映射中，数值必须是有限数，映射按键名排序写出。目前还没有流程会根据材质文件绘制着色器材质：`scenemodel` 尚不会把它绑定到 `render3d.CustomMaterial`。
+
+### 程序化纹理
+
+`procedural` 直接在材质文件里描述材质的基础色纹理，所以棋盘格地面、渐变背景或带噪点的石墙都不需要图片。`scenemodel` 在构建场景时生成它，并像文件纹理一样按材质的 `filter`、`repeat` 与 `uv` 采样。
+
+```yaml
+type: material
+version: 1
+name: Floor
+roughness: 0.8
+procedural:
+  kind: checker
+  scale: 8
+  colors: ['#d8d8d8', '#3a3a3a']
+```
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `kind` | | `checker`、`gradient` 或 `noise`。 |
+| `size` | `256` | 宽和高的像素数，`16` 到 `2048` 之间的 2 的幂。 |
+| `scale` | checker 为 `8`，noise 为 `4` | checker：每边的格子数，必须是能整除 `size` 的整数。noise：整张纹理上的基础频率，大于 `0`。gradient 不接受 scale。 |
+| `colors` | | sRGB 的 CSS 颜色。checker 恰好两个；gradient 和 noise 为两到八个色标，沿色带均匀分布。 |
+| `seed` | `0` | 仅 noise：选择图案。 |
+| `octaves` | `4` | 仅 noise：噪声层数，`1` 到 `8`。 |
+| `direction` | `horizontal` | 仅 gradient：`horizontal`、`vertical` 或 `radial`（从中心向外）。 |
+
+gradient 和 noise 在线性光中混合相邻色标，alpha 按原值混合。noise 是由 `random.NewNoise(seed)` 生成的分形 simplex 噪声，并处理成跨纹理边缘连续重复，所以 `repeat: true` 时看不到接缝。同一规格在所有平台上生成逐字节相同的像素（`proctex.Generate`），填入默认值后规格相同的材质共享同一张纹理。
 
 ### 3D 材质贴图与模式
 

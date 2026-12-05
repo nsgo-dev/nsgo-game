@@ -42,6 +42,7 @@ roughness: 0.9
 | `name` | | Optional display name. |
 | `baseColor` | white | A CSS color. |
 | `texture` | | A slash-separated image path from the project root. |
+| `procedural` | | A base color texture generated from a spec instead of read from an image (see [Procedural textures](#procedural-textures)). It cannot be combined with `texture` or `shader`. |
 | `opacity` | `1` | Multiplies the alpha of what draws with the material, from `0` to `1`. |
 | `blend` | `sourceOver` | A canvas composite operation in camel case, such as `multiply`, `screen` or `lighter` (`resource.BlendModes`). |
 | `metallic` | `0` | PBR metalness, from `0` to `1`. |
@@ -403,7 +404,34 @@ In release builds (`-tags release`) `WatchResources` does nothing.
 
 ### Shader materials
 
-Set `shader` to a project-relative `.wgsl` or `.kage` file and use `params.float`, `params.vec2`, `params.vec3`, `params.vec4`, `params.color` and `params.texture` for typed uniform values. A shader material cannot set the built-in surface fields (`texture`, `metallic`, `roughness`, `transmission`, `ior`, `emissive`, `unlit`, the texture maps, `vertexColors`, `shading` and `toon`), and `params` requires `shader`. Each parameter name, which is the uniform's, appears in one map only, numbers must be finite, and maps are written in sorted key order. Nothing draws a shader material from a material file yet: `scenemodel` does not bind it to a `render3d.CustomMaterial`.
+Set `shader` to a project-relative `.wgsl` or `.kage` file and use `params.float`, `params.vec2`, `params.vec3`, `params.vec4`, `params.color` and `params.texture` for typed uniform values. A shader material cannot set the built-in surface fields (`texture`, `procedural`, `metallic`, `roughness`, `transmission`, `ior`, `emissive`, `unlit`, the texture maps, `vertexColors`, `shading` and `toon`), and `params` requires `shader`. Each parameter name, which is the uniform's, appears in one map only, numbers must be finite, and maps are written in sorted key order. Nothing draws a shader material from a material file yet: `scenemodel` does not bind it to a `render3d.CustomMaterial`.
+
+### Procedural textures
+
+`procedural` describes the material's base color texture in the file itself, so a checker floor, a gradient backdrop or a noisy stone wall needs no image. `scenemodel` generates it while it builds the scene and samples it like a file texture, with the material's `filter`, `repeat` and `uv`.
+
+```yaml
+type: material
+version: 1
+name: Floor
+roughness: 0.8
+procedural:
+  kind: checker
+  scale: 8
+  colors: ['#d8d8d8', '#3a3a3a']
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `kind` | | `checker`, `gradient` or `noise`. |
+| `size` | `256` | Width and height in pixels, a power of two from `16` through `2048`. |
+| `scale` | `8` for checker, `4` for noise | Checker: cells per side, a whole number that divides `size`. Noise: the base frequency across the texture, above `0`. Gradient takes no scale. |
+| `colors` | | CSS colors in sRGB. Checker takes exactly two; gradient and noise take two through eight stops, spaced evenly along the ramp. |
+| `seed` | `0` | Noise only: selects the pattern. |
+| `octaves` | `4` | Noise only: the number of noise layers, `1` through `8`. |
+| `direction` | `horizontal` | Gradient only: `horizontal`, `vertical` or `radial` (from the center outwards). |
+
+Gradient and noise blend neighboring stops in linear light; alpha blends as written. Noise is fractal simplex noise from `random.NewNoise(seed)`, made to repeat across the texture's edges, so `repeat: true` shows no seam. The same spec gives byte-identical pixels on every platform (`proctex.Generate`), and materials whose specs are the same once defaults are filled in share one texture.
 
 ### 3D material maps and modes
 
