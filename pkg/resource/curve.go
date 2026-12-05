@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/random"
@@ -680,6 +681,18 @@ type TrackNoise struct {
 	Frequency float32 `yaml:"frequency"`
 	Seed      uint64  `yaml:"seed,omitempty"`
 	Octaves   int     `yaml:"octaves,omitempty"`
+
+	// gen caches the generator built from Seed so sampling does not rebuild its permutation tables. The generator is immutable, so concurrent samplers that race to fill it store equivalent values, and a cached generator whose seed no longer matches Seed is rebuilt.
+	gen atomic.Pointer[random.Noise]
+}
+
+func (n *TrackNoise) generator() *random.Noise {
+	if g := n.gen.Load(); g != nil && g.Seed() == n.Seed {
+		return g
+	}
+	g := random.NewNoise(n.Seed)
+	n.gen.Store(g)
+	return g
 }
 
 func (n *TrackNoise) sample(t float32) float32 {
@@ -690,7 +703,7 @@ func (n *TrackNoise) sample(t float32) float32 {
 	if octaves <= 0 {
 		octaves = 1
 	}
-	noise := random.NewNoise(n.Seed)
+	noise := n.generator()
 	return n.Amplitude * float32(noise.FBM2D(float64(t)*float64(n.Frequency), 0, random.FractalConfig{Octaves: octaves, Frequency: 1, Lacunarity: 2, Persistence: 0.5}))
 }
 
