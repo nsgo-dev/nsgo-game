@@ -1,3 +1,3 @@
 ### Added
 
-- `scenemodel`: scene objects can load OBJ and STL models, converting them to the existing glTF document path for rendering, checking and navigation.
+- `scenemodel`: scene objects can load OBJ (with MTL colors and textures) and STL models, converted to glTF on load (`gltf.LoadModelFS`) for rendering, `game check`, navmesh baking and mesh colliders. (#3275)
