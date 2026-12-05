@@ -2,6 +2,7 @@ package cutscene_test
 
 import (
 	"errors"
+	"image"
 	"math"
 	"slices"
 	"strings"
@@ -10,10 +11,14 @@ import (
 
 	"github.com/nsgo-dev/game/internal/loaderrtest"
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // tailPoints are the Path3D points of tailRigDoc's curve, a bend rising from the origin and turning towards +X.
@@ -387,5 +392,87 @@ tracks:
 	}
 	if string(out) != doc {
 		t.Fatalf("round trip changed the file:\n%s\nwant:\n%s", out, doc)
+	}
+}
+
+// TestTimelineSplineIKGolden renders #3262's repro through scenemodel.Renderer on the software GPU, with the chain laid along the curve at 0s and slid 0.8 along it at 2s, and compares the frames against testdata/golden/splineik_laid.png and splineik_slid.png. UPDATE_GOLDEN=1 rewrites the references.
+func TestTimelineSplineIKGolden(t *testing.T) {
+	const (
+		width  = 160
+		height = 100
+	)
+	doc := tailRigDoc()
+	// Small beads under each joint show where it is without the joints' own meshes overlapping, and body's box would hide the root.
+	doc.Layers[0].Objects[1].Mesh = ""
+	for o := &doc.Layers[0].Objects[1].Children[0]; ; {
+		o.Mesh = ""
+		s := float32(0.15)
+		bead := sceneformat.ObjectDoc{ID: o.ID + "_bead", Mesh: "sphere", ScaleX: &s, ScaleY: &s, ScaleZ: &s}
+		hasNext := len(o.Children) > 0
+		o.Children = append(o.Children, bead)
+		if !hasNext {
+			break
+		}
+		o = &o.Children[0]
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	c, err := cutscene.Parse([]byte(tailCutscene + `  - kind: camera
+    clips:
+      - {start: 0s, duration: 2s, action: shot, pos: [0.9, 0.8, 3.2], lookAt: [0.9, 0.8, 0], fov: 50}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: built, Renderer: r, Aspect: float32(width) / float32(height)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lights := render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.45, Y: 0.55, Z: 0.72}, Intensity: 0.35},
+		Directional: []render3d.DirectionalLight{{
+			Direction: math3d.Vec3{X: -0.5, Y: -0.9, Z: -0.6}.Norm(),
+			Color:     math3d.Vec3{X: 1, Y: 0.96, Z: 0.9},
+			Intensity: 2.0,
+		}},
+	}
+	for _, shot := range []struct {
+		name string
+		at   time.Duration
+	}{{"splineik_laid", 0}, {"splineik_slid", 2 * time.Second}} {
+		tl.Seek(shot.at)
+		cam, ok := tl.Camera3D()
+		if !ok {
+			t.Fatal("Camera3D returned false")
+		}
+		if _, err := r.Prepare(&cam, lights); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		enc := sr.Device().BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			Label:            "splineik.golden",
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x1e293b)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		sr.Device().Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		src := sr.Image()
+		img := image.NewRGBA(src.Bounds())
+		copy(img.Pix, src.Pix)
+		assertGolden3D(t, gametest.GoldenPath("", shot.name), img)
 	}
 }
