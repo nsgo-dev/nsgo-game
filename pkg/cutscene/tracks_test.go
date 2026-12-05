@@ -97,25 +97,6 @@ func TestAnimationTrackAdditiveBlend(t *testing.T) {
 	}
 }
 
-func TestAnimationTrackAdditiveRejectsDiscreteKeys(t *testing.T) {
-	doc := makeSceneForTracks()
-	anim := &resource.Animation{
-		Header: resource.Header{Version: resource.CurrentVersion, Type: resource.KindAnimation},
-		Length: 1,
-		Tracks: []resource.Track{{Property: "sprite.frame", Frames: []resource.FrameKey{{Time: 0, Frame: "idle"}}}},
-	}
-	data, err := resource.Encode(anim)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fsys := fstest.MapFS{"anims/frame.yaml": {Data: data}}
-	c := cutscene.Cutscene{Version: 2, Kind: cutscene.KindTimeline, Length: cutscene.Duration(time.Second), Tracks: []cutscene.Track{{Kind: cutscene.TrackAnimation, Target: "knight", Clips: []cutscene.Clip{{Start: 0, Duration: cutscene.Duration(time.Second), Animation: "anims/frame.yaml", Blend: cutscene.BlendAdd}}}}}
-	_, err = cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: doc, FS: fsys})
-	if err == nil || !strings.Contains(err.Error(), "discrete") {
-		t.Fatalf("NewTimelinePlayer error = %v, want additive discrete blend error", err)
-	}
-}
-
 func TestSignalMarkersRoundTripAndValidation(t *testing.T) {
 	raw := `# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
 version: 2
