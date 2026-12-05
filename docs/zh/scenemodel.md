@@ -95,6 +95,8 @@ if err != nil {
 
 glTF 材质的所有贴图都保留在部件的 `Material` 中：`BaseColorTexture`、`MetallicRoughnessTexture`、带 `NormalScale` 的 `NormalTexture`、带 `OcclusionStrength` 的 `OcclusionTexture` 以及 `EmissiveTexture`，每个都是共享的 `*Texture`（基础色和自发光为 sRGB，其余为线性数据）。`Renderer` 目前只采样基础色贴图；游戏自己的渲染器可以直接上传其余贴图，无需重新解析模型。网格 UV 只应用基础色贴图的 UV 集和变换。
 
+设置了 `shader` 的[材质文件](resources.md#着色器材质)会把该路径保留在部件的 `Material.Shader` 中，把类型化的 `params` 保留在 `Material.ShaderParams` 中；其他材质的 `ShaderParams` 为 nil。`Renderer` 目前还不会绘制着色器材质：它既不把它们绑定到 `render3d.CustomMaterial`，也不编译着色器，因此这类部件按内置表面绘制。游戏自己的渲染器可以读取这两个字段。
+
 ## 绘制
 
 `Built.AppendDrawItems` 为每个可见且启用的节点的每个部件追加一个 `render3d.DrawItem`，带有节点的世界矩阵、部件的世界包围盒，以及它的网格、材质和管线 ID，供游戏自己的 `render3d.Queue` 使用。`Built.Part` 把条目的 ID 映射回它的 drawable 和部件。
