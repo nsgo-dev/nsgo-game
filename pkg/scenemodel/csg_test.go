@@ -5,6 +5,7 @@ import (
 	"image"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -441,5 +442,72 @@ func TestCSGTubeBuildBakeAndCache(t *testing.T) {
 	}
 	if tris == 0 || len(glb) == 0 {
 		t.Fatalf("BakeCSG returned empty output: tris=%d bytes=%d", tris, len(glb))
+	}
+}
+
+// TestCSGTubeGoldenRender renders issue #3205's pipe as a tube and as the equivalent 24-point polygon sweep: the tube's radial normals shade it round, and the polygon's per-edge normals leave it faceted.
+func TestCSGTubeGoldenRender(t *testing.T) {
+	var ring strings.Builder
+	for k := range 24 {
+		a := float64(k) * math.Pi / 12
+		if k > 0 {
+			ring.WriteString(", ")
+		}
+		fmt.Fprintf(&ring, "[%.6f, %.6f]", 0.15*math.Cos(a), 0.15*math.Sin(a))
+	}
+	polygonYAML := strings.Replace(csgTubeYAML(0.15, 24, 0.5), "shape: tube\n", "shape: polygon\n          mode: path\n          points: ["+ring.String()+"]\n", 1)
+	polygonYAML = strings.Replace(polygonYAML, "          radius: 0.15\n          segments: 24\n", "", 1)
+	for _, tc := range []struct{ name, yaml string }{
+		{"csg_tube", csgTubeYAML(0.15, 24, 0.5)},
+		{"csg_tube_polygon_sweep", polygonYAML},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := sceneformat.Parse([]byte(tc.yaml))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			built, err := scenemodel.Build(doc, scene3d.NewNode("root"), csgTestAssets())
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			sr := gpu.NewSoftwareRenderer(renderWidth, renderHeight, gpu.FormatDepth24Plus)
+			t.Cleanup(sr.Close)
+			dev := sr.Device()
+			r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: tc.name})
+			if err != nil {
+				t.Fatalf("NewRenderer: %v", err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: -0.9, Y: 1.1, Z: 1.4}, math3d.DegToRad(45), float32(renderWidth)/renderHeight, 0.1, 30)
+			cam.LookAt(math3d.Vec3{X: -0.9, Y: 0.55, Z: -0.3}, math3d.Vec3Up())
+			lights := render3d.LightRig{
+				Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.3, Y: 0.32, Z: 0.38}, Intensity: 1},
+				Directional: []render3d.DirectionalLight{{
+					Direction: math3d.Vec3{X: -0.5, Y: -0.6, Z: -0.6},
+					Color:     math3d.Vec3{X: 1, Y: 0.96, Z: 0.9},
+					Intensity: 1.4,
+				}},
+			}
+			if _, err := r.Prepare(cam, lights); err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			enc := dev.BeginEncoder()
+			pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+				Label:            tc.name,
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(clearHex)}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+			r.Draw(pass)
+			pass.End()
+			dev.Submit(enc.Finish())
+			sr.WaitIdle()
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("software renderer: %v", err)
+			}
+			src := sr.Image()
+			img := image.NewRGBA(src.Bounds())
+			copy(img.Pix, src.Pix)
+			assertReference(t, gametest.GoldenPath("", tc.name), img)
+		})
 	}
 }
