@@ -439,6 +439,11 @@ func (d *Director) effectiveDimension() Dimension {
 	return Dim3D
 }
 
+// ImpulseScale returns the factor Director impulses are multiplied by: ImpulseGain (1 when 0, 0 when negative) times ReducedMotionImpulseScale while reduced motion is active. Other impulse sources, such as cutscene shake clips, use it to honor the same accessibility settings.
+func (d *Director) ImpulseScale() float64 {
+	return d.impulseMotionScale()
+}
+
 func (d *Director) impulseMotionScale() float64 {
 	gain := float64(1)
 	if d.ImpulseGain < 0 || !isFinite32(d.ImpulseGain) {
