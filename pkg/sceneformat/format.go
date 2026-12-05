@@ -968,21 +968,37 @@ type DecalDoc struct {
 	Layers int `yaml:"layers,omitempty" schema:"minimum=0"`
 }
 
-// FurDoc describes deterministic static fur or hair strands rooted on an object mesh.
+// FurDoc scatters static fur or hair strands over the surface of the object's mesh or model (ObjectDoc.Fur), seeded so the same file always gives the same strands. Version 2. The scene format records it; Build does not create strands from it yet.
 type FurDoc struct {
-	Version         int     `yaml:"version" schema:"required,enum=2"`
-	Count           int     `yaml:"count" schema:"required,minimum=1,maximum=200000"`
-	Seed            uint64  `yaml:"seed,omitempty"`
-	Length          float32 `yaml:"length" schema:"required,exclusiveMinimum=0"`
+	// Count is how many strands to scatter, from 1 to MaxFurCount. Required.
+	Count int `yaml:"count" schema:"required,minimum=1,maximum=200000"`
+	// Seed seeds the scatter; the same seed gives the same strands. Defaults to 0.
+	Seed uint64 `yaml:"seed,omitempty"`
+	// Length is a strand's length in meters, greater than 0. Required.
+	Length float32 `yaml:"length" schema:"required,exclusiveMinimum=0"`
+	// LengthVariation, from 0 to 1, is the largest fraction by which a strand is randomly shortened.
 	LengthVariation float32 `yaml:"lengthVariation,omitempty" schema:"minimum=0,maximum=1"`
-	RootWidth       float32 `yaml:"rootWidth,omitempty" schema:"minimum=0"`
-	TipWidth        float32 `yaml:"tipWidth,omitempty" schema:"minimum=0"`
-	RootColor       string  `yaml:"rootColor,omitempty"`
-	TipColor        string  `yaml:"tipColor,omitempty"`
-	Segments        int     `yaml:"segments,omitempty" schema:"minimum=1,maximum=16"`
-	Droop           float32 `yaml:"droop,omitempty" schema:"minimum=0,maximum=1"`
-	NormalJitter    float32 `yaml:"normalJitter,omitempty" schema:"minimum=0,maximum=1"`
+	// RootWidth is a strand's width at its root in meters, 0 or more.
+	RootWidth float32 `yaml:"rootWidth,omitempty" schema:"minimum=0"`
+	// TipWidth is a strand's width at its tip in meters, 0 or more. Defaults to 0, a pointed tip.
+	TipWidth float32 `yaml:"tipWidth,omitempty" schema:"minimum=0"`
+	// RootColor is the sRGB color at a strand's root, "#rrggbb" or "#rrggbbaa"; the color is interpolated linearly to TipColor along the strand.
+	RootColor string `yaml:"rootColor,omitempty"`
+	// TipColor is the sRGB color at a strand's tip, "#rrggbb" or "#rrggbbaa".
+	TipColor string `yaml:"tipColor,omitempty"`
+	// Segments is how many segments make up a strand, from 1 to MaxFurSegments. Omitted, it defaults to 4.
+	Segments int `yaml:"segments,omitempty" schema:"minimum=1,maximum=16"`
+	// Droop, from 0 to 1, bends each strand toward the object's local -Y as a parabola along its length.
+	Droop float32 `yaml:"droop,omitempty" schema:"minimum=0,maximum=1"`
+	// NormalJitter, from 0 to 1, tilts each strand randomly away from the surface normal.
+	NormalJitter float32 `yaml:"normalJitter,omitempty" schema:"minimum=0,maximum=1"`
 }
+
+// MaxFurCount is the largest FurDoc.Count Validate accepts.
+const MaxFurCount = 200000
+
+// MaxFurSegments is the largest FurDoc.Segments Validate accepts.
+const MaxFurSegments = 16
 
 // Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver and exposes its CPU emitter on Built.Emitters3D.
 type Particles3DRef struct {
@@ -1208,7 +1224,7 @@ type ObjectDoc struct {
 	Lightmap *LightmapDoc `yaml:"lightmap,omitempty"`
 	// Decal optionally projects a texture from this object onto nearby geometry.
 	Decal *DecalDoc `yaml:"decal,omitempty"`
-	// Fur optionally adds deterministic static strands to this object.
+	// Fur optionally scatters static strands over this object's mesh or model. Version 2.
 	Fur *FurDoc `yaml:"fur,omitempty"`
 	// Particles3D optionally attaches a 3D particle emitter resource to this object.
 	Particles3D *Particles3DRef `yaml:"particles3d,omitempty"`
@@ -1361,6 +1377,8 @@ type ObjectOverride struct {
 	Lightmap *LightmapDoc `yaml:"lightmap,omitempty"`
 	// Decal replaces the decal the object projects.
 	Decal *DecalDoc `yaml:"decal,omitempty"`
+	// Fur replaces the strands scattered over the object's mesh or model.
+	Fur *FurDoc `yaml:"fur,omitempty"`
 	// Particles3D replaces the 3D particle emitter attached to the object.
 	Particles3D *Particles3DRef `yaml:"particles3d,omitempty"`
 	// Label3D replaces the world-space text the object draws.
@@ -2086,6 +2104,9 @@ func validateObjects(version int, path []string, layer, parent string, parentWor
 			}
 			if o.Occluder != nil {
 				return fieldErr(at(op, "occluder"), "sceneformat: %s: occluder needs version 2, not %d", where, version)
+			}
+			if o.Fur != nil {
+				return fieldErr(at(op, "fur"), "sceneformat: %s: fur needs version 2, not %d", where, version)
 			}
 		}
 		if version < 4 && (o.ModelLights || o.ModelLightIntensity != nil) {
@@ -3012,6 +3033,44 @@ func validateSkins(doc *SceneDoc, ids map[string]struct{}) error {
 	return nil
 }
 
+// validateFur checks the fields of f at path p.
+func validateFur(p []string, where string, f *FurDoc) error {
+	if f.Count < 1 || f.Count > MaxFurCount {
+		return fieldErr(at(p, "count"), "sceneformat: %s fur count %d must be in [1, %d]", where, f.Count, MaxFurCount)
+	}
+	if !isFinite(f.Length) || f.Length <= 0 {
+		return fieldErr(at(p, "length"), "sceneformat: %s fur length %v must be finite and positive", where, f.Length)
+	}
+	for _, u := range []struct {
+		name string
+		v    float32
+	}{{"lengthVariation", f.LengthVariation}, {"droop", f.Droop}, {"normalJitter", f.NormalJitter}} {
+		if !isFinite(u.v) || u.v < 0 || u.v > 1 {
+			return fieldErr(at(p, u.name), "sceneformat: %s fur %s %v must be in [0, 1]", where, u.name, u.v)
+		}
+	}
+	if !isFinite(f.RootWidth) || f.RootWidth < 0 {
+		return fieldErr(at(p, "rootWidth"), "sceneformat: %s fur rootWidth %v must be finite and non-negative", where, f.RootWidth)
+	}
+	if !isFinite(f.TipWidth) || f.TipWidth < 0 {
+		return fieldErr(at(p, "tipWidth"), "sceneformat: %s fur tipWidth %v must be finite and non-negative", where, f.TipWidth)
+	}
+	if f.RootColor != "" {
+		if _, err := parseHexColor(f.RootColor); err != nil {
+			return fieldErr(at(p, "rootColor"), "sceneformat: %s fur rootColor %w", where, err)
+		}
+	}
+	if f.TipColor != "" {
+		if _, err := parseHexColor(f.TipColor); err != nil {
+			return fieldErr(at(p, "tipColor"), "sceneformat: %s fur tipColor %w", where, err)
+		}
+	}
+	if f.Segments < 0 || f.Segments > MaxFurSegments {
+		return fieldErr(at(p, "segments"), "sceneformat: %s fur segments %d must be in [1, %d], or 0 for the default", where, f.Segments, MaxFurSegments)
+	}
+	return nil
+}
+
 func validateScene3DAttachments(path []string, where string, o *ObjectDoc) error {
 	if d := o.Decal; d != nil {
 		if d.Texture == "" || !validFilePath(d.Texture) {
@@ -3030,6 +3089,11 @@ func validateScene3DAttachments(path []string, where string, o *ObjectDoc) error
 		}
 		if d.Layers < 0 {
 			return fieldErr(at(path, "decal", "layers"), "sceneformat: %s decal layers %d must be a non-negative bit mask", where, d.Layers)
+		}
+	}
+	if f := o.Fur; f != nil {
+		if err := validateFur(at(path, "fur"), where, f); err != nil {
+			return err
 		}
 	}
 	if p := o.Particles3D; p != nil {
@@ -3302,7 +3366,7 @@ func CheckObjectModel(o *ObjectDoc) error {
 	return checkModelRefs(nil, where, o)
 }
 
-// checkModelRefs checks that o's ModelNode, ModelMesh, ModelLights, ModelLightIntensity and model-mode Occluder refer to geometry o has, which an override may set alone on an object of another file and so is only checked on a whole object.
+// checkModelRefs checks that o's ModelNode, ModelMesh, ModelLights, ModelLightIntensity, model-mode Occluder and Fur refer to geometry o has, which an override may set alone on an object of another file and so is only checked on a whole object.
 func checkModelRefs(p []string, where string, o *ObjectDoc) error {
 	if o.Model == "" {
 		switch {
@@ -3329,6 +3393,9 @@ func checkModelRefs(p []string, where string, o *ObjectDoc) error {
 	}
 	if o.Skin != nil && o.Mesh == "" && o.CSG == nil {
 		return fieldErr(at(p, "skin"), "sceneformat: %s skin requires mesh or csg", where)
+	}
+	if o.Fur != nil && o.Mesh == "" && o.Model == "" {
+		return fieldErr(at(p, "fur"), "sceneformat: %s fur requires mesh or model", where)
 	}
 	return nil
 }

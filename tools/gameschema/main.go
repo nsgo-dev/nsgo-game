@@ -100,7 +100,7 @@ type format struct {
 }
 
 // sceneV2Fields names the Go fields of the scene document types that scene format version 2 added; the version 1 schema leaves them out, since Validate refuses them in a version 1 document.
-var sceneV2Fields = map[string]bool{"Inherits": true, "LayerOverrides": true, "Overrides": true, "ParameterValues": true, "Scene": true, "Model": true, "ModelNode": true, "ModelMesh": true, "GridMap": true, "Occluder": true, "Particles": true, "Level": true, "TilesetFile": true, "TileLayers": true}
+var sceneV2Fields = map[string]bool{"Inherits": true, "LayerOverrides": true, "Overrides": true, "ParameterValues": true, "Scene": true, "Model": true, "ModelNode": true, "ModelMesh": true, "GridMap": true, "Occluder": true, "Particles": true, "Level": true, "TilesetFile": true, "TileLayers": true, "Fur": true}
 
 // sceneV3Fields names the Go fields of the scene document types that scene format version 3 added; the version 1 and version 2 schemas leave them out, since Validate refuses them in older versions. TilemapDoc.OffsetX and TilemapDoc.OffsetY are also version 3, stripped per-definition below so CameraFollowDoc.OffsetX/OffsetY stay available in v1 and v2.
 var sceneV3Fields = map[string]bool{"ParallaxX": true, "ParallaxY": true, "RepeatX": true, "RepeatY": true, "RepeatWidth": true, "RepeatHeight": true}

@@ -1239,6 +1239,80 @@
       },
       "additionalProperties": false
     },
+    "FurDoc": {
+      "description": "FurDoc scatters static fur or hair strands over the surface of the object's mesh or model (ObjectDoc.Fur), seeded so the same file always gives the same strands. Version 2. The scene format records it; Build does not create strands from it yet.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "description": "Count is how many strands to scatter, from 1 to MaxFurCount. Required.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200000
+        },
+        "seed": {
+          "description": "Seed seeds the scatter; the same seed gives the same strands. Defaults to 0.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "length": {
+          "description": "Length is a strand's length in meters, greater than 0. Required.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "lengthVariation": {
+          "description": "LengthVariation, from 0 to 1, is the largest fraction by which a strand is randomly shortened.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "rootWidth": {
+          "description": "RootWidth is a strand's width at its root in meters, 0 or more.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "tipWidth": {
+          "description": "TipWidth is a strand's width at its tip in meters, 0 or more. Defaults to 0, a pointed tip.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "rootColor": {
+          "description": "RootColor is the sRGB color at a strand's root, \"#rrggbb\" or \"#rrggbbaa\"; the color is interpolated linearly to TipColor along the strand.",
+          "type": "string"
+        },
+        "tipColor": {
+          "description": "TipColor is the sRGB color at a strand's tip, \"#rrggbb\" or \"#rrggbbaa\".",
+          "type": "string"
+        },
+        "segments": {
+          "description": "Segments is how many segments make up a strand, from 1 to MaxFurSegments. Omitted, it defaults to 4.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "droop": {
+          "description": "Droop, from 0 to 1, bends each strand toward the object's local -Y as a parabola along its length.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "normalJitter": {
+          "description": "NormalJitter, from 0 to 1, tilts each strand randomly away from the surface normal.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "count",
+        "length"
+      ],
+      "additionalProperties": false
+    },
     "Joint3DComponent": {
       "description": "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, or sixDof).",
       "type": "object",
@@ -2800,6 +2874,14 @@
             }
           ]
         },
+        "fur": {
+          "description": "Fur optionally scatters static strands over this object's mesh or model. Version 2.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FurDoc"
+            }
+          ]
+        },
         "particles3d": {
           "description": "Particles3D optionally attaches a 3D particle emitter resource to this object.",
           "allOf": [
@@ -3379,6 +3461,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/DecalDoc"
+            }
+          ]
+        },
+        "fur": {
+          "description": "Fur replaces the strands scattered over the object's mesh or model.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FurDoc"
             }
           ]
         },

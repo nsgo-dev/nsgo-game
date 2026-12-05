@@ -732,6 +732,7 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	if ov.Decal != nil {
 		o.Decal = cloneScene3D(ov.Decal)
 	}
+	setPointer(&o.Fur, ov.Fur)
 	if ov.Particles3D != nil {
 		o.Particles3D = cloneScene3D(ov.Particles3D)
 	}
@@ -973,6 +974,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.SoundZone = clonePtr(o.SoundZone)
 	out.Lightmap = clonePtr(o.Lightmap)
 	out.Decal = cloneScene3D(o.Decal)
+	out.Fur = clonePtr(o.Fur)
 	out.Particles3D = cloneScene3D(o.Particles3D)
 	out.Label3D = cloneScene3D(o.Label3D)
 	out.Sprite3D = cloneScene3D(o.Sprite3D)
@@ -1054,6 +1056,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.SoundZone = clonePtr(ov.SoundZone)
 		c.Lightmap = clonePtr(ov.Lightmap)
 		c.Decal = cloneScene3D(ov.Decal)
+		c.Fur = clonePtr(ov.Fur)
 		c.Particles3D = cloneScene3D(ov.Particles3D)
 		c.Label3D = cloneScene3D(ov.Label3D)
 		c.Sprite3D = cloneScene3D(ov.Sprite3D)
