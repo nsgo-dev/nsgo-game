@@ -1,0 +1,1 @@
+- Add deterministic seeded fractal noise modifiers to numeric animation tracks.

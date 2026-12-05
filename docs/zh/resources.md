@@ -136,6 +136,8 @@ clips:
     clip: anims/ember_burst.animation.yaml
 ```
 
+数值轨道可以添加 `noise`，其中 `amplitude` 和 `frequency` 必须为正数，还可设置 `seed` 以及 0 到 8 的 `octaves`。种子分形噪声偏移在 `ClipTime` 之后根据片段时间纯函数计算，因此任意顺序跳转帧都保持确定性。`octaves: 0` 表示一层。循环片段会在每次循环重复噪声，并且循环接缝处可能不连续。噪声只能用于数值 `keys` 轨道。
+
 `Animation.Sample(t, set)` 先把 `t` 循环或钳制到片段范围内（`ClipTime`），再以每条数值轨道的 target、property 和值调用 `set`；`Animation.SampleFrames(t, set)` 对离散帧轨道做同样处理（`Track.IsFrameTrack`、`Track.EvalFrame`）；`Animation.SampleColors(t, set)` 对颜色轨道做同样处理（`Track.IsColorTrack`、`Track.EvalColor`）。[animclip](animclip.md) 在场景对象上播放片段，并按已注册的组件类型检查其属性；[编辑器的动画面板](editor.md#动画编辑器)用于打关键帧和保存片段。
 
 ### theme

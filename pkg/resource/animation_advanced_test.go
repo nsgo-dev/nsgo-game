@@ -3,6 +3,7 @@ package resource_test
 import (
 	"bytes"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
@@ -230,5 +231,85 @@ func TestBezierIsValidForKeysButDoesNotEaseOnItsOwn(t *testing.T) {
 	}
 	if resource.Interp("nope").Eases() {
 		t.Fatal("unknown interp eases")
+	}
+}
+
+func TestAnimationTrackNoiseDeterministic(t *testing.T) {
+	a, err := resource.ParseAs[*resource.Animation]([]byte(`type: animation
+version: 1
+length: 4
+tracks:
+  - property: x
+    keys: [{time: 0, value: 1}, {time: 4, value: 2}]
+    noise: {amplitude: 0.2, frequency: 1.5, seed: 7, octaves: 3}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &a.Tracks[0]
+	for _, tm := range []float32{0, .1, .5, 1, 2, 3.5, 4, .5, .1} {
+		v := tr.Eval(tm)
+		var sampled float32
+		a.Sample(tm, func(_, _ string, value float32) { sampled = value })
+		if sampled != v {
+			t.Fatalf("Sample(%v)=%v, Eval=%v", tm, sampled, v)
+		}
+		base := float32(1) + (float32(2-1) * min(max(tm/4, 0), 1))
+		if d := v - base; d < -.200001 || d > .200001 {
+			t.Fatalf("noise offset %v outside amplitude", d)
+		}
+	}
+	zero, err := resource.ParseAs[*resource.Animation]([]byte(`type: animation
+version: 1
+length: 1
+tracks:
+  - property: x
+    keys: [{time: 0, value: 0}]
+    noise: {amplitude: 1, frequency: 1, seed: 3}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, err := resource.ParseAs[*resource.Animation]([]byte(`type: animation
+version: 1
+length: 1
+tracks:
+  - property: x
+    keys: [{time: 0, value: 0}]
+    noise: {amplitude: 1, frequency: 1, seed: 3, octaves: 1}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tm := range []float32{0, .2, .8} {
+		if got, want := zero.Tracks[0].Eval(tm), one.Tracks[0].Eval(tm); got != want {
+			t.Fatalf("octaves 0 at %v = %v, octaves 1 = %v", tm, got, want)
+		}
+	}
+}
+
+func TestAnimationTrackNoiseValidation(t *testing.T) {
+	for _, tc := range []struct{ name, field, noise string }{
+		{"amplitude", "amplitude", "amplitude: 0"},
+		{"frequency", "frequency", "amplitude: 1, frequency: .nan"},
+		{"octaves", "octaves", "amplitude: 1, frequency: 1, octaves: 9"},
+		{"frames", "noise", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			track := "property: x\n    keys: [{time: 0, value: 0}]\n    noise: {" + tc.noise + "}"
+			if tc.name == "frames" {
+				track = "property: sprite.frame\n    frames: [{time: 0, frame: idle}]\n    noise: {amplitude: 1, frequency: 1}"
+			}
+			raw := []byte("type: animation\nversion: 1\nlength: 1\ntracks:\n  - " + track + "\n")
+			_, err := resource.ParseAs[*resource.Animation](raw)
+			if err == nil || !strings.Contains(err.Error(), "tracks[0].noise"+func() string {
+				if tc.field == "noise" {
+					return ""
+				}
+				return "." + tc.field
+			}()) {
+				t.Fatalf("error = %v", err)
+			}
+		})
 	}
 }

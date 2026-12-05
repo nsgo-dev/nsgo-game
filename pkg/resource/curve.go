@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/game/pkg/random"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -657,6 +658,18 @@ type Event struct {
 	Args map[string]any `yaml:"args,omitempty"`
 }
 
+// TrackNoise adds deterministic seeded fractal noise to a numeric track's value.
+type TrackNoise struct {
+	// Amplitude is the maximum offset in the property's units.
+	Amplitude float32 `yaml:"amplitude"`
+	// Frequency is the noise coordinate rate in cycles per second.
+	Frequency float32 `yaml:"frequency"`
+	// Seed selects the deterministic noise pattern.
+	Seed uint64 `yaml:"seed,omitempty"`
+	// Octaves is the number of fractal layers. Zero selects one layer.
+	Octaves int `yaml:"octaves,omitempty"`
+}
+
 // Track keys one property of one target over an Animation's length: numeric values in Keys, discrete sprite frames in Frames, or RGBA colors in Colors.
 type Track struct {
 	// Target names the object the track drives, such as the ID of an object in a scene (animclip binds it that way); empty is the object the clip plays on.
@@ -669,6 +682,8 @@ type Track struct {
 	Frames []FrameKey `yaml:"frames,omitempty"`
 	// Colors are the track's color keys, with times from 0 to the clip's Length. A track sets one of Keys, Frames or Colors.
 	Colors []ColorKey `yaml:"colors,omitempty"`
+	// Noise adds seeded fractal noise to numeric key values.
+	Noise *TrackNoise `yaml:"noise,omitempty"`
 }
 
 // IsFrameTrack reports whether tr holds discrete sprite frame keys rather than numeric or color keys.
@@ -709,6 +724,21 @@ func (a *Animation) Validate() error {
 		}
 		seen[p] = struct{}{}
 		where := fmt.Sprintf("animation track %q %q", tr.Target, tr.Property)
+		if tr.Noise != nil {
+			n := tr.Noise
+			if len(tr.Keys) == 0 {
+				return loaderr.Errorf(tPath+".noise", "attach noise to a numeric track with at least one key", "resource: %s noise requires numeric keys", where)
+			}
+			if !isFinite(n.Amplitude) || n.Amplitude <= 0 {
+				return loaderr.Errorf(tPath+".noise.amplitude", "set amplitude to a finite positive value", "resource: %s noise amplitude %v must be finite and positive", where, n.Amplitude)
+			}
+			if !isFinite(n.Frequency) || n.Frequency <= 0 {
+				return loaderr.Errorf(tPath+".noise.frequency", "set frequency to a finite positive value", "resource: %s noise frequency %v must be finite and positive", where, n.Frequency)
+			}
+			if n.Octaves < 0 || n.Octaves > 8 {
+				return loaderr.Errorf(tPath+".noise.octaves", "set octaves to 0 through 8", "resource: %s noise octaves %d must be in [0, 8]", where, n.Octaves)
+			}
+		}
 		if len(tr.Keys) > 0 && len(tr.Frames) > 0 {
 			return loaderr.Errorf(tPath, "use either keys (numeric track) or frames (sprite frame track) on a track, not both", "resource: %s cannot have both keys and frames", where)
 		}
@@ -813,7 +843,7 @@ func (a *Animation) Sample(t float32, set func(target, property string, value fl
 		if len(tr.Keys) == 0 {
 			continue
 		}
-		set(tr.Target, tr.Property, evalKeys(tr.Keys, ct))
+		set(tr.Target, tr.Property, evalTrack(tr, ct))
 	}
 }
 
@@ -852,7 +882,24 @@ func (tr *Track) Eval(t float32) float32 {
 	if tr == nil {
 		return 0
 	}
-	return evalKeys(tr.Keys, t)
+	return evalTrack(tr, t)
+}
+
+func evalTrack(tr *Track, t float32) float32 {
+	value := evalKeys(tr.Keys, t)
+	if tr.Noise == nil {
+		return value
+	}
+	n := tr.Noise
+	octaves := n.Octaves
+	if octaves == 0 {
+		octaves = 1
+	}
+	noise := random.NewNoise(n.Seed)
+	offset := noise.FBM2D(float64(t)*float64(n.Frequency), 0, random.FractalConfig{
+		Octaves: octaves, Frequency: 1, Lacunarity: 2, Persistence: 0.5,
+	})
+	return value + n.Amplitude*float32(offset)
 }
 
 // EvalFrame returns the discrete frame track's frame name at clip time t, holding the first frame before it and stepping at each key's time without interpolation.

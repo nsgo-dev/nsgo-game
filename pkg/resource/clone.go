@@ -119,6 +119,8 @@ func cloneAnimation(a *Animation) *Animation {
 		for i, tr := range a.Tracks {
 			tr.Keys = slices.Clone(tr.Keys)
 			tr.Frames = slices.Clone(tr.Frames)
+			tr.Colors = slices.Clone(tr.Colors)
+			tr.Noise = clonePtr(tr.Noise)
 			out.Tracks[i] = tr
 		}
 	}

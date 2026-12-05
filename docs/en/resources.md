@@ -136,6 +136,8 @@ clips:
     clip: anims/ember_burst.animation.yaml
 ```
 
+A numeric track may add a `noise` block with positive `amplitude`, positive `frequency`, optional `seed`, and `octaves` from 0 to 8. The seeded fractal noise offset is evaluated as a pure function of clip time after `ClipTime`, so seeking frames in any order is deterministic. `octaves: 0` means one layer. Looping clips repeat the noise pattern at each loop and may have a discontinuity at the seam. Noise is valid only on numeric `keys` tracks.
+
 `Animation.Sample(t, set)` wraps or clamps `t` to the clip (`ClipTime`) and calls `set` with each numeric track's target, property and value; `Animation.SampleFrames(t, set)` does the same for discrete frame tracks (`Track.IsFrameTrack`, `Track.EvalFrame`); and `Animation.SampleColors(t, set)` does the same for color tracks (`Track.IsColorTrack`, `Track.EvalColor`). [animclip](animclip.md) plays a clip on scene objects, with its properties checked against the registered component types, and the [editor's animation panel](editor.md#animation-editor) keys and saves clips.
 
 ### theme

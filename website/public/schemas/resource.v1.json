@@ -722,6 +722,45 @@
               "items": {
                 "$ref": "#/definitions/ColorKey"
               }
+            },
+            "noise": {
+              "description": "Noise adds seeded fractal noise to numeric key values.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TrackNoise"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "TrackNoise": {
+          "description": "Track keys one property of one target over an Animation's length: numeric values in Keys, discrete sprite frames in Frames, or RGBA colors in Colors. TrackNoise adds deterministic seeded fractal noise to a numeric track's value.",
+          "type": "object",
+          "properties": {
+            "amplitude": {
+              "description": "Amplitude is the maximum offset in the property's units.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "frequency": {
+              "description": "Frequency is the noise coordinate rate in cycles per second.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "seed": {
+              "description": "Seed selects the deterministic noise pattern.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709552000
+            },
+            "octaves": {
+              "description": "Octaves is the number of fractal layers. Zero selects one layer.",
+              "type": "integer",
+              "minimum": -9223372036854776000,
+              "maximum": 9223372036854776000
             }
           },
           "additionalProperties": false
@@ -5301,6 +5340,45 @@
           "items": {
             "$ref": "#/definitions/ColorKey"
           }
+        },
+        "noise": {
+          "description": "Noise adds seeded fractal noise to numeric key values.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TrackNoise"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TrackNoise": {
+      "description": "Track keys one property of one target over an Animation's length: numeric values in Keys, discrete sprite frames in Frames, or RGBA colors in Colors. TrackNoise adds deterministic seeded fractal noise to a numeric track's value.",
+      "type": "object",
+      "properties": {
+        "amplitude": {
+          "description": "Amplitude is the maximum offset in the property's units.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "frequency": {
+          "description": "Frequency is the noise coordinate rate in cycles per second.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "seed": {
+          "description": "Seed selects the deterministic noise pattern.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "octaves": {
+          "description": "Octaves is the number of fractal layers. Zero selects one layer.",
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
         }
       },
       "additionalProperties": false
