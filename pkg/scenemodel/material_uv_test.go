@@ -198,8 +198,11 @@ func TestMaterialFromFileCarriesUVTransform(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := scenemodel.MaterialFromFile(&resource.Material{UV: tc.uv})
-			if m.UVTransform != tc.want || m.Triplanar != tc.tri {
+			if m.UVTransform != tc.want {
 				t.Errorf("UVTransform = %+v, want %+v", m.UVTransform, tc.want)
+			}
+			if m.Triplanar != tc.tri {
+				t.Errorf("Triplanar = %v, want %v", m.Triplanar, tc.tri)
 			}
 			if tc.uv.Scale == [2]float32{} && m.UVTransform.Normalized().Scale != [2]float32{1, 1} {
 				t.Errorf("unset scale normalizes to %v, want [1 1]", m.UVTransform.Normalized().Scale)
