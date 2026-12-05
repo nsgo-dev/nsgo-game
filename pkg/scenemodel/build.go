@@ -317,7 +317,7 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 		}
 	}
 	b.finalizeCSGColliders()
-	b.built.Meshes, b.built.Materials = len(b.meshIDs), len(b.matIDs)
+	b.built.Meshes, b.built.Materials = int(b.nextMeshID), len(b.matIDs)
 	return b.built, nil
 }
 
@@ -469,6 +469,7 @@ type builder struct {
 // object gives the object o, built at node n, its geometry, optional occluder, light and 3D camera.
 func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	startDrawables := len(b.built.Drawables)
+	startColliders := len(b.pendingCSGColliders)
 	if o.Light != nil {
 		b.built.Lights = append(b.built.Lights, &Light{Node: n, Object: o.ID, Doc: *o.Light.Clone()})
 	}
@@ -515,6 +516,9 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) e
 		if err := b.terrain(o, n); err != nil {
 			return err
 		}
+	}
+	if len(o.Deform) > 0 {
+		b.deformObject(o, startDrawables, startColliders)
 	}
 	shadow := shadowModeFromDoc(o.CastShadow)
 	visRange := visibilityRangeFromDoc(o.VisibilityRange)
