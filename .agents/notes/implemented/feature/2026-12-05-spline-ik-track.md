@@ -20,8 +20,8 @@ The player resolves the path once through `ensurePath3D`, whose `path3DCurve` ga
 
 ## Verification
 
-`go tool nsgo test ./pkg/cutscene ./pkg/tooling/assetcheck ./pkg/tooling/refs` covers the issue's repro chain lying on the path with rest bone lengths at several seek times, the slide from `distance` to `toDistance`, `Seek` matching stepping, `Reset`, blending from the unposed chain, an ancestor moved by an actor track, a scene document without nodes, every `Parse`, `NewTimelinePlayer` and `game check` refusal, byte-for-byte encode round trip, and `CutsceneObjects` listing the chain.
+`go tool nsgo test ./pkg/cutscene ./pkg/tooling/assetcheck ./pkg/tooling/refs` covers the issue's repro chain lying on the path with rest bone lengths at several seek times, the slide from `distance` to `toDistance`, `Seek` matching stepping, `Reset`, blending from the unposed chain, an ancestor moved by an actor track, a scene document without nodes, every `Parse`, `NewTimelinePlayer` and `game check` refusal, byte-for-byte encode round trip, `CutsceneObjects` listing the chain, and golden renders of the repro through `scenemodel.Renderer` on the software GPU at 0s (laid along the curve) and 2s (slid along it).
 
 ## Consequences
 
-Roll from Path3D `tilt`, a path that moves during playback, stretch-to-fit and glTF skeleton bones remain out of scope, as #3262 states. No golden render through `scenemodel.Renderer` was added; the player tests check drawn world positions instead.
+Roll from Path3D `tilt`, a path that moves during playback, stretch-to-fit and glTF skeleton bones remain out of scope, as #3262 states.
