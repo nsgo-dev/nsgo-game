@@ -96,6 +96,35 @@ type Polygon struct {
 	Joined bool
 }
 
+// Tube describes a round cross-section swept along a 3D curve.
+type Tube struct {
+	Path math3d.Curve3D
+	Radius float32
+	Segments int
+	Interval float32
+	Rotation PathRotation
+	Joined bool
+}
+
+// Build constructs a closed tube solid. Segments <= 0 uses the default round tessellation.
+func (t Tube) Build() (*Solid, error) {
+	if !isFinite32(t.Radius) || t.Radius <= 0 {
+		return nil, fmt.Errorf("%w: tube radius %v must be finite and positive", ErrInvalidInput, t.Radius)
+	}
+	seg := clampSegments(t.Segments, defaultRoundSegments)
+	pts := make([]math3d.Vec2, seg)
+	for i := range seg {
+		a := 2 * math.Pi * float64(i) / float64(seg)
+		pts[i] = math3d.Vec2{X: t.Radius * float32(math.Cos(a)), Y: t.Radius * float32(math.Sin(a))}
+	}
+	return Polygon{Points: pts, Mode: PolygonPath, Path: t.Path, Interval: t.Interval, Rotation: t.Rotation, Joined: t.Joined}.Build()
+}
+
+// Tube creates a round cross-section swept along curve.
+func TubeSolid(curve math3d.Curve3D, radius float32, segments int, interval float32, rotation PathRotation, joined bool) (*Solid, error) {
+	return Tube{Path: curve, Radius: radius, Segments: segments, Interval: interval, Rotation: rotation, Joined: joined}.Build()
+}
+
 // Build constructs a closed Solid from p.
 func (p Polygon) Build() (*Solid, error) {
 	pts, err := normalizePolygon(p.Points, p.Mode)

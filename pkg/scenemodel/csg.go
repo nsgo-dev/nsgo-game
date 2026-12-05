@@ -528,6 +528,12 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 			Rotation:    rot,
 			Joined:      c.Joined,
 		}.Build()
+	case "tube":
+		rot, err := csg.ParsePathRotation(c.Rotation)
+		if err != nil {
+			return nil, err
+		}
+		return csg.Tube{Path: prep.curves[o], Radius: c.Radius, Segments: c.Segments, Interval: c.Interval, Rotation: rot, Joined: c.Joined}.Build()
 	case "mesh":
 		return csg.FromMesh(prep.meshes[o], 0)
 	default:

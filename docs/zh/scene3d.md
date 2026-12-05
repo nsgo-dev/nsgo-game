@@ -231,3 +231,5 @@ dir3d.Step(16 * time.Millisecond)
 ![切换为竞技场群组取景前的 3D Orbit 相机画面](../screenshots/virtual-cameras/action3d-before.png)
 
 ![在 Confiner3D 约束下混合到竞技场 Group 相机的 3D Director 画面](../screenshots/virtual-cameras/action3d-after.png)
+
+`csg` 对象使用 `shape: tube` 可沿 `path3d` 对象扫掠圆形截面。设置 `radius`、可选的 `segments`（默认 24）、`interval`、`rotation` 和 `joined`；除非 joined，否则管道带端盖。非圆截面请使用 `shape: polygon` 与 `mode: path`。

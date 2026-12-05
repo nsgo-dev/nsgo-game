@@ -804,7 +804,7 @@ type CSGDoc struct {
 	// Op is how this node combines with the CSG siblings before it in its parent combiner: "union", "intersection" or "subtract", default "union", on a combiner and a primitive alike. It has no effect on a CSG node that is not inside a combiner, nor on the first CSG child of a combiner, which starts the result; game check reports a value other than "union" in either place.
 	Op string `yaml:"op,omitempty" schema:"enum=union|intersection|subtract"`
 	// Shape is the primitive's shape: "box", "sphere", "cylinder", "cone", "capsule", "plane", "torus", "polygon" or "mesh"; empty makes the node a combiner.
-	Shape string `yaml:"shape,omitempty" schema:"enum=box|sphere|cylinder|cone|capsule|plane|torus|polygon|mesh"`
+	Shape string `yaml:"shape,omitempty" schema:"enum=box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh"`
 	// Bevel is the radius a box's 12 edges and 8 corners are rounded with; 0 keeps the sharp box. It must be finite, non-negative and less than half of every size component, and is valid only on shape box.
 	Bevel float32 `yaml:"bevel,omitempty" schema:"minimum=0"`
 	// BevelSegments is the number of segments across each rounded edge of a box with a positive bevel; 0 uses 4, values above 8 are clamped to 8, and 1 gives a flat 45-degree chamfer. Valid only on shape box.
@@ -2515,6 +2515,19 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 	case "torus":
 		if c.Radius <= 0 || c.TubeRadius <= 0 || c.TubeRadius >= c.Radius {
 			return fieldErr(at(p, "csg"), "sceneformat: %s CSG torus requires 0 < tubeRadius < radius", where)
+		}
+	case "tube":
+		if c.Radius <= 0 {
+			return fieldErr(at(p, "csg", "radius"), "sceneformat: %s CSG tube requires a positive radius", where)
+		}
+		if c.Path == "" {
+			return fieldErr(at(p, "csg", "path"), "sceneformat: %s CSG tube requires a path object ID", where)
+		}
+		if len(c.Points) > 0 {
+			return fieldErr(at(p, "csg", "points"), "sceneformat: %s CSG tube does not accept points", where)
+		}
+		if c.Mode != "" {
+			return fieldErr(at(p, "csg", "mode"), "sceneformat: %s CSG tube does not accept mode", where)
 		}
 	case "polygon":
 		if len(c.Points) < 3 {

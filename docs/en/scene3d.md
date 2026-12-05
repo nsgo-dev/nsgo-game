@@ -231,3 +231,5 @@ dir3d.Step(16 * time.Millisecond)
 ![3D Orbit camera before switching to arena Group framing](../screenshots/virtual-cameras/action3d-before.png)
 
 ![3D Director blended to arena Group camera inside Confiner3D](../screenshots/virtual-cameras/action3d-after.png)
+
+A `csg` object with `shape: tube` sweeps a round section along a `path3d` object. Set `radius`, optional `segments` (24 by default), `interval`, `rotation`, and `joined`; the tube is capped unless joined. Use `shape: polygon`, `mode: path` for non-round profiles.
