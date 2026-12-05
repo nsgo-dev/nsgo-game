@@ -63,6 +63,22 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	}
 	return out_color;
 }
+
+fn decal_srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+	let lo = c / 12.92;
+	let hi = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+	return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs_main_linear(in: VertexOut) -> @location(0) vec4<f32> {
+	let tex = textureSample(albedo_tex, albedo_samp, in.uv);
+	let a = tex.a * in.color.a;
+	if (a <= 0.001) {
+		discard;
+	}
+	return vec4<f32>(decal_srgb_to_linear(tex.rgb) * decal_srgb_to_linear(in.color.rgb), a);
+}
 `
 
 // DecalVertexLayout returns the vertex buffer layout matching
@@ -92,6 +108,8 @@ type GPUDecalOptions struct {
 	ColorFormat gpu.TextureFormat
 	// SampleCount is the color/depth attachment sample count. Zero and one use single sampling.
 	SampleCount int
+	// LinearOutput draws with the fs_main_linear entry point of [DecalWGSL], which decodes the sRGB texture and tint to linear color for a floating-point HDR target that is tone mapped and sRGB-encoded later. False writes them unchanged, for a target that already holds display-encoded color.
+	LinearOutput bool
 	// CameraLayout is an optional bind group layout for @group(0) matching
 	// [DecalWGSL] (such as render3d.CameraBuffer.Layout()). When nil, the
 	// renderer owns its own camera uniform buffer updated via
@@ -282,6 +300,10 @@ func NewGPUDecalRenderer(cx *core.Scope, dev *gpu.Device, opts GPUDecalOptions) 
 	if opts.DoubleSided {
 		cull = gpu.CullNone
 	}
+	fragment := "fs_main"
+	if opts.LinearOutput {
+		fragment = "fs_main_linear"
+	}
 	colorFormat := opts.ColorFormat
 	if colorFormat == gpu.FormatUndefined {
 		colorFormat = dev.SurfaceFormat()
@@ -289,7 +311,7 @@ func NewGPUDecalRenderer(cx *core.Scope, dev *gpu.Device, opts GPUDecalOptions) 
 	desc := gpu.PipelineDesc{
 		Label:         label,
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
-		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: fragment},
 		Layouts:       []*gpu.BindGroupLayout{r.camLayout, r.texLayout},
 		VertexBuffers: []gpu.VertexBufferLayout{DecalVertexLayout()},
 		Primitive: gpu.PrimitiveState{
