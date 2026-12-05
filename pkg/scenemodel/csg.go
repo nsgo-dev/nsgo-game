@@ -364,7 +364,7 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 	writeStringHash(h, c.Mesh)
 
 	// Resolve and hash external Path3D curve in the shape's local space.
-	if c.Shape == "polygon" && c.Mode == "path" {
+	if (c.Shape == "polygon" && c.Mode == "path") || c.Shape == "tube" {
 		curve, err := b.resolveCSGPath(o, n, c.Path)
 		if err != nil {
 			return &csgError{rel: csgAt(rel, "csg", "path"), err: err}
@@ -520,6 +520,12 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 			Rotation:    rot,
 			Joined:      c.Joined,
 		}.Build()
+	case "tube":
+		rot, err := csg.ParsePathRotation(c.Rotation)
+		if err != nil {
+			return nil, err
+		}
+		return csg.Tube{Path: prep.curves[o], Radius: c.Radius, Segments: c.Segments, Interval: c.Interval, Rotation: rot, Joined: c.Joined}.Build()
 	case "mesh":
 		return csg.FromMesh(prep.meshes[o], 0)
 	default:
@@ -530,7 +536,7 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 func (b *builder) resolveCSGPath(o *sceneformat.ObjectDoc, shapeNode *scene3d.Node, pathID string) (*bezierPath3D, error) {
 	pathObj, ok := b.path3Ds[pathID]
 	if !ok || pathObj.Path3D == nil {
-		return nil, fmt.Errorf("csg polygon %q: path %q does not name a Path3D object", o.ID, pathID)
+		return nil, fmt.Errorf("csg %s %q: path %q does not name a Path3D object", o.CSG.Shape, o.ID, pathID)
 	}
 	relMat := math3d.Mat4Identity()
 	if pathNode := b.built.Objects[pathID]; pathNode != nil && shapeNode != nil {

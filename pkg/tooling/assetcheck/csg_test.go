@@ -133,6 +133,32 @@ layers:
 			t.Fatalf("want missing path problem at scenes/road.scene.yaml:13, got:\n%s", problems(r))
 		}
 	})
+
+	t.Run("CSG tube missing path3d target", func(t *testing.T) {
+		fsys := project(t)
+		scene := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: rail
+      - id: pipe
+        csg:
+          shape: tube
+          radius: 0.2
+          path: rail
+`
+		fsys["scenes/pipe.scene.yaml"] = &fstest.MapFile{Data: []byte(scene)}
+		r := mustCheck(t, fsys)
+		var found bool
+		for _, p := range r.Problems {
+			if p.File == "scenes/pipe.scene.yaml" && p.Line == 10 && strings.Contains(p.Message, `CSG tube path "rail" does not name a Path3D object`) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("want missing tube path problem at scenes/pipe.scene.yaml:10, got:\n%s", problems(r))
+		}
+	})
 }
 
 // TestCSGIgnoredOps reports an op scenemodel.Build would ignore: any value but union on a combiner outside another combiner, and on the first CSG child of a combiner.

@@ -1098,10 +1098,10 @@ func (s *sceneCheck) csgObject(o *sceneformat.ObjectDoc, op []string) {
 	if c.Shape == "mesh" && c.Mesh != "" {
 		s.model(c.Mesh, "", "", s.line(append(slices.Clip(op), "csg", "mesh")...), 0, 0, true)
 	}
-	if c.Shape == "polygon" && c.Mode == "path" && c.Path != "" && s.path3DObjects != nil {
+	if (c.Shape == "polygon" && c.Mode == "path" || c.Shape == "tube") && c.Path != "" && s.path3DObjects != nil {
 		if !s.path3DObjects[c.Path] {
 			line, col := s.pos(append(slices.Clip(op), "csg", "path")...)
-			s.problemOnObject(s.path, line, col, o.ID, "CSG polygon path %q does not name a Path3D object in this scene", c.Path)
+			s.problemOnObject(s.path, line, col, o.ID, "CSG %s path %q does not name a Path3D object in this scene", c.Shape, c.Path)
 		}
 	}
 }
