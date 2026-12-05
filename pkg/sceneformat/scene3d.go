@@ -220,14 +220,14 @@ type GlowDoc struct {
 	HalfRes bool `yaml:"halfRes,omitempty"`
 }
 
-// SSAODoc configures screen-space ambient occlusion (EnvironmentDoc.SSAO). The scene format records it for the renderer, which does not read it yet.
+// SSAODoc configures screen-space ambient occlusion (EnvironmentDoc.SSAO). Its presence turns SSAO on, and each zero field keeps render3d.DefaultSSAOConfig's value; omit the whole block to leave SSAO off. The scene model resolves it, but the renderer does not draw it yet.
 type SSAODoc struct {
-	// Radius is the world-space sampling radius; must be finite and non-negative.
+	// Radius is the world-space sampling radius; must be finite and non-negative, and 0 keeps the default (0.6).
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
-	// Intensity scales the occlusion; must be finite and non-negative.
-	Intensity float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
-	// Samples is the number of samples per pixel; must be non-negative, and 0 leaves it to the renderer.
-	Samples int `yaml:"samples,omitempty" schema:"minimum=0"`
+	// Intensity scales the occlusion; must be finite and in [0, 4], and 0 keeps the default (1.2).
+	Intensity float32 `yaml:"intensity,omitempty" schema:"minimum=0,maximum=4"`
+	// Samples is the number of samples per pixel; must be 0 or in [4, 16], and 0 keeps the default (12).
+	Samples int `yaml:"samples,omitempty" schema:"minimum=0,maximum=16"`
 }
 
 // DOFDoc configures practical depth of field (Camera3DDoc.DOF). MaxBlur is an output-pixel radius. Omitted focusDistance and focusRange use render3d's defaults.
