@@ -131,7 +131,7 @@ layers:
 
 - `id`（必填，在整个场景内唯一）
 - `name`、`prefab`（可选）
-- 变换与外观：`x`、`y`、`originX`、`originY`、`rotation`（弧度，顺时针）、`scaleX`（默认 `1`）、`scaleY`（默认 `1`）、`flipX`、`flipY`、`alpha`（范围 `[0, 1]`，默认 `1`）、`modulate`（`#rrggbb` 或 `#rrggbbaa` 十六进制着色，作用于本对象及所有后代）、`selfModulate`（`#rrggbb` 或 `#rrggbbaa` 十六进制着色，仅作用于本对象自身，不向子对象继承）、`visible`（布尔值，默认 `true`；设为 `false` 会将整棵子树同时从绘制与命中测试中隐藏）、`visibilityLayers`（来自 `game.yaml` 的具名可见层列表；空列表匹配所有视口）、`z`（图层内绘制顺序，越小越先绘制）
+- 变换与外观：`x`、`y`、`originX`、`originY`、`rotation`（弧度，顺时针）、`scaleX`（默认 `1`）、`scaleY`（默认 `1`）、`flipX`、`flipY`、`alpha`（范围 `[0, 1]`，默认 `1`）、`modulate`（`#rrggbb` 或 `#rrggbbaa` 十六进制着色，作用于本对象及所有后代）、`selfModulate`（`#rrggbb` 或 `#rrggbbaa` 十六进制着色，仅作用于本对象自身，不向子对象继承）、`tint`（CSS 颜色，与对象的精灵相乘，不向子对象继承；在 3D 中这三种颜色与对象所绘制部件的 RGB 基础色相乘，见 [scenemodel](scenemodel.md#绘制)）、`visible`（布尔值，默认 `true`；设为 `false` 会将整棵子树同时从绘制与命中测试中隐藏）、`visibilityLayers`（来自 `game.yaml` 的具名可见层列表；空列表匹配所有视口）、`z`（图层内绘制顺序，越小越先绘制）
 - `sprite`：可选的 `{atlas, frame}`，引用 `sprite.Atlas` 及其中的帧名
 - `particles`：可选的 `{file, atlas}`（版本 2），在对象上放置一个 2D 粒子发射器 YAML 文件（`file` 为从项目根目录起以斜杠分隔的路径；可选 `atlas` 用于解析发射器的 `frameNames`）。`sceneformat.Build` 在解析器实现 `ParticlesResolver` 时由它加载 `file`，否则回退到 `FileResolver` + `particles.UnmarshalConfigYAML`（因此 `FSAssets` 开箱即用），创建 `BuiltObject.Emitter`（并汇总在 `BuiltLayer.Emitters` 中），按对象的复合世界变换定位（`BuiltObject.Sync` 会同步更新），在 `BuiltScene.Update(dt)` 中推进，并在 `BuiltScene.Draw(d)` 中按 Z 顺序与精灵交错绘制
 - `material`：可选，从项目根目录起、以斜杠分隔的共享材质文件路径，例如 `materials/stone.material.yaml`，在构建时通过 `MaterialResolver` 解析；设置 `localMaterial: true`（`ObjectDoc.LocalMaterial`，也可经 `ObjectOverride.LocalMaterial` 覆写，需要同时设置 `material`）可让 `Build` 为该对象克隆独立材质（`resource.Clone`），同时在热重载时由 `SyncMaterials` 更新对象尚未修改的字段（见 [resource](resources.md)）
