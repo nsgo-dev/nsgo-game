@@ -32,7 +32,7 @@ func TestTrigger3DAreaSettingsFromScene(t *testing.T) {
 		Layers: []sceneformat.LayerDoc{{
 			Name: "main",
 			Objects: []sceneformat.ObjectDoc{{
-				ID: "area", X: 10, Y: 2, PosZ: -3, Rotation: float32(math.Pi / 2),
+				ID: "area", X: 10, Y: 2, PosZ: -3,
 				Components: map[string]any{"trigger3d": map[string]any{
 					"version": 1, "shape": "box", "width": 4.0, "height": 4.0, "depth": 4.0,
 					"areaPriority": 7,
@@ -66,13 +66,163 @@ func TestTrigger3DAreaSettingsFromScene(t *testing.T) {
 		t.Fatalf("point gravity not mapped: %+v", area.Area)
 	}
 	if area.Area.GravityPoint.Dist(physics3d.Vec3{X: 11, Y: 4, Z: -3}) > 1e-5 {
-		t.Fatalf("local point was not transformed to world space: %+v", area.Area.GravityPoint)
+		t.Fatalf("local point was not offset by the trigger position: %+v", area.Area.GravityPoint)
 	}
 	if area.Area.LinearDampingMode != physics3d.AreaOverrideAdd || area.Area.LinearDamping != 0.4 || area.Area.AngularDampingMode != physics3d.AreaOverrideCombine || area.Area.AngularDamping != 0.2 {
 		t.Fatalf("damping area not mapped: %+v", area.Area)
 	}
 	if area.Area.FluidDensity != 1000 || area.Area.FluidLinearDrag != 3 || area.Area.FluidAngularDrag != 4 || area.Area.FluidVelocity != (physics3d.Vec3{X: 5, Y: 6, Z: 7}) {
 		t.Fatalf("fluid area not mapped: %+v", area.Area)
+	}
+}
+
+func buildAreaScene(t *testing.T, objects ...sceneformat.ObjectDoc) *sceneformat.PhysicsScene {
+	t.Helper()
+	doc := &sceneformat.SceneDoc{Version: 2, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: objects}}}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, &sceneformat.PhysicsSettings{HasGravity3D: true, Gravity3D: physics3d.Vec3{Y: -9.81}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ps
+}
+
+func areaTrigger(id string, x, y, z, size float64, fields map[string]any) sceneformat.ObjectDoc {
+	comp := map[string]any{"version": 1, "shape": "box", "width": size, "height": size, "depth": size}
+	for k, v := range fields {
+		comp[k] = v
+	}
+	return sceneformat.ObjectDoc{ID: id, X: float32(x), Y: float32(y), PosZ: float32(z), Components: map[string]any{"trigger3d": comp}}
+}
+
+func areaBall(id string, x, y, z float64, body map[string]any) sceneformat.ObjectDoc {
+	comp := map[string]any{"version": 1, "kind": "dynamic", "mass": 1.0}
+	for k, v := range body {
+		comp[k] = v
+	}
+	return sceneformat.ObjectDoc{ID: id, X: float32(x), Y: float32(y), PosZ: float32(z), Components: map[string]any{
+		"body3d":     comp,
+		"collider3d": map[string]any{"version": 1, "shape": "sphere", "radius": 0.5},
+	}}
+}
+
+func TestTrigger3DPointGravityUnderRotatedScaledParent(t *testing.T) {
+	two := float32(2)
+	child := areaTrigger("area", 1, 0, 0, 10, map[string]any{
+		"gravityMode": "replace", "pointGravity": true,
+		"gravityPointX": 1.0, "gravityStrength": 5.0, "gravityFalloff": "linear", "gravityUnitDistance": 1.5,
+	})
+	parent := sceneformat.ObjectDoc{
+		ID: "parent", X: 10, Y: 2, PosZ: -3, RotZ: float32(math.Pi / 2),
+		ScaleX: &two, ScaleY: &two, ScaleZ: &two,
+		Children: []sceneformat.ObjectDoc{child},
+	}
+	ps := buildAreaScene(t, parent)
+	area := ps.Bodies3D["area"].Area
+	// The child sits at local (1, 0, 0) of a parent scaled by 2 and turned 90 degrees about Z, so it lands at (10, 4, -3); its local centre (1, 0, 0) lands 2 units further along world +Y.
+	if area.GravityPoint.Dist(physics3d.Vec3{X: 10, Y: 6, Z: -3}) > 1e-4 {
+		t.Fatalf("GravityPoint = %+v, want (10, 6, -3)", area.GravityPoint)
+	}
+	if area.GravityUnitDistance != 3 {
+		t.Fatalf("GravityUnitDistance = %v, want 3 (1.5 scaled by 2)", area.GravityUnitDistance)
+	}
+	// At the trigger's centre, 2 units from the gravity point with a cutoff of 3, linear falloff leaves a third of the strength pointing at +Y.
+	g := ps.World3D.GravityAt(physics3d.Vec3{X: 10, Y: 4, Z: -3})
+	if g.Dist(physics3d.Vec3{Y: 5.0 / 3}) > 1e-4 {
+		t.Fatalf("GravityAt = %+v, want (0, 5/3, 0)", g)
+	}
+}
+
+func TestTrigger3DInvertedGravityMovesBallUp(t *testing.T) {
+	run := func(withArea bool) (float32, uint64) {
+		objs := []sceneformat.ObjectDoc{areaBall("ball", 0, 0, 0, nil)}
+		if withArea {
+			objs = append(objs, areaTrigger("antigrav", 0, 0, 0, 100, map[string]any{"gravityMode": "replace", "gravityY": 9.81}))
+		}
+		ps := buildAreaScene(t, objs...)
+		for range 60 {
+			ps.Step(time.Second / 60)
+		}
+		return ps.Bodies3D["ball"].Pos.Y, ps.World3D.Checksum()
+	}
+	up, sum := run(true)
+	if up <= 1 {
+		t.Fatalf("ball Y with inverted gravity = %v, want it to rise", up)
+	}
+	if down, _ := run(false); down >= -1 {
+		t.Fatalf("ball Y without the area = %v, want it to fall", down)
+	}
+	if again, sum2 := run(true); again != up || sum2 != sum {
+		t.Fatalf("repeat run differs: Y %v vs %v, checksum %x vs %x", again, up, sum2, sum)
+	}
+}
+
+func TestTrigger3DAreaDampingMatchesBodyDamping(t *testing.T) {
+	area := buildAreaScene(t,
+		areaBall("ball", 0, 0, 0, map[string]any{"gravityScale": 0.0, "vx": 4.0, "linearDamping": 0.0, "angularDamping": 0.0}),
+		areaTrigger("mud", 0, 0, 0, 1000, map[string]any{"linearDampingMode": "replace", "linearDamping": 2.0}),
+	)
+	body := buildAreaScene(t,
+		areaBall("ball", 0, 0, 0, map[string]any{"gravityScale": 0.0, "vx": 4.0, "linearDamping": 2.0, "angularDamping": 0.0}),
+	)
+	for range 30 {
+		area.Step(time.Second / 60)
+		body.Step(time.Second / 60)
+	}
+	a, b := area.Bodies3D["ball"], body.Bodies3D["ball"]
+	if a.Vel != b.Vel || a.Pos != b.Pos {
+		t.Fatalf("area damping gave vel %+v pos %+v, body damping gave vel %+v pos %+v", a.Vel, a.Pos, b.Vel, b.Pos)
+	}
+	if a.Vel.X >= 4 {
+		t.Fatalf("ball was not damped: vel %+v", a.Vel)
+	}
+}
+
+func TestTrigger3DBuoyancySettlesAtDensityRatio(t *testing.T) {
+	// A unit box of mass 0.5 has density 0.5, so in a fluid of density 1 it floats half submerged: its centre settles at the water surface, y = 0.
+	boxObj := sceneformat.ObjectDoc{ID: "box", Y: 1, Components: map[string]any{
+		"body3d":     map[string]any{"version": 1, "kind": "dynamic", "mass": 0.5, "lockRotation": true},
+		"collider3d": map[string]any{"version": 1, "shape": "box", "width": 1.0, "height": 1.0, "depth": 1.0},
+	}}
+	ps := buildAreaScene(t, boxObj, areaTrigger("water", 0, -50, 0, 100, map[string]any{"fluidDensity": 1.0, "fluidLinearDrag": 4.0}))
+	for range 600 {
+		ps.Step(time.Second / 60)
+	}
+	if y := ps.Bodies3D["box"].Pos.Y; math.Abs(float64(y)) > 0.05 {
+		t.Fatalf("box centre Y = %v, want about 0 (half submerged)", y)
+	}
+}
+
+func TestTrigger3DAreaPriorityOrdersOverlaps(t *testing.T) {
+	for _, swap := range []bool{false, true} {
+		low := areaTrigger("low", 0, 0, 0, 10, map[string]any{"areaPriority": 1, "gravityMode": "replace", "gravityY": 5.0})
+		high := areaTrigger("high", 0, 0, 0, 10, map[string]any{"areaPriority": 2, "gravityMode": "replace", "gravityY": -20.0})
+		objs := []sceneformat.ObjectDoc{low, high}
+		if swap {
+			objs = []sceneformat.ObjectDoc{high, low}
+		}
+		ps := buildAreaScene(t, objs...)
+		if g := ps.World3D.GravityAt(physics3d.Vec3{}); g != (physics3d.Vec3{Y: -20}) {
+			t.Fatalf("swap=%v: GravityAt = %+v, want the priority 2 area's (0, -20, 0)", swap, g)
+		}
+	}
+}
+
+func TestTrigger3DWithoutAreaFieldsHasZeroArea(t *testing.T) {
+	plain := buildAreaScene(t, areaBall("ball", 0, 0, 0, nil), areaTrigger("coin", 3, 4, 5, 1, nil))
+	if area := plain.Bodies3D["coin"].Area; area != (physics3d.AreaSettings{}) {
+		t.Fatalf("trigger without area fields has Area %+v, want zero", area)
+	}
+	explicit := buildAreaScene(t, areaBall("ball", 0, 0, 0, nil), areaTrigger("coin", 3, 4, 5, 1, map[string]any{"gravityMode": "none", "gravityPointX": 2.0, "gravityFalloff": "linear"}))
+	for range 30 {
+		plain.Step(time.Second / 60)
+		explicit.Step(time.Second / 60)
+	}
+	if plain.World3D.Checksum() != explicit.World3D.Checksum() {
+		t.Fatal("inactive area fields changed the world checksum")
 	}
 }
 
