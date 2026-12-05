@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -215,7 +216,7 @@ type Built struct {
 //   - ObjectDoc.GridMap, a 3D grid map loaded through a GridMapResolver and its glTF mesh library through models, instanced with world3d.GridMap.BuildInstances as child nodes of the object's node sharing the tile meshes and materials, with the built *world3d.GridMap recorded in Built.GridMaps.
 //   - ObjectDoc.Particles3D, a 3D particle emitter definition loaded through a Particles3DResolver, recorded as a CPU-simulated *Emitter3D on Built.Emitters3D that follows the object's node.
 //
-// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws in its bind pose with its meshes' default morph weights applied; skins, cameras, lights and animations are not used, nor are points and lines. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
+// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws in its bind pose with its meshes' default morph weights applied, or the node's weights, with the object's MorphWeights replacing the weights of the targets it names; skins, cameras, lights and animations are not used, nor are points and lines. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
 //
@@ -816,6 +817,21 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 		}
 	}
 	g := gltfObject{builder: b, doc: doc, modelPath: o.Model, object: o.ID, override: o.Material, sidecarLODs: sidecarLODs}
+	if len(o.MorphWeights) > 0 {
+		g.morph, g.morphUsed = o.MorphWeights, map[string]bool{}
+		// Runs before the deferred wrapper above, so a key no drawn mesh has is reported at morphWeights once the rest of the model has built.
+		defer func() {
+			if buildErr != nil {
+				return
+			}
+			for _, key := range slices.Sorted(maps.Keys(o.MorphWeights)) {
+				if !g.morphUsed[key] {
+					buildErr = &objectFieldError{field: "morphWeights", err: fmt.Errorf("model %q draws no mesh with morph target %q", o.Model, key)}
+					return
+				}
+			}
+		}()
+	}
 	if len(sidecarLODs) > 0 && hasExplicitLODTargets(sidecarLODs) {
 		return g.buildExplicitSidecarLODs(o, n, sidecarLODs)
 	}
@@ -1103,6 +1119,10 @@ type gltfObject struct {
 	override string
 	// sidecarLODs holds threshold-only LOD entries from the model's *.import.yaml sidecar, if any.
 	sidecarLODs []importsettings.ModelLOD
+	// morph is the object's sceneformat.ObjectDoc.MorphWeights, keyed by target name or index, or nil.
+	morph map[string]float32
+	// morphUsed records the keys of morph that named a target of a mesh meshParts built.
+	morphUsed map[string]bool
 }
 
 // nodeWithConsumed builds glTF node ni: under n as a new child node with the glTF node's transform when child is true, and on n itself otherwise. Any coarser _LOD sibling nodes listed in primary[ni] are attached as Part.LODs instead of being emitted as separate nodes, and nodes in consumed are skipped.
@@ -1154,9 +1174,7 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 // meshParts returns a part for each triangle primitive of mesh mi, with morph weights, when non-empty, in place of the mesh's own.
 func (g *gltfObject) meshParts(mi int, weights []float32) ([]Part, error) {
 	gm := &g.doc.Meshes[mi]
-	if len(weights) == 0 {
-		weights = gm.Weights
-	}
+	weights = g.morphWeights(gm, weights)
 	var parts []Part
 	for pi := range gm.Primitives {
 		prim := &gm.Primitives[pi]
@@ -1215,6 +1233,40 @@ func cornerColors(colors []math3d.Vec4, m render3d.Mesh) []math3d.Vec4 {
 			return colors
 		}
 		out[i] = colors[v]
+	}
+	return out
+}
+
+// morphWeights returns the morph target weights gm draws with: node (the weights of the node drawing it), or gm's own default weights when node is empty, with the entries of g.morph that name one of gm's targets, by its name in gm's extras.targetNames or by its index, replacing the weight of that target. A name wins over an index for the same target.
+func (g *gltfObject) morphWeights(gm *gltf.Mesh, node []float32) []float32 {
+	weights := node
+	if len(weights) == 0 {
+		weights = gm.Weights
+	}
+	if len(g.morph) == 0 {
+		return weights
+	}
+	targets := 0
+	for i := range gm.Primitives {
+		targets = max(targets, len(gm.Primitives[i].Targets))
+	}
+	if targets == 0 {
+		return weights
+	}
+	names := gm.TargetNames()
+	out := make([]float32, targets)
+	copy(out, weights)
+	for t := range targets {
+		if w, ok := g.morph[strconv.Itoa(t)]; ok {
+			out[t] = w
+			g.morphUsed[strconv.Itoa(t)] = true
+		}
+		if t < len(names) {
+			if w, ok := g.morph[names[t]]; ok {
+				out[t] = w
+				g.morphUsed[names[t]] = true
+			}
+		}
 	}
 	return out
 }

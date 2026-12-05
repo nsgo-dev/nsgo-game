@@ -346,7 +346,7 @@ func (g *gltfObject) resolveSidecarLODParts(modelPath string, lv importsettings.
 		targetDoc = d
 		targetPath = lv.Model
 	}
-	sub := gltfObject{builder: g.builder, doc: targetDoc, modelPath: targetPath, object: g.object, override: g.override}
+	sub := gltfObject{builder: g.builder, doc: targetDoc, modelPath: targetPath, object: g.object, override: g.override, morph: g.morph, morphUsed: g.morphUsed}
 	switch {
 	case lv.Mesh != "":
 		mi := FindMesh(targetDoc, lv.Mesh)
