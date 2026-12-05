@@ -700,3 +700,91 @@ tracks:
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
 	}
 }
+
+func TestCheckCutsceneSplineIKTracks(t *testing.T) {
+	const scene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: tail_curve
+        path3d:
+          points:
+            - {p: [0, 0, 0]}
+            - {p: [0, 2, 0]}
+      - id: t0
+        mesh: sphere
+        children:
+          - id: t1
+            "y": 0.4
+            scaleY: 2
+            mesh: sphere
+            children:
+              - id: t2
+                "y": 0.4
+                scaleZ: 3
+                mesh: sphere
+`
+	const valid = `version: 2
+kind: timeline
+scene: scenes/tail.scene.yaml
+length: 1s
+tracks:
+  - kind: splineik
+    chain: [t0, t1]
+    clips:
+      - {start: 0s, duration: 1s, path: tail_curve, toDistance: 1}
+`
+	const broken = `version: 2
+kind: timeline
+scene: scenes/tail.scene.yaml
+length: 1s
+tracks:
+  - kind: splineik
+    chain: [t0, gone, t2]
+    clips:
+      - {id: lost, start: 0s, duration: 1s, path: nowhere}
+  - kind: splineik
+    chain: [t0, t2]
+    clips:
+      - {id: flat, start: 0s, duration: 1s, path: t1}
+  - kind: splineik
+    chain: [t0, t1, t2]
+    clips:
+      - {start: 0s, duration: 1s, path: tail_curve}
+`
+	const in2D = `version: 2
+kind: timeline
+scene: scenes/level_01.scene.yaml
+length: 1s
+tracks:
+  - kind: splineik
+    chain: [door, knight]
+`
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                      {Data: []byte("name: test\n")},
+		"scenes/tail.scene.yaml":         {Data: []byte(scene)},
+		"scenes/level_01.scene.yaml":     {Data: []byte(testCutsceneScene)},
+		"cutscenes/valid.cutscene.yaml":  {Data: []byte(valid)},
+		"cutscenes/broken.cutscene.yaml": {Data: []byte(broken)},
+		"cutscenes/in_2d.cutscene.yaml":  {Data: []byte(in2D)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{
+		`cutscenes/broken.cutscene.yaml:7: cutscene splineik chain[1] "gone": scene "scenes/tail.scene.yaml" has no object "gone"`,
+		`cutscenes/broken.cutscene.yaml:9: cutscene clip "lost": path "nowhere": scene "scenes/tail.scene.yaml" has no object "nowhere"`,
+		`cutscenes/broken.cutscene.yaml:11: cutscene splineik chain[1] "t2": in scene "scenes/tail.scene.yaml" it is not a child of chain[0] "t0"`,
+		`cutscenes/broken.cutscene.yaml:13: cutscene clip "flat": path "t1" in scene "scenes/tail.scene.yaml" is not a Path3D object`,
+		`cutscenes/broken.cutscene.yaml:15: cutscene splineik chain[1] "t1": in scene "scenes/tail.scene.yaml" it has non-uniform scale [1, 2, 1]; every splineik joint but the tip must scale every axis alike`,
+		`cutscenes/in_2d.cutscene.yaml:6: cutscene splineik track: splineik tracks require a version 4+ 3D scene, but "scenes/level_01.scene.yaml" is version 2`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}

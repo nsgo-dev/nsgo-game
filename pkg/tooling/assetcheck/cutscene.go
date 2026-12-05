@@ -47,7 +47,7 @@ func cutsceneClipName(cl *cutscene.Clip, ci int) string {
 	return fmt.Sprintf("#%d", ci)
 }
 
-// checkCutscene checks the cutscene file at p: that cutscene.Parse accepts it, that its referenced video/audio files and scene file exist, that its actor, camera, useCamera, Path3D and ik object IDs exist and match the scene's 2D/3D kind, that each ik track's upper, lower and end form a parent chain with a uniformly scaled upper, and that its dialogue line IDs exist in the project's localization string tables.
+// checkCutscene checks the cutscene file at p: that cutscene.Parse accepts it, that its referenced video/audio files and scene file exist, that its actor, camera, useCamera, Path3D and ik object IDs exist and match the scene's 2D/3D kind, that each ik track's upper, lower and end form a parent chain with a uniformly scaled upper, that each splineik track's chain forms a parent chain of uniformly scaled joints along a Path3D, and that its dialogue line IDs exist in the project's localization string tables.
 func (c *checker) checkCutscene(p string) {
 	c.report.Cutscenes++
 	data, ok := c.readFile(p)
@@ -204,6 +204,10 @@ func (c *checker) checkCutscene(p string) {
 			if sInfo != nil {
 				c.checkIKTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
 			}
+		case cutscene.TrackSplineIK:
+			if sInfo != nil {
+				c.checkSplineIKTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
+			}
 		case cutscene.TrackControl:
 			if tr.Target != "" && sInfo != nil {
 				if _, ok := sInfo.objects[tr.Target]; !ok {
@@ -295,6 +299,47 @@ func (c *checker) checkIKTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cu
 				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: ik target %q is part of the chain it poses (at or below upper %q)", cutsceneClipName(cl, ci), cl.Target, tr.Upper)
 				break
 			}
+		}
+	}
+}
+
+// checkSplineIKTrack checks a splineik track against its cutscene's scene: the scene is a version 4+ 3D scene, every chain object exists and is the direct child of the one before, every joint but the tip scales every axis alike, and every clip's path is a Path3D object.
+func (c *checker) checkSplineIKTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cutscene.Track, tIdx string, lineAt func(...string) int) {
+	if sInfo.version < 4 {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene splineik track: splineik tracks require a version 4+ 3D scene, but %q is version %d", scene, sInfo.version)
+		return
+	}
+	if !sInfo.is3D {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene splineik track: splineik tracks cannot run in 2D scene %q", scene)
+		return
+	}
+	chainOK := true
+	for k, id := range tr.Chain {
+		if _, ok := sInfo.objects[id]; !ok {
+			c.problem(p, lineAt("tracks", tIdx, "chain", strconv.Itoa(k)), "cutscene splineik chain[%d] %q: scene %q has no object %q", k, id, scene, id)
+			chainOK = false
+		}
+	}
+	if chainOK {
+		for k := 1; k < len(tr.Chain); k++ {
+			if got := sInfo.objects[tr.Chain[k]].parent; got != tr.Chain[k-1] {
+				c.problem(p, lineAt("tracks", tIdx, "chain", strconv.Itoa(k)), "cutscene splineik chain[%d] %q: in scene %q it is not a child of chain[%d] %q", k, tr.Chain[k], scene, k-1, tr.Chain[k-1])
+			}
+		}
+		for k, id := range tr.Chain[:len(tr.Chain)-1] {
+			if sc := sInfo.objects[id].scale; !uniformScale3(sc) {
+				c.problem(p, lineAt("tracks", tIdx, "chain", strconv.Itoa(k)), "cutscene splineik chain[%d] %q: in scene %q it has non-uniform scale [%g, %g, %g]; every splineik joint but the tip must scale every axis alike", k, id, scene, sc[0], sc[1], sc[2])
+			}
+		}
+	}
+	for ci := range tr.Clips {
+		cl := &tr.Clips[ci]
+		line := lineAt("tracks", tIdx, "clips", strconv.Itoa(ci), "path")
+		obj, exists := sInfo.objects[cl.Path]
+		if !exists {
+			c.problem(p, line, "cutscene clip %q: path %q: scene %q has no object %q", cutsceneClipName(cl, ci), cl.Path, scene, cl.Path)
+		} else if !obj.hasPath3D {
+			c.problem(p, line, "cutscene clip %q: path %q in scene %q is not a Path3D object", cutsceneClipName(cl, ci), cl.Path, scene)
 		}
 	}
 }

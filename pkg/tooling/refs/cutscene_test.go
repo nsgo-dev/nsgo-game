@@ -154,6 +154,10 @@ tracks:
     clips:
       - {start: 0s, duration: 1s, target: pedal, pole: [0, 0.5, 2]}
       - {start: 1s, duration: 1s, targetPos: [0, 0.2, 0.3], pole: [0, 0.5, 2]}
+  - kind: splineik
+    chain: [t0, t1]
+    clips:
+      - {start: 0s, duration: 2s, path: tail_curve}
 `
 	fsys := fstest.MapFS{
 		"game.yaml":                     {Data: []byte(gameHead)},
@@ -173,6 +177,9 @@ tracks:
 		`cutscenes/pedal.cutscene.yaml:13:10 cutscene ik end "ankle" in scenes/rig.scene.yaml`,
 		`cutscenes/pedal.cutscene.yaml:15:17 cutscene ik limit "knee" in scenes/rig.scene.yaml`,
 		`cutscenes/pedal.cutscene.yaml:17:43 cutscene target "pedal" in scenes/rig.scene.yaml`,
+		`cutscenes/pedal.cutscene.yaml:20:13 cutscene splineik chain "t0" in scenes/rig.scene.yaml`,
+		`cutscenes/pedal.cutscene.yaml:20:17 cutscene splineik chain "t1" in scenes/rig.scene.yaml`,
+		`cutscenes/pedal.cutscene.yaml:22:41 cutscene path "tail_curve" in scenes/rig.scene.yaml`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
