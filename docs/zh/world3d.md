@@ -208,7 +208,7 @@ collider := room.Collider() // *physics3d.TriMeshCollider
 _, _, _ = err, res, collider
 ```
 
-内置形状生成器包含 `Box`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh`），以及 `Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`）。
+内置形状生成器包含 `Box`、`RoundedBox`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh`），以及 `Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`）。
 
 在场景文件中，组合节点设置 `csg: {collision: true, collisionLayer, collisionMask}` 且不设 `shape`，并按顺序组合其 CSG 子对象（`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|mesh`，或嵌套的组合节点，可各自指定变换和 `material`）：第一个 CSG 子对象作为结果的起点，之后的每个子对象按自身的 `op`（`union`、`intersection` 或 `subtract`，默认 `union`）作用到结果上。因此 `op` 对组合节点的第一个 CSG 子对象、以及不在其他组合节点之内的组合节点都不起作用，`game check` 会按文件和行号报告这两处取值不是 `union` 的 `op`：
 
@@ -222,6 +222,8 @@ _, _, _ = err, res, collider
 ```
 
 `cylinder` 和 `cone` 以 `radius` 作为底面半径，可选的 `topRadius` 指定顶面半径（对应 `CylinderCone`）：`csg: {shape: cylinder, radius: 1, topRadius: 0.5, height: 2}` 是圆台，`csg: {shape: cone, radius: 0, topRadius: 1, height: 2}` 是倒置的圆锥；省略 `topRadius` 时圆柱上下等粗、圆锥收为尖顶，两个半径不能同时为 0。
+
+`box` 可选 `bevel` 与 `bevelSegments`：`bevel` 是 12 条棱和 8 个角的倒圆半径（对应 `RoundedBox`），`bevelSegments` 是每条倒圆棱上的分段数，`csg: {shape: box, size: [1, 1, 1], bevel: 0.15, bevelSegments: 4}` 即圆角立方体。`bevelSegments` 为 0 或省略时取 4，大于 8 时截到 8，使盒子不超出布尔运算的多边形预算；`bevelSegments: 1` 得到 45 度平直倒角（6 个面、12 条倒角带和 8 个角三角形）。`bevel` 必须有限、非负，且小于 `size` 每个分量的一半；为 0 或省略时与原来的直角盒子完全相同。圆角盒子是一个封闭的凸实体，曲面部分使用平滑法线，可作为任意 `op` 的操作数。在其他形状（包括 `plane`）或组合节点上设置 `bevel`、`bevelSegments` 都是错误，`sceneformat.Validate`、`Parse` 和 `game check` 会在该字段处报告。
 
 设置了 `csg` 的对象只以 CSG 作为几何：CSG 组合节点或形状不能同时设置 `mesh`、`model`、`gridMap` 或 `terrain`，否则场景加载失败，错误指向该对象的 `csg` 字段并写出两者（保留其一，或把另一份几何移到子对象上）。
 

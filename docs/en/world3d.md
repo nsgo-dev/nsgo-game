@@ -208,7 +208,7 @@ collider := room.Collider() // *physics3d.TriMeshCollider
 _, _, _ = err, res, collider
 ```
 
-Shape generators include `Box`, `Sphere`, `Cylinder`, `Cone`, `CylinderCone`, `Capsule`, `Torus`, arbitrary meshes (`FromMesh`), and `Polygon` extrusion (`PolygonDepth` along Z, `PolygonSpin` lathe around Y with `SpinDegrees` and `SpinSides`, and `PolygonPath` swept along any `math3d.Curve3D` with `Interval`, `PathRotationPath` / `PathRotationPathFollow` / `PathRotationPolygon`, and `Joined` closed loops).
+Shape generators include `Box`, `RoundedBox`, `Sphere`, `Cylinder`, `Cone`, `CylinderCone`, `Capsule`, `Torus`, arbitrary meshes (`FromMesh`), and `Polygon` extrusion (`PolygonDepth` along Z, `PolygonSpin` lathe around Y with `SpinDegrees` and `SpinSides`, and `PolygonPath` swept along any `math3d.Curve3D` with `Interval`, `PathRotationPath` / `PathRotationPathFollow` / `PathRotationPolygon`, and `Joined` closed loops).
 
 In scene files, a combiner sets `csg: {collision: true, collisionLayer, collisionMask}` and no `shape`, and combines its CSG children (`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|mesh`, or nested combiners, each with its own transform and optional `material`) in order: the first CSG child starts the result, and each later one is applied to it with its own `op` (`union`, `intersection` or `subtract`, default `union`). `op` therefore has no effect on the first CSG child of a combiner, nor on a combiner that is not inside another combiner, and `game check` reports a value other than `union` in either place with file and line:
 
@@ -222,6 +222,8 @@ In scene files, a combiner sets `csg: {collision: true, collisionLayer, collisio
 ```
 
 A `cylinder` or `cone` takes `radius` as its bottom radius and an optional `topRadius` for its top (`CylinderCone`), so `csg: {shape: cylinder, radius: 1, topRadius: 0.5, height: 2}` is a frustum and `csg: {shape: cone, radius: 0, topRadius: 1, height: 2}` an upside-down cone; without `topRadius` a cylinder stays straight and a cone closes to a point, and the two radii must not both be 0.
+
+A `box` takes an optional `bevel`, the radius its 12 edges and 8 corners are rounded with (`RoundedBox`), and `bevelSegments`, the number of segments across each rounded edge: `csg: {shape: box, size: [1, 1, 1], bevel: 0.15, bevelSegments: 4}` is a rounded cube. `bevelSegments` 0 or omitted uses 4, values above 8 are clamped to 8 so the box stays within the boolean polygon budget, and `bevelSegments: 1` gives a flat 45-degree chamfer (6 faces, 12 chamfer strips and 8 corner triangles). `bevel` must be finite, non-negative and less than half of every `size` component; 0 or omitted keeps the sharp box exactly as before. The rounded box is one closed convex solid with smooth normals on its curved parts, so it works as an operand of every `op`. `bevel` and `bevelSegments` on any other shape, `plane` included, or on a combiner are errors that `sceneformat.Validate`, `Parse` and `game check` report at the field.
 
 An object's `csg` is its only geometry: a CSG combiner or primitive cannot also set `mesh`, `model`, `gridMap` or `terrain`, and the scene fails to load with an error at the object's `csg` field naming both (keep one, or move the other geometry to a child object).
 
