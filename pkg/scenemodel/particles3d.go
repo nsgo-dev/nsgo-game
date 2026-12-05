@@ -11,10 +11,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 )
 
-// Emitter3D is a scene object's CPU-simulated 3D particle emitter.
-// The Node transform is sampled before each step, so moving the object updates
-// the emitter origin and orientation while world-space particles keep their
-// existing positions.
+// Emitter3D is a scene object's CPU-simulated 3D particle emitter. The Node's world transform is sampled before each step: it moves the emitter origin and composes the node rotation with the file's `rotation`, so world-space particles keep their existing positions while new ones spawn from the new pose, and local-space particles follow the node.
 type Emitter3D struct {
 	Object    string
 	Node      *scene3d.Node
@@ -22,10 +19,8 @@ type Emitter3D struct {
 	Autostart bool
 	Running   bool
 
-	position  math3d.Vec3
-	direction math3d.Vec3
-	up        math3d.Vec3
-	rotation  math3d.Quat
+	position math3d.Vec3
+	rotation math3d.Quat
 }
 
 var errEmitterNotFound = errors.New("scenemodel: 3D particle emitter not found")
@@ -39,11 +34,6 @@ func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	if err != nil {
 		return &objectFieldError{field: "particles3d", path: []string{"file"}, err: err}
 	}
-	if cfg.Seed == 0 {
-		// A zero seed is valid in the file format but should still map to a
-		// stable non-zero stream when a scene object owns the emitter.
-		cfg.Seed = 1
-	}
 	em := &Emitter3D{
 		Object:    o.ID,
 		Node:      n,
@@ -51,8 +41,6 @@ func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		Autostart: o.Particles3D.Autostart,
 		Running:   o.Particles3D.Autostart,
 		position:  cfg.Position,
-		direction: cfg.Direction,
-		up:        cfg.Up,
 		rotation:  cfg.Rotation,
 	}
 	b.built.Emitters3D = append(b.built.Emitters3D, em)
@@ -77,7 +65,7 @@ func (b *Built) StepParticles(dt time.Duration) {
 	}
 }
 
-// SeekParticles resets every emitter and replays fixed steps up to t. A stopped emitter remains empty unless it already has live particles from a prior run.
+// SeekParticles resets every emitter, restores its run state to Autostart, and replays fixed steps up to t, so the same scene seeked to the same t and step always reaches the same pose. Emitters without autostart stay empty; call StartEmitter after the seek to resume them.
 func (b *Built) SeekParticles(t, step time.Duration) {
 	if b == nil || t < 0 || step <= 0 {
 		return
@@ -87,6 +75,7 @@ func (b *Built) SeekParticles(t, step time.Duration) {
 			continue
 		}
 		em.Emitter.Reset()
+		em.Running = em.Autostart
 	}
 	for elapsed := time.Duration(0); elapsed < t; {
 		dt := step
@@ -140,12 +129,10 @@ func (em *Emitter3D) applyTransform() {
 	local.Y *= world.Scale.Y
 	local.Z *= world.Scale.Z
 	em.Emitter.Position = world.Pos.Add(world.Rot.RotateVec3(local))
-	em.Emitter.Rotation = world.Rot.Mul(em.rotation)
-	if em.Emitter.Space == particles.SpaceLocal {
-		em.Emitter.Direction = em.direction
-		em.Emitter.Up = em.up
-	} else {
-		em.Emitter.Direction = world.Rot.RotateVec3(em.direction)
-		em.Emitter.Up = world.Rot.RotateVec3(em.up)
+	// Direction and Up stay in the file's emitter frame: Emitter3D applies Rotation to spawn offsets and velocities in world space and to live particles in local space, so the node rotation belongs in Rotation alone. A zero file rotation means identity, which Mul would otherwise turn into a zero quaternion.
+	rot := em.rotation
+	if rot == (math3d.Quat{}) {
+		rot = math3d.QuatIdentity()
 	}
+	em.Emitter.Rotation = world.Rot.Mul(rot)
 }
