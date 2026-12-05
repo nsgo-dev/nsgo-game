@@ -939,4 +939,4 @@ go tool game render -size 1920x1080 -camera overview -shading unlit -out build/l
 
 场景必须包含活动 3D 摄像机，也可以用 `-camera` 指定对象 ID。`-size` 默认是 `1280x720`，`-shading` 默认是 `lit`，`-msaa` 接受 `1` 或 `4` 个采样。
 
-时间线渲染可使用 `-timeline cutscene.yaml -time 1.5` 输出指定姿态。添加 `-fps 24 -frames 48` 会在 `-out` 中写入 `frame-000001.png` 至 `frame-000048.png` 以及经过校验的 `movie.yaml`。整个序列只构建一次场景和 software device。
+`-timeline cutscenes/intro.cutscene.yaml` 在渲染前用一个 `kind: timeline` 的过场摆放场景。`-time` 选择时间点，可以写秒数（`1.5`）或分数（`36/24`），默认是开头。`-fps 24 -frames 48` 则改为在 `-out` 目录中写入 `frame-000001.png` 至 `frame-000048.png` 和一个 `movie.yaml`，此时必须给出 `-out`；第 `k` 帧摆放在 `k/fps` 秒处，因此与 `-time k/fps` 的渲染逐字节相同。除非 `-camera` 指定了摄像机对象，各帧跟随时间线的摄像机轨道；整个序列只构建一次场景和软件渲染器。

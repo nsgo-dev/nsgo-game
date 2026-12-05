@@ -294,15 +294,15 @@ go tool game render [flags] <scene.yaml>
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-camera string` |  | camera object ID |
-| `-fps int` |  | timeline frame rate when writing a sequence |
-| `-frames int` |  | number of timeline frames to write |
+| `-fps int` |  | frame rate of a -frames sequence |
+| `-frames int` |  | number of timeline frames to write; frame k is posed at k/fps seconds |
 | `-in string` |  | project directory from which the scene's paths start |
 | `-msaa int` | `1` | software renderer sample count |
-| `-out string` | `render.png` | PNG file to write |
+| `-out string` | `render.png` | PNG file to write, or the directory a -frames sequence is written into |
 | `-shading string` | `lit` | shading mode: lit or unlit |
 | `-size string` | `1280x720` | output size in pixels as WxH |
-| `-time string` | `0` | timeline position to render in seconds |
-| `-timeline string` |  | timeline cutscene file to pose before rendering |
+| `-time string` |  | timeline position to render, in seconds or as a fraction such as 3/24 |
+| `-timeline string` |  | timeline cutscene file that poses the scene |
 
 ## game new
 

@@ -939,4 +939,4 @@ go tool game render -size 1920x1080 -camera overview -shading unlit -out build/l
 
 The scene must include an active 3D camera, or pass `-camera` with its object ID. `-size` defaults to `1280x720`, `-shading` to `lit`, and `-msaa` accepts `1` or `4` samples.
 
-A timeline render accepts `-timeline cutscene.yaml -time 1.5` for one posed frame. Add `-fps 24 -frames 48` to write `frame-000001.png` through `frame-000048.png` and a validated `movie.yaml` into `-out`. The renderer builds the scene and software device once for the sequence.
+`-timeline cutscenes/intro.cutscene.yaml` poses the scene with a `kind: timeline` cutscene before rendering. `-time` picks the position, in seconds (`1.5`) or as a fraction (`36/24`), and defaults to the start. `-fps 24 -frames 48` instead writes `frame-000001.png` through `frame-000048.png` and a `movie.yaml` into the `-out` directory, which must be given; frame `k` is posed at `k/fps` seconds, so it is byte-identical to a `-time k/fps` render. The frames follow the timeline's camera track unless `-camera` names a camera object, and the scene and software renderer are built once for the whole sequence.
