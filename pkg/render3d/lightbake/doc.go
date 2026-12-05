@@ -12,6 +12,8 @@
 // versioned YAML sidecar (*.lightmaps.yaml) alongside RGBM PNG or Radiance
 // .hdr atlases and optional glTF-style .bin UV2 buffers.
 //
+// The same tracer also renders a camera's view of a scene as an offline reference image beside the rasterizer ([RenderCamera], [RenderCameraImage], and `game render -renderer pathtrace`).
+//
 // Game runtimes never import this package; runtime scenes load the baked
 // outputs directly through pkg/render3d and pkg/scenemodel.
 package lightbake

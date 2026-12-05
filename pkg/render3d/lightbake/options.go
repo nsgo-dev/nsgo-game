@@ -306,34 +306,3 @@ func writeRootFileAtomic(root *os.Root, rel string, data []byte, perm os.FileMod
 	}
 	return root.Rename(tmpRel, rel)
 }
-
-// CameraOptions defines a deterministic reference camera for offline renders.
-type CameraOptions struct {
-	Position, Target, Up                [3]float32
-	Perspective                         bool
-	FOV, OrthoHeight, Near, Far, Aspect float32
-}
-
-// Normalize validates camera projection settings and applies stable defaults.
-func (c CameraOptions) Normalize() (CameraOptions, error) {
-	if c.Up == [3]float32{} {
-		c.Up = [3]float32{0, 1, 0}
-	}
-	if !isFinite32(c.Aspect) || c.Aspect <= 0 {
-		c.Aspect = 1
-	}
-	if !isFinite32(c.Near) || c.Near <= 0 {
-		c.Near = .01
-	}
-	if !isFinite32(c.Far) || c.Far <= c.Near {
-		c.Far = 1000
-	}
-	if c.Perspective {
-		if !isFinite32(c.FOV) || c.FOV <= 0 || c.FOV >= 180 {
-			return c, fmt.Errorf("lightbake: camera fov must be finite and in (0,180)")
-		}
-	} else if !isFinite32(c.OrthoHeight) || c.OrthoHeight <= 0 {
-		return c, fmt.Errorf("lightbake: camera orthoHeight must be finite and positive")
-	}
-	return c, nil
-}
