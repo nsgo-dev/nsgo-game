@@ -16,4 +16,4 @@ Editing resource key times or duplicating resources would preserve the old playe
 
 ## Consequences
 
-Existing clips retain the same default mapping. The cutscene schema and bilingual guide expose the new fields, while resource animation files remain unchanged. Runtime validation now depends on the loaded resource length, so a malformed offset can be reported only when a timeline player resolves its animation loader.
+Existing clips retain the same default mapping. The cutscene schema and bilingual guide expose the new fields, while resource animation files remain unchanged. The offset check depends on the loaded resource length, so `game check` reports a `clipOffset` past the length when it loads the clip's animation, and a timeline player rejects it again when it resolves its animation loader. Parse refuses `clipOffset` on every clip kind other than animation, and a clip without `speed`, `clipOffset` or `loop` passes its clip-local time through unchanged so existing cutscenes sample bit-for-bit as before.
