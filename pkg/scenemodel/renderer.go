@@ -592,6 +592,12 @@ type Renderer struct {
 	fogVols       fogVolumeState
 	decalRenderer *scene3d.GPUDecalRenderer
 	decalGeom     scene3d.DecalGeometry
+	decalRecv     scene3d.DecalReceiverMesh
+	// decalKeys and decalRecvKeys hold what the uploaded decal geometry was projected from, so prepareDecals projects again only when a decal, a receiver or the layer mask changed.
+	decalKeys      []decalKey
+	decalRecvKeys  []decalReceiverKey
+	decalQueueMask uint32
+	decalProjected bool
 
 	visTracker        render3d.VisibilityTracker
 	objNames          []string
@@ -788,14 +794,30 @@ func (r *Renderer) setup(opts RendererOptions) error {
 	return nil
 }
 
+// decalKey is the state of one Built.Decals entry that its projection depends on.
+type decalKey struct {
+	value  scene3d.Decal
+	active bool
+}
+
+// decalReceiverKey is the state of one drawn part that decals project onto.
+type decalReceiverKey struct {
+	node   *scene3d.Node
+	part   *Part
+	world  math3d.Mat4
+	layer  uint32
+	active bool
+}
+
+// setupDecals creates the decal pipeline for the renderer's attachments and uploads each Built.Decals texture once, as a straight-alpha RGBA8 texture whose ID is the decal's index plus one.
 func (r *Renderer) setupDecals(opts RendererOptions) error {
 	depth := opts.DepthFormat
 	if depth == gpu.FormatUndefined {
 		depth = gpu.FormatDepth24Plus
 	}
 	decals, err := scene3d.NewGPUDecalRenderer(nil, r.dev, scene3d.GPUDecalOptions{
-		Label: "scenemodel.decals", ColorFormat: opts.ColorFormat, DepthFormat: depth,
-		SampleCount: opts.SampleCount, CameraLayout: r.cam.Layout(), Retained: opts.Retained,
+		Label: r.label + ".decals", ColorFormat: opts.ColorFormat, DepthFormat: depth, SampleCount: opts.SampleCount,
+		LinearOutput: opts.LinearOutput, CameraLayout: r.cam.Layout(), Retained: opts.Retained,
 	})
 	if err != nil {
 		return fmt.Errorf("scenemodel: decal renderer: %w", err)
@@ -809,47 +831,111 @@ func (r *Renderer) setupDecals(opts RendererOptions) error {
 		if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
 			continue
 		}
-		rgba := image.NewRGBA(bounds)
+		// NRGBA keeps straight alpha, which the decal pipeline's alpha blending expects.
+		rgba := image.NewNRGBA(bounds)
 		draw.Draw(rgba, bounds, d.Texture, bounds.Min, draw.Src)
-		if err := decals.UploadTextureRGBA(uint32(i+1), uint32(bounds.Dx()), uint32(bounds.Dy()), rgba.Pix); err != nil {
+		id := uint32(i + 1)
+		if err := decals.UploadTextureRGBA(id, uint32(bounds.Dx()), uint32(bounds.Dy()), rgba.Pix); err != nil {
 			return fmt.Errorf("scenemodel: decal texture %q: %w", d.Doc.Texture, err)
 		}
-		d.Value.TextureID = uint32(i + 1)
+		d.Value.TextureID = id
 	}
 	return nil
 }
 
-func (r *Renderer) prepareDecals() {
-	if r.decalRenderer == nil || len(r.built.Decals) == 0 {
-		return
+// prepareDecals projects the base Built's decals onto the parts of every registered Built and uploads the geometry, but only when a decal, a receiver's world matrix, layer or visibility, or the renderer's layer mask changed since the last upload. A receiver takes a decal when it is visible and enabled, its layer matches both the decal's LayerMask and the renderer's layer mask, and its world bounds overlap the decal's box.
+func (r *Renderer) prepareDecals() error {
+	if r.decalRenderer == nil {
+		return nil
 	}
-	r.decalGeom.Reset()
-	for _, d := range r.built.Decals {
+	changed := !r.decalProjected
+	decals := r.built.Decals
+	if len(r.decalKeys) != len(decals) {
+		r.decalKeys = slices.Grow(r.decalKeys[:0], len(decals))[:len(decals)]
+		changed = true
+	}
+	for i, d := range decals {
+		active := d.Node != nil && d.Node.EffectiveVisible() && d.Node.EffectiveEnabled()
 		if d.Node != nil {
-			d.Value.Transform = d.Node.WorldTransform()
+			d.Value.Transform = d.WorldTransform()
 		}
-		for _, drawable := range r.built.Drawables {
-			if drawable.Node == nil || drawable.Node == d.Node {
+		key := decalKey{value: d.Value, active: active}
+		if r.decalKeys[i] != key {
+			r.decalKeys[i] = key
+			changed = true
+		}
+	}
+	queueMask := r.queue.LayerMask
+	if queueMask == 0 {
+		queueMask = scene3d.LayerAll
+	}
+	if queueMask != r.decalQueueMask {
+		r.decalQueueMask = queueMask
+		changed = true
+	}
+	n := 0
+	for _, hSlot := range r.activeHandles {
+		he := &r.handles[hSlot]
+		for pi := range he.parts {
+			pr := &he.parts[pi]
+			node := pr.drawable.Node
+			if node == nil {
 				continue
 			}
-			for _, part := range drawable.Parts {
-				mesh := part.Mesh
-				if len(mesh.Positions) < 3 {
-					continue
-				}
-				receiver := &scene3d.DecalReceiverMesh{Positions: mesh.Positions, Normals: mesh.Normals, Indices: mesh.Indices}
-				scene3d.ProjectDecalOntoReceiver(d.Value, receiver, drawable.Node.WorldMatrix(), &r.decalGeom)
+			key := decalReceiverKey{node: node, part: pr.part, world: node.WorldMatrix(), layer: node.Layer, active: node.EffectiveVisible() && node.EffectiveEnabled()}
+			if n == len(r.decalRecvKeys) {
+				r.decalRecvKeys = append(r.decalRecvKeys, key)
+				changed = true
+			} else if r.decalRecvKeys[n] != key {
+				r.decalRecvKeys[n] = key
+				changed = true
 			}
+			n++
 		}
 	}
-	_ = r.decalRenderer.Upload(&r.decalGeom)
+	if n != len(r.decalRecvKeys) {
+		r.decalRecvKeys = r.decalRecvKeys[:n]
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	r.decalGeom.Reset()
+	for i, d := range decals {
+		if !r.decalKeys[i].active {
+			continue
+		}
+		box := d.Value.WorldBounds()
+		if box.Empty() {
+			continue
+		}
+		for ri := range r.decalRecvKeys {
+			rk := &r.decalRecvKeys[ri]
+			if !rk.active || rk.node == d.Node || rk.layer&d.Value.LayerMask == 0 || rk.layer&queueMask == 0 || !box.Intersects(rk.node.WorldBounds()) {
+				continue
+			}
+			mesh := &rk.part.Mesh
+			if len(mesh.Positions) < 3 {
+				continue
+			}
+			r.decalRecv = scene3d.DecalReceiverMesh{Positions: mesh.Positions, Normals: mesh.Normals, Indices: mesh.Indices}
+			scene3d.ProjectDecalOntoReceiver(d.Value, &r.decalRecv, rk.world, &r.decalGeom)
+		}
+	}
+	r.decalRecv = scene3d.DecalReceiverMesh{}
+	if err := r.decalRenderer.Upload(&r.decalGeom); err != nil {
+		r.decalProjected = false
+		return fmt.Errorf("scenemodel: decals: %w", err)
+	}
+	r.decalProjected = true
+	return nil
 }
 
+// drawDecals draws the geometry prepareDecals uploaded, with the frame's camera, over the opaque geometry already in pass.
 func (r *Renderer) drawDecals(pass *gpu.RenderPass) {
-	if r.decalRenderer == nil || len(r.built.Decals) == 0 {
+	if r.decalRenderer == nil {
 		return
 	}
-	r.prepareDecals()
 	r.decalRenderer.DrawWithCamera(pass, r.cam.BindGroup())
 }
 
@@ -2317,6 +2403,11 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			return render3d.RenderStats{}, err
 		}
 	}
+	if writeGPU {
+		if err := r.prepareDecals(); err != nil {
+			return render3d.RenderStats{}, err
+		}
+	}
 	if r.gpuTimer != nil {
 		r.gpuTimer.BeginFrame()
 		if last := r.gpuTimer.Last(); len(last) > 0 {
@@ -2672,7 +2763,7 @@ func (r *Renderer) drawList(pass *gpu.RenderPass, draws []render3d.ResolvedDraw)
 	}
 }
 
-// DrawOpaque records the opaque and cutout parts Prepare planned into pass, along with any visible terrain chunks and opaque/cutout foliage.
+// DrawOpaque records the opaque and cutout parts Prepare planned into pass, along with any visible terrain chunks and opaque/cutout foliage, then the scene decals projected onto them.
 func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -2681,6 +2772,7 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	defer pass.PopDebugGroup()
 	r.drawList(pass, r.plan.Opaque)
 	r.drawTerrainsOpaque(pass)
+	r.drawDecals(pass)
 }
 
 // DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage.
@@ -2702,7 +2794,6 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if len(r.plan.Opaque) > 0 || len(r.terrains) > 0 {
 		r.DrawOpaque(pass)
 	}
-	r.drawDecals(pass)
 	if len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() {
 		r.DrawTransparent(pass)
 	}
@@ -2985,10 +3076,7 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 		runPass("sky", "sky", preserve, true, r.DrawSky)
 		preserve = true
 	}
-	runPass("opaque", "opaque", preserve, hasTransparent, func(pass *gpu.RenderPass) {
-		r.DrawOpaque(pass)
-		r.drawDecals(pass)
-	})
+	runPass("opaque", "opaque", preserve, hasTransparent, r.DrawOpaque)
 	preserve = true
 	if hasTransparent {
 		runPass("transparent", "transparent", preserve, false, r.DrawTransparent)
