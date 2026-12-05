@@ -445,6 +445,9 @@ if r.HasSSR() {
 - **仅支持单采样（不支持 MSAA）**：`SSRPass` 采样单采样的颜色与深度纹理。当 `Built.Environment.HasSSR` 为 true 且 `RendererOptions.SampleCount > 1` 时，`NewRenderer` 返回错误；启用 `environment.ssr` 且 `RenderImageOptions.MSAA > 1` 时，`RenderImage` 返回错误。
 - **色彩空间**：在默认直接路径下（`RendererOptions.LinearOutput: false`，包括未启用 `HDR` 或 `environment.adjustments` 的 `RenderImage` 以及编辑器 3D 视口），光照着色器已在片元阶段完成色调映射与 sRGB 编码，因此 SSR 在显示编码颜色上混合反射。通过 `PostTarget` 搭配 `RendererOptions.LinearOutput: true` 渲染时（以及启用 `HDR: true` 或 `environment.adjustments` 的 `RenderImage`），`RecordPost` 在 `PostTarget.ResolveTexture` 做色调映射与调色之前的线性 HDR 空间运行。
 
+### 静态毛发
+对象可声明 `fur`（版本 2），设置确定性的数量、种子、长度、宽度、颜色、分段、下垂和法线抖动。毛发只能用于网格或模型对象，并在构建时确定性生成。
+
 ## 3D 物理
 
 `BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver sceneformat.AssetResolver) (*Physics, error)` 会直接基于已构建的 3D 场景 `*Built` 中的 `body3d`、`collider3d`、`trigger3d` 与 `joint3d` 组件，连同全部 `Built.CSGColliders`（保留各自的图层与掩码）和地形 `heightfield` 碰撞体，构建可运行的 [`physics3d.World`](physics3d.md)，无需再走 2D 的 `sceneformat.BuiltScene`。3D 关节会按文档顺序确定性地创建并通过 `Physics.Joints` 暴露（关节断裂时自动移出，`SeekTo` 回溯检查点时与物理世界一并恢复）。传入 `gameProject.PhysicsSettings()` 即可应用 `game.yaml` 中的 3D 重力、求解器迭代次数、具名碰撞层以及可选的 `FixedStep`（默认为 `DefaultPhysicsStep`，即 1/60 秒）。当 `resolver` 为 nil 时，`BuildPhysics` 会复用 `b` 中已构建的地形以及 `Build` 保留的 `ModelResolver`（`Assets` 可解析 glTF 模型、`*.terrain.yaml` 高度图与 `*.physics.yaml` 物理材质）。

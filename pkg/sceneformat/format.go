@@ -968,6 +968,22 @@ type DecalDoc struct {
 	Layers int `yaml:"layers,omitempty" schema:"minimum=0"`
 }
 
+// FurDoc describes deterministic static fur or hair strands rooted on an object mesh.
+type FurDoc struct {
+	Version         int     `yaml:"version" schema:"required,enum=2"`
+	Count           int     `yaml:"count" schema:"required,minimum=1,maximum=200000"`
+	Seed            uint64  `yaml:"seed,omitempty"`
+	Length          float32 `yaml:"length" schema:"required,exclusiveMinimum=0"`
+	LengthVariation float32 `yaml:"lengthVariation,omitempty" schema:"minimum=0,maximum=1"`
+	RootWidth       float32 `yaml:"rootWidth,omitempty" schema:"minimum=0"`
+	TipWidth        float32 `yaml:"tipWidth,omitempty" schema:"minimum=0"`
+	RootColor       string  `yaml:"rootColor,omitempty"`
+	TipColor        string  `yaml:"tipColor,omitempty"`
+	Segments        int     `yaml:"segments,omitempty" schema:"minimum=1,maximum=16"`
+	Droop           float32 `yaml:"droop,omitempty" schema:"minimum=0,maximum=1"`
+	NormalJitter    float32 `yaml:"normalJitter,omitempty" schema:"minimum=0,maximum=1"`
+}
+
 // Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver and exposes its CPU emitter on Built.Emitters3D.
 type Particles3DRef struct {
 	// File is the slash-separated path from the project root to the particle emitter resource. Required.
@@ -1192,6 +1208,8 @@ type ObjectDoc struct {
 	Lightmap *LightmapDoc `yaml:"lightmap,omitempty"`
 	// Decal optionally projects a texture from this object onto nearby geometry.
 	Decal *DecalDoc `yaml:"decal,omitempty"`
+	// Fur optionally adds deterministic static strands to this object.
+	Fur *FurDoc `yaml:"fur,omitempty"`
 	// Particles3D optionally attaches a 3D particle emitter resource to this object.
 	Particles3D *Particles3DRef `yaml:"particles3d,omitempty"`
 	// Label3D optionally draws world-space text at this object.
