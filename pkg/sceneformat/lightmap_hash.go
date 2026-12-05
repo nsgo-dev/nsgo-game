@@ -106,6 +106,15 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 			writeString(h, o.ModelMesh)
 			writeString(h, o.Material)
 			writeString(h, o.GridMap)
+			if a := o.Array; a != nil {
+				writeTag(h, "array")
+				writeInt(h, a.Count)
+				for _, v := range [...][3]float32{a.Offset, a.Rotate, a.Pivot} {
+					for _, c := range v {
+						writeFloat32(h, c)
+					}
+				}
+			}
 			hashCSGForLightmap(h, o.CSG, o.Children)
 		}
 		if o.Light != nil {
