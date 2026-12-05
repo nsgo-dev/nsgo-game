@@ -93,7 +93,7 @@ type Material struct {
 	DoubleSided bool
 	// UVTransform scales and offsets the texture coordinates every texture is sampled at (uv * Scale + Offset), as a material file's uv block sets it; Renderer applies it per draw, so parts that share a mesh keep sharing it. The zero value is the identity.
 	UVTransform render3d.UVTransform
-	// Shader and ShaderParams identify a custom shader material. Renderer binding is planned for a follow-up.
+	// Shader is a material file's custom shader path and ShaderParams its typed uniform values, set only when Shader is; ShaderParams is a pointer so Material stays comparable. Renderer does not draw custom shader materials yet.
 	Shader       string
 	ShaderParams *resource.ShaderParams
 }
@@ -1481,7 +1481,7 @@ func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, erro
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color and emissive CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, render3d.AlphaBlend when that alpha is below 1, the metalness, roughness and double-sidedness as written, and uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1]. uv.triplanar is not drawn. Its 2D blend mode does not apply in 3D, and a 3D surface is always lit, so Unlit is not used either.
+// MaterialFromFile converts a material file into a Material without its texture: the base color and emissive CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, render3d.AlphaBlend when that alpha is below 1, the metalness, roughness and double-sidedness as written, and uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1]. uv.triplanar is not drawn. Its 2D blend mode does not apply in 3D, and a 3D surface is always lit, so Unlit is not used either. A custom shader material keeps its shader path in Shader and a copy of its params in ShaderParams.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -1491,14 +1491,10 @@ func MaterialFromFile(rm *resource.Material) Material {
 		AlphaMode:   render3d.AlphaOpaque,
 		AlphaCutoff: 0.5,
 		DoubleSided: rm.DoubleSided,
-		Shader:      rm.Shader,
-		ShaderParams: func() *resource.ShaderParams {
-			if rm.Shader == "" {
-				return nil
-			}
-			p := rm.Params
-			return &p
-		}(),
+	}
+	if rm.Shader != "" {
+		p := rm.Params
+		m.Shader, m.ShaderParams = rm.Shader, &p
 	}
 	if m.BaseColor.W < 1 {
 		m.AlphaMode = render3d.AlphaBlend
