@@ -149,9 +149,12 @@ tracks:
 | `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end` 或 `chain`（场景对象 ID，每个都是前一个的子对象），可选 `limits`（仅限 `upper`、`lower`、`end` 形式）、`solver`、`iterations`、`tolerance`（仅限 `chain` 形式），`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（`[x, y, z]` 世界坐标点，使用 `upper`、`lower`、`end` 时必填，使用 `chain` 时可选），可选 `easeIn`、`easeOut`、`easing`。`chain` 默认使用 FABRIK，也可用 `solver: ccd`，`iterations` 为 1..64，`tolerance` 为非负世界距离。见下文“两段骨骼 IK 轨道（3D）”与 IK 链。 |
 | `aim`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 在 `target` 与 `targetPos` 中二选一，可选 `offset`、`axis: full|yaw`、`easeIn`、`easeOut`、`easing`。使对象的 -Z 轴朝向目标。 |
 | `splineik`（3D，场景 v4+） | `id`、`name`、`kind`、`chain`（两个或更多场景对象 ID，根关节在前，每个都是前一个的子对象）、`clips` | `path`（`Path3D` 场景对象 ID），可选 `distance`、`toDistance`（以场景单位计的弧长）、`easeIn`、`easeOut`、`easing`。见下文“3D 样条 IK 轨道”。 |
+| `ragdoll`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（布娃娃层级根部的场景对象 ID）、`clips` | 可选 `velocity`（`[x, y, z]` 初始线速度，单位 m/s）、`easeIn`、`easeOut`、`easing`、`hold`。目前只有文件格式，见下文。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
 
 `kind: aim` 轨道在每次 `Update` 与 `Seek` 中让场景对象的本地 -Z 轴朝向移动目标或世界坐标点。`axis: yaw` 只绕 +Y 旋转，保留俯仰与滚转；对象与目标必须是 3D 场景对象，且不能把自身或子对象作为目标。
+
+`kind: ragdoll` 轨道预留给布娃娃模拟：在每个片段期间把 `target` 下的对象树交给布娃娃模拟，并以可选的 `velocity` 作为初速度。目前只实现了文件格式：`Parse` 与 `Encode` 读写它，`Parse` 拒绝缺少或为空白的 `target`、片段级 `target`、其他轨道类型的字段、非有限的 `velocity`、其他轨道类型上的 `velocity`，以及出现在使用 2D 动作的过场动画中的 ragdoll 轨道。在模拟实现之前（#3270），`NewTimelinePlayer` 拒绝所有 ragdoll 轨道；用于 2D 场景或版本低于 4 的场景时，改为报告维度或版本不匹配。
 
 ### 3D 时间轴过场动画（版本 4+ 场景）
 
