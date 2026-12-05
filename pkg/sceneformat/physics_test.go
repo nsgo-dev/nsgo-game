@@ -820,3 +820,18 @@ func TestBuildPhysics2DRefusesDegenerateSegmentAndDynamicSegment(t *testing.T) {
 		t.Error(`collider2d shape "chain" accepted, but no builder handles it`)
 	}
 }
+
+func TestPhysics3DComponentContractCoversRuntimeFields(t *testing.T) {
+	reg := sceneformat.PhysicsComponentRegistry()
+	body := map[string]any{"version": 1, "kind": "dynamic", "mass": 2.5, "gravityScale": 0.5, "vx": 1.0, "vy": 2.0, "vz": 3.0, "friction": 0.4, "restitution": 0.2, "linearDamping": 0.1, "angularDamping": 0.2, "lockRotation": true, "layer": "player", "mask": []any{"walls"}, "physicsMaterial": "materials/ice.physics.yaml"}
+	if err := reg.CheckComponent("body3d", body); err != nil {
+		t.Fatalf("body3d runtime fields rejected: %v", err)
+	}
+	collider := map[string]any{"version": 1, "shape": "box", "width": 2.0, "height": 3.0, "depth": 4.0, "radius": 0.5, "offsetX": 0.1, "offsetY": 0.2, "offsetZ": 0.3, "rotX": 0.1, "rotY": 0.2, "rotZ": 0.3, "terrain": "terrain/ground.terrain.yaml", "maxVertices": 32, "layer": "walls", "mask": []any{"player"}, "isTrigger": false}
+	if err := reg.CheckComponent("collider3d", collider); err != nil {
+		t.Fatalf("collider3d runtime fields rejected: %v", err)
+	}
+	if err := reg.CheckComponent("collider3d", map[string]any{"shape": "unknown"}); err == nil {
+		t.Fatal("collider3d accepted unknown shape")
+	}
+}
