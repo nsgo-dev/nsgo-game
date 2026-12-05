@@ -387,6 +387,8 @@ type meshKey struct {
 	uvFrom int
 	// weights are the morph weights applied, as written, or "".
 	weights string
+	// subdivide is the Loop subdivision levels applied to a primitive shape, 0 for none; a CSG mesh's csgHash covers its own.
+	subdivide int
 	// csgHash identifies a baked CSG submesh by its subtree hash and prim (material ID).
 	csgHash [32]byte
 	valid   bool
@@ -458,8 +460,8 @@ type builder struct {
 	textures      map[textureKey]*Texture
 	fileTexts     map[fileTexKey]*Texture
 	gltfLightmaps map[gltfLightmapKey]*LightmapTexture
-	// shapes caches the geometry of each primitive shape.
-	shapes map[string]render3d.Mesh
+	// shapes caches the geometry of each primitive shape at each subdivision level.
+	shapes map[shapeKey]render3d.Mesh
 	// path3Ds maps object ID -> ObjectDoc for Path3D objects in the scene.
 	path3Ds map[string]*sceneformat.ObjectDoc
 	// pendingCSGColliders collects CSG meshes needing world-space TriMeshColliders once parented.
@@ -493,7 +495,8 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) e
 			}
 		}
 	case o.Mesh != "":
-		mesh, err := b.shape(o.Mesh)
+		levels := subdivideLevels(o)
+		mesh, err := b.shape(o.Mesh, levels)
 		if err != nil {
 			return err
 		}
@@ -501,7 +504,7 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) e
 		if err != nil {
 			return &objectFieldError{field: "material", err: err}
 		}
-		mk := meshKey{primitive: o.Mesh, uvFrom: -1, valid: true}
+		mk := meshKey{primitive: o.Mesh, subdivide: levels, uvFrom: -1, valid: true}
 		b.attach(o.ID, n, []Part{{Mesh: mesh, MeshID: b.meshID(mk), Material: mat, MaterialID: matID, meshKey: mk, materialKey: matKey}})
 	case o.Model != "":
 		if err := b.model(o, n); err != nil {
@@ -565,20 +568,40 @@ func visibilityRangeFromDoc(vr *sceneformat.VisibilityRangeDoc) render3d.Visibil
 	return out
 }
 
-// shape returns the geometry of the primitive shape name, building it once.
-func (b *builder) shape(name string) (render3d.Mesh, error) {
-	if m, ok := b.shapes[name]; ok {
+// shapeKey identifies the geometry of a primitive shape: its name and the Loop subdivision levels applied, 0 for none.
+type shapeKey struct {
+	name   string
+	levels int
+}
+
+// shape returns the geometry of the primitive shape name subdivided levels times (0 for none), building it once.
+func (b *builder) shape(name string, levels int) (render3d.Mesh, error) {
+	k := shapeKey{name: name, levels: levels}
+	if m, ok := b.shapes[k]; ok {
 		return m, nil
 	}
 	m, err := PrimitiveMesh(name)
 	if err != nil {
 		return render3d.Mesh{}, err
 	}
-	if b.shapes == nil {
-		b.shapes = make(map[string]render3d.Mesh)
+	if levels > 0 {
+		if m, err = m.Subdivide(levels); err != nil {
+			return render3d.Mesh{}, &objectFieldError{field: "subdivide", err: fmt.Errorf("scenemodel: subdivide %s: %w", name, err)}
+		}
 	}
-	b.shapes[name] = m
+	if b.shapes == nil {
+		b.shapes = make(map[shapeKey]render3d.Mesh)
+	}
+	b.shapes[k] = m
 	return m, nil
+}
+
+// subdivideLevels returns the Loop subdivision levels o asks for, 0 for none.
+func subdivideLevels(o *sceneformat.ObjectDoc) int {
+	if o.Subdivide == nil {
+		return 0
+	}
+	return o.Subdivide.Levels
 }
 
 // defaultPrimitiveMaterial is the surface of a primitive shape that names no material file: white, non-metallic and fully rough.
