@@ -64,7 +64,9 @@ func mix(a, b, f float64) float64 {
 func ramp(stops []color.NRGBA, t float64) color.NRGBA {
 	pos := float64(t * float64(len(stops)-1))
 	i := int(pos)
-	if i >= len(stops)-1 {
+	if i < 0 {
+		i = 0
+	} else if i >= len(stops)-1 {
 		i = len(stops) - 2
 	}
 	f := pos - float64(i)

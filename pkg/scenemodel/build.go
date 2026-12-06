@@ -1755,6 +1755,9 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 	m := MaterialFromFile(rm)
 	opts, mips, explicitFilter := materialSampler(rm)
 	if rm.Procedural != nil {
+		if rm.Texture != "" {
+			return Material{}, errors.New("procedural: cannot be combined with texture")
+		}
 		spec, err := proceduralKey(rm.Procedural)
 		if err != nil {
 			return Material{}, fmt.Errorf("procedural: %w", err)

@@ -91,6 +91,9 @@ func (p ProceduralTexture) Resolved() ProceduralTexture {
 			p.Octaves = 4
 		}
 	case "gradient":
+		if p.Scale == 0 {
+			p.Scale = 0 // normalize -0 to +0 for canonical cache keys
+		}
 		if p.Direction == "" {
 			p.Direction = "horizontal"
 		}
@@ -100,6 +103,9 @@ func (p ProceduralTexture) Resolved() ProceduralTexture {
 
 // Validate checks the kind, the ranges, the color count for the kind and that each set field applies to the kind.
 func (p *ProceduralTexture) Validate() error {
+	if p == nil {
+		return loaderr.Errorf("procedural", "pass a non-nil *resource.ProceduralTexture to Validate", "resource: nil procedural texture")
+	}
 	if p.Kind != "checker" && p.Kind != "gradient" && p.Kind != "noise" {
 		return loaderr.Errorf("procedural.kind", "set kind to checker, gradient or noise", "resource: material procedural kind %q is unknown", p.Kind)
 	}
