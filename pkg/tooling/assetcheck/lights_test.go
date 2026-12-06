@@ -175,7 +175,7 @@ layers:
           current: true
 `
 	rep, err := assetcheck.Check(fstest.MapFS{
-		"nsgo.yaml":               {Data: []byte("name: test\n")},
+		"nsgo.yaml":              {Data: []byte("name: test\n")},
 		"scenes/area.scene.yaml": {Data: []byte(repro)},
 	})
 	if err != nil {
@@ -192,7 +192,7 @@ layers:
 		fmt.Fprintf(&sb, "      - id: panel_%d\n        x: %d\n        light:\n          kind: area\n          size: [2, 1]\n", i, i)
 	}
 	repMany, err := assetcheck.Check(fstest.MapFS{
-		"nsgo.yaml":               {Data: []byte("name: test\n")},
+		"nsgo.yaml":              {Data: []byte("name: test\n")},
 		"scenes/many.scene.yaml": {Data: []byte(sb.String())},
 	})
 	if err != nil {

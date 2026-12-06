@@ -519,11 +519,16 @@ layers:
 	ed.SetViewMode(ViewMode3D)
 	ed.SelectObject("softbox")
 
-	if _, ok := ed.HandlePosition3D(Handle3DLightDirection); !ok {
+	dirPos, ok := ed.HandlePosition3D(Handle3DLightDirection)
+	if !ok {
 		t.Fatal("HandlePosition3D(Handle3DLightDirection) returned false for area light")
 	}
-	if _, ok := ed.HandlePosition3D(Handle3DLightRange); !ok {
+	rangePos, ok := ed.HandlePosition3D(Handle3DLightRange)
+	if !ok {
 		t.Fatal("HandlePosition3D(Handle3DLightRange) returned false for area light")
+	}
+	if dirPos == rangePos {
+		t.Fatalf("area light direction and range handles overlap at %v", dirPos)
 	}
 
 	// Render 3D viewport frame and draw 3D viewport overlay (icons + area light rectangle gizmo) without error.

@@ -151,6 +151,7 @@ func ClusterLightFromArea(l AreaLight) (ClusterLight, error) {
 		HalfWidth:  l.Width * 0.5,
 		HalfHeight: l.Height * 0.5,
 		LightMask:  l.LightMask,
+		ShadowTile: -1,
 	}, nil
 }
 
@@ -217,6 +218,7 @@ func NewAreaClusterLight(pos, dir, right, color math3d.Vec3, intensity, lightRan
 		Right:      unitRight,
 		HalfWidth:  width * 0.5,
 		HalfHeight: height * 0.5,
+		ShadowTile: -1,
 	}
 }
 
@@ -1297,8 +1299,8 @@ func areaLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMateri
 		}
 		flux = flux.Scale(0.5)
 		formFactor := max(flux.Dot(n), 0)
-		if formFactor > 0 {
-			area := 4.0 * halfW * halfH
+		area := 4.0 * halfW * halfH
+		if formFactor > 0 && area > 0 {
 			fDiff := f0
 			if fluxLen := flux.Len(); fluxLen > 1e-8 {
 				lDiff := flux.Scale(1.0 / fluxLen)
@@ -1613,8 +1615,8 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 		}
 		flux = flux * 0.5;
 		let form_factor = max(dot(flux, n), 0.0);
-		if (form_factor > 0.0) {
-			let area = 4.0 * half_w * half_h;
+		let area = 4.0 * half_w * half_h;
+		if (form_factor > 0.0 && area > 0.0) {
 			var f_diff = f0;
 			let flux_len = length(flux);
 			if (flux_len > 1e-8) {

@@ -191,6 +191,11 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 				writeTag(h, "temperature")
 				writeFloat32(h, *l.Temperature)
 			}
+			if l.Size != ([2]float32{}) {
+				writeTag(h, "size")
+				writeFloat32(h, l.Size[0])
+				writeFloat32(h, l.Size[1])
+			}
 		}
 		if o.LightProbeGrid != nil {
 			g := o.LightProbeGrid

@@ -46,7 +46,8 @@ func (l AreaLight) Validate() error {
 		return fmt.Errorf("%w: area light right axis must be finite and non-zero", ErrInvalidLight)
 	}
 	dir := l.Direction.Norm()
-	perp := l.Right.Sub(dir.Scale(l.Right.Dot(dir)))
+	rightUnit := l.Right.Norm()
+	perp := rightUnit.Sub(dir.Scale(rightUnit.Dot(dir)))
 	if perp.LenSq() <= minLightDirLenSq {
 		return fmt.Errorf("%w: area light right axis must not be collinear with direction", ErrInvalidLight)
 	}
@@ -73,7 +74,11 @@ func areaOrthonormalAxes(dir, right math3d.Vec3) (unitDir, unitRight math3d.Vec3
 	} else {
 		unitDir = dir.Norm()
 	}
-	perp := right.Sub(unitDir.Scale(right.Dot(unitDir)))
+	var perp math3d.Vec3
+	if right.LenSq() >= minLightDirLenSq {
+		rUnit := right.Norm()
+		perp = rUnit.Sub(unitDir.Scale(rUnit.Dot(unitDir)))
+	}
 	if perp.LenSq() < minLightDirLenSq {
 		ref := math3d.Vec3{Y: 1}
 		if math.Abs(float64(unitDir.Y)) > 0.9 {

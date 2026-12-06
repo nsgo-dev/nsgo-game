@@ -53,6 +53,7 @@ func TestAreaLightAndClusterLightAreaValidation(t *testing.T) {
 		{"nan_dir", func(l *render3d.AreaLight) { l.Direction.Y = nan }},
 		{"zero_right", func(l *render3d.AreaLight) { l.Right = math3d.Vec3{} }},
 		{"collinear_right", func(l *render3d.AreaLight) { l.Right = math3d.Vec3{Y: 2} }},
+		{"collinear_right_scaled", func(l *render3d.AreaLight) { l.Right = math3d.Vec3{X: 1e-4, Y: 1e4} }},
 		{"zero_width", func(l *render3d.AreaLight) { l.Width = 0 }},
 		{"neg_height", func(l *render3d.AreaLight) { l.Height = -1 }},
 		{"inf_width", func(l *render3d.AreaLight) { l.Width = inf }},
@@ -153,6 +154,16 @@ func TestAreaLightEnergyMatchesPointLightAndBackfaceZero(t *testing.T) {
 		gotBack := render3d.ShadeClusteredPoint(backPos, math3d.Vec3{Y: -1}, math3d.Vec3{Y: -1}, m, render3d.LightRig{}, []render3d.ClusterLight{area})
 		if gotBack != (math3d.Vec3{}) {
 			t.Errorf("point behind emitter plane (roughness %v) got %v, want zero", rough, gotBack)
+		}
+	}
+
+	// Sub-underflow area (4*halfW*halfH == 0 in float32) must remain finite with no NaN/Inf.
+	tiny := render3d.NewAreaClusterLight(math3d.Vec3{Y: dist}, math3d.Vec3{Y: -1}, math3d.Vec3{X: 1}, color, intensity, lightRng, 1e-25, 1e-25)
+	gotTiny := render3d.ShadeClusteredPoint(worldPos, normal, math3d.Vec3{Y: 1}, mat, render3d.LightRig{}, []render3d.ClusterLight{tiny})
+	for _, ch := range []float32{gotTiny.X, gotTiny.Y, gotTiny.Z} {
+		if math.IsNaN(float64(ch)) || math.IsInf(float64(ch), 0) || ch < 0 {
+			t.Errorf("tiny area light produced non-finite or negative radiance: %v", gotTiny)
+			break
 		}
 	}
 }

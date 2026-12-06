@@ -113,6 +113,37 @@ layers:
 	if cl.Intensity != 20 || cl.Range != 15 || cl.LightMask != 5 {
 		t.Fatalf("light params = (intensity=%v range=%v mask=%d), want (20, 15, 5)", cl.Intensity, cl.Range, cl.LightMask)
 	}
+
+	// Verify blackbody temperature tints area light linear color.
+	tempDoc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: warm_panel
+        "y": 2
+        rotX: -1.5708
+        light:
+          kind: area
+          size: [2, 1]
+          color: "#ffffff"
+          temperature: 2700
+          intensity: 10
+`))
+	if err != nil {
+		t.Fatalf("Parse tempDoc: %v", err)
+	}
+	tempBuilt, err := scenemodel.Build(tempDoc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build tempDoc: %v", err)
+	}
+	_, tempLocal := tempBuilt.SceneLights()
+	if len(tempLocal) != 1 {
+		t.Fatalf("tempLocal count = %d, want 1", len(tempLocal))
+	}
+	wantTint := render3d.BlackbodyColor(2700)
+	if !tempLocal[0].Color.ApproxEqual(wantTint, 1e-4) {
+		t.Fatalf("area light temperature color = %v, want %v", tempLocal[0].Color, wantTint)
+	}
 }
 
 func TestAreaLightReproGoldenFullAndNoGPUCompute(t *testing.T) {

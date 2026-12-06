@@ -310,6 +310,12 @@ func (e *Editor) effectiveDirHandleLen3D(pos [3]float32, l *sceneformat.LightDoc
 	if l != nil && l.Kind == sceneformat.LightSpot && l.Range > 0 {
 		return math.Min(float64(l.Range)*0.55, g)
 	}
+	if l != nil && l.Kind == sceneformat.LightArea {
+		if l.Range > 0 {
+			return math.Min(float64(l.Range)*0.55, g)
+		}
+		return g * 0.55
+	}
 	return g
 }
 
