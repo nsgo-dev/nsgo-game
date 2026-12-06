@@ -440,7 +440,12 @@ func TestNewControllerRejectsInvalidConfig(t *testing.T) {
 }
 
 func TestJumpKindString(t *testing.T) {
-	for k, want := range map[platformer.JumpKind]string{platformer.JumpNone: "none", platformer.JumpGround: "ground", platformer.JumpWall: "wall"} {
+	for k, want := range map[platformer.JumpKind]string{
+		platformer.JumpNone:   "none",
+		platformer.JumpGround: "ground",
+		platformer.JumpWall:   "wall",
+		platformer.JumpAir:    "air",
+	} {
 		if k.String() != want {
 			t.Fatalf("%d.String() = %q, want %q", k, k.String(), want)
 		}
@@ -724,4 +729,425 @@ func TestControllerStepZeroAllocs(t *testing.T) {
 		}
 		gamedebug.AssertZeroAllocs(t, 100, run)
 	})
+}
+
+func TestAirJumps(t *testing.T) {
+	t.Run("multiple air jumps and fallback speed", func(t *testing.T) {
+		cfg := bare()
+		cfg.AirJumps = 2
+		c := newController(t, cfg, 0, 0)
+		c.Body.Grounded = true
+
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpGround {
+			t.Fatalf("ground jump: %+v", r)
+		}
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir || c.Body.Body.VY != -cfg.JumpSpeed {
+			t.Fatalf("first air jump: %+v VY=%v", r, c.Body.Body.VY)
+		}
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir || c.Body.Body.VY != -cfg.JumpSpeed {
+			t.Fatalf("second air jump: %+v VY=%v", r, c.Body.Body.VY)
+		}
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpNone {
+			t.Fatalf("third air jump should not fire: %+v", r)
+		}
+	})
+
+	t.Run("explicit AirJumpSpeed and JumpCut", func(t *testing.T) {
+		cfg := bare()
+		cfg.AirJumps = 1
+		cfg.AirJumpSpeed = 240
+		cfg.JumpCut = 0.5
+		cfg.JumpCutMinSpeed = 80
+		c := newController(t, cfg, 0, 0)
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir || c.Body.Body.VY != -240 || r.JumpCut {
+			t.Fatalf("air jump start: %+v VY=%v", r, c.Body.Body.VY)
+		}
+		if r := stepFree(c, platformer.Input{JumpHeld: false}); !r.JumpCut || c.Body.Body.VY != -120 {
+			t.Fatalf("air jump cut: %+v VY=%v", r, c.Body.Body.VY)
+		}
+		// Only cut once.
+		if r := stepFree(c, platformer.Input{JumpHeld: false}); r.JumpCut || c.Body.Body.VY != -120 {
+			t.Fatalf("air jump cut twice: %+v VY=%v", r, c.Body.Body.VY)
+		}
+	})
+
+	t.Run("ground coyote and wall jump take priority without spending air jumps", func(t *testing.T) {
+		cfg := bare()
+		cfg.CoyoteTime = 50 * time.Millisecond
+		cfg.WallCoyoteTime = 50 * time.Millisecond
+		cfg.WallJumpSpeedX = 120
+		cfg.WallJumpSpeedY = 220
+		cfg.AirJumps = 1
+		c := newController(t, cfg, 0, 0)
+
+		// Coyote ground jump preserves the air jump.
+		c.Body.Grounded = true
+		stepFree(c, platformer.Input{})
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpGround {
+			t.Fatalf("coyote jump: %+v", r)
+		}
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir {
+			t.Fatalf("air jump after coyote jump: %+v", r)
+		}
+
+		// Wall jump takes priority over air jump and preserves it.
+		c.Body.Body.OnRightWall = true
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpWall {
+			t.Fatalf("wall jump: %+v", r)
+		}
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir {
+			t.Fatalf("air jump after wall jump: %+v", r)
+		}
+	})
+
+	t.Run("buffered press without air jumps fires on landing not wall brush", func(t *testing.T) {
+		cfg := bare()
+		cfg.JumpBuffer = 50 * time.Millisecond
+		cfg.AirJumps = 1
+		c := newController(t, cfg, 0, 0)
+
+		// Spend the sole air jump.
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir {
+			t.Fatalf("first air jump: %+v", r)
+		}
+		// Buffer a press while out of air jumps.
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpNone {
+			t.Fatalf("expected buffered press only: %+v", r)
+		}
+		// Brushing a wall with wall jumps off refills air jumps but must not consume the buffered press as an air jump.
+		c.Body.Body.OnRightWall = true
+		if r := stepFree(c, platformer.Input{JumpHeld: true}); r.Jump != platformer.JumpNone {
+			t.Fatalf("buffered press misfired on wall brush: %+v", r)
+		}
+		// Landing consumes the buffered press as a ground jump.
+		c.Body.Grounded = true
+		if r := stepFree(c, platformer.Input{JumpHeld: true}); r.Jump != platformer.JumpGround {
+			t.Fatalf("buffered press did not fire on landing: %+v", r)
+		}
+	})
+
+	t.Run("SetConfig grants newly unlocked air jumps and clamps reductions", func(t *testing.T) {
+		cfg := bare()
+		c := newController(t, cfg, 0, 0)
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpNone {
+			t.Fatalf("jumped in air with AirJumps=0: %+v", r)
+		}
+		cfg.AirJumps = 1
+		if err := c.SetConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir {
+			t.Fatalf("newly unlocked air jump did not fire: %+v", r)
+		}
+		// Unrelated SetConfig must not refill a spent air jump.
+		cfg.Gravity = 500
+		if err := c.SetConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpNone {
+			t.Fatalf("unrelated SetConfig refilled spent air jump: %+v", r)
+		}
+		// Reset refills air jumps.
+		c.Reset()
+		if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir {
+			t.Fatalf("Reset did not refill air jumps: %+v", r)
+		}
+	})
+}
+
+func TestAirJumpsResetOnLandingAndWallContact(t *testing.T) {
+	cfg := bare()
+	cfg.AirJumps = 1
+	c := newController(t, cfg, 0, 0)
+
+	// Spend air jump, then land: resets.
+	if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir {
+		t.Fatalf("air jump 1: %+v", r)
+	}
+	if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpNone {
+		t.Fatalf("should be spent: %+v", r)
+	}
+	c.Body.Grounded = true
+	stepFree(c, platformer.Input{})
+	if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir {
+		t.Fatalf("landing did not reset air jumps: %+v", r)
+	}
+
+	// Touch left wall in the air: resets.
+	c.Body.Body.OnLeftWall = true
+	stepFree(c, platformer.Input{})
+	if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir {
+		t.Fatalf("left wall contact did not reset air jumps: %+v", r)
+	}
+
+	// Touch right wall in the air: resets.
+	c.Body.Body.OnRightWall = true
+	stepFree(c, platformer.Input{})
+	if r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true}); r.Jump != platformer.JumpAir {
+		t.Fatalf("right wall contact did not reset air jumps: %+v", r)
+	}
+}
+
+func TestDash(t *testing.T) {
+	t.Run("duration distance exit speed and cooldown", func(t *testing.T) {
+		cfg := bare()
+		cfg.Gravity = 720
+		cfg.RunSpeed = 100
+		cfg.DashSpeed = 300
+		cfg.DashTime = 50 * time.Millisecond
+		cfg.DashCooldown = 100 * time.Millisecond
+		c := newController(t, cfg, 20, 40)
+		c.Body.Grounded = true
+
+		x0 := c.Body.Body.Bounds().X
+		y0 := c.Body.Body.Bounds().Y
+		r := stepFree(c, platformer.Input{DashPressed: true})
+		if !r.DashStarted || !r.Dashing || r.DashDir != 1 {
+			t.Fatalf("dash start: %+v", r)
+		}
+		if c.Body.Body.VY != 0 || c.Body.Body.Bounds().Y != y0 {
+			t.Fatalf("dash applied gravity on start: VY=%v Y=%v want %v", c.Body.Body.VY, c.Body.Body.Bounds().Y, y0)
+		}
+
+		steps := 1
+		for range 10 {
+			r = stepFree(c, platformer.Input{Move: 1})
+			if !r.Dashing {
+				break
+			}
+			if r.DashStarted || r.DashDir != 1 || c.Body.Body.VY != 0 {
+				t.Fatalf("mid-dash step %d: %+v VY=%v", steps, r, c.Body.Body.VY)
+			}
+			steps++
+		}
+		if steps != 5 {
+			t.Fatalf("dash lasted %d steps at 10ms for 50ms, want 5", steps)
+		}
+		// After 5 dash steps + 1 normal step moving at RunSpeed=100, X moved 5*3 + 1*1 = 16.
+		if got := c.Body.Body.Bounds().X - x0; !near(got, 16) {
+			t.Errorf("distance = %v, want 16", got)
+		}
+		if !near(c.Body.Body.VX, cfg.RunSpeed) {
+			t.Errorf("post-dash VX = %v, want %v", c.Body.Body.VX, cfg.RunSpeed)
+		}
+
+		// Steps 5..9 are still within 100ms cooldown; step 10 is off cooldown.
+		for stepIdx := 6; stepIdx < 10; stepIdx++ {
+			c.Body.Grounded = true
+			if r := stepFree(c, platformer.Input{DashPressed: true}); r.DashStarted {
+				t.Fatalf("step %d dashed during 100ms cooldown", stepIdx)
+			}
+		}
+		c.Body.Grounded = true
+		if r := stepFree(c, platformer.Input{Move: -1, DashPressed: true}); !r.DashStarted || !r.Dashing || r.DashDir != -1 {
+			t.Fatalf("step 10 did not dash left after cooldown: %+v", r)
+		}
+	})
+
+	t.Run("60Hz slack matches window timing", func(t *testing.T) {
+		const dt60 = time.Second / 60
+		cfg := bare()
+		cfg.DashSpeed = 300
+		cfg.DashTime = 100 * time.Millisecond
+		cfg.DashCooldown = 200 * time.Millisecond
+		c := newController(t, cfg, 0, 0)
+		c.Body.Grounded = true
+
+		n := 0
+		for i := range 20 {
+			c.Body.Grounded = true
+			r := c.Step(platformer.Input{DashPressed: i == 0}, nil, nil, nil, dt60)
+			if r.Dashing {
+				n++
+			}
+		}
+		if n != 6 {
+			t.Fatalf("100ms dash at 60Hz lasted %d steps, want 6", n)
+		}
+
+		// Cooldown check: 200ms at 60Hz = 12 steps (step 11 blocked, step 12 allowed).
+		c.Reset()
+		c.Body.Grounded = true
+		c.Step(platformer.Input{DashPressed: true}, nil, nil, nil, dt60)
+		for i := 1; i < 12; i++ {
+			c.Body.Grounded = true
+			if r := c.Step(platformer.Input{DashPressed: i == 11}, nil, nil, nil, dt60); r.DashStarted {
+				t.Fatalf("step %d dashed during 200ms cooldown at 60Hz", i)
+			}
+		}
+		c.Body.Grounded = true
+		if r := c.Step(platformer.Input{DashPressed: true}, nil, nil, nil, dt60); !r.DashStarted {
+			t.Fatal("step 12 did not dash after 200ms cooldown at 60Hz")
+		}
+	})
+
+	t.Run("stops at wall", func(t *testing.T) {
+		grid := physics.NewGrid(10, 8, 16, 16)
+		grid.FillRect(0, 6, 10, 2, physics.TileSolid) // floor at y=96
+		grid.FillRect(6, 0, 1, 6, physics.TileSolid)  // wall at x=96
+		cfg := bare()
+		cfg.Gravity = 600
+		cfg.DashSpeed = 400
+		cfg.DashTime = 200 * time.Millisecond
+		c := newController(t, cfg, 76, 80)
+		c.Step(platformer.Input{}, grid, nil, nil, step) // settle
+
+		r := c.Step(platformer.Input{DashPressed: true}, grid, nil, nil, step)
+		if !r.DashStarted || !r.Dashing {
+			t.Fatalf("dash start: %+v", r)
+		}
+		for range 5 {
+			r = c.Step(platformer.Input{}, grid, nil, nil, step)
+			if !r.Dashing {
+				break
+			}
+		}
+		if r.Dashing {
+			t.Fatal("dash kept going after hitting wall")
+		}
+		if !near(c.Body.Body.Bounds().Right(), 96) {
+			t.Errorf("body right = %v, want 96", c.Body.Body.Bounds().Right())
+		}
+	})
+
+	t.Run("one air dash resets on landing and wall contact", func(t *testing.T) {
+		cfg := bare()
+		cfg.DashSpeed = 300
+		cfg.DashTime = 20 * time.Millisecond
+		c := newController(t, cfg, 0, 0)
+
+		// Ground dash does not consume the air dash.
+		c.Body.Grounded = true
+		if r := stepFree(c, platformer.Input{DashPressed: true}); !r.DashStarted {
+			t.Fatalf("ground dash: %+v", r)
+		}
+		stepFree(c, platformer.Input{}) // 2nd dash step
+		// Now airborne, dash ended: air dash is still available.
+		if r := stepFree(c, platformer.Input{DashPressed: true}); !r.DashStarted {
+			t.Fatalf("air dash after ground dash: %+v", r)
+		}
+		stepFree(c, platformer.Input{}) // 2nd air dash step
+		// Second air dash in the air is refused.
+		if r := stepFree(c, platformer.Input{DashPressed: true}); r.DashStarted {
+			t.Fatalf("second air dash before landing/wall: %+v", r)
+		}
+
+		// Touching a wall resets the air dash.
+		c.Body.Body.OnLeftWall = true
+		stepFree(c, platformer.Input{})
+		if r := stepFree(c, platformer.Input{Move: 1, DashPressed: true}); !r.DashStarted {
+			t.Fatalf("wall contact did not reset air dash: %+v", r)
+		}
+		stepFree(c, platformer.Input{})
+		if r := stepFree(c, platformer.Input{DashPressed: true}); r.DashStarted {
+			t.Fatalf("air dash after wall-refilled air dash should be spent: %+v", r)
+		}
+
+		// Landing resets the air dash.
+		c.Body.Grounded = true
+		stepFree(c, platformer.Input{})
+		if r := stepFree(c, platformer.Input{DashPressed: true}); !r.DashStarted {
+			t.Fatalf("landing did not reset air dash: %+v", r)
+		}
+	})
+
+	t.Run("clears jump buffer coyote and ignores jumps during dash", func(t *testing.T) {
+		cfg := bare()
+		cfg.CoyoteTime = 100 * time.Millisecond
+		cfg.JumpBuffer = 100 * time.Millisecond
+		cfg.DashSpeed = 300
+		cfg.DashTime = 20 * time.Millisecond
+		c := newController(t, cfg, 0, 0)
+
+		// Grounded, then buffer jump on dash start: dash wins and drops coyote/buffer.
+		c.Body.Grounded = true
+		r := stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true, DashPressed: true})
+		if !r.DashStarted || r.Jump != platformer.JumpNone {
+			t.Fatalf("dash start with jump pressed: %+v", r)
+		}
+		// Jump pressed mid-dash is ignored.
+		r = stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true})
+		if !r.Dashing || r.Jump != platformer.JumpNone {
+			t.Fatalf("mid-dash jump press: %+v", r)
+		}
+		// Dash ends in mid-air: neither coyote nor buffered jump fires.
+		r = stepFree(c, platformer.Input{JumpPressed: true, JumpHeld: true})
+		if r.Dashing || r.Jump != platformer.JumpNone {
+			t.Fatalf("post-dash jump fired unexpectedly: %+v", r)
+		}
+	})
+
+	t.Run("incomplete dash config stays off", func(t *testing.T) {
+		for _, cfg := range []platformer.Config{
+			{Version: 1, DashSpeed: 300, DashTime: 0},
+			{Version: 1, DashSpeed: 0, DashTime: 100 * time.Millisecond},
+		} {
+			c := newController(t, cfg, 0, 0)
+			c.Body.Grounded = true
+			if r := stepFree(c, platformer.Input{DashPressed: true}); r.DashStarted || r.Dashing {
+				t.Fatalf("cfg %+v dashed: %+v", cfg, r)
+			}
+		}
+	})
+
+	t.Run("SetConfig disabling dash clamps exit velocity", func(t *testing.T) {
+		for _, runSpeed := range []float32{100, 0} {
+			cfg := bare()
+			cfg.RunSpeed = runSpeed
+			cfg.DashSpeed = 300
+			cfg.DashTime = 100 * time.Millisecond
+			c := newController(t, cfg, 0, 0)
+			c.Body.Grounded = true
+			if r := stepFree(c, platformer.Input{DashPressed: true}); !r.Dashing {
+				t.Fatalf("runSpeed=%v: dash did not start: %+v", runSpeed, r)
+			}
+			cfg.DashSpeed = 0
+			if err := c.SetConfig(cfg); err != nil {
+				t.Fatal(err)
+			}
+			if c.Body.Body.VX != runSpeed {
+				t.Fatalf("runSpeed=%v: post-cancel VX = %v, want %v", runSpeed, c.Body.Body.VX, runSpeed)
+			}
+			if r := stepFree(c, platformer.Input{}); r.Dashing {
+				t.Fatalf("runSpeed=%v: continued dashing after SetConfig disabled dash: %+v", runSpeed, r)
+			}
+		}
+	})
+}
+
+func TestUnsetAirJumpsAndDashBehaveAsBefore(t *testing.T) {
+	grid := physics.NewGrid(20, 12, 16, 16)
+	grid.FillRect(0, 10, 20, 2, physics.TileSolid)
+	grid.FillRect(18, 0, 1, 10, physics.TileSolid)
+
+	cfg := platformer.DefaultConfig()
+	cA := newController(t, cfg, 48, 144)
+	cB := newController(t, cfg, 48, 144)
+
+	const dt = time.Second / 60
+	for i := range 180 {
+		move := float32(1)
+		if i > 100 {
+			move = -1
+		}
+		in := platformer.Input{
+			Move:        move,
+			JumpPressed: i%25 == 0 || i%25 == 8,
+			JumpHeld:    i%25 < 12,
+		}
+		inWithDash := in
+		inWithDash.DashPressed = i%17 == 0
+
+		rA := cA.Step(in, grid, nil, nil, dt)
+		rB := cB.Step(inWithDash, grid, nil, nil, dt)
+		if rA.Jump != rB.Jump || rA.JumpCut != rB.JumpCut || rA.WallSliding != rB.WallSliding ||
+			rA.InputLocked != rB.InputLocked || rA.WallSide != rB.WallSide ||
+			rA.DashStarted != rB.DashStarted || rA.Dashing != rB.Dashing || rA.DashDir != rB.DashDir ||
+			cA.Body.Body.Bounds() != cB.Body.Body.Bounds() || cA.Body.Body.VX != cB.Body.Body.VX || cA.Body.Body.VY != cB.Body.Body.VY {
+			t.Fatalf("step %d diverged with unset air jumps/dash:\nA=%+v body=%+v\nB=%+v body=%+v", i, rA, cA.Body.Body, rB, cB.Body.Body)
+		}
+		if rA.Jump == platformer.JumpAir || rA.Dashing || rA.DashStarted || rA.DashDir != 0 {
+			t.Fatalf("step %d used air jump or dash with default config: %+v", i, rA)
+		}
+	}
 }

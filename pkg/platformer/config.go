@@ -56,6 +56,17 @@ type Config struct {
 	WallJumpSpeedY float32 `yaml:"wall_jump_speed_y"`
 	// WallJumpLock is how long horizontal input is ignored after a wall jump, so holding toward the wall does not cancel the push away from it.
 	WallJumpLock time.Duration `yaml:"wall_jump_lock"`
+
+	// AirJumps is how many extra jumps the body may start in the air before landing or touching a wall again; zero turns air jumps off.
+	AirJumps int `yaml:"air_jumps,omitempty"`
+	// AirJumpSpeed is the upward speed an air jump starts with; zero falls back to JumpSpeed.
+	AirJumpSpeed float32 `yaml:"air_jump_speed,omitempty"`
+	// DashSpeed is the horizontal speed a dash moves at, ignoring gravity and acceleration; zero turns dashing off.
+	DashSpeed float32 `yaml:"dash_speed,omitempty"`
+	// DashTime is how long a dash lasts; zero turns dashing off.
+	DashTime time.Duration `yaml:"dash_time,omitempty"`
+	// DashCooldown is how long after a dash starts before another dash may start.
+	DashCooldown time.Duration `yaml:"dash_cooldown,omitempty"`
 }
 
 // DefaultConfig returns a Config tuned for a 16-point tile platformer: 100 ms of coyote time and jump buffer, a cut-short jump, wall slides and wall jumps.
@@ -86,6 +97,9 @@ func (c Config) Validate() error {
 	if c.Version != CurrentVersion {
 		return loaderr.Errorf("version", fmt.Sprintf("set version to %d", CurrentVersion), "platformer: unsupported config version %d (want %d)", c.Version, CurrentVersion)
 	}
+	if c.AirJumps < 0 {
+		return loaderr.Errorf("air_jumps", "set air_jumps to a non-negative integer", "platformer: air_jumps is negative (%d)", c.AirJumps)
+	}
 	durations := []struct {
 		name string
 		v    time.Duration
@@ -94,6 +108,8 @@ func (c Config) Validate() error {
 		{"jump_buffer", c.JumpBuffer},
 		{"wall_coyote_time", c.WallCoyoteTime},
 		{"wall_jump_lock", c.WallJumpLock},
+		{"dash_time", c.DashTime},
+		{"dash_cooldown", c.DashCooldown},
 	}
 	for _, d := range durations {
 		if d.v < 0 {
@@ -116,6 +132,8 @@ func (c Config) Validate() error {
 		{"wall_slide_speed", c.WallSlideSpeed},
 		{"wall_jump_speed_x", c.WallJumpSpeedX},
 		{"wall_jump_speed_y", c.WallJumpSpeedY},
+		{"air_jump_speed", c.AirJumpSpeed},
+		{"dash_speed", c.DashSpeed},
 	}
 	for _, f := range values {
 		v := float64(f.v)
