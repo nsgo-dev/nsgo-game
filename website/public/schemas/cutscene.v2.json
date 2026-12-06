@@ -152,15 +152,18 @@
         },
         "location": {
           "description": "Location lists the world location axes a \"copy\" clip copies from its source, as distinct letters from \"xyz\" such as \"xz\"; empty leaves location alone.",
-          "type": "string"
+          "type": "string",
+          "pattern": "^(|x|y|z|xy|xz|yx|yz|zx|zy|xyz|xzy|yxz|yzx|zxy|zyx)$"
         },
         "rotation": {
           "description": "Rotation lists the world rotation axes a \"copy\" clip copies from its source, as distinct letters from \"xyz\" in the scene's rotX/rotY/rotZ convention; \"xyz\" copies the full rotation, and empty leaves rotation alone.",
-          "type": "string"
+          "type": "string",
+          "pattern": "^(|x|y|z|xy|xz|yx|yz|zx|zy|xyz|xzy|yxz|yzx|zxy|zyx)$"
         },
         "scale": {
           "description": "Scale lists the world scale axes a \"copy\" clip copies from its source, as distinct letters from \"xyz\"; empty leaves scale alone.",
-          "type": "string"
+          "type": "string",
+          "pattern": "^(|x|y|z|xy|xz|yx|yz|zx|zy|xyz|xzy|yxz|yzx|zxy|zyx)$"
         },
         "mix": {
           "description": "Mix selects how a \"copy\" clip combines the copied values with the object's own pose: \"replace\" (default) or \"add\".",

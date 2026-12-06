@@ -514,6 +514,7 @@ func (p *TimelinePlayer) worldPos3DAtTime(id string, at time.Duration) math3d.Ve
 		savedDocs[k] = newDocPose3D(o)
 	}
 	p.poseTransforms3DAt(at, len(p.parentTracks), false)
+	p.evalConstraints(at)
 	pos := p.worldMatrix3D(id).TransformPoint(math3d.Vec3Zero())
 	for k, tr := range savedNodes {
 		if n := p.nodes3D[k]; n != nil {

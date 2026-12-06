@@ -955,6 +955,21 @@ tracks:
         custom:
           intensity: 0.8
           color: '#ffcc88'
+  - id: lamp_rides_cart
+    kind: copy
+    target: lamp
+    clips:
+      - id: ride
+        start: 1s
+        duration: 3s
+        target: cart
+        location: xz
+        rotation: y
+        scale: ""
+        mix: add
+        offset: [0, 1.5, 0]
+        influence: 0.8
+        easeIn: 500ms
 `
 	if err := s2.ValidateYAML([]byte(extendedV2)); err != nil {
 		t.Fatalf("v2 schema refused extended cutscene YAML: %v", err)
@@ -967,6 +982,11 @@ tracks:
 		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: signal\n    markers:\n      - at: 1s\n        name: gate_open\n        args:\n          list: [1, 2]\n",
 		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: dialogue\n    clips:\n      - start: 0s\n        duration: 1s\n        line: intro.01\n        text: inline\n",
 		"version: 2\nkind: timeline\nlength: 5\n",
+		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: copy\n    target: lamp\n    clips:\n      - start: 0s\n        duration: 1s\n        target: cart\n        location: xx\n",
+		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: copy\n    target: lamp\n    clips:\n      - start: 0s\n        duration: 1s\n        target: cart\n        rotation: w\n",
+		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: copy\n    target: lamp\n    clips:\n      - start: 0s\n        duration: 1s\n        target: cart\n        location: x\n        mix: multiply\n",
+		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: copy\n    target: lamp\n    clips:\n      - start: 0s\n        duration: 1s\n        target: cart\n        location: x\n        influence: 0\n",
+		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: copy\n    target: lamp\n    clips:\n      - start: 0s\n        duration: 1s\n        target: cart\n        location: x\n        influence: 1.5\n",
 	} {
 		if err := s2.ValidateYAML([]byte(bad)); err == nil {
 			t.Fatalf("v2 cutscene schema accepted invalid YAML:\n%s", bad)

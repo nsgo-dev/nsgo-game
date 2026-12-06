@@ -88,18 +88,6 @@ func TestCopyTrackIsBuiltin(t *testing.T) {
 	}
 }
 
-func TestCopyTrackPlayerRefusesUntilEvaluated(t *testing.T) {
-	c, err := Parse([]byte(copyContractYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = NewTimelinePlayer(c, TimelineTarget{})
-	var fe *TimelineFieldError
-	if !errors.As(err, &fe) || fe.Field != "tracks[0].kind" || !strings.Contains(err.Error(), "does not evaluate copy tracks") {
-		t.Fatalf("NewTimelinePlayer error = %v, want a tracks[0].kind refusal of the copy track", err)
-	}
-}
-
 func TestCopyTrackContractRejects(t *testing.T) {
 	cases := []struct {
 		name, old, new, field, want string
@@ -160,6 +148,7 @@ func TestCopyClipFieldsRefusedOnOtherKinds(t *testing.T) {
 		{"ragdoll", "  - kind: ragdoll\n    target: cart\n    clips:\n      - {start: 0s, duration: 1s, %s}\n"},
 		{"activation", "  - kind: activation\n    target: lamp\n    clips:\n      - {start: 0s, duration: 1s, %s}\n"},
 		{"control", "  - kind: control\n    clips:\n      - {start: 0s, duration: 1s, cutscene: cutscenes/b.cutscene.yaml, %s}\n"},
+		{"parent", "  - kind: parent\n    target: lamp\n    clips:\n      - {start: 0s, duration: 1s, parent: cart, %s}\n"},
 	}
 	for _, tc := range cases {
 		for _, field := range []string{"location: xz", "rotation: xyz", "scale: x", "mix: replace", "influence: 0.5"} {

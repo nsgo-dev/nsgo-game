@@ -151,7 +151,7 @@ Clip easing is `linear` (the default), `easeIn`, `easeOut`, `easeInOut` or `hold
 | `aim` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID), `clips` | Exactly one of `target` and `targetPos`, optional `offset`, `axis: full|yaw`, `easeIn`, `easeOut`, `easing`; turns the object's local -Z axis toward the target. |
 | `splineik` (3D, scene v4+) | `id`, `name`, `kind`, `chain` (two or more scene object IDs, root first, each the child of the one before), `clips` | `path` (`Path3D` scene object ID), optional `distance`, `toDistance` (arc lengths in scene units), `easeIn`, `easeOut`, `easing`. See Spline IK tracks (3D) below. |
 | `ragdoll` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID at the root of the ragdoll), `clips` | Optional `velocity` (`[x, y, z]` initial linear velocity in m/s), `easeIn`, `easeOut`, `easing`, `hold`. Format only for now; see below. |
-| `copy` (3D, reserved) | `id`, `name`, `kind`, `target` (the scene object it constrains), `clips` | `target` (the source scene object), at least one of `location`, `rotation`, `scale` (axes such as `xz`), optional `mix: replace|add`, `offset`, `influence`, `easeIn`, `easeOut`, `easing`. The format is defined and checked; `TimelinePlayer` does not evaluate it yet. See Copy tracks (3D) below. |
+| `copy` (3D, scene v4+) | `id`, `name`, `kind`, `target` (constrained scene object ID), `clips` | `target` (source scene object ID), at least one of `location`, `rotation`, `scale` (distinct lowercase letters from `xyz`), optional `mix` (`replace` default, or `add`), `offset` (`[x, y, z]`, only with `location`), `influence` in `(0, 1]`, `easeIn`, `easeOut`, `easing`. See Copy tracks (3D) below. |
 | `parent` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID of the child being carried), `clips` | `parent` (scene object ID the child follows), optional `keepWorld` (default `true`; with `false`, optional `pos` `[x, y, z]` local offset and `euler` `[pitch, yaw, roll]` degrees), optional `hold` (keep the world pose at release). See Parent tracks (3D) below. |
 | `<namespace>.<name>` | `id`, `name`, `kind`, optional `target`, `clips` | Registered via `cutscene.RegisterTrackKind(spec)`; clip parameters live under `custom:` (deterministic key order) with optional `easeIn`, `easeOut`, `easing` and `hold`. |
 
@@ -325,7 +325,7 @@ A `kind: splineik` track lays a chain of scene objects of any length along a `Pa
 
 ### Copy tracks (3D)
 
-A `kind: copy` track makes one scene object copy another's world location, rotation or scale on the axes each clip lists, like Blender's Copy Location, Copy Rotation and Copy Scale constraints: a lantern riding a cart, a shadow blob following a character on X and Z only. The track's `target` is the object it constrains; each clip's `target` is the source whose world transform it copies.
+A `kind: copy` track makes a 3D scene object copy another object's world location, rotation and/or scale on the axes each clip lists, with blended influence (like Blender's Copy Location, Copy Rotation and Copy Scale constraints): a lantern riding on a moving cart, a shadow blob following a character only on X/Z, a passenger inheriting a vehicle's heading without its pitch, or a prop scaling with another prop. The track's `target` is the constrained object; each clip's `target` is the source object.
 
 ```yaml
 - id: lamp_rides_cart
@@ -336,18 +336,23 @@ A `kind: copy` track makes one scene object copy another's world location, rotat
       start: 1s
       duration: 3s
       target: cart          # source object whose world transform is copied
-      location: xz          # axes to copy; omitted = channel not copied
-      rotation: "y"         # quote y, which YAML 1.1 tools read as a boolean
+      location: xyz         # axes to copy; omitted = channel not copied
+      rotation: "y"         # quote y, which YAML 1.1 tools read as a boolean; "xyz" copies the full rotation
+      scale: ""             # not copied
       mix: replace          # "replace" (default) or "add"
-      offset: [0, 0, 0.5]   # optional world offset, applied on the listed location axes
+      offset: [0, 1.5, 0]   # optional world offset added on the listed location axes
       influence: 1          # optional constant weight in (0, 1], default 1
-      easeIn: 500ms         # optional blend, as on animation and ik clips
+      easeIn: 500ms         # optional blend in and out, as on animation and ik clips
       easeOut: 500ms
 ```
 
-- The format is reserved: `Parse`, `Encode` and the JSON Schema accept it, but `NewTimelinePlayer` does not evaluate copy tracks yet and refuses a cutscene that has one, with the field path of the track's `kind`, instead of playing it without the constraint; `game check` reports such a cutscene for the same reason.
-- `location`, `rotation` and `scale` each hold distinct letters from `xyz` in any order, or are omitted; `rotation` uses the scene's `rotX`/`rotY`/`rotZ` convention. At least one of the three is required.
-- `copy` tracks are 3D only, like `move3d` and `ik`. `Parse` refuses a track without `target`, and a clip without `target`, with the track's own object as `target`, without a channel, with a repeated or unknown axis letter, an unknown `mix`, an `influence` outside (0, 1] or not finite, `offset` without `location`, `hold`, or a field of another track kind. The copy fields are refused on clips of every other track kind.
+- Each frame, copies are read in world space from the source object's current world matrix and written into the constrained object's parent space through the inverse parent world matrix (updating both the `scene3d.Node` and the scene object), so parented objects and parented sources both work. Only the listed axes are written; unlisted axes keep what earlier tracks left, and `offset` components on unlisted `location` axes have no effect.
+- `location` copies world position; `rotation: xyz` (in any letter order) copies the full world rotation as a quaternion, while a subset decomposes world rotation into the scene's fixed-axis X, Y, Z Euler angles (`rotX`/`rotY`/`rotZ`, selecting the smaller-norm branch so yaw stays continuous past ±90°) and copies only those axes; `scale` copies world scale per axis. Rotation and scale are skipped on a frame whose world or parent-relative matrix cannot be decomposed into translation, rotation and scale (for example under a sheared non-uniformly scaled ancestor).
+- `mix: add` adds the source's world location (plus `offset` on listed axes) and partial Euler rotation angles to the object's own pose, composes full `xyz` rotation (`src * own`), and multiplies scale per listed axis (treating `1` as the identity, like additive animation clips).
+- The effective weight is `influence` times the clip's ease weight (`easeIn`, `easeOut`, `easing`); location and scale lerp and rotation slerps from the pose earlier tracks left toward the copied value. `hold` is not accepted.
+- Evaluated in `applyPose3D` after actor, animation, activation and `parent` tracks in one file-ordered pass shared with `aim` tracks, and before `ik`, `splineik` and camera tracks, so chained `copy` tracks resolve in file order and `aim`, `ik` and camera tracks see the constrained object's copied transform in the same frame.
+- For the whole cutscene, the channels (`location`, `rotation`, `scale`) a `copy` track writes on its object are reset to their values at `NewTimelinePlayer` at the start of every frame, like `ik` joints, so `Seek(t)` matches stepping to `t`; outside clips the object keeps what earlier tracks give, and `Reset` restores the scene-file transform.
+- `copy` tracks are 3D only. `Parse` refuses a missing track `target` or clip `target`, a source equal to the constrained object, clips with all three of `location`, `rotation` and `scale` empty, invalid or repeated axis letters, an unknown `mix`, a non-finite or out-of-range `influence`, `offset` without `location`, `hold`, and foreign clip fields. `NewTimelinePlayer` and `game check` refuse a 2D or pre-v4 scene, a missing constrained object or source object, and a source that is the constrained object or one of its descendants, with field paths.
 
 ### Parent tracks (3D)
 
@@ -376,7 +381,7 @@ A `kind: parent` track attaches a 3D scene object (`target`, the child) to anoth
 - With `keepWorld: true` (the default when omitted), the child's world pose is continuous at the clip's start: the player captures `offset = parentWorld(start)⁻¹ · childWorld(start)` from the timeline poses evaluated at `start` (not from playback history), and computes `world = parentWorld(t) · offset` on every frame. With `keepWorld: false`, the child snaps to `parent`'s origin plus the optional `pos` (`[x, y, z]`) and `euler` (`[pitch, yaw, roll]` degrees), keeping the child's local scale.
 - Without `hold`, the child returns to the pose its other tracks (or authored scene transform) give it once the clip ends. With `hold: true`, the child stays at the world pose it had at the clip's last instant until a later clip on the track takes over. `Reset` restores the authored pose.
 - The scene graph's authored parenting is never mutated: each frame the player solves `local = authoredParent⁻¹ · world` on the drawn matrices (as `scene3d.Node.SetParent` does) and writes the local transform to both the `scene3d.Node` and the `ObjectDoc`. Every frame starts from the `NewTimelinePlayer` snapshot so `Seek(t)` matches stepping to `t` forward, backward and across `hold` or handoff boundaries.
-- Parent tracks run after actor, animation and activation tracks and before `aim`, `ik`, `splineik` and camera tracks, in file order. A parent moved by `move3d`, an `animation` clip or an earlier `parent` track in the same frame is followed, and an `aim`, `ik` or camera `shot` targeting the carried object follows its live pose.
+- Parent tracks run after actor, animation and activation tracks and before `copy`, `aim`, `ik`, `splineik` and camera tracks, in file order. A parent moved by `move3d`, an `animation` clip or an earlier `parent` track in the same frame is followed, and a `copy`, `aim`, `ik` or camera clip targeting the carried object follows its live pose.
 - `parent` tracks are 3D only. `Parse` refuses a missing or blank track `target`, a clip without `parent`, overlapping clips on one track, `pos` or `euler` with `keepWorld: true` (or omitted), non-finite `pos`/`euler`, foreign clip fields, and a `parent` track in a 2D cutscene. `NewTimelinePlayer` and `game check` refuse a `target` or `parent` missing from the scene and any cycle (`parent` is `target` or below it, or simultaneous parent tracks form a cycle), at `tracks[i].target` and `tracks[i].clips[j].parent`. `NewTimelinePlayer` also refuses a singular or shearing parent whose world matrix cannot be decomposed in the child's authored parent space.
 ### Signal markers, activation, animation, control and custom tracks
 
@@ -516,6 +521,7 @@ Unlike video cutscenes, `PlayTimeline` leaves `Options.Loop` and `Options.Mixer`
 - Refuses 2D-only actions (`hold`, `pan`, `follow`, `walk`, `drop`, `patrol`) in a 3D scene and 3D-only actions (`shot`, `move`, `orbit`, `dolly`, `useCamera`, `shake`, `move3d`) in a 2D or pre-v4 scene, naming the clip.
 - Verifies that an `ik` track runs against a v4+ 3D scene, that its `upper`, `lower`, `end` and clip `target` objects exist, that each joint is the direct child of the one before, and that no clip `target` is part of the chain or below it.
 - Verifies that a `splineik` track runs against a v4+ 3D scene, that its `chain` objects exist, that each is the direct child of the one before, that every joint but the tip scales every axis alike, and that each clip `path` names a `Path3D` object.
+- Verifies that a `copy` track runs against a v4+ 3D scene, that its track `target` and each clip `target` exist, and that no clip `target` is the constrained object or one of its descendants.
 - Verifies that a `parent` track runs against a v4+ 3D scene, that its `target` and each clip's `parent` exist, and that no clip creates a parenting cycle (either against the scene hierarchy or across simultaneous `parent` tracks).
 - Detects recursive nested cutscene cycles and nesting beyond `cutscene.MaxNestingDepth`.
 - Verifies that every dialogue clip `line` ID exists in the project's YAML localization string tables (`l10n.ParseYAML`), reporting missing IDs with file and line.

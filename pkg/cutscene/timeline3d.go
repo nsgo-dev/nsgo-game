@@ -261,7 +261,7 @@ func lerpAngleRad(from, to float32, t float64) float32 {
 func cutsceneHasDimensions(c Cutscene) (has2D, has3D bool) {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackParent {
+		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent {
 			has3D = true
 		}
 		for ci := range tr.Clips {
@@ -381,7 +381,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 				for _, id := range tr.Chain {
 					resolveID(id)
 				}
-			case TrackAim:
+			case TrackAim, TrackCopy:
 				resolveID(tr.Target)
 			case TrackSplineIK:
 				for _, id := range tr.Chain {
@@ -508,6 +508,10 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 		case TrackRagdoll:
 			// The ragdoll format is reserved ahead of its runtime (#3270); refuse the track rather than load it and silently do nothing.
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (ragdoll): ragdoll tracks cannot be played yet", ti))
+		case TrackCopy:
+			if err := p.initCopyTrack(ti, tr, hasScene3D); err != nil {
+				return err
+			}
 		case TrackParent:
 			if err := p.initParentTrack(ti, tr, hasScene3D); err != nil {
 				return err
@@ -520,7 +524,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if !sceneIs3D && (tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackParent) {
+		if !sceneIs3D && (tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent) {
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (%s): %s tracks are not valid in a 2D scene", ti, tr.Kind, tr.Kind))
 		}
 		for ci := range tr.Clips {
@@ -539,7 +543,7 @@ func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 func first3DVersionError(c Cutscene, version int) error {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackParent {
+		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent {
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (%s): %s tracks require a version 4+ 3D scene, got scene version %d", ti, tr.Kind, tr.Kind, version))
 		}
 		for ci := range tr.Clips {
@@ -730,11 +734,11 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 		return
 	}
 
-	// 2a. Parent tracks in file order over actors, animations and activations, so aim, ik, splineik and camera tracks see carried objects.
+	// 2a. Parent tracks in file order over actors, animations and activations, so copy, aim, ik, splineik and camera tracks see carried objects.
 	p.evalParent(at)
 
-	// 2b. Aim tracks, then ik tracks and splineik tracks, each in file order, over what actors, animations, activations and parent tracks left, so cameras see the posed objects.
-	p.evalAim(at)
+	// 2b. Copy and aim tracks in one file-ordered pass, then ik tracks and splineik tracks in file order, over what actors, animations, activations and parent tracks left, so IK and cameras see the constrained objects.
+	p.evalConstraints(at)
 	p.evalIK(at)
 	p.evalSplineIK(at)
 
@@ -939,27 +943,24 @@ func (p *TimelinePlayer) applyActorAnim3D(id, state string, crossfade time.Durat
 }
 
 func (p *TimelinePlayer) worldPos3DAt(id string, at, posedAt time.Duration) math3d.Vec3 {
-	if p.isAffectedByParentTrack(id) {
-		if at == posedAt {
-			return p.worldMatrix3D(id).TransformPoint(math3d.Vec3Zero())
-		}
+	if at == posedAt && p.hasTransform3D(id) {
+		return p.worldMatrix3D(id).TransformPoint(math3d.Vec3Zero())
+	}
+	if p.isAffectedByParentTrack(id) || p.isAffectedByCopyTrack(id) {
 		return p.worldPos3DAtTime(id, at)
 	}
 	if tr := p.actorTracks[id]; tr != nil {
 		pose, _, _ := p.evalActor3D(id, at)
 		if n := p.nodes3D[id]; n != nil && n.Parent() != nil {
-			return n.Parent().WorldTransform().TransformPoint(pose.pos)
+			return n.Parent().WorldMatrix().TransformPoint(pose.pos)
 		}
 		if parent := p.docParents[id]; parent != nil {
-			return p.docWorldTransform3D(parent.ID).TransformPoint(pose.pos)
+			return p.docWorldMatrix3D(parent.ID).TransformPoint(pose.pos)
 		}
 		return pose.pos
 	}
-	if n := p.nodes3D[id]; n != nil {
-		return n.WorldTransform().Pos
-	}
-	if _, ok := p.docObjects[id]; ok {
-		return p.docWorldTransform3D(id).Pos
+	if p.hasTransform3D(id) {
+		return p.worldMatrix3D(id).TransformPoint(math3d.Vec3Zero())
 	}
 	if pose, ok := p.curActors3D[id]; ok {
 		return pose.pos

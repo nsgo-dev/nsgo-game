@@ -1289,6 +1289,15 @@ func generate(root string) ([]schemaFile, error) {
 					}
 				}
 			}
+			if clip := s.Definitions["Clip"]; clip != nil {
+				// Copy clip axis masks accept empty or any combination of distinct lowercase x, y, z letters.
+				const copyAxesPattern = "^(|x|y|z|xy|xz|yx|yz|zx|zy|xyz|xzy|yxz|yzx|zxy|zyx)$"
+				for _, name := range []string{"location", "rotation", "scale"} {
+					if prop := clip.Property(name); prop != nil {
+						prop.Pattern = copyAxesPattern
+					}
+				}
+			}
 		}
 		if f.url == modding.SchemaURL {
 			if !slices.Contains(s.Required, "entry") {

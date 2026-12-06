@@ -151,7 +151,7 @@ tracks:
 | `aim`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 在 `target` 与 `targetPos` 中二选一，可选 `offset`、`axis: full|yaw`、`easeIn`、`easeOut`、`easing`。使对象的 -Z 轴朝向目标。 |
 | `splineik`（3D，场景 v4+） | `id`、`name`、`kind`、`chain`（两个或更多场景对象 ID，根关节在前，每个都是前一个的子对象）、`clips` | `path`（`Path3D` 场景对象 ID），可选 `distance`、`toDistance`（以场景单位计的弧长）、`easeIn`、`easeOut`、`easing`。见下文“3D 样条 IK 轨道”。 |
 | `ragdoll`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（布娃娃层级根部的场景对象 ID）、`clips` | 可选 `velocity`（`[x, y, z]` 初始线速度，单位 m/s）、`easeIn`、`easeOut`、`easing`、`hold`。目前只有文件格式，见下文。 |
-| `copy`（3D，预留） | `id`、`name`、`kind`、`target`（被约束的场景对象）、`clips` | `target`（来源场景对象），`location`、`rotation`、`scale` 中至少一个（如 `xz` 这样的轴），可选 `mix: replace|add`、`offset`、`influence`、`easeIn`、`easeOut`、`easing`。格式已定义并会校验；`TimelinePlayer` 目前还不执行它。见下文“复制轨道（3D）”。 |
+| `copy`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（受约束的场景对象 ID）、`clips` | `target`（源场景对象 ID），`location`、`rotation`、`scale` 至少设置一项（由 `xyz` 中不重复的小写字母组成），可选 `mix`（默认 `replace`，或 `add`）、`offset`（`[x, y, z]`，仅在与 `location` 同用时合法）、`influence`（`(0, 1]`）、`easeIn`、`easeOut`、`easing`。见下文“复制轨道（3D）”。 |
 | `parent`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（被携带子对象的场景对象 ID）、`clips` | `parent`（子对象跟随的场景对象 ID），可选 `keepWorld`（默认 `true`；设为 `false` 时可选 `pos` `[x, y, z]` 局部偏移与 `euler` `[pitch, yaw, roll]` 角度），可选 `hold`（片段结束后保留释放瞬间的世界姿态）。见下文“父级轨道（3D）”。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
 
@@ -325,7 +325,7 @@ tracks:
 
 ### 复制轨道（3D）
 
-`kind: copy` 轨道让一个场景对象按每个片段列出的轴，复制另一个对象的世界位置、旋转或缩放，类似 Blender 的 Copy Location、Copy Rotation 与 Copy Scale 约束：例如挂在推车上的灯笼、只在 X 与 Z 上跟随角色的阴影圆片。轨道的 `target` 是被约束的对象；每个片段的 `target` 是被复制世界变换的来源对象。
+`kind: copy` 轨道让一个 3D 场景对象按每个片段列出的轴与混合权重，复制另一个对象的世界位置、旋转或缩放（类似 Blender 的 Copy Location、Copy Rotation 与 Copy Scale 约束）：随马车行进的灯笼、只在 X/Z 上跟随角色的阴影圆片、只继承载具航向而不继承俯仰的乘客，或随另一个道具一起缩放的道具。轨道的 `target` 是被约束的对象；每个片段的 `target` 是源对象。
 
 ```yaml
 - id: lamp_rides_cart
@@ -335,19 +335,24 @@ tracks:
     - id: ride
       start: 1s
       duration: 3s
-      target: cart          # 复制其世界变换的来源对象
-      location: xz          # 要复制的轴；省略表示不复制该通道
-      rotation: "y"         # y 要加引号，YAML 1.1 工具会把它读成布尔值
+      target: cart          # 被复制世界变换的源对象
+      location: xyz         # 要复制的轴；省略表示不复制该通道
+      rotation: "y"         # y 要加引号，YAML 1.1 工具会把它读成布尔值；"xyz" 复制完整旋转
+      scale: ""             # 不复制
       mix: replace          # "replace"（默认）或 "add"
-      offset: [0, 0, 0.5]   # 可选的世界偏移，只作用于列出的位置轴
-      influence: 1          # 可选的固定权重，取值 (0, 1]，默认 1
-      easeIn: 500ms         # 可选的混合，与 animation 和 ik 片段相同
+      offset: [0, 1.5, 0]   # 可选的世界偏移，仅作用于列出的 location 轴
+      influence: 1          # 可选的常量权重，范围 (0, 1]，默认 1
+      easeIn: 500ms         # 可选的淡入淡出，与 animation 和 ik 片段相同
       easeOut: 500ms
 ```
 
-- 该格式目前为预留：`Parse`、`Encode` 与 JSON Schema 都接受它，但 `NewTimelinePlayer` 还不执行复制轨道，遇到含复制轨道的过场动画会以该轨道 `kind` 的字段路径报错，而不是在没有约束的情况下播放；出于同样的原因，`game check` 也会报告这样的过场动画。
-- `location`、`rotation`、`scale` 各自由 `xyz` 中互不重复的字母组成（顺序不限），或者省略；`rotation` 使用场景的 `rotX`/`rotY`/`rotZ` 约定。三者至少要有一个。
-- `copy` 轨道与 `move3d`、`ik` 一样只用于 3D。`Parse` 拒绝缺少 `target` 的轨道，也拒绝缺少 `target`、把轨道自身的对象作为 `target`、没有任何通道、轴字母重复或未知、`mix` 未知、`influence` 不在 (0, 1] 内或非有限、没有 `location` 却设置了 `offset`、设置了 `hold`，或带有其他轨道类型字段的片段。其他所有轨道类型的片段都会拒绝这些复制字段。
+- 每一帧都在世界空间中从源对象当前的世界矩阵读取变换，再通过被约束对象父对象世界矩阵的逆写回父空间（同时更新 `scene3d.Node` 与场景对象），因此带父级的被约束对象与带父级的源对象都能正确工作。只写入列出的轴；未列出的轴保留前面轨道留下的值，未列入 `location` 的轴上的 `offset` 分量不生效。
+- `location` 复制世界位置；`rotation: xyz`（字母顺序不限）以四元数复制完整世界旋转，轴子集则把世界旋转分解为场景的固定轴 X、Y、Z 欧拉角（`rotX`/`rotY`/`rotZ`，选取范数更小的分支以保证偏航越过 ±90° 时连续）并只复制列出的轴；`scale` 按轴复制世界缩放。如果某一帧涉及的世界矩阵或父相对矩阵无法分解为平移、旋转与缩放（例如带有错切的非均匀缩放祖先），该帧跳过旋转与缩放写入。
+- `mix: add` 将源的世界位置（以及列出轴上的 `offset`）与欧拉角子集叠加到对象自身姿态上，完整 `xyz` 旋转则复合为 `src * own`，缩放按列出轴相乘（以 `1` 为单位元，与叠加模式动画片段一致）。
+- 有效权重为 `influence` 乘以片段的缓动权重（`easeIn`、`easeOut`、`easing`）；位置与缩放做线性插值，旋转从前面轨道留下的姿态向复制值做球面插值。不接受 `hold`。
+- 在 `applyPose3D` 中于 actor、animation、activation 与 `parent` 轨道之后，与 `aim` 轨道共享同一轮按文件顺序的求值，且早于 `ik`、`splineik` 与相机轨道，因此链式 `copy` 轨道按文件顺序生效，`aim`、`ik` 与相机在同一帧内看到复制后的变换。
+- 在整个过场动画期间，`copy` 轨道写入目标对象的通道（`location`、`rotation`、`scale`）都会在每帧开始时重置为 `NewTimelinePlayer` 时的值（与 `ik` 关节相同），从而保证 `Seek(t)` 与逐步推进到 `t` 一致；片段之外对象保持前面轨道给出的姿态，`Reset` 还原场景文件中的变换。
+- `copy` 轨道只用于 3D。`Parse` 拒绝缺少轨道 `target` 或片段 `target`、源与受约束对象相同、`location`/`rotation`/`scale` 全为空、非法或重复的轴字母、未知的 `mix`、非有限或越界的 `influence`、未设 `location` 时的 `offset`、`hold` 以及其他轨道类型的字段。`NewTimelinePlayer` 与 `game check` 拒绝 2D 或版本低于 4 的场景、缺失的受约束对象或源对象，以及源为受约束对象自身或其子孙对象，并附带字段路径。
 
 ### 父级轨道（3D）
 
@@ -376,7 +381,7 @@ tracks:
 - 当 `keepWorld: true`（省略时的默认值）时，子对象的世界姿态在片段起点连续：播放器按片段起点 `start` 处的时间轴姿态（而非播放历史）捕获 `offset = parentWorld(start)⁻¹ · childWorld(start)`，并在每一帧计算 `world = parentWorld(t) · offset`。当 `keepWorld: false` 时，子对象吸附到 `parent` 原点并叠加可选的 `pos`（`[x, y, z]`）与 `euler`（`[pitch, yaw, roll]` 角度），同时保留子对象自身的局部缩放。
 - 未设置 `hold` 时，片段结束后子对象恢复到其他轨道（或场景初始变换）给出的姿态；设置 `hold: true` 时，子对象保持片段结束瞬间的世界姿态，直到该轨道后续片段接管。`Reset` 会还原初始编写的姿态。
 - 场景图原本的父子层级不会被改动：每一帧播放器用绘制矩阵求解 `local = authoredParent⁻¹ · world`（与 `scene3d.Node.SetParent` 相同），把局部变换同时写入 `scene3d.Node` 与 `ObjectDoc`。每帧开始时先还原到 `NewTimelinePlayer` 时的快照，因此 `Seek(t)` 无论向前、向后还是跨越 `hold` 与交接边界，结果都与逐步推进到 `t` 一致。
-- `parent` 轨道按文件顺序在 actor、animation 与 activation 轨道之后，在 `aim`、`ik`、`splineik` 与相机轨道之前求值。同一帧内由 `move3d`、`animation` 片段或前面的 `parent` 轨道移动的父对象都会被跟随，瞄准或追踪被携带对象的 `aim`、`ik` 与相机 `shot` 也会跟随其实时姿态。
+- `parent` 轨道按文件顺序在 actor、animation 与 activation 轨道之后，在 `copy`、`aim`、`ik`、`splineik` 与相机轨道之前求值。同一帧内由 `move3d`、`animation` 片段或前面的 `parent` 轨道移动的父对象都会被跟随，复制、瞄准或追踪被携带对象的 `copy`、`aim`、`ik` 与相机片段也会跟随其实时姿态。
 - `parent` 轨道只用于 3D。`Parse` 拒绝缺少或空白的轨道 `target`、缺少 `parent` 的片段、同一轨道上重叠的片段、与 `keepWorld: true`（或省略）同用的 `pos` 或 `euler`、非有限的 `pos`/`euler`、属于其他轨道类型的片段字段，以及 2D 过场动画中的 `parent` 轨道。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的 `target` 或 `parent`，以及任何父子循环（`parent` 为 `target` 或其后代，或同时生效的多条 `parent` 轨道构成环），字段路径为 `tracks[i].target` 与 `tracks[i].clips[j].parent`。`NewTimelinePlayer` 还会拒绝在子对象原父级空间中无法分解的奇异或错切父对象。
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
@@ -516,6 +521,7 @@ player.Step(dt)
 - 拒绝在 3D 场景中使用 2D 专属动作（`hold`、`pan`、`follow`、`walk`、`drop`、`patrol`），以及在 2D 或版本低于 4 的场景中使用 3D 专属动作（`shot`、`move`、`orbit`、`dolly`、`useCamera`、`shake`、`move3d`），并在报错中指明片段。
 - 校验 `ik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `upper`、`lower`、`end` 与片段 `target` 对象都存在，每个关节都是前一个的直接子对象，且没有片段 `target` 属于该链条或位于其下方。
 - 校验 `splineik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `chain` 对象都存在，每个都是前一个的直接子对象，除末端外每个关节的各轴缩放相同，且每个片段的 `path` 都是 `Path3D` 对象。
+- 校验 `copy` 轨道所用的场景是版本 4+ 的 3D 场景，其轨道 `target` 与每个片段的 `target` 都存在，且没有片段的 `target` 是受约束对象自身或其子孙对象。
 - 校验 `parent` 轨道所用的场景是版本 4+ 的 3D 场景，其 `target` 与每个片段的 `parent` 都存在，且没有任何片段形成父子循环（包括与场景层级或同时生效的多条 `parent` 轨道构成的环）。
 - 检测嵌套过场动画的递归循环引用及超过 `cutscene.MaxNestingDepth` 的嵌套深度。
 - 校验每个对白片段的 `line` ID 是否存在于项目的 YAML 本地化字符串表（`l10n.ParseYAML`）中，缺失时报告精确的文件与行号。

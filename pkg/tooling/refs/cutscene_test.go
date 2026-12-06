@@ -209,7 +209,6 @@ func TestCutsceneChainIKObjectIDs(t *testing.T) {
 		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
-
 func TestCutsceneParentObjectIDs(t *testing.T) {
 	const cut = `version: 2
 kind: timeline
@@ -236,6 +235,42 @@ tracks:
 		`cutscenes/pickup.cutscene.yaml:7:13 cutscene target "cup" in scenes/pickup.scene.yaml`,
 		`cutscenes/pickup.cutscene.yaml:9:43 cutscene parent "hand" in scenes/pickup.scene.yaml`,
 		`cutscenes/pickup.cutscene.yaml:10:43 cutscene parent "hand_b" in scenes/pickup.scene.yaml`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestCutsceneCopyObjectIDs(t *testing.T) {
+	const cut = `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 4s
+tracks:
+  - id: lamp_rides_cart
+    kind: copy
+    target: lamp
+    clips:
+      - id: ride
+        start: 1s
+        duration: 3s
+        target: cart
+        location: xyz
+        rotation: "y"
+`
+	fsys := fstest.MapFS{
+		"game.yaml":                    {Data: []byte(gameHead)},
+		"scenes/cart.scene.yaml":       {Data: []byte("version: 4\nuid: crt0000000001\n")},
+		"cutscenes/cart.cutscene.yaml": {Data: []byte(cut)},
+	}
+	p := scan(t, fsys)
+	var got []string
+	for _, o := range p.CutsceneObjects {
+		got = append(got, fmt.Sprintf("%s:%d:%d %s %q in %s", o.File, o.Line, o.Column, o.Field, o.Object, o.Scene))
+	}
+	want := []string{
+		`cutscenes/cart.cutscene.yaml:8:13 cutscene target "lamp" in scenes/cart.scene.yaml`,
+		`cutscenes/cart.cutscene.yaml:13:17 cutscene target "cart" in scenes/cart.scene.yaml`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

@@ -891,35 +891,6 @@ tracks:
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
 	}
 }
-
-func TestCheckCutsceneCopyTrackCannotPlayYet(t *testing.T) {
-	const copyCutscene = `version: 2
-kind: timeline
-length: 1s
-tracks:
-  - kind: copy
-    target: lamp
-    clips:
-      - {start: 0s, duration: 1s, target: cart, location: xz}
-`
-	fsys := fstest.MapFS{
-		"nsgo.yaml":                    {Data: []byte("name: test\n")},
-		"cutscenes/copy.cutscene.yaml": {Data: []byte(copyCutscene)},
-	}
-	rep, err := assetcheck.Check(fsys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, p := range rep.Problems {
-		got = append(got, p.String())
-	}
-	want := []string{`cutscenes/copy.cutscene.yaml:5: cutscene copy track: cutscene.TimelinePlayer does not evaluate copy tracks yet, so this cutscene cannot play`}
-	if !slices.Equal(got, want) {
-		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
-	}
-}
-
 func TestCheckCutsceneAnimationClipOffsetPastLength(t *testing.T) {
 	const anim = `type: animation
 version: 1
@@ -1142,5 +1113,125 @@ tracks:
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("problems:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestCheckCutsceneCopyTracks(t *testing.T) {
+	const scene3D = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: cart
+        mesh: box
+        y: 0.5
+      - id: lamp
+        mesh: sphere
+        x: 3
+        y: 2
+        children:
+          - id: shade
+            mesh: box
+`
+	const scene2D = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: cart
+        x: 1
+      - id: lamp
+        x: 2
+`
+	const sceneV3 = `version: 3
+layers:
+  - name: world
+    objects:
+      - id: cart
+        x: 1
+      - id: lamp
+        x: 2
+`
+	const valid = `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 4s
+tracks:
+  - id: lamp_rides_cart
+    kind: copy
+    target: lamp
+    clips:
+      - id: ride
+        start: 1s
+        duration: 3s
+        target: cart
+        location: xyz
+        rotation: y
+        offset: [0, 1.5, 0]
+        easeIn: 500ms
+`
+	const broken = `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 4s
+tracks:
+  - kind: copy
+    target: missing_obj
+    clips:
+      - {start: 0s, duration: 1s, target: cart, location: x}
+  - kind: copy
+    target: lamp
+    clips:
+      - {start: 0s, duration: 1s, target: missing_src, location: x}
+  - kind: copy
+    target: lamp
+    clips:
+      - {id: desc, start: 0s, duration: 1s, target: shade, location: x}
+`
+	const on2D = `version: 2
+kind: timeline
+scene: scenes/flat.scene.yaml
+length: 1s
+tracks:
+  - kind: copy
+    target: lamp
+    clips:
+      - {start: 0s, duration: 1s, target: cart, location: x}
+`
+	const onV3 = `version: 2
+kind: timeline
+scene: scenes/old.scene.yaml
+length: 1s
+tracks:
+  - kind: copy
+    target: lamp
+    clips:
+      - {start: 0s, duration: 1s, target: cart, location: x}
+`
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                      {Data: []byte("name: test\n")},
+		"scenes/cart.scene.yaml":         {Data: []byte(scene3D)},
+		"scenes/flat.scene.yaml":         {Data: []byte(scene2D)},
+		"scenes/old.scene.yaml":          {Data: []byte(sceneV3)},
+		"cutscenes/valid.cutscene.yaml":  {Data: []byte(valid)},
+		"cutscenes/broken.cutscene.yaml": {Data: []byte(broken)},
+		"cutscenes/on2d.cutscene.yaml":   {Data: []byte(on2D)},
+		"cutscenes/onv3.cutscene.yaml":   {Data: []byte(onV3)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{
+		`cutscenes/broken.cutscene.yaml:7: cutscene copy target "missing_obj": scene "scenes/cart.scene.yaml" has no object "missing_obj"`,
+		`cutscenes/broken.cutscene.yaml:13: cutscene copy source "missing_src": scene "scenes/cart.scene.yaml" has no object "missing_src"`,
+		`cutscenes/broken.cutscene.yaml:17: cutscene clip "desc": copy source "shade" is the constrained object "lamp" or a descendant of it`,
+		`cutscenes/on2d.cutscene.yaml:6: cutscene copy track: copy tracks cannot run in 2D scene "scenes/flat.scene.yaml"`,
+		`cutscenes/onv3.cutscene.yaml:6: cutscene copy track: copy tracks require a version 4+ 3D scene, but "scenes/old.scene.yaml" is version 3`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
 	}
 }
