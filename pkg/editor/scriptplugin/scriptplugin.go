@@ -326,7 +326,7 @@ func (h *Host) panelView(sp *scriptPlugin, id string, rev *core.Signal[uint64]) 
 				if node == nil {
 					return core.View{}
 				}
-				return h.mgr.BindNode(sp.modID, node)
+				return node
 			},
 			Fallback: func(_ *core.Scope, err error, _ func()) core.Node {
 				h.cx.Post(func() { h.fault(sp, err) })

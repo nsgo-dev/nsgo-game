@@ -9,4 +9,4 @@
 
 ### Fixed
 
-- A mod's panel, and an editor script plugin's, can call the game and editor API from its JSX as it renders, and `modding.Manager.BindNode` gives a host that mounts a mod's node itself the same (#3078).
+- A mod panel that `modding.Manager.PanelsView` or `Panels` shows can call the game API from its JSX as it renders, as an editor script plugin panel already could (#3078).

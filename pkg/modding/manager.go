@@ -1442,16 +1442,7 @@ func (m *Manager) resolvePanelNode(mod *managedMod, p *mountedPanel) core.Node {
 	return p.node
 }
 
-// BindNode returns node, which loaded mod id's code returned, rendered so that the game and host module functions its JSX calls as it renders still find the mod, or node itself when id is not loaded. A TSX node reads its getters as the region renders, under the owner of the host tree it is mounted in rather than the mod's scope, so a node a host mounts outside [Manager.PanelsView] needs this before it is mounted.
-func (m *Manager) BindNode(id string, node core.Node) core.Node {
-	mod, ok := m.mods[id]
-	if !ok || mod.state != StateLoaded || mod.api == nil || node == nil {
-		return node
-	}
-	return bindSession(mod.api, node)
-}
-
-// bindSession provides api's session to the scope node renders in, as the mod's own scope does, so currentAPI finds it under the host tree's owner.
+// bindSession provides api's session to the scope node renders in, as the mod's own scope does and as [Manager.ProvideMod] does for a host that mounts a mod's node itself, so currentAPI finds it under the host tree's owner.
 func bindSession(api *ModAPI, node core.Node) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		sessionKey.Provide(cx, api)
