@@ -49,7 +49,7 @@ type particleDraw struct {
 //
 // Each emitter is uploaded into a renderer-owned particles.GPUParticles3D using the camera right and up axes from the last Prepare or PrepareScene call, drawn depth-tested without depth writes using the emitter's Blend mode, sorted back-to-front by camera depth together with built-in scene emitters (preserving submission order for equal depths), and released by Close.
 //
-// Emitters set after Prepare are uploaded by the next draw call. When that upload fails (creating the pipeline or the instance buffer), those emitters are not drawn, CaptureFrame returns the error, and otherwise the next Prepare or PrepareScene returns it.
+// Emitters set after Prepare are uploaded by the next draw call. When that upload fails (creating the pipeline or the instance buffer), the emitter whose upload failed and those after it in the list are not drawn (the ones before it still are), CaptureFrame returns the error, and otherwise the next Prepare or PrepareScene returns it.
 func (r *Renderer) SetParticles3D(emitters ...*particles.Emitter3D) {
 	if r == nil || r.closed {
 		return
