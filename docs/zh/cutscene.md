@@ -466,7 +466,7 @@ tracks:
       hold: true              # 片段结束后保持最终模拟姿态
 ```
 
-- 片段开始时，播放器读取更早轨道在该时刻留下的骨骼世界姿态，创建包含场景静态 3D 碰撞（`body3d` 为 `static` 或缺省的 `collider3d` 对象，以及 `Built.CSGColliders`）的独立 `physics3d.World`，调用 `physics3d.BuildRagdoll` 生成布娃娃、`SyncFromPose` 同步初始姿态、切换为 `RagdollBlended`，并在设置 `velocity` 时向每根骨骼刚体叠加初始线速度。重力与求解器迭代次数在 `Scene3DTarget.PhysicsSettings` 提供时取自项目设置（例如 `project.File.PhysicsSettings()`），否则使用 `physics3d.NewWorld` 默认值。
+- 片段开始时，播放器读取更早轨道在该时刻留下的骨骼世界姿态，创建包含场景静态 3D 碰撞（`body3d` 为 `static` 或缺省的 `collider3d` 对象，以及 `Built.CSGColliders`）的独立 `physics3d.World`，调用 `physics3d.BuildRagdoll` 生成布娃娃、`SyncFromPose` 同步初始姿态、切换为 `RagdollBlended`，并在设置 `velocity` 时向每根骨骼刚体叠加初始线速度。重力与求解器迭代次数在 `Scene3DTarget.PhysicsSettings` 提供时取自项目设置（例如 `project.File.PhysicsSettings()`），否则使用 `physics3d.NewWorld` 默认值。若片段开始时无法构建布娃娃（例如某个静态碰撞体的物理材质或网格无法解析），该片段生效期间骨骼保持更早轨道给出的姿态，播放器不会每帧重试构建，并通过 `TimelineTarget.OnRagdollError` 对每条轨道报告一次错误，直到 `Reset`。
 - 模拟从片段起点按固定 1/60 秒步长确定性推进，单个片段最多重放 60 秒。`Seek` 向后跳转时会重置并重放，向前跳转时从缓存步数继续推进，因此无论此前以何种顺序或次数调用 `Seek`，同一时间点都会得到比特级完全一致的骨骼变换，并与使用 `Update` 逐步推进的结果一致。
 - `easeIn` 从动画姿态平滑混入且在片段起点无跳变；`easeOut` 平滑混回其他轨道给出的姿态；`hold: true`（在 `easeOut` 为 0 时）在片段结束后保持最终模拟姿态；未设置 `hold` 时骨骼恢复为其他轨道给出的姿态；`Reset` 还原场景文件初始变换。
 - 布娃娃轨道在 `simulation`、`actor`、`animation`、`activation`、`driver` 与 `parent` 轨道之后，在 `copy`、`aim`、`ik`、`splineik`、`spring` 与相机轨道之前求值，因此指向布娃娃骨骼（如 `head`）的相机 `target` 片段以及作用在布娃娃骨骼上的 `ik` 轨道会在同一帧内看到模拟后的姿态。

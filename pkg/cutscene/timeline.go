@@ -76,6 +76,8 @@ type TimelineTarget struct {
 	OnActivation func(target string, active bool)
 	// OnDriverError is called once per driver track, until Reset, when the track's expression fails to evaluate (such as a division by zero or sqrt of a negative number). The channel stays at its undriven value for that frame.
 	OnDriverError func(track int, err error)
+	// OnRagdollError is called once per ragdoll track, until Reset, when the track cannot build its ragdoll at a clip's start (such as a static collider whose physics material or mesh fails to resolve, or a bone that earlier tracks scale non-uniformly). The bones keep the pose earlier tracks give while that clip is active.
+	OnRagdollError func(track int, err error)
 	// OnControlParticles is called when a control track's particle emitter becomes active or inactive (allowing the game to bind an atlas/frames or observe lifecycle).
 	OnControlParticles func(clip Clip, emitter *particles.Emitter, active bool)
 	// OnControlParticles3D is called when a control track's 3D particle emitter becomes active or inactive.

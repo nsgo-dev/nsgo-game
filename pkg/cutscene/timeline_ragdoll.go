@@ -29,6 +29,11 @@ type ragdollTrackRuntime struct {
 	simSteps      int
 	world         *physics3d.World
 	ragdoll       *physics3d.Ragdoll
+	// failedClipIdx is the clip whose ragdoll failed to build with buildErr, so the track keeps the earlier tracks' pose without rebuilding every frame until it leaves that clip or Reset (-1 when none).
+	failedClipIdx int
+	buildErr      error
+	// reported is set once the track's first build error has gone to OnRagdollError, until Reset.
+	reported bool
 }
 
 func (p *TimelinePlayer) initRagdollTrack(ti int, tr *Track, hasScene3D bool) error {
@@ -37,6 +42,7 @@ func (p *TimelinePlayer) initRagdollTrack(ti int, tr *Track, hasScene3D bool) er
 			trackIdx:      ti,
 			track:         tr,
 			activeClipIdx: -1,
+			failedClipIdx: -1,
 		})
 		return nil
 	}
@@ -90,6 +96,7 @@ func (p *TimelinePlayer) initRagdollTrack(ti int, tr *Track, hasScene3D bool) er
 		boneIDs:       boneIDs,
 		resolved:      true,
 		activeClipIdx: -1,
+		failedClipIdx: -1,
 	})
 	return nil
 }
@@ -140,6 +147,8 @@ func (p *TimelinePlayer) isAffectedByRagdollTrack(id string) bool {
 
 type savedRagdollCacheEntry struct {
 	activeClipIdx int
+	failedClipIdx int
+	buildErr      error
 	simSteps      int
 	world         *physics3d.World
 	ragdoll       *physics3d.Ragdoll
@@ -154,11 +163,15 @@ func (p *TimelinePlayer) detachRagdollCache() []savedRagdollCacheEntry {
 		rt := &p.ragdollTracks[i]
 		saved[i] = savedRagdollCacheEntry{
 			activeClipIdx: rt.activeClipIdx,
+			failedClipIdx: rt.failedClipIdx,
+			buildErr:      rt.buildErr,
 			simSteps:      rt.simSteps,
 			world:         rt.world,
 			ragdoll:       rt.ragdoll,
 		}
 		rt.activeClipIdx = -1
+		rt.failedClipIdx = -1
+		rt.buildErr = nil
 		rt.simSteps = 0
 		rt.world = nil
 		rt.ragdoll = nil
@@ -177,6 +190,8 @@ func (p *TimelinePlayer) restoreRagdollCache(saved []savedRagdollCacheEntry) {
 		}
 		if i < len(saved) {
 			rt.activeClipIdx = saved[i].activeClipIdx
+			rt.failedClipIdx = saved[i].failedClipIdx
+			rt.buildErr = saved[i].buildErr
 			rt.simSteps = saved[i].simSteps
 			rt.world = saved[i].world
 			rt.ragdoll = saved[i].ragdoll
@@ -218,22 +233,36 @@ func (p *TimelinePlayer) resetRagdolls() {
 		}
 		rt.world = nil
 		rt.activeClipIdx = -1
+		rt.failedClipIdx = -1
+		rt.buildErr = nil
 		rt.simSteps = 0
+		rt.reported = false
 	}
 }
 
-// evalRagdolls evaluates every ragdoll track in file order after animations/activations and before aim/ik/splineik/camera tracks.
-func (p *TimelinePlayer) evalRagdolls(at time.Duration) {
+// evalRagdolls evaluates every ragdoll track in file order after animations/activations and before aim/ik/splineik/camera tracks. With reportErrors, a clip whose ragdoll fails to build goes to OnRagdollError once per track until Reset; it returns false when OnRagdollError re-entered the player (Reset, Stop, Seek or Skip), so the caller abandons the stale pose.
+func (p *TimelinePlayer) evalRagdolls(at time.Duration, reportErrors bool) bool {
+	poseGen := p.poseGen
 	for i := range p.ragdollTracks {
 		rt := &p.ragdollTracks[i]
 		if !rt.resolved {
 			continue
 		}
-		p.evalRagdollTrack(rt, at)
+		if err := p.evalRagdollTrack(rt, at); err != nil && reportErrors && !rt.reported {
+			rt.reported = true
+			if p.target.OnRagdollError != nil {
+				p.target.OnRagdollError(rt.trackIdx, fmt.Errorf("cutscene: track %d (ragdoll): %w", rt.trackIdx, err))
+				if p.poseGen != poseGen {
+					return false
+				}
+			}
+		}
 	}
+	return true
 }
 
-func (p *TimelinePlayer) evalRagdollTrack(rt *ragdollTrackRuntime, at time.Duration) {
+// evalRagdollTrack poses one ragdoll track at at and returns the error that kept the active clip's ragdoll from building, if any; the bones then keep the pose earlier tracks give.
+func (p *TimelinePlayer) evalRagdollTrack(rt *ragdollTrackRuntime, at time.Duration) error {
 	clipIdx := -1
 	var local time.Duration
 	var weight float64
@@ -274,8 +303,10 @@ func (p *TimelinePlayer) evalRagdollTrack(rt *ragdollTrackRuntime, at time.Durat
 		}
 		rt.world = nil
 		rt.activeClipIdx = -1
+		rt.failedClipIdx = -1
+		rt.buildErr = nil
 		rt.simSteps = 0
-		return
+		return nil
 	}
 
 	cl := &rt.track.Clips[clipIdx]
@@ -284,8 +315,12 @@ func (p *TimelinePlayer) evalRagdollTrack(rt *ragdollTrackRuntime, at time.Durat
 	targetSteps := min(int(simLocal/ragdollSimStep), maxRagdollSimSteps)
 
 	if rt.world == nil || rt.ragdoll == nil || rt.activeClipIdx != clipIdx || targetSteps < rt.simSteps {
+		if rt.failedClipIdx == clipIdx {
+			return rt.buildErr
+		}
 		if err := p.rebuildRagdollClip(rt, clipIdx, start, at, cl); err != nil {
-			return
+			rt.failedClipIdx, rt.buildErr = clipIdx, err
+			return err
 		}
 	}
 
@@ -295,12 +330,12 @@ func (p *TimelinePlayer) evalRagdollTrack(rt *ragdollTrackRuntime, at time.Durat
 	}
 
 	if weight <= 0 {
-		return
+		return nil
 	}
 
 	simPos, simRot := rt.ragdoll.WritePose()
 	if len(simPos) != len(rt.boneIDs) || len(simRot) != len(rt.boneIDs) {
-		return
+		return nil
 	}
 
 	if weight < 1 {
@@ -317,6 +352,7 @@ func (p *TimelinePlayer) evalRagdollTrack(rt *ragdollTrackRuntime, at time.Durat
 	}
 
 	p.writeRagdollWorldPose3D(rt.boneIDs, simPos, simRot)
+	return nil
 }
 
 func (p *TimelinePlayer) rebuildRagdollClip(rt *ragdollTrackRuntime, clipIdx int, clipStart, curAt time.Duration, cl *Clip) error {

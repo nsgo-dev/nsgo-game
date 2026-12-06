@@ -523,7 +523,7 @@ func (p *TimelinePlayer) worldPos3DAtTime(id string, at time.Duration) math3d.Ve
 	savedSim := p.saveSimState()
 	savedRagdolls := p.detachRagdollCache()
 	p.poseTransforms3DAt(at, len(p.parentTracks), false)
-	p.evalRagdolls(at)
+	p.evalRagdolls(at, false)
 	p.evalConstraints(at)
 	p.applyLimits3DTransforms()
 	pos := p.worldMatrix3D(id).TransformPoint(math3d.Vec3Zero())

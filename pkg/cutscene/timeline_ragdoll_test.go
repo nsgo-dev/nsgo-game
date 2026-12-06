@@ -2,6 +2,8 @@ package cutscene_test
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"image"
 	"math"
 	"strings"
@@ -12,9 +14,11 @@ import (
 	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
@@ -663,6 +667,86 @@ tracks:
 		tlNoHold.Seek(3500 * time.Millisecond)
 		assertBoneBitsEqual(t, "without hold returns to scene/other tracks", reproBoneIDs, snapshotBoneBits(builtNoHold, reproBoneIDs), initNoHold)
 	})
+}
+
+var errMissingPhysicsMaterial = errors.New("physics material missing")
+
+// failingPhysicsAssets resolves no physics material and counts how often the player asks for one.
+type failingPhysicsAssets struct{ calls int }
+
+func (*failingPhysicsAssets) Atlas(name string) (*sprite.Atlas, error) {
+	return nil, fmt.Errorf("no atlas %q", name)
+}
+
+func (a *failingPhysicsAssets) PhysicsMaterial(string) (*resource.PhysicsMaterial, error) {
+	a.calls++
+	return nil, errMissingPhysicsMaterial
+}
+
+func TestRagdollBuildErrorGoesToOnRagdollErrorOncePerTrackUntilReset(t *testing.T) {
+	sceneYAML := strings.Replace(ragdollReproSceneYAML, "body3d: { kind: static }", "body3d: { kind: static, physicsMaterial: materials/missing.physics.yaml }", 1)
+	cut := `version: 2
+kind: timeline
+length: 4s
+tracks:
+  - kind: ragdoll
+    target: hips
+    clips:
+      - { start: 1s, duration: 2s, velocity: [0, 0, -1.5], hold: true }
+`
+	doc, built := buildReproScene(t, sceneYAML)
+	c, err := cutscene.Parse([]byte(cut))
+	if err != nil {
+		t.Fatalf("cutscene.Parse: %v", err)
+	}
+	assets := &failingPhysicsAssets{}
+	var tracks []int
+	var errs []error
+	tl, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
+		Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc, PhysicsAssets: assets},
+		OnRagdollError: func(track int, err error) {
+			tracks = append(tracks, track)
+			errs = append(errs, err)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer: %v", err)
+	}
+	initBits := snapshotBoneBits(built, reproBoneIDs)
+
+	tl.Seek(500 * time.Millisecond)
+	if len(errs) != 0 {
+		t.Fatalf("OnRagdollError before the clip = %v, want none", errs)
+	}
+	tl.Seek(2 * time.Second)
+	if len(errs) != 1 {
+		t.Fatalf("OnRagdollError calls = %d, want 1", len(errs))
+	}
+	if tracks[0] != 0 || !errors.Is(errs[0], errMissingPhysicsMaterial) || !strings.Contains(errs[0].Error(), "track 0 (ragdoll)") {
+		t.Fatalf("OnRagdollError(%d, %v), want track 0 wrapping %v", tracks[0], errs[0], errMissingPhysicsMaterial)
+	}
+	assertBoneBitsEqual(t, "bones keep the earlier tracks' pose", reproBoneIDs, snapshotBoneBits(built, reproBoneIDs), initBits)
+
+	// The failed clip is neither rebuilt nor reported again on later frames.
+	calls := assets.calls
+	tl.Seek(2500 * time.Millisecond)
+	tl.Play()
+	tl.Update(100 * time.Millisecond)
+	tl.Seek(3500 * time.Millisecond)
+	if len(errs) != 1 {
+		t.Fatalf("OnRagdollError calls after more frames = %d, want 1", len(errs))
+	}
+	if assets.calls != calls {
+		t.Fatalf("physics material lookups after the failure = %d, want %d (the failed clip must not rebuild every frame)", assets.calls, calls)
+	}
+	assertBoneBitsEqual(t, "held failed clip keeps the earlier tracks' pose", reproBoneIDs, snapshotBoneBits(built, reproBoneIDs), initBits)
+
+	// Reset lets the track report again.
+	tl.Reset()
+	tl.Seek(2 * time.Second)
+	if len(errs) != 2 {
+		t.Fatalf("OnRagdollError calls after Reset = %d, want 2", len(errs))
+	}
 }
 
 func TestRagdollStopsOnCSGCollisionAndHonorsProjectGravity(t *testing.T) {

@@ -814,7 +814,9 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 	p.evalParent(at)
 
 	// 2c. Ragdoll tracks in file order after animations, activations, drivers and parents, before copy, aim, stretch, ik, splineik, spring and camera tracks.
-	p.evalRagdolls(at)
+	if !p.evalRagdolls(at, true) || p.poseGen != gen {
+		return
+	}
 
 	// 2d. Copy and aim tracks in one file-ordered pass, then stretch, ik, splineik and spring tracks in file order, over what actors, animations, activations, parent and ragdoll tracks left, so IK, springs and cameras see the posed and stretched objects.
 	p.evalConstraints(at)
