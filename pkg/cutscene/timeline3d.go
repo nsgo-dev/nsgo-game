@@ -969,7 +969,7 @@ func (p *TimelinePlayer) worldPos3DAt(id string, at, posedAt time.Duration) math
 	if at == posedAt && p.hasTransform3D(id) {
 		return p.worldMatrix3D(id).TransformPoint(math3d.Vec3Zero())
 	}
-	if p.isAffectedByParentTrack(id) || p.isAffectedByCopyTrack(id) {
+	if p.isAffectedByParentTrack(id) || p.isAffectedByCopyTrack(id) || p.isAffectedByDriverTrack(id) {
 		return p.worldPos3DAtTime(id, at)
 	}
 	if tr := p.actorTracks[id]; tr != nil {

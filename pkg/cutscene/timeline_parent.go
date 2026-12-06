@@ -422,7 +422,7 @@ func nearScale(a, b float32) bool {
 	return math.Abs(float64(a-b)) <= 1e-5*math.Max(1, math.Abs(float64(a)))
 }
 
-// restorePrecompute3D restores all 3D transforms modified during parent precomputation without firing callbacks, touching non-transform animated fields (alpha, lights, camera lenses, components), or mutating playback state.
+// restorePrecompute3D restores all 3D transforms and driver-written non-transform fields modified during parent precomputation without firing callbacks, touching other animated fields (alpha, lights, camera lenses, components), or mutating playback state.
 func (p *TimelinePlayer) restorePrecompute3D() {
 	for id, initTr := range p.initNodes3D {
 		if n := p.nodes3D[id]; n != nil {
@@ -434,9 +434,10 @@ func (p *TimelinePlayer) restorePrecompute3D() {
 			initD.restore(o)
 		}
 	}
+	p.restoreDriverNonTransformSnapshot3D()
 }
 
-// poseTransforms3DAt evaluates 3D actor tracks, transform-channel animation clips and parent tracks [0, upToParentTrack) at at without firing callbacks or mutating playback state.
+// poseTransforms3DAt evaluates 3D actor tracks, transform-channel animation clips, driver tracks and parent tracks [0, upToParentTrack) at at without firing callbacks or mutating playback state.
 func (p *TimelinePlayer) poseTransforms3DAt(at time.Duration, upToParentTrack int, inclusiveEnd bool) {
 	p.restorePrecompute3D()
 	for _, id := range p.actorOrder {
@@ -489,6 +490,7 @@ func (p *TimelinePlayer) poseTransforms3DAt(at time.Duration, upToParentTrack in
 			p.writeAnimNode3D(id, channels)
 		}
 	}
+	p.evalDriverTracksAt(at, inclusiveEnd, false)
 	p.evalParentRange(at, upToParentTrack, inclusiveEnd)
 }
 
@@ -513,6 +515,7 @@ func (p *TimelinePlayer) worldPos3DAtTime(id string, at time.Duration) math3d.Ve
 	for k, o := range p.docObjects {
 		savedDocs[k] = newDocPose3D(o)
 	}
+	savedDriver := p.saveDriverNonTransform3D()
 	p.poseTransforms3DAt(at, len(p.parentTracks), false)
 	p.evalConstraints(at)
 	pos := p.worldMatrix3D(id).TransformPoint(math3d.Vec3Zero())
@@ -526,5 +529,6 @@ func (p *TimelinePlayer) worldPos3DAtTime(id string, at time.Duration) math3d.Ve
 			d.restore(o)
 		}
 	}
+	p.restoreDriverNonTransform3D(savedDriver)
 	return pos
 }

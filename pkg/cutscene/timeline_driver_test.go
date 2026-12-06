@@ -2,19 +2,25 @@ package cutscene_test
 
 import (
 	"errors"
+	"image"
 	"math"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/expr"
+	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // cartRollCutscene is the issue's repro: an animation track rolls the cart's x from -3 to 3 over 4s, and two held drivers keep the wheel under the cart and spin it by -cart.x / 0.5.
@@ -391,5 +397,382 @@ tracks:
 	}
 	if got := findObject(doc, "b").X; got != 0 {
 		t.Fatalf("b.x after Reset inside OnDriverError = %v, want its initial 0", got)
+	}
+}
+
+func TestDriverWritesAllNumericComponentTypes(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "level",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "target",
+				Components: map[string]any{"values": map[string]any{
+					"i8": int8(0), "i16": int16(0), "i32": int32(0), "i64": int64(0),
+					"u8": uint8(0), "u16": uint16(0), "u32": uint32(0), "u64": uint64(0), "u": uint(0),
+					"uClamp": uint16(5), "sum": float64(0),
+				}},
+			}},
+		}},
+	}
+	raw := `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: driver
+    target: target
+    property: values.i8
+    expr: "-8"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.i16
+    expr: "-16"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.i32
+    expr: "-32"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.i64
+    expr: "-64"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.u8
+    expr: "8"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.u16
+    expr: "16"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.u32
+    expr: "32"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.u64
+    expr: "64"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.u
+    expr: "1"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.uClamp
+    expr: "-4"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.sum
+    expr: "target.values.i32 + target.values.u32 + target.values.u"
+    clips: [{start: 0s, duration: 1s}]
+`
+	tl, err := cutscene.NewTimelinePlayer(parseCutscene(t, raw), cutscene.TimelineTarget{Doc: doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl.Seek(500 * time.Millisecond)
+	values := findObject(doc, "target").Components["values"].(map[string]any)
+	want := map[string]any{
+		"i8": int8(-8), "i16": int16(-16), "i32": int32(-32), "i64": int64(-64),
+		"u8": uint8(8), "u16": uint16(16), "u32": uint32(32), "u64": uint64(64), "u": uint(1),
+		"uClamp": uint16(0), "sum": float64(1),
+	}
+	for key, expected := range want {
+		if got := values[key]; got != expected {
+			t.Errorf("values.%s = %#v (%T), want %#v (%T)", key, got, got, expected, expected)
+		}
+	}
+}
+
+func TestDriverMultipleHeldClipsDoNotDoubleApplySelf(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "level",
+			Objects: []sceneformat.ObjectDoc{{ID: "prop", X: 5}},
+		}},
+	}
+	raw := `version: 2
+kind: timeline
+length: 4s
+tracks:
+  - kind: driver
+    target: prop
+    property: x
+    expr: "self + 10"
+    clips:
+      - start: 0s
+        duration: 1s
+        hold: true
+      - start: 2s
+        duration: 1s
+        hold: true
+`
+	tl, err := cutscene.NewTimelinePlayer(parseCutscene(t, raw), cutscene.TimelineTarget{Doc: doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond, 2500 * time.Millisecond, 3500 * time.Millisecond} {
+		tl.Seek(at)
+		if got := findObject(doc, "prop").X; !driverNear(got, 15) {
+			t.Fatalf("at %v: prop.x = %v, want 15 (must not double-apply self)", at, got)
+		}
+	}
+}
+
+func TestDriverRunsBeforeParentCopyAndCameraMove3D(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "level",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "carrier", Mesh: "box", X: 0, Y: 0, PosZ: 0},
+				{ID: "cargo", Mesh: "box", X: 0, Y: 2, PosZ: 0},
+				{ID: "mirror", Mesh: "box", X: 0, Y: 0, PosZ: 0},
+			},
+		}},
+	}
+	raw := `version: 2
+kind: timeline
+length: 2s
+tracks:
+  - id: drive_carrier
+    kind: driver
+    target: carrier
+    property: x
+    expr: "t * 4"
+    clips:
+      - start: 0s
+        duration: 2s
+        hold: true
+  - id: carry_cargo
+    kind: parent
+    target: cargo
+    clips:
+      - start: 0s
+        duration: 2s
+        parent: carrier
+        keepWorld: true
+  - id: mirror_cargo
+    kind: copy
+    target: mirror
+    clips:
+      - start: 0s
+        duration: 2s
+        target: cargo
+        location: x
+  - id: cam
+    kind: camera
+    clips:
+      - start: 0s
+        duration: 2s
+        action: move
+        fromPos: [0, 3, 10]
+        toPos: [4, 3, 10]
+        target: carrier
+`
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl, err := cutscene.NewTimelinePlayer(parseCutscene(t, raw), cutscene.TimelineTarget{
+		Scene3D: &cutscene.Scene3DTarget{Doc: doc, Built: built},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl.Seek(time.Second)
+	if got := built.Objects["carrier"].Local.Pos.X; math.Abs(float64(got)-4) > 1e-4 {
+		t.Fatalf("carrier.x = %v, want 4", got)
+	}
+	if got := built.Objects["cargo"].Local.Pos.X; math.Abs(float64(got)-4) > 1e-4 {
+		t.Fatalf("cargo.x = %v, want 4 (parent must see driven carrier)", got)
+	}
+	if got := built.Objects["mirror"].Local.Pos.X; math.Abs(float64(got)-4) > 1e-4 {
+		t.Fatalf("mirror.x = %v, want 4 (copy must see parented cargo)", got)
+	}
+	cam, ok := tl.Camera3D()
+	if !ok {
+		t.Fatal("Camera3D ok = false")
+	}
+	// startCam at (0,3,10) looks at carrier(0s)=(0,0,0), and endCam at (4,3,10) looks at carrier(1s)=(4,0,0); both point along (0,-3,-10).
+	wantDir := math3d.Vec3{X: 0, Y: -3, Z: -10}.Norm()
+	fwd := cam.Rot.RotateVec3(math3d.Vec3Forward()).Norm()
+	if dot := fwd.Dot(wantDir); dot < 0.9999 {
+		t.Fatalf("camera forward = %v, want %v (dot=%v; move must evaluate driven target at start and evalT)", fwd, wantDir, dot)
+	}
+}
+
+func TestDriverFloat32OverflowAndModRounding(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "level",
+			Objects: []sceneformat.ObjectDoc{{ID: "wheel", X: 7, Y: 2}},
+		}},
+	}
+	raw := `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - id: huge
+    kind: driver
+    target: wheel
+    property: x
+    expr: "pow(10, 40)"
+    clips: [{start: 0s, duration: 1s}]
+  - id: mod_edge
+    kind: driver
+    target: wheel
+    property: y
+    expr: "mod(-pow(10, -17), 1)"
+    clips: [{start: 0s, duration: 1s}]
+`
+	var errs []error
+	tl, err := cutscene.NewTimelinePlayer(parseCutscene(t, raw), cutscene.TimelineTarget{
+		Doc:           doc,
+		OnDriverError: func(_ int, e error) { errs = append(errs, e) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl.Seek(500 * time.Millisecond)
+	if got := findObject(doc, "wheel").X; got != 7 {
+		t.Fatalf("wheel.x = %v, want undriven 7", got)
+	}
+	if got := findObject(doc, "wheel").Y; got != 0 {
+		t.Fatalf("wheel.y = %v, want 0 for mod(-1e-17, 1)", got)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("OnDriverError count = %d, want 1", len(errs))
+	}
+}
+
+// TestDriverCartWheelGolden renders the issue #3254 cart+wheel repro at t = 2s and t = 2.5s through scenemodel.Renderer on the software GPU and compares them against testdata/golden/driver_cart_2s.png and driver_cart_2500ms.png. UPDATE_GOLDEN=1 rewrites the references.
+func TestDriverCartWheelGolden(t *testing.T) {
+	const (
+		width  = 160
+		height = 100
+	)
+	f10, f4, f16, f05, f02 := float32(10), float32(4), float32(1.6), float32(0.5), float32(0.2)
+	sx, sy, sz := float32(0.16), float32(1.15), float32(0.9)
+	doc := &sceneformat.SceneDoc{
+		Version: 4,
+		Name:    "Cart",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "level",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "floor", ScaleX: &f10, ScaleZ: &f4, Mesh: "plane", Tint: "#64748b"},
+				{ID: "cart", Y: 0.75, ScaleX: &f16, ScaleY: &f05, Mesh: "box", Tint: "#3b82f6"},
+				{
+					ID: "wheel", Y: 0.5, PosZ: 0.6, RotX: 1.5708, ScaleY: &f02, Mesh: "cylinder", Tint: "#334155",
+					Children: []sceneformat.ObjectDoc{{
+						ID: "wheel_spoke", ScaleX: &sx, ScaleY: &sy, ScaleZ: &sz, Mesh: "box", Tint: "#f59e0b",
+					}},
+				},
+			},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	const rollAnimYAML = `type: animation
+version: 1
+name: Cart roll
+length: 4
+tracks:
+  - target: cart
+    property: x
+    keys:
+      - time: 0
+        value: -3
+        interp: smooth
+      - time: 4
+        value: 3
+`
+	c := parseCutscene(t, cartRollCutscene+`  - id: cam
+    kind: camera
+    clips:
+      - {start: 0s, duration: 4s, action: shot, pos: [0, 1.8, 4.8], target: cart, fov: 45}
+`)
+	tl, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
+		Scene3D: &cutscene.Scene3DTarget{
+			Built:    built,
+			Renderer: r,
+			Doc:      doc,
+			Aspect:   float32(width) / float32(height),
+		},
+		FS: fstest.MapFS{"roll.yaml": {Data: []byte(rollAnimYAML)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cart := findObject(doc, "cart")
+	wheel := findObject(doc, "wheel")
+	lights := render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.45, Y: 0.55, Z: 0.72}, Intensity: 0.35},
+		Directional: []render3d.DirectionalLight{{
+			Direction: math3d.Vec3{X: -0.5, Y: -0.9, Z: -0.6}.Norm(),
+			Color:     math3d.Vec3{X: 1, Y: 0.96, Z: 0.9},
+			Intensity: 2.0,
+		}},
+	}
+	for _, frame := range []struct {
+		name string
+		at   time.Duration
+	}{
+		{"driver_cart_2s", 2 * time.Second},
+		{"driver_cart_2500ms", 2500 * time.Millisecond},
+	} {
+		tl.Seek(frame.at)
+		if math.Abs(float64(wheel.X-cart.X)) > 1e-5 {
+			t.Fatalf("%s: wheel.X = %v, want %v", frame.name, wheel.X, cart.X)
+		}
+		if wantRotZ := -cart.X / 0.5; math.Abs(float64(wheel.RotZ-wantRotZ)) > 1e-5 {
+			t.Fatalf("%s: wheel.RotZ = %v, want %v", frame.name, wheel.RotZ, wantRotZ)
+		}
+		cam, ok := tl.Camera3D()
+		if !ok {
+			t.Fatal("Camera3D returned false")
+		}
+		if _, err := r.Prepare(&cam, lights); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		enc := sr.Device().BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			Label:            "cutscene.driver.golden",
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x1e293b)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		sr.Device().Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		src := sr.Image()
+		img := image.NewRGBA(src.Bounds())
+		copy(img.Pix, src.Pix)
+		assertGolden3D(t, gametest.GoldenPath("", frame.name), img)
 	}
 }

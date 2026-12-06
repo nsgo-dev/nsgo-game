@@ -225,7 +225,7 @@ func (p *TimelinePlayer) advanceSprings(at time.Duration) {
 	}
 }
 
-// samplePose3D poses the scene's transforms at at without raising any callback or changing playback state: it restores the pose snapshots and evaluates actor, animation, parent, aim, copy, ik and splineik tracks, the tracks that place a spring chain and its colliders. Activation tracks only change visibility, and spring tracks read the other tracks' pose and not each other's, so neither runs here.
+// samplePose3D poses the scene's transforms at at without raising any callback or changing playback state: it restores the pose snapshots and evaluates actor, animation, driver, parent, aim, copy, ik and splineik tracks, the tracks that place a spring chain and its colliders. Activation tracks only change visibility, and spring tracks read the other tracks' pose and not each other's, so neither runs here.
 func (p *TimelinePlayer) samplePose3D(at time.Duration) {
 	p.restorePose3D()
 	for _, id := range p.actorOrder {
@@ -233,6 +233,7 @@ func (p *TimelinePlayer) samplePose3D(at time.Duration) {
 		p.writeActor3D(id, pose)
 	}
 	p.evalAnimations(at)
+	p.evalDriverTracksAt(at, false, false)
 	p.evalParent(at)
 	p.evalConstraints(at)
 	p.evalIK(at)

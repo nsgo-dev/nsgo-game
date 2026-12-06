@@ -948,6 +948,18 @@ tracks:
         keepWorld: false
         pos: [0, -0.3, 0]
         euler: [0, 90, 0]
+  - kind: driver
+    target: wheel
+    property: rotZ
+    expr: "-cart.x / 0.5 + hub"
+    vars:
+      hub: "front-hub.rotY"
+    clips:
+      - start: 0s
+        duration: 4s
+        easeIn: 200ms
+        easeOut: 200ms
+        hold: true
   - kind: mygame.lights
     clips:
       - start: 0s

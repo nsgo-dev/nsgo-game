@@ -62,7 +62,14 @@ var driverFuncs = func() map[string]expr.Func {
 			if y == 0 {
 				return expr.Value{}, expr.ErrDivisionByZero
 			}
-			return num(x - y*math.Floor(x/y))
+			r := math.Mod(x, y)
+			if r != 0 && (r < 0) != (y < 0) {
+				r += y
+			}
+			if r == y {
+				r = 0
+			}
+			return num(r)
 		}},
 	}
 }()
@@ -330,7 +337,23 @@ func (p *TimelinePlayer) driverRead(ref driverRef) (float64, bool) {
 			return float64(c), true
 		case int:
 			return float64(c), true
+		case int8:
+			return float64(c), true
+		case int16:
+			return float64(c), true
+		case int32:
+			return float64(c), true
 		case int64:
+			return float64(c), true
+		case uint:
+			return float64(c), true
+		case uint8:
+			return float64(c), true
+		case uint16:
+			return float64(c), true
+		case uint32:
+			return float64(c), true
+		case uint64:
 			return float64(c), true
 		case bool:
 			if c {
@@ -349,62 +372,184 @@ var errDriverChannel = errors.New("cutscene: driver channel unavailable")
 
 // evalDriverTracks evaluates the driver tracks in dependency order at timeline time at. A clip blends the driven value over the channel's undriven value with its easeIn and easeOut weight, and a held clip keeps driving after its end. An evaluation error leaves the channel undriven for that frame and goes to OnDriverError once per track until Reset. It returns false when OnDriverError re-entered the player (Reset, Stop, Seek or Skip), so the caller abandons the stale pose.
 func (p *TimelinePlayer) evalDriverTracks(at time.Duration) bool {
+	return p.evalDriverTracksAt(at, false, true)
+}
+
+func (p *TimelinePlayer) evalDriverTracksAt(at time.Duration, inclusiveEnd, reportErrors bool) bool {
 	gen, poseGen := p.gen, p.poseGen
 	for i := range p.driverTracks {
 		d := &p.driverTracks[i]
 		tr := &p.c.Tracks[d.trackIdx]
+		var (
+			hasClip bool
+			local   time.Duration
+			weight  float64
+		)
+		lastEnded := -1
 		for ci := range tr.Clips {
 			cl := &tr.Clips[ci]
 			start := time.Duration(cl.Start)
 			dur := time.Duration(cl.Duration)
 			end := start + dur
 			if at < start {
-				continue
+				break
 			}
-			var (
-				local  time.Duration
-				weight float64
-			)
-			if at < end || (at == p.length && end == p.length) {
+			if at < end || (at == p.length && end == p.length) || (inclusiveEnd && at == end) {
 				local = at - start
 				weight = clipBlendWeight(local, dur, time.Duration(cl.EaseIn), time.Duration(cl.EaseOut), cl.Easing)
-			} else if cl.Hold && cl.EaseOut == 0 {
-				local = dur
+				hasClip = true
+				break
+			}
+			lastEnded = ci
+		}
+		if !hasClip && lastEnded >= 0 {
+			cl := &tr.Clips[lastEnded]
+			if cl.Hold && cl.EaseOut == 0 {
+				local = time.Duration(cl.Duration)
 				weight = 1
-			} else {
-				continue
+				hasClip = true
 			}
-			if weight <= 0 {
-				continue
-			}
-			v, err := p.evalDriver(d, at, local)
-			if err != nil {
+		}
+		if !hasClip || weight <= 0 {
+			continue
+		}
+		v, err := p.evalDriver(d, at, local)
+		if err != nil {
+			if reportErrors {
 				p.reportDriverError(d, err)
 				if p.gen != gen || p.poseGen != poseGen {
 					return false
 				}
-				continue
 			}
-			if !p.applyAnimNumeric(d.write.object, d.write.channel, v, weight, false) {
+			continue
+		}
+		if !p.applyAnimNumeric(d.write.object, d.write.channel, v, weight, false) {
+			if reportErrors {
 				p.reportDriverError(d, fmt.Errorf("%w: cannot write %s.%s", errDriverChannel, d.write.object, d.write.channel))
 				if p.gen != gen || p.poseGen != poseGen {
 					return false
 				}
-				continue
 			}
-			if o := p.docObjects[d.write.object]; o != nil && !p.mode3D && (d.write.channel == "x" || d.write.channel == "y") {
-				// Keep ActorPosition in step with the driven object, as evalAnimations does for animation clips.
-				p.curActors[d.write.object] = vec2{x: o.X, y: o.Y}
-			}
-			if bo := p.builtObjects[d.write.object]; bo != nil {
-				bo.Sync()
-			}
-			if p.mode3D {
-				p.writeAnimNode3D(d.write.object, animNodeChannel(d.write.channel))
-			}
+			continue
+		}
+		if o := p.docObjects[d.write.object]; o != nil && !p.mode3D && (d.write.channel == "x" || d.write.channel == "y") {
+			// Keep ActorPosition in step with the driven object, as evalAnimations does for animation clips.
+			p.curActors[d.write.object] = vec2{x: o.X, y: o.Y}
+		}
+		if bo := p.builtObjects[d.write.object]; bo != nil {
+			bo.Sync()
+		}
+		if p.mode3D {
+			p.writeAnimNode3D(d.write.object, animNodeChannel(d.write.channel))
 		}
 	}
 	return true
+}
+
+// isAffectedByDriverTrack reports whether id or any of its authored ancestors has a 3D transform channel driven by a driver track.
+func (p *TimelinePlayer) isAffectedByDriverTrack(id string) bool {
+	for i := range p.driverTracks {
+		d := &p.driverTracks[i]
+		if animNodeChannel(d.write.channel) != 0 && p.isSelfOrDescendant3D(id, d.write.object) {
+			return true
+		}
+	}
+	return false
+}
+
+type savedDriverNonTransform struct {
+	alpha      map[string]*float32
+	components map[driverRef]any
+}
+
+func (p *TimelinePlayer) saveDriverNonTransform3D() savedDriverNonTransform {
+	var saved savedDriverNonTransform
+	for i := range p.driverTracks {
+		d := &p.driverTracks[i]
+		o := p.docObjects[d.write.object]
+		if o == nil {
+			continue
+		}
+		if d.write.channel == "alpha" {
+			if saved.alpha == nil {
+				saved.alpha = make(map[string]*float32)
+			}
+			if _, ok := saved.alpha[d.write.object]; !ok {
+				if o.Alpha != nil {
+					v := *o.Alpha
+					saved.alpha[d.write.object] = &v
+				} else {
+					saved.alpha[d.write.object] = nil
+				}
+			}
+			continue
+		}
+		if comp, field, isComp := strings.Cut(d.write.channel, "."); isComp && o.Components != nil {
+			if cm, ok := o.Components[comp].(map[string]any); ok {
+				if val, exists := cm[field]; exists {
+					if saved.components == nil {
+						saved.components = make(map[driverRef]any)
+					}
+					if _, ok := saved.components[d.write]; !ok {
+						saved.components[d.write] = val
+					}
+				}
+			}
+		}
+	}
+	return saved
+}
+
+func (p *TimelinePlayer) restoreDriverNonTransform3D(saved savedDriverNonTransform) {
+	for id, alpha := range saved.alpha {
+		if o := p.docObjects[id]; o != nil {
+			if alpha != nil {
+				v := *alpha
+				o.Alpha = &v
+			} else {
+				o.Alpha = nil
+			}
+		}
+	}
+	for key, val := range saved.components {
+		o := p.docObjects[key.object]
+		if o == nil || o.Components == nil {
+			continue
+		}
+		comp, field, _ := strings.Cut(key.channel, ".")
+		if cm, ok := o.Components[comp].(map[string]any); ok {
+			cm[field] = val
+		}
+	}
+}
+
+func (p *TimelinePlayer) restoreDriverNonTransformSnapshot3D() {
+	for i := range p.driverTracks {
+		d := &p.driverTracks[i]
+		o := p.docObjects[d.write.object]
+		snap := p.initObjects[d.write.object]
+		if o == nil || snap == nil {
+			continue
+		}
+		if d.write.channel == "alpha" {
+			if snap.alpha != nil {
+				v := *snap.alpha
+				o.Alpha = &v
+			} else {
+				o.Alpha = nil
+			}
+			continue
+		}
+		if comp, field, isComp := strings.Cut(d.write.channel, "."); isComp && snap.components != nil && o.Components != nil {
+			if scm, ok := snap.components[comp]; ok {
+				if val, exists := scm[field]; exists {
+					if cm, ok := o.Components[comp].(map[string]any); ok {
+						cm[field] = val
+					}
+				}
+			}
+		}
+	}
 }
 
 func (p *TimelinePlayer) evalDriver(d *driverTrackRuntime, at, local time.Duration) (float64, error) {
@@ -441,7 +586,7 @@ func (p *TimelinePlayer) evalDriver(d *driverTrackRuntime, at, local time.Durati
 	if err != nil {
 		return 0, err
 	}
-	if math.IsNaN(v) || math.IsInf(v, 0) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || (!strings.Contains(d.write.channel, ".") && math.IsInf(float64(float32(v)), 0)) {
 		return 0, fmt.Errorf("cutscene: driver result %v is not a finite number", v)
 	}
 	return v, nil

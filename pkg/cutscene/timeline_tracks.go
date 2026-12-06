@@ -900,31 +900,40 @@ func (p *TimelinePlayer) applyAnimNumeric(id, property string, val, weight float
 		if !exists {
 			return false
 		}
+		next := func(c float64) float64 {
+			if additive {
+				return c + val*weight
+			}
+			return c + (val-c)*weight
+		}
+		nextUnsigned := func(c float64) float64 {
+			return max(0, math.Round(next(c)))
+		}
 		switch c := cur.(type) {
 		case float64:
-			if additive {
-				cm[field] = c + val*weight
-			} else {
-				cm[field] = c + (val-c)*weight
-			}
+			cm[field] = next(c)
 		case float32:
-			if additive {
-				cm[field] = float32(float64(c) + val*weight)
-			} else {
-				cm[field] = float32(float64(c) + (val-float64(c))*weight)
-			}
+			cm[field] = float32(next(float64(c)))
 		case int:
-			if additive {
-				cm[field] = int(math.Round(float64(c) + val*weight))
-			} else {
-				cm[field] = int(math.Round(float64(c) + (val-float64(c))*weight))
-			}
+			cm[field] = int(math.Round(next(float64(c))))
+		case int8:
+			cm[field] = int8(math.Round(next(float64(c))))
+		case int16:
+			cm[field] = int16(math.Round(next(float64(c))))
+		case int32:
+			cm[field] = int32(math.Round(next(float64(c))))
 		case int64:
-			if additive {
-				cm[field] = int64(math.Round(float64(c) + val*weight))
-			} else {
-				cm[field] = int64(math.Round(float64(c) + (val-float64(c))*weight))
-			}
+			cm[field] = int64(math.Round(next(float64(c))))
+		case uint:
+			cm[field] = uint(nextUnsigned(float64(c)))
+		case uint8:
+			cm[field] = uint8(nextUnsigned(float64(c)))
+		case uint16:
+			cm[field] = uint16(nextUnsigned(float64(c)))
+		case uint32:
+			cm[field] = uint32(nextUnsigned(float64(c)))
+		case uint64:
+			cm[field] = uint64(nextUnsigned(float64(c)))
 		case bool:
 			if additive {
 				return false
