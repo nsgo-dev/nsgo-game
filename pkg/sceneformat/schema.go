@@ -209,6 +209,12 @@ func fieldSchema(f Field) *jsonschema.Schema {
 			note = fmt.Sprintf("Project-relative path to a %s resource file.", f.ResourceKind)
 		}
 		fs.Description = appendFormatNote(f.Doc, note)
+	case FieldJointAxes:
+		three := 3
+		fs.Types = []jsonschema.Type{jsonschema.TypeArray}
+		fs.MinItems = &three
+		fs.MaxItems = &three
+		fs.Items = jointAxisSchema()
 	}
 	return fs
 }
@@ -292,6 +298,11 @@ func schemaDefault(f Field) any {
 		}
 		return v
 	case []PathPoint2D:
+		if len(v) == 0 {
+			return nil
+		}
+		return v
+	case []JointAxisDoc:
 		if len(v) == 0 {
 			return nil
 		}

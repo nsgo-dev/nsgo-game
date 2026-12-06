@@ -385,9 +385,7 @@ func (r *sceneResolver) expandObject(o *ObjectDoc, objPath []string, conns *[]Co
 				kids = append(kids, inst.Layers[li].Objects[j].Clone())
 			}
 		}
-		if r.components != nil {
-			prefixObjectFieldRefs(kids, o.ID, r.components, nil)
-		}
+		prefixObjectFieldRefs(kids, o.ID, r.components, nil)
 		if len(inst.Parameters) > 0 || len(o.Parameters) > 0 || len(o.Overrides) > 0 {
 			byID := make(map[string]*ObjectDoc, n)
 			indexObjects(kids, byID)

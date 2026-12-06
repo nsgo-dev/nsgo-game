@@ -1011,6 +1011,18 @@ func multiRegisteredFieldControl(
 			},
 			Style: core.Style{FontSize: 12},
 		}
+	case sceneformat.FieldJointAxes:
+		return core.Text{
+			TestID: testID,
+			ContentFunc: func() string {
+				v, mixed := read()
+				if mixed {
+					return ed.T("inspector.mixed")
+				}
+				return formatJointAxesSummary(v)
+			},
+			Style: core.Style{FontSize: 12},
+		}
 	default:
 		if len(f.Enum) > 0 {
 			opts := make([]ui.Option[string], len(f.Enum))
