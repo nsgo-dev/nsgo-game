@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/l10n.v1.json
+version: 1
+locale: en
+strings:
+  controller.disconnected: Controller disconnected
+  controller.reconnect: Reconnect your controller, press a button on another controller, or press a key to continue.

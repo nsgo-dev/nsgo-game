@@ -1,0 +1,87 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
+version: 2
+uid: w2hp63r7xa3ta
+name: Lantern Hills
+virtualWidth: 320
+virtualHeight: 180
+layers:
+  - name: terrain
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 70
+      height: 12
+      tilesetFile: tilesets/terrain.tileset.yaml
+      tileLayers:
+        - name: ground
+          rows:
+            - 0 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 0
+            - 1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 1
+            - 1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 1
+            - 1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 1
+            - 1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 1
+            - 1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 1
+            - 1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 2 2 2 2 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 1
+            - 1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 1
+            - 1 . . . . . . . . . . . . 0 0 0 0 . . . . . . . . . . . . . . . . . . . . . . . . . . . . 0 0 . . . . . . . . . . . . . . . . . . . . . . 1
+            - 1 . . . . . . 3 3 . . . . 1 1 1 1 . . . . . . . . . . . . . . . . . . . 3 3 . . . . . . . 1 1 . . . . . . 3 3 . . . . . . . . . . . . . . 1
+            - 1 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 0 0 0 . . 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 . . 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 . . 0 0 0 0 0 0 0 0 0 1
+            - 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 . . 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 . . 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 . . 1 1 1 1 1 1 1 1 1 1
+  - name: actors
+    objects:
+      - id: player_spawn
+        x: 32
+        "y": 144
+        properties:
+          kind: player
+          lives: 3
+      - id: checkpoint_lamp
+        x: 432
+        "y": 144
+        properties:
+          kind: checkpoint
+      - id: beacon
+        x: 1040
+        "y": 144
+        properties:
+          kind: goal
+      - id: spark_1
+        x: 496
+        "y": 64
+        properties:
+          kind: spark
+      - id: spark_2
+        x: 512
+        "y": 64
+        properties:
+          kind: spark
+      - id: spark_3
+        x: 128
+        "y": 96
+        properties:
+          kind: spark
+      - id: spark_4
+        x: 240
+        "y": 96
+        properties:
+          kind: spark
+      - id: spark_5
+        x: 592
+        "y": 96
+        properties:
+          kind: spark
+      - id: spark_6
+        x: 736
+        "y": 96
+        properties:
+          kind: spark
+      - id: spark_7
+        x: 864
+        "y": 96
+        properties:
+          kind: spark
+      - id: spark_8
+        x: 336
+        "y": 112
+        properties:
+          kind: spark

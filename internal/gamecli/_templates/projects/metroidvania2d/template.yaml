@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/template.v1.json
+version: 1
+id: metroidvania2d
+title:
+  en: Metroidvania
+  zh: 银河恶魔城
+summary:
+  en: 'A side-scrolling platformer: a controller with coyote time and jump buffering, three rooms with camera bounds, spikes, pits, sparks to collect, a checkpoint and a goal'
+  zh: 横版银河恶魔城游戏：带土狼时间与跳跃缓冲的控制器、三个带相机边界的房间、尖刺、深坑、可收集火花、检查点与终点
+genre: platformer
+dimension: 2d
+orientation: landscape
+players:
+  min: 1
+  max: 1
+  local: true
+inputs: [keyboard, gamepad, touch]
+platforms: [desktop, web, mobile]
+controls:
+  en: Keyboard, gamepad, or touch controls.
+  zh: 支持键盘、手柄或触屏操作。
+tags: [platformer]
+cover: store/media/gallery-1280x720.png

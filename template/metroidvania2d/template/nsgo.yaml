@@ -1,0 +1,31 @@
+name: Metroidvania Game
+id: dev.nsgo.platformergame
+version: 0.1.0
+game: true
+
+# Match the first frame so iOS and Android 12+ do not flash a platform default splash.
+launch_screen:
+  background: "#10162b"
+  dark:
+    background: "#10162b"
+
+# macOS and iOS use assets/AppIcon.icon, or assets/AppIcon.icns on macOS; the other targets, and Apple ones without those, use assets/Icon.png.
+# icon:
+#   apple: assets/AppIcon.icon  # an Icon Composer .icon; macOS also takes .icns
+#   png: assets/Icon.png        # a square PNG, 1024 pixels wide
+
+
+dev:
+  # native: this machine's backend; web: the browser; ios: a connected iPhone; ios_simulator; android: a connected device or emulator.
+  target: native
+  # true, the default, rebuilds and restarts on save; false runs once and exits with the app.
+  hot_reload: true
+
+build:
+  output: dist
+  # true opens the output directory after building.
+  open: false
+  # Targets every host can build; game release builds all game.yaml presets (including macOS and iOS on a Mac).
+  targets: [windows_x64, linux_x64, linux_arm64, android_arm64, web]
+  # Added by nsgo build -release (and store/steam builds) to compile out pkg/mcp, gamedebug, and hotreload.
+  release_tags: [release]

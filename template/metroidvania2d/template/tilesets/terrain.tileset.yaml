@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/tileset.v1.json
+version: 1
+name: Terrain
+tileWidth: 16
+tileHeight: 16
+image: tilesets/terrain.png
+columns: 4
+tileCount: 4
+tiles:
+  - id: 0
+    name: grass
+    solid: true
+  - id: 1
+    name: dirt
+    solid: true
+  - id: 2
+    name: ledge
+    oneWay: true
+  - id: 3
+    name: spikes
+    properties:
+      hurt: true

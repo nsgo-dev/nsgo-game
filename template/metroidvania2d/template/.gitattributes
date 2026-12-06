@@ -1,0 +1,118 @@
+# Keep text files on LF line endings across operating systems so canonical YAML
+# checks and project indexes agree regardless of Git's core.autocrlf setting.
+* text=auto eol=lf
+
+# Keep binary media untouched by line-ending conversion.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.bmp binary
+*.ktx2 binary
+*.dds binary
+*.hdr binary
+*.pic binary
+*.wav binary
+*.ogg binary
+*.mp3 binary
+*.m4a binary
+*.aac binary
+*.flac binary
+*.opus binary
+*.mp4 binary
+*.webm binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.glb binary
+*.bin binary
+
+# Git LFS: large binary media and source art live outside Git's own history.
+# Run git lfs install, then remove the leading '#' from the rules below to track them.
+# Rules marked lockable can be locked with git lfs lock <path> before editing.
+#*.png filter=lfs diff=lfs merge=lfs -text
+#*.jpg filter=lfs diff=lfs merge=lfs -text
+#*.jpeg filter=lfs diff=lfs merge=lfs -text
+#*.webp filter=lfs diff=lfs merge=lfs -text
+#*.gif filter=lfs diff=lfs merge=lfs -text
+#*.bmp filter=lfs diff=lfs merge=lfs -text
+#*.ktx2 filter=lfs diff=lfs merge=lfs -text
+#*.dds filter=lfs diff=lfs merge=lfs -text
+#*.hdr filter=lfs diff=lfs merge=lfs -text
+#*.pic filter=lfs diff=lfs merge=lfs -text
+#*.wav filter=lfs diff=lfs merge=lfs -text lockable
+#*.ogg filter=lfs diff=lfs merge=lfs -text
+#*.mp3 filter=lfs diff=lfs merge=lfs -text
+#*.m4a filter=lfs diff=lfs merge=lfs -text
+#*.aac filter=lfs diff=lfs merge=lfs -text
+#*.flac filter=lfs diff=lfs merge=lfs -text
+#*.opus filter=lfs diff=lfs merge=lfs -text
+#*.mp4 filter=lfs diff=lfs merge=lfs -text
+#*.webm filter=lfs diff=lfs merge=lfs -text
+#*.ttf filter=lfs diff=lfs merge=lfs -text
+#*.otf filter=lfs diff=lfs merge=lfs -text
+#*.woff filter=lfs diff=lfs merge=lfs -text
+#*.woff2 filter=lfs diff=lfs merge=lfs -text
+#*.glb filter=lfs diff=lfs merge=lfs -text
+#*.bin filter=lfs diff=lfs merge=lfs -text
+#*.psd filter=lfs diff=lfs merge=lfs -text lockable
+#*.psb filter=lfs diff=lfs merge=lfs -text lockable
+#*.aseprite filter=lfs diff=lfs merge=lfs -text lockable
+#*.ase filter=lfs diff=lfs merge=lfs -text lockable
+#*.blend filter=lfs diff=lfs merge=lfs -text lockable
+#*.blend1 filter=lfs diff=lfs merge=lfs -text lockable
+#*.fbx filter=lfs diff=lfs merge=lfs -text lockable
+#*.obj filter=lfs diff=lfs merge=lfs -text lockable
+#*.max filter=lfs diff=lfs merge=lfs -text lockable
+#*.ma filter=lfs diff=lfs merge=lfs -text lockable
+#*.mb filter=lfs diff=lfs merge=lfs -text lockable
+#*.c4d filter=lfs diff=lfs merge=lfs -text lockable
+#*.kra filter=lfs diff=lfs merge=lfs -text lockable
+#*.xcf filter=lfs diff=lfs merge=lfs -text lockable
+#*.clip filter=lfs diff=lfs merge=lfs -text lockable
+#*.fla filter=lfs diff=lfs merge=lfs -text lockable
+#*.aup3 filter=lfs diff=lfs merge=lfs -text lockable
+
+# Merge NSGo scene files object by object instead of line by line.
+# Enable the drivers once per clone with: go tool game merge -setup
+*.scene.yaml merge=nsgo-scene
+*.scene.yml merge=nsgo-scene
+
+# Merge the project index by path without line conflicts.
+game.index.yaml merge=nsgo-index
+
+# Merge NSGo keyed YAML files structurally instead of line by line.
+game.yaml merge=nsgo-yaml
+*.prefab.yaml merge=nsgo-yaml
+*.prefab.yml merge=nsgo-yaml
+*.screen.yaml merge=nsgo-yaml
+*.screen.yml merge=nsgo-yaml
+*.states.yaml merge=nsgo-yaml
+*.states.yml merge=nsgo-yaml
+*.cutscene.yaml merge=nsgo-yaml
+*.cutscene.yml merge=nsgo-yaml
+*.material.yaml merge=nsgo-yaml
+*.material.yml merge=nsgo-yaml
+*.tileset.yaml merge=nsgo-yaml
+*.tileset.yml merge=nsgo-yaml
+*.table.yaml merge=nsgo-yaml
+*.table.yml merge=nsgo-yaml
+*.strings.yaml merge=nsgo-yaml
+*.strings.yml merge=nsgo-yaml
+data/**/*.yaml merge=nsgo-yaml
+data/**/*.yml merge=nsgo-yaml
+locales/**/*.yaml merge=nsgo-yaml
+locales/**/*.yml merge=nsgo-yaml
+strings/**/*.yaml merge=nsgo-yaml
+strings/**/*.yml merge=nsgo-yaml
+
+# Show scene, prefab and data table changes object by object in git diff and git log -p.
+# Enable the drivers once per clone with: go tool game merge -setup
+*.scene.yaml diff=nsgo-scene
+*.scene.yml diff=nsgo-scene
+*.prefab.yaml diff=nsgo-scene
+*.prefab.yml diff=nsgo-scene
+*.table.yaml diff=nsgo-scene
+*.table.yml diff=nsgo-scene

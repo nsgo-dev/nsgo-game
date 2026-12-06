@@ -1,0 +1,9 @@
+# The stable IDs of this project's files, kept by game index, game mv and the editor. Keep it in version control.
+version: 1
+files:
+  - path: scenes/level1.scene.yaml
+    uid: w2hp63r7xa3ta
+  - path: tilesets/terrain.png
+    sha256: 2cdb37eb17fcc8bc6b3e580e5e77121eb3259c8341260b12fad16cd292a58b16
+  - path: tilesets/terrain.tileset.yaml
+    sha256: 1d01bc0a5520287ffe04b1f95fd72484877085248abcfa039dbeea9fd865c2fd

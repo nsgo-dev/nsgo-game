@@ -1,0 +1,1 @@
+- Add the `metroidvania2d` project template with multi-room platforming data and metroidvania-focused documentation.
