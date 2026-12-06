@@ -92,7 +92,13 @@ func TestRenderCameraDirectLightMatchesLambert(t *testing.T) {
 	}
 	k := float32(intensity * math.Cos(theta) / math.Pi)
 	want := albedo.Scale(k)
+	// With IOR 1 (F0 = 0) and v == l (V·H = 1), GGX specular and Fresnel vanish in render3d.EvaluatePBR, leaving only its Lambertian diffuse term.
+	toLight := math3d.Vec3{X: -float32(math.Sin(theta)), Z: float32(math.Cos(theta))}
+	pbrDiffuse := render3d.EvaluatePBR(math3d.Vec3{Z: 1}, toLight, toLight, render3d.PBRMaterial{BaseColor: albedo, Roughness: 1, IOR: 1}).Scale(float32(intensity * math.Cos(theta)))
 	const tol = 1e-5
+	if math.Abs(float64(pbrDiffuse.X-want.X)) > tol || math.Abs(float64(pbrDiffuse.Y-want.Y)) > tol || math.Abs(float64(pbrDiffuse.Z-want.Z)) > tol {
+		t.Fatalf("EvaluatePBR diffuse term = %v, want analytic %v within %g", pbrDiffuse, want, tol)
+	}
 	for i, c := range img.Pix {
 		if math.Abs(float64(c.X-want.X)) > tol || math.Abs(float64(c.Y-want.Y)) > tol || math.Abs(float64(c.Z-want.Z)) > tol {
 			t.Fatalf("pixel %d = %v, want %v within %g", i, c, want, tol)
@@ -170,6 +176,19 @@ func TestCameraImageToneMapMatchesApplyToneMap(t *testing.T) {
 				t.Fatalf("pixel (%d,%d) = %v, want %v", x, y, got, want)
 			}
 		}
+	}
+	if got := unorm8(float32(math.NaN())); got != 0 {
+		t.Fatalf("unorm8(NaN) = %d, want 0", got)
+	}
+	if got := unorm8(-1); got != 0 {
+		t.Fatalf("unorm8(-1) = %d, want 0", got)
+	}
+	if got := unorm8(2); got != 255 {
+		t.Fatalf("unorm8(2) = %d, want 255", got)
+	}
+	var nilImg *CameraImage
+	if out := nilImg.ToneMap(opts); !out.Bounds().Empty() {
+		t.Fatalf("nil CameraImage.ToneMap bounds = %v, want empty", out.Bounds())
 	}
 }
 

@@ -84,6 +84,9 @@ func (img *CameraImage) At(x, y int) math3d.Vec3 {
 
 // ToneMap converts img into display-referred 8-bit RGBA with [render3d.ApplyToneMap] and opts.
 func (img *CameraImage) ToneMap(opts render3d.ToneMapOptions) *image.RGBA {
+	if img == nil || img.Width <= 0 || img.Height <= 0 {
+		return image.NewRGBA(image.Rectangle{})
+	}
 	out := image.NewRGBA(image.Rect(0, 0, img.Width, img.Height))
 	for y := range img.Height {
 		for x := range img.Width {
@@ -95,7 +98,13 @@ func (img *CameraImage) ToneMap(opts render3d.ToneMapOptions) *image.RGBA {
 }
 
 func unorm8(v float32) uint8 {
-	return uint8(math3d.Clamp(v, 0, 1)*255 + 0.5)
+	if !(v > 0) {
+		return 0
+	}
+	if v >= 1 {
+		return 255
+	}
+	return uint8(v*255 + 0.5)
 }
 
 // RenderCamera path-traces cam's view of built and returns the linear HDR radiance per pixel. It is experimental.

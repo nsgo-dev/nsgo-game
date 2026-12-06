@@ -159,3 +159,53 @@ func TestRenderCameraRejectsNilInputs(t *testing.T) {
 		t.Error("nil camera: want error")
 	}
 }
+
+func TestRenderCameraHonorsLightTemperatureAndSkyRotation(t *testing.T) {
+	const warmScene = `version: 4
+environment:
+  sky:
+    kind: gradient
+    zenith: "#0000ff"
+    horizon: "#00ff00"
+    ground: "#ff0000"
+    rotation: [0, 0, 180]
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+        scaleX: 20
+        scaleY: 0.2
+        scaleZ: 20
+      - id: sun
+        rotX: -1.5
+        light:
+          kind: directional
+          color: "#ffffff"
+          temperature: 2700
+          intensity: 3
+`
+	built := buildCornerScene(t, warmScene)
+	// Look down at the lit floor: a 2700K warm light must produce R > B.
+	down := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 3, Z: 0.1}, math3d.DegToRad(40), 1, 0.1, 50)
+	down.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	floorImg, err := lightbake.RenderCamera(built, down, lightbake.CameraRenderOptions{Width: 4, Height: 4, Samples: 1, DirectOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	px := floorImg.At(2, 2)
+	if !(px.X > px.Z && px.Z > 0) {
+		t.Fatalf("2700K floor radiance = %v, want warm tint with R > B > 0", px)
+	}
+	// Look straight up at the 180-degree Z-rotated gradient sky: +Y reads the ground color (#ff0000), not zenith (#0000ff).
+	up := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 3}, math3d.DegToRad(20), 1, 0.1, 50)
+	up.LookAt(math3d.Vec3{Y: 10}, math3d.Vec3{Z: 1})
+	skyImg, err := lightbake.RenderCamera(built, up, lightbake.CameraRenderOptions{Width: 4, Height: 4, Samples: 1, DirectOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	skyPx := skyImg.At(2, 2)
+	if !(skyPx.X > 0.5 && skyPx.Z < 0.05) {
+		t.Fatalf("upside-down gradient sky at +Y = %v, want red ground color", skyPx)
+	}
+}

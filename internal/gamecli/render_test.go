@@ -301,3 +301,36 @@ func TestRenderTimelineRejectsInvalidFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderPathTraceTimeline(t *testing.T) {
+	dir := writeRenderProject(t)
+	timeline := writeRenderTimeline(t, dir, "pan.cutscene.yaml", renderTestPan)
+	scene := filepath.Join(dir, "scenes", "level.scene.yaml")
+
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"render", "-in", dir, "-renderer", "pathtrace", "-spp", "2", "-bounces", "1", "-seed", "3", "-size", "24x16", "-timeline", timeline, "-fps", "2", "-frames", "2", "-out", "ptframes", scene}, a); code != 0 {
+		t.Fatalf("render exit %d (stderr: %s)", code, stderr.String())
+	}
+	f1, err := os.ReadFile(filepath.Join(dir, "ptframes", "frame-000001.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2, err := os.ReadFile(filepath.Join(dir, "ptframes", "frame-000002.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(f1, f2) {
+		t.Fatal("path-traced timeline frames 1 and 2 are identical, want camera track movement")
+	}
+	a2, _, stderr2 := newTestApp(t)
+	if code := run([]string{"render", "-in", dir, "-renderer", "pathtrace", "-spp", "2", "-bounces", "1", "-seed", "3", "-size", "24x16", "-timeline", timeline, "-time", "1/2", "-out", "ptsingle.png", scene}, a2); code != 0 {
+		t.Fatalf("render -time 1/2 exit %d (stderr: %s)", code, stderr2.String())
+	}
+	single, err := os.ReadFile(filepath.Join(dir, "ptsingle.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(single, f1) {
+		t.Fatal("-time 1/2 path-traced render differs from frame 1")
+	}
+}

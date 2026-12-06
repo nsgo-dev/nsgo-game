@@ -275,6 +275,7 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		return nil
 	}
 }
+
 // parseRenderTime parses -time as non-negative seconds ("1.5") or a fraction of seconds ("3/24"), rounding to the nearest nanosecond the same way renderFrameTime does.
 func parseRenderTime(s string) (time.Duration, error) {
 	s = strings.TrimSpace(s)
