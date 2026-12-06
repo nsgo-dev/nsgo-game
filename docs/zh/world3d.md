@@ -210,7 +210,7 @@ _, _, _ = err, res, collider
 
 内置形状生成器包含 `Box`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh`），以及 `Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`）。
 
-在场景文件中，组合节点设置 `csg: {collision: true, collisionLayer, collisionMask}` 且不设 `shape`，并按顺序组合其 CSG 子对象（`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|mesh`，或嵌套的组合节点，可各自指定变换和 `material`）：第一个 CSG 子对象作为结果的起点，之后的每个子对象按自身的 `op`（`union`、`intersection` 或 `subtract`，默认 `union`）作用到结果上。因此 `op` 对组合节点的第一个 CSG 子对象、以及不在其他组合节点之内的组合节点都不起作用，`game check` 会按文件和行号报告这两处取值不是 `union` 的 `op`：
+在场景文件中，组合节点设置 `csg: {collision: true, collisionLayer, collisionMask}` 且不设 `shape`，并按顺序组合其 CSG 子对象（`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh`，或嵌套的组合节点，可各自指定变换和 `material`）：第一个 CSG 子对象作为结果的起点，之后的每个子对象按自身的 `op`（`union`、`intersection` 或 `subtract`，默认 `union`）作用到结果上。因此 `op` 对组合节点的第一个 CSG 子对象、以及不在其他组合节点之内的组合节点都不起作用，`game check` 会按文件和行号报告这两处取值不是 `union` 的 `op`：
 
 ```yaml
 - id: room
@@ -222,6 +222,12 @@ _, _, _ = err, res, collider
 ```
 
 `cylinder` 和 `cone` 以 `radius` 作为底面半径，可选的 `topRadius` 指定顶面半径（对应 `CylinderCone`）：`csg: {shape: cylinder, radius: 1, topRadius: 0.5, height: 2}` 是圆台，`csg: {shape: cone, radius: 0, topRadius: 1, height: 2}` 是倒置的圆锥；省略 `topRadius` 时圆柱上下等粗、圆锥收为尖顶，两个半径不能同时为 0。
+
+使用 `shape: tube`、正数 `radius`、可选的 `segments`（默认 24）以及指向 `Path3D` 对象的 `path`，可沿曲线扫出平滑圆管。`interval`、`rotation` 和 `joined` 与 polygon 路径扫掠相同。除非设置 `joined: true`，圆管两端都会封口，因此可安全用于布尔运算和碰撞烘焙：
+
+```yaml
+csg: {shape: tube, path: route, radius: 0.15, segments: 24, interval: 0.05}
+```
 
 设置了 `csg` 的对象只以 CSG 作为几何：CSG 组合节点或形状不能同时设置 `mesh`、`model`、`gridMap` 或 `terrain`，否则场景加载失败，错误指向该对象的 `csg` 字段并写出两者（保留其一，或把另一份几何移到子对象上）。
 

@@ -464,112 +464,9 @@ type sweepFrame struct {
 }
 
 func extrudePath(pts []v2, tris [][3]int, curve math3d.Curve3D, interval float32, rotation PathRotation, joined bool) (*Solid, error) {
-	if curve == nil {
-		return nil, fmt.Errorf("%w: polygon path mode requires a non-nil Path", ErrInvalidInput)
-	}
-	if !isFinite32(interval) || interval < 0 {
-		return nil, fmt.Errorf("%w: polygon path interval %v must be finite and non-negative", ErrInvalidInput, interval)
-	}
-	length := float64(curve.Length())
-	if !isFinite64(length) || length <= 1e-6 {
-		return nil, fmt.Errorf("%w: polygon path length %v must be positive", ErrInvalidInput, length)
-	}
-
-	steps := defaultPathSteps
-	if interval > 0 {
-		raw := math.Round(length / float64(interval))
-		if !isFinite64(raw) || raw > float64(maxPathSteps) {
-			steps = maxPathSteps
-		} else if raw < 1 {
-			steps = 1
-		} else {
-			steps = int(raw)
-		}
-	}
-	if joined && steps < 3 {
-		steps = 3
-	}
-	if steps > maxPathSteps {
-		steps = maxPathSteps
-	}
-	if rotation != PathRotationPath && rotation != PathRotationPolygon && rotation != PathRotationPathFollow {
-		return nil, fmt.Errorf("%w: unsupported path rotation %d", ErrInvalidInput, int(rotation))
-	}
-
-	frames := make([]sweepFrame, steps+1)
-	var prevRight v3
-	hasPrevRight := false
-	worldUp := v3{0, 1, 0}
-
-	for k := 0; k <= steps; k++ {
-		dist := length * float64(k) / float64(steps)
-		if joined && k == steps {
-			frames[k] = frames[0]
-			frames[k].dist = length
-			break
-		}
-		var pos, right, up, tan v3
-		switch rotation {
-		case PathRotationPolygon:
-			pos = v3From32(curve.PointAtDistance(float32(dist)))
-			tan32 := curve.TangentAtDistance(float32(dist))
-			if t, ok := v3From32(tan32).norm(); ok {
-				tan = t
-			} else {
-				tan = v3{0, 0, -1}
-			}
-			right = v3{1, 0, 0}
-			up = v3{0, 1, 0}
-		case PathRotationPathFollow:
-			pos = v3From32(curve.PointAtDistance(float32(dist)))
-			tan32 := curve.TangentAtDistance(float32(dist))
-			t, ok := v3From32(tan32).norm()
-			if !ok {
-				t = v3{0, 0, -1}
-			}
-			tan = t
-			r, okR := tan.cross(worldUp).norm()
-			if !okR {
-				if hasPrevRight {
-					r = prevRight
-				} else {
-					r = v3{1, 0, 0}
-				}
-			}
-			right = r
-			hasPrevRight = true
-			prevRight = right
-			u, okU := right.cross(tan).norm()
-			if !okU {
-				u = worldUp
-			}
-			up = u
-		case PathRotationPath:
-			f := curve.FrameAtDistance(float32(dist))
-			pos = v3From32(f.Position)
-			right = v3From32(f.Right)
-			up = v3From32(f.Up)
-			tan = v3From32(f.Tangent)
-			if r, ok := right.norm(); ok {
-				right = r
-			} else {
-				right = v3{1, 0, 0}
-			}
-			if u, ok := up.norm(); ok {
-				up = u
-			} else {
-				up = v3{0, 1, 0}
-			}
-			if t, ok := tan.norm(); ok {
-				tan = t
-			} else {
-				tan = v3{0, 0, -1}
-			}
-		}
-		if !pos.finite() {
-			return nil, fmt.Errorf("%w: polygon path produced non-finite position at step %d", ErrInvalidInput, k)
-		}
-		frames[k] = sweepFrame{pos: pos, right: right, up: up, tan: tan, dist: dist}
+	frames, steps, length, err := makeSweepFrames(curve, interval, rotation, joined, "polygon path")
+	if err != nil {
+		return nil, err
 	}
 
 	// For PathRotationPolygon, check if the curve moves predominantly along +Z
@@ -680,5 +577,184 @@ func extrudePath(pts []v2, tris [][3]int, curve math3d.Curve3D, interval float32
 		}
 	}
 
+	return &Solid{polys: polys}, nil
+}
+
+func makeSweepFrames(curve math3d.Curve3D, interval float32, rotation PathRotation, joined bool, label string) ([]sweepFrame, int, float64, error) {
+	if curve == nil {
+		return nil, 0, 0, fmt.Errorf("%w: %s mode requires a non-nil Path", ErrInvalidInput, label)
+	}
+	if !isFinite32(interval) || interval < 0 {
+		return nil, 0, 0, fmt.Errorf("%w: %s interval %v must be finite and non-negative", ErrInvalidInput, label, interval)
+	}
+	length := float64(curve.Length())
+	if !isFinite64(length) || length <= 1e-6 {
+		return nil, 0, 0, fmt.Errorf("%w: %s length %v must be positive", ErrInvalidInput, label, length)
+	}
+	steps := defaultPathSteps
+	if interval > 0 {
+		raw := math.Round(length / float64(interval))
+		if !isFinite64(raw) || raw > float64(maxPathSteps) {
+			steps = maxPathSteps
+		} else if raw < 1 {
+			steps = 1
+		} else {
+			steps = int(raw)
+		}
+	}
+	if joined && steps < 3 {
+		steps = 3
+	}
+	if steps > maxPathSteps {
+		steps = maxPathSteps
+	}
+	if rotation != PathRotationPath && rotation != PathRotationPolygon && rotation != PathRotationPathFollow {
+		return nil, 0, 0, fmt.Errorf("%w: unsupported path rotation %d", ErrInvalidInput, int(rotation))
+	}
+	frames := make([]sweepFrame, steps+1)
+	var prevRight v3
+	hasPrevRight := false
+	worldUp := v3{0, 1, 0}
+	for k := 0; k <= steps; k++ {
+		dist := length * float64(k) / float64(steps)
+		if joined && k == steps {
+			frames[k] = frames[0]
+			frames[k].dist = length
+			break
+		}
+		var pos, right, up, tan v3
+		switch rotation {
+		case PathRotationPolygon, PathRotationPathFollow:
+			pos = v3From32(curve.PointAtDistance(float32(dist)))
+			t, ok := v3From32(curve.TangentAtDistance(float32(dist))).norm()
+			if !ok {
+				t = v3{0, 0, -1}
+			}
+			tan = t
+			if rotation == PathRotationPolygon {
+				right, up = v3{1, 0, 0}, v3{0, 1, 0}
+			} else {
+				r, ok := tan.cross(worldUp).norm()
+				if !ok {
+					if hasPrevRight {
+						r = prevRight
+					} else {
+						r = v3{1, 0, 0}
+					}
+				}
+				right, prevRight, hasPrevRight = r, r, true
+				up, ok = right.cross(tan).norm()
+				if !ok {
+					up = worldUp
+				}
+			}
+		case PathRotationPath:
+			f := curve.FrameAtDistance(float32(dist))
+			pos, right, up, tan = v3From32(f.Position), v3From32(f.Right), v3From32(f.Up), v3From32(f.Tangent)
+			if r, ok := right.norm(); ok {
+				right = r
+			} else {
+				right = v3{1, 0, 0}
+			}
+			if u, ok := up.norm(); ok {
+				up = u
+			} else {
+				up = v3{0, 1, 0}
+			}
+			if t, ok := tan.norm(); ok {
+				tan = t
+			} else {
+				tan = v3{0, 0, -1}
+			}
+		}
+		if !pos.finite() {
+			return nil, 0, 0, fmt.Errorf("%w: %s produced non-finite position at step %d", ErrInvalidInput, label, k)
+		}
+		frames[k] = sweepFrame{pos: pos, right: right, up: up, tan: tan, dist: dist}
+	}
+	return frames, steps, length, nil
+}
+
+// Tube describes a round cross-section swept along a 3D curve.
+type Tube struct {
+	Path     math3d.Curve3D
+	Radius   float32
+	Segments int
+	Interval float32
+	Rotation PathRotation
+	Joined   bool
+}
+
+// Build constructs a closed tube solid.
+func (t Tube) Build() (*Solid, error) {
+	if !isFinite32(t.Radius) || t.Radius <= 0 {
+		return nil, fmt.Errorf("%w: tube radius must be positive", ErrInvalidInput)
+	}
+	segments := t.Segments
+	if segments == 0 {
+		segments = 24
+	}
+	if segments < 3 || segments > 256 {
+		return nil, fmt.Errorf("%w: tube segments must be between 3 and 256", ErrInvalidInput)
+	}
+	frames, steps, length, err := makeSweepFrames(t.Path, t.Interval, t.Rotation, t.Joined, "tube path")
+	if err != nil {
+		return nil, err
+	}
+	if steps*segments > maxPolygonBudget/2 {
+		return nil, ErrComplexityLimit
+	}
+	radius := float64(t.Radius)
+	polys := make([]*poly, 0, steps*segments*2+segments*2)
+	for k := range steps {
+		f0, f1 := frames[k], frames[k+1]
+		v0t, v1t := f0.dist/length, f1.dist/length
+		for i := range segments {
+			j := (i + 1) % segments
+			a0, a1 := 2*math.Pi*float64(i)/float64(segments), 2*math.Pi*float64(j)/float64(segments)
+			p0, p1 := math.Cos(a0), math.Sin(a0)
+			q0, q1 := math.Cos(a1), math.Sin(a1)
+			n0 := f0.right.scale(p0).add(f0.up.scale(p1))
+			n1 := f1.right.scale(p0).add(f1.up.scale(p1))
+			n2 := f1.right.scale(q0).add(f1.up.scale(q1))
+			n3 := f0.right.scale(q0).add(f0.up.scale(q1))
+			va := vertex{pos: f0.pos.add(n0.scale(radius)), nrm: n0, uv: v2{float64(i) / float64(segments), v0t}}
+			vb := vertex{pos: f1.pos.add(n1.scale(radius)), nrm: n1, uv: v2{float64(i) / float64(segments), v1t}}
+			vc := vertex{pos: f1.pos.add(n2.scale(radius)), nrm: n2, uv: v2{float64(j) / float64(segments), v1t}}
+			vd := vertex{pos: f0.pos.add(n3.scale(radius)), nrm: n3, uv: v2{float64(j) / float64(segments), v0t}}
+			if p, ok := newPoly([]vertex{va, vb, vc}, 0); ok {
+				polys = append(polys, p)
+			}
+			if p, ok := newPoly([]vertex{va, vc, vd}, 0); ok {
+				polys = append(polys, p)
+			}
+		}
+	}
+	if !t.Joined {
+		startN := frames[0].right.cross(frames[0].up)
+		if n, ok := startN.norm(); ok {
+			startN = n
+		}
+		endN := frames[steps].right.cross(frames[steps].up).neg()
+		if n, ok := endN.norm(); ok {
+			endN = n
+		}
+		for i := range segments {
+			j := (i + 1) % segments
+			a0, a1 := 2*math.Pi*float64(i)/float64(segments), 2*math.Pi*float64(j)/float64(segments)
+			p0 := math3d.Vec2{X: t.Radius * float32(math.Cos(a0)), Y: t.Radius * float32(math.Sin(a0))}
+			p1 := math3d.Vec2{X: t.Radius * float32(math.Cos(a1)), Y: t.Radius * float32(math.Sin(a1))}
+			s0 := frames[0].pos.add(frames[0].right.scale(float64(p0.X))).add(frames[0].up.scale(float64(p0.Y)))
+			s1 := frames[0].pos.add(frames[0].right.scale(float64(p1.X))).add(frames[0].up.scale(float64(p1.Y)))
+			e0 := frames[steps].pos.add(frames[steps].right.scale(float64(p0.X))).add(frames[steps].up.scale(float64(p0.Y)))
+			e1 := frames[steps].pos.add(frames[steps].right.scale(float64(p1.X))).add(frames[steps].up.scale(float64(p1.Y)))
+			if p, ok := newPoly([]vertex{{pos: frames[0].pos, nrm: startN}, {pos: s0, nrm: startN}, {pos: s1, nrm: startN}}, 0); ok {
+				polys = append(polys, p)
+			}
+			if p, ok := newPoly([]vertex{{pos: frames[steps].pos, nrm: endN}, {pos: e1, nrm: endN}, {pos: e0, nrm: endN}}, 0); ok {
+				polys = append(polys, p)
+			}
+		}
+	}
 	return &Solid{polys: polys}, nil
 }

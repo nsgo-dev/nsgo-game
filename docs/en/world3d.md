@@ -210,7 +210,7 @@ _, _, _ = err, res, collider
 
 Shape generators include `Box`, `Sphere`, `Cylinder`, `Cone`, `CylinderCone`, `Capsule`, `Torus`, arbitrary meshes (`FromMesh`), and `Polygon` extrusion (`PolygonDepth` along Z, `PolygonSpin` lathe around Y with `SpinDegrees` and `SpinSides`, and `PolygonPath` swept along any `math3d.Curve3D` with `Interval`, `PathRotationPath` / `PathRotationPathFollow` / `PathRotationPolygon`, and `Joined` closed loops).
 
-In scene files, a combiner sets `csg: {collision: true, collisionLayer, collisionMask}` and no `shape`, and combines its CSG children (`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|mesh`, or nested combiners, each with its own transform and optional `material`) in order: the first CSG child starts the result, and each later one is applied to it with its own `op` (`union`, `intersection` or `subtract`, default `union`). `op` therefore has no effect on the first CSG child of a combiner, nor on a combiner that is not inside another combiner, and `game check` reports a value other than `union` in either place with file and line:
+In scene files, a combiner sets `csg: {collision: true, collisionLayer, collisionMask}` and no `shape`, and combines its CSG children (`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh`, or nested combiners, each with its own transform and optional `material`) in order: the first CSG child starts the result, and each later one is applied to it with its own `op` (`union`, `intersection` or `subtract`, default `union`). `op` therefore has no effect on the first CSG child of a combiner, nor on a combiner that is not inside another combiner, and `game check` reports a value other than `union` in either place with file and line:
 
 ```yaml
 - id: room
@@ -222,6 +222,12 @@ In scene files, a combiner sets `csg: {collision: true, collisionLayer, collisio
 ```
 
 A `cylinder` or `cone` takes `radius` as its bottom radius and an optional `topRadius` for its top (`CylinderCone`), so `csg: {shape: cylinder, radius: 1, topRadius: 0.5, height: 2}` is a frustum and `csg: {shape: cone, radius: 0, topRadius: 1, height: 2}` an upside-down cone; without `topRadius` a cylinder stays straight and a cone closes to a point, and the two radii must not both be 0.
+
+Use `shape: tube` with a positive `radius`, optional `segments` (24 by default), and `path` naming a `Path3D` object to sweep a smooth round pipe along that curve. `interval`, `rotation` and `joined` have the same meaning as polygon path sweeps. Tubes are capped at both ends unless `joined: true`, so they remain closed solids suitable for boolean operations and collision baking:
+
+```yaml
+csg: {shape: tube, path: route, radius: 0.15, segments: 24, interval: 0.05}
+```
 
 An object's `csg` is its only geometry: a CSG combiner or primitive cannot also set `mesh`, `model`, `gridMap` or `terrain`, and the scene fails to load with an error at the object's `csg` field naming both (keep one, or move the other geometry to a child object).
 

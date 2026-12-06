@@ -364,7 +364,7 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 	writeStringHash(h, c.Mesh)
 
 	// Resolve and hash external Path3D curve in the shape's local space.
-	if c.Shape == "polygon" && c.Mode == "path" {
+	if (c.Shape == "polygon" && c.Mode == "path") || c.Shape == "tube" {
 		curve, err := b.resolveCSGPath(o, n, c.Path)
 		if err != nil {
 			return &csgError{rel: csgAt(rel, "csg", "path"), err: err}
@@ -492,6 +492,12 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 		return csg.Capsule(c.Radius, c.Height, c.Segments, c.Rings)
 	case "torus":
 		return csg.Torus(c.Radius, c.TubeRadius, c.Segments, c.Rings)
+	case "tube":
+		rot, err := csg.ParsePathRotation(c.Rotation)
+		if err != nil {
+			return nil, err
+		}
+		return csg.Tube{Path: prep.curves[o], Radius: c.Radius, Segments: c.Segments, Interval: c.Interval, Rotation: rot, Joined: c.Joined}.Build()
 	case "polygon":
 		mode, err := csg.ParsePolygonMode(c.Mode)
 		if err != nil {

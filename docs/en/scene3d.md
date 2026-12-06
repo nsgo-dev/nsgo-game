@@ -181,7 +181,7 @@ layers:
 
 ## Scene-authored 3D objects
 
-Scene objects can carry `decal`, `particles3d`, `label3d`, `sprite3d` and `path3d` records. Validation checks project-relative asset paths, finite non-negative sizes and ranges, positive sprite frame grids, supported billboard modes and at least two finite path points. Paths use explicit points with in/out handles and tilt, while labels and sprites keep their texture/font paths and billboard settings in text for deterministic tooling. Runtime construction and rendering remain follow-up work.
+Scene objects can carry `decal`, `particles3d`, `label3d`, `sprite3d` and `path3d` records. Validation checks project-relative asset paths, finite non-negative sizes and ranges, positive sprite frame grids, supported billboard modes and at least two finite path points. Paths use explicit points with in/out handles and tilt. A CSG `tube` or a polygon in `mode: path` can sweep geometry along a path, while labels and sprites keep their texture/font paths and billboard settings in text for deterministic tooling.
 
 ## On-screen visibility notifier (`VisibleOnScreenNotifier3D`)
 

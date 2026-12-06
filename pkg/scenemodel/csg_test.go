@@ -1,9 +1,11 @@
 package scenemodel_test
 
 import (
+	"errors"
 	"image"
 	"math"
 	"reflect"
+	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -251,6 +253,43 @@ layers:
 	}
 	if len(loaded.Meshes) != 1 || len(loaded.Meshes[0].Primitives) < 2 {
 		t.Fatalf("baked GLB meshes = %d primitives = %d", len(loaded.Meshes), len(loaded.Meshes[0].Primitives))
+	}
+}
+
+func TestCSGTubeBuildAndPathError(t *testing.T) {
+	const source = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: route
+        path3d:
+          points:
+            - p: [0, 0, 0]
+            - p: [0, 0, -4]
+      - id: pipe
+        csg: {shape: tube, radius: 0.2, segments: 16, path: route, collision: true}
+`
+	doc, err := sceneformat.Parse([]byte(source))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), csgTestAssets())
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(built.Drawables) != 1 || len(built.Drawables[0].Parts) != 1 {
+		t.Fatalf("tube drawables = %#v, want one part", built.Drawables)
+	}
+	if collider := built.CSGColliders["pipe"]; collider == nil || len(collider.Triangles) == 0 {
+		t.Fatal("tube collision did not produce triangles")
+	}
+
+	doc.Layers[0].Objects[1].CSG.Path = "missing"
+	scenemodel.ClearCSGCache()
+	_, err = scenemodel.Build(doc, scene3d.NewNode("root"), csgTestAssets())
+	var fieldErr *sceneformat.FieldError
+	if !errors.As(err, &fieldErr) || !slices.Equal(fieldErr.Path, []string{"layers", "0", "objects", "1", "csg", "path"}) {
+		t.Fatalf("missing tube path error = %v, want csg.path FieldError", err)
 	}
 }
 

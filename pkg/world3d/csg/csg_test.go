@@ -166,6 +166,45 @@ func TestPrimitivesVolumeAndEuler(t *testing.T) {
 	}
 }
 
+func TestTubeBuildsSmoothClosedAndJoinedSweeps(t *testing.T) {
+	path := math3d.NewCubicBezier3D(
+		math3d.Vec3{X: 0, Y: 0, Z: 0},
+		math3d.Vec3{X: 0, Y: 0, Z: -2},
+		math3d.Vec3{X: 0, Y: 0, Z: -4},
+		math3d.Vec3{X: 0, Y: 0, Z: -6},
+	)
+	tube, err := (csg.Tube{Path: path, Radius: 0.5, Segments: 16, Interval: 0.5}).Build()
+	if err != nil {
+		t.Fatalf("Tube.Build: %v", err)
+	}
+	res := tube.ToMesh()
+	assertValidMesh(t, res)
+	if _, _, _, euler, boundary, nonManifold := meshTopology(res.Mesh); boundary != 0 || nonManifold != 0 || euler != 2 {
+		t.Fatalf("tube topology: euler=%d boundary=%d nonManifold=%d, want 2/0/0", euler, boundary, nonManifold)
+	}
+	assertApprox(t, "tube volume", res.Volume(), math.Pi*0.25*6, 0.35)
+	for i, p := range res.Mesh.Positions {
+		if math.Abs(float64(p.X*p.X+p.Y*p.Y)-0.25) < 0.02 && math.Abs(float64(res.Mesh.Normals[i].Z)) < 0.5 {
+			n := res.Mesh.Normals[i]
+			want := math3d.Vec3{X: p.X, Y: p.Y}.Len()
+			if math.Abs(float64(want)-0.5) > 0.05 || math.Abs(float64(n.X*p.X+n.Y*p.Y)/0.5-1) > 0.1 {
+				t.Errorf("side normal %d = %v at %v is not radial", i, n, p)
+			}
+		}
+	}
+
+	loop := math3d.NewCatmullRom3D([]math3d.Vec3{{X: 3, Z: 0}, {X: 0, Z: 3}, {X: -3, Z: 0}, {X: 0, Z: -3}}, true)
+	joined, err := (csg.Tube{Path: loop, Radius: 0.4, Segments: 12, Interval: 0.5, Rotation: csg.PathRotationPathFollow, Joined: true}).Build()
+	if err != nil {
+		t.Fatalf("joined Tube.Build: %v", err)
+	}
+	joinedRes := joined.ToMesh()
+	assertValidMesh(t, joinedRes)
+	if _, _, _, euler, boundary, nonManifold := meshTopology(joinedRes.Mesh); boundary != 0 || nonManifold != 0 || euler != 0 {
+		t.Fatalf("joined tube topology: euler=%d boundary=%d nonManifold=%d, want 0/0/0", euler, boundary, nonManifold)
+	}
+}
+
 func TestBooleansWatertightVolumeAndEuler(t *testing.T) {
 	boxA, err := csg.Box(math3d.Vec3{X: 2, Y: 2, Z: 2})
 	if err != nil {

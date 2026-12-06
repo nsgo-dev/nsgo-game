@@ -49,3 +49,36 @@ func TestCSGPolygonOutlineRules(t *testing.T) {
 		})
 	}
 }
+
+func TestCSGTubeValidation(t *testing.T) {
+	valid := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: route
+        path3d:
+          points: [{p: [0, 0, 0]}, {p: [0, 0, -2]}]
+      - id: pipe
+        csg: {shape: tube, radius: 0.2, segments: 12, path: route}
+`
+	if _, err := sceneformat.Parse([]byte(valid)); err != nil {
+		t.Fatalf("valid tube Parse: %v", err)
+	}
+	for _, tc := range []struct {
+		name, csg, field string
+	}{
+		{"missing radius", "{shape: tube, path: route}", "radius"},
+		{"missing path", "{shape: tube, radius: 0.2}", "path"},
+		{"points", "{shape: tube, radius: 0.2, path: route, points: [[0, 0], [1, 0], [0, 1]]}", "points"},
+		{"mode", "{shape: tube, radius: 0.2, path: route, mode: path}", "mode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: route\n        path3d:\n          points: [{p: [0, 0, 0]}, {p: [0, 0, -2]}]\n      - id: pipe\n        csg: " + tc.csg + "\n"
+			_, err := sceneformat.Parse([]byte(raw))
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) || !strings.HasSuffix(strings.Join(fe.Path, "."), "csg."+tc.field) {
+				t.Fatalf("Parse error = %v, want csg.%s", err, tc.field)
+			}
+		})
+	}
+}

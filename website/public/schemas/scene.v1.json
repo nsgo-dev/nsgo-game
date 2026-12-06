@@ -235,7 +235,7 @@
           ]
         },
         "shape": {
-          "description": "Shape is the primitive's shape: \"box\", \"sphere\", \"cylinder\", \"cone\", \"capsule\", \"plane\", \"torus\", \"polygon\" or \"mesh\"; empty makes the node a combiner.",
+          "description": "Shape is the primitive's shape: \"box\", \"sphere\", \"cylinder\", \"cone\", \"capsule\", \"plane\", \"torus\", \"polygon\", \"tube\" or \"mesh\"; empty makes the node a combiner.",
           "type": "string",
           "enum": [
             "box",
@@ -246,6 +246,7 @@
             "plane",
             "torus",
             "polygon",
+            "tube",
             "mesh"
           ]
         },
