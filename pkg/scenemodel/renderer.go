@@ -486,35 +486,37 @@ type Renderer struct {
 	dev           *gpu.Device
 	pipelineCache *gpu.PipelineCache
 
-	cam               *render3d.CameraBuffer
-	clustered         *render3d.ClusteredLightSystem
-	sceneLayout       *gpu.BindGroupLayout
-	sceneGroup        *gpu.BindGroup
-	sceneGroupWhite   *gpu.BindGroup
-	sceneGroupAO      *gpu.BindGroup
-	fogBuf            *gpu.Buffer
-	envBuf            *gpu.Buffer
-	dirShadowBuf      *gpu.Buffer
-	spotShadowBuf     *gpu.Buffer
-	ptShadowBuf       *gpu.Buffer
-	dummyCube         *render3d.GPUCubemap
-	iblCube           *render3d.GPUCubemap
-	probeCubes        []*render3d.GPUCubemap
-	dummyDepth        *gpu.Texture
-	shadowSampler     *gpu.Sampler
-	ssaoWhiteTex      *gpu.Texture
-	ssaoSampler       *gpu.Sampler
-	ssaoBoundTex      *gpu.Texture
-	ssaoDepthTex      *gpu.Texture
-	ssaoDepthW        uint32
-	ssaoDepthH        uint32
-	ssaoPass          *render3d.SSAOPass
-	ssaoCamProj       math3d.Mat4
-	ssaoCamNear       float32
-	ssaoCamFar        float32
-	depthPipes        [4]*gpu.Pipeline
-	terrainDepthPipe  *gpu.Pipeline
-	foliageDepthPipes [2]*gpu.Pipeline
+	cam                   *render3d.CameraBuffer
+	clustered             *render3d.ClusteredLightSystem
+	sceneLayout           *gpu.BindGroupLayout
+	sceneGroup            *gpu.BindGroup
+	sceneGroupWhite       *gpu.BindGroup
+	sceneGroupAO          *gpu.BindGroup
+	fogBuf                *gpu.Buffer
+	envBuf                *gpu.Buffer
+	dirShadowBuf          *gpu.Buffer
+	spotShadowBuf         *gpu.Buffer
+	ptShadowBuf           *gpu.Buffer
+	dummyCube             *render3d.GPUCubemap
+	iblCube               *render3d.GPUCubemap
+	probeCubes            []*render3d.GPUCubemap
+	dummyDepth            *gpu.Texture
+	shadowSampler         *gpu.Sampler
+	ssaoWhiteTex          *gpu.Texture
+	ssaoSampler           *gpu.Sampler
+	ssaoBoundTex          *gpu.Texture
+	ssaoDepthTex          *gpu.Texture
+	ssaoDepthW            uint32
+	ssaoDepthH            uint32
+	ssaoPass              *render3d.SSAOPass
+	ssaoCamProj           math3d.Mat4
+	ssaoCamNear           float32
+	ssaoCamFar            float32
+	depthPipes            [4]*gpu.Pipeline
+	depthMaskPipes        [4]*gpu.Pipeline
+	terrainDepthPipe      *gpu.Pipeline
+	foliageDepthPipes     [2]*gpu.Pipeline
+	foliageDepthMaskPipes [2]*gpu.Pipeline
 
 	dirShadow        *render3d.DirectionalShadowMap
 	spotShadow       *render3d.SpotShadowMap
@@ -3254,7 +3256,17 @@ func (r *Renderer) Close() error {
 			err = errors.Join(err, p.Close())
 		}
 	}
+	for _, p := range r.depthMaskPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
 	for _, p := range r.foliageDepthPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, p := range r.foliageDepthMaskPipes {
 		if p != nil {
 			err = errors.Join(err, p.Close())
 		}

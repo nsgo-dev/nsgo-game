@@ -28,5 +28,5 @@ Calling `RecordDepthPrepass` inside `RecordScene` would enable SSAO automaticall
 ## Consequences
 
 - **Benefits**: Headless `RenderImage` renders and opt-in `Renderer` loops gain physically grounded contact shadows on ambient light and IBL for both perspective and orthographic cameras, compatible with MSAA (because the prepass depth is single-sampled) and `nsgotest.NoGPUCompute`, with deterministic golden coverage (`pkg/scenemodel/testdata/golden/ssao_corner.png`).
-- **Costs**: Scenes with `environment.ssao` that call `RecordDepthPrepass` incur an opaque vertex-only depth prepass and `SSAOPass.ComputeAO` pass (raw AO + bilateral blur). Alpha-mask cutouts write solid quad depth in the vertex-only prepass, matching `DirectionalShadowMap`.
+- **Costs**: Scenes with `environment.ssao` that call `RecordDepthPrepass` incur an opaque depth prepass and `SSAOPass.ComputeAO` pass (raw AO + bilateral blur). Alpha-mask cutouts use an alpha-aware depth pipeline so transparent texels do not occlude ambient light.
 - **Related notes**: Builds on `.agents/notes/implemented/architecture/2026-11-29-postfx-scene-settings-1388.md` (which defined `environment.ssao` in the scene format) and `.agents/notes/implemented/feature/2026-11-24-render3d-post-processing.md` (which implemented `render3d.SSAOPass`).

@@ -22,14 +22,34 @@ struct PBRDrawUniform {
 }
 
 @group(1) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
+@group(2) @binding(0) var base_tex: texture_2d<f32>;
+@group(2) @binding(1) var base_samp: sampler;
 
 struct DepthVertexIn {
 	@location(0) pos: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
 }
 
 @vertex
-fn vs_depth(in: DepthVertexIn) -> @builtin(position) vec4<f32> {
-	return camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
+fn vs_depth(in: DepthVertexIn) -> VertexOut {
+	var out: VertexOut;
+	out.clip = camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
+	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	return out;
+}
+
+@fragment
+fn fs_depth_mask(in: VertexOut) -> @builtin(frag_depth) f32 {
+	let alpha = pbr_draw.base_color.a * textureSample(base_tex, base_samp, in.uv).a;
+	if (alpha < pbr_draw.pbr_params.z) {
+		discard;
+	}
+	return in.clip.z;
 }
 `
 	terrainDepthPrepassWGSL = render3d.CameraWGSL + `
@@ -49,6 +69,20 @@ fn vs_depth(in: DepthVertexIn) -> @builtin(position) vec4<f32> {
 }
 `
 	foliageDepthPrepassWGSL = render3d.CameraWGSL + `
+struct PBRDrawUniform {
+	model: mat4x4<f32>,
+	normal_matrix: mat4x4<f32>,
+	base_color: vec4<f32>,
+	pbr_params: vec4<f32>,
+	emissive: vec4<f32>,
+	visibility: vec4<u32>,
+	uv_transform: vec4<f32>,
+}
+
+@group(1) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
+@group(2) @binding(0) var base_tex: texture_2d<f32>;
+@group(2) @binding(1) var base_samp: sampler;
+
 struct FoliageDepthVertexIn {
 	@location(0) pos: vec3<f32>,
 	@location(3) inst_m0: vec4<f32>,
@@ -57,10 +91,27 @@ struct FoliageDepthVertexIn {
 	@location(6) inst_m3: vec4<f32>,
 }
 
+struct FoliageDepthVertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+}
+
 @vertex
-fn vs_depth(in: FoliageDepthVertexIn) -> @builtin(position) vec4<f32> {
+fn vs_depth(in: FoliageDepthVertexIn) -> FoliageDepthVertexOut {
 	let world = in.inst_m0 * in.pos.x + in.inst_m1 * in.pos.y + in.inst_m2 * in.pos.z + in.inst_m3;
-	return camera.view_proj * world;
+	var out: FoliageDepthVertexOut;
+	out.clip = camera.view_proj * world;
+	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	return out;
+}
+
+@fragment
+fn fs_depth_mask(in: FoliageDepthVertexOut) -> @builtin(frag_depth) f32 {
+	let alpha = pbr_draw.base_color.a * textureSample(base_tex, base_samp, in.uv).a;
+	if (alpha < pbr_draw.pbr_params.z) {
+		discard;
+	}
+	return in.clip.z;
 }
 `
 )
@@ -218,7 +269,7 @@ func (r *Renderer) ensureDepthPrepassPipelines(mirrored bool) error {
 	}
 	needMesh := false
 	for id := range wantMax {
-		if r.depthPipes[id] == nil {
+		if r.depthPipes[id] == nil || r.depthMaskPipes[id] == nil {
 			needMesh = true
 			break
 		}
@@ -230,9 +281,6 @@ func (r *Renderer) ensureDepthPrepassPipelines(mirrored bool) error {
 		}
 		layouts := []*gpu.BindGroupLayout{r.cam.Layout(), r.drawLayout}
 		for id := range wantMax {
-			if r.depthPipes[id] != nil {
-				continue
-			}
 			doubleSided := id&1 != 0
 			frontFace := gpu.FrontCCW
 			if id&2 != 0 {
@@ -242,10 +290,30 @@ func (r *Renderer) ensureDepthPrepassPipelines(mirrored bool) error {
 			if doubleSided {
 				cull = gpu.CullNone
 			}
-			pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
-				Label:         fmt.Sprintf("%s.depth_prepass.%d", r.label, id),
-				Layouts:       layouts,
+			if r.depthPipes[id] == nil {
+				pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+					Label:         fmt.Sprintf("%s.depth_prepass.%d", r.label, id),
+					Layouts:       layouts,
+					Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_depth"},
+					VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout()},
+					Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
+					DepthStencil:  &gpu.DepthStencilState{Format: gpu.FormatDepth32Float, DepthWrite: true, DepthCompare: gpu.CompareLess},
+					SampleCount:   1,
+					Retained:      r.opts.Retained,
+				})
+				if err != nil {
+					return fmt.Errorf("scenemodel: depth prepass pipeline %d: %w", id, err)
+				}
+				r.depthPipes[id] = pipe
+			}
+			if r.depthMaskPipes[id] != nil {
+				continue
+			}
+			maskPipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+				Label:         fmt.Sprintf("%s.depth_prepass_mask.%d", r.label, id),
+				Layouts:       []*gpu.BindGroupLayout{r.cam.Layout(), r.drawLayout, r.texLayout},
 				Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_depth"},
+				Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_depth_mask"},
 				VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout()},
 				Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
 				DepthStencil:  &gpu.DepthStencilState{Format: gpu.FormatDepth32Float, DepthWrite: true, DepthCompare: gpu.CompareLess},
@@ -253,9 +321,9 @@ func (r *Renderer) ensureDepthPrepassPipelines(mirrored bool) error {
 				Retained:      r.opts.Retained,
 			})
 			if err != nil {
-				return fmt.Errorf("scenemodel: depth prepass pipeline %d: %w", id, err)
+				return fmt.Errorf("scenemodel: depth prepass alpha mask pipeline %d: %w", id, err)
 			}
-			r.depthPipes[id] = pipe
+			r.depthMaskPipes[id] = maskPipe
 		}
 	}
 	if len(r.terrains) > 0 && r.terrainDepthPipe == nil && r.terrainLayout != nil {
@@ -302,6 +370,21 @@ func (r *Renderer) ensureDepthPrepassPipelines(mirrored bool) error {
 				return fmt.Errorf("scenemodel: foliage depth prepass pipeline %d: %w", id, err)
 			}
 			r.foliageDepthPipes[id] = pipe
+			maskPipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+				Label:         fmt.Sprintf("%s.foliage.depth_prepass_mask.%d", r.label, id),
+				Layouts:       []*gpu.BindGroupLayout{r.cam.Layout(), r.drawLayout, r.texLayout},
+				Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_depth"},
+				Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_depth_mask"},
+				VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout(), render3d.InstancedMeshLayout()},
+				Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
+				DepthStencil:  &gpu.DepthStencilState{Format: gpu.FormatDepth32Float, DepthWrite: true, DepthCompare: gpu.CompareLess},
+				SampleCount:   1,
+				Retained:      r.opts.Retained,
+			})
+			if err != nil {
+				return fmt.Errorf("scenemodel: foliage depth prepass alpha mask pipeline %d: %w", id, err)
+			}
+			r.foliageDepthMaskPipes[id] = maskPipe
 		}
 	}
 	return nil
@@ -327,6 +410,13 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 		}
 		depthID := (rd.PipelineID & 1) | ((rd.PipelineID & mirroredPipeline) >> 1)
 		pipe := r.depthPipes[depthID]
+		masked := rd.Blend == render3d.BlendAlphaMask
+		if masked {
+			pipe = r.depthMaskPipes[depthID]
+			if int(pr.matSlot) >= len(r.materials) || r.materials[pr.matSlot] == nil || r.materials[pr.matSlot].group == nil {
+				continue
+			}
+		}
 		if pipe == nil {
 			continue
 		}
@@ -335,6 +425,9 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 			pass.SetPipeline(pipe)
 		}
 		pass.SetBindGroup(1, pr.draw.group)
+		if masked {
+			pass.SetBindGroup(render3d.PBRDrawGroup, r.materials[pr.matSlot].group)
+		}
 		mesh.gpu.Draw(pass)
 	}
 }
@@ -388,9 +481,24 @@ func (r *Renderer) drawOpaqueFoliageDepth(pass *gpu.RenderPass) {
 					bound = true
 				}
 				pid := int(fp.pipelineID & 1)
-				if pid != currentPipe {
-					currentPipe = pid
-					pass.SetPipeline(r.foliageDepthPipes[pid])
+				masked := fp.src.Material.AlphaMode == render3d.AlphaMask
+				pipeID := pid
+				if masked {
+					pipeID += len(r.foliageDepthPipes)
+				}
+				if pipeID != currentPipe {
+					currentPipe = pipeID
+					pipe := r.foliageDepthPipes[pid]
+					if masked {
+						pipe = r.foliageDepthMaskPipes[pid]
+					}
+					pass.SetPipeline(pipe)
+				}
+				pass.SetBindGroup(1, fp.draw.group)
+				if masked && int(fp.matSlot) < len(r.materials) {
+					if mat := r.materials[fp.matSlot]; mat != nil && mat.group != nil {
+						pass.SetBindGroup(2, mat.group)
+					}
 				}
 				mesh.gpu.DrawInstanced(pass, fp.instBuf, 0, fp.count)
 			}
