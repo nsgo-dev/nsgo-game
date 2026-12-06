@@ -122,6 +122,7 @@ func (r *Root) theme() Theme {
 
 func (r *Root) themeWithDrawing(d *core.Drawing) Theme {
 	th := resolveTheme(r.Theme)
+	th.source = nil
 	if r.TextScale > 0 {
 		th.TextScale = clampTextScale(r.TextScale)
 	}

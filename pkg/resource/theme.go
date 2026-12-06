@@ -224,11 +224,11 @@ func ScreenThemes(l *Library, base *gameui.Theme, images func(path string) (game
 			b.Font.Size = core.Points(gameui.DefaultScreenFontSize)
 		}
 		th := t.ApplyWithImages(b, images).WithReload(l.Revision, func() (gameui.Theme, bool) {
-			cur := t
-			if reloaded, err := l.Theme(path); err == nil {
-				cur = reloaded
+			reloaded, err := l.Theme(path)
+			if err != nil {
+				return gameui.Theme{}, false
 			}
-			return cur.ApplyWithImages(b, images), true
+			return reloaded.ApplyWithImages(b, images), true
 		})
 		return &th, nil
 	}

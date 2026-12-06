@@ -398,6 +398,7 @@ func scopeTheme(own, parent *Theme) *Theme {
 		return parent
 	}
 	th := resolveTheme(own)
+	th.source = nil
 	th.TextScale = parent.TextScale
 	if th.FocusRing == nil {
 		th.FocusRing = parent.FocusRing

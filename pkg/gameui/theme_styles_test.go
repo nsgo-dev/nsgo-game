@@ -345,4 +345,67 @@ func TestThemeWithReload(t *testing.T) {
 	if loads != 1 {
 		t.Fatalf("loads = %d after steady draw, want 1", loads)
 	}
+
+	// A failed later reload keeps the last good theme and does not retry until the revision advances again.
+	var failReload bool
+	liveKeep := makeTheme().WithReload(func() uint64 { return rev }, func() (gameui.Theme, bool) {
+		loads++
+		if failReload {
+			return gameui.Theme{}, false
+		}
+		return makeTheme(), true
+	})
+	root.Theme = &liveKeep
+	boxColor = core.RGB(0x11aa44)
+	rev++
+	img = renderRoot(root, 80, 30)
+	assertPixel(t, img, 4, 15, color.RGBA{R: 0x11, G: 0xaa, B: 0x44, A: 255}, "first reload on liveKeep")
+	failReload = true
+	boxColor = core.RGB(0xff00ff)
+	rev++
+	img = renderRoot(root, 80, 30)
+	assertPixel(t, img, 4, 15, color.RGBA{R: 0x11, G: 0xaa, B: 0x44, A: 255}, "failed reload preserves last good theme")
+	loadsAfterFail := loads
+	_ = renderRoot(root, 80, 30)
+	if loads != loadsAfterFail {
+		t.Fatalf("loads = %d after steady draw post-failure, want %d", loads, loadsAfterFail)
+	}
+}
+
+func TestThemeWithReloadPreservesTextScaleAndStyleOffsetInTextFieldCaret(t *testing.T) {
+	var rev uint64
+	makeTheme := func(offsetX core.Points) gameui.Theme {
+		th := gameui.DefaultTheme()
+		th.Padding = 10
+		th.TextMeasurer = func(s string, f core.Font) (float32, float32) {
+			return float32(len([]rune(s))) * float32(f.Size), float32(f.Size)
+		}
+		th.Styles = map[string]gameui.WidgetStyle{
+			gameui.StyleTypeTextField: {
+				Normal: gameui.StateStyle{Offset: core.Point{X: offsetX}},
+				Font:   core.Font{Size: 10},
+			},
+		}
+		return th
+	}
+	offsetX := core.Points(0)
+	live := makeTheme(offsetX).WithReload(func() uint64 { return rev }, func() (gameui.Theme, bool) {
+		return makeTheme(offsetX), true
+	})
+
+	tf := &gameui.TextField{Text: "abcdef", Width: 240, Height: 40}
+	root := gameui.NewRoot(tf)
+	root.Theme = &live
+	root.SetTextScale(2) // effective rune advance = 20pt
+
+	offsetX = 20
+	rev++
+	_ = renderRoot(root, 240, 40)
+
+	// padL = max(10*0.75, 8) = 8; style.offset.X = 20; at TextScale=2 each rune is 20pt wide.
+	// Clicking at x = 8 + 20 + 20 = 48 lands at the boundary after 1 rune (without TextScale or offset it would land at rune 2 or 4).
+	root.OnPointerDown(core.Point{X: 48, Y: 20})
+	if start, end := tf.Selection(); start != 1 || end != 1 {
+		t.Fatalf("selection after click with reloaded theme, TextScale=2 and offsetX=20 = (%d, %d), want (1, 1)", start, end)
+	}
 }

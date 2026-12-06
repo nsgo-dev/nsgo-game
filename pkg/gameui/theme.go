@@ -153,6 +153,10 @@ func resolveTheme(t *Theme) Theme {
 	if out.source != nil {
 		if refreshed, ok := out.source.sync(); ok {
 			refreshed.source = out.source
+			refreshed.drawing = out.drawing
+			refreshed.drawingSig = out.drawingSig
+			refreshed.hasDrawingSig = out.hasDrawingSig
+			refreshed.measureCache = out.measureCache
 			out = refreshed
 		}
 	}

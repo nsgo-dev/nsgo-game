@@ -744,6 +744,7 @@ func (s *BuiltScreen) ReloadTheme() error {
 	}
 	th := resolveTheme(loaded)
 	s.Root.Theme = &th
+	s.buildOpts.Theme = &th
 	return nil
 }
 

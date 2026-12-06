@@ -1278,9 +1278,10 @@ func placeCaretInTextWidget(w textInputWidget, rect core.Bounds, fontOverride co
 	th := resolveTheme(theme)
 	font := resolveFont(fontOverride, th.styleFont(StyleTypeTextField, w.styleVariation()), th.TextScale)
 	padL, _, padT, _ := resolveTextFieldPadding(pad, &th)
+	offset := th.widgetStyle(StyleTypeTextField, w.styleVariation(), WidgetState{}).offset
 	st := w.textFieldState()
-	relX := float32(p.X) - float32(rect.Origin.X) - padL + st.scrollX
-	relY := float32(p.Y) - float32(rect.Origin.Y) - padT + st.scrollY
+	relX := float32(p.X) - float32(rect.Origin.X) - padL - float32(offset.X) + st.scrollX
+	relY := float32(p.Y) - float32(rect.Origin.Y) - padT - float32(offset.Y) + st.scrollY
 
 	display := w.textValue()
 	if w.isSecret() {
