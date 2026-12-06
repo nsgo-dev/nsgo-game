@@ -416,6 +416,9 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 				resolveID(tr.Upper)
 				resolveID(tr.Lower)
 				resolveID(tr.End)
+				for _, id := range tr.Chain {
+					resolveID(id)
+				}
 			case TrackAim:
 				resolveID(tr.Target)
 			case TrackSplineIK:

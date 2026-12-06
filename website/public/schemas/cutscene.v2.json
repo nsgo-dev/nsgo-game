@@ -458,7 +458,7 @@
           ]
         },
         "pole": {
-          "description": "Pole is the world point [x, y, z] the middle joint of an \"ik\" clip's chain bends towards (required on \"ik\" clips).",
+          "description": "Pole is the optional world point [x, y, z] an \"ik\" chain bends towards. It is required on the two-bone form.",
           "type": "array",
           "items": {
             "type": "number",
@@ -612,18 +612,39 @@
           "type": "string"
         },
         "limits": {
-          "description": "Limits constrains the local rotations of upper and lower on an \"ik\" track, at most one entry per joint (optional on \"ik\" tracks, refused on others).",
+          "description": "Limits constrains the local rotations of upper and lower on a two-bone \"ik\" track, at most one entry per joint (optional on two-bone \"ik\" tracks, refused on chain \"ik\" tracks and on others).",
           "type": "array",
           "items": {
             "$ref": "#/definitions/IKLimit"
           }
         },
         "chain": {
-          "description": "Chain lists the scene object IDs a \"splineik\" track lays along its path, root first, each the direct child of the one before; the last is the tip, whose own rotation is left alone (at least two, required on \"splineik\" tracks, refused on others).",
+          "description": "Chain lists scene object IDs root first, each the direct child of the one before; the last is the tip, whose own rotation is left alone. On an \"ik\" track it names an arbitrary chain of at least three objects, mutually exclusive with upper, lower and end; on a \"splineik\" track it names the chain laid along the path, at least two objects and required. Refused on other tracks.",
           "type": "array",
+          "minItems": 2,
           "items": {
             "type": "string"
           }
+        },
+        "solver": {
+          "description": "Solver selects the chain solver, fabrik (default) or ccd.",
+          "type": "string",
+          "enum": [
+            "fabrik",
+            "ccd"
+          ]
+        },
+        "iterations": {
+          "description": "Iterations is the maximum number of chain solver sweeps. Values <= 0 use the solver default.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "tolerance": {
+          "description": "Tolerance is the world-space distance at which a chain solver stops early. Values <= 0 use the solver default.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
         },
         "group": {
           "description": "Group is the default mixer group for audio clips on a \"sound\" or \"music\" track (defaults to \"sfx\" for sound and \"music\" for music).",

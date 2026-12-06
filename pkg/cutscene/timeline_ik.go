@@ -15,6 +15,7 @@ import (
 type ikTrackRuntime struct {
 	track    *Track
 	resolved bool
+	chain    []string
 }
 
 // initialLocalRot3D returns object id's local rotation at NewTimelinePlayer, the rest rotation an ik limit is measured from.
@@ -58,6 +59,9 @@ func applyIKLimit(local, rest math3d.Quat, lim *IKLimit) math3d.Quat {
 
 // initIKTrack checks ik track ti against the scene when there is one (every object exists, upper, lower and end form a parent chain, upper scales every axis alike, and no clip's target is part of the chain or below it) and records it for evalIK in file order.
 func (p *TimelinePlayer) initIKTrack(ti int, tr *Track, hasScene3D bool) error {
+	if len(tr.Chain) > 0 {
+		return p.initChainIKTrack(ti, tr, hasScene3D)
+	}
 	joints := []struct{ field, id string }{{"upper", tr.Upper}, {"lower", tr.Lower}, {"end", tr.End}}
 	resolved := true
 	for _, j := range joints {
@@ -96,6 +100,48 @@ func (p *TimelinePlayer) initIKTrack(ti int, tr *Track, hasScene3D bool) error {
 		}
 	}
 	p.ikTracks = append(p.ikTracks, ikTrackRuntime{track: tr, resolved: resolved})
+	return nil
+}
+
+// initChainIKTrack is initIKTrack for the chain form: when there is a scene, every chain object exists and is the direct child of the one before, every joint but the last two scales its axes alike, and no clip's target is at or below the root.
+func (p *TimelinePlayer) initChainIKTrack(ti int, tr *Track, hasScene3D bool) error {
+	resolved := true
+	for i, id := range tr.Chain {
+		if !p.hasTransform3D(id) {
+			if hasScene3D {
+				return timelineFieldError(loaderr.Path("tracks", ti, "chain", i), fmt.Sprintf("cutscene: track %d (ik): 3D scene has no chain object %q", ti, id))
+			}
+			resolved = false
+		}
+		if i > 0 && resolved && !p.isParent3D(id, tr.Chain[i-1]) {
+			return timelineFieldError(loaderr.Path("tracks", ti, "chain", i), fmt.Sprintf("cutscene: track %d (ik): chain object %q is not a child of %q", ti, id, tr.Chain[i-1]))
+		}
+	}
+	if resolved {
+		// Every joint whose child is also turned (all but the last two) must scale alike, or turning the child would shear and stretch the segments below it.
+		for i, id := range tr.Chain[:len(tr.Chain)-2] {
+			if s := p.localTransform3D(id).Scale; !uniformScale(s) {
+				return timelineFieldError(loaderr.Path("tracks", ti, "chain", i), fmt.Sprintf("cutscene: track %d (ik): chain joint %q has non-uniform scale [%g, %g, %g]; every ik chain joint but the last two must scale every axis alike", ti, id, s.X, s.Y, s.Z))
+			}
+		}
+	}
+	for ci := range tr.Clips {
+		cl := &tr.Clips[ci]
+		if cl.Target == "" {
+			continue
+		}
+		if !p.hasTransform3D(cl.Target) {
+			if hasScene3D {
+				return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "target"), fmt.Sprintf("cutscene: track %d clip %d (%s): 3D scene has no ik target %q", ti, ci, clipLabelForErr(cl, ci), cl.Target))
+			}
+			resolved = false
+			continue
+		}
+		if resolved && p.isSelfOrDescendant3D(cl.Target, tr.Chain[0]) {
+			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "target"), fmt.Sprintf("cutscene: track %d clip %d (%s): ik target %q is part of the chain it poses (at or below root %q)", ti, ci, clipLabelForErr(cl, ci), cl.Target, tr.Chain[0]))
+		}
+	}
+	p.ikTracks = append(p.ikTracks, ikTrackRuntime{track: tr, resolved: resolved, chain: append([]string(nil), tr.Chain...)})
 	return nil
 }
 
@@ -200,7 +246,11 @@ func (p *TimelinePlayer) restoreIKJoints() {
 		if !rt.resolved {
 			continue
 		}
-		for _, id := range [2]string{rt.track.Upper, rt.track.Lower} {
+		ids := []string{rt.track.Upper, rt.track.Lower}
+		if len(rt.chain) > 0 {
+			ids = rt.chain[:len(rt.chain)-1]
+		}
+		for _, id := range ids {
 			if n := p.nodes3D[id]; n != nil {
 				if initTr, ok := p.initNodes3D[id]; ok {
 					n.Local.Rot = initTr.Rot
@@ -235,10 +285,94 @@ func (p *TimelinePlayer) evalIK(at time.Duration) {
 			}
 			weight := clipBlendWeight(at-start, dur, time.Duration(cl.EaseIn), time.Duration(cl.EaseOut), cl.Easing)
 			if weight > 0 {
-				p.solveIK(rt.track, cl, weight)
+				if len(rt.chain) > 0 {
+					p.solveChainIK(rt.chain, rt.track, cl, weight)
+				} else {
+					p.solveIK(rt.track, cl, weight)
+				}
 			}
 			break
 		}
+	}
+}
+
+// solveChainIK turns every joint of a chain track but the tip so the tip reaches cl's goal, optionally bending towards cl's pole, blended over the current local rotations by weight.
+//
+// Like solveIK it solves in the space of the root's parent, with the joints' drawn positions mapped there, so a non-uniformly scaled ancestor does not move the drawn tip off the goal. Inside that space the chain is rigid because NewTimelinePlayer and game check require every joint but the last two to scale its axes alike. The world tolerance is divided by the parent's largest axis scale so the solver stops at the world distance the track names.
+func (p *TimelinePlayer) solveChainIK(ids []string, tr *Track, cl *Clip, weight float64) {
+	parent := p.parentWorldMatrix3D(ids[0])
+	parentInv, ok := parent.Inverse()
+	if !ok {
+		return
+	}
+	var goalW math3d.Vec3
+	if cl.TargetPos != nil {
+		goalW = vec3FromArr(*cl.TargetPos)
+	} else {
+		goalW = p.worldMatrix3D(cl.Target).TransformPoint(math3d.Vec3{})
+	}
+	goal := parentInv.TransformPoint(goalW)
+	points := make([]math3d.Vec3, len(ids))
+	local := make([]math3d.Transform, len(ids))
+	for i, id := range ids {
+		local[i] = p.localTransform3D(id)
+		points[i] = parentInv.TransformPoint(p.worldMatrix3D(id).TransformPoint(math3d.Vec3{}))
+	}
+	tolerance := tr.Tolerance
+	if tolerance <= 0 {
+		tolerance = defaultChainIKTolerance
+	}
+	if s := maxAxisScale(parent); s > 0 {
+		tolerance /= s
+	}
+	var solved []math3d.Vec3
+	if tr.Solver == "ccd" {
+		solved = anim3d.SolveCCD(points, goal, tr.Iterations, tolerance)
+	} else {
+		solved = anim3d.SolveFABRIK(points, goal, tr.Iterations, tolerance)
+	}
+	if cl.Pole != nil {
+		applyChainPole(solved, parentInv.TransformPoint(vec3FromArr(*cl.Pole)))
+	}
+	rotations := anim3d.SolveChainRotations(local, solved)
+	for i := 0; i < len(ids)-1 && i < len(rotations); i++ {
+		q := local[i].Rot
+		if weight < 1 {
+			q = q.Slerp(rotations[i], float32(weight)).Norm()
+		} else {
+			q = rotations[i]
+		}
+		p.writeLocalRot3D(ids[i], q)
+	}
+}
+
+// defaultChainIKTolerance is the world distance a chain track stops at when it sets no tolerance, the default of anim3d.SolveFABRIK and anim3d.SolveCCD.
+const defaultChainIKTolerance = 1e-4
+
+// maxAxisScale returns the largest length m gives a unit axis, the factor a world distance is divided by to bound it in m's local space.
+func maxAxisScale(m math3d.Mat4) float32 {
+	return max(m.TransformDir(math3d.Vec3{X: 1}).Len(), m.TransformDir(math3d.Vec3{Y: 1}).Len(), m.TransformDir(math3d.Vec3{Z: 1}).Len())
+}
+
+// applyChainPole runs the FABRIK pole step on solved: from the root outward, each interior joint is turned about the line through its two neighbours towards the pole's projection on the plane that line is normal to. The turn keeps the joint's distance to both neighbours, so segment lengths, the root and the tip are unchanged.
+func applyChainPole(solved []math3d.Vec3, pole math3d.Vec3) {
+	for i := 1; i < len(solved)-1; i++ {
+		base := solved[i-1]
+		axis := solved[i+1].Sub(base)
+		if axis.LenSq() < 1e-12 {
+			continue
+		}
+		axis = axis.Norm()
+		project := func(v math3d.Vec3) math3d.Vec3 {
+			d := v.Sub(base)
+			return d.Sub(axis.Scale(d.Dot(axis)))
+		}
+		cur, want := project(solved[i]), project(pole)
+		if cur.LenSq() < 1e-12 || want.LenSq() < 1e-12 {
+			continue
+		}
+		angle := float32(math.Atan2(float64(axis.Dot(cur.Cross(want))), float64(cur.Dot(want))))
+		solved[i] = base.Add(math3d.QuatFromAxisAngle(axis, angle).RotateVec3(solved[i].Sub(base)))
 	}
 }
 

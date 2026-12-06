@@ -146,7 +146,7 @@ tracks:
 | `activation` | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 仅包含时间字段（`start`、`duration`）；目标对象仅在片段期间可见（3D 场景中即目标的 `scene3d.Node.Visible`）。 |
 | `animation` | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | `animation`（`resource.Animation` 文件路径），可选 `easeIn`、`easeOut`、`easing` 与 `hold`（为 `false` 时在片段结束后恢复原值）。3D 场景中，`x`、`y`、`posZ`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY` 与 `scaleZ` 同时驱动目标的 `scene3d.Node`，`light.intensity`、`light.range`、`light.innerCone`、`light.outerCone` 与 `light.color` 驱动其灯光。 |
 | `control` | `id`、`name`、`kind`，可选 `target`、`clips` | 在 `cutscene`（嵌套时间轴过场动画路径，防循环且上限为 `MaxNestingDepth`）与 `particles`（2D 粒子定义路径，可选片段 `target`、`offsetX`、`offsetY`）中二选一。 |
-| `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end`（场景对象 ID，每个都是前一个的子对象）、可选 `limits`、`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（中间关节弯向的 `[x, y, z]` 世界坐标点），可选 `easeIn`、`easeOut`、`easing`。见下文“两段骨骼 IK 轨道（3D）”。 |
+| `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end` 或 `chain`（场景对象 ID，每个都是前一个的子对象），可选 `limits`（仅限 `upper`、`lower`、`end` 形式）、`solver`、`iterations`、`tolerance`（仅限 `chain` 形式），`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（`[x, y, z]` 世界坐标点，使用 `upper`、`lower`、`end` 时必填，使用 `chain` 时可选），可选 `easeIn`、`easeOut`、`easing`。`chain` 默认使用 FABRIK，也可用 `solver: ccd`，`iterations` 为 1..64，`tolerance` 为非负世界距离。见下文“两段骨骼 IK 轨道（3D）”与 IK 链。 |
 | `aim`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 在 `target` 与 `targetPos` 中二选一，可选 `offset`、`axis: full|yaw`、`easeIn`、`easeOut`、`easing`。使对象的 -Z 轴朝向目标。 |
 | `splineik`（3D，场景 v4+） | `id`、`name`、`kind`、`chain`（两个或更多场景对象 ID，根关节在前，每个都是前一个的子对象）、`clips` | `path`（`Path3D` 场景对象 ID），可选 `distance`、`toDistance`（以场景单位计的弧长）、`easeIn`、`easeOut`、`easing`。见下文“3D 样条 IK 轨道”。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
@@ -208,6 +208,24 @@ tracks:
 ```
 
 `cutscene.Parse(data)` 严格读取两个版本的文件，拒绝未知键、第二个 YAML 文档、不支持的版本、版本 1 中的时间轴字段、混用视频与时间轴字段、在同一过场动画中混用 2D 与 3D 专属动作、非音效轨道上重叠的片段（除非自定义轨道声明了 `AllowOverlap`）、未注册的自定义轨道类型（错误信息指明类型名与命名空间前缀）、非有限数值以及为负数或非字符串的时长。`cutscene.Encode(c)` 输出规范的 2 空格 YAML（版本 2 文件首行写入 `SchemaCommentV2`，版本 1 输出保持不变），读入再写回逐字节一致。在代码中构造的过场动画可以把 `Version` 留为 0。
+
+### IK 链
+
+`chain` 形式把 IK 轨道扩展为三个或更多从根到末端的直接子对象，不能与 `upper`、`lower`、`end` 同时使用。末端保持自身局部旋转并被放到目标上，其他关节在根关节父对象的空间中旋转，与两段骨骼形式的求解方式相同。默认使用 FABRIK，`solver: ccd` 选择 CCD；`iterations` 默认为 10，`tolerance` 是求解器提前停止的世界距离，默认为 0.0001（祖先对象非均匀缩放时，按其缩放最大的轴计量）。除最后两个关节外，每个关节的三个轴缩放必须相同，因为旋转非均匀缩放关节下方的关节会使骨段产生错切；根关节的祖先可以有任意缩放。链片段的 `pole` 可省略：设置后，求解完成后每个内部关节会绕其两个相邻关节的连线转向极点，使链弯向极点一侧；不设置时链按初始姿态的弯曲方向弯曲。每帧求解前，除末端外的每个链关节都会恢复到 `NewTimelinePlayer` 时的旋转，`easeIn`、`easeOut` 与 `easing` 使每个关节从该旋转球面插值到求解结果，因此 Seek 与逐帧播放得到相同姿态。`NewTimelinePlayer` 与 `game check` 会拒绝缺失的链对象、不是前一个对象直接子对象的关节、不允许的非均匀缩放，以及位于根关节或其下方的片段 `target`，并给出 `tracks[i].chain[k]` 字段路径，目标问题则给出 `tracks[i].clips[c].target`。`limits` 只适用于两段骨骼形式，`cutscene.Parse` 会在 `tracks[i].limits` 拒绝链轨道上的 `limits`。`splineik` 轨道同样用 `chain` 列出关节，但把它们沿路径排布而不是伸向目标，见下文“3D 样条 IK 轨道”。
+
+```yaml
+- id: tail
+  kind: ik
+  chain: [tail_1, tail_2, tail_3, tail_tip]
+  solver: fabrik
+  iterations: 12
+  tolerance: 0.001
+  clips:
+    - start: 0s
+      duration: 2s
+      targetPos: [1, 1.2, 0]
+      pole: [0, 2, 1]
+```
 
 ### 两段骨骼 IK 轨道（3D）
 

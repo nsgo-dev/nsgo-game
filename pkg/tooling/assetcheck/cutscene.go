@@ -47,7 +47,7 @@ func cutsceneClipName(cl *cutscene.Clip, ci int) string {
 	return fmt.Sprintf("#%d", ci)
 }
 
-// checkCutscene checks the cutscene file at p: that cutscene.Parse accepts it, that its referenced video/audio files and scene file exist, that its actor, camera, useCamera, Path3D and ik object IDs exist and match the scene's 2D/3D kind, that each ik track's upper, lower and end form a parent chain with a uniformly scaled upper, that each splineik track's chain forms a parent chain of uniformly scaled joints along a Path3D, and that its dialogue line IDs exist in the project's localization string tables.
+// checkCutscene checks the cutscene file at p: that cutscene.Parse accepts it, that its referenced video/audio files and scene file exist, that its actor, camera, useCamera, Path3D and ik object IDs exist and match the scene's 2D/3D kind, that each ik track's upper, lower and end, or its chain, form a parent chain with uniform scale on upper or on every chain joint but the last two, that each splineik track's chain forms a parent chain of uniformly scaled joints along a Path3D, and that its dialogue line IDs exist in the project's localization string tables.
 func (c *checker) checkCutscene(p string) {
 	c.report.Cutscenes++
 	data, ok := c.readFile(p)
@@ -249,7 +249,7 @@ func (c *checker) checkCutscene(p string) {
 	}
 }
 
-// checkIKTrack checks an ik track against its cutscene's scene: the scene is a version 4+ 3D scene, upper, lower and end exist and each is the direct child of the one before, and every clip's target exists and is not part of the chain or below it.
+// checkIKTrack checks an ik track against its cutscene's scene: the scene is a version 4+ 3D scene, the named joints exist and form a direct-child chain, and every clip's target exists and is not part of the chain or below it.
 func (c *checker) checkIKTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cutscene.Track, tIdx string, lineAt func(...string) int) {
 	if sInfo.version < 4 {
 		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene ik track: ik tracks require a version 4+ 3D scene, but %q is version %d", scene, sInfo.version)
@@ -260,23 +260,51 @@ func (c *checker) checkIKTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cu
 		return
 	}
 	chainOK := true
-	for _, j := range []struct{ field, id string }{{"upper", tr.Upper}, {"lower", tr.Lower}, {"end", tr.End}} {
-		if _, ok := sInfo.objects[j.id]; !ok {
-			c.problem(p, lineAt("tracks", tIdx, j.field), "cutscene ik %s %q: scene %q has no object %q", j.field, j.id, scene, j.id)
+	chain := tr.Chain
+	if len(chain) == 0 {
+		chain = []string{tr.Upper, tr.Lower, tr.End}
+	}
+	fields := make([]string, len(chain))
+	if len(tr.Chain) == 0 {
+		fields = []string{"upper", "lower", "end"}
+	} else {
+		for i := range fields {
+			fields[i] = "chain[" + strconv.Itoa(i) + "]"
+		}
+	}
+	for i, id := range chain {
+		field := fields[i]
+		lineField := []string{field}
+		if len(tr.Chain) > 0 {
+			lineField = []string{"chain", strconv.Itoa(i)}
+		}
+		if _, ok := sInfo.objects[id]; !ok {
+			c.problem(p, lineAt(append([]string{"tracks", tIdx}, lineField...)...), "cutscene ik %s %q: scene %q has no object %q", field, id, scene, id)
 			chainOK = false
 		}
 	}
 	if chainOK {
-		if got := sInfo.objects[tr.Lower].parent; got != tr.Upper {
-			c.problem(p, lineAt("tracks", tIdx, "lower"), "cutscene ik lower %q: in scene %q it is not a child of upper %q", tr.Lower, scene, tr.Upper)
-			chainOK = false
+		for i := 1; i < len(chain); i++ {
+			if got := sInfo.objects[chain[i]].parent; got != chain[i-1] {
+				lineField := []string{fields[i]}
+				if len(tr.Chain) > 0 {
+					lineField = []string{"chain", strconv.Itoa(i)}
+				}
+				c.problem(p, lineAt(append([]string{"tracks", tIdx}, lineField...)...), "cutscene ik %s %q: in scene %q it is not a child of %s %q", fields[i], chain[i], scene, fields[i-1], chain[i-1])
+				chainOK = false
+			}
 		}
-		if got := sInfo.objects[tr.End].parent; got != tr.Lower {
-			c.problem(p, lineAt("tracks", tIdx, "end"), "cutscene ik end %q: in scene %q it is not a child of lower %q", tr.End, scene, tr.Lower)
-			chainOK = false
-		}
-		if sc := sInfo.objects[tr.Upper].scale; !uniformScale3(sc) {
-			c.problem(p, lineAt("tracks", tIdx, "upper"), "cutscene ik upper %q: in scene %q it has non-uniform scale [%g, %g, %g]; an ik chain's upper joint must scale every axis alike", tr.Upper, scene, sc[0], sc[1], sc[2])
+		if len(tr.Chain) == 0 {
+			if sc := sInfo.objects[chain[0]].scale; !uniformScale3(sc) {
+				c.problem(p, lineAt("tracks", tIdx, fields[0]), "cutscene ik upper %q: in scene %q it has non-uniform scale [%g, %g, %g]; an ik chain's upper joint must scale every axis alike", chain[0], scene, sc[0], sc[1], sc[2])
+			}
+		} else {
+			// Every joint whose child is also turned (all but the last two) must scale alike, as cutscene.NewTimelinePlayer requires.
+			for i, id := range chain[:len(chain)-2] {
+				if sc := sInfo.objects[id].scale; !uniformScale3(sc) {
+					c.problem(p, lineAt("tracks", tIdx, "chain", strconv.Itoa(i)), "cutscene ik chain[%d] %q: in scene %q it has non-uniform scale [%g, %g, %g]; every ik chain joint but the last two must scale every axis alike", i, id, scene, sc[0], sc[1], sc[2])
+				}
+			}
 		}
 	}
 	for ci := range tr.Clips {
@@ -295,8 +323,12 @@ func (c *checker) checkIKTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cu
 		seen := make(map[string]bool)
 		for id := cl.Target; id != "" && !seen[id]; id = sInfo.objects[id].parent {
 			seen[id] = true
-			if id == tr.Upper {
-				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: ik target %q is part of the chain it poses (at or below upper %q)", cutsceneClipName(cl, ci), cl.Target, tr.Upper)
+			if id == chain[0] {
+				if len(tr.Chain) == 0 {
+					c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: ik target %q is part of the chain it poses (at or below upper %q)", cutsceneClipName(cl, ci), cl.Target, chain[0])
+				} else {
+					c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: ik target %q is part of the chain it poses (at or below root %q)", cutsceneClipName(cl, ci), cl.Target, chain[0])
+				}
 				break
 			}
 		}

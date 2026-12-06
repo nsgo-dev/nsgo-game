@@ -788,3 +788,105 @@ tracks:
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
 	}
 }
+
+const testChainScene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: base
+        mesh: box
+        children:
+          - id: seg1
+            mesh: box
+            children:
+              - id: seg2
+                x: 0.4
+                mesh: box
+                children:
+                  - id: seg3
+                    x: 0.4
+                    scaleZ: 3
+                    mesh: box
+                    children:
+                      - id: tip
+                        x: 0.4
+                        mesh: sphere
+      - id: wide1
+        mesh: box
+        children:
+          - id: wide2
+            x: 0.4
+            scaleY: 2
+            mesh: box
+            children:
+              - id: wide3
+                x: 0.4
+                mesh: box
+                children:
+                  - id: wide_tip
+                    x: 0.4
+                    mesh: sphere
+      - id: toy
+        x: 1
+        mesh: sphere
+`
+
+func TestCheckCutsceneIKChains(t *testing.T) {
+	// seg3 scales unevenly but is the last joint the track turns, so the valid chain may include it.
+	const valid = `version: 2
+kind: timeline
+scene: scenes/tail.scene.yaml
+length: 1s
+tracks:
+  - kind: ik
+    chain: [base, seg1, seg2, seg3, tip]
+    clips:
+      - {start: 0s, duration: 1s, target: toy}
+`
+	const broken = `version: 2
+kind: timeline
+scene: scenes/tail.scene.yaml
+length: 1s
+tracks:
+  - kind: ik
+    chain: [base, seg1, gone, tip]
+    clips:
+      - {start: 0s, duration: 1s, target: toy}
+  - kind: ik
+    chain: [base, seg2, seg3]
+    clips:
+      - {start: 0s, duration: 1s, target: nowhere}
+  - kind: ik
+    chain: [seg1, seg2, seg3]
+    clips:
+      - {id: own, start: 0s, duration: 1s, target: tip}
+  - kind: ik
+    chain: [wide1, wide2, wide3, wide_tip]
+    clips:
+      - {start: 0s, duration: 1s, target: toy}
+`
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                      {Data: []byte("name: test\n")},
+		"scenes/tail.scene.yaml":         {Data: []byte(testChainScene)},
+		"cutscenes/valid.cutscene.yaml":  {Data: []byte(valid)},
+		"cutscenes/broken.cutscene.yaml": {Data: []byte(broken)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{
+		`cutscenes/broken.cutscene.yaml:7: cutscene ik chain[2] "gone": scene "scenes/tail.scene.yaml" has no object "gone"`,
+		`cutscenes/broken.cutscene.yaml:11: cutscene ik chain[1] "seg2": in scene "scenes/tail.scene.yaml" it is not a child of chain[0] "base"`,
+		`cutscenes/broken.cutscene.yaml:13: cutscene ik target "nowhere": scene "scenes/tail.scene.yaml" has no object "nowhere"`,
+		`cutscenes/broken.cutscene.yaml:17: cutscene clip "own": ik target "tip" is part of the chain it poses (at or below root "seg1")`,
+		`cutscenes/broken.cutscene.yaml:19: cutscene ik chain[1] "wide2": in scene "scenes/tail.scene.yaml" it has non-uniform scale [1, 2, 1]; every ik chain joint but the last two must scale every axis alike`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}

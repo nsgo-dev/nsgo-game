@@ -904,9 +904,7 @@ func (c *ChainIK) applyFABRIK(pose *Pose, ctx *ModifierContext, target math3d.Ve
 		if c.limits[k].hasAxis {
 			fallback = parentRot.Mul(rig.restLocal[jIdx].Rot).RotateVec3(c.limits[k].axis)
 		}
-		deltaWorld := quatFromTo(curDir, wantDir, fallback)
-		localRot := sanitizeQuat(pose.Joints[jIdx].Rot)
-		newLocal := parentRot.Inverse().Mul(deltaWorld).Mul(parentRot).Mul(localRot).Norm()
+		newLocal := aimJointLocal(parentRot, sanitizeQuat(pose.Joints[jIdx].Rot), curDir, wantDir, fallback)
 		if c.limits[k].hasLimit {
 			newLocal = clampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[k])
 		}
@@ -989,9 +987,7 @@ func (c *ChainIK) applyCCD(pose *Pose, ctx *ModifierContext, target math3d.Vec3,
 			if c.limits[k].hasAxis {
 				fallback = parentRot.Mul(rig.restLocal[jIdx].Rot).RotateVec3(c.limits[k].axis)
 			}
-			deltaWorld := quatFromTo(toEnd, toTarget, fallback)
-			localRot := sanitizeQuat(pose.Joints[jIdx].Rot)
-			newLocal := parentRot.Inverse().Mul(deltaWorld).Mul(parentRot).Mul(localRot).Norm()
+			newLocal := aimJointLocal(parentRot, sanitizeQuat(pose.Joints[jIdx].Rot), toEnd, toTarget, fallback)
 			if c.limits[k].hasLimit {
 				newLocal = clampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[k])
 			}

@@ -146,7 +146,7 @@ Clip easing is `linear` (the default), `easeIn`, `easeOut`, `easeInOut` or `hold
 | `activation` | `id`, `name`, `kind`, `target` (scene object ID), `clips` | Timing-only clips (`start`, `duration`); target object is visible only during clips (in a 3D scene, the target's `scene3d.Node.Visible`). |
 | `animation` | `id`, `name`, `kind`, `target` (scene object ID), `clips` | `animation` (path to a `resource.Animation` file), optional `easeIn`, `easeOut`, `easing`, and `hold` (when false, pre-clip values are restored after the clip). In a 3D scene, `x`, `y`, `posZ`, `rotX`, `rotY`, `rotZ`, `scaleX`, `scaleY` and `scaleZ` also move the target's `scene3d.Node`, and `light.intensity`, `light.range`, `light.innerCone`, `light.outerCone` and `light.color` drive its light. |
 | `control` | `id`, `name`, `kind`, optional `target`, `clips` | Exactly one of `cutscene` (nested timeline cutscene path, guarded against cycles and capped at `MaxNestingDepth`) or `particles` (2D particle definition path, optional clip `target`, `offsetX`, `offsetY`). |
-| `ik` (3D, scene v4+) | `id`, `name`, `kind`, `upper`, `lower`, `end` (scene object IDs, each the child of the one before), optional `limits`, `clips` | Exactly one of `target` (scene object ID) or `targetPos` (`[x, y, z]` world point), `pole` (`[x, y, z]` world point the middle joint bends towards), optional `easeIn`, `easeOut`, `easing`. See Two-bone IK tracks (3D) below. |
+| `ik` (3D, scene v4+) | `id`, `name`, `kind`, `upper`, `lower`, `end` or `chain` (scene object IDs, each the child of the one before), optional `limits` (with `upper`, `lower` and `end` only), `solver`, `iterations`, `tolerance` (with `chain` only), `clips` | Exactly one of `target` (scene object ID) or `targetPos` (`[x, y, z]` world point), `pole` (`[x, y, z]` world point, required with `upper`, `lower` and `end`, optional with `chain`), optional `easeIn`, `easeOut`, `easing`. A `chain` uses FABRIK by default or `solver: ccd`; `iterations` is 1..64 and `tolerance` is a non-negative world distance. See Two-bone IK tracks (3D) and IK chains below. |
 | `aim` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID), `clips` | Exactly one of `target` and `targetPos`, optional `offset`, `axis: full|yaw`, `easeIn`, `easeOut`, `easing`; turns the object's local -Z axis toward the target. |
 | `splineik` (3D, scene v4+) | `id`, `name`, `kind`, `chain` (two or more scene object IDs, root first, each the child of the one before), `clips` | `path` (`Path3D` scene object ID), optional `distance`, `toDistance` (arc lengths in scene units), `easeIn`, `easeOut`, `easing`. See Spline IK tracks (3D) below. |
 | `<namespace>.<name>` | `id`, `name`, `kind`, optional `target`, `clips` | Registered via `cutscene.RegisterTrackKind(spec)`; clip parameters live under `custom:` (deterministic key order) with optional `easeIn`, `easeOut`, `easing` and `hold`. |
@@ -208,6 +208,24 @@ tracks:
 ```
 
 `cutscene.Parse(data)` reads both versions strictly, refusing unknown keys, a second YAML document, unsupported versions, timeline fields in version 1, mixing video and timeline fields, mixing 2D-only and 3D-only actions in one cutscene, overlapping clips on non-sound tracks (unless a custom track sets `AllowOverlap`), unregistered custom track kinds (naming the kind and namespace prefix), non-finite numbers and negative or non-string durations. `cutscene.Encode(c)` writes canonical 2-space YAML (prefixing version 2 files with `SchemaCommentV2` and keeping version 1 output unchanged) so files round-trip byte for byte. A cutscene constructed in code may leave `Version` at 0.
+
+### IK chains
+
+A `chain` form extends an IK track to three or more direct-child scene objects from root to tip, and cannot be combined with `upper`, `lower` and `end`. The tip keeps its local rotation and is placed on the goal while every earlier joint is turned, in the space of the root's parent as the two-bone form solves. FABRIK is the default solver, and CCD is selected with `solver: ccd`; `iterations` defaults to 10 and `tolerance`, the world distance at which the solver stops, to 0.0001 (under a non-uniformly scaled ancestor it is measured along the ancestor's most scaled axis). Every joint but the last two must scale its three axes alike, because turning a joint below a non-uniformly scaled one would shear the segments; ancestors of the root may have any scale. `pole` is optional on chain clips: when set, each interior joint is turned after the solve about the line through its two neighbours toward the pole, so the chain bends to the pole's side; without it the chain bends the way its start pose bends. Each frame restores every chain joint but the tip to its `NewTimelinePlayer` rotation before solving, and `easeIn`, `easeOut` and `easing` slerp each joint from that rotation to the solved one, so seeking and stepped playback give the same pose. `NewTimelinePlayer` and `game check` refuse a missing chain object, a joint that is not the direct child of the one before, a non-uniform scale where it is not allowed, and a clip `target` at or below the root, with the `tracks[i].chain[k]` field path, or `tracks[i].clips[c].target` for the target. `limits` apply to the two-bone form only, and `cutscene.Parse` refuses them on a chain track at `tracks[i].limits`. A `splineik` track also names its joints in `chain`, but lays them along a path rather than reaching a goal; see Spline IK tracks (3D) below.
+
+```yaml
+- id: tail
+  kind: ik
+  chain: [tail_1, tail_2, tail_3, tail_tip]
+  solver: fabrik
+  iterations: 12
+  tolerance: 0.001
+  clips:
+    - start: 0s
+      duration: 2s
+      targetPos: [1, 1.2, 0]
+      pole: [0, 2, 1]
+```
 
 ### Two-bone IK tracks (3D)
 
