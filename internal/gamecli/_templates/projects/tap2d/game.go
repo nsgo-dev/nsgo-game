@@ -229,8 +229,8 @@ func (g *tapGame) hudView() core.Node {
 						}
 						g.requestRetry()
 					},
-					Label: "Retry",
-					Style: core.Style{Background: core.RGBA(0x2563eb, .9), CornerRadius: 10, Padding: core.Symmetric(10, 16)},
+					Label:    "Retry",
+					Style:    core.Style{Background: core.RGBA(0x2563eb, .9), CornerRadius: 10, Padding: core.Symmetric(10, 16)},
 					Children: []core.Node{core.Text{Content: "Retry", Style: core.Style{Color: core.RGB(0xffffff), FontWeight: core.FontWeightBold}}},
 				}
 			},
@@ -307,6 +307,7 @@ func (g *tapGame) gameOverView(cx *core.Scope) core.Node {
 }
 
 func (g *tapGame) pauseForAd() {
+	g.touching = false
 	if g.loop != nil {
 		g.loop.Paused = true
 	}
