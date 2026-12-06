@@ -272,3 +272,7 @@ A model's import sidecar can record clip slices and material remaps beside the g
 ### Screen-space reflections
 
 Headless `RenderImage` does not draw screen-space reflections yet, so a scene with `environment.ssr` renders without them (#3240). It returns an error when `environment.ssr` is enabled with `MSAA` above 1, because the SSR pass reads single-sampled color and depth and `RenderImage` does not resolve multisampled targets into them.
+
+### Camera lens fields
+
+Perspective scene cameras may set `focalLength` in millimetres instead of `fov`. Optional `sensorWidth` and `sensorHeight` default to 36 and 24, and `sensorFit` accepts `auto`, `horizontal` or `vertical`. `auto` applies the sensor width to the larger viewport dimension, preserving Blender-compatible framing. Sensor fields require `focalLength`, and `fov` cannot be combined with it. `SceneCamera(aspect)` resolves the lens to the vertical field of view for the supplied aspect ratio.

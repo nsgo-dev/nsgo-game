@@ -9,6 +9,29 @@ import (
 	"github.com/nsgo-dev/game/pkg/save"
 )
 
+// FOVYFromFocalLength converts a lens focal length and sensor dimensions to a
+// vertical field of view in radians. Sensor fit follows Blender's Auto rule.
+func FOVYFromFocalLength(focalMM, sensorWidthMM, sensorHeightMM float32, fit string, aspect float32) float32 {
+	if focalMM <= 0 || sensorWidthMM <= 0 || sensorHeightMM <= 0 {
+		return math3d.DegToRad(60)
+	}
+	if aspect <= 0 {
+		aspect = 1
+	}
+	if fit == "vertical" || (fit == "auto" && aspect < 1) {
+		sensor := sensorHeightMM
+		if fit == "auto" {
+			sensor = sensorWidthMM
+		}
+		return float32(2 * math.Atan(float64(sensor)/(2*float64(focalMM))))
+	}
+	if fit == "horizontal" || (fit == "auto" && aspect >= 1) || fit == "" {
+		fovX := 2 * math.Atan(float64(sensorWidthMM)/(2*float64(focalMM)))
+		return float32(2 * math.Atan(math.Tan(fovX/2)/float64(aspect)))
+	}
+	return float32(2 * math.Atan(float64(sensorHeightMM)/(2*float64(focalMM))))
+}
+
 // ProjectionKind selects perspective or orthographic camera projection.
 type ProjectionKind uint8
 

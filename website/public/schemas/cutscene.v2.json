@@ -298,6 +298,38 @@
           "maximum": 3.4028234663852886e+38,
           "exclusiveMaximum": 180
         },
+        "focalLength": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "fromFocalLength": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sensorWidth": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sensorHeight": {
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sensorFit": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "horizontal",
+            "vertical"
+          ]
+        },
         "path": {
           "description": "Path names a Path3D scene object ID followed by a 3D camera \"dolly\" clip or a 3D actor \"move3d\" clip.",
           "type": "string"

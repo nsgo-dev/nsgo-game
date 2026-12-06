@@ -1819,13 +1819,17 @@ func (m *sceneMerger) mergeCamera3D(st *sideTracker, ctx conflictCtx, prefix str
 		b = &Camera3DDoc{Projection: ours.Projection}
 	}
 	return &Camera3DDoc{
-		Projection:  mergeScalar(m, st, ctx, prefix+".projection", b.Projection, ours.Projection, theirs.Projection),
-		FOV:         mergePtr(m, st, ctx, prefix+".fov", b.FOV, ours.FOV, theirs.FOV),
-		OrthoHeight: mergePtr(m, st, ctx, prefix+".orthoHeight", b.OrthoHeight, ours.OrthoHeight, theirs.OrthoHeight),
-		Near:        mergePtr(m, st, ctx, prefix+".near", b.Near, ours.Near, theirs.Near),
-		Far:         mergePtr(m, st, ctx, prefix+".far", b.Far, ours.Far, theirs.Far),
-		Current:     mergeScalar(m, st, ctx, prefix+".current", b.Current, ours.Current, theirs.Current),
-		DOF:         mergePtr(m, st, ctx, prefix+".dof", b.DOF, ours.DOF, theirs.DOF),
+		Projection:   mergeScalar(m, st, ctx, prefix+".projection", b.Projection, ours.Projection, theirs.Projection),
+		FOV:          mergePtr(m, st, ctx, prefix+".fov", b.FOV, ours.FOV, theirs.FOV),
+		FocalLength:  mergePtr(m, st, ctx, prefix+".focalLength", b.FocalLength, ours.FocalLength, theirs.FocalLength),
+		SensorWidth:  mergePtr(m, st, ctx, prefix+".sensorWidth", b.SensorWidth, ours.SensorWidth, theirs.SensorWidth),
+		SensorHeight: mergePtr(m, st, ctx, prefix+".sensorHeight", b.SensorHeight, ours.SensorHeight, theirs.SensorHeight),
+		SensorFit:    mergeScalar(m, st, ctx, prefix+".sensorFit", b.SensorFit, ours.SensorFit, theirs.SensorFit),
+		OrthoHeight:  mergePtr(m, st, ctx, prefix+".orthoHeight", b.OrthoHeight, ours.OrthoHeight, theirs.OrthoHeight),
+		Near:         mergePtr(m, st, ctx, prefix+".near", b.Near, ours.Near, theirs.Near),
+		Far:          mergePtr(m, st, ctx, prefix+".far", b.Far, ours.Far, theirs.Far),
+		Current:      mergeScalar(m, st, ctx, prefix+".current", b.Current, ours.Current, theirs.Current),
+		DOF:          mergePtr(m, st, ctx, prefix+".dof", b.DOF, ours.DOF, theirs.DOF),
 	}
 }
 
@@ -3046,6 +3050,10 @@ func camera3DEqual(a, b *Camera3DDoc) bool {
 	}
 	return a.Projection == b.Projection &&
 		ptrEqual(a.FOV, b.FOV) &&
+		ptrEqual(a.FocalLength, b.FocalLength) &&
+		ptrEqual(a.SensorWidth, b.SensorWidth) &&
+		ptrEqual(a.SensorHeight, b.SensorHeight) &&
+		a.SensorFit == b.SensorFit &&
 		ptrEqual(a.OrthoHeight, b.OrthoHeight) &&
 		ptrEqual(a.Near, b.Near) &&
 		ptrEqual(a.Far, b.Far) &&

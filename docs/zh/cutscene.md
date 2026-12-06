@@ -468,3 +468,5 @@ app.Progress("id:cutscene", 3*time.Second, 3*time.Second) // done 收到 Finishe
 ## 对话字幕
 
 `cutscene.NewCaptionBridge(player, captions)` 把时间线当前的对话行同步到 `a11y.CaptionTrack`，过场对话因此会在 `CaptionsView` 中套用玩家的字幕设置。在每次固定步长更新中，于 `Player.Step` 之后调用它的 `Update`。每条对话只显示一次并带上说话人，在对话片段结束或被下一行替换时撤下字幕，因此字幕持续时间与片段一致，重播时会再次显示。视觉小说与分支对话也有对应的桥接器 `vn.NewCaptionBridge`（[vn](vn.md#对话字幕)）与 `a11y.NewDialogueCaptionBridge`（[dialogue](dialogue.md#对话字幕)）。
+
+相机片段可以使用 `fov` 或 `focalLength`，并可设置 `sensorWidth`、`sensorHeight` 和 `sensorFit`。移动片段还可以使用 `fromFov` 或 `fromFocalLength`。镜头字段根据输出宽高比解析，且与对应的 FOV 字段互斥。

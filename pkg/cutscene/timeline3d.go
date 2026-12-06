@@ -664,7 +664,7 @@ func (p *TimelinePlayer) camera3DFromDoc(o *sceneformat.ObjectDoc) scene3d.Camer
 	if doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
 		cam = scene3d.NewOrthographicCamera(math3d.Vec3Zero(), doc.EffectiveOrthoHeight(), p.aspect3D, near, far)
 	} else {
-		cam = scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(doc.EffectiveFOV()), p.aspect3D, near, far)
+		cam = scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(doc.FOVYDegrees(p.aspect3D)), p.aspect3D, near, far)
 	}
 	if n := p.nodes3D[o.ID]; n != nil {
 		cam.SyncFromNode(n)
@@ -941,7 +941,7 @@ func (p *TimelinePlayer) worldPos3DAt(id string, at time.Duration) math3d.Vec3 {
 	return math3d.Vec3Zero()
 }
 
-func (p *TimelinePlayer) defaultProjection3D(base scene3d.Projection, fovDeg *float32) scene3d.Projection {
+func (p *TimelinePlayer) defaultProjection3D(base scene3d.Projection, fovDeg, focalLength, sensorWidth, sensorHeight *float32, sensorFit string) scene3d.Projection {
 	proj := base
 	proj.Kind = scene3d.ProjectionPerspective
 	if proj.Aspect <= 0 {
@@ -956,7 +956,16 @@ func (p *TimelinePlayer) defaultProjection3D(base scene3d.Projection, fovDeg *fl
 			proj.Far = proj.Near + defaultFar3D
 		}
 	}
-	if fovDeg != nil {
+	if focalLength != nil {
+		sw, sh := float32(36), float32(24)
+		if sensorWidth != nil {
+			sw = *sensorWidth
+		}
+		if sensorHeight != nil {
+			sh = *sensorHeight
+		}
+		proj.FOVY = scene3d.FOVYFromFocalLength(*focalLength, sw, sh, sensorFit, proj.Aspect)
+	} else if fovDeg != nil {
 		proj.FOVY = math3d.DegToRad(*fovDeg)
 	} else if proj.FOVY <= 0 {
 		proj.FOVY = math3d.DegToRad(defaultFOVDeg3D)
@@ -984,7 +993,7 @@ func (p *TimelinePlayer) evalCamera3D(at time.Duration) scene3d.Camera {
 			switch cl.Action {
 			case ActionShot:
 				cam.Pos = vec3FromArr(*cl.Pos)
-				cam.Projection = p.defaultProjection3D(cam.Projection, cl.FOV)
+				cam.Projection = p.defaultProjection3D(cam.Projection, cl.FOV, cl.FocalLength, cl.SensorWidth, cl.SensorHeight, cl.SensorFit)
 				switch {
 				case cl.Euler != nil:
 					cam.Rot = eulerDegToQuat(*cl.Euler)
@@ -996,7 +1005,7 @@ func (p *TimelinePlayer) evalCamera3D(at time.Duration) scene3d.Camera {
 				}
 			case ActionMove:
 				startCam := cam
-				startCam.Projection = p.defaultProjection3D(cam.Projection, cl.FromFOV)
+				startCam.Projection = p.defaultProjection3D(cam.Projection, cl.FromFOV, cl.FromFocalLength, cl.SensorWidth, cl.SensorHeight, cl.SensorFit)
 				if cl.FromPos != nil {
 					startCam.Pos = vec3FromArr(*cl.FromPos)
 				}
@@ -1011,7 +1020,7 @@ func (p *TimelinePlayer) evalCamera3D(at time.Duration) scene3d.Camera {
 				}
 
 				endCam := startCam
-				endCam.Projection = p.defaultProjection3D(startCam.Projection, cl.FOV)
+				endCam.Projection = p.defaultProjection3D(startCam.Projection, cl.FOV, cl.FocalLength, cl.SensorWidth, cl.SensorHeight, cl.SensorFit)
 				if cl.ToPos != nil {
 					endCam.Pos = vec3FromArr(*cl.ToPos)
 				}
@@ -1055,7 +1064,7 @@ func (p *TimelinePlayer) evalCamera3D(at time.Duration) scene3d.Camera {
 					Z: radius * float32(cosA),
 				})
 				cam.LookAt(center, math3d.Vec3Up())
-				cam.Projection = p.defaultProjection3D(cam.Projection, cl.FOV)
+				cam.Projection = p.defaultProjection3D(cam.Projection, cl.FOV, cl.FocalLength, cl.SensorWidth, cl.SensorHeight, cl.SensorFit)
 			case ActionDolly:
 				curve := p.paths3D[cl.Path]
 				pe := pathProgress(e)
@@ -1071,7 +1080,7 @@ func (p *TimelinePlayer) evalCamera3D(at time.Duration) scene3d.Camera {
 						cam.Rot = math3d.LookRotation(tan, math3d.Vec3Up())
 					}
 				}
-				cam.Projection = p.defaultProjection3D(cam.Projection, cl.FOV)
+				cam.Projection = p.defaultProjection3D(cam.Projection, cl.FOV, cl.FocalLength, cl.SensorWidth, cl.SensorHeight, cl.SensorFit)
 			case ActionUseCamera:
 				if sc := p.cameras3D[cl.Target]; sc != nil {
 					if built := sc.SceneCamera(p.aspect3D); built != nil {
@@ -1082,6 +1091,16 @@ func (p *TimelinePlayer) evalCamera3D(at time.Duration) scene3d.Camera {
 				}
 				if cl.FOV != nil && cam.Projection.Kind == scene3d.ProjectionPerspective {
 					cam.Projection.FOVY = math3d.DegToRad(*cl.FOV)
+				}
+				if cl.FocalLength != nil && cam.Projection.Kind == scene3d.ProjectionPerspective {
+					sw, sh := float32(36), float32(24)
+					if cl.SensorWidth != nil {
+						sw = *cl.SensorWidth
+					}
+					if cl.SensorHeight != nil {
+						sh = *cl.SensorHeight
+					}
+					cam.Projection.FOVY = scene3d.FOVYFromFocalLength(*cl.FocalLength, sw, sh, cl.SensorFit, cam.Projection.Aspect)
 				}
 			}
 		}

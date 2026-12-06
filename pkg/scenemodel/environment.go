@@ -77,7 +77,7 @@ func (c *Camera) SceneCamera(aspect float32) *scene3d.Camera {
 	if c.Doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
 		cam = scene3d.NewOrthographicCamera(math3d.Vec3Zero(), c.Doc.EffectiveOrthoHeight(), aspect, near, far)
 	} else {
-		cam = scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(c.Doc.EffectiveFOV()), aspect, near, far)
+		cam = scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(c.Doc.FOVYDegrees(aspect)), aspect, near, far)
 	}
 	if c.Node != nil {
 		cam.SyncFromNode(c.Node)

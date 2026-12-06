@@ -10,6 +10,17 @@ import (
 	"github.com/nsgo-dev/game/pkg/scene3d"
 )
 
+func TestFOVYFromFocalLength(t *testing.T) {
+	got := math3d.RadToDeg(scene3d.FOVYFromFocalLength(50, 36, 24, "auto", 16.0/9.0))
+	if math.Abs(float64(got-22.895)) > 0.02 {
+		t.Fatalf("auto 16:9 FOVY = %v, want about 22.90", got)
+	}
+	got = math3d.RadToDeg(scene3d.FOVYFromFocalLength(50, 36, 24, "auto", 9.0/16.0))
+	if math.Abs(float64(got-39.598)) > 0.02 {
+		t.Fatalf("auto 9:16 FOVY = %v, want about 39.60", got)
+	}
+}
+
 func TestCameraEye(t *testing.T) {
 	persp := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 1, Y: 2, Z: 3}, math3d.DegToRad(60), 1, 0.1, 100)
 	if e := persp.Eye(); e != (math3d.Vec4{X: 1, Y: 2, Z: 3, W: 1}) {

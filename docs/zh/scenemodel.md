@@ -272,3 +272,7 @@ world.Root().RemoveChild(projNode)
 ### 屏幕空间反射
 
 无头 `RenderImage` 目前还不绘制屏幕空间反射，因此启用 `environment.ssr` 的场景渲染出来没有反射（#3240）。启用 `environment.ssr` 且 `MSAA` 大于 1 时，它返回错误，因为 SSR 通道读取单采样的颜色与深度，而 `RenderImage` 不会把多重采样目标解析成这样的纹理。
+
+### 相机镜头字段
+
+透视场景相机可以使用毫米单位的 `focalLength` 代替 `fov`。可选的 `sensorWidth` 和 `sensorHeight` 默认值分别为 36 和 24，`sensorFit` 支持 `auto`、`horizontal` 和 `vertical`。`auto` 会将传感器宽度应用到视口较大的尺寸，保持与 Blender 兼容的取景。传感器字段必须与 `focalLength` 一起使用，且不能与 `fov` 同时设置。`SceneCamera(aspect)` 会根据传入的宽高比解析垂直视场角。
