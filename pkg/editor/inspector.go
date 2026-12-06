@@ -3831,6 +3831,33 @@ func registeredFieldControlFor(
 			},
 			Style: core.Style{FontSize: 12},
 		}
+	case sceneformat.FieldVec3:
+		numInput := func(suffix, fieldLabel string, idx int) core.Node {
+			return ui.NumberInput{
+				TestID:   testID + "-" + suffix,
+				Label:    label + " " + fieldLabel,
+				Step:     0.1,
+				Format:   func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) },
+				Disabled: disabled,
+				Value: func() float64 {
+					v, _ := sceneformat.ParseVec3(get())
+					return v[idx]
+				},
+				OnChange: func(val float64) {
+					v, _ := sceneformat.ParseVec3(get())
+					v[idx] = val
+					set(v)
+				},
+			}
+		}
+		return ui.HStack{
+			Gap: 4,
+			Children: []core.Node{
+				numInput("x", "X", 0),
+				numInput("y", "Y", 1),
+				numInput("z", "Z", 2),
+			},
+		}
 	default:
 		if len(f.Enum) > 0 {
 			opts := make([]ui.Option[string], len(f.Enum))

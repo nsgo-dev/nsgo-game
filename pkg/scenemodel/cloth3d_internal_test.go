@@ -2,9 +2,11 @@ package scenemodel
 
 import (
 	"image"
+	"math"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
@@ -280,4 +282,34 @@ func TestCloth3DRendererPrepareRewritesOnlyClothBufferAndUpdatesBoundsAndShadows
 			t.Fatalf("shadow/cloth render barely changed after wind deformation (%d differing pixels)", diffPixels)
 		}
 	})
+}
+
+func TestCloth3DEdgeGuards(t *testing.T) {
+	// clothStepDuration must never return non-positive or wrap on extreme/non-finite rates.
+	if got := clothStepDuration(1e-30); got != time.Duration(math.MaxInt64) {
+		t.Fatalf("clothStepDuration(1e-30) = %v, want MaxInt64", got)
+	}
+	if got := clothStepDuration(math.NaN()); got != clothStepDuration(sceneformat.DefaultCloth3DRate) {
+		t.Fatalf("clothStepDuration(NaN) = %v, want default", got)
+	}
+	if got := clothStepDuration(math.Inf(1)); got != clothStepDuration(sceneformat.DefaultCloth3DRate) {
+		t.Fatalf("clothStepDuration(+Inf) = %v, want default", got)
+	}
+
+	// recomputeSmoothNormals must fall back to +Y for degenerate and non-finite triangles.
+	pos := []math3d.Vec3{{X: float32(math.NaN()), Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 0, Z: 1}}
+	nrm := make([]math3d.Vec3, 3)
+	recomputeSmoothNormals(pos, []uint32{0, 1, 2}, nrm)
+	for i, n := range nrm {
+		if n != (math3d.Vec3{Y: 1}) {
+			t.Fatalf("normal[%d] = %+v, want (0, 1, 0) fallback", i, n)
+		}
+	}
+
+	// SimulateTo must safely ignore non-finite Rate and clamp negative t to step 0.
+	c := &Cloth{Rate: math.NaN()}
+	c.SimulateTo(time.Second)
+	if c.Steps() != 0 || c.Revision() != 0 {
+		t.Fatalf("SimulateTo with NaN rate mutated state: steps=%d rev=%d", c.Steps(), c.Revision())
+	}
 }

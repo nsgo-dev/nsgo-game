@@ -1023,6 +1023,45 @@ func multiRegisteredFieldControl(
 			},
 			Style: core.Style{FontSize: 12},
 		}
+	case sceneformat.FieldVec3:
+		sub := func(suffix, fl string, idx int) core.Node {
+			return multiNumberField(cx, ed, rev, testID+"-"+suffix, label+" "+fl, false, nil, nil, disabled,
+				func() (float64, bool) {
+					return multiFloat(liveObjs(), func(o *sceneformat.ObjectDoc) float64 {
+						var raw any = f.Default
+						if cm, ok := o.Components[compName].(map[string]any); ok {
+							if v, ok := cm[f.Name]; ok {
+								raw = v
+							}
+						}
+						v, _ := sceneformat.ParseVec3(raw)
+						return v[idx]
+					})
+				},
+				func(val float64) {
+					ed.report(ed.EditSelected("Set "+compName+"."+f.Name+"."+suffix+" on selected objects", func(id string) error {
+						o, _ := ed.FindResolvedObject(id)
+						if o == nil {
+							return fmt.Errorf("editor: object %q not found", id)
+						}
+						var raw any = f.Default
+						if cm, ok := o.Components[compName].(map[string]any); ok {
+							if cur, ok := cm[f.Name]; ok {
+								raw = cur
+							}
+						}
+						v, _ := sceneformat.ParseVec3(raw)
+						v[idx] = val
+						return ed.SetComponentField(id, compName, f.Name, v)
+					}))
+				},
+			)
+		}
+		return ui.HStack{Gap: 4, Children: []core.Node{
+			sub("x", "X", 0),
+			sub("y", "Y", 1),
+			sub("z", "Z", 2),
+		}}
 	default:
 		if len(f.Enum) > 0 {
 			opts := make([]ui.Option[string], len(f.Enum))

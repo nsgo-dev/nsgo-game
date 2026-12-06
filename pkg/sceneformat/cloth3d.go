@@ -104,18 +104,51 @@ func ResolveCloth3D(objID string, raw any, layers *PhysicsLayerTable) (Cloth3DCo
 	}
 	wind := resolved["wind"].([3]float64)
 	pins, _ := resolved["pins"].([]string)
+	for i, w := range wind {
+		if msg := checkClothFloat32(w, false); msg != "" {
+			return Cloth3DConfig{}, fmt.Errorf("sceneformat: object %q component %q field %q element %d: %s", objID, Cloth3DComponentName, "wind", i, msg)
+		}
+	}
+	width, err := clothFloat32Field(objID, "width", resolved["width"].(float64), true)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	height, err := clothFloat32Field(objID, "height", resolved["height"].(float64), true)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	mass, err := clothFloat32Field(objID, "mass", resolved["mass"].(float64), true)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	particleRadius, err := clothFloat32Field(objID, "particleRadius", resolved["particleRadius"].(float64), true)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	stretchCompliance, err := clothFloat32Field(objID, "stretchCompliance", resolved["stretchCompliance"].(float64), false)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	bendCompliance, err := clothFloat32Field(objID, "bendCompliance", resolved["bendCompliance"].(float64), false)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	friction, err := clothFloat32Field(objID, "friction", resolved["friction"].(float64), false)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
 	return Cloth3DConfig{
-		Width:             float32(resolved["width"].(float64)),
-		Height:            float32(resolved["height"].(float64)),
+		Width:             width,
+		Height:            height,
 		Cols:              resolved["cols"].(int),
 		Rows:              resolved["rows"].(int),
-		Mass:              float32(resolved["mass"].(float64)),
-		ParticleRadius:    float32(resolved["particleRadius"].(float64)),
-		StretchCompliance: float32(resolved["stretchCompliance"].(float64)),
-		BendCompliance:    float32(resolved["bendCompliance"].(float64)),
+		Mass:              mass,
+		ParticleRadius:    particleRadius,
+		StretchCompliance: stretchCompliance,
+		BendCompliance:    bendCompliance,
 		DisableBending:    resolved["disableBending"].(bool),
 		Pins:              slices.Clone(pins),
-		Friction:          float32(resolved["friction"].(float64)),
+		Friction:          friction,
 		Layer:             layerMask,
 		Mask:              maskBits,
 		Substeps:          resolved["substeps"].(int),
@@ -127,6 +160,24 @@ func ResolveCloth3D(objID string, raw any, layers *PhysicsLayerTable) (Cloth3DCo
 		},
 		Rate: resolved["rate"].(float64),
 	}, nil
+}
+
+func checkClothFloat32(v float64, strictPositive bool) string {
+	f32 := float32(v)
+	if math.IsNaN(float64(f32)) || math.IsInf(float64(f32), 0) {
+		return fmt.Sprintf("value %v overflows float32", v)
+	}
+	if strictPositive && f32 <= 0 {
+		return fmt.Sprintf("value %v underflows float32 to zero", v)
+	}
+	return ""
+}
+
+func clothFloat32Field(objID, field string, v float64, strictPositive bool) (float32, error) {
+	if msg := checkClothFloat32(v, strictPositive); msg != "" {
+		return 0, fmt.Errorf("sceneformat: object %q component %q field %q: %s", objID, Cloth3DComponentName, field, msg)
+	}
+	return float32(v), nil
 }
 
 // validateCloth3D validates every cloth3d component in doc's objects, children, and overrides.
@@ -197,8 +248,16 @@ func validateCloth3DMap(comps map[string]any, base []string, where string, ct *C
 			}
 			continue
 		}
-		if _, msg := f.check(val); msg != "" {
+		norm, msg := f.check(val)
+		if msg != "" {
 			return fieldErr(at(cp, k), "sceneformat: %s component %q field %q: %s", where, Cloth3DComponentName, k, msg)
+		}
+		if f.Kind == FieldFloat && k != "rate" {
+			if n, ok := norm.(float64); ok {
+				if msg := checkClothFloat32(n, f.ExclusiveMin != nil); msg != "" {
+					return fieldErr(at(cp, k), "sceneformat: %s component %q field %q: %s", where, Cloth3DComponentName, k, msg)
+				}
+			}
 		}
 	}
 	return nil
@@ -245,11 +304,20 @@ func validateCloth3DWindField(p []string, where string, val any) error {
 			if !isFinite64(n) {
 				return fieldErr(at(p, strconv.Itoa(i)), "sceneformat: %s component %q field %q element %d: value %v must be finite", where, Cloth3DComponentName, "wind", i, n)
 			}
+			if msg := checkClothFloat32(n, false); msg != "" {
+				return fieldErr(at(p, strconv.Itoa(i)), "sceneformat: %s component %q field %q element %d: %s", where, Cloth3DComponentName, "wind", i, msg)
+			}
 		}
 		return nil
 	}
-	if _, msg := checkVec3(val); msg != "" {
+	vec, msg := checkVec3(val)
+	if msg != "" {
 		return fieldErr(p, "sceneformat: %s component %q field %q: %s", where, Cloth3DComponentName, "wind", msg)
+	}
+	for i, n := range vec {
+		if msg := checkClothFloat32(n, false); msg != "" {
+			return fieldErr(at(p, strconv.Itoa(i)), "sceneformat: %s component %q field %q element %d: %s", where, Cloth3DComponentName, "wind", i, msg)
+		}
 	}
 	return nil
 }

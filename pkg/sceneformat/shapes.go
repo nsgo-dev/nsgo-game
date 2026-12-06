@@ -354,6 +354,15 @@ func ParsePolygon(v any) ([]Point, error) {
 	return pts, nil
 }
 
+// ParseVec3 converts a component field value ([3]float64, [3]float32, math3d.Vec3, or decoded 3-element YAML sequence) to a validated [3]float64.
+func ParseVec3(v any) ([3]float64, error) {
+	vec, msg := checkVec3(v)
+	if msg != "" {
+		return [3]float64{}, fmt.Errorf("sceneformat: %s", msg)
+	}
+	return vec, nil
+}
+
 func cloneFieldDefault(v any) any {
 	switch x := v.(type) {
 	case []string:

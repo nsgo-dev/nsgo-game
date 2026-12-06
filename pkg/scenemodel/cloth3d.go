@@ -11,6 +11,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/world3d"
 )
 
 // Cloth is a built 3D XPBD cloth simulation attached to a scene object carrying the built-in cloth3d component.
@@ -62,7 +63,7 @@ func (c *Cloth) Reset() {
 // Requesting a time earlier than the current step count resets to rest and resimulates from step 0;
 // requesting the same step count is a no-op; monotonically advancing calls reuse the current state.
 func (c *Cloth) SimulateTo(t time.Duration) {
-	if c == nil || c.SoftWorld == nil || c.Rate <= 0 {
+	if c == nil || c.SoftWorld == nil || math.IsNaN(c.Rate) || math.IsInf(c.Rate, 0) || c.Rate <= 0 {
 		return
 	}
 	var target int64
@@ -104,12 +105,15 @@ func (b *Built) SimulateTo(t time.Duration) {
 }
 
 func clothStepDuration(rate float64) time.Duration {
-	if rate <= 0 {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
 		rate = sceneformat.DefaultCloth3DRate
 	}
 	ns := math.Round(float64(time.Second) / rate)
-	if ns < 1 {
+	if math.IsNaN(ns) || ns < 1 {
 		return 1
+	}
+	if ns >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64)
 	}
 	return time.Duration(ns)
 }
@@ -154,7 +158,8 @@ func recomputeSmoothNormals(positions []math3d.Vec3, indices []uint32, normals [
 		normals[i2] = normals[i2].Add(fn)
 	}
 	for i, n := range normals {
-		if n.LenSq() <= 1e-12 {
+		lenSq := n.LenSq()
+		if lenSq <= 1e-12 || math.IsNaN(float64(lenSq)) || math.IsInf(float64(lenSq), 0) {
 			normals[i] = math3d.Vec3{Y: 1}
 		} else {
 			normals[i] = n.Norm()
@@ -269,7 +274,24 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		}
 		return math3d.TransformIdentity()
 	}
-	staticCols, err := sceneformat.BuildStaticColliders3D(doc, worldOf, b.physicsLayers, b.models)
+	builtTerrains := make(map[string]*world3d.Heightmap, len(b.built.TerrainList))
+	for _, tr := range b.built.TerrainList {
+		if tr != nil && tr.Path != "" && tr.Heightmap != nil {
+			builtTerrains[tr.Path] = tr.Heightmap
+		}
+	}
+	for _, tr := range b.built.Terrains {
+		if tr != nil && tr.Path != "" && tr.Heightmap != nil {
+			if _, ok := builtTerrains[tr.Path]; !ok {
+				builtTerrains[tr.Path] = tr.Heightmap
+			}
+		}
+	}
+	colResolver := &physicsAssetResolver{
+		models:        b.models,
+		builtTerrains: builtTerrains,
+	}
+	staticCols, err := sceneformat.BuildStaticColliders3D(doc, worldOf, b.physicsLayers, colResolver)
 	if err != nil {
 		return fmt.Errorf("scenemodel: cloth3d colliders: %w", err)
 	}
@@ -295,7 +317,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		vVec := p01.Sub(p00)
 		worldWidth := uVec.Len()
 		worldHeight := vVec.Len()
-		if worldWidth <= 0 || worldHeight <= 0 {
+		if !(worldWidth > 0) || !(worldHeight > 0) || math.IsInf(float64(worldWidth), 0) || math.IsInf(float64(worldHeight), 0) {
 			return fmt.Errorf("scenemodel: object %q cloth3d has degenerate world extents", c.Object)
 		}
 		uAxis := uVec.Scale(1 / worldWidth)
