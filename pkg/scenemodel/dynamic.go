@@ -208,9 +208,10 @@ type partRecord struct {
 	triangles uint32
 	vertices  uint32
 	draw      partDraw
-	// lmMesh and lmMat are the handle's lightmap mesh and material the part draws with when draw.lm is set.
-	lmMesh *render3d.GPULightmapMesh
-	lmMat  *render3d.GPUMaterial
+	// lmMesh and lmMat are the handle's lightmap mesh and material the part draws with when draw.lm is set. lmMatOwn is true once this part has forked its own GPUMaterial so per-part edits do not leak to siblings sharing MaterialID.
+	lmMesh   *render3d.GPULightmapMesh
+	lmMat    *render3d.GPUMaterial
+	lmMatOwn bool
 	// skin is the posing state of a skinned part, or nil for a rigid one.
 	skin *partSkinState
 	// cloth and clothRev track a deforming cloth3d part so Renderer.Prepare rewrites its vertex buffer in place when its revision advances.

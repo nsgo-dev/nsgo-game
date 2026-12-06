@@ -447,3 +447,151 @@ layers:
 		t.Errorf("lightmapped KTX2 floor center pixel = %v, want bright warm lit pixel", c)
 	}
 }
+
+// TestLightmapPartMaterialLiveUpdateAndIsolation verifies that mutating Part.Material on one lightmapped part updates its GPU material on the next Prepare without leaking into a sibling sharing the same MaterialID, and that restoring Part.Material returns the exact original pixels.
+func TestLightmapPartMaterialLiveUpdateAndIsolation(t *testing.T) {
+	const lmSize = 2
+	irr := make([]math3d.Vec3, lmSize*lmSize)
+	for i := range irr {
+		irr[i] = math3d.Vec3{X: 0.4, Y: 0.4, Z: 0.4}
+	}
+	rgbmImg, err := render3d.EncodeRGBMImage(irr, lmSize, lmSize, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lmPNG bytes.Buffer
+	if err := png.Encode(&lmPNG, rgbmImg); err != nil {
+		t.Fatal(err)
+	}
+	boxMesh, err := scenemodel.PrimitiveMesh("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uv2Bin, err := render3d.EncodeUV2Buffer(boxMesh.UVs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sceneYAML := `version: 4
+layers:
+  - name: main
+    objects:
+      - id: cam
+        posZ: 4
+        camera: {fov: 45, current: true}
+      - id: left_box
+        x: -1.1
+        mesh: box
+        material: materials/grey.material.yaml
+        lightmap: {static: true}
+      - id: right_box
+        x: 1.1
+        mesh: box
+        material: materials/grey.material.yaml
+        lightmap: {static: true}
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uv2 := render3d.LightmapUV2Doc{Source: render3d.LightmapUV2Bin, Buffer: "scenes/live.uv2.bin", VertexCount: len(boxMesh.UVs)}
+	sidecar := &render3d.LightmapSidecarDoc{
+		Version:   render3d.LightmapSidecarVersion,
+		SceneHash: sceneformat.LightmapSceneHash(doc),
+		Atlases:   []render3d.LightmapAtlasDoc{{ID: "a0", Path: "scenes/live.lm.png", Width: lmSize, Height: lmSize, Encoding: "rgbm", RGBMMaxRange: 8}},
+		Objects: []render3d.LightmapObjectDoc{
+			{Object: "left_box", Atlas: "a0", Scale: render3d.LightmapVec2{1, 1}, Intensity: 1, UV2: uv2},
+			{Object: "right_box", Atlas: "a0", Scale: render3d.LightmapVec2{1, 1}, Intensity: 1, UV2: uv2},
+		},
+	}
+	sidecarYAML, err := render3d.EncodeLightmapSidecar(sidecar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := fstest.MapFS{
+		"scenes/live.lightmaps.yaml":   {Data: sidecarYAML},
+		"scenes/live.lm.png":           {Data: lmPNG.Bytes()},
+		"scenes/live.uv2.bin":          {Data: uv2Bin},
+		"materials/grey.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#808080'\nroughness: 0.6\n")},
+	}
+	built, err := scenemodel.BuildWith(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys), scenemodel.BuildOptions{ScenePath: "scenes/live.scene.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var leftPart *scenemodel.Part
+	for _, d := range built.Drawables {
+		if d.Object == "left_box" {
+			leftPart = &d.Parts[0]
+		}
+	}
+	if leftPart == nil || leftPart.Lightmap == nil {
+		t.Fatal("left_box part missing lightmap")
+	}
+	origMat := leftPart.Material
+
+	const w, h = 96, 48
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	r.SetViewport(w, h)
+	cam, _ := built.ActiveCamera(float32(w) / float32(h))
+
+	render := func() *image.RGBA {
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene: %v", err)
+		}
+		enc := sr.Device().BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x081020)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		sr.Device().Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatal(err)
+		}
+		src := sr.Image()
+		out := image.NewRGBA(src.Bounds())
+		copy(out.Pix, src.Pix)
+		return out
+	}
+
+	img0 := render()
+
+	// Mutate left_box: bright red emissive + blended alpha.
+	leftPart.Material.Emissive = math3d.Vec3{X: 1, Y: 0.1, Z: 0}
+	leftPart.Material.BaseColor.W = 0.4
+	leftPart.Material.AlphaMode = render3d.AlphaBlend
+	img1 := render()
+
+	// Restore left_box to its original material.
+	leftPart.Material = origMat
+	img2 := render()
+
+	leftDiff, rightDiff := 0, 0
+	for y := range h {
+		for x := range w {
+			if img0.RGBAAt(x, y) != img1.RGBAAt(x, y) {
+				if x < w/2 {
+					leftDiff++
+				} else {
+					rightDiff++
+				}
+			}
+		}
+	}
+	if leftDiff < 40 {
+		t.Fatalf("left_box changed only %d pixels after material update", leftDiff)
+	}
+	if rightDiff != 0 {
+		t.Fatalf("right_box (shared MaterialID) changed %d pixels, want 0", rightDiff)
+	}
+	if !bytes.Equal(img0.Pix, img2.Pix) {
+		t.Fatal("restoring left_box Part.Material did not match initial render")
+	}
+}

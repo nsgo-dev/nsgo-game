@@ -319,6 +319,8 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 	p.paths3D = make(map[string]*path3DCurve)
 	p.cameras3D = make(map[string]*scenemodel.Camera)
 	p.lights3D = make(map[string]*scenemodel.Light)
+	p.parts3D = make(map[string][]*scenemodel.Part)
+	p.initMaterials3D = make(map[string][]scenemodel.Material)
 	p.docParents = make(map[string]*sceneformat.ObjectDoc)
 
 	// Index SceneDoc objects (for Path3D, Camera3DDoc, and transforms when no Built node exists).
@@ -355,6 +357,14 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 			// A light imported from the object's model (ModelNode set) is not the object's own light, which light tracks animate.
 			if light != nil && light.Object != "" && light.ModelNode == "" {
 				p.lights3D[light.Object] = light
+			}
+		}
+		for _, d := range s3.Built.Drawables {
+			if d == nil || d.Object == "" {
+				continue
+			}
+			for pi := range d.Parts {
+				p.parts3D[d.Object] = append(p.parts3D[d.Object], &d.Parts[pi])
 			}
 		}
 	}
@@ -1242,6 +1252,7 @@ func (p *TimelinePlayer) baseCam3DProjection() scene3d.Projection {
 }
 
 func (p *TimelinePlayer) reset3D() {
+	p.restoreMaterials3D()
 	for id, initTr := range p.initNodes3D {
 		if n := p.nodes3D[id]; n != nil {
 			n.Local = initTr
@@ -1339,7 +1350,36 @@ const (
 	animNodeScaleZ
 )
 
-// animNodeChannel maps an animation property to the node transform channel it drives, or 0 for properties that only live on the ObjectDoc (alpha, 2D rotation and origin, flips, components).
+// snapshotMaterials3D captures the built Material of every 3D part belonging to id on first touch, so Seek, Reset and non-held clips restore the scene's original surface exactly.
+func (p *TimelinePlayer) snapshotMaterials3D(id string) []scenemodel.Material {
+	if snaps, ok := p.initMaterials3D[id]; ok {
+		return snaps
+	}
+	parts := p.parts3D[id]
+	if len(parts) == 0 {
+		return nil
+	}
+	snaps := make([]scenemodel.Material, len(parts))
+	for i, part := range parts {
+		snaps[i] = part.Material
+	}
+	p.initMaterials3D[id] = snaps
+	p.materialTouchOrder = append(p.materialTouchOrder, id)
+	return snaps
+}
+
+// restoreMaterials3D restores every snapshotted 3D object's Part.Material values to their built state in deterministic first-touch order.
+func (p *TimelinePlayer) restoreMaterials3D() {
+	for _, id := range p.materialTouchOrder {
+		parts := p.parts3D[id]
+		snaps := p.initMaterials3D[id]
+		for i := range min(len(parts), len(snaps)) {
+			parts[i].Material = snaps[i]
+		}
+	}
+}
+
+// animNodeChannel maps an animation property to the node transform channel it drives, or 0 for properties written elsewhere (materials, lights, 2D rotation and origin, flips, components).
 func animNodeChannel(property string) uint8 {
 	switch property {
 	case "x":

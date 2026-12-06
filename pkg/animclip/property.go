@@ -19,6 +19,22 @@ const PropertySpriteFrame = "sprite.frame"
 // PropertyTint is the object color property that multiplies a sprite's RGBA channels and, in 3D, the RGB base color of every part the object draws.
 const PropertyTint = "tint"
 
+// Built-in 3D material properties keyed per object in animation tracks.
+const (
+	// PropertyMaterialBaseColor is the sRGB CSS base color of a 3D object's material; its alpha multiplies the material's base alpha.
+	PropertyMaterialBaseColor = "material.baseColor"
+	// PropertyMaterialOpacity is the 0..1 opacity multiplier of a 3D object's material.
+	PropertyMaterialOpacity = "material.opacity"
+	// PropertyMaterialMetallic is the 0..1 metallic factor of a 3D object's material.
+	PropertyMaterialMetallic = "material.metallic"
+	// PropertyMaterialRoughness is the 0..1 perceptual roughness factor of a 3D object's material.
+	PropertyMaterialRoughness = "material.roughness"
+	// PropertyMaterialEmissive is the sRGB CSS emissive color of a 3D object's material.
+	PropertyMaterialEmissive = "material.emissive"
+	// PropertyMaterialEmissiveStrength is the non-negative multiplier applied to a 3D object's emissive color.
+	PropertyMaterialEmissiveStrength = "material.emissiveStrength"
+)
+
 // MaxNestedClipDepth caps nested clip recursion depth to prevent runaway nesting chains.
 const MaxNestedClipDepth = 16
 
@@ -81,6 +97,11 @@ func (p Property) IsFrame() bool { return p.Kind == KindFrame }
 // IsColor reports whether the property keys RGBA colors rather than numbers or frames.
 func (p Property) IsColor() bool { return p.Kind == KindColor }
 
+// IsMaterial reports whether the property is one of the built-in 3D material properties ("material.*").
+func (p Property) IsMaterial() bool {
+	return !p.IsComponent() && strings.HasPrefix(p.Name, "material.")
+}
+
 // ColorValue packs a 32-bit RGBA core.Color into a lossless float64 for Binder callbacks.
 func ColorValue(c core.Color) float64 { return float64(uint32(c)) }
 
@@ -138,6 +159,12 @@ var objectProperties = []Property{
 	{Name: "rotY", Kind: KindFloat, Doc: "3D rotation in radians about the Y axis."},
 	{Name: "rotZ", Kind: KindFloat, Doc: "3D rotation in radians about the Z axis."},
 	{Name: "scaleZ", Kind: KindFloat, Doc: "3D scale along the Z axis."},
+	{Name: PropertyMaterialBaseColor, Kind: KindColor, Doc: "3D material base color (sRGB CSS color); its alpha multiplies the base alpha."},
+	{Name: PropertyMaterialOpacity, Kind: KindFloat, Min: ptr(0), Max: ptr(1), Doc: "3D material opacity multiplier from 0 to 1."},
+	{Name: PropertyMaterialMetallic, Kind: KindFloat, Min: ptr(0), Max: ptr(1), Doc: "3D material metallic factor from 0 to 1."},
+	{Name: PropertyMaterialRoughness, Kind: KindFloat, Min: ptr(0), Max: ptr(1), Doc: "3D material perceptual roughness from 0 to 1."},
+	{Name: PropertyMaterialEmissive, Kind: KindColor, Doc: "3D material emissive color (sRGB CSS color)."},
+	{Name: PropertyMaterialEmissiveStrength, Kind: KindFloat, Min: ptr(0), Doc: "3D material emissive strength multiplier, 0 or more."},
 }
 
 func ptr(v float64) *float64 { return &v }
@@ -164,7 +191,7 @@ func Properties(reg *sceneformat.ComponentRegistry) []Property {
 	return out
 }
 
-// Lookup resolves the property name a track writes. Built-in object properties (including "sprite.frame") resolve without a registry; any other "component.field" is a field of a component registered in reg, split at the first dot. It fails for an unknown object field, a component property without a registry, an unregistered component or field, and a string component field.
+// Lookup resolves the property name a track writes. Built-in object properties (including "sprite.frame" and the "material.*" 3D surface properties) resolve without a registry; any other "component.field" is a field of a component registered in reg, split at the first dot. It fails for an unknown object field, a component property without a registry, an unregistered component or field, and a string component field.
 func Lookup(reg *sceneformat.ComponentRegistry, name string) (Property, error) {
 	for _, p := range objectProperties {
 		if p.Name == name {
@@ -389,6 +416,9 @@ func (p Property) GetColor(o *sceneformat.ObjectDoc, reg *sceneformat.ComponentR
 	if p.Name == PropertyTint {
 		return o.Tint, nil
 	}
+	if p.IsMaterial() {
+		return "", fmt.Errorf("animclip: property %q is a 3D material property and cannot be read from a scene object document", p.Name)
+	}
 	return "", fmt.Errorf("animclip: unknown color property %q", p.Name)
 }
 
@@ -484,6 +514,9 @@ func (p Property) Get(o *sceneformat.ObjectDoc, reg *sceneformat.ComponentRegist
 		return float64(o.RotZ), nil
 	case "scaleZ":
 		return float64(o.EffectiveScaleZ()), nil
+	}
+	if p.IsMaterial() {
+		return 0, fmt.Errorf("animclip: property %q is a 3D material property and cannot be read from a scene object document", p.Name)
 	}
 	return 0, fmt.Errorf("animclip: unknown object property %q", p.Name)
 }

@@ -12,10 +12,12 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/animclip"
 	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -44,6 +46,7 @@ type objectSnapshot struct {
 	flipX, flipY       bool
 	alpha              *float32
 	effAlpha           float32
+	tint               string
 	spriteFrame        string
 	hasSprite          bool
 	components         map[string]map[string]any
@@ -126,6 +129,7 @@ func snapshotObjectDoc(o *sceneformat.ObjectDoc) *objectSnapshot {
 		flipY:    o.FlipY,
 		alpha:    cloneFloat32PtrCopy(o.Alpha),
 		effAlpha: o.EffectiveAlpha(),
+		tint:     o.Tint,
 	}
 	if o.Camera != nil {
 		snap.camera = o.Camera.Clone()
@@ -201,6 +205,7 @@ func (p *TimelinePlayer) restoreObjectSnapshot(id string) {
 	o.FlipX = snap.flipX
 	o.FlipY = snap.flipY
 	o.Alpha = cloneFloat32PtrCopy(snap.alpha)
+	o.Tint = snap.tint
 	if snap.hasSprite && o.Sprite != nil {
 		o.Sprite.Frame = snap.spriteFrame
 	}
@@ -420,6 +425,12 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 						if objID == p.baseCam3DID && oCameraDoc(p, objID) != nil {
 							p.baseCam3DAnimated = true
 						}
+					}
+					if strings.HasPrefix(atr.Property, "material.") {
+						if problem := materialTrackProblem(atr, cl.Blend == BlendAdd); problem != "" {
+							return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation"), fmt.Sprintf("cutscene: track %d clip %d: animation %q track %d (%s) on object %q: %s", ti, ci, cl.Animation, ai, atr.Property, objID, problem))
+						}
+						continue
 					}
 					if comp, field, isComp := strings.Cut(atr.Property, "."); isComp && atr.Property != "sprite.frame" {
 						p.snapshotComponentField(objID, comp, field)
@@ -694,10 +705,14 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 	alphaWritten := make(map[string]bool)
 	dirty := make(map[string]bool)
 	lightsWritten := make(map[string]bool)
-	// In 3D mode the transform properties written to an object are also copied onto its scene3d.Node after every clip has blended.
-	var nodeChannels map[string]uint8
+	// In 3D mode the transform properties written to an object are also copied onto its scene3d.Node after every clip has blended, and material/alpha tracks blend into each part's Material.
+	var (
+		nodeChannels map[string]uint8
+		matAnims     map[string][]partMatAnim
+	)
 	if p.mode3D {
 		nodeChannels = make(map[string]uint8)
+		matAnims = make(map[string][]partMatAnim)
 	}
 	for i := range p.animClips {
 		ac := &p.animClips[i]
@@ -730,6 +745,12 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 			if id == "" {
 				id = ac.target
 			}
+			if matAnims != nil && (property == "alpha" || strings.HasPrefix(property, "material.")) {
+				p.applyAnimMaterialNumeric(matAnims, id, property, float64(value), weight, ac.clip.Blend == BlendAdd)
+				if strings.HasPrefix(property, "material.") {
+					return
+				}
+			}
 			if p.applyAnimNumeric(id, property, float64(value), weight, ac.clip.Blend == BlendAdd) {
 				dirty[id] = true
 				if strings.HasPrefix(property, "light.") {
@@ -748,9 +769,15 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 			if id == "" {
 				id = ac.target
 			}
+			if matAnims != nil && strings.HasPrefix(property, "material.") {
+				p.applyAnimMaterialColor(matAnims, id, property, color, weight)
+				return
+			}
 			if p.applyAnimColor(id, property, color, weight) {
 				dirty[id] = true
-				lightsWritten[id] = true
+				if property == "light.color" {
+					lightsWritten[id] = true
+				}
 			}
 		})
 		if weight >= 0.5 {
@@ -784,6 +811,7 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 	for id, channels := range nodeChannels {
 		p.writeAnimNode3D(id, channels)
 	}
+	p.flushMatAnims(matAnims)
 	return alphaWritten
 }
 
@@ -950,27 +978,279 @@ func (p *TimelinePlayer) applyAnimNumeric(id, property string, val, weight float
 }
 
 func (p *TimelinePlayer) applyAnimColor(id, property string, color core.Color, weight float64) bool {
-	if property != "light.color" {
-		return false
-	}
 	o := p.docObjects[id]
-	if o == nil || o.Light == nil {
+	if o == nil {
 		return false
 	}
-	if weight < 1 {
-		color = blendLinearColor(parseLightColor(o.Light.EffectiveColor()), color, weight)
+	switch property {
+	case "light.color":
+		if o.Light == nil {
+			return false
+		}
+		if weight < 1 {
+			color = blendLinearColor(parseColorOrWhite(o.Light.EffectiveColor()), color, weight)
+		}
+		o.Light.Color = animclip.FormatColor(color)
+		return true
+	case animclip.PropertyTint:
+		if weight < 1 {
+			color = blendLinearColor(parseColorOrWhite(o.Tint), color, weight)
+		}
+		o.Tint = animclip.FormatColor(color)
+		return true
+	default:
+		comp, field, isComp := strings.Cut(property, ".")
+		if !isComp || o.Components == nil {
+			return false
+		}
+		cm, ok := o.Components[comp].(map[string]any)
+		if !ok {
+			return false
+		}
+		cur, exists := cm[field]
+		if !exists {
+			return false
+		}
+		curStr, ok := cur.(string)
+		if !ok {
+			return false
+		}
+		if weight < 1 {
+			color = blendLinearColor(parseColorOrWhite(curStr), color, weight)
+		}
+		cm[field] = animclip.FormatColor(color)
+		return true
 	}
-	o.Light.Color = animclip.FormatColor(color)
-	return true
 }
 
-// parseLightColor parses a light's color as the renderer does, falling back to white for a string core.ParseColor refuses.
-func parseLightColor(css string) core.Color {
+// parseColorOrWhite parses a CSS color string, falling back to opaque white when empty or unparseable.
+func parseColorOrWhite(css string) core.Color {
+	if css == "" {
+		return core.RGBA(0xffffff, 1)
+	}
 	c, err := core.ParseColor(css)
 	if err != nil {
 		return core.RGBA(0xffffff, 1)
 	}
 	return c
+}
+
+type partMatAnim struct {
+	init             scenemodel.Material
+	baseRGB          math3d.Vec3
+	baseColorAlpha   float32
+	opacity          float32
+	alpha            float32
+	metallic         float32
+	roughness        float32
+	emissiveRGB      math3d.Vec3
+	emissiveStrength float32
+	baseColorSet     bool
+	opacitySet       bool
+	alphaSet         bool
+	metallicSet      bool
+	roughnessSet     bool
+	emissiveSet      bool
+	emissiveStrSet   bool
+}
+
+func (p *TimelinePlayer) ensureMatAnim(matAnims map[string][]partMatAnim, id string) []partMatAnim {
+	if states, ok := matAnims[id]; ok {
+		return states
+	}
+	snaps := p.snapshotMaterials3D(id)
+	if len(snaps) == 0 {
+		return nil
+	}
+	states := make([]partMatAnim, len(snaps))
+	for i, init := range snaps {
+		states[i] = partMatAnim{
+			init:             init,
+			baseRGB:          init.BaseColor.XYZ(),
+			baseColorAlpha:   1,
+			opacity:          1,
+			alpha:            1,
+			metallic:         init.Metallic,
+			roughness:        init.Roughness,
+			emissiveRGB:      init.Emissive,
+			emissiveStrength: 1,
+		}
+	}
+	matAnims[id] = states
+	return states
+}
+
+// applyAnimMaterialNumeric blends val into every part state of id by weight, or adds val*weight to it when additive.
+func (p *TimelinePlayer) applyAnimMaterialNumeric(matAnims map[string][]partMatAnim, id, property string, val, weight float64, additive bool) {
+	states := p.ensureMatAnim(matAnims, id)
+	if len(states) == 0 {
+		return
+	}
+	apply := func(base float32) float32 {
+		if additive {
+			return base + float32(val*weight)
+		}
+		return blendFloat32(base, val, weight)
+	}
+	switch property {
+	case "alpha":
+		for i := range states {
+			states[i].alpha = apply(states[i].alpha)
+			states[i].alphaSet = true
+		}
+	case animclip.PropertyMaterialOpacity:
+		for i := range states {
+			states[i].opacity = apply(states[i].opacity)
+			states[i].opacitySet = true
+		}
+	case animclip.PropertyMaterialMetallic:
+		for i := range states {
+			states[i].metallic = apply(states[i].metallic)
+			states[i].metallicSet = true
+		}
+	case animclip.PropertyMaterialRoughness:
+		for i := range states {
+			states[i].roughness = apply(states[i].roughness)
+			states[i].roughnessSet = true
+		}
+	case animclip.PropertyMaterialEmissiveStrength:
+		for i := range states {
+			states[i].emissiveStrength = apply(states[i].emissiveStrength)
+			states[i].emissiveStrSet = true
+		}
+	}
+}
+
+func (p *TimelinePlayer) applyAnimMaterialColor(matAnims map[string][]partMatAnim, id, property string, color core.Color, weight float64) {
+	states := p.ensureMatAnim(matAnims, id)
+	if len(states) == 0 {
+		return
+	}
+	rgb, a := colorToLinearRGBAlpha(color)
+	switch property {
+	case animclip.PropertyMaterialBaseColor:
+		for i := range states {
+			states[i].baseRGB = blendVec3(states[i].baseRGB, rgb, weight)
+			states[i].baseColorAlpha = blendFloat32(states[i].baseColorAlpha, a, weight)
+			states[i].baseColorSet = true
+		}
+	case animclip.PropertyMaterialEmissive:
+		for i := range states {
+			states[i].emissiveRGB = blendVec3(states[i].emissiveRGB, rgb, weight)
+			states[i].emissiveSet = true
+		}
+	}
+}
+
+func (p *TimelinePlayer) flushMatAnims(matAnims map[string][]partMatAnim) {
+	for id, states := range matAnims {
+		parts := p.parts3D[id]
+		for i := range min(len(parts), len(states)) {
+			st := states[i]
+			m := st.init
+			if st.baseColorSet {
+				m.BaseColor.X = clampUnit32(st.baseRGB.X)
+				m.BaseColor.Y = clampUnit32(st.baseRGB.Y)
+				m.BaseColor.Z = clampUnit32(st.baseRGB.Z)
+			}
+			if st.baseColorSet || st.opacitySet || st.alphaSet {
+				w := clampUnit32(st.init.BaseColor.W * clampUnit32(st.baseColorAlpha) * clampUnit32(st.opacity) * clampUnit32(st.alpha))
+				m.BaseColor.W = w
+				if w < 1 {
+					m.AlphaMode = render3d.AlphaBlend
+				} else {
+					m.AlphaMode = st.init.AlphaMode
+				}
+			}
+			if st.metallicSet {
+				m.Metallic = clampUnit32(st.metallic)
+			}
+			if st.roughnessSet {
+				m.Roughness = clampUnit32(st.roughness)
+			}
+			if st.emissiveSet || st.emissiveStrSet {
+				str := clampNonNeg32(st.emissiveStrength)
+				m.Emissive = math3d.Vec3{
+					X: clampNonNeg32(st.emissiveRGB.X) * str,
+					Y: clampNonNeg32(st.emissiveRGB.Y) * str,
+					Z: clampNonNeg32(st.emissiveRGB.Z) * str,
+				}
+			}
+			parts[i].Material = m
+		}
+	}
+}
+
+func colorToLinearRGBAlpha(c core.Color) (math3d.Vec3, float64) {
+	r, g, b, a := c.Components()
+	return math3d.Vec3{
+		X: render3d.SRGBToLinearChannel(float32(r)),
+		Y: render3d.SRGBToLinearChannel(float32(g)),
+		Z: render3d.SRGBToLinearChannel(float32(b)),
+	}, a
+}
+
+func blendVec3(base, target math3d.Vec3, weight float64) math3d.Vec3 {
+	if weight >= 1 {
+		return target
+	}
+	w := float32(weight)
+	return math3d.Vec3{
+		X: base.X + (target.X-base.X)*w,
+		Y: base.Y + (target.Y-base.Y)*w,
+		Z: base.Z + (target.Z-base.Z)*w,
+	}
+}
+
+func clampUnit32(v float32) float32 {
+	if math.IsNaN(float64(v)) || v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 1
+	}
+	return v
+}
+
+func clampNonNeg32(v float32) float32 {
+	if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+// materialTrackProblem says why the animation track tr cannot drive a 3D material property, or returns "" when it can. On an additive clip numeric keys are offsets, so they only need to be finite; the sum is clamped when the material is written.
+func materialTrackProblem(tr *resource.Track, additive bool) string {
+	prop, err := animclip.Lookup(nil, tr.Property)
+	if err != nil || !prop.IsMaterial() {
+		return "unknown material property (want material.baseColor, material.opacity, material.metallic, material.roughness, material.emissive or material.emissiveStrength)"
+	}
+	if prop.Kind == animclip.KindColor {
+		if !tr.IsColorTrack() {
+			return tr.Property + " needs a colors track"
+		}
+		for i, ck := range tr.Colors {
+			if err := prop.CheckColor(ck.Color); err != nil {
+				return fmt.Sprintf("color %d: %s", i, strings.TrimPrefix(err.Error(), "animclip: "))
+			}
+		}
+		return ""
+	}
+	if len(tr.Keys) == 0 {
+		return tr.Property + " needs a numeric keys track"
+	}
+	for i, k := range tr.Keys {
+		if additive {
+			if v := float64(k.Value); math.IsNaN(v) || math.IsInf(v, 0) {
+				return fmt.Sprintf("key %d: offset must be finite", i)
+			}
+			continue
+		}
+		if err := prop.CheckValue(animclip.KeyValue(k.Value)); err != nil {
+			return fmt.Sprintf("key %d: %s", i, strings.TrimPrefix(err.Error(), "animclip: "))
+		}
+	}
+	return ""
 }
 
 // blendLinearColor mixes from toward to by weight in linear light, the space the renderer shades light colors in, so a partial blend between two colors does not dim through sRGB. Alpha mixes linearly.

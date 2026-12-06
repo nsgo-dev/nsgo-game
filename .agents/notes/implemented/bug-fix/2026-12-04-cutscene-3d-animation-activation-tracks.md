@@ -25,7 +25,7 @@ Only channels that received a value are written to the node, so a node whose gam
 
 ## Consequences
 
-3D cutscenes can move, rotate, scale, show and hide props through the same YAML as 2D ones. Rotation channels on an actor target compose with the actor's yaw through the object's `rotY`, which `writeActor3D` keeps in sync. Properties without a 3D node counterpart (`alpha`, 2D `rotation`, origin, flips, `sprite.frame`) still change only the `ObjectDoc`.
+3D cutscenes can move, rotate, scale, show and hide props through the same YAML as 2D ones. Rotation channels on an actor target compose with the actor's yaw through the object's `rotY`, which `writeActor3D` keeps in sync. Properties without a 3D node or surface counterpart (2D `rotation`, origin, flips, `sprite.frame`) still change only the `ObjectDoc`; `alpha` and `material.*` drive 3D part materials per [material animation tracks](../architecture/2026-12-06-material-animation-tracks.md).
 
 ## Testing
 

@@ -1,0 +1,26 @@
+# Agent Note: Per-object material animation tracks in cutscenes and scenemodel
+
+Status: implemented
+
+## Problem
+
+Animation files could key transforms, `alpha`, `tint`, `sprite.frame`, 3D lights, and registered components, but could not reach a 3D object's surface material (`BaseColor`, `Metallic`, `Roughness`, `Emissive`, `AlphaMode`). In timeline cutscenes, `alpha` wrote only `sceneformat.ObjectDoc.Alpha` (never read by `scenemodel`), `colors` tracks only handled `light.color` (skipping `tint` and `FieldColor` components), `ObjectDoc.Tint` was absent from the restore snapshot, and lightmapped parts in `scenemodel.Renderer` built their `render3d.GPUMaterial` once per `MaterialID` at prepare time so runtime `Part.Material` edits did not reach the lightmapped shader.
+
+## Decision
+
+- Register six built-in 3D material properties in `pkg/animclip` ahead of registered component lookups (without needing a `ComponentRegistry`, like `sprite.frame`): `material.baseColor` (`KindColor`), `material.opacity` (`KindFloat` `[0, 1]`), `material.metallic` (`KindFloat` `[0, 1]`), `material.roughness` (`KindFloat` `[0, 1]`), `material.emissive` (`KindColor`), and `material.emissiveStrength` (`KindFloat` `>= 0`). `Property.IsMaterial()` identifies them. Because a 2D scene or `ObjectDoc` has no 3D parts, `Property.Get`/`GetColor`, `animclip.BindScene`, and `animclip.BindDoc` refuse `material.*` with an error naming the property instead of skipping it.
+- Extend `cutscene.TimelinePlayer` color track evaluation (`evalAnimations` / `applyAnimColor`, building on [light animation tracks](2026-12-05-light-animation-tracks.md)) to blend `tint` and `FieldColor` component fields in linear RGBA and snapshot `ObjectDoc.Tint` for restore on `Seek`, `Reset`, and non-held clip end.
+- In 3D mode (`TimelinePlayer`), index `&d.Parts[pi]` per `Drawable.Object`, snapshot each touched object's `[]scenemodel.Material` on first touch, restore all snapshotted part materials alongside transforms in `restorePose3D` (called by `applyPose`) and `reset3D`, and blend `material.*` and `alpha` per part across active clips before writing back to `Part.Material`. `material.baseColor`'s alpha, `material.opacity`, and `alpha` multiply the part's built `BaseColor.W`, switching `AlphaMode` to `render3d.AlphaBlend` whenever effective alpha drops below 1 and returning to the built `AlphaMode` when restored; `material.emissiveStrength` multiplies the linear `Emissive` color. Load-time validation refuses unknown `material.*` names, mismatched track kinds (`keys` vs `colors`), and out-of-range keys with a `TimelineFieldError`. On an additive clip (`blend: add`) the numeric material keys and `alpha` are offsets added to each part's state, matching how additive clips treat the light and camera channels: load-time validation only requires them to be finite, and the sums are clamped when the material is written. Color tracks, including `material.baseColor` and `material.emissive`, stay refused on additive clips like every other color track. This supersedes the `alpha` caveat in [3D animation and activation tracks](../bug-fix/2026-12-04-cutscene-3d-animation-activation-tracks.md).
+- In `scenemodel.Renderer`, keep lightmapped parts in sync with `Part.Material` during `Prepare` (`syncLightmapMaterial`). Static lightmapped scenes keep sharing one `render3d.GPUMaterial` per `MaterialID`; on the first divergence from the shared material, the part forks a private `render3d.GPUMaterial` owned by its handle (`lmMatOwn = true`) and updates it in place via `GPUMaterial.Update` thereafter, preserving isolation between siblings that share a material file.
+
+## Consequences
+
+- 3D cutscenes can fade objects (`alpha` / `material.opacity`), pulse emission (`material.emissive` / `material.emissiveStrength`), and animate base color, metalness, and roughness per object without mutating sibling objects sharing the same material file, on both unbaked and lightmapped geometry.
+- The `material.` prefix is reserved for built-in material properties and takes precedence over a registered component named `material`.
+- Animating a lightmapped part allocates one extra `render3d.GPUMaterial` uniform buffer/bind group per animated lightmapped part for the lifetime of its handle, with zero per-frame allocations after the first fork.
+
+## Alternatives considered
+
+- Adding `material.*` fields to `sceneformat.ObjectDoc` so `animclip.BindDoc`/`BindScene` could write them directly was rejected: `ObjectDoc` represents the authored YAML schema (where `material` is a file path), and 3D models can carry multiple parts with distinct built materials that must each blend from their own initial values.
+- Allocating a private `render3d.GPUMaterial` for every lightmapped part up front in `setupHandleLightmaps` was rejected: static lightmapped scenes with many objects sharing few materials would needlessly multiply GPU buffers and bind groups when copy-on-write handles animation with zero cost on static parts.
+- Keeping a separate shader uniform path for lightmapped material overrides was rejected because `render3d.GPUMaterial` already exposes `Update` for in-place uniform writes and `PBRLightmapWGSL` already reads all six properties and `AlphaMode` from `GPUMaterial`.

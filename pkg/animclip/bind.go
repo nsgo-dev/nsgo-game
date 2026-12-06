@@ -7,9 +7,12 @@ import (
 	"github.com/nsgo-dev/game/pkg/sprite"
 )
 
-// BindDoc returns a Binder that writes into the objects of doc. A track's target is an object ID anywhere in the scene, and an empty target is self, the object the clip plays on. Binding fails for an object the scene does not have, or for a sprite.frame track on an object without a sprite.
+// BindDoc returns a Binder that writes into the objects of doc. A track's target is an object ID anywhere in the scene, and an empty target is self, the object the clip plays on. Binding fails for an object the scene does not have, for a sprite.frame track on an object without a sprite, or for a 3D material.* property which has no scene document field to write to.
 func BindDoc(doc *sceneformat.SceneDoc, self string) Binder {
 	return func(target string, p Property) (func(float64), error) {
+		if p.IsMaterial() {
+			return nil, fmt.Errorf("property %q drives a 3D material and cannot be bound to a 2D scene document", p.Name)
+		}
 		id := targetID(target, self)
 		o := findObject(doc, id)
 		if o == nil {
@@ -25,9 +28,12 @@ func BindDoc(doc *sceneformat.SceneDoc, self string) Binder {
 	}
 }
 
-// BindScene returns a Binder that writes into the objects of a built scene, as BindDoc does, and syncs each object whose field it writes (sceneformat.BuiltObject.Sync), so the next Draw shows the object and its children at their new world transform, sprite frame and alpha, alpha multiplied by the material's opacity as Build does. For a sprite.frame track, binding checks that the object has a sprite and that its atlas holds every keyed frame name.
+// BindScene returns a Binder that writes into the objects of a built scene, as BindDoc does, and syncs each object whose field it writes (sceneformat.BuiltObject.Sync), so the next Draw shows the object and its children at their new world transform, sprite frame and alpha, alpha multiplied by the material's opacity as Build does. For a sprite.frame track, binding checks that the object has a sprite and that its atlas holds every keyed frame name. Binding fails for a 3D material.* property, which has no 3D part in a 2D BuiltScene.
 func BindScene(scene *sceneformat.BuiltScene, self string) Binder {
 	return func(target string, p Property) (func(float64), error) {
+		if p.IsMaterial() {
+			return nil, fmt.Errorf("property %q drives a 3D material and cannot be bound to a 2D scene", p.Name)
+		}
 		id := targetID(target, self)
 		bo := scene.Object(id)
 		if bo == nil || bo.Doc == nil {

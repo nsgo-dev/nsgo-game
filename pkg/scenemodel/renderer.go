@@ -1424,6 +1424,78 @@ func (r *Renderer) releaseHandleLightmaps(he *handleEntry) {
 	he.lmSamplers = he.lmSamplers[:0]
 }
 
+func clampUnitF32(v float32) float32 {
+	if math.IsNaN(float64(v)) || v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 1
+	}
+	return v
+}
+
+func clampNonNegF32(v float32) float32 {
+	if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+// syncLightmapMaterial keeps a lightmapped part's GPU material in sync with pr.part.Material so animated surface properties (base color, opacity, metallic, roughness, emissive, alpha mode) draw the same on lightmapped parts as on unbaked ones. On the first divergence from the handle's shared GPUMaterial, the part forks a private GPUMaterial owned by its handle so siblings sharing MaterialID stay untouched.
+func (r *Renderer) syncLightmapMaterial(id uint64, pr *partRecord) error {
+	if pr.lmMat == nil {
+		return nil
+	}
+	m := &pr.part.Material
+	cur := pr.lmMat.Material()
+	baseColor := [4]float32{
+		clampUnitF32(m.BaseColor.X),
+		clampUnitF32(m.BaseColor.Y),
+		clampUnitF32(m.BaseColor.Z),
+		clampUnitF32(m.BaseColor.W),
+	}
+	metallic := clampUnitF32(m.Metallic)
+	roughness := clampUnitF32(m.Roughness)
+	emissive := [3]float32{
+		clampNonNegF32(m.Emissive.X),
+		clampNonNegF32(m.Emissive.Y),
+		clampNonNegF32(m.Emissive.Z),
+	}
+	alphaCutoff := clampUnitF32(m.AlphaCutoff)
+	if cur.BaseColorFactor == baseColor &&
+		cur.MetallicFactor == metallic &&
+		cur.RoughnessFactor == roughness &&
+		cur.EmissiveFactor == emissive &&
+		cur.AlphaMode == m.AlphaMode &&
+		cur.AlphaCutoff == alphaCutoff &&
+		cur.DoubleSided == m.DoubleSided {
+		return nil
+	}
+	next := cur
+	next.BaseColorFactor = baseColor
+	next.MetallicFactor = metallic
+	next.RoughnessFactor = roughness
+	next.EmissiveFactor = emissive
+	next.AlphaMode = m.AlphaMode
+	next.AlphaCutoff = alphaCutoff
+	next.DoubleSided = m.DoubleSided
+	if pr.lmMatOwn {
+		return pr.lmMat.Update(r.dev, next)
+	}
+	hSlot, pIdx := int(id>>32), int(uint32(id))
+	lmMat, err := render3d.NewGPUMaterial(nil, r.dev, r.lmMatDefaults, next, render3d.MaterialUpload{
+		Label:    fmt.Sprintf("%s.lm.mat.part.%d.%d", r.label, hSlot, pIdx),
+		Retained: r.opts.Retained,
+	})
+	if err != nil {
+		return err
+	}
+	r.handles[hSlot].lmMaterials = append(r.handles[hSlot].lmMaterials, lmMat)
+	pr.lmMat = lmMat
+	pr.lmMatOwn = true
+	return nil
+}
+
 // sceneTextureBytes sums the GPU memory of the sky, IBL, dummy and reflection probe cubemaps and the shadow depth textures held by r, the part of render3d.RenderStats.TextureBytes that residentTextureBytes does not track.
 func (r *Renderer) sceneTextureBytes() uint64 {
 	var total uint64
@@ -2766,6 +2838,9 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			if pd.lm != nil {
 				if err := pd.lm.SetModel(r.dev, world); err != nil {
 					return fmt.Errorf("scenemodel: lightmap transform for %q: %w", d.Object, err)
+				}
+				if err := r.syncLightmapMaterial(rd.ID, pr); err != nil {
+					return fmt.Errorf("scenemodel: lightmap material for %q: %w", d.Object, err)
 				}
 			}
 		}

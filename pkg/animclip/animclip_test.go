@@ -139,6 +139,18 @@ func TestGetAndSetEveryProperty(t *testing.T) {
 	reg := bodyRegistry(t)
 	o := &sceneformat.ObjectDoc{ID: "hero", Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"}}
 	for _, p := range animclip.Properties(reg) {
+		if p.IsMaterial() {
+			if p.Kind == animclip.KindColor {
+				if _, err := p.GetColor(o, reg); err == nil || !strings.Contains(err.Error(), p.Name) {
+					t.Fatalf("%s: GetColor err = %v, want error naming %q", p.Name, err, p.Name)
+				}
+			} else {
+				if _, err := p.Get(o, reg); err == nil || !strings.Contains(err.Error(), p.Name) {
+					t.Fatalf("%s: Get err = %v, want error naming %q", p.Name, err, p.Name)
+				}
+			}
+			continue
+		}
 		if p.Kind == animclip.KindFrame {
 			p.SetFrame(o, "hero_1")
 			got, err := p.GetFrame(o)
@@ -592,5 +604,137 @@ tracks:
 	p.Seek(time.Second)
 	if got := doc2.Layers[0].Objects[0].Children[0].Y; got != 2 {
 		t.Fatalf("nested hat y = %v, want 2", got)
+	}
+}
+
+func TestMaterialPropertiesLookupCheckAndRefuseIn2D(t *testing.T) {
+	specs := []struct {
+		name   string
+		kind   animclip.Kind
+		hasMin bool
+		min    float64
+		hasMax bool
+		max    float64
+	}{
+		{animclip.PropertyMaterialBaseColor, animclip.KindColor, false, 0, false, 0},
+		{animclip.PropertyMaterialOpacity, animclip.KindFloat, true, 0, true, 1},
+		{animclip.PropertyMaterialMetallic, animclip.KindFloat, true, 0, true, 1},
+		{animclip.PropertyMaterialRoughness, animclip.KindFloat, true, 0, true, 1},
+		{animclip.PropertyMaterialEmissive, animclip.KindColor, false, 0, false, 0},
+		{animclip.PropertyMaterialEmissiveStrength, animclip.KindFloat, true, 0, false, 0},
+	}
+
+	objNames := make(map[string]bool)
+	for _, p := range animclip.ObjectProperties() {
+		objNames[p.Name] = true
+	}
+	propNames := make(map[string]bool)
+	for _, p := range animclip.Properties(nil) {
+		propNames[p.Name] = true
+	}
+
+	for _, s := range specs {
+		p, err := animclip.Lookup(nil, s.name)
+		if err != nil {
+			t.Fatalf("Lookup(nil, %q) = %v, want no error without registry", s.name, err)
+		}
+		if p.Kind != s.kind || !p.IsMaterial() || p.IsComponent() {
+			t.Fatalf("Lookup(nil, %q) = %+v, want kind=%v material=true component=false", s.name, p, s.kind)
+		}
+		if (p.Min != nil) != s.hasMin || (s.hasMin && *p.Min != s.min) {
+			t.Fatalf("Lookup(nil, %q) Min = %v, want hasMin=%v (%v)", s.name, p.Min, s.hasMin, s.min)
+		}
+		if (p.Max != nil) != s.hasMax || (s.hasMax && *p.Max != s.max) {
+			t.Fatalf("Lookup(nil, %q) Max = %v, want hasMax=%v (%v)", s.name, p.Max, s.hasMax, s.max)
+		}
+		if !objNames[s.name] || !propNames[s.name] {
+			t.Fatalf("%q missing from ObjectProperties (%v) or Properties(nil) (%v)", s.name, objNames[s.name], propNames[s.name])
+		}
+	}
+
+	// Valid clip combining all 6 material properties passes Check without a registry.
+	valid := &resource.Animation{
+		Header: resource.NewHeader(resource.KindAnimation),
+		Length: 2,
+		Tracks: []resource.Track{
+			{Property: animclip.PropertyMaterialBaseColor, Colors: []resource.ColorKey{{Time: 0, Color: "#808080"}, {Time: 2, Color: "#ff402080"}}},
+			{Property: animclip.PropertyMaterialOpacity, Keys: []resource.Key{{Time: 0, Value: 1}, {Time: 2, Value: 0.25}}},
+			{Property: animclip.PropertyMaterialMetallic, Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 1}}},
+			{Property: animclip.PropertyMaterialRoughness, Keys: []resource.Key{{Time: 0, Value: 0.2}, {Time: 2, Value: 0.9}}},
+			{Property: animclip.PropertyMaterialEmissive, Colors: []resource.ColorKey{{Time: 0, Color: "#000000"}, {Time: 2, Color: "#ff6020"}}},
+			{Property: animclip.PropertyMaterialEmissiveStrength, Keys: []resource.Key{{Time: 0, Value: 0}, {Time: 2, Value: 5}}},
+		},
+	}
+	if err := animclip.Check(valid, nil); err != nil {
+		t.Fatalf("Check(valid material clip) = %v", err)
+	}
+
+	// Invalid values and mismatched track types are refused by Check.
+	badCases := []struct {
+		name  string
+		track resource.Track
+		want  string
+	}{
+		{"opacity below 0", resource.Track{Property: animclip.PropertyMaterialOpacity, Keys: []resource.Key{{Time: 0, Value: -0.1}}}, "minimum"},
+		{"opacity above 1", resource.Track{Property: animclip.PropertyMaterialOpacity, Keys: []resource.Key{{Time: 0, Value: 1.1}}}, "maximum"},
+		{"metallic below 0", resource.Track{Property: animclip.PropertyMaterialMetallic, Keys: []resource.Key{{Time: 0, Value: -0.01}}}, "minimum"},
+		{"metallic above 1", resource.Track{Property: animclip.PropertyMaterialMetallic, Keys: []resource.Key{{Time: 0, Value: 1.5}}}, "maximum"},
+		{"roughness below 0", resource.Track{Property: animclip.PropertyMaterialRoughness, Keys: []resource.Key{{Time: 0, Value: -0.2}}}, "minimum"},
+		{"roughness above 1", resource.Track{Property: animclip.PropertyMaterialRoughness, Keys: []resource.Key{{Time: 0, Value: 1.2}}}, "maximum"},
+		{"emissiveStrength below 0", resource.Track{Property: animclip.PropertyMaterialEmissiveStrength, Keys: []resource.Key{{Time: 0, Value: -0.5}}}, "minimum"},
+		{"baseColor with numeric keys", resource.Track{Property: animclip.PropertyMaterialBaseColor, Keys: []resource.Key{{Time: 0, Value: 1}}}, "color keys"},
+		{"emissive with numeric keys", resource.Track{Property: animclip.PropertyMaterialEmissive, Keys: []resource.Key{{Time: 0, Value: 1}}}, "color keys"},
+		{"metallic with color keys", resource.Track{Property: animclip.PropertyMaterialMetallic, Colors: []resource.ColorKey{{Time: 0, Color: "#ffffff"}}}, "numeric keys"},
+		{"emissiveStrength with color keys", resource.Track{Property: animclip.PropertyMaterialEmissiveStrength, Colors: []resource.ColorKey{{Time: 0, Color: "#ffffff"}}}, "numeric keys"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			clip := &resource.Animation{
+				Header: resource.NewHeader(resource.KindAnimation),
+				Length: 1,
+				Tracks: []resource.Track{tc.track},
+			}
+			if err := animclip.Check(clip, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Check(%s) = %v, want error containing %q", tc.name, err, tc.want)
+			}
+		})
+	}
+
+	// Out-of-range non-finite numeric check directly through Property.CheckValue.
+	for _, name := range []string{animclip.PropertyMaterialOpacity, animclip.PropertyMaterialMetallic, animclip.PropertyMaterialRoughness, animclip.PropertyMaterialEmissiveStrength} {
+		p, _ := animclip.Lookup(nil, name)
+		for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+			if err := p.CheckValue(bad); err == nil || !strings.Contains(err.Error(), "finite") {
+				t.Fatalf("%s.CheckValue(%v) = %v, want finite error", name, bad, err)
+			}
+		}
+	}
+
+	// 2D BindScene and BindDoc must report every material property they cannot apply instead of skipping it.
+	doc := &sceneformat.SceneDoc{
+		Version: 1,
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "main",
+			Objects: []sceneformat.ObjectDoc{{ID: "hero", Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"}}},
+		}},
+	}
+	built, err := sceneformat.Build(doc, resolver{
+		atlas: &sprite.Atlas{Image: core.ImageSource{URI: "asset:actors.png"}, Frames: map[string]sprite.Frame{"hero": {Name: "hero", W: 16, H: 16, Width: 16, Height: 16}}},
+	})
+	if err != nil {
+		t.Fatalf("sceneformat.Build: %v", err)
+	}
+	for _, tr := range valid.Tracks {
+		single := &resource.Animation{
+			Header: resource.NewHeader(resource.KindAnimation),
+			Length: 2,
+			Tracks: []resource.Track{tr},
+		}
+		if _, err := animclip.NewPlayer(single, nil, animclip.BindScene(built, "hero")); err == nil || !strings.Contains(err.Error(), tr.Property) {
+			t.Fatalf("BindScene(%s) err = %v, want error naming %q", tr.Property, err, tr.Property)
+		}
+		if _, err := animclip.NewPlayer(single, nil, animclip.BindDoc(doc, "hero")); err == nil || !strings.Contains(err.Error(), tr.Property) {
+			t.Fatalf("BindDoc(%s) err = %v, want error naming %q", tr.Property, err, tr.Property)
+		}
 	}
 }

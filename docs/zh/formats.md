@@ -1670,6 +1670,8 @@ events:
 
 时间轴过场动画在带有 3D `light` 的场景对象上播放动画时，片段可以为灯光打关键帧：数值 `keys` 可用于 `light.intensity`、`light.range`（世界单位，仅点光源与聚光灯）、`light.innerCone` 和 `light.outerCone`（半角，单位为度，仅聚光灯），`colors` 可用于 `light.color`。混合后的值始终落在场景格式允许的范围内：强度和范围不小于 0，`outerCone` 在 (0, 90] 内，`innerCone` 超过 `outerCone` 时被压到略小于 `outerCone`。片段权重不足 1 时（`easeIn`、`easeOut`），`light.color` 在线性光空间中混合。与变换一样，`Seek` 回退、`Reset` 以及未设置 `hold: true` 的片段结束时，灯光恢复为场景中的值。若片段在没有灯光的对象上设置 `light.*`、在非聚光灯上设置锥角、在平行光上设置 `light.range`，或使用未知的 `light.*` 属性，加载过场动画会失败，错误中注明动画文件、轨道和属性。
 
+时间轴过场动画在包含构建几何体（`scenemodel.Built.Drawables`）的 3D 场景对象上播放动画时，片段可以按对象为其表面属性打关键帧：`colors` 可用于 `material.baseColor`（sRGB CSS 颜色转线性光，其透明通道乘到基础透明度上）与 `material.emissive`，数值 `keys` 可用于 `material.opacity`（`0` 到 `1`）、`material.metallic`（`0` 到 `1`）、`material.roughness`（`0` 到 `1`）、`material.emissiveStrength`（`>= 0`，乘以自发光颜色）和 `alpha`（`0` 到 `1`）。不透明度、`alpha` 与 `material.baseColor` 的透明通道会乘到 `BaseColor.W` 上，有效透明度低于 `1` 时将不透明部件切换为 `render3d.AlphaBlend`，并在 `Seek` 回退、`Reset` 及未设置 `hold: true` 的片段结束时恢复原有的 `AlphaMode` 与材质数值。每个对象拥有各自的 `scenemodel.Part.Material`（带光照贴图的部件会在首次修改时分叉私有 GPU 材质），因此对一个对象做动画不会影响共享同一材质文件的其他对象。若片段使用未知的 `material.*` 属性、不匹配的轨道类型（`keys` 与 `colors`）或越界的关键帧值，加载会失败。
+
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json
 type: animgraph
