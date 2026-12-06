@@ -9,6 +9,7 @@ It demonstrates:
 - A fixed-step `game.Loop` (60 Hz updates, interpolated `Draw` via `alpha`, automatic background pause).
 - `sprite.Atlas`, `sprite.Animation`, `sprite.Sprite`, and `sprite.Batch` drawn into a full-screen `core.Canvas`.
 - A native NSGo HUD (`core.Text` and `base.Button`) layered above the canvas with safe-area padding and pass-through pointer events.
+- A first-launch accessibility prompt (`gameui.FirstLaunchSettings`), a persisted `gameui.SettingsMenu` (keyboard `O`, controller `Back`, or the Settings button from the HUD and pause menu), and live captions (`a11y.CaptionsView`).
 - Headless tests using `nsgotest.Main` and `nsgotest.Start`.
 - English and Simplified Chinese HUD strings through YAML string tables, selected from the device language.
 

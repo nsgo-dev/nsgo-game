@@ -10,21 +10,27 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/placeholder"
 	"github.com/nsgo-dev/game/pkg/random"
 	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
+	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
 
 const (
-	actionPress = "press"
-	savePrefix  = "league2d"
-	scoresKey   = "scores"
+	actionPress    = "press"
+	actionPause    = "pause"
+	actionSettings = "settings"
+	captionTime    = 2 * time.Second
+	savePrefix     = "league2d"
+	scoresKey      = "scores"
 	// firstFrameBackground is the color behind the track, which nsgo.yaml's launch screen matches so a cold start does not flash a different color.
 	firstFrameBackground = 0x0b1020
 	// resultsGuard is how long the results stay before a press starts the next round, so a press meant for the last moment of a round does not skip them.
@@ -78,7 +84,8 @@ type leagueGame struct {
 	round   *round
 	actions *input.Actions
 	league  *league
-	locale  string
+	locale  *core.Signal[string]
+	loop    *game.Loop
 
 	store       *save.Store
 	saved       savedScores
@@ -92,15 +99,27 @@ type leagueGame struct {
 	// flash is how much longer the track shows the latest hit or miss.
 	flash time.Duration
 
-	hitSound, missSound *core.Sound
+	mixer               *sound.Mixer
+	hitSound, missSound *sound.Effect
 
 	score, best, seconds *core.Signal[int]
 	frame                *core.Signal[uint64]
 	started, over        *core.Signal[bool]
+	paused               *core.Signal[bool]
 	newBest, saveFailed  *core.Signal[bool]
 	boards               *core.Signal[boardsState]
 	standings            *core.Signal[syncResult]
 	creditsView          *core.Signal[gameui.CreditsOverlayView]
+
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 func (g *leagueGame) appCredits() gameui.Credits {
@@ -129,14 +148,16 @@ func root(cx *core.Scope, l Launch, started func(*leagueGame)) core.Node {
 		seeds:       random.New(uint64(cx.Now().UnixNano())),
 		actions:     input.NewActions(),
 		league:      newLeague(cx, l.Server),
-		locale:      l10n.TemplateLocale(cx.Env().Locale(), []string{"en", "zh"}),
+		locale:      core.NewSignal(cx, l10n.TemplateLocale(cx.Env().Locale(), []string{"en", "zh"})),
 		store:       save.NewStorageStore(cx.Storage(), savePrefix, save.WithVersion(1)),
+		mixer:       sound.NewMixer(cx, "league2d.sound"),
 		score:       core.NewSignal(cx, 0),
 		best:        core.NewSignal(cx, 0),
 		seconds:     core.NewSignal(cx, int(cfg.Length/time.Second)),
 		frame:       core.NewSignal(cx, uint64(0)),
 		started:     core.NewSignal(cx, false),
 		over:        core.NewSignal(cx, false),
+		paused:      core.NewSignal(cx, false),
 		newBest:     core.NewSignal(cx, false),
 		saveFailed:  core.NewSignal(cx, false),
 		boards:      core.NewSignal(cx, boardsLoading),
@@ -145,12 +166,14 @@ func root(cx *core.Scope, l Launch, started func(*leagueGame)) core.Node {
 	}
 	g.round = newRound(cfg, g.seeds.Uint64())
 	g.loadScores()
+	Project.ConfigureMixer(g.mixer)
 	g.loadSounds()
 	Project.BindInput(g.actions)
 	g.actions.WatchKeys(cx)
 	g.actions.WatchGamepads(cx)
-	loop := &game.Loop{Rate: 60, Update: g.update, Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) }}
-	loop.Run(cx)
+	g.loop = &game.Loop{Rate: 60, Update: g.update, Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) }}
+	g.initSettings(cx)
+	g.loop.Run(cx)
 	// Scores made while the server could not be reached go up on the next start that reaches it.
 	if len(g.saved.Pending) > 0 {
 		g.sync()
@@ -161,38 +184,42 @@ func root(cx *core.Scope, l Launch, started func(*leagueGame)) core.Node {
 	return core.View{Style: core.Style{FlexGrow: 1, Background: core.RGB(firstFrameBackground)}, Children: []core.Node{
 		core.Canvas{TestID: "game-canvas", Label: "Track", Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0)}, OnPress: func(core.PressEvent) { g.press() }, Draw: g.draw},
 		g.hud(),
+		g.captionsView(cx),
 		core.Show{When: g.over.Get, Then: g.results},
+		g.pauseMenu(),
+		g.settingsView(),
 		gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
 			View:     g.creditsView.Get,
 			OnChange: g.creditsView.Set,
 			Credits:  g.appCredits(),
 		}),
+		g.firstLaunch.View(cx),
 	}}
 }
 
 // text is the game's word for key in the player's language.
 func (g *leagueGame) text(key string, args ...l10n.Arg) string {
-	return uiStrings.T(g.locale, key, args...)
+	return uiStrings.T(g.locale.Get(), key, args...)
 }
 
 // loadSounds loads the hit and miss sounds from the placeholder pack; a sound that does not load stays silent.
 func (g *leagueGame) loadSounds() {
-	for name, dst := range map[string]**core.Sound{"coin": &g.hitSound, "hit": &g.missSound} {
+	for name, dst := range map[string]**sound.Effect{"coin": &g.hitSound, "hit": &g.missSound} {
 		src, err := placeholder.Sound(name)
 		if err != nil {
 			continue
 		}
-		audio.LoadSound(g.cx, src, func(s *core.Sound, err error) {
+		audio.LoadSound(g.cx, src, func(s *audio.Sound, err error) {
 			if err == nil {
-				*dst = s
+				*dst = g.mixer.Effect(s, "sfx", 2)
 			}
 		})
 	}
 }
 
-func (g *leagueGame) play(s *core.Sound, volume float32) {
+func (g *leagueGame) play(s *sound.Effect, volume float32) {
 	if s != nil {
-		s.Play(core.SoundVoice{Volume: volume, Rate: 1})
+		s.Play(audio.Voice{Volume: volume, Rate: 1})
 	}
 }
 
@@ -222,8 +249,19 @@ func (g *leagueGame) persist() {
 	g.saveFailed.Set(g.store.Save(scoresKey, g.saved) != nil)
 }
 
+func (g *leagueGame) setPaused(paused bool) {
+	if g.over.GetUntracked() || g.paused.GetUntracked() == paused {
+		return
+	}
+	g.actions.Reset()
+	g.paused.Set(paused)
+}
+
 // press plays a press: during a round it scores or misses, and once the results have shown for resultsGuard it starts the next round.
 func (g *leagueGame) press() {
+	if g.firstLaunchOpen.GetUntracked() || g.settingsOpen.GetUntracked() || g.paused.GetUntracked() {
+		return
+	}
 	if g.round.Over {
 		if g.overFor >= resultsGuard {
 			g.playAgain()
@@ -236,9 +274,11 @@ func (g *leagueGame) press() {
 	case pressHit:
 		g.flash = flashTime
 		g.play(g.hitSound, 0.4)
+		g.captions.ShowSFX(g.text("caption.hit"), captionTime)
 	case pressMiss:
 		g.flash = flashTime
 		g.play(g.missSound, 0.3)
+		g.captions.ShowSFX(g.text("caption.miss"), captionTime)
 	}
 	g.score.Set(g.round.Score)
 }
@@ -249,16 +289,49 @@ func (g *leagueGame) playAgain() {
 	g.score.Set(0)
 	g.seconds.Set(int(g.cfg.Length / time.Second))
 	g.started.Set(false)
+	g.paused.Set(false)
 	g.newBest.Set(false)
 	g.over.Set(false)
 }
 
 func (g *leagueGame) update(dt time.Duration) {
 	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionPress), g.actions.JustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	if !g.round.Over && g.actions.JustPressed(actionPause) {
+		g.setPaused(!g.paused.GetUntracked())
+		return
+	}
+	if g.paused.GetUntracked() {
+		if g.actions.JustPressed(actionSettings) {
+			g.openSettings()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
 	if g.actions.JustPressed(actionPress) {
 		g.press()
 	}
 	g.flash = max(g.flash-dt, 0)
+	g.captions.Update(dt)
 	if g.round.Over {
 		g.overFor += dt
 		return
@@ -266,6 +339,7 @@ func (g *leagueGame) update(dt time.Duration) {
 	g.round.Step(dt)
 	g.seconds.Set(int((g.round.Remaining() + time.Second - 1) / time.Second))
 	if g.round.Over {
+		g.captions.ShowSFX(g.text("caption.roundEnd"), captionTime)
 		g.finish()
 	}
 }
@@ -350,10 +424,12 @@ func (g *leagueGame) draw(d *core.Drawing, size core.Size) {
 	}
 	d.SetFillColor(core.RGB(colorTrack)).FillRect(left, mid-16, track, 32)
 	zone := core.RGB(colorZone)
-	if g.flash > 0 && r.Last == pressHit {
-		zone = core.RGB(colorHit)
-	} else if g.flash > 0 && r.Last == pressMiss {
-		zone = core.RGB(colorMiss)
+	if g.flash > 0 && !g.assist.ReduceFlashes() {
+		if r.Last == pressHit {
+			zone = core.RGB(colorHit)
+		} else if r.Last == pressMiss {
+			zone = core.RGB(colorMiss)
+		}
 	}
 	d.SetFillColor(zone).FillRect(left+float32(r.ZoneCenter-r.ZoneWidth/2)*track, mid-16, float32(r.ZoneWidth)*track, 32)
 	d.SetFillColor(core.RGB(colorMarker)).FillRect(left+float32(r.Marker)*track-3, mid-28, 6, 56)

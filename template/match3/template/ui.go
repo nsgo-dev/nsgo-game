@@ -50,11 +50,16 @@ func (g *gemGame) view() core.Node {
 			Then: func(*core.Scope) core.Node { return g.dialogView(d) },
 		})
 	}
-	children = append(children, gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
-		View:     g.creditsView.Get,
-		OnChange: g.creditsView.Set,
-		Credits:  g.appCredits(),
-	}))
+	children = append(children,
+		g.captionsView(g.cx),
+		g.settingsView(),
+		gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
+			View:     g.creditsView.Get,
+			OnChange: g.creditsView.Set,
+			Credits:  g.appCredits(),
+		}),
+		core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
+	)
 	return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Background: colorBackground}, Children: children}
 }
 
@@ -90,7 +95,7 @@ func livesText(m metaState) string {
 	return fmt.Sprintf("♥ %d  +1 in %s", m.Lives, clock(m.NextLife))
 }
 
-// walletView is the row of lives and coins above the map.
+// walletView is the row of lives and coins above the map, with the Settings button.
 func (g *gemGame) walletView() core.Node {
 	return core.View{
 		Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter, Gap: 12},
@@ -100,6 +105,7 @@ func (g *gemGame) walletView() core.Node {
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 				Children: []core.Node{
 					core.Text{TestID: "coins", ContentFunc: func() string { return fmt.Sprintf("● %d", g.meta.Get().Coins) }, Label: "Coins", Style: core.Style{Color: colorStar, FontSize: 17, FontWeight: core.FontWeightSemibold}},
+					g.button("title-settings", "Settings", false, nil, nil, g.openSettings),
 					base.Button{
 						TestID:   "open-about",
 						Label:    "About",
@@ -448,6 +454,7 @@ func (g *gemGame) menu() []menuItem {
 	case dialogPause:
 		return []menuItem{
 			{id: "resume", primary: true, label: func() string { return "Resume" }, enabled: always, press: func() { g.dialog.Set(dialogNone) }},
+			{id: "pause-settings", label: func() string { return "Settings" }, enabled: always, press: g.openSettings},
 			{id: "give-up", label: func() string { return "Give up" }, enabled: always, press: g.giveUp},
 		}
 	case dialogOffer:

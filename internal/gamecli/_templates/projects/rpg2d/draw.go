@@ -117,13 +117,13 @@ func (g *Game) drawBattle(d *core.Drawing) {
 	size := float32(96)
 	d.Save()
 	d.SetImageSmoothing(false)
-	if b.hit > 0 {
+	if b.hit > 0 && (g.reduceFlashes == nil || !g.reduceFlashes()) {
 		d.SetAlpha(0.4)
 	}
 	g.drawFrame(d, b.foe.kind.Art, (w-size)/2, 24, size, false)
 	d.Restore()
 	drawBar(d, (w-160)/2, 128, 160, b.hp(), b.foe.kind.HP, core.RGB(0xe85d5d))
-	if b.hurt > 0 {
+	if b.hurt > 0 && (g.reduceFlashes == nil || !g.reduceFlashes()) {
 		d.SetFillColor(core.RGBA(0xe85d5d, 0.25)).FillRect(0, 0, w, h)
 	}
 }

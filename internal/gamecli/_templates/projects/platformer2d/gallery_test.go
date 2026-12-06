@@ -21,10 +21,14 @@ func TestGalleryCover(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return newRoot(cx, func(pg *platformerGame) { g = pg })
 	}, nsgotest.Size(core.Points(size.Width), core.Points(size.Height)), nsgotest.Idiom(core.IdiomDesktop))
-	app.Advance(3 * frame)
+	app.Advance(frame)
 	if g == nil {
 		t.Fatal("the game did not start")
 	}
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+	}
+	app.Advance(3 * frame)
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		Step: func(step int, dt time.Duration, _ replay.ActionSource) error {
 			app.Advance(dt)

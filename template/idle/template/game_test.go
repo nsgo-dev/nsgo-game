@@ -21,14 +21,25 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 // frame is one fixed step of the game loop.
 const frame = time.Second / 60
 
-// startGame starts the game headless and returns it with its state.
-func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *hearthGame) {
+// launchGame starts the game as a player opens it, before dismissing the first-launch prompt.
+func launchGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *hearthGame) {
 	t.Helper()
 	var g *hearthGame
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return rootWith(cx, func(game *hearthGame) { g = game })
 	}, opts...)
 	app.Advance(2 * frame)
+	return app, g
+}
+
+// startGame starts the game headless, dismisses the first-launch prompt, and returns it with its state.
+func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *hearthGame) {
+	t.Helper()
+	app, g := launchGame(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * frame)
+	}
 	return app, g
 }
 

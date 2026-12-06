@@ -34,11 +34,15 @@ func (g *sparkGame) view() core.Node {
 				Then: func(*core.Scope) core.Node { return g.playView() },
 				Else: func(*core.Scope) core.Node { return g.levelsView() },
 			},
+			g.captionsView(g.cx),
+			g.pauseMenu(),
+			g.settingsView(),
 			gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
 				View:     g.creditsView.Get,
 				OnChange: g.creditsView.Set,
 				Credits:  g.appCredits(),
 			}),
+			core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
 		},
 	}
 }
@@ -74,13 +78,46 @@ func (g *sparkGame) levelsView() core.Node {
 				Role:    core.RoleHeader,
 				Style:   core.Style{Color: colorText, FontSize: 32, FontWeight: core.FontWeightBold, Margin: core.Edges{Bottom: 12}},
 			},
-		}, rows...), base.Button{
-			TestID:   "open-about",
-			Label:    "About",
-			OnPress:  func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
-			Style:    core.Style{Background: colorButton, CornerRadius: 10, Padding: core.Symmetric(8, 16), Margin: core.Edges{Top: 8}},
-			Children: []core.Node{core.Text{Content: "About", Style: core.Style{Color: colorText, FontSize: 14, FontWeight: core.FontWeightSemibold}}},
+		}, rows...), core.View{
+			Style: core.Style{Direction: core.Row, Gap: 10, Margin: core.Edges{Top: 8}},
+			Children: []core.Node{
+				buttonWithID("title-settings", "Settings", false, nil, g.openSettings),
+				buttonWithID("open-about", "About", false, nil, func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
+			},
 		}),
+	}
+}
+
+func buttonWithID(id, label string, primary bool, disabled func() bool, onPress func()) base.Button {
+	b := button(label, primary, disabled, onPress)
+	b.TestID = id
+	return b
+}
+
+func (g *sparkGame) pauseMenu() core.Node {
+	return core.Show{
+		When: g.paused.Get,
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				TestID: "pause-menu",
+				Style: core.Style{
+					Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
+					AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: core.RGBA(0x0b1020, 0.78),
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Background: colorPanel, CornerRadius: 14, Padding: core.All(24), Gap: 12, AlignItems: core.AlignCenter},
+						Children: []core.Node{
+							core.Text{Content: "Paused", Style: core.Style{Color: colorText, FontSize: 24, FontWeight: core.FontWeightBold}},
+							buttonWithID("resume-button", "Resume", true, nil, func() { g.setPaused(false) }),
+							buttonWithID("pause-settings", "Settings", false, nil, g.openSettings),
+							buttonWithID("pause-restart", "Restart", false, nil, func() { g.setPaused(false); g.restart() }),
+							buttonWithID("pause-levels", "Levels", false, nil, func() { g.setPaused(false); g.showLevels() }),
+						},
+					},
+				},
+			}
+		},
 	}
 }
 
@@ -251,6 +288,7 @@ func (g *sparkGame) controlsView() core.Node {
 			button("Undo", false, func() bool { return !g.hud.Get().CanUndo }, g.undo),
 			button("Redo", false, func() bool { return !g.hud.Get().CanRedo }, g.redo),
 			button("Restart", false, nil, g.restart),
+			buttonWithID("pause-button", "Pause", false, nil, func() { g.setPaused(true) }),
 			button("Levels", false, nil, g.showLevels),
 		},
 	}

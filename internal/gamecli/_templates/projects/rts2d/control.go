@@ -26,6 +26,7 @@ const (
 	actSelectWorkers = "select_workers"
 	actDeselect      = "deselect"
 	actPause         = "pause"
+	actSettings      = "settings"
 	actModAssign     = "mod_assign"
 	actModAdd        = "mod_add"
 	// actGroup is the prefix of the ten control group actions, group_0 to group_9.
@@ -80,7 +81,9 @@ type skirmish struct {
 	focusGroup int
 
 	// changed, when set, hears that the HUD's numbers may have changed.
-	changed func()
+	changed       func()
+	onCaption     func(string)
+	reduceFlashes func() bool
 }
 
 // newSkirmish starts a skirmish from data with the player's input bound from game.yaml.
@@ -250,9 +253,19 @@ func (g *skirmish) togglePause() {
 	g.notify()
 }
 
-func (g *skirmish) trainWorker() { g.w.train(player, g.w.r.worker()); g.notify() }
+func (g *skirmish) trainWorker() {
+	if g.w.train(player, g.w.r.worker()) && g.onCaption != nil {
+		g.onCaption("Training worker")
+	}
+	g.notify()
+}
 
-func (g *skirmish) train(unit string) { g.w.train(player, g.w.r.unit(unit)); g.notify() }
+func (g *skirmish) train(unit string) {
+	if g.w.train(player, g.w.r.unit(unit)) && g.onCaption != nil {
+		g.onCaption("Training " + unit)
+	}
+	g.notify()
+}
 
 // buildBarracks enters 2x2 barracks placement mode with a ghost positioned at the first free build pad or open ground near headquarters.
 func (g *skirmish) buildBarracks() {
@@ -279,6 +292,9 @@ func (g *skirmish) confirmBuild() bool {
 	}
 	if !g.w.buildBarracksChange(player, change) {
 		return false
+	}
+	if g.onCaption != nil {
+		g.onCaption("Building barracks")
 	}
 	g.ghost = nil
 	g.notify()

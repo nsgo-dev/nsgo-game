@@ -25,15 +25,27 @@ func startGame(t *testing.T) (*nsgotest.App, *rootSkirmish) {
 	return startGameAt(t, 1)
 }
 
-// startGameAt starts Root as startGame does with the game loop running speed times as fast, so a whole skirmish plays in fewer display frames; every step still reads the input as it does at speed 1.
-func startGameAt(t *testing.T, speed float64) (*nsgotest.App, *rootSkirmish) {
+// launchGame starts Root as a player opens it, before dismissing the first-launch prompt.
+func launchGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *rootSkirmish) {
 	t.Helper()
 	var g *rootSkirmish
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return rootWith(cx, func(s *rootSkirmish) { g = s })
-	}, nsgotest.Size(960, 640))
+	}, append([]nsgotest.Option{nsgotest.Size(960, 640)}, opts...)...)
 	if g == nil {
 		t.Fatal("Root did not start a skirmish")
+	}
+	app.Advance(2 * step)
+	return app, g
+}
+
+// startGameAt starts Root as startGame does with the game loop running speed times as fast, dismisses the first-launch prompt, and returns the app and its skirmish.
+func startGameAt(t *testing.T, speed float64) (*nsgotest.App, *rootSkirmish) {
+	t.Helper()
+	app, g := launchGame(t)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * step)
 	}
 	g.loop.TimeScale = speed
 	g.loop.MaxSteps = int(speed) + 1

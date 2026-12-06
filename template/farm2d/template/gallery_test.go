@@ -25,6 +25,10 @@ func TestGalleryCover(t *testing.T) {
 		return a.node()
 	}, nsgotest.Size(core.Points(size.Width), core.Points(size.Height)), nsgotest.Idiom(core.IdiomDesktop))
 	testApp.Advance(3 * time.Second / 60)
+	if testApp.Exists("id:first-launch-continue") {
+		testApp.Press("id:first-launch-continue")
+		testApp.Advance(2 * time.Second / 60)
+	}
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		Step: func(step int, dt time.Duration, _ replay.ActionSource) error {
 			switch step {

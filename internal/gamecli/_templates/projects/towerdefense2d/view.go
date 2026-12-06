@@ -48,17 +48,24 @@ func (g *Game) view(cx *core.Scope) core.Node {
 						},
 					},
 					core.Show{
+						When: func() bool { h := g.hud.Get(); return h.Paused && h.Outcome == Playing },
+						Then: func(*core.Scope) core.Node { return g.pauseBanner() },
+					},
+					core.Show{
 						When: func() bool { return g.hud.Get().Outcome != Playing },
 						Then: func(*core.Scope) core.Node { return g.banner() },
 					},
 				},
 			},
 			g.toolbar(),
+			g.captionsView(cx),
+			g.settingsView(),
 			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
 				View:     g.creditsView.Get,
 				OnChange: g.creditsView.Set,
 				Credits:  g.appCredits(),
 			}),
+			core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
 		},
 	}
 }
@@ -158,6 +165,11 @@ func (g *Game) toolbar() core.Node {
 			disabled: func() bool { return hud().Outcome != Playing },
 		}),
 		button(buttonSpec{
+			id:    "title-settings",
+			label: func() string { return "Settings" },
+			press: g.act(g.openSettings),
+		}),
+		button(buttonSpec{
 			id:    "open-about",
 			label: func() string { return "About" },
 			press: func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
@@ -174,6 +186,34 @@ func (g *Game) toolbar() core.Node {
 			Background:     colorPanel,
 		},
 		Children: buttons,
+	}
+}
+
+// pauseBanner covers the battlefield while the game is paused, leaving the toolbar live.
+func (g *Game) pauseBanner() core.Node {
+	return core.View{
+		TestID: "pause-menu",
+		Style: core.Style{
+			Position:       core.Absolute,
+			Top:            core.Pt(0),
+			Right:          core.Pt(0),
+			Bottom:         core.Pt(0),
+			Left:           core.Pt(0),
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyCenter,
+			Gap:            12,
+			Background:     core.RGBA(0x020617, 0.55),
+		},
+		Children: []core.Node{
+			label("pause-title", func() string { return "Game paused" }, colorText, 26),
+			core.View{
+				Style: core.Style{Direction: core.Row, Gap: 10},
+				Children: []core.Node{
+					button(buttonSpec{id: "resume", label: func() string { return "Resume" }, press: g.act(g.TogglePause), primary: true}),
+					button(buttonSpec{id: "pause-settings", label: func() string { return "Settings" }, press: g.act(g.openSettings)}),
+				},
+			},
+		},
 	}
 }
 

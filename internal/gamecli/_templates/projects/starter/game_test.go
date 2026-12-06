@@ -11,8 +11,31 @@ import (
 // TestMain gives the platform the main thread under nsgo test -target.
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
+const step = time.Second / 60
+
+func launch(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *starterGame) {
+	t.Helper()
+	var g *starterGame
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return root(cx, func(sg *starterGame) { g = sg })
+	}, opts...)
+	if g == nil {
+		t.Fatal("the game did not start")
+	}
+	return app, g
+}
+
+func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *starterGame) {
+	t.Helper()
+	app, g := launch(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+	}
+	return app, g
+}
+
 func TestGameAdvancesAndDrawsSprite(t *testing.T) {
-	app := nsgotest.Start(t, Root)
+	app, _ := startGame(t)
 	app.Find("text:Score: 0")
 
 	firstView := app.Find("game-canvas")
@@ -34,7 +57,7 @@ func TestGameAdvancesAndDrawsSprite(t *testing.T) {
 }
 
 func TestTapScoresAndResetClearsScore(t *testing.T) {
-	app := nsgotest.Start(t, Root)
+	app, _ := startGame(t)
 	app.Find("text:Score: 0")
 
 	app.Press("game-canvas")
@@ -48,7 +71,7 @@ func TestTapScoresAndResetClearsScore(t *testing.T) {
 }
 
 func TestDeviceLanguageSelectsChineseStrings(t *testing.T) {
-	app := nsgotest.Start(t, Root, nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
+	app, _ := startGame(t, nsgotest.Environment(core.Environment{Locale: "zh-CN"}))
 	app.Find("text:得分：0")
 	app.Find("text:点击任意位置反向")
 	app.Find("role:button 重置")

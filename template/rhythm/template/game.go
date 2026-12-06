@@ -7,12 +7,15 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/placeholder"
 	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/rhythm"
+	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
@@ -21,11 +24,12 @@ import (
 
 // The actions game.yaml binds to keys and controller buttons; the code binds each lane's column of the playfield to touches and the mouse too.
 const (
-	actionUp      = "up"
-	actionDown    = "down"
-	actionConfirm = "confirm"
-	actionBack    = "back"
-	actionPause   = "pause"
+	actionUp       = "up"
+	actionDown     = "down"
+	actionConfirm  = "confirm"
+	actionBack     = "back"
+	actionPause    = "pause"
+	actionSettings = "settings"
 )
 
 // laneActions are the actions that hit each lane, left to right.
@@ -46,11 +50,11 @@ const (
 	resultGuard = 750 * time.Millisecond
 )
 
-// screen is which of the game's screens shows.
-type screen uint8
+// rhythmScreen is which of the game's screens shows.
+type rhythmScreen uint8
 
 const (
-	screenMenu screen = iota
+	screenMenu rhythmScreen = iota
 	screenPlay
 	screenResult
 	screenCalibrate
@@ -142,19 +146,29 @@ type rhythmGame struct {
 	// resultAt is when the result showed, which resultGuard counts from.
 	resultAt time.Time
 
-	screen         *core.Signal[screen]
-	cursor         *core.Signal[int]
-	paused         *core.Signal[bool]
-	hud            *core.Signal[hudState]
-	result         *core.Signal[resultState]
-	frame          *core.Signal[uint64]
-	saved          *core.Signal[int]
-	saveNotice     *core.Signal[saveNotice]
-	clickReady     *core.Signal[bool]
-	quality        *quality.Selector
-	canvasScale    *core.Signal[float32]
-	canvasSampling *core.Signal[core.ImageSampling]
-	creditsView    *core.Signal[gameui.CreditsOverlayView]
+	screen          *core.Signal[rhythmScreen]
+	cursor          *core.Signal[int]
+	paused          *core.Signal[bool]
+	hud             *core.Signal[hudState]
+	result          *core.Signal[resultState]
+	frame           *core.Signal[uint64]
+	saved           *core.Signal[int]
+	saveNotice      *core.Signal[saveNotice]
+	clickReady      *core.Signal[bool]
+	quality         *quality.Selector
+	canvasScale     *core.Signal[float32]
+	canvasSampling  *core.Signal[core.ImageSampling]
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
+	loop            *game.Loop
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 func (g *rhythmGame) appCredits() gameui.Credits {
@@ -258,12 +272,14 @@ func newRhythmGame(cx *core.Scope) *rhythmGame {
 		OnLeave: func(bool) { g.pause() },
 		Update:  g.update,
 		FrameTime: func(dt time.Duration) {
-			if g.screen.GetUntracked() == screenPlay && !g.paused.GetUntracked() {
+			if g.screen.GetUntracked() == screenPlay && !g.paused.GetUntracked() && !g.firstLaunchOpen.GetUntracked() && !g.settingsOpen.GetUntracked() {
 				g.quality.Observe(dt)
 			}
 		},
 		Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) },
 	}
+	g.loop = loop
+	g.initSettings(cx)
 	loop.Run(cx)
 	return g
 }
@@ -298,11 +314,36 @@ func (g *rhythmGame) pressTime(lane int, now time.Time) time.Time {
 }
 
 // update is one fixed step: read the input and act on it for the screen showing.
-func (g *rhythmGame) update(time.Duration) {
+func (g *rhythmGame) update(dt time.Duration) {
 	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		g.stamps = [Lanes]time.Time{}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings) && !g.actions.JustPressed(actionBack):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionConfirm), g.actions.JustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		g.stamps = [Lanes]time.Time{}
+		return
+	}
+	g.captions.Update(dt)
 	now := audio.Now(g.cx)
 	switch g.screen.Get() {
 	case screenMenu:
+		if g.actions.JustPressed(actionSettings) {
+			g.openSettings()
+			g.stamps = [Lanes]time.Time{}
+			return
+		}
 		g.menuInput()
 	case screenPlay:
 		g.playStep(now)
@@ -481,6 +522,7 @@ func (g *rhythmGame) hit(lane int, at, now time.Time) {
 	if g.hitFX != nil {
 		g.hitFX.Play(audio.Voice{Volume: hitVolume})
 	}
+	g.captions.ShowSFX("Hit click", captionTime)
 	g.judged(j)
 }
 
@@ -558,10 +600,14 @@ func (g *rhythmGame) resume() {
 	}
 }
 
-// pauseInput acts on the pause menu: the pause action resumes, and confirm picks the highlighted item.
+// pauseInput acts on the pause menu: the pause action resumes, settings opens the settings menu, and confirm picks the highlighted item.
 func (g *rhythmGame) pauseInput() {
 	if g.actions.JustPressed(actionPause) {
 		g.resume()
+		return
+	}
+	if g.actions.JustPressed(actionSettings) {
+		g.openSettings()
 		return
 	}
 	g.moveCursor(pauseItems)

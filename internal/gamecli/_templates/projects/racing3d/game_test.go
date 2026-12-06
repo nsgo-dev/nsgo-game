@@ -13,8 +13,8 @@ import (
 // TestMain gives the platform the main thread under nsgo test -target.
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
-// startGame starts the app at the window size game.yaml sets, with opts, and returns it with its game. The playthroughs pass nsgotest.NoGPU: nsgotest draws a GPU view with a software rasterizer that runs the shaders a pixel at a time, far too slow for minutes of racing, so TestRaceViewDraws checks the drawing on its own at a small size.
-func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *racingGame) {
+// launchGame starts the app at the window size game.yaml sets, with opts, leaving any first-launch prompt open.
+func launchGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *racingGame) {
 	t.Helper()
 	var g *racingGame
 	opts = append([]nsgotest.Option{nsgotest.Size(core.Points(Project.Window.Width), core.Points(Project.Window.Height))}, opts...)
@@ -23,6 +23,17 @@ func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *racingGam
 	}, opts...)
 	if g == nil {
 		t.Fatal("the game did not start")
+	}
+	return app, g
+}
+
+// startGame starts the app at the window size game.yaml sets, dismisses the first-launch accessibility prompt, and returns it with its game. The playthroughs pass nsgotest.NoGPU: nsgotest draws a GPU view with a software rasterizer that runs the shaders a pixel at a time, far too slow for minutes of racing, so TestRaceViewDraws checks the drawing on its own at a small size.
+func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *racingGame) {
+	t.Helper()
+	app, g := launchGame(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(stepDur)
 	}
 	return app, g
 }

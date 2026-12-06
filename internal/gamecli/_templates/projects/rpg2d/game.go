@@ -213,6 +213,10 @@ type Game struct {
 	messageLeft time.Duration
 	// rev changes whenever what the menus show changes, for the UI to rebuild them.
 	rev uint64
+
+	onSettings    func()
+	onCaption     func(string)
+	reduceFlashes func() bool
 }
 
 // newGame returns a game on its title screen with a new playthrough ready behind it.
@@ -336,6 +340,7 @@ func (g *Game) arrive() {
 		}
 		g.taken[it.ID] = true
 		g.say("Found " + amount(def.Name, it.Quantity()) + ".")
+		g.emitCaption("Item found")
 		g.quests.Handle(quest.Collected{Item: it.Item, Amount: it.Quantity()}.Event())
 	}
 	for _, e := range g.level.Exits {
@@ -875,15 +880,25 @@ func (g *Game) runBattleTurn(partyAction battle.Action) {
 		switch ev.Kind {
 		case battle.Damaged:
 			if ev.Target.Side == battle.TroopSide {
-				b.hit = flashTime
-				b.say(fmt.Sprintf("You hit %s for %d.", b.foe.kind.Name, ev.Amount))
+				if g.reduceFlashes == nil || !g.reduceFlashes() {
+					b.hit = flashTime
+				}
+				line := fmt.Sprintf("You hit %s for %d.", b.foe.kind.Name, ev.Amount)
+				b.say(line)
+				g.emitCaption(line)
 			} else if ev.Target.Side == battle.PartySide {
-				b.hurt = flashTime
-				b.say(fmt.Sprintf("%s hits you for %d.", b.foe.kind.Name, ev.Amount))
+				if g.reduceFlashes == nil || !g.reduceFlashes() {
+					b.hurt = flashTime
+				}
+				line := fmt.Sprintf("%s hits you for %d.", b.foe.kind.Name, ev.Amount)
+				b.say(line)
+				g.emitCaption(line)
 			}
 		case battle.Healed:
 			if ev.Target.Side == battle.PartySide {
-				b.say(fmt.Sprintf("You drink a potion and recover %d HP.", ev.Amount))
+				line := fmt.Sprintf("You drink a potion and recover %d HP.", ev.Amount)
+				b.say(line)
+				g.emitCaption(line)
 			}
 		case battle.Won:
 			g.defeated[b.foe.ID] = true
@@ -930,6 +945,12 @@ func (g *Game) flee() {
 // say shows a message over the game for a while.
 func (g *Game) say(text string) {
 	g.message, g.messageLeft = text, messageTime
+}
+
+func (g *Game) emitCaption(text string) {
+	if text != "" && g.onCaption != nil {
+		g.onCaption(text)
+	}
 }
 
 // amount names n of an item: "a Potion", "an Iron Sword" or "3 Coin".

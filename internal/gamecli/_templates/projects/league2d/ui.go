@@ -14,25 +14,59 @@ import (
 // hud is the score, the best and the time left above the track, and the hint below it until the first press.
 func (g *leagueGame) hud() core.Node {
 	label := core.Style{Color: core.RGB(colorMuted), FontSize: 13}
-	return core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea)}, Children: []core.Node{
-		core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter}, Children: []core.Node{
-			core.View{PointerEvents: core.PointerEventsNone, Children: []core.Node{
-				core.Text{TestID: "score", ContentFunc: func() string { return g.text("hud.score", l10n.Param("score", g.score.Get())) }, Style: core.Style{Color: core.RGB(colorText), FontSize: 20, FontWeight: core.FontWeightBold}},
-				core.Text{TestID: "best", ContentFunc: func() string { return g.text("hud.best", l10n.Param("best", g.best.Get())) }, Style: label},
-			}},
-			core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10}, Children: []core.Node{
-				core.Text{TestID: "time", ContentFunc: func() string { return g.text("hud.time", l10n.Param("seconds", g.seconds.Get())) }, Style: core.Style{Color: core.RGB(colorClock), FontSize: 20, FontWeight: core.FontWeightBold}},
-				base.Button{TestID: "open-about", Label: "About", OnPress: func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) }, Style: core.Style{Background: core.RGB(0x334155), CornerRadius: 8, Padding: core.Symmetric(6, 12)}, Children: []core.Node{
-					core.Text{Content: "About", Style: core.Style{Color: core.RGB(colorText), FontSize: 13, FontWeight: core.FontWeightBold}},
+	smallBtn := func(id, key string, onPress func()) core.Node {
+		return base.Button{
+			TestID:    id,
+			LabelFunc: func() string { return g.text(key) },
+			OnPress:   func(core.PressEvent) { onPress() },
+			Style:     core.Style{Background: core.RGB(colorPanel), CornerRadius: 8, Padding: core.Symmetric(6, 10)},
+			Children: []core.Node{
+				core.Text{ContentFunc: func() string { return g.text(key) }, Style: core.Style{Color: core.RGB(colorText), FontSize: 12, FontWeight: core.FontWeightBold}},
+			},
+		}
+	}
+	return core.Show{
+		When: func() bool { return !g.firstLaunchOpen.Get() },
+		Then: func(*core.Scope) core.Node {
+			return core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea)}, Children: []core.Node{
+				core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter}, Children: []core.Node{
+					core.View{PointerEvents: core.PointerEventsNone, Children: []core.Node{
+						core.Text{TestID: "score", ContentFunc: func() string { return g.text("hud.score", l10n.Param("score", g.score.Get())) }, Style: core.Style{Color: core.RGB(colorText), FontSize: 20, FontWeight: core.FontWeightBold}},
+						core.Text{TestID: "best", ContentFunc: func() string { return g.text("hud.best", l10n.Param("best", g.best.Get())) }, Style: label},
+					}},
+					core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
+						core.Text{TestID: "time", ContentFunc: func() string { return g.text("hud.time", l10n.Param("seconds", g.seconds.Get())) }, Style: core.Style{Color: core.RGB(colorClock), FontSize: 20, FontWeight: core.FontWeightBold}},
+						smallBtn("pause-button", "hud.pause", func() { g.setPaused(true) }),
+						smallBtn("title-settings", "hud.settings", g.openSettings),
+						base.Button{TestID: "open-about", Label: "About", OnPress: func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) }, Style: core.Style{Background: core.RGB(colorPanel), CornerRadius: 8, Padding: core.Symmetric(6, 10)}, Children: []core.Node{
+							core.Text{Content: "About", Style: core.Style{Color: core.RGB(colorText), FontSize: 12, FontWeight: core.FontWeightBold}},
+						}},
+					}},
 				}},
-			}},
-		}},
-		core.Show{When: func() bool { return !g.started.Get() && !g.over.Get() }, Then: func(*core.Scope) core.Node {
-			return core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{Position: core.Absolute, Left: core.Pt(16), Right: core.Pt(16), Bottom: core.Pct(22), AlignItems: core.AlignCenter}, Children: []core.Node{
-				core.Text{TestID: "hint", Content: g.text("hud.hint"), Style: core.Style{Color: core.RGB(colorMuted), FontSize: 15, TextAlign: core.TextAlignCenter}},
+				core.Show{When: func() bool { return !g.started.Get() && !g.over.Get() }, Then: func(*core.Scope) core.Node {
+					return core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{Position: core.Absolute, Left: core.Pt(16), Right: core.Pt(16), Bottom: core.Pct(22), AlignItems: core.AlignCenter}, Children: []core.Node{
+						core.Text{TestID: "hint", ContentFunc: func() string { return g.text("hud.hint") }, Style: core.Style{Color: core.RGB(colorMuted), FontSize: 15, TextAlign: core.TextAlignCenter}},
+					}}
+				}},
 			}}
-		}},
-	}}
+		},
+	}
+}
+
+func (g *leagueGame) pauseMenu() core.Node {
+	return core.Show{
+		When: g.paused.Get,
+		Then: func(*core.Scope) core.Node {
+			return core.View{TestID: "pause-menu", Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0), Background: core.RGBA(firstFrameBackground, .8), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, Children: []core.Node{
+				core.View{Style: core.Style{Background: core.RGB(colorPanel), CornerRadius: 14, Padding: core.All(24), Gap: 12, AlignItems: core.AlignCenter}, Children: []core.Node{
+					core.Text{ContentFunc: func() string { return g.text("pause.title") }, Style: core.Style{Color: core.RGB(colorText), FontSize: 24, FontWeight: core.FontWeightBold}},
+					button("resume-button", g.text("pause.resume"), 0x2563eb, func() { g.setPaused(false) }),
+					button("pause-settings", g.text("hud.settings"), 0x334155, g.openSettings),
+					button("pause-restart", g.text("results.playAgain"), 0x334155, g.playAgain),
+				}},
+			}}
+		},
+	}
 }
 
 // results is the screen after a round: its score and the best, then the global and weekly boards side by side, then Play again.

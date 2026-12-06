@@ -5,6 +5,30 @@ appVersion: 0.1.0
 window:
   width: 480
   height: 640
+input:
+  actions:
+    - name: tap
+      bindings:
+        - kind: key
+          key: space
+        - kind: key
+          key: enter
+        - kind: gamepadButton
+          button: south
+    - name: pause
+      bindings:
+        - kind: key
+          key: escape
+        - kind: key
+          key: p
+        - kind: gamepadButton
+          button: start
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
 export:
   output: dist
   presets:

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/assets"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
@@ -89,6 +90,7 @@ type hudState struct {
 
 // app connects a Game to the window: it runs the fixed-step loop, reads the input map into intents, switches scenes and builds the native HUD and menus.
 type app struct {
+	cx         *core.Scope
 	g          *Game
 	actions    *input.Actions
 	touch      *input.TouchControls
@@ -97,6 +99,7 @@ type app struct {
 	fieldGroup *assets.Group
 	scenes     *scene.Manager
 	env        *core.Env
+	loop       *game.Loop
 	// size is the stage's size in the window.
 	size core.Size
 	// prev is the direction read last step; tap is a press on the stage waiting for the next step.
@@ -119,6 +122,16 @@ type app struct {
 	creditsView    *core.Signal[gameui.CreditsOverlayView]
 	credits        core.Node
 	quit           core.Node
+
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 // newApp binds game.yaml's input map, starts the scenes on the title and runs the game loop under cx.
@@ -137,6 +150,7 @@ func newApp(cx *core.Scope, g *Game) *app {
 	assetsMgr := assets.NewManager(cx, assets.WithFS(sceneFS))
 	fieldGroup := assetsMgr.Group("field").AddScene("town", "scenes/town.scene.yaml", nil)
 	a := &app{
+		cx:             cx,
 		g:              g,
 		actions:        input.NewActions(),
 		touch:          touch,
@@ -218,6 +232,8 @@ func newApp(cx *core.Scope, g *Game) *app {
 		OnChange: a.creditsView.Set,
 		Credits:  a.appCredits(),
 	})
+	a.loop = loop
+	a.initSettings(cx)
 	loop.Run(cx)
 	return a
 }
@@ -235,6 +251,28 @@ func (a *app) appCredits() gameui.Credits {
 func (a *app) update(dt time.Duration) {
 	a.steps++
 	a.actions.Step()
+	if a.settingsOpen.GetUntracked() {
+		if a.settingsMenu.StepGamepad(a.actions.Gamepads()) {
+			a.bumpSettings()
+		}
+		return
+	}
+	if a.firstLaunchOpen.GetUntracked() {
+		switch {
+		case a.actions.JustPressed(actionSettings):
+			if a.completeFirstLaunch() {
+				a.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case a.actions.JustPressed(actionConfirm), a.actions.JustPressed(actionMenu):
+			a.completeFirstLaunch()
+		}
+		return
+	}
+	if a.actions.JustPressed(actionSettings) {
+		a.openSettings()
+		return
+	}
+	a.captions.Update(dt)
 	a.touch.Update(dt)
 	in := readIntent(a.actions, a.prev)
 	a.prev = in.dir
@@ -388,8 +426,11 @@ func (a *app) node() core.Node {
 				When: func() bool { return a.notice.Get().kind != noticeNone },
 				Then: a.noticeNode,
 			},
-			a.quit,
+			a.captionsView(a.cx),
+			a.settingsView(),
 			a.credits,
+			core.Show{When: a.firstLaunchOpen.Get, Then: a.firstLaunch.View},
+			a.quit,
 		},
 	}
 }

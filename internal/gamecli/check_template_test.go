@@ -66,7 +66,7 @@ func TestCheckWarnsAboutTemplateResidueWithoutFailing(t *testing.T) {
 	nameLine, _ := loaderr.FindField(b, "name")
 	ruleAndDataFiles := []string{
 		"board.yaml", "game.go", "hud.go", "notice.go", "project.go", "render.go", "rules.go",
-		"rules.yaml", "save.go", "store/capture.yaml", "strings/en.yaml", "strings/zh.yaml", "table.go",
+		"rules.yaml", "save.go", "settings.go", "store/capture.yaml", "strings/en.yaml", "strings/zh.yaml", "table.go",
 	}
 	want := []string{
 		gameYAML + ":" + strconv.Itoa(originLine) + ": warning: " + strconv.Itoa(len(ruleAndDataFiles)) + ` rule and data files still equal template "cards2d": ` + strings.Join(ruleAndDataFiles, ", ") + "; change them, or add rules or data to origin.keep for a deliberate copy",

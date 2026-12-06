@@ -10,10 +10,17 @@ strings:
   board.retry: Retry
   board.weekly: This week
   board.you: You
+  caption.hit: Zone hit chime
+  caption.miss: Zone miss thud
+  caption.roundEnd: Round complete
   hud.best: Best {best}
   hud.hint: Press when the marker is in the green zone
+  hud.pause: Pause
   hud.score: Score {score}
+  hud.settings: Settings
   hud.time: '{seconds}s'
+  pause.resume: Resume
+  pause.title: Paused
   results.newBest: New best!
   results.playAgain: Play again
   results.title: Time!

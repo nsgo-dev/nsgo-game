@@ -16,6 +16,7 @@ strings:
   found.double_jump: 'Updraft Feather: jump again in the air'
   hud.health: Health {count}/{max}
   hud.pause: Map
+  hud.settings: Settings
   hud.sparks: Sparks {count}/{total}
   notice.loadFailed: The save could not be read, so a new game started
   notice.map: Map found
@@ -27,4 +28,5 @@ strings:
   pause.newGame: New game
   pause.noAbilities: No abilities yet
   pause.resume: Resume
+  pause.settings: Settings
   pause.title: Map

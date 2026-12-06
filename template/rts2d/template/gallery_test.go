@@ -26,6 +26,10 @@ func TestGalleryCover(t *testing.T) {
 	if g == nil {
 		t.Fatal("Root did not start a skirmish")
 	}
+	app.Advance(step)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+	}
 	app.Advance(3 * step)
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		Step: func(step int, dt time.Duration, _ replay.ActionSource) error {

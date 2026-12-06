@@ -8,6 +8,9 @@ import (
 
 func TestCreditsAndAboutScreens(t *testing.T) {
 	app := nsgotest.Start(t, Root)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+	}
 
 	app.Press("pause")
 	app.Press("open-about")

@@ -10,10 +10,17 @@ strings:
   board.retry: 重试
   board.weekly: 本周
   board.you: 你
+  caption.hit: 命中提示音
+  caption.miss: 失误提示音
+  caption.roundEnd: 本局结束
   hud.best: 最高 {best}
   hud.hint: 标记进入绿色区域时按下
+  hud.pause: 暂停
   hud.score: 得分 {score}
+  hud.settings: 设置
   hud.time: '{seconds} 秒'
+  pause.resume: 继续
+  pause.title: 已暂停
   results.newBest: 新纪录！
   results.playAgain: 再来一局
   results.title: 时间到！

@@ -214,6 +214,11 @@ func TestFieldSwitchLoadsSceneWithLoadingScreen(t *testing.T) {
 		return a.node()
 	})
 
+	if testApp.Exists("id:first-launch-continue") {
+		testApp.Press("id:first-launch-continue")
+		testApp.Advance(time.Second / 30)
+	}
+
 	// Pick "New game" on the title menu to move into modeField.
 	testApp.Press("id:menu-new")
 	testApp.Advance(assets.DefaultLoadingShowDelay + 50*time.Millisecond)

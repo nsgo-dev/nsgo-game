@@ -25,6 +25,10 @@ func TestGalleryCover(t *testing.T) {
 		}
 		return a.node()
 	}, nsgotest.Size(core.Points(size.Width), core.Points(size.Height)), nsgotest.Idiom(core.IdiomDesktop))
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(time.Second / 30)
+	}
 	app.Press("id:menu-new")
 	app.Advance(assets.DefaultLoadingShowDelay + time.Second)
 	if a.g.mode != modeField {

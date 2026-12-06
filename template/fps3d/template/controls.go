@@ -8,13 +8,14 @@ import (
 
 // Action and axis names, as game.yaml's input map and controls.touch.yaml declare them.
 const (
-	actionJump    = "jump"
-	actionFire    = "fire"
-	actionReload  = "reload"
-	actionNext    = "next"
-	actionWeapon1 = "weapon1"
-	actionWeapon2 = "weapon2"
-	actionPause   = "pause"
+	actionJump     = "jump"
+	actionFire     = "fire"
+	actionReload   = "reload"
+	actionNext     = "next"
+	actionWeapon1  = "weapon1"
+	actionWeapon2  = "weapon2"
+	actionPause    = "pause"
+	actionSettings = "settings"
 
 	axisMoveX = "moveX"
 	axisMoveY = "moveY"

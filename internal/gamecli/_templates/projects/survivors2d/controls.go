@@ -10,8 +10,10 @@ const (
 	actionDown    = "down"
 	actionPause   = "pause"
 	actionConfirm = "confirm"
-	axisMoveX     = "moveX"
-	axisMoveY     = "moveY"
+	// actionSettings opens the settings from the title and pause screens.
+	actionSettings = "settings"
+	axisMoveX      = "moveX"
+	axisMoveY      = "moveY"
 )
 
 // choiceActions pick a level-up's first, second and third upgrade directly, from the number keys.

@@ -74,6 +74,20 @@ input:
           key: enter
         - kind: gamepadButton
           button: start
+    - name: pause
+      bindings:
+        - kind: key
+          key: escape
+        - kind: key
+          key: p
+        - kind: gamepadButton
+          button: start
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
   axes:
     - name: moveX
       negative: left

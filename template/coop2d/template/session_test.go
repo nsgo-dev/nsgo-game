@@ -447,6 +447,9 @@ func TestExpiredAndDepartedPlayersFreeTheirSeats(t *testing.T) {
 func TestRoomScreenCreatesARoomAndLeavesIt(t *testing.T) {
 	srv := startServer(t, netConfig)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return roomScreen(cx, Launch{Server: srv.url}) })
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+	}
 	app.Press("create")
 	app.WaitFor("room-code", 5*time.Second)
 	app.WaitFor("text:/\\(you\\): standing/", 5*time.Second)
@@ -458,6 +461,9 @@ func TestRoomScreenCreatesARoomAndLeavesIt(t *testing.T) {
 func TestRoomScreenMovesThePlayerWithTheKeys(t *testing.T) {
 	srv := startServer(t, netConfig)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return roomScreen(cx, Launch{Server: srv.url}) })
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+	}
 	app.Press("create")
 	app.WaitFor("arena", 5*time.Second)
 	app.WaitFor("text:/^Objective \\d+\\/\\d+$/", 5*time.Second)
@@ -484,6 +490,9 @@ func TestRoomScreenMovesThePlayerWithTouch(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return roomScreenWithHook(cx, Launch{Server: srv.url}, func(rc *roomClient) { client = rc })
 	}, nsgotest.Idiom(core.IdiomDesktop))
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+	}
 	app.Press("create")
 	app.WaitFor("room-view", 5*time.Second)
 	code, ok := srv.roomOf()

@@ -13,8 +13,8 @@ import (
 // The size of the test window; the touch tests place fingers in it.
 const testW, testH = 640, 400
 
-// startPlay starts the game in a headless app and returns the app and its play. The gameplay tests run without a GPU: the game steps the same, and the render tests draw it.
-func startPlay(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *play) {
+// launchPlay starts the game as a player opens it, before dismissing the first-launch prompt.
+func launchPlay(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *play) {
 	t.Helper()
 	var p *play
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -24,6 +24,17 @@ func startPlay(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *play) {
 	}, append([]nsgotest.Option{nsgotest.Size(testW, testH), nsgotest.NoGPU()}, opts...)...)
 	if p == nil {
 		t.Fatalf("the game did not load: %s", app.Find("id:load-error").Text)
+	}
+	return app, p
+}
+
+// startPlay starts the game in a headless app, dismisses the first-launch prompt, and returns the app and its play.
+func startPlay(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *play) {
+	t.Helper()
+	app, p := launchPlay(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * step)
 	}
 	return app, p
 }

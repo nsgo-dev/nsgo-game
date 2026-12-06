@@ -19,8 +19,8 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 const frame = time.Second / 60
 
-// startNovel starts the game on a 960 by 540 window and returns it on its title screen.
-func startNovel(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *novel) {
+// launchNovel starts the game as a player opens it, before dismissing the first-launch prompt.
+func launchNovel(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *novel) {
 	t.Helper()
 	var n *novel
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -30,6 +30,17 @@ func startNovel(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *novel) {
 	app.Advance(frame)
 	if n == nil || n.phase.Get() != phaseTitle {
 		t.Fatal("the game did not start on its title screen")
+	}
+	return app, n
+}
+
+// startNovel starts the game on a 960 by 540 window, dismisses the first-launch prompt, and returns it on its title screen.
+func startNovel(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *novel) {
+	t.Helper()
+	app, n := launchNovel(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * frame)
 	}
 	return app, n
 }

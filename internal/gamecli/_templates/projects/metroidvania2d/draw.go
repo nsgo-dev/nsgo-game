@@ -91,7 +91,7 @@ func (p *painter) update(w *world, dt time.Duration) {
 }
 
 // draw draws w on the virtual screen of size; with worldMap it draws the world map over it instead of the minimap.
-func (p *painter) draw(d *core.Drawing, w *world, size core.Size, worldMap bool) {
+func (p *painter) draw(d *core.Drawing, w *world, size core.Size, worldMap, reduceMotion bool) {
 	vw, vh := float32(size.Width), float32(size.Height)
 	cam := &w.camera
 
@@ -107,6 +107,9 @@ func (p *painter) draw(d *core.Drawing, w *world, size core.Size, worldMap bool)
 		p.tiles.Draw(d, cam)
 	}
 	t := float32(w.steps) / 60
+	if reduceMotion {
+		t = 0
+	}
 	tile := w.tile
 	for _, b := range w.barriers {
 		box := w.barrierBox(b.obj)

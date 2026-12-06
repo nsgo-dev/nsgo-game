@@ -21,6 +21,10 @@ func TestGalleryCover(t *testing.T) {
 	const probeHeight = 2000
 	probe := nsgotest.Start(t, Root, nsgotest.Size(core.Points(size.Width), probeHeight))
 	probe.Advance(stepTime)
+	if probe.Exists("id:first-launch-continue") {
+		probe.Press("id:first-launch-continue")
+		probe.Advance(stepTime)
+	}
 	chrome := probeHeight - probe.Find("id:board-canvas").Frame.Size.Height
 
 	var g *marketGame
@@ -29,6 +33,10 @@ func TestGalleryCover(t *testing.T) {
 		return g.view()
 	}, nsgotest.Size(core.Points(size.Width), core.Points(size.Height)+chrome))
 	app.Advance(stepTime)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(stepTime)
+	}
 
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		Step: func(step int, dt time.Duration, _ replay.ActionSource) error {

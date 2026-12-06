@@ -36,15 +36,44 @@ func (g *marketGame) view() core.Node {
 	}
 	children = append(children,
 		g.barView(),
+		g.captionsView(g.cx),
+		g.pauseMenu(),
+		g.settingsView(),
 		gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
 			View:     g.creditsView.Get,
 			OnChange: g.creditsView.Set,
 			Credits:  g.appCredits(),
 		}),
+		core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
 	)
 	return core.View{
 		Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Background: colorBackground, PaddingEnv: core.EnvAll(core.EnvSafeArea)},
 		Children: children,
+	}
+}
+
+func (g *marketGame) pauseMenu() core.Node {
+	return core.Show{
+		When: g.paused.Get,
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				TestID: "pause-menu",
+				Style: core.Style{
+					Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
+					AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: core.RGBA(0x0b1510, 0.78),
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Background: colorPanel, CornerRadius: 14, Padding: core.All(24), Gap: 12, AlignItems: core.AlignCenter},
+						Children: []core.Node{
+							core.Text{Content: "Paused", Style: core.Style{Color: colorText, FontSize: 24, FontWeight: core.FontWeightBold}},
+							g.button("resume-button", "Resume", true, nil, func() { g.setPaused(false) }),
+							g.button("pause-settings", "Settings", false, nil, g.openSettings),
+						},
+					},
+				},
+			}
+		},
 	}
 }
 
@@ -105,9 +134,11 @@ func (g *marketGame) hudView() core.Node {
 				Children: []core.Node{
 					text("energy", colorEnergy, func() string { return energyText(g.hud.Get()) }),
 					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
 							core.Text{TestID: "coins", Label: "Coins", ContentFunc: func() string { return fmt.Sprintf("● %d", g.hud.Get().Coins) }, Style: core.Style{Color: colorCoins, FontSize: 16, FontWeight: core.FontWeightSemibold}},
+							g.button("pause-button", "Pause", false, nil, func() { g.setPaused(true) }),
+							g.button("title-settings", "Settings", false, nil, g.openSettings),
 							base.Button{
 								TestID:   "open-about",
 								Label:    "About",

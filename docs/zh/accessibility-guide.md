@@ -112,7 +112,7 @@ if assist.HoldToToggle() {
 
 | 准则（GAG / XAG） | 等级 | 引擎支持与 SettingsMenu 设置行 | 缺口与游戏自身职责 |
 | --- | --- | --- | --- |
-| **保存并记住全部设置**（GAG / XAG 117） | 基础 | [`save.DefaultSettingsStore`](save.md#玩家设置settingsstore-与-accessibilitysettings) 独立于存档槽持久化音频、视频、键位、语言与无障碍设置，并提供原子备份恢复。 | **引擎缺口**：为所有入门模板内置带无障碍标签页的设置界面，并在首次启动发声前提供入口，跟踪于 [#1783](https://github.com/nsgo-dev/game/issues/1783)。 |
+| **保存并记住全部设置**（GAG / XAG 117） | 基础 | [`save.DefaultSettingsStore`](save.md#玩家设置settingsstore-与-accessibilitysettings) 独立于存档槽持久化音频、视频、键位、语言与无障碍设置，并提供原子备份恢复；每个模板都已内置首次启动发声前的 `gameui.FirstLaunchSettings` 以及带无障碍标签页的 `gameui.SettingsMenu`。 | **游戏职责**：将自定义游戏设置也存入同一个设置存储，并确保新增音效与视觉特效遵守 `a11y.Assist`。 |
 | **随时暂停与撤销误操作**（GAG / XAG 115） | 基础 | [`game.Loop.SetPaused`](loop.md#暂停与同步子系统)（`Loop.OnPause = mixer.SetPaused`）、进入 `core.LifecycleBackground` 时自动暂停，以及面向解谜/回合制游戏的 [`undo.History`](undo.md)（`Undo`/`Redo`/`Seek`，可用 `undo.EncodeLog` 持久化）。 | **游戏职责**：允许在玩法与过场中随时暂停；单人模式避免无法暂停的实时倒计时提示。 |
 | **自主控制阅读节奏、对话回看与可跳过过场**（GAG / XAG 112） | 基础 / 进阶 | [`vn.Presenter`](vn.md#presenter)（`CharsPerSecond` 设为负值可整句立即显示、`Advance`、`SetAuto`、`SetSkip`、`Backlog` 与 `ReplayVoice`）；[`cutscene.Cutscene`](cutscene.md#跳过)（`skippable: true`、`skipAfter`）。 | **游戏职责**：默认由玩家手动推进对话，避免剧情文本在短计时后自动消失。 |
 | **可调速度与无敌辅助**（GAG / XAG 115） | 基础 / 进阶 | `Assist.GameSpeed()` / `ScaleDT`（`SettingsMenu` **无障碍 → 游戏速度**）与 `Assist.Invincibility()`（**无障碍 → 无敌模式**）。 | **游戏职责**：提供可选难度档位（如剧情 / 轻松 / 标准）、跳过卡关战斗的选项与充足的检查点。 |
@@ -188,7 +188,7 @@ if !assist.ReduceMotion() {
 在构建发布包之前逐项核查（构建流程见[构建与发布](shipping.md)）：
 
 - [ ] **设置已持久化并能跨启动记住**：在 `SettingsMenu` 中修改音频、视频、控制、语言与无障碍各项并重启应用，确认所有设置独立于存档槽生效（`save.DefaultSettingsStore`）；点击 **Reset** 后确认未显式设置的 `ReduceMotion`、`HighContrast` 与 `TextScale` 重新跟随 `cx.Env()`。
-- [ ] **在第一声声音前提供字幕与无障碍选项**：确认玩家在片头过场或标题音乐播放之前就能开启字幕、音效字幕、单声道音频和减少动态/闪烁（模板默认接入跟踪于 [#1783](https://github.com/nsgo-dev/game/issues/1783)）。
+- [ ] **在第一声声音前提供字幕与无障碍选项**：确认玩家在片头过场或标题音乐播放之前就能开启字幕、音效字幕、单声道音频和减少动态/闪烁（所有模板已默认通过 `gameui.FirstLaunchSettings` 接入）。
 - [ ] **200% 文本缩放下可读**：将系统字号调至 200%（`Env.FontScale() == 2.0`）并将 `Assist.TextScale()` 设为 `2.0`，检查 `CaptionsView`、`AccessibleMenu` 与原生 HUD 文本是否截断或重叠（在 [#1772](https://github.com/nsgo-dev/game/issues/1772) 落地前，同时手工核查 `gameui` 屏幕）。
 - [ ] **对比度与非颜色线索检查**：运行 `go tool game check`，确认所有 `*.screen.yaml` 满足 `4.5:1` 对比度、移动端 `44 pt` 触控热区且各语言无文本溢出；用 `a11y.ContrastRatio` 与 `a11y.Simulate` 检查自定义画布配色，并在灰度模式下试玩确认没有任何机制仅靠颜色区分。
 - [ ] **闪烁与动态舒适度检查**：开启 **减少动态效果** 与 **减弱闪烁**，触发所有受击闪白、爆炸、闪电、震屏、Boss 转阶段与过场动画，确认无意外闪烁、无屏幕震动，并运行 `gametest.Photosensitivity` 或 `go tool game check flashes <recording>` 验证不存在覆盖 20%+ 画面的 > 3 Hz 亮度/高饱和红光频闪或高对比条纹。

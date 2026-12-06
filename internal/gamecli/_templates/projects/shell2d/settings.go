@@ -58,8 +58,8 @@ type padButton struct {
 }
 
 // settingsPage is the Settings page: tabs for audio, language, controls and accessibility. Every change goes through shell.change, which applies it to the game's mixer, actions, language and assists and saves it at once.
-func (s *shell) settingsPage(cx *core.Scope) base.NavPage {
-	tab := core.NewSignal(cx, tabAudio)
+func (s *shell) settingsPage(cx *core.Scope, initial settingsTab) base.NavPage {
+	tab := core.NewSignal(cx, initial)
 	r := newRebinder(cx, s)
 	tabOption := func(v settingsTab, key, id string) ui.Option[settingsTab] {
 		return ui.Option[settingsTab]{Value: v, LabelFunc: s.tf(key), TestID: id}
@@ -172,7 +172,10 @@ func (s *shell) accessibilityRows(cx *core.Scope) []core.Node {
 	return []core.Node{
 		toggle("reduce-motion", "a11y.reduceMotion", save.AccessibilitySettings.EffectiveReduceMotion, (*save.AccessibilitySettings).SetReduceMotion),
 		toggle("high-contrast", "a11y.highContrast", save.AccessibilitySettings.EffectiveHighContrast, (*save.AccessibilitySettings).SetHighContrast),
-		toggle("captions", "a11y.captions", save.AccessibilitySettings.EffectiveCaptions, (*save.AccessibilitySettings).SetCaptions),
+		toggle("captions", "a11y.captions", save.AccessibilitySettings.EffectiveCaptions, func(a *save.AccessibilitySettings, v bool) {
+			a.SetCaptions(v)
+			a.SFXCaptions = v
+		}),
 	}
 }
 

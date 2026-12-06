@@ -36,6 +36,8 @@ input:
           key: o
         - kind: gamepadButton
           button: start
+        - kind: gamepadButton
+          button: back
     - name: back
       bindings:
         - kind: key

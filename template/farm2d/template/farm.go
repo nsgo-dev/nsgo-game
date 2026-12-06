@@ -156,7 +156,8 @@ type Game struct {
 	// messageLeft is how long the message stays up.
 	messageLeft time.Duration
 	// rev changes whenever what the menus or hotbar show changes, for the UI to rebuild them.
-	rev uint64
+	rev       uint64
+	onCaption func(string)
 }
 
 // newGame returns a game on the first morning, or on the morning store's save was made.
@@ -502,6 +503,9 @@ func (g *Game) dateLabel() string { return fmt.Sprintf("%s %d", g.seasonDef().Na
 // say shows a message for a while.
 func (g *Game) say(msg string) {
 	g.message, g.messageLeft = msg, messageTime
+	if msg != "" && g.onCaption != nil {
+		g.onCaption(msg)
+	}
 }
 
 // must returns v, panicking on err: the data files are embedded and checked by the tests, so it only fails after an invalid edit.

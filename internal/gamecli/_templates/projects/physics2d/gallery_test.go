@@ -22,6 +22,10 @@ func TestGalleryCover(t *testing.T) {
 		return g.view()
 	}, nsgotest.Size(core.Points(size.Width), core.Points(size.Height)), nsgotest.Idiom(core.IdiomDesktop))
 	app.Advance(stepTime)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * stepTime)
+	}
 	unlockAll(g)
 	g.startLevel(len(g.levels.Levels) - 1)
 	g.aim = Aim{Angle: 42, Power: 86}

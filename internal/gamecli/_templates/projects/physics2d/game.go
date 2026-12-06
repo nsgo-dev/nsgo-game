@@ -6,10 +6,13 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/mcp"
+	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/tween"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -17,13 +20,16 @@ import (
 
 // The actions game.yaml binds to keys and controller buttons.
 const (
-	actionLeft    = "left"
-	actionRight   = "right"
-	actionUp      = "up"
-	actionDown    = "down"
-	actionLaunch  = "launch"
-	actionRestart = "restart"
-	actionBack    = "back"
+	actionLeft     = "left"
+	actionRight    = "right"
+	actionUp       = "up"
+	actionDown     = "down"
+	actionLaunch   = "launch"
+	actionRestart  = "restart"
+	actionBack     = "back"
+	actionPause    = "pause"
+	actionSettings = "settings"
+	captionTime    = 2 * time.Second
 	// axisMoveX and axisMoveY are the left stick, which game.yaml gives a dead zone of half its travel so a push reads as one direction.
 	axisMoveX = "moveX"
 	axisMoveY = "moveY"
@@ -47,11 +53,11 @@ const (
 	wakeSteps = 60
 )
 
-// screen is which of the game's two screens shows.
-type screen uint8
+// toppleScreen is which of the game's two screens shows.
+type toppleScreen uint8
 
 const (
-	screenLevels screen = iota
+	screenLevels toppleScreen = iota
 	screenPlay
 )
 
@@ -117,13 +123,24 @@ type toppleGame struct {
 	shownScore float32
 	starScale  [3]float32
 
-	screen      *core.Signal[screen]
-	cursor      *core.Signal[int]
-	hud         *core.Signal[hudState]
-	saved       *core.Signal[int]
-	frame       *core.Signal[uint64]
-	saveNotice  *core.Signal[saveNotice]
-	creditsView *core.Signal[gameui.CreditsOverlayView]
+	screen          *core.Signal[toppleScreen]
+	paused          *core.Signal[bool]
+	cursor          *core.Signal[int]
+	hud             *core.Signal[hudState]
+	saved           *core.Signal[int]
+	frame           *core.Signal[uint64]
+	saveNotice      *core.Signal[saveNotice]
+	locale          *core.Signal[string]
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 func (g *toppleGame) appCredits() gameui.Credits {
@@ -147,16 +164,18 @@ func newToppleGame(cx *core.Scope) *toppleGame {
 	desktop.SetTitle(cx, Project.Title())
 	// The slingshot sits left of the stage and the targets right of it: a phone turns sideways while the game runs.
 	cx.RequestOrientation(core.OrientationLandscape)
-	locale := l10n.TemplateLocale(cx.Env().Locale(), []string{"en", "zh"})
+	locale := core.NewSignal(cx, l10n.TemplateLocale(cx.Env().Locale(), []string{"en", "zh"}))
 	g := &toppleGame{
 		cx:          cx,
 		levels:      Levels,
 		tuning:      Physics,
 		actions:     input.NewActions(),
 		store:       newProgressStore(cx.Storage()),
-		text:        func(key string, args ...l10n.Arg) string { return gameStrings.T(locale, key, args...) },
+		locale:      locale,
+		text:        func(key string, args ...l10n.Arg) string { return gameStrings.T(locale.Get(), key, args...) },
 		aim:         defaultAim,
 		screen:      core.NewSignal(cx, screenLevels),
+		paused:      core.NewSignal(cx, false),
 		cursor:      core.NewSignal(cx, 0),
 		hud:         core.NewSignal(cx, hudState{}),
 		saved:       core.NewSignal(cx, 0),
@@ -184,6 +203,7 @@ func newToppleGame(cx *core.Scope) *toppleGame {
 	Project.BindInput(g.actions)
 	g.actions.WatchKeys(cx)
 	g.actions.WatchGamepads(cx)
+	g.initSettings(cx)
 	g.loop.Run(cx)
 	return g
 }
@@ -196,7 +216,7 @@ func (g *toppleGame) wake() {
 
 // idle reports whether nothing needs a step: no input came for wakeSteps, and the level select shows, or a level whose stage rests with no drag, launch, effect or held aim key under way and its result, if it ends, already showing.
 func (g *toppleGame) idle() bool {
-	if g.awake > 0 {
+	if g.awake > 0 || len(g.captions.Active()) > 0 {
 		return false
 	}
 	if g.screen.GetUntracked() == screenLevels {
@@ -233,6 +253,41 @@ func (g *toppleGame) firstUnwon() int {
 func (g *toppleGame) update(dt time.Duration) {
 	g.awake = max(g.awake-1, 0)
 	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionLaunch), g.actions.JustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	if g.screen.Get() == screenPlay && !g.hud.GetUntracked().ResultShowing && g.actions.JustPressed(actionPause) {
+		g.setPaused(!g.paused.GetUntracked())
+		return
+	}
+	if g.paused.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionBack):
+			g.setPaused(false)
+		case g.actions.JustPressed(actionSettings):
+			g.openSettings()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
+	g.captions.Update(dt)
 	switch g.screen.Get() {
 	case screenLevels:
 		g.levelsInput()
@@ -250,6 +305,15 @@ func (g *toppleGame) update(dt time.Duration) {
 		}
 	}
 	g.bursts = kept
+}
+
+func (g *toppleGame) setPaused(paused bool) {
+	if g.paused.GetUntracked() == paused {
+		return
+	}
+	g.actions.Reset()
+	g.paused.Set(paused)
+	g.wake()
 }
 
 // stickPush returns the direction the left stick is pushed in, -1, 0 or 1 on each axis, the stronger axis alone.
@@ -356,6 +420,7 @@ func (g *toppleGame) adjustAim() {
 // launch fires at the aim, when the world is ready for it.
 func (g *toppleGame) launch() {
 	if g.sim.Launch(g.aim) {
+		g.captions.ShowSFX("Slingshot launch", captionTime)
 		g.syncHUD()
 	}
 }
@@ -367,7 +432,9 @@ func (g *toppleGame) stepWorld() {
 	}
 	g.sim.Step()
 	for _, b := range g.sim.Bursts {
-		g.bursts = append(g.bursts, burst{Burst: b})
+		if !g.assist.ReduceMotion() {
+			g.bursts = append(g.bursts, burst{Burst: b})
+		}
 	}
 	if g.sim.Status() != Playing {
 		if !g.ended {

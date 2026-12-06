@@ -15,6 +15,9 @@ func TestQuitPausesAnUnfinishedSkirmish(t *testing.T) {
 		return rootWith(cx, func(g *rootSkirmish) { game = g })
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Gamepads: true}))
 	app.ConnectGamepad(0, "Controller")
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+	}
 	app.Advance(250 * time.Millisecond)
 	steps := game.w.steps
 	if app.CloseWindow() {

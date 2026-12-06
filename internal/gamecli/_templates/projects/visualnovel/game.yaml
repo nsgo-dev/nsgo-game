@@ -59,6 +59,12 @@ input:
           key: backspace
         - kind: gamepadButton
           button: east
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
 export:
   output: dist
   presets:

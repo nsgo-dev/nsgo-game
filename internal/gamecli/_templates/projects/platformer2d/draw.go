@@ -48,7 +48,7 @@ func (p *painter) update(w *world, dt time.Duration) {
 }
 
 // draw draws w on the virtual screen of size.
-func (p *painter) draw(d *core.Drawing, w *world, size core.Size) {
+func (p *painter) draw(d *core.Drawing, w *world, size core.Size, reduceMotion bool) {
 	vw, vh := float32(size.Width), float32(size.Height)
 	cam := &w.camera
 
@@ -64,6 +64,9 @@ func (p *painter) draw(d *core.Drawing, w *world, size core.Size) {
 		p.tiles.Draw(d, cam)
 	}
 	t := float32(w.steps) / 60
+	if reduceMotion {
+		t = 0
+	}
 	tile := w.tile
 	for _, s := range w.sparks {
 		if s.taken {

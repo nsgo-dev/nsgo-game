@@ -6,12 +6,14 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/platformer"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -20,11 +22,12 @@ import (
 
 // The actions game.yaml's input map declares and this file reads.
 const (
-	actionMove    = "move"
-	actionJump    = "jump"
-	actionDash    = "dash"
-	actionRestart = "restart"
-	actionPause   = "pause"
+	actionMove     = "move"
+	actionJump     = "jump"
+	actionDash     = "dash"
+	actionRestart  = "restart"
+	actionPause    = "pause"
+	actionSettings = "settings"
 )
 
 // firstFrameBackground is the color behind the world, which nsgo.yaml's launch screen matches so a cold start does not flash a different color.
@@ -45,6 +48,7 @@ type metroidvaniaGame struct {
 	env      *core.Env
 	quality  *quality.Selector
 	strings  *l10n.Localizer
+	loop     *game.Loop
 
 	// lastSave is the progress of the last rest, which a death goes back to; nil before the first rest.
 	lastSave *progress
@@ -61,6 +65,15 @@ type metroidvaniaGame struct {
 	canvasScale       *core.Signal[float32]
 	canvasSampling    *core.Signal[core.ImageSampling]
 	creditsView       *core.Signal[gameui.CreditsOverlayView]
+	settingsStore     *save.DefaultSettingsStore
+	settingsMenu      *gameui.SettingsMenu
+	firstLaunch       *gameui.FirstLaunchSettings
+	assist            *a11y.Assist
+	captions          *a11y.CaptionTrack
+	video             *screen.Video
+	firstLaunchOpen   *core.Signal[bool]
+	settingsOpen      *core.Signal[bool]
+	settingsTick      *core.Signal[uint64]
 }
 
 // Root is the game's root NSGo component: the world drawn on a full-window Canvas by a fixed-step game.Loop, with a native HUD on top.
@@ -126,18 +139,20 @@ func newRoot(cx *core.Scope, hook func(*metroidvaniaGame)) core.Node {
 		Update: g.update,
 		// Losing the window or sending the app to the background opens the same pause screen, and the run stays stopped until Resume.
 		OnLeave: func(bool) {
-			if g.world.state == running {
+			if g.world.state == running && !g.firstLaunchOpen.GetUntracked() && !g.settingsOpen.GetUntracked() {
 				g.paused.Set(true)
 				g.actions.Reset()
 			}
 		},
 		FrameTime: func(dt time.Duration) {
-			if g.world.state == running && !g.paused.GetUntracked() && !g.controllerWaiting.GetUntracked() {
+			if g.world.state == running && !g.paused.GetUntracked() && !g.controllerWaiting.GetUntracked() && !g.firstLaunchOpen.GetUntracked() && !g.settingsOpen.GetUntracked() {
 				g.quality.Observe(dt)
 			}
 		},
 		Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) },
 	}
+	g.loop = loop
+	g.initSettings(cx)
 	loop.Run(cx)
 	if hook != nil {
 		hook(g)
@@ -209,6 +224,23 @@ func (g *metroidvaniaGame) show(key string) {
 func (g *metroidvaniaGame) update(dt time.Duration) {
 	wasWaiting := g.controllerWaiting.GetUntracked()
 	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionJump), g.actions.JustPressed(actionPause), g.actions.JustPressed(actionRestart):
+			g.completeFirstLaunch()
+		}
+		return
+	}
 	waiting := g.world.state == running && g.actions.PausedByControllerLoss()
 	g.controllerWaiting.Set(waiting)
 	// The input that clears the reconnect alert also ends this step.
@@ -222,12 +254,23 @@ func (g *metroidvaniaGame) update(dt time.Duration) {
 		return
 	}
 	if g.paused.GetUntracked() {
+		if g.actions.JustPressed(actionSettings) {
+			g.openSettings()
+		}
 		return
 	}
+	if g.actions.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
+	g.captions.Update(dt)
 	if g.world.state != running && g.actions.JustPressed(actionRestart) {
 		g.newGame()
 		return
 	}
+	prevSparks := g.world.collected
+	prevHealth := g.world.health
+	prevState := g.world.state
 	g.world.step(moveInput{
 		Input: platformer.Input{
 			Move:        float32(g.actions.Axis(actionMove)),
@@ -245,12 +288,21 @@ func (g *metroidvaniaGame) update(dt time.Duration) {
 	}
 	if w.found != "" {
 		g.show(w.found)
+		g.captions.ShowSFX("Discovery chime", captionTime)
+	} else if w.state == won && prevState != won {
+		g.captions.ShowSFX("Victory chime", captionTime)
+	} else if w.collected > prevSparks {
+		g.captions.ShowSFX("Spark collected", captionTime)
+	} else if w.health < prevHealth {
+		g.captions.ShowSFX("Took damage", captionTime)
 	}
 	if w.rested != "" {
 		p := w.progress()
 		g.lastSave = &p
 		if err := g.saver.write(p); err != nil {
 			g.show("notice.saveFailed")
+		} else {
+			g.captions.ShowSFX("Save chime", captionTime)
 		}
 	}
 	if w.died {
@@ -290,7 +342,7 @@ func (g *metroidvaniaGame) view(cx *core.Scope) core.Node {
 					_ = g.frame.Get()
 					paused := g.paused.Get()
 					g.viewport.Draw(d, size, func(d *core.Drawing, virtual core.Size) {
-						g.painter.draw(d, g.world, virtual, paused)
+						g.painter.draw(d, g.world, virtual, paused, g.assist.ReduceMotion())
 					})
 					g.touch.Resize(size, g.env.SafeArea())
 					if g.state.Get() == running && !paused {
@@ -315,11 +367,14 @@ func (g *metroidvaniaGame) view(cx *core.Scope) core.Node {
 				Then: func(*core.Scope) core.Node { return g.endPanel() },
 			},
 			reconnectPanel(g.strings, g.controllerWaiting),
+			g.captionsView(cx),
+			g.settingsView(),
 			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
 				View:     g.creditsView.Get,
 				OnChange: g.creditsView.Set,
 				Credits:  g.appCredits(),
 			}),
+			core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
 		},
 	}
 }
@@ -399,6 +454,13 @@ func (g *metroidvaniaGame) hud() core.Node {
 						Style:    button,
 						Children: []core.Node{core.Text{ContentFunc: func() string { return t("hud.pause") }, Style: hudText}},
 					},
+					base.Button{
+						TestID:   "title-settings",
+						Label:    t("hud.settings"),
+						OnPress:  func(core.PressEvent) { g.openSettings() },
+						Style:    core.Style{Padding: core.Symmetric(6, 12), CornerRadius: 8, Background: core.RGB(0x1e293b), Active: &core.Style{Opacity: core.Alpha(0.8)}},
+						Children: []core.Node{core.Text{ContentFunc: func() string { return t("hud.settings") }, Style: hudText}},
+					},
 				},
 			},
 			core.Show{
@@ -450,6 +512,7 @@ func (g *metroidvaniaGame) pausePanel() core.Node {
 				core.Text{TestID: "abilities", Content: held, Style: panelText},
 				core.View{Style: core.Style{Direction: core.Row, Gap: 10}, Children: []core.Node{
 					textButton("resume", t("pause.resume"), func() { g.paused.Set(false); g.actions.Reset() }),
+					textButton("pause-settings", t("pause.settings"), g.openSettings),
 					textButton("new-game", t("pause.newGame"), g.newGame),
 					textButton("open-about", "About", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 				}},

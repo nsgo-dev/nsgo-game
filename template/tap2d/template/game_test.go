@@ -15,6 +15,22 @@ const fixedFrame = time.Second / 60
 
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
+const step = time.Second / 60
+
+func launchTapApp(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *tapGame) {
+	t.Helper()
+	configureTapResources(t)
+	var g *tapGame
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return root(cx, func(tg *tapGame) { g = tg })
+	}, opts...)
+	app.WaitFor("game-canvas", 5*time.Second)
+	if g == nil {
+		t.Fatal("the game did not start")
+	}
+	return app, g
+}
+
 func startTapApp(t *testing.T, opts ...nsgotest.Option) *nsgotest.App {
 	t.Helper()
 	return startTapAppWithOptions(t, tapOptions{}, opts...)
@@ -27,6 +43,10 @@ func startTapAppWithOptions(t *testing.T, tapOpts tapOptions, opts ...nsgotest.O
 		return newTapRoot(cx, tapOpts)
 	}, opts...)
 	app.WaitFor("game-canvas", 5*time.Second)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * step)
+	}
 	return app
 }
 
@@ -80,9 +100,7 @@ func (f *fakeAdHost) snapshotCalls() []fakeAdCall {
 }
 
 func TestLoadingScreenLoadsDifficultyFromResources(t *testing.T) {
-	configureTapResources(t)
-	app := nsgotest.Start(t, Root)
-	app.WaitFor("game-canvas", 5*time.Second)
+	app := startTapApp(t)
 	if app.Exists("id:loading-screen") {
 		t.Fatal("loading screen remained mounted after gameplay group loaded")
 	}

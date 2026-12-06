@@ -16,8 +16,8 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 // stepTime is one fixed step of the game loop.
 var stepTime = Physics.stepTime()
 
-// startGame starts the game in a landscape window and returns it with its state.
-func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *toppleGame) {
+// launchGame starts the game as a player opens it, before dismissing the first-launch prompt.
+func launchGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *toppleGame) {
 	t.Helper()
 	var g *toppleGame
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -25,6 +25,17 @@ func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *toppleGam
 		return g.view()
 	}, append([]nsgotest.Option{nsgotest.Size(1280, 720)}, opts...)...)
 	app.Advance(stepTime)
+	return app, g
+}
+
+// startGame starts the game in a landscape window, dismisses the first-launch prompt, and returns it with its state.
+func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *toppleGame) {
+	t.Helper()
+	app, g := launchGame(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * stepTime)
+	}
 	return app, g
 }
 

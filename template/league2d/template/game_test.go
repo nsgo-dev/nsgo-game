@@ -20,8 +20,8 @@ const frame = time.Second / 60
 // syncWait is how long a test waits in real time for the game to sync with a server.
 const syncWait = 20 * time.Second
 
-// startGame starts the game against the server at server, in a window the size of game.yaml's display, and returns it with the game it runs.
-func startGame(t *testing.T, server string, opts ...nsgotest.Option) (*nsgotest.App, *leagueGame) {
+// launchGame starts the game as a player opens it, with opts such as kept storage.
+func launchGame(t *testing.T, server string, opts ...nsgotest.Option) (*nsgotest.App, *leagueGame) {
 	t.Helper()
 	var g *leagueGame
 	opts = append([]nsgotest.Option{nsgotest.Size(360, 600)}, opts...)
@@ -31,6 +31,17 @@ func startGame(t *testing.T, server string, opts ...nsgotest.Option) (*nsgotest.
 	app.Advance(frame)
 	if g == nil {
 		t.Fatal("the game did not start")
+	}
+	return app, g
+}
+
+// startGame starts the game against the server at server, dismisses the first-launch prompt, and returns it with the game it runs.
+func startGame(t *testing.T, server string, opts ...nsgotest.Option) (*nsgotest.App, *leagueGame) {
+	t.Helper()
+	app, g := launchGame(t, server, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * frame)
 	}
 	return app, g
 }

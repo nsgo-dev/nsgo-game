@@ -48,8 +48,8 @@ func rowValue(t *testing.T, app *nsgotest.App, selector string) string {
 	return last
 }
 
-// start starts the app on a phone-sized screen.
-func start(t *testing.T, opts ...nsgotest.Option) *harness {
+// launch starts the app as a player opens it on a phone-sized screen, before dismissing the first-launch prompt.
+func launch(t *testing.T, opts ...nsgotest.Option) *harness {
 	t.Helper()
 	h := &harness{t: t}
 	h.app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -63,6 +63,17 @@ func start(t *testing.T, opts ...nsgotest.Option) *harness {
 		})
 	}, append([]nsgotest.Option{nsgotest.Size(390, 780)}, opts...)...)
 	h.app.Advance(step)
+	return h
+}
+
+// start starts the app on a phone-sized screen and continues past the first-launch prompt onto Home.
+func start(t *testing.T, opts ...nsgotest.Option) *harness {
+	t.Helper()
+	h := launch(t, opts...)
+	if h.app.Exists("id:first-launch-continue") {
+		h.app.Press("id:first-launch-continue")
+		h.app.Advance(2 * step)
+	}
 	h.app.Find("id:home")
 	return h
 }
@@ -343,9 +354,6 @@ func TestSettingsAndStatsSurviveARelaunch(t *testing.T) {
 	h.app.Press("id:open-settings")
 	h.expectTop(pageSettings, "tapping Settings")
 	h.app.Press("id:mute")
-	h.app.Press("id:tab-accessibility")
-	h.app.Advance(step)
-	h.app.Press("id:captions")
 	h.app.Press("id:tab-language")
 	h.app.Advance(step)
 	h.app.Press("id:language-zh")
@@ -374,14 +382,13 @@ func TestSettingsAndStatsSurviveARelaunch(t *testing.T) {
 	}
 }
 
-// TestCaptionsAndReducedMotionReachTheGame turns captions on and motion down in Settings and checks the game captions a caught star and does not shake on a crash.
+// TestCaptionsAndReducedMotionReachTheGame turns motion down in Settings and checks the game captions a caught star (with captions on from first launch) and does not shake on a crash.
 func TestCaptionsAndReducedMotionReachTheGame(t *testing.T) {
 	h := start(t)
 	h.app.Press("id:open-settings")
 	h.expectTop(pageSettings, "tapping Settings")
 	h.app.Press("id:tab-accessibility")
 	h.app.Advance(step)
-	h.app.Press("id:captions")
 	h.app.Press("id:reduce-motion")
 	h.s.nav.Pop(1)
 	h.expectTop(pageHome, "going back from Settings")
@@ -391,13 +398,13 @@ func TestCaptionsAndReducedMotionReachTheGame(t *testing.T) {
 	p.run.NextSpawn = 1e9
 	p.run.Items = []item{{X: p.run.ShipX, Y: gameTuning.Ship.Line - 1, Speed: 1, Star: true}}
 	h.app.Advance(2 * step)
-	h.app.Find("text:[chime] Star caught")
+	h.app.Find("text:Star caught")
 	p.run.Items = []item{{X: p.run.ShipX, Y: gameTuning.Ship.Line - 1, Speed: 1}}
 	h.app.Advance(2 * step)
 	if !p.over.GetUntracked() || p.shake != 0 {
 		t.Fatalf("a crash with reduced motion: over %v, shake %d", p.over.GetUntracked(), p.shake)
 	}
-	h.app.Find("text:[crash] Comet hit")
+	h.app.Find("text:Comet hit")
 }
 
 // TestBackLeavesTheResultCard ends a run and leaves its result card with Backspace, as Back leaves during a run, and with a controller's East, which leaves once.

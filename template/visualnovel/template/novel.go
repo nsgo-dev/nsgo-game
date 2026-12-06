@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/dialogue"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
@@ -18,6 +19,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/vn"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -49,14 +51,15 @@ const (
 
 // Action names, which game.yaml's input map binds to keys and controller buttons. Taps and clicks reach the stage and the buttons directly.
 const (
-	actionAdvance = "advance"
-	actionUp      = "up"
-	actionDown    = "down"
-	actionAuto    = "auto"
-	actionSkip    = "skip"
-	actionLog     = "log"
-	actionMenu    = "menu"
-	actionBack    = "back"
+	actionAdvance  = "advance"
+	actionUp       = "up"
+	actionDown     = "down"
+	actionAuto     = "auto"
+	actionSkip     = "skip"
+	actionLog      = "log"
+	actionMenu     = "menu"
+	actionBack     = "back"
+	actionSettings = "settings"
 )
 
 // Keys of save.Settings.Custom, which keeps what the player has seen across save slots.
@@ -130,6 +133,8 @@ type run struct {
 
 // novel is the game: the title screen, the story with its menus, and the endings.
 type novel struct {
+	cx      *core.Scope
+	loop    *game.Loop
 	story   *story
 	actions *input.Actions
 	saves   *save.Store
@@ -166,15 +171,22 @@ type novel struct {
 	// overwrite is the used save slot, from 1, that a press on the save panel asked to overwrite and a second press overwrites; 0 for none.
 	overwrite *core.Signal[int]
 	// slots changes after each save, so the slot list reads the slots again.
-	slots          *core.Signal[int]
-	frame          *core.Signal[uint64]
-	titleEmblem    *core.Signal[core.ImageSource]
-	titleReloads   int
-	quality        *quality.Selector
-	canvasScale    *core.Signal[float32]
-	canvasSampling *core.Signal[core.ImageSampling]
-	cx             *core.Scope
-	creditsView    *core.Signal[gameui.CreditsOverlayView]
+	slots           *core.Signal[int]
+	frame           *core.Signal[uint64]
+	titleEmblem     *core.Signal[core.ImageSource]
+	titleReloads    int
+	quality         *quality.Selector
+	canvasScale     *core.Signal[float32]
+	canvasSampling  *core.Signal[core.ImageSampling]
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 func (n *novel) appCredits() gameui.Credits {
@@ -279,6 +291,8 @@ func newNovel(cx *core.Scope) *novel {
 		FrameTime: func(dt time.Duration) { n.quality.Observe(dt) },
 		Draw:      func(float64) { n.frame.Update(func(f uint64) uint64 { return f + 1 }) },
 	}
+	n.loop = loop
+	n.initSettings(cx)
 	loop.Run(cx)
 	return n
 }
@@ -314,6 +328,9 @@ func (n *novel) loadSettings(deviceLocale string) {
 
 // saveSettings writes the player's language, the lines read and the endings found.
 func (n *novel) saveSettings() {
+	if n.settingsMenu != nil {
+		n.prefs = n.settingsMenu.Settings()
+	}
 	if n.run.p != nil {
 		n.read = n.run.p.ReadKeys()
 	}
@@ -334,6 +351,9 @@ func (n *novel) saveSettings() {
 			return
 		}
 		n.prefs.Custom[key] = raw
+	}
+	if n.settingsMenu != nil {
+		n.settingsMenu.SetSettings(n.prefs)
 	}
 	if err := n.settings.Save(n.prefs); err != nil {
 		log.Printf("settings: %v", err)
@@ -408,8 +428,11 @@ func (n *novel) command(ev dialogue.Event) {
 		}
 		n.run.previous, n.run.background = n.run.background, ev.Args[0]
 		n.run.fade = fadeDuration
-		if n.replaying || n.run.previous == "" {
+		if n.replaying || n.run.previous == "" || (n.assist != nil && n.assist.ReduceMotion()) {
 			n.run.fade = 0
+		}
+		if !n.replaying && n.captions != nil {
+			n.captions.ShowSFX("Scene change", captionTime)
 		}
 	case commandEnding:
 		if len(ev.Args) != 1 || !slices.Contains(endings, ev.Args[0]) {
@@ -425,6 +448,28 @@ func (n *novel) command(ev dialogue.Event) {
 // update is one fixed step of the game loop.
 func (n *novel) update(dt time.Duration) {
 	n.actions.Step()
+	if n.settingsOpen.GetUntracked() {
+		if n.settingsMenu.StepGamepad(n.actions.Gamepads()) {
+			n.bumpSettings()
+		}
+		return
+	}
+	if n.firstLaunchOpen.GetUntracked() {
+		switch {
+		case n.actions.JustPressed(actionSettings):
+			if n.completeFirstLaunch() {
+				n.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case n.actions.JustPressed(actionAdvance), n.actions.JustPressed(actionMenu):
+			n.completeFirstLaunch()
+		}
+		return
+	}
+	if n.actions.JustPressed(actionSettings) {
+		n.openSettings()
+		return
+	}
+	n.captions.Update(dt)
 	n.clock += dt
 	n.run.fade = max(0, n.run.fade-dt)
 	if n.statusLeft > 0 {

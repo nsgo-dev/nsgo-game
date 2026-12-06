@@ -7,10 +7,12 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -36,6 +38,16 @@ type session struct {
 	tick        *core.Signal[uint64]
 	gpuErr      *core.Signal[string]
 	creditsView *core.Signal[gameui.CreditsOverlayView]
+
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 // hudState is everything the HUD shows; it changes only when one of its fields does, so the HUD rebuilds rarely.
@@ -95,6 +107,7 @@ func newSession(cx *core.Scope) *session {
 			s.tick.Update(func(n uint64) uint64 { return n + 1 })
 		},
 	}
+	s.initSettings(cx)
 	pending := core.NewSignal(cx, false)
 	var answer func(bool)
 	gameui.GuardQuit(cx, gameui.QuitGuardOptions{
@@ -130,15 +143,18 @@ func (s *session) view(cx *core.Scope) core.Node {
 		Children: []core.Node{
 			s.arenaView(cx),
 			s.hudView(),
+			s.captionsView(cx),
 			s.pausePanel(),
 			s.endPanel(),
 			reconnectPanel(cx, s.controllerWaiting),
-			s.quit,
+			s.settingsView(),
 			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
 				View:     s.creditsView.Get,
 				OnChange: s.creditsView.Set,
 				Credits:  s.appCredits(),
 			}),
+			core.Show{When: s.firstLaunchOpen.Get, Then: s.firstLaunch.View},
+			s.quit,
 		},
 	}
 }
@@ -154,6 +170,28 @@ func (s *session) appCredits() gameui.Credits {
 
 // update runs one fixed step: read the devices, handle pause and play again, then step the match.
 func (s *session) update(dt time.Duration) {
+	if s.settingsOpen.GetUntracked() {
+		s.actions.Step()
+		s.actions.UnlockPointer()
+		if s.settingsMenu.StepGamepad(s.actions.Gamepads()) {
+			s.bumpSettings()
+		}
+		return
+	}
+	if s.firstLaunchOpen.GetUntracked() {
+		s.actions.Step()
+		s.actions.UnlockPointer()
+		switch {
+		case s.actions.JustPressed(actionSettings):
+			if s.completeFirstLaunch() {
+				s.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case s.actions.JustPressed(actionJump), s.actions.JustPressed(actionPause):
+			s.completeFirstLaunch()
+		}
+		return
+	}
+	s.captions.Update(dt)
 	wasWaiting := s.controllerWaiting.GetUntracked()
 	s.actions.Step()
 	waiting := !s.match.over() && s.actions.PausedByControllerLoss()
@@ -164,6 +202,10 @@ func (s *session) update(dt time.Duration) {
 		return
 	}
 	s.touch.Update(dt)
+	if s.actions.JustPressed(actionSettings) {
+		s.openSettings()
+		return
+	}
 	if s.actions.JustPressed(actionPause) {
 		if s.match.over() {
 			s.restart()
@@ -175,7 +217,38 @@ func (s *session) update(dt time.Duration) {
 		}
 	}
 	if !s.paused {
-		s.match.step(readControls(s.actions, dt), dt)
+		m := s.match
+		prevPhase := m.phase
+		prevReloading := m.player.reloading > 0
+		prevHurt := m.player.hurtFlash
+		prevHit := m.hitFlash
+		prevWeapon := m.player.weapon
+		prevMag := m.player.weapons[prevWeapon].mag
+		m.step(readControls(s.actions, dt), dt)
+		if m.hitFlash > prevHit {
+			s.captions.ShowSFX("Target hit", captionTime)
+		}
+		if m.player.hurtFlash > prevHurt {
+			s.captions.ShowSFX("Took fire", captionTime)
+		}
+		if !prevReloading && m.player.reloading > 0 {
+			s.captions.ShowSFX("Reloading weapon", captionTime)
+		}
+		if m.player.weapon == prevWeapon && m.player.weapons[prevWeapon].mag < prevMag {
+			s.captions.ShowSFX("Weapon fired", captionTime)
+		}
+		if m.phase != prevPhase {
+			switch m.phase {
+			case phaseFight:
+				s.captions.ShowSFX(fmt.Sprintf("Wave %d started", m.wave+1), captionTime)
+			case phaseIntermission:
+				s.captions.ShowSFX("Wave cleared", captionTime)
+			case phaseWon:
+				s.captions.ShowSFX("Victory chime", captionTime)
+			case phaseLost:
+				s.captions.ShowSFX("Defeat tone", captionTime)
+			}
+		}
 	}
 	// Give the pointer back while the game is paused or over, so the mouse reaches the end panel's button.
 	if s.paused || s.match.over() {
@@ -290,13 +363,13 @@ func (s *session) reportGPU(err error) {
 func (s *session) drawOverlay(d *core.Drawing, size core.Size) {
 	w, h := float32(size.Width), float32(size.Height)
 	m := s.match
-	if m.player.hurtFlash > 0 {
+	if m.player.hurtFlash > 0 && s.showFlash() {
 		a := m.player.hurtFlash / hurtFlashTime * 0.35
 		d.SetStrokeColor(core.RGBA(0xef4444, a)).SetLineWidth(28).BeginPath().Rect(0, 0, w, h).Stroke()
 	}
 	cx, cy := w/2, h/2
 	color := core.RGBA(0xf8fafc, 0.85)
-	if m.hitFlash > 0 {
+	if m.hitFlash > 0 && s.showFlash() {
 		color = core.RGB(0xfacc15)
 	}
 	d.SetStrokeColor(color).SetLineWidth(2).BeginPath().
@@ -308,7 +381,7 @@ func (s *session) drawOverlay(d *core.Drawing, size core.Size) {
 	}
 }
 
-// hudView shows health, ammunition, the wave and the status line; it takes no pointer events, so presses reach the arena.
+// hudView shows health, ammunition, the wave and the status line; non-interactive panels pass pointer events through so presses reach the arena.
 func (s *session) hudView() core.Node {
 	text := func(id string, size core.Points, content func(hudState) string) core.Node {
 		return core.Text{
@@ -319,8 +392,25 @@ func (s *session) hudView() core.Node {
 	}
 	panel := func(children ...core.Node) core.Node {
 		return core.View{
-			Style:    core.Style{Background: core.RGBA(0x0f172a, 0.7), CornerRadius: 10, Padding: core.Symmetric(8, 14), Gap: 2},
-			Children: children,
+			PointerEvents: core.PointerEventsNone,
+			Style:         core.Style{Background: core.RGBA(0x0f172a, 0.7), CornerRadius: 10, Padding: core.Symmetric(8, 14), Gap: 2},
+			Children:      children,
+		}
+	}
+	hudBtn := func(id, label string, onPress func()) core.Node {
+		return base.Button{
+			TestID:  id,
+			Label:   label,
+			OnPress: func(core.PressEvent) { onPress() },
+			Style: core.Style{
+				Background:   core.RGBA(0x0f172a, 0.85),
+				CornerRadius: 10,
+				Padding:      core.Symmetric(8, 12),
+				Active:       &core.Style{Opacity: core.Alpha(0.8)},
+			},
+			Children: []core.Node{
+				core.Text{Content: label, Style: core.Style{Color: core.RGB(0xf8fafc), FontSize: 13, FontWeight: core.FontWeightBold}},
+			},
 		}
 	}
 	return core.View{
@@ -348,61 +438,88 @@ func (s *session) hudView() core.Node {
 					return fmt.Sprintf("%s %d / %d", h.weapon, h.mag, h.reserve)
 				}),
 			),
-			text("status", 20, statusLine),
+			core.View{
+				PointerEvents: core.PointerEventsNone,
+				Children:      []core.Node{text("status", 20, statusLine)},
+			},
 			core.View{
 				PointerEvents: core.PointerEventsBoxNone,
-				Style:         core.Style{AlignItems: core.AlignEnd, Gap: 6},
+				Style:         core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 8},
 				Children: []core.Node{
+					hudBtn("title-settings", "Settings", s.openSettings),
+					hudBtn("pause-button", "Pause", func() {
+						if !s.match.over() {
+							s.paused = !s.paused
+							if s.paused {
+								s.actions.UnlockPointer()
+							} else {
+								s.touch.Wake()
+							}
+							s.publish()
+						}
+					}),
 					panel(
 						text("wave", 18, func(h hudState) string { return fmt.Sprintf("Wave %d / %d", h.wave, h.waves) }),
 						text("enemies", 14, func(h hudState) string { return fmt.Sprintf("Enemies %d", h.enemies) }),
 					),
-					base.Button{
-						TestID: "pause-button",
-						Label:  "Pause",
-						OnPress: func(core.PressEvent) {
-							if !s.match.over() {
-								s.paused = true
-								s.actions.UnlockPointer()
-								s.publish()
-							}
-						},
-						Style:    core.Style{Background: core.RGB(0x0284c7), CornerRadius: 10, Padding: core.Symmetric(6, 12)},
-						Children: []core.Node{core.Text{Content: "Pause", Style: core.Style{Color: core.RGB(0xf8fafc), FontSize: 13, FontWeight: core.FontWeightBold}}},
-					},
 				},
 			},
 		},
 	}
 }
 
+// pausePanel offers Resume, Settings, About and Restart while a match is paused.
 func (s *session) pausePanel() core.Node {
-	btn := func(id, label string, onPress func()) core.Node {
-		return base.Button{
-			TestID:   id,
-			Label:    label,
-			OnPress:  func(core.PressEvent) { onPress() },
-			Style:    core.Style{Background: core.RGB(0x0284c7), CornerRadius: 10, Padding: core.Symmetric(10, 20)},
-			Children: []core.Node{core.Text{Content: label, Style: core.Style{Color: core.RGB(0xf8fafc), FontSize: 15, FontWeight: core.FontWeightBold}}},
-		}
-	}
 	return core.Show{
-		When: func() bool { return s.hud.Get().paused },
+		When: func() bool {
+			h := s.hud.Get()
+			return h.paused && h.phase != phaseWon && h.phase != phaseLost && !s.settingsOpen.Get()
+		},
 		Then: func(*core.Scope) core.Node {
-			return core.View{
-				TestID: "pause-menu",
-				Style: core.Style{
-					Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0),
-					JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter,
-					Background: core.RGBA(0x020617, 0.55),
-				},
-				Children: []core.Node{core.View{
-					Style: core.Style{AlignItems: core.AlignCenter, Gap: 10, Padding: core.Symmetric(18, 28), CornerRadius: 12, Background: core.RGBA(0x0f172a, 0.92)},
-					Children: []core.Node{
-						btn("resume", "Resume", func() { s.paused = false; s.publish() }),
-						btn("open-about", "About", func() { s.creditsView.Set(gameui.CreditsOverlayAbout) }),
+			button := func(id, label string, onPress func()) core.Node {
+				return base.Button{
+					TestID:  id,
+					Label:   label,
+					OnPress: func(core.PressEvent) { onPress() },
+					Style: core.Style{
+						Background:   core.RGB(0x0284c7),
+						CornerRadius: 10,
+						Padding:      core.Symmetric(10, 22),
+						Active:       &core.Style{Opacity: core.Alpha(0.8)},
 					},
-				}},
+					Children: []core.Node{
+						core.Text{Content: label, Style: core.Style{Color: core.RGB(0xffffff), FontSize: 16, FontWeight: core.FontWeightBold}},
+					},
+				}
+			}
+			return core.View{
+				TestID: "pause-panel",
+				Style: core.Style{
+					Position:       core.Absolute,
+					Top:            core.Pt(0),
+					Left:           core.Pt(0),
+					Right:          core.Pt(0),
+					Bottom:         core.Pt(0),
+					JustifyContent: core.JustifyCenter,
+					AlignItems:     core.AlignCenter,
+					Background:     core.RGBA(0x020617, 0.55),
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{AlignItems: core.AlignCenter, Gap: 10, Padding: core.Symmetric(20, 28), CornerRadius: 14, Background: core.RGBA(0x0f172a, 0.92)},
+						Children: []core.Node{
+							core.Text{Content: "Match paused", Style: core.Style{Color: core.RGB(0xfde68a), FontSize: 22, FontWeight: core.FontWeightBold}},
+							button("pause-resume", "Resume", func() {
+								s.paused = false
+								s.touch.Wake()
+								s.publish()
+							}),
+							button("pause-settings", "Settings", s.openSettings),
+							button("open-about", "About", func() { s.creditsView.Set(gameui.CreditsOverlayAbout) }),
+							button("pause-restart", "Restart", s.restart),
+						},
+					},
+				},
 			}
 		},
 	}

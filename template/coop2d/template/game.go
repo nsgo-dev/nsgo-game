@@ -9,9 +9,12 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -35,12 +38,15 @@ var playerColors = [...]uint32{0x38bdf8, 0xfbbf24, 0x34d399, 0xf472b6}
 // playerRadius is the size a player is drawn at, in arena units.
 const playerRadius = 6
 
-// The names of the actions game.yaml's input map binds, which move the player.
+// The names of the actions game.yaml's input map binds, which move the player and open menus.
 const (
-	actionLeft  = "left"
-	actionRight = "right"
-	actionUp    = "up"
-	actionDown  = "down"
+	actionLeft     = "left"
+	actionRight    = "right"
+	actionUp       = "up"
+	actionDown     = "down"
+	actionConfirm  = "confirm"
+	actionPause    = "pause"
+	actionSettings = "settings"
 )
 
 // moveActions pairs each movement action with the direction it holds.
@@ -59,16 +65,29 @@ type roomClient struct {
 	cx      *core.Scope
 	env     *core.Env
 	launch  Launch
+	loop    *game.Loop
 	session *Session
 	actions *input.Actions
 	touch   *input.TouchControls
 	// frame changes on every step, so the screens read the session again.
 	frame       *core.Signal[uint64]
 	joined      *core.Signal[bool]
+	paused      *core.Signal[bool]
 	status      *core.Signal[string]
 	code        *core.Signal[string]
 	creditsView *core.Signal[gameui.CreditsOverlayView]
 	pending     bool
+	cleared     bool
+
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 
 	// openMu guards the hand-over of a session opened off the UI goroutine, so one that arrives after the screens are gone is detached.
 	openMu   sync.Mutex
@@ -95,6 +114,7 @@ func roomScreenWithHook(cx *core.Scope, l Launch, hook func(*roomClient)) core.N
 		touch:       touch,
 		frame:       core.NewSignal(cx, uint64(0)),
 		joined:      core.NewSignal(cx, false),
+		paused:      core.NewSignal(cx, false),
 		status:      core.NewSignal(cx, ""),
 		code:        core.NewSignal(cx, ""),
 		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
@@ -113,7 +133,9 @@ func roomScreenWithHook(cx *core.Scope, l Launch, hook func(*roomClient)) core.N
 	if room != "" {
 		c.open(room)
 	}
-	(&game.Loop{Rate: Coop.TickRate, Update: c.step}).Run(cx)
+	c.loop = &game.Loop{Rate: Coop.TickRate, Update: c.step}
+	c.initSettings(cx)
+	c.loop.Run(cx)
 	cx.Cleanup(c.dispose)
 	if hook != nil {
 		hook(c)
@@ -128,11 +150,15 @@ func roomScreenWithHook(cx *core.Scope, l Launch, hook func(*roomClient)) core.N
 					return core.Text{TestID: "status", ContentFunc: c.status.Get, Style: core.Style{Position: core.Absolute, Bottom: core.Pt(16), Color: core.RGB(colorAlert)}}
 				},
 			},
+			core.Show{When: c.paused.Get, Then: c.pauseOverlay},
+			c.captionsView(cx),
+			c.settingsView(),
 			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
 				View:     c.creditsView.Get,
 				OnChange: c.creditsView.Set,
 				Credits:  c.appCredits(),
 			}),
+			core.Show{When: c.firstLaunchOpen.Get, Then: c.firstLaunch.View},
 		},
 	}
 }
@@ -171,7 +197,13 @@ func (c *roomClient) lobby(*core.Scope) core.Node {
 					ui.Button{TestID: "join", Text: "Join", Disabled: func() bool { return c.busy() || c.code.Get() == "" }, OnPress: c.join},
 				},
 			},
-			ui.Button{TestID: "open-about", Text: "About", Variant: ui.ButtonSecondary, OnPress: func() { c.creditsView.Set(gameui.CreditsOverlayAbout) }},
+			core.View{
+				Style: core.Style{Direction: core.Row, Gap: 8},
+				Children: []core.Node{
+					ui.Button{TestID: "title-settings", Text: "Settings", Variant: ui.ButtonSecondary, OnPress: c.openSettings},
+					ui.Button{TestID: "open-about", Text: "About", Variant: ui.ButtonSecondary, OnPress: func() { c.creditsView.Set(gameui.CreditsOverlayAbout) }},
+				},
+			},
 		},
 	}
 }
@@ -204,7 +236,13 @@ func (c *roomClient) room(*core.Scope) core.Node {
 	for i := range Coop.MaxPlayers {
 		rows = append(rows, core.Text{TestID: fmt.Sprintf("player-%d", i), ContentFunc: func() string { _ = c.frame.Get(); return c.playerLine(i) }, Style: core.Style{Color: core.RGB(colorText)}})
 	}
-	rows = append(rows, ui.Button{TestID: "leave", Text: "Leave", Variant: ui.ButtonSecondary, OnPress: c.leave})
+	rows = append(rows, core.View{
+		Style: core.Style{Direction: core.Row, Gap: 8},
+		Children: []core.Node{
+			ui.Button{TestID: "pause-button", Text: "Menu", Variant: ui.ButtonSecondary, OnPress: func() { c.paused.Set(true) }},
+			ui.Button{TestID: "leave", Text: "Leave", Variant: ui.ButtonSecondary, OnPress: c.leave},
+		},
+	})
 	roomView := core.View{
 		TestID: "room-view",
 		Style: core.Style{
@@ -235,6 +273,18 @@ func (c *roomClient) room(*core.Scope) core.Node {
 	// After Actions.Attach so a touch shows the on-screen controls before they hear it.
 	c.touch.Attach(&roomView)
 	return roomView
+}
+
+func (c *roomClient) pauseOverlay(*core.Scope) core.Node {
+	return core.View{
+		TestID: "pause-menu",
+		Style:  core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0), Background: core.RGBA(firstFrameBackground, 0.85), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 12},
+		Children: []core.Node{
+			core.Text{TestID: "pause-title", Content: "Menu", Style: core.Style{Color: core.RGB(colorText), FontSize: 22}},
+			ui.Button{TestID: "resume", Text: "Resume", OnPress: func() { c.paused.Set(false) }},
+			ui.Button{TestID: "pause-settings", Text: "Settings", Variant: ui.ButtonSecondary, OnPress: c.openSettings},
+		},
+	}
 }
 
 // playerLine describes seat i of the room: empty, or a player and how they are.
@@ -428,10 +478,48 @@ func (c *roomClient) dispose() {
 func (c *roomClient) step(dt time.Duration) {
 	c.actions.Step()
 	c.touch.Update(dt)
+	if c.settingsOpen.GetUntracked() {
+		if c.settingsMenu.StepGamepad(c.actions.Gamepads()) {
+			c.bumpSettings()
+		}
+		c.stepSession(0)
+		return
+	}
+	if c.firstLaunchOpen.GetUntracked() {
+		if c.actions.JustPressed(actionSettings) {
+			if c.completeFirstLaunch() {
+				c.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		} else if c.actions.JustPressed(actionConfirm) || c.actions.JustPressed(actionPause) {
+			c.completeFirstLaunch()
+		}
+		c.stepSession(0)
+		return
+	}
+	c.captions.Update(dt)
+	if c.joined.GetUntracked() && c.actions.JustPressed(actionPause) {
+		c.paused.Set(!c.paused.GetUntracked())
+		c.actions.Reset()
+		c.stepSession(0)
+		return
+	}
+	if c.actions.JustPressed(actionSettings) {
+		c.openSettings()
+		c.stepSession(0)
+		return
+	}
+	var in Input
+	if !c.paused.GetUntracked() {
+		in = c.heldInput()
+	}
+	c.stepSession(in)
+}
+
+func (c *roomClient) stepSession(in Input) {
 	if c.session == nil {
 		return
 	}
-	c.client().SetInput(c.heldInput())
+	c.client().SetInput(in)
 	err := c.session.Step()
 	c.frame.Update(func(n uint64) uint64 { return n + 1 })
 	if refused := c.client().Refused(); refused != nil {
@@ -443,6 +531,10 @@ func (c *roomClient) step(dt time.Duration) {
 		c.status.Set("Lost the connection: " + err.Error())
 		c.drop()
 		return
+	}
+	if v, ok := c.client().View(); ok && v.Cleared && !c.cleared {
+		c.cleared = true
+		c.captions.ShowSFX("Goal chime", captionTime)
 	}
 	_, seated := c.client().Seated()
 	switch {
@@ -456,6 +548,8 @@ func (c *roomClient) step(dt time.Duration) {
 
 // leave leaves the room for good and goes back to the lobby.
 func (c *roomClient) leave() {
+	c.paused.Set(false)
+	c.cleared = false
 	c.status.Set("")
 	c.drop()
 }

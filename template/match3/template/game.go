@@ -8,12 +8,15 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/match3"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/progression"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/tween"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -30,6 +33,9 @@ const (
 	actionHint     = "hint"
 	actionPrevPack = "prevPack"
 	actionNextPack = "nextPack"
+	actionPause    = "pause"
+	actionSettings = "settings"
+	captionTime    = 2 * time.Second
 	// axisMoveX and axisMoveY are the left stick, which game.yaml gives a dead zone of half its travel so a push reads as one direction.
 	axisMoveX = "moveX"
 	axisMoveY = "moveY"
@@ -44,11 +50,11 @@ const (
 	hintDelay = 5 * time.Second
 )
 
-// screen is which of the game's two screens shows.
-type screen uint8
+// gemScreen is which of the game's two screens shows.
+type gemScreen uint8
 
 const (
-	screenMap screen = iota
+	screenMap gemScreen = iota
 	screenPlay
 )
 
@@ -145,7 +151,7 @@ type gemGame struct {
 	// viewSize is the board view's size, which presses are mapped through.
 	viewSize core.Size
 
-	screen     *core.Signal[screen]
+	screen     *core.Signal[gemScreen]
 	dialog     *core.Signal[dialog]
 	mapCursor  *core.Signal[int]
 	page       *core.Signal[int]
@@ -157,10 +163,20 @@ type gemGame struct {
 	saved      *core.Signal[int]
 	frame      *core.Signal[uint64]
 
-	quality        *quality.Selector
-	canvasScale    *core.Signal[float32]
-	canvasSampling *core.Signal[core.ImageSampling]
-	creditsView    *core.Signal[gameui.CreditsOverlayView]
+	quality         *quality.Selector
+	canvasScale     *core.Signal[float32]
+	canvasSampling  *core.Signal[core.ImageSampling]
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
+	loop            *game.Loop
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 func (g *gemGame) appCredits() gameui.Credits {
@@ -235,7 +251,7 @@ func newGemGame(cx *core.Scope) *gemGame {
 	g.actions.WatchGamepads(cx)
 	g.actions.WatchLifecycle(cx)
 
-	loop := &game.Loop{
+	g.loop = &game.Loop{
 		Rate:    stepRate,
 		OnLeave: func(bool) { g.save() },
 		Update:  g.update,
@@ -246,7 +262,8 @@ func newGemGame(cx *core.Scope) *gemGame {
 		},
 		Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) },
 	}
-	loop.Run(cx)
+	g.initSettings(cx)
+	g.loop.Run(cx)
 	return g
 }
 
@@ -303,7 +320,35 @@ func (g *gemGame) syncMeta() {
 func (g *gemGame) update(dt time.Duration) {
 	g.gestures.Update(dt)
 	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionConfirm), g.actions.JustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
 	g.syncMeta()
+	if g.actions.JustPressed(actionSettings) {
+		if g.screen.Get() == screenMap || g.dialog.Get() == dialogPause {
+			g.openSettings()
+			return
+		}
+	}
+	if g.screen.Get() == screenPlay && g.dialog.Get() == dialogNone && g.actions.JustPressed(actionPause) {
+		g.openDialog(dialogPause)
+		return
+	}
+	g.captions.Update(dt)
 	switch {
 	case g.dialog.Get() != dialogNone:
 		g.menuInput()
@@ -585,6 +630,9 @@ func (g *gemGame) trySwap(a, b match3.Point) {
 	g.cursor = b
 	before := board.Snapshot().Cells
 	res := board.Swap(a, b)
+	if res.Valid {
+		g.captions.ShowSFX("Gem match chime", captionTime)
+	}
 	g.anim = newBoardAnim(board.Width(), before, res, &g.tweens, g.settle)
 	g.syncHUD()
 }
@@ -624,6 +672,7 @@ func (g *gemGame) win() {
 	g.outcome.Set(result{Stars: stars, Score: score, Coins: earned, Best: !hadBest || bestBefore.Value == nil || float64(score) > *bestBefore.Value})
 	g.save()
 	g.syncMeta()
+	g.captions.ShowSFX("Level clear chime", captionTime)
 	g.openDialog(dialogWon)
 }
 

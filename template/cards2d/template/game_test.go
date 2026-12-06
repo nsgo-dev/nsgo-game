@@ -21,8 +21,8 @@ const (
 	settle = 250 * time.Millisecond
 )
 
-// startGame starts the game on storage holding entries, in a window the size of game.yaml's display, and returns it with the game it runs.
-func startGame(t *testing.T, entries map[string]string, opts ...nsgotest.Option) (*nsgotest.App, *cardGame) {
+// launchGame starts the game as a player opens it, before dismissing the first-launch prompt.
+func launchGame(t *testing.T, entries map[string]string, opts ...nsgotest.Option) (*nsgotest.App, *cardGame) {
 	t.Helper()
 	var g *cardGame
 	opts = append([]nsgotest.Option{nsgotest.Size(360, 640), nsgotest.Storage(entries)}, opts...)
@@ -32,6 +32,17 @@ func startGame(t *testing.T, entries map[string]string, opts ...nsgotest.Option)
 	app.Advance(2 * frame)
 	if g == nil {
 		t.Fatal("the game did not start")
+	}
+	return app, g
+}
+
+// startGame starts the game on storage holding entries, dismisses the first-launch prompt, and returns it with the game it runs.
+func startGame(t *testing.T, entries map[string]string, opts ...nsgotest.Option) (*nsgotest.App, *cardGame) {
+	t.Helper()
+	app, g := launchGame(t, entries, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * frame)
 	}
 	return app, g
 }

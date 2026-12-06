@@ -21,6 +21,7 @@ It shows:
 | Walk | Arrow keys or WASD | Left stick or D-pad | Put a finger down at the bottom of the screen and drag: the stick appears under it |
 | Choose an upgrade | Arrow keys and Return, or 1, 2 and 3 | D-pad and South (A) | Tap a card |
 | Pause | Escape or P | Start | The Pause button |
+| Settings | O | Back | The Settings button on the title and pause menus |
 | Start, play again | Return or Space | South (A) | The Start and Play again buttons |
 
 The weapons fire on their own; you only walk. Enemies drop gems: walk near one and it flies to you. Fill the bar at the top to level up and choose one of three upgrades, a new weapon or passive or the next rank of one you hold. An elite drops a chest. Take the Moon Wand to its fifth rank with Might held and the Thunder Staff may be offered, which replaces the wand. The Slime King arrives at ten minutes: defeat it to win, or fall to the horde before then.

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -19,12 +20,14 @@ import (
 
 // The actions and axes game.yaml's input map declares. The game reads the movement axes, wait and restart itself; an ability's action is the one data/abilities.yaml names, which update looks up there, and controls.touch.yaml binds the touch controls to them.
 const (
-	axisMoveX     = "moveX"
-	axisMoveY     = "moveY"
-	actionWait    = "wait"
-	actionQuaff   = "quaff"
-	actionCleave  = "cleave"
-	actionRestart = "restart"
+	axisMoveX      = "moveX"
+	axisMoveY      = "moveY"
+	actionWait     = "wait"
+	actionQuaff    = "quaff"
+	actionCleave   = "cleave"
+	actionRestart  = "restart"
+	actionPause    = "pause"
+	actionSettings = "settings"
 )
 
 // Holding a direction steps once, then again after repeatDelay steps of the loop and every repeatEvery steps after that.
@@ -55,13 +58,24 @@ type roguelikeGame struct {
 	repeat int
 
 	// turn changes after every turn and state when the run ends, so the HUD and the end panel redraw.
-	turn           *core.Signal[int]
-	state          *core.Signal[outcome]
-	frame          *core.Signal[uint64]
-	quality        *quality.Selector
-	canvasScale    *core.Signal[float32]
-	canvasSampling *core.Signal[core.ImageSampling]
-	creditsView    *core.Signal[gameui.CreditsOverlayView]
+	turn            *core.Signal[int]
+	state           *core.Signal[outcome]
+	paused          *core.Signal[bool]
+	frame           *core.Signal[uint64]
+	quality         *quality.Selector
+	canvasScale     *core.Signal[float32]
+	canvasSampling  *core.Signal[core.ImageSampling]
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
+	loop            *game.Loop
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 // options are what the tests change about the game.
@@ -108,6 +122,7 @@ func newRoot(cx *core.Scope, opts options) core.Node {
 		newSeed:        opts.seed,
 		turn:           core.NewSignal(cx, 0),
 		state:          core.NewSignal(cx, playing),
+		paused:         core.NewSignal(cx, false),
 		frame:          core.NewSignal(cx, uint64(0)),
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
@@ -134,12 +149,14 @@ func newRoot(cx *core.Scope, opts options) core.Node {
 		Rate:   60,
 		Update: g.update,
 		FrameTime: func(dt time.Duration) {
-			if g.state.GetUntracked() == playing {
+			if g.state.GetUntracked() == playing && !g.paused.GetUntracked() && !g.firstLaunchOpen.GetUntracked() && !g.settingsOpen.GetUntracked() {
 				g.quality.Observe(dt)
 			}
 		},
 		Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) },
 	}
+	g.loop = loop
+	g.initSettings(cx)
 	loop.Run(cx)
 	if opts.hook != nil {
 		opts.hook(g)
@@ -187,6 +204,7 @@ func (g *roguelikeGame) newRun() {
 
 func (g *roguelikeGame) setRun(r *run) {
 	g.run = r
+	g.paused.Set(false)
 	g.actions.Reset()
 	g.touch.Wake()
 	g.held, g.repeat = cell{}, 0
@@ -216,7 +234,40 @@ func (g *roguelikeGame) finish() {
 // update runs one fixed step: it samples the actions, turns them into at most one of the player's actions and plays it. Once the run has ended, restart starts another.
 func (g *roguelikeGame) update(dt time.Duration) {
 	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionWait), g.actions.JustPressed(actionPause), g.actions.JustPressed(actionRestart):
+			g.completeFirstLaunch()
+		}
+		return
+	}
 	g.touch.Update(dt)
+	if g.run.state == playing && g.actions.JustPressed(actionPause) {
+		g.paused.Set(!g.paused.GetUntracked())
+		g.actions.Reset()
+		return
+	}
+	if g.paused.GetUntracked() {
+		if g.actions.JustPressed(actionSettings) {
+			g.openSettings()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
+	g.captions.Update(dt)
 	if g.run.state != playing {
 		if g.actions.JustPressed(actionRestart) {
 			g.newRun()
@@ -256,7 +307,11 @@ func (g *roguelikeGame) update(dt time.Duration) {
 
 // play plays a and, when it ends the run, finishes it.
 func (g *roguelikeGame) play(a action) {
+	prevMsg := g.run.lastMessage()
 	g.run.act(a)
+	if msg := g.run.lastMessage(); msg != "" && msg != prevMsg && g.captions != nil {
+		g.captions.ShowSFX(msg, captionTime)
+	}
 	if g.run.state != playing {
 		g.finish()
 	}
@@ -335,19 +390,25 @@ func (g *roguelikeGame) view(cx *core.Scope) core.Node {
 	children := []core.Node{
 		gameView,
 		g.hud(),
+		core.Show{When: g.paused.Get, Then: func(*core.Scope) core.Node { return g.pausePanel() }},
 		core.Show{
-			When: func() bool { return g.state.Get() != playing },
+			When: func() bool { return g.state.Get() != playing && !g.paused.Get() },
 			Then: func(*core.Scope) core.Node { return g.endPanel() },
 		},
 	}
 	if g.runSave.diagnostic.Code != "" || g.recordsSave.diagnostic.Code != "" {
 		children = append(children, g.saveNoticeView(cx))
 	}
-	children = append(children, gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
-		View:     g.creditsView.Get,
-		OnChange: g.creditsView.Set,
-		Credits:  g.appCredits(),
-	}))
+	children = append(children,
+		g.captionsView(cx),
+		g.settingsView(),
+		gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+			View:     g.creditsView.Get,
+			OnChange: g.creditsView.Set,
+			Credits:  g.appCredits(),
+		}),
+		core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
+	)
 	return core.View{Style: core.Style{FlexGrow: 1, Background: core.RGB(colorVoid)}, Children: children}
 }
 
@@ -385,11 +446,13 @@ func (g *roguelikeGame) hud() core.Node {
 			Top:            core.Pt(0),
 			Left:           core.Pt(0),
 			Right:          core.Pt(0),
-			Direction:      core.Row,
-			JustifyContent: core.JustifySpaceBetween,
-			AlignItems:     core.AlignStart,
 			Padding:        core.All(10),
 			PaddingEnv:     core.EnvAll(core.EnvSafeArea),
+			Direction:      core.Row,
+			Wrap:           core.Wrap,
+			Gap:            8,
+			JustifyContent: core.JustifySpaceBetween,
+			AlignItems:     core.AlignStart,
 		},
 		Children: []core.Node{
 			core.View{
@@ -428,12 +491,59 @@ func (g *roguelikeGame) hud() core.Node {
 					line("message", hudDim, func(r *run) string { return r.lastMessage() }),
 				},
 			},
-			base.Button{
-				TestID:   "open-about",
-				Label:    "About",
-				OnPress:  func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
-				Style:    core.Style{Padding: core.Symmetric(6, 12), CornerRadius: 8, Background: core.RGBA(0x1e293b, 0.85)},
-				Children: []core.Node{core.Text{Content: "About", Style: hudText}},
+			core.View{
+				PointerEvents: core.PointerEventsBoxNone,
+				Style:         core.Style{Direction: core.Row, Gap: 8},
+				Children: []core.Node{
+					base.Button{
+						TestID: "pause-button",
+						Label:  "Pause",
+						OnPress: func(core.PressEvent) {
+							if g.state.Get() == playing {
+								g.paused.Set(true)
+								g.actions.Reset()
+							}
+						},
+						Style:    core.Style{Padding: core.Symmetric(6, 12), CornerRadius: 8, Background: core.RGB(0x2563eb), Active: &core.Style{Opacity: core.Alpha(0.8)}},
+						Children: []core.Node{core.Text{Content: "Pause", Style: hudText}},
+					},
+					base.Button{
+						TestID:   "title-settings",
+						Label:    "Settings",
+						OnPress:  func(core.PressEvent) { g.openSettings() },
+						Style:    core.Style{Padding: core.Symmetric(6, 12), CornerRadius: 8, Background: core.RGB(0x1e293b), Active: &core.Style{Opacity: core.Alpha(0.8)}},
+						Children: []core.Node{core.Text{Content: "Settings", Style: hudText}},
+					},
+					base.Button{
+						TestID:   "open-about",
+						Label:    "About",
+						OnPress:  func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
+						Style:    core.Style{Padding: core.Symmetric(6, 12), CornerRadius: 8, Background: core.RGBA(0x1e293b, 0.85), Active: &core.Style{Opacity: core.Alpha(0.8)}},
+						Children: []core.Node{core.Text{Content: "About", Style: hudText}},
+					},
+				},
+			},
+		},
+	}
+}
+
+// pausePanel overlays the floor while the run is paused.
+func (g *roguelikeGame) pausePanel() core.Node {
+	button := func(id, label string, press func()) core.Node {
+		return base.Button{TestID: id, Label: label, OnPress: func(core.PressEvent) { press() }, Style: core.Style{Padding: core.Symmetric(8, 18), CornerRadius: 8, Background: core.RGB(0x2563eb)}, Children: []core.Node{core.Text{Content: label, Style: hudText}}}
+	}
+	return core.View{
+		TestID: "pause-menu",
+		Style:  core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: core.RGBA(0x020617, 0.6)},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{AlignItems: core.AlignCenter, Gap: 10, Padding: core.Symmetric(18, 28), CornerRadius: 12, Background: core.RGBA(0x0f172a, 0.94)},
+				Children: []core.Node{
+					core.Text{TestID: "pause-title", Content: "Paused", Style: core.Style{Color: core.RGB(0xfde68a), FontSize: 22, FontWeight: core.FontWeightBold}},
+					button("resume", "Resume", func() { g.paused.Set(false); g.actions.Reset() }),
+					button("pause-settings", "Settings", g.openSettings),
+					button("restart", "New run", g.newRun),
+				},
 			},
 		},
 	}

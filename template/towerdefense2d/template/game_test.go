@@ -17,16 +17,27 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 // frame is one display frame, one step of the game's loop.
 const frame = time.Second / StepRate
 
-// startGame starts the game's view in a test app the size of its window and returns the app and the game.
-func startGame(t *testing.T) (*nsgotest.App, *Game) {
+// launchGame starts the game's view as a player opens it, before dismissing the first-launch prompt.
+func launchGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *Game) {
 	t.Helper()
 	var g *Game
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		var node core.Node
 		g, node = NewGameView(cx)
 		return node
-	}, nsgotest.Size(960, 800))
+	}, append([]nsgotest.Option{nsgotest.Size(960, 800)}, opts...)...)
 	app.Advance(2 * frame)
+	return app, g
+}
+
+// startGame starts the game's view in a test app the size of its window, dismisses the first-launch prompt, and returns the app and the game.
+func startGame(t *testing.T) (*nsgotest.App, *Game) {
+	t.Helper()
+	app, g := launchGame(t)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * frame)
+	}
 	return app, g
 }
 

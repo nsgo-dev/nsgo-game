@@ -6,9 +6,12 @@ import (
 	"time"
 
 	gamelib "github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
+	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -17,16 +20,17 @@ import (
 
 // The input map's action and axis names, which game.yaml binds to keys and game controller buttons and sticks, and the on-screen controls bind to touch.
 const (
-	actJump    = "jump"
-	actAttack  = "attack"
-	actRestart = "restart"
-	actPause   = "pause"
-	axisMoveX  = "moveX"
-	axisMoveY  = "moveY"
-	axisTurn   = "turn"
-	axisStickX = "stickX"
-	axisStickY = "stickY"
-	axisLookX  = "lookX"
+	actJump     = "jump"
+	actAttack   = "attack"
+	actRestart  = "restart"
+	actPause    = "pause"
+	actSettings = "settings"
+	axisMoveX   = "moveX"
+	axisMoveY   = "moveY"
+	axisTurn    = "turn"
+	axisStickX  = "stickX"
+	axisStickY  = "stickY"
+	axisLookX   = "lookX"
 )
 
 // resumeGraceSteps is how many steps after resuming ignore the hero's controls, so a key or stick still held through the pause does not move the hero before the player has let go.
@@ -57,8 +61,19 @@ type play struct {
 	hud         *core.Signal[hudState]
 	paused      *core.Signal[bool]
 	padTick     *core.Signal[int]
+	frame       *core.Signal[uint64]
 	gpuStatus   *core.Signal[string]
 	creditsView *core.Signal[gameui.CreditsOverlayView]
+
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 
 	// grace is how many steps left in which resuming ignores the hero's controls, and lossPaused whether the pause menu was opened by a controller loss, so a still-lost controller does not reopen it.
 	grace      int
@@ -95,6 +110,7 @@ func newPlay(cx *core.Scope) (*play, core.Node) {
 		hud:         core.NewSignal(cx, g.hud()),
 		paused:      core.NewSignal(cx, false),
 		padTick:     core.NewSignal(cx, 0),
+		frame:       core.NewSignal(cx, uint64(0)),
 		gpuStatus:   core.NewSignal(cx, ""),
 		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
@@ -115,6 +131,7 @@ func newPlay(cx *core.Scope) (*play, core.Node) {
 		OnLeave: func(bool) { p.pauseFromLeave() },
 		Draw: func(alpha float64) {
 			p.alpha = float32(alpha)
+			p.frame.Update(func(n uint64) uint64 { return n + 1 })
 			visible, touchAlpha := p.touch.Visible(), p.touch.Alpha()
 			if visible || p.wasTouchVisible || touchAlpha != p.lastTouchAlpha {
 				p.wasTouchVisible, p.lastTouchAlpha = visible, touchAlpha
@@ -122,6 +139,7 @@ func newPlay(cx *core.Scope) (*play, core.Node) {
 			}
 		},
 	}
+	p.initSettings(cx)
 	p.loop.Run(cx)
 	return p, p.view(cx)
 }
@@ -130,6 +148,24 @@ func newPlay(cx *core.Scope) (*play, core.Node) {
 func (p *play) update(dt time.Duration) {
 	a := p.actions
 	a.Step()
+	if p.settingsOpen.GetUntracked() {
+		if p.settingsMenu.StepGamepad(a.Gamepads()) {
+			p.bumpSettings()
+		}
+		return
+	}
+	if p.firstLaunchOpen.GetUntracked() {
+		switch {
+		case a.JustPressed(actSettings):
+			if p.completeFirstLaunch() {
+				p.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case a.JustPressed(actJump), a.JustPressed(actAttack), a.JustPressed(actPause):
+			p.completeFirstLaunch()
+		}
+		return
+	}
+	p.captions.Update(dt)
 	p.touch.Update(dt)
 	waiting := a.PausedByControllerLoss()
 	if waiting && !p.lossPaused && p.g.phase == phasePlaying {
@@ -140,9 +176,16 @@ func (p *play) update(dt time.Duration) {
 		p.lossPaused = false
 	}
 	if p.paused.GetUntracked() {
-		if a.JustPressed(actPause) {
+		switch {
+		case a.JustPressed(actPause):
 			p.setPaused(false)
+		case a.JustPressed(actSettings):
+			p.openSettings()
 		}
+		return
+	}
+	if a.JustPressed(actSettings) {
+		p.openSettings()
 		return
 	}
 	if a.JustPressed(actPause) && p.g.phase == phasePlaying {
@@ -159,6 +202,7 @@ func (p *play) update(dt time.Duration) {
 		p.g.step(controls{}, dt)
 		return
 	}
+	prevHUD := p.g.hud()
 	p.g.step(controls{
 		moveX:  float32(clamp1(a.Axis(axisMoveX) + a.Axis(axisStickX))),
 		moveY:  float32(clamp1(a.Axis(axisMoveY) + a.Axis(axisStickY))),
@@ -166,6 +210,19 @@ func (p *play) update(dt time.Duration) {
 		jump:   a.JustPressed(actJump),
 		attack: a.JustPressed(actAttack),
 	}, dt)
+	curHUD := p.g.hud()
+	switch {
+	case curHUD.phase == phaseWon && prevHUD.phase != phaseWon:
+		p.captions.ShowSFX("Shrine chime", captionTime)
+	case curHUD.phase == phaseLost && prevHUD.phase != phaseLost:
+		p.captions.ShowSFX("Hero fallen", captionTime)
+	case curHUD.key && !prevHUD.key:
+		p.captions.ShowSFX("Key chime", captionTime)
+	case curHUD.enemies < prevHUD.enemies:
+		p.captions.ShowSFX("Enemy defeated", captionTime)
+	case curHUD.health < prevHUD.health:
+		p.captions.ShowSFX("Took hit", captionTime)
+	}
 }
 
 // setPaused pauses or resumes the run, resetting the devices so nothing held on the menu reaches the hero.
@@ -189,7 +246,7 @@ func (p *play) setPaused(paused bool) {
 
 // pauseFromLeave pauses a run in progress when the app leaves the foreground, so returning shows the pause menu instead of gameplay already running.
 func (p *play) pauseFromLeave() {
-	if p.g != nil && p.g.phase == phasePlaying {
+	if p.g != nil && p.g.phase == phasePlaying && !p.firstLaunchOpen.GetUntracked() && !p.settingsOpen.GetUntracked() {
 		p.setPaused(true)
 	}
 }
@@ -285,17 +342,25 @@ func (p *play) view(cx *core.Scope) core.Node {
 			}}},
 			p.hudView(),
 			p.pauseView(),
-			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
-				View:     p.creditsView.Get,
-				OnChange: p.creditsView.Set,
-				Credits:  p.appCredits(),
-			}),
 		},
 	}
 	p.actions.Attach(&root)
 	// After actions, so a touch shows the on-screen controls before they hear it.
 	p.touch.Attach(&root)
-	return root
+	return core.View{
+		Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Background: skyColor, Overflow: core.Hidden},
+		Children: []core.Node{
+			root,
+			p.captionsView(cx),
+			p.settingsView(),
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     p.creditsView.Get,
+				OnChange: p.creditsView.Set,
+				Credits:  p.appCredits(),
+			}),
+			core.Show{When: p.firstLaunchOpen.Get, Then: p.firstLaunch.View},
+		},
+	}
 }
 
 // hudView is the health, key and enemy count at the top, what to do next, and the banner and restart button at the end of a run.
@@ -336,13 +401,26 @@ func (p *play) hudView() core.Node {
 							}},
 						},
 					},
-					base.Button{
-						TestID:   "pause-button",
-						Label:    "Pause",
-						OnPress:  func(core.PressEvent) { p.setPaused(true) },
-						Disabled: func() bool { return p.hud.Get().phase != phasePlaying },
-						Style:    core.Style{Background: core.RGB(0x0284c7), CornerRadius: 10, Padding: core.Symmetric(8, 16), Active: &core.Style{Opacity: core.Alpha(0.8)}},
-						Children: []core.Node{label("pause-label", func() string { return "Pause" }, 15)},
+					core.View{
+						PointerEvents: core.PointerEventsBoxNone,
+						Style:         core.Style{Direction: core.Row, Gap: 8},
+						Children: []core.Node{
+							base.Button{
+								TestID:   "pause-button",
+								Label:    "Pause",
+								OnPress:  func(core.PressEvent) { p.setPaused(true) },
+								Disabled: func() bool { return p.hud.Get().phase != phasePlaying },
+								Style:    core.Style{Background: core.RGB(0x0284c7), CornerRadius: 10, Padding: core.Symmetric(8, 16), Active: &core.Style{Opacity: core.Alpha(0.8)}},
+								Children: []core.Node{label("pause-label", func() string { return "Pause" }, 15)},
+							},
+							base.Button{
+								TestID:   "title-settings",
+								Label:    "Settings",
+								OnPress:  func(core.PressEvent) { p.openSettings() },
+								Style:    core.Style{Background: core.RGB(0x1e293b), CornerRadius: 10, Padding: core.Symmetric(8, 16), Active: &core.Style{Opacity: core.Alpha(0.8)}},
+								Children: []core.Node{label("settings-label", func() string { return "Settings" }, 15)},
+							},
+						},
 					},
 				},
 			},
@@ -406,6 +484,7 @@ func (p *play) pauseView() core.Node {
 					Children: []core.Node{
 						core.Text{TestID: "pause-title", Content: "Paused", Style: core.Style{Color: core.RGB(0xfde68a), FontSize: 28, FontWeight: core.FontWeightBold}},
 						button("resume", "Resume", func() { p.setPaused(false) }),
+						button("pause-settings", "Settings", p.openSettings),
 						button("restart", "Restart", p.restart),
 						button("open-about", "About", func() { p.creditsView.Set(gameui.CreditsOverlayAbout) }),
 					},

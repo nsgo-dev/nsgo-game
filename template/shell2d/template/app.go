@@ -34,10 +34,11 @@ const (
 	pageCredits
 )
 
-// route is a page of the navigation stack. The play page's resume continues the run kept in the save slot instead of starting a new one.
+// route is a page of the navigation stack. The play page's resume continues the run kept in the save slot instead of starting a new one; tab selects the initial tab of the Settings page.
 type route struct {
 	page   page
 	resume bool
+	tab    settingsTab
 }
 
 const (
@@ -93,12 +94,14 @@ type shell struct {
 	nav  *base.Nav[route]
 	text *l10n.Localizer
 
-	settingsStore *save.DefaultSettingsStore
-	settings      *core.Signal[save.Settings]
-	defaults      save.Settings
-	assist        *a11y.Assist
-	mixer         *sound.Mixer
-	actions       *input.Actions
+	settingsStore   *save.DefaultSettingsStore
+	settings        *core.Signal[save.Settings]
+	defaults        save.Settings
+	assist          *a11y.Assist
+	firstLaunch     *gameui.FirstLaunchSettings
+	firstLaunchOpen *core.Signal[bool]
+	mixer           *sound.Mixer
+	actions         *input.Actions
 
 	// store keeps the stats and the run in progress; statsReadable is false when the stats slot could not be read, so it is not overwritten.
 	store         *save.Store
@@ -138,6 +141,7 @@ func root(cx *core.Scope, onReady func(*shell)) core.Node {
 				OnChange: s.creditsView.Set,
 				Credits:  s.appCredits(),
 			}),
+			s.firstLaunch.View(cx),
 		},
 	}
 }
@@ -201,6 +205,35 @@ func newShell(cx *core.Scope) *shell {
 	// Every change is a new value, so the views reading the settings follow each one.
 	s.settings = core.NewSignalFunc(cx, current, func(a, b save.Settings) bool { return false })
 	_ = save.Apply(current, s.targets())
+
+	s.firstLaunch = gameui.NewFirstLaunchSettings(gameui.FirstLaunchSettingsConfig{
+		Store:   s.settingsStore,
+		Initial: &current,
+		OnMoreOptions: func() {
+			if err := s.firstLaunch.Complete(); err == nil {
+				s.pushSettingsTab(tabAccessibility)
+			}
+		},
+		OnComplete: func(st save.Settings) error {
+			next := cloneSettings(s.settings.GetUntracked())
+			next.Accessibility = st.Accessibility
+			if !next.Accessibility.Caption.SoundsSet && !next.Accessibility.SFXCaptions {
+				next.Accessibility.SFXCaptions = true
+			}
+			gameui.SetFirstLaunchComplete(&next, true)
+			if err := s.settingsStore.Save(next); err != nil {
+				return err
+			}
+			s.settings.Set(next)
+			if err := s.assist.ApplySettings(next.Accessibility); err != nil {
+				return err
+			}
+			s.firstLaunchOpen.Set(false)
+			return nil
+		},
+	})
+	s.firstLaunchOpen = core.NewSignal(cx, s.firstLaunch.Required())
+	s.watchShellShortcuts(cx)
 
 	var st stats
 	switch err := s.store.LoadChecked(statsSlot, &st, st.check); {
@@ -309,7 +342,7 @@ func (s *shell) page(cx *core.Scope, r route, depth func() int) base.NavPage {
 	case pagePlay:
 		return s.playPage(cx, r.resume, depth)
 	case pageSettings:
-		return s.settingsPage(cx)
+		return s.settingsPage(cx, r.tab)
 	case pageStats:
 		return s.statsPage(cx)
 	case pageCredits:
@@ -331,6 +364,88 @@ func (s *shell) navPage(cx *core.Scope, titleKey, testID string, trailing []core
 
 // push opens a page over the current one.
 func (s *shell) push(p page) { s.nav.Push(route{page: p}) }
+
+// pushSettingsTab opens the Settings page on tab.
+func (s *shell) pushSettingsTab(tab settingsTab) {
+	s.nav.Push(route{page: pageSettings, tab: tab})
+}
+
+// watchShellShortcuts handles keyboard and controller shortcuts while the first-launch prompt is up or Home is on top: Return/Space/Start continues past first launch, O/Back opens More options or Settings from Home.
+func (s *shell) watchShellShortcuts(cx *core.Scope) {
+	var heldKeys []string
+	cx.Effect(func() {
+		keys := core.KeysDown(cx)
+		cx.Untrack(func() {
+			var pressed []string
+			for _, k := range keys {
+				if !slices.Contains(heldKeys, k) {
+					pressed = append(pressed, k)
+				}
+			}
+			heldKeys = slices.Clone(keys)
+			for _, k := range pressed {
+				if s.firstLaunchOpen.GetUntracked() {
+					switch k {
+					case "enter", "space":
+						_ = s.firstLaunch.Complete()
+					case "o":
+						if err := s.firstLaunch.Complete(); err == nil {
+							s.pushSettingsTab(tabAccessibility)
+						}
+					}
+					continue
+				}
+				if s.creditsView.GetUntracked() != gameui.CreditsOverlayNone {
+					continue
+				}
+				routes := s.nav.Routes()
+				if len(routes) > 0 && routes[len(routes)-1].page == pageHome && k == "o" {
+					s.push(pageSettings)
+				}
+			}
+		})
+	})
+
+	heldPads := map[padButton]bool{}
+	var poll func(time.Time)
+	var stop func()
+	poll = func(time.Time) {
+		pads := gamepad.Pads(cx)
+		cur := map[padButton]bool{}
+		for _, p := range pads {
+			for _, b := range []gamepad.Button{gamepad.ButtonStart, gamepad.ButtonSouth, gamepad.ButtonBack} {
+				if p.Pressed(b) {
+					pb := padButton{p.ID, b}
+					cur[pb] = true
+					if !heldPads[pb] {
+						if s.firstLaunchOpen.GetUntracked() {
+							switch b {
+							case gamepad.ButtonStart, gamepad.ButtonSouth:
+								_ = s.firstLaunch.Complete()
+							case gamepad.ButtonBack:
+								if err := s.firstLaunch.Complete(); err == nil {
+									s.pushSettingsTab(tabAccessibility)
+								}
+							}
+						} else if s.creditsView.GetUntracked() == gameui.CreditsOverlayNone {
+							if routes := s.nav.Routes(); len(routes) > 0 && routes[len(routes)-1].page == pageHome && b == gamepad.ButtonBack {
+								s.push(pageSettings)
+							}
+						}
+					}
+				}
+			}
+		}
+		heldPads = cur
+		stop = cx.RequestAnimationFrame(poll)
+	}
+	stop = cx.RequestAnimationFrame(poll)
+	cx.Cleanup(func() {
+		if stop != nil {
+			stop()
+		}
+	})
+}
 
 // homePage is the title and the app's menu: Continue while a run is kept, Play, Settings, Stats and Credits.
 func (s *shell) homePage(cx *core.Scope) base.NavPage {

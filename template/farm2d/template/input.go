@@ -8,16 +8,18 @@ import (
 
 // The actions and axes of game.yaml's input map. Each action is bound there to keys and gamepad buttons, and controls.touch.yaml binds the on-screen floating stick and buttons to the same names, so every device plays the same way.
 const (
-	actionUp     = "up"
-	actionDown   = "down"
-	actionLeft   = "left"
-	actionRight  = "right"
-	actionUse    = "use"
-	actionCancel = "cancel"
-	actionNext   = "next"
-	actionPrev   = "prev"
-	axisX        = "moveX"
-	axisY        = "moveY"
+	actionUp       = "up"
+	actionDown     = "down"
+	actionLeft     = "left"
+	actionRight    = "right"
+	actionUse      = "use"
+	actionCancel   = "cancel"
+	actionNext     = "next"
+	actionPrev     = "prev"
+	actionPause    = "pause"
+	actionSettings = "settings"
+	axisX          = "moveX"
+	axisY          = "moveY"
 )
 
 // stickThreshold is how far an axis must lean for a direction to count.

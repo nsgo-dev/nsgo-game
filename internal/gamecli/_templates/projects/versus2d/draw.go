@@ -40,7 +40,7 @@ func (g *versusGame) draw(d *core.Drawing, size core.Size) {
 		for i := range 2 {
 			drawFighter(d, m.Fighter(i), Rules.kits[i].color, m.P[i].Health > 0 || m.Phase == PhaseIntro)
 		}
-		if m.SparkTick >= 0 && m.Tick-m.SparkTick < 8 {
+		if m.SparkTick >= 0 && m.Tick-m.SparkTick < 8 && (g.assist == nil || !g.assist.ReduceFlashes()) {
 			s := float32(10 - (m.Tick - m.SparkTick))
 			d.SetFillColor(sparkColor).FillRect(m.Spark[0]-s/2, m.Spark[1]-s/2, s, s)
 		}

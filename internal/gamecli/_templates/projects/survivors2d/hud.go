@@ -182,21 +182,23 @@ func (g *survivors) levelUpView() core.Node {
 	})
 }
 
-// menus are the title, pause and summary screens, each over a dimmed arena.
+// menus are the title, pause and summary screens, each over a dimmed arena. The title and pause screens open the settings; the title screen waits behind the first-launch prompt.
 func (g *survivors) menus() core.Node {
 	return core.View{
 		PointerEvents: core.PointerEventsBoxNone,
 		Style:         fill(),
 		Children: []core.Node{
-			when(func() bool { return g.phase.Get() == phaseTitle }, menu("title-menu",
+			when(func() bool { return g.phase.Get() == phaseTitle && !g.firstLaunchOpen.Get() }, menu("title-menu",
 				heading(Project.Title()),
 				core.Text{Content: g.data.stage.Name, Style: core.Style{Color: mutedColor, FontSize: 14}},
 				button("start", "Start", g.start),
+				button("title-settings", "Settings", g.openSettings),
 				button("open-about", "About", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 			)),
 			when(func() bool { return g.phase.Get() == phasePlaying && g.paused.Get() }, menu("pause-menu",
 				heading("Paused"),
 				button("resume", "Resume", func() { g.setPaused(false) }),
+				button("pause-settings", "Settings", g.openSettings),
 				button("restart", "Restart", g.start),
 				button("pause-about", "About", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 			)),

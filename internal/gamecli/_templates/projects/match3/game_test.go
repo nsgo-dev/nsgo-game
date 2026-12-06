@@ -18,8 +18,8 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 // stepTime is one fixed step of the game loop.
 const stepTime = time.Second / stepRate
 
-// startGame starts the game in a phone-sized window and returns it with its state.
-func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *gemGame) {
+// launchGame starts the game as a player opens it, before dismissing the first-launch prompt.
+func launchGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *gemGame) {
 	t.Helper()
 	var g *gemGame
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -27,6 +27,17 @@ func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *gemGame) 
 		return g.view()
 	}, append([]nsgotest.Option{nsgotest.Size(480, 760)}, opts...)...)
 	app.Advance(stepTime)
+	return app, g
+}
+
+// startGame starts the game in a phone-sized window, dismisses the first-launch prompt, and returns it with its state.
+func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *gemGame) {
+	t.Helper()
+	app, g := launchGame(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * stepTime)
+	}
 	return app, g
 }
 

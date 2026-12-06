@@ -97,19 +97,21 @@ func (g *rhythmGame) drawField(d *core.Drawing, size core.Size) {
 		d.SetFillColor(c).FillRect(l.x, y-0.5, fw, 1)
 	}
 
-	// Each lane glows for a moment after it is hit: in its grade's color for a judged hit, faintly for an empty tap.
-	for lane, hit := range g.hits {
-		age := now.Sub(hit.at)
-		if hit.at.IsZero() || age < 0 || age >= hitFlash {
-			continue
+	// Each lane glows for a moment after it is hit: in its grade's color for a judged hit, faintly for an empty tap, unless Reduce Flashes is on.
+	if g.assist == nil || !g.assist.ReduceFlashes() {
+		for lane, hit := range g.hits {
+			age := now.Sub(hit.at)
+			if hit.at.IsZero() || age < 0 || age >= hitFlash {
+				continue
+			}
+			fade := 1 - float32(age)/float32(hitFlash)
+			c, alpha := colorHitLine, 0.12*fade
+			if hit.hit {
+				c, alpha = gradeColors[hit.grade], 0.35*fade
+			}
+			d.SetAlpha(alpha).SetFillColor(c).FillRect(l.x+float32(lane)*l.laneW, 0, l.laneW, l.hitY+noteHeight)
+			d.SetAlpha(1)
 		}
-		fade := 1 - float32(age)/float32(hitFlash)
-		c, alpha := colorHitLine, 0.12*fade
-		if hit.hit {
-			c, alpha = gradeColors[hit.grade], 0.35*fade
-		}
-		d.SetAlpha(alpha).SetFillColor(c).FillRect(l.x+float32(lane)*l.laneW, 0, l.laneW, l.hitY+noteHeight)
-		d.SetAlpha(1)
 	}
 	for lane := 1; lane < Lanes; lane++ {
 		d.SetFillColor(colorLaneEdge).FillRect(l.x+float32(lane)*l.laneW-0.5, 0, 1, h)

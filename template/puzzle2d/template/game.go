@@ -6,10 +6,13 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/tween"
 	"github.com/nsgo-dev/game/pkg/undo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -18,15 +21,18 @@ import (
 
 // The actions game.yaml binds to keys and controller buttons; swipes on the board press the four directions too.
 const (
-	actionLeft    = "left"
-	actionRight   = "right"
-	actionUp      = "up"
-	actionDown    = "down"
-	actionUndo    = "undo"
-	actionRedo    = "redo"
-	actionRestart = "restart"
-	actionConfirm = "confirm"
-	actionBack    = "back"
+	actionLeft     = "left"
+	actionRight    = "right"
+	actionUp       = "up"
+	actionDown     = "down"
+	actionUndo     = "undo"
+	actionRedo     = "redo"
+	actionRestart  = "restart"
+	actionConfirm  = "confirm"
+	actionBack     = "back"
+	actionPause    = "pause"
+	actionSettings = "settings"
+	captionTime    = 2 * time.Second
 	// axisMoveX and axisMoveY are the left stick, which game.yaml gives a dead zone of half its travel so a push reads as one direction.
 	axisMoveX = "moveX"
 	axisMoveY = "moveY"
@@ -47,11 +53,11 @@ const (
 	levelColumns = 3
 )
 
-// screen is which of the game's two screens shows.
-type screen uint8
+// sparkScreen is which of the game's two screens shows.
+type sparkScreen uint8
 
 const (
-	screenLevels screen = iota
+	screenLevels sparkScreen = iota
 	screenPlay
 )
 
@@ -93,16 +99,27 @@ type sparkGame struct {
 	glow           []float32
 	animating      bool
 
-	screen         *core.Signal[screen]
-	cursor         *core.Signal[int]
-	hud            *core.Signal[hudState]
-	saved          *core.Signal[int]
-	frame          *core.Signal[uint64]
-	saveNotice     *core.Signal[saveNotice]
-	quality        *quality.Selector
-	canvasScale    *core.Signal[float32]
-	canvasSampling *core.Signal[core.ImageSampling]
-	creditsView    *core.Signal[gameui.CreditsOverlayView]
+	screen          *core.Signal[sparkScreen]
+	paused          *core.Signal[bool]
+	cursor          *core.Signal[int]
+	hud             *core.Signal[hudState]
+	saved           *core.Signal[int]
+	frame           *core.Signal[uint64]
+	saveNotice      *core.Signal[saveNotice]
+	quality         *quality.Selector
+	canvasScale     *core.Signal[float32]
+	canvasSampling  *core.Signal[core.ImageSampling]
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
+	loop            *game.Loop
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 func (g *sparkGame) appCredits() gameui.Credits {
@@ -140,6 +157,7 @@ func newSparkGame(cx *core.Scope) *sparkGame {
 		store:          newProgressStore(cx.Storage()),
 		sparkScale:     1,
 		screen:         core.NewSignal(cx, screenLevels),
+		paused:         core.NewSignal(cx, false),
 		cursor:         core.NewSignal(cx, 0),
 		hud:            core.NewSignal(cx, hudState{}),
 		saved:          core.NewSignal(cx, 0),
@@ -167,7 +185,7 @@ func newSparkGame(cx *core.Scope) *sparkGame {
 	g.actions.WatchKeys(cx)
 	g.actions.WatchGamepads(cx)
 
-	loop := &game.Loop{
+	g.loop = &game.Loop{
 		Rate:   stepRate,
 		Update: g.update,
 		FrameTime: func(dt time.Duration) {
@@ -177,7 +195,8 @@ func newSparkGame(cx *core.Scope) *sparkGame {
 		},
 		Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) },
 	}
-	loop.Run(cx)
+	g.initSettings(cx)
+	g.loop.Run(cx)
 	return g
 }
 
@@ -198,6 +217,41 @@ func (g *sparkGame) board() *Board { return g.history.State() }
 func (g *sparkGame) update(dt time.Duration) {
 	g.gestures.Update(dt)
 	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionConfirm), g.actions.JustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	if g.screen.Get() == screenPlay && !g.hud.GetUntracked().ResultShowing && g.actions.JustPressed(actionPause) {
+		g.setPaused(!g.paused.GetUntracked())
+		return
+	}
+	if g.paused.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionBack):
+			g.setPaused(false)
+		case g.actions.JustPressed(actionSettings):
+			g.openSettings()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
+	g.captions.Update(dt)
 	switch g.screen.Get() {
 	case screenLevels:
 		g.levelsInput()
@@ -205,6 +259,14 @@ func (g *sparkGame) update(dt time.Duration) {
 		g.playInput()
 	}
 	g.tweens.Update(dt)
+}
+
+func (g *sparkGame) setPaused(paused bool) {
+	if g.paused.GetUntracked() == paused {
+		return
+	}
+	g.actions.Reset()
+	g.paused.Set(paused)
 }
 
 // direction returns the direction the step's input asks for: a direction action, else a tap on the board, else a fresh push of the left stick.
@@ -336,6 +398,12 @@ func (g *sparkGame) slide(d Dir) {
 	g.settle()
 	m := &slideMove{Dir: d}
 	g.history.Do(m)
+	if len(m.lit) > 0 {
+		g.captions.ShowSFX("Lamp lit", captionTime)
+	}
+	if b.Status() == Won {
+		g.captions.ShowSFX("Level clear chime", captionTime)
+	}
 	if b.Status() == Won && g.progress.Record(b.Level.ID, b.Stars()) {
 		g.saveProgress()
 		g.saved.Update(func(n int) int { return n + 1 })
@@ -391,8 +459,12 @@ func (g *sparkGame) animate(path []Cell, m *slideMove) {
 	})
 }
 
-// bump shakes the spark toward d, against the wall that blocks it.
+// bump shakes the spark toward d, against the wall that blocks it, unless reduced motion or zero screen shake is set.
 func (g *sparkGame) bump(d Dir) {
+	g.captions.ShowSFX("Wall bump", captionTime)
+	if g.assist.ReduceMotion() || g.assist.ScreenShake() == 0 {
+		return
+	}
 	dx, dy := float32(0), float32(0)
 	switch d {
 	case DirLeft:
@@ -404,7 +476,8 @@ func (g *sparkGame) bump(d Dir) {
 	case DirDown:
 		dy = 1
 	}
-	g.tweens.Add(tween.Float32(0.18, 0, bumpTime, core.EaseOut, func(v float32) { g.bumpX, g.bumpY = dx*v, dy*v }))
+	amp := float32(0.18 * g.assist.ScreenShake())
+	g.tweens.Add(tween.Float32(amp, 0, bumpTime, core.EaseOut, func(v float32) { g.bumpX, g.bumpY = dx*v, dy*v }))
 }
 
 // finishAnimation ends the move's animation and shows its result.

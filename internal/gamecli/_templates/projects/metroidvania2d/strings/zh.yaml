@@ -16,6 +16,7 @@ strings:
   found.double_jump: 上升气流之羽：可在空中再跳一次
   hud.health: 生命 {count}/{max}
   hud.pause: 地图
+  hud.settings: 设置
   hud.sparks: 火花 {count}/{total}
   notice.loadFailed: 存档无法读取，已开始新游戏
   notice.map: 获得地图
@@ -27,4 +28,5 @@ strings:
   pause.newGame: 新游戏
   pause.noAbilities: 尚无能力
   pause.resume: 继续
+  pause.settings: 设置
   pause.title: 地图

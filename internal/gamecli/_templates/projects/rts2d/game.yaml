@@ -99,6 +99,12 @@ input:
           key: p
         - kind: gamepadButton
           button: start
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
     - name: mod_assign
       bindings:
         - kind: key

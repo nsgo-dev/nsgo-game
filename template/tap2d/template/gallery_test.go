@@ -19,6 +19,8 @@ func TestGalleryCover(t *testing.T) {
 	size := storecapture.GalleryPortrait
 	app := nsgotest.Start(t, Root, nsgotest.Size(core.Points(size.Width), core.Points(size.Height)))
 	app.WaitFor("game-canvas", 5*time.Second)
+	app.Press("id:first-launch-continue")
+	app.Advance(2 * step)
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		Step: func(_ int, dt time.Duration, _ replay.ActionSource) error {
 			app.Advance(dt)

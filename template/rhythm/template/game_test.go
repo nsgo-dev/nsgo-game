@@ -22,8 +22,8 @@ var laneKeys = [Lanes]string{"d", "f", "j", "k"}
 // laneButtons are the controller buttons game.yaml binds to each lane.
 var laneButtons = [Lanes]gamepad.Button{gamepad.ButtonDPadLeft, gamepad.ButtonDPadDown, gamepad.ButtonSouth, gamepad.ButtonEast}
 
-// startGame starts the game in a phone-sized window and returns it with its state.
-func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *rhythmGame) {
+// launchGame starts the game as a player opens it, before dismissing the first-launch prompt.
+func launchGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *rhythmGame) {
 	t.Helper()
 	var g *rhythmGame
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -31,6 +31,17 @@ func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *rhythmGam
 		return g.view()
 	}, append([]nsgotest.Option{nsgotest.Size(480, 720)}, opts...)...)
 	app.Advance(stepTime)
+	return app, g
+}
+
+// startGame starts the game in a phone-sized window, dismisses the first-launch prompt, and returns it with its state.
+func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *rhythmGame) {
+	t.Helper()
+	app, g := launchGame(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * stepTime)
+	}
 	return app, g
 }
 

@@ -142,8 +142,8 @@ type player struct {
 	ctl controls
 }
 
-// startApp starts the game as Root does and returns the player for the device ctl makes.
-func startApp(t *testing.T, ctl func(*nsgotest.App, *app) controls, opts ...nsgotest.Option) *player {
+// launchApp starts the game as Root does, before dismissing the first-launch prompt.
+func launchApp(t *testing.T, ctl func(*nsgotest.App, *app) controls, opts ...nsgotest.Option) *player {
 	t.Helper()
 	var a *app
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -156,6 +156,18 @@ func startApp(t *testing.T, ctl func(*nsgotest.App, *app) controls, opts ...nsgo
 	p := &player{t: t, app: app, a: a, g: a.g}
 	p.ctl = ctl(app, a)
 	p.step()
+	return p
+}
+
+// startApp starts the game as Root does, dismisses the first-launch prompt, and returns the player for the device ctl makes.
+func startApp(t *testing.T, ctl func(*nsgotest.App, *app) controls, opts ...nsgotest.Option) *player {
+	t.Helper()
+	p := launchApp(t, ctl, opts...)
+	if p.app.Exists("id:first-launch-continue") {
+		p.app.Press("id:first-launch-continue")
+		p.step()
+		p.step()
+	}
 	return p
 }
 

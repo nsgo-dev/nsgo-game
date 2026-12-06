@@ -19,8 +19,8 @@ strings:
   game.home: Home
   game.settings: Settings
   game.arena: Arena
-  caption.star: '[chime] Star caught'
-  caption.crash: '[crash] Comet hit'
+  caption.star: Star caught
+  caption.crash: Comet hit
   settings.title: Settings
   settings.tabs: Settings sections
   tab.audio: Audio

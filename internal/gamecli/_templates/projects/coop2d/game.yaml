@@ -43,6 +43,28 @@ input:
           code: KeyS
         - kind: gamepadButton
           button: dpadDown
+    - name: confirm
+      bindings:
+        - kind: key
+          key: enter
+        - kind: key
+          key: space
+        - kind: gamepadButton
+          button: south
+    - name: pause
+      bindings:
+        - kind: key
+          key: escape
+        - kind: key
+          key: p
+        - kind: gamepadButton
+          button: start
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
 export:
   output: dist
   presets:

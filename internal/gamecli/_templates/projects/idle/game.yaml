@@ -68,6 +68,18 @@ input:
           key: "n"
         - kind: gamepadButton
           button: north
+    - name: pause
+      bindings:
+        - kind: key
+          key: p
+        - kind: gamepadButton
+          button: start
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
 export:
   output: dist
   presets:

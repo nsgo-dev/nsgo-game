@@ -23,10 +23,13 @@ func TestGalleryCover(t *testing.T) {
 		s = newSession(cx)
 		return s.view(cx)
 	}, nsgotest.Size(8, 4), nsgotest.Environment(desktopEnv), nsgotest.ManualFrames())
-	app.Advance(time.Millisecond)
 	if s == nil {
 		t.Fatal("the game did not start")
 	}
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+	}
+	app.Advance(time.Millisecond)
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		Step: func(step int, dt time.Duration, _ replay.ActionSource) error {
 			// Strafe slightly left and turn diagonally into the open corridor so the shot frames the arena, crates, pickup and incoming wave.

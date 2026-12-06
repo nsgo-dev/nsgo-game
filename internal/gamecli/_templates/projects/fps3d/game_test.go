@@ -18,8 +18,8 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 // desktopEnv is a desktop window that can lock the pointer, as a mouse player's has.
 var desktopEnv = core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanLockPointer: true}
 
-// start mounts the game at 960x540 without a GPU, which the playthroughs do not need, and returns the app and the session.
-func start(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *session) {
+// launch mounts the game at 960x540 without a GPU and leaves any first-launch prompt open.
+func launch(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *session) {
 	t.Helper()
 	var s *session
 	opts = append([]nsgotest.Option{nsgotest.Size(960, 540), nsgotest.NoGPU()}, opts...)
@@ -27,6 +27,17 @@ func start(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *session) {
 		s = newSession(cx)
 		return s.view(cx)
 	}, opts...)
+	return app, s
+}
+
+// start mounts the game at 960x540 without a GPU, dismisses the first-launch accessibility prompt, and returns the app and the session.
+func start(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *session) {
+	t.Helper()
+	app, s := launch(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(step)
+	}
 	return app, s
 }
 

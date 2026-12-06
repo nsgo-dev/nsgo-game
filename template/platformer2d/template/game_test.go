@@ -14,8 +14,8 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 const frame = time.Second / 60
 
-// startGame starts the app in a 960 by 540 window, three times the virtual screen, with opts after those, and returns it with its game.
-func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *platformerGame) {
+// launchGame starts the app as a player opens it, before dismissing the first-launch prompt.
+func launchGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *platformerGame) {
 	t.Helper()
 	var g *platformerGame
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -24,6 +24,17 @@ func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *platforme
 	app.Advance(3 * frame)
 	if g == nil {
 		t.Fatal("the game did not start")
+	}
+	return app, g
+}
+
+// startGame starts the app in a 960 by 540 window, three times the virtual screen, dismisses the first-launch prompt, and returns it with its game.
+func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *platformerGame) {
+	t.Helper()
+	app, g := launchGame(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * frame)
 	}
 	app.Find("text:Sparks 0/8")
 	app.Find("text:Lives 3")

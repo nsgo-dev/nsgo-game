@@ -8,10 +8,12 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/fighting"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo/core"
@@ -71,7 +73,20 @@ type versusGame struct {
 	showNet     *core.Signal[bool]
 	frame       *core.Signal[uint64]
 	pending     *core.Signal[bool]
+	paused      *core.Signal[bool]
 	creditsView *core.Signal[gameui.CreditsOverlayView]
+
+	lastSparkTick int32
+
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 
 	// openMu guards the hand-over of a room opened off the UI goroutine: pendingTx holds a joined room until the UI goroutine takes it, and dispose closes one it never took, so a room joined as the screens go away does not keep a seat.
 	openMu    sync.Mutex
@@ -113,6 +128,7 @@ func newVersusGame(cx *core.Scope, l Launch) *versusGame {
 		showNet:     core.NewSignal(cx, false),
 		frame:       core.NewSignal(cx, uint64(0)),
 		pending:     core.NewSignal(cx, false),
+		paused:      core.NewSignal(cx, false),
 		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	g.viewport, _ = Project.Viewport()
@@ -146,6 +162,8 @@ func newVersusGame(cx *core.Scope, l Launch) *versusGame {
 		Update: g.update,
 		Draw:   func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) },
 	}
+	g.lastSparkTick = -1
+	g.initSettings(cx)
 	g.loop.Run(cx)
 	cx.Cleanup(g.dispose)
 	return g
@@ -218,6 +236,8 @@ func (g *versusGame) setScreen(s screenKind) {
 // startLocal starts a match for two players on this device.
 func (g *versusGame) startLocal() {
 	g.local = NewMatch(Rules)
+	g.lastSparkTick = -1
+	g.paused.Set(false)
 	g.assignPads()
 	g.players.AssignPointer(1)
 	g.touch[1].BindActions(g.players.Player(1).Actions())
@@ -241,6 +261,7 @@ func (g *versusGame) assignPads() {
 
 // toTitle leaves the match or room and shows the title screen.
 func (g *versusGame) toTitle() {
+	g.paused.Set(false)
 	g.local = nil
 	if g.online != nil {
 		_ = g.online.Close()
@@ -306,21 +327,66 @@ func (g *versusGame) dispose() {
 
 // update steps the game once a tick.
 func (g *versusGame) update(dt time.Duration) {
-	if g.scr == screenTitle {
+	if g.scr == screenTitle || g.firstLaunchOpen.GetUntracked() || g.settingsOpen.GetUntracked() || g.paused.GetUntracked() {
 		g.assignPads()
 	}
 	g.players.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.allGamepads()) {
+			g.bumpSettings()
+		}
+		if g.online != nil {
+			g.stepOnline(dt)
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.anyJustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.anyJustPressed("p1_light"), g.anyJustPressed("p2_light"), g.anyJustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	g.captions.Update(dt)
 	g.touch[0].Update(dt)
 	g.touch[1].Update(dt)
-	if g.players.Player(0).JustPressed("netcode") {
-		g.toggleNet()
+	if g.scr == screenFight && g.local != nil && g.anyJustPressed(actionPause) {
+		g.paused.Set(!g.paused.GetUntracked())
+		g.players.Reset()
+		return
+	}
+	if g.paused.GetUntracked() {
+		if g.anyJustPressed(actionSettings) {
+			g.openSettings()
+		}
+		return
+	}
+	if g.scr == screenFight {
+		if g.players.Player(0).JustPressed("netcode") {
+			g.toggleNet()
+		} else if g.anyJustPressed(actionSettings) {
+			g.openSettings()
+			return
+		}
+	} else if g.anyJustPressed(actionSettings) {
+		g.openSettings()
+		return
 	}
 	switch {
 	case g.local != nil:
 		if g.scr == screenFight {
 			g.local.Step([]netplay.InputFrame{{Peer: 1, Bits: g.inputBits(0, false)}, {Peer: 2, Bits: g.inputBits(1, false)}})
+			if g.local.SparkTick >= 0 && g.local.SparkTick != g.lastSparkTick {
+				g.lastSparkTick = g.local.SparkTick
+				g.captions.ShowSFX("Strike landed", captionTime)
+			}
 			if g.local.Over() {
 				g.result.Set(winnerText(g.local.Winner, -1))
+				g.captions.ShowSFX("Match over", captionTime)
 				g.setScreen(screenResult)
 			}
 		}
@@ -492,11 +558,15 @@ func (g *versusGame) render() core.Node {
 			core.Show{When: is(screenTitle), Then: func(*core.Scope) core.Node { return g.title() }},
 			core.Show{When: is(screenRoom), Then: func(*core.Scope) core.Node { return g.room() }},
 			core.Show{When: is(screenResult), Then: func(*core.Scope) core.Node { return g.resultMenu() }},
+			core.Show{When: g.paused.Get, Then: func(*core.Scope) core.Node { return g.pauseMenu() }},
+			g.captionsView(g.cx),
+			g.settingsView(),
 			gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
 				View:     g.creditsView.Get,
 				OnChange: g.creditsView.Set,
 				Credits:  g.appCredits(),
 			}),
+			core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
 		},
 	}
 }
@@ -557,9 +627,28 @@ func (g *versusGame) title() core.Node {
 				ui.Button{TestID: "join", Text: "Join", Variant: ui.ButtonSecondary, Disabled: func() bool { return busy() || g.code.Get() == "" }, OnPress: g.join},
 			},
 		},
-		ui.Button{TestID: "open-about", Text: "About", Variant: ui.ButtonSecondary, OnPress: func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }},
+		core.View{
+			Style: core.Style{Direction: core.Row, Gap: 8},
+			Children: []core.Node{
+				ui.Button{TestID: "title-settings", Text: "Settings", Variant: ui.ButtonSecondary, OnPress: g.openSettings},
+				ui.Button{TestID: "open-about", Text: "About", Variant: ui.ButtonSecondary, OnPress: func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }},
+			},
+		},
 		g.statusLine(),
 	)
+}
+
+func (g *versusGame) pauseMenu() core.Node {
+	return core.View{
+		TestID: "pause-menu",
+		Style:  core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0), Background: core.RGBA(firstFrameBackground, 0.8), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 12},
+		Children: []core.Node{
+			core.Text{TestID: "pause-title", Content: "Paused", Style: core.Style{Color: core.RGB(colorText), FontSize: 26}},
+			ui.Button{TestID: "resume", Text: "Resume", OnPress: func() { g.paused.Set(false); g.players.Reset() }},
+			ui.Button{TestID: "pause-settings", Text: "Settings", Variant: ui.ButtonSecondary, OnPress: g.openSettings},
+			ui.Button{TestID: "pause-leave", Text: "Leave", Variant: ui.ButtonSecondary, OnPress: g.toTitle},
+		},
+	}
 }
 
 func (g *versusGame) join() {
@@ -634,6 +723,13 @@ func (g *versusGame) fightHUD() core.Node {
 					return fmt.Sprintf("%s %s", strings.Repeat("●", int(h.wins[1])), Rules.kits[1].spec.Name)
 				}), colorText, 14),
 				ui.Button{TestID: "netcode-toggle", Text: "Netcode", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: g.toggleNet},
+				ui.Button{TestID: "pause-button", Text: "Pause", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
+					if g.local != nil {
+						g.paused.Set(true)
+					} else {
+						g.openSettings()
+					}
+				}},
 				ui.Button{TestID: "leave-match", Text: "Leave", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: g.toTitle},
 			},
 		},

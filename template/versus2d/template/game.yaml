@@ -97,6 +97,20 @@ input:
           key: f3
         - kind: gamepadButton
           button: back
+    - name: pause
+      bindings:
+        - kind: key
+          key: escape
+        - kind: key
+          key: p
+        - kind: gamepadButton
+          button: start
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
   gamepadAxes:
     - name: p1_move_x
       axis: leftX

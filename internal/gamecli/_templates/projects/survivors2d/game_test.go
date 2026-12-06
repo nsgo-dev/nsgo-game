@@ -14,8 +14,8 @@ import (
 // TestMain gives the platform the main thread under nsgo test -target.
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
-// startGame starts the game on its title screen and returns the app and the game.
-func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *survivors) {
+// launch starts the game as a player opens it, with opts such as the storage a past session kept, and returns the app and the game.
+func launch(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *survivors) {
 	t.Helper()
 	var g *survivors
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -23,6 +23,17 @@ func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *survivors
 	}, opts...)
 	if g == nil {
 		t.Fatal("the game did not start")
+	}
+	return app, g
+}
+
+// startGame starts the game with opts, continues past the first-launch accessibility prompt, and returns the app and the game on the title screen.
+func startGame(t *testing.T, opts ...nsgotest.Option) (*nsgotest.App, *survivors) {
+	t.Helper()
+	app, g := launch(t, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * step)
 	}
 	app.Find("id:title-menu")
 	return app, g

@@ -9,6 +9,7 @@ Players are guests: the first round that reaches the server creates an account, 
 - Tap or click the track.
 - Press Space or Enter.
 - Press the south face button on a gamepad.
+- Press Escape, P, or Start to pause; press O, Back, or the Settings button to open Settings.
 - On the results, the same press, or **Play again**, starts the next round.
 
 ## Run it

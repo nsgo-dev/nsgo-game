@@ -68,6 +68,7 @@ func (n *novel) menuItems() []menuItem {
 			{id: "resume", label: n.t("menu.resume"), enabled: true, run: func() { n.openPanel(panelNone) }},
 			{id: "save", label: n.t("menu.save"), enabled: true, run: func() { n.openPanel(panelSave) }},
 			{id: "load", label: n.t("menu.load"), enabled: n.anySave(), run: func() { n.openPanel(panelLoad) }},
+			{id: "settings", label: n.t("menu.settings"), enabled: true, run: n.openSettings},
 			{id: "about", label: "About", enabled: true, run: func() { n.creditsView.Set(gameui.CreditsOverlayAbout) }},
 			{id: "title", label: n.t("menu.title"), enabled: true, run: n.toTitle},
 		}
@@ -79,6 +80,7 @@ func (n *novel) menuItems() []menuItem {
 				n.setLocale(nextLanguage(n.locale.GetUntracked()))
 				n.saveSettings()
 			}},
+			{id: "settings", label: n.t("menu.settings"), enabled: true, run: n.openSettings},
 			{id: "about", label: "About", enabled: true, run: func() { n.creditsView.Set(gameui.CreditsOverlayAbout) }},
 		}
 	case ph == phaseEnded:
@@ -178,11 +180,14 @@ func (n *novel) view() core.Node {
 					}
 				},
 			},
+			n.captionsView(n.cx),
+			n.settingsView(),
 			gameui.CreditsOverlay(n.cx, gameui.CreditsOverlayConfig{
 				View:     n.creditsView.Get,
 				OnChange: n.creditsView.Set,
 				Credits:  n.appCredits(),
 			}),
+			core.Show{When: n.firstLaunchOpen.Get, Then: n.firstLaunch.View},
 		},
 	}
 }

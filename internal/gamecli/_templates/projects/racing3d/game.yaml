@@ -69,6 +69,12 @@ input:
           key: enter
         - kind: gamepadButton
           button: start
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
   axes:
     - name: steer
       negative: steerLeft

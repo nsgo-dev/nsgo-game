@@ -6,13 +6,13 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
-	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
@@ -60,11 +60,13 @@ type hudState struct {
 
 // app connects a Game to the window: it runs the fixed-step loop, reads the input map into intents and builds the native HUD, hotbar and menus.
 type app struct {
+	cx       *core.Scope
 	g        *Game
 	actions  *input.Actions
 	touch    *input.TouchControls
 	viewport screen.Viewport
 	env      *core.Env
+	loop     *game.Loop
 	// size is the stage's size in the window.
 	size core.Size
 	// prev is the direction read last step; tap is a tile tapped on the stage waiting for the next step.
@@ -73,14 +75,24 @@ type app struct {
 	// steps counts the fixed steps run.
 	steps uint64
 
-	frame          *core.Signal[uint64]
-	hud            *core.Signal[hudState]
-	rev            *core.Signal[uint64]
-	quality        *quality.Selector
-	canvasScale    *core.Signal[float32]
-	canvasSampling *core.Signal[core.ImageSampling]
-	creditsView    *core.Signal[gameui.CreditsOverlayView]
-	credits        core.Node
+	frame           *core.Signal[uint64]
+	hud             *core.Signal[hudState]
+	rev             *core.Signal[uint64]
+	paused          *core.Signal[bool]
+	quality         *quality.Selector
+	canvasScale     *core.Signal[float32]
+	canvasSampling  *core.Signal[core.ImageSampling]
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
+	credits         core.Node
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 // newApp binds game.yaml's input map and runs the game loop under cx.
@@ -97,12 +109,14 @@ func newApp(cx *core.Scope, g *Game) *app {
 		panic(err)
 	}
 	a := &app{
+		cx:             cx,
 		g:              g,
 		actions:        input.NewActions(),
 		touch:          touch,
 		env:            cx.Env(),
 		frame:          core.NewSignal(cx, uint64(0)),
 		rev:            core.NewSignal(cx, g.rev),
+		paused:         core.NewSignal(cx, false),
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
@@ -127,8 +141,14 @@ func newApp(cx *core.Scope, g *Game) *app {
 	a.actions.WatchLifecycle(cx)
 	loop := &game.Loop{
 		Rate: 60, Update: a.update, Draw: a.draw,
-		FrameTime: func(dt time.Duration) { a.quality.Observe(dt) },
+		FrameTime: func(dt time.Duration) {
+			if !a.paused.GetUntracked() && !a.firstLaunchOpen.GetUntracked() && !a.settingsOpen.GetUntracked() {
+				a.quality.Observe(dt)
+			}
+		},
 	}
+	a.loop = loop
+	a.initSettings(cx)
 	loop.Run(cx)
 	return a
 }
@@ -137,6 +157,44 @@ func newApp(cx *core.Scope, g *Game) *app {
 func (a *app) update(dt time.Duration) {
 	a.steps++
 	a.actions.Step()
+	if a.settingsOpen.GetUntracked() {
+		if a.settingsMenu.StepGamepad(a.actions.Gamepads()) {
+			a.bumpSettings()
+		}
+		return
+	}
+	if a.firstLaunchOpen.GetUntracked() {
+		switch {
+		case a.actions.JustPressed(actionSettings):
+			if a.completeFirstLaunch() {
+				a.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case a.actions.JustPressed(actionUse), a.actions.JustPressed(actionPause):
+			a.completeFirstLaunch()
+		}
+		return
+	}
+	if a.g.mode == modeField && a.actions.JustPressed(actionPause) {
+		a.paused.Set(!a.paused.GetUntracked())
+		a.actions.Reset()
+		a.prev, a.tap = dirNone, nil
+		return
+	}
+	if a.paused.GetUntracked() {
+		switch {
+		case a.actions.JustPressed(actionCancel), a.actions.JustPressed(actionPause):
+			a.paused.Set(false)
+			a.actions.Reset()
+		case a.actions.JustPressed(actionSettings):
+			a.openSettings()
+		}
+		return
+	}
+	if a.actions.JustPressed(actionSettings) {
+		a.openSettings()
+		return
+	}
+	a.captions.Update(dt)
 	a.touch.Update(dt)
 	in := readIntent(a.actions, a.prev)
 	a.prev = in.dir
@@ -246,7 +304,11 @@ func (a *app) node() core.Node {
 				}
 				return core.Group{}
 			}),
+			core.Show{When: a.paused.Get, Then: func(*core.Scope) core.Node { return a.pauseNode() }},
+			a.captionsView(a.cx),
+			a.settingsView(),
 			a.credits,
+			core.Show{When: a.firstLaunchOpen.Get, Then: a.firstLaunch.View},
 		},
 	}
 }
@@ -284,7 +346,7 @@ func (a *app) hudNode() core.Node {
 		Children: []core.Node{
 			core.View{
 				PointerEvents: core.PointerEventsBoxNone,
-				Style:         core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8, AlignItems: core.AlignCenter},
+				Style:         core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignCenter, Gap: 8, AlignSelf: core.AlignStretch},
 				Children: []core.Node{
 					core.View{
 						PointerEvents: core.PointerEventsNone,
@@ -297,13 +359,15 @@ func (a *app) hudNode() core.Node {
 							badge("hud-held", core.RGB(0xd9f99d), func(h hudState) string { return h.held }),
 						},
 					},
-					base.Button{
-						TestID:   "open-about",
-						Label:    "About",
-						OnPress:  func(core.PressEvent) { a.creditsView.Set(gameui.CreditsOverlayAbout) },
-						Style:    core.Style{Background: core.RGBA(0x1e293b, 0.88), CornerRadius: 8, Padding: core.Symmetric(6, 12)},
-						Children: []core.Node{core.Text{Content: "About", Style: core.Style{Color: core.RGB(0xf8fafc), FontSize: 13, FontWeight: core.FontWeightSemibold}}},
-					},
+					core.View{Style: core.Style{FlexGrow: 1}, PointerEvents: core.PointerEventsNone},
+					a.button("pause-button", "Pause", false, false, func() {
+						if a.g.mode == modeField {
+							a.paused.Set(true)
+							a.actions.Reset()
+						}
+					}),
+					a.button("title-settings", "Settings", false, false, a.openSettings),
+					a.button("open-about", "About", false, false, func() { a.creditsView.Set(gameui.CreditsOverlayAbout) }),
 				},
 			},
 			core.Dynamic(func(cx *core.Scope) core.Node {
@@ -428,6 +492,35 @@ func (a *app) button(id, label string, disabled, selected bool, press func()) co
 		},
 		Children: []core.Node{
 			core.Text{Content: label, Style: core.Style{Color: core.RGB(0xf8fafc), FontSize: 14, FontWeight: core.FontWeightSemibold}},
+		},
+	}
+}
+
+// pauseNode overlays the farm while paused.
+func (a *app) pauseNode() core.Node {
+	return core.View{
+		TestID: "pause-menu",
+		Style: core.Style{
+			Position:       core.Absolute,
+			Top:            core.Pt(0),
+			Left:           core.Pt(0),
+			Right:          core.Pt(0),
+			Bottom:         core.Pt(0),
+			Padding:        core.All(16),
+			PaddingEnv:     core.EnvAll(core.EnvSafeArea),
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyCenter,
+			Background:     core.RGBA(0x020617, 0.55),
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Background: core.RGBA(0x10131f, 0.94), CornerRadius: 12, Padding: core.All(16), Gap: 8, MinWidth: core.Pt(240), AlignItems: core.AlignCenter},
+				Children: []core.Node{
+					core.Text{TestID: "pause-title", Content: "Paused", Style: core.Style{Color: core.RGB(0xf8fafc), FontSize: 18, FontWeight: core.FontWeightBold}},
+					a.button("resume", "Resume", false, false, func() { a.paused.Set(false); a.actions.Reset() }),
+					a.button("pause-settings", "Settings", false, false, a.openSettings),
+				},
+			},
 		},
 	}
 }

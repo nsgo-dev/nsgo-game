@@ -111,11 +111,17 @@ input:
         - kind: key
           key: escape
         - kind: gamepadButton
-          button: back
+          button: east
     - name: restart
       bindings:
         - kind: key
           key: r
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
   axes:
     - name: cursorX
       negative: left

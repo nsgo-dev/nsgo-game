@@ -6,11 +6,14 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/scene"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
@@ -49,7 +52,7 @@ func root(cx *core.Scope, ready func(*survivors)) core.Node {
 	if ready != nil {
 		ready(g)
 	}
-	return g.view()
+	return g.view(cx)
 }
 
 // survivors is the running game: its data, the current run, the screens and the controls that feed it.
@@ -66,6 +69,17 @@ type survivors struct {
 	alpha   float64
 	// viewBounds is the game view's laid-out size, which the canvas draws the arena into.
 	viewBounds core.Size
+
+	// Settings, first-launch accessibility prompt and live captions.
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 
 	// What the native HUD and menus show.
 	phase          *core.Signal[phase]
@@ -151,6 +165,7 @@ func newSurvivors(cx *core.Scope) (*survivors, error) {
 		},
 	}
 	g.scenes.Switch(g.titleScene(), nil)
+	g.initSettings(cx)
 	g.loop.Run(cx)
 	return g, nil
 }
@@ -166,10 +181,16 @@ func (g *survivors) newRun() error {
 	return nil
 }
 
-// update runs one fixed step: it samples the controls once and moves the current screen on.
+// update runs one fixed step: it samples the controls once and moves the current screen on. While the settings menu is open, only the menu hears the controllers and the game underneath waits.
 func (g *survivors) update(dt time.Duration) {
 	g.actions.Step()
 	g.touch.Update(dt)
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
 	g.scenes.Update(dt)
 }
 
@@ -243,11 +264,25 @@ func (g *survivors) end() {
 	g.scenes.Switch(g.endScene(), scene.Fade(fadeTime, core.RGB(firstFrameBackground)))
 }
 
-// titleScene shows the empty arena behind the title menu and starts a run on confirm.
+// titleScene shows the empty arena behind the title menu, closes the first-launch prompt in one action while it is up, and starts a run on confirm or opens settings.
 func (g *survivors) titleScene() *scene.Controller {
 	return &scene.Controller{
 		Update: func(time.Duration) {
-			if g.actions.JustPressed(actionConfirm) {
+			if g.firstLaunchOpen.GetUntracked() {
+				switch {
+				case g.actions.JustPressed(actionSettings):
+					if g.completeFirstLaunch() {
+						g.openSettingsTab(gameui.SettingsTabAccessibility)
+					}
+				case g.actions.JustPressed(actionConfirm), g.actions.JustPressed(actionPause):
+					g.completeFirstLaunch()
+				}
+				return
+			}
+			switch {
+			case g.actions.JustPressed(actionSettings):
+				g.openSettings()
+			case g.actions.JustPressed(actionConfirm):
 				g.start()
 			}
 		},
@@ -255,7 +290,7 @@ func (g *survivors) titleScene() *scene.Controller {
 	}
 }
 
-// playScene steps the run with the player's controls until it ends, pauses and resumes it, and moves the level-up screen's selection.
+// playScene steps the run with the player's controls until it ends, pauses and resumes it, opens settings from the pause menu, and moves the level-up screen's selection.
 func (g *survivors) playScene() *scene.Controller {
 	return &scene.Controller{
 		Update: func(dt time.Duration) {
@@ -263,14 +298,19 @@ func (g *survivors) playScene() *scene.Controller {
 				g.setPaused(!g.paused.GetUntracked())
 			}
 			if g.paused.GetUntracked() {
+				if g.actions.JustPressed(actionSettings) {
+					g.openSettings()
+				}
 				return
 			}
 			if g.run.offering {
 				g.pick()
 				return
 			}
+			g.run.reduceFlashes = g.assist.ReduceFlashes()
 			g.run.step(dt, sample(g.actions))
 			g.sounds.play(g.run.events)
+			g.captions.Update(dt)
 			g.syncHUD()
 			if g.run.done() {
 				g.end()
@@ -301,10 +341,11 @@ func (g *survivors) pick() {
 	}
 }
 
-// endScene keeps the arena behind the summary and starts a new run on confirm.
+// endScene keeps the arena behind the summary, lets any last caption run out, and starts a new run on confirm.
 func (g *survivors) endScene() *scene.Controller {
 	return &scene.Controller{
-		Update: func(time.Duration) {
+		Update: func(dt time.Duration) {
+			g.captions.Update(dt)
 			if g.actions.JustPressed(actionConfirm) {
 				g.start()
 			}
@@ -326,8 +367,8 @@ func (g *survivors) arenaSize() core.Size {
 	return viewport.Layout(size).VirtualSize
 }
 
-// view is the game's view tree: the arena canvas, which hears the touch stick, and the HUD, level-up screen and menus over it.
-func (g *survivors) view() core.Node {
+// view is the game's view tree: the arena canvas, which hears the touch stick, the HUD, captions, level-up screen and menus over it, and the settings menu and first-launch prompt over everything.
+func (g *survivors) view(cx *core.Scope) core.Node {
 	gameView := core.View{
 		TestID:  "game-view",
 		NoFocus: true,
@@ -366,13 +407,16 @@ func (g *survivors) view() core.Node {
 		Children: []core.Node{
 			gameView,
 			g.hudView(),
+			g.captionsView(cx),
 			g.levelUpView(),
 			g.menus(),
+			g.settingsView(),
 			gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
 				View:     g.creditsView.Get,
 				OnChange: g.creditsView.Set,
 				Credits:  g.appCredits(),
 			}),
+			g.firstLaunch.View(cx),
 		},
 	}
 }

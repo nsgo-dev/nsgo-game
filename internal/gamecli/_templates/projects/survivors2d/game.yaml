@@ -75,6 +75,12 @@ input:
       bindings:
         - kind: key
           key: "3"
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
   axes:
     - name: moveX
       negative: left

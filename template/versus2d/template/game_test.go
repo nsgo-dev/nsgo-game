@@ -18,8 +18,8 @@ func withRules(t *testing.T, r *rules) {
 	t.Cleanup(func() { Rules = saved })
 }
 
-// startGame starts the game for launch l and returns the app and the game on the title screen.
-func startGame(t *testing.T, l Launch, opts ...nsgotest.Option) (*nsgotest.App, *versusGame) {
+// launchGame starts the game as a player opens it, before dismissing the first-launch prompt.
+func launchGame(t *testing.T, l Launch, opts ...nsgotest.Option) (*nsgotest.App, *versusGame) {
 	t.Helper()
 	var g *versusGame
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -28,6 +28,17 @@ func startGame(t *testing.T, l Launch, opts ...nsgotest.Option) (*nsgotest.App, 
 	app.Advance(3 * tick)
 	if g == nil {
 		t.Fatal("the game did not start")
+	}
+	return app, g
+}
+
+// startGame starts the game for launch l, dismisses the first-launch prompt, and returns the app and the game on the title screen.
+func startGame(t *testing.T, l Launch, opts ...nsgotest.Option) (*nsgotest.App, *versusGame) {
+	t.Helper()
+	app, g := launchGame(t, l, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * tick)
 	}
 	return app, g
 }

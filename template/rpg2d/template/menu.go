@@ -61,10 +61,14 @@ func (g *Game) menuView() (menuView, bool) {
 	}
 	switch g.page {
 	case pageTitle:
-		return menuView{title: g.title, items: []menuItem{
+		items := []menuItem{
 			{id: "new", label: "New game", run: g.startNewGame},
 			{id: "load", label: "Load game", disabled: !g.anySave(), run: func() { g.showPage(pageLoad) }},
-		}}, true
+		}
+		if g.onSettings != nil {
+			items = append(items, menuItem{id: "settings", label: "Settings", run: g.onSettings})
+		}
+		return menuView{title: g.title, items: items}, true
 	case pageSave, pageLoad:
 		return g.slotMenu(g.page == pageSave), true
 	case pagePack:
@@ -134,6 +138,11 @@ func (g *Game) packMenu() menuView {
 	v.items = append(v.items,
 		menuItem{id: "save", label: "Save game", run: func() { g.showPage(pageSave) }},
 		menuItem{id: "load", label: "Load game", disabled: !g.anySave(), run: func() { g.showPage(pageLoad) }},
+	)
+	if g.onSettings != nil {
+		v.items = append(v.items, menuItem{id: "settings", label: "Settings", run: g.onSettings})
+	}
+	v.items = append(v.items,
 		menuItem{id: "close", label: "Close", run: g.closeMenu},
 	)
 	return v

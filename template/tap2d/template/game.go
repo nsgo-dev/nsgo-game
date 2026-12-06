@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/assets"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
@@ -14,6 +15,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/online/liveops"
 	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -21,6 +23,9 @@ import (
 
 const (
 	actionTap           = "tap"
+	actionPause         = "pause"
+	actionSettings      = "settings"
+	captionTime         = 2 * time.Second
 	bestKey             = "best"
 	bestPrefix          = "tap2d"
 	adPlacementContinue = "continue"
@@ -39,9 +44,11 @@ type tapOptions struct {
 	adConfig *liveops.AdsConfig
 	adNow    func() time.Time
 	onHaptic func(core.Haptic)
+	onReady  func(*tapGame)
 }
 
 type tapGame struct {
+	cx                *core.Scope
 	run               *run
 	actions           *input.Actions
 	haptics           *input.Haptics
@@ -52,15 +59,27 @@ type tapGame struct {
 	adShowing         bool
 	touching          bool
 	suppressNextPress bool
+	wasOver           bool
 	score             *core.Signal[int]
 	best              *core.Signal[int]
 	gameOver          *core.Signal[bool]
 	canContinue       *core.Signal[bool]
 	frame             *core.Signal[uint64]
+	paused            *core.Signal[bool]
+	locale            *core.Signal[string]
 	canvasScale       *core.Signal[float32]
 	canvasSampling    *core.Signal[core.ImageSampling]
 	saveNotice        *core.Signal[saveNotice]
 	creditsView       *core.Signal[gameui.CreditsOverlayView]
+	settingsStore     *save.DefaultSettingsStore
+	settingsMenu      *gameui.SettingsMenu
+	firstLaunch       *gameui.FirstLaunchSettings
+	assist            *a11y.Assist
+	captions          *a11y.CaptionTrack
+	video             *screen.Video
+	firstLaunchOpen   *core.Signal[bool]
+	settingsOpen      *core.Signal[bool]
+	settingsTick      *core.Signal[uint64]
 }
 
 func (g *tapGame) appCredits() gameui.Credits {
@@ -74,6 +93,10 @@ func (g *tapGame) appCredits() gameui.Credits {
 
 func Root(cx *core.Scope) core.Node {
 	return newTapRoot(cx, tapOptions{})
+}
+
+func root(cx *core.Scope, readyFn func(*tapGame)) core.Node {
+	return newTapRoot(cx, tapOptions{onReady: readyFn})
 }
 
 func newTapRoot(cx *core.Scope, opts tapOptions) core.Node {
@@ -94,7 +117,9 @@ func newTapRoot(cx *core.Scope, opts tapOptions) core.Node {
 		haptics.OnHaptic = opts.onHaptic
 	}
 	actions := input.NewActions()
+	locale := l10n.TemplateLocale(cx.Env().Locale(), []string{"en", "zh"})
 	g := &tapGame{
+		cx:             cx,
 		run:            newRun(defaultDifficulty()),
 		actions:        actions,
 		haptics:        haptics,
@@ -105,6 +130,8 @@ func newTapRoot(cx *core.Scope, opts tapOptions) core.Node {
 		gameOver:       core.NewSignal(cx, false),
 		canContinue:    core.NewSignal(cx, false),
 		frame:          core.NewSignal(cx, uint64(0)),
+		paused:         core.NewSignal(cx, false),
+		locale:         core.NewSignal(cx, locale),
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
 		saveNotice:     core.NewSignal(cx, saveNotice{}),
@@ -128,8 +155,12 @@ func newTapRoot(cx *core.Scope, opts tapOptions) core.Node {
 	}
 	g.loadBest()
 	Project.BindInput(g.actions)
+	g.loop = &game.Loop{Rate: 60, Update: g.update, FrameTime: func(dt time.Duration) { g.quality.Observe(dt) }, Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) }}
+	g.initSettings(cx)
+	if opts.onReady != nil {
+		opts.onReady(g)
+	}
 	ready := core.NewSignal(cx, false)
-	locale := l10n.TemplateLocale(cx.Env().Locale(), []string{"en", "zh"})
 	loadingTitle := noticeStrings.T(locale, "loading.title")
 	return core.View{Style: core.Style{FlexGrow: 1, Background: core.RGB(firstFrameBackground)}, Children: []core.Node{
 		core.Show{
@@ -137,20 +168,14 @@ func newTapRoot(cx *core.Scope, opts tapOptions) core.Node {
 			Then: func(playScope *core.Scope) core.Node {
 				g.actions.WatchKeys(playScope)
 				g.actions.WatchGamepads(playScope)
-				loop := &game.Loop{Rate: 60, Update: g.update, FrameTime: func(dt time.Duration) { g.quality.Observe(dt) }, Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) }}
-				g.loop = loop
-				loop.Run(playScope)
+				g.watchSettingsKeys(playScope)
+				g.loop.Run(playScope)
 				return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 					core.Show{
 						When: func() bool { return g.saveNotice.Get().diagnostic.Code != "" },
 						Then: g.saveNoticeView,
 					},
-					g.arenaView(),
-					gameui.CreditsOverlay(playScope, gameui.CreditsOverlayConfig{
-						View:     g.creditsView.Get,
-						OnChange: g.creditsView.Set,
-						Credits:  g.appCredits(),
-					}),
+					g.arenaView(playScope),
 				}}
 			},
 			Else: func(*core.Scope) core.Node {
@@ -174,7 +199,7 @@ func newTapRoot(cx *core.Scope, opts tapOptions) core.Node {
 	}}
 }
 
-func (g *tapGame) arenaView() core.Node {
+func (g *tapGame) arenaView(cx *core.Scope) core.Node {
 	return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1)}, Children: []core.Node{
 		core.View{
 			TestID:  "arena",
@@ -227,47 +252,74 @@ func (g *tapGame) arenaView() core.Node {
 			When: g.gameOver.Get,
 			Then: g.gameOverView,
 		},
+		g.captionsView(cx),
+		g.pauseMenu(),
+		g.settingsView(),
+		gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+			View:     g.creditsView.Get,
+			OnChange: g.creditsView.Set,
+			Credits:  g.appCredits(),
+		}),
+		core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
 	}}
 }
 
 func (g *tapGame) hudView() core.Node {
-	return core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter, Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea)}, Children: []core.Node{
-		core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{Background: core.RGBA(0x1f2937, .9), CornerRadius: 10, Padding: core.Symmetric(8, 14)}, Children: []core.Node{
-			core.Text{TestID: "score", ContentFunc: func() string { return fmt.Sprintf("Score: %d", g.score.Get()) }, Style: core.Style{Color: core.RGB(0xf9fafb), FontSize: 18, FontWeight: core.FontWeightBold}},
-			core.Text{ContentFunc: func() string { return fmt.Sprintf("Best: %d", g.best.Get()) }, Style: core.Style{Color: core.RGB(0x9ca3af), FontSize: 12}},
-		}},
-		core.View{Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter}, Children: []core.Node{
-			base.Button{
-				TestID: "open-about",
-				OnPress: func(ev core.PressEvent) {
-					if ev.Keyboard {
-						g.actions.Reset()
-					}
-					g.creditsView.Set(gameui.CreditsOverlayAbout)
-				},
-				Label:    "About",
-				Style:    core.Style{Background: core.RGBA(0x374151, .9), CornerRadius: 10, Padding: core.Symmetric(10, 14)},
-				Children: []core.Node{core.Text{Content: "About", Style: core.Style{Color: core.RGB(0xf9fafb), FontWeight: core.FontWeightBold}}},
+	btn := func(id, label string, bg core.Color, onPress func()) core.Node {
+		return base.Button{
+			TestID: id,
+			OnPress: func(ev core.PressEvent) {
+				if ev.Keyboard {
+					g.actions.Reset()
+				}
+				onPress()
 			},
-			core.Show{
-				When: func() bool { return !g.gameOver.Get() },
-				Then: func(*core.Scope) core.Node {
-					return base.Button{
-						TestID: "hud-retry",
-						OnPress: func(ev core.PressEvent) {
-							if ev.Keyboard {
-								g.actions.Reset()
-							}
-							g.requestRetry()
+			Label:    label,
+			Style:    core.Style{Background: bg, CornerRadius: 10, Padding: core.Symmetric(10, 12)},
+			Children: []core.Node{core.Text{Content: label, Style: core.Style{Color: core.RGB(0xffffff), FontWeight: core.FontWeightBold}}},
+		}
+	}
+	return core.Show{
+		When: func() bool { return !g.firstLaunchOpen.Get() },
+		Then: func(*core.Scope) core.Node {
+			return core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter, Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea)}, Children: []core.Node{
+				core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{Background: core.RGBA(0x1f2937, .9), CornerRadius: 10, Padding: core.Symmetric(8, 14)}, Children: []core.Node{
+					core.Text{TestID: "score", ContentFunc: func() string { return fmt.Sprintf("Score: %d", g.score.Get()) }, Style: core.Style{Color: core.RGB(0xf9fafb), FontSize: 18, FontWeight: core.FontWeightBold}},
+					core.Text{ContentFunc: func() string { return fmt.Sprintf("Best: %d", g.best.Get()) }, Style: core.Style{Color: core.RGB(0x9ca3af), FontSize: 12}},
+				}},
+				core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Direction: core.Row, Gap: 6, AlignItems: core.AlignCenter}, Children: []core.Node{
+					btn("pause-button", "Pause", core.RGBA(0x374151, .9), func() { g.setPaused(true) }),
+					btn("title-settings", "Settings", core.RGBA(0x374151, .9), g.openSettings),
+					btn("open-about", "About", core.RGBA(0x374151, .9), func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
+					core.Show{
+						When: func() bool { return !g.gameOver.Get() },
+						Then: func(*core.Scope) core.Node {
+							return btn("hud-retry", "Retry", core.RGBA(0x2563eb, .9), g.requestRetry)
 						},
-						Label:    "Retry",
-						Style:    core.Style{Background: core.RGBA(0x2563eb, .9), CornerRadius: 10, Padding: core.Symmetric(10, 16)},
-						Children: []core.Node{core.Text{Content: "Retry", Style: core.Style{Color: core.RGB(0xffffff), FontWeight: core.FontWeightBold}}},
-					}
-				},
-			},
-		}},
-	}}
+					},
+				}},
+			}}
+		},
+	}
+}
+
+func (g *tapGame) pauseMenu() core.Node {
+	btn := func(id, label string, bg core.Color, onPress func()) core.Node {
+		return base.Button{TestID: id, Label: label, OnPress: func(core.PressEvent) { onPress() }, Style: core.Style{Background: bg, CornerRadius: 10, Padding: core.Symmetric(10, 20)}, Children: []core.Node{core.Text{Content: label, Style: core.Style{Color: core.RGB(0xffffff), FontSize: 15, FontWeight: core.FontWeightBold}}}}
+	}
+	return core.Show{
+		When: g.paused.Get,
+		Then: func(*core.Scope) core.Node {
+			return core.View{TestID: "pause-menu", Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: core.RGBA(firstFrameBackground, .72)}, Children: []core.Node{
+				core.View{Style: core.Style{AlignItems: core.AlignCenter, Gap: 12, Padding: core.All(24), CornerRadius: 14, Background: core.RGBA(0x1f2937, .96)}, Children: []core.Node{
+					core.Text{Content: "Paused", Style: core.Style{Color: core.RGB(0xf9fafb), FontSize: 24, FontWeight: core.FontWeightBold}},
+					btn("resume-button", "Resume", core.RGB(0x2563eb), func() { g.setPaused(false) }),
+					btn("pause-settings", "Settings", core.RGB(0x374151), g.openSettings),
+					btn("pause-retry", "Retry", core.RGB(0x374151), func() { g.setPaused(false); g.requestRetry() }),
+				}},
+			}}
+		},
+	}
 }
 
 func (g *tapGame) gameOverView(cx *core.Scope) core.Node {
@@ -375,9 +427,17 @@ func (g *tapGame) saveBest() {
 	g.saveNotice.Set(bestNotice(g.store.Save(bestKey, bestScore{Best: g.best.Get()}), false))
 }
 
+func (g *tapGame) setPaused(paused bool) {
+	if g.paused.GetUntracked() == paused {
+		return
+	}
+	g.actions.Reset()
+	g.paused.Set(paused)
+}
+
 // tap scores a tap, or starts the next run once the current one is over, so a player on touch, mouse, keyboard or gamepad can retry immediately.
 func (g *tapGame) tap() {
-	if g.adShowing {
+	if g.adShowing || g.firstLaunchOpen.GetUntracked() || g.settingsOpen.GetUntracked() || g.paused.GetUntracked() {
 		return
 	}
 	if g.run.GameOver {
@@ -387,6 +447,7 @@ func (g *tapGame) tap() {
 	if g.run.Tap() {
 		g.haptics.Light()
 		g.score.Set(g.run.Score)
+		g.captions.ShowSFX("Dash chime", captionTime)
 		if g.run.Score > g.best.Get() {
 			g.best.Set(g.run.Score)
 			g.saveBest()
@@ -412,6 +473,7 @@ func (g *tapGame) applyContinue() {
 	if !g.run.Continue() {
 		return
 	}
+	g.wasOver = false
 	g.gameOver.Set(false)
 	g.canContinue.Set(false)
 	g.haptics.Success()
@@ -435,6 +497,7 @@ func (g *tapGame) requestRetry() {
 
 func (g *tapGame) reset() {
 	g.run.Reset()
+	g.wasOver = false
 	g.score.Set(0)
 	g.gameOver.Set(false)
 	g.canContinue.Set(false)
@@ -443,16 +506,49 @@ func (g *tapGame) reset() {
 func (g *tapGame) update(dt time.Duration) {
 	g.haptics.Update(dt)
 	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionTap), g.actions.JustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionPause) {
+		g.setPaused(!g.paused.GetUntracked())
+		return
+	}
+	if g.paused.GetUntracked() {
+		if g.actions.JustPressed(actionSettings) {
+			g.openSettings()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
 	if g.actions.JustPressed(actionTap) {
 		g.tap()
 	}
-	wasOver := g.run.GameOver
-	g.run.Step(dt)
-	if g.run.GameOver && !wasOver {
+	g.run.Step(g.assist.ScaleDT(dt))
+	if g.run.GameOver && !g.wasOver {
+		g.wasOver = true
 		g.gameOver.Set(true)
 		g.canContinue.Set(g.run.CanContinue())
 		g.haptics.Error()
+		g.captions.ShowSFX("Obstacle crash", captionTime)
 	}
+	g.captions.Update(dt)
 	g.score.Set(g.run.Score)
 }
 

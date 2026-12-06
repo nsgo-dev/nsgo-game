@@ -17,6 +17,7 @@ import (
 func TestGalleryCover(t *testing.T) {
 	size := storecapture.GalleryLandscape
 	app := nsgotest.Start(t, Root, nsgotest.Size(core.Points(size.Width), core.Points(size.Height)), nsgotest.Idiom(core.IdiomDesktop))
+	app.Press("id:first-launch-continue")
 	app.Find("text:Score: 0")
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		Step: func(_ int, dt time.Duration, _ replay.ActionSource) error {

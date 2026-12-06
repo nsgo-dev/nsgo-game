@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/placeholder"
 	"github.com/nsgo-dev/game/pkg/screen"
@@ -17,8 +18,8 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// captionSteps is how long a sound's caption stays on screen, in steps.
-const captionSteps = 2 * stepRate
+// captionTime is how long a sound's caption stays on screen.
+const captionTime = 2 * time.Second
 
 // musicFade is how long the music takes to fade in or out.
 const musicFade = 300 * time.Millisecond
@@ -54,12 +55,10 @@ type play struct {
 	// canvasSize is the canvas's size at its last draw, which maps presses into the arena.
 	canvasSize core.Size
 
-	frame   *core.Signal[uint64]
-	score   *core.Signal[int]
-	over    *core.Signal[bool]
-	caption *core.Signal[string]
-	// captionLeft is how many steps the caption has left.
-	captionLeft int
+	frame    *core.Signal[uint64]
+	score    *core.Signal[int]
+	over     *core.Signal[bool]
+	captions *a11y.CaptionTrack
 }
 
 // playPage builds the play page: a new run, or the run kept in the save slot when resume is set.
@@ -74,7 +73,7 @@ func (s *shell) playPage(cx *core.Scope, resume bool, depth func() int) base.Nav
 		frame:    core.NewSignal(cx, uint64(0)),
 		score:    core.NewSignal(cx, 0),
 		over:     core.NewSignal(cx, false),
-		caption:  core.NewSignal(cx, ""),
+		captions: a11y.NewCaptionTrack(cx),
 	}
 	if resume {
 		var r run
@@ -206,11 +205,7 @@ func (p *play) keep() {
 func (p *play) update(dt time.Duration) {
 	a := p.s.actions
 	a.Step()
-	if p.captionLeft > 0 {
-		if p.captionLeft--; p.captionLeft == 0 {
-			p.caption.Set("")
-		}
-	}
+	p.captions.Update(dt)
 	if p.shake > 0 {
 		p.shake--
 	}
@@ -262,11 +257,8 @@ func (p *play) play(ev event) {
 	if fx := p.effects[ev]; fx != nil {
 		fx.Play(audio.Voice{Volume: 0.8})
 	}
-	if p.s.assist.CaptionsEnabled() {
-		p.caption.Set(p.s.t(c.caption))
-		p.captionLeft = captionSteps
-	}
-	if ev == eventCrash && !p.s.assist.ReduceMotion() {
+	p.captions.ShowSFX(p.s.t(c.caption), captionTime)
+	if ev == eventCrash && !p.s.assist.ReduceMotion() && p.s.assist.ScreenShake() > 0 {
 		p.shake = stepRate / 3
 	}
 }
@@ -374,9 +366,7 @@ func (p *play) hud() core.Node {
 					return s.t("game.time", l10n.Param("time", formatPlayTime(p.run.elapsed(stepRate))))
 				}, Style: core.Style{FontSize: 18}, StyleFunc: ui.Colored(colors.Muted)},
 			}},
-			core.Show{When: func() bool { return p.caption.Get() != "" }, Then: func(*core.Scope) core.Node {
-				return core.Text{TestID: "caption", ContentFunc: p.caption.Get, Style: core.Style{FontSize: 14}, StyleFunc: ui.Colored(colors.Text)}
-			}},
+			a11y.CaptionsView(p.cx, p.captions, a11y.CaptionStyle{Assist: p.s.assist, MaxWidth: 320}),
 		},
 	}
 }

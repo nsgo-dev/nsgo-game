@@ -48,11 +48,14 @@ func (g *rhythmGame) view() core.Node {
 				}
 				return g.menuView()
 			}),
+			g.captionsView(g.cx),
+			g.settingsView(),
 			gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
 				View:     g.creditsView.Get,
 				OnChange: g.creditsView.Set,
 				Credits:  g.appCredits(),
 			}),
+			core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
 		},
 	}
 }
@@ -141,6 +144,7 @@ func (g *rhythmGame) menuView() core.Node {
 		children = append(children, g.menuButton(id, i, label, nil, func() bool { return !g.canCalibrate(kind) }, func() { g.pick(i) }))
 	}
 	children = append(children,
+		g.menuButton("title-settings", -1, "Settings", nil, nil, g.openSettings),
 		core.Text{
 			TestID:  "offsets",
 			Content: fmt.Sprintf("Audio offset %+d ms · Video offset %+d ms", g.offsets.Audio.Milliseconds(), g.offsets.Video.Milliseconds()),
@@ -318,6 +322,7 @@ func (g *rhythmGame) pauseView() core.Node {
 		Children: []core.Node{
 			title("pause-title", "Paused"),
 			g.menuButton("resume", pauseResume, "Resume", nil, nil, func() { g.pausePick(pauseResume) }),
+			g.menuButton("pause-settings", -1, "Settings", nil, nil, g.openSettings),
 			g.menuButton("restart", pauseRestart, "Restart", nil, nil, func() { g.pausePick(pauseRestart) }),
 			g.menuButton("quit", pauseQuit, "Quit", nil, nil, func() { g.pausePick(pauseQuit) }),
 		},

@@ -47,11 +47,15 @@ func (g *cardGame) view(cx *core.Scope) core.Node {
 				Then: g.saveNoticeView,
 			},
 			table,
+			g.captionsView(cx),
+			g.pauseMenu(),
+			g.settingsView(),
 			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
 				View:     g.creditsView.Get,
 				OnChange: g.creditsView.Set,
 				Credits:  g.appCredits(),
 			}),
+			core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
 		},
 	}
 }
@@ -73,7 +77,7 @@ func (g *cardGame) topBar() core.Node {
 	)
 }
 
-// bottomBar holds the buttons that draw and deal again, for touch screens without a keyboard or gamepad.
+// bottomBar holds the buttons that draw, pause, open settings and deal again, for touch screens without a keyboard or gamepad.
 func (g *cardGame) bottomBar() core.Node {
 	return bar(core.Style{Bottom: core.Pt(0)},
 		buttonWith("draw-text", "Draw", func() { g.table.draw() }, func() string {
@@ -83,6 +87,8 @@ func (g *cardGame) bottomBar() core.Node {
 			}
 			return "Draw"
 		}),
+		buttonID("pause-button", "Pause", func() { g.setPaused(true) }),
+		buttonID("title-settings", "Settings", g.openSettings),
 		button("New deal", g.newDeal),
 		base.Button{
 			TestID:  "open-about",
@@ -100,6 +106,38 @@ func (g *cardGame) bottomBar() core.Node {
 			},
 		},
 	)
+}
+
+func buttonID(id, label string, onPress func()) base.Button {
+	b := buttonWith("", label, onPress, func() string { return label })
+	b.TestID = id
+	return b
+}
+
+func (g *cardGame) pauseMenu() core.Node {
+	return core.Show{
+		When: g.paused.Get,
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				TestID: "pause-menu",
+				Style: core.Style{
+					Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0),
+					AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: core.RGBA(0x020617, 0.7),
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Background: panelColor, CornerRadius: 14, Padding: core.Symmetric(20, 28), AlignItems: core.AlignStretch, Gap: 12},
+						Children: []core.Node{
+							core.Text{Content: "Paused", Style: core.Style{Color: textColor, FontSize: 22, FontWeight: core.FontWeightBold, TextAlign: core.TextAlignCenter}},
+							buttonID("resume-button", "Resume", func() { g.setPaused(false) }),
+							buttonID("pause-settings", "Settings", g.openSettings),
+							buttonID("pause-deal", "New deal", func() { g.setPaused(false); g.newDeal() }),
+						},
+					},
+				},
+			}
+		},
+	}
 }
 
 // resultPanel says how the game ended and starts the next deal.
@@ -163,12 +201,12 @@ func buttonWith(id, label string, onPress func(), text func() string) base.Butto
 		Style: core.Style{
 			Background:   buttonColor,
 			CornerRadius: 10,
-			Padding:      core.Symmetric(8, 16),
+			Padding:      core.Symmetric(8, 10),
 			AlignItems:   core.AlignCenter,
 			Active:       &core.Style{Opacity: core.Alpha(0.8)},
 		},
 		Children: []core.Node{
-			core.Text{TestID: id, ContentFunc: text, Style: core.Style{Color: textColor, FontSize: 15, FontWeight: core.FontWeightBold}},
+			core.Text{TestID: id, ContentFunc: text, Style: core.Style{Color: textColor, FontSize: 13, FontWeight: core.FontWeightBold}},
 		},
 	}
 }

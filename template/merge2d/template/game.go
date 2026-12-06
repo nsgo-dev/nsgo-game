@@ -8,27 +8,33 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/mergegame"
+	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
 
 // The actions game.yaml binds to keys and controller buttons.
 const (
-	actionLeft    = "left"
-	actionRight   = "right"
-	actionUp      = "up"
-	actionDown    = "down"
-	actionConfirm = "confirm"
-	actionGrab    = "grab"
-	actionBack    = "back"
-	actionSell    = "sell"
-	actionUndo    = "undo"
-	actionDeliver = "deliver"
-	actionHold    = "hold"
+	actionLeft     = "left"
+	actionRight    = "right"
+	actionUp       = "up"
+	actionDown     = "down"
+	actionConfirm  = "confirm"
+	actionGrab     = "grab"
+	actionBack     = "back"
+	actionSell     = "sell"
+	actionUndo     = "undo"
+	actionDeliver  = "deliver"
+	actionHold     = "hold"
+	actionPause    = "pause"
+	actionSettings = "settings"
+	captionTime    = 2 * time.Second
 	// axisMoveX and axisMoveY are the left stick, which game.yaml gives a dead zone of half its travel so a push reads as one direction.
 	axisMoveX = "moveX"
 	axisMoveY = "moveY"
@@ -100,7 +106,19 @@ type marketGame struct {
 	hud         *core.Signal[hudState]
 	notice      *core.Signal[string]
 	frame       *core.Signal[uint64]
+	paused      *core.Signal[bool]
 	creditsView *core.Signal[gameui.CreditsOverlayView]
+
+	loop            *game.Loop
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 func (g *marketGame) appCredits() gameui.Credits {
@@ -133,6 +151,7 @@ func newMarketGame(cx *core.Scope) *marketGame {
 		hud:         core.NewSignal(cx, hudState{}),
 		notice:      core.NewSignal(cx, ""),
 		frame:       core.NewSignal(cx, uint64(0)),
+		paused:      core.NewSignal(cx, false),
 		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	var err error
@@ -150,13 +169,14 @@ func newMarketGame(cx *core.Scope) *marketGame {
 	g.actions.WatchGamepads(cx)
 	g.actions.WatchLifecycle(cx)
 
-	loop := &game.Loop{
+	g.loop = &game.Loop{
 		Rate:    stepRate,
 		OnLeave: func(bool) { g.leave() },
 		Update:  g.update,
 		Draw:    func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) },
 	}
-	loop.Run(cx)
+	g.initSettings(cx)
+	g.loop.Run(cx)
 	return g
 }
 
@@ -228,6 +248,41 @@ func (g *marketGame) syncHUD() {
 // update is one fixed step: read the input, act on it, and run the timers.
 func (g *marketGame) update(dt time.Duration) {
 	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionConfirm), g.actions.JustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionPause) {
+		g.setPaused(!g.paused.GetUntracked())
+		return
+	}
+	if g.paused.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionBack):
+			g.setPaused(false)
+		case g.actions.JustPressed(actionSettings):
+			g.openSettings()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
+	g.captions.Update(dt)
 	g.boardInput()
 	for c, left := range g.pops {
 		if left -= dt; left <= 0 {
@@ -243,6 +298,14 @@ func (g *marketGame) update(dt time.Duration) {
 		}
 	}
 	g.syncHUD()
+}
+
+func (g *marketGame) setPaused(paused bool) {
+	if g.paused.GetUntracked() == paused {
+		return
+	}
+	g.actions.Reset()
+	g.paused.Set(paused)
 }
 
 // direction returns the cursor step the step's input asks for: a direction action, else a fresh push of the left stick.
@@ -414,7 +477,10 @@ func (g *marketGame) moveItem(from, to mergegame.Cell) {
 	}
 	g.cursor = to
 	if mv.Kind == mergegame.Merged {
-		g.pops[to] = popTime
+		if !g.assist.ReduceMotion() {
+			g.pops[to] = popTime
+		}
+		g.captions.ShowSFX("Items merged", captionTime)
 	}
 	g.save()
 	g.syncHUD()
@@ -474,6 +540,7 @@ func (g *marketGame) deliver(slot int) {
 	}
 	g.drag = nil
 	g.held = nil
+	g.captions.ShowSFX("Order delivered", captionTime)
 	for _, up := range ups {
 		for _, c := range up.Placed {
 			g.pops[c] = popTime

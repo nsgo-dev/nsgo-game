@@ -19,8 +19,8 @@ strings:
   game.home: 主页
   game.settings: 设置
   game.arena: 场地
-  caption.star: '[叮] 接住星星'
-  caption.crash: '[撞击] 被彗星击中'
+  caption.star: 接住星星
+  caption.crash: 被彗星击中
   settings.title: 设置
   settings.tabs: 设置分类
   tab.audio: 音频

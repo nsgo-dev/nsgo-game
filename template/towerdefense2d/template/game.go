@@ -6,12 +6,14 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/pathfind"
 	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -29,6 +31,7 @@ const (
 	actionSpeed     = "speed"
 	actionPause     = "pause"
 	actionRestart   = "restart"
+	actionSettings  = "settings"
 	axisCursorX     = "cursorX"
 	axisCursorY     = "cursorY"
 )
@@ -70,19 +73,29 @@ type Game struct {
 	// Paused stops the world while the HUD stays live.
 	Paused bool
 
-	atlas          *sprite.Atlas
-	message        string
-	messageAge     int
-	heldX          int
-	heldY          int
-	held           int
-	canvasSize     core.Size
-	quality        *quality.Selector
-	frame          *core.Signal[uint64]
-	hud            *core.Signal[HUD]
-	canvasScale    *core.Signal[float32]
-	canvasSampling *core.Signal[core.ImageSampling]
-	creditsView    *core.Signal[gameui.CreditsOverlayView]
+	cx              *core.Scope
+	atlas           *sprite.Atlas
+	message         string
+	messageAge      int
+	heldX           int
+	heldY           int
+	held            int
+	canvasSize      core.Size
+	quality         *quality.Selector
+	frame           *core.Signal[uint64]
+	hud             *core.Signal[HUD]
+	canvasScale     *core.Signal[float32]
+	canvasSampling  *core.Signal[core.ImageSampling]
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 // HUD is what the native HUD shows: a copy of the world's and the controls' state, compared each frame so the HUD only changes when it does.
@@ -129,6 +142,7 @@ func NewGameView(cx *core.Scope) (*Game, core.Node) {
 	if err != nil {
 		panic(err)
 	}
+	g.cx = cx
 	g.quality = qual
 	g.frame = core.NewSignal(cx, uint64(0))
 	g.hud = core.NewSignal(cx, g.HUD())
@@ -146,9 +160,9 @@ func NewGameView(cx *core.Scope) (*Game, core.Node) {
 
 	g.Loop = &game.Loop{
 		Rate:   StepRate,
-		Update: func(time.Duration) { g.Update() },
+		Update: func(dt time.Duration) { g.updateWith(dt) },
 		FrameTime: func(dt time.Duration) {
-			if !g.Paused && g.World.Outcome == Playing {
+			if !g.Paused && g.World.Outcome == Playing && !g.firstLaunchOpen.GetUntracked() && !g.settingsOpen.GetUntracked() {
 				g.quality.Observe(dt)
 			}
 		},
@@ -157,6 +171,7 @@ func NewGameView(cx *core.Scope) (*Game, core.Node) {
 			g.syncHUD()
 		},
 	}
+	g.initSettings(cx)
 	g.Loop.Run(cx)
 	return g, g.view(cx)
 }
@@ -202,11 +217,43 @@ func (g *Game) syncGhost() {
 
 // Update reads the input and runs the world for one update of the loop: Speed steps unless the game is paused or over.
 func (g *Game) Update() {
+	g.updateWith(time.Second / StepRate)
+}
+
+func (g *Game) updateWith(dt time.Duration) {
 	g.Actions.Step()
+	if g.settingsOpen != nil && g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.Actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen != nil && g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.Actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.Actions.JustPressed(actionBuild), g.Actions.JustPressed(actionWave), g.Actions.JustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	if g.captions != nil {
+		g.captions.Update(dt)
+	}
 	g.handleInput()
 	if !g.Paused {
+		prevOutcome := g.World.Outcome
 		for range g.Speed {
 			g.World.Step()
+		}
+		if g.World.Outcome != prevOutcome && g.captions != nil {
+			if g.World.Outcome == Won {
+				g.captions.ShowSFX("Victory fanfare", captionTime)
+			} else if g.World.Outcome == Lost {
+				g.captions.ShowSFX("Defeat horn", captionTime)
+			}
 		}
 	}
 	if g.messageAge > 0 {
@@ -220,6 +267,10 @@ func (g *Game) Update() {
 // handleInput acts on the actions pressed this step.
 func (g *Game) handleInput() {
 	a := g.Actions
+	if g.settingsMenu != nil && a.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
 	if a.JustPressed(actionRestart) {
 		g.Restart()
 		return
@@ -397,6 +448,9 @@ func (g *Game) CallWave() {
 	}
 	if g.World.CallWave() {
 		g.say(fmt.Sprintf("Wave %d", g.World.Wave))
+		if g.captions != nil {
+			g.captions.ShowSFX("Wave horn", captionTime)
+		}
 		return
 	}
 	if g.World.Spawning() {

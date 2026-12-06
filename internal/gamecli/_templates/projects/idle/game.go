@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/idle"
 	"github.com/nsgo-dev/game/pkg/input"
@@ -30,6 +31,9 @@ const (
 	actionConfirm  = "confirm"
 	actionBack     = "back"
 	actionNotation = "notation"
+	actionPause    = "pause"
+	actionSettings = "settings"
+	captionTime    = 2 * time.Second
 )
 
 // autosaveEvery is how much play passes between saves; the game also saves when it goes to the background or quits, and after a prestige, a win or a lost run.
@@ -78,11 +82,22 @@ type hearthGame struct {
 	// shown is the overlay on screen.
 	shown *core.Signal[overlay]
 	// saveNotice is a player-facing save/load failure with expandable diagnostics.
-	saveNotice     *core.Signal[saveNotice]
-	canvasScale    *core.Signal[float32]
-	canvasSampling *core.Signal[core.ImageSampling]
-	locale         *core.Signal[string]
-	creditsView    *core.Signal[gameui.CreditsOverlayView]
+	saveNotice      *core.Signal[saveNotice]
+	canvasScale     *core.Signal[float32]
+	canvasSampling  *core.Signal[core.ImageSampling]
+	locale          *core.Signal[string]
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
+	paused          *core.Signal[bool]
+	loop            *game.Loop
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 // Root is the game's root NSGo component: a native HUD over a canvas that draws the hearth and its shop, driven by a fixed-step game.Loop.
@@ -125,6 +140,7 @@ func newHearthGame(cx *core.Scope, data *hearthData) *hearthGame {
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
 		locale:         core.NewSignal(cx, idleLocale(cx.Env().Locale())),
 		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
+		paused:         core.NewSignal(cx, false),
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
@@ -138,14 +154,15 @@ func newHearthGame(cx *core.Scope, data *hearthData) *hearthGame {
 	g.actions.WatchGamepads(cx)
 	g.actions.WatchLifecycle(cx)
 
-	loop := &game.Loop{
+	g.loop = &game.Loop{
 		Rate:      60,
 		OnLeave:   func(bool) { g.save() },
 		Update:    g.update,
 		FrameTime: func(dt time.Duration) { g.quality.Observe(dt) },
 		Draw:      func(float64) { g.tick.Update(func(n uint64) uint64 { return n + 1 }) },
 	}
-	loop.Run(cx)
+	g.initSettings(cx)
+	g.loop.Run(cx)
 
 	// Time in the background earns offline progress when the app comes back; the loop itself pauses there.
 	cx.Effect(func() {
@@ -227,8 +244,45 @@ func (g *hearthGame) save() {
 
 // update runs one fixed step: input, then the hearth, then the autosave. The hearth waits while a card shows, since the player cannot stoke under it.
 func (g *hearthGame) update(dt time.Duration) {
-	g.steps++
 	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionConfirm), g.actions.JustPressed(actionStoke), g.actions.JustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionPause) {
+		g.setPaused(!g.paused.GetUntracked())
+		return
+	}
+	if g.paused.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionBack):
+			g.setPaused(false)
+		case g.actions.JustPressed(actionSettings):
+			g.openSettings()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
+	if !g.assist.ReduceMotion() {
+		g.steps++
+	}
+	g.captions.Update(dt)
 	g.handleActions()
 	if g.shown.Get() == overlayNone && g.h.step(dt, 1) {
 		g.away = awayReport{}
@@ -239,6 +293,14 @@ func (g *hearthGame) update(dt time.Duration) {
 	if g.sinceSave >= autosaveEvery {
 		g.save()
 	}
+}
+
+func (g *hearthGame) setPaused(paused bool) {
+	if g.paused.GetUntracked() == paused {
+		return
+	}
+	g.actions.Reset()
+	g.paused.Set(paused)
 }
 
 // handleActions acts on the step's keyboard and controller input: the overlay's button while one shows, the shop's focus and stoking otherwise. Stoking does not close a card, so a player still stoking when the fire goes out sees the loss before rekindling.
@@ -260,10 +322,17 @@ func (g *hearthGame) handleActions() {
 }
 
 // stoke feeds the fire.
-func (g *hearthGame) stoke() { g.h.stoke() }
+func (g *hearthGame) stoke() {
+	g.h.stoke()
+	g.captions.ShowSFX(g.t("caption.stoke"), captionTime)
+}
 
 // flare spends one bellows charge to surge the fire.
-func (g *hearthGame) flare() { g.h.flare(g.cx.WallTime()) }
+func (g *hearthGame) flare() {
+	if g.h.flare(g.cx.WallTime()) {
+		g.captions.ShowSFX(g.t("caption.flare"), captionTime)
+	}
+}
 
 // buyGenerator buys generator i.
 func (g *hearthGame) buyGenerator(i int) { g.h.buyGenerator(i) }
@@ -276,6 +345,7 @@ func (g *hearthGame) prestige() {
 	if g.h.prestige() {
 		g.h.charges.Add(1, g.cx.WallTime())
 		g.shop.focusFlame()
+		g.captions.ShowSFX(g.t("caption.prestige"), captionTime)
 		g.save()
 	}
 }
@@ -284,6 +354,7 @@ func (g *hearthGame) prestige() {
 func (g *hearthGame) buyGoal() {
 	if g.h.buyGoal() {
 		g.shown.Set(overlayWon)
+		g.captions.ShowSFX(g.t("caption.won"), captionTime)
 		g.save()
 	}
 }
@@ -326,7 +397,7 @@ func (g *hearthGame) render() core.Node {
 				Style:               core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1)},
 				OnPress: func(ev core.PressEvent) {
 					// Keys reach the shop through the input map, and an overlay takes every press while it shows.
-					if ev.Keyboard || g.shown.Get() != overlayNone {
+					if ev.Keyboard || g.shown.Get() != overlayNone || g.firstLaunchOpen.Get() || g.settingsOpen.Get() || g.paused.Get() {
 						return
 					}
 					if p, ok := g.viewport.ViewToGame(g.canvasSize, ev.Position); ok {
@@ -341,12 +412,16 @@ func (g *hearthGame) render() core.Node {
 					})
 				},
 			},
+			g.captionsView(g.cx),
 			g.renderOverlay(),
+			g.pauseMenu(),
+			g.settingsView(),
 			gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
 				View:     g.creditsView.Get,
 				OnChange: g.creditsView.Set,
 				Credits:  g.appCredits(),
 			}),
+			core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
 		},
 	}
 }
@@ -392,12 +467,34 @@ func (g *hearthGame) renderHUD() core.Node {
 					},
 				},
 			},
-			ui.Button{
-				TestID:    "notation",
-				Variant:   ui.ButtonSecondary,
-				TextFunc:  func() string { _ = g.tick.Get(); return g.format.Notation.String() },
-				LabelFunc: func() string { return g.t("hud.notation") },
-				OnPress:   g.cycleNotation,
+			core.View{
+				Style: core.Style{Direction: core.Row, Gap: 6, AlignItems: core.AlignCenter},
+				Children: []core.Node{
+					ui.Button{
+						TestID:    "notation",
+						Variant:   ui.ButtonSecondary,
+						Size:      ui.SizeSmall,
+						TextFunc:  func() string { _ = g.tick.Get(); return g.format.Notation.String() },
+						LabelFunc: func() string { return g.t("hud.notation") },
+						OnPress:   g.cycleNotation,
+					},
+					ui.Button{
+						TestID:    "pause-button",
+						Variant:   ui.ButtonSecondary,
+						Size:      ui.SizeSmall,
+						TextFunc:  func() string { return g.t("hud.pause") },
+						LabelFunc: func() string { return g.t("hud.pause") },
+						OnPress:   func() { g.setPaused(true) },
+					},
+					ui.Button{
+						TestID:    "title-settings",
+						Variant:   ui.ButtonSecondary,
+						Size:      ui.SizeSmall,
+						TextFunc:  func() string { return g.t("hud.settings") },
+						LabelFunc: func() string { return g.t("hud.settings") },
+						OnPress:   g.openSettings,
+					},
+				},
 			},
 			ui.Button{
 				TestID:  "open-about",
@@ -405,6 +502,32 @@ func (g *hearthGame) renderHUD() core.Node {
 				Text:    "About",
 				OnPress: func() { g.creditsView.Set(gameui.CreditsOverlayAbout) },
 			},
+		},
+	}
+}
+
+func (g *hearthGame) pauseMenu() core.Node {
+	return core.Show{
+		When: g.paused.Get,
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				TestID: "pause-menu",
+				Style: core.Style{
+					Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0),
+					AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(24),
+					Background: core.RGBA(0x0c0a09, 0.78),
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(280), Padding: core.All(20), Gap: 12, CornerRadius: 14, Background: colorPanel},
+						Children: []core.Node{
+							core.Text{ContentFunc: func() string { return g.t("pause.title") }, Style: core.Style{Color: colorText, FontSize: 22, FontWeight: core.FontWeightBold}},
+							ui.Button{TestID: "resume-button", TextFunc: func() string { return g.t("pause.resume") }, Style: core.Style{Width: core.Pct(100)}, OnPress: func() { g.setPaused(false) }},
+							ui.Button{TestID: "pause-settings", Variant: ui.ButtonSecondary, TextFunc: func() string { return g.t("hud.settings") }, Style: core.Style{Width: core.Pct(100)}, OnPress: g.openSettings},
+						},
+					},
+				},
+			}
 		},
 	}
 }

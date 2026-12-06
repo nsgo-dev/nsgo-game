@@ -28,8 +28,8 @@ const (
 	recordsKey = savePrefix + ".slot." + recordsSlot
 )
 
-// startGame starts the app in a 960 by 540 window, three times the virtual screen, with every new run seeded from seeds in turn, and returns it with its game.
-func startGame(t *testing.T, seeds []uint64, opts ...nsgotest.Option) (*nsgotest.App, *roguelikeGame) {
+// launchGame starts the app as a player opens it, before dismissing the first-launch prompt.
+func launchGame(t *testing.T, seeds []uint64, opts ...nsgotest.Option) (*nsgotest.App, *roguelikeGame) {
 	t.Helper()
 	var g *roguelikeGame
 	next := 0
@@ -46,6 +46,17 @@ func startGame(t *testing.T, seeds []uint64, opts ...nsgotest.Option) (*nsgotest
 	app.Advance(3 * frame)
 	if g == nil {
 		t.Fatal("the game did not start")
+	}
+	return app, g
+}
+
+// startGame starts the app in a 960 by 540 window, three times the virtual screen, dismisses the first-launch prompt, and returns it with its game.
+func startGame(t *testing.T, seeds []uint64, opts ...nsgotest.Option) (*nsgotest.App, *roguelikeGame) {
+	t.Helper()
+	app, g := launchGame(t, seeds, opts...)
+	if app.Exists("id:first-launch-continue") {
+		app.Press("id:first-launch-continue")
+		app.Advance(2 * frame)
 	}
 	return app, g
 }

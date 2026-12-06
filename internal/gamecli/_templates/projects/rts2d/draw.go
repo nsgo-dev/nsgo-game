@@ -141,7 +141,7 @@ func (g *skirmish) drawBuilding(d *core.Drawing, b *entity) {
 	r := w.buildingRect(b)
 	hp, buildLeft := w.shownTo(player, b)
 	col := b.team.color()
-	if b.flash > 0 && (b.team == player || w.inSight(player, b)) {
+	if b.flash > 0 && (b.team == player || w.inSight(player, b)) && (g.reduceFlashes == nil || !g.reduceFlashes()) {
 		col = flashColor
 	}
 	d.SetFillColor(col.Faded(0.35)).FillRect(r.X+1, r.Y+1, r.W-2, r.H-2)
@@ -173,7 +173,7 @@ func (g *skirmish) drawUnit(d *core.Drawing, e *entity) {
 	p := w.pos(e)
 	rad := e.unit.Radius
 	col := e.team.color()
-	if e.flash > 0 {
+	if e.flash > 0 && (g.reduceFlashes == nil || !g.reduceFlashes()) {
 		col = flashColor
 	}
 	if e.shot > 0 && e.unit.Range > 2*w.cell/3 {
@@ -196,7 +196,7 @@ func (g *skirmish) drawUnit(d *core.Drawing, e *entity) {
 	focused := g.focus > 0 && e.team == player && containsID(g.groups.Group(g.focusGroup), e.body)
 	if selected || focused {
 		ring := selectColor
-		if focused && g.focus%10 < 5 {
+		if focused && g.focus%10 < 5 && (g.reduceFlashes == nil || !g.reduceFlashes()) {
 			ring = flashColor
 		}
 		d.SetStrokeColor(ring).SetLineWidth(1).BeginPath().Ellipse(p.X, p.Y, rad+2, rad+2).Stroke()

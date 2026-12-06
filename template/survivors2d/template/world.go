@@ -172,9 +172,11 @@ type world struct {
 	kills   int
 	serial  uint32
 	// boss is the final boss once it has spawned.
-	boss    *enemy
-	outcome outcome
-	endAt   time.Duration
+	boss *enemy
+	// reduceFlashes dims enemy hit flashes, as the player's Reduce Flashes setting asks; it changes only how the run is drawn.
+	reduceFlashes bool
+	outcome       outcome
+	endAt         time.Duration
 	// events are the kinds of event that happened in the last step.
 	events events
 

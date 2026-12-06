@@ -83,6 +83,18 @@ input:
           key: h
         - kind: gamepadButton
           button: leftTrigger
+    - name: pause
+      bindings:
+        - kind: key
+          key: p
+        - kind: gamepadButton
+          button: start
+    - name: settings
+      bindings:
+        - kind: key
+          key: o
+        - kind: gamepadButton
+          button: back
   gamepadAxes:
     - name: moveX
       axis: leftX

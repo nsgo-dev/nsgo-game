@@ -57,6 +57,7 @@ strings:
   menu.new: 新游戏
   menu.resume: 继续
   menu.save: 存档
+  menu.settings: 设置
   menu.title: 返回标题
   name.mira: 米拉
   name.tobin: 托宾

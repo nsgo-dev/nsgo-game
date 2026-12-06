@@ -25,6 +25,7 @@ strings:
   menu.new: New game
   menu.resume: Resume
   menu.save: Save
+  menu.settings: Settings
   menu.title: Title screen
   name.mira: Mira
   name.tobin: Tobin

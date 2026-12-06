@@ -3,6 +3,11 @@ version: 1
 locale: en
 strings:
   about: About
+  caption.reverse: Orb reversed
   hint.reverse: Tap anywhere to reverse
+  pause: Pause
+  paused: Paused
   reset: Reset
+  resume: Resume
   score: 'Score: {score}'
+  settings: Settings

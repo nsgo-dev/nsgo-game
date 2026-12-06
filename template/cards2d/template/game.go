@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/cards"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
@@ -20,12 +21,15 @@ import (
 
 // The input map's actions, which game.yaml binds to keys and gamepad buttons.
 const (
-	actionLeft    = "left"
-	actionRight   = "right"
-	actionPlay    = "play"
-	actionDiscard = "discard"
-	actionDraw    = "draw"
-	actionDeal    = "deal"
+	actionLeft     = "left"
+	actionRight    = "right"
+	actionPlay     = "play"
+	actionDiscard  = "discard"
+	actionDraw     = "draw"
+	actionDeal     = "deal"
+	actionPause    = "pause"
+	actionSettings = "settings"
+	captionTime    = 2 * time.Second
 )
 
 // Root is the game's root NSGo component: the table on a Canvas stepped by a fixed-step game.Loop, the pointer dragging its cards, the keyboard and gamepads playing through the input map, and native views for the counts and buttons.
@@ -46,13 +50,14 @@ func root(cx *core.Scope, started func(*cardGame)) core.Node {
 	}
 	g.actions.WatchKeys(cx)
 	g.actions.WatchGamepads(cx)
-	loop := &game.Loop{
+	g.loop = &game.Loop{
 		Rate:      60,
 		Update:    g.update,
 		FrameTime: func(dt time.Duration) { g.quality.Observe(dt) },
 		Draw:      func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) },
 	}
-	loop.Run(cx)
+	g.initSettings(cx)
+	g.loop.Run(cx)
 	if started != nil {
 		started(g)
 	}
@@ -70,8 +75,10 @@ func (g *cardGame) appCredits() gameui.Credits {
 
 // cardGame ties a table to the screen: the loop steps its cards' moves and the player's input, the Canvas draws it in the virtual resolution of game.yaml, and the game is saved after every move.
 type cardGame struct {
+	cx       *core.Scope
 	table    *table
 	actions  *input.Actions
+	loop     *game.Loop
 	viewport screen.Viewport
 	// colors are the suits' colors, in the order of the rules' suits.
 	colors []core.Color
@@ -93,11 +100,21 @@ type cardGame struct {
 	order []*cards.Card
 
 	// frame changes on every Draw of the loop, so the Canvas that reads it draws again; state changes after every move and every change of the selection, so the native views that read it update.
-	frame, state   *core.Signal[uint64]
-	quality        *quality.Selector
-	canvasScale    *core.Signal[float32]
-	canvasSampling *core.Signal[core.ImageSampling]
-	creditsView    *core.Signal[gameui.CreditsOverlayView]
+	frame, state    *core.Signal[uint64]
+	paused          *core.Signal[bool]
+	quality         *quality.Selector
+	canvasScale     *core.Signal[float32]
+	canvasSampling  *core.Signal[core.ImageSampling]
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 // newCardGame loads the rules and the table's layout, and resumes the saved game from storage or deals the next one.
@@ -125,12 +142,14 @@ func newCardGame(cx *core.Scope, storage core.Storage) (*cardGame, error) {
 		return nil, err
 	}
 	g := &cardGame{
+		cx:             cx,
 		table:          t,
 		actions:        input.NewActions(),
 		viewport:       viewport,
 		store:          newStore(storage),
 		frame:          core.NewSignal(cx, uint64(0)),
 		state:          core.NewSignal(cx, uint64(0)),
+		paused:         core.NewSignal(cx, false),
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
@@ -197,12 +216,21 @@ func (g *cardGame) moved() {
 	switch {
 	case t.result == playing:
 		g.saveTable()
+		if g.captions != nil {
+			g.captions.ShowSFX("Card moved", captionTime)
+		}
 	case !g.recorded:
 		g.recorded = true
 		if t.result == won {
 			g.records.Wins++
+			if g.captions != nil {
+				g.captions.ShowSFX("Every ladder climbed", captionTime)
+			}
 		} else {
 			g.records.Losses++
+			if g.captions != nil {
+				g.captions.ShowSFX("No moves left", captionTime)
+			}
 		}
 		g.saveRecords()
 		g.saveTable()
@@ -271,10 +299,50 @@ func (g *cardGame) tap(c *cards.Card) {
 	}
 }
 
+func (g *cardGame) setPaused(paused bool) {
+	if g.paused.GetUntracked() == paused {
+		return
+	}
+	g.actions.Reset()
+	g.paused.Set(paused)
+}
+
 // update is one fixed step: the player's actions from the keyboard and gamepads, then the cards' moves.
 func (g *cardGame) update(dt time.Duration) {
 	a := g.actions
 	a.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(a.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case a.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case a.JustPressed(actionPlay), a.JustPressed(actionDraw), a.JustPressed(actionDeal):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	if a.JustPressed(actionPause) {
+		g.setPaused(!g.paused.GetUntracked())
+		return
+	}
+	if g.paused.GetUntracked() {
+		if a.JustPressed(actionSettings) {
+			g.openSettings()
+		}
+		return
+	}
+	if a.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
+	g.captions.Update(dt)
 	if a.JustPressed(actionLeft) {
 		g.step(-1)
 	}

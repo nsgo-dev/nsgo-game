@@ -9,15 +9,26 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+)
+
+const (
+	actionTap      = "tap"
+	actionPause    = "pause"
+	actionSettings = "settings"
+	captionTime    = 2 * time.Second
 )
 
 // The starter keeps player-facing interface text in versioned YAML so a new
@@ -40,7 +51,9 @@ const (
 
 // Root is the game's root NSGo component: a full-screen Canvas driven by a
 // fixed-step game.Loop, with a native HUD layered on top.
-func Root(cx *core.Scope) core.Node {
+func Root(cx *core.Scope) core.Node { return root(cx, nil) }
+
+func root(cx *core.Scope, ready func(*starterGame)) core.Node {
 	if _, err := mcp.Attach(cx, mcp.Config{}); err != nil {
 		panic(err)
 	}
@@ -49,7 +62,15 @@ func Root(cx *core.Scope) core.Node {
 	frame := core.NewSignal(cx, uint64(0))
 	creditsView := core.NewSignal(cx, gameui.CreditsOverlayNone)
 	g := newStarterGame(score)
-	locale := starterLocale(cx.Env().Locale())
+	g.cx = cx
+	g.frame = frame
+	g.paused = core.NewSignal(cx, false)
+	g.locale = core.NewSignal(cx, starterLocale(cx.Env().Locale()))
+	g.actions = input.NewActions()
+	Project.BindInput(g.actions)
+	g.actions.WatchKeys(cx)
+	g.actions.WatchGamepads(cx)
+	g.actions.WatchLifecycle(cx)
 
 	qcfg := quality.DefaultConfig()
 	qcfg.Adapt.ResolutionSteps = &quality.ResolutionSteps{0.85, 0.65}
@@ -57,6 +78,7 @@ func Root(cx *core.Scope) core.Node {
 	if err != nil {
 		panic(err)
 	}
+	g.quality = qual
 	canvasScale := core.NewSignal(cx, qual.CanvasScale())
 	canvasSampling := core.NewSignal(cx, qual.CanvasSampling())
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
@@ -64,15 +86,16 @@ func Root(cx *core.Scope) core.Node {
 		canvasSampling.Set(sampling)
 	}
 
-	loop := &game.Loop{
+	g.loop = &game.Loop{
 		Rate:      60,
-		Update:    g.update,
+		Update:    g.stepLoop,
 		FrameTime: func(dt time.Duration) { qual.Observe(dt) },
 		Draw: func(alpha float64) {
 			g.alpha = alpha
 			frame.Update(func(n uint64) uint64 { return n + 1 })
 		},
 	}
+	g.initSettings(cx)
 	// The development overlay and console: F3 toggles them, the wrapped loop adds pause, step and time scale keys, and speed and reset show how to add your own tunable and command. Release builds compile it out.
 	console := gamedebug.NewConsole()
 	console.RegisterFloat("speed", 0.25, 4, &g.speed)
@@ -81,8 +104,11 @@ func Root(cx *core.Scope) core.Node {
 		return "reset", nil
 	})
 	debug := gamedebug.New(gamedebug.Options{Console: console})
-	debug.WrapLoop(loop)
-	loop.Run(cx)
+	debug.WrapLoop(g.loop)
+	g.loop.Run(cx)
+	if ready != nil {
+		ready(g)
+	}
 
 	return core.View{
 		Style: core.Style{
@@ -109,12 +135,16 @@ func Root(cx *core.Scope) core.Node {
 					g.draw(d, size)
 				},
 			},
-			hudOverlay(score, g.reset, func() { creditsView.Set(gameui.CreditsOverlayAbout) }, locale),
+			g.hudOverlay(func() { creditsView.Set(gameui.CreditsOverlayAbout) }),
+			g.captionsView(cx),
+			g.pauseMenu(),
+			g.settingsView(),
 			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
 				View:     creditsView.Get,
 				OnChange: creditsView.Set,
 				Credits:  starterCredits(),
 			}),
+			g.firstLaunch.View(cx),
 			debug.View(cx),
 		},
 	}
@@ -129,97 +159,163 @@ func starterCredits() gameui.Credits {
 	}
 }
 
+func (g *starterGame) t(key string, args ...l10n.Arg) string {
+	loc := "en"
+	if g.locale != nil {
+		loc = g.locale.Get()
+	}
+	return starterCatalog.T(loc, key, args...)
+}
+
 // hudOverlay renders native NSGo controls above the Canvas while letting taps
 // outside the controls pass through to the arena.
-func hudOverlay(score *core.Signal[int], onReset, onAbout func(), locale string) core.Node {
-	t := func(key string, args ...l10n.Arg) string { return starterCatalog.T(locale, key, args...) }
-	return core.View{
-		PointerEvents: core.PointerEventsBoxNone,
-		Style: core.Style{
-			Position:       core.Absolute,
-			Top:            core.Pt(0),
-			Left:           core.Pt(0),
-			Right:          core.Pt(0),
-			Direction:      core.Row,
-			JustifyContent: core.JustifySpaceBetween,
-			AlignItems:     core.AlignCenter,
-			Padding:        core.All(16),
-			PaddingEnv:     core.EnvAll(core.EnvSafeArea),
-		},
-		Children: []core.Node{
-			core.View{
-				PointerEvents: core.PointerEventsNone,
-				Style: core.Style{
-					Background:   core.RGBA(0x1e293b, 0.85),
-					CornerRadius: 10,
-					Padding:      core.Symmetric(8, 14),
-					Gap:          2,
-				},
-				Children: []core.Node{
-					core.Text{
-						TestID:      "score",
-						ContentFunc: func() string { return t("score", l10n.Param("score", score.Get())) },
-						Style: core.Style{
-							Color:      core.RGB(0xf8fafc),
-							FontSize:   18,
-							FontWeight: core.FontWeightBold,
-						},
-					},
-					core.Text{
-						Content: t("hint.reverse"),
-						Style: core.Style{
-							Color:    core.RGB(0x94a3b8),
-							FontSize: 12,
-						},
+func (g *starterGame) hudOverlay(onAbout func()) core.Node {
+	hudBtn := func(id, key string, bg core.Color, onPress func()) core.Node {
+		return base.Button{
+			TestID:    id,
+			OnPress:   func(core.PressEvent) { onPress() },
+			LabelFunc: func() string { return g.t(key) },
+			Style: core.Style{
+				Background:   bg,
+				CornerRadius: 10,
+				Padding:      core.Symmetric(8, 10),
+				Active:       &core.Style{Opacity: core.Alpha(0.8)},
+			},
+			Children: []core.Node{
+				core.Text{
+					ContentFunc: func() string { return g.t(key) },
+					Style: core.Style{
+						Color:      core.RGB(0xffffff),
+						FontSize:   13,
+						FontWeight: core.FontWeightBold,
 					},
 				},
 			},
-			core.View{
-				Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter},
+		}
+	}
+	return core.Show{
+		When: func() bool { return !g.firstLaunchOpen.Get() },
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				PointerEvents: core.PointerEventsBoxNone,
+				Style: core.Style{
+					Position:       core.Absolute,
+					Top:            core.Pt(0),
+					Left:           core.Pt(0),
+					Right:          core.Pt(0),
+					Direction:      core.Row,
+					JustifyContent: core.JustifySpaceBetween,
+					AlignItems:     core.AlignCenter,
+					Gap:            8,
+					Padding:        core.All(12),
+					PaddingEnv:     core.EnvAll(core.EnvSafeArea),
+				},
 				Children: []core.Node{
-					base.Button{
-						TestID:  "open-about",
-						OnPress: func(core.PressEvent) { onAbout() },
-						Label:   t("about"),
+					core.View{
+						PointerEvents: core.PointerEventsNone,
 						Style: core.Style{
-							Background:   core.RGBA(0x334155, 0.9),
+							FlexShrink:   core.Shrink(1),
+							Background:   core.RGBA(0x1e293b, 0.85),
 							CornerRadius: 10,
-							Padding:      core.Symmetric(10, 14),
-							Active:       &core.Style{Opacity: core.Alpha(0.8)},
+							Padding:      core.Symmetric(8, 12),
+							Gap:          2,
 						},
 						Children: []core.Node{
 							core.Text{
-								Content: t("about"),
+								TestID:      "score",
+								ContentFunc: func() string { return g.t("score", l10n.Param("score", g.score.Get())) },
 								Style: core.Style{
 									Color:      core.RGB(0xf8fafc),
-									FontSize:   14,
+									FontSize:   16,
 									FontWeight: core.FontWeightBold,
+								},
+							},
+							core.Text{
+								ContentFunc: func() string { return g.t("hint.reverse") },
+								Style: core.Style{
+									Color:    core.RGB(0x94a3b8),
+									FontSize: 11,
 								},
 							},
 						},
 					},
-					base.Button{
-						OnPress: func(core.PressEvent) { onReset() },
-						Label:   t("reset"),
-						Style: core.Style{
-							Background:   core.RGBA(0x0284c7, 0.9),
-							CornerRadius: 10,
-							Padding:      core.Symmetric(10, 16),
-							Active:       &core.Style{Opacity: core.Alpha(0.8)},
-						},
+					core.View{
+						PointerEvents: core.PointerEventsBoxNone,
+						Style:         core.Style{Direction: core.Row, Gap: 6},
 						Children: []core.Node{
-							core.Text{
-								Content: t("reset"),
-								Style: core.Style{
-									Color:      core.RGB(0xffffff),
-									FontSize:   14,
-									FontWeight: core.FontWeightBold,
-								},
-							},
+							hudBtn("pause-button", "pause", core.RGBA(0x334155, 0.9), func() { g.setPaused(true) }),
+							hudBtn("title-settings", "settings", core.RGBA(0x334155, 0.9), g.openSettings),
+							hudBtn("open-about", "about", core.RGBA(0x334155, 0.9), onAbout),
+							hudBtn("reset-button", "reset", core.RGBA(0x0284c7, 0.9), g.reset),
 						},
 					},
 				},
+			}
+		},
+	}
+}
+
+// pauseMenu overlays the arena while paused and lets the player resume, open settings or reset.
+func (g *starterGame) pauseMenu() core.Node {
+	btn := func(id, key string, bg core.Color, onPress func()) core.Node {
+		return base.Button{
+			TestID:    id,
+			OnPress:   func(core.PressEvent) { onPress() },
+			LabelFunc: func() string { return g.t(key) },
+			Style: core.Style{
+				Background:   bg,
+				CornerRadius: 10,
+				Padding:      core.Symmetric(10, 20),
+				Active:       &core.Style{Opacity: core.Alpha(0.8)},
 			},
+			Children: []core.Node{
+				core.Text{
+					ContentFunc: func() string { return g.t(key) },
+					Style: core.Style{
+						Color:      core.RGB(0xffffff),
+						FontSize:   15,
+						FontWeight: core.FontWeightBold,
+					},
+				},
+			},
+		}
+	}
+	return core.Show{
+		When: g.paused.Get,
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				TestID: "pause-menu",
+				Style: core.Style{
+					Position:       core.Absolute,
+					Top:            core.Pt(0),
+					Right:          core.Pt(0),
+					Bottom:         core.Pt(0),
+					Left:           core.Pt(0),
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifyCenter,
+					Background:     core.RGBA(firstFrameBackground, 0.72),
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{
+							AlignItems:   core.AlignCenter,
+							Gap:          12,
+							Padding:      core.All(24),
+							CornerRadius: 14,
+							Background:   core.RGBA(0x1e293b, 0.95),
+						},
+						Children: []core.Node{
+							core.Text{
+								ContentFunc: func() string { return g.t("paused") },
+								Style:       core.Style{Color: core.RGB(0xf8fafc), FontSize: 24, FontWeight: core.FontWeightBold},
+							},
+							btn("resume-button", "resume", core.RGB(0x0284c7), func() { g.setPaused(false) }),
+							btn("pause-settings", "settings", core.RGB(0x334155), g.openSettings),
+							btn("pause-reset", "reset", core.RGB(0x334155), func() { g.setPaused(false); g.reset() }),
+						},
+					},
+				},
+			}
 		},
 	}
 }
@@ -241,6 +337,23 @@ type starterGame struct {
 	hero  sprite.Sprite
 	batch *sprite.Batch
 	score *core.Signal[int]
+
+	cx              *core.Scope
+	actions         *input.Actions
+	loop            *game.Loop
+	quality         *quality.Selector
+	frame           *core.Signal[uint64]
+	paused          *core.Signal[bool]
+	locale          *core.Signal[string]
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 func newStarterGame(score *core.Signal[int]) *starterGame {
@@ -306,12 +419,74 @@ func (g *starterGame) reset() {
 	}
 }
 
+func (g *starterGame) setPaused(paused bool) {
+	if g.paused == nil || g.paused.GetUntracked() == paused {
+		return
+	}
+	if g.actions != nil {
+		g.actions.Reset()
+	}
+	g.paused.Set(paused)
+}
+
 func (g *starterGame) tap() {
+	if g.firstLaunchOpen != nil && g.firstLaunchOpen.GetUntracked() {
+		return
+	}
+	if g.settingsOpen != nil && g.settingsOpen.GetUntracked() {
+		return
+	}
+	if g.paused != nil && g.paused.GetUntracked() {
+		return
+	}
 	g.vx = -g.vx
 	g.flipX = g.vx < 0
 	if g.score != nil {
 		g.score.Update(func(n int) int { return n + 1 })
 	}
+	if g.captions != nil {
+		g.captions.ShowSFX(g.t("caption.reverse"), captionTime)
+	}
+}
+
+func (g *starterGame) stepLoop(dt time.Duration) {
+	g.actions.Step()
+	if g.settingsOpen.GetUntracked() {
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		switch {
+		case g.actions.JustPressed(actionSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actionTap), g.actions.JustPressed(actionPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionPause) {
+		g.setPaused(!g.paused.GetUntracked())
+		return
+	}
+	if g.paused.GetUntracked() {
+		if g.actions.JustPressed(actionSettings) {
+			g.openSettings()
+		}
+		return
+	}
+	if g.actions.JustPressed(actionSettings) {
+		g.openSettings()
+		return
+	}
+	if g.actions.JustPressed(actionTap) {
+		g.tap()
+	}
+	g.captions.Update(dt)
+	g.update(g.assist.ScaleDT(dt))
 }
 
 func (g *starterGame) update(dt time.Duration) {
@@ -322,7 +497,9 @@ func (g *starterGame) update(dt time.Duration) {
 
 	g.x += g.vx * secs * speed
 	g.y += g.vy * secs * speed
-	g.rot += spinSpeed * secs * speed
+	if g.assist == nil || !g.assist.ReduceMotion() {
+		g.rot += spinSpeed * secs * speed
+	}
 
 	half := float32(spriteSize) / 2
 	if g.width > spriteSize {

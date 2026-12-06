@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -51,6 +53,16 @@ type rootSkirmish struct {
 	creditsView    *core.Signal[gameui.CreditsOverlayView]
 	state          hudState
 	quit           core.Node
+
+	settingsStore   *save.DefaultSettingsStore
+	settingsMenu    *gameui.SettingsMenu
+	firstLaunch     *gameui.FirstLaunchSettings
+	assist          *a11y.Assist
+	captions        *a11y.CaptionTrack
+	video           *screen.Video
+	firstLaunchOpen *core.Signal[bool]
+	settingsOpen    *core.Signal[bool]
+	settingsTick    *core.Signal[uint64]
 }
 
 // newRootSkirmish starts a skirmish with game.yaml's input bindings, a keyboard watch and the game controllers, on a 60 Hz loop.
@@ -87,14 +99,15 @@ func newRootSkirmish(cx *core.Scope) *rootSkirmish {
 	// The world is drawn as of its last step: units move a fraction of a point a step, so Draw's alpha is not needed to look smooth.
 	g.loop = &game.Loop{
 		Rate:   stepRate,
-		Update: g.update,
+		Update: g.stepLoop,
 		FrameTime: func(dt time.Duration) {
-			if !g.w.over {
+			if !g.w.over && !g.paused && !g.firstLaunchOpen.GetUntracked() && !g.settingsOpen.GetUntracked() {
 				g.quality.Observe(dt)
 			}
 		},
 		Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) },
 	}
+	g.initSettings(cx)
 	pending := core.NewSignal(cx, false)
 	var answer func(bool)
 	gameui.GuardQuit(cx, gameui.QuitGuardOptions{
@@ -125,6 +138,59 @@ func newRootSkirmish(cx *core.Scope) *rootSkirmish {
 	return g
 }
 
+func (g *rootSkirmish) stepLoop(dt time.Duration) {
+	if g.settingsOpen.GetUntracked() {
+		g.actions.Step()
+		if g.settingsMenu.StepGamepad(g.actions.Gamepads()) {
+			g.bumpSettings()
+		}
+		return
+	}
+	if g.firstLaunchOpen.GetUntracked() {
+		g.actions.Step()
+		switch {
+		case g.actions.JustPressed(actSettings):
+			if g.completeFirstLaunch() {
+				g.openSettingsTab(gameui.SettingsTabAccessibility)
+			}
+		case g.actions.JustPressed(actPick), g.actions.JustPressed(actCommand), g.actions.JustPressed(actPause):
+			g.completeFirstLaunch()
+		}
+		return
+	}
+	g.captions.Update(dt)
+	// Peek before g.update steps actions so we can open settings on O, or on Back when paused or nothing is selected.
+	g.actions.Step()
+	if g.actions.JustPressed(actSettings) && (g.paused || g.sel.Len() == 0 || !g.actions.JustPressed(actDeselect)) {
+		g.openSettings()
+		return
+	}
+	g.ticks++
+	g.readActions(dt)
+	if g.focus > 0 {
+		g.focus--
+	}
+	if g.paused || g.w.over {
+		return
+	}
+	prevOver := g.w.over
+	g.cpu.step(g.w)
+	g.w.step(dt)
+	if !prevOver && g.w.over {
+		switch s := g.hud(); {
+		case s.won:
+			g.captions.ShowSFX("Skirmish won", captionTime)
+		case s.drawn:
+			g.captions.ShowSFX("Skirmish drawn", captionTime)
+		default:
+			g.captions.ShowSFX("Skirmish lost", captionTime)
+		}
+	}
+	if g.w.steps%10 == 0 || g.w.over {
+		g.notify()
+	}
+}
+
 // hudNow returns the HUD's numbers, subscribing to their changes.
 func (g *rootSkirmish) hudNow() hudState {
 	_ = g.version.Get()
@@ -139,12 +205,15 @@ func (g *rootSkirmish) view(cx *core.Scope) core.Node {
 			g.battlefield(),
 			g.commandBar(),
 			g.overlay(),
-			g.quit,
+			g.captionsView(cx),
+			g.settingsView(),
 			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
 				View:     g.creditsView.Get,
 				OnChange: g.creditsView.Set,
 				Credits:  g.appCredits(),
 			}),
+			core.Show{When: g.firstLaunchOpen.Get, Then: g.firstLaunch.View},
+			g.quit,
 		},
 	}
 }
@@ -207,6 +276,7 @@ func (g *rootSkirmish) topBar() core.Node {
 				Style:       core.Style{Color: mutedColor, FontSize: 13, FlexGrow: 1},
 			},
 			button("Pause", "pause", g.togglePause, nil),
+			button("Settings", "title-settings", g.openSettings, nil),
 		},
 	}
 }
@@ -301,6 +371,7 @@ func (g *rootSkirmish) overlay() core.Node {
 									g.togglePause()
 								}
 							}, nil),
+							button("Settings", "pause-settings", g.openSettings, nil),
 							button("About", "open-about", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }, nil),
 						},
 					},

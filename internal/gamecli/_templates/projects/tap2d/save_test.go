@@ -154,6 +154,8 @@ func TestStorageFullNoticeScreenshot(t *testing.T) {
 		return Root(cx)
 	}, nsgotest.Size(390, 700), nsgotest.Environment(core.Environment{Locale: "en"}))
 	app.WaitFor("game-canvas", 5*time.Second)
+	app.Key("enter")
+	app.Advance(2 * step)
 	app.Press("game-canvas")
 	app.Find("text:Storage is full")
 	app.Screenshot("tap2d-save-storage-full")

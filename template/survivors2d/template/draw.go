@@ -166,7 +166,11 @@ func (p *painter) draw(d *core.Drawing, w *world, size core.Size, alpha float32)
 		s.FlipX = x > hx
 		s.Z = int(e.kind.Scale * 4)
 		if e.flashUntil > w.elapsed {
-			s.Effect = &hitFlash
+			if w.reduceFlashes {
+				s.Effect = &reducedHitFlash
+			} else {
+				s.Effect = &hitFlash
+			}
 		}
 		*list = append(*list, s)
 	}
@@ -232,8 +236,11 @@ func drawGround(d *core.Drawing, left, top, width, height float32) {
 	}
 }
 
-// hitFlash turns an enemy that was just hit halfway to white for a moment.
-var hitFlash = sprite.Effect{Flash: sprite.Flash{Color: core.RGB(0xffffff), Strength: 0.6}}
+// hitFlash turns an enemy that was just hit halfway to white for a moment; reducedHitFlash caps it when Reduce Flashes is on.
+var (
+	hitFlash        = sprite.Effect{Flash: sprite.Flash{Color: core.RGB(0xffffff), Strength: 0.6}}
+	reducedHitFlash = sprite.Effect{Flash: sprite.Flash{Color: core.RGB(0xffffff), Strength: 0.6}, ReduceFlashes: func() bool { return true }}
+)
 
 func lerp(a, b, t float32) float32 { return a + (b-a)*t }
 

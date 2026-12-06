@@ -21,6 +21,8 @@ func TestGalleryCover(t *testing.T) {
 		return root(cx, Launch{Server: defaultServer}, func(lg *leagueGame) { g = lg })
 	}, nsgotest.Size(core.Points(size.Width), core.Points(size.Height)))
 	app.WaitFor("game-canvas", 5*time.Second)
+	app.Press("id:first-launch-continue")
+	app.Advance(2 * frame)
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		// The shot plays the round's first second and a half as a player who always hits would, so the cover shows the clock, the combo and a narrowed zone.
 		Step: func(step int, dt time.Duration, _ replay.ActionSource) error {

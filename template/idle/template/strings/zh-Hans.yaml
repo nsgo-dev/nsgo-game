@@ -6,6 +6,14 @@ strings:
   hud.rate: '+{rate}/秒'
   hud.ash: '{ash} 灰烬 · +{bonus}%'
   hud.notation: 数字格式
+  hud.pause: 暂停
+  hud.settings: 设置
+  pause.title: 已暂停
+  pause.resume: 继续
+  caption.stoke: 添柴生火
+  caption.flare: 风箱鼓风
+  caption.prestige: 扬灰重燃
+  caption.won: 炉火已点燃
   overlay.away: '离开 {elapsed}：+{embers} 余烬。'
   overlay.away.capped: '炉火最多计算离开 {elapsed}。'
   overlay.bellows: '风箱补充了 +{count}。'

@@ -6,6 +6,14 @@ strings:
   hud.rate: '+{rate}/s'
   hud.ash: '{ash} ash · +{bonus}%'
   hud.notation: Number notation
+  hud.pause: Pause
+  hud.settings: Settings
+  pause.title: Paused
+  pause.resume: Resume
+  caption.stoke: Fire stoked
+  caption.flare: Bellows flare
+  caption.prestige: Ashes scattered
+  caption.won: Hearth lit
   overlay.away: 'Away {elapsed}: +{embers} embers.'
   overlay.away.capped: 'The hearth counts up to {elapsed} away.'
   overlay.bellows: 'Bellows refilled +{count}.'
