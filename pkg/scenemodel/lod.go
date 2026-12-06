@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/importsettings"
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -19,6 +20,8 @@ type PartLOD struct {
 	Mesh render3d.Mesh
 	// MeshID identifies Mesh among the meshes of one Built, matching render3d.LODLevel.MeshID.
 	MeshID uint32
+	// VertexColors holds the per-vertex linear RGBA colors (glTF COLOR_0) matching Mesh.Positions one-to-one, or nil when this LOD has none.
+	VertexColors []math3d.Vec4
 	// MinScreenRatio is the minimum viewport-height fraction in [0, 1] at which this level is drawn (render3d.LODLevel.MinScreenRatio).
 	MinScreenRatio float32
 	// MaxDistance is the optional maximum camera distance in world units at which this level is drawn (render3d.LODLevel.MaxDistance).
@@ -63,6 +66,7 @@ func partLODEntry(p Part, minScreenRatio, maxDistance float32) PartLOD {
 	return PartLOD{
 		Mesh:           p.Mesh,
 		MeshID:         p.MeshID,
+		VertexColors:   p.VertexColors,
 		MinScreenRatio: minScreenRatio,
 		MaxDistance:    maxDistance,
 		Triangles:      meshTriCount(p.Mesh),

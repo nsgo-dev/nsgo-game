@@ -218,6 +218,30 @@ type GPUColoredMesh struct {
 	indexCount      uint32
 	bounds          math3d.AABB
 	hasVertexColors bool
+	vbTrackID       uint64
+	ibTrackID       uint64
+}
+
+func (g *GPUColoredMesh) track(cx *core.Scope, label string) {
+	if g == nil {
+		return
+	}
+	if g.vertices != nil {
+		g.vbTrackID = trackGPUResource(cx, GPUResource{
+			Label: bufferLabel(label, "colored vertices"),
+			Kind:  GPUResourceBuffer,
+			Bytes: g.vertices.Size(),
+			Owner: "render3d.GPUColoredMesh",
+		})
+	}
+	if g.indices != nil {
+		g.ibTrackID = trackGPUResource(cx, GPUResource{
+			Label: bufferLabel(label, "colored indices"),
+			Kind:  GPUResourceBuffer,
+			Bytes: g.indices.Size(),
+			Owner: "render3d.GPUColoredMesh",
+		})
+	}
 }
 
 // UploadColoredMesh validates m and creates its vertex buffer and, when m is indexed, its index buffer on dev, scoped to cx. A malformed mesh returns an error wrapping [ErrInvalidMesh] before anything is created; a nil or lost device returns [gpu.ErrDeviceLost].
@@ -257,6 +281,7 @@ func UploadColoredMesh(cx *core.Scope, dev *gpu.Device, m ColoredMesh, opts Mesh
 			return nil, err
 		}
 	}
+	g.track(cx, opts.Label)
 	return g, nil
 }
 
@@ -376,6 +401,10 @@ func (g *GPUColoredMesh) Close() error {
 	if g == nil {
 		return nil
 	}
+	untrackGPUResource(g.vbTrackID)
+	untrackGPUResource(g.ibTrackID)
+	g.vbTrackID = 0
+	g.ibTrackID = 0
 	err := g.vertices.Close()
 	if g.indices != nil {
 		err = errors.Join(err, g.indices.Close())

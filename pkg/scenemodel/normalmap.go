@@ -17,8 +17,11 @@ import (
 // normalMapPipelineBit is set in the render3d.DrawItem PipelineID of a part Renderer draws with its normal map; the bits below it are DrawPipeline's (bits 0-2, 4-6) and mirroredPipeline (bit 3).
 const normalMapPipelineBit uint32 = 128
 
-// normalMapTangentLocation is the shader @location of the tangent attribute in the normal-mapped pipelines' second vertex buffer.
+// normalMapTangentLocation is the shader @location of the tangent attribute in the uncolored normal-mapped pipelines' second vertex buffer.
 const normalMapTangentLocation = 3
+
+// coloredNormalMapTangentLocation is the shader @location of the tangent attribute in the vertex-colored normal-mapped pipelines' second vertex buffer (location 3 carries COLOR_0 in render3d.ColoredVertexLayout).
+const coloredNormalMapTangentLocation = 4
 
 // normalMapTangentStride is the byte size of one tangent, a vec4 whose W is the handedness.
 const normalMapTangentStride = 16
@@ -59,11 +62,19 @@ func drawsNormalMap(p *Part) bool {
 	return !p.Material.Unlit && p.Material.NormalTexture != nil && effectiveNormalScale(p.Material.NormalScale) != 0 && len(p.Mesh.Tangents) > 0 && len(p.Mesh.Tangents) == len(p.Mesh.Positions)
 }
 
-// partPipeline is the render3d.DrawItem PipelineID Renderer gives p: DrawPipeline of its material, with normalMapPipelineBit when it draws its normal map.
+// drawsVertexColors reports whether Renderer draws p with its glTF COLOR_0 vertex colors: it has VertexColors and is not skinned (skinned parts keep drawing without vertex colors).
+func drawsVertexColors(p *Part) bool {
+	return len(p.VertexColors) > 0 && p.Skin == nil
+}
+
+// partPipeline is the render3d.DrawItem PipelineID Renderer gives p: DrawPipeline of its material, with normalMapPipelineBit when it draws its normal map and coloredPipelineBit when it draws vertex colors.
 func partPipeline(p *Part) uint32 {
 	id := DrawPipeline(p.Material)
 	if drawsNormalMap(p) {
 		id |= normalMapPipelineBit
+	}
+	if drawsVertexColors(p) {
+		id |= coloredPipelineBit
 	}
 	return id
 }
@@ -142,22 +153,47 @@ struct NormalMapParams {
 
 // normalMappedWGSL returns the normal-mapped variant of the lit scene shader src.
 func normalMappedWGSL(src string) (string, error) {
-	for _, e := range normalMapWGSLEdits {
-		if !strings.Contains(src, e.old) {
-			return "", fmt.Errorf("scenemodel: normal-mapped shader: the lit shader has no %q", e.old)
+	return applyNormalMapWGSLEdits(src, false)
+}
+
+// normalMappedColoredWGSL returns the normal-mapped variant of a vertex-colored lit scene shader src, placing the tangent at @location(4) after @location(3) color.
+func normalMappedColoredWGSL(src string) (string, error) {
+	return applyNormalMapWGSLEdits(src, true)
+}
+
+func applyNormalMapWGSLEdits(src string, colored bool) (string, error) {
+	for i, e := range normalMapWGSLEdits {
+		old, repl := e.old, e.new
+		if colored {
+			switch i {
+			case 1:
+				old = "\t@location(3) color: vec4<f32>,\n}\n\nstruct VertexOut {"
+				repl = "\t@location(3) color: vec4<f32>,\n\t@location(4) tangent: vec4<f32>,\n}\n\nstruct VertexOut {"
+			case 2:
+				old = "\t@location(3) color: vec4<f32>,\n}\n\n@vertex"
+				repl = "\t@location(3) color: vec4<f32>,\n\t@location(4) world_tangent: vec4<f32>,\n}\n\n@vertex"
+			}
 		}
-		src = strings.Replace(src, e.old, e.new, 1)
+		if !strings.Contains(src, old) {
+			return "", fmt.Errorf("scenemodel: normal-mapped shader: the lit shader has no %q", old)
+		}
+		src = strings.Replace(src, old, repl, 1)
 	}
 	return src, nil
 }
 
-// normalMapTangentLayout is the second vertex buffer of the normal-mapped pipelines: one tangent per vertex.
-func normalMapTangentLayout() gpu.VertexBufferLayout {
+// normalMapTangentLayoutAt is the second vertex buffer of a normal-mapped pipeline: one tangent per vertex at the given shader @location.
+func normalMapTangentLayoutAt(location uint32) gpu.VertexBufferLayout {
 	return gpu.VertexBufferLayout{
 		Stride:     normalMapTangentStride,
 		StepMode:   gpu.StepVertex,
-		Attributes: []gpu.VertexAttribute{{Format: gpu.VertexFloat32x4, Offset: 0, Location: normalMapTangentLocation}},
+		Attributes: []gpu.VertexAttribute{{Format: gpu.VertexFloat32x4, Offset: 0, Location: location}},
 	}
+}
+
+// normalMapTangentLayout is the second vertex buffer of the uncolored normal-mapped pipelines: one tangent per vertex.
+func normalMapTangentLayout() gpu.VertexBufferLayout {
+	return normalMapTangentLayoutAt(normalMapTangentLocation)
 }
 
 // createNormalMapLayout creates the BaseColorGroup layout of the normal-mapped pipelines: the PBR material textures and samplers (bindings 0-7), the normal map and its sampler (8-9), and the normal map uniform (10).
@@ -198,6 +234,19 @@ func compileNormalMapShader(src string) (*gpu.ShaderModule, error) {
 	return mod, nil
 }
 
+// compileColoredNormalMapShader compiles the normal-mapped variant of a vertex-colored lit scene shader src.
+func compileColoredNormalMapShader(src string) (*gpu.ShaderModule, error) {
+	nsrc, err := normalMappedColoredWGSL(src)
+	if err != nil {
+		return nil, err
+	}
+	mod, err := gpu.CompileWGSL(nsrc)
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: compile colored normal-mapped shader: %w", err)
+	}
+	return mod, nil
+}
+
 // createNormalMapPipeline creates the normal-mapped variant of the lit pipeline desc using the compiled shader module mod and stores it at r.normalPipes[litPipeIndex(uint32(id))].
 func (r *Renderer) createNormalMapPipeline(desc gpu.PipelineDesc, mod *gpu.ShaderModule, id int) error {
 	desc.Label += ".normalmap"
@@ -210,6 +259,21 @@ func (r *Renderer) createNormalMapPipeline(desc gpu.PipelineDesc, mod *gpu.Shade
 		return fmt.Errorf("scenemodel: normal-mapped pipeline %d: %w", id, err)
 	}
 	r.normalPipes[litPipeIndex(uint32(id))] = pipe
+	return nil
+}
+
+// createColoredNormalMapPipeline creates the vertex-colored normal-mapped variant of the lit pipeline desc using the compiled shader module mod and stores it at r.normalColoredPipes[litPipeIndex(uint32(id))].
+func (r *Renderer) createColoredNormalMapPipeline(desc gpu.PipelineDesc, mod *gpu.ShaderModule, id int) error {
+	desc.Label += ".normalmap"
+	desc.Layouts = append(desc.Layouts[:BaseColorGroup:BaseColorGroup], r.normalTexLayout)
+	desc.Vertex.Module = mod
+	desc.Fragment.Module = mod
+	desc.VertexBuffers = []gpu.VertexBufferLayout{render3d.ColoredVertexLayout(), normalMapTangentLayoutAt(coloredNormalMapTangentLocation)}
+	pipe, err := r.dev.CreatePipeline(nil, desc)
+	if err != nil {
+		return fmt.Errorf("scenemodel: colored normal-mapped pipeline %d: %w", id, err)
+	}
+	r.normalColoredPipes[litPipeIndex(uint32(id))] = pipe
 	return nil
 }
 

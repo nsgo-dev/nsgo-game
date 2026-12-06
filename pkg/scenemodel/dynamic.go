@@ -76,6 +76,8 @@ type meshResKey struct {
 	manualID    uint32
 	// skinned is the skinned part that owns the mesh: each one is posed on its own, so its vertex buffer is never shared.
 	skinned *Part
+	// colored reports whether this GPU mesh slot holds a ColoredVertexLayout mesh (glTF COLOR_0).
+	colored bool
 }
 
 type materialResKey struct {
@@ -111,11 +113,11 @@ func materialMaps(m *Material) [materialMapCount]*Texture {
 	return [materialMapCount]*Texture{m.MetallicRoughnessTexture, m.OcclusionTexture, m.EmissiveTexture}
 }
 
-func makeMeshResKey(b *Built, mk meshKey, localID uint32) meshResKey {
+func makeMeshResKey(b *Built, mk meshKey, localID uint32, colored bool) meshResKey {
 	if mk.valid {
-		return meshResKey{canonical: mk}
+		return meshResKey{canonical: mk, colored: colored}
 	}
-	return meshResKey{manualBuilt: b, manualID: localID}
+	return meshResKey{manualBuilt: b, manualID: localID, colored: colored}
 }
 
 func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material) materialResKey {
@@ -146,6 +148,7 @@ type sharedMesh struct {
 	key     meshResKey
 	slot    uint32
 	gpu     *render3d.GPUMesh
+	colored *render3d.GPUColoredMesh
 	refs    int
 	state   resState
 	err     error
@@ -477,8 +480,9 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				return rollback(err)
 			}
 
-			meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID)
 			skinned := p.Skin != nil && d.Skin != nil
+			partColored := drawsVertexColors(p)
+			meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID, partColored)
 			if skinned {
 				if err := checkPartSkin(d.Skin, p); err != nil {
 					r.releaseMaterial(matSlot)
@@ -486,7 +490,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				}
 				meshKeyVal = meshResKey{skinned: p}
 			}
-			meshSlot, meshPending, err := r.acquireMesh(d.Object, meshKeyVal, p.Mesh, ref, allowAsync && p.cloth == nil)
+			meshSlot, meshPending, err := r.acquireMesh(d.Object, meshKeyVal, p.Mesh, p.VertexColors, partColored, ref, allowAsync && p.cloth == nil)
 			if err != nil {
 				r.releaseMaterial(matSlot)
 				return rollback(err)
@@ -507,8 +511,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 						r.releaseMaterial(matSlot)
 						return rollback(fmt.Errorf("scenemodel: object %q mesh ID %d is out of range for %d meshes", d.Object, lv.MeshID, b.Meshes))
 					}
-					lk := makeMeshResKey(b, lv.meshKey, lv.MeshID)
-					lSlot, lPending, lErr := r.acquireMesh(d.Object, lk, lv.Mesh, ref, allowAsync)
+					lk := makeMeshResKey(b, lv.meshKey, lv.MeshID, partColored)
+					lSlot, lPending, lErr := r.acquireMesh(d.Object, lk, lv.Mesh, lv.VertexColors, partColored, ref, allowAsync)
 					if lErr != nil {
 						for _, ls := range lodSlots {
 							r.releaseMesh(ls)
@@ -701,7 +705,11 @@ func (r *Renderer) allocMatSlot() uint32 {
 	return slot
 }
 
-func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, waiter handleRef, allowAsync bool) (slot uint32, pending bool, err error) {
+func (r *Renderer) needsUncoloredGeometry() bool {
+	return r.dirShadow != nil || r.spotShadow != nil || r.pointShadow != nil || (r.built != nil && r.built.Environment.HasSSR)
+}
+
+func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, colors []math3d.Vec4, colored bool, waiter handleRef, allowAsync bool) (slot uint32, pending bool, err error) {
 	if existingSlot, ok := r.meshByKey[key]; ok {
 		sm := r.meshes[existingSlot]
 		if sm != nil && sm.state != resFailed {
@@ -723,6 +731,85 @@ func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, w
 	if sm.tangents, err = r.uploadTangents(slot, mesh); err != nil {
 		r.freeMeshSlots = append(r.freeMeshSlots, slot)
 		return 0, false, fmt.Errorf("scenemodel: object %q mesh tangents: %w", obj, err)
+	}
+
+	if colored {
+		cm := render3d.ColoredMesh{
+			Positions: mesh.Positions,
+			Normals:   mesh.Normals,
+			UVs:       mesh.UVs,
+			Colors:    colors,
+			Indices:   mesh.Indices,
+		}
+		if !allowAsync || r.uploader == nil {
+			gcm, err := render3d.UploadColoredMesh(nil, r.dev, cm, render3d.MeshUpload{
+				Label:    fmt.Sprintf("%s.mesh.%d", r.label, slot),
+				Retained: r.opts.Retained,
+			})
+			if err != nil {
+				r.releaseTangents(sm)
+				r.freeMeshSlots = append(r.freeMeshSlots, slot)
+				return 0, false, fmt.Errorf("scenemodel: object %q mesh: %w", obj, err)
+			}
+			var geomGPU *render3d.GPUMesh
+			if r.needsUncoloredGeometry() {
+				geomGPU, err = render3d.UploadMesh(nil, r.dev, mesh, render3d.MeshUpload{
+					Label:    fmt.Sprintf("%s.mesh.%d.geom", r.label, slot),
+					Retained: r.opts.Retained,
+				})
+				if err != nil {
+					_ = gcm.Close()
+					r.releaseTangents(sm)
+					r.freeMeshSlots = append(r.freeMeshSlots, slot)
+					return 0, false, fmt.Errorf("scenemodel: object %q shadow mesh: %w", obj, err)
+				}
+			}
+			sm.colored = gcm
+			sm.gpu = geomGPU
+			sm.state = resReady
+			r.meshes[slot] = sm
+			r.meshByKey[key] = slot
+			r.residentBufferBytes += gcm.ByteSize() + geomGPU.ByteSize()
+			return slot, false, nil
+		}
+
+		if err := cm.Validate(); err != nil {
+			r.releaseTangents(sm)
+			r.freeMeshSlots = append(r.freeMeshSlots, slot)
+			return 0, false, fmt.Errorf("scenemodel: object %q mesh: %w", obj, err)
+		}
+
+		sm.state = resPending
+		r.meshes[slot] = sm
+		r.meshByKey[key] = slot
+
+		cmCopy := cm
+		meshCopy := mesh
+		sm.upload = r.uploader.QueueColoredMesh(
+			context.Background(),
+			render3d.PriorityNormal,
+			func(ctx context.Context) (render3d.ColoredMesh, error) {
+				return cmCopy, nil
+			},
+			func(gcm *render3d.GPUColoredMesh, uploadErr error) {
+				r.onColoredMeshUploaded(sm, gcm, meshCopy, uploadErr)
+			},
+			render3d.MeshUpload{
+				Label:    fmt.Sprintf("%s.mesh.%d", r.label, slot),
+				Retained: r.opts.Retained,
+			},
+		)
+
+		if sm.state == resFailed {
+			failErr := sm.err
+			r.releaseMesh(slot)
+			return 0, false, fmt.Errorf("scenemodel: object %q mesh: %w", obj, failErr)
+		}
+		if sm.state == resPending {
+			sm.waiters = append(sm.waiters, waiter)
+			return slot, true, nil
+		}
+		return slot, false, nil
 	}
 
 	if !allowAsync || r.uploader == nil {
@@ -803,6 +890,16 @@ func (r *Renderer) releaseMesh(slot uint32) {
 		sm.upload.Cancel()
 		sm.upload = nil
 	}
+	if sm.colored != nil {
+		sz := sm.colored.ByteSize()
+		if r.residentBufferBytes >= sz {
+			r.residentBufferBytes -= sz
+		} else {
+			r.residentBufferBytes = 0
+		}
+		_ = sm.colored.Close()
+		sm.colored = nil
+	}
 	if sm.gpu != nil {
 		sz := sm.gpu.ByteSize()
 		if r.residentBufferBytes >= sz {
@@ -814,6 +911,54 @@ func (r *Renderer) releaseMesh(slot uint32) {
 		sm.gpu = nil
 	}
 	r.releaseTangents(sm)
+}
+
+func (r *Renderer) onColoredMeshUploaded(sm *sharedMesh, gcm *render3d.GPUColoredMesh, geomMesh render3d.Mesh, err error) {
+	sm.upload = nil
+	if r.closed || r.cam == nil || sm.refs <= 0 {
+		if gcm != nil {
+			_ = gcm.Close()
+		}
+		return
+	}
+	if err == nil && r.needsUncoloredGeometry() {
+		var geomGPU *render3d.GPUMesh
+		geomGPU, err = render3d.UploadMesh(nil, r.dev, geomMesh, render3d.MeshUpload{
+			Label:    fmt.Sprintf("%s.mesh.%d.geom", r.label, sm.slot),
+			Retained: r.opts.Retained,
+		})
+		if err == nil {
+			sm.gpu = geomGPU
+		}
+	}
+	if err != nil {
+		if gcm != nil {
+			_ = gcm.Close()
+		}
+		if sm.gpu != nil {
+			_ = sm.gpu.Close()
+			sm.gpu = nil
+		}
+		sm.state = resFailed
+		sm.err = err
+		if cur, ok := r.meshByKey[sm.key]; ok && cur == sm.slot {
+			delete(r.meshByKey, sm.key)
+		}
+		waiters := sm.waiters
+		sm.waiters = nil
+		for _, w := range waiters {
+			r.failHandleWaiter(w, err)
+		}
+		return
+	}
+	sm.colored = gcm
+	sm.state = resReady
+	r.residentBufferBytes += gcm.ByteSize() + sm.gpu.ByteSize()
+	waiters := sm.waiters
+	sm.waiters = nil
+	for _, w := range waiters {
+		r.completeHandleWaiter(w)
+	}
 }
 
 func (r *Renderer) onMeshUploaded(sm *sharedMesh, gm *render3d.GPUMesh, err error) {

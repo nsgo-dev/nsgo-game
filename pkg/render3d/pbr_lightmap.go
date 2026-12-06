@@ -285,6 +285,40 @@ func PBRLightmapLinearWGSL() string {
 `
 }
 
+func pbrLightmapColoredStagesHeadWGSL() string {
+	s := strings.Replace(pbrLightmapStagesHeadWGSL,
+		"\t@location(3) uv1: vec2<f32>,\n}\n\nstruct PBRLightmapVertexOut {",
+		"\t@location(3) uv1: vec2<f32>,\n\t@location(4) color: vec4<f32>,\n}\n\nstruct PBRLightmapVertexOut {",
+		1)
+	s = strings.Replace(s,
+		"\t@location(3) uv1: vec2<f32>,\n}\n\n@vertex",
+		"\t@location(3) uv1: vec2<f32>,\n\t@location(4) color: vec4<f32>,\n}\n\n@vertex",
+		1)
+	s = strings.Replace(s,
+		"\tout.uv1 = in.uv1;\n\treturn out;",
+		"\tout.uv1 = in.uv1;\n\tout.color = in.color;\n\treturn out;",
+		1)
+	s = strings.Replace(s,
+		"let base_color = material.base_color_factor * base_sample;",
+		"let base_color = material.base_color_factor * base_sample * in.color;",
+		1)
+	return s
+}
+
+// PBRLightmapColoredWGSL returns the vertex-colored variant of [PBRLightmapWGSL] taking [ColoredLightmapVertexLayout] (56 bytes, linear RGBA vertex color at @location(4)) and multiplying base_color by the vertex color before alpha-mask cutoff and shading.
+func PBRLightmapColoredWGSL() string {
+	return CameraWGSL + LightWGSL + MaterialBindingsWGSLForGroup(PBRLightmapMaterialGroup) + PBRLightmapBindingsWGSL + pbrLightmapColoredStagesHeadWGSL() + `	return vec4<f32>(linear_to_srgb(lit), out_alpha);
+}
+`
+}
+
+// PBRLightmapColoredLinearWGSL returns the linear-output variant of [PBRLightmapColoredWGSL] that skips linear_to_srgb.
+func PBRLightmapColoredLinearWGSL() string {
+	return CameraWGSL + LightWGSL + MaterialBindingsWGSLForGroup(PBRLightmapMaterialGroup) + PBRLightmapBindingsWGSL + pbrLightmapColoredStagesHeadWGSL() + `	return vec4<f32>(lit, out_alpha);
+}
+`
+}
+
 // PBRLightmap configures per-object transform, baked lightmap texture/sampler, encoding, intensity, RGBM range, shared-atlas UV transform, and fallback ambient irradiance for [NewGPUPBRLightmap] and [GPUPBRLightmap.Update].
 type PBRLightmap struct {
 	// Model transforms vertices from object space to world space; the zero matrix defaults to identity.
@@ -735,6 +769,8 @@ type PBRLightmapPipelineOptions struct {
 	NoDepthTest bool
 	// Mirrored makes clockwise triangles the front faces ([gpu.FrontCW]), for drawing a model whose transform has a negative determinant (mirrored by a negative scale), which reverses the winding of every triangle.
 	Mirrored bool
+	// VertexColors selects [ColoredLightmapVertexLayout] (56-byte stride with linear RGBA vertex color at @location(4)) and compiles [PBRLightmapColoredWGSL] (or [PBRLightmapColoredLinearWGSL]), multiplying base_color by the vertex color before alpha-mask cutoff and shading.
+	VertexColors bool
 	// LinearOutput skips the shader's final linear_to_srgb encode and writes unclamped linear radiance, for drawing into an [HDRTarget] resolved by [ToneMapPass]. When ColorFormat is an sRGB format, linear output is selected automatically so the hardware does not encode twice.
 	LinearOutput bool
 	// Retained keeps the compiled pipeline across a GPU device loss.
@@ -780,9 +816,20 @@ func NewPBRLightmapPipeline(
 			colorFmt = gpu.FormatRGBA8Unorm
 		}
 	}
-	src := PBRLightmapWGSL()
-	if opts.LinearOutput || colorFmt.IsSRGB() {
+	linear := opts.LinearOutput || colorFmt.IsSRGB()
+	var src string
+	vertexLayout := LightmapVertexLayout()
+	switch {
+	case opts.VertexColors && linear:
+		src = PBRLightmapColoredLinearWGSL()
+		vertexLayout = ColoredLightmapVertexLayout()
+	case opts.VertexColors:
+		src = PBRLightmapColoredWGSL()
+		vertexLayout = ColoredLightmapVertexLayout()
+	case linear:
 		src = PBRLightmapLinearWGSL()
+	default:
+		src = PBRLightmapWGSL()
 	}
 	mod, err := gpu.CompileWGSL(src)
 	if err != nil {
@@ -806,6 +853,9 @@ func NewPBRLightmapPipeline(
 	label := opts.Label
 	if label == "" {
 		label = "render3d.pbr_lightmap." + opts.AlphaMode.String()
+		if opts.VertexColors {
+			label += ".colored"
+		}
 		if opts.LinearOutput {
 			label += ".linear"
 		}
@@ -821,7 +871,7 @@ func NewPBRLightmapPipeline(
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
 		Layouts:       layouts,
-		VertexBuffers: []gpu.VertexBufferLayout{LightmapVertexLayout()},
+		VertexBuffers: []gpu.VertexBufferLayout{vertexLayout},
 		Primitive: gpu.PrimitiveState{
 			Topology:  gpu.TopologyTriangleList,
 			FrontFace: frontFace,
@@ -1070,6 +1120,9 @@ func LightmapMeshFromGLTF(doc *gltf.Document, prim gltf.Primitive) (LightmapMesh
 		uv1, _ = gltf.PrimitiveLightmapUVs(prim)
 	}
 	mesh := LightmapMeshFromAttributes(prim.Positions, prim.Normals, prim.TexCoords0, uv1, prim.Indices)
+	if len(prim.Colors0) > 0 {
+		mesh.Colors = prim.Colors0
+	}
 	if err := mesh.Validate(); err != nil {
 		return LightmapMesh{}, err
 	}

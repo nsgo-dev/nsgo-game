@@ -733,7 +733,7 @@ gpu.View(cx, gpu.ViewProps{
 })
 ```
 
-- **可直接替换同步上传**：`QueueMesh` 接受与 `UploadMesh` 相同的 `MeshUpload` 选项，交付 `GPUMesh`；`QueueTexture` 与 `QueueTexturePixels` 接受与 `UploadTexture`、`UploadTexturePixels` 相同的 `TextureUpload` 选项，交付的 `GPUTexture` 纹素相同：同样的直通 alpha 转换（`PixelBufferFromImage`）、同样的 mip 链（sRGB 纹理在线性光下做盒式滤波），因此可以直接用于 `BindTexture`，也计入 `GPUTexture.ByteSize`。每个 `Queue*` 调用另带一个 `UploadPriority`。
+- **可直接替换同步上传**：`QueueMesh` 接受与 `UploadMesh` 相同的 `MeshUpload` 选项，交付 `GPUMesh`（`QueueColoredMesh` 对 `ColoredMesh` 与 `GPUColoredMesh` 提供同等支持）；`QueueTexture` 与 `QueueTexturePixels` 接受与 `UploadTexture`、`UploadTexturePixels` 相同的 `TextureUpload` 选项，交付的 `GPUTexture` 纹素相同：同样的直通 alpha 转换（`PixelBufferFromImage`）、同样的 mip 链（sRGB 纹理在线性光下做盒式滤波），因此可以直接用于 `BindTexture`，也计入 `GPUTexture.ByteSize`。每个 `Queue*` 调用另带一个 `UploadPriority`。
 - **后台解码，引擎协程上传**：解码回调、网格校验与打包、图像转换和 mip 生成在工作协程上执行；GPU 资源创建、分块写入（`WriteBuffer`、`WriteTextureRegion`、`WriteTexture`）和 `onReady` 回调在调用 `Step` 的协程上执行。`Queue*` 调用能当场报告的错误（解码函数为 nil、上传器已关闭、队列已满）会在调用返回前、在调用方协程上调用 `onReady`。
 - **每帧字节预算**：`UploaderOptions.BytesPerFrame`（默认 `DefaultUploadBytesPerFrame`，4 MiB）与 `ChunkBytes`（默认 `DefaultUploadChunkBytes`，256 KiB）限制每次 `Step` 写入的字节数，可用 `SetBytesPerFrame`、`SetChunkBytes` 在运行时调整，例如在加载画面调高预算、在游玩时调低。预算限制的是每帧的上传量，不是时间上限。缓冲按 4 字节对齐的偏移拆分；未压缩纹理按 mip 级别、行带拆分，一行超出剩余预算时再拆成行的一部分；块压缩纹理按块行拆分。
 - **原始缓冲与纹理**：`QueueRawBuffer` 流式上传自定义顶点、存储或 uniform 缓冲（`RawBufferUpload`）；`QueueRawTexture` 流式上传预编码或块压缩的 mip 链、数组层和立方体贴图面（`RawTextureUpload`、`TextureMipData`），交付 `gpu.Texture`。
@@ -1247,7 +1247,7 @@ lmSet.Lightmap(prim.Material).Bind(pass) // 或用 lmSet.NewInstance(...) 为不
 lmMesh.Draw(pass)
 ```
 
-- **绑定组与顶点布局**：复用 40 字节 `LightmapVertexLayout`（`Position`、`Normal`、`UV0`、`UV1`），绑定组依次为 `CameraGroup`（0）、`LightGroup`（1，`GPULightBuffer`）、`PBRLightmapMaterialGroup`（2，由 `NewGPUMaterial` 或 `UploadGLTFMaterials` 创建的 `GPUMaterial`）以及 `PBRLightmapGroup`（3，`GPUPBRLightmap`，携带模型/法线矩阵、图集 `UVTransform`、`LightmapEncoding`、`Intensity`、`RGBMMaxRange` 与光照贴图纹理/采样器）。
+- **绑定组与顶点布局**：复用 40 字节 `LightmapVertexLayout`（`Position`、`Normal`、`UV0`、`UV1`），或配合 `UploadColoredLightmapMesh` 与 `PBRLightmapPipelineOptions.VertexColors: true`（`PBRLightmapColoredWGSL`）使用 56 字节 `ColoredLightmapVertexLayout`（在 `@location(4)` 扩展线性 RGBA `COLOR_0`），绑定组依次为 `CameraGroup`（0）、`LightGroup`（1，`GPULightBuffer`）、`PBRLightmapMaterialGroup`（2，由 `NewGPUMaterial` 或 `UploadGLTFMaterials` 创建的 `GPUMaterial`）以及 `PBRLightmapGroup`（3，`GPUPBRLightmap`，携带模型/法线矩阵、图集 `UVTransform`、`LightmapEncoding`、`Intensity`、`RGBMMaxRange` 与光照贴图纹理/采样器）。
 - **着色公式**：解码后的光照贴图替换环境光 / 间接漫反射项，计算为 `(1 - metallic) * baseColor * decodedLightmap * intensity * occlusion`（因此绑定光照贴图时不会重复叠加 `LightRig.Ambient`）；`LightRig` 的方向光、点光源与聚光灯继续提供 Cook-Torrance GGX 直接光项并加上自发光，输出使用 `linear_to_srgb` 编码（开启 `LinearOutput` 或目标格式为 sRGB 时输出未钳制的线性值）。对于无动态光的非金属（`metallic = 0`）、粗糙（`roughness = 1`）、无贴图材质，结果与 `LightmapRenderer` 一致；加入 `LightRig` 光源时叠加的直接光项与 `LitPBRWGSL` 一致。CPU 参考实现为 `EvaluatePBRLightmap`。
 - **glTF 集成**：`UploadGLTFPBRLightmaps` 解析 `MOZ_lightmap`、`EXT_lightmap` 与 `extras.lightmap`（含 `KHR_texture_transform`、`scaleOffset`、`uvScale`、`uvOffset`、`intensity`、`encoding`、`rgbmMaxRange`），对光照贴图纹理与采样器去重，并返回与 `GLTFMaterialSet` 配对的 `GLTFPBRLightmapSet`（多个节点共享同一材质但变换不同时可用 `NewInstance`）。
 

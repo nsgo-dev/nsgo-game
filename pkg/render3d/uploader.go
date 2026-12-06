@@ -232,6 +232,7 @@ type uploadKind uint8
 
 const (
 	kindMesh uploadKind = iota
+	kindColoredMesh
 	kindTexture
 	kindRawBuffer
 	kindRawTexture
@@ -271,48 +272,52 @@ type uploadJob struct {
 	stopRootFn func() bool
 
 	// Decode callbacks (exactly one populated by kind).
-	decodeMesh    func(context.Context) (Mesh, error)
-	decodeTexture func(context.Context) (PixelBuffer, error)
-	decodeRawBuf  func(context.Context) (RawBufferUpload, error)
-	decodeRawTex  func(context.Context) (RawTextureUpload, error)
+	decodeMesh        func(context.Context) (Mesh, error)
+	decodeColoredMesh func(context.Context) (ColoredMesh, error)
+	decodeTexture     func(context.Context) (PixelBuffer, error)
+	decodeRawBuf      func(context.Context) (RawBufferUpload, error)
+	decodeRawTex      func(context.Context) (RawTextureUpload, error)
 
 	// Per-item options.
 	meshOpts MeshUpload
 	texOpts  TextureUpload
 
 	// Completion callbacks (exactly one populated by kind).
-	onMeshReady   func(*GPUMesh, error)
-	onTexReady    func(*GPUTexture, error)
-	onRawTexReady func(*gpu.Texture, error)
-	onRawBufReady func(*gpu.Buffer, error)
+	onMeshReady        func(*GPUMesh, error)
+	onColoredMeshReady func(*GPUColoredMesh, error)
+	onTexReady         func(*GPUTexture, error)
+	onRawTexReady      func(*gpu.Texture, error)
+	onRawBufReady      func(*gpu.Buffer, error)
 
 	// Decode error (if decode/validation failed).
 	decodeErr error
 
 	// Staging data produced on the worker goroutine, consumed on engine goroutine. Mesh / raw buffer staging:
-	vertexBytes []byte
-	indexBytes  []byte
-	vertexCount uint32
-	indexCount  uint32
-	indexFormat gpu.IndexFormat
-	bounds      math3d.AABB
-	rawBufDesc  gpu.BufferDesc
-	rawBufBytes []byte
+	vertexBytes     []byte
+	indexBytes      []byte
+	vertexCount     uint32
+	indexCount      uint32
+	indexFormat     gpu.IndexFormat
+	bounds          math3d.AABB
+	hasVertexColors bool
+	rawBufDesc      gpu.BufferDesc
+	rawBufBytes     []byte
 
 	// Texture staging:
 	texDesc gpu.TextureDesc
 	mips    []packedMip
 
 	// GPU upload state (touched only on engine goroutine in Step / Close).
-	allocated  bool
-	gpuMesh    *GPUMesh
-	gpuBuf     *gpu.Buffer
-	gpuTex     *gpu.Texture
-	stage      int    // for mesh: 0 = vertex buffer, 1 = index buffer
-	byteOffset int    // byte offset in current buffer
-	mipIdx     int    // index into mips
-	curRow     uint32 // current texel row (uncompressed) or block-row (compressed)
-	curX       uint32 // current texel column within curRow (uncompressed sub-row split)
+	allocated      bool
+	gpuMesh        *GPUMesh
+	gpuColoredMesh *GPUColoredMesh
+	gpuBuf         *gpu.Buffer
+	gpuTex         *gpu.Texture
+	stage          int    // for mesh: 0 = vertex buffer, 1 = index buffer
+	byteOffset     int    // byte offset in current buffer
+	mipIdx         int    // index into mips
+	curRow         uint32 // current texel row (uncompressed) or block-row (compressed)
+	curX           uint32 // current texel column within curRow (uncompressed sub-row split)
 
 	// Queue bookkeeping (protected by Uploader.mu).
 	loc     jobLocation
@@ -335,6 +340,7 @@ func (j *uploadJob) releaseStaging() {
 	j.rawBufBytes = nil
 	j.mips = nil
 	j.decodeMesh = nil
+	j.decodeColoredMesh = nil
 	j.decodeTexture = nil
 	j.decodeRawBuf = nil
 	j.decodeRawTex = nil
@@ -344,6 +350,10 @@ func (j *uploadJob) closePartialGPU() {
 	if j.gpuMesh != nil {
 		_ = j.gpuMesh.Close()
 		j.gpuMesh = nil
+	}
+	if j.gpuColoredMesh != nil {
+		_ = j.gpuColoredMesh.Close()
+		j.gpuColoredMesh = nil
 	}
 	if j.gpuBuf != nil {
 		_ = j.gpuBuf.Close()
@@ -361,6 +371,10 @@ func (j *uploadJob) invokeError(err error) {
 	case kindMesh:
 		if j.onMeshReady != nil {
 			j.onMeshReady(nil, err)
+		}
+	case kindColoredMesh:
+		if j.onColoredMeshReady != nil {
+			j.onColoredMeshReady(nil, err)
 		}
 	case kindTexture:
 		if j.onTexReady != nil {
@@ -385,6 +399,12 @@ func (j *uploadJob) invokeReady() {
 		if j.onMeshReady != nil {
 			j.onMeshReady(res, nil)
 		}
+	case kindColoredMesh:
+		res := j.gpuColoredMesh
+		j.gpuColoredMesh = nil
+		if j.onColoredMeshReady != nil {
+			j.onColoredMeshReady(res, nil)
+		}
 	case kindTexture:
 		res := &GPUTexture{tex: j.gpuTex, width: j.texDesc.Width, height: j.texDesc.Height, mipLevels: j.texDesc.MipLevels, format: j.texDesc.Format}
 		j.gpuTex = nil
@@ -408,7 +428,7 @@ func (j *uploadJob) invokeReady() {
 
 func (j *uploadJob) totalBytes() int64 {
 	switch j.kind {
-	case kindMesh:
+	case kindMesh, kindColoredMesh:
 		return int64(len(j.vertexBytes) + len(j.indexBytes))
 	case kindRawBuffer:
 		return int64(len(j.rawBufBytes))
@@ -425,7 +445,7 @@ func (j *uploadJob) totalBytes() int64 {
 
 func (j *uploadJob) uploadDone() bool {
 	switch j.kind {
-	case kindMesh:
+	case kindMesh, kindColoredMesh:
 		if j.stage == 0 {
 			return j.byteOffset >= len(j.vertexBytes) && len(j.indexBytes) == 0
 		}
@@ -601,6 +621,22 @@ func (u *Uploader) QueueMesh(ctx context.Context, priority UploadPriority, decod
 		meshOpts:    opts,
 		onMeshReady: onReady,
 		heapIdx:     -1,
+	}
+	if decode == nil {
+		return u.reject(job, fmt.Errorf("%w: nil decode function", ErrInvalidMesh))
+	}
+	return u.enqueue(ctx, job)
+}
+
+// QueueColoredMesh is [Uploader.QueueMesh] for a [ColoredMesh] carrying [ColoredVertexLayout] linear RGBA vertex colors (glTF COLOR_0), delivering a [*GPUColoredMesh] matching [UploadColoredMesh].
+func (u *Uploader) QueueColoredMesh(ctx context.Context, priority UploadPriority, decode func(context.Context) (ColoredMesh, error), onReady func(*GPUColoredMesh, error), opts MeshUpload) *UploadHandle {
+	job := &uploadJob{
+		kind:               kindColoredMesh,
+		priority:           priority,
+		decodeColoredMesh:  decode,
+		meshOpts:           opts,
+		onColoredMeshReady: onReady,
+		heapIdx:            -1,
 	}
 	if decode == nil {
 		return u.reject(job, fmt.Errorf("%w: nil decode function", ErrInvalidMesh))
@@ -828,6 +864,31 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		job.indexCount = uint32(len(m.Indices))
 		job.indexFormat = m.IndexFormat()
 		job.bounds = m.Bounds()
+		job.vertexBytes = m.AppendVertexData(nil)
+		if m.Indexed() {
+			if err := job.ctx.Err(); err != nil {
+				return contextUploadError(err, job.handle.canceled.Load())
+			}
+			job.indexBytes = m.AppendIndexData(nil)
+		}
+		return nil
+
+	case kindColoredMesh:
+		m, err := job.decodeColoredMesh(job.ctx)
+		if err != nil {
+			return err
+		}
+		if err := job.ctx.Err(); err != nil {
+			return contextUploadError(err, job.handle.canceled.Load())
+		}
+		if err := m.Validate(); err != nil {
+			return err
+		}
+		job.vertexCount = uint32(len(m.Positions))
+		job.indexCount = uint32(len(m.Indices))
+		job.indexFormat = m.IndexFormat()
+		job.bounds = m.Bounds()
+		job.hasVertexColors = m.HasVertexColors()
 		job.vertexBytes = m.AppendVertexData(nil)
 		if m.Indexed() {
 			if err := job.ctx.Err(); err != nil {
@@ -1209,6 +1270,41 @@ func (u *Uploader) allocateGPU(job *uploadJob) error {
 		}
 		return nil
 
+	case kindColoredMesh:
+		vb, err := u.dev.CreateBuffer(u.scope, gpu.BufferDesc{
+			Label:    bufferLabel(job.meshOpts.Label, "colored vertices"),
+			Size:     uint64(len(job.vertexBytes)),
+			Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
+			Retained: job.meshOpts.Retained,
+		})
+		if err != nil {
+			return err
+		}
+		var ib *gpu.Buffer
+		if len(job.indexBytes) > 0 {
+			ib, err = u.dev.CreateBuffer(u.scope, gpu.BufferDesc{
+				Label:    bufferLabel(job.meshOpts.Label, "colored indices"),
+				Size:     uint64(len(job.indexBytes)),
+				Usage:    gpu.UsageIndex | gpu.UsageCopyDst,
+				Retained: job.meshOpts.Retained,
+			})
+			if err != nil {
+				_ = vb.Close()
+				return err
+			}
+		}
+		job.gpuColoredMesh = &GPUColoredMesh{
+			vertices:        vb,
+			indices:         ib,
+			indexFormat:     job.indexFormat,
+			vertexCount:     job.vertexCount,
+			indexCount:      job.indexCount,
+			bounds:          job.bounds,
+			hasVertexColors: job.hasVertexColors,
+		}
+		job.gpuColoredMesh.track(u.scope, job.meshOpts.Label)
+		return nil
+
 	case kindRawBuffer:
 		buf, err := u.dev.CreateBuffer(u.scope, job.rawBufDesc)
 		if err != nil {
@@ -1237,6 +1333,8 @@ func (u *Uploader) jobGPUValid(job *uploadJob) bool {
 	switch job.kind {
 	case kindMesh:
 		return job.gpuMesh != nil && job.gpuMesh.Valid()
+	case kindColoredMesh:
+		return job.gpuColoredMesh != nil && job.gpuColoredMesh.Valid()
 	case kindRawBuffer:
 		return job.gpuBuf != nil && job.gpuBuf.Valid()
 	case kindTexture, kindRawTexture:
@@ -1261,6 +1359,17 @@ func (u *Uploader) uploadOneChunk(job *uploadJob, remaining, chunkMax int, allow
 			return n, st
 		}
 		return writeBufferChunk(u.dev, job.gpuMesh.indices, job.indexBytes, &job.byteOffset, maxWrite, allowForce)
+
+	case kindColoredMesh:
+		if job.stage == 0 {
+			n, st := writeBufferChunk(u.dev, job.gpuColoredMesh.vertices, job.vertexBytes, &job.byteOffset, maxWrite, allowForce)
+			if job.byteOffset >= len(job.vertexBytes) && len(job.indexBytes) > 0 {
+				job.stage = 1
+				job.byteOffset = 0
+			}
+			return n, st
+		}
+		return writeBufferChunk(u.dev, job.gpuColoredMesh.indices, job.indexBytes, &job.byteOffset, maxWrite, allowForce)
 
 	case kindRawBuffer:
 		return writeBufferChunk(u.dev, job.gpuBuf, job.rawBufBytes, &job.byteOffset, maxWrite, allowForce)

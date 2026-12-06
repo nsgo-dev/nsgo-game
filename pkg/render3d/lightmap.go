@@ -35,6 +35,13 @@ const (
 	LightmapUV0Location = 2
 	// LightmapUV1Location is the shader @location of the secondary (lightmap) UV attribute.
 	LightmapUV1Location = 3
+
+	// ColoredLightmapVertexStride is the byte size of one interleaved vertex-colored lightmapped vertex: position (12 bytes), normal (12 bytes), UV0 (8 bytes), UV1 (8 bytes), and linear RGBA color (16 bytes).
+	ColoredLightmapVertexStride = 56
+	// ColoredLightmapColorOffset is the byte offset of the float32x4 linear RGBA vertex color inside a colored lightmapped vertex.
+	ColoredLightmapColorOffset = 40
+	// ColoredLightmapColorLocation is the shader @location of the linear RGBA vertex color attribute (glTF COLOR_0) in colored lightmap shaders.
+	ColoredLightmapColorLocation = 4
 )
 
 // Bind group slots and uniform layout constants for [LightmapRenderer] and [LightmapWGSL].
@@ -162,7 +169,9 @@ type LightmapMesh struct {
 	Normals   []math3d.Vec3
 	UV0       []math3d.Vec2
 	UV1       []math3d.Vec2
-	Indices   []uint32
+	// Colors holds optional per-vertex linear RGBA colors (glTF COLOR_0) for [UploadColoredLightmapMesh] and [ColoredLightmapVertexLayout]. When empty, [LightmapMesh.AppendColoredVertexData] writes opaque linear white (1, 1, 1, 1).
+	Colors  []math3d.Vec4
+	Indices []uint32
 }
 
 // LightmapMeshFromAttributes constructs a [LightmapMesh] from separate attribute slices (such as a glTF primitive's Positions, Normals, TexCoords0, TexCoords1, and Indices). When uv1 is empty, UV1 falls back cleanly to uv0 during upload.
@@ -215,12 +224,25 @@ func (m LightmapMesh) Validate() error {
 			return fmt.Errorf("%w: UV1 %d is not finite", ErrInvalidMesh, i)
 		}
 	}
+	if len(m.Colors) != 0 && len(m.Colors) != n {
+		return fmt.Errorf("%w: %d colors for %d positions", ErrInvalidMesh, len(m.Colors), n)
+	}
+	for i, c := range m.Colors {
+		if !finite(c.X) || !finite(c.Y) || !finite(c.Z) || !finite(c.W) {
+			return fmt.Errorf("%w: color %d is not finite", ErrInvalidMesh, i)
+		}
+	}
 	return nil
 }
 
 // HasUV1 reports whether m provides a dedicated secondary UV1 channel rather than falling back to UV0.
 func (m LightmapMesh) HasUV1() bool {
 	return len(m.Positions) > 0 && len(m.UV1) == len(m.Positions)
+}
+
+// HasVertexColors reports whether m provides explicit per-vertex linear RGBA colors.
+func (m LightmapMesh) HasVertexColors() bool {
+	return len(m.Positions) > 0 && len(m.Colors) == len(m.Positions)
 }
 
 // VertexCount returns the number of vertices, len(m.Positions).
@@ -248,6 +270,11 @@ func (m LightmapMesh) Bounds() math3d.AABB {
 
 // VertexDataSize returns the byte length [LightmapMesh.AppendVertexData] appends.
 func (m LightmapMesh) VertexDataSize() int { return len(m.Positions) * LightmapVertexStride }
+
+// ColoredVertexDataSize returns the byte length [LightmapMesh.AppendColoredVertexData] appends.
+func (m LightmapMesh) ColoredVertexDataSize() int {
+	return len(m.Positions) * ColoredLightmapVertexStride
+}
 
 // IndexDataSize returns the byte length [LightmapMesh.AppendIndexData] appends, padded to a multiple of four bytes as WebGPU requires.
 func (m LightmapMesh) IndexDataSize() int {
@@ -323,6 +350,56 @@ func (m LightmapMesh) AppendVertexData(dst []byte) []byte {
 	return dst
 }
 
+// AppendColoredVertexData appends m's vertices to dst in the little-endian 56-byte interleaved layout of [ColoredLightmapVertexLayout] and returns the extended slice. Missing normals are written as zeros, missing UV1 falls back cleanly to UV0 (or zeros if UV0 is also absent), and missing vertex colors are written as opaque linear white (1, 1, 1, 1). Call [LightmapMesh.Validate] first.
+func (m LightmapMesh) AppendColoredVertexData(dst []byte) []byte {
+	start := len(dst)
+	dst = grow(dst, m.ColoredVertexDataSize())
+	out := dst[start:]
+	n := len(m.Positions)
+	hasNormals := len(m.Normals) == n
+	hasUV0 := len(m.UV0) == n
+	hasUV1 := len(m.UV1) == n
+	hasColors := len(m.Colors) == n
+	oneBits := math.Float32bits(1)
+	for i, p := range m.Positions {
+		v := out[i*ColoredLightmapVertexStride : (i+1)*ColoredLightmapVertexStride]
+		putVec3(v[LightmapPositionOffset:], p)
+		if hasNormals {
+			putVec3(v[LightmapNormalOffset:], m.Normals[i])
+		} else {
+			clear(v[LightmapNormalOffset:LightmapUV0Offset])
+		}
+		if hasUV0 {
+			binary.LittleEndian.PutUint32(v[LightmapUV0Offset:], math.Float32bits(m.UV0[i].X))
+			binary.LittleEndian.PutUint32(v[LightmapUV0Offset+4:], math.Float32bits(m.UV0[i].Y))
+		} else {
+			clear(v[LightmapUV0Offset:LightmapUV1Offset])
+		}
+		if hasUV1 {
+			binary.LittleEndian.PutUint32(v[LightmapUV1Offset:], math.Float32bits(m.UV1[i].X))
+			binary.LittleEndian.PutUint32(v[LightmapUV1Offset+4:], math.Float32bits(m.UV1[i].Y))
+		} else if hasUV0 {
+			binary.LittleEndian.PutUint32(v[LightmapUV1Offset:], math.Float32bits(m.UV0[i].X))
+			binary.LittleEndian.PutUint32(v[LightmapUV1Offset+4:], math.Float32bits(m.UV0[i].Y))
+		} else {
+			clear(v[LightmapUV1Offset:ColoredLightmapColorOffset])
+		}
+		if hasColors {
+			c := m.Colors[i]
+			binary.LittleEndian.PutUint32(v[ColoredLightmapColorOffset:], math.Float32bits(c.X))
+			binary.LittleEndian.PutUint32(v[ColoredLightmapColorOffset+4:], math.Float32bits(c.Y))
+			binary.LittleEndian.PutUint32(v[ColoredLightmapColorOffset+8:], math.Float32bits(c.Z))
+			binary.LittleEndian.PutUint32(v[ColoredLightmapColorOffset+12:], math.Float32bits(c.W))
+		} else {
+			binary.LittleEndian.PutUint32(v[ColoredLightmapColorOffset:], oneBits)
+			binary.LittleEndian.PutUint32(v[ColoredLightmapColorOffset+4:], oneBits)
+			binary.LittleEndian.PutUint32(v[ColoredLightmapColorOffset+8:], oneBits)
+			binary.LittleEndian.PutUint32(v[ColoredLightmapColorOffset+12:], oneBits)
+		}
+	}
+	return dst
+}
+
 // AppendIndexData appends m's indices to dst at [LightmapMesh.IndexFormat] width, little-endian and zero-padded to a 4-byte multiple.
 func (m LightmapMesh) AppendIndexData(dst []byte) []byte {
 	base := Mesh{Positions: m.Positions, Indices: m.Indices}
@@ -343,7 +420,22 @@ func LightmapVertexLayout() gpu.VertexBufferLayout {
 	}
 }
 
-// GPULightmapMesh is a [LightmapMesh] uploaded to GPU vertex and optional index buffers using [LightmapVertexLayout].
+// ColoredLightmapVertexLayout returns the vertex buffer layout for a vertex-colored [GPULightmapMesh] uploaded with [UploadColoredLightmapMesh]: one 56-byte per-vertex buffer with position at location 0, normal at 1, UV0 at 2, UV1 at 3, and linear RGBA color at 4. Each call returns a fresh Attributes slice.
+func ColoredLightmapVertexLayout() gpu.VertexBufferLayout {
+	return gpu.VertexBufferLayout{
+		Stride:   ColoredLightmapVertexStride,
+		StepMode: gpu.StepVertex,
+		Attributes: []gpu.VertexAttribute{
+			{Format: gpu.VertexFloat32x3, Offset: LightmapPositionOffset, Location: LightmapPositionLocation},
+			{Format: gpu.VertexFloat32x3, Offset: LightmapNormalOffset, Location: LightmapNormalLocation},
+			{Format: gpu.VertexFloat32x2, Offset: LightmapUV0Offset, Location: LightmapUV0Location},
+			{Format: gpu.VertexFloat32x2, Offset: LightmapUV1Offset, Location: LightmapUV1Location},
+			{Format: gpu.VertexFloat32x4, Offset: ColoredLightmapColorOffset, Location: ColoredLightmapColorLocation},
+		},
+	}
+}
+
+// GPULightmapMesh is a [LightmapMesh] uploaded to GPU vertex and optional index buffers using [LightmapVertexLayout] (or [ColoredLightmapVertexLayout] when uploaded with [UploadColoredLightmapMesh]).
 type GPULightmapMesh struct {
 	vertices        *gpu.Buffer
 	indices         *gpu.Buffer
@@ -352,10 +444,20 @@ type GPULightmapMesh struct {
 	indexCount      uint32
 	bounds          math3d.AABB
 	usedUV0Fallback bool
+	hasVertexColors bool
 }
 
 // UploadLightmapMesh validates m and uploads its 40-byte interleaved vertex buffer (position, normal, UV0, UV1) and optional index buffer onto dev, scoped to cx. When m.UV1 is empty, UV0 is copied into the UV1 attribute slot and [GPULightmapMesh.UsedUV0Fallback] reports true.
 func UploadLightmapMesh(cx *core.Scope, dev *gpu.Device, m LightmapMesh, opts MeshUpload) (*GPULightmapMesh, error) {
+	return uploadLightmapMesh(cx, dev, m, opts, false)
+}
+
+// UploadColoredLightmapMesh validates m and uploads its 56-byte interleaved vertex buffer (position, normal, UV0, UV1, linear RGBA color) and optional index buffer onto dev, scoped to cx, for pipelines built with [PBRLightmapPipelineOptions.VertexColors].
+func UploadColoredLightmapMesh(cx *core.Scope, dev *gpu.Device, m LightmapMesh, opts MeshUpload) (*GPULightmapMesh, error) {
+	return uploadLightmapMesh(cx, dev, m, opts, true)
+}
+
+func uploadLightmapMesh(cx *core.Scope, dev *gpu.Device, m LightmapMesh, opts MeshUpload, colored bool) (*GPULightmapMesh, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
@@ -368,12 +470,21 @@ func UploadLightmapMesh(cx *core.Scope, dev *gpu.Device, m LightmapMesh, opts Me
 		indexFormat:     m.IndexFormat(),
 		bounds:          m.Bounds(),
 		usedUV0Fallback: !m.HasUV1(),
+		hasVertexColors: colored,
+	}
+	var data []byte
+	vKind := "lightmap vertices"
+	if colored {
+		data = m.AppendColoredVertexData(nil)
+		vKind = "colored lightmap vertices"
+	} else {
+		data = m.AppendVertexData(nil)
 	}
 	var err error
 	g.vertices, err = dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label:    bufferLabel(opts.Label, "lightmap vertices"),
+		Label:    bufferLabel(opts.Label, vKind),
 		Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
-		Data:     m.AppendVertexData(nil),
+		Data:     data,
 		Retained: opts.Retained,
 	})
 	if err != nil {
@@ -464,6 +575,11 @@ func (g *GPULightmapMesh) Bounds() math3d.AABB {
 // UsedUV0Fallback reports whether g was uploaded without dedicated UV1 coordinates and therefore reused UV0 in the lightmap UV slot.
 func (g *GPULightmapMesh) UsedUV0Fallback() bool {
 	return g != nil && g.usedUV0Fallback
+}
+
+// HasVertexColors reports whether g was uploaded with [ColoredLightmapVertexLayout] (56-byte stride with linear RGBA vertex colors at @location(4)).
+func (g *GPULightmapMesh) HasVertexColors() bool {
+	return g != nil && g.hasVertexColors
 }
 
 // ByteSize returns the GPU buffer bytes held by g.

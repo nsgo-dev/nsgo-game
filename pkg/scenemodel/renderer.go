@@ -158,7 +158,7 @@ struct SceneEnvUniform {
 @group(1) @binding(2) var<uniform> scene_env: SceneEnvUniform;
 `
 
-func buildShaderPreludeWGSL(fallback bool) string {
+func buildShaderPreludeWGSL(fallback, colored bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
 	dirShadowWGSL := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 3, 4, 5)
 	spotShadowWGSL := rebindGroup1(render3d.SpotShadowWGSLForGroup(render3d.LightGroup), 6, 7, 8)
@@ -166,6 +166,62 @@ func buildShaderPreludeWGSL(fallback bool) string {
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	if fallback {
 		localLightsWGSL = render3d.ClusteredFallbackLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
+	}
+
+	vertexStage := `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) world_pos: vec3<f32>,
+	@location(1) world_normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
+	out.clip = camera.view_proj * world;
+	out.world_pos = world.xyz;
+	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
+	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	return out;
+}
+`
+	if colored {
+		vertexStage = `
+struct VertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) color: vec4<f32>,
+}
+
+struct VertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) world_pos: vec3<f32>,
+	@location(1) world_normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+	@location(3) color: vec4<f32>,
+}
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+	var out: VertexOut;
+	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
+	out.clip = camera.view_proj * world;
+	out.world_pos = world.xyz;
+	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
+	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.color = in.color;
+	return out;
+}
+`
 	}
 
 	return render3d.CameraWGSL +
@@ -198,31 +254,14 @@ struct PBRDrawUniform {
 @group(3) @binding(5) var occlusion_samp: sampler;
 @group(3) @binding(6) var emissive_tex: texture_2d<f32>;
 @group(3) @binding(7) var emissive_samp: sampler;
-
-struct VertexIn {
-	@location(0) pos: vec3<f32>,
-	@location(1) normal: vec3<f32>,
-	@location(2) uv: vec2<f32>,
+` + vertexStage
 }
 
-struct VertexOut {
-	@builtin(position) clip: vec4<f32>,
-	@location(0) world_pos: vec3<f32>,
-	@location(1) world_normal: vec3<f32>,
-	@location(2) uv: vec2<f32>,
-}
-
-@vertex
-fn vs_main(in: VertexIn) -> VertexOut {
-	var out: VertexOut;
-	let world = pbr_draw.model * vec4<f32>(in.pos, 1.0);
-	out.clip = camera.view_proj * world;
-	out.world_pos = world.xyz;
-	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
-	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
-	return out;
-}
-`
+func coloredBaseExpr(body string, colored bool) string {
+	if !colored {
+		return body
+	}
+	return strings.Replace(body, "let base = pbr_draw.base_color * texel;", "let base = pbr_draw.base_color * texel * in.color;", 1)
 }
 
 const litFragmentBodyWGSL = `
@@ -402,37 +441,57 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 )
 
 // ShaderWGSL is the clustered-lighting shader module Renderer draws with in ShadingLit on devices with storage buffers: render3d metallic-roughness PBR lighting with directional/point/spot lights, clustered local lights, optional directional/point/spot shadows, per-object reflection probes and light probe SH irradiance (falling back to scene sky IBL), distance and height fog, exposure, tone mapping, and a base color texture.
-var ShaderWGSL = buildShaderPreludeWGSL(false) + litFragmentBodyWGSL + litFragmentTailWGSL
+var ShaderWGSL = buildShaderPreludeWGSL(false, false) + litFragmentBodyWGSL + litFragmentTailWGSL
 
 // linearShaderWGSL is ShaderWGSL writing unclamped linear HDR radiance without tone mapping or sRGB encoding, used when RendererOptions.LinearOutput is set (for example when baking reflection and light probes into an HDR target).
-var linearShaderWGSL = buildShaderPreludeWGSL(false) + litFragmentBodyWGSL + linearFragmentTailWGSL
+var linearShaderWGSL = buildShaderPreludeWGSL(false, false) + litFragmentBodyWGSL + linearFragmentTailWGSL
 
 // materialUnlitShaderWGSL and materialUnlitLinearShaderWGSL draw parts whose Material.Unlit is true in ShadingLit: base color times texture plus emissive without lighting, shadows, IBL or probes, then fog and tone mapping (or unclamped linear output under RendererOptions.LinearOutput).
 var (
-	materialUnlitShaderWGSL       = buildShaderPreludeWGSL(false) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
-	materialUnlitLinearShaderWGSL = buildShaderPreludeWGSL(false) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
+	materialUnlitShaderWGSL       = buildShaderPreludeWGSL(false, false) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
+	materialUnlitLinearShaderWGSL = buildShaderPreludeWGSL(false, false) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
 )
 
 // unlitShaderWGSL is ShaderWGSL with a fragment stage that writes the textured base color plus the emissive color and ignores the lights, which ShadingUnlit draws with.
-var unlitShaderWGSL = buildShaderPreludeWGSL(false) + unlitFragmentBodyWGSL
+var unlitShaderWGSL = buildShaderPreludeWGSL(false, false) + unlitFragmentBodyWGSL
 
 // depthShaderWGSL, normalShaderWGSL and objectIDShaderWGSL are ShaderWGSL with the fragment stage of ShadingDepth, ShadingNormal and ShadingObjectID.
 var (
-	depthShaderWGSL    = buildShaderPreludeWGSL(false) + depthFragmentBodyWGSL
-	normalShaderWGSL   = buildShaderPreludeWGSL(false) + normalFragmentBodyWGSL
-	objectIDShaderWGSL = buildShaderPreludeWGSL(false) + objectIDFragmentBodyWGSL
+	depthShaderWGSL    = buildShaderPreludeWGSL(false, false) + depthFragmentBodyWGSL
+	normalShaderWGSL   = buildShaderPreludeWGSL(false, false) + normalFragmentBodyWGSL
+	objectIDShaderWGSL = buildShaderPreludeWGSL(false, false) + objectIDFragmentBodyWGSL
 )
 
 // fallbackShaderWGSL, fallbackLinearShaderWGSL, fallbackMaterialUnlitShaderWGSL, fallbackMaterialUnlitLinearShaderWGSL, fallbackUnlitShaderWGSL and the fallback auxiliary shaders are the uniform-buffer fallback variants for targets without storage buffers (WebGL 2, OpenGL ES 3.0, Linux GtkGLArea, nsgotest.NoGPUCompute).
 var (
-	fallbackShaderWGSL                    = buildShaderPreludeWGSL(true) + litFragmentBodyWGSL + litFragmentTailWGSL
-	fallbackLinearShaderWGSL              = buildShaderPreludeWGSL(true) + litFragmentBodyWGSL + linearFragmentTailWGSL
-	fallbackMaterialUnlitShaderWGSL       = buildShaderPreludeWGSL(true) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
-	fallbackMaterialUnlitLinearShaderWGSL = buildShaderPreludeWGSL(true) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
-	fallbackUnlitShaderWGSL               = buildShaderPreludeWGSL(true) + unlitFragmentBodyWGSL
-	fallbackDepthShaderWGSL               = buildShaderPreludeWGSL(true) + depthFragmentBodyWGSL
-	fallbackNormalShaderWGSL              = buildShaderPreludeWGSL(true) + normalFragmentBodyWGSL
-	fallbackObjectIDShaderWGSL            = buildShaderPreludeWGSL(true) + objectIDFragmentBodyWGSL
+	fallbackShaderWGSL                    = buildShaderPreludeWGSL(true, false) + litFragmentBodyWGSL + litFragmentTailWGSL
+	fallbackLinearShaderWGSL              = buildShaderPreludeWGSL(true, false) + litFragmentBodyWGSL + linearFragmentTailWGSL
+	fallbackMaterialUnlitShaderWGSL       = buildShaderPreludeWGSL(true, false) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
+	fallbackMaterialUnlitLinearShaderWGSL = buildShaderPreludeWGSL(true, false) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
+	fallbackUnlitShaderWGSL               = buildShaderPreludeWGSL(true, false) + unlitFragmentBodyWGSL
+	fallbackDepthShaderWGSL               = buildShaderPreludeWGSL(true, false) + depthFragmentBodyWGSL
+	fallbackNormalShaderWGSL              = buildShaderPreludeWGSL(true, false) + normalFragmentBodyWGSL
+	fallbackObjectIDShaderWGSL            = buildShaderPreludeWGSL(true, false) + objectIDFragmentBodyWGSL
+)
+
+// Colored shader variants taking render3d.ColoredVertexLayout (@location(3) linear RGBA color for glTF COLOR_0) and multiplying base by in.color in linear space before alpha-mask discard, blend output, and shading.
+var (
+	coloredShaderWGSL                            = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(litFragmentBodyWGSL, true) + litFragmentTailWGSL
+	coloredLinearShaderWGSL                      = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(litFragmentBodyWGSL, true) + linearFragmentTailWGSL
+	coloredMaterialUnlitShaderWGSL               = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(materialUnlitFragmentBodyWGSL, true) + litFragmentTailWGSL
+	coloredMaterialUnlitLinearShaderWGSL         = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(materialUnlitFragmentBodyWGSL, true) + linearFragmentTailWGSL
+	coloredUnlitShaderWGSL                       = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(unlitFragmentBodyWGSL, true)
+	coloredDepthShaderWGSL                       = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(depthFragmentBodyWGSL, true)
+	coloredNormalShaderWGSL                      = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(normalFragmentBodyWGSL, true)
+	coloredObjectIDShaderWGSL                    = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(objectIDFragmentBodyWGSL, true)
+	fallbackColoredShaderWGSL                    = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(litFragmentBodyWGSL, true) + litFragmentTailWGSL
+	fallbackColoredLinearShaderWGSL              = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(litFragmentBodyWGSL, true) + linearFragmentTailWGSL
+	fallbackColoredMaterialUnlitShaderWGSL       = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(materialUnlitFragmentBodyWGSL, true) + litFragmentTailWGSL
+	fallbackColoredMaterialUnlitLinearShaderWGSL = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(materialUnlitFragmentBodyWGSL, true) + linearFragmentTailWGSL
+	fallbackColoredUnlitShaderWGSL               = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(unlitFragmentBodyWGSL, true)
+	fallbackColoredDepthShaderWGSL               = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(depthFragmentBodyWGSL, true)
+	fallbackColoredNormalShaderWGSL              = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(normalFragmentBodyWGSL, true)
+	fallbackColoredObjectIDShaderWGSL            = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(objectIDFragmentBodyWGSL, true)
 )
 
 // sceneSkyboxWGSL draws the scene's HDR/gradient skybox cubemap through the exact same exposure and tone mapping curve as ShaderWGSL.
@@ -662,14 +721,17 @@ type Renderer struct {
 	terrainLayout *gpu.BindGroupLayout
 	// terrainIDLayout is the terrainObjectIDGroup layout of the ShadingObjectID terrain pipeline (ensureTerrainObjectIDGroups).
 	terrainIDLayout *gpu.BindGroupLayout
-	// pipes holds the pipeline of each PipelineID (bits 0-6, without normalMapPipelineBit) for each Shading, in groups of eight that share every bit above alpha, sidedness and unlit (pipelineGroup): group 0 (IDs 0-7: 0-3 lit, 4-7 unlit) made with the shading (the ones of a shading other than lit on the first SetShading to it), and every other group (mirroredPipeline and the cull and depth bits of DrawPipeline) on the first part drawn with it.
-	pipes        [shadingCount][pipelineIDs]*gpu.Pipeline
+	// pipes holds the pipeline of each PipelineID (bits 0-6, without normalMapPipelineBit or coloredPipelineBit) for each Shading, in groups of eight that share every bit above alpha, sidedness and unlit (pipelineGroup): group 0 (IDs 0-7: 0-3 lit, 4-7 unlit) made with the shading (the ones of a shading other than lit on the first SetShading to it), and every other group (mirroredPipeline and the cull and depth bits of DrawPipeline) on the first part drawn with it.
+	pipes [shadingCount][pipelineIDs]*gpu.Pipeline
+	// coloredPipes holds the vertex-colored (render3d.ColoredVertexLayout) variants of pipes, compiled lazily per pipeline group only when a part with COLOR_0 is prepared.
+	coloredPipes [shadingCount][pipelineIDs]*gpu.Pipeline
 	terrainPipes [shadingCount]*gpu.Pipeline
 	// foliagePipes holds the foliage pipeline of DrawPipeline IDs 0 to 7 and of every other ID a foliage part of the Built uses, for each Shading.
 	foliagePipes [shadingCount][pipelineIDs]*gpu.Pipeline
-	// pipeGroups has bit g set once a part drawn with pipeline group g was prepared, so SetShading makes the groups the last plans used for the new shading too.
-	pipeGroups uint16
-	shading    Shading
+	// pipeGroups has bit g set once an uncolored part drawn with pipeline group g was prepared, and coloredPipeGroups once a colored part in group g was prepared, so SetShading makes the matching groups for the new shading too.
+	pipeGroups        uint16
+	coloredPipeGroups uint16
+	shading           Shading
 	// depthNear and depthFar are the ShadingDepth range SetDepthRange set; a zero depthFar means the camera's planes (depthRange).
 	depthNear float32
 	depthFar  float32
@@ -697,16 +759,18 @@ type Renderer struct {
 	furVertScratch    []byte
 
 	// PBR lightmap resources shared by every Built carrying baked lightmaps, allocated by ensureLightmapPipelines on the first one; each handle owns its lightmap meshes, materials and textures.
-	lmLightBuf    *render3d.GPULightBuffer
-	lmMatDefaults *render3d.MaterialDefaults
-	lmLayout      *gpu.BindGroupLayout
-	lmFallbackTex *render3d.GPUTexture
-	lmDefaultSamp *render3d.GPUSampler
-	lmPipes       [litPipelineIDs]*gpu.Pipeline
+	lmLightBuf     *render3d.GPULightBuffer
+	lmMatDefaults  *render3d.MaterialDefaults
+	lmLayout       *gpu.BindGroupLayout
+	lmFallbackTex  *render3d.GPUTexture
+	lmDefaultSamp  *render3d.GPUSampler
+	lmPipes        [litPipelineIDs]*gpu.Pipeline
+	lmColoredPipes [litPipelineIDs]*gpu.Pipeline
 
-	// normalPipes are the lit pipelines of each lit PipelineID (indexed by litPipeIndex) for parts drawn with their normal map, and normalTexLayout their BaseColorGroup layout (#3213).
-	normalPipes     [litPipelineIDs]*gpu.Pipeline
-	normalTexLayout *gpu.BindGroupLayout
+	// normalPipes are the lit pipelines of each lit PipelineID (indexed by litPipeIndex) for parts drawn with their normal map, normalColoredPipes their vertex-colored counterparts, and normalTexLayout their BaseColorGroup layout (#3213).
+	normalPipes        [litPipelineIDs]*gpu.Pipeline
+	normalColoredPipes [litPipelineIDs]*gpu.Pipeline
+	normalTexLayout    *gpu.BindGroupLayout
 
 	// fixedTextureBytes is the GPU memory of the sky, IBL and probe cubemaps, shadow maps and lightmap fallback, which residentTextureBytes does not track.
 	fixedTextureBytes uint64
@@ -1212,6 +1276,60 @@ func (r *Renderer) ensureLightmapPipelines(groups uint16) error {
 	return nil
 }
 
+// ensureColoredLightmapPipelines creates the vertex-colored PBR lightmap pipelines for every pipeline group with its bit set in groups, assuming ensureLightmapPipelines has already initialized the shared lightmap layouts.
+func (r *Renderer) ensureColoredLightmapPipelines(groups uint16) error {
+	if r.lmLayout == nil || r.lmLightBuf == nil || r.lmMatDefaults == nil {
+		return nil
+	}
+	dev, label, retained := r.dev, r.label, r.opts.Retained
+	colorFormat := r.opts.ColorFormat
+	if colorFormat == gpu.FormatUndefined {
+		colorFormat = dev.SurfaceFormat()
+	}
+	depthFormat := r.opts.DepthFormat
+	if depthFormat == gpu.FormatUndefined {
+		depthFormat = gpu.FormatDepth24Plus
+	}
+	for g := range pipelineIDs >> 3 {
+		if groups&(1<<g) == 0 {
+			continue
+		}
+		for sub := range 4 {
+			lmIdx := g<<2 | sub
+			if r.lmColoredPipes[lmIdx] != nil {
+				continue
+			}
+			id := g<<3 | sub
+			doubleSided, blend := sub&1 != 0, sub&2 != 0
+			alphaMode := render3d.AlphaOpaque
+			if blend {
+				alphaMode = render3d.AlphaBlend
+			}
+			cull, depth := pipelineState(id, depthFormat)
+			pipe, err := render3d.NewPBRLightmapPipeline(nil, dev, r.cam.Layout(), r.lmLightBuf.Layout(), r.lmMatDefaults.Layout(), r.lmLayout, render3d.PBRLightmapPipelineOptions{
+				Label:        fmt.Sprintf("%s.lm.colored.pipeline.%d", label, id),
+				ColorFormat:  colorFormat,
+				DepthFormat:  depthFormat,
+				AlphaMode:    alphaMode,
+				DoubleSided:  doubleSided,
+				CullFront:    cull == gpu.CullFront,
+				DepthWrite:   &depth.DepthWrite,
+				NoDepthTest:  depth.DepthCompare == gpu.CompareAlways,
+				Mirrored:     id&mirroredPipeline != 0,
+				VertexColors: true,
+				LinearOutput: r.opts.LinearOutput,
+				Retained:     retained,
+				SampleCount:  r.opts.SampleCount,
+			})
+			if err != nil {
+				return fmt.Errorf("scenemodel: colored lightmap pipeline %d: %w", id, err)
+			}
+			r.lmColoredPipes[lmIdx] = pipe
+		}
+	}
+	return nil
+}
+
 // setupHandleLightmaps uploads the GPULightmapMeshes, full PBR GPUMaterials, baked lightmap textures and per-part GPUPBRLightmap bindings of every part of the handle in slot carrying a baked lightmap. The handle owns them, and releaseHandle closes them.
 func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 	if err := r.ensureLightmapPipelines(r.pipeGroups | 1); err != nil {
@@ -1221,7 +1339,12 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 	he := &r.handles[slot]
 	var err error
 
-	lmMeshes := make(map[uint32]*render3d.GPULightmapMesh)
+	type lmMeshKey struct {
+		meshID  uint32
+		colored bool
+	}
+	lmMeshes := make(map[lmMeshKey]*render3d.GPULightmapMesh)
+	var coloredLMGroups uint16
 	lmMaterials := make(map[uint32]*render3d.GPUMaterial)
 	uploadedTex := make(map[*Texture]*render3d.GPUTexture)
 	uploadedLM := make(map[*LightmapTexture]*render3d.GPUTexture)
@@ -1305,18 +1428,31 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 		if p.Lightmap == nil || p.Lightmap.Texture == nil {
 			continue
 		}
-		lmMesh := lmMeshes[p.MeshID]
+		colored := drawsVertexColors(p)
+		mk := lmMeshKey{meshID: p.MeshID, colored: colored}
+		lmMesh := lmMeshes[mk]
 		if lmMesh == nil {
 			mesh := render3d.LightmapMeshFromAttributes(p.Mesh.Positions, p.Mesh.Normals, p.Mesh.UVs, p.Mesh.UV2s, p.Mesh.Indices)
-			lmMesh, err = render3d.UploadLightmapMesh(nil, dev, mesh, render3d.MeshUpload{
-				Label:    fmt.Sprintf("%s.lm.mesh.%d.%d", label, slot, p.MeshID),
-				Retained: retained,
-			})
+			if colored {
+				mesh.Colors = p.VertexColors
+				lmMesh, err = render3d.UploadColoredLightmapMesh(nil, dev, mesh, render3d.MeshUpload{
+					Label:    fmt.Sprintf("%s.lm.colored.mesh.%d.%d", label, slot, p.MeshID),
+					Retained: retained,
+				})
+			} else {
+				lmMesh, err = render3d.UploadLightmapMesh(nil, dev, mesh, render3d.MeshUpload{
+					Label:    fmt.Sprintf("%s.lm.mesh.%d.%d", label, slot, p.MeshID),
+					Retained: retained,
+				})
+			}
 			if err != nil {
 				return fmt.Errorf("scenemodel: object %q lightmap mesh: %w", d.Object, err)
 			}
-			lmMeshes[p.MeshID] = lmMesh
+			lmMeshes[mk] = lmMesh
 			he.lmMeshes = append(he.lmMeshes, lmMesh)
+		}
+		if colored {
+			coloredLMGroups |= 1 << pipelineGroup(partPipeline(p))
 		}
 		lmMat := lmMaterials[p.MaterialID]
 		if lmMat == nil {
@@ -1391,6 +1527,11 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 		pr.draw.lm = gpuLM
 		pr.lmMesh = lmMesh
 		pr.lmMat = lmMat
+	}
+	if coloredLMGroups != 0 {
+		if err := r.ensureColoredLightmapPipelines(r.coloredPipeGroups | coloredLMGroups); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1972,55 +2113,111 @@ const (
 	mirroredPipeline = 8
 	// lmMirroredPipeline is the mirrored bit in r.lmPipes and r.normalPipes (litPipeIndex space).
 	lmMirroredPipeline = 4
+	// coloredPipelineBit is bit 8 of PipelineID, set for rigid parts carrying glTF COLOR_0 vertex colors (drawn with render3d.ColoredVertexLayout).
+	coloredPipelineBit uint32 = 256
 )
 
 // pipelineGroup returns the group of eight pipeline IDs (0-15), sharing every bit above alpha, sidedness and unlit (bits 0-2), that the pipeline of PipelineID id is made in.
 func pipelineGroup(id uint32) int {
-	return int((id &^ normalMapPipelineBit) >> 3)
+	return int((id &^ (normalMapPipelineBit | coloredPipelineBit)) >> 3)
 }
 
-// litPipeIndex maps a lit PipelineID (with or without normalMapPipelineBit) into the compact lit-only space [0, litPipelineIDs) for r.lmPipes and r.normalPipes by removing unlitPipeline (bit 2).
+// litPipeIndex maps a lit PipelineID (with or without normalMapPipelineBit or coloredPipelineBit) into the compact lit-only space [0, litPipelineIDs) for r.lmPipes, r.lmColoredPipes, r.normalPipes and r.normalColoredPipes by removing unlitPipeline (bit 2).
 func litPipeIndex(id uint32) int {
-	id &^= normalMapPipelineBit
+	id &^= normalMapPipelineBit | coloredPipelineBit
 	return int((id & 3) | ((id &^ 7) >> 1))
 }
 
-// createPipelines creates the pipelines of pipeline group g for shading s (and for ShadingLit the group's normal-mapped variants), and with group 0 the terrain pipelines too.
-func (r *Renderer) createPipelines(s Shading, g int) error {
-	label, opts := r.label, r.opts
-	fallback := r.clustered != nil && r.clustered.IsFallback()
-	litSrc, litSuffix := ShaderWGSL, ""
-	unlitSrc, unlitSuffix := materialUnlitShaderWGSL, ".mat_unlit"
-	if fallback {
-		litSrc, litSuffix = fallbackShaderWGSL, ".fallback"
-		unlitSrc, unlitSuffix = fallbackMaterialUnlitShaderWGSL, ".fallback.mat_unlit"
-	}
-	if opts.LinearOutput && s == ShadingLit {
+// sceneShaders returns the WGSL sources and debug label suffixes for shading s, fallback mode, linear HDR output, and vertex colors.
+func sceneShaders(s Shading, fallback, linearOutput, colored bool) (litSrc, litSuffix, unlitSrc, unlitSuffix string) {
+	if !colored {
+		litSrc, litSuffix = ShaderWGSL, ""
+		unlitSrc, unlitSuffix = materialUnlitShaderWGSL, ".mat_unlit"
 		if fallback {
-			litSrc, litSuffix = fallbackLinearShaderWGSL, ".fallback.linear"
-			unlitSrc, unlitSuffix = fallbackMaterialUnlitLinearShaderWGSL, ".fallback.linear.mat_unlit"
-		} else {
-			litSrc, litSuffix = linearShaderWGSL, ".linear"
-			unlitSrc, unlitSuffix = materialUnlitLinearShaderWGSL, ".linear.mat_unlit"
+			litSrc, litSuffix = fallbackShaderWGSL, ".fallback"
+			unlitSrc, unlitSuffix = fallbackMaterialUnlitShaderWGSL, ".fallback.mat_unlit"
 		}
-	} else if s != ShadingLit {
+		if linearOutput && s == ShadingLit {
+			if fallback {
+				litSrc, litSuffix = fallbackLinearShaderWGSL, ".fallback.linear"
+				unlitSrc, unlitSuffix = fallbackMaterialUnlitLinearShaderWGSL, ".fallback.linear.mat_unlit"
+			} else {
+				litSrc, litSuffix = linearShaderWGSL, ".linear"
+				unlitSrc, unlitSuffix = materialUnlitLinearShaderWGSL, ".linear.mat_unlit"
+			}
+			return
+		}
+		if s != ShadingLit {
+			var storage, uniform string
+			switch s {
+			case ShadingUnlit:
+				storage, uniform = unlitShaderWGSL, fallbackUnlitShaderWGSL
+			case ShadingDepth:
+				storage, uniform = depthShaderWGSL, fallbackDepthShaderWGSL
+			case ShadingNormal:
+				storage, uniform = normalShaderWGSL, fallbackNormalShaderWGSL
+			case ShadingObjectID:
+				storage, uniform = objectIDShaderWGSL, fallbackObjectIDShaderWGSL
+			}
+			litSrc, litSuffix = storage, "."+s.String()
+			if fallback {
+				litSrc, litSuffix = uniform, ".fallback."+s.String()
+			}
+			unlitSrc, unlitSuffix = litSrc, litSuffix
+		}
+		return
+	}
+	litSrc, litSuffix = coloredShaderWGSL, ".colored"
+	unlitSrc, unlitSuffix = coloredMaterialUnlitShaderWGSL, ".colored.mat_unlit"
+	if fallback {
+		litSrc, litSuffix = fallbackColoredShaderWGSL, ".fallback.colored"
+		unlitSrc, unlitSuffix = fallbackColoredMaterialUnlitShaderWGSL, ".fallback.colored.mat_unlit"
+	}
+	if linearOutput && s == ShadingLit {
+		if fallback {
+			litSrc, litSuffix = fallbackColoredLinearShaderWGSL, ".fallback.colored.linear"
+			unlitSrc, unlitSuffix = fallbackColoredMaterialUnlitLinearShaderWGSL, ".fallback.colored.linear.mat_unlit"
+		} else {
+			litSrc, litSuffix = coloredLinearShaderWGSL, ".colored.linear"
+			unlitSrc, unlitSuffix = coloredMaterialUnlitLinearShaderWGSL, ".colored.linear.mat_unlit"
+		}
+		return
+	}
+	if s != ShadingLit {
 		var storage, uniform string
 		switch s {
 		case ShadingUnlit:
-			storage, uniform = unlitShaderWGSL, fallbackUnlitShaderWGSL
+			storage, uniform = coloredUnlitShaderWGSL, fallbackColoredUnlitShaderWGSL
 		case ShadingDepth:
-			storage, uniform = depthShaderWGSL, fallbackDepthShaderWGSL
+			storage, uniform = coloredDepthShaderWGSL, fallbackColoredDepthShaderWGSL
 		case ShadingNormal:
-			storage, uniform = normalShaderWGSL, fallbackNormalShaderWGSL
+			storage, uniform = coloredNormalShaderWGSL, fallbackColoredNormalShaderWGSL
 		case ShadingObjectID:
-			storage, uniform = objectIDShaderWGSL, fallbackObjectIDShaderWGSL
+			storage, uniform = coloredObjectIDShaderWGSL, fallbackColoredObjectIDShaderWGSL
 		}
-		litSrc, litSuffix = storage, "."+s.String()
+		litSrc, litSuffix = storage, ".colored."+s.String()
 		if fallback {
-			litSrc, litSuffix = uniform, ".fallback."+s.String()
+			litSrc, litSuffix = uniform, ".fallback.colored."+s.String()
 		}
 		unlitSrc, unlitSuffix = litSrc, litSuffix
 	}
+	return
+}
+
+// createPipelines creates the uncolored pipelines of pipeline group g for shading s (and for ShadingLit the group's normal-mapped variants), and with group 0 the terrain pipelines too.
+func (r *Renderer) createPipelines(s Shading, g int) error {
+	return r.createPipelineGroup(s, g, false)
+}
+
+// createColoredPipelines creates the vertex-colored (render3d.ColoredVertexLayout) pipelines of pipeline group g for shading s (and for ShadingLit the group's colored normal-mapped variants).
+func (r *Renderer) createColoredPipelines(s Shading, g int) error {
+	return r.createPipelineGroup(s, g, true)
+}
+
+func (r *Renderer) createPipelineGroup(s Shading, g int, colored bool) error {
+	label, opts := r.label, r.opts
+	fallback := r.clustered != nil && r.clustered.IsFallback()
+	litSrc, litSuffix, unlitSrc, unlitSuffix := sceneShaders(s, fallback, opts.LinearOutput, colored)
 	litMod, err := gpu.CompileWGSL(litSrc)
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s shader: %w", s, err)
@@ -2049,9 +2246,18 @@ func (r *Renderer) createPipelines(s Shading, g int) error {
 	if base&mirroredPipeline != 0 {
 		frontFace = gpu.FrontCW
 	}
+	vertexLayout := render3d.MeshVertexLayout()
+	if colored {
+		vertexLayout = render3d.ColoredVertexLayout()
+	}
 	var normalMod *gpu.ShaderModule
 	if s == ShadingLit {
-		if normalMod, err = compileNormalMapShader(litSrc); err != nil {
+		if colored {
+			normalMod, err = compileColoredNormalMapShader(litSrc)
+		} else {
+			normalMod, err = compileNormalMapShader(litSrc)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -2071,7 +2277,7 @@ func (r *Renderer) createPipelines(s Shading, g int) error {
 			Layouts:       layouts,
 			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
-			VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout()},
+			VertexBuffers: []gpu.VertexBufferLayout{vertexLayout},
 			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
 			DepthStencil:  depth,
 			Targets:       []gpu.ColorTargetState{target},
@@ -2082,14 +2288,24 @@ func (r *Renderer) createPipelines(s Shading, g int) error {
 		if err != nil {
 			return fmt.Errorf("scenemodel: %s pipeline %d: %w", s, id, err)
 		}
-		r.pipes[s][id] = pipe
+		if colored {
+			r.coloredPipes[s][id] = pipe
+		} else {
+			r.pipes[s][id] = pipe
+		}
 		if s == ShadingLit && id&unlitPipeline == 0 {
-			if err := r.createNormalMapPipeline(desc, normalMod, id); err != nil {
-				return err
+			if colored {
+				if err := r.createColoredNormalMapPipeline(desc, normalMod, id); err != nil {
+					return err
+				}
+			} else {
+				if err := r.createNormalMapPipeline(desc, normalMod, id); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	if g != 0 {
+	if colored || g != 0 {
 		return nil
 	}
 	return r.createTerrainPipelines(s)
@@ -2121,6 +2337,36 @@ func (r *Renderer) ensurePipelineGroups(s Shading, groups uint16) error {
 	}
 	if r.lmPipes[0] != nil {
 		return r.ensureLightmapPipelines(groups)
+	}
+	return nil
+}
+
+// ensureColoredPipelineGroups lazily creates the vertex-colored pipelines of every pipeline group (including group 0) with its bit set in groups for shading s (plus colored normal-mapped variants for ShadingLit and colored lightmap pipelines when lightmaps are initialized). A group that fails is left unmade and the error returned.
+func (r *Renderer) ensureColoredPipelineGroups(s Shading, groups uint16) error {
+	for g := 0; g < pipelineIDs>>3; g++ {
+		if groups&(1<<g) == 0 || r.coloredPipes[s][g<<3] != nil {
+			continue
+		}
+		if err := r.createColoredPipelines(s, g); err != nil {
+			for id := g << 3; id < g<<3+8; id++ {
+				if p := r.coloredPipes[s][id]; p != nil {
+					_ = p.Close()
+					r.coloredPipes[s][id] = nil
+				}
+			}
+			if s == ShadingLit {
+				for id := g << 2; id < g<<2+4; id++ {
+					if p := r.normalColoredPipes[id]; p != nil {
+						_ = p.Close()
+						r.normalColoredPipes[id] = nil
+					}
+				}
+			}
+			return err
+		}
+	}
+	if r.lmPipes[0] != nil {
+		return r.ensureColoredLightmapPipelines(groups)
 	}
 	return nil
 }
@@ -2157,6 +2403,11 @@ func (r *Renderer) SetShading(s Shading) error {
 	// The last plan may hold parts of other pipeline groups, which Draw records with s before the next Prepare.
 	if err := r.ensurePipelineGroups(s, r.pipeGroups); err != nil {
 		return err
+	}
+	if r.coloredPipeGroups != 0 {
+		if err := r.ensureColoredPipelineGroups(s, r.coloredPipeGroups); err != nil {
+			return err
+		}
 	}
 	r.shading = s
 	return nil
@@ -2728,7 +2979,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 
 	r.planSeq++
 	r.items = r.items[:0]
-	var groups uint16
+	var groups, coloredGroups uint16
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
 		he.preparedSeq = r.planSeq
@@ -2759,7 +3010,12 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 				pipeline |= mirroredPipeline
 			}
 			bounds := partBounds(pr)
-			groups |= 1 << pipelineGroup(pipeline)
+			gBit := uint16(1) << pipelineGroup(pipeline)
+			if pipeline&coloredPipelineBit != 0 {
+				coloredGroups |= gBit
+			} else {
+				groups |= gBit
+			}
 			r.items = append(r.items, render3d.DrawItem{
 				ID:              uint64(hSlot)<<32 | uint64(uint32(pi)),
 				MeshID:          pr.meshSlot,
@@ -2784,6 +3040,12 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			return render3d.RenderStats{}, fmt.Errorf("scenemodel: pipeline groups: %w", err)
 		}
 		r.pipeGroups |= groups
+	}
+	if coloredGroups != 0 {
+		if err := r.ensureColoredPipelineGroups(r.shading, coloredGroups); err != nil {
+			return render3d.RenderStats{}, fmt.Errorf("scenemodel: vertex-colored pipeline groups: %w", err)
+		}
+		r.coloredPipeGroups |= coloredGroups
 	}
 	if err := r.prepareTerrains(cam, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
 		return render3d.RenderStats{}, err
@@ -3121,6 +3383,9 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 			if mat.AlphaHash && mat.AlphaMode != render3d.AlphaBlend {
 				keywords = append(keywords, "ALPHA_HASH")
 			}
+			if drawsVertexColors(p) {
+				keywords = append(keywords, "VERTEX_COLORS")
+			}
 		}
 	}
 	if r.shading == ShadingLit && rd.PipelineID&unlitPipeline == 0 && (r.dirShadowActive || r.spotShadowActive || r.ptShadowActive) {
@@ -3138,7 +3403,7 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 	case rd.PipelineID&unlitPipeline != 0:
 		shaderName = "unlit"
 	}
-	_, depth := pipelineState(int(rd.PipelineID&^normalMapPipelineBit), gpu.FormatDepth24Plus)
+	_, depth := pipelineState(int(rd.PipelineID&^(normalMapPipelineBit|coloredPipelineBit)), gpu.FormatDepth24Plus)
 	cmp, wr := "less", "read"
 	if depth.DepthCompare == gpu.CompareAlways {
 		cmp = "always"
@@ -3230,10 +3495,20 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if pr == nil {
 		return
 	}
+	isColored := rd.PipelineID&coloredPipelineBit != 0
+	isNormal := rd.PipelineID&normalMapPipelineBit != 0
+	id := rd.PipelineID &^ (normalMapPipelineBit | coloredPipelineBit)
 	if r.shading == ShadingLit && !pr.part.Material.Unlit && pr.draw.lm != nil && pr.lmMesh != nil && pr.lmMat != nil {
-		lmIdx := litPipeIndex(rd.PipelineID)
+		lmIdx := litPipeIndex(id)
+		pipe := r.lmPipes[lmIdx]
+		if isColored && pr.lmMesh.HasVertexColors() {
+			pipe = r.lmColoredPipes[lmIdx]
+		}
+		if pipe == nil {
+			return
+		}
 		st.setLightGroup(pass, r.lmLightBuf.BindGroup())
-		st.setPipeline(pass, r.lmPipes[lmIdx])
+		st.setPipeline(pass, pipe)
 		pass.SetBindGroup(render3d.PBRLightmapMaterialGroup, pr.lmMat.BindGroup())
 		pr.draw.lm.Bind(pass)
 		pr.lmMesh.Draw(pass)
@@ -3244,12 +3519,35 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	}
 	mat := r.materials[rd.MaterialID]
 	mesh := r.meshes[rd.MeshID]
-	if mat == nil || mat.group == nil || mesh == nil || mesh.gpu == nil {
+	if mat == nil || mat.group == nil || mesh == nil {
+		return
+	}
+	if isColored {
+		if mesh.colored == nil {
+			return
+		}
+		st.setLightGroup(pass, r.sceneGroup)
+		if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
+			if pipe := r.normalColoredPipes[litPipeIndex(id)]; pipe != nil {
+				st.setPipeline(pass, pipe)
+				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+				pass.SetBindGroup(BaseColorGroup, mat.normal.group)
+				pass.SetVertexBuffer(1, mesh.tangents, 0)
+				mesh.colored.Draw(pass)
+				return
+			}
+		}
+		st.setPipeline(pass, r.coloredPipes[r.shading][id])
+		pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+		pass.SetBindGroup(BaseColorGroup, mat.group)
+		mesh.colored.Draw(pass)
+		return
+	}
+	if mesh.gpu == nil {
 		return
 	}
 	st.setLightGroup(pass, r.sceneGroup)
-	id := rd.PipelineID &^ normalMapPipelineBit
-	if rd.PipelineID&normalMapPipelineBit != 0 && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
+	if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 		if pipe := r.normalPipes[litPipeIndex(id)]; pipe != nil {
 			st.setPipeline(pass, pipe)
 			pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
@@ -3646,6 +3944,10 @@ func (r *Renderer) Close() error {
 				sm.upload.Cancel()
 				sm.upload = nil
 			}
+			if sm.colored != nil {
+				err = errors.Join(err, sm.colored.Close())
+				sm.colored = nil
+			}
 			if sm.gpu != nil {
 				err = errors.Join(err, sm.gpu.Close())
 				sm.gpu = nil
@@ -3657,6 +3959,11 @@ func (r *Renderer) Close() error {
 		}
 	}
 	for _, p := range r.lmPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, p := range r.lmColoredPipes {
 		if p != nil {
 			err = errors.Join(err, p.Close())
 		}
@@ -3735,6 +4042,13 @@ func (r *Renderer) Close() error {
 			}
 		}
 	}
+	for _, set := range r.coloredPipes {
+		for _, p := range set {
+			if p != nil {
+				err = errors.Join(err, p.Close())
+			}
+		}
+	}
 	for _, p := range []*gpu.Pipeline{r.skyPipe} {
 		if p != nil {
 			err = errors.Join(err, p.Close())
@@ -3746,6 +4060,11 @@ func (r *Renderer) Close() error {
 		}
 	}
 	for _, p := range r.normalPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, p := range r.normalColoredPipes {
 		if p != nil {
 			err = errors.Join(err, p.Close())
 		}

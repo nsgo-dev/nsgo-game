@@ -173,3 +173,140 @@ func TestMirroredPartsSelectTheClockwisePipelines(t *testing.T) {
 		}
 	}
 }
+
+// TestColoredPartsSelectColoredPipelinesLazily verifies acceptance #2: scenes without COLOR_0 compile zero colored pipelines, scenes with COLOR_0 select coloredPipelineBit (and coloredPipelineBit|mirroredPipeline under negative scale) lazily, and SetShading mirrors the created colored variants for the new shading (#3195).
+func TestColoredPartsSelectColoredPipelinesLazily(t *testing.T) {
+	// 1. Plain scene with no COLOR_0 compiles zero colored pipelines.
+	plainDoc, err := sceneformat.Parse(fmt.Appendf(nil, mirrorPipelineDoc, sceneformat.CurrentVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainBuilt, err := Build(plainDoc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build plain: %v", err)
+	}
+	srPlain := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(srPlain.Close)
+	rPlain, err := NewRenderer(nil, srPlain.Device(), plainBuilt, RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer plain: %v", err)
+	}
+	t.Cleanup(func() { _ = rPlain.Close() })
+	_ = preparedPipelines(t, rPlain, plainBuilt)
+	for s := range rPlain.coloredPipes {
+		for id, p := range rPlain.coloredPipes[s] {
+			if p != nil {
+				t.Fatalf("colored pipeline [%d][%d] made for a scene with no COLOR_0 parts", s, id)
+			}
+		}
+	}
+	for id, p := range rPlain.normalColoredPipes {
+		if p != nil {
+			t.Fatalf("colored normal-mapped pipeline [%d] made for a scene with no COLOR_0 parts", id)
+		}
+	}
+
+	// 2. Scene with both a plain box and a colored glTF triangle.
+	coloredModel := &gltf.Document{
+		Scene:  0,
+		Scenes: []gltf.Scene{{Roots: []int{0}}},
+		Nodes: []gltf.Node{{
+			Name:     "Tri",
+			Mesh:     0,
+			Parent:   -1,
+			Skin:     -1,
+			Camera:   -1,
+			Scale:    math3d.Vec3One(),
+			Rotation: math3d.QuatIdentity(),
+		}},
+		Meshes: []gltf.Mesh{{
+			Name: "TriMesh",
+			Primitives: []gltf.Primitive{{
+				Mode:      gltf.ModeTriangles,
+				Material:  -1,
+				Positions: []math3d.Vec3{{X: -1}, {X: 1}, {Y: 1}},
+				Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+				Colors0:   []math3d.Vec4{{X: 1, W: 1}, {Y: 1, W: 1}, {Z: 1, W: 1}},
+			}},
+		}},
+	}
+	mixedYAML := fmt.Sprintf(`version: %d
+name: MixedVC
+layers:
+  - name: level
+    objects:
+      - id: cam
+        posZ: 5
+        camera:
+          current: true
+      - id: plain
+        x: -2
+        mesh: box
+      - id: painted
+        x: 2
+        model: tri.gltf
+`, sceneformat.CurrentVersion)
+	mixedDoc, err := sceneformat.Parse([]byte(mixedYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := stubModelResolver{"tri.gltf": coloredModel}
+	mixedBuilt, err := Build(mixedDoc, scene3d.NewScene().Root(), resolver)
+	if err != nil {
+		t.Fatalf("Build mixed: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := NewRenderer(nil, sr.Device(), mixedBuilt, RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer mixed: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	// Before first Prepare, colored pipelines are still lazy (uncompiled).
+	if r.coloredPipes[ShadingLit][0] != nil {
+		t.Fatal("colored pipeline compiled eagerly before Prepare")
+	}
+	ids := preparedPipelines(t, r, mixedBuilt)
+	if ids["plain"] != 0 || ids["painted"] != coloredPipelineBit {
+		t.Fatalf("pipelines = %v, want plain=0 painted=%d", ids, coloredPipelineBit)
+	}
+	if r.coloredPipes[ShadingLit][0] == nil || r.coloredPipes[ShadingLit][mirroredPipeline] != nil {
+		t.Fatal("expected unmirrored colored lit pipelines only")
+	}
+	if r.normalColoredPipes[0] == nil || r.normalColoredPipes[litPipeIndex(mirroredPipeline)] != nil {
+		t.Fatal("expected unmirrored colored normal-mapped pipelines only")
+	}
+
+	// Flip painted to negative X scale -> selects coloredPipelineBit|mirroredPipeline.
+	mixedBuilt.Objects["painted"].SetScale(math3d.Vec3{X: -1, Y: 1, Z: 1})
+	ids = preparedPipelines(t, r, mixedBuilt)
+	if ids["painted"] != coloredPipelineBit|mirroredPipeline {
+		t.Fatalf("mirrored painted pipeline = %d, want %d", ids["painted"], coloredPipelineBit|mirroredPipeline)
+	}
+	if r.coloredPipes[ShadingLit][mirroredPipeline] == nil {
+		t.Fatal("mirrored colored lit pipeline missing after mirrored colored part")
+	}
+	if r.normalColoredPipes[litPipeIndex(mirroredPipeline)] == nil {
+		t.Fatal("mirrored colored normal-mapped pipeline missing after mirrored colored part")
+	}
+
+	// Switching to ShadingUnlit and auxiliary shadings creates the matching colored and mirrored-colored pipelines.
+	for _, sh := range []Shading{ShadingUnlit, ShadingDepth, ShadingNormal, ShadingObjectID} {
+		if err := r.SetShading(sh); err != nil {
+			t.Fatalf("SetShading(%s): %v", sh, err)
+		}
+		if r.coloredPipes[sh][0] == nil || r.coloredPipes[sh][mirroredPipeline] == nil {
+			t.Fatalf("SetShading(%s) left colored or mirrored-colored pipelines nil", sh)
+		}
+	}
+}
+
+type stubModelResolver map[string]*gltf.Document
+
+func (m stubModelResolver) Model(path string) (*gltf.Document, error) {
+	if d, ok := m[path]; ok {
+		return d, nil
+	}
+	return nil, fmt.Errorf("missing %s", path)
+}
