@@ -355,6 +355,7 @@ func mergeScene3DPtr[T any](m *sceneMerger, st *sideTracker, ctx conflictCtx, fi
 			out = any(p).(T)
 		} else if c, ok := any(out).(CSGDoc); ok {
 			c.Points = slices.Clone(c.Points)
+			c.SmoothAngle = clonePtr(c.SmoothAngle)
 			out = any(c).(T)
 		}
 		return &out
@@ -3502,6 +3503,7 @@ func cloneScene3D[T any](v *T) *T {
 		out = any(p).(T)
 	} else if c, ok := any(out).(CSGDoc); ok {
 		c.Points = slices.Clone(c.Points)
+		c.SmoothAngle = clonePtr(c.SmoothAngle)
 		out = any(c).(T)
 	}
 	return &out

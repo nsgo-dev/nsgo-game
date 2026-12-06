@@ -1519,7 +1519,7 @@ textBatch.Draw(pass)
 
 ## Code-built mesh attributes
 
-`Mesh` accepts optional per-vertex `Colors`, `Tangents` and a second UV set, `UV2s`; `Validate` checks that each is empty or has one finite entry per position. `GenerateNormals(smooth, angle)` computes normals from triangle winding, averaging the faces that share a vertex when `smooth` is set (the `angle` crease threshold is not used yet, and flat normals need vertices that faces do not share). `GenerateTangents()` builds a tangent along increasing U for every vertex, orthogonal to its normal, with the handedness in `W`, so procedural geometry with UVs can use normal-mapped materials. The upload layout is unchanged: `UploadMesh` still writes positions, normals and UVs only.
+`Mesh` accepts optional per-vertex `Colors`, `Tangents` and a second UV set, `UV2s`; `Validate` checks that each is empty or has one finite entry per position. `GenerateNormals(smooth, angle)` computes normals from triangle winding: when `smooth` is false it unrolls each triangle into unshared corner vertices with its face normal, and when `smooth` is true it welds positions to average area-weighted face normals within `angle` radians (splitting vertices at sharper creases while keeping UV seams and other per-vertex attributes intact; `angle == 0` or `angle >= pi` smooths without crease splitting). `GenerateTangents()` builds a tangent along increasing U for every vertex, orthogonal to its normal, with the handedness in `W`, so procedural geometry with UVs can use normal-mapped materials. The upload layout is unchanged: `UploadMesh` still writes positions, normals and UVs only.
 
 ## Render pass timing ledger
 

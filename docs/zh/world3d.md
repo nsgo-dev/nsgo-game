@@ -223,6 +223,8 @@ _, _, _ = err, res, collider
 
 `cylinder` 和 `cone` 以 `radius` 作为底面半径，可选的 `topRadius` 指定顶面半径（对应 `CylinderCone`）：`csg: {shape: cylinder, radius: 1, topRadius: 0.5, height: 2}` 是圆台，`csg: {shape: cone, radius: 0, topRadius: 1, height: 2}` 是倒置的圆锥；省略 `topRadius` 时圆柱上下等粗、圆锥收为尖顶，两个半径不能同时为 0。
 
+根 CSG 对象（独立形状或顶层组合节点）支持 `shading: auto|flat|smooth` 和可选的 `smoothAngle`（角度制，范围 `(0, 180]`，默认 `30`，供 `smooth` 使用）。`auto`（默认）保留各内置形状原本的法线，网格、缓存键与烘焙出的 GLB 与省略 `shading` 时完全一致；`flat` 为每个三角形赋予面法线且不共享顶点；`smooth` 按位置焊接顶点，对夹角不超过 `smoothAngle` 度的相邻面法线按面积加权平均，在更锐利的折痕处拆分顶点，同时保留 UV 接缝与逐三角形材质 ID。在组合节点内部的非根 CSG 节点上设置 `shading` 或 `smoothAngle` 会在 `sceneformat.Validate` 与 `game check` 中以字段路径报错。Go 代码中可对 `Solid.ToMesh()` 的结果调用 `Result.Shade(mode, angleDeg)`（`ShadingAuto`、`ShadingFlat`、`ShadingSmooth`）。
+
 设置了 `csg` 的对象只以 CSG 作为几何：CSG 组合节点或形状不能同时设置 `mesh`、`model`、`gridMap` 或 `terrain`，否则场景加载失败，错误指向该对象的 `csg` 字段并写出两者（保留其一，或把另一份几何移到子对象上）。
 
 `scenemodel.Build` 会按文档子树的 SHA-256 哈希缓存 CSG 结果，避免重复构建未改动的灰盒。设置 `collision: true` 会在 `Built.CSGColliders` 中生成世界空间 `*physics3d.TriMeshCollider`（可用 `Built.AddCSGCollidersToWorld` 批量注册到物理世界）。放在组合节点之外的 CSG 形状是合法的，会作为独立的根 CSG 对象单独求值（忽略其 `op`），因此单个灰盒方块无需再包一层只有一个子对象的 `union`；`game check`、`sceneformat.Validate` 与 `scenemodel.Build` 对此结论一致。`game check` 会校验 `csg.mesh` 模型路径与 `csg.path` 指向的 `Path3D` 对象；`go tool game bake csg <scene.yaml> <object>` 将组合结果烘焙为 `.glb`（保留材质与 `extras.collider` 碰撞元数据），并把场景中的 CSG 子树替换为 `model:` 对象。

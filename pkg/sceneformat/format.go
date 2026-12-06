@@ -845,6 +845,29 @@ type CSGDoc struct {
 	CollisionLayer uint32 `yaml:"collisionLayer,omitempty"`
 	// CollisionMask is the optional physics collision mask for the generated collider; 0 uses the default mask.
 	CollisionMask uint32 `yaml:"collisionMask,omitempty"`
+	// Shading controls the normals of the evaluated CSG mesh on a root CSG object (a standalone primitive or the top combiner): "auto" (default, keeps each shape's built-in normals), "flat" (face normal per triangle with unshared vertices) or "smooth" (area-weighted vertex normals split at creases sharper than SmoothAngle). Only allowed on root CSG objects.
+	Shading string `yaml:"shading,omitempty" schema:"enum=auto|flat|smooth"`
+	// SmoothAngle is the crease angle threshold in degrees in (0, 180] used when Shading is "smooth"; nil defaults to DefaultCSGSmoothAngle (30). Only allowed on root CSG objects.
+	SmoothAngle *float32 `yaml:"smoothAngle,omitempty" schema:"exclusiveMinimum=0,maximum=180"`
+}
+
+// DefaultCSGSmoothAngle is the crease threshold in degrees used by CSG smooth shading when SmoothAngle is nil.
+const DefaultCSGSmoothAngle float32 = 30
+
+// EffectiveShading returns c.Shading, defaulting to "auto" when c is nil or Shading is empty.
+func (c *CSGDoc) EffectiveShading() string {
+	if c == nil || c.Shading == "" {
+		return "auto"
+	}
+	return c.Shading
+}
+
+// EffectiveSmoothAngle returns the crease angle threshold in degrees, defaulting to DefaultCSGSmoothAngle (30) when c is nil or SmoothAngle is nil.
+func (c *CSGDoc) EffectiveSmoothAngle() float32 {
+	if c == nil || c.SmoothAngle == nil {
+		return DefaultCSGSmoothAngle
+	}
+	return *c.SmoothAngle
 }
 
 // SoundEmitterDoc places a looping or one-shot sound resource in a scene.
@@ -1863,15 +1886,15 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 				return err
 			}
 		}
-		if err := validateObjects(doc.Version, at(lp, "objects"), l.Name, "", nil, l.Objects, 1, objectIDs, &currentCameraID, doc.Inherits == "", doc.Partition != nil, gridNames, dataLayerNames); err != nil {
+		if err := validateObjects(doc.Version, at(lp, "objects"), l.Name, "", nil, false, l.Objects, 1, objectIDs, &currentCameraID, doc.Inherits == "", doc.Partition != nil, gridNames, dataLayerNames); err != nil {
 			return err
 		}
 	}
 	return validateConnections(doc, objectIDs)
 }
 
-// validateObjects checks objs, found at path in the document (the top-level objects of layer when parent is empty, or the children of the object parent, whose world transform is parentWorld), at nesting depth and their descendants, recording every ID in ids and tracking any camera marked current.
-func validateObjects(version int, path []string, layer, parent string, parentWorld *math2d.Affine, objs []ObjectDoc, depth int, ids map[string]struct{}, currentCameraID *string, checkRefs, hasPartition bool, gridNames, dataLayerNames map[string]struct{}) error {
+// validateObjects checks objs, found at path in the document (the top-level objects of layer when parent is empty, or the children of the object parent, whose world transform is parentWorld), at nesting depth and their descendants, recording every ID in ids and tracking any camera marked current. inCSGCombiner is true when parent is a CSG combiner.
+func validateObjects(version int, path []string, layer, parent string, parentWorld *math2d.Affine, inCSGCombiner bool, objs []ObjectDoc, depth int, ids map[string]struct{}, currentCameraID *string, checkRefs, hasPartition bool, gridNames, dataLayerNames map[string]struct{}) error {
 	if len(objs) > 0 && depth > MaxObjectDepth {
 		return fieldErr(path, "sceneformat: layer %q object %q nests children deeper than %d levels", layer, parent, MaxObjectDepth)
 	}
@@ -1922,7 +1945,7 @@ func validateObjects(version int, path []string, layer, parent string, parentWor
 				return err
 			}
 		}
-		if err := validateCSGChildren(op, where, o); err != nil {
+		if err := validateCSGChildren(op, where, o, inCSGCombiner); err != nil {
 			return err
 		}
 		if o.Camera != nil && o.Camera.Current {
@@ -1944,7 +1967,8 @@ func validateObjects(version int, path []string, layer, parent string, parentWor
 		if !ok {
 			return fieldErr(op, "sceneformat: layer %q object %q: %w", layer, o.ID, errShearedSprite)
 		}
-		if err := validateObjects(version, at(op, "children"), layer, o.ID, &world, o.Children, depth+1, ids, currentCameraID, checkRefs, hasPartition, gridNames, dataLayerNames); err != nil {
+		childInCombiner := o.CSG != nil && o.CSG.Shape == ""
+		if err := validateObjects(version, at(op, "children"), layer, o.ID, &world, childInCombiner, o.Children, depth+1, ids, currentCameraID, checkRefs, hasPartition, gridNames, dataLayerNames); err != nil {
 			return err
 		}
 	}
@@ -2420,6 +2444,15 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 	if c.Rotation != "" && c.Rotation != "polygon" && c.Rotation != "path" && c.Rotation != "pathFollow" {
 		return fieldErr(at(p, "csg", "rotation"), "sceneformat: %s CSG polygon rotation %q must be polygon, path or pathFollow", where, c.Rotation)
 	}
+	if c.Shading != "" && c.Shading != "auto" && c.Shading != "flat" && c.Shading != "smooth" {
+		return fieldErr(at(p, "csg", "shading"), "sceneformat: %s CSG shading %q must be auto, flat or smooth", where, c.Shading)
+	}
+	if c.SmoothAngle != nil {
+		a := *c.SmoothAngle
+		if !isFinite(a) || a <= 0 || a > 180 {
+			return fieldErr(at(p, "csg", "smoothAngle"), "sceneformat: %s CSG smoothAngle %v must be finite and in (0, 180]", where, a)
+		}
+	}
 	for _, item := range []struct {
 		path  []string
 		name  string
@@ -2529,10 +2562,18 @@ func validateCSGOutline(p []string, where string, c *CSGDoc) error {
 	return fieldErr(at(p, "csg", "points"), "sceneformat: %s CSG %s", where, perr.Reason)
 }
 
-// validateCSGChildren checks that a CSG combiner has children to combine and a CSG primitive has none. It runs on objects in the document only: an override replaces an instanced object's csg but not its children, so validateCSG cannot see them.
-func validateCSGChildren(p []string, where string, o *ObjectDoc) error {
+// validateCSGChildren checks that a CSG combiner has children to combine, a CSG primitive has none, and shading/smoothAngle appear only on root CSG objects. It runs on objects in the document only: an override replaces an instanced object's csg but not its children, so validateCSG cannot see them.
+func validateCSGChildren(p []string, where string, o *ObjectDoc, inCSGCombiner bool) error {
 	if o.CSG == nil {
 		return nil
+	}
+	if inCSGCombiner {
+		if o.CSG.Shading != "" {
+			return fieldErr(at(p, "csg", "shading"), "sceneformat: %s CSG shading %q is only allowed on a root CSG object", where, o.CSG.Shading)
+		}
+		if o.CSG.SmoothAngle != nil {
+			return fieldErr(at(p, "csg", "smoothAngle"), "sceneformat: %s CSG smoothAngle is only allowed on a root CSG object", where)
+		}
 	}
 	if o.CSG.Shape == "" && len(o.Children) == 0 {
 		return fieldErr(at(p, "csg"), "sceneformat: %s CSG combiners require at least one child", where)
