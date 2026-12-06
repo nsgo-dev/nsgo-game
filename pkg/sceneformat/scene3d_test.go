@@ -663,6 +663,16 @@ layers:
               op: subtract
               shape: mesh
               mesh: models/arch.glb
+          - id: engraving
+            csg:
+              op: subtract
+              shape: text
+              text: "42"
+              font: fonts/Title.ttf
+              fontSize: 0.7
+              depth: 0.2
+              align: center
+              lineSpacing: 0.9
 `)
 	doc, err := sceneformat.Parse(raw)
 	if err != nil {

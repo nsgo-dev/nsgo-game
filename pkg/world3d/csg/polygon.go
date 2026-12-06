@@ -238,18 +238,29 @@ func triangulate2D(pts []v2) ([][3]int, error) {
 	for i := range n {
 		idx[i] = i
 	}
+	return triangulateRing(pts, idx, 0)
+}
+
+// triangulateRing ear-clips the CCW ring idx of indices into pts, consuming idx. A ring that bridges holes into its outline visits each bridge end twice under the same index, so the ear test skips those copies the way it skips the ear's own corners. A positive clear first looks for ears whose tip is farther than clear from the new diagonal and whose diagonal passes no other ring point closer than clear, so the triangles stay wider than the distance ToMesh welds T-junctions at; it takes any ear only when no such ear is left.
+func triangulateRing(pts []v2, idx []int, clear float64) ([][3]int, error) {
+	n := len(idx)
 	tris := make([][3]int, 0, n-2)
 	maxIter := n * n
-	for len(idx) > 3 && maxIter > 0 {
-		maxIter--
-		earFound := false
+	findEar := func(clear float64) int {
 		m := len(idx)
+		clearSq := clear * clear
 		for i := range m {
 			ia := idx[(i+m-1)%m]
 			ib := idx[i]
 			ic := idx[(i+1)%m]
 			a, b, c := pts[ia], pts[ib], pts[ic]
-			if cross2D(a, b, c) <= 1e-10 {
+			cr := cross2D(a, b, c)
+			if cr <= 1e-10 {
+				continue
+			}
+			acx, acy := c.x-a.x, c.y-a.y
+			acLenSq := acx*acx + acy*acy
+			if clear > 0 && cr*cr <= clearSq*acLenSq {
 				continue
 			}
 			contains := false
@@ -258,35 +269,54 @@ func triangulate2D(pts []v2) ([][3]int, error) {
 				if ij == ia || ij == ib || ij == ic {
 					continue
 				}
-				if pointInTri2D(pts[ij], a, b, c) {
+				p := pts[ij]
+				if pointInTri2D(p, a, b, c) {
 					contains = true
 					break
 				}
-			}
-			if contains {
-				continue
-			}
-			tris = append(tris, [3]int{ia, ib, ic})
-			idx = slices.Delete(idx, i, i+1)
-			earFound = true
-			break
-		}
-		if !earFound {
-			// Handle collinear boundary vertices cleanly before failing.
-			collinear := false
-			for i := range m {
-				ia := idx[(i+m-1)%m]
-				ib := idx[i]
-				ic := idx[(i+1)%m]
-				if math.Abs(cross2D(pts[ia], pts[ib], pts[ic])) <= 1e-10 {
-					idx = slices.Delete(idx, i, i+1)
-					collinear = true
-					break
+				if clear > 0 {
+					// Distance from p to the segment a-c.
+					u := ((p.x-a.x)*acx + (p.y-a.y)*acy) / acLenSq
+					u = max(0, min(1, u))
+					dx, dy := p.x-(a.x+u*acx), p.y-(a.y+u*acy)
+					if dx*dx+dy*dy <= clearSq {
+						contains = true
+						break
+					}
 				}
 			}
-			if !collinear {
-				return nil, fmt.Errorf("%w: polygon cannot be triangulated (possibly self-intersecting)", ErrInvalidInput)
+			if !contains {
+				return i
 			}
+		}
+		return -1
+	}
+	for len(idx) > 3 && maxIter > 0 {
+		maxIter--
+		m := len(idx)
+		ear := findEar(clear)
+		if ear < 0 && clear > 0 {
+			ear = findEar(0)
+		}
+		if ear >= 0 {
+			tris = append(tris, [3]int{idx[(ear+m-1)%m], idx[ear], idx[(ear+1)%m]})
+			idx = slices.Delete(idx, ear, ear+1)
+			continue
+		}
+		// Handle collinear boundary vertices cleanly before failing.
+		collinear := false
+		for i := range m {
+			ia := idx[(i+m-1)%m]
+			ib := idx[i]
+			ic := idx[(i+1)%m]
+			if math.Abs(cross2D(pts[ia], pts[ib], pts[ic])) <= 1e-10 {
+				idx = slices.Delete(idx, i, i+1)
+				collinear = true
+				break
+			}
+		}
+		if !collinear {
+			return nil, fmt.Errorf("%w: polygon cannot be triangulated (possibly self-intersecting)", ErrInvalidInput)
 		}
 	}
 	if len(idx) == 3 {

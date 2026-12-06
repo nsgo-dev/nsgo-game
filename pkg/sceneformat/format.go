@@ -803,8 +803,8 @@ func (t *TilemapDoc) TileLayer(name string) *TileLayerDoc {
 type CSGDoc struct {
 	// Op is how this node combines with the CSG siblings before it in its parent combiner: "union", "intersection" or "subtract", default "union", on a combiner and a primitive alike. It has no effect on a CSG node that is not inside a combiner, nor on the first CSG child of a combiner, which starts the result; game check reports a value other than "union" in either place.
 	Op string `yaml:"op,omitempty" schema:"enum=union|intersection|subtract"`
-	// Shape is the primitive's shape: "box", "sphere", "cylinder", "cone", "capsule", "plane", "torus", "polygon", "tube" or "mesh"; empty makes the node a combiner.
-	Shape string `yaml:"shape,omitempty" schema:"enum=box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh"`
+	// Shape is the primitive's shape: "box", "sphere", "cylinder", "cone", "capsule", "plane", "torus", "polygon", "tube", "mesh" or "text"; empty makes the node a combiner.
+	Shape string `yaml:"shape,omitempty" schema:"enum=box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh|text"`
 	// Bevel is the radius a box's 12 edges and 8 corners are rounded with; 0 keeps the sharp box. It must be finite, non-negative and less than half of every size component, and is valid only on shape box.
 	Bevel float32 `yaml:"bevel,omitempty" schema:"minimum=0"`
 	// BevelSegments is the number of segments across each rounded edge of a box with a positive bevel; 0 uses 4, values above 8 are clamped to 8, and 1 gives a flat 45-degree chamfer. Valid only on shape box.
@@ -819,7 +819,7 @@ type CSGDoc struct {
 	TopRadius float32 `yaml:"topRadius,omitempty" schema:"minimum=0"`
 	// Height is a cylinder's, cone's or capsule's height; must be positive for those shapes.
 	Height float32 `yaml:"height,omitempty" schema:"minimum=0"`
-	// Segments is the optional radial tessellation count for round shapes, including the sides around a tube; 0 uses the shape default.
+	// Segments is the optional radial tessellation count for round shapes, including the sides around a tube, and for a "text" shape the number of straight steps each curve of a glyph outline is flattened into (1 to 16, larger values are clamped); 0 uses the shape default, 4 for text.
 	Segments int `yaml:"segments,omitempty" schema:"minimum=0"`
 	// Rings is the optional ring count for sphere, capsule or torus shapes; 0 uses the shape default.
 	Rings int `yaml:"rings,omitempty" schema:"minimum=0"`
@@ -827,7 +827,7 @@ type CSGDoc struct {
 	Points [][2]float32 `yaml:"points,omitempty"`
 	// Mode selects how a "polygon" shape is extruded: "depth" (default), "spin" or "path".
 	Mode string `yaml:"mode,omitempty" schema:"enum=depth|spin|path"`
-	// Depth is the Z extrusion distance for a "polygon" shape in "depth" mode.
+	// Depth is the Z extrusion distance for a "polygon" shape in "depth" mode and for a "text" shape.
 	Depth float32 `yaml:"depth,omitempty" schema:"minimum=0"`
 	// SpinDegrees is the revolution angle in degrees for a "polygon" shape in "spin" mode, in (0, 360]; 0 defaults to 360.
 	SpinDegrees float32 `yaml:"spinDegrees,omitempty" schema:"minimum=0,maximum=360"`
@@ -845,6 +845,16 @@ type CSGDoc struct {
 	Mesh string `yaml:"mesh,omitempty"`
 	// Shell hollows a "box", "sphere", "cylinder", "cone" or "capsule" primitive to a wall of Shell.Thickness, as if the same shape with every face moved inward by the thickness along its normal were subtracted from it; omitted keeps the primitive solid.
 	Shell *CSGShellDoc `yaml:"shell,omitempty"`
+	// Text is the string a "text" shape draws as extruded glyphs; "\n" starts a new line. It must not be empty, and every other rune must be in the font.
+	Text string `yaml:"text,omitempty"`
+	// Font is the slash-separated project-relative path to the .ttf or .otf font of a "text" shape; empty uses Go Regular, which ships with the engine.
+	Font string `yaml:"font,omitempty"`
+	// FontSize is a "text" shape's em height in world units; must be positive for that shape.
+	FontSize float32 `yaml:"fontSize,omitempty" schema:"minimum=0"`
+	// Align places each line of a "text" shape relative to the object's origin: "left" (default, lines start at the origin), "center" or "right" (lines end at it). The origin is on the first line's baseline.
+	Align string `yaml:"align,omitempty" schema:"enum=left|center|right"`
+	// LineSpacing is the distance between the baselines of a "text" shape's lines in world units; 0 uses the font's line height at FontSize.
+	LineSpacing float32 `yaml:"lineSpacing,omitempty" schema:"minimum=0"`
 	// Collision asks the scene builder to generate a physics3d.TriMeshCollider for the combined geometry.
 	Collision bool `yaml:"collision,omitempty"`
 	// CollisionLayer is the optional physics layer bitmask for the generated collider; 0 uses the default layer.
@@ -2486,6 +2496,12 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 	if c.Rotation != "" && c.Rotation != "polygon" && c.Rotation != "path" && c.Rotation != "pathFollow" {
 		return fieldErr(at(p, "csg", "rotation"), "sceneformat: %s CSG polygon rotation %q must be polygon, path or pathFollow", where, c.Rotation)
 	}
+	if c.Align != "" && c.Align != "left" && c.Align != "center" && c.Align != "right" {
+		return fieldErr(at(p, "csg", "align"), "sceneformat: %s CSG text align %q must be left, center or right", where, c.Align)
+	}
+	if c.Font != "" && (!validFilePath(c.Font) || !slices.Contains([]string{".ttf", ".otf"}, strings.ToLower(path.Ext(c.Font)))) {
+		return fieldErr(at(p, "csg", "font"), "sceneformat: %s CSG text font %q must be a project-relative path to a .ttf or .otf file", where, c.Font)
+	}
 	for _, item := range []struct {
 		path  []string
 		name  string
@@ -2498,6 +2514,8 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 		{[]string{"depth"}, "depth", c.Depth},
 		{[]string{"spinDegrees"}, "spinDegrees", c.SpinDegrees},
 		{[]string{"interval"}, "interval", c.Interval},
+		{[]string{"fontSize"}, "fontSize", c.FontSize},
+		{[]string{"lineSpacing"}, "lineSpacing", c.LineSpacing},
 		{[]string{"size", "0"}, "size[0]", c.Size[0]},
 		{[]string{"size", "1"}, "size[1]", c.Size[1]},
 		{[]string{"size", "2"}, "size[2]", c.Size[2]},
@@ -2605,6 +2623,16 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 			if c.Path == "" {
 				return fieldErr(at(p, "csg", "path"), "sceneformat: %s CSG polygon path mode requires a path object ID", where)
 			}
+		}
+	case "text":
+		if c.Text == "" {
+			return fieldErr(at(p, "csg", "text"), "sceneformat: %s CSG text requires non-empty text", where)
+		}
+		if c.FontSize <= 0 {
+			return fieldErr(at(p, "csg", "fontSize"), "sceneformat: %s CSG text requires a positive fontSize", where)
+		}
+		if c.Depth <= 0 {
+			return fieldErr(at(p, "csg", "depth"), "sceneformat: %s CSG text requires a positive depth", where)
 		}
 	case "mesh":
 		if c.Mesh == "" || !validFilePath(c.Mesh) {

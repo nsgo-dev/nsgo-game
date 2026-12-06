@@ -344,7 +344,7 @@
           ]
         },
         "shape": {
-          "description": "Shape is the primitive's shape: \"box\", \"sphere\", \"cylinder\", \"cone\", \"capsule\", \"plane\", \"torus\", \"polygon\", \"tube\" or \"mesh\"; empty makes the node a combiner.",
+          "description": "Shape is the primitive's shape: \"box\", \"sphere\", \"cylinder\", \"cone\", \"capsule\", \"plane\", \"torus\", \"polygon\", \"tube\", \"mesh\" or \"text\"; empty makes the node a combiner.",
           "type": "string",
           "enum": [
             "box",
@@ -356,7 +356,8 @@
             "torus",
             "polygon",
             "tube",
-            "mesh"
+            "mesh",
+            "text"
           ]
         },
         "bevel": {
@@ -405,7 +406,7 @@
           "maximum": 3.4028234663852886e+38
         },
         "segments": {
-          "description": "Segments is the optional radial tessellation count for round shapes, including the sides around a tube; 0 uses the shape default.",
+          "description": "Segments is the optional radial tessellation count for round shapes, including the sides around a tube, and for a \"text\" shape the number of straight steps each curve of a glyph outline is flattened into (1 to 16, larger values are clamped); 0 uses the shape default, 4 for text.",
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854776000
@@ -438,7 +439,7 @@
           ]
         },
         "depth": {
-          "description": "Depth is the Z extrusion distance for a \"polygon\" shape in \"depth\" mode.",
+          "description": "Depth is the Z extrusion distance for a \"polygon\" shape in \"depth\" mode and for a \"text\" shape.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
@@ -489,6 +490,35 @@
               "$ref": "#/definitions/CSGShellDoc"
             }
           ]
+        },
+        "text": {
+          "description": "Text is the string a \"text\" shape draws as extruded glyphs; \"\\n\" starts a new line. It must not be empty, and every other rune must be in the font.",
+          "type": "string"
+        },
+        "font": {
+          "description": "Font is the slash-separated project-relative path to the .ttf or .otf font of a \"text\" shape; empty uses Go Regular, which ships with the engine.",
+          "type": "string"
+        },
+        "fontSize": {
+          "description": "FontSize is a \"text\" shape's em height in world units; must be positive for that shape.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "align": {
+          "description": "Align places each line of a \"text\" shape relative to the object's origin: \"left\" (default, lines start at the origin), \"center\" or \"right\" (lines end at it). The origin is on the first line's baseline.",
+          "type": "string",
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ]
+        },
+        "lineSpacing": {
+          "description": "LineSpacing is the distance between the baselines of a \"text\" shape's lines in world units; 0 uses the font's line height at FontSize.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
         },
         "collision": {
           "description": "Collision asks the scene builder to generate a physics3d.TriMeshCollider for the combined geometry.",

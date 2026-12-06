@@ -29,7 +29,7 @@ const maxTextureFileBytes = 128 << 20
 
 // ModelResolver loads the glTF models objects name in sceneformat.ObjectDoc.Model, as sceneformat.MaterialResolver loads their material files. path is the slash-separated path from the project root that the scene file writes, such as "models/crate.glb". A resolver that returns the same document for the same path lets every object that names it share its decoded textures.
 //
-// The ModelResolver given to Build, BuildObject or BuildPrefab may also implement sceneformat.MaterialResolver, to resolve the material files objects name in ObjectDoc.Material, ImageResolver, to load the PNG or JPEG textures those material files name, KTX2Resolver, to load the KTX2 textures those material files name, GridMapResolver, to load the 3D grid maps objects name in ObjectDoc.GridMap, TerrainResolver, to load the 3D terrains objects name in ObjectDoc.Terrain, ImportSettingsResolver, to read a model's *.import.yaml sidecar for LOD definitions, HDRResolver, to load Radiance .hdr sky panoramas named in EnvironmentDoc.Sky.HDR, LUTResolver, to load color LUTs named in EnvironmentDoc.Adjustments.LUT, LightProbeGridResolver, to load baked light probe grids, LightmapSidecarResolver, to load baked *.lightmaps.yaml sidecars, BytesResolver, to read raw UV2 buffer files, and sceneformat.SceneResolver, to load prefab or instanced scene files. Assets implements all of them, as well as sceneformat.TerrainResolver so heightfield colliders share the same decoded heightmap.
+// The ModelResolver given to Build, BuildObject or BuildPrefab may also implement sceneformat.MaterialResolver, to resolve the material files objects name in ObjectDoc.Material, ImageResolver, to load the PNG or JPEG textures those material files name, KTX2Resolver, to load the KTX2 textures those material files name, GridMapResolver, to load the 3D grid maps objects name in ObjectDoc.GridMap, TerrainResolver, to load the 3D terrains objects name in ObjectDoc.Terrain, ImportSettingsResolver, to read a model's *.import.yaml sidecar for LOD definitions, HDRResolver, to load Radiance .hdr sky panoramas named in EnvironmentDoc.Sky.HDR, LUTResolver, to load color LUTs named in EnvironmentDoc.Adjustments.LUT, LightProbeGridResolver, to load baked light probe grids, LightmapSidecarResolver, to load baked *.lightmaps.yaml sidecars, BytesResolver, to read raw UV2 buffer files and the font files of CSG text shapes, and sceneformat.SceneResolver, to load prefab or instanced scene files. Assets implements all of them, as well as sceneformat.TerrainResolver so heightfield colliders share the same decoded heightmap.
 type ModelResolver interface {
 	Model(path string) (*gltf.Document, error)
 }
@@ -95,7 +95,7 @@ type LightmapSidecarResolver interface {
 	LightmapSidecar(path string) (*render3d.LightmapSidecarDoc, error)
 }
 
-// BytesResolver reads raw binary asset bytes at path, a slash-separated path from the project root, such as a generated UV2 .bin buffer referenced by a lightmap sidecar.
+// BytesResolver reads raw binary asset bytes at path, a slash-separated path from the project root, such as a generated UV2 .bin buffer referenced by a lightmap sidecar or the .ttf or .otf font a CSG text shape names (sceneformat.CSGDoc.Font).
 type BytesResolver interface {
 	Bytes(path string) ([]byte, error)
 }

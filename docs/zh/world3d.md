@@ -208,9 +208,9 @@ collider := room.Collider() // *physics3d.TriMeshCollider
 _, _, _ = err, res, collider
 ```
 
-内置形状生成器包含 `Box`、`RoundedBox`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh`），以及 `Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`），以及 `Tube`：以同样方式沿 `Path` 扫掠由 `Radius` 与 `Segments` 决定的圆形截面，并使用平滑的径向法线。
+内置形状生成器包含 `Box`、`RoundedBox`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh`）、`Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`）、`Tube`（以同样方式沿 `Path` 扫掠由 `Radius` 与 `Segments` 决定的圆形截面，并使用平滑的径向法线），以及 `Text`（把任意 TrueType 或 OpenType 字体的字形轮廓挤出为实体，`DefaultFont` 返回 Go Regular）。
 
-在场景文件中，组合节点设置 `csg: {collision: true, collisionLayer, collisionMask}` 且不设 `shape`，并按顺序组合其 CSG 子对象（`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh`，或嵌套的组合节点，可各自指定变换和 `material`）：第一个 CSG 子对象作为结果的起点，之后的每个子对象按自身的 `op`（`union`、`intersection` 或 `subtract`，默认 `union`）作用到结果上。因此 `op` 对组合节点的第一个 CSG 子对象、以及不在其他组合节点之内的组合节点都不起作用，`game check` 会按文件和行号报告这两处取值不是 `union` 的 `op`：
+在场景文件中，组合节点设置 `csg: {collision: true, collisionLayer, collisionMask}` 且不设 `shape`，并按顺序组合其 CSG 子对象（`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh|text`，或嵌套的组合节点，可各自指定变换和 `material`）：第一个 CSG 子对象作为结果的起点，之后的每个子对象按自身的 `op`（`union`、`intersection` 或 `subtract`，默认 `union`）作用到结果上。因此 `op` 对组合节点的第一个 CSG 子对象、以及不在其他组合节点之内的组合节点都不起作用，`game check` 会按文件和行号报告这两处取值不是 `union` 的 `op`：
 
 ```yaml
 - id: room
@@ -251,6 +251,20 @@ _, _, _ = err, res, collider
 `scenemodel.Build` 会按文档子树的 SHA-256 哈希缓存 CSG 结果，避免重复构建未改动的灰盒。设置 `collision: true` 会在 `Built.CSGColliders` 中生成世界空间 `*physics3d.TriMeshCollider`（可用 `Built.AddCSGCollidersToWorld` 批量注册到物理世界）。放在组合节点之外的 CSG 形状是合法的，会作为独立的根 CSG 对象单独求值（忽略其 `op`），因此单个灰盒方块无需再包一层只有一个子对象的 `union`；`game check`、`sceneformat.Validate` 与 `scenemodel.Build` 对此结论一致。`game check` 会校验 `csg.mesh` 模型路径与 `csg.path` 指向的 `Path3D` 对象；`go tool game bake csg <scene.yaml> <object>` 将组合结果烘焙为 `.glb`（保留材质与 `extras.collider` 碰撞元数据），并把场景中的 CSG 子树替换为 `model:` 对象。
 
 多边形的 `points` 必须构成简单轮廓：至少三个有限点（连续重复的点只算一个），面积不为零，任何边都不与其他边相交或接触，且最多 2048 个点；`mode: spin` 时轮廓绕 Y 轴旋转，因此每个点的 X 都必须 >= 0，且至少有一个点 X > 0。`sceneformat.Validate`（以及 `Parse` 与 `game check`）会在 `csg.points`（或出错的那个点，附带行号）报告违反的规则，`csg.ValidatePolygon` 对代码中构造的轮廓应用同一套规则。只有求值时才能发现的 CSG 错误，例如组合失败、`csg.path` 指向的不是 `Path3D`、`csg.mesh` 无法加载，会由 `scenemodel.Build` 与 `scenemodel.BakeCSG` 以 `*sceneformat.FieldError` 返回，其 `Path` 指向出错对象的 `csg` 字段（或其 `op`、`path`、`mesh`、`shell.thickness`），工具可据此定位到行。
+
+`shape: text` 把一段文字挤出为立体字，它受光照、投射阴影，设置 `collision: true` 即生成碰撞体，也可以作为减去的形状在铭牌上刻字：
+
+```yaml
+- id: plaque
+  csg: {}
+  children:
+    - {id: slab, csg: {shape: box, size: [3, 1, 0.4]}}
+    - id: engraving
+      posZ: 0.2
+      csg: {op: subtract, shape: text, text: "42", fontSize: 0.7, depth: 0.2, align: center}
+```
+
+`text` 是要绘制的文字，`\n` 另起一行；`fontSize` 是以世界单位计的字号（em 高度），`depth` 是沿 Z 轴的挤出厚度，以对象为中心；`align` 取 `left`（默认）、`center` 或 `right`，决定每一行相对对象原点的位置，原点位于第一行的基线上；`lineSpacing` 是以世界单位计的行距（基线之间的距离），为 0 时使用字体自身的行高；`segments` 是轮廓上每段曲线被拆成的直线段数（默认 4，最多 16）。`font` 指定项目中的 `.ttf` 或 `.otf` 文件，通过 `scenemodel.BytesResolver`（例如 `scenemodel.Assets`）读取；不设置时使用引擎自带的 Go Regular。字形保留其中的孔洞（O 或 B 的字怀）和字体的字距调整。`sceneformat.Validate` 会在对应字段报告空的 `text`、非正的 `fontSize` 或 `depth`、为负或非有限值的 `lineSpacing`、未知的 `align`，以及不是项目内 `.ttf` 或 `.otf` 相对路径的 `font`；`game check` 还会报告不存在或无法解析的 `font` 文件，并在 `csg.text` 报告字体中没有字形的字符，这些都是 `scenemodel.Build` 会拒绝的情况。修改文字、上述任一字段或字体文件都会重建缓存的网格，字体文件被移动时 `game mv` 会改写 `csg.font`。每个字形各自是一个封闭实体，而 CSG 引擎会把相距小于 0.0001 世界单位的顶点焊接在一起，所以字号很小时可能丢失比这更细的细节：Go Regular 在 `fontSize` 不小于 0.5 时保持封闭。在代码中使用 `csg.Text` 时，`Build` 对无效输入返回 `ErrInvalidInput`（缺少字形时为 `*csg.TextRuneError`），对展平后超过 65,536 个轮廓点的文字返回 `ErrComplexityLimit`。
 
 ## 为实例化渲染提供数据
 

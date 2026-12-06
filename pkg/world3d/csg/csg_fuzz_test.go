@@ -1,6 +1,7 @@
 package csg_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -91,6 +92,30 @@ func FuzzPolygonExtrude(f *testing.F) {
 		if len(res.Mesh.Positions) > 0 {
 			if err := res.Mesh.Validate(); err != nil {
 				t.Fatalf("invalid extruded mesh: %v", err)
+			}
+		}
+	})
+}
+
+func FuzzText(f *testing.F) {
+	f.Add("NSGO", float32(1), float32(0.25), float32(0), uint8(0), uint8(0))
+	f.Add("42\nB8", float32(0.7), float32(0.2), float32(2), uint8(1), uint8(8))
+	f.Add("中", float32(1), float32(1), float32(0), uint8(2), uint8(3))
+	f.Fuzz(func(t *testing.T, text string, size, depth, lineSpacing float32, align, segments uint8) {
+		if len(text) > 64 {
+			text = text[:64]
+		}
+		s, err := csg.Text{Text: text, Font: csg.DefaultFont(), Size: size, Depth: depth, LineSpacing: lineSpacing, Align: csg.TextAlign(align % 4), Segments: int(segments % 32)}.Build()
+		if err != nil {
+			if !errors.Is(err, csg.ErrInvalidInput) && !errors.Is(err, csg.ErrComplexityLimit) {
+				t.Fatalf("Build error %v wraps neither ErrInvalidInput nor ErrComplexityLimit", err)
+			}
+			return
+		}
+		res := s.ToMesh()
+		if len(res.Mesh.Positions) > 0 {
+			if err := res.Mesh.Validate(); err != nil {
+				t.Fatalf("invalid text mesh: %v", err)
 			}
 		}
 	})

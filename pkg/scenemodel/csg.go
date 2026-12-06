@@ -21,6 +21,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/world3d"
 	"github.com/nsgo-dev/game/pkg/world3d/csg"
+	"golang.org/x/image/font/sfnt"
 )
 
 const maxCSGCacheEntries = 128
@@ -224,7 +225,7 @@ func csgMaterialPath(root *sceneformat.ObjectDoc, path string) []string {
 	return walk(root, "", nil)
 }
 
-// csgEvalPrep holds pre-resolved external dependencies (curves and meshes) and
+// csgEvalPrep holds pre-resolved external dependencies (curves, meshes and fonts) and
 // the deterministic material table collected before hashing and evaluating a
 // CSG subtree.
 type csgEvalPrep struct {
@@ -232,6 +233,7 @@ type csgEvalPrep struct {
 	materials []string
 	curves    map[*sceneformat.ObjectDoc]*bezierPath3D
 	meshes    map[*sceneformat.ObjectDoc]render3d.Mesh
+	fonts     map[*sceneformat.ObjectDoc]*sfnt.Font
 }
 
 func (p *csgEvalPrep) materialID(path string) int {
@@ -249,6 +251,7 @@ func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]by
 		matIDs: make(map[string]int),
 		curves: make(map[*sceneformat.ObjectDoc]*bezierPath3D),
 		meshes: make(map[*sceneformat.ObjectDoc]render3d.Mesh),
+		fonts:  make(map[*sceneformat.ObjectDoc]*sfnt.Font),
 	}
 	h := sha256.New()
 	if err := b.hashCSGSubtree(h, o, nil, n, "", nil, prep); err != nil {
@@ -374,6 +377,11 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 		writeBoolHash(h, slices.Contains(c.Shell.Open, "top"))
 		writeBoolHash(h, slices.Contains(c.Shell.Open, "bottom"))
 	}
+	writeStringHash(h, c.Text)
+	writeStringHash(h, c.Font)
+	writeFloat32Hash(h, c.FontSize)
+	writeStringHash(h, c.Align)
+	writeFloat32Hash(h, c.LineSpacing)
 
 	// Resolve and hash external Path3D curve in the shape's local space.
 	if (c.Shape == "polygon" && c.Mode == "path") || c.Shape == "tube" {
@@ -410,6 +418,17 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 		for _, idx := range m.Indices {
 			writeUint32Hash(h, idx)
 		}
+	}
+
+	// Load and hash a text shape's font file, so editing the file rebuilds the text; the built-in font is fixed and its path, empty, is already in the hash.
+	if c.Shape == "text" {
+		f, data, err := b.loadCSGFont(c.Font)
+		if err != nil {
+			return &csgError{rel: csgAt(rel, "csg", "font"), err: err}
+		}
+		prep.fonts[o] = f
+		writeUint32Hash(h, uint32(len(data)))
+		_, _ = h.Write(data)
 	}
 
 	// Hash CSG children together with their relative local transforms.
@@ -551,6 +570,12 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 			return nil, err
 		}
 		return csg.Tube{Path: prep.curves[o], Radius: c.Radius, Segments: c.Segments, Interval: c.Interval, Rotation: rot, Joined: c.Joined}.Build()
+	case "text":
+		align, err := csg.ParseTextAlign(c.Align)
+		if err != nil {
+			return nil, err
+		}
+		return csg.Text{Text: c.Text, Font: prep.fonts[o], Size: c.FontSize, Depth: c.Depth, Segments: c.Segments, Align: align, LineSpacing: c.LineSpacing}.Build()
 	case "mesh":
 		return csg.FromMesh(prep.meshes[o], 0)
 	default:
@@ -570,6 +595,29 @@ func (b *builder) resolveCSGPath(o *sceneformat.ObjectDoc, shapeNode *scene3d.No
 		}
 	}
 	return newBezierPath3D(pathObj.Path3D, relMat)
+}
+
+// errNoFontResolver is why Build cannot load a text shape's font file without a BytesResolver.
+var errNoFontResolver = errors.New("a CSG text font file requires a ModelResolver that is also a BytesResolver")
+
+// loadCSGFont returns the font a CSG text shape names, and the bytes of its file to hash: csg.DefaultFont and no bytes when path is empty, or else the .ttf or .otf file at path read through the resolver's BytesResolver and parsed.
+func (b *builder) loadCSGFont(path string) (*sfnt.Font, []byte, error) {
+	if path == "" {
+		return csg.DefaultFont(), nil, nil
+	}
+	br, ok := b.models.(BytesResolver)
+	if !ok {
+		return nil, nil, fmt.Errorf("font %q: %w", path, errNoFontResolver)
+	}
+	data, err := br.Bytes(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("font %q: %w", path, err)
+	}
+	f, err := sfnt.Parse(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("font %q: %w", path, err)
+	}
+	return f, data, nil
 }
 
 func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {

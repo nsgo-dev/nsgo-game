@@ -28,8 +28,10 @@ import (
 	"github.com/nsgo-dev/game/pkg/tilemap"
 	"github.com/nsgo-dev/game/pkg/tooling/refs"
 	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/game/pkg/world3d/csg"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/image/font/sfnt"
 )
 
 // checkScene checks the scene file at p: that sceneformat parses and validates it, and that what it refers to exists and loads.
@@ -1149,17 +1151,51 @@ func (s *sceneCheck) objectsInCSG(objs []sceneformat.ObjectDoc, inCSGCombiner bo
 	}
 }
 
-// csgObject checks the files and Path3D references of o's CSG node. A primitive outside a combiner is valid: scenemodel.Build evaluates it on its own, as sceneformat.Validate allows.
+// csgObject checks the files, Path3D references and text of o's CSG node. A primitive outside a combiner is valid: scenemodel.Build evaluates it on its own, as sceneformat.Validate allows.
 func (s *sceneCheck) csgObject(o *sceneformat.ObjectDoc, op []string) {
 	c := o.CSG
 	if c.Shape == "mesh" && c.Mesh != "" {
 		s.model(c.Mesh, "", "", s.line(append(slices.Clip(op), "csg", "mesh")...), 0, 0, true)
+	}
+	if c.Shape == "text" {
+		s.csgText(o, op)
 	}
 	if (c.Shape == "polygon" && c.Mode == "path" || c.Shape == "tube") && c.Path != "" && s.path3DObjects != nil {
 		if !s.path3DObjects[c.Path] {
 			line, col := s.pos(append(slices.Clip(op), "csg", "path")...)
 			s.problemOnObject(s.path, line, col, o.ID, "CSG %s path %q does not name a Path3D object in this scene", c.Shape, c.Path)
 		}
+	}
+}
+
+// csgText checks that the font file a CSG text shape names exists in the project and parses as a TrueType or OpenType font, and that this font, or Go Regular when the shape names none, has a glyph for every rune of the text, which scenemodel.Build would otherwise refuse.
+func (s *sceneCheck) csgText(o *sceneformat.ObjectDoc, op []string) {
+	c := o.CSG
+	f := csg.DefaultFont()
+	if c.Font != "" {
+		p, ok := s.fileRef(s.path, s.line(append(slices.Clip(op), "csg", "font")...), s.project, c.Font, "CSG text font")
+		if !ok {
+			return
+		}
+		data, ok := s.readFile(p)
+		if !ok {
+			return
+		}
+		// A Git LFS pointer is not a broken font: its content was not fetched, and the fix names the command that fetches it.
+		if err := lfs.ContentError(data); err != nil {
+			s.problem(p, 0, "%v", err)
+			return
+		}
+		parsed, err := sfnt.Parse(data)
+		if err != nil {
+			s.problem(p, 0, "%v", err)
+			return
+		}
+		f = parsed
+	}
+	if err := csg.CheckTextRunes(f, c.Text); err != nil {
+		line, col := s.pos(append(slices.Clip(op), "csg", "text")...)
+		s.problemOnObject(s.path, line, col, o.ID, "CSG text: %v", err)
 	}
 }
 

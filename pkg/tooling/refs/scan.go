@@ -90,6 +90,7 @@ const (
 	FieldColorLUT            = "color lut"
 	FieldReflectionProbe     = "reflection probe cubemap"
 	FieldLightProbeGrid      = "light probe grid"
+	FieldCSGFont             = "csg text font"
 	FieldTilemapSource       = "tilemap source"
 	FieldTilesetFile         = "tileset file"
 	// FieldSceneTile is a scene file path referenced by a YAML tileset's scenes[*].scene entry.
@@ -1539,6 +1540,7 @@ func (p *Project) sceneRefs(f *File, doc *yaml.Node) {
 		p.ref(f, field(field(kv[1], "particles"), "effect"), FieldParticles)
 		p.ref(f, field(field(kv[1], "reflectionProbe"), "cubemap"), FieldReflectionProbe)
 		p.ref(f, field(field(kv[1], "lightProbeGrid"), "data"), FieldLightProbeGrid)
+		p.ref(f, field(field(kv[1], "csg"), "font"), FieldCSGFont)
 		p.skeletalComponentRef(f, kv[1])
 		p.soundEmitterRefs(f, kv[1])
 		p.componentFieldRefs(f, field(kv[1], "components"))
@@ -1617,6 +1619,7 @@ func (p *Project) objectRefs(f *File, objs *yaml.Node, depth int) {
 		p.ref(f, field(field(o, "particles"), "effect"), FieldParticles)
 		p.ref(f, field(field(o, "reflectionProbe"), "cubemap"), FieldReflectionProbe)
 		p.ref(f, field(field(o, "lightProbeGrid"), "data"), FieldLightProbeGrid)
+		p.ref(f, field(field(o, "csg"), "font"), FieldCSGFont)
 		p.skeletalComponentRef(f, o)
 		p.soundEmitterRefs(f, o)
 		p.componentFieldRefs(f, field(o, "components"))
@@ -1633,6 +1636,7 @@ func (p *Project) objectRefs(f *File, objs *yaml.Node, depth int) {
 			p.ref(f, field(field(kv[1], "particles"), "effect"), FieldParticles)
 			p.ref(f, field(field(kv[1], "reflectionProbe"), "cubemap"), FieldReflectionProbe)
 			p.ref(f, field(field(kv[1], "lightProbeGrid"), "data"), FieldLightProbeGrid)
+			p.ref(f, field(field(kv[1], "csg"), "font"), FieldCSGFont)
 			p.skeletalComponentRef(f, kv[1])
 			p.soundEmitterRefs(f, kv[1])
 			p.componentFieldRefs(f, field(kv[1], "components"))

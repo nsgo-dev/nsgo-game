@@ -230,6 +230,15 @@ func hashCSGForLightmap(h hash.Hash, c *CSGDoc, children []ObjectDoc) {
 			writeString(h, side)
 		}
 	}
+	// Text fields are hashed only when set, for the same reason.
+	if c.Text != "" || c.Font != "" || c.FontSize != 0 || c.Align != "" || c.LineSpacing != 0 {
+		writeTag(h, "text")
+		writeString(h, c.Text)
+		writeString(h, c.Font)
+		writeFloat32(h, c.FontSize)
+		writeString(h, c.Align)
+		writeFloat32(h, c.LineSpacing)
+	}
 	// Include CSG children of a static CSG combiner even if they omit lightmap.static.
 	if c.Shape == "" {
 		for i := range children {
