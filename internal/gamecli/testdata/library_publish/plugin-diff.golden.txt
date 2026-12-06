@@ -1,0 +1,28 @@
+--- a/index.yaml
++++ b/index.yaml
+@@ -1,5 +1,5 @@
+-# yaml-language-server: $schema=https://nsgo.games/schemas/library.v1.json
+-version: 1
++# yaml-language-server: $schema=https://nsgo.games/schemas/library.v2.json
++version: 2
+ packs:
+   - name: dungeon-tiles
+     kind: asset
+@@ -9,3 +9,17 @@
+     license: CC0-1.0
+     source: packs/dungeon-tiles
+     sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
++plugins:
++  - name: healthkit
++    module: example.com/healthkit
++    version: 1.2.0
++    engine: '>=0.4.0 <0.5.0'
++    description: Health component, ward panel and admit tool.
++    tags: [gameplay, editor]
++    license: MIT
++    authors: [Jane Doe]
++    homepage: https://github.com/example/healthkit
++    icon: https://example.com/healthkit/icon.png
++    screenshots:
++      - https://example.com/healthkit/ward.png
++    manifestSHA256: 1325fca6d8d926e37357f2cd75aa8ad825c103caed7b49e6da73781a44dad7e5

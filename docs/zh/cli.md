@@ -47,7 +47,7 @@ go tool game help
 | `generate` | 向游戏项目写入新的组件、系统、场景或预制体：它的 Go 代码和测试、场景或预制体的场景文件，以及它的注册 |
 | `mv` | 移动或重命名项目中的文件或目录，改写所有指向它的引用，并保持项目索引最新 |
 | `index` | 给每个场景文件和资源文件分配 uid，把引用指向未经工具移动的文件的新位置，并写出项目索引 |
-| `library` | 在库中查找资源、编辑器插件和模板包并安装到项目中，更新或移除它们，或打印包的摘要 |
+| `library` | 在库中查找资源、编辑器插件、模板包和 Go 插件，安装或移除包、打印包摘要、向本地索引发布包或插件，或管理发布者密钥与签名 |
 | `credits` | 写出 `release` 随发布附带的署名文件：每个资源的作者和许可证，取自它旁边的导入设置附属文件，有资源缺少署名时失败 |
 | `pixelfx` | 把 pixelfx 特效或其表演版本渲染为 PNG 精灵表和供 `sprite.LoadAtlas` 读取的 Aseprite JSON |
 | `navmesh` | 把场景的 glTF 关卡几何体为 `game.yaml` 声明的每种代理类型烘焙成导航网格，写入场景的 `navMesh` 指定的文件 |
@@ -688,12 +688,14 @@ go tool game library list tiles
 go tool game library install dungeon-tiles
 go tool game library remove dungeon-tiles
 go tool game library digest library/packs/dungeon-tiles
+go tool game library publish library/packs/my-pack -tags 2d,tiles
+go tool game library -index library publish ../healthkit -version 1.2.0 -pr
 go tool game library keygen -publisher example -out keys
 go tool game library -index library sign -key keys/example.release.key -cert keys/example.release.cert dungeon-tiles
 go tool game library -index library revoke -key keys/example.root.key example 6a3803d5f059902a
 ```
 
-列出库中与给定词匹配的包（`-kind` 只保留一种类型），并显示项目已安装的版本、条目的审核等级和签名通过校验的发布者；校验每个包的签名和发布者的撤销列表，对未签名的包给出警告，`game.yaml` 设置了 `requireSigned: true` 时则拒绝它，然后把包安装到当前目录（或 `-project`）的项目中，写入包的文件，并在 `game.yaml` 中记录它们以及它们新增的自动加载条目和编辑器插件；用新版本覆盖旧版本；移除已安装的包；为库索引打印包目录的摘要；以及供发布者使用的：生成根密钥、发布密钥及其证书（`keygen`，配合 `-publisher`、`-out`、`-root` 和 `-valid`），为本地索引中的条目签名（`sign`，配合 `-key` 和 `-cert`），以及把发布密钥或包摘要加入发布者的撤销列表（`revoke`，配合 `-key`）。`list` 和 `install` 读取本仓库中的共享库以及 `game.yaml` 在 `libraries` 下列出的库，除非 `-index` 指定只读取的那一个库；`sign` 和 `revoke` 修改 `-index` 指定的本地索引。索引和包的格式、签名与密钥管理、安装可以覆盖和不能覆盖什么，以及如何添加包，见[资源与插件库](library.md)。
+列出库中与给定词匹配的包（`-kind` 只保留一种类型），并显示项目已安装的版本、条目的审核等级和签名通过校验的发布者；校验每个包的签名和发布者的撤销列表，对未签名的包给出警告，`game.yaml` 设置了 `requireSigned: true` 时则拒绝它，然后把包安装到当前目录（或 `-project`）的项目中，写入包的文件，并在 `game.yaml` 中记录它们以及它们新增的自动加载条目和编辑器插件；用新版本覆盖旧版本；移除已安装的包；为库索引打印包目录的摘要；校验包或 Go 插件模块目录、计算摘要、确定性地把新增或更新条目写入本地索引、打印统一差异，并可选通过 `gh` 打开拉取请求（`publish`，配合 `-version`、`-source`、`-tags`、`-authors`、`-homepage`、`-icon`、`-screenshots` 和 `-pr`）；以及供发布者使用的：生成根密钥、发布密钥及其证书（`keygen`，配合 `-publisher`、`-out`、`-root` 和 `-valid`），为本地索引中的条目签名（`sign`，配合 `-key` 和 `-cert`），以及把发布密钥或包摘要加入发布者的撤销列表（`revoke`，配合 `-key`）。`list` 和 `install` 读取本仓库中的共享库以及 `game.yaml` 在 `libraries` 下列出的库，除非 `-index` 指定只读取的那一个库；`publish`、`sign` 和 `revoke` 修改 `-index` 指定的本地索引（`publish` 在存在 `library/index.yaml` 时默认更新它）。索引和包的格式、发布、签名与密钥管理、安装可以覆盖和不能覆盖什么，以及如何添加包，见[资源与插件库](library.md)。
 
 ### credits
 

@@ -52,6 +52,10 @@ func newTestApp(t *testing.T) (*app, *bytes.Buffer, *bytes.Buffer) {
 			t.Errorf("%s %v (env %v) ran", bin, args, env)
 			return nil
 		},
+		runTool: func(dir, bin string, args []string, _, _ io.Writer) error {
+			t.Errorf("%s %v ran in %s", bin, args, dir)
+			return nil
+		},
 		recentProjectsPath: filepath.Join(t.TempDir(), "recent-projects.yaml"),
 		layoutPath:         filepath.Join(t.TempDir(), "layout.yaml"),
 	}, &stdout, &stderr

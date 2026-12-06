@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/library.v2.json
+version: 2
+packs:
+  - name: arcane-props
+    kind: asset
+    packVersion: 1.1.0
+    description: Arcane runes, braziers and altars.
+    tags: [2d, props]
+    license: CC0-1.0
+    authors: [Jane Doe]
+    homepage: https://example.com/arcane-props
+    icon: https://example.com/arcane-props/icon.png
+    screenshots:
+      - https://example.com/arcane-props/room.png
+    source: packs/arcane-props
+    sha256: 11f7a07a15a414f5195b12891ffea3668e978d189eb050e1f6dfa030ec0da8d7
+  - name: dungeon-tiles
+    kind: asset
+    packVersion: 1.0.0
+    description: Stone tiles.
+    tags: [2d, tiles]
+    license: CC0-1.0
+    source: packs/dungeon-tiles
+    sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08

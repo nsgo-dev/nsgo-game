@@ -77,3 +77,35 @@ packs:
 	// autoload coin packs/coins/coin.png
 	// record coins asset 1.0.0 packs/coins [coin.png pack.yaml]
 }
+
+// PublishPlugin validates a Go plugin module's plugin.yaml and go.mod, hashes plugin.yaml, and writes a version 2 index entry deterministically.
+func ExamplePublishPlugin() {
+	pluginFiles := fstest.MapFS{
+		"plugin.yaml": {Data: []byte(`manifestVersion: 1
+name: healthkit
+module: example.com/healthkit
+description: Health component and ward panel.
+license: MIT
+authors: [Jane Doe]
+repository: https://github.com/example/healthkit
+engine: ">=0.4.0 <0.5.0"
+api: 1
+entries:
+  runtime: example.com/healthkit/healthkit
+`)},
+		"go.mod":                 {Data: []byte("module example.com/healthkit\n\ngo 1.27.4\n")},
+		"healthkit/healthkit.go": {Data: []byte("package healthkit\n")},
+	}
+	tags := []string{"gameplay"}
+	res, err := library.PublishPlugin(nil, pluginFiles, ".", library.PublishPluginOptions{
+		Version: "1.2.0",
+		Tags:    &tags,
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(res.Kind, res.Name, res.Version, "index-v", res.Index.Version)
+	// Output:
+	// plugin healthkit 1.2.0 index-v 2
+}

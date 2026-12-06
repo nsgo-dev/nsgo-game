@@ -515,24 +515,32 @@ go tool game index [flags] [dir]
 
 ## game library
 
-Find asset, editor plugin and template packs and Go plugins in a library, install packs into a project, remove them, print a pack's digest for the library's index, or make publisher keys, sign entries and revoke releases.
+Find asset, editor plugin and template packs and Go plugins in a library, install packs into a project, remove them, print a pack's digest or publish a pack or Go plugin to a local index, or make publisher keys, sign entries and revoke releases.
 
 ```sh
-go tool game library [flags] list [words] | install <pack>... | remove <pack>... | digest <pack-dir> | keygen -publisher <id> | sign -key <file> -cert <file> <pack>... | revoke -key <file> <publisher> <key-id-or-digest>...
+go tool game library [flags] list [words] | install <pack>... | remove <pack>... | digest <pack-dir> | publish <dir> | keygen -publisher <id> | sign -key <file> -cert <file> <pack>... | revoke -key <file> <publisher> <key-id-or-digest>...
 ```
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
+| `-authors string` |  | publish: comma-separated authors for the entry (overrides plugin.yaml authors) |
 | `-cert string` |  | sign: the release key's certificate file |
 | `-dir string` |  | install the pack into this directory of the project instead of the one it is installed in or its manifest names (one pack at a time) |
-| `-index string` |  | read only this library's index, an https URL, an index file or a directory holding index.yaml, instead of the shared library and the ones the project's game.yaml lists under libraries; sign and revoke: the local index file or directory to change |
+| `-homepage string` |  | publish: http or https homepage URL for the entry (overrides plugin.yaml repository) |
+| `-icon string` |  | publish: https icon image URL for the entry |
+| `-index string` |  | read only this library's index, an https URL, an index file or a directory holding index.yaml, instead of the shared library and the ones the project's game.yaml lists under libraries; publish, sign and revoke: the local index file or directory to change (publish defaults to library/index.yaml when present) |
 | `-key string` |  | sign: the release key file; revoke: the root key file |
 | `-kind string` |  | list only packs of this kind, without Go plugins: asset, plugin, template |
 | `-out string` | `.` | keygen: the directory to write the key files to |
+| `-pr` |  | publish: commit the index change on a branch, push it and open a pull request with gh |
 | `-project string` | `.` | the project directory holding game.yaml, which install and remove change and list marks installed packs from |
 | `-publisher string` |  | keygen: the publisher's ID, which the index lists under publishers and names the key files |
 | `-root string` |  | keygen: certify a new release key with this existing root key file instead of making a new root |
+| `-screenshots string` |  | publish: comma-separated https screenshot image URLs for the entry |
+| `-source string` |  | publish (packs): the pack's source path or https URL in the index (defaults to the pack's path relative to the index directory) |
+| `-tags string` |  | publish: comma-separated lower-case search tags for the entry |
 | `-valid duration` | `17520h0m0s` | keygen: how long the release key may sign entries, from now |
+| `-version string` |  | publish (plugins): the module version to list, such as 1.2.0 (defaults to a v\<semver> git tag at HEAD) |
 
 ## game credits
 

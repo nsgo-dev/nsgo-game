@@ -536,7 +536,7 @@ autoload:
 
 | 文件 | 版本 | 读写函数 | 字段 |
 | --- | --- | --- | --- |
-| 包库根目录的 `index.yaml` | `version: 1` 或 `2` | `library.ParseIndex`、`library.EncodeIndex` | [资源与插件库](library.md)；Schema `https://nsgo.games/schemas/library.v1.json` 与 `https://nsgo.games/schemas/library.v2.json` |
+| 包库根目录的 `index.yaml` | `version: 1` 或 `2` | `library.ParseIndex`、`library.EncodeIndex`、`library.PublishPack`、`library.PublishPlugin`（`game library publish`） | [资源与插件库](library.md)；Schema `https://nsgo.games/schemas/library.v1.json` 与 `https://nsgo.games/schemas/library.v2.json` |
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/library.v2.json

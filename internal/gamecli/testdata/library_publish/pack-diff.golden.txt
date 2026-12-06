@@ -1,0 +1,17 @@
+--- a/index.yaml
++++ b/index.yaml
+@@ -1,6 +1,14 @@
+ # yaml-language-server: $schema=https://nsgo.games/schemas/library.v1.json
+ version: 1
+ packs:
++  - name: arcane-props
++    kind: asset
++    packVersion: 1.0.0
++    description: Arcane runes and braziers.
++    tags: [2d, props]
++    license: CC0-1.0
++    source: packs/arcane-props
++    sha256: 6f2ba43faf2471b0239c555049775813ed421699ebc2b4689ddd690686f301df
+   - name: dungeon-tiles
+     kind: asset
+     packVersion: 1.0.0

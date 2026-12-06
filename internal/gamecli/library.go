@@ -19,14 +19,34 @@ import (
 )
 
 // libraryVerbs are what follows game library's flags.
-var libraryVerbs = []string{"list", "install", "remove", "digest", "keygen", "sign", "revoke"}
+var libraryVerbs = []string{"list", "install", "remove", "digest", "publish", "keygen", "sign", "revoke"}
 
 // libraryCommand finds packs in a library and installs them into a project, or removes them.
 var libraryCommand = &command{
 	name:    "library",
-	args:    "list [words] | install <pack>... | remove <pack>... | digest <pack-dir> | keygen -publisher <id> | sign -key <file> -cert <file> <pack>... | revoke -key <file> <publisher> <key-id-or-digest>...",
-	summary: "Find asset, editor plugin and template packs and Go plugins in a library, install packs into a project, remove them, print a pack's digest for the library's index, or make publisher keys, sign entries and revoke releases",
+	args:    "list [words] | install <pack>... | remove <pack>... | digest <pack-dir> | publish <dir> | keygen -publisher <id> | sign -key <file> -cert <file> <pack>... | revoke -key <file> <publisher> <key-id-or-digest>...",
+	summary: "Find asset, editor plugin and template packs and Go plugins in a library, install packs into a project, remove them, print a pack's digest or publish a pack or Go plugin to a local index, or make publisher keys, sign entries and revoke releases",
 	define:  defineLibrary,
+	prepareArgs: hoistFlags(map[string]bool{
+		"index":       true,
+		"project":     true,
+		"kind":        true,
+		"dir":         true,
+		"publisher":   true,
+		"out":         true,
+		"root":        true,
+		"valid":       true,
+		"key":         true,
+		"cert":        true,
+		"version":     true,
+		"source":      true,
+		"tags":        true,
+		"authors":     true,
+		"homepage":    true,
+		"icon":        true,
+		"screenshots": true,
+		"pr":          false,
+	}),
 	complete: map[string]completion{
 		"index":   filePaths,
 		"project": filePaths,
@@ -35,13 +55,14 @@ var libraryCommand = &command{
 		"root":    filePaths,
 		"key":     filePaths,
 		"cert":    filePaths,
+		"source":  filePaths,
 		"kind":    oneOf(project.PackKinds...),
 		"":        oneOf(libraryVerbs...),
 	},
 }
 
 func defineLibrary(a *app, fs *flag.FlagSet) func() error {
-	index := fs.String("index", "", "read only this library's index, an https URL, an index file or a directory holding index.yaml, instead of the shared library and the ones the project's game.yaml lists under libraries; sign and revoke: the local index file or directory to change")
+	index := fs.String("index", "", "read only this library's index, an https URL, an index file or a directory holding index.yaml, instead of the shared library and the ones the project's game.yaml lists under libraries; publish, sign and revoke: the local index file or directory to change (publish defaults to library/index.yaml when present)")
 	dir := fs.String("project", ".", "the project directory holding game.yaml, which install and remove change and list marks installed packs from")
 	kind := fs.String("kind", "", "list only packs of this kind, without Go plugins: "+strings.Join(project.PackKinds, ", "))
 	into := fs.String("dir", "", "install the pack into this directory of the project instead of the one it is installed in or its manifest names (one pack at a time)")
@@ -51,6 +72,14 @@ func defineLibrary(a *app, fs *flag.FlagSet) func() error {
 	valid := fs.Duration("valid", 2*365*24*time.Hour, "keygen: how long the release key may sign entries, from now")
 	key := fs.String("key", "", "sign: the release key file; revoke: the root key file")
 	cert := fs.String("cert", "", "sign: the release key's certificate file")
+	version := fs.String("version", "", "publish (plugins): the module version to list, such as 1.2.0 (defaults to a v<semver> git tag at HEAD)")
+	source := fs.String("source", "", "publish (packs): the pack's source path or https URL in the index (defaults to the pack's path relative to the index directory)")
+	tags := fs.String("tags", "", "publish: comma-separated lower-case search tags for the entry")
+	authors := fs.String("authors", "", "publish: comma-separated authors for the entry (overrides plugin.yaml authors)")
+	homepage := fs.String("homepage", "", "publish: http or https homepage URL for the entry (overrides plugin.yaml repository)")
+	icon := fs.String("icon", "", "publish: https icon image URL for the entry")
+	screenshots := fs.String("screenshots", "", "publish: comma-separated https screenshot image URLs for the entry")
+	openPR := fs.Bool("pr", false, "publish: commit the index change on a branch, push it and open a pull request with gh")
 
 	return func() error {
 		if fs.NArg() == 0 {
@@ -59,9 +88,14 @@ func defineLibrary(a *app, fs *flag.FlagSet) func() error {
 		// Flags may also follow the verb, as in game library keygen -publisher example.
 		verb := fs.Arg(0)
 		if err := fs.Parse(fs.Args()[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return err
+			}
 			return usagef("%v", err)
 		}
 		args := fs.Args()
+		setFlags := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 		if *kind != "" && verb != "list" {
 			return usagef("-kind is for list")
 		}
@@ -79,6 +113,14 @@ func defineLibrary(a *app, fs *flag.FlagSet) func() error {
 			{"valid", *valid != 2*365*24*time.Hour, []string{"keygen"}},
 			{"key", *key != "", []string{"sign", "revoke"}},
 			{"cert", *cert != "", []string{"sign"}},
+			{"version", setFlags["version"], []string{"publish"}},
+			{"source", setFlags["source"], []string{"publish"}},
+			{"tags", setFlags["tags"], []string{"publish"}},
+			{"authors", setFlags["authors"], []string{"publish"}},
+			{"homepage", setFlags["homepage"], []string{"publish"}},
+			{"icon", setFlags["icon"], []string{"publish"}},
+			{"screenshots", setFlags["screenshots"], []string{"publish"}},
+			{"pr", setFlags["pr"], []string{"publish"}},
 		} {
 			if f.set && !slices.Contains(f.verb, verb) {
 				return usagef("-%s is for %s", f.name, strings.Join(f.verb, " and "))
@@ -121,6 +163,29 @@ func defineLibrary(a *app, fs *flag.FlagSet) func() error {
 			}
 			fmt.Fprintln(a.stdout, p.Digest())
 			return nil
+		case "publish":
+			if len(args) != 1 {
+				return usagef("publish takes one pack or plugin directory")
+			}
+			return libraryPublish(a, libraryPublishOptions{
+				index:          *index,
+				targetDir:      args[0],
+				version:        *version,
+				versionSet:     setFlags["version"],
+				source:         *source,
+				sourceSet:      setFlags["source"],
+				tags:           *tags,
+				tagsSet:        setFlags["tags"],
+				authors:        *authors,
+				authorsSet:     setFlags["authors"],
+				homepage:       *homepage,
+				homepageSet:    setFlags["homepage"],
+				icon:           *icon,
+				iconSet:        setFlags["icon"],
+				screenshots:    *screenshots,
+				screenshotsSet: setFlags["screenshots"],
+				openPR:         *openPR,
+			})
 		case "keygen":
 			if len(args) != 0 {
 				return usagef("keygen takes no arguments; name the publisher with -publisher")

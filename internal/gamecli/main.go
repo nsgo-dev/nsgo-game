@@ -36,6 +36,8 @@ type app struct {
 	goRunEnv func(dir string, env []string, args []string, stdout, stderr io.Writer) error
 	// execCmd runs an executable binary with extra KEY=VALUE env entries, for `game mod run <game-binary> <mod-dir>`.
 	execCmd func(bin string, args []string, env []string, stdout, stderr io.Writer) error
+	// runTool runs a tool executable (such as git or gh) in dir, for `game library publish`.
+	runTool func(dir, bin string, args []string, stdout, stderr io.Writer) error
 	// recentProjectsPath overrides the per-user recent projects YAML file path used by `game editor` (tests set it inside t.TempDir()).
 	recentProjectsPath string
 	// layoutPath overrides the per-user editor dock layout YAML file path used by `game editor` (tests set it inside t.TempDir()).
@@ -99,6 +101,7 @@ func Run(args []string) int {
 		goRun:         runGoIn,
 		goRunEnv:      runGoInEnv,
 		execCmd:       runExecCmd,
+		runTool:       runToolIn,
 		sharedLibrary: library.DefaultIndex,
 		readBuildInfo: debug.ReadBuildInfo,
 	})

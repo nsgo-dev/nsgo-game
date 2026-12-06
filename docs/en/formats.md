@@ -536,7 +536,7 @@ autoload:
 
 | Files | Version | Read and written by | Fields |
 | --- | --- | --- | --- |
-| `index.yaml` at the root of a pack library | `version: 1` or `2` | `library.ParseIndex`, `library.EncodeIndex` | [Asset and Plugin Library](library.md); schemas `https://nsgo.games/schemas/library.v1.json` and `https://nsgo.games/schemas/library.v2.json` |
+| `index.yaml` at the root of a pack library | `version: 1` or `2` | `library.ParseIndex`, `library.EncodeIndex`, `library.PublishPack`, `library.PublishPlugin` (`game library publish`) | [Asset and Plugin Library](library.md); schemas `https://nsgo.games/schemas/library.v1.json` and `https://nsgo.games/schemas/library.v2.json` |
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/library.v2.json

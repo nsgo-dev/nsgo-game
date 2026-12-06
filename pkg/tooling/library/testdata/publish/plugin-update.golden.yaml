@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/library.v2.json
+version: 2
+packs:
+  - name: dungeon-tiles
+    kind: asset
+    packVersion: 1.0.0
+    description: Stone tiles.
+    tags: [2d, tiles]
+    license: CC0-1.0
+    source: packs/dungeon-tiles
+    sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+plugins:
+  - name: healthkit
+    module: example.com/healthkit
+    version: 1.3.0
+    engine: '>=0.4.0 <0.5.0'
+    description: Health component, ward panel, admit tool and triage overlay.
+    tags: [gameplay, editor]
+    license: MIT
+    authors: [Jane Doe]
+    homepage: https://github.com/example/healthkit
+    icon: https://example.com/healthkit/icon.png
+    screenshots:
+      - https://example.com/healthkit/ward.png
+    manifestSHA256: b3382a9ed215087a0e1382f7091f4890a011c9f8cf1f0a031f8efa200af9f066

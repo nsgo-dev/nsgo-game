@@ -247,14 +247,29 @@ autoload:
 
 包的摘要是对其文件（包括 `pack.yaml`）按字节顺序排列后 `sha256sum` 输出的清单再取 SHA-256：每个文件一行，依次是小写十六进制的 SHA-256、两个空格和路径。`go tool game library digest <包目录>` 会打印它。
 
-## 向共享库添加包
+## 发布包或插件
+
+`go tool game library publish <目录>` 校验包目录（依据 `pack.yaml`）或 Go 插件模块目录（依据 `plugin.yaml`、`go.mod` 及其入口包目录），计算摘要（包为 `sha256`，插件为 `manifestSHA256`），确定性地把新增或更新的条目写入本地索引，并打印统一差异（unified diff）：
+
+```sh
+go tool game library publish library/packs/my-pack -tags 2d,tiles
+go tool game library -index ../studio-lib publish ./my-plugin -version 1.2.0 -tags gameplay,editor
+go tool game library publish ./my-plugin -version 1.2.0 -pr
+```
+
+- **目标索引**：`-index` 指定要更新的本地索引文件或目录。省略 `-index` 时，如果当前目录下存在 `library/index.yaml`，`publish` 会更新它。
+- **包**：当 `<目录>` 位于索引目录内时，`source` 默认为它相对索引目录的路径；外部包 URL 或其他路径通过 `-source` 指定。版本 1 索引在未使用版本 2 字段（`-authors`、`-homepage`、`-icon`、`-screenshots`）时保持为版本 1。更新已有包会保留未传入的可选元数据，仅修改展示元数据时保留原有签名，而在类型、版本或摘要变化时清除失效签名（并提示重新签名）。
+- **插件**：`version` 来自 `-version`（会去掉前导 `v`），省略时从 `<目录>` 中指向 `HEAD` 的最高 `v<semver>` Git 标签读取。`plugin.yaml` 必须设置 `description` 和 `license`；未通过 `-authors` 或 `-homepage` 覆盖时，`authors` 和 `homepage` 默认取自 `plugin.yaml` 的 `authors` 和 `repository`。发布插件会把版本 1 索引升级到版本 2。
+- **创建拉取请求（`-pr`）**：在 `main`/`master` 上时新建分支 `library/publish-<kind>-<name>-<version>`（其他情况沿用当前分支），提交更新后的索引（若包目录位于索引仓库内则一并暂存提交），推送到 `origin`，并用 `gh` 打开拉取请求。存在未提交的暂存改动或索引无变化时会拒绝执行。
+
+向共享库添加包：
 
 1. 在 `library/packs/<name>` 下添加包的目录，包括 `pack.yaml` 和文件。每个文件都必须是你有权按清单所写许可证共享的。
-2. 在仓库根目录运行 `go run ./cmd/game library digest library/packs/<name>`，并在 `library/index.yaml` 中添加带有该 `sha256` 的条目。
+2. 在仓库根目录运行 `go run ./cmd/game library publish library/packs/<name>`（可附加 `-tags` 等元数据参数，以及 `-pr` 通过 `gh` 创建拉取请求）。
 3. 提交拉取请求。库的测试会获取索引中的每个包，因此摘要或清单与条目不一致会让 CI 失败。
 
 团队也可以在任何能通过 https 提供文件的地方，或在自己仓库的某个目录中维护自己的库，并在 `game.yaml` 的 `libraries` 中列出它，或用 `-index` 指向它。纯 http 只接受回环地址（如本地测试服务器），索引和包的 `source` 都是如此，每个文件限制为 64 MiB。服务器 30 秒内连不上或 1 分钟内没有响应，或某个文件 10 分钟内没有下载完，都会放弃。
 
 ## 在 Go 中使用
 
-`library.Open(ctx, location)` 读取索引，`Library.Fetch(ctx, name)` 获取并校验包；`Index.Search(kind, query)` 查找包，`Index.SearchPlugins(query)` 查找插件，`Index.Find` 和 `Index.FindPlugin` 按名称查找一项。`library.Install(projectDir, pack, dir)` 和 `library.Remove(projectDir, name)` 修改项目目录。`PlanInstall` 和 `PlanRemove` 根据 `fs.FS` 和 `project.File` 计算同样的改动而不写入，`Change.Apply` 负责写入。`Library.Verify(name, state, requireSigned)` 依据 `TrustState` 校验条目的签名和撤销情况，`Library.VerifyInProject` 对项目目录做同样的校验，从其 `game.yaml` 读取 `requireSigned` 并维护其 `.game/library-trust.yaml`；`GenerateKey`、`Certify`、`SignEntry` 和 `Revoke` 生成 `keygen`、`sign` 和 `revoke` 命令写出的内容。
+`library.Open(ctx, location)` 读取索引，`Library.Fetch(ctx, name)` 获取并校验包；`Index.Search(kind, query)` 查找包，`Index.SearchPlugins(query)` 查找插件，`Index.Find` 和 `Index.FindPlugin` 按名称查找一项。`BuildPackEntry` 和 `BuildPluginEntry` 校验 `fs.FS` 中的包或插件模块并构建条目，`PublishPack` 和 `PublishPlugin` 在 `Index` 副本中确定性地插入或更新该条目并编码输出。`library.Install(projectDir, pack, dir)` 和 `library.Remove(projectDir, name)` 修改项目目录。`PlanInstall` 和 `PlanRemove` 根据 `fs.FS` 和 `project.File` 计算同样的改动而不写入，`Change.Apply` 负责写入。`Library.Verify(name, state, requireSigned)` 依据 `TrustState` 校验条目的签名和撤销情况，`Library.VerifyInProject` 对项目目录做同样的校验，从其 `game.yaml` 读取 `requireSigned` 并维护其 `.game/library-trust.yaml`；`GenerateKey`、`Certify`、`SignEntry` 和 `Revoke` 生成 `keygen`、`sign` 和 `revoke` 命令写出的内容。

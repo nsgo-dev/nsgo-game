@@ -38,6 +38,6 @@ An argument whose part before `@` has no `.` and no `/` is a plugin name. A modu
 
 - **Benefits**: studios list their indexes once in `game.yaml`; a plugin found in a library is added by its name with its manifest pinned to what the library reviewed.
 - **Costs**: `game library list` and `install` without `-index` now fetch every listed library, and a project that lists an unreachable one cannot use the command without `-index`.
-- **Remaining work on #1286**: `game library publish` for packs and plugins, with `-pr` and golden-file tests. The editor's `-library` panel still reads one index.
-- **Related**: `.agents/notes/implemented/feature/2026-12-03-library-index-v2-plugins-1286.md` (the index format).
+- **Follow-up outside #1286**: the editor's `-library` panel still reads one index.
+- **Related**: [index v2 format](2026-12-03-library-index-v2-plugins-1286.md) and [library publish](2026-12-06-library-publish-1286.md).
 - **Verification**: `go tool nsgo test ./pkg/project ./pkg/tooling/library ./internal/gamecli`, `go run ./tools/gameschema -check`, and `bun run verify-notes`.

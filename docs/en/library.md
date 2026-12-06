@@ -247,14 +247,29 @@ autoload:
 
 A pack's digest is the SHA-256 of the listing `sha256sum` prints for its files, `pack.yaml` included, named in byte order: one line per file of its SHA-256 in lower-case hexadecimal, two spaces and its path. `go tool game library digest <pack-dir>` prints it.
 
-## Adding a pack to the shared library
+## Publishing a pack or plugin
+
+`go tool game library publish <dir>` validates a pack directory (via `pack.yaml`) or a Go plugin module directory (via `plugin.yaml`, `go.mod` and its entry package directories), computes its digest (`sha256` for a pack, `manifestSHA256` for a plugin), writes the new or updated entry to a local index deterministically, and prints the unified diff:
+
+```sh
+go tool game library publish library/packs/my-pack -tags 2d,tiles
+go tool game library -index ../studio-lib publish ./my-plugin -version 1.2.0 -tags gameplay,editor
+go tool game library publish ./my-plugin -version 1.2.0 -pr
+```
+
+- **Target index**: `-index` names the local index file or directory to update. When `-index` is omitted, `publish` updates `library/index.yaml` in the current directory if it exists.
+- **Packs**: `source` defaults to `<dir>`'s path relative to the index directory when `<dir>` lies inside it; pass `-source` for an external pack URL or another path. A version 1 index stays version 1 unless the entry uses version 2 fields (`-authors`, `-homepage`, `-icon`, `-screenshots`). Updating an existing pack preserves optional metadata you did not pass, keeps its signature if only display metadata changed, and clears a stale signature (with a note) when its kind, version or digest changed.
+- **Plugins**: `version` comes from `-version` (a leading `v` is stripped) or, when omitted, from the highest `v<semver>` git tag pointing at `HEAD` in `<dir>`. `description` and `license` must be set in `plugin.yaml`; `authors` and `homepage` default to `plugin.yaml`'s `authors` and `repository` unless overridden with `-authors` or `-homepage`. Publishing a plugin raises a version 1 index to version 2.
+- **Opening a pull request (`-pr`)**: commits the updated index (and the pack directory if it lives inside the index's repository) on a new `library/publish-<kind>-<name>-<version>` branch when on `main`/`master` or the current branch otherwise, pushes it to `origin`, and opens a pull request with `gh`. Existing staged changes or an unchanged index are refused.
+
+To add a pack to the shared library:
 
 1. Add the pack's directory under `library/packs/<name>` with its `pack.yaml` and files. Every file must be yours to share under the license the manifest names.
-2. From the repository root, run `go run ./cmd/game library digest library/packs/<name>` and add an entry with that `sha256` to `library/index.yaml`.
+2. From the repository root, run `go run ./cmd/game library publish library/packs/<name>` (add `-tags` and optional metadata flags, and `-pr` to open the pull request with `gh`).
 3. Open a pull request. The library's tests fetch every pack of the index, so a digest or a manifest that does not match its entry fails CI.
 
 A team can keep a library of its own anywhere it can serve files over https, or in a directory of its repository, and list it under `libraries` in `game.yaml` or point `-index` at it. Plain http is accepted only for a loopback host, such as a local test server, for the index and for a pack's `source` alike, and every file is limited to 64 MiB. A server that does not connect within 30 seconds or answer within a minute, or a file that takes longer than 10 minutes, is given up on.
 
 ## In Go
 
-`library.Open(ctx, location)` reads an index and `Library.Fetch(ctx, name)` fetches and checks a pack; `Index.Search(kind, query)` finds packs and `Index.SearchPlugins(query)` plugins, and `Index.Find` and `Index.FindPlugin` look one up by name. `library.Install(projectDir, pack, dir)` and `library.Remove(projectDir, name)` change a project directory. `PlanInstall` and `PlanRemove` work out the same change without writing, from an `fs.FS` and a `project.File`, and `Change.Apply` writes it. `Library.Verify(name, state, requireSigned)` checks an entry's signature and revocations against a `TrustState`, and `Library.VerifyInProject` does so for a project directory, reading `requireSigned` from its `game.yaml` and keeping its `.game/library-trust.yaml`; `GenerateKey`, `Certify`, `SignEntry` and `Revoke` make what the `keygen`, `sign` and `revoke` verbs write.
+`library.Open(ctx, location)` reads an index and `Library.Fetch(ctx, name)` fetches and checks a pack; `Index.Search(kind, query)` finds packs and `Index.SearchPlugins(query)` plugins, and `Index.Find` and `Index.FindPlugin` look one up by name. `BuildPackEntry` and `BuildPluginEntry` validate a pack or plugin module in an `fs.FS` and build an entry, and `PublishPack` and `PublishPlugin` insert or update it deterministically in a copy of an `Index` and encode the result. `library.Install(projectDir, pack, dir)` and `library.Remove(projectDir, name)` change a project directory. `PlanInstall` and `PlanRemove` work out the same change without writing, from an `fs.FS` and a `project.File`, and `Change.Apply` writes it. `Library.Verify(name, state, requireSigned)` checks an entry's signature and revocations against a `TrustState`, and `Library.VerifyInProject` does so for a project directory, reading `requireSigned` from its `game.yaml` and keeping its `.game/library-trust.yaml`; `GenerateKey`, `Certify`, `SignEntry` and `Revoke` make what the `keygen`, `sign` and `revoke` verbs write.

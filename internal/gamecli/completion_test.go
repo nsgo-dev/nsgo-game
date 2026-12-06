@@ -143,7 +143,7 @@ var gameCompletionCases = []completionCase{
 	{"game generate scene ", []string{"component", "editor", "prefab", "scene", "screen", "system"}},
 	{"game generate -in ", []string{"a.png", "scene.yaml", "sub/"}},
 	{"game generate -main s", []string{"scene", "screen", "system"}},
-	{"game library ", []string{"digest", "install", "keygen", "list", "remove", "revoke", "sign"}},
+	{"game library ", []string{"digest", "install", "keygen", "list", "publish", "remove", "revoke", "sign"}},
 	{"game library -kind ", []string{"asset", "plugin", "template"}},
 	{"game library -project ", []string{"a.png", "scene.yaml", "sub/"}},
 	{"game pixelfx explosions/sm", []string{"explosions/small-explosion", "explosions/smoke-bomb"}},
