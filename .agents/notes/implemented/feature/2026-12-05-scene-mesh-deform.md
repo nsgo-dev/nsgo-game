@@ -14,6 +14,10 @@ A scene object could draw a primitive, a CSG tree or a glTF mesh, but nothing co
 
 Validation is split in two. `validateDeform` checks values and the version on documents and override probes alike. `validateDeformSource` runs only on objects in the document, where children are visible: it allows `mesh`, a CSG root (combiner or standalone primitive) and `model` with `modelMesh`, and refuses `gridMap`, `terrain`, `modelNode`, a whole model and a CSG operand of a combiner. An override cannot see the object it changes, so `Resolve`'s final validation applies the source rule to the merged scene.
 
+`LightmapSceneHash` hashes a static object's deform list in order (kind, axis, angle, factor, limits, slices) behind a `deform` tag written only when the list is non-empty, so changing a deform marks a baked lightmap sidecar stale while the digest of every scene without deforms stays as it was.
+
+With `array` on the same object, each copy is built in its own local space and `deformObject` measures the bounds over all copies' parts, which share that local frame, so every copy is deformed the same way rather than the array bending as one shape.
+
 Merging treats the list as one value: one side's change wins, and different changes on both sides are a field conflict, like `mergeStringSlice`. Clones and override application copy the list and each `Limits` pointer.
 
 ## Alternatives considered
@@ -28,6 +32,6 @@ Merging treats the list as one value: one side's change wins, and different chan
 - Deformed objects do not share geometry: ten objects with the same deform on `mesh: box` upload ten meshes. Sharing identical deforms would need a key over the deform list and is left out until it matters.
 - Slicing multiplies triangles (up to 256 bands), also on coarse LOD levels and the CSG collider.
 - `deform` on `modelNode`, whole models, grid maps, terrains and CSG operands, lattice deforms and animated deforms remain follow-ups; validation refuses them instead of ignoring them.
-- Tests: value and source validation with field paths, YAML round trip, override and clone isolation, merge conflicts, twist, bend, taper and limits geometry, slicing attribute interpolation, LOD and node bounds, shared-geometry isolation, picking and occluders, and the `deform.png` golden render.
+- Tests: value and source validation with field paths, YAML round trip, override and clone isolation, merge conflicts, lightmap hash coverage, twist, bend, taper and limits geometry, slicing attribute interpolation, LOD and node bounds, shared-geometry isolation, picking and occluders, and the `deform.png` golden render.
 
 Related: [CSG scene format](../architecture/2026-11-29-csg-scene-format-1394.md).

@@ -105,3 +105,43 @@ layers:
 		t.Fatal("changing a morph weight on a static model did not change the hash")
 	}
 }
+
+func TestLightmapSceneHashCoversDeform(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: column
+        mesh: box
+        lightmap:
+          static: true
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	plain := sceneformat.LightmapSceneHash(doc)
+
+	twisted := doc.Clone()
+	twisted.Layers[0].Objects[0].Deform = []sceneformat.DeformDoc{{Kind: "twist", Angle: 90}}
+	h := sceneformat.LightmapSceneHash(twisted)
+	if h == plain {
+		t.Fatal("adding a deform to a static mesh did not change the hash")
+	}
+	if got := sceneformat.LightmapSceneHash(twisted.Clone()); got != h {
+		t.Fatalf("hash with a deform not deterministic: %q vs %q", got, h)
+	}
+	for name, edit := range map[string]func(*sceneformat.DeformDoc){
+		"kind":   func(d *sceneformat.DeformDoc) { d.Kind = "bend" },
+		"axis":   func(d *sceneformat.DeformDoc) { d.Axis = "x" },
+		"angle":  func(d *sceneformat.DeformDoc) { d.Angle = 45 },
+		"factor": func(d *sceneformat.DeformDoc) { d.Factor = -0.5 },
+		"limits": func(d *sceneformat.DeformDoc) { d.Limits = &[2]float32{0, 0.5} },
+		"slices": func(d *sceneformat.DeformDoc) { d.Slices = 4 },
+	} {
+		changed := twisted.Clone()
+		edit(&changed.Layers[0].Objects[0].Deform[0])
+		if got := sceneformat.LightmapSceneHash(changed); got == h {
+			t.Errorf("changing the deform's %s did not change the hash", name)
+		}
+	}
+}

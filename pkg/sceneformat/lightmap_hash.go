@@ -126,6 +126,25 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 				}
 			}
 			hashCSGForLightmap(h, o.CSG, o.Children)
+			// Deforms reshape the built mesh, so they are hashed in order; only objects that set them write the tag, so the digest of every other scene stays as it was.
+			if len(o.Deform) > 0 {
+				writeTag(h, "deform")
+				writeInt(h, len(o.Deform))
+				for _, d := range o.Deform {
+					writeString(h, d.Kind)
+					writeString(h, d.Axis)
+					writeFloat32(h, d.Angle)
+					writeFloat32(h, d.Factor)
+					if d.Limits != nil {
+						writeTag(h, "limits")
+						writeFloat32(h, d.Limits[0])
+						writeFloat32(h, d.Limits[1])
+					} else {
+						writeTag(h, "limits:nil")
+					}
+					writeInt(h, d.Slices)
+				}
+			}
 		}
 		if o.Light != nil {
 			l := o.Light
