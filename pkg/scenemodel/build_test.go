@@ -354,3 +354,21 @@ func TestMaterialFromFile(t *testing.T) {
 		t.Fatalf("empty material file = %+v, want opaque white, fully rough", m)
 	}
 }
+
+func TestBuildExposesModelDocumentAndNodes(t *testing.T) {
+	doc := &gltf.Document{Scene: 0, Scenes: []gltf.Scene{{Roots: []int{0}}}, Nodes: []gltf.Node{{Name: "root", Parent: -1, Mesh: -1, Scale: math3d.Vec3{X: 1, Y: 1, Z: 1}}}}
+	resolver := testModelResolver{doc: doc}
+	scene := &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "hero", Model: "hero.gltf"}}}}}
+	built, err := scenemodel.Build(scene, scene3d.NewNode("world"), resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	m := built.Models["hero"]
+	if m == nil || m.Doc != doc || len(m.Nodes) != 1 || m.Nodes[0] == nil || m.Nodes[0].Name != "root" {
+		t.Fatalf("model mapping = %+v", m)
+	}
+}
+
+type testModelResolver struct{ doc *gltf.Document }
+
+func (r testModelResolver) Model(string) (*gltf.Document, error) { return r.doc, nil }

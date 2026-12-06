@@ -10,12 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/anim3d"
 	"github.com/nsgo-dev/game/pkg/animclip"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -58,6 +60,13 @@ type animClipRuntime struct {
 	target   string
 	clip     Clip
 	anim     *resource.Animation
+	gltf     *gltfClipRuntime
+}
+
+type gltfClipRuntime struct {
+	player    *anim3d.Player
+	model     *scenemodel.Model
+	clipIndex int
 }
 
 type nestedCutsceneRuntime struct {
@@ -352,6 +361,36 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 			}
 			for ci := range tr.Clips {
 				cl := tr.Clips[ci]
+				if cl.GLTFClip != "" {
+					if p.target.Scene3D == nil || p.target.Scene3D.Built == nil {
+						return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), fmt.Sprintf("cutscene: track %d clip %d: gltfClip requires a built 3D scene", ti, ci))
+					}
+					model := p.target.Scene3D.Built.Models[tr.Target]
+					if model == nil {
+						return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), fmt.Sprintf("cutscene: track %d clip %d: target %q is not a model object", ti, ci, tr.Target))
+					}
+					player, perr := anim3d.NewPlayer(model.Doc)
+					if perr != nil {
+						return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), "cutscene: invalid glTF animation", perr)
+					}
+					idx := -1
+					var names []string
+					for ai := range model.Doc.Animations {
+						names = append(names, model.Doc.Animations[ai].Name)
+						if model.Doc.Animations[ai].Name == cl.GLTFClip {
+							idx = ai
+						}
+					}
+					if idx < 0 {
+						return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), fmt.Sprintf("cutscene: unknown glTF animation %q on model %q (available: %s)", cl.GLTFClip, tr.Target, strings.Join(names, ", ")))
+					}
+					player.SetLoop(false)
+					if err := player.Play(idx); err != nil {
+						return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), "cutscene: select glTF animation", err)
+					}
+					p.animClips = append(p.animClips, animClipRuntime{trackIdx: ti, clipIdx: ci, target: tr.Target, clip: cl, gltf: &gltfClipRuntime{player: player, model: model, clipIndex: idx}})
+					continue
+				}
 				anim, err := p.loadAnimationResource(cl.Animation)
 				if err != nil {
 					return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "clips", ci, "animation"), fmt.Sprintf("cutscene: track %d clip %d: %v", ti, ci, err), err)
@@ -618,6 +657,17 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 	alphaWritten := make(map[string]bool)
 	dirty := make(map[string]bool)
 	lightsWritten := make(map[string]bool)
+	modelReset := make(map[*scenemodel.Model]bool)
+	for i := range p.animClips {
+		if m := p.animClips[i].gltf; m != nil && !modelReset[m.model] {
+			for j, n := range m.model.Nodes {
+				if n != nil && j < len(m.model.Rest) {
+					n.SetLocal(m.model.Rest[j])
+				}
+			}
+			modelReset[m.model] = true
+		}
+	}
 	// In 3D mode the transform properties written to an object are also copied onto its scene3d.Node after every clip has blended.
 	var nodeChannels map[string]uint8
 	if p.mode3D {
@@ -646,6 +696,31 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 			continue
 		}
 		if weight <= 0 {
+			continue
+		}
+		if ac.gltf != nil {
+			if !modelReset[ac.gltf.model] {
+				for i, n := range ac.gltf.model.Nodes {
+					if n != nil && i < len(ac.gltf.model.Rest) {
+						n.SetLocal(ac.gltf.model.Rest[i])
+					}
+				}
+				modelReset[ac.gltf.model] = true
+			}
+			ac.gltf.player.SetLoop(ac.clip.Loop)
+			clipTime := time.Duration(float64(local)*float64(func() float32 {
+				if ac.clip.Speed != nil {
+					return *ac.clip.Speed
+				}
+				return 1
+			}())) + time.Duration(ac.clip.ClipOffset)
+			ac.gltf.player.Seek(clipTime)
+			for i, n := range ac.gltf.model.Nodes {
+				if n != nil {
+					pose := n.Local.Lerp(ac.gltf.player.LocalTransform(i), float32(weight))
+					n.SetLocal(pose)
+				}
+			}
 			continue
 		}
 		tSec := float32(local.Seconds())

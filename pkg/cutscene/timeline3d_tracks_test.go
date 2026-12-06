@@ -194,3 +194,22 @@ tracks:
 		t.Fatalf("door after Reset = %+v, want initial %+v", door.Local, initial)
 	}
 }
+
+func TestParseGLTFAnimationClip(t *testing.T) {
+	c, err := cutscene.Parse([]byte(`version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: animation
+    target: hero
+    clips:
+      - {start: 0s, duration: 1s, gltfClip: Walk, loop: true, speed: 1.5, clipOffset: 100ms}
+`))
+	if err != nil {
+		t.Fatalf("Parse gltfClip: %v", err)
+	}
+	clip := c.Tracks[0].Clips[0]
+	if clip.GLTFClip != "Walk" || !clip.Loop || clip.Speed == nil || *clip.Speed != 1.5 || time.Duration(clip.ClipOffset) != 100*time.Millisecond {
+		t.Fatalf("parsed gltf clip = %+v", clip)
+	}
+}

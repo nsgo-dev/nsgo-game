@@ -421,7 +421,7 @@
           "type": "string"
         },
         "loop": {
-          "description": "Loop repeats a music clip until its duration ends.",
+          "description": "Loop repeats an animation or music clip until its duration ends.",
           "type": "boolean"
         },
         "animation": {
@@ -478,6 +478,14 @@
           "description": "Custom holds arbitrary structured fields validated and consumed by a game-registered custom track kind, encoded in deterministic sorted key order.",
           "type": "object",
           "additionalProperties": {}
+        },
+        "gltfClip": {
+          "description": "GLTFClip names an animation embedded in the targeted scene model.",
+          "type": "string"
+        },
+        "clipOffset": {
+          "description": "ClipOffset selects the starting time within an embedded glTF animation.",
+          "type": "string"
         }
       },
       "required": [

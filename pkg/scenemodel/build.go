@@ -125,9 +125,20 @@ type Drawable struct {
 }
 
 // Built is a scene's 3D node tree with the geometry, lights, cameras and environment each scene declares, from Build.
+type Model struct {
+	// Doc is the glTF document loaded for a scene object.
+	Doc *gltf.Document
+	// Nodes maps glTF node indices to the corresponding scene nodes. Entries are nil when Build did not emit a node.
+	Nodes []*scene3d.Node
+	// Rest stores each emitted node's bind-pose local transform.
+	Rest []math3d.Transform
+}
+
 type Built struct {
 	// Nodes3D holds the layer and object nodes, as sceneformat.BuildNodes3D builds them.
 	sceneformat.Nodes3D
+	// Models maps each object ID that names a glTF model to its document and emitted nodes.
+	Models map[string]*Model
 	// Drawables are the nodes that draw geometry, depth first in document order: an object's node, then the nodes made for its model's nodes or grid map instances, then its child objects.
 	Drawables []*Drawable
 	// GridMaps maps each object ID that named ObjectDoc.GridMap to its constructed runtime *world3d.GridMap, for collision queries, raycasting, or custom instancing.
@@ -189,7 +200,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	if err != nil {
 		return nil, err
 	}
-	b := newBuilder(&Built{Nodes3D: *nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env}, models)
+	b := newBuilder(&Built{Nodes3D: *nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, Models: make(map[string]*Model)}, models)
 	b.initCSGIndex(doc)
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
@@ -291,7 +302,7 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 	if linkErr != nil {
 		return nil, linkErr
 	}
-	b := newBuilder(&Built{Nodes3D: nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider)}, models)
+	b := newBuilder(&Built{Nodes3D: nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Models: make(map[string]*Model)}, models)
 	b.initCSGIndex(wrapper)
 	var objErr error
 	sceneformat.WalkObjects(wrapper.Layers[0].Objects, func(obj, po *sceneformat.ObjectDoc) bool {
@@ -661,6 +672,8 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 	if err != nil {
 		return err
 	}
+	modelInfo := &Model{Doc: doc, Nodes: make([]*scene3d.Node, len(doc.Nodes)), Rest: make([]math3d.Transform, len(doc.Nodes))}
+	b.built.Models[o.ID] = modelInfo
 	sidecar, err := b.loadImportSettings(o.Model)
 	if err != nil {
 		return err
@@ -672,7 +685,7 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 			b.built.LODHysteresis = sidecar.Model.LODHysteresis
 		}
 	}
-	g := gltfObject{builder: b, doc: doc, modelPath: o.Model, object: o.ID, override: o.Material, sidecarLODs: sidecarLODs}
+	g := gltfObject{builder: b, doc: doc, modelPath: o.Model, object: o.ID, modelInfo: modelInfo, override: o.Material, sidecarLODs: sidecarLODs}
 	if len(sidecarLODs) > 0 && hasExplicitLODTargets(sidecarLODs) {
 		return g.buildExplicitSidecarLODs(o, n, sidecarLODs)
 	}
@@ -956,6 +969,7 @@ type gltfObject struct {
 	doc       *gltf.Document
 	modelPath string
 	object    string
+	modelInfo *Model
 	// override is the material file that replaces the model's materials, or "".
 	override string
 	// sidecarLODs holds threshold-only LOD entries from the model's *.import.yaml sidecar, if any.
@@ -975,6 +989,10 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 		if err := n.AddChild(at); err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
+	}
+	if g.modelInfo != nil && ni >= 0 && ni < len(g.modelInfo.Nodes) {
+		g.modelInfo.Nodes[ni] = at
+		g.modelInfo.Rest[ni] = at.Local
 	}
 	if gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) {
 		parts, err := g.meshParts(gn.Mesh, gn.Weights)
