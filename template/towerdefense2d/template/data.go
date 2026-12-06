@@ -5,23 +5,29 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
 	"io"
 	"io/fs"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/bullets"
 	"github.com/nsgo-dev/game/pkg/pathfind"
 	"github.com/nsgo-dev/game/pkg/placement"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
-// dataFS holds the game's data files, which game.yaml's autoload resources name: the level, the towers, the projectiles they fire and the tower footprints.
+// dataFS holds the game's data files, scenes and tilesets, which game.yaml's autoloads name: the main level scene, its tileset, the wave balance, the towers, the projectiles they fire and the tower footprints.
 //
-//go:embed data
+//go:embed data scenes tilesets
 var dataFS embed.FS
 
 // Autoload resource names in game.yaml.
@@ -35,8 +41,8 @@ const (
 // defaultTowerFootprint is the footprint in data/footprints.yaml a tower uses when data/towers.yaml leaves its footprint empty.
 const defaultTowerFootprint = "tower"
 
-// LevelVersion is the version of the level file schema (data/level.yaml) this game reads and writes.
-const LevelVersion = 1
+// LevelVersion is the version of the level balance file schema (data/level.yaml) this game reads and writes.
+const LevelVersion = 2
 
 // TowersVersion is the version of the tower file schema (data/towers.yaml) this game reads and writes.
 const TowersVersion = 1
@@ -60,24 +66,27 @@ const (
 	TileWater = '~'
 )
 
-// Level is the root of data/level.yaml: the map, the player's starting money and lives, the enemies and the waves they come in.
+// Level holds the level balance from data/level.yaml (starting money and lives, enemies and waves) together with the map, name, tile size and tilemap read from the main level scene (scenes/level1.scene.yaml).
 type Level struct {
 	// Version is the schema version; it must equal LevelVersion.
 	Version int `yaml:"version"`
-	// Name is the level's name, shown in the HUD.
-	Name string `yaml:"name"`
-	// TileSize is the edge of one map tile in game points, at most MaxTileSize. The map's size in game points, tileSize times its columns by tileSize times its rows, must equal the display width and height in game.yaml.
-	TileSize float32 `yaml:"tileSize"`
 	// Money is what the player starts with.
 	Money int `yaml:"money"`
 	// Lives is how many enemies (counting each one's Leak) may reach the gate before the game is lost.
 	Lives int `yaml:"lives"`
-	// Map is the level's tiles, one string per row from the top, one character per tile from the left, in the legend of the Tile constants. Every row has the same length.
-	Map []MapRow `yaml:"map"`
 	// Enemies are the kinds of enemy the waves send.
 	Enemies []EnemyDef `yaml:"enemies"`
 	// Waves are sent one at a time when the player calls them, in order; the game is won when the last one is cleared.
 	Waves []Wave `yaml:"waves"`
+
+	// Name is the level's display name, read from the level scene.
+	Name string `yaml:"-"`
+	// TileSize is the edge of one map tile in game points, read from the level scene's tilemap.
+	TileSize float32 `yaml:"-"`
+	// Map is the level's rule tiles, one string per row from the top, read from the level scene.
+	Map []MapRow `yaml:"-"`
+	// terrain is the scene's tilemap with its tileset and cell flags, which the world queries and draws.
+	terrain *tilemap.Tilemap
 }
 
 // MapRow is one row of a level's map. It is written double-quoted, so the rows line up in the file whatever tiles they start with.
@@ -263,7 +272,7 @@ func encode(v any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Validate checks the level against the version 1 schema: the version, a positive tile size, money and lives, a rectangular map in the legend with one spawn and one gate joined by road, enemies with valid stats including a positive health and speed, and waves of known enemies with positive counts and intervals.
+// Validate checks the level balance against the version 2 schema: the version, money and lives, enemies with valid stats including a positive health and speed, and waves of known enemies with positive counts and intervals.
 func (l *Level) Validate() error {
 	if l == nil {
 		return errors.New("level: nil level")
@@ -271,20 +280,11 @@ func (l *Level) Validate() error {
 	if l.Version != LevelVersion {
 		return fmt.Errorf("level: version %d, want %d", l.Version, LevelVersion)
 	}
-	if !(l.TileSize > 0) || !finite32(l.TileSize) {
-		return fmt.Errorf("level: tileSize %v must be positive", l.TileSize)
-	}
-	if l.TileSize > MaxTileSize {
-		return fmt.Errorf("level: tileSize %v must be at most %d", l.TileSize, MaxTileSize)
-	}
 	if l.Money < 0 {
 		return fmt.Errorf("level: money %d must not be negative", l.Money)
 	}
 	if l.Lives <= 0 {
 		return fmt.Errorf("level: lives %d must be positive", l.Lives)
-	}
-	if _, err := l.route(); err != nil {
-		return err
 	}
 	enemies := map[string]bool{}
 	for i, e := range l.Enemies {
@@ -298,8 +298,8 @@ func (l *Level) Validate() error {
 		if _, err := core.ParseColor(e.Color); err != nil {
 			return fmt.Errorf("level: enemy %q color: %w", e.Name, err)
 		}
-		if !(e.Radius > 0) || !finite32(e.Radius) || e.Radius > l.TileSize {
-			return fmt.Errorf("level: enemy %q radius %v must be positive and at most the tile size", e.Name, e.Radius)
+		if !(e.Radius > 0) || !finite32(e.Radius) || e.Radius > MaxTileSize {
+			return fmt.Errorf("level: enemy %q radius %v must be positive and at most %d", e.Name, e.Radius, MaxTileSize)
 		}
 		if e.Reward < 0 || e.Leak < 0 {
 			return fmt.Errorf("level: enemy %q reward and leak must not be negative", e.Name)
@@ -335,6 +335,180 @@ func (l *Level) Validate() error {
 		}
 	}
 	return nil
+}
+
+// applyLevelScene reads the map, tileset, spawn and gate from doc into l, refusing broken scenes and naming the tile or object at fault.
+func applyLevelScene(l *Level, doc *sceneformat.SceneDoc, files fs.FS) error {
+	if doc == nil {
+		return errors.New("level: nil scene")
+	}
+	if doc.Inherits != "" {
+		return fmt.Errorf("level: scene inherits %q, which this template does not support", doc.Inherits)
+	}
+	if strings.TrimSpace(doc.Name) == "" {
+		return errors.New("level: the scene's name is empty")
+	}
+	var layer *sceneformat.LayerDoc
+	for i := range doc.Layers {
+		if doc.Layers[i].Tilemap == nil {
+			continue
+		}
+		if layer != nil {
+			return fmt.Errorf("level: layers %q and %q both have a tilemap, want one", layer.Name, doc.Layers[i].Name)
+		}
+		layer = &doc.Layers[i]
+	}
+	if layer == nil {
+		return errors.New("level: no layer has a tilemap")
+	}
+	tm := layer.Tilemap
+	if tm.Ref != "" || tm.Source != "" || tm.TilesetFile == "" {
+		return fmt.Errorf("level: layer %q: the tilemap must be a grid of tile layers in the scene with a tilesetFile", layer.Name)
+	}
+	if tm.OffsetX != 0 || tm.OffsetY != 0 {
+		return fmt.Errorf("level: layer %q: the tilemap is offset by (%g, %g), want it at the scene's origin, where the objects' positions count from", layer.Name, tm.OffsetX, tm.OffsetY)
+	}
+	if tm.TileWidth != tm.TileHeight {
+		return fmt.Errorf("level: layer %q: tiles are %d by %d points, want square tiles", layer.Name, tm.TileWidth, tm.TileHeight)
+	}
+	if tm.TileWidth < 4 || tm.TileWidth > MaxTileSize {
+		return fmt.Errorf("level: tileSize %d must be between 4 and %d", tm.TileWidth, MaxTileSize)
+	}
+	if tm.Width <= 0 || tm.Height <= 0 {
+		return fmt.Errorf("level: map size %d by %d must be positive", tm.Width, tm.Height)
+	}
+	set, err := tilemap.LoadTilesetFS(files, tm.TilesetFile)
+	if err != nil {
+		return fmt.Errorf("level: %s: %w", tm.TilesetFile, err)
+	}
+	size := float32(tm.TileWidth)
+	terrain := tilemap.New(tm.Width, tm.Height, size, size)
+	if _, err := terrain.AddTilesetDoc(set, 1, tilemap.TilesetAssets{Image: func(path string) (core.ImageSource, error) { return loadImage(files, path) }}); err != nil {
+		return fmt.Errorf("level: %s: %w", tm.TilesetFile, err)
+	}
+	tiles := make(map[int]*tilemap.TileDoc, len(set.Tiles))
+	for i := range set.Tiles {
+		tiles[set.Tiles[i].ID] = &set.Tiles[i]
+	}
+
+	grid := make([][]byte, tm.Height)
+	for r := range grid {
+		grid[r] = bytes.Repeat([]byte{TileRock}, tm.Width)
+	}
+	for r := range tm.Height {
+		for c := range tm.Width {
+			terrain.SetCellFlags(c, r, tilemap.TileSolid)
+		}
+	}
+	for _, tl := range tm.TileLayers {
+		cells, err := tl.Cells()
+		if err != nil {
+			return fmt.Errorf("level: %w", err)
+		}
+		if len(cells) != tm.Width*tm.Height {
+			return fmt.Errorf("level: tile layer %q has %d tiles, want %d by %d", tl.Name, len(cells), tm.Width, tm.Height)
+		}
+		for i, gid := range cells {
+			if gid&tilemap.TileIDMask == 0 {
+				continue
+			}
+			id := int(gid&tilemap.TileIDMask) - 1
+			if id >= set.Count() {
+				return fmt.Errorf("level: tile layer %q places tile %d in column %d, row %d, which %s does not have", tl.Name, id, i%tm.Width, i/tm.Width, tm.TilesetFile)
+			}
+			c, r := i%tm.Width, i/tm.Width
+			t := tiles[id]
+			switch {
+			case t != nil && t.Properties["road"] == true:
+				grid[r][c] = TileRoad
+				terrain.SetCellFlags(c, r, flagRoad)
+			case t != nil && t.Properties["buildable"] == true:
+				grid[r][c] = TileGrass
+				terrain.SetCellFlags(c, r, flagBuildable)
+			case t != nil && t.Name == "water":
+				grid[r][c] = TileWater
+				terrain.SetCellFlags(c, r, tilemap.TileSolid)
+			default:
+				grid[r][c] = TileRock
+				terrain.SetCellFlags(c, r, tilemap.TileSolid)
+			}
+		}
+		layerCopy := tilemap.NewTileLayer(tl.Name, tm.Width, tm.Height, cells)
+		layerCopy.Visible = tl.IsVisible()
+		layerCopy.Opacity = tl.EffectiveOpacity()
+		terrain.Layers = append(terrain.Layers, layerCopy)
+	}
+
+	var spawns, gates int
+	for _, dl := range doc.Layers {
+		for _, o := range dl.Objects {
+			if o.Scene != "" {
+				return fmt.Errorf("level: object %q instances %q, which this template does not support", o.ID, o.Scene)
+			}
+			if len(o.Children) > 0 {
+				return fmt.Errorf("level: object %q has children, which this template does not read", o.ID)
+			}
+			kind, _ := o.Properties["kind"].(string)
+			var glyph byte
+			switch kind {
+			case "spawn":
+				glyph = TileSpawn
+				spawns++
+			case "gate":
+				glyph = TileGate
+				gates++
+			default:
+				return fmt.Errorf("level: object %q: kind %q is not spawn or gate", o.ID, kind)
+			}
+			c, r := int(math.Floor(float64(o.X/size))), int(math.Floor(float64(o.Y/size)))
+			if c < 0 || r < 0 || c >= tm.Width || r >= tm.Height {
+				return fmt.Errorf("level: object %q at (%g, %g) is outside the %d by %d tile map", o.ID, o.X, o.Y, tm.Width, tm.Height)
+			}
+			if grid[r][c] == TileSpawn || grid[r][c] == TileGate {
+				return fmt.Errorf("level: object %q shares column %d, row %d with another marker", o.ID, c, r)
+			}
+			if grid[r][c] != TileRoad {
+				return fmt.Errorf("level: object %q in column %d, row %d must stand on a road tile", o.ID, c, r)
+			}
+			grid[r][c] = glyph
+		}
+	}
+	if spawns != 1 || gates != 1 {
+		return fmt.Errorf("level: the scene has %d spawn and %d gate objects, want one of each", spawns, gates)
+	}
+
+	rows := make([]MapRow, tm.Height)
+	for r, line := range grid {
+		rows[r] = MapRow(line)
+	}
+	l.Name = doc.Name
+	l.TileSize = size
+	l.Map = rows
+	l.terrain = terrain
+	if _, err := l.route(); err != nil {
+		return err
+	}
+	for _, e := range l.Enemies {
+		if e.Radius > l.TileSize {
+			return fmt.Errorf("level: enemy %q radius %v must be at most the tile size %v", e.Name, e.Radius, l.TileSize)
+		}
+	}
+	return nil
+}
+
+// loadImage decodes the PNG image at path in files.
+func loadImage(files fs.FS, path string) (core.ImageSource, error) {
+	data, err := fs.ReadFile(files, path)
+	if err != nil {
+		return core.ImageSource{}, err
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return core.ImageSource{}, fmt.Errorf("%s: %w", path, err)
+	}
+	rgba := image.NewRGBA(img.Bounds())
+	draw.Draw(rgba, rgba.Bounds(), img, img.Bounds().Min, draw.Src)
+	return core.ImageSource{Pixels: rgba}, nil
 }
 
 // Size returns the map's width and height in tiles.
@@ -512,11 +686,18 @@ type Data struct {
 	Footprints *placement.Document
 }
 
-// LoadData reads the level, towers, projectiles and footprints that game.yaml autoloads from fsys, the project root, and checks that every tower's pattern is in the projectile file and draws a frame and that its footprint is in the footprint file.
+// LoadData reads the level scene, level balance, towers, projectiles and footprints that game.yaml autoloads from fsys, the project root, and checks that every tower's pattern is in the projectile file and draws a frame and that its footprint is in the footprint file.
 func LoadData(fsys fs.FS) (*Data, error) {
 	loaded, err := Project.LoadAutoloads(fsys)
 	if err != nil {
 		return nil, err
+	}
+	if Project.Autoload == nil || Project.Autoload.MainScene == "" {
+		return nil, errors.New("game.yaml autoloads no mainScene")
+	}
+	mainScene, ok := loaded.Scenes[Project.Autoload.MainScene]
+	if !ok {
+		return nil, fmt.Errorf("game.yaml autoloads no scene %q", Project.Autoload.MainScene)
 	}
 	for _, name := range []string{resourceLevel, resourceTowers, resourceProjectiles, resourceFootprints} {
 		if _, ok := loaded.Resources[name]; !ok {
@@ -525,6 +706,9 @@ func LoadData(fsys fs.FS) (*Data, error) {
 	}
 	d := &Data{}
 	if d.Level, err = ParseLevel(loaded.Resources[resourceLevel]); err != nil {
+		return nil, err
+	}
+	if err := applyLevelScene(d.Level, mainScene, fsys); err != nil {
 		return nil, err
 	}
 	// The viewport clips drawing and taps to the display's size, so a map of another size would be cut off or draw into the bars.

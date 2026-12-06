@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
+version: 2
+uid: z55f8ng40pkh8
+name: Bramble Road
+virtualWidth: 480
+virtualHeight: 320
+layers:
+  - name: terrain
+    tilemap:
+      tileWidth: 32
+      tileHeight: 32
+      width: 15
+      height: 10
+      tilesetFile: tilesets/ground.tileset.yaml
+      tileLayers:
+        - name: ground
+          rows:
+            - 5 1 0 1 0 1 0 1 0 1 0 1 0 1 0
+            - 3 2 2 2 2 0 1 0 1 5 1 0 1 0 1
+            - 0 1 0 1 2 1 0 1 0 1 0 1 0 1 0
+            - 1 6 1 0 2 0 1 2 2 2 2 2 1 0 1
+            - 0 6 0 1 2 1 0 2 0 1 0 2 0 1 0
+            - 1 0 1 0 2 0 1 2 1 0 1 2 1 5 1
+            - 0 1 0 1 2 2 2 2 0 1 0 2 0 1 0
+            - 1 5 1 0 1 0 1 0 1 0 1 2 1 0 1
+            - 0 1 6 1 0 1 0 1 0 1 0 2 2 2 4
+            - 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1
+  - name: actors
+    objects:
+      - id: spawn
+        "y": 32
+        properties:
+          kind: spawn
+      - id: gate
+        x: 448
+        "y": 256
+        properties:
+          kind: gate

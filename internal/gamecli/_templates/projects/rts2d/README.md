@@ -58,27 +58,28 @@ go run github.com/nsgo-dev/game/cmd/game project check
 
 ## Layout
 
-- `game.yaml`: the project file, with the window, the 480 by 264 virtual resolution the battlefield is drawn at, the input map and the export presets. `project.go` embeds it as `Project`; `main.go` runs `Root` with its window.
+- `game.yaml`: the project file, with the window, the 480 by 264 virtual resolution the battlefield is drawn at, the input map, the autoloaded main scene (`scenes/skirmish.scene.yaml`) and the export presets. `project.go` embeds it as `Project`; `main.go` runs `Root` with its window.
+- `scenes/skirmish.scene.yaml`: the battlefield scene the editor opens: the `terrain` tile layer (`tilesets/terrain.tileset.yaml`) and the `actors` layer holding each side's headquarters (`kind: hq`), build pads (`kind: pad`) and crystal nodes (`kind: crystal`).
+- `tilesets/terrain.tileset.yaml`, `tilesets/terrain.png`: the YAML tileset and its image (ground and solid rock).
 - `data/rules.yaml`: units, buildings and the economy: health, speed, damage, range, sight, costs, training and build times, starting units, queue and unit limits.
-- `data/map.yaml`: the battlefield as rows of characters (`.` ground, `#` rock, `*` crystals, `A` and `B` the two headquarters, `a` and `b` each side's suggested build pads).
 - `data/footprints.yaml`: the 3×3 headquarters and 2×2 barracks footprints and `ground` terrain rules, in `game/placement`'s format.
 - `data/formations.yaml`: the formation ordered groups take, in `game/rts`'s format.
 - `data/opponent.yaml`: the opponent's actions and the considerations that score them, in `game/ai`'s utility format.
-- `data.go`: reads and checks the data files; each schema has a version, refuses unknown fields and writes back the same bytes it read.
+- `data.go`: reads and checks the battlefield scene and data files; each schema has a version, refuses unknown fields and writes back the same bytes it read.
 - `world.go`: the simulation: units, buildings, gathering, production, combat, fog of war and the end of the game. It knows nothing of views or input.
 - `orders.go`: the orders both sides give: train, build, command, attack-move.
 - `opponent.go`: the computer player.
 - `control.go`: the player's selection, control groups, cursor, and mouse, touch, keyboard and gamepad handling.
-- `view.go` and `draw.go`: `Root`, the HUD, the command bar, the pause and result screens, and the battlefield drawn by code.
-- `*_test.go`: data checks, simulation and opponent tests, every input scheme, and the two playthroughs.
+- `view.go` and `draw.go`: `Root`, the HUD, the command bar, the pause and result screens, and the battlefield drawn from the scene's tilemap with units, buildings and crystals painted over it.
+- `*_test.go`: scene, data, simulation and opponent tests, every input scheme, and the two playthroughs.
 
 ## Where to change it
 
 - Balance: edit `data/rules.yaml`; the opponent's priorities and its attack size: `data/opponent.yaml`. The playthrough tests play real skirmishes, so a large change to either may need their strategy in `playthrough_test.go` adjusted.
-- A new map: edit `data/map.yaml`, keeping one `A` and one `B` with ground under their footprints and no two footprints sharing a cell.
+- A new map: open `scenes/skirmish.scene.yaml` in the editor (or edit the YAML directly). Paint `ground` and solid `rock` tiles from `tilesets/terrain.tileset.yaml`, and place one `hq` (`side: player`), one `hq` (`side: opponent`), `pad` objects and `crystal` objects on ground cells with room for each building's footprint and no two footprints sharing a cell.
 - A new unit type: the controls, the command bar and the opponent train `worker`, `soldier` and `ranger` by name, so `data/rules.yaml` must keep those three (loading it fails otherwise). To add one, add it to `data/rules.yaml`, then give it a shape in `drawUnit`, a hotkey in `game.yaml` and `readActions`, and a button in `commandBar`.
 - A plain move, to retreat: a ground command is an attack-move, so units fight on the way. Give `command` a modifier or a second button that calls `moveGroup` with `orderMove` instead, which ignores enemies until the units arrive.
-- Art: everything is drawn by code in `draw.go`; swap a kind of thing at a time for sprites from `game/sprite`.
+- Art: `tilesets/terrain.png` holds the terrain tiles while units, buildings and crystals are drawn by code in `draw.go`; swap a kind of thing at a time for sprites from `game/sprite`.
 - A larger map than the screen: draw under a camera (`tilemap.Camera`) and center it where a control group recalled twice is, where `focus` highlights it now.
 - Sound, a title screen, saves and replays: the world steps deterministically on fixed steps, so `game/sound`, `game/scene`, `game/save` and `game/replay` fit around `skirmish.update` without changing the simulation.
 

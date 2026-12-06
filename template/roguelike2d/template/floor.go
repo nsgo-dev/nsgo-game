@@ -49,34 +49,49 @@ func generateFloor(g *gameData, index int, seed uint64, roller *loot.Roller) (*f
 	s := floorStream(seed, index, "floor")
 	f := &floor{index: index, def: def, relic: index == len(d.Floors)-1, actors: newActors()}
 
-	switch def.Generator {
-	case generatorBSP:
-		dg, err := procgen.BSP(s, procgen.BSPConfig{Width: def.Width, Height: def.Height, MinLeaf: 8, MinRoom: 4, MaxRoom: 10, Loops: 2})
-		if err != nil {
-			return nil, fmt.Errorf("floor %d: %w", index+1, err)
+	var sf *sceneFloor
+	if def.Scene != "" {
+		sf = g.floorScenes[def.Scene]
+		if sf == nil {
+			return nil, fmt.Errorf("floor %d: missing loaded scene %q", index+1, def.Scene)
 		}
-		f.grid = dg.Grid
-		f.start = dg.Rooms[0].Center()
-	default:
-		g, err := cave(s, def)
-		if err != nil {
-			return nil, fmt.Errorf("floor %d: %w", index+1, err)
+		cells := make([]uint32, len(sf.grid.Cells))
+		copy(cells, sf.grid.Cells)
+		f.grid = &procgen.Grid{Width: sf.grid.Width, Height: sf.grid.Height, Cells: cells}
+		f.start = sf.start
+		f.exit = sf.exit
+	} else {
+		switch def.Generator {
+		case generatorBSP:
+			dg, err := procgen.BSP(s, procgen.BSPConfig{Width: def.Width, Height: def.Height, MinLeaf: 8, MinRoom: 4, MaxRoom: 10, Loops: 2})
+			if err != nil {
+				return nil, fmt.Errorf("floor %d: %w", index+1, err)
+			}
+			f.grid = dg.Grid
+			f.start = dg.Rooms[0].Center()
+		default:
+			g, err := cave(s, def)
+			if err != nil {
+				return nil, fmt.Errorf("floor %d: %w", index+1, err)
+			}
+			f.grid = g
+			region := g.Regions(procgen.IsFloor)[0]
+			f.start = region[s.Intn(len(region))]
 		}
-		f.grid = g
-		region := g.Regions(procgen.IsFloor)[0]
-		f.start = region[s.Intn(len(region))]
 	}
 	f.seen = make([]bool, len(f.grid.Cells))
 
-	// The exit is the floor cell farthest from the start, the first in row order among ties.
+	// Distance map from start; on generated floors the exit is the farthest floor cell.
 	dist := distances(f.grid, f.start)
-	far := 0
-	for i, n := range dist {
-		if n > dist[far] {
-			far = i
+	if sf == nil {
+		far := 0
+		for i, n := range dist {
+			if n > dist[far] {
+				far = i
+			}
 		}
+		f.exit = cell{X: far % f.grid.Width, Y: far / f.grid.Width}
 	}
-	f.exit = cell{X: far % f.grid.Width, Y: far / f.grid.Width}
 
 	// Every other floor cell is a place a monster or an item may go, in an order the stream shuffles.
 	var free []cell
@@ -89,9 +104,23 @@ func generateFloor(g *gameData, index int, seed uint64, roller *loot.Roller) (*f
 	random.Shuffle(s, free)
 	taken := map[cell]bool{}
 
-	if def.Guardian != "" {
-		en := g.enemy(def.Guardian)
-		f.spawnFoe(def.Guardian, en.HP, f.exit, true)
+	guardian := def.Guardian
+	if guardian == "" && sf != nil {
+		guardian = sf.guardian
+	}
+	if guardian != "" {
+		en := g.enemy(guardian)
+		f.spawnFoe(guardian, en.HP, f.exit, true)
+	}
+	if sf != nil {
+		for _, m := range sf.monsters {
+			taken[m.at] = true
+			f.spawnFoe(m.id, g.enemy(m.id).HP, m.at, false)
+		}
+		for _, it := range sf.items {
+			taken[it.at] = true
+			f.spawnLoot(it.id, it.count, it.at)
+		}
 	}
 	kinds := d.spawnable(index + 1)
 	weights := make([]float64, len(kinds))

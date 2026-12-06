@@ -1,15 +1,34 @@
 package main
 
 import (
-	_ "embed"
+	"bytes"
+	"embed"
+	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
+	"io/fs"
+	"math"
 	"strings"
 
 	"github.com/nsgo-dev/game/pkg/ability"
 	"github.com/nsgo-dev/game/pkg/loot"
+	"github.com/nsgo-dev/game/pkg/procgen"
 	"github.com/nsgo-dev/game/pkg/rpgdata"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo/core"
 )
+
+// sceneFS holds the hand-authored floor scenes and the dungeon tileset they and the renderer share, by their paths from the project root.
+//
+//go:embed scenes tilesets
+var sceneFS embed.FS
+
+// dungeonTilesetPath is the YAML tileset whose tiles draw every dungeon floor and populate the editor's tile palette.
+const dungeonTilesetPath = "tilesets/dungeon.tileset.yaml"
 
 // The game's data files, embedded so the game runs the same on every target without reading files at run time. Edit them and rebuild; the tests check that each one is valid and canonical and that they agree with each other.
 var (
@@ -58,14 +77,39 @@ const (
 // The player class ID in data/rpg.yaml that supplies levelXP and maxLevel.
 const classDelver = "delver"
 
-// gameData is the parsed contents of the data files.
+// placedMonster is a monster placed on a scene floor in the editor.
+type placedMonster struct {
+	id string
+	at cell
+}
+
+// placedItem is an item placed on a scene floor in the editor.
+type placedItem struct {
+	id    string
+	count int
+	at    cell
+}
+
+// sceneFloor is one hand-authored dungeon floor read from a scene file.
+type sceneFloor struct {
+	grid     *procgen.Grid
+	start    cell
+	exit     cell
+	guardian string
+	monsters []placedMonster
+	items    []placedItem
+}
+
+// gameData is the parsed contents of the data files, tileset and any hand-authored floor scenes.
 type gameData struct {
-	dungeon   *Dungeon
-	rpg       *rpgdata.Database
-	stats     *stats.File
-	lootDoc   *loot.Document
-	loot      *loot.Library
-	abilities *ability.Set
+	dungeon     *Dungeon
+	rpg         *rpgdata.Database
+	stats       *stats.File
+	lootDoc     *loot.Document
+	loot        *loot.Library
+	abilities   *ability.Set
+	tiles       core.ImageSource
+	floorScenes map[string]*sceneFloor
 }
 
 // playerClass returns the player's class from data/rpg.yaml, which check guarantees exists.
@@ -74,13 +118,18 @@ func (g *gameData) playerClass() *rpgdata.Class { return g.rpg.Class(classDelver
 // enemy returns the monster's combat record from data/rpg.yaml, or nil if absent.
 func (g *gameData) enemy(id string) *rpgdata.Enemy { return g.rpg.Enemy(id) }
 
-// loadData parses the embedded data files and checks the names each one uses from the others.
+// loadData parses the embedded data files, tileset and floor scenes and checks the names each one uses from the others.
 func loadData() (*gameData, error) {
-	return parseData(dungeonYAML, rpgYAML, statsYAML, lootYAML, abilitiesYAML)
+	return parseDataWithScenes(dungeonYAML, rpgYAML, statsYAML, lootYAML, abilitiesYAML, sceneFS)
 }
 
-// parseData parses the five data files and checks the references between them.
+// parseData parses the five data files and checks the references between them, using the embedded scenes and tileset.
 func parseData(dungeonFile, rpgFile, statsFile, lootFile, abilitiesFile []byte) (*gameData, error) {
+	return parseDataWithScenes(dungeonFile, rpgFile, statsFile, lootFile, abilitiesFile, sceneFS)
+}
+
+// parseDataWithScenes parses the five data files, loads the dungeon tileset and any floor scenes from files, and checks cross-references.
+func parseDataWithScenes(dungeonFile, rpgFile, statsFile, lootFile, abilitiesFile []byte, files fs.FS) (*gameData, error) {
 	d, err := parseDungeon(dungeonFile)
 	if err != nil {
 		return nil, fmt.Errorf("data/dungeon.yaml: %w", err)
@@ -105,11 +154,256 @@ func parseData(dungeonFile, rpgFile, statsFile, lootFile, abilitiesFile []byte) 
 	if err != nil {
 		return nil, fmt.Errorf("data/abilities.yaml: %w", err)
 	}
-	g := &gameData{dungeon: d, rpg: rdb, stats: sf, lootDoc: doc, loot: lib, abilities: set}
+	tiles, err := loadDungeonTiles(files)
+	if err != nil {
+		return nil, err
+	}
+	scenes := map[string]*sceneFloor{}
+	for i, f := range d.Floors {
+		if f.Scene == "" {
+			continue
+		}
+		src, err := fs.ReadFile(files, f.Scene)
+		if err != nil {
+			return nil, fmt.Errorf("data/dungeon.yaml: floors[%d]: %w", i, err)
+		}
+		scDoc, err := sceneformat.ParseWith(src, sceneformat.ParseOptions{File: f.Scene})
+		if err != nil {
+			return nil, fmt.Errorf("data/dungeon.yaml: floors[%d]: %w", i, err)
+		}
+		fl, err := floorFromScene(scDoc, files, d)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f.Scene, err)
+		}
+		if f.Guardian != "" && fl.guardian != "" && f.Guardian != fl.guardian {
+			return nil, fmt.Errorf("%s: guardian %q does not match data/dungeon.yaml guardian %q", f.Scene, fl.guardian, f.Guardian)
+		}
+		scenes[f.Scene] = fl
+	}
+	g := &gameData{dungeon: d, rpg: rdb, stats: sf, lootDoc: doc, loot: lib, abilities: set, tiles: tiles, floorScenes: scenes}
 	if err := g.check(); err != nil {
 		return nil, err
 	}
 	return g, nil
+}
+
+// loadDungeonTiles reads tilesets/dungeon.tileset.yaml and decodes its image.
+func loadDungeonTiles(files fs.FS) (core.ImageSource, error) {
+	ts, err := tilemap.LoadTilesetFS(files, dungeonTilesetPath)
+	if err != nil {
+		return core.ImageSource{}, fmt.Errorf("%s: %w", dungeonTilesetPath, err)
+	}
+	if ts.TileWidth != tileSize || ts.TileHeight != tileSize || ts.Count() < 4 {
+		return core.ImageSource{}, fmt.Errorf("%s: want at least 4 tiles of %dx%d pixels", dungeonTilesetPath, tileSize, tileSize)
+	}
+	return loadImage(files, ts.Image)
+}
+
+// floorFromScene reads a hand-authored dungeon floor from doc and the tileset it names in files.
+func floorFromScene(doc *sceneformat.SceneDoc, files fs.FS, d *Dungeon) (*sceneFloor, error) {
+	if doc == nil {
+		return nil, errors.New("floor: nil scene")
+	}
+	if doc.Inherits != "" {
+		return nil, fmt.Errorf("floor: scene inherits %q, which this template does not support", doc.Inherits)
+	}
+	var layer *sceneformat.LayerDoc
+	for i := range doc.Layers {
+		if doc.Layers[i].Tilemap == nil {
+			continue
+		}
+		if layer != nil {
+			return nil, fmt.Errorf("floor: layers %q and %q both have a tilemap, want one", layer.Name, doc.Layers[i].Name)
+		}
+		layer = &doc.Layers[i]
+	}
+	if layer == nil {
+		return nil, errors.New("floor: no layer has a tilemap")
+	}
+	tm := layer.Tilemap
+	if tm.Ref != "" || tm.Source != "" || tm.TilesetFile == "" {
+		return nil, fmt.Errorf("floor: layer %q: the tilemap must be a grid of tile layers in the scene with a tilesetFile", layer.Name)
+	}
+	if tm.OffsetX != 0 || tm.OffsetY != 0 {
+		return nil, fmt.Errorf("floor: layer %q: the tilemap is offset by (%g, %g), want it at the scene's origin", layer.Name, tm.OffsetX, tm.OffsetY)
+	}
+	if tm.TileWidth != tileSize || tm.TileHeight != tileSize {
+		return nil, fmt.Errorf("floor: layer %q: tiles are %d by %d points, want %d by %d", layer.Name, tm.TileWidth, tm.TileHeight, tileSize, tileSize)
+	}
+	if tm.Width < minFloorSide || tm.Width > maxFloorSide || tm.Height < minFloorSide || tm.Height > maxFloorSide {
+		return nil, fmt.Errorf("floor: size %dx%d is outside %d to %d a side", tm.Width, tm.Height, minFloorSide, maxFloorSide)
+	}
+	ts, err := tilemap.LoadTilesetFS(files, tm.TilesetFile)
+	if err != nil {
+		return nil, fmt.Errorf("floor: %s: %w", tm.TilesetFile, err)
+	}
+	if _, err := loadImage(files, ts.Image); err != nil {
+		return nil, fmt.Errorf("floor: %s: %w", tm.TilesetFile, err)
+	}
+	tiles := make(map[int]*tilemap.TileDoc, len(ts.Tiles))
+	for i := range ts.Tiles {
+		tiles[ts.Tiles[i].ID] = &ts.Tiles[i]
+	}
+
+	grid := &procgen.Grid{Width: tm.Width, Height: tm.Height, Cells: make([]uint32, tm.Width*tm.Height)}
+	for i := range grid.Cells {
+		grid.Cells[i] = procgen.Wall
+	}
+	for _, tl := range tm.TileLayers {
+		cells, err := tl.Cells()
+		if err != nil {
+			return nil, fmt.Errorf("floor: %w", err)
+		}
+		if len(cells) != tm.Width*tm.Height {
+			return nil, fmt.Errorf("floor: tile layer %q has %d tiles, want %d by %d", tl.Name, len(cells), tm.Width, tm.Height)
+		}
+		for i, gid := range cells {
+			if gid&tilemap.TileIDMask == 0 {
+				continue
+			}
+			id := int(gid&tilemap.TileIDMask) - 1
+			if id >= ts.Count() {
+				return nil, fmt.Errorf("floor: tile layer %q places tile %d in column %d, row %d, which %s does not have", tl.Name, id, i%tm.Width, i/tm.Width, tm.TilesetFile)
+			}
+			if t := tiles[id]; t != nil && t.Solid {
+				grid.Cells[i] = procgen.Wall
+			} else {
+				grid.Cells[i] = procgen.Floor
+			}
+		}
+	}
+	if !grid.Connected(procgen.IsFloor) {
+		return nil, errors.New("floor: walkable tiles are not one connected region")
+	}
+
+	sf := &sceneFloor{grid: grid}
+	var starts, exits, guardians int
+	size := float32(tileSize)
+	for _, dl := range doc.Layers {
+		for _, o := range dl.Objects {
+			if o.Scene != "" {
+				return nil, fmt.Errorf("floor: object %q instances %q, which this template does not support", o.ID, o.Scene)
+			}
+			if len(o.Children) > 0 {
+				return nil, fmt.Errorf("floor: object %q has children, which this template does not read", o.ID)
+			}
+			c := cell{X: int(math.Floor(float64(o.X / size))), Y: int(math.Floor(float64(o.Y / size)))}
+			if !grid.In(c.X, c.Y) {
+				return nil, fmt.Errorf("floor: object %q at (%g, %g) is outside the %dx%d floor", o.ID, o.X, o.Y, tm.Width, tm.Height)
+			}
+			if !procgen.IsFloor(grid.At(c.X, c.Y)) {
+				return nil, fmt.Errorf("floor: object %q at (%d, %d) stands on a wall", o.ID, c.X, c.Y)
+			}
+			kind, _ := o.Properties["kind"].(string)
+			switch kind {
+			case "start":
+				starts++
+				sf.start = c
+			case "exit":
+				exits++
+				sf.exit = c
+			case "guardian":
+				monster, _ := o.Properties["monster"].(string)
+				if _, ok := d.monster(monster); !ok {
+					return nil, fmt.Errorf("floor: object %q: unknown monster %q", o.ID, monster)
+				}
+				guardians++
+				sf.guardian = monster
+				if exits > 0 && c != sf.exit {
+					return nil, fmt.Errorf("floor: object %q must stand on the exit tile", o.ID)
+				}
+				// Checked again below in case the guardian appears before the exit object.
+				sf.monsters = append(sf.monsters, placedMonster{id: "guardian:" + o.ID, at: c})
+			case "monster":
+				monster, _ := o.Properties["monster"].(string)
+				if _, ok := d.monster(monster); !ok {
+					return nil, fmt.Errorf("floor: object %q: unknown monster %q", o.ID, monster)
+				}
+				sf.monsters = append(sf.monsters, placedMonster{id: monster, at: c})
+			case "item":
+				itemID, _ := o.Properties["item"].(string)
+				if _, ok := d.item(itemID); !ok {
+					return nil, fmt.Errorf("floor: object %q: unknown item %q", o.ID, itemID)
+				}
+				count := 1
+				if raw, exists := o.Properties["count"]; exists {
+					n, ok := wholeNumber(raw)
+					if !ok || n < 1 {
+						return nil, fmt.Errorf("floor: object %q: count %v must be a positive whole number", o.ID, raw)
+					}
+					count = n
+				}
+				sf.items = append(sf.items, placedItem{id: itemID, count: count, at: c})
+			default:
+				return nil, fmt.Errorf("floor: object %q: kind %q is not start, exit, guardian, monster or item", o.ID, kind)
+			}
+		}
+	}
+	if starts != 1 {
+		return nil, fmt.Errorf("floor: %d start objects, want 1", starts)
+	}
+	if exits != 1 {
+		return nil, fmt.Errorf("floor: %d exit objects, want 1", exits)
+	}
+	if guardians > 1 {
+		return nil, fmt.Errorf("floor: %d guardian objects, want at most 1", guardians)
+	}
+	dist := distances(grid, sf.start)
+	if dist[sf.exit.Y*grid.Width+sf.exit.X] < 10 {
+		return nil, fmt.Errorf("floor: exit is %d steps from start, want at least 10", dist[sf.exit.Y*grid.Width+sf.exit.X])
+	}
+	var keptMonsters []placedMonster
+	taken := map[cell]bool{sf.start: true}
+	for _, m := range sf.monsters {
+		if strings.HasPrefix(m.id, "guardian:") {
+			if m.at != sf.exit {
+				return nil, fmt.Errorf("floor: guardian %q must stand on the exit tile %v", strings.TrimPrefix(m.id, "guardian:"), sf.exit)
+			}
+			continue
+		}
+		if taken[m.at] || m.at == sf.exit {
+			return nil, fmt.Errorf("floor: monster %q at %v shares a cell with another actor", m.id, m.at)
+		}
+		if dist[m.at.Y*grid.Width+m.at.X] < minMonsterDistance {
+			return nil, fmt.Errorf("floor: monster %q at %v is fewer than %d steps from start", m.id, m.at, minMonsterDistance)
+		}
+		taken[m.at] = true
+		keptMonsters = append(keptMonsters, m)
+	}
+	sf.monsters = keptMonsters
+	for _, it := range sf.items {
+		if taken[it.at] || it.at == sf.exit {
+			return nil, fmt.Errorf("floor: item %q at %v shares a cell with the start, exit or another actor", it.id, it.at)
+		}
+		taken[it.at] = true
+	}
+	return sf, nil
+}
+
+func loadImage(files fs.FS, path string) (core.ImageSource, error) {
+	data, err := fs.ReadFile(files, path)
+	if err != nil {
+		return core.ImageSource{}, err
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return core.ImageSource{}, fmt.Errorf("%s: %w", path, err)
+	}
+	rgba := image.NewRGBA(img.Bounds())
+	draw.Draw(rgba, rgba.Bounds(), img, img.Bounds().Min, draw.Src)
+	return core.ImageSource{Pixels: rgba}, nil
+}
+
+func wholeNumber(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case float64:
+		if n == math.Trunc(n) && math.Abs(n) <= math.MaxInt32 {
+			return int(n), true
+		}
+	}
+	return 0, false
 }
 
 // check reports the first name one data file uses that another does not define.

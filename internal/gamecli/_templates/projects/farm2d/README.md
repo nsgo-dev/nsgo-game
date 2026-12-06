@@ -42,15 +42,16 @@ A direction pressed briefly turns on the spot; held, it walks. The on-screen con
 
 | File | What it holds |
 | --- | --- |
-| `game.yaml` | The project file: name, window, the 480×270 virtual resolution, the input map and the export presets. |
+| `game.yaml` | The project file: name, window, the 480×270 virtual resolution, the input map, the autoloaded main scene (`scenes/farm.scene.yaml`) and the export presets. |
+| `scenes/farm.scene.yaml` | The farm and town square scene the editor opens: the `terrain` tile layer (`tilesets/farm.tileset.yaml`) and the `actors` layer holding `start`, `bed`, `bin`, `workbench` and `counter` objects. |
+| `tilesets/farm.tileset.yaml`, `tilesets/farm.png` | The YAML tileset and its image (grass, path, tillable soil, floor, fence, wall, pond, tree and fixtures). |
 | `controls.touch.yaml` | The on-screen touch layout (a floating stick on `moveX`/`moveY` and A and B buttons) read by `input.TouchControls`. |
 | `data/calendar.yaml` | How many real seconds an in-game hour lasts, the wake and pass-out hours, the season length and the seasons. |
 | `data/crops.yaml` | Each crop's seed, produce, growth stages, watered days per stage and the seasons it grows in. |
 | `data/items.yaml` | The items, read by `inventory`: tools, seeds with their `price`, produce and dishes with their `sell` value, and the watering can's `capacity`. |
 | `data/recipes.yaml` | What the workbench makes, applied with `inventory.Craft`. |
 | `data/schedules.yaml` | The villagers: where each goes at what time, the shop's hours and goods, and the gifts a villager loves and likes. |
-| `data/farm.yaml` | The map as rows of characters, documented on `FarmMap` in `data.go`, and where the player wakes. |
-| `data.go` | Loads every data file and checks that they agree with each other and the map. |
+| `data.go` | Loads the farm scene and every data file, and checks that they agree with each other. |
 | `farm.go` | The rules: the clock, walking, the tools, planting, harvesting, shipping and the night. |
 | `people.go`, `menu.go` | The villagers' walks and gifts, the shop, the workbench, and the menus. |
 | `save.go` | The save written every morning, and keeping a save this build cannot read. |

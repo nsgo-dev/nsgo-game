@@ -1,0 +1,9 @@
+# The stable IDs of this project's files, kept by game index, game mv and the editor. Keep it in version control.
+version: 1
+files:
+  - path: scenes/farm.scene.yaml
+    uid: 6fxx9nc1n9a7q
+  - path: tilesets/farm.png
+    sha256: af1ebddd08cfb3052945b77ef5f96cc7b3ce59dd3fb958cfa3529633fe7a1ee9
+  - path: tilesets/farm.tileset.yaml
+    sha256: f3ca39b45d4d83cabff4ec7581a61eca2ea1d2de65a73093e7ba2f0eff03265b

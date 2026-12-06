@@ -12,8 +12,8 @@ go tool nsgo dev
 
 ## What it shows
 
-- The level, its waves and enemies, the towers with their upgrades, the projectiles and the tower footprints are four YAML files that `game.yaml` [autoloads](project.md), checked against each other when the game starts.
-- The road is the shortest path over the map's road tiles, found with `pathfind.AStar` ([pathfind](pathfind.md)); the map is a [tilemap](tilemap.md) whose cells are flagged road, buildable or solid, wrapped in `placement/tileterrain` for [placement](placement.md) footprint checks, occupancy and ghost previews.
+- The level map is a [scene file](scene.md) (`scenes/level1.scene.yaml`) painted with a YAML [tileset](tilemap.md) (`tilesets/ground.tileset.yaml` over `tilesets/ground.png`) with `spawn` and `gate` objects that the editor opens and edits; wave balance (`data/level.yaml`), towers (`data/towers.yaml`), projectiles (`data/projectiles.yaml`) and tower footprints (`data/footprints.yaml`) are autoloaded alongside it by `game.yaml` ([project](project.md)) and checked against each other at startup.
+- The road is the shortest path over the scene's road tiles, found with `pathfind.AStar` ([pathfind](pathfind.md)); the map is a [tilemap](tilemap.md) whose cells are flagged road, buildable or solid, wrapped in `placement/tileterrain` for [placement](placement.md) footprint checks, occupancy and ghost previews.
 - Towers and enemies keep their numbers on [stats](stats.md) sheets: an upgrade is a permanent stat effect, and a frost tower's slow is a timed modifier on the enemy's speed.
 - Towers fire [bullets](bullets.md) patterns at the enemy furthest along the road, leading it by the projectile's flight time; a mortar's hit splashes, a frost bolt slows.
 - A fixed-step [loop](loop.md) runs the world at 60 steps a second, up to three steps an update at the fastest speed, and a [screen](screen.md) viewport fits the 480 by 320 map to any window under a native HUD, requesting landscape orientation on phones (`cx.RequestOrientation(core.OrientationLandscape)`).
@@ -24,40 +24,38 @@ go tool nsgo dev
 
 | File | What it holds |
 | --- | --- |
-| `game.yaml` | The project file: window, virtual resolution, input map, autoloaded data files, export presets. |
-| `data/level.yaml` | The level: tile size, starting money and lives, the map, enemy kinds and waves. |
+| `game.yaml` | The project file: window, virtual resolution, input map, autoloaded main scene and data files, export presets. |
+| `scenes/level1.scene.yaml` | The level scene the editor opens: the `terrain` tile layer (`tilesets/ground.tileset.yaml`) and the `actors` layer holding the `spawn` and `gate` objects. |
+| `tilesets/ground.tileset.yaml`, `tilesets/ground.png` | The YAML tileset and its image (buildable grass, road, spawn, gate, rock and water). |
+| `data/level.yaml` | Starting money and lives, enemy kinds and waves. |
 | `data/towers.yaml` | The tower kinds: cost, color, stats, upgrades, the pattern each fires, and the share selling refunds. |
 | `data/projectiles.yaml` | The projectiles, a [bullets](bullets.md) pattern file. |
 | `data/footprints.yaml` | The tower footprints and buildable terrain rules, a [placement](placement.md) document. |
-| `data.go` | The level and tower formats, their validation, and `LoadData`. |
+| `data.go` | The level balance and tower formats, `applyLevelScene`, their validation, and `LoadData`. |
 | `world.go` | The simulation: the road, spawning, walking, targeting, hits, money, lives and the outcome. |
 | `game.go` | The controller: the loop, the input actions, the cursor and the HUD's state. |
 | `view.go` | The status bar, the battlefield canvas, the toolbar and the end banner, and the battlefield's drawing. |
-| `art.go` | The ground tiles and projectiles, painted in code. |
-| `*_test.go` | Format, simulation and playthrough tests. |
+| `art.go` | The projectiles, painted in code. |
+| `*_test.go` | Scene, format, simulation and playthrough tests. |
 
 `World` has no clock or randomness of its own: the same calls give the same game, so its tests drive it directly and the playthroughs drive the whole app through `nsgotest`.
 
-## The data files
+## The scene and data files
 
-`data/level.yaml` and `data/towers.yaml` are the template's own formats, each with a `version` field; they refuse unknown fields and are written back unchanged, which `TestDataFilesAreCanonical` checks. The level's `map` is one string per row, one character per tile:
+`scenes/level1.scene.yaml` is the main scene `game.yaml` autoloads. Its `terrain` layer paints tiles from `tilesets/ground.tileset.yaml` (`buildable: true` grass for towers, `road: true` tiles enemies walk, `solid: true` rock and water), and its `actors` layer places objects by their `kind` property:
 
-| Character | Tile |
+| Kind | Meaning |
 | --- | --- |
-| `.` | Grass, where towers are built |
-| `=` | Road |
-| `S` | The spawn, on the road; exactly one |
-| `G` | The gate, on the road; exactly one |
-| `^` | Rock |
-| `~` | Water |
+| `spawn` | Where enemies enter on a road tile; exactly one |
+| `gate` | Where enemies leave on a road tile; exactly one |
 
-Every row has the same length and road must join the spawn to the gate. Enemies have `health`, `speed` and an optional `armor` stat, a `reward` and the lives a `leak` costs. A wave is groups that spawn side by side, each a `count` of one enemy every `interval` after a `delay`, and a `bonus` paid when the wave is cleared.
+Road tiles must join the spawn to the gate. `data/level.yaml` (version 2) and `data/towers.yaml` (version 1) are the template's own formats; they refuse unknown fields and round-trip deterministically, which `TestDataFilesAreCanonical` and `TestLevelSceneIsCanonical` check. Enemies have `health`, `speed` and an optional `armor` stat, a `reward` and the lives a `leak` costs. A wave is groups that spawn side by side, each a `count` of one enemy every `interval` after a `delay`, and a `bonus` paid when the wave is cleared.
 
 A tower needs `damage`, `range` (game points) and `cooldown` (seconds) stats; `splash` damages everything within that radius of a hit, and `slow` with `chill` takes a share of a hit enemy's speed for that many seconds. An upgrade is a `cost` and stat `modifiers` as [stats](stats.md) writes them. A tower's `pattern` names a pattern in `data/projectiles.yaml` that fires one shot.
 
 ## Where to change it
 
-- Draw a new map, add enemies or waves, or retune the economy in `data/level.yaml`. The map's size in game points, `tileSize` times its columns by `tileSize` times its rows, must equal `width` and `height` under `display` in `game.yaml`, so change both together; `LoadData` refuses a map that does not match.
+- Open `scenes/level1.scene.yaml` in the editor to paint tiles or move the `spawn` and `gate` objects; edit `data/level.yaml` to add enemies or waves or retune the economy. The map's size in game points must equal `width` and `height` under `display` in `game.yaml`, so change both together; `LoadData` refuses a map that does not match.
 - Add a tower kind or an upgrade in `data/towers.yaml`, with its projectile in `data/projectiles.yaml`; the HUD offers every kind, and the number keys choose the first three.
 - Give a tower a new behavior by reading a new stat in `World.fire` or `World.hit` in `world.go`.
 - Replace the painted art in `art.go` with `sprite.LoadAtlas` and image files.

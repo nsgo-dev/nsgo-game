@@ -175,7 +175,11 @@ func newWorld(stage *stageFile, patterns *bullets.File, atlas *sprite.Atlas, exp
 		w.waves[i].left = wave.Count
 	}
 	def := &stage.Ship
-	w.ship = ship{x: width / 2, y: height - 60, lives: def.Lives, bombs: def.Bombs, alive: true, sprite: sprite.NewSprite(atlas.Frames["ship"])}
+	startX, startY := width/2, height-60
+	if def.hasStart {
+		startX, startY = def.startX, def.startY
+	}
+	w.ship = ship{x: startX, y: startY, lives: def.Lives, bombs: def.Bombs, alive: true, sprite: sprite.NewSprite(atlas.Frames["ship"])}
 	w.ship.prevX, w.ship.prevY = w.ship.x, w.ship.y
 	w.arm()
 	w.batch.Atlas = atlas

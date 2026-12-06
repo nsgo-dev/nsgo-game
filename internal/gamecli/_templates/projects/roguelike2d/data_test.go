@@ -60,9 +60,11 @@ func TestParseDungeonRefusesInvalidFiles(t *testing.T) {
 	}{
 		{"empty", "", "empty document"},
 		{"unknown field", valid + "music: loud\n", "field music not found"},
-		{"trailing document", valid + "---\nversion: 1\n", "trailing"},
-		{"version", strings.Replace(valid, "version: 1", "version: 2", 1), "unsupported version 2"},
+		{"trailing document", valid + "---\nversion: 2\n", "trailing"},
+		{"version", strings.Replace(valid, "version: 2", "version: 1", 1), "unsupported version 1"},
 		{"generator", strings.Replace(valid, "generator: cave", "generator: maze", 1), `generator "maze"`},
+		{"scene and generator", strings.Replace(valid, "scene: scenes/vault.scene.yaml\n", "scene: scenes/vault.scene.yaml\n    generator: bsp\n", 1), "must not set generator"},
+		{"bad scene path", strings.Replace(valid, "scene: scenes/vault.scene.yaml", "scene: ../vault.scene.yaml", 1), "must be a .scene.yaml file"},
 		{"floor size", strings.Replace(valid, "width: 40", "width: 8", 1), "size 8x30"},
 		{"guardian", strings.Replace(valid, "guardian: vault-warden", "guardian: dragon", 1), `unknown guardian "dragon"`},
 		{"glyph", strings.Replace(valid, "glyph: r", "glyph: rr", 1), `glyph "rr"`},
@@ -122,7 +124,7 @@ func or(edited string, file []byte) []byte {
 // FuzzParseDungeon checks that any dungeon file parseDungeon accepts encodes to a file that parses back to the same encoding.
 func FuzzParseDungeon(f *testing.F) {
 	f.Add(dungeonYAML)
-	f.Add([]byte("version: 1\nname: x\n"))
+	f.Add([]byte("version: 2\nname: x\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		d, err := parseDungeon(data)
 		if err != nil {

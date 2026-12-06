@@ -161,6 +161,11 @@ input:
       axis: leftX
     - name: cursor_y
       axis: leftY
+autoload:
+  mainScene: skirmish
+  scenes:
+    - name: skirmish
+      path: scenes/skirmish.scene.yaml
 export:
   output: dist
   presets:

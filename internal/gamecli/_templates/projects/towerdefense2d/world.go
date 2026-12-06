@@ -147,26 +147,9 @@ type spawner struct {
 // NewWorld returns a new game of d's level, drawing projectiles from atlas.
 func NewWorld(d *Data, atlas *sprite.Atlas) *World {
 	l := d.Level
-	cols, rows := l.Size()
-	m := tilemap.New(cols, rows, l.TileSize, l.TileSize, groundTileset(atlas))
-	layer := tilemap.NewTileLayer("ground", cols, rows, nil)
-	for row := range rows {
-		for col := range cols {
-			t := l.Tile(col, row)
-			layer.Data[row*cols+col] = groundGID(t, col, row)
-			switch {
-			case l.Walkable(col, row):
-				m.SetCellFlags(col, row, flagRoad)
-			case t == TileGrass:
-				m.SetCellFlags(col, row, flagBuildable)
-			default:
-				m.SetCellFlags(col, row, tilemap.TileSolid)
-			}
-		}
-	}
-	m.Layers = append(m.Layers, layer)
+	m := l.terrain
 
-	// Validate found this route, so the level always has one.
+	// applyLevelScene found this route, so the level always has one.
 	cells, _ := l.route()
 	terrain := &tileterrain.Terrain{
 		Map:    m,

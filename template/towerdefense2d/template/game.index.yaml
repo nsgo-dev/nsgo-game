@@ -4,8 +4,14 @@ files:
   - path: data/footprints.yaml
     sha256: a3d22c2fff2f2f8faa46dc079e9e777ee38e76386460bd7958ad0daef69ca61f
   - path: data/level.yaml
-    sha256: 7c6d266c97ea62ef6b4186fe073c448b1d6d110f08a6d0e32a3f74b2bff49c8c
+    sha256: 0341e3299e3b06996291287ce261d1e035c258bb2ac2044e7340a9e9704b59ae
   - path: data/projectiles.yaml
     sha256: d2fb284fe34b7d9e57362597fa60246b17c7c8c121518006403fe44639ffc140
   - path: data/towers.yaml
     sha256: 485585caed5852ef1248a795b864870c4d9fb02050c6c30b6c35b5a5d926552d
+  - path: scenes/level1.scene.yaml
+    uid: z55f8ng40pkh8
+  - path: tilesets/ground.png
+    sha256: 0c41fc7d3d56c6b15347c7f5be9c7a335557eac3e3f6126d8514d8cb3e9bac14
+  - path: tilesets/ground.tileset.yaml
+    sha256: b71727464faa1da164bccee3f80b5090453155c03134b05f192b09fe14126913

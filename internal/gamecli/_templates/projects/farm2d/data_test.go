@@ -31,7 +31,6 @@ func TestDataFilesAreCanonical(t *testing.T) {
 		cropsFile:     reencode(&CropsFile{}),
 		recipesFile:   reencode(&RecipesFile{}),
 		schedulesFile: reencode(&SchedulesFile{}),
-		farmFile:      reencode(&FarmMap{}),
 		itemsFile: func(b []byte) ([]byte, error) {
 			c, err := inventory.Parse(b)
 			if err != nil {
@@ -65,9 +64,6 @@ func TestDataFilesRefuseMistakes(t *testing.T) {
 		{"newer calendar", "version: 2\nsecondsPerHour: 35\nwakeHour: 6\npassOutHour: 2\ndaysPerSeason: 28\nseasons: [{id: spring, name: Spring}]\n", "unsupported version 2", func(b []byte) error { _, err := parseCalendar(b); return err }},
 		{"same wake and pass-out hour", "version: 1\nsecondsPerHour: 35\nwakeHour: 6\npassOutHour: 6\ndaysPerSeason: 28\nseasons: [{id: spring, name: Spring}]\n", "passOutHour must differ", func(b []byte) error { _, err := parseCalendar(b); return err }},
 		{"bad time", "version: 1\npeople: [{id: a, name: A, schedule: [{at: '25:00', cell: [1, 1]}]}]\n", `time "25:00" is not HH:MM`, func(b []byte) error { return decodeData(b, &SchedulesFile{}) }},
-		{"ragged map", "version: 1\nstart: [1, 1]\nrows: ['BSWC', '.']\n", "row 1 is 1 tiles wide", func(b []byte) error { _, err := parseFarm(b); return err }},
-		{"unknown tile", "version: 1\nstart: [0, 0]\nrows: ['.BSWCx']\n", `unknown tile 'x'`, func(b []byte) error { _, err := parseFarm(b); return err }},
-		{"two beds", "version: 1\nstart: [0, 0]\nrows: ['.BBSWC']\n", `needs exactly one 'B' tile, has 2`, func(b []byte) error { _, err := parseFarm(b); return err }},
 		{"second document", "version: 1\ncrops: []\n---\nversion: 1\n", "unexpected second YAML document", func(b []byte) error { return decodeData(b, &CropsFile{}) }},
 	} {
 		err := tc.parse([]byte(tc.data))

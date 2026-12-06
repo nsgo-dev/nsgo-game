@@ -39,26 +39,27 @@ go tool nsgo dev
 
 | 文件 | 内容 |
 | --- | --- |
-| `game.yaml` | 项目文件：窗口、480×264 的虚拟分辨率、输入映射和导出预设。 |
+| `game.yaml` | 项目文件：窗口、480×264 的虚拟分辨率、输入映射、自动加载的主场景（`scenes/skirmish.scene.yaml`）和导出预设。 |
+| `scenes/skirmish.scene.yaml` | 编辑器打开的战场场景：`terrain` 图块层（`tilesets/terrain.tileset.yaml`）以及放置双方总部（`kind: hq`，`side: player` 或 `opponent`）、建造台（`kind: pad`）与水晶节点（`kind: crystal`）的 `actors` 层。 |
+| `tilesets/terrain.tileset.yaml`、`tilesets/terrain.png` | YAML 图块集及其图片（地面和实心岩石）。 |
 | `data/rules.yaml` | 单位、建筑与经济：生命值、速度、伤害、射程、视野、价格、训练与建造时间、初始单位、队列与单位上限。 |
-| `data/map.yaml` | 用字符行表示的战场：`.` 地面，`#` 岩石，`*` 水晶，`A` 和 `B` 两座总部，`a` 和 `b` 建议建造台。 |
 | `data/footprints.yaml` | 3×3 总部与 2×2 兵营足迹及 `ground` 规则，采用[建造网格](placement.md)的格式。 |
 | `data/formations.yaml` | 成组下令的单位所用的阵型，采用 rts 的格式。 |
 | `data/opponent.yaml` | 对手的行动以及为其打分的考量，采用 ai 的效用格式。 |
-| `data.go` | 读取并检查数据文件。 |
+| `data.go` | 读取并检查战场场景和数据文件。 |
 | `world.go`、`orders.go` | 模拟层，以及双方下达的命令。 |
 | `opponent.go` | 电脑玩家。 |
 | `control.go` | 玩家的选择、编队、光标，以及鼠标、触屏、键盘和手柄的处理。 |
-| `view.go`、`draw.go` | `Root`、HUD、命令栏、暂停与结算画面，以及绘制。 |
+| `view.go`、`draw.go` | `Root`、HUD、命令栏、暂停与结算画面，以及由场景图块地图绘制的战场和叠画的单位、建筑与水晶。 |
 
-`data/rules.yaml` 和 `data/map.yaml` 是模板自己的格式：每个都有 `version`，拒绝未知字段，并写回与读入时相同的字节；`TestDataFilesAreCanonical` 会检查它们，以及另外两个采用各包格式的文件。
+`scenes/skirmish.scene.yaml` 和 `tilesets/terrain.tileset.yaml` 采用引擎的场景与图块集格式（由 `TestBattlefieldSceneIsCanonical` 和 `TestProjectPassesAssetCheck` 检查），`data/rules.yaml` 是模板自己的带版本格式（与另外两个包格式文件一起由 `TestDataFilesAreCanonical` 检查）。
 
 ## 在哪里修改
 
 - 平衡性：`data/rules.yaml`。对手的优先级和它发起进攻所需的兵力：`data/opponent.yaml`。通关测试会真实地打完遭遇战，因此较大的改动可能需要调整 `playthrough_test.go` 中的策略。
-- 地图：`data/map.yaml`，保留一个 `A` 和一个 `B`，让每座建筑的占地都是地面，且任意两块占地不共享格子。
+- 地图：在编辑器中打开 `scenes/skirmish.scene.yaml` 绘制地面和实心岩石图块，并放置双方各一座 `hq`、`pad` 和 `crystal` 对象，保持每座建筑占地都在地面上且任意两块占地不共享格子。
 - 新的单位类型：操作、命令栏和对手按名字训练 `worker`、`soldier` 和 `ranger`，所以 `data/rules.yaml` 必须保留这三种（否则加载失败）。要新增一种，先加入 `data/rules.yaml`，再在 `drawUnit` 中给它一个形状，在 `game.yaml` 中给它一个按键和手柄按钮并在 `readActions` 中读取，在 `commandBar` 中加一个按钮。
 - 单纯移动，用于撤退：地面命令是攻击移动，单位会沿途交战。给 `command` 加一个修饰键或第二个按钮，改为以 `orderMove` 调用 `moveGroup`，单位在抵达前会无视敌人。
-- 美术：`draw.go` 用代码绘制一切；每次把一类东西换成 [sprite](sprite.md) 的精灵即可。
+- 美术：地形图块位于 `tilesets/terrain.png`，单位、建筑和水晶由 `draw.go` 用代码绘制；每次把一类东西换成 [sprite](sprite.md) 的精灵即可。
 - 比屏幕更大的地图：在 `tilemap.Camera` 下绘制，并把镜头对准连按两次召回的编队，也就是现在 `focus` 高亮的位置。
 - 声音、标题画面、存档和回放：世界按确定性的方式步进，所以 [sound](sound.md)、[scene](scene.md)、[save](save.md) 和 [replay](replay.md) 可以围绕 `skirmish.update` 接入，而无需改动模拟层。

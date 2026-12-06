@@ -1,0 +1,59 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
+version: 2
+uid: 6fxx9nc1n9a7q
+name: Meadow Farm
+virtualWidth: 480
+virtualHeight: 270
+layers:
+  - name: terrain
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 30
+      height: 15
+      tilesetFile: tilesets/farm.tileset.yaml
+      tileLayers:
+        - name: ground
+          rows:
+            - 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4
+            - 4 5 5 5 5 5 5 0 0 0 0 0 0 0 0 0 1 0 0 0 5 5 5 5 5 5 5 5 0 4
+            - 4 5 3 8 3 3 5 0 0 0 0 0 0 0 0 0 1 0 0 0 5 3 3 3 3 3 3 5 0 4
+            - 4 5 3 3 3 3 5 0 0 0 0 0 0 0 0 0 1 0 0 0 5 3 3 3 3 3 3 5 0 4
+            - 4 5 5 5 3 5 5 0 9 10 0 0 0 0 0 0 1 0 0 0 5 5 5 11 5 5 5 5 0 4
+            - 4 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 4
+            - 4 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 4
+            - 4 0 2 2 2 2 2 2 2 2 2 2 2 2 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 4
+            - 4 0 2 2 2 2 2 2 2 2 2 2 2 2 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 4
+            - 4 0 2 2 2 2 2 2 2 2 2 2 2 2 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 4
+            - 4 0 2 2 2 2 2 2 2 2 2 2 2 2 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 4
+            - 4 0 2 2 2 2 2 2 2 2 2 2 2 2 0 0 1 0 0 0 5 5 3 5 5 5 0 0 0 4
+            - 4 0 6 6 6 6 0 7 7 0 0 0 0 0 7 0 1 0 0 0 5 3 3 3 3 5 0 0 0 4
+            - 4 0 6 6 6 6 0 0 0 0 0 0 0 0 0 0 1 0 0 0 5 5 5 5 5 5 0 0 0 4
+            - 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4
+  - name: actors
+    objects:
+      - id: player_start
+        x: 64
+        "y": 32
+        properties:
+          kind: start
+      - id: bed
+        x: 48
+        "y": 32
+        properties:
+          kind: bed
+      - id: shipping_bin
+        x: 128
+        "y": 64
+        properties:
+          kind: bin
+      - id: workbench
+        x: 144
+        "y": 64
+        properties:
+          kind: workbench
+      - id: shop_counter
+        x: 368
+        "y": 64
+        properties:
+          kind: counter

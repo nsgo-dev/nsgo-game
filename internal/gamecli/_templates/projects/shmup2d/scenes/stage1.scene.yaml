@@ -1,0 +1,111 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
+version: 2
+uid: 1acnpwfftz1xe
+name: Stage 1
+virtualWidth: 270
+virtualHeight: 480
+layers:
+  - name: actors
+    objects:
+      - id: player_ship
+        x: 135
+        "y": 420
+        properties:
+          kind: player
+      - id: wave_1
+        x: 45
+        "y": -16
+        properties:
+          at: 1.5s
+          count: 5
+          drop: power
+          enemy: dart
+          every: 250ms
+          kind: wave
+          stepX: 45
+      - id: wave_2
+        x: 70
+        "y": -16
+        properties:
+          at: 5s
+          count: 4
+          enemy: weaver
+          every: 400ms
+          kind: wave
+          stepX: 45
+      - id: wave_3
+        x: -16
+        "y": 70
+        properties:
+          at: 9s
+          count: 5
+          drop: power
+          enemy: skimmer
+          every: 350ms
+          kind: wave
+      - id: wave_4
+        x: 135
+        "y": -24
+        properties:
+          at: 13s
+          count: 1
+          drop: bomb
+          enemy: gunship
+          kind: wave
+      - id: wave_5
+        x: 225
+        "y": -16
+        properties:
+          at: 17s
+          count: 5
+          drop: power
+          enemy: dart
+          every: 250ms
+          kind: wave
+          stepX: -45
+      - id: wave_6
+        x: 200
+        "y": -16
+        properties:
+          at: 20s
+          count: 4
+          enemy: weaver
+          every: 400ms
+          kind: wave
+          stepX: -45
+      - id: wave_7
+        x: 286
+        "y": 110
+        properties:
+          at: 23s
+          count: 5
+          drop: life
+          enemy: skimmer
+          every: 350ms
+          kind: wave
+      - id: wave_8
+        x: 70
+        "y": -24
+        properties:
+          at: 26s
+          count: 2
+          enemy: gunship
+          kind: wave
+          stepX: 130
+      - id: wave_9
+        x: 30
+        "y": -16
+        properties:
+          at: 31s
+          count: 7
+          drop: bomb
+          enemy: dart
+          every: 200ms
+          kind: wave
+          stepX: 35
+      - id: boss
+        x: 135
+        "y": 90
+        properties:
+          at: 37s
+          kind: boss

@@ -5,13 +5,21 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
 	"io"
+	"io/fs"
+	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/farming"
 	"github.com/nsgo-dev/game/pkg/inventory"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -20,6 +28,11 @@ import (
 //go:embed data/*.yaml
 var dataFS embed.FS
 
+// sceneFS holds the farm scene and the tileset it names, by their paths from the project root.
+//
+//go:embed scenes tilesets
+var sceneFS embed.FS
+
 // The data files under data/.
 const (
 	calendarFile  = "data/calendar.yaml"
@@ -27,7 +40,6 @@ const (
 	itemsFile     = "data/items.yaml"
 	recipesFile   = "data/recipes.yaml"
 	schedulesFile = "data/schedules.yaml"
-	farmFile      = "data/farm.yaml"
 )
 
 // dataVersion is the version of every data file this game defines (all but items.yaml, which is the inventory package's format).
@@ -288,16 +300,14 @@ func (p *PersonDef) target(minute int) Cell {
 	return at
 }
 
-// FarmMap is data/farm.yaml: the farm and the town square beside it, one character per tile.
-//
-// The characters are: '.' grass, '=' path, ',' soil the hoe can till, '_' floor, '#' fence, 'H' wall, '~' pond, 'T' tree, 'B' the bed, 'S' the shipping bin, 'W' the workbench and 'C' the shop counter. Grass, path, soil and floor are walkable; the bed, bin, workbench and counter are used from the tile next to them.
+// FarmMap is the farm and town square read from the main scene (scenes/farm.scene.yaml): where the player wakes, the rule tile rows and the tilemap the renderer draws.
 type FarmMap struct {
-	// Version is the schema version; it must be 1.
-	Version int `yaml:"version"`
 	// Start is where the player wakes every morning.
-	Start Cell `yaml:"start,flow"`
-	// Rows are the map's rows from the top, all the same length.
-	Rows []string `yaml:"rows"`
+	Start Cell
+	// Rows are the map's rule tiles from the top, all the same length.
+	Rows []string
+	// terrain is the scene's tilemap with its tileset, drawn by draw.go.
+	terrain *tilemap.Tilemap
 }
 
 // The tiles of the farm map.
@@ -343,9 +353,6 @@ func (m *FarmMap) walkable(c Cell) bool {
 }
 
 func (m *FarmMap) validate() error {
-	if m.Version != dataVersion {
-		return fmt.Errorf("unsupported version %d, want %d", m.Version, dataVersion)
-	}
 	if len(m.Rows) == 0 || len(m.Rows[0]) == 0 {
 		return errors.New("needs rows")
 	}
@@ -370,6 +377,196 @@ func (m *FarmMap) validate() error {
 		return fmt.Errorf("start %v is not walkable", m.Start)
 	}
 	return nil
+}
+
+// farmScenePath returns the path of the main scene game.yaml autoloads.
+func farmScenePath() (string, error) {
+	if a := Project.Autoload; a != nil {
+		for _, s := range a.Scenes {
+			if s.Name == a.MainScene {
+				return s.Path, nil
+			}
+		}
+	}
+	return "", errors.New("game.yaml: autoload names no main scene")
+}
+
+// farmFromScene reads the farm map from doc and the tileset it names in files, refusing broken scenes and naming the tile or object at fault.
+func farmFromScene(doc *sceneformat.SceneDoc, files fs.FS) (*FarmMap, error) {
+	if doc == nil {
+		return nil, errors.New("farm: nil scene")
+	}
+	if doc.Inherits != "" {
+		return nil, fmt.Errorf("farm: scene inherits %q, which this template does not support", doc.Inherits)
+	}
+	var layer *sceneformat.LayerDoc
+	for i := range doc.Layers {
+		if doc.Layers[i].Tilemap == nil {
+			continue
+		}
+		if layer != nil {
+			return nil, fmt.Errorf("farm: layers %q and %q both have a tilemap, want one", layer.Name, doc.Layers[i].Name)
+		}
+		layer = &doc.Layers[i]
+	}
+	if layer == nil {
+		return nil, errors.New("farm: no layer has a tilemap")
+	}
+	tm := layer.Tilemap
+	if tm.Ref != "" || tm.Source != "" || tm.TilesetFile == "" {
+		return nil, fmt.Errorf("farm: layer %q: the tilemap must be a grid of tile layers in the scene with a tilesetFile", layer.Name)
+	}
+	if tm.OffsetX != 0 || tm.OffsetY != 0 {
+		return nil, fmt.Errorf("farm: layer %q: the tilemap is offset by (%g, %g), want it at the scene's origin", layer.Name, tm.OffsetX, tm.OffsetY)
+	}
+	if tm.TileWidth != tileSize || tm.TileHeight != tileSize {
+		return nil, fmt.Errorf("farm: layer %q: tiles are %d by %d points, want %d by %d", layer.Name, tm.TileWidth, tm.TileHeight, tileSize, tileSize)
+	}
+	if tm.Width <= 0 || tm.Height <= 0 {
+		return nil, fmt.Errorf("farm: size %d by %d must be positive", tm.Width, tm.Height)
+	}
+	set, err := tilemap.LoadTilesetFS(files, tm.TilesetFile)
+	if err != nil {
+		return nil, fmt.Errorf("farm: %s: %w", tm.TilesetFile, err)
+	}
+	size := float32(tm.TileWidth)
+	terrain := tilemap.New(tm.Width, tm.Height, size, size)
+	if _, err := terrain.AddTilesetDoc(set, 1, tilemap.TilesetAssets{Image: func(path string) (core.ImageSource, error) { return loadImage(files, path) }}); err != nil {
+		return nil, fmt.Errorf("farm: %s: %w", tm.TilesetFile, err)
+	}
+	tiles := make(map[int]*tilemap.TileDoc, len(set.Tiles))
+	for i := range set.Tiles {
+		tiles[set.Tiles[i].ID] = &set.Tiles[i]
+	}
+
+	grid := make([][]byte, tm.Height)
+	for r := range grid {
+		grid[r] = bytes.Repeat([]byte{tileGrass}, tm.Width)
+	}
+	for _, tl := range tm.TileLayers {
+		cells, err := tl.Cells()
+		if err != nil {
+			return nil, fmt.Errorf("farm: %w", err)
+		}
+		if len(cells) != tm.Width*tm.Height {
+			return nil, fmt.Errorf("farm: tile layer %q has %d tiles, want %d by %d", tl.Name, len(cells), tm.Width, tm.Height)
+		}
+		for i, gid := range cells {
+			if gid&tilemap.TileIDMask == 0 {
+				continue
+			}
+			id := int(gid&tilemap.TileIDMask) - 1
+			if id >= set.Count() {
+				return nil, fmt.Errorf("farm: tile layer %q places tile %d in column %d, row %d, which %s does not have", tl.Name, id, i%tm.Width, i/tm.Width, tm.TilesetFile)
+			}
+			t := tiles[id]
+			g := byte(tileGrass)
+			if t != nil {
+				switch {
+				case t.Properties["tillable"] == true:
+					g = tileSoil
+				case t.Properties["water"] == true:
+					g = tileWater
+				case t.Name == "path":
+					g = tilePath
+				case t.Name == "floor":
+					g = tileFloor
+				case t.Name == "wall":
+					g = tileWall
+				case t.Name == "tree":
+					g = tileTree
+				case t.Name == "bed" || t.Name == "bin" || t.Name == "workbench" || t.Name == "counter":
+					// Fixtures are placed by their actor objects below so dragging them in the editor moves them.
+					g = tileFence
+				case t.Solid:
+					g = tileFence
+				}
+			}
+			grid[i/tm.Width][i%tm.Width] = g
+		}
+		layerCopy := tilemap.NewTileLayer(tl.Name, tm.Width, tm.Height, cells)
+		layerCopy.Visible = tl.IsVisible()
+		layerCopy.Opacity = tl.EffectiveOpacity()
+		terrain.Layers = append(terrain.Layers, layerCopy)
+	}
+
+	var (
+		starts   int
+		startAt  Cell
+		fixCells = map[Cell]bool{}
+	)
+	for _, dl := range doc.Layers {
+		for _, o := range dl.Objects {
+			if o.Scene != "" {
+				return nil, fmt.Errorf("farm: object %q instances %q, which this template does not support", o.ID, o.Scene)
+			}
+			if len(o.Children) > 0 {
+				return nil, fmt.Errorf("farm: object %q has children, which this template does not read", o.ID)
+			}
+			c := Cell{int(math.Floor(float64(o.X / size))), int(math.Floor(float64(o.Y / size)))}
+			if c.X() < 0 || c.Y() < 0 || c.X() >= tm.Width || c.Y() >= tm.Height {
+				return nil, fmt.Errorf("farm: object %q at (%g, %g) is outside the %d by %d map", o.ID, o.X, o.Y, tm.Width, tm.Height)
+			}
+			kind, _ := o.Properties["kind"].(string)
+			switch kind {
+			case "start":
+				starts++
+				startAt = c
+			case "bed":
+				if fixCells[c] {
+					return nil, fmt.Errorf("farm: object %q shares %v with another fixture", o.ID, c)
+				}
+				fixCells[c] = true
+				grid[c.Y()][c.X()] = tileBed
+			case "bin":
+				if fixCells[c] {
+					return nil, fmt.Errorf("farm: object %q shares %v with another fixture", o.ID, c)
+				}
+				fixCells[c] = true
+				grid[c.Y()][c.X()] = tileBin
+			case "workbench":
+				if fixCells[c] {
+					return nil, fmt.Errorf("farm: object %q shares %v with another fixture", o.ID, c)
+				}
+				fixCells[c] = true
+				grid[c.Y()][c.X()] = tileBench
+			case "counter":
+				if fixCells[c] {
+					return nil, fmt.Errorf("farm: object %q shares %v with another fixture", o.ID, c)
+				}
+				fixCells[c] = true
+				grid[c.Y()][c.X()] = tileCounter
+			default:
+				return nil, fmt.Errorf("farm: object %q: kind %q is not start, bed, bin, workbench or counter", o.ID, kind)
+			}
+		}
+	}
+	if starts != 1 {
+		return nil, fmt.Errorf("farm: %d start objects, want 1", starts)
+	}
+	rows := make([]string, tm.Height)
+	for r, line := range grid {
+		rows[r] = string(line)
+	}
+	m := &FarmMap{Start: startAt, Rows: rows, terrain: terrain}
+	if err := m.validate(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func loadImage(files fs.FS, path string) (core.ImageSource, error) {
+	data, err := fs.ReadFile(files, path)
+	if err != nil {
+		return core.ImageSource{}, err
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return core.ImageSource{}, fmt.Errorf("%s: %w", path, err)
+	}
+	rgba := image.NewRGBA(img.Bounds())
+	draw.Draw(rgba, rgba.Bounds(), img, img.Bounds().Min, draw.Src)
+	return core.ImageSource{Pixels: rgba}, nil
 }
 
 // find returns the cell of the only tile t on the map.
@@ -445,13 +642,33 @@ func loadContent() (*content, error) {
 	var crops CropsFile
 	var recipes RecipesFile
 	var people SchedulesFile
+	loadFarm := func() error {
+		path, err := farmScenePath()
+		if err != nil {
+			return err
+		}
+		src, err := fs.ReadFile(sceneFS, path)
+		if err != nil {
+			return err
+		}
+		doc, err := sceneformat.ParseWith(src, sceneformat.ParseOptions{File: path})
+		if err != nil {
+			return err
+		}
+		m, err := farmFromScene(doc, sceneFS)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		c.farm = m
+		return nil
+	}
 	if err := errors.Join(
 		read(calendarFile, func(b []byte) (err error) { c.calendar, err = parseCalendar(b); return }),
 		read(cropsFile, func(b []byte) error { return decodeData(b, &crops) }),
 		read(itemsFile, func(b []byte) (err error) { c.items, err = inventory.Parse(b); return }),
 		read(recipesFile, func(b []byte) error { return decodeData(b, &recipes) }),
 		read(schedulesFile, func(b []byte) error { return decodeData(b, &people) }),
-		read(farmFile, func(b []byte) (err error) { c.farm, err = parseFarm(b); return }),
+		loadFarm(),
 	); err != nil {
 		return nil, err
 	}
@@ -570,7 +787,7 @@ func (c *content) checkPeople(version int) error {
 				return fmt.Errorf("%s: schedule stop %s is not after %s", p.ID, s.At, p.Schedule[j-1].At)
 			}
 			if !c.farm.walkable(s.Cell) {
-				return fmt.Errorf("%s: schedule stop %s at %v is not walkable on %s", p.ID, s.At, s.Cell, farmFile)
+				return fmt.Errorf("%s: schedule stop %s at %v is not walkable on the farm map", p.ID, s.At, s.Cell)
 			}
 		}
 		if s := p.Shop; s != nil {
@@ -645,16 +862,4 @@ func parseCalendar(data []byte) (*Calendar, error) {
 		return nil, err
 	}
 	return &c, nil
-}
-
-// parseFarm decodes and checks data/farm.yaml.
-func parseFarm(data []byte) (*FarmMap, error) {
-	var m FarmMap
-	if err := decodeData(data, &m); err != nil {
-		return nil, err
-	}
-	if err := m.validate(); err != nil {
-		return nil, err
-	}
-	return &m, nil
 }

@@ -15,18 +15,19 @@ Create a project from it with `game new -template farm2d mygame`, then run it wi
 - A save every morning through `save.Store`. A save this build cannot read, such as one from a newer version, is kept, and that session does not write over it.
 - Keyboard, gamepad and touch from one input map: `controls.touch.yaml` adds a floating stick and A and B buttons through `input.TouchControls`, a tap on a tile next to the player uses the held item there, and the hotbar's slots select items.
 
-## Data files
+## Scene and data files
 
 | File | What it holds |
 | --- | --- |
+| `scenes/farm.scene.yaml` | The autoloaded main [scene](scene.md) the editor opens: the `terrain` tile layer (`tilesets/farm.tileset.yaml`) and the `actors` layer holding `start`, `bed`, `bin`, `workbench` and `counter` objects. |
+| `tilesets/farm.tileset.yaml`, `tilesets/farm.png` | The YAML [tileset](tilemap.md) and its image (grass, path, tillable soil, floor, fence, wall, pond, tree and fixtures). |
 | `data/calendar.yaml` | `secondsPerHour`, `wakeHour`, `passOutHour`, `daysPerSeason` and the `seasons`, each an `id` and a `name`. |
 | `data/crops.yaml` | Each crop's `seed` and `produce` items, `stages` (the first the seed, the last ripe), `daysPerStage` and the `seasons` it grows in. |
 | `data/items.yaml` | The inventory catalog. |
 | `data/recipes.yaml` | Each recipe's `inputs` and `outputs` as `{item, count}` lists. |
 | `data/schedules.yaml` | Each villager's `schedule` of `at` times (`"HH:MM"`) and `cell`s, an optional `shop` with `opens`, `closes` and `sells`, and optional `gifts` with `loved` and `liked` items. |
-| `data/farm.yaml` | The map as rows of characters and the cell the player wakes on. |
 
-Every file has a `version` field, unknown fields are refused, and the tests check that each loads, agrees with the others and with the map, and is written in the form the game writes it. Schedule stops must be in order of time and on walkable tiles.
+Every file has a `version` field, unknown fields are refused, and the tests check that the farm scene, tileset and data files load, agree with each other, pass `game check` and are written in canonical form. Schedule stops must be in order of time and on walkable tiles.
 
 ## Tests
 
@@ -34,4 +35,4 @@ The playthrough tests till, plant and water a turnip, sleep until it is ripe, ha
 
 ## Not included yet
 
-The map is one character grid rather than separate farm and town maps built from scene files, which waits on scene-file levels for the 2D templates. Chests, tool durability and item quality, placing fences, sprinklers and buildings, and dialogue through `flow` and Yarn are not part of the template yet.
+The farm and town square share one scene rather than separate farm and town scenes. Chests, tool durability and item quality, placing fences, sprinklers and buildings, and dialogue through `flow` and Yarn are not part of the template yet.

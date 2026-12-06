@@ -15,18 +15,19 @@
 - 每天早上通过 `save.Store` 存档。当前版本读不了的存档（例如来自更新版本的存档）会被保留，本次游玩不会覆盖它。
 - 一份输入映射同时支持键盘、手柄和触屏：`controls.touch.yaml` 通过 `input.TouchControls` 提供浮动摇杆和 A、B 按钮，轻触玩家相邻的格子会对它使用手中的物品，快捷栏的格子用来切换物品。
 
-## 数据文件
+## 场景与数据文件
 
 | 文件 | 内容 |
 | --- | --- |
+| `scenes/farm.scene.yaml` | 自动加载的主[场景](scene.md)，由编辑器打开：`terrain` 图块层（`tilesets/farm.tileset.yaml`）以及放置 `start`、`bed`、`bin`、`workbench` 和 `counter` 对象的 `actors` 层。 |
+| `tilesets/farm.tileset.yaml`、`tilesets/farm.png` | YAML [图块集](tilemap.md)及其图片（草地、小路、可开垦土壤、地板、栅栏、墙壁、池塘、树与设施）。 |
 | `data/calendar.yaml` | `secondsPerHour`、`wakeHour`、`passOutHour`、`daysPerSeason` 和 `seasons`，每个季节有 `id` 和 `name`。 |
 | `data/crops.yaml` | 每种作物的 `seed` 和 `produce` 物品、`stages`（第一阶段是种子，最后阶段成熟）、`daysPerStage` 以及生长的 `seasons`。 |
 | `data/items.yaml` | 物品目录。 |
 | `data/recipes.yaml` | 每个配方的 `inputs` 和 `outputs`，写成 `{item, count}` 列表。 |
 | `data/schedules.yaml` | 每个村民的 `schedule`（由 `at` 时间 `"HH:MM"` 和 `cell` 组成），可选的 `shop`（`opens`、`closes` 和 `sells`），以及可选的 `gifts`（`loved` 和 `liked` 物品）。 |
-| `data/farm.yaml` | 用字符行表示的地图，以及玩家醒来的格子。 |
 
-每个文件都有 `version` 字段并拒绝未知字段，测试会检查每个文件能否加载、是否与其他文件和地图一致，以及是否是游戏写出的形式。日程中的各站必须按时间排序并位于可行走的格子上。
+每个文件都有 `version` 字段并拒绝未知字段，测试会检查农场场景、图块集和数据文件能否加载、彼此一致、通过 `game check`，并保持规范格式。日程中的各站必须按时间排序并位于可行走的格子上。
 
 ## 测试
 
@@ -34,4 +35,4 @@
 
 ## 尚未包含
 
-地图是一张字符网格，还不是用场景文件搭建的独立农场地图和小镇地图，这要等 2D 模板支持用场景文件搭建关卡。箱子、工具耐久和物品品质，放置栅栏、洒水器和建筑，以及通过 `flow` 和 Yarn 的对话，目前都还不在模板中。
+农场和小镇广场目前共用一个场景，而非拆分成两个独立场景。箱子、工具耐久和物品品质，放置栅栏、洒水器和建筑，以及通过 `flow` 和 Yarn 的对话，目前都还不在模板中。

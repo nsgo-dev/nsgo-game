@@ -111,6 +111,11 @@ audio:
     - name: music
       volume: 0.7
     - name: sfx
+autoload:
+  mainScene: stage1
+  scenes:
+    - name: stage1
+      path: scenes/stage1.scene.yaml
 export:
   output: dist
   presets:

@@ -1,0 +1,9 @@
+# The stable IDs of this project's files, kept by game index, game mv and the editor. Keep it in version control.
+version: 1
+files:
+  - path: scenes/vault.scene.yaml
+    uid: 3krsy88b7aym6
+  - path: tilesets/dungeon.png
+    sha256: 191056012562a75dffe8ba0e3d8262cb00aa51bd1dd747435d98871e03e1ff5e
+  - path: tilesets/dungeon.tileset.yaml
+    sha256: 35fff9b0d0a2c01c607bf56b581d0ec9287c465f00c36fdbd670da646f72fa9c

@@ -75,9 +75,11 @@ go tool nsgo check -target macos,windows,linux,android,web
 
 ## Layout
 
-- `game.yaml`: the project file, with the window, the 320 by 180 virtual screen, the input map and the export presets.
+- `game.yaml`: the project file, with the window, the 320 by 180 virtual screen, the input map, the autoloaded main scene (`scenes/vault.scene.yaml`) and the export presets.
+- `scenes/vault.scene.yaml`: the hand-authored final vault floor (`The Sunken Vault`) that the editor opens, painted with `tilesets/dungeon.tileset.yaml` and holding the `start`, `exit` and `guardian` objects (any floor in `data/dungeon.yaml` can point to a scene file instead of a procedural generator).
+- `tilesets/dungeon.tileset.yaml`, `tilesets/dungeon.png`: the YAML tileset and its image (lit and dimmed floor and wall tiles) used by the editor's tile palette and drawn on every floor.
 - `controls.touch.yaml`: the on-screen touch layout (a 4-way d-pad and WAIT, QUAFF and CLEAVE buttons) read by `input.TouchControls`.
-- `data/dungeon.yaml`: the player's starting gear and stat growth, the floors, monster spawn rules and the items, in the format `dungeon.go` describes.
+- `data/dungeon.yaml`: the player's starting gear and stat growth, the floors (procedural or scene-based), monster spawn rules and the items, in the format `dungeon.go` describes.
 - `data/rpg.yaml`: the player class's experience curve and every monster's display name, HP, attack, defense and experience, in `pkg/rpgdata`'s format.
 - `data/stats.yaml`, `data/loot.yaml`, `data/abilities.yaml`: the player's stats and item effects, the drop tables, and the abilities, in the formats of `stats`, `loot` and `ability`.
 - `data.go`, `dungeon.go`: loading the data files and checking the names they use from each other.

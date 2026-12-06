@@ -5,27 +5,36 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
 	"io"
+	"io/fs"
 	"math"
-	"strings"
 
 	"github.com/nsgo-dev/game/pkg/ai"
 	"github.com/nsgo-dev/game/pkg/pathfind"
 	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/rts"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
-// dataFS holds the game's design data, every file of it YAML a designer edits and reviews as text: rules.yaml (units, buildings and the economy), map.yaml (the battlefield), footprints.yaml (building footprints and terrain rules, in placement's format), formations.yaml (how ordered groups line up, in rts's format) and opponent.yaml (the computer player's choices, in ai's utility format).
+// dataFS holds the game's design data, every file of it YAML a designer edits and reviews as text: rules.yaml (units, buildings and the economy), footprints.yaml (building footprints and terrain rules, in placement's format), formations.yaml (how ordered groups line up, in rts's format) and opponent.yaml (the computer player's choices, in ai's utility format).
 //
 //go:embed data/*.yaml
 var dataFS embed.FS
 
+// projectFiles holds the battlefield scene and the tileset it names, by their paths from the project root as game.yaml and the scene write them.
+//
+//go:embed scenes tilesets
+var projectFiles embed.FS
+
 const (
 	// rulesVersion is the schema version of data/rules.yaml that parseRules reads and encodeRules writes.
 	rulesVersion = 1
-	// mapVersion is the schema version of data/map.yaml that parseMap reads and encodeMap writes.
-	mapVersion = 1
 	// stepRate is the number of fixed simulation steps a second; the rules give times in seconds and the world counts steps.
 	stepRate = 60
 )
@@ -131,20 +140,17 @@ type buildingRules struct {
 	BuildSeconds float64 `yaml:"buildSeconds,omitempty"`
 }
 
-// battleMap is data/map.yaml: the battlefield as rows of characters, one per cell.
+// battleMap is the battlefield read from the main scene: the tile size, the cell grid and the tilemap the renderer draws.
 type battleMap struct {
-	// Version is the schema version; it must be mapVersion.
-	Version int `yaml:"version"`
 	// CellSize is the width and height of a cell in world points.
-	CellSize float32 `yaml:"cellSize"`
-	// Tiles are the map's rows, one line each and all as wide: . ground, # rock that blocks movement and sight, * a crystal cell, A and B the top-left cell of the player's and the opponent's headquarters, a and b the top-left cell of a build pad of each side. The cells a headquarters or pad covers besides its marker are ground.
-	Tiles string `yaml:"tiles"`
+	CellSize float32
 
 	cols, rows int
 	cells      []byte
+	terrain    *tilemap.Tilemap
 }
 
-// gameData is every data file, parsed and checked against each other.
+// gameData is every data file and the battlefield scene, parsed and checked against each other.
 type gameData struct {
 	rules      *rules
 	battleMap  *battleMap
@@ -153,7 +159,19 @@ type gameData struct {
 	opponent   *ai.UtilityConfig
 }
 
-// loadGameData reads and checks the embedded data files.
+// mapScenePath returns the path of the main scene game.yaml autoloads, the battlefield.
+func mapScenePath() (string, error) {
+	if a := Project.Autoload; a != nil {
+		for _, s := range a.Scenes {
+			if s.Name == a.MainScene {
+				return s.Path, nil
+			}
+		}
+	}
+	return "", errors.New("game.yaml: autoload names no main scene")
+}
+
+// loadGameData reads and checks the embedded data files and battlefield scene.
 func loadGameData() (*gameData, error) {
 	read := func(name string) ([]byte, error) { return dataFS.ReadFile("data/" + name) }
 	src, err := read("rules.yaml")
@@ -164,12 +182,21 @@ func loadGameData() (*gameData, error) {
 	if err != nil {
 		return nil, fmt.Errorf("data/rules.yaml: %w", err)
 	}
-	if src, err = read("map.yaml"); err != nil {
+	scenePath, err := mapScenePath()
+	if err != nil {
 		return nil, err
 	}
-	m, err := parseMap(src)
+	sceneSrc, err := fs.ReadFile(projectFiles, scenePath)
 	if err != nil {
-		return nil, fmt.Errorf("data/map.yaml: %w", err)
+		return nil, err
+	}
+	doc, err := sceneformat.ParseWith(sceneSrc, sceneformat.ParseOptions{File: scenePath})
+	if err != nil {
+		return nil, err
+	}
+	m, err := battleMapFromScene(doc, projectFiles)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", scenePath, err)
 	}
 	if src, err = read("footprints.yaml"); err != nil {
 		return nil, err
@@ -199,7 +226,7 @@ func loadGameData() (*gameData, error) {
 		return nil, fmt.Errorf("data/opponent.yaml: %w", err)
 	}
 	if err := m.fits(r, fp); err != nil {
-		return nil, fmt.Errorf("data/map.yaml: %w", err)
+		return nil, fmt.Errorf("%s: %w", scenePath, err)
 	}
 	return &gameData{rules: r, battleMap: m, footprints: fp, formations: f, opponent: o}, nil
 }
@@ -405,58 +432,155 @@ func (r *rules) worker() *unitRules {
 	return nil
 }
 
-// parseMap decodes and validates data/map.yaml.
-func parseMap(data []byte) (*battleMap, error) {
-	var m battleMap
-	if err := decodeStrict(data, &m); err != nil {
-		return nil, err
+// battleMapFromScene reads the battlefield from doc and the tileset it names in files, refusing broken scenes and naming the tile or object at fault.
+//
+// Solid tiles in the tileset are rocks that block movement and sight; all other tiles are passable ground. Objects carry a kind property: hq (with side: player or opponent), pad (with side: player or opponent) or crystal, standing in the cell their x and y fall in.
+func battleMapFromScene(doc *sceneformat.SceneDoc, files fs.FS) (*battleMap, error) {
+	if doc == nil {
+		return nil, errors.New("map: nil scene")
 	}
-	if err := m.validate(); err != nil {
-		return nil, err
+	if doc.Inherits != "" {
+		return nil, fmt.Errorf("map: scene inherits %q, which this template does not support", doc.Inherits)
 	}
-	return &m, nil
-}
-
-// encodeMap validates m and writes it in the form parseMap reads.
-func encodeMap(m *battleMap) ([]byte, error) {
-	if err := m.validate(); err != nil {
-		return nil, err
-	}
-	return encodeYAML(m)
-}
-
-// validate checks m's version, cell size and tiles, and indexes the tiles.
-func (m *battleMap) validate() error {
-	if m.Version != mapVersion {
-		return fmt.Errorf("version %d, want %d", m.Version, mapVersion)
-	}
-	if !positiveFinite32(m.CellSize) {
-		return fmt.Errorf("cellSize %v must be positive", m.CellSize)
-	}
-	lines := strings.Split(strings.TrimSuffix(m.Tiles, "\n"), "\n")
-	if len(lines) == 0 || lines[0] == "" {
-		return errors.New("tiles: no rows")
-	}
-	cols := len(lines[0])
-	cells := make([]byte, 0, cols*len(lines))
-	for i, line := range lines {
-		if len(line) != cols {
-			return fmt.Errorf("tiles: row %d is %d cells wide, want %d", i, len(line), cols)
+	var layer *sceneformat.LayerDoc
+	for i := range doc.Layers {
+		if doc.Layers[i].Tilemap == nil {
+			continue
 		}
-		for j := range len(line) {
-			if !strings.ContainsRune(".#*ABab", rune(line[j])) {
-				return fmt.Errorf("tiles: row %d column %d: unknown tile %q", i, j, line[j])
+		if layer != nil {
+			return nil, fmt.Errorf("map: layers %q and %q both have a tilemap, want one", layer.Name, doc.Layers[i].Name)
+		}
+		layer = &doc.Layers[i]
+	}
+	if layer == nil {
+		return nil, errors.New("map: no layer has a tilemap")
+	}
+	tm := layer.Tilemap
+	if tm.Ref != "" || tm.Source != "" || tm.TilesetFile == "" {
+		return nil, fmt.Errorf("map: layer %q: the tilemap must be a grid of tile layers in the scene with a tilesetFile", layer.Name)
+	}
+	if tm.OffsetX != 0 || tm.OffsetY != 0 {
+		return nil, fmt.Errorf("map: layer %q: the tilemap is offset by (%g, %g), want it at the scene's origin, where the objects' positions count from", layer.Name, tm.OffsetX, tm.OffsetY)
+	}
+	if tm.TileWidth != tm.TileHeight {
+		return nil, fmt.Errorf("map: layer %q: tiles are %d by %d points, want square tiles", layer.Name, tm.TileWidth, tm.TileHeight)
+	}
+	if tm.TileWidth < 4 || tm.TileWidth > 64 {
+		return nil, fmt.Errorf("map: tiles are %d points, outside 4 to 64", tm.TileWidth)
+	}
+	if tm.Width <= 0 || tm.Height <= 0 {
+		return nil, fmt.Errorf("map: size %d by %d must be positive", tm.Width, tm.Height)
+	}
+	set, err := tilemap.LoadTilesetFS(files, tm.TilesetFile)
+	if err != nil {
+		return nil, fmt.Errorf("map: %s: %w", tm.TilesetFile, err)
+	}
+	size := float32(tm.TileWidth)
+	terrain := tilemap.New(tm.Width, tm.Height, size, size)
+	if _, err := terrain.AddTilesetDoc(set, 1, tilemap.TilesetAssets{Image: func(path string) (core.ImageSource, error) { return loadImage(files, path) }}); err != nil {
+		return nil, fmt.Errorf("map: %s: %w", tm.TilesetFile, err)
+	}
+	tiles := make(map[int]*tilemap.TileDoc, len(set.Tiles))
+	for i := range set.Tiles {
+		tiles[set.Tiles[i].ID] = &set.Tiles[i]
+	}
+
+	cells := bytes.Repeat([]byte{tileGround}, tm.Width*tm.Height)
+	for _, tl := range tm.TileLayers {
+		raw, err := tl.Cells()
+		if err != nil {
+			return nil, fmt.Errorf("map: %w", err)
+		}
+		if len(raw) != tm.Width*tm.Height {
+			return nil, fmt.Errorf("map: tile layer %q has %d tiles, want %d by %d", tl.Name, len(raw), tm.Width, tm.Height)
+		}
+		for i, gid := range raw {
+			if gid&tilemap.TileIDMask == 0 {
+				continue
+			}
+			id := int(gid&tilemap.TileIDMask) - 1
+			if id >= set.Count() {
+				return nil, fmt.Errorf("map: tile layer %q places tile %d in column %d, row %d, which %s does not have", tl.Name, id, i%tm.Width, i/tm.Width, tm.TilesetFile)
+			}
+			if t := tiles[id]; t != nil && t.Solid {
+				cells[i] = tileRock
 			}
 		}
-		cells = append(cells, line...)
+		l := tilemap.NewTileLayer(tl.Name, tm.Width, tm.Height, raw)
+		l.Visible = tl.IsVisible()
+		l.Opacity = tl.EffectiveOpacity()
+		terrain.Layers = append(terrain.Layers, l)
 	}
-	m.cols, m.rows, m.cells = cols, len(lines), cells
-	for _, marker := range []byte{tilePlayerHQ, tileEnemyHQ} {
-		if n := len(m.find(marker)); n != 1 {
-			return fmt.Errorf("tiles: %d %c markers, want 1", n, marker)
+
+	for _, dl := range doc.Layers {
+		for _, o := range dl.Objects {
+			if o.Scene != "" {
+				return nil, fmt.Errorf("map: object %q instances %q, which this template does not support", o.ID, o.Scene)
+			}
+			if len(o.Children) > 0 {
+				return nil, fmt.Errorf("map: object %q has children, which this template does not read", o.ID)
+			}
+			kind, _ := o.Properties["kind"].(string)
+			side, _ := o.Properties["side"].(string)
+			var marker byte
+			switch kind {
+			case "hq":
+				switch side {
+				case "player":
+					marker = tilePlayerHQ
+				case "opponent":
+					marker = tileEnemyHQ
+				default:
+					return nil, fmt.Errorf("map: object %q: side %q is not player or opponent", o.ID, side)
+				}
+			case "pad":
+				switch side {
+				case "player":
+					marker = tilePlayerPad
+				case "opponent":
+					marker = tileEnemyPad
+				default:
+					return nil, fmt.Errorf("map: object %q: side %q is not player or opponent", o.ID, side)
+				}
+			case "crystal":
+				marker = tileCrystal
+			default:
+				return nil, fmt.Errorf("map: object %q: kind %q is not hq, pad or crystal", o.ID, kind)
+			}
+			col, row := int(math.Floor(float64(o.X/size))), int(math.Floor(float64(o.Y/size)))
+			if col < 0 || row < 0 || col >= tm.Width || row >= tm.Height {
+				return nil, fmt.Errorf("map: object %q at (%g, %g) is outside the %d by %d cell map", o.ID, o.X, o.Y, tm.Width, tm.Height)
+			}
+			idx := row*tm.Width + col
+			if cells[idx] != tileGround {
+				return nil, fmt.Errorf("map: object %q in column %d, row %d stands on rock or another object", o.ID, col, row)
+			}
+			cells[idx] = marker
 		}
 	}
-	return nil
+
+	m := &battleMap{CellSize: size, cols: tm.Width, rows: tm.Height, cells: cells, terrain: terrain}
+	for _, marker := range []byte{tilePlayerHQ, tileEnemyHQ} {
+		if n := len(m.find(marker)); n != 1 {
+			return nil, fmt.Errorf("map: %d %c headquarters, want 1", n, marker)
+		}
+	}
+	return m, nil
+}
+
+// loadImage decodes the PNG image at path in files.
+func loadImage(files fs.FS, path string) (core.ImageSource, error) {
+	data, err := fs.ReadFile(files, path)
+	if err != nil {
+		return core.ImageSource{}, err
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return core.ImageSource{}, fmt.Errorf("%s: %w", path, err)
+	}
+	rgba := image.NewRGBA(img.Bounds())
+	draw.Draw(rgba, rgba.Bounds(), img, img.Bounds().Min, draw.Src)
+	return core.ImageSource{Pixels: rgba}, nil
 }
 
 // mapFitTerrain adapts battleMap for placement.Grid while loadGameData checks that every headquarters and build pad fits on ground without overlapping.

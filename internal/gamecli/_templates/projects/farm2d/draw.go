@@ -68,9 +68,15 @@ func walkPoint(from, to Cell, left, step time.Duration) (float32, float32) {
 func (g *Game) draw(d *core.Drawing) {
 	w, h := float32(stageSize.Width), float32(stageSize.Height)
 	d.SetFillColor(core.RGB(firstFrameBackground)).FillRect(0, 0, w, h)
-	for y, row := range g.c.farm.Rows {
-		for x := 0; x < len(row); x++ {
-			drawTile(d, Cell{x, y}, row[x])
+	if g.c.farm.terrain != nil {
+		d.Save().Translate(0, mapTop)
+		g.c.farm.terrain.Draw(d, nil)
+		d.Restore()
+	} else {
+		for y, row := range g.c.farm.Rows {
+			for x := 0; x < len(row); x++ {
+				drawTile(d, Cell{x, y}, row[x])
+			}
 		}
 	}
 	for c, p := range g.plots {

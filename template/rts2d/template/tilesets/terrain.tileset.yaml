@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/tileset.v1.json
+version: 1
+name: Terrain
+tileWidth: 12
+tileHeight: 12
+image: tilesets/terrain.png
+columns: 2
+tileCount: 2
+tiles:
+  - id: 0
+    name: ground
+  - id: 1
+    name: rock
+    solid: true

@@ -129,6 +129,10 @@ input:
     - name: cursorY
       axis: leftY
 autoload:
+  mainScene: level1
+  scenes:
+    - name: level1
+      path: scenes/level1.scene.yaml
   resources:
     - name: level
       path: data/level.yaml

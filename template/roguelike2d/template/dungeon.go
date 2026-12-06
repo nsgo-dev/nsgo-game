@@ -5,13 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"path"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
 
 // dungeonVersion is the dungeon file schema version this game reads and writes.
-const dungeonVersion = 1
+const dungeonVersion = 2
 
 // The generators a floor can be built with, from package procgen.
 const (
@@ -74,15 +76,17 @@ type PlayerDef struct {
 	RegenTurns int `yaml:"regenTurns,omitempty"`
 }
 
-// FloorDef is one floor of the dungeon.
+// FloorDef is one floor of the dungeon, either generated procedurally (Generator, Width, Height) or read from a hand-authored scene file (Scene).
 type FloorDef struct {
 	// Name is the floor's display name.
 	Name string `yaml:"name"`
+	// Scene, when set, names a .scene.yaml file whose tile layer and actors define the floor instead of a procedural generator.
+	Scene string `yaml:"scene,omitempty"`
 	// Generator is bsp, rooms joined by corridors, or cave, a cellular-automaton cave.
-	Generator string `yaml:"generator"`
-	// Width and Height are the floor's size in cells, from 16 to 96 each.
-	Width  int `yaml:"width"`
-	Height int `yaml:"height"`
+	Generator string `yaml:"generator,omitempty"`
+	// Width and Height are the floor's size in cells, from 16 to 96 each, for a generated floor.
+	Width  int `yaml:"width,omitempty"`
+	Height int `yaml:"height,omitempty"`
 	// Monsters is how many monsters the floor spawns, picked by weight among those whose floors include it.
 	Monsters int `yaml:"monsters"`
 	// Items is how many times the floor rolls its Loot table, each roll laid on a cell of its own.
@@ -247,13 +251,25 @@ func (p *PlayerDef) validate() error {
 }
 
 func (f *FloorDef) validate() error {
-	switch {
-	case strings.TrimSpace(f.Name) == "":
+	if strings.TrimSpace(f.Name) == "" {
 		return errors.New("name is empty")
-	case f.Generator != generatorBSP && f.Generator != generatorCave:
-		return fmt.Errorf("generator %q is not bsp or cave", f.Generator)
-	case f.Width < minFloorSide || f.Width > maxFloorSide || f.Height < minFloorSide || f.Height > maxFloorSide:
-		return fmt.Errorf("size %dx%d is outside %d to %d a side", f.Width, f.Height, minFloorSide, maxFloorSide)
+	}
+	if f.Scene != "" {
+		if !strings.HasSuffix(f.Scene, ".scene.yaml") || !fs.ValidPath(f.Scene) || path.Clean(f.Scene) != f.Scene {
+			return fmt.Errorf("scene %q must be a .scene.yaml file by its path from the project root", f.Scene)
+		}
+		if f.Generator != "" || f.Width != 0 || f.Height != 0 {
+			return errors.New("scene floor must not set generator, width or height")
+		}
+	} else {
+		if f.Generator != generatorBSP && f.Generator != generatorCave {
+			return fmt.Errorf("generator %q is not bsp or cave", f.Generator)
+		}
+		if f.Width < minFloorSide || f.Width > maxFloorSide || f.Height < minFloorSide || f.Height > maxFloorSide {
+			return fmt.Errorf("size %dx%d is outside %d to %d a side", f.Width, f.Height, minFloorSide, maxFloorSide)
+		}
+	}
+	switch {
 	case f.Monsters < 0 || f.Monsters > maxSpawns:
 		return fmt.Errorf("monsters %d is outside 0 to %d", f.Monsters, maxSpawns)
 	case f.Items < 0 || f.Items > maxSpawns:

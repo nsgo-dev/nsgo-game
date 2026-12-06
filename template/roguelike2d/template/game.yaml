@@ -90,6 +90,11 @@ input:
       axis: leftY
       deadZone: 0.25
       axial: true
+autoload:
+  mainScene: vault
+  scenes:
+    - name: vault
+      path: scenes/vault.scene.yaml
 export:
   output: dist
   presets:

@@ -1,5 +1,4 @@
-version: 1
-name: Stage 1
+version: 2
 seed: 7
 scrollSpeed: 60
 ship:
@@ -51,80 +50,13 @@ enemies:
     stopY: 110
     hold: 6s
     pattern: gunship-ring
-waves:
-  - at: 1.5s
-    enemy: dart
-    count: 5
-    every: 250ms
-    x: 45
-    "y": -16
-    stepX: 45
-    drop: power
-  - at: 5s
-    enemy: weaver
-    count: 4
-    every: 400ms
-    x: 70
-    "y": -16
-    stepX: 45
-  - at: 9s
-    enemy: skimmer
-    count: 5
-    every: 350ms
-    x: -16
-    "y": 70
-    drop: power
-  - at: 13s
-    enemy: gunship
-    count: 1
-    x: 135
-    "y": -24
-    drop: bomb
-  - at: 17s
-    enemy: dart
-    count: 5
-    every: 250ms
-    x: 225
-    "y": -16
-    stepX: -45
-    drop: power
-  - at: 20s
-    enemy: weaver
-    count: 4
-    every: 400ms
-    x: 200
-    "y": -16
-    stepX: -45
-  - at: 23s
-    enemy: skimmer
-    count: 5
-    every: 350ms
-    x: 286
-    "y": 110
-    drop: life
-  - at: 26s
-    enemy: gunship
-    count: 2
-    x: 70
-    "y": -24
-    stepX: 130
-  - at: 31s
-    enemy: dart
-    count: 7
-    every: 200ms
-    x: 30
-    "y": -16
-    stepX: 35
-    drop: bomb
 boss:
   name: Bastion
   frame: boss
-  at: 37s
   hp: 450
   radius: 26
   score: 10000
   speed: 50
-  "y": 90
   phases:
     - below: 1
       move: sway

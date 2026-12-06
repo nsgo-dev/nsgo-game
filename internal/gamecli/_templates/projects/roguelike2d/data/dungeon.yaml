@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: The Glimmerdeep
 player:
   weapon: rusty-pick
@@ -37,9 +37,7 @@ floors:
     items: 6
     loot: floor-deep
   - name: The Sunken Vault
-    generator: bsp
-    width: 48
-    height: 34
+    scene: scenes/vault.scene.yaml
     monsters: 8
     items: 5
     loot: floor-deep

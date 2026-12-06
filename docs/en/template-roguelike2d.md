@@ -1,6 +1,6 @@
 # The roguelike2d template
 
-`roguelike2d` is a small turn-based roguelike: a delver descends the five floors of the Glimmerdeep, fights the monsters that live there, gathers weapons, armor, draughts, tonics and shards, and lifts the Heart Ember from the last floor, where the Vault Warden stands on it. Every floor is generated from the run's seed, and death is permanent: the run's save is deleted the moment the run ends, and a summary and the records of every run are kept. It is built on [`procgen`](procgen.md), [`entities`](entities.md), [`loot`](loot.md), [`stats`](stats.md), [`ability`](ability.md), [`save`](save.md), `random`, [`input`](input.md) and [`screen`](screen.md), and its art is drawn by code.
+`roguelike2d` is a small turn-based roguelike: a delver descends the five floors of the Glimmerdeep, fights the monsters that live there, gathers weapons, armor, draughts, tonics and shards, and lifts the Heart Ember from the last floor (`scenes/vault.scene.yaml`), where the Vault Warden stands on it. Floors 1 to 4 are generated from the run's seed, floor 5 is a hand-authored scene file that the editor opens directly, and every floor is drawn from the shared YAML tileset (`tilesets/dungeon.tileset.yaml`). Death is permanent: the run's save is deleted the moment the run ends, and a summary and the records of every run are kept. It is built on [`procgen`](procgen.md), [`entities`](entities.md), [`loot`](loot.md), [`stats`](stats.md), [`ability`](ability.md), [`save`](save.md), `random`, [`input`](input.md), [`tilemap`](tilemap.md) and [`screen`](screen.md).
 
 ```sh
 go run github.com/nsgo-dev/game/cmd/game@latest new -template roguelike2d mygame
@@ -44,9 +44,11 @@ The run and records slots load independently. If either loads from a backup, a n
 
 | File | What it holds |
 | --- | --- |
-| `game.yaml` | The project file: the window, the 320 by 180 virtual screen, the input map and the export presets. |
+| `game.yaml` | The project file: the window, the 320 by 180 virtual screen, the input map, the autoloaded main scene (`scenes/vault.scene.yaml`) and the export presets. |
+| `scenes/vault.scene.yaml` | The hand-authored final vault floor (`The Sunken Vault`) that the editor opens, painted with `tilesets/dungeon.tileset.yaml` and holding the `start`, `exit` and `guardian` objects. |
+| `tilesets/dungeon.tileset.yaml`, `tilesets/dungeon.png` | The YAML tileset and its image (lit and dimmed floor and wall tiles) used by the editor's tile palette and drawn on every floor. |
 | `controls.touch.yaml` | The on-screen touch layout: a 4-way d-pad and WAIT, QUAFF and CLEAVE buttons, read by `input.TouchControls`. |
-| `data/dungeon.yaml` | The player's starting gear and stat growth, the floors, monster spawn rules and the items, in the format below. |
+| `data/dungeon.yaml` | The player's starting gear and stat growth, the floors (procedural or scene-based), monster spawn rules and the items, in the format below. |
 | `data/rpg.yaml` | The player class's experience curve (`levelXP` and `maxLevel`) and every monster's display name, HP, attack, defense and experience, in the format of [`rpgdata`](rpgdata.md). |
 | `data/stats.yaml` | The player's stats and the effects weapons, armor and tonics apply, in the format of [`stats`](stats.md). |
 | `data/loot.yaml` | The drop tables floors and monsters roll, in the format of [`loot`](loot.md). |
@@ -63,7 +65,7 @@ The run and records slots load independently. If either loads from a backup, a n
 The dungeon file lists the floors in the order a run descends them; every floor but the last has stairs down, and the last holds the relic:
 
 ```yaml
-version: 1
+version: 2
 name: The Glimmerdeep
 player:
   weapon: rusty-pick
@@ -101,11 +103,11 @@ items:
 | Field | Meaning |
 | --- | --- |
 | `player` | The starting weapon and draughts, the health a draught restores, what a level adds to the `maxHealth` and `attack` bases, and how many turns recover 1 health (0 for none). Level-up XP thresholds live on the `delver` class in `data/rpg.yaml` and run through `rpgdata.Progression`. |
-| `floors` | Each floor's `generator` (`bsp` or `cave`), size in cells (16 to 96 a side), how many monsters it spawns, how many times it rolls its `loot` table, and an optional `guardian`, a monster that stands on the exit and never leaves it. |
+| `floors` | Each floor is either generated (`generator`: `bsp` or `cave` with `width` and `height` from 16 to 96) or loaded from a hand-authored `scene` (`*.scene.yaml`), plus how many monsters it spawns, how many times it rolls its `loot` table, and an optional `guardian`, a monster that stands on the exit and never leaves it. |
 | `monsters` | Each monster's ID (matching an enemy in `data/rpg.yaml` for its name, HP, attack, defense and experience), the letter and `#rrggbb` colour it is drawn in, the walking distance at which it starts to hunt, an optional `drops` table, and the floors it spawns on with its weight among them; a monster without `from` and `to` spawns only as a guardian. |
 | `items` | Each item's `kind`: a `weapon` or `armor` is equipped when its `rank` beats the one held and applies its stats `effect`, a `draught` adds to the draughts, a `tonic` applies its timed `effect`, and `shards` are the run's score. Loot drop counts are how many draughts or shards one drop gives. |
 
-Unknown fields, unknown kinds and generators, names that are not defined, and a version other than 1 are refused. The file is kept canonical: `TestDataFilesAreCanonical` fails when it is not in the form `encodeDungeon` writes, and loading a file and encoding it again changes nothing, so a review shows only real edits. `TestDataFilesAgree` checks the names the five files use from each other, including every condition and resource in `data/abilities.yaml`, which must be ones `run.condition` and `draughtPool` answer.
+Unknown fields, unknown kinds and generators, names that are not defined, and a version other than 2 are refused. The file is kept canonical: `TestDataFilesAreCanonical` fails when it is not in the form `encodeDungeon` writes, and loading a file and encoding it again changes nothing, so a review shows only real edits. `TestVaultSceneIsCanonical` and `TestProjectPassesAssetCheck` check the vault scene and dungeon tileset. `TestDataFilesAgree` checks the names the five files use from each other, including every condition and resource in `data/abilities.yaml`, which must be ones `run.condition` and `draughtPool` answer.
 
 ## Where to change it
 

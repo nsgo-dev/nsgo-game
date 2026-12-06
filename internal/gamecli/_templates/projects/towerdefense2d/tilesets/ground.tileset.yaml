@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/tileset.v1.json
+version: 1
+name: Ground
+tileWidth: 32
+tileHeight: 32
+image: tilesets/ground.png
+columns: 7
+tileCount: 7
+tiles:
+  - id: 0
+    name: grass
+    properties:
+      buildable: true
+  - id: 1
+    name: grass-dark
+    properties:
+      buildable: true
+  - id: 2
+    name: road
+    properties:
+      road: true
+  - id: 3
+    name: spawn
+    properties:
+      road: true
+  - id: 4
+    name: gate
+    properties:
+      road: true
+  - id: 5
+    name: rock
+    solid: true
+  - id: 6
+    name: water
+    solid: true

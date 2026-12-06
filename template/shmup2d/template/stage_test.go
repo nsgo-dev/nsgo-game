@@ -55,23 +55,17 @@ func TestParseStageRefusesInvalidStages(t *testing.T) {
 		name, old, new, want string
 	}{
 		{"unknown field", "seed: 7\n", "seed: 7\nlevel: 2\n", "field level not found"},
-		{"other version", "version: 1\n", "version: 2\n", "version 2"},
-		{"trailing document", "", "---\nversion: 1\n", "trailing"},
+		{"other version", "version: 2\n", "version: 1\n", "version 1"},
+		{"trailing document", "", "---\nversion: 2\n", "trailing"},
 		{"no scroll", "scrollSpeed: 60\n", "scrollSpeed: 0\n", "scrollSpeed"},
 		{"no lives", "  lives: 3\n", "  lives: 0\n", "lives"},
 		{"no weapons", "  weapons:\n    - shot-1\n    - shot-2\n    - shot-3\n    - shot-4\n", "  weapons: []\n", "no weapons"},
 		{"unknown path", "path: dive", "path: loop", `path "loop"`},
 		{"weave without period", "    period: 2.4s\n", "", "needs a period"},
 		{"twice-defined enemy", "  - name: weaver\n", "  - name: dart\n", "defined twice"},
-		{"unknown enemy", "    enemy: gunship\n    count: 1\n", "    enemy: carrier\n    count: 1\n", `no enemy "carrier"`},
-		{"waves out of order", "  - at: 5s\n", "  - at: 1s\n", "before wave 0"},
-		{"unknown drop", "drop: life", "drop: shield", `drop "shield"`},
-		{"boss before the last wave", "  at: 37s\n", "  at: 30s\n", "not after the last wave"},
 		{"first phase not full", "    - below: 1\n", "    - below: 0.9\n", "want 1"},
 		{"phases not falling", "    - below: 0.33\n", "    - below: 0.7\n", "not under phase 1"},
 		{"unknown move", "move: chase", "move: orbit", `move "orbit"`},
-		{"too many in a wave", "    count: 5\n", "    count: 1001\n", "count 1001"},
-		{"wave past the end of time", "    every: 250ms\n", "    every: 1000000h\n", "later than a time can hold"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := valid + tc.new
@@ -95,7 +89,7 @@ func TestParseStageRefusesInvalidStages(t *testing.T) {
 // FuzzParseStage checks that every stage parseStage accepts encodes, and that its encoding parses back to the same encoding, so a round trip through a tool never changes a stage.
 func FuzzParseStage(f *testing.F) {
 	f.Add(readData(f, "stage.yaml"))
-	f.Add([]byte("version: 1\n"))
+	f.Add([]byte("version: 2\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		s, err := parseStage(data)
 		if err != nil {

@@ -48,23 +48,18 @@ func TestParseLevelRefusesBadLevels(t *testing.T) {
 		name, old, new, want string
 	}{
 		{"unknown field", "lives: 10\n", "lives: 10\nscore: 3\n", "field score not found"},
-		{"version", "version: 1\n", "version: 2\n", "version 2"},
+		{"version", "version: 2\n", "version: 1\n", "version 1"},
 		{"no lives", "lives: 10\n", "lives: 0\n", "lives 0"},
-		{"huge tiles", "tileSize: 32\n", "tileSize: 32000\n", "at most 256"},
-		{"ragged map", `  - "^.............."`, `  - "^............."`, "has 15 tiles, want 14"},
-		{"unknown tile", `  - "^.............."`, `  - "^.............#"`, "unknown tile"},
-		{"two spawns", `  - "^.............."`, `  - "S.............."`, "2 spawn"},
-		{"cut road", `  - "....=.........."`, `  - "..............."`, "no road"},
 		{"unknown enemy", "enemy: sprout\n", "enemy: dragon\n", "unknown enemy"},
 		{"no speed", "      - name: speed\n        base: 36\n", "      - name: pace\n        base: 36\n", "no speed stat"},
 		{"bad color", "'#a3e635'", "'lime-ish'", "color"},
 		{"no interval", "interval: 1s\n", "interval: 0s\n", "positive interval"},
-		{"second document", "version: 1\n", "version: 1\n", "trailing"},
+		{"second document", "version: 2\n", "version: 2\n", "trailing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := strings.Replace(string(good), tc.old, tc.new, 1)
 			if tc.name == "second document" {
-				src += "---\nversion: 1\n"
+				src += "---\nversion: 2\n"
 			}
 			if src == string(good) && tc.name != "second document" {
 				t.Fatalf("the edit %q did not apply", tc.old)
@@ -113,7 +108,7 @@ func FuzzParseLevel(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Add(good)
-	f.Add([]byte("version: 1\nname: x\ntileSize: 8\nmoney: 0\nlives: 1\nmap: [\"S=G\"]\nenemies: [{name: a, color: red, radius: 1, reward: 0, leak: 1, stats: [{name: health, base: 1}, {name: speed, base: 1}]}]\nwaves: [{groups: [{enemy: a, count: 1, interval: 1s}]}]\n"))
+	f.Add([]byte("version: 2\nmoney: 0\nlives: 1\nenemies: [{name: a, color: red, radius: 1, reward: 0, leak: 1, stats: [{name: health, base: 1}, {name: speed, base: 1}]}]\nwaves: [{groups: [{enemy: a, count: 1, interval: 1s}]}]\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		l, err := ParseLevel(data)
 		if err != nil {
@@ -159,10 +154,18 @@ func FuzzParseTowers(f *testing.F) {
 	})
 }
 
-// TestLoadDataChecksTheFilesAgainstEachOther checks that a tower must fire a pattern the projectile file has, one that draws, fires one shot and moves, and use a footprint the footprint file defines.
+// TestLoadDataChecksTheFilesAgainstEachOther checks that a tower must fire a pattern the projectile file has, one that draws, fires one shot and moves, use a footprint the footprint file defines, and that the scene's map matches game.yaml's display.
 func TestLoadDataChecksTheFilesAgainstEachOther(t *testing.T) {
 	files := fstest.MapFS{}
-	for _, name := range []string{"data/level.yaml", "data/towers.yaml", "data/projectiles.yaml", "data/footprints.yaml"} {
+	for _, name := range []string{
+		"data/level.yaml",
+		"data/towers.yaml",
+		"data/projectiles.yaml",
+		"data/footprints.yaml",
+		"scenes/level1.scene.yaml",
+		"tilesets/ground.tileset.yaml",
+		"tilesets/ground.png",
+	} {
 		data, err := dataFS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -179,7 +182,8 @@ func TestLoadDataChecksTheFilesAgainstEachOther(t *testing.T) {
 		{"no frame", "data/projectiles.yaml", "    frame: bolt\n", "", "needs a frame"},
 		{"a burst", "data/projectiles.yaml", "shots: 1\n", "shots: 3\n    interval: 50ms\n", "shots: 1"},
 		{"missing file", "data/level.yaml", "", "", "level"},
-		{"map unlike the display", "data/level.yaml", "tileSize: 32\n", "tileSize: 40\n", "game.yaml's display is 480 by 320"},
+		{"missing scene", "scenes/level1.scene.yaml", "", "", "level1"},
+		{"map unlike the display", "scenes/level1.scene.yaml", "tileWidth: 32\n      tileHeight: 32\n", "tileWidth: 16\n      tileHeight: 16\n", "game.yaml's display is 480 by 320"},
 		{"missing footprint", "data/towers.yaml", "pattern: bolt\n", "pattern: bolt\n    footprint: keep\n", `footprint "keep"`},
 		{"hex footprints", "data/footprints.yaml", "lattice: square\n", "lattice: hex\n", "want square"},
 		{"missing default footprint", "data/footprints.yaml", "name: tower\n", "name: fort\n", `default footprint "tower"`},
@@ -194,6 +198,10 @@ func TestLoadDataChecksTheFilesAgainstEachOther(t *testing.T) {
 			} else {
 				src := string(files[tc.file].Data)
 				edited := strings.Replace(src, tc.old, tc.new, 1)
+				if tc.name == "map unlike the display" {
+					edited = strings.Replace(edited, "\"y\": 32\n", "\"y\": 16\n", 1)
+					edited = strings.Replace(edited, "x: 448\n        \"y\": 256\n", "x: 224\n        \"y\": 128\n", 1)
+				}
 				if edited == src {
 					t.Fatalf("the edit %q did not apply", tc.old)
 				}

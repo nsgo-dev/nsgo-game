@@ -1,0 +1,147 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
+version: 2
+uid: ccmb80jz837q0
+name: Shardfront
+virtualWidth: 480
+virtualHeight: 264
+layers:
+  - name: terrain
+    tilemap:
+      tileWidth: 12
+      tileHeight: 12
+      width: 40
+      height: 22
+      tilesetFile: tilesets/terrain.tileset.yaml
+      tileLayers:
+        - name: ground
+          rows:
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+  - name: actors
+    objects:
+      - id: crystal_1
+        x: 348
+        "y": 12
+        properties:
+          kind: crystal
+      - id: opponent_hq
+        x: 420
+        "y": 12
+        properties:
+          kind: hq
+          side: opponent
+      - id: crystal_2
+        x: 336
+        "y": 24
+        properties:
+          kind: crystal
+      - id: crystal_3
+        x: 348
+        "y": 24
+        properties:
+          kind: crystal
+      - id: crystal_4
+        x: 324
+        "y": 36
+        properties:
+          kind: crystal
+      - id: crystal_5
+        x: 336
+        "y": 36
+        properties:
+          kind: crystal
+      - id: opponent_pad_1
+        x: 384
+        "y": 60
+        properties:
+          kind: pad
+          side: opponent
+      - id: opponent_pad_2
+        x: 420
+        "y": 60
+        properties:
+          kind: pad
+          side: opponent
+      - id: crystal_6
+        x: 288
+        "y": 108
+        properties:
+          kind: crystal
+      - id: crystal_7
+        x: 288
+        "y": 120
+        properties:
+          kind: crystal
+      - id: crystal_8
+        x: 180
+        "y": 132
+        properties:
+          kind: crystal
+      - id: crystal_9
+        x: 180
+        "y": 144
+        properties:
+          kind: crystal
+      - id: player_pad_1
+        x: 36
+        "y": 180
+        properties:
+          kind: pad
+          side: player
+      - id: player_pad_2
+        x: 72
+        "y": 180
+        properties:
+          kind: pad
+          side: player
+      - id: player_hq
+        x: 24
+        "y": 216
+        properties:
+          kind: hq
+          side: player
+      - id: crystal_10
+        x: 132
+        "y": 216
+        properties:
+          kind: crystal
+      - id: crystal_11
+        x: 144
+        "y": 216
+        properties:
+          kind: crystal
+      - id: crystal_12
+        x: 120
+        "y": 228
+        properties:
+          kind: crystal
+      - id: crystal_13
+        x: 132
+        "y": 228
+        properties:
+          kind: crystal
+      - id: crystal_14
+        x: 120
+        "y": 240
+        properties:
+          kind: crystal

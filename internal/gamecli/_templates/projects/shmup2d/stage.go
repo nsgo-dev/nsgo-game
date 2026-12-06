@@ -7,13 +7,15 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"go.yaml.in/yaml/v3"
 )
 
 // stageVersion is the stage file schema version that parseStage accepts and encodeStage writes.
-const stageVersion = 1
+const stageVersion = 2
 
 // Paths an enemy can fly, as an enemy kind's path field names them.
 const (
@@ -47,12 +49,10 @@ const (
 	moveChase = "chase"
 )
 
-// stageFile is a stage: the ship, the enemy kinds, the waves that send them in and the boss that ends it. It is written in YAML, data/stage.yaml, so a designer edits a stage without touching Go.
+// stageFile holds the stage balance from data/stage.yaml (ship tuning, enemy kinds and boss stats/phases) together with the stage name, player start, waves and boss arrival read from the main stage scene (scenes/stage1.scene.yaml).
 type stageFile struct {
 	// Version is the schema version; it must equal stageVersion.
 	Version int `yaml:"version"`
-	// Name is what the stage is called, shown as it starts.
-	Name string `yaml:"name"`
 	// Seed seeds every enemy's bullet patterns, so a stage plays out the same way for the same inputs.
 	Seed uint64 `yaml:"seed"`
 	// ScrollSpeed is how fast the starfield scrolls past, in points a second.
@@ -61,10 +61,13 @@ type stageFile struct {
 	Ship shipDef `yaml:"ship"`
 	// Enemies are the enemy kinds the waves send, each with a unique name.
 	Enemies []enemyDef `yaml:"enemies"`
-	// Waves are the enemy waves, in the order they arrive.
-	Waves []waveDef `yaml:"waves"`
 	// Boss is the boss that arrives after the last wave; defeating it clears the stage.
 	Boss bossDef `yaml:"boss"`
+
+	// Name is what the stage is called, read from the stage scene.
+	Name string `yaml:"-"`
+	// Waves are the enemy waves, in the order they arrive, read from the stage scene.
+	Waves []waveDef `yaml:"-"`
 }
 
 // shipDef is the player's ship: how it moves, what it fires and what it starts with.
@@ -87,6 +90,9 @@ type shipDef struct {
 	Damage int `yaml:"damage"`
 	// BombDamage is how much a bomb takes off every enemy on the screen and off the boss.
 	BombDamage int `yaml:"bombDamage"`
+
+	hasStart       bool
+	startX, startY float32
 }
 
 // enemyDef is a kind of enemy.
@@ -142,8 +148,6 @@ type bossDef struct {
 	Name string `yaml:"name"`
 	// Frame is the atlas frame that draws it.
 	Frame string `yaml:"frame"`
-	// At is when it arrives, from the start of the stage; it must come after the last wave starts.
-	At time.Duration `yaml:"at"`
 	// HP is how many hit points it has across all its phases.
 	HP int `yaml:"hp"`
 	// Radius is its hit radius.
@@ -152,10 +156,13 @@ type bossDef struct {
 	Score int `yaml:"score"`
 	// Speed is how fast it moves, in points a second.
 	Speed float32 `yaml:"speed"`
-	// Y is how far down the screen it settles.
-	Y float32 `yaml:"y"`
 	// Phases are its attack phases, from the first; each starts once the boss's hit points fall to its Below fraction.
 	Phases []phaseDef `yaml:"phases"`
+
+	// At is when it arrives, read from the stage scene's boss object.
+	At time.Duration `yaml:"-"`
+	// Y is how far down the screen it settles, read from the stage scene's boss object.
+	Y float32 `yaml:"-"`
 }
 
 // phaseDef is one of the boss's attack phases.
@@ -220,16 +227,13 @@ func (s *stageFile) enemy(name string) (*enemyDef, bool) {
 	return nil, false
 }
 
-// validate checks the stage's version and every value in it, and that the waves name enemy kinds it has. Bullet pattern and frame names are checked against the pattern file and atlas by newWorld, which has them.
+// validate checks the stage balance file's version, ship, enemy kinds and boss stats/phases. Wave and boss arrival placements are checked by applyStageScene, and bullet pattern and frame names are checked by newWorld.
 func (s *stageFile) validate() error {
 	if s == nil {
 		return errors.New("stage: nil stage")
 	}
 	if s.Version != stageVersion {
 		return fmt.Errorf("stage: version %d, want %d", s.Version, stageVersion)
-	}
-	if s.Name == "" {
-		return errors.New("stage: no name")
 	}
 	if !positive(s.ScrollSpeed) {
 		return fmt.Errorf("stage: scrollSpeed %v is not above 0", s.ScrollSpeed)
@@ -249,27 +253,185 @@ func (s *stageFile) validate() error {
 			return fmt.Errorf("stage: enemy %q is defined twice", e.Name)
 		}
 	}
-	if len(s.Waves) == 0 {
-		return errors.New("stage: no waves")
-	}
-	for i, w := range s.Waves {
-		if err := w.validate(); err != nil {
-			return fmt.Errorf("stage: wave %d: %w", i, err)
-		}
-		if _, ok := s.enemy(w.Enemy); !ok {
-			return fmt.Errorf("stage: wave %d: no enemy %q", i, w.Enemy)
-		}
-		if i > 0 && w.At < s.Waves[i-1].At {
-			return fmt.Errorf("stage: wave %d starts at %v, before wave %d at %v", i, w.At, i-1, s.Waves[i-1].At)
-		}
-	}
 	if err := s.Boss.validate(); err != nil {
 		return err
 	}
-	if last := s.Waves[len(s.Waves)-1].At; s.Boss.At <= last {
-		return fmt.Errorf("stage: boss arrives at %v, not after the last wave at %v", s.Boss.At, last)
-	}
 	return nil
+}
+
+// applyStageScene reads the stage name, player spawn, enemy waves and boss arrival from doc into s, refusing broken stage scenes and naming the object at fault.
+func applyStageScene(s *stageFile, doc *sceneformat.SceneDoc) error {
+	if doc == nil {
+		return errors.New("stage: nil scene")
+	}
+	if doc.Inherits != "" {
+		return fmt.Errorf("stage: scene inherits %q, which this template does not support", doc.Inherits)
+	}
+	if strings.TrimSpace(doc.Name) == "" {
+		return errors.New("stage: the scene's name is empty")
+	}
+	var (
+		players int
+		bosses  int
+		startX  float32
+		startY  float32
+		bossAt  time.Duration
+		bossY   float32
+		waves   []waveDef
+	)
+	for _, layer := range doc.Layers {
+		for _, o := range layer.Objects {
+			if o.Scene != "" {
+				return fmt.Errorf("stage: object %q instances %q, which this template does not support", o.ID, o.Scene)
+			}
+			if len(o.Children) > 0 {
+				return fmt.Errorf("stage: object %q has children, which this template does not read", o.ID)
+			}
+			kind, _ := o.Properties["kind"].(string)
+			switch kind {
+			case "player":
+				if !finite(o.X) || !finite(o.Y) {
+					return fmt.Errorf("stage: object %q position (%v, %v) is not finite", o.ID, o.X, o.Y)
+				}
+				players++
+				startX, startY = o.X, o.Y
+			case "wave":
+				at, err := propDuration(o.Properties, "at", true)
+				if err != nil {
+					return fmt.Errorf("stage: object %q: %w", o.ID, err)
+				}
+				enemy, _ := o.Properties["enemy"].(string)
+				if enemy == "" {
+					return fmt.Errorf("stage: object %q: missing enemy", o.ID)
+				}
+				count, ok := wholeNumber(o.Properties["count"])
+				if !ok {
+					return fmt.Errorf("stage: object %q: count %v is not a whole number", o.ID, o.Properties["count"])
+				}
+				every, err := propDuration(o.Properties, "every", false)
+				if err != nil {
+					return fmt.Errorf("stage: object %q: %w", o.ID, err)
+				}
+				stepX, err := propFloat32(o.Properties, "stepX")
+				if err != nil {
+					return fmt.Errorf("stage: object %q: %w", o.ID, err)
+				}
+				var drop string
+				if raw, exists := o.Properties["drop"]; exists {
+					s, ok := raw.(string)
+					if !ok {
+						return fmt.Errorf("stage: object %q: drop %v is not a string", o.ID, raw)
+					}
+					drop = s
+				}
+				w := waveDef{
+					At:    at,
+					Enemy: enemy,
+					Count: count,
+					Every: every,
+					X:     o.X,
+					Y:     o.Y,
+					StepX: stepX,
+					Drop:  drop,
+				}
+				if err := w.validate(); err != nil {
+					return fmt.Errorf("stage: object %q: %w", o.ID, err)
+				}
+				if _, ok := s.enemy(w.Enemy); !ok {
+					return fmt.Errorf("stage: object %q: no enemy %q", o.ID, w.Enemy)
+				}
+				if len(waves) > 0 && w.At < waves[len(waves)-1].At {
+					return fmt.Errorf("stage: object %q starts at %v, before wave %d at %v", o.ID, w.At, len(waves)-1, waves[len(waves)-1].At)
+				}
+				waves = append(waves, w)
+			case "boss":
+				at, err := propDuration(o.Properties, "at", true)
+				if err != nil {
+					return fmt.Errorf("stage: object %q: %w", o.ID, err)
+				}
+				if at <= 0 {
+					return fmt.Errorf("stage: object %q: at %v is not after the start", o.ID, at)
+				}
+				if !positive(o.Y) {
+					return fmt.Errorf("stage: object %q: y %v is not above 0", o.ID, o.Y)
+				}
+				bosses++
+				bossAt = at
+				bossY = o.Y
+			default:
+				return fmt.Errorf("stage: object %q: kind %q is not player, wave or boss", o.ID, kind)
+			}
+		}
+	}
+	if players != 1 {
+		return fmt.Errorf("stage: %d player objects, want 1", players)
+	}
+	if len(waves) == 0 {
+		return errors.New("stage: no waves")
+	}
+	if bosses != 1 {
+		return fmt.Errorf("stage: %d boss objects, want 1", bosses)
+	}
+	if last := waves[len(waves)-1].At; bossAt <= last {
+		return fmt.Errorf("stage: boss arrives at %v, not after the last wave at %v", bossAt, last)
+	}
+	s.Name = doc.Name
+	s.Ship.hasStart = true
+	s.Ship.startX = startX
+	s.Ship.startY = startY
+	s.Waves = waves
+	s.Boss.At = bossAt
+	s.Boss.Y = bossY
+	return nil
+}
+
+func propDuration(props map[string]any, key string, required bool) (time.Duration, error) {
+	raw, ok := props[key]
+	if !ok {
+		if required {
+			return 0, fmt.Errorf("missing %s", key)
+		}
+		return 0, nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return 0, fmt.Errorf("%s %v is not a duration string", key, raw)
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("%s %q: %w", key, s, err)
+	}
+	return d, nil
+}
+
+func propFloat32(props map[string]any, key string) (float32, error) {
+	raw, ok := props[key]
+	if !ok {
+		return 0, nil
+	}
+	switch v := raw.(type) {
+	case int:
+		return float32(v), nil
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, fmt.Errorf("%s is not finite", key)
+		}
+		return float32(v), nil
+	default:
+		return 0, fmt.Errorf("%s %v is not a number", key, raw)
+	}
+}
+
+func wholeNumber(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case float64:
+		if n == math.Trunc(n) && math.Abs(n) <= math.MaxInt32 {
+			return int(n), true
+		}
+	}
+	return 0, false
 }
 
 func (d *shipDef) validate() error {
@@ -372,8 +534,6 @@ func (b *bossDef) validate() error {
 		return fail("no name")
 	case b.Frame == "":
 		return fail("no frame")
-	case b.At <= 0:
-		return fail("at %v is not after the start", b.At)
 	case b.HP < 1:
 		return fail("hp %d is not at least 1", b.HP)
 	case !positive(b.Radius):
@@ -382,8 +542,6 @@ func (b *bossDef) validate() error {
 		return fail("score %d is negative", b.Score)
 	case !positive(b.Speed):
 		return fail("speed %v is not above 0", b.Speed)
-	case !positive(b.Y):
-		return fail("y %v is not above 0", b.Y)
 	case len(b.Phases) == 0:
 		return fail("no phases")
 	}

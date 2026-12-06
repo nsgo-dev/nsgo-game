@@ -2,7 +2,7 @@
 
 `shmup2d` 是一个纵向射击游戏的一关，场地为 270×480 的竖屏。敌机波次沿俯冲、摆动、横穿和悬停路径飞入，发射 [`bullets`](bullets.md) 弹幕；击毁整波敌机会掉落强化、炸弹或残机道具；关底是一个有三个阶段的 Boss。击败 Boss 即胜利，失去最后一条命即失败。可用方向键或 WASD、手柄的摇杆、十字键和按键操作，也可以用手指或鼠标拖动，触屏上另有一个炸弹按钮。
 
-- `data/stage.yaml` 是关卡：自机的速度、残机、炸弹和武器，敌机种类及其路径和弹幕，各波次的时间、位置和掉落，以及 Boss 和它的各阶段。格式由 `stage.go` 定义，带版本号、拒绝未知字段、编码规范，测试和模糊测试都会检查。
+- `scenes/stage1.scene.yaml` 是自动加载的主[场景](scene.md)，由编辑器直接打开：其 `actors` 层放置自机出生点（`kind: player`）、敌机波次（`kind: wave`，带 `at`、`enemy`、`count` 以及可选的 `every`、`stepX` 和 `drop`）和 Boss 登场位置（`kind: boss`，带 `at`）。`data/stage.yaml`（第 2 版）保存关卡数值：自机的速度、残机、炸弹和武器，敌机种类及其路径和弹幕，以及 Boss 属性与阶段。格式和 `applyStageScene` 由 `stage.go` 定义，拒绝未知字段与无效对象，单元测试和模糊测试都会检查。
 - `data/patterns.yaml` 以 `bullets` 格式保存全部弹幕，`data/explosion.yaml` 以 [`particles`](particles.md) 格式定义爆炸。
 - `world.go` 是一局关卡：自机、敌机、波次、道具和 Boss，以及推进它们的各个系统；它接收每一步的操作，并报告需要播放音效的事件。`controls.go` 把输入映射和拖动转换成这些操作，`game.go` 和 `hud.go` 负责循环、标题、游戏和结束画面以及原生 HUD。
 - `settings.go` 把玩家设置保存在同一个存储中，由 `gameui.SettingsMenu`、`gameui.FirstLaunchSettings` 和 `a11y.Assist` 共用。首次启动时，在标题画面和任何声音之前先显示无障碍提示；按回车、Start、开火键或“继续”会关闭提示并开启字幕，按 O、手柄的 Back 键或“更多选项”会打开设置菜单的无障碍标签页。设置菜单可在标题和暂停画面用 O、Back 或“设置”按钮打开，每次改动都会保存，并可重新绑定输入映射中的动作。炸弹、强化道具、失去残机和 Boss 切换阶段都有字幕，“减弱闪烁”会把炸弹的白屏减弱为淡淡的色调。

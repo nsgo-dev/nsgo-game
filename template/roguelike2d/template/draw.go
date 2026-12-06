@@ -54,6 +54,17 @@ func drawRun(d *core.Drawing, r *run, size core.Size) {
 			}
 			lit := r.visible[i]
 			px, py := float32(x*tileSize), float32(y*tileSize)
+			if r.data.tiles.Pixels != nil {
+				tid := 1
+				if procgen.IsFloor(f.grid.Cells[i]) {
+					tid = 0
+				}
+				if !lit {
+					tid += 2
+				}
+				d.DrawImageFrom(r.data.tiles, float32(tid*tileSize), 0, tileSize, tileSize, px, py, tileSize, tileSize)
+				continue
+			}
 			if procgen.IsFloor(f.grid.Cells[i]) {
 				d.SetFillColor(core.RGB(pick(lit, colorFloor, colorFloorSeen))).FillRect(px, py, tileSize, tileSize)
 				if lit {

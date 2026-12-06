@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/tileset.v1.json
+version: 1
+name: Dungeon
+tileWidth: 10
+tileHeight: 10
+image: tilesets/dungeon.png
+columns: 4
+tileCount: 4
+tiles:
+  - id: 0
+    name: floor
+  - id: 1
+    name: wall
+    solid: true
+  - id: 2
+    name: floor-seen
+  - id: 3
+    name: wall-seen
+    solid: true

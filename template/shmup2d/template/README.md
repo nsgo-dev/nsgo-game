@@ -59,8 +59,9 @@ GOFLAGS=-tags=release go tool nsgo build -target macos_arm64,windows_x64,linux_x
 
 ## Layout
 
-- `game.yaml`: the project file, with the window, the 270×480 playfield, the input map, the audio buses and the export presets. `nsgo.yaml` follows it; run `go run github.com/nsgo-dev/game/cmd/game project sync` after editing it.
-- `data/stage.yaml`: the stage. `stage.go` defines its format, which refuses unknown fields and checks every value.
+- `game.yaml`: the project file, with the window, the 270×480 playfield, the input map, the audio buses, the autoloaded main scene (`scenes/stage1.scene.yaml`) and the export presets. `nsgo.yaml` follows it; run `go run github.com/nsgo-dev/game/cmd/game project sync` after editing it.
+- `scenes/stage1.scene.yaml`: the stage scene the editor opens: the `actors` layer holding the player ship start (`kind: player`), enemy waves (`kind: wave` with `at`, `enemy`, `count`, optional `every`, `stepX` and `drop`) and boss arrival (`kind: boss` with `at`).
+- `data/stage.yaml`: the stage balance (scroll speed, ship stats, enemy kinds and boss phases). `stage.go` defines its format and `applyStageScene`, which refuses unknown fields and checks every value and object.
 - `data/patterns.yaml`: the bullet patterns, in the `bullets` package's format.
 - `data/explosion.yaml`: the explosion particles, in the `particles` package's format.
 - `world.go`: one run of the stage, its components (the ship, enemies, waves, items and boss) and the systems that step them in order: the timeline, movement, firing, bombs, collisions and pickups. It reads no device and plays no sound; it takes one step's `controls` and reports `events`, so tests drive it directly.
@@ -74,7 +75,7 @@ GOFLAGS=-tags=release go tool nsgo build -target macos_arm64,windows_x64,linux_x
 
 ## Where to change it
 
-- **The stage**: edit `data/stage.yaml`. Add a wave with a time, an enemy kind, a count, a place and a drop; tune the ship's speed, lives and bombs; give the boss more hit points or another phase. The tests check the file still loads and is in canonical form, and the pilot still clears it.
+- **The stage**: open `scenes/stage1.scene.yaml` in the editor (or edit the YAML directly) to move the player start, place or time enemy waves and adjust the boss arrival; edit `data/stage.yaml` to tune the ship's speed, lives and bombs, enemy kinds or boss phases. The tests check the scene and data files still load and are in canonical form, and the pilot still clears the stage.
 - **Bullet patterns**: edit `data/patterns.yaml` (`ring`, `spiral` or `aimed`, with counts, speeds, spins and intervals), and name a pattern from an enemy kind, a boss phase or the ship's weapons.
 - **A new enemy path or boss move**: add a case to `moveEnemies` or `moveBoss` in `world.go` and its name to the checks in `stage.go`.
 - **A new item**: add its kind to `stage.go`, its effect to `collectItems` and its frame to `art.go`.

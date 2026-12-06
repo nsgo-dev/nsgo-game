@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Everything is drawn by code in world points, under the viewport's transform: no image files, so the template runs as it is and a game swaps in sprites (game/sprite) one kind of thing at a time.
+// Terrain tiles come from tilesets/terrain.png; units, buildings, crystals and overlays are drawn by code in world points under the viewport's transform so a game can swap in sprites (game/sprite) one kind of thing at a time.
 
 var (
 	groundColor   = core.RGB(0x1c2a1e)
@@ -95,19 +95,23 @@ func (g *skirmish) drawGhost(d *core.Drawing) {
 		MoveTo(rx+rw-4, ry+4).LineTo(rx+4, ry+rh-4).Stroke()
 }
 
-// drawTerrain paints rocks, crystal cells and empty build pads.
+// drawTerrain paints the scene's tilemap (ground and rock), crystal cells and empty build pads.
 func (g *skirmish) drawTerrain(d *core.Drawing) {
 	w := g.w
 	m := g.data.battleMap
-	d.SetFillColor(rockColor).BeginPath()
-	for row := range m.rows {
-		for col := range m.cols {
-			if t, _ := m.tile(col, row); t == tileRock {
-				d.Rect(float32(col)*w.cell, float32(row)*w.cell, w.cell, w.cell)
+	if m.terrain != nil {
+		m.terrain.Draw(d, nil)
+	} else {
+		d.SetFillColor(rockColor).BeginPath()
+		for row := range m.rows {
+			for col := range m.cols {
+				if t, _ := m.tile(col, row); t == tileRock {
+					d.Rect(float32(col)*w.cell, float32(row)*w.cell, w.cell, w.cell)
+				}
 			}
 		}
+		d.Fill()
 	}
-	d.Fill()
 	d.SetFillColor(crystalColor).BeginPath()
 	for _, n := range w.nodes {
 		if n.left == 0 {

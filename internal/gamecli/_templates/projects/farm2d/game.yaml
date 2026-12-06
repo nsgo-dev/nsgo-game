@@ -88,6 +88,11 @@ input:
     - name: moveY
       axis: leftY
       invert: true
+autoload:
+  mainScene: farm
+  scenes:
+    - name: farm
+      path: scenes/farm.scene.yaml
 export:
   output: dist
   presets:
