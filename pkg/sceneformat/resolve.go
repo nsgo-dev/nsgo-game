@@ -591,6 +591,8 @@ func validateOverrides(version int, path []string, where string, ovs map[string]
 				return fieldErr(at(op, "morphWeights"), "sceneformat: %s: morphWeights needs version 4, not %d", owhere, version)
 			case ov.Deform != nil:
 				return fieldErr(at(op, "deform"), "sceneformat: %s: deform needs version 4, not %d", owhere, version)
+			case ov.Subdivide != nil:
+				return fieldErr(at(op, "subdivide"), "sceneformat: %s: subdivide needs version 4, not %d", owhere, version)
 			}
 		}
 		var probe ObjectDoc

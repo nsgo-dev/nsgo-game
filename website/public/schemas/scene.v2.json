@@ -2184,14 +2184,6 @@
             "cylinder"
           ]
         },
-        "subdivide": {
-          "description": "Subdivide optionally smooths the object's geometry with Loop subdivision before it is drawn. It requires Mesh or a CSG root (an object with CSG that is not a child of a CSG combiner) and cannot be combined with Model; package scenemodel subdivides the drawn mesh and BakeCSG output, never a CSG collider. Version 4.",
-          "allOf": [
-            {
-              "$ref": "#/definitions/SubdivideDoc"
-            }
-          ]
-        },
         "model": {
           "description": "Model optionally names the model the object draws in 3D, a glTF 2.0 (.gltf or .glb), OBJ (.obj) or STL (.stl) file named by its slash-separated path from the project root, such as \"models/crate.glb\"; OBJ and STL files are converted to glTF on load (gltf.LoadModelFS). Without ModelNode or ModelMesh the object draws every node of the model's default scene; package scenemodel loads it through a ModelResolver. Version 2.",
           "type": "string"
@@ -2756,14 +2748,6 @@
             "plane",
             "capsule",
             "cylinder"
-          ]
-        },
-        "subdivide": {
-          "description": "Subdivide replaces the object's subdivision; levels 0 removes it.",
-          "allOf": [
-            {
-              "$ref": "#/definitions/SubdivideOverride"
-            }
           ]
         },
         "model": {
@@ -3988,38 +3972,6 @@
       "required": [
         "atlas",
         "frame"
-      ],
-      "additionalProperties": false
-    },
-    "SubdivideDoc": {
-      "description": "SubdivideDoc asks for Loop subdivision of an object's built-in primitive or CSG root geometry (ObjectDoc.Subdivide). Version 4.",
-      "type": "object",
-      "properties": {
-        "levels": {
-          "description": "Levels is how many times the triangle mesh is subdivided, from 1 to 3; each level multiplies the triangle count by 4.",
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 3
-        }
-      },
-      "required": [
-        "levels"
-      ],
-      "additionalProperties": false
-    },
-    "SubdivideOverride": {
-      "description": "SubdivideOverride replaces an object's subdivision (ObjectOverride.Subdivide). Version 4.",
-      "type": "object",
-      "properties": {
-        "levels": {
-          "description": "Levels replaces the object's subdivision levels, from 1 to 3; 0 removes the object's subdivide block, as an override that gives the object a Model in place of a primitive must.",
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 3
-        }
-      },
-      "required": [
-        "levels"
       ],
       "additionalProperties": false
     },

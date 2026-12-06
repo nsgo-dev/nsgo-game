@@ -145,3 +145,31 @@ layers:
 		}
 	}
 }
+
+func TestLightmapSceneHashCoversSubdivide(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: blob
+        mesh: box
+        lightmap:
+          static: true
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	plain := sceneformat.LightmapSceneHash(doc)
+
+	smooth := doc.Clone()
+	smooth.Layers[0].Objects[0].Subdivide = &sceneformat.SubdivideDoc{Levels: 1}
+	h := sceneformat.LightmapSceneHash(smooth)
+	if h == plain {
+		t.Fatal("subdividing a static mesh did not change the hash")
+	}
+	smoother := smooth.Clone()
+	smoother.Layers[0].Objects[0].Subdivide.Levels = 3
+	if got := sceneformat.LightmapSceneHash(smoother); got == h {
+		t.Fatal("changing the subdivision levels of a static mesh did not change the hash")
+	}
+}

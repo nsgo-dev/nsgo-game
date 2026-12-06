@@ -125,6 +125,11 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 					}
 				}
 			}
+			// Subdivision changes the baked geometry and its UVs; only objects that set it hash it, so the digest of every other scene stays as it was.
+			if o.Subdivide != nil {
+				writeTag(h, "subdivide")
+				writeInt(h, o.Subdivide.Levels)
+			}
 			hashCSGForLightmap(h, o.CSG, o.Children)
 			// Deforms reshape the built mesh, so they are hashed in order; only objects that set them write the tag, so the digest of every other scene stays as it was.
 			if len(o.Deform) > 0 {

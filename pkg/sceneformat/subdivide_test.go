@@ -145,3 +145,17 @@ func TestSubdivideMergeConflictsAndJoins(t *testing.T) {
 		t.Fatalf("merged subdivide %+v x %v, want levels 3 from theirs and x 4 from ours", o.Subdivide, o.X)
 	}
 }
+
+func TestSubdivideOverrideNeedsVersion4(t *testing.T) {
+	// Levels 0 leaves the probe object without subdivide, so the override itself must be refused below version 4.
+	for _, levels := range []string{"0", "2"} {
+		_, err := sceneformat.Parse([]byte("version: 3\ninherits: yard.scene.yaml\noverrides:\n  o:\n    subdivide: {levels: " + levels + "}\n"))
+		if err == nil || !strings.Contains(err.Error(), "subdivide needs version 4, not 3") {
+			t.Fatalf("levels %s: Parse error = %v, want subdivide refused below version 4", levels, err)
+		}
+		fe, ok := errors.AsType[*sceneformat.FieldError](err)
+		if !ok || len(fe.Path) == 0 || fe.Path[len(fe.Path)-1] != "subdivide" {
+			t.Fatalf("levels %s: Parse error %v, want a *FieldError at the override's subdivide", levels, err)
+		}
+	}
+}
