@@ -684,6 +684,10 @@ type Renderer struct {
 	lmDefaultSamp *render3d.GPUSampler
 	lmPipes       [2 * lmMirroredPipeline]*gpu.Pipeline
 
+	// normalPipes are the lit pipelines of each lit DrawPipeline ID (0-3 CCW, 4-7 CW) for parts drawn with their normal map, and normalTexLayout their BaseColorGroup layout (#3213).
+	normalPipes     [2 * lmMirroredPipeline]*gpu.Pipeline
+	normalTexLayout *gpu.BindGroupLayout
+
 	// fixedTextureBytes is the GPU memory of the sky, IBL and probe cubemaps, shadow maps and lightmap fallback, which residentTextureBytes does not track.
 	fixedTextureBytes uint64
 
@@ -912,6 +916,9 @@ func (r *Renderer) setup(opts RendererOptions) error {
 	}
 	if r.texLayout, err = dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{Label: label + ".material", Entries: matEntries}); err != nil {
 		return fmt.Errorf("scenemodel: texture layout: %w", err)
+	}
+	if err := r.createNormalMapLayout(label); err != nil {
+		return err
 	}
 	if err := r.initSharedResources(label, opts.Retained); err != nil {
 		return err
@@ -1918,6 +1925,12 @@ func (r *Renderer) createPipelines(s Shading, mirrored bool) error {
 	if mirrored {
 		base, frontFace = mirroredPipeline, gpu.FrontCW
 	}
+	var normalMod *gpu.ShaderModule
+	if s == ShadingLit {
+		if normalMod, err = compileNormalMapShader(litSrc); err != nil {
+			return err
+		}
+	}
 	for id := base; id < base+mirroredPipeline; id++ {
 		doubleSided, blend := id&1 != 0, id&2 != 0
 		mod, suffix := litMod, litSuffix
@@ -1932,7 +1945,7 @@ func (r *Renderer) createPipelines(s Shading, mirrored bool) error {
 		if blend {
 			target.Blend = gpu.BlendAlpha()
 		}
-		pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+		desc := gpu.PipelineDesc{
 			Label:         fmt.Sprintf("%s.pipeline.%d%s", label, id, suffix),
 			Layouts:       layouts,
 			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
@@ -1943,11 +1956,17 @@ func (r *Renderer) createPipelines(s Shading, mirrored bool) error {
 			Targets:       []gpu.ColorTargetState{target},
 			SampleCount:   opts.SampleCount,
 			Retained:      opts.Retained,
-		})
+		}
+		pipe, err := r.dev.CreatePipeline(nil, desc)
 		if err != nil {
 			return fmt.Errorf("scenemodel: %s pipeline %d: %w", s, id, err)
 		}
 		r.pipes[s][id] = pipe
+		if s == ShadingLit && id&unlitPipeline == 0 {
+			if err := r.createNormalMapPipeline(desc, normalMod, id); err != nil {
+				return err
+			}
+		}
 	}
 	if mirrored {
 		return nil
@@ -1963,6 +1982,14 @@ func (r *Renderer) ensureMirroredPipelines(s Shading) error {
 				if p := r.pipes[s][id]; p != nil {
 					_ = p.Close()
 					r.pipes[s][id] = nil
+				}
+			}
+			if s == ShadingLit {
+				for id := lmMirroredPipeline; id < len(r.normalPipes); id++ {
+					if p := r.normalPipes[id]; p != nil {
+						_ = p.Close()
+						r.normalPipes[id] = nil
+					}
 				}
 			}
 			return err
@@ -2566,7 +2593,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			}
 			p := pr.part
 			world := d.Node.WorldMatrix()
-			pipeline := DrawPipeline(p.Material)
+			pipeline := partPipeline(p)
 			// A negative scale on an odd number of axes reverses every triangle's winding on screen, so the part is drawn with clockwise front faces (#3202).
 			if world.Mat3().Det() < 0 {
 				pipeline |= mirroredPipeline
@@ -3043,7 +3070,18 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		return
 	}
 	st.setLightGroup(pass, r.sceneGroup)
-	st.setPipeline(pass, r.pipes[r.shading][rd.PipelineID])
+	id := rd.PipelineID &^ normalMapPipelineBit
+	if rd.PipelineID&normalMapPipelineBit != 0 && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
+		if pipe := r.normalPipes[normalPipeIndex(id)]; pipe != nil {
+			st.setPipeline(pass, pipe)
+			pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+			pass.SetBindGroup(BaseColorGroup, mat.normal.group)
+			pass.SetVertexBuffer(1, mesh.tangents, 0)
+			mesh.gpu.Draw(pass)
+			return
+		}
+	}
+	st.setPipeline(pass, r.pipes[r.shading][id])
 	pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 	pass.SetBindGroup(BaseColorGroup, mat.group)
 	mesh.gpu.Draw(pass)
@@ -3420,6 +3458,10 @@ func (r *Renderer) Close() error {
 				err = errors.Join(err, sm.gpu.Close())
 				sm.gpu = nil
 			}
+			if sm.tangents != nil {
+				err = errors.Join(err, sm.tangents.Close())
+				sm.tangents = nil
+			}
 		}
 	}
 	for _, p := range r.lmPipes {
@@ -3455,6 +3497,17 @@ func (r *Renderer) Close() error {
 			if sm.roughGroup != nil {
 				err = errors.Join(err, sm.roughGroup.Close())
 				sm.roughGroup = nil
+			}
+			if sm.normal != nil {
+				if sm.normal.group != nil {
+					err = errors.Join(err, sm.normal.group.Close())
+					sm.normal.group = nil
+				}
+				if sm.normal.params != nil {
+					err = errors.Join(err, sm.normal.params.Close())
+					sm.normal.params = nil
+				}
+				sm.normal = nil
 			}
 		}
 	}
@@ -3499,7 +3552,12 @@ func (r *Renderer) Close() error {
 			err = errors.Join(err, bg.Close())
 		}
 	}
-	for _, l := range []*gpu.BindGroupLayout{r.drawLayout, r.texLayout, r.sceneLayout, r.skyLayout} {
+	for _, p := range r.normalPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, l := range []*gpu.BindGroupLayout{r.drawLayout, r.texLayout, r.normalTexLayout, r.sceneLayout, r.skyLayout} {
 		if l != nil {
 			err = errors.Join(err, l.Close())
 		}

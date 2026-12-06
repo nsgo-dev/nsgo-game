@@ -1,0 +1,344 @@
+package scenemodel
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/gpu"
+)
+
+// Normal maps on Renderer's lit path (#3213). A part whose material has a NormalTexture and whose mesh has UVs gets one tangent per vertex at Build; Renderer uploads them as a second vertex buffer and draws the part with a pipeline variant that binds the normal map next to the PBR maps and perturbs the shading normal with the interpolated tangent frame. The frame comes from vertex data only, never from dpdx/dpdy: on NSGo's software GPU derivatives are always zero. Parts without a normal map keep their meshes, pipelines and bind groups exactly as before.
+
+// normalMapPipelineBit is set in the render3d.DrawItem PipelineID of a part Renderer draws with its normal map; the bits below it are DrawPipeline's (0-7) and mirroredPipeline (8).
+const normalMapPipelineBit uint32 = 16
+
+// normalMapTangentLocation is the shader @location of the tangent attribute in the normal-mapped pipelines' second vertex buffer.
+const normalMapTangentLocation = 3
+
+// normalMapTangentStride is the byte size of one tangent, a vec4 whose W is the handedness.
+const normalMapTangentStride = 16
+
+// normalMapParamsSize is the byte size of the normal-mapped material uniform: the normal scale in X, the rest reserved.
+const normalMapParamsSize = 16
+
+// normalPipeIndex maps a lit DrawItem PipelineID (with or without mirroredPipeline and normalMapPipelineBit) to its slot in Renderer.normalPipes (0-3 CCW, 4-7 CW).
+func normalPipeIndex(id uint32) int {
+	idx := int(id & 3)
+	if id&mirroredPipeline != 0 {
+		idx |= lmMirroredPipeline
+	}
+	return idx
+}
+
+// effectiveNormalScale returns s when it is finite and non-zero, or 0 otherwise, so NaN, Inf, -0 and 0 all disable normal perturbation safely.
+func effectiveNormalScale(s float32) float32 {
+	if math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || s == 0 {
+		return 0
+	}
+	return s
+}
+
+// withNormalMapTangents returns m with the tangents mat's normal map is shaded with, and whether it has them: tangents as written when there is one per position (a glTF primitive's TANGENT), generated from m's positions, normals and UVs otherwise. m comes back as it is when mat has no normal map or m has no UVs; that part draws unperturbed.
+func withNormalMapTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4) (render3d.Mesh, bool, error) {
+	if mat.NormalTexture == nil || len(m.UVs) == 0 || len(m.UVs) != len(m.Positions) {
+		return m, false, nil
+	}
+	if len(written) == len(m.Positions) && len(m.Normals) == len(m.Positions) {
+		m.Tangents = slices.Clone(written)
+		return m, true, nil
+	}
+	m.Tangents = nil
+	if err := m.GenerateTangents(); err != nil {
+		return render3d.Mesh{}, false, err
+	}
+	// GenerateTangents points the bitangent, cross(normal, tangent) * W, along increasing V. glTF and the primitive shapes run V down the image, while a normal map's green channel points up it, as glTF's TANGENT does, so flip the handedness.
+	for i := range m.Tangents {
+		m.Tangents[i].W = -m.Tangents[i].W
+	}
+	return m, true, nil
+}
+
+// drawsNormalMap reports whether Renderer draws p with its material's normal map: it is lit, has a normal map at a finite non-zero scale, and p's mesh has tangents.
+func drawsNormalMap(p *Part) bool {
+	return !p.Material.Unlit && p.Material.NormalTexture != nil && effectiveNormalScale(p.Material.NormalScale) != 0 && len(p.Mesh.Tangents) > 0 && len(p.Mesh.Tangents) == len(p.Mesh.Positions)
+}
+
+// partPipeline is the render3d.DrawItem PipelineID Renderer gives p: DrawPipeline of its material, with normalMapPipelineBit when it draws its normal map.
+func partPipeline(p *Part) uint32 {
+	id := DrawPipeline(p.Material)
+	if drawsNormalMap(p) {
+		id |= normalMapPipelineBit
+	}
+	return id
+}
+
+// normalMapWGSLEdits turn the lit scene shader into its normal-mapped variant. Each old string must occur in the source.
+var normalMapWGSLEdits = []struct{ old, new string }{
+	{
+		"@group(3) @binding(7) var emissive_samp: sampler;\n",
+		`@group(3) @binding(7) var emissive_samp: sampler;
+
+struct NormalMapParams {
+	params: vec4<f32>, // x=normal scale
+}
+
+@group(3) @binding(8) var normal_tex: texture_2d<f32>;
+@group(3) @binding(9) var normal_samp: sampler;
+@group(3) @binding(10) var<uniform> normal_map: NormalMapParams;
+`,
+	},
+	{
+		"\t@location(2) uv: vec2<f32>,\n}\n\nstruct VertexOut {",
+		"\t@location(2) uv: vec2<f32>,\n\t@location(3) tangent: vec4<f32>,\n}\n\nstruct VertexOut {",
+	},
+	{
+		"\t@location(2) uv: vec2<f32>,\n}\n\n@vertex",
+		"\t@location(2) uv: vec2<f32>,\n\t@location(3) world_tangent: vec4<f32>,\n}\n\n@vertex",
+	},
+	{
+		"\tout.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;\n",
+		`	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
+	// The tangent follows U and the bitangent V of the UVs the map is sampled at: a negative uv_transform scale on U reverses the tangent, and one on either axis flips the bitangent. A model matrix with a negative determinant (a mirrored part) flips cross(N, T) against the transformed bitangent, so it flips the handedness too.
+	let u_sign = select(1.0, -1.0, pbr_draw.uv_transform.x < 0.0);
+	let v_sign = select(1.0, -1.0, pbr_draw.uv_transform.y < 0.0);
+	let m0 = pbr_draw.model[0].xyz;
+	let m1 = pbr_draw.model[1].xyz;
+	let m2 = pbr_draw.model[2].xyz;
+	let det_sign = select(1.0, -1.0, dot(cross(m0, m1), m2) < 0.0);
+	out.world_tangent = vec4<f32>((pbr_draw.model * vec4<f32>(in.tangent.xyz * u_sign, 0.0)).xyz, in.tangent.w * u_sign * v_sign * det_sign);
+`,
+	},
+	{
+		"\tlet emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);\n",
+		"\tlet emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);\n\tlet normal_texel = textureSample(normal_tex, normal_samp, in.uv);\n",
+	},
+	{
+		`	var n = normalize(in.world_normal);
+	if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
+		n = -n;
+	}
+`,
+		`	// Tangent frame from the vertex tangent, not from derivatives, which the software GPU does not have.
+	var n = vec3<f32>(0.0, 1.0, 0.0);
+	if (dot(in.world_normal, in.world_normal) > 1e-12) {
+		n = normalize(in.world_normal);
+	}
+	var t = in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz);
+	if (dot(t, t) > 1e-12) {
+		t = normalize(t);
+		var b = cross(n, t) * select(1.0, -1.0, in.world_tangent.w < 0.0);
+		if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
+			n = -n;
+			t = -t;
+			b = -b;
+		}
+		let tn = vec3<f32>((normal_texel.xy * 2.0 - 1.0) * normal_map.params.x, normal_texel.z * 2.0 - 1.0);
+		let perturbed = t * tn.x + b * tn.y + n * tn.z;
+		if (dot(perturbed, perturbed) > 1e-12) {
+			n = normalize(perturbed);
+		}
+	} else if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
+		n = -n;
+	}
+`,
+	},
+}
+
+// normalMappedWGSL returns the normal-mapped variant of the lit scene shader src.
+func normalMappedWGSL(src string) (string, error) {
+	for _, e := range normalMapWGSLEdits {
+		if !strings.Contains(src, e.old) {
+			return "", fmt.Errorf("scenemodel: normal-mapped shader: the lit shader has no %q", e.old)
+		}
+		src = strings.Replace(src, e.old, e.new, 1)
+	}
+	return src, nil
+}
+
+// normalMapTangentLayout is the second vertex buffer of the normal-mapped pipelines: one tangent per vertex.
+func normalMapTangentLayout() gpu.VertexBufferLayout {
+	return gpu.VertexBufferLayout{
+		Stride:     normalMapTangentStride,
+		StepMode:   gpu.StepVertex,
+		Attributes: []gpu.VertexAttribute{{Format: gpu.VertexFloat32x4, Offset: 0, Location: normalMapTangentLocation}},
+	}
+}
+
+// createNormalMapLayout creates the BaseColorGroup layout of the normal-mapped pipelines: the PBR material textures and samplers (bindings 0-7), the normal map and its sampler (8-9), and the normal map uniform (10).
+func (r *Renderer) createNormalMapLayout(label string) error {
+	baseCount := uint32(2 * (1 + materialMapCount))
+	entries := make([]gpu.BindGroupLayoutEntry, 0, baseCount+3)
+	for b := uint32(0); b < baseCount; b += 2 {
+		entries = append(entries,
+			gpu.BindGroupLayoutEntry{Binding: b, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			gpu.BindGroupLayoutEntry{Binding: b + 1, Visibility: gpu.StageFragment, Type: gpu.BindingSampler})
+	}
+	entries = append(entries,
+		gpu.BindGroupLayoutEntry{Binding: baseCount, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		gpu.BindGroupLayoutEntry{Binding: baseCount + 1, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+		gpu.BindGroupLayoutEntry{Binding: baseCount + 2, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+	)
+	var err error
+	r.normalTexLayout, err = r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+		Label:   label + ".normalmap",
+		Entries: entries,
+	})
+	if err != nil {
+		return fmt.Errorf("scenemodel: normal map layout: %w", err)
+	}
+	return nil
+}
+
+// compileNormalMapShader compiles the normal-mapped variant of the lit scene shader src.
+func compileNormalMapShader(src string) (*gpu.ShaderModule, error) {
+	nsrc, err := normalMappedWGSL(src)
+	if err != nil {
+		return nil, err
+	}
+	mod, err := gpu.CompileWGSL(nsrc)
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: compile normal-mapped shader: %w", err)
+	}
+	return mod, nil
+}
+
+// createNormalMapPipeline creates the normal-mapped variant of the lit pipeline desc using the compiled shader module mod and stores it at r.normalPipes[normalPipeIndex(id)].
+func (r *Renderer) createNormalMapPipeline(desc gpu.PipelineDesc, mod *gpu.ShaderModule, id int) error {
+	desc.Label += ".normalmap"
+	desc.Layouts = append(desc.Layouts[:BaseColorGroup:BaseColorGroup], r.normalTexLayout)
+	desc.Vertex.Module = mod
+	desc.Fragment.Module = mod
+	desc.VertexBuffers = []gpu.VertexBufferLayout{render3d.MeshVertexLayout(), normalMapTangentLayout()}
+	pipe, err := r.dev.CreatePipeline(nil, desc)
+	if err != nil {
+		return fmt.Errorf("scenemodel: normal-mapped pipeline %d: %w", id, err)
+	}
+	r.normalPipes[normalPipeIndex(uint32(id))] = pipe
+	return nil
+}
+
+// uploadTangents creates the tangent vertex buffer of the mesh in slot when m has tangents, and returns nil when it has none.
+func (r *Renderer) uploadTangents(slot uint32, m render3d.Mesh) (*gpu.Buffer, error) {
+	if len(m.Tangents) == 0 || len(m.Tangents) != len(m.Positions) {
+		return nil, nil
+	}
+	data := make([]byte, len(m.Tangents)*normalMapTangentStride)
+	for i, t := range m.Tangents {
+		o := i * normalMapTangentStride
+		binary.LittleEndian.PutUint32(data[o:], math.Float32bits(t.X))
+		binary.LittleEndian.PutUint32(data[o+4:], math.Float32bits(t.Y))
+		binary.LittleEndian.PutUint32(data[o+8:], math.Float32bits(t.Z))
+		binary.LittleEndian.PutUint32(data[o+12:], math.Float32bits(t.W))
+	}
+	buf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
+		Label:    fmt.Sprintf("%s.mesh.%d tangents", r.label, slot),
+		Size:     uint64(len(data)),
+		Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
+		Data:     data,
+		Retained: r.opts.Retained,
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.residentBufferBytes += buf.Size()
+	return buf, nil
+}
+
+// releaseTangents closes sm's tangent buffer.
+func (r *Renderer) releaseTangents(sm *sharedMesh) {
+	if sm.tangents == nil {
+		return
+	}
+	r.residentBufferBytes -= min(r.residentBufferBytes, sm.tangents.Size())
+	_ = sm.tangents.Close()
+	sm.tangents = nil
+}
+
+// materialNormalMap is what a sharedMaterial drawn with its normal map holds besides its plain material group: the linear normal map texture, its sampler, the normal scale uniform and the normal-mapped BaseColorGroup.
+type materialNormalMap struct {
+	tex     *sharedTexture
+	sampler *sharedSampler
+	params  *gpu.Buffer
+	group   *gpu.BindGroup
+}
+
+// acquireNormalMap acquires mat's normal map as linear data (shared through Renderer.textures and uploaded asynchronously when allowAsync and an Uploader are set) with its sampler and scale uniform, or returns nil when Renderer does not draw mat's normal map.
+func (r *Renderer) acquireNormalMap(obj string, mat *Material, allowAsync bool) (*materialNormalMap, error) {
+	t := mat.NormalTexture
+	scale := effectiveNormalScale(mat.NormalScale)
+	if mat.Unlit || t == nil || scale == 0 {
+		return nil, nil
+	}
+	nm := &materialNormalMap{}
+	var err error
+	if nm.tex, nm.sampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
+		return nil, err
+	}
+	var params [normalMapParamsSize]byte
+	binary.LittleEndian.PutUint32(params[0:], math.Float32bits(scale))
+	if nm.params, err = r.dev.CreateBuffer(nil, gpu.BufferDesc{
+		Label:    r.label + ".normalmap " + t.Name,
+		Size:     normalMapParamsSize,
+		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+		Data:     params[:],
+		Retained: r.opts.Retained,
+	}); err != nil {
+		r.releaseNormalMap(nm)
+		return nil, fmt.Errorf("scenemodel: object %q normal map %s uniform: %w", obj, t.Name, err)
+	}
+	r.residentBufferBytes += normalMapParamsSize
+	return nm, nil
+}
+
+// bindNormalMap creates sm.normal's BaseColorGroup over sm's base/PBR textures and samplers plus the normal map, its sampler and the scale uniform. It does nothing when sm.normal is nil.
+func (r *Renderer) bindNormalMap(sm *sharedMaterial) error {
+	nm := sm.normal
+	if nm == nil {
+		return nil
+	}
+	baseCount := uint32(2 * (1 + materialMapCount))
+	entries := append(r.materialBaseEntries(sm),
+		gpu.BindGroupEntry{Binding: baseCount, Texture: nm.tex.gpu.Texture()},
+		gpu.BindGroupEntry{Binding: baseCount + 1, Sampler: nm.sampler.gpu.Sampler()},
+		gpu.BindGroupEntry{Binding: baseCount + 2, Buffer: nm.params, Size: normalMapParamsSize},
+	)
+	bg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+		Label:   r.label + ".normalmap",
+		Layout:  r.normalTexLayout,
+		Entries: entries,
+	})
+	if err != nil {
+		return err
+	}
+	nm.group = bg
+	return nil
+}
+
+// releaseNormalMap closes what acquireNormalMap and bindNormalMap made for nm. It does nothing for a nil nm.
+func (r *Renderer) releaseNormalMap(nm *materialNormalMap) {
+	if nm == nil {
+		return
+	}
+	if nm.group != nil {
+		_ = nm.group.Close()
+		nm.group = nil
+	}
+	if nm.params != nil {
+		r.residentBufferBytes -= min(r.residentBufferBytes, normalMapParamsSize)
+		_ = nm.params.Close()
+		nm.params = nil
+	}
+	if nm.tex != nil {
+		r.releaseTexture(nm.tex)
+		nm.tex = nil
+	}
+	if nm.sampler != nil {
+		r.releaseSampler(nm.sampler)
+		nm.sampler = nil
+	}
+}

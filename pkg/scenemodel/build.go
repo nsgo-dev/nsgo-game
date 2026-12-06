@@ -81,7 +81,7 @@ type Material struct {
 	MetallicRoughnessTexture *Texture
 	// RoughnessTexture is a separate linear roughness map from a material file's roughnessMap field, multiplied by Roughness, or nil for none.
 	RoughnessTexture *Texture
-	// NormalTexture is the tangent-space normal map, or nil for none. Renderer does not sample it yet.
+	// NormalTexture is the tangent-space normal map, or nil for none. Build gives each part it maps, when the part has UVs, one Mesh.Tangents entry per position, and Renderer's lit shading perturbs the part's normal with it.
 	NormalTexture *Texture
 	// OcclusionTexture is the ambient occlusion image, occlusion in red, or nil for none. Renderer samples it in ShadingLit and applies it, scaled by OcclusionStrength, to the ambient and image-based light only, never to direct light.
 	OcclusionTexture *Texture
@@ -463,7 +463,9 @@ type meshKey struct {
 	subdivide int
 	// csgHash identifies a baked CSG submesh by its subtree hash and prim (material ID).
 	csgHash [32]byte
-	valid   bool
+	// tangents marks the geometry with the tangents a normal-mapped material needs (#3213).
+	tangents bool
+	valid    bool
 }
 
 // materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), a material file by path, or the primitives' default, along with whether it is unlit.
@@ -693,6 +695,9 @@ func (b *builder) meshOrModel(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		return &objectFieldError{field: "material", err: err}
 	}
 	mk := meshKey{primitive: o.Mesh, subdivide: levels, uvFrom: -1, valid: true}
+	if mesh, mk.tangents, err = b.shapeTangents(o.Mesh, levels, mesh, &mat); err != nil {
+		return err
+	}
 	b.attach(o.ID, n, []Part{{Mesh: mesh, MeshID: b.meshID(mk), Material: mat, MaterialID: matID, meshKey: mk, materialKey: matKey}})
 	return nil
 }
@@ -742,10 +747,11 @@ func visibilityRangeFromDoc(vr *sceneformat.VisibilityRangeDoc) render3d.Visibil
 	return out
 }
 
-// shapeKey identifies the geometry of a primitive shape: its name and the Loop subdivision levels applied, 0 for none.
+// shapeKey identifies the geometry of a primitive shape: its name, the Loop subdivision levels applied (0 for none), and whether it carries normal-map tangents.
 type shapeKey struct {
-	name   string
-	levels int
+	name     string
+	levels   int
+	tangents bool
 }
 
 // shape returns the geometry of the primitive shape name subdivided levels times (0 for none), building it once.
@@ -776,6 +782,26 @@ func subdivideLevels(o *sceneformat.ObjectDoc) int {
 		return 0
 	}
 	return o.Subdivide.Levels
+}
+
+// shapeTangents returns mesh, the geometry of the primitive shape name at subdivision levels, with the tangents mat's normal map needs, building them once per shape, and whether it has them.
+func (b *builder) shapeTangents(name string, levels int, mesh render3d.Mesh, mat *Material) (render3d.Mesh, bool, error) {
+	if mat.NormalTexture == nil {
+		return mesh, false, nil
+	}
+	key := shapeKey{name: name, levels: levels, tangents: true}
+	if m, ok := b.shapes[key]; ok {
+		return m, true, nil
+	}
+	m, ok, err := withNormalMapTangents(mesh, mat, nil)
+	if err != nil || !ok {
+		return mesh, false, err
+	}
+	if b.shapes == nil {
+		b.shapes = make(map[shapeKey]render3d.Mesh)
+	}
+	b.shapes[key] = m
+	return m, true, nil
 }
 
 // defaultPrimitiveMaterial is the surface of a primitive shape that names no material file: white, non-metallic and fully rough.
@@ -1381,6 +1407,14 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		mesh, colors, err := g.primitiveMesh(prim, uvRef, lmRef, weights)
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
+		}
+		// A written TANGENT follows TEXCOORD_0 and the authored un-morphed normals; generate tangents when the base color's UV set or transform replaced the UVs, when normals were flat-shaded, or when morph targets deformed the mesh.
+		written := prim.Tangents
+		if uvFrom != -1 || len(prim.Normals) == 0 || weightKey != "" {
+			written = nil
+		}
+		if mesh, key.tangents, err = withNormalMapTangents(mesh, &mat, written); err != nil {
+			return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
 		}
 		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey}
 		if skin != nil {

@@ -180,8 +180,13 @@ func (b *builder) csgObject(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 				return err
 			}
 			mk := meshKey{csgHash: key, prim: sm.MaterialID, uvFrom: -1, valid: true}
+			mesh, tangents, err := withNormalMapTangents(sm.Mesh, &mat, nil)
+			if err != nil {
+				return err
+			}
+			mk.tangents = tangents
 			parts = append(parts, Part{
-				Mesh:        sm.Mesh,
+				Mesh:        mesh,
 				MeshID:      b.meshID(mk),
 				Material:    mat,
 				MaterialID:  matID,

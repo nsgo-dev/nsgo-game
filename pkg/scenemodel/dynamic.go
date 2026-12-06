@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"slices"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -83,6 +84,9 @@ type materialResKey struct {
 	manualID    uint32
 	// maps are the keys of the metallic-roughness, occlusion and emissive textures, so two materials that differ only in those get bind groups of their own.
 	maps [materialMapCount]textureResKey
+	// normalTex and normalScale keep materials differing only in their normal map or scale apart.
+	normalTex   textureResKey
+	normalScale uint32
 }
 
 type textureResKey struct {
@@ -124,6 +128,10 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 			k.maps[i] = makeTextureResKey(t, materialMapSRGB[i])
 		}
 	}
+	if scale := effectiveNormalScale(mat.NormalScale); !mat.Unlit && mat.NormalTexture != nil && scale != 0 {
+		k.normalTex = makeTextureResKey(mat.NormalTexture, false)
+		k.normalScale = math.Float32bits(scale)
+	}
 	return k
 }
 
@@ -143,6 +151,9 @@ type sharedMesh struct {
 	err     error
 	upload  *render3d.UploadHandle
 	waiters []handleRef
+
+	// tangents is the vertex buffer of the mesh's tangents, which the normal-mapped pipelines read at slot 1, or nil when it has none.
+	tangents *gpu.Buffer
 }
 
 type sharedTexture struct {
@@ -173,10 +184,12 @@ type sharedMaterial struct {
 	roughGroup   *gpu.BindGroup
 	roughTex     *sharedTexture
 	roughSampler *sharedSampler
-	refs         int
-	state        resState
-	err          error
-	waiters      []handleRef
+	// normal holds the normal map and the normal-mapped bind group, or nil when Renderer does not draw the material's normal map.
+	normal  *materialNormalMap
+	refs    int
+	state   resState
+	err     error
+	waiters []handleRef
 }
 
 type sharedMaterialMap struct {
@@ -682,6 +695,10 @@ func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, w
 		slot: slot,
 		refs: 1,
 	}
+	if sm.tangents, err = r.uploadTangents(slot, mesh); err != nil {
+		r.freeMeshSlots = append(r.freeMeshSlots, slot)
+		return 0, false, fmt.Errorf("scenemodel: object %q mesh tangents: %w", obj, err)
+	}
 
 	if !allowAsync || r.uploader == nil {
 		gm, err := render3d.UploadMesh(nil, r.dev, mesh, render3d.MeshUpload{
@@ -689,6 +706,7 @@ func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, w
 			Retained: r.opts.Retained,
 		})
 		if err != nil {
+			r.releaseTangents(sm)
 			r.freeMeshSlots = append(r.freeMeshSlots, slot)
 			return 0, false, fmt.Errorf("scenemodel: object %q mesh: %w", obj, err)
 		}
@@ -701,6 +719,7 @@ func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, w
 	}
 
 	if err := mesh.Validate(); err != nil {
+		r.releaseTangents(sm)
 		r.freeMeshSlots = append(r.freeMeshSlots, slot)
 		return 0, false, fmt.Errorf("scenemodel: object %q mesh: %w", obj, err)
 	}
@@ -769,6 +788,7 @@ func (r *Renderer) releaseMesh(slot uint32) {
 		_ = sm.gpu.Close()
 		sm.gpu = nil
 	}
+	r.releaseTangents(sm)
 }
 
 func (r *Renderer) onMeshUploaded(sm *sharedMesh, gm *render3d.GPUMesh, err error) {
@@ -983,6 +1003,11 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 			r.failMaterial(sm, bindErr)
 			continue
 		}
+		if bindErr = r.bindNormalMap(sm); bindErr != nil {
+			_ = bg.Close()
+			r.failMaterial(sm, bindErr)
+			continue
+		}
 		sm.group = bg
 		sm.state = resReady
 		mWaiters := sm.waiters
@@ -1023,6 +1048,11 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		}
 	}
 
+	if sm.normal, err = r.acquireNormalMap(obj, mat, allowAsync); err != nil {
+		r.releaseMaterialTextures(sm)
+		return 0, false, err
+	}
+
 	roughSrc := mat.MetallicRoughnessTexture
 	if roughSrc == nil {
 		roughSrc = mat.RoughnessTexture
@@ -1046,7 +1076,14 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 	}
 
 	bg, err := r.bindMaterial(sm)
+	if err == nil {
+		if err = r.bindNormalMap(sm); err != nil {
+			_ = bg.Close()
+		}
+	}
 	if err != nil {
+		r.releaseNormalMap(sm.normal)
+		sm.normal = nil
 		r.freeMatSlots = append(r.freeMatSlots, slot)
 		r.releaseMaterialTextures(sm)
 		return 0, false, fmt.Errorf("scenemodel: object %q material bind group: %w", obj, err)
@@ -1072,11 +1109,14 @@ func (r *Renderer) acquireMaterialTexture(obj string, t *Texture, srgb, allowAsy
 	return st, ss, nil
 }
 
-// textures returns the shared textures sm samples, base color first, nil for those it leaves to r.white.
-func (sm *sharedMaterial) textures() [1 + materialMapCount]*sharedTexture {
-	ts := [1 + materialMapCount]*sharedTexture{sm.tex}
+// textures returns the shared textures sm samples, base color first, then the PBR maps and normal map, nil for those it leaves to r.white or omits.
+func (sm *sharedMaterial) textures() [2 + materialMapCount]*sharedTexture {
+	ts := [2 + materialMapCount]*sharedTexture{sm.tex}
 	for i := range sm.maps {
 		ts[1+i] = sm.maps[i].tex
+	}
+	if sm.normal != nil {
+		ts[1+materialMapCount] = sm.normal.tex
 	}
 	return ts
 }
@@ -1091,9 +1131,9 @@ func (sm *sharedMaterial) texturesReady() bool {
 	return true
 }
 
-// bindMaterial creates sm's bind group at BaseColorGroup: the base color, metallic-roughness, occlusion and emissive textures and samplers, r.white and r.defaultSampler standing in for those sm does not have.
-func (r *Renderer) bindMaterial(sm *sharedMaterial) (*gpu.BindGroup, error) {
-	entries := make([]gpu.BindGroupEntry, 0, 2*(1+materialMapCount))
+// materialBaseEntries returns the BaseColorGroup bind group entries (bindings 0-7) for sm's base color, metallic-roughness, occlusion and emissive textures and samplers, with r.white and r.defaultSampler standing in for those sm does not have.
+func (r *Renderer) materialBaseEntries(sm *sharedMaterial) []gpu.BindGroupEntry {
+	entries := make([]gpu.BindGroupEntry, 0, 2*(1+materialMapCount)+3)
 	add := func(st *sharedTexture, ss *sharedSampler) {
 		tex, samp := r.white, r.defaultSampler
 		if st != nil {
@@ -1109,7 +1149,12 @@ func (r *Renderer) bindMaterial(sm *sharedMaterial) (*gpu.BindGroup, error) {
 	for i := range sm.maps {
 		add(sm.maps[i].tex, sm.maps[i].sampler)
 	}
-	return r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{Label: r.label + ".material", Layout: r.texLayout, Entries: entries})
+	return entries
+}
+
+// bindMaterial creates sm's bind group at BaseColorGroup: the base color, metallic-roughness, occlusion and emissive textures and samplers, r.white and r.defaultSampler standing in for those sm does not have.
+func (r *Renderer) bindMaterial(sm *sharedMaterial) (*gpu.BindGroup, error) {
+	return r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{Label: r.label + ".material", Layout: r.texLayout, Entries: r.materialBaseEntries(sm)})
 }
 
 // releaseMaterialTextures releases every texture and sampler sm holds.
@@ -1170,6 +1215,8 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 		sm.roughSampler = nil
 	}
 	sm.roughSrc = nil
+	r.releaseNormalMap(sm.normal)
+	sm.normal = nil
 	r.releaseMaterialTextures(sm)
 }
 
