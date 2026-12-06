@@ -45,7 +45,7 @@ layers:
 | `morphWeights` | 版本 4，需要 `model`。对象所绘制网格的变形目标权重，以目标名（来自 glTF 网格的 `extras.targetNames`）或索引（`"0"`、`"1"`……）为键，例如 `{ thin: 0.0, angle: 1.0 }`。每个权重取代所有拥有该目标的已绘制网格上该目标的权重，同一目标同时用名字和索引指定时以名字为准，没有指定的目标保留 glTF 文件中的权重。权重必须是有限值，`Build` 会把没有任何已绘制网格拥有的键报告为 `morphWeights` 处的错误。在覆盖中它替换整个映射，`{}` 会清空它。 |
 | `gridMap` | 版本 2。模块化 3D [`*.gridmap.yaml` 文件](world3d.md#模块化-3d-gridmap)，用从项目根目录起、以斜杠分隔的路径指定。`Build` 加载网格地图及其 glTF `meshLibrary`，调用 `world3d.GridMap.BuildInstances`，为每个瓦片实例创建共用 `MeshID` 和 `MaterialID` 的子节点，并按 `GridMap.Bounds()` 设置对象节点的 `LocalBounds`。不能与 `mesh` 或 `model` 同时使用。 |
 | `array` | 版本 4，需要 `mesh` 或 `model`，不能与 `gridMap`、`terrain` 或 `csg` 同时使用。重复对象的网格或模型：`{ count: N, offset: [x, y, z], rotate: [rx, ry, rz], pivot: [x, y, z] }`。`count`（1 到 4096）是副本数，包括原对象；`offset` 是每一步的平移，以对象局部单位计；`rotate` 是每一步的旋转，以弧度计，组合方式与 `rotX`、`rotY`、`rotZ` 相同；`pivot` 是这个旋转绕着转的对象局部点；三者默认都是零。第 `i` 个副本（从 0 开始）的局部变换是 `T(pivot) · R(i·rotate) · T(-pivot) · T(i·offset)`，因此各步不会累积，第 0 个副本就是对象自身。`count` 大于 1 时，`Build` 把每个副本画在对象节点的子节点 `<id>_array_<i>` 上；这些副本共用 `MeshID` 和 `MaterialID`，因此会合批，保留对象的 ID、`castShadow`、`layers`、`visibilityRange`、`skipOcclusion` 和 `extraCullMargin`，并随对象一起移动。对象的 `children` 不会被重复。`count` 为 1 时构建出的节点与不写 `array` 时相同。 |
-| `material` | 一个[材质文件](resources.md)。用在基本形体上时它就是表面，没有时为白色、非金属、完全粗糙；用在模型或网格地图上时它替换模型或瓦片库的所有材质。它的基础色和自发光颜色是 sRGB，会转换为线性光；不透明度乘到基础色的 alpha 上，小于 1 时表面按混合绘制；`metallic`、`roughness`、`doubleSided`、`filter`、`repeat` 与贴图（`texture`、`normalMap`、`ormMap`、`emissiveMap`，支持 PNG、JPEG 或 `.ktx2`）按原样使用。`uv.scale` 与 `uv.offset` 会平铺和平移它采样的每张纹理（`uv * scale + offset`，未设置的 scale 视为 `[1, 1]`），按每次绘制叠加在网格自身的 UV 上，因此 `scale: [10, 10]` 的 10 米平面或 CSG 地面会在两个方向上各重复十次纹理；`uv.triplanar` 会复制到 `Material.Triplanar`，但目前还不会被绘制，纹理仍按网格的 UV 采样。设置 `unlit: true` 或 `shading: unlit` 会设置 `Material.Unlit`，让表面以带纹理的基础色加自发光色绘制，不受光照、阴影、IBL 或探针影响，同时仍应用场景雾效、曝光与色调映射（且仍按 `castShadow` 投射阴影）；`shading: toon` 目前尚未映射，2D 混合模式在 3D 中不适用。 |
+| `material` | 一个[材质文件](resources.md)。用在基本形体上时它就是表面，没有时为白色、非金属、完全粗糙；用在模型或网格地图上时它替换模型或瓦片库的所有材质。它的基础色和自发光颜色是 sRGB，会转换为线性光；不透明度乘到基础色的 alpha 上，小于 1 时表面按混合绘制；`metallic`、`roughness`、`doubleSided`、`filter`、`repeat` 与贴图（`texture`、`normalMap`、`ormMap`、`roughnessMap`、`emissiveMap`，支持 PNG、JPEG 或 `.ktx2`）按原样使用。`uv.scale` 与 `uv.offset` 会平铺和平移它采样的每张纹理（`uv * scale + offset`，未设置的 scale 视为 `[1, 1]`），按每次绘制叠加在网格自身的 UV 上，因此 `scale: [10, 10]` 的 10 米平面或 CSG 地面会在两个方向上各重复十次纹理；`uv.triplanar` 会复制到 `Material.Triplanar`，但目前还不会被绘制，纹理仍按网格的 UV 采样。设置 `unlit: true` 或 `shading: unlit` 会设置 `Material.Unlit`，让表面以带纹理的基础色加自发光色绘制，不受光照、阴影、IBL 或探针影响，同时仍应用场景雾效、曝光与色调映射（且仍按 `castShadow` 投射阴影）；`shading: toon` 目前尚未映射，2D 混合模式在 3D 中不适用。 |
 | `occluder` | 版本 2。将对象标记为 `render3d.OcclusionBuffer` 的 3D 遮挡体：`{ mode: model }` 使用对象自身的 `mesh` 或 `model` 几何体（存在多级 LOD 时取最粗糙的一级）；`{ mode: box, center: [x, y, z], size: [w, h, d] }` 使用对象局部空间中的显式包围盒（默认居中 `[1, 1, 1]`）。可选的 `doubleSided: true` 表示正反两面均光栅化。 |
 | `castShadow` | 版本 4。逐对象阴影投射模式：`on`（省略时的默认值）、`off`（主通道绘制、不投射阴影）、`doubleSided`（阴影通道禁用背面剔除）或 `only`（仅投射阴影、主通道不绘制）。 |
 | `layers` | 版本 4。写入对象 `scene3d.Node.Layer` 及其可绘制节点的 32 位渲染图层位掩码（0 默认为图层 0 / `scene3d.LayerDefault`），用于与 `Renderer.SetLayerMask`、`light.lightMask` 和 `light.shadowMask` 匹配。 |
@@ -180,7 +180,7 @@ pass.End()
 
 在 `LinearOutput` 下，`ClearColor` 返回 `sky: color` 的线性颜色，`DrawSky` 再以完整浮点精度重绘它，因此背景和几何体经过同一套调色。场景通道会保存深度，后续通道可以采样 `DepthTexture()`（`SampleCount` 大于 1 时为多重采样纹理）。`RenderPassDesc` 和 `Resolve` 在稳态下不分配内存，`Resize` 随视图尺寸调整。没有调整时，对每种算子、天空和雾效，结果与着色器内色调映射的差异每通道不超过 2/255。编辑器视口和直接使用的 `Renderer` 保留着色器内色调映射。
 
-`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整或 LUT；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。自动曝光、泛光、SSAO 和 SSR 尚未接入场景文件；相机的景深已经接入（见下文）。
+`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整或 LUT；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。自动曝光、泛光与 SSAO 尚未接入场景文件；`environment.ssr` 与相机的景深已经接入（见下文）。
 
 ### 景深
 
@@ -295,4 +295,29 @@ world.Root().RemoveChild(projNode)
 
 ### 屏幕空间反射
 
-无头 `RenderImage` 目前还不绘制屏幕空间反射，因此启用 `environment.ssr` 的场景渲染出来没有反射（#3240）。启用 `environment.ssr` 且 `MSAA` 大于 1 时，它返回错误，因为 SSR 通道读取单采样的颜色与深度，而 `RenderImage` 不会把多重采样目标解析成这样的纹理。
+`scenemodel` 通过 `Renderer.RecordPost(target, color, depth, dst)` 绘制场景的 `environment.ssr` 设置（`enabled`、`maxSteps`、`fadeIn`、`fadeOut`、`depthTolerance`、`roughnessCutoff`）。当 `Renderer.HasSSR()` 为 true（`Built.Environment.HasSSR` 在经过 `Environment.ForQuality` 后仍为开启，且着色模式为 `ShadingLit`）时，`RecordPost` 会执行两个通道：
+
+1. 对不透明绘制项执行一次深度测试的视图空间法线+粗糙度通道（`DepthLoadOp: gpu.LoadLoad`、`DepthStoreOp: gpu.StoreStore`、`DepthCompare: gpu.CompareLessEqual`、`DepthWrite: false`），写入内部的 `FormatRGBA8Unorm` 目标（RGB = `n * 0.5 + 0.5`，A = 材质 `roughness` 乘以 `roughnessMap` 或 `ormMap` 的 G 通道）。透明项不参与该通道，未覆盖的像素会清屏为粗糙度 1.0，因此不会产生反射。
+2. 调用 `render3d.SSRPass.ApplyWithNormals`，使用 `Built.Environment.SSR` 以及最近一次 `Prepare` / `PrepareScene` 准备的相机投影矩阵与裁剪面，将合成后的画面写入 `dst`（`dst` 为 nil 时写入交换链）。
+
+法线+粗糙度目标、管线与 `SSRPass` 在首次调用 `RecordPost` 时按需懒创建，在 `color` 与 `depth` 尺寸变化时自动重建调整，稳态下每帧零堆分配，在完整配置与 `nsgotest.NoGPUCompute` 配置下均可运行，并由 `Renderer.Close` 统一释放。当 `HasSSR()` 为 false（例如 `ssr.enabled: false`、`ShadingUnlit` 或经过 `Environment.ForQuality(quality.DefaultPreset(quality.Low))`）时，`RecordPost` 会跳过法线+粗糙度与 SSR 通道，并在 `dst` 与 `color` 不同时原样复制 `color` 到 `dst`。
+
+```go
+// 单采样离屏 sceneRT（DepthStoreOp: gpu.StoreStore）：
+r.PrepareScene(cam)
+if r.HasSSR() {
+	r.RecordScene(frame, sceneRTDesc)
+	if err := r.RecordPost(frame, sceneRT.Color, sceneRT.Depth, nil); err != nil {
+		return err
+	}
+} else {
+	r.RecordScene(frame, swapchainDesc)
+}
+```
+
+`scenemodel.RenderImage` 与编辑器 3D 视口在 `HasSSR()` 为 true 时均会自动执行这一步骤。
+
+限制说明：
+
+- **仅支持单采样（不支持 MSAA）**：`SSRPass` 采样单采样的颜色与深度纹理。当 `Built.Environment.HasSSR` 为 true 且 `RendererOptions.SampleCount > 1` 时，`NewRenderer` 返回错误；启用 `environment.ssr` 且 `RenderImageOptions.MSAA > 1` 时，`RenderImage` 返回错误。
+- **色彩空间**：在默认直接路径下（`RendererOptions.LinearOutput: false`，包括未启用 `HDR` 或 `environment.adjustments` 的 `RenderImage` 以及编辑器 3D 视口），光照着色器已在片元阶段完成色调映射与 sRGB 编码，因此 SSR 在显示编码颜色上混合反射。通过 `PostTarget` 搭配 `RendererOptions.LinearOutput: true` 渲染时（以及启用 `HDR: true` 或 `environment.adjustments` 的 `RenderImage`），`RecordPost` 在 `PostTarget.ResolveTexture` 做色调映射与调色之前的线性 HDR 空间运行。

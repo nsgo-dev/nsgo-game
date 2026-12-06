@@ -74,8 +74,10 @@ type Material struct {
 	Emissive math3d.Vec3
 	// BaseColorTexture is the sRGB base color image, or nil for none.
 	BaseColorTexture *Texture
-	// MetallicRoughnessTexture is the glTF metallic-roughness image, roughness in green and metalness in blue, multiplied by Roughness and Metallic, or nil for none. Renderer does not sample it yet.
+	// MetallicRoughnessTexture is the glTF metallic-roughness or material ormMap image, roughness in green and metalness in blue, multiplied by Roughness and Metallic, or nil for none.
 	MetallicRoughnessTexture *Texture
+	// RoughnessTexture is a separate linear roughness map from a material file's roughnessMap field, multiplied by Roughness, or nil for none.
+	RoughnessTexture *Texture
 	// NormalTexture is the tangent-space normal map, or nil for none. Renderer does not sample it yet.
 	NormalTexture *Texture
 	// OcclusionTexture is the ambient occlusion image, occlusion in red, or nil for none. Renderer does not sample it yet.
@@ -1674,6 +1676,13 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 		m.MetallicRoughnessTexture = tex
 		m.OcclusionTexture = tex
 		m.OcclusionStrength = 1
+	}
+	if rm.RoughnessMap != "" {
+		tex, err := b.fileTexture(rm.RoughnessMap, opts, mips, explicitFilter)
+		if err != nil {
+			return Material{}, fmt.Errorf("roughnessMap %q: %w", rm.RoughnessMap, err)
+		}
+		m.RoughnessTexture = tex
 	}
 	if rm.EmissiveMap != nil {
 		tex, err := b.fileTexture(rm.EmissiveMap.Texture, opts, mips, explicitFilter)

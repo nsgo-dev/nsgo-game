@@ -429,7 +429,7 @@ type RendererOptions struct {
 	ColorFormat gpu.TextureFormat
 	// DepthFormat is the depth attachment's format, which every pass the renderer draws in must have; gpu.FormatUndefined is gpu.FormatDepth24Plus.
 	DepthFormat gpu.TextureFormat
-	// SampleCount is the MSAA sample count of the color and depth attachments every pass the renderer draws in has, such as a render3d.MSAATarget's SampleCount or the sample count given to gpu.NewSoftwareRendererWithConfig. 0 and 1 mean single-sampled; 2 and above go through render3d.ClampSampleCount, which gives 4 on a device with Features.MSAA4x and 1 otherwise, as render3d.NewMSAATarget does. Renderer.SampleCount reports the resolved count. NSGo skips a draw whose pipeline's sample count differs from the pass's, so a pass with another sample count draws nothing. Built.Environment.Antialiasing.SampleCount() is the count the scene's environment asks for. A Built with local fog volumes needs a single-sampled renderer, because the fog volume pass samples the scene depth.
+	// SampleCount is the MSAA sample count of the color and depth attachments every pass the renderer draws in has, such as a render3d.MSAATarget's SampleCount or the sample count given to gpu.NewSoftwareRendererWithConfig. 0 and 1 mean single-sampled; 2 and above go through render3d.ClampSampleCount, which gives 4 on a device with Features.MSAA4x and 1 otherwise, as render3d.NewMSAATarget does. Renderer.SampleCount reports the resolved count. NSGo skips a draw whose pipeline's sample count differs from the pass's, so a pass with another sample count draws nothing. Built.Environment.Antialiasing.SampleCount() is the count the scene's environment asks for. A Built with local fog volumes or environment.ssr enabled needs a single-sampled renderer, because those passes sample scene color or depth.
 	SampleCount int
 	// Retained keeps CPU copies of the buffers and textures so NSGo recreates them after a device loss (gpu.BufferDesc.Retained).
 	Retained bool
@@ -624,6 +624,12 @@ type Renderer struct {
 	decalRecvKeys  []decalReceiverKey
 	decalQueueMask uint32
 	decalProjected bool
+	ssr            ssrState
+
+	ssrCamProj    math3d.Mat4
+	ssrCamInvProj math3d.Mat4
+	ssrCamNear    float32
+	ssrCamFar     float32
 
 	visTracker        render3d.VisibilityTracker
 	objNames          []string
@@ -706,6 +712,9 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 	}
 	if !validShadowResolution(opts.PointShadowResolution) {
 		return nil, fmt.Errorf("scenemodel: PointShadowResolution %d must be 0 or a power of two in [%d, %d]", opts.PointShadowResolution, render3d.MinShadowResolution, render3d.MaxShadowResolution)
+	}
+	if b.Environment.HasSSR && opts.SampleCount > 1 {
+		return nil, fmt.Errorf("scenemodel: SSR requires a single-sampled renderer (SampleCount %d), because the SSR pass samples scene color and depth", opts.SampleCount)
 	}
 	if opts.SampleCount > 1 {
 		opts.SampleCount = render3d.ClampSampleCount(dev, opts.SampleCount)
@@ -2236,6 +2245,15 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		return render3d.RenderStats{}, errors.New("scenemodel: Prepare on a closed renderer")
 	}
 	vpW, vpH := r.effectiveViewport()
+	camSSR := render3d.SSRConfigFromCamera(cam)
+	r.ssrCamProj = camSSR.ProjMatrix
+	if inv, ok := r.ssrCamProj.Inverse(); ok {
+		r.ssrCamInvProj = inv
+	} else {
+		r.ssrCamInvProj = math3d.Mat4{}
+	}
+	r.ssrCamNear = camSSR.Near
+	r.ssrCamFar = camSSR.Far
 	var writeDev *gpu.Device
 	if writeGPU {
 		writeDev = r.dev
@@ -3228,9 +3246,15 @@ func (r *Renderer) Close() error {
 		r.decalRenderer = nil
 	}
 	for _, sm := range r.materials {
-		if sm != nil && sm.group != nil {
-			err = errors.Join(err, sm.group.Close())
-			sm.group = nil
+		if sm != nil {
+			if sm.group != nil {
+				err = errors.Join(err, sm.group.Close())
+				sm.group = nil
+			}
+			if sm.roughGroup != nil {
+				err = errors.Join(err, sm.roughGroup.Close())
+				sm.roughGroup = nil
+			}
 		}
 	}
 	for _, st := range r.textures {
@@ -3316,6 +3340,7 @@ func (r *Renderer) Close() error {
 		err = errors.Join(err, r.cam.Close())
 	}
 	err = errors.Join(err, r.fogVols.close())
+	err = errors.Join(err, r.ssr.close())
 	*r = Renderer{closed: true}
 	return err
 }

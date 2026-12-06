@@ -106,6 +106,11 @@ type viewport3DRenderer struct {
 	scene *scenemodel.Renderer
 	gen   uint64
 
+	// ssrRT holds the offscreen single-sampled color and depth attachments when scene.HasSSR() is true.
+	ssrRT  *gpu.RenderTarget
+	ssrRTW int
+	ssrRTH int
+
 	// drawn is what the last recorded frame showed.
 	drawn    viewport3DFrame
 	hasDrawn bool
@@ -213,21 +218,66 @@ func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, erro
 	if useSceneLighting && r.scene != nil {
 		clearColor = r.scene.ClearColor(clearColor)
 	}
-	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
-		Label:            "editor.viewport3d",
-		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: clearColor}},
-		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
-	})
-	// The sky goes first: it writes no depth, so the geometry drawn after it, blended surfaces included, covers it.
-	if defaultSky {
-		r.sky.Draw(pass, r.skyGroup)
-	} else if useSceneLighting && r.scene != nil {
+	if useSceneLighting && r.scene != nil && r.scene.HasSSR() && w > 0 && h > 0 {
+		if err := r.ensureSSRTarget(w, h); err != nil {
+			return fail(err)
+		}
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			Label:            "editor.viewport3d.ssr.scene",
+			ColorAttachments: []gpu.ColorAttachment{{Texture: r.ssrRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: clearColor}},
+			DepthStencil:     &gpu.DepthStencilAttachment{Texture: r.ssrRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
+		})
+		if pass == nil {
+			return fail(errors.New("failed to begin SSR scene pass"))
+		}
 		r.scene.DrawSky(pass)
+		r.scene.Draw(pass)
+		pass.End()
+		if err := r.scene.RecordPost(enc, r.ssrRT.Color, r.ssrRT.Depth, nil); err != nil {
+			return fail(err)
+		}
+	} else {
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			Label:            "editor.viewport3d",
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: clearColor}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		// The sky goes first: it writes no depth, so the geometry drawn after it, blended surfaces included, covers it.
+		if defaultSky {
+			r.sky.Draw(pass, r.skyGroup)
+		} else if useSceneLighting && r.scene != nil {
+			r.scene.DrawSky(pass)
+		}
+		r.scene.Draw(pass)
+		pass.End()
 	}
-	r.scene.Draw(pass)
-	pass.End()
 	r.drawn, r.hasDrawn = frame, true
 	return true, nil
+}
+
+func (r *viewport3DRenderer) ensureSSRTarget(w, h int) error {
+	if r.ssrRT != nil && r.ssrRT.Color.Valid() && r.ssrRT.Depth.Valid() && r.ssrRTW == w && r.ssrRTH == h {
+		return nil
+	}
+	colorFmt := r.dev.SurfaceFormat()
+	if colorFmt == gpu.FormatUndefined {
+		colorFmt = gpu.FormatRGBA8Unorm
+	}
+	rt, err := r.dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+		Label:       "editor.viewport3d.ssr",
+		Width:       uint32(w),
+		Height:      uint32(h),
+		ColorFormat: colorFmt,
+		DepthFormat: viewport3DDepthFormat,
+	})
+	if err != nil {
+		return fmt.Errorf("ssr target: %w", err)
+	}
+	if r.ssrRT != nil {
+		_ = r.ssrRT.Close()
+	}
+	r.ssrRT, r.ssrRTW, r.ssrRTH = rt, w, h
+	return nil
 }
 
 // close releases r's GPU resources. It is safe to call more than once.
@@ -236,6 +286,10 @@ func (r *viewport3DRenderer) close() error {
 		return nil
 	}
 	var err error
+	if r.ssrRT != nil {
+		err = errors.Join(err, r.ssrRT.Close())
+		r.ssrRT, r.ssrRTW, r.ssrRTH = nil, 0, 0
+	}
 	if r.scene != nil {
 		err = errors.Join(err, r.scene.Close())
 		r.scene = nil

@@ -50,7 +50,7 @@ func RenderImage(doc *sceneformat.SceneDoc, assets ModelResolver, opts RenderIma
 	if err != nil {
 		return nil, err
 	}
-	// RenderImage does not draw SSR yet (#3240), and render3d.SSRPass reads single-sampled color and depth, which neither path resolves from MSAA attachments, so refuse the combination SSR cannot support here.
+	// render3d.SSRPass reads single-sampled color and depth textures, which RenderImage does not resolve from MSAA attachments, so refuse the combination SSR cannot support.
 	if built.Environment.HasSSR && opts.MSAA > 1 {
 		return nil, errors.New("scenemodel: SSR requires MSAA=1")
 	}
@@ -97,8 +97,9 @@ func RenderImage(doc *sceneformat.SceneDoc, assets ModelResolver, opts RenderIma
 	if opts.HDR || (built.Environment.RequiresToneMapPass() && opts.Shading == ShadingLit) {
 		return renderImageHDR(built, cam, width, height, dof, hasDOF, opts)
 	}
+	hasSSR := built.Environment.HasSSR && opts.Shading == ShadingLit
 	depthFormat := gpu.FormatDepth24Plus
-	if hasDOF {
+	if hasDOF || hasSSR {
 		depthFormat = gpu.FormatDepth32Float
 	}
 	sr := gpu.NewSoftwareRendererWithConfig(width, height, gpu.FormatRGBA8Unorm, depthFormat, opts.MSAA)
@@ -119,42 +120,96 @@ func RenderImage(doc *sceneformat.SceneDoc, assets ModelResolver, opts RenderIma
 	if _, err := r.PrepareScene(cam); err != nil {
 		return nil, err
 	}
-	enc := sr.Device().BeginEncoder()
-	var post *render3d.PostStack3D
-	if hasDOF {
-		post, err = render3d.NewPostStack3D(nil, sr.Device(), render3d.PostStack3DOptions{
-			Width: uint32(width), Height: uint32(height),
-			ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float,
-			OutputFormat: gpu.FormatRGBA8Unorm, EnableDoF: true, DoF: dof,
+	dev := sr.Device()
+	enc := dev.BeginEncoder()
+	if hasSSR {
+		sceneRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+			Label:       "scenemodel.render_image.ssr.scene",
+			Width:       uint32(width),
+			Height:      uint32(height),
+			ColorFormat: gpu.FormatRGBA8Unorm,
+			DepthFormat: depthFormat,
 		})
 		if err != nil {
 			return nil, err
 		}
-		defer post.Close()
-	}
-	// Same order as the editor viewport: the shadow maps are recorded before the main pass samples them, and a `sky: color` scene clears to its sky color.
-	r.RecordShadows(enc)
-	var pass *gpu.RenderPass
-	if post != nil {
-		pass = post.BeginScenePass(enc, r.ClearColor(core.RGB(0x000000)))
-	} else {
-		pass = enc.BeginRenderPass(gpu.RenderPassDesc{
-			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x000000))}},
-			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		defer sceneRT.Close()
+		r.RecordScene(enc, gpu.RenderPassDesc{
+			Label:            "scenemodel.render_image.scene",
+			ColorAttachments: []gpu.ColorAttachment{{Texture: sceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x000000))}},
+			DepthStencil:     &gpu.DepthStencilAttachment{Texture: sceneRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
 		})
-	}
-	if pass == nil {
-		return nil, errors.New("scenemodel: failed to begin render pass")
-	}
-	r.DrawSky(pass)
-	r.Draw(pass)
-	pass.End()
-	if post != nil {
-		if err := post.ApplyScene(sr.Device(), enc, nil); err != nil {
-			return nil, err
+		if hasDOF {
+			ssrRT, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+				Label:       "scenemodel.render_image.ssr.out",
+				Width:       uint32(width),
+				Height:      uint32(height),
+				ColorFormat: gpu.FormatRGBA8Unorm,
+			})
+			if err != nil {
+				return nil, err
+			}
+			defer ssrRT.Close()
+			if err := r.RecordPost(enc, sceneRT.Color, sceneRT.Depth, ssrRT.Color); err != nil {
+				return nil, err
+			}
+			dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{
+				Label:        "scenemodel.render_image.dof",
+				Width:        uint32(width),
+				Height:       uint32(height),
+				ColorFormat:  gpu.FormatRGBA8Unorm,
+				OutputFormat: gpu.FormatRGBA8Unorm,
+				Config:       dof,
+			})
+			if err != nil {
+				return nil, err
+			}
+			defer dofPass.Close()
+			if err := dofPass.Apply(dev, enc, ssrRT.Color, sceneRT.Depth, nil); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := r.RecordPost(enc, sceneRT.Color, sceneRT.Depth, nil); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		var post *render3d.PostStack3D
+		if hasDOF {
+			post, err = render3d.NewPostStack3D(nil, dev, render3d.PostStack3DOptions{
+				Width: uint32(width), Height: uint32(height),
+				ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth32Float,
+				OutputFormat: gpu.FormatRGBA8Unorm, EnableDoF: true, DoF: dof,
+			})
+			if err != nil {
+				return nil, err
+			}
+			defer post.Close()
+		}
+		// Same order as the editor viewport: the shadow maps are recorded before the main pass samples them, and a `sky: color` scene clears to its sky color.
+		r.RecordShadows(enc)
+		var pass *gpu.RenderPass
+		if post != nil {
+			pass = post.BeginScenePass(enc, r.ClearColor(core.RGB(0x000000)))
+		} else {
+			pass = enc.BeginRenderPass(gpu.RenderPassDesc{
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x000000))}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
+		}
+		if pass == nil {
+			return nil, errors.New("scenemodel: failed to begin render pass")
+		}
+		r.DrawSky(pass)
+		r.Draw(pass)
+		pass.End()
+		if post != nil {
+			if err := post.ApplyScene(dev, enc, nil); err != nil {
+				return nil, err
+			}
 		}
 	}
-	sr.Device().Submit(enc.Finish())
+	dev.Submit(enc.Finish())
 	sr.WaitIdle()
 	if err := sr.LastError(); err != nil {
 		return nil, err
@@ -165,7 +220,7 @@ func RenderImage(doc *sceneformat.SceneDoc, assets ModelResolver, opts RenderIma
 	return out, nil
 }
 
-// renderImageHDR is RenderImage through a PostTarget: the scene is recorded into a linear HDR target of width x height, then tone-mapped and graded into the RGBA8 software swapchain. When hasDOF is set, the target stores Depth32Float and dof blurs the linear color into a second HDR texture before the tone map reads it.
+// renderImageHDR is RenderImage through a PostTarget: the scene is recorded into a linear HDR target of width x height, then tone-mapped and graded into the RGBA8 software swapchain. When environment.ssr or hasDOF is set, the target stores Depth32Float and runs SSR and/or depth of field in linear HDR before the tone map reads it.
 func renderImageHDR(built *Built, cam *scene3d.Camera, width, height int, dof render3d.DepthOfFieldConfig, hasDOF bool, opts RenderImageOptions) (*image.RGBA, error) {
 	// Unlit shading writes display colors, which a second tone map would distort.
 	if opts.Shading != ShadingLit {
@@ -174,8 +229,9 @@ func renderImageHDR(built *Built, cam *scene3d.Camera, width, height int, dof re
 	sr := gpu.NewSoftwareRendererWithConfig(width, height, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
 	defer sr.Close()
 	dev := sr.Device()
+	hasSSR := built.Environment.HasSSR
 	depthFormat := gpu.FormatDepth24Plus
-	if hasDOF {
+	if hasDOF || hasSSR {
 		depthFormat = gpu.FormatDepth32Float
 	}
 	post, err := NewPostTarget(nil, dev, built, PostTargetOptions{Width: width, Height: height, SampleCount: opts.MSAA, TargetFormat: gpu.FormatRGBA8Unorm, DepthFormat: depthFormat})
@@ -201,8 +257,19 @@ func renderImageHDR(built *Built, cam *scene3d.Camera, width, height int, dof re
 	enc := dev.BeginEncoder()
 	r.RecordScene(enc, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
 	color := post.HDRTarget().ColorTexture()
+	w, h := post.HDRTarget().Width(), post.HDRTarget().Height()
+	if r.HasSSR() {
+		ssrOut, err := dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{Label: "scenemodel.render_image.ssr.out", Width: w, Height: h, ColorFormat: post.ColorFormat()})
+		if err != nil {
+			return nil, err
+		}
+		defer ssrOut.Close()
+		if err := r.RecordPost(enc, color, post.DepthTexture(), ssrOut.Color); err != nil {
+			return nil, err
+		}
+		color = ssrOut.Color
+	}
 	if hasDOF {
-		w, h := post.HDRTarget().Width(), post.HDRTarget().Height()
 		dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{Label: "scenemodel.render_image.dof", Width: w, Height: h, ColorFormat: post.ColorFormat(), OutputFormat: post.ColorFormat(), Config: dof})
 		if err != nil {
 			return nil, err

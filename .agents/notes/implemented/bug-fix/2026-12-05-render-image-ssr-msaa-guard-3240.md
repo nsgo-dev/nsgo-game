@@ -8,7 +8,7 @@ A scene that enables `environment.ssr` resolves it into `Environment.SSR` and `E
 
 ## Decision
 
-`RenderImage` returns `scenemodel: SSR requires MSAA=1` when the built environment has `HasSSR` and the normalized `MSAA` is above 1. The check runs after `Build` and before the LDR and HDR branches split, so both paths refuse the combination. This covers one acceptance item of #3240: the SSR pass itself, golden renders with a reflected object, `roughnessCutoff` and the `ForQuality` skip are still open, and until they land `RenderImage` with `MSAA` 1 still returns a frame without reflections.
+`RenderImage` returns `scenemodel: SSR requires MSAA=1` when the built environment has `HasSSR` and the normalized `MSAA` is above 1. The check runs after `Build` and before the LDR and HDR branches split, so both paths refuse the combination. The full SSR render path (`Renderer.HasSSR`, `Renderer.RecordPost`, normal+roughness target, `RenderImage` and editor 3D viewport integration, and the matching `NewRenderer` single-sampled check) is implemented in `.agents/notes/implemented/feature/2026-12-06-scenemodel-environment-ssr-3240.md`.
 
 ## Alternatives considered
 

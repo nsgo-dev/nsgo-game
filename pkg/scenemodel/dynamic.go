@@ -83,6 +83,7 @@ type materialResKey struct {
 type textureResKey struct {
 	canonical textureKey
 	manualPtr *Texture
+	srgb      bool
 }
 
 func makeMeshResKey(b *Built, mk meshKey, localID uint32) meshResKey {
@@ -99,11 +100,11 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32) materialResKey
 	return materialResKey{manualBuilt: b, manualID: localID}
 }
 
-func makeTextureResKey(t *Texture) textureResKey {
+func makeTextureResKey(t *Texture, srgb bool) textureResKey {
 	if t.key.valid {
-		return textureResKey{canonical: t.key}
+		return textureResKey{canonical: t.key, srgb: srgb}
 	}
-	return textureResKey{manualPtr: t}
+	return textureResKey{manualPtr: t, srgb: srgb}
 }
 
 type sharedMesh struct {
@@ -134,15 +135,19 @@ type sharedSampler struct {
 }
 
 type sharedMaterial struct {
-	key     materialResKey
-	slot    uint32
-	group   *gpu.BindGroup
-	tex     *sharedTexture // nil when using r.white
-	sampler *sharedSampler // nil when using r.defaultSampler
-	refs    int
-	state   resState
-	err     error
-	waiters []handleRef
+	key          materialResKey
+	slot         uint32
+	group        *gpu.BindGroup
+	tex          *sharedTexture // nil when using r.white
+	sampler      *sharedSampler // nil when using r.defaultSampler
+	roughSrc     *Texture       // source RoughnessTexture or MetallicRoughnessTexture, uploaded lazily when SSR runs
+	roughGroup   *gpu.BindGroup
+	roughTex     *sharedTexture
+	roughSampler *sharedSampler
+	refs         int
+	state        resState
+	err          error
+	waiters      []handleRef
 }
 
 type partRecord struct {
@@ -787,8 +792,8 @@ func (r *Renderer) releaseSampler(ss *sharedSampler) {
 	}
 }
 
-func (r *Renderer) acquireTexture(obj string, t *Texture, allowAsync bool) (*sharedTexture, error) {
-	key := makeTextureResKey(t)
+func (r *Renderer) acquireTexture(obj string, t *Texture, srgb, allowAsync bool) (*sharedTexture, error) {
+	key := makeTextureResKey(t, srgb)
 	if st, ok := r.textures[key]; ok && st.state != resFailed {
 		st.refs++
 		return st, nil
@@ -801,7 +806,7 @@ func (r *Renderer) acquireTexture(obj string, t *Texture, allowAsync bool) (*sha
 
 	// KTX2 containers upload synchronously: the Uploader queues decoded images only.
 	if !allowAsync || r.uploader == nil || t.KTX2 != nil {
-		gt, err := r.uploadTextureSync(r.label+" "+t.Name, t, true)
+		gt, err := r.uploadTextureSync(r.label+" "+t.Name, t, srgb)
 		if err != nil {
 			return nil, fmt.Errorf("scenemodel: object %q texture %s: %w", obj, t.Name, err)
 		}
@@ -830,7 +835,7 @@ func (r *Renderer) acquireTexture(obj string, t *Texture, allowAsync bool) (*sha
 		},
 		render3d.TextureUpload{
 			Label:    r.label + " " + t.Name,
-			SRGB:     true,
+			SRGB:     srgb,
 			Mipmaps:  t.Mipmaps,
 			Retained: r.opts.Retained,
 		},
@@ -970,7 +975,7 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		if err != nil {
 			return 0, false, fmt.Errorf("scenemodel: object %q texture %s sampler: %w", obj, t.Name, err)
 		}
-		st, err = r.acquireTexture(obj, t, allowAsync)
+		st, err = r.acquireTexture(obj, t, true, allowAsync)
 		if err != nil {
 			r.releaseSampler(ss)
 			return 0, false, err
@@ -981,13 +986,19 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		}
 	}
 
+	roughSrc := mat.RoughnessTexture
+	if roughSrc == nil {
+		roughSrc = mat.MetallicRoughnessTexture
+	}
+
 	slot = r.allocMatSlot()
 	sm := &sharedMaterial{
-		key:     key,
-		slot:    slot,
-		tex:     st,
-		sampler: ss,
-		refs:    1,
+		key:      key,
+		slot:     slot,
+		tex:      st,
+		sampler:  ss,
+		roughSrc: roughSrc,
+		refs:     1,
 	}
 
 	if st != nil && st.state == resPending {
@@ -1039,6 +1050,19 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 		_ = sm.group.Close()
 		sm.group = nil
 	}
+	if sm.roughGroup != nil {
+		_ = sm.roughGroup.Close()
+		sm.roughGroup = nil
+	}
+	if sm.roughTex != nil {
+		r.releaseTexture(sm.roughTex)
+		sm.roughTex = nil
+	}
+	if sm.roughSampler != nil {
+		r.releaseSampler(sm.roughSampler)
+		sm.roughSampler = nil
+	}
+	sm.roughSrc = nil
 	if sm.tex != nil {
 		r.releaseTexture(sm.tex)
 		sm.tex = nil

@@ -356,3 +356,122 @@ func TestViewport3DLoadsHDRSkyFromProject(t *testing.T) {
 		t.Fatal("HDR sky editor viewport frame differs from game first frame")
 	}
 }
+
+func TestEditorViewport3DDrawsEnvironmentSSR(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"scenes", "materials"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	glossyMat := "type: material\nversion: 1\nname: Glossy\nbaseColor: '#30343a'\nmetallic: 0.0\nroughness: 0.05\n"
+	redMat := "type: material\nversion: 1\nname: Red\nbaseColor: '#c03030'\nroughness: 0.8\n"
+	if err := os.WriteFile(filepath.Join(dir, "materials", "glossy.material.yaml"), []byte(glossyMat), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "materials", "red.material.yaml"), []byte(redMat), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sceneYAML := `version: 4
+name: SSRFloor
+environment:
+  sky:
+    kind: color
+    color: '#202428'
+  tonemapping: aces
+  ssr:
+    maxSteps: 64
+    roughnessCutoff: 0.6
+layers:
+  - name: level
+    objects:
+      - id: floor
+        scaleX: 8
+        scaleZ: 8
+        mesh: plane
+        material: materials/glossy.material.yaml
+      - id: cube
+        "y": 0.5
+        rotY: 0.6
+        mesh: box
+        material: materials/red.material.yaml
+      - id: sun
+        rotX: -0.9
+        rotY: 0.5
+        light:
+          kind: directional
+          intensity: 3
+      - id: cam
+        "y": 1.2
+        posZ: 4
+        rotX: -0.2
+        camera:
+          fov: 50
+          current: true
+`
+	if err := os.WriteFile(filepath.Join(dir, "scenes", "ssr.scene.yaml"), []byte(sceneYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gameYAML := "version: 2\nname: SSRTest\nid: dev.example.ssrtest\nappVersion: 1.0.0\nwindow:\n  width: 640\n  height: 360\nautoload:\n  mainScene: ssr\n  scenes:\n    - name: ssr\n      path: scenes/ssr.scene.yaml\n"
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte(gameYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ed, err := New(nil, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	ed.SetViewMode(ViewMode3D)
+	if err := ed.SetLookThroughCamera3D(true); err != nil {
+		t.Fatalf("SetLookThroughCamera3D: %v", err)
+	}
+
+	v := newSoftwareViewport(t, ed)
+	_, imgOn := v.frame()
+	if v.r.ssrRT == nil || !v.r.ssrRT.Color.Valid() || !v.r.ssrRT.Depth.Valid() {
+		t.Fatal("editor 3D viewport did not allocate offscreen SSR target")
+	}
+	ssrRT := v.r.ssrRT
+
+	// Compare with the same scene without SSR: the floor region below the cube must reflect.
+	docOff, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	disabled := false
+	docOff.Environment.SSR.Enabled = &disabled
+	imgOff, err := scenemodel.RenderImage(docOff, scenemodel.NewAssets(os.DirFS(dir)), scenemodel.RenderImageOptions{
+		Width:  gpuViewWidth,
+		Height: gpuViewHeight,
+	})
+	if err != nil {
+		t.Fatalf("RenderImage disabled: %v", err)
+	}
+	maxD := 0
+	for y := gpuViewHeight * 58 / 100; y < gpuViewHeight*92/100; y++ {
+		for x := gpuViewWidth / 4; x < gpuViewWidth*3/4; x++ {
+			a, b := imgOn.RGBAAt(x, y), imgOff.RGBAAt(x, y)
+			dr := int(a.R) - int(b.R)
+			if dr < 0 {
+				dr = -dr
+			}
+			if dr > maxD {
+				maxD = dr
+			}
+		}
+	}
+	if maxD < 35 {
+		t.Fatalf("editor 3D viewport SSR floor reflection max red diff = %d, want >= 35", maxD)
+	}
+
+	// Closing viewport renderer must release the offscreen SSR render target.
+	if err := v.r.close(); err != nil {
+		t.Fatalf("viewport3DRenderer.close: %v", err)
+	}
+	if ssrRT.Color.Valid() || ssrRT.Depth.Valid() {
+		t.Error("editor viewport ssrRT remained valid after close")
+	}
+}
