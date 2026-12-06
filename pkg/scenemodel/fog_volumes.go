@@ -366,7 +366,11 @@ func (r *Renderer) RecordFogVolumes(target render3d.ShadowPassTarget, colorTex, 
 func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, desc gpu.RenderPassDesc) {
 	r.RecordShadows(target)
 
+	// Every pass after the first loads the color the one before stored, and which pass is the last depends on the queue, so every pass stores color even when desc discards it (an MSAA attachment's samples, for one).
 	r.passColors = append(r.passColors[:0], desc.ColorAttachments...)
+	for i := range r.passColors {
+		r.passColors[i].StoreOp = gpu.StoreStore
+	}
 	var depthCopy gpu.DepthStencilAttachment
 	hasDepth := desc.DepthStencil != nil
 	var sceneDepth *gpu.Texture

@@ -133,7 +133,7 @@ fn sm_tonemap_agx(c: vec3<f32>) -> vec3<f32> {
 	);
 }
 
-fn scene_tonemap_srgb(rgb: vec3<f32>, exposure: f32, op: f32) -> vec3<f32> {
+fn scene_tonemap_display(rgb: vec3<f32>, exposure: f32, op: f32) -> vec3<f32> {
 	let exposed = clamp(max(rgb * exposure, vec3<f32>(0.0, 0.0, 0.0)), vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(65504.0, 65504.0, 65504.0));
 	var mapped = clamp(exposed, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 	if (op >= 0.5 && op < 1.5) {
@@ -145,7 +145,11 @@ fn scene_tonemap_srgb(rgb: vec3<f32>, exposure: f32, op: f32) -> vec3<f32> {
 	} else if (op >= 3.5) {
 		mapped = sm_tonemap_agx(exposed);
 	}
-	return linear_to_srgb(mapped);
+	return mapped;
+}
+
+fn scene_tonemap_srgb(rgb: vec3<f32>, exposure: f32, op: f32) -> vec3<f32> {
+	return linear_to_srgb(scene_tonemap_display(rgb, exposure, op));
 }
 `
 
@@ -3399,7 +3403,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 	}
 	fc := r.activeCapture()
 	casterMesh := func(it *render3d.DrawItem) *render3d.GPUMesh {
-		if it.Blend == render3d.BlendAlphaBlend || it.PipelineID == fogVolumePipelineID {
+		if it.PipelineID == fogVolumePipelineID {
 			return nil
 		}
 		hSlot, pIdx := int(it.ID>>32), int(uint32(it.ID))
@@ -3408,6 +3412,14 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		}
 		he := &r.handles[hSlot]
 		if !he.alive || !he.ready || he.preparedSeq != r.planSeq || pIdx >= len(he.parts) {
+			return nil
+		}
+		// Prepare draws a transmissive part with BlendAlphaBlend only to sort it into the transparent list, so its own material's blend decides whether it casts a shadow, as it did before it was transmissive.
+		blend := it.Blend
+		if pr := &he.parts[pIdx]; pr.trans && pr.part != nil {
+			blend = drawBlendMode(pr.part.Material)
+		}
+		if blend == render3d.BlendAlphaBlend {
 			return nil
 		}
 		if int(it.MeshID) >= len(r.meshes) || r.meshes[it.MeshID] == nil {
@@ -3979,6 +3991,7 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 	}
 	vpW, vpH := r.effectiveViewport()
 
+	// keepDepth is set on every pass a later pass follows, which loads its color and depth, so both are stored even when desc discards them (an MSAA attachment's samples, for one); the last pass stores them as desc asks.
 	makeDesc := func(label string, preserve, keepDepth bool) gpu.RenderPassDesc {
 		d := desc
 		d.Label = label
@@ -3987,9 +4000,14 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 			d.TimestampQuery = r.gpuTimer.Pass(label)
 		}
 		if len(r.passColors) > 0 {
-			if preserve {
-				for i := range r.passColors {
+			for i := range r.passColors {
+				if preserve {
 					r.passColors[i].LoadOp = gpu.LoadLoad
+				}
+				if keepDepth {
+					r.passColors[i].StoreOp = gpu.StoreStore
+				} else {
+					r.passColors[i].StoreOp = desc.ColorAttachments[i].StoreOp
 				}
 			}
 			d.ColorAttachments = r.passColors

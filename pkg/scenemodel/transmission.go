@@ -493,20 +493,44 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
 	}
 	let bg_linear = ext_sample_transmission_bg(in.clip.xy, roughness);
-	let transmitted = sm_transmission_term(n, view_dir, base.rgb, metallic, f0_dielectric, transmission, bg_linear);
+	// trans_weight is the fraction of the background the surface lets through, per channel.
+	let trans_weight = sm_transmission_term(n, view_dir, base.rgb, metallic, f0_dielectric, transmission, vec3<f32>(1.0, 1.0, 1.0));
+	let transmitted = trans_weight * bg_linear;
 	// Occlusion darkens the ambient term sm_shade_pbr_clustered_trans adds and the image-based light, never direct light or the transmitted background.
-	var lit = sm_shade_pbr_clustered_trans(in.world_pos, n, view_dir, base.rgb, metallic, roughness, f0_dielectric, transmission, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + lights.ambient.xyz * base.rgb * ((1.0 - transmission) * (ao - 1.0)) + transmitted + emissive;
+	var lit = sm_shade_pbr_clustered_trans(in.world_pos, n, view_dir, base.rgb, metallic, roughness, f0_dielectric, transmission, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + lights.ambient.xyz * base.rgb * ((1.0 - transmission) * (ao - 1.0)) + emissive;
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + sm_evaluate_probe_ibl_trans(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao, f0_dielectric, transmission);
 	}
-	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
+	// The background already carries the fog along its whole view ray (and, for display output, exposure and tone mapping), so the transmissive tails add the transmitted term after them, and the fog in front of the surface covers only the part of it the background does not show through: a clear pane adds no fog of its own.
+	let fog_f = fog_factor(fog_camera_pos(in.world_pos), in.world_pos, fog);
+	let fogged = lit * (1.0 - fog_f) + fog.color_opacity.xyz * (fog_f * (vec3<f32>(1.0, 1.0, 1.0) - trans_weight));
 `
 
+const (
+	// transmissiveDisplayTailWGSL ends the transmissive fragment for display output. The background holds display values (fogged, exposed and tone-mapped, then decoded from sRGB to linear), so the transmitted term is added after the surface's own light is tone-mapped and is never exposed, fogged or tone-mapped a second time.
+	transmissiveDisplayTailWGSL = `	let display = linear_to_srgb(scene_tonemap_display(fogged, scene_env.params.x, scene_env.params.y) + transmitted);
+	var alpha = 1.0;
+	if (pbr_draw.emissive.w > 0.5) {
+		alpha = base.a;
+	}
+	return vec4<f32>(display, alpha);
+}
+`
+	// transmissiveLinearTailWGSL ends the transmissive fragment for linear output. The background holds linear scene light that is already fogged, so the transmitted term is added after the surface's own light is fogged.
+	transmissiveLinearTailWGSL = `	var alpha = 1.0;
+	if (pbr_draw.emissive.w > 0.5) {
+		alpha = base.a;
+	}
+	return vec4<f32>(fogged + transmitted, alpha);
+}
+`
+)
+
 var (
-	transmissiveShaderWGSL               = buildTransmissiveShaderPreludeWGSL(false) + transmissiveFragmentBodyWGSL + litFragmentTailWGSL
-	transmissiveLinearShaderWGSL         = buildTransmissiveShaderPreludeWGSL(false) + transmissiveFragmentBodyWGSL + linearFragmentTailWGSL
-	fallbackTransmissiveShaderWGSL       = buildTransmissiveShaderPreludeWGSL(true) + transmissiveFragmentBodyWGSL + litFragmentTailWGSL
-	fallbackTransmissiveLinearShaderWGSL = buildTransmissiveShaderPreludeWGSL(true) + transmissiveFragmentBodyWGSL + linearFragmentTailWGSL
+	transmissiveShaderWGSL               = buildTransmissiveShaderPreludeWGSL(false) + transmissiveFragmentBodyWGSL + transmissiveDisplayTailWGSL
+	transmissiveLinearShaderWGSL         = buildTransmissiveShaderPreludeWGSL(false) + transmissiveFragmentBodyWGSL + transmissiveLinearTailWGSL
+	fallbackTransmissiveShaderWGSL       = buildTransmissiveShaderPreludeWGSL(true) + transmissiveFragmentBodyWGSL + transmissiveDisplayTailWGSL
+	fallbackTransmissiveLinearShaderWGSL = buildTransmissiveShaderPreludeWGSL(true) + transmissiveFragmentBodyWGSL + transmissiveLinearTailWGSL
 )
 
 func (r *Renderer) effectiveColorFormat() gpu.TextureFormat {

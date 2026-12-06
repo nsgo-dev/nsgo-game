@@ -980,3 +980,293 @@ func TestUnlitMaterialIgnoresTransmission(t *testing.T) {
 		t.Fatalf("len(Plan().Opaque) = %d, want 2 (backdrop and unlit glass)", got)
 	}
 }
+
+// TestTransmissionDisplayOutputAddsBackgroundOnce draws a clear pane (IOR 1, so no reflection at normal incidence) straight into a display target with non-default exposure, ACES tone mapping and distance fog: the backdrop seen through it matches the backdrop seen with no pane, because the background already holds fogged, exposed and tone-mapped display values that the pane must not process again.
+func TestTransmissionDisplayOutputAddsBackgroundOnce(t *testing.T) {
+	const w, h = 48, 48
+	fsys := fstest.MapFS{
+		"materials/bg.material.yaml":    &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: '#e02020'\n")},
+		"materials/glass.material.yaml": &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\nroughness: 0.05\ntransmission: 1\nior: 1\n")},
+	}
+	center := func(withGlass bool) color.RGBA {
+		t.Helper()
+		objs := []sceneformat.ObjectDoc{
+			{ID: "cam", PosZ: 4, Camera: &sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionPerspective, FOV: sceneformat.Float32(45), Current: true}},
+			{ID: "backdrop", PosZ: -1, ScaleX: sceneformat.Float32(4), ScaleY: sceneformat.Float32(4), ScaleZ: sceneformat.Float32(0.1), Mesh: sceneformat.MeshBox, Material: "materials/bg.material.yaml"},
+		}
+		if withGlass {
+			objs = append(objs, sceneformat.ObjectDoc{ID: "glass", PosZ: 0, ScaleX: sceneformat.Float32(2), ScaleY: sceneformat.Float32(2), ScaleZ: sceneformat.Float32(0.1), Mesh: sceneformat.MeshBox, Material: "materials/glass.material.yaml"})
+		}
+		scene := &sceneformat.SceneDoc{
+			Version: sceneformat.CurrentVersion,
+			Name:    "GlassDisplay",
+			Environment: &sceneformat.EnvironmentDoc{
+				Sky:              &sceneformat.SkyDoc{Kind: sceneformat.SkyColor, Color: "#000000"},
+				AmbientColor:     "#ffffff",
+				AmbientIntensity: sceneformat.Float32(0.8),
+				IBLIntensity:     sceneformat.Float32(0),
+				Tonemapping:      sceneformat.TonemapACES,
+				Exposure:         sceneformat.Float32(0.6),
+				Fog:              &sceneformat.FogDoc{Mode: sceneformat.FogLinear, Color: "#2040c0", Start: 0, End: 12},
+			},
+			Layers: []sceneformat.LayerDoc{{Name: "main", Objects: objs}},
+		}
+		built, err := scenemodel.Build(scene, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		cam, ok := built.ActiveCamera(1)
+		if !ok {
+			t.Fatal("ActiveCamera returned none")
+		}
+		sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+		defer sr.Close()
+		dev := sr.Device()
+		r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		defer r.Close()
+		r.SetViewport(w, h)
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene: %v", err)
+		}
+		if r.HasTransmission() != withGlass {
+			t.Fatalf("HasTransmission() = %v, want %v", r.HasTransmission(), withGlass)
+		}
+		enc := dev.BeginEncoder()
+		r.RecordScene(enc, gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		return sr.Image().RGBAAt(w/2, h/2)
+	}
+	direct, through := center(false), center(true)
+	if direct.R < 40 {
+		t.Fatalf("backdrop without the pane = %v, want a visible red", direct)
+	}
+	const tolerance = 3
+	if absInt(int(direct.R)-int(through.R)) > tolerance || absInt(int(direct.G)-int(through.G)) > tolerance || absInt(int(direct.B)-int(through.B)) > tolerance {
+		t.Fatalf("backdrop through a clear pane = %v, want the backdrop seen directly %v (tolerance %d)", through, direct, tolerance)
+	}
+}
+
+// TestTransmissiveShadowCasting keeps a transmissive part's shadow decided by its own material, as before it was transmissive: an opaque transmissive pane casts a shadow, also with castShadow: only (which draws it in no main pass), while a blended one casts none.
+func TestTransmissiveShadowCasting(t *testing.T) {
+	const sceneYAML = `version: 4
+environment:
+  ambientColor: '#222222'
+  ambientIntensity: 1
+layers:
+  - name: level
+    objects:
+      - id: sun
+        rotX: -1.5707963
+        light:
+          kind: directional
+          color: '#ffffff'
+          intensity: 3.0
+          shadows: true
+      - id: ground
+        scaleX: 16
+        scaleZ: 8
+        mesh: plane
+        material: materials/ground.material.yaml
+      - id: glass
+        x: -3
+        y: 1.5
+        scaleX: 1.5
+        scaleZ: 1.5
+        mesh: plane
+        material: materials/glass.material.yaml
+      - id: glass_only
+        x: 0
+        y: 1.5
+        scaleX: 1.5
+        scaleZ: 1.5
+        castShadow: only
+        mesh: plane
+        material: materials/glass.material.yaml
+      - id: glass_blend
+        x: 3
+        y: 1.5
+        scaleX: 1.5
+        scaleZ: 1.5
+        mesh: plane
+        material: materials/glass_blend.material.yaml
+`
+	fsys := fstest.MapFS{
+		"materials/ground.material.yaml":      {Data: []byte("type: material\nversion: 1\nbaseColor: '#cccccc'\nroughness: 0.9\n")},
+		"materials/glass.material.yaml":       {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\ndoubleSided: true\ntransmission: 1\n")},
+		"materials/glass_blend.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\nopacity: 0.5\ndoubleSided: true\ntransmission: 1\nalpha: {mode: blend}\n")},
+	}
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 3.5, Z: 10}, math3d.DegToRad(45), float32(renderWidth)/renderHeight, 0.1, 40)
+	cam.LookAt(math3d.Vec3{Y: 0.2}, math3d.Vec3Up())
+
+	img := renderSceneCamera(t, built, cam, renderWidth, renderHeight)
+	lum := func(x, z float32) int {
+		px, py := projectPoint(cam, math3d.Vec3{X: x, Y: 0, Z: z})
+		if !image.Pt(px, py).In(img.Bounds()) {
+			t.Fatalf("projected (%v,0,%v) -> (%d,%d) outside %v", x, z, px, py, img.Bounds())
+		}
+		c := img.RGBAAt(px, py)
+		return int(c.R) + int(c.G) + int(c.B)
+	}
+	litGround := lum(-1.5, 0)
+	underGlass, underOnly, underBlend := lum(-3, 0), lum(0, 0), lum(3, 0)
+	if litGround < 200 {
+		t.Fatalf("unshadowed ground too dark: lit=%d", litGround)
+	}
+	if litGround-underGlass < 40 {
+		t.Errorf("transmissive pane did not darken ground: lit=%d under=%d", litGround, underGlass)
+	}
+	if litGround-underOnly < 40 {
+		t.Errorf("transmissive castShadow: only pane did not darken ground: lit=%d under=%d", litGround, underOnly)
+	}
+	if litGround-underBlend > 20 {
+		t.Errorf("blended transmissive pane should not cast a shadow: lit=%d under=%d", litGround, underBlend)
+	}
+}
+
+// TestTransmissiveVertexColoredModel draws a glTF quad with COLOR_0 vertex colors as glass: the transmissive shader reads the plain vertex layout, so the part draws without its vertex colors (instead of indexing a colored pipeline it has none of) and shows the red backdrop through it.
+func TestTransmissiveVertexColoredModel(t *testing.T) {
+	cyan := math3d.Vec4{X: 0.2, Y: 1, Z: 1, W: 1}
+	quad := vcQuadSpec(0.85, 0.85, []math3d.Vec4{cyan, cyan, cyan, cyan})
+	fsys := fstest.MapFS{
+		"models/quad.gltf":              {Data: buildVCGLTF(t, quad)},
+		"materials/bg.material.yaml":    {Data: []byte("type: material\nversion: 1\nbaseColor: '#e02020'\n")},
+		"materials/glass.material.yaml": {Data: []byte(clearGlassYAML + "doubleSided: true\n")},
+	}
+	doc, err := sceneformat.Parse([]byte(fmt.Sprintf(`version: %d
+name: ColoredGlass
+environment:
+  sky: {kind: color, color: '#000000'}
+  ambientColor: '#ffffff'
+  ambientIntensity: 0.8
+  iblIntensity: 0
+layers:
+  - name: main
+    objects:
+      - id: cam
+        posZ: 2.5
+        camera:
+          current: true
+      - id: backdrop
+        posZ: -1
+        scaleX: 4
+        scaleY: 4
+        scaleZ: 0.1
+        mesh: box
+        material: materials/bg.material.yaml
+      - id: quad
+        model: models/quad.gltf
+        material: materials/glass.material.yaml
+`, sceneformat.CurrentVersion)))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	img, err := scenemodel.RenderImage(doc, scenemodel.NewAssets(fsys), scenemodel.RenderImageOptions{Width: 64, Height: 64})
+	if err != nil {
+		t.Fatalf("RenderImage: %v", err)
+	}
+	if c := img.RGBAAt(32, 32); c.R < 90 || int(c.R) < 2*int(c.G)+10 || int(c.R) < 2*int(c.B)+10 {
+		t.Fatalf("center pixel = %v, want the red backdrop seen through the vertex-colored glass", c)
+	}
+}
+
+// TestTransmissiveLocalLightsAndSpotShadow lights a half-transmissive floor with a shadowed spot light and, in a second scene, a rectangular area light: the floor reads the spot shadow atlas the lit shader samples, so an opaque caster darkens it, and the area light lights it.
+func TestTransmissiveLocalLightsAndSpotShadow(t *testing.T) {
+	fsys := fstest.MapFS{
+		"materials/floor.material.yaml":  {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\nroughness: 0.9\ntransmission: 0.5\ndoubleSided: true\n")},
+		"materials/caster.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\ndoubleSided: true\n")},
+	}
+	render := func(lightYAML string, withCaster bool) (*image.RGBA, *scene3d.Camera) {
+		t.Helper()
+		caster := ""
+		if withCaster {
+			caster = `      - id: caster
+        x: -2
+        y: 1.5
+        scaleX: 1.5
+        scaleZ: 1.5
+        mesh: plane
+        material: materials/caster.material.yaml
+`
+		}
+		doc, err := sceneformat.Parse([]byte(`version: 4
+environment:
+  ambientColor: '#000000'
+  ambientIntensity: 0
+  iblIntensity: 0
+layers:
+  - name: level
+    objects:
+` + lightYAML + `      - id: floor
+        scaleX: 16
+        scaleZ: 8
+        mesh: plane
+        material: materials/floor.material.yaml
+` + caster))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys))
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 3.5, Z: 10}, math3d.DegToRad(45), float32(renderWidth)/renderHeight, 0.1, 40)
+		cam.LookAt(math3d.Vec3{Y: 0.2}, math3d.Vec3Up())
+		return renderSceneCamera(t, built, cam, renderWidth, renderHeight), cam
+	}
+	lum := func(img *image.RGBA, cam *scene3d.Camera, x, z float32) int {
+		px, py := projectPoint(cam, math3d.Vec3{X: x, Y: 0, Z: z})
+		if !image.Pt(px, py).In(img.Bounds()) {
+			t.Fatalf("projected (%v,0,%v) -> (%d,%d) outside %v", x, z, px, py, img.Bounds())
+		}
+		c := img.RGBAAt(px, py)
+		return int(c.R) + int(c.G) + int(c.B)
+	}
+
+	spot, cam := render(`      - id: spot
+        "y": 6
+        rotX: -1.5707963
+        light:
+          kind: spot
+          intensity: 30
+          range: 20
+          outerCone: 50
+          shadows: true
+`, true)
+	lit, shadowed := lum(spot, cam, 2.4, 0), lum(spot, cam, -2.4, 0)
+	if lit < 120 {
+		t.Fatalf("floor lit by the spot light too dark: %d", lit)
+	}
+	if lit-shadowed < 40 {
+		t.Errorf("spot shadow did not darken the transmissive floor: lit=%d shadowed=%d", lit, shadowed)
+	}
+
+	area, cam := render(`      - id: area
+        "y": 2
+        rotX: -1.5707963
+        light:
+          kind: area
+          size: [2, 1]
+          intensity: 20
+`, false)
+	if got := lum(area, cam, 0, 0); got < 60 {
+		t.Errorf("transmissive floor under the area light = %d, want it lit", got)
+	}
+}
