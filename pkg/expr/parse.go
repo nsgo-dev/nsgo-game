@@ -2,6 +2,7 @@ package expr
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -110,6 +111,37 @@ func ParseVars(src string, vars map[string]Kind, funcs map[string]Func) (*Expr, 
 func CheckSyntax(src string) error {
 	_, err := parseExpr(src, nil, nil, false)
 	return err
+}
+
+// VarNames checks src as CheckSyntax does and returns the distinct variable names it reads, sorted. Callers that bind variables lazily use it to learn which names to declare before ParseVars, and which values an expression depends on.
+func VarNames(src string) ([]string, error) {
+	e, err := parseExpr(src, nil, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	var walk func(n *node)
+	walk = func(n *node) {
+		if n == nil {
+			return
+		}
+		if n.op == opVar {
+			seen[n.name] = true
+		}
+		walk(n.a)
+		walk(n.b)
+		walk(n.c)
+		for _, arg := range n.args {
+			walk(arg)
+		}
+	}
+	walk(e.root)
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 func parseExpr(src string, vars map[string]Kind, funcs map[string]Func, checkTypes bool) (*Expr, error) {

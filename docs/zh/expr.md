@@ -31,7 +31,7 @@ v, err := e.Eval(&expr.Env{
 
 ## 值与输入
 
-有三种类型：`Number`（`float64`）、`Bool` 和 `String`。传给 `Parse` 的名字是变量，且都是数字；当变量还包含布尔或字符串时，使用接受 `map[string]Kind` 的 `ParseVars`。变量名可以包含点号（例如 `player.hp` 或 `physics.gravity`）。游戏通过 `Env.Vars` 读取变量，找不到名字时返回 `false`，求值就以 `ErrUnknownVariable` 失败。函数来自 `Env.Funcs` 或传给 `Parse`、`ParseVars` 的映射，参数与返回类型都声明好，因此 `Call` 可以直接依赖它们。`CheckSyntax` 只检查语法与开销上限，不解析名字或类型，供稍后才绑定变量和函数的加载器使用。
+有三种类型：`Number`（`float64`）、`Bool` 和 `String`。传给 `Parse` 的名字是变量，且都是数字；当变量还包含布尔或字符串时，使用接受 `map[string]Kind` 的 `ParseVars`。变量名可以包含点号（例如 `player.hp` 或 `physics.gravity`）。游戏通过 `Env.Vars` 读取变量，找不到名字时返回 `false`，求值就以 `ErrUnknownVariable` 失败。函数来自 `Env.Funcs` 或传给 `Parse`、`ParseVars` 的映射，参数与返回类型都声明好，因此 `Call` 可以直接依赖它们。`CheckSyntax` 只检查语法与开销上限，不解析名字或类型，供稍后才绑定变量和函数的加载器使用；`VarNames` 做同样的检查，并按排序返回表达式读取的各个变量名，让这类加载器知道要声明哪些名字。
 
 内置函数是 `floor(x)`、`round(x)`（远离零取整）、`abs(x)`、`min(a, b)`、`max(a, b)` 和 `clamp(x, low, high)`，`funcs` 不能替换它们。`clamp` 的下界高于上界时求值失败。
 

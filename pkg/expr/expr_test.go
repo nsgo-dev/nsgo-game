@@ -547,3 +547,17 @@ func ExampleParse() {
 	// Output:
 	// wounded <nil>
 }
+
+func TestVarNames(t *testing.T) {
+	got, err := expr.VarNames("-cart.x / 0.5 + max(hub, cart.x) + (self > 0 ? t : local)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"cart.x", "hub", "local", "self", "t"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("VarNames = %v, want %v", got, want)
+	}
+	if _, err := expr.VarNames("1 +"); err == nil {
+		t.Fatal("VarNames accepted a syntax error")
+	}
+}
