@@ -56,6 +56,7 @@ layers:
 | `skipOcclusion` | 版本 4。设为 `true` 时豁免 CPU 软件遮挡剔除。 |
 | `extraCullMargin` | 版本 4。按该距离向外扩展世界空间 AABB 进行视锥与遮挡剔除（例如顶点偏移或骨骼动画包围盒）。 |
 | `deform` | 版本 4。`Build` 在对象空间中依次应用到对象已构建网格上的扭转、弯曲和锥化列表，时机在 CSG 求值或 glTF 变形权重之后、上传之前，语义参照 Blender 的 Simple Deform。每一项有 `kind`（`twist`、`bend` 或 `taper`）、`axis`（`x`、默认的 `y` 或 `z`）、以度为单位的 `angle`（twist、bend：在变形范围内的总转角；twist 绕 +axis 逆时针旋转，bend 让 +axis 弯向 +X（axis 为 `x` 时弯向 +Y），并保持长度不变）、`factor`（taper：高端截面缩放为 `1 + factor` 倍，至少为 -1，-1 即收成一点）、`limits: [lo, hi]`（变形覆盖的、沿轴向包围盒的比例范围，默认 `[0, 1]`：低于它的部分不变，高于它的部分刚性跟随）和 `slices`（先沿轴向把网格切成这么多段，让低面数形体也能平滑弯曲：0 表示 16，1 表示不切，最多 256）。每个变形都按前一个变形的结果测量包围盒。只能用在绘制 `mesh`、CSG 根（不是 CSG 组合节点操作数的 `csg` 对象）或带 `modelMesh` 的 `model` 的对象上；`gridMap`、`terrain`、`modelNode`、整个模型和 CSG 操作数都会被拒绝。变形后的部件拥有自己的网格和 `MeshID`，每一级 LOD 和 `{ mode: model }` 遮挡体同样被变形，节点的 `LocalBounds`、拾取碰撞体和 CSG 碰撞体都来自变形后的网格。与 `array` 同用时，每个副本在自己的局部空间中变形，所有副本弯曲方式相同，而不是整个阵列作为一个形体弯曲。 |
+| `skin` | 版本 4，需搭配 `mesh` 或根级 `csg` 基本体/组合器使用（不能用在组合器内部的 CSG 子节点上，也不能与 `model`、`gridMap` 或 `terrain` 同时使用）。通过自动包络权重将对象的几何体绑定到场景关节对象：`joints`（1 到 128 个不重复的场景对象 ID，按骨骼链顺序排列，不能包含蒙皮对象自身或其后代）、可选 `radius`（米为单位的包络衰减半径，0 表示按静止包围盒自动选取）以及可选 `subdivisions`（0 到 256，沿蒙皮内置基本体 Y 轴插入的额外环数；0 对 `capsule` 和 `cylinder` 默认取 16）。 |
 
 一排间隔 1 米的九个立方体，以及绕第一个球后方 4 米处的点每次转 30° 的一圈十二个球：
 
@@ -176,6 +177,36 @@ pass.End()
 `SetGPUTimer(timer)` 为渲染器挂接 [`*render3d.GPUTimer`](render3d.md#渲染统计gpu-计时与-gpu-预算)：`PrepareScene` / `Prepare` 会推进计时器并用最近完成的 GPU 帧填充 `RenderStats.GPUMs` 与 `RenderStats.Passes`，`RecordShadows` 将阴影通道标注为 `"shadows"`，而 `RecordScene(frame, desc)` 会依次录制阴影及 `"sky"`、`"opaque"`、`"transparent"` 通道（未挂接计时器时则保持单主通道）。若需自行管理渲染通道边界，也可分别调用 `DrawOpaque` 与 `DrawTransparent`。
 
 `Renderer` 同时遵循逐对象阴影模式（`castShadow`）、渲染图层（`layers`，主通道通过 `SetLayerMask` 过滤，光照与阴影通过 `light.lightMask` 和 `light.shadowMask` 过滤）以及 `visibilityRange`（距离剔除与 Bayer 屏幕门抖动淡出）。每次 `Prepare` / `PrepareScene` 都会通过内置的 `render3d.VisibilityTracker` 跨帧比对逐对象在屏可见性，可通过 `Visible(objectID)`、`EnteredObjects()`、`ExitedObjects()`、防重入且稳态零分配的 `DispatchVisibility(onEnter, onExit)` 以及 `ResetVisibility()` 读取或重置。
+
+### 自动包络蒙皮
+
+版本 4 场景中的内置基本体（`mesh`）或根级 CSG 对象（`csg`）可以通过 `skin` 把顶点绑定到场景中的关节对象：
+
+```yaml
+- id: hip
+  "y": 1
+  children:
+    - id: knee
+      "y": -0.38
+      children:
+        - id: ankle
+          "y": -0.38
+- id: leg
+  "y": 0.62
+  scaleX: 0.08
+  scaleY: 0.4
+  scaleZ: 0.08
+  mesh: capsule
+  skin:
+    joints: [hip, knee, ankle]
+    radius: 0.12
+    subdivisions: 16
+```
+
+- **细分与静止姿势烘焙**：`Build` 会沿 Y 轴为蒙皮 `capsule` 和 `cylinder` 插入 `subdivisions` 个额外环（为 0 时默认 16，上限 `sceneformat.MaxSkinSubdivisions` = 256），使柱体能够平滑弯曲；`box` 也可通过显式 `subdivisions > 0` 沿 Y 轴细分。对象上的 `subdivide` 与 `deform` 会在蒙皮之前应用。蒙皮对象自身的静止世界变换会在 `Build` 时烘焙到世界空间顶点位置与单位法线中（与 glTF 蒙皮语义一致），因此之后移动蒙皮对象自身节点不会移动顶点，只有移动关节才会带动网格变形。
+- **权重模型**：列表中的每个关节定义一条从其静止世界位置到列表中下一个作为其后代的关节的骨骼线段，没有后代关节时退化为点骨骼。对每个顶点，`Build` 计算到每条骨骼线段的距离，在 `radius` 内使用平滑三次 Hermite 衰减 `(1-t)^2*(1+2t)`（`radius` 为 0 时按静止包围盒取 `max(0.15*对角线, 0.6*中位轴长)`），若所有骨骼都在 `radius` 外或边界下溢则回退到距离平方反比 `1/(d^2+eps)`，保留权重最大的 4 个关节（权重相同时按 `joints` 列表顺序决胜），并用 `render3d.NormalizeSkinWeights` 归一化。每个关节的逆绑定矩阵为其静止世界矩阵的逆矩阵。构建出的蒙皮与 glTF 蒙皮共享 `Part.Skin`（`*PartSkin`）和 `Drawable.Skin`（`WorldSpace: true` 的 `*Skin`），同时记录在 `Built.Skins` 中（包含 `Object`、`Node`、`Drawable`、`Joints`、`InverseBind`、`Radius` 与 `PartSkinnedMesh(i)`）。
+- **变形、阴影、雾体积与包围盒**：`Renderer` 在 `Prepare` / `PrepareScene` 中复用与 glTF 蒙皮相同的 CPU 蒙皮路径，在关节变化时计算 `joint.WorldMatrix * inverseBind`（静止姿势直接返回精确单位矩阵以保证与未蒙皮像素完全一致），通过 `render3d.SkinVertex` 变形并写入蒙皮部件独享的 GPU 顶点缓冲区。由于变形后的网格以单位模型矩阵走渲染器标准光照、阴影与雾体积管线，直接设置关节旋转或通过 `cutscene.NewTimelinePlayer` + `Seek`（如 `ik` 与 `animation` 轨道）设置的姿势会在同一帧生效，投射与弯曲形状一致的方向光/聚光/点光阴影，在局部雾体积内正常绘制，并让视锥/遮挡剔除、阴影范围与 `scene3d` 拾取包围盒（`Node.WorldBounds` 与 `*scene3d.MeshCollider`）同步跟随姿势。未创建渲染器时可调用 `Built.UpdateSkinBounds()` 刷新拾取包围盒；`Built.AppendDrawItems` 与 `Built.WorldBounds` 通过 `render3d.SkinnedBounds` 返回姿势包围盒。
+- **限制**：单个 `skin` 块支持 1 到 128 个（`sceneformat.MaxSkinJoints` / `render3d.MaxSkinJoints`）不重复关节 ID，每顶点最多 4 个影响关节；不能与 `model`、`gridMap`、`terrain` 组合，也不能挂在 CSG 组合器的 CSG 子节点上；关节不能是蒙皮对象自身或其后代，且每个关节的静止变换矩阵必须可逆。
 
 ### 场景贴花
 

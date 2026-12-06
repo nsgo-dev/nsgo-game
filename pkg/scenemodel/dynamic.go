@@ -1291,7 +1291,7 @@ func (r *Renderer) worldBounds() (math3d.AABB, bool) {
 			if n == nil || !n.EffectiveVisible() || !n.EffectiveEnabled() {
 				continue
 			}
-			world := n.WorldMatrix()
+			world := drawableWorldMatrix(pr.drawable)
 			b := partBounds(pr)
 			if b.Empty() {
 				continue

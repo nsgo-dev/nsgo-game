@@ -150,6 +150,16 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 					writeInt(h, d.Slices)
 				}
 			}
+			// Skinning retessellates skinned primitives and bakes rest geometry; only objects that set skin hash it, so every other scene keeps its digest.
+			if s := o.Skin; s != nil {
+				writeTag(h, "skin")
+				writeInt(h, len(s.Joints))
+				for _, jid := range s.Joints {
+					writeString(h, jid)
+				}
+				writeFloat32(h, s.Radius)
+				writeInt(h, s.Subdivisions)
+			}
 		}
 		if o.Light != nil {
 			l := o.Light

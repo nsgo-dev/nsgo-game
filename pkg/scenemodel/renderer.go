@@ -1037,7 +1037,8 @@ func (r *Renderer) prepareDecals() error {
 			if node == nil {
 				continue
 			}
-			key := decalReceiverKey{node: node, part: pr.part, world: node.WorldMatrix(), layer: node.Layer, active: node.EffectiveVisible() && node.EffectiveEnabled()}
+			world := drawableWorldMatrix(pr.drawable)
+			key := decalReceiverKey{node: node, part: pr.part, world: world, layer: node.Layer, active: node.EffectiveVisible() && node.EffectiveEnabled()}
 			if n == len(r.decalRecvKeys) {
 				r.decalRecvKeys = append(r.decalRecvKeys, key)
 				changed = true
@@ -2102,10 +2103,10 @@ func (r *Renderer) ClearColor(fallback core.Color) core.Color {
 	return fallback
 }
 
-// drawUniform returns the per-draw uniform of part p of drawable d at its node's current world transform.
+// drawUniform returns the per-draw uniform of part p of drawable d at its node's current world transform (or identity for a WorldSpace skin whose vertices are deformed directly in world space).
 func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRDrawUniform {
 	m := &p.Material
-	u := render3d.NewPBRDrawUniform(d.Node.WorldMatrix(), render3d.PBRMaterial{
+	u := render3d.NewPBRDrawUniform(drawableWorldMatrix(d), render3d.PBRMaterial{
 		BaseColor: m.BaseColor.XYZ(),
 		Metallic:  m.Metallic,
 		Roughness: m.Roughness,
@@ -2607,10 +2608,10 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 					}
 				}
 			}
-			world := d.Node.WorldMatrix()
+			world := drawableWorldMatrix(d)
 			pipeline := partPipeline(p)
 			// A negative scale on an odd number of axes reverses every triangle's winding on screen, so the part is drawn with clockwise front faces (#3202).
-			if world.Mat3().Det() < 0 {
+			if partMirrored(pr, world) {
 				pipeline |= mirroredPipeline
 				mirrored = true
 			}
@@ -2685,7 +2686,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			return nil
 		}
 		d, p, pd := pr.drawable, pr.part, &pr.draw
-		world := d.Node.WorldMatrix()
+		world := drawableWorldMatrix(d)
 		u := drawUniform(d, p, rd.Layer, rd.Fade)
 		drawEncoded := encodeDrawUniform(&u, &p.Material, r.drawScratch[:])
 		if writeGPU {

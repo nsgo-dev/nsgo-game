@@ -11,9 +11,10 @@ import (
 
 // Tessellation of the round primitives: segments around the Y axis and rings from pole to pole.
 const (
-	roundSegments = 32
-	sphereRings   = 16
-	capsuleRings  = 8 // rings in each hemisphere of a capsule
+	roundSegments           = 32
+	sphereRings             = 16
+	capsuleRings            = 8 // rings in each hemisphere of a capsule
+	defaultSkinSubdivisions = 16
 )
 
 // PrimitiveMesh returns the geometry of the built-in primitive name, one of sceneformat.MeshPrimitives, in the object's space: indexed triangles wound counter-clockwise from outside, with unit normals and UVs from 0 to 1. Every call returns new slices.
@@ -33,6 +34,31 @@ func PrimitiveMesh(name string) (render3d.Mesh, error) {
 		return capsuleMesh(), nil
 	}
 	return render3d.Mesh{}, fmt.Errorf("scenemodel: %q is not a built-in primitive (want one of %v)", name, sceneformat.MeshPrimitives())
+}
+
+// skinnedPrimitiveMesh returns the geometry of a skinned built-in primitive, adding axial rings along Y so capsules, cylinders and explicitly subdivided boxes can bend smoothly. When subdivisions is 0, capsules and cylinders get defaultSkinSubdivisions extra rings while other primitives keep their default tessellation.
+func skinnedPrimitiveMesh(name string, subdivisions int) (render3d.Mesh, error) {
+	switch name {
+	case sceneformat.MeshCapsule:
+		extra := subdivisions
+		if extra <= 0 {
+			extra = defaultSkinSubdivisions
+		}
+		return capsuleMeshWithRings(extra), nil
+	case sceneformat.MeshCylinder:
+		extra := subdivisions
+		if extra <= 0 {
+			extra = defaultSkinSubdivisions
+		}
+		return cylinderMeshWithRings(extra), nil
+	case sceneformat.MeshBox:
+		if subdivisions > 0 {
+			return boxMeshWithRings(subdivisions), nil
+		}
+		return boxMesh(), nil
+	default:
+		return PrimitiveMesh(name)
+	}
 }
 
 // meshBuilder appends vertices and triangles to a render3d.Mesh.
@@ -55,7 +81,13 @@ func (b *meshBuilder) quad(a, bb, c, d uint32) {
 
 // boxMesh returns a 1 by 1 by 1 cube with its own four vertices on each face, so each face is flat-shaded and holds the whole texture.
 func boxMesh() render3d.Mesh {
+	return boxMeshWithRings(0)
+}
+
+// boxMeshWithRings returns a 1 by 1 by 1 cube whose four vertical faces are sliced horizontally by extraRings interior rings along Y.
+func boxMeshWithRings(extraRings int) render3d.Mesh {
 	var b meshBuilder
+	spans := extraRings + 1
 	// Each face: its outward normal and the two axes its UVs run along (u to the right, v down as seen from outside).
 	faces := [6]struct{ n, u, v math3d.Vec3 }{
 		{math3d.Vec3{X: 1}, math3d.Vec3{Z: -1}, math3d.Vec3{Y: -1}},
@@ -71,9 +103,25 @@ func boxMesh() render3d.Mesh {
 			p := center.Add(f.u.Scale(su * 0.5)).Add(f.v.Scale(sv * 0.5))
 			return b.vertex(p, f.n, math3d.Vec2{X: (su + 1) / 2, Y: (sv + 1) / 2})
 		}
-		// Top-left, bottom-left, bottom-right, top-right as seen from outside: counter-clockwise.
-		tl, bl, br, tr := corner(-1, -1), corner(-1, 1), corner(1, 1), corner(1, -1)
-		b.quad(tl, bl, br, tr)
+		if spans <= 1 || f.v.Y == 0 {
+			// Top-left, bottom-left, bottom-right, top-right as seen from outside: counter-clockwise.
+			tl, bl, br, tr := corner(-1, -1), corner(-1, 1), corner(1, 1), corner(1, -1)
+			b.quad(tl, bl, br, tr)
+			continue
+		}
+		start := uint32(len(b.m.Positions))
+		for r := 0; r <= spans; r++ {
+			sv := -1 + 2*float32(r)/float32(spans)
+			corner(-1, sv)
+			corner(1, sv)
+		}
+		for r := 0; r < spans; r++ {
+			tl := start + uint32(r*2)
+			tr := tl + 1
+			bl := tl + 2
+			br := tl + 3
+			b.quad(tl, bl, br, tr)
+		}
 	}
 	return b.m
 }
@@ -109,22 +157,32 @@ func sphereMesh() render3d.Mesh {
 
 // capsuleMesh returns a capsule of radius 0.5 and total height 2: a cylinder 1 tall between two hemispheres. V runs from the top pole (0) to the bottom pole (1) in proportion to the distance along the surface's profile.
 func capsuleMesh() render3d.Mesh {
+	return capsuleMeshWithRings(0)
+}
+
+// capsuleMeshWithRings returns capsuleMesh with extraRings interior rings inserted along the cylindrical body between the two hemispheres.
+func capsuleMeshWithRings(extraRings int) render3d.Mesh {
 	var b meshBuilder
 	const (
 		radius = 0.5
 		half   = 0.5 // half the height of the cylinder between the hemispheres
 	)
+	spans := extraRings + 1
 	arc := math.Pi / 2 * radius
 	total := 2*arc + 2*half
-	rows := 2*capsuleRings + 1
+	rows := 2*capsuleRings + spans
 	latLong(&b, rows, func(r int) (y, rad, ny, nr, v float32) {
-		// Rows 0..capsuleRings are the top hemisphere, capsuleRings+1..rows the bottom one, so the cylinder is the band between rows capsuleRings and capsuleRings+1.
+		// Rows 0..capsuleRings are the top hemisphere, capsuleRings+1..capsuleRings+spans-1 are the extra rings on the cylinder body, and capsuleRings+spans..rows are the bottom hemisphere.
 		if r <= capsuleRings {
 			phi := math.Pi / 2 * float64(r) / capsuleRings
 			s, c := math.Sin(phi), math.Cos(phi)
 			return float32(half + radius*c), float32(radius * s), float32(c), float32(s), float32(arc * float64(r) / capsuleRings / total)
 		}
-		k := r - capsuleRings - 1
+		if r < capsuleRings+spans {
+			t := float64(r-capsuleRings) / float64(spans)
+			return float32(half * (1 - 2*t)), radius, 0, 1, float32((arc + 2*half*t) / total)
+		}
+		k := r - capsuleRings - spans
 		phi := math.Pi/2 + math.Pi/2*float64(k)/capsuleRings
 		s, c := math.Sin(phi), math.Cos(phi)
 		return float32(-half + radius*c), float32(radius * s), float32(c), float32(s), float32((arc + 2*half + arc*float64(k)/capsuleRings) / total)
@@ -171,13 +229,17 @@ func latLong(b *meshBuilder, rows int, row func(r int) (y, rad, ny, nr, v float3
 
 // cylinderMesh returns a cylinder of radius 0.5 and height 1 with flat caps. The side's U runs around it and V from top (0) to bottom (1); each cap maps the unit square onto its disc.
 func cylinderMesh() render3d.Mesh {
+	return cylinderMeshWithRings(0)
+}
+
+// cylinderMeshWithRings returns cylinderMesh with extraRings interior rings inserted along its cylindrical wall.
+func cylinderMeshWithRings(extraRings int) render3d.Mesh {
 	var b meshBuilder
 	const radius, half = 0.5, 0.5
-	latLong(&b, 1, func(r int) (y, rad, ny, nr, v float32) {
-		if r == 0 {
-			return half, radius, 0, 1, 0
-		}
-		return -half, radius, 0, 1, 1
+	spans := extraRings + 1
+	latLong(&b, spans, func(r int) (y, rad, ny, nr, v float32) {
+		t := float64(r) / float64(spans)
+		return float32(half * (1 - 2*t)), radius, 0, 1, float32(t)
 	})
 	for _, top := range []bool{true, false} {
 		y, ny := float32(half), float32(1)

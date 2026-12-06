@@ -3663,6 +3663,14 @@
             }
           ]
         },
+        "skin": {
+          "description": "Skin optionally skins this object's built-in Mesh or CSG root geometry to scene joint objects with automatic envelope weights computed by package scenemodel. Cannot be combined with Model, GridMap or Terrain. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SkinDoc"
+            }
+          ]
+        },
         "sound": {
           "description": "Sound optionally attaches a looping or one-shot sound emitter to this object.",
           "allOf": [
@@ -4371,6 +4379,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/CSGDoc"
+            }
+          ]
+        },
+        "skin": {
+          "description": "Skin replaces the object's automatic envelope skinning binding. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SkinDoc"
             }
           ]
         },
@@ -5446,6 +5462,37 @@
           "default": true
         }
       },
+      "additionalProperties": false
+    },
+    "SkinDoc": {
+      "description": "SkinDoc binds a built-in 3D primitive (ObjectDoc.Mesh) or CSG root (ObjectDoc.CSG) to a list of scene joint objects using automatic envelope weights computed by package scenemodel (ObjectDoc.Skin). Version 4.",
+      "type": "object",
+      "properties": {
+        "joints": {
+          "description": "Joints lists the scene object IDs of the skeleton's joints in chain order (1 to MaxSkinJoints unique IDs). Each joint defines a bone segment from its rest world position to the next listed joint that is its descendant in the scene tree, or a point when none is. A joint may not be the skinned object itself or one of its descendants.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "string"
+          }
+        },
+        "radius": {
+          "description": "Radius is the optional envelope falloff radius in meters; 0 picks one automatically from the mesh's rest bounds. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "subdivisions": {
+          "description": "Subdivisions is the optional number of extra axial rings inserted along a skinned built-in primitive's Y axis so it can bend smoothly; 0 uses a built-in default on capsules and cylinders. Must be in [0, MaxSkinSubdivisions].",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 256
+        }
+      },
+      "required": [
+        "joints"
+      ],
       "additionalProperties": false
     },
     "SkyDoc": {

@@ -461,3 +461,32 @@ components:
 ### Input-driven movement
 
 Runtime Go code that does not use `BuiltScene.Step` can also call `StepEightDirection` directly with `EightDirectionState` and `EightDirectionConfig` to apply the same fixed-step 4- or 8-direction quantization, acceleration, and deceleration.
+
+## Automatic envelope skinning in scene files
+
+Version 4 YAML scenes support an optional `skin` block on 3D objects that declare `mesh` or a root `csg` primitive/combiner:
+
+```yaml
+- id: hip
+  "y": 1
+  children:
+    - id: knee
+      "y": -0.38
+      children:
+        - id: ankle
+          "y": -0.38
+- id: leg
+  "y": 0.62
+  scaleX: 0.08
+  scaleY: 0.4
+  scaleZ: 0.08
+  mesh: capsule
+  skin:
+    joints: [hip, knee, ankle]
+    radius: 0.12
+    subdivisions: 16
+```
+
+- **Fields**: `joints` lists 1 to 128 (`sceneformat.MaxSkinJoints`) unique scene object IDs in chain order; optional `radius` sets the envelope falloff distance in meters (`0` chooses a radius automatically from the mesh's rest bounds); optional `subdivisions` inserts 0 to 256 (`sceneformat.MaxSkinSubdivisions`) extra rings along a skinned built-in primitive's Y axis (`0` defaults to 16 extra rings on `capsule` and `cylinder`).
+- **Validation and instancing**: `sceneformat.Parse` / `Validate` and `go tool game check` require scene version 4+, forbid combining `skin` with `model`, `gridMap`, `terrain` or a CSG child inside a combiner, reject empty, duplicate, unknown, self, or descendant joint IDs, and reject negative or non-finite parameters with located `*sceneformat.FieldError` paths. When a scene containing a skinned rig is instanced via `scene:`, `sceneformat.Resolve` automatically prefixes joint IDs belonging to that instance.
+- **Runtime deformation**: `scenemodel.Build` bakes the skinned object's rest transform into world space, computes deterministic bone-segment envelope weights and inverse bind matrices into `Built.Skins`, and `scenemodel.Renderer` deforms the mesh, shadows, culling bounds and picking bounds on every `Prepare` / `PrepareScene` — see [`scenemodel`](scenemodel.md#automatic-envelope-skinning).

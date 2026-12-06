@@ -56,6 +56,7 @@ layers:
 | `skipOcclusion` | Version 4. When `true`, exempts the object from CPU software occlusion culling. |
 | `extraCullMargin` | Version 4. Expands the world-space AABB by this distance for frustum and occlusion culling (for example, displaced or animated bounds). |
 | `deform` | Version 4. An ordered list of twist, bend and taper deforms `Build` applies to the object's built mesh in object space, after CSG evaluation or glTF morph weights and before upload, modelled on Blender's Simple Deform. Each entry has `kind` (`twist`, `bend` or `taper`), `axis` (`x`, `y` by default, or `z`), `angle` in degrees (twist, bend: the total turn across the deformed range; a twist turns counter-clockwise about +axis, a bend curves +axis towards +X, or towards +Y for axis `x`, keeping its length), `factor` (taper: the cross-section at the high end is scaled by `1 + factor`, at least -1, so -1 tapers to a point), `limits: [lo, hi]` (the fraction of the bounds along the axis the deform covers, default `[0, 1]`: below it the mesh is unchanged, above it the mesh follows rigidly) and `slices` (the bands the mesh is cut into along the axis first so low-poly shapes bend smoothly: 0 means 16, 1 adds no cuts, at most 256). Each deform measures the bounds of the previous one's result. Allowed only on an object that draws `mesh`, a CSG root (`csg` on an object that is not an operand of a CSG combiner) or `model` with `modelMesh`; `gridMap`, `terrain`, `modelNode`, a whole model and CSG operands are refused. The deformed part gets its own mesh and `MeshID`, every LOD level and the `{ mode: model }` occluder are deformed too, and the node's `LocalBounds`, pick colliders and CSG collision come from the deformed mesh. With `array`, each copy is deformed in its own local space, so every copy bends the same way rather than the array bending as one shape. |
+| `skin` | Version 4, with `mesh` or a root `csg` primitive/combiner (not a CSG child inside a combiner, not with `model`, `gridMap` or `terrain`). Binds the object's geometry to scene joint objects with automatic envelope weights: `joints` (1 to 128 unique scene object IDs in chain order, excluding the skinned object and its descendants), optional `radius` in meters (0 picks one from the rest bounds), and optional `subdivisions` (0 to 256 extra rings inserted along a skinned primitive's Y axis; 0 defaults to 16 on `capsule` and `cylinder`). |
 
 A row of nine boxes one meter apart, and a ring of twelve spheres turned 30° each about a point 4 meters behind the first:
 
@@ -176,6 +177,36 @@ Every pass the renderer draws in must have attachments with `RendererOptions.Sam
 `SetGPUTimer(timer)` attaches a [`*render3d.GPUTimer`](render3d.md#render-stats-gpu-timing-and-gpu-budgets) to the renderer: `PrepareScene` / `Prepare` advance the timer and populate `RenderStats.GPUMs` and `RenderStats.Passes` from the most recently completed GPU frame, `RecordShadows` labels shadow passes as `"shadows"`, and `RecordScene(frame, desc)` records shadows followed by `"sky"`, `"opaque"`, and `"transparent"` passes (or a single combined main pass when no timer is attached). Call `DrawOpaque` and `DrawTransparent` directly when managing custom render pass boundaries.
 
 `Renderer` also honors per-object shadow modes (`castShadow`), render layers (`layers`, filtered in the main pass with `SetLayerMask` and in lighting/shadows via `light.lightMask` and `light.shadowMask`), and `visibilityRange` (culling and Bayer screen-door dithering). Each `Prepare` / `PrepareScene` call diffs per-object on-screen visibility through an internal `render3d.VisibilityTracker`, queryable with `Visible(objectID)`, `EnteredObjects()`, `ExitedObjects()`, `DispatchVisibility(onEnter, onExit)` (re-entrancy safe, zero steady-state allocations), and `ResetVisibility()`.
+
+### Automatic envelope skinning
+
+A built-in primitive (`mesh`) or root CSG object (`csg`) in a version 4 scene can bind its vertices to scene joint objects with `skin`:
+
+```yaml
+- id: hip
+  "y": 1
+  children:
+    - id: knee
+      "y": -0.38
+      children:
+        - id: ankle
+          "y": -0.38
+- id: leg
+  "y": 0.62
+  scaleX: 0.08
+  scaleY: 0.4
+  scaleZ: 0.08
+  mesh: capsule
+  skin:
+    joints: [hip, knee, ankle]
+    radius: 0.12
+    subdivisions: 16
+```
+
+- **Subdivision and rest baking**: `Build` inserts `subdivisions` extra axial rings along Y on skinned `capsule` and `cylinder` primitives (defaulting to 16 when `0`, up to `sceneformat.MaxSkinSubdivisions` = 256) so limbs bend smoothly, and subdivides `box` primitives when `subdivisions > 0`. Any `subdivide` or `deform` on the object runs before skinning. The skinned object's own rest world transform is baked into world-space positions and unit normals at `Build` time (matching glTF skinning semantics), so moving the skinned object's own node afterwards does not move its vertices — only its joints do.
+- **Weight model**: each listed joint defines a bone segment from its rest world position to the next listed joint that is its descendant in the scene tree, or a point bone when none is. For every vertex, `Build` computes the distance to each bone segment, applies a smooth cubic Hermite falloff `(1-t)^2*(1+2t)` inside `radius` (`0` picks `max(0.15*diagonal, 0.6*medianAxis)` from the rest bounds), falls back to inverse-square distance `1/(d^2+eps)` when no bone gives a positive in-radius weight, keeps the top 4 weights with ties broken by ascending `joints` order, and normalizes with `render3d.NormalizeSkinWeights`. Inverse bind matrices are the inverses of each joint's rest world matrix. The built skin shares `Part.Skin` (`*PartSkin`) and `Drawable.Skin` (`*Skin` with `WorldSpace: true`) with glTF skinning and is also listed in `Built.Skins` (`Object`, `Node`, `Drawable`, `Joints`, `InverseBind`, `Radius`, `PartSkinnedMesh(i)`).
+- **Deformation, shadows, fog volumes and bounds**: `Renderer` reuses the same CPU skinning path as glTF skins (`Prepare` / `PrepareScene`), evaluating `joint.WorldMatrix * inverseBind` (exact identity at rest pose for pixel-identical rest output) with `render3d.SkinVertex` into each skinned part's private GPU vertex buffer whenever joints move. Because deformed meshes draw through the renderer's standard lit, shadow and fog-volume pipelines with an identity model matrix, poses set directly on joint nodes or through `cutscene.NewTimelinePlayer` + `Seek` (such as `ik` and `animation` tracks) apply in that same frame, cast shadows matching the bent shape, draw inside local fog volumes, and keep frustum/occlusion culling, shadow fitting, and `scene3d` picking bounds (`Node.WorldBounds` and `*scene3d.MeshCollider`) synchronized with the pose. Call `Built.UpdateSkinBounds()` to refresh picking bounds without a renderer; `Built.AppendDrawItems` and `Built.WorldBounds` report posed bounds via `render3d.SkinnedBounds`.
+- **Limits**: 1 to 128 (`sceneformat.MaxSkinJoints` / `render3d.MaxSkinJoints`) unique joints per `skin`, up to 4 influences per vertex; cannot be combined with `model`, `gridMap`, `terrain` or a CSG child inside a combiner; joints cannot be the skinned object or its descendants and must have invertible rest transforms.
 
 ### Scene decals
 

@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
+name: Skinned Leg
+layers:
+  - name: main
+    objects:
+      - id: hip
+        "y": 1
+        children:
+          - id: knee
+            "y": -0.38
+            children:
+              - id: ankle
+                "y": -0.38
+      - id: leg
+        "y": 0.62
+        scaleX: 0.08
+        scaleY: 0.4
+        scaleZ: 0.08
+        mesh: capsule
+        skin:
+          joints: [hip, knee, ankle]
+          radius: 0.12
+          subdivisions: 16

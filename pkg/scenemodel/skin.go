@@ -9,18 +9,35 @@ import (
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
 )
 
-// Skin is the skeleton that deforms a skinned Drawable: the nodes Build made for a glTF skin's joints and their inverse bind matrices. Posing a skinned model means setting Local on its joint nodes, directly or with ApplyPose; Renderer reads the joints' world transforms every frame.
+// Skin is the skeleton that deforms a skinned Drawable: either the nodes Build made for a glTF skin's joints, or scene joint objects bound to a built-in primitive or CSG root through ObjectDoc.Skin (#3258). Posing a skinned object means setting Local on its joint nodes (directly, with ApplyPose for glTF skins, or through cutscene animation/ik tracks); Renderer reads the joints' world transforms every frame.
 type Skin struct {
-	// Name is the glTF skin's name.
+	// Name is the glTF skin's name, or the skinned object's ID for a scene envelope skin.
 	Name string
 	// Joints are the joint nodes in the skin's joint order, which PartSkin.Joints index.
 	Joints []*scene3d.Node
-	// JointNodes are the glTF node indices of Joints, in the same order: the indices an anim3d.Pose from anim3d.Player.Pose or a rig from anim3d.NewRig uses.
+	// JointNodes are the glTF node indices of Joints, in the same order: the indices an anim3d.Pose from anim3d.Player.Pose or a rig from anim3d.NewRig uses. Empty for scene envelope skins.
 	JointNodes []int
-	// InverseBind holds each joint's inverse bind matrix, the identity when the model gives none.
+	// InverseBind holds each joint's inverse bind matrix, the identity when a glTF model gives none.
 	InverseBind []math3d.Mat4
+	// Object is the ID of the skinned scene object when built from ObjectDoc.Skin, or empty for a glTF skin.
+	Object string
+	// Node is the skinned scene object's node when built from ObjectDoc.Skin, or nil for a glTF skin.
+	Node *scene3d.Node
+	// Drawable is the skinned drawable when built from ObjectDoc.Skin, or nil when shared across glTF drawables.
+	Drawable *Drawable
+	// Doc is a copy of the ObjectDoc.Skin block when built from ObjectDoc.Skin, or nil for a glTF skin.
+	Doc *sceneformat.SkinDoc
+	// Radius is the effective envelope falloff radius in meters for a scene envelope skin, or 0 for a glTF skin.
+	Radius float32
+	// WorldSpace reports that each skinned part's Mesh holds rest-pose vertices baked in world space and deforms directly in world space (model matrix = identity), rather than in Drawable.Node's local space. True for ObjectDoc.Skin.
+	WorldSpace bool
+
+	// restWorld holds each joint's exact rest world matrix for WorldSpace skins so rest pose evaluates to exact identity without floating-point inverse drift.
+	restWorld  []math3d.Mat4
+	bindBounds []math3d.AABB
 }
 
 // PartSkin holds the joint influences of each vertex of a skinned Part's Mesh, one entry per position.
@@ -43,19 +60,42 @@ func (s *Skin) ApplyPose(pose anim3d.Pose) {
 	}
 }
 
-// JointMatrices appends to dst[:0] each joint's skinning matrix in the space of node at: inverse(at's world) * joint world * inverse bind. They move a skinned vertex from the mesh's bind space to where it draws in at's space, so a mesh drawn at at with these matrices lands where glTF places it, by its joints alone. A nil at, or one whose world matrix has no inverse, gives world-space matrices.
+// JointMatrices appends to dst[:0] each joint's skinning matrix in the space of node at: inverse(at's world) * joint world * inverse bind. They move a skinned vertex from the mesh's bind space to where it draws in at's space, so a mesh drawn at at with these matrices lands where glTF places it, by its joints alone. For a WorldSpace skin (ObjectDoc.Skin), at is ignored and world-space matrices are returned directly, with exact identity when a joint equals its rest world matrix so rest pose introduces no inverse drift. A nil at, or one whose world matrix has no inverse, also gives world-space matrices.
 func (s *Skin) JointMatrices(dst []math3d.Mat4, at *scene3d.Node) []math3d.Mat4 {
 	dst = dst[:0]
 	if s == nil {
 		return dst
 	}
-	inv := math3d.Mat4Identity()
+	ident := math3d.Mat4Identity()
+	if s.WorldSpace {
+		for i, j := range s.Joints {
+			if j == nil {
+				dst = append(dst, ident)
+				continue
+			}
+			w := j.WorldMatrix()
+			if i < len(s.restWorld) && w == s.restWorld[i] {
+				dst = append(dst, ident)
+				continue
+			}
+			if i < len(s.InverseBind) {
+				w = w.Mul(s.InverseBind[i])
+			}
+			dst = append(dst, w)
+		}
+		return dst
+	}
+	inv := ident
 	if at != nil {
 		if m, ok := at.WorldMatrix().Inverse(); ok {
 			inv = m
 		}
 	}
 	for i, j := range s.Joints {
+		if j == nil {
+			dst = append(dst, ident)
+			continue
+		}
 		m := j.WorldMatrix()
 		if i < len(s.InverseBind) {
 			m = m.Mul(s.InverseBind[i])
@@ -63,6 +103,186 @@ func (s *Skin) JointMatrices(dst []math3d.Mat4, at *scene3d.Node) []math3d.Mat4 
 		dst = append(dst, inv.Mul(m))
 	}
 	return dst
+}
+
+// PartSkinnedMesh returns a render3d.SkinnedMesh view of partIndex of s.Drawable (sharing its underlying slices) so tools can inspect automatic weights or pass the rest mesh to package render3d. Returns a zero SkinnedMesh when s has no Drawable or partIndex is out of range.
+func (s *Skin) PartSkinnedMesh(partIndex int) render3d.SkinnedMesh {
+	if s == nil || s.Drawable == nil || partIndex < 0 || partIndex >= len(s.Drawable.Parts) {
+		return render3d.SkinnedMesh{}
+	}
+	p := &s.Drawable.Parts[partIndex]
+	sm := render3d.SkinnedMesh{
+		Positions:  p.Mesh.Positions,
+		Normals:    p.Mesh.Normals,
+		UVs:        p.Mesh.UVs,
+		Indices:    p.Mesh.Indices,
+		JointCount: len(s.Joints),
+	}
+	if p.Skin != nil {
+		sm.Joints = p.Skin.Joints
+		sm.Weights = p.Skin.Weights
+	}
+	return sm
+}
+
+// PartWorldBounds returns the conservative world-space AABB of part partIndex under jointMatrices via render3d.SkinnedBounds. When jointMatrices is nil, s's current world-space JointMatrices are evaluated first.
+func (s *Skin) PartWorldBounds(partIndex int, jointMatrices []math3d.Mat4) math3d.AABB {
+	if s == nil {
+		return math3d.AABBEmpty()
+	}
+	var bind math3d.AABB
+	switch {
+	case partIndex >= 0 && partIndex < len(s.bindBounds):
+		bind = s.bindBounds[partIndex]
+	case s.Drawable != nil && partIndex >= 0 && partIndex < len(s.Drawable.Parts):
+		bind = s.Drawable.Parts[partIndex].Mesh.Bounds()
+	default:
+		return math3d.AABBEmpty()
+	}
+	if jointMatrices == nil {
+		var matBuf [render3d.MaxSkinJoints]math3d.Mat4
+		jointMatrices = s.JointMatrices(matBuf[:0], nil)
+	}
+	return render3d.SkinnedBounds(bind, jointMatrices)
+}
+
+// WorldBounds returns the conservative world-space AABB enclosing every part of s under jointMatrices via render3d.SkinnedBounds. When jointMatrices is nil, s's current world-space JointMatrices are evaluated first.
+func (s *Skin) WorldBounds(jointMatrices []math3d.Mat4) math3d.AABB {
+	if s == nil {
+		return math3d.AABBEmpty()
+	}
+	n := len(s.bindBounds)
+	if n == 0 && s.Drawable != nil {
+		n = len(s.Drawable.Parts)
+	}
+	if n == 0 {
+		return math3d.AABBEmpty()
+	}
+	if jointMatrices == nil {
+		var matBuf [render3d.MaxSkinJoints]math3d.Mat4
+		jointMatrices = s.JointMatrices(matBuf[:0], nil)
+	}
+	out := math3d.AABBEmpty()
+	for i := range n {
+		out = out.Union(s.PartWorldBounds(i, jointMatrices))
+	}
+	return out
+}
+
+// SyncNodeBounds updates s.Node's LocalBounds (and any attached *scene3d.MeshCollider) to enclose the current posed mesh, so scene3d picking and BVH raycasts follow the deformed pose. When jointMatrices is nil, s's current JointMatrices are evaluated first.
+func (s *Skin) SyncNodeBounds(jointMatrices []math3d.Mat4) {
+	if s == nil || s.Node == nil || s.Drawable == nil || len(s.Drawable.Parts) == 0 {
+		return
+	}
+	if jointMatrices == nil {
+		var matBuf [render3d.MaxSkinJoints]math3d.Mat4
+		jointMatrices = s.JointMatrices(matBuf[:0], nil)
+	}
+	invW, ok := s.Node.WorldMatrix().Inverse()
+	if !ok {
+		return
+	}
+	if mc, hasMeshCol := s.Node.Collider.(*scene3d.MeshCollider); hasMeshCol {
+		worldBounds := s.updateMeshCollider(mc, invW, jointMatrices, nil)
+		if !worldBounds.Empty() {
+			s.Node.SetLocalBounds(worldBounds.Transform(invW))
+		}
+		return
+	}
+	worldBounds := s.WorldBounds(jointMatrices)
+	if !worldBounds.Empty() {
+		s.Node.SetLocalBounds(worldBounds.Transform(invW))
+	}
+}
+
+// syncNodeBoundsWithDeformed updates s.Node's LocalBounds from an already-computed deformed world AABB (and refreshes any attached *scene3d.MeshCollider from deformedParts without re-evaluating SkinVertex).
+func (s *Skin) syncNodeBoundsWithDeformed(deformedWorldBounds math3d.AABB, deformedParts [][]math3d.Vec3) {
+	if s == nil || s.Node == nil || deformedWorldBounds.Empty() {
+		return
+	}
+	invW, ok := s.Node.WorldMatrix().Inverse()
+	if !ok {
+		return
+	}
+	if mc, hasMeshCol := s.Node.Collider.(*scene3d.MeshCollider); hasMeshCol {
+		s.updateMeshCollider(mc, invW, nil, deformedParts)
+	}
+	s.Node.SetLocalBounds(deformedWorldBounds.Transform(invW))
+}
+
+func (s *Skin) updateMeshCollider(mc *scene3d.MeshCollider, invW math3d.Mat4, jointMatrices []math3d.Mat4, deformedParts [][]math3d.Vec3) math3d.AABB {
+	if s.Drawable == nil {
+		return math3d.AABBEmpty()
+	}
+	parts := s.Drawable.Parts
+	totalVerts := 0
+	for i := range parts {
+		m := &parts[i].Mesh
+		if len(m.Indices) > 0 {
+			totalVerts += len(m.Indices) - len(m.Indices)%3
+		} else {
+			totalVerts += len(m.Positions) - len(m.Positions)%3
+		}
+	}
+	if cap(mc.Triangles) < totalVerts {
+		mc.Triangles = make([]math3d.Vec3, 0, totalVerts)
+	} else {
+		mc.Triangles = mc.Triangles[:0]
+	}
+	allIdent := len(deformedParts) == 0 && allIdentityMatrices(jointMatrices)
+	worldBounds := math3d.AABBEmpty()
+	for pi := range parts {
+		p := &parts[pi]
+		m := &p.Mesh
+		var preDeformed []math3d.Vec3
+		if pi < len(deformedParts) && len(deformedParts[pi]) == len(m.Positions) {
+			preDeformed = deformedParts[pi]
+		}
+		posAt := func(vi uint32) math3d.Vec3 {
+			var pos math3d.Vec3
+			switch {
+			case preDeformed != nil:
+				pos = preDeformed[vi]
+			case !allIdent && p.Skin != nil:
+				pos, _ = render3d.SkinVertex(m.Positions[vi], math3d.Vec3{}, p.Skin.Joints[vi], p.Skin.Weights[vi], jointMatrices)
+			default:
+				pos = m.Positions[vi]
+			}
+			worldBounds = worldBounds.ExpandPoint(pos)
+			return invW.TransformPoint(pos)
+		}
+		if len(m.Indices) > 0 {
+			limit := len(m.Indices) - len(m.Indices)%3
+			for k := range limit {
+				mc.Triangles = append(mc.Triangles, posAt(m.Indices[k]))
+			}
+		} else {
+			limit := len(m.Positions) - len(m.Positions)%3
+			for k := range limit {
+				mc.Triangles = append(mc.Triangles, posAt(uint32(k)))
+			}
+		}
+	}
+	mc.MarkDirty()
+	return worldBounds
+}
+
+// UpdateSkinBounds updates every skinned node's LocalBounds (and any attached *scene3d.MeshCollider) in b.Skins to follow its joints' current pose, so scene3d picking and raycasts reflect joint motion even without calling Renderer.Prepare.
+func (b *Built) UpdateSkinBounds() {
+	if b == nil {
+		return
+	}
+	for _, s := range b.Skins {
+		s.SyncNodeBounds(nil)
+	}
+}
+
+// drawableWorldMatrix returns the model matrix to draw d with: identity for a WorldSpace skin whose vertices are deformed directly in world space, and d.Node.WorldMatrix() otherwise.
+func drawableWorldMatrix(d *Drawable) math3d.Mat4 {
+	if d != nil && d.Skin != nil && d.Skin.WorldSpace {
+		return math3d.Mat4Identity()
+	}
+	return d.Node.WorldMatrix()
 }
 
 // checkPartSkin reports why p cannot be skinned to s: a hand-filled PartSkin or Skin (#3258) that does not give every vertex its influences or holds a nil joint node.
@@ -141,7 +361,7 @@ func (d *Drawable) skinnedBounds(joints []math3d.Mat4, pos, nrm []math3d.Vec3) m
 	return bounds
 }
 
-// skinMesh skins m's positions and normals by joints with linear blend skinning (render3d.SkinVertex, which the GPU skinning shaders match) into pos and nrm, reusing their storage, and returns them with the skinned positions' bounds.
+// skinMesh skins m's positions and normals by joints with linear blend skinning (render3d.SkinVertex, which the GPU skinning shaders match) into pos and nrm, reusing their storage, and returns them with the skinned positions' bounds. When every joint matrix is exact identity, rest positions and normals are copied verbatim to preserve bit-exact rest pose without weight-sum rounding drift.
 func skinMesh(pos, nrm []math3d.Vec3, m *render3d.Mesh, ps *PartSkin, joints []math3d.Mat4) ([]math3d.Vec3, []math3d.Vec3, math3d.AABB) {
 	n := len(m.Positions)
 	pos = resizeVec3(pos, n)
@@ -152,6 +372,16 @@ func skinMesh(pos, nrm []math3d.Vec3, m *render3d.Mesh, ps *PartSkin, joints []m
 		nrm = nrm[:0]
 	}
 	bounds := math3d.AABBEmpty()
+	if allIdentityMatrices(joints) {
+		copy(pos, m.Positions)
+		if hasNormals {
+			copy(nrm, m.Normals)
+		}
+		for _, p := range pos {
+			bounds = bounds.ExpandPoint(p)
+		}
+		return pos, nrm, bounds
+	}
 	for i, p := range m.Positions {
 		var normal math3d.Vec3
 		if hasNormals {
@@ -165,6 +395,16 @@ func skinMesh(pos, nrm []math3d.Vec3, m *render3d.Mesh, ps *PartSkin, joints []m
 		bounds = bounds.ExpandPoint(sp)
 	}
 	return pos, nrm, bounds
+}
+
+func allIdentityMatrices(mats []math3d.Mat4) bool {
+	ident := math3d.Mat4Identity()
+	for i := range mats {
+		if mats[i] != ident {
+			return false
+		}
+	}
+	return true
 }
 
 // cornerSkin returns ps laid out for the vertices expandMeshWithCornerUV2 makes from a mesh drawn by indices: one influence per index. It returns ps unchanged when it is nil or an index is past its vertices, which registerBuilt then reports as a mismatch.

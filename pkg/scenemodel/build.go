@@ -178,7 +178,7 @@ type Drawable struct {
 	ExtraCullMargin float32
 	// SkipOcclusion exempts the drawable from CPU software occlusion culling (#1370).
 	SkipOcclusion bool
-	// Skin is the skeleton that deforms the parts that have a PartSkin, or nil when the drawable is rigid. Several drawables of one model share the *Skin of the glTF skin they name.
+	// Skin is the skeleton that deforms the parts that have a PartSkin, or nil when the drawable is rigid. Several drawables of one glTF model share the *Skin of the glTF skin they name; a scene object declaring ObjectDoc.Skin gets its own WorldSpace *Skin also recorded in Built.Skins.
 	Skin *Skin
 }
 
@@ -188,6 +188,8 @@ type Built struct {
 	sceneformat.Nodes3D
 	// Drawables are the nodes that draw geometry, depth first in document order: an object's node, then the nodes made for its model's nodes or grid map instances, then its child objects.
 	Drawables []*Drawable
+	// Skins holds the scene's automatic envelope skins (from ObjectDoc.Skin) in depth-first document order, mapping each skinned drawable's node to its joint nodes, inverse bind matrices and weighted parts.
+	Skins []*Skin
 	// GridMaps maps each object ID that named ObjectDoc.GridMap to its constructed runtime *world3d.GridMap, for collision queries, raycasting, or custom instancing.
 	GridMaps map[string]*world3d.GridMap
 	// Terrains maps each object ID that named ObjectDoc.Terrain to its built *Terrain (heightmap, TerrainLOD, TerrainMaterial and foliage).
@@ -240,7 +242,7 @@ type Built struct {
 //   - ObjectDoc.GridMap, a 3D grid map loaded through a GridMapResolver and its glTF mesh library through models, instanced with world3d.GridMap.BuildInstances as child nodes of the object's node sharing the tile meshes and materials, with the built *world3d.GridMap recorded in Built.GridMaps.
 //   - ObjectDoc.Particles3D, a 3D particle emitter definition loaded through a Particles3DResolver, recorded as a CPU-simulated *Emitter3D on Built.Emitters3D that follows the object's node.
 //
-// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws with its meshes' default morph weights applied, or the node's weights, with the object's MorphWeights replacing the weights of the targets it names; animations are not used, nor are points and lines. A model's KHR_lights_punctual lights are used only when the object sets ModelLights: each lit glTF node Build makes adds a Light to Built.Lights on that node, with its intensity multiplied by ModelLightIntensity, its cone angles in degrees and shadows off; with ModelNode only that node's subtree adds lights, and with ModelMesh none does. Cameras on glTF nodes are added to Built.Cameras and can be selected by their model-object/node ID. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
+// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A scene object with ObjectDoc.Skin (a built-in primitive or CSG root) is baked in world space at its rest pose, weighted automatically to its named scene joint objects (subdividing capsules and cylinders along Y), and recorded in Built.Skins; moving the skinned object afterwards does not move its vertices, only its joints do. A model draws with its meshes' default morph weights applied, or the node's weights, with the object's MorphWeights replacing the weights of the targets it names; animations are not used, nor are points and lines. A model's KHR_lights_punctual lights are used only when the object sets ModelLights: each lit glTF node Build makes adds a Light to Built.Lights on that node, with its intensity multiplied by ModelLightIntensity, its cone angles in degrees and shadows off; with ModelNode only that node's subtree adds lights, and with ModelMesh none does. Cameras on glTF nodes are added to Built.Cameras and can be selected by their model-object/node ID. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
 //
@@ -268,11 +270,13 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	b.initCSGIndex(doc)
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
+		basePath := []string{"layers", strconv.Itoa(li), "objects"}
 		var objErr error
 		sceneformat.WalkObjects(l.Objects, func(o, parentObj *sceneformat.ObjectDoc) bool {
 			b.built.objectOrder = append(b.built.objectOrder, o.ID)
-			if err := b.object(o, parentObj, nodes.Objects[o.ID]); err != nil {
-				err = locateBuildError(err, objectDocPath([]string{"layers", strconv.Itoa(li), "objects"}, l.Objects, o))
+			path := objectDocPath(basePath, l.Objects, o)
+			if err := b.object(o, parentObj, nodes.Objects[o.ID], l.Name, path); err != nil {
+				err = locateBuildError(err, path)
 				objErr = fmt.Errorf("scenemodel: layer %q object %q: %w", l.Name, o.ID, err)
 				return false
 			}
@@ -297,6 +301,12 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 			}
 			return nil, fmt.Errorf("scenemodel: layer %q: %w", ln.Name, err)
 		}
+	}
+	if err := b.finalizeEnvelopeSkins(); err != nil {
+		for _, moved := range layers {
+			parent.RemoveChild(moved)
+		}
+		return nil, err
 	}
 	b.finalizeCSGColliders()
 	if err := b.finalizeCloths(doc); err != nil {
@@ -381,8 +391,8 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 	var objErr error
 	sceneformat.WalkObjects(wrapper.Layers[0].Objects, func(obj, po *sceneformat.ObjectDoc) bool {
 		b.built.objectOrder = append(b.built.objectOrder, obj.ID)
-		if err := b.object(obj, po, nodes.Objects[obj.ID]); err != nil {
-			path := objectDocPath([]string{"layers", "0", "objects"}, wrapper.Layers[0].Objects, obj)
+		path := objectDocPath([]string{"layers", "0", "objects"}, wrapper.Layers[0].Objects, obj)
+		if err := b.object(obj, po, nodes.Objects[obj.ID], "", path); err != nil {
 			err = locateBuildError(err, path)
 			objErr = fmt.Errorf("scenemodel: object %q: %w", obj.ID, err)
 			return false
@@ -401,6 +411,12 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 			}
 			return nil, fmt.Errorf("scenemodel: object %q: %w", rn.Name, err)
 		}
+	}
+	if err := b.finalizeEnvelopeSkins(); err != nil {
+		for _, moved := range roots {
+			parent.RemoveChild(moved)
+		}
+		return nil, err
 	}
 	b.finalizeCSGColliders()
 	if err := b.finalizeCloths(wrapper); err != nil {
@@ -577,10 +593,12 @@ type builder struct {
 	physicsLayers *sceneformat.PhysicsLayerTable
 	// pendingCloths collects cloth3d objects needing SoftWorlds once parented and CSG colliders are finalized.
 	pendingCloths []pendingCloth
+	// pendingEnvelopeSkins collects objects declaring ObjectDoc.Skin needing world-space rest geometry, inverse bind matrices and automatic envelope weights once parented.
+	pendingEnvelopeSkins []pendingEnvelopeSkin
 }
 
 // object gives the object o, built at node n, its geometry, optional occluder, light and 3D camera.
-func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) error {
+func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, layer string, docPath []string) error {
 	if o.Particles3D != nil {
 		if err := b.particles3D(o, n); err != nil {
 			return err
@@ -653,6 +671,16 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) e
 		d.SkipOcclusion = o.SkipOcclusion
 		if o.Layers != 0 && d.Node != nil {
 			d.Node.Layer = o.Layers
+		}
+	}
+	if o.Skin != nil {
+		for _, d := range b.built.Drawables[startDrawables:] {
+			b.pendingEnvelopeSkins = append(b.pendingEnvelopeSkins, pendingEnvelopeSkin{
+				obj:      o,
+				drawable: d,
+				layer:    layer,
+				docPath:  docPath,
+			})
 		}
 	}
 	b.buildObjectOccluders(o, n, startDrawables)
@@ -730,19 +758,41 @@ func (b *builder) meshOrModel(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		return b.model(o, n)
 	}
 	levels := subdivideLevels(o)
-	mesh, err := b.shape(o.Mesh, levels)
-	if err != nil {
-		return err
+	var (
+		mesh render3d.Mesh
+		err  error
+		mk   meshKey
+		mid  uint32
+	)
+	if o.Skin != nil {
+		mesh, err = skinnedPrimitiveMesh(o.Mesh, o.Skin.Subdivisions)
+		if err != nil {
+			return err
+		}
+		if levels > 0 {
+			if mesh, err = mesh.Subdivide(levels); err != nil {
+				return &objectFieldError{field: "subdivide", err: fmt.Errorf("scenemodel: subdivide %s: %w", o.Mesh, err)}
+			}
+		}
+		mid = b.allocUniqueMeshID()
+	} else {
+		mesh, err = b.shape(o.Mesh, levels)
+		if err != nil {
+			return err
+		}
 	}
 	mat, matID, matKey, err := b.primitiveMaterial(o.Material)
 	if err != nil {
 		return &objectFieldError{field: "material", err: err}
 	}
-	mk := meshKey{primitive: o.Mesh, subdivide: levels, uvFrom: -1, valid: true}
-	if mesh, mk.tangents, err = b.shapeTangents(o.Mesh, levels, mesh, &mat); err != nil {
-		return err
+	if o.Skin == nil {
+		mk = meshKey{primitive: o.Mesh, subdivide: levels, uvFrom: -1, valid: true}
+		if mesh, mk.tangents, err = b.shapeTangents(o.Mesh, levels, mesh, &mat); err != nil {
+			return err
+		}
+		mid = b.meshID(mk)
 	}
-	b.attach(o.ID, n, []Part{{Mesh: mesh, MeshID: b.meshID(mk), Material: mat, MaterialID: matID, meshKey: mk, materialKey: matKey}})
+	b.attach(o.ID, n, []Part{{Mesh: mesh, MeshID: mid, Material: mat, MaterialID: matID, meshKey: mk, materialKey: matKey}})
 	return nil
 }
 
@@ -2155,16 +2205,31 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 	if b == nil {
 		return dst
 	}
+	var skinMatBuf [render3d.MaxSkinJoints]math3d.Mat4
 	for di, d := range b.Drawables {
 		if !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
 			continue
 		}
-		world := d.Node.WorldMatrix()
+		var world math3d.Mat4
+		var jointMats []math3d.Mat4
+		worldSkin := d.Skin != nil && d.Skin.WorldSpace
+		if worldSkin {
+			world = math3d.Mat4Identity()
+			jointMats = d.Skin.JointMatrices(skinMatBuf[:0], nil)
+		} else {
+			world = d.Node.WorldMatrix()
+		}
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
 			tris := uint32(len(p.Mesh.Indices) / 3)
 			if len(p.Mesh.Indices) == 0 {
 				tris = uint32(len(p.Mesh.Positions) / 3)
+			}
+			var worldBounds math3d.AABB
+			if worldSkin {
+				worldBounds = d.Skin.PartWorldBounds(pi, jointMats)
+			} else {
+				worldBounds = p.Mesh.Bounds().Transform(world)
 			}
 			dst = append(dst, render3d.DrawItem{
 				ID:              DrawItemID(di, pi),
@@ -2178,7 +2243,7 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				SkipOcclusion:   d.SkipOcclusion,
 				Visibility:      d.VisibilityRange,
 				Transform:       world,
-				WorldBounds:     p.Mesh.Bounds().Transform(world),
+				WorldBounds:     worldBounds,
 				Triangles:       tris,
 				Vertices:        uint32(len(p.Mesh.Positions)),
 				LODs:            p.lodLevels,

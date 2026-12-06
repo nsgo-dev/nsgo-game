@@ -410,6 +410,16 @@ func (r *sceneResolver) expandObject(o *ObjectDoc, objPath []string, conns *[]Co
 			return true
 		})
 		prefixSmokeDomainRefs(kids, o.ID, instIDs)
+		WalkObjects(kids, func(c, _ *ObjectDoc) bool {
+			if c.Skin != nil {
+				for i, jid := range c.Skin.Joints {
+					if _, ok := instIDs[jid]; ok {
+						c.Skin.Joints[i] = o.ID + "/" + jid
+					}
+				}
+			}
+			return true
+		})
 		_, hasGameObj := instIDs[GameTargetID]
 		for _, c := range cloneConnections(inst.Connections) {
 			c.From = o.ID + "/" + c.From
@@ -596,6 +606,8 @@ func validateOverrides(version int, path []string, where string, ovs map[string]
 				return fieldErr(at(op, "modelLights"), "sceneformat: %s: modelLights needs version 4, not %d", owhere, version)
 			case ov.ModelLightIntensity != nil:
 				return fieldErr(at(op, "modelLightIntensity"), "sceneformat: %s: modelLightIntensity needs version 4, not %d", owhere, version)
+			case ov.Skin != nil:
+				return fieldErr(at(op, "skin"), "sceneformat: %s: skin needs version 4, not %d", owhere, version)
 			}
 		}
 		var probe ObjectDoc
@@ -710,6 +722,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	}
 	if ov.CSG != nil {
 		o.CSG = cloneScene3D(ov.CSG)
+	}
+	if ov.Skin != nil {
+		o.Skin = ov.Skin.Clone()
 	}
 	setPointer(&o.Sound, ov.Sound)
 	setPointer(&o.SoundZone, ov.SoundZone)
@@ -953,6 +968,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.FogVolume = o.FogVolume.Clone()
 	out.SmokeDomain = o.SmokeDomain.Clone()
 	out.CSG = cloneScene3D(o.CSG)
+	out.Skin = o.Skin.Clone()
 	out.Sound = clonePtr(o.Sound)
 	out.SoundZone = clonePtr(o.SoundZone)
 	out.Lightmap = clonePtr(o.Lightmap)
@@ -1033,6 +1049,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.FogVolume = ov.FogVolume.Clone()
 		c.SmokeDomain = ov.SmokeDomain.Clone()
 		c.CSG = cloneScene3D(ov.CSG)
+		c.Skin = ov.Skin.Clone()
 		c.Sound = clonePtr(ov.Sound)
 		c.SoundZone = clonePtr(ov.SoundZone)
 		c.Lightmap = clonePtr(ov.Lightmap)

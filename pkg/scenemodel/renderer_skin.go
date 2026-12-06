@@ -14,9 +14,14 @@ type partSkinState struct {
 	// posed holds the joint matrices pos, nrm and bounds were skinned with; valid reports whether they were.
 	posed []math3d.Mat4
 	valid bool
-	// pos and nrm are the skinned positions and normals in the drawable node's space, and bounds their box.
+	// pos and nrm are the skinned positions and normals in the drawable node's space (or world space when Skin.WorldSpace is true), and bounds their box.
 	pos, nrm []math3d.Vec3
 	bounds   math3d.AABB
+	// mirrored reports that a WorldSpace skin's posed matrices flip triangle handedness.
+	mirrored bool
+	// lastNodeWorld tracks d.Node.WorldMatrix() at the last node-bounds sync for WorldSpace skins.
+	lastNodeWorld  math3d.Mat4
+	nodeWorldValid bool
 	// written is the mesh the skinned vertices were last written to; dirty reports that the pose changed since.
 	written *render3d.GPUMesh
 	dirty   bool
@@ -32,15 +37,18 @@ func newPartSkinState(skinned bool) *partSkinState {
 	return &partSkinState{}
 }
 
-// poseSkinnedPart skins pr's mesh with its drawable's joints when they moved since the last frame, writes the vertices to the part's mesh when writeGPU is set, and returns the skinned bounds in the drawable node's space.
-func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) math3d.AABB {
+// poseSkinnedPart skins pr's mesh with its drawable's joints when they moved since the last frame, writes the vertices to the part's mesh when writeGPU is set, and returns the skinned bounds (in node space, or world space when Skin.WorldSpace is true) and whether the pose changed.
+func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, bool) {
 	s, d, p := pr.skin, pr.drawable, pr.part
 	s.joints = d.Skin.JointMatrices(s.joints, d.Node)
+	changed := false
 	if !s.valid || !slices.Equal(s.joints, s.posed) {
 		s.pos, s.nrm, s.bounds = skinMesh(s.pos, s.nrm, &p.Mesh, p.Skin, s.joints)
 		s.posed = append(s.posed[:0], s.joints...)
+		s.mirrored = d.Skin.WorldSpace && len(s.joints) > 0 && s.joints[0].Mat3().Det() < 0
 		s.valid = true
 		s.dirty = true
+		changed = true
 	}
 	var gm *render3d.GPUMesh
 	if int(pr.meshSlot) < len(r.meshes) && r.meshes[pr.meshSlot] != nil {
@@ -49,35 +57,85 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) math3d.AABB {
 	if writeGPU && gm != nil && (s.dirty || gm != s.written) {
 		m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: p.Mesh.UVs}
 		s.verts = m.AppendVertexData(s.verts[:0])
-		r.dev.WriteBuffer(gm.VertexBuffer(), 0, s.verts)
+		if len(s.verts) > 0 {
+			r.dev.WriteBuffer(gm.VertexBuffer(), 0, s.verts)
+		}
 		s.written = gm
 		s.dirty = false
 	}
-	return s.bounds
+	return s.bounds, changed
 }
 
-// poseSkinnedParts poses every visible skinned part for the frame before anything reads their bounds, so the directional shadow fit, culling and probe sampling all see the pose.
+// poseSkinnedParts poses every visible skinned part for the frame before anything reads their bounds, so the directional shadow fit, culling and probe sampling all see the pose. For WorldSpace skins (ObjectDoc.Skin), it also refreshes the skinned node's LocalBounds and any attached *scene3d.MeshCollider when the pose or node transform changed, so scene3d picking follows the pose.
 func (r *Renderer) poseSkinnedParts(writeGPU bool) {
+	var deformedBuf [][]math3d.Vec3
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
+		var (
+			curDrawable *Drawable
+			curBounds   math3d.AABB
+			curSync     bool
+		)
+		flushWorldSkin := func() {
+			if curDrawable != nil {
+				if curSync {
+					curDrawable.Skin.syncNodeBoundsWithDeformed(curBounds, deformedBuf)
+				}
+				curDrawable = nil
+				deformedBuf = deformedBuf[:0]
+			}
+		}
 		for pi := range he.parts {
 			pr := &he.parts[pi]
 			if pr.skin == nil {
+				flushWorldSkin()
 				continue
 			}
-			n := pr.drawable.Node
+			d := pr.drawable
+			n := d.Node
 			if n == nil || !n.EffectiveVisible() || !n.EffectiveEnabled() {
+				flushWorldSkin()
 				continue
 			}
-			r.poseSkinnedPart(pr, writeGPU)
+			bounds, changed := r.poseSkinnedPart(pr, writeGPU)
+			if !d.Skin.WorldSpace {
+				flushWorldSkin()
+				continue
+			}
+			if d != curDrawable {
+				flushWorldSkin()
+				curDrawable = d
+				curBounds = math3d.AABBEmpty()
+				curSync = false
+			}
+			nw := n.WorldMatrix()
+			if !pr.skin.nodeWorldValid || pr.skin.lastNodeWorld != nw {
+				pr.skin.lastNodeWorld = nw
+				pr.skin.nodeWorldValid = true
+				changed = true
+			}
+			if changed {
+				curSync = true
+			}
+			curBounds = curBounds.Union(bounds)
+			deformedBuf = append(deformedBuf, pr.skin.pos)
 		}
+		flushWorldSkin()
 	}
 }
 
-// partBounds returns pr's mesh bounds in its drawable node's space: the posed bounds for a skinned part, which poseSkinnedParts has posed this frame.
+// partBounds returns pr's mesh bounds in its drawable's draw space (node space, or world space when Skin.WorldSpace is true): the posed bounds for a skinned part, which poseSkinnedParts has posed this frame.
 func partBounds(pr *partRecord) math3d.AABB {
 	if pr.skin != nil && pr.skin.valid {
 		return pr.skin.bounds
 	}
 	return pr.part.Mesh.Bounds()
+}
+
+// partMirrored reports whether pr's triangle winding is inverted on screen.
+func partMirrored(pr *partRecord, world math3d.Mat4) bool {
+	if pr.skin != nil && pr.drawable != nil && pr.drawable.Skin != nil && pr.drawable.Skin.WorldSpace {
+		return pr.skin.mirrored
+	}
+	return world.Mat3().Det() < 0
 }

@@ -25,7 +25,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// CurrentVersion is the newest scene format schema version, the one new documents are written in. Version 2 adds scene instancing (ObjectDoc.Scene and ObjectDoc.Overrides), inheritance (SceneDoc.Inherits, SceneDoc.Overrides and SceneDoc.LayerOverrides) and glTF models (ObjectDoc.Model, ObjectDoc.ModelNode and ObjectDoc.ModelMesh). Version 3 adds parallax and repeating layers (LayerDoc.ParallaxX, LayerDoc.ParallaxY, LayerDoc.RepeatX, LayerDoc.RepeatY, LayerDoc.RepeatWidth and LayerDoc.RepeatHeight, and the matching fields on LayerOverride) and tilemap offsets (TilemapDoc.OffsetX and TilemapDoc.OffsetY). Version 4 adds 3D lights (ObjectDoc.Light), 3D cameras (ObjectDoc.Camera), 3D reflection probes (ObjectDoc.ReflectionProbe), 3D light probe grids (ObjectDoc.LightProbeGrid), 3D terrains (ObjectDoc.Terrain), Loop subdivision of primitives and CSG roots (ObjectDoc.Subdivide) and scene environment settings (SceneDoc.Environment).
+// CurrentVersion is the newest scene format schema version, the one new documents are written in. Version 2 adds scene instancing (ObjectDoc.Scene and ObjectDoc.Overrides), inheritance (SceneDoc.Inherits, SceneDoc.Overrides and SceneDoc.LayerOverrides) and glTF models (ObjectDoc.Model, ObjectDoc.ModelNode and ObjectDoc.ModelMesh). Version 3 adds parallax and repeating layers (LayerDoc.ParallaxX, LayerDoc.ParallaxY, LayerDoc.RepeatX, LayerDoc.RepeatY, LayerDoc.RepeatWidth and LayerDoc.RepeatHeight, and the matching fields on LayerOverride) and tilemap offsets (TilemapDoc.OffsetX and TilemapDoc.OffsetY). Version 4 adds 3D lights (ObjectDoc.Light), 3D cameras (ObjectDoc.Camera), 3D reflection probes (ObjectDoc.ReflectionProbe), 3D light probe grids (ObjectDoc.LightProbeGrid), 3D terrains (ObjectDoc.Terrain), Loop subdivision of primitives and CSG roots (ObjectDoc.Subdivide), automatic envelope mesh skinning (ObjectDoc.Skin) and scene environment settings (SceneDoc.Environment).
 const CurrentVersion = 4
 
 // MinVersion is the oldest scene format schema version this package still reads. A version 1, 2 or 3 document is read and written unchanged, and may not use any field added by a newer version.
@@ -1048,6 +1048,32 @@ type SubdivideOverride struct {
 	Levels int `yaml:"levels" schema:"required,minimum=0,maximum=3"`
 }
 
+// MaxSkinJoints is the maximum number of joint objects one SkinDoc may reference, matching render3d.MaxSkinJoints.
+const MaxSkinJoints = 128
+
+// MaxSkinSubdivisions is the maximum number of extra axial rings one SkinDoc may request along a skinned built-in primitive's Y axis.
+const MaxSkinSubdivisions = 256
+
+// SkinDoc binds a built-in 3D primitive (ObjectDoc.Mesh) or CSG root (ObjectDoc.CSG) to a list of scene joint objects using automatic envelope weights computed by package scenemodel (ObjectDoc.Skin). Version 4.
+type SkinDoc struct {
+	// Joints lists the scene object IDs of the skeleton's joints in chain order (1 to MaxSkinJoints unique IDs). Each joint defines a bone segment from its rest world position to the next listed joint that is its descendant in the scene tree, or a point when none is. A joint may not be the skinned object itself or one of its descendants.
+	Joints []string `yaml:"joints,flow" schema:"required,minItems=1,maxItems=128"`
+	// Radius is the optional envelope falloff radius in meters; 0 picks one automatically from the mesh's rest bounds. Must be finite and non-negative.
+	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
+	// Subdivisions is the optional number of extra axial rings inserted along a skinned built-in primitive's Y axis so it can bend smoothly; 0 uses a built-in default on capsules and cylinders. Must be in [0, MaxSkinSubdivisions].
+	Subdivisions int `yaml:"subdivisions,omitempty" schema:"minimum=0,maximum=256"`
+}
+
+// Clone returns a deep copy of s, or nil when s is nil.
+func (s *SkinDoc) Clone() *SkinDoc {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.Joints = slices.Clone(s.Joints)
+	return &cp
+}
+
 // ObjectDoc is one entity or visual object placed on a layer.
 type ObjectDoc struct {
 	// ID uniquely identifies the object across the entire scene.
@@ -1156,6 +1182,8 @@ type ObjectDoc struct {
 	SmokeDomain *SmokeDomainDoc `yaml:"smokeDomain,omitempty"`
 	// CSG optionally makes this object a constructive-solid-geometry primitive, or a combiner of its CSG children.
 	CSG *CSGDoc `yaml:"csg,omitempty"`
+	// Skin optionally skins this object's built-in Mesh or CSG root geometry to scene joint objects with automatic envelope weights computed by package scenemodel. Cannot be combined with Model, GridMap or Terrain. Version 4.
+	Skin *SkinDoc `yaml:"skin,omitempty"`
 	// Sound optionally attaches a looping or one-shot sound emitter to this object.
 	Sound *SoundEmitterDoc `yaml:"sound,omitempty"`
 	// SoundZone optionally makes this object's region switch the active audio bus while the listener is inside it.
@@ -1305,6 +1333,8 @@ type ObjectOverride struct {
 	SmokeDomain *SmokeDomainDoc `yaml:"smokeDomain,omitempty"`
 	// CSG replaces the object's constructive-solid-geometry node.
 	CSG *CSGDoc `yaml:"csg,omitempty"`
+	// Skin replaces the object's automatic envelope skinning binding. Version 4.
+	Skin *SkinDoc `yaml:"skin,omitempty"`
 	// Sound replaces the sound emitter attached to the object.
 	Sound *SoundEmitterDoc `yaml:"sound,omitempty"`
 	// SoundZone replaces the audio bus zone attached to the object.
@@ -1990,6 +2020,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateCloth3D(doc); err != nil {
 		return err
 	}
+	if err := validateSkins(doc, objectIDs); err != nil {
+		return err
+	}
 	return validateConnections(doc, objectIDs)
 }
 
@@ -2494,6 +2527,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	if err := validateCSG(path, where, o); err != nil {
 		return err
 	}
+	if err := validateSkin(version, path, where, o); err != nil {
+		return err
+	}
 	if err := validateSound(path, where, o); err != nil {
 		return err
 	}
@@ -2862,6 +2898,102 @@ func validateCSGChildren(p []string, where string, o *ObjectDoc, inCSGCombiner b
 	return nil
 }
 
+// validateSkin checks o.Skin's own fields and incompatibilities with other 3D geometry sources; cross-object joint existence and hierarchy checks run in validateSkins once every object ID is known.
+func validateSkin(version int, p []string, where string, o *ObjectDoc) error {
+	if o.Skin == nil {
+		return nil
+	}
+	if version < 4 {
+		return fieldErr(at(p, "skin"), "sceneformat: %s: skin needs version 4, not %d", where, version)
+	}
+	switch {
+	case o.Model != "":
+		return fieldErr(at(p, "skin"), "sceneformat: %s skin cannot be combined with model %q", where, o.Model)
+	case o.GridMap != "":
+		return fieldErr(at(p, "skin"), "sceneformat: %s skin cannot be combined with gridMap %q", where, o.GridMap)
+	case o.Terrain != "":
+		return fieldErr(at(p, "skin"), "sceneformat: %s skin cannot be combined with terrain %q", where, o.Terrain)
+	}
+	s := o.Skin
+	if len(s.Joints) == 0 {
+		return fieldErr(at(p, "skin", "joints"), "sceneformat: %s skin requires at least one joint", where)
+	}
+	if len(s.Joints) > MaxSkinJoints {
+		return fieldErr(at(p, "skin", "joints"), "sceneformat: %s skin has %d joints, exceeding maximum %d", where, len(s.Joints), MaxSkinJoints)
+	}
+	seen := make(map[string]struct{}, len(s.Joints))
+	for i, jid := range s.Joints {
+		if jid == "" {
+			return fieldErr(at(p, "skin", "joints", strconv.Itoa(i)), "sceneformat: %s skin joint %d must not be empty", where, i)
+		}
+		if _, dup := seen[jid]; dup {
+			return fieldErr(at(p, "skin", "joints", strconv.Itoa(i)), "sceneformat: %s skin repeats joint %q", where, jid)
+		}
+		seen[jid] = struct{}{}
+	}
+	if !isFinite(s.Radius) || s.Radius < 0 {
+		return fieldErr(at(p, "skin", "radius"), "sceneformat: %s skin radius %v must be finite and non-negative", where, s.Radius)
+	}
+	if s.Subdivisions < 0 || s.Subdivisions > MaxSkinSubdivisions {
+		return fieldErr(at(p, "skin", "subdivisions"), "sceneformat: %s skin subdivisions %d must be in [0, %d]", where, s.Subdivisions, MaxSkinSubdivisions)
+	}
+	return nil
+}
+
+// validateSkins checks whole-object and cross-object skin constraints across every layer: skin requires mesh or a root CSG object (not a CSG child inside a combiner), a joint may not be the skinned object itself or one of its descendants, and in a self-contained scene every joint ID must name an object of doc.
+func validateSkins(doc *SceneDoc, ids map[string]struct{}) error {
+	selfContained := !doc.RefersToScenes()
+	var walk func(layer string, base []string, objs []ObjectDoc, inCSGCombiner bool) error
+	walk = func(layer string, base []string, objs []ObjectDoc, inCSGCombiner bool) error {
+		for i := range objs {
+			o := &objs[i]
+			op := at(base, strconv.Itoa(i))
+			if o.Skin != nil {
+				where := fmt.Sprintf("layer %q object %q", layer, o.ID)
+				if inCSGCombiner && o.CSG != nil {
+					return fieldErr(at(op, "skin"), "sceneformat: %s skin cannot be set on a CSG child inside a combiner", where)
+				}
+				if o.Mesh == "" && o.CSG == nil {
+					return fieldErr(at(op, "skin"), "sceneformat: %s skin requires mesh or csg", where)
+				}
+				var descendants map[string]struct{}
+				if len(o.Children) > 0 {
+					descendants = make(map[string]struct{})
+					WalkObjects(o.Children, func(c, _ *ObjectDoc) bool {
+						descendants[c.ID] = struct{}{}
+						return true
+					})
+				}
+				for ji, jid := range o.Skin.Joints {
+					if jid == o.ID {
+						return fieldErr(at(op, "skin", "joints", strconv.Itoa(ji)), "sceneformat: %s skin joint %q cannot be the skinned object itself", where, jid)
+					}
+					if _, inside := descendants[jid]; inside {
+						return fieldErr(at(op, "skin", "joints", strconv.Itoa(ji)), "sceneformat: %s skin joint %q cannot be a descendant of the skinned object", where, jid)
+					}
+					if selfContained {
+						if _, ok := ids[jid]; !ok {
+							return fieldErr(at(op, "skin", "joints", strconv.Itoa(ji)), "sceneformat: %s skin joint %q names no object of the scene", where, jid)
+						}
+					}
+				}
+			}
+			childInCombiner := o.CSG != nil && o.CSG.Shape == ""
+			if err := walk(layer, at(op, "children"), o.Children, childInCombiner); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for li := range doc.Layers {
+		l := &doc.Layers[li]
+		if err := walk(l.Name, []string{"layers", strconv.Itoa(li), "objects"}, l.Objects, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func validateScene3DAttachments(path []string, where string, o *ObjectDoc) error {
 	if d := o.Decal; d != nil {
 		if d.Texture == "" || !validFilePath(d.Texture) {
@@ -3146,6 +3278,9 @@ func CheckObjectModel(o *ObjectDoc) error {
 	if err := validateModel(nil, where, o); err != nil {
 		return err
 	}
+	if err := validateSkin(CurrentVersion, nil, where, o); err != nil {
+		return err
+	}
 	return checkModelRefs(nil, where, o)
 }
 
@@ -3173,6 +3308,9 @@ func checkModelRefs(p []string, where string, o *ObjectDoc) error {
 	}
 	if o.Subdivide != nil && o.Mesh == "" && o.CSG == nil {
 		return fieldErr(at(p, "subdivide"), "sceneformat: %s subdivide requires mesh or csg", where)
+	}
+	if o.Skin != nil && o.Mesh == "" && o.CSG == nil {
+		return fieldErr(at(p, "skin"), "sceneformat: %s skin requires mesh or csg", where)
 	}
 	return nil
 }

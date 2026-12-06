@@ -628,8 +628,17 @@ func (b *Built) WorldBounds() (math3d.AABB, bool) {
 	}
 	bounds := math3d.AABBEmpty()
 	any := false
+	var skinMatBuf [render3d.MaxSkinJoints]math3d.Mat4
 	for _, d := range b.Drawables {
 		if !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
+			continue
+		}
+		if d.Skin != nil && d.Skin.WorldSpace {
+			jointMats := d.Skin.JointMatrices(skinMatBuf[:0], nil)
+			for pi := range d.Parts {
+				bounds = bounds.Union(d.Skin.PartWorldBounds(pi, jointMats))
+				any = true
+			}
 			continue
 		}
 		world := d.Node.WorldMatrix()

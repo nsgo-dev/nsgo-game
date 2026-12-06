@@ -16,6 +16,12 @@ func (b *Built) AttachMeshColliders() {
 		if d == nil || d.Node == nil || len(d.Parts) == 0 {
 			continue
 		}
+		if d.Skin != nil && d.Skin.WorldSpace {
+			mc := &scene3d.MeshCollider{}
+			d.Node.SetCollider(mc)
+			d.Skin.SyncNodeBounds(nil)
+			continue
+		}
 		d.Node.SetCollider(&scene3d.MeshCollider{Triangles: drawableTriangles(d, soups)})
 	}
 }
