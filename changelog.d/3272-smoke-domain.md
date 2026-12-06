@@ -1,0 +1,1 @@
+- Add the deterministic smoke and fire domain scene contract, including fixed-step seeking and density-volume rendering direction (#3272).
