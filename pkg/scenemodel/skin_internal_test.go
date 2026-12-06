@@ -24,9 +24,29 @@ func skinPrimitive(mode gltf.PrimitiveMode, indices []uint32) *gltf.Primitive {
 	}
 }
 
+// sixVertexPrimitive is six vertices, each bound to a joint of its own, drawn as two triangles by indices.
+func sixVertexPrimitive(indices []uint32) *gltf.Primitive {
+	return &gltf.Primitive{
+		Mode:      gltf.ModeTriangles,
+		Positions: []math3d.Vec3{{X: 0}, {X: 1}, {Y: 1}, {X: 2}, {X: 3}, {X: 2, Y: 1}},
+		Joints0:   [][4]uint16{{0}, {1}, {2}, {3}, {4}, {5}},
+		Weights0:  []math3d.Vec4{{X: 1}, {X: 2}, {X: 3}, {X: 4}, {X: 5}, {X: 6}},
+		Indices:   indices,
+	}
+}
+
+// withNormals gives prim a normal per vertex, so primitiveMesh keeps its vertices instead of flat-shading it.
+func withNormals(prim *gltf.Primitive) *gltf.Primitive {
+	prim.Normals = make([]math3d.Vec3, len(prim.Positions))
+	for i := range prim.Normals {
+		prim.Normals[i] = math3d.Vec3{Z: 1}
+	}
+	return prim
+}
+
 // TestPrimitiveSkinPerCorner checks the influences primitiveSkin gives a flat-shaded mesh, which has one vertex per triangle corner: each corner takes its source vertex's joints and normalized weights, for indexed lists and strips and for unindexed lists.
 func TestPrimitiveSkinPerCorner(t *testing.T) {
-	skin := &gltf.Skin{Name: "s", Joints: []int{0, 1, 2, 3}}
+	skin := &gltf.Skin{Name: "s", Joints: []int{0, 1, 2, 3, 4, 5}}
 	for _, tc := range []struct {
 		name    string
 		prim    *gltf.Primitive
@@ -36,7 +56,9 @@ func TestPrimitiveSkinPerCorner(t *testing.T) {
 		{"indexed list", skinPrimitive(gltf.ModeTriangles, []uint32{0, 1, 2, 2, 1, 3}), 6, []int{0, 1, 2, 2, 1, 3}},
 		{"indexed strip", skinPrimitive(gltf.ModeTriangleStrip, []uint32{3, 2, 1, 0}), 6, nil},
 		{"unindexed list", skinPrimitive(gltf.ModeTriangles, nil), 3, []int{0, 1, 2}},
-		{"one per vertex", skinPrimitive(gltf.ModeTriangles, []uint32{0, 1, 2, 2, 1, 3}), 4, []int{0, 1, 2, 3}},
+		{"one per vertex", withNormals(skinPrimitive(gltf.ModeTriangles, []uint32{0, 1, 2, 2, 1, 3})), 4, []int{0, 1, 2, 3}},
+		// As many indices as vertices: the counts match, but the flat-shaded corners still follow the indices.
+		{"indexed list as long as its vertices", sixVertexPrimitive([]uint32{0, 2, 1, 3, 5, 4}), 6, []int{0, 2, 1, 3, 5, 4}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			corners := tc.corners
@@ -65,6 +87,27 @@ func TestPrimitiveSkinPerCorner(t *testing.T) {
 	}
 }
 
+// TestCornerSkin checks a lightmap sidecar's per-corner expansion gives each corner its source vertex's influences, so a skinned part still has one influence per vertex of its expanded mesh.
+func TestCornerSkin(t *testing.T) {
+	ps := &PartSkin{Joints: [][4]uint16{{0}, {1}, {2}}, Weights: []math3d.Vec4{{X: 1}, {Y: 1}, {Z: 1}}}
+	got := cornerSkin(ps, []uint32{2, 0, 1, 1})
+	want := []int{2, 0, 1, 1}
+	if len(got.Joints) != len(want) || len(got.Weights) != len(want) {
+		t.Fatalf("%d joints and %d weights, want %d", len(got.Joints), len(got.Weights), len(want))
+	}
+	for c, v := range want {
+		if got.Joints[c] != ps.Joints[v] || got.Weights[c] != ps.Weights[v] {
+			t.Fatalf("corner %d has joints %v weights %v, want vertex %d's", c, got.Joints[c], got.Weights[c], v)
+		}
+	}
+	if cornerSkin(ps, []uint32{0, 3}) != ps {
+		t.Fatal("index past the vertices: want the skin unchanged")
+	}
+	if cornerSkin(nil, []uint32{0}) != nil {
+		t.Fatal("nil skin: want nil")
+	}
+}
+
 // TestPrimitiveSkinErrors checks primitiveSkin refuses a joint index past the skin's joints and a mesh whose vertex count matches neither the vertices nor the corners.
 func TestPrimitiveSkinErrors(t *testing.T) {
 	prim := skinPrimitive(gltf.ModeTriangles, []uint32{0, 1, 2, 2, 1, 3})
@@ -73,6 +116,9 @@ func TestPrimitiveSkinErrors(t *testing.T) {
 	}
 	if _, err := primitiveSkin(prim, &gltf.Skin{Name: "s", Joints: []int{0, 1, 2, 3}}, 5); err == nil {
 		t.Fatal("5 mesh vertices for 4 vertices and 6 corners: no error")
+	}
+	if _, err := primitiveSkin(withNormals(skinPrimitive(gltf.ModeTriangles, []uint32{0, 1, 2, 2, 1, 3})), &gltf.Skin{Name: "s", Joints: []int{0, 1, 2, 3}}, 6); err == nil {
+		t.Fatal("6 mesh vertices for 4 vertices with normals: no error")
 	}
 }
 

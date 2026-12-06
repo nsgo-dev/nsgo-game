@@ -167,6 +167,21 @@ func skinMesh(pos, nrm []math3d.Vec3, m *render3d.Mesh, ps *PartSkin, joints []m
 	return pos, nrm, bounds
 }
 
+// cornerSkin returns ps laid out for the vertices expandMeshWithCornerUV2 makes from a mesh drawn by indices: one influence per index. It returns ps unchanged when it is nil or an index is past its vertices, which registerBuilt then reports as a mismatch.
+func cornerSkin(ps *PartSkin, indices []uint32) *PartSkin {
+	if ps == nil {
+		return nil
+	}
+	out := &PartSkin{Joints: make([][4]uint16, len(indices)), Weights: make([]math3d.Vec4, len(indices))}
+	for c, v := range indices {
+		if int(v) >= len(ps.Joints) || int(v) >= len(ps.Weights) {
+			return ps
+		}
+		out.Joints[c], out.Weights[c] = ps.Joints[v], ps.Weights[v]
+	}
+	return out
+}
+
 func resizeVec3(s []math3d.Vec3, n int) []math3d.Vec3 {
 	if cap(s) < n {
 		return make([]math3d.Vec3, n)
@@ -188,7 +203,8 @@ func primitiveSkin(prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin,
 		}
 	}
 	src := func(v int) int { return v }
-	if count != n {
+	// primitiveMesh flat-shades exactly the primitives without normals, through their triangle list, so the corner mapping follows that test and not the vertex counts, which can match by accident.
+	if len(prim.Normals) == 0 {
 		idx, err := triangleList(prim.Mode, prim.Indices, n)
 		if err != nil {
 			return nil, err
@@ -203,6 +219,8 @@ func primitiveSkin(prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin,
 			return nil, fmt.Errorf("%d skinned vertices for %d mesh vertices", len(idx), count)
 		}
 		src = func(v int) int { return int(idx[v]) }
+	} else if count != n {
+		return nil, fmt.Errorf("%d skinned vertices for %d mesh vertices", n, count)
 	}
 	ps := &PartSkin{Joints: make([][4]uint16, count), Weights: make([]math3d.Vec4, count)}
 	for v := range count {

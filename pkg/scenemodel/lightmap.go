@@ -352,6 +352,7 @@ func (b *builder) applyLightmapSidecar(doc *sceneformat.SceneDoc, opts BuildOpti
 				}
 				if len(part.Mesh.Indices) > 0 {
 					part.VertexColors = cornerColors(part.VertexColors, part.Mesh)
+					part.Skin = cornerSkin(part.Skin, part.Mesh.Indices)
 				}
 				part.Mesh = expanded
 			} else {
