@@ -949,8 +949,12 @@ func (ps *PhysicsScene) handleJointBreakEvents3D() {
 				break
 			}
 		}
-		if ps.Signals != nil && (ps.Scene == nil || !ps.Scene.Objects[objID].isDead()) {
-			_ = ps.Signals.Emit(objID, Joint3DComponentName+".break", ev)
+		if ps.Signals != nil {
+			if ps.Scene == nil {
+				_ = ps.Signals.Emit(objID, Joint3DComponentName+".break", ev)
+			} else if obj := ps.Scene.Objects[objID]; obj != nil && !obj.isDead() {
+				_ = ps.Signals.Emit(objID, Joint3DComponentName+".break", ev)
+			}
 		}
 	}
 }

@@ -1515,6 +1515,91 @@ connections:
 	}
 }
 
+func TestJoint3DBreakWithMissingObjectSkipsSignal(t *testing.T) {
+	const raw = `version: 2
+name: Breakable weld
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: ceiling
+        "y": 5
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box, width: 1, height: 0.2, depth: 1 }
+      - id: anvil
+        "y": 4
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 50 }
+          collider3d: { version: 1, shape: box, width: 1, height: 1, depth: 1 }
+      - id: weak_weld
+        "y": 4.5
+        components:
+          joint3d:
+            version: 1
+            kind: fixed
+            bodyA: ceiling
+            bodyB: anvil
+            breakForce: 10
+      - id: watcher
+        components:
+          watcher: {}
+connections:
+  - from: weak_weld
+    event: break
+    to: watcher
+    handler: on_break
+`
+	reg := sceneformat.PhysicsComponentRegistry()
+	var breakCalls int
+	reg.MustRegister(sceneformat.ComponentType{
+		Name: "watcher",
+		Handlers: []sceneformat.Handler{{
+			Name: "on_break",
+			Func: func(sceneformat.Call) { breakCalls++ },
+		}},
+	})
+	doc, err := sceneformat.ParseWith([]byte(raw), sceneformat.ParseOptions{
+		File:       "scenes/breakable-missing-object.scene.yaml",
+		Components: reg,
+	})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sigs, err := sceneformat.Connect(doc, reg, built)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	ps.Signals = sigs
+	if ps.Joints3D["weak_weld"] == nil {
+		t.Fatalf("expected weak_weld in Joints3D before stepping")
+	}
+
+	// A pending break event can be delivered after the scene index no longer has
+	// the joint object, so the event path must treat the missing object as gone.
+	delete(built.Objects, "weak_weld")
+	for range 30 {
+		ps.Step(time.Second / 60)
+		if len(ps.World3D.JointBreakEvents()) > 0 {
+			break
+		}
+	}
+	if len(ps.World3D.Joints()) != 0 {
+		t.Fatalf("broken joint still present in World3D.Joints(): %d", len(ps.World3D.Joints()))
+	}
+	if breakCalls != 0 {
+		t.Fatalf("break signal count = %d, want 0 for missing joint object", breakCalls)
+	}
+}
+
 func TestJoint3DRotatedAnchorAndAxisTransform(t *testing.T) {
 	// Joint object at (1, 2, 0) rotated +90 deg around Y (local +X -> world -Z, local +Z -> world +X).
 	// anchorX: 1 in joint local space -> world (1, 2, -1).
