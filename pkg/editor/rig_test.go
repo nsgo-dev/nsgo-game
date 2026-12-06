@@ -3,6 +3,7 @@ package editor_test
 import (
 	"bytes"
 	"errors"
+	"image"
 	"math"
 	"os"
 	"path/filepath"
@@ -936,5 +937,103 @@ func TestRigPanelUIDoesNotRemountOnPlaybackAndEscapeCancelsDrag(t *testing.T) {
 	}
 	if err := ed.Stop(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRigViewportDrawsMeshWireframesAndDeepClonesMeshData(t *testing.T) {
+	meshRigYAML := `version: 1
+name: cape_rig
+bones:
+  - {name: torso}
+  - {name: cape1, parent: torso, y: 20, length: 20}
+slots:
+  - {name: cape, bone: torso}
+skins:
+  default:
+    cape:
+      mesh:
+        frame: cape
+        uvs: [0, 0, 1, 0, 1, 1, 0, 1, 0.5, 0.5]
+        vertices: [-20, 0, 20, 0, 22, 60, -22, 60, 0, 30]
+        triangles: [0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]
+        weights:
+          - [{bone: torso, w: 1}]
+          - [{bone: torso, w: 1}]
+          - [{bone: cape1, w: 1}]
+          - [{bone: cape1, w: 1}]
+          - [{bone: cape1, w: 1}]
+animations:
+  flutter:
+    duration: 1
+    slots:
+      cape:
+        deform:
+          - {time: 0, offsets: []}
+          - {time: 1, offsets: [0, 0, 0, 0, 10, -4, -10, -4, 0, 2]}
+`
+	atlas := &sprite.Atlas{
+		Image:  core.ImageSource{Pixels: image.NewRGBA(image.Rect(0, 0, 64, 64)), Size: core.Size{Width: 64, Height: 64}},
+		Frames: map[string]sprite.Frame{"cape": {Name: "cape", X: 0, Y: 0, W: 40, H: 60, Width: 40, Height: 60}},
+	}
+	ed, err := editor.New(nil, sceneformat.AtlasMap{"cape": atlas})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenRigYAML("rigs/cape.skel.yaml", []byte(meshRigYAML), "cape"); err != nil {
+		t.Fatal(err)
+	}
+	ed.SelectRigSlot("cape")
+
+	size := core.Size{Width: 360, Height: 260}
+	dBind := core.NewDrawing(nil)
+	ed.DrawRigViewport(dBind, size)
+
+	hasVertices := false
+	hasWireframeEdge := false
+	wantX, wantY := ed.RigWorldToCanvas(22, 60)
+	for _, op := range dBind.Ops {
+		if op.Kind == core.DrawVertices {
+			hasVertices = true
+		}
+		if op.Kind == core.DrawLineTo && math.Abs(float64(op.X-wantX)) < 1e-3 && math.Abs(float64(op.Y-wantY)) < 1e-3 {
+			hasWireframeEdge = true
+		}
+	}
+	if !hasVertices {
+		t.Fatal("DrawRigViewport did not draw mesh vertices")
+	}
+	if !hasWireframeEdge {
+		t.Fatalf("DrawRigViewport did not stroke mesh wireframe vertex at (%v, %v)", wantX, wantY)
+	}
+
+	// Scrub to deformed pose (t=1s): vertex 2 moves from (22, 60) to (32, 56), and wireframe follows.
+	if err := ed.SelectRigAnimation("flutter"); err != nil {
+		t.Fatal(err)
+	}
+	ed.SeekRig(time.Second)
+	dDef := core.NewDrawing(nil)
+	ed.DrawRigViewport(dDef, size)
+	wantDefX, wantDefY := ed.RigWorldToCanvas(32, 56)
+	hasDeformedEdge := false
+	for _, op := range dDef.Ops {
+		if op.Kind == core.DrawLineTo && math.Abs(float64(op.X-wantDefX)) < 1e-3 && math.Abs(float64(op.Y-wantDefY)) < 1e-3 {
+			hasDeformedEdge = true
+			break
+		}
+	}
+	if !hasDeformedEdge {
+		t.Fatalf("DrawRigViewport did not update mesh wireframe to deformed vertex (%v, %v)", wantDefX, wantDefY)
+	}
+
+	// Verify RigData deep-clones mesh vertices and deform offsets.
+	snap := ed.RigData()
+	snap.Skins["default"]["cape"].Mesh.Vertices[0] = 999
+	snap.Animations["flutter"].Slots["cape"].Deform[1].Offsets[4] = 999
+	fresh := ed.RigData()
+	if fresh.Skins["default"]["cape"].Mesh.Vertices[0] != -20 {
+		t.Fatalf("RigData shared Mesh.Vertices slice: got %v", fresh.Skins["default"]["cape"].Mesh.Vertices[0])
+	}
+	if fresh.Animations["flutter"].Slots["cape"].Deform[1].Offsets[4] != 10 {
+		t.Fatalf("RigData shared Deform.Offsets slice: got %v", fresh.Animations["flutter"].Slots["cape"].Deform[1].Offsets[4])
 	}
 }

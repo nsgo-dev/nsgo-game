@@ -67,9 +67,9 @@ import "github.com/nsgo-dev/game/pkg/skeletal"
 | `originX`, `originY` | `float32` | `0` | Pivot point in the untrimmed atlas frame (matches `sprite.Sprite`). |
 | `mesh` | `Mesh` | — | Optional weighted triangle mesh rendered with `DrawVertices`; its `frame` selects the atlas texture. |
 
-A mesh attachment stores normalized `uvs`, bind-pose `vertices`, triangle indices, and one to four `weights` per vertex. Weights must reference bones and sum to one. The skeleton applies linear blend skinning on the CPU and reuses its vertex buffers before submitting the triangles through `core.Drawing.DrawVertices`. The mesh frame's atlas rectangle remaps normalized UVs to image points.
+A `mesh` attachment holds normalized `uvs`, bind-pose `vertices` in attachment space, zero-based `triangles` indices in triples, and one to four `{bone, w}` `weights` per vertex whose weights sum to `1` (within `±0.001`). `Skeleton.Draw` applies linear blend skinning from bind-pose inverse bone transforms plus any active `deform` offsets on the CPU into reused vertex buffers, remaps normalized UVs through the atlas frame's rectangle (accounting for trimmed frames' `OffsetX`, `OffsetY`, `Width`, and `Height` while clamping inside the packed frame), and submits triangles through `core.Drawing.DrawVertices` in exact slot draw order.
 
-When the active skin does not define an entry for a slot, the skeleton falls back to the `"default"` skin. Setting `frame: ""` explicitly hides the slot in that skin.
+When the active skin does not define an entry for a slot, the skeleton falls back to the `"default"` skin. Setting `frame: ""` explicitly hides a rigid slot in that skin.
 
 ### Animation
 
@@ -78,12 +78,12 @@ When the active skin does not define an entry for a slot, the skeleton falls bac
 | `duration` | `float64` | last keyframe | Duration in seconds. Derived from the latest keyframe when omitted. |
 | `loop` | `bool` | `false` | File-level default looping preference. |
 | `bones` | `map[string]BoneTimeline` | — | Per-bone `translate`, `rotate`, and `scale` tracks. |
-| `slots` | `map[string]SlotTimeline` | — | Per-slot `attachment` and `alpha` tracks. |
+| `slots` | `map[string]SlotTimeline` | — | Per-slot `attachment`, `alpha`, and `deform` tracks. |
 | `events` | `[]Event` | — | `{time, name}` markers in increasing time order, each within `[0, duration]` with a non-empty `name`. |
 
 Bone timelines apply relative to the bone's bind pose: `translate` (`x`, `y`) and `rotate` (`angle`) add to the bind pose, while `scale` (`x`, `y`, each defaulting to `1`) multiplies it. Rotation tracks interpolate along the shortest arc across `±π`.
 
-Slot `attachment` keyframes (`{time, frame}`) step immediately to `frame` at `time` (empty hides the slot). Slot `alpha` keyframes (`{time, value}`) interpolate opacity in `[0, 1]`.
+Slot `attachment` keyframes (`{time, frame}`) step immediately to `frame` at `time` (empty hides the slot). Slot `alpha` keyframes (`{time, value}`) interpolate opacity in `[0, 1]`. Slot `deform` keyframes (`{time, offsets, curve, bezier}`) interpolate per-vertex attachment-space x/y deltas for a mesh slot; empty `offsets: []` means zero deformation, and non-empty `offsets` must match the mesh's vertex count (`2 * vertices`).
 
 Every continuous keyframe accepts an optional easing curve applied to the segment starting at that keyframe:
 
@@ -150,12 +150,15 @@ Loading a file already in this form and encoding it gives the same bytes back, a
 - `SetSkin(name string) error` switches the active skin (falling back to `"default"` for slots not overridden by `name`).
 - `SetAttachment(slot, frame string)` overrides a slot's atlas frame (empty hides it); `ClearAttachment(slot string)` removes the override.
 - `UpdateWorldTransforms()` runs forward kinematics down the bone tree; `WorldBone(name string) (BoneTransform, bool)` reads any bone's world position, rotation and scale for attaching weapons, hitboxes or particles.
-- `Draw(d *core.Drawing)` updates world transforms and draws every visible slot in slot draw order through a reusable `sprite.Batch`.
+- `Draw(d *core.Drawing)` updates world transforms and draws every visible slot in slot draw order, batching consecutive rigid slots through `sprite.Batch` and consecutive weighted mesh attachments through `core.Drawing.DrawVertices`.
+- `Bounds() math2d.Rect` returns the axis-aligned bounding box covering all visible slots using deformed world-space vertices for mesh attachments and transformed frame rectangles for rigid attachments.
+- `HitTest(x, y float32) (string, bool)` tests drawing point `(x, y)` front-to-back across visible slots using deformed triangles for mesh attachments and transformed rectangles for rigid attachments, returning the hit slot's name.
+- `DeformedMesh(slot string, dst []float32) ([]float32, []uint16, bool)` writes the current world-space deformed vertices of `slot`'s mesh attachment into `dst` (reusing its backing array) and returns the vertices and triangle indices.
 
 ### Animation and crossfade blending
 
 - `Play(anim string, loop bool) error` starts `anim` at time `0`, cancels any crossfade and updates world transforms immediately.
-- `Crossfade(anim string, duration time.Duration, loop bool) error` blends smoothly from the outgoing animation pose into `anim` over `duration` using shortest-angle rotation blending and linear translation, scale and alpha blending. Interrupting an in-progress crossfade snapshots the current blended pose so transitions never pop.
+- `Crossfade(anim string, duration time.Duration, loop bool) error` blends smoothly from the outgoing animation pose into `anim` over `duration` using shortest-angle rotation blending and linear translation, scale, alpha and mesh deform blending. Interrupting an in-progress crossfade snapshots the current blended pose so transitions never pop.
 - `Update(dt time.Duration)` advances active playback and crossfades deterministically and refreshes world transforms.
 - `Animation() string`, `Done() bool` and `Blending() bool` report playback state.
 
@@ -185,8 +188,10 @@ hero.Draw(d)
 
 ## Editing and placing rigs in scenes
 
-`.skel.yaml` rigs can be authored visually in `game/editor` (bone handles, slot attachment origin handles, skin switching, timeline keying, and runtime playback/crossfade preview) and placed in `.scene.yaml` files via the built-in `skeletal` component (`sceneformat.SkeletalComponent`, fields `version`, `rig`, `atlas`, `skin`, `animation`, `loop`). See [2D skeletal rig editor](editor.md#2d-skeletal-rig-editor-886).
+`.skel.yaml` rigs can be authored visually in `game/editor` (bone handles, slot attachment origin handles, live deformed mesh wireframes, skin switching, timeline keying, and runtime playback/crossfade preview) and placed in `.scene.yaml` files via the built-in `skeletal` component (`sceneformat.SkeletalComponent`, fields `version`, `rig`, `atlas`, `skin`, `animation`, `loop`). See [2D skeletal rig editor](editor.md#2d-skeletal-rig-editor-886).
 
-`MeshAttachment` and `DeformMeshChecked` provide validated weighted triangle data and deterministic CPU linear-blend deformation for mesh workflows. `DeformMesh` remains a convenience wrapper that returns `nil` for invalid input. Deform offsets contain one x/y pair per vertex, and every referenced bone must be present with finite transforms. This standalone helper does not yet add mesh attachments to `.skel.yaml`, `Skeleton.Draw`, the editor, or atlas UV remapping. Existing rigid attachments remain unchanged.
+For standalone CPU skinning outside a `Skeleton`, `MeshAttachment`, `DeformMeshChecked`, `DeformMesh`, and the zero-allocation `DeformMeshInto` validate mesh data, weights, and deform offsets and compute deformed vertex positions directly from a map of `BoneTransform` values.
+
+Captures rendered with `gametest.RenderOps` of the same cape rig before and after weighted mesh attachments and deform keys: [rigid cape before](../screenshots/skeletal-mesh/cape-before.png), [bending mesh cape after](../screenshots/skeletal-mesh/cape-after.png).
 
 An animation's `events` load into `Animation.Events` as `AnimationEvent` values. `Update` calls `Skeleton.OnEvent(animation, name)` for every event the step plays past, in time order: an event at `0` fires on the first step after `Play`, a looping animation fires its events once per pass (several passes in one long step fire each pass), and a one-shot animation fires the events at its end on the step that finishes it. Only the incoming animation of a crossfade fires events.

@@ -197,6 +197,20 @@ func encodeAnimation(name string, anim *Animation) (rawAnimation, error) {
 					rst.Alpha[i] = rawAlphaKeyframe{Time: durationToSeconds(k.Time), Value: k.Value, Curve: curve, Bezier: bezier}
 				}
 			}
+			if len(st.Deform) > 0 {
+				rst.Deform = make([]rawDeformKeyframe, len(st.Deform))
+				for i, k := range st.Deform {
+					curve, bezier, err := encodeCurve(k.Curve, k.Bezier)
+					if err != nil {
+						return rawAnimation{}, fmt.Errorf("skeletal: animation %q slot %q deform[%d]: %w", name, slotName, i, err)
+					}
+					offsets := k.Offsets
+					if offsets == nil {
+						offsets = []float32{}
+					}
+					rst.Deform[i] = rawDeformKeyframe{Time: durationToSeconds(k.Time), Offsets: offsets, Curve: curve, Bezier: bezier}
+				}
+			}
 			ra.Slots[slotName] = rst
 		}
 	}
@@ -342,10 +356,47 @@ func (s rawSlot) MarshalYAML() (any, error) {
 	return flowNode(plain(s))
 }
 
-// MarshalYAML writes a skin attachment as a one-line flow mapping.
+// MarshalYAML writes a rigid skin attachment as a one-line flow mapping and a mesh attachment as a readable block mapping.
 func (a rawAttach) MarshalYAML() (any, error) {
 	type plain rawAttach
-	return flowNode(plain(a))
+	if a.Mesh == nil {
+		return flowNode(plain(a))
+	}
+	var n yaml.Node
+	if err := n.Encode(plain(a)); err != nil {
+		return nil, err
+	}
+	out := make([]*yaml.Node, 0, len(n.Content))
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Value == "frame" && v.Value == "" {
+			continue
+		}
+		k.Style = 0
+		out = append(out, k, v)
+	}
+	n.Content = out
+	return &n, nil
+}
+
+// MarshalYAML writes a mesh attachment with compact flow lists for arrays and one flow line per vertex weight list.
+func (m rawMesh) MarshalYAML() (any, error) {
+	type plain rawMesh
+	var n yaml.Node
+	if err := n.Encode(plain(m)); err != nil {
+		return nil, err
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == "weights" && n.Content[i+1].Kind == yaml.SequenceNode {
+			for _, row := range n.Content[i+1].Content {
+				row.Style = yaml.FlowStyle
+				for _, item := range row.Content {
+					item.Style = yaml.FlowStyle
+				}
+			}
+		}
+	}
+	return &n, nil
 }
 
 // MarshalYAML writes a translate keyframe as a one-line flow mapping.
@@ -381,5 +432,11 @@ func (e rawEvent) MarshalYAML() (any, error) {
 // MarshalYAML writes an alpha keyframe as a one-line flow mapping.
 func (k rawAlphaKeyframe) MarshalYAML() (any, error) {
 	type plain rawAlphaKeyframe
+	return flowNode(plain(k))
+}
+
+// MarshalYAML writes a mesh deform keyframe as a one-line flow mapping.
+func (k rawDeformKeyframe) MarshalYAML() (any, error) {
+	type plain rawDeformKeyframe
 	return flowNode(plain(k))
 }

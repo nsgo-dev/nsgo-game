@@ -1050,6 +1050,11 @@ func builtObjectContains(bo *BuiltObject, lx, ly float32) bool {
 	if bo == nil || bo.Doc == nil || !bo.WorldVisible {
 		return false
 	}
+	if bo.Skeleton != nil {
+		if _, hit := bo.Skeleton.HitTest(lx, ly); hit {
+			return true
+		}
+	}
 	inv, ok := bo.World.Invert()
 	if !ok {
 		return false

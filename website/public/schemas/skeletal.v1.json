@@ -122,11 +122,11 @@
       "additionalProperties": false
     },
     "rawAttach": {
-      "description": "rawAttach places one atlas frame on a slot, relative to the slot's bone.",
+      "description": "rawAttach places one atlas frame or weighted mesh on a slot, relative to the slot's bone.",
       "type": "object",
       "properties": {
         "frame": {
-          "description": "Frame is the atlas frame name to draw; empty hides the slot.",
+          "description": "Frame is the atlas frame name to draw; empty hides a rigid slot or defers to mesh.frame.",
           "type": "string"
         },
         "x": {
@@ -172,7 +172,7 @@
           "maximum": 3.4028234663852886e+38
         },
         "mesh": {
-          "description": "Mesh is an optional weighted mesh in attachment space.",
+          "description": "Mesh is an optional weighted triangle mesh in attachment space.",
           "allOf": [
             {
               "$ref": "#/definitions/rawMesh"
@@ -180,9 +180,6 @@
           ]
         }
       },
-      "required": [
-        "frame"
-      ],
       "additionalProperties": false
     },
     "rawAttachKeyframe": {
@@ -286,6 +283,42 @@
       },
       "additionalProperties": false
     },
+    "rawDeformKeyframe": {
+      "description": "rawDeformKeyframe offsets a mesh attachment's vertices at Time.",
+      "type": "object",
+      "properties": {
+        "time": {
+          "description": "Time is the keyframe's time in seconds, from 0 to the animation's duration.",
+          "type": "number"
+        },
+        "offsets": {
+          "description": "Offsets holds per-vertex x/y deltas in attachment space, or empty for zero deformation.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "curve": {
+          "description": "Curve is how the value interpolates to the next keyframe: linear, stepped or bezier; empty is linear.",
+          "type": "string"
+        },
+        "bezier": {
+          "description": "Bezier holds the cubic Bezier control points cx1, cy1, cx2, cy2 when curve is bezier.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        }
+      },
+      "required": [
+        "time"
+      ],
+      "additionalProperties": false
+    },
     "rawEvent": {
       "description": "rawEvent marks a moment in an animation at which Skeleton.OnEvent is called.",
       "type": "object",
@@ -306,12 +339,15 @@
       "additionalProperties": false
     },
     "rawMesh": {
+      "description": "rawMesh describes a weighted triangle mesh attachment in bind-pose attachment space.",
       "type": "object",
       "properties": {
         "frame": {
+          "description": "Frame is the atlas frame name that textures the mesh; empty falls back to the attachment's frame.",
           "type": "string"
         },
         "uvs": {
+          "description": "UVs holds normalized [0, 1] u/v coordinates in pairs, one pair per vertex.",
           "type": "array",
           "items": {
             "type": "number",
@@ -320,6 +356,7 @@
           }
         },
         "vertices": {
+          "description": "Vertices holds bind-pose x/y coordinates in attachment space, one pair per vertex.",
           "type": "array",
           "items": {
             "type": "number",
@@ -328,6 +365,7 @@
           }
         },
         "triangles": {
+          "description": "Triangles holds zero-based vertex indices in triples forming the mesh triangles.",
           "type": "array",
           "items": {
             "type": "integer",
@@ -336,6 +374,7 @@
           }
         },
         "weights": {
+          "description": "Weights holds one to four bone-weight entries per vertex summing to 1.",
           "type": "array",
           "items": {
             "type": "array",
@@ -348,17 +387,24 @@
       "additionalProperties": false
     },
     "rawMeshWeight": {
+      "description": "rawMeshWeight binds one mesh vertex to one bone with weight W.",
       "type": "object",
       "properties": {
         "bone": {
+          "description": "Bone is the name of the influencing bone defined in bones.",
           "type": "string"
         },
         "w": {
+          "description": "Weight is the bone's linear-blend weight for this vertex, in [0, 1].",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         }
       },
+      "required": [
+        "bone",
+        "w"
+      ],
       "additionalProperties": false
     },
     "rawRotateKeyframe": {
@@ -461,7 +507,7 @@
       "additionalProperties": false
     },
     "rawSlotTimeline": {
-      "description": "rawSlotTimeline holds the optional attachment and opacity tracks for one slot.",
+      "description": "rawSlotTimeline holds the optional attachment, opacity and mesh deform tracks for one slot.",
       "type": "object",
       "properties": {
         "attachment": {
@@ -476,6 +522,13 @@
           "type": "array",
           "items": {
             "$ref": "#/definitions/rawAlphaKeyframe"
+          }
+        },
+        "deform": {
+          "description": "Deform offsets the slot's weighted mesh vertices in attachment space.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/rawDeformKeyframe"
           }
         }
       },

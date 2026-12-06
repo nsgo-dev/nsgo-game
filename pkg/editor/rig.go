@@ -87,7 +87,23 @@ func cloneSkeletonData(sd *skeletal.SkeletonData) *skeletal.SkeletonData {
 		out.Skins = make(map[string]skeletal.Skin, len(sd.Skins))
 		for k, skin := range sd.Skins {
 			cp := make(skeletal.Skin, len(skin))
-			maps.Copy(cp, skin)
+			for sn, att := range skin {
+				if att.Mesh != nil {
+					m := *att.Mesh
+					m.UVs = slices.Clone(m.UVs)
+					m.Vertices = slices.Clone(m.Vertices)
+					m.Triangles = slices.Clone(m.Triangles)
+					if m.Weights != nil {
+						ws := make([][]skeletal.MeshWeight, len(m.Weights))
+						for i, row := range m.Weights {
+							ws[i] = slices.Clone(row)
+						}
+						m.Weights = ws
+					}
+					att.Mesh = &m
+				}
+				cp[sn] = att
+			}
 			out.Skins[k] = cp
 		}
 	}
@@ -101,6 +117,7 @@ func cloneSkeletonData(sd *skeletal.SkeletonData) *skeletal.SkeletonData {
 				Name:     a.Name,
 				Duration: a.Duration,
 				Loop:     a.Loop,
+				Events:   slices.Clone(a.Events),
 			}
 			if a.Bones != nil {
 				ca.Bones = make(map[string]skeletal.BoneTimeline, len(a.Bones))
@@ -115,9 +132,18 @@ func cloneSkeletonData(sd *skeletal.SkeletonData) *skeletal.SkeletonData {
 			if a.Slots != nil {
 				ca.Slots = make(map[string]skeletal.SlotTimeline, len(a.Slots))
 				for sn, st := range a.Slots {
+					var deform []skeletal.DeformKeyframe
+					if st.Deform != nil {
+						deform = make([]skeletal.DeformKeyframe, len(st.Deform))
+						for i, dk := range st.Deform {
+							dk.Offsets = slices.Clone(dk.Offsets)
+							deform[i] = dk
+						}
+					}
 					ca.Slots[sn] = skeletal.SlotTimeline{
 						Attachment: slices.Clone(st.Attachment),
 						Alpha:      slices.Clone(st.Alpha),
+						Deform:     deform,
 					}
 				}
 			}

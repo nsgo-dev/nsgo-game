@@ -692,6 +692,9 @@ func (e *Editor) DrawRigViewport(d *core.Drawing, size core.Size) {
 		d.Translate(-e.rig.viewX, -e.rig.viewY)
 		e.rig.skel.Draw(d)
 		d.Restore()
+
+		// Draw deformed mesh wireframes for every visible mesh slot.
+		e.drawRigMeshWireframes(d, spec.Agent.Fg)
 	}
 
 	// Draw parent-child dashed connectors and tapered bone shapes.
@@ -783,23 +786,25 @@ func (e *Editor) DrawRigViewport(d *core.Drawing, size core.Size) {
 		if e.rig.selectedSlot != "" {
 			if _, att, wb, ok := e.resolveRigSlotAttachment(e.rig.selectedSlot); ok {
 				wt := composeBoneLocal(wb, att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
-				if atlas := e.resolveRigAtlas(e.rig.atlasName); atlas != nil {
-					if fr, exists := atlas.Frames[att.Frame]; exists && fr.Width > 0 && fr.Height > 0 {
-						corners := [4][2]float32{
-							{-att.OriginX, -att.OriginY},
-							{fr.Width - att.OriginX, -att.OriginY},
-							{fr.Width - att.OriginX, fr.Height - att.OriginY},
-							{-att.OriginX, fr.Height - att.OriginY},
+				if att.Mesh == nil {
+					if atlas := e.resolveRigAtlas(e.rig.atlasName); atlas != nil {
+						if fr, exists := atlas.Frames[att.Frame]; exists && fr.Width > 0 && fr.Height > 0 {
+							corners := [4][2]float32{
+								{-att.OriginX, -att.OriginY},
+								{fr.Width - att.OriginX, -att.OriginY},
+								{fr.Width - att.OriginX, fr.Height - att.OriginY},
+								{-att.OriginX, fr.Height - att.OriginY},
+							}
+							pts := make([]math2d.Vec2, 4)
+							for i, c := range corners {
+								pt := composeBoneLocal(wt, c[0], c[1], 0, 1, 1)
+								px, py := e.RigWorldToCanvas(pt.X, pt.Y)
+								pts[i] = math2d.Vec2{X: px, Y: py}
+							}
+							d.SetStrokeColor(ui.Alpha(spec.Agent.Fg, 0.85)).SetLineWidth(1).SetLineDash(4, 3)
+							strokePolygon(d, pts)
+							d.SetLineDash()
 						}
-						pts := make([]math2d.Vec2, 4)
-						for i, c := range corners {
-							pt := composeBoneLocal(wt, c[0], c[1], 0, 1, 1)
-							px, py := e.RigWorldToCanvas(pt.X, pt.Y)
-							pts[i] = math2d.Vec2{X: px, Y: py}
-						}
-						d.SetStrokeColor(ui.Alpha(spec.Agent.Fg, 0.85)).SetLineWidth(1).SetLineDash(4, 3)
-						strokePolygon(d, pts)
-						d.SetLineDash()
 					}
 				}
 				px, py := e.RigWorldToCanvas(wt.X, wt.Y)
@@ -820,6 +825,58 @@ func (e *Editor) DrawRigViewport(d *core.Drawing, size core.Size) {
 	}
 
 	d.Restore()
+}
+
+func (e *Editor) drawRigMeshWireframes(d *core.Drawing, agentFg core.Color) {
+	if e.rig == nil || e.rig.skel == nil || e.rig.data == nil {
+		return
+	}
+	var scratch []float32
+	for _, sl := range e.rig.data.Slots {
+		verts, tris, ok := e.rig.skel.DeformedMesh(sl.Name, scratch)
+		if !ok || len(tris) < 3 {
+			continue
+		}
+		scratch = verts[:0]
+		selected := sl.Name == e.rig.selectedSlot
+		stroke := ui.Alpha(agentFg, 0.55)
+		lineW := float32(1)
+		if selected {
+			stroke = ui.Alpha(agentFg, 0.9)
+			lineW = 1.25
+		}
+		d.SetStrokeColor(stroke).SetLineWidth(lineW)
+		d.BeginPath()
+		seen := make(map[uint32]struct{}, len(tris))
+		addEdge := func(a, b uint16) {
+			if a > b {
+				a, b = b, a
+			}
+			key := uint32(a)<<16 | uint32(b)
+			if _, dup := seen[key]; dup {
+				return
+			}
+			seen[key] = struct{}{}
+			ax, ay := e.RigWorldToCanvas(verts[2*int(a)], verts[2*int(a)+1])
+			bx, by := e.RigWorldToCanvas(verts[2*int(b)], verts[2*int(b)+1])
+			d.MoveTo(ax, ay).LineTo(bx, by)
+		}
+		for i := 0; i+2 < len(tris); i += 3 {
+			i0, i1, i2 := tris[i], tris[i+1], tris[i+2]
+			addEdge(i0, i1)
+			addEdge(i1, i2)
+			addEdge(i2, i0)
+		}
+		d.Stroke()
+
+		if selected {
+			d.SetFillColor(agentFg)
+			for vi := 0; vi+1 < len(verts); vi += 2 {
+				vx, vy := e.RigWorldToCanvas(verts[vi], verts[vi+1])
+				d.BeginPath().Ellipse(vx, vy, 2.5, 2.5).Fill()
+			}
+		}
+	}
 }
 
 // RigBoneSummary returns a formatted readout for the rig status bar.

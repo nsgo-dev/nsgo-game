@@ -67,9 +67,9 @@ import "github.com/nsgo-dev/game/pkg/skeletal"
 | `originX`、`originY` | `float32` | `0` | 未裁剪图集帧中的枢轴点（与 `sprite.Sprite` 一致）。 |
 | `mesh` | `Mesh` | — | 可选的加权三角形网格，通过 `DrawVertices` 绘制；其 `frame` 选择图集纹理。 |
 
-网格附件保存归一化 `uvs`、绑定姿势 `vertices`、三角形索引，以及每个顶点一到四个 `weights`。权重必须引用已定义的骨骼且总和为 1。骨架在 CPU 上执行线性混合蒙皮并复用顶点缓冲，然后通过 `core.Drawing.DrawVertices` 提交三角形。网格帧的图集矩形会将归一化 UV 映射到图像点。
+`mesh` 附件保存归一化 `uvs`、附件空间中的绑定姿势 `vertices`、以三元组排列的从 0 开始的 `triangles` 索引，以及每个顶点一到四个 `{bone, w}` `weights`（权重总和须在 `1 ± 0.001` 内）。`Skeleton.Draw` 在 CPU 上基于绑定姿势逆矩阵与当前激活的 `deform` 偏移执行线性混合蒙皮并复用顶点缓冲，再通过图集帧矩形将归一化 UV 重映射到图像点（自动处理裁剪帧的 `OffsetX`、`OffsetY`、`Width`、`Height` 并钳制在打包帧内），最后按插槽绘制顺序通过 `core.Drawing.DrawVertices` 提交三角形。
 
-当前皮肤中未定义的插槽会自动回退到 `"default"` 皮肤。若要在皮肤中隐藏某个插槽，显式设置 `frame: ""` 即可。
+当前皮肤中未定义的插槽会自动回退到 `"default"` 皮肤。若要在皮肤中隐藏某个刚性插槽，显式设置 `frame: ""` 即可。
 
 ### Animation（动画）
 
@@ -78,12 +78,12 @@ import "github.com/nsgo-dev/game/pkg/skeletal"
 | `duration` | `float64` | 最后一个关键帧时间 | 动画时长（秒）；省略时自动取所有时间轴的最大关键帧时间。 |
 | `loop` | `bool` | `false` | 文件记录的默认循环标志。 |
 | `bones` | `map[string]BoneTimeline` | — | 每个骨骼的 `translate`、`rotate`、`scale` 轨道。 |
-| `slots` | `map[string]SlotTimeline` | — | 每个插槽的 `attachment` 和 `alpha` 轨道。 |
+| `slots` | `map[string]SlotTimeline` | — | 每个插槽的 `attachment`、`alpha` 和 `deform` 轨道。 |
 | `events` | `[]Event` | — | `{time, name}` 事件标记，按时间递增排列，时间位于 `[0, duration]` 内，`name` 不能为空。 |
 
 骨骼轨道相对于绑定姿势生效：`translate`（`x`、`y`）和 `rotate`（`angle`）叠加到绑定姿势上，`scale`（`x`、`y`，省略时默认为 `1`）与绑定姿势相乘。旋转轨道始终沿跨越 `±π` 的最短角路径插值。
 
-插槽 `attachment` 关键帧（`{time, frame}`）在到达 `time` 时立即切换帧（空字符串隐藏插槽）；`alpha` 关键帧（`{time, value}`）在 `[0, 1]` 内插值不透明度。
+插槽 `attachment` 关键帧（`{time, frame}`）在到达 `time` 时立即切换帧（空字符串隐藏插槽）；`alpha` 关键帧（`{time, value}`）在 `[0, 1]` 内插值不透明度；`deform` 关键帧（`{time, offsets, curve, bezier}`）在附件空间中插值网格顶点的 x/y 偏移，空的 `offsets: []` 表示零偏移，非空时必须与网格顶点数匹配（`2 * 顶点数`）。
 
 每个连续关键帧都可指定从该帧到下一帧的插值曲线 `curve`：
 
@@ -150,12 +150,15 @@ animations:
 - `SetSkin(name string) error` 切换当前皮肤（未覆盖的插槽回退到 `"default"`）。
 - `SetAttachment(slot, frame string)` 覆盖指定插槽绘制的图集帧（空字符串隐藏该插槽）；`ClearAttachment(slot string)` 清除手动覆盖。
 - `UpdateWorldTransforms()` 沿父子骨骼树执行正向运动学；`WorldBone(name string) (BoneTransform, bool)` 读取任意骨骼的世界位置、旋转和缩放，便于挂接武器、判定框或粒子。
-- `Draw(d *core.Drawing)` 更新世界变换，并通过可复用的 `sprite.Batch` 按插槽顺序绘制所有可见附件。
+- `Draw(d *core.Drawing)` 更新世界变换并按插槽顺序绘制所有可见附件：连续刚性插槽合批到 `sprite.Batch`，连续加权网格附件合批到 `core.Drawing.DrawVertices`。
+- `Bounds() math2d.Rect` 返回覆盖全部可见插槽的轴对齐包围盒，网格附件使用变形后的世界坐标顶点，刚性附件使用变换后的帧矩形。
+- `HitTest(x, y float32) (string, bool)` 按绘制顺序从前到后检测绘图点 `(x, y)` 是否命中可见插槽（网格附件检测变形后的三角形，刚性附件检测变换后的矩形），并返回命中的插槽名。
+- `DeformedMesh(slot string, dst []float32) ([]float32, []uint16, bool)` 将指定插槽当前世界空间中的变形顶点写入 `dst`（复用底层数组），并返回顶点数组与三角形索引。
 
 ### 动画与交叉淡入混合
 
 - `Play(anim string, loop bool) error` 从 0 时刻开始播放 `anim`，取消正在进行的混合并立即更新世界变换。
-- `Crossfade(anim string, duration time.Duration, loop bool) error` 在 `duration` 时长内从当前姿态平滑过渡到 `anim`：旋转采用最短角混合，平移、缩放与透明度采用线性混合。如果在混合中途再次调用 `Crossfade`，会先快照当前混合姿态，避免跳帧。
+- `Crossfade(anim string, duration time.Duration, loop bool) error` 在 `duration` 时长内从当前姿态平滑过渡到 `anim`：旋转采用最短角混合，平移、缩放、透明度与网格变形偏移采用线性混合。如果在混合中途再次调用 `Crossfade`，会先快照当前混合姿态，避免跳帧。
 - `Update(dt time.Duration)` 确定性地推进动画与混合，并自动刷新世界变换。
 - `Animation() string`、`Done() bool` 和 `Blending() bool` 用于查询当前播放状态。
 
@@ -185,8 +188,10 @@ hero.Draw(d)
 
 ## 在编辑器中编辑与放置到场景
 
-`.skel.yaml` 骨骼文件可在 `game/editor` 中可视化编辑（骨骼手柄、插槽附件原点手柄、换肤、时间轴关键帧以及运行时播放与交叉淡入预览），并通过内置的 `skeletal` 组件（`sceneformat.SkeletalComponent`，字段为 `version`、`rig`、`atlas`、`skin`、`animation`、`loop`）放置到 `.scene.yaml` 场景中。详见 [2D 骨骼绑定编辑器](editor.md#2d-骨骼绑定编辑器886)。
+`.skel.yaml` 骨骼文件可在 `game/editor` 中可视化编辑（骨骼手柄、插槽附件原点手柄、实时变形网格线框、换肤、时间轴关键帧以及运行时播放与交叉淡入预览），并通过内置的 `skeletal` 组件（`sceneformat.SkeletalComponent`，字段为 `version`、`rig`、`atlas`、`skin`、`animation`、`loop`）放置到 `.scene.yaml` 场景中。详见 [2D 骨骼绑定编辑器](editor.md#2d-骨骼绑定编辑器886)。
 
-`MeshAttachment` 与 `DeformMeshChecked` 提供经过验证的加权三角形数据和确定性的 CPU 线性蒙皮变形流程。`DeformMesh` 作为便捷封装，在输入无效时返回 `nil`。变形偏移必须为每个顶点提供一对 x/y 值，所有引用的骨骼都必须存在且变换为有限值。该独立辅助功能目前尚未把网格附件接入 `.skel.yaml`、`Skeleton.Draw`、编辑器或图集 UV 重映射。现有刚性附件保持不变。
+若需在 `Skeleton` 之外独立执行 CPU 蒙皮，`MeshAttachment`、`DeformMeshChecked`、`DeformMesh` 以及零分配的 `DeformMeshInto` 会校验网格数据、权重与变形偏移，并直接根据 `BoneTransform` 映射表计算变形后的顶点坐标。
+
+使用 `gametest.RenderOps` 渲染的同一披风骨骼在启用加权网格附件和变形关键帧前后的对比图：[刚性披风改动前](../screenshots/skeletal-mesh/cape-before.png)、[弯曲网格披风改动后](../screenshots/skeletal-mesh/cape-after.png)。
 
 动画的 `events` 加载为 `Animation.Events` 中的 `AnimationEvent`。`Update` 会按时间顺序为本步播放经过的每个事件调用 `Skeleton.OnEvent(animation, name)`：时间为 `0` 的事件在 `Play` 后的第一步触发，循环动画每一遍触发一次（一个很长的步跨越多遍时每遍都会触发），单次动画在结束的那一步触发位于末尾的事件。交叉淡入时只有新进入的动画触发事件。

@@ -129,7 +129,7 @@ func rigPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 		}
 		for _, sn := range slices.Sorted(maps.Keys(anim.Slots)) {
 			tl := anim.Slots[sn]
-			fmt.Fprintf(&b, "|s:%s:%d,%d", sn, len(tl.Attachment), len(tl.Alpha))
+			fmt.Fprintf(&b, "|s:%s:%d,%d,%d", sn, len(tl.Attachment), len(tl.Alpha), len(tl.Deform))
 		}
 		return b.String()
 	})

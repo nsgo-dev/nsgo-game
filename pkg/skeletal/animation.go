@@ -51,15 +51,15 @@ func (s *Skeleton) Play(anim string, loop bool) error {
 	s.blending = false
 	s.blendElapsed = 0
 	s.blendDuration = 0
-	s.sampleTrack(s.current, s.localBones, s.slotAlpha, s.slotAnimFrame, s.slotAnimHasFrame)
+	s.sampleTrack(s.current, s.localBones, s.slotAlpha, s.slotAnimFrame, s.slotAnimHasFrame, s.slotDeform, s.slotHasDeform)
 	s.UpdateWorldTransforms()
 	return nil
 }
 
 // Crossfade smoothly blends from the current pose into the named animation over
 // duration, using shortest-angle rotation blending and linear translation,
-// scale and alpha blending. If duration <= 0, Crossfade switches immediately
-// like Play.
+// scale, alpha and mesh deform blending. If duration <= 0, Crossfade switches
+// immediately like Play.
 func (s *Skeleton) Crossfade(anim string, duration time.Duration, loop bool) error {
 	a, err := s.lookupAnim(anim)
 	if err != nil {
@@ -75,6 +75,8 @@ func (s *Skeleton) Crossfade(anim string, duration time.Duration, loop bool) err
 		copy(s.fromAlpha, s.slotAlpha)
 		copy(s.fromFrame, s.slotAnimFrame)
 		copy(s.fromHasFrame, s.slotAnimHasFrame)
+		copyDeform(s.fromDeform, s.slotDeform)
+		copy(s.fromHasDeform, s.slotHasDeform)
 		s.outgoing = trackState{}
 		s.outgoingSnapshot = true
 	} else if s.current.anim != nil {
@@ -86,6 +88,8 @@ func (s *Skeleton) Crossfade(anim string, duration time.Duration, loop bool) err
 		copy(s.fromAlpha, s.slotAlpha)
 		copy(s.fromFrame, s.slotAnimFrame)
 		copy(s.fromHasFrame, s.slotAnimHasFrame)
+		copyDeform(s.fromDeform, s.slotDeform)
+		copy(s.fromHasDeform, s.slotHasDeform)
 		s.outgoing = trackState{}
 		s.outgoingSnapshot = true
 	}
@@ -135,7 +139,7 @@ func (s *Skeleton) Update(dt time.Duration) {
 		w := float32(s.blendElapsed) / float32(s.blendDuration)
 		s.applyBlend(w)
 	} else {
-		s.sampleTrack(s.current, s.localBones, s.slotAlpha, s.slotAnimFrame, s.slotAnimHasFrame)
+		s.sampleTrack(s.current, s.localBones, s.slotAlpha, s.slotAnimFrame, s.slotAnimHasFrame, s.slotDeform, s.slotHasDeform)
 	}
 	s.UpdateWorldTransforms()
 }
@@ -172,9 +176,9 @@ func (s *Skeleton) lookupAnim(name string) (*Animation, error) {
 
 func (s *Skeleton) applyBlend(w float32) {
 	if !s.outgoingSnapshot {
-		s.sampleTrack(s.outgoing, s.fromBones, s.fromAlpha, s.fromFrame, s.fromHasFrame)
+		s.sampleTrack(s.outgoing, s.fromBones, s.fromAlpha, s.fromFrame, s.fromHasFrame, s.fromDeform, s.fromHasDeform)
 	}
-	s.sampleTrack(s.current, s.toBones, s.toAlpha, s.toFrame, s.toHasFrame)
+	s.sampleTrack(s.current, s.toBones, s.toAlpha, s.toFrame, s.toHasFrame, s.toDeform, s.toHasDeform)
 
 	for i := range s.localBones {
 		fb, tb := s.fromBones[i], s.toBones[i]
@@ -195,11 +199,22 @@ func (s *Skeleton) applyBlend(w float32) {
 			s.slotAnimFrame[i] = s.toFrame[i]
 			s.slotAnimHasFrame[i] = s.toHasFrame[i]
 		}
+		if s.fromHasDeform[i] || s.toHasDeform[i] {
+			dst := s.slotDeform[i]
+			from := s.fromDeform[i]
+			to := s.toDeform[i]
+			for j := range dst {
+				dst[j] = lerp(from[j], to[j], w)
+			}
+			s.slotHasDeform[i] = true
+		} else {
+			s.slotHasDeform[i] = false
+		}
 	}
 }
 
-func (s *Skeleton) sampleTrack(tr trackState, bones []BoneTransform, alpha []float32, frames []string, hasFrame []bool) {
-	s.resetPoseToBind(bones, alpha, frames, hasFrame)
+func (s *Skeleton) sampleTrack(tr trackState, bones []BoneTransform, alpha []float32, frames []string, hasFrame []bool, deform [][]float32, hasDeform []bool) {
+	s.resetPoseToBind(bones, alpha, frames, hasFrame, deform, hasDeform)
 	if tr.anim == nil {
 		return
 	}
@@ -231,6 +246,64 @@ func (s *Skeleton) sampleTrack(tr trackState, bones []BoneTransform, alpha []flo
 				hasFrame[si] = true
 			}
 		}
+		if len(st.tl.Deform) > 0 && len(deform[si]) > 0 {
+			sampleDeform(deform[si], st.tl.Deform, t)
+			hasDeform[si] = true
+		}
+	}
+}
+
+func copyDeform(dst, src [][]float32) {
+	for i := range dst {
+		if len(dst[i]) > 0 {
+			copy(dst[i], src[i])
+		}
+	}
+}
+
+func sampleDeform(dst []float32, keys []DeformKeyframe, t time.Duration) {
+	n := len(keys)
+	if n == 0 || len(dst) == 0 {
+		return
+	}
+	if t <= keys[0].Time {
+		copyDeformOffsets(dst, keys[0].Offsets)
+		return
+	}
+	if t >= keys[n-1].Time {
+		copyDeformOffsets(dst, keys[n-1].Offsets)
+		return
+	}
+	i := sort.Search(n, func(j int) bool { return keys[j].Time > t }) - 1
+	k0, k1 := keys[i], keys[i+1]
+	span := k1.Time - k0.Time
+	if span <= 0 {
+		copyDeformOffsets(dst, k1.Offsets)
+		return
+	}
+	u := float32(t-k0.Time) / float32(span)
+	p := evalCurve(k0.Curve, k0.Bezier, u)
+	o0, o1 := k0.Offsets, k1.Offsets
+	for j := range dst {
+		var a, b float32
+		if j < len(o0) {
+			a = o0[j]
+		}
+		if j < len(o1) {
+			b = o1[j]
+		}
+		dst[j] = lerp(a, b, p)
+	}
+}
+
+func copyDeformOffsets(dst, src []float32) {
+	if len(src) == 0 {
+		clear(dst)
+		return
+	}
+	copied := copy(dst, src)
+	if copied < len(dst) {
+		clear(dst[copied:])
 	}
 }
 

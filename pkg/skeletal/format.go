@@ -39,11 +39,17 @@ type SkeletonData struct {
 	// Animations maps each animation's name to its timelines.
 	Animations map[string]*Animation
 
-	boneIndex  map[string]int
-	slotIndex  map[string]int
-	boneParent []int
-	boneOrder  []int
-	slotBone   []int
+	boneIndex         map[string]int
+	slotIndex         map[string]int
+	boneParent        []int
+	boneOrder         []int
+	slotBone          []int
+	bindBones         []BoneTransform
+	bindBoneInv       []affine2D
+	compiledSkins     map[string][]compiledSlotAttach
+	slotMaxMeshFloats []int
+	maxMeshVertFloats int
+	totalMeshTriVerts int
 }
 
 // BoneData describes one bone's bind pose relative to its parent.
@@ -151,10 +157,20 @@ type BoneTimeline struct {
 	Scale     []Vec2Keyframe
 }
 
-// SlotTimeline holds the optional attachment and opacity tracks for one slot.
+// SlotTimeline holds the optional attachment, opacity and mesh deform tracks for one slot.
 type SlotTimeline struct {
 	Attachment []AttachmentKeyframe
 	Alpha      []FloatKeyframe
+	Deform     []DeformKeyframe
+}
+
+// DeformKeyframe offsets a mesh attachment's vertices in attachment space at Time.
+// Empty Offsets means zero deformation on every vertex; otherwise Offsets holds one x/y pair per mesh vertex.
+type DeformKeyframe struct {
+	Time    time.Duration
+	Offsets []float32
+	Curve   CurveType
+	Bezier  [4]float32
 }
 
 // Vec2Keyframe is a two-component keyframe (translation offset or scale factor).
@@ -391,22 +407,85 @@ func (sd *SkeletonData) compile() error {
 		sd.slotBone[i] = bi
 	}
 
+	// Compute bind-pose world bone transforms and their inverses for linear blend skinning.
+	sd.bindBones = make([]BoneTransform, len(sd.Bones))
+	sd.bindBoneInv = make([]affine2D, len(sd.Bones))
+	rootBind := BoneTransform{ScaleX: 1, ScaleY: 1}
+	for _, bi := range sd.boneOrder {
+		b := sd.Bones[bi]
+		parent := rootBind
+		if pi := sd.boneParent[bi]; pi >= 0 {
+			parent = sd.bindBones[pi]
+		}
+		wb := composeTransform(parent, b.X, b.Y, b.Rotation, b.ScaleX, b.ScaleY)
+		sd.bindBones[bi] = wb
+		sd.bindBoneInv[bi] = invertBoneAffine(wb)
+	}
+
+	knownBones := make(map[string]bool, len(sd.boneIndex))
+	for name := range sd.boneIndex {
+		knownBones[name] = true
+	}
+
+	sd.compiledSkins = make(map[string][]compiledSlotAttach, len(sd.Skins))
+	sd.slotMaxMeshFloats = make([]int, len(sd.Slots))
+	slotMaxTriVerts := make([]int, len(sd.Slots))
+	sd.maxMeshVertFloats = 0
+	sd.totalMeshTriVerts = 0
+	slotMeshes := make([][]*MeshAttachment, len(sd.Slots))
+
 	// Maps are walked in sorted order, so the same problem is reported every time when several are there.
 	for _, skinName := range slices.Sorted(maps.Keys(sd.Skins)) {
-		for _, slotName := range slices.Sorted(maps.Keys(sd.Skins[skinName])) {
-			if _, ok := sd.slotIndex[slotName]; !ok {
+		skin := sd.Skins[skinName]
+		compiled := make([]compiledSlotAttach, len(sd.Slots))
+		for _, slotName := range slices.Sorted(maps.Keys(skin)) {
+			si, ok := sd.slotIndex[slotName]
+			if !ok {
 				return loaderr.Errorf(loaderr.Path("skins", skinName, slotName), "key the skin's attachments by slot names defined in slots", "skin %q references unknown slot %q", skinName, slotName)
 			}
-			if mesh := sd.Skins[skinName][slotName].Mesh; mesh != nil {
-				bones := make(map[string]bool, len(sd.boneIndex))
-				for name := range sd.boneIndex {
-					bones[name] = true
-				}
-				if err := mesh.Validate(bones); err != nil {
+			att := skin[slotName]
+			entry := compiledSlotAttach{present: true, att: att}
+			if mesh := att.Mesh; mesh != nil {
+				if err := mesh.Validate(knownBones); err != nil {
 					return loaderr.Errorf(loaderr.Path("skins", skinName, slotName, "mesh"), "provide a valid weighted triangle mesh", "%w", err)
 				}
+				totalW := 0
+				for _, ws := range mesh.Weights {
+					totalW += len(ws)
+				}
+				cw := make([]compiledWeight, 0, totalW)
+				offsets := make([]int, len(mesh.Weights)+1)
+				for vi, ws := range mesh.Weights {
+					offsets[vi] = len(cw)
+					for _, w := range ws {
+						cw = append(cw, compiledWeight{boneIdx: sd.boneIndex[w.Bone], weight: w.Weight})
+					}
+				}
+				offsets[len(mesh.Weights)] = len(cw)
+				slotBind := composeTransform(sd.bindBones[sd.slotBone[si]], att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
+				entry.mesh = &compiledMesh{
+					mesh:          mesh,
+					bindSlot:      affineFromBone(slotBind),
+					weights:       cw,
+					weightOffsets: offsets,
+				}
+				slotMeshes[si] = append(slotMeshes[si], mesh)
+				if len(mesh.Vertices) > sd.slotMaxMeshFloats[si] {
+					sd.slotMaxMeshFloats[si] = len(mesh.Vertices)
+				}
+				if len(mesh.Vertices) > sd.maxMeshVertFloats {
+					sd.maxMeshVertFloats = len(mesh.Vertices)
+				}
+				if len(mesh.Triangles) > slotMaxTriVerts[si] {
+					slotMaxTriVerts[si] = len(mesh.Triangles)
+				}
 			}
+			compiled[si] = entry
 		}
+		sd.compiledSkins[skinName] = compiled
+	}
+	for _, n := range slotMaxTriVerts {
+		sd.totalMeshTriVerts += n
 	}
 
 	for _, animName := range slices.Sorted(maps.Keys(sd.Animations)) {
@@ -440,7 +519,28 @@ func (sd *SkeletonData) compile() error {
 			if !ok {
 				return loaderr.Errorf(loaderr.Path("animations", animName, "slots", slotName), "key the animation's slot timelines by slot names defined in slots", "animation %q references unknown slot %q", animName, slotName)
 			}
-			anim.slotTimelines = append(anim.slotTimelines, indexedSlotTimeline{slotIdx: si, tl: anim.Slots[slotName]})
+			st := anim.Slots[slotName]
+			if len(st.Deform) > 0 {
+				meshes := slotMeshes[si]
+				if len(meshes) == 0 {
+					return loaderr.Errorf(loaderr.Path("animations", animName, "slots", slotName, "deform"), "attach a mesh to this slot before adding deform keyframes", "animation %q slot %q has deform keyframes but no mesh attachment", animName, slotName)
+				}
+				for i, dk := range st.Deform {
+					at := loaderr.Path("animations", animName, "slots", slotName, "deform", i)
+					if dk.Time < 0 {
+						return loaderr.Errorf(loaderr.Join(at, "time"), fixKeyTime, "keyframe %d has invalid time %v", i, dk.Time)
+					}
+					if i > 0 && dk.Time < st.Deform[i-1].Time {
+						return loaderr.Errorf(loaderr.Join(at, "time"), fixKeyTime, "keyframe %d time %v precedes previous keyframe %v", i, dk.Time, st.Deform[i-1].Time)
+					}
+					for _, mesh := range meshes {
+						if err := mesh.ValidateDeformOffsets(dk.Offsets); err != nil {
+							return loaderr.Errorf(loaderr.Join(at, "offsets"), "give empty offsets or one finite x/y pair per mesh vertex", "%w", err)
+						}
+					}
+				}
+			}
+			anim.slotTimelines = append(anim.slotTimelines, indexedSlotTimeline{slotIdx: si, tl: st})
 		}
 	}
 
@@ -518,10 +618,10 @@ type rawSlot struct {
 	Alpha *float32 `yaml:"alpha,omitempty"`
 }
 
-// rawAttach places one atlas frame on a slot, relative to the slot's bone.
+// rawAttach places one atlas frame or weighted mesh on a slot, relative to the slot's bone.
 type rawAttach struct {
-	// Frame is the atlas frame name to draw; empty hides the slot.
-	Frame string `yaml:"frame" schema:"required"`
+	// Frame is the atlas frame name to draw; empty hides a rigid slot or defers to mesh.frame.
+	Frame string `yaml:"frame"`
 	// X and Y are the attachment's offset in its bone's local space.
 	X float32 `yaml:"x,omitempty"`
 	// Y is the attachment's offset on the second axis; X is the first.
@@ -536,21 +636,30 @@ type rawAttach struct {
 	OriginX float32 `yaml:"originX,omitempty"`
 	// OriginY is the pivot point's second coordinate; OriginX is the first.
 	OriginY float32 `yaml:"originY,omitempty"`
-	// Mesh is an optional weighted mesh in attachment space.
+	// Mesh is an optional weighted triangle mesh in attachment space.
 	Mesh *rawMesh `yaml:"mesh,omitempty"`
 }
 
+// rawMesh describes a weighted triangle mesh attachment in bind-pose attachment space.
 type rawMesh struct {
-	Frame     string            `yaml:"frame,omitempty"`
-	UVs       []float32         `yaml:"uvs,omitempty,flow"`
-	Vertices  []float32         `yaml:"vertices,omitempty,flow"`
-	Triangles []uint16          `yaml:"triangles,omitempty,flow"`
-	Weights   [][]rawMeshWeight `yaml:"weights,omitempty"`
+	// Frame is the atlas frame name that textures the mesh; empty falls back to the attachment's frame.
+	Frame string `yaml:"frame,omitempty"`
+	// UVs holds normalized [0, 1] u/v coordinates in pairs, one pair per vertex.
+	UVs []float32 `yaml:"uvs,omitempty,flow"`
+	// Vertices holds bind-pose x/y coordinates in attachment space, one pair per vertex.
+	Vertices []float32 `yaml:"vertices,omitempty,flow"`
+	// Triangles holds zero-based vertex indices in triples forming the mesh triangles.
+	Triangles []uint16 `yaml:"triangles,omitempty,flow"`
+	// Weights holds one to four bone-weight entries per vertex summing to 1.
+	Weights [][]rawMeshWeight `yaml:"weights,omitempty"`
 }
 
+// rawMeshWeight binds one mesh vertex to one bone with weight W.
 type rawMeshWeight struct {
-	Bone   string  `yaml:"bone"`
-	Weight float32 `yaml:"w"`
+	// Bone is the name of the influencing bone defined in bones.
+	Bone string `yaml:"bone" schema:"required"`
+	// Weight is the bone's linear-blend weight for this vertex, in [0, 1].
+	Weight float32 `yaml:"w" schema:"required"`
 }
 
 // rawAnimation holds the bone and slot timelines of one named motion.
@@ -585,12 +694,26 @@ type rawBoneTimeline struct {
 	Scale []rawScaleKeyframe `yaml:"scale,omitempty"`
 }
 
-// rawSlotTimeline holds the optional attachment and opacity tracks for one slot.
+// rawSlotTimeline holds the optional attachment, opacity and mesh deform tracks for one slot.
 type rawSlotTimeline struct {
 	// Attachment swaps the slot's atlas frame.
 	Attachment []rawAttachKeyframe `yaml:"attachment,omitempty"`
 	// Alpha changes the slot's opacity.
 	Alpha []rawAlphaKeyframe `yaml:"alpha,omitempty"`
+	// Deform offsets the slot's weighted mesh vertices in attachment space.
+	Deform []rawDeformKeyframe `yaml:"deform,omitempty"`
+}
+
+// rawDeformKeyframe offsets a mesh attachment's vertices at Time.
+type rawDeformKeyframe struct {
+	// Time is the keyframe's time in seconds, from 0 to the animation's duration.
+	Time float64 `yaml:"time" schema:"required"`
+	// Offsets holds per-vertex x/y deltas in attachment space, or empty for zero deformation.
+	Offsets []float32 `yaml:"offsets,flow"`
+	// Curve is how the value interpolates to the next keyframe: linear, stepped or bezier; empty is linear.
+	Curve string `yaml:"curve,omitempty"`
+	// Bezier holds the cubic Bezier control points cx1, cy1, cx2, cy2 when curve is bezier.
+	Bezier []float32 `yaml:"bezier,flow,omitempty"`
 }
 
 // rawVec2Keyframe is a two-component keyframe, used by translation and scale tracks.
@@ -767,6 +890,31 @@ func decodeAnimation(name string, ra rawAnimation) (*Animation, error) {
 						return nil, loaderr.Errorf(loaderr.Join(at, "alpha", i, "curve"), fixCurve, "%w", err)
 					}
 					st.Alpha[i] = FloatKeyframe{Time: t, Value: rk.Value, Curve: c, Bezier: bz}
+					trackMax(t)
+				}
+			}
+			if len(rst.Deform) > 0 {
+				st.Deform = make([]DeformKeyframe, len(rst.Deform))
+				for i, rk := range rst.Deform {
+					t, err := decodeTime(rk.Time, i, st.Deform, func(k DeformKeyframe) time.Duration { return k.Time })
+					if err != nil {
+						return nil, loaderr.Errorf(loaderr.Join(at, "deform", i, "time"), fixKeyTime, "%w", err)
+					}
+					c, bz, err := decodeCurve(rk.Curve, rk.Bezier)
+					if err != nil {
+						return nil, loaderr.Errorf(loaderr.Join(at, "deform", i, "curve"), fixCurve, "%w", err)
+					}
+					if len(rk.Offsets)%2 != 0 {
+						return nil, loaderr.Errorf(loaderr.Join(at, "deform", i, "offsets"), "give empty offsets or one finite x/y pair per mesh vertex", "skeletal: animation %q slot %q deform[%d]: odd offset count %d", name, slotName, i, len(rk.Offsets))
+					}
+					if err := checkFinite(rk.Offsets...); err != nil {
+						return nil, loaderr.Errorf(loaderr.Join(at, "deform", i, "offsets"), fixFinite, "skeletal: animation %q slot %q deform[%d]: %w", name, slotName, i, err)
+					}
+					var offsets []float32
+					if len(rk.Offsets) > 0 {
+						offsets = slices.Clone(rk.Offsets)
+					}
+					st.Deform[i] = DeformKeyframe{Time: t, Offsets: offsets, Curve: c, Bezier: bz}
 					trackMax(t)
 				}
 			}

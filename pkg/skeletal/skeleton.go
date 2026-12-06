@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -44,23 +45,33 @@ type Skeleton struct {
 	atlas *sprite.Atlas
 	skin  string
 
+	defSkinCompiled    []compiledSlotAttach
+	activeSkinCompiled []compiledSlotAttach
+
 	localBones       []BoneTransform
 	worldBones       []BoneTransform
+	skinMatrices     []affine2D
 	slotAlpha        []float32
 	slotAnimFrame    []string
 	slotAnimHasFrame []bool
 	slotOverride     []string
 	slotHasOverride  []bool
+	slotDeform       [][]float32
+	slotHasDeform    []bool
 
 	// Reusable scratch buffers for animation sampling and crossfading.
-	fromBones    []BoneTransform
-	toBones      []BoneTransform
-	fromAlpha    []float32
-	toAlpha      []float32
-	fromFrame    []string
-	fromHasFrame []bool
-	toFrame      []string
-	toHasFrame   []bool
+	fromBones     []BoneTransform
+	toBones       []BoneTransform
+	fromAlpha     []float32
+	toAlpha       []float32
+	fromFrame     []string
+	fromHasFrame  []bool
+	toFrame       []string
+	toHasFrame    []bool
+	fromDeform    [][]float32
+	toDeform      [][]float32
+	fromHasDeform []bool
+	toHasDeform   []bool
 
 	current          trackState
 	outgoing         trackState
@@ -73,7 +84,6 @@ type Skeleton struct {
 	sprites      []sprite.Sprite
 	batch        sprite.Batch
 	meshScratch  []float32
-	meshBones    map[string]BoneTransform
 	meshVertices []core.CanvasVertex
 }
 
@@ -104,11 +114,14 @@ func NewSkeleton(data *SkeletonData, atlas *sprite.Atlas) *Skeleton {
 	ns := len(data.Slots)
 	s.localBones = make([]BoneTransform, nb)
 	s.worldBones = make([]BoneTransform, nb)
+	s.skinMatrices = make([]affine2D, nb)
 	s.slotAlpha = make([]float32, ns)
 	s.slotAnimFrame = make([]string, ns)
 	s.slotAnimHasFrame = make([]bool, ns)
 	s.slotOverride = make([]string, ns)
 	s.slotHasOverride = make([]bool, ns)
+	s.slotDeform = make([][]float32, ns)
+	s.slotHasDeform = make([]bool, ns)
 
 	s.fromBones = make([]BoneTransform, nb)
 	s.toBones = make([]BoneTransform, nb)
@@ -118,14 +131,32 @@ func NewSkeleton(data *SkeletonData, atlas *sprite.Atlas) *Skeleton {
 	s.fromHasFrame = make([]bool, ns)
 	s.toFrame = make([]string, ns)
 	s.toHasFrame = make([]bool, ns)
+	s.fromDeform = make([][]float32, ns)
+	s.toDeform = make([][]float32, ns)
+	s.fromHasDeform = make([]bool, ns)
+	s.toHasDeform = make([]bool, ns)
+
+	for i, n := range data.slotMaxMeshFloats {
+		if n > 0 {
+			s.slotDeform[i] = make([]float32, n)
+			s.fromDeform[i] = make([]float32, n)
+			s.toDeform[i] = make([]float32, n)
+		}
+	}
 
 	s.sprites = make([]sprite.Sprite, ns)
 	s.batch = sprite.Batch{
 		Atlas:   atlas,
 		Sprites: make([]*sprite.Sprite, 0, ns),
 	}
-	s.meshBones = make(map[string]BoneTransform, nb)
+	if data.maxMeshVertFloats > 0 {
+		s.meshScratch = make([]float32, data.maxMeshVertFloats)
+	}
+	if data.totalMeshTriVerts > 0 {
+		s.meshVertices = make([]core.CanvasVertex, 0, data.totalMeshTriVerts)
+	}
 
+	s.defSkinCompiled = data.compiledSkins["default"]
 	if _, ok := data.Skins["default"]; ok {
 		s.skin = "default"
 	}
@@ -149,6 +180,11 @@ func (s *Skeleton) SetSkin(name string) error {
 		return fmt.Errorf("skeletal: unknown skin %q", name)
 	}
 	s.skin = name
+	if name != "" && name != "default" {
+		s.activeSkinCompiled = s.data.compiledSkins[name]
+	} else {
+		s.activeSkinCompiled = nil
+	}
 	return nil
 }
 
@@ -192,11 +228,11 @@ func (s *Skeleton) ResetToBindPose() {
 	s.blending = false
 	s.blendElapsed = 0
 	s.blendDuration = 0
-	s.resetPoseToBind(s.localBones, s.slotAlpha, s.slotAnimFrame, s.slotAnimHasFrame)
+	s.resetPoseToBind(s.localBones, s.slotAlpha, s.slotAnimFrame, s.slotAnimHasFrame, s.slotDeform, s.slotHasDeform)
 	s.UpdateWorldTransforms()
 }
 
-func (s *Skeleton) resetPoseToBind(bones []BoneTransform, alpha []float32, frames []string, hasFrame []bool) {
+func (s *Skeleton) resetPoseToBind(bones []BoneTransform, alpha []float32, frames []string, hasFrame []bool, deform [][]float32, hasDeform []bool) {
 	for i, b := range s.data.Bones {
 		bones[i] = BoneTransform{
 			X:        b.X,
@@ -210,6 +246,10 @@ func (s *Skeleton) resetPoseToBind(bones []BoneTransform, alpha []float32, frame
 		alpha[i] = sl.Alpha
 		frames[i] = ""
 		hasFrame[i] = false
+		if len(deform[i]) > 0 {
+			clear(deform[i])
+		}
+		hasDeform[i] = false
 	}
 }
 
@@ -226,7 +266,9 @@ func (s *Skeleton) UpdateWorldTransforms() {
 		if pi := s.data.boneParent[bi]; pi >= 0 {
 			parent = s.worldBones[pi]
 		}
-		s.worldBones[bi] = composeTransform(parent, lb.X, lb.Y, lb.Rotation, lb.ScaleX, lb.ScaleY)
+		wb := composeTransform(parent, lb.X, lb.Y, lb.Rotation, lb.ScaleX, lb.ScaleY)
+		s.worldBones[bi] = wb
+		s.skinMatrices[bi] = mulAffine(affineFromBone(wb), s.data.bindBoneInv[bi])
 	}
 }
 
@@ -244,8 +286,85 @@ func (s *Skeleton) WorldBone(name string) (BoneTransform, bool) {
 	return s.worldBones[idx], true
 }
 
+func (s *Skeleton) resolveSlot(i int) (Attachment, *compiledMesh) {
+	if len(s.activeSkinCompiled) > i && s.activeSkinCompiled[i].present {
+		e := s.activeSkinCompiled[i]
+		return e.att, e.mesh
+	}
+	if len(s.defSkinCompiled) > i && s.defSkinCompiled[i].present {
+		e := s.defSkinCompiled[i]
+		return e.att, e.mesh
+	}
+	return Attachment{Frame: s.data.Slots[i].Attachment, ScaleX: 1, ScaleY: 1}, nil
+}
+
+func (s *Skeleton) resolveSlotFrame(i int, att Attachment) string {
+	frameName := att.Frame
+	if frameName == "" && att.Mesh != nil {
+		frameName = att.Mesh.Frame
+	}
+	if s.slotAnimHasFrame[i] {
+		frameName = s.slotAnimFrame[i]
+	}
+	if s.slotHasOverride[i] {
+		frameName = s.slotOverride[i]
+	}
+	return frameName
+}
+
+func (s *Skeleton) slotExplicitlyHidden(i int) bool {
+	if s.slotHasOverride[i] {
+		return s.slotOverride[i] == ""
+	}
+	if s.slotAnimHasFrame[i] {
+		return s.slotAnimFrame[i] == ""
+	}
+	return false
+}
+
+func (s *Skeleton) deformSlot(i int, cm *compiledMesh, dst []float32) []float32 {
+	var offsets []float32
+	if s.slotHasDeform[i] {
+		offsets = s.slotDeform[i]
+	}
+	return deformCompiledMesh(dst, cm, s.skinMatrices, offsets)
+}
+
+func remapMeshUV(f sprite.Frame, u, v float32) (float32, float32) {
+	fullW := f.Width
+	if fullW <= 0 {
+		fullW = f.W
+	}
+	fullH := f.Height
+	if fullH <= 0 {
+		fullH = f.H
+	}
+	lx := min(max(u*fullW-f.OffsetX, 0), f.W)
+	ly := min(max(v*fullH-f.OffsetY, 0), f.H)
+	return f.X + lx, f.Y + ly
+}
+
+func meshVertexColor(tint core.Color, alpha float32) (core.Color, bool) {
+	if tint == 0 {
+		if alpha >= 1 {
+			return 0, true
+		}
+		c := core.RGBA(0xffffff, alpha)
+		return c, c&0xff != 0
+	}
+	if alpha >= 1 {
+		return tint, true
+	}
+	c := tint.Faded(alpha)
+	if c&0xff == 0 {
+		return 0, false
+	}
+	return c, true
+}
+
 // Draw updates world transforms and draws every visible slot into d in slot
-// draw order through a reusable sprite.Batch.
+// draw order, batching consecutive rigid slots through sprite.Batch and
+// consecutive weighted mesh attachments through core.Drawing.DrawVertices.
 func (s *Skeleton) Draw(d *core.Drawing) {
 	if s.data == nil || s.atlas == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 {
 		return
@@ -267,34 +386,24 @@ func (s *Skeleton) Draw(d *core.Drawing) {
 	s.UpdateWorldTransforms()
 	s.batch.Atlas = s.atlas
 	s.batch.Sprites = s.batch.Sprites[:0]
+	s.meshVertices = s.meshVertices[:0]
 
-	defSkin := s.data.Skins["default"]
-	var activeSkin Skin
-	if s.skin != "" && s.skin != "default" {
-		activeSkin = s.data.Skins[s.skin]
+	flushSprites := func() {
+		if len(s.batch.Sprites) > 0 {
+			s.batch.Draw(d)
+			s.batch.Sprites = s.batch.Sprites[:0]
+		}
+	}
+	flushMeshes := func() {
+		if len(s.meshVertices) > 0 {
+			d.DrawVertices(s.atlas.Image, s.meshVertices)
+			s.meshVertices = s.meshVertices[:0]
+		}
 	}
 
-	for i, slot := range s.data.Slots {
-		att := Attachment{Frame: slot.Attachment, ScaleX: 1, ScaleY: 1}
-		if a, ok := defSkin[slot.Name]; ok {
-			att = a
-		}
-		if activeSkin != nil {
-			if a, ok := activeSkin[slot.Name]; ok {
-				att = a
-			}
-		}
-
-		frameName := att.Frame
-		if s.slotAnimHasFrame[i] {
-			frameName = s.slotAnimFrame[i]
-		}
-		if s.slotHasOverride[i] {
-			frameName = s.slotOverride[i]
-		}
-		if frameName == "" && att.Mesh != nil {
-			frameName = att.Mesh.Frame
-		}
+	for i := range s.data.Slots {
+		att, cm := s.resolveSlot(i)
+		frameName := s.resolveSlotFrame(i, att)
 		if frameName == "" {
 			continue
 		}
@@ -307,41 +416,33 @@ func (s *Skeleton) Draw(d *core.Drawing) {
 		if alpha <= 0 {
 			continue
 		}
-		if att.Mesh != nil {
-			mesh := att.Mesh
-			meshFrameName := mesh.Frame
-			if meshFrameName == "" {
-				meshFrameName = frameName
-			}
-			meshFrame, meshOK := s.atlas.Frames[meshFrameName]
-			if !meshOK {
+		if cm != nil {
+			mesh := cm.mesh
+			if len(mesh.Triangles) < 3 {
 				continue
 			}
-			for bi, bone := range s.data.Bones {
-				s.meshBones[bone.Name] = s.worldBones[bi]
+			vColor, visible := meshVertexColor(tint, alpha)
+			if !visible {
+				continue
 			}
+			flushSprites()
 			if cap(s.meshScratch) < len(mesh.Vertices) {
 				s.meshScratch = make([]float32, len(mesh.Vertices))
 			}
-			deformed, err := DeformMeshInto(s.meshScratch[:len(mesh.Vertices)], *mesh, s.meshBones, nil)
-			if err != nil {
-				continue
-			}
-			need := len(mesh.Triangles)
-			if cap(s.meshVertices) < need {
-				s.meshVertices = make([]core.CanvasVertex, need)
-			} else {
-				s.meshVertices = s.meshVertices[:need]
-			}
-			for vi, idx := range mesh.Triangles {
+			deformed := s.deformSlot(i, cm, s.meshScratch)
+			for _, idx := range mesh.Triangles {
 				p := int(idx)
-				u, v := mesh.UVs[2*p], mesh.UVs[2*p+1]
-				s.meshVertices[vi] = core.CanvasVertex{Position: core.Point{X: core.Points(deformed[2*p]), Y: core.Points(deformed[2*p+1])}, TexCoord: core.Point{X: core.Points(meshFrame.X + u*meshFrame.W), Y: core.Points(meshFrame.Y + v*meshFrame.H)}, Color: tint}
+				tx, ty := remapMeshUV(frame, mesh.UVs[2*p], mesh.UVs[2*p+1])
+				s.meshVertices = append(s.meshVertices, core.CanvasVertex{
+					Position: core.Point{X: core.Points(deformed[2*p]), Y: core.Points(deformed[2*p+1])},
+					TexCoord: core.Point{X: core.Points(tx), Y: core.Points(ty)},
+					Color:    vColor,
+				})
 			}
-			d.DrawVertices(s.atlas.Image, s.meshVertices)
 			continue
 		}
 
+		flushMeshes()
 		wt := composeTransform(s.worldBones[s.data.slotBone[i]], att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
 		sp := &s.sprites[i]
 		*sp = sprite.Sprite{
@@ -359,7 +460,209 @@ func (s *Skeleton) Draw(d *core.Drawing) {
 		}
 		s.batch.Sprites = append(s.batch.Sprites, sp)
 	}
-	s.batch.Draw(d)
+	flushSprites()
+	flushMeshes()
+}
+
+// Bounds returns the axis-aligned bounding rectangle covering all visible slots
+// in the drawing's coordinates, using deformed world-space vertices for mesh
+// attachments and sprite bounds for rigid attachments. Returns the zero Rect
+// when the skeleton has no visible geometry.
+func (s *Skeleton) Bounds() math2d.Rect {
+	if s == nil || s.data == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 {
+		return math2d.Rect{}
+	}
+	s.UpdateWorldTransforms()
+	var minX, minY, maxX, maxY float32
+	hasAny := false
+	expand := func(x, y float32) {
+		if !hasAny {
+			minX, maxX = x, x
+			minY, maxY = y, y
+			hasAny = true
+			return
+		}
+		if x < minX {
+			minX = x
+		} else if x > maxX {
+			maxX = x
+		}
+		if y < minY {
+			minY = y
+		} else if y > maxY {
+			maxY = y
+		}
+	}
+
+	for i := range s.data.Slots {
+		if s.slotAlpha[i] <= 0 || s.slotExplicitlyHidden(i) {
+			continue
+		}
+		att, cm := s.resolveSlot(i)
+		frameName := s.resolveSlotFrame(i, att)
+		if cm != nil {
+			if s.atlas != nil {
+				if frameName == "" {
+					continue
+				}
+				if _, ok := s.atlas.Frames[frameName]; !ok {
+					continue
+				}
+			}
+			mesh := cm.mesh
+			if len(mesh.Vertices) < 2 {
+				continue
+			}
+			if cap(s.meshScratch) < len(mesh.Vertices) {
+				s.meshScratch = make([]float32, len(mesh.Vertices))
+			}
+			deformed := s.deformSlot(i, cm, s.meshScratch)
+			for p := 0; p < len(deformed); p += 2 {
+				expand(deformed[p], deformed[p+1])
+			}
+			continue
+		}
+		if s.atlas == nil || frameName == "" {
+			continue
+		}
+		frame, ok := s.atlas.Frames[frameName]
+		if !ok {
+			continue
+		}
+		wt := composeTransform(s.worldBones[s.data.slotBone[i]], att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
+		b := (sprite.Sprite{
+			Frame:    frame,
+			X:        wt.X,
+			Y:        wt.Y,
+			OriginX:  att.OriginX,
+			OriginY:  att.OriginY,
+			Rotation: wt.Rotation,
+			ScaleX:   wt.ScaleX,
+			ScaleY:   wt.ScaleY,
+		}).Bounds()
+		if b.W <= 0 && b.H <= 0 {
+			continue
+		}
+		expand(b.X, b.Y)
+		expand(b.X+b.W, b.Y+b.H)
+	}
+	if !hasAny {
+		return math2d.Rect{}
+	}
+	return math2d.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}
+}
+
+// HitTest tests whether drawing point (x, y) hits any visible slot of the
+// skeleton, checking slots from front to back in draw order. Mesh attachments
+// test against their deformed triangles; rigid attachments test against their
+// transformed frame rectangles. It returns the hit slot's name and true, or
+// ("", false) when nothing is hit.
+func (s *Skeleton) HitTest(x, y float32) (string, bool) {
+	if s == nil || s.data == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 || !finite(x) || !finite(y) {
+		return "", false
+	}
+	s.UpdateWorldTransforms()
+	for i := len(s.data.Slots) - 1; i >= 0; i-- {
+		if s.slotAlpha[i] <= 0 || s.slotExplicitlyHidden(i) {
+			continue
+		}
+		att, cm := s.resolveSlot(i)
+		frameName := s.resolveSlotFrame(i, att)
+		if cm != nil {
+			if s.atlas != nil {
+				if frameName == "" {
+					continue
+				}
+				if _, ok := s.atlas.Frames[frameName]; !ok {
+					continue
+				}
+			}
+			mesh := cm.mesh
+			if len(mesh.Triangles) < 3 {
+				continue
+			}
+			if cap(s.meshScratch) < len(mesh.Vertices) {
+				s.meshScratch = make([]float32, len(mesh.Vertices))
+			}
+			deformed := s.deformSlot(i, cm, s.meshScratch)
+			for t := 0; t+2 < len(mesh.Triangles); t += 3 {
+				i0 := int(mesh.Triangles[t]) * 2
+				i1 := int(mesh.Triangles[t+1]) * 2
+				i2 := int(mesh.Triangles[t+2]) * 2
+				if pointInTriangle(x, y,
+					deformed[i0], deformed[i0+1],
+					deformed[i1], deformed[i1+1],
+					deformed[i2], deformed[i2+1],
+				) {
+					return s.data.Slots[i].Name, true
+				}
+			}
+			continue
+		}
+		if s.atlas == nil || frameName == "" {
+			continue
+		}
+		frame, ok := s.atlas.Frames[frameName]
+		if !ok {
+			continue
+		}
+		fw, fh := frame.Width, frame.Height
+		if fw <= 0 {
+			fw = frame.W
+		}
+		if fh <= 0 {
+			fh = frame.H
+		}
+		if fw <= 0 || fh <= 0 {
+			continue
+		}
+		wt := composeTransform(s.worldBones[s.data.slotBone[i]], att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
+		sp := sprite.Sprite{
+			Frame:    frame,
+			X:        wt.X,
+			Y:        wt.Y,
+			OriginX:  att.OriginX,
+			OriginY:  att.OriginY,
+			Rotation: wt.Rotation,
+			ScaleX:   wt.ScaleX,
+			ScaleY:   wt.ScaleY,
+		}
+		inv, ok := sp.Transform().Invert()
+		if !ok {
+			continue
+		}
+		lp := inv.TransformPoint(math2d.Vec2{X: x, Y: y})
+		if lp.X >= 0 && lp.X <= fw && lp.Y >= 0 && lp.Y <= fh {
+			return s.data.Slots[i].Name, true
+		}
+	}
+	return "", false
+}
+
+// DeformedMesh writes the current world-space x/y vertex positions of slot's
+// active mesh attachment (including skinning and deform animation keys) into
+// dst, growing dst only if its capacity is smaller than len(mesh.Vertices),
+// and returns the positions, triangle indices, and true. It returns
+// (nil, nil, false) when slot does not exist, is hidden, or has no mesh
+// attachment.
+func (s *Skeleton) DeformedMesh(slot string, dst []float32) ([]float32, []uint16, bool) {
+	if s == nil || s.data == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 {
+		return nil, nil, false
+	}
+	i, ok := s.data.slotIndex[slot]
+	if !ok || s.slotAlpha[i] <= 0 || s.slotExplicitlyHidden(i) {
+		return nil, nil, false
+	}
+	_, cm := s.resolveSlot(i)
+	if cm == nil {
+		return nil, nil, false
+	}
+	s.UpdateWorldTransforms()
+	need := len(cm.mesh.Vertices)
+	if cap(dst) < need {
+		dst = make([]float32, need)
+	}
+	return s.deformSlot(i, cm, dst[:need]), cm.mesh.Triangles, true
 }
 
 func (s *Skeleton) rootTransform() BoneTransform {

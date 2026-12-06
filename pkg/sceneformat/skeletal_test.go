@@ -201,3 +201,86 @@ func TestSkeletalComponentRejectsBadSkinOrAnimation(t *testing.T) {
 		})
 	}
 }
+
+func TestSkeletalMeshHitTestInBuiltScene(t *testing.T) {
+	meshRig := `version: 1
+name: cape_rig
+bones:
+  - {name: torso}
+slots:
+  - {name: cape, bone: torso}
+skins:
+  default:
+    cape:
+      mesh:
+        frame: cape
+        uvs: [0, 0, 1, 0, 1, 1, 0, 1]
+        vertices: [-10, 0, 10, 0, 10, 30, -10, 30]
+        triangles: [0, 1, 2, 0, 2, 3]
+        weights:
+          - [{bone: torso, w: 1}]
+          - [{bone: torso, w: 1}]
+          - [{bone: torso, w: 1}]
+          - [{bone: torso, w: 1}]
+animations:
+  shift:
+    duration: 1
+    slots:
+      cape:
+        deform:
+          - {time: 0, offsets: []}
+          - {time: 1, offsets: [40, 0, 40, 0, 40, 0, 40, 0]}
+`
+	sceneYAML := `version: 3
+name: Mesh Hit Scene
+virtualWidth: 320
+virtualHeight: 180
+layers:
+  - name: actors
+    objects:
+      - id: hero
+        x: 100
+        "y": 50
+        components:
+          skeletal:
+            version: 1
+            rig: rigs/cape.skel.yaml
+            atlas: hero
+            animation: shift
+`
+	doc, err := sceneformat.ParseWith([]byte(sceneYAML), sceneformat.ParseOptions{
+		File:       "scenes/mesh.scene.yaml",
+		Components: sceneformat.SkeletalComponentRegistry(),
+	})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	assets := sceneformat.FSAssets{
+		FS: fstest.MapFS{
+			"rigs/cape.skel.yaml": &fstest.MapFile{Data: []byte(meshRig)},
+		},
+		Atlases: sceneformat.AtlasMap{
+			"hero": &sprite.Atlas{
+				Image:  core.ImageSource{URI: "hero.png"},
+				Frames: map[string]sprite.Frame{"cape": {X: 0, Y: 0, W: 20, H: 30, Width: 20, Height: 30}},
+			},
+		},
+	}
+	built, err := sceneformat.Build(doc, assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if hit := built.HitTest(100, 65); hit == nil || hit.ID != "hero" {
+		t.Fatalf("bind HitTest(100,65) = %v, want hero", hit)
+	}
+	if hit := built.HitTest(140, 65); hit != nil {
+		t.Fatalf("bind HitTest(140,65) = %v, want nil", hit)
+	}
+	built.Update(time.Second)
+	if hit := built.HitTest(100, 65); hit != nil {
+		t.Fatalf("deformed HitTest(100,65) = %v, want nil", hit)
+	}
+	if hit := built.HitTest(140, 65); hit == nil || hit.ID != "hero" {
+		t.Fatalf("deformed HitTest(140,65) = %v, want hero", hit)
+	}
+}
