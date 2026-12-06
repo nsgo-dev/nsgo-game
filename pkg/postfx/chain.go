@@ -15,9 +15,11 @@ package postfx
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -32,9 +34,11 @@ type Effect struct {
 	Reference func(in Input, u core.Uniforms, x, y float64) [4]float64
 	// Texture is the effect's extra texture, read in its source with Texture(pos) and TextureSize(), and in its Reference with Input.TextureAt and Input.TextureSize. View binds it automatically and may replace it via View.Textures or View.TexturesFunc.
 	Texture core.ImageSource
+	// MaxSampleOffset is how far beyond each side of the box, in points, the effect reads from its input. Over and OverScreen sum this reach across the chain (and include static numeric Radius for Bloom and Amplitude for ShakeEffect) to size the captured picture's overflow margin. Must be finite and non-negative.
+	MaxSampleOffset float64
 }
 
-// Chain is effects compiled into one program, which View draws a frame through.
+// Chain is effects compiled into one program, which View, Over and OverScreen draw a frame or canvas through.
 type Chain struct {
 	program  *core.ShaderProgram
 	source   string
@@ -42,6 +46,10 @@ type Chain struct {
 	uniforms []map[string]bool
 	texSlots []int
 	texCount int
+
+	wgslOnce sync.Once
+	wgslSrc  string
+	wgslProg *core.ShaderProgram
 }
 
 // The names an effect's source declares or reads that the chain gives meaning to.
@@ -77,6 +85,9 @@ func Compile(effects ...Effect) (*Chain, error) {
 	var fused strings.Builder
 	fused.WriteString("package main\n")
 	for i, e := range effects {
+		if math.IsNaN(e.MaxSampleOffset) || math.IsInf(e.MaxSampleOffset, 0) || e.MaxSampleOffset < 0 {
+			return nil, fmt.Errorf("postfx: %s: MaxSampleOffset must be finite and non-negative, got %v", e.label(i), e.MaxSampleOffset)
+		}
 		if tmpl, params := lookupBuiltinTemplate(e.Source); tmpl != nil {
 			slot := 0
 			if tmpl.usesTexture {
@@ -238,6 +249,44 @@ func (c *Chain) Uniforms(perEffect []core.Uniforms) core.Uniforms {
 		}
 	}
 	return out
+}
+
+// MaxSampleOffset returns how far beyond each side of the box, in points, the chain samples its input when drawn with perEffect's uniforms. It sums each effect's MaxSampleOffset, taking at least the static numeric Radius for Bloom (when Intensity is not statically 0 or less) and Amplitude for ShakeEffect. Non-finite, negative or animated uniform values contribute 0; set Over.MaxSampleOffset or Effect.MaxSampleOffset when an animated node drives the reach. Returns 0 for a nil chain.
+func (c *Chain) MaxSampleOffset(perEffect []core.Uniforms) float64 {
+	if c == nil {
+		return 0
+	}
+	var total float64
+	for i, e := range c.effects {
+		off := sanitizeOffset(e.MaxSampleOffset)
+		if i < len(perEffect) && len(perEffect[i]) > 0 {
+			u := perEffect[i]
+			switch e.Source {
+			case shakeSource:
+				if amp := sanitizeOffset(Float(u, "Amplitude")); amp > off {
+					off = amp
+				}
+			case bloomSource:
+				if iv, ok := u["Intensity"]; ok {
+					active := animated(iv) || sanitizeOffset(Float(u, "Intensity")) > 0
+					if active {
+						if rad := sanitizeOffset(Float(u, "Radius")); rad > off {
+							off = rad
+						}
+					}
+				}
+			}
+		}
+		total += off
+	}
+	return sanitizeOffset(total)
+}
+
+func sanitizeOffset(v float64) float64 {
+	if !(v > 0) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
 }
 
 // label names effect i in errors.

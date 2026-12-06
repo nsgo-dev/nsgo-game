@@ -14,7 +14,7 @@ Both are Go, so most of your game logic moves over unchanged. What changes is th
 | `*ebiten.Image`, `SubImage` | `sprite.Atlas` and its `Frame` values | [sprite](sprite.md) |
 | `DrawImageOptions.GeoM`, `ColorScale` alpha | `sprite.Sprite` position, origin, rotation, scale, flip and `Alpha` | [sprite](sprite.md) |
 | `DrawImageOptions.Blend`, drawing with a mask | `sprite.Sprite.Blend` and `sprite.Sprite.Mask` | [sprite](sprite.md) |
-| `ebiten.NewShader` and `DrawRectShader` | Kage chains with `postfx.Compile` and `postfx.View`. Use `sprite.EffectShader` for built-in sprite effects. | [postfx](postfx.md) |
+| `ebiten.NewShader` and `DrawRectShader` | `postfx.Compile` with `postfx.Over` / `postfx.OverScreen` (canvas/surface) or `postfx.View` (pixel buffer). Use `sprite.EffectShader` for built-in sprite effects. | [postfx](postfx.md) |
 | `ebiten.SetFullscreen`, `SetWindowSize` | `screen.Video.Apply` and `ApplyResolution` | [screen](screen.md) |
 | `ebiten.SetTPS` | `Loop.Rate` for updates and `Loop.DrawRate` for the draw cap | [Loop](loop.md) |
 | `ebiten.SetCursorMode(ebiten.CursorModeCaptured)` | `input.Actions.LockPointer` | [input](input.md#mouselook-through-pointer-lock) |
@@ -39,7 +39,7 @@ Ebitengine calls `Update` 60 times a second by default and `Draw` once per displ
 
 ## Shaders, blend modes and masks
 
-Shaders here are written in Kage, as in Ebitengine: `postfx.Compile` chains Kage effects, and `sprite.EffectShader` draws a sprite through the built-in Kage sprite effect (palette swap, tint, dissolve, flash and outline). `DrawImageOptions.Blend` becomes `sprite.Sprite.Blend`, and `sprite.Sprite.Mask` clips a sprite to a `sprite.RectMask`, `CircleMask`, `EllipseMask` or `PolygonMask`. The offscreen-image-plus-`DrawRectShader` post-processing pattern maps to `postfx.Over` for a canvas subtree and `postfx.OverScreen` for the whole surface; until NSGo's core shader effects accept Kage (they take WGSL today), both leave what they cover unchanged, and `postfx.View`, which runs the chain over a pixel buffer, is the path that draws. See [postfx](postfx.md) and [sprite](sprite.md).
+Shaders here are written in Kage, as in Ebitengine: `postfx.Compile` chains Kage effects, and `sprite.EffectShader` draws a sprite through the built-in Kage sprite effect (palette swap, tint, dissolve, flash and outline). `DrawImageOptions.Blend` becomes `sprite.Sprite.Blend`, and `sprite.Sprite.Mask` clips a sprite to a `sprite.RectMask`, `CircleMask`, `EllipseMask` or `PolygonMask`. The offscreen-image-plus-`DrawRectShader` post-processing pattern maps to `postfx.Over` for a canvas subtree (keeping HUD outside and touches working) and `postfx.OverScreen` for the whole surface: chains of built-in non-textured effects (`Bloom`, `CRT`, `LensDistortionEffect`, `VignetteEffect`, `FlashEffect`, `ShakeEffect`, `ColorVisionEffect`) run over the captured canvas today on macOS, iOS, Windows, Linux, Android and Web, while custom Kage effects and textured effects (`PaletteSwap`, `PaletteRamp`) leave children unchanged until [nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686) lands; `postfx.View` runs every chain over a CPU pixel buffer. See [postfx](postfx.md) and [sprite](sprite.md).
 
 ## Window and cursor
 

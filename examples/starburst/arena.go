@@ -223,12 +223,14 @@ type Arena struct {
 	Paused     bool
 	GameOver   bool
 
-	// Visual juice: screen flash & nova expanding ring.
+	// Visual juice: screen flash, nova expanding ring, and postfx.Over callbacks.
 	flashColor    core.Color
 	flashAlpha    float32
 	novaRingTimer float32
 	novaRingX     float32
 	novaRingY     float32
+	OnShake       func(amplitude float64, d time.Duration)
+	OnFlash       func(peak float64, fade time.Duration)
 
 	// Input & keyboard hold-decay timers (since NSGo reports key-down + repeat without key-up).
 	Control  ControlInput
@@ -332,7 +334,10 @@ func (a *Arena) Reset(seed uint64) {
 	a.Camera.X = a.Player.X
 	a.Camera.Y = a.Player.Y
 	a.Camera.ShakeSeed = seed ^ 0x51A4E
-	a.Camera.Shake(0, 0)
+	a.triggerShake(0, 0)
+	if a.OnFlash != nil {
+		a.OnFlash(0, 0)
+	}
 	a.Camera.Clamp()
 
 	a.initStarfield()
@@ -377,7 +382,7 @@ func (a *Arena) SetStressMode(on bool) {
 	a.explosions.X = a.Player.X
 	a.explosions.Y = a.Player.Y
 	a.explosions.Burst(a.Quality.Particles(48))
-	a.Camera.Shake(5.0, 220*time.Millisecond)
+	a.triggerShake(5.0, 220*time.Millisecond)
 	a.triggerFlash(core.RGB(0x38BDF8), 0.22)
 	a.rebuildBatch()
 }
@@ -890,7 +895,7 @@ func (a *Arena) executeNova() {
 	a.explosions.X = p.X
 	a.explosions.Y = p.Y
 	a.explosions.Burst(a.Quality.Particles(36))
-	a.Camera.Shake(7.0, 280*time.Millisecond)
+	a.triggerShake(7.0, 280*time.Millisecond)
 	a.triggerFlash(core.RGB(0x38BDF8), 0.28)
 }
 
@@ -933,7 +938,7 @@ func (a *Arena) stepSpawning(dtSec float32) {
 		a.explosions.X = a.Player.X
 		a.explosions.Y = a.Player.Y
 		a.explosions.Burst(a.Quality.Particles(24))
-		a.Camera.Shake(4.2, 200*time.Millisecond)
+		a.triggerShake(4.2, 200*time.Millisecond)
 		a.triggerFlash(core.RGB(0x34D399), 0.18)
 		a.beginWave(a.Wave + 1)
 	}
@@ -1244,13 +1249,13 @@ func (a *Arena) onEnemyDestroyed(e Enemy) {
 		a.explosions.Burst(a.Quality.Particles(4))
 	} else if e.Kind == EnemyDrone {
 		a.explosions.Burst(a.Quality.Particles(18))
-		a.Camera.Shake(5.0, 210*time.Millisecond)
+		a.triggerShake(5.0, 210*time.Millisecond)
 		a.triggerFlash(core.RGB(0xF59E0B), 0.10)
 		a.spawnOrb(e.X-4, e.Y, 20)
 		a.spawnOrb(e.X+4, e.Y, 20)
 	} else {
 		a.explosions.Burst(a.Quality.Particles(10))
-		a.Camera.Shake(2.8, 120*time.Millisecond)
+		a.triggerShake(2.8, 120*time.Millisecond)
 		a.spawnOrb(e.X, e.Y, 10)
 	}
 }
@@ -1277,7 +1282,7 @@ func (a *Arena) stepPlayerEnemyCollisions() {
 			a.explosions.X = hit.PointX
 			a.explosions.Y = hit.PointY
 			a.explosions.Burst(a.Quality.Particles(22))
-			a.Camera.Shake(8.0, 300*time.Millisecond)
+			a.triggerShake(8.0, 300*time.Millisecond)
 			a.triggerFlash(core.RGB(0xEF4444), 0.34)
 
 			if a.Player.HP <= 0 {
@@ -1364,10 +1369,22 @@ func (a *Arena) nearestEnemyIndex() int {
 	return idx
 }
 
+func (a *Arena) triggerShake(intensity float32, d time.Duration) {
+	if a.OnShake != nil {
+		a.Camera.Shake(0, 0)
+		a.OnShake(float64(intensity), d)
+		return
+	}
+	a.Camera.Shake(intensity, d)
+}
+
 func (a *Arena) triggerFlash(c core.Color, alpha float32) {
 	if alpha >= a.flashAlpha {
 		a.flashColor = c
 		a.flashAlpha = alpha
+	}
+	if a.OnFlash != nil {
+		a.OnFlash(float64(alpha), 220*time.Millisecond)
 	}
 }
 
@@ -1538,8 +1555,8 @@ func (a *Arena) DrawWorld(d *core.Drawing) {
 
 	d.Restore()
 
-	// Screen flash overlay (explosion / nova / damage feedback), an effect a low preset leaves out.
-	if a.Quality.Effects && a.flashAlpha > 0.005 {
+	// Screen flash overlay (fallback when postfx.Over is not attached), an effect a low preset leaves out.
+	if a.OnFlash == nil && a.Quality.Effects && a.flashAlpha > 0.005 {
 		d.Save()
 		d.SetAlpha(a.flashAlpha)
 		d.SetFillColor(a.flashColor)

@@ -14,7 +14,7 @@
 | `*ebiten.Image`、`SubImage` | `sprite.Atlas` 及其 `Frame` | [sprite](sprite.md) |
 | `DrawImageOptions.GeoM`、`ColorScale` 透明度 | `sprite.Sprite` 的位置、原点、旋转、缩放、翻转和 `Alpha` | [sprite](sprite.md) |
 | `DrawImageOptions.Blend`、使用遮罩绘制 | `sprite.Sprite.Blend` 和 `sprite.Sprite.Mask` | [sprite](sprite.md) |
-| `ebiten.NewShader` 和 `DrawRectShader` | 用 `postfx.Compile` 和 `postfx.View` 运行 Kage 效果链。内置精灵效果使用 `sprite.EffectShader`。 | [postfx](postfx.md) |
+| `ebiten.NewShader` 和 `DrawRectShader` | 用 `postfx.Compile` 配合 `postfx.Over` / `postfx.OverScreen`（画布/表面）或 `postfx.View`（像素缓冲）。内置精灵效果使用 `sprite.EffectShader`。 | [postfx](postfx.md) |
 | `ebiten.SetFullscreen`、`SetWindowSize` | `screen.Video.Apply` 和 `ApplyResolution` | [screen](screen.md) |
 | `ebiten.SetTPS` | `Loop.Rate` 设置更新频率，`Loop.DrawRate` 限制绘制频率 | [Loop](loop.md) |
 | `ebiten.SetCursorMode(ebiten.CursorModeCaptured)` | `input.Actions.LockPointer` | [input](input.md#通过指针锁定实现鼠标视角) |
@@ -39,7 +39,7 @@ Ebitengine 默认每秒调用 60 次 `Update`，每个显示帧调用一次 `Dra
 
 ## 着色器、混合模式和遮罩
 
-这里的着色器和 Ebitengine 一样用 Kage 编写：`postfx.Compile` 把多个 Kage 效果串成一条链，`sprite.EffectShader` 用内置的 Kage 精灵效果（调色板替换、着色、溶解、闪白和描边）绘制精灵。`DrawImageOptions.Blend` 对应 `sprite.Sprite.Blend`，`sprite.Sprite.Mask` 用 `sprite.RectMask`、`CircleMask`、`EllipseMask` 或 `PolygonMask` 裁剪精灵。离屏图像加 `DrawRectShader` 的后处理做法对应 `postfx.Over`（作用于画布子树）和 `postfx.OverScreen`（作用于整个表面）；在 NSGo 的 core 着色器效果支持 Kage 之前（目前只接受 WGSL），两者都不改变它们覆盖的内容，真正生效的是在像素缓冲上运行效果链的 `postfx.View`。见 [postfx](postfx.md) 和 [sprite](sprite.md)。
+这里的着色器和 Ebitengine 一样用 Kage 编写：`postfx.Compile` 把多个 Kage 效果串成一条链，`sprite.EffectShader` 用内置的 Kage 精灵效果（调色板替换、着色、溶解、闪白和描边）绘制精灵。`DrawImageOptions.Blend` 对应 `sprite.Sprite.Blend`，`sprite.Sprite.Mask` 用 `sprite.RectMask`、`CircleMask`、`EllipseMask` 或 `PolygonMask` 裁剪精灵。离屏图像加 `DrawRectShader` 的后处理做法对应 `postfx.Over`（作用于画布子树，同时保持 HUD 独立与触控正常）和 `postfx.OverScreen`（作用于整个表面）：由非纹理内置效果（`Bloom`、`CRT`、`LensDistortionEffect`、`VignetteEffect`、`FlashEffect`、`ShakeEffect`、`ColorVisionEffect`）组成的效果链当前即可在 macOS、iOS、Windows、Linux、Android 和 Web 上对画布生效；自定义 Kage 效果与带额外纹理的效果（`PaletteSwap`、`PaletteRamp`）在 [nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686) 落地前会保持子节点原样显示；`postfx.View` 则可在 CPU 像素缓冲上运行所有效果链。见 [postfx](postfx.md) 和 [sprite](sprite.md)。
 
 ## 窗口和光标
 

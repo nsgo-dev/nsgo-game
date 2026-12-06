@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/online/leaderboard"
+	"github.com/nsgo-dev/game/pkg/postfx"
 	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/sessionstats"
@@ -15,6 +17,11 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
+
+// arenaPostFX compiles the canvas post-processing chain (screen shake followed by hit/Nova flash) once per process.
+var arenaPostFX = sync.OnceValue(func() *postfx.Chain {
+	return postfx.MustCompile(postfx.ShakeEffect(), postfx.FlashEffect())
+})
 
 // GameController connects the deterministic Arena simulation to NSGo's reactive view tree,
 // fixed-step game.Loop, input.Actions, and on-screen input.TouchControls.
@@ -24,6 +31,9 @@ type GameController struct {
 	// Touch is the on-screen twin-stick and Nova overlay loaded from controls.touch.yaml.
 	Touch *input.TouchControls
 	Loop  *game.Loop
+	// Shake and Flash animate the postfx.Over chain over the arena canvas on the platform's frame clock.
+	Shake *postfx.Shake
+	Flash *postfx.Flash
 	// Boards submits each finished run's score and opens the platform's leaderboard.
 	Boards *leaderboard.Service
 	// Quality picks the arena's preset from the device and the loop's frame times, or holds the player's choice.
@@ -92,6 +102,8 @@ func NewGameView(cx *core.Scope, seed uint64) (*GameController, core.Node) {
 		Arena:          arena,
 		Actions:        actions,
 		Touch:          touch,
+		Shake:          postfx.NewShake(cx, postfx.ShakeConfig{Seed: seed ^ 0x51A4E}),
+		Flash:          postfx.NewFlash(cx, postfx.FlashConfig{Color: core.RGB(0x38BDF8)}),
 		Quality:        sel,
 		Session:        sessionstats.New(time.Second / StepRate),
 		settings:       settings,
@@ -106,8 +118,30 @@ func NewGameView(cx *core.Scope, seed uint64) (*GameController, core.Node) {
 		viewSize:       core.Size{Width: core.Points(VirtualWidth), Height: core.Points(VirtualHeight)},
 		lastHUDState:   initialHUD,
 	}
+	arena.OnShake = func(amplitude float64, d time.Duration) {
+		if amplitude <= 0 || d <= 0 {
+			gc.Shake.Stop()
+			return
+		}
+		if gc.Arena.Quality.Effects {
+			gc.Shake.Trigger(amplitude, d)
+		}
+	}
+	arena.OnFlash = func(peak float64, fade time.Duration) {
+		if peak <= 0 || fade <= 0 {
+			gc.Flash.Stop()
+			return
+		}
+		if gc.Arena.Quality.Effects {
+			gc.Flash.Trigger(peak, fade)
+		}
+	}
 	sel.OnChange = func(_ quality.Level, p quality.Preset) {
 		gc.Arena.ApplyQuality(p)
+		if !p.Effects {
+			gc.Shake.Stop()
+			gc.Flash.Stop()
+		}
 		gc.qualitySig.Set(qualityLabel(gc.Quality))
 	}
 	sel.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
@@ -357,6 +391,15 @@ func (gc *GameController) buildView(cx *core.Scope) core.Node {
 	// After Actions.Attach so a touch shows the controls before Actions routes it.
 	gc.Touch.Attach(&arenaView)
 
+	arenaOver := postfx.Over{
+		TestID:          "arena-postfx",
+		Chain:           arenaPostFX(),
+		Uniforms:        []core.Uniforms{gc.Shake.Uniforms(), gc.Flash.Uniforms()},
+		MaxSampleOffset: 8,
+		Style:           full,
+		Children:        []core.Node{arenaView},
+	}
+
 	return core.View{
 		TestID: "starburst-root",
 		Style: core.Style{
@@ -366,7 +409,7 @@ func (gc *GameController) buildView(cx *core.Scope) core.Node {
 			Overflow:   core.Hidden,
 		},
 		Children: []core.Node{
-			arenaView,
+			arenaOver,
 			gc.hudOverlay(cx, full),
 			gc.Debug.View(cx),
 		},

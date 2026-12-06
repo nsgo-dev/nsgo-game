@@ -1,12 +1,44 @@
 # postfx
 
-`game/postfx` 让游戏画面依次经过一串着色器通道（pass）绘制，uniform 可随平台帧时钟播放动画。画面通常是游戏每帧写入的像素缓冲（`core.ImageSource.Pixels`），自 [nsgo#1052](https://github.com/nsgo-dev/nsgo/issues/1052) 起 NSGo 着色器可以读取它。
+`game/postfx` 让游戏的画布或像素缓冲依次经过融合后的着色器通道（pass）绘制，uniform 可随平台帧时钟播放动画。
 
-`postfx.Over` 与 `postfx.OverScreen` 是面向画布的入口。`Over` 将游戏画布的子节点作为一个效果目标，因此精灵、瓦片地图、场景、粒子和文字仍保留原有的输入与布局行为；`OverScreen` 作用于整个界面。当前 NSGo 核心节点接收 WGSL，而本包的效果链使用 Kage，因此在 [nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686) 的 Kage 桥接能力提供前，这两个节点会保持子节点原样显示。`View` 仍是 CPU 像素缓冲区的可用路径。
+用 `postfx.Over` 将效果链套在 `core.Canvas` 子树（精灵、瓦片地图、场景、灯光、粒子和文字）上，同时把 HUD 留在外面并保持子节点的布局与触控/指针输入不变。作用于整个表面用 `postfx.OverScreen`；游戏自己向 CPU 像素缓冲（`core.ImageSource.Pixels`）绘制时使用 `postfx.View`。
 
 ```go
 import "github.com/nsgo-dev/game/pkg/postfx"
 ```
+
+## 在游戏画布上运行效果链（`Over` 与 `OverScreen`）
+
+`postfx.Over` 通过 `core.ShaderEffect` 包裹其 `Children`，让 `Input(pos)` 读取子节点绘制的内容。将 HUD 和菜单叠加层放在 `Over` 之外，这样受击闪屏、震屏、泛光或 CRT 曲屏只会影响游戏世界：
+
+```go
+var worldFX = postfx.MustCompile(postfx.ShakeEffect(), postfx.FlashEffect())
+
+shake := postfx.NewShake(cx, postfx.ShakeConfig{Seed: 42})
+flash := postfx.NewFlash(cx, postfx.FlashConfig{Color: core.RGB(0x38BDF8)})
+
+return core.View{
+	Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+	Children: []core.Node{
+		postfx.Over{
+			Chain:           worldFX,
+			Uniforms:        []core.Uniforms{shake.Uniforms(), flash.Uniforms()},
+			MaxSampleOffset: 8,
+			Style:           full,
+			Children:        []core.Node{worldCanvas},
+		},
+		hudOverlay,
+	},
+}
+```
+
+- **整个表面（`OverScreen`）**：在视图树中放置 `postfx.OverScreen{Chain: chain, Uniforms: uniforms}`，可通过 `core.ScreenEffect` 对整个窗口表面做后处理，适合转场或全局无障碍滤镜（例如 `ColorVisionEffect`）。
+- **采样外扩（`MaxSampleOffset`）**：需要读取邻近像素的通道（如 `ShakeEffect`、`Bloom` 或自定义模糊）会把离屏截图的边界向外扩展 `MaxSampleOffset` 点。`Chain.MaxSampleOffset(uniforms)` 会汇总各效果的 `Effect.MaxSampleOffset` 以及静态数值型的 `Amplitude`（`ShakeEffect`）和 `Radius`（`Bloom`），`Over` 和 `OverScreen` 会自动取不小于该值的结果。当 `Amplitude` 或 `Radius` 由动画节点驱动（例如 `NewShake`）时，请将 `Over.MaxSampleOffset` 或 `Effect.MaxSampleOffset` 设为峰值偏移。
+- **目标平台与手机开销**：macOS、iOS、Windows、Linux、Android 和 Web 会对子树或表面截屏并在 GPU 上运行效果；HarmonyOS 与小程序目前不对着色器效果截屏，会原样显示子节点。每次子节点重绘都会分配并渲染一张离屏图像；在移动 GPU 上，应把 `Over` 限定在玩法画布而非整个界面、保持效果链简短，并在低画质预设下停用或跳过重效果。
+- **当前 Kage 桥接边界**：由非纹理内置效果（`Bloom`、`CRT`、`LensDistortionEffect`、`VignetteEffect`、`FlashEffect`、`ShakeEffect`、`ColorVisionEffect`）组成的效果链会编译为融合 WGSL 程序，当前即可在 `Over` 和 `OverScreen` 中运行。包含自定义 Kage 效果或带额外纹理效果（`PaletteSwap`、`PaletteRamp`）的效果链，在 NSGo 的 `core.ShaderEffect` 和 `core.ScreenEffect` 支持 Kage 程序与附加纹理（[nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686)）之前会原样显示子节点；所有 Kage 与纹理效果链均可通过 `postfx.View` 运行在像素缓冲上。
+
+[`examples/starburst`](../../examples/starburst/README.md) 使用 `postfx.Over` 将 `ShakeEffect` 与 `FlashEffect` 套在 `sprite.Batch` 竞技场画布上，同时保持 HUD 独立且触控正常响应。
 
 ## 编写效果
 

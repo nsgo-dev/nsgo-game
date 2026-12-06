@@ -1,12 +1,44 @@
 # postfx
 
-`game/postfx` draws a game's frame through a chain of shader passes, in order, with uniforms animated on the platform's frame clock. The frame is usually a pixel buffer the game writes each frame (`core.ImageSource.Pixels`), which NSGo shaders read since [nsgo#1052](https://github.com/nsgo-dev/nsgo/issues/1052).
+`game/postfx` draws a game's canvas or pixel buffer through a fused chain of shader passes, in order, with uniforms animated on the platform's frame clock.
 
-`postfx.Over` and `postfx.OverScreen` are the canvas-facing entry points. `Over` keeps a game's canvas children together as one effect target, so sprites, tilemaps, scenes, particles and text retain their input and layout behavior. `OverScreen` targets the whole surface. The current NSGo core shader nodes accept WGSL while this package's chains are Kage, so these nodes preserve their children unchanged until the Kage bridge tracked by [nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686) lands. `View` remains the active path for CPU pixel buffers.
+Use `postfx.Over` to run a chain over a `core.Canvas` subtree (sprites, tilemaps, scenes, lights, particles and text) while leaving HUD views outside and keeping child layout and touch/pointer input intact. Use `postfx.OverScreen` for the whole surface, and `postfx.View` when the game draws into a CPU pixel buffer (`core.ImageSource.Pixels`).
 
 ```go
 import "github.com/nsgo-dev/game/pkg/postfx"
 ```
+
+## Run a chain over the game canvas (`Over` and `OverScreen`)
+
+`postfx.Over` wraps its `Children` in a `core.ShaderEffect` so `Input(pos)` reads what the children drew. Keep HUD and menu overlays outside `Over` so hit flashes, screen shake, bloom or CRT warp only affect the world:
+
+```go
+var worldFX = postfx.MustCompile(postfx.ShakeEffect(), postfx.FlashEffect())
+
+shake := postfx.NewShake(cx, postfx.ShakeConfig{Seed: 42})
+flash := postfx.NewFlash(cx, postfx.FlashConfig{Color: core.RGB(0x38BDF8)})
+
+return core.View{
+	Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+	Children: []core.Node{
+		postfx.Over{
+			Chain:           worldFX,
+			Uniforms:        []core.Uniforms{shake.Uniforms(), flash.Uniforms()},
+			MaxSampleOffset: 8,
+			Style:           full,
+			Children:        []core.Node{worldCanvas},
+		},
+		hudOverlay,
+	},
+}
+```
+
+- **Whole surface (`OverScreen`)**: place `postfx.OverScreen{Chain: chain, Uniforms: uniforms}` anywhere in the tree to post-process the entire window surface through `core.ScreenEffect`, for transitions or global accessibility looks such as `ColorVisionEffect`.
+- **Sample reach (`MaxSampleOffset`)**: passes that read neighboring pixels (such as `ShakeEffect`, `Bloom`, or a custom blur) expand the captured picture margin by `MaxSampleOffset` points. `Chain.MaxSampleOffset(uniforms)` sums each effect's `Effect.MaxSampleOffset` together with static numeric `Amplitude` (`ShakeEffect`) and `Radius` (`Bloom`), and `Over`/`OverScreen` automatically use at least that reach. When an animated node drives `Amplitude` or `Radius` (as `NewShake` does), set `Over.MaxSampleOffset` or `Effect.MaxSampleOffset` to the peak offset.
+- **Targets and phone cost**: macOS, iOS, Windows, Linux, Android and Web picture the subtree or surface and run the effect on the GPU. HarmonyOS and mini programs do not picture views for shader effects and show the children unchanged. Capturing a view allocates and renders an offscreen picture every frame the children redraw; on mobile GPUs keep `Over` scoped to the gameplay canvas (not the whole UI), keep chains short, and stop or bypass heavy effects on low quality presets.
+- **Current Kage bridge boundary**: chains built from the non-textured built-in effects (`Bloom`, `CRT`, `LensDistortionEffect`, `VignetteEffect`, `FlashEffect`, `ShakeEffect`, `ColorVisionEffect`) compile to a fused WGSL program and run in `Over` and `OverScreen` today. Chains that include custom Kage effects or textured effects (`PaletteSwap`, `PaletteRamp`) leave children unchanged in `Over` and `OverScreen` until NSGo supports Kage programs and extra textures in `core.ShaderEffect` and `core.ScreenEffect` ([nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686)); `postfx.View` runs every Kage and textured chain over a pixel buffer.
+
+[`examples/starburst`](../../examples/starburst/README.md) wraps its `sprite.Batch` arena canvas in `postfx.Over` with `ShakeEffect` and `FlashEffect` while keeping the HUD and touch controls responsive.
 
 ## Write an effect
 
