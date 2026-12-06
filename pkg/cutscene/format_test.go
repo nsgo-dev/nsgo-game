@@ -267,3 +267,14 @@ func BenchmarkParse(b *testing.B) {
 		}
 	}
 }
+
+func TestParseCameraMoveWithFocalLength(t *testing.T) {
+	text := "version: 2\nkind: timeline\nlength: 2s\ntracks:\n  - kind: camera\n    clips:\n      - start: 0s\n        duration: 2s\n        action: move\n        focalLength: 50\n"
+	c, err := cutscene.Parse([]byte(text))
+	if err != nil {
+		t.Fatalf("Parse focal-length camera move: %v", err)
+	}
+	if len(c.Tracks) != 1 || len(c.Tracks[0].Clips) != 1 || c.Tracks[0].Clips[0].FocalLength == nil || *c.Tracks[0].Clips[0].FocalLength != 50 {
+		t.Fatalf("parsed focal-length camera move = %+v", c)
+	}
+}

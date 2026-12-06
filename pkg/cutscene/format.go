@@ -1180,8 +1180,8 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 		if cl.FromFocalLength != nil && cl.FocalLength == nil {
 			return loaderr.Errorf(loaderr.Join(cPath, "focalLength"), "set focalLength when fromFocalLength is set", "%s (camera move): fromFocalLength requires focalLength", prefix)
 		}
-		if cl.ToPos == nil && cl.ToLookAt == nil && cl.ToEuler == nil && !hasTarget && cl.FOV == nil {
-			return loaderr.Errorf(cPath, "set toPos, toLookAt, toEuler, target or fov on the camera move clip", "%s (camera move): requires toPos, toLookAt, toEuler, target or fov", prefix)
+		if cl.ToPos == nil && cl.ToLookAt == nil && cl.ToEuler == nil && !hasTarget && cl.FOV == nil && cl.FocalLength == nil {
+			return loaderr.Errorf(cPath, "set toPos, toLookAt, toEuler, target, fov or focalLength on the camera move clip", "%s (camera move): requires toPos, toLookAt, toEuler, target, fov or focalLength", prefix)
 		}
 	case ActionOrbit:
 		if has2DCameraFields(cl) {
