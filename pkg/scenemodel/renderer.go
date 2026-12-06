@@ -3309,6 +3309,13 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			// A negative scale on an odd number of axes reverses every triangle's winding on screen, so the part is drawn with clockwise front faces (#3202).
 			if partMirrored(pr, world) {
 				pipeline |= mirroredPipeline
+				if int(pr.matSlot) < len(r.materials) {
+					if sm := r.materials[pr.matSlot]; writeGPU && sm != nil && sm.custom != nil && sm.customMirrored == nil && sm.customDesc.Cull != gpu.CullNone {
+						if err := r.ensureMirroredCustomMaterial(sm); err != nil {
+							return render3d.RenderStats{}, fmt.Errorf("scenemodel: mirrored custom material: %w", err)
+						}
+					}
+				}
 			}
 			bounds := partBounds(pr)
 			gBit := uint16(1) << pipelineGroup(pipeline)
@@ -3749,6 +3756,13 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 	case rd.PipelineID&unlitPipeline != 0:
 		shaderName = "unlit"
 	}
+	if pr := r.partRecordFor(rd.ID); pr != nil && pr.part != nil && pr.part.Material.Shader != nil {
+		cs := pr.part.Material.Shader
+		shaderName = "custom:" + cs.Language.String()
+		if cs.Path != "" {
+			matName = cs.Path
+		}
+	}
 	_, depth := pipelineState(int(rd.PipelineID&^(normalMapPipelineBit|coloredPipelineBit)), gpu.FormatDepth24Plus)
 	cmp, wr := "less", "read"
 	if depth.DepthCompare == gpu.CompareAlways {
@@ -3835,11 +3849,30 @@ func (st *drawState) setLightGroup(pass *gpu.RenderPass, group *gpu.BindGroup) {
 	}
 }
 
-// drawResolved records one planned part: through the PBR lightmap pipeline when it carries a baked lightmap, its material is lit and the shading is lit, through the scene pipeline otherwise.
+// drawResolved records one planned part: through its render3d.CustomMaterial when it uses a custom shader material, through the PBR lightmap pipeline when it carries a baked lightmap, its material is lit and the shading is lit, through the scene pipeline otherwise.
 func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d.ResolvedDraw) {
 	pr := r.partRecordFor(rd.ID)
 	if pr == nil {
 		return
+	}
+	if int(rd.MaterialID) < len(r.materials) && int(rd.MeshID) < len(r.meshes) {
+		mat := r.materials[rd.MaterialID]
+		mesh := r.meshes[rd.MeshID]
+		if mat != nil && mat.custom != nil {
+			if mesh == nil || mesh.gpu == nil {
+				return
+			}
+			cm := mat.custom
+			if rd.PipelineID&mirroredPipeline != 0 && mat.customMirrored != nil {
+				cm = mat.customMirrored
+			}
+			pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+			cm.Draw(pass, mesh.gpu)
+			st.pipe = cm.Pipeline()
+			// CustomMaterial.Draw binds @group(1) (CustomMaterialGroup == LightGroup), so the next PBR draw must rebind r.sceneGroup.
+			st.lightGroup = nil
+			return
+		}
 	}
 	isColored := rd.PipelineID&coloredPipelineBit != 0
 	isNormal := rd.PipelineID&normalMapPipelineBit != 0
@@ -4476,6 +4509,14 @@ func (r *Renderer) Close() error {
 					sm.normal.params = nil
 				}
 				sm.normal = nil
+			}
+			if sm.custom != nil {
+				err = errors.Join(err, sm.custom.Close())
+				sm.custom = nil
+			}
+			if sm.customMirrored != nil {
+				err = errors.Join(err, sm.customMirrored.Close())
+				sm.customMirrored = nil
 			}
 		}
 	}

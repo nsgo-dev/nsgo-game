@@ -172,7 +172,17 @@ func (b *builder) csgObject(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 			if sm.MaterialID >= 0 && sm.MaterialID < len(entry.materials) {
 				matPath = entry.materials[sm.MaterialID]
 			}
-			mat, matID, matKey, err := b.primitiveMaterial(matPath)
+			var (
+				mat    Material
+				matID  uint32
+				matKey materialKey
+				err    error
+			)
+			if o.LocalMaterial && matPath != "" && matPath == o.Material {
+				mat, matID, matKey, err = b.fileMaterialLocal(matPath)
+			} else {
+				mat, matID, matKey, err = b.primitiveMaterial(matPath)
+			}
 			if err != nil {
 				if rel := csgMaterialPath(o, matPath); rel != nil {
 					return &csgError{rel: rel, err: err}

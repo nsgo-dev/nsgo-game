@@ -17,4 +17,4 @@ Custom shader materials were available only through low-level Go and hot-reload 
 
 ## Consequences
 
-Scene resources can now carry shader identity and typed values for future scenemodel/custom-material integration. Include expansion, global shader uniforms and actual renderer binding remain follow-up work.
+Scene resources can now carry shader identity and typed values; `scenemodel` now binds and draws them through `render3d.CustomMaterial` (see `../feature/2026-12-06-scenemodel-custom-shader-materials-3220.md`). Include expansion and global shader uniforms remain follow-up work.

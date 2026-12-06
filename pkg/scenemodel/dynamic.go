@@ -95,6 +95,8 @@ type materialResKey struct {
 	outlineScreen bool
 	// trans is the key of the transmission texture of a material Renderer draws as transmissive.
 	trans textureResKey
+	// shaderHash is customShaderKeyHash of a custom shader material, zero otherwise.
+	shaderHash [32]byte
 }
 
 type textureResKey struct {
@@ -130,7 +132,12 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 	k := materialResKey{manualBuilt: b, manualID: localID}
 	if mk.valid {
 		k = materialResKey{canonical: mk}
+		// A localMaterial copy's ID is unique only within its Built.
+		if mk.local != 0 {
+			k.manualBuilt = b
+		}
 	}
+	k.shaderHash = customShaderKeyHash(mat)
 	for i, t := range materialMaps(mat) {
 		if t != nil {
 			k.maps[i] = makeTextureResKey(t, materialMapSRGB[i])
@@ -208,6 +215,12 @@ type sharedSampler struct {
 	refs int
 }
 
+type customTexBinding struct {
+	name    string
+	tex     *sharedTexture
+	sampler *sharedSampler
+}
+
 type sharedMaterial struct {
 	key          materialResKey
 	slot         uint32
@@ -225,11 +238,17 @@ type sharedMaterial struct {
 	// normal holds the normal map and the normal-mapped bind group, or nil when Renderer does not draw the material's normal map.
 	normal *materialNormalMap
 	// trans is the transmission texture and sampler of a material Renderer draws as transmissive, nil when using r.white and r.defaultSampler.
-	trans   sharedMaterialMap
-	refs    int
-	state   resState
-	err     error
-	waiters []handleRef
+	trans sharedMaterialMap
+	// custom is the render3d.CustomMaterial of a custom shader material, customMirrored its front-face-flipped twin for mirrored transforms (created on first use), customDesc the description both are built from, customTex the parameter textures they bind and customPending how many of those are still uploading.
+	custom         *render3d.CustomMaterial
+	customMirrored *render3d.CustomMaterial
+	customDesc     render3d.CustomShaderDesc
+	customTex      []customTexBinding
+	customPending  int
+	refs           int
+	state          resState
+	err            error
+	waiters        []handleRef
 }
 
 type sharedMaterialMap struct {
@@ -1404,7 +1423,14 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 	waiters := st.waiters
 	st.waiters = nil
 	for _, sm := range waiters {
-		if sm.refs <= 0 || sm.state != resPending || !sm.texturesReady() {
+		if sm.refs <= 0 || sm.state != resPending {
+			continue
+		}
+		if sm.custom != nil {
+			r.onCustomTextureUploaded(sm, st)
+			continue
+		}
+		if !sm.texturesReady() {
 			continue
 		}
 		bg, bindErr := r.bindMaterial(sm)
@@ -1438,6 +1464,39 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 		for _, w := range mWaiters {
 			r.completeHandleWaiter(w)
 		}
+	}
+}
+
+// onCustomTextureUploaded binds st to every parameter of the custom material sm that samples it and, once no parameter texture is pending, syncs sm and completes its waiters.
+func (r *Renderer) onCustomTextureUploaded(sm *sharedMaterial, st *sharedTexture) {
+	for _, ct := range sm.customTex {
+		if ct.tex != st {
+			continue
+		}
+		var samp *render3d.GPUSampler
+		if ct.sampler != nil {
+			samp = ct.sampler.gpu
+		}
+		if err := sm.custom.SetTexture(ct.name, st.gpu, samp); err != nil {
+			r.failMaterial(sm, err)
+			return
+		}
+		if sm.customPending > 0 {
+			sm.customPending--
+		}
+	}
+	if sm.customPending > 0 {
+		return
+	}
+	if err := sm.custom.Sync(r.dev); err != nil {
+		r.failMaterial(sm, err)
+		return
+	}
+	sm.state = resReady
+	waiters := sm.waiters
+	sm.waiters = nil
+	for _, w := range waiters {
+		r.completeHandleWaiter(w)
 	}
 }
 
@@ -1477,6 +1536,10 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			}
 			return existingSlot, false, nil
 		}
+	}
+
+	if mat != nil && mat.Shader != nil {
+		return r.acquireCustomMaterial(obj, key, mat, waiter, allowAsync)
 	}
 
 	sm := &sharedMaterial{key: key, refs: 1}
@@ -1680,6 +1743,136 @@ func (r *Renderer) releaseMaterialMap(mm *sharedMaterialMap) {
 	}
 }
 
+func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Material, waiter handleRef, allowAsync bool) (slot uint32, pending bool, err error) {
+	cs := mat.Shader
+	colorFmt := r.opts.ColorFormat
+	if colorFmt == gpu.FormatUndefined {
+		colorFmt = r.dev.SurfaceFormat()
+	}
+	depthFmt := r.opts.DepthFormat
+	if depthFmt == gpu.FormatUndefined {
+		depthFmt = gpu.FormatDepth24Plus
+	}
+	label := r.label + ".custom"
+	if cs.Path != "" {
+		label = r.label + ".custom." + cs.Path
+	}
+	desc := customShaderDescFromMaterial(label, mat, r.cam.Layout(), r.drawLayout, gpu.FrontCCW, colorFmt, depthFmt, r.opts.SampleCount, r.opts.Retained)
+	cm, err := render3d.NewCustomMaterial(nil, r.dev, desc)
+	if err != nil {
+		return 0, false, fmt.Errorf("scenemodel: object %q custom material %q: %w", obj, cs.Path, err)
+	}
+
+	var bindings []customTexBinding
+	rollback := func(retErr error) (uint32, bool, error) {
+		for _, ct := range bindings {
+			if ct.tex != nil {
+				r.releaseTexture(ct.tex)
+			}
+			if ct.sampler != nil {
+				r.releaseSampler(ct.sampler)
+			}
+		}
+		_ = cm.Close()
+		return 0, false, retErr
+	}
+
+	pendingCount := 0
+	var pendingTex []*sharedTexture
+	pendingSeen := make(map[*sharedTexture]bool)
+	for _, p := range cs.Params {
+		if p.Kind != render3d.ParamTexture || p.Texture == nil {
+			continue
+		}
+		ss, err := r.acquireSampler(p.Texture.Sampler)
+		if err != nil {
+			return rollback(fmt.Errorf("scenemodel: object %q shader texture %s sampler: %w", obj, p.Name, err))
+		}
+		st, err := r.acquireTexture(obj, p.Texture, false, allowAsync)
+		if err != nil {
+			r.releaseSampler(ss)
+			return rollback(err)
+		}
+		bindings = append(bindings, customTexBinding{name: p.Name, tex: st, sampler: ss})
+		if st.state == resReady {
+			if err := cm.SetTexture(p.Name, st.gpu, ss.gpu); err != nil {
+				return rollback(fmt.Errorf("scenemodel: object %q shader texture %s: %w", obj, p.Name, err))
+			}
+		} else {
+			pendingCount++
+			if !pendingSeen[st] {
+				pendingSeen[st] = true
+				pendingTex = append(pendingTex, st)
+			}
+		}
+	}
+
+	if pendingCount == 0 {
+		if err := cm.Sync(r.dev); err != nil {
+			return rollback(fmt.Errorf("scenemodel: object %q custom material %q sync: %w", obj, cs.Path, err))
+		}
+	}
+
+	slot = r.allocMatSlot()
+	sm := &sharedMaterial{
+		key:           key,
+		slot:          slot,
+		custom:        cm,
+		customDesc:    desc,
+		customTex:     bindings,
+		customPending: pendingCount,
+		refs:          1,
+	}
+	r.residentBufferBytes += cm.ByteSize()
+	r.materials[slot] = sm
+	r.matByKey[key] = slot
+
+	if pendingCount > 0 {
+		sm.state = resPending
+		sm.waiters = append(sm.waiters, waiter)
+		for _, st := range pendingTex {
+			st.waiters = append(st.waiters, sm)
+		}
+		return slot, true, nil
+	}
+
+	sm.state = resReady
+	return slot, false, nil
+}
+
+func (r *Renderer) ensureMirroredCustomMaterial(sm *sharedMaterial) error {
+	if sm == nil || sm.custom == nil || sm.customMirrored != nil || sm.customDesc.Cull == gpu.CullNone {
+		return nil
+	}
+	desc := sm.customDesc
+	desc.FrontFace = gpu.FrontCW
+	desc.Label += ".mirrored"
+	cm, err := render3d.NewCustomMaterial(nil, r.dev, desc)
+	if err != nil {
+		return err
+	}
+	for _, ct := range sm.customTex {
+		if ct.tex == nil || ct.tex.gpu == nil {
+			continue
+		}
+		var samp *render3d.GPUSampler
+		if ct.sampler != nil {
+			samp = ct.sampler.gpu
+		}
+		if err := cm.SetTexture(ct.name, ct.tex.gpu, samp); err != nil {
+			_ = cm.Close()
+			return err
+		}
+	}
+	if err := cm.Sync(r.dev); err != nil {
+		_ = cm.Close()
+		return err
+	}
+	sm.customMirrored = cm
+	r.residentBufferBytes += cm.ByteSize()
+	return nil
+}
+
 func (r *Renderer) releaseMaterial(slot uint32) {
 	if int(slot) >= len(r.materials) {
 		return
@@ -1731,6 +1924,35 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 	r.releaseNormalMap(sm.normal)
 	sm.normal = nil
 	r.releaseMaterialTextures(sm)
+	if sm.custom != nil {
+		sz := sm.custom.ByteSize()
+		if r.residentBufferBytes >= sz {
+			r.residentBufferBytes -= sz
+		} else {
+			r.residentBufferBytes = 0
+		}
+		_ = sm.custom.Close()
+		sm.custom = nil
+	}
+	if sm.customMirrored != nil {
+		sz := sm.customMirrored.ByteSize()
+		if r.residentBufferBytes >= sz {
+			r.residentBufferBytes -= sz
+		} else {
+			r.residentBufferBytes = 0
+		}
+		_ = sm.customMirrored.Close()
+		sm.customMirrored = nil
+	}
+	for _, ct := range sm.customTex {
+		if ct.tex != nil {
+			r.releaseTexture(ct.tex)
+		}
+		if ct.sampler != nil {
+			r.releaseSampler(ct.sampler)
+		}
+	}
+	sm.customTex = nil
 }
 
 func (r *Renderer) failMaterial(sm *sharedMaterial, err error) {

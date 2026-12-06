@@ -27,9 +27,12 @@ import (
 // maxTextureFileBytes bounds raw texture file reads in Assets so untrusted or corrupt inputs cannot trigger unbounded allocations.
 const maxTextureFileBytes = 128 << 20
 
+// maxShaderFileBytes bounds custom shader source file reads in Assets.
+const maxShaderFileBytes = 4 << 20
+
 // ModelResolver loads the glTF models objects name in sceneformat.ObjectDoc.Model, as sceneformat.MaterialResolver loads their material files. path is the slash-separated path from the project root that the scene file writes, such as "models/crate.glb". A resolver that returns the same document for the same path lets every object that names it share its decoded textures.
 //
-// The ModelResolver given to Build, BuildObject or BuildPrefab may also implement sceneformat.MaterialResolver, to resolve the material files objects name in ObjectDoc.Material, ImageResolver, to load the PNG or JPEG textures those material files name, KTX2Resolver, to load the KTX2 textures those material files name, GridMapResolver, to load the 3D grid maps objects name in ObjectDoc.GridMap, TerrainResolver, to load the 3D terrains objects name in ObjectDoc.Terrain, ImportSettingsResolver, to read a model's *.import.yaml sidecar for LOD definitions, HDRResolver, to load Radiance .hdr sky panoramas named in EnvironmentDoc.Sky.HDR, LUTResolver, to load color LUTs named in EnvironmentDoc.Adjustments.LUT, LightProbeGridResolver, to load baked light probe grids, LightmapSidecarResolver, to load baked *.lightmaps.yaml sidecars, BytesResolver, to read raw UV2 buffer files and the font files of CSG text shapes, and sceneformat.SceneResolver, to load prefab or instanced scene files. Assets implements all of them, as well as sceneformat.TerrainResolver so heightfield colliders share the same decoded heightmap.
+// The ModelResolver given to Build, BuildObject or BuildPrefab may also implement sceneformat.MaterialResolver, to resolve the material files objects name in ObjectDoc.Material, ShaderResolver, to load the custom .wgsl or .kage shader files named by resource.Material.Shader, ImageResolver, to load the PNG or JPEG textures those material files name, KTX2Resolver, to load the KTX2 textures those material files name, GridMapResolver, to load the 3D grid maps objects name in ObjectDoc.GridMap, TerrainResolver, to load the 3D terrains objects name in ObjectDoc.Terrain, ImportSettingsResolver, to read a model's *.import.yaml sidecar for LOD definitions, HDRResolver, to load Radiance .hdr sky panoramas named in EnvironmentDoc.Sky.HDR, LUTResolver, to load color LUTs named in EnvironmentDoc.Adjustments.LUT, LightProbeGridResolver, to load baked light probe grids, LightmapSidecarResolver, to load baked *.lightmaps.yaml sidecars, BytesResolver, to read raw UV2 buffer files and the font files of CSG text shapes, and sceneformat.SceneResolver, to load prefab or instanced scene files. Assets implements all of them, as well as sceneformat.TerrainResolver so heightfield colliders share the same decoded heightmap.
 type ModelResolver interface {
 	Model(path string) (*gltf.Document, error)
 }
@@ -95,12 +98,17 @@ type LightmapSidecarResolver interface {
 	LightmapSidecar(path string) (*render3d.LightmapSidecarDoc, error)
 }
 
+// ShaderResolver loads the shader source bytes at path, a slash-separated path from the project root, for a material file's custom .wgsl or .kage shader (resource.Material.Shader).
+type ShaderResolver interface {
+	Shader(path string) ([]byte, error)
+}
+
 // BytesResolver reads raw binary asset bytes at path, a slash-separated path from the project root, such as a generated UV2 .bin buffer referenced by a lightmap sidecar or the .ttf or .otf font a CSG text shape names (sceneformat.CSGDoc.Font).
 type BytesResolver interface {
 	Bytes(path string) ([]byte, error)
 }
 
-// Assets loads models, scenes and prefabs, grid maps, terrains, material files, images, KTX2 textures, model import sidecars, Radiance HDR panoramas/cubemaps, color LUTs, baked light probe grids, baked lightmap sidecars and binary buffers from a project's files, such as os.DirFS(projectRoot) or an embed.FS, and keeps each one it loaded (along with decoded glTF and material textures), so it serves Build, BuildObject and BuildPrefab as a ModelResolver, a sceneformat.SceneResolver, a GridMapResolver, a TerrainResolver, a sceneformat.TerrainResolver, a sceneformat.MaterialResolver, an ImageResolver, a KTX2Resolver, an ImportSettingsResolver, an HDRResolver, a LUTResolver, a LightProbeGridResolver, a LightmapSidecarResolver and a BytesResolver. Models load with gltf.LoadModelFS, so .gltf files read separate buffers and images from beside them and OBJ/STL files are converted in memory; scenes and prefabs parse with sceneformat.ParseWith; grid maps parse with world3d.ParseGridMapWith; terrains load with world3d.LoadTerrainFS and render3d.TerrainMaterialFromDoc; material files load through a resource.Library, which shares one value per path; images decode as PNG or JPEG while KTX2 textures are validated and kept encoded for render3d.LoadKTX2; sidecars load through importsettings.Parse; HDR skies and reflection probes decode with render3d.DecodeHDR; .cube and strip LUTs decode via render3d.LoadCubeLUT or image.Decode; light probe grids load with render3d.LoadLightProbeGridFS; lightmap sidecars load with render3d.LoadLightmapSidecarFS.
+// Assets loads models, scenes and prefabs, grid maps, terrains, material files, custom shaders, images, KTX2 textures, model import sidecars, Radiance HDR panoramas/cubemaps, color LUTs, baked light probe grids, baked lightmap sidecars and binary buffers from a project's files, such as os.DirFS(projectRoot) or an embed.FS, and keeps each one it loaded (along with decoded glTF and material textures), so it serves Build, BuildObject and BuildPrefab as a ModelResolver, a sceneformat.SceneResolver, a GridMapResolver, a TerrainResolver, a sceneformat.TerrainResolver, a sceneformat.MaterialResolver, a ShaderResolver, an ImageResolver, a KTX2Resolver, an ImportSettingsResolver, an HDRResolver, a LUTResolver, a LightProbeGridResolver, a LightmapSidecarResolver and a BytesResolver. Models load with gltf.LoadModelFS, so .gltf files read separate buffers and images from beside them and OBJ/STL files are converted in memory; scenes and prefabs parse with sceneformat.ParseWith; grid maps parse with world3d.ParseGridMapWith; terrains load with world3d.LoadTerrainFS and render3d.TerrainMaterialFromDoc; material files load through a resource.Library, which shares one value per path; custom shader files load as raw UTF-8 bytes; images decode as PNG or JPEG while KTX2 textures are validated and kept encoded for render3d.LoadKTX2; sidecars load through importsettings.Parse; HDR skies and reflection probes decode with render3d.DecodeHDR; .cube and strip LUTs decode via render3d.LoadCubeLUT or image.Decode; light probe grids load with render3d.LoadLightProbeGridFS; lightmap sidecars load with render3d.LoadLightmapSidecarFS.
 //
 // Its methods are safe to call from any goroutine.
 type Assets struct {
@@ -112,6 +120,7 @@ type Assets struct {
 	scenes           map[string]*sceneformat.SceneDoc
 	gridMaps         map[string]*world3d.GridMapDoc
 	terrains         map[string]*TerrainAsset
+	shaders          map[string][]byte
 	images           map[string]image.Image
 	ktx2s            map[string][]byte
 	sidecars         map[string]*importsettings.File
@@ -137,6 +146,7 @@ func NewAssets(fsys fs.FS) *Assets {
 		scenes:           make(map[string]*sceneformat.SceneDoc),
 		gridMaps:         make(map[string]*world3d.GridMapDoc),
 		terrains:         make(map[string]*TerrainAsset),
+		shaders:          make(map[string][]byte),
 		images:           make(map[string]image.Image),
 		ktx2s:            make(map[string][]byte),
 		sidecars:         make(map[string]*importsettings.File),
@@ -582,6 +592,24 @@ func (a *Assets) LightmapSidecar(path string) (*render3d.LightmapSidecarDoc, err
 	}
 	a.lightmapSidecars[path] = doc
 	return doc, nil
+}
+
+// Shader reads the custom shader source file at path (.wgsl or .kage) on first use and returns the same bytes after that.
+func (a *Assets) Shader(path string) ([]byte, error) {
+	if err := a.check(path); err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if b, ok := a.shaders[path]; ok {
+		return b, nil
+	}
+	b, err := readBoundedFS(a.fsys, path, maxShaderFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: shader %s: %w", path, err)
+	}
+	a.shaders[path] = b
+	return b, nil
 }
 
 // Bytes reads the raw bytes of the file at path on first use and returns the same slice after that.

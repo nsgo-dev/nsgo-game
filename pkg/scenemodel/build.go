@@ -115,9 +115,8 @@ type Material struct {
 	NoDepthTest bool
 	// UVTransform scales and offsets the texture coordinates every texture is sampled at (uv * Scale + Offset), as a material file's uv block sets it; Renderer applies it per draw, so parts that share a mesh keep sharing it. The zero value is the identity.
 	UVTransform render3d.UVTransform
-	// Shader is a material file's custom shader path and ShaderParams its typed uniform values, set only when Shader is; ShaderParams is a pointer so Material stays comparable. Renderer does not draw custom shader materials yet.
-	Shader       string
-	ShaderParams *resource.ShaderParams
+	// Shader is non-nil when the material comes from a material file with a custom .wgsl or .kage shader; Renderer draws it through render3d.CustomMaterial instead of the built-in PBR pipeline. It is a pointer so Material stays comparable.
+	Shader *CustomShader
 	// Triplanar is a material file's uv.triplanar, a request to project textures along the object's axes instead of reading mesh UVs. Renderer does not draw it yet: every part still samples its textures at its mesh UVs.
 	Triplanar bool
 	// OutlineColor is the linear RGBA color of the inverted-hull silhouette outline pass; an alpha of 0 disables the outline.
@@ -128,9 +127,10 @@ type Material struct {
 	OutlineScreen bool
 }
 
-// HasOutline reports whether m draws an inverted-hull outline: opaque, cutout or alpha-hashed mode (not AlphaBlend), finite positive OutlineWidth, and positive finite OutlineColor alpha.
+// HasOutline reports whether m draws an inverted-hull outline: no custom Shader, opaque, cutout or alpha-hashed mode (not AlphaBlend), finite positive OutlineWidth, and positive finite OutlineColor alpha.
 func (m Material) HasOutline() bool {
-	return m.AlphaMode != render3d.AlphaBlend &&
+	return m.Shader == nil &&
+		m.AlphaMode != render3d.AlphaBlend &&
 		m.OutlineWidth > 0 &&
 		!math.IsNaN(float64(m.OutlineWidth)) &&
 		!math.IsInf(float64(m.OutlineWidth), 0) &&
@@ -159,9 +159,9 @@ func (m Material) EffectiveIOR() float32 {
 	return m.IOR
 }
 
-// drawsTransmission reports whether Renderer draws m as a transmissive surface: it transmits light and is lit.
+// drawsTransmission reports whether Renderer draws m as a transmissive surface: it transmits light, is lit and has no custom Shader.
 func drawsTransmission(m *Material) bool {
-	return m.Transmission > 0 && !m.Unlit
+	return m.Transmission > 0 && !m.Unlit && m.Shader == nil
 }
 
 // KTX2Data holds the encoded bytes of a KTX2 container shared across materials that sample it.
@@ -587,14 +587,16 @@ type meshKey struct {
 	valid bool
 }
 
-// materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), a material file by path, or the primitives' default, along with whether it is unlit.
+// materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), a material file by path (and shader/parameter content hash for custom shader materials, plus a per-object local ID when localMaterial is set), or the primitives' default, along with whether it is unlit.
 type materialKey struct {
-	modelPath string
-	doc       *gltf.Document
-	index     int
-	file      string
-	unlit     bool
-	valid     bool
+	modelPath  string
+	doc        *gltf.Document
+	index      int
+	file       string
+	unlit      bool
+	local      uint32
+	shaderHash [32]byte
+	valid      bool
 }
 
 // textureKey identifies a glTF image sampled with one sampler, or a material file's texture image by path and sampler setup.
@@ -654,6 +656,7 @@ type builder struct {
 	meshIDs          map[meshKey]uint32
 	nextMeshID       uint32
 	matIDs           map[materialKey]uint32
+	nextLocalMat     uint32
 	gltfMats         map[materialKey]Material
 	fileMats         map[string]Material
 	textures         map[textureKey]*Texture
@@ -918,7 +921,16 @@ func (b *builder) meshOrModel(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 			return err
 		}
 	}
-	mat, matID, matKey, err := b.primitiveMaterial(o.Material)
+	var (
+		mat    Material
+		matID  uint32
+		matKey materialKey
+	)
+	if o.Material != "" && o.LocalMaterial {
+		mat, matID, matKey, err = b.fileMaterialLocal(o.Material)
+	} else {
+		mat, matID, matKey, err = b.primitiveMaterial(o.Material)
+	}
 	if err != nil {
 		return &objectFieldError{field: "material", err: err}
 	}
@@ -1131,7 +1143,7 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 	if o.ModelLightIntensity != nil {
 		modelLightIntensity = *o.ModelLightIntensity
 	}
-	g := gltfObject{builder: b, doc: doc, modelPath: o.Model, object: o.ID, override: o.Material, sidecarLODs: sidecarLODs, modelLights: o.ModelLights, modelLightIntensity: modelLightIntensity}
+	g := gltfObject{builder: b, doc: doc, modelPath: o.Model, object: o.ID, override: o.Material, overrideLocal: o.LocalMaterial, sidecarLODs: sidecarLODs, modelLights: o.ModelLights, modelLightIntensity: modelLightIntensity}
 	if len(o.MorphWeights) > 0 {
 		g.morph, g.morphUsed = o.MorphWeights, map[string]bool{}
 		// Runs before the deferred wrapper above, so a key no drawn mesh has is reported at morphWeights once the rest of the model has built.
@@ -1273,7 +1285,7 @@ func (b *builder) gridMap(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	}
 
 	batches := gm.BuildInstances(nil, nil)
-	g := gltfObject{builder: b, doc: gltfDoc, modelPath: gdoc.MeshLibrary, object: o.ID, override: o.Material}
+	g := gltfObject{builder: b, doc: gltfDoc, modelPath: gdoc.MeshLibrary, object: o.ID, override: o.Material, overrideLocal: o.LocalMaterial}
 	for _, batch := range batches {
 		mi := int(batch.MeshID)
 		if mi < 0 || mi >= len(gltfDoc.Meshes) {
@@ -1281,6 +1293,10 @@ func (b *builder) gridMap(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		}
 		parts, err := g.meshParts(mi, nil)
 		if err != nil {
+			var materialErr *materialBuildError
+			if errors.As(err, &materialErr) {
+				return &objectFieldError{field: "material", err: fmt.Errorf("gridMap %q: %w", o.GridMap, err)}
+			}
 			return fmt.Errorf("gridMap %q: %w", o.GridMap, err)
 		}
 		if len(parts) == 0 {
@@ -1438,7 +1454,12 @@ type gltfObject struct {
 	modelPath string
 	object    string
 	// override is the material file that replaces the model's materials, or "".
-	override string
+	override      string
+	overrideLocal bool
+	overrideReady bool
+	overrideMat   Material
+	overrideMatID uint32
+	overrideKey   materialKey
 	// sidecarLODs holds threshold-only LOD entries from the model's *.import.yaml sidecar, if any.
 	sidecarLODs []importsettings.ModelLOD
 	// morph is the object's sceneformat.ObjectDoc.MorphWeights, keyed by target name or index, or nil.
@@ -1626,7 +1647,17 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		var matKey materialKey
 		var err error
 		if g.override != "" {
-			mat, matID, matKey, err = g.fileMaterial(g.override)
+			if g.overrideLocal {
+				if !g.overrideReady {
+					g.overrideMat, g.overrideMatID, g.overrideKey, err = g.fileMaterialLocal(g.override)
+					if err == nil {
+						g.overrideReady = true
+					}
+				}
+				mat, matID, matKey = g.overrideMat, g.overrideMatID, g.overrideKey
+			} else {
+				mat, matID, matKey, err = g.fileMaterial(g.override)
+			}
 		} else {
 			mat, matID, matKey, err = g.gltfMaterial(prim.Material)
 		}
@@ -2020,7 +2051,7 @@ func (g *gltfObject) gltfTexture(ti int) (*Texture, error) {
 // fileMaterial returns the material of the material file at path, loaded through the ModelResolver's sceneformat.MaterialResolver.
 func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, error) {
 	if m, ok := b.fileMats[path]; ok {
-		key := materialKey{file: path, index: -1, unlit: m.Unlit, valid: true}
+		key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), valid: true}
 		return m, b.materialID(key), key, nil
 	}
 	mr, ok := b.models.(sceneformat.MaterialResolver)
@@ -2036,11 +2067,25 @@ func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, erro
 		return Material{}, 0, materialKey{}, &materialBuildError{err: fmt.Errorf("material %q: %w", path, err)}
 	}
 	b.fileMats[path] = m
-	key := materialKey{file: path, index: -1, unlit: m.Unlit, valid: true}
+	key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), valid: true}
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, transmission, IOR and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar (which Renderer does not draw yet), and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. A custom shader material keeps its shader path in Shader and a copy of its params in ShaderParams.
+// fileMaterialLocal returns an isolated per-object copy of the material file at path for ObjectDoc.LocalMaterial, with its own MaterialID and cloned CustomShader so editing its parameters does not affect other objects using the same file.
+func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey, error) {
+	m, _, key, err := b.fileMaterial(path)
+	if err != nil {
+		return Material{}, 0, materialKey{}, err
+	}
+	if m.Shader != nil {
+		m.Shader = m.Shader.Clone()
+	}
+	b.nextLocalMat++
+	key.local = b.nextLocalMat
+	return m, b.materialID(key), key, nil
+}
+
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, transmission, IOR and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar (which Renderer does not draw yet), and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -2053,10 +2098,6 @@ func MaterialFromFile(rm *resource.Material) Material {
 		AlphaCutoff:  0.5,
 		DoubleSided:  rm.DoubleSided,
 		Unlit:        rm.Unlit || rm.Shading == "unlit",
-	}
-	if rm.Shader != "" {
-		p := rm.Params
-		m.Shader, m.ShaderParams = rm.Shader, &p
 	}
 	switch rm.Alpha.Mode {
 	case "":
@@ -2143,13 +2184,19 @@ func materialSampler(rm *resource.Material) (opts render3d.SamplerOptions, mips,
 	return opts, mips, explicitFilter
 }
 
-// materialFromFile converts the material file rm, loading its textures through the ModelResolver's ImageResolver or KTX2Resolver.
+// materialFromFile converts the material file rm, loading its textures through the ModelResolver's ImageResolver or KTX2Resolver and its custom shader through ShaderResolver when rm.Shader is set.
 func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 	if rm == nil {
 		return Material{}, errors.New("the MaterialResolver returned no material")
 	}
 	m := MaterialFromFile(rm)
 	opts, mips, explicitFilter := materialSampler(rm)
+	if rm.Shader != "" {
+		if err := b.customShaderFromFile(rm, &m, opts, mips, explicitFilter); err != nil {
+			return Material{}, err
+		}
+		return m, nil
+	}
 	if rm.Procedural != nil {
 		if rm.Texture != "" {
 			return Material{}, errors.New("procedural: cannot be combined with texture")

@@ -62,9 +62,9 @@ func drawsNormalMap(p *Part) bool {
 	return !p.Material.Unlit && p.Material.NormalTexture != nil && effectiveNormalScale(p.Material.NormalScale) != 0 && len(p.Mesh.Tangents) > 0 && len(p.Mesh.Tangents) == len(p.Mesh.Positions)
 }
 
-// drawsVertexColors reports whether Renderer draws p with its glTF COLOR_0 vertex colors: it has VertexColors, is not skinned (skinned parts keep drawing without vertex colors) and is not transmissive (the transmissive shader reads the plain vertex layout, so glass draws without vertex colors).
+// drawsVertexColors reports whether Renderer draws p with its glTF COLOR_0 vertex colors: it has VertexColors, is not skinned (skinned parts keep drawing without vertex colors), is not transmissive (the transmissive shader reads the plain vertex layout, so glass draws without vertex colors) and has no custom Shader (render3d.CustomMaterial reads the plain vertex layout too).
 func drawsVertexColors(p *Part) bool {
-	return len(p.VertexColors) > 0 && p.Skin == nil && !drawsTransmission(&p.Material)
+	return len(p.VertexColors) > 0 && p.Skin == nil && !drawsTransmission(&p.Material) && p.Material.Shader == nil
 }
 
 // partPipeline is the render3d.DrawItem PipelineID Renderer gives p: DrawPipeline of its material, with normalMapPipelineBit when it draws its normal map and coloredPipelineBit when it draws vertex colors.

@@ -583,6 +583,7 @@ func TestExportGLBMaterialsTexturesSamplersAndSkippedReport(t *testing.T) {
 		"materials/full_maps.material.yaml": {Data: []byte("type: material\nversion: 1\nname: FullMaps\ntexture: textures/albedo.png\nnormalMap:\n  texture: textures/normal.png\n  scale: 0.8\normMap: textures/orm.png\nemissiveMap:\n  texture: textures/emissive.png\n  strength: 2.5\nmetallic: 0.3\nroughness: 0.6\ndoubleSided: true\nfilter: nearest\nrepeat: false\n")},
 		"materials/ktx_only.material.yaml":  {Data: []byte("type: material\nversion: 1\nname: KtxOnly\ntexture: textures/compressed.ktx2\nroughness: 0.5\n")},
 		"materials/shader.material.yaml":    {Data: []byte("type: material\nversion: 1\nname: Custom\nshader: shaders/custom.wgsl\n")},
+		"shaders/custom.wgsl":               {Data: []byte("struct VertexIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32> }\n@vertex fn vs_main(in: VertexIn) -> @builtin(position) vec4<f32> { return camera.view_proj * vec4<f32>(in.pos, 1.0); }\n@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 1.0, 1.0); }\n")},
 	}
 	const sceneYAML = `version: 4
 layers:

@@ -964,8 +964,8 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 	if m.EmissiveTexture != nil {
 		e.addSkip("emissive_texture", name, textureDetail(m.EmissiveTexture, "emissiveTexture"))
 	}
-	if m.Shader != "" {
-		e.addSkip("shader_material", name, m.Shader)
+	if m.Shader != nil {
+		e.addSkip("shader_material", name, m.Shader.Path)
 	}
 
 	idx := len(e.materials)
