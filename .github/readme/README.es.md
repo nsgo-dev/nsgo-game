@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>Un motor de juegos 2D y 3D escrito íntegramente en Go para <a href="https://nsgo.dev">NSGo</a>: una sola base de código para macOS, iOS, Windows, Linux, Android y Web.</strong>
+  <strong>Un motor de juegos 2D y 3D y kit de 3D en tiempo real escrito íntegramente en Go para <a href="https://nsgo.dev">NSGo</a>: una sola base de código para macOS, iOS, Windows, Linux, Android y Web.</strong>
 </p>
 
 <p align="center">
@@ -50,6 +50,7 @@ El juego dibuja en una vista de NSGo (`Canvas`, búfer de píxeles, shader o vis
 - **Go puro, seis plataformas de destino**: distribuye una sola base de código Go a **macOS, iOS, Windows, Linux, Android y Web**, sin C escrito a mano ni `cgo` ([Plataformas compatibles](../../docs/en/platforms.md)).
 - **Juego dibujado, interfaz nativa**: renderiza el mundo a 60 fps o a la frecuencia de refresco de la pantalla en una sola vista, mientras puntuaciones, menús y diálogos siguen siendo vistas nativas de NSGo.
 - **2D y 3D sobre una base común**: el `game.Loop` de paso fijo, las acciones de entrada, el mezclador de sonido, los recursos, las partidas guardadas y las transiciones de escena son comunes a 2D y 3D; puedes combinar ambos libremente en un mismo juego.
+- **3D más allá de los juegos**: describe escenas 3D en archivos de texto con primitivas, modelos glTF y sólidos CSG, reprodúcelas en líneas de tiempo de cinemáticas que admiten saltos y renderízalas en la GPU o sin ventana (headless); los mismos paquetes impulsan herramientas como [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Editor visual de escenas 2D y 3D**: ejecuta `go tool game editor` para tener viewport en vivo, jerarquía de escena, inspector, gizmos de transformación, explorador de recursos y una API de plugins en Go ([Guía del editor](../../docs/en/editor.md)).
 - **Todo en YAML de texto plano**: escenas, prefabs, materiales, animaciones, tablas de datos, patrones de balas, misiones, mapas de entrada y ajustes del proyecto son YAML versionado y validado contra un esquema, fácil de revisar en Git y de editar tanto por personas como por agentes de IA ([Formatos de archivo](../../docs/en/formats.md)).
 - **Pensado para agentes de programación con IA**: incluye `llms.txt` / `llms-full.txt`, JSON Schemas, inspección de escenas en tiempo de ejecución mediante [`game/mcp`](../../docs/en/mcp.md), diffs deterministas con [`statedump`](../../docs/en/statedump.md) y una [Agent Skill](../../docs/en/agent-skill.md) instalable.

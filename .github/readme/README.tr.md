@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://nsgo.dev">NSGo</a> için saf Go ile yazılmış bir 2D ve 3D oyun motoru: macOS, iOS, Windows, Linux, Android ve Web için tek kod tabanı.</strong>
+  <strong><a href="https://nsgo.dev">NSGo</a> için saf Go ile yazılmış bir 2D ve 3D oyun motoru ve gerçek zamanlı 3D araç takımı: macOS, iOS, Windows, Linux, Android ve Web için tek kod tabanı.</strong>
 </p>
 
 <p align="center">
@@ -50,6 +50,7 @@ Oyununuz tek bir NSGo görünümüne (`Canvas`, piksel arabelleği, shader veya 
 - **Saf Go, altı derleme hedefi**: Tek bir Go kod tabanını **macOS, iOS, Windows, Linux, Android ve Web** için yayınlayın; elle yazılmış C veya `cgo` yok ([Platform Desteği](../../docs/en/platforms.md)).
 - **Çizilen oyun, yerel arayüz**: Oyun dünyanızı tek bir görünümde 60 fps'de veya ekranın yenileme hızında işlerken skorlar, menüler ve diyaloglar yerel NSGo görünümleri olarak kalır.
 - **2D ve 3D ortak bir temelde**: Sabit adımlı `game.Loop`, giriş eylemleri, ses mikseri, varlıklar, kayıtlar ve sahne geçişleri 2D ile 3D arasında ortaktır; ikisini tek bir oyunda serbestçe birleştirebilirsiniz.
+- **Oyunların ötesinde 3D**: 3D sahneleri temel şekiller, glTF modelleri ve CSG katılarıyla metin dosyalarında tanımlayın, ileri geri sarılabilen ara sahne zaman çizelgelerinde oynatın ve GPU'da ya da pencere olmadan headless olarak render edin; [Kiln](https://github.com/nsgo-dev/kiln-app) gibi araçlar da aynı paketlerle çalışır ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Görsel 2D ve 3D sahne düzenleyicisi**: `go tool game editor` canlı görüntü alanı, sahne hiyerarşisi, denetçi, dönüşüm gizmoları, varlık tarayıcısı ve Go eklenti API'si sunan düzenleyiciyi açar ([Düzenleyici Kılavuzu](../../docs/en/editor.md)).
 - **Her şey düz metin YAML**: Sahneler, prefab'lar, malzemeler, animasyonlar, veri tabloları, mermi desenleri, görevler, giriş eşlemeleri ve proje ayarları sürümlü, şemayla doğrulanan YAML dosyalarıdır; Git'te incelemesi kolay, hem insanların hem de yapay zekâ ajanlarının düzenlemesi rahattır ([Dosya Biçimleri](../../docs/en/formats.md)).
 - **Yapay zekâ kodlama ajanları için tasarlandı**: `llms.txt` / `llms-full.txt`, JSON Şemaları, [`game/mcp`](../../docs/en/mcp.md) üzerinden çalışma zamanında sahne incelemesi, deterministik [`statedump`](../../docs/en/statedump.md) farkları ve kurulabilir bir [Agent Skill](../../docs/en/agent-skill.md) ile gelir.

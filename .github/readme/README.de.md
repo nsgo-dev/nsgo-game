@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>Eine 2D- und 3D-Game-Engine in reinem Go für <a href="https://nsgo.dev">NSGo</a> – eine Codebasis für macOS, iOS, Windows, Linux, Android und Web.</strong>
+  <strong>Eine 2D- und 3D-Game-Engine und Echtzeit-3D-Toolkit in reinem Go für <a href="https://nsgo.dev">NSGo</a> – eine Codebasis für macOS, iOS, Windows, Linux, Android und Web.</strong>
 </p>
 
 <p align="center">
@@ -50,6 +50,7 @@ Dein Spiel zeichnet in eine einzige NSGo-View (`Canvas`, Pixelpuffer, Shader ode
 - **Reines Go, sechs Build-Ziele**: Eine Go-Codebasis für **macOS, iOS, Windows, Linux, Android und Web** – ohne handgeschriebenes C oder `cgo` ([Plattformunterstützung](../../docs/en/platforms.md)).
 - **Gezeichnetes Spiel, native UI**: Rendere deine Spielwelt mit 60 fps oder der Bildwiederholrate des Displays in einer einzigen View, während Punktestand, Menüs und Dialoge native NSGo-Views bleiben.
 - **2D und 3D auf einer gemeinsamen Grundlage**: Der Fixed-Step-`game.Loop`, Eingabeaktionen, Sound-Mixer, Assets, Spielstände und Szenenübergänge sind für 2D und 3D dieselben – beides lässt sich in einem Spiel frei kombinieren.
+- **3D über Spiele hinaus**: 3D-Szenen in Textdateien mit Grundkörpern, glTF-Modellen und CSG-Körpern beschreiben, auf spulbaren Cutscene-Zeitleisten abspielen und auf der GPU oder headless ohne Fenster rendern – dieselben Pakete treiben Werkzeuge wie [Kiln](https://github.com/nsgo-dev/kiln-app) an ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Visueller 2D- und 3D-Szeneneditor**: `go tool game editor` startet einen Editor mit Live-Viewport, Szenenhierarchie, Inspektor, Transform-Gizmos, Asset-Browser und Go-Plugin-API ([Editor-Leitfaden](../../docs/en/editor.md)).
 - **Alles in YAML als Klartext**: Szenen, Prefabs, Materialien, Animationen, Datentabellen, Bullet-Patterns, Quests, Input-Maps und Projekteinstellungen sind versioniertes, per Schema validiertes YAML – übersichtlich im Git-Review und leicht zu bearbeiten, für Menschen wie für KI-Agenten ([Dateiformate](../../docs/en/formats.md)).
 - **Für KI-Coding-Agenten gebaut**: Enthält `llms.txt` / `llms-full.txt`, JSON-Schemas, Szeneninspektion zur Laufzeit über [`game/mcp`](../../docs/en/mcp.md), deterministische [`statedump`](../../docs/en/statedump.md)-Diffs und einen installierbaren [Agent Skill](../../docs/en/agent-skill.md).

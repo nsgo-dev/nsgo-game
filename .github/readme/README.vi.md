@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>Game engine 2D &amp; 3D thuần Go cho <a href="https://nsgo.dev">NSGo</a> — một codebase cho macOS, iOS, Windows, Linux, Android và Web.</strong>
+  <strong>Game engine 2D &amp; 3D và bộ công cụ 3D thời gian thực thuần Go cho <a href="https://nsgo.dev">NSGo</a> — một codebase cho macOS, iOS, Windows, Linux, Android và Web.</strong>
 </p>
 
 <p align="center">
@@ -50,6 +50,7 @@ Game của bạn vẽ vào một view NSGo (`Canvas`, pixel buffer, shader hoặ
 - **Go thuần, sáu nền tảng build**: Phát hành một codebase Go cho **macOS, iOS, Windows, Linux, Android và Web**, không có C viết tay hay `cgo` ([Hỗ trợ nền tảng](../../docs/en/platforms.md)).
 - **Game tự vẽ, UI native**: Render thế giới game ở 60 fps hoặc theo tần số quét của màn hình trong một view duy nhất, trong khi điểm số, menu và hộp thoại vẫn là view NSGo native.
 - **2D & 3D trên cùng một nền tảng chung**: `game.Loop` bước cố định, input action, bộ trộn âm thanh, asset, save và chuyển cảnh được dùng chung giữa 2D và 3D, nên có thể kết hợp tự do cả hai trong một game.
+- **3D không chỉ cho game**: Mô tả scene 3D trong file văn bản bằng primitive, mô hình glTF và khối CSG, phát chúng trên timeline cutscene có thể tua, rồi render trên GPU hoặc headless không cần cửa sổ—chính các gói này cũng chạy các công cụ như [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Trình chỉnh sửa scene 2D & 3D trực quan**: Chạy `go tool game editor` để có viewport trực tiếp, cây phân cấp scene, inspector, gizmo biến đổi, trình duyệt asset và API plugin bằng Go ([Hướng dẫn Editor](../../docs/en/editor.md)).
 - **Mọi thứ đều là YAML văn bản thuần**: Scene, prefab, material, animation, bảng dữ liệu, mẫu đạn, nhiệm vụ, input map và cài đặt dự án đều là YAML có phiên bản và được kiểm tra theo schema, dễ review trên Git và dễ chỉnh sửa cho cả con người lẫn AI agent ([Định dạng tệp](../../docs/en/formats.md)).
 - **Thiết kế cho AI coding agent**: Đi kèm `llms.txt` / `llms-full.txt`, JSON Schema, kiểm tra scene lúc chạy qua [`game/mcp`](../../docs/en/mcp.md), diff [`statedump`](../../docs/en/statedump.md) tất định và một [Agent Skill](../../docs/en/agent-skill.md) có thể cài đặt.

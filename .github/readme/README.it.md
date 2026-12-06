@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>Un motore di gioco 2D e 3D in Go puro per <a href="https://nsgo.dev">NSGo</a>: un'unica codebase per macOS, iOS, Windows, Linux, Android e Web.</strong>
+  <strong>Un motore di gioco 2D e 3D e toolkit 3D in tempo reale in Go puro per <a href="https://nsgo.dev">NSGo</a>: un'unica codebase per macOS, iOS, Windows, Linux, Android e Web.</strong>
 </p>
 
 <p align="center">
@@ -50,6 +50,7 @@ Il gioco disegna in una sola view NSGo (`Canvas`, pixel buffer, shader o view GP
 - **Go puro, sei target di build**: un'unica codebase Go per **macOS, iOS, Windows, Linux, Android e Web**, senza C scritto a mano né `cgo` ([Supporto delle piattaforme](../../docs/en/platforms.md)).
 - **Gioco disegnato, UI nativa**: renderizza il mondo di gioco a 60 fps o alla frequenza di aggiornamento del display in una sola view, mentre punteggi, menu e dialoghi restano view NSGo native.
 - **2D e 3D su una base comune**: `game.Loop` a passo fisso, azioni di input, mixer audio, asset, salvataggi e transizioni di scena sono condivisi tra 2D e 3D, che si possono combinare liberamente nello stesso gioco.
+- **3D oltre i giochi**: descrivi scene 3D in file di testo con primitive, modelli glTF e solidi CSG, riproducile su timeline di cutscene navigabili e renderizzale sulla GPU o in modalità headless senza finestra; gli stessi pacchetti alimentano strumenti come [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Editor visuale di scene 2D e 3D**: `go tool game editor` avvia un editor con viewport dal vivo, gerarchia della scena, inspector, gizmo di trasformazione, browser degli asset e API per plugin in Go ([Guida all'editor](../../docs/en/editor.md)).
 - **Tutto in YAML testuale**: scene, prefab, materiali, animazioni, tabelle dati, pattern di proiettili, quest, mappe di input e impostazioni di progetto sono YAML versionato e validato tramite schema, facile da revisionare in Git e da modificare sia per le persone sia per gli agenti AI ([Formati dei file](../../docs/en/formats.md)).
 - **Pensato per gli agenti AI di programmazione**: include `llms.txt` / `llms-full.txt`, JSON Schema, ispezione della scena a runtime tramite [`game/mcp`](../../docs/en/mcp.md), diff deterministici con [`statedump`](../../docs/en/statedump.md) e un [Agent Skill](../../docs/en/agent-skill.md) installabile.

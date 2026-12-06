@@ -2,7 +2,7 @@
 
 关于下载大小、加载资源组与 Web 缓存，请参见[更小的下载与更快的启动](small-downloads.md)。
 
-game 是用纯 Go 编写的 [NSGo](https://nsgo.dev/zh/) 应用 2D 与 3D 游戏层。游戏绘制在一个 NSGo 视图中——可以是 `Canvas`、像素缓冲区、着色器或 GPU 视图——HUD 和菜单仍然是叠在上面的普通原生 NSGo 视图。它只使用 NSGo 的公开 API（`core`、`audio`、`gamepad` 与 GPU 视图），所以没有导入它的应用不会链接其中任何代码。
+game 是用纯 Go 编写的 [NSGo](https://nsgo.dev/zh/) 应用 2D 与 3D 游戏引擎和实时 3D 工具包。游戏绘制在一个 NSGo 视图中——可以是 `Canvas`、像素缓冲区、着色器或 GPU 视图——HUD 和菜单仍然是叠在上面的普通原生 NSGo 视图。它只使用 NSGo 的公开 API（`core`、`audio`、`gamepad` 与 GPU 视图），所以没有导入它的应用不会链接其中任何代码。
 
 > NSGo Game `{version}` 需要 Go 1.27+ 与兼容的 NSGo 版本。可以在[API 稳定性](stability.md)中查看哪些包已稳定、哪些仍属实验性。从[快速开始](getting-started.md)创建并运行你的第一个游戏，选择一套[入门模板](templates.md)，跟着[教程](tutorial.md)完成游戏，使用[教学与 Game Jam](teaching-and-jams.md)清单，或浏览[游戏类型指南](genres.md)把游戏想法对应到包和示例。
 
@@ -10,6 +10,7 @@ game 是用纯 Go 编写的 [NSGo](https://nsgo.dev/zh/) 应用 2D 与 3D 游戏
 
 1. **2D**：固定步长循环、输入动作、精灵、瓦片地图、场景、物理、光照、粒子、UI 和声音，以 60 fps 或显示器的刷新率绘制。
 2. **3D**：在 NSGo GPU 视图上带深度地绘制网格、相机、PBR 光照、骨骼动画、3D 物理、地形、体素和 glTF 模型。坐标系约定、Blender 4.x 导出清单、FBX/OBJ 转换与示例 glTF 资产见[从 Blender 导入 3D 模型](3d-models-blender.md)；包含轨道相机、动态光照、原生 HUD 以及共享输入与音频的 2D ↔ 3D 场景切换示例见 [Lantern 3D](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d)。
+3. **不做游戏也能用的 3D**：3D 相关的包同样服务于不是游戏的应用和工具。[场景文件](scenemodel.md)用基本体、glTF/OBJ/STL 模型和 [CSG](world3d.md) 实体以文本描述 3D 场景，[`cutscene`](cutscene.md) 在可以跳转到任意时间点的时间轴上播放它，[`render3d`](render3d.md) 在 GPU 视图上绘制它，也可以通过 NSGo 的软件渲染器无窗口（headless）渲染。这样的应用只导入这些包及其依赖，不会带上各类玩法包、编辑器或在线服务；[Kiln](https://github.com/nsgo-dev/kiln-app) 就是一例，它是给智能体用的无头 3D 建模与渲染工具。
 
 循环、输入动作、声音、资源和场景切换由 2D 与 3D 共用，可以在同一款游戏里自由混用 2D 与 3D 场景而无需重写架构。每个面向作者的文件——场景、预制体、材质、动画、数据表与项目配置——都是带版本的纯文本 YAML（[文件格式](formats.md)），既适合手工与编程智能体直接读写，也可以在可视化[场景编辑器](editor.md)中编辑。
 
@@ -198,7 +199,7 @@ NSGo Game 面向六个主要构建目标——macOS、iOS、Windows、Linux、An
 
 ### VR 与 AR
 
-游戏层目前不支持 VR 和 AR（[#495](https://github.com/nsgo-dev/game/issues/495)）。所有包都绘制到一个平面的 NSGo 视图中（`Canvas` 或 GPU 视图），并读取触摸、鼠标、键盘、手柄和设备运动传感器的输入。NSGo 目前在任何目标平台上都没有 XR 运行时，而本仓库只使用 NSGo 的公开 API、不包含平台代码，因此无法自行添加。
+NSGo Game 目前不支持 VR 和 AR（[#495](https://github.com/nsgo-dev/game/issues/495)）。所有包都绘制到一个平面的 NSGo 视图中（`Canvas` 或 GPU 视图），并读取触摸、鼠标、键盘、手柄和设备运动传感器的输入。NSGo 目前在任何目标平台上都没有 XR 运行时，而本仓库只使用 NSGo 的公开 API、不包含平台代码，因此无法自行添加。
 
 等 NSGo 在至少一个运行时（桌面与 Android 头显上的 OpenXR、visionOS、ARKit、ARCore 或 WebXR）上提供以下能力后，这里才能开始 XR 的工作：
 
@@ -215,7 +216,7 @@ NSGo Game 面向六个主要构建目标——macOS、iOS、Windows、Linux、An
 
 与 [nsgo.dev](https://nsgo.dev/llms.txt) 一样，本站为语言模型和编程智能体发布英文文档：[llms.txt](https://nsgo.games/llms.txt) 列出每个页面并附一句简介，[llms-full.txt](https://nsgo.games/llms-full.txt) 把每个页面的 Markdown 合在一个文件里。两者都随网站从 `docs/en` 构建，因此始终与这些页面一致。
 
-对于支持 Agent Skills 的编程智能体，可通过 `bunx skills add nsgo-dev/game` 安装游戏层技能，详见[智能体技能](agent-skill.md)。
+对于支持 Agent Skills 的编程智能体，可通过 `bunx skills add nsgo-dev/game` 安装 NSGo Game 技能，详见[智能体技能](agent-skill.md)。
 
 
 设置、构建和首次运行失败见[排障](troubleshooting.md)。

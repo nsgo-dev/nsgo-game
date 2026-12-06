@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://nsgo.dev">NSGo</a>용 순수 Go 2D &amp; 3D 게임 엔진 — 하나의 코드베이스로 macOS, iOS, Windows, Linux, Android, Web을 지원합니다.</strong>
+  <strong><a href="https://nsgo.dev">NSGo</a>용 순수 Go 2D &amp; 3D 게임 엔진이자 실시간 3D 툴킷 — 하나의 코드베이스로 macOS, iOS, Windows, Linux, Android, Web을 지원합니다.</strong>
 </p>
 
 <p align="center">
@@ -50,6 +50,7 @@
 - **순수 Go, 여섯 개의 빌드 타깃**: 하나의 Go 코드베이스를 **macOS, iOS, Windows, Linux, Android, Web**에 배포합니다. 직접 작성한 C나 `cgo`는 전혀 없습니다([플랫폼 지원](../../docs/en/platforms.md)).
 - **게임은 직접 그리고, UI는 네이티브로**: 하나의 뷰에서 60 fps 또는 디스플레이 주사율로 게임 월드를 렌더링하면서, 점수, 메뉴, 대화 상자는 네이티브 NSGo 뷰로 유지합니다.
 - **하나의 공통 기반 위의 2D와 3D**: 고정 스텝 `game.Loop`, 입력 액션, 사운드 믹서, 에셋, 세이브, 씬 전환을 2D와 3D가 공유하므로 한 게임 안에서 둘을 자유롭게 섞을 수 있습니다.
+- **게임을 넘어선 3D**: 프리미티브, glTF 모델, CSG 솔리드로 3D 씬을 텍스트 파일에 기술하고, 탐색 가능한 컷신 타임라인에서 재생하며, GPU 또는 창 없이 헤드리스로 렌더링합니다. [Kiln](https://github.com/nsgo-dev/kiln-app) 같은 도구도 같은 패키지로 동작합니다([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **비주얼 2D & 3D 씬 에디터**: `go tool game editor`를 실행하면 라이브 뷰포트, 씬 계층 구조, 인스펙터, 트랜스폼 기즈모, 에셋 브라우저, Go 플러그인 API를 사용할 수 있습니다([에디터 가이드](../../docs/en/editor.md)).
 - **모든 것을 플레인 텍스트 YAML로**: 씬, 프리팹, 머티리얼, 애니메이션, 데이터 테이블, 탄막 패턴, 퀘스트, 입력 맵, 프로젝트 설정은 버전이 붙고 스키마로 검증되는 YAML입니다. Git에서 리뷰하기 깔끔하고 사람과 AI 에이전트 모두 편집하기 쉽습니다([파일 포맷](../../docs/en/formats.md)).
 - **AI 코딩 에이전트를 위한 설계**: `llms.txt` / `llms-full.txt`, JSON Schema, [`game/mcp`](../../docs/en/mcp.md)를 통한 런타임 씬 검사, 결정적인 [`statedump`](../../docs/en/statedump.md) diff, 설치 가능한 [Agent Skill](../../docs/en/agent-skill.md)을 제공합니다.

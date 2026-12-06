@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>Um motor de jogos 2D e 3D escrito inteiramente em Go para <a href="https://nsgo.dev">NSGo</a>: uma única base de código para macOS, iOS, Windows, Linux, Android e Web.</strong>
+  <strong>Um motor de jogos 2D e 3D e kit de 3D em tempo real escrito inteiramente em Go para <a href="https://nsgo.dev">NSGo</a>: uma única base de código para macOS, iOS, Windows, Linux, Android e Web.</strong>
 </p>
 
 <p align="center">
@@ -50,6 +50,7 @@ O jogo desenha em uma única view do NSGo (`Canvas`, buffer de pixels, shader ou
 - **Go puro, seis alvos de build**: publique uma única base de código Go para **macOS, iOS, Windows, Linux, Android e Web**, sem C escrito à mão nem `cgo` ([Plataformas suportadas](../../docs/en/platforms.md)).
 - **Jogo desenhado, UI nativa**: renderize o mundo a 60 fps ou na taxa de atualização da tela em uma única view, mantendo placares, menus e diálogos como views nativas do NSGo.
 - **2D e 3D sobre a mesma base**: o `game.Loop` de passo fixo, as ações de entrada, o mixer de som, os assets, os saves e as transições de cena são compartilhados entre 2D e 3D; misture os dois à vontade no mesmo jogo.
+- **3D além dos jogos**: descreva cenas 3D em arquivos de texto com primitivas, modelos glTF e sólidos CSG, reproduza-as em linhas do tempo de cutscenes navegáveis e renderize-as na GPU ou sem janela (headless); os mesmos pacotes movem ferramentas como o [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Editor visual de cenas 2D e 3D**: rode `go tool game editor` para ter viewport ao vivo, hierarquia de cena, inspetor, gizmos de transformação, navegador de assets e uma API de plugins em Go ([Guia do editor](../../docs/en/editor.md)).
 - **Tudo em YAML de texto puro**: cenas, prefabs, materiais, animações, tabelas de dados, padrões de projéteis, missões, mapas de entrada e configurações do projeto são YAML versionado e validado por schema, fácil de revisar no Git e de editar tanto por pessoas quanto por agentes de IA ([Formatos de arquivo](../../docs/en/formats.md)).
 - **Feito para agentes de código com IA**: inclui `llms.txt` / `llms-full.txt`, JSON Schemas, inspeção de cenas em tempo de execução via [`game/mcp`](../../docs/en/mcp.md), diffs determinísticos com [`statedump`](../../docs/en/statedump.md) e uma [Agent Skill](../../docs/en/agent-skill.md) instalável.

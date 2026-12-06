@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>A pure-Go 2D &amp; 3D game engine for <a href="https://nsgo.dev">NSGo</a> — one codebase across macOS, iOS, Windows, Linux, Android and Web.</strong>
+  <strong>A pure-Go 2D &amp; 3D game engine and real-time 3D toolkit for <a href="https://nsgo.dev">NSGo</a> — one codebase across macOS, iOS, Windows, Linux, Android and Web.</strong>
 </p>
 
 <p align="center">
@@ -50,6 +50,7 @@ Your game draws into one NSGo view (`Canvas`, pixel buffer, shader, or GPU view)
 - **Pure Go, six build targets**: Ship one Go codebase to **macOS, iOS, Windows, Linux, Android and Web**—zero hand-written C or `cgo` ([Platform Support](docs/en/platforms.md)).
 - **Drawn game, native UI**: Render your world at 60 fps or display refresh rate in a single view while keeping scores, menus and dialogs native NSGo views.
 - **2D & 3D on one shared foundation**: Fixed-step `game.Loop`, input actions, sound mixer, assets, saves and scene transitions are shared between 2D and 3D—mix both freely in one game.
+- **3D beyond games**: Describe 3D scenes in text files with primitives, glTF models and CSG solids, play them on seekable cutscene timelines, and render them on the GPU or headless without a window—the same packages drive tools such as [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](docs/en/scenemodel.md), [render3d](docs/en/render3d.md), [cutscene](docs/en/cutscene.md)).
 - **Visual 2D & 3D scene editor**: Run `go tool game editor` for a live viewport, scene hierarchy, inspector, transform gizmos, asset browser and Go plugin API ([Editor Guide](docs/en/editor.md)).
 - **Plain-text YAML everything**: Scenes, prefabs, materials, animations, data tables, bullet patterns, quests, input maps and project settings are versioned, schema-validated YAML—clean to review in Git and easy for both humans and AI agents to edit ([File Formats](docs/en/formats.md)).
 - **Built for AI coding agents**: Ships `llms.txt` / `llms-full.txt`, JSON Schemas, runtime scene inspection via [`game/mcp`](docs/en/mcp.md), deterministic [`statedump`](docs/en/statedump.md) diffs and an installable [Agent Skill](docs/en/agent-skill.md).

@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>為 <a href="https://nsgo.dev">NSGo</a> 打造的純 Go 2D 與 3D 遊戲引擎：一套程式碼涵蓋 macOS、iOS、Windows、Linux、Android 和 Web。</strong>
+  <strong>為 <a href="https://nsgo.dev">NSGo</a> 打造的純 Go 2D 與 3D 遊戲引擎和即時 3D 工具包：一套程式碼涵蓋 macOS、iOS、Windows、Linux、Android 和 Web。</strong>
 </p>
 
 <p align="center">
@@ -50,6 +50,7 @@
 - **純 Go，六個建置目標**：一套 Go 程式碼發佈到 **macOS、iOS、Windows、Linux、Android 和 Web**，不含手寫 C，也不用 `cgo`（[平台支援](../../docs/zh/platforms.md)）。
 - **繪製的遊戲畫面，原生的介面**：在單一視圖中以 60 fps 或螢幕更新率算繪遊戲世界，分數、選單和對話框仍是原生 NSGo 視圖。
 - **2D 與 3D 共用同一套基礎**：固定步長的 `game.Loop`、輸入動作、混音器、資源、存檔和場景切換在 2D 與 3D 之間共用，同一款遊戲裡可以自由混用兩者。
+- **不只用於遊戲的 3D**：用基本體、glTF 模型和 CSG 實體在文字檔裡描述 3D 場景，在可跳轉的過場時間軸上播放，再用 GPU 或無視窗的 headless 方式算繪；[Kiln](https://github.com/nsgo-dev/kiln-app) 這類工具用的也是同一套套件（[scenemodel](../../docs/zh/scenemodel.md)、[render3d](../../docs/zh/render3d.md)、[cutscene](../../docs/zh/cutscene.md)）。
 - **視覺化 2D 與 3D 場景編輯器**：執行 `go tool game editor`，即可使用即時視埠、場景階層、屬性檢視器、變換操作器、資源瀏覽器和 Go 外掛 API（[編輯器指南](../../docs/zh/editor.md)）。
 - **一切皆為純文字 YAML**：場景、預製物件、材質、動畫、資料表、彈幕模式、任務、輸入對應和專案設定都是帶有版本號、經過 schema 驗證的 YAML，在 Git 中審查清楚，人和 AI 代理都容易編輯（[檔案格式](../../docs/zh/formats.md)）。
 - **為 AI 程式設計代理而設計**：附帶 `llms.txt` / `llms-full.txt`、JSON Schema、透過 [`game/mcp`](../../docs/zh/mcp.md) 進行的執行期場景檢視、具決定性的 [`statedump`](../../docs/zh/statedump.md) 差異比對，以及可安裝的[代理技能](../../docs/zh/agent-skill.md)。

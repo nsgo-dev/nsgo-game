@@ -2,7 +2,7 @@
 
 For download size, loading groups and web caching, see [Small downloads and fast starts](small-downloads.md).
 
-game is a pure-Go 2D and 3D game layer for [NSGo](https://nsgo.dev) apps. A game draws into one NSGo view—a `Canvas`, a pixel buffer, a shader or a GPU view—while its HUD and menus stay ordinary native NSGo views on top. It uses only NSGo's public API (`core`, `audio`, `gamepad`, and GPU views), so an app that does not import it links none of it.
+game is a pure-Go 2D and 3D game engine and real-time 3D toolkit for [NSGo](https://nsgo.dev) apps. A game draws into one NSGo view—a `Canvas`, a pixel buffer, a shader or a GPU view—while its HUD and menus stay ordinary native NSGo views on top. It uses only NSGo's public API (`core`, `audio`, `gamepad`, and GPU views), so an app that does not import it links none of it.
 
 > NSGo Game `{version}` requires Go 1.27+ and a compatible NSGo release. [API Stability](stability.md) says which packages are stable and which are experimental. Start with [Getting Started](getting-started.md) to build and run a game, pick one of the [starter templates](templates.md), follow the [tutorial](tutorial.md), use the [Teaching and game jams](teaching-and-jams.md) checklist, or browse the [genre guide](genres.md) to map a game idea to packages and examples.
 
@@ -10,6 +10,7 @@ game is a pure-Go 2D and 3D game layer for [NSGo](https://nsgo.dev) apps. A game
 
 1. **2D**: a fixed-step loop, input actions, sprites, tilemaps, scenes, physics, lighting, particles, UI and sound, drawn at 60 fps or the display's rate.
 2. **3D**: meshes, cameras, PBR lighting, skeletal animation, 3D physics, terrain, voxels and glTF models drawn with depth on NSGo's GPU view. See [3D Models from Blender](3d-models-blender.md) for coordinate conventions, Blender 4.x export settings, FBX/OBJ conversion and sample glTF assets, and [Lantern 3D](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d) for an interactive glTF 3D scene example with orbit camera, dynamic lighting, a native HUD, and 2D ↔ 3D scene switching with shared input and sound.
+3. **3D without a game**: the 3D packages also serve apps and tools that are not games. A [scene file](scenemodel.md) describes a 3D scene in text with primitives, glTF, OBJ or STL models and [CSG](world3d.md) solids, [`cutscene`](cutscene.md) plays it on a timeline you can seek to any time, and [`render3d`](render3d.md) draws it on the GPU view or headless through NSGo's software renderer, with no window. Such an app imports only those packages and what they depend on, not the genre kits, the editor or the online services; [Kiln](https://github.com/nsgo-dev/kiln-app) is one, a headless 3D modeling and rendering tool for agents.
 
 The loop, input actions, sound, assets and scene switching are shared by both 2D and 3D, so you can combine 2D and 3D scenes in one game without rewriting its structure. Every author-facing file—scenes, prefabs, materials, animations, tables and project settings—is plain-text versioned YAML ([File Formats](formats.md)), editable by hand, with coding agents, or in the visual [Scene Editor](editor.md).
 
@@ -198,7 +199,7 @@ See [Building and Shipping](shipping.md) for icons, signing, notarization, store
 
 ### VR and AR
 
-The game layer does not support VR or AR for now ([#495](https://github.com/nsgo-dev/game/issues/495)). Every package draws into one flat NSGo view, a `Canvas` or a GPU view, and reads touch, mouse, keyboard, gamepads and device motion. NSGo currently has no XR runtime on any of its targets, and this repository uses only NSGo's public API and holds no platform code, so it cannot add one itself.
+NSGo Game does not support VR or AR for now ([#495](https://github.com/nsgo-dev/game/issues/495)). Every package draws into one flat NSGo view, a `Canvas` or a GPU view, and reads touch, mouse, keyboard, gamepads and device motion. NSGo currently has no XR runtime on any of its targets, and this repository uses only NSGo's public API and holds no platform code, so it cannot add one itself.
 
 XR work here can start once NSGo provides, on at least one runtime (OpenXR on desktop and Android headsets, visionOS, ARKit, ARCore or WebXR):
 
@@ -215,7 +216,7 @@ With those, this repository would add an XR camera rig to `scene3d` and XR actio
 
 The site publishes the English docs for language models and coding agents, as [nsgo.dev](https://nsgo.dev/llms.txt) does: [llms.txt](https://nsgo.games/llms.txt) lists every page with a line about it, and [llms-full.txt](https://nsgo.games/llms-full.txt) holds every page's Markdown in one file. Both are built from `docs/en` with the site, so they always match these pages.
 
-For coding agents that support Agent Skills, install the game-layer skill with `bunx skills add nsgo-dev/game`; see [Agent Skill](agent-skill.md).
+For coding agents that support Agent Skills, install the NSGo Game skill with `bunx skills add nsgo-dev/game`; see [Agent Skill](agent-skill.md).
 
 
 For setup, build and runtime first-run failures, see [Troubleshooting](troubleshooting.md).
