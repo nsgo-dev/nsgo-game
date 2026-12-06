@@ -118,6 +118,11 @@ func TestParseRefusesCameraShakeMisuse(t *testing.T) {
 		{"rotAmplitude on 2D hold", head + "  - kind: camera\n    clips:\n      - start: 0s\n        duration: 1s\n        action: hold\n        target: hero\n        rotAmplitude: [1, 1, 1]\n", "tracks[0].clips[0]"},
 		{"seed on actor", head + "  - kind: actor\n    target: hero\n    clips:\n      - start: 0s\n        duration: 1s\n        action: move3d\n        toPos: [1, 0, 0]\n        seed: 3\n", "tracks[0].clips[0]"},
 		{"frequency on sound", head + "  - kind: sound\n    clips:\n      - start: 0s\n        duration: 1s\n        source: sfx/hit.ogg\n        frequency: 10\n", "tracks[0].clips[0]"},
+		{"seed on copy", head + "  - kind: copy\n    target: lamp\n    clips:\n      - {start: 0s, duration: 1s, target: cart, location: xyz, seed: 3}\n", "tracks[0].clips[0]"},
+		{"frequency on aim", head + "  - kind: aim\n    target: lamp\n    clips:\n      - {start: 0s, duration: 1s, target: cart, frequency: 10}\n", "tracks[0].clips[0]"},
+		{"decay on splineik", head + "  - kind: splineik\n    chain: [a, b]\n    clips:\n      - {start: 0s, duration: 1s, path: curve, decay: 1}\n", "tracks[0].clips[0]"},
+		{"strength on ragdoll", head + "  - kind: ragdoll\n    target: cart\n    clips:\n      - {start: 0s, duration: 1s, strength: 1}\n", "tracks[0].clips[0]"},
+		{"posAmplitude on driver", head + "  - kind: driver\n    target: lamp\n    property: rotZ\n    expr: \"1\"\n    clips:\n      - {start: 0s, duration: 1s, posAmplitude: [1, 1, 1]}\n", "tracks[0].clips[0]"},
 		{"shake in 2D cutscene", head + "  - kind: camera\n    clips:\n      - start: 0s\n        duration: 1s\n        action: hold\n        target: hero\n      - start: 1s\n        duration: 1s\n        action: shake\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
