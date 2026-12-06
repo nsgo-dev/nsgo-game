@@ -1022,3 +1022,45 @@ func TestRagdollReproGoldenRendersDeterministicAcrossRuns(t *testing.T) {
 		t.Fatal("render at 1.5s and 4s are identical; figure should continue falling")
 	}
 }
+
+func TestRagdollErrorCallbackResetAbortsPose(t *testing.T) {
+	sceneYAML := strings.Replace(ragdollReproSceneYAML, "body3d: { kind: static }", "body3d: { kind: static, physicsMaterial: materials/missing.physics.yaml }", 1)
+	// The copy track runs after the ragdoll pass; a Reset inside OnRagdollError must keep it from posing floor on the abandoned frame.
+	cut := `version: 2
+kind: timeline
+length: 4s
+tracks:
+  - kind: ragdoll
+    target: hips
+    clips:
+      - { start: 1s, duration: 2s, velocity: [0, 0, -1.5], hold: true }
+  - kind: copy
+    target: floor
+    clips:
+      - { start: 0s, duration: 4s, target: head, location: xyz, offset: [3, 4, 5] }
+`
+	doc, built := buildReproScene(t, sceneYAML)
+	c, err := cutscene.Parse([]byte(cut))
+	if err != nil {
+		t.Fatalf("cutscene.Parse: %v", err)
+	}
+	ids := append([]string{"floor"}, reproBoneIDs...)
+	initBits := snapshotBoneBits(built, ids)
+	var tl *cutscene.TimelinePlayer
+	resets := 0
+	tl, err = cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
+		Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc, PhysicsAssets: &failingPhysicsAssets{}},
+		OnRagdollError: func(int, error) {
+			resets++
+			tl.Reset()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer: %v", err)
+	}
+	tl.Seek(2 * time.Second)
+	if resets != 1 {
+		t.Fatalf("OnRagdollError calls = %d, want 1", resets)
+	}
+	assertBoneBitsEqual(t, "Reset inside OnRagdollError leaves the scene-file pose", ids, snapshotBoneBits(built, ids), initBits)
+}
