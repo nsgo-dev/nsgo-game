@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/nsgo-dev/game/internal/glb"
 	"github.com/nsgo-dev/game/pkg/math3d"
 )
 
@@ -40,13 +41,6 @@ type GLBOptions struct {
 	// Collider optionally attaches extras.collider metadata for a trimesh collider.
 	Collider GLBCollider
 }
-
-const (
-	glbMagic     uint32 = 0x46546C67 // "glTF"
-	glbVersion2  uint32 = 2
-	glbChunkJSON uint32 = 0x4E4F534A // "JSON"
-	glbChunkBIN  uint32 = 0x004E4942 // "BIN\0"
-)
 
 // EncodeGLB encodes res into a deterministic binary glTF 2.0 (.glb) document
 // with one primitive per distinct material ID, POSITION/NORMAL/TEXCOORD_0
@@ -347,28 +341,9 @@ func EncodeGLB(res Result, opts GLBOptions) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("csg: encode GLB JSON: %w", err)
 	}
-	// Pad JSON chunk with ASCII spaces (0x20) to 4-byte alignment per glTF 2.0 spec.
-	for len(jsonBytes)%4 != 0 {
-		jsonBytes = append(jsonBytes, ' ')
+	out, err := glb.Encode(jsonBytes, bin.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("csg: %w", err)
 	}
-	binBytes := bin.Bytes()
-
-	const maxGLBSize = 1<<31 - 1
-	if len(jsonBytes) > maxGLBSize-28 || len(binBytes) > maxGLBSize-28-len(jsonBytes) {
-		return nil, fmt.Errorf("csg: encoded GLB exceeds maximum size (%d bytes)", maxGLBSize)
-	}
-	totalLen := 12 + 8 + len(jsonBytes) + 8 + len(binBytes)
-	out := make([]byte, 0, totalLen)
-	out = binary.LittleEndian.AppendUint32(out, glbMagic)
-	out = binary.LittleEndian.AppendUint32(out, glbVersion2)
-	out = binary.LittleEndian.AppendUint32(out, uint32(totalLen))
-
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(jsonBytes)))
-	out = binary.LittleEndian.AppendUint32(out, glbChunkJSON)
-	out = append(out, jsonBytes...)
-
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(binBytes)))
-	out = binary.LittleEndian.AppendUint32(out, glbChunkBIN)
-	out = append(out, binBytes...)
 	return out, nil
 }

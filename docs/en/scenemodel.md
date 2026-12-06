@@ -300,6 +300,24 @@ world.Root().RemoveChild(projNode)
 | WebGL 2, OpenGL ES 3.0, Linux GtkGLArea, `nsgotest.NoGPUCompute` | 4 | 1 point + 1 spot | 16 prioritized visible per frame | Frustum-culled and ranked by power, range and camera distance |
 | Direct `Built.LightRig()` / `Built.LightRigNear(pos)` (non-clustered uniform rig) | 4 | 1 point + 1 spot | 16 point + 8 spot total (including slot 0) | Keeps slot 0 shadow caster, then picks nearest to the camera |
 
+## Exporting to GLB
+
+`scenemodel.ExportGLB(built, w, opts)` writes a built scene to `w` as a deterministic binary glTF 2.0 (`.glb`) asset using each `scene3d.Node`'s live transform, so exporting after `cutscene.TimelinePlayer.Seek` writes the posed scene rather than the authored defaults:
+
+```go
+var buf bytes.Buffer
+var report scenemodel.ExportReport
+if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{Report: &report}); err != nil {
+	return err
+}
+```
+
+- **Nodes and hierarchy**: every visible, enabled node that draws geometry (and any ancestor needed to carry its transform) is written in document order with its current local `translation`, `rotation` and `scale`. Hidden or disabled nodes (including hidden layers) are skipped by default, matching `Built.AppendDrawItems`; set `ExportOptions.IncludeHidden` to include them. Set `ExportOptions.Flatten` to bake each drawable node's world matrix into a single-level list of root nodes (returning an error wrapping `scene3d.ErrNotDecomposable` when a node has shear that cannot be represented as glTF TRS).
+- **Geometry and instancing**: primitives (`mesh`), CSG results, glTF models (bind pose with default morph weights) and grid map instances are exported as triangle meshes with `POSITION`, `NORMAL`, `TEXCOORD_0`, indices, and optional `TANGENT` and `COLOR_0`. Parts sharing a `MeshID` share their binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. Only LOD level 0 is written.
+- **Materials and textures**: one glTF material is emitted per `MaterialID` with `baseColorFactor`, `metallicFactor`, `roughnessFactor`, `emissiveFactor` (using `KHR_materials_emissive_strength` when any channel exceeds 1), `alphaMode`, `alphaCutoff` (for `render3d.AlphaMask`), and `doubleSided`. A `BaseColorTexture` with a decoded `Image` (PNG or JPEG) is embedded as lossless PNG with its sampler (filter, mipmap and wrap modes) and `KHR_texture_transform` when `Material.UVTransform` is non-identity.
+- **Determinism**: exporting the same `Built` twice produces byte-identical output with 4-byte-aligned GLB chunks and stable ordering.
+- **Reported omissions (`ExportReport.Skipped`)**: when `ExportOptions.Report` is non-nil, `ExportGLB` records counts of exported nodes, meshes, materials and textures alongside every intentionally omitted item in `Skipped`: KTX2-only textures (`ktx2_texture`), non-base-color material maps (`normal_texture`, `metallic_roughness_texture`, `occlusion_texture`, `emissive_texture`), custom shader materials (`shader_material`), material UV transforms without an exported base color texture (`uv_transform`), coarser LODs (`lod`), baked lightmaps (`lightmap`), and out-of-scope scene objects (`camera`, `light`, `terrain`, `decal`, `fog_volume`, `particles3d`, `reflection_probe`, `light_probe_grid`).
+
 ## Checking and moving
 
 - `game check` reports a model or grid map that is missing or does not load, a `modelNode` or `modelMesh` the model does not have, and a missing or undecodable `environment.sky.hdr` image, at the scene file and line that names it, including what an override of an instanced or inherited scene changes, at the override; a model's load error, a buffer or image a `.gltf` file names that is missing, or an invalid `meshLibrary` / unknown tile in a `.gridmap.yaml` file is reported against that asset file ([CLI](cli.md)).

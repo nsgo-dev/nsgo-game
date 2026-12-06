@@ -300,6 +300,24 @@ world.Root().RemoveChild(projNode)
 | WebGL 2、OpenGL ES 3.0、Linux GtkGLArea、`nsgotest.NoGPUCompute` | 4 | 1 个点光 + 1 个聚光 | 每帧最多 16 个优先可见局部光 | 视锥体裁剪后按光功率、作用半径与相机距离排序选取 |
 | 直接调用 `Built.LightRig()` / `Built.LightRigNear(pos)`（非集群 uniform 灯光组） | 4 | 1 个点光 + 1 个聚光 | 共 16 个点光 + 8 个聚光（含 0 号槽位） | 保留 0 号阴影光源，其余按距相机由近到远选取 |
 
+## 导出为 GLB
+
+`scenemodel.ExportGLB(built, w, opts)` 将已构建的场景按各 `scene3d.Node` 当前的实时变换写入 `w`，生成确定性的二进制 glTF 2.0（`.glb`）资源；因此在 `cutscene.TimelinePlayer.Seek` 之后导出会写入定格后的姿势，而不是文件里编写的初始变换：
+
+```go
+var buf bytes.Buffer
+var report scenemodel.ExportReport
+if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{Report: &report}); err != nil {
+	return err
+}
+```
+
+- **节点与层级**：按文档顺序为每个可见且启用的绘制节点（以及承载其变换所需的祖先节点）写出当前的局部 `translation`、`rotation` 与 `scale`。默认跳过隐藏或禁用的节点（包括隐藏图层），与 `Built.AppendDrawItems` 一致；设置 `ExportOptions.IncludeHidden` 可一并导出。设置 `ExportOptions.Flatten` 可将每个绘制节点的世界矩阵烘焙到单层根节点列表中（若节点存在无法表示为 glTF TRS 的切变，则返回包装 `scene3d.ErrNotDecomposable` 的错误）。
+- **几何体与实例化**：基本体（`mesh`）、CSG 结果、glTF 模型（绑定姿势及默认变形权重）和网格地图实例都会导出为三角形网格，包含 `POSITION`、`NORMAL`、`TEXCOORD_0`、索引，以及存在时的 `TANGENT` 和 `COLOR_0`。共用同一 `MeshID` 的部件共用二进制顶点与索引访问器，部件和材质完全相同的绘制对象共用一个 glTF 网格。仅导出 LOD 0。
+- **材质与纹理**：每个 `MaterialID` 输出一个 glTF 材质，携带 `baseColorFactor`、`metallicFactor`、`roughnessFactor`、`emissiveFactor`（任一通道大于 1 时附带 `KHR_materials_emissive_strength`）、`alphaMode`、`alphaCutoff`（用于 `render3d.AlphaMask`）与 `doubleSided`。带有已解码 `Image`（PNG 或 JPEG）的 `BaseColorTexture` 会无损编码为 PNG 内嵌，保留其采样器（过滤、多级渐远与寻址模式），并在 `Material.UVTransform` 非单位变换时附带 `KHR_texture_transform`。
+- **确定性**：对同一 `Built` 重复导出得到逐字节一致的输出，遵循 4 字节对齐的 GLB 块格式与稳定排序。
+- **未导出项报告（`ExportReport.Skipped`）**：当 `ExportOptions.Report` 非 nil 时，`ExportGLB` 会记录导出的节点、网格、材质与纹理数量，并在 `Skipped` 中列出所有有意未导出的项：仅 KTX2 纹理（`ktx2_texture`）、其余材质贴图（`normal_texture`、`metallic_roughness_texture`、`occlusion_texture`、`emissive_texture`）、自定义着色器材质（`shader_material`）、缺少已导出基础色纹理时的材质 UV 变换（`uv_transform`）、更粗糙的 LOD 级别（`lod`）、烘焙光照贴图（`lightmap`）以及超出范围的场景对象（`camera`、`light`、`terrain`、`decal`、`fog_volume`、`particles3d`、`reflection_probe`、`light_probe_grid`）。
+
 ## 检查与移动
 
 - `game check` 会在指定模型、网格地图或天空的场景文件和行号处，报告缺失或无法加载的模型或网格地图、模型中没有的 `modelNode` 或 `modelMesh`，以及缺失或无法解码的 `environment.sky.hdr` 图像，覆盖项对被实例化或被继承的场景做的改动则报告在该覆盖项处；模型的加载错误、`.gltf` 文件引用的缓冲区或图片缺失，以及 `.gridmap.yaml` 中无效的 `meshLibrary` 或未知瓦片，则报告在对应资源文件上（[CLI](cli.md)）。
