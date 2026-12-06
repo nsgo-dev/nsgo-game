@@ -31,6 +31,7 @@ type sceneObjInfo struct {
 	model        bool
 	hasPath3D    bool
 	modelPath    string
+	hasRagdoll3D bool
 	// parent is the ID of the object's parent object, or "" at the top of a layer.
 	parent string
 	// scale is the object's local scale (scaleX, scaleY, scaleZ, each 1 when unset).
@@ -308,6 +309,10 @@ func (c *checker) checkCutscene(p string) {
 		case cutscene.TrackSimulation:
 			if sInfo != nil {
 				c.checkSimulationTrack(p, doc.Scene, sInfo, tIdx, lineAt)
+			}
+		case cutscene.TrackRagdoll:
+			if sInfo != nil {
+				c.checkRagdollTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
 			}
 		case cutscene.TrackControl:
 			if tr.Target != "" && sInfo != nil {
@@ -679,6 +684,26 @@ func (c *checker) checkSimulationTrack(p, scene string, sInfo *sceneCutsceneInfo
 	}
 }
 
+// checkRagdollTrack checks a ragdoll track against its cutscene's scene: the scene is a version 4+ 3D scene and the target exists and carries a ragdoll3d component.
+func (c *checker) checkRagdollTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cutscene.Track, tIdx string, lineAt func(...string) int) {
+	if sInfo.version < 4 {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene ragdoll track: ragdoll tracks require a version 4+ 3D scene, but %q is version %d", scene, sInfo.version)
+		return
+	}
+	if !sInfo.is3D {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene ragdoll track: ragdoll tracks cannot run in 2D scene %q", scene)
+		return
+	}
+	obj, ok := sInfo.objects[tr.Target]
+	if !ok {
+		c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene ragdoll target %q: scene %q has no object %q", tr.Target, scene, tr.Target)
+		return
+	}
+	if !obj.hasRagdoll3D {
+		c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene ragdoll target %q: object %q in scene %q has no ragdoll3d component", tr.Target, tr.Target, scene)
+	}
+}
+
 // uniformScale3 reports whether s scales every axis by the same amount, with the tolerance cutscene.NewTimelinePlayer uses for an ik track's upper joint.
 func uniformScale3(s [3]float32) bool {
 	const tol = 1e-4
@@ -793,10 +818,12 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 			if _, ok := o.Components[sceneformat.Body3DComponentName]; ok {
 				hasBody3D = true
 			}
+			_, hasRagdoll := o.Components[sceneformat.Ragdoll3DComponentName]
 			info := sceneObjInfo{
-				hasCamera: o.Camera != nil,
-				hasPath3D: o.Path3D != nil,
-				modelPath: o.Model,
+				hasCamera:    o.Camera != nil,
+				hasPath3D:    o.Path3D != nil,
+				modelPath:    o.Model,
+				hasRagdoll3D: hasRagdoll,
 			}
 			if o.Model != "" && o.ModelMesh == "" {
 				modelPath, resolveErr := resolve(proj, o.Model)

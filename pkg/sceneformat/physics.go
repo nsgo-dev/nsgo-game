@@ -39,6 +39,10 @@ const (
 	Trigger3DComponentName = "trigger3d"
 	// Joint3DComponentName is the built-in 3D physics joint component (hinge, ball, slider, fixed, distance, swingTwist, or sixDof).
 	Joint3DComponentName = "joint3d"
+	// Ragdoll3DComponentName is the built-in 3D ragdoll root component placed on the root bone of a 3D object hierarchy.
+	Ragdoll3DComponentName = "ragdoll3d"
+	// RagdollBone3DComponentName is the built-in 3D ragdoll per-bone override and subtree exclusion component.
+	RagdollBone3DComponentName = "ragdollBone3d"
 )
 
 // PhysicsMaterialResolver may optionally be implemented by an AssetResolver (such as *resource.Library)
@@ -66,6 +70,8 @@ func PhysicsComponentNames() []string {
 		Trigger3DComponentName,
 		Joint3DComponentName,
 		Cloth3DComponentName,
+		Ragdoll3DComponentName,
+		RagdollBone3DComponentName,
 	}
 }
 
@@ -74,7 +80,8 @@ func IsPhysicsComponent(name string) bool {
 	switch name {
 	case Body2DComponentName, Collider2DComponentName, Trigger2DComponentName,
 		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName,
-		Joint3DComponentName, Cloth3DComponentName:
+		Joint3DComponentName, Cloth3DComponentName,
+		Ragdoll3DComponentName, RagdollBone3DComponentName:
 		return true
 	default:
 		return false
@@ -85,7 +92,7 @@ func isLayeredPhysicsComponent(name string) bool {
 	switch name {
 	case Collider2DComponentName, Trigger2DComponentName,
 		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName,
-		Cloth3DComponentName:
+		Cloth3DComponentName, Ragdoll3DComponentName:
 		return true
 	default:
 		return false
@@ -285,7 +292,42 @@ func Trigger3DComponent() ComponentType {
 	}
 }
 
-// RegisterPhysicsComponents registers all built-in 2D and 3D physics component types (including joint3d and cloth3d) on reg.
+// Ragdoll3DComponent returns the ComponentType schema for the built-in "ragdoll3d" component.
+func Ragdoll3DComponent() ComponentType {
+	return ComponentType{
+		Name: Ragdoll3DComponentName,
+		Doc:  "3D ragdoll root placed on the root bone of a 3D object hierarchy whose descendants become simulated bones.",
+		Fields: []Field{
+			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
+			{Name: "mass", Kind: FieldFloat, Default: DefaultRagdoll3DMass, Min: Float64(0), Step: 1.0, Doc: "Total ragdoll mass in kilograms, split across bones by bone length (default 60)."},
+			{Name: "radius", Kind: FieldFloat, Default: DefaultRagdoll3DRadius, Min: Float64(0), Step: 0.01, Doc: "Default capsule radius in meters for bones without a per-bone override (default 0.08)."},
+			{Name: "swingLimit", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(math.Pi), Step: 0.05, Doc: "Default symmetric joint swing limit in radians (0 or unset means unlimited)."},
+			{Name: "twistLimit", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(math.Pi), Step: 0.05, Doc: "Default symmetric joint twist half-angle limit in radians (0 or unset means unlimited)."},
+			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty matches all)."},
+			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this ragdoll interacts with (empty matches all)."},
+		},
+	}
+}
+
+// RagdollBone3DComponent returns the ComponentType schema for the built-in "ragdollBone3d" component.
+func RagdollBone3DComponent() ComponentType {
+	return ComponentType{
+		Name: RagdollBone3DComponentName,
+		Doc:  "Optional per-bone override or subtree exclusion inside a ragdoll3d hierarchy.",
+		Fields: []Field{
+			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
+			{Name: "radius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.01, Doc: "Optional capsule radius override in meters (0 inherits ragdoll3d.radius)."},
+			{Name: "length", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.05, Doc: "Optional bone length override in meters (0 defaults to distance to first child bone, or 0.25 for a leaf)."},
+			{Name: "mass", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Optional explicit bone mass override in kilograms (0 splits the remaining ragdoll mass by length)."},
+			{Name: "swingLimit", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(math.Pi), Step: 0.05, Doc: "Optional symmetric joint swing limit override in radians (0 or unset inherits ragdoll3d unless explicitly set to 0)."},
+			{Name: "twistLimit", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(math.Pi), Step: 0.05, Doc: "Optional symmetric joint twist half-angle limit override in radians (0 or unset inherits ragdoll3d unless explicitly set to 0)."},
+			{Name: "hingeAxis", Kind: FieldVec3, Doc: "Optional local hinge axis [x, y, z]; when non-zero, connects this bone with a HingeJoint instead of a SwingTwistJoint."},
+			{Name: "exclude", Kind: FieldBool, Default: false, Doc: "When true, excludes this object and its entire subtree from the ragdoll skeleton."},
+		},
+	}
+}
+
+// RegisterPhysicsComponents registers all built-in 2D and 3D physics component types (including joint3d, cloth3d, ragdoll3d and ragdollBone3d) on reg.
 func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 	for _, ct := range []ComponentType{
 		Body2DComponent(),
@@ -296,6 +338,8 @@ func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 		Trigger3DComponent(),
 		Joint3DComponent(),
 		Cloth3DComponent(),
+		Ragdoll3DComponent(),
+		RagdollBone3DComponent(),
 	} {
 		if err := reg.Register(ct); err != nil {
 			return err

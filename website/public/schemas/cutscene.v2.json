@@ -557,11 +557,11 @@
           "type": "string"
         },
         "easeIn": {
-          "description": "EaseIn is the blend-in duration at the start of an \"animation\", \"ik\", \"aim\", \"copy\" or custom track clip, as a Go duration string such as \"200ms\".",
+          "description": "EaseIn is the blend-in duration at the start of an \"animation\", \"ik\", \"aim\", \"splineik\", \"ragdoll\", \"copy\" or custom track clip, as a Go duration string such as \"200ms\".",
           "type": "string"
         },
         "easeOut": {
-          "description": "EaseOut is the blend-out duration at the end of an \"animation\", \"ik\", \"aim\", \"copy\" or custom track clip, as a Go duration string such as \"200ms\".",
+          "description": "EaseOut is the blend-out duration at the end of an \"animation\", \"ik\", \"aim\", \"splineik\", \"ragdoll\", \"copy\" or custom track clip, as a Go duration string such as \"200ms\".",
           "type": "string"
         },
         "hold": {

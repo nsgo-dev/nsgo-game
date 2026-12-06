@@ -341,3 +341,37 @@ func TestCutsceneSpringObjectIDs(t *testing.T) {
 		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestCutsceneRagdollObjectIDs(t *testing.T) {
+	const cut = `version: 2
+kind: timeline
+scene: scenes/fall.scene.yaml
+length: 4s
+tracks:
+  - id: collapse
+    kind: ragdoll
+    target: hips
+    clips:
+      - start: 1s
+        duration: 3s
+        easeIn: 150ms
+        velocity: [0, 0, -1.5]
+        hold: true
+`
+	fsys := fstest.MapFS{
+		"game.yaml":                    {Data: []byte(gameHead)},
+		"scenes/fall.scene.yaml":       {Data: []byte("version: 4\nuid: fall000000001\n")},
+		"cutscenes/fall.cutscene.yaml": {Data: []byte(cut)},
+	}
+	p := scan(t, fsys)
+	var got []string
+	for _, o := range p.CutsceneObjects {
+		got = append(got, fmt.Sprintf("%s:%d:%d %s %q in %s", o.File, o.Line, o.Column, o.Field, o.Object, o.Scene))
+	}
+	want := []string{
+		`cutscenes/fall.cutscene.yaml:8:13 cutscene target "hips" in scenes/fall.scene.yaml`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

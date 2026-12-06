@@ -113,7 +113,7 @@ const (
 	TrackAim TrackKind = "aim"
 	// TrackSplineIK lays a chain of 3D scene objects of any length along a Path3D, each the direct child of the one before, keeping every bone's length; sliding the chain's distance along the path gives crawling motion. 3D scenes only.
 	TrackSplineIK TrackKind = "splineik"
-	// TrackRagdoll hands the scene object tree under Target to a ragdoll simulation for each clip. 3D scenes only. The format is reserved and validated; NewTimelinePlayer refuses ragdoll tracks until the runtime lands (#3270).
+	// TrackRagdoll simulates the 3D scene object bone hierarchy under Target (carrying a ragdoll3d component) with physics3d.BuildRagdoll in deterministic fixed 1/60s steps so Seek and Update match bit-for-bit. 3D scenes only.
 	TrackRagdoll TrackKind = "ragdoll"
 	// TrackCopy makes a 3D scene object copy the world location, rotation or scale of another scene object on the axes each clip lists, blended by influence and ease weights. 3D scenes only.
 	TrackCopy TrackKind = "copy"
@@ -490,9 +490,9 @@ type Clip struct {
 	GLTFClip string `yaml:"gltfClip,omitempty"`
 	// ClipOffset is the non-negative resource or glTF clip time sampled at the start of an animation clip.
 	ClipOffset Duration `yaml:"clipOffset,omitempty"`
-	// EaseIn is the blend-in duration at the start of an "animation", "ik", "aim", "copy" or custom track clip, as a Go duration string such as "200ms".
+	// EaseIn is the blend-in duration at the start of an "animation", "ik", "aim", "splineik", "ragdoll", "copy" or custom track clip, as a Go duration string such as "200ms".
 	EaseIn Duration `yaml:"easeIn,omitempty"`
-	// EaseOut is the blend-out duration at the end of an "animation", "ik", "aim", "copy" or custom track clip, as a Go duration string such as "200ms".
+	// EaseOut is the blend-out duration at the end of an "animation", "ik", "aim", "splineik", "ragdoll", "copy" or custom track clip, as a Go duration string such as "200ms".
 	EaseOut Duration `yaml:"easeOut,omitempty"`
 	// Hold keeps the clip's final pose after an "animation", "driver", "parent", "ragdoll", "simulation" or custom track clip ends instead of restoring the pre-clip values (defaults to false on non-simulation tracks, and true on simulation tracks).
 	Hold *bool `yaml:"hold,omitempty"`
@@ -813,16 +813,17 @@ func checkTimeline(c Cutscene) error {
 	actorTargets := make(map[string]bool)
 	var seen2D, seen3D bool
 	activationTargets := make(map[string]bool)
+	ragdollTargets := make(map[string]bool)
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if err := checkTrack(ti, tr, time.Duration(c.Length), trackIDs, clipIDs, actorTargets, activationTargets, &seen2D, &seen3D); err != nil {
+		if err := checkTrack(ti, tr, time.Duration(c.Length), trackIDs, clipIDs, actorTargets, activationTargets, ragdollTargets, &seen2D, &seen3D); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, actorTargets, activationTargets map[string]bool, seen2D, seen3D *bool) error {
+func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, actorTargets, activationTargets, ragdollTargets map[string]bool, seen2D, seen3D *bool) error {
 	tPath := loaderr.Path("tracks", ti)
 	if tr.ID != "" {
 		if strings.TrimSpace(tr.ID) == "" {
@@ -883,7 +884,7 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 			return loaderr.Errorf(loaderr.Join(tPath, "target"), "set target to a non-blank scene object id or omit it", "cutscene: track %d (control): target cannot be blank", ti)
 		}
 	case TrackRagdoll:
-		if err := checkRagdollTrack(ti, tr, seen2D, seen3D); err != nil {
+		if err := checkRagdollTrack(ti, tr, ragdollTargets, seen2D, seen3D); err != nil {
 			return err
 		}
 	case TrackIK:
@@ -2301,12 +2302,16 @@ func checkFiniteVec3Ptr(cPath, prefix, field string, p *[3]float32) error {
 	return nil
 }
 
-// checkRagdollTrack checks a ragdoll track: a non-blank target naming the root of the ragdoll hierarchy, and a cutscene that is not a 2D one. Whether the target exists and carries a ragdoll depends on the scene.
-func checkRagdollTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
+// checkRagdollTrack checks a ragdoll track: a non-blank unique target naming the root of the ragdoll hierarchy, and a cutscene that is not a 2D one. Whether the target exists and carries a ragdoll depends on the scene.
+func checkRagdollTrack(ti int, tr *Track, ragdollTargets map[string]bool, seen2D, seen3D *bool) error {
 	tPath := loaderr.Path("tracks", ti)
 	if strings.TrimSpace(tr.Target) == "" {
 		return loaderr.Errorf(loaderr.Join(tPath, "target"), "set target to the scene object at the root of the ragdoll hierarchy", "cutscene: track %d (ragdoll): requires target", ti)
 	}
+	if ragdollTargets[tr.Target] {
+		return loaderr.Errorf(loaderr.Join(tPath, "target"), "keep one ragdoll track per target object id", "cutscene: track %d (ragdoll): duplicate ragdoll track for target %q", ti, tr.Target)
+	}
+	ragdollTargets[tr.Target] = true
 	if *seen2D {
 		return loaderr.Errorf(loaderr.Join(tPath, "kind"), "use ragdoll tracks only in a 3D cutscene, or remove the 2D actions", "cutscene: track %d (ragdoll): ragdoll tracks are 3D only and the cutscene uses 2D actions", ti)
 	}

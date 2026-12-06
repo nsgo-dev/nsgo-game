@@ -121,6 +121,22 @@ func (c *checker) checkScene(p string) {
 		}
 		s.checkSceneTypedComponentFields(doc, c.components, ownIDs)
 	}
+	hasRagdollReg := false
+	if registry != nil {
+		_, hasRagdollReg = registry.Lookup(sceneformat.Ragdoll3DComponentName)
+	}
+	if !hasRagdollReg {
+		if !doc.RefersToScenes() {
+			for _, d := range sceneformat.CheckRagdoll3DNodes(&root, doc, registry == nil) {
+				s.problemOnObject(s.path, min(d.Line, s.lines), d.Column, d.Object, "%s", d.Message)
+			}
+		}
+	}
+	if physLayers := c.projectPhysicsLayers(s.project); physLayers != nil {
+		if _, err := sceneformat.ParseWith(data, sceneformat.ParseOptions{PhysicsLayers: physLayers}); err != nil {
+			c.yamlError(p, data, err)
+		}
+	}
 	if visLayers := c.projectVisibilityLayers(s.project); visLayers != nil {
 		if _, err := sceneformat.ParseWith(data, sceneformat.ParseOptions{VisibilityLayers: visLayers}); err != nil {
 			c.yamlError(p, data, err)
@@ -134,6 +150,31 @@ func (c *checker) checkScene(p string) {
 	if !doc.RefersToScenes() && doc.Partition != nil {
 		s.checkPartition(doc, 0)
 	}
+}
+
+func (c *checker) projectPhysicsLayers(root string) *sceneformat.PhysicsLayerTable {
+	if c.physLayersByRoot == nil {
+		c.physLayersByRoot = make(map[string]*sceneformat.PhysicsLayerTable)
+	}
+	if tbl, ok := c.physLayersByRoot[root]; ok {
+		return tbl
+	}
+	var tbl *sceneformat.PhysicsLayerTable
+	p := project.FileName
+	if root != "." {
+		p = path.Join(root, project.FileName)
+	}
+	if data, err := fs.ReadFile(c.fsys, p); err == nil {
+		if f, err := project.Parse(data); err == nil {
+			tbl = f.PhysicsLayerTable()
+			if tbl == nil {
+				// Project exists without physics.layers: reject any named physics layer reference.
+				tbl = sceneformat.MustPhysicsLayerTable(nil)
+			}
+		}
+	}
+	c.physLayersByRoot[root] = tbl
+	return tbl
 }
 
 func (c *checker) projectVisibilityLayers(root string) *sceneformat.VisibilityLayerTable {
@@ -170,6 +211,11 @@ func (s *sceneCheck) located(err error) {
 		e.File, e.Line, e.Column = "", 0, 0
 		obj := connectionErrorObject(ce)
 		s.problemOnObject(s.path, min(ce.Line, s.lines), ce.Column, obj, "%v", &e)
+		return
+	}
+	if le, ok := loaderr.As(err); ok {
+		msg := (&loaderr.Error{Field: le.Field, Problem: le.Problem, Expected: le.Expected, Err: le.Err}).Error()
+		s.problemAt(s.path, min(le.Line, s.lines), le.Column, "%s", msg)
 		return
 	}
 	s.problem(s.path, 0, "%v", err)

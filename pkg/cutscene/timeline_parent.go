@@ -521,9 +521,12 @@ func (p *TimelinePlayer) worldPos3DAtTime(id string, at time.Duration) math3d.Ve
 	}
 	savedDriver := p.saveDriverNonTransform3D()
 	savedSim := p.saveSimState()
+	savedRagdolls := p.detachRagdollCache()
 	p.poseTransforms3DAt(at, len(p.parentTracks), false)
+	p.evalRagdolls(at)
 	p.evalConstraints(at)
 	pos := p.worldMatrix3D(id).TransformPoint(math3d.Vec3Zero())
+	p.restoreRagdollCache(savedRagdolls)
 	p.restoreSimState(savedSim)
 	for k, tr := range savedNodes {
 		if n := p.nodes3D[k]; n != nil {

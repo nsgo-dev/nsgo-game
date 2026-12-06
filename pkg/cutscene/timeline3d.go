@@ -58,6 +58,10 @@ type Scene3DTarget struct {
 	Physics *physics3d.World
 	// PhysicsBodies maps scene object IDs to bodies in Physics whose world Pos and Rot are synchronized with their scene3d.Nodes (and scene objects) during "simulation" tracks.
 	PhysicsBodies map[string]*physics3d.Body
+	// PhysicsSettings, when non-nil, supplies project 3D physics settings (gravity, solver iterations, and collision layer table) for ragdoll tracks. When nil, physics3d defaults apply.
+	PhysicsSettings *sceneformat.PhysicsSettings
+	// PhysicsAssets optionally resolves glTF models, terrains and physics materials for static 3D colliders in ragdoll tracks (falls back to TimelineTarget.FS when nil).
+	PhysicsAssets sceneformat.AssetResolver
 }
 
 // actorPose3D is a 3D actor's evaluated transform. rot is the full rotation written to a built node; yaw is the heading move3d clips turn, applied on top of rot around +Y so pitch and roll survive a yaw-only clip. rotKeyed and scaleKeyed record that a clip keyed toRot or toScale, so the doc writes its full rotation or scale rather than only rotY.
@@ -403,7 +407,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 				for _, id := range tr.Chain {
 					resolveID(id)
 				}
-			case TrackAim, TrackCopy:
+			case TrackAim, TrackCopy, TrackRagdoll:
 				resolveID(tr.Target)
 			case TrackControl:
 				resolveID(tr.Target)
@@ -546,8 +550,9 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 				return err
 			}
 		case TrackRagdoll:
-			// The ragdoll format is reserved ahead of its runtime (#3270); refuse the track rather than load it and silently do nothing.
-			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (ragdoll): ragdoll tracks cannot be played yet", ti))
+			if err := p.initRagdollTrack(ti, tr, hasScene3D); err != nil {
+				return err
+			}
 		case TrackCopy:
 			if err := p.initCopyTrack(ti, tr, hasScene3D); err != nil {
 				return err
@@ -803,10 +808,13 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 		return
 	}
 
-	// 2b. Parent tracks in file order over actors, animations and activations, so copy, aim, ik, splineik, spring and camera tracks see carried objects.
+	// 2b. Parent tracks in file order over actors, animations and activations, so ragdoll, copy, aim, ik, splineik, spring and camera tracks see carried objects.
 	p.evalParent(at)
 
-	// 2c. Copy and aim tracks in one file-ordered pass, then ik, splineik and spring tracks in file order, over what actors, animations, activations and parent tracks left, so IK, springs and cameras see the constrained objects.
+	// 2c. Ragdoll tracks in file order after animations, activations, drivers and parents, before copy, aim, ik, splineik, spring and camera tracks.
+	p.evalRagdolls(at)
+
+	// 2d. Copy and aim tracks in one file-ordered pass, then ik, splineik and spring tracks in file order, over what actors, animations, activations, parent and ragdoll tracks left, so IK, springs and cameras see the posed objects.
 	p.evalConstraints(at)
 	p.evalIK(at)
 	p.evalSplineIK(at)
@@ -1019,7 +1027,7 @@ func (p *TimelinePlayer) worldPos3DAt(id string, at, posedAt time.Duration) math
 	if at == posedAt && p.hasTransform3D(id) {
 		return p.worldMatrix3D(id).TransformPoint(math3d.Vec3Zero())
 	}
-	if p.isAffectedBySimulationTrack(id) || p.isAffectedByParentTrack(id) || p.isAffectedByCopyTrack(id) || p.isAffectedByDriverTrack(id) {
+	if p.isAffectedBySimulationTrack(id) || p.isAffectedByParentTrack(id) || p.isAffectedByRagdollTrack(id) || p.isAffectedByCopyTrack(id) || p.isAffectedByDriverTrack(id) {
 		return p.worldPos3DAtTime(id, at)
 	}
 	if tr := p.actorTracks[id]; tr != nil {
@@ -1292,6 +1300,7 @@ func (p *TimelinePlayer) baseCam3DProjection() scene3d.Projection {
 }
 
 func (p *TimelinePlayer) reset3D() {
+	p.resetRagdolls()
 	p.restoreMaterials3D()
 	for id, initTr := range p.initNodes3D {
 		if n := p.nodes3D[id]; n != nil {

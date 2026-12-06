@@ -85,15 +85,22 @@ func TestParseRefusesBadRagdollTracks(t *testing.T) {
 	}
 }
 
-func TestNewTimelinePlayerRefusesRagdollTracks(t *testing.T) {
+func TestNewTimelinePlayerRefusesInvalidRagdollScenes(t *testing.T) {
 	c, err := Parse([]byte(ragdollDoc))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	t.Run("no runtime yet", func(t *testing.T) {
-		_, err := NewTimelinePlayer(c, TimelineTarget{})
-		if err == nil || !strings.Contains(err.Error(), "ragdoll tracks cannot be played yet") {
-			t.Fatalf("NewTimelinePlayer error = %v, want the ragdoll refusal", err)
+	t.Run("missing ragdoll3d component", func(t *testing.T) {
+		_, err := NewTimelinePlayer(c, TimelineTarget{
+			Scene3D: &Scene3DTarget{
+				Doc: &sceneformat.SceneDoc{
+					Version: 4,
+					Layers:  []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "hips", Mesh: "sphere"}}}},
+				},
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "no ragdoll3d component") {
+			t.Fatalf("NewTimelinePlayer error = %v, want missing ragdoll3d component error", err)
 		}
 	})
 	t.Run("2D scene", func(t *testing.T) {

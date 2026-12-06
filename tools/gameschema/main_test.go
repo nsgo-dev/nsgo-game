@@ -972,6 +972,14 @@ tracks:
       - start: 3s
         duration: 2s
         hold: false
+  - kind: ragdoll
+    target: hips
+    clips:
+      - start: 1s
+        duration: 3s
+        easeIn: 150ms
+        velocity: [0, 0, -1.5]
+        hold: true
   - kind: mygame.lights
     clips:
       - start: 0s
@@ -1011,6 +1019,7 @@ tracks:
 		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: copy\n    target: lamp\n    clips:\n      - start: 0s\n        duration: 1s\n        target: cart\n        location: x\n        mix: multiply\n",
 		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: copy\n    target: lamp\n    clips:\n      - start: 0s\n        duration: 1s\n        target: cart\n        location: x\n        influence: 0\n",
 		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: copy\n    target: lamp\n    clips:\n      - start: 0s\n        duration: 1s\n        target: cart\n        location: x\n        influence: 1.5\n",
+		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: ragdoll\n    target: hips\n    clips:\n      - start: 0s\n        duration: 1s\n        velocity: fast\n",
 	} {
 		if err := s2.ValidateYAML([]byte(bad)); err == nil {
 			t.Fatalf("v2 cutscene schema accepted invalid YAML:\n%s", bad)

@@ -447,6 +447,29 @@ A `kind: simulation` track replays a deterministic `physics3d.World` from an ini
 - **Evaluation order and kinematic bodies**: simulation tracks run **first** on every frame, before `actor`, `animation`, `activation`, `driver`, `parent`, `copy`, `aim`, `ik`, `splineik`, `spring` and `camera` tracks. An actor, animation, constraint or IK clip driving the same object in the same frame overwrites the physics pose after simulation runs. Bound bodies with `Kinematic: true` read their world `Pos` and `Rot` from those tracks (actors, animations, drivers, parent, copy, aim, IK and spline IK) at each fixed simulation step before `World.Step` runs, so animated kinematic movers deterministically push dynamic bodies.
 - **Multiple simulation tracks**: tracks share one physics world. When more than one track is active or holding, the player keeps the state with the greatest clip-local fixed-step count, using document order (later track wins) as the deterministic tie-break, so a later short or held track cannot mask an earlier longer simulation.
 - **`simulation` tracks are 3D only**: `Parse` rejects mixing them with 2D actions, `NewTimelinePlayer` and `game check` reject 2D or pre-v4 scenes, and `game check` warns when the referenced scene has no `body3d` objects.
+
+### Ragdoll tracks (3D)
+
+A `kind: ragdoll` track simulates a 3D scene-object bone hierarchy rooted at `target` (an object carrying the built-in `ragdoll3d` component) with `physics3d.BuildRagdoll`, writing simulated bone poses back to each bone's `scene3d.Node` and `ObjectDoc` local transform so `scenemodel.Renderer` draws the collapse directly.
+
+```yaml
+- id: collapse
+  kind: ragdoll
+  target: hips                # scene object ID carrying ragdoll3d
+  clips:
+    - start: 1s
+      duration: 3s
+      easeIn: 150ms           # optional blend in from animated pose
+      easeOut: 0s             # optional blend back to other tracks' pose
+      velocity: [0, 0, -1.5]  # optional initial linear velocity (m/s) added to every bone
+      hold: true              # keep final simulated pose after the clip ends
+```
+
+- At clip start, the player samples the bones' world pose as earlier tracks left it at that timestamp, builds a fresh `physics3d.World` containing the scene's static 3D collision (`collider3d` objects whose `body3d` is `static` or absent, plus `Built.CSGColliders`), spawns the ragdoll with `physics3d.BuildRagdoll`, syncs the starting pose with `SyncFromPose`, switches to `RagdollBlended`, and adds `velocity` (when set) to every bone body. Gravity and solver iterations come from `Scene3DTarget.PhysicsSettings` when supplied (for example from `project.File.PhysicsSettings()`), otherwise from `physics3d.NewWorld` defaults.
+- Simulation advances in deterministic fixed 1/60 s steps from clip start, capped at 60 s per clip. `Seek` resumes forward from the cached step and resets and replays when seeking backwards, so `Seek` to any timestamp produces bit-identical bone transforms regardless of seek order and matches stepping forward with `Update`.
+- `easeIn` blends smoothly from the animated pose with no pop at clip start; `easeOut` blends back toward the pose earlier tracks give; `hold: true` (when `easeOut` is 0) keeps the final simulated pose after the clip ends; without `hold`, the bones return to the other tracks' pose; `Reset` restores the scene-file transforms.
+- Ragdoll tracks evaluate after `simulation`, `actor`, `animation`, `activation`, `driver` and `parent` tracks and before `copy`, `aim`, `ik`, `splineik`, `spring` and camera tracks, so a camera `target` clip on a ragdoll bone (such as `head`) and an `ik` track on a ragdoll bone see the simulated pose in the same frame.
+- `ragdoll` tracks are 3D only. `Parse` refuses a missing `target`, a second `ragdoll` track on the same `target`, overlapping clips, `velocity` on any other track kind, non-finite `velocity` components, and mixing with 2D actions. `NewTimelinePlayer` and `game check` refuse a missing or non-`ragdoll3d` `target`, non-uniform scale on any included bone, and a `ragdollBone3d` outside a `ragdoll3d` hierarchy, carrying exact field paths and locations.
 ### Signal markers, activation, animation, control and custom tracks
 
 ```yaml
@@ -590,6 +613,7 @@ Unlike video cutscenes, `PlayTimeline` leaves `Options.Loop` and `Options.Mixer`
 - Verifies that a `parent` track runs against a v4+ 3D scene, that its `target` and each clip's `parent` exist, and that no clip creates a parenting cycle (either against the scene hierarchy or across simultaneous `parent` tracks).
 - Verifies that a `spring` track runs against a v4+ 3D scene, that its `root`, `tip` and every collider `object` exist, that `tip` lies below `root`, that every joint from `root` to the one before `tip` scales every axis alike, and that no collider object is part of the chain.
 - Verifies that a `simulation` track runs against a v4+ 3D scene and warns when the scene has no `body3d` objects.
+- Verifies that a `ragdoll` track runs against a v4+ 3D scene and that its `target` exists and carries a `ragdoll3d` component (while scene checks also validate `ragdoll3d` / `ragdollBone3d` fields, physics layer names, uniform bone scale, and `ragdollBone3d` hierarchy membership with file, line and column).
 - Detects recursive nested cutscene cycles and nesting beyond `cutscene.MaxNestingDepth`.
 - Verifies that every dialogue clip `line` ID exists in the project's YAML localization string tables (`l10n.ParseYAML`), reporting missing IDs with file and line.
 

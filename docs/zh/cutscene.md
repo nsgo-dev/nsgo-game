@@ -447,6 +447,29 @@ tracks:
 - **求值顺序与运动学刚体**：模拟轨道在每帧**最先**求值，位于 `actor`、`animation`、`activation`、`driver`、`parent`、`copy`、`aim`、`ik`、`splineik`、`spring` 与 `camera` 轨道之前。同一帧内驱动同一对象的角色、动画、约束或 IK 片段会在模拟之后覆盖物理姿态。设置了 `Kinematic: true` 的绑定刚体会在每个固定模拟步调用 `World.Step` 前从这些轨道（角色、动画、驱动器、父级、复制、瞄准、IK 与样条 IK）读取其世界 `Pos` 与 `Rot`，因此由时间轴驱动的运动学物体能够确定性地推动动态刚体。
 - **多个 simulation 轨道**：轨道共享同一个物理世界。多个轨道同时生效或处于保持状态时，播放器保留片段局部固定步数最大的状态，并以文档顺序（靠后的轨道优先）作为相同步数时的确定性决胜规则，后面的短片段或保持状态不会遮蔽前面较长的模拟。
 - **`simulation` 轨道只用于 3D**：`Parse` 拒绝与 2D 动作混用，`NewTimelinePlayer` 与 `game check` 拒绝 2D 或版本低于 4 的场景，且 `game check` 会在引用场景中没有任何 `body3d` 对象时发出警告。
+
+### 3D 布娃娃轨道
+
+`kind: ragdoll` 轨道使用 `physics3d.BuildRagdoll` 模拟以 `target`（挂载内置 `ragdoll3d` 组件的对象）为根的 3D 场景对象骨骼层级，并将模拟后的骨骼位姿写回每个骨骼的 `scene3d.Node` 与 `ObjectDoc` 局部变换，使 `scenemodel.Renderer` 无需修改即可直接渲染倒地与碰撞动作。
+
+```yaml
+- id: collapse
+  kind: ragdoll
+  target: hips                # 挂载 ragdoll3d 的场景对象 ID
+  clips:
+    - start: 1s
+      duration: 3s
+      easeIn: 150ms           # 可选：从动画姿态平滑混合进入物理
+      easeOut: 0s             # 可选：平滑混合回其他轨道给出的姿态
+      velocity: [0, 0, -1.5]  # 可选：片段开始时叠加到每根骨骼的初始线速度（m/s）
+      hold: true              # 片段结束后保持最终模拟姿态
+```
+
+- 片段开始时，播放器读取更早轨道在该时刻留下的骨骼世界姿态，创建包含场景静态 3D 碰撞（`body3d` 为 `static` 或缺省的 `collider3d` 对象，以及 `Built.CSGColliders`）的独立 `physics3d.World`，调用 `physics3d.BuildRagdoll` 生成布娃娃、`SyncFromPose` 同步初始姿态、切换为 `RagdollBlended`，并在设置 `velocity` 时向每根骨骼刚体叠加初始线速度。重力与求解器迭代次数在 `Scene3DTarget.PhysicsSettings` 提供时取自项目设置（例如 `project.File.PhysicsSettings()`），否则使用 `physics3d.NewWorld` 默认值。
+- 模拟从片段起点按固定 1/60 秒步长确定性推进，单个片段最多重放 60 秒。`Seek` 向后跳转时会重置并重放，向前跳转时从缓存步数继续推进，因此无论此前以何种顺序或次数调用 `Seek`，同一时间点都会得到比特级完全一致的骨骼变换，并与使用 `Update` 逐步推进的结果一致。
+- `easeIn` 从动画姿态平滑混入且在片段起点无跳变；`easeOut` 平滑混回其他轨道给出的姿态；`hold: true`（在 `easeOut` 为 0 时）在片段结束后保持最终模拟姿态；未设置 `hold` 时骨骼恢复为其他轨道给出的姿态；`Reset` 还原场景文件初始变换。
+- 布娃娃轨道在 `simulation`、`actor`、`animation`、`activation`、`driver` 与 `parent` 轨道之后，在 `copy`、`aim`、`ik`、`splineik`、`spring` 与相机轨道之前求值，因此指向布娃娃骨骼（如 `head`）的相机 `target` 片段以及作用在布娃娃骨骼上的 `ik` 轨道会在同一帧内看到模拟后的姿态。
+- `ragdoll` 轨道只用于 3D。`Parse` 拒绝缺少 `target`、同一 `target` 上出现第二条 `ragdoll` 轨道、片段时间重叠、在其他轨道类型上使用 `velocity`、含非有限分量的 `velocity` 以及与 2D 动作混用。`NewTimelinePlayer` 与 `game check` 拒绝不存在或未挂载 `ragdoll3d` 的 `target`、任一包含骨骼的非均匀缩放，以及位于 `ragdoll3d` 层级之外的 `ragdollBone3d`，并附带精确字段路径与源码位置。
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
 ```yaml
@@ -590,6 +613,7 @@ player.Step(dt)
 - 校验 `parent` 轨道所用的场景是版本 4+ 的 3D 场景，其 `target` 与每个片段的 `parent` 都存在，且没有任何片段形成父子循环（包括与场景层级或同时生效的多条 `parent` 轨道构成的环）。
 - 校验 `spring` 轨道所用的场景是版本 4+ 的 3D 场景，其 `root`、`tip` 与每个碰撞体的 `object` 都存在，`tip` 位于 `root` 下方，从 `root` 到 `tip` 前一个关节的每个关节各轴缩放相同，且没有碰撞体对象属于该链条。
 - 校验 `simulation` 轨道所用的场景是版本 4+ 的 3D 场景，并在场景中没有任何 `body3d` 对象时发出警告。
+- 校验 `ragdoll` 轨道所用的场景是版本 4+ 的 3D 场景，且其 `target` 存在并挂载 `ragdoll3d` 组件（场景检查同时按文件、行号与列号校验 `ragdoll3d` / `ragdollBone3d` 字段、物理碰撞层名称、骨骼均匀缩放以及 `ragdollBone3d` 层级归属）。
 - 检测嵌套过场动画的递归循环引用及超过 `cutscene.MaxNestingDepth` 的嵌套深度。
 - 校验每个对白片段的 `line` ID 是否存在于项目的 YAML 本地化字符串表（`l10n.ParseYAML`）中，缺失时报告精确的文件与行号。
 

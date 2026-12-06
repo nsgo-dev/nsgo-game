@@ -141,6 +141,7 @@ type TimelinePlayer struct {
 	copyTracks         []copyTrackRuntime
 	constraintOrder    []constraintTrackRef
 	splineIKTracks     []splineIKTrackRuntime
+	ragdollTracks      []ragdollTrackRuntime
 	parentTracks       []parentTrackRuntime
 	springTracks       []springTrackRuntime
 	driverTracks       []driverTrackRuntime
@@ -656,9 +657,10 @@ func (p *TimelinePlayer) notifyHook() {
 	}
 }
 
-// restorePose3D restores base snapshots for objects and nodes touched by animation, activation, parent, constraint (aim and copy), ik, splineik or spring tracks before actors and animations write over them.
+// restorePose3D restores base snapshots for objects and nodes touched by animation, activation, parent, ragdoll, constraint (aim and copy), ik, splineik or spring tracks before actors and animations write over them.
 func (p *TimelinePlayer) restorePose3D() {
 	p.restoreParentTracks()
+	p.restoreRagdollBones()
 	p.restoreIKJoints()
 	p.restoreAimTracks()
 	p.restoreGLTFNodes()

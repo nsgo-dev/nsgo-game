@@ -236,6 +236,7 @@ func (p *TimelinePlayer) samplePose3D(at time.Duration) {
 	p.evalAnimations(at)
 	p.evalDriverTracksAt(at, false, false)
 	p.evalParent(at)
+	p.evalRagdolls(at)
 	p.evalConstraints(at)
 	p.evalIK(at)
 	p.evalSplineIK(at)

@@ -652,6 +652,9 @@ func yamlSafeFieldValue(f sceneformat.Field, norm any) any {
 			out[i] = []any{pt[0], pt[1]}
 		}
 		return out
+	case sceneformat.FieldVec3:
+		v, _ := norm.([3]float64)
+		return []any{v[0], v[1], v[2]}
 	case sceneformat.FieldPoint:
 		p, _ := norm.(sceneformat.Point)
 		return map[string]any{"x": p.X, "y": p.Y}

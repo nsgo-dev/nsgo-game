@@ -1680,7 +1680,7 @@ type ParseOptions struct {
 	File string
 	// Components, when non-nil, checks every object's components against the registered types: an unregistered type, a misspelled or unknown field, a value of the wrong kind or out of range fails the load with a *ComponentError carrying File, Line and Column. It also checks the scene's connections, unless the scene instances or inherits other scene files whose objects they may name: an event or handler no component of its object declares, and an argument the handler has no param for or of the wrong kind or out of range, fail the load with a *ConnectionError carrying File, Line and Column.
 	Components *ComponentRegistry
-	// PhysicsLayers, when non-nil, validates every named collision layer and mask in built-in physics components (collider2d, trigger2d, collider3d, trigger3d) against the table. An unknown or misspelled layer name fails the load with a *loaderr.Error carrying File and 1-based Line and Column.
+	// PhysicsLayers, when non-nil, validates every named collision layer and mask in built-in physics components (collider2d, trigger2d, body3d, collider3d, trigger3d, ragdoll3d) against the table. An unknown or misspelled layer name fails the load with a *loaderr.Error carrying File and 1-based Line and Column.
 	PhysicsLayers *PhysicsLayerTable
 	// VisibilityLayers, when non-nil, validates every named visibility layer in layers, layerOverrides, objects, and overrides against the table. An unknown or misspelled layer name fails the load with a *loaderr.Error carrying File and 1-based Line and Column.
 	VisibilityLayers *VisibilityLayerTable
@@ -1821,6 +1821,12 @@ func parse(data []byte, reg *ComponentRegistry, layers *PhysicsLayerTable, visLa
 		// The node walk above locates errors in plain mappings; this pass also covers values it could not see key by key, such as merge keys.
 		if err := ValidateComponents(&doc, reg); err != nil {
 			return nil, err
+		}
+		if _, ok := reg.Lookup(Ragdoll3DComponentName); !doc.RefersToScenes() && ok {
+			if diags := CheckRagdoll3DNodes(&root, &doc, false); len(diags) > 0 {
+				d := diags[0]
+				return nil, &loaderr.Error{Line: d.Line, Column: d.Column, Field: d.Field, Problem: d.Message}
+			}
 		}
 		// The objects of instanced and inherited scenes are not in this file, so their connections are checked once Resolve has merged them (Connect, ValidateConnections).
 		if !doc.RefersToScenes() {
