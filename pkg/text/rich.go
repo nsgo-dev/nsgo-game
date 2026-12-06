@@ -260,8 +260,7 @@ type RichOptions struct {
 	// Platform optionally supplies platform text rendering settings when drawing
 	// via DrawRich with a nil bitmap Font.
 	Platform *PlatformStyle
-	// Direction selects the base direction for rich layout. DirectionAuto
-	// resolves it from the first strong character in each line.
+	// Direction selects the base direction for rich layout and logical alignment (AlignStart, AlignEnd). DirectionAuto resolves each paragraph's base direction from its first strong character.
 	Direction RichDirection
 }
 
@@ -1163,8 +1162,8 @@ func assignGraphemeIndices(items []indexedRichToken, totalUnits *int) {
 	}
 }
 
-// reorderRichLine puts one wrapped line of tokens in visual order. The bidirectional levels come from l10n.VisualRuneOrder over the line's runes (an inline icon counts as U+FFFC, a neutral), so each token keeps its own style and reveal index even when the line repeats a letter, and a paired bracket at a right-to-left level draws mirrored as VisualOrder does. Tokens of one grapheme cluster stay together in logical order.
-func reorderRichLine(line []indexedRichToken, direction RichDirection) []indexedRichToken {
+// reorderRichLine puts one wrapped line of tokens in visual order under its paragraph's resolved base direction. The bidirectional levels come from l10n.VisualRuneOrder over the line's runes (an inline icon counts as U+FFFC, a neutral), so each token keeps its own style and reveal index even when the line repeats a letter, and a paired bracket at a right-to-left level draws mirrored as VisualOrder does. Tokens of one grapheme cluster stay together in logical order.
+func reorderRichLine(line []indexedRichToken, base l10n.Direction) []indexedRichToken {
 	if len(line) < 2 {
 		return line
 	}
@@ -1176,13 +1175,6 @@ func reorderRichLine(line []indexedRichToken, direction RichDirection) []indexed
 		}
 	}
 	logical := string(runes)
-	base := l10n.DirLTR
-	switch direction {
-	case DirectionRTL:
-		base = l10n.DirRTL
-	case DirectionAuto:
-		base = l10n.TextDirection(logical)
-	}
 	order := l10n.VisualRuneOrder(logical, base)
 	visual := []rune(l10n.VisualOrder(logical, base))
 	if len(order) != len(line) || len(visual) != len(line) {
@@ -1336,7 +1328,12 @@ func makeRichEllipsisTokens(template []indexedRichToken, ellipsis string) []inde
 	return out
 }
 
-func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, measure func([]indexedRichToken) float32) [][]indexedRichToken {
+type wrappedRichLine struct {
+	tokens  []indexedRichToken
+	autoDir l10n.Direction
+}
+
+func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, measure func([]indexedRichToken) float32) []wrappedRichLine {
 	if len(items) == 0 {
 		return nil
 	}
@@ -1358,21 +1355,26 @@ func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, measure f
 		}
 	}
 
-	var lines [][]indexedRichToken
+	var lines []wrappedRichLine
 	for _, para := range paragraphs {
+		paraDir := l10n.TextDirection(string(richRunes(para)))
 		if len(para) == 0 {
-			lines = append(lines, nil)
+			lines = append(lines, wrappedRichLine{autoDir: paraDir})
 			continue
 		}
 		if opts.MaxWidth <= 0 || effectiveWrap == WrapNone {
-			lines = append(lines, visibleRichLine(para, false))
+			lines = append(lines, wrappedRichLine{tokens: visibleRichLine(para, false), autoDir: paraDir})
 			continue
 		}
+		var wrapped [][]indexedRichToken
 		if effectiveWrap == WrapArbitrary {
-			lines = append(lines, wrapRichArbitrary(para, opts.MaxWidth, measure)...)
-			continue
+			wrapped = wrapRichArbitrary(para, opts.MaxWidth, measure)
+		} else {
+			wrapped = wrapRichParagraphUAX14(para, opts.MaxWidth, effectiveWrap, opts.LineBreak, measure)
 		}
-		lines = append(lines, wrapRichParagraphUAX14(para, opts.MaxWidth, effectiveWrap, opts.LineBreak, measure)...)
+		for _, ln := range wrapped {
+			lines = append(lines, wrappedRichLine{tokens: ln, autoDir: paraDir})
+		}
 	}
 
 	hadMoreLines := false
@@ -1384,15 +1386,15 @@ func layoutRichLines(items []indexedRichToken, opts LineLayoutOptions, measure f
 	if opts.Overrun != OverrunNone {
 		if hadMoreLines && (opts.Overrun == OverrunEllipsis || opts.Overrun == OverrunWordEllipsis) {
 			lastIdx := len(lines) - 1
-			lines[lastIdx] = ellipsizeRichLine(lines[lastIdx], opts.MaxWidth, opts.Overrun, opts.LineBreak, ellipsis, true, measure)
+			lines[lastIdx].tokens = ellipsizeRichLine(lines[lastIdx].tokens, opts.MaxWidth, opts.Overrun, opts.LineBreak, ellipsis, true, measure)
 		}
 		if opts.MaxWidth > 0 {
-			for i, line := range lines {
-				if measure(line) > opts.MaxWidth {
+			for i := range lines {
+				if measure(lines[i].tokens) > opts.MaxWidth {
 					if opts.Overrun == OverrunClip {
-						lines[i] = clipRichLine(line, opts.MaxWidth, measure)
+						lines[i].tokens = clipRichLine(lines[i].tokens, opts.MaxWidth, measure)
 					} else {
-						lines[i] = ellipsizeRichLine(line, opts.MaxWidth, opts.Overrun, opts.LineBreak, ellipsis, false, measure)
+						lines[i].tokens = ellipsizeRichLine(lines[i].tokens, opts.MaxWidth, opts.Overrun, opts.LineBreak, ellipsis, false, measure)
 					}
 				}
 			}
@@ -1819,11 +1821,15 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 		return measureSeq(shapeRichArabicLine(font, opts, seq))
 	}
 	wrapped := layoutRichLines(items, font.lineLayoutOptions(opts.Options), measureJoined)
-	for i := range wrapped {
-		wrapped[i] = reorderRichLine(shapeRichArabicLine(font, opts, wrapped[i]), dir)
-	}
 	if len(wrapped) == 0 {
 		return RichLayout{TotalUnits: totalUnits}
+	}
+	orderedLines := make([][]indexedRichToken, len(wrapped))
+	lineDirs := make([]l10n.Direction, len(wrapped))
+	for i, wl := range wrapped {
+		baseDir := resolveBaseDirection(dir, wl.autoDir)
+		lineDirs[i] = baseDir
+		orderedLines[i] = reorderRichLine(shapeRichArabicLine(font, opts, wl.tokens), baseDir)
 	}
 
 	baseLineH := font.LineHeight * baseScale
@@ -1834,19 +1840,19 @@ func LayoutRich(font *Font, rt RichText, opts RichOptions) RichLayout {
 	}
 
 	layout := RichLayout{
-		Lines:      make([]RichLine, 0, len(wrapped)),
+		Lines:      make([]RichLine, 0, len(orderedLines)),
 		TotalUnits: totalUnits,
 	}
 
 	var curY float32
 	var maxLineW float32
 
-	for lineIdx, line := range wrapped {
+	for lineIdx, line := range orderedLines {
 		lineW := measureSeq(line)
 		if lineW > maxLineW {
 			maxLineW = lineW
 		}
-		startX := alignedX(0, lineW, opts.MaxWidth, opts.Align)
+		startX := alignedX(0, lineW, opts.MaxWidth, resolveAlign(opts.Align, lineDirs[lineIdx]))
 
 		// Compute line ascent and descent accommodating scaled glyphs and tall icons.
 		ascent := baseAscent
@@ -2191,8 +2197,10 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 	var maxLineW float32
 	var totalH float32
 
-	for lineIdx, line := range wrapped {
-		items := shapePlatformLine(d, line, dir, baseFont, baseScale, iconAdvance)
+	for lineIdx, wl := range wrapped {
+		line := wl.tokens
+		baseDir := resolveBaseDirection(dir, wl.autoDir)
+		items := shapePlatformLine(d, line, baseDir, baseFont, baseScale, iconAdvance)
 		var lineW float32
 		for _, item := range items {
 			lineW += item.width
@@ -2200,7 +2208,7 @@ func LayoutRichPlatform(d *core.Drawing, rt RichText, style PlatformStyle, opts 
 		if lineW > maxLineW {
 			maxLineW = lineW
 		}
-		startX := alignedX(0, lineW, maxWidth, align)
+		startX := alignedX(0, lineW, maxWidth, resolveAlign(align, baseDir))
 
 		ascent := baseAsc
 		descent := baseDesc

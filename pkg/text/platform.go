@@ -19,14 +19,11 @@ type PlatformStyle struct {
 	// Alpha sets the text opacity from 0 to 1; 0 means 1 (keep full opacity).
 	// A negative value draws nothing.
 	Alpha float32
-	// Align aligns each line horizontally (AlignLeft, AlignCenter, AlignRight).
+	// Align aligns each line horizontally (AlignLeft, AlignCenter, AlignRight, AlignStart, or AlignEnd).
 	Align Align
 	// Baseline sets which line of text sits at y (zero value is core.BaselineAlphabetic).
 	Baseline core.TextBaseline
-	// MaxWidth wraps lines to fit within MaxWidth points when > 0, and defines
-	// the alignment box [x, x+MaxWidth] for AlignCenter and AlignRight.
-	// When MaxWidth <= 0, lines do not wrap and AlignCenter/AlignRight align
-	// relative to x directly.
+	// MaxWidth wraps lines to fit within MaxWidth points when > 0, and defines the alignment box [x, x+MaxWidth] for centered, right, start, and end alignment. When MaxWidth <= 0, lines do not wrap and non-left alignments align relative to x directly.
 	MaxWidth float32
 	// Wrap selects how lines break when MaxWidth > 0 (WrapDefault uses WrapWordSmart).
 	Wrap Wrap
@@ -36,7 +33,7 @@ type PlatformStyle struct {
 	Overrun Overrun
 	// MaxLines caps the number of laid-out lines when > 0.
 	MaxLines int
-	// Direction optionally declares the base text direction (DirectionAuto detects from the line's first strong character).
+	// Direction optionally declares the base text direction for bidi ordering and AlignStart/AlignEnd (DirectionAuto detects each paragraph's base direction from its first strong character).
 	Direction RichDirection
 	// LineHeight overrides the distance between consecutive lines in points when > 0.
 	// When <= 0, it uses the font's measured line height from d.TextMetrics.
@@ -70,25 +67,29 @@ func DrawPlatform(d *core.Drawing, text string, x, y float32, style PlatformStyl
 		lineStep = resolvePlatformLineHeight(d, font, style.LineHeight) + style.LineSpacing
 	}
 
-	var ta core.TextAlign
-	drawX := x
 	maxW := style.MaxWidth
 	if !finite32(maxW) || maxW < 0 {
 		maxW = 0
 	}
-	switch style.Align {
-	case AlignCenter:
-		ta = core.TextAlignCenter
-		if maxW > 0 {
-			drawX = x + maxW/2
+
+	lineAlign := func(i int) Align {
+		return resolveAlign(style.Align, resolveBaseDirection(style.Direction, res.lineDir(i)))
+	}
+	lineTextAlign := func(a Align) (core.TextAlign, float32) {
+		switch a {
+		case AlignCenter:
+			if maxW > 0 {
+				return core.TextAlignCenter, x + maxW/2
+			}
+			return core.TextAlignCenter, x
+		case AlignRight:
+			if maxW > 0 {
+				return core.TextAlignRight, x + maxW
+			}
+			return core.TextAlignRight, x
+		default:
+			return core.TextAlignLeft, x
 		}
-	case AlignRight:
-		ta = core.TextAlignRight
-		if maxW > 0 {
-			drawX = x + maxW
-		}
-	default:
-		ta = core.TextAlignLeft
 	}
 
 	fx := style.Effects
@@ -103,8 +104,8 @@ func DrawPlatform(d *core.Drawing, text string, x, y float32, style PlatformStyl
 		baseOffset = platformBaselineOffset(style.Baseline, metrics)
 	}
 
-	lineLeft := func(lineW float32) float32 {
-		switch style.Align {
+	lineLeftFor := func(a Align, drawX, lineW float32) float32 {
+		switch a {
 		case AlignCenter:
 			return drawX - lineW/2
 		case AlignRight:
@@ -130,7 +131,9 @@ func DrawPlatform(d *core.Drawing, text string, x, y float32, style PlatformStyl
 			if lineW <= 0 {
 				continue
 			}
-			lx := lineLeft(lineW)
+			a := lineAlign(i)
+			_, drawX := lineTextAlign(a)
+			lx := lineLeftFor(a, drawX, lineW)
 			lineBaseY := y + float32(i)*lineStep + baseOffset
 			dm := platformDecorationMetrics(lineBaseY, metrics.Ascent, metrics.Descent, float32(font.Size))
 			if fx.Underline {
@@ -152,7 +155,8 @@ func DrawPlatform(d *core.Drawing, text string, x, y float32, style PlatformStyl
 	if alpha < 1 {
 		d.SetAlpha(alpha)
 	}
-	d.SetTextAlign(ta)
+	curTA, _ := lineTextAlign(lineAlign(0))
+	d.SetTextAlign(curTA)
 	d.SetTextBaseline(style.Baseline)
 
 	if hasShadow {
@@ -171,6 +175,11 @@ func DrawPlatform(d *core.Drawing, text string, x, y float32, style PlatformStyl
 			if line == "" {
 				continue
 			}
+			ta, drawX := lineTextAlign(lineAlign(i))
+			if ta != curTA {
+				d.SetTextAlign(ta)
+				curTA = ta
+			}
 			d.StrokeText(line, drawX, y+float32(i)*lineStep, font)
 		}
 		if hasLines {
@@ -185,6 +194,11 @@ func DrawPlatform(d *core.Drawing, text string, x, y float32, style PlatformStyl
 	for i, line := range lines {
 		if line == "" {
 			continue
+		}
+		ta, drawX := lineTextAlign(lineAlign(i))
+		if ta != curTA {
+			d.SetTextAlign(ta)
+			curTA = ta
 		}
 		d.FillText(line, drawX, y+float32(i)*lineStep, font)
 	}

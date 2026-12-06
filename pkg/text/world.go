@@ -1,6 +1,7 @@
 package text
 
 import (
+	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -87,7 +88,7 @@ func (f *SDFFont) LayoutWorld(cam *scene3d.Camera, viewport core.Bounds, t World
 	lf := f.layoutFont()
 	size := lf.Measure(t.Text, lo)
 	boxW := float32(size.Width)
-	boxLeft := alignedX(0, boxW, 0, opts.Align)
+	boxLeft := alignedX(0, boxW, 0, resolveAlign(opts.Align, resolveBaseDirection(opts.Direction, l10n.TextDirection(t.Text))))
 	if opts.MaxWidth > 0 {
 		boxW, boxLeft = opts.MaxWidth, 0
 	}
@@ -297,7 +298,7 @@ func (f *SDFFont) AppendWorldQuads(dst []WorldQuad, cam *scene3d.Camera, t World
 	lf := f.layoutFont()
 	size := lf.Measure(t.Text, lo)
 	boxW := float32(size.Width)
-	boxLeft := alignedX(0, boxW, 0, opts.Align)
+	boxLeft := alignedX(0, boxW, 0, resolveAlign(opts.Align, resolveBaseDirection(opts.Direction, l10n.TextDirection(t.Text))))
 	if opts.MaxWidth > 0 {
 		boxW, boxLeft = opts.MaxWidth, 0
 	}

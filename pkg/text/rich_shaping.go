@@ -49,19 +49,12 @@ type platformItem struct {
 	width float32
 }
 
-// shapePlatformLine splits one wrapped line, in logical order, into runs and inline icons, measures them and returns them in visual order from left to right. dir is the requested base direction; DirectionAuto takes the line's first strong character.
-func shapePlatformLine(d *core.Drawing, line []indexedRichToken, dir RichDirection, baseFont core.Font, baseScale float32, iconAdvance func(RichToken) (float32, bool)) []platformItem {
+// shapePlatformLine splits one wrapped line, in logical order, into runs and inline icons, measures them and returns them in visual order from left to right. base is the paragraph's resolved base direction.
+func shapePlatformLine(d *core.Drawing, line []indexedRichToken, base l10n.Direction, baseFont core.Font, baseScale float32, iconAdvance func(RichToken) (float32, bool)) []platformItem {
 	if len(line) == 0 {
 		return nil
 	}
 	logical := string(richRunes(line))
-	base := l10n.DirLTR
-	switch dir {
-	case DirectionRTL:
-		base = l10n.DirRTL
-	case DirectionAuto:
-		base = l10n.TextDirection(logical)
-	}
 	levels := l10n.BidiLevels(logical, base)
 	mixed := false
 	for _, lvl := range levels {

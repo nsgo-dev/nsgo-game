@@ -90,8 +90,12 @@ func TestWorldTextAnchorsItsBox(t *testing.T) {
 	}{
 		// A centered line is placed about x, so its box is too: anchoring its left edge puts the line's left at Pos.
 		{"centered line, left anchor", text.WorldText{Options: text.SDFOptions{Align: text.AlignCenter}}, 100 - 1.25*4},
+		// AlignStart under DirectionRTL resolves to AlignRight, so anchoring its left edge still puts the line's left at Pos.
+		{"rtl start line, left anchor", text.WorldText{Options: text.SDFOptions{Align: text.AlignStart, Direction: text.DirectionRTL}}, 100 - 1.25*4},
 		// A wrapping box is [0, MaxWidth]: 3.2 world units are 25.6 atlas pixels, the line centered within them.
 		{"wrapping box, right anchor", text.WorldText{AnchorX: 1, Options: text.SDFOptions{Align: text.AlignCenter, MaxWidth: 3.2}}, 100 + 1.25*(-25.6+(25.6-8)/2-4)},
+		// AlignStart under DirectionRTL inside a wrapping box aligns to the box's right edge.
+		{"rtl start wrapping box, left anchor", text.WorldText{Options: text.SDFOptions{Align: text.AlignStart, Direction: text.DirectionRTL, MaxWidth: 3.2}}, 100 + 1.25*(25.6-8-4)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wt := tc.wt

@@ -15,7 +15,7 @@ type SDFOptions struct {
 	Effects TextEffects
 	// Size is the em size the text is drawn at, in points; 0 means the font's Size. DrawWorld ignores it and takes the size from WorldText.
 	Size float32
-	// MaxWidth wraps lines to fit within MaxWidth when > 0 and defines the alignment box [x, x+MaxWidth] for AlignCenter and AlignRight, as Options.MaxWidth does. It is in points for Draw and in world units for DrawWorld.
+	// MaxWidth wraps lines to fit within MaxWidth when > 0 and defines the alignment box [x, x+MaxWidth] for centered, right, start, and end alignment, as Options.MaxWidth does. It is in points for Draw and in world units for DrawWorld.
 	MaxWidth float32
 	// Wrap selects how lines break when MaxWidth > 0 (WrapDefault uses WrapWordSmart).
 	Wrap Wrap
@@ -25,7 +25,7 @@ type SDFOptions struct {
 	Overrun Overrun
 	// MaxLines caps the number of laid-out lines when > 0.
 	MaxLines int
-	// Direction controls bidirectional visual ordering for laid-out lines.
+	// Direction controls bidirectional visual ordering and logical alignment (AlignStart, AlignEnd) for laid-out paragraphs (DirectionAuto detects each paragraph's base direction from its first strong character).
 	Direction RichDirection
 	// Align is the horizontal alignment of each line.
 	Align Align
@@ -148,11 +148,12 @@ func (f *SDFFont) Draw(d *core.Drawing, s string, x, y float32, opts SDFOptions)
 		})
 		lineStep := f.LineHeight*scale + lo.LineSpacing
 		for i, rawLine := range res.Lines {
-			line := lf.visualLine(rawLine, lo.Direction)
+			baseDir := resolveBaseDirection(lo.Direction, res.lineDir(i))
+			line := lf.visualLineDir(rawLine, baseDir)
 			w := lf.measureLine(line, scale)
 			if w > 0 {
 				spans = append(spans, bitmapLineSpan{
-					startX: alignedX(x, w, lo.MaxWidth, lo.Align),
+					startX: alignedX(x, w, lo.MaxWidth, resolveAlign(lo.Align, baseDir)),
 					width:  w,
 					topY:   y + float32(i)*lineStep,
 				})

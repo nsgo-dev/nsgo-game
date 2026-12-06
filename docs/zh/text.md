@@ -45,8 +45,8 @@ font.Draw(d, "PRESS START TO CONTINUE", 160, 120, text.Options{
 
 | 字段 | 行为 |
 | --- | --- |
-| `MaxWidth` | 大于 `0` 时按 `MaxWidth` 点自动换行，并将 `AlignCenter`/`AlignRight` 对齐在 `[x, x+MaxWidth]` 内；`<= 0` 时不换行，直接相对 `x` 对齐（以 `x` 为中心或右边缘）。 |
-| `Align` | `AlignLeft`（默认）、`AlignCenter` 或 `AlignRight`。 |
+| `MaxWidth` | 大于 `0` 时按 `MaxWidth` 点自动换行，并将 `AlignCenter`/`AlignRight`/`AlignStart`/`AlignEnd` 对齐在 `[x, x+MaxWidth]` 内；`<= 0` 时不换行，直接相对 `x` 对齐（以 `x` 为中心或右边缘）。 |
+| `Align` | `AlignLeft`（默认）、`AlignCenter`、`AlignRight`、`AlignStart`（LTR 段落左对齐、RTL 段落右对齐）或 `AlignEnd`（LTR 段落右对齐、RTL 段落左对齐）。 |
 | `Scale` | 缩放字形位置与尺寸（`0` 表示 `1`，负值不绘制）。 |
 | `Alpha` | 不透明度 `[0, 1]`（`0` 表示 `1`，负值不绘制）。 |
 | `LineSpacing` | 行间额外垂直间距，单位为点。 |
@@ -177,7 +177,7 @@ _ = boxSize
 
 富文本布局和打字机显示会把 Unicode 扩展字素簇视为一个可见单位。组合标记、emoji 修饰符、旗帜和 ZWJ emoji 会与基字符保持在一起。自定义逐字显示或动画代码可以使用 `GraphemeClusters` 获取相同的分段结果。
 
-`RichOptions.Direction` 可设为 `DirectionLTR`、`DirectionRTL` 或默认的 `DirectionAuto`（按每行第一个强方向字符决定）。各行按逻辑顺序换行，并保持自上而下的行序；之后再按 Unicode 双向规则逐行重排，同时保留稳定的字素簇索引，供打字机显示限制和逐簇效果使用。
+`RichOptions.Direction`（以及 `Options.Direction`、`SDFOptions.Direction`、`PlatformStyle.Direction`）可设为 `DirectionLTR`、`DirectionRTL` 或默认的 `DirectionAuto`（按 UAX #9 规则 P2/P3 从每段第一个强方向字符决定该段的基方向，使自动换行后的续行保持段落方向）。各行按逻辑顺序换行，并保持自上而下的行序；之后再按 Unicode 双向规则逐行重排，同时保留稳定的字素簇索引，供打字机显示限制和逐簇效果使用。使用 `AlignStart` 与 `AlignEnd` 可让每行按所属段落的基方向对齐起止边（LTR 为左/右，RTL 为右/左）。
 
 `LayoutRichPlatform` 与 `DrawRichPlatform` 会把整段文本运行交给平台：每行中字体相同、双向层级相同的字素簇按逻辑顺序组成一段，由平台完成阿拉伯字母连写、天城文与泰文音节组合以及 emoji 序列绘制。只有颜色或效果变化时才会拆分文本运行；带 `[wave]`、`[shake]` 等逐字效果的字素簇单独绘制，并在与相邻字母相连的一侧加零宽连接符（ZWJ），让阿拉伯字母在移动时仍保持连写字形。平台布局中的每个 `RichPlacement` 对应一个字素簇，`Text` 字段保存该字素簇，位置由文本运行的逻辑前缀测量得出；位图与 SDF 布局逐字形绘制，仍是每个字符一个放置项。打字机按逻辑顺序显示字素簇，因此从右向左的行会从右侧开始出现。
 

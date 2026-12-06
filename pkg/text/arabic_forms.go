@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/nsgo-dev/game/pkg/l10n"
 )
 
 // Bitmap and SDF fonts draw one glyph per character, so an Arabic letter, whose shape depends on the letters it joins, draws joined only when the text is rewritten into the presentation forms Unicode encodes for it before layout. shapeArabicForms does that for one wrapped line, in logical order and before the bidirectional reordering, for the letters whose joined forms the font has; `game assets` bakes those forms into a font whose characters include Arabic letters. Platform text never needs it: the platform shapes whole runs.
@@ -284,9 +286,9 @@ func (f *Font) measureLogicalLine(line string, scale float32) float32 {
 	return f.measureLine(f.shapeArabicLine(line), scale)
 }
 
-// visualLine returns line, one wrapped line in logical order, as it draws: its Arabic letters joined, then in visual order for dir.
-func (f *Font) visualLine(line string, dir RichDirection) string {
-	return visualOrderLine(f.shapeArabicLine(line), dir)
+// visualLineDir returns line, one wrapped line in logical order, as it draws: its Arabic letters joined, then in visual order for base.
+func (f *Font) visualLineDir(line string, base l10n.Direction) string {
+	return visualOrderLineDir(f.shapeArabicLine(line), base)
 }
 
 // shapeRichArabicLine returns line, one wrapped line of a bitmap rich layout in logical order, with its Arabic letters in the presentation forms that each token's font has, as shapeArabicForms describes: a token's Rune becomes the form it draws, and the alef a lam-alef ligature absorbs is marked ligated and draws nothing, keeping its reveal index. Letters join across style changes. It returns line itself when it has no letter with presentation forms.

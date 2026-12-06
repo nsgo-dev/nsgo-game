@@ -105,6 +105,16 @@ type LineLayout struct {
 	Truncated bool
 	// Overflow reports whether the input text exceeded MaxWidth or MaxLines before overrun handling.
 	Overflow bool
+
+	// lineDirs holds the UAX #9 P2/P3 base direction of the paragraph each line in Lines came from.
+	lineDirs []l10n.Direction
+}
+
+func (l LineLayout) lineDir(i int) l10n.Direction {
+	if i >= 0 && i < len(l.lineDirs) {
+		return l.lineDirs[i]
+	}
+	return l10n.DirLTR
 }
 
 // runeSegment is a [start, end) rune range in a paragraph representing one atomic break unit.
@@ -342,11 +352,14 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 	}
 
 	var lines []string
+	var lineDirs []l10n.Direction
 	overflow := false
 
 	for _, para := range paragraphs {
+		paraDir := l10n.TextDirection(para)
 		if para == "" {
 			lines = append(lines, "")
+			lineDirs = append(lineDirs, paraDir)
 			continue
 		}
 		if opts.MaxWidth <= 0 || effectiveWrap == WrapNone {
@@ -355,11 +368,15 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 				overflow = true
 			}
 			lines = append(lines, clean)
+			lineDirs = append(lineDirs, paraDir)
 			continue
 		}
 		if effectiveWrap == WrapArbitrary {
 			wrapped := wrapParagraphArbitrary(para, opts.MaxWidth, measure)
 			lines = append(lines, wrapped...)
+			for range wrapped {
+				lineDirs = append(lineDirs, paraDir)
+			}
 			continue
 		}
 		wrapped, paraOver := wrapParagraphUAX14(para, opts.MaxWidth, effectiveWrap, opts.LineBreak, measure)
@@ -367,12 +384,16 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 			overflow = true
 		}
 		lines = append(lines, wrapped...)
+		for range wrapped {
+			lineDirs = append(lineDirs, paraDir)
+		}
 	}
 
 	truncated := false
 	hadMoreLines := false
 	if opts.MaxLines > 0 && len(lines) > opts.MaxLines {
 		lines = lines[:opts.MaxLines]
+		lineDirs = lineDirs[:opts.MaxLines]
 		overflow = true
 		hadMoreLines = true
 	}
@@ -418,6 +439,7 @@ func LayoutLines(s string, opts LineLayoutOptions, measure func(string) float32)
 		MaxLineWidth: maxW,
 		Truncated:    truncated,
 		Overflow:     overflow,
+		lineDirs:     lineDirs,
 	}
 }
 
@@ -704,24 +726,8 @@ func isPureASCII(s string) bool {
 	return true
 }
 
-func visualOrderLine(line string, dir RichDirection) string {
-	if line == "" {
-		return line
-	}
-	if dir == DirectionLTR {
-		return line
-	}
-	if dir == DirectionAuto && isPureASCII(line) {
-		return line
-	}
-	base := l10n.DirLTR
-	switch dir {
-	case DirectionRTL:
-		base = l10n.DirRTL
-	case DirectionAuto:
-		base = l10n.TextDirection(line)
-	}
-	if base == l10n.DirLTR && isPureASCII(line) {
+func visualOrderLineDir(line string, base l10n.Direction) string {
+	if line == "" || (base == l10n.DirLTR && isPureASCII(line)) {
 		return line
 	}
 	return l10n.VisualOrder(line, base)

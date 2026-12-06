@@ -6,6 +6,7 @@ import (
 	imagedraw "image/draw"
 	"math"
 
+	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -208,6 +209,7 @@ type bitmapLineSpan struct {
 
 type bitmapDrawCache struct {
 	lines      []string
+	lineDirs   []l10n.Direction
 	lineSpans  []bitmapLineSpan
 	placements []GlyphPlacement
 	sprites    []sprite.Sprite

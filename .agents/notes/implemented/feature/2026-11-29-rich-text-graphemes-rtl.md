@@ -15,8 +15,8 @@ Rich layout assigns one stable index to each Unicode extended grapheme cluster
 using `github.com/clipperhouse/uax29/v2/graphemes`. The typewriter uses those
 indices, so one reveal step keeps a user-perceived character intact. Each
 wrapped rich line is reordered after wrapping with `pkg/l10n`'s bidi ordering,
-using an explicit `RichOptions.Direction` or first-strong-character detection
-for `DirectionAuto`. This token reordering now applies to bitmap and SDF layouts only: platform layouts hand the platform whole runs at one bidi level instead, as [Rich platform text shaped by runs](2026-12-03-rich-platform-shaped-runs-1420.md) describes.
+using an explicit `RichOptions.Direction` or per-paragraph first-strong-character
+detection for `DirectionAuto` (see [Per-paragraph auto direction and logical start/end alignment](2026-12-06-paragraph-direction-and-logical-align-1420.md)). This token reordering now applies to bitmap and SDF layouts only: platform layouts hand the platform whole runs at one bidi level instead, as [Rich platform text shaped by runs](2026-12-03-rich-platform-shaped-runs-1420.md) describes.
 
 Bitmap fonts use the same cluster indices and visual ordering. Glyph availability depends on the baked font; Arabic letters join through their presentation forms before the reordering, as [Bitmap and SDF fonts join Arabic through presentation forms](2026-12-04-bitmap-arabic-presentation-forms-1420.md) describes.
 

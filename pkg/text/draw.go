@@ -2,9 +2,9 @@ package text
 
 import (
 	"slices"
-	"strings"
 	"unicode"
 
+	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -19,6 +19,10 @@ const (
 	AlignCenter
 	// AlignRight aligns lines to the right edge.
 	AlignRight
+	// AlignStart aligns each line to the start edge of its paragraph's base direction: left in left-to-right paragraphs, right in right-to-left paragraphs.
+	AlignStart
+	// AlignEnd aligns each line to the end edge of its paragraph's base direction: right in left-to-right paragraphs, left in right-to-left paragraphs.
+	AlignEnd
 )
 
 // Options configures how a Font measures, lays out, and draws text.
@@ -27,10 +31,7 @@ const (
 type Options struct {
 	// Effects configures outline, drop shadow, underline, and strikethrough for drawn text.
 	Effects TextEffects
-	// MaxWidth wraps lines to fit within MaxWidth points when > 0, and defines
-	// the alignment box [x, x+MaxWidth] for AlignCenter and AlignRight.
-	// When MaxWidth <= 0, lines do not wrap and AlignCenter/AlignRight align
-	// relative to x directly (centered at x, or right edge at x).
+	// MaxWidth wraps lines to fit within MaxWidth points when > 0, and defines the alignment box [x, x+MaxWidth] for centered, right, start, and end alignment. When MaxWidth <= 0, lines do not wrap and non-left alignments align relative to x directly.
 	MaxWidth float32
 	// Wrap selects how lines break when MaxWidth > 0 (WrapDefault uses WrapWordSmart).
 	Wrap Wrap
@@ -40,7 +41,7 @@ type Options struct {
 	Overrun Overrun
 	// MaxLines caps the number of laid-out lines when > 0.
 	MaxLines int
-	// Direction controls bidirectional visual ordering for laid-out lines (DirectionAuto detects from the line's first strong character).
+	// Direction controls bidirectional visual ordering and logical alignment (AlignStart, AlignEnd) for laid-out paragraphs (DirectionAuto detects each paragraph's base direction from its first strong character).
 	Direction RichDirection
 	// Align is the horizontal alignment of each line.
 	Align Align
@@ -83,8 +84,9 @@ func (f *Font) Measure(s string, opts Options) core.Size {
 		return core.Size{}
 	}
 	var maxW float32
-	for _, line := range res.Lines {
-		vis := f.visualLine(line, opts.Direction)
+	for i, line := range res.Lines {
+		baseDir := resolveBaseDirection(opts.Direction, res.lineDir(i))
+		vis := f.visualLineDir(line, baseDir)
 		if w := f.measureLine(vis, scale); w > maxW {
 			maxW = w
 		}
@@ -108,9 +110,10 @@ func (f *Font) Layout(s string, x, y float32, opts Options) []GlyphPlacement {
 	lineStep := f.LineHeight*scale + opts.LineSpacing
 	var placements []GlyphPlacement
 	for lineIdx, rawLine := range res.Lines {
-		line := f.visualLine(rawLine, opts.Direction)
+		baseDir := resolveBaseDirection(opts.Direction, res.lineDir(lineIdx))
+		line := f.visualLineDir(rawLine, baseDir)
 		lineW := f.measureLine(line, scale)
-		startX := alignedX(x, lineW, opts.MaxWidth, opts.Align)
+		startX := alignedX(x, lineW, opts.MaxWidth, resolveAlign(opts.Align, baseDir))
 		lineY := y + float32(lineIdx)*lineStep
 
 		var penX float32
@@ -261,10 +264,11 @@ func (f *Font) Draw(d *core.Drawing, s string, x, y float32, opts Options) {
 
 func (f *Font) layoutIntoCache(c *bitmapDrawCache, s string, x, y float32, opts Options, scale float32) {
 	c.lines = c.lines[:0]
+	c.lineDirs = c.lineDirs[:0]
 	c.lineSpans = c.lineSpans[:0]
 	c.placements = c.placements[:0]
 
-	if opts.MaxWidth <= 0 && opts.MaxLines <= 0 && opts.Overrun == OverrunNone && (opts.Direction == DirectionLTR || (opts.Direction == DirectionAuto && isPureASCII(s))) && !strings.ContainsRune(s, '\u00AD') {
+	if opts.MaxWidth <= 0 && opts.MaxLines <= 0 && opts.Overrun == OverrunNone && opts.Direction != DirectionRTL && isPureASCII(s) {
 		// Split on '\n' (trimming trailing '\r') without heap allocations.
 		start := 0
 		for i := 0; i <= len(s); i++ {
@@ -273,7 +277,8 @@ func (f *Font) layoutIntoCache(c *bitmapDrawCache, s string, x, y float32, opts 
 				if end > start && s[end-1] == '\r' {
 					end--
 				}
-				c.lines = append(c.lines, f.shapeArabicLine(s[start:end]))
+				c.lines = append(c.lines, s[start:end])
+				c.lineDirs = append(c.lineDirs, l10n.DirLTR)
 				start = i + 1
 			}
 		}
@@ -281,15 +286,17 @@ func (f *Font) layoutIntoCache(c *bitmapDrawCache, s string, x, y float32, opts 
 		res := LayoutLines(s, f.lineLayoutOptions(opts), func(line string) float32 {
 			return f.measureLogicalLine(line, scale)
 		})
-		for _, line := range res.Lines {
-			c.lines = append(c.lines, f.visualLine(line, opts.Direction))
+		for i, line := range res.Lines {
+			baseDir := resolveBaseDirection(opts.Direction, res.lineDir(i))
+			c.lines = append(c.lines, f.visualLineDir(line, baseDir))
+			c.lineDirs = append(c.lineDirs, baseDir)
 		}
 	}
 
 	lineStep := f.LineHeight*scale + opts.LineSpacing
 	for lineIdx, line := range c.lines {
 		lineW := f.measureLine(line, scale)
-		startX := alignedX(x, lineW, opts.MaxWidth, opts.Align)
+		startX := alignedX(x, lineW, opts.MaxWidth, resolveAlign(opts.Align, c.lineDirs[lineIdx]))
 		lineY := y + float32(lineIdx)*lineStep
 		if lineW > 0 {
 			c.lineSpans = append(c.lineSpans, bitmapLineSpan{
@@ -476,6 +483,34 @@ func resolveAlpha(alpha float32) float32 {
 		return 1
 	}
 	return alpha
+}
+
+func resolveBaseDirection(dir RichDirection, autoDir l10n.Direction) l10n.Direction {
+	switch dir {
+	case DirectionRTL:
+		return l10n.DirRTL
+	case DirectionLTR:
+		return l10n.DirLTR
+	default:
+		return autoDir
+	}
+}
+
+func resolveAlign(align Align, baseDir l10n.Direction) Align {
+	switch align {
+	case AlignStart:
+		if baseDir == l10n.DirRTL {
+			return AlignRight
+		}
+		return AlignLeft
+	case AlignEnd:
+		if baseDir == l10n.DirRTL {
+			return AlignLeft
+		}
+		return AlignRight
+	default:
+		return align
+	}
 }
 
 func alignedX(x, lineWidth, maxWidth float32, align Align) float32 {

@@ -1,11 +1,14 @@
 package text_test
 
 import (
+	"image"
+	"image/color"
 	"reflect"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/game/pkg/text"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // arabicTestFont is a bitmap font with one 8-point glyph for each of chars and, when withForms is true, for the presentation forms of its Arabic letters.
@@ -137,5 +140,53 @@ func TestRichLayoutJoinsArabicAcrossStylesAndKeepsRevealUnits(t *testing.T) {
 	}
 	if w := float32(layout.Size.Width); w != 24 {
 		t.Fatalf("width = %v, want 24 (three glyphs)", w)
+	}
+}
+
+func TestBitmapTypewriterRevealsArabicFromRight(t *testing.T) {
+	f := arabicTestFont("سلام", true)
+	img := image.NewRGBA(image.Rect(0, 0, 8, 12))
+	img.SetRGBA(0, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	f.Pages[0].Image = core.ImageSource{Pixels: img, Size: core.Size{Width: 8, Height: 12}}
+
+	tw := text.NewTypewriterString("سلام", 10)
+	drawXPositions := func(d *core.Drawing) []float32 {
+		var xs []float32
+		for i := range d.Ops {
+			op := &d.Ops[i]
+			switch op.Kind {
+			case core.DrawImage:
+				xs = append(xs, op.X)
+			case core.DrawAtlas:
+				for _, s := range d.AtlasSprites(op) {
+					xs = append(xs, s.Transform.TX)
+				}
+			}
+		}
+		return xs
+	}
+
+	// Step 1 reveals seen (index 0), which sits rightmost at X=16.
+	tw.Update(0.11)
+	d := &core.Drawing{}
+	tw.Draw(d, f, core.Point{}, text.RichOptions{})
+	if got, want := drawXPositions(d), []float32{16}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after 1 step drew at X=%v, want %v (rightmost seen)", got, want)
+	}
+
+	// Step 2 reveals lam (index 1, drawn as lam-alef ligature at X=8).
+	tw.Update(0.11)
+	d = &core.Drawing{}
+	tw.Draw(d, f, core.Point{}, text.RichOptions{})
+	if got, want := drawXPositions(d), []float32{8, 16}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after 2 steps drew at X=%v, want %v (ligature + seen)", got, want)
+	}
+
+	// Steps 3-4 reveal alef (ligated, no extra draw) and meem (index 3 at X=0).
+	tw.Update(0.22)
+	d = &core.Drawing{}
+	tw.Draw(d, f, core.Point{}, text.RichOptions{})
+	if got, want := drawXPositions(d), []float32{0, 8, 16}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after 4 steps drew at X=%v, want %v (full word)", got, want)
 	}
 }

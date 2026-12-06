@@ -45,8 +45,8 @@ font.Draw(d, "PRESS START TO CONTINUE", 160, 120, text.Options{
 
 | Field | Behavior |
 | --- | --- |
-| `MaxWidth` | When `> 0`, wraps lines to fit within `MaxWidth` points and aligns `AlignCenter`/`AlignRight` inside `[x, x+MaxWidth]`. When `<= 0`, aligns relative to `x` directly (centered at `x`, or right edge at `x`). |
-| `Align` | `AlignLeft` (default), `AlignCenter`, or `AlignRight`. |
+| `MaxWidth` | When `> 0`, wraps lines to fit within `MaxWidth` points and aligns `AlignCenter`/`AlignRight`/`AlignStart`/`AlignEnd` inside `[x, x+MaxWidth]`. When `<= 0`, aligns relative to `x` directly (centered at `x`, or right edge at `x`). |
+| `Align` | `AlignLeft` (default), `AlignCenter`, `AlignRight`, `AlignStart` (left in LTR paragraphs, right in RTL paragraphs), or `AlignEnd` (right in LTR paragraphs, left in RTL paragraphs). |
 | `Scale` | Multiplies glyph positions and sizes (`0` means `1`; negative draws nothing). |
 | `Alpha` | Opacity in `[0, 1]` (`0` means `1`; negative draws nothing). |
 | `LineSpacing` | Extra vertical spacing between lines, in points. |
@@ -177,7 +177,7 @@ _ = boxSize
 
 Rich text layout and typewriter reveal treat Unicode extended grapheme clusters as one visible unit. Combining marks, emoji modifiers, flags, and ZWJ emoji therefore stay attached to their base text. `GraphemeClusters` exposes the same segmentation for custom reveal or animation code.
 
-Set `RichOptions.Direction` to `DirectionLTR`, `DirectionRTL`, or `DirectionAuto` (the default, which takes each line's first strong character). Lines wrap in logical order and keep their order top to bottom; the Unicode bidirectional rules then order each line on its own, while cluster indices stay stable for typewriter limits and per-cluster effects.
+Set `RichOptions.Direction` (or `Options.Direction`, `SDFOptions.Direction`, `PlatformStyle.Direction`) to `DirectionLTR`, `DirectionRTL`, or `DirectionAuto` (the default, which resolves each paragraph's base direction from its first strong character per UAX #9 rules P2/P3, so wrapped continuation lines keep their paragraph's direction). Lines wrap in logical order and keep their order top to bottom; the Unicode bidirectional rules then order each line on its own, while cluster indices stay stable for typewriter limits and per-cluster effects. Use `AlignStart` and `AlignEnd` to align each line to the start or end edge of its paragraph's base direction (left/right in LTR, right/left in RTL).
 
 `LayoutRichPlatform` and `DrawRichPlatform` hand the platform whole runs: on each line, the clusters that share a font and a bidirectional level, in logical order, so the platform joins Arabic letters, forms Devanagari and Thai syllables and draws emoji sequences. A run is split only where its color or effects change, and a cluster with `[wave]`, `[shake]` or another per-glyph effect draws on its own with zero width joiners on the sides where it joins its neighbors, so an Arabic letter keeps its joined form while it moves. Each `RichPlacement` of a platform layout is one cluster, with the cluster in `Text` and its position measured from the run's logical prefixes; a bitmap or SDF layout, which draws glyph by glyph, still places one rune per placement. The typewriter reveals clusters in logical order, so a right-to-left line fills in from the right.
 
