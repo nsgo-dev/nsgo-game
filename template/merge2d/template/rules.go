@@ -135,9 +135,13 @@ func (g *garden) stash(d *gameData, c mergegame.Cell, slot int) (int, error) {
 	}
 	m := g.charges[c]
 	delete(g.charges, c)
-	if gen, ok := d.Generators.Generator(it); ok && m == nil {
-		full := gen.Meter()
-		m = &full
+	if gen, ok := d.Generators.Generator(it); ok {
+		if m == nil {
+			full := gen.Meter()
+			m = &full
+		}
+	} else {
+		m = nil
 	}
 	g.hold[slot] = holdSlot{item: it, charges: m}
 	return slot, nil

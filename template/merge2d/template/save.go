@@ -225,6 +225,9 @@ func restore(d *gameData, s savedGame) (*garden, error) {
 		g.charges[c] = &m
 	}
 	for _, sh := range s.Hold {
+		if len(g.hold) == 0 {
+			return nil, fmt.Errorf("hold slot %d is outside an empty hold area", sh.Slot)
+		}
 		if sh.Slot < 0 || sh.Slot >= len(g.hold) {
 			return nil, fmt.Errorf("hold slot %d is outside 0..%d", sh.Slot, len(g.hold)-1)
 		}

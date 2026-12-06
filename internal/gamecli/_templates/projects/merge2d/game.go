@@ -59,7 +59,6 @@ type hudState struct {
 	Hold              [maxHoldSlots]mergegame.Item
 	HoldCharge        [maxHoldSlots]int
 	HoldMax           [maxHoldSlots]int
-	HoldSlots         int
 	HoldFree          bool
 }
 
@@ -190,7 +189,6 @@ func (g *marketGame) syncHUD() {
 		Coins:      gd.coins,
 		Orders:     gd.orders,
 		CanUndo:    gd.canUndoSell(),
-		HoldSlots:  len(gd.hold),
 		HoldFree:   gd.hasFreeHold(),
 	}
 	for i, hs := range gd.hold {
@@ -475,6 +473,9 @@ func (g *marketGame) deliver(slot int) {
 
 // toggleHold stashes the item on the selected cell into the first free hold slot, or retrieves the first held item onto the selected cell when it is open and empty.
 func (g *marketGame) toggleHold() {
+	if len(g.garden.hold) == 0 {
+		return
+	}
 	if !g.garden.board.At(g.cursor).IsZero() {
 		g.stashSelected(-1)
 		return

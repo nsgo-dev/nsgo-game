@@ -236,4 +236,14 @@ func TestRestoreRefusesBadHold(t *testing.T) {
 			}
 		})
 	}
+	t.Run("disabled hold area", func(t *testing.T) {
+		noHold := *Game
+		noHold.Levels.Hold = 0
+		s := base
+		s.Hold = []savedHoldSlot{{Slot: 0, Chain: "flower", Tier: "seed"}}
+		_, err := restore(&noHold, s)
+		if err == nil || !strings.Contains(err.Error(), "empty hold area") {
+			t.Fatalf("restore error = %v, want empty hold area", err)
+		}
+	})
 }
