@@ -49,3 +49,19 @@ fn fs_main() -> @location(0) vec4<f32> {
 		t.Fatalf("combined Atmosphere+CSM WGSL failed to compile: %v", err)
 	}
 }
+
+func TestSampleAtmosphereKeyframesWrapAtMidnight(t *testing.T) {
+	keys := []render3d.AtmosphereKeyframe{
+		{Hour: 6, Zenith: "ff0000", MidSky: "ff0000", Horizon: "ff0000", GlowColor: "ff0000", SunColor: "ff0000", HemiSky: "ff0000", HemiGround: "ff0000", FogColor: "ff0000"},
+		{Hour: 12, Zenith: "00ff00", MidSky: "00ff00", Horizon: "00ff00", GlowColor: "00ff00", SunColor: "00ff00", HemiSky: "00ff00", HemiGround: "00ff00", FogColor: "00ff00"},
+		{Hour: 18, Zenith: "0000ff", MidSky: "0000ff", Horizon: "0000ff", GlowColor: "0000ff", SunColor: "0000ff", HemiSky: "0000ff", HemiGround: "0000ff", FogColor: "0000ff"},
+	}
+	midnight := render3d.SampleAtmosphereKeyframes(0, keys)
+	wrapped := render3d.SampleAtmosphereKeyframes(24, keys)
+	if midnight.Zenith != wrapped.Zenith {
+		t.Fatalf("midnight and 24:00 differ: %+v vs %+v", midnight.Zenith, wrapped.Zenith)
+	}
+	if midnight.Zenith.X < 0.45 || midnight.Zenith.X > 0.55 || midnight.Zenith.Z < 0.45 || midnight.Zenith.Z > 0.55 {
+		t.Fatalf("midnight did not interpolate across the final-to-first segment: %+v", midnight.Zenith)
+	}
+}

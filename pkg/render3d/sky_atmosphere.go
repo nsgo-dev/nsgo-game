@@ -146,17 +146,30 @@ func SampleAtmosphereKeyframes(hour float64, keys []AtmosphereKeyframe) Atmosphe
 		keys = defaultAtmoKeys
 	}
 	h := math.Mod(math.Mod(hour, 24.0)+24.0, 24.0)
+	// Select the segment containing h, including the wrap-around segment
+	// from the final keyframe through midnight to the first keyframe.
 	k0 := keys[0]
 	k1 := keys[len(keys)-1]
+	hForInterpolation := h
+	found := false
 	for i := 0; i < len(keys)-1; i++ {
 		if h >= keys[i].Hour && h <= keys[i+1].Hour {
 			k0 = keys[i]
 			k1 = keys[i+1]
+			found = true
 			break
 		}
 	}
+	if !found {
+		if h < keys[0].Hour {
+			hForInterpolation += 24
+		}
+		k0 = keys[len(keys)-1]
+		k1 = keys[0]
+		k1.Hour += 24
+	}
 	span := math.Max(k1.Hour-k0.Hour, 1e-4)
-	t64 := atmoSmoothstep(0, 1, (h-k0.Hour)/span)
+	t64 := atmoSmoothstep(0, 1, (hForInterpolation-k0.Hour)/span)
 	t := float32(t64)
 
 	lerpHex := func(a, b string) math3d.Vec3 {
@@ -437,10 +450,10 @@ type SkyDomeOptions struct {
 // SkyDome owns the GPU uniform buffer and fullscreen pipeline for a 3D procedural atmosphere sky dome.
 // Its [Buffer] can also be bound into scene shaders via [AtmosphereWGSLAt].
 type SkyDome struct {
-	buf    *gpu.Buffer
-	layout *gpu.BindGroupLayout
-	bg     *gpu.BindGroup
-	pipe   *gpu.Pipeline
+	buf     *gpu.Buffer
+	layout  *gpu.BindGroupLayout
+	bg      *gpu.BindGroup
+	pipe    *gpu.Pipeline
 	scratch [AtmosphereUniformSize]byte
 }
 
