@@ -1,0 +1,219 @@
+package sceneformat
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/game/pkg/scene3d"
+)
+
+// Physics3DBinding records one 3D rigid body or trigger added to a physics3d.World by BuildPhysics3D.
+type Physics3DBinding struct {
+	// ObjectID is the scene object's ID.
+	ObjectID string
+	// Doc is the scene object's document record.
+	Doc *ObjectDoc
+	// Node is the scene3d node bound to Body.
+	Node *scene3d.Node
+	// Kind is the resolved body motion type ("static", "kinematic", "dynamic", or "trigger").
+	Kind string
+	// Body is the registered *physics3d.Body in World.
+	Body *physics3d.Body
+	// IsTrigger reports whether Body is a non-solid trigger sensor.
+	IsTrigger bool
+	// TriggerComponent names the component ("trigger3d", "collider3d", or "body3d") that produced this trigger, or empty for solid bodies.
+	TriggerComponent string
+}
+
+// Physics3DWorld holds the 3D physics world and bindings constructed from a scene3d node tree by BuildPhysics3D.
+type Physics3DWorld struct {
+	// World is the constructed 3D physics world.
+	World *physics3d.World
+	// Bodies maps object IDs to their registered *physics3d.Body (including 3D triggers).
+	Bodies map[string]*physics3d.Body
+	// TriMeshes maps object IDs to their registered static *physics3d.TriMeshCollider.
+	TriMeshes map[string]*physics3d.TriMeshCollider
+	// Heightfields maps object IDs to their registered static *physics3d.HeightfieldCollider.
+	Heightfields map[string]*physics3d.HeightfieldCollider
+	// Bindings lists every body and trigger binding in build order.
+	Bindings []Physics3DBinding
+}
+
+// BuildPhysics3D constructs a physics3d.World directly from the body3d, collider3d, and trigger3d components of nodes, using each node's WorldTransform without requiring a 2D BuiltScene.
+// Each node in nodes.Objects is expected to store its *ObjectDoc in Node.UserData, as BuildNodes3D sets it.
+// When objectOrder is non-empty, objects are visited in that order; otherwise BuildPhysics3D walks nodes.Layers in sorted layer-name order (depth-first through node children) followed by any remaining nodes.Objects in sorted ID order.
+// settings may be nil (using physics3d defaults and no named layers).
+// resolver may be nil unless components reference external .physics.yaml materials, glTF models, or *.terrain.yaml heightfields; when non-nil, it is checked for PhysicsMaterialResolver, ModelResolver, TerrainResolver, and FileResolver.
+func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSettings, resolver any) (*Physics3DWorld, error) {
+	if nodes == nil {
+		return nil, errors.New("sceneformat: BuildPhysics3D requires a non-nil Nodes3D")
+	}
+	w3 := physics3d.NewWorld()
+	var layers *PhysicsLayerTable
+	if settings != nil {
+		layers = settings.Layers
+		if settings.HasGravity3D {
+			g := settings.Gravity3D
+			if !isFinite(g.X) || !isFinite(g.Y) || !isFinite(g.Z) {
+				return nil, fmt.Errorf("sceneformat: BuildPhysics3D gravity3D (%v, %v, %v) must be finite", g.X, g.Y, g.Z)
+			}
+			w3.Gravity = g
+		}
+		if settings.SolverIterations3D < 0 {
+			return nil, fmt.Errorf("sceneformat: BuildPhysics3D solverIterations3D %d must not be negative", settings.SolverIterations3D)
+		}
+		if settings.SolverIterations3D > 0 {
+			w3.SolverIterations = settings.SolverIterations3D
+		}
+		if settings.FixedStep < 0 {
+			return nil, fmt.Errorf("sceneformat: BuildPhysics3D fixedStep %v must not be negative", settings.FixedStep)
+		}
+	}
+
+	out := &Physics3DWorld{
+		World:        w3,
+		Bodies:       make(map[string]*physics3d.Body),
+		TriMeshes:    make(map[string]*physics3d.TriMeshCollider),
+		Heightfields: make(map[string]*physics3d.HeightfieldCollider),
+	}
+
+	assetCache := newPhysics3DAssetCache(resolver)
+	getPhysicsMat := newPhysicsMaterialGetter(resolver, make(map[string]*resource.PhysicsMaterial))
+	order := resolveNodes3DObjectOrder(nodes, objectOrder)
+
+	for _, id := range order {
+		node := nodes.Objects[id]
+		if node == nil {
+			continue
+		}
+		o, _ := node.UserData.(*ObjectDoc)
+		if o == nil {
+			continue
+		}
+		col := physics3DCollector{
+			world:         w3,
+			bodies:        out.Bodies,
+			triMeshes:     out.TriMeshes,
+			heightfields:  out.Heightfields,
+			layers:        layers,
+			getPhysicsMat: getPhysicsMat,
+			assetCache:    assetCache,
+			onBody: func(kind string, stored *physics3d.Body, isTrigger bool, triggerComp string) {
+				out.Bindings = append(out.Bindings, Physics3DBinding{
+					ObjectID:         o.ID,
+					Doc:              o,
+					Node:             node,
+					Kind:             kind,
+					Body:             stored,
+					IsTrigger:        isTrigger,
+					TriggerComponent: triggerComp,
+				})
+			},
+		}
+		if err := buildObject3DInto(&col, o, node.WorldTransform()); err != nil {
+			return nil, err
+		}
+	}
+
+	return out, nil
+}
+
+func resolveNodes3DObjectOrder(nodes *Nodes3D, explicit []string) []string {
+	if len(explicit) > 0 {
+		return explicit
+	}
+	if len(nodes.Objects) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(nodes.Objects))
+	order := make([]string, 0, len(nodes.Objects))
+	var walk func(n *scene3d.Node)
+	walk = func(n *scene3d.Node) {
+		if n == nil {
+			return
+		}
+		if o, ok := n.UserData.(*ObjectDoc); ok && o != nil && !seen[o.ID] && nodes.Objects[o.ID] == n {
+			seen[o.ID] = true
+			order = append(order, o.ID)
+		}
+		for _, ch := range n.Children() {
+			walk(ch)
+		}
+	}
+	for _, layerName := range slices.Sorted(maps.Keys(nodes.Layers)) {
+		walk(nodes.Layers[layerName])
+	}
+	if len(order) < len(nodes.Objects) {
+		for _, id := range slices.Sorted(maps.Keys(nodes.Objects)) {
+			if !seen[id] {
+				walk(nodes.Objects[id])
+			}
+		}
+	}
+	return order
+}
+
+// SyncNode3DFromWorldPose converts the world-space pose (pos, rot) into node's parent-local space, updates node.Local.Pos and node.Local.Rot while preserving node.Local.Scale, marks node dirty, and writes the matching local position and XYZ Euler rotation onto doc when doc is non-nil.
+func SyncNode3DFromWorldPose(node *scene3d.Node, doc *ObjectDoc, pos physics3d.Vec3, rot physics3d.Quat) {
+	if node == nil {
+		return
+	}
+	localPos := math3d.Vec3{X: pos.X, Y: pos.Y, Z: pos.Z}
+	localRot := math3d.Quat{X: rot.X, Y: rot.Y, Z: rot.Z, W: rot.W}
+	if localRot.LenSq() < 1e-12 {
+		localRot = math3d.QuatIdentity()
+	} else {
+		localRot = localRot.Norm()
+	}
+	if parent := node.Parent(); parent != nil {
+		pw := parent.WorldTransform()
+		pRot := pw.Rot
+		if pRot.LenSq() < 1e-12 {
+			pRot = math3d.QuatIdentity()
+		} else {
+			pRot = pRot.Norm()
+		}
+		invParentRot := pRot.Inverse()
+		rel := invParentRot.RotateVec3(localPos.Sub(pw.Pos))
+		if pw.Scale.X != 0 {
+			rel.X /= pw.Scale.X
+		}
+		if pw.Scale.Y != 0 {
+			rel.Y /= pw.Scale.Y
+		}
+		if pw.Scale.Z != 0 {
+			rel.Z /= pw.Scale.Z
+		}
+		localPos = rel
+		localRot = invParentRot.Mul(localRot).Norm()
+	}
+	node.Local.Pos = localPos
+	node.Local.Rot = localRot
+	node.MarkDirty()
+	SyncObjectDocFromNode3D(doc, node)
+}
+
+// SyncObjectDocFromNode3D writes node.Local.Pos and node.Local.Rot (as XYZ Euler angles matching ObjectLocalTransform3D) onto doc.
+func SyncObjectDocFromNode3D(doc *ObjectDoc, node *scene3d.Node) {
+	if doc == nil || node == nil {
+		return
+	}
+	doc.X = node.Local.Pos.X
+	doc.Y = node.Local.Pos.Y
+	doc.PosZ = node.Local.Pos.Z
+	q := node.Local.Rot
+	if q.LenSq() < 1e-12 {
+		q = math3d.QuatIdentity()
+	} else {
+		q = q.Norm()
+	}
+	rx, ry, rz := quatToEulerXYZ(physics3d.Quat{X: q.X, Y: q.Y, Z: q.Z, W: q.W})
+	doc.RotX = rx
+	doc.RotY = ry
+	doc.RotZ = rz
+}

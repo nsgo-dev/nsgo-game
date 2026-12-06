@@ -215,6 +215,11 @@ type Built struct {
 	Environment Environment
 	// Meshes and Materials count the distinct MeshID and MaterialID values the parts use.
 	Meshes, Materials int
+
+	// objectOrder records object IDs in depth-first document order for deterministic physics construction.
+	objectOrder []string
+	// models retains the ModelResolver passed to Build/BuildObject so BuildPhysics can share loaded models, terrains, and physics materials when no separate resolver is passed.
+	models ModelResolver
 }
 
 // Build builds doc's layers and objects into a 3D node tree under parent, as sceneformat.BuildNodes3D does, and gives every object that names a look its geometry and material:
@@ -247,12 +252,13 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	if err != nil {
 		return nil, err
 	}
-	b := newBuilder(&Built{Nodes3D: *nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env}, models)
+	b := newBuilder(&Built{Nodes3D: *nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, models: models}, models)
 	b.initCSGIndex(doc)
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
 		var objErr error
 		sceneformat.WalkObjects(l.Objects, func(o, parentObj *sceneformat.ObjectDoc) bool {
+			b.built.objectOrder = append(b.built.objectOrder, o.ID)
 			if err := b.object(o, parentObj, nodes.Objects[o.ID]); err != nil {
 				err = locateBuildError(err, objectDocPath([]string{"layers", strconv.Itoa(li), "objects"}, l.Objects, o))
 				objErr = fmt.Errorf("scenemodel: layer %q object %q: %w", l.Name, o.ID, err)
@@ -349,10 +355,11 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 	if linkErr != nil {
 		return nil, linkErr
 	}
-	b := newBuilder(&Built{Nodes3D: nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider)}, models)
+	b := newBuilder(&Built{Nodes3D: nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), models: models}, models)
 	b.initCSGIndex(wrapper)
 	var objErr error
 	sceneformat.WalkObjects(wrapper.Layers[0].Objects, func(obj, po *sceneformat.ObjectDoc) bool {
+		b.built.objectOrder = append(b.built.objectOrder, obj.ID)
 		if err := b.object(obj, po, nodes.Objects[obj.ID]); err != nil {
 			path := objectDocPath([]string{"layers", "0", "objects"}, wrapper.Layers[0].Objects, obj)
 			err = locateBuildError(err, path)

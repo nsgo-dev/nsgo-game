@@ -281,6 +281,14 @@ func (a *Assets) Material(path string) (*resource.Material, error) {
 	return a.materials.Material(path)
 }
 
+// PhysicsMaterial loads the *.physics.yaml file at path through the Assets' resource.Library. It lets Assets serve as a sceneformat.PhysicsMaterialResolver for BuildPhysics.
+func (a *Assets) PhysicsMaterial(path string) (*resource.PhysicsMaterial, error) {
+	if err := a.check(path); err != nil {
+		return nil, err
+	}
+	return a.materials.PhysicsMaterial(path)
+}
+
 // Library returns the resource.Library that Material loads from, so a game can reload edited material files into it (resource.Library.Reload).
 func (a *Assets) Library() *resource.Library {
 	if a == nil {

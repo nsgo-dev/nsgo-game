@@ -663,6 +663,8 @@ type PhysicsSettings struct {
 	SolverIterations3D int
 	// Layers maps named collision layers (from game.yaml physics.layers) to bit indices 0..31.
 	Layers *PhysicsLayerTable
+	// FixedStep overrides the fixed simulation step duration used by fixed-step drivers such as scenemodel.Physics.SeekTo (0 defaults to 1/60 s).
+	FixedStep time.Duration
 }
 
 // PhysicsTriggerEventKind identifies enter, stay, or exit transitions on built scene triggers.
@@ -1254,6 +1256,17 @@ func (ps *PhysicsScene) makeTrigger2D(objID, compName string, shape physics.Shap
 	}
 }
 
+type physics3DCollector struct {
+	world         *physics3d.World
+	bodies        map[string]*physics3d.Body
+	triMeshes     map[string]*physics3d.TriMeshCollider
+	heightfields  map[string]*physics3d.HeightfieldCollider
+	layers        *PhysicsLayerTable
+	getPhysicsMat func(string) (*resource.PhysicsMaterial, error)
+	assetCache    *physics3DAssetCache
+	onBody        func(kind string, body *physics3d.Body, isTrigger bool, triggerComp string)
+}
+
 func (ps *PhysicsScene) buildObject3D(
 	bo *BuiltObject,
 	world math3d.Transform,
@@ -1262,6 +1275,35 @@ func (ps *PhysicsScene) buildObject3D(
 	assetCache *physics3DAssetCache,
 ) error {
 	o := bo.Doc
+	col := physics3DCollector{
+		world:         ps.World3D,
+		bodies:        ps.Bodies3D,
+		triMeshes:     ps.TriMeshes3D,
+		heightfields:  ps.Heightfields3D,
+		layers:        layers,
+		getPhysicsMat: getPhysicsMat,
+		assetCache:    assetCache,
+		onBody: func(kind string, stored *physics3d.Body, isTrigger bool, triggerComp string) {
+			ps.bodyID3D[stored.ID] = o.ID
+			if isTrigger {
+				ps.triggerComp3D[stored.ID] = triggerComp
+			}
+			ps.bindings3D = append(ps.bindings3D, &physicsBinding3D{
+				bo:          bo,
+				kind:        kind,
+				body:        stored,
+				isTrigger:   isTrigger,
+				triggerComp: triggerComp,
+			})
+		},
+	}
+	return buildObject3DInto(&col, o, world)
+}
+
+func buildObject3DInto(col *physics3DCollector, o *ObjectDoc, world math3d.Transform) error {
+	if o == nil {
+		return nil
+	}
 	rawBody, hasBody := o.Components[Body3DComponentName]
 	rawCol, hasCol := o.Components[Collider3DComponentName]
 	rawTrig, hasTrig := o.Components[Trigger3DComponentName]
@@ -1289,11 +1331,11 @@ func (ps *PhysicsScene) buildObject3D(
 		if err != nil {
 			return err
 		}
-		shape, err := buildShape3D(o, Trigger3DComponentName, resolved, sx, sy, sz, assetCache)
+		shape, err := buildShape3D(o, Trigger3DComponentName, resolved, sx, sy, sz, col.assetCache)
 		if err != nil {
 			return err
 		}
-		layerMask, maskBits, err := resolveLayerMask3D(o.ID, Trigger3DComponentName, resolved, layers)
+		layerMask, maskBits, err := resolveLayerMask3D(o.ID, Trigger3DComponentName, resolved, col.layers)
 		if err != nil {
 			return err
 		}
@@ -1304,17 +1346,11 @@ func (ps *PhysicsScene) buildObject3D(
 		tb.Mask = maskBits
 		tb.IsTrigger = true
 		tb.Area = areaSettings3D(resolved, math3d.Transform{Pos: world.Pos, Rot: world.Rot, Scale: math3d.Vec3{X: sx, Y: sy, Z: sz}})
-		stored := ps.World3D.AddBody(tb)
-		ps.Bodies3D[o.ID] = stored
-		ps.bodyID3D[stored.ID] = o.ID
-		ps.triggerComp3D[stored.ID] = Trigger3DComponentName
-		ps.bindings3D = append(ps.bindings3D, &physicsBinding3D{
-			bo:          bo,
-			kind:        "static",
-			body:        stored,
-			isTrigger:   true,
-			triggerComp: Trigger3DComponentName,
-		})
+		stored := col.world.AddBody(tb)
+		col.bodies[o.ID] = stored
+		if col.onBody != nil {
+			col.onBody("static", stored, true, Trigger3DComponentName)
+		}
 	}
 
 	if !hasBody && !hasCol {
@@ -1353,13 +1389,13 @@ func (ps *PhysicsScene) buildObject3D(
 	}
 	var physMat *resource.PhysicsMaterial
 	if matPath != "" {
-		physMat, err = getPhysicsMat(matPath)
+		physMat, err = col.getPhysicsMat(matPath)
 		if err != nil {
 			return fmt.Errorf("sceneformat: object %q component %q: %w", o.ID, Body3DComponentName, err)
 		}
 	}
 
-	layerMask, maskBits, err := resolveBodyAndColliderLayerMask3D(o.ID, colResolved, bodyResolved, layers)
+	layerMask, maskBits, err := resolveBodyAndColliderLayerMask3D(o.ID, colResolved, bodyResolved, col.layers)
 	if err != nil {
 		return err
 	}
@@ -1381,7 +1417,7 @@ func (ps *PhysicsScene) buildObject3D(
 			}
 		}
 		if shapeKind == "trimesh" {
-			tm, err := buildTriMesh3D(o, Collider3DComponentName, colResolved, world, assetCache)
+			tm, err := buildTriMesh3D(o, Collider3DComponentName, colResolved, world, col.assetCache)
 			if err != nil {
 				return err
 			}
@@ -1389,11 +1425,11 @@ func (ps *PhysicsScene) buildObject3D(
 			tm.Mask = maskBits
 			tm.Friction = friction
 			tm.Restitution = restitution
-			stored := ps.World3D.AddTriMesh(tm)
-			ps.TriMeshes3D[o.ID] = stored
+			stored := col.world.AddTriMesh(tm)
+			col.triMeshes[o.ID] = stored
 			return nil
 		}
-		hf, err := buildHeightfield3D(o, Collider3DComponentName, colResolved, world, assetCache)
+		hf, err := buildHeightfield3D(o, Collider3DComponentName, colResolved, world, col.assetCache)
 		if err != nil {
 			return err
 		}
@@ -1401,12 +1437,12 @@ func (ps *PhysicsScene) buildObject3D(
 		hf.Mask = maskBits
 		hf.Friction = friction
 		hf.Restitution = restitution
-		stored := ps.World3D.AddHeightfield(hf)
-		ps.Heightfields3D[o.ID] = stored
+		stored := col.world.AddHeightfield(hf)
+		col.heightfields[o.ID] = stored
 		return nil
 	}
 
-	shape, err := buildShape3D(o, Collider3DComponentName, colResolved, sx, sy, sz, assetCache)
+	shape, err := buildShape3D(o, Collider3DComponentName, colResolved, sx, sy, sz, col.assetCache)
 	if err != nil {
 		return err
 	}
@@ -1446,23 +1482,15 @@ func (ps *PhysicsScene) buildObject3D(
 	}
 	applyBody3DMaterialFields(&b, bodyResolved, rawBodyMap, physMat != nil)
 
-	stored := ps.World3D.AddBody(b)
-	ps.Bodies3D[o.ID] = stored
-	ps.bodyID3D[stored.ID] = o.ID
+	stored := col.world.AddBody(b)
+	col.bodies[o.ID] = stored
 	trigComp := Collider3DComponentName
 	if kind == "trigger" && !(hasCol && colResolved["isTrigger"].(bool)) {
 		trigComp = Body3DComponentName
 	}
-	if isTrigger {
-		ps.triggerComp3D[stored.ID] = trigComp
+	if col.onBody != nil {
+		col.onBody(kind, stored, isTrigger, trigComp)
 	}
-	ps.bindings3D = append(ps.bindings3D, &physicsBinding3D{
-		bo:          bo,
-		kind:        kind,
-		body:        stored,
-		isTrigger:   isTrigger,
-		triggerComp: trigComp,
-	})
 	return nil
 }
 
@@ -2204,11 +2232,19 @@ func (ps *PhysicsScene) physicsMaterialGetter(resolver AssetResolver) func(strin
 	if resolver == nil {
 		resolver = ps.resolver
 	}
+	if ps.pmCache == nil {
+		ps.pmCache = make(map[string]*resource.PhysicsMaterial)
+	}
+	return newPhysicsMaterialGetter(resolver, ps.pmCache)
+}
+
+func newPhysicsMaterialGetter(resolver any, cache map[string]*resource.PhysicsMaterial) func(string) (*resource.PhysicsMaterial, error) {
+	if cache == nil {
+		cache = make(map[string]*resource.PhysicsMaterial)
+	}
 	return func(matPath string) (*resource.PhysicsMaterial, error) {
-		if ps.pmCache != nil {
-			if m, ok := ps.pmCache[matPath]; ok {
-				return m, nil
-			}
+		if m, ok := cache[matPath]; ok {
+			return m, nil
 		}
 		pmr, ok := resolver.(PhysicsMaterialResolver)
 		if !ok {
@@ -2221,10 +2257,7 @@ func (ps *PhysicsScene) physicsMaterialGetter(resolver AssetResolver) func(strin
 		if m == nil {
 			return nil, fmt.Errorf("sceneformat: resolver returned nil physics material for %q", matPath)
 		}
-		if ps.pmCache == nil {
-			ps.pmCache = make(map[string]*resource.PhysicsMaterial)
-		}
-		ps.pmCache[matPath] = m
+		cache[matPath] = m
 		return m, nil
 	}
 }

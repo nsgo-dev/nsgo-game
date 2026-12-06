@@ -33,12 +33,12 @@ type TerrainResolver interface {
 }
 
 type physics3DAssetCache struct {
-	resolver AssetResolver
+	resolver any
 	models   map[string]*gltf.Document
 	terrains map[string]*world3d.Heightmap
 }
 
-func newPhysics3DAssetCache(resolver AssetResolver) *physics3DAssetCache {
+func newPhysics3DAssetCache(resolver any) *physics3DAssetCache {
 	return &physics3DAssetCache{resolver: resolver}
 }
 
