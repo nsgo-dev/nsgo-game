@@ -1,0 +1,1 @@
+- `game/sceneformat`: lock the `body3d` and `collider3d` schema contract to every runtime field used by 3D physics, including shared materials, local transforms, terrain paths, and convex hull limits.
