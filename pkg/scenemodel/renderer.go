@@ -553,7 +553,7 @@ const (
 	shadingCount = iota
 )
 
-// auxiliary reports whether s is one of the auxiliary passes (depth, normal, object ID), which skip lighting, shadows, sky, fog, fog volumes and alpha-blended parts.
+// auxiliary reports whether s is one of the auxiliary passes (depth, normal, object ID), which skip lighting, shadows, sky, fog, fog volumes, decals and alpha-blended parts.
 func (s Shading) auxiliary() bool {
 	return s == ShadingDepth || s == ShadingNormal || s == ShadingObjectID
 }
@@ -1055,7 +1055,8 @@ func (r *Renderer) prepareDecals() error {
 
 // drawDecals draws the geometry prepareDecals uploaded, with the frame's camera, over the opaque geometry already in pass.
 func (r *Renderer) drawDecals(pass *gpu.RenderPass) {
-	if r.decalRenderer == nil {
+	// A decal blends its texture over the surface it projects onto, which would replace the auxiliary passes' exact value per pixel.
+	if r.decalRenderer == nil || r.shading.auxiliary() {
 		return
 	}
 	r.decalRenderer.DrawWithCamera(pass, r.cam.BindGroup())
@@ -3029,7 +3030,7 @@ func (r *Renderer) drawList(pass *gpu.RenderPass, draws []render3d.ResolvedDraw)
 	}
 }
 
-// DrawOpaque records the opaque and cutout parts Prepare planned into pass, along with any visible terrain chunks and opaque/cutout foliage, then the scene decals projected onto them.
+// DrawOpaque records the opaque and cutout parts Prepare planned into pass, along with any visible terrain chunks and opaque/cutout foliage, then the scene decals projected onto them (none in ShadingDepth, ShadingNormal and ShadingObjectID).
 func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return

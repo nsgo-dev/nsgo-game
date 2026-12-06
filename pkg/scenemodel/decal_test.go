@@ -1,6 +1,7 @@
 package scenemodel_test
 
 import (
+	"bytes"
 	"errors"
 	"image"
 	"image/color"
@@ -79,6 +80,22 @@ func renderDecalScene(t *testing.T, doc *sceneformat.SceneDoc, opts scenemodel.R
 // isDecalRed reports whether c is the red of decalRed rather than the white or grey of the receiver.
 func isDecalRed(c color.RGBA) bool {
 	return int(c.R) > 3*int(c.G) && int(c.R) > 3*int(c.B) && c.R > 100
+}
+
+// TestAuxiliaryShadingsSkipSceneDecal checks that the depth, normal and object ID passes draw no decal, which would blend its texture over the receiver's exact value.
+func TestAuxiliaryShadingsSkipSceneDecal(t *testing.T) {
+	src := strings.ReplaceAll(decalSceneYAML, "%RECEIVER%", "mesh: plane")
+	bare, err := sceneformat.Parse([]byte(strings.Replace(src, "        decal: {texture: fx/scorch.png, size: [1, 1, 2]%DECAL%}\n", "", 1)))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	for _, shading := range []scenemodel.Shading{scenemodel.ShadingDepth, scenemodel.ShadingNormal, scenemodel.ShadingObjectID} {
+		opts := scenemodel.RenderImageOptions{Shading: shading}
+		want := renderDecalScene(t, bare, opts)
+		if got := renderDecalScene(t, decalScene(t, "mesh: plane", ""), opts); !bytes.Equal(got.Pix, want.Pix) {
+			t.Errorf("%s: the decal changes the image", shading)
+		}
+	}
 }
 
 func TestRendererDrawsSceneDecal(t *testing.T) {

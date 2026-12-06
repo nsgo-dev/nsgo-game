@@ -785,12 +785,14 @@ func TestSSRRecordPostValidationAndUnlit(t *testing.T) {
 	}
 	built.Environment.SSR = saved
 
-	// ShadingUnlit disables HasSSR().
-	if err := r.SetShading(scenemodel.ShadingUnlit); err != nil {
-		t.Fatalf("SetShading(ShadingUnlit): %v", err)
-	}
-	if r.HasSSR() {
-		t.Error("HasSSR() = true in ShadingUnlit, want false")
+	// Every shading but ShadingLit disables HasSSR(), so reflections never mix into the unlit view or an auxiliary pass's exact values.
+	for _, s := range []scenemodel.Shading{scenemodel.ShadingUnlit, scenemodel.ShadingDepth, scenemodel.ShadingNormal, scenemodel.ShadingObjectID} {
+		if err := r.SetShading(s); err != nil {
+			t.Fatalf("SetShading(%s): %v", s, err)
+		}
+		if r.HasSSR() {
+			t.Errorf("HasSSR() = true in %s, want false", s)
+		}
 	}
 	_ = enc.Finish()
 

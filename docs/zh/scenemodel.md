@@ -165,7 +165,7 @@ pass.End()
 - `ShadingNormal` 以 `normal * 0.5 + 0.5` 写入世界空间几何法线，双面表面的背面会翻转法线，背景为 (128, 128, 128)。法线贴图不会扰动它。
 - `ShadingObjectID` 以 `ObjectIDColor(id)` 返回的纯色绘制场景对象的每个部件、地形和植被实例，背景为黑：即对象 ID 的 FNV-1a 32 哈希的低 24 位，且不会是黑色。它只取决于 ID，因此在每一帧、每次运行和任意对象顺序下都相同，调用方把像素与已知 ID 的 `ObjectIDColor` 比较即可映射回对象。与任何 24 位哈希一样，不同的 ID 可能得到同一种颜色。请以单采样渲染，因为多重采样解析会在边缘混合颜色。
 
-这三种通道不绘制天空、不记录阴影通道，也不应用光照、雾或雾体积，并跳过 alpha 混合的部件与植被（它们同样不写入深度）。`ClearColor` 返回它们的背景色。它们的管线与 unlit 一样在第一次切换时创建，在没有存储缓冲区的设备上使用 uniform 缓冲区变体。`RenderImageOptions.Shading` 与 `game render -shading depth|normal|id` 把它们渲染为 PNG；HDR 路径（`RenderImageOptions.HDR`）需要 `ShadingLit`。
+这三种通道不绘制天空、不记录阴影通道，也不应用光照、雾或雾体积，并跳过贴花以及 alpha 混合的部件与植被（它们同样不写入深度）。它们在 `RenderImage` 中也忽略摄像机的景深，且 `HasSSR` 在这些模式下返回 false，因此不会有模糊或反射混合数值。`ClearColor` 返回它们的背景色。它们的管线与 unlit 一样在第一次切换时创建，在没有存储缓冲区的设备上使用 uniform 缓冲区变体。`RenderImageOptions.Shading` 与 `game render -shading depth|normal|id` 把它们渲染为 PNG；HDR 路径（`RenderImageOptions.HDR`）需要 `ShadingLit`。
 
 负缩放会镜像对象：`scaleX: -1` 的基本体 `mesh`、CSG 对象、glTF `model` 或它的某个 `modelNode` 绘制成未镜像对象的镜像，剔除的面、光照（包括双面表面）、烘焙光照贴图以及方向光、聚光灯和点光源阴影都与未镜像时一致。世界矩阵的行列式为负（翻转一个或三个轴）时，每个三角形在屏幕上的绕序都会反过来，所以 `Renderer` 用把顺时针三角形当作正面的管线变体绘制这样的部件，阴影贴图也同样处理；翻转两个轴相当于旋转，仍用普通管线。这项判断在每次 `Prepare` 时进行，因此运行时或过场动画改变的缩放会在下一帧生效。这些变体在第一个镜像部件被准备时才创建，没有镜像部件的场景不会创建它们。
 

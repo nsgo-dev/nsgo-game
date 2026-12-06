@@ -197,8 +197,9 @@ func TestShadingNamesAndObjectIDColor(t *testing.T) {
 			t.Errorf("Shading(%d).String() = %q, want %q", uint8(mode), got, want)
 		}
 	}
-	if scenemodel.ObjectIDColor("crate") != scenemodel.ObjectIDColor("crate") {
-		t.Fatal("ObjectIDColor is not deterministic")
+	// The low 24 bits of FNV-1a 32 of "crate" (0x175e9a40).
+	if got, want := scenemodel.ObjectIDColor("crate"), core.RGBA(0x5e9a40, 1); got != want {
+		t.Fatalf("ObjectIDColor(crate) = %#x, want %#x", uint32(got), uint32(want))
 	}
 	if scenemodel.ObjectIDColor("crate") == scenemodel.ObjectIDColor("ball") {
 		t.Fatal("ObjectIDColor(crate) == ObjectIDColor(ball)")

@@ -200,7 +200,7 @@ func imageCameraObject(built *Built, cameraID string) (*Camera, error) {
 	return c, nil
 }
 
-// RenderSceneCamera draws the built scene's current pose from the camera object the options select, read from the built nodes now: the one named by CameraID, or the scene's active camera. The camera's authored depth of field applies, as in RenderImage.
+// RenderSceneCamera draws the built scene's current pose from the camera object the options select, read from the built nodes now: the one named by CameraID, or the scene's active camera. The camera's authored depth of field applies, as in RenderImage, except in ShadingDepth, ShadingNormal and ShadingObjectID.
 func (ir *ImageRenderer) RenderSceneCamera() (*image.RGBA, error) {
 	if ir == nil || ir.r == nil {
 		return nil, errors.New("scenemodel: image renderer is closed")
@@ -226,6 +226,10 @@ func (ir *ImageRenderer) Render(cam *scene3d.Camera) (*image.RGBA, error) {
 }
 
 func (ir *ImageRenderer) render(cam *scene3d.Camera, dof render3d.DepthOfFieldConfig, hasDOF bool) (*image.RGBA, error) {
+	// Blurring would blend neighboring depth, normal or object ID values into ones no surface has, so the auxiliary passes keep one exact value per pixel without the camera's depth of field.
+	if ir.opts.Shading.auxiliary() {
+		hasDOF = false
+	}
 	if hasDOF && ir.opts.MSAA > 1 {
 		return nil, errors.New("scenemodel: depth of field requires MSAA 1")
 	}

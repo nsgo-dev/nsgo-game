@@ -250,7 +250,7 @@ func (s *ssrState) close() error {
 
 // HasSSR reports whether the renderer will draw screen-space reflections in RecordPost: Built.Environment.HasSSR is true and the renderer is open and using ShadingLit.
 func (r *Renderer) HasSSR() bool {
-	return r != nil && !r.closed && r.cam != nil && r.built != nil && r.built.Environment.HasSSR && r.shading != ShadingUnlit
+	return r != nil && !r.closed && r.cam != nil && r.built != nil && r.built.Environment.HasSSR && r.shading == ShadingLit
 }
 
 // RecordPost runs the scene environment's post-processing step (currently screen-space reflections from Built.Environment.SSR) against the single-sampled scene color and depth textures produced by RecordScene (or DrawSky and Draw with DepthStoreOp: gpu.StoreStore), writing the result into dst (or the swapchain when dst is nil).

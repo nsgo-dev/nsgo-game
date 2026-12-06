@@ -215,6 +215,24 @@ func TestRenderImageDepthOfFieldWithAdjustments(t *testing.T) {
 	}
 }
 
+// TestRenderImageAuxiliaryShadingsSkipDepthOfField checks that the depth, normal and object ID passes ignore the camera's depth of field, so a blur cannot blend two surfaces' values into one no surface has, including under MSAA, which depth of field refuses.
+func TestRenderImageAuxiliaryShadingsSkipDepthOfField(t *testing.T) {
+	for _, shading := range []scenemodel.Shading{scenemodel.ShadingDepth, scenemodel.ShadingNormal, scenemodel.ShadingObjectID} {
+		t.Run(shading.String(), func(t *testing.T) {
+			opts := scenemodel.RenderImageOptions{Shading: shading}
+			plain := renderImage(t, renderImageDoc(true), nil, opts)
+			blurred := renderImage(t, withDOF(renderImageDoc(true), "cam_main", &sceneformat.DOFDoc{FocusDistance: 30, FocusRange: 0.5, MaxBlur: 6}), nil, opts)
+			if !bytes.Equal(blurred.Pix, plain.Pix) {
+				d, x, y := maxChannelDiff(blurred, plain)
+				t.Fatalf("the camera's depth of field changes the %s pass by %d at (%d, %d)", shading, d, x, y)
+			}
+			if _, err := scenemodel.RenderImage(withDOF(renderImageDoc(false), "cam_main", focusOnBox()), nil, scenemodel.RenderImageOptions{Width: 48, Height: 32, MSAA: 4, Shading: shading}); err != nil {
+				t.Fatalf("RenderImage %s with a depth of field camera and MSAA 4: %v", shading, err)
+			}
+		})
+	}
+}
+
 func TestRenderImageDepthOfFieldRejectsMSAA(t *testing.T) {
 	for _, tc := range []struct {
 		name string
