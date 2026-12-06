@@ -139,6 +139,8 @@ struct PBRDrawUniform {
 	pbr_params: vec4<f32>,
 	emissive: vec4<f32>,
 	visibility: vec4<u32>,
+	uv_transform: vec4<f32>,
+	ext_params: vec4<f32>,
 }
 
 @group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
@@ -396,10 +398,12 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 func foliageDrawUniform(p *Part) render3d.PBRDrawUniform {
 	m := &p.Material
 	u := render3d.NewPBRDrawUniform(math3d.Mat4Identity(), render3d.PBRMaterial{
-		BaseColor: m.BaseColor.XYZ(),
-		Metallic:  m.Metallic,
-		Roughness: m.Roughness,
-		Emissive:  m.Emissive,
+		BaseColor:          m.BaseColor.XYZ(),
+		Metallic:           m.Metallic,
+		Roughness:          m.Roughness,
+		Emissive:           m.Emissive,
+		Clearcoat:          m.Clearcoat,
+		ClearcoatRoughness: m.ClearcoatRoughness,
 	})
 	u.BaseColor.W = min(max(m.BaseColor.W, 0), 1)
 	if m.AlphaMode == render3d.AlphaMask {

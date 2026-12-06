@@ -73,6 +73,8 @@ type Material struct {
 	BaseColor math3d.Vec4
 	// Metallic and Roughness are the metalness and perceptual roughness, from 0 to 1.
 	Metallic, Roughness float32
+	// Clearcoat and ClearcoatRoughness are the KHR_materials_clearcoat coating intensity and perceptual roughness, from 0 to 1; zero Clearcoat disables the coat.
+	Clearcoat, ClearcoatRoughness float32
 	// Transmission is the optical transmission factor from 0 (opaque) to 1 (fully transmissive), multiplied by TransmissionTexture's red channel when present. Renderer draws it on lit surfaces only; an Unlit surface ignores it.
 	Transmission float32
 	// IOR is the dielectric index of refraction; 0 uses render3d.DefaultMaterialIOR (1.5), as render3d does, which is also what a glTF KHR_materials_ior of 0 draws as.
@@ -1924,6 +1926,10 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				}
 			}
 		}
+		if gm.Clearcoat != nil {
+			m.Clearcoat = gm.Clearcoat.Factor
+			m.ClearcoatRoughness = gm.Clearcoat.RoughnessFactor
+		}
 		if gm.BaseColorTexture != nil {
 			tex, err := g.gltfTexture(gm.BaseColorTexture.TextureIndex)
 			if err != nil {
@@ -2085,19 +2091,21 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, transmission, IOR and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar (which Renderer does not draw yet), and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar (which Renderer does not draw yet), and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
-		BaseColor:    math3d.Vec4{X: srgbToLinear(r), Y: srgbToLinear(g), Z: srgbToLinear(bl), W: float32(a) * rm.EffectiveOpacity()},
-		Metallic:     rm.Metallic,
-		Roughness:    rm.EffectiveRoughness(),
-		Transmission: rm.Transmission,
-		IOR:          rm.IOR,
-		AlphaMode:    render3d.AlphaOpaque,
-		AlphaCutoff:  0.5,
-		DoubleSided:  rm.DoubleSided,
-		Unlit:        rm.Unlit || rm.Shading == "unlit",
+		BaseColor:          math3d.Vec4{X: srgbToLinear(r), Y: srgbToLinear(g), Z: srgbToLinear(bl), W: float32(a) * rm.EffectiveOpacity()},
+		Metallic:           rm.Metallic,
+		Roughness:          rm.EffectiveRoughness(),
+		Clearcoat:          rm.Clearcoat,
+		ClearcoatRoughness: rm.ClearcoatRoughness,
+		Transmission:       rm.Transmission,
+		IOR:                rm.IOR,
+		AlphaMode:          render3d.AlphaOpaque,
+		AlphaCutoff:        0.5,
+		DoubleSided:        rm.DoubleSided,
+		Unlit:              rm.Unlit || rm.Shading == "unlit",
 	}
 	switch rm.Alpha.Mode {
 	case "":

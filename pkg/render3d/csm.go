@@ -885,13 +885,15 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	let shadow_vis = sample_csm_shadow(in.world_pos, in.world_normal);
-	let lit = (shade_pbr_layered(
+	let lit = (shade_pbr_clearcoat_layered(
 		in.world_pos,
 		in.world_normal,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,
 		pbr_draw.pbr_params.y,
+		pbr_draw.ext_params.x,
+		pbr_draw.ext_params.y,
 		shadow_vis,
 		1.0,
 		1.0,

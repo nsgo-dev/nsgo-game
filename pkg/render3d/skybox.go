@@ -137,6 +137,26 @@ fn evaluate_ibl(normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, m
 	let specular = prefiltered * brdf;
 	return (diffuse + specular) * (ao * ibl.intensity);
 }
+
+fn evaluate_ibl_clearcoat(normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, ao: f32, clearcoat: f32, cc_roughness: f32) -> vec3<f32> {
+	let base_ibl = evaluate_ibl(normal, view_dir, base_color, metallic, roughness, ao);
+	let cc = clamp(clearcoat, 0.0, 1.0);
+	if (cc <= 0.0) {
+		return base_ibl;
+	}
+	let n = normalize(normal);
+	let v = normalize(view_dir);
+	let n_dot_v = max(dot(n, v), 1e-4);
+	let tv = clamp(1.0 - n_dot_v, 0.0, 1.0);
+	let tv2 = tv * tv;
+	let f_cc_view = 0.04 + (1.0 - 0.04) * (tv2 * tv2 * tv);
+	let cc_rough = clamp(cc_roughness, 0.045, 1.0);
+	let r = reflect(-v, n);
+	let cc_prefiltered = textureSampleLevel(ibl_prefilter, ibl_sampler, r, cc_rough * ibl.max_lod).rgb;
+	let cc_brdf = env_brdf_approx(vec3<f32>(0.04, 0.04, 0.04), cc_rough, n_dot_v);
+	let cc_spec = cc_prefiltered * cc_brdf * (cc * ao * ibl.intensity);
+	return base_ibl * (1.0 - cc * f_cc_view) + cc_spec;
+}
 `
 
 // IBLWGSL declares the IBL uniform block, prefiltered environment cubemap, and sampler at [IBLGroup] (@group(3)), together with evaluate_irradiance_sh, env_brdf_approx, fresnel_schlick_roughness, and evaluate_ibl. Prepend it to a PBR fragment shader whose pipeline binds [GPUIBLBuffer.BindGroup] at [IBLGroup]; [LitPBRIBLWGSL] does this for the repository's lit PBR shader.
@@ -1445,13 +1465,13 @@ func (b *GPUIBLBuffer) Close() error {
 // LitPBRIBLWGSL is [LitPBRWGSL] with image-based lighting: the same vertex stage, bind groups [CameraGroup], [LightGroup] and [PBRDrawGroup], and direct lighting, plus a [GPUIBLBuffer] at [IBLGroup]. The fragment stage adds [IBLWGSL]'s evaluate_ibl (diffuse spherical harmonic irradiance and prefiltered specular, with ambient occlusion 1) to the directly lit color before encoding to sRGB, so [ShadePoint] plus [EvaluateIBL] reproduces it on the CPU. Set the [LightRig]'s ambient light to zero when the environment provides the ambient term. Use [NewLitPBRIBLPipeline] to create a pipeline from it.
 //
 // IBL and fog both use bind group 3 ([IBLGroup] and [FogGroup]), the last of the four groups every backend guarantees, so this module has no fog.
-const LitPBRIBLWGSL = litPBRPreludeWGSL + "\n" + IBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_ibl(in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0);
+const LitPBRIBLWGSL = litPBRPreludeWGSL + "\n" + IBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_ibl_clearcoat(in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	return vec4<f32>(linear_to_srgb(ibl_lit), pbr_draw.base_color.a);
 }
 `
 
 // litPBRIBLLinearWGSL is [LitPBRIBLWGSL] writing the linear color without sRGB encoding, compiled by [NewLitPBRPipelineWithOptions] when [LitPBRPipelineOptions].LinearOutput and IBLLayout are set.
-const litPBRIBLLinearWGSL = litPBRPreludeWGSL + "\n" + IBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_ibl(in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0);
+const litPBRIBLLinearWGSL = litPBRPreludeWGSL + "\n" + IBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_ibl_clearcoat(in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	return vec4<f32>(ibl_lit, pbr_draw.base_color.a);
 }
 `

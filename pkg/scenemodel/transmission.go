@@ -408,6 +408,7 @@ struct TransPBRDrawUniform {
 	emissive: vec4<f32>,
 	visibility: vec4<u32>,
 	uv_transform: vec4<f32>,
+	ext_params: vec4<f32>,
 	trans_params: vec4<f32>,
 }
 

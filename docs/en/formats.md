@@ -1625,6 +1625,8 @@ blend: multiply
 roughness: 0.9
 ```
 
+Material resources also accept `clearcoat` and `clearcoatRoughness` (both finite in `[0, 1]`, defaulting to `0`, refused alongside `shader`) for a `KHR_materials_clearcoat` layer over the metallic-roughness base, shaded by `scenemodel.Renderer` on lit parts (ignored on lightmapped and transmissive parts).
+
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json
 type: curve

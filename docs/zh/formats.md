@@ -1625,6 +1625,8 @@ blend: multiply
 roughness: 0.9
 ```
 
+材质资源还支持 `clearcoat` 与 `clearcoatRoughness`（均为 `[0, 1]` 内的有限数，默认 `0`，不可与 `shader` 同时设置），用于在金属度-粗糙度基底之上描述 `KHR_materials_clearcoat` 清漆层，由 `scenemodel.Renderer` 在受光部件上着色（光照贴图和透射部件忽略清漆层）。
+
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json
 type: curve

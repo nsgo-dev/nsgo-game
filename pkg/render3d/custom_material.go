@@ -1696,6 +1696,8 @@ const customPBRDrawWGSL = `struct PBRDrawUniform {
 	pbr_params: vec4<f32>,
 	emissive: vec4<f32>,
 	visibility: vec4<u32>,
+	uv_transform: vec4<f32>,
+	ext_params: vec4<f32>,
 }
 
 @group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;

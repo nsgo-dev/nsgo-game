@@ -32,8 +32,8 @@ const (
 	LightUniformSize = 16 + 16 + MaxDirectionalLights*32 + MaxPointLights*32 + MaxSpotLights*48 + 16 + 64 + 32 + MaxSpotLights*64 + MaxSpotLights*16
 
 	// PBRDrawUniformSize is the byte size of the per-draw PBR uniform block that [PBRDrawUniform.Encode]
-	// writes: model (64) + normal_matrix (64) + base_color (16) + pbr_params (16) + emissive (16) + visibility (16) + uv_transform (16) = 208 bytes. [LitPBRWGSL] declares the first 192 bytes and does not read uv_transform.
-	PBRDrawUniformSize = 64 + 64 + 16 + 16 + 16 + 16 + 16
+	// writes: model (64) + normal_matrix (64) + base_color (16) + pbr_params (16) + emissive (16) + visibility (16) + uv_transform (16) + ext_params (16) = 224 bytes.
+	PBRDrawUniformSize = 64 + 64 + 16 + 16 + 16 + 16 + 16 + 16
 
 	minPerceptualRoughness = 0.045
 	dielectricF0           = 0.04
@@ -237,6 +237,46 @@ fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, met
 	return diff + spec;
 }
 
+fn pbr_brdf_clearcoat(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32) -> vec3<f32> {
+	let base = pbr_brdf(n, v, l, base_color, metallic, roughness);
+	let cc = clamp(clearcoat, 0.0, 1.0);
+	if (cc <= 0.0) {
+		return base;
+	}
+	let ndotl = dot(n, l);
+	let ndotv_raw = dot(n, v);
+	if (ndotl <= 0.0 || ndotv_raw <= 0.0) {
+		return base;
+	}
+	let ndotv = max(ndotv_raw, 1e-4);
+	let tv = clamp(1.0 - ndotv, 0.0, 1.0);
+	let tv2 = tv * tv;
+	let f_cc_view = 0.04 + (1.0 - 0.04) * (tv2 * tv2 * tv);
+	let atten = 1.0 - cc * f_cc_view;
+	let h_raw = v + l;
+	let h_len2 = dot(h_raw, h_raw);
+	if (h_len2 <= 1e-8) {
+		return base * atten;
+	}
+	let h = h_raw / sqrt(h_len2);
+	let ndoth = max(dot(n, h), 0.0);
+	let vdoth = max(dot(v, h), 0.0);
+	let pi = 3.14159265;
+	let cc_r = clamp(clearcoat_roughness, 0.045, 1.0);
+	let cc_a = cc_r * cc_r;
+	let cc_a2 = cc_a * cc_a;
+	let cc_denom = ndoth * ndoth * (cc_a2 - 1.0) + 1.0;
+	let cc_d = cc_a2 / (pi * cc_denom * cc_denom);
+	let cc_gv = ndotl * sqrt(ndotv * ndotv * (1.0 - cc_a2) + cc_a2);
+	let cc_gl = ndotv * sqrt(ndotl * ndotl * (1.0 - cc_a2) + cc_a2);
+	let cc_vis = 0.5 / max(cc_gv + cc_gl, 1e-6);
+	let th = clamp(1.0 - vdoth, 0.0, 1.0);
+	let th2 = th * th;
+	let cc_f = 0.04 + (1.0 - 0.04) * (th2 * th2 * th);
+	let cc_spec = cc * cc_f * cc_d * cc_vis;
+	return base * atten + vec3<f32>(cc_spec, cc_spec, cc_spec);
+}
+
 fn shade_pbr_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
 	let n = normalize(normal);
 	let v = normalize(view_dir);
@@ -323,10 +363,95 @@ fn shade_pbr_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32
 	return shade_pbr_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, vec4<f32>(spot0_vis, 1.0, 1.0, 1.0), draw_layer);
 }
 
+fn shade_pbr_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32) -> vec3<f32> {
+	let cc = clamp(clearcoat, 0.0, 1.0);
+	if (cc <= 0.0) {
+		return shade_pbr_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, draw_layer);
+	}
+	let n = normalize(normal);
+	let v = normalize(view_dir);
+	let ndotv = max(dot(n, v), 1e-4);
+	let tv = clamp(1.0 - ndotv, 0.0, 1.0);
+	let tv2 = tv * tv;
+	let f_cc_view = 0.04 + (1.0 - 0.04) * (tv2 * tv2 * tv);
+	var lo = lights.ambient.xyz * base_color * (1.0 - cc * f_cc_view) + lights.ambient.xyz * (cc * f_cc_view);
+	let dir_count = lights.counts.x;
+	for (var di: u32 = 0u; di < 4u; di = di + 1u) {
+		if (di >= dir_count) {
+			break;
+		}
+		if (!light_mask_matches(light_mask_u32(lights.dir_masks, di), draw_layer)) {
+			continue;
+		}
+		let dl = lights.directional[di];
+		let l = dl.to_light.xyz;
+		let ndotl = max(dot(n, l), 0.0);
+		var vis = 1.0;
+		if (di == 0u) {
+			vis = shadow_vis;
+		}
+		if (ndotl > 0.0) {
+			lo = lo + pbr_brdf_clearcoat(n, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * dl.color.xyz * (ndotl * vis);
+		}
+	}
+	let pt_count = lights.counts.y;
+	for (var pi_idx: u32 = 0u; pi_idx < 16u; pi_idx = pi_idx + 1u) {
+		if (pi_idx >= pt_count) {
+			break;
+		}
+		let pt_mask = light_mask_u32(lights.point_masks[pi_idx / 4u], pi_idx % 4u);
+		if (!light_mask_matches(pt_mask, draw_layer)) {
+			continue;
+		}
+		let pl = lights.point[pi_idx];
+		let to_light = pl.position_range.xyz - world_pos;
+		let dist_sq = dot(to_light, to_light);
+		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
+		if (atten > 0.0 && dist_sq > 1e-12) {
+			let l = to_light / sqrt(dist_sq);
+			let ndotl = max(dot(n, l), 0.0);
+			var pvis = 1.0;
+			if (pi_idx == 0u) {
+				pvis = point0_vis;
+			}
+			if (ndotl > 0.0) {
+				lo = lo + pbr_brdf_clearcoat(n, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * (pl.color.xyz * atten * ndotl * pvis);
+			}
+		}
+	}
+	let spot_count = lights.counts.z;
+	for (var si: u32 = 0u; si < 8u; si = si + 1u) {
+		if (si >= spot_count) {
+			break;
+		}
+		let spot_mask = light_mask_u32(lights.spot_masks[si / 4u], si % 4u);
+		if (!light_mask_matches(spot_mask, draw_layer)) {
+			continue;
+		}
+		let sl = lights.spot[si];
+		let to_light = sl.position_range.xyz - world_pos;
+		let dist_sq = dot(to_light, to_light);
+		if (dist_sq > 1e-12) {
+			let l = to_light / sqrt(dist_sq);
+			let atten = point_light_attenuation(dist_sq, sl.position_range.w) * spot_cone_attenuation(sl.direction_scale.xyz, l, sl.direction_scale.w, sl.color_offset.w);
+			let ndotl = max(dot(n, l), 0.0);
+			let svis = spot_vis_for_tile(spot_vis, spot_shadow_tile_for_slot(si));
+			if (atten > 0.0 && ndotl > 0.0) {
+				let cookie = sample_spot_cookie(world_pos, lights.spot_cookie_vp[si], lights.spot_cookie_uv[si]);
+				lo = lo + pbr_brdf_clearcoat(n, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * (sl.color_offset.xyz * cookie * (atten * ndotl * svis));
+			}
+		}
+	}
+	return lo;
+}
+
+fn shade_pbr_clearcoat_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, draw_layer: u32) -> vec3<f32> {
+	return shade_pbr_clearcoat_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, clearcoat, clearcoat_roughness, shadow_vis, point0_vis, vec4<f32>(spot0_vis, 1.0, 1.0, 1.0), draw_layer);
+}
+
 fn shade_pbr_visibility_spots(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>) -> vec3<f32> {
 	return shade_pbr_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, 1u);
 }
-
 fn shade_pbr_visibility(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32) -> vec3<f32> {
 	return shade_pbr_layered(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot0_vis, 1u);
 }
@@ -405,6 +530,8 @@ struct PBRDrawUniform {
 	pbr_params: vec4<f32>,
 	emissive: vec4<f32>,
 	visibility: vec4<u32>,
+	uv_transform: vec4<f32>,
+	ext_params: vec4<f32>,
 }
 
 @group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
@@ -444,6 +571,8 @@ struct PBRDrawUniform {
 	pbr_params: vec4<f32>,
 	emissive: vec4<f32>,
 	visibility: vec4<u32>,
+	uv_transform: vec4<f32>,
+	ext_params: vec4<f32>,
 }
 
 @group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
@@ -470,13 +599,15 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 		}
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	let lit = shade_pbr_layered(
+	let lit = shade_pbr_clearcoat_layered(
 		in.world_pos,
 		in.world_normal,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,
 		pbr_draw.pbr_params.y,
+		pbr_draw.ext_params.x,
+		pbr_draw.ext_params.y,
 		1.0,
 		1.0,
 		1.0,
@@ -499,13 +630,15 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 		}
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
-	let lit = shade_pbr_layered(
+	let lit = shade_pbr_clearcoat_layered(
 		in.world_pos,
 		in.world_normal,
 		view_dir,
 		(pbr_draw.base_color.rgb * in.color.rgb),
 		pbr_draw.pbr_params.x,
 		pbr_draw.pbr_params.y,
+		pbr_draw.ext_params.x,
+		pbr_draw.ext_params.y,
 		1.0,
 		1.0,
 		1.0,
@@ -1196,7 +1329,7 @@ func (m PBRMaterial) WithVertexColor(c math3d.Vec4) PBRMaterial {
 }
 
 // PBRDrawUniform holds the per-draw world transform, normal matrix, [PBRMaterial],
-// render layer bitmask, and screen-door visibility fade matching [LitPBRWGSL].
+// render layer bitmask, screen-door visibility fade, UV transform, and extension parameters matching [LitPBRWGSL].
 type PBRDrawUniform struct {
 	Model        math3d.Mat4
 	NormalMatrix math3d.Mat4
@@ -1219,6 +1352,14 @@ type PBRDrawUniform struct {
 	UVTransform UVTransform
 	// ObjectID is a caller-defined stable identifier available to fragment shaders for auxiliary object-ID passes.
 	ObjectID uint32
+	// Clearcoat is the KHR_materials_clearcoat coating intensity in [0, 1] (0 disables clearcoat), encoded in ext_params.x at byte offset 208.
+	Clearcoat float32
+	// ClearcoatRoughness is the perceptual roughness of the clearcoat layer in [0, 1], encoded in ext_params.y at byte offset 212.
+	ClearcoatRoughness float32
+	// Transmission is the KHR_materials_transmission optical transmission factor in [0, 1], encoded in ext_params.z at byte offset 216.
+	Transmission float32
+	// IOR is the dielectric index of refraction (>= 1.0; zero defaults to [DefaultMaterialIOR] = 1.5), encoded in ext_params.w at byte offset 220.
+	IOR float32
 }
 
 // NewPBRDrawUniform constructs a [PBRDrawUniform] from an object-to-world model matrix and a [PBRMaterial],
@@ -1238,13 +1379,17 @@ func NewPBRDrawUniform(model math3d.Mat4, mat PBRMaterial) PBRDrawUniform {
 		alpha = 1
 	}
 	return PBRDrawUniform{
-		Model:        model,
-		NormalMatrix: nm4,
-		BaseColor:    math3d.Vec4{X: mat.BaseColor.X, Y: mat.BaseColor.Y, Z: mat.BaseColor.Z, W: clamp01(alpha)},
-		PBRParams:    math3d.Vec4{X: clamp01(mat.Metallic), Y: clamp01(mat.Roughness)},
-		Emissive:     math3d.Vec4{X: mat.Emissive.X, Y: mat.Emissive.Y, Z: mat.Emissive.Z},
-		Layer:        scene3d.LayerDefault,
-		Fade:         1,
+		Model:              model,
+		NormalMatrix:       nm4,
+		BaseColor:          math3d.Vec4{X: mat.BaseColor.X, Y: mat.BaseColor.Y, Z: mat.BaseColor.Z, W: clamp01(alpha)},
+		PBRParams:          math3d.Vec4{X: clamp01(mat.Metallic), Y: clamp01(mat.Roughness)},
+		Emissive:           math3d.Vec4{X: mat.Emissive.X, Y: mat.Emissive.Y, Z: mat.Emissive.Z},
+		Layer:              scene3d.LayerDefault,
+		Fade:               1,
+		Clearcoat:          clamp01(mat.Clearcoat),
+		ClearcoatRoughness: clamp01(mat.ClearcoatRoughness),
+		Transmission:       clamp01(mat.Transmission),
+		IOR:                mat.IOR,
 	}
 }
 
@@ -1275,6 +1420,16 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	binary.LittleEndian.PutUint32(dst[188:], 0)
 	uvt := u.UVTransform.Normalized()
 	putVec4(dst[192:], math3d.Vec4{X: uvt.Scale[0], Y: uvt.Scale[1], Z: uvt.Offset[0], W: uvt.Offset[1]})
+	ior := u.IOR
+	if ior < 1 || math.IsNaN(float64(ior)) || math.IsInf(float64(ior), 0) {
+		ior = DefaultMaterialIOR
+	}
+	putVec4(dst[208:], math3d.Vec4{
+		X: clamp01(u.Clearcoat),
+		Y: clamp01(u.ClearcoatRoughness),
+		Z: clamp01(u.Transmission),
+		W: ior,
+	})
 	return dst
 }
 

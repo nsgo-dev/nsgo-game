@@ -253,6 +253,7 @@ struct PBRDrawUniform {
 	emissive: vec4<f32>,
 	visibility: vec4<u32>,
 	uv_transform: vec4<f32>,
+	ext_params: vec4<f32>,
 }
 
 @group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
@@ -318,12 +319,21 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (scene_env.extra.x > 0.5) {
 		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
 	}
-	// Occlusion (material occlusion map times SSAO) darkens ambient and image-based light, never direct light.
+	// Occlusion (material occlusion map times SSAO) darkens the ambient term shade_pbr_clustered_clearcoat_layered_spots adds and the image-based light, never direct light.
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	let ao = mat_ao * ssao;
-	var lit = shade_pbr_clustered_layered_spots_ao(in.world_pos, n, view_dir, base.rgb, metallic, roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao) + emissive;
+	var ambient_unoccluded = lights.ambient.xyz * base.rgb;
+	let cc = clamp(pbr_draw.ext_params.x, 0.0, 1.0);
+	if (cc > 0.0) {
+		let ndotv_cc = max(dot(n, view_dir), 1e-4);
+		let tv_cc = clamp(1.0 - ndotv_cc, 0.0, 1.0);
+		let tv_cc2 = tv_cc * tv_cc;
+		let f_cc = 0.04 + (1.0 - 0.04) * (tv_cc2 * tv_cc2 * tv_cc);
+		ambient_unoccluded = lights.ambient.xyz * base.rgb * (1.0 - cc * f_cc) + lights.ambient.xyz * (cc * f_cc);
+	}
+	var lit = shade_pbr_clustered_clearcoat_layered_spots(in.world_pos, n, view_dir, base.rgb, metallic, roughness, pbr_draw.ext_params.x, pbr_draw.ext_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + ambient_unoccluded * (ao - 1.0) + emissive;
 	if (probe_ibl.params.x > 0.0) {
-		lit = lit + evaluate_probe_ibl(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao);
+		lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	}
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 `
@@ -2809,10 +2819,14 @@ func sanitizeAlphaCutoff(c float32) float32 {
 func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRDrawUniform {
 	m := &p.Material
 	u := render3d.NewPBRDrawUniform(drawableWorldMatrix(d), render3d.PBRMaterial{
-		BaseColor: m.BaseColor.XYZ(),
-		Metallic:  m.Metallic,
-		Roughness: m.Roughness,
-		Emissive:  m.Emissive,
+		BaseColor:          m.BaseColor.XYZ(),
+		Metallic:           m.Metallic,
+		Roughness:          m.Roughness,
+		Emissive:           m.Emissive,
+		Clearcoat:          m.Clearcoat,
+		ClearcoatRoughness: m.ClearcoatRoughness,
+		Transmission:       m.Transmission,
+		IOR:                m.IOR,
 	})
 	u.BaseColor.W = min(max(m.BaseColor.W, 0), 1)
 	if c, ok := objectColor(d.Node); ok {

@@ -136,6 +136,26 @@ fn evaluate_probe_ibl(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f3
 	let specular = prefiltered * brdf;
 	return (diffuse + specular) * (ao * probe_ibl.params.x);
 }
+
+fn evaluate_probe_ibl_clearcoat(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, ao: f32, clearcoat: f32, cc_roughness: f32) -> vec3<f32> {
+	let base_ibl = evaluate_probe_ibl(world_pos, normal, view_dir, base_color, metallic, roughness, ao);
+	let cc = clamp(clearcoat, 0.0, 1.0);
+	if (cc <= 0.0) {
+		return base_ibl;
+	}
+	let n = normalize(normal);
+	let v = normalize(view_dir);
+	let n_dot_v = max(dot(n, v), 1e-4);
+	let tv = clamp(1.0 - n_dot_v, 0.0, 1.0);
+	let tv2 = tv * tv;
+	let f_cc_view = 0.04 + (1.0 - 0.04) * (tv2 * tv2 * tv);
+	let cc_rough = clamp(cc_roughness, 0.045, 1.0);
+	let r = reflect(-v, n);
+	let cc_prefiltered = sample_probe_specular(world_pos, r, cc_rough);
+	let cc_brdf = probe_env_brdf_approx(vec3<f32>(0.04, 0.04, 0.04), cc_rough, n_dot_v);
+	let cc_spec = cc_prefiltered * cc_brdf * (cc * ao * probe_ibl.params.x);
+	return base_ibl * (1.0 - cc * f_cc_view) + cc_spec;
+}
 `
 
 // ProbeIBLWGSL declares the reflection-probe and light-probe IBL uniform block, two local reflection cubemaps, sky cubemap, and trilinear sampler at [IBLGroup] (@group(3)), together with box_project_dir, evaluate_probe_irradiance_sh, sample_probe_specular, and evaluate_probe_ibl.
@@ -157,13 +177,13 @@ func ProbeIBLWGSLForGroup(group uint32) string {
 // LitPBRProbeIBLWGSL is [LitPBRWGSL] extended with local reflection probes and interpolated light-probe irradiance at [IBLGroup] (group 3). It keeps the exact vertex stage (including the inverse-transpose normal matrix), [LightRig] direct lighting, emissive term, and IEC 61966-2-1 sRGB output encode of [LitPBRWGSL] and [LitPBRIBLWGSL], adding evaluate_probe_ibl before linear_to_srgb so [ShadePoint] plus [EvaluateProbeIBL] reproduces it on the CPU.
 //
 // Set the [LightRig]'s ambient light to zero when probes or the sky supply the ambient term. Use [NewLitPBRProbeIBLPipeline] or [NewLitPBRProbeIBLPipelineWithOptions] to build a pipeline from it.
-const LitPBRProbeIBLWGSL = litPBRPreludeWGSL + "\n" + ProbeIBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_probe_ibl(in.world_pos, in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0);
+const LitPBRProbeIBLWGSL = litPBRPreludeWGSL + "\n" + ProbeIBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	return vec4<f32>(linear_to_srgb(ibl_lit), pbr_draw.base_color.a);
 }
 `
 
 // litPBRProbeIBLLinearWGSL is [LitPBRProbeIBLWGSL] writing unclamped linear radiance without sRGB encoding, for drawing into an [HDRTarget] resolved by [ToneMapPass].
-const litPBRProbeIBLLinearWGSL = litPBRPreludeWGSL + "\n" + ProbeIBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_probe_ibl(in.world_pos, in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0);
+const litPBRProbeIBLLinearWGSL = litPBRPreludeWGSL + "\n" + ProbeIBLWGSL + litPBRFragmentHeadWGSL + `	let ibl_lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, in.world_normal, view_dir, pbr_draw.base_color.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	return vec4<f32>(ibl_lit, pbr_draw.base_color.a);
 }
 `
