@@ -566,6 +566,7 @@ func (e *Editor) DrawViewport(d *core.Drawing, size core.Size) {
 	e.drawLightingOverlays2D(d, scene)
 	e.drawRoomsOverlay(d)
 	e.drawNavMesh2DOverlay(d, scene)
+	e.drawPlacementOverlay2D(d, scene)
 	e.drawSnapGridOverlay(d)
 	e.drawCameraFrameOverlay(d)
 	e.drawTileGridOverlay(d)

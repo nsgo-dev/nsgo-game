@@ -51,6 +51,7 @@ Running the command as `nsgo game` through NSGo's generic extension mechanism (a
 | `credits` | Writes the credits file `release` ships: every asset's author and license, from the import settings sidecar beside it, failing when an asset has none |
 | `pixelfx` | Renders a pixelfx effect, or the effect acted out, to a PNG sprite sheet and Aseprite JSON for `sprite.LoadAtlas` |
 | `navmesh` | Bakes a scene's glTF level geometry into a navigation mesh for each agent type `game.yaml` declares, written to the file the scene's `navMesh` names |
+| `placement` | Runs a `*.placement.yaml` pipeline against a scene and writes its spawned prefabs, meshes and tiles into a generated group |
 | `bake` | Bakes a scene's CSG subtree into a `.glb` model (`bake csg`) or bakes static scene lightmaps and light probes into a `*.lightmaps.yaml` sidecar (`bake lightmaps`) |
 | `merge` | Merges scene, project index, and keyed YAML files structurally for Git, or sets up and checks the `nsgo-scene`, `nsgo-index`, and `nsgo-yaml` Git merge drivers in a project |
 | `schema` | Writes the project's scene JSON Schema, including its registered components and plugins, or the built-in scene schema when the project has no editor command of its own |
@@ -754,6 +755,16 @@ go tool game navmesh -out build/level1.navmesh.yaml scenes/level1.scene.yaml
 ```
 
 Bakes the [navigation meshes](navbake3d.md) of a 3D scene: it resolves the scenes the scene instances and inherits, loads the glTF model (`.gltf` or `.glb`) each object's `mesh` names, from the project root, at the object's 3D transform, and bakes the triangles once for each agent type in the `navigation` section of the [project file](project.md), with that section's settings; without one, it bakes one agent type called `default` with the default settings. It writes the [navigation mesh file](formats.md#3d-navigation-meshes) to `-out`, or to the file the scene's `navMesh` names from the project root, and prints the file and each agent type's number of polygons. The project directory is `-in`, or the nearest directory at or above the working directory that holds `game.yaml`, `nsgo.yaml` or `go.mod`, and the scene must be inside it. The same scene and settings always write the same bytes, so the file belongs in version control beside the scene, and a bake that changes nothing shows no diff. A scene without a `navMesh` and no `-out` exits with 2, and one with no geometry to bake exits with 1.
+
+### placement
+
+```sh
+go tool game placement run placements/forest.placement.yaml scenes/valley.scene.yaml
+go tool game placement -out scenes/valley_placed.scene.yaml -layer world run placements/forest.placement.yaml scenes/valley.scene.yaml
+go tool game placement -dry-run run placements/forest.placement.yaml scenes/valley.scene.yaml
+```
+
+Runs a [procedural placement](procgen.md#procedural-placement) file (`*.placement.yaml`) against a 2D or 3D scene: it extracts the scene's tilemaps, `path2d` paths and terrain heightmaps (resolved relative to `-in`, or the nearest directory holding `game.yaml`, `nsgo.yaml` or `go.mod`), runs every sampler, filter and transform deterministically, and writes the spawned prefabs and meshes into a clearly marked generated group (`groups: [placement_generated]`, `properties: {generated: true}`) on the target layer (`-layer`, defaulting to the first world-space layer), painting any spawned tiles onto the layer's inline tilemap (`-tile-layer`). Rerunning replaces the previous generated group idempotently without touching hand-placed objects, and the same inputs produce byte-identical scene YAML on amd64 and arm64. Pass `-out` to write to a separate scene file, `-group` to override the generated group ID, `-width`/`-height` or `-cell-scale` to override 2D dimensions, or `-dry-run` to print counts without writing.
 
 ### bake
 

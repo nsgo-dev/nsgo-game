@@ -83,7 +83,7 @@ func TestHelpListsEveryCommand(t *testing.T) {
 }
 
 func TestEveryFormerCommandIsASubcommand(t *testing.T) {
-	want := []string{"pack", "dlc", "sprite", "audio", "manifest", "tex", "editor", "mcp", "release", "capture", "replay", "playtest", "bench", "loadtest", "size", "render", "new", "project", "migrate", "plugin", "dev", "check", "deps", "diff", "doctor", "assets", "datatable", "generate", "mv", "index", "library", "credits", "pixelfx", "navmesh", "partition", "bake", "merge", "schema", "net", "wire", "l10n", "roomstate", "admin", "mod", "remoteconfig", "steam", "version", "completion"}
+	want := []string{"pack", "dlc", "sprite", "audio", "manifest", "tex", "editor", "mcp", "release", "capture", "replay", "playtest", "bench", "loadtest", "size", "render", "new", "project", "migrate", "plugin", "dev", "check", "deps", "diff", "doctor", "assets", "datatable", "generate", "mv", "index", "library", "credits", "pixelfx", "navmesh", "partition", "placement", "bake", "merge", "schema", "net", "wire", "l10n", "roomstate", "admin", "mod", "remoteconfig", "steam", "version", "completion"}
 	if len(commands) != len(want) {
 		t.Fatalf("%d commands, want %d", len(commands), len(want))
 	}

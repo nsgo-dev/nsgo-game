@@ -2282,6 +2282,9 @@ func (e *Editor) DrawViewport3D(d *core.Drawing, size core.Size) {
 	// 4c. Projected 3D navigation mesh walkable polygons and edges.
 	e.drawNavMeshOverlay3D(d, w, h)
 
+	// 4d. Projected procedural placement preview points and aligned surface normals.
+	e.drawPlacementOverlay3D(d, w, h)
+
 	// 5. The edges of the geometry the GPU view draws, in wireframe shading.
 	if overlay && e.Shading3D == Shading3DWireframe {
 		e.drawWireframe3D(d, s3, w, h)

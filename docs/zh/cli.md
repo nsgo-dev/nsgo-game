@@ -51,6 +51,7 @@ go tool game help
 | `credits` | 写出 `release` 随发布附带的署名文件：每个资源的作者和许可证，取自它旁边的导入设置附属文件，有资源缺少署名时失败 |
 | `pixelfx` | 把 pixelfx 特效或其表演版本渲染为 PNG 精灵表和供 `sprite.LoadAtlas` 读取的 Aseprite JSON |
 | `navmesh` | 把场景的 glTF 关卡几何体为 `game.yaml` 声明的每种代理类型烘焙成导航网格，写入场景的 `navMesh` 指定的文件 |
+| `placement` | 对场景运行 `*.placement.yaml` 放置管线，把生成的预制体、网格与瓦片写入带标记的生成分组 |
 | `bake` | 把场景的 CSG 子树烘焙为 `.glb` 模型（`bake csg`），或将静态场景光照贴图与光照探针烘焙为 `*.lightmaps.yaml` 附属文件（`bake lightmaps`） |
 | `merge` | 为 Git 结构化合并场景、项目索引与键值 YAML 文件，或在项目中配置与检查 `nsgo-scene`、`nsgo-index` 与 `nsgo-yaml` Git 合并驱动 |
 | `schema` | 输出项目的场景 JSON Schema（含项目注册的组件与插件），项目没有自己的编辑器命令时输出内置场景 Schema |
@@ -754,6 +755,16 @@ go tool game navmesh -out build/level1.navmesh.yaml scenes/level1.scene.yaml
 ```
 
 烘焙一个 3D 场景的[导航网格](navbake3d.md)：它解析该场景实例化和继承的场景，从项目根目录加载每个对象的 `mesh` 指定的 glTF 模型（`.gltf` 或 `.glb`），放在对象的 3D 变换处，再按[项目文件](project.md)中 `navigation` 部分的设置，为其中的每种代理类型各烘焙一次；没有该部分时，用默认设置烘焙一种名为 `default` 的代理类型。它把[导航网格文件](formats.md#3d-导航网格)写到 `-out`，或写到场景的 `navMesh` 从项目根目录指定的文件，并输出该文件以及每种代理类型的多边形数。项目目录为 `-in`，或工作目录及其上级目录中最近一个含有 `game.yaml`、`nsgo.yaml` 或 `go.mod` 的目录，场景必须位于其中。同样的场景和设置总是写出同样的字节，因此该文件应与场景一起纳入版本控制，未改变任何东西的烘焙不会产生差异。场景没有 `navMesh` 且未给出 `-out` 时退出码为 2，没有可烘焙的几何体时退出码为 1。
+
+### placement
+
+```sh
+go tool game placement run placements/forest.placement.yaml scenes/valley.scene.yaml
+go tool game placement -out scenes/valley_placed.scene.yaml -layer world run placements/forest.placement.yaml scenes/valley.scene.yaml
+go tool game placement -dry-run run placements/forest.placement.yaml scenes/valley.scene.yaml
+```
+
+对 2D 或 3D 场景运行[程序化放置](procgen.md#程序化放置)文件（`*.placement.yaml`）：它自动提取场景中的瓦片地图、`path2d` 路径和地形高度图（相对 `-in` 或最近包含 `game.yaml`、`nsgo.yaml` 或 `go.mod` 的项目目录解析），确定性地执行所有采样器、过滤器和变换，将生成的预制体和网格写入目标图层（`-layer`，默认为第一个世界空间图层）上带明确标记的生成分组（`groups: [placement_generated]`、`properties: {generated: true}`），并将生成的瓦片绘制到该图层的内联瓦片地图（`-tile-layer`）。重复运行会幂等替换上一次的生成分组而不改动任何手摆对象，相同输入在 amd64 和 arm64 上输出逐字节一致的场景 YAML。可通过 `-out` 写到单独的场景文件，通过 `-group` 指定生成分组 ID，通过 `-width`/`-height` 或 `-cell-scale` 覆盖 2D 尺寸与缩放，或用 `-dry-run` 仅输出统计数量而不改写场景文件。
 
 ### bake
 

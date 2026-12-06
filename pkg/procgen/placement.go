@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/tilemap"
 	"go.yaml.in/yaml/v3"
 )
@@ -27,11 +28,15 @@ const (
 	SamplerShape = "shape"
 	// SamplerTiles places a point on every cell of the input tilemap's layer that holds a tile, or one of the step's tiles when it lists them, optionally keeping count of them.
 	SamplerTiles = "tiles"
+	// SamplerSurface scatters points across the input terrain heightmap's XZ footprint using density, spacing or minDistance, recording each point's terrain height and surface normal.
+	SamplerSurface = "surface"
+	// SamplerPath samples points at regular arc-length intervals along a named BezierPath from PlacementInput.Paths, shifted laterally by offset along the path normal.
+	SamplerPath = "path"
 )
 
 // Filter names: a step with one of these as its filter reads the point set of an earlier step named by input and keeps some of its points.
 const (
-	// FilterDensity keeps each point with probability density, scaled by seeded noise when noiseFrequency is set.
+	// FilterDensity keeps each point with probability density, scaled by a density map when densityMap is set and by seeded noise when noiseFrequency is set.
 	FilterDensity = "density"
 	// FilterDistanceTo keeps the points whose nearest point in the set named by to lies between minDistance and maxDistance.
 	FilterDistanceTo = "distanceTo"
@@ -39,6 +44,10 @@ const (
 	FilterSubtract = "subtract"
 	// FilterAttribute keeps the points whose cell in the input tilemap's layer holds a tile whose custom data attribute equals one of the step's values.
 	FilterAttribute = "attribute"
+	// FilterSlope keeps the points whose terrain surface slope in degrees lies between minSlope and maxSlope.
+	FilterSlope = "slope"
+	// FilterHeight keeps the points whose terrain elevation lies between minHeight and maxHeight.
+	FilterHeight = "height"
 )
 
 // Placement is a procedural placement file, usually named *.placement.yaml: an ordered list of steps that each write a named point set, either by sampling an area or shapes or by filtering an earlier step's set, and optionally transform its points and name the prefabs to spawn at them, for example:
@@ -71,19 +80,23 @@ type Placement struct {
 type PlacementStep struct {
 	// ID names the step and the point set it writes; it must be non-empty and unique. It prefixes the IDs of the step's points and names the step's random stream.
 	ID string `yaml:"id"`
-	// Sampler selects how the step samples points: SamplerGrid, SamplerPoisson, SamplerShape or SamplerTiles.
+	// Sampler selects how the step samples points: SamplerGrid, SamplerPoisson, SamplerShape, SamplerTiles, SamplerSurface or SamplerPath.
 	Sampler string `yaml:"sampler,omitempty"`
-	// Filter selects how the step filters the set named by Input: FilterDensity, FilterDistanceTo, FilterSubtract or FilterAttribute.
+	// Filter selects how the step filters the set named by Input: FilterDensity, FilterDistanceTo, FilterSubtract, FilterAttribute, FilterSlope or FilterHeight.
 	Filter string `yaml:"filter,omitempty"`
 	// Input names the earlier step whose set a filter reads; filters only, required.
 	Input string `yaml:"input,omitempty"`
 	// To names the earlier step whose set FilterDistanceTo measures distances to; required there.
 	To string `yaml:"to,omitempty"`
-	// Spacing is the distance in cells between neighboring lattice points of a grid step, at least 1; 0 means 1. Grid only.
-	Spacing int `yaml:"spacing,omitempty"`
-	// Count is how many points to keep or place. A grid or tiles step keeps Count of its points chosen at random (0 keeps all, and a Count above the number of points keeps all); a shape step places Count points and requires it.
+	// Path names the BezierPath in PlacementInput.Paths that SamplerPath samples; required there.
+	Path string `yaml:"path,omitempty"`
+	// Spacing is the distance between samples: an integer of at least 1 for SamplerGrid (0 means 1), a positive arc-length interval along the curve for SamplerPath (required), or a positive world-space average spacing for SamplerSurface (equivalent to density = 1 / spacing^2).
+	Spacing float64 `yaml:"spacing,omitempty"`
+	// Offset shifts each SamplerPath point laterally along the path's right-hand normal (negative shifts left). Path only.
+	Offset float64 `yaml:"offset,omitempty"`
+	// Count is how many points to keep or place. A grid, tiles, surface or path step keeps Count of its points chosen at random (0 keeps all, and a Count above the number of points keeps all); a shape step places Count points and requires it.
 	Count int `yaml:"count,omitempty"`
-	// MinDistance is a distance in cells: the minimum spacing between a poisson step's points (required, positive), an optional minimum spacing between a shape step's points, or the distance below which FilterDistanceTo drops a point.
+	// MinDistance is a distance in cells or world units: the minimum spacing between a poisson step's points (required, positive), Poisson disk spacing on a surface step, an optional minimum spacing between a shape step's points, or the distance below which FilterDistanceTo drops a point.
 	MinDistance float64 `yaml:"minDistance,omitempty"`
 	// MaxDistance is the distance above which FilterDistanceTo drops a point; 0 means no limit. FilterDistanceTo needs MinDistance or MaxDistance.
 	MaxDistance float64 `yaml:"maxDistance,omitempty"`
@@ -97,19 +110,35 @@ type PlacementStep struct {
 	Attribute string `yaml:"attribute,omitempty"`
 	// Values lists the strings, numbers or booleans FilterAttribute accepts: a point is kept when its cell's attribute equals one of them, numbers comparing by value whether written as integers or not. Required there.
 	Values []any `yaml:"values,omitempty,flow"`
-	// Density is the probability in (0, 1] that FilterDensity keeps a point; required there.
+	// Density is the probability in (0, 1] that FilterDensity keeps a point (required there), or the candidate instances per square unit for SamplerSurface (positive).
 	Density float64 `yaml:"density,omitempty"`
+	// DensityMap names a grayscale density map in PlacementInput.DensityMaps (or on PlacementInput.Heightmap.FoliageDensity) that scales FilterDensity's keep probability at each point. Density only.
+	DensityMap string `yaml:"densityMap,omitempty"`
 	// NoiseFrequency, when positive, scales FilterDensity's probability at each point by seeded simplex noise sampled at the point times NoiseFrequency and mapped to [0, 1], so points thin out in patches instead of evenly.
 	NoiseFrequency float64 `yaml:"noiseFrequency,omitempty"`
+	// MinSlope is the minimum terrain surface slope in degrees [0, 90] kept by FilterSlope.
+	MinSlope *float64 `yaml:"minSlope,omitempty"`
+	// MaxSlope is the maximum terrain surface slope in degrees [0, 90] kept by FilterSlope.
+	MaxSlope *float64 `yaml:"maxSlope,omitempty"`
+	// MinHeight is the minimum terrain elevation kept by FilterHeight.
+	MinHeight *float64 `yaml:"minHeight,omitempty"`
+	// MaxHeight is the maximum terrain elevation kept by FilterHeight.
+	MaxHeight *float64 `yaml:"maxHeight,omitempty"`
 	// Rotation is a [min, max] range in degrees; each point of the step gets a rotation drawn uniformly from it. Any step.
 	Rotation []float64 `yaml:"rotation,omitempty,flow"`
 	// Scale is a [min, max] range of positive factors; each point of the step gets a scale drawn uniformly from it. Any step.
 	Scale []float64 `yaml:"scale,omitempty,flow"`
-	// Jitter moves each point of the step by a random offset inside a circle of this radius in cells. Any step.
+	// Jitter moves each point of the step by a random offset inside a circle of this radius in cells or world units. Any step.
 	Jitter float64 `yaml:"jitter,omitempty"`
-	// Prefab names the one prefab to spawn at each of the step's points. A step with Prefab or Spawn adds its points to Points' result; a step with neither only feeds later steps.
+	// AlignToNormal blends each point's up vector from upright (+Y) at 0 to the terrain surface normal at 1 when a heightmap is supplied. Must be in [0, 1]. Any step.
+	AlignToNormal float64 `yaml:"alignToNormal,omitempty"`
+	// Prefab names the one prefab to spawn at each of the step's points. A step with Prefab, Mesh, Tile or Spawn adds its points to Points' result; a step with none only feeds later steps.
 	Prefab string `yaml:"prefab,omitempty"`
-	// Spawn is a weighted list of prefabs; each point spawns one of them, chosen at random by weight. It replaces Prefab when a step spawns more than one kind.
+	// Mesh names the one 3D mesh or model path (such as "models/pine.glb" or "box") to spawn at each of the step's points.
+	Mesh string `yaml:"mesh,omitempty"`
+	// Tile is the global tile ID (GID, without flip flags) to spawn at each of the step's points.
+	Tile uint32 `yaml:"tile,omitempty"`
+	// Spawn is a weighted list of prefabs, meshes or tiles; each point spawns one of them, chosen at random by weight. It replaces Prefab, Mesh or Tile when a step spawns more than one kind.
 	Spawn []PlacementSpawn `yaml:"spawn,omitempty"`
 }
 
@@ -128,28 +157,40 @@ type PlacementCircle struct {
 	Radius float64 `yaml:"radius"`
 }
 
-// PlacementSpawn is one entry of a step's weighted spawn list.
+// PlacementSpawn is one entry of a step's weighted spawn list; exactly one of Prefab, Mesh or Tile is set.
 type PlacementSpawn struct {
-	// Prefab names the prefab; it must be non-empty.
-	Prefab string `yaml:"prefab"`
+	// Prefab names the prefab to spawn.
+	Prefab string `yaml:"prefab,omitempty"`
+	// Mesh names the 3D mesh or model asset path to spawn.
+	Mesh string `yaml:"mesh,omitempty"`
+	// Tile is the global tile ID (GID, without flip flags) to spawn.
+	Tile uint32 `yaml:"tile,omitempty"`
 	// Weight is the entry's relative chance, a positive number; 0 or absent means 1.
 	Weight float64 `yaml:"weight,omitempty"`
 }
 
 // PlacementPoint is one point a Placement step produced.
 type PlacementPoint struct {
-	// X and Y are the point's position in cells.
+	// X and Y are the point's horizontal position in cells (2D) or world XZ units (on a heightmap, where Y is world Z).
 	X, Y float32
+	// Height is the terrain surface elevation (world Y) sampled from PlacementInput.Heightmap; 0 when no heightmap is supplied.
+	Height float32
 	// Rotation is the point's rotation in degrees; 0 unless a step set Rotation.
 	Rotation float32
 	// Scale is the point's uniform scale; 1 unless a step set Scale.
 	Scale float32
-	// ID identifies the point: the step's ID, a dash and the point's index within the step, such as "trees-3".
+	// Normal is the point's aligned up vector when PlacementInput.Heightmap is supplied (upright (0, 1, 0) unless AlignToNormal > 0), or the zero vector when no heightmap is supplied.
+	Normal math3d.Vec3
+	// ID identifies the point: the step's ID, a dash and the point's index within the step, such as "trees-3" (or "trees@1,2-3" for per-cell runs).
 	ID string
 	// Step is the ID of the step that produced the point.
 	Step string
-	// Prefab is the prefab to spawn at the point.
+	// Prefab is the prefab to spawn at the point, when the step spawns prefabs.
 	Prefab string
+	// Mesh is the 3D mesh or model path to spawn at the point, when the step spawns meshes.
+	Mesh string
+	// Tile is the global tile ID to spawn at the point, when the step spawns tiles.
+	Tile uint32
 }
 
 // ParsePlacement decodes and validates a YAML placement file. Unknown fields and trailing YAML documents are rejected.
@@ -202,7 +243,7 @@ func EncodePlacement(p *Placement) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Validate checks p against the version 1 schema: the version, at least one step and one that spawns, unique non-empty step IDs, exactly one known sampler or filter per step with the fields it reads and no others, inputs that name earlier steps, finite numbers in range, well-formed shapes, tile layers named where read, global tile IDs, attribute values that are strings, finite numbers or booleans, and either a prefab or a weighted spawn list of named prefabs. It does not check a tilemap, which Points receives.
+// Validate checks p against the version 1 schema: the version, at least one step and one that spawns, unique non-empty step IDs, exactly one known sampler or filter per step with the fields it reads and no others, inputs that name earlier steps, finite numbers in range, well-formed shapes, tile layers named where read, global tile IDs, attribute values that are strings, finite numbers or booleans, slope/height bounds, alignToNormal in [0, 1], and at most one of prefab, mesh, tile or a weighted spawn list. It does not check external inputs (tilemap, heightmap, density maps or paths), which Points receives.
 func (p *Placement) Validate() error {
 	if p.Version != PlacementVersion {
 		return loaderr.Errorf("version", fmt.Sprintf("set version to %d", PlacementVersion), "procgen: unsupported placement version %d (want %d)", p.Version, PlacementVersion)
@@ -228,12 +269,14 @@ func (p *Placement) Validate() error {
 		spawns = spawns || s.spawns()
 	}
 	if !spawns {
-		return loaderr.Errorf("steps", "give at least one step a prefab or a spawn list", "procgen: no placement step spawns anything")
+		return loaderr.Errorf("steps", "give at least one step a prefab, mesh, tile or a spawn list", "procgen: no placement step spawns anything")
 	}
 	return nil
 }
 
-func (s *PlacementStep) spawns() bool { return s.Prefab != "" || len(s.Spawn) > 0 }
+func (s *PlacementStep) spawns() bool {
+	return s.Prefab != "" || s.Mesh != "" || s.Tile != 0 || len(s.Spawn) > 0
+}
 
 // stepField is one optional field of a step, with whether it is set, for refusing fields the step's sampler or filter does not read.
 type stepField struct {
@@ -245,17 +288,24 @@ func (s *PlacementStep) kindFields() []stepField {
 	return []stepField{
 		{"input", s.Input != ""},
 		{"to", s.To != ""},
+		{"path", s.Path != ""},
 		{"spacing", s.Spacing != 0},
+		{"offset", s.Offset != 0},
 		{"count", s.Count != 0},
 		{"minDistance", s.MinDistance != 0},
 		{"maxDistance", s.MaxDistance != 0},
 		{"shapes", len(s.Shapes) > 0},
 		{"density", s.Density != 0},
+		{"densityMap", s.DensityMap != ""},
 		{"noiseFrequency", s.NoiseFrequency != 0},
 		{"layer", s.Layer != ""},
 		{"tiles", len(s.Tiles) > 0},
 		{"attribute", s.Attribute != ""},
 		{"values", len(s.Values) > 0},
+		{"minSlope", s.MinSlope != nil},
+		{"maxSlope", s.MaxSlope != nil},
+		{"minHeight", s.MinHeight != nil},
+		{"maxHeight", s.MaxHeight != nil},
 	}
 }
 
@@ -265,10 +315,14 @@ var kindReads = map[string][]string{
 	SamplerPoisson:   {"minDistance"},
 	SamplerShape:     {"shapes", "count", "minDistance"},
 	SamplerTiles:     {"layer", "tiles", "count"},
-	FilterDensity:    {"input", "density", "noiseFrequency"},
+	SamplerSurface:   {"density", "spacing", "minDistance", "count"},
+	SamplerPath:      {"path", "spacing", "offset", "count"},
+	FilterDensity:    {"input", "density", "densityMap", "noiseFrequency"},
 	FilterDistanceTo: {"input", "to", "minDistance", "maxDistance"},
 	FilterSubtract:   {"input", "shapes"},
 	FilterAttribute:  {"input", "layer", "attribute", "values"},
+	FilterSlope:      {"input", "minSlope", "maxSlope"},
+	FilterHeight:     {"input", "minHeight", "maxHeight"},
 }
 
 func (s *PlacementStep) validate(sPath string, earlier map[string]bool) error {
@@ -282,13 +336,13 @@ func (s *PlacementStep) validate(sPath string, earlier map[string]bool) error {
 		return errf(at("filter"), "keep either sampler or filter, not both", "has both a sampler and a filter")
 	case s.Sampler != "":
 		kind = s.Sampler
-		if kind != SamplerGrid && kind != SamplerPoisson && kind != SamplerShape && kind != SamplerTiles {
-			return errf(at("sampler"), fmt.Sprintf("set sampler to %s, %s, %s or %s", SamplerGrid, SamplerPoisson, SamplerShape, SamplerTiles), "has unknown sampler %q", kind)
+		if kind != SamplerGrid && kind != SamplerPoisson && kind != SamplerShape && kind != SamplerTiles && kind != SamplerSurface && kind != SamplerPath {
+			return errf(at("sampler"), fmt.Sprintf("set sampler to %s, %s, %s, %s, %s or %s", SamplerGrid, SamplerPoisson, SamplerShape, SamplerTiles, SamplerSurface, SamplerPath), "has unknown sampler %q", kind)
 		}
 	case s.Filter != "":
 		kind = s.Filter
-		if kind != FilterDensity && kind != FilterDistanceTo && kind != FilterSubtract && kind != FilterAttribute {
-			return errf(at("filter"), fmt.Sprintf("set filter to %s, %s, %s or %s", FilterDensity, FilterDistanceTo, FilterSubtract, FilterAttribute), "has unknown filter %q", kind)
+		if kind != FilterDensity && kind != FilterDistanceTo && kind != FilterSubtract && kind != FilterAttribute && kind != FilterSlope && kind != FilterHeight {
+			return errf(at("filter"), fmt.Sprintf("set filter to %s, %s, %s, %s, %s or %s", FilterDensity, FilterDistanceTo, FilterSubtract, FilterAttribute, FilterSlope, FilterHeight), "has unknown filter %q", kind)
 		}
 	default:
 		return errf(at("sampler"), "give the step a sampler, or a filter with an input", "has neither a sampler nor a filter")
@@ -302,10 +356,16 @@ func (s *PlacementStep) validate(sPath string, earlier map[string]bool) error {
 	for _, f := range []struct {
 		name string
 		v    float64
-	}{{"minDistance", s.MinDistance}, {"maxDistance", s.MaxDistance}, {"density", s.Density}, {"noiseFrequency", s.NoiseFrequency}, {"jitter", s.Jitter}} {
+	}{{"spacing", s.Spacing}, {"minDistance", s.MinDistance}, {"maxDistance", s.MaxDistance}, {"density", s.Density}, {"noiseFrequency", s.NoiseFrequency}, {"jitter", s.Jitter}, {"alignToNormal", s.AlignToNormal}} {
 		if math.IsNaN(f.v) || math.IsInf(f.v, 0) || f.v < 0 {
 			return errf(at(f.name), fmt.Sprintf("set %s to a finite number of 0 or more", f.name), "%s %v is negative or not finite", f.name, f.v)
 		}
+	}
+	if math.IsNaN(s.Offset) || math.IsInf(s.Offset, 0) {
+		return errf(at("offset"), "set offset to a finite number", "offset %v is not finite", s.Offset)
+	}
+	if s.AlignToNormal > 1 {
+		return errf(at("alignToNormal"), "set alignToNormal to a number between 0 and 1", "alignToNormal %v is above 1", s.AlignToNormal)
 	}
 	if s.Filter != "" {
 		if s.Input == "" {
@@ -315,13 +375,14 @@ func (s *PlacementStep) validate(sPath string, earlier map[string]bool) error {
 			return errf(at("input"), "name a step that comes before this one", "input %q is not an earlier step", s.Input)
 		}
 	}
-	if s.Spacing < 0 {
-		return errf(at("spacing"), "set spacing to 1 or more, or leave it out", "spacing %d is negative", s.Spacing)
-	}
 	if s.Count < 0 {
 		return errf(at("count"), "set count to 1 or more, or leave it out to keep every point", "count %d is negative", s.Count)
 	}
 	switch kind {
+	case SamplerGrid:
+		if s.Spacing != 0 && (s.Spacing < 1 || math.Trunc(s.Spacing) != s.Spacing) {
+			return errf(at("spacing"), "set spacing to a whole number of 1 or more, or leave it out", "grid spacing %v is not a whole number of 1 or more", s.Spacing)
+		}
 	case SamplerPoisson:
 		if s.MinDistance == 0 {
 			return errf(at("minDistance"), "set minDistance to the spacing between points, above 0", "poisson sampler needs a minDistance above 0")
@@ -329,6 +390,30 @@ func (s *PlacementStep) validate(sPath string, earlier map[string]bool) error {
 	case SamplerShape:
 		if s.Count == 0 {
 			return errf(at("count"), "set count to the number of points to place inside the shapes", "shape sampler needs a count")
+		}
+	case SamplerSurface:
+		modes := 0
+		if s.Density > 0 {
+			modes++
+		}
+		if s.Spacing > 0 {
+			modes++
+		}
+		if s.MinDistance > 0 {
+			modes++
+		}
+		if modes == 0 {
+			return errf(at("density"), "set density, spacing or minDistance above 0", "surface sampler needs density, spacing or minDistance")
+		}
+		if modes > 1 {
+			return errf(at("density"), "set only one of density, spacing or minDistance on a surface step", "surface sampler sets more than one of density, spacing and minDistance")
+		}
+	case SamplerPath:
+		if s.Path == "" {
+			return errf(at("path"), "name the path from the scene or PlacementInput.Paths", "path sampler has no path")
+		}
+		if s.Spacing == 0 {
+			return errf(at("spacing"), "set spacing to the positive distance between samples along the path", "path sampler needs spacing above 0")
 		}
 	case FilterDensity:
 		if s.Density == 0 || s.Density > 1 {
@@ -359,6 +444,38 @@ func (s *PlacementStep) validate(sPath string, earlier map[string]bool) error {
 				return errf(at("values", j), "use a string, a finite number or true or false; quote text that YAML reads as something else", "value %d %v is not a string, finite number or boolean", j, v)
 			}
 		}
+	case FilterSlope:
+		if s.MinSlope == nil && s.MaxSlope == nil {
+			return errf(at("maxSlope"), "set minSlope, maxSlope or both in degrees [0, 90]", "slope filter needs minSlope or maxSlope")
+		}
+		if s.MinSlope != nil {
+			v := *s.MinSlope
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 90 {
+				return errf(at("minSlope"), "set minSlope to a finite angle in degrees between 0 and 90", "minSlope %v is not in [0, 90]", v)
+			}
+		}
+		if s.MaxSlope != nil {
+			v := *s.MaxSlope
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 90 {
+				return errf(at("maxSlope"), "set maxSlope to a finite angle in degrees between 0 and 90", "maxSlope %v is not in [0, 90]", v)
+			}
+		}
+		if s.MinSlope != nil && s.MaxSlope != nil && *s.MaxSlope < *s.MinSlope {
+			return errf(at("maxSlope"), "set maxSlope to at least minSlope", "maxSlope %v is below minSlope %v", *s.MaxSlope, *s.MinSlope)
+		}
+	case FilterHeight:
+		if s.MinHeight == nil && s.MaxHeight == nil {
+			return errf(at("maxHeight"), "set minHeight, maxHeight or both", "height filter needs minHeight or maxHeight")
+		}
+		if s.MinHeight != nil && (math.IsNaN(*s.MinHeight) || math.IsInf(*s.MinHeight, 0)) {
+			return errf(at("minHeight"), "set minHeight to a finite number", "minHeight %v is not finite", *s.MinHeight)
+		}
+		if s.MaxHeight != nil && (math.IsNaN(*s.MaxHeight) || math.IsInf(*s.MaxHeight, 0)) {
+			return errf(at("maxHeight"), "set maxHeight to a finite number", "maxHeight %v is not finite", *s.MaxHeight)
+		}
+		if s.MinHeight != nil && s.MaxHeight != nil && *s.MaxHeight < *s.MinHeight {
+			return errf(at("maxHeight"), "set maxHeight to at least minHeight", "maxHeight %v is below minHeight %v", *s.MaxHeight, *s.MinHeight)
+		}
 	}
 	if (kind == SamplerTiles || kind == FilterAttribute) && s.Layer == "" {
 		return errf(at("layer"), "name the tilemap tile layer to read", "%s needs a layer", kind)
@@ -382,13 +499,45 @@ func (s *PlacementStep) validate(sPath string, earlier map[string]bool) error {
 	if err := validRange(s.Scale, true); err != "" {
 		return errf(at("scale"), "write scale as [min, max] with 0 < min <= max", "scale %s", err)
 	}
-	if s.Prefab != "" && len(s.Spawn) > 0 {
-		return errf(at("spawn"), "keep either prefab or spawn, not both", "has both a prefab and a spawn list")
+	spawnKinds := 0
+	if s.Prefab != "" {
+		spawnKinds++
+	}
+	if s.Mesh != "" {
+		spawnKinds++
+	}
+	if s.Tile != 0 {
+		if s.Tile > tilemap.TileIDMask {
+			return errf(at("tile"), fmt.Sprintf("set tile to a global tile ID from 1 to %d, without flip flags", tilemap.TileIDMask), "tile %d is not a global tile ID", s.Tile)
+		}
+		spawnKinds++
+	}
+	if len(s.Spawn) > 0 {
+		spawnKinds++
+	}
+	if spawnKinds > 1 {
+		return errf(at("spawn"), "keep only one of prefab, mesh, tile or spawn on a step", "sets more than one of prefab, mesh, tile and spawn")
 	}
 	var total float64
 	for j, e := range s.Spawn {
-		if e.Prefab == "" {
-			return errf(at("spawn", j, "prefab"), "name the prefab to spawn", "spawn entry %d has no prefab", j)
+		entryKinds := 0
+		if e.Prefab != "" {
+			entryKinds++
+		}
+		if e.Mesh != "" {
+			entryKinds++
+		}
+		if e.Tile != 0 {
+			if e.Tile > tilemap.TileIDMask {
+				return errf(at("spawn", j, "tile"), fmt.Sprintf("set tile to a global tile ID from 1 to %d, without flip flags", tilemap.TileIDMask), "spawn entry %d tile %d is not a global tile ID", j, e.Tile)
+			}
+			entryKinds++
+		}
+		if entryKinds == 0 {
+			return errf(at("spawn", j, "prefab"), "name the prefab, mesh or tile to spawn", "spawn entry %d has no prefab, mesh or tile", j)
+		}
+		if entryKinds > 1 {
+			return errf(at("spawn", j), "keep only one of prefab, mesh or tile in one spawn entry", "spawn entry %d sets more than one of prefab, mesh and tile", j)
 		}
 		if math.IsNaN(e.Weight) || math.IsInf(e.Weight, 0) || e.Weight < 0 {
 			return errf(at("spawn", j, "weight"), "set weight to a positive number, or leave it out for 1", "spawn entry %d weight %v is negative or not finite", j, e.Weight)

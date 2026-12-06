@@ -980,6 +980,8 @@ type Editor struct {
 	navMesh3D navMesh3DState
 	// nav2D holds the 2D navigation test-path preview and cached portal segments for the built 2D NavMesh overlay.
 	nav2D nav2DState
+	// placement holds the active *.placement.yaml preview state, cached preview points, and live rerun watcher state.
+	placement placementPreviewState
 	// vp3d holds cached 3D render3d.Queue/OcclusionBuffer state, active LOD indices and RenderStats for the 3D viewport.
 	vp3d viewport3DState
 	// remote holds the live remote scene tree, inspector, MCP client session, loop controls, tunables, and console state.
@@ -1368,6 +1370,7 @@ func (e *Editor) afterMutate() {
 	e.dropStaleFocusedPluginPanel()
 	e.syncAudioMixer()
 	e.syncExportPanel()
+	e.maybeRerunPlacementPreview()
 	e.syncHUDAfterMutate()
 	e.syncTileReviewAfterMutate()
 	e.syncAgentTurnAfterMutate()

@@ -603,6 +603,26 @@ go tool game partition [flags] <scene.yaml>
 | `-in string` |  | project directory from which the scene's paths start (defaults to the nearest directory at or above the working directory holding game.yaml, nsgo.yaml or go.mod) |
 | `-out directory` |  | output directory for generated partition manifest and cell fragments (defaults to .game/partition/\<scene>) |
 
+## game placement
+
+Run a procedural placement pipeline and write its generated group into a scene.
+
+```sh
+go tool game placement [flags] run <placement.yaml> <scene.yaml>
+```
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `-cell-scale float` |  | multiply 2D placement coordinates when writing ObjectDoc positions (0 means 1) |
+| `-dry-run` |  | run the placement and print counts without modifying the scene file |
+| `-group string` |  | generated group object ID (defaults to placement\_\<stem>) |
+| `-height int` |  | override placement area height in cells (0 infers from the scene) |
+| `-in string` |  | project directory from which the scene's paths start (defaults to the nearest directory at or above the working directory holding game.yaml, nsgo.yaml or go.mod) |
+| `-layer string` |  | target scene layer name for the generated group (defaults to the first world-space layer) |
+| `-out file` |  | output scene file (defaults to updating \<scene.yaml> in place) |
+| `-tile-layer string` |  | inline tilemap layer name painted when steps spawn tiles |
+| `-width int` |  | override placement area width in cells (0 infers from the scene) |
+
 ## game bake
 
 Bake a scene's CSG subtree into a .glb model or bake scene lightmaps and light probes.

@@ -30,6 +30,7 @@ const (
 	DiskFileProject     DiskFileKind = "project"
 	DiskFileClip        DiskFileKind = "clip"
 	DiskFilePermissions DiskFileKind = "permissions"
+	DiskFilePlacement   DiskFileKind = "placement"
 )
 
 // ErrDiskConflict is returned by Save, SaveFile, SaveProject, and SaveClipFile when the target file on disk changed since the editor opened or last saved it, refusing to overwrite external changes until the user confirms.
@@ -1270,6 +1271,11 @@ func (e *Editor) PollDiskChanges() DiskPollResult {
 	// 5. Check permissions.yaml for external edits (tightened rules apply immediately; loosened rules/profiles are held until confirmed).
 	if e.checkPermissionsDiskChanges(source) {
 		res.Reloaded = append(res.Reloaded, DiskFilePermissions)
+	}
+
+	// 6. Check attached *.placement.yaml for external edits and rerun its preview automatically.
+	if e.checkPlacementDiskChanges() {
+		res.Reloaded = append(res.Reloaded, DiskFilePlacement)
 	}
 
 	if res.TreeChanged || len(res.Reloaded) > 0 || hadConflictUpdate {

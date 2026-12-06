@@ -1,0 +1,44 @@
+version: 1
+seed: 19
+steps:
+  - id: road-posts
+    sampler: path
+    path: road
+    spacing: 4
+    offset: 1.5
+    prefab: post
+  - id: ground
+    sampler: surface
+    density: 0.25
+  - id: mid-band
+    filter: height
+    input: ground
+    minHeight: 1.5
+    maxHeight: 8.5
+  - id: gentle
+    filter: slope
+    input: mid-band
+    maxSlope: 30
+  - id: away-from-road
+    filter: distanceTo
+    input: gentle
+    to: road-posts
+    minDistance: 2
+  - id: trees
+    filter: density
+    input: away-from-road
+    density: 0.9
+    densityMap: forest
+    noiseFrequency: 0.1
+    rotation: [0, 360]
+    scale: [0.8, 1.3]
+    alignToNormal: 0.6
+    spawn:
+      - mesh: models/pine.glb
+        weight: 3
+      - mesh: models/oak.glb
+  - id: flowers
+    sampler: grid
+    spacing: 8
+    count: 4
+    tile: 7

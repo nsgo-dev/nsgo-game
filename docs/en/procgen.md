@@ -249,50 +249,81 @@ steps:
 
 | Step | Reads | Does |
 | --- | --- | --- |
-| `sampler: grid` | `spacing`, `count` | A point at every cell whose coordinates are multiples of `spacing` (default 1); a positive `count` keeps that many, chosen at random |
+| `sampler: grid` | `spacing`, `count` | A point at every cell whose coordinates are multiples of whole-number `spacing` (default 1); a positive `count` keeps that many, chosen at random |
 | `sampler: poisson` | `minDistance` | Fills the area with points no closer than `minDistance` to each other |
 | `sampler: shape` | `shapes`, `count`, `minDistance` | `count` random points inside the union of `shapes`, optionally no closer than `minDistance`; it stops short when the shapes are full |
-| `filter: density` | `input`, `density`, `noiseFrequency` | Keeps each point with probability `density`, scaled by seeded simplex noise mapped to 0–1 when `noiseFrequency` is set |
+| `sampler: tiles` | `layer`, `tiles`, `count` | A point at every cell of the tilemap's tile `layer` that holds one of the global tile IDs in `tiles`, or any tile when `tiles` is empty; flip flags are ignored, and a positive `count` keeps that many, chosen at random |
+| `sampler: surface` | `density`, `spacing`, `minDistance`, `count` | Scatters points across the terrain heightmap's XZ footprint using candidate `density` (per square unit), average world `spacing`, or Poisson `minDistance` (set exactly one), populating each point's `Height` and `Normal` |
+| `sampler: path` | `path`, `spacing`, `offset`, `count` | Samples points at regular arc-length `spacing` along a named `tween.BezierPath` (such as a scene's `path2d` object), shifted laterally by `offset` along the path normal (positive right, negative left) |
+| `filter: density` | `input`, `density`, `densityMap`, `noiseFrequency` | Keeps each point with probability `density`, optionally scaled by a named grayscale `densityMap` and by seeded simplex noise mapped to 0–1 when `noiseFrequency` is set |
 | `filter: distanceTo` | `input`, `to`, `minDistance`, `maxDistance` | Keeps the points whose nearest point in `to` is at least `minDistance` and at most `maxDistance` away |
 | `filter: subtract` | `input`, `shapes` | Drops the points inside any of `shapes` |
-| `sampler: tiles` | `layer`, `tiles`, `count` | A point at every cell of the tilemap's tile `layer` that holds one of the global tile IDs in `tiles`, or any tile when `tiles` is empty; flip flags are ignored, and a positive `count` keeps that many, chosen at random |
 | `filter: attribute` | `input`, `layer`, `attribute`, `values` | Keeps the points whose cell in the tilemap's tile `layer` holds a tile whose custom data `attribute` equals one of `values`; numbers compare by value |
+| `filter: slope` | `input`, `minSlope`, `maxSlope` | Keeps the points whose terrain surface slope angle in degrees lies between `minSlope` and `maxSlope` (in `[0, 90]`); points outside the heightmap are dropped |
+| `filter: height` | `input`, `minHeight`, `maxHeight` | Keeps the points whose terrain elevation lies between `minHeight` and `maxHeight` (may be negative); points outside the heightmap are dropped |
 
 - `version` must be 1 (`PlacementVersion`). Unknown fields, a field the step's sampler or filter does not read, and an `input` or `to` that is not an earlier step are refused.
-- A shape is a `circle` (`x`, `y`, `radius`) or a `polygon` of at least three `[x, y]` vertices, inside by the even-odd rule. Coordinates and distances are in cells. Grid and poisson steps sample the area passed to `Points`; shape steps sample their shapes wherever they lie. One cell is one tile: a tiles step puts its points at the cells' coordinates, as a grid step does, reading a chunked layer of an infinite map from its `StartX` and `StartY`, so its points may be negative, and an attribute step reads the cell its point's coordinates round down to, dropping points over empty cells, off the map, or on tiles with no value for the attribute.
-- `rotation` and `scale` are `[min, max]` ranges drawn per point (degrees, and positive factors), and `jitter` moves each point by a random offset inside a circle of that radius. A `spawn` entry's `weight` defaults to 1.
-- Each step forks its own `random.Stream` from `seed` by its `id`, samples from that stream and forks children of it for density, noise, transform and spawn, so adding, removing or reordering steps does not move the points of the others, adding a transform or a spawn list does not move a step's points, and the same file and area give bit-identical points on every machine, amd64 and arm64 alike.
+- A shape is a `circle` (`x`, `y`, `radius`) or a `polygon` of at least three `[x, y]` vertices, inside by the even-odd rule. Coordinates and distances are in cells (2D) or world XZ units (on a terrain heightmap, where `Y` holds world Z and `Height` holds world Y). Grid and poisson steps sample the area passed to `Points`; tiles steps sample their layer (reading a chunked infinite layer from its `StartX` and `StartY`); surface steps sample the terrain heightmap's XZ footprint; path steps sample their named `BezierPath`; shape steps sample their shapes wherever they lie.
+- Transform fields work on any step: `rotation` and `scale` are `[min, max]` ranges drawn per point (degrees, and positive factors), `jitter` moves each point by a random offset inside a circle of that radius, and `alignToNormal` (in `[0, 1]`) blends each point's up vector from upright `+Y` (0) to the terrain surface normal (1) when a heightmap is given. `PlacementPoint.Euler3D()` converts `Normal` and `Rotation` into fixed-axis `Rz * Ry * Rx` Euler angles matching `sceneformat.ObjectDoc`.
+- Spawn fields work on any step (at most one of `prefab`, `mesh`, `tile`, or `spawn`): `prefab` spawns a prefab or instanced `*.scene.yaml`, `mesh` spawns a built-in primitive or glTF model path, `tile` spawns a global tile ID without flip flags, and `spawn` is a weighted list where each entry sets one of `prefab`, `mesh` or `tile` (`weight` defaults to 1).
+- Each step forks its own `random.Stream` from `seed` by its `id`, samples from that stream and forks children of it for density, noise, transform and spawn, so adding, removing or reordering steps does not move the points of the others, adding a transform or a spawn list does not move a step's points, and all arithmetic avoids fused multiply-add so the same file and inputs give bit-identical points on amd64 and arm64 alike.
 
-A tiles step and an attribute step read the tilemap passed to `Points`, so a placement can put shells on the sand of a map and bushes on its blooming grass:
+### Terrain, paths, foliage and streamed cells
+
+A single file can combine paths, terrain heightmaps, slope/height/density-map filters, surface alignment and mesh or tile spawns:
 
 ```yaml
 version: 1
-seed: 11
+seed: 19
 steps:
-  - id: bushes
-    sampler: tiles
-    count: 2
-    layer: ground
-    tiles: [3]
-    prefab: bush
-  - id: scatter
-    sampler: poisson
-    minDistance: 1.5
-  - id: beach
-    filter: attribute
-    input: scatter
-    layer: ground
-    attribute: biome
-    values: [sand]
-    prefab: shell
+  - id: road-posts
+    sampler: path
+    path: road
+    spacing: 4
+    offset: 1.5
+    prefab: post
+  - id: ground
+    sampler: surface
+    density: 0.25
+  - id: mid-band
+    filter: height
+    input: ground
+    minHeight: 1.5
+    maxHeight: 8.5
+  - id: gentle
+    filter: slope
+    input: mid-band
+    maxSlope: 30
+  - id: trees
+    filter: density
+    input: gentle
+    density: 0.9
+    densityMap: forest
+    rotation: [0, 360]
+    scale: [0.8, 1.3]
+    alignToNormal: 0.6
+    spawn:
+      - mesh: models/pine.glb
+        weight: 3
+      - mesh: models/oak.glb
 ```
 
 ```go
 p, err := procgen.ParsePlacement(data)
-points, err := p.Points(procgen.PlacementInput{Width: m.Width, Height: m.Height, Tilemap: m}) // []PlacementPoint{X, Y, Rotation, Scale, ID, Step, Prefab}
+points, err := p.Points(procgen.PlacementInput{
+	Width:     m.Width,
+	Height:    m.Height,
+	Tilemap:   m,
+	Heightmap: hm,
+	Paths:     map[string]*tween.BezierPath{"road": roadPath},
+})
 ```
 
-`Points` returns the spawning steps' points in step order, each step's ordered by Y and then X, with IDs such as `trees-0`. It returns an error naming the step's field when the placement is invalid, a tiles or attribute step has no `Tilemap`, a `layer` is not a tile layer of the map or has no bounded size, or no tileset declares the `attribute`. Spawning the prefabs is up to the game. `ParsePlacement` and `EncodePlacement` round-trip canonical 2-space YAML byte for byte.
+- **Per-cell runtime streaming**: call `p.PointsForCell(in, procgen.PlacementCell{X, Y, MinX, MinY, MaxX, MaxY})` or `sceneformat.RunPlacementForCell(p, in, part, key, opts)` to evaluate the same placement file deterministically for one streamed partition cell without seam duplicates or dependence on which other cells are loaded. Surface density steps chunk on world-aligned 16-unit tiles so per-cell runs reproduce the same positions as a full-terrain run.
+- **Scene CLI and editor preview**: run `go tool game placement run <placement.yaml> <scene.yaml>` (or `sceneformat.ApplyPlacement`) to extract scene tilemaps, `path2d` paths and terrains and write spawned props into a clearly marked generated group (`groups: [placement_generated]`, `properties: {generated: true}`), replacing previous output idempotently while leaving hand-placed objects untouched. In the editor, `OpenPlacementPreview` / `SetPlacementPreview` draws preview markers and normal ticks in the 2D and 3D viewports, reruns automatically when the placement file changes on disk or when scene paths/terrain are edited, and `ApplyPlacementPreview` commits the generated group through the undo stack.
+- **Foliage compatibility**: existing `*.foliage.yaml` files keep working through `world3d.ParseFoliage` and `world3d.Scatter`; `procgen.PlacementFromFoliage(doc)` converts a `world3d.FoliageDoc` into an equivalent `Placement` pipeline (`surface` sampler, optional `slope`/`height`/`density` filters, `alignToNormal`, and mesh spawn).
+
+`Points` returns the spawning steps' points in step order, each step's ordered by Y and then X, with IDs such as `trees-0` (or `trees@1,2-0` for per-cell runs). It returns an error naming the step's field when the placement is invalid or a required input (tilemap, layer, attribute, heightmap, density map or path) is missing or does not match the file. `ParsePlacement` and `EncodePlacement` round-trip canonical 2-space YAML byte for byte.
 
 ## Seeds
 
