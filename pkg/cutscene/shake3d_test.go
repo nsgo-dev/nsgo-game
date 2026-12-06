@@ -1,6 +1,8 @@
 package cutscene_test
 
 import (
+	"bytes"
+	"image"
 	"math"
 	"strings"
 	"testing"
@@ -8,9 +10,13 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/camera"
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // shakeReproYAML is the repro from issue #3252: a shot held for 2s with an 800ms shake clip on a second camera track.
@@ -322,5 +328,74 @@ func TestTimeline3DShakeHonorsDirectorReducedMotion(t *testing.T) {
 	plain := camera.NewDirector3D(scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 10}, math3d.DegToRad(60), 16.0/9.0, 0.1, 200))
 	if got := camAt(t, newShakePlayer(t, c, plain), at); got != full {
 		t.Fatalf("director without reduced motion: camera %+v, want %+v", got, full)
+	}
+}
+
+// TestTimeline3DShakeGolden renders #3252's repro through scenemodel.Renderer on the software GPU before (300ms), during (900ms) and after (1.7s) the shake clip, and compares the frames against testdata/golden/shake_before.png, shake_during.png and shake_after.png. The frames before and after the clip must match each other exactly, and the frame during it must differ. UPDATE_GOLDEN=1 rewrites the references.
+func TestTimeline3DShakeGolden(t *testing.T) {
+	const (
+		width  = 160
+		height = 100
+	)
+	built, err := scenemodel.Build(make3DTestSceneDoc(), scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	tl, err := cutscene.NewTimelinePlayer(parseCutscene(t, shakeReproYAML), cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: built, Renderer: r, Aspect: float32(width) / float32(height)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lights := render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 0.45, Y: 0.55, Z: 0.72}, Intensity: 0.35},
+		Directional: []render3d.DirectionalLight{{
+			Direction: math3d.Vec3{X: -0.5, Y: -0.9, Z: -0.6}.Norm(),
+			Color:     math3d.Vec3{X: 1, Y: 0.96, Z: 0.9},
+			Intensity: 2.0,
+		}},
+	}
+	frames := map[string]*image.RGBA{}
+	for _, shot := range []struct {
+		name string
+		at   time.Duration
+	}{{"shake_before", 300 * time.Millisecond}, {"shake_during", 900 * time.Millisecond}, {"shake_after", 1700 * time.Millisecond}} {
+		tl.Seek(shot.at)
+		cam, ok := tl.Camera3D()
+		if !ok {
+			t.Fatal("Camera3D returned false")
+		}
+		if _, err := r.Prepare(&cam, lights); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		enc := sr.Device().BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			Label:            "shake.golden",
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x1e293b)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		sr.Device().Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		src := sr.Image()
+		img := image.NewRGBA(src.Bounds())
+		copy(img.Pix, src.Pix)
+		frames[shot.name] = img
+		assertGolden3D(t, gametest.GoldenPath("", shot.name), img)
+	}
+	if !bytes.Equal(frames["shake_before"].Pix, frames["shake_after"].Pix) {
+		t.Fatal("the frames before and after the shake clip differ, want the same shot")
+	}
+	if bytes.Equal(frames["shake_before"].Pix, frames["shake_during"].Pix) {
+		t.Fatal("the frame during the shake clip matches the unshaken shot")
 	}
 }
