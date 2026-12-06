@@ -1,7 +1,11 @@
 package migrate_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -10,8 +14,13 @@ import (
 	"testing/fstest"
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/game/pkg/importsettings"
+	"github.com/nsgo-dev/game/pkg/modding"
 	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/game/pkg/replay"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/tilemap"
 	"github.com/nsgo-dev/game/pkg/tooling/migrate"
 	"go.yaml.in/yaml/v3"
 )
@@ -41,6 +50,11 @@ func TestRegisterRefusesInvalidFormats(t *testing.T) {
 			f.Current = 5
 		}, "followed by one from version 4"},
 		{"short of current", func(f *migrate.Format) { f.Current = 4 }, "not at its current version 4"},
+		{"min readable above current", func(f *migrate.Format) { f.MinReadable = 4 }, "MinReadable 4 outside [1, 3]"},
+		{"min readable below min version", func(f *migrate.Format) {
+			f.Steps = []migrate.Step{{From: 2, To: 3}}
+			f.MinReadable = 1
+		}, "MinReadable 1 outside [2, 3]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := valid
@@ -164,14 +178,14 @@ func TestCheckTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.CheckTargets(map[string]int{"scene": 3, "cutscene": 1}); err != nil {
+	if err := r.CheckTargets(map[string]int{"scene": 3, "cutscene": 1, "replay": 1, "mod": 2}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		targets map[string]int
 		want    string
 	}{
-		{map[string]int{"sceen": 3}, `unknown format "sceen" (known: project, scene, cutscene)`},
+		{map[string]int{"sceen": 3}, `unknown format "sceen" (known: project, scene, cutscene, replay, screen, tileset, import, source, mod)`},
 		{map[string]int{"scene": 9}, `format "scene" cannot be upgraded to version 9 (versions 1 to 4)`},
 	} {
 		if err := r.CheckTargets(tc.targets); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -186,17 +200,22 @@ func TestBuiltinReachesCurrentVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, current := range map[string]int{"project": project.CurrentVersion, "scene": sceneformat.CurrentVersion, "cutscene": cutscene.CurrentVersion} {
+	wantFormats := map[string]struct{ min, current int }{
+		"project":  {1, project.CurrentVersion},
+		"scene":    {sceneformat.MinVersion, sceneformat.CurrentVersion},
+		"cutscene": {cutscene.MinVersion, cutscene.CurrentVersion},
+		"replay":   {1, replay.FormatVersion},
+		"screen":   {gameui.ScreenMinVersion, gameui.ScreenFormatVersion},
+		"tileset":  {tilemap.TilesetFormatVersion, tilemap.TilesetCurrentVersion},
+		"import":   {importsettings.MinVersion, importsettings.CurrentVersion},
+		"source":   {importsettings.AssetSourceVersion, importsettings.AssetSourceCurrentVersion},
+		"mod":      {modding.MinManifestVersion, modding.ManifestVersion},
+	}
+	for name, want := range wantFormats {
 		f, ok := r.Lookup(name)
-		if !ok || f.Current != current || f.MinVersion() != 1 {
-			t.Errorf("format %q = current %d from %d, want current %d from 1", name, f.Current, f.MinVersion(), current)
+		if !ok || f.Current != want.current || f.MinVersion() != want.min {
+			t.Errorf("format %q = current %d from %d, want current %d from %d", name, f.Current, f.MinVersion(), want.current, want.min)
 		}
-	}
-	if f, _ := r.Lookup("scene"); f.MinVersion() != sceneformat.MinVersion {
-		t.Errorf("scene steps start at %d, sceneformat reads from %d", f.MinVersion(), sceneformat.MinVersion)
-	}
-	if f, _ := r.Lookup("cutscene"); f.MinVersion() != cutscene.MinVersion {
-		t.Errorf("cutscene steps start at %d, cutscene reads from %d", f.MinVersion(), cutscene.MinVersion)
 	}
 }
 
@@ -412,5 +431,276 @@ func TestFileHelpers(t *testing.T) {
 	}
 	if string(out) != "b: 3\nc: x\n" || f.Get("a") != nil {
 		t.Fatalf("got %q", out)
+	}
+}
+
+// replayV1LevelClear is the exact version 1 compact JSON golden recording from commit 985090432.
+const replayV1LevelClear = `{"version":1,"seed":99537266,"rate":60,"actions":["left","right","jump","dash"],"axes":["move_x"],"total_steps":254,"events":[{"s":6,"p":[1],"a":[{"i":0,"v":1}]},{"s":39,"p":[0],"r":[1],"a":[{"i":0,"v":-1}]},{"s":50,"p":[1],"r":[0],"a":[{"i":0,"v":1}]},{"s":81,"r":[1],"a":[{"i":0,"v":0}]},{"s":85,"p":[2,3]},{"s":95,"r":[2,3]},{"s":101,"p":[3]},{"s":102,"r":[3]},{"s":105,"p":[1],"a":[{"i":0,"v":1}]},{"s":125,"p":[2]},{"s":133,"r":[2]},{"s":159,"p":[0],"a":[{"i":0,"v":0}]},{"s":165,"r":[0],"a":[{"i":0,"v":1}]},{"s":179,"p":[2]},{"s":195,"r":[2]},{"s":250,"r":[1],"a":[{"i":0,"v":0}]}]}`
+
+func gzipBytes(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestReplayV1GoldenMatchesV2Testdata(t *testing.T) {
+	want, err := os.ReadFile(filepath.Join("..", "..", "replay", "testdata", "level_clear.replay.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := migrate.Builtin(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Migrate("recordings/level_clear.replay.json", []byte(replayV1LevelClear), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Changed || res.Format != "replay" || res.From != 1 || res.To != 2 {
+		t.Fatalf("Migrate = %+v", res)
+	}
+	if res.TargetName != "recordings/level_clear.replay.yaml" {
+		t.Fatalf("TargetName = %q, want recordings/level_clear.replay.yaml", res.TargetName)
+	}
+	if string(res.Data) != string(want) {
+		t.Fatalf("migrated replay differs from golden:\ngot:\n%s\nwant:\n%s", res.Data, want)
+	}
+
+	// Gzipped .replay.json.gz produces identical output and renames to .replay.yaml.
+	gzRes, err := r.Migrate("recordings/level_clear.replay.json.gz", gzipBytes(t, []byte(replayV1LevelClear)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gzRes.Changed || gzRes.TargetName != "recordings/level_clear.replay.yaml" || string(gzRes.Data) != string(want) {
+		t.Fatalf("gzip Migrate = %+v", gzRes)
+	}
+}
+
+func TestReplayV1GzipAndEdgeCases(t *testing.T) {
+	r, err := migrate.Builtin(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("minimal empty recording", func(t *testing.T) {
+		res, err := r.Migrate("empty.replay.json", []byte(`{"version":1,"seed":0,"rate":60,"total_steps":0}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.Changed || res.TargetName != "empty.replay.yaml" {
+			t.Fatalf("res = %+v", res)
+		}
+		rec, err := replay.Decode(res.Data)
+		if err != nil || rec.Seed != 0 || rec.Rate != 60 || rec.TotalSteps != 0 || len(rec.Events) != 0 {
+			t.Fatalf("Decode = %+v, %v", rec, err)
+		}
+	})
+
+	t.Run("max uint64 seed and step 0 with negative zero axis", func(t *testing.T) {
+		raw := `{"version":1,"seed":18446744073709551615,"rate":30,"actions":["jump"],"axes":["move_x"],"total_steps":1,"events":[{"s":0,"p":[0],"a":[{"i":0,"v":-0.0}]}]}`
+		res, err := r.Migrate("max.replay.yaml", []byte(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.TargetName != "max.replay.yaml" {
+			t.Fatalf("TargetName = %q, want max.replay.yaml", res.TargetName)
+		}
+		rec, err := replay.Decode(res.Data)
+		if err != nil || rec.Seed != 18446744073709551615 || len(rec.Events) != 1 || rec.Events[0].Step != 0 || rec.Events[0].Axes[0].Value != 0 {
+			t.Fatalf("Decode = %+v, %v\n%s", rec, err, res.Data)
+		}
+		if strings.Contains(string(res.Data), "-0") {
+			t.Fatalf("negative zero leaked into canonical output:\n%s", res.Data)
+		}
+	})
+
+	t.Run("gzipped .replay.json without .gz suffix", func(t *testing.T) {
+		res, err := r.Migrate("packed.replay.json", gzipBytes(t, []byte(replayV1LevelClear)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.Changed || res.TargetName != "packed.replay.yaml" {
+			t.Fatalf("res = %+v", res)
+		}
+	})
+
+	t.Run("pinned at version 1 keeps valid v1 untouched and refuses invalid v1", func(t *testing.T) {
+		res, err := r.Migrate("old.replay.json", []byte(replayV1LevelClear), map[string]int{"replay": 1})
+		if err != nil || res.Changed || res.From != 1 || res.To != 1 || res.TargetName != "old.replay.json" || string(res.Data) != replayV1LevelClear {
+			t.Fatalf("pinned valid v1 = %+v, %v", res, err)
+		}
+		if _, err := r.Migrate("bad.replay.json", []byte(`{"version":1,"seed":1,"rate":0,"total_steps":1}`), map[string]int{"replay": 1}); err == nil {
+			t.Fatal("pinned invalid v1 succeeded")
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		file string
+		data []byte
+		want string
+	}{
+		{"unknown top-level field", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"total_steps":1,"extra":true}`), "extra"},
+		{"v2 steps field in v1", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"total_steps":1,"steps":[]}`), "steps"},
+		{"unknown event field", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"total_steps":2,"events":[{"s":0,"x":1}]}`), "x"},
+		{"unknown axis field", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"axes":["x"],"total_steps":2,"events":[{"s":0,"a":[{"i":0,"v":1,"z":2}]}]}`), "z"},
+		{"missing seed", "a.replay.json", []byte(`{"version":1,"rate":60,"total_steps":1}`), "missing seed"},
+		{"missing total_steps", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60}`), "missing total_steps"},
+		{"missing step s", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"actions":["a"],"total_steps":2,"events":[{"p":[0]}]}`), "missing s"},
+		{"missing axis i", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"axes":["x"],"total_steps":2,"events":[{"s":0,"a":[{"v":1}]}]}`), "missing i"},
+		{"missing axis v", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"axes":["x"],"total_steps":2,"events":[{"s":0,"a":[{"i":0}]}]}`), "missing v"},
+		{"out of range action index", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"actions":["a"],"total_steps":2,"events":[{"s":0,"p":[2]}]}`), "out of range"},
+		{"out of range axis index", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"axes":["x"],"total_steps":2,"events":[{"s":0,"a":[{"i":1,"v":0}]}]}`), "out of range"},
+		{"duplicate action in step", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"actions":["a"],"total_steps":2,"events":[{"s":0,"p":[0],"r":[0]}]}`), "more than once"},
+		{"non-increasing step", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"actions":["a"],"total_steps":5,"events":[{"s":2,"p":[0]},{"s":2,"r":[0]}]}`), "not after previous step"},
+		{"zero rate", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":0,"total_steps":1}`), "invalid rate"},
+		{"negative total_steps", "a.replay.json", []byte(`{"version":1,"seed":1,"rate":60,"total_steps":-1}`), "invalid total_steps"},
+		{"nan axis", "a.replay.yaml", []byte("version: 1\nseed: 1\nrate: 60\naxes: [x]\ntotal_steps: 2\nevents:\n  - {s: 0, a: [{i: 0, v: .nan}]}\n"), "non-finite"},
+		{"inf axis", "a.replay.yaml", []byte("version: 1\nseed: 1\nrate: 60\naxes: [x]\ntotal_steps: 2\nevents:\n  - {s: 0, a: [{i: 0, v: .inf}]}\n"), "non-finite"},
+		{"corrupt gzip", "a.replay.json.gz", []byte("not gzip"), "replay gzip"},
+		{"gzipped v2 refused", "a.replay.json.gz", gzipBytes(t, []byte("version: 2\nseed: 1\nrate: 60\ntotal_steps: 0\n")), "gzip-compressed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := r.Migrate(tc.file, tc.data, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Migrate(%s) error = %v, want one containing %q", tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRenameCollisionRefusedInPlan(t *testing.T) {
+	r, err := migrate.Builtin(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("destination already exists", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"replays/run.replay.json": {Data: []byte(replayV1LevelClear)},
+			"replays/run.replay.yaml": {Data: []byte("version: 2\nseed: 1\nrate: 60\ntotal_steps: 0\n")},
+		}
+		if _, err := r.Plan(fsys, nil); err == nil || !strings.Contains(err.Error(), "destination already exists") {
+			t.Fatalf("Plan error = %v, want destination already exists", err)
+		}
+	})
+	t.Run("two files rename to same destination", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"replays/run.replay.json":    {Data: []byte(replayV1LevelClear)},
+			"replays/run.replay.json.gz": {Data: gzipBytes(t, []byte(replayV1LevelClear))},
+		}
+		if _, err := r.Plan(fsys, nil); err == nil || !strings.Contains(err.Error(), "also migrates to replays/run.replay.yaml") {
+			t.Fatalf("Plan error = %v, want duplicate destination error", err)
+		}
+	})
+}
+
+func TestAllBuiltinFormatsRoundTripAndIdempotency(t *testing.T) {
+	r, err := migrate.Builtin(resolver(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := fstest.MapFS{
+		"game.yaml":                     {Data: []byte(projectV1)},
+		"scenes/hall.scene.yaml":        {Data: []byte(sceneV1)},
+		"cutscenes/intro.cutscene.yaml": {Data: []byte(cutsceneV1)},
+		"replays/clear.replay.json":     {Data: []byte(replayV1LevelClear)},
+		"replays/boss.replay.json.gz":   {Data: gzipBytes(t, []byte(`{"version":1,"seed":7,"rate":60,"actions":["jump"],"total_steps":5,"events":[{"s":1,"p":[0]}]}`))},
+		"screens/hud.screen.yaml": {Data: []byte(`version: 1
+name: hud
+designWidth: 640
+designHeight: 360
+nodes:
+  - id: title
+    type: label
+    sizeMode: fit_text
+    height: 16
+    textKey: hud.title
+`)},
+		"tilesets/cave.tileset.yaml": {Data: []byte(`version: 1
+name: cave
+tileWidth: 16
+tileHeight: 16
+image: tiles/cave.png
+columns: 4
+tileCount: 8
+`)},
+		"art/hero.png.import.yaml": {Data: []byte(`version: 1
+image:
+  filter: nearest
+`)},
+		"art/slime.png.source.yaml": {Data: []byte(`version: 1
+kind: images
+generator: pixel-gen
+prompt: ice slime
+files:
+  - art\slime.png
+`)},
+		"mods/slime/mod.yaml": {Data: []byte(`manifestVersion: 1
+id: com.example.slime
+name: Slime Mod
+version: 1.0.0
+author: Example
+entry: main.ts
+gameVersion: ">=0.1.0"
+`)},
+	}
+
+	results, err := r.Plan(fsys, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 10 {
+		t.Fatalf("Plan returned %d results, want 10", len(results))
+	}
+
+	nextFS := fstest.MapFS{}
+	for _, res := range results {
+		if !res.Changed {
+			t.Errorf("%s was not marked changed", res.Name)
+		}
+		// Canonical round-trip check.
+		f, ok := r.Lookup(res.Format)
+		if !ok {
+			t.Fatalf("missing format %q", res.Format)
+		}
+		again, err := f.Canonical(res.Data)
+		if err != nil || string(again) != string(res.Data) {
+			t.Errorf("%s (%s) does not round-trip (%v):\n%s", res.Name, res.Format, err, res.Data)
+		}
+		nextFS[res.TargetName] = &fstest.MapFile{Data: res.Data}
+	}
+
+	// Verify format-specific transformations.
+	if s := string(nextFS["art/slime.png.source.yaml"].Data); !strings.Contains(s, "art/slime.png") || strings.Contains(s, `\`) {
+		t.Errorf("source migration did not normalize backslash path:\n%s", s)
+	}
+	if s := string(nextFS["mods/slime/mod.yaml"].Data); !strings.Contains(s, "manifestVersion: 2") || !strings.Contains(s, "version: 1.0.0") {
+		t.Errorf("mod migration did not keep mod version and bump manifestVersion:\n%s", s)
+	}
+	if _, ok := nextFS["replays/clear.replay.yaml"]; !ok {
+		t.Error("replays/clear.replay.json was not renamed to replays/clear.replay.yaml")
+	}
+	if _, ok := nextFS["replays/boss.replay.yaml"]; !ok {
+		t.Error("replays/boss.replay.json.gz was not renamed to replays/boss.replay.yaml")
+	}
+
+	// Second run is a 100% idempotent no-op.
+	second, err := r.Plan(nextFS, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second) != 10 {
+		t.Fatalf("second Plan returned %d results, want 10", len(second))
+	}
+	for _, res := range second {
+		if res.Changed || res.TargetName != res.Name || string(res.Data) != string(nextFS[res.Name].Data) {
+			t.Errorf("second run changed %s: %+v", res.Name, res)
+		}
 	}
 }

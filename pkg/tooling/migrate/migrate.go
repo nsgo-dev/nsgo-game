@@ -19,10 +19,18 @@ type Format struct {
 	Name string
 	// Match reports whether the file at name, a slash-separated path relative to the walked directory such as "scenes/level_01.scene.yaml", holds this format.
 	Match func(name string) bool
+	// VersionKey names the top-level YAML key holding the schema version. When empty, it defaults to "version".
+	VersionKey string
 	// Current is the version the format's package writes today, and the default target of a migration.
 	Current int
+	// MinReadable is the oldest version Canonical accepts directly. When 0, it defaults to MinVersion. Set it to the oldest version the package still reads when an older version was dropped (such as replay version 1), so a file pinned at that version with -to is still validated by dry-running its upgrade steps in memory.
+	MinReadable int
 	// Steps upgrade a document one version at a time. Sorted by From, each starts where the previous one ends and the last ends at Current, so every version from the first step's From to Current can be upgraded. A format with no steps reads only Current.
 	Steps []Step
+	// Unpack, when non-nil, converts raw file bytes into YAML text before the registry reads its version and runs Steps, such as decompressing a retired gzip-compressed version 1 replay.
+	Unpack func(name string, data []byte) ([]byte, error)
+	// TargetName, when non-nil, returns the slash-separated destination path when migrating name from version from to version to renames the file, such as foo.replay.json to foo.replay.yaml. Returning "" keeps name.
+	TargetName func(name string, from, to int) string
 	// Canonical parses a document with the format's own parser, which validates it, and encodes it again in canonical form. It receives the upgraded document, whose version field is already the target's.
 	Canonical func(data []byte) ([]byte, error)
 }
@@ -86,6 +94,20 @@ func (f Format) MinVersion() int {
 	return f.Steps[0].From
 }
 
+func (f Format) versionKey() string {
+	if f.VersionKey == "" {
+		return "version"
+	}
+	return f.VersionKey
+}
+
+func (f Format) minReadable() int {
+	if f.MinReadable == 0 {
+		return f.MinVersion()
+	}
+	return f.MinReadable
+}
+
 // Registry is a validated set of formats, in the order they were registered.
 type Registry struct {
 	formats []Format
@@ -102,7 +124,7 @@ func NewRegistry(formats ...Format) (*Registry, error) {
 	return r, nil
 }
 
-// Register adds f. It refuses an empty or duplicate name, a missing Match or Canonical, a Current below 1, and steps that do not form one chain of increasing versions ending at Current.
+// Register adds f. It refuses an empty or duplicate name, a missing Match or Canonical, a Current below 1, a MinReadable outside [MinVersion, Current], and steps that do not form one chain of increasing versions ending at Current.
 func (r *Registry) Register(f Format) error {
 	if f.Name == "" {
 		return errors.New("migrate: format has no name")
@@ -130,6 +152,9 @@ func (r *Registry) Register(f Format) error {
 		return fmt.Errorf("migrate: format %q steps end at version %d, not at its current version %d", f.Name, steps[n-1].To, f.Current)
 	}
 	f.Steps = steps
+	if f.MinReadable != 0 && (f.MinReadable < f.MinVersion() || f.MinReadable > f.Current) {
+		return fmt.Errorf("migrate: format %q has MinReadable %d outside [%d, %d]", f.Name, f.MinReadable, f.MinVersion(), f.Current)
+	}
 	r.formats = append(r.formats, f)
 	return nil
 }
@@ -197,6 +222,8 @@ func (f Format) reaches(v int) bool {
 type Result struct {
 	// Name is the file's name, as passed to Migrate or relative to the directory Plan walked.
 	Name string
+	// TargetName is the slash-separated path the migrated file should be written to; it equals Name unless the format renames the file on upgrade (such as foo.replay.json to foo.replay.yaml).
+	TargetName string
 	// Format is the name of the file's format.
 	Format string
 	// From is the version the file was at.
@@ -230,63 +257,96 @@ func (r *Registry) Migrate(name string, data []byte, targets map[string]int) (Re
 }
 
 func (f Format) migrate(name string, data []byte, to int) (Result, error) {
-	doc, err := decodeOne(data)
+	raw := data
+	if f.Unpack != nil {
+		var err error
+		raw, err = f.Unpack(name, data)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	doc, err := decodeOne(raw)
 	if err != nil {
 		return Result{}, err
 	}
+	vkey := f.versionKey()
 	root := doc.Content[0]
 	file := &File{Name: name, Root: root}
-	vnode := file.Get("version")
+	vnode := file.Get(vkey)
 	if vnode == nil {
-		return Result{}, fmt.Errorf("%s file has no version field", f.Name)
+		return Result{}, fmt.Errorf("%s file has no %s field", f.Name, vkey)
 	}
 	from, err := intValue(vnode)
 	if err != nil {
-		return Result{}, fmt.Errorf("%s version: %w", f.Name, err)
+		return Result{}, fmt.Errorf("%s %s: %w", f.Name, vkey, err)
 	}
-	res := Result{Name: name, Format: f.Name, From: from, To: from, Data: data}
+	res := Result{Name: name, TargetName: name, Format: f.Name, From: from, To: from, Data: data}
 	switch {
 	case from > f.Current:
 		return Result{}, fmt.Errorf("%s version %d is newer than this engine's version %d; upgrade the engine", f.Name, from, f.Current)
-	case from >= to:
-		// The file is not rewritten, but it is still checked by the format's parser, so -check and a real run fail on a file that would not load.
-		if _, err := f.Canonical(data); err != nil {
-			return Result{}, fmt.Errorf("%s version %d: %w", f.Name, from, err)
-		}
-		return res, nil
 	case from < f.MinVersion():
 		return Result{}, fmt.Errorf("%s version %d can no longer be upgraded; the oldest version with an upgrade step is %d", f.Name, from, f.MinVersion())
+	case from >= to:
+		// The file is not rewritten, but it is still checked by the format's parser, so -check and a real run fail on a file that would not load.
+		if from >= f.minReadable() {
+			if _, err := f.Canonical(data); err != nil {
+				return Result{}, fmt.Errorf("%s version %d: %w", f.Name, from, err)
+			}
+		} else {
+			// A dropped version pinned with -to cannot be parsed by Canonical directly; dry-run its steps to Current to validate it without modifying the file.
+			if _, err := f.applySteps(doc, file, from, f.Current); err != nil {
+				return Result{}, fmt.Errorf("%s version %d: %w", f.Name, from, err)
+			}
+		}
+		return res, nil
 	}
+	out, err := f.applySteps(doc, file, from, to)
+	if err != nil {
+		return Result{}, err
+	}
+	res.To, res.Changed, res.Data = to, true, out
+	if f.TargetName != nil {
+		if dest := f.TargetName(name, from, to); dest != "" {
+			if !fs.ValidPath(dest) {
+				return Result{}, fmt.Errorf("%s target path %q is not a valid relative path", f.Name, dest)
+			}
+			res.TargetName = dest
+		}
+	}
+	return res, nil
+}
+
+func (f Format) applySteps(doc *yaml.Node, file *File, from, to int) ([]byte, error) {
+	vkey := f.versionKey()
 	for _, s := range f.Steps {
 		if s.From < from || s.To > to {
 			continue
 		}
 		if s.Apply != nil {
 			if err := s.Apply(file); err != nil {
-				return Result{}, fmt.Errorf("%s version %d to %d: %w", f.Name, s.From, s.To, err)
+				return nil, fmt.Errorf("%s version %d to %d: %w", f.Name, s.From, s.To, err)
 			}
 		}
-		if file.Root.Kind != yaml.MappingNode {
-			return Result{}, fmt.Errorf("%s version %d to %d left the document without a top-level mapping", f.Name, s.From, s.To)
+		if file.Root == nil || file.Root.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s version %d to %d left the document without a top-level mapping", f.Name, s.From, s.To)
 		}
-		file.Set("version", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(s.To)})
+		file.Set(vkey, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(s.To)})
 	}
 	doc.Content[0] = file.Root
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if err := enc.Encode(doc); err != nil {
-		return Result{}, fmt.Errorf("encode %s: %w", f.Name, err)
+		return nil, fmt.Errorf("encode %s: %w", f.Name, err)
 	}
 	if err := enc.Close(); err != nil {
-		return Result{}, fmt.Errorf("encode %s: %w", f.Name, err)
+		return nil, fmt.Errorf("encode %s: %w", f.Name, err)
 	}
 	out, err := f.Canonical(buf.Bytes())
 	if err != nil {
-		return Result{}, fmt.Errorf("%s version %d after upgrading from version %d: %w", f.Name, to, from, err)
+		return nil, fmt.Errorf("%s version %d after upgrading from version %d: %w", f.Name, to, from, err)
 	}
-	res.To, res.Changed, res.Data = to, true, out
-	return res, nil
+	return out, nil
 }
 
 // decodeOne decodes data as exactly one YAML document whose top level is a mapping.
@@ -360,6 +420,21 @@ func (r *Registry) Plan(fsys fs.FS, targets map[string]int) ([]Result, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	// Refuse renames whose destination already exists in fsys or collides with another migrated file.
+	claimed := make(map[string]string)
+	for _, res := range results {
+		if !res.Changed || res.TargetName == res.Name {
+			continue
+		}
+		if prev, dup := claimed[res.TargetName]; dup {
+			errs = append(errs, fmt.Errorf("%s: cannot rename to %s: %s also migrates to %s", res.Name, res.TargetName, prev, res.TargetName))
+			continue
+		}
+		claimed[res.TargetName] = res.Name
+		if _, statErr := fs.Stat(fsys, res.TargetName); statErr == nil {
+			errs = append(errs, fmt.Errorf("%s: cannot rename to %s: destination already exists", res.Name, res.TargetName))
+		}
 	}
 	return results, errors.Join(errs...)
 }

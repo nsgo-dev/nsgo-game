@@ -288,7 +288,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/tooling/hotreload` | Experimental | Asset, 3D shader (`ShaderReloader`) and material (`MaterialReloader`) hot reload |
 | `game/pkg/tooling/library` | Experimental | Digest-verified asset, plugin and template pack registry |
 | `game/pkg/tooling/manifest` | Experimental | Typed Go asset manifest generator (`asset:` URIs or `//go:embed`) |
-| `game/pkg/tooling/migrate` | Experimental | Format migration registry behind `game migrate`: upgrade steps for `game.yaml`, scenes and cutscenes |
+| `game/pkg/tooling/migrate` | Experimental | Format migration registry behind `game migrate`: upgrade steps for `game.yaml`, scenes, cutscenes, replays (v1 JSON to v2 YAML), screens, tilesets, import/source sidecars and `mod.yaml` |
 | `game/pkg/tooling/sizecheck` | Experimental | WebAssembly and mobile package size measurement and budget checks behind `game size` |
 | `game/pkg/tooling/spriteframes` | Experimental | Chroma key with despill, loop seam selection, shared bottom-center or center anchor and nearest-neighbor scaling for raw sprite frames, behind `game sprite frames` |
 | `game/pkg/tooling/storecapture` | Experimental | `store/capture.yaml` store screenshot plan, deterministic fixed-step `Render` through `gamedebug.RecordMovie`, and shared `Run`/`Check` behind `game capture` and the editor |

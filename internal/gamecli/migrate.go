@@ -16,11 +16,11 @@ import (
 	"github.com/nsgo-dev/game/pkg/tooling/migrate"
 )
 
-// migrateCommand upgrades every file of a project that a format of pkg/tooling/migrate matches (game.yaml, scenes and cutscenes) to the version the engine writes, as migrate.Registry.Plan plans.
+// migrateCommand upgrades every file of a project that a format of pkg/tooling/migrate matches (game.yaml, scenes, cutscenes, replays, screens, tilesets, import/source sidecars and mod.yaml) to the version the engine writes, as migrate.Registry.Plan plans.
 var migrateCommand = &command{
 	name:        "migrate",
 	args:        "[dir | file]",
-	summary:     "Upgrade game.yaml, scenes and cutscenes to the format versions this engine writes",
+	summary:     "Upgrade project files (game.yaml, scenes, cutscenes, replays, screens, tilesets, sidecars and mod.yaml) to the format versions this engine writes",
 	define:      defineMigrate,
 	prepareArgs: hoistFlags(map[string]bool{"check": false, "dry-run": false, "in": true, "to": true}),
 	complete: map[string]completion{
@@ -89,6 +89,12 @@ func defineMigrate(a *app, fs *flag.FlagSet) func() error {
 				}
 				return err
 			}
+			if res.Changed && res.TargetName != "" && res.TargetName != res.Name {
+				dest := filepath.Join(root, filepath.FromSlash(res.TargetName))
+				if _, statErr := os.Stat(dest); statErr == nil {
+					return fmt.Errorf("%s: cannot rename to %s: destination already exists", filepath.Join(root, filepath.FromSlash(res.Name)), dest)
+				}
+			}
 			results = []migrate.Result{res}
 		} else {
 			results, err = reg.Plan(os.DirFS(root), targets)
@@ -105,7 +111,20 @@ func defineMigrate(a *app, fs *flag.FlagSet) func() error {
 
 // finishMigrate reports results, the plan for the files under root, and writes the changed ones unless check or dryRun is set. In check mode it fails when any file is behind.
 func finishMigrate(w io.Writer, root string, single bool, results []migrate.Result, check, dryRun bool) error {
-	display := func(r migrate.Result) string { return filepath.Join(root, filepath.FromSlash(r.Name)) }
+	srcPath := func(r migrate.Result) string { return filepath.Join(root, filepath.FromSlash(r.Name)) }
+	destPath := func(r migrate.Result) string {
+		if r.TargetName != "" && r.TargetName != r.Name {
+			return filepath.Join(root, filepath.FromSlash(r.TargetName))
+		}
+		return srcPath(r)
+	}
+	label := func(r migrate.Result) string {
+		src, dst := srcPath(r), destPath(r)
+		if dst != src {
+			return src + " -> " + dst
+		}
+		return src
+	}
 	var behind []string
 	changed := 0
 	for _, r := range results {
@@ -116,14 +135,15 @@ func finishMigrate(w io.Writer, root string, single bool, results []migrate.Resu
 		step := fmt.Sprintf("%s version %d to %d", r.Format, r.From, r.To)
 		switch {
 		case check:
-			behind = append(behind, fmt.Sprintf("  %s: %s version %d is behind version %d", display(r), r.Format, r.From, r.To))
+			behind = append(behind, fmt.Sprintf("  %s: %s version %d is behind version %d", label(r), r.Format, r.From, r.To))
 		case dryRun:
-			fmt.Fprintf(w, "would migrate %s: %s\n", display(r), step)
+			fmt.Fprintf(w, "would migrate %s: %s\n", label(r), step)
 		default:
-			if err := replaceFile(display(r), r.Data); err != nil {
+			src, dst := srcPath(r), destPath(r)
+			if err := writeMigratedFile(src, dst, r.Data); err != nil {
 				return err
 			}
-			fmt.Fprintf(w, "migrated %s: %s\n", display(r), step)
+			fmt.Fprintf(w, "migrated %s: %s\n", label(r), step)
 		}
 	}
 	if check {
@@ -134,7 +154,7 @@ func finishMigrate(w io.Writer, root string, single bool, results []migrate.Resu
 	}
 	if single {
 		if r := results[0]; !r.Changed {
-			fmt.Fprintf(w, "%s is already at %s version %d\n", display(r), r.Format, r.From)
+			fmt.Fprintf(w, "%s is already at %s version %d\n", srcPath(r), r.Format, r.From)
 		}
 		return nil
 	}
@@ -148,6 +168,37 @@ func finishMigrate(w io.Writer, root string, single bool, results []migrate.Resu
 		fmt.Fprintf(w, "%d file(s) migrated, %d up to date\n", changed, upToDate)
 	}
 	return nil
+}
+
+// writeMigratedFile writes content atomically to dst, preserving src's file permissions, and removes src when dst differs from src.
+func writeMigratedFile(src, dst string, content []byte) (err error) {
+	if dst == src {
+		return replaceFile(src, content)
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+"-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(tmp.Name()))
+		}
+	}()
+	_, werr := tmp.Write(content)
+	if err := errors.Join(werr, tmp.Chmod(info.Mode().Perm()), tmp.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), dst); err != nil {
+		return err
+	}
+	return os.Remove(src)
 }
 
 // hoistFlags moves recognized flags written after positional arguments (such as `game plugin sync -check` or `game migrate dir -check`) in front of them so flag.FlagSet parses them cleanly. Unknown flags and anything after `--` are left in place.

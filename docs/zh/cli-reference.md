@@ -334,7 +334,7 @@ go tool game project [flags] check|fmt|sync|targets [dir]
 
 ## game migrate
 
-Upgrade game.yaml, scenes and cutscenes to the format versions this engine writes.
+Upgrade project files (game.yaml, scenes, cutscenes, replays, screens, tilesets, sidecars and mod.yaml) to the format versions this engine writes.
 
 ```sh
 go tool game migrate [flags] [dir | file]

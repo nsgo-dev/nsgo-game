@@ -1,6 +1,8 @@
 package gamecli
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"os"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/game/pkg/replay"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 )
 
@@ -351,5 +354,146 @@ func TestMigrateWritesNothingWhenAnyFileFails(t *testing.T) {
 		if code := run([]string{"migrate", "-to", to, dir}, a); code != 2 {
 			t.Errorf("-to %s: exit %d, stderr=%q", to, code, stderr.String())
 		}
+	}
+}
+
+func TestMigrateReplaysAndAllAuthoredFormats(t *testing.T) {
+	const v1ReplayJSON = `{"version":1,"seed":42,"rate":60,"actions":["left","jump"],"axes":["move_x"],"total_steps":10,"events":[{"s":2,"p":[1],"a":[{"i":0,"v":1}]},{"s":5,"r":[1],"a":[{"i":0,"v":0}]}]}`
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	if _, err := zw.Write([]byte(v1ReplayJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "replays", "clear.replay.json"), v1ReplayJSON)
+	if err := os.MkdirAll(filepath.Join(dir, "replays"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "replays", "boss.replay.json.gz"), gzBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "screens", "hud.screen.yaml"), "version: 1\nname: hud\ndesignWidth: 640\ndesignHeight: 360\nnodes:\n  - id: title\n    type: label\n    sizeMode: fit_text\n    height: 16\n    textKey: hud.title\n")
+	writeFile(t, filepath.Join(dir, "tilesets", "cave.tileset.yaml"), "version: 1\nname: cave\ntileWidth: 16\ntileHeight: 16\nimage: tiles/cave.png\ncolumns: 4\ntileCount: 8\n")
+	writeFile(t, filepath.Join(dir, "art", "hero.png.import.yaml"), "version: 1\nimage:\n  filter: nearest\n")
+	writeFile(t, filepath.Join(dir, "art", "slime.png.source.yaml"), "version: 1\nkind: images\ngenerator: pixel-gen\nprompt: ice slime\nfiles:\n  - art\\slime.png\n")
+	writeFile(t, filepath.Join(dir, "mods", "slime", "mod.yaml"), "manifestVersion: 1\nid: com.example.slime\nname: Slime Mod\nversion: 1.0.0\nauthor: Example\nentry: main.ts\ngameVersion: \">=0.1.0\"\n")
+
+	clearSrc := filepath.Join(dir, "replays", "clear.replay.json")
+	clearDst := filepath.Join(dir, "replays", "clear.replay.yaml")
+	bossSrc := filepath.Join(dir, "replays", "boss.replay.json.gz")
+	bossDst := filepath.Join(dir, "replays", "boss.replay.yaml")
+
+	// -check lists every outdated file including rename arrows and changes nothing.
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"migrate", "-check", dir}, a); code != 1 {
+		t.Fatalf("migrate -check: exit %d, stderr=%q", code, stderr.String())
+	}
+	for _, want := range []string{
+		"7 file(s) need migration",
+		clearSrc + " -> " + clearDst + ": replay version 1 is behind version 2",
+		bossSrc + " -> " + bossDst + ": replay version 1 is behind version 2",
+		"screen version 1 is behind version 2",
+		"tileset version 1 is behind version 2",
+		"import version 1 is behind version 2",
+		"source version 1 is behind version 2",
+		"mod version 1 is behind version 2",
+	} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("-check stderr missing %q:\n%s", want, stderr.String())
+		}
+	}
+	if _, err := os.Stat(clearDst); !os.IsNotExist(err) {
+		t.Fatalf("-check created %s", clearDst)
+	}
+
+	// -dry-run previews renames and changes nothing.
+	a, stdout, stderr := newTestApp(t)
+	if code := run([]string{"migrate", "-dry-run", dir}, a); code != 0 {
+		t.Fatalf("migrate -dry-run: exit %d, stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "would migrate "+clearSrc+" -> "+clearDst+": replay version 1 to 2") || !strings.Contains(stdout.String(), "7 file(s) would be migrated, 0 up to date") {
+		t.Fatalf("-dry-run stdout = %q", stdout.String())
+	}
+	if _, err := os.Stat(clearDst); !os.IsNotExist(err) {
+		t.Fatalf("-dry-run created %s", clearDst)
+	}
+
+	// Real run upgrades all 7 files, renames replays and removes old .replay.json / .replay.json.gz.
+	a, stdout, stderr = newTestApp(t)
+	if code := run([]string{"migrate", dir}, a); code != 0 {
+		t.Fatalf("migrate: exit %d, stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "migrated "+clearSrc+" -> "+clearDst+": replay version 1 to 2") || !strings.Contains(stdout.String(), "7 file(s) migrated, 0 up to date") {
+		t.Fatalf("migrate stdout = %q", stdout.String())
+	}
+	for _, removed := range []string{clearSrc, bossSrc} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Errorf("old replay %s still exists after migration", removed)
+		}
+	}
+	for _, dst := range []string{clearDst, bossDst} {
+		rec, err := replay.LoadFile(dst)
+		if err != nil {
+			t.Fatalf("replay.LoadFile(%s): %v", dst, err)
+		}
+		if rec.Version != replay.FormatVersion || rec.Seed != 42 || len(rec.Events) != 2 {
+			t.Fatalf("loaded replay %s = %+v", dst, rec)
+		}
+	}
+	if got := readFile(t, dir, "art/slime.png.source.yaml"); !strings.Contains(got, "art/slime.png") || strings.Contains(got, `\`) {
+		t.Fatalf("migrated source sidecar:\n%s", got)
+	}
+	if got := readFile(t, dir, "mods/slime/mod.yaml"); !strings.Contains(got, "manifestVersion: 2") {
+		t.Fatalf("migrated mod.yaml:\n%s", got)
+	}
+
+	// Second run is idempotent and -check passes.
+	a, stdout, stderr = newTestApp(t)
+	if code := run([]string{"migrate", dir}, a); code != 0 || !strings.Contains(stdout.String(), "0 file(s) migrated, 7 up to date") {
+		t.Fatalf("second migrate: exit %d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+	}
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"migrate", "-check", dir}, a); code != 0 {
+		t.Fatalf("migrate -check after migration: exit %d, stderr=%q", code, stderr.String())
+	}
+}
+
+func TestMigrateSingleFileRenameAndCollision(t *testing.T) {
+	const v1ReplayJSON = `{"version":1,"seed":7,"rate":60,"actions":["jump"],"total_steps":3,"events":[{"s":1,"p":[0]}]}`
+	dir := t.TempDir()
+	src := filepath.Join(dir, "run.replay.json")
+	dst := filepath.Join(dir, "run.replay.yaml")
+	writeFile(t, src, v1ReplayJSON)
+	writeFile(t, dst, "version: 2\nseed: 1\nrate: 60\ntotal_steps: 0\n")
+
+	// Collision refuses before modifying anything.
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"migrate", src}, a); code != 1 || !strings.Contains(stderr.String(), "destination already exists") {
+		t.Fatalf("collision: exit %d, stderr=%q", code, stderr.String())
+	}
+	if got := readFile(t, dir, "run.replay.json"); got != v1ReplayJSON {
+		t.Fatalf("collision modified source")
+	}
+
+	// Removing the collision lets single-file migration rename cleanly.
+	if err := os.Remove(dst); err != nil {
+		t.Fatal(err)
+	}
+	a, stdout, stderr := newTestApp(t)
+	if code := run([]string{"migrate", src}, a); code != 0 {
+		t.Fatalf("single migrate: exit %d, stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "migrated "+src+" -> "+dst+": replay version 1 to 2") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Fatalf("source %s still exists", src)
+	}
+	if _, err := replay.LoadFile(dst); err != nil {
+		t.Fatalf("replay.LoadFile(%s): %v", dst, err)
 	}
 }

@@ -195,7 +195,11 @@ func decode(data []byte) (*Recording, error) {
 		return nil, err
 	}
 	if probe.Version != FormatVersion {
-		return nil, &loaderr.Error{Field: "version", Problem: fmt.Sprintf("unsupported version %d", probe.Version), Expected: fmt.Sprint(FormatVersion), Fix: fixRecordAgain}
+		fix := fixRecordAgain
+		if probe.Version == 1 {
+			fix = "upgrade version 1 JSON replays with 'go tool game migrate', or " + fixRecordAgain
+		}
+		return nil, &loaderr.Error{Field: "version", Problem: fmt.Sprintf("unsupported version %d", probe.Version), Expected: fmt.Sprint(FormatVersion), Fix: fix}
 	}
 
 	dec := yaml.NewDecoder(bytes.NewReader(data))
