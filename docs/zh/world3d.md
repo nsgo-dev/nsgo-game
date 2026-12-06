@@ -250,6 +250,8 @@ _, _, _ = err, res, collider
 
 `scenemodel.Build` 会按文档子树的 SHA-256 哈希缓存 CSG 结果，避免重复构建未改动的灰盒。设置 `collision: true` 会在 `Built.CSGColliders` 中生成世界空间 `*physics3d.TriMeshCollider`（可用 `Built.AddCSGCollidersToWorld` 批量注册到物理世界）。放在组合节点之外的 CSG 形状是合法的，会作为独立的根 CSG 对象单独求值（忽略其 `op`），因此单个灰盒方块无需再包一层只有一个子对象的 `union`；`game check`、`sceneformat.Validate` 与 `scenemodel.Build` 对此结论一致。`game check` 会校验 `csg.mesh` 模型路径与 `csg.path` 指向的 `Path3D` 对象；`go tool game bake csg <scene.yaml> <object>` 将组合结果烘焙为 `.glb`（保留材质与 `extras.collider` 碰撞元数据），并把场景中的 CSG 子树替换为 `model:` 对象。
 
+CSG 根对象（不在组合节点内的组合节点或形状）可以设置 `subdivide: {levels: 1..3}`，用 Loop 细分平滑组合后的网格，于是一个方块减去另一个方块会变成边缘柔和的碗。绘制的网格和烘焙出的 `.glb` 都是细分后的（`.glb` 的 `extras.collider` 仍标在这唯一的网格上），而 `Built.CSGColliders` 中的碰撞体保留未细分的结果。设置了 `subdivide` 的 CSG 子对象会在它的 `subdivide` 字段处被拒绝。
+
 多边形的 `points` 必须构成简单轮廓：至少三个有限点（连续重复的点只算一个），面积不为零，任何边都不与其他边相交或接触，且最多 2048 个点；`mode: spin` 时轮廓绕 Y 轴旋转，因此每个点的 X 都必须 >= 0，且至少有一个点 X > 0。`sceneformat.Validate`（以及 `Parse` 与 `game check`）会在 `csg.points`（或出错的那个点，附带行号）报告违反的规则，`csg.ValidatePolygon` 对代码中构造的轮廓应用同一套规则。只有求值时才能发现的 CSG 错误，例如组合失败、`csg.path` 指向的不是 `Path3D`、`csg.mesh` 无法加载，会由 `scenemodel.Build` 与 `scenemodel.BakeCSG` 以 `*sceneformat.FieldError` 返回，其 `Path` 指向出错对象的 `csg` 字段（或其 `op`、`path`、`mesh`、`shell.thickness`），工具可据此定位到行。
 
 `shape: text` 把一段文字挤出为立体字，它受光照、投射阴影，设置 `collision: true` 即生成碰撞体，也可以作为减去的形状在铭牌上刻字：

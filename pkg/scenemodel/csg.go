@@ -67,7 +67,10 @@ func objectDocPath(base []string, objs []sceneformat.ObjectDoc, target *scenefor
 }
 
 type csgCacheEntry struct {
-	result    csg.Result
+	// result is the drawn mesh: the CSG result, Loop-subdivided when the root object sets subdivide.
+	result csg.Result
+	// collider is the unsubdivided CSG mesh, which a generated TriMeshCollider uses.
+	collider  render3d.Mesh
 	submeshes []csg.SubMesh
 	materials []string
 }
@@ -188,11 +191,11 @@ func (b *builder) csgObject(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 		}
 		b.attach(o.ID, n, parts)
 	}
-	if o.CSG.Collision && len(entry.result.Mesh.Indices) > 0 {
+	if o.CSG.Collision && len(entry.collider.Indices) > 0 {
 		b.pendingCSGColliders = append(b.pendingCSGColliders, pendingCSGCollider{
 			id:    o.ID,
 			node:  n,
-			mesh:  entry.result.Mesh,
+			mesh:  entry.collider,
 			layer: o.CSG.CollisionLayer,
 			mask:  o.CSG.CollisionMask,
 		})
@@ -257,6 +260,12 @@ func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]by
 	if err := b.hashCSGSubtree(h, o, nil, n, "", nil, prep); err != nil {
 		return [32]byte{}, csgCacheEntry{}, err
 	}
+	levels := subdivideLevels(o)
+	if levels > 0 {
+		// Appended after the whole subtree, so a scene without subdivide keeps the key it had.
+		writeStringHash(h, "subdivide")
+		writeUint32Hash(h, uint32(levels))
+	}
 	var key [32]byte
 	copy(key[:], h.Sum(nil))
 
@@ -275,9 +284,22 @@ func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]by
 	res := solid.ToMesh()
 	entry := csgCacheEntry{
 		result:    res,
-		submeshes: res.SubMeshes(),
+		collider:  res.Mesh,
 		materials: prep.materials,
 	}
+	if levels > 0 && len(res.Mesh.Indices) > 0 {
+		sub, err := res.Mesh.Subdivide(levels)
+		if err != nil {
+			return [32]byte{}, csgCacheEntry{}, &csgError{rel: []string{"subdivide"}, err: fmt.Errorf("csg object %q subdivide: %w", o.ID, err)}
+		}
+		// Subdivide keeps triangle order, 4^levels children per parent triangle, so each child keeps its parent's material.
+		ids := make([]int, len(sub.Indices)/3)
+		for i := range ids {
+			ids[i] = res.MaterialIDs[i>>(2*levels)]
+		}
+		entry.result = csg.Result{Mesh: sub, MaterialIDs: ids}
+	}
+	entry.submeshes = entry.result.SubMeshes()
 
 	csgCache.mu.Lock()
 	if len(csgCache.entries) >= maxCSGCacheEntries {

@@ -296,7 +296,7 @@ func (b *builder) terrain(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 // flattened parts along with a bounding sphere radius around the pivot at scale 1.
 func (b *builder) foliageParts(objectID string, fl world3d.FoliageLayerDoc) ([]FoliagePart, float32, error) {
 	if !sceneformat.IsModelPath(fl.Mesh) {
-		if mesh, err := b.shape(fl.Mesh); err == nil {
+		if mesh, err := b.shape(fl.Mesh, 0); err == nil {
 			mat, matID, matKey, err := b.primitiveMaterial(fl.Material)
 			if err != nil {
 				return nil, 0, err

@@ -585,14 +585,14 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 		t.Errorf("ObjectOverride has %d fields, want %d", len(overrideKeys), ot.NumField()-len(notOverridable))
 	}
 
-	// Setting every override field changes every overridable field of a zero object. The 3D look fields exclude each other (a primitive, a model narrowed to a node or to a mesh, or a grid map), so each variant sets one valid combination of them, and together they set them all. CSG excludes the others too, so only the variant whose look names csg sets it.
+	// Setting every override field changes every overridable field of a zero object. The 3D look fields exclude each other (a primitive, a model narrowed to a node or to a mesh, or a grid map), so each variant sets one valid combination of them, and together they set them all. CSG excludes the others too, so only the variant whose look names csg sets it. Subdivide needs a primitive or CSG, so only those variants set it.
 	variants := []map[string]string{
-		{"mesh": "box", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "terrain": "", "grid": ""},
+		{"mesh": "box", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "terrain": "", "grid": "", "subdivide": "set"},
 		{"mesh": "", "model": "m.glb", "modelNode": "n", "modelMesh": "", "gridMap": "", "terrain": "", "grid": ""},
 		{"mesh": "", "model": "m.glb", "modelNode": "", "modelMesh": "m", "gridMap": "", "terrain": "", "grid": ""},
 		{"mesh": "", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "levels/keep.gridmap.yaml", "terrain": "", "grid": ""},
 		{"mesh": "", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "terrain": "terrain/island.terrain.yaml", "grid": "far", "alwaysLoaded": "false"},
-		{"mesh": "", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "terrain": "", "grid": "", "csg": "set"},
+		{"mesh": "", "model": "", "modelNode": "", "modelMesh": "", "gridMap": "", "terrain": "", "grid": "", "csg": "set", "subdivide": "set"},
 	}
 	set := make(map[string]bool)
 	for _, look := range variants {
@@ -691,6 +691,11 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 							continue
 						}
 						e.Set(reflect.ValueOf(sceneformat.ArrayDoc{Count: 2}))
+					case reflect.TypeFor[sceneformat.SubdivideOverride]():
+						if look["subdivide"] == "" {
+							continue
+						}
+						e.Set(reflect.ValueOf(sceneformat.SubdivideOverride{Levels: 2}))
 					case reflect.TypeFor[sceneformat.SoundEmitterDoc]():
 						e.Set(reflect.ValueOf(sceneformat.SoundEmitterDoc{Sound: "sfx/hum.ogg", Loop: true}))
 					case reflect.TypeFor[sceneformat.SoundZoneDoc]():

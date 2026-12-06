@@ -2081,6 +2081,14 @@
             "cylinder"
           ]
         },
+        "subdivide": {
+          "description": "Subdivide optionally smooths the object's geometry with Loop subdivision before it is drawn. It requires Mesh or a CSG root (an object with CSG that is not a child of a CSG combiner) and cannot be combined with Model; package scenemodel subdivides the drawn mesh and BakeCSG output, never a CSG collider. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SubdivideDoc"
+            }
+          ]
+        },
         "flipX": {
           "description": "FlipX and FlipY mirror the sprite inside its untrimmed frame box.",
           "type": "boolean"
@@ -3451,6 +3459,22 @@
       "required": [
         "atlas",
         "frame"
+      ],
+      "additionalProperties": false
+    },
+    "SubdivideDoc": {
+      "description": "SubdivideDoc asks for Loop subdivision of an object's built-in primitive or CSG root geometry (ObjectDoc.Subdivide). Version 4.",
+      "type": "object",
+      "properties": {
+        "levels": {
+          "description": "Levels is how many times the triangle mesh is subdivided, from 1 to 3; each level multiplies the triangle count by 4.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        }
+      },
+      "required": [
+        "levels"
       ],
       "additionalProperties": false
     },

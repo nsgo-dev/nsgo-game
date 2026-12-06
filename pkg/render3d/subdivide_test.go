@@ -1,0 +1,294 @@
+package render3d_test
+
+import (
+	"errors"
+	"math"
+	"reflect"
+	"testing"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
+)
+
+// splitBox returns a unit cube centered on the origin whose six faces each have their own four vertices, normals and UVs from 0 to 1, as a flat-shaded primitive is built.
+func splitBox() render3d.Mesh {
+	var m render3d.Mesh
+	faces := [6]struct{ n, u, v math3d.Vec3 }{
+		{math3d.Vec3{X: 1}, math3d.Vec3{Z: -1}, math3d.Vec3{Y: -1}},
+		{math3d.Vec3{X: -1}, math3d.Vec3{Z: 1}, math3d.Vec3{Y: -1}},
+		{math3d.Vec3{Y: 1}, math3d.Vec3{X: 1}, math3d.Vec3{Z: 1}},
+		{math3d.Vec3{Y: -1}, math3d.Vec3{X: 1}, math3d.Vec3{Z: -1}},
+		{math3d.Vec3{Z: 1}, math3d.Vec3{X: 1}, math3d.Vec3{Y: -1}},
+		{math3d.Vec3{Z: -1}, math3d.Vec3{X: -1}, math3d.Vec3{Y: -1}},
+	}
+	for _, f := range faces {
+		base := uint32(len(m.Positions))
+		for _, c := range [4][2]float32{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}} {
+			p := f.n.Scale(0.5).Add(f.u.Scale(c[0] * 0.5)).Add(f.v.Scale(c[1] * 0.5))
+			m.Positions = append(m.Positions, p)
+			m.Normals = append(m.Normals, f.n)
+			m.UVs = append(m.UVs, math3d.Vec2{X: (c[0] + 1) / 2, Y: (c[1] + 1) / 2})
+		}
+		// Wind counter-clockwise from outside: u cross v must point along n.
+		if f.u.Cross(f.v).Dot(f.n) > 0 {
+			m.Indices = append(m.Indices, base, base+1, base+2, base, base+2, base+3)
+		} else {
+			m.Indices = append(m.Indices, base, base+2, base+1, base, base+3, base+2)
+		}
+	}
+	return m
+}
+
+// tetrahedron returns a regular tetrahedron centered on the origin with shared vertices, wound counter-clockwise from outside.
+func tetrahedron() render3d.Mesh {
+	return render3d.Mesh{
+		Positions: []math3d.Vec3{{X: 1, Y: 1, Z: 1}, {X: 1, Y: -1, Z: -1}, {X: -1, Y: 1, Z: -1}, {X: -1, Y: -1, Z: 1}},
+		Indices:   []uint32{0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2},
+	}
+}
+
+// edgeUse counts the triangles on each undirected edge of m, with positions welded exactly.
+func edgeUse(m render3d.Mesh) map[[2]math3d.Vec3]int {
+	key := func(a, b math3d.Vec3) [2]math3d.Vec3 {
+		if a.X > b.X || (a.X == b.X && (a.Y > b.Y || (a.Y == b.Y && a.Z > b.Z))) {
+			a, b = b, a
+		}
+		return [2]math3d.Vec3{a, b}
+	}
+	use := make(map[[2]math3d.Vec3]int)
+	for i := 0; i < len(m.Indices); i += 3 {
+		p := [3]math3d.Vec3{m.Positions[m.Indices[i]], m.Positions[m.Indices[i+1]], m.Positions[m.Indices[i+2]]}
+		for k := range 3 {
+			use[key(p[k], p[(k+1)%3])]++
+		}
+	}
+	return use
+}
+
+func near(a, b math3d.Vec3, eps float32) bool {
+	return a.Sub(b).Len() <= eps
+}
+
+func TestSubdivideTetrahedronMatchesLoopReference(t *testing.T) {
+	m := tetrahedron()
+	out, err := m.Subdivide(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(out.Indices) / 3; got != 16 {
+		t.Fatalf("triangles = %d, want 16", got)
+	}
+	// With valence 3, beta is 3/16: an old vertex moves to 7/16 v + 3/16 (sum of the other three) = v/4, because the four vertices sum to zero. An edge point is 3/8 (a+b) + 1/8 (c+d) = (a+b)/4 for the same reason.
+	var want []math3d.Vec3
+	for i, v := range m.Positions {
+		want = append(want, v.Scale(0.25))
+		for _, w := range m.Positions[i+1:] {
+			want = append(want, v.Add(w).Scale(0.25))
+		}
+	}
+	if len(out.Positions) != len(want) {
+		t.Fatalf("positions = %d, want %d", len(out.Positions), len(want))
+	}
+	for _, w := range want {
+		found := false
+		for _, p := range out.Positions {
+			if near(p, w, 1e-5) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("no output vertex at reference position %v; got %v", w, out.Positions)
+		}
+	}
+}
+
+func TestSubdivideClosedMeshQuadruplesTriangles(t *testing.T) {
+	for levels := 1; levels <= render3d.MaxSubdivideLevels; levels++ {
+		out, err := tetrahedron().Subdivide(levels)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 4 << (2 * levels)
+		if got := len(out.Indices) / 3; got != want {
+			t.Errorf("levels %d: triangles = %d, want %d", levels, got, want)
+		}
+		for e, n := range edgeUse(out) {
+			if n != 2 {
+				t.Fatalf("levels %d: edge %v used by %d triangles, want 2", levels, e, n)
+			}
+		}
+	}
+}
+
+func TestSubdivideSplitBoxIsWatertightAndSmooth(t *testing.T) {
+	in := splitBox()
+	inUVs := append([]math3d.Vec2(nil), in.UVs...)
+	out, err := in.Subdivide(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(in.UVs, inUVs) {
+		t.Fatal("Subdivide changed the input mesh's UVs")
+	}
+	if err := out.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := len(out.Indices)/3, 12*16; got != want {
+		t.Fatalf("triangles = %d, want %d", got, want)
+	}
+	for e, n := range edgeUse(out) {
+		if n != 2 {
+			t.Fatalf("edge %v used by %d triangles, want 2 (box not watertight)", e, n)
+		}
+	}
+	// Loop smoothing pulls the corners in: no vertex may stay at a cube corner.
+	for _, p := range out.Positions {
+		if near(math3d.Vec3{X: abs(p.X), Y: abs(p.Y), Z: abs(p.Z)}, math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, 1e-4) {
+			t.Fatalf("vertex %v is still at a cube corner", p)
+		}
+	}
+	for i, uv := range out.UVs {
+		if uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1 {
+			t.Fatalf("UV %d = %v is outside the input range [0, 1]", i, uv)
+		}
+	}
+	for i, n := range out.Normals {
+		if l := n.Len(); math.Abs(float64(l)-1) > 1e-4 {
+			t.Fatalf("normal %d has length %v", i, l)
+		}
+		if n.Dot(out.Positions[i]) <= 0 {
+			t.Fatalf("normal %d = %v points inward at %v", i, n, out.Positions[i])
+		}
+	}
+	// Each output vertex at the same position has the same normal, so the shading has no seam where the box's faces met.
+	byPos := make(map[math3d.Vec3]math3d.Vec3)
+	for i, p := range out.Positions {
+		if n, ok := byPos[p]; ok && n != out.Normals[i] {
+			t.Fatalf("vertex at %v has normals %v and %v", p, n, out.Normals[i])
+		}
+		byPos[p] = out.Normals[i]
+	}
+}
+
+func abs(v float32) float32 { return float32(math.Abs(float64(v))) }
+
+func TestSubdividePlaneKeepsCornersAndStraightBorder(t *testing.T) {
+	m := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: -0.5, Z: -0.5}, {X: 0.5, Z: -0.5}, {X: 0.5, Z: 0.5}, {X: -0.5, Z: 0.5}},
+		UVs:       []math3d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 1, Y: 1}, {X: 0, Y: 1}},
+		Indices:   []uint32{0, 2, 1, 0, 3, 2},
+	}
+	out, err := m.Subdivide(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range m.Positions {
+		found := false
+		for _, p := range out.Positions {
+			if p == c {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("corner %v moved", c)
+		}
+	}
+	for _, p := range out.Positions {
+		if p.Y != 0 || abs(p.X) > 0.5+1e-6 || abs(p.Z) > 0.5+1e-6 {
+			t.Fatalf("vertex %v left the plane's square", p)
+		}
+	}
+	// Border vertices stay on the border lines.
+	for e, n := range edgeUse(out) {
+		if n != 1 {
+			continue
+		}
+		for _, p := range e {
+			if abs(abs(p.X)-0.5) > 1e-6 && abs(abs(p.Z)-0.5) > 1e-6 {
+				t.Fatalf("border vertex %v is off the square's outline", p)
+			}
+		}
+	}
+}
+
+func TestSubdivideToleratesOpenAndNonManifoldEdges(t *testing.T) {
+	// Three triangles share the edge 0-1 (non-manifold); the rest of their edges are open.
+	m := render3d.Mesh{
+		Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}, {Z: 1}, {Y: -1, Z: -1}},
+		Indices:   []uint32{0, 1, 2, 1, 0, 3, 0, 1, 4},
+	}
+	out, err := m.Subdivide(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(out.Indices) / 3; got != 3*16 {
+		t.Fatalf("triangles = %d, want %d", got, 3*16)
+	}
+	if err := out.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSubdivideIsDeterministic(t *testing.T) {
+	a, err := splitBox().Subdivide(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		b, err := splitBox().Subdivide(3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(a, b) {
+			t.Fatal("two subdivisions of the same mesh differ")
+		}
+	}
+}
+
+func TestSubdivideKeepsTriangleOrderPerParent(t *testing.T) {
+	m := splitBox()
+	out, err := m.Subdivide(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Triangle i of the result lies in input triangle i/4: its centroid is on the same face of the cube.
+	for i := 0; i < len(out.Indices)/3; i++ {
+		parent := i / 4
+		n := m.Normals[m.Indices[parent*3]]
+		c := out.Positions[out.Indices[i*3]].Add(out.Positions[out.Indices[i*3+1]]).Add(out.Positions[out.Indices[i*3+2]]).Scale(1.0 / 3)
+		if c.Dot(n) <= 0 {
+			t.Fatalf("triangle %d (centroid %v) is not on the face of parent %d (normal %v)", i, c, parent, n)
+		}
+	}
+}
+
+func TestSubdivideRegeneratesTangents(t *testing.T) {
+	m := splitBox()
+	if err := m.GenerateTangents(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := m.Subdivide(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Tangents) != len(out.Positions) {
+		t.Fatalf("tangents = %d, want %d", len(out.Tangents), len(out.Positions))
+	}
+}
+
+func TestSubdivideRejectsBadLevelsAndHugeResults(t *testing.T) {
+	for _, levels := range []int{0, render3d.MaxSubdivideLevels + 1} {
+		if _, err := tetrahedron().Subdivide(levels); !errors.Is(err, render3d.ErrInvalidMesh) {
+			t.Errorf("levels %d: err = %v, want ErrInvalidMesh", levels, err)
+		}
+	}
+	tris := render3d.MaxSubdivideTriangles>>6 + 1
+	m := render3d.Mesh{Positions: make([]math3d.Vec3, tris*3)}
+	for i := range m.Positions {
+		m.Positions[i] = math3d.Vec3{X: float32(i)}
+	}
+	if _, err := m.Subdivide(3); !errors.Is(err, render3d.ErrSubdivideTooLarge) {
+		t.Fatalf("err = %v, want ErrSubdivideTooLarge", err)
+	}
+}

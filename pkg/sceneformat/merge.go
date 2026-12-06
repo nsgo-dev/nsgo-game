@@ -1345,6 +1345,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		ScaleZ:           mergePtr(m, st, ctx, fn("scaleZ"), b.ScaleZ, o.ScaleZ, t.ScaleZ),
 		Depth:            mergePtr(m, st, ctx, fn("depth"), b.Depth, o.Depth, t.Depth),
 		Mesh:             mergePtr(m, st, ctx, fn("mesh"), b.Mesh, o.Mesh, t.Mesh),
+		Subdivide:        mergePtr(m, st, ctx, fn("subdivide"), b.Subdivide, o.Subdivide, t.Subdivide),
 		Model:            mergePtr(m, st, ctx, fn("model"), b.Model, o.Model, t.Model),
 		ModelNode:        mergePtr(m, st, ctx, fn("modelNode"), b.ModelNode, o.ModelNode, t.ModelNode),
 		ModelMesh:        mergePtr(m, st, ctx, fn("modelMesh"), b.ModelMesh, o.ModelMesh, t.ModelMesh),
@@ -2561,6 +2562,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		ScaleZ:           mergePtr(m, st, ctx, "scaleZ", b.ScaleZ, o.ScaleZ, t.ScaleZ),
 		Depth:            mergeScalar(m, st, ctx, "depth", b.Depth, o.Depth, t.Depth),
 		Mesh:             mergeScalar(m, st, ctx, "mesh", b.Mesh, o.Mesh, t.Mesh),
+		Subdivide:        mergePtr(m, st, ctx, "subdivide", b.Subdivide, o.Subdivide, t.Subdivide),
 		Model:            mergeScalar(m, st, ctx, "model", b.Model, o.Model, t.Model),
 		ModelNode:        mergeScalar(m, st, ctx, "modelNode", b.ModelNode, o.ModelNode, t.ModelNode),
 		ModelMesh:        mergeScalar(m, st, ctx, "modelMesh", b.ModelMesh, o.ModelMesh, t.ModelMesh),
@@ -3194,6 +3196,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.ScaleZ, b.ScaleZ) &&
 		ptrEqual(a.Depth, b.Depth) &&
 		ptrEqual(a.Mesh, b.Mesh) &&
+		ptrEqual(a.Subdivide, b.Subdivide) &&
 		ptrEqual(a.Model, b.Model) &&
 		ptrEqual(a.ModelNode, b.ModelNode) &&
 		ptrEqual(a.ModelMesh, b.ModelMesh) &&
@@ -3265,6 +3268,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		ptrEqual(a.ScaleZ, b.ScaleZ) &&
 		a.Depth == b.Depth &&
 		a.Mesh == b.Mesh &&
+		ptrEqual(a.Subdivide, b.Subdivide) &&
 		a.Model == b.Model &&
 		a.ModelNode == b.ModelNode &&
 		a.ModelMesh == b.ModelMesh &&
@@ -3446,6 +3450,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		ScaleZ:           clonePtr(o.ScaleZ),
 		Depth:            clonePtr(o.Depth),
 		Mesh:             clonePtr(o.Mesh),
+		Subdivide:        clonePtr(o.Subdivide),
 		Model:            clonePtr(o.Model),
 		ModelNode:        clonePtr(o.ModelNode),
 		ModelMesh:        clonePtr(o.ModelMesh),
@@ -3529,6 +3534,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.MorphWeights = maps.Clone(o.MorphWeights)
 	cp.VisibilityLayers = slices.Clone(o.VisibilityLayers)
 	cp.LightMask = clonePtr(o.LightMask)
+	cp.Subdivide = clonePtr(o.Subdivide)
 	cp.Sprite = cloneSprite(o.Sprite)
 	cp.Occluder = cloneOccluder(o.Occluder)
 	cp.VisibilityRange = o.VisibilityRange.Clone()

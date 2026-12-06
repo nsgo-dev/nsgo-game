@@ -627,6 +627,13 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	setPointer(&o.ScaleZ, ov.ScaleZ)
 	setValue(&o.Depth, ov.Depth)
 	setValue(&o.Mesh, ov.Mesh)
+	if ov.Subdivide != nil {
+		if ov.Subdivide.Levels == 0 {
+			o.Subdivide = nil
+		} else {
+			o.Subdivide = &SubdivideDoc{Levels: ov.Subdivide.Levels}
+		}
+	}
 	setValue(&o.Model, ov.Model)
 	setValue(&o.ModelNode, ov.ModelNode)
 	setValue(&o.ModelMesh, ov.ModelMesh)
@@ -924,6 +931,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.MorphWeights = maps.Clone(o.MorphWeights)
 	out.VisibilityLayers = slices.Clone(o.VisibilityLayers)
 	out.LightMask = clonePtr(o.LightMask)
+	out.Subdivide = clonePtr(o.Subdivide)
 	out.Sprite = clonePtr(o.Sprite)
 	out.Occluder = cloneOccluder(o.Occluder)
 	out.VisibilityRange = o.VisibilityRange.Clone()
@@ -975,6 +983,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.ScaleZ = clonePtr(ov.ScaleZ)
 		c.Depth = clonePtr(ov.Depth)
 		c.Mesh = clonePtr(ov.Mesh)
+		c.Subdivide = clonePtr(ov.Subdivide)
 		c.Model = clonePtr(ov.Model)
 		c.ModelNode = clonePtr(ov.ModelNode)
 		c.ModelMesh = clonePtr(ov.ModelMesh)

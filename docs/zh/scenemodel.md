@@ -39,6 +39,7 @@ layers:
 | 字段 | 含义 |
 | --- | --- |
 | `mesh` | 内置基本形体：`box`（边长 1）、`sphere`（直径 1）、`plane`（XZ 平面上 1 × 1，朝向 +Y）、`cylinder`（直径 1、高 1）或 `capsule`（直径 1、高 2），以对象原点为中心，圆形的轴沿 Y，因此对象的缩放就是以米为单位的大小。其他取值会被拒绝。 |
+| `subdivide` | 版本 4，需要 `mesh` 或位于 CSG 根对象上，不能与 `model` 同时使用。`{levels: 1..3}` 在绘制前用 Loop 细分（`render3d.Mesh.Subdivide`）平滑几何，因此 `mesh: box` 加 `subdivide: {levels: 2}` 会画成一个圆润的团块。基本形体按名称和细分级数缓存；CSG 根对象细分整个组合结果，材质边界保持相连，每个部分保留自己的材质，CSG 缓存键包含细分级数。生成的 CSG 碰撞体仍使用未细分的网格。CSG 子对象不能设置它。覆盖项会替换级数，覆盖项中的 `levels: 0` 会移除继承来的设置。结果超过 `render3d.MaxSubdivideTriangles` 时，构建失败并返回指向 `subdivide` 的 `*sceneformat.FieldError`。 |
 | `model` | 版本 2。对象绘制的模型，用从项目根目录起、以斜杠分隔的路径指定：`.gltf` 文件（它的单独缓冲区和图片从同一目录读取）、`.glb` 文件，或在加载时转换为 glTF 的 OBJ（`.obj`）或 STL（`.stl`）文件（[OBJ 与 STL 模型](#obj-与-stl-模型)）。没有 `modelNode` 或 `modelMesh` 时，对象绘制模型默认场景（没有默认场景时取第一个场景，没有场景时取所有没有父节点的节点）的每个节点，每个都作为对象的子节点，带有它的 glTF 变换。不能与 `mesh` 同时使用。 |
 | `modelNode` | 版本 2，需要 `model`。模型中第一个叫这个名字的节点，画在对象的节点上，它的后代作为子节点；对象自己的变换取代该节点的变换。 |
 | `modelMesh` | 版本 2，需要 `model`，不能与 `modelNode` 同时使用。模型中第一个叫这个名字的网格，画在对象原点。 |
