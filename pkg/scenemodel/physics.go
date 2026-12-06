@@ -36,7 +36,7 @@ type Physics struct {
 	TriMeshes map[string]*physics3d.TriMeshCollider
 	// Heightfields maps each scene object ID with a static heightfield collider to its *physics3d.HeightfieldCollider in World.
 	Heightfields map[string]*physics3d.HeightfieldCollider
-	// BeforeStep, if set, is called with the simulation time before every fixed step, including steps replayed by SeekTo, so the caller can pose animated (kinematic) nodes for that time, for example by seeking its cutscene timeline.
+	// BeforeStep, if set, is called before every step (including steps replayed by SeekTo) with the step's target simulation time (step * fixedStep on the fixed grid, or simTime + dt for off-grid Step calls), so the caller can pose animated (kinematic) nodes to where they should be at the end of that step, for example by seeking a cutscene timeline.
 	BeforeStep func(t time.Duration)
 
 	built       *Built
@@ -195,6 +195,9 @@ func (p *Physics) Step(dt time.Duration) {
 func (p *Physics) SeekTo(t time.Duration) error {
 	if p == nil || p.World == nil {
 		return errors.New("scenemodel: SeekTo on nil Physics")
+	}
+	if p.fixedStep <= 0 || len(p.checkpoints) == 0 {
+		return errors.New("scenemodel: SeekTo requires a Physics built by BuildPhysics")
 	}
 	if t < 0 {
 		return fmt.Errorf("scenemodel: SeekTo time %v must not be negative", t)
@@ -402,7 +405,7 @@ func (r *physicsAssetResolver) Model(p string) (*gltf.Document, error) {
 			return mr.Model(p)
 		}
 		if fr, ok := r.caller.(sceneformat.FileResolver); ok {
-			return gltf.LoadFS(physicsFileResolverFS{fr: fr}, p)
+			return gltf.LoadModelFS(physicsFileResolverFS{fr: fr}, p)
 		}
 	}
 	if r.models != nil {

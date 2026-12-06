@@ -837,4 +837,7 @@ func TestPhysics3DComponentContractCoversRuntimeFields(t *testing.T) {
 	if err := reg.CheckComponent("collider3d", map[string]any{"shape": "unknown"}); err == nil {
 		t.Fatal("collider3d accepted unknown shape")
 	}
+	if err := reg.CheckComponent("collider3d", map[string]any{"version": 1, "bogus": true}); err == nil {
+		t.Fatal("collider3d accepted unknown field")
+	}
 }

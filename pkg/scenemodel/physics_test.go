@@ -929,11 +929,20 @@ layers:
 
 	// Reference: Step forward frame by frame.
 	refBuilt, refPhys := buildOne(t)
+	var stepTimes []time.Duration
+	origBefore := refPhys.BeforeStep
+	refPhys.BeforeStep = func(at time.Duration) {
+		stepTimes = append(stepTimes, at)
+		origBefore(at)
+	}
 	want := make([]map[string]nodePoseBits, frames+1)
 	want[0] = captureAll(refBuilt)
 	for i := 1; i <= frames; i++ {
 		refPhys.Step(dt)
 		want[i] = captureAll(refBuilt)
+	}
+	if len(stepTimes) != frames || stepTimes[0] != dt || stepTimes[frames-1] != time.Duration(frames)*dt {
+		t.Fatalf("BeforeStep received %d timestamps (first=%v, last=%v), want %d with target times [%v..%v]", len(stepTimes), stepTimes[0], stepTimes[len(stepTimes)-1], frames, dt, time.Duration(frames)*dt)
 	}
 
 	// Verify the translating kinematic paddle pushed crate significantly in +X and stopped at x=1.
@@ -1108,11 +1117,15 @@ func TestBuildPhysicsValidationAndEdgeCases(t *testing.T) {
 		}
 	}
 
-	// Nil receiver safety.
+	// Nil and uninitialized receiver safety.
 	var nilPhys *scenemodel.Physics
 	nilPhys.Step(scenemodel.DefaultPhysicsStep)
 	if err := nilPhys.SeekTo(0); err == nil {
 		t.Fatal("(*Physics)(nil).SeekTo(0) succeeded, want error")
+	}
+	uninitPhys := &scenemodel.Physics{World: physics3d.NewWorld()}
+	if err := uninitPhys.SeekTo(0); err == nil {
+		t.Fatal("uninitialized Physics.SeekTo(0) succeeded, want error")
 	}
 
 	phys, err := scenemodel.BuildPhysics(built, nil, nil)
