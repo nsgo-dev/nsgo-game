@@ -465,6 +465,10 @@ glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{
 
 `NewRenderer` 通过设备上已连接的管线缓存编译；设备没有缓存时，它用 `render3d.AttachPipelineCache` 连接一个，因此第二次启动会从 `cx.CacheDir()/pipelines` 读取已编译的管线。游戏先连接的缓存会被保留，并由该设备上的所有渲染器共用。在加载阶段构造渲染器，使内置的 lit 管线在第一帧前完成编译。如果游戏会切换到 `ShadingUnlit`，设置 `RendererOptions.PrecompileUnlit`，让 `NewRenderer` 一并创建这组管线，游戏过程中的 `SetShading` 就不会再编译。`PipelineCacheStats` 报告缓存的命中、未命中与编译次数。
 
+### 程序化天空
+
+当 `environment.sky.kind` 为 `procedural` 时，`Build` 会在遍历完场景的对象与光源后，通过 `render3d.ProceduralSkyHDRCubemap` 在 CPU 上按每面 `radianceSize` 像素（省略时默认 `128`）烘焙线性 HDR 立方体贴图。天空以 `horizonCurve`（默认 `0.15`）曲线从 `horizon`（默认 `"#a8b8c7"`）向上过渡到 `top`（默认 `"#3d6194"`）、向下过渡到 `ground`（默认 `"#2b2b2e"`），并按 `rotation`（固定轴顺序 `Rz * Ry * Rx` 的弧度）旋转。当 `sunDiskScale > 0` 时，会沿第一个可见方向光构建时世界 `-Z` 的反方向（`-SunDir`）烘焙叠加的 HDR 太阳圆盘（角半径 `1.5° * sunDiskScale` 并限制不超过 `pi`，在地平线处裁剪，含 `temperature` 的线性颜色乘以强度）；之后移动该光源（例如经由时间线）不会重新烘焙天空，`sunDiskScale: 0` 或没有可见方向光时不绘制太阳圆盘。与 `gradient` 一样，`iblIntensity` 未显式设置时保持为 `0`；设置正值后，`Build` 会基于烘焙的立方体贴图计算球谐辐照度与预过滤镜面 IBL（`radianceSize > 128` 时 IBL 上限为每面 `128` 像素）。
+
 ### 屏幕空间反射
 
 <<<<<<< HEAD

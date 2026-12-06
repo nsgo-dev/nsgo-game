@@ -444,6 +444,65 @@ func TestProceduralAndPhysicalSkySettings(t *testing.T) {
 	if _, err := sceneformat.Parse([]byte("version: 4\nenvironment: {sky: {kind: procedural, update: never}}\n")); err == nil {
 		t.Fatal("expected invalid sky update mode")
 	}
+
+	// Procedural sky accepts top, horizon and ground, defaults omitted fields, and round-trips deterministically.
+	procYAML := []byte("version: 4\nenvironment:\n  sky:\n    kind: procedural\n    top: \"#2f5fa8\"\n    horizon: \"#d8c8b8\"\n    ground: \"#2c241e\"\n    horizonCurve: 0.2\n    rotation: [0, 0.5, 0]\n    radianceSize: 64\n    sunDiskScale: 1.5\n")
+	procDoc, err := sceneformat.Parse(procYAML)
+	if err != nil {
+		t.Fatalf("Parse procedural sky with horizon/ground: %v", err)
+	}
+	sky := procDoc.Environment.Sky
+	if sky.Top != "#2f5fa8" || sky.Horizon != "#d8c8b8" || sky.Ground != "#2c241e" || sky.HorizonCurve != 0.2 || sky.RadianceSize != 64 || sky.SunDiskScale != 1.5 {
+		t.Fatalf("procedural sky fields mismatch: %+v", sky)
+	}
+	enc1, err := sceneformat.Encode(procDoc)
+	if err != nil {
+		t.Fatalf("Encode procedural sky: %v", err)
+	}
+	procDoc2, err := sceneformat.Parse(enc1)
+	if err != nil {
+		t.Fatalf("re-Parse procedural sky: %v", err)
+	}
+	enc2, err := sceneformat.Encode(procDoc2)
+	if err != nil {
+		t.Fatalf("re-Encode procedural sky: %v", err)
+	}
+	if string(enc1) != string(enc2) {
+		t.Fatalf("procedural sky round-trip not deterministic:\n%s\nvs\n%s", enc1, enc2)
+	}
+
+	// Procedural sky defaults when omitted.
+	minProc, err := sceneformat.Parse([]byte("version: 4\nenvironment: {sky: {kind: procedural}}\n"))
+	if err != nil {
+		t.Fatalf("Parse minimal procedural sky: %v", err)
+	}
+	ms := minProc.Environment.Sky
+	if ms.EffectiveTop() != "#3d6194" || ms.EffectiveHorizon() != "#a8b8c7" || ms.EffectiveGround() != "#2b2b2e" || ms.EffectiveHorizonCurve() != 0.15 {
+		t.Fatalf("unexpected procedural sky defaults: top=%q horizon=%q ground=%q curve=%v", ms.EffectiveTop(), ms.EffectiveHorizon(), ms.EffectiveGround(), ms.EffectiveHorizonCurve())
+	}
+
+	// Horizon and ground remain refused on color, hdr and physical; zenith remains refused on procedural.
+	for name, tc := range map[string]struct{ yaml, path string }{
+		"color horizon":      {"version: 4\nenvironment: {sky: {kind: color, horizon: \"#a8b8c7\"}}\n", "environment.sky.horizon"},
+		"color ground":       {"version: 4\nenvironment: {sky: {kind: color, ground: \"#2b2b2e\"}}\n", "environment.sky.ground"},
+		"hdr horizon":        {"version: 4\nenvironment: {sky: {kind: hdr, hdr: env/sky.hdr, horizon: \"#a8b8c7\"}}\n", "environment.sky.horizon"},
+		"hdr ground":         {"version: 4\nenvironment: {sky: {kind: hdr, hdr: env/sky.hdr, ground: \"#2b2b2e\"}}\n", "environment.sky.ground"},
+		"physical horizon":   {"version: 4\nenvironment: {sky: {kind: physical, horizon: \"#a8b8c7\"}}\n", "environment.sky.horizon"},
+		"physical ground":    {"version: 4\nenvironment: {sky: {kind: physical, ground: \"#2b2b2e\"}}\n", "environment.sky.ground"},
+		"procedural zenith":  {"version: 4\nenvironment: {sky: {kind: procedural, zenith: \"#3d6194\"}}\n", "environment.sky.zenith"},
+		"procedural bad hor": {"version: 4\nenvironment: {sky: {kind: procedural, horizon: notacolor}}\n", "environment.sky.horizon"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := sceneformat.Parse([]byte(tc.yaml))
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) {
+				t.Fatalf("Parse(%s) error = %v, want FieldError", name, err)
+			}
+			if got := strings.Join(fe.Path, "."); got != tc.path {
+				t.Fatalf("Parse(%s) FieldError path = %s, want %s (%v)", name, got, tc.path, err)
+			}
+		})
+	}
 }
 
 func TestColorGradingAndSSRSettings(t *testing.T) {

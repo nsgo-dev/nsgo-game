@@ -2105,7 +2105,7 @@ func (r *Renderer) Shading() Shading {
 	return r.shading
 }
 
-// HasSky reports whether DrawSky draws anything: the built scene has a gradient, HDR or physical skybox cubemap, or a `sky: color` sky under RendererOptions.LinearOutput.
+// HasSky reports whether DrawSky draws anything: the built scene has a gradient, procedural, HDR or physical skybox cubemap, or a `sky: color` sky under RendererOptions.LinearOutput.
 func (r *Renderer) HasSky() bool {
 	return r != nil && r.skyPipe != nil && r.skyGroup != nil
 }
@@ -3031,7 +3031,7 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 	}
 }
 
-// DrawSky draws the scene's gradient or HDR skybox cubemap into pass using the scene's exposure and tone mapping operator, or under RendererOptions.LinearOutput as linear radiance, where it also draws a `sky: color` sky. Call it before Draw inside the render pass; it does nothing when HasSky is false or in ShadingDepth, ShadingNormal and ShadingObjectID.
+// DrawSky draws the scene's gradient, procedural, HDR or physical skybox cubemap into pass using the scene's exposure and tone mapping operator, or under RendererOptions.LinearOutput as linear radiance, where it also draws a `sky: color` sky. Call it before Draw inside the render pass; it does nothing when HasSky is false or in ShadingDepth, ShadingNormal and ShadingObjectID.
 func (r *Renderer) DrawSky(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil {
 		return

@@ -1077,6 +1077,157 @@ func gradientSkyHDRCubemap(zenith, horizon, ground [3]float32, faceSize int, inv
 	return cm, nil
 }
 
+// DefaultProceduralSkyCurve is the default horizon blend curve [ProceduralSkyHDRCubemap] uses when [ProceduralSky].Curve is zero.
+const DefaultProceduralSkyCurve float32 = 0.15
+
+// ProceduralSky configures [ProceduralSkyHDRCubemap]: a three-band linear HDR sky dome with a configurable horizon blend curve, 3D Euler rotation and an optional additive sun disk.
+type ProceduralSky struct {
+	// Top is the linear RGB color at the zenith (+Y). Must be finite and non-negative; values above 1.0 are preserved.
+	Top [3]float32
+	// Horizon is the linear RGB color at the horizon (y = 0). Must be finite and non-negative; values above 1.0 are preserved.
+	Horizon [3]float32
+	// Ground is the linear RGB color at the nadir (-Y). Must be finite and non-negative; values above 1.0 are preserved.
+	Ground [3]float32
+	// Curve shapes how the sky blends from Horizon toward Top and Ground via clamp(1 - pow(1 - |d.y|, 1/Curve), 0, 1). Zero defaults to [DefaultProceduralSkyCurve] (0.15). Smaller positive values sharpen the horizon band and pull elevations closer to Top/Ground; larger values widen the horizon band. Must be finite and non-negative.
+	Curve float32
+	// Rotation rotates the sky about the X, Y and Z axes in radians (fixed-axis order Rz * Ry * Rx); each texel direction is transformed by the inverse of Rotation before evaluating the gradient and sun disk. Must be finite.
+	Rotation math3d.Vec3
+	// SunDir is the direction the sunlight travels (matching [DirectionalLight].Direction), so the sun disk sits toward -SunDir. Must be finite, and non-zero when a sun disk is drawn (SunAngularRadius > 0 and SunColor is non-zero).
+	SunDir math3d.Vec3
+	// SunColor is the additive linear HDR RGB radiance of the sun disk; values above 1.0 are preserved so the disk can be brighter than the sky. All-zero draws no disk. Must be finite and non-negative.
+	SunColor [3]float32
+	// SunAngularRadius is the outer angular radius of the sun disk in radians, with a smooth falloff over the outer quarter of the radius. Zero draws no disk. Must be finite and in [0, pi].
+	SunAngularRadius float32
+}
+
+// Validate checks that every field of s is finite and in range, returning an error wrapping [ErrInvalidCubemap] otherwise.
+func (s ProceduralSky) Validate() error {
+	for _, named := range [...]struct {
+		name string
+		c    [3]float32
+	}{
+		{"top", s.Top},
+		{"horizon", s.Horizon},
+		{"ground", s.Ground},
+		{"sun", s.SunColor},
+	} {
+		c := named.c
+		if !finite(c[0]) || !finite(c[1]) || !finite(c[2]) || c[0] < 0 || c[1] < 0 || c[2] < 0 {
+			return fmt.Errorf("%w: procedural sky %s color must be finite and non-negative", ErrInvalidCubemap, named.name)
+		}
+	}
+	if !finite(s.Curve) || s.Curve < 0 {
+		return fmt.Errorf("%w: procedural sky curve %v must be finite and non-negative", ErrInvalidCubemap, s.Curve)
+	}
+	if !finite(s.Rotation.X) || !finite(s.Rotation.Y) || !finite(s.Rotation.Z) {
+		return fmt.Errorf("%w: procedural sky rotation must be finite", ErrInvalidCubemap)
+	}
+	if !finite(s.SunAngularRadius) || s.SunAngularRadius < 0 || s.SunAngularRadius > math.Pi {
+		return fmt.Errorf("%w: procedural sky sun angular radius %v must be finite and in [0, pi]", ErrInvalidCubemap, s.SunAngularRadius)
+	}
+	if !finite(s.SunDir.X) || !finite(s.SunDir.Y) || !finite(s.SunDir.Z) {
+		return fmt.Errorf("%w: procedural sky sun direction must be finite", ErrInvalidCubemap)
+	}
+	if s.hasSunDisk() {
+		sx, sy, sz := float64(s.SunDir.X), float64(s.SunDir.Y), float64(s.SunDir.Z)
+		if sx*sx+sy*sy+sz*sz <= 1e-12 {
+			return fmt.Errorf("%w: procedural sky sun direction must be non-zero when drawing a sun disk", ErrInvalidCubemap)
+		}
+	}
+	return nil
+}
+
+func (s ProceduralSky) hasSunDisk() bool {
+	return s.SunAngularRadius > 0 && (s.SunColor[0] > 0 || s.SunColor[1] > 0 || s.SunColor[2] > 0)
+}
+
+// ProceduralSkyHDRCubemap bakes sky into a 6-face linear float32 [HDRCubemap] of resolution faceSize x faceSize per face, preserving HDR radiance above 1.0.
+//
+// Each texel direction d is rotated by the inverse of sky.Rotation (fixed-axis order Rz * Ry * Rx), then shaded by mixing Horizon toward Top across the upper hemisphere (d.Y >= 0) and toward Ground across the lower hemisphere (d.Y < 0) with weight clamp(1 - pow(1 - |d.Y|, 1/curve), 0, 1) (curve defaults to [DefaultProceduralSkyCurve] when zero). When sky.SunAngularRadius > 0 and sky.SunColor is non-zero, an additive sun disk with a smooth edge over the outer quarter of its radius is added toward -sky.SunDir across the upper hemisphere (d.Y >= 0) so the ground occludes the disk below the horizon.
+func ProceduralSkyHDRCubemap(sky ProceduralSky, faceSize int) (*HDRCubemap, error) {
+	if faceSize <= 0 {
+		return nil, fmt.Errorf("%w: faceSize %d must be positive", ErrInvalidCubemap, faceSize)
+	}
+	if err := sky.Validate(); err != nil {
+		return nil, err
+	}
+	cm, err := NewHDRCubemap(faceSize)
+	if err != nil {
+		return nil, err
+	}
+
+	curve := float64(sky.Curve)
+	if curve == 0 {
+		curve = float64(DefaultProceduralSkyCurve)
+	}
+	invCurve := 1.0 / curve
+
+	hasRot := sky.Rotation.X != 0 || sky.Rotation.Y != 0 || sky.Rotation.Z != 0
+	var invRot math3d.Quat
+	if hasRot {
+		rx := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, sky.Rotation.X)
+		ry := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, sky.Rotation.Y)
+		rz := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, sky.Rotation.Z)
+		invRot = rz.Mul(ry).Mul(rx).Inverse()
+	}
+
+	hasSun := sky.hasSunDisk()
+	var sunTo [3]float64
+	var innerAngle, outerAngle float64
+	if hasSun {
+		sx, sy, sz := float64(sky.SunDir.X), float64(sky.SunDir.Y), float64(sky.SunDir.Z)
+		invLen := -1.0 / math.Sqrt(sx*sx+sy*sy+sz*sz)
+		sunTo = [3]float64{sx * invLen, sy * invLen, sz * invLen}
+		outerAngle = float64(sky.SunAngularRadius)
+		innerAngle = outerAngle * 0.75
+	}
+
+	invSize := 1.0 / float64(faceSize)
+	for face := range gpu.CubeFace(6) {
+		dst := cm.Faces[face]
+		for py := range faceSize {
+			v := float32((float64(py) + 0.5) * invSize)
+			for px := range faceSize {
+				u := float32((float64(px) + 0.5) * invSize)
+				d := CubeFaceDirection(face, u, v)
+				if hasRot {
+					d = invRot.RotateVec3(d)
+				}
+				var col [3]float64
+				if d.Y >= 0 {
+					t := clamp64(1.0-math.Pow(1.0-clamp64(float64(d.Y), 0, 1), invCurve), 0, 1)
+					col = lerpRGB64(sky.Horizon, sky.Top, t)
+					if hasSun {
+						cosAngle := clamp64(float64(d.X)*sunTo[0]+float64(d.Y)*sunTo[1]+float64(d.Z)*sunTo[2], -1, 1)
+						angle := math.Acos(cosAngle)
+						if angle < outerAngle {
+							var w float64
+							if angle <= innerAngle || outerAngle <= innerAngle {
+								w = 1
+							} else {
+								edge := (outerAngle - angle) / (outerAngle - innerAngle)
+								w = edge * edge * (3 - 2*edge)
+							}
+							col[0] += float64(sky.SunColor[0]) * w
+							col[1] += float64(sky.SunColor[1]) * w
+							col[2] += float64(sky.SunColor[2]) * w
+						}
+					}
+				} else {
+					t := clamp64(1.0-math.Pow(1.0-clamp64(float64(-d.Y), 0, 1), invCurve), 0, 1)
+					col = lerpRGB64(sky.Horizon, sky.Ground, t)
+				}
+				dst[py*faceSize+px] = [3]float32{
+					float32(min(col[0], math.MaxFloat32)),
+					float32(min(col[1], math.MaxFloat32)),
+					float32(min(col[2], math.MaxFloat32)),
+				}
+			}
+		}
+	}
+	return cm, nil
+}
+
 // CubemapFromHDREquirectangular projects a linear floating-point latitude-longitude (equirectangular) [HDRImage] into a 6-face [HDRCubemap] of resolution faceSize x faceSize per face using seamless horizontal wrapping and bilinear filtering in linear light, preserving HDR radiance above 1.0.
 //
 // Longitude u = 0.5 + atan2(z, x) / (2*pi) maps +X to u = 0.5 and +Z to u = 0.75; latitude v = acos(y) / pi maps +Y (zenith) to the top row (v = 0) and -Y (nadir) to the bottom row (v = 1).

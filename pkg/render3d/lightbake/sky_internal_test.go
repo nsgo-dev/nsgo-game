@@ -61,3 +61,46 @@ func TestBakeSkyFollowsGradientRotation(t *testing.T) {
 		}
 	}
 }
+
+func TestBakeSkySamplesProceduralCubemap(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Environment: &sceneformat.EnvironmentDoc{
+			Sky: &sceneformat.SkyDoc{
+				Kind:         sceneformat.SkyProcedural,
+				Top:          "#2040d0",
+				Horizon:      "#c0c0c0",
+				Ground:       "#302010",
+				HorizonCurve: 0.15,
+				RadianceSize: 32,
+				SunDiskScale: 1,
+			},
+			AmbientIntensity: sceneformat.Float32(0),
+			IBLIntensity:     sceneformat.Float32(1.5),
+		},
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:    "sun",
+				RotX:  -0.5,
+				Light: &sceneformat.LightDoc{Kind: sceneformat.LightDirectional, Color: "#fff2d8", Intensity: sceneformat.Float32(3)},
+			}},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sky := buildBakeSky(&built.Environment)
+	if !sky.Enabled || sky.Cubemap != built.Environment.SkyCubemap {
+		t.Fatalf("buildBakeSky for SkyProcedural did not wire SkyCubemap: enabled=%v cubemap=%v", sky.Enabled, sky.Cubemap)
+	}
+	if sky.Intensity != 1.5 {
+		t.Fatalf("buildBakeSky intensity = %v, want 1.5", sky.Intensity)
+	}
+	zenith := sky.eval(math3d.Vec3{Y: 1})
+	nadir := sky.eval(math3d.Vec3{Y: -1})
+	if zenith.Z <= zenith.X || nadir.X <= nadir.Z {
+		t.Fatalf("procedural bake sky colors unexpected: zenith=%v nadir=%v", zenith, nadir)
+	}
+}

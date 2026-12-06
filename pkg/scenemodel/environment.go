@@ -107,7 +107,7 @@ type Environment struct {
 	SkyColor math3d.Vec3
 	// SkyClearColor is the display-space clear color for SkyColor, tone-mapped with exposure and the operator but not ColorAdjust, for a Renderer drawing straight to the screen.
 	SkyClearColor core.Color
-	// SkyCubemap is the linear HDR cubemap for SkyGradient, SkyHDR or SkyPhysical skies, or nil.
+	// SkyCubemap is the linear HDR cubemap for SkyGradient, SkyProcedural, SkyHDR or SkyPhysical skies, or nil.
 	SkyCubemap *render3d.HDRCubemap
 	// IBLIrradiance is the L2 spherical-harmonic diffuse irradiance when IBLIntensity > 0.
 	IBLIrradiance render3d.IrradianceSH
@@ -873,10 +873,82 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 					return Environment{}, err
 				}
 			}
+		case sceneformat.SkyProcedural:
+			// Baked in bakeProceduralSky after BuildWith finishes walking objects and lights, so the sun disk can follow the first visible directional light's world transform.
 		}
 	}
 
 	return env, nil
+}
+
+const (
+	// defaultProceduralSkyFaceSize is the cubemap face edge length in pixels used for SkyProcedural when SkyDoc.RadianceSize is zero.
+	defaultProceduralSkyFaceSize = 128
+	// proceduralSkyBaseSunRadiusDeg is the base angular radius in degrees scaled by SkyDoc.SunDiskScale.
+	proceduralSkyBaseSunRadiusDeg = 1.5
+)
+
+// bakeProceduralSky bakes a SkyProcedural cubemap (and optional IBL when IBLIntensity > 0) after BuildWith has populated Built.Lights.
+// The sun disk follows the first visible, enabled directional light's world -Z direction and linear color times intensity at build time; moving the light later does not re-bake the cubemap.
+func bakeProceduralSky(env *Environment, lights []*Light, parent *scene3d.Node) error {
+	if env == nil || env.SkyKind != sceneformat.SkyProcedural || env.Doc.Sky == nil {
+		return nil
+	}
+	skyDoc := env.Doc.Sky
+	sky := render3d.ProceduralSky{
+		Top:      vec3ToArray(parseCSSLinearRGB(skyDoc.EffectiveTop())),
+		Horizon:  vec3ToArray(parseCSSLinearRGB(skyDoc.EffectiveHorizon())),
+		Ground:   vec3ToArray(parseCSSLinearRGB(skyDoc.EffectiveGround())),
+		Curve:    skyDoc.EffectiveHorizonCurve(),
+		Rotation: math3d.Vec3{X: skyDoc.Rotation[0], Y: skyDoc.Rotation[1], Z: skyDoc.Rotation[2]},
+	}
+	if skyDoc.SunDiskScale > 0 {
+		parentWT := math3d.TransformIdentity()
+		if parent != nil {
+			parentWT = parent.WorldTransform()
+		}
+		for _, l := range lights {
+			if l == nil || l.Node == nil || l.Doc.Kind != sceneformat.LightDirectional {
+				continue
+			}
+			if !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
+				continue
+			}
+			wt := parentWT.Mul(l.Node.WorldTransform())
+			dir := wt.Rot.Norm().RotateVec3(math3d.Vec3Forward())
+			if dir.LenSq() <= 1e-12 {
+				dir = math3d.Vec3Forward()
+			}
+			col := lightLinearColor(&l.Doc).Scale(l.Doc.EffectiveIntensity())
+			radius := float32(min(float64(math3d.DegToRad(proceduralSkyBaseSunRadiusDeg))*float64(skyDoc.SunDiskScale), math.Pi))
+			sky.SunDir = dir
+			sky.SunColor = vec3ToArray(col)
+			sky.SunAngularRadius = radius
+			break
+		}
+	}
+	faceSize := defaultProceduralSkyFaceSize
+	if skyDoc.RadianceSize != 0 {
+		faceSize = int(skyDoc.RadianceSize)
+	}
+	cube, err := render3d.ProceduralSkyHDRCubemap(sky, faceSize)
+	if err != nil {
+		return fmt.Errorf("scenemodel: environment procedural sky: %w", err)
+	}
+	env.SkyCubemap = cube
+	if env.IBLIntensity > 0 {
+		iblCube := cube
+		if cube.Size > defaultProceduralSkyFaceSize {
+			iblCube, err = render3d.ProceduralSkyHDRCubemap(sky, defaultProceduralSkyFaceSize)
+			if err != nil {
+				return fmt.Errorf("scenemodel: environment procedural sky IBL: %w", err)
+			}
+		}
+		if err := computeEnvIBL(env, iblCube); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func hdrSkyFaceSize(img *render3d.HDRImage, requested uint32) int {

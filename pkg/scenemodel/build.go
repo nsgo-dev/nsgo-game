@@ -307,6 +307,9 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	if err := b.built.bakePhysicalSky(); err != nil {
 		return nil, err
 	}
+	if err := bakeProceduralSky(&b.built.Environment, b.built.Lights, parent); err != nil {
+		return nil, err
+	}
 	if err := b.applyLightmapSidecar(doc, opts); err != nil {
 		return nil, err
 	}

@@ -5735,11 +5735,11 @@
           "type": "string"
         },
         "horizon": {
-          "description": "Horizon is the horizon-band CSS color of a SkyGradient sky; empty defaults to \"#a8b8c7\". Refused on other sky kinds.",
+          "description": "Horizon is the horizon-band CSS color of a SkyGradient or SkyProcedural sky; empty defaults to \"#a8b8c7\". Refused on other sky kinds.",
           "type": "string"
         },
         "ground": {
-          "description": "Ground is the lower-hemisphere CSS color of a SkyGradient sky; empty defaults to \"#2b2b2e\". Refused on other sky kinds.",
+          "description": "Ground is the lower-hemisphere CSS color of a SkyGradient or SkyProcedural sky; empty defaults to \"#2b2b2e\". Refused on other sky kinds.",
           "type": "string"
         },
         "hdr": {
@@ -5747,17 +5747,17 @@
           "type": "string"
         },
         "top": {
-          "description": "Top is the CSS color at the top of a procedural or physical sky. The scene format records it for sky bakers; the renderer does not read it yet, and the physical sky bake ignores it.",
+          "description": "Top is the zenith CSS color of a SkyProcedural sky; empty defaults to \"#3d6194\". Accepted on SkyProcedural and SkyPhysical (the physical sky bake ignores it) and refused on other sky kinds.",
           "type": "string"
         },
         "horizonCurve": {
-          "description": "HorizonCurve shapes how a procedural or physical sky blends toward the horizon; must be non-negative. Recorded for sky bakers; the renderer does not read it yet, and the physical sky bake ignores it.",
+          "description": "HorizonCurve shapes how a SkyProcedural sky blends from Horizon toward Top and Ground; must be finite and non-negative, and zero defaults to 0.15. Accepted on SkyProcedural and SkyPhysical (the physical sky bake ignores it).",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "rotation": {
-          "description": "Rotation rotates gradient, HDR and physical skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx (matching an object's rotX, rotY and rotZ), and applies the inverse when sampling the source so the skybox and image-based lighting turn together (including the physical sun disk). Color skies are direction-invariant; procedural skies record it for future bakers.",
+          "description": "Rotation rotates gradient, HDR, procedural and physical skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx (matching an object's rotX, rotY and rotZ), and applies the inverse when sampling the source so the skybox and image-based lighting turn together (including the procedural and physical sun disks). Color skies are direction-invariant.",
           "type": "array",
           "items": {
             "type": "number",
@@ -5775,13 +5775,13 @@
           ]
         },
         "radianceSize": {
-          "description": "RadianceSize is the edge length in pixels of an HDR or physical sky's visible radiance cubemap, in [16, 2048]. When zero, the renderer derives an HDR sky's size from one quarter of the panorama width (clamped to [16, 1024]) and bakes a physical sky at 32.",
+          "description": "RadianceSize is the edge length in pixels of a SkyHDR, SkyProcedural or SkyPhysical sky's visible radiance cubemap, in [16, 2048]. When zero, SkyHDR derives the size from one quarter of the panorama width (clamped to [16, 1024]), SkyProcedural uses 128, and SkyPhysical uses 32.",
           "type": "integer",
           "minimum": 0,
           "maximum": 2048
         },
         "sunDiskScale": {
-          "description": "SunDiskScale scales the sun disk drawn in a procedural or physical sky: 0 hides it and 1 draws the real disk, about 0.53 degrees across. Must be non-negative.",
+          "description": "SunDiskScale scales the sun disk drawn in a SkyProcedural or SkyPhysical sky: 0 hides it, while 1 draws a 1.5 degree angular radius disk for SkyProcedural or the real ~0.53 degree disk for SkyPhysical, aligned to the first visible directional light at build time. Must be finite and non-negative.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38

@@ -465,6 +465,10 @@ A model's import sidecar can record clip slices and material remaps beside the g
 
 `NewRenderer` compiles through the pipeline cache attached to the device, and attaches one with `render3d.AttachPipelineCache` when the device has none, so a second launch reads the compiled pipelines from `cx.CacheDir()/pipelines`. A cache the game attached first is kept and shared by every renderer on the device. Construct the renderer during loading so its built-in lit pipeline is compiled before the first frame. If a game switches to `ShadingUnlit`, set `RendererOptions.PrecompileUnlit` so `NewRenderer` creates that set too and `SetShading` compiles nothing during play. `PipelineCacheStats` reports the cache's hits, misses and compilations.
 
+### Procedural sky
+
+When `environment.sky.kind` is `procedural`, `Build` bakes a linear HDR cubemap on the CPU via `render3d.ProceduralSkyHDRCubemap` after walking the scene's objects and lights, at `radianceSize` pixels per face (`128` when omitted). The sky blends from `horizon` (default `"#a8b8c7"`) toward `top` (default `"#3d6194"`) above the horizon and toward `ground` (default `"#2b2b2e"`) below it along `horizonCurve` (default `0.15`), rotated by `rotation` (radians in fixed-axis order `Rz * Ry * Rx`). When `sunDiskScale > 0`, an additive HDR sun disk (angular radius `1.5° * sunDiskScale` clamped to `pi`, clipped at the horizon, linear color including `temperature` multiplied by intensity) is baked toward `-SunDir`, opposite the first visible directional light's world `-Z` at build time; moving that light later (for example from a timeline) does not re-bake the sky, and `sunDiskScale: 0` or no visible directional light draws no disk. Like `gradient`, `iblIntensity` stays `0` unless explicitly set, in which case `Build` computes spherical-harmonic irradiance and prefiltered specular IBL from the baked cubemap (capped at `128` pixels per face when `radianceSize > 128`).
+
 ### Screen-space reflections
 
 <<<<<<< HEAD
