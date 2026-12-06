@@ -68,8 +68,8 @@ func TestFogVolumeDensityEvaluateRayMatchesGPU(t *testing.T) {
 	defer tex3D.Close()
 
 	pass, err := render3d.NewFogVolumePass(nil, dev, render3d.FogVolumePassOptions{
-		Label:       "test.fv.density",
-		ColorFormat: gpu.FormatRGBA8Unorm,
+		Label:        "test.fv.density",
+		ColorFormat:  gpu.FormatRGBA8Unorm,
 		LinearOutput: true,
 	})
 	if err != nil {
@@ -281,6 +281,67 @@ func TestFogVolumeAnalyticPathDoesNotCompileDensityPipeline(t *testing.T) {
 	}
 	if pass.HasDensityPipeline() {
 		t.Fatal("analytic-only FogVolumePass must not compile density ray-march pipeline variant")
+	}
+}
+
+func TestFogVolumePrepareSlotsInactiveDensityWithActiveAnalytic(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+
+	grid := makeTestDensityGrid()
+	tex3D, err := render3d.UploadFogVolumeDensityTexture(nil, dev, "test.inactive", grid, false)
+	if err != nil {
+		t.Fatalf("UploadFogVolumeDensityTexture: %v", err)
+	}
+	defer tex3D.Close()
+
+	pass, err := render3d.NewFogVolumePass(nil, dev, render3d.FogVolumePassOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+	})
+	if err != nil {
+		t.Fatalf("NewFogVolumePass: %v", err)
+	}
+	defer pass.Close()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 0, Z: 4}, 50*math.Pi/180, 1, 0.1, 50)
+	inactiveDensity := render3d.FogVolume{
+		Shape:     render3d.FogBox,
+		Transform: math3d.Scale(math3d.Vec3{X: 2, Y: 2, Z: 2}),
+		Density:   0,
+		DensityVolume: &render3d.FogVolumeDensity{
+			Texture: tex3D,
+		},
+	}
+	activeAnalytic := render3d.FogVolume{
+		Shape:     render3d.FogEllipsoid,
+		Transform: math3d.Scale(math3d.Vec3{X: 2, Y: 2, Z: 2}),
+		Density:   0.5,
+		Color:     [3]float32{0.8, 0.8, 0.9},
+	}
+	n, err := pass.PrepareSlots(dev, cam, 32, 32, render3d.LightRig{}, nil, []render3d.FogVolume{inactiveDensity, activeAnalytic})
+	if err != nil || n != 2 {
+		t.Fatalf("PrepareSlots = (%d, %v), want (2, nil)", n, err)
+	}
+	if pass.HasDensityPipeline() {
+		t.Fatal("inactive density slot must not compile density pipeline")
+	}
+	enc := dev.BeginEncoder()
+	rp := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: core.RGB(0x000000),
+		}},
+	})
+	if err := pass.Draw(dev, rp, nil); err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	rp.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
 	}
 }
 

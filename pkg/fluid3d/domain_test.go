@@ -74,6 +74,87 @@ func TestDomainDeterminism48Steps(t *testing.T) {
 	}
 }
 
+func TestDomainParallelDeterminism(t *testing.T) {
+	// 24*32*24 = 18,432 cells exceeds parallelCellThreshold (16,384) so Z-slab workers run.
+	run := func(procs int) uint64 {
+		prev := runtime.GOMAXPROCS(procs)
+		defer runtime.GOMAXPROCS(prev)
+		dom, err := fluid3d.NewDomain(fluid3d.Config{
+			NX:           24,
+			NY:           32,
+			NZ:           24,
+			Size:         [3]float32{2, 3, 2},
+			StepRate:     24,
+			Seed:         7,
+			Boundary:     fluid3d.BoundaryOpen,
+			Buoyancy:     1.0,
+			HeatBuoyancy: 2.0,
+			Vorticity:    0.3,
+			Dissipation:  0.2,
+			Cooling:      1.5,
+		})
+		if err != nil {
+			t.Fatalf("NewDomain: %v", err)
+		}
+		src := fluid3d.SourceFromLocalBounds(
+			fluid3d.SourceSphere,
+			[3]float32{0, -0.4, 0},
+			[3]float32{0.25, 0.12, 0.25},
+			2.0,
+			1.0,
+			[3]float32{0, 0.5, 0},
+		)
+		for range 12 {
+			dom.Step(src)
+		}
+		return dom.Hash()
+	}
+
+	h1 := run(1)
+	h8 := run(8)
+	if h1 != h8 {
+		t.Fatalf("parallel slab hash differs: GOMAXPROCS=1 -> 0x%016x, GOMAXPROCS=8 -> 0x%016x", h1, h8)
+	}
+}
+
+func TestDomainSourceEdgeCasesAndRestoreGuards(t *testing.T) {
+	dom, err := fluid3d.NewDomain(fluid3d.Config{
+		NX: 8, NY: 8, NZ: 8, Size: [3]float32{2, 2, 2}, StepRate: 24,
+	})
+	if err != nil {
+		t.Fatalf("NewDomain: %v", err)
+	}
+
+	// Non-finite DomainToSource must be skipped without poisoning density with NaN.
+	nan := float32(math.NaN())
+	badSrc := fluid3d.Source{
+		Shape:          fluid3d.SourceBox,
+		DomainToSource: [16]float32{nan, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+		Rate:           5,
+		Temperature:    1,
+	}
+	dom.Step(badSrc)
+	for i, d := range dom.Density() {
+		if math.IsNaN(float64(d)) || math.IsInf(float64(d), 0) || d != 0 {
+			t.Fatalf("non-finite DomainToSource poisoned cell %d with %v", i, d)
+		}
+	}
+
+	// Huge enclosing source must not overflow int cell bounds and get skipped.
+	hugeSrc := fluid3d.SourceFromLocalBounds(fluid3d.SourceBox, [3]float32{}, [3]float32{1e20, 1e20, 1e20}, 2, 0, [3]float32{})
+	dom.Step(hugeSrc)
+	if dom.TotalDensity() <= 0 {
+		t.Fatal("huge enclosing source injected zero density (cell AABB overflow)")
+	}
+
+	// Restore rejects negative Step.
+	snap := dom.Snapshot()
+	snap.Step = -1
+	if dom.Restore(snap) {
+		t.Fatal("Restore accepted negative Step")
+	}
+}
+
 func TestDomainClosedMassConservation(t *testing.T) {
 	dom, err := fluid3d.NewDomain(fluid3d.Config{
 		NX:           20,
@@ -273,6 +354,7 @@ func TestConfigValidation(t *testing.T) {
 		{"bad_substeps", fluid3d.Config{Substeps: -1}},
 		{"huge_substeps", fluid3d.Config{Substeps: fluid3d.MaxSubsteps + 1}},
 		{"bad_boundary", fluid3d.Config{Boundary: fluid3d.Boundary(9)}},
+		{"tiny_size_overflow", fluid3d.Config{NX: 8, NY: 8, NZ: 8, Size: [3]float32{1e-25, 1, 1}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

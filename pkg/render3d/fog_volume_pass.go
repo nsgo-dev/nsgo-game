@@ -470,6 +470,7 @@ type FogVolumePass struct {
 	sceneScratch   [FogVolumeSceneUniformSize]byte
 	volScratch     []byte
 	densityScratch []byte
+	slotActive     []bool
 	slotIsDensity  []bool
 	slotDensityTex []*gpu.Texture
 }
@@ -510,6 +511,7 @@ func NewFogVolumePass(cx *core.Scope, dev *gpu.Device, opts FogVolumePassOptions
 		items:           make([]DrawItem, 0, maxVols),
 		sorted:          make([]FogVolume, 0, maxVols),
 		volScratch:      make([]byte, volBufSize),
+		slotActive:      make([]bool, maxVols),
 		slotIsDensity:   make([]bool, maxVols),
 		slotDensityTex:  make([]*gpu.Texture, maxVols),
 	}
@@ -907,11 +909,26 @@ func (p *FogVolumePass) stageSlots(cam *scene3d.Camera, viewportW, viewportH flo
 			return 0, fmt.Errorf("fog volume %d: %w: fog volume transform is not invertible", i, ErrInvalidFog)
 		}
 		if v.DensityVolume != nil {
+			hasFire := v.DensityVolume.Fire != nil && len(v.DensityVolume.Fire.EmissionRamp) >= 2
+			if v.Density <= 0 && !hasFire {
+				p.slotActive[i] = false
+				p.slotIsDensity[i] = false
+				p.slotDensityTex[i] = nil
+				continue
+			}
+			p.slotActive[i] = true
 			p.slotIsDensity[i] = true
 			p.slotDensityTex[i] = v.DensityVolume.Texture
 			off := uint64(i) * p.densityVolAlign
 			encodeFogVolumeDensityUniform(p.densityScratch[off:off+FogVolumeDensityUniformSize], model, invModel, v)
 		} else {
+			if v.Density <= 0 {
+				p.slotActive[i] = false
+				p.slotIsDensity[i] = false
+				p.slotDensityTex[i] = nil
+				continue
+			}
+			p.slotActive[i] = true
 			p.slotIsDensity[i] = false
 			p.slotDensityTex[i] = nil
 			off := uint64(i) * p.volAlign
@@ -991,6 +1008,9 @@ func (p *FogVolumePass) DrawRange(dev *gpu.Device, pass *gpu.RenderPass, sceneDe
 	pass.SetIndexBuffer(p.cubeIB, gpu.IndexUint16, 0)
 	var curPipe *gpu.Pipeline
 	for slot := first; slot < end; slot++ {
+		if !p.slotActive[slot] {
+			continue
+		}
 		if p.slotIsDensity[slot] {
 			if p.densityPipe == nil {
 				if err := p.ensureDensityResources(dev); err != nil {
@@ -1031,6 +1051,28 @@ func (p *FogVolumePass) ensureDensityResources(dev *gpu.Device) error {
 	if lim := dev.Limits().MaxBufferSize; lim > 0 && bufSize > lim {
 		return fmt.Errorf("%w: MaxVolumes %d density uniform buffer requires %d bytes, exceeding MaxBufferSize %d", ErrInvalidFog, p.maxVolumes, bufSize, lim)
 	}
+	ok := false
+	defer func() {
+		if ok {
+			return
+		}
+		if p.densityPipe != nil {
+			_ = p.densityPipe.Close()
+			p.densityPipe = nil
+		}
+		if p.densityLayout != nil {
+			_ = p.densityLayout.Close()
+			p.densityLayout = nil
+		}
+		if p.densitySamp != nil {
+			_ = p.densitySamp.Close()
+			p.densitySamp = nil
+		}
+		if p.densityVolBuf != nil {
+			_ = p.densityVolBuf.Close()
+			p.densityVolBuf = nil
+		}
+	}()
 	var err error
 	if p.densityVolBuf, err = dev.CreateBuffer(p.cx, gpu.BufferDesc{
 		Label:    p.label + ".density_volumes",
@@ -1101,6 +1143,7 @@ func (p *FogVolumePass) ensureDensityResources(dev *gpu.Device) error {
 	if p.densityBGs == nil {
 		p.densityBGs = make(map[*gpu.Texture]*gpu.BindGroup)
 	}
+	ok = true
 	return nil
 }
 

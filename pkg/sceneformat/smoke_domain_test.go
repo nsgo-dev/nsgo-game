@@ -215,8 +215,10 @@ func TestSmokeDomainValidationErrors(t *testing.T) {
 			wantPath: "layers.0.objects.4.smokeDomain.anisotropy",
 		},
 		{
-			name:     "ramp_too_short",
-			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.Fire.EmissionRamp = []string{"#ff0000"} },
+			name: "ramp_too_short",
+			mutate: func(d *sceneformat.SceneDoc) {
+				d.Layers[0].Objects[4].SmokeDomain.Fire.EmissionRamp = []string{"#ff0000"}
+			},
 			wantPath: "layers.0.objects.4.smokeDomain.fire.emissionRamp",
 		},
 		{

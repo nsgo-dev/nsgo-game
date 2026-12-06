@@ -191,14 +191,28 @@ func (cfg Config) Validate() (Config, error) {
 			out.Resolution = DefaultResolution
 		}
 	} else {
-		for name, n := range map[string]int{"NX": out.NX, "NY": out.NY, "NZ": out.NZ} {
-			if n < 2 || n > MaxAxisResolution {
-				return Config{}, fmt.Errorf("%w: %s %d must be in [2, %d]", ErrInvalidConfig, name, n, MaxAxisResolution)
+		for _, ax := range []struct {
+			name string
+			n    int
+		}{
+			{"NX", out.NX},
+			{"NY", out.NY},
+			{"NZ", out.NZ},
+		} {
+			if ax.n < 2 || ax.n > MaxAxisResolution {
+				return Config{}, fmt.Errorf("%w: %s %d must be in [2, %d]", ErrInvalidConfig, ax.name, ax.n, MaxAxisResolution)
 			}
 		}
 		total := int64(out.NX) * int64(out.NY) * int64(out.NZ)
 		if total > MaxCells {
 			return Config{}, fmt.Errorf("%w: grid %dx%dx%d (%d cells) exceeds cap %d", ErrInvalidConfig, out.NX, out.NY, out.NZ, total, MaxCells)
+		}
+	}
+	for i, n := range [3]int{out.NX, out.NY, out.NZ} {
+		h := out.Size[i] / float32(n)
+		invH := 1 / h
+		if !isFinite32(h) || h <= 0 || !isFinite32(invH) || !isFinite32(float32(invH*invH)) {
+			return Config{}, fmt.Errorf("%w: size[%d] %v yields non-finite cell spacing for N=%d", ErrInvalidConfig, i, out.Size[i], n)
 		}
 	}
 	if out.StepRate == 0 {

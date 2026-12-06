@@ -196,7 +196,8 @@ func (d *Domain) Snapshot() Snapshot {
 
 // Restore loads a Snapshot produced by a domain with matching dimensions.
 func (d *Domain) Restore(s Snapshot) bool {
-	if len(s.Density) != len(d.density) ||
+	if s.Step < 0 ||
+		len(s.Density) != len(d.density) ||
 		len(s.Temperature) != len(d.temp) ||
 		len(s.VelX) != len(d.velX) ||
 		len(s.VelY) != len(d.velY) ||
@@ -322,6 +323,9 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 			continue
 		}
 		m := src.DomainToSource
+		if !isFiniteMat4(m) {
+			continue
+		}
 		if isZeroMat4(m) {
 			m = identityMat4()
 		}
@@ -357,12 +361,12 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 					}
 				}
 			}
-			i0 = clampInt(int(math.Floor(float64((minX+0.5)*float32(nx))))-1, 0, nx)
-			i1 = clampInt(int(math.Ceil(float64((maxX+0.5)*float32(nx))))+1, 0, nx)
-			j0 = clampInt(int(math.Floor(float64((minY+0.5)*float32(ny))))-1, 0, ny)
-			j1 = clampInt(int(math.Ceil(float64((maxY+0.5)*float32(ny))))+1, 0, ny)
-			k0 = clampInt(int(math.Floor(float64((minZ+0.5)*float32(nz))))-1, 0, nz)
-			k1 = clampInt(int(math.Ceil(float64((maxZ+0.5)*float32(nz))))+1, 0, nz)
+			i0 = boundCellFloor(float64(minX+0.5)*float64(nx), nx)
+			i1 = boundCellCeil(float64(maxX+0.5)*float64(nx), nx)
+			j0 = boundCellFloor(float64(minY+0.5)*float64(ny), ny)
+			j1 = boundCellCeil(float64(maxY+0.5)*float64(ny), ny)
+			k0 = boundCellFloor(float64(minZ+0.5)*float64(nz), nz)
+			k1 = boundCellCeil(float64(maxZ+0.5)*float64(nz), nz)
 		}
 		if i0 >= i1 || j0 >= j1 || k0 >= k1 {
 			continue
@@ -387,7 +391,7 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 					px := float32((float32(i)+0.5)*invNX) - 0.5
 					qx, qy, qz := transformPointMat4(m, px, py, pz)
 					falloff := sourceFalloff(src.Shape, qx, qy, qz)
-					if falloff <= 0 {
+					if !(falloff > 0) {
 						continue
 					}
 					idx := rowOff + i
@@ -1325,7 +1329,7 @@ func sampleGrid3D(grid []float32, nx, ny, nz int, x, y, z float32, zeroOutside b
 	maxY := float32(ny - 1)
 	maxZ := float32(nz - 1)
 	if zeroOutside {
-		if x < -0.5 || x > maxX+0.5 || y < -0.5 || y > maxY+0.5 || z < -0.5 || z > maxZ+0.5 {
+		if !(x >= -0.5 && x <= maxX+0.5 && y >= -0.5 && y <= maxY+0.5 && z >= -0.5 && z <= maxZ+0.5) {
 			return 0
 		}
 	}
@@ -1382,13 +1386,42 @@ func lerp32(a, b, t float32) float32 {
 }
 
 func clamp32(v, lo, hi float32) float32 {
-	if v < lo {
+	if !(v >= lo) {
 		return lo
 	}
 	if v > hi {
 		return hi
 	}
 	return v
+}
+
+func boundCellFloor(v float64, n int) int {
+	if math.IsNaN(v) || v <= 1 {
+		return 0
+	}
+	if v >= float64(n+1) {
+		return n
+	}
+	return clampInt(int(math.Floor(v))-1, 0, n)
+}
+
+func boundCellCeil(v float64, n int) int {
+	if math.IsNaN(v) || v <= -1 {
+		return 0
+	}
+	if v >= float64(n-1) {
+		return n
+	}
+	return clampInt(int(math.Ceil(v))+1, 0, n)
+}
+
+func isFiniteMat4(m [16]float32) bool {
+	for _, v := range m {
+		if !isFinite32(v) {
+			return false
+		}
+	}
+	return true
 }
 
 func clampInt(v, lo, hi int) int {

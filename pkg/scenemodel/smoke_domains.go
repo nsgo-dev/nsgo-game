@@ -88,7 +88,7 @@ func newSmokeDomain(o *sceneformat.ObjectDoc, n *scene3d.Node, objects map[strin
 
 	col := parseCSSLinearRGB(doc.EffectiveColor())
 	var fire *render3d.FogVolumeFire
-	if doc.Fire != nil {
+	if doc.Fire != nil && doc.Fire.EffectiveIntensity() > 0 {
 		rampStrs := doc.Fire.EffectiveEmissionRamp()
 		ramp := make([][3]float32, len(rampStrs))
 		for i, s := range rampStrs {
@@ -264,8 +264,16 @@ func (d *SmokeDomain) localLightDir(world math3d.Mat4, lights render3d.LightRig)
 	if !ok {
 		return [3]float32{}
 	}
+	sx := math3d.Vec3{X: world[0], Y: world[1], Z: world[2]}.Len()
+	sy := math3d.Vec3{X: world[4], Y: world[5], Z: world[6]}.Len()
+	sz := math3d.Vec3{X: world[8], Y: world[9], Z: world[10]}.Len()
+	if sx <= 0 || sy <= 0 || sz <= 0 {
+		return [3]float32{}
+	}
 	toLightWorld := dl.Direction.Norm().Scale(-1)
 	local := invWorld.TransformDir(toLightWorld)
+	// Undo non-uniform world scale so local is in domain-local meters (matching fluid3d's invDx/invDy/invDz).
+	local = math3d.Vec3{X: local.X * sx, Y: local.Y * sy, Z: local.Z * sz}
 	if local.LenSq() <= 1e-12 {
 		return [3]float32{}
 	}
