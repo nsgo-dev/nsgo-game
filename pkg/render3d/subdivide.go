@@ -79,8 +79,14 @@ type loopSurface struct {
 
 // newLoopSurface welds the positions of the validated mesh m.
 func newLoopSurface(m Mesh) loopSurface {
-	type qKey struct{ x, y, z int64 }
-	q := func(v float32) int64 { return int64(math.Round(float64(v) * subdivideWeldQuant)) }
+	type qKey struct{ x, y, z float64 }
+	q := func(v float32) float64 {
+		r := math.Round(float64(v) * subdivideWeldQuant)
+		if r == 0 {
+			return 0
+		}
+		return r
+	}
 	weld := make(map[qKey]uint32, len(m.Positions))
 	canon := make([]uint32, len(m.Positions))
 	s := loopSurface{uv: m.UVs, uv2: m.UV2s, color: m.Colors}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // splitBox returns a unit cube centered on the origin whose six faces each have their own four vertices, normals and UVs from 0 to 1, as a flat-shaded primitive is built.
@@ -278,10 +279,20 @@ func TestSubdivideRegeneratesTangents(t *testing.T) {
 }
 
 func TestSubdivideRejectsBadLevelsAndHugeResults(t *testing.T) {
-	for _, levels := range []int{0, render3d.MaxSubdivideLevels + 1} {
+	for _, levels := range []int{-1, 0, render3d.MaxSubdivideLevels + 1} {
 		if _, err := tetrahedron().Subdivide(levels); !errors.Is(err, render3d.ErrInvalidMesh) {
 			t.Errorf("levels %d: err = %v, want ErrInvalidMesh", levels, err)
 		}
+	}
+	nanMesh := tetrahedron()
+	nanMesh.Positions[0].X = float32(math.NaN())
+	if _, err := nanMesh.Subdivide(1); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Errorf("NaN position: err = %v, want ErrInvalidMesh", err)
+	}
+	infMesh := tetrahedron()
+	infMesh.Positions[0].Y = float32(math.Inf(1))
+	if _, err := infMesh.Subdivide(1); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Errorf("Inf position: err = %v, want ErrInvalidMesh", err)
 	}
 	tris := render3d.MaxSubdivideTriangles>>6 + 1
 	m := render3d.Mesh{Positions: make([]math3d.Vec3, tris*3)}
@@ -290,5 +301,70 @@ func TestSubdivideRejectsBadLevelsAndHugeResults(t *testing.T) {
 	}
 	if _, err := m.Subdivide(3); !errors.Is(err, render3d.ErrSubdivideTooLarge) {
 		t.Fatalf("err = %v, want ErrSubdivideTooLarge", err)
+	}
+}
+
+func TestSubdivideInterpolatesColorsUV2sAndNonIndexed(t *testing.T) {
+	// Non-indexed triangle with UV2s and Colors only (no UVs, no Indices).
+	m := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+		UV2s:      []math3d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 0, Y: 1}},
+		Colors:    []core.Color{core.RGB(0x000000), core.RGB(0xFF0000), core.RGB(0x00FF00)},
+	}
+	out, err := m.Subdivide(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(out.Indices) / 3; got != 4 {
+		t.Fatalf("triangles = %d, want 4", got)
+	}
+	if len(out.UV2s) != len(out.Positions) || len(out.Colors) != len(out.Positions) {
+		t.Fatalf("UV2s=%d Colors=%d Positions=%d, want equal", len(out.UV2s), len(out.Colors), len(out.Positions))
+	}
+	wantMid := core.RGB(0x800000)
+	foundMid := false
+	for _, c := range out.Colors {
+		if c == wantMid {
+			foundMid = true
+			break
+		}
+	}
+	if !foundMid {
+		t.Fatalf("midpoint color %v not found in %v", wantMid, out.Colors)
+	}
+}
+
+func TestSubdivideDegenerateAndLargeCoordinates(t *testing.T) {
+	// Collinear and collapsed triangles must subdivide into a finite valid mesh.
+	degen := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: 0}, {X: 1}, {X: 2}, {X: 0}},
+		Indices:   []uint32{0, 1, 2, 0, 3, 1},
+	}
+	out, err := degen.Subdivide(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Validate(); err != nil {
+		t.Fatalf("degenerate output invalid: %v", err)
+	}
+
+	// Large finite coordinates exceeding int64 / subdivideWeldQuant must stay distinct when welded.
+	const big = float32(1e15)
+	large := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: big, Y: 0, Z: 0}, {X: big * 2, Y: 0, Z: 0}, {X: big, Y: big, Z: 0}},
+		Indices:   []uint32{0, 1, 2},
+	}
+	outLarge, err := large.Subdivide(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := outLarge.Validate(); err != nil {
+		t.Fatalf("large coordinate output invalid: %v", err)
+	}
+	if len(outLarge.Positions) != 6 {
+		t.Fatalf("large coordinate positions = %d, want 6 distinct vertices", len(outLarge.Positions))
 	}
 }

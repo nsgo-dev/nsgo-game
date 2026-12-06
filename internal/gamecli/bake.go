@@ -167,7 +167,9 @@ func runBakeCSG(a *app, inDir, outArg, scenePath, objectID string) error {
 	}
 
 	// Replace the CSG subtree with a model: reference, preserving any non-CSG children.
+	// Subdivision is already baked into the GLB, and subdivide cannot be combined with model.
 	target.CSG = nil
+	target.Subdivide = nil
 	target.Model = relModel
 	target.Children = stripCSGChildren(target.Children)
 

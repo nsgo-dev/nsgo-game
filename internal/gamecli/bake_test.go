@@ -163,6 +163,54 @@ layers:
 	}
 }
 
+func TestBakeCSGClearsSubdivide(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/test\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "scenes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scenePath := filepath.Join(dir, "scenes", "level.scene.yaml")
+	sceneSrc := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: bowl
+        subdivide: {levels: 1}
+        csg: {op: union}
+        children:
+          - id: outer
+            csg: {shape: box, size: [1, 1, 1]}
+          - id: inner
+            csg: {shape: box, size: [0.8, 0.8, 0.8], op: subtract}
+            y: 0.2
+`
+	if err := os.WriteFile(scenePath, []byte(sceneSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"bake", "-in", dir, "csg", scenePath, "bowl"}, a); code != 0 {
+		t.Fatalf("bake csg with subdivide exit %d (stderr: %s)", code, stderr.String())
+	}
+	updated, err := os.ReadFile(scenePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := sceneformat.Parse(updated)
+	if err != nil {
+		t.Fatalf("Parse updated scene: %v", err)
+	}
+	bowl := doc.Layers[0].Objects[0]
+	if bowl.Model != "scenes/bowl.glb" {
+		t.Fatalf("bowl.Model = %q, want scenes/bowl.glb", bowl.Model)
+	}
+	if bowl.CSG != nil || bowl.Subdivide != nil {
+		t.Fatalf("bowl still has csg=%+v subdivide=%+v after bake, want both cleared", bowl.CSG, bowl.Subdivide)
+	}
+}
+
 func TestBakeLightmapsAndGameCheckStaleSidecar(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/test\n\ngo 1.24\n"), 0o644); err != nil {
