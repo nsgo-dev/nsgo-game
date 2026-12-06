@@ -116,11 +116,12 @@ tracks:
 		t.Fatalf("at 1.99s: center pixel = %v, want blue-dominant", blue)
 	}
 
-	// At t=1s (midpoint), both red and blue channels are active.
+	// At t=1s (midpoint), the tint blends: red falls and blue rises, each strictly between the endpoints with a margin, so a near-endpoint pixel or a jump to an unrelated color fails.
 	tl.Seek(time.Second)
 	mid := renderCenter()
-	if mid == red || mid == blue {
-		t.Fatalf("at 1s: center pixel = %v, want intermediate color distinct from %v and %v", mid, red, blue)
+	const margin = 20
+	if mid[0] >= red[0]-margin || mid[0] <= blue[0]+margin || mid[2] <= red[2]+margin || mid[2] >= blue[2]-margin {
+		t.Fatalf("at 1s: center pixel = %v, want each of R and B strictly between %v and %v by at least %d", mid, red, blue, margin)
 	}
 
 	// Past the non-holding clip (t=2.5s), tint is restored to empty and the box renders neutral white again.
