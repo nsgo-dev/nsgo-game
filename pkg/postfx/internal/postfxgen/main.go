@@ -45,13 +45,15 @@ type sourceSpec struct {
 
 var builtinSpecs = []sourceSpec{
 	{constName: "bloomSource", file: "bloom.go", varName: "bloomTemplate"},
+	{constName: "chromaticAberrationSource", file: "chromatic_aberration.go", varName: "chromaticAberrationTemplate"},
 	{constName: "crtSource", file: "crt.go", varName: "crtTemplate"},
+	{constName: "filmGrainSource", file: "film_grain.go", varName: "filmGrainTemplate"},
 	{constName: "flashSource", file: "flash.go", varName: "flashTemplate"},
+	{constName: "lensDistortionSource", file: "lens_distortion.go", varName: "lensDistortionTemplate"},
 	{constName: "paletteSwapSource", file: "palette.go", varName: "paletteSwapTemplate"},
 	{constName: "paletteRampSource", file: "palette.go", varName: "paletteRampTemplate"},
 	{constName: "shakeSource", file: "shake.go", varName: "shakeTemplate"},
 	{constName: "vignetteSource", file: "vignette.go", varName: "vignetteTemplate"},
-	{constName: "lensDistortionSource", file: "lens_distortion.go", varName: "lensDistortionTemplate"},
 	{constName: "colorVisionPassThroughSource", file: "colorvision.go", varName: "colorVisionPassThroughTemplate"},
 	{constName: "colorVisionHighContrastSource", file: "colorvision.go", varName: "colorVisionHighContrastTemplate", parameterized: true},
 	{constName: "colorVisionMatrixSource", file: "colorvision.go", varName: "colorVisionMatrixTemplate", parameterized: true},

@@ -141,6 +141,10 @@ type Environment struct {
 	HasSSAO bool
 	// Antialiasing is the anti-aliasing mode Doc.Antialiasing asks for, render3d.AANone when it is empty or "none". Renderer does not apply it by itself, because the caller owns the render target: for an MSAA mode, create the target with Antialiasing.SampleCount() (render3d.NewMSAATarget) and pass the same count as RendererOptions.SampleCount; for render3d.AAFXAA, draw into a single-sampled texture and run render3d.FXAAPass over it.
 	Antialiasing render3d.AAMode
+	// Lens holds the resolved camera lens and film-response post-processing settings from Doc.Lens.
+	Lens Lens
+	// HasLens reports whether any lens pass in Lens is enabled.
+	HasLens bool
 }
 
 // RequiresToneMapPass reports whether this environment carries color adjustments or a LUT, which only a PostTarget applies: the in-shader tone map of a Renderer drawing straight to the screen leaves them out. RenderImage uses it to choose its HDR path, and a render loop can use it the same way to decide whether to draw through a PostTarget.
@@ -759,6 +763,9 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 		env.HasSSR = doc.SSR.EffectiveEnabled()
 	}
 	env.Antialiasing = antialiasingMode(doc.Antialiasing)
+	if doc.Lens != nil {
+		env.Lens, env.HasLens = resolveEnvironmentLens(doc.Lens)
+	}
 
 	if doc.Fog != nil {
 		f := render3d.Fog{

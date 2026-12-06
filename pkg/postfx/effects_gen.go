@@ -4,13 +4,15 @@ package postfx
 
 var builtinTemplates = map[string]*effectTemplate{
 	bloomSource:                  &bloomTemplate,
+	chromaticAberrationSource:    &chromaticAberrationTemplate,
 	crtSource:                    &crtTemplate,
+	filmGrainSource:              &filmGrainTemplate,
 	flashSource:                  &flashTemplate,
+	lensDistortionSource:         &lensDistortionTemplate,
 	paletteSwapSource:            &paletteSwapTemplate,
 	paletteRampSource:            &paletteRampTemplate,
 	shakeSource:                  &shakeTemplate,
 	vignetteSource:               &vignetteTemplate,
-	lensDistortionSource:         &lensDistortionTemplate,
 	colorVisionPassThroughSource: &colorVisionPassThroughTemplate,
 }
 
@@ -78,6 +80,31 @@ var bloomTemplate = effectTemplate{
 	},
 }
 
+var chromaticAberrationTemplate = effectTemplate{
+	uniforms: []string{"Amount", "Center"},
+	segments: []effectSegment{
+		{kind: segLiteral, text: "// Amount is the radial channel offset as a fraction of the frame's half-diagonal at the corners; 0 or non-finite passes the input through unchanged.\nvar "},
+		{kind: segUniform, text: "Amount"},
+		{kind: segLiteral, text: " float\n\n// Center is the optical center in normalized frame coordinates from (0, 0) at the top-left to (1, 1) at the bottom-right; (0, 0) or non-finite defaults to (0.5, 0.5), the frame center.\nvar "},
+		{kind: segUniform, text: "Center"},
+		{kind: segLiteral, text: " vec2\n\nfunc "},
+		{kind: segDecl, text: "Effect"},
+		{kind: segLiteral, text: "(pos vec2) vec4 {\n\tcg := "},
+		{kind: segInput},
+		{kind: segLiteral, text: "(pos)\n\tamt := "},
+		{kind: segUniform, text: "Amount"},
+		{kind: segLiteral, text: "\n\tsize := "},
+		{kind: segInputSize},
+		{kind: segLiteral, text: "()\n\tif !(abs(amt) < 1e30) || amt == 0 || !(size.x > 0 && size.y > 0) {\n\t\treturn cg\n\t}\n\tcuv := "},
+		{kind: segUniform, text: "Center"},
+		{kind: segLiteral, text: "\n\tif !(abs(cuv.x) < 1e6 && abs(cuv.y) < 1e6) || (cuv.x == 0 && cuv.y == 0) {\n\t\tcuv = vec2(0.5, 0.5)\n\t}\n\tcenter := cuv * size\n\td := pos - center\n\thalfDiag := max(length(size)*0.5, 0.0001)\n\tr := length(d) / halfDiag\n\tshift := clamp(amt*r*r, -1e6, 1e6)\n\tcr := "},
+		{kind: segInput},
+		{kind: segLiteral, text: "(pos + d*shift)\n\tcb := "},
+		{kind: segInput},
+		{kind: segLiteral, text: "(pos - d*shift)\n\ta := clamp(cg.a, 0.0, 1.0)\n\treturn vec4(clamp(cr.r, 0.0, a), clamp(cg.g, 0.0, a), clamp(cb.b, 0.0, a), a)\n}"},
+	},
+}
+
 var crtTemplate = effectTemplate{
 	uniforms: []string{"Curvature", "Lines", "Scanlines"},
 	segments: []effectSegment{
@@ -103,6 +130,47 @@ var crtTemplate = effectTemplate{
 	},
 }
 
+var filmGrainTemplate = effectTemplate{
+	uniforms: []string{"Frame", "Seed", "Size", "Strength"},
+	segments: []effectSegment{
+		{kind: segLiteral, text: "// Strength scales the zero-mean luminance noise added to unpremultiplied RGB, from 0 (no grain) to 1; values outside 0 to 1 are clamped, and NaN acts as 0.\nvar "},
+		{kind: segUniform, text: "Strength"},
+		{kind: segLiteral, text: " float\n\n// Size is the grain cell size in frame pixels; 0 or less, or non-finite, defaults to 1.\nvar "},
+		{kind: segUniform, text: "Size"},
+		{kind: segLiteral, text: " float\n\n// Seed selects the deterministic noise pattern.\nvar "},
+		{kind: segUniform, text: "Seed"},
+		{kind: segLiteral, text: " float\n\n// Frame advances the deterministic noise pattern per frame.\nvar "},
+		{kind: segUniform, text: "Frame"},
+		{kind: segLiteral, text: " float\n\n// grainMix is a bijective permutation on integers in [0, 4095] built from floor, power-of-2 mod and integer arithmetic kept strictly below 2^24 so float32 GPU shaders and the CPU Reference agree exactly.\nfunc "},
+		{kind: segDecl, text: "grainMix"},
+		{kind: segLiteral, text: "(h float) float {\n\th = mod(h*1669.0+1013.0, 4096.0)\n\thi := floor(h / 64.0)\n\tlo := h - hi*64.0\n\tnlo := mod(hi+lo*lo*7.0+lo*19.0+11.0, 64.0)\n\th = lo*64.0 + nlo\n\th = mod(h*2893.0+1361.0, 4096.0)\n\thi = floor(h / 64.0)\n\tlo = h - hi*64.0\n\tnlo = mod(hi+lo*lo*13.0+lo*29.0+23.0, 64.0)\n\treturn lo*64.0 + nlo\n}\n\nfunc "},
+		{kind: segDecl, text: "Effect"},
+		{kind: segLiteral, text: "(pos vec2) vec4 {\n\tc := "},
+		{kind: segInput},
+		{kind: segLiteral, text: "(pos)\n\ts := "},
+		{kind: segUniform, text: "Strength"},
+		{kind: segLiteral, text: "\n\tif !(s > 0) {\n\t\treturn c\n\t}\n\tif s > 1.0 {\n\t\ts = 1.0\n\t}\n\tif !(c.a > 0) {\n\t\treturn c\n\t}\n\tcell := "},
+		{kind: segUniform, text: "Size"},
+		{kind: segLiteral, text: "\n\tif !(cell > 0 && cell < 1e30) {\n\t\tcell = 1.0\n\t}\n\tif cell < 0.001 {\n\t\tcell = 0.001\n\t}\n\tseed := "},
+		{kind: segUniform, text: "Seed"},
+		{kind: segLiteral, text: "\n\tif !(abs(seed) < 16777216.0) {\n\t\tseed = 0.0\n\t}\n\tframe := "},
+		{kind: segUniform, text: "Frame"},
+		{kind: segLiteral, text: "\n\tif !(abs(frame) < 16777216.0) {\n\t\tframe = 0.0\n\t}\n\tqx := floor(pos.x / cell)\n\tif !(abs(qx) < 16777216.0) {\n\t\tqx = 0.0\n\t}\n\tqy := floor(pos.y / cell)\n\tif !(abs(qy) < 16777216.0) {\n\t\tqy = 0.0\n\t}\n\tcx := mod(qx, 4096.0)\n\tcy := mod(qy, 4096.0)\n\ts0 := mod(floor(seed), 4096.0)\n\ts1 := mod(floor(seed/4096.0), 4096.0)\n\tf0 := mod(floor(frame), 4096.0)\n\tf1 := mod(floor(frame/4096.0), 4096.0)\n\th := "},
+		{kind: segDecl, text: "grainMix"},
+		{kind: segLiteral, text: "(cx)\n\th = "},
+		{kind: segDecl, text: "grainMix"},
+		{kind: segLiteral, text: "(mod(h+cy, 4096.0))\n\th = "},
+		{kind: segDecl, text: "grainMix"},
+		{kind: segLiteral, text: "(mod(h+s0, 4096.0))\n\th = "},
+		{kind: segDecl, text: "grainMix"},
+		{kind: segLiteral, text: "(mod(h+f0, 4096.0))\n\tif s1 != 0.0 || f1 != 0.0 {\n\t\th = "},
+		{kind: segDecl, text: "grainMix"},
+		{kind: segLiteral, text: "(mod(h+s1, 4096.0))\n\t\th = "},
+		{kind: segDecl, text: "grainMix"},
+		{kind: segLiteral, text: "(mod(h+f1, 4096.0))\n\t}\n\tn := (h+0.5)/2048.0 - 1.0\n\ta := clamp(c.a, 0.0, 1.0)\n\trgb := clamp(c.rgb/c.a, 0.0, 1.0)\n\tout := clamp(rgb+vec3(n*s), 0.0, 1.0)\n\treturn vec4(out*a, a)\n}"},
+	},
+}
+
 var flashTemplate = effectTemplate{
 	uniforms: []string{"Amount", "Color"},
 	segments: []effectSegment{
@@ -119,6 +187,39 @@ var flashTemplate = effectTemplate{
 		{kind: segLiteral, text: ", 0.0, 1.0), 1)-c)*clamp("},
 		{kind: segUniform, text: "Amount"},
 		{kind: segLiteral, text: ", 0.0, 1.0)\n}"},
+	},
+}
+
+var lensDistortionTemplate = effectTemplate{
+	uniforms: []string{"K1", "K2", "Scale"},
+	segments: []effectSegment{
+		{kind: segLiteral, text: "// K1 and K2 are the quadratic and quartic radial coefficients: positive values give barrel distortion, negative values pincushion. NaN acts as 0, and values outside -16 to 16 are clamped.\nvar "},
+		{kind: segUniform, text: "K1"},
+		{kind: segLiteral, text: " float\nvar "},
+		{kind: segUniform, text: "K2"},
+		{kind: segLiteral, text: " float\n\n// Scale zooms the sampled image: above 1 zooms in, below 1 zooms out. 0 or less, or NaN, acts as 1, and values outside 1/16 to 16 are clamped.\nvar "},
+		{kind: segUniform, text: "Scale"},
+		{kind: segLiteral, text: " float\n\nfunc "},
+		{kind: segDecl, text: "Effect"},
+		{kind: segLiteral, text: "(pos vec2) vec4 {\n\tk1 := 0.0\n\tif "},
+		{kind: segUniform, text: "K1"},
+		{kind: segLiteral, text: " >= -16.0 {\n\t\tk1 = min("},
+		{kind: segUniform, text: "K1"},
+		{kind: segLiteral, text: ", 16.0)\n\t} else if "},
+		{kind: segUniform, text: "K1"},
+		{kind: segLiteral, text: " < -16.0 {\n\t\tk1 = -16.0\n\t}\n\tk2 := 0.0\n\tif "},
+		{kind: segUniform, text: "K2"},
+		{kind: segLiteral, text: " >= -16.0 {\n\t\tk2 = min("},
+		{kind: segUniform, text: "K2"},
+		{kind: segLiteral, text: ", 16.0)\n\t} else if "},
+		{kind: segUniform, text: "K2"},
+		{kind: segLiteral, text: " < -16.0 {\n\t\tk2 = -16.0\n\t}\n\tscale := "},
+		{kind: segUniform, text: "Scale"},
+		{kind: segLiteral, text: "\n\tif !(scale > 0.0) {\n\t\tscale = 1.0\n\t}\n\tif scale < 0.0625 {\n\t\tscale = 0.0625\n\t}\n\tif scale > 16.0 {\n\t\tscale = 16.0\n\t}\n\tsize := "},
+		{kind: segInputSize},
+		{kind: segLiteral, text: "()\n\tcenter := size * 0.5\n\tp := pos - center\n\tr := length(p) / max(length(size)*0.5, 0.0001)\n\tr2 := r * r\n\tfactor := (1.0 + k1*r2 + k2*r2*r2) / scale\n\treturn "},
+		{kind: segInput},
+		{kind: segLiteral, text: "(center + p*factor)\n}"},
 	},
 }
 
@@ -245,39 +346,6 @@ var vignetteTemplate = effectTemplate{
 		{kind: segLiteral, text: "(pos)\n\treturn c + (vec4(clamp("},
 		{kind: segUniform, text: "Color"},
 		{kind: segLiteral, text: ", 0.0, 1.0)*c.a, c.a)-c)*k\n}"},
-	},
-}
-
-var lensDistortionTemplate = effectTemplate{
-	uniforms: []string{"K1", "K2", "Scale"},
-	segments: []effectSegment{
-		{kind: segLiteral, text: "// K1 and K2 are the quadratic and quartic radial coefficients: positive values give barrel distortion, negative values pincushion. NaN acts as 0, and values outside -16 to 16 are clamped.\nvar "},
-		{kind: segUniform, text: "K1"},
-		{kind: segLiteral, text: " float\nvar "},
-		{kind: segUniform, text: "K2"},
-		{kind: segLiteral, text: " float\n\n// Scale zooms the sampled image: above 1 zooms in, below 1 zooms out. 0 or less, or NaN, acts as 1, and values outside 1/16 to 16 are clamped.\nvar "},
-		{kind: segUniform, text: "Scale"},
-		{kind: segLiteral, text: " float\n\nfunc "},
-		{kind: segDecl, text: "Effect"},
-		{kind: segLiteral, text: "(pos vec2) vec4 {\n\tk1 := 0.0\n\tif "},
-		{kind: segUniform, text: "K1"},
-		{kind: segLiteral, text: " >= -16.0 {\n\t\tk1 = min("},
-		{kind: segUniform, text: "K1"},
-		{kind: segLiteral, text: ", 16.0)\n\t} else if "},
-		{kind: segUniform, text: "K1"},
-		{kind: segLiteral, text: " < -16.0 {\n\t\tk1 = -16.0\n\t}\n\tk2 := 0.0\n\tif "},
-		{kind: segUniform, text: "K2"},
-		{kind: segLiteral, text: " >= -16.0 {\n\t\tk2 = min("},
-		{kind: segUniform, text: "K2"},
-		{kind: segLiteral, text: ", 16.0)\n\t} else if "},
-		{kind: segUniform, text: "K2"},
-		{kind: segLiteral, text: " < -16.0 {\n\t\tk2 = -16.0\n\t}\n\tscale := "},
-		{kind: segUniform, text: "Scale"},
-		{kind: segLiteral, text: "\n\tif !(scale > 0.0) {\n\t\tscale = 1.0\n\t}\n\tif scale < 0.0625 {\n\t\tscale = 0.0625\n\t}\n\tif scale > 16.0 {\n\t\tscale = 16.0\n\t}\n\tsize := "},
-		{kind: segInputSize},
-		{kind: segLiteral, text: "()\n\tcenter := size * 0.5\n\tp := pos - center\n\tr := length(p) / max(length(size)*0.5, 0.0001)\n\tr2 := r * r\n\tfactor := (1.0 + k1*r2 + k2*r2*r2) / scale\n\treturn "},
-		{kind: segInput},
-		{kind: segLiteral, text: "(center + p*factor)\n}"},
 	},
 }
 

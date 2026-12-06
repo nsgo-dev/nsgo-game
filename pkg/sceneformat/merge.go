@@ -658,6 +658,7 @@ func (m *sceneMerger) mergeEnvironment(st *sideTracker, base, ours, theirs *Envi
 		Glow:             mergePtr(m, st, ctx, "environment.glow", b.Glow, ours.Glow, theirs.Glow),
 		SSAO:             mergePtr(m, st, ctx, "environment.ssao", b.SSAO, ours.SSAO, theirs.SSAO),
 		Antialiasing:     mergeScalar(m, st, ctx, "environment.antialiasing", b.Antialiasing, ours.Antialiasing, theirs.Antialiasing),
+		Lens:             m.mergeLens(st, b.Lens, ours.Lens, theirs.Lens),
 	}
 }
 
@@ -908,6 +909,180 @@ func (m *sceneMerger) mergeSSR(st *sideTracker, base, ours, theirs *SSRDoc) *SSR
 		FadeOut:         mergeScalar(m, st, ctx, "environment.ssr.fadeOut", b.FadeOut, ours.FadeOut, theirs.FadeOut),
 		DepthTolerance:  mergeScalar(m, st, ctx, "environment.ssr.depthTolerance", b.DepthTolerance, ours.DepthTolerance, theirs.DepthTolerance),
 		RoughnessCutoff: mergePtr(m, st, ctx, "environment.ssr.roughnessCutoff", b.RoughnessCutoff, ours.RoughnessCutoff, theirs.RoughnessCutoff),
+	}
+}
+
+func (m *sceneMerger) mergeLens(st *sideTracker, base, ours, theirs *LensDoc) *LensDoc {
+	if lensEqual(ours, theirs) {
+		if !lensEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if lensEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if lensEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   "scene",
+			Field:   "environment.lens",
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &LensDoc{}
+	}
+	ctx := conflictCtx{scope: "scene"}
+	return &LensDoc{
+		Distortion:          m.mergeLensDistortion(st, b.Distortion, ours.Distortion, theirs.Distortion),
+		ChromaticAberration: mergeScalar(m, st, ctx, "environment.lens.chromaticAberration", b.ChromaticAberration, ours.ChromaticAberration, theirs.ChromaticAberration),
+		Vignette:            m.mergeLensVignette(st, b.Vignette, ours.Vignette, theirs.Vignette),
+		Grain:               m.mergeFilmGrain(st, b.Grain, ours.Grain, theirs.Grain),
+	}
+}
+
+func (m *sceneMerger) mergeLensDistortion(st *sideTracker, base, ours, theirs *LensDistortionDoc) *LensDistortionDoc {
+	if lensDistortionEqual(ours, theirs) {
+		if !lensDistortionEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if lensDistortionEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if lensDistortionEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   "scene",
+			Field:   "environment.lens.distortion",
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &LensDistortionDoc{}
+	}
+	ctx := conflictCtx{scope: "scene"}
+	return &LensDistortionDoc{
+		K1:    mergeScalar(m, st, ctx, "environment.lens.distortion.k1", b.K1, ours.K1, theirs.K1),
+		K2:    mergeScalar(m, st, ctx, "environment.lens.distortion.k2", b.K2, ours.K2, theirs.K2),
+		Scale: mergePtr(m, st, ctx, "environment.lens.distortion.scale", b.Scale, ours.Scale, theirs.Scale),
+	}
+}
+
+func (m *sceneMerger) mergeLensVignette(st *sideTracker, base, ours, theirs *LensVignetteDoc) *LensVignetteDoc {
+	if lensVignetteEqual(ours, theirs) {
+		if !lensVignetteEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if lensVignetteEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if lensVignetteEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   "scene",
+			Field:   "environment.lens.vignette",
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &LensVignetteDoc{}
+	}
+	ctx := conflictCtx{scope: "scene"}
+	return &LensVignetteDoc{
+		Strength: mergeScalar(m, st, ctx, "environment.lens.vignette.strength", b.Strength, ours.Strength, theirs.Strength),
+		Radius:   mergePtr(m, st, ctx, "environment.lens.vignette.radius", b.Radius, ours.Radius, theirs.Radius),
+		Softness: mergePtr(m, st, ctx, "environment.lens.vignette.softness", b.Softness, ours.Softness, theirs.Softness),
+		Color:    mergeScalar(m, st, ctx, "environment.lens.vignette.color", b.Color, ours.Color, theirs.Color),
+	}
+}
+
+func (m *sceneMerger) mergeFilmGrain(st *sideTracker, base, ours, theirs *FilmGrainDoc) *FilmGrainDoc {
+	if filmGrainEqual(ours, theirs) {
+		if !filmGrainEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if filmGrainEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if filmGrainEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   "scene",
+			Field:   "environment.lens.grain",
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &FilmGrainDoc{}
+	}
+	ctx := conflictCtx{scope: "scene"}
+	return &FilmGrainDoc{
+		Strength: mergeScalar(m, st, ctx, "environment.lens.grain.strength", b.Strength, ours.Strength, theirs.Strength),
+		Size:     mergePtr(m, st, ctx, "environment.lens.grain.size", b.Size, ours.Size, theirs.Size),
+		Seed:     mergeScalar(m, st, ctx, "environment.lens.grain.seed", b.Seed, ours.Seed, theirs.Seed),
 	}
 }
 
@@ -3094,7 +3269,46 @@ func environmentEqual(a, b *EnvironmentDoc) bool {
 		ssrEqual(a.SSR, b.SSR) &&
 		ptrEqual(a.Glow, b.Glow) &&
 		ptrEqual(a.SSAO, b.SSAO) &&
-		a.Antialiasing == b.Antialiasing
+		a.Antialiasing == b.Antialiasing &&
+		lensEqual(a.Lens, b.Lens)
+}
+
+func lensEqual(a, b *LensDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return lensDistortionEqual(a.Distortion, b.Distortion) &&
+		a.ChromaticAberration == b.ChromaticAberration &&
+		lensVignetteEqual(a.Vignette, b.Vignette) &&
+		filmGrainEqual(a.Grain, b.Grain)
+}
+
+func lensDistortionEqual(a, b *LensDistortionDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.K1 == b.K1 &&
+		a.K2 == b.K2 &&
+		ptrEqual(a.Scale, b.Scale)
+}
+
+func lensVignetteEqual(a, b *LensVignetteDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Strength == b.Strength &&
+		ptrEqual(a.Radius, b.Radius) &&
+		ptrEqual(a.Softness, b.Softness) &&
+		a.Color == b.Color
+}
+
+func filmGrainEqual(a, b *FilmGrainDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Strength == b.Strength &&
+		ptrEqual(a.Size, b.Size) &&
+		a.Seed == b.Seed
 }
 
 func colorAdjustEqual(a, b *ColorAdjustDoc) bool {

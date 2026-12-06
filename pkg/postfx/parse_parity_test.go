@@ -157,13 +157,15 @@ func TestGeneratedTemplatesAreUpToDate(t *testing.T) {
 func TestBuiltinTemplatesMatchReferenceAndHitFastPath(t *testing.T) {
 	builtins := []Effect{
 		Bloom(),
+		ChromaticAberrationEffect(),
 		CRT(),
+		FilmGrainEffect(),
 		FlashEffect(),
+		LensDistortionEffect(),
 		PaletteSwap(core.ImageSource{}),
 		PaletteRamp(core.ImageSource{}),
 		ShakeEffect(),
 		VignetteEffect(),
-		LensDistortionEffect(),
 		ColorVisionEffect(ColorVisionNone, 1.0, false),
 		ColorVisionEffect(ColorVisionHighContrast, 0.75, true),
 		ColorVisionEffect(ColorVisionProtanopia, 0.8, false),

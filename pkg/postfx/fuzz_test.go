@@ -42,20 +42,34 @@ func FuzzCompile(f *testing.F) {
 	})
 }
 
-// FuzzScreenEffects checks that screen effects draw a premultiplied picture at any uniforms, NaN and infinities among them, and that the shake moves the frame no farther than its amplitude.
+// FuzzScreenEffects checks that shake, lens distortion, chromatic aberration, vignette, film grain and flash draw a premultiplied picture at any uniforms, NaN and infinities among them, and that the shake moves the frame no farther than its amplitude.
 func FuzzScreenEffects(f *testing.F) {
 	f.Add(0.9, 0.35, 0.6, 0.4, 3.0, 0.05, 12.0, 0.3)
 	f.Add(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
 	f.Add(-1.0, 2.0, -3.0, -0.5, 1e9, 1e6, -5.0, 100.0)
 	f.Add(math.NaN(), math.Inf(1), math.Inf(-1), math.NaN(), math.Inf(1), math.NaN(), 1.0, math.NaN())
-	chain := postfx.MustCompile(postfx.ShakeEffect(), postfx.VignetteEffect(), postfx.FlashEffect(), postfx.LensDistortionEffect())
+	chain := postfx.MustCompile(
+		postfx.ShakeEffect(),
+		postfx.LensDistortionEffect(),
+		postfx.ChromaticAberrationEffect(),
+		postfx.VignetteEffect(),
+		postfx.FilmGrainEffect(),
+		postfx.FlashEffect(),
+	)
+	lens := postfx.MustCompile(
+		postfx.LensDistortionEffect(),
+		postfx.ChromaticAberrationEffect(),
+		postfx.FilmGrainEffect(),
+	)
 	shake := postfx.MustCompile(postfx.ShakeEffect())
 	f.Fuzz(func(t *testing.T, strength, radius, softness, amount, amplitude, seconds, frequency, phase float64) {
 		u := []core.Uniforms{
 			{"Amplitude": amplitude, "Time": seconds, "Frequency": frequency, "Phase": []float64{phase, -phase, 2 * phase, 0}},
-			{"Strength": strength, "Radius": radius, "Softness": softness, "Color": []float64{softness, radius, strength}},
-			{"Amount": amount, "Color": core.RGB(0x80ff40)},
 			{"K1": radius, "K2": softness, "Scale": strength},
+			{"Amount": amount, "Center": []float64{seconds, phase}},
+			{"Strength": strength, "Radius": radius, "Softness": softness, "Color": []float64{softness, radius, strength}},
+			{"Strength": strength, "Size": radius, "Seed": frequency, "Frame": amplitude},
+			{"Amount": amount, "Color": core.RGB(0x80ff40)},
 		}
 		img, err := chain.Reference(sceneFrame(), 16, 9, u)
 		if err != nil {
@@ -65,6 +79,16 @@ func FuzzScreenEffects(f *testing.F) {
 			p := img.Pix[i : i+4]
 			if p[0] > p[3] || p[1] > p[3] || p[2] > p[3] {
 				t.Fatalf("pixel %d is not premultiplied: %v", i/4, p)
+			}
+		}
+		lensImg, err := lens.Reference(sceneFrame(), 16, 9, []core.Uniforms{u[1], u[2], u[4]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < len(lensImg.Pix); i += 4 {
+			p := lensImg.Pix[i : i+4]
+			if p[0] > p[3] || p[1] > p[3] || p[2] > p[3] {
+				t.Fatalf("lens pixel %d is not premultiplied: %v", i/4, p)
 			}
 		}
 		x, y := postfx.ShakeOffset(amplitude, seconds, frequency, [4]float64{phase, -phase, 2 * phase, 0})

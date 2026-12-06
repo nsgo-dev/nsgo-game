@@ -6,7 +6,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// vector returns the n lanes, 3 or 4, that uniform u sets name to, filled as core.Uniforms fills a vector's lanes in order: a number, a bool or a core.Constant fills one lane; a core.Color fills its red, green and blue, not premultiplied, and its alpha too when n is 4; a slice fills the lanes of its elements in turn, a []any or []core.AnimatedNode spreading the elements it holds. Lanes left out are 0. A value with more lanes than n, or one that is not numbers, constants or a core.Color, panics, as the GPU path refuses it. Chain.Reference refuses animated nodes before an effect reads its uniforms.
+// vector returns the n lanes, 2, 3 or 4, that uniform u sets name to, filled as core.Uniforms fills a vector's lanes in order: a number, a bool or a core.Constant fills one lane; a core.Color fills its red, green and blue, not premultiplied, and its alpha too when n is 4; a slice fills the lanes of its elements in turn, a []any or []core.AnimatedNode spreading the elements it holds. Lanes left out are 0. A value with more lanes than n, or one that is not numbers, constants or a core.Color, panics, as the GPU path refuses it. Chain.Reference refuses animated nodes before an effect reads its uniforms.
 func vector(u core.Uniforms, name string, n int) [4]float64 {
 	w := laneFiller{name: name, n: min(n, 4), vec3: n == 3}
 	w.put(u[name])

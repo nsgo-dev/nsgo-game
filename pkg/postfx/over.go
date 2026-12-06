@@ -4,7 +4,7 @@ import "github.com/nsgo-dev/nsgo/core"
 
 // Over draws Children (such as a game's core.Canvas, with HUD views kept outside) through a Chain using core.ShaderEffect, so Input(pos) reads what the children drew while they still receive touches, pointer input and layout.
 //
-// Chains composed of the built-in non-textured effects (Bloom, CRT, LensDistortionEffect, VignetteEffect, FlashEffect, ShakeEffect and ColorVisionEffect) compile to a fused WGSL program and run on targets whose core.ShaderEffect pictures views (macOS, iOS, Windows, Linux, Android and Web); HarmonyOS and mini programs show the children unchanged. Chains that include custom Kage effects or textured effects (PaletteSwap, PaletteRamp) leave the children unchanged until NSGo accepts Kage programs and extra textures in core.ShaderEffect (tracked in nsgo#2686).
+// Chains composed of the built-in non-textured effects (Bloom, CRT, LensDistortionEffect, ChromaticAberrationEffect, FilmGrainEffect, VignetteEffect, FlashEffect, ShakeEffect and ColorVisionEffect) compile to a fused WGSL program and run on targets whose core.ShaderEffect pictures views (macOS, iOS, Windows, Linux, Android and Web); HarmonyOS and mini programs show the children unchanged. Chains that include custom Kage effects or textured effects (PaletteSwap, PaletteRamp) leave the children unchanged until NSGo accepts Kage programs and extra textures in core.ShaderEffect (tracked in nsgo#2686).
 //
 // MaxSampleOffset is at least Chain.MaxSampleOffset(Uniforms); set Over.MaxSampleOffset when an animated node drives a pass's sample reach (such as Shake or animated Bloom.Radius).
 type Over struct {

@@ -55,10 +55,13 @@ func reference(t *testing.T, effs []postfx.Effect, uniforms []core.Uniforms) *im
 }
 
 var (
-	vignetteUniforms = core.Uniforms{"Strength": 0.9, "Radius": 0.35, "Softness": 0.6, "Color": core.RGB(0x100820)}
-	flashUniforms    = core.Uniforms{"Amount": 0.4, "Color": core.RGB(0xffffff)}
-	shakeUniforms    = core.Uniforms{"Amplitude": 3, "Time": 0.05, "Frequency": 12, "Phase": []float64{0.3, 1.7, 2.9, 4.1}}
-	lensUniforms     = core.Uniforms{"K1": 0.3, "K2": 0.1, "Scale": 1.4}
+	vignetteUniforms            = core.Uniforms{"Strength": 0.9, "Radius": 0.35, "Softness": 0.6, "Color": core.RGB(0x100820)}
+	flashUniforms               = core.Uniforms{"Amount": 0.4, "Color": core.RGB(0xffffff)}
+	shakeUniforms               = core.Uniforms{"Amplitude": 3, "Time": 0.05, "Frequency": 12, "Phase": []float64{0.3, 1.7, 2.9, 4.1}}
+	lensUniforms                = core.Uniforms{"K1": 0.3, "K2": 0.1, "Scale": 1.4}
+	lensPincushionUniforms      = core.Uniforms{"K1": -0.35, "K2": 0, "Scale": 1}
+	chromaticAberrationUniforms = core.Uniforms{"Amount": 0.08}
+	filmGrainUniforms           = core.Uniforms{"Strength": 0.16, "Size": 1, "Seed": 7, "Frame": 1}
 )
 
 func TestEachEffectDrawsItsReferencePicture(t *testing.T) {
@@ -71,6 +74,9 @@ func TestEachEffectDrawsItsReferencePicture(t *testing.T) {
 		{"flash", []postfx.Effect{postfx.FlashEffect()}, []core.Uniforms{flashUniforms}},
 		{"shake", []postfx.Effect{postfx.ShakeEffect()}, []core.Uniforms{shakeUniforms}},
 		{"lens-distortion", []postfx.Effect{postfx.LensDistortionEffect()}, []core.Uniforms{lensUniforms}},
+		{"lens-distortion-pincushion", []postfx.Effect{postfx.LensDistortionEffect()}, []core.Uniforms{lensPincushionUniforms}},
+		{"chromatic-aberration", []postfx.Effect{postfx.ChromaticAberrationEffect()}, []core.Uniforms{chromaticAberrationUniforms}},
+		{"film-grain", []postfx.Effect{postfx.FilmGrainEffect()}, []core.Uniforms{filmGrainUniforms}},
 		{"shake-vignette-flash", []postfx.Effect{postfx.ShakeEffect(), postfx.VignetteEffect(), postfx.FlashEffect()}, []core.Uniforms{shakeUniforms, vignetteUniforms, flashUniforms}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,12 +86,26 @@ func TestEachEffectDrawsItsReferencePicture(t *testing.T) {
 }
 
 func TestTheEffectsCompileAloneAndChained(t *testing.T) {
-	all := []postfx.Effect{postfx.ShakeEffect(), postfx.VignetteEffect(), postfx.FlashEffect(), postfx.LensDistortionEffect()}
+	all := []postfx.Effect{
+		postfx.ShakeEffect(),
+		postfx.LensDistortionEffect(),
+		postfx.ChromaticAberrationEffect(),
+		postfx.VignetteEffect(),
+		postfx.FilmGrainEffect(),
+		postfx.FlashEffect(),
+	}
 	chain, err := postfx.Compile(all...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, names := range [][]string{{"Amplitude", "Time", "Frequency", "Phase"}, {"Strength", "Radius", "Softness", "Color"}, {"Amount", "Color"}, {"K1", "K2", "Scale"}} {
+	for i, names := range [][]string{
+		{"Amplitude", "Time", "Frequency", "Phase"},
+		{"K1", "K2", "Scale"},
+		{"Amount", "Center"},
+		{"Strength", "Radius", "Softness", "Color"},
+		{"Strength", "Size", "Seed", "Frame"},
+		{"Amount", "Color"},
+	} {
 		for _, name := range names {
 			if !chain.HasUniform(i, name) {
 				t.Errorf("effect %d (%s) has no uniform %s", i, all[i].Name, name)

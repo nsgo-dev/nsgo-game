@@ -1535,6 +1535,14 @@
             "msaa2x",
             "msaa4x"
           ]
+        },
+        "lens": {
+          "description": "Lens optionally configures radial lens distortion, chromatic aberration, vignette and seeded film grain; nil leaves them disabled.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LensDoc"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -1607,6 +1615,32 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "FilmGrainDoc": {
+      "description": "FilmGrainDoc configures deterministic, zero-mean luminance film grain (LensDoc.Grain).",
+      "type": "object",
+      "properties": {
+        "strength": {
+          "description": "Strength scales the noise amplitude added to unpremultiplied RGB, in [0, 1]; must be finite. 0 disables grain.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "size": {
+          "description": "Size is the grain cell size in frame pixels; nil defaults to 1. Must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "seed": {
+          "description": "Seed selects the deterministic noise pattern; must be non-negative.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
         }
       },
       "additionalProperties": false
@@ -2375,6 +2409,98 @@
               "$ref": "#/definitions/TilemapDoc"
             }
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "LensDistortionDoc": {
+      "description": "LensDistortionDoc configures radial Brown-Conrady lens distortion (LensDoc.Distortion).",
+      "type": "object",
+      "properties": {
+        "k1": {
+          "description": "K1 is the quadratic radial distortion coefficient (positive for barrel, negative for pincushion); must be finite.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "k2": {
+          "description": "K2 is the quartic radial distortion coefficient (positive for barrel, negative for pincushion); must be finite.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "scale": {
+          "description": "Scale zooms the sampled image so an author can hide edges pulled in by barrel distortion (above 1 zooms in, below 1 zooms out); nil defaults to 1. Must be finite and positive.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "LensDoc": {
+      "description": "LensDoc configures camera lens and film-response post-processing passes (EnvironmentDoc.Lens).",
+      "type": "object",
+      "properties": {
+        "distortion": {
+          "description": "Distortion configures radial Brown-Conrady lens distortion; nil leaves distortion disabled.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LensDistortionDoc"
+            }
+          ]
+        },
+        "chromaticAberration": {
+          "description": "ChromaticAberration is the radial RGB channel offset as a fraction of the frame's half-diagonal at the corners; must be finite. 0 disables the pass.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "vignette": {
+          "description": "Vignette configures edge darkening toward a color; nil leaves vignette disabled.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LensVignetteDoc"
+            }
+          ]
+        },
+        "grain": {
+          "description": "Grain configures seeded, zero-mean luminance film grain; nil leaves grain disabled.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FilmGrainDoc"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "LensVignetteDoc": {
+      "description": "LensVignetteDoc configures radial edge darkening toward a color (LensDoc.Vignette).",
+      "type": "object",
+      "properties": {
+        "strength": {
+          "description": "Strength is how far the corners turn toward Color, in [0, 1]; must be finite. 0 leaves the vignette inactive.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "radius": {
+          "description": "Radius is the normalized distance from the frame center (0) to the corners (1) where the edges start to turn; nil defaults to 0.5. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "softness": {
+          "description": "Softness is the normalized distance over which the edges ease all the way to Color; nil defaults to 0.5, and 0 draws a hard edge. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "color": {
+          "description": "Color is the CSS color the corners turn toward; empty defaults to \"#000000\".",
+          "type": "string"
         }
       },
       "additionalProperties": false

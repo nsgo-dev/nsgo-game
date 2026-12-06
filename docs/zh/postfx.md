@@ -36,7 +36,7 @@ return core.View{
 - **整个表面（`OverScreen`）**：在视图树中放置 `postfx.OverScreen{Chain: chain, Uniforms: uniforms}`，可通过 `core.ScreenEffect` 对整个窗口表面做后处理，适合转场或全局无障碍滤镜（例如 `ColorVisionEffect`）。
 - **采样外扩（`MaxSampleOffset`）**：需要读取邻近像素的通道（如 `ShakeEffect`、`Bloom` 或自定义模糊）会把离屏截图的边界向外扩展 `MaxSampleOffset` 点。`Chain.MaxSampleOffset(uniforms)` 会汇总各效果的 `Effect.MaxSampleOffset` 以及静态数值型的 `Amplitude`（`ShakeEffect`）和 `Radius`（`Bloom`），`Over` 和 `OverScreen` 会自动取不小于该值的结果。当 `Amplitude` 或 `Radius` 由动画节点驱动（例如 `NewShake`）时，请将 `Over.MaxSampleOffset` 或 `Effect.MaxSampleOffset` 设为峰值偏移。
 - **目标平台与手机开销**：macOS、iOS、Windows、Linux、Android 和 Web 会对子树或表面截屏并在 GPU 上运行效果；HarmonyOS 与小程序目前不对着色器效果截屏，会原样显示子节点。每次子节点重绘都会分配并渲染一张离屏图像；在移动 GPU 上，应把 `Over` 限定在玩法画布而非整个界面、保持效果链简短，并在低画质预设下停用或跳过重效果。
-- **当前 Kage 桥接边界**：由非纹理内置效果（`Bloom`、`CRT`、`LensDistortionEffect`、`VignetteEffect`、`FlashEffect`、`ShakeEffect`、`ColorVisionEffect`）组成的效果链会编译为融合 WGSL 程序，当前即可在 `Over` 和 `OverScreen` 中运行。包含自定义 Kage 效果或带额外纹理效果（`PaletteSwap`、`PaletteRamp`）的效果链，在 NSGo 的 `core.ShaderEffect` 和 `core.ScreenEffect` 支持 Kage 程序与附加纹理（[nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686)）之前会原样显示子节点；所有 Kage 与纹理效果链均可通过 `postfx.View` 运行在像素缓冲上。
+- **当前 Kage 桥接边界**：由非纹理内置效果（`Bloom`、`CRT`、`LensDistortionEffect`、`ChromaticAberrationEffect`、`FilmGrainEffect`、`VignetteEffect`、`FlashEffect`、`ShakeEffect`、`ColorVisionEffect`）组成的效果链会编译为融合 WGSL 程序，当前即可在 `Over` 和 `OverScreen` 中运行。包含自定义 Kage 效果或带额外纹理效果（`PaletteSwap`、`PaletteRamp`）的效果链，在 NSGo 的 `core.ShaderEffect` 和 `core.ScreenEffect` 支持 Kage 程序与附加纹理（[nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686)）之前会原样显示子节点；所有 Kage 与纹理效果链均可通过 `postfx.View` 运行在像素缓冲上。
 
 [`examples/starburst`](../../examples/starburst/README.md) 使用 `postfx.Over` 将 `ShakeEffect` 与 `FlashEffect` 套在 `sprite.Batch` 竞技场画布上，同时保持 HUD 独立且触控正常响应。
 
@@ -151,19 +151,38 @@ postfx.View{
 - 每个点最多读取输入一次，因此 `CRT` 可以放在 `Bloom` 等多次采样通道之后而不会放大其采样次数；需要四角压暗时可以再串联 `VignetteEffect`。
 - `CRT` 自带 `Reference`，因此包含它的效果链可以在无头环境下绘制参考图。
 
-## 镜头畸变
+## 镜头畸变、色差与胶片颗粒
 
-`LensDistortionEffect()` 以画面中心为基准应用径向 Brown–Conrady 畸变，半径以画面半对角线为单位。
+本包提供三个用于相机镜头与胶片质感收尾的效果，均自带 CPU `Reference`、支持在 `Over` 与 `OverScreen` 中编译为融合 WGSL 程序，并支持动画 uniform（`core.AnimatedNode`）：
 
-- `K1` 和 `K2` 分别是二次和四次径向系数，默认为 0。正值产生桶形畸变，从更靠外的位置采样，使画面向外鼓起、四角变为透明；负值产生枕形畸变。NaN 视为 0，超出 -16 到 16 的值会被截断。
-- `Scale` 缩放采样画面，默认为 1。大于 1 时放大，可隐藏桶形畸变留下的透明四角：设为 `1 + K1 + K2` 即可让四角留在画面内。小于 1 时缩小。0 及以下或 NaN 视为 1，超出 1/16 到 16 的值会被截断。
-- 三个 uniform 都未设置时保持原样。输入画面以外的采样点透明，效果自带 `Reference`，可用于无头渲染。
+| 效果 | Uniform | 绘制内容 |
+| --- | --- | --- |
+| `LensDistortionEffect()` | `K1`、`K2`、`Scale` | 以画面中心为原点的径向 Brown–Conrady 畸变 `r' = r*(1 + K1*r^2 + K2*r^4) / Scale`，其中 `r` 按半对角线长度归一化。正值 `K1`/`K2` 为桶形畸变，负值为枕形畸变（NaN 视为 0，超出 `-16..16` 会截断）；`Scale`（0 及以下或 NaN 视为 1，超出 `1/16..16` 会截断）缩放采样画面：大于 1 时放大（设为 `1 + K1 + K2` 即可隐藏桶形畸变留下的透明四角），小于 1 时缩小。画面外采样按 `Input` 规则读作透明。每像素读取 1 次 `Input`。 |
+| `ChromaticAberrationEffect()` | `Amount`、`Center` | 径向分通道色差：红通道采样于 `center + d*(1 + Amount*r^2)`，绿通道保持在 `pos` 不偏移，蓝通道采样于 `center + d*(1 - Amount*r^2)`。`Amount` 表示四角处相对半对角线的偏移比例，`Center` 为 `[0, 1]` 归一化 `vec2` 光学中心（为 `(0, 0)` 或非有限值时默认 `(0.5, 0.5)` 即画面中心）。保留像素 alpha 并将 RGB 裁剪到 `[0, alpha]`，颜色保持预乘。每像素读取 3 次 `Input`。 |
+| `FilmGrainEffect()` | `Strength`、`Size`、`Seed`、`Frame` | 在非预乘 RGB 上叠加确定性零均值亮度噪声后再重新预乘，保留像素 alpha。`Strength` 裁剪到 `[0, 1]`（0 或 NaN 原样透传），`Size` 为以画面像素计的颗粒单元尺寸（默认 1），`Seed` 与 `Frame` 确定性控制噪点图案。哈希基于严格小于 `2^24` 的 float32 精确整数运算、`floor` 与 2 的幂取模 `mod`（不使用 `fract(sin(x))`），保证 GPU 着色器与 CPU `Reference` 严格一致。每像素读取 1 次 `Input`。 |
 
 ```go
-post := postfx.MustCompile(postfx.LensDistortionEffect())
-postfx.View{Chain: post, Frame: src, Uniforms: []core.Uniforms{{"K1": 0.08, "K2": 0.02, "Scale": 1.1}}}
+post := postfx.MustCompile(
+	postfx.LensDistortionEffect(),
+	postfx.ChromaticAberrationEffect(),
+	postfx.VignetteEffect(),
+	postfx.FilmGrainEffect(),
+)
+postfx.View{
+	Chain: post,
+	Frame: src,
+	Uniforms: []core.Uniforms{
+		{"K1": 0.08, "K2": 0.02, "Scale": 1.1},
+		{"Amount": 0.004},
+		{"Strength": 0.5, "Radius": 0.55, "Softness": 0.4},
+		{"Strength": 0.06, "Size": 1.5, "Seed": 7, "Frame": frameIndex},
+	},
+	Style: core.Style{Width: core.Pt(640), Height: core.Pt(360)},
+}
 ```
 
+- **融合效果链中的采样次数**：与 `Bloom` 一样，`ChromaticAberrationEffect` 每像素读取输入 3 次，在融合效果链中会成倍放大它之前所有通道的采样次数，因此应放在最前面或单次采样通道（如 `LensDistortionEffect`）之后，不要放在 `Bloom` 等多次采样通道之后。`LensDistortionEffect` 与 `FilmGrainEffect` 每像素都只读取 1 次输入。
+- 场景文件可在 `environment.lens` 下配置全部四个镜头收尾通道（`distortion`、`chromaticAberration`、`vignette`、`grain`），并通过 `scenemodel.Environment.LensChain(frame)` 构建效果链（[scene3d](scene3d.md#场景环境镜头效果)）。
 ## 暗角、闪屏与震屏
 
 本包自带三个效果及其 `Reference` 函数，因此由它们组成的效果链可以绘制参考图。每个函数都返回一个新的 `Effect`，可直接放进效果链。

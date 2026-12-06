@@ -26,6 +26,8 @@ var wgslBuiltinBuilders = map[*effectTemplate]wgslEffectBuilder{
 	&bloomTemplate:                   buildBloomWGSL,
 	&crtTemplate:                     buildCRTWGSL,
 	&lensDistortionTemplate:          buildLensDistortionWGSL,
+	&chromaticAberrationTemplate:     buildChromaticAberrationWGSL,
+	&filmGrainTemplate:               buildFilmGrainWGSL,
 	&colorVisionPassThroughTemplate:  buildColorVisionPassThroughWGSL,
 	&colorVisionHighContrastTemplate: buildColorVisionHighContrastWGSL,
 	&colorVisionMatrixTemplate:       buildColorVisionMatrixWGSL,
@@ -324,6 +326,119 @@ func buildLensDistortionWGSL(i int, inFn string, _ []string) ([]wgslUniform, str
 	let r2 = r * r;
 	let factor = (1.0 + k1 * r2 + k2 * r2 * r2) / scale;
 	return %[3]s(center + p * factor);
+}`, dp, up, inFn)
+	return uniforms, body
+}
+
+func buildChromaticAberrationWGSL(i int, inFn string, _ []string) ([]wgslUniform, string) {
+	up, dp := uniformPrefix(i), declPrefix(i)
+	uniforms := []wgslUniform{
+		{name: up + "Amount", typ: "f32"},
+		{name: up + "Center", typ: "vec2f"},
+	}
+	body := fmt.Sprintf(`fn %[1]sEffect(pos: vec2f) -> vec4f {
+	let cg = %[3]s(pos);
+	let amt = uniforms.%[2]sAmount;
+	let size = postfxInputSize();
+	if (!(abs(amt) < 1e30) || amt == 0.0 || !(size.x > 0.0 && size.y > 0.0)) {
+		return cg;
+	}
+	var cuv = uniforms.%[2]sCenter;
+	if (!(abs(cuv.x) < 1e6 && abs(cuv.y) < 1e6) || (cuv.x == 0.0 && cuv.y == 0.0)) {
+		cuv = vec2f(0.5, 0.5);
+	}
+	let center = cuv * size;
+	let d = pos - center;
+	let halfDiag = max(length(size) * 0.5, 0.0001);
+	let r = length(d) / halfDiag;
+	let shift = clamp(amt * r * r, -1e6, 1e6);
+	let cr = %[3]s(pos + d * shift);
+	let cb = %[3]s(pos - d * shift);
+	let a = clamp(cg.a, 0.0, 1.0);
+	return vec4f(clamp(cr.r, 0.0, a), clamp(cg.g, 0.0, a), clamp(cb.b, 0.0, a), a);
+}`, dp, up, inFn)
+	return uniforms, body
+}
+
+func buildFilmGrainWGSL(i int, inFn string, _ []string) ([]wgslUniform, string) {
+	up, dp := uniformPrefix(i), declPrefix(i)
+	uniforms := []wgslUniform{
+		{name: up + "Strength", typ: "f32"},
+		{name: up + "Size", typ: "f32"},
+		{name: up + "Seed", typ: "f32"},
+		{name: up + "Frame", typ: "f32"},
+	}
+	body := fmt.Sprintf(`fn %[1]sfloorMod(x: f32, m: f32) -> f32 {
+	return x - m * floor(x / m);
+}
+
+fn %[1]sgrainMix(h_in: f32) -> f32 {
+	var h = %[1]sfloorMod(h_in * 1669.0 + 1013.0, 4096.0);
+	var hi = floor(h / 64.0);
+	var lo = h - hi * 64.0;
+	var nlo = %[1]sfloorMod(hi + lo * lo * 7.0 + lo * 19.0 + 11.0, 64.0);
+	h = lo * 64.0 + nlo;
+	h = %[1]sfloorMod(h * 2893.0 + 1361.0, 4096.0);
+	hi = floor(h / 64.0);
+	lo = h - hi * 64.0;
+	nlo = %[1]sfloorMod(hi + lo * lo * 13.0 + lo * 29.0 + 23.0, 64.0);
+	return lo * 64.0 + nlo;
+}
+
+fn %[1]sEffect(pos: vec2f) -> vec4f {
+	let c = %[3]s(pos);
+	var s = uniforms.%[2]sStrength;
+	if (!(s > 0.0)) {
+		return c;
+	}
+	if (s > 1.0) {
+		s = 1.0;
+	}
+	if (!(c.a > 0.0)) {
+		return c;
+	}
+	var cell = uniforms.%[2]sSize;
+	if (!(cell > 0.0 && cell < 1e30)) {
+		cell = 1.0;
+	}
+	if (cell < 0.001) {
+		cell = 0.001;
+	}
+	var seed = uniforms.%[2]sSeed;
+	if (!(abs(seed) < 16777216.0)) {
+		seed = 0.0;
+	}
+	var frame = uniforms.%[2]sFrame;
+	if (!(abs(frame) < 16777216.0)) {
+		frame = 0.0;
+	}
+	var qx = floor(pos.x / cell);
+	if (!(abs(qx) < 16777216.0)) {
+		qx = 0.0;
+	}
+	var qy = floor(pos.y / cell);
+	if (!(abs(qy) < 16777216.0)) {
+		qy = 0.0;
+	}
+	let cx = %[1]sfloorMod(qx, 4096.0);
+	let cy = %[1]sfloorMod(qy, 4096.0);
+	let s0 = %[1]sfloorMod(floor(seed), 4096.0);
+	let s1 = %[1]sfloorMod(floor(seed / 4096.0), 4096.0);
+	let f0 = %[1]sfloorMod(floor(frame), 4096.0);
+	let f1 = %[1]sfloorMod(floor(frame / 4096.0), 4096.0);
+	var h = %[1]sgrainMix(cx);
+	h = %[1]sgrainMix(%[1]sfloorMod(h + cy, 4096.0));
+	h = %[1]sgrainMix(%[1]sfloorMod(h + s0, 4096.0));
+	h = %[1]sgrainMix(%[1]sfloorMod(h + f0, 4096.0));
+	if (s1 != 0.0 || f1 != 0.0) {
+		h = %[1]sgrainMix(%[1]sfloorMod(h + s1, 4096.0));
+		h = %[1]sgrainMix(%[1]sfloorMod(h + f1, 4096.0));
+	}
+	let n = (h + 0.5) / 2048.0 - 1.0;
+	let a = clamp(c.a, 0.0, 1.0);
+	let rgb = clamp(c.rgb / c.a, vec3f(0.0), vec3f(1.0));
+	let out = clamp(rgb + vec3f(n * s), vec3f(0.0), vec3f(1.0));
+	return vec4f(out * a, a);
 }`, dp, up, inFn)
 	return uniforms, body
 }

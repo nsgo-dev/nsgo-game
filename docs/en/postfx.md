@@ -36,7 +36,7 @@ return core.View{
 - **Whole surface (`OverScreen`)**: place `postfx.OverScreen{Chain: chain, Uniforms: uniforms}` anywhere in the tree to post-process the entire window surface through `core.ScreenEffect`, for transitions or global accessibility looks such as `ColorVisionEffect`.
 - **Sample reach (`MaxSampleOffset`)**: passes that read neighboring pixels (such as `ShakeEffect`, `Bloom`, or a custom blur) expand the captured picture margin by `MaxSampleOffset` points. `Chain.MaxSampleOffset(uniforms)` sums each effect's `Effect.MaxSampleOffset` together with static numeric `Amplitude` (`ShakeEffect`) and `Radius` (`Bloom`), and `Over`/`OverScreen` automatically use at least that reach. When an animated node drives `Amplitude` or `Radius` (as `NewShake` does), set `Over.MaxSampleOffset` or `Effect.MaxSampleOffset` to the peak offset.
 - **Targets and phone cost**: macOS, iOS, Windows, Linux, Android and Web picture the subtree or surface and run the effect on the GPU. HarmonyOS and mini programs do not picture views for shader effects and show the children unchanged. Capturing a view allocates and renders an offscreen picture every frame the children redraw; on mobile GPUs keep `Over` scoped to the gameplay canvas (not the whole UI), keep chains short, and stop or bypass heavy effects on low quality presets.
-- **Current Kage bridge boundary**: chains built from the non-textured built-in effects (`Bloom`, `CRT`, `LensDistortionEffect`, `VignetteEffect`, `FlashEffect`, `ShakeEffect`, `ColorVisionEffect`) compile to a fused WGSL program and run in `Over` and `OverScreen` today. Chains that include custom Kage effects or textured effects (`PaletteSwap`, `PaletteRamp`) leave children unchanged in `Over` and `OverScreen` until NSGo supports Kage programs and extra textures in `core.ShaderEffect` and `core.ScreenEffect` ([nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686)); `postfx.View` runs every Kage and textured chain over a pixel buffer.
+- **Current Kage bridge boundary**: chains built from the non-textured built-in effects (`Bloom`, `CRT`, `LensDistortionEffect`, `ChromaticAberrationEffect`, `FilmGrainEffect`, `VignetteEffect`, `FlashEffect`, `ShakeEffect`, `ColorVisionEffect`) compile to a fused WGSL program and run in `Over` and `OverScreen` today. Chains that include custom Kage effects or textured effects (`PaletteSwap`, `PaletteRamp`) leave children unchanged in `Over` and `OverScreen` until NSGo supports Kage programs and extra textures in `core.ShaderEffect` and `core.ScreenEffect` ([nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686)); `postfx.View` runs every Kage and textured chain over a pixel buffer.
 
 [`examples/starburst`](../../examples/starburst/README.md) wraps its `sprite.Batch` arena canvas in `postfx.Over` with `ShakeEffect` and `FlashEffect` while keeping the HUD and touch controls responsive.
 
@@ -151,19 +151,38 @@ postfx.View{
 - Each point reads its input at most once, so `CRT` can follow multi-tap passes such as `Bloom` without multiplying their taps, and chains with `VignetteEffect` when darkened corners are also wanted.
 - `CRT` carries its own `Reference`, so a chain with it draws a reference picture headless.
 
-## Lens distortion
+## Lens distortion, chromatic aberration and film grain
 
-`LensDistortionEffect()` applies radial Brown-Conrady distortion around the frame center, with the radius measured in half-diagonals of the frame.
+Three camera-look finishing effects ship with CPU `Reference` functions, fused WGSL support in `Over` and `OverScreen`, and animated uniforms (`core.AnimatedNode`):
 
-- `K1` and `K2` are the quadratic and quartic coefficients, 0 by default. Positive values give barrel distortion, pulling samples from farther out so the image bulges and the corners turn transparent; negative values give pincushion distortion. NaN acts as 0, and values outside -16 to 16 are clamped.
-- `Scale` zooms the sampled image, 1 by default. Above 1 zooms in, which hides the transparent corners barrel distortion leaves: set it to `1 + K1 + K2` to keep the corners inside the frame. Below 1 zooms out. 0 or less, or NaN, acts as 1, and values outside 1/16 to 16 are clamped.
-- Leaving all three uniforms out gives the identity transform. Samples outside the input frame are transparent, and the effect carries a `Reference` for headless rendering.
+| Effect | Uniforms | What it draws |
+| --- | --- | --- |
+| `LensDistortionEffect()` | `K1`, `K2`, `Scale` | Radial Brown-Conrady distortion around the frame center, `r' = r*(1 + K1*r^2 + K2*r^4) / Scale`, with `r` normalized to the half-diagonal. Positive `K1`/`K2` produce barrel distortion and negative values produce pincushion (NaN acts as 0; clamped to `-16..16`). `Scale` (default 1 when 0, negative or NaN; clamped to `1/16..16`) zooms the sampled image: above 1 zooms in (set it to `1 + K1 + K2` to hide transparent barrel corners) and below 1 zooms out. Out-of-frame samples read transparent, as `Input` does. One `Input` tap per pixel. |
+| `ChromaticAberrationEffect()` | `Amount`, `Center` | Radial per-channel color fringe: samples red at `center + d*(1 + Amount*r^2)`, green unshifted at `pos`, and blue at `center + d*(1 - Amount*r^2)`, where `Amount` is a fraction of the half-diagonal at the corners and `Center` is a normalized `vec2` in `[0, 1]` defaulting to `(0.5, 0.5)` when `(0, 0)` or non-finite. Keeps each pixel's alpha and clamps RGB to `[0, alpha]` so colors stay premultiplied. Three `Input` taps per pixel. |
+| `FilmGrainEffect()` | `Strength`, `Size`, `Seed`, `Frame` | Deterministic zero-mean luminance noise added to unpremultiplied RGB and re-premultiplied while keeping alpha. `Strength` is clamped to `[0, 1]` (0 or NaN passes through unchanged), `Size` is the grain cell size in frame pixels (default 1), and `Seed` and `Frame` select the pattern. Built from exact float32 integer arithmetic below `2^24` with `floor` and power-of-2 `mod` (never `fract(sin(x))`), so GPU shaders and CPU `Reference` agree identically. One `Input` tap per pixel. |
 
 ```go
-post := postfx.MustCompile(postfx.LensDistortionEffect())
-postfx.View{Chain: post, Frame: src, Uniforms: []core.Uniforms{{"K1": 0.08, "K2": 0.02, "Scale": 1.1}}}
+post := postfx.MustCompile(
+	postfx.LensDistortionEffect(),
+	postfx.ChromaticAberrationEffect(),
+	postfx.VignetteEffect(),
+	postfx.FilmGrainEffect(),
+)
+postfx.View{
+	Chain: post,
+	Frame: src,
+	Uniforms: []core.Uniforms{
+		{"K1": 0.08, "K2": 0.02, "Scale": 1.1},
+		{"Amount": 0.004},
+		{"Strength": 0.5, "Radius": 0.55, "Softness": 0.4},
+		{"Strength": 0.06, "Size": 1.5, "Seed": 7, "Frame": frameIndex},
+	},
+	Style: core.Style{Width: core.Pt(640), Height: core.Pt(360)},
+}
 ```
 
+- **Tap count in fused chains**: like `Bloom`, `ChromaticAberrationEffect` reads its input 3 times per pixel and multiplies the taps of every pass before it in a fused chain, so put it first or after single-tap passes (such as `LensDistortionEffect`), not after multi-tap passes such as `Bloom`. Both `LensDistortionEffect` and `FilmGrainEffect` read their input once per pixel.
+- Scene files can configure all four camera-look passes (`distortion`, `chromaticAberration`, `vignette`, `grain`) under `environment.lens` and build the chain with `scenemodel.Environment.LensChain(frame)` ([scene3d](scene3d.md#scene-environment-lens-effects)).
 ## Vignette, flash and shake
 
 The package ships three effects with their `Reference` functions, so a chain of them draws reference pictures. Each returns a fresh `Effect` to put in a chain.

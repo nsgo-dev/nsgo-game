@@ -159,6 +159,28 @@ When a 3D scene file is built and rendered through [`scenemodel.Renderer`](scene
 
 Run `game check` to flag scenes whose unshadowed local light count exceeds the 16-light fallback cap (with file, line, and dropped count).
 
+## Scene environment lens effects
+
+A `version: 4` scene can configure camera-look post-processing under `environment.lens` (`sceneformat.LensDoc`):
+
+```yaml
+version: 4
+environment:
+  tonemapping: aces
+  lens:
+    distortion: { k1: 0.08, k2: 0.02, scale: 1.1 }
+    chromaticAberration: 0.004
+    vignette: { strength: 0.5, radius: 0.55, softness: 0.4, color: "#000000" }
+    grain: { strength: 0.06, size: 1.5, seed: 7 }
+```
+
+- `distortion`: radial Brown-Conrady distortion with finite `k1` and `k2` (positive for barrel, negative for pincushion) and positive finite `scale` (above 1 zooms in, below 1 zooms out; defaults to `1`).
+- `chromaticAberration`: finite radial RGB fringe offset as a fraction of the frame's half-diagonal at the corners (`0` disables the pass).
+- `vignette`: radial edge darkening with finite `strength` in `[0, 1]`, non-negative finite `radius` and `softness` (both default to `0.5`), and CSS `color` (defaults to `"#000000"`).
+- `grain`: seeded zero-mean luminance film grain with finite `strength` in `[0, 1]`, positive finite `size` in frame pixels (defaults to `1`), and non-negative integer `seed`.
+
+Validation rejects non-finite values, non-positive `scale` or `size`, out-of-range `strength`, negative `radius`/`softness`/`seed`, and invalid CSS colors with field paths and line numbers in `game check`. `scenemodel.Build` resolves the block into `Built.Environment.Lens`, and `Environment.LensChain(frame)` returns a compiled `*postfx.Chain` and per-effect `[]core.Uniforms` containing only the enabled passes in a fixed order (distortion, chromatic aberration, vignette, grain), or `(nil, nil)` when `lens` is absent or all passes are disabled. As with `Environment.Antialiasing`, the caller owns the render target: draw the `scenemodel.Renderer` output through the chain with `postfx.View` on the GPU, or read the frame back and call `Chain.Reference` for deterministic headless renders with `frame` driving the grain's `Frame` uniform ([postfx](postfx.md#lens-distortion-chromatic-aberration-and-film-grain)).
+
 ## Terrain objects
 
 A 3D scene object in a `version: 4` scene may name a relative `.terrain.yaml` or `.terrain.yml` file with `terrain` (exclusive with `mesh`, `model`, and `gridMap`):

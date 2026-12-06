@@ -753,6 +753,135 @@ type EnvironmentDoc struct {
 	SSAO *SSAODoc `yaml:"ssao,omitempty"`
 	// Antialiasing selects "none", "fxaa", "msaa2x" or "msaa4x"; empty leaves the renderer default.
 	Antialiasing string `yaml:"antialiasing,omitempty" schema:"enum=none|fxaa|msaa2x|msaa4x"`
+	// Lens optionally configures radial lens distortion, chromatic aberration, vignette and seeded film grain; nil leaves them disabled.
+	Lens *LensDoc `yaml:"lens,omitempty"`
+}
+
+// LensDistortionDoc configures radial Brown-Conrady lens distortion (LensDoc.Distortion).
+type LensDistortionDoc struct {
+	// K1 is the quadratic radial distortion coefficient (positive for barrel, negative for pincushion); must be finite.
+	K1 float32 `yaml:"k1,omitempty"`
+	// K2 is the quartic radial distortion coefficient (positive for barrel, negative for pincushion); must be finite.
+	K2 float32 `yaml:"k2,omitempty"`
+	// Scale zooms the sampled image so an author can hide edges pulled in by barrel distortion (above 1 zooms in, below 1 zooms out); nil defaults to 1. Must be finite and positive.
+	Scale *float32 `yaml:"scale,omitempty" schema:"exclusiveMinimum=0"`
+}
+
+// EffectiveScale returns d.Scale, defaulting to 1 when nil.
+func (d *LensDistortionDoc) EffectiveScale() float32 {
+	if d == nil || d.Scale == nil {
+		return 1
+	}
+	return *d.Scale
+}
+
+// Clone returns a deep copy of d, or nil when d is nil.
+func (d *LensDistortionDoc) Clone() *LensDistortionDoc {
+	if d == nil {
+		return nil
+	}
+	out := *d
+	out.Scale = clonePtr(d.Scale)
+	return &out
+}
+
+// LensVignetteDoc configures radial edge darkening toward a color (LensDoc.Vignette).
+type LensVignetteDoc struct {
+	// Strength is how far the corners turn toward Color, in [0, 1]; must be finite. 0 leaves the vignette inactive.
+	Strength float32 `yaml:"strength,omitempty" schema:"minimum=0,maximum=1"`
+	// Radius is the normalized distance from the frame center (0) to the corners (1) where the edges start to turn; nil defaults to 0.5. Must be finite and non-negative.
+	Radius *float32 `yaml:"radius,omitempty" schema:"minimum=0"`
+	// Softness is the normalized distance over which the edges ease all the way to Color; nil defaults to 0.5, and 0 draws a hard edge. Must be finite and non-negative.
+	Softness *float32 `yaml:"softness,omitempty" schema:"minimum=0"`
+	// Color is the CSS color the corners turn toward; empty defaults to "#000000".
+	Color string `yaml:"color,omitempty"`
+}
+
+// EffectiveRadius returns v.Radius, defaulting to 0.5 when nil.
+func (v *LensVignetteDoc) EffectiveRadius() float32 {
+	if v == nil || v.Radius == nil {
+		return 0.5
+	}
+	return *v.Radius
+}
+
+// EffectiveSoftness returns v.Softness, defaulting to 0.5 when nil.
+func (v *LensVignetteDoc) EffectiveSoftness() float32 {
+	if v == nil || v.Softness == nil {
+		return 0.5
+	}
+	return *v.Softness
+}
+
+// EffectiveColor returns v.Color, defaulting to "#000000" when empty.
+func (v *LensVignetteDoc) EffectiveColor() string {
+	if v == nil || v.Color == "" {
+		return "#000000"
+	}
+	return v.Color
+}
+
+// Clone returns a deep copy of v, or nil when v is nil.
+func (v *LensVignetteDoc) Clone() *LensVignetteDoc {
+	if v == nil {
+		return nil
+	}
+	out := *v
+	out.Radius = clonePtr(v.Radius)
+	out.Softness = clonePtr(v.Softness)
+	return &out
+}
+
+// FilmGrainDoc configures deterministic, zero-mean luminance film grain (LensDoc.Grain).
+type FilmGrainDoc struct {
+	// Strength scales the noise amplitude added to unpremultiplied RGB, in [0, 1]; must be finite. 0 disables grain.
+	Strength float32 `yaml:"strength,omitempty" schema:"minimum=0,maximum=1"`
+	// Size is the grain cell size in frame pixels; nil defaults to 1. Must be finite and positive.
+	Size *float32 `yaml:"size,omitempty" schema:"exclusiveMinimum=0"`
+	// Seed selects the deterministic noise pattern; must be non-negative.
+	Seed int `yaml:"seed,omitempty" schema:"minimum=0"`
+}
+
+// EffectiveSize returns g.Size, defaulting to 1 when nil.
+func (g *FilmGrainDoc) EffectiveSize() float32 {
+	if g == nil || g.Size == nil {
+		return 1
+	}
+	return *g.Size
+}
+
+// Clone returns a deep copy of g, or nil when g is nil.
+func (g *FilmGrainDoc) Clone() *FilmGrainDoc {
+	if g == nil {
+		return nil
+	}
+	out := *g
+	out.Size = clonePtr(g.Size)
+	return &out
+}
+
+// LensDoc configures camera lens and film-response post-processing passes (EnvironmentDoc.Lens).
+type LensDoc struct {
+	// Distortion configures radial Brown-Conrady lens distortion; nil leaves distortion disabled.
+	Distortion *LensDistortionDoc `yaml:"distortion,omitempty"`
+	// ChromaticAberration is the radial RGB channel offset as a fraction of the frame's half-diagonal at the corners; must be finite. 0 disables the pass.
+	ChromaticAberration float32 `yaml:"chromaticAberration,omitempty"`
+	// Vignette configures edge darkening toward a color; nil leaves vignette disabled.
+	Vignette *LensVignetteDoc `yaml:"vignette,omitempty"`
+	// Grain configures seeded, zero-mean luminance film grain; nil leaves grain disabled.
+	Grain *FilmGrainDoc `yaml:"grain,omitempty"`
+}
+
+// Clone returns a deep copy of l, or nil when l is nil.
+func (l *LensDoc) Clone() *LensDoc {
+	if l == nil {
+		return nil
+	}
+	out := *l
+	out.Distortion = l.Distortion.Clone()
+	out.Vignette = l.Vignette.Clone()
+	out.Grain = l.Grain.Clone()
+	return &out
 }
 
 // EffectiveAmbientColor returns e.AmbientColor, defaulting to "#ffffff" when empty.
@@ -824,6 +953,7 @@ func (e *EnvironmentDoc) Clone() *EnvironmentDoc {
 		ssao := *e.SSAO
 		out.SSAO = &ssao
 	}
+	out.Lens = e.Lens.Clone()
 	return &out
 }
 
@@ -941,6 +1071,58 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 	}
 	if env.Antialiasing != "" && !slices.Contains([]string{"none", "fxaa", "msaa2x", "msaa4x"}, env.Antialiasing) {
 		return fieldErr(at(ep, "antialiasing"), "sceneformat: unknown antialiasing mode %q (want none, fxaa, msaa2x or msaa4x)", env.Antialiasing)
+	}
+	if env.Lens != nil {
+		if err := validateLens(at(ep, "lens"), env.Lens); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateLens(lp []string, lens *LensDoc) error {
+	if lens.Distortion != nil {
+		dp := at(lp, "distortion")
+		for _, nv := range []namedFloat{{"k1", lens.Distortion.K1}, {"k2", lens.Distortion.K2}} {
+			if !isFinite(nv.value) {
+				return fieldErr(at(dp, nv.name), "sceneformat: environment lens distortion %s %v must be finite", nv.name, nv.value)
+			}
+		}
+		if lens.Distortion.Scale != nil && (!isFinite(*lens.Distortion.Scale) || *lens.Distortion.Scale <= 0) {
+			return fieldErr(at(dp, "scale"), "sceneformat: environment lens distortion scale %v must be finite and positive", *lens.Distortion.Scale)
+		}
+	}
+	if !isFinite(lens.ChromaticAberration) {
+		return fieldErr(at(lp, "chromaticAberration"), "sceneformat: environment lens chromaticAberration %v must be finite", lens.ChromaticAberration)
+	}
+	if lens.Vignette != nil {
+		vp := at(lp, "vignette")
+		if !isFinite(lens.Vignette.Strength) || lens.Vignette.Strength < 0 || lens.Vignette.Strength > 1 {
+			return fieldErr(at(vp, "strength"), "sceneformat: environment lens vignette strength %v must be finite and in [0, 1]", lens.Vignette.Strength)
+		}
+		if lens.Vignette.Radius != nil && (!isFinite(*lens.Vignette.Radius) || *lens.Vignette.Radius < 0) {
+			return fieldErr(at(vp, "radius"), "sceneformat: environment lens vignette radius %v must be finite and non-negative", *lens.Vignette.Radius)
+		}
+		if lens.Vignette.Softness != nil && (!isFinite(*lens.Vignette.Softness) || *lens.Vignette.Softness < 0) {
+			return fieldErr(at(vp, "softness"), "sceneformat: environment lens vignette softness %v must be finite and non-negative", *lens.Vignette.Softness)
+		}
+		if lens.Vignette.Color != "" {
+			if _, err := core.ParseColor(lens.Vignette.Color); err != nil {
+				return fieldErr(at(vp, "color"), "sceneformat: environment lens vignette color %q: %w", lens.Vignette.Color, err)
+			}
+		}
+	}
+	if lens.Grain != nil {
+		gp := at(lp, "grain")
+		if !isFinite(lens.Grain.Strength) || lens.Grain.Strength < 0 || lens.Grain.Strength > 1 {
+			return fieldErr(at(gp, "strength"), "sceneformat: environment lens grain strength %v must be finite and in [0, 1]", lens.Grain.Strength)
+		}
+		if lens.Grain.Size != nil && (!isFinite(*lens.Grain.Size) || *lens.Grain.Size <= 0) {
+			return fieldErr(at(gp, "size"), "sceneformat: environment lens grain size %v must be finite and positive", *lens.Grain.Size)
+		}
+		if lens.Grain.Seed < 0 {
+			return fieldErr(at(gp, "seed"), "sceneformat: environment lens grain seed %d must be non-negative", lens.Grain.Seed)
+		}
 	}
 	return nil
 }
