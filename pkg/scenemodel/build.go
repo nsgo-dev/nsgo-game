@@ -95,6 +95,8 @@ type Material struct {
 	AlphaMode render3d.AlphaMode
 	// AlphaCutoff is the alpha below which a render3d.AlphaMask surface is discarded.
 	AlphaCutoff float32
+	// AlphaHash discards fragments whose base color alpha is at or below a deterministic screen-space hash threshold while drawing on the opaque, depth-writing pipeline.
+	AlphaHash bool
 	// DoubleSided draws the back faces too, lit from the side the viewer sees.
 	DoubleSided bool
 	// Unlit draws the surface at its base color times its base color texture plus emissive without lighting, shadows, IBL or probes, while still applying scene fog, exposure and tone mapping.
@@ -1884,7 +1886,7 @@ func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, erro
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color and emissive CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, render3d.AlphaBlend when that alpha is below 1, the metalness, roughness and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], and uv.triplanar as Triplanar, which Renderer does not draw yet. Its 2D blend mode does not apply in 3D. A custom shader material keeps its shader path in Shader and a copy of its params in ShaderParams.
+// MaterialFromFile converts a material file into a Material without its texture: the base color and emissive CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], and uv.triplanar as Triplanar, which Renderer does not draw yet. Its 2D blend mode does not apply in 3D. A custom shader material keeps its shader path in Shader and a copy of its params in ShaderParams.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -1900,7 +1902,25 @@ func MaterialFromFile(rm *resource.Material) Material {
 		p := rm.Params
 		m.Shader, m.ShaderParams = rm.Shader, &p
 	}
-	if m.BaseColor.W < 1 {
+	switch rm.Alpha.Mode {
+	case "":
+		if m.BaseColor.W < 1 {
+			m.AlphaMode = render3d.AlphaBlend
+		}
+	case "opaque":
+		m.AlphaMode = render3d.AlphaOpaque
+	case "cutout":
+		m.AlphaMode = render3d.AlphaMask
+		if rm.Alpha.Cutoff != nil {
+			c := *rm.Alpha.Cutoff
+			if !math.IsNaN(float64(c)) {
+				m.AlphaCutoff = min(max(c, 0), 1)
+			}
+		}
+	case "hash":
+		m.AlphaMode = render3d.AlphaOpaque
+		m.AlphaHash = true
+	case "blend":
 		m.AlphaMode = render3d.AlphaBlend
 	}
 	m.Triplanar = rm.UV.Triplanar
@@ -2275,7 +2295,7 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				MeshID:          p.MeshID,
 				MaterialID:      p.MaterialID,
 				PipelineID:      DrawPipeline(p.Material),
-				Blend:           p.Material.AlphaMode.BlendMode(),
+				Blend:           drawBlendMode(p.Material),
 				Shadow:          d.Shadow,
 				Layer:           d.Node.Layer,
 				ExtraCullMargin: d.ExtraCullMargin,
@@ -2312,7 +2332,7 @@ func (b *Built) Part(id uint64) (*Drawable, *Part, bool) {
 const (
 	// cullFrontPipeline culls front faces instead of back ones (Material.CullFront).
 	cullFrontPipeline = 16
-	// depthWriteFlippedPipeline inverts the depth writes the alpha mode selects: off for an opaque or cutout part, on for a blended one (Material.DepthWrite).
+	// depthWriteFlippedPipeline inverts the depth writes the alpha mode selects: off for an opaque, cutout or alpha-hashed part, on for a blended one (Material.DepthWrite).
 	depthWriteFlippedPipeline = 32
 	// noDepthTestPipeline draws without testing depth (Material.NoDepthTest).
 	noDepthTestPipeline = 64
@@ -2322,7 +2342,18 @@ const (
 	litPipelineIDs = pipelineIDs / 2
 )
 
-// DrawPipeline returns the render3d.DrawItem PipelineID of a part drawn with m: 0-3 for a lit surface (0 single-sided opaque or cutout, 1 double-sided opaque or cutout, 2 single-sided blended, 3 double-sided blended) and 4-7 for an unlit surface (the same double-sided and blend combinations with bit 2 set), plus 16 when it culls front faces, 32 when its depth writes are the opposite of what its alpha mode selects (DepthWriteOff on an opaque or cutout surface, DepthWriteOn on a blended one) and 64 when it does not test depth. Renderer draws each with its own pipeline.
+// drawBlendMode returns the render3d.BlendMode a part drawn with m uses in render3d.Queue: BlendAlphaBlend for blended surfaces, BlendAlphaMask for cutout and alpha-hashed surfaces (opaque, depth-writing pass sorted separately from solid opaque), and BlendOpaque for solid opaque surfaces.
+func drawBlendMode(m Material) render3d.BlendMode {
+	if m.AlphaMode == render3d.AlphaBlend {
+		return render3d.BlendAlphaBlend
+	}
+	if m.AlphaMode == render3d.AlphaMask || m.AlphaHash {
+		return render3d.BlendAlphaMask
+	}
+	return render3d.BlendOpaque
+}
+
+// DrawPipeline returns the render3d.DrawItem PipelineID of a part drawn with m: 0-3 for a lit surface (0 single-sided opaque, cutout or alpha-hashed, 1 double-sided opaque, cutout or alpha-hashed, 2 single-sided blended, 3 double-sided blended) and 4-7 for an unlit surface (the same double-sided and blend combinations with bit 2 set), plus 16 when it culls front faces, 32 when its depth writes are the opposite of what its alpha mode selects (DepthWriteOff on an opaque, cutout or alpha-hashed surface, DepthWriteOn on a blended one) and 64 when it does not test depth. Renderer draws each with its own pipeline.
 func DrawPipeline(m Material) uint32 {
 	var id uint32
 	if m.DoubleSided {

@@ -313,6 +313,7 @@ type MaterialUniforms struct {
 	HasEmissiveMap    bool
 	Layer             uint32
 	VisibilityFade    float32
+	AlphaHash         bool
 }
 
 // Uniforms packs m's scalar parameters and texture-presence flags into [MaterialUniforms].
@@ -331,6 +332,7 @@ func (m Material) Uniforms() MaterialUniforms {
 		HasEmissiveMap:    m.EmissiveTexture != nil,
 		Layer:             m.Layer,
 		VisibilityFade:    m.VisibilityFade,
+		AlphaHash:         m.Features.AlphaHash != nil && m.AlphaMode != AlphaBlend,
 	}
 }
 
@@ -382,10 +384,14 @@ func (u *MaterialUniforms) Encode(dst []byte) []byte {
 	putF32(52, boolF32(u.DoubleSided))
 	putF32(56, boolF32(u.HasNormalMap))
 	putF32(60, boolF32(u.HasEmissiveMap))
-	// vec4<u32> visibility (offset 64..79): layer, dissolve_u16, 0, 0
+	// vec4<u32> visibility (offset 64..79): layer, dissolve_u16, alpha_hash, 0
 	binary.LittleEndian.PutUint32(dst[64:], EffectiveLayer(u.Layer))
 	binary.LittleEndian.PutUint32(dst[68:], encodeDissolveU16(u.VisibilityFade))
-	binary.LittleEndian.PutUint32(dst[72:], 0)
+	var alphaHash uint32
+	if u.AlphaHash {
+		alphaHash = 1
+	}
+	binary.LittleEndian.PutUint32(dst[72:], alphaHash)
 	binary.LittleEndian.PutUint32(dst[76:], 0)
 	return dst
 }
@@ -991,6 +997,11 @@ fn mat_visibility_dither(frag_xy: vec2<f32>) -> f32 {
 	return (b + 0.5) / 16.0;
 }
 
+fn mat_alpha_hash(frag_xy: vec2<f32>) -> f32 {
+	let p = floor(frag_xy);
+	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
 fn pbr_pow5(x: f32) -> f32 {
 	let c = clamp(x, 0.0, 1.0);
 	let c2 = c * c;
@@ -1218,6 +1229,9 @@ const materialFragmentSampleWGSL = `	// Sample every map and compute screen-spac
 
 // materialFragmentShadeWGSL applies AlphaMask discard, visibility dither discard, normal mapping, metallic-roughness Cook-Torrance GGX shading, hemisphere ambient, and emissive once base_color is defined.
 const materialFragmentShadeWGSL = `	if (material.flags.x > 0.5 && material.flags.x < 1.5 && base_color.a < material.params.w) {
+		discard;
+	}
+	if (material.visibility.z > 0u && base_color.a <= mat_alpha_hash(in.clip_pos.xy)) {
 		discard;
 	}
 	if (material.visibility.y > 0u) {

@@ -401,7 +401,7 @@ func foliageDrawUniform(p *Part) render3d.PBRDrawUniform {
 	})
 	u.BaseColor.W = min(max(m.BaseColor.W, 0), 1)
 	if m.AlphaMode == render3d.AlphaMask {
-		u.PBRParams.Z = max(m.AlphaCutoff, 0)
+		u.PBRParams.Z = sanitizeAlphaCutoff(m.AlphaCutoff)
 	}
 	if m.DoubleSided {
 		u.PBRParams.W = 1
@@ -409,6 +409,7 @@ func foliageDrawUniform(p *Part) render3d.PBRDrawUniform {
 	if m.AlphaMode == render3d.AlphaBlend {
 		u.Emissive.W = 1
 	}
+	u.AlphaHash = m.AlphaHash && m.AlphaMode != render3d.AlphaBlend
 	return u
 }
 

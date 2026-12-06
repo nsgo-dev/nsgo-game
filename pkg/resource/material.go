@@ -41,9 +41,9 @@ type TextureMap struct {
 
 // AlphaSettings controls alpha interpretation for a 3D material.
 type AlphaSettings struct {
-	// Mode is opaque, cutout, hash or blend; empty is opaque.
+	// Mode is opaque, cutout, hash or blend. When omitted, 3D materials stay opaque unless baseColor alpha times opacity is below 1, in which case they blend.
 	Mode string `yaml:"mode,omitempty"`
-	// Cutoff is the alpha below which a cutout surface is discarded, from 0 to 1.
+	// Cutoff is the alpha below which a cutout surface is discarded, from 0 to 1; nil is 0.5. Ignored when Mode is not cutout.
 	Cutoff *float32 `yaml:"cutoff,omitempty"`
 }
 

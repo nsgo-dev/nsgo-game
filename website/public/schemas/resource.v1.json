@@ -192,11 +192,11 @@
           "type": "object",
           "properties": {
             "mode": {
-              "description": "Mode is opaque, cutout, hash or blend; empty is opaque.",
+              "description": "Mode is opaque, cutout, hash or blend. When omitted, 3D materials stay opaque unless baseColor alpha times opacity is below 1, in which case they blend.",
               "type": "string"
             },
             "cutoff": {
-              "description": "Cutoff is the alpha below which a cutout surface is discarded, from 0 to 1.",
+              "description": "Cutoff is the alpha below which a cutout surface is discarded, from 0 to 1; nil is 0.5. Ignored when Mode is not cutout.",
               "type": "number",
               "minimum": -3.4028234663852886e+38,
               "maximum": 3.4028234663852886e+38
@@ -3233,11 +3233,11 @@
       "type": "object",
       "properties": {
         "mode": {
-          "description": "Mode is opaque, cutout, hash or blend; empty is opaque.",
+          "description": "Mode is opaque, cutout, hash or blend. When omitted, 3D materials stay opaque unless baseColor alpha times opacity is below 1, in which case they blend.",
           "type": "string"
         },
         "cutoff": {
-          "description": "Cutoff is the alpha below which a cutout surface is discarded, from 0 to 1.",
+          "description": "Cutoff is the alpha below which a cutout surface is discarded, from 0 to 1; nil is 0.5. Ignored when Mode is not cutout.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38

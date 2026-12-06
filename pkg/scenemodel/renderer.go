@@ -228,7 +228,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
 const litFragmentBodyWGSL = `
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	// Sample in uniform control flow, before the cutout's discard.
+	// Sample in uniform control flow, before any cutout or alpha-hash discard.
 	let texel = textureSample(base_tex, base_samp, in.uv);
 	let mr_texel = textureSample(mr_tex, mr_samp, in.uv);
 	let occlusion_texel = textureSample(occlusion_tex, occlusion_samp, in.uv);
@@ -237,8 +237,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
 	}
-	if (pbr_draw.visibility.y > 0u) {
-		let vis_fade = 1.0 - f32(min(pbr_draw.visibility.y, 65535u)) / 65535.0;
+	if ((pbr_draw.visibility.y & 65536u) != 0u && base.a <= alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
 		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
 			discard;
 		}
@@ -290,18 +294,22 @@ fn aux_object_id(id: u32) -> vec4<f32> {
 }
 `
 
-// auxFragmentHeadWGSL opens the part and foliage fragment stage of the auxiliary passes with the same alpha-cutout and visibility-dither discards as unlitFragmentBodyWGSL; a depth, normal or object-ID tail closes it.
+// auxFragmentHeadWGSL opens the part and foliage fragment stage of the auxiliary passes with the same alpha-cutout, alpha-hash and visibility-dither discards as unlitFragmentBodyWGSL; a depth, normal or object-ID tail closes it.
 const auxFragmentHeadWGSL = auxHelpersWGSL + `
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	// Sample in uniform control flow, before the cutout's discard.
+	// Sample in uniform control flow, before any cutout, alpha-hash or dither discard.
 	let texel = textureSample(base_tex, base_samp, in.uv);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
 	}
-	if (pbr_draw.visibility.y > 0u) {
-		let vis_fade = 1.0 - f32(min(pbr_draw.visibility.y, 65535u)) / 65535.0;
+	if ((pbr_draw.visibility.y & 65536u) != 0u && base.a <= alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
 		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
 			discard;
 		}
@@ -344,15 +352,19 @@ const (
 	materialUnlitFragmentBodyWGSL = `
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-	// Sample in uniform control flow, before the cutout's discard.
+	// Sample in uniform control flow, before any cutout, alpha-hash or dither discard.
 	let texel = textureSample(base_tex, base_samp, in.uv);
 	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
 	}
-	if (pbr_draw.visibility.y > 0u) {
-		let vis_fade = 1.0 - f32(min(pbr_draw.visibility.y, 65535u)) / 65535.0;
+	if ((pbr_draw.visibility.y & 65536u) != 0u && base.a <= alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
 		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
 			discard;
 		}
@@ -363,15 +375,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	unlitFragmentBodyWGSL = `
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-	// Sample in uniform control flow, before the cutout's discard.
+	// Sample in uniform control flow, before any cutout or alpha-hash discard.
 	let texel = textureSample(base_tex, base_samp, in.uv);
 	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
 	}
-	if (pbr_draw.visibility.y > 0u) {
-		let vis_fade = 1.0 - f32(min(pbr_draw.visibility.y, 65535u)) / 65535.0;
+	if ((pbr_draw.visibility.y & 65536u) != 0u && base.a <= alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
 		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
 			discard;
 		}
@@ -1310,8 +1326,11 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 			rm.RoughnessFactor = m.Roughness
 			rm.EmissiveFactor = [3]float32{m.Emissive.X, m.Emissive.Y, m.Emissive.Z}
 			rm.AlphaMode = m.AlphaMode
-			rm.AlphaCutoff = m.AlphaCutoff
+			rm.AlphaCutoff = sanitizeAlphaCutoff(m.AlphaCutoff)
 			rm.DoubleSided = m.DoubleSided
+			if m.AlphaHash && m.AlphaMode != render3d.AlphaBlend {
+				rm.Features.AlphaHash = &render3d.AlphaHashFeature{}
+			}
 			if rm.BaseColorTexture, rm.BaseColorSampler, err = uploadMatTex(m.BaseColorTexture, true); err != nil {
 				return fmt.Errorf("scenemodel: object %q lightmap base color texture: %w", d.Object, err)
 			}
@@ -2127,6 +2146,21 @@ func (r *Renderer) ClearColor(fallback core.Color) core.Color {
 	return fallback
 }
 
+// sanitizeAlphaCutoff guards GPU uniforms against non-finite or negative alpha cutoffs: NaN falls back to 0.5, negative values clamp to 0 (keeping every fragment as glTF specifies), and +Inf clamps to 2 so every [0, 1] fragment is discarded without uploading IEEE Inf.
+func sanitizeAlphaCutoff(c float32) float32 {
+	f := float64(c)
+	if math.IsNaN(f) {
+		return 0.5
+	}
+	if c <= 0 {
+		return 0
+	}
+	if math.IsInf(f, 1) {
+		return 2
+	}
+	return c
+}
+
 // drawUniform returns the per-draw uniform of part p of drawable d at its node's current world transform (or identity for a WorldSpace skin whose vertices are deformed directly in world space).
 func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRDrawUniform {
 	m := &p.Material
@@ -2144,7 +2178,7 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 	}
 	if m.AlphaMode == render3d.AlphaMask {
 		// A cutoff of 0 keeps every fragment, as glTF's comparison alpha < cutoff does.
-		u.PBRParams.Z = max(m.AlphaCutoff, 0)
+		u.PBRParams.Z = sanitizeAlphaCutoff(m.AlphaCutoff)
 	}
 	if m.DoubleSided {
 		u.PBRParams.W = 1
@@ -2152,6 +2186,7 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 	if m.AlphaMode == render3d.AlphaBlend {
 		u.Emissive.W = 1
 	}
+	u.AlphaHash = m.AlphaHash && m.AlphaMode != render3d.AlphaBlend
 	u.Layer = layer
 	u.Fade = fade
 	u.UVTransform = m.UVTransform
@@ -2645,7 +2680,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 				MeshID:          pr.meshSlot,
 				MaterialID:      pr.matSlot,
 				PipelineID:      pipeline,
-				Blend:           p.Material.AlphaMode.BlendMode(),
+				Blend:           drawBlendMode(p.Material),
 				Shadow:          d.Shadow,
 				Layer:           d.Node.Layer,
 				ExtraCullMargin: d.ExtraCullMargin,
@@ -2988,6 +3023,9 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 			}
 			if mat.DoubleSided {
 				keywords = append(keywords, "DOUBLE_SIDED")
+			}
+			if mat.AlphaHash && mat.AlphaMode != render3d.AlphaBlend {
+				keywords = append(keywords, "ALPHA_HASH")
 			}
 		}
 	}

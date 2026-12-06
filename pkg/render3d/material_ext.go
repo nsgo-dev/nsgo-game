@@ -940,6 +940,11 @@ fn ext_visibility_dither(frag_xy: vec2<f32>) -> f32 {
 	return (b + 0.5) / 16.0;
 }
 
+fn ext_alpha_hash(frag_xy: vec2<f32>) -> f32 {
+	let p = floor(frag_xy);
+	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
 fn ext_pow5(x: f32) -> f32 {
 	let c = clamp(x, 0.0, 1.0);
 	let c2 = c * c;
@@ -1163,6 +1168,9 @@ fn fs_main(in: MaterialVertexOut, @builtin(front_facing) front_facing: bool) -> 
 
 	let base_color = material.base_color_factor * base_sample;
 	if (material.flags.x > 0.5 && material.flags.x < 1.5 && base_color.a < material.params.w) {
+		discard;
+	}
+	if (material.visibility.z > 0u && base_color.a <= ext_alpha_hash(in.clip_pos.xy)) {
 		discard;
 	}
 	if (material.visibility.y > 0u) {

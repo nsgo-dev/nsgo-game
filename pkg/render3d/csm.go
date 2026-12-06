@@ -873,8 +873,12 @@ const litPBRCSMLinearWGSL = litPBRPreludeWGSL + CSMWGSL + litPBRCSMFragmentHeadW
 const litPBRCSMFragmentHeadWGSL = `
 @fragment
 fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	if (pbr_draw.visibility.y > 0u) {
-		let vis_fade = 1.0 - f32(min(pbr_draw.visibility.y, 65535u)) / 65535.0;
+	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
 		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
 			discard;
 		}

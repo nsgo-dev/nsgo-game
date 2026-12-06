@@ -134,6 +134,11 @@ fn visibility_dither_threshold(frag_xy: vec2<f32>) -> f32 {
 	return (b + 0.5) / 16.0;
 }
 
+fn alpha_hash_threshold(frag_xy: vec2<f32>) -> f32 {
+	let p = floor(frag_xy);
+	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
 fn point_light_attenuation(dist_sq: f32, light_range: f32) -> f32 {
 	let inv_d2 = 1.0 / max(dist_sq, 1e-4);
 	if (light_range > 0.0) {
@@ -396,8 +401,12 @@ struct PBRVertexOut {
 const litPBRFragmentHeadWGSL = `
 @fragment
 fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	if (pbr_draw.visibility.y > 0u) {
-		let vis_fade = 1.0 - f32(min(pbr_draw.visibility.y, 65535u)) / 65535.0;
+	if ((pbr_draw.visibility.y & 65536u) != 0u && pbr_draw.base_color.a <= alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
 		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
 			discard;
 		}
@@ -421,8 +430,12 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 const litPBRColoredFragmentHeadWGSL = `
 @fragment
 fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
-	if (pbr_draw.visibility.y > 0u) {
-		let vis_fade = 1.0 - f32(min(pbr_draw.visibility.y, 65535u)) / 65535.0;
+	if ((pbr_draw.visibility.y & 65536u) != 0u && (pbr_draw.base_color.a * in.color.a) <= alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
 		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
 			discard;
 		}
@@ -992,6 +1005,11 @@ type PBRDrawUniform struct {
 	// [VisibilityRange.Evaluate]. Zero (or >= 1) disables dithering so zero-value
 	// struct literals render fully opaque.
 	Fade float32
+	// AlphaHash enables deterministic screen-space alpha-hashed discard in
+	// shaders that read bit 16 (0x10000) of visibility.y, discarding fragments
+	// whose base alpha is at or below the pixel's screen-space hash threshold
+	// while keeping depth writes enabled on the opaque pipeline.
+	AlphaHash bool
 	// UVTransform scales and offsets the texture coordinates a shader samples the material's textures at (uv * Scale + Offset), encoded after the visibility block. A zero Scale is {1, 1}, so the zero value is the identity.
 	UVTransform UVTransform
 	// ObjectID is a caller-defined stable identifier available to fragment shaders for auxiliary object-ID passes.
@@ -1043,7 +1061,11 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	putVec4(dst[144:], u.PBRParams)
 	putVec4(dst[160:], u.Emissive)
 	binary.LittleEndian.PutUint32(dst[176:], EffectiveLayer(u.Layer))
-	binary.LittleEndian.PutUint32(dst[180:], encodeDissolveU16(u.Fade))
+	visY := encodeDissolveU16(u.Fade)
+	if u.AlphaHash {
+		visY |= 1 << 16
+	}
+	binary.LittleEndian.PutUint32(dst[180:], visY)
 	binary.LittleEndian.PutUint32(dst[184:], u.ObjectID)
 	binary.LittleEndian.PutUint32(dst[188:], 0)
 	uvt := u.UVTransform.Normalized()

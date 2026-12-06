@@ -66,6 +66,11 @@ fn ssr_visibility_dither_threshold(frag_xy: vec2<f32>) -> f32 {
 	return (b + 0.5) / 16.0;
 }
 
+fn ssr_alpha_hash_threshold(frag_xy: vec2<f32>) -> f32 {
+	let p = floor(frag_xy);
+	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
 	var out: VertexOut;
@@ -78,15 +83,19 @@ fn vs_main(in: VertexIn) -> VertexOut {
 
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-	// Sample both textures in uniform control flow before any cutout or dither discard.
+	// Sample both textures in uniform control flow before any cutout, alpha-hash or dither discard.
 	let base_texel = textureSample(base_tex, base_samp, in.uv);
 	let rough_texel = textureSample(rough_tex, rough_samp, in.uv);
 	let base_a = pbr_draw.base_color.a * base_texel.a;
 	if (pbr_draw.pbr_params.z > 0.0 && base_a < pbr_draw.pbr_params.z) {
 		discard;
 	}
-	if (pbr_draw.visibility.y > 0u) {
-		let vis_fade = 1.0 - f32(min(pbr_draw.visibility.y, 65535u)) / 65535.0;
+	if ((pbr_draw.visibility.y & 65536u) != 0u && base_a <= ssr_alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
 		if (vis_fade <= ssr_visibility_dither_threshold(in.clip.xy)) {
 			discard;
 		}
