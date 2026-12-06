@@ -7,5 +7,16 @@ platforms: [desktop, web, mobile]
 artDirection: Placeholder art that is easy to replace with the game's own.
 toneAndAudio: Clear, readable feedback for every action, with room for the game's own sound direction.
 feel:
-  basis: assumption
-  summary: No measured targets yet; add them under feel.targets when playtest.yaml gains goals.
+  basis: target
+  summary: The playtest bot checks these targets, which playtest.yaml cites as its goals; tune them as the game takes shape.
+  targets:
+    - metric: revives
+      scene: arena
+      basis: target
+      summary: downed teammate is revived before clearing
+      min: 1
+    - metric: clear_time
+      scene: arena
+      basis: target
+      summary: clears within the 16 s match window
+      max: 16

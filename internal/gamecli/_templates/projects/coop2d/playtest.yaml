@@ -1,0 +1,57 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/playtest.v1.json
+version: 1
+scope:
+  project: coop-game
+  scene: arena
+  template: coop2d
+runs:
+  count: 10
+  seedStart: 1
+  rate: 20
+  speed: 1
+  maxDuration: 16s
+bot:
+  profile: coop-runner
+  strategy: Walks to a downed teammate within revive radius until revived, then holds the shared objective until cleared, reading only the player's View
+metrics:
+  - name: cleared
+    label: Cleared the objective
+    measure:
+      kind: outcome
+      key: finished
+      aggregate: count
+    goal:
+      summary: reference route revives the downed teammate and clears the objective
+      source: playtest.yaml
+      min: 10
+  - name: revives
+    label: Revives
+    measure:
+      kind: event
+      key: revive
+      aggregate: min
+    goal:
+      summary: downed teammate is revived before clearing
+      source: brief.yaml
+      min: 1
+  - name: clear_time
+    label: Clear time
+    unit: s
+    measure:
+      kind: timer
+      key: clear_time
+      aggregate: median
+    goal:
+      summary: clears within the 16 s match window
+      source: brief.yaml
+      max: 16
+baselines:
+  idle:
+    outcome: stall
+    within: 16s
+  reference:
+    winRate: 1
+  degraded:
+    dropRate: 0.5
+    maxWinRate: 0.3
+    margin: 0.5

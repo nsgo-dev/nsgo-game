@@ -31,5 +31,5 @@ The server owns positions and moves players by the directions their clients hold
 
 - A game made from `coop2d` has authoritative movement, revives that need a teammate nearby, and a shared objective, covered by rule tests, a network test with two clients and a screen test that holds a key.
 - Movement waits a round trip: there is no client-side prediction or interpolation, which a faster game adds over the same `View`.
-- Nothing in the template downs players or reacts to a cleared objective; those stay the game's rules. There are no touch controls for movement yet, though `template.yaml` lists touch.
+- Nothing in the template downs players or reacts to a cleared objective; those stay the game's rules. Touch controls, playtest baselines and launch-link validation are in [Playtest baselines, touch controls, and launch-link validation in coop2d](2026-12-06-coop2d-baselines-touch-and-launch-validation.md).
 - `View` grew by eight bytes per player and three in its header; at four players a view is 85 bytes at 20 Hz.

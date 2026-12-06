@@ -30,5 +30,5 @@ The template runs its rules over `pkg/online/gameserver` and `pkg/online/netplay
 ## Consequences
 
 - A game made from `coop2d` joins rooms by code or link, survives reloads and lost connections within the grace period, and has an authoritative server it can deploy, all covered by headless tests over real sockets.
-- Positions, revival within reach and the shared objective are in [Arena and shared objective in coop2d](2026-12-04-coop2d-arena-and-objective.md); playtest baselines (#1958) and a check that a client joins its launch link's room are not part of the template yet. #1959 stays open for them.
+- Positions, revival within reach and the shared objective are in [Arena and shared objective in coop2d](2026-12-04-coop2d-arena-and-objective.md); playtest baselines (#1958), touch controls and launch-link join validation are in [Playtest baselines, touch controls, and launch-link validation in coop2d](2026-12-06-coop2d-baselines-touch-and-launch-validation.md).
 - The rules and server live in the `main` package; if template rendering learns to rewrite imports, moving them to a package and adding `cmd/server` is a layout change for games made from this version.

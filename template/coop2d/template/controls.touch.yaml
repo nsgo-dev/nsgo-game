@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/touchlayout.v1.json
+version: 1
+reference: {width: 844, height: 390}
+maxScale: 1.5
+idleAfter: 4s
+idleAlpha: 0.45
+controls:
+  - id: move
+    kind: dpad
+    anchor: bottomLeft
+    offset: {x: 16, "y": 16}
+    size: {width: 120, height: 120}
+    label: Move
+    ways: 8
+    up: up
+    down: down
+    left: left
+    right: right

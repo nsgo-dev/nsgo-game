@@ -5,8 +5,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -476,16 +478,111 @@ func TestRoomScreenMovesThePlayerWithTheKeys(t *testing.T) {
 	})
 }
 
-func TestRoomScreenJoinsTheInviteLinksRoomOnStart(t *testing.T) {
+func TestRoomScreenMovesThePlayerWithTouch(t *testing.T) {
+	srv := startServer(t, netConfig)
+	var client *roomClient
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return roomScreenWithHook(cx, Launch{Server: srv.url}, func(rc *roomClient) { client = rc })
+	})
+	app.Press("create")
+	app.WaitFor("room-view", 5*time.Second)
+	code, ok := srv.roomOf()
+	if !ok {
+		t.Fatal("the server seated no one")
+	}
+	var moveFrame core.Bounds
+	app.WaitUntil(5*time.Second, func() bool {
+		if client == nil {
+			return false
+		}
+		for _, ctl := range client.touch.Controls() {
+			if ctl.ID == "move" && ctl.Frame.Size.Width > 0 && ctl.Frame.Size.Height > 0 {
+				moveFrame = ctl.Frame
+				return true
+			}
+		}
+		return false
+	})
+	rightOfPad := core.Point{
+		X: moveFrame.Origin.X + moveFrame.Size.Width*0.85,
+		Y: moveFrame.Origin.Y + moveFrame.Size.Height/2,
+	}
+	start := netConfig.Spawns[0]
+	finger := app.Touch("id:room-view", rightOfPad)
+	app.WaitUntil(5*time.Second, func() bool {
+		st, ok := srv.Rules().Room(code)
+		return ok && len(st.Players) == 1 && st.Players[0].Pos.X > start.X
+	})
+	finger.Lift()
+	app.WaitUntil(5*time.Second, func() bool {
+		st, ok := srv.Rules().Room(code)
+		return ok && len(st.Players) == 1 && st.Players[0].Input == 0
+	})
+}
+
+// validateLaunchRoomJoin checks that root joins the room named by the ?room= parameter of its launch link on start. When savedRoom is non-empty, it seeds core.Storage with a saved session for that other room on the same server, verifying the launch link takes precedence. It returns a non-nil error if the client fails to join the link's room and appear in the host's view within timeout.
+func validateLaunchRoomJoin(t *testing.T, root func(*core.Scope) core.Node, timeout time.Duration, savedRoom string) error {
+	t.Helper()
 	srv := startServer(t, netConfig)
 	host := open(t, srv.url, "", memStore{})
 	until(t, "the host is seated", seated(host), host)
 	code := host.Client().Code()
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return roomScreen(cx, Launch{Server: defaultServer}.withLink("https://play.example.com/?room="+code+"&server="+srv.url))
-	})
-	app.WaitFor("text:Room "+code, 5*time.Second)
-	until(t, "the host sees the guest", func() bool { v, ok := host.Client().View(); return ok && len(v.Players) == 2 }, host)
+
+	q := url.Values{}
+	q.Set("room", code)
+	q.Set("server", srv.url)
+	pageURL := "https://play.example.com/?" + q.Encode()
+
+	opts := []nsgotest.Option{nsgotest.Environment(core.Environment{OS: core.OSWeb, PageURL: pageURL})}
+	if savedRoom != "" {
+		stale := memStore{}
+		if err := saveResume(stale, Resume{Server: srv.url, Room: savedRoom, Token: "stale"}); err != nil {
+			return err
+		}
+		opts = append(opts, nsgotest.Storage(stale))
+	}
+	app := nsgotest.Start(t, root, opts...)
+
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if err := host.Step(); err != nil {
+			return fmt.Errorf("host step: %w", err)
+		}
+		app.Advance(20 * time.Millisecond)
+		v, ok := host.Client().View()
+		if ok && len(v.Players) == 2 && app.Exists("text:Room "+code) {
+			if !app.Exists("invite") {
+				return fmt.Errorf("room %s joined, but no invite link is shown on web", code)
+			}
+			gotLink := app.Find("invite").Text
+			if gotCode, has := RoomFromInvite(gotLink); !has || gotCode != code {
+				return fmt.Errorf("invite link %q carries room %q, want %q", gotLink, gotCode, code)
+			}
+			return nil
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return fmt.Errorf("client started with %s did not join room %s within %v", pageURL, code, timeout)
+}
+
+func TestRoomScreenJoinsTheInviteLinksRoomOnStart(t *testing.T) {
+	if err := validateLaunchRoomJoin(t, Root, 5*time.Second, ""); err != nil {
+		t.Fatal(err)
+	}
+	// A ?room= invite link overrides a previously saved session for another room on the same server.
+	if err := validateLaunchRoomJoin(t, Root, 5*time.Second, "OLD001"); err != nil {
+		t.Fatalf("with stale saved room on the same server: %v", err)
+	}
+}
+
+func TestLaunchLinkValidationFailsWhenClientIgnoresRoom(t *testing.T) {
+	// A multiplayer client that ignores its launch link's ?room= parameter on start must fail validation.
+	ignoringRoot := func(cx *core.Scope) core.Node {
+		return roomScreen(cx, Launch{Server: defaultServer})
+	}
+	if err := validateLaunchRoomJoin(t, ignoringRoot, 300*time.Millisecond, ""); err == nil {
+		t.Fatal("validation passed for a client that ignored the ?room= launch parameter")
+	}
 }
 
 func TestResumedPeerGetsItsSeatBackWhateverTheOrderOfEvents(t *testing.T) {

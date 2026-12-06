@@ -55,9 +55,11 @@ func Root(cx *core.Scope) core.Node {
 // roomClient is the state of the room screens. Its fields are only touched on the UI goroutine.
 type roomClient struct {
 	cx      *core.Scope
+	env     *core.Env
 	launch  Launch
 	session *Session
 	actions *input.Actions
+	touch   *input.TouchControls
 	// frame changes on every step, so the screens read the session again.
 	frame   *core.Signal[uint64]
 	joined  *core.Signal[bool]
@@ -72,10 +74,22 @@ type roomClient struct {
 }
 
 func roomScreen(cx *core.Scope, l Launch) core.Node {
+	return roomScreenWithHook(cx, l, nil)
+}
+
+func roomScreenWithHook(cx *core.Scope, l Launch, hook func(*roomClient)) core.Node {
 	desktop.SetTitle(cx, Project.Title())
+	cx.RequestOrientation(core.OrientationLandscape)
+	touch, err := input.NewTouchControls(cx, TouchLayout)
+	if err != nil {
+		// controls.touch.yaml is embedded and checked by the tests, so this only happens after an invalid edit.
+		panic(err)
+	}
 	c := &roomClient{
 		cx:     cx,
+		env:    cx.Env(),
 		launch: l,
+		touch:  touch,
 		frame:  core.NewSignal(cx, uint64(0)),
 		joined: core.NewSignal(cx, false),
 		status: core.NewSignal(cx, ""),
@@ -83,6 +97,8 @@ func roomScreen(cx *core.Scope, l Launch) core.Node {
 	}
 	c.actions = input.NewActions()
 	Project.BindInput(c.actions)
+	c.touch.BindActions(c.actions)
+	c.touch.Haptics = input.NewHaptics(cx)
 	// Keys count wherever the keyboard focus is, and every connected controller plays.
 	c.actions.WatchKeys(cx)
 	c.actions.WatchGamepads(cx)
@@ -93,16 +109,19 @@ func roomScreen(cx *core.Scope, l Launch) core.Node {
 	if room != "" {
 		c.open(room)
 	}
-	(&game.Loop{Rate: Coop.TickRate, Update: func(time.Duration) { c.step() }}).Run(cx)
+	(&game.Loop{Rate: Coop.TickRate, Update: c.step}).Run(cx)
 	cx.Cleanup(c.dispose)
+	if hook != nil {
+		hook(c)
+	}
 	return core.View{
-		Style: core.Style{FlexGrow: 1, Background: core.RGB(firstFrameBackground), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 16, Padding: core.All(24)},
+		Style: core.Style{FlexGrow: 1, Background: core.RGB(firstFrameBackground), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 		Children: []core.Node{
 			core.Show{When: c.joined.Get, Then: c.room, Else: c.lobby},
 			core.Show{
 				When: func() bool { return c.status.Get() != "" },
 				Then: func(*core.Scope) core.Node {
-					return core.Text{TestID: "status", ContentFunc: c.status.Get, Style: core.Style{Color: core.RGB(colorAlert)}}
+					return core.Text{TestID: "status", ContentFunc: c.status.Get, Style: core.Style{Position: core.Absolute, Bottom: core.Pt(16), Color: core.RGB(colorAlert)}}
 				},
 			},
 		},
@@ -112,7 +131,7 @@ func roomScreen(cx *core.Scope, l Launch) core.Node {
 // lobby creates a room or joins one by its code.
 func (c *roomClient) lobby(*core.Scope) core.Node {
 	return core.View{
-		Style: core.Style{AlignItems: core.AlignCenter, Gap: 12},
+		Style: core.Style{AlignItems: core.AlignCenter, Gap: 12, Padding: core.All(24)},
 		Children: []core.Node{
 			core.Text{Content: fmt.Sprintf("Co-op for up to %d players", Coop.MaxPlayers), Style: core.Style{Color: core.RGB(colorText), FontSize: 20}},
 			ui.Button{TestID: "create", Text: "Create room", Disabled: c.busy, OnPress: func() { c.open("") }},
@@ -166,7 +185,36 @@ func (c *roomClient) room(*core.Scope) core.Node {
 		rows = append(rows, core.Text{TestID: fmt.Sprintf("player-%d", i), ContentFunc: func() string { _ = c.frame.Get(); return c.playerLine(i) }, Style: core.Style{Color: core.RGB(colorText)}})
 	}
 	rows = append(rows, ui.Button{TestID: "leave", Text: "Leave", Variant: ui.ButtonSecondary, OnPress: c.leave})
-	return core.View{Style: core.Style{AlignItems: core.AlignCenter, Gap: 8}, Children: rows}
+	roomView := core.View{
+		TestID: "room-view",
+		Style: core.Style{
+			Position:       core.Absolute,
+			Top:            core.Pt(0),
+			Right:          core.Pt(0),
+			Bottom:         core.Pt(0),
+			Left:           core.Pt(0),
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyCenter,
+		},
+		OnLayout: func(b core.Bounds) { c.touch.Resize(b.Size, c.env.SafeArea()) },
+		Children: []core.Node{
+			core.Canvas{
+				TestID: "touch-overlay",
+				Label:  "Touch controls",
+				Style:  core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0)},
+				Draw: func(d *core.Drawing, size core.Size) {
+					_ = c.frame.Get()
+					c.touch.Resize(size, c.env.SafeArea())
+					c.touch.Draw(d)
+				},
+			},
+			core.View{Style: core.Style{AlignItems: core.AlignCenter, Gap: 8, Padding: core.All(24)}, Children: rows},
+		},
+	}
+	c.actions.Attach(&roomView)
+	// After Actions.Attach so a touch shows the on-screen controls before they hear it.
+	c.touch.Attach(&roomView)
+	return roomView
 }
 
 // playerLine describes seat i of the room: empty, or a player and how they are.
@@ -357,8 +405,9 @@ func (c *roomClient) dispose() {
 }
 
 // step steps the session once a tick with the directions the player holds, and moves the screens between the lobby and the room.
-func (c *roomClient) step() {
+func (c *roomClient) step(dt time.Duration) {
 	c.actions.Step()
+	c.touch.Update(dt)
 	if c.session == nil {
 		return
 	}
