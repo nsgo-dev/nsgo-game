@@ -232,3 +232,28 @@ func TestRenderImageDepthOfFieldRejectsMSAA(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderImageSSAORejectsMSAA(t *testing.T) {
+	doc := renderImageDoc(false)
+	doc.Environment.SSAO = &sceneformat.SSAODoc{}
+	if _, err := scenemodel.RenderImage(doc, nil, scenemodel.RenderImageOptions{Width: 32, Height: 24, MSAA: 4}); err == nil || !strings.Contains(err.Error(), "SSAO requires MSAA=1") {
+		t.Fatalf("RenderImage SSAO MSAA error = %v, want SSAO requires MSAA=1", err)
+	}
+}
+
+func TestRenderImageAppliesSSAO(t *testing.T) {
+	const w, h = 64, 48
+	plain, err := scenemodel.RenderImage(renderImageDoc(false), nil, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("RenderImage plain: %v", err)
+	}
+	doc := renderImageDoc(false)
+	doc.Environment.SSAO = &sceneformat.SSAODoc{Intensity: 4, Radius: 1.5, Samples: 16}
+	occluded, err := scenemodel.RenderImage(doc, nil, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("RenderImage SSAO: %v", err)
+	}
+	if bytes.Equal(plain.Pix, occluded.Pix) {
+		t.Fatal("SSAO scene rendered identically to scene without SSAO")
+	}
+}

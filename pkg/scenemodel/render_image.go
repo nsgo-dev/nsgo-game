@@ -94,7 +94,7 @@ func RenderImage(doc *sceneformat.SceneDoc, assets ModelResolver, opts RenderIma
 	if hasDOF && opts.MSAA > 1 {
 		return nil, errors.New("scenemodel: depth of field requires MSAA 1")
 	}
-	if opts.HDR || (built.Environment.RequiresToneMapPass() && opts.Shading == ShadingLit) {
+	if opts.HDR || built.Environment.HasSSAO || (built.Environment.RequiresToneMapPass() && opts.Shading == ShadingLit) {
 		return renderImageHDR(built, cam, width, height, dof, hasDOF, opts)
 	}
 	depthFormat := gpu.FormatDepth24Plus
@@ -200,7 +200,10 @@ func renderImageHDR(built *Built, cam *scene3d.Camera, width, height int, dof re
 	}
 	enc := dev.BeginEncoder()
 	r.RecordScene(enc, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
-	color := post.HDRTarget().ColorTexture()
+	if err := post.ApplyEnvironment(enc); err != nil {
+		return nil, err
+	}
+	color := post.ColorTexture()
 	if hasDOF {
 		w, h := post.HDRTarget().Width(), post.HDRTarget().Height()
 		dofPass, err := render3d.NewDepthOfFieldPass(nil, dev, render3d.DepthOfFieldPassOptions{Label: "scenemodel.render_image.dof", Width: w, Height: h, ColorFormat: post.ColorFormat(), OutputFormat: post.ColorFormat(), Config: dof})
