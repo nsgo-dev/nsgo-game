@@ -12,6 +12,8 @@ A scene file cannot give a mesh fur, hair or grass-like strands (#3271). Agents 
 
 Validate refuses `fur` on an object that names neither `mesh` nor `model`, checks every range and both colors (`#rrggbb` or `#rrggbbaa`, like `modulate`), and reports each failure with the field's path. The mesh/model rule runs in `checkModelRefs`, on whole objects only, because an override may set `fur` alone on an instanced object whose mesh comes from another file.
 
+Fur is a version 2 field, so the editor raises a version 1 scene to the current version when an object with fur, or with a descendant that has fur, is placed, pasted or written through an override, as it does for `occluder` and `particles`; otherwise the edit would succeed and the scene could no longer be saved.
+
 `ObjectOverride.Fur` replaces an instanced object's fur whole, as `decal` does. Resolve, Clone, the three-way Merge and the object and override equality checks all carry the field, so a merge of one side's fur change keeps it and two objects that differ only in fur are not equal.
 
 `scenemodel.Build` does not create strands from `fur` yet; the field's doc comment and the scene model docs say so, as they do for `decal`, `particles3d` and the other recorded-only components.

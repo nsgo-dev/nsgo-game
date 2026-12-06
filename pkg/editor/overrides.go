@@ -1415,7 +1415,7 @@ func (e *Editor) MakeInstanceLocal(objectID string) error {
 	for _, conn := range addedConns {
 		candidate.Connections = append(candidate.Connections, cloneConnectionDoc(conn))
 	}
-	if candidate.Version < sceneformat.CurrentVersion && (drawsModel(&localObj) || hasOccluder(&localObj) || hasParticles(&localObj) || usesScene3DFeatures(&localObj)) {
+	if candidate.Version < sceneformat.CurrentVersion && (drawsModel(&localObj) || hasOccluder(&localObj) || hasFur(&localObj) || hasParticles(&localObj) || usesScene3DFeatures(&localObj)) {
 		candidate.Version = sceneformat.CurrentVersion
 	}
 	if _, err := e.checkCandidateScene(candidate); err != nil {

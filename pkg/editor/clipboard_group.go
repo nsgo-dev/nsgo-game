@@ -927,7 +927,7 @@ func (e *Editor) commitPastedObjects(placements []pastePlacement, rawConns []sce
 			}
 		}
 		assignIDs(&p.obj)
-		if instancesScene(&p.obj) || drawsModel(&p.obj) || hasOccluder(&p.obj) || hasParticles(&p.obj) || usesScene3DFeatures(&p.obj) {
+		if instancesScene(&p.obj) || drawsModel(&p.obj) || hasOccluder(&p.obj) || hasFur(&p.obj) || hasParticles(&p.obj) || usesScene3DFeatures(&p.obj) {
 			needCurrentVersion = true
 		}
 		var invalid error

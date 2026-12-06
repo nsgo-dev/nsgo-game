@@ -3135,7 +3135,7 @@ func (c *placeObjectCmd) Do() {
 		return
 	}
 	c.wasNilSlice = c.ed.Doc.Layers[li].Objects == nil
-	if c.ed.Doc.Version < sceneformat.CurrentVersion && (instancesScene(&c.obj) || drawsModel(&c.obj) || hasOccluder(&c.obj) || hasParticles(&c.obj) || usesScene3DFeatures(&c.obj)) {
+	if c.ed.Doc.Version < sceneformat.CurrentVersion && (instancesScene(&c.obj) || drawsModel(&c.obj) || hasOccluder(&c.obj) || hasFur(&c.obj) || hasParticles(&c.obj) || usesScene3DFeatures(&c.obj)) {
 		c.ed.Doc.Version = sceneformat.CurrentVersion
 	}
 	c.ed.Doc.Layers[li].Objects = append(c.ed.Doc.Layers[li].Objects, cloneObjectDoc(c.obj))
@@ -3188,6 +3188,16 @@ func hasParticles(o *sceneformat.ObjectDoc) bool {
 	found := false
 	sceneformat.WalkObjects([]sceneformat.ObjectDoc{*o}, func(c, _ *sceneformat.ObjectDoc) bool {
 		found = c.Particles != nil
+		return !found
+	})
+	return found
+}
+
+// hasFur reports whether o or any of its descendants grows fur, which needs a version 2 scene.
+func hasFur(o *sceneformat.ObjectDoc) bool {
+	found := false
+	sceneformat.WalkObjects([]sceneformat.ObjectDoc{*o}, func(c, _ *sceneformat.ObjectDoc) bool {
+		found = c.Fur != nil
 		return !found
 	})
 	return found
