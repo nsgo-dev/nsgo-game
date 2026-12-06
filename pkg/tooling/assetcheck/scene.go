@@ -101,7 +101,10 @@ func (c *checker) checkScene(p string) {
 	if registry != nil || varsDoc != nil {
 		// Parse has accepted the file, so what the registry or vars add can only be a component or connection error, which names its line. Its connections are not checked against components that break their types.
 		if _, err := sceneformat.ParseWith(data, sceneformat.ParseOptions{Components: registry, Vars: varsDoc}); err != nil {
-			s.located(err)
+			// Typed field errors (FieldObject/FieldScene/FieldResource/FieldColor) are reported below across every object and field without duplicating the first one.
+			if !isTypedComponentFieldError(err, c.components) {
+				s.located(err)
+			}
 			registry = nil
 		}
 		var ownIDs map[string]bool
@@ -168,6 +171,31 @@ func (s *sceneCheck) located(err error) {
 		return
 	}
 	s.problem(s.path, 0, "%v", err)
+}
+
+func isTypedComponentFieldKind(k sceneformat.FieldKind) bool {
+	switch k {
+	case sceneformat.FieldObject, sceneformat.FieldScene, sceneformat.FieldResource, sceneformat.FieldColor:
+		return true
+	default:
+		return false
+	}
+}
+
+func isTypedComponentFieldError(err error, reg *sceneformat.ComponentRegistry) bool {
+	if reg == nil {
+		return false
+	}
+	ce, ok := errors.AsType[*sceneformat.ComponentError](err)
+	if !ok || ce.Component == "" || ce.Field == "" {
+		return false
+	}
+	ct, ok := reg.Lookup(ce.Component)
+	if !ok {
+		return false
+	}
+	f, ok := ct.Field(ce.Field)
+	return ok && isTypedComponentFieldKind(f.Kind)
 }
 
 // checkSceneTypedComponentFields validates FieldObject (when objIDs is non-nil), FieldScene, FieldResource and FieldColor component fields across every object of doc with exact file, line and column diagnostics.
@@ -565,7 +593,13 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 	own := doc.Clone()
 	conns := own.Connections
 	own.Connections = nil
-	resolved, err := sceneformat.Resolve(own, files)
+	resolved, err := sceneformat.ResolveWith(own, files, sceneformat.ResolveOptions{Components: s.components})
+	compErrInResolved := false
+	if _, isComp := errors.AsType[*sceneformat.ComponentError](err); isComp && s.components != nil {
+		// Fall back to resolving without component validation so own objects' FieldObject values and every override are still diagnosed at their exact file, line and column.
+		compErrInResolved = true
+		resolved, err = sceneformat.Resolve(own, files)
+	}
 	if err != nil {
 		// A scene file that is missing or does not load is reported on its reference or on the file itself.
 		if !files.failed {
@@ -656,24 +690,48 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 				continue // Resolve refuses an override that names no object.
 			}
 			for _, name := range slices.Sorted(maps.Keys(ov.components)) {
-				err := reg.CheckComponent(name, o.Components[name])
-				if err == nil {
+				ct, hasType := reg.Lookup(name)
+				m, isMap := o.Components[name].(map[string]any)
+				if !hasType || !isMap {
+					err := reg.CheckComponent(name, o.Components[name])
+					if err == nil {
+						continue
+					}
+					ce, ok := errors.AsType[*sceneformat.ComponentError](err)
+					if !ok {
+						line, col := s.pos(append(slices.Clip(ov.steps), "components", name)...)
+						s.problemOnObject(s.path, line, col, ov.id, "sceneformat: object %q component %q: %v", ov.id, name, err)
+						continue
+					}
+					e := *ce
+					e.File, e.Line, e.Column, e.Object = "", 0, 0, ov.id
+					line, col := s.pos(append(slices.Clip(ov.steps), "components", name, ce.Field)...)
+					s.problemOnObject(s.path, line, col, ov.id, "%v", &e)
 					continue
 				}
-				ce, ok := errors.AsType[*sceneformat.ComponentError](err)
-				if !ok {
-					line, col := s.pos(append(slices.Clip(ov.steps), "components", name)...)
-					s.problemOnObject(s.path, line, col, ov.id, "sceneformat: object %q component %q: %v", ov.id, name, err)
-					continue
+				for _, fieldName := range slices.Sorted(maps.Keys(m)) {
+					if f, ok := ct.Field(fieldName); ok && isTypedComponentFieldKind(f.Kind) {
+						continue // Already checked with file/line diagnostics by checkComponentMapTypedFields above.
+					}
+					if _, err := reg.CheckField(name, fieldName, m[fieldName]); err != nil {
+						ce, ok := errors.AsType[*sceneformat.ComponentError](err)
+						if !ok {
+							line, col := s.pos(append(slices.Clip(ov.steps), "components", name, fieldName)...)
+							s.problemOnObject(s.path, line, col, ov.id, "sceneformat: object %q component %q field %q: %v", ov.id, name, fieldName, err)
+							continue
+						}
+						e := *ce
+						e.File, e.Line, e.Column, e.Object = "", 0, 0, ov.id
+						line, col := s.pos(append(slices.Clip(ov.steps), "components", name, ce.Field)...)
+						s.problemOnObject(s.path, line, col, ov.id, "%v", &e)
+					}
 				}
-				e := *ce
-				e.File, e.Line, e.Column, e.Object = "", 0, 0, ov.id
-				line, col := s.pos(append(slices.Clip(ov.steps), "components", name, ce.Field)...)
-				s.problemOnObject(s.path, line, col, ov.id, "%v", &e)
 			}
 		}
 	}
-	s.resolvedConnections(resolved, len(resolved.Connections), conns, overrides, reg, varsDoc)
+	if !compErrInResolved {
+		s.resolvedConnections(resolved, len(resolved.Connections), conns, overrides, reg, varsDoc)
+	}
 }
 
 // resolvedConnections checks every connection of resolved, a scene that holds merged connections brought by the scenes it instances and inherits followed by own, its own connections, against reg. A fault in an own connection is reported at the line that names it; one in a brought connection only when an override of this scene changes the object at fault, at that override, since the file the connection comes from reports the others.

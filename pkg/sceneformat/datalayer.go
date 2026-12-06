@@ -1003,38 +1003,47 @@ func (s *BuiltScene) commitStagedObjects(
 		}
 	}
 
-	// Spawn ECS entities with rollback on failure.
+	// Spawn ECS entities with two passes across the whole staged batch so FieldObject forward references between sibling objects in the same batch resolve before ComponentType.Spawn runs, with full rollback on failure.
 	allSpawned := make(map[string]entities.Entity)
 	if world != nil {
+		allLayers := make(map[string]string)
 		var created []entities.Entity
+		rollbackEntities := func() {
+			for i := len(created) - 1; i >= 0; i-- {
+				world.Destroy(created[i])
+			}
+			rollbackPhysics()
+		}
 		for _, st := range staged {
 			parentEntity := entities.Zero
 			if st.parent != nil {
-				parentEntity = s.findEntity(st.parent.ID, world, signals)
+				if pe, ok := allSpawned[st.parent.ID]; ok {
+					parentEntity = pe
+				} else {
+					parentEntity = s.findEntity(st.parent.ID, world, signals)
+				}
 			}
-			// A FieldObject naming an object outside this subtree binds to that object's entity when the scene has already spawned it.
-			fallback := func(id string) (entities.Entity, string) {
-				e := s.findEntity(id, world, signals)
-				if e == entities.Zero {
-					return entities.Zero, ""
-				}
-				layer := ""
-				if bo := s.Objects[id]; bo != nil {
-					layer = bo.Layer
-				}
-				return e, layer
-			}
-			sp, err := spawnSubtreeEntities(st.rootBO, st.layer, world, parentEntity, st.compPlan, fallback)
-			if err != nil {
-				for i := len(created) - 1; i >= 0; i-- {
-					world.Destroy(created[i])
-				}
-				rollbackPhysics()
+			if err := createSubtreeEntities(st.rootBO, st.layer, world, parentEntity, allSpawned, allLayers, &created); err != nil {
+				rollbackEntities()
 				return nil, err
 			}
-			for id, e := range sp {
-				allSpawned[id] = e
-				created = append(created, e)
+		}
+		// A FieldObject naming an object outside this batch binds to that object's entity when the scene has already spawned it.
+		fallback := func(id string) (entities.Entity, string) {
+			e := s.findEntity(id, world, signals)
+			if e == entities.Zero {
+				return entities.Zero, ""
+			}
+			layer := ""
+			if bo := s.Objects[id]; bo != nil {
+				layer = bo.Layer
+			}
+			return e, layer
+		}
+		for _, st := range staged {
+			if err := runSubtreeComponentSpawns(st.rootBO, st.layer, world, st.compPlan, allSpawned, allLayers, fallback); err != nil {
+				rollbackEntities()
+				return nil, err
 			}
 		}
 	}

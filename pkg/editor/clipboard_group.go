@@ -1052,10 +1052,10 @@ func (e *Editor) commitPastedObjects(placements []pastePlacement, rawConns []sce
 		var resolved *sceneformat.SceneDoc
 		var err error
 		if e.ScenePath == "" {
-			resolved, err = sceneformat.Resolve(candidate, scenes)
+			resolved, err = sceneformat.ResolveWith(candidate, scenes, sceneformat.ResolveOptions{Components: e.components})
 		} else {
 			probe := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Inherits: e.ScenePath}
-			resolved, err = sceneformat.Resolve(probe, editedScene{SceneResolver: scenes, path: e.ScenePath, doc: candidate})
+			resolved, err = sceneformat.ResolveWith(probe, editedScene{SceneResolver: scenes, path: e.ScenePath, doc: candidate}, sceneformat.ResolveOptions{Components: e.components})
 		}
 		if err != nil {
 			return nil, err
@@ -1071,7 +1071,7 @@ func (e *Editor) commitPastedObjects(placements []pastePlacement, rawConns []sce
 				return nil, err
 			}
 		} else if scenes, ok := e.Resolver.(sceneformat.SceneResolver); ok {
-			resolved, err := sceneformat.Resolve(candidate, scenes)
+			resolved, err := sceneformat.ResolveWith(candidate, scenes, sceneformat.ResolveOptions{Components: e.components})
 			if err != nil {
 				return nil, err
 			}

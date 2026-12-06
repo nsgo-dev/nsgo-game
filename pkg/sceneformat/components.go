@@ -591,6 +591,10 @@ func prefixObjectFieldRefs(objs []ObjectDoc, prefix string, reg *ComponentRegist
 						continue
 					}
 				}
+				if m == nil {
+					m = make(map[string]any)
+					c.Components[compName] = m
+				}
 				m[f.Name] = prefix + "/" + id
 			}
 		}

@@ -430,3 +430,121 @@ layers:
 		}
 	})
 }
+
+func TestEditorInstancedFieldObjectOverridesPlaceObjectAndConnections(t *testing.T) {
+	reg := sceneformat.NewComponentRegistry()
+	reg.MustRegister(sceneformat.ComponentType{
+		Name: "door",
+		Fields: []sceneformat.Field{
+			{Name: "target", Kind: sceneformat.FieldObject},
+			{Name: "tint", Kind: sceneformat.FieldColor, Default: "#ffcc00"},
+		},
+		Handlers: []sceneformat.Handler{{Name: "open"}},
+	})
+	reg.MustRegister(sceneformat.ComponentType{
+		Name:   "switch",
+		Events: []sceneformat.Event{{Name: "pressed"}},
+	})
+	reg.MustRegister(sceneformat.ComponentType{
+		Name: "tagger",
+		Fields: []sceneformat.Field{
+			{Name: "note", Kind: sceneformat.FieldString},
+		},
+	})
+
+	kitDoc, err := sceneformat.Parse([]byte(`version: 2
+layers:
+  - name: actors
+    objects:
+      - id: door
+        components:
+          door:
+            target: switch_2
+            tint: "#ffcc00"
+      - id: switch_2
+        components:
+          switch: {}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	levelDoc, err := sceneformat.Parse([]byte(`version: 2
+layers:
+  - name: actors
+    objects:
+      - id: main_switch
+        components:
+          switch: {}
+      - id: airlock
+        scene: scenes/kit.scene.yaml
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ed, err := editor.New(levelDoc, testSceneAssetResolver{
+		AtlasMap: sceneformat.AtlasMap{},
+		scenes:   map[string]*sceneformat.SceneDoc{"scenes/kit.scene.yaml": kitDoc},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetComponentRegistry(reg); err != nil {
+		t.Fatalf("SetComponentRegistry: %v", err)
+	}
+
+	// 1. Rebuild resolves instanced FieldObject IDs so the inspector shows the prefixed ID.
+	if got, ok := ed.ComponentField("airlock/door", "door", "target"); !ok || got != "airlock/switch_2" {
+		t.Fatalf("airlock/door.target = (%#v, %v), want (airlock/switch_2, true)", got, ok)
+	}
+
+	// 2. Editing an unrelated field (tint) on an instanced object keeps the prefixed FieldObject target and validates cleanly.
+	if err := ed.SetComponentField("airlock/door", "door", "tint", "#00ff88"); err != nil {
+		t.Fatalf("SetComponentField(airlock/door, tint): %v", err)
+	}
+	if got, _ := ed.ComponentField("airlock/door", "door", "tint"); got != "#00ff88" {
+		t.Fatalf("airlock/door.tint = %#v, want #00ff88", got)
+	}
+	if got, _ := ed.ComponentField("airlock/door", "door", "target"); got != "airlock/switch_2" {
+		t.Fatalf("airlock/door.target after tint edit = %#v, want airlock/switch_2", got)
+	}
+
+	// 3. PlaceObject accepts FieldObject targeting an existing local or instanced object, and refuses a missing target.
+	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
+		ID: "outer_door",
+		Components: map[string]any{
+			"door": map[string]any{"target": "main_switch"},
+		},
+	}); err != nil {
+		t.Fatalf("PlaceObject targeting existing local object: %v", err)
+	}
+	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
+		ID: "airlock_link",
+		Components: map[string]any{
+			"door": map[string]any{"target": "airlock/switch_2"},
+		},
+	}); err != nil {
+		t.Fatalf("PlaceObject targeting existing instanced object: %v", err)
+	}
+	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
+		ID: "broken_door",
+		Components: map[string]any{
+			"door": map[string]any{"target": "no_such_switch"},
+		},
+	}); err == nil || !strings.Contains(err.Error(), "no_such_switch") {
+		t.Fatalf("PlaceObject targeting missing object = %v, want unknown object error", err)
+	}
+
+	// 4. AddConnection and AddComponent succeed in a scene with instanced FieldObject references.
+	if _, err := ed.AddConnection(sceneformat.ConnectionDoc{
+		From:    "airlock/switch_2",
+		Event:   "pressed",
+		To:      "airlock/door",
+		Handler: "open",
+	}); err != nil {
+		t.Fatalf("AddConnection: %v", err)
+	}
+	if err := ed.AddComponent("main_switch", "tagger"); err != nil {
+		t.Fatalf("AddComponent: %v", err)
+	}
+}

@@ -1659,27 +1659,19 @@ func planObjectComponentSpawns(root *ObjectDoc, reg *ComponentRegistry, validIDs
 	return plan, nil
 }
 
-func spawnSubtreeEntities(
+func createSubtreeEntities(
 	root *BuiltObject,
 	bl *BuiltLayer,
 	w *entities.World,
 	parentEntity entities.Entity,
-	plan map[string][]resolvedSpawn,
-	fallback func(id string) (entities.Entity, string),
-) (map[string]entities.Entity, error) {
+	spawned map[string]entities.Entity,
+	layerByID map[string]string,
+	created *[]entities.Entity,
+) error {
 	h := w.Hierarchy2D()
 	refs := entities.Component[ObjectRef](w)
-	spawned := make(map[string]entities.Entity)
-	layerByID := make(map[string]string)
-	var created []entities.Entity
-	rollback := func() {
-		for i := len(created) - 1; i >= 0; i-- {
-			w.Destroy(created[i])
-		}
-	}
 	hidden := !bl.Visible
 	var spawnErr error
-	// Pass 1: spawn all subtree entities and link Hierarchy2D so FieldObject references resolve forward references.
 	var walkCreate func(bo *BuiltObject, pEnt entities.Entity) bool
 	walkCreate = func(bo *BuiltObject, pEnt entities.Entity) bool {
 		o := bo.Doc
@@ -1690,7 +1682,7 @@ func spawnSubtreeEntities(
 		}
 		spawned[o.ID] = e
 		layerByID[o.ID] = bl.Name
-		created = append(created, e)
+		*created = append(*created, e)
 		h.SetLocal(e, entities.Transform2D{
 			X:        o.X,
 			Y:        o.Y,
@@ -1717,33 +1709,73 @@ func spawnSubtreeEntities(
 		return true
 	}
 	if !walkCreate(root, parentEntity) {
+		return spawnErr
+	}
+	return nil
+}
+
+func runSubtreeComponentSpawns(
+	root *BuiltObject,
+	bl *BuiltLayer,
+	w *entities.World,
+	plan map[string][]resolvedSpawn,
+	spawned map[string]entities.Entity,
+	layerByID map[string]string,
+	fallback func(id string) (entities.Entity, string),
+) error {
+	if len(plan) == 0 {
+		return nil
+	}
+	var spawnErr error
+	var walkSpawn func(bo *BuiltObject) bool
+	walkSpawn = func(bo *BuiltObject) bool {
+		o := bo.Doc
+		e := spawned[o.ID]
+		for _, task := range plan[o.ID] {
+			bindObjectRefFields(task.fields, task.objFields, spawned, layerByID, fallback)
+			if err := task.spawn(w, e, task.fields); err != nil {
+				spawnErr = fmt.Errorf("sceneformat: layer %q object %q component %q: %w", bl.Name, o.ID, task.name, err)
+				return false
+			}
+		}
+		for _, child := range bo.Children {
+			if !walkSpawn(child) {
+				return false
+			}
+		}
+		return true
+	}
+	if !walkSpawn(root) {
+		return spawnErr
+	}
+	return nil
+}
+
+func spawnSubtreeEntities(
+	root *BuiltObject,
+	bl *BuiltLayer,
+	w *entities.World,
+	parentEntity entities.Entity,
+	plan map[string][]resolvedSpawn,
+	fallback func(id string) (entities.Entity, string),
+) (map[string]entities.Entity, error) {
+	spawned := make(map[string]entities.Entity)
+	layerByID := make(map[string]string)
+	var created []entities.Entity
+	rollback := func() {
+		for i := len(created) - 1; i >= 0; i-- {
+			w.Destroy(created[i])
+		}
+	}
+	// Pass 1: spawn all subtree entities and link Hierarchy2D so FieldObject references resolve forward references.
+	if err := createSubtreeEntities(root, bl, w, parentEntity, spawned, layerByID, &created); err != nil {
 		rollback()
-		return nil, spawnErr
+		return nil, err
 	}
 	// Pass 2: bind FieldObject entities and run ComponentType.Spawn in depth-first order.
-	if len(plan) > 0 {
-		var walkSpawn func(bo *BuiltObject) bool
-		walkSpawn = func(bo *BuiltObject) bool {
-			o := bo.Doc
-			e := spawned[o.ID]
-			for _, task := range plan[o.ID] {
-				bindObjectRefFields(task.fields, task.objFields, spawned, layerByID, fallback)
-				if err := task.spawn(w, e, task.fields); err != nil {
-					spawnErr = fmt.Errorf("sceneformat: layer %q object %q component %q: %w", bl.Name, o.ID, task.name, err)
-					return false
-				}
-			}
-			for _, child := range bo.Children {
-				if !walkSpawn(child) {
-					return false
-				}
-			}
-			return true
-		}
-		if !walkSpawn(root) {
-			rollback()
-			return nil, spawnErr
-		}
+	if err := runSubtreeComponentSpawns(root, bl, w, plan, spawned, layerByID, fallback); err != nil {
+		rollback()
+		return nil, err
 	}
 	return spawned, nil
 }

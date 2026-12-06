@@ -184,3 +184,82 @@ func TestNilRegistryFallbackSkipsNonResourceFiles(t *testing.T) {
 		t.Fatalf("PlanMove(hero.png) Updated = %+v, want 1 FieldComponentResource", plIcon.Updated)
 	}
 }
+
+func TestPlanMoveRewritesComponentFieldsInOverridesAndPrefabs(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("curves/door.curve.yaml", "type: curve\nversion: 1\nkeys:\n  - time: 0\n    value: 0\n  - time: 1\n    value: 1\n")
+	write("scenes/enemy.scene.yaml", "version: 2\nlayers:\n  - name: actors\n    objects:\n      - id: slime\n")
+	write("scenes/base.scene.yaml", "version: 2\nlayers:\n  - name: actors\n    objects:\n      - id: door\n")
+	write("scenes/derived.scene.yaml", `version: 2
+inherits: scenes/base.scene.yaml
+overrides:
+  door:
+    components:
+      door:
+        openCurve: curves/door.curve.yaml
+        spawnScene: scenes/enemy.scene.yaml
+`)
+	write("scenes/level.scene.yaml", `version: 2
+layers:
+  - name: actors
+    objects:
+      - id: gate
+        scene: scenes/base.scene.yaml
+        overrides:
+          door:
+            components:
+              door:
+                openCurve: curves/door.curve.yaml
+                spawnScene: scenes/enemy.scene.yaml
+`)
+	write("prefabs/door.prefab.yaml", `version: 1
+name: Door
+components:
+  door:
+    openCurve: curves/door.curve.yaml
+    spawnScene: scenes/enemy.scene.yaml
+`)
+
+	reg := componentRefsRegistry()
+	plCurve, err := refs.PlanMoveWith(os.DirFS(dir), "curves/door.curve.yaml", "curves/iron.curve.yaml", refs.ScanOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("PlanMoveWith curve: %v", err)
+	}
+	if len(plCurve.Updated) != 3 {
+		t.Fatalf("curve move updated %d refs (%+v), want 3 (derived override, instance override, prefab)", len(plCurve.Updated), plCurve.Updated)
+	}
+	if err := plCurve.Apply(dir); err != nil {
+		t.Fatalf("Apply curve move: %v", err)
+	}
+
+	plScene, err := refs.PlanMoveWith(os.DirFS(dir), "scenes/enemy.scene.yaml", "scenes/boss.scene.yaml", refs.ScanOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("PlanMoveWith scene: %v", err)
+	}
+	if len(plScene.Updated) != 3 {
+		t.Fatalf("scene move updated %d refs (%+v), want 3 (derived override, instance override, prefab)", len(plScene.Updated), plScene.Updated)
+	}
+	if err := plScene.Apply(dir); err != nil {
+		t.Fatalf("Apply scene move: %v", err)
+	}
+
+	for _, rel := range []string{"scenes/derived.scene.yaml", "scenes/level.scene.yaml", "prefabs/door.prefab.yaml"} {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "openCurve: curves/iron.curve.yaml") || !strings.Contains(string(data), "spawnScene: scenes/boss.scene.yaml") {
+			t.Errorf("%s was not rewritten:\n%s", rel, data)
+		}
+	}
+}

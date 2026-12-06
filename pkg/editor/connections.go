@@ -394,7 +394,7 @@ func (e *Editor) validateConnections(candidate []sceneformat.ConnectionDoc) erro
 	if !ok {
 		return nil
 	}
-	resolved, err := sceneformat.Resolve(&check, scenes)
+	resolved, err := sceneformat.ResolveWith(&check, scenes, sceneformat.ResolveOptions{Components: e.components})
 	if err != nil {
 		return err
 	}

@@ -202,7 +202,10 @@ func (e *Editor) resolveSourceScene(scenePath string) (*sceneformat.SceneDoc, er
 	if err != nil {
 		return nil, err
 	}
-	res, err := sceneformat.Resolve(raw, scenes)
+	res, err := sceneformat.ResolveWith(raw, scenes, sceneformat.ResolveOptions{Components: e.components})
+	if _, isComp := errors.AsType[*sceneformat.ComponentError](err); isComp && e.components != nil {
+		res, err = sceneformat.Resolve(raw, scenes)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -278,10 +281,10 @@ func (e *Editor) checkCandidateScene(candidate *sceneformat.SceneDoc) (*scenefor
 		err error
 	)
 	if e.ScenePath == "" {
-		res, err = sceneformat.Resolve(candidate, scenes)
+		res, err = sceneformat.ResolveWith(candidate, scenes, sceneformat.ResolveOptions{Components: e.components})
 	} else {
 		probe := &sceneformat.SceneDoc{Version: max(candidate.Version, sceneformat.CurrentVersion), Inherits: e.ScenePath}
-		res, err = sceneformat.Resolve(probe, editedScene{SceneResolver: scenes, path: e.ScenePath, doc: candidate})
+		res, err = sceneformat.ResolveWith(probe, editedScene{SceneResolver: scenes, path: e.ScenePath, doc: candidate}, sceneformat.ResolveOptions{Components: e.components})
 	}
 	if err != nil {
 		return nil, err
@@ -1579,9 +1582,9 @@ func (e *Editor) ApplyOverridesToSource(objectID string) error {
 	var resolved *sceneformat.SceneDoc
 	if e.ScenePath != "" {
 		probe := &sceneformat.SceneDoc{Version: max(candidate.Version, sceneformat.CurrentVersion), Inherits: e.ScenePath}
-		resolved, err = sceneformat.Resolve(probe, editedScene{SceneResolver: resWithUpdated, path: e.ScenePath, doc: candidate})
+		resolved, err = sceneformat.ResolveWith(probe, editedScene{SceneResolver: resWithUpdated, path: e.ScenePath, doc: candidate}, sceneformat.ResolveOptions{Components: e.components})
 	} else {
-		resolved, err = sceneformat.Resolve(candidate, resWithUpdated)
+		resolved, err = sceneformat.ResolveWith(candidate, resWithUpdated, sceneformat.ResolveOptions{Components: e.components})
 	}
 	if err != nil {
 		return err

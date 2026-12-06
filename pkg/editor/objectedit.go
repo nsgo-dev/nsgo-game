@@ -121,7 +121,7 @@ func (e *Editor) checkConnectionsWith(obj *sceneformat.ObjectDoc, component stri
 		if !resolved {
 			return sceneformat.ValidateConnections(e.Doc, e.components)
 		}
-		doc, err := sceneformat.Resolve(e.Doc, scenes)
+		doc, err := sceneformat.ResolveWith(e.Doc, scenes, sceneformat.ResolveOptions{Components: e.components})
 		if err != nil {
 			return err
 		}

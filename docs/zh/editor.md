@@ -384,7 +384,7 @@ built.Draw(d)
 
 | 字段种类 | YAML 形式 | `Resolve` Go 类型 | 校验与工具行为 |
 | --- | --- | --- | --- |
-| `FieldObject` | 对象 ID 字符串（如 `switch_2`） | `sceneformat.ObjectRef`（`SpawnEntitiesWith` 与 `BuiltScene.Instantiate` 自动填充 `Entity` 与 `Layer`，支持前向引用） | 必须指向解析后场景中的对象；`ResolveWith` 与 `BuiltScene.Instantiate` 自动为实例内部相对 ID 加上实例前缀；`Editor.SetObjectID` 在同一步撤销中重写所有指向该对象的引用 |
+| `FieldObject` | 对象 ID 字符串（如 `switch_2`） | `sceneformat.ObjectRef`（`SpawnEntitiesWith`、`BuiltScene.Instantiate`、`InstancePool.Spawn` 以及 `Streamer` 单元格/数据层激活时自动填充 `Entity` 与 `Layer`，支持前向引用） | 必须指向解析后场景中的对象；`ResolveWith` 与 `BuiltScene.Instantiate` 自动为实例内部相对 ID 加上实例前缀；`Editor.SetObjectID` 在同一步撤销中重写所有指向该对象的引用 |
 | `FieldScene` | 相对项目根的 `.scene.yaml` 路径 | `string` | 必须是以 `.scene.yaml`/`.scene.yml` 结尾的合法相对路径；`game check` 校验文件存在且可解析为场景；`refs.PlanMove`、`game mv`、`game index` 与 `Editor.MoveFile` 会自动重写路径 |
 | `FieldResource` | 相对项目根的资源文件路径 | `string` | 必须是合法相对路径；`game check` 校验文件存在且可按 `Field.ResourceKind`（若声明）解析；`refs.PlanMove`、`game mv`、`game index` 与 `Editor.MoveFile` 会自动重写路径 |
 | `FieldColor` | CSS 颜色字符串，例如 `"#ffcc00"`、`"#ffcc0080"` 或 `"rgba(255, 204, 0, 0.5)"` | `string`（未设置时为空） | 必须能被 `core.ParseColor` 解析，加载时与 `game check` 都会校验；检查器显示颜色选择框；动画 `colors` 轨道可为其打关键帧 |

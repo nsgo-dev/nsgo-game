@@ -162,6 +162,15 @@ layers:
 		{"scenes/room.scene.yaml", 23, "door_bad_color", `invalid color`},
 	}
 
+	roomProblems := 0
+	for _, p := range rep.Problems {
+		if p.File == "scenes/room.scene.yaml" {
+			roomProblems++
+		}
+	}
+	if roomProblems != len(wantProblems) {
+		t.Fatalf("got %d problems in scenes/room.scene.yaml, want %d (no duplicates):\n%v", roomProblems, len(wantProblems), rep.Problems)
+	}
 	for _, want := range wantProblems {
 		found := false
 		for _, p := range rep.Problems {
@@ -216,6 +225,9 @@ overrides:
 		{7, `unknown object "missing_in_derived"`},
 		{8, `is a material, want curve`},
 		{9, `invalid color`},
+	}
+	if len(rep.Problems) != len(wantLines) {
+		t.Fatalf("got %d problems, want %d (no duplicates):\n%v", len(rep.Problems), len(wantLines), rep.Problems)
 	}
 	for _, w := range wantLines {
 		found := false
@@ -305,6 +317,116 @@ layers:
 		}
 		if !found {
 			t.Errorf("missing expected problem at bad.scene.yaml:%d containing %q; got:\n%v", w.line, w.contains, rep.Problems)
+		}
+	}
+}
+
+func TestCheckInstancedSceneWithFieldObjectAndConnectionsClean(t *testing.T) {
+	reg := sceneformat.NewComponentRegistry()
+	reg.MustRegister(sceneformat.ComponentType{
+		Name: "door",
+		Fields: []sceneformat.Field{
+			{Name: "target", Kind: sceneformat.FieldObject},
+		},
+		Handlers: []sceneformat.Handler{{Name: "open"}},
+	})
+	reg.MustRegister(sceneformat.ComponentType{
+		Name:   "switch",
+		Events: []sceneformat.Event{{Name: "pressed"}},
+	})
+
+	fsys := fstest.MapFS{
+		"scenes/kit.scene.yaml": &fstest.MapFile{Data: []byte(`version: 2
+layers:
+  - name: actors
+    objects:
+      - id: door
+        components:
+          door:
+            target: switch_1
+      - id: switch_1
+        components:
+          switch: {}
+`)},
+		"scenes/level.scene.yaml": &fstest.MapFile{Data: []byte(`version: 2
+layers:
+  - name: actors
+    objects:
+      - id: gate
+        scene: scenes/kit.scene.yaml
+connections:
+  - from: gate/switch_1
+    event: pressed
+    to: gate/door
+    handler: open
+`)},
+	}
+
+	rep, err := assetcheck.CheckWith(fsys, assetcheck.Options{Components: reg})
+	if err != nil {
+		t.Fatalf("CheckWith: %v", err)
+	}
+	if !rep.OK() {
+		t.Fatalf("expected clean report for instanced scene with FieldObject and connections, got:\n%v", rep.Problems)
+	}
+}
+
+func TestCheckOverrideWithTypedAndNonTypedErrorsReportsEachOnce(t *testing.T) {
+	reg := sceneformat.NewComponentRegistry()
+	reg.MustRegister(sceneformat.ComponentType{
+		Name: "door",
+		Fields: []sceneformat.Field{
+			{Name: "tint", Kind: sceneformat.FieldColor, Default: "#ffcc00"},
+			{Name: "weight", Kind: sceneformat.FieldInt, Min: sceneformat.Float64(0)},
+		},
+	})
+
+	fsys := fstest.MapFS{
+		"scenes/base.scene.yaml": &fstest.MapFile{Data: []byte(`version: 2
+layers:
+  - name: actors
+    objects:
+      - id: door
+        components:
+          door:
+            tint: "#ffcc00"
+            weight: 10
+`)},
+		"scenes/derived.scene.yaml": &fstest.MapFile{Data: []byte(`version: 2
+inherits: scenes/base.scene.yaml
+overrides:
+  door:
+    components:
+      door:
+        tint: "nope"
+        weight: -5
+`)},
+	}
+
+	rep, err := assetcheck.CheckWith(fsys, assetcheck.Options{Components: reg})
+	if err != nil {
+		t.Fatalf("CheckWith: %v", err)
+	}
+	want := []struct {
+		line     int
+		contains string
+	}{
+		{7, "invalid color"},
+		{8, "below the minimum"},
+	}
+	if len(rep.Problems) != len(want) {
+		t.Fatalf("got %d problems, want %d:\n%v", len(rep.Problems), len(want), rep.Problems)
+	}
+	for _, w := range want {
+		found := false
+		for _, p := range rep.Problems {
+			if p.File == "scenes/derived.scene.yaml" && p.Line == w.line && strings.Contains(p.Message, w.contains) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing problem at line %d containing %q; got:\n%v", w.line, w.contains, rep.Problems)
 		}
 	}
 }

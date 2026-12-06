@@ -2,6 +2,7 @@ package sceneformat_test
 
 import (
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -742,5 +743,164 @@ layers:
 `)
 	if err := s.ValidateYAML(badColorYAML); err == nil {
 		t.Fatal("ValidateYAML(non-string color) = nil, want a type error")
+	}
+}
+
+func TestResolveWithTypedNilComponentMapAndInstancedInheritedScene(t *testing.T) {
+	reg := sceneformat.NewComponentRegistry()
+	reg.MustRegister(sceneformat.ComponentType{
+		Name: "door",
+		Fields: []sceneformat.Field{
+			{Name: "target", Kind: sceneformat.FieldObject, Default: "switch_1"},
+		},
+	})
+	reg.MustRegister(sceneformat.ComponentType{Name: "switch"})
+
+	// Typed nil map inside Components must not panic when prefixing a non-empty FieldObject default.
+	var nilMap map[string]any
+	baseDoc := &sceneformat.SceneDoc{
+		Version: 2,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "door", Components: map[string]any{"door": nilMap}},
+				{ID: "switch_1", Components: map[string]any{"switch": map[string]any{}}},
+			},
+		}},
+	}
+	derivedDoc := &sceneformat.SceneDoc{
+		Version:  2,
+		Inherits: "scenes/base.scene.yaml",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "extra_door", Components: map[string]any{"door": map[string]any{"target": "switch_1"}}},
+			},
+		}},
+	}
+	levelDoc := &sceneformat.SceneDoc{
+		Version: 2,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "wing", Scene: "scenes/derived.scene.yaml"},
+			},
+		}},
+	}
+
+	resolver := docSceneResolver{
+		"scenes/base.scene.yaml":    baseDoc,
+		"scenes/derived.scene.yaml": derivedDoc,
+	}
+	resolved, err := sceneformat.ResolveWith(levelDoc, resolver, sceneformat.ResolveOptions{Components: reg})
+	if err != nil {
+		t.Fatalf("ResolveWith: %v", err)
+	}
+	byID := make(map[string]*sceneformat.ObjectDoc)
+	for li := range resolved.Layers {
+		sceneformat.WalkObjects(resolved.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
+			byID[o.ID] = o
+			return true
+		})
+	}
+	for _, id := range []string{"wing/door", "wing/extra_door"} {
+		o := byID[id]
+		if o == nil {
+			t.Fatalf("missing resolved object %q", id)
+		}
+		m, _ := o.Components["door"].(map[string]any)
+		if got := m["target"]; got != "wing/switch_1" {
+			t.Errorf("%s door.target = %#v, want wing/switch_1", id, got)
+		}
+	}
+}
+
+type docSceneResolver map[string]*sceneformat.SceneDoc
+
+func (r docSceneResolver) Scene(path string) (*sceneformat.SceneDoc, error) {
+	if doc, ok := r[path]; ok {
+		return doc, nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func TestStreamerResolvesForwardFieldObjectAcrossCellBatch(t *testing.T) {
+	type doorLink struct {
+		TargetID string
+		Target   entities.Entity
+		Layer    string
+	}
+	reg := sceneformat.NewComponentRegistry()
+	reg.MustRegister(sceneformat.ComponentType{
+		Name: "door",
+		Fields: []sceneformat.Field{
+			{Name: "target", Kind: sceneformat.FieldObject},
+		},
+		Spawn: func(w *entities.World, e entities.Entity, fields map[string]any) error {
+			ref := fields["target"].(sceneformat.ObjectRef)
+			entities.Set(w, e, doorLink{TargetID: ref.ID, Target: ref.Entity, Layer: ref.Layer})
+			return nil
+		},
+	})
+	reg.MustRegister(sceneformat.ComponentType{Name: "switch"})
+
+	// door_1 is declared BEFORE sibling switch_2 in the same streamed cell to verify two-pass batch spawning.
+	doc := &sceneformat.SceneDoc{
+		Version:   4,
+		Partition: &sceneformat.Partition{CellSize: 100, LoadRadius: 1, UnloadRadius: 2},
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID: "door_1", X: 20, Y: 20,
+					Components: map[string]any{"door": map[string]any{"target": "switch_2"}},
+				},
+				{
+					ID: "switch_2", X: 30, Y: 20,
+					Components: map[string]any{"switch": map[string]any{}},
+				},
+			},
+		}},
+	}
+	part, err := sceneformat.PartitionScene(doc, sceneformat.PartitionOptions{})
+	if err != nil {
+		t.Fatalf("PartitionScene: %v", err)
+	}
+	dir := t.TempDir()
+	if _, err := sceneformat.WritePartition(part, dir); err != nil {
+		t.Fatalf("WritePartition: %v", err)
+	}
+	w := entities.NewWorld()
+	st, err := sceneformat.NewStreamer(sceneformat.StreamerConfig{
+		FS:         os.DirFS(dir),
+		World:      w,
+		Components: reg,
+	})
+	if err != nil {
+		t.Fatalf("NewStreamer: %v", err)
+	}
+	defer st.Close()
+
+	st.Update([]sceneformat.StreamingSource{{X: 25, Y: 20, Wait: true}})
+
+	var doorEnt, switchEnt entities.Entity
+	entities.Component[sceneformat.ObjectRef](w).Each(func(e entities.Entity, ref *sceneformat.ObjectRef) bool {
+		switch ref.ID {
+		case "door_1":
+			doorEnt = e
+		case "switch_2":
+			switchEnt = e
+		}
+		return true
+	})
+	if doorEnt == entities.Zero || switchEnt == entities.Zero {
+		t.Fatalf("expected both door_1 and switch_2 entities spawned; got door=%v switch=%v", doorEnt, switchEnt)
+	}
+	dl, ok := entities.Get[doorLink](w, doorEnt)
+	if !ok {
+		t.Fatal("door_1 missing doorLink component")
+	}
+	if dl.TargetID != "switch_2" || dl.Target != switchEnt || dl.Layer != "world" {
+		t.Fatalf("streamed door_1 link = %+v, want {TargetID:switch_2 Target:%v Layer:world}", dl, switchEnt)
 	}
 }

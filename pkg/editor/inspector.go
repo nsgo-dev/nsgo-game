@@ -575,6 +575,12 @@ func inspectorSchemaKey(ed *Editor) string {
 				b.WriteString("registered:")
 				for _, f := range t.Fields {
 					b.WriteString(f.Name)
+					b.WriteByte(':')
+					b.WriteString(f.Kind.String())
+					if f.ResourceKind != "" {
+						b.WriteByte('/')
+						b.WriteString(f.ResourceKind)
+					}
 					if f.Editor != "" {
 						b.WriteByte('@')
 						b.WriteString(ed.fieldDrawerSchemaTag(f.Editor, f.Kind))

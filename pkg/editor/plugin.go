@@ -1495,7 +1495,7 @@ func (e *Editor) PluginTool() (plugin, id string, ok bool) {
 
 // ComponentField returns the value of field in the component on objectID: the value the scene sets, or else the field's registered default when a component registry is set (SetComponentRegistry). It returns false when the object does not exist, when the object has no such component, or when the field is neither set nor registered.
 func (e *Editor) ComponentField(objectID, component, field string) (any, bool) {
-	obj, _, _ := e.FindObject(objectID)
+	obj, _ := e.FindResolvedObject(objectID)
 	if obj == nil {
 		return nil, false
 	}

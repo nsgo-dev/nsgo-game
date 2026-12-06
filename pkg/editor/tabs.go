@@ -872,7 +872,7 @@ func (e *Editor) rebuildDependentTabs(savedTabID uint64) {
 		if t.id == savedTabID || t.doc == nil || !t.doc.RefersToScenes() {
 			continue
 		}
-		built, err := sceneformat.Build(t.doc, e.resolverForScene(t.scenePath))
+		built, err := e.buildSceneForEdit(t.doc, e.resolverForScene(t.scenePath))
 		if err != nil {
 			t.buildErr = err
 		} else {
@@ -900,7 +900,7 @@ func (e *Editor) rebuildAllInactiveTabs() {
 		if i == e.activeTab || t.doc == nil {
 			continue
 		}
-		built, err := sceneformat.Build(t.doc, e.resolverForScene(t.scenePath))
+		built, err := e.buildSceneForEdit(t.doc, e.resolverForScene(t.scenePath))
 		if err != nil {
 			t.buildErr = err
 		} else {

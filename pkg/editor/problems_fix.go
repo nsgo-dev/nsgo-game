@@ -967,7 +967,7 @@ func (e *Editor) validateSimulatedScene(doc *sceneformat.SceneDoc) error {
 	if !ok {
 		return nil
 	}
-	resolved, err := sceneformat.Resolve(doc, scenes)
+	resolved, err := sceneformat.ResolveWith(doc, scenes, sceneformat.ResolveOptions{Components: e.components})
 	if err != nil {
 		return err
 	}

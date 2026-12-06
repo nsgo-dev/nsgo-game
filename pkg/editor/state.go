@@ -1421,7 +1421,7 @@ func (e *Editor) Rebuild() {
 	}
 	e.syncProjectAssets()
 	resolver := e.liveResolver()
-	built, err := sceneformat.Build(e.Doc, resolver)
+	built, err := e.buildSceneForEdit(e.Doc, resolver)
 	if err != nil {
 		e.BuildErr = err
 		// When a scene fails to build solely because of a broken connection (for example an
@@ -1430,7 +1430,7 @@ func (e *Editor) Rebuild() {
 		if len(e.Doc.Connections) > 0 {
 			noConns := e.Doc.Clone()
 			noConns.Connections = nil
-			if fallback, ferr := sceneformat.Build(noConns, resolver); ferr == nil {
+			if fallback, ferr := e.buildSceneForEdit(noConns, resolver); ferr == nil {
 				fallback.DrawAllTiles = true
 				e.Built = fallback
 				e.syncSceneEmitterLoop()
@@ -2314,8 +2314,7 @@ func (e *Editor) PlaceObject(layerName string, obj sceneformat.ObjectDoc) (strin
 		return "", err
 	}
 	if e.components != nil {
-		check := sceneformat.SceneDoc{Layers: []sceneformat.LayerDoc{{Objects: []sceneformat.ObjectDoc{placed}}}}
-		if err := sceneformat.ValidateComponents(&check, e.components); err != nil {
+		if err := e.validatePlacedObjectComponents(&placed); err != nil {
 			return "", err
 		}
 	}
@@ -2371,6 +2370,102 @@ func (e *Editor) PlaceScene(layerName, scenePath string, x, y float32) (string, 
 }
 
 var errNoSceneResolver = errors.New("editor: the resolver cannot load scene files (it does not implement sceneformat.SceneResolver)")
+
+// buildSceneForEdit builds doc for the editor viewport, resolving instanced FieldObject IDs with e.components when possible and falling back to a plain Build when a component error would otherwise hide the viewport.
+func (e *Editor) buildSceneForEdit(doc *sceneformat.SceneDoc, resolver sceneformat.AssetResolver) (*sceneformat.BuiltScene, error) {
+	if doc != nil && doc.RefersToScenes() && e.components != nil {
+		if scenes, ok := resolver.(sceneformat.SceneResolver); ok {
+			if resolved, rerr := sceneformat.ResolveWith(doc, scenes, sceneformat.ResolveOptions{Components: e.components}); rerr == nil {
+				return sceneformat.Build(resolved, resolver)
+			}
+		}
+	}
+	return sceneformat.Build(doc, resolver)
+}
+
+func (e *Editor) validatePlacedObjectComponents(placed *sceneformat.ObjectDoc) error {
+	if e.components == nil || placed == nil {
+		return nil
+	}
+	var validIDs map[string]struct{}
+	if !e.Doc.RefersToScenes() && !instancesScene(placed) {
+		validIDs = make(map[string]struct{})
+		for li := range e.Doc.Layers {
+			sceneformat.WalkObjects(e.Doc.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
+				validIDs[o.ID] = struct{}{}
+				return true
+			})
+		}
+		sceneformat.WalkObjects([]sceneformat.ObjectDoc{*placed}, func(o, _ *sceneformat.ObjectDoc) bool {
+			validIDs[o.ID] = struct{}{}
+			return true
+		})
+	} else if e.Built != nil && e.Built.Doc != nil && !instancesScene(placed) {
+		validIDs = make(map[string]struct{})
+		for li := range e.Built.Doc.Layers {
+			sceneformat.WalkObjects(e.Built.Doc.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
+				validIDs[o.ID] = struct{}{}
+				return true
+			})
+		}
+		sceneformat.WalkObjects([]sceneformat.ObjectDoc{*placed}, func(o, _ *sceneformat.ObjectDoc) bool {
+			validIDs[o.ID] = struct{}{}
+			return true
+		})
+	}
+	var firstErr error
+	sceneformat.WalkObjects([]sceneformat.ObjectDoc{*placed}, func(o, _ *sceneformat.ObjectDoc) bool {
+		for _, name := range sortedMapKeys(o.Components) {
+			raw := o.Components[name]
+			if err := e.components.CheckComponent(name, raw); err != nil {
+				var ce *sceneformat.ComponentError
+				if errors.As(err, &ce) {
+					ce.Object = o.ID
+				}
+				firstErr = err
+				return false
+			}
+			if validIDs == nil {
+				continue
+			}
+			ct, ok := e.components.Lookup(name)
+			if !ok {
+				continue
+			}
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, f := range ct.Fields {
+				if f.Kind != sceneformat.FieldObject {
+					continue
+				}
+				var target string
+				if v, present := m[f.Name]; present {
+					norm, err := e.components.CheckField(name, f.Name, v)
+					if err == nil {
+						target, _ = norm.(string)
+					}
+				} else {
+					target, _ = f.Default.(string)
+				}
+				if target != "" {
+					if _, exists := validIDs[target]; !exists {
+						firstErr = &sceneformat.ComponentError{
+							Object:    o.ID,
+							Component: name,
+							Field:     f.Name,
+							Msg:       fmt.Sprintf("unknown object %q in scene", target),
+						}
+						return false
+					}
+				}
+			}
+		}
+		return true
+	})
+	return firstErr
+}
 
 // checkPlacedInstances resolves the scene as it would be with placed added to layer li and returns why it would not resolve: a scene file that fails to load or validate, a cycle, an override that names no object or holds a bad value, or IDs that collide once the instances are expanded. When ScenePath names the open scene, the edited scene is resolved under that path and served for it to every scene file that refers to it, so an instance that leads back to the open scene, directly or through other files, is refused as a cycle before the file on disk instances itself.
 func (e *Editor) checkPlacedInstances(li int, placed sceneformat.ObjectDoc) error {
