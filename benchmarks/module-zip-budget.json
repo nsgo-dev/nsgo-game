@@ -1,5 +1,5 @@
 {
-  "max_zip_bytes": 37500000,
-  "max_files": 8750,
-  "note": "Root module zip budget for github.com/nsgo-dev/game, built with golang.org/x/mod/zip from the repository root. Baseline measured at 35,886,706 bytes in 8,324 files on 2026-12-04 after the match3 template, plugin settings and build hooks, library index version 2 and the mini game phone preview merged onto main; the file limit keeps about 5% headroom and the byte limit keeps about 4.5%."
+  "max_zip_bytes": 39200000,
+  "max_files": 8850,
+  "note": "Root module zip budget for github.com/nsgo-dev/game, built with golang.org/x/mod/zip from the repository root. Baseline measured at 37,510,237 bytes in 8,436 files on 2026-12-06 with seeded camera shake clips on top of main 51f63dea9; the file limit keeps about 5% headroom and the byte limit keeps about 4.5%."
 }
