@@ -6002,3 +6002,7 @@ groups:
     exclude: [ui/debug/**]
     labels: [common, menu]
 ```
+
+### Environment screen effects
+
+`environment.screenEffects` is an ordered list of post-tone-map effects. The `vignette` effect accepts numeric `strength`, `radius`, `softness` and a CSS `color` uniform.

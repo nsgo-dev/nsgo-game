@@ -473,7 +473,6 @@ When `environment.sky.kind` is `procedural`, `Build` bakes a linear HDR cubemap 
 
 ### Screen-space reflections
 
-<<<<<<< HEAD
 `scenemodel` draws a scene's `environment.ssr` settings (`enabled`, `maxSteps`, `fadeIn`, `fadeOut`, `depthTolerance`, `roughnessCutoff`) through `Renderer.RecordPost(target, color, depth, dst)`. When `Renderer.HasSSR()` is true (`Built.Environment.HasSSR` is enabled, including after `Environment.ForQuality`, and shading is `ShadingLit`), `RecordPost` runs two passes:
 
 1. A depth-tested view-space normal and roughness pass (`DepthLoadOp: gpu.LoadLoad`, `DepthStoreOp: gpu.StoreStore`, `DepthCompare: gpu.CompareLessEqual`, `DepthWrite: false`) over the opaque draw items into an internal `FormatRGBA8Unorm` target (RGB = `n * 0.5 + 0.5`, A = `roughness` multiplied by `roughnessMap` or `ormMap` G when present). Transparent items are excluded, and uncovered pixels clear to roughness 1.0 so they never reflect.
@@ -530,3 +529,7 @@ if err := phys.SeekTo(frameTime); err != nil {
 ### Camera lens fields
 
 Perspective scene cameras may set `focalLength` in millimetres instead of `fov`. Optional `sensorWidth` and `sensorHeight` default to 36 and 24, and `sensorFit` accepts `auto`, `horizontal` or `vertical` (default `auto`). `auto` applies `sensorWidth` to the larger viewport dimension (horizontal fit when `aspect >= 1`, vertical fit using `sensorWidth` when `aspect < 1`), matching Blender's sensor-fit rule. Sensor fields require `focalLength`, `fov` cannot be combined with `focalLength`, and none of them are valid on orthographic cameras. `Camera.SceneCamera(aspect)` and `Built.ActiveCamera(aspect)` resolve the lens to the vertical field of view for the supplied aspect ratio.
+
+### Scene screen effects
+
+A version 4 scene may list `environment.screenEffects`. The first supported effect is `vignette`, which runs after tone mapping and sRGB encoding when `RenderImage` and `ImageRenderer` copy the frame (except for auxiliary depth, normal and object-ID passes), on both the LDR path and the HDR path a scene with `environment.adjustments` or `RenderImageOptions.HDR` takes. Its `uniforms` use `strength`, `radius`, `softness` and CSS `color`. A game that drives `Renderer` itself calls `Renderer.ApplyScreenEffects` (or `Built.ApplyScreenEffects`) on the frame it reads back. That frame must be display-referred: the sRGB target the renderer drew into, or the target `PostTarget.Resolve` wrote; the linear color of a `LinearOutput` renderer is not. It composes with `environment.lens` (`Environment.LensChain`) when a scene sets both.

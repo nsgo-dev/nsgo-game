@@ -1543,6 +1543,13 @@
               "$ref": "#/definitions/LensDoc"
             }
           ]
+        },
+        "screenEffects": {
+          "description": "ScreenEffects applies ordered post-tone-map effects to rendered frames.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ScreenEffectDoc"
+          }
         }
       },
       "additionalProperties": false
@@ -5577,6 +5584,28 @@
     "SceneRef": {
       "description": "Project-relative path to a .scene.yaml file, used by FieldScene component fields.",
       "type": "string"
+    },
+    "ScreenEffectDoc": {
+      "description": "ScreenEffectDoc configures one post-tone-map CPU screen effect in EnvironmentDoc.ScreenEffects.",
+      "type": "object",
+      "properties": {
+        "effect": {
+          "description": "Effect names the built-in screen effect, currently \"vignette\".",
+          "type": "string",
+          "enum": [
+            "vignette"
+          ]
+        },
+        "uniforms": {
+          "description": "Uniforms contains the effect's lower-camel-case uniform values.",
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "effect"
+      ],
+      "additionalProperties": false
     },
     "ShadowSettings": {
       "description": "ShadowSettings configures per-light shadow quality and bias (LightDoc.Shadow). scenemodel.Renderer reads Bias, NormalBias, Opacity and MaxDistance; it does not read Softness and Cascades yet. A zero value leaves the field to the renderer.",

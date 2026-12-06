@@ -280,7 +280,47 @@ func (ir *ImageRenderer) render(cam *scene3d.Camera, dof render3d.DepthOfFieldCo
 	src := ir.sr.Image()
 	out := image.NewRGBA(src.Bounds())
 	copy(out.Pix, src.Pix)
-	return out, nil
+	if ir.opts.Shading.auxiliary() {
+		return out, nil
+	}
+	return ir.applyScreenEffects(out)
+}
+
+func (ir *ImageRenderer) applyScreenEffects(out *image.RGBA) (*image.RGBA, error) {
+	if ir.built == nil || ir.built.Environment.ScreenEffects == nil || ir.built.Environment.ScreenEffects.Len() == 0 {
+		return out, nil
+	}
+	full := image.Rect(0, 0, ir.opts.Width, ir.opts.Height)
+	if ir.opts.Region == full {
+		return ir.built.ApplyScreenEffects(out)
+	}
+	// Place the rendered region inside a full-frame canvas so screen-space effects stay centered on the full frame and match the same rectangle of a full render.
+	canvas := image.NewRGBA(full)
+	r := ir.opts.Region
+	for y := range r.Dy() {
+		srcRow := out.Pix[y*out.Stride : y*out.Stride+r.Dx()*4]
+		dstOff := canvas.PixOffset(r.Min.X, r.Min.Y+y)
+		copy(canvas.Pix[dstOff:dstOff+r.Dx()*4], srcRow)
+	}
+	applied, err := ir.built.ApplyScreenEffects(canvas)
+	if err != nil {
+		return nil, err
+	}
+	cropped := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	for y := range r.Dy() {
+		srcOff := applied.PixOffset(r.Min.X, r.Min.Y+y)
+		dstRow := cropped.Pix[y*cropped.Stride : y*cropped.Stride+r.Dx()*4]
+		copy(dstRow, applied.Pix[srcOff:srcOff+r.Dx()*4])
+	}
+	return cropped, nil
+}
+
+// ApplyScreenEffects runs the scene's CPU screen-effect chain on a display-referred frame after tone mapping. A nil scene, nil or empty frame, or a scene without screen effects returns frame unchanged.
+func (b *Built) ApplyScreenEffects(frame *image.RGBA) (*image.RGBA, error) {
+	if b == nil || b.Environment.ScreenEffects == nil || b.Environment.ScreenEffects.Len() == 0 || frame == nil || frame.Rect.Empty() {
+		return frame, nil
+	}
+	return b.Environment.ScreenEffects.Reference(frame, frame.Rect.Dx(), frame.Rect.Dy(), b.Environment.ScreenEffectUniforms)
 }
 
 // recordDirect records a frame drawn straight into the RGBA8 software swapchain, with SSR and/or depth of field when the scene asks for them.

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"maps"
 	"math"
 	pathpkg "path"
 	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/postfx"
 	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -191,6 +193,10 @@ type Environment struct {
 	Lens Lens
 	// HasLens reports whether any lens pass in Lens is enabled.
 	HasLens bool
+	// ScreenEffects is the compiled post-tone-map CPU screen-effect chain built from Doc.ScreenEffects, or nil when none are declared.
+	ScreenEffects *postfx.Chain
+	// ScreenEffectUniforms holds the per-effect uniforms matching ScreenEffects.
+	ScreenEffectUniforms []core.Uniforms
 }
 
 // RequiresToneMapPass reports whether this environment carries color adjustments or a LUT, which only a PostTarget applies: the in-shader tone map of a Renderer drawing straight to the screen leaves them out. RenderImage uses it to choose its HDR path, and a render loop can use it the same way to decide whether to draw through a PostTarget.
@@ -956,6 +962,14 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 		}
 	}
 
+	if len(doc.ScreenEffects) > 0 {
+		chain, uniforms, err := buildScreenEffects(doc.ScreenEffects)
+		if err != nil {
+			return Environment{}, err
+		}
+		env.ScreenEffects = chain
+		env.ScreenEffectUniforms = uniforms
+	}
 	return env, nil
 }
 
@@ -1027,6 +1041,106 @@ func bakeProceduralSky(env *Environment, lights []*Light, parent *scene3d.Node) 
 		}
 	}
 	return nil
+}
+
+type screenEffectSpec struct {
+	build    func() postfx.Effect
+	uniforms map[string]string
+	colors   map[string]bool
+}
+
+var screenEffectSpecs = map[string]screenEffectSpec{
+	"vignette": {
+		build: postfx.VignetteEffect,
+		uniforms: map[string]string{
+			"strength": "Strength",
+			"radius":   "Radius",
+			"softness": "Softness",
+			"color":    "Color",
+		},
+		colors: map[string]bool{
+			"color": true,
+		},
+	},
+}
+
+func finiteScreenEffectFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, !math.IsNaN(n) && !math.IsInf(n, 0)
+	case float32:
+		f := float64(n)
+		return f, !math.IsNaN(f) && !math.IsInf(f, 0)
+	case int:
+		return float64(n), true
+	case int8:
+		return float64(n), true
+	case int16:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case uint:
+		return float64(n), true
+	case uint8:
+		return float64(n), true
+	case uint16:
+		return float64(n), true
+	case uint32:
+		return float64(n), true
+	case uint64:
+		return float64(n), true
+	default:
+		return 0, false
+	}
+}
+
+func buildScreenEffects(docs []sceneformat.ScreenEffectDoc) (*postfx.Chain, []core.Uniforms, error) {
+	effects := make([]postfx.Effect, 0, len(docs))
+	allUniforms := make([]core.Uniforms, 0, len(docs))
+	for i, effect := range docs {
+		spec, ok := screenEffectSpecs[effect.Effect]
+		if !ok {
+			return nil, nil, fmt.Errorf("scenemodel: environment screenEffects[%d]: unknown screen effect %q", i, effect.Effect)
+		}
+		fx := spec.build()
+		if fx.Reference == nil {
+			return nil, nil, fmt.Errorf("scenemodel: environment screenEffects[%d]: screen effect %q has no CPU reference", i, effect.Effect)
+		}
+		uniforms := core.Uniforms{}
+		for _, name := range slices.Sorted(maps.Keys(effect.Uniforms)) {
+			key, ok := spec.uniforms[name]
+			if !ok {
+				return nil, nil, fmt.Errorf("scenemodel: environment screenEffects[%d]: unknown %s uniform %q", i, effect.Effect, name)
+			}
+			value := effect.Uniforms[name]
+			if spec.colors[name] {
+				s, ok := value.(string)
+				if !ok {
+					return nil, nil, fmt.Errorf("scenemodel: environment screenEffects[%d]: %s uniform %s must be a CSS color string", i, effect.Effect, name)
+				}
+				c, err := core.ParseColor(s)
+				if err != nil {
+					return nil, nil, fmt.Errorf("scenemodel: environment screenEffects[%d]: %s uniform %s %q: %w", i, effect.Effect, name, s, err)
+				}
+				uniforms[key] = c
+			} else {
+				f, ok := finiteScreenEffectFloat(value)
+				if !ok {
+					return nil, nil, fmt.Errorf("scenemodel: environment screenEffects[%d]: %s uniform %s must be a finite number", i, effect.Effect, name)
+				}
+				uniforms[key] = f
+			}
+		}
+		effects = append(effects, fx)
+		allUniforms = append(allUniforms, uniforms)
+	}
+	chain, err := postfx.Compile(effects...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("scenemodel: compile screen effects: %w", err)
+	}
+	return chain, allUniforms, nil
 }
 
 func hdrSkyFaceSize(img *render3d.HDRImage, requested uint32) int {

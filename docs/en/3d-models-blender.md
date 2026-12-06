@@ -112,6 +112,10 @@ for action in bpy.data.actions:
     action["events"] = events
 ```
 
+### Compositor vignette
+
+A Blender compositor vignette built from an Ellipse Mask, Blur and Mix maps to the scene `environment.screenEffects` `vignette` effect. It runs after tone mapping and sRGB encoding in `RenderImage`.
+
 ## Converting FBX and OBJ from other tools
 
 Assets from Maya, 3ds Max, ZBrush, Mixamo, or third-party marketplaces frequently arrive as `.fbx` or `.obj`, often in **centimeters** (`100×` too large) or **Z-up** orientation. Convert them to `.glb` for shipping when practical. Scene files can parse OBJ and STL directly, while FBX still requires conversion.

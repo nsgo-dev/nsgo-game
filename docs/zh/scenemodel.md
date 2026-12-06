@@ -473,7 +473,6 @@ glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{
 
 ### 屏幕空间反射
 
-<<<<<<< HEAD
 `scenemodel` 通过 `Renderer.RecordPost(target, color, depth, dst)` 绘制场景的 `environment.ssr` 设置（`enabled`、`maxSteps`、`fadeIn`、`fadeOut`、`depthTolerance`、`roughnessCutoff`）。当 `Renderer.HasSSR()` 为 true（`Built.Environment.HasSSR` 在经过 `Environment.ForQuality` 后仍为开启，且着色模式为 `ShadingLit`）时，`RecordPost` 会执行两个通道：
 
 1. 对不透明绘制项执行一次深度测试的视图空间法线+粗糙度通道（`DepthLoadOp: gpu.LoadLoad`、`DepthStoreOp: gpu.StoreStore`、`DepthCompare: gpu.CompareLessEqual`、`DepthWrite: false`），写入内部的 `FormatRGBA8Unorm` 目标（RGB = `n * 0.5 + 0.5`，A = 材质 `roughness` 乘以 `roughnessMap` 或 `ormMap` 的 G 通道）。透明项不参与该通道，未覆盖的像素会清屏为粗糙度 1.0，因此不会产生反射。
@@ -530,3 +529,7 @@ if err := phys.SeekTo(frameTime); err != nil {
 ### 相机镜头字段
 
 透视场景相机可以使用毫米单位的 `focalLength` 代替 `fov`。可选的 `sensorWidth` 和 `sensorHeight` 默认值分别为 36 和 24，`sensorFit` 支持 `auto`、`horizontal` 和 `vertical`（默认为 `auto`）。`auto` 会将 `sensorWidth` 应用到视口较大的尺寸（`aspect >= 1` 时按水平适配，`aspect < 1` 时将 `sensorWidth` 作为垂直传感器尺寸），与 Blender 的传感器适配规则一致。传感器字段必须与 `focalLength` 一起使用，`fov` 不能与 `focalLength` 同时设置，正交相机不允许设置这些字段。`Camera.SceneCamera(aspect)` 与 `Built.ActiveCamera(aspect)` 会根据传入的宽高比解析垂直视场角。
+
+### 场景屏幕效果
+
+版本 4 场景可以在 `environment.screenEffects` 中列出屏幕效果。目前支持 `vignette`，它在 `RenderImage` 和 `ImageRenderer` 复制经过色调映射和 sRGB 编码的帧后运行（深度、法线与对象 ID 等辅助通道除外），LDR 路径和设置了 `environment.adjustments` 或 `RenderImageOptions.HDR` 时走的 HDR 路径都是如此。`uniforms` 使用 `strength`、`radius`、`softness` 和 CSS `color`。自己驱动 `Renderer` 的游戏对读回的帧调用 `Renderer.ApplyScreenEffects`（或 `Built.ApplyScreenEffects`）。这一帧必须是显示参考的：渲染器绘制的 sRGB 目标，或 `PostTarget.Resolve` 写入的目标；`LinearOutput` 渲染器输出的线性颜色不行。场景同时配置 `environment.lens`（`Environment.LensChain`）时，两者可正常组合使用。

@@ -659,6 +659,7 @@ func (m *sceneMerger) mergeEnvironment(st *sideTracker, base, ours, theirs *Envi
 		SSAO:             mergePtr(m, st, ctx, "environment.ssao", b.SSAO, ours.SSAO, theirs.SSAO),
 		Antialiasing:     mergeScalar(m, st, ctx, "environment.antialiasing", b.Antialiasing, ours.Antialiasing, theirs.Antialiasing),
 		Lens:             m.mergeLens(st, b.Lens, ours.Lens, theirs.Lens),
+		ScreenEffects:    mergeScreenEffects(m, st, ctx, b.ScreenEffects, ours.ScreenEffects, theirs.ScreenEffects),
 	}
 }
 
@@ -3274,7 +3275,8 @@ func environmentEqual(a, b *EnvironmentDoc) bool {
 		ptrEqual(a.Glow, b.Glow) &&
 		ptrEqual(a.SSAO, b.SSAO) &&
 		a.Antialiasing == b.Antialiasing &&
-		lensEqual(a.Lens, b.Lens)
+		lensEqual(a.Lens, b.Lens) &&
+		screenEffectsEqual(a.ScreenEffects, b.ScreenEffects)
 }
 
 func lensEqual(a, b *LensDoc) bool {
@@ -3313,6 +3315,37 @@ func filmGrainEqual(a, b *FilmGrainDoc) bool {
 	return a.Strength == b.Strength &&
 		ptrEqual(a.Size, b.Size) &&
 		a.Seed == b.Seed
+}
+
+func screenEffectsEqual(a, b []ScreenEffectDoc) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Effect != b[i].Effect || !anyMapEqual(a[i].Uniforms, b[i].Uniforms) {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeScreenEffects(m *sceneMerger, st *sideTracker, ctx conflictCtx, base, ours, theirs []ScreenEffectDoc) []ScreenEffectDoc {
+	if screenEffectsEqual(ours, theirs) {
+		if !screenEffectsEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return cloneScreenEffects(ours)
+	}
+	if screenEffectsEqual(ours, base) {
+		st.mark(false, true)
+		return cloneScreenEffects(theirs)
+	}
+	if screenEffectsEqual(theirs, base) {
+		st.mark(true, false)
+		return cloneScreenEffects(ours)
+	}
+	m.addConflict(MergeConflict{Kind: ConflictField, Scope: ctx.scope, Field: "environment.screenEffects", Base: toYAMLValue(base), Ours: toYAMLValue(ours), Theirs: toYAMLValue(theirs)})
+	return cloneScreenEffects(ours)
 }
 
 func colorAdjustEqual(a, b *ColorAdjustDoc) bool {

@@ -53,7 +53,7 @@
 | `Resource`、`.tres`、`ResourceLoader`（`duplicate(true)`、`resource_local_to_scene`、`load_threaded_request`） | 放进 `resource.Library` 的 YAML 资源文件（用 `Release`/`Retain` 卸载未用文件）、按对象深拷贝的 `resource.Clone`、场景对象的 `localMaterial: true`，以及后台加载进库的 `assets.Group.AddResource` 与 `assets.GroupResource`；图像和声音放在 `resources/` 下 | [resource](resources.md)、[assets](assets.md) |
 | `ProceduralSkyMaterial`、`PhysicalSkyMaterial`、天空旋转 | `render3d.ProceduralSky` / `ProceduralSkyHDRCubemap`、`render3d.PhysicalSky` / `PhysicalSkyHDRCubemap` 与 `sceneformat.SkyDoc`；`scenemodel` 会对 gradient、HDR、procedural 与 physical 天空应用 `rotation`，并在构建时按场景的方向光烘焙 `procedural`（`top`/`horizon`/`ground`、`horizonCurve`、太阳圆盘及可选 IBL）与 `physical`（Rayleigh/Mie 散射、默认 IBL）天空 | [3D 渲染](render3d.md#程序化与物理天空)、[scenemodel](scenemodel.md#程序化天空) |
 | 环境色彩调整、LUT、自动曝光与 SSR | `render3d.ColorAdjust`（通过 `ParseCubeLUT` / `UploadCubeLUT` 支持 2D 条带与 `.cube` LUT）、`render3d.AutoExposurePass`、`PostStack3D` 中的 `render3d.SSRPass`、`EnvironmentDoc.adjustments`/`autoExposure`/`ssr` 及 `Environment.ForQuality`（`quality.Low` 自动关闭 SSR 与自动曝光） | [3D 渲染](render3d.md#色彩分级lut自动曝光与-ssr) |
-| `Environment`、`CameraAttributesPractical`、`Compositor` | 场景文件中的环境 glow/SSAO/AA 与相机 `dof` 设置 | [3D 渲染](render3d.md) |
+| `Environment`、`CameraAttributesPractical`、`Compositor` | 场景文件中的环境 glow/SSAO/AA、相机 `dof`，以及通过 `environment.screenEffects` 使用 `CompositorEffect` vignette | [3D 渲染](render3d.md) |
 | 信号、`connect`、`emit` | `flow.Bus` 的 `Subscribe` 与 `Publish`；界面状态用 `core.Signal` | [flow](flow.md) |
 | 光源阴影、级联、柔化、淡出与投影纹理 | `sceneformat.LightDoc.shadow`、`fade` 与 `projector` 字段 | [3D 渲染](render3d.md) |
 | `ShaderMaterial`、`ShaderInclude`、全局 uniform | `resource.Material.shader`、类型化 `params` 与后续全局着色器参数绑定 | [资源](resources.md)、[3D 渲染](render3d.md) |

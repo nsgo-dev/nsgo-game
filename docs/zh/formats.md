@@ -6003,3 +6003,7 @@ groups:
     exclude: [ui/debug/**]
     labels: [common, menu]
 ```
+
+### 环境屏幕效果
+
+`environment.screenEffects` 是按顺序执行的色调映射后效果列表。`vignette` 效果接受数值 `strength`、`radius`、`softness` 和 CSS `color` uniform。

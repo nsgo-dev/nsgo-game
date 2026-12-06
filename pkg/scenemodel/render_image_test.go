@@ -3,13 +3,17 @@ package scenemodel_test
 import (
 	"bytes"
 	"image"
+	"math"
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // renderImageDoc is a lit scene with a solid `sky: color` background, a shadow-casting sun, a box over a floor and two cameras.
@@ -60,6 +64,47 @@ func TestRenderImageMatchesSceneRenderPath(t *testing.T) {
 	}
 	if c := got.RGBAAt(0, 0); c.R == 0 && c.G == 0 && c.B == 0 {
 		t.Fatalf("top-left pixel = %v, want the scene's sky color, not black", c)
+	}
+}
+
+func TestRenderImageAppliesVignetteScreenEffect(t *testing.T) {
+	const w, h = 96, 64
+	plainDoc := renderImageDoc(false)
+	vignetteDoc := renderImageDoc(false)
+	vignetteDoc.Environment.ScreenEffects = []sceneformat.ScreenEffectDoc{{
+		Effect:   "vignette",
+		Uniforms: map[string]any{"strength": 1.0, "radius": 0.2, "softness": 0.4},
+	}}
+	plain, err := scenemodel.RenderImage(plainDoc, nil, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("RenderImage plain: %v", err)
+	}
+	effected, err := scenemodel.RenderImage(vignetteDoc, nil, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("RenderImage vignette: %v", err)
+	}
+	if got, want := effected.RGBAAt(w/2, h/2), plain.RGBAAt(w/2, h/2); got != want {
+		t.Fatalf("vignette center pixel = %v, want unchanged %v", got, want)
+	}
+	corner, plainCorner := effected.RGBAAt(0, 0), plain.RGBAAt(0, 0)
+	if corner == plainCorner || corner.R >= plainCorner.R || corner.G >= plainCorner.G || corner.B >= plainCorner.B {
+		t.Fatalf("vignette corner = %v, want darker than %v", corner, plainCorner)
+	}
+	built, err := scenemodel.Build(vignetteDoc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cam, ok := built.ActiveCamera(float32(w) / h)
+	if !ok {
+		t.Fatal("ActiveCamera returned none")
+	}
+	base := renderSceneWithCamera(t, built, w, h, cam)
+	viaHelper, err := built.ApplyScreenEffects(base)
+	if err != nil {
+		t.Fatalf("ApplyScreenEffects: %v", err)
+	}
+	if !bytes.Equal(effected.Pix, viaHelper.Pix) {
+		t.Fatal("RenderImage and ApplyScreenEffects differ")
 	}
 }
 
@@ -335,5 +380,299 @@ func TestImageRendererRenderFromCamera(t *testing.T) {
 	}
 	if _, err := renderer.Render(nil); err == nil {
 		t.Fatal("Render(nil) succeeded")
+	}
+}
+
+// vignetteScreenEffect is the strong vignette the screen-effect tests add, dark enough to change the corner of any frame.
+func vignetteScreenEffect() []sceneformat.ScreenEffectDoc {
+	return []sceneformat.ScreenEffectDoc{{Effect: "vignette", Uniforms: map[string]any{"strength": 1.0, "radius": 0.2, "softness": 0.4}}}
+}
+
+func TestRenderImageAppliesScreenEffectsOnHDRPath(t *testing.T) {
+	const w, h = 96, 64
+	for _, tc := range []struct {
+		name   string
+		adjust bool
+		opts   scenemodel.RenderImageOptions
+	}{
+		{name: "adjustments", adjust: true, opts: scenemodel.RenderImageOptions{Width: w, Height: h}},
+		{name: "opts.HDR", opts: scenemodel.RenderImageOptions{Width: w, Height: h, HDR: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plainDoc, vignetteDoc := renderImageDoc(false), renderImageDoc(false)
+			if tc.adjust {
+				plainDoc.Environment.Adjustments = &sceneformat.ColorAdjustDoc{Brightness: 1}
+				vignetteDoc.Environment.Adjustments = &sceneformat.ColorAdjustDoc{Brightness: 1}
+			}
+			vignetteDoc.Environment.ScreenEffects = vignetteScreenEffect()
+			plain, err := scenemodel.RenderImage(plainDoc, nil, tc.opts)
+			if err != nil {
+				t.Fatalf("RenderImage plain: %v", err)
+			}
+			effected, err := scenemodel.RenderImage(vignetteDoc, nil, tc.opts)
+			if err != nil {
+				t.Fatalf("RenderImage vignette: %v", err)
+			}
+			if got, want := effected.RGBAAt(w/2, h/2), plain.RGBAAt(w/2, h/2); got != want {
+				t.Fatalf("vignette center pixel = %v, want unchanged %v", got, want)
+			}
+			corner, plainCorner := effected.RGBAAt(0, 0), plain.RGBAAt(0, 0)
+			if corner.R >= plainCorner.R || corner.G >= plainCorner.G || corner.B >= plainCorner.B {
+				t.Fatalf("plain corner %v vignette corner %v, want the vignette to darken it", plainCorner, corner)
+			}
+		})
+	}
+}
+
+func TestRendererApplyScreenEffectsMatchesRenderImage(t *testing.T) {
+	const w, h = 96, 64
+	doc := renderImageDoc(false)
+	doc.Environment.ScreenEffects = vignetteScreenEffect()
+	want, err := scenemodel.RenderImage(doc, nil, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("RenderImage: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cam, ok := built.ActiveCamera(float32(w) / h)
+	if !ok {
+		t.Fatal("ActiveCamera returned none")
+	}
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{ColorFormat: gpu.FormatRGBA8Unorm, DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	r.SetViewport(w, h)
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	r.RecordShadows(enc)
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x000000))}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	r.DrawSky(pass)
+	r.Draw(pass)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	src := sr.Image()
+	frame := image.NewRGBA(src.Bounds())
+	copy(frame.Pix, src.Pix)
+	got, err := r.ApplyScreenEffects(frame)
+	if err != nil {
+		t.Fatalf("Renderer.ApplyScreenEffects: %v", err)
+	}
+	if !bytes.Equal(got.Pix, want.Pix) {
+		d, x, y := maxChannelDiff(got, want)
+		t.Fatalf("Renderer.ApplyScreenEffects differs from RenderImage by %d at (%d, %d)", d, x, y)
+	}
+
+	// A closed or nil renderer has no scene, so it returns the frame untouched.
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	untouched := image.NewRGBA(image.Rect(0, 0, w, h))
+	copy(untouched.Pix, src.Pix)
+	for name, rr := range map[string]*scenemodel.Renderer{"closed": r, "nil": nil} {
+		out, err := rr.ApplyScreenEffects(untouched)
+		if err != nil || out != untouched || !bytes.Equal(out.Pix, src.Pix) {
+			t.Fatalf("%s Renderer.ApplyScreenEffects = (%p, %v), want the frame unchanged", name, out, err)
+		}
+	}
+}
+
+const reproVignetteSceneYAML = `version: 4
+name: vignette-repro
+environment:
+  sky: {kind: color, color: '#8899aa'}
+  tonemapping: aces
+  screenEffects:
+    - effect: vignette
+      uniforms: {strength: 0.8, radius: 0.3, softness: 0.6}
+layers:
+  - name: world
+    objects:
+      - id: cam
+        y: 1.5
+        posZ: 5
+        camera: {fov: 50, near: 0.1, far: 50, current: true}
+      - id: sun
+        rotX: -0.7
+        light: {kind: directional, color: '#ffffff', intensity: 2}
+      - id: box
+        mesh: box
+`
+
+func TestRenderImageVignetteReproGolden(t *testing.T) {
+	const w, h = 96, 64
+	doc, err := sceneformat.Parse([]byte(reproVignetteSceneYAML))
+	if err != nil {
+		t.Fatalf("Parse repro scene: %v", err)
+	}
+	plainDoc := doc.Clone()
+	plainDoc.Environment.ScreenEffects = nil
+
+	plain, err := scenemodel.RenderImage(plainDoc, nil, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("RenderImage plain: %v", err)
+	}
+	got, err := scenemodel.RenderImage(doc, nil, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("RenderImage vignette repro: %v", err)
+	}
+	assertReference(t, gametest.GoldenPath("", "vignette_repro"), got)
+
+	if center, plainCenter := got.RGBAAt(w/2, h/2), plain.RGBAAt(w/2, h/2); center != plainCenter {
+		t.Fatalf("repro vignette center pixel = %v, want unchanged %v", center, plainCenter)
+	}
+	if corner, plainCorner := got.RGBAAt(0, 0), plain.RGBAAt(0, 0); corner.R >= plainCorner.R || corner.G >= plainCorner.G || corner.B >= plainCorner.B {
+		t.Fatalf("repro vignette corner = %v, want darker than %v", corner, plainCorner)
+	}
+
+	// Empty ScreenEffects renders byte-identically to absent ScreenEffects.
+	emptyDoc := plainDoc.Clone()
+	emptyDoc.Environment.ScreenEffects = []sceneformat.ScreenEffectDoc{}
+	empty, err := scenemodel.RenderImage(emptyDoc, nil, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("RenderImage empty screenEffects: %v", err)
+	}
+	if !bytes.Equal(empty.Pix, plain.Pix) {
+		t.Fatal("empty screenEffects differs from absent screenEffects")
+	}
+}
+
+func TestRenderImageScreenEffectsSkipAuxiliaryAndPreserveRegion(t *testing.T) {
+	const w, h = 96, 64
+	plainDoc := renderImageDoc(false)
+	fxDoc := renderImageDoc(false)
+	fxDoc.Environment.ScreenEffects = vignetteScreenEffect()
+
+	for _, shading := range []scenemodel.Shading{scenemodel.ShadingDepth, scenemodel.ShadingNormal, scenemodel.ShadingObjectID} {
+		plain, err := scenemodel.RenderImage(plainDoc, nil, scenemodel.RenderImageOptions{Width: w, Height: h, Shading: shading})
+		if err != nil {
+			t.Fatalf("RenderImage plain %s: %v", shading, err)
+		}
+		got, err := scenemodel.RenderImage(fxDoc, nil, scenemodel.RenderImageOptions{Width: w, Height: h, Shading: shading})
+		if err != nil {
+			t.Fatalf("RenderImage fx %s: %v", shading, err)
+		}
+		if !bytes.Equal(got.Pix, plain.Pix) {
+			t.Fatalf("auxiliary shading %s was altered by screenEffects", shading)
+		}
+	}
+
+	// Cropped Region render with vignette must match the same rectangle of the full frame.
+	rect := image.Rect(0, 0, 32, 24)
+	full, err := scenemodel.RenderImage(fxDoc, nil, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("RenderImage full: %v", err)
+	}
+	cropped, err := scenemodel.RenderImage(fxDoc, nil, scenemodel.RenderImageOptions{Width: w, Height: h, Region: rect})
+	if err != nil {
+		t.Fatalf("RenderImage region: %v", err)
+	}
+	if diff, at := maxRegionDiff(cropped, full, rect); diff > 1 {
+		t.Fatalf("region vignette differs from full frame by %d at %v", diff, at)
+	}
+}
+
+func TestScreenEffectsEdgeCasesAndValidation(t *testing.T) {
+	doc := renderImageDoc(false)
+	doc.Environment.ScreenEffects = []sceneformat.ScreenEffectDoc{{
+		Effect:   "vignette",
+		Uniforms: map[string]any{"strength": int8(1), "radius": uint8(0), "softness": float32(0.4), "color": "#000000"},
+	}}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build with integer uniform types: %v", err)
+	}
+	if out, err := built.ApplyScreenEffects(nil); err != nil || out != nil {
+		t.Fatalf("ApplyScreenEffects(nil) = (%v, %v), want (nil, nil)", out, err)
+	}
+	empty := image.NewRGBA(image.Rect(0, 0, 0, 0))
+	if out, err := built.ApplyScreenEffects(empty); err != nil || out != empty {
+		t.Fatalf("ApplyScreenEffects(empty) = (%p, %v), want (%p, nil)", out, err, empty)
+	}
+	var nilBuilt *scenemodel.Built
+	frame := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	if out, err := nilBuilt.ApplyScreenEffects(frame); err != nil || out != frame {
+		t.Fatalf("nil Built.ApplyScreenEffects = (%p, %v), want (%p, nil)", out, err, frame)
+	}
+
+	for _, tc := range []struct {
+		name string
+		fx   []sceneformat.ScreenEffectDoc
+	}{
+		{name: "unknown effect", fx: []sceneformat.ScreenEffectDoc{{Effect: "unknown"}}},
+		{name: "unknown uniform", fx: []sceneformat.ScreenEffectDoc{{Effect: "vignette", Uniforms: map[string]any{"bogus": 1.0}}}},
+		{name: "non-string color", fx: []sceneformat.ScreenEffectDoc{{Effect: "vignette", Uniforms: map[string]any{"color": 123}}}},
+		{name: "bad color", fx: []sceneformat.ScreenEffectDoc{{Effect: "vignette", Uniforms: map[string]any{"color": "not-a-color"}}}},
+		{name: "NaN uniform", fx: []sceneformat.ScreenEffectDoc{{Effect: "vignette", Uniforms: map[string]any{"strength": math.NaN()}}}},
+		{name: "Inf uniform", fx: []sceneformat.ScreenEffectDoc{{Effect: "vignette", Uniforms: map[string]any{"radius": math.Inf(1)}}}},
+		{name: "non-numeric uniform", fx: []sceneformat.ScreenEffectDoc{{Effect: "vignette", Uniforms: map[string]any{"softness": "bad"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := renderImageDoc(false)
+			bad.Environment.ScreenEffects = tc.fx
+			if _, err := scenemodel.Build(bad, scene3d.NewScene().Root(), nil); err == nil {
+				t.Fatalf("Build(%s) succeeded, want error", tc.name)
+			}
+		})
+	}
+}
+
+func TestScreenEffectsComposeWithEnvironmentLens(t *testing.T) {
+	const w, h = 96, 64
+	doc := renderImageDoc(false)
+	doc.Environment.Lens = &sceneformat.LensDoc{
+		Distortion:          &sceneformat.LensDistortionDoc{K1: 0.08, Scale: sceneformat.Float32(1.2)},
+		ChromaticAberration: 0.004,
+		Grain:               &sceneformat.FilmGrainDoc{Strength: 0.06, Seed: 3},
+	}
+	doc.Environment.ScreenEffects = vignetteScreenEffect()
+
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build with lens + screenEffects: %v", err)
+	}
+	if !built.Environment.HasLens {
+		t.Fatal("Environment.HasLens = false, want true")
+	}
+	lensChain, lensUniforms := built.Environment.LensChain(0)
+	if lensChain == nil || lensChain.Len() != 3 || len(lensUniforms) != 3 {
+		t.Fatalf("LensChain(0) = (%v, len %d), want 3 effects", lensChain, len(lensUniforms))
+	}
+	if built.Environment.ScreenEffects == nil || built.Environment.ScreenEffects.Len() != 1 {
+		t.Fatalf("Environment.ScreenEffects = %v, want 1 effect", built.Environment.ScreenEffects)
+	}
+
+	raw := renderBuiltWithRenderer(t, built, w, h)
+	withLens, err := lensChain.Reference(raw, w, h, lensUniforms)
+	if err != nil {
+		t.Fatalf("LensChain.Reference: %v", err)
+	}
+	composed, err := built.ApplyScreenEffects(withLens)
+	if err != nil {
+		t.Fatalf("ApplyScreenEffects after LensChain: %v", err)
+	}
+	if bytes.Equal(withLens.Pix, raw.Pix) {
+		t.Fatal("LensChain did not modify frame")
+	}
+	if bytes.Equal(composed.Pix, withLens.Pix) {
+		t.Fatal("ApplyScreenEffects did not modify lens-processed frame")
+	}
+	cornerLens, cornerComposed := withLens.RGBAAt(0, 0), composed.RGBAAt(0, 0)
+	if cornerComposed.R >= cornerLens.R && cornerComposed.G >= cornerLens.G && cornerComposed.B >= cornerLens.B {
+		t.Fatalf("vignette after lens did not darken corner: lens=%v composed=%v", cornerLens, cornerComposed)
 	}
 }
