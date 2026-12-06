@@ -1057,6 +1057,8 @@ type ObjectDoc struct {
 	VisibilityRange *VisibilityRangeDoc `yaml:"visibilityRange,omitempty"`
 	// SkipOcclusion skips software occlusion culling for this 3D object when true. Version 4.
 	SkipOcclusion bool `yaml:"skipOcclusion,omitempty"`
+	// Deform is the ordered list of twist, bend and taper deforms applied to the object's built 3D mesh in object space (DeformDoc). Only an object that draws a built-in primitive (mesh), a CSG root or a glTF mesh (model with modelMesh) may set it. Version 4.
+	Deform []DeformDoc `yaml:"deform,omitempty"`
 	// ExtraCullMargin expands this 3D object's world bounding box on all axes for frustum and occlusion culling; must be finite and non-negative. Version 4.
 	ExtraCullMargin float32 `yaml:"extraCullMargin,omitempty" schema:"minimum=0"`
 	// FlipX and FlipY mirror the sprite inside its untrimmed frame box.
@@ -1195,6 +1197,8 @@ type ObjectOverride struct {
 	VisibilityRange *VisibilityRangeDoc `yaml:"visibilityRange,omitempty"`
 	// SkipOcclusion replaces whether the object skips software occlusion culling. Version 4.
 	SkipOcclusion *bool `yaml:"skipOcclusion,omitempty"`
+	// Deform replaces the object's ordered mesh deforms; an empty list removes them. Version 4.
+	Deform *[]DeformDoc `yaml:"deform,omitempty"`
 	// ExtraCullMargin replaces the object's extra frustum/occlusion cull margin. Version 4.
 	ExtraCullMargin *float32 `yaml:"extraCullMargin,omitempty" schema:"minimum=0"`
 	// FlipX replaces whether the sprite is mirrored horizontally.
@@ -1975,6 +1979,9 @@ func validateObjects(version int, path []string, layer, parent string, parentWor
 		if err := validateCSGChildren(op, where, o); err != nil {
 			return err
 		}
+		if err := validateDeformSource(op, where, o); err != nil {
+			return err
+		}
 		if o.Camera != nil && o.Camera.Current {
 			if *currentCameraID != "" {
 				return fieldErr(at(op, "camera", "current"), "sceneformat: %s marks a second current 3D camera (%q is already current)", where, *currentCameraID)
@@ -2396,6 +2403,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		return err
 	}
 	if err := validateFogVolume(version, path, where, o.FogVolume); err != nil {
+		return err
+	}
+	if err := validateDeform(version, path, where, o.Deform); err != nil {
 		return err
 	}
 	if err := validateCSG(path, where, o); err != nil {

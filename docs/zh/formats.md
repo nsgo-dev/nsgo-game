@@ -1040,7 +1040,7 @@ shots:
 
 | 文件 | 版本 | 读写函数 | 字段 |
 | --- | --- | --- | --- |
-| `*.scene.yaml`，如 `scenes/cave_room.scene.yaml` | `version: 1`、`version: 2`（实例化、继承、glTF 模型、粒子发射器、分层瓦片地图、LDtk 关卡）、`version: 3`（视差与重复图层、瓦片地图偏移）或 `version: 4`（带 `lightMask`/`shadowMask` 的 3D 光源、场景环境、3D 相机、反射探针、光照探针网格、局部雾体积、3D 地形，以及逐对象 `castShadow`、`layers`、`visibilityRange`、`skipOcclusion`、`extraCullMargin`，以及逐对象 `array` 网格或模型重复）；内置物理组件 `version: 1`；内置 2D 光照组件 `version: 1`；内置 2D 导航区域组件 `version: 1`；内置虚拟相机组件 `vcam` / `vcam_trigger` `version: 1`；类型化组件字段包含 `FieldObject`、`FieldScene`、`FieldResource`（带 `ResourceKind`）与 `FieldColor`（CSS 颜色） | `sceneformat.Parse`、`sceneformat.Encode` | [编辑器与场景格式](editor.md)；Schema 为 `https://nsgo.games/schemas/scene.v1.json`、`scene.v2.json`、`scene.v3.json` 和 `scene.v4.json`（包含 `ObjectRef`、`SceneRef` 与 `ResourceRef` 定义） |
+| `*.scene.yaml`，如 `scenes/cave_room.scene.yaml` | `version: 1`、`version: 2`（实例化、继承、glTF 模型、粒子发射器、分层瓦片地图、LDtk 关卡）、`version: 3`（视差与重复图层、瓦片地图偏移）或 `version: 4`（带 `lightMask`/`shadowMask` 的 3D 光源、场景环境、3D 相机、反射探针、光照探针网格、局部雾体积、3D 地形，以及逐对象 `castShadow`、`layers`、`visibilityRange`、`skipOcclusion`、`extraCullMargin`、`deform`，以及逐对象 `array` 网格或模型重复）；内置物理组件 `version: 1`；内置 2D 光照组件 `version: 1`；内置 2D 导航区域组件 `version: 1`；内置虚拟相机组件 `vcam` / `vcam_trigger` `version: 1`；类型化组件字段包含 `FieldObject`、`FieldScene`、`FieldResource`（带 `ResourceKind`）与 `FieldColor`（CSS 颜色） | `sceneformat.Parse`、`sceneformat.Encode` | [编辑器与场景格式](editor.md)；Schema 为 `https://nsgo.games/schemas/scene.v1.json`、`scene.v2.json`、`scene.v3.json` 和 `scene.v4.json`（包含 `ObjectRef`、`SceneRef` 与 `ResourceRef` 定义） |
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/scene.v1.json

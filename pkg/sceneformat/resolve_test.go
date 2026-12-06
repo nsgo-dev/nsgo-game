@@ -622,8 +622,15 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 					}
 					e.SetString(v)
 				case reflect.Slice:
-					if e.Type() == reflect.TypeFor[[]string]() {
+					switch e.Type() {
+					case reflect.TypeFor[[]string]():
 						e.Set(reflect.ValueOf([]string{"p1"}))
+					case reflect.TypeFor[[]sceneformat.DeformDoc]():
+						// A deform needs a geometry source it applies to, which only the primitive look has.
+						if look["mesh"] == "" {
+							continue
+						}
+						e.Set(reflect.ValueOf([]sceneformat.DeformDoc{{Kind: sceneformat.DeformTwist, Angle: 10}}))
 					}
 				case reflect.Map:
 					// MorphWeights requires a model, so only the variants that name one set it.

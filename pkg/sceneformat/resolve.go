@@ -589,6 +589,8 @@ func validateOverrides(version int, path []string, where string, ovs map[string]
 				return fieldErr(at(op, "array"), "sceneformat: %s: array needs version 4, not %d", owhere, version)
 			case ov.MorphWeights != nil:
 				return fieldErr(at(op, "morphWeights"), "sceneformat: %s: morphWeights needs version 4, not %d", owhere, version)
+			case ov.Deform != nil:
+				return fieldErr(at(op, "deform"), "sceneformat: %s: deform needs version 4, not %d", owhere, version)
 			}
 		}
 		var probe ObjectDoc
@@ -649,6 +651,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 		o.VisibilityRange = ov.VisibilityRange.Clone()
 	}
 	setValue(&o.SkipOcclusion, ov.SkipOcclusion)
+	if ov.Deform != nil {
+		o.Deform = cloneDeforms(*ov.Deform)
+	}
 	setValue(&o.ExtraCullMargin, ov.ExtraCullMargin)
 	setValue(&o.FlipX, ov.FlipX)
 	setValue(&o.FlipY, ov.FlipY)
@@ -910,6 +915,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out := *o
 	out.Array = clonePtr(o.Array)
 	out.Groups = slices.Clone(o.Groups)
+	out.Deform = cloneDeforms(o.Deform)
 	out.ScaleX = clonePtr(o.ScaleX)
 	out.ScaleY = clonePtr(o.ScaleY)
 	out.ScaleZ = clonePtr(o.ScaleZ)
@@ -981,6 +987,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.Layers = clonePtr(ov.Layers)
 		c.VisibilityRange = ov.VisibilityRange.Clone()
 		c.SkipOcclusion = clonePtr(ov.SkipOcclusion)
+		c.Deform = cloneDeformsPtr(ov.Deform)
 		c.ExtraCullMargin = clonePtr(ov.ExtraCullMargin)
 		c.FlipX = clonePtr(ov.FlipX)
 		c.FlipY = clonePtr(ov.FlipY)

@@ -1021,6 +1021,62 @@
       ],
       "additionalProperties": false
     },
+    "DeformDoc": {
+      "description": "DeformDoc is one deform applied to an object's built 3D mesh (ObjectDoc.Deform), in object space, over the mesh's bounds along Axis. Each deform in a list measures the bounds of its own input: the undeformed mesh for the first, the previous deform's result for each later one.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Kind is \"twist\", \"bend\" or \"taper\".",
+          "type": "string",
+          "enum": [
+            "twist",
+            "bend",
+            "taper"
+          ]
+        },
+        "axis": {
+          "description": "Axis is the deform axis in object space: \"x\", \"y\" (the default when empty) or \"z\".",
+          "type": "string",
+          "enum": [
+            "",
+            "x",
+            "y",
+            "z"
+          ]
+        },
+        "angle": {
+          "description": "Angle is the total twist or bend in degrees across the deformed range, which is the bounds along Axis narrowed by Limits (twist, bend). It must be finite. A twist turns counter-clockwise about +Axis; a bend curves +Axis towards the next axis: +X for axis y, +Y for axis x and +X for axis z.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "factor": {
+          "description": "Factor is the taper: the cross-section perpendicular to Axis is scaled by 1+Factor at the high end of the deformed range relative to its low end, so -1 tapers to a point (taper). It must be finite and at least -1.",
+          "type": "number",
+          "minimum": -1,
+          "maximum": 3.4028234663852886e+38
+        },
+        "limits": {
+          "description": "Limits restricts the deform to the fraction [lo, hi] of the bounds along Axis, default [0, 1], with 0 <= lo < hi <= 1. Below lo the mesh is unchanged; above hi it follows the end of the deformed range rigidly, as Blender's Simple Deform limits do.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "slices": {
+          "description": "Slices cuts the mesh into this many bands along Axis before deforming it, so low-poly shapes bend smoothly: 0 uses 16 (DefaultDeformSlices) and 1 adds no cuts. At most 256 (MaxDeformSlices).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 256
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
     "DestroyOutsideComponent": {
       "description": "Frees the object once it leaves the scene or view bounds by more than margin points.",
       "type": "object",
@@ -2896,6 +2952,13 @@
           "description": "SkipOcclusion skips software occlusion culling for this 3D object when true. Version 4.",
           "type": "boolean"
         },
+        "deform": {
+          "description": "Deform is the ordered list of twist, bend and taper deforms applied to the object's built 3D mesh in object space (DeformDoc). Only an object that draws a built-in primitive (mesh), a CSG root or a glTF mesh (model with modelMesh) may set it. Version 4.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DeformDoc"
+          }
+        },
         "extraCullMargin": {
           "description": "ExtraCullMargin expands this 3D object's world bounding box on all axes for frustum and occlusion culling; must be finite and non-negative. Version 4.",
           "type": "number",
@@ -3557,6 +3620,13 @@
         "skipOcclusion": {
           "description": "SkipOcclusion replaces whether the object skips software occlusion culling. Version 4.",
           "type": "boolean"
+        },
+        "deform": {
+          "description": "Deform replaces the object's ordered mesh deforms; an empty list removes them. Version 4.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DeformDoc"
+          }
         },
         "extraCullMargin": {
           "description": "ExtraCullMargin replaces the object's extra frustum/occlusion cull margin. Version 4.",

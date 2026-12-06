@@ -1357,6 +1357,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		Layers:           mergePtr(m, st, ctx, fn("layers"), b.Layers, o.Layers, t.Layers),
 		VisibilityRange:  m.mergeVisibilityRange(st, ctx, fn("visibilityRange"), b.VisibilityRange, o.VisibilityRange, t.VisibilityRange),
 		SkipOcclusion:    mergePtr(m, st, ctx, fn("skipOcclusion"), b.SkipOcclusion, o.SkipOcclusion, t.SkipOcclusion),
+		Deform:           m.mergeDeformsPtr(st, ctx, fn("deform"), b.Deform, o.Deform, t.Deform),
 		ExtraCullMargin:  mergePtr(m, st, ctx, fn("extraCullMargin"), b.ExtraCullMargin, o.ExtraCullMargin, t.ExtraCullMargin),
 		FlipX:            mergePtr(m, st, ctx, fn("flipX"), b.FlipX, o.FlipX, t.FlipX),
 		FlipY:            mergePtr(m, st, ctx, fn("flipY"), b.FlipY, o.FlipY, t.FlipY),
@@ -2570,6 +2571,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		Layers:           mergeScalar(m, st, ctx, "layers", b.Layers, o.Layers, t.Layers),
 		VisibilityRange:  m.mergeVisibilityRange(st, ctx, "visibilityRange", b.VisibilityRange, o.VisibilityRange, t.VisibilityRange),
 		SkipOcclusion:    mergeScalar(m, st, ctx, "skipOcclusion", b.SkipOcclusion, o.SkipOcclusion, t.SkipOcclusion),
+		Deform:           m.mergeDeforms(st, ctx, "deform", b.Deform, o.Deform, t.Deform),
 		ExtraCullMargin:  mergeScalar(m, st, ctx, "extraCullMargin", b.ExtraCullMargin, o.ExtraCullMargin, t.ExtraCullMargin),
 		FlipX:            mergeScalar(m, st, ctx, "flipX", b.FlipX, o.FlipX, t.FlipX),
 		FlipY:            mergeScalar(m, st, ctx, "flipY", b.FlipY, o.FlipY, t.FlipY),
@@ -3912,4 +3914,80 @@ func mergeMorphWeightsPtr(m *sceneMerger, st *sideTracker, ctx conflictCtx, fiel
 	}
 	m.addConflict(MergeConflict{Kind: ConflictField, Scope: ctx.scope, Layer: ctx.layer, Object: ctx.object, Target: ctx.target, Field: field, Base: toYAMLValue(baseVal), Ours: toYAMLValue(oursVal), Theirs: toYAMLValue(theirsVal)})
 	return cloneMorphWeightsPtr(ours)
+}
+
+// mergeDeforms merges an object's deform list as one value: a side that changed it wins, and both sides changing it differently is a conflict that keeps ours.
+func (m *sceneMerger) mergeDeforms(st *sideTracker, ctx conflictCtx, field string, base, ours, theirs []DeformDoc) []DeformDoc {
+	if deformsEqual(ours, theirs) {
+		if !deformsEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return cloneDeforms(ours)
+	}
+	if deformsEqual(ours, base) {
+		st.mark(false, true)
+		return cloneDeforms(theirs)
+	}
+	if deformsEqual(theirs, base) {
+		st.mark(true, false)
+		return cloneDeforms(ours)
+	}
+	var baseVal any
+	if m.hasBase && len(base) > 0 {
+		baseVal = base
+	}
+	m.addConflict(MergeConflict{
+		Kind:    ConflictField,
+		Scope:   ctx.scope,
+		Layer:   ctx.layer,
+		Object:  ctx.object,
+		Target:  ctx.target,
+		Field:   field,
+		Base:    toYAMLValue(baseVal),
+		Ours:    toYAMLValue(ours),
+		Theirs:  toYAMLValue(theirs),
+		Message: fmt.Sprintf("both sides changed %s differently", field),
+	})
+	return cloneDeforms(ours)
+}
+
+// mergeDeformsPtr merges an override's deform list, where nil leaves the object's deforms alone and an empty list removes them.
+func (m *sceneMerger) mergeDeformsPtr(st *sideTracker, ctx conflictCtx, field string, base, ours, theirs *[]DeformDoc) *[]DeformDoc {
+	if reflect.DeepEqual(ours, theirs) {
+		if !reflect.DeepEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return cloneDeformsPtr(ours)
+	}
+	if reflect.DeepEqual(ours, base) {
+		st.mark(false, true)
+		return cloneDeformsPtr(theirs)
+	}
+	if reflect.DeepEqual(theirs, base) {
+		st.mark(true, false)
+		return cloneDeformsPtr(ours)
+	}
+	var baseVal, oursVal, theirsVal any
+	if m.hasBase && base != nil {
+		baseVal = *base
+	}
+	if ours != nil {
+		oursVal = *ours
+	}
+	if theirs != nil {
+		theirsVal = *theirs
+	}
+	m.addConflict(MergeConflict{
+		Kind:    ConflictField,
+		Scope:   ctx.scope,
+		Layer:   ctx.layer,
+		Object:  ctx.object,
+		Target:  ctx.target,
+		Field:   field,
+		Base:    toYAMLValue(baseVal),
+		Ours:    toYAMLValue(oursVal),
+		Theirs:  toYAMLValue(theirsVal),
+		Message: fmt.Sprintf("both sides changed %s differently", field),
+	})
+	return cloneDeformsPtr(ours)
 }

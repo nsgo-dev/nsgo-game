@@ -52,6 +52,7 @@ layers:
 | `visibilityRange` | 版本 4。按距离剔除及可选的屏幕门抖动淡出（`begin`、`end`、`beginMargin`、`endMargin`、`fade`：`disabled` / `self` / `dependencies`）。 |
 | `skipOcclusion` | 版本 4。设为 `true` 时豁免 CPU 软件遮挡剔除。 |
 | `extraCullMargin` | 版本 4。按该距离向外扩展世界空间 AABB 进行视锥与遮挡剔除（例如顶点偏移或骨骼动画包围盒）。 |
+| `deform` | 版本 4。`Build` 在对象空间中依次应用到对象已构建网格上的扭转、弯曲和锥化列表，时机在 CSG 求值或 glTF 变形权重之后、上传之前，语义参照 Blender 的 Simple Deform。每一项有 `kind`（`twist`、`bend` 或 `taper`）、`axis`（`x`、默认的 `y` 或 `z`）、以度为单位的 `angle`（twist、bend：在变形范围内的总转角；twist 绕 +axis 逆时针旋转，bend 让 +axis 弯向 +X（axis 为 `x` 时弯向 +Y），并保持长度不变）、`factor`（taper：高端截面缩放为 `1 + factor` 倍，至少为 -1，-1 即收成一点）、`limits: [lo, hi]`（变形覆盖的、沿轴向包围盒的比例范围，默认 `[0, 1]`：低于它的部分不变，高于它的部分刚性跟随）和 `slices`（先沿轴向把网格切成这么多段，让低面数形体也能平滑弯曲：0 表示 16，1 表示不切，最多 256）。每个变形都按前一个变形的结果测量包围盒。只能用在绘制 `mesh`、CSG 根（不是 CSG 组合节点操作数的 `csg` 对象）或带 `modelMesh` 的 `model` 的对象上；`gridMap`、`terrain`、`modelNode`、整个模型和 CSG 操作数都会被拒绝。变形后的部件拥有自己的网格和 `MeshID`，每一级 LOD 和 `{ mode: model }` 遮挡体同样被变形，节点的 `LocalBounds`、拾取碰撞体和 CSG 碰撞体都来自变形后的网格。 |
 
 一排间隔 1 米的九个立方体，以及绕第一个球后方 4 米处的点每次转 30° 的一圈十二个球：
 
