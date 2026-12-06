@@ -130,7 +130,7 @@ func SpotShadowAtlasWGSLForGroup(group uint32) string {
 %[3]s`, spotShadowAtlasStructWGSL, group, spotShadowAtlasSampleFnWGSL)
 }
 
-// LitPBRSpotShadowAtlasWGSL is [LitPBRWGSL] with a multi-spot shadow atlas: the same vertex stage, bind groups [CameraGroup], [LightGroup] and [PBRDrawGroup], and lighting, plus [SpotShadowAtlasWGSL] at [LocalShadowGroup]. The fragment stage samples up to [MaxShadowedSpotLights] active atlas tiles and applies each tile's visibility to the matching spot lights of [LightRig] via shade_pbr_layered_spots. [ShadePointVisibility] with [LightVisibility.SpotTiles] and [EvaluateSpotShadowAtlas] is its CPU reference. Use [NewLitPBRSpotShadowAtlasPipeline] or [LitPBRPipelineOptions].SpotShadowAtlasLayout to create a pipeline from it.
+// LitPBRSpotShadowAtlasWGSL is [LitPBRWGSL] with a multi-spot shadow atlas: the same vertex stage, bind groups [CameraGroup], [LightGroup] and [PBRDrawGroup], and lighting, plus [SpotShadowAtlasWGSL] at [LocalShadowGroup]. The fragment stage samples up to [MaxShadowedSpotLights] active atlas tiles and applies each tile's visibility to the matching spot lights of [LightRig] via shade_pbr_clearcoat_layered_spots, which adds the clearcoat layer of ext_params as [LitPBRWGSL] does. [ShadePointVisibility] with [LightVisibility.SpotTiles] and [EvaluateSpotShadowAtlas] is its CPU reference. Use [NewLitPBRSpotShadowAtlasPipeline] or [LitPBRPipelineOptions].SpotShadowAtlasLayout to create a pipeline from it.
 const LitPBRSpotShadowAtlasWGSL = litPBRPreludeWGSL + SpotShadowAtlasWGSL + litPBRSpotShadowAtlasFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(lit), pbr_draw.base_color.a);
 }
 `
@@ -155,13 +155,15 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	let spot_vis = sample_spot_shadow_atlas(in.world_pos, in.world_normal);
-	let lit = shade_pbr_layered_spots(
+	let lit = shade_pbr_clearcoat_layered_spots(
 		in.world_pos,
 		in.world_normal,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,
 		pbr_draw.pbr_params.y,
+		pbr_draw.ext_params.x,
+		pbr_draw.ext_params.y,
 		1.0,
 		1.0,
 		spot_vis,

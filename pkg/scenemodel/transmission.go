@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -386,20 +387,20 @@ func buildTransmissiveShaderPreludeWGSL(fallback bool) string {
 		clusteredTransShade = transmissiveFallbackShadeWGSL
 	}
 
-	return render3d.CameraWGSL +
-		render3d.LightWGSL + "\n" +
-		localLightsWGSL + "\n" +
-		render3d.FogWGSL + "\n" +
-		render3d.FogCameraWGSL + "\n" +
-		sceneEnvDeclWGSL + "\n" +
-		probeIBLWGSL + "\n" +
-		dirShadowWGSL + "\n" +
-		spotShadowWGSL + "\n" +
-		pointShadowWGSL + "\n" +
-		render3d.TransmissionBackgroundWGSL + "\n" +
-		sceneTonemapWGSL + "\n" +
-		transmissiveHelpersWGSL + "\n" +
-		clusteredTransShade + `
+	return stripWGSLFunctions(render3d.CameraWGSL+
+		render3d.LightWGSL+"\n"+
+		localLightsWGSL+"\n"+
+		render3d.FogWGSL+"\n"+
+		render3d.FogCameraWGSL+"\n"+
+		sceneEnvDeclWGSL+"\n"+
+		probeIBLWGSL+"\n"+
+		dirShadowWGSL+"\n"+
+		spotShadowWGSL+"\n"+
+		pointShadowWGSL+"\n"+
+		render3d.TransmissionBackgroundWGSL+"\n"+
+		sceneTonemapWGSL+"\n"+
+		transmissiveHelpersWGSL+"\n"+
+		clusteredTransShade+`
 struct TransPBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -447,7 +448,43 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
 	return out;
 }
-`
+`, transmissiveUnusedWGSLFunctions...)
+}
+
+// transmissiveUnusedWGSLFunctions are the clearcoat helpers render3d's light, clustered and probe WGSL declare; the transmissive shader does not shade the coat, and dropping them keeps its source under the shader compiler's 64 KiB limit.
+var transmissiveUnusedWGSLFunctions = []string{
+	"pbr_brdf_clearcoat",
+	"shade_pbr_clearcoat_layered_spots",
+	"shade_pbr_clearcoat_layered",
+	"cluster_light_radiance_clearcoat_shadowed",
+	"cluster_light_radiance_clearcoat",
+	"shade_pbr_clustered_clearcoat_layered_spots",
+	"shade_pbr_clustered_clearcoat_layered",
+	"evaluate_probe_ibl_clearcoat",
+}
+
+// stripWGSLFunctions removes every top-level declaration of each named function from src, from its "fn name(" line through the closing brace at the start of a line. It panics when a name is not declared, so a renamed render3d helper fails at package init instead of silently keeping its bytes.
+func stripWGSLFunctions(src string, names ...string) string {
+	for _, name := range names {
+		head := "\nfn " + name + "("
+		found := false
+		for {
+			start := strings.Index(src, head)
+			if start < 0 {
+				break
+			}
+			end := strings.Index(src[start+1:], "\n}\n")
+			if end < 0 {
+				panic("scenemodel: unterminated WGSL function " + name)
+			}
+			src = src[:start+1] + src[start+1+end+len("\n}\n"):]
+			found = true
+		}
+		if !found {
+			panic("scenemodel: WGSL function " + name + " is not declared")
+		}
+	}
+	return src
 }
 
 // transmissiveFragmentBodyWGSL shades a transmissive part like litFragmentBodyWGSL (the metallic-roughness, occlusion and emissive maps included) plus the background transmitted through it.

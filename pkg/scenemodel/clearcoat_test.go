@@ -991,4 +991,3 @@ layers:
 		t.Errorf("probe/sky IBL clearcoat peak %.1f did not exceed uncoated %.1f by >15", iblCoated, iblUncoated)
 	}
 }
-
