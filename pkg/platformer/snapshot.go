@@ -109,6 +109,9 @@ func (c *Controller) Restore(snap ControllerSnapshot) error {
 	if snap.AirJumpsLeft < 0 {
 		return fmt.Errorf("platformer: snapshot airJumpsLeft is negative (%d)", snap.AirJumpsLeft)
 	}
+	if snap.AirJumpsLeft > c.cfg.AirJumps {
+		return fmt.Errorf("platformer: snapshot airJumpsLeft %d exceeds configured air_jumps %d", snap.AirJumpsLeft, c.cfg.AirJumps)
+	}
 	if err := snap.Dash.validate("dash"); err != nil {
 		return err
 	}

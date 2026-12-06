@@ -35,7 +35,7 @@ loop := &game.Loop{
 
 For a tilemap, pass a [`tileshape.View`](tileshape.md) as `grid` and its `Slopes()` (or `AppendSlopesIn` around the body) as `slopes`: the character then walks the slope, 2:1 and half-height tiles drawn in Tiled's collision editor with no hand-placed segments.
 
-`Reset` forgets every timer, cancels any dash and refills air moves, such as after a respawn; `SetConfig` swaps the tunables while the game runs (adding newly unlocked air jumps when `AirJumps` grows and clamping when it shrinks); and `Snapshot()` / `Restore(snap)` save and restore all internal timer windows, jump state, remaining air jumps, air-dash state, facing and dash timers as plain-text YAML/JSON-serializable values (`ControllerSnapshot`).
+`Reset` forgets every timer, cancels any dash and refills air moves, such as after a respawn; `SetConfig` swaps the tunables while the game runs (adding newly unlocked air jumps when `AirJumps` grows and clamping when it shrinks); and `Snapshot()` / `Restore(snap)` save and restore all internal timer windows, jump state, remaining air jumps, air-dash state, facing and dash timers as plain-text YAML/JSON-serializable values (`ControllerSnapshot`). `Restore` refuses a snapshot whose remaining air jumps exceed the controller's configured `AirJumps`.
 
 ## Timing
 

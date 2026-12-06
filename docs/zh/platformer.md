@@ -35,7 +35,7 @@ loop := &game.Loop{
 
 对于瓦片地图，把 [`tileshape.View`](tileshape.md) 作为 `grid`，把它的 `Slopes()`（或身体附近的 `AppendSlopesIn`）作为 `slopes` 传入：角色就能走过在 Tiled 碰撞编辑器中绘制的斜坡、2:1 与半高瓦片，无需手工放置线段。
 
-`Reset` 清空所有计时、取消进行中的冲刺并恢复空中动作（例如重生之后）；`SetConfig` 在游戏运行中替换可调参数（`AirJumps` 增加时会把新解锁的次数加到剩余次数里，减少时会截断）；`Snapshot()` / `Restore(snap)` 则以纯文本 YAML/JSON 可序列化结构（`ControllerSnapshot`）保存与恢复全部内部计时窗口、跳跃状态、剩余空中跳跃次数、空中冲刺状态、朝向与冲刺计时器。
+`Reset` 清空所有计时、取消进行中的冲刺并恢复空中动作（例如重生之后）；`SetConfig` 在游戏运行中替换可调参数（`AirJumps` 增加时会把新解锁的次数加到剩余次数里，减少时会截断）；`Snapshot()` / `Restore(snap)` 则以纯文本 YAML/JSON 可序列化结构（`ControllerSnapshot`）保存与恢复全部内部计时窗口、跳跃状态、剩余空中跳跃次数、空中冲刺状态、朝向与冲刺计时器。若快照中的剩余空中跳跃次数超过控制器配置的 `AirJumps`，`Restore` 会拒绝该快照。
 
 ## 计时
 

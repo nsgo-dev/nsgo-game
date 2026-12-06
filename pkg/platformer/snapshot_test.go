@@ -102,6 +102,7 @@ func TestControllerSnapshotRestoreValidation(t *testing.T) {
 		{Version: 1, Facing: 2},
 		{Version: 1, Facing: -2},
 		{Version: 1, AirJumpsLeft: -1},
+		{Version: 1, AirJumpsLeft: 1},
 		{Version: 1, Dash: platformer.WindowSnapshot{Age: -time.Millisecond}},
 		{Version: 1, Dash: platformer.WindowSnapshot{Steps: -1}},
 		{Version: 1, DashCooldown: platformer.WindowSnapshot{Age: -time.Millisecond}},
