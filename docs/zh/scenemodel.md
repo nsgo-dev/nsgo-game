@@ -278,3 +278,29 @@ world.Root().RemoveChild(projNode)
 ### 屏幕空间反射
 
 无头 `RenderImage` 目前还不绘制屏幕空间反射，因此启用 `environment.ssr` 的场景渲染出来没有反射（#3240）。启用 `environment.ssr` 且 `MSAA` 大于 1 时，它返回错误，因为 SSR 通道读取单采样的颜色与深度，而 `RenderImage` 不会把多重采样目标解析成这样的纹理。
+
+## 3D 物理
+
+`BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver sceneformat.AssetResolver) (*Physics, error)` 会直接基于已构建的 3D 场景 `*Built` 中的 `body3d`、`collider3d` 与 `trigger3d` 组件，连同全部 `Built.CSGColliders`（保留各自的图层与掩码）和地形 `heightfield` 碰撞体，构建可运行的 [`physics3d.World`](physics3d.md)，无需再走 2D 的 `sceneformat.BuiltScene`。传入 `gameProject.PhysicsSettings()` 即可应用 `game.yaml` 中的 3D 重力、求解器迭代次数、具名碰撞层以及可选的 `FixedStep`（默认为 `DefaultPhysicsStep`，即 1/60 秒）。当 `resolver` 为 nil 时，`BuildPhysics` 会复用 `b` 中已构建的地形以及 `Build` 保留的 `ModelResolver`（`Assets` 可解析 glTF 模型、`*.terrain.yaml` 高度图与 `*.physics.yaml` 物理材质）。
+
+```go
+phys, err := scenemodel.BuildPhysics(built, gameProject.PhysicsSettings(), nil)
+if err != nil {
+	return err
+}
+phys.BeforeStep = func(t time.Duration) {
+	timeline.Seek(t) // 在每个固定步进前驱动运动学动画节点
+}
+
+// 向前步进：
+phys.Step(dt)
+
+// 或按时间线确定性定位（顺序、逆序或随机帧序均比特一致）：
+if err := phys.SeekTo(frameTime); err != nil {
+	return err
+}
+```
+
+- **实时位姿同步**：`Step` 与 `SeekTo` 会将每个动态和运动学刚体的世界位姿转换回父节点局部空间（保留局部缩放）写回 `Built.Objects[id].Local` 与对应的 `ObjectDoc` 字段，因此 `Renderer` 在下一次 `PrepareScene` 时无需重建场景即可直接绘制新位姿。
+- **动画驱动的运动学刚体（`BeforeStep`）**：设置 `BeforeStep` 后，每个固定步进（包括 `SeekTo` 重放的步进）开始前都会以该步目标仿真时间调用它，随后从每个运动学刚体对应的 `scene3d.Node` 读取位姿并计算速度，因此动画门或推板推动动态刚体的结果与帧渲染顺序无关。
+- **确定性时间定位（`SeekTo`）**：`SeekTo(t)` 从构建时捕获的初始状态起，按 `PhysicsSettings.FixedStep`（默认 1/60 秒）以固定步长推进，并在 `t = 0` 与每隔 60 步处缓存 `physics3d.World.Save` 检查点；向后定位时恢复最近的前置检查点并重放。按顺序、逆序或随机顺序渲染各帧得到的节点变换比特完全一致，并与使用 `Step` 顺序步进的结果完全吻合。

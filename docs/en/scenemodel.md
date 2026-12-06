@@ -278,3 +278,29 @@ A model's import sidecar can record clip slices and material remaps beside the g
 ### Screen-space reflections
 
 Headless `RenderImage` does not draw screen-space reflections yet, so a scene with `environment.ssr` renders without them (#3240). It returns an error when `environment.ssr` is enabled with `MSAA` above 1, because the SSR pass reads single-sampled color and depth and `RenderImage` does not resolve multisampled targets into them.
+
+## 3D physics
+
+`BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver sceneformat.AssetResolver) (*Physics, error)` turns the `body3d`, `collider3d`, and `trigger3d` components of a built 3D scene—together with every `Built.CSGColliders` entry (preserving its layer and mask) and terrain `heightfield` colliders—into a running [`physics3d.World`](physics3d.md) without building a 2D `sceneformat.BuiltScene`. Pass `gameProject.PhysicsSettings()` for `game.yaml` 3D gravity, solver iterations, named collision layers, and optional `FixedStep` (defaulting to `DefaultPhysicsStep`, 1/60 s). When `resolver` is nil, `BuildPhysics` reuses terrains already built in `b` and the `ModelResolver` retained from `Build` (`Assets` resolves glTF models, `*.terrain.yaml` heightmaps, and `*.physics.yaml` physics materials).
+
+```go
+phys, err := scenemodel.BuildPhysics(built, gameProject.PhysicsSettings(), nil)
+if err != nil {
+	return err
+}
+phys.BeforeStep = func(t time.Duration) {
+	timeline.Seek(t) // poses animated kinematic nodes before each fixed step
+}
+
+// Forward play:
+phys.Step(dt)
+
+// Or deterministic timeline seeking (forward, reverse, or random frame order):
+if err := phys.SeekTo(frameTime); err != nil {
+	return err
+}
+```
+
+- **Live pose sync**: `Step` and `SeekTo` write every dynamic and kinematic body's world pose back into its `Built.Objects[id].Local` transform (converted into parent-local space, preserving local scale) and its `ObjectDoc` fields, so `Renderer` draws the updated poses on the next `PrepareScene` without rebuilding.
+- **Animated kinematic bodies (`BeforeStep`)**: when `BeforeStep` is set, it runs with the step's target simulation time before every fixed step—including every step replayed by `SeekTo`. Each kinematic body's pose and velocity are then sampled from its `scene3d.Node`, so animated doors and paddles push dynamic bodies identically regardless of frame render order.
+- **Deterministic seeking (`SeekTo`)**: `SeekTo(t)` advances in fixed steps of `PhysicsSettings.FixedStep` (default 1/60 s) from the state captured at build time, caching `physics3d.World.Save` checkpoints at `t = 0` and every 60 steps and restoring the nearest earlier checkpoint when seeking backward. Rendering frames in forward, reverse, or random order produces bit-identical node transforms that match stepping forward with `Step`.
