@@ -124,6 +124,7 @@ func TestCopyTrackContractRejects(t *testing.T) {
 		{"foreign animation", "        mix: add\n", "        mix: add\n        animation: anims/a.anim.yaml\n", "tracks[0].clips[0]", "another track kind"},
 		{"foreign axis", "        mix: add\n", "        mix: add\n        axis: yaw\n", "tracks[0].clips[0]", "another track kind"},
 		{"foreign distance", "        mix: add\n", "        mix: add\n        distance: 1\n", "tracks[0].clips[0]", "another track kind"},
+		{"foreign velocity", "        mix: add\n", "        mix: add\n        velocity: [0, 1, 0]\n", "tracks[0].clips[0]", "another track kind"},
 		{"ease longer than clip", "easeOut: 500ms", "easeOut: 3s", "tracks[0].clips[0].easeOut", "exceeds duration"},
 		{"2D cutscene", "tracks:\n", "tracks:\n  - kind: camera\n    clips:\n      - {start: 0s, duration: 1s, action: hold, toX: 0, toY: 0}\n", "tracks[1].kind", "3D only"},
 		{"unknown field", "        mix: add\n", "        mix: add\n        bogus: 1\n", "", "bogus"},
@@ -156,6 +157,7 @@ func TestCopyClipFieldsRefusedOnOtherKinds(t *testing.T) {
 		{"ik", "  - kind: ik\n    upper: a\n    lower: b\n    end: c\n    clips:\n      - {start: 0s, duration: 1s, target: cart, pole: [0, 0, 1], %s}\n"},
 		{"splineik", "  - kind: splineik\n    chain: [a, b]\n    clips:\n      - {start: 0s, duration: 1s, path: curve, %s}\n"},
 		{"aim", "  - kind: aim\n    target: lamp\n    clips:\n      - {start: 0s, duration: 1s, target: cart, %s}\n"},
+		{"ragdoll", "  - kind: ragdoll\n    target: cart\n    clips:\n      - {start: 0s, duration: 1s, %s}\n"},
 		{"activation", "  - kind: activation\n    target: lamp\n    clips:\n      - {start: 0s, duration: 1s, %s}\n"},
 		{"control", "  - kind: control\n    clips:\n      - {start: 0s, duration: 1s, cutscene: cutscenes/b.cutscene.yaml, %s}\n"},
 	}
