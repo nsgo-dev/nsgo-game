@@ -75,7 +75,8 @@
     ],
     "compatiblePacks": [
       "cc0-adventurers"
-    ]
+    ],
+    "cover": "store/media/gallery-1280x720.png"
   },
   {
     "version": 1,
@@ -113,7 +114,8 @@
     },
     "tags": [
       "card"
-    ]
+    ],
+    "cover": "store/media/gallery-1280x720.png"
   },
   {
     "version": 1,
@@ -150,7 +152,8 @@
     },
     "tags": [
       "co-op"
-    ]
+    ],
+    "cover": "store/media/gallery-1280x720.png"
   },
   {
     "version": 1,
@@ -191,7 +194,8 @@
       "life-sim",
       "crafting",
       "schedule"
-    ]
+    ],
+    "cover": "store/media/gallery-1280x720.png"
   },
   {
     "version": 1,
@@ -267,7 +271,8 @@
     },
     "tags": [
       "fps"
-    ]
+    ],
+    "cover": "store/media/gallery-1280x720.png"
   },
   {
     "version": 1,
@@ -305,7 +310,8 @@
     },
     "tags": [
       "idle"
-    ]
+    ],
+    "cover": "store/media/gallery-720x1280.png"
   },
   {
     "version": 1,
@@ -387,7 +393,8 @@
     "tags": [
       "puzzle",
       "match-3"
-    ]
+    ],
+    "cover": "store/media/gallery-720x1280.png"
   },
   {
     "version": 1,
@@ -626,7 +633,8 @@
     },
     "tags": [
       "puzzle"
-    ]
+    ],
+    "cover": "store/media/gallery-720x1280.png"
   },
   {
     "version": 1,
@@ -663,7 +671,8 @@
     },
     "tags": [
       "racing"
-    ]
+    ],
+    "cover": "store/media/gallery-1280x720.png"
   },
   {
     "version": 1,
@@ -701,7 +710,8 @@
     },
     "tags": [
       "rhythm"
-    ]
+    ],
+    "cover": "store/media/gallery-1280x720.png"
   },
   {
     "version": 1,
@@ -857,7 +867,8 @@
       "navigation",
       "settings",
       "arcade"
-    ]
+    ],
+    "cover": "store/media/gallery-720x1280.png"
   },
   {
     "version": 1,
@@ -934,7 +945,8 @@
     "tags": [
       "survivors",
       "bullet-heaven"
-    ]
+    ],
+    "cover": "store/media/gallery-1280x720.png"
   },
   {
     "version": 1,
@@ -1051,6 +1063,7 @@
     },
     "tags": [
       "visual-novel"
-    ]
+    ],
+    "cover": "store/media/gallery-1280x720.png"
   }
 ]

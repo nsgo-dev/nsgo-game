@@ -155,10 +155,11 @@ func TestTemplateManifests(t *testing.T) {
 	}
 }
 
-// TestTemplateCoversComeFromTheirCapturePlans checks that a template's declared cover is the image its store/capture.yaml's gallery shot writes, and that the template ships the gallery-tagged TestGalleryCover that reproduces it, which the templates CI job runs.
+// TestTemplateCoversComeFromTheirCapturePlans checks that every template declares a cover matching its store/capture.yaml's gallery shot, declares a preview frame-range shot matching its orientation, and ships the gallery-tagged TestGalleryCover that reproduces the cover, which the templates CI job runs.
 func TestTemplateCoversComeFromTheirCapturePlans(t *testing.T) {
 	for _, tmpl := range projectTemplates {
 		if tmpl.manifest.Cover == "" {
+			t.Errorf("template %s: template.yaml has no cover; every template must ship a deterministic gallery cover", tmpl.name)
 			continue
 		}
 		raw, err := fs.ReadFile(tmpl.files, storecapture.DefaultPlanPath)
@@ -178,6 +179,16 @@ func TestTemplateCoversComeFromTheirCapturePlans(t *testing.T) {
 		}
 		if got := path.Join(storecapture.DefaultMediaDir, gallery.Images()[0].Path); got != tmpl.manifest.Cover {
 			t.Errorf("template %s: the gallery shot writes %s, but template.yaml declares cover %s", tmpl.name, got, tmpl.manifest.Cover)
+		}
+		preview, err := plan.FilterShot(storecapture.PreviewShot)
+		if err != nil {
+			t.Errorf("template %s: %s: missing preview shot: %v", tmpl.name, storecapture.DefaultPlanPath, err)
+		} else {
+			seq := preview.Sequences()[0]
+			maxSize := templatemeta.PreviewMaxSize(tmpl.manifest)
+			if seq.Size.Width > maxSize.Width || seq.Size.Height > maxSize.Height {
+				t.Errorf("template %s: preview shot size %dx%d exceeds %dx%d for %s orientation", tmpl.name, seq.Size.Width, seq.Size.Height, maxSize.Width, maxSize.Height, tmpl.manifest.Orientation)
+			}
 		}
 		test, err := fs.ReadFile(tmpl.files, "gallery_test.go")
 		if err != nil || !bytes.HasPrefix(test, []byte("//go:build gallery\n")) || !bytes.Contains(test, []byte("func TestGalleryCover(t *testing.T)")) {

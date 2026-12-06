@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"io"
 	"io/fs"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -58,6 +59,20 @@ type Players struct {
 	Online bool `yaml:"online,omitempty" json:"online,omitempty"`
 }
 
+// PreviewClip describes a template's hover preview clip, encoded outside the repository and pinned by its SHA-256 digest and byte size.
+type PreviewClip struct {
+	// Source is the HTTPS URL of the preview clip, an MP4 file.
+	Source string `yaml:"source" json:"source" schema:"required"`
+	// SHA256 is the clip's SHA-256 digest, 64 lower-case hexadecimal digits.
+	SHA256 string `yaml:"sha256" json:"sha256" schema:"required"`
+	// Size is the clip's size in bytes, at least 1.
+	Size int64 `yaml:"size" json:"size" schema:"required,minimum=1"`
+	// Width is the clip's pixel width, at most 864 for landscape/any or 486 for portrait.
+	Width int `yaml:"width,omitempty" json:"width,omitempty" schema:"minimum=1"`
+	// Height is the clip's pixel height, at most 486 for landscape/any or 864 for portrait.
+	Height int `yaml:"height,omitempty" json:"height,omitempty" schema:"minimum=1"`
+}
+
 // Manifest is a template's template.yaml.
 type Manifest struct {
 	// Version is the manifest format version, 1.
@@ -88,6 +103,8 @@ type Manifest struct {
 	CompatiblePacks []string `yaml:"compatiblePacks,omitempty,flow" json:"compatiblePacks,omitempty"`
 	// Cover is the path of the gallery cover, a PNG of CoverSize relative to the template's directory, in slash form.
 	Cover string `yaml:"cover,omitempty" json:"cover,omitempty"`
+	// Preview describes the template's hover preview clip, encoded outside the repository and pinned by SHA-256 and size.
+	Preview *PreviewClip `yaml:"preview,omitempty" json:"preview,omitempty"`
 	// Playtest names the playtest bot profile that plays the template.
 	Playtest string `yaml:"playtest,omitempty" json:"playtest,omitempty"`
 }
@@ -168,7 +185,51 @@ func Validate(m Manifest) error {
 	if m.Cover != "" && (!fs.ValidPath(m.Cover) || strings.ContainsAny(m.Cover, `\:`) || path.Ext(m.Cover) != ".png") {
 		return loaderr.Errorf("cover", "name a .png file by its slash-separated path inside the template's directory", "templatemeta: cover %q is not a PNG inside the template", m.Cover)
 	}
+	if m.Preview != nil {
+		if err := validatePreview(m, *m.Preview); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func validatePreview(m Manifest, p PreviewClip) error {
+	u, err := url.Parse(p.Source)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || !strings.HasSuffix(strings.ToLower(u.Path), ".mp4") {
+		return loaderr.Errorf("preview.source", "set preview.source to an https URL of an .mp4 clip", "templatemeta: preview.source %q is not an https .mp4 URL", p.Source)
+	}
+	if !isLowerHex64(p.SHA256) {
+		return loaderr.Errorf("preview.sha256", "set preview.sha256 to 64 lower-case hexadecimal digits", "templatemeta: preview.sha256 %q is not a 64-digit lower-case hex SHA-256 digest", p.SHA256)
+	}
+	if p.Size <= 0 {
+		return loaderr.Errorf("preview.size", "set preview.size to the clip's size in bytes", "templatemeta: preview.size %d must be positive", p.Size)
+	}
+	if (p.Width != 0) != (p.Height != 0) {
+		return loaderr.Errorf("preview.width", "set both preview.width and preview.height, or leave both unset", "templatemeta: preview sets only one of width (%d) and height (%d)", p.Width, p.Height)
+	}
+	if p.Width != 0 || p.Height != 0 {
+		if p.Width <= 0 || p.Height <= 0 {
+			return loaderr.Errorf("preview.width", "set positive preview.width and preview.height", "templatemeta: preview size %dx%d must be positive", p.Width, p.Height)
+		}
+		maxSize := PreviewMaxSize(m)
+		if p.Width > maxSize.Width || p.Height > maxSize.Height {
+			return loaderr.Errorf("preview.width", fmt.Sprintf("keep preview within %dx%d for %s orientation", maxSize.Width, maxSize.Height, m.Orientation), "templatemeta: preview size %dx%d exceeds %dx%d for %s orientation", p.Width, p.Height, maxSize.Width, maxSize.Height, m.Orientation)
+		}
+	}
+	return nil
+}
+
+func isLowerHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 // CoverSize returns the size m's gallery cover must have: 720x1280 for a portrait template, and 1280x720 for one laid out for landscape or any orientation.
@@ -177,6 +238,14 @@ func CoverSize(m Manifest) storecapture.Size {
 		return storecapture.GalleryPortrait
 	}
 	return storecapture.GalleryLandscape
+}
+
+// PreviewMaxSize returns the maximum size m's hover preview clip may have: 486x864 for a portrait template, and 864x486 for one laid out for landscape or any orientation.
+func PreviewMaxSize(m Manifest) storecapture.Size {
+	if m.Orientation == "portrait" {
+		return storecapture.PreviewMaxPortrait
+	}
+	return storecapture.PreviewMaxLandscape
 }
 
 // ReadCover returns the gallery cover m declares, read from files, the template's directory, after checking that it is a PNG of CoverSize(m) that is not blank. It returns nil and no error when m declares no cover.

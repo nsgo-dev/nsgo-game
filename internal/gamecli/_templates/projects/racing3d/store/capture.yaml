@@ -1,0 +1,17 @@
+version: 1
+shots:
+  - name: gallery
+    frame: 270
+    output: gallery
+    sizes:
+      - width: 1280
+        height: 720
+  - name: preview
+    frames:
+      start: 210
+      end: 330
+      fps: 30
+    output: preview
+    sizes:
+      - width: 864
+        height: 486

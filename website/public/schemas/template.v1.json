@@ -117,6 +117,14 @@
       "description": "Cover is the path of the gallery cover, a PNG of CoverSize relative to the template's directory, in slash form.",
       "type": "string"
     },
+    "preview": {
+      "description": "Preview describes the template's hover preview clip, encoded outside the repository and pinned by SHA-256 and size.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/PreviewClip"
+        }
+      ]
+    },
     "playtest": {
       "description": "Playtest names the playtest bot profile that plays the template.",
       "type": "string"
@@ -162,6 +170,44 @@
       "required": [
         "min",
         "max"
+      ],
+      "additionalProperties": false
+    },
+    "PreviewClip": {
+      "description": "PreviewClip describes a template's hover preview clip, encoded outside the repository and pinned by its SHA-256 digest and byte size.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "description": "Source is the HTTPS URL of the preview clip, an MP4 file.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "SHA256 is the clip's SHA-256 digest, 64 lower-case hexadecimal digits.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Size is the clip's size in bytes, at least 1.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854776000
+        },
+        "width": {
+          "description": "Width is the clip's pixel width, at most 864 for landscape/any or 486 for portrait.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854776000
+        },
+        "height": {
+          "description": "Height is the clip's pixel height, at most 486 for landscape/any or 864 for portrait.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854776000
+        }
+      },
+      "required": [
+        "source",
+        "sha256",
+        "size"
       ],
       "additionalProperties": false
     }

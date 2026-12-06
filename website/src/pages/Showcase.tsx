@@ -48,7 +48,7 @@ export function Showcase() {
   )
 }
 
-function ShowcaseCard({ entry, index, lang, copy }: { entry: ShowcaseEntry; index: number; lang: Lang; copy: Copy['showcase'] }) {
+export function ShowcaseCard({ entry, index, lang, copy }: { entry: ShowcaseEntry; index: number; lang: Lang; copy: Copy['showcase'] }) {
   const chipClass = entry.kind === 'example' ? 'chip chip--cleared' : 'chip chip--accent'
   // An example the playground runs is played on its page there, in the reader's language.
   const playground = isPlaygroundId(entry.id) ? entry.id : undefined

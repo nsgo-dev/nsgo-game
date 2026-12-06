@@ -6,3 +6,12 @@ shots:
     sizes:
       - width: 1280
         height: 720
+  - name: preview
+    frames:
+      start: 90
+      end: 210
+      fps: 30
+    output: preview
+    sizes:
+      - width: 864
+        height: 486

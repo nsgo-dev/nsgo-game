@@ -91,3 +91,41 @@ func TestReadCover(t *testing.T) {
 		t.Errorf("ReadCover without a cover = %v, %v; want nil, nil", got, err)
 	}
 }
+
+func TestManifestPreviewValidationAndRoundTrip(t *testing.T) {
+	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	valid := canonical + "preview:\n  source: https://cdn.nsgo.games/previews/puzzle2d.mp4\n  sha256: " + digest + "\n  size: 245760\n  width: 486\n  height: 864\n"
+	m, err := templatemeta.Parse([]byte(valid))
+	if err != nil {
+		t.Fatalf("Parse valid preview: %v", err)
+	}
+	if m.Preview == nil || m.Preview.Source != "https://cdn.nsgo.games/previews/puzzle2d.mp4" || m.Preview.SHA256 != digest || m.Preview.Size != 245760 || m.Preview.Width != 486 || m.Preview.Height != 864 {
+		t.Fatalf("Preview = %+v", m.Preview)
+	}
+	enc, err := templatemeta.Encode(m)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if string(enc) != valid {
+		t.Fatalf("round-trip mismatch:\ngot:\n%s\nwant:\n%s", enc, valid)
+	}
+
+	refused := map[string]struct {
+		block string
+		field string
+	}{
+		"http url":          {"preview:\n  source: http://cdn.nsgo.games/p.mp4\n  sha256: " + digest + "\n  size: 100\n", "preview.source"},
+		"not mp4":           {"preview:\n  source: https://cdn.nsgo.games/p.webm\n  sha256: " + digest + "\n  size: 100\n", "preview.source"},
+		"short sha256":      {"preview:\n  source: https://cdn.nsgo.games/p.mp4\n  sha256: abcd\n  size: 100\n", "preview.sha256"},
+		"uppercase sha256":  {"preview:\n  source: https://cdn.nsgo.games/p.mp4\n  sha256: " + strings.ToUpper(digest) + "\n  size: 100\n", "preview.sha256"},
+		"zero size":         {"preview:\n  source: https://cdn.nsgo.games/p.mp4\n  sha256: " + digest + "\n  size: 0\n", "preview.size"},
+		"width only":        {"preview:\n  source: https://cdn.nsgo.games/p.mp4\n  sha256: " + digest + "\n  size: 100\n  width: 486\n", "preview.width"},
+		"portrait too wide": {"preview:\n  source: https://cdn.nsgo.games/p.mp4\n  sha256: " + digest + "\n  size: 100\n  width: 864\n  height: 486\n", "preview.width"},
+	}
+	for name, tc := range refused {
+		_, err := templatemeta.Parse([]byte(canonical + tc.block))
+		if e, ok := loaderr.As(err); !ok || e.Field != tc.field {
+			t.Errorf("%s: Parse = %v, want loaderr on %s", name, err, tc.field)
+		}
+	}
+}

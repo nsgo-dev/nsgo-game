@@ -146,7 +146,7 @@ internal/gamecli/
 | `platforms`、`tags` | 自由填写的列表，例如 `[desktop, web, mobile]` |
 | `compatiblePacks` | 可选：与该模板创建的项目兼容的库包名称列表，例如 `[cc0-adventurers]` |
 | `controls` | 操作说明，以语言代码为键 |
-| `cover`、`playtest` | 可选：图库封面图和试玩机器人配置 |
+| `cover`、`preview`、`playtest` | 可选：图库封面图、外部托管的悬停预览片段（HTTPS `.mp4` 的 `source`、`sha256`、`size` 及可选 `width`/`height`）和试玩机器人配置 |
 
 清单含有格式未定义的字段、取值不在上述词表中，或缺少 `en` 标题或简介时会被拒绝，并指出字段及其所在行。`Encode` 按上表顺序写出字段，映射的键按顺序排列；模板的 `template.yaml` 与 `Encode` 为它写出的内容不一致，或其 `id` 不是模板名称时，`internal/gamecli` 的测试会失败。清单无法加载或 `id` 与注册名称不一致的模板不会出现在 `game new -list` 和开始界面中，并会被报告，而不会让其他模板一起消失。
 
@@ -154,15 +154,15 @@ internal/gamecli/
 
 当 `game.yaml` 记录 `origin.kind: template` 时，`game check`、编辑器的问题面板以及编辑器 MCP 的 `game_check` 工具会对字节相同的规则和数据文件、项目名称与窗口标题，以及字节相同的 `README.md` 和 `CREDITS.md` 给出建议性的残留警告。`origin.keep` 可以有意关闭 `rules`、`data`、`name`、`readme` 或 `credits`。来源按 `path` 解析，省略 `path` 时按模块 `source` 解析。若同时填写了两个字段且 `source` 指向内置模板，`path` 必须指向同一个模板。其他来源类型、未知模板和相互冲突的模板标识不会产生残留警告。
 
-模板卡片可以显示封面图。模板在 `template.yaml` 中用 `cover` 声明它，即模板目录内的一个 PNG，由 `templatemeta.ReadCover` 检查：尺寸为 1280x720（竖屏模板为 720x1280），且不能是空白图。声明的封面缺失、空白或尺寸不对的模板，会像清单损坏的模板一样被 `game new -list` 和开始界面略去并报告。在编辑器的开始界面上，`editor.ProjectTemplate.Cover` 存放封面的 PNG，绘制在卡片色块上；没有封面的模板仍显示色块。在网站的作品展示页上，`website/src/content/showcase.ts` 中的 `ShowcaseEntry` 可以带一个可选的 `cover` 图片和一个可选的 `preview` 片段，`bun run generate:showcase` 为每个模板条目填入其 `template.yaml` 声明的封面，并以导入的方式让网站构建一并发布它：封面延迟加载，片段静音并声明为 `preload="none"`，只有在指针停在卡片上或焦点位于卡片内时才会下载和播放，离开后暂停。
+模板卡片显示封面图。模板在 `template.yaml` 中用 `cover` 声明它，即模板目录内的一个 PNG，由 `templatemeta.ReadCover` 检查：尺寸为 1280x720（竖屏模板为 720x1280），且不能是空白图。声明的封面缺失、空白或尺寸不对的模板，会像清单损坏的模板一样被 `game new -list` 和开始界面略去并报告。模板还可以在 `template.yaml` 中用 `preview` 声明仓库外编码的静音 `.mp4` 悬停预览片段（HTTPS `source`、64 位小写 `sha256` 摘要、字节数 `size` 以及可选的 `width`/`height`，横屏不超过 864x486、竖屏不超过 486x864），使 Go 模块保持小巧。在编辑器的开始界面上，`editor.ProjectTemplate.Cover` 存放封面的 PNG，绘制在卡片色块上；没有封面的模板仍显示色块。在网站的作品展示页上，`website/src/content/showcase.ts` 中的 `ShowcaseEntry` 可以带一个可选的 `cover` 图片和一个可选的 `preview` 片段，`bun run generate:showcase` 为每个模板条目填入其 `template.yaml` 声明的封面和可选 `preview.source`，并以导入的方式让网站构建一并发布 PNG：封面延迟加载，片段静音并声明为 `preload="none"`，只有在指针停在卡片上或焦点位于卡片内时才会下载和播放，离开后暂停。
 
-封面来自模板自身的确定性运行，而不是手工截图。模板的[商店截图计划](shipping.md#商店截图计划) `store/capture.yaml` 中有一个名为 `gallery`、不带 `scene` 的镜头（模板通过自己的 Go 代码绘制），并给出要截取的帧；`template.yaml` 声明该镜头写出的图片，即 `store/media/gallery-1280x720.png` 或 `store/media/gallery-720x1280.png`。模板的 `gallery_test.go` 只在 `gallery` 构建标签下编译，因此由模板创建的游戏永远不会运行它；它以封面尺寸启动游戏，把固定步推进和游戏画布交给 `capturetest.AssertGalleryCover`，后者通过 `storecapture.Render` 渲染该镜头，并与提交的封面比较。该镜头遵循图库规则：恰好一个尺寸，1280x720 或 720x1280；只显示游戏画布本身，不带 HUD、调试叠加层或编辑器界面；所有像素同色的帧被视为空白而拒绝；`frame` 或 `time` 晚于其输入录像的结束，或晚于本局结束（推进函数返回 `storecapture.ErrRunEnded`，例如游戏结束时），会被拒绝并给出结束时的步数。修改模板外观后，在仓库根目录重新截取封面：
+封面来自模板自身的确定性运行，而不是手工截图。每个模板的[商店截图计划](shipping.md#商店截图计划) `store/capture.yaml` 都包含一个名为 `gallery`、不带 `scene` 的镜头（模板通过自己的 Go 代码绘制）并给出要截取的帧，以及一个名为 `preview` 的镜头，声明 `frames` 帧范围（`start`、`end` 和可选 `fps`）及不超过 864x486（竖屏 486x864）的尺寸，用于渲染图片序列（`frame-000001.png` 和 `movie.yaml`）以供外部编码预览片段；`template.yaml` 声明 `gallery` 镜头写出的封面图（`store/media/gallery-1280x720.png` 或 `store/media/gallery-720x1280.png`），并在 `CREDITS.md` 中署名。模板的 `gallery_test.go` 只在 `gallery` 构建标签下编译，因此由模板创建的游戏永远不会运行它；它以封面尺寸启动游戏，把固定步推进和 2D 游戏画布（`GalleryGame.Draw`）或通过 `nsgotest.App.GPUReadPixels` 读出的 3D GPU 画面（`GalleryGame.Image`）交给 `capturetest.AssertGalleryCover`，后者通过 `storecapture.Render` 渲染该镜头，并与提交的封面比较。这些镜头遵循图库规则：`gallery` 恰好一个尺寸，1280x720 或 720x1280，只显示游戏本身，不带 HUD、调试叠加层或编辑器界面；`preview` 恰好一个尺寸，横屏不超过 864x486 或竖屏不超过 486x864，从可见游玩画面开始并在开头、中间和结尾校验非空白帧；所有像素同色的空白帧会被拒绝；`frame`、`time` 或 `frames.end` 晚于其输入录像的结束，或晚于本局结束（推进函数返回 `storecapture.ErrRunEnded`，例如游戏结束时），会被拒绝并给出结束时的步数。修改模板外观后，在仓库根目录重新截取封面：
 
 ```sh
 UPDATE_GOLDEN=1 go tool nsgo test ./template/<name>/template -- -tags gallery -run '^TestGalleryCover$'
 ```
 
-CI 的模板任务对每个带截图计划的模板不设 `UPDATE_GOLDEN` 运行同一个测试，当游戏画出的画面与封面的差异超过 `capturetest.GalleryTolerance`（像素的 0.1%，用于容纳不同 CPU 架构的浮点差异）时失败，并上传截取结果与差异图。`TestTemplateCoversComeFromTheirCapturePlans` 检查声明的封面就是其 gallery 镜头写出的图片，并且图库测试存在。`starter`、`fighting2d`、`merge2d`、`metroidvania2d`、`physics2d`、`platformer2d`、`roguelike2d`、`rpg2d`、`rts2d`、`shmup2d`、`tap2d`、`towerdefense2d` 和 `versus2d` 已附带封面；其余模板的封面以及悬停片段由 #1962 跟踪。
+CI 的模板任务对每个模板不设 `UPDATE_GOLDEN` 运行同一个测试，当游戏画出的画面与封面的差异超过 `capturetest.GalleryTolerance`（像素的 0.1%，用于容纳不同 CPU 架构的浮点差异）时失败，并上传截取结果与差异图。`TestTemplateCoversComeFromTheirCapturePlans` 会在任何模板缺少 `cover`、匹配的 `gallery` 镜头、有效的 `preview` 镜头或 `gallery_test.go` 时失败。
 
 ## 模板简报
 

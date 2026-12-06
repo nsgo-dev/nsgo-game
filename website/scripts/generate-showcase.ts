@@ -30,6 +30,13 @@ export interface TemplateManifest {
   controls?: Record<string, string>
   tags?: string[]
   cover?: string
+  preview?: {
+    source: string
+    sha256: string
+    size: number
+    width?: number
+    height?: number
+  }
   playtest?: string
 }
 
@@ -44,6 +51,8 @@ export interface GeneratedShowcaseEntry {
   sourcePath: string
   // cover is the cover template.yaml declares, relative to the template's directory; generateShowcaseSource makes it relative to the repository root, and the generated file imports it so Vite bundles it under the site's base path.
   cover?: string
+  // preview is the external HTTPS MP4 URL declared in template.yaml's preview.source, lazy-loaded on hover/focus by Showcase.tsx.
+  preview?: string
   license: string
 }
 
@@ -192,6 +201,9 @@ export function manifestToShowcaseEntry(manifest: TemplateManifest, sourcePath: 
   if (manifest.cover?.trim()) {
     entry.cover = manifest.cover.trim()
   }
+  if (manifest.preview?.source?.trim()) {
+    entry.preview = manifest.preview.source.trim()
+  }
   return entry
 }
 
@@ -283,6 +295,9 @@ export function renderGeneratedShowcase(entries: readonly GeneratedShowcaseEntry
     const cover = covers.get(entry.id)
     if (cover) {
       lines.push(`    cover: ${cover},`)
+    }
+    if (entry.preview) {
+      lines.push(`    preview: ${formatString(entry.preview)},`)
     }
     lines.push(`    license: ${formatString(entry.license)},`)
     lines.push('  },')

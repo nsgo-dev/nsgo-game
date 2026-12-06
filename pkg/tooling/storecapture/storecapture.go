@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -34,16 +35,35 @@ const DefaultMediaDir = "store/media"
 // GalleryShot is the name of the shot that captures a project template's gallery cover. It is held to the gallery rules: exactly one size, GalleryLandscape or GalleryPortrait, and a frame that is not blank.
 const GalleryShot = "gallery"
 
+// PreviewShot is the name of the shot that captures a project template's hover preview image sequence. It is held to the preview rules: a frames range, exactly one size at most PreviewMaxLandscape or PreviewMaxPortrait, and non-blank frames.
+const PreviewShot = "preview"
+
 // GalleryLandscape and GalleryPortrait are the sizes a gallery cover may have: 1280x720 for a landscape template, or one laid out for any orientation, and 720x1280 for a portrait one.
 var (
 	GalleryLandscape = Size{Width: 1280, Height: 720}
 	GalleryPortrait  = Size{Width: 720, Height: 1280}
 )
 
+// PreviewMaxLandscape and PreviewMaxPortrait are the maximum pixel sizes a hover preview clip may have: 864x486 landscape or 486x864 portrait.
+var (
+	PreviewMaxLandscape = Size{Width: 864, Height: 486}
+	PreviewMaxPortrait  = Size{Width: 486, Height: 864}
+)
+
 // Size is an image's pixel dimensions.
 type Size struct {
 	Width  int
 	Height int
+}
+
+// FrameRange selects an inclusive range of fixed-step frames for an animated shot such as PreviewShot.
+type FrameRange struct {
+	// Start is the first fixed-step frame to capture, 0 or more.
+	Start int `yaml:"start"`
+	// End is the last fixed-step frame to capture, strictly greater than Start.
+	End int `yaml:"end"`
+	// FPS is the optional output frame rate in frames per second; zero defaults to 30 when it divides the simulation step rate, or the step rate itself.
+	FPS int `yaml:"fps,omitempty"`
 }
 
 // Target is one size a shot is wanted at: a named preset, or an explicit width and height, never both.
@@ -55,19 +75,25 @@ type Target struct {
 	Height int `yaml:"height,omitempty"`
 }
 
-// Shot is one store image: what to capture and the sizes to deliver it at.
+// Shot is one store image or frame sequence: what to capture and the sizes to deliver it at.
 type Shot struct {
 	// Name identifies the shot, unique within the plan.
 	Name string `yaml:"name"`
 	// Scene is the scene file to capture, relative to the project, in slash form. A shot without one is drawn by the game's own code: Render needs WithCapture for it, as capturetest.AssertGalleryCover passes.
 	Scene string `yaml:"scene,omitempty"`
-	// Recording is an optional .replay.yaml input recording played before the capture, relative to the project, in slash form.
+	// Recording is an optional .replay.yaml input recording played before the capture, relative to the project, in slash form. Mutually exclusive with Bot.
 	Recording string `yaml:"recording,omitempty"`
-	// Frame is the fixed-step frame to capture; at most one of Frame and Time is set, and neither means the first frame.
+	// Bot is an optional playtest bot profile (as declared in playtest.yaml) driving the run instead of Recording.
+	Bot string `yaml:"bot,omitempty"`
+	// Seed is the optional deterministic RNG seed used with Bot.
+	Seed *uint64 `yaml:"seed,omitempty"`
+	// Frame is the fixed-step frame to capture; at most one of Frame, Time and Frames is set, and none means the first frame.
 	Frame *int `yaml:"frame,omitempty"`
 	// Time is the fixed-step time in seconds to capture.
 	Time *float64 `yaml:"time,omitempty"`
-	// Output is the image name relative to the media directory, in slash form and without the size suffix: each target is written to <output>-<width>x<height>.png.
+	// Frames selects an inclusive range of fixed-step frames to capture as an image sequence under <output>-<width>x<height>/.
+	Frames *FrameRange `yaml:"frames,omitempty"`
+	// Output is the image or sequence name relative to the media directory, in slash form and without the size suffix: each target is written to <output>-<width>x<height>.png (or <output>-<width>x<height>/ for a frame range).
 	Output string `yaml:"output"`
 	// Sizes are the sizes the shot is delivered at.
 	Sizes []Target `yaml:"sizes"`
@@ -77,11 +103,11 @@ type Shot struct {
 type Plan struct {
 	// Version is the format version, always Version.
 	Version int `yaml:"version"`
-	// Shots are the plan's images in the order they are captured.
+	// Shots are the plan's images and sequences in the order they are captured.
 	Shots []Shot `yaml:"shots"`
 }
 
-// Image is one file a plan describes: a shot at one of its sizes.
+// Image is one still PNG file a plan describes: a single-frame shot at one of its sizes.
 type Image struct {
 	// Shot is the shot's name.
 	Shot string
@@ -89,6 +115,18 @@ type Image struct {
 	Path string
 	// Size is the size the file must have.
 	Size Size
+}
+
+// Sequence is one frame sequence a plan describes: a shot with Frames at one of its sizes.
+type Sequence struct {
+	// Shot is the shot's name.
+	Shot string
+	// Dir is the output directory relative to the media directory, in slash form.
+	Dir string
+	// Size is the pixel size each frame must have.
+	Size Size
+	// Range is the declared frame range.
+	Range FrameRange
 }
 
 // presets are the named store sizes a target may use.
@@ -139,7 +177,24 @@ func localPath(p string) bool {
 	return p != "" && p != "." && !strings.ContainsAny(p, `\:`) && filepath.IsLocal(filepath.FromSlash(p)) && path.Clean(p) == p
 }
 
-// Validate reports the first problem with the plan as a *loaderr.Error naming its field: an unsupported version, no shots, or a shot with a missing or duplicate name, a scene (when set), recording or output outside the project, both a frame and a time, a negative capture point, no sizes or an invalid size, two images with the same file, or a GalleryShot with other than one size of GalleryLandscape or GalleryPortrait.
+// CheckPreviewSize reports whether size fits the hover preview clip bounds: positive dimensions and at most 864x486 landscape or 486x864 portrait.
+func CheckPreviewSize(size Size) error {
+	if size.Width <= 0 || size.Height <= 0 {
+		return fmt.Errorf("preview size %dx%d must be positive", size.Width, size.Height)
+	}
+	if size.Width >= size.Height {
+		if size.Width > PreviewMaxLandscape.Width || size.Height > PreviewMaxLandscape.Height {
+			return fmt.Errorf("preview size %dx%d exceeds the landscape maximum %dx%d", size.Width, size.Height, PreviewMaxLandscape.Width, PreviewMaxLandscape.Height)
+		}
+		return nil
+	}
+	if size.Width > PreviewMaxPortrait.Width || size.Height > PreviewMaxPortrait.Height {
+		return fmt.Errorf("preview size %dx%d exceeds the portrait maximum %dx%d", size.Width, size.Height, PreviewMaxPortrait.Width, PreviewMaxPortrait.Height)
+	}
+	return nil
+}
+
+// Validate reports the first problem with the plan as a *loaderr.Error naming its field: an unsupported version, no shots, or a shot with a missing or duplicate name, a scene (when set), recording or output outside the project, both a recording and a bot, a seed without a bot, more than one of frame, time and frames, a negative capture point or invalid frame range, no sizes or an invalid size, two outputs with the same path, a GalleryShot violating gallery rules, or a PreviewShot violating preview rules.
 func (p *Plan) Validate() error {
 	if p == nil {
 		return loaderr.Errorf("", "provide a capture plan", "capture plan is nil")
@@ -167,8 +222,20 @@ func (p *Plan) Validate() error {
 		if s.Recording != "" && (!localPath(s.Recording) || !strings.HasSuffix(s.Recording, ".replay.yaml")) {
 			return loaderr.Errorf(loaderr.Join(at, "recording"), "name a .replay.yaml file by its slash-separated path relative to the project", "recording %q is not a .replay.yaml file inside the project", s.Recording)
 		}
+		if s.Bot != "" && strings.TrimSpace(s.Bot) == "" {
+			return loaderr.Errorf(loaderr.Join(at, "bot"), "name a playtest bot profile from playtest.yaml", "bot name is blank")
+		}
+		if s.Recording != "" && s.Bot != "" {
+			return loaderr.Errorf(loaderr.Join(at, "bot"), "keep either recording or bot", "shot %q sets both recording and bot", s.Name)
+		}
+		if s.Seed != nil && s.Bot == "" {
+			return loaderr.Errorf(loaderr.Join(at, "seed"), "set seed only when bot is set", "shot %q sets seed without bot", s.Name)
+		}
 		if s.Frame != nil && s.Time != nil {
-			return loaderr.Errorf(loaderr.Join(at, "time"), "keep either frame or time", "shot %q sets both frame and time", s.Name)
+			return loaderr.Errorf(loaderr.Join(at, "time"), "keep at most one of frame, time and frames", "shot %q sets both frame and time", s.Name)
+		}
+		if s.Frames != nil && (s.Frame != nil || s.Time != nil) {
+			return loaderr.Errorf(loaderr.Join(at, "frames"), "keep at most one of frame, time and frames", "shot %q combines frames with frame or time", s.Name)
 		}
 		if s.Frame != nil && *s.Frame < 0 {
 			return loaderr.Errorf(loaderr.Join(at, "frame"), "set frame to 0 or more", "frame %d is negative", *s.Frame)
@@ -176,14 +243,38 @@ func (p *Plan) Validate() error {
 		if s.Time != nil && (*s.Time < 0 || math.IsNaN(*s.Time) || math.IsInf(*s.Time, 0)) {
 			return loaderr.Errorf(loaderr.Join(at, "time"), "set time to a non-negative number of seconds", "time %v is invalid", *s.Time)
 		}
+		if s.Frames != nil {
+			if s.Frames.Start < 0 {
+				return loaderr.Errorf(loaderr.Join(at, "frames", "start"), "set start to 0 or more", "frames.start %d is negative", s.Frames.Start)
+			}
+			if s.Frames.End <= s.Frames.Start {
+				return loaderr.Errorf(loaderr.Join(at, "frames", "end"), "set end greater than start", "frames.end %d is not after frames.start %d", s.Frames.End, s.Frames.Start)
+			}
+			if s.Frames.FPS < 0 {
+				return loaderr.Errorf(loaderr.Join(at, "frames", "fps"), "set fps to a positive integer", "frames.fps %d is negative", s.Frames.FPS)
+			}
+		}
 		if !localPath(s.Output) {
 			return loaderr.Errorf(loaderr.Join(at, "output"), "write the output as a slash-separated path relative to the media directory, without ..", "output %q is not a path inside the media directory", s.Output)
 		}
 		if len(s.Sizes) == 0 {
 			return loaderr.Errorf(loaderr.Join(at, "sizes"), "list at least one size", "shot %q has no sizes", s.Name)
 		}
-		if s.Name == GalleryShot && len(s.Sizes) != 1 {
-			return loaderr.Errorf(loaderr.Join(at, "sizes"), "give the gallery shot one size: 1280x720, or 720x1280 for a portrait template", "gallery shot has %d sizes", len(s.Sizes))
+		if s.Name == GalleryShot {
+			if s.Frames != nil {
+				return loaderr.Errorf(loaderr.Join(at, "frames"), "use frame or time on the gallery shot, and frames on the preview shot", "gallery shot must capture a single frame, not a range")
+			}
+			if len(s.Sizes) != 1 {
+				return loaderr.Errorf(loaderr.Join(at, "sizes"), "give the gallery shot one size: 1280x720, or 720x1280 for a portrait template", "gallery shot has %d sizes", len(s.Sizes))
+			}
+		}
+		if s.Name == PreviewShot {
+			if s.Frames == nil {
+				return loaderr.Errorf(loaderr.Join(at, "frames"), "give the preview shot a frames range with start and end", "preview shot has no frames range")
+			}
+			if len(s.Sizes) != 1 {
+				return loaderr.Errorf(loaderr.Join(at, "sizes"), "give the preview shot one size: at most 864x486 landscape or 486x864 portrait", "preview shot has %d sizes", len(s.Sizes))
+			}
 		}
 		for j, t := range s.Sizes {
 			size, err := t.Resolve()
@@ -193,28 +284,61 @@ func (p *Plan) Validate() error {
 			if s.Name == GalleryShot && size != GalleryLandscape && size != GalleryPortrait {
 				return loaderr.Errorf(loaderr.Join(at, "sizes", j), "give the gallery shot 1280x720, or 720x1280 for a portrait template", "gallery shot size %dx%d is not a gallery size", size.Width, size.Height)
 			}
-			file := imagePath(s.Output, size)
-			if other, ok := files[file]; ok {
-				return loaderr.Errorf(loaderr.Join(at, "sizes", j), "give the shots different outputs or sizes", "shots %q and %q both write %s", other, s.Name, file)
+			if s.Name == PreviewShot {
+				if err := CheckPreviewSize(size); err != nil {
+					return loaderr.Errorf(loaderr.Join(at, "sizes", j), "give the preview shot a size of at most 864x486 landscape or 486x864 portrait", "%v", err)
+				}
 			}
-			files[file] = s.Name
+			var outPath string
+			if s.Frames != nil {
+				outPath = sequenceDir(s.Output, size)
+			} else {
+				outPath = imagePath(s.Output, size)
+			}
+			if other, ok := files[outPath]; ok {
+				return loaderr.Errorf(loaderr.Join(at, "sizes", j), "give the shots different outputs or sizes", "shots %q and %q both write %s", other, s.Name, outPath)
+			}
+			files[outPath] = s.Name
 		}
 	}
 	return nil
 }
 
-// imagePath is the file a shot's output is written to at size.
+// imagePath is the file a single-frame shot's output is written to at size.
 func imagePath(output string, size Size) string {
 	return fmt.Sprintf("%s-%dx%d.png", output, size.Width, size.Height)
 }
 
-// Images returns the files the plan describes, shot by shot in plan order and each shot's sizes in order. The plan must be valid.
+// sequenceDir is the directory a frame-range shot's output is written to at size.
+func sequenceDir(output string, size Size) string {
+	return fmt.Sprintf("%s-%dx%d", output, size.Width, size.Height)
+}
+
+// Images returns the still PNG files the plan describes, shot by shot in plan order and each shot's sizes in order. Frame-range shots are returned by Sequences. The plan must be valid.
 func (p *Plan) Images() []Image {
 	var out []Image
 	for _, s := range p.Shots {
+		if s.Frames != nil {
+			continue
+		}
 		for _, t := range s.Sizes {
 			size, _ := t.Resolve()
 			out = append(out, Image{Shot: s.Name, Path: imagePath(s.Output, size), Size: size})
+		}
+	}
+	return out
+}
+
+// Sequences returns the frame sequences the plan describes, shot by shot in plan order and each shot's sizes in order. The plan must be valid.
+func (p *Plan) Sequences() []Sequence {
+	var out []Sequence
+	for _, s := range p.Shots {
+		if s.Frames == nil {
+			continue
+		}
+		for _, t := range s.Sizes {
+			size, _ := t.Resolve()
+			out = append(out, Sequence{Shot: s.Name, Dir: sequenceDir(s.Output, size), Size: size, Range: *s.Frames})
 		}
 	}
 	return out
@@ -302,7 +426,7 @@ func ValidateCover(size Size) error {
 	return nil
 }
 
-// Check validates the plan and verifies its inputs and images: every shot's scene and recording exist under the project directory, every image exists under the media directory as a PNG of its target size, and the GalleryShot's image is not blank. It returns every problem found, joined, or nil.
+// Check validates the plan and verifies its inputs, still images, and any present frame sequences: every shot's scene and recording exist under the project directory, every still image exists under the media directory as a PNG of its target size, the GalleryShot's image is not blank, and any frame sequence already written under the media directory matches its movie.yaml, dimensions, and preview non-blank rules. It returns every problem found, joined, or nil.
 func Check(p Plan, project, media string) error {
 	if err := p.Validate(); err != nil {
 		return err
@@ -331,6 +455,71 @@ func Check(p Plan, project, media string) error {
 			errs = append(errs, fmt.Errorf("shot %q: %w", img.Shot, err))
 		}
 	}
+	for _, seq := range p.Sequences() {
+		dir := filepath.Join(media, filepath.FromSlash(seq.Dir))
+		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := checkSequence(dir, seq); err != nil {
+			errs = append(errs, fmt.Errorf("shot %q: %w", seq.Shot, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// CheckSequences validates the plan and requires every frame sequence in p.Sequences() to exist under media with a valid movie.yaml, matching PNG frames, and non-blank start, middle and end frames for PreviewShot.
+func CheckSequences(p Plan, media string) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	var errs []error
+	for _, seq := range p.Sequences() {
+		dir := filepath.Join(media, filepath.FromSlash(seq.Dir))
+		if err := checkSequence(dir, seq); err != nil {
+			errs = append(errs, fmt.Errorf("shot %q: %w", seq.Shot, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func checkSequence(dir string, seq Sequence) error {
+	m, err := gamedebug.LoadMovieManifest(dir)
+	if err != nil {
+		return err
+	}
+	if m.Frames <= 0 {
+		return fmt.Errorf("%s: movie.yaml has %d frames, want at least 1", dir, m.Frames)
+	}
+	if m.Size.Width != seq.Size.Width || m.Size.Height != seq.Size.Height {
+		return fmt.Errorf("%s: movie.yaml size is %dx%d, want %dx%d", dir, m.Size.Width, m.Size.Height, seq.Size.Width, seq.Size.Height)
+	}
+	if seq.Range.FPS > 0 && m.FPS != seq.Range.FPS {
+		return fmt.Errorf("%s: movie.yaml fps is %d, want %d", dir, m.FPS, seq.Range.FPS)
+	}
+	var errs []error
+	// For PreviewShot, verify every frame is a valid PNG of seq.Size and review start, middle and end frames are not blank.
+	review := map[int]bool{
+		1:                  true,
+		(m.Frames + 1) / 2: true,
+		m.Frames:           true,
+	}
+	for i := 1; i <= m.Frames; i++ {
+		framePath := filepath.Join(dir, fmt.Sprintf("frame-%06d.png", i))
+		if err := checkImage(framePath, seq.Size); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if seq.Shot == PreviewShot && review[i] {
+			data, err := os.ReadFile(framePath)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if err := CheckPreviewPNG(data, framePath); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -353,6 +542,19 @@ func CheckGalleryPNG(data []byte, name string) error {
 	b := img.Bounds()
 	if got := (Size{b.Dx(), b.Dy()}); got != GalleryLandscape && got != GalleryPortrait {
 		return fmt.Errorf("%s is %dx%d, want a gallery cover of 1280x720, or 720x1280 for a portrait template", name, got.Width, got.Height)
+	}
+	return checkNotBlank(img, name)
+}
+
+// CheckPreviewPNG reports whether data, named name in its errors, is a valid hover preview frame: a PNG within PreviewMaxLandscape or PreviewMaxPortrait that is not blank.
+func CheckPreviewPNG(data []byte, name string) error {
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("%s: not a PNG: %w", name, err)
+	}
+	b := img.Bounds()
+	if err := CheckPreviewSize(Size{b.Dx(), b.Dy()}); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return checkNotBlank(img, name)
 }

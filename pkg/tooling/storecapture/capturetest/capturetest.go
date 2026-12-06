@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -24,21 +25,23 @@ import (
 // GalleryTolerance is the share of a gallery cover's pixels that may differ from its capture before AssertGalleryCover reports drift. It absorbs the floating-point differences between CPU architectures, such as fused multiply-adds on arm64, and nothing a person would see.
 const GalleryTolerance = 0.001
 
-// GalleryGame is a game that draws through its own code rather than a scene, as the project templates do, for AssertGalleryCover to capture its gallery shot. Its functions run on the test's goroutine, so they may drive an nsgotest.App and fail the test.
+// GalleryGame is a game that draws through its own code rather than a scene, as the project templates do, for AssertGalleryCover to capture its gallery shot. Its functions run on the test's goroutine, so they may drive an nsgotest.App and fail the test. Exactly one of Draw and Image is set.
 type GalleryGame struct {
 	// Step advances the game one fixed step of dt. input is the shot's input recording, or nil when it has none. It returns an error wrapping storecapture.ErrRunEnded once the run is over, such as on a game over, so a shot whose frame comes later fails.
 	Step func(step int, dt time.Duration, input replay.ActionSource) error
-	// Draw returns what the game shows at size, in points of one pixel each: the game alone, without debug overlays or editor UI.
+	// Draw returns what a 2D canvas game shows at size, in points of one pixel each: the game alone, without debug overlays or editor UI. Mutually exclusive with Image.
 	Draw func(size storecapture.Size) *core.Drawing
-	// Render configures the rasterizer, such as the background behind the drawing.
+	// Image returns an already-rasterized image of what the game shows at size, such as a 3D gpu.View read back with nsgotest.App.GPUReadPixels. Mutually exclusive with Draw.
+	Image func(size storecapture.Size) image.Image
+	// Render configures the 2D rasterizer when Draw is set, such as the background behind the drawing.
 	Render gametest.RenderOptions
 }
 
 // AssertGalleryCover renders the storecapture.GalleryShot of the capture plan at storecapture.DefaultPlanPath under project through storecapture.Render, drawing it with game, and compares the image with the one committed under storecapture.DefaultMediaDir. It fails t when they differ in more than GalleryTolerance of their pixels, writing <cover>.got.png and <cover>.diff.png beside the cover (or under GOLDEN_DIFF_DIR), and when the shot is missing, its frame is blank or the run ends before it. With -update-golden or UPDATE_GOLDEN=1 it writes the capture as the cover instead.
 func AssertGalleryCover(t testing.TB, project string, game GalleryGame) {
 	t.Helper()
-	if game.Step == nil || game.Draw == nil {
-		t.Fatal("capturetest: GalleryGame needs Step and Draw")
+	if game.Step == nil || (game.Draw == nil) == (game.Image == nil) {
+		t.Fatal("capturetest: GalleryGame needs Step and exactly one of Draw or Image")
 	}
 	planPath := filepath.Join(project, filepath.FromSlash(storecapture.DefaultPlanPath))
 	plan, err := storecapture.LoadFile(planPath)
@@ -86,12 +89,23 @@ func AssertGalleryCover(t testing.TB, project string, game GalleryGame) {
 				return err
 			}),
 			storecapture.WithCapture(func(_ context.Context, _ storecapture.Shot, size storecapture.Size, _ *sceneformat.BuiltScene, _ int) ([]byte, error) {
-				var d *core.Drawing
-				if !onTest(func() { d = game.Draw(size) }) {
-					return nil, errStopped
+				var frame image.Image
+				if game.Image != nil {
+					if !onTest(func() { frame = game.Image(size) }) {
+						return nil, errStopped
+					}
+					if frame == nil {
+						return nil, errors.New("capturetest: Image returned nil")
+					}
+				} else {
+					var d *core.Drawing
+					if !onTest(func() { d = game.Draw(size) }) {
+						return nil, errStopped
+					}
+					frame = gametest.RenderOps(size.Width, size.Height, d, game.Render)
 				}
 				var b bytes.Buffer
-				if err := png.Encode(&b, gametest.RenderOps(size.Width, size.Height, d, game.Render)); err != nil {
+				if err := png.Encode(&b, frame); err != nil {
 					return nil, err
 				}
 				return b.Bytes(), nil

@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/replay"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/game/pkg/tooling/storecapture"
 )
 
@@ -86,6 +88,154 @@ func TestRenderGalleryShot(t *testing.T) {
 	}
 	if err := storecapture.Check(plan, project, out); err != nil {
 		t.Fatalf("Check: %v", err)
+	}
+}
+
+func TestPreviewShotValidationAndBotSeed(t *testing.T) {
+	valid := []string{
+		"version: 1\nshots:\n  - name: preview\n    frames:\n      start: 60\n      end: 180\n      fps: 30\n    output: preview\n    sizes:\n      - width: 864\n        height: 486\n",
+		"version: 1\nshots:\n  - name: preview\n    bot: runner\n    seed: 42\n    frames:\n      start: 30\n      end: 150\n    output: preview\n    sizes:\n      - width: 486\n        height: 864\n",
+	}
+	for _, src := range valid {
+		p, err := storecapture.Decode([]byte(src))
+		if err != nil {
+			t.Fatalf("Decode valid preview:\n%s\nerr: %v", src, err)
+		}
+		if len(p.Images()) != 0 || len(p.Sequences()) != 1 {
+			t.Fatalf("Images=%d Sequences=%d, want 0 and 1", len(p.Images()), len(p.Sequences()))
+		}
+		enc, err := p.Encode()
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		if string(enc) != src {
+			t.Fatalf("round-trip mismatch:\ngot:\n%s\nwant:\n%s", enc, src)
+		}
+	}
+
+	refused := map[string]struct {
+		src  string
+		want string
+	}{
+		"preview without frames": {
+			"version: 1\nshots:\n  - name: preview\n    frame: 10\n    output: preview\n    sizes:\n      - width: 864\n        height: 486\n",
+			"frames",
+		},
+		"gallery with frames": {
+			"version: 1\nshots:\n  - name: gallery\n    frames:\n      start: 10\n      end: 20\n    output: gallery\n    sizes:\n      - width: 1280\n        height: 720\n",
+			"single frame",
+		},
+		"preview landscape too wide": {
+			"version: 1\nshots:\n  - name: preview\n    frames:\n      start: 10\n      end: 20\n    output: preview\n    sizes:\n      - width: 1280\n        height: 720\n",
+			"864x486",
+		},
+		"preview portrait too tall": {
+			"version: 1\nshots:\n  - name: preview\n    frames:\n      start: 10\n      end: 20\n    output: preview\n    sizes:\n      - width: 486\n        height: 900\n",
+			"486x864",
+		},
+		"preview two sizes": {
+			"version: 1\nshots:\n  - name: preview\n    frames:\n      start: 10\n      end: 20\n    output: preview\n    sizes:\n      - width: 864\n        height: 486\n      - width: 486\n        height: 864\n",
+			"2 sizes",
+		},
+		"frames end not after start": {
+			"version: 1\nshots:\n  - name: preview\n    frames:\n      start: 20\n      end: 20\n    output: preview\n    sizes:\n      - width: 864\n        height: 486\n",
+			"not after",
+		},
+		"frames negative start": {
+			"version: 1\nshots:\n  - name: preview\n    frames:\n      start: -1\n      end: 20\n    output: preview\n    sizes:\n      - width: 864\n        height: 486\n",
+			"negative",
+		},
+		"frames negative fps": {
+			"version: 1\nshots:\n  - name: preview\n    frames:\n      start: 0\n      end: 20\n      fps: -10\n    output: preview\n    sizes:\n      - width: 864\n        height: 486\n",
+			"negative",
+		},
+		"frames combined with frame": {
+			"version: 1\nshots:\n  - name: clip\n    frame: 5\n    frames:\n      start: 0\n      end: 20\n    output: clip\n    sizes:\n      - width: 320\n        height: 180\n",
+			"combines frames",
+		},
+		"bot combined with recording": {
+			"version: 1\nshots:\n  - name: preview\n    recording: r.replay.yaml\n    bot: runner\n    frames:\n      start: 0\n      end: 20\n    output: preview\n    sizes:\n      - width: 864\n        height: 486\n",
+			"both recording and bot",
+		},
+		"seed without bot": {
+			"version: 1\nshots:\n  - name: preview\n    seed: 7\n    frames:\n      start: 0\n      end: 20\n    output: preview\n    sizes:\n      - width: 864\n        height: 486\n",
+			"seed without bot",
+		},
+	}
+	for name, tc := range refused {
+		_, err := storecapture.Decode([]byte(tc.src))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Decode = %v, want error containing %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestRenderPreviewSequenceAndErrors(t *testing.T) {
+	project := t.TempDir()
+	writeFile(t, project, "scenes/arena.scene.yaml", []byte(gallerySceneYAML))
+	assets := storecapture.WithAssets(sceneformat.AtlasMap{"actors": makeTestAtlas(t)})
+
+	plan := galleryPlan(t, "  - name: preview\n    scene: scenes/arena.scene.yaml\n    frames:\n      start: 4\n      end: 10\n      fps: 30\n    output: preview\n    sizes:\n      - width: 320\n        height: 180\n")
+	out := filepath.Join(t.TempDir(), "media")
+	if err := storecapture.Render(context.Background(), plan, out, storecapture.WithProjectDir(project), assets); err != nil {
+		t.Fatalf("Render(preview): %v", err)
+	}
+	if err := storecapture.Check(plan, project, out); err != nil {
+		t.Fatalf("Check(preview): %v", err)
+	}
+	if err := storecapture.CheckSequences(plan, out); err != nil {
+		t.Fatalf("CheckSequences(preview): %v", err)
+	}
+	seqDir := filepath.Join(out, "preview-320x180")
+	m, err := gamedebug.LoadMovieManifest(seqDir)
+	if err != nil {
+		t.Fatalf("LoadMovieManifest: %v", err)
+	}
+	// Steps 4, 6, 8, 10 at 30 fps (every 2 steps of 60 Hz) => 4 frames.
+	if m.Frames != 4 || m.FPS != 30 || m.Rate != 60 || m.Size.Width != 320 || m.Size.Height != 180 {
+		t.Fatalf("movie.yaml = %+v, want 4 frames at 30/60 fps 320x180", m)
+	}
+
+	// Blank frame in preview is refused.
+	writeFile(t, project, "scenes/empty.scene.yaml", []byte(emptySceneYAML))
+	blankPlan := galleryPlan(t, "  - name: preview\n    scene: scenes/empty.scene.yaml\n    frames:\n      start: 2\n      end: 6\n      fps: 30\n    output: preview\n    sizes:\n      - width: 320\n        height: 180\n")
+	if err := storecapture.Render(context.Background(), blankPlan, filepath.Join(t.TempDir(), "blank"), storecapture.WithProjectDir(project)); err == nil || !strings.Contains(err.Error(), "blank") {
+		t.Fatalf("Render(blank preview) = %v, want blank error", err)
+	}
+
+	// Run ending before frames.end is refused.
+	err = storecapture.Render(context.Background(), plan, filepath.Join(t.TempDir(), "ended"),
+		storecapture.WithProjectDir(project),
+		assets,
+		storecapture.WithStepFunc(func(_ storecapture.Shot, step int, _ time.Duration, _ *sceneformat.BuiltScene, _ replay.ActionSource) error {
+			if step == 7 {
+				return fmt.Errorf("game over: %w", storecapture.ErrRunEnded)
+			}
+			return nil
+		}),
+	)
+	if !errors.Is(err, storecapture.ErrRunEnded) || !strings.Contains(err.Error(), "the run ended at step 7, before frame 10") {
+		t.Fatalf("Render(ended preview) = %v, want ended at step 7 before frame 10", err)
+	}
+
+	// Recording shorter than frames.end is refused.
+	rec := &replay.Recording{Version: replay.FormatVersion, Seed: 1, Rate: 60, TotalSteps: 8, Actions: []string{"right"}, Events: []replay.StepEvent{{Step: 0, Press: []int{0}}}}
+	recData, err := rec.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, project, "recordings/short.replay.yaml", recData)
+	shortPlan := galleryPlan(t, "  - name: preview\n    scene: scenes/arena.scene.yaml\n    recording: recordings/short.replay.yaml\n    frames:\n      start: 2\n      end: 10\n      fps: 30\n    output: preview\n    sizes:\n      - width: 320\n        height: 180\n")
+	if err := storecapture.Render(context.Background(), shortPlan, filepath.Join(t.TempDir(), "short"), storecapture.WithProjectDir(project), assets); err == nil || !strings.Contains(err.Error(), "frame 10 is after the recording recordings/short.replay.yaml ends at step 8") {
+		t.Fatalf("Render(short recording preview) = %v, want recording end error", err)
+	}
+
+	// Corrupting the middle frame to blank fails CheckSequences.
+	if err := os.WriteFile(filepath.Join(seqDir, "frame-000002.png"), pngOf(t, 320, 180), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := storecapture.CheckSequences(plan, out); err == nil || !strings.Contains(err.Error(), "blank") {
+		t.Fatalf("CheckSequences(blank middle frame) = %v, want blank error", err)
 	}
 }
 

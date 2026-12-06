@@ -66,22 +66,23 @@ func TestCheckWarnsAboutTemplateResidueWithoutFailing(t *testing.T) {
 	nameLine, _ := loaderr.FindField(b, "name")
 	ruleAndDataFiles := []string{
 		"board.yaml", "game.go", "hud.go", "notice.go", "project.go", "render.go", "rules.go",
-		"rules.yaml", "save.go", "strings/en.yaml", "strings/zh.yaml", "table.go",
+		"rules.yaml", "save.go", "store/capture.yaml", "strings/en.yaml", "strings/zh.yaml", "table.go",
 	}
 	want := []string{
 		gameYAML + ":" + strconv.Itoa(originLine) + ": warning: " + strconv.Itoa(len(ruleAndDataFiles)) + ` rule and data files still equal template "cards2d": ` + strings.Join(ruleAndDataFiles, ", ") + "; change them, or add rules or data to origin.keep for a deliberate copy",
 		gameYAML + ":" + strconv.Itoa(nameLine) + `: warning: name "Suit Ladders" is still template "cards2d"'s; name the game, or add name to origin.keep`,
 		filepath.Join(dir, "README.md") + `: warning: README.md is still template "cards2d"'s; rewrite it for this game, or add readme to origin.keep`,
+		filepath.Join(dir, "CREDITS.md") + `: warning: CREDITS.md is still template "cards2d"'s; rewrite it for this game, or add credits to origin.keep`,
 		skippedTablesNote,
 	}
 	if got := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n"); !slices.Equal(got, want) {
 		t.Fatalf("stderr =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if !strings.HasSuffix(stdout.String(), ": no problems, 3 template residue warnings\n") {
-		t.Fatalf("stdout = %q, want the summary to count 3 warnings", stdout)
+	if !strings.HasSuffix(stdout.String(), ": no problems, 4 template residue warnings\n") {
+		t.Fatalf("stdout = %q, want the summary to count 4 warnings", stdout)
 	}
 
-	// Editing every rule and data file, renaming the game and rewriting the README clears every warning.
+	// Editing every rule and data file, renaming the game and rewriting the README and CREDITS clears every warning.
 	for _, name := range ruleAndDataFiles {
 		comment := "// edited\n"
 		if filepath.Ext(name) == ".yaml" {
@@ -100,6 +101,9 @@ func TestCheckWarnsAboutTemplateResidueWithoutFailing(t *testing.T) {
 		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Card Night\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "CREDITS.md"), []byte("# Credits\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	a, stdout, stderr = newTestApp(t)
@@ -258,10 +262,10 @@ func TestGameNewTemplateResidueAppearsInEditorMCPGameCheck(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Problems) != 3 {
-		t.Fatalf("game_check problems = %+v, want 3 template residue warnings", got.Problems)
+	if len(got.Problems) != 4 {
+		t.Fatalf("game_check problems = %+v, want 4 template residue warnings", got.Problems)
 	}
-	var hasRulesData, hasName, hasReadme bool
+	var hasRulesData, hasName, hasReadme, hasCredits bool
 	for _, p := range got.Problems {
 		if p.Severity != "warning" || !strings.HasPrefix(p.Message, "warning: ") {
 			t.Errorf("problem %+v missing warning severity/prefix", p)
@@ -279,9 +283,11 @@ func TestGameNewTemplateResidueAppearsInEditorMCPGameCheck(t *testing.T) {
 			}
 		case p.File == "README.md" && strings.Contains(p.Message, `README.md is still template "cards2d"'s`):
 			hasReadme = true
+		case p.File == "CREDITS.md" && strings.Contains(p.Message, `CREDITS.md is still template "cards2d"'s`):
+			hasCredits = true
 		}
 	}
-	if !hasRulesData || !hasName || !hasReadme {
-		t.Fatalf("missing expected warnings (rulesData=%v name=%v readme=%v): %+v", hasRulesData, hasName, hasReadme, got.Problems)
+	if !hasRulesData || !hasName || !hasReadme || !hasCredits {
+		t.Fatalf("missing expected warnings (rulesData=%v name=%v readme=%v credits=%v): %+v", hasRulesData, hasName, hasReadme, hasCredits, got.Problems)
 	}
 }

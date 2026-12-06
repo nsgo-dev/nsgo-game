@@ -2,7 +2,9 @@ package capturetest_test
 
 import (
 	"fmt"
+	"image"
 	"image/color"
+	"image/draw"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -174,6 +176,45 @@ func TestAssertGalleryCoverStopsTheRenderWhenTheGameFailsTheTest(t *testing.T) {
 	}
 	if steps != 5 {
 		t.Fatalf("the game stepped %d times, want none after it failed the test at step 5", steps)
+	}
+}
+
+func TestAssertGalleryCoverWithImage(t *testing.T) {
+	t.Setenv("GOLDEN_DIFF_DIR", "")
+	dir := galleryProject(t, 5)
+	makeGame := func(shift int) capturetest.GalleryGame {
+		return capturetest.GalleryGame{
+			Step: func(int, time.Duration, replay.ActionSource) error { return nil },
+			Image: func(size storecapture.Size) image.Image {
+				img := image.NewRGBA(image.Rect(0, 0, size.Width, size.Height))
+				draw.Draw(img, img.Bounds(), &image.Uniform{C: color.RGBA{R: 0x10, G: 0x18, B: 0x20, A: 0xff}}, image.Point{}, draw.Src)
+				draw.Draw(img, image.Rect(100+shift, 100, 260+shift, 260), &image.Uniform{C: color.RGBA{R: 0xf2, G: 0xaa, B: 0x4c, A: 0xff}}, image.Point{}, draw.Src)
+				return img
+			},
+		}
+	}
+
+	t.Setenv("UPDATE_GOLDEN", "1")
+	capturetest.AssertGalleryCover(t, dir, makeGame(0))
+
+	t.Setenv("UPDATE_GOLDEN", "")
+	capturetest.AssertGalleryCover(t, dir, makeGame(0))
+
+	failed, msg := runFailingSubtest(t, func(tb testing.TB) {
+		capturetest.AssertGalleryCover(tb, dir, makeGame(50))
+	})
+	if !failed || !strings.Contains(msg, "differs from its capture in") {
+		t.Fatalf("shifted Image: failed=%v %q, want drift reported", failed, msg)
+	}
+
+	// Setting both Draw and Image is rejected.
+	failed, msg = runFailingSubtest(t, func(tb testing.TB) {
+		g := makeGame(0)
+		g.Draw = func(storecapture.Size) *core.Drawing { return nil }
+		capturetest.AssertGalleryCover(tb, dir, g)
+	})
+	if !failed || !strings.Contains(msg, "exactly one of Draw or Image") {
+		t.Fatalf("both Draw and Image: failed=%v %q, want validation error", failed, msg)
 	}
 }
 

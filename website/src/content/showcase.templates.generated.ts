@@ -4,19 +4,32 @@
 import { repoTreeUrl } from '../links.ts'
 import type { ShowcaseEntry } from './showcase.ts'
 import cover0 from "../../../template/template/store/media/gallery-1280x720.png"
+import cover1 from "../../../template/action3d/template/store/media/gallery-1280x720.png"
+import cover2 from "../../../template/cards2d/template/store/media/gallery-1280x720.png"
+import cover3 from "../../../template/coop2d/template/store/media/gallery-1280x720.png"
+import cover4 from "../../../template/farm2d/template/store/media/gallery-1280x720.png"
 import cover5 from "../../../template/fighting2d/template/store/media/gallery-1280x720.png"
+import cover6 from "../../../template/fps3d/template/store/media/gallery-1280x720.png"
+import cover7 from "../../../template/idle/template/store/media/gallery-720x1280.png"
 import cover8 from "../../../template/league2d/template/store/media/gallery-720x1280.png"
+import cover9 from "../../../template/match3/template/store/media/gallery-720x1280.png"
 import cover10 from "../../../template/merge2d/template/store/media/gallery-720x1280.png"
 import cover11 from "../../../template/metroidvania2d/template/store/media/gallery-1280x720.png"
 import cover12 from "../../../template/physics2d/template/store/media/gallery-1280x720.png"
 import cover13 from "../../../template/platformer2d/template/store/media/gallery-1280x720.png"
+import cover14 from "../../../template/puzzle2d/template/store/media/gallery-720x1280.png"
+import cover15 from "../../../template/racing3d/template/store/media/gallery-1280x720.png"
+import cover16 from "../../../template/rhythm/template/store/media/gallery-1280x720.png"
 import cover17 from "../../../template/roguelike2d/template/store/media/gallery-1280x720.png"
 import cover18 from "../../../template/rpg2d/template/store/media/gallery-1280x720.png"
 import cover19 from "../../../template/rts2d/template/store/media/gallery-1280x720.png"
+import cover20 from "../../../template/shell2d/template/store/media/gallery-720x1280.png"
 import cover21 from "../../../template/shmup2d/template/store/media/gallery-720x1280.png"
+import cover22 from "../../../template/survivors2d/template/store/media/gallery-1280x720.png"
 import cover23 from "../../../template/tap2d/template/store/media/gallery-720x1280.png"
 import cover24 from "../../../template/towerdefense2d/template/store/media/gallery-1280x720.png"
 import cover25 from "../../../template/versus2d/template/store/media/gallery-1280x720.png"
+import cover26 from "../../../template/visualnovel/template/store/media/gallery-1280x720.png"
 
 export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
   {
@@ -84,6 +97,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["3D", "Action"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/action3d/template"),
+    cover: cover1,
     license: "Apache-2.0",
   },
   {
@@ -117,6 +131,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["Card"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/cards2d/template"),
+    cover: cover2,
     license: "Apache-2.0",
   },
   {
@@ -150,6 +165,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["Co-op"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/coop2d/template"),
+    cover: cover3,
     license: "Apache-2.0",
   },
   {
@@ -183,6 +199,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["Farming", "Life Sim", "Crafting", "Schedule"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/farm2d/template"),
+    cover: cover4,
     license: "Apache-2.0",
   },
   {
@@ -250,6 +267,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["3D", "FPS"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/fps3d/template"),
+    cover: cover6,
     license: "Apache-2.0",
   },
   {
@@ -283,6 +301,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["Idle", "Portrait"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/idle/template"),
+    cover: cover7,
     license: "Apache-2.0",
   },
   {
@@ -350,6 +369,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["Puzzle", "Match 3", "Portrait"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/match3/template"),
+    cover: cover9,
     license: "Apache-2.0",
   },
   {
@@ -519,6 +539,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["Puzzle", "Portrait"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/puzzle2d/template"),
+    cover: cover14,
     license: "Apache-2.0",
   },
   {
@@ -552,6 +573,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["3D", "Racing"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/racing3d/template"),
+    cover: cover15,
     license: "Apache-2.0",
   },
   {
@@ -585,6 +607,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["Rhythm"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/rhythm/template"),
+    cover: cover16,
     license: "Apache-2.0",
   },
   {
@@ -720,6 +743,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["App Shell", "Navigation", "Settings", "Arcade", "Portrait"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/shell2d/template"),
+    cover: cover20,
     license: "Apache-2.0",
   },
   {
@@ -787,6 +811,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["Survivors", "Bullet Heaven"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/survivors2d/template"),
+    cover: cover22,
     license: "Apache-2.0",
   },
   {
@@ -922,6 +947,7 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
     tags: ["Visual Novel"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/visualnovel/template"),
+    cover: cover26,
     license: "Apache-2.0",
   },
 ]

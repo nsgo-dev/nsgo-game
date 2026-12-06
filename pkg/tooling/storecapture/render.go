@@ -102,10 +102,11 @@ type RunOptions struct {
 
 // RunResult summarizes a completed Run call.
 type RunResult struct {
-	PlanPath string
-	OutDir   string
-	Images   []Image
-	Rendered bool
+	PlanPath  string
+	OutDir    string
+	Images    []Image
+	Sequences []Sequence
+	Rendered  bool
 }
 
 // Run loads a project's capture plan, optionally filters it to opts.ShotName, renders every shot
@@ -147,11 +148,17 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 		if err := Check(filtered, dir, media); err != nil {
 			return RunResult{}, err
 		}
+		if opts.ShotName != "" && len(filtered.Sequences()) > 0 {
+			if err := CheckSequences(filtered, media); err != nil {
+				return RunResult{}, err
+			}
+		}
 		return RunResult{
-			PlanPath: planFile,
-			OutDir:   media,
-			Images:   filtered.Images(),
-			Rendered: false,
+			PlanPath:  planFile,
+			OutDir:    media,
+			Images:    filtered.Images(),
+			Sequences: filtered.Sequences(),
+			Rendered:  false,
 		}, nil
 	}
 	renderOpts := make([]RenderOption, 0, len(opts.RenderOptions)+1)
@@ -163,11 +170,17 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	if err := Check(filtered, dir, media); err != nil {
 		return RunResult{}, err
 	}
+	if len(filtered.Sequences()) > 0 {
+		if err := CheckSequences(filtered, media); err != nil {
+			return RunResult{}, err
+		}
+	}
 	return RunResult{
-		PlanPath: planFile,
-		OutDir:   media,
-		Images:   filtered.Images(),
-		Rendered: true,
+		PlanPath:  planFile,
+		OutDir:    media,
+		Images:    filtered.Images(),
+		Sequences: filtered.Sequences(),
+		Rendered:  true,
 	}, nil
 }
 
@@ -253,6 +266,12 @@ func renderShot(ctx context.Context, shot Shot, cfg renderConfig, resolver scene
 		seed = rec.Seed
 		player = replay.NewPlayer(rec)
 		rate = player.Rate()
+	} else if shot.Seed != nil {
+		seed = *shot.Seed
+	}
+
+	if shot.Frames != nil {
+		return renderSequenceShot(ctx, shot, cfg, built, player, seed, rate, out)
 	}
 
 	targetSteps := 0
@@ -392,6 +411,187 @@ func renderShot(ctx context.Context, shot Shot, cfg renderConfig, resolver scene
 			return err
 		}
 		if err := os.WriteFile(dest, item.data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func renderSequenceShot(ctx context.Context, shot Shot, cfg renderConfig, built *sceneformat.BuiltScene, player *replay.Player, seed uint64, rate int, out string) error {
+	fr := *shot.Frames
+	if player != nil && fr.End > player.TotalSteps() {
+		return fmt.Errorf("frame %d is after the recording %s ends at step %d", fr.End, shot.Recording, player.TotalSteps())
+	}
+	outFPS := fr.FPS
+	if outFPS == 0 {
+		if rate%30 == 0 {
+			outFPS = 30
+		} else {
+			outFPS = rate
+		}
+	}
+	if rate%outFPS != 0 {
+		return fmt.Errorf("frames.fps %d does not evenly divide simulation step rate %d", outFPS, rate)
+	}
+	spf := rate / outFPS
+
+	type seqTarget struct {
+		size   Size
+		relDir string
+		frames [][]byte
+	}
+	targets := make([]seqTarget, 0, len(shot.Sizes))
+	for _, t := range shot.Sizes {
+		size, err := t.Resolve()
+		if err != nil {
+			return err
+		}
+		targets = append(targets, seqTarget{
+			size:   size,
+			relDir: sequenceDir(shot.Output, size),
+		})
+	}
+
+	captureAt := func(step int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for i := range targets {
+			t := &targets[i]
+			frameIdx := len(t.frames) + 1
+			label := fmt.Sprintf("%s/frame-%06d.png", t.relDir, frameIdx)
+			var data []byte
+			var err error
+			if cfg.capture != nil {
+				data, err = cfg.capture(ctx, shot, t.size, built, step)
+			} else {
+				data, err = renderBuiltScenePNG(built, t.size)
+			}
+			if err != nil {
+				return fmt.Errorf("render %s: %w", label, err)
+			}
+			if err := checkPNGBytes(data, label, t.size); err != nil {
+				return err
+			}
+			if shot.Name == PreviewShot {
+				if err := CheckPreviewPNG(data, label); err != nil {
+					return fmt.Errorf("frame %d: %w", step, err)
+				}
+			}
+			t.frames = append(t.frames, data)
+		}
+		return nil
+	}
+
+	if fr.Start == 0 {
+		if err := captureAt(0); err != nil {
+			return err
+		}
+	}
+
+	movers := collectEightDirectionMovers(built)
+	var stepErr error
+	stepIndex := 0
+	loop := &game.Loop{Rate: rate}
+	loop.Update = func(dt time.Duration) {
+		if stepErr != nil {
+			return
+		}
+		stepIndex++
+		if player != nil {
+			player.Step()
+		}
+		stepEightDirectionMovers(movers, player, dt)
+		if built != nil {
+			built.Update(dt)
+			built.Step(dt)
+		}
+		if cfg.stepFunc != nil {
+			if err := cfg.stepFunc(shot, stepIndex, dt, built, player); err != nil {
+				stepErr = err
+			}
+		}
+	}
+
+	movieDir, err := os.MkdirTemp("", "storecapture-movie-*")
+	if err != nil {
+		return fmt.Errorf("create temp movie dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(movieDir) }()
+
+	// Drive one fixed simulation step per movie tick so we can stop immediately on ErrRunEnded and capture every step in [Start, End] matching the output frame stride.
+	sess, err := gamedebug.StartMovie(nil, loop, gamedebug.MovieOptions{
+		Dir:    movieDir,
+		FPS:    rate,
+		Frames: fr.End,
+		Seed:   seed,
+		Replay: shot.Recording,
+		Capture: func(context.Context) (*image.RGBA, error) {
+			if stepErr != nil {
+				return nil, stepErr
+			}
+			if stepIndex >= fr.Start && stepIndex <= fr.End && (stepIndex-fr.Start)%spf == 0 {
+				if err := captureAt(stepIndex); err != nil {
+					return nil, err
+				}
+			}
+			return intermediateFrameRGBA, nil
+		},
+	})
+	if err != nil {
+		return err
+	}
+	stopOnCancel := context.AfterFunc(ctx, func() {
+		_, _ = sess.Stop()
+	})
+	_, err = sess.Wait()
+	stopOnCancel()
+	if stepErr != nil {
+		if errors.Is(stepErr, ErrRunEnded) {
+			at := "before"
+			if stepIndex >= fr.End {
+				at = "at"
+			}
+			return fmt.Errorf("the run ended at step %d, %s frame %d: %w", stepIndex, at, fr.End, stepErr)
+		}
+		return stepErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	for _, t := range targets {
+		destDir := filepath.Join(out, filepath.FromSlash(t.relDir))
+		if err := os.RemoveAll(destDir); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(destDir, 0o755); err != nil {
+			return err
+		}
+		for i, data := range t.frames {
+			name := filepath.Join(destDir, fmt.Sprintf("frame-%06d.png", i+1))
+			if err := os.WriteFile(name, data, 0o644); err != nil {
+				return err
+			}
+		}
+		manifestData, err := gamedebug.EncodeMovieManifest(gamedebug.MovieManifest{
+			Version: gamedebug.MovieManifestVersion,
+			FPS:     outFPS,
+			Rate:    rate,
+			Frames:  len(t.frames),
+			Steps:   len(t.frames) * spf,
+			Size:    gamedebug.MovieSize{Width: t.size.Width, Height: t.size.Height},
+			Seed:    seed,
+			Replay:  shot.Recording,
+			Audio:   gamedebug.MovieAudioVideoOnly,
+		})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(destDir, "movie.yaml"), manifestData, 0o644); err != nil {
 			return err
 		}
 	}

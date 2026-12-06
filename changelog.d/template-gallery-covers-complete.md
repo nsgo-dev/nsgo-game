@@ -1,0 +1,6 @@
+### Added
+
+- `pkg/tooling/storecapture`: capture plans now support `frames` ranges (`start`, `end`, optional `fps`), optional `bot` and `seed` selectors, and the `preview` shot rules (at most 864x486 landscape or 486x864 portrait, non-blank start/middle/end frames, image sequence output with `movie.yaml`), plus `CheckPreviewSize`, `CheckPreviewPNG`, `Plan.Sequences` and `CheckSequences` (#1962).
+- `pkg/tooling/storecapture/capturetest`: `GalleryGame.Image` lets 3D `gpu.View` templates capture gallery covers directly from `nsgotest.App.GPUReadPixels` (#1962).
+- `pkg/tooling/templatemeta`: `template.yaml` now accepts an optional `preview` block (`source` HTTPS `.mp4`, `sha256`, `size`, optional `width`/`height`) with `PreviewMaxSize` validation and website showcase generation wiring (#1962).
+- `template`: added deterministic `gallery` covers, `preview` capture plan shots, `gallery_test.go` tests and `CREDITS.md` entries to the remaining thirteen templates (`action3d`, `cards2d`, `coop2d`, `farm2d`, `fps3d`, `idle`, `match3`, `puzzle2d`, `racing3d`, `rhythm`, `shell2d`, `survivors2d`, `visualnovel`), `preview` shots to the other fourteen templates, and `CREDITS.md` cover entries to `physics2d` and `versus2d`, so all twenty-seven templates have covers enforced in CI (#1962).

@@ -27,6 +27,12 @@ inputs: [keyboard, touch]
 platforms: [desktop, web]
 tags: [puzzle, one-touch]
 cover: store/media/gallery-720x1280.png
+preview:
+  source: https://cdn.nsgo.games/previews/puzzle2d.mp4
+  sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  size: 245760
+  width: 486
+  height: 864
 `
     const manifest = parseTemplateManifest(raw, 'puzzle2d/template.yaml')
     const entry = manifestToShowcaseEntry(manifest, 'template/puzzle2d/template')
@@ -40,6 +46,7 @@ cover: store/media/gallery-720x1280.png
     assert.deepEqual(entry.tags, ['Puzzle', 'One-Touch', 'Portrait'])
     assert.deepEqual(entry.targets, ['macOS', 'Windows', 'Linux', 'Web'])
     assert.equal(entry.cover, 'store/media/gallery-720x1280.png')
+    assert.equal(entry.preview, 'https://cdn.nsgo.games/previews/puzzle2d.mp4')
     for (const lang of LANGS) {
       assert.ok(entry.title[lang].length > 0, `missing title.${lang}`)
       assert.ok(entry.description[lang].length > 0, `missing description.${lang}`)
@@ -47,6 +54,7 @@ cover: store/media/gallery-720x1280.png
     const rendered = renderGeneratedShowcase([entry])
     assert.ok(rendered.includes('GENERATED_TEMPLATE_SHOWCASE_ENTRIES'))
     assert.ok(rendered.includes('repoTreeUrl("template/puzzle2d/template")'))
+    assert.ok(rendered.includes('    preview: "https://cdn.nsgo.games/previews/puzzle2d.mp4",'))
     // A cover relative to the repository root is imported, so Vite bundles it, rather than written as a path the site does not serve.
     const withCover = renderGeneratedShowcase([{ ...entry, cover: 'template/puzzle2d/template/store/media/gallery-720x1280.png' }])
     assert.ok(withCover.includes('import cover0 from "../../../template/puzzle2d/template/store/media/gallery-720x1280.png"'))

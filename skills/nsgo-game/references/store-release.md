@@ -13,7 +13,7 @@ go tool game capture -check              # verify existing PNGs without re-rende
 ```
 
 - Every shot renders deterministically through fixed-step movie mode (`gamedebug.RecordMovie`) and fails if any output PNG does not match its target dimensions or aspect ratio.
-- A shot fails when its `frame` or `time` comes after its recording's last step, or after its `StepFunc` returns `storecapture.ErrRunEnded`. A shot named `gallery` is a template's gallery cover: exactly one size, 1280x720 (720x1280 for a portrait template), and it fails when the frame is blank.
+- A shot fails when its `frame`, `time` or `frames.end` comes after its recording's last step, or after its `StepFunc` returns `storecapture.ErrRunEnded`. A shot named `gallery` is a template's gallery cover (exactly one size: 1280x720, or 720x1280 for portrait), and a shot named `preview` is its hover clip frame sequence (`frames: {start, end, fps}`, at most 864x486 landscape or 486x864 portrait); both fail on blank frames.
 - Covers must be at least `960x540` and within 5% of `16:9` (`1280x720` via `minigame_share` or explicit size).
 - Point `store/<locale>/listing.yaml` media paths at the rendered PNGs (for example `../media/title-1290x2796.png`), or run `go tool game capture -out store/<locale>/screenshots`.
 

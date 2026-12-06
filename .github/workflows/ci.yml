@@ -185,9 +185,7 @@ jobs:
             echo "::group::$name"
             if ! (
               set -euo pipefail
-              if [ -f "$dir/store/capture.yaml" ]; then
-                go tool nsgo test "./$dir" -- -tags gallery -run '^TestGalleryCover$' -count=1
-              fi
+              go tool nsgo test "./$dir" -- -tags gallery -run '^TestGalleryCover$' -count=1
               game="$RUNNER_TEMP/${name}game"
               cp -R "$dir" "$game"
               sed "s|{{.Module}}|example.com/${name}game|" "$game/go.mod.tmpl" > "$game/go.mod"
