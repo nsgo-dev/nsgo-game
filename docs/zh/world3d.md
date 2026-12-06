@@ -250,7 +250,31 @@ _, _, _ = err, res, collider
 
 `scenemodel.Build` 会按文档子树的 SHA-256 哈希缓存 CSG 结果，避免重复构建未改动的灰盒。设置 `collision: true` 会在 `Built.CSGColliders` 中生成世界空间 `*physics3d.TriMeshCollider`（可用 `Built.AddCSGCollidersToWorld` 批量注册到物理世界）。放在组合节点之外的 CSG 形状是合法的，会作为独立的根 CSG 对象单独求值（忽略其 `op`），因此单个灰盒方块无需再包一层只有一个子对象的 `union`；`game check`、`sceneformat.Validate` 与 `scenemodel.Build` 对此结论一致。`game check` 会校验 `csg.mesh` 模型路径与 `csg.path` 指向的 `Path3D` 对象；`go tool game bake csg <scene.yaml> <object>` 将组合结果烘焙为 `.glb`（保留材质与 `extras.collider` 碰撞元数据），并把场景中的 CSG 子树替换为 `model:` 对象。
 
-多边形的 `points` 必须构成简单轮廓：至少三个有限点（连续重复的点只算一个），面积不为零，任何边都不与其他边相交或接触，且最多 2048 个点；`mode: spin` 时轮廓绕 Y 轴旋转，因此每个点的 X 都必须 >= 0，且至少有一个点 X > 0。`sceneformat.Validate`（以及 `Parse` 与 `game check`）会在 `csg.points`（或出错的那个点，附带行号）报告违反的规则，`csg.ValidatePolygon` 对代码中构造的轮廓应用同一套规则。只有求值时才能发现的 CSG 错误，例如组合失败、`csg.path` 指向的不是 `Path3D`、`csg.mesh` 无法加载，会由 `scenemodel.Build` 与 `scenemodel.BakeCSG` 以 `*sceneformat.FieldError` 返回，其 `Path` 指向出错对象的 `csg` 字段（或其 `op`、`path`、`mesh`、`shell.thickness`），工具可据此定位到行。
+多边形的 `points` 必须构成简单轮廓：至少三个有限点（连续重复的点只算一个），面积不为零，任何边都不与其他边相交或接触，且最多 2048 个点；`mode: spin` 时轮廓绕 Y 轴旋转，因此每个点的 X 都必须 >= 0，且至少有一个点 X > 0。`polygon` 还接受可选的 `holes`（代码中对应 `Polygon.Holes`），即与 `points` 同处 XY 平面的一组内部轮廓，在 `depth`、`spin` 和 `path` 三种模式下都能直接挖空，垫圈、窗框、镂空字母与空心管道无需再手动减去一个副本。每个孔洞都必须是至少包含三个不同有限点、面积不为零的简单轮廓，严格位于 `points` 内部且不与 `points` 或其他孔洞相交或接触，孔洞之间不能嵌套，且 `points` 与所有 `holes` 的总点数不得超过 2048（在 `mode: spin` 下由于孔洞严格位于 `points` 内，X >= 0 自动成立）。孔洞侧壁法线指向孔洞中心，每个孔洞侧壁的 UV 沿自身周长展开；端盖在三角化时直接扣除所有孔洞。`sceneformat.Validate`（以及 `Parse` 与 `game check`）会在 `csg.points`（或 `csg.points.<i>`）、`csg.holes.<h>`（或 `csg.holes.<h>.<i>`），以及在非 `polygon` 形状上设置 `holes` 时的 `csg.holes` 报告违反的规则并附带行号；`csg.ValidatePolygon` 与 `csg.ValidatePolygonHoles` 在代码中应用同一套规则（单点错误 `PolygonPointError.Hole` 在外轮廓上为 `-1`，在孔洞上为孔洞索引）。只有求值时才能发现的 CSG 错误，例如组合失败、`csg.path` 指向的不是 `Path3D`、`csg.mesh` 无法加载，会由 `scenemodel.Build` 与 `scenemodel.BakeCSG` 以 `*sceneformat.FieldError` 返回，其 `Path` 指向出错对象的 `csg` 字段（或其 `op`、`path`、`mesh`、`shell.thickness`），工具可据此定位到行。
+
+```yaml
+- id: washer
+  csg:
+    shape: polygon
+    mode: depth
+    depth: 0.3
+    points: [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+    holes:
+      - [[-0.4, -0.4], [-0.4, 0.4], [0.4, 0.4], [0.4, -0.4]]
+- id: pipeRoute
+  path3d:
+    points:
+      - {p: [0.5, 0, 0]}
+      - {p: [2.5, 0, -1], in: [-0.8, 0, 0]}
+- id: pipe
+  csg:
+    shape: polygon
+    mode: path
+    path: pipeRoute
+    points: [[-0.3, -0.3], [0.3, -0.3], [0.3, 0.3], [-0.3, 0.3]]
+    holes:
+      - [[-0.2, -0.2], [-0.2, 0.2], [0.2, 0.2], [0.2, -0.2]]
+```
 
 ## 为实例化渲染提供数据
 

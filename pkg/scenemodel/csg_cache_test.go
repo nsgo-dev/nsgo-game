@@ -99,3 +99,69 @@ layers:
 		t.Fatalf("expected cache hits across concurrent builds, got hits=%d misses=%d", hits, misses)
 	}
 }
+
+func TestCSGPolygonHolesCacheInvalidation(t *testing.T) {
+	ClearCSGCache()
+	yamlSrc := `version: 4
+layers:
+  - name: world
+    objects:
+      - id: washer
+        csg:
+          shape: polygon
+          mode: depth
+          depth: 0.3
+          points: [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+          holes:
+            - [[-0.4, -0.4], [-0.4, 0.4], [0.4, 0.4], [0.4, -0.4]]
+`
+	docA, err := sceneformat.Parse([]byte(yamlSrc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtA, err := Build(docA, scene3d.NewNode("r1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1, m1 := csgCacheStats()
+	if h1 != 0 || m1 != 1 {
+		t.Fatalf("after first build: hits=%d misses=%d, want 0/1", h1, m1)
+	}
+
+	// Identical polygon with holes hits the cache.
+	if _, err := Build(docA, scene3d.NewNode("r2"), nil); err != nil {
+		t.Fatal(err)
+	}
+	h2, m2 := csgCacheStats()
+	if h2 != 1 || m2 != 1 {
+		t.Fatalf("after identical build: hits=%d misses=%d, want 1/1", h2, m2)
+	}
+
+	// Editing one hole point must miss the cache and rebuild a different mesh.
+	docB := docA.Clone()
+	docB.Layers[0].Objects[0].CSG.Holes[0][2] = [2]float32{0.6, 0.6}
+	builtB, err := Build(docB, scene3d.NewNode("r3"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h3, m3 := csgCacheStats()
+	if h3 != 1 || m3 != 2 {
+		t.Fatalf("after editing one hole point: hits=%d misses=%d, want 1/2", h3, m3)
+	}
+	if len(builtA.Drawables) != 1 || len(builtB.Drawables) != 1 || len(builtA.Drawables[0].Parts) == 0 || len(builtB.Drawables[0].Parts) == 0 {
+		t.Fatalf("expected built washer drawables/parts, got %d and %d", len(builtA.Drawables), len(builtB.Drawables))
+	}
+	if builtA.Drawables[0].Parts[0].Mesh.Positions[0] == builtB.Drawables[0].Parts[0].Mesh.Positions[0] &&
+		len(builtA.Drawables[0].Parts[0].Mesh.Positions) == len(builtB.Drawables[0].Parts[0].Mesh.Positions) {
+		same := true
+		for i, p := range builtA.Drawables[0].Parts[0].Mesh.Positions {
+			if p != builtB.Drawables[0].Parts[0].Mesh.Positions[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			t.Fatal("expected different mesh positions after editing hole point")
+		}
+	}
+}
