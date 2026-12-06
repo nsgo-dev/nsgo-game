@@ -860,6 +860,91 @@ tracks:
 	}
 }
 
+func TestDriverWritesAllNumericComponentTypes(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: 2,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "level",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "target",
+				Components: map[string]any{"values": map[string]any{
+					"i8": int8(0), "i16": int16(0), "i32": int32(0), "i64": int64(0),
+					"u8": uint8(0), "u16": uint16(0), "u32": uint32(0), "u64": uint64(0), "u": uint(0),
+				}},
+			}},
+		}},
+	}
+	raw := `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: driver
+    target: target
+    property: values.i8
+    expr: "-8"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.i16
+    expr: "-16"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.i32
+    expr: "-32"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.i64
+    expr: "-64"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.u8
+    expr: "8"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.u16
+    expr: "16"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.u32
+    expr: "32"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.u64
+    expr: "64"
+    clips: [{start: 0s, duration: 1s}]
+  - kind: driver
+    target: target
+    property: values.u
+    expr: "1"
+    clips: [{start: 0s, duration: 1s}]
+`
+	c, err := cutscene.Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl.Seek(500 * time.Millisecond)
+	values := findDocObj(t, doc, "target").Components["values"].(map[string]any)
+	want := map[string]any{
+		"i8": int8(-8), "i16": int16(-16), "i32": int32(-32), "i64": int64(-64),
+		"u8": uint8(8), "u16": uint16(16), "u32": uint32(32), "u64": uint64(64), "u": uint(1),
+	}
+	for key, expected := range want {
+		if got := values[key]; got != expected {
+			t.Errorf("values.%s = %#v (%T), want %#v (%T)", key, got, got, expected, expected)
+		}
+	}
+}
+
 func TestDriverEaseInEaseOutAndHoldFalse(t *testing.T) {
 	doc := &sceneformat.SceneDoc{
 		Version: 2,
@@ -900,13 +985,13 @@ tracks:
 		at   time.Duration
 		want float32
 	}{
-		{500 * time.Millisecond, 2},  // before clip
-		{1000 * time.Millisecond, 2}, // start of easeIn (weight 0)
-		{1250 * time.Millisecond, 7}, // mid easeIn (weight 0.5 -> lerp(2, 12, 0.5) = 7)
+		{500 * time.Millisecond, 2},   // before clip
+		{1000 * time.Millisecond, 2},  // start of easeIn (weight 0)
+		{1250 * time.Millisecond, 7},  // mid easeIn (weight 0.5 -> lerp(2, 12, 0.5) = 7)
 		{2000 * time.Millisecond, 12}, // full weight
-		{2750 * time.Millisecond, 7}, // mid easeOut (weight 0.5 -> 7)
-		{3000 * time.Millisecond, 2}, // at end with hold: false -> undriven 2
-		{3500 * time.Millisecond, 2}, // past end with hold: false -> undriven 2
+		{2750 * time.Millisecond, 7},  // mid easeOut (weight 0.5 -> 7)
+		{3000 * time.Millisecond, 2},  // at end with hold: false -> undriven 2
+		{3500 * time.Millisecond, 2},  // past end with hold: false -> undriven 2
 	}
 	for _, tc := range checks {
 		tl.Seek(tc.at)

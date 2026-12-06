@@ -815,8 +815,24 @@ func (p *TimelinePlayer) applyAnimNumeric(id, property string, val, weight float
 			cm[field] = float32(float64(c) + (val-float64(c))*weight)
 		case int:
 			cm[field] = int(math.Round(float64(c) + (val-float64(c))*weight))
+		case int8:
+			cm[field] = int8(math.Round(float64(c) + (val-float64(c))*weight))
+		case int16:
+			cm[field] = int16(math.Round(float64(c) + (val-float64(c))*weight))
+		case int32:
+			cm[field] = int32(math.Round(float64(c) + (val-float64(c))*weight))
 		case int64:
 			cm[field] = int64(math.Round(float64(c) + (val-float64(c))*weight))
+		case uint:
+			cm[field] = uint(math.Round(float64(c) + (val-float64(c))*weight))
+		case uint8:
+			cm[field] = uint8(math.Round(float64(c) + (val-float64(c))*weight))
+		case uint16:
+			cm[field] = uint16(math.Round(float64(c) + (val-float64(c))*weight))
+		case uint32:
+			cm[field] = uint32(math.Round(float64(c) + (val-float64(c))*weight))
+		case uint64:
+			cm[field] = uint64(math.Round(float64(c) + (val-float64(c))*weight))
 		case bool:
 			if weight >= 0.5 {
 				cm[field] = val >= 0.5

@@ -330,6 +330,7 @@ tracks:
 ```
 
 - **字段**：`target`（必填场景对象 ID）、`property`（必填数值通道：`x`、`y`、`posZ`、`originX`、`originY`、`rotation`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY`、`scaleZ`、`alpha` 或 `component.field`；拒绝 `light.*` 与 `sprite.frame`）、`expr`（必填数值表达式）、可选的 `vars`（把标识符别名映射到 `"<objectID>.<channel>"`，以确定性键序编码），以及带可选 `easeIn`、`easeOut`、`easing` 与 `hold` 的 `clips`。
+- 数值型 `component.field` 通道由驱动写入时会保留原有的有符号或无符号整数类型。
 - **变量**：`t`（时间轴时间，单位秒）、`local`（片段内局部时间，单位秒）、`self`（本驱动运行前目标通道的当前值，因此 `self + 0.1 * sin(t * 6)` 可在关键帧动画之上叠加）、`pi`、任意场景对象与数值通道的 `<objectID>.<channel>`，以及每个 `vars` 别名。
 - **函数**：除 `pkg/expr` 内置函数（`floor`、`round`、`abs`、`min`、`max`、`clamp`）外，驱动表达式提供纯 float64 的 `sin`、`cos`、`tan`、`atan2`、`sqrt`、`pow`、`lerp` 与 `mod`（向下取整模，区别于 `%`）。
 - **求值顺序与确定性**：驱动轨道在 actor、animation 与 activation 轨道之后，以及 `aim`、`ik`、`splineik` 与相机轨道之前执行，因此被驱动移动的 `ik` 目标或相机目标会在同一帧生效。多条驱动按依赖顺序执行（读取 `a.x` 的驱动在写入 `a.x` 的驱动之后执行），无依赖关系时保持文件顺序。被驱动的目标对象会在每帧开始时从初始快照还原，因此 `Seek(t)` 与逐步推进到 `t` 一致，`hold: false` 在片段结束后回到未驱动值，`Reset` 会还原被驱动对象（同时还原 `ObjectDoc` 与 `scene3d.Node`）。
