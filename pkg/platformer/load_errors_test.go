@@ -25,4 +25,16 @@ func TestParseConfigLoadErrors(t *testing.T) {
 		_, err := platformer.ParseConfig(data)
 		loaderrtest.ExpectField(t, err, "", data, "gravity")
 	})
+
+	t.Run("negative air jumps", func(t *testing.T) {
+		data := []byte("version: 1\nair_jumps: -1\n")
+		_, err := platformer.ParseConfig(data)
+		loaderrtest.ExpectField(t, err, "", data, "air_jumps")
+	})
+
+	t.Run("negative dash time", func(t *testing.T) {
+		data := []byte("version: 1\ndash_time: -5ms\n")
+		_, err := platformer.ParseConfig(data)
+		loaderrtest.ExpectField(t, err, "", data, "dash_time")
+	})
 }

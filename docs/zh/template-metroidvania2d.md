@@ -38,7 +38,7 @@ go tool nsgo dev
 | --- | --- |
 | `game.yaml` | 项目文件：窗口、虚拟屏幕、输入映射、两个自动加载的场景和导出预设。 |
 | `scenes/hollow.scene.yaml`、`scenes/deep.scene.yaml` | 两个区域的图块和对象。 |
-| `data/rooms.yaml` | 以世界坐标表示的房间及房间之间的相机过渡，格式见 [`rooms`](rooms.md#room-maps)。 |
+| `data/rooms.yaml` | 以世界坐标表示的房间及房间之间的相机过渡，格式见 [`rooms`](rooms.md#房间地图)。 |
 | `data/worldmap.yaml` | 同一组房间及其区域、连接和标记，格式见 [`worldmap`](worldmap.md)。 |
 | `data/abilities.yaml` | 每种能力、授予它的对象以及它开启的动作。 |
 | `data/player.yaml` | 控制器参数，格式见 [`platformer`](platformer.md)。 |
