@@ -230,7 +230,10 @@ func (p *Physics) SeekTo(t time.Duration) error {
 
 func (p *Physics) stepOnce(dt, nextTime time.Duration) {
 	if p.BeforeStep != nil {
-		p.BeforeStep(nextTime)
+		// The callback observes the state at the start of this step. This keeps
+		// animation sampling aligned with the simulation clock and makes the
+		// first fixed step receive t=0.
+		p.BeforeStep(p.simTime)
 	}
 	dtSec := float32(dt.Seconds())
 	for _, bind := range p.bindings {

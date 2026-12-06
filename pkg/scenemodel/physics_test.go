@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -978,6 +979,41 @@ layers:
 	rnd := rng.Perm(frames + 1)
 	rnd = append(rnd, 120, 60, 0, 61, 121, 60, 0)
 	checkOrder("random", rnd)
+}
+
+func TestBuildPhysicsBeforeStepReceivesStepStartTime(t *testing.T) {
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: body
+        y: 1
+        components:
+          body3d:
+            kind: dynamic
+          collider3d:
+            shape: box
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	phys, err := scenemodel.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	var got []time.Duration
+	phys.BeforeStep = func(at time.Duration) { got = append(got, at) }
+	phys.Step(scenemodel.DefaultPhysicsStep)
+	phys.Step(scenemodel.DefaultPhysicsStep)
+	want := []time.Duration{0, scenemodel.DefaultPhysicsStep}
+	if !slices.Equal(got, want) {
+		t.Fatalf("BeforeStep times = %v, want %v", got, want)
+	}
 }
 
 // TestBuildPhysicsReproGoldenRender renders the #3263 repro scene at t=0, 0.5 s, and 3 s using a single scenemodel.Renderer on the software GPU without rebuilding, verifying the crate falls and comes to rest on the floor. UPDATE_GOLDEN=1 rewrites the references.
