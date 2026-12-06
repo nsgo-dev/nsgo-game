@@ -122,6 +122,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/farming` | Experimental | [farming](farming.md) |
 | `game/pkg/fighting` | Experimental | [fighting](fighting.md) |
 | `game/pkg/flow` | Stable | [flow](flow.md) |
+| `game/pkg/fluid3d` | Experimental | [render3d](render3d.md) |
 | `game/pkg/fog` | Experimental | [fog](fog.md) |
 | `game/pkg/framedata` | Experimental | [framedata](framedata.md) |
 | `game/pkg/gameplugin` | Experimental | [Plugins](plugins.md) |

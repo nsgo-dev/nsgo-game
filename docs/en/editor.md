@@ -366,7 +366,17 @@ built.Draw(d)
 
 ### Schema
 
-The scene format's JSON Schemas are published at `https://nsgo.games/schemas/scene.v1.json` (`sceneformat.SchemaURL`), `https://nsgo.games/schemas/scene.v2.json` (`sceneformat.SchemaURLV2`, for scenes that instance or inherit other scene files, name glTF models, or hold layered grids or LDtk levels), `https://nsgo.games/schemas/scene.v3.json` (`sceneformat.SchemaURLV3`, for version 3 scenes with parallax and repeating layers), and `https://nsgo.games/schemas/scene.v4.json` (`sceneformat.SchemaURLV4`, for version 4 scenes with 3D lights, environment, and 3D cameras). `Encode` starts every file with the `# yaml-language-server: $schema=…` line for its version (`sceneformat.SchemaCommentFor`), so VS Code's YAML extension and other editors with a YAML language server validate and complete a scene as it is written. See [Schemas for YAML files](schemas.md).
+The scene format's JSON Schemas are published at `https://nsgo.games/schemas/scene.v1.json` (`sceneformat.SchemaURL`), `https://nsgo.games/schemas/scene.v2.json` (`sceneformat.SchemaURLV2`, for scenes that instance or inherit other scene files, name glTF models, or hold layered grids or LDtk levels), `https://nsgo.games/schemas/scene.v3.json` (`sceneformat.SchemaURLV3`, for version 3 scenes with parallax and repeating layers), and `https://nsgo.games/schemas/scene.v4.json` (`sceneformat.SchemaURLV4`, for version 4 scenes with 3D lights, environment, 3D cameras, local fog volumes, and `smokeDomain` gas domains). `Encode` starts every file with the `# yaml-language-server: $schema=…` line for its version (`sceneformat.SchemaCommentFor`), so VS Code's YAML extension and other editors with a YAML language server validate and complete a scene as it is written. See [Schemas for YAML files](schemas.md).
+
+### Smoke and fire domains (`smokeDomain`, version 4)
+
+Version 4 objects (and `overrides.<id>`) accept `smokeDomain` (`sceneformat.SmokeDomainDoc`) to declare a deterministic fixed-step 3D smoke and fire simulation domain sized by the object's 3D transform and `scaleX`/`scaleY`/`scaleZ`:
+
+- **Grid & stepping**: `resolution` (longest-axis cells in `[4, 128]`, default `32`; remaining axes follow scale aspect and total `NX*NY*NZ` must not exceed `1,048,576`), `stepRate` (fixed Hz in `(0, 240]`, default `24`), `substeps` (`1..16`, default `1`), `seed` (deterministic curl perturbation seed), and `boundary` (`open` or `closed`, default `open`).
+- **Physics**: `buoyancy`, `heatBuoyancy`, `vorticity`, `dissipation`, and `cooling` (all finite and non-negative).
+- **Shading & fire**: `density` (extinction per unit simulated density, default `1.0`), `color` (CSS albedo, default `#cccccc`), `anisotropy` (`[-1, 1]`), and optional `fire: {ignition, intensity, emissionRamp}` where `emissionRamp` holds 2–8 CSS colors mapping temperature above `ignition` to linear emission.
+- **Sources**: `sources: [{object, shape, rate, temperature, velocity, start, end}]`, where `object` names a scene object (`Resolve` prefixes internal IDs inside instanced scenes and `Validate` rejects unknown IDs in self-contained scenes), `shape` is `sphere` (default) or `box`, `velocity` is `[x, y, z]` m/s, and optional `start`/`end` gate emission in seconds.
+- **Determinism & seeking**: `scenemodel.Build` constructs `Built.SmokeDomains`; calling `Built.SeekTime(t)` or `SmokeDomain.SeekTime(t)` steps deterministically at `stepRate` with periodic checkpoints (every 12 steps), so seeking backwards yields grids byte-identical to playing straight to `t` and moving a source object between steps updates injection immediately. See [Smoke and fire domains](render3d.md#smoke-and-fire-domains) for rendering details and screenshots.
 
 ### Merging scene files in Git (#1058)
 

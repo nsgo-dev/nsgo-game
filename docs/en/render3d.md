@@ -1600,6 +1600,55 @@ In version 4 YAML scenes, attach `fogVolume` to any 3D object (sized by `scaleX`
 | --- | --- |
 | ![Courtyard before local fog volumes](../screenshots/fog-volumes/before.png) | ![Courtyard with local fog volumes](../screenshots/fog-volumes/after.png) |
 
+## Smoke and fire domains
+
+`pkg/fluid3d` simulates 3D gas (smoke and fire) domains in pure Go on a fixed-resolution MAC staggered grid using Stam's stable-fluids method: volumetric sphere/box flow sources, density and heat buoyancy, vorticity confinement, semi-Lagrangian advection of velocity, density and temperature, fixed-iteration red-black Gauss-Seidel pressure projection (24 iterations), implicit density dissipation and temperature cooling, and closed or open domain walls.
+
+- **Determinism**: every multiply-add product uses explicit `float32(...)` rounding barriers so `arm64`, `amd64`, and `wasm` produce bit-identical density, temperature and velocity grids with no FMA drift; Z-slab parallelism has zero cross-worker floating-point reductions so `GOMAXPROCS=1` and `GOMAXPROCS=8` yield identical hashes; and source curl perturbation hashes `(seed, substep, source, i, j, k)` with SplitMix64. In unit tests, a closed domain with zero dissipation and no sources conserves total density within 5% over 24 steps, and projected velocity divergence stays below `0.15 s⁻¹`.
+- **Rendering**: `render3d.FogVolume.DensityVolume` (`*render3d.FogVolumeDensity`) switches a volume in `FogVolumePass` from closed-form analytic integration to a lazily compiled 48-step (`FogVolumeDensitySteps`) trilinear ray-march variant sampling a `gpu.Dim3D` `FormatRGBA16Float` volume texture (`R` = density, `G` = temperature, `B` = CPU-precomputed O(N) causal directional light transmittance for self-shadowing, `A` = 1). The shader reuses the analytic pass's scene depth clipping, Henyey-Greenstein phase and directional shadow-map sampling, and adds temperature-driven fire emission from a 2–8 stop linear RGB ramp above `ignition`. Pure-Go `FogVolume.EvaluateRay` mirrors the GPU ray marcher. Scenes with no smoke domains allocate no 3D textures and never compile the density ray-march pipeline; the analytic path and its WGSL remain unchanged.
+- **Scene format & seeking**: version 4 scenes attach `smokeDomain` to any 3D object (sized by `scaleX`/`scaleY`/`scaleZ`), referencing other scene objects as flow sources so cutscene `actor` tracks can move emitters between steps. `scenemodel.Build` populates `Built.SmokeDomains`; `SmokeDomain.SeekTime(t)` and `Built.SeekTime(t)` advance at the domain's fixed `stepRate`, checkpointing every 12 steps so seeking backwards restores the nearest checkpoint (or step 0) and produces grids byte-identical to playing straight to `t`. Hidden or disabled domains do not step. `scenemodel.Renderer` uploads a domain's 3D texture only when the domain stepped or the directional light direction changed since the last frame, and `NewRenderer` returns a clear error when a scene has a smoke domain on a device where `Device.SupportsTexture3D()` is false. `scenemodel.RenderImage` accepts `RenderImageOptions.Time` to seek domains before rendering.
+- **Limits & CPU budget**: `resolution` (longest-axis cells) is in `[4, 128]` (default `32`), total cells `NX * NY * NZ` are capped at `1,048,576` (`2^20`), `stepRate` is in `(0, 240]` Hz (default `24`), `substeps` is in `[1, 16]` (default `1`), `emissionRamp` holds `2..8` CSS colors, and seeks are capped at `100,000` steps. On a `64^3` (262,144-cell) domain, `BenchmarkDomainStep64` measures ~89.7 ms per step (12-core/24-thread Ryzen 9 3900X).
+
+```yaml
+- id: fire-source
+  y: 0.15
+  scaleX: 0.5
+  scaleY: 0.3
+  scaleZ: 0.5
+- id: plume
+  y: 1.5
+  scaleX: 2
+  scaleY: 3
+  scaleZ: 2
+  smokeDomain:
+    resolution: 64          # 4..128 (longest axis; total cells <= 1,048,576)
+    stepRate: 24            # fixed Hz, (0, 240]
+    substeps: 1             # 1..16
+    seed: 7
+    boundary: open          # open | closed
+    buoyancy: 1.0
+    heatBuoyancy: 2.0
+    vorticity: 0.3
+    dissipation: 0.2
+    cooling: 1.5
+    density: 4
+    color: '#9a9a9a'
+    anisotropy: 0.0         # [-1, 1]
+    fire:
+      ignition: 0.6
+      emissionRamp: ['#000000', '#ff5a10', '#ffd27a']
+    sources:
+      - object: fire-source
+        shape: sphere       # sphere | box
+        rate: 2
+        temperature: 1
+        velocity: [0, 0.5, 0]
+```
+
+| Before (ground and light only) | After (simulated campfire smoke and fire domain at 2.0 s) |
+| --- | --- |
+| ![Campfire scene before smokeDomain](../screenshots/smoke-domains/before.png) | ![Campfire scene with simulated smoke and fire at 2.0 s](../screenshots/smoke-domains/after.png) |
+
 ## Scene light shadow settings
 
 Scene lights can carry `shadow.bias`, `normalBias`, `opacity` (in `[0, 1]`), `softness`, `cascades` (in `[0, 4]`) and `maxDistance`, plus `fade.begin`, `fade.length`, `fade.shadow` and a `projector` cookie texture on spot lights, given as a slash-separated path from the project root. The parser rejects projectors on directional and point lights. Parsing refuses a value that is negative, not finite or out of range, and names the field at fault. `scenemodel.Renderer` reads `bias`, `normalBias`, `opacity` and `maxDistance` ([Scene model](scenemodel.md#shadow-settings)); it does not read `softness`, `cascades`, the `fade` settings or `projector` yet, which the scene format records for the renderer.

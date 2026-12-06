@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"time"
 
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -18,8 +19,10 @@ type RenderImageOptions struct {
 	CameraID      string
 	Shading       Shading
 	MSAA          int
-	// HDR renders the scene into a linear HDR target and resolves it with a PostTarget, which applies the environment's color adjustments and LUT. RenderImage and NewImageRenderer take this path by themselves when the scene's environment needs a tone map pass (Environment.RequiresToneMapPass); without one it stays within 2/255 per channel of the default in-shader tone map. It needs ShadingLit.
+	// HDR renders the scene into a linear HDR target and resolves it with a PostTarget, which applies the environment's color adjustments and LUT. RenderImage and NewImageRenderer take this path by themselves when the scene's environment needs a tone map pass (Environment.RequiresToneMapPass) or declares fog volumes / smoke domains; without one it stays within 2/255 per channel of the default in-shader tone map. It needs ShadingLit.
 	HDR bool
+	// Time optionally seeks any simulated smoke domains in the scene to this timeline time before rendering.
+	Time time.Duration
 	// Region renders only this rectangle of the Width x Height frame, in its pixels, like Blender's render region with "Crop to Render Region". The returned image has bounds image.Rect(0, 0, Region.Dx(), Region.Dy()) and its pixels match the same rectangle of the full render: the camera keeps the full frame's aspect, level of detail and shadows are chosen for the full frame, and only the region's pixels are rasterized. The zero value renders the whole frame; any other rectangle must be non-empty and lie inside the frame.
 	Region image.Rectangle
 }
@@ -82,7 +85,7 @@ type ImageRenderer struct {
 	depthFormat   gpu.TextureFormat
 }
 
-// NewImageRenderer creates a reusable software renderer for built. It takes the HDR path when opts.HDR is set or when the scene's environment needs a tone map pass and opts.Shading is ShadingLit, as RenderImage does. The caller must Close it.
+// NewImageRenderer creates a reusable software renderer for built. It takes the HDR path when opts.HDR is set or when the scene's environment needs a tone map pass or declares fog volumes / smoke domains and opts.Shading is ShadingLit, as RenderImage does. The caller must Close it.
 func NewImageRenderer(built *Built, opts RenderImageOptions) (*ImageRenderer, error) {
 	if built == nil {
 		return nil, errors.New("scenemodel: nil built scene")
@@ -90,17 +93,21 @@ func NewImageRenderer(built *Built, opts RenderImageOptions) (*ImageRenderer, er
 	if err := opts.normalize(); err != nil {
 		return nil, err
 	}
+	if opts.Time > 0 {
+		built.SeekTime(opts.Time)
+	}
 	// render3d.SSRPass reads single-sampled color and depth textures, which the image renderer does not resolve from MSAA attachments, so refuse the combination SSR cannot support.
 	if built.Environment.HasSSR && opts.MSAA > 1 {
 		return nil, errors.New("scenemodel: SSR requires MSAA=1")
 	}
+	hasVolumes := len(built.FogVolumes) > 0 || len(built.SmokeDomains) > 0
 	ir := &ImageRenderer{built: built, opts: opts, width: opts.Region.Dx(), height: opts.Region.Dy(), depthFormat: gpu.FormatDepth24Plus}
-	// Depth of field and SSR sample the depth buffer, which needs a Depth32Float target. The format is fixed for the renderer's lifetime, so it is chosen for any camera object that may be drawn with depth of field.
-	if (built.Environment.HasSSR && opts.Shading == ShadingLit) || anyCameraHasDOF(built) {
+	// Depth of field, SSR, fog volumes, and smoke domains sample the depth buffer, which needs a Depth32Float target. The format is fixed for the renderer's lifetime, so it is chosen for any camera object that may be drawn with depth of field.
+	if (built.Environment.HasSSR && opts.Shading == ShadingLit) || anyCameraHasDOF(built) || hasVolumes {
 		ir.depthFormat = gpu.FormatDepth32Float
 	}
 	var err error
-	if opts.HDR || (built.Environment.RequiresToneMapPass() && opts.Shading == ShadingLit) {
+	if opts.HDR || ((built.Environment.RequiresToneMapPass() || hasVolumes) && opts.Shading == ShadingLit) {
 		err = ir.initHDR()
 	} else {
 		err = ir.initDirect()

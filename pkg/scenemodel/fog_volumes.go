@@ -107,10 +107,23 @@ func (b *Built) ActiveFogVolumes(dst []render3d.FogVolume) []render3d.FogVolume 
 	return dst
 }
 
+type smokeDomainGPU struct {
+	domain       *SmokeDomain
+	tex          *gpu.Texture
+	scratch      []byte
+	lastRev      uint64
+	lastLightDir [3]float32
+	lastExt      float32
+	uploaded     bool
+	uploadCount  uint64
+}
+
 type fogVolumeState struct {
-	pass    *render3d.FogVolumePass
-	volumes []render3d.FogVolume
-	ordered []render3d.FogVolume
+	pass           *render3d.FogVolumePass
+	volumes        []render3d.FogVolume
+	volumeSmokeIdx []int
+	ordered        []render3d.FogVolume
+	smoke          []smokeDomainGPU
 }
 
 func (s *fogVolumeState) activeCount() int {
@@ -121,19 +134,39 @@ func (s *fogVolumeState) activeCount() int {
 }
 
 func (s *fogVolumeState) close() error {
-	if s == nil || s.pass == nil {
+	if s == nil {
 		return nil
 	}
-	err := s.pass.Close()
-	s.pass = nil
+	var firstErr error
+	for i := range s.smoke {
+		if s.smoke[i].tex != nil {
+			if err := s.smoke[i].tex.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			s.smoke[i].tex = nil
+		}
+		s.smoke[i].scratch = nil
+	}
+	s.smoke = nil
+	if s.pass != nil {
+		if err := s.pass.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		s.pass = nil
+	}
 	s.volumes = nil
+	s.volumeSmokeIdx = nil
 	s.ordered = nil
-	return err
+	return firstErr
 }
 
 func (r *Renderer) setupFogVolumes(cx *core.Scope, label string, opts RendererOptions) error {
-	if len(r.built.FogVolumes) == 0 {
+	totalVols := len(r.built.FogVolumes) + len(r.built.SmokeDomains)
+	if totalVols == 0 {
 		return nil
+	}
+	if len(r.built.SmokeDomains) > 0 && !r.dev.SupportsTexture3D() {
+		return fmt.Errorf("scenemodel: smoke domains require 3D texture support (Device.SupportsTexture3D is false)")
 	}
 	if opts.SampleCount > 1 {
 		return fmt.Errorf("scenemodel: fog volumes need a single-sampled renderer (SampleCount %d), because the fog volume pass samples the scene depth", opts.SampleCount)
@@ -142,7 +175,7 @@ func (r *Renderer) setupFogVolumes(cx *core.Scope, label string, opts RendererOp
 	if colorFormat == gpu.FormatUndefined {
 		colorFormat = r.dev.SurfaceFormat()
 	}
-	maxVols := uint32(len(r.built.FogVolumes))
+	maxVols := uint32(totalVols)
 	if maxVols < render3d.DefaultMaxFogVolumes {
 		maxVols = render3d.DefaultMaxFogVolumes
 	}
@@ -161,6 +194,35 @@ func (r *Renderer) setupFogVolumes(cx *core.Scope, label string, opts RendererOp
 		return fmt.Errorf("scenemodel: fog volumes: %w", err)
 	}
 	r.fogVols.pass = pass
+
+	if len(r.built.SmokeDomains) > 0 {
+		r.fogVols.smoke = make([]smokeDomainGPU, 0, len(r.built.SmokeDomains))
+		for i, sd := range r.built.SmokeDomains {
+			if sd == nil || sd.sim == nil {
+				continue
+			}
+			nx, ny, nz := sd.sim.Dims()
+			tex, err := r.dev.CreateTexture(cx, gpu.TextureDesc{
+				Label:     fmt.Sprintf("%s.smoke.%d", label, i),
+				Dimension: gpu.Dim3D,
+				Width:     uint32(nx),
+				Height:    uint32(ny),
+				Depth:     uint32(nz),
+				MipLevels: 1,
+				Format:    render3d.FogVolumeDensityFormat,
+				Usage:     gpu.TextureSampled | gpu.TextureCopyDst,
+				Retained:  opts.Retained,
+			})
+			if err != nil {
+				_ = r.fogVols.close()
+				return fmt.Errorf("scenemodel: smoke domain %q 3D texture: %w", sd.Object, err)
+			}
+			r.fogVols.smoke = append(r.fogVols.smoke, smokeDomainGPU{
+				domain: sd,
+				tex:    tex,
+			})
+		}
+	}
 	return nil
 }
 
@@ -169,13 +231,39 @@ func (r *Renderer) appendFogVolumeItems() {
 		return
 	}
 	r.fogVols.volumes = r.fogVols.volumes[:0]
+	r.fogVols.volumeSmokeIdx = r.fogVols.volumeSmokeIdx[:0]
 	// The auxiliary passes write exact depth, normal and ID values, which a fog volume composited over them would change; with no volume planned, uploadFogVolumes prepares none and RecordScene composites none.
 	if r.shading.auxiliary() {
 		return
 	}
 	r.fogVols.volumes = r.built.ActiveFogVolumes(r.fogVols.volumes)
 	for i := range r.fogVols.volumes {
+		r.fogVols.volumeSmokeIdx = append(r.fogVols.volumeSmokeIdx, -1)
 		r.items = append(r.items, r.fogVols.volumes[i].DrawItem(uint64(i), fogVolumePipelineID))
+	}
+	for si := range r.fogVols.smoke {
+		entry := &r.fogVols.smoke[si]
+		sd := entry.domain
+		if sd == nil || sd.Node == nil || sd.sim == nil || !sd.Node.EffectiveVisible() || !sd.Node.EffectiveEnabled() {
+			continue
+		}
+		density := sd.Doc.EffectiveDensity()
+		if density <= 0 && sd.fire == nil {
+			continue
+		}
+		world := sd.Node.WorldMatrix()
+		if _, ok := world.Inverse(); !ok {
+			continue
+		}
+		idx := len(r.fogVols.volumes)
+		stub := render3d.FogVolume{
+			Shape:     render3d.FogBox,
+			Transform: world,
+			Density:   density,
+		}
+		r.fogVols.volumes = append(r.fogVols.volumes, stub)
+		r.fogVols.volumeSmokeIdx = append(r.fogVols.volumeSmokeIdx, si)
+		r.items = append(r.items, stub.DrawItem(uint64(idx), fogVolumePipelineID))
 	}
 }
 
@@ -189,8 +277,35 @@ func (r *Renderer) uploadFogVolumes(cam *scene3d.Camera, vpW, vpH float32, light
 			continue
 		}
 		idx := int(rd.ID)
-		if idx >= 0 && idx < len(r.fogVols.volumes) {
+		if idx < 0 || idx >= len(r.fogVols.volumes) {
+			continue
+		}
+		smokeIdx := r.fogVols.volumeSmokeIdx[idx]
+		if smokeIdx < 0 {
 			r.fogVols.ordered = append(r.fogVols.ordered, r.fogVols.volumes[idx])
+			continue
+		}
+		entry := &r.fogVols.smoke[smokeIdx]
+		sd := entry.domain
+		world := sd.Node.WorldMatrix()
+		localLight := sd.localLightDir(world, lights)
+		ext := sd.Doc.EffectiveDensity()
+		grid, _ := sd.densityGrid(localLight, ext)
+		rev := sd.Revision()
+		if !entry.uploaded || entry.lastRev != rev || entry.lastLightDir != localLight || entry.lastExt != ext {
+			var err error
+			entry.scratch, err = render3d.WriteFogVolumeDensityTexture(r.dev, entry.tex, grid, entry.scratch)
+			if err != nil {
+				return fmt.Errorf("scenemodel: smoke domain %q upload: %w", sd.Object, err)
+			}
+			entry.lastRev = rev
+			entry.lastLightDir = localLight
+			entry.lastExt = ext
+			entry.uploaded = true
+			entry.uploadCount++
+		}
+		if rv, ok := sd.RuntimeVolume(entry.tex, lights); ok {
+			r.fogVols.ordered = append(r.fogVols.ordered, rv)
 		}
 	}
 	var shadow *render3d.DirectionalShadowMap
@@ -201,6 +316,24 @@ func (r *Renderer) uploadFogVolumes(cam *scene3d.Camera, vpW, vpH float32, light
 		return fmt.Errorf("scenemodel: fog volumes: %w", err)
 	}
 	return nil
+}
+
+// HasSmokeDomains reports whether the renderer owns GPU 3D textures for one or more smoke domains.
+func (r *Renderer) HasSmokeDomains() bool {
+	return r != nil && len(r.fogVols.smoke) > 0
+}
+
+// HasDensityFogPipeline reports whether the renderer's FogVolumePass has compiled the 3D density-texture ray-march pipeline variant.
+func (r *Renderer) HasDensityFogPipeline() bool {
+	return r != nil && r.fogVols.pass != nil && r.fogVols.pass.HasDensityPipeline()
+}
+
+// SmokeDomainUploadCount returns how many times the 3D density texture for smoke domain index has been uploaded to the GPU.
+func (r *Renderer) SmokeDomainUploadCount(index int) uint64 {
+	if r == nil || index < 0 || index >= len(r.fogVols.smoke) {
+		return 0
+	}
+	return r.fogVols.smoke[index].uploadCount
 }
 
 // HasFogVolumes reports whether the built scene has at least one visible prepared local fog volume.

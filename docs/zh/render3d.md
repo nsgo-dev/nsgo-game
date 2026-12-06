@@ -1600,6 +1600,55 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 | --- | --- |
 | ![添加局部雾体积前的庭院场景](../screenshots/fog-volumes/before.png) | ![添加局部雾体积后的庭院场景](../screenshots/fog-volumes/after.png) |
 
+## 烟雾与火焰域
+
+`pkg/fluid3d` 在纯 Go 中基于固定分辨率 MAC 交错网格实现 Stam 稳定流体（Stable Fluids）3D 气体模拟：支持球体/盒体体积发射源、密度与热浮力、涡度约束、速度/密度/温度的半拉格朗日平流、固定迭代次数（24 次）红黑 Gauss-Seidel 压力投影、隐式密度耗散与温度冷却，以及封闭（`closed`）或开放（`open`）域边界。
+
+- **确定性与物理保证**：每个乘加项均插入显式 `float32(...)` 舍入屏障，避免 arm64 FMA 融合导致的跨架构差异，使 `arm64`、`amd64` 与 `wasm` 产生逐比特一致的网格；Z 切片并行不含跨线程浮点归约，`GOMAXPROCS=1` 与 `GOMAXPROCS=8` 哈希完全一致；发射源涡旋扰动由 `(seed, substep, source, i, j, k)` 经 SplitMix64 哈希驱动。单元测试验证：无发射源且零耗散的封闭域在 24 步内总密度漂移不超过 5%，投影后的速度场最大散度低于 `0.15 s⁻¹`。
+- **渲染**：在 `render3d.FogVolume` 上设置 `DensityVolume`（`*render3d.FogVolumeDensity`）后，`FogVolumePass` 会延迟编译 48 步固定步长（`FogVolumeDensitySteps`）的三线性 3D 纹理光线步进管线变体，采样 `gpu.Dim3D` 的 `FormatRGBA16Float` 纹理（`R` = 密度、`G` = 温度、`B` = CPU 预计算的 O(N) 因果平行光透射率自阴影、`A` = 1）。着色器复用解析通道的场景深度裁剪、Henyey-Greenstein 相函数与方向光阴影采样，并在温度高于 `ignition` 时按 2–8 个线光色标叠加火焰自发光。纯 Go 的 `FogVolume.EvaluateRay` 提供与 GPU 一致的参考实现。不含烟雾域的场景不分配任何 3D 纹理，也不编译光线步进管线变体；原有解析雾体积路径与 WGSL 保持不变。
+- **场景格式与时间轴跳转**：版本 4 场景可为任意 3D 对象附加 `smokeDomain`（尺寸由 `scaleX`/`scaleY`/`scaleZ` 决定），并通过 `sources` 引用场景中的其他对象，使过场动画的 `actor` 轨道可在步间移动发射源。`scenemodel.Build` 构建 `Built.SmokeDomains`；`SmokeDomain.SeekTime(t)` 与 `Built.SeekTime(t)` 按固定 `stepRate` 步进，并每 12 步保存检查点，因此回退跳转会恢复最近检查点（或第 0 步）并前推，产生与从零播放到 `t` 逐字节一致的网格。隐藏或禁用的域不参与步进。`scenemodel.Renderer` 仅在域自上一帧步进或主方向光方向变化时重新上传 3D 纹理；当场景含烟雾域而设备 `Device.SupportsTexture3D()` 为 false 时，`NewRenderer` 会直接返回清晰错误。`scenemodel.RenderImage` 支持 `RenderImageOptions.Time`，可在离线渲染前跳转模拟时间。
+- **限制与 CPU 开销**：`resolution`（最长轴格数）取值 `[4, 128]`（默认 `32`），总格数 `NX * NY * NZ` 上限 `1,048,576`（`2^20`），`stepRate` 取值 `(0, 240]` Hz（默认 `24`），`substeps` 取值 `[1, 16]`（默认 `1`），`emissionRamp` 允许 `2..8` 个 CSS 颜色，单次跳转上限 `100,000` 步。在 `64^3`（262,144 格）域上，`BenchmarkDomainStep64` 实测单步耗时约 89.7 ms（Ryzen 9 3900X 12 核 24 线程）。
+
+```yaml
+- id: fire-source
+  y: 0.15
+  scaleX: 0.5
+  scaleY: 0.3
+  scaleZ: 0.5
+- id: plume
+  y: 1.5
+  scaleX: 2
+  scaleY: 3
+  scaleZ: 2
+  smokeDomain:
+    resolution: 64          # 4..128（最长轴；总格数 <= 1,048,576）
+    stepRate: 24            # 固定步频 Hz，(0, 240]
+    substeps: 1             # 1..16
+    seed: 7
+    boundary: open          # open | closed
+    buoyancy: 1.0
+    heatBuoyancy: 2.0
+    vorticity: 0.3
+    dissipation: 0.2
+    cooling: 1.5
+    density: 4
+    color: '#9a9a9a'
+    anisotropy: 0.0         # [-1, 1]
+    fire:
+      ignition: 0.6
+      emissionRamp: ['#000000', '#ff5a10', '#ffd27a']
+    sources:
+      - object: fire-source
+        shape: sphere       # sphere | box
+        rate: 2
+        temperature: 1
+        velocity: [0, 0.5, 0]
+```
+
+| 之前（仅地面与方向光） | 之后（模拟 2.0 秒的篝火烟雾与火焰域） |
+| --- | --- |
+| ![添加烟雾域前的篝火场景](../screenshots/smoke-domains/before.png) | ![添加烟雾域后第 2.0 秒的篝火烟雾与火焰](../screenshots/smoke-domains/after.png) |
+
 ## 场景光源阴影设置
 
 场景光源可包含 `shadow.bias`、`normalBias`、`opacity`（取值 `[0, 1]`）、`softness`、`cascades`（取值 `[0, 4]`）与 `maxDistance`，以及 `fade.begin`、`fade.length`、`fade.shadow` 和聚光灯使用的 `projector` 投影纹理（以项目根目录为起点、用斜杠分隔路径）。解析器会拒绝方向光和点光设置投影纹理。解析时会拒绝负数、非有限值或超出范围的值，并指出出错的字段。`scenemodel.Renderer` 会读取 `bias`、`normalBias`、`opacity` 与 `maxDistance`（[场景模型](scenemodel.md#阴影设置)）；`softness`、`cascades`、`fade` 各项设置与 `projector` 目前尚未读取，场景格式只为渲染器记录它们。

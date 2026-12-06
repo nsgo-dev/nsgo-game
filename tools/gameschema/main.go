@@ -112,6 +112,7 @@ var sceneV4Fields = map[string]bool{
 	"ReflectionProbe": true,
 	"LightProbeGrid":  true,
 	"FogVolume":       true,
+	"SmokeDomain":     true,
 	"Terrain":         true,
 	"CastShadow":      true,
 	"VisibilityRange": true,

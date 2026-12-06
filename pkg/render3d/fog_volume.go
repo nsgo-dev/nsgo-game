@@ -45,6 +45,9 @@ type FogVolume struct {
 	HeightFalloff float32
 	EdgeFade      float32
 	Anisotropy    float32
+	// DensityVolume, when non-nil, switches this volume from analytic constant-density integration
+	// to fixed-step 3D density-texture ray marching (with optional fire emission).
+	DensityVolume *FogVolumeDensity
 }
 
 // Validate checks the shape, the density, the finite color, emission and controls, and that the transform is finite and invertible.
@@ -76,6 +79,11 @@ func (v FogVolume) Validate() error {
 	// A pass intersects the view ray with the shape in its local space, so the transform has to be finite and have a finite float32 inverse.
 	if _, _, _, ok := fogVolumeNormalizedModel(v.Transform); !ok {
 		return fmt.Errorf("%w: fog volume transform is not invertible", ErrInvalidFog)
+	}
+	if v.DensityVolume != nil {
+		if err := v.DensityVolume.Validate(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -429,6 +437,9 @@ func (v FogVolume) EvaluateRayWithShadowGrid(rayOrigin, rayDir math3d.Vec3, maxD
 }
 
 func (v FogVolume) evaluateRayCore(rayOrigin, rayDir math3d.Vec3, maxDist float32, lights LightRig, constShadowVis float32, shadowGrid *ShadowDepthGrid, shadowU ShadowUniforms, shadowSamples int) FogVolumeEval {
+	if v.DensityVolume != nil {
+		return v.evaluateDensityRayCore(rayOrigin, rayDir, maxDist, lights, constShadowVis, shadowGrid, shadowU, shadowSamples)
+	}
 	miss := FogVolumeEval{Transmittance: 1}
 	if !finite3(rayOrigin) || !finite3(rayDir) {
 		return miss

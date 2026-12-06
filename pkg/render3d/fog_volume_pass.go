@@ -420,13 +420,15 @@ func fogVolumeUsesLinearOutput(format gpu.TextureFormat, linearOpt bool) bool {
 //
 // Create it once when the GPU device is ready, call [FogVolumePass.Prepare] (or [FogVolumePass.PrepareSlots] when sorting interleaved with transparent draws via [Queue]) each frame before the render pass, then call [FogVolumePass.Draw] inside a color-only render pass (no depth attachment so sceneDepth can be sampled safely on every backend including WebGL 2) or [FogVolumePass.Apply] to record the pass directly. Steady-state frames make zero heap allocations.
 type FogVolumePass struct {
-	cx            *core.Scope
-	label         string
-	colorFormat   gpu.TextureFormat
-	maxVolumes    uint32
-	volAlign      uint64
-	shadowSamples int
-	retained      bool
+	cx              *core.Scope
+	label           string
+	colorFormat     gpu.TextureFormat
+	linearOutput    bool
+	maxVolumes      uint32
+	volAlign        uint64
+	densityVolAlign uint64
+	shadowSamples   int
+	retained        bool
 
 	cubeVB *gpu.Buffer
 	cubeIB *gpu.Buffer
@@ -443,21 +445,33 @@ type FogVolumePass struct {
 	volBG            *gpu.BindGroup
 	pipe             *gpu.Pipeline
 
+	// Lazily created density-texture ray-march pipeline variant (nil when only analytic volumes are used).
+	densityVolBuf *gpu.Buffer
+	densitySamp   *gpu.Sampler
+	densityLayout *gpu.BindGroupLayout
+	densityPipe   *gpu.Pipeline
+	densityBGs    map[*gpu.Texture]*gpu.BindGroup
+
 	cachedSceneBG   *gpu.BindGroup
 	cachedDepthTex  *gpu.Texture
 	cachedShadowTex *gpu.Texture
 	cachedHasDepth  bool
 
-	activeShadowTex *gpu.Texture
-	count           int
-	closed          bool
+	activeShadowTex   *gpu.Texture
+	count             int
+	hasAnalyticActive bool
+	hasDensityActive  bool
+	closed            bool
 
 	// Reusable steady-state CPU scratch storage (0 allocs/op after warmup).
-	queue        Queue
-	items        []DrawItem
-	sorted       []FogVolume
-	sceneScratch [FogVolumeSceneUniformSize]byte
-	volScratch   []byte
+	queue          Queue
+	items          []DrawItem
+	sorted         []FogVolume
+	sceneScratch   [FogVolumeSceneUniformSize]byte
+	volScratch     []byte
+	densityScratch []byte
+	slotIsDensity  []bool
+	slotDensityTex []*gpu.Texture
 }
 
 // NewFogVolumePass creates a scope-owned analytic local fog volume pass on dev.
@@ -477,22 +491,27 @@ func NewFogVolumePass(cx *core.Scope, dev *gpu.Device, opts FogVolumePassOptions
 		minAlign = 256
 	}
 	volAlign := ((uint64(FogVolumeUniformSize) + minAlign - 1) / minAlign) * minAlign
+	densityVolAlign := ((uint64(FogVolumeDensityUniformSize) + minAlign - 1) / minAlign) * minAlign
 	volBufSize := uint64(maxVols) * volAlign
 	if lim := dev.Limits().MaxBufferSize; lim > 0 && volBufSize > lim {
 		return nil, fmt.Errorf("%w: MaxVolumes %d requires %d bytes, exceeding MaxBufferSize %d", ErrInvalidFog, maxVols, volBufSize, lim)
 	}
 
 	p := &FogVolumePass{
-		cx:            cx,
-		label:         label,
-		colorFormat:   colorFmt,
-		maxVolumes:    maxVols,
-		volAlign:      volAlign,
-		shadowSamples: opts.ShadowSamples,
-		retained:      opts.Retained,
-		items:         make([]DrawItem, 0, maxVols),
-		sorted:        make([]FogVolume, 0, maxVols),
-		volScratch:    make([]byte, volBufSize),
+		cx:              cx,
+		label:           label,
+		colorFormat:     colorFmt,
+		linearOutput:    opts.LinearOutput,
+		maxVolumes:      maxVols,
+		volAlign:        volAlign,
+		densityVolAlign: densityVolAlign,
+		shadowSamples:   opts.ShadowSamples,
+		retained:        opts.Retained,
+		items:           make([]DrawItem, 0, maxVols),
+		sorted:          make([]FogVolume, 0, maxVols),
+		volScratch:      make([]byte, volBufSize),
+		slotIsDensity:   make([]bool, maxVols),
+		slotDensityTex:  make([]*gpu.Texture, maxVols),
 	}
 	ok := false
 	defer func() {
@@ -714,6 +733,12 @@ func (p *FogVolumePass) Valid() bool {
 	return p != nil && !p.closed && p.pipe.Valid() && p.sceneBuf.Valid() && p.volBuf.Valid()
 }
 
+// HasDensityPipeline reports whether p has compiled its 3D density-texture ray-march pipeline variant.
+// It remains false as long as only analytic fog volumes (or zero volumes) have been prepared.
+func (p *FogVolumePass) HasDensityPipeline() bool {
+	return p != nil && !p.closed && p.densityPipe != nil && p.densityPipe.Valid()
+}
+
 // Stage frustum-culls volumes against cam, sorts visible volumes back-to-front via [Queue], and encodes the scene and volume uniform blocks into internal reusable scratch storage without issuing GPU writes (0 allocs/op in steady state). When more than MaxVolumes are visible, the closest MaxVolumes volumes are kept in back-to-front order.
 func (p *FogVolumePass) Stage(cam *scene3d.Camera, viewportW, viewportH float32, lights LightRig, shadow *DirectionalShadowMap, volumes []FogVolume) (int, error) {
 	if p == nil || p.closed {
@@ -734,10 +759,12 @@ func (p *FogVolumePass) Stage(cam *scene3d.Camera, viewportW, viewportH float32,
 	}
 	p.items = p.items[:0]
 	for i := range volumes {
-		if volumes[i].Density <= 0 {
+		v := &volumes[i]
+		hasFire := v.DensityVolume != nil && v.DensityVolume.Fire != nil && len(v.DensityVolume.Fire.EmissionRamp) >= 2
+		if v.Density <= 0 && !hasFire {
 			continue
 		}
-		p.items = append(p.items, volumes[i].DrawItem(uint64(i), 0))
+		p.items = append(p.items, v.DrawItem(uint64(i), 0))
 	}
 	if len(p.items) == 0 {
 		return 0, nil
@@ -767,6 +794,12 @@ func (p *FogVolumePass) Prepare(dev *gpu.Device, cam *scene3d.Camera, viewportW,
 	if err != nil || n == 0 {
 		return n, err
 	}
+	if p.hasDensityActive {
+		if err := p.ensureDensityResources(dev); err != nil {
+			p.count = 0
+			return 0, err
+		}
+	}
 	p.uploadStaged(dev, n)
 	return n, nil
 }
@@ -783,17 +816,30 @@ func (p *FogVolumePass) PrepareSlots(dev *gpu.Device, cam *scene3d.Camera, viewp
 	if err != nil || n == 0 {
 		return n, err
 	}
+	if p.hasDensityActive {
+		if err := p.ensureDensityResources(dev); err != nil {
+			p.count = 0
+			return 0, err
+		}
+	}
 	p.uploadStaged(dev, n)
 	return n, nil
 }
 
 func (p *FogVolumePass) uploadStaged(dev *gpu.Device, count int) {
-	dev.WriteBuffer(p.volBuf, 0, p.volScratch[:uint64(count)*p.volAlign])
+	if p.hasAnalyticActive {
+		dev.WriteBuffer(p.volBuf, 0, p.volScratch[:uint64(count)*p.volAlign])
+	}
+	if p.hasDensityActive && p.densityVolBuf != nil {
+		dev.WriteBuffer(p.densityVolBuf, 0, p.densityScratch[:uint64(count)*p.densityVolAlign])
+	}
 	dev.WriteBuffer(p.sceneBuf, 0, p.sceneScratch[:])
 }
 
 func (p *FogVolumePass) stageSlots(cam *scene3d.Camera, viewportW, viewportH float32, lights LightRig, shadow *DirectionalShadowMap, volumes []FogVolume) (int, error) {
 	p.count = 0
+	p.hasAnalyticActive = false
+	p.hasDensityActive = false
 	p.activeShadowTex = nil
 	if cam == nil {
 		return 0, fmt.Errorf("%w: nil camera", ErrInvalidFog)
@@ -825,16 +871,34 @@ func (p *FogVolumePass) stageSlots(cam *scene3d.Camera, viewportW, viewportH flo
 		limit = int(p.maxVolumes)
 	}
 	anyActive := false
+	anyAnalytic := false
+	anyDensity := false
 	for i := range limit {
 		if err := volumes[i].Validate(); err != nil {
 			return 0, fmt.Errorf("fog volume %d: %w", i, err)
 		}
-		if volumes[i].Density > 0 {
+		if volumes[i].DensityVolume != nil {
+			if volumes[i].DensityVolume.Texture == nil || !volumes[i].DensityVolume.Texture.Valid() {
+				return 0, fmt.Errorf("fog volume %d: %w: density volume requires a valid GPU 3D texture", i, ErrInvalidFog)
+			}
+			hasFire := volumes[i].DensityVolume.Fire != nil && len(volumes[i].DensityVolume.Fire.EmissionRamp) >= 2
+			if volumes[i].Density > 0 || hasFire {
+				anyActive = true
+				anyDensity = true
+			}
+		} else if volumes[i].Density > 0 {
 			anyActive = true
+			anyAnalytic = true
 		}
 	}
 	if !anyActive {
 		return 0, nil
+	}
+	if anyDensity {
+		needBytes := uint64(p.maxVolumes) * p.densityVolAlign
+		if uint64(len(p.densityScratch)) < needBytes {
+			p.densityScratch = make([]byte, needBytes)
+		}
 	}
 	for i := range limit {
 		v := volumes[i]
@@ -842,11 +906,22 @@ func (p *FogVolumePass) stageSlots(cam *scene3d.Camera, viewportW, viewportH flo
 		if !ok {
 			return 0, fmt.Errorf("fog volume %d: %w: fog volume transform is not invertible", i, ErrInvalidFog)
 		}
-		off := uint64(i) * p.volAlign
-		encodeFogVolumeUniform(p.volScratch[off:off+FogVolumeUniformSize], model, invModel, v, heightScale)
+		if v.DensityVolume != nil {
+			p.slotIsDensity[i] = true
+			p.slotDensityTex[i] = v.DensityVolume.Texture
+			off := uint64(i) * p.densityVolAlign
+			encodeFogVolumeDensityUniform(p.densityScratch[off:off+FogVolumeDensityUniformSize], model, invModel, v)
+		} else {
+			p.slotIsDensity[i] = false
+			p.slotDensityTex[i] = nil
+			off := uint64(i) * p.volAlign
+			encodeFogVolumeUniform(p.volScratch[off:off+FogVolumeUniformSize], model, invModel, v, heightScale)
+		}
 	}
 	written := limit
 	p.count = written
+	p.hasAnalyticActive = anyAnalytic
+	p.hasDensityActive = anyDensity
 
 	var shadowViewProj math3d.Mat4
 	var shadowSamplesF, shadowBias, shadowStrength float32
@@ -912,15 +987,153 @@ func (p *FogVolumePass) DrawRange(dev *gpu.Device, pass *gpu.RenderPass, sceneDe
 	if err != nil {
 		return err
 	}
-	pass.SetPipeline(p.pipe)
-	pass.SetBindGroup(0, bg)
 	pass.SetVertexBuffer(0, p.cubeVB, 0)
 	pass.SetIndexBuffer(p.cubeIB, gpu.IndexUint16, 0)
+	var curPipe *gpu.Pipeline
 	for slot := first; slot < end; slot++ {
-		pass.SetBindGroup(1, p.volBG, uint32(uint64(slot)*p.volAlign))
+		if p.slotIsDensity[slot] {
+			if p.densityPipe == nil {
+				if err := p.ensureDensityResources(dev); err != nil {
+					return err
+				}
+			}
+			dbg, err := p.ensureDensityBindGroup(dev, p.slotDensityTex[slot])
+			if err != nil {
+				return err
+			}
+			if curPipe != p.densityPipe {
+				pass.SetPipeline(p.densityPipe)
+				pass.SetBindGroup(0, bg)
+				curPipe = p.densityPipe
+			}
+			pass.SetBindGroup(1, dbg, uint32(uint64(slot)*p.densityVolAlign))
+		} else {
+			if curPipe != p.pipe {
+				pass.SetPipeline(p.pipe)
+				pass.SetBindGroup(0, bg)
+				curPipe = p.pipe
+			}
+			pass.SetBindGroup(1, p.volBG, uint32(uint64(slot)*p.volAlign))
+		}
 		pass.DrawIndexed(36, 0, 0)
 	}
 	return nil
+}
+
+func (p *FogVolumePass) ensureDensityResources(dev *gpu.Device) error {
+	if p.densityPipe != nil && p.densityPipe.Valid() {
+		return nil
+	}
+	if !dev.SupportsTexture3D() {
+		return gpu.Error{Code: gpu.ErrUnsupported, Message: "render3d: density fog volumes require 3D texture support (Device.SupportsTexture3D is false)"}
+	}
+	bufSize := uint64(p.maxVolumes) * p.densityVolAlign
+	if lim := dev.Limits().MaxBufferSize; lim > 0 && bufSize > lim {
+		return fmt.Errorf("%w: MaxVolumes %d density uniform buffer requires %d bytes, exceeding MaxBufferSize %d", ErrInvalidFog, p.maxVolumes, bufSize, lim)
+	}
+	var err error
+	if p.densityVolBuf, err = dev.CreateBuffer(p.cx, gpu.BufferDesc{
+		Label:    p.label + ".density_volumes",
+		Size:     bufSize,
+		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+		Retained: p.retained,
+	}); err != nil {
+		return err
+	}
+	if p.densitySamp, err = dev.CreateSampler(p.cx, gpu.SamplerDesc{
+		Label:        p.label + ".density_samp",
+		MinFilter:    gpu.FilterLinear,
+		MagFilter:    gpu.FilterLinear,
+		MipmapFilter: gpu.FilterNearest,
+		AddressU:     gpu.AddressClampToEdge,
+		AddressV:     gpu.AddressClampToEdge,
+		AddressW:     gpu.AddressClampToEdge,
+		Retained:     p.retained,
+	}); err != nil {
+		return err
+	}
+	if p.densityLayout, err = dev.CreateBindGroupLayoutDesc(p.cx, gpu.BindGroupLayoutDesc{
+		Label: p.label + ".density_layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform, HasDynamicOffset: true},
+			{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+		},
+	}); err != nil {
+		return err
+	}
+	src := FogVolumeDensityWGSL
+	if !fogVolumeUsesLinearOutput(p.colorFormat, p.linearOutput) {
+		src = fogVolumeDensitySRGBWGSL
+	}
+	mod, err := gpu.CompileWGSL(src)
+	if err != nil {
+		return fmt.Errorf("render3d: compile density fog volume shader: %w", err)
+	}
+	if p.densityPipe, err = dev.CreatePipeline(p.cx, gpu.PipelineDesc{
+		Label:    p.label + ".density_pipeline",
+		Vertex:   gpu.ShaderStage{Module: mod, EntryPoint: "vs_fog_volume_density"},
+		Fragment: gpu.ShaderStage{Module: mod, EntryPoint: "fs_fog_volume_density"},
+		Layouts:  []*gpu.BindGroupLayout{p.sceneLayout, p.densityLayout},
+		VertexBuffers: []gpu.VertexBufferLayout{{
+			Stride:   3 * 4,
+			StepMode: gpu.StepVertex,
+			Attributes: []gpu.VertexAttribute{{
+				Location: 0,
+				Offset:   0,
+				Format:   gpu.VertexFloat32x3,
+			}},
+		}},
+		Primitive: gpu.PrimitiveState{
+			Topology:  gpu.TopologyTriangleList,
+			FrontFace: gpu.FrontCCW,
+			CullMode:  gpu.CullFront,
+		},
+		Targets: []gpu.ColorTargetState{{
+			Format:    p.colorFormat,
+			Blend:     gpu.BlendPremultipliedAlpha(),
+			WriteMask: gpu.ColorWriteAll,
+		}},
+		Retained: p.retained,
+	}); err != nil {
+		return err
+	}
+	if p.densityBGs == nil {
+		p.densityBGs = make(map[*gpu.Texture]*gpu.BindGroup)
+	}
+	return nil
+}
+
+func (p *FogVolumePass) ensureDensityBindGroup(dev *gpu.Device, tex *gpu.Texture) (*gpu.BindGroup, error) {
+	if tex == nil || !tex.Valid() {
+		return nil, fmt.Errorf("%w: invalid 3D density texture", ErrInvalidFog)
+	}
+	if bg, ok := p.densityBGs[tex]; ok && bg != nil && bg.Valid() {
+		return bg, nil
+	}
+	// Evict any stale closed textures before inserting.
+	for k, bg := range p.densityBGs {
+		if k == nil || !k.Valid() {
+			if bg != nil {
+				_ = bg.Close()
+			}
+			delete(p.densityBGs, k)
+		}
+	}
+	bg, err := dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
+		Label:  p.label + ".density_bg",
+		Layout: p.densityLayout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Buffer: p.densityVolBuf, Size: FogVolumeDensityUniformSize},
+			{Binding: 1, Texture: tex},
+			{Binding: 2, Sampler: p.densitySamp},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.densityBGs[tex] = bg
+	return bg, nil
 }
 
 // Apply opens a color-only [gpu.LoadLoad] render pass on dstColor (or the swapchain when dstColor is nil), draws all prepared fog volumes with sceneDepth bound, and ends the pass. Does nothing when Count() == 0.
@@ -1023,6 +1236,29 @@ func (p *FogVolumePass) Close() error {
 	if p.cachedSceneBG != nil {
 		closeAll(p.cachedSceneBG)
 		p.cachedSceneBG = nil
+	}
+	for k, bg := range p.densityBGs {
+		if bg != nil {
+			closeAll(bg)
+		}
+		delete(p.densityBGs, k)
+	}
+	p.densityBGs = nil
+	if p.densityPipe != nil {
+		closeAll(p.densityPipe)
+		p.densityPipe = nil
+	}
+	if p.densityLayout != nil {
+		closeAll(p.densityLayout)
+		p.densityLayout = nil
+	}
+	if p.densitySamp != nil {
+		closeAll(p.densitySamp)
+		p.densitySamp = nil
+	}
+	if p.densityVolBuf != nil {
+		closeAll(p.densityVolBuf)
+		p.densityVolBuf = nil
 	}
 	if p.pipe != nil {
 		closeAll(p.pipe)

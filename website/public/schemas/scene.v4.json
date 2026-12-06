@@ -3511,6 +3511,14 @@
             }
           ]
         },
+        "smokeDomain": {
+          "description": "SmokeDomain optionally attaches a deterministic fixed-step 3D smoke and fire simulation domain sized by this object's 3D transform and scale. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SmokeDomainDoc"
+            }
+          ]
+        },
         "csg": {
           "description": "CSG optionally makes this object a constructive-solid-geometry primitive, or a combiner of its CSG children.",
           "allOf": [
@@ -4203,6 +4211,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/FogVolumeDoc"
+            }
+          ]
+        },
+        "smokeDomain": {
+          "description": "SmokeDomain replaces the 3D smoke and fire simulation domain attached to the object. Version 4.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SmokeDomainDoc"
             }
           ]
         },
@@ -5367,6 +5383,184 @@
       "required": [
         "kind"
       ],
+      "additionalProperties": false
+    },
+    "SmokeDomainDoc": {
+      "description": "SmokeDomainDoc configures a deterministic fixed-step 3D smoke and fire simulation domain attached to an object (ObjectDoc.SmokeDomain). Its world-space position, orientation and extents come from the object's 3D transform and scale. Version 4.",
+      "type": "object",
+      "properties": {
+        "resolution": {
+          "description": "Resolution is the number of grid cells along the domain's longest axis (the other axes follow the object's scale aspect); 0 defaults to 32. Must be in [4, 128] and total cells must not exceed 1,048,576.",
+          "type": "integer",
+          "minimum": 4,
+          "maximum": 128
+        },
+        "stepRate": {
+          "description": "StepRate is the fixed simulation step rate in steps per second; 0 defaults to 24. Must be finite and in (0, 240].",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 240
+        },
+        "substeps": {
+          "description": "Substeps splits each fixed step into sub-steps; 0 defaults to 1. Must be in [1, 16].",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "seed": {
+          "description": "Seed initializes deterministic curl perturbation inside active sources.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "boundary": {
+          "description": "Boundary selects SmokeBoundaryClosed (\"closed\") or SmokeBoundaryOpen (\"open\"); empty defaults to open.",
+          "type": "string",
+          "enum": [
+            "closed",
+            "open"
+          ]
+        },
+        "buoyancy": {
+          "description": "Buoyancy is the upward acceleration per unit smoke density; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "heatBuoyancy": {
+          "description": "HeatBuoyancy is the upward acceleration per unit gas temperature; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "vorticity": {
+          "description": "Vorticity is the vorticity confinement strength; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "dissipation": {
+          "description": "Dissipation is the per-second smoke density decay rate; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "cooling": {
+          "description": "Cooling is the per-second temperature decay rate; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "density": {
+          "description": "Density is the volumetric extinction coefficient per unit simulated density in inverse meters; nil defaults to 1.0. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "color": {
+          "description": "Color is the optional CSS scattering albedo color (sRGB, converted to linear light when shaded); empty defaults to \"#cccccc\".",
+          "type": "string"
+        },
+        "anisotropy": {
+          "description": "Anisotropy is the Henyey-Greenstein scattering phase asymmetry in [-1, 1].",
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "fire": {
+          "description": "Fire optionally enables temperature-driven emissive fire shading.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SmokeFireDoc"
+            }
+          ]
+        },
+        "sources": {
+          "description": "Sources lists scene objects that inject smoke, heat and velocity into the domain.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SmokeSourceDoc"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SmokeFireDoc": {
+      "description": "SmokeFireDoc configures temperature-driven fire emission inside a SmokeDomainDoc. Version 4.",
+      "type": "object",
+      "properties": {
+        "ignition": {
+          "description": "Ignition is the minimum simulated temperature that produces fire emission; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "intensity": {
+          "description": "Intensity scales the linear RGB emission sampled from EmissionRamp; nil defaults to 3.0. Must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "emissionRamp": {
+          "description": "EmissionRamp holds 2 to 8 CSS colors mapping temperature above Ignition to linear fire emission; empty defaults to [\"#000000\", \"#ff5a10\", \"#ffd27a\"].",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SmokeSourceDoc": {
+      "description": "SmokeSourceDoc links another scene object as a volumetric flow source inside a SmokeDomainDoc. Version 4.",
+      "type": "object",
+      "properties": {
+        "object": {
+          "description": "Object is the ID of the scene object whose world transform and scale place and size the emitter.",
+          "type": "string"
+        },
+        "shape": {
+          "description": "Shape selects SmokeSourceSphere (\"sphere\") or SmokeSourceBox (\"box\"); empty defaults to sphere.",
+          "type": "string",
+          "enum": [
+            "sphere",
+            "box"
+          ]
+        },
+        "rate": {
+          "description": "Rate is the smoke density injected per second; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "temperature": {
+          "description": "Temperature is the target gas temperature injected by this source; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "velocity": {
+          "description": "Velocity is the initial flow velocity [x, y, z] in meters per second along domain axes; each component must be finite.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "start": {
+          "description": "Start is the optional simulation time in seconds when the source begins emitting; must be finite and non-negative.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "end": {
+          "description": "End is the optional simulation time in seconds when the source stops emitting (0 means no end); when positive, must be >= Start.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
       "additionalProperties": false
     },
     "SoundEmitterDoc": {

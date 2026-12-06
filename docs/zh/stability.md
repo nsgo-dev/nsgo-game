@@ -122,6 +122,7 @@
 | `game/pkg/farming` | 实验性 | [farming](farming.md) |
 | `game/pkg/fighting` | 实验性 | [fighting](fighting.md) |
 | `game/pkg/flow` | 稳定 | [flow](flow.md) |
+| `game/pkg/fluid3d` | 实验性 | [render3d](render3d.md) |
 | `game/pkg/fog` | 实验性 | [fog](fog.md) |
 | `game/pkg/framedata` | 实验性 | [framedata](framedata.md) |
 | `game/pkg/gameplugin` | 实验性 | [插件](plugins.md) |

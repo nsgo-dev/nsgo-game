@@ -409,6 +409,7 @@ func (r *sceneResolver) expandObject(o *ObjectDoc, objPath []string, conns *[]Co
 			c.ID = o.ID + "/" + c.ID
 			return true
 		})
+		prefixSmokeDomainRefs(kids, o.ID, instIDs)
 		_, hasGameObj := instIDs[GameTargetID]
 		for _, c := range cloneConnections(inst.Connections) {
 			c.From = o.ID + "/" + c.From
@@ -704,6 +705,9 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	if ov.FogVolume != nil {
 		o.FogVolume = ov.FogVolume.Clone()
 	}
+	if ov.SmokeDomain != nil {
+		o.SmokeDomain = ov.SmokeDomain.Clone()
+	}
 	if ov.CSG != nil {
 		o.CSG = cloneScene3D(ov.CSG)
 	}
@@ -947,6 +951,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.ReflectionProbe = o.ReflectionProbe.Clone()
 	out.LightProbeGrid = o.LightProbeGrid.Clone()
 	out.FogVolume = o.FogVolume.Clone()
+	out.SmokeDomain = o.SmokeDomain.Clone()
 	out.CSG = cloneScene3D(o.CSG)
 	out.Sound = clonePtr(o.Sound)
 	out.SoundZone = clonePtr(o.SoundZone)
@@ -1026,6 +1031,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.ReflectionProbe = ov.ReflectionProbe.Clone()
 		c.LightProbeGrid = ov.LightProbeGrid.Clone()
 		c.FogVolume = ov.FogVolume.Clone()
+		c.SmokeDomain = ov.SmokeDomain.Clone()
 		c.CSG = cloneScene3D(ov.CSG)
 		c.Sound = clonePtr(ov.Sound)
 		c.SoundZone = clonePtr(ov.SoundZone)

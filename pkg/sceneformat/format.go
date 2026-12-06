@@ -1152,6 +1152,8 @@ type ObjectDoc struct {
 	LightProbeGrid *LightProbeGridDoc `yaml:"lightProbeGrid,omitempty"`
 	// FogVolume optionally attaches an analytic local 3D fog volume (box, ellipsoid or cylinder) sized by this object's 3D transform and scale. Version 4.
 	FogVolume *FogVolumeDoc `yaml:"fogVolume,omitempty"`
+	// SmokeDomain optionally attaches a deterministic fixed-step 3D smoke and fire simulation domain sized by this object's 3D transform and scale. Version 4.
+	SmokeDomain *SmokeDomainDoc `yaml:"smokeDomain,omitempty"`
 	// CSG optionally makes this object a constructive-solid-geometry primitive, or a combiner of its CSG children.
 	CSG *CSGDoc `yaml:"csg,omitempty"`
 	// Sound optionally attaches a looping or one-shot sound emitter to this object.
@@ -1299,6 +1301,8 @@ type ObjectOverride struct {
 	LightProbeGrid *LightProbeGridDoc `yaml:"lightProbeGrid,omitempty"`
 	// FogVolume replaces the local 3D fog volume attached to the object. Version 4.
 	FogVolume *FogVolumeDoc `yaml:"fogVolume,omitempty"`
+	// SmokeDomain replaces the 3D smoke and fire simulation domain attached to the object. Version 4.
+	SmokeDomain *SmokeDomainDoc `yaml:"smokeDomain,omitempty"`
 	// CSG replaces the object's constructive-solid-geometry node.
 	CSG *CSGDoc `yaml:"csg,omitempty"`
 	// Sound replaces the sound emitter attached to the object.
@@ -1980,6 +1984,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 			return err
 		}
 	}
+	if err := validateSmokeDomainRefs(doc, objectIDs); err != nil {
+		return err
+	}
 	return validateConnections(doc, objectIDs)
 }
 
@@ -2476,6 +2483,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 		return err
 	}
 	if err := validateDeform(version, path, where, o.Deform); err != nil {
+		return err
+	}
+	if err := validateSmokeDomain(version, path, where, o, o.SmokeDomain); err != nil {
 		return err
 	}
 	if err := validateCSG(path, where, o); err != nil {

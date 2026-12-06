@@ -210,6 +210,8 @@ type Built struct {
 	LightmapSidecar *render3d.LightmapSidecarDoc
 	// FogVolumes are the scene's local analytic 3D fog volume objects in depth-first document order, linked to their scene3d nodes.
 	FogVolumes []*FogVolume
+	// SmokeDomains are the scene's deterministic fixed-step 3D smoke and fire domains in depth-first document order, linked to their scene3d nodes and source nodes.
+	SmokeDomains []*SmokeDomain
 	// Decals are the projected textures declared by scene objects, in depth-first document order. Renderer draws the decals of the Built it was created with; it does not draw those of a Built passed to Renderer.Add, whose parts still receive decals.
 	Decals []*Decal
 	// Emitters3D are the scene's CPU-simulated 3D particle emitters in depth-first document order.
@@ -566,6 +568,13 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) e
 	}
 	if o.FogVolume != nil {
 		b.built.FogVolumes = append(b.built.FogVolumes, &FogVolume{Node: n, Object: o.ID, Doc: *o.FogVolume.Clone()})
+	}
+	if o.SmokeDomain != nil {
+		sd, err := newSmokeDomain(o, n, b.built.Objects)
+		if err != nil {
+			return err
+		}
+		b.built.SmokeDomains = append(b.built.SmokeDomains, sd)
 	}
 	if err := b.buildReflectionProbe(o, n); err != nil {
 		return err

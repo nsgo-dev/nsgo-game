@@ -1379,6 +1379,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		ReflectionProbe:  m.mergeReflectionProbe(st, ctx, fn("reflectionProbe"), b.ReflectionProbe, o.ReflectionProbe, t.ReflectionProbe),
 		LightProbeGrid:   m.mergeLightProbeGrid(st, ctx, fn("lightProbeGrid"), b.LightProbeGrid, o.LightProbeGrid, t.LightProbeGrid),
 		FogVolume:        m.mergeFogVolume(st, ctx, fn("fogVolume"), b.FogVolume, o.FogVolume, t.FogVolume),
+		SmokeDomain:      m.mergeSmokeDomain(st, ctx, fn("smokeDomain"), b.SmokeDomain, o.SmokeDomain, t.SmokeDomain),
 		CSG:              mergeScene3DPtr(m, st, ctx, fn("csg"), b.CSG, o.CSG, t.CSG),
 		Sound:            mergePtr(m, st, ctx, fn("sound"), b.Sound, o.Sound, t.Sound),
 		SoundZone:        mergePtr(m, st, ctx, fn("soundZone"), b.SoundZone, o.SoundZone, t.SoundZone),
@@ -1973,6 +1974,138 @@ func (m *sceneMerger) mergeFogVolume(st *sideTracker, ctx conflictCtx, prefix st
 		EdgeFade:      mergeScalar(m, st, ctx, prefix+".edgeFade", b.EdgeFade, ours.EdgeFade, theirs.EdgeFade),
 		Anisotropy:    mergeScalar(m, st, ctx, prefix+".anisotropy", b.Anisotropy, ours.Anisotropy, theirs.Anisotropy),
 	}
+}
+
+func (m *sceneMerger) mergeSmokeDomain(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *SmokeDomainDoc) *SmokeDomainDoc {
+	if smokeDomainEqual(ours, theirs) {
+		if !smokeDomainEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if smokeDomainEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if smokeDomainEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &SmokeDomainDoc{}
+	}
+	return &SmokeDomainDoc{
+		Resolution:   mergeScalar(m, st, ctx, prefix+".resolution", b.Resolution, ours.Resolution, theirs.Resolution),
+		StepRate:     mergeScalar(m, st, ctx, prefix+".stepRate", b.StepRate, ours.StepRate, theirs.StepRate),
+		Substeps:     mergeScalar(m, st, ctx, prefix+".substeps", b.Substeps, ours.Substeps, theirs.Substeps),
+		Seed:         mergeScalar(m, st, ctx, prefix+".seed", b.Seed, ours.Seed, theirs.Seed),
+		Boundary:     mergeScalar(m, st, ctx, prefix+".boundary", b.Boundary, ours.Boundary, theirs.Boundary),
+		Buoyancy:     mergeScalar(m, st, ctx, prefix+".buoyancy", b.Buoyancy, ours.Buoyancy, theirs.Buoyancy),
+		HeatBuoyancy: mergeScalar(m, st, ctx, prefix+".heatBuoyancy", b.HeatBuoyancy, ours.HeatBuoyancy, theirs.HeatBuoyancy),
+		Vorticity:    mergeScalar(m, st, ctx, prefix+".vorticity", b.Vorticity, ours.Vorticity, theirs.Vorticity),
+		Dissipation:  mergeScalar(m, st, ctx, prefix+".dissipation", b.Dissipation, ours.Dissipation, theirs.Dissipation),
+		Cooling:      mergeScalar(m, st, ctx, prefix+".cooling", b.Cooling, ours.Cooling, theirs.Cooling),
+		Density:      mergePtr(m, st, ctx, prefix+".density", b.Density, ours.Density, theirs.Density),
+		Color:        mergeScalar(m, st, ctx, prefix+".color", b.Color, ours.Color, theirs.Color),
+		Anisotropy:   mergeScalar(m, st, ctx, prefix+".anisotropy", b.Anisotropy, ours.Anisotropy, theirs.Anisotropy),
+		Fire:         m.mergeSmokeFire(st, ctx, prefix+".fire", b.Fire, ours.Fire, theirs.Fire),
+		Sources:      m.mergeSmokeSources(st, ctx, prefix+".sources", b.Sources, ours.Sources, theirs.Sources),
+	}
+}
+
+func (m *sceneMerger) mergeSmokeFire(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs *SmokeFireDoc) *SmokeFireDoc {
+	if smokeFireEqual(ours, theirs) {
+		if !smokeFireEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if smokeFireEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if smokeFireEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   ctx.scope,
+			Layer:   ctx.layer,
+			Object:  ctx.object,
+			Target:  ctx.target,
+			Field:   prefix,
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &SmokeFireDoc{}
+	}
+	return &SmokeFireDoc{
+		Ignition:     mergeScalar(m, st, ctx, prefix+".ignition", b.Ignition, ours.Ignition, theirs.Ignition),
+		Intensity:    mergePtr(m, st, ctx, prefix+".intensity", b.Intensity, ours.Intensity, theirs.Intensity),
+		EmissionRamp: m.mergeStringSlice(st, ctx, prefix+".emissionRamp", b.EmissionRamp, ours.EmissionRamp, theirs.EmissionRamp),
+	}
+}
+
+func (m *sceneMerger) mergeSmokeSources(st *sideTracker, ctx conflictCtx, field string, base, ours, theirs []SmokeSourceDoc) []SmokeSourceDoc {
+	if smokeSourcesEqual(ours, theirs) {
+		if !smokeSourcesEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return slices.Clone(ours)
+	}
+	if smokeSourcesEqual(ours, base) {
+		st.mark(false, true)
+		return slices.Clone(theirs)
+	}
+	if smokeSourcesEqual(theirs, base) {
+		st.mark(true, false)
+		return slices.Clone(ours)
+	}
+	m.addConflict(MergeConflict{
+		Kind:    ConflictField,
+		Scope:   ctx.scope,
+		Layer:   ctx.layer,
+		Object:  ctx.object,
+		Target:  ctx.target,
+		Field:   field,
+		Message: "both sides modified smokeDomain sources differently",
+		Base:    toYAMLValue(base),
+		Ours:    toYAMLValue(ours),
+		Theirs:  toYAMLValue(theirs),
+	})
+	return slices.Clone(ours)
 }
 func (m *sceneMerger) mergeAnyMap(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs map[string]any) map[string]any {
 	keys := unionKeys(base, ours, theirs)
@@ -2603,6 +2736,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		ReflectionProbe:  m.mergeReflectionProbe(st, ctx, "reflectionProbe", b.ReflectionProbe, o.ReflectionProbe, t.ReflectionProbe),
 		LightProbeGrid:   m.mergeLightProbeGrid(st, ctx, "lightProbeGrid", b.LightProbeGrid, o.LightProbeGrid, t.LightProbeGrid),
 		FogVolume:        m.mergeFogVolume(st, ctx, "fogVolume", b.FogVolume, o.FogVolume, t.FogVolume),
+		SmokeDomain:      m.mergeSmokeDomain(st, ctx, "smokeDomain", b.SmokeDomain, o.SmokeDomain, t.SmokeDomain),
 		CSG:              mergeScene3DPtr(m, st, ctx, "csg", b.CSG, o.CSG, t.CSG),
 		Sound:            mergePtr(m, st, ctx, "sound", b.Sound, o.Sound, t.Sound),
 		SoundZone:        mergePtr(m, st, ctx, "soundZone", b.SoundZone, o.SoundZone, t.SoundZone),
@@ -3104,6 +3238,40 @@ func fogVolumeEqual(a, b *FogVolumeDoc) bool {
 		a.Anisotropy == b.Anisotropy
 }
 
+func smokeFireEqual(a, b *SmokeFireDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Ignition == b.Ignition &&
+		ptrEqual(a.Intensity, b.Intensity) &&
+		slices.Equal(a.EmissionRamp, b.EmissionRamp)
+}
+
+func smokeSourcesEqual(a, b []SmokeSourceDoc) bool {
+	return slices.Equal(a, b)
+}
+
+func smokeDomainEqual(a, b *SmokeDomainDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Resolution == b.Resolution &&
+		a.StepRate == b.StepRate &&
+		a.Substeps == b.Substeps &&
+		a.Seed == b.Seed &&
+		a.Boundary == b.Boundary &&
+		a.Buoyancy == b.Buoyancy &&
+		a.HeatBuoyancy == b.HeatBuoyancy &&
+		a.Vorticity == b.Vorticity &&
+		a.Dissipation == b.Dissipation &&
+		a.Cooling == b.Cooling &&
+		ptrEqual(a.Density, b.Density) &&
+		a.Color == b.Color &&
+		a.Anisotropy == b.Anisotropy &&
+		smokeFireEqual(a.Fire, b.Fire) &&
+		smokeSourcesEqual(a.Sources, b.Sources)
+}
+
 func tilemapEqual(a, b *TilemapDoc) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -3246,6 +3414,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		reflectionProbeEqual(a.ReflectionProbe, b.ReflectionProbe) &&
 		lightProbeGridEqual(a.LightProbeGrid, b.LightProbeGrid) &&
 		fogVolumeEqual(a.FogVolume, b.FogVolume) &&
+		smokeDomainEqual(a.SmokeDomain, b.SmokeDomain) &&
 		reflect.DeepEqual(a.CSG, b.CSG) &&
 		ptrEqual(a.Sound, b.Sound) &&
 		ptrEqual(a.SoundZone, b.SoundZone) &&
@@ -3320,6 +3489,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		reflectionProbeEqual(a.ReflectionProbe, b.ReflectionProbe) &&
 		lightProbeGridEqual(a.LightProbeGrid, b.LightProbeGrid) &&
 		fogVolumeEqual(a.FogVolume, b.FogVolume) &&
+		smokeDomainEqual(a.SmokeDomain, b.SmokeDomain) &&
 		reflect.DeepEqual(a.CSG, b.CSG) &&
 		ptrEqual(a.Sound, b.Sound) &&
 		ptrEqual(a.SoundZone, b.SoundZone) &&
@@ -3501,6 +3671,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		ReflectionProbe:  o.ReflectionProbe.Clone(),
 		LightProbeGrid:   o.LightProbeGrid.Clone(),
 		FogVolume:        o.FogVolume.Clone(),
+		SmokeDomain:      o.SmokeDomain.Clone(),
 		CSG:              cloneScene3D(o.CSG),
 		Sound:            clonePtr(o.Sound),
 		SoundZone:        clonePtr(o.SoundZone),
@@ -3573,6 +3744,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.ReflectionProbe = o.ReflectionProbe.Clone()
 	cp.LightProbeGrid = o.LightProbeGrid.Clone()
 	cp.FogVolume = o.FogVolume.Clone()
+	cp.SmokeDomain = o.SmokeDomain.Clone()
 	cp.CSG = cloneScene3D(o.CSG)
 	cp.Sound = clonePtr(o.Sound)
 	cp.SoundZone = clonePtr(o.SoundZone)
