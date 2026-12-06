@@ -13,9 +13,9 @@ Status: implemented
 `Parse` checks a ragdoll track like the other 3D-only kinds (`checkRagdollTrack`, `checkRagdollClip` in `pkg/cutscene/format.go`):
 
 - The track needs a non-blank `target`, the root of the ragdoll hierarchy.
-- It joins the cutscene's 2D/3D dimension check, as `ik` and `aim` do, so a ragdoll track in a cutscene with 2D actions is refused whichever comes first.
+- It joins the cutscene's 2D/3D dimension check, as `ik`, `aim` and `splineik` do, so a ragdoll track in a cutscene with 2D actions is refused whichever comes first.
 - A clip keeps only timing, `velocity`, `easeIn`, `easeOut`, `easing` and `hold`; every field of another kind, including 2D and 3D camera and actor fields, `crossfade`, `targetPos`, `pole`, `axis` and a clip `target`, is refused, and `easeIn + easeOut` must fit the clip.
-- `velocity` must be finite and is refused on every other kind: `hasExtendedClipFields` covers camera, actor, dialogue, sound, music and activation clips, and the animation, control, ik, aim and custom clip checks name it explicitly.
+- `velocity` must be finite and is refused on every other kind: `hasExtendedClipFields` covers camera, actor, dialogue, sound, music and activation clips, and the animation, control, ik, aim, splineik and custom clip checks name it explicitly.
 
 `NewTimelinePlayer` counts a ragdoll track as 3D (`cutsceneHasDimensions`), reports it in the 2D-scene and pre-version-4 errors, and otherwise refuses it with `ragdoll tracks cannot be played yet` until the runtime lands. The published `cutscene.v2.json` schema carries `velocity` and lists the kind.
 

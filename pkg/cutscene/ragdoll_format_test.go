@@ -73,6 +73,8 @@ func TestParseRefusesBadRagdollTracks(t *testing.T) {
 		{"velocity on camera", "  - kind: camera\n    clips:\n      - {start: 0s, duration: 1s, action: hold, target: hero, velocity: [0, 0, 1]}\n", "(camera): uses fields belonging to another track kind"},
 		{"velocity on ik", "  - kind: ik\n    upper: a\n    lower: b\n    end: c\n    clips:\n      - {start: 0s, duration: 1s, targetPos: [0, 0, 0], pole: [0, 1, 0], velocity: [0, 0, 1]}\n", "fields belonging to another track kind"},
 		{"velocity on aim", "  - kind: aim\n    target: head\n    clips:\n      - {start: 0s, duration: 1s, targetPos: [0, 0, 0], velocity: [0, 0, 1]}\n", "fields belonging to another track kind"},
+		{"velocity on splineik", "  - kind: splineik\n    chain: [a, b]\n    clips:\n      - {start: 0s, duration: 1s, path: spine, velocity: [0, 0, 1]}\n", "fields belonging to another track kind"},
+		{"splineik distance on ragdoll", rag + "{start: 0s, duration: 1s, distance: 1}\n", "(ragdoll): uses fields belonging to another track kind"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Parse([]byte(head + tc.tracks))
