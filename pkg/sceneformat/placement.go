@@ -494,7 +494,17 @@ func ApplyPlacement(doc *SceneDoc, p *procgen.Placement, opts PlacementSceneOpti
 		Children:   children,
 	}
 
-	// Replace existing generated group with the same ID (or same placement source) in place, or append to the target layer.
+	// Refuse to overwrite a hand-placed object that happens to share groupID.
+	for li := range doc.Layers {
+		for oi := range doc.Layers[li].Objects {
+			existing := &doc.Layers[li].Objects[oi]
+			if existing.ID == groupID && !IsGeneratedPlacementGroup(existing) {
+				return nil, fmt.Errorf("sceneformat: object %q already exists and is not a generated placement group", groupID)
+			}
+		}
+	}
+
+	// Replace existing generated group with the same ID (or same placement source) in place, remove it when empty, or append to the target layer.
 	replaced := false
 	for li := range doc.Layers {
 		objs := doc.Layers[li].Objects
@@ -503,7 +513,7 @@ func ApplyPlacement(doc *SceneDoc, p *procgen.Placement, opts PlacementSceneOpti
 			sameID := existing.ID == groupID
 			sameSrc := opts.Source != "" && IsGeneratedPlacementGroup(existing) && existing.Properties["placement"] == opts.Source
 			if sameID || sameSrc {
-				if li == layerIdx {
+				if li == layerIdx && len(children) > 0 {
 					doc.Layers[li].Objects[oi] = group
 					replaced = true
 				} else {

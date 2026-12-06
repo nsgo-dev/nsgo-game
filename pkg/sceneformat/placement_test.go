@@ -126,6 +126,39 @@ steps:
 	if string(encoded1) != string(encoded2) {
 		t.Fatal("rerun did not produce byte-identical scene YAML")
 	}
+
+	// Refuses to overwrite a hand-placed object sharing GroupID.
+	if _, err := sceneformat.ApplyPlacement(doc, p, sceneformat.PlacementSceneOptions{GroupID: "hero"}); err == nil {
+		t.Fatal("expected error when GroupID collides with hand-placed object")
+	}
+
+	// Rerunning with a placement that yields 0 objects removes the stale generated group instead of leaving an empty container.
+	emptyP, err := procgen.ParsePlacement([]byte(`version: 1
+seed: 7
+steps:
+  - id: all
+    sampler: grid
+    spacing: 2
+  - id: none
+    filter: subtract
+    input: all
+    shapes:
+      - circle: {x: 2, y: 2, radius: 100}
+    prefab: lamp
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resEmpty, err := sceneformat.ApplyPlacement(doc, emptyP, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resEmpty.ObjectsPlaced != 0 {
+		t.Fatalf("ObjectsPlaced = %d, want 0", resEmpty.ObjectsPlaced)
+	}
+	if len(doc.Layers[0].Objects) != 2 {
+		t.Fatalf("expected stale generated group to be removed leaving 2 hand-placed objects, got %d", len(doc.Layers[0].Objects))
+	}
 }
 
 func TestApplyPlacement3DTerrainScene(t *testing.T) {

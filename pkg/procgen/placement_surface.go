@@ -522,14 +522,18 @@ func (pt PlacementPoint) Euler3D() (rotX, rotY, rotZ float32) {
 	// Extract Rz * Ry * Rx Euler angles matching sceneformat.ObjectDoc.
 	sinp := 2.0 * (float64(qw*qy) - float64(qz*qx))
 	var rx, ry, rz float64
-	if sinp >= 1.0 {
-		ry = math.Pi / 2
-	} else if sinp <= -1.0 {
-		ry = -math.Pi / 2
+	if math.Abs(sinp) >= 1.0-1e-12 {
+		if sinp > 0 {
+			ry = math.Pi / 2
+		} else {
+			ry = -math.Pi / 2
+		}
+		rx = math.Atan2(2.0*(float64(qw*qx)-float64(qy*qz)), 1.0-2.0*(float64(qx*qx)+float64(qz*qz)))
+		rz = 0
 	} else {
 		ry = math.Asin(sinp)
+		rx = math.Atan2(2.0*(float64(qw*qx)+float64(qy*qz)), 1.0-2.0*(float64(qx*qx)+float64(qy*qy)))
+		rz = math.Atan2(2.0*(float64(qw*qz)+float64(qx*qy)), 1.0-2.0*(float64(qy*qy)+float64(qz*qz)))
 	}
-	rx = math.Atan2(2.0*(float64(qw*qx)+float64(qy*qz)), 1.0-2.0*(float64(qx*qx)+float64(qy*qy)))
-	rz = math.Atan2(2.0*(float64(qw*qz)+float64(qx*qy)), 1.0-2.0*(float64(qy*qy)+float64(qz*qz)))
 	return float32(rx), float32(ry), float32(rz)
 }

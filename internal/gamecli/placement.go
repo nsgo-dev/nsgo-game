@@ -3,6 +3,7 @@ package gamecli
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,8 +56,8 @@ func definePlacement(a *app, fsFlags *flag.FlagSet) func() error {
 		if *widthFlag < 0 || *heightFlag < 0 {
 			return usagef("-width and -height must be non-negative")
 		}
-		if *cellScaleFlag < 0 {
-			return usagef("-cell-scale must be non-negative")
+		if math.IsNaN(*cellScaleFlag) || math.IsInf(*cellScaleFlag, 0) || *cellScaleFlag < 0 {
+			return usagef("-cell-scale must be a finite non-negative number")
 		}
 		return runPlacementCLI(a, placementRunOptions{
 			inDir:         *inArg,

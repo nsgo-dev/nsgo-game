@@ -114,7 +114,7 @@ func (e *Editor) SetShowPlacementPreview(show bool) {
 
 // SetPlacementCellScale sets an optional 2D cell-to-world multiplier used for 2D preview markers and ApplyPlacementPreview (0 means 1).
 func (e *Editor) SetPlacementCellScale(scale float32) {
-	if e == nil || scale < 0 {
+	if e == nil || math.IsNaN(float64(scale)) || math.IsInf(float64(scale), 0) || scale < 0 {
 		return
 	}
 	e.placement.cellScale = scale

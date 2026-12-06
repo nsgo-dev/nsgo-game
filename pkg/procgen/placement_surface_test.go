@@ -362,6 +362,23 @@ steps:
     rotation: [30, 30]
     alignToNormal: 1
     mesh: box
+  - id: gimbal-pos
+    sampler: grid
+    spacing: 2
+    rotation: [90, 90]
+    alignToNormal: 1
+    mesh: box
+  - id: gimbal-neg
+    sampler: grid
+    spacing: 2
+    rotation: [270, 270]
+    alignToNormal: 1
+    mesh: box
+  - id: chained
+    filter: height
+    input: full
+    minHeight: 0
+    mesh: box
 `)
 	pts, err := p.Points(procgen.PlacementInput{Width: 4, Height: 4, Heightmap: hm})
 	if err != nil {
@@ -370,6 +387,9 @@ steps:
 	up := byStep(pts, "upright")[0]
 	half := byStep(pts, "half")[0]
 	full := byStep(pts, "full")[0]
+	gimbalPos := byStep(pts, "gimbal-pos")[0]
+	gimbalNeg := byStep(pts, "gimbal-neg")[0]
+	chained := byStep(pts, "chained")[0]
 
 	if up.Normal != (math3d.Vec3{X: 0, Y: 1, Z: 0}) {
 		t.Errorf("upright normal = %v, want (0,1,0)", up.Normal)
@@ -378,12 +398,15 @@ steps:
 	if math.Abs(float64(full.Normal.X+invSqrt2)) > 1e-4 || math.Abs(float64(full.Normal.Y-invSqrt2)) > 1e-4 {
 		t.Errorf("full normal = %v, want (%v, %v, 0)", full.Normal, -invSqrt2, invSqrt2)
 	}
+	if chained.Normal != full.Normal {
+		t.Errorf("chained filter lost alignToNormal: got %v, want %v", chained.Normal, full.Normal)
+	}
 	if half.Normal.Y <= full.Normal.Y || half.Normal.Y >= up.Normal.Y {
 		t.Errorf("half normal Y (%v) should lie strictly between full (%v) and upright (%v)", half.Normal.Y, full.Normal.Y, up.Normal.Y)
 	}
 
-	// Verify Euler3D rotates local +Y to pt.Normal (in Rz * Ry * Rx order).
-	for _, tc := range []procgen.PlacementPoint{up, half, full} {
+	// Verify Euler3D rotates local +Y to pt.Normal (in Rz * Ry * Rx order), including at ±90° gimbal lock.
+	for _, tc := range []procgen.PlacementPoint{up, half, full, gimbalPos, gimbalNeg} {
 		rx, ry, rz := tc.Euler3D()
 		q := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, rz).
 			Mul(math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, ry)).

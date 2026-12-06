@@ -222,6 +222,8 @@ func TestPlacementUsageErrors(t *testing.T) {
 		{"placement", "run"},
 		{"placement", "run", "a.yaml"},
 		{"placement", "run", "-out", "x", "a.yaml", "b.yaml"},
+		{"placement", "-cell-scale", "NaN", "run", "a.yaml", "b.yaml"},
+		{"placement", "-cell-scale", "Inf", "run", "a.yaml", "b.yaml"},
 	}
 	for _, args := range cases {
 		var stdout, stderr bytes.Buffer

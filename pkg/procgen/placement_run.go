@@ -23,11 +23,11 @@ const (
 
 // placed is a point while the steps run, in float64 so chained steps do not round through float32.
 type placed struct {
-	x, y, height, rot, scale float64
-	normal                   math3d.Vec3
-	prefab                   string
-	mesh                     string
-	tile                     uint32
+	x, y, height, rot, scale, align float64
+	normal                          math3d.Vec3
+	prefab                          string
+	mesh                            string
+	tile                            uint32
 }
 
 // PlacementInput is what Placement.Points and Placement.PointsForCell run a placement over.
@@ -507,7 +507,7 @@ func filterDistanceTo(s *PlacementStep, in, to []placed) []placed {
 
 // transform applies the step's rotation, scale, jitter and terrain surface alignment to a copy of its points, drawing rotation, scale and jitter for each point in turn, and sorts the result again when jitter moved the points.
 func transform(stream *random.Stream, s *PlacementStep, in []placed, hm *world3d.Heightmap, hasHM bool) []placed {
-	if len(s.Rotation) == 0 && len(s.Scale) == 0 && s.Jitter == 0 && !hasHM {
+	if len(s.Rotation) == 0 && len(s.Scale) == 0 && s.Jitter == 0 && s.AlignToNormal == 0 && !hasHM {
 		return in
 	}
 	out := slices.Clone(in)
@@ -525,6 +525,9 @@ func transform(stream *random.Stream, s *PlacementStep, in []placed, hm *world3d
 			pt.x += float64(dx)
 			pt.y += float64(dy)
 		}
+		if s.AlignToNormal > 0 {
+			pt.align = s.AlignToNormal
+		}
 	}
 	if s.Jitter > 0 {
 		sortPlaced(out)
@@ -535,7 +538,7 @@ func transform(stream *random.Stream, s *PlacementStep, in []placed, hm *world3d
 			h, n, ok := sampleHeightmap64(hm, pt.x, pt.y)
 			if ok {
 				pt.height = h
-				pt.normal = blendNormal64(n, s.AlignToNormal)
+				pt.normal = blendNormal64(n, pt.align)
 			} else if pt.normal == (math3d.Vec3{}) {
 				pt.normal = math3d.Vec3{X: 0, Y: 1, Z: 0}
 			}
