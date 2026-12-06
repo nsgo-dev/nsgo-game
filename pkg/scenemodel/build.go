@@ -158,6 +158,8 @@ type Part struct {
 	// across dynamically added Built instances.
 	meshKey     meshKey
 	materialKey materialKey
+	// cloth links a deforming cloth3d part back to its *Cloth so Renderer.Prepare detects revision changes.
+	cloth *Cloth
 }
 
 // Drawable is a node that draws geometry: an object's node, or a node Build made for a node of the object's model.
@@ -194,6 +196,10 @@ type Built struct {
 	TerrainList []*Terrain
 	// CSGColliders maps each CSG object ID that set collision: true to its world-space static *physics3d.TriMeshCollider.
 	CSGColliders map[string]*physics3d.TriMeshCollider
+	// Cloths maps each object ID carrying the built-in cloth3d component to its built *Cloth simulation. Nil when the scene has no cloth3d objects.
+	Cloths map[string]*Cloth
+	// ClothList holds the built *Cloth simulations in depth-first document order. Nil when the scene has no cloth3d objects.
+	ClothList []*Cloth
 	// Occluders are the occluders built from scene objects that set ObjectDoc.Occluder, in document order.
 	Occluders []Occluder
 	// LODHysteresis is the largest non-zero lodHysteresis declared by any model import sidecar in the built scene, or 0 when none sets one.
@@ -258,6 +264,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		return nil, err
 	}
 	b := newBuilder(&Built{Nodes3D: *nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, models: models}, models)
+	b.physicsLayers = opts.PhysicsLayers
 	b.initCSGIndex(doc)
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
@@ -289,6 +296,12 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		}
 	}
 	b.finalizeCSGColliders()
+	if err := b.finalizeCloths(doc); err != nil {
+		for _, moved := range layers {
+			parent.RemoveChild(moved)
+		}
+		return nil, err
+	}
 	b.built.Meshes, b.built.Materials = int(b.nextMeshID), len(b.matIDs)
 	if opts.PickColliders {
 		b.built.AttachMeshColliders()
@@ -387,6 +400,12 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 		}
 	}
 	b.finalizeCSGColliders()
+	if err := b.finalizeCloths(wrapper); err != nil {
+		for _, moved := range roots {
+			parent.RemoveChild(moved)
+		}
+		return nil, err
+	}
 	b.built.Meshes, b.built.Materials = int(b.nextMeshID), len(b.matIDs)
 	return b.built, nil
 }
@@ -467,7 +486,9 @@ type meshKey struct {
 	csgHash [32]byte
 	// tangents marks the geometry with the tangents a normal-mapped material needs (#3213).
 	tangents bool
-	valid    bool
+	// cloth uniquely identifies one deforming cloth3d mesh so Renderer never shares its GPU buffer across cloths.
+	cloth *Cloth
+	valid bool
 }
 
 // materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), a material file by path, or the primitives' default, along with whether it is unlit.
@@ -549,6 +570,10 @@ type builder struct {
 	path3Ds map[string]*sceneformat.ObjectDoc
 	// pendingCSGColliders collects CSG meshes needing world-space TriMeshColliders once parented.
 	pendingCSGColliders []pendingCSGCollider
+	// physicsLayers optionally resolves named physics layers for cloth3d and static colliders.
+	physicsLayers *sceneformat.PhysicsLayerTable
+	// pendingCloths collects cloth3d objects needing SoftWorlds once parented and CSG colliders are finalized.
+	pendingCloths []pendingCloth
 }
 
 // object gives the object o, built at node n, its geometry, optional occluder, light and 3D camera.
@@ -605,11 +630,18 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node) e
 		if err := b.terrain(o, n); err != nil {
 			return err
 		}
+	case hasCloth3DComponent(o):
+		if err := b.cloth3d(o, n); err != nil {
+			return err
+		}
 	}
 	if len(o.Deform) > 0 {
 		b.deformObject(o, startDrawables, startColliders)
 	}
 	shadow := shadowModeFromDoc(o.CastShadow)
+	if hasCloth3DComponent(o) && o.CastShadow == "" {
+		shadow = render3d.ShadowDoubleSided
+	}
 	visRange := visibilityRangeFromDoc(o.VisibilityRange)
 	for _, d := range b.built.Drawables[startDrawables:] {
 		d.Shadow = shadow

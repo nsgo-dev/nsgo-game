@@ -55,9 +55,11 @@ const (
 	FieldResource
 	// FieldJointAxes holds a list of three 6DOF joint axis configs [{mode, min, max, drive, stiffness, damping, targetPos, targetVel, maxForce}, ...] and decodes to a Go []JointAxisDoc.
 	FieldJointAxes
+	// FieldVec3 holds a 3D [x, y, z] vector of finite numbers and decodes to a Go [3]float64.
+	FieldVec3
 )
 
-// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource" or "joint_axes".
+// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource", "joint_axes" or "vec3".
 func (k FieldKind) String() string {
 	switch k {
 	case FieldBool:
@@ -96,6 +98,8 @@ func (k FieldKind) String() string {
 		return "resource"
 	case FieldJointAxes:
 		return "joint_axes"
+	case FieldVec3:
+		return "vec3"
 	default:
 		return "FieldKind(" + strconv.Itoa(int(k)) + ")"
 	}
@@ -117,9 +121,11 @@ type Field struct {
 	Default any
 	// Min and Max are the optional inclusive bounds of a FieldInt or FieldFloat value; nil leaves that side open. They are refused on other kinds, and on a FieldInt they must be whole numbers.
 	Min, Max *float64
+	// ExclusiveMin is an optional strict lower bound (value must be > ExclusiveMin) of a FieldInt or FieldFloat value; nil leaves that side open. Refused on other kinds.
+	ExclusiveMin *float64
 	// Step is the increment tools such as the editor's inspector use for a FieldInt or FieldFloat value, and the precision a typed value is rounded to from Min; 0 means 1 for a FieldInt and 0.1 for a FieldFloat. It is refused when negative or not finite, on other kinds, and on a FieldInt when it is not a whole number.
 	Step float64
-	// Enum optionally restricts a FieldString value to one of the listed strings. Refused on other kinds.
+	// Enum optionally restricts a FieldString value, or every element of a FieldStringList value, to one of the listed strings. Refused on other kinds.
 	Enum []string
 	// ResourceKind optionally restricts a FieldResource value to a specific resource kind, such as "curve", "material", "sound", "image", or a plugin kind ("<plugin>.<name>"). Empty accepts any resource file. Refused on other kinds.
 	ResourceKind string
@@ -255,10 +261,10 @@ func normalizeFields(owner, noun string, fields []Field) ([]Field, error) {
 		}
 		seen[f.Name] = struct{}{}
 		where := fmt.Sprintf("%s %s %q", owner, noun, f.Name)
-		if f.Kind < FieldBool || f.Kind > FieldJointAxes {
+		if f.Kind < FieldBool || f.Kind > FieldVec3 {
 			return nil, fmt.Errorf("sceneformat: %s has unknown kind %v", where, f.Kind)
 		}
-		if len(f.Enum) > 0 && f.Kind != FieldString {
+		if len(f.Enum) > 0 && f.Kind != FieldString && f.Kind != FieldStringList {
 			return nil, fmt.Errorf("sceneformat: %s is %v and cannot have an enum", where, f.Kind)
 		}
 		if f.ResourceKind != "" {
@@ -269,17 +275,20 @@ func normalizeFields(owner, noun string, fields []Field) ([]Field, error) {
 				return nil, fmt.Errorf("sceneformat: %s resource kind %q must have no spaces or control characters", where, f.ResourceKind)
 			}
 		}
-		if f.Min != nil || f.Max != nil {
+		if f.Min != nil || f.Max != nil || f.ExclusiveMin != nil {
 			if !f.Kind.IsNumeric() {
 				return nil, fmt.Errorf("sceneformat: %s is %v and cannot have a range", where, f.Kind)
 			}
-			if (f.Min != nil && !isFinite64(*f.Min)) || (f.Max != nil && !isFinite64(*f.Max)) {
+			if (f.Min != nil && !isFinite64(*f.Min)) || (f.Max != nil && !isFinite64(*f.Max)) || (f.ExclusiveMin != nil && !isFinite64(*f.ExclusiveMin)) {
 				return nil, fmt.Errorf("sceneformat: %s range must be finite", where)
 			}
 			if f.Min != nil && f.Max != nil && *f.Min > *f.Max {
 				return nil, fmt.Errorf("sceneformat: %s has min %v above max %v", where, *f.Min, *f.Max)
 			}
-			if f.Kind == FieldInt && ((f.Min != nil && *f.Min != math.Trunc(*f.Min)) || (f.Max != nil && *f.Max != math.Trunc(*f.Max))) {
+			if f.ExclusiveMin != nil && f.Max != nil && *f.ExclusiveMin >= *f.Max {
+				return nil, fmt.Errorf("sceneformat: %s has exclusiveMin %v not below max %v", where, *f.ExclusiveMin, *f.Max)
+			}
+			if f.Kind == FieldInt && ((f.Min != nil && *f.Min != math.Trunc(*f.Min)) || (f.Max != nil && *f.Max != math.Trunc(*f.Max)) || (f.ExclusiveMin != nil && *f.ExclusiveMin != math.Trunc(*f.ExclusiveMin))) {
 				return nil, fmt.Errorf("sceneformat: %s is int and its range must be whole numbers", where)
 			}
 		}
@@ -308,6 +317,9 @@ func normalizeFields(owner, noun string, fields []Field) ([]Field, error) {
 		}
 		if f.Max != nil {
 			nf.Max = Float64(*f.Max)
+		}
+		if f.ExclusiveMin != nil {
+			nf.ExclusiveMin = Float64(*f.ExclusiveMin)
 		}
 		if len(f.Enum) > 0 {
 			nf.Enum = slices.Clone(f.Enum)
@@ -705,6 +717,9 @@ func cloneFields(fields []Field) []Field {
 		if f.Max != nil {
 			out[i].Max = Float64(*f.Max)
 		}
+		if f.ExclusiveMin != nil {
+			out[i].ExclusiveMin = Float64(*f.ExclusiveMin)
+		}
 		if len(f.Enum) > 0 {
 			out[i].Enum = slices.Clone(f.Enum)
 		}
@@ -741,6 +756,8 @@ func zeroValue(k FieldKind) any {
 		return []flow.EventPage(nil)
 	case FieldJointAxes:
 		return []JointAxisDoc(nil)
+	case FieldVec3:
+		return [3]float64{}
 	default:
 		return ""
 	}
@@ -768,11 +785,12 @@ func (f Field) check(v any) (any, string) {
 		if v == nil {
 			return []string(nil), ""
 		}
+		var out []string
 		switch xs := v.(type) {
 		case []string:
-			return slices.Clone(xs), ""
+			out = slices.Clone(xs)
 		case []any:
-			out := make([]string, len(xs))
+			out = make([]string, len(xs))
 			for i, elem := range xs {
 				s, ok := elem.(string)
 				if !ok {
@@ -780,10 +798,17 @@ func (f Field) check(v any) (any, string) {
 				}
 				out[i] = s
 			}
-			return out, ""
 		default:
 			return nil, "want list of strings, got " + describeValue(v)
 		}
+		if len(f.Enum) > 0 {
+			for i, s := range out {
+				if !slices.Contains(f.Enum, s) {
+					return nil, fmt.Sprintf("element %d: must be one of %s, got %q", i, strings.Join(f.Enum, ", "), s)
+				}
+			}
+		}
+		return out, ""
 	case FieldPointList:
 		pts, msg := checkPointList(v)
 		if msg != "" {
@@ -906,6 +931,12 @@ func (f Field) check(v any) (any, string) {
 			return nil, msg
 		}
 		return axes, ""
+	case FieldVec3:
+		vec, msg := checkVec3(v)
+		if msg != "" {
+			return nil, msg
+		}
+		return vec, ""
 	default:
 		return nil, fmt.Sprintf("unknown kind %v", f.Kind)
 	}
@@ -959,6 +990,9 @@ func isScenePathSuffix(s string) bool {
 func (f Field) checkRange(x float64) string {
 	if f.Min != nil && x < *f.Min {
 		return fmt.Sprintf("value %v is below the minimum %v", x, *f.Min)
+	}
+	if f.ExclusiveMin != nil && x <= *f.ExclusiveMin {
+		return fmt.Sprintf("value %v must be greater than %v", x, *f.ExclusiveMin)
 	}
 	if f.Max != nil && x > *f.Max {
 		return fmt.Sprintf("value %v is above the maximum %v", x, *f.Max)

@@ -1,0 +1,473 @@
+package sceneformat
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/game/pkg/resource"
+)
+
+const (
+	// Cloth3DComponentName is the built-in 3D XPBD cloth component.
+	Cloth3DComponentName = "cloth3d"
+	// MaxCloth3DSubdivisions is the inclusive upper bound on cloth3d cols and rows.
+	MaxCloth3DSubdivisions = 128
+	// DefaultCloth3DRate is the default fixed simulation rate in Hz for cloth3d.
+	DefaultCloth3DRate = 60.0
+	// DefaultCloth3DParticleRadius is the default collision particle radius in meters for cloth3d.
+	DefaultCloth3DParticleRadius = 0.04
+	// DefaultCloth3DBendCompliance is the default dihedral bending compliance for cloth3d.
+	DefaultCloth3DBendCompliance = 0.01
+	// DefaultCloth3DFriction is the default Coulomb friction coefficient for cloth3d.
+	DefaultCloth3DFriction = 0.4
+)
+
+var cloth3DPinNames = []string{
+	"topLeft",
+	"topRight",
+	"bottomLeft",
+	"bottomRight",
+	"top",
+	"bottom",
+	"left",
+	"right",
+}
+
+// Cloth3DPinNames returns the valid pin identifiers accepted by cloth3d.pins in canonical order.
+func Cloth3DPinNames() []string {
+	return slices.Clone(cloth3DPinNames)
+}
+
+// Cloth3DComponent returns the ComponentType schema for the built-in "cloth3d" component.
+func Cloth3DComponent() ComponentType {
+	return ComponentType{
+		Name: Cloth3DComponentName,
+		Doc:  "3D XPBD cloth grid centered in the object's local XZ plane (row 0 on -Z, column 0 on -X) that simulates deterministically and draws as a double-sided deforming mesh.",
+		Fields: []Field{
+			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
+			{Name: "width", Kind: FieldFloat, Default: 1.0, ExclusiveMin: Float64(0), Step: 0.1, Doc: "Cloth extent along local X in meters (> 0)."},
+			{Name: "height", Kind: FieldFloat, Default: 1.0, ExclusiveMin: Float64(0), Step: 0.1, Doc: "Cloth extent along local Z in meters (> 0)."},
+			{Name: "cols", Kind: FieldInt, Default: 8, Min: Float64(1), Max: Float64(MaxCloth3DSubdivisions), Step: 1, Doc: "Number of quad columns along local X (1..128; creates cols+1 vertices)."},
+			{Name: "rows", Kind: FieldInt, Default: 8, Min: Float64(1), Max: Float64(MaxCloth3DSubdivisions), Step: 1, Doc: "Number of quad rows along local Z (1..128; creates rows+1 vertices)."},
+			{Name: "mass", Kind: FieldFloat, Default: 1.0, ExclusiveMin: Float64(0), Step: 0.1, Doc: "Total cloth mass in kilograms (> 0)."},
+			{Name: "particleRadius", Kind: FieldFloat, Default: DefaultCloth3DParticleRadius, ExclusiveMin: Float64(0), Step: 0.01, Doc: "Particle collision radius in meters (> 0)."},
+			{Name: "stretchCompliance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.001, Doc: "Structural and shear distance-constraint compliance (>= 0)."},
+			{Name: "bendCompliance", Kind: FieldFloat, Default: DefaultCloth3DBendCompliance, Min: Float64(0), Step: 0.005, Doc: "Dihedral bending constraint compliance (>= 0)."},
+			{Name: "disableBending", Kind: FieldBool, Default: false, Doc: "When true, omits dihedral bending constraints."},
+			{Name: "pins", Kind: FieldStringList, Enum: cloth3DPinNames, Doc: `Pinned corners or edges: "topLeft", "topRight", "bottomLeft", "bottomRight", "top", "bottom", "left", "right".`},
+			{Name: "friction", Kind: FieldFloat, Default: DefaultCloth3DFriction, Min: Float64(0), Step: 0.05, Doc: "Coulomb friction coefficient against static colliders (>= 0)."},
+			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty matches all)."},
+			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this cloth collides with (empty matches all)."},
+			{Name: "substeps", Kind: FieldInt, Default: physics3d.DefaultSoftSubsteps, Min: Float64(1), Step: 1, Doc: "XPBD substeps per simulation step (>= 1)."},
+			{Name: "iterations", Kind: FieldInt, Default: physics3d.DefaultSoftIterations, Min: Float64(1), Step: 1, Doc: "XPBD constraint solver iterations per substep (>= 1)."},
+			{Name: "wind", Kind: FieldVec3, Default: [3]float64{0, 0, 0}, Doc: "Constant world-space wind acceleration [x, y, z] in meters per second squared."},
+			{Name: "rate", Kind: FieldFloat, Default: DefaultCloth3DRate, ExclusiveMin: Float64(0), Step: 1, Doc: "Fixed simulation step rate in Hz (> 0)."},
+		},
+	}
+}
+
+// Cloth3DConfig is the resolved runtime configuration of a cloth3d component.
+type Cloth3DConfig struct {
+	Width, Height     float32
+	Cols, Rows        int
+	Mass              float32
+	ParticleRadius    float32
+	StretchCompliance float32
+	BendCompliance    float32
+	DisableBending    bool
+	Pins              []string
+	Friction          float32
+	Layer             physics3d.LayerMask
+	Mask              physics3d.LayerMask
+	Substeps          int
+	Iterations        int
+	Wind              physics3d.Vec3
+	Rate              float64
+}
+
+// ResolveCloth3D validates and resolves raw (the map stored under ObjectDoc.Components["cloth3d"])
+// into a typed Cloth3DConfig with all defaults applied and named layer/mask resolved against layers.
+func ResolveCloth3D(objID string, raw any, layers *PhysicsLayerTable) (Cloth3DConfig, error) {
+	resolved, err := resolvePhysicsComponent(objID, Cloth3DComponentName, raw)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	layerMask, maskBits, err := resolveLayerMask3D(objID, Cloth3DComponentName, resolved, layers)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	wind := resolved["wind"].([3]float64)
+	pins, _ := resolved["pins"].([]string)
+	return Cloth3DConfig{
+		Width:             float32(resolved["width"].(float64)),
+		Height:            float32(resolved["height"].(float64)),
+		Cols:              resolved["cols"].(int),
+		Rows:              resolved["rows"].(int),
+		Mass:              float32(resolved["mass"].(float64)),
+		ParticleRadius:    float32(resolved["particleRadius"].(float64)),
+		StretchCompliance: float32(resolved["stretchCompliance"].(float64)),
+		BendCompliance:    float32(resolved["bendCompliance"].(float64)),
+		DisableBending:    resolved["disableBending"].(bool),
+		Pins:              slices.Clone(pins),
+		Friction:          float32(resolved["friction"].(float64)),
+		Layer:             layerMask,
+		Mask:              maskBits,
+		Substeps:          resolved["substeps"].(int),
+		Iterations:        resolved["iterations"].(int),
+		Wind: physics3d.Vec3{
+			X: float32(wind[0]),
+			Y: float32(wind[1]),
+			Z: float32(wind[2]),
+		},
+		Rate: resolved["rate"].(float64),
+	}, nil
+}
+
+// validateCloth3D validates every cloth3d component in doc's objects, children, and overrides.
+// Errors are *FieldError values so ParseWith locates them into *loaderr.Error with file, line, and column.
+func validateCloth3D(doc *SceneDoc) error {
+	if doc == nil {
+		return nil
+	}
+	ct := getBuiltinPhysicsReg().lookup(Cloth3DComponentName)
+	for _, id := range slices.Sorted(maps.Keys(doc.Overrides)) {
+		if err := validateCloth3DMap(doc.Overrides[id].Components, []string{"overrides", id, "components"}, fmt.Sprintf("override %q", id), ct); err != nil {
+			return err
+		}
+	}
+	for li := range doc.Layers {
+		if err := validateCloth3DObjects(doc.Layers[li].Objects, []string{"layers", strconv.Itoa(li), "objects"}, ct); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateCloth3DObjects(objs []ObjectDoc, base []string, ct *ComponentType) error {
+	for oi := range objs {
+		o := &objs[oi]
+		op := at(base, strconv.Itoa(oi))
+		where := fmt.Sprintf("object %q", o.ID)
+		if err := validateCloth3DMap(o.Components, at(op, "components"), where, ct); err != nil {
+			return err
+		}
+		for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
+			if err := validateCloth3DMap(o.Overrides[id].Components, at(op, "overrides", id, "components"), fmt.Sprintf("object %q override %q", o.ID, id), ct); err != nil {
+				return err
+			}
+		}
+		if err := validateCloth3DObjects(o.Children, at(op, "children"), ct); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateCloth3DMap(comps map[string]any, base []string, where string, ct *ComponentType) error {
+	raw, has := comps[Cloth3DComponentName]
+	if !has {
+		return nil
+	}
+	cp := at(base, Cloth3DComponentName)
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return fieldErr(cp, "sceneformat: %s component %q must be a mapping of fields, got %s", where, Cloth3DComponentName, describeValue(raw))
+	}
+	for _, k := range sortedKeys(m) {
+		f, found := ct.Field(k)
+		if !found {
+			return fieldErr(at(cp, k), "sceneformat: %s component %q field %q: %s", where, Cloth3DComponentName, k, unknownFieldMsg(ct, k))
+		}
+		val := m[k]
+		if k == "pins" {
+			if err := validateCloth3DPinsField(at(cp, k), where, f, val); err != nil {
+				return err
+			}
+			continue
+		}
+		if k == "wind" {
+			if err := validateCloth3DWindField(at(cp, k), where, val); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, msg := f.check(val); msg != "" {
+			return fieldErr(at(cp, k), "sceneformat: %s component %q field %q: %s", where, Cloth3DComponentName, k, msg)
+		}
+	}
+	return nil
+}
+
+func validateCloth3DPinsField(p []string, where string, f Field, val any) error {
+	if val == nil {
+		return nil
+	}
+	switch xs := val.(type) {
+	case []string:
+		for i, s := range xs {
+			if !slices.Contains(f.Enum, s) {
+				return fieldErr(at(p, strconv.Itoa(i)), "sceneformat: %s component %q field %q element %d: unknown pin %q (must be one of %s)", where, Cloth3DComponentName, f.Name, i, s, strings.Join(f.Enum, ", "))
+			}
+		}
+		return nil
+	case []any:
+		for i, elem := range xs {
+			s, ok := elem.(string)
+			if !ok {
+				return fieldErr(at(p, strconv.Itoa(i)), "sceneformat: %s component %q field %q element %d: want string, got %s", where, Cloth3DComponentName, f.Name, i, describeValue(elem))
+			}
+			if !slices.Contains(f.Enum, s) {
+				return fieldErr(at(p, strconv.Itoa(i)), "sceneformat: %s component %q field %q element %d: unknown pin %q (must be one of %s)", where, Cloth3DComponentName, f.Name, i, s, strings.Join(f.Enum, ", "))
+			}
+		}
+		return nil
+	default:
+		return fieldErr(p, "sceneformat: %s component %q field %q: want list of strings, got %s", where, Cloth3DComponentName, f.Name, describeValue(val))
+	}
+}
+
+func validateCloth3DWindField(p []string, where string, val any) error {
+	if val == nil {
+		return nil
+	}
+	if xs, ok := val.([]any); ok && len(xs) == 3 {
+		for i, elem := range xs {
+			n, ok := toFloat(elem)
+			if !ok {
+				return fieldErr(at(p, strconv.Itoa(i)), "sceneformat: %s component %q field %q element %d: want number, got %s", where, Cloth3DComponentName, "wind", i, describeValue(elem))
+			}
+			if !isFinite64(n) {
+				return fieldErr(at(p, strconv.Itoa(i)), "sceneformat: %s component %q field %q element %d: value %v must be finite", where, Cloth3DComponentName, "wind", i, n)
+			}
+		}
+		return nil
+	}
+	if _, msg := checkVec3(val); msg != "" {
+		return fieldErr(p, "sceneformat: %s component %q field %q: %s", where, Cloth3DComponentName, "wind", msg)
+	}
+	return nil
+}
+
+// StaticColliders3D holds static 3D physics bodies, triangle meshes, and heightfields built from
+// a scene's collider3d components (objects without body3d or with body3d.kind: static, excluding triggers).
+// Dynamic and kinematic bodies are omitted.
+type StaticColliders3D struct {
+	Bodies       []physics3d.Body
+	TriMeshes    []*physics3d.TriMeshCollider
+	Heightfields []*physics3d.HeightfieldCollider
+}
+
+// AddToWorld registers all static colliders in sc into w in deterministic document order.
+func (sc *StaticColliders3D) AddToWorld(w *physics3d.World) {
+	if sc == nil || w == nil {
+		return
+	}
+	for _, b := range sc.Bodies {
+		w.AddBody(b)
+	}
+	for _, tm := range sc.TriMeshes {
+		if tm != nil {
+			w.AddTriMesh(tm)
+		}
+	}
+	for _, hf := range sc.Heightfields {
+		if hf != nil {
+			w.AddHeightfield(hf)
+		}
+	}
+}
+
+// BuildStaticColliders3D extracts static 3D colliders from doc at the world transforms returned by worldOf.
+// It includes every object carrying collider3d that has no body3d or has body3d.kind == "static" (skipping triggers),
+// reusing the same shape construction as BuildPhysics. When worldOf is nil, transforms are composed from doc.
+// resolver may be nil or any value implementing ModelResolver, TerrainResolver, FileResolver, or PhysicsMaterialResolver.
+func BuildStaticColliders3D(
+	doc *SceneDoc,
+	worldOf func(objectID string) math3d.Transform,
+	layers *PhysicsLayerTable,
+	resolver any,
+) (*StaticColliders3D, error) {
+	sc := &StaticColliders3D{}
+	if doc == nil {
+		return sc, nil
+	}
+	assetCache := newPhysics3DAssetCacheAny(resolver)
+	pmCache := make(map[string]*resource.PhysicsMaterial)
+	getPhysicsMat := func(matPath string) (*resource.PhysicsMaterial, error) {
+		if m, ok := pmCache[matPath]; ok {
+			return m, nil
+		}
+		pmr, ok := resolver.(PhysicsMaterialResolver)
+		if !ok {
+			return nil, fmt.Errorf("sceneformat: physics material %q requires a PhysicsMaterialResolver", matPath)
+		}
+		m, err := pmr.PhysicsMaterial(matPath)
+		if err != nil {
+			return nil, fmt.Errorf("sceneformat: resolve physics material %q: %w", matPath, err)
+		}
+		if m == nil {
+			return nil, fmt.Errorf("sceneformat: resolver returned nil physics material for %q", matPath)
+		}
+		pmCache[matPath] = m
+		return m, nil
+	}
+
+	var walk func(objs []ObjectDoc, parentWorld math3d.Transform) error
+	walk = func(objs []ObjectDoc, parentWorld math3d.Transform) error {
+		for oi := range objs {
+			o := &objs[oi]
+			var world math3d.Transform
+			if worldOf != nil {
+				world = worldOf(o.ID)
+			} else {
+				world = composeTransform3D(parentWorld, ObjectLocalTransform3D(o))
+			}
+
+			rawCol, hasCol := o.Components[Collider3DComponentName]
+			if hasCol {
+				if err := sc.addObjectCollider3D(o, rawCol, world, layers, getPhysicsMat, assetCache); err != nil {
+					return err
+				}
+			}
+			if len(o.Children) > 0 {
+				if err := walk(o.Children, world); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	for li := range doc.Layers {
+		if err := walk(doc.Layers[li].Objects, math3d.TransformIdentity()); err != nil {
+			return nil, err
+		}
+	}
+	return sc, nil
+}
+
+func (sc *StaticColliders3D) addObjectCollider3D(
+	o *ObjectDoc,
+	rawCol any,
+	world math3d.Transform,
+	layers *PhysicsLayerTable,
+	getPhysicsMat func(string) (*resource.PhysicsMaterial, error),
+	assetCache *physics3DAssetCache,
+) error {
+	rawBody, hasBody := o.Components[Body3DComponentName]
+	kind := "static"
+	var bodyResolved map[string]any
+	var rawBodyMap map[string]any
+	if hasBody {
+		var err error
+		bodyResolved, err = resolvePhysicsComponent(o.ID, Body3DComponentName, rawBody)
+		if err != nil {
+			return err
+		}
+		rawBodyMap, _ = rawBody.(map[string]any)
+		kind = bodyResolved["kind"].(string)
+		if kind != "static" {
+			return nil
+		}
+	} else {
+		bodyResolved, _ = getBuiltinPhysicsReg().Resolve(Body3DComponentName, map[string]any{"kind": "static"})
+	}
+
+	colResolved, err := resolvePhysicsComponent(o.ID, Collider3DComponentName, rawCol)
+	if err != nil {
+		return err
+	}
+	if colResolved["isTrigger"].(bool) {
+		return nil
+	}
+
+	matPath, err := body3DMaterialPath(o.ID, bodyResolved)
+	if err != nil {
+		return err
+	}
+	var physMat *resource.PhysicsMaterial
+	if matPath != "" {
+		physMat, err = getPhysicsMat(matPath)
+		if err != nil {
+			return fmt.Errorf("sceneformat: object %q component %q: %w", o.ID, Body3DComponentName, err)
+		}
+	}
+
+	layerMask, maskBits, err := resolveBodyAndColliderLayerMask3D(o.ID, colResolved, bodyResolved, layers)
+	if err != nil {
+		return err
+	}
+
+	shapeKind := colResolved["shape"].(string)
+	if shapeKind == "trimesh" || shapeKind == "heightfield" {
+		friction := float32(bodyResolved["friction"].(float64))
+		restitution := float32(bodyResolved["restitution"].(float64))
+		if physMat != nil {
+			if !hasKey(rawBodyMap, "friction") && physMat.Friction != nil {
+				friction = *physMat.Friction
+			}
+			if !hasKey(rawBodyMap, "restitution") && physMat.Restitution != nil {
+				restitution = *physMat.Restitution
+			}
+		}
+		if shapeKind == "trimesh" {
+			tm, err := buildTriMesh3D(o, Collider3DComponentName, colResolved, world, assetCache)
+			if err != nil {
+				return err
+			}
+			tm.Layer = layerMask
+			tm.Mask = maskBits
+			tm.Friction = friction
+			tm.Restitution = restitution
+			sc.TriMeshes = append(sc.TriMeshes, tm)
+			return nil
+		}
+		hf, err := buildHeightfield3D(o, Collider3DComponentName, colResolved, world, assetCache)
+		if err != nil {
+			return err
+		}
+		hf.Layer = layerMask
+		hf.Mask = maskBits
+		hf.Friction = friction
+		hf.Restitution = restitution
+		sc.Heightfields = append(sc.Heightfields, hf)
+		return nil
+	}
+
+	pos := physics3d.Vec3{X: world.Pos.X, Y: world.Pos.Y, Z: world.Pos.Z}
+	rot := physics3d.Quat{X: world.Rot.X, Y: world.Rot.Y, Z: world.Rot.Z, W: world.Rot.W}
+	sx := float32(math.Abs(float64(world.Scale.X)))
+	sy := float32(math.Abs(float64(world.Scale.Y)))
+	sz := float32(math.Abs(float64(world.Scale.Z)))
+	if sx == 0 {
+		sx = 1
+	}
+	if sy == 0 {
+		sy = 1
+	}
+	if sz == 0 {
+		sz = 1
+	}
+
+	shape, err := buildShape3D(o, Collider3DComponentName, colResolved, sx, sy, sz, assetCache)
+	if err != nil {
+		return err
+	}
+	b := physics3d.NewStaticBody(shape, pos)
+	b.Tag = o.ID
+	b.Rot = rot
+	b.Layer = layerMask
+	b.Mask = maskBits
+	if physMat != nil {
+		physMat.ApplyTo3D(&b)
+	}
+	applyBody3DMaterialFields(&b, bodyResolved, rawBodyMap, physMat != nil)
+	sc.Bodies = append(sc.Bodies, b)
+	return nil
+}

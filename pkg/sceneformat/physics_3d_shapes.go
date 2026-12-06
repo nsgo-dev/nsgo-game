@@ -42,6 +42,10 @@ func newPhysics3DAssetCache(resolver any) *physics3DAssetCache {
 	return &physics3DAssetCache{resolver: resolver}
 }
 
+func newPhysics3DAssetCacheAny(resolver any) *physics3DAssetCache {
+	return &physics3DAssetCache{resolver: resolver}
+}
+
 func (c *physics3DAssetCache) model(p string) (*gltf.Document, error) {
 	if c == nil || c.resolver == nil {
 		return nil, fmt.Errorf("model %q requires a ModelResolver or FileResolver", p)

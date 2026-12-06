@@ -729,3 +729,64 @@ func decodeIndices(b []byte, format gpu.IndexFormat, n int) []uint32 {
 	}
 	return out
 }
+
+func TestGPUMeshUpdateVerticesInPlace(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+
+	m := quadMesh()
+	gm, err := render3d.UploadMesh(nil, sr.Device(), m, render3d.MeshUpload{Label: "deform", Retained: true})
+	if err != nil {
+		t.Fatalf("UploadMesh: %v", err)
+	}
+	defer gm.Close()
+
+	origVB := gm.VertexBuffer()
+	origBounds := gm.Bounds()
+
+	updated := quadMesh()
+	for i := range updated.Positions {
+		updated.Positions[i].Y += 2.5
+	}
+	scratch, err := gm.UpdateVertices(sr.Device(), updated, nil)
+	if err != nil {
+		t.Fatalf("UpdateVertices: %v", err)
+	}
+	if len(scratch) != updated.VertexDataSize() {
+		t.Fatalf("scratch len = %d, want %d", len(scratch), updated.VertexDataSize())
+	}
+	if gm.VertexBuffer() != origVB {
+		t.Fatal("UpdateVertices replaced the underlying VertexBuffer")
+	}
+	gotBounds := gm.Bounds()
+	if gotBounds == origBounds || gotBounds.Min.Y != origBounds.Min.Y+2.5 || gotBounds.Max.Y != origBounds.Max.Y+2.5 {
+		t.Fatalf("Bounds after UpdateVertices = %+v, want shifted by +2.5 from %+v", gotBounds, origBounds)
+	}
+
+	// Reject mismatched vertex count.
+	small := render3d.Mesh{
+		Positions: updated.Positions[:3],
+		Normals:   updated.Normals[:3],
+		UVs:       updated.UVs[:3],
+		Indices:   []uint32{0, 1, 2},
+	}
+	if _, err := gm.UpdateVertices(sr.Device(), small, scratch); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Fatalf("vertex count mismatch err = %v, want ErrInvalidMesh", err)
+	}
+
+	// Reject non-finite vertex position.
+	bad := quadMesh()
+	bad.Positions[0].X = float32(math.NaN())
+	if _, err := gm.UpdateVertices(sr.Device(), bad, scratch); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Fatalf("NaN position err = %v, want ErrInvalidMesh", err)
+	}
+
+	// Reject nil device and closed mesh.
+	if _, err := gm.UpdateVertices(nil, updated, scratch); err == nil {
+		t.Fatal("UpdateVertices(nil device) succeeded, want error")
+	}
+	_ = gm.Close()
+	if _, err := gm.UpdateVertices(sr.Device(), updated, scratch); err == nil {
+		t.Fatal("UpdateVertices on closed mesh succeeded, want error")
+	}
+}

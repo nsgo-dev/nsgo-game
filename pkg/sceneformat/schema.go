@@ -116,10 +116,12 @@ func fieldSchema(f Field) *jsonschema.Schema {
 		fs.Types = []jsonschema.Type{jsonschema.TypeInteger}
 		fs.Minimum = cloneFloatPtr(f.Min)
 		fs.Maximum = cloneFloatPtr(f.Max)
+		fs.ExclusiveMinimum = cloneFloatPtr(f.ExclusiveMin)
 	case FieldFloat:
 		fs.Types = []jsonschema.Type{jsonschema.TypeNumber}
 		fs.Minimum = cloneFloatPtr(f.Min)
 		fs.Maximum = cloneFloatPtr(f.Max)
+		fs.ExclusiveMinimum = cloneFloatPtr(f.ExclusiveMin)
 	case FieldString:
 		fs.Types = []jsonschema.Type{jsonschema.TypeString}
 		if len(f.Enum) > 0 {
@@ -130,7 +132,14 @@ func fieldSchema(f Field) *jsonschema.Schema {
 		}
 	case FieldStringList:
 		fs.Types = []jsonschema.Type{jsonschema.TypeArray}
-		fs.Items = &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeString}}
+		item := &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeString}}
+		if len(f.Enum) > 0 {
+			item.Enum = make([]any, len(f.Enum))
+			for i, v := range f.Enum {
+				item.Enum[i] = v
+			}
+		}
+		fs.Items = item
 	case FieldPointList:
 		fs.Types = []jsonschema.Type{jsonschema.TypeArray}
 		two := 2
@@ -215,6 +224,12 @@ func fieldSchema(f Field) *jsonschema.Schema {
 		fs.MinItems = &three
 		fs.MaxItems = &three
 		fs.Items = jointAxisSchema()
+	case FieldVec3:
+		three := 3
+		fs.Types = []jsonschema.Type{jsonschema.TypeArray}
+		fs.MinItems = &three
+		fs.MaxItems = &three
+		fs.Items = &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeNumber}}
 	}
 	return fs
 }
@@ -307,6 +322,8 @@ func schemaDefault(f Field) any {
 			return nil
 		}
 		return v
+	case [3]float64:
+		return [3]float64{normZero64(v[0]), normZero64(v[1]), normZero64(v[2])}
 	default:
 		return norm
 	}

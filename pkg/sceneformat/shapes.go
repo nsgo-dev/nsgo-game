@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/game/pkg/math3d"
 )
 
 // Point is a 2D point in an object's local coordinate space, used by FieldPoint and FieldPolygon component fields.
@@ -246,6 +247,54 @@ func checkPolygon(v any) ([]Point, string) {
 		return out, ""
 	default:
 		return nil, "want polygon (list of {x, y} points), got " + describeValue(v)
+	}
+}
+
+func checkVec3(v any) ([3]float64, string) {
+	if v == nil {
+		return [3]float64{}, ""
+	}
+	check3 := func(x, y, z float64) ([3]float64, string) {
+		if !isFinite64(x) || !isFinite64(y) || !isFinite64(z) {
+			return [3]float64{}, "vec3 components must be finite"
+		}
+		return [3]float64{normZero64(x), normZero64(y), normZero64(z)}, ""
+	}
+	switch raw := v.(type) {
+	case [3]float64:
+		return check3(raw[0], raw[1], raw[2])
+	case [3]float32:
+		return check3(float64(raw[0]), float64(raw[1]), float64(raw[2]))
+	case math3d.Vec3:
+		return check3(float64(raw.X), float64(raw.Y), float64(raw.Z))
+	case []float64:
+		if len(raw) != 3 {
+			return [3]float64{}, fmt.Sprintf("want [x, y, z] with 3 numbers, got %d", len(raw))
+		}
+		return check3(raw[0], raw[1], raw[2])
+	case []float32:
+		if len(raw) != 3 {
+			return [3]float64{}, fmt.Sprintf("want [x, y, z] with 3 numbers, got %d", len(raw))
+		}
+		return check3(float64(raw[0]), float64(raw[1]), float64(raw[2]))
+	case []any:
+		if len(raw) != 3 {
+			return [3]float64{}, fmt.Sprintf("want [x, y, z] with 3 numbers, got %d", len(raw))
+		}
+		var out [3]float64
+		for i, elem := range raw {
+			n, ok := toFloat(elem)
+			if !ok {
+				return [3]float64{}, fmt.Sprintf("element %d: want number, got %s", i, describeValue(elem))
+			}
+			if !isFinite64(n) {
+				return [3]float64{}, fmt.Sprintf("element %d: value %v must be finite", i, n)
+			}
+			out[i] = normZero64(n)
+		}
+		return out, ""
+	default:
+		return [3]float64{}, "want [x, y, z], got " + describeValue(v)
 	}
 }
 

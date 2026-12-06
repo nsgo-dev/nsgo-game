@@ -1231,6 +1231,7 @@ func generate(root string) ([]schemaFile, error) {
 						{"VCamTriggerComponent", sceneformat.VCamTriggerComponent()},
 						{"MapEventComponent", sceneformat.MapEventComponent()},
 						{"Joint3DComponent", sceneformat.Joint3DComponent()},
+						{"Cloth3DComponent", sceneformat.Cloth3DComponent()},
 					} {
 						s.Definitions[bt.defName] = sceneformat.ComponentTypeSchema(bt.ct)
 						comps.Properties = append(comps.Properties, jsonschema.Property{

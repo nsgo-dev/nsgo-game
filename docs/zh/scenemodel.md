@@ -183,6 +183,32 @@ pass.End()
 
 `Renderer` 对每张贴花贴图只上传一次，并在 `DrawOpaque` 末尾绘制贴花，因此所有绘制不透明几何体的路径（`Draw`、带或不带 GPU 计时器或帧捕获的 `RecordScene`、雾体积、`CaptureFrame`）都会绘制贴花，并使用渲染器的颜色格式、采样数与 `LinearOutput`。`PrepareScene` 与 `Prepare` 会把每个贴花投射到所有已注册 `Built`（基础 `Built` 及通过 `Add` 添加的）中满足以下条件的部件上：节点可见且启用，图层同时匹配贴花的 `LayerMask` 与 `SetLayerMask`，且世界包围盒与投影盒重叠；贴花跟随其节点的世界变换，游戏代码可通过 `Value.Opacity` 或 `Value.Albedo` 使其淡出。仅当贴花、接收者的变换、图层或可见性，或图层掩码发生变化时才重新投射，并复用几何体容量。只有基础 `Built` 的贴花会被绘制：通过 `Add` 传入的 `Built` 中的贴花以及地形块不会参与投射。
 
+### 布料模拟（`cloth3d`）
+
+对象可以声明内置的 `cloth3d` 组件（与物理组件一同注册在 `sceneformat.PhysicsComponentRegistry` 中），在对象的局部 XZ 平面上居中构建三角化的 XPBD 布料网格（[`physics3d.SoftWorld`](physics3d.md#绳索布料与软体xpbd)），朝向与 `mesh: plane` 一致，第 0 行在 `-Z` 边、第 0 列在 `-X` 边。`cloth3d` 不能与 `mesh`、`model`、`gridMap`、`terrain` 或 `csg` 同时出现在同一对象上；表面材质取自对象的 `material`（未设置时使用默认基础材质），且始终双面绘制（除非 `castShadow` 显式覆写，否则阴影也按双面投射）。对象的变换在构建时摆放网格，之后保持固定。
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `width`、`height` | `1.0` | 沿局部 X 与 Z 的布料尺寸，单位为米（`> 0`）。 |
+| `cols`、`rows` | `8` | 沿 X 与 Z 的四边形细分数（`1..128`；生成 `(cols+1) × (rows+1)` 个粒子）。 |
+| `mass` | `1.0` | 布料总质量，单位千克（`> 0`）。 |
+| `particleRadius` | `0.04` | 粒子碰撞半径，单位米（`> 0`）。 |
+| `stretchCompliance` | `0.0` | 结构与剪切距离约束的柔度（`>= 0`）。 |
+| `bendCompliance` | `0.01` | 二面角弯曲约束的柔度，单位为每条折边 `1 / (N·m)`（`>= 0`，与 `physics3d.ClothConfig.BendCompliance` 一致；较小值表现为硬纸板，柔软织物可使用 `50`–`500` 或设置 `disableBending: true`）。 |
+| `disableBending` | `false` | 为 `true` 时省略二面角弯曲约束。 |
+| `pins` | `[]` | 固定角点（`topLeft`、`topRight`、`bottomLeft`、`bottomRight`）或整条边（`top`、`bottom`、`left`、`right`）。 |
+| `friction` | `0.4` | 与静态碰撞体之间的库仑摩擦系数（`>= 0`）。 |
+| `layer`、`mask` | `""`、`[]` | `game.yaml` `physics.layers` 中的具名碰撞层与掩码（通过 `BuildOptions.PhysicsLayers` 解析）。 |
+| `substeps`、`iterations` | `8`、`6` | 每步 XPBD 子步数与每子步约束迭代次数（`>= 1`）。 |
+| `wind` | `[0, 0, 0]` | 世界空间常风加速度 `[x, y, z]`（m/s²）。 |
+| `rate` | `60` | 固定模拟步进频率，单位 Hz（`> 0`）。 |
+
+`Build` / `BuildWith` 会将每块布料记录在 `Built.Cloths[objectID]` 以及按深度优先文档顺序排列的 `Built.ClothList` 中（不含 `cloth3d` 的场景中两者均为 `nil`，零额外分配与开销）。每块布料拥有独立的 `physics3d.SoftWorld`，其 `World` 包含场景中所有静态非触发器 `collider3d`（未挂 `body3d` 或 `body3d.kind: static` 的对象）在其构建时变换处的碰撞形状，以及 `Built.CSGColliders`；不包含动态与运动学刚体。
+
+**确定性时间 API**：调用 `(*Cloth).SimulateTo(t time.Duration)` 或 `(*Built).SimulateTo(t)` 将布料确定性地模拟到任意时刻 `t`。求解器从初始静止态以固定步长 `1/rate` 推进到 `floor(t × rate)` 步：请求早于当前步数的时刻时会自动重置回静止态并从第 0 步重新模拟，请求相同步数时为空操作，单调递增的调用则直接复用当前状态。最终粒子位置和渲染像素只取决于场景本身和 `t`，与调用历史无关。
+
+**变形网格上传**：每块布料独占一份不共享的 `render3d.Mesh`，顶点位置取自粒子、平滑顶点法线在每次姿态变化时按面面积加权重算、UV 覆盖 `0..1`。`SimulateTo` 推进布料修订号后，`Renderer.Prepare` / `PrepareScene` 会通过 `render3d.GPUMesh.UpdateVertices` 原地重写该布料的 GPU 顶点缓冲区（不销毁也不重建 drawable），并刷新包围盒以供视锥剔除与阴影贴图拟合使用。
+
 ### HDR 后处理目标与调色
 
 着色器内的色调映射只应用环境的算子和曝光。要同时应用 `environment.adjustments`（`brightness`、`contrast`、`saturation`、`lut`、`lutStrength`），请通过 `PostTarget` 渲染：`NewPostTarget(cx, dev, built, PostTargetOptions{Width, Height, SampleCount, TargetFormat, DepthFormat})` 创建带深度纹理的线性 `render3d.HDRTarget`（`gpu.FormatRGBA16Float`，不支持时回退到 `RGBA8Unorm`）、面向 `TargetFormat` 的 `render3d.ToneMapPass`，并把 `Environment.LUTImage` 上传为 LUT 条带。以 `LinearOutput: true` 和目标的格式创建渲染器，把场景录制到 `RenderPassDesc(clear)` 中，再在绘制到屏幕的通道里调用 `Resolve(pass)`；它应用 `Environment.ToneMap`（算子、曝光以及全部调整，含 LUT）：

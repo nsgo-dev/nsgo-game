@@ -880,7 +880,7 @@ func validatePlugin(p *Plugin) error {
 			return fmt.Errorf("%s: field drawer %q has no View", where, fd.Name)
 		}
 		for _, k := range fd.Kinds {
-			if k < sceneformat.FieldBool || k > sceneformat.FieldJointAxes {
+			if k < sceneformat.FieldBool || k > sceneformat.FieldVec3 {
 				return fmt.Errorf("%s: field drawer %q has unknown FieldKind %v", where, fd.Name, k)
 			}
 		}

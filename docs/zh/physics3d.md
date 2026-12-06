@@ -315,7 +315,7 @@ physics3d.DrawWorld(d, physics3d.Mat4(viewProj), viewport, world, style)
 - **粒子与约束**：`Particle`（`Pos`、`Vel`、`InvMass`、`Radius`、`Friction`、`Restitution`、`Pinned`、`Layer`/`Mask`）、双向与单向距离约束 `DistanceConstraint`（`AddDistance`、`AddTether`）、无奇异点的二面角弯曲约束 `BendingConstraint`（`AddBending`），以及四面体体积约束 `VolumeConstraint`（`AddVolume`）。
 - **刚体双向附着**：`AttachBody` 在局部锚点处将粒子耦合到动态或运动学 `*Body`（`Compliance == 0` 为刚性挂点，`> 0` 为弹性连接），将线性与角向反作用冲量反馈回刚体并自动唤醒休眠刚体。
 - **碰撞与层级过滤**：配置 `SoftWorld.World` 后，粒子可与非触发器 `Body`（带朝向盒体、球体、胶囊体）、`TriMeshCollider` 以及 `HeightfieldCollider` 碰撞，并遵循 `Layer`/`Mask` 过滤规则。
-- **构建器与调试绘制**：`AddRope(RopeConfig)` 构建带单向长距离拉绳约束的 3D 不可拉伸绳索；`AddCloth(ClothConfig)` 构建含结构、剪切与二面角弯曲约束的三角化布料网格（`ClothGrid.Index(col, row)`）；`AddSoftBox(SoftBoxConfig)` 构建 8 顶点 5 四面体可变形立方体；`Edges()` 返回结构线框线段，`DrawSoftWorld(d, viewProj, viewport, sw, style)` 绘制调试覆盖层（`release` 构建下为空操作）。
+- **构建器与调试绘制**：`AddRope(RopeConfig)` 构建带单向长距离拉绳约束的 3D 不可拉伸绳索；`AddCloth(ClothConfig)` 构建含结构、剪切与二面角弯曲约束的三角化布料网格（`ClothGrid.Index(col, row)`）；`AddSoftBox(SoftBoxConfig)` 构建 8 顶点 5 四面体可变形立方体；`Edges()` 返回结构线框线段，`DrawSoftWorld(d, viewProj, viewport, sw, style)` 绘制调试覆盖层（`release` 构建下为空操作）。若要在 `*.scene.yaml` 场景文件中声明布料并通过 `scenemodel.Renderer` 以带光照和阴影的变形网格绘制，请参阅内置 `cloth3d` 组件（[`scenemodel`](scenemodel.md#布料模拟cloth3d)）。
 
 ```go
 world := physics3d.NewWorld()

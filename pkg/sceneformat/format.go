@@ -1987,6 +1987,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateSmokeDomainRefs(doc, objectIDs); err != nil {
 		return err
 	}
+	if err := validateCloth3D(doc); err != nil {
+		return err
+	}
 	return validateConnections(doc, objectIDs)
 }
 
@@ -3076,6 +3079,20 @@ func validateModel(p []string, where string, o *ObjectDoc) error {
 			return fieldErr(at(p, "csg"), "sceneformat: %s names both csg and gridMap %q; keep one", where, o.GridMap)
 		case o.Terrain != "":
 			return fieldErr(at(p, "csg"), "sceneformat: %s names both csg and terrain %q; keep one", where, o.Terrain)
+		}
+	}
+	if _, hasCloth := o.Components[Cloth3DComponentName]; hasCloth {
+		switch {
+		case o.Mesh != "":
+			return fieldErr(at(p, "components", Cloth3DComponentName), "sceneformat: %s names both cloth3d and mesh %q; keep one", where, o.Mesh)
+		case o.Model != "":
+			return fieldErr(at(p, "components", Cloth3DComponentName), "sceneformat: %s names both cloth3d and model %q; keep one", where, o.Model)
+		case o.GridMap != "":
+			return fieldErr(at(p, "components", Cloth3DComponentName), "sceneformat: %s names both cloth3d and gridMap %q; keep one", where, o.GridMap)
+		case o.Terrain != "":
+			return fieldErr(at(p, "components", Cloth3DComponentName), "sceneformat: %s names both cloth3d and terrain %q; keep one", where, o.Terrain)
+		case o.CSG != nil:
+			return fieldErr(at(p, "components", Cloth3DComponentName), "sceneformat: %s names both cloth3d and csg; keep one", where)
 		}
 	}
 	if o.ModelNode != "" && o.ModelMesh != "" {

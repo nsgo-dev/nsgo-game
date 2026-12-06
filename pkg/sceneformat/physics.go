@@ -65,6 +65,7 @@ func PhysicsComponentNames() []string {
 		Collider3DComponentName,
 		Trigger3DComponentName,
 		Joint3DComponentName,
+		Cloth3DComponentName,
 	}
 }
 
@@ -72,7 +73,8 @@ func PhysicsComponentNames() []string {
 func IsPhysicsComponent(name string) bool {
 	switch name {
 	case Body2DComponentName, Collider2DComponentName, Trigger2DComponentName,
-		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName, Joint3DComponentName:
+		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName,
+		Joint3DComponentName, Cloth3DComponentName:
 		return true
 	default:
 		return false
@@ -82,7 +84,8 @@ func IsPhysicsComponent(name string) bool {
 func isLayeredPhysicsComponent(name string) bool {
 	switch name {
 	case Collider2DComponentName, Trigger2DComponentName,
-		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName:
+		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName,
+		Cloth3DComponentName:
 		return true
 	default:
 		return false
@@ -282,7 +285,7 @@ func Trigger3DComponent() ComponentType {
 	}
 }
 
-// RegisterPhysicsComponents registers all built-in 2D and 3D physics component types on reg.
+// RegisterPhysicsComponents registers all built-in 2D and 3D physics component types (including joint3d and cloth3d) on reg.
 func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 	for _, ct := range []ComponentType{
 		Body2DComponent(),
@@ -292,6 +295,7 @@ func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 		Collider3DComponent(),
 		Trigger3DComponent(),
 		Joint3DComponent(),
+		Cloth3DComponent(),
 	} {
 		if err := reg.Register(ct); err != nil {
 			return err

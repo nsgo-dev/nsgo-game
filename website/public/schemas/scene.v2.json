@@ -772,6 +772,142 @@
       },
       "additionalProperties": false
     },
+    "Cloth3DComponent": {
+      "description": "3D XPBD cloth grid centered in the object's local XZ plane (row 0 on -Z, column 0 on -X) that simulates deterministically and draws as a double-sided deforming mesh.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "width": {
+          "description": "Cloth extent along local X in meters (> 0).",
+          "type": "number",
+          "default": 1,
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "description": "Cloth extent along local Z in meters (> 0).",
+          "type": "number",
+          "default": 1,
+          "exclusiveMinimum": 0
+        },
+        "cols": {
+          "description": "Number of quad columns along local X (1..128; creates cols+1 vertices).",
+          "type": "integer",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 128
+        },
+        "rows": {
+          "description": "Number of quad rows along local Z (1..128; creates rows+1 vertices).",
+          "type": "integer",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 128
+        },
+        "mass": {
+          "description": "Total cloth mass in kilograms (> 0).",
+          "type": "number",
+          "default": 1,
+          "exclusiveMinimum": 0
+        },
+        "particleRadius": {
+          "description": "Particle collision radius in meters (> 0).",
+          "type": "number",
+          "default": 0.04,
+          "exclusiveMinimum": 0
+        },
+        "stretchCompliance": {
+          "description": "Structural and shear distance-constraint compliance (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "bendCompliance": {
+          "description": "Dihedral bending constraint compliance (>= 0).",
+          "type": "number",
+          "default": 0.01,
+          "minimum": 0
+        },
+        "disableBending": {
+          "description": "When true, omits dihedral bending constraints.",
+          "type": "boolean",
+          "default": false
+        },
+        "pins": {
+          "description": "Pinned corners or edges: \"topLeft\", \"topRight\", \"bottomLeft\", \"bottomRight\", \"top\", \"bottom\", \"left\", \"right\".",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "topLeft",
+              "topRight",
+              "bottomLeft",
+              "bottomRight",
+              "top",
+              "bottom",
+              "left",
+              "right"
+            ]
+          }
+        },
+        "friction": {
+          "description": "Coulomb friction coefficient against static colliders (>= 0).",
+          "type": "number",
+          "default": 0.4,
+          "minimum": 0
+        },
+        "layer": {
+          "description": "Named collision layer declared in game.yaml physics.layers (empty matches all).",
+          "type": "string",
+          "default": ""
+        },
+        "mask": {
+          "description": "Named collision layers this cloth collides with (empty matches all).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "substeps": {
+          "description": "XPBD substeps per simulation step (>= 1).",
+          "type": "integer",
+          "default": 8,
+          "minimum": 1
+        },
+        "iterations": {
+          "description": "XPBD constraint solver iterations per substep (>= 1).",
+          "type": "integer",
+          "default": 6,
+          "minimum": 1
+        },
+        "wind": {
+          "description": "Constant world-space wind acceleration [x, y, z] in meters per second squared.",
+          "type": "array",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
+        "rate": {
+          "description": "Fixed simulation step rate in Hz (> 0).",
+          "type": "number",
+          "default": 60,
+          "exclusiveMinimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "ConnectionDoc": {
       "description": "ConnectionDoc connects an event that one object emits to a handler of another object, of the same object, or of the built-in \"game\" target (SceneDoc.Connections). Signals.Emit calls the handler each time the object emits the event.",
       "type": "object",
@@ -2937,6 +3073,14 @@
               "allOf": [
                 {
                   "$ref": "#/definitions/Joint3DComponent"
+                }
+              ]
+            },
+            "cloth3d": {
+              "description": "3D XPBD cloth grid centered in the object's local XZ plane (row 0 on -Z, column 0 on -X) that simulates deterministically and draws as a double-sided deforming mesh.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/Cloth3DComponent"
                 }
               ]
             }

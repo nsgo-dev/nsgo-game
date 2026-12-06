@@ -183,6 +183,32 @@ An object's `decal` record becomes a `scenemodel.Decal` in `Built.Decals`: `Buil
 
 `Renderer` uploads each decal texture once and draws the decals at the end of `DrawOpaque`, so every path that draws opaque geometry (`Draw`, `RecordScene` with or without a GPU timer or frame capture, fog volumes, `CaptureFrame`) draws them, with the renderer's color format, sample count and `LinearOutput`. `PrepareScene` and `Prepare` project each decal onto the parts of every registered `Built`, the base one and those from `Add`, whose node is visible and enabled, whose layer matches both the decal's `LayerMask` and `SetLayerMask`, and whose world bounds overlap the box; the decal follows its node's world transform, and game code fades it through `Value.Opacity` or `Value.Albedo`. Projection runs again only when a decal, a receiver's transform, layer or visibility, or the layer mask changed, reusing the geometry's capacity. Only the base `Built`'s decals are drawn: decals in a `Built` passed to `Add` and terrain chunks are not projected.
 
+### Cloth simulation (`cloth3d`)
+
+An object can declare the built-in `cloth3d` component (registered with the physics components in `sceneformat.PhysicsComponentRegistry`) to build a triangulated XPBD cloth grid ([`physics3d.SoftWorld`](physics3d.md#ropes-cloth-and-soft-bodies-xpbd)) centered in the object's local XZ plane like `mesh: plane`, with row 0 on the `-Z` edge and column 0 on the `-X` edge. `cloth3d` cannot be combined with `mesh`, `model`, `gridMap`, `terrain`, or `csg` on the same object; its surface comes from the object's `material` (defaulting to the plain primitive material when unset) and always draws double-sided (and casts double-sided shadows unless `castShadow` overrides it). The object's transform places the grid at build time and stays fixed afterward.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `width`, `height` | `1.0` | Cloth extents along local X and Z in meters (`> 0`). |
+| `cols`, `rows` | `8` | Quad subdivisions along X and Z (`1..128`; builds `(cols+1) × (rows+1)` particles). |
+| `mass` | `1.0` | Total cloth mass in kilograms (`> 0`). |
+| `particleRadius` | `0.04` | Particle collision radius in meters (`> 0`). |
+| `stretchCompliance` | `0.0` | Structural and shear distance-constraint compliance (`>= 0`). |
+| `bendCompliance` | `0.01` | Dihedral bending constraint compliance in `1 / (N·m)` per hinge (`>= 0`, matching `physics3d.ClothConfig.BendCompliance`; small values behave like stiff card, while soft fabrics use larger values such as `50`–`500` or `disableBending: true`). |
+| `disableBending` | `false` | Omits dihedral bending constraints when `true`. |
+| `pins` | `[]` | Pinned corners (`topLeft`, `topRight`, `bottomLeft`, `bottomRight`) and edges (`top`, `bottom`, `left`, `right`). |
+| `friction` | `0.4` | Coulomb friction coefficient against static colliders (`>= 0`). |
+| `layer`, `mask` | `""`, `[]` | Named collision layer and mask from `game.yaml` `physics.layers` (resolved via `BuildOptions.PhysicsLayers`). |
+| `substeps`, `iterations` | `8`, `6` | XPBD substeps per step and constraint iterations per substep (`>= 1`). |
+| `wind` | `[0, 0, 0]` | Constant world-space wind acceleration `[x, y, z]` in m/s². |
+| `rate` | `60` | Fixed simulation step rate in Hz (`> 0`). |
+
+`Build` / `BuildWith` records each cloth in `Built.Cloths[objectID]` and in depth-first document order in `Built.ClothList` (both remain `nil` when the scene has no `cloth3d` object, adding zero allocations or work). Each cloth gets its own `physics3d.SoftWorld` whose `World` holds the scene's static non-trigger `collider3d` shapes (objects without `body3d` or with `body3d.kind: static`) at their built transforms plus `Built.CSGColliders`; dynamic and kinematic bodies are not included.
+
+**Deterministic time API**: call `(*Cloth).SimulateTo(t time.Duration)` or `(*Built).SimulateTo(t)` to pose cloth at any time `t`. Simulation advances from rest in fixed steps of `1/rate` to `floor(t × rate)` steps. Requesting an earlier time than the current step count resets to rest and resimulates from step 0, requesting the same step count is a no-op, and monotonically increasing times reuse the current state. The resulting particle positions and rendered pixels depend only on the scene and `t`, never on call history.
+
+**Deforming mesh upload**: each cloth owns an unshared `render3d.Mesh` with positions taken from its particles, area-weighted smooth vertex normals recomputed on every pose change, and UVs spanning `0..1`. When `SimulateTo` advances a cloth's revision, `Renderer.Prepare` / `PrepareScene` rewrites only that cloth's GPU vertex buffer in place (`render3d.GPUMesh.UpdateVertices`) without rebuilding or removing drawables, and refreshes its bounds for frustum culling and shadow-map fitting.
+
 ### HDR post target and color grading
 
 The in-shader tone map applies only the environment's operator and exposure. To also apply `environment.adjustments` (`brightness`, `contrast`, `saturation`, `lut`, `lutStrength`), render through a `PostTarget`: `NewPostTarget(cx, dev, built, PostTargetOptions{Width, Height, SampleCount, TargetFormat, DepthFormat})` creates a linear `render3d.HDRTarget` (`gpu.FormatRGBA16Float`, falling back to `RGBA8Unorm`) with a depth texture, a `render3d.ToneMapPass` for `TargetFormat`, and uploads `Environment.LUTImage` as the LUT strip. Create the renderer with `LinearOutput: true` and the target's formats, record the scene into `RenderPassDesc(clear)`, and call `Resolve(pass)` in the pass that draws to the screen; it applies `Environment.ToneMap` (operator, exposure and every adjustment, with the LUT):

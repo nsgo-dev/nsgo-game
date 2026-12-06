@@ -330,8 +330,31 @@ func (g *GPUMesh) Triangles() uint32 {
 	return g.vertexCount / 3
 }
 
-// Bounds returns the object-space box around the mesh's positions, as [Mesh.Bounds] computed it at upload.
+// Bounds returns the object-space box around the mesh's positions, as [Mesh.Bounds] computed it at upload or the most recent [GPUMesh.UpdateVertices] call.
 func (g *GPUMesh) Bounds() math3d.AABB { return g.bounds }
+
+// UpdateVertices rewrites g's vertex buffer in place from m's positions, normals, and UVs
+// and refreshes g's cached object-space bounds without reallocating GPU buffers.
+// m must pass [Mesh.Validate] and have the same vertex count as g (g.VertexCount()).
+// scratch is reused as the interleaved staging buffer when its capacity is sufficient and is returned for caller reuse.
+func (g *GPUMesh) UpdateVertices(dev *gpu.Device, m Mesh, scratch []byte) ([]byte, error) {
+	if !g.Valid() {
+		return scratch, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: invalid GPU mesh"}
+	}
+	if dev == nil {
+		return scratch, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
+	}
+	if err := m.Validate(); err != nil {
+		return scratch, err
+	}
+	if uint32(len(m.Positions)) != g.vertexCount {
+		return scratch, fmt.Errorf("%w: vertex count %d does not match uploaded mesh count %d", ErrInvalidMesh, len(m.Positions), g.vertexCount)
+	}
+	scratch = m.AppendVertexData(scratch[:0])
+	dev.WriteBuffer(g.vertices, 0, scratch)
+	g.bounds = m.Bounds()
+	return scratch, nil
+}
 
 // ByteSize returns the GPU memory the mesh's buffers hold, for [RenderStats] and [Budget] accounting. It is zero for a nil mesh.
 func (g *GPUMesh) ByteSize() uint64 {

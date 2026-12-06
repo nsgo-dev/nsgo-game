@@ -711,14 +711,16 @@ type Renderer struct {
 	viewportW        float32
 	viewportH        float32
 
-	fogScratch        []byte
-	envScratch        [sceneEnvUniformSize]byte
-	drawScratch       [render3d.PBRDrawUniformSize]byte
-	probeScratch      [render3d.ProbeIBLUniformSize]byte
-	dirShadowScratch  []byte
-	spotShadowScratch [render3d.SpotShadowUniformSize]byte
-	ptShadowScratch   [render3d.PointShadowUniformSize]byte
-	skyScratch        [skyboxUniformSize]byte
+	fogScratch         []byte
+	envScratch         [sceneEnvUniformSize]byte
+	drawScratch        [render3d.PBRDrawUniformSize]byte
+	probeScratch       [render3d.ProbeIBLUniformSize]byte
+	dirShadowScratch   []byte
+	spotShadowScratch  [render3d.SpotShadowUniformSize]byte
+	ptShadowScratch    [render3d.PointShadowUniformSize]byte
+	skyScratch         [skyboxUniformSize]byte
+	clothVertexScratch []byte
+	clothUploads       uint64
 
 	gpuTimer      *render3d.GPUTimer
 	frameCapture  *render3d.FrameCapture
@@ -2592,6 +2594,19 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 				continue
 			}
 			p := pr.part
+			if pr.cloth != nil && pr.clothRev != pr.cloth.revision {
+				if writeGPU && int(pr.meshSlot) < len(r.meshes) {
+					if sm := r.meshes[pr.meshSlot]; sm != nil && sm.gpu != nil && sm.gpu.Valid() {
+						scratch, err := sm.gpu.UpdateVertices(r.dev, p.Mesh, r.clothVertexScratch)
+						if err != nil {
+							return render3d.RenderStats{}, fmt.Errorf("scenemodel: cloth %q vertices: %w", d.Object, err)
+						}
+						r.clothVertexScratch = scratch
+						pr.clothRev = pr.cloth.revision
+						r.clothUploads++
+					}
+				}
+			}
 			world := d.Node.WorldMatrix()
 			pipeline := partPipeline(p)
 			// A negative scale on an odd number of axes reverses every triangle's winding on screen, so the part is drawn with clockwise front faces (#3202).

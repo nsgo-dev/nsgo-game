@@ -213,6 +213,9 @@ type partRecord struct {
 	lmMat  *render3d.GPUMaterial
 	// skin is the posing state of a skinned part, or nil for a rigid one.
 	skin *partSkinState
+	// cloth and clothRev track a deforming cloth3d part so Renderer.Prepare rewrites its vertex buffer in place when its revision advances.
+	cloth    *Cloth
+	clothRev uint64
 }
 
 type handleEntry struct {
@@ -477,7 +480,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				}
 				meshKeyVal = meshResKey{skinned: p}
 			}
-			meshSlot, meshPending, err := r.acquireMesh(d.Object, meshKeyVal, p.Mesh, ref, allowAsync)
+			meshSlot, meshPending, err := r.acquireMesh(d.Object, meshKeyVal, p.Mesh, ref, allowAsync && p.cloth == nil)
 			if err != nil {
 				r.releaseMaterial(matSlot)
 				return rollback(err)
@@ -578,6 +581,10 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			if len(p.Mesh.Indices) == 0 {
 				tris = uint32(len(p.Mesh.Positions) / 3)
 			}
+			var clothRev uint64
+			if p.cloth != nil {
+				clothRev = p.cloth.revision
+			}
 			r.handles[slot].parts = append(r.handles[slot].parts, partRecord{
 				drawable:  d,
 				part:      p,
@@ -590,6 +597,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				vertices:  uint32(len(p.Mesh.Positions)),
 				draw:      pd,
 				skin:      newPartSkinState(skinned),
+				cloth:     p.cloth,
+				clothRev:  clothRev,
 			})
 		}
 	}

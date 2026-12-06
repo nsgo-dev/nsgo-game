@@ -26,6 +26,8 @@ type BuildOptions struct {
 	LightmapSidecar string
 	// PickColliders makes BuildWith call Built.AttachMeshColliders, so scene3d's raycasts and picks hit the triangles each drawing node draws. Off by default: without it, a built node has no collider and picking falls back to its LocalBounds box, which hits the empty corners of round or concave geometry and reports axis-aligned normals and TriangleIndex -1.
 	PickColliders bool
+	// PhysicsLayers optionally resolves named collision layers and masks on cloth3d and collider3d components when building cloth simulations.
+	PhysicsLayers *sceneformat.PhysicsLayerTable
 }
 
 // LightmapTexture is a decoded baked lightmap image (an 8-bit PNG image for RGBM/RGBD/sRGB/linear
