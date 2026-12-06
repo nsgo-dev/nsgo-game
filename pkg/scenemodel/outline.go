@@ -77,6 +77,8 @@ struct OutlineUniform {
 @group(1) @binding(1) var<uniform> scene_env: SceneEnvUniform;
 @group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
 @group(3) @binding(0) var<uniform> outline_mat: OutlineUniform;
+@group(3) @binding(1) var base_tex: texture_2d<f32>;
+@group(3) @binding(2) var base_samp: sampler;
 
 struct OutlineVertexIn {
 	@location(0) pos: vec3<f32>,
@@ -87,12 +89,14 @@ struct OutlineVertexIn {
 struct OutlineVertexOut {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) world_pos: vec3<f32>,
+	@location(1) uv: vec2<f32>,
 }
 
 @vertex
 fn vs_outline(in: OutlineVertexIn) -> OutlineVertexOut {
 	var out: OutlineVertexOut;
 	let world_pos = (pbr_draw.model * vec4<f32>(in.pos, 1.0)).xyz;
+	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
 	let raw_n = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	let n_len = length(raw_n);
 	var world_n = vec3<f32>(0.0, 0.0, 0.0);
@@ -128,6 +132,11 @@ fn vs_outline(in: OutlineVertexIn) -> OutlineVertexOut {
 const outlineFragmentHeadWGSL = `
 @fragment
 fn fs_outline(in: OutlineVertexOut) -> @location(0) vec4<f32> {
+	let texel = textureSample(base_tex, base_samp, in.uv);
+	let alpha = pbr_draw.base_color.a * texel.a;
+	if (pbr_draw.pbr_params.z > 0.0 && alpha < pbr_draw.pbr_params.z) {
+		discard;
+	}
 	if (pbr_draw.visibility.y > 0u) {
 		let vis_fade = 1.0 - f32(min(pbr_draw.visibility.y, 65535u)) / 65535.0;
 		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
@@ -202,6 +211,8 @@ func (r *Renderer) ensureOutlineLayouts() error {
 			Label: label + ".outline.mat",
 			Entries: []gpu.BindGroupLayoutEntry{
 				{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
+				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 			},
 		}); err != nil {
 			return fmt.Errorf("scenemodel: outline material layout: %w", err)
@@ -323,7 +334,7 @@ func (r *Renderer) drawOutlines(pass *gpu.RenderPass) {
 		}
 		mat := r.materials[rd.MaterialID]
 		mesh := r.meshes[rd.MeshID]
-		if mat == nil || mat.outlineGroup == nil || mesh == nil || mesh.outlineGPU == nil {
+		if mat == nil || mat.outlineGroup == nil || mat.group == nil || mesh == nil || mesh.outlineGPU == nil {
 			continue
 		}
 		pipeIdx := 0

@@ -1117,6 +1117,14 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 			continue
 		}
 		sm.group = bg
+		if sm.outlineBuf != nil {
+			outlineBG, outlineErr := r.createOutlineMaterialGroup(sm.outlineBuf, st.gpu, samp)
+			if outlineErr != nil {
+				r.failMaterial(sm, outlineErr)
+				continue
+			}
+			sm.outlineGroup = outlineBG
+		}
 		sm.state = resReady
 		mWaiters := sm.waiters
 		sm.waiters = nil
@@ -1124,6 +1132,21 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 			r.completeHandleWaiter(w)
 		}
 	}
+}
+
+func (r *Renderer) createOutlineMaterialGroup(buf *gpu.Buffer, tex *render3d.GPUTexture, samp *render3d.GPUSampler) (*gpu.BindGroup, error) {
+	if buf == nil || tex == nil || samp == nil {
+		return nil, fmt.Errorf("scenemodel: outline material group: missing resource")
+	}
+	return r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+		Label:  r.label + ".outline.mat",
+		Layout: r.outlineMatLayout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Buffer: buf, Size: outlineUniformSize},
+			{Binding: 1, Texture: tex.Texture()},
+			{Binding: 2, Sampler: samp.Sampler()},
+		},
+	})
 }
 
 func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material, waiter handleRef, allowAsync bool) (slot uint32, pending bool, err error) {
@@ -1198,22 +1221,18 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			}
 			return 0, false, fmt.Errorf("scenemodel: object %q outline buffer: %w", obj, err)
 		}
-		outlineGroup, err = r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
-			Label:  fmt.Sprintf("%s.outline.mat.%s", r.label, obj),
-			Layout: r.outlineMatLayout,
-			Entries: []gpu.BindGroupEntry{
-				{Binding: 0, Buffer: outlineBuf, Size: outlineUniformSize},
-			},
-		})
-		if err != nil {
-			cleanupOutline()
-			if st != nil {
-				r.releaseTexture(st)
+		if st == nil || st.state == resReady {
+			outlineGroup, err = r.createOutlineMaterialGroup(outlineBuf, tex, samp)
+			if err != nil {
+				cleanupOutline()
+				if st != nil {
+					r.releaseTexture(st)
+				}
+				if ss != nil {
+					r.releaseSampler(ss)
+				}
+				return 0, false, fmt.Errorf("scenemodel: object %q outline bind group: %w", obj, err)
 			}
-			if ss != nil {
-				r.releaseSampler(ss)
-			}
-			return 0, false, fmt.Errorf("scenemodel: object %q outline bind group: %w", obj, err)
 		}
 	}
 

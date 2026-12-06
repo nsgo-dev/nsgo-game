@@ -129,7 +129,7 @@ pass.End()
 
 ### 反向外壳轮廓线
 
-带有 `outline`（`Material.OutlineColor`、`Material.OutlineWidth`、`Material.OutlineScreen`）的材质会在 `DrawOpaque` 绘制不透明与镂空表面之后紧接着执行一次反向外壳轮廓通道（`RenderImage`、`RecordScene`、`ShadingUnlit` 与 `PostTarget` HDR 路径均包含该通道）。`Renderer` 会为每个带轮廓线的网格通过 `render3d.SmoothOutlineNormals` 生成并缓存一份平滑法线副本，使立方体、CSG 等硬边网格的棱角保持闭合；该通道剔除正面、深度比较为小于等于并开启深度写入，按裁剪空间投影法线（`space: screen`，在渲染目标高度下保持恒定像素宽度）或世界空间法线（`space: world`，世界单位）向外挤出。通道仅绘制通过 `r.plan.Opaque` 的视锥剔除、遮挡剔除、`visibilityRange` 与 LOD 选择的部件，并使用对应的 LOD 网格与屏幕门抖动淡出。
+带有 `outline`（`Material.OutlineColor`、`Material.OutlineWidth`、`Material.OutlineScreen`）的材质会在 `DrawOpaque` 绘制不透明与镂空表面之后紧接着执行一次反向外壳轮廓通道（`RenderImage`、`RecordScene`、`ShadingUnlit` 与 `PostTarget` HDR 路径均包含该通道）。镂空轮廓会使用绘制 UV 变换采样基础色贴图，并丢弃低于材质 alpha 截止值的片段，从而保留透明孔洞。`Renderer` 会为每个带轮廓线的网格通过 `render3d.SmoothOutlineNormals` 生成并缓存一份平滑法线副本，使立方体、CSG 等硬边网格的棱角保持闭合；该通道剔除正面、深度比较为小于等于并开启深度写入，按裁剪空间投影法线（`space: screen`，在渲染目标高度下保持恒定像素宽度）或世界空间法线（`space: world`，世界单位）向外挤出。通道仅绘制通过 `r.plan.Opaque` 的视锥剔除、遮挡剔除、`visibilityRange` 与 LOD 选择的部件，并使用对应的 LOD 网格与屏幕门抖动淡出。
 
 限制：半透明混合部件（`AlphaBlend`，例如 `opacity < 1`）与 `castShadow: only` 部件会跳过轮廓通道，阴影通道与探针烘焙（`RendererOptions.DisableOutlines`）不绘制轮廓，且反向外壳挤出只生成外轮廓（不做屏幕空间折痕、深度不连续或材质边界边缘检测）。未设置 `outline`（或轮廓 alpha 为 0）的材质不会创建轮廓网格或管线，渲染结果与之前逐字节一致。
 
