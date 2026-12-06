@@ -96,15 +96,20 @@ type PurchasesOptions struct {
 	// proceeds while AgeGate is in ChildMode. A failed or cancelled gate answers BuyFailed with
 	// ErrParentalGateFailed without opening the store sheet.
 	ParentalGate ParentalGateFunc
+	// MiniGame, when set, switches Purchases to mini game virtual payments (such as WeChat's
+	// wx.requestMidasPaymentGameItem), where the game's server signs each order, NSGo's
+	// miniprogram.RequestPayment runs the platform payment sheet, and the server confirms delivery
+	// out-of-band. Ledger, Credit, Revoke and Save are not required when MiniGame is set.
+	MiniGame *MiniGamePurchasesOptions
 }
 
-// Purchases sells a game's in-app products over NSGo's purchase services: it credits consumables into the save exactly once, keeps unlocks and subscriptions from the store's entitlements, restores them, follows purchases waiting for approval and hands each transaction to an optional server before delivering it. Its methods run on the scope's goroutine, as NSGo's callbacks do.
+// Purchases sells a game's in-app products over NSGo's purchase services: it credits consumables into the save exactly once, keeps unlocks and subscriptions from the store's entitlements, restores them, follows purchases waiting for approval and hands each transaction to an optional server before delivering it. When PurchasesOptions.MiniGame is set, it instead runs the mini game virtual payment flow (server-signed orders, miniprogram.RequestPayment, and server-confirmed delivery). Its methods run on the scope's goroutine, as NSGo's callbacks do.
 type Purchases struct {
 	cx    *core.Scope
 	opts  PurchasesOptions
 	rev   *core.Signal[int]
 	owned map[string]core.Transaction
-	// pending are the products whose purchase waits for approval.
+	// pending are the products whose purchase waits for approval or server delivery confirmation.
 	pending map[string]bool
 	// inflight are the transactions being verified, saved and finished, by ID, with what waits for them.
 	inflight map[string][]waiter
@@ -113,6 +118,9 @@ type Purchases struct {
 	delivered map[string]int
 	// revoked are the IDs of unlocks and subscriptions refunded or revoked this run, which an entitlements answer asked for before the refund may still hold.
 	revoked map[string]bool
+	// miniOrders tracks in-flight and pending mini game orders by OutTradeNo.
+	miniOrders map[string]*miniGamePendingOrder
+	disposed   bool
 }
 
 // waiter is a delivery of tr waiting for the same transaction's delivery in flight.
@@ -121,17 +129,25 @@ type waiter struct {
 	done func(error)
 }
 
-// NewPurchases starts selling with opts under cx: it registers for the store's transaction updates, which hand over unfinished transactions as the app starts, and reads the user's current entitlements. Call it as the app starts, before the first frame, so no update waits.
+// NewPurchases starts selling with opts under cx: it registers for the store's transaction updates, which hand over unfinished transactions as the app starts, and reads the user's current entitlements. When opts.MiniGame is set, it runs in mini game virtual payment mode instead of registering store transaction updates. Call it as the app starts, before the first frame, so no update waits.
 func NewPurchases(cx *core.Scope, opts PurchasesOptions) *Purchases {
 	p := &Purchases{
-		cx:        cx,
-		opts:      opts,
-		rev:       core.NewSignal(cx, 0),
-		owned:     map[string]core.Transaction{},
-		pending:   map[string]bool{},
-		inflight:  map[string][]waiter{},
-		delivered: map[string]int{},
-		revoked:   map[string]bool{},
+		cx:         cx,
+		opts:       opts,
+		rev:        core.NewSignal(cx, 0),
+		owned:      map[string]core.Transaction{},
+		pending:    map[string]bool{},
+		inflight:   map[string][]waiter{},
+		delivered:  map[string]int{},
+		revoked:    map[string]bool{},
+		miniOrders: map[string]*miniGamePendingOrder{},
+	}
+	cx.Cleanup(func() {
+		p.disposed = true
+		p.stopAllMiniOrders()
+	})
+	if opts.MiniGame != nil {
+		return p
 	}
 	cx.OnPurchaseUpdate(func(tr core.Transaction) {
 		p.handle(tr, func(err error) {
@@ -146,8 +162,16 @@ func NewPurchases(cx *core.Scope, opts PurchasesOptions) *Purchases {
 	return p
 }
 
-// Available reports whether this platform and build reach a store, core.Env.CanPurchase; read in a reactive computation, it follows it.
-func (p *Purchases) Available() bool { return p.cx.Env().CanPurchase() }
+// Available reports whether this platform and build reach a store (core.Env.CanPurchase) or, in MiniGame mode, reach mini program virtual payments (core.Env.HasMiniProgramAPI(core.MiniProgramPayment), or true when MiniGamePurchasesOptions.RequestPayment is provided). Read in a reactive computation, it follows the host capability.
+func (p *Purchases) Available() bool {
+	if p.opts.MiniGame != nil {
+		if p.opts.MiniGame.RequestPayment != nil {
+			return true
+		}
+		return p.cx.Env().HasMiniProgramAPI(core.MiniProgramPayment)
+	}
+	return p.cx.Env().CanPurchase()
+}
 
 // Owned reports whether the user owns product now: a non-consumable or a subscription that is neither refunded nor past its expiration date at the scope's wall time. Read in a reactive computation, it follows purchases, refunds and restores.
 func (p *Purchases) Owned(product string) bool {
@@ -196,7 +220,7 @@ func (p *Purchases) requireParentalGate(answer func(BuyResult, error), proceed f
 	})
 }
 
-// Buy buys quantity of product (0 is 1) through the store's sheet and answers done once: Bought after the transaction is verified and delivered, BuyPending or BuyCancelled, or BuyFailed with the error. When PurchasesOptions.AgeGate is in ChildMode, Buy requires PurchasesOptions.ParentalGate to pass first (failing with ErrParentalGateRequired when nil or ErrParentalGateFailed when declined). When PreCheck or PreCheckAsync returns an error, Buy answers BuyFailed before opening the store sheet. done may be nil.
+// Buy buys quantity of product (0 is 1) through the store's sheet (or through the MiniGame server-signed order flow when PurchasesOptions.MiniGame is set) and answers done once: Bought after the transaction or server delivery is confirmed, BuyPending or BuyCancelled, or BuyFailed with the error. When PurchasesOptions.AgeGate is in ChildMode, Buy requires PurchasesOptions.ParentalGate to pass first (failing with ErrParentalGateRequired when nil or ErrParentalGateFailed when declined). When PreCheck or PreCheckAsync returns an error, Buy answers BuyFailed before opening the store sheet or creating an order. done may be nil.
 func (p *Purchases) Buy(product string, quantity int, done func(BuyResult, error)) {
 	answer := func(r BuyResult, err error) {
 		if done != nil {
@@ -204,13 +228,23 @@ func (p *Purchases) Buy(product string, quantity int, done func(BuyResult, error
 		}
 	}
 	p.requireParentalGate(answer, func() {
-		if p.opts.Ledger == nil && p.opts.Economy == nil {
-			answer(BuyFailed, ErrNoLedger)
-			return
-		}
 		qty := quantity
 		if qty <= 0 {
 			qty = 1
+		}
+		if p.opts.MiniGame != nil {
+			p.runPreCheck(product, qty, func(err error) {
+				if err != nil {
+					answer(BuyFailed, err)
+					return
+				}
+				p.buyMiniGame(product, qty, answer)
+			})
+			return
+		}
+		if p.opts.Ledger == nil && p.opts.Economy == nil {
+			answer(BuyFailed, ErrNoLedger)
+			return
 		}
 		p.runPreCheck(product, qty, func(err error) {
 			if err != nil {
@@ -241,7 +275,7 @@ func (p *Purchases) Buy(product string, quantity int, done func(BuyResult, error
 	})
 }
 
-// BuyOffer buys a subscription with a server-signed promotional offer. The offer is passed through to StoreKit; other targets may reject it as unsupported. When PurchasesOptions.AgeGate is in ChildMode, BuyOffer requires PurchasesOptions.ParentalGate to pass first. When PreCheck or PreCheckAsync returns an error, BuyOffer answers BuyFailed before opening the store sheet.
+// BuyOffer buys a subscription with a server-signed promotional offer. The offer is passed through to StoreKit; other targets (including MiniGame mode) reject it as unsupported. When PurchasesOptions.AgeGate is in ChildMode, BuyOffer requires PurchasesOptions.ParentalGate to pass first. When PreCheck or PreCheckAsync returns an error, BuyOffer answers BuyFailed before opening the store sheet.
 func (p *Purchases) BuyOffer(product string, offer *core.PromotionalOffer, done func(BuyResult, error)) {
 	answer := func(r BuyResult, err error) {
 		if done != nil {
@@ -249,6 +283,10 @@ func (p *Purchases) BuyOffer(product string, offer *core.PromotionalOffer, done 
 		}
 	}
 	p.requireParentalGate(answer, func() {
+		if p.opts.MiniGame != nil {
+			answer(BuyFailed, miniGameUnsupportedOfferError())
+			return
+		}
 		if p.opts.Ledger == nil && p.opts.Economy == nil {
 			answer(BuyFailed, ErrNoLedger)
 			return
@@ -305,8 +343,12 @@ func (p *Purchases) runPreCheck(product string, quantity int, next func(error)) 
 	})
 }
 
-// Refresh reads the user's current entitlements from the store and makes them what Owned reports, then answers done, which may be nil. An unlock delivered while the answer was on its way stays, unless the answer holds a later transaction for it, and one refunded meanwhile stays gone. NewPurchases calls it; call it again as the app returns to the foreground, which is also when Owned next notices a subscription that expired. An error goes to done, or to OnError when done is nil.
+// Refresh reads the user's current entitlements from the store and makes them what Owned reports, then answers done, which may be nil. In MiniGame mode, Refresh re-checks any pending mini game orders through MiniGamePurchasesOptions.CheckDelivery and confirms orders the server has delivered. An unlock delivered while the answer was on its way stays, unless the answer holds a later transaction for it, and one refunded meanwhile stays gone. NewPurchases calls it in store mode; call it again as the app returns to the foreground, which is also when Owned next notices a subscription that expired. An error goes to done, or to OnError when done is nil.
 func (p *Purchases) Refresh(done func(error)) {
+	if p.opts.MiniGame != nil {
+		p.refreshMiniGame(done)
+		return
+	}
 	asked := p.gen
 	p.cx.CurrentEntitlements(func(txs []core.Transaction, err error) {
 		if err == nil {
@@ -340,8 +382,12 @@ func (p *Purchases) Refresh(done func(error)) {
 	})
 }
 
-// Restore has the store bring the user's purchases up to date, which may ask them to sign in, then refreshes what Owned reports, and answers done, which may be nil: nil, or the store's error, core.PurchaseCancelled when the user declined to sign in. Call it only from a Restore Purchases button the user presses.
+// Restore has the store bring the user's purchases up to date, which may ask them to sign in, then refreshes what Owned reports, and answers done, which may be nil: nil, or the store's error, core.PurchaseCancelled when the user declined to sign in. In MiniGame mode, Restore delegates to Refresh to reconcile pending orders. Call it only from a Restore Purchases button the user presses.
 func (p *Purchases) Restore(done func(error)) {
+	if p.opts.MiniGame != nil {
+		p.Refresh(done)
+		return
+	}
 	answer := func(err error) {
 		if done != nil {
 			done(err)

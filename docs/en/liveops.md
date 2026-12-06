@@ -623,10 +623,11 @@ With `PurchasesOptions.Economy` set, `Ledger`, `Credit`, `Revoke` and `Save` are
 
 ### WeChat mini game payments
 
-WeChat mini games sell items through virtual payments (`wx.requestMidasPaymentGameItem`), which `Purchases` does not drive yet: the platform needs an order signed with the game's AppKey, which must never reach a client, and it delivers goods by calling the game's server, not the client. `github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay` is that server side, with no NSGo dependency:
+WeChat mini games sell items through virtual payments (`wx.requestMidasPaymentGameItem`): the platform needs an order signed with the game's AppKey, which must never reach a client, and it delivers goods by calling the game's server, not the client. `github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay` is that server side, with no NSGo dependency:
 
 - `SignOrder(appKey, sessionKey, Order)` returns the `signData` JSON with its `paySig` (HMAC-SHA256 with the AppKey over `requestMidasPaymentGameItem&` + `signData`) and the user-state `signature` (HMAC-SHA256 with the player's session key from the login exchange). The client passes all three to the platform unchanged. `GoodsPrice` is in fen; `OutTradeNo` is at most 32 letters, digits or `_-|*@` and does not start with `_`.
 - `Handler.Handle(ctx, event, payload, payEventSig)` checks a `minigame_game_pay_goods_deliver_notify` push: the event, the `PayEventSig` (HMAC-SHA256 with the AppKey over event + `&` + `Payload`), and that the payload's `Env` is the handler's `Env`, so sandbox purchases never grant goods in production. It then calls `Deliver` once per `OutTradeNo`, recording the order in a `DeliveryStore`; the platform's retries, including ones that arrive while the first delivery is still running in the same process, return nil without delivering again, and a `Deliver` error is not recorded, so the next retry delivers. Answer `{"ErrCode":0,"ErrMsg":"Success"}` when `Handle` returns nil and a non-zero `ErrCode` otherwise.
+- `Client.QueryOrder(ctx, QueryOrderRequest)` calls `POST /wxa/game/queryorderinfo` (`pay_v2.queryOrder`), signing `pay_sig` with `AppKey` over `"/wxa/game/queryorderinfo&"` + request body and `signature` with the player's `SessionKey` over the request body, to reconcile an order's payment and delivery state (`OrderInfo.Paid()`, `OrderInfo.Delivered()`) when a push is delayed or missed. Non-zero platform error codes return `*wechatpay.APIError`, and errors never include `AppKey`, `SessionKey` or `access_token`.
 
 Before calling `Deliver`, `Handle` refuses with `ErrInvalid` a payload without an `OpenId`, with an `OutTradeNo` outside the grammar above, without a `GoodsInfo.ProductId`, with a `GoodsInfo.Quantity` below 1 or with a negative price, so a malformed push never grants goods; `Delivery.Validate` runs the same check. The payload is data on the wire and keeps accepting fields the platform adds; [`delivery.v1.json`](../../pkg/online/storeverify/wechatpay/schema/delivery.v1.json) is the JSON Schema of the fields the handler reads.
 
@@ -643,20 +644,60 @@ http.Handle("/wechat/push", &wechatpay.Endpoint{
 	EncodingAESKey: cfg.PushAESKey,
 	AppID:          cfg.AppID,
 	Handler: &wechatpay.Handler{
-		AppKey:  cfg.PayAppKey,
-		Env:     wechatpay.EnvProduction,
-		Store:   store,
-		Deliver: grant,
+		AppKey: cfg.PayAppKey,
+		Env:    wechatpay.EnvProduction,
+		Store:  store,
+		Deliver: func(ctx context.Context, d wechatpay.Delivery) error {
+			accountID, err := resolveAccount(ctx, d.OpenID)
+			if err != nil {
+				return err
+			}
+			_, err = econSvc.CreditWeChatDelivery(ctx, accountID, d)
+			return err
+		},
 	},
 	OnError: func(err error) { log.Print(err) },
 })
 ```
 
-`MemoryStore` forgets deliveries on restart, so a retry that arrives after a restart delivers again. A server keeps them in a database with `wechatpay/sqlitestore` (`sqlitestore.Open(ctx, path)`, for one server process) or `wechatpay/pgstore` (`pgstore.Open(ctx, dsn)`, for several processes sharing one Postgres database); both return a `wechatpay/sqlstore.Store`, whose `wechatpay_deliveries` table keeps each order's raw `Payload` and delivery time. The Postgres store is also a `DeliveryLocker`: `Handle` holds a transaction-level advisory lock on the order while it checks, delivers and records it, so a retry another process receives waits and then finds the order delivered. With a store that is not a `DeliveryLocker`, several processes must make `Deliver` itself idempotent on `OutTradeNo`, for example by granting in the database transaction that records the order. A store of a game's own checks itself with `wechatpay/storetest`: `Run` for the `DeliveryStore` contract and `RunShared` for a store several processes share.
+`economy.Service.CreditWeChatDelivery` validates the delivery and credits the configured product contents into the player's server-owned economy wallet atomically using `OutTradeNo` as the transaction idempotency key: replaying the same `OutTradeNo` for the same account returns the first `PurchaseResult` without granting again, and another account claiming the same `OutTradeNo` receives `economy.ErrPurchaseClaimed`.
+
+`MemoryStore` forgets deliveries on restart, so a retry that arrives after a restart delivers again. A server keeps them in a database with `wechatpay/sqlitestore` (`sqlitestore.Open(ctx, path)`, for one server process) or `wechatpay/pgstore` (`pgstore.Open(ctx, dsn)`, for several processes sharing one Postgres database); both return a `wechatpay/sqlstore.Store`, whose `wechatpay_deliveries` table keeps each order's raw `Payload` and delivery time. The Postgres store is also a `DeliveryLocker`: `Handle` holds a transaction-level advisory lock on the order while it checks, delivers and records it, so a retry another process receives waits and then finds the order delivered. With a store that is not a `DeliveryLocker`, several processes must make `Deliver` itself idempotent on `OutTradeNo`, for example by crediting through `economy.Service.CreditWeChatDelivery` or granting in the database transaction that records the order. A store of a game's own checks itself with `wechatpay/storetest`: `Run` for the `DeliveryStore` contract and `RunShared` for a store several processes share.
 
 An order is recorded after `Deliver` returns, so a crash or a failed write between the two lets the next retry deliver again; a game whose grants must never repeat keeps `Deliver` idempotent on `OutTradeNo` with any store.
 
-An order query for reconciliation, a client-side `Purchases` mode and the mapping of the minor-protection error `-15009` are not in the package yet ([#1740](https://github.com/nsgo-dev/game/issues/1740)).
+On the client, set `PurchasesOptions.MiniGame` to drive WeChat mini game virtual payments through `Purchases`:
+
+- `Available()` reactively tracks `cx.Env().HasMiniProgramAPI(core.MiniProgramPayment)` (or returns `true` when a custom `MiniGamePurchasesOptions.RequestPayment` is configured).
+- `Buy(product, quantity, done)` enforces `AgeGate`/`ParentalGate` and `PreCheck`/`PreCheckAsync`, requests a server-signed `MiniGameOrder` through `CreateOrder` (building WeChat's `miniprogram.Payment` with `NewWeChatGameItemPayment(signData, paySig, signature)`), and calls NSGo's `miniprogram.RequestPayment`.
+- The client payment callback is never treated as proof of delivery: after payment succeeds, `Pending(product)` turns `true` while `Purchases` waits for server delivery confirmation via `CheckDelivery` polling (every `PollInterval`, default 1 s) and/or a realtime push (`pkg/online/realtime`) calling `Purchases.ConfirmMiniGameDelivery(outTradeNo)`. `Buy` answers `Bought` only once the server confirms delivery (even if a push arrives before a slow or lost client callback returns). If `ConfirmTimeout` (default 15 s; negative values answer immediately) elapses first, `Buy` answers `BuyPending` while `Pending(product)` remains `true` until `ConfirmMiniGameDelivery` or `Refresh` confirms delivery and invokes `OnDelivered`.
+- Platform minor-protection refusals (`MiniGameMinorLimitCode`, WeChat errCode `-15009`) are mapped so `errors.Is` matches both `antiaddiction.ErrSpendCapExceeded` and `accounts.ErrSpendCapExceeded` while preserving `core.PurchaseFailed` and `*miniprogram.HostError`, letting the game show one spending-limit message for both server `PreCheck` caps and platform refusals.
+
+```go
+shop := liveops.NewPurchases(cx, liveops.PurchasesOptions{
+	PreCheck: checkMinorSpendCap,
+	MiniGame: &liveops.MiniGamePurchasesOptions{
+		CreateOrder: func(product string, qty int, done func(liveops.MiniGameOrder, error)) {
+			go func() {
+				ord, err := createServerOrder(product, qty)
+				if err != nil {
+					done(liveops.MiniGameOrder{}, err)
+					return
+				}
+				done(liveops.MiniGameOrder{
+					OutTradeNo: ord.OutTradeNo,
+					Payment:    liveops.NewWeChatGameItemPayment(ord.SignData, ord.PaySig, ord.Signature),
+				}, nil)
+			}()
+		},
+		CheckDelivery: pollServerOrderDelivered,
+		OnDelivered: func(product, outTradeNo string) {
+			refreshPlayerWallet()
+		},
+	},
+})
+_ = shop
+```
 
 ## Local reminders
 

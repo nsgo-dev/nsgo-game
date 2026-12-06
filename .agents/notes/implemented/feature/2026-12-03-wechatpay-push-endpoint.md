@@ -37,4 +37,4 @@ Strongest argument: two checks are stricter than one. Rejected: the guide says n
 
 ## Consequences
 
-Games mount one handler instead of writing the push crypto. The endpoint does not bound the age of `timestamp`: the platform's retries span hours and the guide gives no window, and a replayed delivery is harmless because `Handler` delivers once per `OutTradeNo`. Only the JSON data format is served; a push URL configured for XML fails the body decode and is answered 400. Still open in #1740: an order query, the client-side `Purchases` mode and the `-15009` mapping.
+Games mount one handler instead of writing the push crypto. The endpoint does not bound the age of `timestamp`: the platform's retries span hours and the guide gives no window, and a replayed delivery is harmless because `Handler` delivers once per `OutTradeNo`. Only the JSON data format is served; a push URL configured for XML fails the body decode and is answered 400. The remaining pieces of #1740 (order query reconciliation, economy crediting, client `Purchases` mode and `-15009` mapping) are covered in [the client Purchases mode and order query](2026-12-06-wechat-minigame-purchases-and-query.md).

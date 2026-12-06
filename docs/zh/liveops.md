@@ -621,10 +621,11 @@ _ = shop
 
 ### 微信小游戏支付
 
-微信小游戏通过虚拟支付（`wx.requestMidasPaymentGameItem`）出售道具，`Purchases` 目前还不驱动它：平台要求订单由游戏的 AppKey 签名，而 AppKey 绝不能交给客户端；发货也由平台调用游戏的服务器完成，而不是客户端。`github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay` 就是这部分服务端，不依赖 NSGo：
+微信小游戏通过虚拟支付（`wx.requestMidasPaymentGameItem`）出售道具：平台要求订单由游戏的 AppKey 签名，而 AppKey 绝不能交给客户端；发货也由平台调用游戏的服务器完成，而不是客户端。`github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay` 就是这部分服务端，不依赖 NSGo：
 
 - `SignOrder(appKey, sessionKey, Order)` 返回 `signData` JSON、它的 `paySig`（以 AppKey 对 `requestMidasPaymentGameItem&` + `signData` 做 HMAC-SHA256）以及用户态 `signature`（以登录换取的玩家会话密钥做 HMAC-SHA256）。客户端把这三者原样交给平台。`GoodsPrice` 以分为单位；`OutTradeNo` 最多 32 个字母、数字或 `_-|*@`，且不能以 `_` 开头。
 - `Handler.Handle(ctx, event, payload, payEventSig)` 校验 `minigame_game_pay_goods_deliver_notify` 推送：事件名、`PayEventSig`（以 AppKey 对事件名 + `&` + `Payload` 做 HMAC-SHA256），以及负载的 `Env` 与处理器的 `Env` 一致，因此沙箱购买永远不会在正式环境发货。之后它对每个 `OutTradeNo` 只调用一次 `Deliver`，并把订单记录到 `DeliveryStore`；平台的重试（包括同一进程中首次发货尚未结束时到达的重试）返回 nil 而不再发货；`Deliver` 返回错误时不记录订单，下一次重试会重新发货。`Handle` 返回 nil 时应答 `{"ErrCode":0,"ErrMsg":"Success"}`，否则应答非零的 `ErrCode`。
+- `Client.QueryOrder(ctx, QueryOrderRequest)` 调用 `POST /wxa/game/queryorderinfo`（`pay_v2.queryOrder`），以 `AppKey` 对 `"/wxa/game/queryorderinfo&"` + 请求体计算 `pay_sig`，并以玩家 `SessionKey` 对请求体计算 `signature`，在推送延迟或丢失时对账订单的支付与发货状态（`OrderInfo.Paid()`、`OrderInfo.Delivered()`）。平台返回非零错误码时返回 `*wechatpay.APIError`，错误消息绝不包含 `AppKey`、`SessionKey` 或 `access_token`。
 
 调用 `Deliver` 之前，`Handle` 会以 `ErrInvalid` 拒绝缺少 `OpenId`、`OutTradeNo` 不符合上述规则、缺少 `GoodsInfo.ProductId`、`GoodsInfo.Quantity` 小于 1 或价格为负的负载，因此格式错误的推送永远不会发货；`Delivery.Validate` 执行同样的检查。负载属于线上传输数据，平台新增的字段仍会被接受；[`delivery.v1.json`](../../pkg/online/storeverify/wechatpay/schema/delivery.v1.json) 是处理器所读字段的 JSON Schema。
 
@@ -641,20 +642,60 @@ http.Handle("/wechat/push", &wechatpay.Endpoint{
 	EncodingAESKey: cfg.PushAESKey,
 	AppID:          cfg.AppID,
 	Handler: &wechatpay.Handler{
-		AppKey:  cfg.PayAppKey,
-		Env:     wechatpay.EnvProduction,
-		Store:   store,
-		Deliver: grant,
+		AppKey: cfg.PayAppKey,
+		Env:    wechatpay.EnvProduction,
+		Store:  store,
+		Deliver: func(ctx context.Context, d wechatpay.Delivery) error {
+			accountID, err := resolveAccount(ctx, d.OpenID)
+			if err != nil {
+				return err
+			}
+			_, err = econSvc.CreditWeChatDelivery(ctx, accountID, d)
+			return err
+		},
 	},
 	OnError: func(err error) { log.Print(err) },
 })
 ```
 
-`MemoryStore` 在重启后会忘记已发货的订单，因此重启后到达的重试会再次发货。服务器可以用 `wechatpay/sqlitestore`（`sqlitestore.Open(ctx, path)`，适合单个服务器进程）或 `wechatpay/pgstore`（`pgstore.Open(ctx, dsn)`，适合共用一个 Postgres 数据库的多个进程）把它们保存在数据库中；两者都返回 `wechatpay/sqlstore.Store`，其 `wechatpay_deliveries` 表保存每个订单的原始 `Payload` 和发货时间。Postgres 存储同时是 `DeliveryLocker`：`Handle` 在检查、发货和记录订单期间持有该订单的事务级咨询锁，因此另一个进程收到的重试会等待，随后发现订单已发货。使用不是 `DeliveryLocker` 的存储时，多个进程必须让 `Deliver` 自身对 `OutTradeNo` 幂等，例如在记录订单的同一个数据库事务中发放道具。游戏自己实现的存储可以用 `wechatpay/storetest` 检查：`Run` 检查 `DeliveryStore` 契约，`RunShared` 检查多个进程共用的存储。
+`economy.Service.CreditWeChatDelivery` 校验发货负载，并以 `OutTradeNo` 作为交易幂等键，将配置好的商品内容原子地入账到玩家的服务端经济钱包中：同一账号重复提交同一 `OutTradeNo` 会直接返回首次 `PurchaseResult` 而不会重复发放，其他账号认领同一 `OutTradeNo` 则返回 `economy.ErrPurchaseClaimed`。
+
+`MemoryStore` 在重启后会忘记已发货的订单，因此重启后到达的重试会再次发货。服务器可以用 `wechatpay/sqlitestore`（`sqlitestore.Open(ctx, path)`，适合单个服务器进程）或 `wechatpay/pgstore`（`pgstore.Open(ctx, dsn)`，适合共用一个 Postgres 数据库的多个进程）把它们保存在数据库中；两者都返回 `wechatpay/sqlstore.Store`，其 `wechatpay_deliveries` 表保存每个订单的原始 `Payload` 和发货时间。Postgres 存储同时是 `DeliveryLocker`：`Handle` 在检查、发货和记录订单期间持有该订单的事务级咨询锁，因此另一个进程收到的重试会等待，随后发现订单已发货。使用不是 `DeliveryLocker` 的存储时，多个进程必须让 `Deliver` 自身对 `OutTradeNo` 幂等，例如通过 `economy.Service.CreditWeChatDelivery` 入账或在记录订单的同一个数据库事务中发放道具。游戏自己实现的存储可以用 `wechatpay/storetest` 检查：`Run` 检查 `DeliveryStore` 契约，`RunShared` 检查多个进程共用的存储。
 
 订单在 `Deliver` 返回之后才被记录，因此两者之间发生崩溃或写入失败时，下一次重试会再次发货；发放绝不能重复的游戏，无论使用哪种存储，都应让 `Deliver` 对 `OutTradeNo` 幂等。
 
-用于对账的订单查询、客户端的 `Purchases` 模式以及未成年人保护错误 `-15009` 的映射尚未提供（[#1740](https://github.com/nsgo-dev/game/issues/1740)）。
+在客户端，通过设置 `PurchasesOptions.MiniGame` 让 `Purchases` 驱动微信小游戏虚拟支付：
+
+- `Available()` 以响应式方式跟踪 `cx.Env().HasMiniProgramAPI(core.MiniProgramPayment)`（配置自定义 `MiniGamePurchasesOptions.RequestPayment` 时返回 `true`）。
+- `Buy(product, quantity, done)` 会先执行 `AgeGate`/`ParentalGate` 与 `PreCheck`/`PreCheckAsync`，再通过 `CreateOrder` 向游戏服务器请求已签名的 `MiniGameOrder`（可用 `NewWeChatGameItemPayment(signData, paySig, signature)` 构造微信的 `miniprogram.Payment`），随后调用 NSGo 的 `miniprogram.RequestPayment`。
+- 客户端支付成功回调绝不被当作发货凭证：支付面板返回成功后，`Pending(product)` 变为 `true`，`Purchases` 通过轮询 `CheckDelivery`（间隔为 `PollInterval`，默认 1 秒）和/或实时推送（`pkg/online/realtime`）调用 `Purchases.ConfirmMiniGameDelivery(outTradeNo)` 等待服务端确认发货。只有在服务端确认后，`Buy` 才会返回 `Bought`（即使推送在较慢或丢失的客户端回调之前到达也是如此）。若 `ConfirmTimeout`（默认 15 秒；负值立即返回）先到期，`Buy` 会返回 `BuyPending`，同时保持 `Pending(product)` 为 `true`，直到 `ConfirmMiniGameDelivery` 或 `Refresh` 确认发货并触发 `OnDelivered`。
+- 平台的未成年人消费限制拒绝（`MiniGameMinorLimitCode`，微信错误码 `-15009`）会被映射为同时匹配 `antiaddiction.ErrSpendCapExceeded` 与 `accounts.ErrSpendCapExceeded` 的错误，并保留 `core.PurchaseFailed` 与 `*miniprogram.HostError`，使游戏可以用同一条消费限额提示处理服务端 `PreCheck` 与平台限制。
+
+```go
+shop := liveops.NewPurchases(cx, liveops.PurchasesOptions{
+	PreCheck: checkMinorSpendCap,
+	MiniGame: &liveops.MiniGamePurchasesOptions{
+		CreateOrder: func(product string, qty int, done func(liveops.MiniGameOrder, error)) {
+			go func() {
+				ord, err := createServerOrder(product, qty)
+				if err != nil {
+					done(liveops.MiniGameOrder{}, err)
+					return
+				}
+				done(liveops.MiniGameOrder{
+					OutTradeNo: ord.OutTradeNo,
+					Payment:    liveops.NewWeChatGameItemPayment(ord.SignData, ord.PaySig, ord.Signature),
+				}, nil)
+			}()
+		},
+		CheckDelivery: pollServerOrderDelivered,
+		OnDelivered: func(product, outTradeNo string) {
+			refreshPlayerWallet()
+		},
+	},
+})
+_ = shop
+```
 
 ## 本地提醒
 
