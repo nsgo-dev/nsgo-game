@@ -96,14 +96,17 @@ func TestPlaythroughWin(t *testing.T) {
 	enemyHQ := w.buildingCenter(w.sides[opponent].hq)
 	grouped := false
 	for second := 0; second < 400 && !w.over; second++ {
-		// Keep the headquarters training workers up to seven, build both barracks once six are mining, then keep the barracks training rangers and soldiers in turn.
-		if w.countUnits(player, w.r.worker()) < 7 && len(w.sides[player].hq.queue) == 0 {
+		// Keep the headquarters training workers up to eight, build both barracks once six are mining, then keep the barracks training rangers and soldiers in turn.
+		if w.countUnits(player, w.r.worker()) < 8 && len(w.sides[player].hq.queue) == 0 {
 			press(app, "q")
 		}
-		if w.countUnits(player, w.r.worker()) >= 6 {
+		if w.countUnits(player, w.r.worker()) >= 6 && len(w.buildings(player, w.r.building(barracksName))) < 2 {
 			press(app, "b")
+			if g.ghost != nil {
+				press(app, "enter")
+			}
 		}
-		if len(w.buildings(player, w.r.building(barracksName))) == 2 {
+		if len(w.buildings(player, w.r.building(barracksName))) >= 2 {
 			if second%2 == 0 {
 				press(app, "e")
 			} else {

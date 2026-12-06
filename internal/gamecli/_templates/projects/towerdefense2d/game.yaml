@@ -136,6 +136,8 @@ autoload:
       path: data/towers.yaml
     - name: projectiles
       path: data/projectiles.yaml
+    - name: footprints
+      path: data/footprints.yaml
 export:
   output: dist
   presets:

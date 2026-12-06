@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/ai"
+	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/rts"
 )
 
@@ -51,6 +52,13 @@ func TestDataFilesAreCanonical(t *testing.T) {
 				return nil, err
 			}
 			return encodeMap(m)
+		}},
+		{"footprints.yaml", func(src []byte) ([]byte, error) {
+			fp, err := placement.Parse(src)
+			if err != nil {
+				return nil, err
+			}
+			return placement.Encode(fp)
 		}},
 		{"formations.yaml", func(src []byte) ([]byte, error) {
 			f, err := rts.ParseFormations(src)
@@ -123,7 +131,11 @@ func TestDataRefusesUnknownFieldsAndBadValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.fits(r); err == nil || !strings.Contains(err.Error(), "needs ground") {
+	fp, err := placement.Parse(readData(t, "footprints.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.fits(r, fp); err == nil || !strings.Contains(err.Error(), "needs ground") {
 		t.Fatalf("a headquarters on rock: error %v", err)
 	}
 
@@ -135,8 +147,17 @@ func TestDataRefusesUnknownFieldsAndBadValues(t *testing.T) {
 	if m, err = parseMap([]byte(overlap)); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.fits(r); err == nil || !strings.Contains(err.Error(), "overlaps") {
+	if err := m.fits(r, fp); err == nil || !strings.Contains(err.Error(), "overlaps") {
 		t.Fatalf("a pad over the headquarters: error %v", err)
+	}
+
+	// Footprints must match rules.yaml building sizes and use the square lattice.
+	badSize, err := placement.Parse([]byte(strings.Replace(string(readData(t, "footprints.yaml")), "      - xx\n      - xx\n", "      - x\n", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFootprints(r, badSize); err == nil || !strings.Contains(err.Error(), "want 2x2") {
+		t.Fatalf("mismatched barracks footprint size: error %v", err)
 	}
 }
 

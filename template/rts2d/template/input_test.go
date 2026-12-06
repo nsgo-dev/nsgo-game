@@ -6,6 +6,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -330,5 +331,114 @@ func TestCanvasResolutionScaleFollowsDeviceQuality(t *testing.T) {
 	}))
 	if got := highApp.Find("battlefield-canvas").ResolutionScale; got != 1 {
 		t.Fatalf("recent iPhone canvas resolution scale = %v, want 1", got)
+	}
+}
+
+func TestTouchPlacesBarracksWithGhost(t *testing.T) {
+	app, g := startGame(t)
+	cost := g.w.r.building(barracksName).Cost
+	g.w.sides[player].crystals = cost + 50
+	g.notify()
+	app.Advance(2 * step)
+
+	// Tapping Barracks opens the 2x2 placement ghost and replaces the command bar with Place and Cancel.
+	app.Press("id:build-barracks")
+	app.Advance(2 * step)
+	if g.ghost == nil {
+		t.Fatal("tapping Barracks did not open a placement ghost")
+	}
+	if app.Find("id:confirm-build").Props.Disabled {
+		t.Fatal("Place is disabled when the ghost starts on a valid pad")
+	}
+
+	// Grabbing the bottom-right cell of the 2x2 ghost holds that cell without jumping the pivot.
+	start := g.ghost.At()
+	held := pathfind.Cell{Col: start.X + 1, Row: start.Y + 1}
+	f := app.Touch("id:battlefield", g.toView(g.w.cellCenter(held)))
+	if g.ghost.At() != start {
+		t.Fatalf("grabbing cell %v jumped ghost pivot from %v to %v", held, start, g.ghost.At())
+	}
+
+	// Dragging onto rock at (16, 17) makes the ghost invalid and disables Place, reporting only the rock cell blocked.
+	f.Move(g.toView(g.w.cellCenter(pathfind.Cell{Col: 16, Row: 17})))
+	app.Advance(2 * step)
+	res := g.ghost.Check()
+	if res.OK() || !res.Blocked(placement.Cell{X: 16, Y: 17}) {
+		t.Fatalf("ghost over rock: ok=%v problems=%v", res.OK(), res.Problems)
+	}
+	if !app.Find("id:confirm-build").Props.Disabled {
+		t.Fatal("Place stayed enabled while the 2x2 ghost overlapped rock")
+	}
+
+	// Dragging onto open 2x2 ground off any build pad and lifting leaves the ghost there without placing by accident.
+	wantAt := placement.Cell{X: 10, Y: 12}
+	f.Move(g.toView(g.w.cellCenter(pathfind.Cell{Col: wantAt.X + 1, Row: wantAt.Y + 1})))
+	f.Lift()
+	app.Advance(2 * step)
+	if g.ghost == nil || g.ghost.At() != wantAt {
+		t.Fatalf("after lifting: ghost=%v, want pivot at %v", g.ghost, wantAt)
+	}
+	if len(g.w.buildings(player, g.w.r.building(barracksName))) != 0 {
+		t.Fatal("lifting the finger placed the barracks before Place was tapped")
+	}
+	if app.Find("id:confirm-build").Props.Disabled {
+		t.Fatal("Place is disabled after dropping the ghost on open 2x2 ground")
+	}
+
+	// Tapping Place confirms the ghost and builds the 2x2 barracks at that exact cell.
+	app.Press("id:confirm-build")
+	app.Advance(2 * step)
+	if g.ghost != nil {
+		t.Fatal("ghost stayed open after confirming placement")
+	}
+	bs := g.w.buildings(player, g.w.r.building(barracksName))
+	if len(bs) != 1 || bs[0].cell != (pathfind.Cell{Col: wantAt.X, Row: wantAt.Y}) {
+		t.Fatalf("placed barracks = %v, want 1 at %v", len(bs), wantAt)
+	}
+	if g.w.sides[player].crystals != 50 {
+		t.Fatalf("crystals after placing barracks = %d, want 50", g.w.sides[player].crystals)
+	}
+	for dy := range 2 {
+		for dx := range 2 {
+			if id, ok := g.w.placement.At(placement.Cell{X: wantAt.X + dx, Y: wantAt.Y + dy}); !ok || id != bs[0].placeID {
+				t.Fatalf("placement cell (%d,%d) = (%d, %v), want %d", wantAt.X+dx, wantAt.Y+dy, id, ok, bs[0].placeID)
+			}
+		}
+	}
+}
+
+func TestMouseAndKeyboardPlaceAndCancelBarracksWithGhost(t *testing.T) {
+	app, g := startGame(t)
+	g.w.sides[player].crystals = 300
+	g.notify()
+	app.Advance(2 * step)
+
+	// B opens the ghost; Escape cancels it without spending crystals.
+	press(app, "b")
+	if g.ghost == nil {
+		t.Fatal("B did not open the placement ghost")
+	}
+	press(app, "escape")
+	if g.ghost != nil || g.w.sides[player].crystals != 300 {
+		t.Fatalf("Escape left ghost=%v crystals=%d", g.ghost, g.w.sides[player].crystals)
+	}
+
+	// Hovering with the mouse moves the ghost; left click on open ground places it.
+	press(app, "b")
+	target := pathfind.Cell{Col: 10, Row: 12}
+	at := g.toView(g.w.cellCenter(target))
+	app.HoverAt("id:battlefield", at)
+	app.Advance(2 * step)
+	if g.ghost.At() != (placement.Cell{X: target.Col, Y: target.Row}) {
+		t.Fatalf("mouse hover moved ghost to %v, want %v", g.ghost.At(), target)
+	}
+	app.MouseDownAt("id:battlefield", at, core.MouseButtonLeft)
+	app.MouseUpAt("id:battlefield", at, core.MouseButtonLeft)
+	app.Advance(2 * step)
+	if g.ghost != nil {
+		t.Fatal("left click did not confirm the valid ghost")
+	}
+	if got := len(g.w.buildings(player, g.w.r.building(barracksName))); got != 1 {
+		t.Fatalf("barracks after mouse placement = %d, want 1", got)
 	}
 }

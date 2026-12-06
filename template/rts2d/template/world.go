@@ -8,6 +8,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/fog"
 	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/rts"
 	"github.com/nsgo-dev/game/pkg/spatial"
 	"github.com/nsgo-dev/nsgo/core"
@@ -81,7 +82,8 @@ type entity struct {
 	mining    int
 	returning bool
 
-	// A building's top-left cell, construction time left (0 once built), production queue and time left on its first item.
+	// A building's placement ID, top-left cell, construction time left (0 once built), production queue and time left on its first item.
+	placeID   int
 	cell      pathfind.Cell
 	buildLeft int
 	queue     []*unitRules
@@ -124,9 +126,35 @@ type crystalNode struct {
 type side struct {
 	crystals int
 	hq       *entity
-	// pads are the top-left cells of the side's build pads, and padUsed whether a barracks stands on each.
-	pads    []pathfind.Cell
-	padUsed []bool
+	// pads are the top-left cells of the side's suggested build pads; world.placement tracks whether each is free.
+	pads []pathfind.Cell
+}
+
+// worldTerrain adapts world's live map and crystal nodes as a placement.LatticeTerrain.
+type worldTerrain struct {
+	w *world
+}
+
+func (t *worldTerrain) Lattice() placement.Lattice { return placement.Square }
+
+func (t *worldTerrain) Contains(c placement.Cell) bool {
+	return c.X >= 0 && c.Y >= 0 && c.X < t.w.cols && c.Y < t.w.rows
+}
+
+func (t *worldTerrain) HasTag(c placement.Cell, tag string) bool {
+	if tag != "ground" {
+		return false
+	}
+	tile, ok := t.w.data.battleMap.tile(c.X, c.Y)
+	if !ok || tile == tileRock {
+		return false
+	}
+	for _, n := range t.w.nodes {
+		if n.left > 0 && n.cell.Col == c.X && n.cell.Row == c.Y {
+			return false
+		}
+	}
+	return true
 }
 
 // world is the skirmish's simulation: the map, both sides, every unit and building, the fog of war and the economy. It steps deterministically on fixed steps and knows nothing of views or input, so tests and the computer player drive it directly.
@@ -137,9 +165,11 @@ type world struct {
 	cols int
 	rows int
 
-	grid  *pathfind.BoolGrid
-	crowd *rts.Crowd
-	fog   *fog.Fog
+	grid        *pathfind.BoolGrid
+	placement   *placement.Grid[int]
+	nextPlaceID int
+	crowd       *rts.Crowd
+	fog         *fog.Fog
 
 	ents   []*entity
 	byID   map[int]*entity
@@ -196,14 +226,10 @@ func newWorld(data *gameData) *world {
 			}
 		}
 	}
-	barracks := w.r.building(barracksName)
+	// loadGameData validated footprints as a square lattice matching worldTerrain.
+	w.placement, _ = placement.NewGrid[int](data.footprints, &worldTerrain{w: w})
 	for t, pad := range [2]byte{player: tilePlayerPad, opponent: tileEnemyPad} {
-		pads := m.find(pad)
-		w.sides[t].pads = pads
-		w.sides[t].padUsed = make([]bool, len(pads))
-		for _, c := range pads {
-			w.block(c, barracks.Size, false)
-		}
+		w.sides[t].pads = m.find(pad)
 	}
 	w.crowd = rts.NewCrowd(w.grid, rts.CrowdOptions{CellSize: w.cell, Gap: 1})
 	hq := w.r.building(hqBuildingName)
@@ -226,24 +252,42 @@ func newWorld(data *gameData) *world {
 	return w
 }
 
-// block marks the size by size cells from top-left cell c walkable or not.
-func (w *world) block(c pathfind.Cell, size int, walkable bool) {
-	for row := c.Row; row < c.Row+size; row++ {
-		for col := c.Col; col < c.Col+size; col++ {
-			w.grid.SetWalkable(col, row, walkable)
-		}
+// allocPlaceID returns a fresh ID for a building or placement ghost in world.placement without perturbing entity IDs.
+func (w *world) allocPlaceID() int {
+	w.nextPlaceID++
+	return w.nextPlaceID
+}
+
+// blockCells marks every cell in cells walkable or not in the pathfinding grid.
+func (w *world) blockCells(cells []placement.Cell, walkable bool) {
+	for _, c := range cells {
+		w.grid.SetWalkable(c.X, c.Y, walkable)
 	}
 }
 
-// addBuilding places a building of type b for t with its top-left cell at c, finished or under construction.
+// addBuilding plans and places a building of type b for t with its top-left cell at c, finished or under construction.
 func (w *world) addBuilding(t team, b *buildingRules, c pathfind.Cell, finished bool) *entity {
+	change, err := w.placement.PlanPlace(w.allocPlaceID(), b.Name, placement.Cell{X: c.Col, Y: c.Row}, 0)
+	if err != nil {
+		panic(err)
+	}
+	return w.addPlacedBuilding(t, b, change, finished)
+}
+
+// addPlacedBuilding applies a validated placement change and adds its building entity to the world.
+func (w *world) addPlacedBuilding(t team, b *buildingRules, change placement.Change[int], finished bool) *entity {
+	change.Apply(w.placement)
+	c := pathfind.Cell{Col: change.After.At.X, Row: change.After.At.Y}
 	w.nextID++
-	e := &entity{id: w.nextID, team: t, building: b, maxHP: b.HP, hp: b.HP, cell: c, node: -1}
+	e := &entity{id: w.nextID, placeID: change.ID, team: t, building: b, maxHP: b.HP, hp: b.HP, cell: c, node: -1}
 	if !finished {
 		e.buildLeft = secondsToSteps(b.BuildSeconds)
 		e.hp = max(1, b.HP/10)
 	}
-	w.block(c, b.Size, false)
+	w.blockCells(w.placement.Cells(change.ID), false)
+	if w.crowd != nil {
+		w.crowd.Rebuild()
+	}
 	center := w.buildingCenter(e)
 	col, row, _ := w.fog.CellAt(center.Point())
 	e.fogID = w.fog.AddSource(fog.Source{Team: fog.Team(t), Col: col, Row: row, Radius: b.Sight})
@@ -575,9 +619,10 @@ func (w *world) threat(t team) *entity {
 	return best
 }
 
-// removeDead takes every entity without health out of the world, freeing a destroyed barracks' pad.
+// removeDead takes every entity without health out of the world, freeing a destroyed building's cells in placement and pathfinding.
 func (w *world) removeDead() {
 	keep := w.ents[:0]
+	rebuild := false
 	for _, e := range w.ents {
 		if e.alive() {
 			keep = append(keep, e)
@@ -591,15 +636,18 @@ func (w *world) removeDead() {
 		if e.unit != nil {
 			w.crowd.Remove(e.body)
 			delete(w.byBody, e.body)
-		} else if e.building.Name == barracksName {
-			s := &w.sides[e.team]
-			if i := slices.Index(s.pads, e.cell); i >= 0 {
-				s.padUsed[i] = false
-			}
+		} else if e.building != nil {
+			cells := w.placement.Cells(e.placeID)
+			_ = w.placement.Remove(e.placeID)
+			w.blockCells(cells, true)
+			rebuild = true
 		}
 	}
 	clear(w.ents[len(keep):])
 	w.ents = keep
+	if rebuild {
+		w.crowd.Rebuild()
+	}
 }
 
 // updateFog moves every unit's vision to where it stands, recomputes what each side sees, and updates each side's memory of the enemy buildings it sees.
@@ -622,11 +670,9 @@ func (w *world) inSight(t team, e *entity) bool {
 	if e.building == nil {
 		return w.fog.VisibleAt(fog.Team(t), w.pos(e).Point())
 	}
-	for row := e.cell.Row; row < e.cell.Row+e.building.Size; row++ {
-		for col := e.cell.Col; col < e.cell.Col+e.building.Size; col++ {
-			if w.fog.Visible(fog.Team(t), col, row) {
-				return true
-			}
+	for _, c := range w.placement.Cells(e.placeID) {
+		if w.fog.Visible(fog.Team(t), c.X, c.Y) {
+			return true
 		}
 	}
 	return false
@@ -670,6 +716,13 @@ func (w *world) reach(e *entity) float32 { return e.unit.Radius + w.cell*0.75 }
 // rectDist returns the distance from p to the nearest point of r, 0 inside it.
 func (w *world) rectDist(p math2d.Vec2, r math2d.Rect) float32 {
 	return p.Dist(r.ClampPoint(p))
+}
+
+func (w *world) cellAt(p math2d.Vec2) placement.Cell {
+	return placement.Cell{
+		X: int(math.Floor(float64(p.X / w.cell))),
+		Y: int(math.Floor(float64(p.Y / w.cell))),
+	}
 }
 
 func (w *world) cellCenter(c pathfind.Cell) math2d.Vec2 {

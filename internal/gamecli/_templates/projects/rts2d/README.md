@@ -5,6 +5,7 @@ A small skirmish built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`githu
 It shows:
 
 - `game/rts`: one `rts.Crowd` moves every unit over the map's grid on shared flow fields, `rts.BoxSelector` and `rts.Selection` turn clicks, drags, taps and the gamepad cursor into selections, `rts.ControlGroups` keeps ten numbered groups, and ordered groups take the formation in `data/formations.yaml`.
+- `game/placement`: headquarters (3×3) and barracks (2×2) footprints live in `data/footprints.yaml`, `placement.Grid` tracks building occupancy and open ground, and `placement.Ghost` previews a 2×2 barracks with per-cell green/red feedback and drag-then-confirm touch controls before spending crystals.
 - `game/fog`: each side sees from its units and buildings; rocks block sight, the opponent is hidden until scouted, and explored ground stays dimmed. An enemy building out of sight shows as it was when last seen.
 - `game/ai`: the opponent scores its choices with a utility reasoner built from `data/opponent.yaml`, and gives its orders through the same functions as the player. It sees through its own fog of war, and knows the map, so it knows where your headquarters stands.
 - `game/input` and `game.yaml`'s input map: keys and gamepad buttons are named actions, so a player or a settings screen can rebind them.
@@ -19,7 +20,7 @@ It shows:
 | Command | Right-click: on an enemy to attack it, on crystals to mine them with workers, on ground to go there, fighting on the way | East at the cursor | Tap ground, crystals or an enemy with units selected |
 | Control groups | Ctrl or Command with a digit binds the selection, Shift with a digit adds to it, a digit recalls it, twice to highlight it | Keyboard only | Keyboard only |
 | Train worker, soldier, ranger | Q, W, E | West, North, right shoulder | Command bar |
-| Build barracks | B | Left shoulder | Command bar |
+| Build barracks | B to open ghost, move cursor, Enter or Space (or click) to place, Escape or right-click to cancel | Left shoulder to open ghost, stick/D-pad to aim, South/East to place, Back to cancel | Tap Barracks, drag the 2×2 ghost by touch, tap Place or Cancel |
 | Select army, workers | A, S | Left trigger, right trigger | Command bar |
 | Clear selection | Escape | Back | Clear button |
 | Pause, play again | P; Enter on the result screen | Start | Pause button |
@@ -59,7 +60,8 @@ go run github.com/nsgo-dev/game/cmd/game project check
 
 - `game.yaml`: the project file, with the window, the 480 by 264 virtual resolution the battlefield is drawn at, the input map and the export presets. `project.go` embeds it as `Project`; `main.go` runs `Root` with its window.
 - `data/rules.yaml`: units, buildings and the economy: health, speed, damage, range, sight, costs, training and build times, starting units, queue and unit limits.
-- `data/map.yaml`: the battlefield as rows of characters (`.` ground, `#` rock, `*` crystals, `A` and `B` the two headquarters, `a` and `b` each side's build pads).
+- `data/map.yaml`: the battlefield as rows of characters (`.` ground, `#` rock, `*` crystals, `A` and `B` the two headquarters, `a` and `b` each side's suggested build pads).
+- `data/footprints.yaml`: the 3×3 headquarters and 2×2 barracks footprints and `ground` terrain rules, in `game/placement`'s format.
 - `data/formations.yaml`: the formation ordered groups take, in `game/rts`'s format.
 - `data/opponent.yaml`: the opponent's actions and the considerations that score them, in `game/ai`'s utility format.
 - `data.go`: reads and checks the data files; each schema has a version, refuses unknown fields and writes back the same bytes it read.

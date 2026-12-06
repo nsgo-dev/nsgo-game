@@ -159,3 +159,7 @@ objects:
 ```
 
 `placement.ParseLayout[ID]` reads it back and `grid.Load(layout)` restores it, checking every object against the footprints, the terrain and the objects before it; it changes nothing when any object is refused, and its error names the object. The format's reference is on [File formats](formats.md#placement-layouts).
+
+## In templates
+
+The [towerdefense2d](template-towerdefense2d.md) template pairs `placement.Grid`, `placement.Ghost` and `tileterrain.Terrain` with a tilemap's buildable flags, and the [rts2d](template-rts2d.md) template uses `placement.Grid` and `placement.Ghost` for 3×3 headquarters and drag-then-confirm touch placement of 2×2 barracks.

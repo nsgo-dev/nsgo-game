@@ -278,24 +278,27 @@ func (g *Game) draw(d *core.Drawing, _ core.Size) {
 	w.Map.Draw(d, nil)
 
 	tile := w.Map.TileWidth
-	cursor := w.cellCenter(g.Cursor)
 	if t, ok := w.TowerAt(g.Cursor); ok {
 		circle(d, t.X, t.Y, float32(t.Stats.Value(statRange)))
 		d.SetFillColor(core.RGBA(0xffffff, 0.08)).Fill()
 		d.SetStrokeColor(core.RGBA(0xffffff, 0.5)).SetLineWidth(1).Stroke()
-	} else if w.Buildable(g.Cursor) && w.Outcome == Playing {
-		def := g.KindDef()
-		reach := float32(0)
-		for _, s := range def.Stats {
-			if s.Name == statRange {
-				reach = float32(s.Base)
+	} else if w.Outcome == Playing && g.Ghost != nil {
+		res := g.Ghost.Check()
+		if res.OK() {
+			def := g.KindDef()
+			reach := float32(0)
+			for _, s := range def.Stats {
+				if s.Name == statRange {
+					reach = float32(s.Base)
+				}
 			}
+			center := w.cellsCenter(res.Cells)
+			circle(d, center.X, center.Y, reach)
+			d.SetFillColor(mustColor(def.Color).Faded(0.12)).Fill()
+			d.SetAlpha(0.5)
+			g.drawTower(d, def, center.X, center.Y, -math.Pi/2, 0)
+			d.SetAlpha(1)
 		}
-		circle(d, cursor.X, cursor.Y, reach)
-		d.SetFillColor(mustColor(def.Color).Faded(0.12)).Fill()
-		d.SetAlpha(0.5)
-		g.drawTower(d, def, cursor.X, cursor.Y, -math.Pi/2, 0)
-		d.SetAlpha(1)
 	}
 
 	for _, t := range w.Towers {
@@ -319,14 +322,22 @@ func (g *Game) draw(d *core.Drawing, _ core.Size) {
 		t.Shots.Draw(d)
 	}
 
-	color := core.RGB(0xffffff)
-	if w.Outcome == Playing && !w.Buildable(g.Cursor) {
-		if _, ok := w.TowerAt(g.Cursor); !ok {
-			color = core.RGB(0xf87171)
+	if t, ok := w.TowerAt(g.Cursor); ok {
+		for _, c := range w.Placement.Cells(t.ID) {
+			x, y := float32(c.X)*tile, float32(c.Y)*w.Map.TileHeight
+			d.SetStrokeColor(core.RGB(0xffffff)).SetLineWidth(2).StrokeRect(x+1, y+1, tile-2, w.Map.TileHeight-2)
+		}
+	} else if g.Ghost != nil {
+		res := g.Ghost.Check()
+		for _, c := range res.Cells {
+			color := core.RGB(0xffffff)
+			if w.Outcome == Playing && res.Blocked(c) {
+				color = core.RGB(0xf87171)
+			}
+			x, y := float32(c.X)*tile, float32(c.Y)*w.Map.TileHeight
+			d.SetStrokeColor(color).SetLineWidth(2).StrokeRect(x+1, y+1, tile-2, w.Map.TileHeight-2)
 		}
 	}
-	x, y := float32(g.Cursor.Col)*tile, float32(g.Cursor.Row)*w.Map.TileHeight
-	d.SetStrokeColor(color).SetLineWidth(2).StrokeRect(x+1, y+1, tile-2, w.Map.TileHeight-2)
 }
 
 // drawTower draws a tower of def at (x, y) with its barrel pointing at aim and a pip for each upgrade.

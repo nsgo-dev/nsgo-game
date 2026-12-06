@@ -4,8 +4,8 @@ A small, complete 2D tower defense game built with [NSGo](https://github.com/nsg
 
 It shows:
 
-- A level, its waves and its enemies in `data/level.yaml`, the towers and their upgrades in `data/towers.yaml`, and the projectiles in `data/projectiles.yaml`, all loaded through `game.yaml`'s autoloads and checked against each other at startup.
-- The road found with `pathfind.AStar` over the map's road tiles, and the map drawn by `tilemap` from tiles painted in code.
+- A level, its waves and its enemies in `data/level.yaml`, the towers and their upgrades in `data/towers.yaml`, the projectiles in `data/projectiles.yaml`, and the tower footprints in `data/footprints.yaml`, all loaded through `game.yaml`'s autoloads and checked against each other at startup.
+- The road found with `pathfind.AStar` over the map's road tiles, the map drawn by `tilemap` from tiles painted in code, and tower occupancy and buildability checked through `placement.Grid`, `placement.Ghost` and `placement/tileterrain`.
 - Tower and enemy stats on `stats.Sheet`s: upgrades are permanent stat effects, and a frost tower's slow is a timed modifier on the enemy's speed.
 - Towers firing `bullets` patterns that lead their target, with splash damage and slows read from the tower's stats.
 - A fixed-step `game.Loop`, a `screen.Viewport` that fits the map to any window, and a native HUD of NSGo text and buttons.
@@ -60,7 +60,8 @@ The bindings are the `input` section of `game.yaml`: add a key or a button to an
 - `data/level.yaml`: the level: tile size, starting money and lives, the map, the enemy kinds and the waves.
 - `data/towers.yaml`: the tower kinds: cost, color, stats, upgrades and the pattern each fires, and the share of the cost selling returns.
 - `data/projectiles.yaml`: the projectiles, a `bullets` pattern file.
-- `data.go`: the level and tower formats, their validation, and `LoadData`, which reads the three files through `game.yaml`.
+- `data/footprints.yaml`: the tower footprints and buildable terrain rules, in `game/placement`'s format.
+- `data.go`: the level and tower formats, their validation, and `LoadData`, which reads the four files through `game.yaml`.
 - `world.go`: the simulation: the road, spawning, walking, targeting, firing, hits, money, lives and the outcome, on fixed steps with no clock or randomness.
 - `game.go`: the controller: the loop, input actions, the cursor, and the HUD's state.
 - `view.go`: the NSGo views (status bar, battlefield canvas, toolbar, end banner) and the drawing of the battlefield.

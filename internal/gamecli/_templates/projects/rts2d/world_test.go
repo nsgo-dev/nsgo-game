@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/fog"
+	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/rts"
 )
 
@@ -248,6 +249,7 @@ func TestCombatRemovesTheDeadEverywhere(t *testing.T) {
 	w.removeDead()
 	victim := unitsOf(w, opponent, "worker")[0]
 	victim.hp = 1
+	victim.order = orderIdle
 	soldier := unitsOf(w, player, "soldier")[0]
 	w.command(player, []rts.UnitID{soldier.body}, w.pos(victim))
 	if soldier.order != orderAttackMove {
@@ -418,5 +420,50 @@ func TestADeadEntityDoesNotAct(t *testing.T) {
 	w.step(step)
 	if got := len(unitsOf(w, player, soldierName)); got != before {
 		t.Fatalf("a barracks destroyed this step still trained: %d soldiers, want %d", got, before)
+	}
+}
+
+func TestPlacementBuildsBarracksOnOpenGroundAndFreesCellsOnDestruction(t *testing.T) {
+	w := newTestWorld(t)
+	w.sides[player].crystals = 1000
+
+	// Overlaps rock at (16, 17).
+	if w.buildBarracksAt(player, placement.Cell{X: 15, Y: 16}) {
+		t.Fatal("built a 2x2 barracks overlapping rock")
+	}
+	// Overlaps the player's headquarters at (2..4, 18..20).
+	hq := w.sides[player].hq
+	if w.buildBarracksAt(player, placement.Cell{X: hq.cell.Col, Y: hq.cell.Row}) {
+		t.Fatal("built a barracks on top of the headquarters")
+	}
+	// Open 2x2 ground off any build pad.
+	spot := placement.Cell{X: 11, Y: 13}
+	if !w.buildBarracksAt(player, spot) {
+		t.Fatalf("could not build a 2x2 barracks on open ground %v", spot)
+	}
+	if w.buildBarracksAt(player, placement.Cell{X: spot.X + 1, Y: spot.Y}) {
+		t.Fatal("built a second barracks overlapping the first")
+	}
+	for dy := range 2 {
+		for dx := range 2 {
+			if w.grid.Walkable(spot.X+dx, spot.Y+dy) {
+				t.Fatalf("cell (%d,%d) stayed walkable under a barracks", spot.X+dx, spot.Y+dy)
+			}
+		}
+	}
+
+	// Destroying the barracks frees its 2x2 cells in placement and pathfinding.
+	b := w.buildings(player, w.r.building(barracksName))[0]
+	b.hp = 0
+	w.removeDead()
+	for dy := range 2 {
+		for dx := range 2 {
+			if !w.grid.Walkable(spot.X+dx, spot.Y+dy) {
+				t.Fatalf("cell (%d,%d) stayed blocked after destroying its barracks", spot.X+dx, spot.Y+dy)
+			}
+		}
+	}
+	if !w.buildBarracksAt(player, spot) {
+		t.Fatal("could not rebuild a barracks after the old one was destroyed")
 	}
 }

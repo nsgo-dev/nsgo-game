@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/game/pkg/placement"
 )
 
 // maxGameSteps bounds a played game: ten minutes of steps, well past the level's length.
@@ -96,6 +97,45 @@ func TestBuildUpgradeAndSell(t *testing.T) {
 	}
 	if w.Money != before+value || value != int(float64(tower.Spent)*w.Data.Towers.Refund) || !w.Buildable(cell) {
 		t.Fatalf("after selling: money %d (+%d), buildable %v", w.Money, value, w.Buildable(cell))
+	}
+}
+
+func TestPlacementSupportsMultiCellTowerFootprints(t *testing.T) {
+	d := MustLoadData()
+	d.Footprints.Footprints = append(d.Footprints.Footprints, placement.Footprint{
+		Name:     "keep",
+		Mask:     []string{"xx", "xx"},
+		Requires: []string{"buildable"},
+	})
+	w := NewWorld(d, makeAtlas(d))
+	w.Money = 1000
+	keep := w.Data.Towers.Towers[0]
+	keep.Footprint = "keep"
+
+	// (3, 0) covers grass on (3,0), (4,0), and road on (3,1), (4,1): refused.
+	if res := w.CanBuild(&keep, pathfind.Cell{Col: 3, Row: 0}); res.OK() || !res.Blocked(placement.Cell{X: 3, Y: 1}) || res.Blocked(placement.Cell{X: 3, Y: 0}) {
+		t.Fatalf("2x2 tower half on road: ok=%v problems=%v", res.OK(), res.Problems)
+	}
+	// (5, 4) covers 2x2 grass (5..6, 4..5).
+	tower, err := w.Build(&keep, pathfind.Cell{Col: 5, Row: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []pathfind.Cell{{Col: 5, Row: 4}, {Col: 6, Row: 4}, {Col: 5, Row: 5}, {Col: 6, Row: 5}} {
+		if got, ok := w.TowerAt(c); !ok || got != tower {
+			t.Fatalf("TowerAt(%v) = (%v, %v), want the 2x2 tower", c, got, ok)
+		}
+		if w.Buildable(c) {
+			t.Fatalf("cell %v is still buildable under the 2x2 tower", c)
+		}
+	}
+	if err := w.Sell(tower); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []pathfind.Cell{{Col: 5, Row: 4}, {Col: 6, Row: 4}, {Col: 5, Row: 5}, {Col: 6, Row: 5}} {
+		if !w.Buildable(c) {
+			t.Fatalf("cell %v stayed blocked after selling the 2x2 tower", c)
+		}
 	}
 }
 

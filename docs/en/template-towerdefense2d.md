@@ -12,8 +12,8 @@ go tool nsgo dev
 
 ## What it shows
 
-- The level, its waves and enemies, the towers with their upgrades, and the projectiles are three YAML files that `game.yaml` [autoloads](project.md), checked against each other when the game starts.
-- The road is the shortest path over the map's road tiles, found with `pathfind.AStar` ([pathfind](pathfind.md)); the map is a [tilemap](tilemap.md) whose cells are flagged road, buildable or solid.
+- The level, its waves and enemies, the towers with their upgrades, the projectiles and the tower footprints are four YAML files that `game.yaml` [autoloads](project.md), checked against each other when the game starts.
+- The road is the shortest path over the map's road tiles, found with `pathfind.AStar` ([pathfind](pathfind.md)); the map is a [tilemap](tilemap.md) whose cells are flagged road, buildable or solid, wrapped in `placement/tileterrain` for [placement](placement.md) footprint checks, occupancy and ghost previews.
 - Towers and enemies keep their numbers on [stats](stats.md) sheets: an upgrade is a permanent stat effect, and a frost tower's slow is a timed modifier on the enemy's speed.
 - Towers fire [bullets](bullets.md) patterns at the enemy furthest along the road, leading it by the projectile's flight time; a mortar's hit splashes, a frost bolt slows.
 - A fixed-step [loop](loop.md) runs the world at 60 steps a second, up to three steps an update at the fastest speed, and a [screen](screen.md) viewport fits the 480 by 320 map to any window under a native HUD, requesting landscape orientation on phones (`cx.RequestOrientation(core.OrientationLandscape)`).
@@ -28,6 +28,7 @@ go tool nsgo dev
 | `data/level.yaml` | The level: tile size, starting money and lives, the map, enemy kinds and waves. |
 | `data/towers.yaml` | The tower kinds: cost, color, stats, upgrades, the pattern each fires, and the share selling refunds. |
 | `data/projectiles.yaml` | The projectiles, a [bullets](bullets.md) pattern file. |
+| `data/footprints.yaml` | The tower footprints and buildable terrain rules, a [placement](placement.md) document. |
 | `data.go` | The level and tower formats, their validation, and `LoadData`. |
 | `world.go` | The simulation: the road, spawning, walking, targeting, hits, money, lives and the outcome. |
 | `game.go` | The controller: the loop, the input actions, the cursor and the HUD's state. |

@@ -13,12 +13,13 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/bullets"
 	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/stats"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
-// dataFS holds the game's data files, which game.yaml's autoload resources name: the level, the towers and the projectiles they fire.
+// dataFS holds the game's data files, which game.yaml's autoload resources name: the level, the towers, the projectiles they fire and the tower footprints.
 //
 //go:embed data
 var dataFS embed.FS
@@ -28,7 +29,11 @@ const (
 	resourceLevel       = "level"
 	resourceTowers      = "towers"
 	resourceProjectiles = "projectiles"
+	resourceFootprints  = "footprints"
 )
+
+// defaultTowerFootprint is the footprint in data/footprints.yaml a tower uses when data/towers.yaml leaves its footprint empty.
+const defaultTowerFootprint = "tower"
 
 // LevelVersion is the version of the level file schema (data/level.yaml) this game reads and writes.
 const LevelVersion = 1
@@ -141,10 +146,20 @@ type TowerDef struct {
 	Cost int `yaml:"cost"`
 	// Pattern names the bullets pattern in data/projectiles.yaml the tower fires at its target; an aimed pattern aims at it.
 	Pattern string `yaml:"pattern"`
+	// Footprint names the footprint in data/footprints.yaml the tower covers on the map; empty uses defaultTowerFootprint ("tower").
+	Footprint string `yaml:"footprint,omitempty"`
 	// Stats are the tower's stats: damage, range (game points) and cooldown (seconds between shots) are required; splash (radius of area damage), slow (the share of speed a hit takes away) and chill (seconds the slow lasts) are optional.
 	Stats []stats.Def `yaml:"stats"`
 	// Upgrades are bought one after another, each changing the tower's stats for good.
 	Upgrades []Upgrade `yaml:"upgrades,omitempty"`
+}
+
+// footprintName returns the footprint in data/footprints.yaml that d uses.
+func (d *TowerDef) footprintName() string {
+	if d.Footprint != "" {
+		return d.Footprint
+	}
+	return defaultTowerFootprint
 }
 
 // Upgrade is one level of a tower's upgrades.
@@ -493,15 +508,17 @@ type Data struct {
 	Towers *Towers
 	// Projectiles is data/projectiles.yaml, a bullets pattern file.
 	Projectiles *bullets.File
+	// Footprints is data/footprints.yaml, a placement footprint document.
+	Footprints *placement.Document
 }
 
-// LoadData reads the level, towers and projectiles that game.yaml autoloads from fsys, the project root, and checks that every tower's pattern is in the projectile file and draws a frame.
+// LoadData reads the level, towers, projectiles and footprints that game.yaml autoloads from fsys, the project root, and checks that every tower's pattern is in the projectile file and draws a frame and that its footprint is in the footprint file.
 func LoadData(fsys fs.FS) (*Data, error) {
 	loaded, err := Project.LoadAutoloads(fsys)
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{resourceLevel, resourceTowers, resourceProjectiles} {
+	for _, name := range []string{resourceLevel, resourceTowers, resourceProjectiles, resourceFootprints} {
 		if _, ok := loaded.Resources[name]; !ok {
 			return nil, fmt.Errorf("game.yaml autoloads no resource %q", name)
 		}
@@ -523,6 +540,15 @@ func LoadData(fsys fs.FS) (*Data, error) {
 	if d.Projectiles, err = bullets.Parse(loaded.Resources[resourceProjectiles]); err != nil {
 		return nil, err
 	}
+	if d.Footprints, err = placement.Parse(loaded.Resources[resourceFootprints]); err != nil {
+		return nil, err
+	}
+	if d.Footprints.Lattice != placement.Square {
+		return nil, fmt.Errorf("footprints: lattice %s, want square", d.Footprints.Lattice)
+	}
+	if !hasFootprint(d.Footprints, defaultTowerFootprint) {
+		return nil, fmt.Errorf("footprints: data/footprints.yaml has no default footprint %q", defaultTowerFootprint)
+	}
 	for _, t := range d.Towers.Towers {
 		p, ok := d.Projectiles.Pattern(t.Pattern)
 		if !ok {
@@ -535,8 +561,15 @@ func LoadData(fsys fs.FS) (*Data, error) {
 		if p.Shots != 1 || p.Delay != 0 || !(p.Speed > 0) {
 			return nil, fmt.Errorf("projectiles: pattern %q fires from a tower, so it needs shots: 1, no delay and a positive speed", p.Name)
 		}
+		if name := t.footprintName(); !hasFootprint(d.Footprints, name) {
+			return nil, fmt.Errorf("towers: tower %q uses footprint %q, which data/footprints.yaml does not have", t.Name, name)
+		}
 	}
 	return d, nil
+}
+
+func hasFootprint(doc *placement.Document, name string) bool {
+	return slices.ContainsFunc(doc.Footprints, func(f placement.Footprint) bool { return f.Name == name })
 }
 
 // MustLoadData is LoadData from the data files built into the game, which the tests check load.

@@ -8,9 +8,12 @@ import (
 	"github.com/nsgo-dev/game/pkg/bullets"
 	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/game/pkg/placement"
+	"github.com/nsgo-dev/game/pkg/placement/tileterrain"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/game/pkg/stats"
 	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // StepRate is how many fixed steps the world runs a second.
@@ -57,6 +60,10 @@ type World struct {
 	Data *Data
 	// Map is the level's tilemap, its cells flagged road or buildable.
 	Map *tilemap.Tilemap
+	// Terrain adapts Map's cells and flags for Placement.
+	Terrain *tileterrain.Terrain
+	// Placement tracks tower footprints, buildable terrain tags and cell occupancy.
+	Placement *placement.Grid[int]
 
 	// Money is the player's money.
 	Money int
@@ -71,17 +78,21 @@ type World struct {
 	// Enemies are the enemies on the road, in the order they spawned.
 	Enemies []*Enemy
 
-	route    []math2d.Vec2
-	routeLen []float32
-	spawners []*spawner
-	paid     []bool
-	atlas    *sprite.Atlas
-	steps    uint64
-	nextID   int
+	route       []math2d.Vec2
+	routeLen    []float32
+	spawners    []*spawner
+	paid        []bool
+	atlas       *sprite.Atlas
+	steps       uint64
+	nextID      int
+	nextTowerID int
+	towerByID   map[int]*Tower
 }
 
 // Tower is one built tower.
 type Tower struct {
+	// ID identifies the tower in World.Placement, counting from 1 in build order.
+	ID int
 	// Def is the tower's kind.
 	Def *TowerDef
 	// Cell is where it stands.
@@ -157,7 +168,12 @@ func NewWorld(d *Data, atlas *sprite.Atlas) *World {
 
 	// Validate found this route, so the level always has one.
 	cells, _ := l.route()
-	w := &World{Data: d, Map: m, atlas: atlas}
+	terrain := &tileterrain.Terrain{
+		Map:    m,
+		Layers: []int{0},
+		Flags:  map[string]tilemap.TileFlags{"buildable": flagBuildable, "road": flagRoad},
+	}
+	w := &World{Data: d, Map: m, Terrain: terrain, atlas: atlas}
 	w.route = make([]math2d.Vec2, len(cells))
 	w.routeLen = make([]float32, len(cells))
 	for i, c := range cells {
@@ -172,16 +188,21 @@ func NewWorld(d *Data, atlas *sprite.Atlas) *World {
 
 // Reset starts the game over: the starting money and lives, no towers, no enemies and no waves called.
 func (w *World) Reset() {
+	// LoadData validated Footprints as a square lattice matching Terrain.
+	grid, _ := placement.NewGrid[int](w.Data.Footprints, w.Terrain)
+	w.Placement = grid
 	w.Money = w.Data.Level.Money
 	w.Lives = w.Data.Level.Lives
 	w.Wave = 0
 	w.Outcome = Playing
 	w.Towers = nil
+	w.towerByID = map[int]*Tower{}
 	w.Enemies = nil
 	w.spawners = nil
 	w.paid = make([]bool, len(w.Data.Level.Waves))
 	w.steps = 0
 	w.nextID = 0
+	w.nextTowerID = 0
 }
 
 // Waves returns how many waves the level has.
@@ -233,43 +254,57 @@ func (w *World) InMap(c pathfind.Cell) bool {
 
 // CellAt returns the cell under the game point (x, y), and false outside the map.
 func (w *World) CellAt(x, y float32) (pathfind.Cell, bool) {
-	if x < 0 || y < 0 {
+	c := w.Terrain.CellAt(core.Point{X: core.Points(x), Y: core.Points(y)})
+	if !w.Terrain.Contains(c) {
 		return pathfind.Cell{}, false
 	}
-	c := pathfind.Cell{Col: int(x / w.Map.TileWidth), Row: int(y / w.Map.TileHeight)}
-	return c, w.InMap(c)
+	return pathfind.Cell{Col: c.X, Row: c.Y}, true
 }
 
 // cellCenter returns the center of c in game points.
 func (w *World) cellCenter(c pathfind.Cell) math2d.Vec2 {
-	return math2d.Vec2{X: (float32(c.Col) + 0.5) * w.Map.TileWidth, Y: (float32(c.Row) + 0.5) * w.Map.TileHeight}
+	p := w.Terrain.Center(placement.Cell{X: c.Col, Y: c.Row})
+	return math2d.V2(float32(p.X), float32(p.Y))
 }
 
-// TowerAt returns the tower standing on c.
+// cellsCenter returns the average world center of cells in game points.
+func (w *World) cellsCenter(cells []placement.Cell) math2d.Vec2 {
+	var sum math2d.Vec2
+	for _, c := range cells {
+		p := w.Terrain.Center(c)
+		sum.X += float32(p.X)
+		sum.Y += float32(p.Y)
+	}
+	return sum.Scale(1 / float32(len(cells)))
+}
+
+// TowerAt returns the tower covering c.
 func (w *World) TowerAt(c pathfind.Cell) (*Tower, bool) {
-	for _, t := range w.Towers {
-		if t.Cell == c {
-			return t, true
-		}
+	id, ok := w.Placement.At(placement.Cell{X: c.Col, Y: c.Row})
+	if !ok {
+		return nil, false
 	}
-	return nil, false
+	t := w.towerByID[id]
+	return t, t != nil
 }
 
-// Buildable reports whether a tower may stand on c: open ground with no tower on it.
+// CanBuild checks placing def's footprint at c against the tilemap's buildable terrain and placed towers.
+func (w *World) CanBuild(def *TowerDef, c pathfind.Cell) placement.Result {
+	return w.Placement.CanPlace(def.footprintName(), placement.Cell{X: c.Col, Y: c.Row}, 0)
+}
+
+// Buildable reports whether the default tower footprint may stand on c: open ground with no tower on it.
 func (w *World) Buildable(c pathfind.Cell) bool {
-	if !w.InMap(c) || w.Map.FlagsAt(c.Col, c.Row)&flagBuildable == 0 {
-		return false
-	}
-	_, taken := w.TowerAt(c)
-	return !taken
+	return w.Placement.CanPlace(defaultTowerFootprint, placement.Cell{X: c.Col, Y: c.Row}, 0).OK()
 }
 
-// Build builds a tower of def on c, paying its cost. It fails, changing nothing, once the game is over, where Buildable refuses c, and when the money is short.
+// Build builds a tower of def on c, paying its cost. It fails, changing nothing, once the game is over, where CanBuild refuses c, and when the money is short.
 func (w *World) Build(def *TowerDef, c pathfind.Cell) (*Tower, error) {
+	res := w.CanBuild(def, c)
 	switch {
 	case w.Outcome != Playing:
 		return nil, fmt.Errorf("the game is over")
-	case !w.Buildable(c):
+	case !res.OK():
 		return nil, fmt.Errorf("cannot build there")
 	case w.Money < def.Cost:
 		return nil, fmt.Errorf("%s needs %d", def.Label, def.Cost)
@@ -284,9 +319,15 @@ func (w *World) Build(def *TowerDef, c pathfind.Cell) (*Tower, error) {
 	if err != nil {
 		return nil, err
 	}
-	center := w.cellCenter(c)
-	t := &Tower{Def: def, Cell: c, X: center.X, Y: center.Y, Stats: sheet, Spent: def.Cost, Aim: -math.Pi / 2, Shots: field, emitter: emitter}
+	w.nextTowerID++
+	id := w.nextTowerID
+	if err := w.Placement.Place(id, def.footprintName(), placement.Cell{X: c.Col, Y: c.Row}, 0); err != nil {
+		return nil, err
+	}
+	center := w.cellsCenter(res.Cells)
+	t := &Tower{ID: id, Def: def, Cell: c, X: center.X, Y: center.Y, Stats: sheet, Spent: def.Cost, Aim: -math.Pi / 2, Shots: field, emitter: emitter}
 	w.Money -= def.Cost
+	w.towerByID[id] = t
 	w.Towers = append(w.Towers, t)
 	return t, nil
 }
@@ -331,6 +372,8 @@ func (w *World) Sell(t *Tower) error {
 	}
 	for i, o := range w.Towers {
 		if o == t {
+			_ = w.Placement.Remove(t.ID)
+			delete(w.towerByID, t.ID)
 			w.Money += w.SellValue(t)
 			w.Towers = append(w.Towers[:i], w.Towers[i+1:]...)
 			return nil

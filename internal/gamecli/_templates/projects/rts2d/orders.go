@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/rts"
 )
 
@@ -31,31 +32,74 @@ func (w *world) train(t team, u *unitRules) bool {
 
 // buildBarracks starts a barracks on t's first free build pad and reports whether it could: t needs the crystals and a free pad.
 func (w *world) buildBarracks(t team) bool {
-	b := w.r.building(barracksName)
-	s := &w.sides[t]
-	if w.over || s.crystals < b.Cost {
-		return false
-	}
-	for i, used := range s.padUsed {
-		if used {
-			continue
+	for _, c := range w.sides[t].pads {
+		at := placement.Cell{X: c.Col, Y: c.Row}
+		if w.placement.CanPlace(barracksName, at, 0).OK() {
+			return w.buildBarracksAt(t, at)
 		}
-		s.crystals -= b.Cost
-		s.padUsed[i] = true
-		w.addBuilding(t, b, s.pads[i], false)
-		return true
 	}
 	return false
 }
 
-// freePad reports whether t has a build pad without a barracks.
+// buildBarracksAt starts a 2x2 barracks for t at at and reports whether it could: t needs the crystals and the 2x2 footprint must fit on open ground in world.placement.
+func (w *world) buildBarracksAt(t team, at placement.Cell) bool {
+	b := w.r.building(barracksName)
+	if w.over || w.sides[t].crystals < b.Cost {
+		return false
+	}
+	change, err := w.placement.PlanPlace(w.allocPlaceID(), barracksName, at, 0)
+	if err != nil {
+		return false
+	}
+	return w.buildBarracksChange(t, change)
+}
+
+// buildBarracksChange applies a validated placement change (from PlanPlace or Ghost.Confirm), spends the crystals and starts building the barracks.
+func (w *world) buildBarracksChange(t team, change placement.Change[int]) bool {
+	b := w.r.building(barracksName)
+	s := &w.sides[t]
+	if w.over || s.crystals < b.Cost || change.After == nil || change.After.Footprint != barracksName {
+		return false
+	}
+	s.crystals -= b.Cost
+	w.addPlacedBuilding(t, b, change, false)
+	return true
+}
+
+// freePad reports whether t has a build pad where a barracks can be placed.
 func (w *world) freePad(t team) bool {
-	for _, used := range w.sides[t].padUsed {
-		if !used {
+	for _, c := range w.sides[t].pads {
+		if w.placement.CanPlace(barracksName, placement.Cell{X: c.Col, Y: c.Row}, 0).OK() {
 			return true
 		}
 	}
 	return false
+}
+
+// defaultBarracksCell returns the initial cell for t's barracks ghost: the first free build pad, or the closest open 2x2 ground to t's headquarters.
+func (w *world) defaultBarracksCell(t team) placement.Cell {
+	for _, c := range w.sides[t].pads {
+		at := placement.Cell{X: c.Col, Y: c.Row}
+		if w.placement.CanPlace(barracksName, at, 0).OK() {
+			return at
+		}
+	}
+	hq := w.sides[t].hq
+	origin := placement.Cell{X: hq.cell.Col, Y: hq.cell.Row}
+	for r := 1; r < max(w.cols, w.rows); r++ {
+		for y := origin.Y - r; y <= origin.Y+r; y++ {
+			for x := origin.X - r; x <= origin.X+r; x++ {
+				if max(abs(x-origin.X), abs(y-origin.Y)) != r {
+					continue
+				}
+				at := placement.Cell{X: x, Y: y}
+				if w.placement.CanPlace(barracksName, at, 0).OK() {
+					return at
+				}
+			}
+		}
+	}
+	return origin
 }
 
 // command gives the units of ids that t owns the order a right click, a tap or the gamepad's command button gives at world point p: attack the enemy there; otherwise combat units attack-move there, fighting every enemy they see on the way, and workers mine the crystal cell there or walk there.

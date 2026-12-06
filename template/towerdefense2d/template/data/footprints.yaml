@@ -1,0 +1,7 @@
+version: 1
+lattice: square
+footprints:
+  - name: tower
+    mask:
+      - x
+    requires: [buildable]

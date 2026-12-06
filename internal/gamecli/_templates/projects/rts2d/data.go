@@ -11,11 +11,12 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/ai"
 	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/rts"
 	"go.yaml.in/yaml/v3"
 )
 
-// dataFS holds the game's design data, every file of it YAML a designer edits and reviews as text: rules.yaml (units, buildings and the economy), map.yaml (the battlefield), formations.yaml (how ordered groups line up, in rts's format) and opponent.yaml (the computer player's choices, in ai's utility format).
+// dataFS holds the game's design data, every file of it YAML a designer edits and reviews as text: rules.yaml (units, buildings and the economy), map.yaml (the battlefield), footprints.yaml (building footprints and terrain rules, in placement's format), formations.yaml (how ordered groups line up, in rts's format) and opponent.yaml (the computer player's choices, in ai's utility format).
 //
 //go:embed data/*.yaml
 var dataFS embed.FS
@@ -147,6 +148,7 @@ type battleMap struct {
 type gameData struct {
 	rules      *rules
 	battleMap  *battleMap
+	footprints *placement.Document
 	formations *rts.Formations
 	opponent   *ai.UtilityConfig
 }
@@ -169,6 +171,16 @@ func loadGameData() (*gameData, error) {
 	if err != nil {
 		return nil, fmt.Errorf("data/map.yaml: %w", err)
 	}
+	if src, err = read("footprints.yaml"); err != nil {
+		return nil, err
+	}
+	fp, err := placement.Parse(src)
+	if err != nil {
+		return nil, fmt.Errorf("data/footprints.yaml: %w", err)
+	}
+	if err := checkFootprints(r, fp); err != nil {
+		return nil, fmt.Errorf("data/footprints.yaml: %w", err)
+	}
 	if src, err = read("formations.yaml"); err != nil {
 		return nil, err
 	}
@@ -186,10 +198,31 @@ func loadGameData() (*gameData, error) {
 	if err != nil {
 		return nil, fmt.Errorf("data/opponent.yaml: %w", err)
 	}
-	if err := m.fits(r); err != nil {
+	if err := m.fits(r, fp); err != nil {
 		return nil, fmt.Errorf("data/map.yaml: %w", err)
 	}
-	return &gameData{rules: r, battleMap: m, formations: f, opponent: o}, nil
+	return &gameData{rules: r, battleMap: m, footprints: fp, formations: f, opponent: o}, nil
+}
+
+// checkFootprints checks that fp uses the square lattice and defines a size-by-size footprint for every building in r.
+func checkFootprints(r *rules, fp *placement.Document) error {
+	if fp.Lattice != placement.Square {
+		return fmt.Errorf("lattice %s, want square", fp.Lattice)
+	}
+	byName := map[string]placement.Footprint{}
+	for _, f := range fp.Footprints {
+		byName[f.Name] = f
+	}
+	for _, b := range r.Buildings {
+		f, ok := byName[b.Name]
+		if !ok {
+			return fmt.Errorf("no footprint named %q", b.Name)
+		}
+		if len(f.Mask) != b.Size || len(f.Mask[0]) != b.Size {
+			return fmt.Errorf("footprint %q is %dx%d, want %dx%d to match rules.yaml", b.Name, len(f.Mask[0]), len(f.Mask), b.Size, b.Size)
+		}
+	}
+	return nil
 }
 
 // mustLoadGameData returns the embedded data files, which the tests check, so a problem is a programming error.
@@ -426,30 +459,61 @@ func (m *battleMap) validate() error {
 	return nil
 }
 
-// fits checks that every headquarters and pad of m has room for its building under r, and that no two footprints share a cell.
-func (m *battleMap) fits(r *rules) error {
-	claimed := map[pathfind.Cell]bool{}
+// mapFitTerrain adapts battleMap for placement.Grid while loadGameData checks that every headquarters and build pad fits on ground without overlapping.
+type mapFitTerrain struct {
+	m      *battleMap
+	origin placement.Cell
+}
+
+func (t *mapFitTerrain) Lattice() placement.Lattice { return placement.Square }
+
+func (t *mapFitTerrain) Contains(c placement.Cell) bool {
+	_, ok := t.m.tile(c.X, c.Y)
+	return ok
+}
+
+func (t *mapFitTerrain) HasTag(c placement.Cell, tag string) bool {
+	if tag != "ground" {
+		return false
+	}
+	if c == t.origin {
+		return true
+	}
+	tile, ok := t.m.tile(c.X, c.Y)
+	return ok && tile == tileGround
+}
+
+// fits checks that every headquarters and pad of m has room for its building under r and fp, and that no two footprints share a cell.
+func (m *battleMap) fits(r *rules, fp *placement.Document) error {
+	terrain := &mapFitTerrain{m: m}
+	grid, err := placement.NewGrid[int](fp, terrain)
+	if err != nil {
+		return err
+	}
+	id := 0
 	for _, site := range []struct {
 		marker byte
 		name   string
 	}{{tilePlayerHQ, hqBuildingName}, {tileEnemyHQ, hqBuildingName}, {tilePlayerPad, barracksName}, {tileEnemyPad, barracksName}} {
-		name := site.name
-		size := r.building(name).Size
 		for _, c := range m.find(site.marker) {
-			for row := c.Row; row < c.Row+size; row++ {
-				for col := c.Col; col < c.Col+size; col++ {
-					cell := pathfind.Cell{Col: col, Row: row}
-					if claimed[cell] {
-						return fmt.Errorf("tiles: the %s at column %d row %d overlaps another headquarters or pad at column %d row %d", name, c.Col, c.Row, col, row)
+			id++
+			at := placement.Cell{X: c.Col, Y: c.Row}
+			terrain.origin = at
+			if err := grid.Place(id, site.name, at, 0); err != nil {
+				var refused *placement.RefusedError
+				if errors.As(err, &refused) {
+					for _, p := range refused.Result.Problems {
+						if p.Reason == placement.Occupied {
+							return fmt.Errorf("tiles: the %s at column %d row %d overlaps another headquarters or pad at column %d row %d", site.name, c.Col, c.Row, p.Cell.X, p.Cell.Y)
+						}
 					}
-					claimed[cell] = true
-					if col == c.Col && row == c.Row {
-						continue
-					}
-					if t, ok := m.tile(col, row); !ok || t != tileGround {
-						return fmt.Errorf("tiles: the %s at column %d row %d needs ground at column %d row %d", name, c.Col, c.Row, col, row)
+					for _, p := range refused.Result.Problems {
+						if p.Reason == placement.Outside || p.Reason == placement.MissingTag {
+							return fmt.Errorf("tiles: the %s at column %d row %d needs ground at column %d row %d", site.name, c.Col, c.Row, p.Cell.X, p.Cell.Y)
+						}
 					}
 				}
+				return err
 			}
 		}
 	}

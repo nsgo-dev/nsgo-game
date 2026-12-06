@@ -1,0 +1,14 @@
+version: 1
+lattice: square
+footprints:
+  - name: hq
+    mask:
+      - xxx
+      - xxx
+      - xxx
+    requires: [ground]
+  - name: barracks
+    mask:
+      - xx
+      - xx
+    requires: [ground]

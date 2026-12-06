@@ -13,6 +13,7 @@ Or, with NSGo's own command, `nsgo init -template github.com/nsgo-dev/game/templ
 ## What it shows
 
 - [rts](rts.md): one `rts.Crowd` moves every unit of both sides over the map's grid on shared flow fields; `rts.BoxSelector` and `rts.Selection` turn clicks, drags, taps and the gamepad cursor into selections; `rts.ControlGroups` keeps the ten numbered groups; and ordered groups take the formation `data/formations.yaml` defines.
+- [placement](placement.md): `data/footprints.yaml` defines the 3×3 headquarters and 2×2 barracks footprints and `ground` terrain rules; `placement.Grid` tracks building occupancy and open ground, and `placement.Ghost` previews a 2×2 barracks with per-cell green/red feedback and drag-then-confirm touch placement before spending crystals.
 - [fog](fog.md): each side sees from its units and buildings, rocks block sight, the opponent's base is hidden until scouted, and explored ground stays dimmed. An enemy building out of sight shows as it was when last seen, and one put up since stays hidden until it is seen.
 - [ai](ai.md): the opponent scores its actions (train a worker, build a barracks, train a soldier or a ranger, attack, defend) with a utility reasoner built from `data/opponent.yaml` once a second, and carries out the best one. It sees through its own side's fog of war, as the player does, and knows the map, so it knows where the player's headquarters stands.
 - [input](input.md) and the [project file](project.md)'s input map: keys and gamepad buttons are named actions in `game.yaml`, the gamepad's stick and the arrow keys drive one cursor, and the mouse and fingers act on the battlefield view directly.
@@ -27,12 +28,12 @@ Or, with NSGo's own command, `nsgo init -template github.com/nsgo-dev/game/templ
 | Command | Right-click an enemy to attack it, crystals to mine them, or ground to go there, fighting on the way | East at the cursor | Tap with units selected |
 | Control groups | Ctrl or Command with a digit binds, Shift with a digit adds, a digit recalls, twice highlights | Keyboard only | Keyboard only |
 | Train worker, soldier, ranger | Q, W, E | West, North, right shoulder | Command bar |
-| Build barracks | B | Left shoulder | Command bar |
+| Build barracks | B to open ghost, move cursor, Enter or Space (or click) to place, Escape or right-click to cancel | Left shoulder to open ghost, stick/D-pad to aim, South/East to place, Back to cancel | Tap Barracks, drag the 2×2 ghost by touch, tap Place or Cancel |
 | Select army, workers | A, S | Left trigger, right trigger | Command bar |
 | Clear selection | Escape | Back | Clear button |
 | Pause, play again | P; Enter on the result screen | Start | Pause button |
 
-The arrow keys, Space and Enter drive the gamepad's cursor too, so the keyboard alone plays. A barracks goes on a free build pad of the player's base, and workers mine on their own once trained. Combat units left idle attack the enemies they see, so units at home defend it.
+The arrow keys, Space and Enter drive the gamepad's cursor too, so the keyboard alone plays. A barracks can be placed on any open 2×2 ground (starting on a free suggested build pad), and workers mine on their own once trained. Combat units left idle attack the enemies they see, so units at home defend it.
 
 ## How it is organised
 
@@ -40,7 +41,8 @@ The arrow keys, Space and Enter drive the gamepad's cursor too, so the keyboard 
 | --- | --- |
 | `game.yaml` | The project file: the window, the 480 by 264 virtual resolution, the input map and the export presets. |
 | `data/rules.yaml` | Units, buildings and the economy: health, speed, damage, range, sight, costs, training and build times, the starting units, the queue and unit limits. |
-| `data/map.yaml` | The battlefield as rows of characters: `.` ground, `#` rock, `*` crystals, `A` and `B` the headquarters, `a` and `b` the build pads. |
+| `data/map.yaml` | The battlefield as rows of characters: `.` ground, `#` rock, `*` crystals, `A` and `B` the headquarters, `a` and `b` the suggested build pads. |
+| `data/footprints.yaml` | The 3×3 headquarters and 2×2 barracks footprints and `ground` rules, in [placement](placement.md)'s format. |
 | `data/formations.yaml` | The formation ordered groups take, in rts's format. |
 | `data/opponent.yaml` | The opponent's actions and the considerations that score them, in ai's utility format. |
 | `data.go` | Reads and checks the data files. |

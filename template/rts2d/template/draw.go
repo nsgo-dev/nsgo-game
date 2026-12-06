@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/game/pkg/fog"
+	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/rts"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -25,6 +26,10 @@ var (
 	flashColor    = core.RGB(0xffffff)
 	shotColor     = core.RGBA(0xfde68a, 0.9)
 	constructTint = core.RGBA(0x0b1120, 0.55)
+	ghostOKFill   = core.RGBA(0x22c55e, 0.35)
+	ghostOKStroke = core.RGB(0x4ade80)
+	ghostBadFill  = core.RGBA(0xef4444, 0.42)
+	ghostBadEdge  = core.RGB(0xf87171)
 )
 
 // draw paints the battlefield as the player sees it.
@@ -44,6 +49,9 @@ func (g *skirmish) draw(d *core.Drawing) {
 		}
 	}
 	w.fog.Draw(d, fog.Team(player), nil, fogStyle)
+	if g.ghost != nil && g.playing() {
+		g.drawGhost(d)
+	}
 	if r, ok := g.box.Box(); ok {
 		rts.DrawSelectionBox(d, r, boxFillColor, boxEdgeColor, 1)
 	}
@@ -53,6 +61,38 @@ func (g *skirmish) draw(d *core.Drawing) {
 			MoveTo(c.X-6, c.Y).LineTo(c.X-2, c.Y).MoveTo(c.X+2, c.Y).LineTo(c.X+6, c.Y).
 			MoveTo(c.X, c.Y-6).LineTo(c.X, c.Y-2).MoveTo(c.X, c.Y+2).LineTo(c.X, c.Y+6).Stroke()
 	}
+}
+
+// drawGhost paints the active 2x2 barracks placement ghost with each cell colored green when valid or red when blocked.
+func (g *skirmish) drawGhost(d *core.Drawing) {
+	w := g.w
+	res := g.ghost.Check()
+	if len(res.Cells) == 0 {
+		return
+	}
+	minX, minY := res.Cells[0].X, res.Cells[0].Y
+	maxX, maxY := minX, minY
+	for _, c := range res.Cells {
+		minX, minY = min(minX, c.X), min(minY, c.Y)
+		maxX, maxY = max(maxX, c.X), max(maxY, c.Y)
+		x, y := float32(c.X)*w.cell, float32(c.Y)*w.cell
+		fill, edge := ghostOKFill, ghostOKStroke
+		if res.Blocked(c) {
+			fill, edge = ghostBadFill, ghostBadEdge
+		}
+		d.SetFillColor(fill).FillRect(x+0.5, y+0.5, w.cell-1, w.cell-1)
+		d.SetStrokeColor(edge).SetLineWidth(1).StrokeRect(x+0.5, y+0.5, w.cell-1, w.cell-1)
+	}
+	rx, ry := float32(minX)*w.cell, float32(minY)*w.cell
+	rw, rh := float32(maxX-minX+1)*w.cell, float32(maxY-minY+1)*w.cell
+	edge := ghostOKStroke
+	if !res.OK() {
+		edge = ghostBadEdge
+	}
+	d.SetStrokeColor(edge).SetLineWidth(1.5).StrokeRect(rx+1, ry+1, rw-2, rh-2)
+	d.SetStrokeColor(edge.Faded(0.85)).SetLineWidth(1).BeginPath().
+		MoveTo(rx+4, ry+4).LineTo(rx+rw-4, ry+rh-4).
+		MoveTo(rx+rw-4, ry+4).LineTo(rx+4, ry+rh-4).Stroke()
 }
 
 // drawTerrain paints rocks, crystal cells and empty build pads.
@@ -82,9 +122,8 @@ func (g *skirmish) drawTerrain(d *core.Drawing) {
 	size := float32(w.r.building(barracksName).Size) * w.cell
 	d.SetStrokeColor(padColor).SetLineWidth(1).SetLineDash(3, 2).BeginPath()
 	for _, t := range []team{player, opponent} {
-		s := w.sides[t]
-		for i, c := range s.pads {
-			if !s.padUsed[i] {
+		for _, c := range w.sides[t].pads {
+			if w.placement.CanPlace(barracksName, placement.Cell{X: c.Col, Y: c.Row}, 0).OK() {
 				d.Rect(float32(c.Col)*w.cell+1, float32(c.Row)*w.cell+1, size-2, size-2)
 			}
 		}

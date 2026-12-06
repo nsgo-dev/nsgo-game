@@ -159,3 +159,7 @@ objects:
 ```
 
 `placement.ParseLayout[ID]` 读回布局，`grid.Load(layout)` 恢复它，并按足迹、地形和排在前面的物体检查每个物体；任何物体被拒绝时都不做任何修改，错误中会指明该物体。格式说明见[文件格式](formats.md#建造布局)。
+
+## 在模板中使用
+
+[towerdefense2d](template-towerdefense2d.md) 模板将 `placement.Grid`、`placement.Ghost` 和 `tileterrain.Terrain` 与瓦片地图的可建造标志结合使用；[rts2d](template-rts2d.md) 模板使用 `placement.Grid` 和 `placement.Ghost` 管理 3×3 总部以及 2×2 兵营的触屏拖动确认建造。

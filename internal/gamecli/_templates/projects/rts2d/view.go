@@ -101,6 +101,7 @@ func newRootSkirmish(cx *core.Scope) *rootSkirmish {
 			g.actions.OnGamepads(gamepad.Pads(cx))
 			g.actions.Reset()
 			g.box.Cancel()
+			g.ghost = nil
 			g.cursorPick, g.mouseLeft, g.touching, g.touchDrag = false, false, false, false
 			g.notify()
 			g.loop.SetPaused(paused)
@@ -193,7 +194,7 @@ func (g *rootSkirmish) topBar() core.Node {
 	}
 }
 
-// commandBar holds the production and selection buttons, the touch player's way to every hotkey.
+// commandBar holds the production and selection buttons, or the Place and Cancel buttons while positioning a barracks ghost.
 func (g *rootSkirmish) commandBar() core.Node {
 	cost := func(unit string) string {
 		u := g.data.rules.unit(unit)
@@ -208,18 +209,35 @@ func (g *rootSkirmish) commandBar() core.Node {
 		}
 	}
 	can := func(unit string) func() bool { return func() bool { return !g.hudNow().canTrain[unit] } }
-	return core.View{
-		Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8, Padding: core.Symmetric(8, 12), Background: barColor, JustifyContent: core.JustifyCenter},
-		Children: []core.Node{
-			labelButton(trainLabel(workerName), "train-worker", g.trainWorker, can(workerName)),
-			labelButton(func() string {
-				return fmt.Sprintf("Barracks %d", g.data.rules.building(barracksName).Cost)
-			}, "build-barracks", g.buildBarracks, func() bool { return !g.hudNow().canBuild }),
-			labelButton(trainLabel(soldierName), "train-soldier", func() { g.train(soldierName) }, can(soldierName)),
-			labelButton(trainLabel(rangerName), "train-ranger", func() { g.train(rangerName) }, can(rangerName)),
-			button("Army", "select-army", g.selectArmy, nil),
-			button("Workers", "select-workers", g.selectWorkers, nil),
-			button("Clear", "deselect", g.deselect, func() bool { return g.hudNow().selected == 0 }),
+	barStyle := core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8, Padding: core.Symmetric(8, 12), Background: barColor, JustifyContent: core.JustifyCenter}
+	return core.Show{
+		When: func() bool { return g.hudNow().placing },
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				Style: barStyle,
+				Children: []core.Node{
+					accentButton(func() string {
+						return fmt.Sprintf("Place Barracks %d", g.data.rules.building(barracksName).Cost)
+					}, "confirm-build", func() { g.confirmBuild() }, func() bool { return !g.hudNow().canConfirm }),
+					button("Cancel", "cancel-build", g.cancelBuild, nil),
+				},
+			}
+		},
+		Else: func(*core.Scope) core.Node {
+			return core.View{
+				Style: barStyle,
+				Children: []core.Node{
+					labelButton(trainLabel(workerName), "train-worker", g.trainWorker, can(workerName)),
+					labelButton(func() string {
+						return fmt.Sprintf("Barracks %d", g.data.rules.building(barracksName).Cost)
+					}, "build-barracks", g.buildBarracks, func() bool { return !g.hudNow().canBuild }),
+					labelButton(trainLabel(soldierName), "train-soldier", func() { g.train(soldierName) }, can(soldierName)),
+					labelButton(trainLabel(rangerName), "train-ranger", func() { g.train(rangerName) }, can(rangerName)),
+					button("Army", "select-army", g.selectArmy, nil),
+					button("Workers", "select-workers", g.selectWorkers, nil),
+					button("Clear", "deselect", g.deselect, func() bool { return g.hudNow().selected == 0 }),
+				},
+			}
 		},
 	}
 }
@@ -288,13 +306,21 @@ func button(label, id string, press func(), disabled func() bool) core.Node {
 
 // labelButton is a HUD button whose label follows label; disabled, when set, turns it off while it reports true.
 func labelButton(label func() string, id string, press func(), disabled func() bool) core.Node {
+	return styledButton(label, id, core.RGB(0x1e3a5f), press, disabled)
+}
+
+func accentButton(label func() string, id string, press func(), disabled func() bool) core.Node {
+	return styledButton(label, id, core.RGB(0x15803d), press, disabled)
+}
+
+func styledButton(label func() string, id string, bg core.Color, press func(), disabled func() bool) core.Node {
 	return base.Button{
 		TestID:    id,
 		LabelFunc: label,
 		OnPress:   func(core.PressEvent) { press() },
 		Disabled:  disabled,
 		Style: core.Style{
-			Background: core.RGB(0x1e3a5f), CornerRadius: 8, Padding: core.Symmetric(8, 12),
+			Background: bg, CornerRadius: 8, Padding: core.Symmetric(8, 12),
 			Active:   &core.Style{Opacity: core.Alpha(0.75)},
 			Disabled: &core.Style{Opacity: core.Alpha(0.45)},
 		},

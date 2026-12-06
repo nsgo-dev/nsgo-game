@@ -7,6 +7,7 @@ import (
 	"testing/fstest"
 
 	"github.com/nsgo-dev/game/pkg/bullets"
+	"github.com/nsgo-dev/game/pkg/placement"
 )
 
 // TestDataFilesAreCanonical checks that the data files load, refer to each other correctly and are in the form their encoders write, so saving one after loading it changes nothing.
@@ -22,6 +23,7 @@ func TestDataFilesAreCanonical(t *testing.T) {
 		{"data/level.yaml", func() ([]byte, error) { return EncodeLevel(d.Level) }},
 		{"data/towers.yaml", func() ([]byte, error) { return EncodeTowers(d.Towers) }},
 		{"data/projectiles.yaml", func() ([]byte, error) { return bullets.Encode(d.Projectiles) }},
+		{"data/footprints.yaml", func() ([]byte, error) { return placement.Encode(d.Footprints) }},
 	} {
 		want, err := dataFS.ReadFile(f.path)
 		if err != nil {
@@ -157,10 +159,10 @@ func FuzzParseTowers(f *testing.F) {
 	})
 }
 
-// TestLoadDataChecksTheFilesAgainstEachOther checks that a tower must fire a pattern the projectile file has, one that draws, fires one shot and moves.
+// TestLoadDataChecksTheFilesAgainstEachOther checks that a tower must fire a pattern the projectile file has, one that draws, fires one shot and moves, and use a footprint the footprint file defines.
 func TestLoadDataChecksTheFilesAgainstEachOther(t *testing.T) {
 	files := fstest.MapFS{}
-	for _, name := range []string{"data/level.yaml", "data/towers.yaml", "data/projectiles.yaml"} {
+	for _, name := range []string{"data/level.yaml", "data/towers.yaml", "data/projectiles.yaml", "data/footprints.yaml"} {
 		data, err := dataFS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -178,6 +180,9 @@ func TestLoadDataChecksTheFilesAgainstEachOther(t *testing.T) {
 		{"a burst", "data/projectiles.yaml", "shots: 1\n", "shots: 3\n    interval: 50ms\n", "shots: 1"},
 		{"missing file", "data/level.yaml", "", "", "level"},
 		{"map unlike the display", "data/level.yaml", "tileSize: 32\n", "tileSize: 40\n", "game.yaml's display is 480 by 320"},
+		{"missing footprint", "data/towers.yaml", "pattern: bolt\n", "pattern: bolt\n    footprint: keep\n", `footprint "keep"`},
+		{"hex footprints", "data/footprints.yaml", "lattice: square\n", "lattice: hex\n", "want square"},
+		{"missing default footprint", "data/footprints.yaml", "name: tower\n", "name: fort\n", `default footprint "tower"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broken := fstest.MapFS{}

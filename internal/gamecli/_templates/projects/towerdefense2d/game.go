@@ -8,6 +8,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/sprite"
@@ -58,6 +59,8 @@ type Game struct {
 
 	// Cursor is the cell the player builds on and picks towers with.
 	Cursor pathfind.Cell
+	// Ghost previews the chosen tower kind's footprint at Cursor on World.Placement.
+	Ghost *placement.Ghost[int]
 	// Kind is the index in data/towers.yaml of the tower kind the player builds.
 	Kind int
 	// Speed is how many world steps run each update, from 1 to maxSpeed.
@@ -174,8 +177,14 @@ func (g *Game) Restart() {
 	g.World.Reset()
 	g.Paused = false
 	g.Cursor, _ = g.World.CellAt(g.World.Route()[0].X, g.World.Route()[0].Y)
+	g.syncGhost()
 	g.Actions.Reset()
 	g.say("")
+}
+
+// syncGhost updates Ghost to preview the chosen tower kind on World.Placement at Cursor.
+func (g *Game) syncGhost() {
+	g.Ghost = g.World.Placement.Ghost(0, g.KindDef().footprintName(), placement.Cell{X: g.Cursor.Col, Y: g.Cursor.Row}, 0)
 }
 
 // Update reads the input and runs the world for one update of the loop: Speed steps unless the game is paused or over.
@@ -280,6 +289,7 @@ func (g *Game) MoveCursor(dx, dy int) {
 	c.Col = min(max(c.Col, 0), cols-1)
 	c.Row = min(max(c.Row, 0), rows-1)
 	g.Cursor = c
+	g.Ghost.Hover(placement.Cell{X: c.Col, Y: c.Row})
 }
 
 // Tap acts on a press at p on the canvas, in its view coordinates: the first tap on a cell moves the cursor there, and a second builds the chosen tower on it.
@@ -295,11 +305,12 @@ func (g *Game) Tap(p core.Point) {
 	if !ok {
 		return
 	}
-	if c == g.Cursor && g.World.Buildable(c) {
+	if c == g.Cursor && g.Ghost.Check().OK() {
 		g.Build()
 		return
 	}
 	g.Cursor = c
+	g.Ghost.Hover(placement.Cell{X: c.Col, Y: c.Row})
 }
 
 // CellPoint returns the center of cell c in the canvas's view coordinates, where Tap takes it.
@@ -312,6 +323,7 @@ func (g *Game) CellPoint(c pathfind.Cell) core.Point {
 func (g *Game) SelectKind(i int) {
 	n := len(g.World.Data.Towers.Towers)
 	g.Kind = ((i % n) + n) % n
+	g.syncGhost()
 }
 
 // KindDef returns the chosen tower kind.

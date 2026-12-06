@@ -6,6 +6,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/rts"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/core"
@@ -55,6 +56,8 @@ type skirmish struct {
 	sel    rts.Selection
 	box    rts.BoxSelector
 	groups rts.ControlGroups
+	// ghost is the 2x2 barracks being positioned before the player confirms it, nil outside placement mode.
+	ghost *placement.Ghost[int]
 
 	// ticks counts the loop's steps, paused ones included, for control group double taps and the touch filter.
 	ticks  uint64
@@ -111,6 +114,7 @@ func (g *skirmish) restart() {
 		}
 	}
 	g.cursor = g.w.buildingCenter(g.w.sides[player].hq)
+	g.ghost = nil
 	g.cursorPick, g.mouseLeft, g.touching, g.touchDrag = false, false, false, false
 	g.paused = false
 	g.focus = 0
@@ -162,9 +166,24 @@ func (g *skirmish) readActions(dt time.Duration) {
 	if v := math2d.V2(float32(a.Axis(actCursorX)), float32(a.Axis(actCursorY))); v != (math2d.Vec2{}) {
 		g.cursor = v.Scale(cursorSpeed*float32(dt.Seconds())).Add(g.cursor).Clamp(math2d.Vec2{}, g.w.size())
 		g.cursorShown = true
-		if g.cursorPick {
+		if g.ghost != nil {
+			prev := g.ghost.At()
+			g.ghost.Hover(g.w.cellAt(g.cursor))
+			if g.ghost.At() != prev {
+				g.notify()
+			}
+		} else if g.cursorPick {
 			g.box.Drag(g.cursor)
 		}
+	}
+	if g.ghost != nil {
+		switch {
+		case a.JustPressed(actDeselect):
+			g.cancelBuild()
+		case a.JustPressed(actPick) || a.JustPressed(actCommand):
+			g.confirmBuild()
+		}
+		return
 	}
 	mods := core.Modifiers{Shift: a.Pressed(actModAdd), Control: a.Pressed(actModAssign)}
 	if a.JustPressed(actPick) {
@@ -216,13 +235,14 @@ func (g *skirmish) readActions(dt time.Duration) {
 	}
 }
 
-// togglePause pauses or resumes the skirmish, dropping any pick in progress.
+// togglePause pauses or resumes the skirmish, dropping any pick or placement in progress.
 func (g *skirmish) togglePause() {
 	if g.w.over {
 		return
 	}
 	g.paused = !g.paused
 	g.box.Cancel()
+	g.ghost = nil
 	g.cursorPick, g.mouseLeft = false, false
 	if g.actions != nil {
 		g.actions.Reset()
@@ -234,7 +254,45 @@ func (g *skirmish) trainWorker() { g.w.train(player, g.w.r.worker()); g.notify()
 
 func (g *skirmish) train(unit string) { g.w.train(player, g.w.r.unit(unit)); g.notify() }
 
-func (g *skirmish) buildBarracks() { g.w.buildBarracks(player); g.notify() }
+// buildBarracks enters 2x2 barracks placement mode with a ghost positioned at the first free build pad or open ground near headquarters.
+func (g *skirmish) buildBarracks() {
+	if !g.playing() || g.w.sides[player].crystals < g.w.r.building(barracksName).Cost {
+		return
+	}
+	if g.ghost != nil {
+		return
+	}
+	g.box.Cancel()
+	g.cursorPick, g.mouseLeft = false, false
+	g.ghost = g.w.placement.Ghost(g.w.allocPlaceID(), barracksName, g.w.defaultBarracksCell(player), 0)
+	g.notify()
+}
+
+// confirmBuild places the active barracks ghost if it fits and the player can afford it.
+func (g *skirmish) confirmBuild() bool {
+	if !g.playing() || g.ghost == nil {
+		return false
+	}
+	change, err := g.ghost.Confirm()
+	if err != nil {
+		return false
+	}
+	if !g.w.buildBarracksChange(player, change) {
+		return false
+	}
+	g.ghost = nil
+	g.notify()
+	return true
+}
+
+// cancelBuild leaves barracks placement mode without spending crystals.
+func (g *skirmish) cancelBuild() {
+	if g.ghost == nil {
+		return
+	}
+	g.ghost = nil
+	g.notify()
+}
 
 // selectArmy selects every combat unit the player has.
 func (g *skirmish) selectArmy() {
@@ -277,13 +335,23 @@ func (g *skirmish) toView(p math2d.Vec2) core.Point {
 // playing reports whether pointer input may change the game now.
 func (g *skirmish) playing() bool { return !g.paused && !g.w.over }
 
-// mouseDown starts a pick with the left button and gives a command with the right one.
+// mouseDown confirms or cancels a placement ghost while placing; otherwise starts a pick with the left button and gives a command with the right one.
 func (g *skirmish) mouseDown(ev core.MouseButtonEvent) {
 	if !g.playing() || g.touching || (g.touchEnded > 0 && g.ticks-g.touchEnded < mouseAfterTouch) {
 		return
 	}
 	p, ok := g.toWorld(ev.Position)
 	if !ok {
+		return
+	}
+	if g.ghost != nil {
+		switch ev.Button {
+		case core.MouseButtonLeft:
+			g.ghost.Hover(g.w.cellAt(p))
+			g.confirmBuild()
+		case core.MouseButtonRight:
+			g.cancelBuild()
+		}
 		return
 	}
 	switch ev.Button {
@@ -295,8 +363,21 @@ func (g *skirmish) mouseDown(ev core.MouseButtonEvent) {
 	}
 }
 
-// mouseMove drags a box selection while the left button is down.
+// mouseMove hovers a placement ghost over the cell under the pointer, or drags a box selection while the left button is down.
 func (g *skirmish) mouseMove(ev core.MouseEvent) {
+	if g.ghost != nil {
+		if !g.playing() || g.touching || (g.touchEnded > 0 && g.ticks-g.touchEnded < mouseAfterTouch) {
+			return
+		}
+		if p, ok := g.toWorld(ev.Position); ok {
+			prev := g.ghost.At()
+			g.ghost.Hover(g.w.cellAt(p))
+			if g.ghost.At() != prev {
+				g.notify()
+			}
+		}
+		return
+	}
 	if !g.mouseLeft {
 		return
 	}
@@ -320,7 +401,7 @@ func (g *skirmish) mouseUp(ev core.MouseButtonEvent) {
 	g.notify()
 }
 
-// touch plays with one finger: a tap on one of the player's units selects it, a tap anywhere else orders the selection there, and a drag selects every unit in its box.
+// touch plays with one finger: while placing a barracks, a finger grabs and drags the 2x2 ghost without placing on lift (confirming uses the Place button); otherwise a tap selects or commands and a drag box-selects.
 func (g *skirmish) touch(ev core.TouchEvent) {
 	var t core.Touch
 	found := false
@@ -334,6 +415,38 @@ func (g *skirmish) touch(ev core.TouchEvent) {
 		return
 	}
 	p, ok := g.toWorld(t.Position)
+	if g.ghost != nil {
+		switch ev.Phase {
+		case core.TouchStart:
+			if g.touching || !ok || !g.playing() {
+				return
+			}
+			cell := g.w.cellAt(p)
+			if !g.ghost.Grab(cell) {
+				g.ghost.Set(cell, g.ghost.Rotation())
+				g.ghost.Grab(cell)
+			}
+			g.touching, g.touchID, g.touchStart, g.touchDrag = true, t.ID, p, false
+			g.notify()
+		case core.TouchMove:
+			if !g.touching || !ok {
+				return
+			}
+			prev := g.ghost.At()
+			g.ghost.Drag(g.w.cellAt(p))
+			if g.ghost.At() != prev {
+				g.notify()
+			}
+		case core.TouchEnd, core.TouchCancel:
+			if !g.touching {
+				return
+			}
+			g.touching, g.touchEnded = false, max(g.ticks, 1)
+			g.ghost.Drop()
+			g.notify()
+		}
+		return
+	}
 	switch ev.Phase {
 	case core.TouchStart:
 		if g.touching || !ok || !g.playing() {
@@ -391,17 +504,19 @@ func (g *skirmish) notify() {
 
 // hudState is what the native HUD shows, read from the skirmish after a change.
 type hudState struct {
-	crystals  int
-	supply    int
-	maxSupply int
-	selected  int
-	queued    map[string]int
-	canTrain  map[string]bool
-	canBuild  bool
-	paused    bool
-	over      bool
-	won       bool
-	drawn     bool
+	crystals   int
+	supply     int
+	maxSupply  int
+	selected   int
+	queued     map[string]int
+	canTrain   map[string]bool
+	canBuild   bool
+	placing    bool
+	canConfirm bool
+	paused     bool
+	over       bool
+	won        bool
+	drawn      bool
 }
 
 // hud reads the HUD's numbers.
@@ -433,6 +548,9 @@ func (g *skirmish) hud() hudState {
 		}
 		s.canTrain[u.Name] = ready && s.crystals >= u.Cost && s.supply < s.maxSupply && !w.over
 	}
-	s.canBuild = w.freePad(player) && s.crystals >= w.r.building(barracksName).Cost && !w.over
+	cost := w.r.building(barracksName).Cost
+	s.canBuild = s.crystals >= cost && !w.over
+	s.placing = g.ghost != nil && !w.over
+	s.canConfirm = s.placing && g.ghost.Check().OK() && s.crystals >= cost
 	return s
 }
