@@ -173,3 +173,48 @@ func TestScreenshotSoftwarePreviewUsesSanitizedCamera(t *testing.T) {
 		t.Fatalf("shaded frame of a NaN-FOV camera differs from the sanitized 60-degree frame in %d pixels", n)
 	}
 }
+
+// TestScreenshotSoftwarePreviewShowsThroughGlass renders a transmissive pane in front of a red backdrop: the software preview draws into the swapchain, so it must record the transmission background itself rather than show the pane over black.
+func TestScreenshotSoftwarePreviewShowsThroughGlass(t *testing.T) {
+	ambient := float32(0.8)
+	doc := &sceneformat.SceneDoc{
+		Version:     sceneformat.CurrentVersion,
+		Name:        "glass",
+		Environment: &sceneformat.EnvironmentDoc{AmbientColor: "#ffffff", AmbientIntensity: &ambient},
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "backdrop", PosZ: -1, ScaleX: sceneformat.Float32(4), ScaleY: sceneformat.Float32(4), ScaleZ: sceneformat.Float32(0.1), Mesh: sceneformat.MeshBox},
+				{ID: "glass", ScaleX: sceneformat.Float32(2), ScaleY: sceneformat.Float32(2), ScaleZ: sceneformat.Float32(0.1), Mesh: sceneformat.MeshBox},
+			},
+		}},
+	}
+	sc := scene3d.NewScene()
+	built, err := scenemodel.Build(doc, sc.Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sc.UpdateTransforms()
+	for _, d := range built.Drawables {
+		m := &d.Parts[0].Material
+		switch d.Object {
+		case "backdrop":
+			m.BaseColor = math3d.Vec4{X: 0.8, Y: 0.02, Z: 0.02, W: 1}
+			m.Metallic = 0
+		case "glass":
+			m.BaseColor = math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
+			m.Metallic, m.Roughness, m.Transmission = 0, 0.1, 1
+		}
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(45), 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+
+	b := mcp.New(mcp.Config{})
+	if err := mcp3d.Attach(b, mcp3d.Config{Scene: sc, Built: built, Camera: cam}); err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	_, img := softwareShot(t, b, `{"width":48,"height":48,"wireframe":false}`)
+	if c := img.RGBAAt(24, 24); c.R < 90 || int(c.R) < 2*int(c.G)+10 || int(c.R) < 2*int(c.B)+10 {
+		t.Fatalf("centre pixel = %v, want the red backdrop seen through the glass", c)
+	}
+}

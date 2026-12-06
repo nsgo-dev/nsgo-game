@@ -430,10 +430,24 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 		}
 	}
 
+	// Transmissive parts sample the opaque scene behind them, so they draw before the fog volumes and blended parts, which they would otherwise have to see through.
+	if r.HasTransmission() && r.shading == ShadingLit {
+		if r.transFrameBG = r.copyOpaqueSnapshot(target, desc); r.transFrameBG == nil {
+			_ = r.RecordTransmissionBackground(target, colorClear(desc), nil)
+		}
+	}
+	if len(r.transmissive) > 0 {
+		if pass := target.BeginRenderPass(makeDesc("transmissive", preserve, true, true)); pass != nil {
+			_ = r.DrawTransmissive(pass, nil)
+			pass.End()
+			preserve = true
+		}
+	}
+
 	// Interleave fog volume runs and transparent mesh runs in exact Queue back-to-front order.
 	volSlot := 0
 	maxSlots := r.fogVols.activeCount()
-	trans := r.plan.Transparent
+	trans := r.blended
 	foliageDrawn, overlaysDrawn := false, false
 	for i := 0; i < len(trans); {
 		if trans[i].PipelineID == fogVolumePipelineID {

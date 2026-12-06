@@ -93,6 +93,8 @@ type materialResKey struct {
 	outlineColor  [4]uint32
 	outlineWidth  uint32
 	outlineScreen bool
+	// trans is the key of the transmission texture of a material Renderer draws as transmissive.
+	trans textureResKey
 }
 
 type textureResKey struct {
@@ -148,7 +150,18 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 		k.outlineWidth = math.Float32bits(sanitizeOutlineChannel(mat.OutlineWidth))
 		k.outlineScreen = mat.OutlineScreen
 	}
+	if t := transmissionTexture(mat); t != nil {
+		k.trans = makeTextureResKey(t, false)
+	}
 	return k
+}
+
+// transmissionTexture returns the transmission map Renderer samples for m: its TransmissionTexture when Renderer draws m as transmissive, otherwise nil.
+func transmissionTexture(m *Material) *Texture {
+	if !drawsTransmission(m) {
+		return nil
+	}
+	return m.TransmissionTexture
 }
 
 func makeTextureResKey(t *Texture, srgb bool) textureResKey {
@@ -210,7 +223,9 @@ type sharedMaterial struct {
 	roughTex     *sharedTexture
 	roughSampler *sharedSampler
 	// normal holds the normal map and the normal-mapped bind group, or nil when Renderer does not draw the material's normal map.
-	normal  *materialNormalMap
+	normal *materialNormalMap
+	// trans is the transmission texture and sampler of a material Renderer draws as transmissive, nil when using r.white and r.defaultSampler.
+	trans   sharedMaterialMap
 	refs    int
 	state   resState
 	err     error
@@ -243,6 +258,8 @@ type partRecord struct {
 	// cloth and clothRev track a deforming cloth3d part so Renderer.Prepare rewrites its vertex buffer in place when its revision advances.
 	cloth    *Cloth
 	clothRev uint64
+	// trans records whether the part was registered as transmissive (drawsTransmission), which sizes its draw buffer for the transmissive uniform and routes it through DrawTransmissive.
+	trans bool
 }
 
 type handleEntry struct {
@@ -558,11 +575,16 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			}
 
 			u := drawUniform(d, p, d.Node.Layer, 1)
+			trans := drawsTransmission(&p.Material)
+			drawData := encodeDrawUniform(&u, &p.Material, r.drawScratch[:])
+			if trans {
+				drawData = encodeTransDrawUniform(r.transDrawScratch[:], &u, &p.Material)
+			}
 			drawBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 				Label:    fmt.Sprintf("%s.draw.%d.%d.%d", r.label, slot, di, pi),
-				Size:     render3d.PBRDrawUniformSize,
+				Size:     drawUniformSize(trans),
 				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-				Data:     encodeDrawUniform(&u, &p.Material, r.drawScratch[:]),
+				Data:     drawData,
 				Retained: r.opts.Retained,
 			})
 			if err != nil {
@@ -600,7 +622,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				r.releaseMaterial(matSlot)
 				return rollback(fmt.Errorf("scenemodel: object %q draw bind group: %w", d.Object, err))
 			}
-			r.residentBufferBytes += render3d.PBRDrawUniformSize + render3d.ProbeIBLUniformSize
+			r.residentBufferBytes += drawUniformSize(trans) + render3d.ProbeIBLUniformSize
 
 			if matPending {
 				r.handles[slot].pending++
@@ -630,6 +652,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				skin:       newPartSkinState(skinned),
 				cloth:      p.cloth,
 				clothRev:   clothRev,
+				trans:      trans,
 			})
 		}
 	}
@@ -675,11 +698,15 @@ func (r *Renderer) releasePart(pr *partRecord) {
 		_ = pr.draw.group.Close()
 		pr.draw.group = nil
 	}
+	if pr.draw.transGroup != nil {
+		_ = pr.draw.transGroup.Close()
+		pr.draw.transGroup = nil
+	}
 	if pr.draw.drawBuf != nil {
 		_ = pr.draw.drawBuf.Close()
 		pr.draw.drawBuf = nil
-		if r.residentBufferBytes >= render3d.PBRDrawUniformSize {
-			r.residentBufferBytes -= render3d.PBRDrawUniformSize
+		if size := drawUniformSize(pr.trans); r.residentBufferBytes >= size {
+			r.residentBufferBytes -= size
 		} else {
 			r.residentBufferBytes = 0
 		}
@@ -1469,6 +1496,13 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		}
 	}
 
+	if t := transmissionTexture(mat); t != nil {
+		if sm.trans.tex, sm.trans.sampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
+			r.releaseMaterialTextures(sm)
+			return 0, false, err
+		}
+	}
+
 	if sm.normal, err = r.acquireNormalMap(obj, mat, allowAsync); err != nil {
 		r.releaseMaterialTextures(sm)
 		return 0, false, err
@@ -1569,15 +1603,16 @@ func (r *Renderer) acquireMaterialTexture(obj string, t *Texture, srgb, allowAsy
 	return st, ss, nil
 }
 
-// textures returns the shared textures sm samples, base color first, then the PBR maps and normal map, nil for those it leaves to r.white or omits.
-func (sm *sharedMaterial) textures() [2 + materialMapCount]*sharedTexture {
-	ts := [2 + materialMapCount]*sharedTexture{sm.tex}
+// textures returns the shared textures sm samples, base color first, then the PBR maps, the normal map and the transmission map, nil for those it leaves to r.white or omits.
+func (sm *sharedMaterial) textures() [3 + materialMapCount]*sharedTexture {
+	ts := [3 + materialMapCount]*sharedTexture{sm.tex}
 	for i := range sm.maps {
 		ts[1+i] = sm.maps[i].tex
 	}
 	if sm.normal != nil {
 		ts[1+materialMapCount] = sm.normal.tex
 	}
+	ts[2+materialMapCount] = sm.trans.tex
 	return ts
 }
 
@@ -1628,15 +1663,20 @@ func (r *Renderer) releaseMaterialTextures(sm *sharedMaterial) {
 		sm.sampler = nil
 	}
 	for i := range sm.maps {
-		mm := &sm.maps[i]
-		if mm.tex != nil {
-			r.releaseTexture(mm.tex)
-			mm.tex = nil
-		}
-		if mm.sampler != nil {
-			r.releaseSampler(mm.sampler)
-			mm.sampler = nil
-		}
+		r.releaseMaterialMap(&sm.maps[i])
+	}
+	r.releaseMaterialMap(&sm.trans)
+}
+
+// releaseMaterialMap releases mm's texture and sampler.
+func (r *Renderer) releaseMaterialMap(mm *sharedMaterialMap) {
+	if mm.tex != nil {
+		r.releaseTexture(mm.tex)
+		mm.tex = nil
+	}
+	if mm.sampler != nil {
+		r.releaseSampler(mm.sampler)
+		mm.sampler = nil
 	}
 }
 

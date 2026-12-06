@@ -259,6 +259,9 @@ func (pb *probeSceneBaker) captureCubemap(pos math3d.Vec3) (*render3d.HDRCubemap
 		if !pb.useFallback {
 			pb.renderer.RecordShadows(enc)
 		}
+		if err := pb.renderer.RecordTransmissionBackground(enc, pb.clearColor, nil); err != nil {
+			return nil, err
+		}
 		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
 			Label: "scenemodel.probe_bake_face",
 			ColorAttachments: []gpu.ColorAttachment{{

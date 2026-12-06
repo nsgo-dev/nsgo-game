@@ -218,6 +218,18 @@ func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, erro
 	if useSceneLighting && r.scene != nil {
 		clearColor = r.scene.ClearColor(clearColor)
 	}
+	// Transmissive parts show what the sky and opaque parts drew behind them, recorded into the renderer's own target before the pass that draws them.
+	drawSky := noSky
+	if defaultSky {
+		drawSky = func(pass *gpu.RenderPass) { r.sky.Draw(pass, r.skyGroup) }
+	} else if useSceneLighting {
+		drawSky = nil
+	}
+	if r.scene != nil {
+		if err := r.scene.RecordTransmissionBackground(enc, clearColor, drawSky); err != nil {
+			return fail(err)
+		}
+	}
 	if useSceneLighting && r.scene != nil && r.scene.HasSSR() && w > 0 && h > 0 {
 		if err := r.ensureSSRTarget(w, h); err != nil {
 			return fail(err)
@@ -254,6 +266,9 @@ func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, erro
 	r.drawn, r.hasDrawn = frame, true
 	return true, nil
 }
+
+// noSky draws no sky, for the scenemodel.Renderer.RecordTransmissionBackground of a pass that draws none.
+func noSky(*gpu.RenderPass) {}
 
 func (r *viewport3DRenderer) ensureSSRTarget(w, h int) error {
 	if r.ssrRT != nil && r.ssrRT.Color.Valid() && r.ssrRT.Depth.Valid() && r.ssrRTW == w && r.ssrRTH == h {

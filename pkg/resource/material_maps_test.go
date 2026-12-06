@@ -86,6 +86,7 @@ func TestMaterialMapsRefuseNonFiniteControls(t *testing.T) {
 		{"invalid ior", "ior: 0.5\n", "ior"},
 		{"negative transmission", "transmission: -0.1\n", "transmission"},
 		{"NaN transmission", "transmission: .nan\n", "transmission"},
+		{"infinite transmission", "transmission: .inf\n", "transmission"},
 		{"negative ior", "ior: -1\n", "ior"},
 		{"NaN ior", "ior: .nan\n", "ior"},
 		{"infinite ior", "ior: .inf\n", "ior"},

@@ -871,6 +871,12 @@ func (e *Editor) RenderModelPreview(relPath string, width, height int) (*image.R
 	}
 
 	enc := dev.BeginEncoder()
+	if p.renderer != nil {
+		if err := p.renderer.RecordTransmissionBackground(enc, e.activePalette().Viewport, noSky); err != nil {
+			p.renderErr = err
+			return nil, fmt.Errorf("editor: model preview: %w", err)
+		}
+	}
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
 		Label: "editor.model_preview",
 		ColorAttachments: []gpu.ColorAttachment{{

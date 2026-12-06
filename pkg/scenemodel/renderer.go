@@ -680,6 +680,12 @@ type partDraw struct {
 	tex1     *gpu.Texture
 	texSky   *gpu.Texture
 	lm       *render3d.GPUPBRLightmap
+	// transGroup is a transmissive part's bind group for the transmissive pipelines, made for the probe textures and material bind group it records.
+	transGroup  *gpu.BindGroup
+	transTex0   *gpu.Texture
+	transTex1   *gpu.Texture
+	transTexSky *gpu.Texture
+	transMat    *gpu.BindGroup
 }
 
 // Renderer draws a Built scene's drawables, lights, shadows, reflection probes, light probe grids and environment on a gpu.Device, culled and ordered by a render3d.Queue (frustum culling, software occlusion culling when Built has occluders, LOD selection with hysteresis, opaque surfaces front to back by pipeline, material and mesh, blended ones back to front). Each frame, call PrepareScene (or Prepare with custom lights), call RecordShadows before the main render pass when any light casts shadows, and call DrawSky and Draw inside the render pass. Its GPU resources belong to the scope given to NewRenderer, or are released by Close. Use it from the engine goroutine, like the device.
@@ -771,6 +777,27 @@ type Renderer struct {
 	samplers       map[render3d.SamplerOptions]*sharedSampler
 	terrains       []gpuTerrain
 
+	// Transmissive rendering resources, made lazily the first time a frame plans a lit part whose Material.Transmission is above 0.
+	transBG         *render3d.TransmissionBackground
+	transDrawLayout *gpu.BindGroupLayout
+	transMod        *gpu.ShaderModule
+	transPipes      [pipelineIDs]*gpu.Pipeline
+	transSnapshot   *gpu.Texture
+	transSnapW      uint32
+	transSnapH      uint32
+	transSnapFmt    gpu.TextureFormat
+	transCopyLayout *gpu.BindGroupLayout
+	transCopySamp   *gpu.Sampler
+	transCopyPipe   *gpu.Pipeline
+	transCopyGroup  *gpu.BindGroup
+	transCopySrc    *gpu.Texture
+	// transPrepass is RecordTransmissionBackground's target and transFrameBG the background Draw samples this frame, nil until RecordScene, CaptureFrame or RecordTransmissionBackground records one.
+	transPrepass *gpu.RenderTarget
+	transFrameBG *gpu.Texture
+	// transmissive and blended split the plan's transparent draws into transmissive parts and everything else (alpha-blended parts and fog volumes), each back to front.
+	transmissive []render3d.ResolvedDraw
+	blended      []render3d.ResolvedDraw
+
 	foliageScratch    []world3d.FoliageInstance
 	foliageMatScratch []math3d.Mat4
 	furVertScratch    []byte
@@ -815,6 +842,7 @@ type Renderer struct {
 	fogScratch             []byte
 	envScratch             [sceneEnvUniformSize]byte
 	drawScratch            [render3d.PBRDrawUniformSize]byte
+	transDrawScratch       [sceneTransDrawUniformSize]byte
 	probeScratch           [render3d.ProbeIBLUniformSize]byte
 	outlineScratch         [outlineUniformSize]byte
 	outlineViewportScratch [outlineViewportUniformSize]byte
@@ -2965,6 +2993,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	if r.cam == nil || r.clustered == nil {
 		return render3d.RenderStats{}, errors.New("scenemodel: Prepare on a closed renderer")
 	}
+	r.transFrameBG = nil
 	r.poseSkinnedParts(writeGPU)
 	vpW, vpH := r.effectiveViewport()
 	camSSR := render3d.SSRConfigFromCamera(cam)
@@ -3158,12 +3187,17 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			} else {
 				groups |= gBit
 			}
+			blend := drawBlendMode(p.Material)
+			// A transmissive part goes through the queue's back-to-front transparent list, so it stays out of the opaque background it samples; prepare then moves it to r.transmissive.
+			if pr.trans {
+				blend = render3d.BlendAlphaBlend
+			}
 			r.items = append(r.items, render3d.DrawItem{
 				ID:              uint64(hSlot)<<32 | uint64(uint32(pi)),
 				MeshID:          pr.meshSlot,
 				MaterialID:      pr.matSlot,
 				PipelineID:      pipeline,
-				Blend:           drawBlendMode(p.Material),
+				Blend:           blend,
 				Shadow:          d.Shadow,
 				Layer:           d.Node.Layer,
 				ExtraCullMargin: d.ExtraCullMargin,
@@ -3229,6 +3263,23 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	}
 	r.updateVisibility()
 
+	r.transmissive = r.transmissive[:0]
+	r.blended = r.blended[:0]
+	for _, rd := range r.plan.Transparent {
+		if rd.PipelineID != fogVolumePipelineID {
+			if pr := r.partRecordFor(rd.ID); pr != nil && pr.trans {
+				if r.shading == ShadingLit {
+					if err := r.ensureTransmissionPipeline(rd.PipelineID); err != nil {
+						return render3d.RenderStats{}, err
+					}
+				}
+				r.transmissive = append(r.transmissive, rd)
+				continue
+			}
+		}
+		r.blended = append(r.blended, rd)
+	}
+
 	uploadDraw := func(rd render3d.ResolvedDraw) error {
 		if rd.PipelineID == fogVolumePipelineID {
 			return nil
@@ -3240,7 +3291,12 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		d, p, pd := pr.drawable, pr.part, &pr.draw
 		world := drawableWorldMatrix(d)
 		u := drawUniform(d, p, rd.Layer, rd.Fade)
-		drawEncoded := encodeDrawUniform(&u, &p.Material, r.drawScratch[:])
+		var drawEncoded []byte
+		if pr.trans {
+			drawEncoded = encodeTransDrawUniform(r.transDrawScratch[:], &u, &p.Material)
+		} else {
+			drawEncoded = encodeDrawUniform(&u, &p.Material, r.drawScratch[:])
+		}
 		if writeGPU {
 			r.dev.WriteBuffer(pd.drawBuf, 0, drawEncoded)
 			if pd.lm != nil {
@@ -3281,6 +3337,11 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		}
 		if err := r.rebindPartDraw(pd, tex0, tex1, skyTex); err != nil {
 			return fmt.Errorf("scenemodel: bind probes for %q: %w", d.Object, err)
+		}
+		if pr.trans && r.shading == ShadingLit && int(rd.MaterialID) < len(r.materials) {
+			if err := r.rebindTransPartDraw(pd, r.materials[rd.MaterialID], tex0, tex1, skyTex); err != nil {
+				return fmt.Errorf("scenemodel: bind transmission for %q: %w", d.Object, err)
+			}
 		}
 		probeEncoded := pu.Encode(r.probeScratch[:])
 		if writeGPU {
@@ -3529,6 +3590,9 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 			if drawsVertexColors(p) {
 				keywords = append(keywords, "VERTEX_COLORS")
 			}
+			if pr.trans {
+				keywords = append(keywords, "TRANSMISSION")
+			}
 		}
 	}
 	if r.shading == ShadingLit && rd.PipelineID&unlitPipeline == 0 && (r.dirShadowActive || r.spotShadowActive || r.ptShadowActive) {
@@ -3749,7 +3813,7 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	r.drawList(pass, r.plan.Opaque, true)
 }
 
-// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID.
+// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID. DrawTransmissive draws the transmissive parts, before it.
 func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -3760,13 +3824,15 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	}
 	pass.PushDebugGroup("render3d.transparent")
 	defer pass.PopDebugGroup()
-	r.drawList(pass, r.plan.Transparent, false)
+	r.drawList(pass, r.blended, false)
 	r.drawFoliage(pass, true)
 	r.drawParticles(pass)
-	r.drawList(pass, r.plan.Transparent, true)
+	r.drawList(pass, r.blended, true)
 }
 
-// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks, static fur strands and opaque foliage) first, then the blended ones back to front along with any live 3D particle emitters (both built into the scene and set via SetParticles3D). pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
+// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks, static fur strands and opaque foliage) first, then the transmissive ones and then the blended ones, each back to front, along with any live 3D particle emitters (both built into the scene and set via SetParticles3D). pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
+//
+// Transmissive parts (HasTransmission) show the background RecordTransmissionBackground recorded this frame; call it before beginning pass, or they show a black background. RecordScene does this itself.
 func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -3775,26 +3841,21 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if len(r.plan.Opaque) > 0 || len(r.terrains) > 0 || r.hasVisibleFur() {
 		r.DrawOpaque(pass)
 	}
-	if len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles() {
+	if len(r.transmissive) > 0 {
+		_ = r.DrawTransmissive(pass, nil)
+	}
+	if len(r.blended) > 0 || r.hasTransparentFoliage() || r.hasParticles() {
 		r.DrawTransparent(pass)
 	}
 }
 
-// RecordScene records the complete prepared scene into target (a *gpu.Frame or *gpu.Encoder):
-// shadow passes followed by sky, opaque, and transparent draws targeting desc.
+// RecordScene records the complete prepared scene into target (a *gpu.Frame or *gpu.Encoder): shadow passes followed by sky, opaque, transmissive and transparent draws targeting desc.
 //
-// When the scene enables environment.glow and RendererOptions.LinearOutput is false
-// (with lit shading), RecordScene renders into its internal linear HDR target (including
-// local fog volumes and MSAA when configured), runs render3d.BloomPass on the resolved
-// HDR color, and tone-maps with Environment.ToneMap through render3d.ToneMapPass into
-// desc's color attachment (its ResolveTarget when multisampled).
+// When the scene enables environment.glow and RendererOptions.LinearOutput is false (with lit shading), RecordScene renders into its internal linear HDR target (including local fog volumes and MSAA when configured), runs render3d.BloomPass on the resolved HDR color, and tone-maps with Environment.ToneMap through render3d.ToneMapPass into desc's color attachment (its ResolveTarget when multisampled).
 //
-// When SetGPUTimer or an armed SetFrameCapture is set, RecordScene splits sky,
-// opaque, and transparent into separate passes labeled "sky", "opaque", and
-// "transparent" (preserving color and depth across passes with gpu.LoadLoad
-// after the first pass), in addition to shadow passes from RecordShadows.
-// Otherwise sky, opaque, and transparent share a single render pass using desc
-// as given.
+// When SetGPUTimer or an armed SetFrameCapture is set, RecordScene splits sky, opaque, and transmissive and transparent into separate passes labeled "sky", "opaque", and "transparent" (preserving color and depth across passes with gpu.LoadLoad after the first pass), in addition to shadow passes from RecordShadows. Otherwise sky, opaque, transmissive and transparent share a single render pass using desc as given.
+//
+// When HasTransmission is true in ShadingLit, the transmissive parts sample the opaque scene behind them: when desc's color attachment (or its resolve target) can be sampled, RecordScene splits the passes as above and copies that attachment into a renderer-owned snapshot between the opaque and transparent passes; otherwise, as for the swapchain, it first records RecordTransmissionBackground, cleared to desc's clear color.
 func (r *Renderer) RecordScene(target render3d.ShadowPassTarget, desc gpu.RenderPassDesc) {
 	if r == nil || target == nil || r.cam == nil {
 		return
@@ -3883,7 +3944,15 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 		r.frameCapture.BeginFrame(int(w), int(h))
 	}
 	r.RecordShadows(target)
-	if !r.gpuTimer.Supported() && !capturing {
+	snapshot := false
+	if r.HasTransmission() && r.shading == ShadingLit {
+		if snapshotSource(desc) != nil {
+			snapshot = true
+		} else {
+			_ = r.RecordTransmissionBackground(target, colorClear(desc), nil)
+		}
+	}
+	if !r.gpuTimer.Supported() && !capturing && !snapshot {
 		pass := target.BeginRenderPass(desc)
 		if pass == nil {
 			return
@@ -3994,11 +4063,15 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 		}
 		preserve = true
 	}
+	if snapshot {
+		r.transFrameBG = r.copyOpaqueSnapshot(target, desc)
+	}
 	if hasTransparent {
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, false)); pass != nil {
 			if capturing {
 				r.frameCapture.BeginPass("transparent", "transparent", passTargetMeta("transparent", preserve), readTex, false)
 			}
+			_ = r.DrawTransmissive(pass, nil)
 			r.DrawTransparent(pass)
 			pass.End()
 			if capturing {
@@ -4138,8 +4211,18 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	}
 	runPass("opaque", "opaque", preserve, hasTransparent, r.DrawOpaque)
 	preserve = true
+	if r.HasTransmission() && r.shading == ShadingLit {
+		enc := r.dev.BeginEncoder()
+		if r.transFrameBG = r.copyOpaqueSnapshot(enc, desc); r.transFrameBG == nil {
+			_ = r.RecordTransmissionBackground(enc, colorClear(desc), nil)
+		}
+		r.dev.Submit(enc.Finish())
+	}
 	if hasTransparent {
-		runPass("transparent", "transparent", preserve, false, r.DrawTransparent)
+		runPass("transparent", "transparent", preserve, false, func(pass *gpu.RenderPass) {
+			_ = r.DrawTransmissive(pass, nil)
+			r.DrawTransparent(pass)
+		})
 	}
 
 	if r.gpuTimer != nil {
@@ -4316,7 +4399,34 @@ func (r *Renderer) Close() error {
 			err = errors.Join(err, p.Close())
 		}
 	}
-	for _, l := range []*gpu.BindGroupLayout{r.drawLayout, r.texLayout, r.normalTexLayout, r.sceneLayout, r.skyLayout, r.outlineEnvLayout, r.outlineMatLayout} {
+	for _, p := range r.transPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, p := range []*gpu.Pipeline{r.transCopyPipe} {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, bg := range []*gpu.BindGroup{r.transCopyGroup} {
+		if bg != nil {
+			err = errors.Join(err, bg.Close())
+		}
+	}
+	if r.transCopySamp != nil {
+		err = errors.Join(err, r.transCopySamp.Close())
+	}
+	if r.transSnapshot != nil {
+		err = errors.Join(err, r.transSnapshot.Close())
+	}
+	if r.transPrepass != nil {
+		err = errors.Join(err, r.transPrepass.Close())
+	}
+	if r.transBG != nil {
+		err = errors.Join(err, r.transBG.Close())
+	}
+	for _, l := range []*gpu.BindGroupLayout{r.drawLayout, r.transDrawLayout, r.transCopyLayout, r.texLayout, r.normalTexLayout, r.sceneLayout, r.skyLayout, r.outlineEnvLayout, r.outlineMatLayout} {
 		if l != nil {
 			err = errors.Join(err, l.Close())
 		}

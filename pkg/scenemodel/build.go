@@ -73,6 +73,10 @@ type Material struct {
 	BaseColor math3d.Vec4
 	// Metallic and Roughness are the metalness and perceptual roughness, from 0 to 1.
 	Metallic, Roughness float32
+	// Transmission is the optical transmission factor from 0 (opaque) to 1 (fully transmissive), multiplied by TransmissionTexture's red channel when present. Renderer draws it on lit surfaces only; an Unlit surface ignores it.
+	Transmission float32
+	// IOR is the dielectric index of refraction; 0 uses render3d.DefaultMaterialIOR (1.5), as render3d does, which is also what a glTF KHR_materials_ior of 0 draws as.
+	IOR float32
 	// Emissive is the linear RGB light the surface gives off, its glTF emissive strength included.
 	Emissive math3d.Vec3
 	// BaseColorTexture is the sRGB base color image, or nil for none.
@@ -87,6 +91,8 @@ type Material struct {
 	OcclusionTexture *Texture
 	// EmissiveTexture is the sRGB emissive image, multiplied by Emissive, or nil for none. Renderer samples it in ShadingLit and ShadingUnlit.
 	EmissiveTexture *Texture
+	// TransmissionTexture is the linear transmission map whose red channel modulates Transmission, or nil for none.
+	TransmissionTexture *Texture
 	// NormalScale scales the normal map's X and Y, as glTF's normalTexture.scale; it is 0 when NormalTexture is nil.
 	NormalScale float32
 	// OcclusionStrength blends the occlusion map in from 0 (none) to 1 (full), as glTF's occlusionTexture.strength; it is 0 when OcclusionTexture is nil.
@@ -145,6 +151,19 @@ const (
 	DepthWriteOff
 )
 
+// EffectiveIOR returns m.IOR, defaulting to render3d.DefaultMaterialIOR (1.5) when m.IOR is zero.
+func (m Material) EffectiveIOR() float32 {
+	if m.IOR == 0 {
+		return render3d.DefaultMaterialIOR
+	}
+	return m.IOR
+}
+
+// drawsTransmission reports whether Renderer draws m as a transmissive surface: it transmits light and is lit.
+func drawsTransmission(m *Material) bool {
+	return m.Transmission > 0 && !m.Unlit
+}
+
 // KTX2Data holds the encoded bytes of a KTX2 container shared across materials that sample it.
 type KTX2Data struct {
 	// Bytes are the encoded KTX2 file bytes passed to render3d.LoadKTX2.
@@ -173,7 +192,7 @@ type Texture struct {
 type Part struct {
 	// Mesh is the triangle geometry in the space of the node that draws it.
 	Mesh render3d.Mesh
-	// VertexColors holds the glTF primitive's COLOR_0 values as linear RGBA, one per vertex of Mesh (so they follow Mesh when a primitive without normals is flat-shaded or a lightmap sidecar expands it per corner). VEC3 COLOR_0 accessors expand to alpha 1. Renderer uploads rigid parts with VertexColors through render3d's colored vertex pipelines and multiplies the base color and alpha by them (even when an object's material file replaces the glTF materials); skinned parts keep drawing without vertex colors. It is nil when the primitive has no COLOR_0, and for parts that are not from glTF models.
+	// VertexColors holds the glTF primitive's COLOR_0 values as linear RGBA, one per vertex of Mesh (so they follow Mesh when a primitive without normals is flat-shaded or a lightmap sidecar expands it per corner). VEC3 COLOR_0 accessors expand to alpha 1. Renderer uploads rigid parts with VertexColors through render3d's colored vertex pipelines and multiplies the base color and alpha by them (even when an object's material file replaces the glTF materials); skinned parts and transmissive parts (Material.Transmission above 0, not unlit) keep drawing without vertex colors. It is nil when the primitive has no COLOR_0, and for parts that are not from glTF models.
 	VertexColors []math3d.Vec4
 	// MeshID identifies Mesh among the meshes of one Built, from 0 up: parts that draw the same glTF primitive or primitive shape share it, as render3d.DrawItem.MeshID expects.
 	MeshID uint32
@@ -1802,7 +1821,7 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 	if m, ok := g.gltfMats[key]; ok {
 		return m, g.materialID(key), key, nil
 	}
-	m := Material{BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, Metallic: 1, Roughness: 1, AlphaMode: render3d.AlphaOpaque, AlphaCutoff: 0.5}
+	m := Material{BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, Metallic: 1, Roughness: 1, IOR: render3d.DefaultMaterialIOR, AlphaMode: render3d.AlphaOpaque, AlphaCutoff: 0.5}
 	if mi >= 0 {
 		gm := &g.doc.Materials[mi]
 		mode, err := render3d.AlphaModeFromGLTF(gm.AlphaMode)
@@ -1813,15 +1832,29 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 		if err != nil {
 			return Material{}, 0, materialKey{}, err
 		}
+		ior, err := gm.IOR()
+		if err != nil {
+			return Material{}, 0, materialKey{}, err
+		}
 		m = Material{
 			BaseColor:   gm.BaseColorFactor,
 			Metallic:    gm.MetallicFactor,
 			Roughness:   gm.RoughnessFactor,
+			IOR:         ior,
 			Emissive:    gm.EmissiveFactor.Scale(strength),
 			AlphaMode:   mode,
 			AlphaCutoff: gm.AlphaCutoff,
 			DoubleSided: gm.DoubleSided,
 			Unlit:       gm.Unlit,
+		}
+		if gm.Transmission != nil {
+			m.Transmission = gm.Transmission.Factor
+			if gm.Transmission.Texture != nil {
+				m.TransmissionTexture, err = g.gltfTexture(gm.Transmission.Texture.TextureIndex)
+				if err != nil {
+					return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) transmission texture: %w", mi, gm.Name, err)
+				}
+			}
 		}
 		if gm.BaseColorTexture != nil {
 			tex, err := g.gltfTexture(gm.BaseColorTexture.TextureIndex)
@@ -1970,17 +2003,19 @@ func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, erro
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar (which Renderer does not draw yet), and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. A custom shader material keeps its shader path in Shader and a copy of its params in ShaderParams.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, transmission, IOR and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar (which Renderer does not draw yet), and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. A custom shader material keeps its shader path in Shader and a copy of its params in ShaderParams.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
-		BaseColor:   math3d.Vec4{X: srgbToLinear(r), Y: srgbToLinear(g), Z: srgbToLinear(bl), W: float32(a) * rm.EffectiveOpacity()},
-		Metallic:    rm.Metallic,
-		Roughness:   rm.EffectiveRoughness(),
-		AlphaMode:   render3d.AlphaOpaque,
-		AlphaCutoff: 0.5,
-		DoubleSided: rm.DoubleSided,
-		Unlit:       rm.Unlit || rm.Shading == "unlit",
+		BaseColor:    math3d.Vec4{X: srgbToLinear(r), Y: srgbToLinear(g), Z: srgbToLinear(bl), W: float32(a) * rm.EffectiveOpacity()},
+		Metallic:     rm.Metallic,
+		Roughness:    rm.EffectiveRoughness(),
+		Transmission: rm.Transmission,
+		IOR:          rm.IOR,
+		AlphaMode:    render3d.AlphaOpaque,
+		AlphaCutoff:  0.5,
+		DoubleSided:  rm.DoubleSided,
+		Unlit:        rm.Unlit || rm.Shading == "unlit",
 	}
 	if rm.Shader != "" {
 		p := rm.Params

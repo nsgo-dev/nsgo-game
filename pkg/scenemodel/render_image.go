@@ -389,6 +389,9 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 	}
 	// Same order as the editor viewport: the shadow maps are recorded before the main pass samples them, and a `sky: color` scene clears to its sky color.
 	r.RecordShadows(enc)
+	if err := r.RecordTransmissionBackground(enc, r.ClearColor(core.RGB(0x000000)), nil); err != nil {
+		return closers, err
+	}
 	var pass *gpu.RenderPass
 	if post != nil {
 		pass = post.BeginScenePass(enc, r.ClearColor(core.RGB(0x000000)))

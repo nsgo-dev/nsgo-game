@@ -167,6 +167,9 @@ func (b *binding) renderSoftware(built *scenemodel.Built, cam *scene3d.Camera, w
 	}
 	enc := p.device.Device().BeginEncoder()
 	p.renderer.RecordShadows(enc)
+	if err := p.renderer.RecordTransmissionBackground(enc, p.renderer.ClearColor(background), nil); err != nil {
+		return nil, fmt.Errorf("transmission background: %w", err)
+	}
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
 		Label: "mcp3d-screenshot",
 		ColorAttachments: []gpu.ColorAttachment{{

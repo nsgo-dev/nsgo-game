@@ -218,6 +218,9 @@ func renderModelThumbnail(built *scenemodel.Built, bounds math3d.AABB) (*image.R
 		return nil, fmt.Errorf("editor: thumbnail: %w", err)
 	}
 	enc := dev.BeginEncoder()
+	if err := r.RecordTransmissionBackground(enc, core.Color(0), noSky); err != nil {
+		return nil, fmt.Errorf("editor: thumbnail: %w", err)
+	}
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
 		Label:            "editor.thumbnail",
 		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.Color(0)}},
