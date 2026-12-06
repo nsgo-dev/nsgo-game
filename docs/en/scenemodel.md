@@ -319,7 +319,7 @@ pass.End()
 
 Under `LinearOutput`, `ClearColor` returns the linear `sky: color` color and `DrawSky` redraws it at full float precision, so the background goes through the same grade as the geometry. The scene pass stores its depth, so later passes can sample `DepthTexture()` (multisampled when `SampleCount` is above 1). `RenderPassDesc` and `Resolve` allocate nothing in steady state, and `Resize` follows the view's size. Without adjustments, the result stays within 2/255 per channel of the in-shader tone map for every operator, sky and fog. The editor viewport and a plain `Renderer` keep the in-shader tone map.
 
-`Environment.RequiresToneMapPass()` reports whether the built environment carries adjustments, a LUT or bloom that only this path applies; a render loop can use it to draw through a `PostTarget` only when the scene needs one. `RenderImage` takes this path when it returns true (that is, when the scene sets `environment.adjustments` or `environment.glow`), or always with `RenderImageOptions.HDR`; it refuses unlit shading and an MSAA count the HDR target cannot match rather than render ungraded. Auto exposure and SSAO are not wired to scene files yet; `environment.glow`, `environment.ssr` and a camera's depth of field are (see below), and `environment.lens` resolves into `Environment.Lens` with `Environment.LensChain(frame)` returning a `*postfx.Chain` and uniforms for the caller to apply via `postfx.View`, `postfx.Over`/`postfx.OverScreen`, or `Chain.Reference` ([scene3d](scene3d.md#scene-environment-lens-effects)).
+`Environment.RequiresToneMapPass()` reports whether the built environment carries adjustments, a LUT or bloom that only this path applies; a render loop can use it to draw through a `PostTarget` only when the scene needs one. `RenderImage` takes this path when it returns true (that is, when the scene sets `environment.adjustments` or `environment.glow`), or always with `RenderImageOptions.HDR`; it refuses unlit shading and an MSAA count the HDR target cannot match rather than render ungraded. Auto exposure is not wired to scene files yet; `environment.glow`, `environment.ssao`, `environment.ssr` and a camera's depth of field are (see below), and `environment.lens` resolves into `Environment.Lens` with `Environment.LensChain(frame)` returning a `*postfx.Chain` and uniforms for the caller to apply via `postfx.View`, `postfx.Over`/`postfx.OverScreen`, or `Chain.Reference` ([scene3d](scene3d.md#scene-environment-lens-effects)).
 
 ### Glow and bloom
 
@@ -328,6 +328,39 @@ Under `LinearOutput`, `ClearColor` returns the linear `sky: color` color and `Dr
 When `Built.Environment.HasBloom` is set and `RendererOptions.LinearOutput` is false, `NewRenderer` compiles linear HDR scene and sky pipelines and allocates an internal `PostTarget` (`render3d.HDRTarget`, `render3d.BloomPass` with a second HDR target, and `render3d.ToneMapPass`). `RecordScene` draws the sky, opaque geometry, transparent geometry and local fog volumes into the HDR target (clearing to the linear `SkyColor`), runs `BloomPass` on the resolved HDR color, and tone-maps once with `Environment.ToneMap` into the caller's color attachment (its `ResolveTarget` when multisampled). Callers using `RecordScene` need no API changes; call `Renderer.Resize(width, height)` when the viewport size changes, and `Renderer.Close()` to release the HDR, bloom and tone-map resources. Callers driving a `PostTarget` directly call `PostTarget.ApplyBloom(enc, src)` before `ResolveTexture(pass, src)`. `RenderImage` runs bloom on its HDR path after optional SSR and depth of field and before tone mapping (and before `environment.screenEffects` and `environment.lens`); auxiliary shading modes (`ShadingDepth`, `ShadingNormal`, `ShadingObjectID`) and `ShadingUnlit` bypass bloom and tone mapping. Scenes without `glow` keep the single-pass in-shader path unchanged.
 
 A material file's `emissive` color is sRGB and clamped to at most 1.0 per channel in linear light, so a plain `emissive` surface only blooms when `threshold <= 1`. HDR emission above 1.0 comes from `emissiveMap.strength > 1` or glTF `KHR_materials_emissive_strength`, which lets a higher `threshold` (such as `1.5`) bloom HDR light sources while leaving LDR surfaces unbloomed.
+
+### Screen-space ambient occlusion (SSAO)
+
+`environment.ssao` enables depth-based screen-space ambient occlusion in version 4 scenes, darkening only ambient light and probe/sky image-based lighting in corners and crevices while leaving direct lights unoccluded:
+
+```yaml
+environment:
+  ambientIntensity: 1
+  ssao:
+    radius: 0.5
+    intensity: 1.5
+    samples: 12
+```
+
+- `radius`: world-space sampling hemisphere radius (finite and non-negative; `0` or omitted uses `render3d.DefaultSSAOConfig().Radius`, `0.6`).
+- `intensity`: occlusion darkening strength in `[0, 4]` (finite; `0` or omitted uses `render3d.DefaultSSAOConfig().Intensity`, `1.2`).
+- `samples`: hemisphere sample count per pixel (`0` or omitted uses `render3d.DefaultSSAOConfig().SampleCount`, `12`; any non-zero value must be in `[4, 16]`).
+
+`Build` resolves `environment.ssao` into `Environment.SSAO` and `Environment.HasSSAO`, starting from `render3d.DefaultSSAOConfig()` and overriding non-zero `radius`, `intensity` and `samples`. `Environment.ForQuality(preset)` turns `HasSSAO` off whenever `preset.Effects` is false (such as `quality.DefaultPreset(quality.Low)`) and preserves it on `Medium` and `High`. At render time `Renderer` fills the active camera's projection matrix and clip planes in with `render3d.SSAOConfigFromCamera` semantics so perspective and orthographic cameras match the depth buffer.
+
+`RenderImage` calls `Renderer.RecordDepthPrepass` automatically on both its direct path (with or without SSR) and its HDR path (composing cleanly with bloom, SSR, depth of field, lens and screen effects). Custom render loops (such as an editor viewport) opt in by calling `r.RecordDepthPrepass(enc)` after `PrepareScene` / `RecordShadows` and before beginning the main render pass:
+
+```go
+r.SetViewport(float32(w), float32(h))
+r.PrepareScene(cam)
+r.RecordShadows(enc)
+if err := r.RecordDepthPrepass(enc); err != nil {
+	return err
+}
+// begin main pass and call DrawSky / Draw
+```
+
+`RecordDepthPrepass` draws opaque geometry depth-only into a single-sampled `gpu.FormatDepth32Float` texture owned by the renderer (sized by `SetViewport`), honoring alpha-mask cutouts, alpha-hash dithering, visibility dissolve, face culling, mirrored winding and depth-write state across meshes, terrain, fur and foliage, runs `render3d.SSAOPass.ComputeAO`, and binds the blurred AO texture for the main pass. When `environment.ssao` is absent, disabled, in `ShadingUnlit` or auxiliary AOV modes (`ShadingDepth`, `ShadingNormal`, `ShadingObjectID`), or when a caller never calls `RecordDepthPrepass` for the frame, the renderer binds a 1×1 white fallback AO texture so output is byte-identical to rendering without SSAO.
 
 ### Depth of field
 

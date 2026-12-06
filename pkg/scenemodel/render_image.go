@@ -340,6 +340,9 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 			return closers, err
 		}
 		closers = append(closers, sceneRT.Close)
+		if err := r.RecordDepthPrepass(enc); err != nil {
+			return closers, err
+		}
 		r.RecordScene(enc, gpu.RenderPassDesc{
 			Label:            "scenemodel.render_image.scene",
 			ColorAttachments: []gpu.ColorAttachment{{Texture: sceneRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x000000))}},
@@ -389,6 +392,9 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 	}
 	// Same order as the editor viewport: the shadow maps are recorded before the main pass samples them, and a `sky: color` scene clears to its sky color.
 	r.RecordShadows(enc)
+	if err := r.RecordDepthPrepass(enc); err != nil {
+		return closers, err
+	}
 	if err := r.RecordTransmissionBackground(enc, r.ClearColor(core.RGB(0x000000)), nil); err != nil {
 		return closers, err
 	}
@@ -416,6 +422,9 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 // recordHDR records a frame into the PostTarget's linear HDR target, runs SSR, depth of field and/or bloom there, then tone-maps and grades it into the RGBA8 software swapchain.
 func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func() error, err error) {
 	r, post, dev := ir.r, ir.post, ir.sr.Device()
+	if err := r.RecordDepthPrepass(enc); err != nil {
+		return closers, err
+	}
 	r.RecordScene(enc, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
 	color := post.HDRTarget().ColorTexture()
 	w, h := post.HDRTarget().Width(), post.HDRTarget().Height()

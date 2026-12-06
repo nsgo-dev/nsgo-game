@@ -64,8 +64,9 @@ fn alpha_hash_threshold(frag_xy: vec2<f32>) -> f32 {
 }
 ` + sceneTonemapWGSL + `
 struct SceneEnvUniform {
-	params: vec4<f32>, // x=exposure, y=tonemap_op, z=has_dir_shadow, w=has_point_shadow
-	extra: vec4<f32>,  // x=has_spot_shadow, y=ShadingDepth near, z=ShadingDepth far
+	params: vec4<f32>,   // x=exposure, y=tonemap_op, z=has_dir_shadow, w=has_point_shadow
+	extra: vec4<f32>,    // x=has_spot_shadow, y=ShadingDepth near, z=ShadingDepth far, w=0
+	viewport: vec4<f32>, // x=inv_viewport_w, y=inv_viewport_h, z=0, w=0
 }
 
 struct PBRDrawUniform {

@@ -1245,6 +1245,20 @@ func generate(root string) ([]schemaFile, error) {
 				}
 			}
 		}
+		if f.url == sceneformat.SchemaURLV4 {
+			if ssao := s.Definitions["SSAODoc"]; ssao != nil {
+				if samples := ssao.Property("samples"); samples != nil {
+					minSamples, maxSamples := float64(4), float64(16)
+					*samples = jsonschema.Schema{
+						Description: samples.Description,
+						OneOf: []*jsonschema.Schema{
+							{Types: []jsonschema.Type{jsonschema.TypeInteger}, Const: 0},
+							{Types: []jsonschema.Type{jsonschema.TypeInteger}, Minimum: &minSamples, Maximum: &maxSamples},
+						},
+					}
+				}
+			}
+		}
 		if f.url == tilemap.TilesetSchemaURL || f.url == tilemap.TilesetSchemaURLV2 {
 			// Properties are map[string]any, which Reflect allows any value in, but tilemap.ValidateTileset takes only scalars, so an editor flags the rest as the loader does.
 			scalar := &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeBoolean, jsonschema.TypeNumber, jsonschema.TypeString}}

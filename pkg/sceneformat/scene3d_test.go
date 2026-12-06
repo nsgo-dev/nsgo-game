@@ -706,6 +706,70 @@ func TestPostProcessSceneSettings(t *testing.T) {
 	}
 }
 
+func TestSSAOValidationAndSchema(t *testing.T) {
+	for _, valid := range []string{
+		"version: 4\nenvironment: {ssao: {}}\n",
+		"version: 4\nenvironment: {ssao: {samples: 0}}\n",
+		"version: 4\nenvironment: {ssao: {radius: 0.5, intensity: 4, samples: 4}}\n",
+		"version: 4\nenvironment: {ssao: {radius: 1.2, intensity: 1.5, samples: 16}}\n",
+	} {
+		if _, err := sceneformat.Parse([]byte(valid)); err != nil {
+			t.Fatalf("Parse valid SSAO %q: %v", valid, err)
+		}
+	}
+
+	schema, err := sceneformat.SceneSchema(nil)
+	if err != nil {
+		t.Fatalf("SceneSchema: %v", err)
+	}
+	for _, valid := range []string{
+		"version: 4\nenvironment:\n  ssao: {}\n",
+		"version: 4\nenvironment:\n  ssao:\n    samples: 0\n",
+		"version: 4\nenvironment:\n  ssao:\n    radius: 0.5\n    intensity: 4\n    samples: 4\n",
+		"version: 4\nenvironment:\n  ssao:\n    samples: 16\n",
+	} {
+		if err := schema.ValidateYAML([]byte(valid)); err != nil {
+			t.Fatalf("SceneSchema rejected valid SSAO %q: %v", valid, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		yaml     string
+		wantPath string
+		schema   bool
+	}{
+		{"negative radius", "version: 4\nenvironment: {ssao: {radius: -0.1}}\n", "environment.ssao.radius", true},
+		{"nan radius", "version: 4\nenvironment: {ssao: {radius: .nan}}\n", "environment.ssao.radius", false},
+		{"negative intensity", "version: 4\nenvironment: {ssao: {intensity: -0.5}}\n", "environment.ssao.intensity", true},
+		{"intensity over 4", "version: 4\nenvironment: {ssao: {intensity: 4.1}}\n", "environment.ssao.intensity", true},
+		{"inf intensity", "version: 4\nenvironment: {ssao: {intensity: .inf}}\n", "environment.ssao.intensity", false},
+		{"negative samples", "version: 4\nenvironment: {ssao: {samples: -1}}\n", "environment.ssao.samples", true},
+		{"samples 1", "version: 4\nenvironment: {ssao: {samples: 1}}\n", "environment.ssao.samples", true},
+		{"samples 3", "version: 4\nenvironment: {ssao: {samples: 3}}\n", "environment.ssao.samples", true},
+		{"samples 17", "version: 4\nenvironment: {ssao: {samples: 17}}\n", "environment.ssao.samples", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := sceneformat.Parse([]byte(tc.yaml))
+			if err == nil {
+				t.Fatalf("Parse accepted invalid SSAO %q", tc.yaml)
+			}
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) {
+				t.Fatalf("error %T (%v) is not *FieldError", err, err)
+			}
+			if gotPath := strings.Join(fe.Path, "."); gotPath != tc.wantPath {
+				t.Fatalf("FieldError.Path = %q, want %q (err=%v)", gotPath, tc.wantPath, err)
+			}
+			if tc.schema {
+				if err := schema.ValidateYAML([]byte(tc.yaml)); err == nil {
+					t.Fatalf("SceneSchema accepted invalid SSAO %q", tc.yaml)
+				}
+			}
+		})
+	}
+}
+
 func TestLightShadowSettingsRoundTripAndValidation(t *testing.T) {
 	data := []byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: lamp\n        light:\n          kind: spot\n          shadows: true\n          shadow: {bias: 0.01, normalBias: 0.02, opacity: 0.8, softness: 2, cascades: 2, maxDistance: 80}\n          fade: {begin: 20, length: 30, shadow: 10}\n          projector: textures/window.png\n")
 	scene, err := sceneformat.Parse(data)

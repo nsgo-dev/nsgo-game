@@ -284,13 +284,13 @@ func (g *GlowDoc) Clone() *GlowDoc {
 	return &out
 }
 
-// SSAODoc configures screen-space ambient occlusion (EnvironmentDoc.SSAO). Its presence turns SSAO on, and each zero field keeps render3d.DefaultSSAOConfig's value; omit the whole block to leave SSAO off. The scene model resolves it, but the renderer does not draw it yet.
+// SSAODoc configures screen-space ambient occlusion (EnvironmentDoc.SSAO), darkening ambient light and image-based lighting in corners and crevices. Its presence turns SSAO on, and each zero field keeps render3d.DefaultSSAOConfig's value; omit the whole block to leave SSAO off.
 type SSAODoc struct {
-	// Radius is the world-space sampling radius; must be finite and non-negative, and 0 keeps the default (0.6).
+	// Radius is the world-space sampling radius; must be finite and non-negative. Zero uses render3d's default (0.6).
 	Radius float32 `yaml:"radius,omitempty" schema:"minimum=0"`
-	// Intensity scales the occlusion; must be finite and in [0, 4], and 0 keeps the default (1.2).
+	// Intensity scales the occlusion darkening strength in [0, 4]; must be finite. Zero uses render3d's default (1.2).
 	Intensity float32 `yaml:"intensity,omitempty" schema:"minimum=0,maximum=4"`
-	// Samples is the number of samples per pixel; must be 0 or in [4, 16], and 0 keeps the default (12).
+	// Samples is the number of hemisphere samples per pixel; must be 0 or in [4, 16], and 0 uses render3d's default (12).
 	Samples int `yaml:"samples,omitempty" schema:"minimum=0,maximum=16"`
 }
 
@@ -1194,17 +1194,14 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 		}
 	}
 	if env.SSAO != nil {
-		for _, nv := range []namedFloat{{"radius", env.SSAO.Radius}, {"intensity", env.SSAO.Intensity}} {
-			name, value := nv.name, nv.value
-			if !isFinite(value) || value < 0 {
-				return fieldErr(at(ep, "ssao", name), "sceneformat: ssao %s %v must be finite and non-negative", name, value)
-			}
+		if !isFinite(env.SSAO.Radius) || env.SSAO.Radius < 0 {
+			return fieldErr(at(ep, "ssao", "radius"), "sceneformat: ssao radius %v must be finite and non-negative", env.SSAO.Radius)
+		}
+		if !isFinite(env.SSAO.Intensity) || env.SSAO.Intensity < 0 || env.SSAO.Intensity > 4 {
+			return fieldErr(at(ep, "ssao", "intensity"), "sceneformat: ssao intensity %v must be finite and in [0, 4]", env.SSAO.Intensity)
 		}
 		if env.SSAO.Samples != 0 && (env.SSAO.Samples < 4 || env.SSAO.Samples > 16) {
-			return fieldErr(at(ep, "ssao", "samples"), "sceneformat: ssao samples must be 0 or in [4, 16]")
-		}
-		if env.SSAO.Intensity > 4 {
-			return fieldErr(at(ep, "ssao", "intensity"), "sceneformat: ssao intensity %v must be in [0, 4]", env.SSAO.Intensity)
+			return fieldErr(at(ep, "ssao", "samples"), "sceneformat: ssao samples %d must be 0 or in [4, 16]", env.SSAO.Samples)
 		}
 	}
 	if env.Antialiasing != "" && !slices.Contains([]string{"none", "fxaa", "msaa2x", "msaa4x"}, env.Antialiasing) {

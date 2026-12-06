@@ -185,7 +185,7 @@ type Environment struct {
 	SSR render3d.SSRConfig
 	// HasSSR reports whether screen-space reflections are enabled for this environment.
 	HasSSR bool
-	// SSAO holds the resolved screen-space ambient occlusion configuration: render3d.DefaultSSAOConfig with Doc.SSAO's non-zero radius, intensity and samples applied.
+	// SSAO holds the resolved render3d.SSAOConfig from Doc.SSAO (render3d.DefaultSSAOConfig with non-zero radius, intensity and samples applied); Renderer fills the active camera's projection matrix and clip planes in at render time with render3d.SSAOConfigFromCamera semantics.
 	SSAO render3d.SSAOConfig
 	// HasSSAO reports whether screen-space ambient occlusion is enabled for this environment: true whenever Doc.SSAO is set, since a zero field there keeps the default rather than turning the effect off.
 	HasSSAO bool
@@ -210,7 +210,7 @@ func (e Environment) RequiresToneMapPass() bool {
 	return e.ColorAdjust.Enabled || e.LUTImage != nil || e.HasBloom
 }
 
-// ForQuality returns a copy of e adjusted for preset: when preset disables bloom, SSR or auto exposure (such as quality.DefaultPreset(quality.Low)), HasBloom, HasSSR and HasAutoExposure / AutoExposure.Enabled are turned off while color adjustments and tone mapping stay intact.
+// ForQuality returns a copy of e adjusted for preset: when preset disables bloom, SSR, SSAO or auto exposure (such as quality.DefaultPreset(quality.Low)), HasBloom, HasSSR, HasSSAO (following preset.Effects) and HasAutoExposure / AutoExposure.Enabled are turned off while color adjustments and tone mapping stay intact.
 func (e Environment) ForQuality(preset quality.Preset) Environment {
 	if !preset.AllowBloom() {
 		e.HasBloom = false
@@ -1000,13 +1000,13 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 
 	if doc.SSAO != nil {
 		ssao := render3d.DefaultSSAOConfig()
-		if doc.SSAO.Radius > 0 {
+		if doc.SSAO.Radius != 0 {
 			ssao.Radius = doc.SSAO.Radius
 		}
-		if doc.SSAO.Intensity > 0 {
+		if doc.SSAO.Intensity != 0 {
 			ssao.Intensity = doc.SSAO.Intensity
 		}
-		if doc.SSAO.Samples > 0 {
+		if doc.SSAO.Samples != 0 {
 			ssao.SampleCount = doc.SSAO.Samples
 		}
 		if err := ssao.Validate(); err != nil {
@@ -1028,7 +1028,6 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 		env.SSR = ssr
 		env.HasSSR = doc.SSR.EffectiveEnabled()
 	}
-
 	if doc.Glow != nil {
 		bloom := render3d.DefaultBloomConfig()
 		if doc.Glow.Threshold != nil {

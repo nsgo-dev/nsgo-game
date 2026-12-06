@@ -48,7 +48,8 @@ const (
 	if (scene_env.extra.x > 0.5) {
 		spot_vis = sample_spot_shadow_atlas(in.world_pos, geom_n);
 	}
-	let lit = shade_pbr_clustered_visibility_spots(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos);
+	let ao = textureSampleLevel(ssao_tex, ssao_samp, in.clip_pos.xy * scene_env.viewport.xy, 0.0).r;
+	let lit = shade_pbr_clustered_layered_spots_ao(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos, 1u, ao);
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 	let display = scene_tonemap_srgb(fogged, scene_env.params.x, scene_env.params.y);
 	return vec4<f32>(display, 1.0);
@@ -66,7 +67,8 @@ const (
 	if (scene_env.extra.x > 0.5) {
 		spot_vis = sample_spot_shadow_atlas(in.world_pos, geom_n);
 	}
-	let lit = shade_pbr_clustered_visibility_spots(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos);
+	let ao = textureSampleLevel(ssao_tex, ssao_samp, in.clip_pos.xy * scene_env.viewport.xy, 0.0).r;
+	let lit = shade_pbr_clustered_layered_spots_ao(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos, 1u, ao);
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 	return vec4<f32>(fogged, 1.0);
 }

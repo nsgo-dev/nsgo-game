@@ -490,6 +490,74 @@ func TestBuildEnvironmentGradingAutoExposureSSRAndQuality(t *testing.T) {
 	}
 }
 
+func TestBuildEnvironmentSSAOAndForQuality(t *testing.T) {
+	// Absent environment.ssao leaves HasSSAO false and SSAO zero.
+	plain, err := scenemodel.Build(&sceneformat.SceneDoc{
+		Version:     sceneformat.CurrentVersion,
+		Environment: &sceneformat.EnvironmentDoc{},
+	}, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build plain: %v", err)
+	}
+	if plain.Environment.HasSSAO || plain.Environment.SSAO != (render3d.SSAOConfig{}) {
+		t.Fatalf("plain SSAO = (%v, %+v), want (false, zero)", plain.Environment.HasSSAO, plain.Environment.SSAO)
+	}
+
+	// Empty ssao block enables SSAO with render3d.DefaultSSAOConfig() values.
+	defDoc, err := sceneformat.Parse([]byte("version: 4\nenvironment:\n  ssao: {}\n"))
+	if err != nil {
+		t.Fatalf("Parse default ssao: %v", err)
+	}
+	defBuilt, err := scenemodel.Build(defDoc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build default ssao: %v", err)
+	}
+	wantDef := render3d.DefaultSSAOConfig()
+	if !defBuilt.Environment.HasSSAO || defBuilt.Environment.SSAO != wantDef {
+		t.Fatalf("default SSAO = (%v, %+v), want (true, %+v)", defBuilt.Environment.HasSSAO, defBuilt.Environment.SSAO, wantDef)
+	}
+
+	// Explicit overrides update radius, intensity and sample count; samples: 0 keeps the default.
+	overDoc, err := sceneformat.Parse([]byte("version: 4\nenvironment:\n  ssao:\n    radius: 0.4\n    intensity: 1.8\n    samples: 8\n"))
+	if err != nil {
+		t.Fatalf("Parse override ssao: %v", err)
+	}
+	overBuilt, err := scenemodel.Build(overDoc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build override ssao: %v", err)
+	}
+	got := overBuilt.Environment.SSAO
+	if !overBuilt.Environment.HasSSAO || got.Radius != 0.4 || got.Intensity != 1.8 || got.SampleCount != 8 || got.Bias != wantDef.Bias || got.Power != wantDef.Power || got.BlurRadius != wantDef.BlurRadius {
+		t.Fatalf("override SSAO = (%v, %+v)", overBuilt.Environment.HasSSAO, got)
+	}
+
+	zeroSamplesDoc, err := sceneformat.Parse([]byte("version: 4\nenvironment:\n  ssao:\n    radius: 0.5\n    samples: 0\n"))
+	if err != nil {
+		t.Fatalf("Parse zero samples ssao: %v", err)
+	}
+	zeroSamplesBuilt, err := scenemodel.Build(zeroSamplesDoc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build zero samples ssao: %v", err)
+	}
+	if !zeroSamplesBuilt.Environment.HasSSAO || zeroSamplesBuilt.Environment.SSAO.Radius != 0.5 || zeroSamplesBuilt.Environment.SSAO.Intensity != wantDef.Intensity || zeroSamplesBuilt.Environment.SSAO.SampleCount != wantDef.SampleCount {
+		t.Fatalf("partial override SSAO = (%v, %+v)", zeroSamplesBuilt.Environment.HasSSAO, zeroSamplesBuilt.Environment.SSAO)
+	}
+
+	// ForQuality disables SSAO when preset.Effects is false (Low) and keeps it on Medium and High.
+	lowEnv := overBuilt.Environment.ForQuality(quality.DefaultPreset(quality.Low))
+	if lowEnv.HasSSAO {
+		t.Fatal("Low quality preset did not disable HasSSAO")
+	}
+	medEnv := overBuilt.Environment.ForQuality(quality.DefaultPreset(quality.Medium))
+	if !medEnv.HasSSAO {
+		t.Fatal("Medium quality preset disabled HasSSAO")
+	}
+	highEnv := overBuilt.Environment.ForQuality(quality.DefaultPreset(quality.High))
+	if !highEnv.HasSSAO {
+		t.Fatal("High quality preset disabled HasSSAO")
+	}
+}
+
 func TestBuildEnvironmentSkyClearColorIgnoresColorAdjust(t *testing.T) {
 	build := func(adj *sceneformat.ColorAdjustDoc) scenemodel.Environment {
 		t.Helper()
