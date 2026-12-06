@@ -465,3 +465,103 @@ func TestAdditiveAnimationRejectsDiscreteChannels(t *testing.T) {
 		})
 	}
 }
+
+// Additive clips offset the numeric light channels over the pose below, keep intensity and range at zero or above, and still leave a valid spot light once every clip has applied; light.color is a colors track and is refused like any other.
+func TestAdditiveAnimationLightChannels(t *testing.T) {
+	const cutsceneYAML = `version: 2
+kind: timeline
+length: 2s
+tracks:
+  - kind: animation
+    target: lamp
+    clips:
+      - {start: 0s, duration: 2s, animation: base.yaml}
+  - kind: animation
+    target: lamp
+    clips:
+      - {start: 0s, duration: 2s, animation: add.yaml, blend: add}
+`
+	newLamp := func(t *testing.T, add *resource.Animation) (*cutscene.TimelinePlayer, *sceneformat.LightDoc, *scenemodel.Light, error) {
+		t.Helper()
+		doc, err := sceneformat.Parse([]byte(lampSceneYAML))
+		if err != nil {
+			t.Fatalf("parse scene: %v", err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+		if err != nil {
+			t.Fatalf("build scene: %v", err)
+		}
+		anims := map[string]*resource.Animation{
+			"base.yaml": newLinearAnim(2, constTrack("light.intensity", 2)),
+			"add.yaml":  add,
+		}
+		tl, err := cutscene.NewTimelinePlayer(parseCutscene(t, cutsceneYAML), cutscene.TimelineTarget{
+			Scene3D:       &cutscene.Scene3DTarget{Built: built, Doc: doc},
+			LoadAnimation: additiveLoader(anims),
+		})
+		var light *scenemodel.Light
+		for _, l := range built.Lights {
+			if l.Object == "lamp" {
+				light = l
+			}
+		}
+		return tl, findObject(doc, "lamp").Light, light, err
+	}
+
+	t.Run("offsets", func(t *testing.T) {
+		tl, doc, built, err := newLamp(t, newLinearAnim(2,
+			constTrack("light.intensity", 0.5),
+			constTrack("light.range", 1),
+			constTrack("light.outerCone", 5),
+			constTrack("light.innerCone", 2),
+		))
+		if err != nil {
+			t.Fatalf("NewTimelinePlayer: %v", err)
+		}
+		tl.Seek(time.Second)
+		if got := doc.EffectiveIntensity(); got != 2.5 {
+			t.Errorf("intensity = %v, want the replace clip's 2 + 0.5 = 2.5", got)
+		}
+		if doc.Range != 9 {
+			t.Errorf("range = %v, want 8 + 1 = 9", doc.Range)
+		}
+		if got := doc.EffectiveOuterCone(); got != 25 {
+			t.Errorf("outerCone = %v, want 20 + 5 = 25", got)
+		}
+		if doc.InnerCone != 12 {
+			t.Errorf("innerCone = %v, want 10 + 2 = 12", doc.InnerCone)
+		}
+		if built == nil || built.Doc.EffectiveIntensity() != 2.5 {
+			t.Errorf("built light = %+v, want the renderer's light to carry intensity 2.5", built)
+		}
+	})
+
+	t.Run("clamps", func(t *testing.T) {
+		tl, doc, _, err := newLamp(t, newLinearAnim(2,
+			constTrack("light.intensity", -5),
+			constTrack("light.range", -20),
+			constTrack("light.innerCone", 30),
+		))
+		if err != nil {
+			t.Fatalf("NewTimelinePlayer: %v", err)
+		}
+		tl.Seek(time.Second)
+		if got := doc.EffectiveIntensity(); got != 0 {
+			t.Errorf("intensity = %v, want 2 - 5 clamped to 0", got)
+		}
+		if doc.Range != 0 {
+			t.Errorf("range = %v, want 8 - 20 clamped to 0", doc.Range)
+		}
+		if outer := doc.EffectiveOuterCone(); doc.InnerCone >= outer {
+			t.Errorf("innerCone = %v, want it pinned below outerCone %v", doc.InnerCone, outer)
+		}
+	})
+
+	t.Run("color refused", func(t *testing.T) {
+		_, _, _, err := newLamp(t, newLinearAnim(2, resource.Track{Property: "light.color", Colors: []resource.ColorKey{{Time: 0, Color: "#ffffff"}, {Time: 2, Color: "#ff0000"}}}))
+		var fieldErr *cutscene.TimelineFieldError
+		if !errors.As(err, &fieldErr) || fieldErr.Field != "tracks[1].clips[0].blend" {
+			t.Fatalf("NewTimelinePlayer error = %v, want a field error on tracks[1].clips[0].blend", err)
+		}
+	})
+}
