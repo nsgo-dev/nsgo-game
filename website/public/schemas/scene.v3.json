@@ -3124,7 +3124,7 @@
       "additionalProperties": false
     },
     "Particles3DRef": {
-      "description": "Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene format records it; Build does not create an emitter from it yet.",
+      "description": "Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver and exposes its CPU emitter on Built.Emitters3D.",
       "type": "object",
       "properties": {
         "file": {
