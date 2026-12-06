@@ -446,7 +446,8 @@ func (e *Editor) syncBuilt3D(built *scenemodel.Built) {
 	// Sync live light and 3D camera parameters in-place so handle drags (range, cone, FOV, far)
 	// and inspector edits update without rebuilding meshes or GPU uploads.
 	for _, l := range built.Lights {
-		if l == nil {
+		// A light imported from the object's model keeps the glTF light's values; only the object's own light follows its light field.
+		if l == nil || l.ModelNode != "" {
 			continue
 		}
 		if o, _ := e.FindResolvedObject(l.Object); o != nil {

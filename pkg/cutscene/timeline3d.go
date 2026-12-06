@@ -352,7 +352,8 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 			}
 		}
 		for _, light := range s3.Built.Lights {
-			if light != nil && light.Object != "" {
+			// A light imported from the object's model (ModelNode set) is not the object's own light, which light tracks animate.
+			if light != nil && light.Object != "" && light.ModelNode == "" {
 				p.lights3D[light.Object] = light
 			}
 		}
