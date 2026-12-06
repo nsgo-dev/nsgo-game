@@ -116,7 +116,7 @@ func (p *TimelinePlayer) prepareParentTracks() error {
 				parentIdx: pi,
 				clipIdx:   ci,
 			})
-			if cl.Hold {
+			if cl.effectiveHold(false) {
 				events = append(events, parentEvent{
 					at:        end,
 					isStart:   false,
@@ -144,7 +144,10 @@ func (p *TimelinePlayer) prepareParentTracks() error {
 		return cmp.Compare(a.clipIdx, b.clipIdx)
 	})
 
-	defer p.restorePrecompute3D()
+	defer func() {
+		p.restorePrecompute3D()
+		p.resetSimulationAfterPrecompute()
+	}()
 
 	for _, ev := range events {
 		rt := &p.parentTracks[ev.parentIdx]
@@ -156,7 +159,7 @@ func (p *TimelinePlayer) prepareParentTracks() error {
 		if ev.isStart {
 			p.poseTransforms3DAt(ev.at, ev.parentIdx, false)
 			// If the immediately preceding clip on this same track holds its release pose, a keepWorld: true clip starts from that held pose.
-			if cl.EffectiveKeepWorld() && ev.clipIdx > 0 && rt.track.Clips[ev.clipIdx-1].Hold && rt.clips[ev.clipIdx-1].hasHeld {
+			if cl.EffectiveKeepWorld() && ev.clipIdx > 0 && rt.track.Clips[ev.clipIdx-1].effectiveHold(false) && rt.clips[ev.clipIdx-1].hasHeld {
 				p.writeWorldMatrix3D(childID, rt.clips[ev.clipIdx-1].heldWorld)
 			}
 			if err := p.checkParentDecomposable(rt.trackIndex, ev.clipIdx, cl, childID); err != nil {
@@ -373,7 +376,7 @@ func (p *TimelinePlayer) evalParentTrack(rt *parentTrackRuntime, at time.Duratio
 		}
 		lastEnded = ci
 	}
-	if lastEnded >= 0 && rt.track.Clips[lastEnded].Hold && rt.clips[lastEnded].hasHeld {
+	if lastEnded >= 0 && rt.track.Clips[lastEnded].effectiveHold(false) && rt.clips[lastEnded].hasHeld {
 		p.writeWorldMatrix3D(rt.track.Target, rt.clips[lastEnded].heldWorld)
 	}
 }
@@ -437,9 +440,10 @@ func (p *TimelinePlayer) restorePrecompute3D() {
 	p.restoreDriverNonTransformSnapshot3D()
 }
 
-// poseTransforms3DAt evaluates 3D actor tracks, transform-channel animation clips, driver tracks and parent tracks [0, upToParentTrack) at at without firing callbacks or mutating playback state.
+// poseTransforms3DAt evaluates simulation tracks, 3D actor tracks, transform-channel animation clips, driver tracks and parent tracks [0, upToParentTrack) at at without firing callbacks or mutating playback state.
 func (p *TimelinePlayer) poseTransforms3DAt(at time.Duration, upToParentTrack int, inclusiveEnd bool) {
 	p.restorePrecompute3D()
+	p.evalSimulations(at)
 	for _, id := range p.actorOrder {
 		pose, _, _ := p.evalActor3D(id, at)
 		p.writeActor3D(id, pose)
@@ -462,7 +466,7 @@ func (p *TimelinePlayer) poseTransforms3DAt(at time.Duration, upToParentTrack in
 			if active {
 				local = at - start
 				weight = clipBlendWeight(local, dur, time.Duration(ac.clip.EaseIn), time.Duration(ac.clip.EaseOut), ac.clip.Easing)
-			} else if ac.clip.Hold && ac.clip.EaseOut == 0 {
+			} else if ac.clip.effectiveHold(false) && ac.clip.EaseOut == 0 {
 				local = dur
 				weight = 1
 			} else {
@@ -516,9 +520,11 @@ func (p *TimelinePlayer) worldPos3DAtTime(id string, at time.Duration) math3d.Ve
 		savedDocs[k] = newDocPose3D(o)
 	}
 	savedDriver := p.saveDriverNonTransform3D()
+	savedSim := p.saveSimState()
 	p.poseTransforms3DAt(at, len(p.parentTracks), false)
 	p.evalConstraints(at)
 	pos := p.worldMatrix3D(id).TransformPoint(math3d.Vec3Zero())
+	p.restoreSimState(savedSim)
 	for k, tr := range savedNodes {
 		if n := p.nodes3D[k]; n != nil {
 			n.Local = tr

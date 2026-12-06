@@ -141,6 +141,7 @@ type TimelinePlayer struct {
 	parentTracks       []parentTrackRuntime
 	springTracks       []springTrackRuntime
 	driverTracks       []driverTrackRuntime
+	sim                *simRuntime
 	touchedOrder       []string
 
 	// Live playback state.

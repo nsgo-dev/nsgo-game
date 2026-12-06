@@ -86,6 +86,7 @@ var builtinTrackKinds = []TrackKind{
 	TrackDriver,
 	TrackParent,
 	TrackSpring,
+	TrackSimulation,
 }
 
 // IsBuiltinTrackKind reports whether kind is one of the built-in timeline track kinds.
@@ -222,6 +223,10 @@ func cloneAnyValue(v any) any {
 
 func cloneClipForFactory(cl Clip) Clip {
 	cp := cl
+	if cl.Hold != nil {
+		v := *cl.Hold
+		cp.Hold = &v
+	}
 	cp.Custom = cloneAnyMap(cl.Custom)
 	return cp
 }

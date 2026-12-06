@@ -154,6 +154,7 @@ tracks:
 | `copy`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（受约束的场景对象 ID）、`clips` | `target`（源场景对象 ID），`location`、`rotation`、`scale` 至少设置一项（由 `xyz` 中不重复的小写字母组成），可选 `mix`（默认 `replace`，或 `add`）、`offset`（`[x, y, z]`，仅在与 `location` 同用时合法）、`influence`（`(0, 1]`）、`easeIn`、`easeOut`、`easing`。见下文“复制轨道（3D）”。 |
 | `parent`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（被携带子对象的场景对象 ID）、`clips` | `parent`（子对象跟随的场景对象 ID），可选 `keepWorld`（默认 `true`；设为 `false` 时可选 `pos` `[x, y, z]` 局部偏移与 `euler` `[pitch, yaw, roll]` 角度），可选 `hold`（片段结束后保留释放瞬间的世界姿态）。见下文“父级轨道（3D）”。 |
 | `spring`（3D，场景 v4+） | `id`、`name`、`kind`、`root`、`tip`（场景对象 ID，`tip` 位于 `root` 下方）、`spring`、`clips` | `spring` 包含非负的 `stiffness` 与 `radius`、`[0, 1]` 范围内的 `drag`、可选的 `gravity` 与 `wind`，以及可选的、附在其他场景对象上的球形 `colliders`（`object`、`radius`、`offset`）；片段可选 `easeIn`、`easeOut`、`easing`。见下文“弹簧轨道（3D）”。 |
+| `simulation`（3D，场景 v4+） | `id`、`name`、`kind`、`clips`（不含 `target`；片段不可重叠） | `start`、`duration`（最长 `60s`），可选 `hold`（默认 `true`：片段结束后保持最终模拟姿态；`false` 恢复初始快照姿态）。以 60 Hz 固定步长重放 `Scene3DTarget.Physics`。见下文“3D 刚体模拟轨道”。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
 
 `kind: aim` 轨道在每次 `Update` 与 `Seek` 中让场景对象的本地 -Z 轴朝向移动目标或世界坐标点。`axis: yaw` 只绕 +Y 旋转，保留俯仰与滚转；对象与目标必须是 3D 场景对象，且不能把自身或子对象作为目标。
@@ -424,6 +425,28 @@ tracks:
 - 碰撞体是一个球体，球心为其对象局部空间中的 `offset`，`radius` 按对象的世界缩放放大；其他轨道移动该对象时碰撞体随之移动。关节中心始终留在每个碰撞体之外。
 - `spring` 轨道只用于 3D。`Parse` 拒绝缺少 `root`、`tip` 或 `spring`、`root` 与 `tip` 相同或带有轨道级 `target` 的轨道，拒绝负的 `stiffness` 或 `radius`、超出 [0, 1] 的 `drag`、非有限向量、缺少 `object` 的碰撞体，以及带有 `hold` 或其他类型字段的片段。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的对象、不在 `root` 下方的 `tip`、`root` 到 `tip` 前一个关节中缩放非均匀的关节，以及属于该链条的碰撞体对象。
 
+### 3D 刚体模拟轨道
+
+`kind: simulation` 轨道从初始快照确定性地重放 `physics3d.World` 到当前时间轴时刻，使倾倒的箱子、坠落的碎片等刚体运动在 `Update` 与任意乱序 `Seek` 下都纯粹是时间轴时刻的函数。
+
+```yaml
+- id: sim
+  name: Simulation
+  kind: simulation
+  clips:
+    - id: fall
+      start: 500ms
+      duration: 2.5s
+      hold: true   # 默认 true；设为 hold: false 可在片段结束后恢复初始姿态
+```
+
+- **目标绑定（`Scene3DTarget.Physics` 与 `PhysicsBodies`）**：在 `Scene3DTarget.Physics` 中传入 `*physics3d.World`，在 `Scene3DTarget.PhysicsBodies` 中将场景对象 ID 映射到对应的 `*physics3d.Body`（例如来自 `scenemodel.BuildPhysics`）。若 `Physics` 为 nil，`NewTimelinePlayer` 会返回指明该模拟轨道的错误（`tracks[i].kind`）。`NewTimelinePlayer` 会调用一次 `World.Save()` 记录初始快照。
+- **60 Hz 固定步长与 60 秒上限**：每个片段使用片段局部时间（`start` 处 `t = 0` 即初始快照）。在片段局部时间 `s`，目标步数为 `floor(s / (1/60 s))` 个完整的 `1/60 s` 步长（不执行不足一步的小数余量步），上限为 3600 步（60 秒）。`Parse` 拒绝超过 `60s` 的片段时长、同一轨道上重叠的片段、轨道级 `target`，以及除 `start`、`duration`、`hold`、`id`、`label` 以外的任何片段字段。
+- **快照缓存**：向前推进时，播放器每隔 30 步（0.5 秒，每个片段占用有界内存）缓存一份 `World.Save()` 快照。向前播放从当前步继续推进；向后 Seek 或跨段跳转会恢复不晚于目标步的最近缓存快照并从那里重放，使随机 `Seek` 保持在每帧 O(30) 步左右，且与逐帧 `Update` 逐比特一致（`World.Checksum()` 相同）。
+- **姿态写回、`hold`、`Reset` 与 `Skip`**：每次求值结束后，每个绑定刚体的 `Pos` 与 `Rot` 会写回其 `scene3d.Node`（通过 `Scene3DTarget.Node` 或 `Built.Objects` 解析）和场景对象文档，并保留原有缩放。片段开始前应用初始快照姿态。片段结束后，`hold: true`（默认）保持最终模拟姿态，`hold: false` 恢复初始快照姿态。`Reset` 恢复初始快照，`Skip` 计算 `length` 处的最终姿态。
+- **求值顺序与运动学刚体**：模拟轨道在每帧**最先**求值，位于 `actor`、`animation`、`activation`、`driver`、`parent`、`copy`、`aim`、`ik`、`splineik`、`spring` 与 `camera` 轨道之前。同一帧内驱动同一对象的角色、动画、约束或 IK 片段会在模拟之后覆盖物理姿态。设置了 `Kinematic: true` 的绑定刚体会在每个固定模拟步调用 `World.Step` 前从这些轨道（角色、动画、驱动器、父级、复制、瞄准、IK 与样条 IK）读取其世界 `Pos` 与 `Rot`，因此由时间轴驱动的运动学物体能够确定性地推动动态刚体。
+- **多个 simulation 轨道**：轨道共享同一个物理世界。多个轨道同时生效或处于保持状态时，播放器保留片段局部固定步数最大的状态，并以文档顺序（靠后的轨道优先）作为相同步数时的确定性决胜规则，后面的短片段或保持状态不会遮蔽前面较长的模拟。
+- **`simulation` 轨道只用于 3D**：`Parse` 拒绝与 2D 动作混用，`NewTimelinePlayer` 与 `game check` 拒绝 2D 或版本低于 4 的场景，且 `game check` 会在引用场景中没有任何 `body3d` 对象时发出警告。
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
 ```yaml
@@ -565,6 +588,7 @@ player.Step(dt)
 - 校验 `copy` 轨道所用的场景是版本 4+ 的 3D 场景，其轨道 `target` 与每个片段的 `target` 都存在，且没有片段的 `target` 是受约束对象自身或其子孙对象。
 - 校验 `parent` 轨道所用的场景是版本 4+ 的 3D 场景，其 `target` 与每个片段的 `parent` 都存在，且没有任何片段形成父子循环（包括与场景层级或同时生效的多条 `parent` 轨道构成的环）。
 - 校验 `spring` 轨道所用的场景是版本 4+ 的 3D 场景，其 `root`、`tip` 与每个碰撞体的 `object` 都存在，`tip` 位于 `root` 下方，从 `root` 到 `tip` 前一个关节的每个关节各轴缩放相同，且没有碰撞体对象属于该链条。
+- 校验 `simulation` 轨道所用的场景是版本 4+ 的 3D 场景，并在场景中没有任何 `body3d` 对象时发出警告。
 - 检测嵌套过场动画的递归循环引用及超过 `cutscene.MaxNestingDepth` 的嵌套深度。
 - 校验每个对白片段的 `line` ID 是否存在于项目的 YAML 本地化字符串表（`l10n.ParseYAML`）中，缺失时报告精确的文件与行号。
 

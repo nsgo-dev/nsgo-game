@@ -37,9 +37,10 @@ type sceneObjInfo struct {
 }
 
 type sceneCutsceneInfo struct {
-	version int
-	is3D    bool
-	objects map[string]sceneObjInfo
+	version   int
+	is3D      bool
+	hasBody3D bool
+	objects   map[string]sceneObjInfo
 }
 
 // hasModelCamera reports whether target names a camera on a glTF node of a model object, written "<object>/<node>" as scenemodel registers it. An object from an instanced scene has an ID with a '/' in it ("<instance>/<id>") and a glTF node name may contain one too, so every split is tried, the longest object ID first.
@@ -292,6 +293,10 @@ func (c *checker) checkCutscene(p string) {
 		case cutscene.TrackSpring:
 			if sInfo != nil {
 				c.checkSpringTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
+			}
+		case cutscene.TrackSimulation:
+			if sInfo != nil {
+				c.checkSimulationTrack(p, doc.Scene, sInfo, tIdx, lineAt)
 			}
 		case cutscene.TrackControl:
 			if tr.Target != "" && sInfo != nil {
@@ -648,6 +653,21 @@ func (c *checker) checkCopyTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *
 	}
 }
 
+// checkSimulationTrack checks a simulation track against its cutscene's scene: the scene is a version 4+ 3D scene, and warns when the scene has no body3d objects.
+func (c *checker) checkSimulationTrack(p, scene string, sInfo *sceneCutsceneInfo, tIdx string, lineAt func(...string) int) {
+	if sInfo.version < 4 {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene simulation track: simulation tracks require a version 4+ 3D scene, but %q is version %d", scene, sInfo.version)
+		return
+	}
+	if !sInfo.is3D {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene simulation track: simulation tracks cannot run in 2D scene %q", scene)
+		return
+	}
+	if !sInfo.hasBody3D {
+		c.warning(p, lineAt("tracks", tIdx, "kind"), "cutscene simulation track: scene %q has no body3d objects", scene)
+	}
+}
+
 // uniformScale3 reports whether s scales every axis by the same amount, with the tolerance cutscene.NewTimelinePlayer uses for an ik track's upper joint.
 func uniformScale3(s [3]float32) bool {
 	const tol = 1e-4
@@ -756,8 +776,12 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 		doc = resolved
 	}
 	objs := make(map[string]sceneObjInfo)
+	hasBody3D := false
 	for li := range doc.Layers {
 		sceneformat.WalkObjects(doc.Layers[li].Objects, func(o, po *sceneformat.ObjectDoc) bool {
+			if _, ok := o.Components[sceneformat.Body3DComponentName]; ok {
+				hasBody3D = true
+			}
 			info := sceneObjInfo{
 				hasCamera: o.Camera != nil,
 				hasPath3D: o.Path3D != nil,
@@ -805,9 +829,10 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 		})
 	}
 	info := &sceneCutsceneInfo{
-		version: doc.Version,
-		is3D:    cutscene.SceneIs3D(doc),
-		objects: objs,
+		version:   doc.Version,
+		is3D:      cutscene.SceneIs3D(doc),
+		hasBody3D: hasBody3D,
+		objects:   objs,
 	}
 	c.sceneInfo[scenePath] = info
 	return info

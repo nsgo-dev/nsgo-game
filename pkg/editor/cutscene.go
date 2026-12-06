@@ -2846,7 +2846,7 @@ func cutsceneClipDisplayLabel(kind cutscene.TrackKind, cl cutscene.Clip) string 
 		return "Active"
 	case cutscene.TrackAnimation:
 		base := strings.TrimSuffix(path.Base(cl.Animation), path.Ext(cl.Animation))
-		if cl.Hold {
+		if cl.Hold != nil && *cl.Hold {
 			return base + " · hold"
 		}
 		return base
@@ -2924,6 +2924,10 @@ func cloneCutsceneClip(cl cutscene.Clip) cutscene.Clip {
 	cp.Zoom = cloneFloat32Ptr(cl.Zoom)
 	cp.Speed = cloneFloat32Ptr(cl.Speed)
 	cp.Volume = cloneFloat32Ptr(cl.Volume)
+	if cl.Hold != nil {
+		v := *cl.Hold
+		cp.Hold = &v
+	}
 	if cl.Custom != nil {
 		cp.Custom = cloneCutsceneAnyMap(cl.Custom)
 	}

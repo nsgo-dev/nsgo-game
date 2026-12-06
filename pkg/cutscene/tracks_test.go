@@ -80,7 +80,7 @@ func TestAnimationTrackAdditiveBlend(t *testing.T) {
 	}
 	fsys := fstest.MapFS{"anims/add.yaml": {Data: data}, "anims/base.yaml": {Data: baseData}}
 	c := cutscene.Cutscene{Version: 2, Kind: cutscene.KindTimeline, Length: cutscene.Duration(time.Second), Tracks: []cutscene.Track{
-		{Kind: cutscene.TrackAnimation, Target: "knight", Clips: []cutscene.Clip{{Start: 0, Duration: cutscene.Duration(time.Second), Animation: "anims/base.yaml", Hold: true}}},
+		{Kind: cutscene.TrackAnimation, Target: "knight", Clips: []cutscene.Clip{{Start: 0, Duration: cutscene.Duration(time.Second), Animation: "anims/base.yaml", Hold: new(true)}}},
 		{Kind: cutscene.TrackAnimation, Target: "knight", Clips: []cutscene.Clip{{Start: 0, Duration: cutscene.Duration(time.Second), Animation: "anims/add.yaml", Blend: cutscene.BlendAdd}}},
 	}}
 	tp, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: doc, FS: fsys})
@@ -566,7 +566,7 @@ func TestAnimationTrackEaseInOutHoldAndScrubbing(t *testing.T) {
 				Start:     cutscene.Duration(1 * time.Second),
 				Duration:  cutscene.Duration(2 * time.Second),
 				Animation: "anims/wave.anim.yaml",
-				Hold:      true,
+				Hold:      new(true),
 			}},
 		}},
 	}
@@ -1456,7 +1456,7 @@ func retimedAnimFS(t *testing.T, loop bool) fstest.MapFS {
 
 func TestAnimationClipRetimingHoldPastEnd(t *testing.T) {
 	doc := makeSceneForTracks()
-	c := cutscene.Cutscene{Version: 2, Kind: cutscene.KindTimeline, Length: 4 * cutscene.Duration(time.Second), Tracks: []cutscene.Track{{Kind: cutscene.TrackAnimation, Target: "knight", Clips: []cutscene.Clip{{Start: 0, Duration: cutscene.Duration(time.Second), Animation: "anims/linear.anim.yaml", Speed: f32Ptr(0.5), ClipOffset: cutscene.Duration(100 * time.Millisecond), Hold: true}}}}}
+	c := cutscene.Cutscene{Version: 2, Kind: cutscene.KindTimeline, Length: 4 * cutscene.Duration(time.Second), Tracks: []cutscene.Track{{Kind: cutscene.TrackAnimation, Target: "knight", Clips: []cutscene.Clip{{Start: 0, Duration: cutscene.Duration(time.Second), Animation: "anims/linear.anim.yaml", Speed: f32Ptr(0.5), ClipOffset: cutscene.Duration(100 * time.Millisecond), Hold: new(true)}}}}}
 	tp, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Doc: doc, FS: retimedAnimFS(t, false)})
 	if err != nil {
 		t.Fatal(err)

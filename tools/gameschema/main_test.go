@@ -965,6 +965,13 @@ tracks:
         easeIn: 200ms
         easeOut: 200ms
         hold: true
+  - kind: simulation
+    clips:
+      - start: 500ms
+        duration: 2.5s
+      - start: 3s
+        duration: 2s
+        hold: false
   - kind: mygame.lights
     clips:
       - start: 0s

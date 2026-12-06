@@ -404,7 +404,7 @@ func (p *TimelinePlayer) evalDriverTracksAt(at time.Duration, inclusiveEnd, repo
 		}
 		if !hasClip && lastEnded >= 0 {
 			cl := &tr.Clips[lastEnded]
-			if cl.Hold && cl.EaseOut == 0 {
+			if cl.effectiveHold(false) && cl.EaseOut == 0 {
 				local = time.Duration(cl.Duration)
 				weight = 1
 				hasClip = true

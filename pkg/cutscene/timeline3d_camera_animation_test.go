@@ -122,7 +122,7 @@ func assertNear(t *testing.T, what string, got, want float32) {
 func TestTimeline3DCameraAnimationProjection(t *testing.T) {
 	anim := zoomAnimation()
 	times := []float32{0, 0.5, 1.2, 1.7, 2}
-	c := lensCutscene(2*time.Second, cutscene.Clip{Duration: cutscene.Duration(2 * time.Second), Hold: true})
+	c := lensCutscene(2*time.Second, cutscene.Clip{Duration: cutscene.Duration(2 * time.Second), Hold: new(true)})
 
 	t.Run("doc", func(t *testing.T) {
 		doc := lensSceneDoc(sceneformat.Camera3DDoc{FOV: f32Ptr(60)})
@@ -214,7 +214,7 @@ func TestTimeline3DCameraAnimationOrthoNearFar(t *testing.T) {
 		{Property: "camera.near", Keys: []resource.Key{{Time: 0, Value: -2}, {Time: 1, Value: 1500}}},
 	}}
 	doc := lensSceneDoc(sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionOrthographic, OrthoHeight: f32Ptr(6)})
-	p := newLensPlayer(t, lensCutscene(time.Second, cutscene.Clip{Duration: cutscene.Duration(time.Second), Hold: true}), &cutscene.Scene3DTarget{Doc: doc}, anim)
+	p := newLensPlayer(t, lensCutscene(time.Second, cutscene.Clip{Duration: cutscene.Duration(time.Second), Hold: new(true)}), &cutscene.Scene3DTarget{Doc: doc}, anim)
 	p.Seek(500 * time.Millisecond)
 	proj := timelineCamera(t, p).Projection
 	assertNear(t, "orthoHeight", proj.OrthoHeight, 4.5)
@@ -236,7 +236,7 @@ func TestTimeline3DCameraAnimationClampsBezierOvershoot(t *testing.T) {
 		t.Fatalf("test curve samples %v at 0.5s, want an overshoot past 180", v)
 	}
 	doc := lensSceneDoc(sceneformat.Camera3DDoc{FOV: f32Ptr(60)})
-	p := newLensPlayer(t, lensCutscene(time.Second, cutscene.Clip{Duration: cutscene.Duration(time.Second), Hold: true}), &cutscene.Scene3DTarget{Doc: doc}, anim)
+	p := newLensPlayer(t, lensCutscene(time.Second, cutscene.Clip{Duration: cutscene.Duration(time.Second), Hold: new(true)}), &cutscene.Scene3DTarget{Doc: doc}, anim)
 	p.Seek(500 * time.Millisecond)
 	cam := timelineCamera(t, p)
 	got := fovDeg(cam)
@@ -257,7 +257,7 @@ func TestTimeline3DCameraAnimationUseCameraAndGameplayCamera(t *testing.T) {
 	gameplay := *scene3d.NewPerspectiveCamera(math3d.Vec3{X: -5, Y: 4, Z: 9}, math3d.DegToRad(70), lensAspect, 0.1, 100)
 	anim := numericAnimation(2, "camera.fov", resource.Key{Time: 0, Value: 50}, resource.Key{Time: 2, Value: 20})
 	c := cutscene.Cutscene{Version: 2, Kind: cutscene.KindTimeline, Length: cutscene.Duration(2 * time.Second), Tracks: []cutscene.Track{
-		{Kind: cutscene.TrackAnimation, Target: "alt", Clips: []cutscene.Clip{{Duration: cutscene.Duration(2 * time.Second), Animation: "lens", Hold: true}}},
+		{Kind: cutscene.TrackAnimation, Target: "alt", Clips: []cutscene.Clip{{Duration: cutscene.Duration(2 * time.Second), Animation: "lens", Hold: new(true)}}},
 		{Kind: cutscene.TrackCamera, Clips: []cutscene.Clip{{Start: cutscene.Duration(time.Second), Duration: cutscene.Duration(time.Second), Action: cutscene.ActionUseCamera, Target: "alt"}}},
 	}}
 	p := newLensPlayer(t, c, &cutscene.Scene3DTarget{Built: built, GameplayCamera: func() scene3d.Camera { return gameplay }}, anim)
@@ -282,7 +282,7 @@ func TestTimeline3DCameraAnimationComponentMapKeepsWorking(t *testing.T) {
 	}}}}
 	anim := numericAnimation(1, "camera.zoom", resource.Key{Time: 0, Value: 1}, resource.Key{Time: 1, Value: 3})
 	c := cutscene.Cutscene{Version: 2, Kind: cutscene.KindTimeline, Length: cutscene.Duration(time.Second), Tracks: []cutscene.Track{
-		{Kind: cutscene.TrackAnimation, Target: "rig", Clips: []cutscene.Clip{{Duration: cutscene.Duration(time.Second), Animation: "lens", Hold: true}}},
+		{Kind: cutscene.TrackAnimation, Target: "rig", Clips: []cutscene.Clip{{Duration: cutscene.Duration(time.Second), Animation: "lens", Hold: new(true)}}},
 	}}
 	p := newLensPlayer(t, c, &cutscene.Scene3DTarget{Doc: doc}, anim)
 	p.Seek(500 * time.Millisecond)
@@ -392,7 +392,7 @@ func renderLens(t *testing.T, built *scenemodel.Built, cam scene3d.Camera) *imag
 func TestTimeline3DCameraAnimationGolden(t *testing.T) {
 	t.Run("push_in", func(t *testing.T) {
 		built := buildLens(t, lensSceneDoc(sceneformat.Camera3DDoc{FOV: f32Ptr(60)}))
-		c := lensCutscene(2*time.Second, cutscene.Clip{Duration: cutscene.Duration(2 * time.Second), Hold: true})
+		c := lensCutscene(2*time.Second, cutscene.Clip{Duration: cutscene.Duration(2 * time.Second), Hold: new(true)})
 		p := newLensPlayer(t, c, &cutscene.Scene3DTarget{Built: built}, zoomAnimation())
 		for _, tc := range []struct {
 			at   time.Duration
@@ -410,7 +410,7 @@ func TestTimeline3DCameraAnimationGolden(t *testing.T) {
 	t.Run("ortho", func(t *testing.T) {
 		built := buildLens(t, lensSceneDoc(sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionOrthographic, OrthoHeight: f32Ptr(6)}))
 		anim := numericAnimation(1, "camera.orthoHeight", resource.Key{Time: 0, Value: 6}, resource.Key{Time: 1, Value: 3})
-		p := newLensPlayer(t, lensCutscene(time.Second, cutscene.Clip{Duration: cutscene.Duration(time.Second), Hold: true}), &cutscene.Scene3DTarget{Built: built}, anim)
+		p := newLensPlayer(t, lensCutscene(time.Second, cutscene.Clip{Duration: cutscene.Duration(time.Second), Hold: new(true)}), &cutscene.Scene3DTarget{Built: built}, anim)
 		for _, tc := range []struct {
 			at   time.Duration
 			name string
@@ -428,7 +428,7 @@ func TestTimeline3DCameraAnimationGolden(t *testing.T) {
 			{Property: "posZ", Keys: []resource.Key{{Time: 0, Value: 4}, {Time: 2, Value: 8}}},
 			{Property: "camera.fov", Keys: []resource.Key{{Time: 0, Value: 60}, {Time: 2, Value: endFOV}}},
 		}}
-		c := lensCutscene(2*time.Second, cutscene.Clip{Duration: cutscene.Duration(2 * time.Second), Hold: true}, cutscene.Track{
+		c := lensCutscene(2*time.Second, cutscene.Clip{Duration: cutscene.Duration(2 * time.Second), Hold: new(true)}, cutscene.Track{
 			Kind: cutscene.TrackCamera, Clips: []cutscene.Clip{{Duration: cutscene.Duration(2 * time.Second), Action: cutscene.ActionUseCamera, Target: "cam"}},
 		})
 		p := newLensPlayer(t, c, &cutscene.Scene3DTarget{Built: built}, anim)
@@ -443,7 +443,7 @@ func TestTimeline3DCameraAnimationGolden(t *testing.T) {
 func TestTimeline3DCameraAnimationAdditive(t *testing.T) {
 	// Additive keys are offsets: -20 is out of range as an absolute fov but valid as a change to the scene's 60.
 	anim := numericAnimation(1, "camera.fov", resource.Key{Time: 0, Value: 0}, resource.Key{Time: 1, Value: -20})
-	c := lensCutscene(time.Second, cutscene.Clip{Duration: cutscene.Duration(time.Second), Blend: cutscene.BlendAdd, Hold: true})
+	c := lensCutscene(time.Second, cutscene.Clip{Duration: cutscene.Duration(time.Second), Blend: cutscene.BlendAdd, Hold: new(true)})
 	doc := lensSceneDoc(sceneformat.Camera3DDoc{FOV: f32Ptr(60)})
 	p := newLensPlayer(t, c, &cutscene.Scene3DTarget{Doc: doc}, anim)
 	p.Seek(500 * time.Millisecond)

@@ -152,7 +152,7 @@ tracks:
 		t.Fatalf("parsed track = %+v", c.Tracks)
 	}
 	clips := c.Tracks[0].Clips
-	if clips[0].KeepWorld != nil || !clips[0].EffectiveKeepWorld() || !clips[0].Hold || clips[0].Parent != "hand" {
+	if clips[0].KeepWorld != nil || !clips[0].EffectiveKeepWorld() || clips[0].Hold == nil || !*clips[0].Hold || clips[0].Parent != "hand" {
 		t.Fatalf("clip 0 = %+v", clips[0])
 	}
 	if clips[1].KeepWorld == nil || !*clips[1].KeepWorld || !clips[1].EffectiveKeepWorld() {

@@ -1335,7 +1335,6 @@ tracks:
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
 	}
 }
-
 func TestCheckCutsceneParticles3D(t *testing.T) {
 	const scene3D = `version: 4
 name: Spark
@@ -1484,5 +1483,156 @@ tracks:
 				t.Fatalf("problem = %s (line %d), want %s:%d containing %q", p.String(), p.Line, cutPath, tc.wantLine, tc.wantPath)
 			}
 		})
+	}
+}
+
+func TestCheckCutsceneSimulationTrack(t *testing.T) {
+	const sceneWithBody3D = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+        components:
+          body3d:
+            version: 1
+            kind: static
+          collider3d:
+            version: 1
+            shape: box
+      - id: crate
+        mesh: box
+        y: 4
+        components:
+          body3d:
+            version: 1
+            kind: dynamic
+            mass: 2
+          collider3d:
+            version: 1
+            shape: box
+`
+	const sceneWithoutBody3D = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+      - id: crate
+        mesh: box
+        y: 4
+`
+	const scene2D = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: door
+`
+	const simCutWithBody = `version: 2
+kind: timeline
+scene: scenes/with_body.scene.yaml
+length: 3s
+tracks:
+  - id: sim
+    kind: simulation
+    clips:
+      - id: fall
+        start: 500ms
+        duration: 2.5s
+`
+	const simCutNoBody = `version: 2
+kind: timeline
+scene: scenes/no_body.scene.yaml
+length: 3s
+tracks:
+  - id: sim
+    kind: simulation
+    clips:
+      - id: fall
+        start: 500ms
+        duration: 2.5s
+`
+	const simCut2D = `version: 2
+kind: timeline
+scene: scenes/flat.scene.yaml
+length: 3s
+tracks:
+  - id: sim
+    kind: simulation
+    clips:
+      - id: fall
+        start: 0s
+        duration: 2s
+`
+	const simCutV2 = `version: 2
+kind: timeline
+scene: scenes/old.scene.yaml
+length: 3s
+tracks:
+  - id: sim
+    kind: simulation
+    clips:
+      - id: fall
+        start: 0s
+        duration: 2s
+`
+
+	// 1. Scene with body3d objects: clean (no problems, no warnings).
+	repOK, err := assetcheck.Check(fstest.MapFS{
+		"nsgo.yaml":                   {Data: []byte("name: test\n")},
+		"scenes/with_body.scene.yaml": {Data: []byte(sceneWithBody3D)},
+		"cutscenes/ok.cutscene.yaml":  {Data: []byte(simCutWithBody)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repOK.OK() || len(repOK.Warnings) != 0 {
+		t.Fatalf("scene with body3d: Problems=%v Warnings=%v, want none", repOK.Problems, repOK.Warnings)
+	}
+
+	// 2. Scene without body3d objects: emits a warning, Report.OK() stays true.
+	repWarn, err := assetcheck.Check(fstest.MapFS{
+		"nsgo.yaml":                    {Data: []byte("name: test\n")},
+		"scenes/no_body.scene.yaml":    {Data: []byte(sceneWithoutBody3D)},
+		"cutscenes/warn.cutscene.yaml": {Data: []byte(simCutNoBody)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repWarn.OK() {
+		t.Fatalf("scene without body3d should warn, not fail: Problems=%v", repWarn.Problems)
+	}
+	var gotWarn []string
+	for _, w := range repWarn.Warnings {
+		gotWarn = append(gotWarn, w.String())
+	}
+	wantWarn := []string{
+		`cutscenes/warn.cutscene.yaml:7: cutscene simulation track: scene "scenes/no_body.scene.yaml" has no body3d objects`,
+	}
+	if !slices.Equal(gotWarn, wantWarn) {
+		t.Fatalf("warnings = %v, want %v", gotWarn, wantWarn)
+	}
+
+	// 3. 2D scene and pre-v4 scene are rejected as problems.
+	repErr, err := assetcheck.Check(fstest.MapFS{
+		"nsgo.yaml":                    {Data: []byte("name: test\n")},
+		"scenes/flat.scene.yaml":       {Data: []byte(scene2D)},
+		"scenes/old.scene.yaml":        {Data: []byte(testCutsceneScene)},
+		"cutscenes/flat.cutscene.yaml": {Data: []byte(simCut2D)},
+		"cutscenes/old.cutscene.yaml":  {Data: []byte(simCutV2)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotErr []string
+	for _, p := range repErr.Problems {
+		gotErr = append(gotErr, p.String())
+	}
+	wantErr := []string{
+		`cutscenes/flat.cutscene.yaml:7: cutscene simulation track: simulation tracks cannot run in 2D scene "scenes/flat.scene.yaml"`,
+		`cutscenes/old.cutscene.yaml:7: cutscene simulation track: simulation tracks require a version 4+ 3D scene, but "scenes/old.scene.yaml" is version 2`,
+	}
+	if !slices.Equal(gotErr, wantErr) {
+		t.Fatalf("problems = %v, want %v", gotErr, wantErr)
 	}
 }

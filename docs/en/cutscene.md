@@ -154,6 +154,7 @@ Clip easing is `linear` (the default), `easeIn`, `easeOut`, `easeInOut` or `hold
 | `copy` (3D, scene v4+) | `id`, `name`, `kind`, `target` (constrained scene object ID), `clips` | `target` (source scene object ID), at least one of `location`, `rotation`, `scale` (distinct lowercase letters from `xyz`), optional `mix` (`replace` default, or `add`), `offset` (`[x, y, z]`, only with `location`), `influence` in `(0, 1]`, `easeIn`, `easeOut`, `easing`. See Copy tracks (3D) below. |
 | `parent` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID of the child being carried), `clips` | `parent` (scene object ID the child follows), optional `keepWorld` (default `true`; with `false`, optional `pos` `[x, y, z]` local offset and `euler` `[pitch, yaw, roll]` degrees), optional `hold` (keep the world pose at release). See Parent tracks (3D) below. |
 | `spring` (3D, scene v4+) | `id`, `name`, `kind`, `root`, `tip` (scene object IDs, `tip` below `root`), `spring`, `clips` | `spring` holds non-negative `stiffness` and `radius`, `drag` in `[0, 1]`, optional `gravity` and `wind`, and optional sphere `colliders` on other scene objects (`object`, `radius`, `offset`); clips take optional `easeIn`, `easeOut`, `easing`. See Spring tracks (3D) below. |
+| `simulation` (3D, scene v4+) | `id`, `name`, `kind`, `clips` (no `target`; clips may not overlap) | `start`, `duration` (at most `60s`), optional `hold` (defaults to `true`: keeps the final simulated pose after the clip; `false` returns to the initial snapshot pose). Replays `Scene3DTarget.Physics` at 60 Hz. See Rigid-body simulation tracks (3D) below. |
 | `<namespace>.<name>` | `id`, `name`, `kind`, optional `target`, `clips` | Registered via `cutscene.RegisterTrackKind(spec)`; clip parameters live under `custom:` (deterministic key order) with optional `easeIn`, `easeOut`, `easing` and `hold`. |
 
 An `aim` track turns a scene object's local -Z axis toward a moving scene object or world point on every `Update` and `Seek`. `axis: yaw` turns only around +Y, preserving pitch and roll. Aim tracks require 3D scene objects and reject the object itself or a descendant as a target.
@@ -424,6 +425,28 @@ A `kind: spring` track gives a parent chain of scene objects (a tail, antenna, p
 - A collider is a sphere centered at `offset` in its object's local space, with `radius` scaled by the object's world scale; it follows the object as other tracks move it. Joint centers stay outside each collider.
 - `spring` tracks are 3D only. `Parse` refuses a track without `root`, `tip` or `spring`, with `root` equal to `tip` or a track-level `target`, a negative `stiffness` or `radius`, a `drag` outside [0, 1], a non-finite vector, a collider without `object`, and clips with `hold` or fields of other kinds. `NewTimelinePlayer` and `game check` refuse objects the scene does not have, a `tip` that is not below `root`, a joint from `root` to the one before `tip` with non-uniform scale, and a collider object that is part of the chain.
 
+### Rigid-body simulation tracks (3D)
+
+A `kind: simulation` track replays a deterministic `physics3d.World` from an initial snapshot to the timeline time, so tumbling crates, falling debris and other rigid-body motion stay a pure function of time under both `Update` and arbitrary out-of-order `Seek`.
+
+```yaml
+- id: sim
+  name: Simulation
+  kind: simulation
+  clips:
+    - id: fall
+      start: 500ms
+      duration: 2.5s
+      hold: true   # default true; set hold: false to restore the initial pose after the clip
+```
+
+- **Target binding (`Scene3DTarget.Physics` and `PhysicsBodies`)**: pass the `*physics3d.World` in `Scene3DTarget.Physics` and map scene object IDs to `*physics3d.Body` in `Scene3DTarget.PhysicsBodies` (for example from `scenemodel.BuildPhysics`). When `Physics` is nil, `NewTimelinePlayer` fails with an error naming the simulation track (`tracks[i].kind`). `NewTimelinePlayer` calls `World.Save()` once to record the initial snapshot.
+- **60 Hz fixed step and 60 s cap**: each clip runs in clip-local time (`t = 0` at `start` is the initial snapshot). At clip-local time `s`, the target step count is `floor(s / (1/60 s))` whole steps of `1/60 s` (no partial remainder step), capped at 3600 steps (60 s). `Parse` refuses clip durations above `60s`, overlapping clips on the same track, a track-level `target`, and any clip field other than `start`, `duration`, `hold`, `id` and `label`.
+- **Snapshot cache**: while advancing forward, the player caches `World.Save()` snapshots every 30 steps (0.5 s, bounded memory per clip). Forward playback steps from the current step; backward seeks and out-of-order jumps restore the nearest cached snapshot at or before the target step and replay from there, keeping random `Seek` O(30) steps per frame and bit-identical (`World.Checksum()`) to stepped playback.
+- **Pose write-back, `hold`, `Reset` and `Skip`**: after each evaluation, every bound body's `Pos` and `Rot` are written to its `scene3d.Node` (resolved via `Scene3DTarget.Node` or `Built.Objects`) and scene object doc while leaving scale untouched. Before a clip starts, the initial snapshot pose is applied. After a clip ends, `hold: true` (the default) keeps the final simulated pose; `hold: false` returns to the initial snapshot pose. `Reset` restores the initial snapshot and `Skip` evaluates the final pose at `length`.
+- **Evaluation order and kinematic bodies**: simulation tracks run **first** on every frame, before `actor`, `animation`, `activation`, `driver`, `parent`, `copy`, `aim`, `ik`, `splineik`, `spring` and `camera` tracks. An actor, animation, constraint or IK clip driving the same object in the same frame overwrites the physics pose after simulation runs. Bound bodies with `Kinematic: true` read their world `Pos` and `Rot` from those tracks (actors, animations, drivers, parent, copy, aim, IK and spline IK) at each fixed simulation step before `World.Step` runs, so animated kinematic movers deterministically push dynamic bodies.
+- **Multiple simulation tracks**: tracks share one physics world. When more than one track is active or holding, the player keeps the state with the greatest clip-local fixed-step count, using document order (later track wins) as the deterministic tie-break, so a later short or held track cannot mask an earlier longer simulation.
+- **`simulation` tracks are 3D only**: `Parse` rejects mixing them with 2D actions, `NewTimelinePlayer` and `game check` reject 2D or pre-v4 scenes, and `game check` warns when the referenced scene has no `body3d` objects.
 ### Signal markers, activation, animation, control and custom tracks
 
 ```yaml
@@ -565,6 +588,7 @@ Unlike video cutscenes, `PlayTimeline` leaves `Options.Loop` and `Options.Mixer`
 - Verifies that a `copy` track runs against a v4+ 3D scene, that its track `target` and each clip `target` exist, and that no clip `target` is the constrained object or one of its descendants.
 - Verifies that a `parent` track runs against a v4+ 3D scene, that its `target` and each clip's `parent` exist, and that no clip creates a parenting cycle (either against the scene hierarchy or across simultaneous `parent` tracks).
 - Verifies that a `spring` track runs against a v4+ 3D scene, that its `root`, `tip` and every collider `object` exist, that `tip` lies below `root`, that every joint from `root` to the one before `tip` scales every axis alike, and that no collider object is part of the chain.
+- Verifies that a `simulation` track runs against a v4+ 3D scene and warns when the scene has no `body3d` objects.
 - Detects recursive nested cutscene cycles and nesting beyond `cutscene.MaxNestingDepth`.
 - Verifies that every dialogue clip `line` ID exists in the project's YAML localization string tables (`l10n.ParseYAML`), reporting missing IDs with file and line.
 
