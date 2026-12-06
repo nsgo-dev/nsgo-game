@@ -3,11 +3,25 @@ package glb_test
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"io"
 	"testing"
 
 	"github.com/nsgo-dev/game/internal/glb"
 	"github.com/nsgo-dev/game/pkg/gltf"
 )
+
+type shortWriter struct {
+	bytes.Buffer
+	max int
+}
+
+func (w *shortWriter) Write(p []byte) (int, error) {
+	if len(p) > w.max {
+		p = p[:w.max]
+	}
+	return w.Buffer.Write(p)
+}
 
 func TestEncodeAndWritePadding(t *testing.T) {
 	jsonChunk := []byte(`{"asset":{"version":"2.0"}}`) // 27 bytes -> 1 space pad -> 28 bytes
@@ -96,5 +110,27 @@ func TestWriteErrors(t *testing.T) {
 	}
 	if _, err := glb.Encode(nil, nil); err == nil {
 		t.Fatal("Encode(empty JSON) succeeded, want error")
+	}
+}
+
+func TestWriteHandlesShortWrites(t *testing.T) {
+	jsonChunk := []byte(`{"asset":{"version":"2.0"}}`)
+	binChunk := []byte{1, 2, 3}
+	w := &shortWriter{max: 1}
+	if err := glb.Write(w, jsonChunk, binChunk); err != nil {
+		t.Fatalf("Write with short writer: %v", err)
+	}
+	want, err := glb.Encode(jsonChunk, binChunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(w.Bytes(), want) {
+		t.Fatal("short writer output differs from Encode")
+	}
+
+	zero := &shortWriter{}
+	err = glb.Write(zero, jsonChunk, nil)
+	if !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("zero-progress writer error = %v, want io.ErrShortWrite", err)
 	}
 }

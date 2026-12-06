@@ -42,15 +42,15 @@ func Write(w io.Writer, jsonChunk, binChunk []byte) error {
 	binary.LittleEndian.PutUint32(hdr[8:12], uint32(totalLen))
 	binary.LittleEndian.PutUint32(hdr[12:16], uint32(jsonLen))
 	binary.LittleEndian.PutUint32(hdr[16:20], ChunkJSON)
-	if _, err := w.Write(hdr[:]); err != nil {
+	if err := writeFull(w, hdr[:]); err != nil {
 		return err
 	}
-	if _, err := w.Write(jsonChunk); err != nil {
+	if err := writeFull(w, jsonChunk); err != nil {
 		return err
 	}
 	if jsonPad > 0 {
 		spaces := [3]byte{' ', ' ', ' '}
-		if _, err := w.Write(spaces[:jsonPad]); err != nil {
+		if err := writeFull(w, spaces[:jsonPad]); err != nil {
 			return err
 		}
 	}
@@ -58,17 +58,37 @@ func Write(w io.Writer, jsonChunk, binChunk []byte) error {
 		var binHdr [ChunkHdrLen]byte
 		binary.LittleEndian.PutUint32(binHdr[0:4], uint32(binLen))
 		binary.LittleEndian.PutUint32(binHdr[4:8], ChunkBIN)
-		if _, err := w.Write(binHdr[:]); err != nil {
+		if err := writeFull(w, binHdr[:]); err != nil {
 			return err
 		}
-		if _, err := w.Write(binChunk); err != nil {
+		if err := writeFull(w, binChunk); err != nil {
 			return err
 		}
 		if binPad > 0 {
 			var zeros [3]byte
-			if _, err := w.Write(zeros[:binPad]); err != nil {
+			if err := writeFull(w, zeros[:binPad]); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// writeFull handles writers that legally consume only part of a buffer in one
+// call. A zero-length write without an error cannot make progress and is
+// reported as io.ErrShortWrite instead of silently truncating the container.
+func writeFull(w io.Writer, p []byte) error {
+	for len(p) > 0 {
+		n, err := w.Write(p)
+		if n < 0 || n > len(p) {
+			return io.ErrShortWrite
+		}
+		p = p[n:]
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
 		}
 	}
 	return nil
