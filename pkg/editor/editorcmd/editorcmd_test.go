@@ -783,3 +783,55 @@ func TestNewWiresDefaultAgentDrafters(t *testing.T) {
 		t.Fatalf("agent draft = (source=%q, id=%q), want (agent, ios-perf-gate)", draft.Source, draft.Rule.ID)
 	}
 }
+
+func TestAttachScriptPluginsAndRequirePluginsWithScriptPlugin(t *testing.T) {
+	dir := writeProject(t, map[string]string{
+		"game.yaml":                    gameYAML + "plugins:\n  - name: tidy\n",
+		"scenes/room.scene.yaml":       "version: 2\nname: Room\nlayers: []\n",
+		"editor/plugins/tidy/mod.yaml": "manifestVersion: 2\nid: dev.example.tidy\nname: Tidy\nversion: 1.0.0\ntarget: editor\nentry: plugin.ts\ncapabilities: [editor.command]\n",
+		"editor/plugins/tidy/plugin.ts": `import { registerCommand } from "editor";
+registerCommand("hello", "Hello", () => {});
+`,
+	})
+	var stderr bytes.Buffer
+	var shown *editor.Editor
+	if err := editorcmd.Run([]string{dir}, editorcmd.Options{RequirePlugins: true}, &stderr, func(ed *editor.Editor) { shown = ed }); err != nil || shown == nil {
+		t.Fatalf("Run with RequirePlugins for script plugin = %v, shown=%v", err, shown)
+	}
+
+	// Missing script plugin under editor/plugins/ is still refused by RequirePlugins.
+	missingDir := writeProject(t, map[string]string{
+		"game.yaml":              gameYAML + "plugins:\n  - name: absent\n",
+		"scenes/room.scene.yaml": "version: 2\nname: Room\nlayers: []\n",
+	})
+	if err := editorcmd.Run([]string{missingDir}, editorcmd.Options{RequirePlugins: true}, &stderr, func(*editor.Editor) { t.Error("shown") }); err == nil || !strings.Contains(err.Error(), "absent") {
+		t.Fatalf("Run with missing script plugin = %v, want error naming absent", err)
+	}
+
+	// AttachScriptPlugins enforces capability consent and enables the plugin once approved.
+	settingsPath := filepath.Join(t.TempDir(), "editor.yaml")
+	if err := shown.LoadSettings(settingsPath); err != nil {
+		t.Fatal(err)
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		editorcmd.AttachScriptPlugins(cx, shown, &stderr)
+		return editor.EditorView(cx, shown)
+	}, nsgotest.Size(1200, 800))
+	app.Settle()
+
+	if shown.PluginEnabled("tidy") {
+		t.Fatal("AttachScriptPlugins enabled script plugin before consent")
+	}
+	if !shown.PluginConsentOpen() {
+		t.Fatal("AttachScriptPlugins did not open consent dialog")
+	}
+	app.Press("id:plugin-consent-allow")
+	app.Settle()
+
+	if !shown.PluginEnabled("tidy") {
+		t.Fatalf("script plugin did not enable after consent (stderr: %s)", stderr.String())
+	}
+	if _, ok := shown.Command("plugin.tidy.hello"); !ok {
+		t.Fatal("script plugin command not registered after consent")
+	}
+}

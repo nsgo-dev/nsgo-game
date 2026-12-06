@@ -1,0 +1,5 @@
+name: Script Plugin Example
+id: dev.nsgo.game.examples.scriptplugin
+version: 0.1.0
+dev:
+  target: native

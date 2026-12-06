@@ -483,6 +483,7 @@ func EditorView(cx *core.Scope, ed *Editor) core.Node {
 			PermissionsDraftCardView(cx, ed, rev),
 			ShortcutsSheetView(cx, ed, rev),
 			ConnectAgentDialogView(cx, ed, rev),
+			PluginConsentDialogView(cx, ed, rev),
 			dialogFocusTrapView(ed),
 		},
 	}
@@ -721,7 +722,7 @@ func (e *Editor) handleGlobalModEnter() {
 	if e.shortcutCaptureActive || e.CapturingKey() || e.PermissionsDraftOpen() || e.PendingAgentPermissionCardFocused() ||
 		e.StartScreenOpen() || e.FirstRunFullScreenOpen() || e.ReviewOpen() || e.CodeReviewOpen() || e.MergeConflictOpen() ||
 		e.DataTableReviewOpen() || e.UsagesScreenOpen() || e.SettingsOpen() || e.AssetGeneratorOpen() ||
-		e.ConnectDialogOpen() || e.PendingTurnPromptOpen() || e.BuildReleaseScreenOpen() {
+		e.ConnectDialogOpen() || e.PluginConsentOpen() || e.PendingTurnPromptOpen() || e.BuildReleaseScreenOpen() {
 		return
 	}
 	if e.AgentReviewOpen() && !e.Playing() {

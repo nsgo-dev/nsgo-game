@@ -1,0 +1,3 @@
+### Added
+
+- `game/pkg/editor/scriptplugin`, `game/pkg/editor`, `game/pkg/editor/editorcmd`, `game/pkg/project`, `game/pkg/tooling/hotreload`, `game/cmd/game`: complete TSX editor script plugin integration with automatic loading and hot reload in `editorcmd` and `nsgo game dev` (`NSGO_GAME_EDITOR_PLUGINS`, `Host.WatchProject`, `Host.WatchDev`, `scriptplugin.Attach`), per-user capability consent dialog stored in `editor.yaml` (`EditorSettings.ScriptPluginConsent`), optional `module` on `game.yaml` `plugins:` entries for script plugins, and a complete example project under `examples/scriptplugin/` (#1288).

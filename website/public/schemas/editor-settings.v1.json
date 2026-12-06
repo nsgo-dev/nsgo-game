@@ -104,6 +104,13 @@
           "$ref": "#/definitions/AgentSettings"
         }
       ]
+    },
+    "scriptPluginConsent": {
+      "description": "ScriptPluginConsent records per-computer user consent for script plugins' requested capabilities, sorted by project and plugin name.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ScriptPluginConsent"
+      }
     }
   },
   "required": [
@@ -366,6 +373,34 @@
       "required": [
         "project",
         "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "ScriptPluginConsent": {
+      "description": "ScriptPluginConsent records the host capabilities the user has granted one script plugin in one project, stored in per-user editor settings rather than game.yaml.",
+      "type": "object",
+      "properties": {
+        "project": {
+          "description": "Project identifies the project by its cleaned slash-separated directory path (or project ID when opened without a path).",
+          "type": "string",
+          "minLength": 1
+        },
+        "plugin": {
+          "description": "Plugin is the script plugin's name (its directory name under editor/plugins/).",
+          "type": "string",
+          "minLength": 1
+        },
+        "capabilities": {
+          "description": "Capabilities lists the sorted host capability names the user consented to for this plugin.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "project",
+        "plugin"
       ],
       "additionalProperties": false
     },

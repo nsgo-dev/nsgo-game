@@ -689,10 +689,13 @@ func TestProjectSchemaShapeAndValidation(t *testing.T) {
 	if err := s.ValidateYAML([]byte(validCustom)); err != nil {
 		t.Fatalf("project schema refused valid custom bus effect: %v", err)
 	}
+	if err := s.ValidateYAML([]byte(head + "plugins: [{name: tidy}]\n")); err != nil {
+		t.Fatalf("project schema refused script plugin without module: %v", err)
+	}
 	for name, src := range map[string]string{
 		"unknown top-level key": head + "extra: true\n",
 		"removed editor key":    head + "editor: {plugins: [health]}\n",
-		"plugin missing module": head + "plugins: [{name: health}]\n",
+		"plugin empty module":   head + "plugins: [{name: health, module: ''}]\n",
 		"plugin unknown key":    head + "plugins: [{name: health, module: example.com/h, version: v1.0.0}]\n",
 		"unknown binding kind":  head + "input: {actions: [{name: a, bindings: [{kind: voice}]}]}\n",
 		"unknown binding key":   head + "input: {actions: [{name: a, bindings: [{kind: key, key: space, extra: 1}]}]}\n",

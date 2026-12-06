@@ -192,7 +192,7 @@ _ = hudPanels
 
 运行时可通过 `Enable`、`Disable`、`Install`、`InstallFS`、`Uninstall`、`Load`、`Unload`、`Reload`、`SetGrant`、`Emit`、`Call`、`Run`、`List`、`Info` 和 `Logs` 管理单个模组。异常抛错的模组会被标记为 `StateFailed`，不会影响宿主游戏或其他正常模组。`Run(id, fn)` 像管理器调用模组钩子那样，在已加载模组的沙箱作用域中调用 `fn`，宿主因此可以调用模组交给其宿主模块的回调；panic 或未捕获的抛错只会让该模组失败，`Run` 返回这个错误。模组代码返回的节点在宿主视图树中渲染，宿主若在 `PanelsView` 之外自行挂载这样的节点，须在显示该节点的组件中、返回节点之前调用 `ProvideMod(cx, id)`，其 JSX 渲染时调用的游戏 API 才能找到该模组。
 
-一个管理器只加载一种宿主的模组，即 `ManagerOptions.Target`：为空时是 `TargetGame`，`TargetEditor` 则用于编辑器的脚本插件，由 `pkg/editor/scriptplugin` 包运行。`target` 指向另一种宿主的模组，在发现、`Install` 和 `Reload` 时以 `ErrWrongTarget` 失败。
+一个管理器只加载一种宿主的模组，即 `ManagerOptions.Target`：为空时是 `TargetGame`，`TargetEditor` 则用于编辑器的脚本插件，由 `pkg/editor/scriptplugin` 包从 `<project>/editor/plugins/` 加载与热重载，并把按用户记录的能力授权保存在 `editor.yaml` 中（见[脚本插件](editor.md#脚本插件1288)与 `examples/scriptplugin/`）。`target` 指向另一种宿主的模组，在发现、`Install` 和 `Reload` 时以 `ErrWrongTarget` 失败。
 
 `Discover` 与 `DiscoverFS` 会按模组隔离发现阶段的失败，不会因单个损坏模组中断整个目录扫描：清单损坏、缺少入口脚本或 `contributes` 目录、`gameVersion` 不兼容、`target` 指向另一种宿主（`ErrWrongTarget`）、平台不受支持（`ErrUnsupportedPlatform`，按 `ManagerOptions.Platform` 或当前运行平台校验）、ID 重复（两侧均以 `ErrDuplicateMod` 失败）、冲突（两侧均以 `ErrConflictingMods` 失败）、依赖缺失或依赖已失败模组（`ErrModFailed`）以及依赖环，都会在对应 `ModInfo` 上记录 `StateFailed`、`Error` 和 `Dir`（可通过 `List` 和 `Info` 查看），而其余健康模组仍按拓扑加载顺序注册，连同合并后的错误一并返回。
 

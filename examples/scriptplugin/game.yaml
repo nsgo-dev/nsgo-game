@@ -1,0 +1,14 @@
+version: 2
+name: Script Plugin Example
+id: dev.nsgo.game.examples.scriptplugin
+appVersion: 0.1.0
+window:
+  width: 640
+  height: 360
+autoload:
+  mainScene: room
+  scenes:
+    - name: room
+      path: scenes/room.yaml
+plugins:
+  - name: tidy

@@ -319,3 +319,27 @@ func TestDevMovieFlagValidationAndFPSMonitorCompat(t *testing.T) {
 		}
 	}
 }
+
+func TestDevPassesEditorPluginsDirEnvWhenPresent(t *testing.T) {
+	runs := stubDev(t, nil)
+	dir := newProject(t, "native", "resources")
+	pluginsDir := filepath.Join(dir, "editor", "plugins")
+	if err := os.MkdirAll(filepath.Join(pluginsDir, "tidy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"dev", dir}, a); code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, stderr)
+	}
+	if len(*runs) != 1 {
+		t.Fatalf("%d runs, want 1", len(*runs))
+	}
+	wantEnv := hotreload.EditorPluginsDirEnv + "=" + pluginsDir
+	if !slices.Contains((*runs)[0].env, wantEnv) {
+		t.Fatalf("env = %q, missing %q", (*runs)[0].env, wantEnv)
+	}
+	if !strings.Contains(stderr.String(), "reloading editor plugins from "+pluginsDir) {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}

@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/mod.v2.json
+manifestVersion: 2
+id: dev.nsgo.examples.tidy
+name: Tidy
+version: 1.0.0
+description: Example TSX editor plugin with a selection panel, grid-snap command, and object context action.
+target: editor
+entry: plugin.tsx
+capabilities:
+  - editor.panel
+  - editor.command
+  - editor.contextAction
+  - scene.read
+  - scene.edit

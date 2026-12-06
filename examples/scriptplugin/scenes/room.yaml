@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v1.json
+version: 1
+name: Room
+virtualWidth: 320
+virtualHeight: 180
+backgroundColor: '#141824'
+layers:
+  - name: actors
+    space: world
+    objects:
+      - id: hero
+        name: Hero
+        x: 13
+        "y": 21
+        components:
+          health:
+            hp: 5
+            max: 10
+      - id: crate
+        name: Crate
+        x: 59
+        "y": 43
+      - id: lamp
+        name: Lamp
+        x: 101
+        "y": 77

@@ -394,6 +394,7 @@ func TestValidateRefusesInvalidFiles(t *testing.T) {
 		"plugin name spaces":           head + "plugins: [{name: 'level tools', module: example.com/p}]\n",
 		"plugin name uppercase":        head + "plugins: [{name: Health, module: example.com/p}]\n",
 		"plugin module empty":          head + "plugins: [{name: health, module: ''}]\n",
+		"plugin module null":           head + "plugins: [{name: health, module: null}]\n",
 		"plugin module invalid":        head + "plugins: [{name: health, module: '/bad/mod'}]\n",
 		"duplicate plugin":             head + "plugins: [{name: health, module: example.com/a}, {name: health, module: example.com/b}]\n",
 		"removed editor section":       head + "editor: {plugins: [health]}\n",
@@ -987,10 +988,13 @@ func TestParseVersion1RefusesWhatVersion1Refused(t *testing.T) {
 }
 
 func TestVersion2RoundTripUnchanged(t *testing.T) {
-	src := []byte("version: 2\nname: Game\nid: dev.example.game\nappVersion: 1.0.0\nwindow:\n  width: 640\n  height: 360\nplugins:\n  - name: health\n    module: example.com/health\n")
+	src := []byte("version: 2\nname: Game\nid: dev.example.game\nappVersion: 1.0.0\nwindow:\n  width: 640\n  height: 360\nplugins:\n  - name: health\n    module: example.com/health\n  - name: tidy\n")
 	f, err := project.Parse(src)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(f.Plugins) != 2 || f.Plugins[1].Name != "tidy" || f.Plugins[1].Module != "" {
+		t.Fatalf("parsed plugins = %+v", f.Plugins)
 	}
 	out, err := project.Encode(f)
 	if err != nil {

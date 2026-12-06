@@ -3561,6 +3561,12 @@ strings:
   playtestReport.strategy: 策略
   playtestReport.title: 试玩测试 · {scope}
   playtestReport.watchRunLabel: 在运行模式中{label}
+  pluginConsent.allow: 允许
+  pluginConsent.decline: 拒绝
+  pluginConsent.desc: 脚本插件“{name}”在运行前请求以下编辑器能力。
+  pluginConsent.noCapabilities: 此插件未请求特殊编辑器能力。
+  pluginConsent.settingsNote: 你的选择仅保存在本机的编辑器设置中，不会写入 game.yaml。
+  pluginConsent.title: 允许脚本插件“{name}”？
   probes3d.addLightProbeGrid: 添加光照探针网格
   probes3d.addReflectionProbe: 添加反射探针
   probes3d.bakeCubemap: 烘焙立方体贴图

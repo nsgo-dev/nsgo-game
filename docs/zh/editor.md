@@ -1182,7 +1182,11 @@ registerCommand("snap", "Snap to grid", () => {
 registerContextAction("object", "home", "Move home", (ref) => moveObject(ref.objectId, 0, 0));
 ```
 
-`pkg/editor/scriptplugin` 包负责运行它们：`scriptplugin.New(cx, ed, scriptplugin.Options{})` 返回一个 `Host`，其 `LoadProject(projectDir)` 加载 `editor/plugins/` 下的每个插件，并用 `Editor.RegisterPlugin` 把每个插件注册为普通的 `editor.Plugin`，因此 `game.yaml` 的 `plugins:` 决定它的启停，`PluginProblems` 会报告它，它的生命周期钩子也和 Go 插件一样运行。`game.yaml` 中的插件条目仍要写模块；脚本插件使用项目自身的模块路径，`SetPluginEnabled` 写入的就是它，`game plugin sync` 会跳过它。`Host.Reload(name)` 重新读取插件的 `mod.yaml` 与脚本，并用 `Editor.ReplacePlugin` 替换它的贡献：面板挂载新的视图，命令和上下文操作重新注册，撤销历史保留；不再通过校验的 `mod.yaml` 会被报告，正在运行的版本保持不变。
+`pkg/editor/scriptplugin` 包负责运行它们：`scriptplugin.New(cx, ed, scriptplugin.Options{})` 返回一个 `Host`，其 `LoadProject(projectDir)` 加载 `editor/plugins/` 下的每个插件，并用 `Editor.RegisterPlugin` 把每个插件注册为普通的 `editor.Plugin`（`Script: true`），因此 `game.yaml` 的 `plugins:` 决定它的启停，`PluginProblems` 会报告它，它的生命周期钩子也和 Go 插件一样运行。脚本插件在 `game.yaml` 中的条目省略 `module`（`- name: tidy`），`SetPluginEnabled` 会自动省略它，`game plugin list` 将其显示为 `(script)` 并展示其 `mod.yaml` 版本，`game plugin sync` 在生成 Go 插件导入时会自动跳过它。
+
+随附编辑器（`editorcmd.Show`，通过 `editorcmd.AttachScriptPlugins` 与 `scriptplugin.Attach` 接入）会自动加载并监听当前打开项目的 `editor/plugins/` 目录、跟随项目切换，并启用按用户记录的能力授权（`Options.RequireConsent`）。脚本插件首次启用时——或热重载新增了此前未批准的能力时——编辑器会在脚本执行前拦截并弹出 `PluginConsentDialogView`，列出每项申请的能力及说明；点击允许后，授权会按项目记录在本机用户的 `editor.yaml`（`EditorSettings.ScriptPluginConsent`）中，绝不写入 `game.yaml`；点击拒绝则本次会话保持插件关闭。
+
+编辑磁盘上的脚本插件文件会实时触发热重载：编辑器内由 `Host.WatchProject` 监听，`nsgo game dev` 下由 `Host.WatchDev` 监听（项目存在 `<project>/editor/plugins/` 时 `game dev` 会导出 `NSGO_GAME_EDITOR_PLUGINS` / `hotreload.EditorPluginsDirEnv`）。`Host.Reload(name)` 重新读取插件的 `mod.yaml` 与脚本，并用 `Editor.ReplacePlugin` 替换它的贡献：面板挂载新的视图，命令和上下文操作重新注册，撤销历史保留；不再通过校验的 `mod.yaml` 会被报告，正在运行的版本保持不变。包含面板、命令与上下文操作的完整示例见 `examples/scriptplugin/`。
 
 脚本导入 `"editor"` 模块（`scriptplugin.Module`），其中每个函数都需要插件在 `mod.yaml` 中申请的一项能力：
 

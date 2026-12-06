@@ -21,6 +21,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/datatable"
 	"github.com/nsgo-dev/game/pkg/editor"
 	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/game/pkg/editor/scriptplugin"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/project"
@@ -286,9 +287,22 @@ func show(ed *editor.Editor, width, height core.Points) {
 	}
 	nsgo.Run(func(cx *core.Scope) core.Node {
 		Serve(cx, ed, os.Stderr)
+		AttachScriptPlugins(cx, ed, os.Stderr)
 		// EditorView titles the window after the open scene.
 		return editor.EditorView(cx, ed)
 	}, nsgo.WindowSize(width, height))
+}
+
+// AttachScriptPlugins loads and watches the open project's TSX script plugins under editor/plugins/ (and follows project switches) with per-user capability consent enforced, until cx is cleaned up. Load and reload errors are reported on stderr while the editor keeps running.
+func AttachScriptPlugins(cx *core.Scope, ed *editor.Editor, stderr io.Writer) *scriptplugin.Attachment {
+	return scriptplugin.Attach(cx, ed, scriptplugin.AttachOptions{
+		Options: scriptplugin.Options{RequireConsent: true},
+		OnError: func(err error) {
+			if stderr != nil {
+				fmt.Fprintf(stderr, "editor: %v\n", err)
+			}
+		},
+	})
 }
 
 // Serve serves ed's MCP server (package editormcp) on the endpoint of the project ed has open, and of each project it opens later, until cx is cleaned up, and offers its tools to nsgo mcp under go tool nsgo dev -automation, so an agent reaches a game's own editor as it reaches go tool game editor. An endpoint it cannot open, as when another editor has the project open, is reported on stderr; the editor works without it.
@@ -685,12 +699,25 @@ func Run(args []string, opts Options, stderr io.Writer, launch func(*editor.Edit
 	if err := Open(ed, rest); err != nil {
 		return err
 	}
-	if problems := ed.PluginProblems(); opts.RequirePlugins && len(problems) > 0 {
-		parts := make([]string, len(problems))
-		for i, p := range problems {
-			parts[i] = p.String()
+	if opts.RequirePlugins {
+		projectDir := ""
+		if ed.ProjectPath != "" {
+			projectDir = filepath.Dir(ed.ProjectPath)
 		}
-		return fmt.Errorf("%s has editor plugin problems: %s", ed.ProjectPath, strings.Join(parts, "; "))
+		var problems []editor.PluginProblem
+		for _, p := range ed.PluginProblems() {
+			if p.Kind == editor.PluginProblemMissing && p.Module == "" && scriptplugin.HasProjectPlugin(projectDir, p.Name) {
+				continue
+			}
+			problems = append(problems, p)
+		}
+		if len(problems) > 0 {
+			parts := make([]string, len(problems))
+			for i, p := range problems {
+				parts[i] = p.String()
+			}
+			return fmt.Errorf("%s has editor plugin problems: %s", ed.ProjectPath, strings.Join(parts, "; "))
+		}
 	}
 	if launch == nil {
 		w, h := opts.WindowWidth, opts.WindowHeight

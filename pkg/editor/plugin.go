@@ -164,9 +164,36 @@ type Plugin struct {
 	Events func(ed *Editor, ev Event)
 	// BuildHooks run before and after release builds while the plugin is on: on the Build and Release screen and in game release, which runs them through the project's editor command.
 	BuildHooks BuildHooks
+	// Script marks a script plugin loaded from the project's editor/plugins/ directory rather than a compiled Go module; SetPluginEnabled omits module in game.yaml for it.
+	Script bool
+	// RequireConsent makes the editor ask the user to approve Capabilities before enabling this plugin, recording consent in per-user editor settings rather than game.yaml.
+	RequireConsent bool
+	// Capabilities lists the host capabilities this script plugin requests, shown in the consent dialog when RequireConsent is set.
+	Capabilities []PluginCapability
+	// OnConsent is called on the editor goroutine immediately after the user approves Capabilities, allowing a script plugin host to load the script and replace its contributions.
+	OnConsent func(ed *Editor) error
 
 	catalog       *l10n.Catalog
 	settingsTypes *sceneformat.ComponentRegistry
+}
+
+// PluginCapability describes one host capability a script plugin requests in mod.yaml, shown in the consent prompt before the plugin runs.
+type PluginCapability struct {
+	// Name is the capability identifier, such as "editor.panel" or "scene.edit".
+	Name string
+	// Doc explains what the capability lets the plugin do.
+	Doc string
+}
+
+func (p *Plugin) capabilityNames() []string {
+	if p == nil || len(p.Capabilities) == 0 {
+		return nil
+	}
+	names := make([]string, len(p.Capabilities))
+	for i, c := range p.Capabilities {
+		names[i] = c.Name
+	}
+	return names
 }
 
 // Dock is where a plugin's Panel sits in the editor window.
@@ -511,8 +538,33 @@ func (e *Editor) ReplacePlugin(p Plugin) error {
 	delete(e.sessionDisabledPlugins, p.Name)
 	delete(e.pluginRegProblems, p.Name)
 	e.plugins = slices.Insert(e.plugins, i, &p)
+	delete(e.declinedConsentPlugins, p.Name)
+	e.dropPendingPluginConsent(p.Name)
 	e.settlePlugin(p.Name, engineSkipNote, true)
 	return nil
+}
+
+// UnregisterPlugin removes a previously registered plugin by name, turning it off if enabled and clearing its session errors and pending consent requests. Removing an unknown name does nothing.
+func (e *Editor) UnregisterPlugin(name string) {
+	if e == nil || name == "" {
+		return
+	}
+	i := slices.IndexFunc(e.plugins, func(p *Plugin) bool { return p.Name == name })
+	if i < 0 {
+		return
+	}
+	old := e.plugins[i]
+	e.turnPluginOff(old)
+	e.plugins = slices.Delete(e.plugins, i, i+1)
+	delete(e.sessionDisabledPlugins, name)
+	delete(e.pluginRegProblems, name)
+	delete(e.pluginConflictProblems, name)
+	delete(e.declinedConsentPlugins, name)
+	e.dropPendingPluginConsent(name)
+	e.dropStalePluginTool()
+	e.dropStaleFocusedPluginPanel()
+	e.resyncPluginDocks()
+	e.notify()
 }
 
 // SuspendPlugin turns the registered plugin name off for the rest of the session because of err, as an OnEnable that fails does: game.yaml keeps listing it, PluginEnabled reports false, its OnDisable runs when it was on, and the status bar shows err. A script plugin whose script faults is suspended this way (pkg/editor/scriptplugin). ReplacePlugin, or turning the plugin off and on again in game.yaml, tries it again. A nil err or an unregistered name does nothing.
@@ -735,6 +787,7 @@ func (e *Editor) preparePlugin(p *Plugin) (string, error) {
 	}
 	p.Importers = preparedImporters
 	p.Previews = clonedPreviews
+	p.Capabilities = slices.Clone(p.Capabilities)
 	cat, err := buildPluginCatalog(p)
 	if err != nil {
 		return "", err
@@ -1141,11 +1194,22 @@ func (e *Editor) SetPluginEnabled(name string, on bool) error {
 	}
 	listed := slices.Contains(e.projectPlugins(), name)
 	if listed == on {
+		if on && p != nil && p.RequireConsent && !e.ScriptPluginConsented(name, p.capabilityNames()) {
+			delete(e.declinedConsentPlugins, name)
+			e.enqueuePluginConsent(p)
+			e.notify()
+		}
 		return nil
 	}
 	var mod string
-	if on {
+	if on && !p.Script {
 		mod = e.resolvePluginModule(p)
+	}
+	if !on {
+		delete(e.declinedConsentPlugins, name)
+		e.dropPendingPluginConsent(name)
+	} else {
+		delete(e.declinedConsentPlugins, name)
 	}
 	label := "Turn off plugin " + name
 	if on {
@@ -1610,6 +1674,9 @@ func (e *Editor) activePlugins() []*Plugin {
 			continue
 		}
 		if p := e.plugin(name); p != nil {
+			if p.RequireConsent && !e.ScriptPluginConsented(p.Name, p.capabilityNames()) {
+				continue
+			}
 			out = append(out, p)
 		}
 	}
@@ -1623,7 +1690,11 @@ func (e *Editor) activePlugin(name string) *Plugin {
 	if !slices.Contains(e.projectPlugins(), name) {
 		return nil
 	}
-	return e.plugin(name)
+	p := e.plugin(name)
+	if p != nil && p.RequireConsent && !e.ScriptPluginConsented(p.Name, p.capabilityNames()) {
+		return nil
+	}
+	return p
 }
 
 // SubscribePluginLifecycle registers fn to be called on the editor goroutine whenever a plugin
@@ -1951,12 +2022,21 @@ func (e *Editor) syncPluginLifecycle() []string {
 			desiredOrder = append(desiredOrder, name)
 		}
 	}
-	// Clear session-disable state for any plugin removed from the project list so turning it back on later retries OnEnable.
+	// Clear session-disable and consent-decline state for any plugin removed from the project list so turning it back on later retries OnEnable and prompts again.
 	for name := range e.sessionDisabledPlugins {
 		if _, ok := listedSet[name]; !ok {
 			delete(e.sessionDisabledPlugins, name)
 		}
 	}
+	for name := range e.declinedConsentPlugins {
+		if _, ok := listedSet[name]; !ok {
+			delete(e.declinedConsentPlugins, name)
+		}
+	}
+	e.pendingPluginConsent = slices.DeleteFunc(e.pendingPluginConsent, func(req PluginConsentRequest) bool {
+		_, ok := listedSet[req.Plugin]
+		return !ok
+	})
 	// Disable plugins leaving the on-set, in reverse order.
 	var toDisable []string
 	for i := len(e.enabledPlugins) - 1; i >= 0; i-- {
@@ -2025,6 +2105,12 @@ func (e *Editor) syncPluginLifecycle() []string {
 			errs = append(errs, prob.String())
 			continue
 		}
+		if p.RequireConsent && !e.ScriptPluginConsented(name, p.capabilityNames()) {
+			if !e.isPluginConsentDeclined(name) {
+				e.enqueuePluginConsent(p)
+			}
+			continue
+		}
 		if p.OnEnable != nil {
 			if e.enablingPlugins == nil {
 				e.enablingPlugins = make(map[string]struct{})
@@ -2081,6 +2167,8 @@ func (e *Editor) disableAllPlugins() {
 	e.enabledPluginSet = nil
 	e.sessionDisabledPlugins = nil
 	e.pluginConflictProblems = nil
+	e.pendingPluginConsent = nil
+	e.declinedConsentPlugins = nil
 	if len(toDisable) > 0 {
 		e.assetDrawer.drawerRev++
 		e.importRev++

@@ -790,6 +790,8 @@ type Editor struct {
 	enabledPluginSet       map[string]struct{}
 	enablingPlugins        map[string]struct{}
 	sessionDisabledPlugins map[string]error
+	pendingPluginConsent   []PluginConsentRequest
+	declinedConsentPlugins map[string]struct{}
 	suppressPluginSync     bool
 	inPluginLifecycle      bool
 	nextPluginListener     uint64

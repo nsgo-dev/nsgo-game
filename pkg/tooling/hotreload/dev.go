@@ -26,6 +26,15 @@ func DevScene() string {
 	return os.Getenv(SceneEnv)
 }
 
+// DevEditorPluginsDir returns the editor plugins directory `game dev` passes in EditorPluginsDirEnv, cleaned, or "" when unset.
+func DevEditorPluginsDir() string {
+	dir := os.Getenv(EditorPluginsDirEnv)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Clean(dir)
+}
+
 // NewDevWatcher starts a Watcher on DevAssetsDir under cx when the game runs under `game dev`, and returns nil otherwise. Every Watcher method does nothing on nil, so a game can call it unconditionally and register what it reloads:
 //
 //	w := hotreload.NewDevWatcher(cx)

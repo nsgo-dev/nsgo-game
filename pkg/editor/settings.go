@@ -15,6 +15,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -157,6 +158,16 @@ func (n Navigation3D) Valid() bool {
 	}
 }
 
+// ScriptPluginConsent records the host capabilities the user has granted one script plugin in one project, stored in per-user editor settings rather than game.yaml.
+type ScriptPluginConsent struct {
+	// Project identifies the project by its cleaned slash-separated directory path (or project ID when opened without a path).
+	Project string `yaml:"project" schema:"required,minLength=1"`
+	// Plugin is the script plugin's name (its directory name under editor/plugins/).
+	Plugin string `yaml:"plugin" schema:"required,minLength=1"`
+	// Capabilities lists the sorted host capability names the user consented to for this plugin.
+	Capabilities []string `yaml:"capabilities,omitempty,flow"`
+}
+
 // EditorSettings holds per-user editor preferences saved outside any game project as versioned YAML.
 // A file looks like this:
 //
@@ -204,6 +215,8 @@ type EditorSettings struct {
 	SeenTips []string `yaml:"seenTips,omitempty"`
 	// Agent stores per-computer preferences for connected models, MCP tools, external MCP servers, weekly usage limit, and outbound privacy rules. Secrets such as API keys are never stored here.
 	Agent *AgentSettings `yaml:"agent,omitempty"`
+	// ScriptPluginConsent records per-computer user consent for script plugins' requested capabilities, sorted by project and plugin name.
+	ScriptPluginConsent []ScriptPluginConsent `yaml:"scriptPluginConsent,omitempty"`
 }
 
 // AutoSaveEnabled reports whether automatic saving of kept changes is enabled (true when AutoSave is nil).
@@ -457,7 +470,71 @@ func ValidateEditorSettings(s *EditorSettings) error {
 	if err := validateAgentSettings(s.Agent, s.Version); err != nil {
 		return err
 	}
+	if err := validateScriptPluginConsent(s.ScriptPluginConsent); err != nil {
+		return err
+	}
 	return nil
+}
+
+func validateScriptPluginConsent(entries []ScriptPluginConsent) error {
+	type key struct{ project, plugin string }
+	seen := make(map[key]struct{}, len(entries))
+	for i, c := range entries {
+		prefix := fmt.Sprintf("scriptPluginConsent[%d]", i)
+		if strings.TrimSpace(c.Project) == "" {
+			return loaderr.Errorf(prefix+".project", "set project to the project's path or ID", "editor: script plugin consent %d has an empty project", i)
+		}
+		for _, r := range c.Project {
+			if r < 0x20 || r == 0x7f {
+				return loaderr.Errorf(prefix+".project", "remove control characters from project", "editor: script plugin consent %d project %q contains control characters", i, c.Project)
+			}
+		}
+		if err := manifest.ValidateName(c.Plugin); err != nil {
+			return loaderr.Errorf(prefix+".plugin", "use 1 to 64 lower-case ASCII letters, digits and '-', starting with a letter or digit", "editor: script plugin consent %d: %v", i, err)
+		}
+		k := key{c.Project, c.Plugin}
+		if _, dup := seen[k]; dup {
+			return loaderr.Errorf(prefix, "remove duplicate scriptPluginConsent entries", "editor: duplicate script plugin consent for project %q plugin %q", c.Project, c.Plugin)
+		}
+		seen[k] = struct{}{}
+		seenCaps := make(map[string]struct{}, len(c.Capabilities))
+		for j, capName := range c.Capabilities {
+			if err := validateTipID(capName); err != nil {
+				return loaderr.Errorf(fmt.Sprintf("%s.capabilities[%d]", prefix, j), "use non-empty capability names without spaces or control characters", "editor: script plugin consent %q: invalid capability %q", c.Plugin, capName)
+			}
+			if _, dup := seenCaps[capName]; dup {
+				return loaderr.Errorf(fmt.Sprintf("%s.capabilities[%d]", prefix, j), "remove duplicate capability names", "editor: script plugin consent %q: duplicate capability %q", c.Plugin, capName)
+			}
+			seenCaps[capName] = struct{}{}
+		}
+	}
+	return nil
+}
+
+func cloneScriptPluginConsent(entries []ScriptPluginConsent) []ScriptPluginConsent {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]ScriptPluginConsent, len(entries))
+	for i, c := range entries {
+		var caps []string
+		if len(c.Capabilities) > 0 {
+			caps = slices.Clone(c.Capabilities)
+			slices.Sort(caps)
+		}
+		out[i] = ScriptPluginConsent{
+			Project:      c.Project,
+			Plugin:       c.Plugin,
+			Capabilities: caps,
+		}
+	}
+	slices.SortFunc(out, func(a, b ScriptPluginConsent) int {
+		if cmp := strings.Compare(a.Project, b.Project); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.Plugin, b.Plugin)
+	})
+	return out
 }
 
 // MigrateEditorSettings upgrades a valid version 1 or version 2 EditorSettings document to SettingsCurrentVersion (2), returning a cloned and validated copy.
@@ -485,6 +562,7 @@ func MigrateEditorSettings(s *EditorSettings) (*EditorSettings, error) {
 	cp.Shortcuts = maps.Clone(s.Shortcuts)
 	cp.SeenTips = slices.Clone(s.SeenTips)
 	cp.Agent = cloneAgentSettings(s.Agent)
+	cp.ScriptPluginConsent = cloneScriptPluginConsent(s.ScriptPluginConsent)
 	if err := ValidateEditorSettings(&cp); err != nil {
 		return nil, err
 	}
@@ -520,13 +598,14 @@ func EncodeEditorSettings(s *EditorSettings) ([]byte, error) {
 		}
 	}
 	out := EditorSettings{
-		Version:       s.Version,
-		Language:      s.Language,
-		Appearance:    s.Appearance,
-		InterfaceSize: s.InterfaceSize,
-		Navigation3D:  s.Navigation3D,
-		Shortcuts:     shortcuts,
-		Agent:         cloneAgentSettings(s.Agent),
+		Version:             s.Version,
+		Language:            s.Language,
+		Appearance:          s.Appearance,
+		InterfaceSize:       s.InterfaceSize,
+		Navigation3D:        s.Navigation3D,
+		Shortcuts:           shortcuts,
+		Agent:               cloneAgentSettings(s.Agent),
+		ScriptPluginConsent: cloneScriptPluginConsent(s.ScriptPluginConsent),
 	}
 	if s.AutoSave != nil {
 		v := *s.AutoSave
@@ -676,6 +755,7 @@ func (e *Editor) Settings() EditorSettings {
 		s.SeenTips = nil
 	}
 	s.Agent = cloneAgentSettings(s.Agent)
+	s.ScriptPluginConsent = cloneScriptPluginConsent(s.ScriptPluginConsent)
 	e.settingsMu.RUnlock()
 	return s
 }
@@ -970,6 +1050,7 @@ func (e *Editor) ApplySettings(s EditorSettings) error {
 		s.SeenTips = nil
 	}
 	s.Agent = cloneAgentSettings(s.Agent)
+	s.ScriptPluginConsent = cloneScriptPluginConsent(s.ScriptPluginConsent)
 	e.settingsMu.Lock()
 	e.settings = s
 	e.agent.builtInKeyChecked = false

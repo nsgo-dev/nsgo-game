@@ -24,8 +24,10 @@ import (
 	"unicode"
 
 	"github.com/nsgo-dev/game/internal/semver"
+	"github.com/nsgo-dev/game/pkg/editor/scriptplugin"
 	"github.com/nsgo-dev/game/pkg/gameplugin"
 	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/game/pkg/modding"
 	"github.com/nsgo-dev/game/pkg/project"
 	"github.com/nsgo-dev/game/pkg/tooling/library"
 	gosemver "golang.org/x/mod/semver"
@@ -291,6 +293,9 @@ func pluginAdd(a *app, dir, spec, index string) error {
 	// Build candidate project file with the new plugin included, then verify all constraints.
 	next := f.Clone()
 	if existing := next.FindPlugin(m.Name); existing != nil {
+		if existing.Module == "" {
+			return rollback(fmt.Errorf("game.yaml already lists script plugin %q", m.Name))
+		}
 		if existing.Module != m.Module {
 			return rollback(fmt.Errorf("game.yaml already lists plugin %q from module %s", m.Name, existing.Module))
 		}
@@ -301,7 +306,7 @@ func pluginAdd(a *app, dir, spec, index string) error {
 	// Validate API, engine, requires, and conflicts for the added plugin and existing plugins.
 	loaded := map[string]manifest.Manifest{m.Module: m}
 	for _, p := range next.Plugins {
-		if p.Module == mainMod || p.Module == m.Module {
+		if p.Module == "" || p.Module == mainMod || p.Module == m.Module {
 			continue
 		}
 		if pm, ok := modByPath[p.Module]; ok {
@@ -317,7 +322,7 @@ func pluginAdd(a *app, dir, spec, index string) error {
 	}
 	// Also ensure no existing plugin declares a conflict with or unsatisfied requirement on the added module.
 	for _, p := range f.Plugins {
-		if p.Module == mainMod || p.Module == m.Module {
+		if p.Module == "" || p.Module == mainMod || p.Module == m.Module {
 			continue
 		}
 		existingM, ok := loaded[p.Module]
@@ -385,14 +390,14 @@ func pluginRemove(a *app, dir, name string) error {
 	}
 	// Refuse removing a plugin another enabled plugin's plugin.yaml requires, as add refuses a plugin whose requirement is missing.
 	mainMod := readGoModPath(dir)
-	if entry.Module != mainMod && slices.ContainsFunc(f.Plugins, func(p project.Plugin) bool { return p.Name != name && p.Module != mainMod }) {
+	if entry.Module != "" && entry.Module != mainMod && slices.ContainsFunc(f.Plugins, func(p project.Plugin) bool { return p.Name != name && p.Module != "" && p.Module != mainMod }) {
 		mods, err := listGoModules(a, dir)
 		if err != nil {
 			return err
 		}
 		modByPath, _ := indexModules(mods, dir)
 		for _, p := range f.Plugins {
-			if p.Name == name || p.Module == mainMod {
+			if p.Name == name || p.Module == "" || p.Module == mainMod {
 				continue
 			}
 			pm, ok := modByPath[p.Module]
@@ -484,7 +489,7 @@ func pluginList(a *app, dir string) error {
 	loaded := make(map[string]manifest.Manifest)
 	manifestErrs := make(map[string]error)
 	for _, p := range f.Plugins {
-		if p.Module == mainMod {
+		if p.Module == "" || p.Module == mainMod {
 			continue
 		}
 		mod, ok := modByPath[p.Module]
@@ -508,8 +513,22 @@ func pluginList(a *app, dir string) error {
 	fmt.Fprintln(tw, "NAME\tMODULE\tVERSION\tPROBLEMS")
 	for _, p := range f.Plugins {
 		ver := "-"
+		modCol := p.Module
 		var probs []string
-		if p.Module == mainMod && mainMod != "" {
+		if p.Module == "" {
+			modCol = "(script)"
+			manifestPath := filepath.Join(dir, filepath.FromSlash(scriptplugin.Dir), p.Name, modding.ManifestFile)
+			data, err := os.ReadFile(manifestPath)
+			if err != nil {
+				probs = append(probs, fmt.Sprintf("missing %s/%s/%s", scriptplugin.Dir, p.Name, modding.ManifestFile))
+			} else if mm, err := modding.ParseManifest(data); err != nil {
+				probs = append(probs, err.Error())
+			} else if mm.Target.Effective() != modding.TargetEditor {
+				probs = append(probs, fmt.Sprintf("mod.yaml targets %s, want editor", mm.Target.Effective()))
+			} else if mm.Version != "" {
+				ver = mm.Version
+			}
+		} else if p.Module == mainMod && mainMod != "" {
 			ver = "(local)"
 		} else {
 			mod, ok := modByPath[p.Module]
@@ -537,7 +556,7 @@ func pluginList(a *app, dir string) error {
 		if len(probs) > 0 {
 			probText = strings.Join(probs, "; ")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", p.Name, p.Module, ver, probText)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", p.Name, modCol, ver, probText)
 	}
 	return tw.Flush()
 }
@@ -599,6 +618,9 @@ func hasExternalPlugins(f *project.File, mainMod string) bool {
 		return false
 	}
 	for _, p := range f.Plugins {
+		if p.Module == "" {
+			continue
+		}
 		if mainMod == "" || p.Module != mainMod {
 			return true
 		}
@@ -818,8 +840,8 @@ func planPluginGenFiles(a *app, dir string, f *project.File, mods []goModule) (r
 	var resolved []resolvedPlugin
 
 	for _, p := range f.Plugins {
-		if mainMod != "" && p.Module == mainMod {
-			// Entries whose module is the project's own are hand-wired and skipped by generation.
+		if p.Module == "" || (mainMod != "" && p.Module == mainMod) {
+			// Script plugins (no module) and entries whose module is the project's own are skipped by Go plugin generation.
 			continue
 		}
 		hasExternal = true

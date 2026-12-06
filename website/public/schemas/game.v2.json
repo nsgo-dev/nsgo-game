@@ -102,7 +102,7 @@
       ]
     },
     "plugins": {
-      "description": "Plugins lists the Go plugins enabled for this project, in activation order. Each entry records the plugin's name, Go module path and its own settings; its version is whatever go.mod requires.",
+      "description": "Plugins lists the plugins enabled for this project, in activation order. A Go plugin records its name, Go module path (its version is whatever go.mod requires) and its own settings; a script plugin under editor/plugins/ omits module.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/Plugin"
@@ -2505,7 +2505,7 @@
       "additionalProperties": false
     },
     "Plugin": {
-      "description": "Plugin enables one Go plugin for the project. A listed plugin is on, and the order of File.Plugins is its activation order in the runtime and editor. Its version is whatever go.mod requires and is not recorded here.",
+      "description": "Plugin enables one plugin for the project. A listed plugin is on, and the order of File.Plugins is its activation order in the runtime and editor. A Go plugin records its module path (its version is whatever go.mod requires and is not recorded here); a script plugin under editor/plugins/ omits module.",
       "type": "object",
       "properties": {
         "name": {
@@ -2514,7 +2514,7 @@
           "minLength": 1
         },
         "module": {
-          "description": "Module is the Go module path providing the plugin, or the project's own module path for a plugin wired by hand.",
+          "description": "Module is the Go module path providing the plugin, or the project's own module path for a Go plugin wired by hand; omit it for a script plugin under editor/plugins/.",
           "type": "string",
           "minLength": 1
         },
@@ -2525,8 +2525,7 @@
         }
       },
       "required": [
-        "name",
-        "module"
+        "name"
       ],
       "additionalProperties": false
     },

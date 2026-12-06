@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/gameplugin"
 	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
 	"github.com/nsgo-dev/game/pkg/modding"
+	"github.com/nsgo-dev/game/pkg/tooling/hotreload"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/tsx"
 )
@@ -32,24 +34,34 @@ type Options struct {
 	GameVersion string
 	// Limits overrides tsx.DefaultLimits for each plugin's sandbox.
 	Limits *tsx.Limits
+	// RequireConsent makes the host wait for the user to approve a script plugin's requested capabilities (recorded in the user's editor settings, not game.yaml) before executing its script.
+	RequireConsent bool
 }
 
 // Host loads a project's script plugins into one editor. Its methods run on the editor goroutine, as the editor's do.
 type Host struct {
-	cx      *core.Scope
-	ed      *editor.Editor
-	mgr     *modding.Manager
-	loaded  bool
-	loading bool
-	byName  map[string]*scriptPlugin
-	byMod   map[string]*scriptPlugin
-	order   []string
+	cx             *core.Scope
+	ed             *editor.Editor
+	mgr            *modding.Manager
+	requireConsent bool
+	fsys           fs.FS
+	loaded         bool
+	loading        bool
+	closed         bool
+	byName         map[string]*scriptPlugin
+	byMod          map[string]*scriptPlugin
+	order          []string
+	watchers       []*hotreload.Watcher
 }
 
 // scriptPlugin is one script plugin: its editor name, its mod and what its script registered.
 type scriptPlugin struct {
 	name  string
 	modID string
+	// caps are the host capabilities requested by this plugin's mod.yaml, in prompt order.
+	caps []editor.PluginCapability
+	// awaitingConsent is set when RequireConsent deferred executing the script until the user approves caps.
+	awaitingConsent bool
 	// reg is what the running script registered; pending collects what a load in progress registers.
 	reg     *registry
 	pending *registry
@@ -63,10 +75,11 @@ type scriptPlugin struct {
 // New returns a Host that loads script plugins into ed, running their sandboxes under cx; disposing cx unloads them.
 func New(cx *core.Scope, ed *editor.Editor, opts Options) *Host {
 	h := &Host{
-		cx:     cx,
-		ed:     ed,
-		byName: map[string]*scriptPlugin{},
-		byMod:  map[string]*scriptPlugin{},
+		cx:             cx,
+		ed:             ed,
+		requireConsent: opts.RequireConsent,
+		byName:         map[string]*scriptPlugin{},
+		byMod:          map[string]*scriptPlugin{},
 	}
 	h.mgr = modding.NewManager(cx, modding.ManagerOptions{
 		Target:       modding.TargetEditor,
@@ -100,6 +113,7 @@ func (h *Host) Load(fsys fs.FS) error {
 		return errors.New("scriptplugin: plugins already loaded")
 	}
 	h.loaded = true
+	h.fsys = fsys
 	_, discoverErr := h.mgr.DiscoverFS(fsys)
 	var errs []error
 	if discoverErr != nil {
@@ -111,7 +125,12 @@ func (h *Host) Load(fsys fs.FS) error {
 			errs = append(errs, fmt.Errorf("scriptplugin: %s: %w; rename the plugin's directory", info.Dir, err))
 			continue
 		}
-		sp := &scriptPlugin{name: info.Dir, modID: info.Manifest.ID, version: core.NewSignal(h.cx, uint64(0))}
+		sp := &scriptPlugin{
+			name:    info.Dir,
+			modID:   info.Manifest.ID,
+			caps:    requestedCapabilities(info.Manifest),
+			version: core.NewSignal(h.cx, uint64(0)),
+		}
 		if _, dup := h.byName[sp.name]; dup {
 			continue
 		}
@@ -125,12 +144,28 @@ func (h *Host) Load(fsys fs.FS) error {
 		}
 		h.byMod[sp.modID] = sp
 	}
-	h.loading = true
-	_ = h.mgr.LoadAll()
-	h.loading = false
+	if !h.requireConsent {
+		h.loading = true
+		_ = h.mgr.LoadAll()
+		h.loading = false
+	} else {
+		for _, name := range h.order {
+			sp := h.byName[name]
+			if sp.err != nil || sp.undiscovered {
+				continue
+			}
+			if h.ed.ScriptPluginConsented(sp.name, capabilityNames(sp.caps)) {
+				h.loading = true
+				_ = h.mgr.Load(sp.modID)
+				h.loading = false
+			} else {
+				sp.awaitingConsent = true
+			}
+		}
+	}
 	for _, name := range h.order {
 		sp := h.byName[name]
-		if sp.err == nil {
+		if sp.err == nil && !sp.awaitingConsent {
 			if info, ok := h.mgr.Info(sp.modID); ok && info.State != modding.StateLoaded {
 				sp.err = info.Error
 				if sp.err == nil {
@@ -163,6 +198,27 @@ func (h *Host) Reload(name string) error {
 	if sp.undiscovered || h.byMod[sp.modID] != sp {
 		return fmt.Errorf("scriptplugin: %s: %w; correct its mod.yaml and reopen the project", name, sp.err)
 	}
+	if h.requireConsent && h.fsys != nil {
+		if data, err := fs.ReadFile(h.fsys, path.Join(sp.name, modding.ManifestFile)); err == nil {
+			if mm, err := modding.ParseManifest(data); err == nil && mm.ID == sp.modID && mm.Target.Effective() == modding.TargetEditor {
+				newCaps := requestedCapabilities(mm)
+				if !h.ed.ScriptPluginConsented(sp.name, capabilityNames(newCaps)) {
+					_ = h.mgr.Unload(sp.modID)
+					sp.awaitingConsent = true
+					sp.caps = newCaps
+					sp.err = nil
+					sp.reg = newRegistry()
+					sp.pending = nil
+					h.bump(sp)
+					return h.ed.ReplacePlugin(h.editorPlugin(sp))
+				}
+			}
+		}
+	}
+	return h.reloadNow(sp)
+}
+
+func (h *Host) reloadNow(sp *scriptPlugin) error {
 	sp.pending = nil
 	h.loading = true
 	err := h.mgr.Reload(sp.modID)
@@ -173,15 +229,20 @@ func (h *Host) Reload(name string) error {
 			// The manifest was refused before the running version unloaded.
 			return err
 		}
+		sp.awaitingConsent = false
 		sp.err = err
 		sp.reg = newRegistry()
 		h.bump(sp)
 		if rerr := h.ed.ReplacePlugin(h.editorPlugin(sp)); rerr != nil {
 			return errors.Join(err, rerr)
 		}
-		h.ed.SuspendPlugin(name, err)
+		h.ed.SuspendPlugin(sp.name, err)
 		return err
 	}
+	if info, ok := h.mgr.Info(sp.modID); ok {
+		sp.caps = requestedCapabilities(info.Manifest)
+	}
+	sp.awaitingConsent = false
 	sp.err = nil
 	sp.reg = sp.pending
 	sp.pending = nil
@@ -191,10 +252,20 @@ func (h *Host) Reload(name string) error {
 	h.bump(sp)
 	if err := h.ed.ReplacePlugin(h.editorPlugin(sp)); err != nil {
 		sp.err = err
-		h.ed.SuspendPlugin(name, err)
+		h.ed.SuspendPlugin(sp.name, err)
 		return err
 	}
 	return nil
+}
+
+func (h *Host) activateConsented(sp *scriptPlugin) error {
+	if sp.undiscovered {
+		return sp.err
+	}
+	if sp.awaitingConsent {
+		return h.reloadNow(sp)
+	}
+	return h.ed.ReplacePlugin(h.editorPlugin(sp))
 }
 
 // Plugins returns the names of the script plugins Load found, in load order.
@@ -225,11 +296,19 @@ func (h *Host) fault(sp *scriptPlugin, err error) {
 // editorPlugin builds the editor plugin of sp from what its script registered. Its callbacks look their registration up by ID when they run, so a reload that keeps an ID keeps working through a stale copy.
 func (h *Host) editorPlugin(sp *scriptPlugin) editor.Plugin {
 	p := editor.Plugin{
-		Name: sp.name,
-		API:  gameplugin.APIVersion,
+		Name:           sp.name,
+		API:            gameplugin.APIVersion,
+		Script:         true,
+		RequireConsent: h.requireConsent && !sp.undiscovered,
+		Capabilities:   slices.Clone(sp.caps),
 		OnEnable: func(*editor.Editor) error {
 			return sp.err
 		},
+	}
+	if h.requireConsent && !sp.undiscovered {
+		p.OnConsent = func(*editor.Editor) error {
+			return h.activateConsented(sp)
+		}
 	}
 	action := editor.AgentRead
 	if h.holds(sp, CapSceneEdit) {
@@ -360,4 +439,53 @@ func WriteDTS(dir string) error {
 		Modules:      []modding.ModModule{module(nil)},
 		Capabilities: Capabilities(),
 	})
+}
+
+// requestedCapabilities maps mod.yaml's requested capabilities (host and built-in) to their prompt metadata, ordered by Capabilities() first and sorted alphabetically for any remaining capabilities.
+func requestedCapabilities(mm modding.ModManifest) []editor.PluginCapability {
+	names := make([]string, 0, len(mm.HostCapabilities)+4)
+	names = append(names, mm.HostCapabilities...)
+	names = append(names, mm.Capabilities.Names()...)
+	if len(names) == 0 {
+		return nil
+	}
+	docs := make(map[string]string, len(Capabilities()))
+	order := make([]string, 0, len(Capabilities()))
+	for _, c := range Capabilities() {
+		docs[c.Name] = c.Doc
+		order = append(order, c.Name)
+	}
+	present := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		present[n] = struct{}{}
+	}
+	var out []editor.PluginCapability
+	for _, n := range order {
+		if _, ok := present[n]; ok {
+			out = append(out, editor.PluginCapability{Name: n, Doc: docs[n]})
+			delete(present, n)
+		}
+	}
+	if len(present) > 0 {
+		extras := make([]string, 0, len(present))
+		for n := range present {
+			extras = append(extras, n)
+		}
+		slices.Sort(extras)
+		for _, n := range extras {
+			out = append(out, editor.PluginCapability{Name: n})
+		}
+	}
+	return out
+}
+
+func capabilityNames(caps []editor.PluginCapability) []string {
+	if len(caps) == 0 {
+		return nil
+	}
+	out := make([]string, len(caps))
+	for i, c := range caps {
+		out[i] = c.Name
+	}
+	return out
 }

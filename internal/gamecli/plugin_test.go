@@ -586,3 +586,65 @@ func Plugin() editor.Plugin {
 	goCmd(projDir, "vet", "-tags", "gameeditor", ".")
 	goCmd(projDir, "build", "-tags", "gameeditor", "-o", exe, ".")
 }
+
+func TestPluginCLIHandlesScriptPluginWithoutModule(t *testing.T) {
+	dir := t.TempDir()
+	gameYAML := "version: 2\nname: Demo\nid: dev.example.demo\nappVersion: 1.0.0\nwindow:\n  width: 640\n  height: 360\nplugins:\n  - name: tidy\n"
+	if err := os.WriteFile(filepath.Join(dir, project.FileName), []byte(gameYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/demo\n\ngo 1.27.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pluginDir := filepath.Join(dir, "editor", "plugins", "tidy")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "mod.yaml"), []byte("manifestVersion: 2\nid: dev.example.tidy\nname: Tidy\nversion: 1.2.3\ntarget: editor\nentry: plugin.ts\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.ts"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// plugin list shows script plugin with version and no problems.
+	a, stdout, stderr := newTestApp(t)
+	if code := run([]string{"plugin", "-project", dir, "list"}, a); code != 0 {
+		t.Fatalf("plugin list exit %d: %s", code, stderr)
+	}
+	if out := stdout.String(); !strings.Contains(out, "tidy") || !strings.Contains(out, "(script)") || !strings.Contains(out, "1.2.3") || strings.Contains(out, "missing from go.mod") {
+		t.Fatalf("plugin list output:\n%s", out)
+	}
+
+	// game check does not require generated plugin files for a project with only script plugins.
+	if probs := checkPluginSyncForProject(a, dir); len(probs) != 0 {
+		t.Fatalf("checkPluginSyncForProject = %v, want nil", probs)
+	}
+
+	// plugin sync skips script plugins (no Go imports generated for them).
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"plugin", "-project", dir, "sync"}, a); code != 0 {
+		t.Fatalf("plugin sync exit %d: %s", code, stderr)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "plugins_gen.go")); err != nil {
+		t.Fatal(err)
+	} else if strings.Contains(string(data), "tidy") {
+		t.Fatalf("plugins_gen.go referenced script plugin tidy:\n%s", data)
+	}
+
+	// plugin remove removes the script plugin entry from game.yaml cleanly.
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"plugin", "-project", dir, "remove", "tidy"}, a); code != 0 {
+		t.Fatalf("plugin remove exit %d: %s", code, stderr)
+	}
+	f, err := project.ReadFS(os.DirFS(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Plugins) != 0 {
+		t.Fatalf("plugins after remove = %+v, want empty", f.Plugins)
+	}
+}

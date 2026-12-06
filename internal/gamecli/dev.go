@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/game/internal/gotoolchain"
+	"github.com/nsgo-dev/game/pkg/editor/scriptplugin"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/game/pkg/tooling/hotreload"
 	"go.yaml.in/yaml/v3"
@@ -179,6 +180,14 @@ func defineDev(a *app, fs *flag.FlagSet) func() error {
 				fmt.Fprintf(a.stderr, "game dev: reloading assets from %s\n", assets)
 			} else {
 				fmt.Fprintf(a.stderr, "game dev: assets reload on the native and tui targets, not %s, whose app cannot read %s\n", targetName, assets)
+			}
+		}
+		if pluginsDir, err := filepath.Abs(filepath.Join(project, filepath.FromSlash(scriptplugin.Dir))); err == nil {
+			if st, err := os.Stat(pluginsDir); err == nil && st.IsDir() {
+				env = append(env, hotreload.EditorPluginsDirEnv+"="+pluginsDir)
+				if nativeTargets[targetName] || targetName == "android" && androidHost {
+					fmt.Fprintf(a.stderr, "game dev: reloading editor plugins from %s\n", pluginsDir)
+				}
 			}
 		}
 

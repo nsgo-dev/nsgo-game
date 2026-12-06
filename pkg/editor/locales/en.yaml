@@ -3561,6 +3561,12 @@ strings:
   playtestReport.strategy: Strategy
   playtestReport.title: Playtest · {scope}
   playtestReport.watchRunLabel: '{label} in Play mode'
+  pluginConsent.allow: Allow
+  pluginConsent.decline: Decline
+  pluginConsent.desc: Script plugin "{name}" requests these editor capabilities before it runs.
+  pluginConsent.noCapabilities: This plugin requests no special editor capabilities.
+  pluginConsent.settingsNote: Your choice is saved in your editor settings on this computer, not in game.yaml.
+  pluginConsent.title: Allow script plugin "{name}"?
   probes3d.addLightProbeGrid: Add Light Probe Grid
   probes3d.addReflectionProbe: Add Reflection Probe
   probes3d.bakeCubemap: Bake Cubemap

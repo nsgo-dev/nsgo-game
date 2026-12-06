@@ -70,7 +70,7 @@ type File struct {
 	Autoload *Autoload `yaml:"autoload,omitempty"`
 	// Export holds the build output directory and the export presets per platform, which nsgo.yaml's build section follows; nil leaves nsgo.yaml without them.
 	Export *Export `yaml:"export,omitempty"`
-	// Plugins lists the Go plugins enabled for this project, in activation order. Each entry records the plugin's name, Go module path and its own settings; its version is whatever go.mod requires.
+	// Plugins lists the plugins enabled for this project, in activation order. A Go plugin records its name, Go module path (its version is whatever go.mod requires) and its own settings; a script plugin under editor/plugins/ omits module.
 	Plugins []Plugin `yaml:"plugins,omitempty"`
 	// Assets declares the atlases, textures, audio, fonts, models and asset manifest game assets builds; nil declares none.
 	Assets *Assets `yaml:"assets,omitempty"`
@@ -1095,25 +1095,30 @@ func parseByteSize(raw string) (int64, error) {
 	return num * mult, nil
 }
 
-// Plugin enables one Go plugin for the project. A listed plugin is on, and the order of File.Plugins is its activation order in the runtime and editor. Its version is whatever go.mod requires and is not recorded here.
+// Plugin enables one plugin for the project. A listed plugin is on, and the order of File.Plugins is its activation order in the runtime and editor. A Go plugin records its module path (its version is whatever go.mod requires and is not recorded here); a script plugin under editor/plugins/ omits module.
 type Plugin struct {
 	// Name uniquely identifies the plugin: 1 to 64 lower-case ASCII letters, digits and '-', starting with a letter or digit.
 	Name string `yaml:"name" schema:"required,minLength=1"`
-	// Module is the Go module path providing the plugin, or the project's own module path for a plugin wired by hand.
-	Module string `yaml:"module" schema:"required,minLength=1"`
+	// Module is the Go module path providing the plugin, or the project's own module path for a Go plugin wired by hand; omit it for a script plugin under editor/plugins/.
+	Module string `yaml:"module,omitempty" schema:"minLength=1"`
 	// Settings holds the plugin's per-project settings, keyed by the field names the plugin declares (editor.PluginSettings): only the keys someone set, as the plugin supplies its own defaults. This package keeps it as an opaque mapping of YAML values and writes its keys sorted; the editor checks it against the plugin's fields when the plugin is built in and keeps it unchanged when it is not. Read it with File.PluginSettings.
 	Settings map[string]any `yaml:"settings,omitempty"`
 }
 
-// MarshalYAML writes name, module and, when non-empty, settings with its keys, and those of every mapping inside it, sorted in strict byte order, so the output is deterministic.
+// MarshalYAML writes name, module (when non-empty) and, when non-empty, settings with its keys, and those of every mapping inside it, sorted in strict byte order, so the output is deterministic.
 func (p Plugin) MarshalYAML() (any, error) {
 	node := &yaml.Node{Kind: yaml.MappingNode}
-	for _, kv := range [][2]string{{"name", p.Name}, {"module", p.Module}} {
-		var val yaml.Node
-		if err := val.Encode(kv[1]); err != nil {
+	var nameVal yaml.Node
+	if err := nameVal.Encode(p.Name); err != nil {
+		return nil, err
+	}
+	node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "name"}, unwrapYAMLDoc(&nameVal))
+	if p.Module != "" {
+		var modVal yaml.Node
+		if err := modVal.Encode(p.Module); err != nil {
 			return nil, err
 		}
-		node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: kv[0]}, unwrapYAMLDoc(&val))
+		node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "module"}, unwrapYAMLDoc(&modVal))
 	}
 	if len(p.Settings) > 0 {
 		settings, err := encodeSortedYAMLValue(p.Settings)
@@ -1335,6 +1340,11 @@ func parse(data []byte) (*File, error) {
 			return nil, loaderr.Errorf("", "keep one YAML document in game.yaml", "project: unexpected trailing YAML document")
 		}
 		return nil, fmt.Errorf("project: decode: %w", err)
+	}
+	if !v1 && len(f.Plugins) > 0 {
+		if err := checkExplicitEmptyPluginModules(data, f.Plugins); err != nil {
+			return nil, err
+		}
 	}
 	if err := Validate(&f); err != nil {
 		return nil, err
@@ -3070,11 +3080,53 @@ func validatePlugins(plugins []Plugin) error {
 			return loaderr.Errorf(prefix+".name", "remove duplicate plugin entries", "project: plugin %q is listed twice", p.Name)
 		}
 		seen[p.Name] = struct{}{}
-		if err := manifest.ValidateModulePath(p.Module); err != nil {
-			return loaderr.Errorf(prefix+".module", "set module to a valid Go module path, such as \"example.com/healthkit\"", "project: plugin %q: %v", p.Name, err)
+		if p.Module != "" {
+			if err := manifest.ValidateModulePath(p.Module); err != nil {
+				return loaderr.Errorf(prefix+".module", "set module to a valid Go module path, such as \"example.com/healthkit\", or omit module for a script plugin", "project: plugin %q: %v", p.Name, err)
+			}
 		}
 		if err := validatePluginSettings(prefix+".settings", p.Name, p.Settings); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// checkExplicitEmptyPluginModules refuses a plugins[i] entry that explicitly writes an empty or null module key, matching the JSON Schema rule that module is optional but has minLength: 1 when present.
+func checkExplicitEmptyPluginModules(data []byte, plugins []Plugin) error {
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil
+	}
+	doc := &root
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
+		doc = doc.Content[0]
+	}
+	if doc.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		if doc.Content[i].Value != "plugins" {
+			continue
+		}
+		seq := doc.Content[i+1]
+		if seq.Kind != yaml.SequenceNode {
+			return nil
+		}
+		for idx, item := range seq.Content {
+			if item.Kind != yaml.MappingNode || idx >= len(plugins) {
+				continue
+			}
+			for j := 0; j+1 < len(item.Content); j += 2 {
+				if item.Content[j].Value != "module" {
+					continue
+				}
+				val := item.Content[j+1]
+				if val.Tag == "!!null" || (val.Kind == yaml.ScalarNode && val.Value == "") {
+					prefix := fmt.Sprintf("plugins[%d]", idx)
+					return loaderr.Errorf(prefix+".module", "set module to a valid Go module path, such as \"example.com/healthkit\", or omit module for a script plugin", "project: plugin %q: module must not be empty", plugins[idx].Name)
+				}
+			}
 		}
 	}
 	return nil
