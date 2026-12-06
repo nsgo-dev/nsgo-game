@@ -46,6 +46,8 @@ roughness: 0.9
 | `opacity` | `1` | 与使用该材质绘制的内容的 alpha 相乘，取值 `0` 到 `1`。 |
 | `blend` | `sourceOver` | 驼峰形式的画布合成操作，例如 `multiply`、`screen` 或 `lighter`（见 `resource.BlendModes`）。 |
 | `metallic` | `0` | PBR 金属度，取值 `0` 到 `1`。 |
+| `clearcoat` | `0` | 清漆层强度，取值 `0` 到 `1`；3D 渲染器暂不绘制。 |
+| `clearcoatRoughness` | `0` | 清漆层粗糙度，取值 `0` 到 `1`；3D 渲染器暂不绘制。 |
 | `roughness` | `1` | PBR 粗糙度，取值 `0` 到 `1`。 |
 | `transmission` | `0` | 透过表面的光的比例，取值 `0` 到 `1`（Blender Principled BSDF 的 *Transmission Weight*）。 |
 | `ior` | `0` | 折射率；`0` 表示默认值 `1.5`，其他取值必须是不小于 `1` 的有限数（Blender Principled BSDF 的 *IOR*）。 |

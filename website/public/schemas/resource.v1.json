@@ -58,6 +58,18 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "clearcoat": {
+          "description": "Clearcoat is the clearcoat layer strength from 0 to 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "clearcoatRoughness": {
+          "description": "ClearcoatRoughness is the clearcoat layer roughness from 0 to 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
         "roughness": {
           "description": "Roughness is the PBR roughness from 0 to 1; nil is 1.",
           "type": "number",
@@ -89,7 +101,7 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline and vertexColors).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline and vertexColors).",
           "type": "string"
         },
         "params": {

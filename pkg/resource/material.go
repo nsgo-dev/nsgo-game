@@ -226,6 +226,10 @@ type Material struct {
 	Blend string `yaml:"blend,omitempty"`
 	// Metallic is the PBR metalness from 0 to 1.
 	Metallic float32 `yaml:"metallic,omitempty"`
+	// Clearcoat is the clearcoat layer strength from 0 to 1.
+	Clearcoat float32 `yaml:"clearcoat,omitempty"`
+	// ClearcoatRoughness is the clearcoat layer roughness from 0 to 1.
+	ClearcoatRoughness float32 `yaml:"clearcoatRoughness,omitempty"`
 	// Roughness is the PBR roughness from 0 to 1; nil is 1.
 	Roughness *float32 `yaml:"roughness,omitempty"`
 	// Transmission is the fraction of light transmitted through the surface, from 0 to 1.
@@ -238,7 +242,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -340,7 +344,7 @@ func (m *Material) Validate() error {
 			name string
 			set  bool
 		}{
-			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
+			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", m.Toon != ToonSettings{}}, {"outline", m.Outline != nil},
 		} {
@@ -374,14 +378,20 @@ func (m *Material) Validate() error {
 			return loaderr.Errorf("blend", "set blend to a known blend mode such as sourceOver, multiply, screen, or lighter", "resource: material blend %q is not one of %v", m.Blend, BlendModes())
 		}
 	}
+	if err := checkUnit("metallic", "material metallic", m.Metallic); err != nil {
+		return err
+	}
+	if err := checkUnit("clearcoat", "material clearcoat", m.Clearcoat); err != nil {
+		return err
+	}
+	if err := checkUnit("clearcoatRoughness", "material clearcoat roughness", m.ClearcoatRoughness); err != nil {
+		return err
+	}
 	if err := checkUnit("transmission", "material transmission", m.Transmission); err != nil {
 		return err
 	}
 	if m.IOR != 0 && (m.IOR < 1 || !isFinite(m.IOR)) {
 		return loaderr.Errorf("ior", "set material ior to 0 (the default) or a finite number at least 1", "resource: material ior %v must be 0 or at least 1", m.IOR)
-	}
-	if err := checkUnit("metallic", "material metallic", m.Metallic); err != nil {
-		return err
 	}
 	if m.Roughness != nil {
 		if err := checkUnit("roughness", "material roughness", *m.Roughness); err != nil {

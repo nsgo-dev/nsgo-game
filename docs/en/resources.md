@@ -46,6 +46,8 @@ roughness: 0.9
 | `opacity` | `1` | Multiplies the alpha of what draws with the material, from `0` to `1`. |
 | `blend` | `sourceOver` | A canvas composite operation in camel case, such as `multiply`, `screen` or `lighter` (`resource.BlendModes`). |
 | `metallic` | `0` | PBR metalness, from `0` to `1`. |
+| `clearcoat` | `0` | Clearcoat layer strength, from `0` to `1`; the 3D renderer does not draw it yet. |
+| `clearcoatRoughness` | `0` | Clearcoat layer roughness, from `0` to `1`; the 3D renderer does not draw it yet. |
 | `roughness` | `1` | PBR roughness, from `0` to `1`. |
 | `transmission` | `0` | The fraction of light transmitted through the surface, from `0` to `1` (Blender Principled BSDF *Transmission Weight*). |
 | `ior` | `0` | The index of refraction; `0` is the default of `1.5`, and any other value is a finite number of at least `1` (Blender Principled BSDF *IOR*). |

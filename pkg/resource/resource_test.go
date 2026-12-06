@@ -148,6 +148,37 @@ func TestParseAsRefusesAnotherType(t *testing.T) {
 	}
 }
 
+func TestMaterialClearcoatRoundTripAndValidation(t *testing.T) {
+	doc := "type: material\nversion: 1\nclearcoat: 0.8\nclearcoatRoughness: 0.15\ntransmission: 0.4\nior: 1.33\n"
+	m, err := resource.ParseAs[*resource.Material]([]byte(doc))
+	if err != nil || m.Clearcoat != 0.8 || m.ClearcoatRoughness != 0.15 || m.Transmission != 0.4 || m.IOR != 1.33 {
+		t.Fatalf("Parse material factors = %+v, %v", m, err)
+	}
+	encoded, err := resource.Encode(m)
+	if err != nil || !bytes.Contains(encoded, []byte("clearcoat: 0.8\nclearcoatRoughness: 0.15\ntransmission: 0.4\nior: 1.33\n")) {
+		t.Fatalf("Encode material factors = %s, %v", encoded, err)
+	}
+	for _, tc := range []struct {
+		field, value string
+	}{
+		{field: "clearcoat", value: "1.1"},
+		{field: "clearcoatRoughness", value: "1.1"},
+		{field: "transmission", value: "-0.1"},
+		{field: "ior", value: "0.5"},
+	} {
+		_, err := resource.Parse([]byte("type: material\nversion: 1\n" + tc.field + ": " + tc.value + "\n"))
+		if err == nil || !strings.Contains(err.Error(), tc.field) {
+			t.Fatalf("Parse accepted invalid %s: %v", tc.field, err)
+		}
+	}
+	for _, field := range []string{"clearcoat", "clearcoatRoughness", "transmission", "ior"} {
+		_, err := resource.Parse([]byte("type: material\nversion: 1\nshader: custom.wgsl\n" + field + ": 0.5\n"))
+		if err == nil || !strings.Contains(err.Error(), field) {
+			t.Fatalf("Parse accepted shader with %s: %v", field, err)
+		}
+	}
+}
+
 func TestEncodeWritesHeaderFirstAndIsDeterministic(t *testing.T) {
 	op := float32(0.5)
 	m := &resource.Material{Header: resource.NewHeader(resource.KindMaterial), BaseColor: "red", Opacity: &op, Blend: "screen"}
