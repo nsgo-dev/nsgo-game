@@ -2829,7 +2829,7 @@
           ]
         },
         "projector": {
-          "description": "Projector is the slash-separated path from the project root to a cookie texture the spot light projects, recorded for the renderer, which does not read it yet. Refused on non-spot lights.",
+          "description": "Projector is the slash-separated path from the project root to an sRGB cookie texture the spot light projects across its cone. Refused on directional and point lights.",
           "type": "string"
         }
       },

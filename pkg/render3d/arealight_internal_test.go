@@ -9,8 +9,8 @@ import (
 )
 
 func TestEncodeClusterLightGPUPointSpotUnchangedAndAreaLayout(t *testing.T) {
-	if ClusterLightGPUSize != 80 {
-		t.Fatalf("ClusterLightGPUSize = %d, want 80", ClusterLightGPUSize)
+	if ClusterLightGPUSize != 160 {
+		t.Fatalf("ClusterLightGPUSize = %d, want 160", ClusterLightGPUSize)
 	}
 	readF32 := func(b []byte, off int) float32 {
 		return math.Float32frombits(binary.LittleEndian.Uint32(b[off:]))
@@ -23,7 +23,7 @@ func TestEncodeClusterLightGPUPointSpotUnchangedAndAreaLayout(t *testing.T) {
 	pt := NewPointClusterLight(math3d.Vec3{X: 1, Y: 2, Z: 3}, math3d.Vec3{X: 0.4, Y: 0.5, Z: 0.6}, 7, 12)
 	pt.LightMask = 0x5
 	var buf [ClusterLightGPUSize]byte
-	encodeClusterLightGPU(buf[:], pt)
+	encodeClusterLightGPU(buf[:], pt, nil)
 	if readF32(buf[:], 44) != 0 || readF32(buf[:], 48) != 0 || readF32(buf[:], 52) != 1 || readF32(buf[:], 56) != 0 || readF32(buf[:], 60) != 0 {
 		t.Fatalf("point encoding changed: dir_kind.w=%v spot_params=(%v,%v,%v,%v)",
 			readF32(buf[:], 44), readF32(buf[:], 48), readF32(buf[:], 52), readF32(buf[:], 56), readF32(buf[:], 60))
@@ -36,7 +36,7 @@ func TestEncodeClusterLightGPUPointSpotUnchangedAndAreaLayout(t *testing.T) {
 	sp := NewSpotClusterLight(math3d.Vec3{X: -1, Y: 4, Z: 2}, math3d.Vec3{Y: -1}, math3d.Vec3{X: 1, Y: 0.8, Z: 0.2}, 9, 15, math3d.DegToRad(15), math3d.DegToRad(30))
 	sp.LightMask = 0xa
 	wantScale, wantOffset := sp.spotScaleOffset()
-	encodeClusterLightGPU(buf[:], sp)
+	encodeClusterLightGPU(buf[:], sp, nil)
 	if readF32(buf[:], 44) != 1 || readF32(buf[:], 48) != wantScale || readF32(buf[:], 52) != wantOffset ||
 		readF32(buf[:], 56) != sp.OuterConeCos || readF32(buf[:], 60) != sp.InnerConeCos {
 		t.Fatalf("spot encoding changed: kind=%v spot_params=(%v,%v,%v,%v), want scale=%v offset=%v outer=%v inner=%v",
@@ -50,7 +50,7 @@ func TestEncodeClusterLightGPUPointSpotUnchangedAndAreaLayout(t *testing.T) {
 	// Area light packs kind=2, right.xyz + halfWidth in spot_params, and halfHeight bits in mask_pad.y.
 	al := NewAreaClusterLight(math3d.Vec3{X: 0, Y: 2, Z: 0}, math3d.Vec3{Y: -1}, math3d.Vec3{X: 1}, math3d.Vec3{X: 1, Y: 0.9, Z: 0.8}, 20, 14, 3.0, 1.5)
 	al.LightMask = 0x3
-	encodeClusterLightGPU(buf[:], al)
+	encodeClusterLightGPU(buf[:], al, nil)
 	if readF32(buf[:], 44) != 2 {
 		t.Fatalf("area kind = %v, want 2", readF32(buf[:], 44))
 	}

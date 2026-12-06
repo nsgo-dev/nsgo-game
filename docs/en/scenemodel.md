@@ -390,6 +390,12 @@ if ok && dir != nil {
 }
 ```
 
+### Spot light projector cookies
+
+`Build` loads each spot light's `light.projector` path through the same `ImageResolver` / `KTX2Resolver` / `Assets` loader material textures use, storing the decoded `*Texture` on `Light.Projector` (shared across lights that name the same path). A missing or undecodable file fails `Build` with an error naming the layer, object and `light.projector` field (`sceneformat.FieldError` path `layers.<l>.objects.<o>.light.projector`).
+
+`Renderer` uploads each distinct `Light.Projector` once as sRGB during `NewRenderer` and packs it into `ClusteredLightSystem`'s shared cookie atlas so repeated `PrepareScene` / `Draw` frames reuse the uploaded GPU texture and cached atlas tiles without re-uploading. Both the shadowed spot light (in `LightRig` slot 0, combining shadow visibility and cookie projection) and unshadowed clustered spot lights (on both storage-buffer and uniform-buffer fallback / `nsgotest.NoGPUCompute` profiles) sample their assigned cookie per light, while spots without `projector` multiply by 1. Set `RendererOptions.CookieTileSize` (0 defaults to `render3d.DefaultCookieTileSize`, 256) or pass `scenemodel.CookieTileSizeForQuality(preset)` (128 on `quality.Low`, 256 on `quality.Medium`, 512 on `quality.High`) to choose the atlas tile size.
+
 ### Spawning and removing 3D objects at run time
 
 `Renderer.Add(b *Built) (Handle, error)` registers a dynamically built object or prefab (from `BuildObject`, `BuildPrefab` or `Build`) with a running renderer, and `Renderer.Remove(h Handle)` removes it again:

@@ -35,6 +35,8 @@ type SpotLight struct {
 	// ShadowMask selects which object render layers cast shadows for this light.
 	// Zero defaults to [scene3d.LayerAll] (#1370).
 	ShadowMask uint32
+	// Projector is an optional 2D sRGB cookie texture projected through the spot light's cone (linear-sampled, clamp-to-edge). Its linear RGB multiplies the spot light's radiance; nil leaves the light unprojected.
+	Projector *GPUTexture
 }
 
 // EffectiveLightMask returns l.LightMask, defaulting zero to [scene3d.LayerAll].
@@ -65,6 +67,9 @@ func (l SpotLight) Validate() error {
 	}
 	if !finite(l.InnerConeAngle) || l.InnerConeAngle < 0 || l.InnerConeAngle >= l.OuterConeAngle {
 		return fmt.Errorf("%w: spot light inner cone angle %v must be in [0, outer cone angle %v)", ErrInvalidLight, l.InnerConeAngle, l.OuterConeAngle)
+	}
+	if l.Projector != nil && !l.Projector.Valid() {
+		return fmt.Errorf("%w: spot light projector texture is not valid", ErrInvalidLight)
 	}
 	return nil
 }

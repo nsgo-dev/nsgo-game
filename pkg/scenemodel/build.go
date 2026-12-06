@@ -674,7 +674,19 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 	startDrawables := len(b.built.Drawables)
 	startColliders := len(b.pendingCSGColliders)
 	if o.Light != nil {
-		b.built.Lights = append(b.built.Lights, &Light{Node: n, Object: o.ID, Doc: *o.Light.Clone()})
+		light := &Light{Node: n, Object: o.ID, Doc: *o.Light.Clone()}
+		if light.Doc.Projector != "" {
+			tex, err := b.fileTexture(light.Doc.Projector, render3d.SamplerLinearClamp(), false, true)
+			if err != nil {
+				return &objectFieldError{
+					field: "light",
+					path:  []string{"projector"},
+					err:   fmt.Errorf("light.projector %q: %w", light.Doc.Projector, err),
+				}
+			}
+			light.Projector = tex
+		}
+		b.built.Lights = append(b.built.Lights, light)
 	}
 	if o.Camera != nil {
 		b.built.Cameras = append(b.built.Cameras, &Camera{Node: n, Object: o.ID, Doc: *o.Camera.Clone()})

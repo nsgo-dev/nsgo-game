@@ -30,6 +30,8 @@ type Light struct {
 	ModelNode string
 	// Doc is a copy of the source light definition.
 	Doc sceneformat.LightDoc
+	// Projector is the decoded cookie texture loaded for a spot light that set Doc.Projector, or nil.
+	Projector *Texture
 }
 
 // LightFade returns the light and shadow contribution in [0, 1] for a point or spot light at camera distance d. A zero Begin and Length leave the light at full strength; Length zero cuts off at Begin; Shadow zero follows Begin; and the shadow factor never exceeds the light factor.
@@ -299,7 +301,7 @@ func (b *Built) LightRig() render3d.LightRig {
 
 // LightRigNear is [Built.LightRig] using cameraPos for LightDoc.Fade distance falloff and to choose the nearest point and spot lights whenever a category exceeds render3d.MaxPointLights (16) or render3d.MaxSpotLights (8). When a category fits within its cap, lights keep document order with shadow casters first.
 func (b *Built) LightRigNear(cameraPos math3d.Vec3) render3d.LightRig {
-	return b.lightRigNear(cameraPos, false)
+	return b.lightRigNear(cameraPos, false, nil)
 }
 
 // DynamicLightRig evaluates every visible, enabled light node in b excluding lights marked bake: "static",
@@ -309,12 +311,12 @@ func (b *Built) DynamicLightRig() render3d.LightRig {
 	if b == nil {
 		return render3d.LightRig{}
 	}
-	rig := b.lightRigNear(b.activeCameraPos(), true)
+	rig := b.lightRigNear(b.activeCameraPos(), true, nil)
 	rig.Ambient = render3d.AmbientLight{}
 	return rig
 }
 
-func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool) render3d.LightRig {
+func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors map[*Texture]*render3d.GPUTexture) render3d.LightRig {
 	if b == nil {
 		return render3d.LightRig{}
 	}
@@ -390,6 +392,10 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool) render3d.Li
 				ptOther = append(ptOther, rp)
 			}
 		case sceneformat.LightSpot:
+			var proj *render3d.GPUTexture
+			if l.Projector != nil && projectors != nil {
+				proj = projectors[l.Projector]
+			}
 			sl := render3d.SpotLight{
 				Position:       wt.Pos,
 				Direction:      dir,
@@ -400,6 +406,7 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool) render3d.Li
 				OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
 				LightMask:      l.Doc.LightMask,
 				ShadowMask:     l.Doc.ShadowMask,
+				Projector:      proj,
 			}
 			castsShadow := l.Doc.Shadows && shadowFade > 0
 			rs := rankedSpot{light: sl, shadow: castsShadow, order: idx, distSq: wt.Pos.Sub(cameraPos).LenSq()}
@@ -496,15 +503,15 @@ func (b *Built) SceneLights() (rig render3d.LightRig, local []render3d.ClusterLi
 
 // appendSceneLights is SceneLights appending local lights onto dst[:0] and returning any validation error from converting a mutated LightDoc.
 func (b *Built) appendSceneLights(dst []render3d.ClusterLight, sc *sceneLightScratch) (render3d.LightRig, []render3d.ClusterLight, error) {
-	return b.appendSceneLightsFiltered(dst, sc, false)
+	return b.appendSceneLightsFiltered(dst, sc, false, nil)
 }
 
-// appendSceneLightsFiltered is appendSceneLights that, when skipStatic is set, drops ambient light and lights whose contribution is already baked into lightmaps.
-func (b *Built) appendSceneLightsFiltered(dst []render3d.ClusterLight, sc *sceneLightScratch, skipStatic bool) (render3d.LightRig, []render3d.ClusterLight, error) {
-	return b.appendSceneLightsFilteredNear(dst, sc, skipStatic, b.activeCameraPos())
+// appendSceneLightsFiltered is appendSceneLights that, when skipStatic is set, drops ambient light and lights whose contribution is already baked into lightmaps, and attaches GPU projector textures from projectors when non-nil.
+func (b *Built) appendSceneLightsFiltered(dst []render3d.ClusterLight, sc *sceneLightScratch, skipStatic bool, projectors map[*Texture]*render3d.GPUTexture) (render3d.LightRig, []render3d.ClusterLight, error) {
+	return b.appendSceneLightsFilteredNear(dst, sc, skipStatic, projectors, b.activeCameraPos())
 }
 
-func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *sceneLightScratch, skipStatic bool, cameraPos math3d.Vec3) (render3d.LightRig, []render3d.ClusterLight, error) {
+func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *sceneLightScratch, skipStatic bool, projectors map[*Texture]*render3d.GPUTexture, cameraPos math3d.Vec3) (render3d.LightRig, []render3d.ClusterLight, error) {
 	dst = dst[:0]
 	if b == nil {
 		return render3d.LightRig{}, dst, nil
@@ -587,6 +594,10 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 			}
 			dst = append(dst, cl)
 		case sceneformat.LightSpot:
+			var proj *render3d.GPUTexture
+			if l.Projector != nil && projectors != nil {
+				proj = projectors[l.Projector]
+			}
 			sl := render3d.SpotLight{
 				Position:       wt.Pos,
 				Direction:      dir,
@@ -597,6 +608,7 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
 				LightMask:      l.Doc.LightMask,
 				ShadowMask:     l.Doc.ShadowMask,
+				Projector:      proj,
 			}
 			if l.Doc.Shadows && shadowFade > 0 && shadowSpotCount < render3d.MaxShadowedSpotLights {
 				rig.Spot = append(rig.Spot, sl)

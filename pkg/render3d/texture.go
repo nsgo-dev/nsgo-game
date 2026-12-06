@@ -165,6 +165,8 @@ type GPUTexture struct {
 	mipLevels uint32
 	format    gpu.TextureFormat
 	trackID   uint64
+	cpuPixels []byte
+	cpuGen    uint64
 }
 
 // UploadTexture converts img to straight-alpha RGBA8 and uploads it to dev, scoped to cx. An invalid image returns an error wrapping [ErrInvalidTexture] before anything is created; a device error (such as [gpu.ErrDeviceLost] or dimensions over [gpu.Limits].MaxTextureDimension2D) is returned as the [gpu.Error] NSGo reports.
@@ -220,6 +222,8 @@ func UploadTexturePixels(cx *core.Scope, dev *gpu.Device, buf PixelBuffer, opts 
 		height:    h,
 		mipLevels: mipLevels,
 		format:    format,
+		cpuPixels: copyTightPixels(buf, format),
+		cpuGen:    1,
 	}
 	gt.trackID = trackGPUResource(cx, GPUResource{
 		Label:  label,
@@ -258,6 +262,8 @@ func (t *GPUTexture) UpdatePixels(dev *gpu.Device, buf PixelBuffer) error {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
 	uploadTextureLevels(dev, t.tex, buf, t.format, t.mipLevels)
+	t.cpuPixels = copyTightPixels(buf, t.format)
+	t.cpuGen++
 	return nil
 }
 
@@ -331,6 +337,7 @@ func (t *GPUTexture) Close() error {
 	}
 	untrackGPUResource(t.trackID)
 	t.trackID = 0
+	t.cpuPixels = nil
 	return t.tex.Close()
 }
 
@@ -654,6 +661,23 @@ func packPixelRows(src []byte, w, h, bpp, stride int) []byte {
 	out := make([]byte, rowBytes*h)
 	for y := range h {
 		copy(out[y*rowBytes:(y+1)*rowBytes], src[y*stride:y*stride+rowBytes])
+	}
+	return out
+}
+
+func copyTightPixels(buf PixelBuffer, format gpu.TextureFormat) []byte {
+	bpp := pixelBytesPerPixel(format)
+	if bpp == 0 || buf.Width <= 0 || buf.Height <= 0 {
+		return nil
+	}
+	rowBytes := buf.Width * bpp
+	stride := buf.Stride
+	if stride == 0 {
+		stride = rowBytes
+	}
+	out := make([]byte, rowBytes*buf.Height)
+	for y := range buf.Height {
+		copy(out[y*rowBytes:(y+1)*rowBytes], buf.Pixels[y*stride:y*stride+rowBytes])
 	}
 	return out
 }

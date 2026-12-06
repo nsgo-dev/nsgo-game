@@ -91,7 +91,7 @@ type LightDoc struct {
 	Shadow ShadowSettings `yaml:"shadow,omitempty"`
 	// Fade contains optional light and shadow distance fade settings for point and spot lights. Directional lights cannot set fade.
 	Fade FadeSettings `yaml:"fade,omitempty"`
-	// Projector is the slash-separated path from the project root to a cookie texture the spot light projects, recorded for the renderer, which does not read it yet. Refused on non-spot lights.
+	// Projector is the slash-separated path from the project root to an sRGB cookie texture the spot light projects across its cone. Refused on directional and point lights.
 	Projector string `yaml:"projector,omitempty"`
 }
 

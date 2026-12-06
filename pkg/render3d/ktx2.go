@@ -278,7 +278,16 @@ func uploadKTX2Levels(cx *core.Scope, dev *gpu.Device, width, height int, levels
 		}
 		dev.WriteTextureMip(tex, uint32(lvl), 0, l.Data, bytesPerRow)
 	}
-	gt := &GPUTexture{tex: tex, width: w, height: ht, mipLevels: uint32(len(levels)), format: format}
+	var cpuPixels []byte
+	var cpuGen uint64
+	if !format.IsCompressed() && len(levels) > 0 && pixelBytesPerPixel(format) > 0 {
+		need := int(w) * int(ht) * pixelBytesPerPixel(format)
+		if len(levels[0].Data) >= need {
+			cpuPixels = append([]byte(nil), levels[0].Data[:need]...)
+			cpuGen = 1
+		}
+	}
+	gt := &GPUTexture{tex: tex, width: w, height: ht, mipLevels: uint32(len(levels)), format: format, cpuPixels: cpuPixels, cpuGen: cpuGen}
 	gt.trackID = trackGPUResource(cx, GPUResource{
 		Label:  label,
 		Kind:   GPUResourceTexture,

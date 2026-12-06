@@ -10,7 +10,7 @@ The scene format accepted a projector cookie path on every light kind even thoug
 
 Validation accepts `light.projector` only when `kind` is `spot`, while retaining the existing project-relative slash-separated path checks. A field error points at `projector` for directional and point lights, the same way `innerCone` and `outerCone` are refused on non-spot lights. The Go doc comment, the generated `scene.v4.json` schema and the English and Chinese docs state the same contract.
 
-This is only the format-validation slice of #3233. `scenemodel.Renderer` still does not load or shade the cookie; that work stays open under #3233.
+The runtime loading and shading side of #3233 is recorded in [2026-12-06-spot-light-projector-cookies](../feature/2026-12-06-spot-light-projector-cookies.md).
 
 ## Alternatives considered
 

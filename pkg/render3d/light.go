@@ -28,8 +28,8 @@ const (
 	// MaxPointLights is the maximum number of point lights a [LightRig] encodes into the GPU uniform block.
 	MaxPointLights = 16
 
-	// LightUniformSize is the byte size of the light uniform block that [LightRig.AppendUniformData] and [LightUniforms.Encode] write and [LightWGSL] declares: ambient (16) + counts (16) + MaxDirectionalLights*32 + MaxPointLights*32 + [MaxSpotLights]*48 + dir_masks (16) + point_masks (64) + spot_masks (32) = 1168 bytes.
-	LightUniformSize = 16 + 16 + MaxDirectionalLights*32 + MaxPointLights*32 + MaxSpotLights*48 + 16 + 64 + 32
+	// LightUniformSize is the byte size of the light uniform block that [LightRig.AppendUniformData] and [LightUniforms.Encode] write and [LightWGSL] declares: ambient (16) + counts (16) + MaxDirectionalLights*32 + MaxPointLights*32 + [MaxSpotLights]*48 + dir_masks (16) + point_masks (64) + spot_masks (32) + spot_cookie_vp ([MaxSpotLights]*64) + spot_cookie_uv ([MaxSpotLights]*16) = 1808 bytes.
+	LightUniformSize = 16 + 16 + MaxDirectionalLights*32 + MaxPointLights*32 + MaxSpotLights*48 + 16 + 64 + 32 + MaxSpotLights*64 + MaxSpotLights*16
 
 	// PBRDrawUniformSize is the byte size of the per-draw PBR uniform block that [PBRDrawUniform.Encode]
 	// writes: model (64) + normal_matrix (64) + base_color (16) + pbr_params (16) + emissive (16) + visibility (16) + uv_transform (16) = 208 bytes. [LitPBRWGSL] declares the first 192 bytes and does not read uv_transform.
@@ -41,9 +41,9 @@ const (
 	minLightDirLenSq       = 1e-12
 )
 
-// LightWGSLForGroup returns [LightWGSL] with the lights binding placed at @group(group) instead of [LightGroup], for custom shaders whose group 1 already holds something else, such as a [CustomMaterial] with its ExtraLayout at group 3.
+// LightWGSLForGroup returns [LightWGSL] with the light uniform and spot cookie atlas bindings placed at @group(group) instead of [LightGroup], for custom shaders whose group 1 already holds something else, such as a [CustomMaterial] with its ExtraLayout at group 3.
 func LightWGSLForGroup(group uint32) string {
-	return strings.Replace(LightWGSL, "@group(1) @binding(0)", fmt.Sprintf("@group(%d) @binding(0)", group), 1)
+	return strings.ReplaceAll(LightWGSL, "@group(1)", fmt.Sprintf("@group(%d)", group))
 }
 
 // ErrInvalidLight is wrapped by every error light validation or upload returns for malformed light definitions.
@@ -89,9 +89,13 @@ struct LightRigUniform {
 	dir_masks: vec4<u32>,
 	point_masks: array<vec4<u32>, 4>,
 	spot_masks: array<vec4<u32>, 2>,
+	spot_cookie_vp: array<mat4x4<f32>, 8>,
+	spot_cookie_uv: array<vec4<f32>, 8>,
 }
 
 @group(1) @binding(0) var<uniform> lights: LightRigUniform;
+@group(1) @binding(1) var spot_cookie_atlas: texture_2d<f32>;
+@group(1) @binding(2) var spot_cookie_sampler: sampler;
 
 fn light_mask_u32(v: vec4<u32>, lane: u32) -> u32 {
 	if (lane == 0u) { return v.x; }
@@ -176,6 +180,23 @@ fn point_light_attenuation(dist_sq: f32, light_range: f32) -> f32 {
 fn spot_cone_attenuation(spot_dir: vec3<f32>, l: vec3<f32>, angle_scale: f32, angle_offset: f32) -> f32 {
 	let t = clamp(dot(spot_dir, -l) * angle_scale + angle_offset, 0.0, 1.0);
 	return t * t;
+}
+
+fn sample_spot_cookie(world_pos: vec3<f32>, cookie_vp: mat4x4<f32>, cookie_uv_rect: vec4<f32>) -> vec3<f32> {
+	if (cookie_uv_rect.z <= 0.0 || cookie_uv_rect.w <= 0.0) {
+		return vec3<f32>(1.0, 1.0, 1.0);
+	}
+	let clip = cookie_vp * vec4<f32>(world_pos, 1.0);
+	if (clip.w <= 1e-6) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let ndc = clip.xy / clip.w;
+	let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let atlas_uv = cookie_uv_rect.xy + uv * cookie_uv_rect.zw;
+	return textureSampleLevel(spot_cookie_atlas, spot_cookie_sampler, atlas_uv, 0.0).rgb;
 }
 
 fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
@@ -282,7 +303,8 @@ fn shade_pbr_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: ve
 			let ndotl = max(dot(n, l), 0.0);
 			let svis = spot_vis_for_tile(spot_vis, spot_shadow_tile_for_slot(si));
 			if (atten > 0.0 && ndotl > 0.0) {
-				lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (sl.color_offset.xyz * atten * ndotl * svis);
+				let cookie = sample_spot_cookie(world_pos, lights.spot_cookie_vp[si], lights.spot_cookie_uv[si]);
+				lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (sl.color_offset.xyz * cookie * (atten * ndotl * svis));
 			}
 		}
 	}
@@ -722,6 +744,10 @@ type LightUniforms struct {
 	DirectionalMasks [MaxDirectionalLights]uint32
 	PointMasks       [MaxPointLights]uint32
 	SpotMasks        [MaxSpotLights]uint32
+	// SpotCookieVP holds the perspective cookie projection matrix for each active spot light with a Projector.
+	SpotCookieVP [MaxSpotLights]math3d.Mat4
+	// SpotCookieUV holds each spot light's cookie atlas UV rect (uMin, vMin, uSpan, vSpan), or zero when unprojected.
+	SpotCookieUV [MaxSpotLights]math3d.Vec4
 }
 
 // NewLightUniforms validates rig and packs it into a GPU-ready [LightUniforms].
@@ -793,6 +819,9 @@ func packLightUniforms(rig LightRig) LightUniforms {
 			DirectionScale: math3d.Vec4{X: dir.X, Y: dir.Y, Z: dir.Z, W: scale},
 			ColorOffset:    math3d.Vec4{X: col.X, Y: col.Y, Z: col.Z, W: offset},
 		}
+		if sl.Projector != nil {
+			u.SpotCookieVP[i] = SpotCookieViewProj(sl)
+		}
 	}
 	return u
 }
@@ -848,6 +877,14 @@ func (u *LightUniforms) Encode(dst []byte) []byte {
 		binary.LittleEndian.PutUint32(dst[off:], u.SpotMasks[i])
 		off += 4
 	}
+	for i := range MaxSpotLights {
+		putMat4(dst[off:], &u.SpotCookieVP[i])
+		off += 64
+	}
+	for i := range MaxSpotLights {
+		putVec4(dst[off:], u.SpotCookieUV[i])
+		off += 16
+	}
 	return dst
 }
 
@@ -855,33 +892,42 @@ func (u *LightUniforms) Encode(dst []byte) []byte {
 type LightBufferOptions struct {
 	// Label names the buffer, bind group layout and bind group in GPU capture tools.
 	Label string
-	// Retained keeps a CPU copy of the uniform buffer so NSGo automatically recreates the buffer,
+	// Retained keeps a CPU copy of the uniform buffer and cookie atlas so NSGo automatically recreates them,
 	// its bind group layout, and its bind group after a device loss (see [gpu.BufferDesc].Retained).
 	Retained bool
+	// CookieTileSize sets the width and height in texels of each tile in the spot light projector cookie atlas (0 uses [DefaultCookieTileSize], 256). Non-zero values must be a power of two in [MinCookieTileSize, MaxCookieTileSize].
+	CookieTileSize uint32
 }
 
-// GPULightBuffer holds a scene's [LightRig] uniform buffer on a GPU device together with the bind group
-// layout and bind group that expose it to shaders at [LightGroup].
+// GPULightBuffer holds a scene's [LightRig] uniform buffer and spot cookie atlas on a GPU device together with the bind group
+// layout and bind group that expose them to shaders at [LightGroup].
 //
 // Create it once when the device is ready, call [GPULightBuffer.Update] whenever the scene lights change,
 // and bind [GPULightBuffer.BindGroup] at [LightGroup] (or call [GPULightBuffer.Bind]). Pipelines list
 // [GPULightBuffer.Layout] at [LightGroup] in their PipelineDesc.Layouts. Its resources belong to the
 // scope passed to [NewLightBuffer] and are released with it, or earlier by Close.
 type GPULightBuffer struct {
-	dev     *gpu.Device
-	buf     *gpu.Buffer
-	layout  *gpu.BindGroupLayout
-	group   *gpu.BindGroup
-	scratch [LightUniformSize]byte
+	cx       *core.Scope
+	dev      *gpu.Device
+	label    string
+	retained bool
+	buf      *gpu.Buffer
+	cookies  *spotCookieAtlas
+	layout   *gpu.BindGroupLayout
+	group    *gpu.BindGroup
+	scratch  [LightUniformSize]byte
 }
 
-// NewLightBuffer validates initial and creates a light uniform buffer, bind group layout, and bind group
-// on dev, scoped to cx (nil for resources closed manually). A malformed rig returns an error wrapping
+// NewLightBuffer validates initial and creates a light uniform buffer, spot cookie atlas, bind group layout, and bind group
+// on dev, scoped to cx (nil for resources closed manually). A malformed rig or CookieTileSize returns an error wrapping
 // [ErrInvalidLight] before any GPU resource is created.
 func NewLightBuffer(cx *core.Scope, dev *gpu.Device, initial LightRig, opts LightBufferOptions) (*GPULightBuffer, error) {
 	u, err := NewLightUniforms(initial)
 	if err != nil {
 		return nil, err
+	}
+	if !validCookieTileSize(opts.CookieTileSize) {
+		return nil, fmt.Errorf("%w: cookie tile size %d must be 0 or a power of two in [%d, %d]", ErrInvalidLight, opts.CookieTileSize, MinCookieTileSize, MaxCookieTileSize)
 	}
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
@@ -890,7 +936,25 @@ func NewLightBuffer(cx *core.Scope, dev *gpu.Device, initial LightRig, opts Ligh
 	if label == "" {
 		label = "render3d.lights"
 	}
-	b := &GPULightBuffer{dev: dev}
+	hasCookie := opts.CookieTileSize > 0
+	for i := range min(len(initial.Spot), MaxSpotLights) {
+		if initial.Spot[i].Projector != nil {
+			hasCookie = true
+			break
+		}
+	}
+	cookies, err := newSpotCookieAtlas(cx, dev, opts.CookieTileSize, hasCookie, opts.Retained, label+".cookies")
+	if err != nil {
+		return nil, err
+	}
+	spotUVs, _, err := cookies.pack(dev, initial.Spot, nil)
+	if err != nil {
+		_ = cookies.close()
+		return nil, err
+	}
+	u.SpotCookieUV = spotUVs
+
+	b := &GPULightBuffer{cx: cx, dev: dev, label: label, retained: opts.Retained, cookies: cookies}
 	u.Encode(b.scratch[:])
 
 	buf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
@@ -901,28 +965,47 @@ func NewLightBuffer(cx *core.Scope, dev *gpu.Device, initial LightRig, opts Ligh
 		Retained: opts.Retained,
 	})
 	if err != nil {
+		_ = cookies.close()
 		return nil, err
 	}
 	layout, err := dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
 		Label: label,
-		Entries: []gpu.BindGroupLayoutEntry{{
-			Binding:    0,
-			Visibility: gpu.StageVertex | gpu.StageFragment,
-			Type:       gpu.BindingUniform,
-		}},
+		Entries: []gpu.BindGroupLayoutEntry{
+			{
+				Binding:    0,
+				Visibility: gpu.StageVertex | gpu.StageFragment,
+				Type:       gpu.BindingUniform,
+			},
+			{
+				Binding:    1,
+				Visibility: gpu.StageFragment,
+				Type:       gpu.BindingTexture,
+			},
+			{
+				Binding:    2,
+				Visibility: gpu.StageFragment,
+				Type:       gpu.BindingSampler,
+			},
+		},
 	})
 	if err != nil {
 		_ = buf.Close()
+		_ = cookies.close()
 		return nil, err
 	}
 	group, err := dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-		Label:   label,
-		Layout:  layout,
-		Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: buf, Size: LightUniformSize}},
+		Label:  label,
+		Layout: layout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Buffer: buf, Size: LightUniformSize},
+			{Binding: 1, Texture: cookies.texture()},
+			{Binding: 2, Sampler: cookies.samplerHandle()},
+		},
 	})
 	if err != nil {
 		_ = layout.Close()
 		_ = buf.Close()
+		_ = cookies.close()
 		return nil, err
 	}
 	b.buf = buf
@@ -931,7 +1014,7 @@ func NewLightBuffer(cx *core.Scope, dev *gpu.Device, initial LightRig, opts Ligh
 	return b, nil
 }
 
-// Update validates rig and uploads it into the uniform buffer without allocating into Go heap memory
+// Update validates rig and uploads it into the uniform buffer (and packs any new spot projector cookies into the atlas) without allocating into Go heap memory in steady state
 // beyond the copy gpu.Device.WriteBuffer queues. Pass the current *gpu.Device (such as frame.Device())
 // so updates continue working after a retained device-loss recovery, or pass nil to reuse the device
 // from creation or the previous Update.
@@ -952,13 +1035,53 @@ func (b *GPULightBuffer) Update(dev *gpu.Device, rig LightRig) error {
 	if target == nil {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
+	spotUVs, upgraded, err := b.cookies.pack(target, rig.Spot, nil)
+	if err != nil {
+		return err
+	}
+	if upgraded {
+		bg, err := target.CreateBindGroupDesc(b.cx, gpu.BindGroupDesc{
+			Label:  b.label,
+			Layout: b.layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: b.buf, Size: LightUniformSize},
+				{Binding: 1, Texture: b.cookies.texture()},
+				{Binding: 2, Sampler: b.cookies.samplerHandle()},
+			},
+		})
+		if err != nil {
+			return err
+		}
+		old := b.group
+		b.group = bg
+		if old != nil {
+			_ = old.Close()
+		}
+	}
+	u.SpotCookieUV = spotUVs
 	target.WriteBuffer(b.buf, 0, u.Encode(b.scratch[:]))
 	return nil
 }
 
-// Valid reports whether the buffer, bind group layout, and bind group are all open and live.
+// Valid reports whether the buffer, cookie atlas, bind group layout, and bind group are all open and live.
 func (b *GPULightBuffer) Valid() bool {
-	return b != nil && b.buf.Valid() && b.layout.Valid() && b.group.Valid()
+	return b != nil && b.buf.Valid() && b.cookies.valid() && b.layout.Valid() && b.group.Valid()
+}
+
+// CookieAtlasUploads returns the cumulative number of spot projector cookie tiles uploaded into b's cookie atlas.
+func (b *GPULightBuffer) CookieAtlasUploads() uint64 {
+	if b == nil || b.cookies == nil {
+		return 0
+	}
+	return b.cookies.uploads
+}
+
+// CookieAtlasByteSize returns the GPU memory held by b's spot cookie atlas texture, or zero for a nil buffer.
+func (b *GPULightBuffer) CookieAtlasByteSize() uint64 {
+	if b == nil || b.cookies == nil {
+		return 0
+	}
+	return b.cookies.byteSize()
 }
 
 // Buffer returns the underlying uniform buffer.
@@ -1016,6 +1139,9 @@ func (b *GPULightBuffer) Close() error {
 	}
 	if b.buf != nil {
 		err = errors.Join(err, b.buf.Close())
+	}
+	if b.cookies != nil {
+		err = errors.Join(err, b.cookies.close())
 	}
 	return err
 }
@@ -1734,10 +1860,11 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 		}
 		brdf := EvaluatePBR(n, v, l, mat)
 		svis := vis.spotVisibility(rig.spotShadowTile(i))
+		cookie := EvaluateSpotCookie(sl, worldPos)
 		rad := sl.Color.Scale(sl.Intensity * atten * ndotl * svis)
-		lo.X += brdf.X * rad.X
-		lo.Y += brdf.Y * rad.Y
-		lo.Z += brdf.Z * rad.Z
+		lo.X += brdf.X * rad.X * cookie.X
+		lo.Y += brdf.Y * rad.Y * cookie.Y
+		lo.Z += brdf.Z * rad.Z * cookie.Z
 	}
 	return lo
 }

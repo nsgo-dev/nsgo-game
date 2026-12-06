@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/game/pkg/ktx2"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/particles"
+	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -26,7 +28,7 @@ const BaseColorGroup = render3d.PBRDrawGroup + 1
 const (
 	sceneEnvUniformSize     = 32
 	skyboxUniformSize       = 80
-	sceneClusterBaseBinding = 12
+	sceneClusterBaseBinding = 14
 )
 
 func rebindGroup1(src string, b0, b1, b2 int) string {
@@ -159,15 +161,15 @@ struct SceneEnvUniform {
 	extra: vec4<f32>,  // x=has_spot_shadow, y=ShadingDepth near, z=ShadingDepth far
 }
 
-@group(1) @binding(1) var<uniform> fog: Fog;
-@group(1) @binding(2) var<uniform> scene_env: SceneEnvUniform;
+@group(1) @binding(3) var<uniform> fog: Fog;
+@group(1) @binding(4) var<uniform> scene_env: SceneEnvUniform;
 `
 
 func buildShaderPreludeWGSL(fallback, colored bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
-	dirShadowWGSL := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 3, 4, 5)
-	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 6, 7, 8)
-	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 9, 10, 11)
+	dirShadowWGSL := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 5, 6, 7)
+	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 8, 9, 10)
+	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 11, 12, 13)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	if fallback {
 		localLightsWGSL = render3d.ClusteredFallbackLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
@@ -580,6 +582,24 @@ func validShadowResolution(res uint32) bool {
 	return res == 0 || (res >= render3d.MinShadowResolution && res <= render3d.MaxShadowResolution && res&(res-1) == 0)
 }
 
+func validCookieTileSize(size uint32) bool {
+	return size == 0 || (size >= render3d.MinCookieTileSize && size <= render3d.MaxCookieTileSize && size&(size-1) == 0)
+}
+
+// CookieTileSizeForQuality returns the spot light projector cookie atlas tile size in texels for preset: 128 for Low (ResolutionScale <= 0.5 or AtlasScale <= 0.5), 256 for Medium (or the zero preset), and 512 for High (full resolution and atlas scale). Pass the result as RendererOptions.CookieTileSize.
+func CookieTileSizeForQuality(preset quality.Preset) uint32 {
+	if preset.ResolutionScale <= 0 {
+		return render3d.DefaultCookieTileSize
+	}
+	if preset.ResolutionScale <= 0.5 || (preset.AtlasScale > 0 && preset.AtlasScale <= 0.5) {
+		return 128
+	}
+	if preset.ResolutionScale >= 1 && (preset.AtlasScale == 0 || preset.AtlasScale >= 1) {
+		return 512
+	}
+	return render3d.DefaultCookieTileSize
+}
+
 // RendererOptions configures NewRenderer.
 type RendererOptions struct {
 	// Label prefixes the debug labels of the GPU resources; empty is "scenemodel".
@@ -610,6 +630,8 @@ type RendererOptions struct {
 	ShadowResolution uint32
 	// PointShadowResolution is the width and height in texels of each of a point shadow map's six cube faces; 0 uses DefaultPointShadowResolution. Non-zero values must be a power of two in [render3d.MinShadowResolution, render3d.MaxShadowResolution].
 	PointShadowResolution uint32
+	// CookieTileSize sets the width and height in texels of each tile in the spot light projector cookie atlas; 0 uses render3d.DefaultCookieTileSize (256), or pass CookieTileSizeForQuality(preset). Non-zero values must be a power of two in [render3d.MinCookieTileSize, render3d.MaxCookieTileSize].
+	CookieTileSize uint32
 	// PrecompileUnlit creates the unlit pipeline set during renderer construction so the first SetShading(ShadingUnlit) does not compile on a frame.
 	PrecompileUnlit bool
 	// Uploader optionally streams GPU meshes and textures for dynamically added objects (Renderer.Add) across frames within its per-frame byte budget so spawning a large prefab does not stall the frame. When nil, Renderer.Add uploads synchronously and Handle.Ready is immediately true. NewRenderer always uploads the initial Built synchronously. The caller owns Uploader and drives it via Uploader.Step each frame.
@@ -712,6 +734,10 @@ type Renderer struct {
 	probeCubes    []*render3d.GPUCubemap
 	dummyDepth    *gpu.Texture
 	shadowSampler *gpu.Sampler
+
+	projectorTextures    map[*Texture]*render3d.GPUTexture
+	projectorUploadCount uint64
+	cookieAtlasEpoch     uint64
 
 	dirShadow           *render3d.DirectionalShadowMap
 	spotShadow          *render3d.SpotShadowAtlas
@@ -974,6 +1000,9 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 	}
 	if b.Environment.HasSSR && opts.SampleCount > 1 {
 		return nil, fmt.Errorf("scenemodel: SSR requires a single-sampled renderer (SampleCount %d), because the SSR pass samples scene color and depth", opts.SampleCount)
+	}
+	if !validCookieTileSize(opts.CookieTileSize) {
+		return nil, fmt.Errorf("scenemodel: CookieTileSize %d must be 0 or a power of two in [%d, %d]", opts.CookieTileSize, render3d.MinCookieTileSize, render3d.MaxCookieTileSize)
 	}
 	if opts.SampleCount > 1 {
 		opts.SampleCount = render3d.ClampSampleCount(dev, opts.SampleCount)
@@ -1750,6 +1779,22 @@ func (r *Renderer) sceneTextureBytes() uint64 {
 		res := r.pointShadow.Config().FaceResolution
 		total += uint64(render3d.PointShadowFaceCount) * depth32Bytes(res, res)
 	}
+	if r.clustered != nil {
+		total += r.clustered.CookieAtlasByteSize()
+	}
+	if len(r.projectorTextures) > 0 {
+		seen := make(map[*render3d.GPUTexture]struct{}, len(r.projectorTextures))
+		for _, gt := range r.projectorTextures {
+			if gt == nil {
+				continue
+			}
+			if _, ok := seen[gt]; ok {
+				continue
+			}
+			seen[gt] = struct{}{}
+			total += gt.ByteSize()
+		}
+	}
 	return total
 }
 
@@ -1824,6 +1869,13 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 			Retained: retained,
 		})
 	}
+	hasProjectors := false
+	for _, l := range r.built.Lights {
+		if l != nil && l.Projector != nil {
+			hasProjectors = true
+			break
+		}
+	}
 	clusterCfg := opts.ClusterConfig
 	defaultClusterCfg := clusterCfg == (render3d.ClusterConfig{})
 	if clusterCfg.Label == "" {
@@ -1832,6 +1884,11 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	if retained {
 		clusterCfg.Retained = true
 	}
+	if opts.CookieTileSize > 0 {
+		clusterCfg.CookieTileSize = opts.CookieTileSize
+	} else if hasProjectors && clusterCfg.CookieTileSize == 0 {
+		clusterCfg.CookieTileSize = render3d.DefaultCookieTileSize
+	}
 	if r.clustered, err = render3d.NewClusteredLightSystem(cx, dev, clusterCfg); err != nil {
 		if defaultClusterCfg && errors.Is(err, render3d.ErrInvalidClusterConfig) && !clusterCfg.ForceFallback {
 			clusterCfg.ForceFallback = true
@@ -1839,6 +1896,11 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		}
 		if err != nil {
 			return fmt.Errorf("scenemodel: clustered lights: %w", err)
+		}
+	}
+	if hasProjectors {
+		if err := r.uploadProjectorTextures(label, retained); err != nil {
+			return err
 		}
 	}
 	if r.fogBuf, err = newBuf("fog", render3d.FogUniformSize); err != nil {
@@ -1969,6 +2031,41 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		}
 	}
 
+	sceneLayoutEntries := []gpu.BindGroupLayoutEntry{
+		{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+		{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		{Binding: 6, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		{Binding: 7, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
+		{Binding: 8, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		{Binding: 9, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		{Binding: 10, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
+		{Binding: 11, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		{Binding: 12, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		{Binding: 13, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
+	}
+	sceneLayoutEntries = r.clustered.AppendLocalLayoutEntries(sceneLayoutEntries, sceneClusterBaseBinding)
+	if r.sceneLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+		Label:   label + ".scene",
+		Entries: sceneLayoutEntries,
+	}); err != nil {
+		return fmt.Errorf("scenemodel: scene layout: %w", err)
+	}
+	if err = r.rebuildSceneGroup(cx, label); err != nil {
+		return fmt.Errorf("scenemodel: scene bind group: %w", err)
+	}
+
+	// Upload initial fog & env uniforms.
+	r.fogScratch = render3d.AppendFogUniforms(r.fogScratch[:0], r.built.Environment.Fog.Uniforms())
+	dev.WriteBuffer(r.fogBuf, 0, r.fogScratch)
+	r.writeEnvUniform(false, false, false, 0.1, 1000)
+	return nil
+}
+
+func (r *Renderer) rebuildSceneGroup(cx *core.Scope, label string) error {
 	dirTex := r.dummyDepth
 	if r.dirShadow != nil {
 		dirTex = r.dirShadow.DepthTexture()
@@ -1981,56 +2078,83 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	if r.pointShadow != nil {
 		ptTex, ptSamp = r.pointShadow.DepthTexture(), r.pointShadow.Sampler()
 	}
-
-	sceneLayoutEntries := []gpu.BindGroupLayoutEntry{
-		{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
-		{Binding: 6, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 7, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		{Binding: 8, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
-		{Binding: 9, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 10, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		{Binding: 11, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
-	}
-	sceneLayoutEntries = r.clustered.AppendLocalLayoutEntries(sceneLayoutEntries, sceneClusterBaseBinding)
-	if r.sceneLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-		Label:   label + ".scene",
-		Entries: sceneLayoutEntries,
-	}); err != nil {
-		return fmt.Errorf("scenemodel: scene layout: %w", err)
-	}
 	sceneGroupEntries := []gpu.BindGroupEntry{
 		{Binding: 0, Buffer: r.clustered.RigBuffer(), Size: render3d.LightUniformSize},
-		{Binding: 1, Buffer: r.fogBuf, Size: render3d.FogUniformSize},
-		{Binding: 2, Buffer: r.envBuf, Size: sceneEnvUniformSize},
-		{Binding: 3, Buffer: r.dirShadowBuf, Size: render3d.ShadowUniformSize},
-		{Binding: 4, Texture: dirTex},
-		{Binding: 5, Sampler: r.shadowSampler},
-		{Binding: 6, Buffer: r.spotShadowBuf, Size: render3d.SpotShadowAtlasUniformSize},
-		{Binding: 7, Texture: spotTex},
-		{Binding: 8, Sampler: spotSamp},
-		{Binding: 9, Buffer: r.ptShadowBuf, Size: render3d.PointShadowUniformSize},
-		{Binding: 10, Texture: ptTex},
-		{Binding: 11, Sampler: ptSamp},
+		{Binding: 1, Texture: r.clustered.CookieAtlasTexture()},
+		{Binding: 2, Sampler: r.clustered.CookieAtlasSampler()},
+		{Binding: 3, Buffer: r.fogBuf, Size: render3d.FogUniformSize},
+		{Binding: 4, Buffer: r.envBuf, Size: sceneEnvUniformSize},
+		{Binding: 5, Buffer: r.dirShadowBuf, Size: render3d.ShadowUniformSize},
+		{Binding: 6, Texture: dirTex},
+		{Binding: 7, Sampler: r.shadowSampler},
+		{Binding: 8, Buffer: r.spotShadowBuf, Size: render3d.SpotShadowAtlasUniformSize},
+		{Binding: 9, Texture: spotTex},
+		{Binding: 10, Sampler: spotSamp},
+		{Binding: 11, Buffer: r.ptShadowBuf, Size: render3d.PointShadowUniformSize},
+		{Binding: 12, Texture: ptTex},
+		{Binding: 13, Sampler: ptSamp},
 	}
 	sceneGroupEntries = r.clustered.AppendLocalBindGroupEntries(sceneGroupEntries, sceneClusterBaseBinding)
-	if r.sceneGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+	bg, err := r.dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
 		Label:   label + ".scene",
 		Layout:  r.sceneLayout,
 		Entries: sceneGroupEntries,
-	}); err != nil {
-		return fmt.Errorf("scenemodel: scene bind group: %w", err)
+	})
+	if err != nil {
+		return err
 	}
-
-	// Upload initial fog & env uniforms.
-	r.fogScratch = render3d.AppendFogUniforms(r.fogScratch[:0], r.built.Environment.Fog.Uniforms())
-	dev.WriteBuffer(r.fogBuf, 0, r.fogScratch)
-	r.writeEnvUniform(false, false, false, 0.1, 1000)
+	old := r.sceneGroup
+	r.sceneGroup = bg
+	r.cookieAtlasEpoch = r.clustered.CookieAtlasEpoch()
+	if old != nil {
+		_ = old.Close()
+	}
 	return nil
+}
+
+func (r *Renderer) uploadProjectorTextures(label string, retained bool) error {
+	r.projectorTextures = make(map[*Texture]*render3d.GPUTexture)
+	byKey := make(map[textureResKey]*render3d.GPUTexture)
+	for _, l := range r.built.Lights {
+		if l == nil || l.Projector == nil {
+			continue
+		}
+		if _, ok := r.projectorTextures[l.Projector]; ok {
+			continue
+		}
+		key := makeTextureResKey(l.Projector)
+		if existing, ok := byKey[key]; ok {
+			r.projectorTextures[l.Projector] = existing
+			continue
+		}
+		gt, err := r.uploadProjectorTexture(label+".projector."+l.Projector.Name, l.Projector, retained)
+		if err != nil {
+			return fmt.Errorf("scenemodel: light %q projector %q: %w", l.Object, l.Projector.Name, err)
+		}
+		byKey[key] = gt
+		r.projectorTextures[l.Projector] = gt
+		r.projectorUploadCount++
+	}
+	return nil
+}
+
+func (r *Renderer) uploadProjectorTexture(label string, t *Texture, retained bool) (*render3d.GPUTexture, error) {
+	if t.KTX2 != nil && len(t.KTX2.Bytes) > 0 {
+		img, err := ktx2.DecodeRGBA(t.KTX2.Bytes, 0)
+		if err != nil {
+			return nil, err
+		}
+		return render3d.UploadTexture(nil, r.dev, img, render3d.TextureUpload{
+			Label:    label,
+			SRGB:     true,
+			Retained: retained,
+		})
+	}
+	return render3d.UploadTexture(nil, r.dev, t.Image, render3d.TextureUpload{
+		Label:    label,
+		SRGB:     true,
+		Retained: retained,
+	})
 }
 
 func (r *Renderer) rebindPartDraw(pd *partDraw, tex0, tex1, texSky *gpu.Texture) error {
@@ -2982,7 +3106,7 @@ func (r *Renderer) prepareScene(cam *scene3d.Camera, writeGPU bool) (render3d.Re
 	if cam != nil {
 		cameraPos = cam.Pos
 	}
-	rig, local, err := r.built.appendSceneLightsFilteredNear(r.clusterLights[:0], &r.lightScratch, skipStaticForDynamic, cameraPos)
+	rig, local, err := r.built.appendSceneLightsFilteredNear(r.clusterLights[:0], &r.lightScratch, skipStaticForDynamic, r.projectorTextures, cameraPos)
 	r.clusterLights = local
 	if err != nil {
 		return render3d.RenderStats{}, fmt.Errorf("scenemodel: lights: %w", err)
@@ -3016,11 +3140,16 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	if _, err := r.clustered.UpdateCamera(writeDev, cam, vpW, vpH, lights, localLights); err != nil {
 		return render3d.RenderStats{}, fmt.Errorf("scenemodel: lights: %w", err)
 	}
+	if writeGPU && r.clustered.CookieAtlasEpoch() != r.cookieAtlasEpoch {
+		if err := r.rebuildSceneGroup(nil, r.label); err != nil {
+			return render3d.RenderStats{}, fmt.Errorf("scenemodel: scene bind group: %w", err)
+		}
+	}
 	if writeGPU {
 		if r.lmLightBuf != nil {
 			lmRig := lights
 			if useSceneShadows {
-				lmRig = r.built.lightRigNear(cam.Pos, true)
+				lmRig = r.built.lightRigNear(cam.Pos, true, r.projectorTextures)
 			}
 			lmRig.Ambient = render3d.AmbientLight{}
 			if err := r.lmLightBuf.Update(r.dev, lmRig); err != nil {
@@ -4456,6 +4585,19 @@ func (r *Renderer) Close() error {
 	}
 	if r.clustered != nil {
 		err = errors.Join(err, r.clustered.Close())
+	}
+	if len(r.projectorTextures) > 0 {
+		closed := make(map[*render3d.GPUTexture]struct{}, len(r.projectorTextures))
+		for _, gt := range r.projectorTextures {
+			if gt == nil {
+				continue
+			}
+			if _, ok := closed[gt]; ok {
+				continue
+			}
+			closed[gt] = struct{}{}
+			err = errors.Join(err, gt.Close())
+		}
 	}
 	for _, c := range r.probeCubes {
 		if c != nil {

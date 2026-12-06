@@ -1,0 +1,30 @@
+# Agent Note: Spot light projector cookie textures in render3d and scenemodel
+
+Status: implemented
+
+## Problem
+
+`sceneformat.LightDoc.Projector` was parsed and validated for spot lights ([2026-12-05-spot-projector-validation](../bug-fix/2026-12-05-spot-projector-validation.md)), but neither `render3d` nor `scenemodel` loaded, uploaded, or shaded cookie textures (#3233). Scenes authoring `light.projector` rendered a plain spot cone silently, and `render3d.SpotLight` / `ClusterLight` had no cookie field or CPU reference.
+
+## Decision
+
+- **2D sRGB cookie atlas in `LightGroup` (`pkg/render3d/cookie.go`, `light.go`, `clustered.go`)**:
+  - `SpotLight.Projector` and `ClusterLight.Projector` take a `*GPUTexture` (refused on `ClusterLightPoint` and when invalid/closed). `GPUTexture` retains a tightly packed copy of its base-level pixels (updated by `UpdatePixels`, cleared on `Close`) so both CPU `EvaluateSpotCookie` / `ShadePoint` / `ShadeClusteredPoint` and GPU atlas packing read the exact source image without GPU readback or an active `gpu.Encoder` during `Update`.
+  - `LightWGSL` declares `@group(1) @binding(1) var spot_cookie_atlas: texture_2d<f32>` and `@group(1) @binding(2) var spot_cookie_sampler: sampler`, plus `spot_cookie_vp: array<mat4x4<f32>, 8>` and `spot_cookie_uv: array<vec4<f32>, 8>` appended to `LightRigUniform` (`LightUniformSize` grows from 1168 to 1808 bytes; existing offsets 0..1167 stay unchanged). `LightWGSLForGroup` rewrites every `@group(1)` occurrence so callers using `GPULightBuffer` at groups 2 or 3 (`BillboardLitWGSL`, `SDFTextLitWGSL`, `ExtendedMaterialLitWGSL`, `CustomMaterial`) stay layout-compatible automatically.
+  - `ClusterLightGPU` appends `cookie_view_proj: mat4x4<f32>` and `cookie_uv_rect: vec4<f32>` (`ClusterLightGPUSize` grows from 80 to 160 bytes; `ClusteredFallbackUniformSize` is 2576 bytes, well under the 16 KiB WebGL 2 / GLES 3.0 uniform block limit). `clusteredStorageWGSL` and `clusteredFallbackWGSL` shift their local-light bindings from 1..4 to 3..6, and `scenemodel.Renderer` shifts its `@group(1)` bindings accordingly (0..2 lights + cookie atlas/sampler, 3 fog, 4 scene_env, 5..13 shadows, `sceneClusterBaseBinding = 14`).
+  - `sample_spot_cookie` uses `textureSampleLevel(..., 0.0)` so sampling inside per-light loops and branches stays valid under WGSL uniform-control-flow validation on every backend (WebGPU, Metal, Vulkan, D3D11, WebGL 2 / GLES 3.0, and the software GPU). It is declared before `shade_pbr_layered` to satisfy NSGo's no-forward-call MSL requirement.
+  - `spotCookieAtlas` packs up to `MaxSpotLights` (8) distinct `*GPUTexture` cookies into a 4×2 `FormatRGBA8UnormSRGB` atlas (`DefaultCookieTileSize = 256`, configurable via `LightBufferOptions.CookieTileSize`, `ClusterConfig.CookieTileSize`, `RendererOptions.CookieTileSize`, or `scenemodel.CookieTileSizeForQuality`). Scenes with no projectors allocate only a 1×1 white dummy texture and promote lazily if a projector appears later; scenes with projectors preallocate once. Tile rects apply a half-texel inset `(ox + 0.5) / atlasW` with span `(tileSize - 1) / atlasW` and matching resampling alignment so linear filtering never bleeds across neighboring tiles and matches CPU `EvaluateSpotCookie`. Packed slots are cached by `(*GPUTexture, cpuGen)` in a fixed 8-slot array so steady-state updates perform zero texture uploads and zero heap allocations.
+- **`scenemodel.Build` and `Renderer` integration (`pkg/scenemodel/build.go`, `environment.go`, `renderer.go`)**:
+  - `Build` loads `LightDoc.Projector` via the same `fileTexture` / `Assets.loadTextureData` path as material textures (PNG, JPEG, and KTX2) onto `Light.Projector`, returning a `sceneformat.FieldError` at `layers.<l>.objects.<o>.light.projector` on missing or undecodable files.
+  - `Renderer` uploads each distinct `Light.Projector` once during `NewRenderer` (decoding KTX2 level 0 to RGBA8 sRGB when needed) and reuses the `*render3d.GPUTexture` and cached atlas tiles across every `PrepareScene` / `Draw` frame.
+
+## Alternatives considered
+
+- **Separate `@group` for cookies**: WebGPU, WebGL 2, and OpenGL ES 3.0 guarantee only 4 bind groups, and `scenemodel.Renderer` already occupies all 4 (`CameraGroup`, `LightGroup`, `PBRDrawGroup`, `BaseColorGroup`). Keeping the cookie atlas and sampler at `@group(1)` bindings 1–2 stays within 4 bind groups and avoids adding any new uniform buffer.
+- **Per-light texture bindings (8 `texture_2d` bindings in `LightGroup`)**: Adding 8 sampled textures in `LightGroup` would exceed the 16 sampled-textures-per-stage WebGPU/WebGL 2 minimum on `scenemodel` terrain shaders (which already bind 3 shadow maps + 9 terrain maps). Packing into one 4×2 atlas adds only 1 texture and 1 sampler.
+- **GPU `CopyTextureToTexture` into the atlas**: `GPULightBuffer.Update` and `ClusteredLightSystem.Update` take `*gpu.Device` rather than an active `*gpu.Encoder`, `UploadTexture` textures do not set `TextureCopySrc`, `CopyTextureToTexture` cannot rescale mismatched image dimensions into a fixed tile size, and CPU `ShadePoint` still needs CPU texel access. Retaining base-level pixels on `GPUTexture` solves atlas packing, rescaling, and CPU reference parity in one mechanism.
+
+## Consequences
+
+- **Benefits**: Spot light `projector` textures work end-to-end across `render3d.GPULightBuffer`, `render3d.ClusteredLightSystem` (clustered and `NoGPUCompute` fallback), `ExtendedMaterialLitWGSL`, `PBRLightmapWGSL`, and `scenemodel.Renderer` (shadowed and clustered spots), with matching CPU `ShadePoint` / `EvaluateSpotCookie` reference, single-upload reuse, and zero steady-state allocations.
+- **Costs**: `GPUTexture` retains a base-level CPU byte slice until `Close()` for uncompressed uploads, and `LightUniformSize` / `ClusterLightGPUSize` grow by 640 and 80 bytes respectively. At most `MaxSpotLights` (8) distinct cookie textures can occupy the atlas simultaneously (additional spot lights sharing the same texture reuse the same slot; excess distinct cookies fall back to unprojected factor 1).

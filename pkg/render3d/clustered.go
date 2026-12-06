@@ -39,13 +39,13 @@ const (
 	// MaxClusterIndexEntries bounds TilesX * TilesY * SlicesZ * MaxLightsPerCluster, the number of light-index slots [ClusterGrid] preallocates (64 MiB of uint32 indices).
 	MaxClusterIndexEntries = 1 << 24
 
-	// ClusterLightGPUSize is the byte size of one GPU light record (4 vec4<f32> + 1 vec4<u32>, 16-byte aligned in both std140 and std430).
-	ClusterLightGPUSize = 80
-	// ClusterParamsUniformSize is the byte size of the clustered-path ClusterParams uniform block at [LightGroup] binding 1: grid_info (16) + viewport_depth (16) + 17*vec4 slice_depths (272) = 304 bytes.
+	// ClusterLightGPUSize is the byte size of one GPU light record (4 vec4<f32> + 1 vec4<u32> + 1 mat4x4<f32> + 1 vec4<f32>, 16-byte aligned in both std140 and std430).
+	ClusterLightGPUSize = 160
+	// ClusterParamsUniformSize is the byte size of the clustered-path ClusterParams uniform block at [LightGroup] binding 3: grid_info (16) + viewport_depth (16) + 17*vec4 slice_depths (272) = 304 bytes.
 	ClusterParamsUniformSize = 304
 	// ClusterCellGPUSize is the byte size of one cluster cell offset/count entry (vec4<u32>, 16-byte aligned across all backends).
 	ClusterCellGPUSize = 16
-	// ClusteredFallbackUniformSize is the byte size of the fallback uniform block at [LightGroup] binding 1: info (16) + 16*ClusterLightGPUSize (1280) = 1296 bytes.
+	// ClusteredFallbackUniformSize is the byte size of the fallback uniform block at [LightGroup] binding 3: info (16) + 16*ClusterLightGPUSize (2560) = 2576 bytes.
 	ClusteredFallbackUniformSize = 16 + MaxFallbackLights*ClusterLightGPUSize
 
 	// ClusterRangeCutoff is the radiance below which [ClusterLightFromPoint] and [ClusterLightFromSpot] treat a light with Range 0 (unbounded, the glTF default) as finished: the derived range is sqrt(Intensity * max(Color) / ClusterRangeCutoff).
@@ -99,6 +99,8 @@ type ClusterLight struct {
 	LightMask uint32
 	// ShadowTile selects which [SpotShadowAtlas] tile (0..MaxShadowedSpotLights-1) shadows this [ClusterLightSpot], or -1 for unshadowed. [NewPointClusterLight], [NewSpotClusterLight], [ClusterLightFromPoint] and [ClusterLightFromSpot] initialize it to -1. Ignored for [ClusterLightPoint].
 	ShadowTile int32
+	// Projector is an optional 2D sRGB cookie texture for [ClusterLightSpot]. Nil leaves the light unprojected; refused on [ClusterLightPoint] and [ClusterLightArea].
+	Projector *GPUTexture
 }
 
 // EffectiveLightMask returns l.LightMask, defaulting zero to [scene3d.LayerAll].
@@ -131,6 +133,7 @@ func ClusterLightFromSpot(l SpotLight) (ClusterLight, error) {
 		OuterConeCos: float32(math.Cos(float64(l.OuterConeAngle))),
 		LightMask:    l.LightMask,
 		ShadowTile:   -1,
+		Projector:    l.Projector,
 	}, nil
 }
 
@@ -239,6 +242,9 @@ func (l ClusterLight) Validate() error {
 	if !finite(l.Intensity) || l.Intensity < 0 {
 		return fmt.Errorf("%w: intensity %v must be finite and non-negative", ErrInvalidClusterLight, l.Intensity)
 	}
+	if l.Kind != ClusterLightSpot && l.Projector != nil {
+		return fmt.Errorf("%w: only a spot cluster light can set Projector", ErrInvalidClusterLight)
+	}
 	if l.Kind == ClusterLightSpot {
 		if !finite3(l.Direction) {
 			return fmt.Errorf("%w: spot direction is not finite", ErrInvalidClusterLight)
@@ -251,6 +257,9 @@ func (l ClusterLight) Validate() error {
 		}
 		if l.OuterConeCos > l.InnerConeCos {
 			return fmt.Errorf("%w: OuterConeCos (%v) exceeds InnerConeCos (%v)", ErrInvalidClusterLight, l.OuterConeCos, l.InnerConeCos)
+		}
+		if l.Projector != nil && !l.Projector.Valid() {
+			return fmt.Errorf("%w: spot projector texture is not valid", ErrInvalidClusterLight)
 		}
 	}
 	if l.ShadowTile < -1 || l.ShadowTile >= MaxShadowedSpotLights {
@@ -341,6 +350,8 @@ type ClusterConfig struct {
 	Retained bool
 	// Label prefixes GPU resource debug labels.
 	Label string
+	// CookieTileSize sets the width and height in texels of each tile in the spot light projector cookie atlas (0 uses [DefaultCookieTileSize], 256, allocated lazily on the first projector). Non-zero values preallocate the atlas and must be a power of two in [MinCookieTileSize, MaxCookieTileSize].
+	CookieTileSize uint32
 }
 
 // DefaultClusterConfig returns the standard 16x9x24 frustum-cluster grid supporting 512 lights (64 per cluster) and a 16-light mobile/WebGL 2 fallback.
@@ -401,6 +412,9 @@ func (c ClusterConfig) Validate() error {
 	}
 	if entries := totalClusters * uint64(c.MaxLightsPerCluster); entries > MaxClusterIndexEntries {
 		return fmt.Errorf("%w: %d clusters x %d lights per cluster = %d index slots exceed MaxClusterIndexEntries (%d)", ErrInvalidClusterConfig, totalClusters, c.MaxLightsPerCluster, entries, MaxClusterIndexEntries)
+	}
+	if !validCookieTileSize(c.CookieTileSize) {
+		return fmt.Errorf("%w: CookieTileSize %d must be 0 or a power of two in [%d, %d]", ErrInvalidClusterConfig, c.CookieTileSize, MinCookieTileSize, MaxCookieTileSize)
 	}
 	return nil
 }
@@ -1095,6 +1109,10 @@ func clusterLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMat
 	}
 	brdf := EvaluatePBR(n, v, lDir, mat)
 	rad := l.Color.Scale(atten * ndotl)
+	if l.Kind == ClusterLightSpot && l.Projector != nil {
+		cookie := evaluateClusterSpotCookie(l, worldPos)
+		rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
+	}
 	return math3d.Vec3{X: brdf.X * rad.X, Y: brdf.Y * rad.Y, Z: brdf.Z * rad.Z}
 }
 
@@ -1407,16 +1425,16 @@ const ClusteredFallbackBindingsWGSL = LightWGSL + clusteredFallbackWGSL
 // ClusteredLocalBindingsWGSL returns the clustered local-light WGSL declarations (after [LightWGSL]) with bindings placed at @group(group) starting at baseBinding (params at baseBinding, lights at baseBinding+1, cells at baseBinding+2, indices at baseBinding+3), declaring shade_pbr_clustered and shade_pbr_clustered_visibility.
 func ClusteredLocalBindingsWGSL(group, baseBinding uint32) string {
 	return strings.NewReplacer(
-		"@group(1) @binding(1)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding),
-		"@group(1) @binding(2)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+1),
-		"@group(1) @binding(3)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+2),
-		"@group(1) @binding(4)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+3),
+		"@group(1) @binding(3)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding),
+		"@group(1) @binding(4)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+1),
+		"@group(1) @binding(5)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+2),
+		"@group(1) @binding(6)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding+3),
 	).Replace(clusteredStorageWGSL)
 }
 
 // ClusteredFallbackLocalBindingsWGSL returns the fallback local-light WGSL declarations (after [LightWGSL]) with the fallback uniform block placed at @group(group) @binding(baseBinding), declaring shade_pbr_clustered and shade_pbr_clustered_visibility.
 func ClusteredFallbackLocalBindingsWGSL(group, baseBinding uint32) string {
-	return strings.Replace(clusteredFallbackWGSL, "@group(1) @binding(1)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding), 1)
+	return strings.Replace(clusteredFallbackWGSL, "@group(1) @binding(3)", fmt.Sprintf("@group(%d) @binding(%d)", group, baseBinding), 1)
 }
 
 // clusterLightRadianceWGSL declares the light record both paths upload and cluster_light_radiance / cluster_light_radiance_shadowed, the outgoing radiance one local light adds, matching clusterLightRadiance.
@@ -1427,6 +1445,8 @@ struct ClusterLightGPU {
 	dir_kind: vec4<f32>,
 	spot_params: vec4<f32>,
 	mask_pad: vec4<u32>,
+	cookie_view_proj: mat4x4<f32>,
+	cookie_uv_rect: vec4<f32>,
 }
 
 fn area_clip_horizon(a: vec3<f32>, za: f32, b: vec3<f32>, zb: f32) -> vec3<f32> {
@@ -1702,17 +1722,21 @@ fn cluster_light_radiance_shadowed(light: ClusterLightGPU, world_pos: vec3<f32>,
 	let l = to_light / sqrt(dist_sq);
 	var atten = point_light_attenuation(dist_sq, light.pos_range.w);
 	var svis: f32 = 1.0;
+	var cookie = vec3<f32>(1.0, 1.0, 1.0);
 	if (light.dir_kind.w > 0.5) {
 		atten = atten * spot_cone_attenuation(light.dir_kind.xyz, l, light.spot_params.x, light.spot_params.y);
 		if (light.mask_pad.y > 0u && light.mask_pad.y <= 4u) {
 			svis = spot_vis_for_tile(spot_vis, i32(light.mask_pad.y - 1u));
+		}
+		if (atten > 0.0) {
+			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
 	}
 	let ndotl = dot(n, l);
 	if (atten <= 0.0 || ndotl <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
-	return pbr_brdf(n, v, l, base_color, metallic, roughness) * (light.color_intensity.rgb * (intensity * atten * ndotl * svis));
+	return pbr_brdf(n, v, l, base_color, metallic, roughness) * (light.color_intensity.rgb * cookie * (intensity * atten * ndotl * svis));
 }
 
 fn cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, draw_layer: u32) -> vec3<f32> {
@@ -1728,10 +1752,10 @@ struct ClusterParams {
 	slice_depths: array<vec4<f32>, 17>,
 }
 
-@group(1) @binding(1) var<uniform> cluster_params: ClusterParams;
-@group(1) @binding(2) var<storage, read> cluster_lights: array<ClusterLightGPU>;
-@group(1) @binding(3) var<storage, read> cluster_cells: array<vec4<u32>>;
-@group(1) @binding(4) var<storage, read> cluster_indices: array<u32>;
+@group(1) @binding(3) var<uniform> cluster_params: ClusterParams;
+@group(1) @binding(4) var<storage, read> cluster_lights: array<ClusterLightGPU>;
+@group(1) @binding(5) var<storage, read> cluster_cells: array<vec4<u32>>;
+@group(1) @binding(6) var<storage, read> cluster_indices: array<u32>;
 
 fn cluster_slice_depth(idx: u32) -> f32 {
 	let v = cluster_params.slice_depths[idx / 4u];
@@ -1809,7 +1833,7 @@ struct FallbackLightUniform {
 	local: array<ClusterLightGPU, 16>,
 }
 
-@group(1) @binding(1) var<uniform> fallback_lights: FallbackLightUniform;
+@group(1) @binding(3) var<uniform> fallback_lights: FallbackLightUniform;
 
 fn shade_pbr_clustered_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32) -> vec3<f32> {
 	var lo = shade_pbr_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, draw_layer);
@@ -1896,6 +1920,8 @@ func NewClusteredLitPBRPipeline(cx *core.Scope, dev *gpu.Device, camLayout *gpu.
 //
 // Create it once the device is ready, call [ClusteredLightSystem.Update] or [ClusteredLightSystem.UpdateCamera] each frame, and draw with [NewClusteredLitPBRPipeline] or a custom shader that prepends [CameraWGSL] and [ClusteredLightSystem.BindingsWGSL], binding the system with [ClusteredLightSystem.Bind] in place of a [GPULightBuffer].
 type ClusteredLightSystem struct {
+	cx       *core.Scope
+	label    string
 	cfg      ClusterConfig
 	fallback bool
 	grid     *ClusterGrid
@@ -1904,10 +1930,11 @@ type ClusteredLightSystem struct {
 	layout      *gpu.BindGroupLayout
 	group       *gpu.BindGroup
 	rigBuf      *gpu.Buffer // binding 0: LightRig uniform
-	paramsBuf   *gpu.Buffer // binding 1: clustered ClusterParams uniform, or fallback FallbackLightUniform
-	lightsBuf   *gpu.Buffer // clustered only, binding 2: storage array<ClusterLightGPU>
-	cellsBuf    *gpu.Buffer // clustered only, binding 3: storage array<vec4<u32>>
-	indicesBuf  *gpu.Buffer // clustered only, binding 4: storage array<u32>
+	cookies     *spotCookieAtlas
+	paramsBuf   *gpu.Buffer // binding 3: clustered ClusterParams uniform, or fallback FallbackLightUniform
+	lightsBuf   *gpu.Buffer // clustered only, binding 4: storage array<ClusterLightGPU>
+	cellsBuf    *gpu.Buffer // clustered only, binding 5: storage array<vec4<u32>>
+	indicesBuf  *gpu.Buffer // clustered only, binding 6: storage array<u32>
 	fallbackDst []ClusterLight
 	fallbackTmp []scoredClusterLight
 	lastStats   ClusterStats
@@ -1943,7 +1970,7 @@ func NewClusteredLightSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig)
 }
 
 func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, label string, fallback bool) (*ClusteredLightSystem, error) {
-	s := &ClusteredLightSystem{cfg: cfg, fallback: fallback}
+	s := &ClusteredLightSystem{cx: cx, label: label, cfg: cfg, fallback: fallback}
 	var lightsSize, cellsSize, indicesSize uint64
 	if fallback {
 		s.fallbackDst = make([]ClusterLight, 0, cfg.FallbackMaxLights)
@@ -1973,6 +2000,9 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 	var toClose []interface{ Close() error }
 	fail := func(err error) (*ClusteredLightSystem, error) {
 		s.tracked.release()
+		if s.cookies != nil {
+			_ = s.cookies.close()
+		}
 		for i := len(toClose) - 1; i >= 0; i-- {
 			_ = toClose[i].Close()
 		}
@@ -1998,6 +2028,9 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 	}
 
 	var err error
+	if s.cookies, err = newSpotCookieAtlas(cx, dev, cfg.CookieTileSize, cfg.CookieTileSize > 0, cfg.Retained, label+" cookies"); err != nil {
+		return fail(err)
+	}
 	if s.rigBuf, err = newBuffer("rig", LightUniformSize, gpu.UsageUniform); err != nil {
 		return fail(err)
 	}
@@ -2010,11 +2043,9 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 	}
 	layoutEntries := []gpu.BindGroupLayoutEntry{
 		{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
-		{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-	}
-	groupEntries := []gpu.BindGroupEntry{
-		{Binding: 0, Buffer: s.rigBuf, Size: LightUniformSize},
-		{Binding: 1, Buffer: s.paramsBuf, Size: paramsSize},
+		{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+		{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
 	}
 	if !fallback {
 		if s.lightsBuf, err = newBuffer("lights", lightsSize, gpu.UsageStorage); err != nil {
@@ -2027,14 +2058,9 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 			return fail(err)
 		}
 		layoutEntries = append(layoutEntries,
-			gpu.BindGroupLayoutEntry{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingStorageRead},
-			gpu.BindGroupLayoutEntry{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingStorageRead},
 			gpu.BindGroupLayoutEntry{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingStorageRead},
-		)
-		groupEntries = append(groupEntries,
-			gpu.BindGroupEntry{Binding: 2, Buffer: s.lightsBuf, Size: lightsSize},
-			gpu.BindGroupEntry{Binding: 3, Buffer: s.cellsBuf, Size: cellsSize},
-			gpu.BindGroupEntry{Binding: 4, Buffer: s.indicesBuf, Size: indicesSize},
+			gpu.BindGroupLayoutEntry{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingStorageRead},
+			gpu.BindGroupLayoutEntry{Binding: 6, Visibility: gpu.StageFragment, Type: gpu.BindingStorageRead},
 		)
 		s.lightsBytes = make([]byte, lightsSize)
 		s.cellsBytes = make([]byte, cellsSize)
@@ -2045,10 +2071,40 @@ func newClusteredSystem(cx *core.Scope, dev *gpu.Device, cfg ClusterConfig, labe
 		return fail(err)
 	}
 	toClose = append(toClose, s.layout)
-	if s.group, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{Label: label + " group", Layout: s.layout, Entries: groupEntries}); err != nil {
+	if err = s.rebuildGroup(dev); err != nil {
 		return fail(err)
 	}
 	return s, nil
+}
+
+func (s *ClusteredLightSystem) rebuildGroup(dev *gpu.Device) error {
+	paramsSize := uint64(ClusterParamsUniformSize)
+	if s.fallback {
+		paramsSize = ClusteredFallbackUniformSize
+	}
+	groupEntries := []gpu.BindGroupEntry{
+		{Binding: 0, Buffer: s.rigBuf, Size: LightUniformSize},
+		{Binding: 1, Texture: s.cookies.texture()},
+		{Binding: 2, Sampler: s.cookies.samplerHandle()},
+		{Binding: 3, Buffer: s.paramsBuf, Size: paramsSize},
+	}
+	if !s.fallback {
+		groupEntries = append(groupEntries,
+			gpu.BindGroupEntry{Binding: 4, Buffer: s.lightsBuf, Size: s.lightsBuf.Size()},
+			gpu.BindGroupEntry{Binding: 5, Buffer: s.cellsBuf, Size: s.cellsBuf.Size()},
+			gpu.BindGroupEntry{Binding: 6, Buffer: s.indicesBuf, Size: s.indicesBuf.Size()},
+		)
+	}
+	bg, err := dev.CreateBindGroupDesc(s.cx, gpu.BindGroupDesc{Label: s.label + " group", Layout: s.layout, Entries: groupEntries})
+	if err != nil {
+		return err
+	}
+	old := s.group
+	s.group = bg
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
 }
 
 // IsClustered reports whether s is running the storage-buffer clustered forward shading path.
@@ -2121,6 +2177,46 @@ func (s *ClusteredLightSystem) RigBuffer() *gpu.Buffer {
 	return s.rigBuf
 }
 
+// CookieAtlasTexture returns the 2D sRGB spot cookie atlas texture owned by s, for composite scene bind groups that bind [LightWGSL] alongside other scene resources.
+func (s *ClusteredLightSystem) CookieAtlasTexture() *gpu.Texture {
+	if s == nil {
+		return nil
+	}
+	return s.cookies.texture()
+}
+
+// CookieAtlasSampler returns the linear clamp-to-edge sampler for [ClusteredLightSystem.CookieAtlasTexture].
+func (s *ClusteredLightSystem) CookieAtlasSampler() *gpu.Sampler {
+	if s == nil {
+		return nil
+	}
+	return s.cookies.samplerHandle()
+}
+
+// CookieAtlasEpoch increments whenever [ClusteredLightSystem.CookieAtlasTexture] changes (such as lazy promotion from its 1x1 placeholder to the full atlas on the first projector), so a composite bind group knows when to rebind.
+func (s *ClusteredLightSystem) CookieAtlasEpoch() uint64 {
+	if s == nil || s.cookies == nil {
+		return 0
+	}
+	return s.cookies.epoch
+}
+
+// CookieAtlasByteSize returns the GPU memory held by s's spot cookie atlas texture.
+func (s *ClusteredLightSystem) CookieAtlasByteSize() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.cookies.byteSize()
+}
+
+// CookieAtlasUploads returns the cumulative number of spot projector cookie tiles uploaded into s's cookie atlas.
+func (s *ClusteredLightSystem) CookieAtlasUploads() uint64 {
+	if s == nil || s.cookies == nil {
+		return 0
+	}
+	return s.cookies.uploads
+}
+
 // AppendLocalLayoutEntries appends the bind group layout entries for s's local-light buffers starting at baseBinding (1 uniform buffer in fallback mode; 1 uniform buffer plus 3 read-only storage buffers in clustered mode), matching [ClusteredLightSystem.LocalBindingsWGSL].
 func (s *ClusteredLightSystem) AppendLocalLayoutEntries(dst []gpu.BindGroupLayoutEntry, baseBinding uint32) []gpu.BindGroupLayoutEntry {
 	if s == nil {
@@ -2189,7 +2285,7 @@ func (s *ClusteredLightSystem) ByteSize() uint64 {
 
 // Valid reports whether s's GPU resources are open and belong to a live device.
 func (s *ClusteredLightSystem) Valid() bool {
-	if s == nil || !s.rigBuf.Valid() || !s.paramsBuf.Valid() || !s.layout.Valid() || !s.group.Valid() {
+	if s == nil || !s.rigBuf.Valid() || !s.cookies.valid() || !s.paramsBuf.Valid() || !s.layout.Valid() || !s.group.Valid() {
 		return false
 	}
 	if s.fallback {
@@ -2224,11 +2320,6 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 		}
 	}
 	upload := dev != nil && s.Valid()
-	if upload {
-		u := packLightUniforms(rig)
-		u.Encode(s.rigBytes[:])
-		dev.WriteBuffer(s.rigBuf, 0, s.rigBytes[:])
-	}
 
 	if s.fallback {
 		s.fallbackDst = selectFallbackLightsWithScratch(s.fallbackDst, &s.fallbackTmp, view, proj, lights, s.cfg.FallbackMaxLights)
@@ -2240,7 +2331,21 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 		}
 		s.lastStats = stats
 		if upload {
-			encodeFallbackUniform(&s.fallbackData, s.fallbackDst)
+			spotUVs, upgraded, err := s.cookies.pack(dev, rig.Spot, s.fallbackDst)
+			if err != nil {
+				return stats, err
+			}
+			if upgraded {
+				if err := s.rebuildGroup(dev); err != nil {
+					return stats, err
+				}
+			}
+			u := packLightUniforms(rig)
+			u.SpotCookieUV = spotUVs
+			u.Encode(s.rigBytes[:])
+			dev.WriteBuffer(s.rigBuf, 0, s.rigBytes[:])
+
+			encodeFallbackUniform(&s.fallbackData, s.fallbackDst, s.cookies)
 			dev.WriteBuffer(s.paramsBuf, 0, s.fallbackData[:])
 		}
 		return stats, nil
@@ -2252,13 +2357,27 @@ func (s *ClusteredLightSystem) Update(dev *gpu.Device, view, proj math3d.Mat4, n
 		return stats, nil
 	}
 
-	encodeClusterParams(&s.paramsBytes, s.cfg, uint32(len(s.grid.activeLights)), viewportW, viewportH, near, far, s.grid.SliceDepths())
+	active := s.grid.activeLights
+	spotUVs, upgraded, err := s.cookies.pack(dev, rig.Spot, active)
+	if err != nil {
+		return stats, err
+	}
+	if upgraded {
+		if err := s.rebuildGroup(dev); err != nil {
+			return stats, err
+		}
+	}
+	u := packLightUniforms(rig)
+	u.SpotCookieUV = spotUVs
+	u.Encode(s.rigBytes[:])
+	dev.WriteBuffer(s.rigBuf, 0, s.rigBytes[:])
+
+	encodeClusterParams(&s.paramsBytes, s.cfg, uint32(len(active)), viewportW, viewportH, near, far, s.grid.SliceDepths())
 	dev.WriteBuffer(s.paramsBuf, 0, s.paramsBytes[:])
 
-	active := s.grid.activeLights
 	if len(active) > 0 {
 		for i := range active {
-			encodeClusterLightGPU(s.lightsBytes[i*ClusterLightGPUSize:], active[i])
+			encodeClusterLightGPU(s.lightsBytes[i*ClusterLightGPUSize:], active[i], s.cookies)
 		}
 		dev.WriteBuffer(s.lightsBuf, 0, s.lightsBytes[:len(active)*ClusterLightGPUSize])
 	}
@@ -2313,6 +2432,9 @@ func (s *ClusteredLightSystem) Close() error {
 		}
 		err = errors.Join(err, c.Close())
 	}
+	if s.cookies != nil {
+		err = errors.Join(err, s.cookies.close())
+	}
 	return err
 }
 
@@ -2331,7 +2453,7 @@ func cameraPoseFromView(view math3d.Mat4) (pos, forward math3d.Vec3) {
 	return math3d.Vec3Zero(), math3d.Vec3Forward()
 }
 
-func encodeClusterLightGPU(dst []byte, l ClusterLight) {
+func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas) {
 	// vec4 pos_range
 	clusterPutFloat32LE(dst[0:], l.Position.X)
 	clusterPutFloat32LE(dst[4:], l.Position.Y)
@@ -2359,6 +2481,8 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight) {
 		binary.LittleEndian.PutUint32(dst[68:], math.Float32bits(l.HalfHeight))
 		binary.LittleEndian.PutUint32(dst[72:], 0)
 		binary.LittleEndian.PutUint32(dst[76:], 0)
+		// Area lights carry no cookie: zero cookie_view_proj and cookie_uv_rect.
+		clear(dst[80:ClusterLightGPUSize])
 		return
 	}
 	dir := l.normalizedDir()
@@ -2386,6 +2510,15 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight) {
 	binary.LittleEndian.PutUint32(dst[68:], tileCode)
 	binary.LittleEndian.PutUint32(dst[72:], 0)
 	binary.LittleEndian.PutUint32(dst[76:], 0)
+	// mat4 cookie_view_proj + vec4 cookie_uv_rect
+	var cookieVP math3d.Mat4
+	var cookieUV math3d.Vec4
+	if l.Kind == ClusterLightSpot && l.Projector != nil {
+		cookieVP = clusterSpotCookieViewProj(l)
+		cookieUV = cookies.uvRectFor(l.Projector)
+	}
+	putMat4(dst[80:], &cookieVP)
+	putVec4(dst[144:], cookieUV)
 }
 
 func encodeClusterParams(dst *[ClusterParamsUniformSize]byte, cfg ClusterConfig, lightCount uint32, viewportW, viewportH, near, far float32, sliceDepths []float32) {
@@ -2407,12 +2540,12 @@ func encodeClusterParams(dst *[ClusterParamsUniformSize]byte, cfg ClusterConfig,
 	}
 }
 
-func encodeFallbackUniform(dst *[ClusteredFallbackUniformSize]byte, lights []ClusterLight) {
+func encodeFallbackUniform(dst *[ClusteredFallbackUniformSize]byte, lights []ClusterLight, cookies *spotCookieAtlas) {
 	clear(dst[:])
 	n := min(len(lights), MaxFallbackLights)
 	binary.LittleEndian.PutUint32(dst[0:], uint32(n))
 	for i := range n {
-		encodeClusterLightGPU(dst[16+i*ClusterLightGPUSize:], lights[i])
+		encodeClusterLightGPU(dst[16+i*ClusterLightGPUSize:], lights[i], cookies)
 	}
 }
 

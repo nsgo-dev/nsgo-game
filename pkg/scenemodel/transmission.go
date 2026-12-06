@@ -155,17 +155,21 @@ fn sm_cluster_light_radiance_trans(
 	let l = to_light / sqrt(dist_sq);
 	var atten = point_light_attenuation(dist_sq, light.pos_range.w);
 	var svis: f32 = 1.0;
+	var cookie = vec3<f32>(1.0, 1.0, 1.0);
 	if (light.dir_kind.w > 0.5) {
 		atten = atten * spot_cone_attenuation(light.dir_kind.xyz, l, light.spot_params.x, light.spot_params.y);
 		if (light.mask_pad.y > 0u && light.mask_pad.y <= 4u) {
 			svis = spot_vis_for_tile(spot_vis, i32(light.mask_pad.y - 1u));
+		}
+		if (atten > 0.0) {
+			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
 	}
 	let ndotl = dot(n, l);
 	if (atten <= 0.0 || ndotl <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
-	return sm_pbr_brdf_trans(n, v, l, base_color, metallic, roughness, f0_dielectric, transmission) * (light.color_intensity.rgb * (intensity * atten * ndotl * svis));
+	return sm_pbr_brdf_trans(n, v, l, base_color, metallic, roughness, f0_dielectric, transmission) * (light.color_intensity.rgb * cookie * (intensity * atten * ndotl * svis));
 }
 
 fn sm_shade_pbr_rig_trans(
@@ -248,7 +252,8 @@ fn sm_shade_pbr_rig_trans(
 			let ndotl = max(dot(n, l), 0.0);
 			let svis = spot_vis_for_tile(spot_vis, spot_shadow_tile_for_slot(si));
 			if (atten > 0.0 && ndotl > 0.0) {
-				lo = lo + sm_pbr_brdf_trans(n, v, l, base_color, metallic, roughness, f0_dielectric, tr) * (sl.color_offset.xyz * atten * ndotl * svis);
+				let cookie = sample_spot_cookie(world_pos, lights.spot_cookie_vp[si], lights.spot_cookie_uv[si]);
+				lo = lo + sm_pbr_brdf_trans(n, v, l, base_color, metallic, roughness, f0_dielectric, tr) * (sl.color_offset.xyz * cookie * (atten * ndotl * svis));
 			}
 		}
 	}
@@ -371,9 +376,9 @@ fn sm_shade_pbr_clustered_trans(
 
 func buildTransmissiveShaderPreludeWGSL(fallback bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
-	dirShadowWGSL := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 3, 4, 5)
-	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 6, 7, 8)
-	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 9, 10, 11)
+	dirShadowWGSL := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 5, 6, 7)
+	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 8, 9, 10)
+	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 11, 12, 13)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	clusteredTransShade := transmissiveClusteredShadeWGSL
 	if fallback {

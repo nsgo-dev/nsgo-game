@@ -138,7 +138,8 @@ fn shade_pbr_direct_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: v
 			let atten = point_light_attenuation(dist_sq, sl.position_range.w) * spot_cone_attenuation(sl.direction_scale.xyz, l, sl.direction_scale.w, sl.color_offset.w);
 			let ndotl = max(dot(n, l), 0.0);
 			if (atten > 0.0 && ndotl > 0.0) {
-				lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (sl.color_offset.xyz * atten * ndotl);
+				let cookie = sample_spot_cookie(world_pos, lights.spot_cookie_vp[si], lights.spot_cookie_uv[si]);
+				lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (sl.color_offset.xyz * cookie * (atten * ndotl));
 			}
 		}
 	}

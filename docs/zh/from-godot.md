@@ -55,7 +55,7 @@
 | 环境色彩调整、LUT、自动曝光与 SSR | `render3d.ColorAdjust`（通过 `ParseCubeLUT` / `UploadCubeLUT` 支持 2D 条带与 `.cube` LUT）、`render3d.AutoExposurePass`、`PostStack3D` 中的 `render3d.SSRPass`、`EnvironmentDoc.adjustments`/`autoExposure`/`ssr` 及 `Environment.ForQuality`（`quality.Low` 自动关闭 SSR 与自动曝光） | [3D 渲染](render3d.md#色彩分级lut自动曝光与-ssr) |
 | `Environment`、`CameraAttributesPractical`、`Compositor` | 场景文件中的环境 glow/SSAO/AA、相机 `dof`，以及通过 `environment.screenEffects` 使用 `CompositorEffect` vignette | [3D 渲染](render3d.md) |
 | 信号、`connect`、`emit` | `flow.Bus` 的 `Subscribe` 与 `Publish`；界面状态用 `core.Signal` | [flow](flow.md) |
-| 光源阴影、级联、柔化、淡出与投影纹理 | `sceneformat.LightDoc.shadow`、`fade` 与 `projector` 字段 | [3D 渲染](render3d.md) |
+| 光源阴影、级联、柔化、淡出与投影纹理 | `sceneformat.LightDoc.shadow`、`fade` 与 `projector` 字段；`render3d.SpotLight.Projector` / `ClusterLight.Projector` sRGB 2D 投影纹理图集，由 `scenemodel.Renderer` 在阴影与集群聚光灯上着色 | [3D 渲染](render3d.md#场景光源阴影与投影纹理设置)、[场景模型](scenemodel.md#聚光灯投影纹理cookie) |
 | `ShaderMaterial`、`ShaderInclude`、全局 uniform | `resource.Material.shader`、类型化 `params` 与后续全局着色器参数绑定 | [资源](resources.md)、[3D 渲染](render3d.md) |
 | `BaseMaterial3D` 高级效果（`rim`、各向异性、细节、高度、淡出、stencil） | 经过校验的 `render3d.Material.Features` 可选特性块 | [3D 渲染](render3d.md) |
 | `StandardMaterial3D` 贴图、透明度/剔除/深度模式 | `resource.Material` 的贴图、`alpha`、`cull`、`depth`、`uv` 与 `shading` 字段 | [资源](resources.md) |

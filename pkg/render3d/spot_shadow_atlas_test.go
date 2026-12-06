@@ -307,7 +307,7 @@ func TestSpotShadowAtlasClusteredLocalLightSamplesTile(t *testing.T) {
 	clusteredSpotWGSL := func(sys *render3d.ClusteredLightSystem) string {
 		return render3d.CameraWGSL +
 			render3d.LightWGSL + "\n" +
-			sys.LocalBindingsWGSL(render3d.LightGroup, 1) + "\n" +
+			sys.LocalBindingsWGSL(render3d.LightGroup, 3) + "\n" +
 			render3d.SpotShadowAtlasWGSL + `
 struct PBRDrawUniform {
 	model: mat4x4<f32>,

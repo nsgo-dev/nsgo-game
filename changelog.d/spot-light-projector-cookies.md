@@ -1,0 +1,4 @@
+### Added
+
+- `game/render3d`: spot lights (`SpotLight.Projector` and `ClusterLight.Projector`) now support 2D sRGB projector cookie textures packed into a shared 4×2 atlas (`DefaultCookieTileSize`, `LightBufferOptions.CookieTileSize`, `ClusterConfig.CookieTileSize`), shaded in `LightWGSL` and clustered/fallback WGSL with matching CPU reference (`SpotCookieViewProj`, `EvaluateSpotCookie`, `ShadePoint`, `ShadeClusteredPoint`) (#3233).
+- `game/scenemodel`: `Build` now loads spot `light.projector` textures onto `Light.Projector` (reporting missing or undecodable files with object and `light.projector` field errors), and `Renderer` uploads each distinct cookie once and shades it on shadowed and clustered spot lights with optional `RendererOptions.CookieTileSize` / `CookieTileSizeForQuality` (#3233).
