@@ -56,6 +56,23 @@ type Material struct {
 	DoubleSided bool
 	// UVTransform scales and offsets the texture coordinates every texture is sampled at (uv * Scale + Offset), as a material file's uv block sets it; Renderer applies it per draw, so parts that share a mesh keep sharing it. The zero value is the identity.
 	UVTransform render3d.UVTransform
+	// OutlineColor is the linear RGBA color of the inverted-hull silhouette outline pass; an alpha of 0 disables the outline.
+	OutlineColor math3d.Vec4
+	// OutlineWidth is the extrusion thickness of the inverted-hull silhouette outline pass: in pixels at the render target's height when OutlineScreen is true, or in world units when OutlineScreen is false. Non-positive disables the outline.
+	OutlineWidth float32
+	// OutlineScreen extrudes outline vertices along their projected normal in clip space (width in pixels at the render target's height) instead of in world space.
+	OutlineScreen bool
+}
+
+// HasOutline reports whether m draws an inverted-hull outline: opaque or cutout alpha mode, finite positive OutlineWidth, and positive OutlineColor alpha.
+func (m Material) HasOutline() bool {
+	return m.AlphaMode != render3d.AlphaBlend &&
+		m.OutlineWidth > 0 &&
+		!math.IsNaN(float64(m.OutlineWidth)) &&
+		!math.IsInf(float64(m.OutlineWidth), 0) &&
+		m.OutlineColor.W > 0 &&
+		!math.IsNaN(float64(m.OutlineColor.W)) &&
+		!math.IsInf(float64(m.OutlineColor.W), 0)
 }
 
 // KTX2Data holds the encoded bytes of a KTX2 container shared across materials that sample it.
@@ -1356,7 +1373,7 @@ func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, erro
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color and emissive CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, render3d.AlphaBlend when that alpha is below 1, the metalness, roughness and double-sidedness as written, and uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1]. uv.triplanar is not drawn. Its 2D blend mode does not apply in 3D, and a 3D surface is always lit, so Unlit is not used either.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, render3d.AlphaBlend when that alpha is below 1, the metalness, roughness and double-sidedness as written, uv.scale and uv.offset as the UVTransform (an unset scale being [1, 1]), and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. uv.triplanar is not drawn. Its 2D blend mode does not apply in 3D, and a 3D surface is always lit, so Unlit is not used either.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -1376,6 +1393,13 @@ func MaterialFromFile(rm *resource.Material) Material {
 	if c, ok := rm.EmissiveColor(); ok {
 		er, eg, eb, _ := c.Components()
 		m.Emissive = math3d.Vec3{X: srgbToLinear(er), Y: srgbToLinear(eg), Z: srgbToLinear(eb)}
+	}
+	if rm.Outline != nil {
+		oc := rm.Outline.EffectiveColor()
+		or, og, ob, oa := oc.Components()
+		m.OutlineColor = math3d.Vec4{X: srgbToLinear(or), Y: srgbToLinear(og), Z: srgbToLinear(ob), W: float32(oa)}
+		m.OutlineWidth = rm.Outline.Width
+		m.OutlineScreen = rm.Outline.EffectiveSpace() == "screen"
 	}
 	return m
 }

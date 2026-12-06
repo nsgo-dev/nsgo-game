@@ -415,6 +415,8 @@ type RendererOptions struct {
 	LinearOutput bool
 	// DisableProbes excludes baked local reflection probes and light probe grids from shading (still keeping direct lights, shadows, sky and emissives), used when baking or rebaking probes.
 	DisableProbes bool
+	// DisableOutlines skips the inverted-hull outline pass and avoids building smoothed outline meshes or pipelines, used when baking reflection and light probes.
+	DisableOutlines bool
 	// ClusterConfig configures the internal render3d.ClusteredLightSystem used for unshadowed point and spot lights; the zero value uses render3d.DefaultClusterConfig() (and falls back automatically to the uniform-buffer fallback path if the device's MaxStorageBufferBindingSize cannot fit the default storage buffers).
 	ClusterConfig render3d.ClusterConfig
 	// ShadowResolution is the width and height in texels of the directional and spot shadow maps; 0 uses DefaultShadowResolution. Non-zero values must be a power of two in [render3d.MinShadowResolution, render3d.MaxShadowResolution].
@@ -513,11 +515,15 @@ type Renderer struct {
 	skyCube    *render3d.GPUCubemap
 	skyGroup   *gpu.BindGroup
 
-	drawLayout    *gpu.BindGroupLayout
-	texLayout     *gpu.BindGroupLayout
-	terrainLayout *gpu.BindGroupLayout
+	drawLayout       *gpu.BindGroupLayout
+	texLayout        *gpu.BindGroupLayout
+	terrainLayout    *gpu.BindGroupLayout
+	outlineEnvLayout *gpu.BindGroupLayout
+	outlineEnvGroup  *gpu.BindGroup
+	outlineMatLayout *gpu.BindGroupLayout
 	// pipes holds the pipeline of each DrawPipeline ID for each Shading, the unlit ones made on the first SetShading(ShadingUnlit), and at mirroredPipeline plus that ID its clockwise-front-face variant, made on the first mirrored part (mirroredPipeline).
 	pipes        [2][2 * mirroredPipeline]*gpu.Pipeline
+	outlinePipes [2][2]*gpu.Pipeline
 	terrainPipes [2]*gpu.Pipeline
 	foliagePipes [2][4]*gpu.Pipeline
 	shading      Shading
@@ -578,6 +584,7 @@ type Renderer struct {
 	envScratch        [sceneEnvUniformSize]byte
 	drawScratch       [render3d.PBRDrawUniformSize]byte
 	probeScratch      [render3d.ProbeIBLUniformSize]byte
+	outlineScratch    [outlineUniformSize]byte
 	dirShadowScratch  []byte
 	spotShadowScratch [render3d.SpotShadowUniformSize]byte
 	ptShadowScratch   [render3d.PointShadowUniformSize]byte
@@ -1493,6 +1500,7 @@ func (r *Renderer) setupSkybox(cx *core.Scope, label string, opts RendererOption
 
 func (r *Renderer) writeEnvUniform(dirShadow, ptShadow, spotShadow bool) {
 	tm := r.built.Environment.ToneMap.Normalized()
+	vpW, vpH := r.effectiveViewport()
 	put := func(off int, v float32) {
 		binary.LittleEndian.PutUint32(r.envScratch[off:], math.Float32bits(v))
 	}
@@ -1511,8 +1519,8 @@ func (r *Renderer) writeEnvUniform(dirShadow, ptShadow, spotShadow bool) {
 	put(8, ds)
 	put(12, ps)
 	put(16, ss)
-	put(20, 0)
-	put(24, 0)
+	put(20, vpW)
+	put(24, vpH)
 	put(28, 0)
 	r.dev.WriteBuffer(r.envBuf, 0, r.envScratch[:])
 }
@@ -1630,7 +1638,12 @@ func (r *Renderer) ensureMirroredPipelines(s Shading) error {
 		}
 	}
 	if r.lmPipes[0] != nil {
-		return r.ensureLightmapPipelines(true)
+		if err := r.ensureLightmapPipelines(true); err != nil {
+			return err
+		}
+	}
+	if r.outlineEnvGroup != nil {
+		return r.ensureOutlinePipelines(s, true)
 	}
 	return nil
 }
@@ -1667,6 +1680,11 @@ func (r *Renderer) SetShading(s Shading) error {
 	// The last plan may hold mirrored parts, which Draw records with s before the next Prepare.
 	if r.pipes[1-s][mirroredPipeline] != nil {
 		if err := r.ensureMirroredPipelines(s); err != nil {
+			return err
+		}
+	}
+	if r.outlineEnvGroup != nil {
+		if err := r.ensureOutlinePipelines(s, r.outlinePipes[1-s][1] != nil); err != nil {
 			return err
 		}
 	}
@@ -2598,7 +2616,7 @@ func (r *Renderer) drawList(pass *gpu.RenderPass, draws []render3d.ResolvedDraw)
 	}
 }
 
-// DrawOpaque records the opaque and cutout parts Prepare planned into pass, along with any visible terrain chunks and opaque/cutout foliage.
+// DrawOpaque records the opaque and cutout parts Prepare planned into pass, followed by their inverted-hull outlines, along with any visible terrain chunks and opaque/cutout foliage.
 func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -2606,6 +2624,7 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	pass.PushDebugGroup("render3d.opaque")
 	defer pass.PopDebugGroup()
 	r.drawList(pass, r.plan.Opaque)
+	r.drawOutlines(pass)
 	r.drawTerrainsOpaque(pass)
 }
 
@@ -2946,6 +2965,14 @@ func (r *Renderer) Close() error {
 				err = errors.Join(err, sm.gpu.Close())
 				sm.gpu = nil
 			}
+			if sm.outlineUpload != nil {
+				sm.outlineUpload.Cancel()
+				sm.outlineUpload = nil
+			}
+			if sm.outlineGPU != nil {
+				err = errors.Join(err, sm.outlineGPU.Close())
+				sm.outlineGPU = nil
+			}
 		}
 	}
 	for _, p := range r.lmPipes {
@@ -2969,9 +2996,19 @@ func (r *Renderer) Close() error {
 		err = errors.Join(err, r.lmLightBuf.Close())
 	}
 	for _, sm := range r.materials {
-		if sm != nil && sm.group != nil {
-			err = errors.Join(err, sm.group.Close())
-			sm.group = nil
+		if sm != nil {
+			if sm.group != nil {
+				err = errors.Join(err, sm.group.Close())
+				sm.group = nil
+			}
+			if sm.outlineGroup != nil {
+				err = errors.Join(err, sm.outlineGroup.Close())
+				sm.outlineGroup = nil
+			}
+			if sm.outlineBuf != nil {
+				err = errors.Join(err, sm.outlineBuf.Close())
+				sm.outlineBuf = nil
+			}
 		}
 	}
 	for _, st := range r.textures {
@@ -3005,17 +3042,24 @@ func (r *Renderer) Close() error {
 			}
 		}
 	}
+	for _, set := range r.outlinePipes {
+		for _, p := range set {
+			if p != nil {
+				err = errors.Join(err, p.Close())
+			}
+		}
+	}
 	for _, p := range []*gpu.Pipeline{r.skyPipe} {
 		if p != nil {
 			err = errors.Join(err, p.Close())
 		}
 	}
-	for _, bg := range []*gpu.BindGroup{r.skyGroup, r.sceneGroup} {
+	for _, bg := range []*gpu.BindGroup{r.skyGroup, r.sceneGroup, r.outlineEnvGroup} {
 		if bg != nil {
 			err = errors.Join(err, bg.Close())
 		}
 	}
-	for _, l := range []*gpu.BindGroupLayout{r.drawLayout, r.texLayout, r.sceneLayout, r.skyLayout} {
+	for _, l := range []*gpu.BindGroupLayout{r.drawLayout, r.texLayout, r.sceneLayout, r.skyLayout, r.outlineEnvLayout, r.outlineMatLayout} {
 		if l != nil {
 			err = errors.Join(err, l.Close())
 		}

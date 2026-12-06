@@ -107,14 +107,20 @@ func makeTextureResKey(t *Texture) textureResKey {
 }
 
 type sharedMesh struct {
-	key     meshResKey
-	slot    uint32
-	gpu     *render3d.GPUMesh
-	refs    int
-	state   resState
-	err     error
-	upload  *render3d.UploadHandle
-	waiters []handleRef
+	key            meshResKey
+	slot           uint32
+	gpu            *render3d.GPUMesh
+	refs           int
+	state          resState
+	err            error
+	upload         *render3d.UploadHandle
+	waiters        []handleRef
+	outlineGPU     *render3d.GPUMesh
+	outlineRefs    int
+	outlineState   resState
+	outlineErr     error
+	outlineUpload  *render3d.UploadHandle
+	outlineWaiters []handleRef
 }
 
 type sharedTexture struct {
@@ -134,28 +140,31 @@ type sharedSampler struct {
 }
 
 type sharedMaterial struct {
-	key     materialResKey
-	slot    uint32
-	group   *gpu.BindGroup
-	tex     *sharedTexture // nil when using r.white
-	sampler *sharedSampler // nil when using r.defaultSampler
-	refs    int
-	state   resState
-	err     error
-	waiters []handleRef
+	key          materialResKey
+	slot         uint32
+	group        *gpu.BindGroup
+	outlineBuf   *gpu.Buffer
+	outlineGroup *gpu.BindGroup
+	tex          *sharedTexture // nil when using r.white
+	sampler      *sharedSampler // nil when using r.defaultSampler
+	refs         int
+	state        resState
+	err          error
+	waiters      []handleRef
 }
 
 type partRecord struct {
-	drawable  *Drawable
-	part      *Part
-	objIdx    uint64
-	meshSlot  uint32
-	matSlot   uint32
-	lodSlots  []uint32
-	lodLevels []render3d.LODLevel
-	triangles uint32
-	vertices  uint32
-	draw      partDraw
+	drawable   *Drawable
+	part       *Part
+	objIdx     uint64
+	meshSlot   uint32
+	matSlot    uint32
+	hasOutline bool
+	lodSlots   []uint32
+	lodLevels  []render3d.LODLevel
+	triangles  uint32
+	vertices   uint32
+	draw       partDraw
 	// lmMesh and lmMat are the handle's lightmap mesh and material the part draws with when draw.lm is set.
 	lmMesh *render3d.GPULightmapMesh
 	lmMat  *render3d.GPUMaterial
@@ -408,6 +417,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				return rollback(fmt.Errorf("scenemodel: object %q material ID %d is out of range for %d materials", d.Object, p.MaterialID, b.Materials))
 			}
 
+			hasOutline := p.Material.HasOutline() && !r.opts.DisableOutlines
+
 			matKey := makeMaterialResKey(b, p.materialKey, p.MaterialID)
 			matSlot, matPending, err := r.acquireMaterial(d.Object, matKey, &p.Material, ref, allowAsync)
 			if err != nil {
@@ -415,7 +426,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			}
 
 			meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID)
-			meshSlot, meshPending, err := r.acquireMesh(d.Object, meshKeyVal, p.Mesh, ref, allowAsync)
+			meshSlot, meshPending, err := r.acquireMesh(d.Object, meshKeyVal, p.Mesh, hasOutline, ref, allowAsync)
 			if err != nil {
 				r.releaseMaterial(matSlot)
 				return rollback(err)
@@ -430,19 +441,19 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 					lv := &p.LODs[li]
 					if !lv.meshKey.valid && b.Meshes > 0 && int(lv.MeshID) >= b.Meshes {
 						for _, ls := range lodSlots {
-							r.releaseMesh(ls)
+							r.releaseMesh(ls, hasOutline)
 						}
-						r.releaseMesh(meshSlot)
+						r.releaseMesh(meshSlot, hasOutline)
 						r.releaseMaterial(matSlot)
 						return rollback(fmt.Errorf("scenemodel: object %q mesh ID %d is out of range for %d meshes", d.Object, lv.MeshID, b.Meshes))
 					}
 					lk := makeMeshResKey(b, lv.meshKey, lv.MeshID)
-					lSlot, lPending, lErr := r.acquireMesh(d.Object, lk, lv.Mesh, ref, allowAsync)
+					lSlot, lPending, lErr := r.acquireMesh(d.Object, lk, lv.Mesh, hasOutline, ref, allowAsync)
 					if lErr != nil {
 						for _, ls := range lodSlots {
-							r.releaseMesh(ls)
+							r.releaseMesh(ls, hasOutline)
 						}
-						r.releaseMesh(meshSlot)
+						r.releaseMesh(meshSlot, hasOutline)
 						r.releaseMaterial(matSlot)
 						return rollback(lErr)
 					}
@@ -454,9 +465,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 						Triangles:      lv.Triangles,
 						Vertices:       lv.Vertices,
 					}
-					if lPending {
-						r.handles[slot].pending++
-					}
+					r.handles[slot].pending += lPending
 				}
 			}
 
@@ -470,9 +479,9 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			})
 			if err != nil {
 				for _, ls := range lodSlots {
-					r.releaseMesh(ls)
+					r.releaseMesh(ls, hasOutline)
 				}
-				r.releaseMesh(meshSlot)
+				r.releaseMesh(meshSlot, hasOutline)
 				r.releaseMaterial(matSlot)
 				return rollback(fmt.Errorf("scenemodel: object %q draw buffer: %w", d.Object, err))
 			}
@@ -486,9 +495,9 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			if err != nil {
 				_ = drawBuf.Close()
 				for _, ls := range lodSlots {
-					r.releaseMesh(ls)
+					r.releaseMesh(ls, hasOutline)
 				}
-				r.releaseMesh(meshSlot)
+				r.releaseMesh(meshSlot, hasOutline)
 				r.releaseMaterial(matSlot)
 				return rollback(fmt.Errorf("scenemodel: object %q probe buffer: %w", d.Object, err))
 			}
@@ -497,9 +506,9 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				_ = drawBuf.Close()
 				_ = probeBuf.Close()
 				for _, ls := range lodSlots {
-					r.releaseMesh(ls)
+					r.releaseMesh(ls, hasOutline)
 				}
-				r.releaseMesh(meshSlot)
+				r.releaseMesh(meshSlot, hasOutline)
 				r.releaseMaterial(matSlot)
 				return rollback(fmt.Errorf("scenemodel: object %q draw bind group: %w", d.Object, err))
 			}
@@ -508,25 +517,24 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			if matPending {
 				r.handles[slot].pending++
 			}
-			if meshPending {
-				r.handles[slot].pending++
-			}
+			r.handles[slot].pending += meshPending
 
 			tris := uint32(len(p.Mesh.Indices) / 3)
 			if len(p.Mesh.Indices) == 0 {
 				tris = uint32(len(p.Mesh.Positions) / 3)
 			}
 			r.handles[slot].parts = append(r.handles[slot].parts, partRecord{
-				drawable:  d,
-				part:      p,
-				objIdx:    objIdx,
-				meshSlot:  meshSlot,
-				matSlot:   matSlot,
-				lodSlots:  lodSlots,
-				lodLevels: lodLevels,
-				triangles: tris,
-				vertices:  uint32(len(p.Mesh.Positions)),
-				draw:      pd,
+				drawable:   d,
+				part:       p,
+				objIdx:     objIdx,
+				meshSlot:   meshSlot,
+				matSlot:    matSlot,
+				hasOutline: hasOutline,
+				lodSlots:   lodSlots,
+				lodLevels:  lodLevels,
+				triangles:  tris,
+				vertices:   uint32(len(p.Mesh.Positions)),
+				draw:       pd,
 			})
 		}
 	}
@@ -581,11 +589,11 @@ func (r *Renderer) releasePart(pr *partRecord) {
 		}
 	}
 	for _, ls := range pr.lodSlots {
-		r.releaseMesh(ls)
+		r.releaseMesh(ls, pr.hasOutline)
 	}
 	pr.lodSlots = nil
 	pr.lodLevels = nil
-	r.releaseMesh(pr.meshSlot)
+	r.releaseMesh(pr.meshSlot, pr.hasOutline)
 	r.releaseMaterial(pr.matSlot)
 }
 
@@ -613,16 +621,31 @@ func (r *Renderer) allocMatSlot() uint32 {
 	return slot
 }
 
-func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, waiter handleRef, allowAsync bool) (slot uint32, pending bool, err error) {
+func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, needOutline bool, waiter handleRef, allowAsync bool) (slot uint32, pending int, err error) {
 	if existingSlot, ok := r.meshByKey[key]; ok {
 		sm := r.meshes[existingSlot]
 		if sm != nil && sm.state != resFailed {
 			sm.refs++
+			addedWaiter := false
 			if sm.state == resPending {
 				sm.waiters = append(sm.waiters, waiter)
-				return existingSlot, true, nil
+				addedWaiter = true
+				pending++
 			}
-			return existingSlot, false, nil
+			if needOutline {
+				outPending, outErr := r.acquireMeshOutline(obj, sm, mesh, waiter, allowAsync)
+				if outErr != nil {
+					if addedWaiter && len(sm.waiters) > 0 {
+						sm.waiters = sm.waiters[:len(sm.waiters)-1]
+					}
+					sm.refs--
+					return 0, 0, outErr
+				}
+				if outPending {
+					pending++
+				}
+			}
+			return existingSlot, pending, nil
 		}
 	}
 
@@ -640,19 +663,29 @@ func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, w
 		})
 		if err != nil {
 			r.freeMeshSlots = append(r.freeMeshSlots, slot)
-			return 0, false, fmt.Errorf("scenemodel: object %q mesh: %w", obj, err)
+			return 0, 0, fmt.Errorf("scenemodel: object %q mesh: %w", obj, err)
 		}
 		sm.gpu = gm
 		sm.state = resReady
 		r.meshes[slot] = sm
 		r.meshByKey[key] = slot
 		r.residentBufferBytes += gm.ByteSize()
-		return slot, false, nil
+		if needOutline {
+			outPending, outErr := r.acquireMeshOutline(obj, sm, mesh, waiter, allowAsync)
+			if outErr != nil {
+				r.releaseMesh(slot, false)
+				return 0, 0, outErr
+			}
+			if outPending {
+				pending++
+			}
+		}
+		return slot, pending, nil
 	}
 
 	if err := mesh.Validate(); err != nil {
 		r.freeMeshSlots = append(r.freeMeshSlots, slot)
-		return 0, false, fmt.Errorf("scenemodel: object %q mesh: %w", obj, err)
+		return 0, 0, fmt.Errorf("scenemodel: object %q mesh: %w", obj, err)
 	}
 
 	sm.state = resPending
@@ -677,23 +710,155 @@ func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, w
 
 	if sm.state == resFailed {
 		failErr := sm.err
-		r.releaseMesh(slot)
-		return 0, false, fmt.Errorf("scenemodel: object %q mesh: %w", obj, failErr)
+		r.releaseMesh(slot, false)
+		return 0, 0, fmt.Errorf("scenemodel: object %q mesh: %w", obj, failErr)
 	}
 	if sm.state == resPending {
 		sm.waiters = append(sm.waiters, waiter)
-		return slot, true, nil
+		pending++
 	}
-	return slot, false, nil
+	if needOutline {
+		outPending, outErr := r.acquireMeshOutline(obj, sm, mesh, waiter, allowAsync)
+		if outErr != nil {
+			r.releaseMesh(slot, false)
+			return 0, 0, outErr
+		}
+		if outPending {
+			pending++
+		}
+	}
+	return slot, pending, nil
 }
 
-func (r *Renderer) releaseMesh(slot uint32) {
+func (r *Renderer) acquireMeshOutline(obj string, sm *sharedMesh, mesh render3d.Mesh, waiter handleRef, allowAsync bool) (pending bool, err error) {
+	if sm.outlineRefs > 0 && sm.outlineState != resFailed {
+		sm.outlineRefs++
+		if sm.outlineState == resPending {
+			sm.outlineWaiters = append(sm.outlineWaiters, waiter)
+			return true, nil
+		}
+		return false, nil
+	}
+	if !allowAsync || r.uploader == nil {
+		smooth, err := render3d.SmoothOutlineNormals(mesh)
+		if err != nil {
+			return false, fmt.Errorf("scenemodel: object %q outline mesh: %w", obj, err)
+		}
+		gm, err := render3d.UploadMesh(nil, r.dev, smooth, render3d.MeshUpload{
+			Label:    fmt.Sprintf("%s.outline_mesh.%d", r.label, sm.slot),
+			Retained: r.opts.Retained,
+		})
+		if err != nil {
+			return false, fmt.Errorf("scenemodel: object %q outline mesh: %w", obj, err)
+		}
+		sm.outlineGPU = gm
+		sm.outlineState = resReady
+		sm.outlineErr = nil
+		sm.outlineRefs = 1
+		r.residentBufferBytes += gm.ByteSize()
+		return false, nil
+	}
+	if err := mesh.Validate(); err != nil {
+		return false, fmt.Errorf("scenemodel: object %q outline mesh: %w", obj, err)
+	}
+	sm.outlineState = resPending
+	sm.outlineErr = nil
+	sm.outlineRefs = 1
+	meshCopy := mesh
+	sm.outlineUpload = r.uploader.QueueMesh(
+		context.Background(),
+		render3d.PriorityNormal,
+		func(ctx context.Context) (render3d.Mesh, error) {
+			return render3d.SmoothOutlineNormals(meshCopy)
+		},
+		func(gm *render3d.GPUMesh, uploadErr error) {
+			r.onOutlineMeshUploaded(sm, gm, uploadErr)
+		},
+		render3d.MeshUpload{
+			Label:    fmt.Sprintf("%s.outline_mesh.%d", r.label, sm.slot),
+			Retained: r.opts.Retained,
+		},
+	)
+	if sm.outlineState == resFailed {
+		failErr := sm.outlineErr
+		r.releaseMeshOutline(sm)
+		return false, fmt.Errorf("scenemodel: object %q outline mesh: %w", obj, failErr)
+	}
+	if sm.outlineState == resPending {
+		sm.outlineWaiters = append(sm.outlineWaiters, waiter)
+		return true, nil
+	}
+	return false, nil
+}
+
+func (r *Renderer) releaseMeshOutline(sm *sharedMesh) {
+	if sm == nil || sm.outlineRefs <= 0 {
+		return
+	}
+	sm.outlineRefs--
+	if sm.outlineRefs > 0 {
+		return
+	}
+	sm.outlineWaiters = nil
+	sm.outlineState = resPending
+	sm.outlineErr = nil
+	if sm.outlineUpload != nil {
+		sm.outlineUpload.Cancel()
+		sm.outlineUpload = nil
+	}
+	if sm.outlineGPU != nil {
+		sz := sm.outlineGPU.ByteSize()
+		if r.residentBufferBytes >= sz {
+			r.residentBufferBytes -= sz
+		} else {
+			r.residentBufferBytes = 0
+		}
+		_ = sm.outlineGPU.Close()
+		sm.outlineGPU = nil
+	}
+}
+
+func (r *Renderer) onOutlineMeshUploaded(sm *sharedMesh, gm *render3d.GPUMesh, err error) {
+	sm.outlineUpload = nil
+	if r.closed || r.cam == nil || sm.outlineRefs <= 0 {
+		if gm != nil {
+			_ = gm.Close()
+		}
+		return
+	}
+	if err != nil {
+		if gm != nil {
+			_ = gm.Close()
+		}
+		sm.outlineState = resFailed
+		sm.outlineErr = err
+		waiters := sm.outlineWaiters
+		sm.outlineWaiters = nil
+		for _, w := range waiters {
+			r.failHandleWaiter(w, err)
+		}
+		return
+	}
+	sm.outlineGPU = gm
+	sm.outlineState = resReady
+	r.residentBufferBytes += gm.ByteSize()
+	waiters := sm.outlineWaiters
+	sm.outlineWaiters = nil
+	for _, w := range waiters {
+		r.completeHandleWaiter(w)
+	}
+}
+
+func (r *Renderer) releaseMesh(slot uint32, hadOutline bool) {
 	if int(slot) >= len(r.meshes) {
 		return
 	}
 	sm := r.meshes[slot]
 	if sm == nil {
 		return
+	}
+	if hadOutline {
+		r.releaseMeshOutline(sm)
 	}
 	sm.refs--
 	if sm.refs > 0 {
@@ -718,6 +883,20 @@ func (r *Renderer) releaseMesh(slot uint32) {
 		}
 		_ = sm.gpu.Close()
 		sm.gpu = nil
+	}
+	if sm.outlineUpload != nil {
+		sm.outlineUpload.Cancel()
+		sm.outlineUpload = nil
+	}
+	if sm.outlineGPU != nil {
+		sz := sm.outlineGPU.ByteSize()
+		if r.residentBufferBytes >= sz {
+			r.residentBufferBytes -= sz
+		} else {
+			r.residentBufferBytes = 0
+		}
+		_ = sm.outlineGPU.Close()
+		sm.outlineGPU = nil
 	}
 }
 
@@ -981,13 +1160,72 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		}
 	}
 
+	var outlineBuf *gpu.Buffer
+	var outlineGroup *gpu.BindGroup
+	cleanupOutline := func() {
+		if outlineGroup != nil {
+			_ = outlineGroup.Close()
+			outlineGroup = nil
+		}
+		if outlineBuf != nil {
+			_ = outlineBuf.Close()
+			outlineBuf = nil
+		}
+	}
+	if mat.HasOutline() && !r.opts.DisableOutlines {
+		if err := r.ensureOutlinePipelines(r.shading, false); err != nil {
+			if st != nil {
+				r.releaseTexture(st)
+			}
+			if ss != nil {
+				r.releaseSampler(ss)
+			}
+			return 0, false, fmt.Errorf("scenemodel: object %q outline pipeline: %w", obj, err)
+		}
+		outlineBuf, err = r.dev.CreateBuffer(nil, gpu.BufferDesc{
+			Label:    fmt.Sprintf("%s.outline.mat.%s", r.label, obj),
+			Size:     outlineUniformSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Data:     encodeOutlineUniform(r.outlineScratch[:], mat),
+			Retained: r.opts.Retained,
+		})
+		if err != nil {
+			if st != nil {
+				r.releaseTexture(st)
+			}
+			if ss != nil {
+				r.releaseSampler(ss)
+			}
+			return 0, false, fmt.Errorf("scenemodel: object %q outline buffer: %w", obj, err)
+		}
+		outlineGroup, err = r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+			Label:  fmt.Sprintf("%s.outline.mat.%s", r.label, obj),
+			Layout: r.outlineMatLayout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: outlineBuf, Size: outlineUniformSize},
+			},
+		})
+		if err != nil {
+			cleanupOutline()
+			if st != nil {
+				r.releaseTexture(st)
+			}
+			if ss != nil {
+				r.releaseSampler(ss)
+			}
+			return 0, false, fmt.Errorf("scenemodel: object %q outline bind group: %w", obj, err)
+		}
+	}
+
 	slot = r.allocMatSlot()
 	sm := &sharedMaterial{
-		key:     key,
-		slot:    slot,
-		tex:     st,
-		sampler: ss,
-		refs:    1,
+		key:          key,
+		slot:         slot,
+		outlineBuf:   outlineBuf,
+		outlineGroup: outlineGroup,
+		tex:          st,
+		sampler:      ss,
+		refs:         1,
 	}
 
 	if st != nil && st.state == resPending {
@@ -995,12 +1233,16 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		sm.waiters = append(sm.waiters, waiter)
 		r.materials[slot] = sm
 		r.matByKey[key] = slot
+		if outlineBuf != nil {
+			r.residentBufferBytes += outlineUniformSize
+		}
 		st.waiters = append(st.waiters, sm)
 		return slot, true, nil
 	}
 
 	bg, err := render3d.BindTexture(nil, r.dev, r.texLayout, tex, samp)
 	if err != nil {
+		cleanupOutline()
 		r.freeMatSlots = append(r.freeMatSlots, slot)
 		if st != nil {
 			r.releaseTexture(st)
@@ -1014,6 +1256,9 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 	sm.state = resReady
 	r.materials[slot] = sm
 	r.matByKey[key] = slot
+	if outlineBuf != nil {
+		r.residentBufferBytes += outlineUniformSize
+	}
 	return slot, false, nil
 }
 
@@ -1038,6 +1283,19 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 	if sm.group != nil {
 		_ = sm.group.Close()
 		sm.group = nil
+	}
+	if sm.outlineGroup != nil {
+		_ = sm.outlineGroup.Close()
+		sm.outlineGroup = nil
+	}
+	if sm.outlineBuf != nil {
+		_ = sm.outlineBuf.Close()
+		sm.outlineBuf = nil
+		if r.residentBufferBytes >= outlineUniformSize {
+			r.residentBufferBytes -= outlineUniformSize
+		} else {
+			r.residentBufferBytes = 0
+		}
 	}
 	if sm.tex != nil {
 		r.releaseTexture(sm.tex)
