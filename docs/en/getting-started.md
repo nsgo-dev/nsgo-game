@@ -84,7 +84,7 @@ Android (a connected device or running emulator; pass `-device` when several are
 go tool nsgo dev -target android
 ```
 
-Add `-fps` to any `nsgo dev` command to show NSGo's performance monitor over the running game.
+Add `-fps` to any `nsgo dev` command to show NSGo's performance monitor over the running game. For a reproducible 1,000-sprite check, run Cave Run's `BenchmarkLevel1000Sprites` and the six-target report validator from the repository root with `go run ./tools/caverunperf`; collect physical display readings with the monitor and record them in `benchmarks/caverun-sprites.yaml`.
 
 To also reload atlases, images and data files in the running game when you save them under `resources/`, run it with `go tool game dev` (after `go get -tool github.com/nsgo-dev/game/cmd/game`) and start a watcher on them with `hotreload.NewDevWatcher`, as [Reloading on save](assets.md#reloading-on-save) shows.
 

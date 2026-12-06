@@ -82,7 +82,7 @@ Android（已连接的真机或运行中的模拟器；连接多台设备时用 
 go tool nsgo dev -target android
 ```
 
-给任意 `nsgo dev` 命令加上 `-fps`，可以在运行中的游戏画面上叠加 NSGo 的性能监视器。
+给任意 `nsgo dev` 命令加上 `-fps`，可以在运行中的游戏画面上叠加 NSGo 的性能监视器。 要复现 1000 个精灵的检查，可运行 Cave Run 的 `BenchmarkLevel1000Sprites`，再从仓库根目录执行 `go run ./tools/caverunperf` 验证六个平台的报告；用监视器在真机显示器上读取帧率，并将结果写入 `benchmarks/caverun-sprites.yaml`。
 
 如果还想在保存 `resources/` 下的图集、图片和数据文件时让运行中的游戏重新加载它们，用 `go tool game dev` 运行游戏（先执行 `go get -tool github.com/nsgo-dev/game/cmd/game`），并用 `hotreload.NewDevWatcher` 在这些文件上启动监视器，做法见[保存时重新加载](assets.md#保存时重新加载)。
 

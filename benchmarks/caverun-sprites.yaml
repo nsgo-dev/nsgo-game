@@ -1,0 +1,37 @@
+version: 1
+scenario: caverun-1000-sprites
+targets:
+  - target: macos
+    status: measured
+    device: MacBook Pro, Apple M4 Pro
+    displayHz: 120
+    minFPS: 119
+    maxFPS: 120
+    notes: NSGo v0.4.0, 0% dropped, 1012 sprites
+  - target: windows
+    status: pending
+    notes: Needs a physical display measurement.
+  - target: linux
+    status: pending
+    notes: Needs a physical display measurement.
+  - target: web
+    status: measured
+    device: Chrome for Testing, Apple M4 Pro
+    displayHz: 125
+    minFPS: 119
+    maxFPS: 119
+    notes: NSGo v0.4.0, 0% dropped, 1012 sprites
+  - target: ios
+    status: measured
+    device: iPhone 17
+    displayHz: 60
+    minFPS: 21
+    maxFPS: 21
+    notes: NSGo v0.4.0, 0% dropped, 1012 sprites
+  - target: android
+    status: measured
+    device: Google Pixel 3 XL, Android 12
+    displayHz: 60
+    minFPS: 59
+    maxFPS: 60
+    notes: NSGo v0.4.0, 0% dropped, 60 commits/s

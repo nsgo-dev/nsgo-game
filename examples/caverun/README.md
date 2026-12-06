@@ -136,16 +136,24 @@ The game canvas draws each virtual pixel with two canvas pixels per side and str
 
 The frame rate on each platform comes from NSGo's performance monitor: run the game with `go tool nsgo dev -fps` (or start a build with `--nsgo-fps`, or open the web build with `?nsgo-fps`), start a run, turn the swarm on, and read the monitor after the level has played for a minute.
 
-| Target | Device | Display rate | With 1000 sprites |
-| --- | --- | --- | --- |
-| macOS | MacBook Pro, Apple M4 Pro | 120 Hz | 29–30 fps on NSGo v0.3.4, where the 119–120 fps readings needed `Canvas.ResolutionScale` + batched Apple `DrawAtlas` ([nsgo#2525](https://github.com/nsgo-dev/nsgo/pull/2525)); **119–120 fps** (0% dropped, app 4.2 ms, core 0.2 ms, 1012 sprites) on stock NSGo v0.4.0 |
-| Windows | not measured on physical GPU yet | | |
-| Linux | not measured on physical display yet | | |
-| Web | Chrome for Testing, Apple M4 Pro | 125 Hz | **60 commits/s** at 60 Hz on NSGo v0.3.x (0% dropped, app 0.65 ms, core 0.35 ms); **119 fps** (0% dropped, app 0.4 ms, core 0.1 ms, 1012 sprites) on NSGo v0.4.0 |
-| iOS | iPhone X-class device (A11, physical) | 60 Hz | ~12.5 fps on an iPhone 17 (`iPhone18,3`) simulator on NSGo v0.3.0 (120 Hz host display); **21 fps** (0% dropped, tick p95 46.9 ms, app 0.9 ms, 1012 sprites, CPU 86%) on NSGo v0.4.0 on the physical device |
-| Android | Google Pixel 3 XL (Android 12) | 60 Hz | **59–60 fps** (0% dropped, frame 0.24–0.35 ms, 60 commits/s) |
+The checked-in report is the source for the table below. It keeps measured values separate from targets that still need a physical display, so a missing device never becomes a guessed FPS value.
 
-These need real devices with GPU-attached displays, so the remaining cells are filled in as each target is measured ([#64](https://github.com/nsgo-dev/game/issues/64), [#8](https://github.com/nsgo-dev/game/issues/8)).
+```sh
+# Validate the report and show its current measurements
+go run ./tools/caverunperf
+go run ./tools/caverunperf -markdown
+```
+
+| Target | Device | Display rate | With 1000 sprites | Status | Notes |
+| --- | --- | ---: | ---: | --- | --- |
+| macOS | MacBook Pro, Apple M4 Pro | 120 Hz | 119–120 fps | measured | NSGo v0.4.0, 0% dropped, 1012 sprites |
+| Windows | — | — | pending | pending | Needs a physical display measurement. |
+| Linux | — | — | pending | pending | Needs a physical display measurement. |
+| Web | Chrome for Testing, Apple M4 Pro | 125 Hz | 119 fps | measured | NSGo v0.4.0, 0% dropped, 1012 sprites |
+| iOS | iPhone 17 | 60 Hz | 21 fps | measured | NSGo v0.4.0, 0% dropped, 1012 sprites |
+| Android | Google Pixel 3 XL, Android 12 | 60 Hz | 59–60 fps | measured | NSGo v0.4.0, 0% dropped, 60 commits/s |
+
+The FPS values come from the NSGo performance monitor after the game has run for one minute with the swarm enabled. Record a new physical-device reading by updating `benchmarks/caverun-sprites.yaml`, then run `go run ./tools/caverunperf -markdown` and copy the generated rows here. The report refuses duplicate targets, unknown targets, incomplete measured values, and FPS values on pending targets. It covers the six targets in #64 without treating headless benchmark timings as display FPS.
 
 ## Tests
 

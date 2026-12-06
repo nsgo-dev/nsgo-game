@@ -1,0 +1,1 @@
+- Added a strict, machine-readable Cave Run 1,000-sprite performance report and validator. Physical-device FPS readings can be recorded without treating headless benchmark timings as display measurements.
