@@ -70,22 +70,46 @@ func FuzzCSGBooleans(f *testing.F) {
 }
 
 func FuzzPolygonExtrude(f *testing.F) {
-	f.Add(float32(0), float32(0), float32(2), float32(0), float32(1), float32(2), float32(1.5), uint8(0))
-	f.Add(float32(1), float32(-1), float32(2), float32(-1), float32(2), float32(1), float32(180), uint8(1))
-	f.Fuzz(func(t *testing.T, x0, y0, x1, y1, x2, y2, param float32, mode uint8) {
+	f.Add(float32(0), float32(0), float32(4), float32(0), float32(2), float32(4), float32(1.5), float32(1), float32(0.5), float32(2.5), float32(0.5), float32(1.8), float32(1.5), uint8(0), uint8(0))
+	f.Add(float32(1), float32(-2), float32(4), float32(-2), float32(4), float32(2), float32(180), float32(2), float32(-0.5), float32(3), float32(-0.5), float32(3), float32(0.5), uint8(1), uint8(1))
+	f.Add(float32(-2), float32(-2), float32(2), float32(-2), float32(0), float32(2), float32(1), float32(-0.4), float32(-0.5), float32(0.4), float32(-0.5), float32(0), float32(0.5), uint8(2), uint8(1))
+	f.Fuzz(func(t *testing.T, x0, y0, x1, y1, x2, y2, param, hx0, hy0, hx1, hy1, hx2, hy2 float32, mode, holeCount uint8) {
 		pts := []math3d.Vec2{{X: x0, Y: y0}, {X: x1, Y: y1}, {X: x2, Y: y2}}
 		p := csg.Polygon{Points: pts}
-		switch mode % 2 {
+		switch holeCount % 3 {
+		case 1:
+			p.Holes = [][]math3d.Vec2{
+				{{X: hx0, Y: hy0}, {X: hx1, Y: hy1}, {X: hx2, Y: hy2}},
+			}
+		case 2:
+			p.Holes = [][]math3d.Vec2{
+				{{X: hx0, Y: hy0}, {X: hx1, Y: hy1}, {X: hx2, Y: hy2}},
+				{{X: hx0 + 0.5, Y: hy0 + 0.5}, {X: hx1 + 0.5, Y: hy1 + 0.5}, {X: hx2 + 0.5, Y: hy2 + 0.5}},
+			}
+		}
+		switch mode % 3 {
 		case 0:
 			p.Mode = csg.PolygonDepth
 			p.Depth = param
-		default:
+		case 1:
 			p.Mode = csg.PolygonSpin
 			p.SpinDegrees = param
 			p.SpinSides = 8
+		default:
+			p.Mode = csg.PolygonPath
+			p.Path = math3d.NewCubicBezier3D(
+				math3d.Vec3{X: 0, Y: 0, Z: 0},
+				math3d.Vec3{X: 0, Y: 0, Z: -1},
+				math3d.Vec3{X: 1, Y: 0, Z: -2},
+				math3d.Vec3{X: 1, Y: 0, Z: -3},
+			)
+			p.Interval = param
 		}
 		s, err := p.Build()
 		if err != nil {
+			if !errors.Is(err, csg.ErrInvalidInput) && !errors.Is(err, csg.ErrComplexityLimit) {
+				t.Fatalf("unexpected error kind: %v", err)
+			}
 			return
 		}
 		res := s.ToMesh()

@@ -405,6 +405,18 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 		writeFloat32Hash(h, c.Bevel)
 		writeUint32Hash(h, uint32(c.BevelSegments))
 	}
+	// Holes are hashed only when set so that the hash of every polygon without them stays the same.
+	if len(c.Holes) > 0 {
+		writeStringHash(h, "holes")
+		writeUint32Hash(h, uint32(len(c.Holes)))
+		for _, hole := range c.Holes {
+			writeUint32Hash(h, uint32(len(hole)))
+			for _, pt := range hole {
+				writeFloat32Hash(h, pt[0])
+				writeFloat32Hash(h, pt[1])
+			}
+		}
+	}
 	writeBoolHash(h, c.Shell != nil)
 	if c.Shell != nil {
 		writeFloat32Hash(h, c.Shell.Thickness)
@@ -593,12 +605,24 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 		for i, pt := range c.Points {
 			pts[i] = math3d.Vec2{X: pt[0], Y: pt[1]}
 		}
+		var holes [][]math3d.Vec2
+		if len(c.Holes) > 0 {
+			holes = make([][]math3d.Vec2, len(c.Holes))
+			for hi, ring := range c.Holes {
+				hpts := make([]math3d.Vec2, len(ring))
+				for i, pt := range ring {
+					hpts[i] = math3d.Vec2{X: pt[0], Y: pt[1]}
+				}
+				holes[hi] = hpts
+			}
+		}
 		var curve math3d.Curve3D
 		if mode == csg.PolygonPath {
 			curve = prep.curves[o]
 		}
 		return csg.Polygon{
 			Points:      pts,
+			Holes:       holes,
 			Mode:        mode,
 			Depth:       c.Depth,
 			SpinDegrees: c.SpinDegrees,

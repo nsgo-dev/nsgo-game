@@ -254,7 +254,31 @@ An object's `csg` is its only geometry: a CSG combiner or primitive cannot also 
 
 A CSG root (a combiner or primitive that is not inside a combiner) may set `subdivide: {levels: 1..3}` to smooth its combined mesh with Loop subdivision, so a box minus a box becomes a soft-edged bowl. The drawn mesh and the baked `.glb` are subdivided (the `.glb` keeps its `extras.collider` on that one mesh), while the collider in `Built.CSGColliders` keeps the unsubdivided result. A CSG child that sets `subdivide` is refused at its `subdivide` field.
 
-A polygon's `points` must form a simple outline: at least three finite points (consecutive repeats count once) with non-zero area, no edge crossing or touching another, and at most 2048 points; with `mode: spin`, every point must have X >= 0 and at least one X > 0, since the outline is revolved around the Y axis. `sceneformat.Validate`, and so `Parse` and `game check`, report a broken rule at `csg.points` (or at the point at fault, with its line), and `csg.ValidatePolygon` applies the same rules to an outline built in code. A CSG error that only evaluation finds, such as a failed combine, a `csg.path` that does not name a `Path3D` or a `csg.mesh` that does not load, comes back from `scenemodel.Build` and `scenemodel.BakeCSG` as a `*sceneformat.FieldError` whose `Path` leads to the failing object's `csg` field (or its `op`, `path`, `mesh` or `shell.thickness`), so a tool can point at the line.
+A polygon's `points` must form a simple outline: at least three finite points (consecutive repeats count once) with non-zero area, no edge crossing or touching another, and at most 2048 points; with `mode: spin`, every point must have X >= 0 and at least one X > 0, since the outline is revolved around the Y axis. A `polygon` also accepts optional `holes` (`Polygon.Holes` in code), a list of inner outlines in the same XY plane cut out in `depth`, `spin` and `path` modes alike, so washers, frames, letters and hollow pipes need no subtracted copy. Each hole must be a simple outline of at least three distinct finite points with non-zero area lying strictly inside `points` without crossing or touching `points` or another hole, no hole may lie inside another, and the total points across `points` and all `holes` must stay within 2048 (in `mode: spin`, X >= 0 holds automatically for holes because they lie inside `points`). Hole wall normals face into the hole and each hole's side wall UVs run along its own perimeter; caps are triangulated with the holes cut out. `sceneformat.Validate`, and so `Parse` and `game check`, report a broken rule at `csg.points` (or `csg.points.<i>`), `csg.holes.<h>` (or `csg.holes.<h>.<i>`), or `csg.holes` when `holes` is set on a shape other than `polygon`, each with its line; `csg.ValidatePolygon` and `csg.ValidatePolygonHoles` apply the same rules in code (with `PolygonPointError.Hole` set to `-1` for the outline and the hole index for a hole point). A CSG error that only evaluation finds, such as a failed combine, a `csg.path` that does not name a `Path3D` or a `csg.mesh` that does not load, comes back from `scenemodel.Build` and `scenemodel.BakeCSG` as a `*sceneformat.FieldError` whose `Path` leads to the failing object's `csg` field (or its `op`, `path`, `mesh` or `shell.thickness`), so a tool can point at the line.
+
+```yaml
+- id: washer
+  csg:
+    shape: polygon
+    mode: depth
+    depth: 0.3
+    points: [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+    holes:
+      - [[-0.4, -0.4], [-0.4, 0.4], [0.4, 0.4], [0.4, -0.4]]
+- id: pipeRoute
+  path3d:
+    points:
+      - {p: [0.5, 0, 0]}
+      - {p: [2.5, 0, -1], in: [-0.8, 0, 0]}
+- id: pipe
+  csg:
+    shape: polygon
+    mode: path
+    path: pipeRoute
+    points: [[-0.3, -0.3], [0.3, -0.3], [0.3, 0.3], [-0.3, 0.3]]
+    holes:
+      - [[-0.2, -0.2], [-0.2, 0.2], [0.2, 0.2], [0.2, -0.2]]
+```
 
 `shape: text` extrudes a string into solid letters that take light, cast shadows, get a collider from `collision: true` and can be subtracted to engrave a plaque:
 

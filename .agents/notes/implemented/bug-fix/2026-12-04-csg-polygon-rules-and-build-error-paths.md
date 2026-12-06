@@ -12,7 +12,7 @@ The outline rules live in one place, `internal/csgpoly` (`Normalize` for simplic
 
 A CSG error found while `scenemodel` evaluates a subtree (shape evaluation, a combine step, an unknown op, a `csg.path` that is not a Path3D, a `csg.mesh` that does not load) is tagged inside the package with its path relative to the root CSG object (`csgError`). `Build` and `BakeCSG` find the root object's document path (`["layers", li, "objects", i, "children", j, ...]`) and replace the tag with a `*sceneformat.FieldError` at that path plus the relative one (`csg`, `csg.op`, `csg.path` or `csg.mesh` of the failing object). `Build` keeps its `scenemodel: layer %q object %q:` prefix and every message is unchanged; only `errors.As` now finds a `FieldError`.
 
-The scene-format side of CSG is in [the CSG scene format note](../architecture/2026-11-29-csg-scene-format-1394.md) and the evaluator in [the world3d CSG note](../architecture/2026-12-02-world3d-csg-bsp-1394.md).
+The scene-format side of CSG is in [the CSG scene format note](../architecture/2026-11-29-csg-scene-format-1394.md), the evaluator in [the world3d CSG note](../architecture/2026-12-02-world3d-csg-bsp-1394.md), and inner hole outlines in [the CSG polygon holes note](../feature/2026-12-06-csg-polygon-holes-3206.md).
 
 ## Alternatives considered
 

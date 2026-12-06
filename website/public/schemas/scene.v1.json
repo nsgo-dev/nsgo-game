@@ -320,6 +320,21 @@
             }
           }
         },
+        "holes": {
+          "description": "Holes are optional inner 2D XY outlines cut out of a \"polygon\" shape in the same plane as Points. Each hole must be a simple outline of at least three finite points with non-zero area lying strictly inside Points without touching or crossing Points or another hole, no hole may lie inside another, and total points across Points and Holes must stay within 2048. Valid only with shape \"polygon\".",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -3.4028234663852886e+38,
+                "maximum": 3.4028234663852886e+38
+              }
+            }
+          }
+        },
         "mode": {
           "description": "Mode selects how a \"polygon\" shape is extruded: \"depth\" (default), \"spin\" or \"path\".",
           "type": "string",

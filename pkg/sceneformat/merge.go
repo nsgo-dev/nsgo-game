@@ -3531,6 +3531,13 @@ func cloneScene3D[T any](v *T) *T {
 		out = any(p).(T)
 	} else if c, ok := any(out).(CSGDoc); ok {
 		c.Points = slices.Clone(c.Points)
+		if len(c.Holes) > 0 {
+			holes := make([][][2]float32, len(c.Holes))
+			for i, hole := range c.Holes {
+				holes[i] = slices.Clone(hole)
+			}
+			c.Holes = holes
+		}
 		if c.Shell != nil {
 			sh := *c.Shell
 			sh.Open = slices.Clone(sh.Open)

@@ -825,6 +825,8 @@ type CSGDoc struct {
 	Rings int `yaml:"rings,omitempty" schema:"minimum=0"`
 	// Points are the 2D XY cross-section vertices for a "polygon" shape: at least three finite points forming a simple outline with non-zero area whose edges do not cross or touch; in "spin" mode every point has X >= 0 and at least one has X > 0.
 	Points [][2]float32 `yaml:"points,omitempty"`
+	// Holes are optional inner 2D XY outlines cut out of a "polygon" shape in the same plane as Points. Each hole must be a simple outline of at least three finite points with non-zero area lying strictly inside Points without touching or crossing Points or another hole, no hole may lie inside another, and total points across Points and Holes must stay within 2048. Valid only with shape "polygon".
+	Holes [][][2]float32 `yaml:"holes,omitempty"`
 	// Mode selects how a "polygon" shape is extruded: "depth" (default), "spin" or "path".
 	Mode string `yaml:"mode,omitempty" schema:"enum=depth|spin|path"`
 	// Depth is the Z extrusion distance for a "polygon" shape in "depth" mode and for a "text" shape.
@@ -2620,6 +2622,9 @@ func validateCSG(p []string, where string, o *ObjectDoc) error {
 	if c.Shape != "box" && c.BevelSegments != 0 {
 		return fieldErr(at(p, "csg", "bevelSegments"), "sceneformat: %s CSG bevelSegments applies only to shape box, not %q", where, c.Shape)
 	}
+	if c.Shape != "polygon" && len(c.Holes) > 0 {
+		return fieldErr(at(p, "csg", "holes"), "sceneformat: %s CSG holes applies only to shape polygon, not %q", where, c.Shape)
+	}
 	if c.Shape == "" {
 		return nil
 	}
@@ -2779,18 +2784,36 @@ func validateCSGShell(p []string, where string, c *CSGDoc) error {
 	return nil
 }
 
-// validateCSGOutline checks a polygon's points with the rules pkg/world3d/csg builds it by (internal/csgpoly): a simple outline with non-zero area that does not cross itself, and in spin mode every point at X >= 0 with one at X > 0. A rule about one point is reported at that point, any other at points.
+// validateCSGOutline checks a polygon's points and optional holes with the rules pkg/world3d/csg builds it by (internal/csgpoly): simple outlines with non-zero area that do not cross or touch, holes strictly inside the outline and non-nested, total points within the limit, and in spin mode every outline point at X >= 0 with one at X > 0. A rule about one point is reported at that point, a whole-hole rule at csg.holes.<h>, and any other at csg.points.
 func validateCSGOutline(p []string, where string, c *CSGDoc) error {
 	outline := make([]csgpoly.Point, len(c.Points))
 	for i, pt := range c.Points {
 		outline[i] = csgpoly.Point{X: float64(pt[0]), Y: float64(pt[1])}
 	}
-	_, perr := csgpoly.Normalize(outline)
+	var holes [][]csgpoly.Point
+	if len(c.Holes) > 0 {
+		holes = make([][]csgpoly.Point, len(c.Holes))
+		for h, ring := range c.Holes {
+			pts := make([]csgpoly.Point, len(ring))
+			for i, pt := range ring {
+				pts[i] = csgpoly.Point{X: float64(pt[0]), Y: float64(pt[1])}
+			}
+			holes[h] = pts
+		}
+	}
+	_, _, perr := csgpoly.NormalizeWithHoles(outline, holes)
 	if perr == nil && c.Mode == "spin" {
 		perr = csgpoly.CheckSpin(outline)
 	}
 	if perr == nil {
 		return nil
+	}
+	if perr.Hole >= 0 {
+		hp := at(p, "csg", "holes", strconv.Itoa(perr.Hole))
+		if perr.Index >= 0 {
+			return fieldErr(at(hp, strconv.Itoa(perr.Index)), "sceneformat: %s CSG %s", where, perr.Reason)
+		}
+		return fieldErr(hp, "sceneformat: %s CSG %s", where, perr.Reason)
 	}
 	if perr.Index >= 0 {
 		return fieldErr(at(p, "csg", "points", strconv.Itoa(perr.Index)), "sceneformat: %s CSG %s", where, perr.Reason)
