@@ -324,8 +324,9 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 		moreAfter := j < len(trans)
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, moreAfter)); pass != nil {
 			r.drawList(pass, trans[i:j])
-			if !moreAfter && !foliageDrawn && r.hasTransparentFoliage() {
+			if !moreAfter && !foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles3D()) {
 				r.drawFoliage(pass, true)
+				r.drawParticles3D(pass)
 				foliageDrawn = true
 			}
 			pass.End()
@@ -333,9 +334,10 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 		}
 		i = j
 	}
-	if !foliageDrawn && r.hasTransparentFoliage() {
+	if !foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles3D()) {
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, false)); pass != nil {
 			r.drawFoliage(pass, true)
+			r.drawParticles3D(pass)
 			pass.End()
 			preserve = true
 		}

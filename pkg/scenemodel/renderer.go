@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -598,6 +599,16 @@ type Renderer struct {
 	decalRecvKeys  []decalReceiverKey
 	decalQueueMask uint32
 	decalProjected bool
+
+	particleEmitters []*particles.Emitter3D
+	particleBuffers  []*particles.GPUParticles3D
+	particlePipes    [particleBlendCount]*gpu.Pipeline
+	particleCamPos   math3d.Vec3
+	particleCamFwd   math3d.Vec3
+	particleCamRight math3d.Vec3
+	particleCamUp    math3d.Vec3
+	hasParticleCam   bool
+	particlesDirty   bool
 
 	visTracker        render3d.VisibilityTracker
 	objNames          []string
@@ -2445,6 +2456,16 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			return render3d.RenderStats{}, err
 		}
 	}
+	r.particleCamPos = cam.Pos
+	r.particleCamFwd = cam.Forward()
+	r.particleCamRight = cam.Right()
+	r.particleCamUp = cam.Up()
+	r.hasParticleCam = true
+	pStats, err := r.prepareParticles3D(writeGPU)
+	if err != nil {
+		return render3d.RenderStats{}, err
+	}
+	r.plan.Stats = r.plan.Stats.Add(pStats)
 	if r.gpuTimer != nil {
 		r.gpuTimer.BeginFrame()
 		if last := r.gpuTimer.Last(); len(last) > 0 {
@@ -2812,7 +2833,7 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	r.drawDecals(pass)
 }
 
-// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage.
+// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and 3D particles set via SetParticles3D.
 func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -2821,9 +2842,10 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	defer pass.PopDebugGroup()
 	r.drawList(pass, r.plan.Transparent)
 	r.drawFoliage(pass, true)
+	r.drawParticles3D(pass)
 }
 
-// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks and opaque foliage) first, then the blended ones back to front. pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
+// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks and opaque foliage) first, then the blended ones back to front and any 3D particles set via SetParticles3D. pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
 func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -2831,7 +2853,7 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if len(r.plan.Opaque) > 0 || len(r.terrains) > 0 {
 		r.DrawOpaque(pass)
 	}
-	if len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() {
+	if len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles3D() {
 		r.DrawTransparent(pass)
 	}
 }
@@ -2849,6 +2871,7 @@ func (r *Renderer) RecordScene(target render3d.ShadowPassTarget, desc gpu.Render
 	if r == nil || target == nil || r.cam == nil {
 		return
 	}
+	r.syncDirtyParticles3D()
 	pushDebugGroup(target, "render3d.scene")
 	defer popDebugGroup(target)
 
@@ -2949,7 +2972,7 @@ func (r *Renderer) RecordScene(target render3d.ShadowPassTarget, desc gpu.Render
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage()
+	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles3D()
 	if r.HasSky() {
 		if pass := target.BeginRenderPass(makeDesc("sky", preserve, true)); pass != nil {
 			if capturing {
@@ -2999,6 +3022,7 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	if !render3d.FrameCaptureEnabled() {
 		return nil, nil
 	}
+	r.syncDirtyParticles3D()
 	if width <= 0 || height <= 0 {
 		vpW, vpH := r.effectiveViewport()
 		width, height = int(vpW), int(vpH)
@@ -3108,7 +3132,7 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage()
+	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles3D()
 	if r.HasSky() {
 		runPass("sky", "sky", preserve, true, r.DrawSky)
 		preserve = true
@@ -3175,6 +3199,7 @@ func (r *Renderer) Close() error {
 		err = errors.Join(err, r.decalRenderer.Close())
 		r.decalRenderer = nil
 	}
+	err = errors.Join(err, r.closeParticles3D())
 	for _, sm := range r.materials {
 		if sm != nil && sm.group != nil {
 			err = errors.Join(err, sm.group.Close())

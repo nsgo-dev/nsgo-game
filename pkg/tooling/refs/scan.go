@@ -107,8 +107,9 @@ const (
 	FieldCutsceneSource    = "cutscene source"
 	FieldCutsceneAudio     = "cutscene audio"
 	FieldCutsceneAnimation = "cutscene animation"
-	FieldCutsceneNested    = "cutscene nested"
-	FieldCutsceneParticles = "cutscene particles"
+	FieldCutsceneNested      = "cutscene nested"
+	FieldCutsceneParticles   = "cutscene particles"
+	FieldCutsceneParticles3D = "cutscene particles3d"
 	// FieldCutsceneTarget is a scene object ID a cutscene names in a track's or a clip's target (CutsceneObjectRef).
 	FieldCutsceneTarget = "cutscene target"
 	// FieldCutscenePath is a Path3D scene object ID a cutscene clip names in path (CutsceneObjectRef).
@@ -1297,6 +1298,7 @@ func isKnownProjectYAMLRef(v string) bool {
 		".gridmap.yaml", ".gridmap.yml",
 		".foliage.yaml", ".foliage.yml",
 		".particles.yaml", ".particles.yml",
+		".particles3d.yaml", ".particles3d.yml",
 		".effect.yaml", ".effect.yml",
 		".skel.yaml", ".skel.yml",
 	} {
@@ -1375,6 +1377,9 @@ func (p *Project) cutsceneRefs(f *File, doc *yaml.Node) {
 				}
 				if part := field(cl, "particles"); part != nil {
 					p.ref(f, part, FieldCutsceneParticles)
+				}
+				if part3d := field(cl, "particles3d"); part3d != nil {
+					p.ref(f, part3d, FieldCutsceneParticles3D)
 				}
 			}
 		}
