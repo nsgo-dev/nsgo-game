@@ -544,6 +544,8 @@ go tool nsgo build -target android_arm64
 - **手机预览**（`PreviewMiniProgram`）：把构建好的包作为预览发送。开发者工具返回一张只有该应用的管理员、开发者和体验者能扫描的二维码图片；该行显示这张图片，工具报告了失效时间时一并显示，并把图片作为 `<target>-preview.png` 保存在构建输出目录中、与包放在一起。编辑器从不自行编码二维码。
 - **检查上传 IP**（`CheckMiniProgramUploadIP`）：预览一个临时的两文件工程（`game.json` 和 `game.js`，用后删除）。当前地址不在上传 IP 白名单中时，厂商会以 `invalid ip: <地址>` 拒绝，该行会指出这个需要加入白名单的地址（`MiniProgramStatus.ReportedIP`、`ParseMiniProgramRefusedIP`）。这是厂商看到的地址；公网 IP 查询服务报告的可能是代理的地址。
 
+小程序的 AppID 通过 `NSGO_MINIPROGRAM_APP_ID` 传入；小游戏不设置该变量，并移除从编辑器环境继承来的同名变量，由 `nsgo publish` 像 `nsgo build` 一样读取 `nsgo.yaml`。
+
 预览、IP 检查或上传如果因密钥本身被厂商拒绝（`IsMiniProgramKeyRejection`），已保存的密钥会被标记为已拒绝（`MiniProgramStatus.KeyRejected`）；保存新的密钥后标记清除。只有开发者本人能发起预览、IP 检查或上传：无论权限配置如何，代理的调用都会被拒绝（`ErrMiniProgramPersonOnly`、`ErrUploadRequiresPersonConfirmation`）。密钥绝不会出现在快照、日志行或报错中：工具输出中密钥本身及其每一行、PEM 块以及密钥文件路径都会被移除。
 
 在用户确认的上传开始前，`ValidateMiniProgramPreflight` 会检查 AppID、`major.minor.patch` 形式的版本（如 `1.2.3`）、描述以及至少 16 字节的上传密钥；如果传入了来源 IP 和白名单，还会检查该地址是否落在某个白名单前缀内。上传会运行 `nsgo publish miniprogram -target <target> -version <version> [-description=<文本>] <包>`，预览会运行 `nsgo publish miniprogram -target <target> -preview -qr=<png> <包>`，并从 `expires <RFC 3339 时间>` 一行读取二维码的失效时间；两者都通过 `NSGO_MINIPROGRAM_UPLOAD_KEY` 传入密钥、通过 `NSGO_MINIPROGRAM_APP_ID` 传入 AppID，并在 180 秒后终止。`nsgo publish` 目前还没有小程序命令（[nsgo-dev/nsgo#2723](https://github.com/nsgo-dev/nsgo/issues/2723)），因此使用默认上传器时，预览、IP 检查和上传在它实现前都会失败；自行设置的 `Editor.ReleaseUploader` 会收到同样的请求（`ReleaseUploadRequest.MiniProgramAction`、`Description`、`PreviewQRPath`）。

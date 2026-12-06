@@ -2392,8 +2392,9 @@ func buildNSGoPublishEnv(baseEnv []string, req ReleaseUploadRequest) ([]string, 
 		if secret != "" {
 			env = setEnvVar(env, "NSGO_MINIPROGRAM_UPLOAD_KEY", secret)
 		}
+		// An inherited NSGO_MINIPROGRAM_APP_ID would override nsgo.yaml and upload to an AppID other than the one the row shows. nsgo publish resolves a mini game's AppID from nsgo.yaml as nsgo build does (minigame.appid, the built project.config.json, then miniprogram.appid), so a mini game gets none.
 		env = unsetEnvVars(env, "NSGO_MINIPROGRAM_APP_ID")
-		if appID := strings.TrimSpace(req.AppID); appID != "" {
+		if appID := strings.TrimSpace(req.AppID); appID != "" && !isMiniGameDestination(req.Destination) {
 			env = setEnvVar(env, "NSGO_MINIPROGRAM_APP_ID", appID)
 		}
 	default:

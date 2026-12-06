@@ -71,7 +71,7 @@ func TestBuildNSGoPublishEnvForMiniGames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(secrets) != 0 || slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "NSGO_MINIPROGRAM_UPLOAD_KEY=") }) || !slices.Contains(env, "NSGO_MINIPROGRAM_APP_ID=tt07e3715e98c9aac0") {
+	if len(secrets) != 0 || slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "NSGO_MINIPROGRAM_UPLOAD_KEY=") }) || slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "NSGO_MINIPROGRAM_APP_ID=") }) {
 		t.Fatalf("keyless env = %q, secrets %q", env, secrets)
 	}
 	env, secrets, err = buildNSGoPublishEnv(base, ReleaseUploadRequest{Destination: PublishDestWeChatGame, AppID: "wx0123456789abcdef", Credential: PublishCredential{Secret: "-----BEGIN PRIVATE KEY-----x"}})
@@ -80,6 +80,16 @@ func TestBuildNSGoPublishEnvForMiniGames(t *testing.T) {
 	}
 	if !slices.Equal(secrets, []string{"-----BEGIN PRIVATE KEY-----x"}) || !slices.Contains(env, "NSGO_MINIPROGRAM_UPLOAD_KEY=-----BEGIN PRIVATE KEY-----x") || slices.Contains(env, "NSGO_MINIPROGRAM_UPLOAD_KEY=stale") {
 		t.Fatalf("keyed env = %q, secrets %q", env, secrets)
+	}
+	if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "NSGO_MINIPROGRAM_APP_ID=") }) {
+		t.Fatalf("keyed mini game env = %q passes an AppID", env)
+	}
+	env, _, err = buildNSGoPublishEnv(base, ReleaseUploadRequest{Destination: PublishDestWeChat, AppID: "wx0123456789abcdef"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(env, "NSGO_MINIPROGRAM_APP_ID=wx0123456789abcdef") || slices.Contains(env, "NSGO_MINIPROGRAM_APP_ID=wxstale") {
+		t.Fatalf("mini program env = %q", env)
 	}
 	if _, _, err := buildNSGoPublishEnv(base, ReleaseUploadRequest{Destination: PublishDestItchIO}); err == nil {
 		t.Fatal("itch.io without a key accepted")
