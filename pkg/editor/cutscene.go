@@ -936,10 +936,10 @@ func (e *Editor) SetCutsceneClipTiming(trackIdx, clipIdx int, start, dur time.Du
 }
 
 func cutsceneTrackSupportsEasing(kind cutscene.TrackKind) bool {
-	return kind == cutscene.TrackCamera || kind == cutscene.TrackActor || kind == cutscene.TrackAnimation || !cutscene.IsBuiltinTrackKind(kind)
+	return kind == cutscene.TrackCamera || kind == cutscene.TrackActor || kind == cutscene.TrackAnimation || kind == cutscene.TrackDriver || !cutscene.IsBuiltinTrackKind(kind)
 }
 
-// SetCutsceneClipEasing updates the Easing of the clip at (trackIdx, clipIdx) on a camera, actor, animation or custom track.
+// SetCutsceneClipEasing updates the Easing of the clip at (trackIdx, clipIdx) on a camera, actor, animation, driver or custom track.
 func (e *Editor) SetCutsceneClipEasing(trackIdx, clipIdx int, easing cutscene.Easing) error {
 	if e == nil {
 		return errors.New("editor: nil editor")

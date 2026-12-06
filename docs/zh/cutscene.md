@@ -147,6 +147,7 @@ tracks:
 | `animation` | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | `animation`（`resource.Animation` 文件路径），可选 `easeIn`、`easeOut`、`easing` 与 `hold`（为 `false` 时在片段结束后恢复原值）。3D 场景中，`x`、`y`、`posZ`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY` 与 `scaleZ` 同时驱动目标的 `scene3d.Node`，`light.intensity`、`light.range`、`light.innerCone`、`light.outerCone` 与 `light.color` 驱动其灯光。 |
 | `control` | `id`、`name`、`kind`，可选 `target`、`clips` | 在 `cutscene`（嵌套时间轴过场动画路径，防循环且上限为 `MaxNestingDepth`）与 `particles`（2D 粒子定义路径，可选片段 `target`、`offsetX`、`offsetY`）中二选一。 |
 | `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end` 或 `chain`（场景对象 ID，每个都是前一个的子对象），可选 `limits`（仅限 `upper`、`lower`、`end` 形式）、`solver`、`iterations`、`tolerance`（仅限 `chain` 形式），`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（`[x, y, z]` 世界坐标点，使用 `upper`、`lower`、`end` 时必填，使用 `chain` 时可选），可选 `easeIn`、`easeOut`、`easing`。`chain` 默认使用 FABRIK，也可用 `solver: ccd`，`iterations` 为 1..64，`tolerance` 为非负世界距离。见下文“两段骨骼 IK 轨道（3D）”与 IK 链。 |
+| `driver` | `id`、`name`、`kind`、`target`（场景对象 ID）、`property`、`expr`，可选 `vars`、`clips` | 仅包含时间字段的片段，可选 `easeIn`、`easeOut`、`easing` 与 `hold`。格式已经就位，但在求值实现之前 `NewTimelinePlayer` 会拒绝 driver 轨道。 |
 | `aim`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 在 `target` 与 `targetPos` 中二选一，可选 `offset`、`axis: full|yaw`、`easeIn`、`easeOut`、`easing`。使对象的 -Z 轴朝向目标。 |
 | `splineik`（3D，场景 v4+） | `id`、`name`、`kind`、`chain`（两个或更多场景对象 ID，根关节在前，每个都是前一个的子对象）、`clips` | `path`（`Path3D` 场景对象 ID），可选 `distance`、`toDistance`（以场景单位计的弧长）、`easeIn`、`easeOut`、`easing`。见下文“3D 样条 IK 轨道”。 |
 | `ragdoll`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（布娃娃层级根部的场景对象 ID）、`clips` | 可选 `velocity`（`[x, y, z]` 初始线速度，单位 m/s）、`easeIn`、`easeOut`、`easing`、`hold`。目前只有文件格式，见下文。 |
@@ -156,6 +157,8 @@ tracks:
 `kind: aim` 轨道在每次 `Update` 与 `Seek` 中让场景对象的本地 -Z 轴朝向移动目标或世界坐标点。`axis: yaw` 只绕 +Y 旋转，保留俯仰与滚转；对象与目标必须是 3D 场景对象，且不能把自身或子对象作为目标。
 
 `kind: ragdoll` 轨道预留给布娃娃模拟：在每个片段期间把 `target` 下的对象树交给布娃娃模拟，并以可选的 `velocity` 作为初速度。目前只实现了文件格式：`Parse` 与 `Encode` 读写它，`Parse` 拒绝缺少或为空白的 `target`、片段级 `target`、其他轨道类型的字段、非有限的 `velocity`、其他轨道类型上的 `velocity`，以及出现在使用 2D 动作的过场动画中的 ragdoll 轨道。在模拟实现之前（#3270），`NewTimelinePlayer` 拒绝所有 ragdoll 轨道；用于 2D 场景或版本低于 4 的场景时，改为报告维度或版本不匹配。
+
+`driver` 轨道用一个数值型 `pkg/expr` 表达式设置其 `target` 的某个通道，例如 `property: rotZ` 搭配 `expr: "-cart.x / 0.5"`。`property` 取 `x`、`y`、`posZ`、`originX`、`originY`、`rotation`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY`、`scaleZ`、`alpha` 或 `<component>.<field>` 之一。`vars` 把符合标识符规则的别名映射到 `<objectID>.<channel>` 引用，用于 `front-hub` 这类表达式无法直接书写的对象 ID；别名 `t`、`local`、`self` 与 `pi` 为保留名。`Parse` 拒绝缺少 `target`、`property` 或 `expr` 的 driver 轨道，也拒绝未知的 property、`expr` 中的语法错误（错误信息给出列号）、格式不正确的 `vars` 项以及 `markers`；它同样拒绝属于其他轨道类型的片段字段，以及其他轨道类型上的 `property`、`expr` 或 `vars`。目前只有格式：对于含 driver 轨道的过场动画，`NewTimelinePlayer` 在 `tracks[i].kind` 处返回包装了 `errors.ErrUnsupported` 的错误，不会在悄悄跳过该轨道的情况下播放。`game check` 会检查 driver 的 `target` 是否存在于场景中。
 
 ### 3D 时间轴过场动画（版本 4+ 场景）
 

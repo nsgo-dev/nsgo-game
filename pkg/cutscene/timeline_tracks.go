@@ -2,6 +2,7 @@ package cutscene
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io/fs"
 	"math"
@@ -391,6 +392,10 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 					anim:     anim,
 				})
 			}
+
+		case TrackDriver:
+			// The driver format lands before its evaluation (#3254), so the player refuses the track rather than play the cutscene without it.
+			return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (driver): the timeline player does not evaluate driver tracks yet", ti), errors.ErrUnsupported)
 
 		case TrackControl:
 			if tr.Target != "" && hasScene && p.docObjects[tr.Target] == nil {
