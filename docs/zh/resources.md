@@ -45,6 +45,8 @@ roughness: 0.9
 | `opacity` | `1` | 与使用该材质绘制的内容的 alpha 相乘，取值 `0` 到 `1`。 |
 | `blend` | `sourceOver` | 驼峰形式的画布合成操作，例如 `multiply`、`screen` 或 `lighter`（见 `resource.BlendModes`）。 |
 | `metallic` | `0` | PBR 金属度，取值 `0` 到 `1`。 |
+| `clearcoat` | `0` | 清漆层强度，取值 `0` 到 `1`（由 3D 渲染器使用）。 |
+| `clearcoatRoughness` | `0` | 清漆层粗糙度，取值 `0` 到 `1`。 |
 | `roughness` | `1` | PBR 粗糙度，取值 `0` 到 `1`。 |
 | `emissive` | | 表面自发光的 CSS 颜色。 |
 | `doubleSided`、`unlit` | `false` | 绘制背面；不受光照影响。 |

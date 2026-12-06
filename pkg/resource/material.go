@@ -90,6 +90,10 @@ type Material struct {
 	Blend string `yaml:"blend,omitempty"`
 	// Metallic is the PBR metalness from 0 to 1.
 	Metallic float32 `yaml:"metallic,omitempty"`
+	// Clearcoat is the clearcoat layer strength from 0 to 1.
+	Clearcoat float32 `yaml:"clearcoat,omitempty"`
+	// ClearcoatRoughness is the clearcoat layer roughness from 0 to 1.
+	ClearcoatRoughness float32 `yaml:"clearcoatRoughness,omitempty"`
 	// Roughness is the PBR roughness from 0 to 1; nil is 1.
 	Roughness *float32 `yaml:"roughness,omitempty"`
 	// Emissive is an optional CSS color the surface gives off; empty is none.
@@ -190,7 +194,7 @@ func (m *Material) Validate() error {
 			name string
 			set  bool
 		}{
-			{"texture", m.Texture != ""}, {"metallic", m.Metallic != 0}, {"roughness", m.Roughness != nil}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
+			{"texture", m.Texture != ""}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", m.Toon != ToonSettings{}},
 		} {
@@ -225,6 +229,12 @@ func (m *Material) Validate() error {
 		}
 	}
 	if err := checkUnit("metallic", "material metallic", m.Metallic); err != nil {
+		return err
+	}
+	if err := checkUnit("clearcoat", "material clearcoat", m.Clearcoat); err != nil {
+		return err
+	}
+	if err := checkUnit("clearcoatRoughness", "material clearcoat roughness", m.ClearcoatRoughness); err != nil {
 		return err
 	}
 	if m.Roughness != nil {
