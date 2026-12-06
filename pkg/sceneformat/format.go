@@ -839,6 +839,10 @@ type CSGDoc struct {
 	Joined bool `yaml:"joined,omitempty"`
 	// Mesh is the slash-separated project-relative path to a .gltf or .glb model for a "mesh" shape.
 	Mesh string `yaml:"mesh,omitempty"`
+	// Shading controls generated CSG normals: "auto" (default), "flat", or "smooth".
+	Shading string `yaml:"shading,omitempty" schema:"enum=auto|flat|smooth"`
+	// SmoothAngle is the crease threshold in degrees for smooth shading; it must be finite and in (0,180].
+	SmoothAngle float32 `yaml:"smoothAngle,omitempty" schema:"minimum=0,maximum=180"`
 	// Collision asks the scene builder to generate a physics3d.TriMeshCollider for the combined geometry.
 	Collision bool `yaml:"collision,omitempty"`
 	// CollisionLayer is the optional physics layer bitmask for the generated collider; 0 uses the default layer.
@@ -2533,6 +2537,13 @@ func validateCSGOutline(p []string, where string, c *CSGDoc) error {
 func validateCSGChildren(p []string, where string, o *ObjectDoc) error {
 	if o.CSG == nil {
 		return nil
+	}
+	c := o.CSG
+	if c.Shading != "" && c.Shading != "auto" && c.Shading != "flat" && c.Shading != "smooth" {
+		return fieldErr(at(p, "csg", "shading"), "sceneformat: %s CSG shading must be auto, flat or smooth", where)
+	}
+	if c.SmoothAngle != 0 && (!isFinite(c.SmoothAngle) || c.SmoothAngle <= 0 || c.SmoothAngle > 180) {
+		return fieldErr(at(p, "csg", "smoothAngle"), "sceneformat: %s CSG smoothAngle must be finite and in (0,180]", where)
 	}
 	if o.CSG.Shape == "" && len(o.Children) == 0 {
 		return fieldErr(at(p, "csg"), "sceneformat: %s CSG combiners require at least one child", where)

@@ -1,0 +1,1 @@
+- Add validated `shading` and `smoothAngle` fields to CSG scene records and include them in scenemodel cache identity.
