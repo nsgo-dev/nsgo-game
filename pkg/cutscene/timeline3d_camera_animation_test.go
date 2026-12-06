@@ -439,3 +439,24 @@ func TestTimeline3DCameraAnimationGolden(t *testing.T) {
 		assertGolden3D(t, gametest.GoldenPath("", "lens_dolly_zoom"), renderLens(t, built, cam))
 	})
 }
+
+func TestTimeline3DCameraAnimationAdditive(t *testing.T) {
+	// Additive keys are offsets: -20 is out of range as an absolute fov but valid as a change to the scene's 60.
+	anim := numericAnimation(1, "camera.fov", resource.Key{Time: 0, Value: 0}, resource.Key{Time: 1, Value: -20})
+	c := lensCutscene(time.Second, cutscene.Clip{Duration: cutscene.Duration(time.Second), Blend: cutscene.BlendAdd, Hold: true})
+	doc := lensSceneDoc(sceneformat.Camera3DDoc{FOV: f32Ptr(60)})
+	p := newLensPlayer(t, c, &cutscene.Scene3DTarget{Doc: doc}, anim)
+	p.Seek(500 * time.Millisecond)
+	assertNear(t, "fov at 0.5s", fovDeg(timelineCamera(t, p)), 50)
+	p.Seek(time.Second)
+	assertNear(t, "fov at 1s", fovDeg(timelineCamera(t, p)), 40)
+	assertNear(t, "ObjectDoc fov", *doc.Layers[0].Objects[0].Camera.FOV, 40)
+
+	// The sum is still clamped to a valid projection.
+	big := numericAnimation(1, "camera.fov", resource.Key{Time: 0, Value: -100})
+	p = newLensPlayer(t, c, &cutscene.Scene3DTarget{Doc: lensSceneDoc(sceneformat.Camera3DDoc{FOV: f32Ptr(60)})}, big)
+	p.Seek(time.Second)
+	if got := fovDeg(timelineCamera(t, p)); !(got > 0 && got < 1) {
+		t.Fatalf("clamped additive fov = %v, want just above 0", got)
+	}
+}

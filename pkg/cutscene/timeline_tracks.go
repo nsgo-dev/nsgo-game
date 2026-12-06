@@ -415,7 +415,7 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 						continue
 					}
 					if hasScene && strings.HasPrefix(atr.Property, "camera.") {
-						if err := p.validateCameraAnimation(objID, atr, ti, ci, ai); err != nil {
+						if err := p.validateCameraAnimation(objID, atr, ti, ci, ai, cl.Blend == BlendAdd); err != nil {
 							return err
 						}
 						if objID == p.baseCam3DID && oCameraDoc(p, objID) != nil {
@@ -798,7 +798,7 @@ func blendFloat32(base float32, target float64, weight float64) float32 {
 func (p *TimelinePlayer) applyAnimNumeric(id, property string, val, weight float64, additive bool) bool {
 	o := p.docObjects[id]
 	if strings.HasPrefix(property, "camera.") && oCameraDoc(p, id) != nil {
-		return p.applyCameraAnimNumeric(id, property, val, weight)
+		return p.applyCameraAnimNumeric(id, property, val, weight, additive)
 	}
 	if o == nil {
 		return false
@@ -1027,8 +1027,8 @@ func lightTrackProblem(o *sceneformat.ObjectDoc, tr *resource.Track) string {
 	return ""
 }
 
-// validateCameraAnimation checks a camera.* animation track against the object it keys. An object with a typed 3D camera accepts camera.fov, camera.orthoHeight, camera.near and camera.far within their projection's ranges; an object with only a component map named camera keeps the generic component behavior.
-func (p *TimelinePlayer) validateCameraAnimation(id string, tr *resource.Track, ti, ci, ai int) error {
+// validateCameraAnimation checks a camera.* animation track against the object it keys. An object with a typed 3D camera accepts camera.fov, camera.orthoHeight, camera.near and camera.far within their projection's ranges; on an additive clip the keys are offsets, so they only need to be finite. An object with only a component map named camera keeps the generic component behavior.
+func (p *TimelinePlayer) validateCameraAnimation(id string, tr *resource.Track, ti, ci, ai int, additive bool) error {
 	propPath := loaderr.Path("tracks", ti, "clips", ci, "animation", "tracks", ai, "property")
 	cam := oCameraDoc(p, id)
 	if cam == nil {
@@ -1056,6 +1056,7 @@ func (p *TimelinePlayer) validateCameraAnimation(id string, tr *resource.Track, 
 		switch {
 		case math.IsNaN(v) || math.IsInf(v, 0):
 			return timelineFieldError(valuePath, fmt.Sprintf("cutscene: %s key value %v is not finite; fix: use a finite number", tr.Property, v))
+		case additive:
 		case field == "fov" && (v <= 0 || v >= 180):
 			return timelineFieldError(valuePath, fmt.Sprintf("cutscene: camera.fov key value %v is outside (0, 180); fix: use a field of view in degrees between 0 and 180", v))
 		case field == "orthoHeight" && v <= 0:
@@ -1077,7 +1078,7 @@ func oCameraDoc(p *TimelinePlayer, id string) *sceneformat.Camera3DDoc {
 	return nil
 }
 
-func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight float64) bool {
+func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight float64, additive bool) bool {
 	cam := oCameraDoc(p, id)
 	if cam == nil {
 		return false
@@ -1097,6 +1098,9 @@ func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight
 		return false
 	}
 	v := blendFloat32(cur, val, weight)
+	if additive {
+		v = cur + float32(val*weight)
+	}
 	switch field {
 	case "fov":
 		v = min(max(v, 0.001), 179.999)
