@@ -1303,7 +1303,7 @@ func (ps *PhysicsScene) buildObject3D(
 		tb.Layer = layerMask
 		tb.Mask = maskBits
 		tb.IsTrigger = true
-		tb.Area = areaSettings3D(resolved, world, max(sx, sy, sz))
+		tb.Area = areaSettings3D(resolved, math3d.Transform{Pos: world.Pos, Rot: world.Rot, Scale: math3d.Vec3{X: sx, Y: sy, Z: sz}})
 		stored := ps.World3D.AddBody(tb)
 		ps.Bodies3D[o.ID] = stored
 		ps.bodyID3D[stored.ID] = o.ID
@@ -1466,8 +1466,8 @@ func (ps *PhysicsScene) buildObject3D(
 	return nil
 }
 
-// areaSettings3D resolves a trigger3d component's area fields. The point-gravity centre and unit distance are local to the trigger: the centre goes through the trigger's world transform (a zero scale axis counts as 1, as it does for the trigger's shape) and the unit distance is multiplied by maxScale, the largest absolute axis scale of the shape. A trigger without point gravity keeps a zero GravityPoint so its AreaSettings, and the world checksum, match a trigger without area fields.
-func areaSettings3D(resolved map[string]any, world math3d.Transform, maxScale float32) physics3d.AreaSettings {
+// areaSettings3D resolves a trigger3d component's area fields. shape is the transform the trigger's shape is built with: the world position and rotation, and the absolute axis scales with a zero axis counted as 1. The point-gravity centre and unit distance are local to the trigger: the centre goes through shape exactly as the shape's offset does, and the unit distance is multiplied by the largest axis scale. A trigger without point gravity keeps a zero GravityPoint so its AreaSettings, and the world checksum, match a trigger without area fields.
+func areaSettings3D(resolved map[string]any, shape math3d.Transform) physics3d.AreaSettings {
 	area := physics3d.AreaSettings{
 		Priority:           resolved["areaPriority"].(int),
 		GravityMode:        areaOverrideMode(resolved["gravityMode"].(string)),
@@ -1487,17 +1487,8 @@ func areaSettings3D(resolved map[string]any, world math3d.Transform, maxScale fl
 	area.PointGravity = true
 	area.GravityStrength = float32(resolved["gravityStrength"].(float64))
 	area.GravityFalloff = gravityFalloff(resolved["gravityFalloff"].(string))
-	area.GravityUnitDistance = float32(resolved["gravityUnitDistance"].(float64)) * maxScale
-	if world.Scale.X == 0 {
-		world.Scale.X = 1
-	}
-	if world.Scale.Y == 0 {
-		world.Scale.Y = 1
-	}
-	if world.Scale.Z == 0 {
-		world.Scale.Z = 1
-	}
-	point := world.TransformPoint(math3d.Vec3{X: float32(resolved["gravityPointX"].(float64)), Y: float32(resolved["gravityPointY"].(float64)), Z: float32(resolved["gravityPointZ"].(float64))})
+	area.GravityUnitDistance = float32(resolved["gravityUnitDistance"].(float64)) * max(shape.Scale.X, shape.Scale.Y, shape.Scale.Z)
+	point := shape.TransformPoint(math3d.Vec3{X: float32(resolved["gravityPointX"].(float64)), Y: float32(resolved["gravityPointY"].(float64)), Z: float32(resolved["gravityPointZ"].(float64))})
 	area.GravityPoint = physics3d.Vec3{X: point.X, Y: point.Y, Z: point.Z}
 	return area
 }

@@ -136,6 +136,19 @@ func TestTrigger3DPointGravityUnderRotatedScaledParent(t *testing.T) {
 	}
 }
 
+func TestTrigger3DPointGravityFollowsShapeUnderMirroredScale(t *testing.T) {
+	mirror := float32(-2)
+	trig := areaTrigger("area", 3, 0, 0, 1, map[string]any{
+		"offsetX": 1.0, "gravityMode": "replace", "pointGravity": true, "gravityPointX": 1.0, "gravityStrength": 5.0,
+	})
+	trig.ScaleX = &mirror
+	area := buildAreaScene(t, trig).Bodies3D["area"].Area
+	// The shape offset uses the absolute axis scale, so local (1, 0, 0) is 2 units along +X for both the shape centre and the gravity point.
+	if area.GravityPoint.Dist(physics3d.Vec3{X: 5}) > 1e-5 {
+		t.Fatalf("GravityPoint = %+v, want (5, 0, 0) at the shape centre", area.GravityPoint)
+	}
+}
+
 func TestTrigger3DInvertedGravityMovesBallUp(t *testing.T) {
 	run := func(withArea bool) (float32, uint64) {
 		objs := []sceneformat.ObjectDoc{areaBall("ball", 0, 0, 0, nil)}
