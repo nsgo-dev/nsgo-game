@@ -4805,7 +4805,7 @@
           "maximum": 3.4028234663852886e+38
         },
         "rotation": {
-          "description": "Rotation rotates the sky about the X, Y and Z axes, for example to turn a day-night cycle. Recorded for sky bakers; the renderer does not read it yet.",
+          "description": "Rotation rotates gradient and HDR skies about fixed X, Y and Z axes in radians. The renderer composes them as Rz * Ry * Rx, and applies the inverse when sampling the source so the skybox and image-based lighting turn together. Color skies are direction-invariant; procedural and physical skies are reserved for future bakers.",
           "type": "array",
           "items": {
             "type": "number",

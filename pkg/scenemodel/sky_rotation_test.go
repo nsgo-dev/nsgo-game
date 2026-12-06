@@ -138,25 +138,28 @@ func assertIrradianceRotated(t *testing.T, plain, rotated render3d.IrradianceSH,
 }
 
 func TestBuildEnvironmentRotatesHDRSkyAndIBL(t *testing.T) {
-	plain := buildSkyEnvironment(t, sceneformat.SkyDoc{Kind: sceneformat.SkyHDR, HDR: "env/spot.hdr"})
-	const cosTol = 0.97 // about 14 degrees: a few texels of the 16-texel prefilter base level
-	if d := peakDirection(plain.SkyCubemap).Dot(skySpotDir); d < cosTol {
-		t.Fatalf("unrotated sky peak is %v from the spot (dot %v)", peakDirection(plain.SkyCubemap), d)
-	}
-	for _, angles := range [][3]float32{{0, math.Pi / 2, 0}, {math.Pi / 2, 0, 0}, {0, 0, math.Pi / 2}, {0.4, 1.1, -0.3}} {
-		rotation, ok := scenemodel.SkyRotationMatrix(angles)
-		if !ok {
-			t.Fatalf("SkyRotationMatrix(%v) reported no rotation", angles)
+	// radianceSize 0 derives a 32-texel skybox that the IBL reuses; 64 makes the IBL rebake its own 32-texel cube, which must turn with the skybox.
+	for _, radianceSize := range []uint32{0, 64} {
+		plain := buildSkyEnvironment(t, sceneformat.SkyDoc{Kind: sceneformat.SkyHDR, HDR: "env/spot.hdr", RadianceSize: radianceSize})
+		const cosTol = 0.97 // about 14 degrees: a few texels of the 16-texel prefilter base level
+		if d := peakDirection(plain.SkyCubemap).Dot(skySpotDir); d < cosTol {
+			t.Fatalf("radianceSize %d: unrotated sky peak is %v from the spot (dot %v)", radianceSize, peakDirection(plain.SkyCubemap), d)
 		}
-		want := rotation.TransformDir(skySpotDir)
-		env := buildSkyEnvironment(t, sceneformat.SkyDoc{Kind: sceneformat.SkyHDR, HDR: "env/spot.hdr", Rotation: angles})
-		if got := peakDirection(env.SkyCubemap); got.Dot(want) < cosTol {
-			t.Errorf("rotation %v: skybox peak %v, want %v", angles, got, want)
+		for _, angles := range [][3]float32{{0, math.Pi / 2, 0}, {math.Pi / 2, 0, 0}, {0, 0, math.Pi / 2}, {0.4, 1.1, -0.3}} {
+			rotation, ok := scenemodel.SkyRotationMatrix(angles)
+			if !ok {
+				t.Fatalf("SkyRotationMatrix(%v) reported no rotation", angles)
+			}
+			want := rotation.TransformDir(skySpotDir)
+			env := buildSkyEnvironment(t, sceneformat.SkyDoc{Kind: sceneformat.SkyHDR, HDR: "env/spot.hdr", Rotation: angles, RadianceSize: radianceSize})
+			if got := peakDirection(env.SkyCubemap); got.Dot(want) < cosTol {
+				t.Errorf("radianceSize %d rotation %v: skybox peak %v, want %v", radianceSize, angles, got, want)
+			}
+			if got := peakDirection(env.IBLPrefilter); got.Dot(want) < cosTol {
+				t.Errorf("radianceSize %d rotation %v: prefilter peak %v, want %v with the skybox", radianceSize, angles, got, want)
+			}
+			assertIrradianceRotated(t, plain.IBLIrradiance, env.IBLIrradiance, rotation, 0.05)
 		}
-		if got := peakDirection(env.IBLPrefilter); got.Dot(want) < cosTol {
-			t.Errorf("rotation %v: prefilter peak %v, want %v with the skybox", angles, got, want)
-		}
-		assertIrradianceRotated(t, plain.IBLIrradiance, env.IBLIrradiance, rotation, 0.05)
 	}
 }
 
