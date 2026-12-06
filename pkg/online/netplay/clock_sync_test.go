@@ -215,7 +215,74 @@ func TestClientWorldClockGuardsNaNRewindAndReset(t *testing.T) {
 
 	// Reset clears clock state cleanly.
 	cw.Reset()
-	if cw.ServerTick() != 0 || cw.RenderTick(netplay.RenderTickOptions{}) != 0 {
-		t.Fatal("expected 0 ServerTick and RenderTick after Reset")
+	if cw.ServerTick() != 0 || cw.RenderTick(netplay.RenderTickOptions{}) != 0 || cw.InterpolationDelay() != 0 {
+		t.Fatal("expected 0 ServerTick, RenderTick, and InterpolationDelay after Reset")
+	}
+	if _, _, ok := cw.RenderView(10.5); ok {
+		t.Fatal("expected RenderView ok=false after Reset")
+	}
+}
+
+func TestClientWorldRenderViewAndServerPeerInspectors(t *testing.T) {
+	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{
+		Latency: 50 * time.Millisecond,
+		Jitter:  5 * time.Millisecond,
+		Seed:    42,
+	})
+	sw := netplay.NewServerWorld(hub.AddPeer(1))
+	cw := netplay.NewClientWorld(hub.AddPeer(2), 1)
+	cw.SetTickRate(60)
+
+	if _, _, ok := cw.RenderView(1.0); ok {
+		t.Fatal("expected RenderView ok=false before snapshots")
+	}
+	if _, ok := sw.PeerAckedTick(2); ok {
+		t.Fatal("expected PeerAckedTick ok=false before acks")
+	}
+	st, ok := sw.PeerLinkStats(2)
+	if !ok || st.RTT != 100*time.Millisecond {
+		t.Fatalf("PeerLinkStats(2) = (%+v, %v), want RTT=100ms", st, ok)
+	}
+
+	// Start near uint32 wraparound to verify RenderView handles tick rollover identically to Interpolate.
+	const baseTick uint32 = math.MaxUint32 - 5
+	hero := sw.Spawn(netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 1}})
+	const step = time.Second / 60
+	for i := uint32(0); i < 30; i++ {
+		tick := baseTick + i
+		sw.Update(hero, netplay.EntityState{ComponentState: netplay.ComponentState{Kind: 1, X: float32(i) * 10}})
+		_ = sw.Step(tick)
+		hub.Advance(step)
+		cw.Poll()
+	}
+
+	if ack, ok := sw.PeerAckedTick(2); !ok || ack == 0 {
+		t.Fatalf("PeerAckedTick(2) = (%d, %v), want acknowledged tick", ack, ok)
+	}
+
+	rt := cw.RenderTick(netplay.RenderTickOptions{MinDelay: 2, MaxDelay: 10})
+	if delay := cw.InterpolationDelay(); delay < 2 || delay > 10 {
+		t.Fatalf("InterpolationDelay() = %v, want in [2, 10]", delay)
+	}
+	tick, alpha, ok := cw.RenderView(rt)
+	if !ok || alpha < 0 || alpha >= 1 {
+		t.Fatalf("RenderView(%v) = (%d, %v, %v), want valid tick and alpha in [0,1)", rt, tick, alpha, ok)
+	}
+
+	// Verify RenderView on a fractional tick across the uint32 wrap boundary matches Interpolate.
+	wrapRT := float64(uint32(math.MaxUint32)) + 0.25
+	wt, wa, ok := cw.RenderView(wrapRT)
+	if !ok {
+		t.Fatal("expected ok=true for wraparound RenderView")
+	}
+	if wt != math.MaxUint32 || math.Abs(float64(wa)-0.25) > 1e-5 {
+		t.Fatalf("wraparound RenderView = (%d, %v), want (%d, 0.25)", wt, wa, uint32(math.MaxUint32))
+	}
+
+	// NaN renderTick falls back to latest snapshot with alpha 0.
+	latest, _ := cw.LatestTick()
+	nt, na, ok := cw.RenderView(math.NaN())
+	if !ok || nt != latest || na != 0 {
+		t.Fatalf("NaN RenderView = (%d, %v, %v), want (%d, 0, true)", nt, na, ok, latest)
 	}
 }

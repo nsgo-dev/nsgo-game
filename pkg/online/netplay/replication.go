@@ -583,6 +583,29 @@ func (w *ServerWorld) PeerErr(peer PeerID) error {
 	return nil
 }
 
+// PeerAckedTick returns the latest snapshot tick acknowledged by peer, or (0, false) if peer has not acknowledged a snapshot in the current epoch.
+func (w *ServerWorld) PeerAckedTick(peer PeerID) (uint32, bool) {
+	if w == nil {
+		return 0, false
+	}
+	if ps := w.peers[peer]; ps != nil && ps.hasAck {
+		return ps.ackedTick, true
+	}
+	return 0, false
+}
+
+// PeerLinkStats returns the transport's measured link statistics for peer when the underlying Transport implements LinkReporter.
+func (w *ServerWorld) PeerLinkStats(peer PeerID) (LinkStats, bool) {
+	if w == nil || w.transport == nil {
+		return LinkStats{}, false
+	}
+	lr, ok := w.transport.(LinkReporter)
+	if !ok {
+		return LinkStats{}, false
+	}
+	return lr.LinkStats(peer)
+}
+
 // Spawn creates a new entity with the given initial state and optional SpawnOptions (such as Owner(peer)) and returns its assigned EntityID. By default the server owns the entity (Owner == 0).
 func (w *ServerWorld) Spawn(state EntityState, opts ...SpawnOption) EntityID {
 	id := w.nextID
@@ -1845,6 +1868,44 @@ func (c *ClientWorld) RenderTick(opts RenderTickOptions) float64 {
 		return float64(c.latestTick) - minDelay
 	}
 	return res
+}
+
+// InterpolationDelay returns the current adaptive interpolation delay in ticks computed by RenderTick, or 0 before RenderTick has run or after Reset.
+func (c *ClientWorld) InterpolationDelay() float64 {
+	if c == nil || !c.hasInterpDelay {
+		return 0
+	}
+	return c.interpDelay
+}
+
+// RenderView decomposes renderTick into the integer server tick and interpolation fraction in [0, 1) matching what Interpolate(renderTick) displays, handling uint32 tick wraparound and snapshot buffer bounds identically to Interpolate. Attach the returned tick and alpha to action inputs so a server-side lag compensator can reconstruct the exact view the player fired at. Returns (0, 0, false) before the first snapshot arrives or after Reset.
+func (c *ClientWorld) RenderView(renderTick float64) (tick uint32, alpha float32, ok bool) {
+	if c == nil || len(c.snapshots) == 0 {
+		return 0, 0, false
+	}
+	last := c.snapshots[len(c.snapshots)-1]
+	delta := math.Remainder(renderTick-float64(last.tick), 1<<32)
+	if math.IsNaN(delta) {
+		return last.tick, 0, true
+	}
+	at := float64(last.ext) + delta
+	if at <= float64(c.snapshots[0].ext) {
+		return c.snapshots[0].tick, 0, true
+	}
+	if at >= float64(last.ext) {
+		return last.tick, 0, true
+	}
+	fl := math.Floor(at)
+	frac := float32(at - fl)
+	if frac < 0 {
+		frac = 0
+	}
+	if frac >= 1 {
+		fl += 1
+		frac = 0
+	}
+	t := last.tick + uint32(int64(fl)-last.ext)
+	return t, frac, true
 }
 
 // SetLayouts attaches a validated LayoutDocument so ClientWorld knows which

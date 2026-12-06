@@ -908,21 +908,75 @@ mirror.Interpolate(renderTick)
 
 ## Server-side lag compensation
 
-Import `github.com/nsgo-dev/game/pkg/online/netplay/lagcomp` for the physics-backed compensator.
+Import `github.com/nsgo-dev/game/pkg/online/netplay/lagcomp` for the physics-backed lag compensator.
 
-A server can keep the recent collision geometry it uses for hit detection with `LagCompensator`. Record hit volumes after each authoritative step, then pass the rendered tick and interpolation fraction carried by an action input to a query. The query clamps claims to retained history and any per-peer limit, reports the effective point in time, and excludes the acting entity.
+When a client fires a hitscan weapon or swings a melee attack at a moving target, the player aims at the interpolated past produced by `ClientWorld.Interpolate(renderTick)`. Without lag compensation, the server tests that attack against where targets are now, so shots that were on target on the client's screen miss once latency rises above a few tens of milliseconds.
+
+`LagCompensator` keeps a fixed-size ring of recent authoritative 2D (`physics.Shape`) and 3D (`physics3d.Shape`) hit volumes recorded after each `ServerWorld.Step`. On the client, call `ClientWorld.RenderView(renderTick)` to extract the exact integer tick and interpolation fraction `[0, 1)` that `Interpolate` used and attach them to the action packet. On the server, bound each peer with `SetPeerRewindFromLink` (which caps rewind to `RTT + 4*RTTVar + interpDelay`, further clamped to `MaxWindow` and the ring size), call `Rewind`, and run allocation-free `*Into` raycast, shape/sphere cast, or overlap queries that exclude the acting entity.
+
+### Worked hitscan and melee example
 
 ```go
-history := lagcomp.NewLagCompensator(lagcomp.LagCompensationConfig{MaxTicks: 32})
-history.Record(serverTick, twoDHitVolumes, threeDHitVolumes)
-history.SetPeerMaxRewind(peer, 12)
-rewind, hits := history.Raycast2D(peer, action.RenderTick, action.Interpolation, shooter, from, to)
-if rewind.Clamped {
-    // Record or apply the server's bounded rewind policy.
+// Client: capture the exact rendered tick and interpolation fraction alongside the aim ray.
+rt := clientWorld.RenderTick(netplay.RenderTickOptions{MinDelay: 2, MaxDelay: 10, JitterMultiplier: 2})
+viewTick, viewAlpha, ok := clientWorld.RenderView(rt)
+entities := clientWorld.Interpolate(rt)
+if ok && playerPressedFire {
+	sendShotAction(viewTick, viewAlpha, aimOrigin, aimDir)
 }
-for _, hit := range hits {
-    applyDamage(hit.Entity)
+
+// Server setup: retain a 250 ms wall-clock rewind window at 60 Hz (16 ticks in a fixed-size ring).
+history := lagcomp.NewLagCompensator(lagcomp.LagCompensationConfig{
+	MaxWindow: 250 * time.Millisecond,
+	TickRate:  60,
+})
+
+// Server step: record authoritative hurtboxes after ServerWorld.Step(tick).
+_ = serverWorld.Step(tick)
+history.Record(tick, twoDHitVolumes, threeDHitVolumes)
+if stats, ok := serverWorld.PeerLinkStats(peer); ok {
+	interpBudget := time.Duration(10 * float64(time.Second) / 60.0)
+	history.SetPeerRewindFromLink(peer, stats, interpBudget)
 }
+
+// Server action handler: rewind once, then test hitscan or melee queries with reusable buffers.
+view := history.Rewind(peer, action.ViewTick, action.ViewAlpha)
+if view.Rewind().Clamped {
+	// Client claimed a tick older than its RTT + interpolation budget, MaxWindow, or ring history.
+	logClampedClaim(peer, view.Rewind())
+}
+
+// 3D hitscan weapon (zero allocations when hitBuf has capacity).
+hitBuf = view.Raycast3DInto(hitBuf[:0], shooterID, physics3d.Ray{
+	Origin:  action.Origin,
+	Dir:     action.Dir,
+	MaxDist: weaponRange,
+})
+if len(hitBuf) > 0 {
+	applyDamage(hitBuf[0].Entity, hitBuf[0].Hit)
+}
+
+// 3D melee sweep (sphere cast) or instant melee arc (overlap).
+swingBuf = view.SphereCast3DInto(swingBuf[:0], shooterID, handPos, 0.35, swingDelta)
+meleeBuf = view.Overlap3DInto(meleeBuf[:0], shooterID, meleeHitbox)
 ```
 
-Use the same `physics.Shape` or `physics3d.Shape` that defines each hurtbox. The compensator translates matching shapes between adjacent ticks and returns deterministic hit ordering. The shooter is never tested when its entity ID is supplied. Rewinding favors the shooter's view, so games should combine the rewind limit with server-side validation of action timing and weapon range.
+For 2D games, use the parallel `Raycast2DInto`, `ShapeCast2DInto`, and `Overlap2DInto` methods with `physics.Shape` volumes. To visualize rewound hurtboxes in a server debug view, call `view.Volumes2DInto(buf[:0], shooterID)` or `view.Volumes3DInto(buf[:0], shooterID)` and pass the interpolated shapes to your debug draw pass.
+
+### Favoring the shooter vs. favoring the target
+
+Lag compensation is an explicit trade-off between **favoring the shooter** and **favoring the target**:
+
+- **Favoring the shooter (rewinding targets)**: A player with 100–200 ms RTT hits what was under their crosshair on their screen. The cost is that a target who just ducked around a corner may still take damage for up to one rewind window after reaching cover on their own screen.
+- **Favoring the target (tighter or zero rewind)**: A player who dodges, blocks, teleports, or steps behind cover is immediately safe once the server processes that state. The cost is that high-RTT attackers must lead hitscan shots or see apparent hits rejected.
+
+Keep the trade-off fair and resistant to abuse:
+
+1. **Cap the rewind window**: Configure `MaxWindow` (typically `150–250 ms` for fast shooters; lower for competitive fighters) and update per-peer bounds from measured transport stats with `SetPeerRewindFromLink` so a malicious client cannot claim an arbitrarily old tick.
+2. **Inspect `Rewind().Clamped`**: Treat clamped claims according to your game's policy—either evaluate at the clamped bound (default) or reject the shot when a peer repeatedly claims ticks far outside its measured RTT.
+3. **Never rewind the shooter or static cover**: Always pass the acting entity's `EntityID` as `shooter` so it cannot hit itself, validate the shot origin against the server's authoritative shooter position, and check static level geometry so a shooter cannot fire through walls.
+4. **Mix policies per mechanic**: Rewind hitscan rays and normal melee swings to favor the attacker, while checking defensive states (parry frames, invulnerability, blink/dash) against the server's current authoritative state so defensive timing still feels responsive.
+
+### Allocations and performance
+
+Reusing destination slices with `*Into` methods (`Raycast2DInto`, `ShapeCast2DInto`, `Overlap2DInto`, `Raycast3DInto`, `ShapeCast3DInto`, `SphereCast3DInto`, `Overlap3DInto`, `Volumes2DInto`, `Volumes3DInto`) and calling `Record` in steady state performs **0 B/op and 0 allocs/op** for primitive shapes (`Box`, `Circle`, `Capsule`, `Segment`, `Polygon` in 2D; `Sphere`, `Box`/OBB, `Capsule`, `Cylinder`, `ConvexHull` in 3D). On a 64-entity, 32-tick window with full `alpha = 0.5` interpolation, a rewound raycast stays well within a 50 µs per-query budget. `physics.ShapeChain` and `physics3d.ShapeCompound` may allocate inside the physics package when translated, so prefer primitive or multi-volume per-entity hurtboxes on strict zero-allocation hot paths.

@@ -908,21 +908,75 @@ mirror.Interpolate(renderTick)
 
 ## 服务端延迟补偿
 
-物理补偿器位于 `github.com/nsgo-dev/game/pkg/online/netplay/lagcomp`，请从该包导入。
+物理延迟补偿器位于 `github.com/nsgo-dev/game/pkg/online/netplay/lagcomp`，请从该包导入。
 
-服务端可以使用 `LagCompensator` 保存命中检测所需的最近碰撞几何。每次权威模拟步进后记录命中体，在处理动作输入时传入客户端渲染的 tick 和插值比例。查询会限制到保留历史以及每个 peer 的回溯上限，并报告实际使用的时间点，同时排除发起动作的实体。
+当客户端对移动目标开火（即时命中 / hitscan）或挥出近战攻击时，玩家瞄准的是 `ClientWorld.Interpolate(renderTick)` 渲染出的插值过去状态。如果不做延迟补偿，服务端会用目标当前的位置判定命中，延迟超过几十毫秒后，客户端准星已经对准的射击也会脱靶。
+
+`LagCompensator` 使用固定大小环形缓冲保存每次 `ServerWorld.Step` 之后的权威 2D（`physics.Shape`）和 3D（`physics3d.Shape`）命中体。客户端调用 `ClientWorld.RenderView(renderTick)` 提取与 `Interpolate` 完全一致的整数 tick 和 `[0, 1)` 插值比例，并随动作输入一起发给服务端。服务端用 `SetPeerRewindFromLink` 按测量到的 `RTT + 4*RTTVar + interpDelay`（同时受 `MaxWindow` 和环形容量约束）为每个 peer 设定回溯上限，调用 `Rewind` 后使用零分配的 `*Into` 射线检测、形状/球体扫掠或重叠查询，并自动排除发起动作的实体。
+
+### 即时命中与近战完整示例
 
 ```go
-history := lagcomp.NewLagCompensator(lagcomp.LagCompensationConfig{MaxTicks: 32})
-history.Record(serverTick, twoDHitVolumes, threeDHitVolumes)
-history.SetPeerMaxRewind(peer, 12)
-rewind, hits := history.Raycast2D(peer, action.RenderTick, action.Interpolation, shooter, from, to)
-if rewind.Clamped {
-    // 记录或执行服务端的回溯策略。
+// 客户端：在发送射击输入时附带实际渲染的 tick 和插值比例。
+rt := clientWorld.RenderTick(netplay.RenderTickOptions{MinDelay: 2, MaxDelay: 10, JitterMultiplier: 2})
+viewTick, viewAlpha, ok := clientWorld.RenderView(rt)
+entities := clientWorld.Interpolate(rt)
+if ok && playerPressedFire {
+	sendShotAction(viewTick, viewAlpha, aimOrigin, aimDir)
 }
-for _, hit := range hits {
-    applyDamage(hit.Entity)
+
+// 服务端初始化：在 60 Hz 下保留 250 ms 回溯窗口（固定 16 tick 环形缓冲）。
+history := lagcomp.NewLagCompensator(lagcomp.LagCompensationConfig{
+	MaxWindow: 250 * time.Millisecond,
+	TickRate:  60,
+})
+
+// 服务端步进：在 ServerWorld.Step(tick) 后记录权威伤害盒。
+_ = serverWorld.Step(tick)
+history.Record(tick, twoDHitVolumes, threeDHitVolumes)
+if stats, ok := serverWorld.PeerLinkStats(peer); ok {
+	interpBudget := time.Duration(10 * float64(time.Second) / 60.0)
+	history.SetPeerRewindFromLink(peer, stats, interpBudget)
 }
+
+// 服务端处理动作：回溯一次，再用复用切片执行即时命中或近战检测。
+view := history.Rewind(peer, action.ViewTick, action.ViewAlpha)
+if view.Rewind().Clamped {
+	// 客户端声明的 tick 超出了其 RTT + 插值预算、MaxWindow 或历史环形缓冲范围。
+	logClampedClaim(peer, view.Rewind())
+}
+
+// 3D 即时命中（预分配 hitBuf 容量时零分配）。
+hitBuf = view.Raycast3DInto(hitBuf[:0], shooterID, physics3d.Ray{
+	Origin:  action.Origin,
+	Dir:     action.Dir,
+	MaxDist: weaponRange,
+})
+if len(hitBuf) > 0 {
+	applyDamage(hitBuf[0].Entity, hitBuf[0].Hit)
+}
+
+// 3D 近战挥击（球体扫掠）或瞬时近战范围（重叠检测）。
+swingBuf = view.SphereCast3DInto(swingBuf[:0], shooterID, handPos, 0.35, swingDelta)
+meleeBuf = view.Overlap3DInto(meleeBuf[:0], shooterID, meleeHitbox)
 ```
 
-命中体使用定义伤害盒的 `physics.Shape` 或 `physics3d.Shape`。补偿器在相邻 tick 之间平移相同形状，并以确定性顺序返回命中。传入发起者实体 ID 后不会检测该实体。回溯优先保证射击者看到的结果，因此游戏仍应结合回溯上限、动作时间和武器距离进行服务端校验。
+2D 游戏可使用对应的 `Raycast2DInto`、`ShapeCast2DInto` 和 `Overlap2DInto` 方法配合 `physics.Shape` 命中体。如果需要在服务端调试视图中绘制回溯后的伤害盒，可调用 `view.Volumes2DInto(buf[:0], shooterID)` 或 `view.Volumes3DInto(buf[:0], shooterID)` 获取插值后的形状交给调试绘制。
+
+### 偏向射击者 vs. 偏向目标
+
+延迟补偿本质上是在**偏向射击者（favor the shooter）**与**偏向目标（favor the target）**之间做权衡：
+
+- **偏向射击者（回溯目标位置）**：100–200 ms RTT 的玩家能打中自己屏幕上准星对准的目标；代价是目标刚躲到掩体后面时，在最多一个回溯窗口内仍可能被判定命中。
+- **偏向目标（收紧或关闭回溯）**：玩家闪避、格挡、瞬移或进入掩体后在服务端生效即刻安全；代价是高延迟攻击者必须提前预判，或看到看似命中的攻击被服务端判定落空。
+
+让这一权衡既公平又防作弊的做法：
+
+1. **限制回溯窗口**：配置 `MaxWindow`（快节奏射击通常取 `150–250 ms`，竞技格斗更短），并通过 `SetPeerRewindFromLink` 依据传输层实测统计动态限制每个 peer 的回溯上限，防止客户端伪造过旧的视角 tick。
+2. **检查 `Rewind().Clamped`**：按游戏策略处理被截断的请求——默认在截断后的边界位置判定，若某个 peer 反复提交远超其 RTT 的旧 tick，也可直接拒绝该次攻击或记入异常日志。
+3. **不要回溯射击者自身与静态掩体**：始终将发起动作的 `EntityID` 作为 `shooter` 传入以排除自伤，对照服务端权威位置校验开火起点，并用当前静态关卡几何检测视线，避免穿墙射击。
+4. **按机制混合策略**：普通即时命中和近战挥击使用回溯偏向攻击者，而格挡帧、无敌、闪现等防御状态对照服务端当前权威状态判定，确保防御操作依然跟手。
+
+### 内存分配与性能预算
+
+复用目标切片调用 `*Into` 方法（`Raycast2DInto`、`ShapeCast2DInto`、`Overlap2DInto`、`Raycast3DInto`、`ShapeCast3DInto`、`SphereCast3DInto`、`Overlap3DInto`、`Volumes2DInto`、`Volumes3DInto`）以及稳态下调用 `Record`，对基础形状（2D 的 `Box`、`Circle`、`Capsule`、`Segment`、`Polygon`；3D 的 `Sphere`、`Box`/OBB、`Capsule`、`Cylinder`、`ConvexHull`）均为 **0 B/op、0 allocs/op**。在 64 个实体、32 tick 窗口、完整 `alpha = 0.5` 插值场景下，单次回溯射线检测耗时保持在 50 µs 预算以内。`physics.ShapeChain` 与 `physics3d.ShapeCompound` 在平移时可能于物理包内部分配内存，严格要求零分配的热路径建议使用基础形状或为同一实体记录多个基础命中体。

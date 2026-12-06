@@ -151,7 +151,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/save` | Stable | Versioned JSON save slots, schema migrations, player settings, part registries and scene object persistence |
 | `game/pkg/save/savetest` | Experimental | Round-trip test helpers for `save.Game` registries |
 | `game/pkg/online/netplay` | Experimental | Cross-target WebSocket/UDP/loopback transports with per-peer congestion pacing/coalescing/piggyback ACKs, `NewListenHost` listen-server host-and-play wrapper, snapshot replication, lockstep/rollback |
-| `game/pkg/online/netplay/lagcomp` | Experimental | Bounded server-side 2D and 3D lag-compensated raycast and overlap queries over recent hit-volume snapshots |
+| `game/pkg/online/netplay/lagcomp` | Experimental | Bounded server-side 2D and 3D lag-compensated raycast, shape/sphere cast, and overlap queries over recent hit-volume snapshots |
 | `game/pkg/online/netplay/roomstate` | Experimental | Schema-driven replicated room state (`*.roomstate.yaml`), Go codegen (`game roomstate`), per-player view-filtered automatic binary deltas (`Server`/`Client`), deterministic client callbacks, late-join snapshots, and flat JSON deltas (`State`) |
 | `game/pkg/online/netplay/wire` | Experimental | YAML wire message schemas (`*.wire.yaml`), integer-only `qfloat`/`fixed` quantization, bit packing and zero-allocation Go codec generation |
 | `game/pkg/online/netplay/worldsync` | Experimental | Replicates `entities.World` over `netplay` (`WorldReplicator`, `WorldMirror`, `Sync[T]`) with prefab table verification, layout/component codecs, interpolation, and per-component owner rules |
