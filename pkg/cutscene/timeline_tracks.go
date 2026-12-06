@@ -2,7 +2,6 @@ package cutscene
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"io/fs"
 	"math"
@@ -435,10 +434,6 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 				})
 			}
 
-		case TrackDriver:
-			// The driver format lands before its evaluation (#3254), so the player refuses the track rather than play the cutscene without it.
-			return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (driver): the timeline player does not evaluate driver tracks yet", ti), errors.ErrUnsupported)
-
 		case TrackControl:
 			if tr.Target != "" && hasScene && p.docObjects[tr.Target] == nil {
 				return timelineFieldError(loaderr.Path("tracks", ti, "target"), fmt.Sprintf("cutscene: track %d: scene has no control target %q", ti, tr.Target))
@@ -566,7 +561,11 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 		}
 	}
 
-	// Record deterministic restore order for objects touched by animation or activation tracks.
+	if err := p.initDriverTracks(hasScene); err != nil {
+		return err
+	}
+
+	// Record deterministic restore order for objects touched by animation, activation or driver tracks.
 	for id, snap := range p.initObjects {
 		if snap.touchedByAnimation || snap.touchedByActivate {
 			p.touchedOrder = append(p.touchedOrder, id)
@@ -1417,6 +1416,7 @@ func (p *TimelinePlayer) resetExtendedTracks() {
 	for i := range p.nestedCutscenes {
 		p.nestedCutscenes[i].player.Reset()
 	}
+	p.resetDriverTracks()
 	for _, id := range p.touchedOrder {
 		p.restoreObjectSnapshot(id)
 	}

@@ -2,7 +2,6 @@ package cutscene_test
 
 import (
 	"bytes"
-	"errors"
 	"strings"
 	"testing"
 
@@ -129,26 +128,5 @@ func TestDriverFieldsRefusedOnOtherKinds(t *testing.T) {
 				t.Fatalf("err = %v (field %+v), want %q refused as driver-only", err, le, tc.field)
 			}
 		})
-	}
-}
-
-func TestDriverTrackPlayerRefusesUntilEvaluated(t *testing.T) {
-	c, err := cutscene.Parse([]byte(driverTrackDoc))
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	_, err = cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{})
-	if err == nil {
-		t.Fatal("NewTimelinePlayer accepted a driver track it cannot evaluate")
-	}
-	if !errors.Is(err, errors.ErrUnsupported) {
-		t.Fatalf("err = %v, want errors.ErrUnsupported", err)
-	}
-	var fe *cutscene.TimelineFieldError
-	if !errors.As(err, &fe) || fe.Field != "tracks[0].kind" {
-		t.Fatalf("err = %v, want a TimelineFieldError at tracks[0].kind", err)
-	}
-	if strings.Contains(err.Error(), "not registered") {
-		t.Fatalf("err = %v, driver must not be treated as a custom kind", err)
 	}
 }

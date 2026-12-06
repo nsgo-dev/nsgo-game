@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -276,12 +277,6 @@ func (c *checker) checkCutscene(p string) {
 			if sInfo != nil {
 				c.checkCopyTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
 			}
-		case cutscene.TrackDriver:
-			if sInfo != nil {
-				if _, ok := sInfo.objects[tr.Target]; !ok {
-					c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene driver target %q: scene %q has no object %q", tr.Target, doc.Scene, tr.Target)
-				}
-			}
 		case cutscene.TrackIK:
 			if sInfo != nil {
 				c.checkIKTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
@@ -340,6 +335,25 @@ func (c *checker) checkCutscene(p string) {
 	if sInfo != nil && sInfo.version >= 4 && sInfo.is3D {
 		c.checkParentTrackCycles(p, doc, sInfo, lineAt)
 	}
+	if sInfo != nil {
+		c.checkDriverTracks(p, data, doc, sInfo)
+	}
+}
+
+// checkDriverTracks binds the cutscene's driver tracks against its scene as cutscene.NewTimelinePlayer does (objects named by target, expr and vars, a number-valued expression and no dependency cycle) and reports the first problem at its field.
+func (c *checker) checkDriverTracks(p string, data []byte, doc cutscene.Cutscene, sInfo *sceneCutsceneInfo) {
+	err := cutscene.CheckDriverTracks(doc, func(id string) bool {
+		_, ok := sInfo.objects[id]
+		return ok
+	})
+	if err == nil {
+		return
+	}
+	line := 0
+	if le, ok := loaderr.As(err); ok {
+		line, _ = loaderr.FindField(data, le.Field)
+	}
+	c.problem(p, max(line, 1), "%v (scene %q)", err, doc.Scene)
 }
 
 // checkIKTrack checks an ik track against its cutscene's scene: the scene is a version 4+ 3D scene, the named joints exist and form a direct-child chain, and every clip's target exists and is not part of the chain or below it.

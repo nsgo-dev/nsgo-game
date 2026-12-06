@@ -12,7 +12,7 @@ Land the format first as a complete built-in kind. `TrackDriver` (`"driver"`) is
 
 `Parse` checks everything that needs no scene: `target`, `property` and `expr` are required; `property` is one of the numeric channels `applyAnimNumeric` blends (`x`, `y`, `posZ`, `originX`, `originY`, `rotation`, `rotX`, `rotY`, `rotZ`, `scaleX`, `scaleY`, `scaleZ`, `alpha`) or `<component>.<field>`; `expr` passes `expr.CheckSyntax`, whose `*expr.ParseError` (with its column) stays wrapped; each `vars` alias is an identifier that is not one of the bound names `t`, `local`, `self` or `pi`, and each value is `<objectID>.<channel>`. Driver clips allow only timing, `easeIn`, `easeOut`, `easing` and `hold`, and `property`, `expr` and `vars` are refused on every other kind, the same way `upper`, `lower` and `end` are refused outside `ik`. `game check` reports a driver `target` the scene lacks.
 
-Until evaluation exists, `NewTimelinePlayer` refuses a cutscene with a driver track with a `TimelineFieldError` at `tracks[i].kind` that wraps `errors.ErrUnsupported`.
+Evaluation landed separately and is recorded in `2026-12-06-cutscene-driver-runtime.md`; until it did, `NewTimelinePlayer` refused a cutscene with a driver track with a `TimelineFieldError` at `tracks[i].kind` that wrapped `errors.ErrUnsupported`.
 
 ## Alternatives considered
 

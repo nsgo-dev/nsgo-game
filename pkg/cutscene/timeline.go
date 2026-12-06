@@ -72,6 +72,8 @@ type TimelineTarget struct {
 	OnSignal func(name string, args map[string]any)
 	// OnActivation is called whenever an activation track's target visibility changes.
 	OnActivation func(target string, active bool)
+	// OnDriverError is called once per driver track, until Reset, when the track's expression fails to evaluate (such as a division by zero or sqrt of a negative number). The channel stays at its undriven value for that frame.
+	OnDriverError func(track int, err error)
 	// OnControlParticles is called when a control track's particle emitter becomes active or inactive (allowing the game to bind an atlas/frames or observe lifecycle).
 	OnControlParticles func(clip Clip, emitter *particles.Emitter, active bool)
 	// OnDone is called once when the cutscene finishes, is skipped or is stopped.
@@ -133,6 +135,7 @@ type TimelinePlayer struct {
 	splineIKTracks   []splineIKTrackRuntime
 	parentTracks     []parentTrackRuntime
 	springTracks     []springTrackRuntime
+	driverTracks     []driverTrackRuntime
 	touchedOrder     []string
 
 	// Live playback state.
@@ -714,6 +717,9 @@ func (p *TimelinePlayer) applyPose(at time.Duration, notify, fromSeek bool) {
 	if p.gen != gen || p.poseGen != poseGen {
 		return
 	}
+
+	// 3a. Evaluate driver tracks in dependency order over actors, animations and activations, so camera tracks see the driven objects.
+	p.evalDriverTracks(at)
 
 	// 4. Evaluate control tracks (particles always sync here; nested cutscenes seek here when fromSeek is true, and step in stepNestedCutscenes during Update).
 	p.evalControlParticles(at, notify)
