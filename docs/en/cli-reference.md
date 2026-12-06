@@ -302,7 +302,7 @@ go tool game render [flags] <scene.yaml>
 | `-out string` | `render.png` | PNG file to write, or the directory a -frames sequence is written into |
 | `-renderer string` | `raster` | renderer: raster (software GPU) or pathtrace (experimental offline path tracer) |
 | `-seed uint` | `1` | path tracer random seed |
-| `-shading string` | `lit` | shading mode: lit or unlit |
+| `-shading string` | `lit` | shading mode: lit, unlit, depth, normal or id |
 | `-size string` | `1280x720` | output size in pixels as WxH |
 | `-spp int` | `64` | path tracer samples per pixel |
 | `-time string` |  | timeline position to render, in seconds or as a fraction such as 3/24 |
