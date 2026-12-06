@@ -29,6 +29,10 @@ func TestAnimationValidateForExport(t *testing.T) {
 		{"scale cubic spline", withChannel(func(ch *AnimationChannel) {
 			ch.Path, ch.Interpolation, ch.Stride, ch.Values = PathScale, InterpolationCubicSpline, 3, make([]float32, 2*3*3)
 		})},
+		{"unnamed", &Animation{Channels: []AnimationChannel{rotation()}}},
+		{"rotation cubic spline with non-unit tangents", withChannel(func(ch *AnimationChannel) {
+			ch.Interpolation, ch.Values = InterpolationCubicSpline, []float32{2, 0, 0, 0, 0, 0, 0, 1, 0, 3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 5, 0}
+		})},
 		{"weights linear", withChannel(func(ch *AnimationChannel) {
 			ch.Path, ch.Stride, ch.Values = PathWeights, 2, []float32{0, 1, 1, 0}
 		})},
@@ -47,7 +51,6 @@ func TestAnimationValidateForExport(t *testing.T) {
 		want string
 	}{
 		{"nil", nil, "animation is nil"},
-		{"empty name", &Animation{Channels: []AnimationChannel{rotation()}}, "name is empty"},
 		{"no channels", &Animation{Name: "walk"}, "has no channels"},
 		{"negative target", withChannel(func(ch *AnimationChannel) { ch.TargetNode = -1 }), "targetNode"},
 		{"unsupported path", withChannel(func(ch *AnimationChannel) { ch.Path = "pointer" }), "unsupported path"},
@@ -64,6 +67,11 @@ func TestAnimationValidateForExport(t *testing.T) {
 		{"short values", withChannel(func(ch *AnimationChannel) { ch.Values = ch.Values[:4] }), "length 4"},
 		{"cubic spline needs 3x values", withChannel(func(ch *AnimationChannel) { ch.Interpolation = InterpolationCubicSpline }), "length 8"},
 		{"nan value", withChannel(func(ch *AnimationChannel) { ch.Values[2] = nan }), "values[2]: must be finite"},
+		{"non-unit rotation", withChannel(func(ch *AnimationChannel) { ch.Values[7] = 2 }), "rotation keyframe 1 is not a unit quaternion"},
+		{"zero rotation", withChannel(func(ch *AnimationChannel) { ch.Values[3] = 0 }), "rotation keyframe 0 is not a unit quaternion"},
+		{"non-unit cubic spline rotation value", withChannel(func(ch *AnimationChannel) {
+			ch.Interpolation, ch.Values = InterpolationCubicSpline, []float32{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0}
+		}), "rotation keyframe 1 is not a unit quaternion"},
 		{"inf value", withChannel(func(ch *AnimationChannel) { ch.Values[7] = -inf }), "values[7]: must be finite"},
 	}
 	for _, tc := range invalid {
