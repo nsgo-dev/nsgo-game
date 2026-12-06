@@ -274,7 +274,7 @@ func lerpAngleRad(from, to float32, t float64) float32 {
 func cutsceneHasDimensions(c Cutscene) (has2D, has3D bool) {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent || tr.Kind == TrackSpring || tr.Kind == TrackSimulation {
+		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent || tr.Kind == TrackSpring || tr.Kind == TrackSimulation || tr.Kind == TrackStretch {
 			has3D = true
 		}
 		for ci := range tr.Clips {
@@ -430,6 +430,8 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 						resolveID(c.Object)
 					}
 				}
+			case TrackStretch:
+				resolveID(tr.Object)
 			}
 			for ci := range tr.Clips {
 				cl := &tr.Clips[ci]
@@ -569,6 +571,10 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 			if err := p.initSimulationTrack(ti, tr); err != nil {
 				return err
 			}
+		case TrackStretch:
+			if err := p.initStretchTrack(ti, tr, hasScene3D); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -577,7 +583,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if !sceneIs3D && (tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent || tr.Kind == TrackSpring || tr.Kind == TrackSimulation) {
+		if !sceneIs3D && (tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent || tr.Kind == TrackSpring || tr.Kind == TrackSimulation || tr.Kind == TrackStretch) {
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (%s): %s tracks are not valid in a 2D scene", ti, tr.Kind, tr.Kind))
 		}
 		for ci := range tr.Clips {
@@ -599,7 +605,7 @@ func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 func first3DVersionError(c Cutscene, version int) error {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent || tr.Kind == TrackSpring || tr.Kind == TrackSimulation {
+		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent || tr.Kind == TrackSpring || tr.Kind == TrackSimulation || tr.Kind == TrackStretch {
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (%s): %s tracks require a version 4+ 3D scene, got scene version %d", ti, tr.Kind, tr.Kind, version))
 		}
 		for ci := range tr.Clips {
@@ -797,19 +803,20 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 		return
 	}
 
-	// 2a. Driver tracks in dependency order over actors, animations and activations, so parent, constraint, ik and camera tracks see the driven objects.
+	// 2a. Driver tracks in dependency order over actors, animations and activations, so parent, constraint, stretch, ik and camera tracks see the driven objects.
 	if !p.evalDriverTracks(at) || p.poseGen != gen {
 		return
 	}
 
-	// 2b. Parent tracks in file order over actors, animations and activations, so ragdoll, copy, aim, ik, splineik, spring and camera tracks see carried objects.
+	// 2b. Parent tracks in file order over actors, animations and activations, so ragdoll, copy, aim, stretch, ik, splineik, spring and camera tracks see carried objects.
 	p.evalParent(at)
 
-	// 2c. Ragdoll tracks in file order after animations, activations, drivers and parents, before copy, aim, ik, splineik, spring and camera tracks.
+	// 2c. Ragdoll tracks in file order after animations, activations, drivers and parents, before copy, aim, stretch, ik, splineik, spring and camera tracks.
 	p.evalRagdolls(at)
 
-	// 2d. Copy and aim tracks in one file-ordered pass, then ik, splineik and spring tracks in file order, over what actors, animations, activations, parent and ragdoll tracks left, so IK, springs and cameras see the posed objects.
+	// 2d. Copy and aim tracks in one file-ordered pass, then stretch, ik, splineik and spring tracks in file order, over what actors, animations, activations, parent and ragdoll tracks left, so IK, springs and cameras see the posed and stretched objects.
 	p.evalConstraints(at)
+	p.evalStretch(at)
 	p.evalIK(at)
 	p.evalSplineIK(at)
 	p.evalSpring()

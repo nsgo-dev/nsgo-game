@@ -114,7 +114,7 @@ func cutsceneClipName(cl *cutscene.Clip, ci int) string {
 	return fmt.Sprintf("#%d", ci)
 }
 
-// checkCutscene checks the cutscene file at p: that cutscene.Parse accepts it, that its referenced video/audio files and scene file exist, that its actor, camera, useCamera, Path3D, ik, splineik and parent object IDs exist and match the scene's 2D/3D kind, that each ik track's upper, lower and end, or its chain, form a parent chain with uniform scale on upper or on every chain joint but the last two, that each splineik track's chain forms a parent chain of uniformly scaled joints along a Path3D, that each parent track names existing target and parent objects without cycles, and that its dialogue line IDs exist in the project's localization string tables.
+// checkCutscene checks the cutscene file at p: that cutscene.Parse accepts it, that its referenced video/audio files and scene file exist, that its actor, camera, useCamera, Path3D, ik, splineik, parent and stretch object IDs exist and match the scene's 2D/3D kind, that each ik track's upper, lower and end, or its chain, form a parent chain with uniform scale on upper or on every chain joint but the last two, that each splineik track's chain forms a parent chain of uniformly scaled joints along a Path3D, that each parent track names existing target and parent objects without cycles, that each stretch track's object and clip targets exist with no target at or below object, and that its dialogue line IDs exist in the project's localization string tables.
 func (c *checker) checkCutscene(p string) {
 	c.report.Cutscenes++
 	data, ok := c.readFile(p)
@@ -313,6 +313,10 @@ func (c *checker) checkCutscene(p string) {
 		case cutscene.TrackRagdoll:
 			if sInfo != nil {
 				c.checkRagdollTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
+			}
+		case cutscene.TrackStretch:
+			if sInfo != nil {
+				c.checkStretchTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
 			}
 		case cutscene.TrackControl:
 			if tr.Target != "" && sInfo != nil {
@@ -701,6 +705,45 @@ func (c *checker) checkRagdollTrack(p, scene string, sInfo *sceneCutsceneInfo, t
 	}
 	if !obj.hasRagdoll3D {
 		c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene ragdoll target %q: object %q in scene %q has no ragdoll3d component", tr.Target, tr.Target, scene)
+	}
+}
+
+// checkStretchTrack checks a stretch track against its cutscene's scene: the scene is a version 4+ 3D scene, object exists, and every clip's target exists and is not object or one of its descendants.
+func (c *checker) checkStretchTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cutscene.Track, tIdx string, lineAt func(...string) int) {
+	if sInfo.version < 4 {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene stretch track: stretch tracks require a version 4+ 3D scene, but %q is version %d", scene, sInfo.version)
+		return
+	}
+	if !sInfo.is3D {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene stretch track: stretch tracks cannot run in 2D scene %q", scene)
+		return
+	}
+	objOK := true
+	if _, ok := sInfo.objects[tr.Object]; !ok {
+		c.problem(p, lineAt("tracks", tIdx, "object"), "cutscene stretch object %q: scene %q has no object %q", tr.Object, scene, tr.Object)
+		objOK = false
+	}
+	for ci := range tr.Clips {
+		cl := &tr.Clips[ci]
+		if cl.Target == "" {
+			continue
+		}
+		cIdx := strconv.Itoa(ci)
+		if _, ok := sInfo.objects[cl.Target]; !ok {
+			c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene stretch target %q: scene %q has no object %q", cl.Target, scene, cl.Target)
+			continue
+		}
+		if !objOK {
+			continue
+		}
+		seen := make(map[string]bool)
+		for id := cl.Target; id != "" && !seen[id]; id = sInfo.objects[id].parent {
+			seen[id] = true
+			if id == tr.Object {
+				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: stretch target %q is the object or a descendant of object %q", cutsceneClipName(cl, ci), cl.Target, tr.Object)
+				break
+			}
+		}
 	}
 }
 

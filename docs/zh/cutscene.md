@@ -147,6 +147,7 @@ tracks:
 | `animation` | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | `animation`（`resource.Animation` 文件路径），可选 `speed`、`clipOffset`、`loop`、`easeIn`、`easeOut`、`easing`、`blend`（默认为 `replace`，也可为 `add`）与 `hold`（为 `false` 时在片段结束后恢复原值）。`speed` 表示每秒时间轴时间推进的资源秒数，`clipOffset` 选择片段开始时的资源时间，`loop` 包装映射后的时间。`add` 片段把数值作为当前姿态的偏移（包括 `light.intensity`、`light.range`、`light.innerCone` 与 `light.outerCone`），缩放以 `1` 作为不变值。帧、颜色（包括 `light.color`）、翻转和布尔轨道不能用于 additive 片段。3D 场景中，`x`、`y`、`posZ`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY` 与 `scaleZ` 同时驱动目标的 `scene3d.Node`，`light.intensity`、`light.range`、`light.innerCone`、`light.outerCone` 与 `light.color` 驱动其灯光；在 3D 相机对象上，`camera.fov`、`camera.orthoHeight`、`camera.near` 与 `camera.far` 驱动其镜头参数，相机轨道片段的 `fov` 会在该片段的姿态中覆盖它们。支持采样数值 `keys`、离散 `frames`（`sprite.frame`）以及 RGBA `colors`（`tint`、`FieldColor` 组件、`light.color`、`material.baseColor`、`material.emissive`）；在 3D 场景中，`alpha`、`material.baseColor`、`material.opacity`、`material.metallic`、`material.roughness`、`material.emissive` 与 `material.emissiveStrength` 驱动目标构建出的 `scenemodel.Part.Material`。 |
 | `control` | `id`、`name`、`kind`，可选 `target`、`clips` | 在 `cutscene`（嵌套时间轴过场动画路径，防循环且上限为 `MaxNestingDepth`）、`particles`（2D 粒子定义路径，可选片段 `target`、`offsetX`、`offsetY`）与 `particles3d`（仅限 3D 时间轴：版本 1 的 3D 粒子发射器定义路径，可选片段 `target` 与局部空间 `offset: [x, y, z]`；拒绝 `offsetX`/`offsetY`）中三选一。 |
 | `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end` 或 `chain`（场景对象 ID，每个都是前一个的子对象），可选 `limits`（仅限 `upper`、`lower`、`end` 形式）、`solver`、`iterations`、`tolerance`（仅限 `chain` 形式），`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（`[x, y, z]` 世界坐标点，使用 `upper`、`lower`、`end` 时必填，使用 `chain` 时可选），可选 `easeIn`、`easeOut`、`easing`。`chain` 默认使用 FABRIK，也可用 `solver: ccd`，`iterations` 为 1..64，`tolerance` 为非负世界距离。见下文“两段骨骼 IK 轨道（3D）”与 IK 链。 |
+| `stretch`（3D，场景 v4+） | `id`、`name`、`kind`、`object`（场景对象 ID）、可选 `axis`（`x`、默认 `y`、`z`、`-x`、`-y`、`-z`）、`volume`（默认 `xz`、`x`、`z`、`none`）、`restLength`、`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，可选 `bulge`（默认 `1`）、`easeIn`、`easeOut`、`easing`。见下文“拉伸轨道（3D）”。 |
 | `driver` | `id`、`name`、`kind`、`target`（场景对象 ID）、`property`、`expr`，可选 `vars`、`clips` | 仅包含时间字段的片段，可选 `easeIn`、`easeOut`、`easing` 与 `hold`。每一帧由表达式设置目标通道，并按片段的缓入缓出权重与未驱动的值混合。 |
 | `aim`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 在 `target` 与 `targetPos` 中二选一，可选 `offset`、`axis: full|yaw`、`easeIn`、`easeOut`、`easing`。使对象的 -Z 轴朝向目标。 |
 | `splineik`（3D，场景 v4+） | `id`、`name`、`kind`、`chain`（两个或更多场景对象 ID，根关节在前，每个都是前一个的子对象）、`clips` | `path`（`Path3D` 场景对象 ID），可选 `distance`、`toDistance`（以场景单位计的弧长）、`easeIn`、`easeOut`、`easing`。见下文“3D 样条 IK 轨道”。 |
@@ -480,6 +481,35 @@ tracks:
 - **3D 旋转钳制**：旋转限制作用于文档中的欧拉角（`rotX`、`rotY`、`rotZ`，弧度），在四元数写入（`simulation`、`move3d`、`parent`、`ragdoll`、`copy`、`aim`、`ik`、`splineik`、`spring`）分解回欧拉角之后执行，再由钳制后的欧拉角重建 `scene3d.Node.Local.Rot`。
 - **与 `ik` 轨道的交互**：对象 `limits` 在 `ik` 轨道求解之后执行，之后不会重新求解，因此对 `ik` 关节（`upper` 或 `lower`）施加对象级 `limits` 可能让 `end` 偏离目标——这与 Blender 的约束栈顺序一致。若需在 `ik` 求解内部执行的铰链或摆动锥关节约束，请使用上文 `ik` 轨道自身的 `limits` 列表。
 - **与 2D `bound` 行为组件的区别**：2D `bound` 组件只在玩法阶段 `BuiltScene.Step` 时把对象的 2D 位置限制在场景或相机视野矩形内；而 `limits` 是逐对象的局部范围约束，同时覆盖 2D 与 3D 中的位置、旋转与缩放，在场景构建与过场动画摆放后生效。
+
+### 拉伸轨道（3D）
+
+`kind: stretch` 轨道将 3D 场景对象的局部轴指向移动目标对象或世界坐标点，并按距离缩放该轴，同时在垂直轴上保持体积：连接两个运动部件的活塞杆或液压臂、绳索或激光束、随盖子开合压缩的弹簧，或卡通挤压拉伸肢体。对象的原点是固定端；将可见几何体沿 `axis` 偏移放置（例如在枢轴下放一个 `y: 0.5` 的单位立方体子对象），即可让对象从原点精确拉伸到目标。
+
+```yaml
+- id: piston
+  kind: stretch
+  object: rod_pivot           # 场景对象 ID（其原点为固定端）
+  axis: y                     # 可选局部轴：x、y（默认）、z、-x、-y 或 -z
+  volume: xz                  # 可选：xz（默认）、x、z 或 none
+  # restLength: 1.0           # 可选正静止长度；默认在创建播放器时取对象到首个片段目标的距离
+  clips:
+    - id: follow
+      start: 0s
+      duration: 2s
+      target: crank_pin       # 场景对象 ID，或者
+      # targetPos: [x, y, z]  # 世界坐标点
+      bulge: 1                # 可选体积变化指数，默认 1
+      easeIn: 200ms           # 可选混合，与 ik 片段相同
+      easeOut: 200ms
+```
+
+- 每一帧都在 `object` 父对象的空间中求解（因此父对象带旋转和非均匀缩放时，绘制出的远端仍会准确落到目标上）：先用最短摆动旋转把 `object` 的局部 `axis` 转向目标方向（保留绕 `axis` 的扭转），再把 `axis` 方向的缩放设为 `rest * (d / restLength)`，其中 `d` 为父空间中的当前距离，`rest` 为 `NewTimelinePlayer` 时 `object` 沿 `axis` 的缩放。
+- 记拉伸比 `ratio = d / restLength`：`volume: xz`（默认）将与 `axis` 垂直的两条轴都乘以 `(1 / ratio)^(bulge / 2)`；`volume: x` 将第一条垂直轴（`y`/`-y`/`z`/`-z` 对应 X，`x`/`-x` 对应 Y）乘以 `(1 / ratio)^bulge`；`volume: z` 将第二条垂直轴（`y`/`-y`/`x`/`-x` 对应 Z，`z`/`-z` 对应 Y）乘以 `(1 / ratio)^bulge`；`volume: none` 不改动垂直轴。距离为零或 `restLength` 为零时，保持前面轨道留下的姿态。
+- 省略 `restLength` 时，`NewTimelinePlayer` 会在父空间中捕获 `object` 原点到轨道第一个片段目标的初始距离，因此以任意顺序 `Seek(t)` 都与逐步推进得到相同姿态。显式给出的 `restLength` 必须有限且大于 0。
+- 求解只写入 `object` 的局部旋转与缩放（同时写到其 `scene3d.Node` 与场景对象上），按 `easeIn`、`easeOut` 与 `easing` 混合到前面轨道留下的姿态上（旋转球面插值、缩放线性插值）；不接受 `hold`。每一帧开始时，在前面轨道运行之前，`object` 的局部旋转与缩放都会重置为 `NewTimelinePlayer` 时的值；片段之外保持前面轨道给出的姿态，`Reset` 还原其在场景文件中的旋转与缩放。
+- 多条 `stretch` 轨道按文件顺序在 actor、animation、activation、`driver`、`parent`、`copy` 与 `aim` 轨道之后、`ik`、`splineik`、`spring` 与相机轨道之前求解，因此以拉伸对象的子对象为目标的相机、`spring` 链或 `ik` 链条在同一帧就能看到拉伸后的姿态。
+- `stretch` 轨道只用于 3D。`Parse` 拒绝缺少或空白的 `object`、轨道级 `target`、未知的 `axis` 或 `volume`、非有限或非正的 `restLength`、其他轨道类型上的 `object`/`axis`/`volume`/`restLength`、没有恰好一个 `target` 或 `targetPos` 的片段、非有限的 `targetPos` 或 `bulge`、其他轨道类型上的 `bulge`、片段上的 `hold` 或其他轨道字段、与 2D 动作混用，以及同一过场动画中兼作 `ik` 轨道受控关节（`upper`、`lower` 或非末端 `chain` 条目）的 `object`。`NewTimelinePlayer` 与 `game check` 拒绝 2D 或低于 v4 的场景、场景中不存在的 `object` 或片段 `target`，以及指向 `object` 自身或其子孙对象的片段 `target`。
 
 ### 信号标记、激活、动画片段、控制与自定义轨道
 

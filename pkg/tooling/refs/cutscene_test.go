@@ -201,6 +201,10 @@ tracks:
     chain: [t0, t1]
     clips:
       - {start: 0s, duration: 2s, path: tail_curve}
+  - kind: stretch
+    object: rod_pivot
+    clips:
+      - {start: 0s, duration: 2s, target: crank_pin}
 `
 	fsys := fstest.MapFS{
 		"game.yaml":                     {Data: []byte(gameHead)},
@@ -223,6 +227,8 @@ tracks:
 		`cutscenes/pedal.cutscene.yaml:20:13 cutscene splineik chain "t0" in scenes/rig.scene.yaml`,
 		`cutscenes/pedal.cutscene.yaml:20:17 cutscene splineik chain "t1" in scenes/rig.scene.yaml`,
 		`cutscenes/pedal.cutscene.yaml:22:41 cutscene path "tail_curve" in scenes/rig.scene.yaml`,
+		`cutscenes/pedal.cutscene.yaml:24:13 cutscene stretch object "rod_pivot" in scenes/rig.scene.yaml`,
+		`cutscenes/pedal.cutscene.yaml:26:43 cutscene target "crank_pin" in scenes/rig.scene.yaml`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

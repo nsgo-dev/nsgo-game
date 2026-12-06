@@ -1695,3 +1695,109 @@ tracks:
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
 	}
 }
+
+func TestCheckCutsceneStretchTracks(t *testing.T) {
+	const scene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: rod_pivot
+        mesh: sphere
+        children:
+          - id: rod
+            "y": 0.5
+            mesh: box
+            children:
+              - id: rod_tip
+                "y": 0.5
+                mesh: sphere
+      - id: crank_pin
+        "y": 1
+        mesh: sphere
+`
+	const valid = `version: 2
+kind: timeline
+scene: scenes/piston.scene.yaml
+length: 2s
+tracks:
+  - kind: stretch
+    object: rod_pivot
+    clips:
+      - {start: 0s, duration: 1s, target: crank_pin}
+      - {start: 1s, duration: 1s, targetPos: [1, 2, 0], bulge: 1.5}
+`
+	const broken = `version: 2
+kind: timeline
+scene: scenes/piston.scene.yaml
+length: 2s
+tracks:
+  - kind: stretch
+    object: gone
+    clips:
+      - {id: lost, start: 0s, duration: 1s, target: nowhere}
+  - kind: stretch
+    object: rod_pivot
+    clips:
+      - {id: self, start: 0s, duration: 1s, target: rod_pivot}
+      - {id: desc, start: 1s, duration: 1s, target: rod_tip}
+`
+	const in2D = `version: 2
+kind: timeline
+scene: scenes/level_01.scene.yaml
+length: 1s
+tracks:
+  - kind: stretch
+    object: door
+`
+	const badParse = `version: 2
+kind: timeline
+scene: scenes/piston.scene.yaml
+length: 1s
+tracks:
+  - kind: stretch
+    object: rod_pivot
+    axis: diagonal
+`
+	const ikConflict = `version: 2
+kind: timeline
+scene: scenes/piston.scene.yaml
+length: 1s
+tracks:
+  - kind: ik
+    upper: rod_pivot
+    lower: rod
+    end: rod_tip
+  - kind: stretch
+    object: rod_pivot
+`
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                           {Data: []byte("name: test\n")},
+		"scenes/piston.scene.yaml":            {Data: []byte(scene)},
+		"scenes/level_01.scene.yaml":          {Data: []byte(testCutsceneScene)},
+		"cutscenes/valid.cutscene.yaml":       {Data: []byte(valid)},
+		"cutscenes/broken.cutscene.yaml":      {Data: []byte(broken)},
+		"cutscenes/in_2d.cutscene.yaml":       {Data: []byte(in2D)},
+		"cutscenes/bad_parse.cutscene.yaml":   {Data: []byte(badParse)},
+		"cutscenes/ik_conflict.cutscene.yaml": {Data: []byte(ikConflict)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{
+		`cutscenes/bad_parse.cutscene.yaml:8: tracks[0].axis: cutscene: track 0 (stretch): unknown axis "diagonal" (want x, y, z, -x, -y or -z)`,
+		`cutscenes/broken.cutscene.yaml:7: cutscene stretch object "gone": scene "scenes/piston.scene.yaml" has no object "gone"`,
+		`cutscenes/broken.cutscene.yaml:9: cutscene stretch target "nowhere": scene "scenes/piston.scene.yaml" has no object "nowhere"`,
+		`cutscenes/broken.cutscene.yaml:13: cutscene clip "self": stretch target "rod_pivot" is the object or a descendant of object "rod_pivot"`,
+		`cutscenes/broken.cutscene.yaml:14: cutscene clip "desc": stretch target "rod_tip" is the object or a descendant of object "rod_pivot"`,
+		`cutscenes/ik_conflict.cutscene.yaml:11: tracks[1].object: cutscene: track 1 (stretch): object "rod_pivot" is also upper of ik track 0 (ik requires uniform scale)`,
+		`cutscenes/in_2d.cutscene.yaml:6: cutscene stretch track: stretch tracks require a version 4+ 3D scene, but "scenes/level_01.scene.yaml" is version 2`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}

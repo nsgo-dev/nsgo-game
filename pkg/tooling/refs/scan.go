@@ -136,6 +136,8 @@ const (
 	FieldCutsceneSpringTip = "cutscene spring tip"
 	// FieldCutsceneSpringCollider is a scene object ID a spring track names in spring.colliders[].object (CutsceneObjectRef).
 	FieldCutsceneSpringCollider = "cutscene spring collider"
+	// FieldCutsceneStretchObject is the scene object ID a stretch track names in object (CutsceneObjectRef).
+	FieldCutsceneStretchObject = "cutscene stretch object"
 	// FieldMusicSource is a single-track audio path referenced by a music resource clip.
 	FieldMusicSource = "music source"
 	// FieldMusicStem is a synchronized stem audio path referenced by a music resource clip.
@@ -230,7 +232,7 @@ type CutsceneObjectRef struct {
 	Line, Column int
 	// Scene is the cutscene's scene path as File writes it, or "" when it names none.
 	Scene string
-	// Field says what the ID is: FieldCutsceneTarget, FieldCutscenePath, FieldCutsceneIKUpper, FieldCutsceneIKLower, FieldCutsceneIKEnd, FieldCutsceneIKLimit, FieldCutsceneIKChain, FieldCutsceneSplineIKChain, FieldCutsceneParent, FieldCutsceneSpringRoot, FieldCutsceneSpringTip or FieldCutsceneSpringCollider.
+	// Field says what the ID is: FieldCutsceneTarget, FieldCutscenePath, FieldCutsceneIKUpper, FieldCutsceneIKLower, FieldCutsceneIKEnd, FieldCutsceneIKLimit, FieldCutsceneIKChain, FieldCutsceneSplineIKChain, FieldCutsceneParent, FieldCutsceneSpringRoot, FieldCutsceneSpringTip, FieldCutsceneSpringCollider or FieldCutsceneStretchObject.
 	Field string
 	// Object is the scene object ID.
 	Object string
@@ -1361,6 +1363,7 @@ func (p *Project) cutsceneRefs(f *File, doc *yaml.Node) {
 		for _, col := range items(field(field(tr, "spring"), "colliders")) {
 			object(field(col, "object"), FieldCutsceneSpringCollider)
 		}
+		object(field(tr, "object"), FieldCutsceneStretchObject)
 		for _, cl := range items(field(tr, "clips")) {
 			object(field(cl, "target"), FieldCutsceneTarget)
 			object(field(cl, "path"), FieldCutscenePath)

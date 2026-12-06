@@ -395,6 +395,7 @@ func (p *TimelinePlayer) evalKinematicTracks3D(at time.Duration) {
 	p.evalDriverTracksAt(at, false, false)
 	p.evalParent(at)
 	p.evalConstraints(at)
+	p.evalStretch(at)
 	p.evalIK(at)
 	p.evalSplineIK(at)
 }
