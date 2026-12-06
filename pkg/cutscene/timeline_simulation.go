@@ -257,10 +257,16 @@ func (p *TimelinePlayer) evalSimulations(at time.Duration) {
 		nextStep := sim.curStep + 1
 		if p.hasKinematicSimBody() {
 			usedKinematic = true
+			if sim.curStep == 0 {
+				// The world holds the scene's initial pose at step 0, not the animated pose at the clip start, so place kinematic bodies there at rest first; otherwise the first step would read the jump from the initial pose as a velocity.
+				p.restoreBasePoseForKinematic3D()
+				p.evalKinematicTracks3D(clipStart)
+				p.syncKinematicBodiesFromScene(false)
+			}
 			stepAt := clipStart + time.Duration(nextStep)*time.Second/simulationStepRate
 			p.restoreBasePoseForKinematic3D()
 			p.evalKinematicTracks3D(stepAt)
-			p.syncKinematicBodiesFromScene()
+			p.syncKinematicBodiesFromScene(true)
 		}
 		sim.world.Step(simulationStep)
 		sim.curStep = nextStep
@@ -400,10 +406,12 @@ func (p *TimelinePlayer) evalKinematicTracks3D(at time.Duration) {
 	p.evalSplineIK(at)
 }
 
-func (p *TimelinePlayer) syncKinematicBodiesFromScene() {
+// syncKinematicBodiesFromScene moves each bound kinematic body to its object's evaluated world pose. With deriveVel, the body's Vel and AngVel become the motion from its current pose to the new one over one fixed step, because the contact solver takes a kinematic body's motion from its velocity and a body teleported at rest only pushes dynamic bodies out of overlap without transferring momentum; without deriveVel the body is placed at rest.
+func (p *TimelinePlayer) syncKinematicBodiesFromScene(deriveVel bool) {
 	if p.sim == nil {
 		return
 	}
+	dtSec := float32(simulationStep.Seconds())
 	for _, bd := range p.sim.bindings {
 		if !bd.body.Kinematic {
 			continue
@@ -412,9 +420,18 @@ func (p *TimelinePlayer) syncKinematicBodiesFromScene() {
 		if !isFiniteVec3(wt.Pos) || !isFiniteQuat(wt.Rot) {
 			continue
 		}
-		bd.body.Pos = physics3d.Vec3{X: wt.Pos.X, Y: wt.Pos.Y, Z: wt.Pos.Z}
-		rot := wt.Rot.Norm()
-		bd.body.Rot = physics3d.Quat{X: rot.X, Y: rot.Y, Z: rot.Z, W: rot.W}.Norm()
+		pos := physics3d.Vec3{X: wt.Pos.X, Y: wt.Pos.Y, Z: wt.Pos.Z}
+		r := wt.Rot.Norm()
+		rot := physics3d.Quat{X: r.X, Y: r.Y, Z: r.Z, W: r.W}.Norm()
+		if deriveVel {
+			bd.body.Vel = pos.Sub(bd.body.Pos).Scale(1 / dtSec)
+			bd.body.AngVel = physics3d.AngularVelocityBetween(bd.body.Rot, rot, dtSec)
+		} else {
+			bd.body.Vel = physics3d.Vec3{}
+			bd.body.AngVel = physics3d.Vec3{}
+		}
+		bd.body.Pos = pos
+		bd.body.Rot = rot
 	}
 }
 

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/detmath"
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/physics3d"
@@ -253,7 +252,7 @@ func (p *Physics) stepOnce(dt, nextTime time.Duration) {
 			newRot := normPhysicsQuat(curWorld.Rot)
 			if dtSec > 0 {
 				bind.body.Vel = newPos.Sub(bind.body.Pos).Scale(1 / dtSec)
-				bind.body.AngVel = quatDeltaToAngVel(bind.body.Rot, newRot, dtSec)
+				bind.body.AngVel = physics3d.AngularVelocityBetween(bind.body.Rot, newRot, dtSec)
 			} else {
 				bind.body.Vel = physics3d.Vec3{}
 				bind.body.AngVel = physics3d.Vec3{}
@@ -410,34 +409,6 @@ func normPhysicsQuat(q math3d.Quat) physics3d.Quat {
 	}
 	n := q.Norm()
 	return physics3d.Quat{X: n.X, Y: n.Y, Z: n.Z, W: n.W}
-}
-
-func quatDeltaToAngVel(prevRot, newRot physics3d.Quat, dtSec float32) physics3d.Vec3 {
-	if dtSec <= 0 {
-		return physics3d.Vec3{}
-	}
-	if prevRot.IsIdentity() {
-		prevRot = physics3d.QuatIdentity()
-	} else {
-		prevRot = prevRot.Norm()
-	}
-	if newRot.IsIdentity() {
-		newRot = physics3d.QuatIdentity()
-	} else {
-		newRot = newRot.Norm()
-	}
-	dot := float32(float32(prevRot.X*newRot.X)+float32(prevRot.Y*newRot.Y)) + float32(float32(prevRot.Z*newRot.Z)+float32(prevRot.W*newRot.W))
-	if dot < 0 {
-		newRot = physics3d.Quat{X: -newRot.X, Y: -newRot.Y, Z: -newRot.Z, W: -newRot.W}
-	}
-	dq := newRot.Mul(prevRot.Conjugate()).Norm()
-	v := physics3d.Vec3{X: dq.X, Y: dq.Y, Z: dq.Z}
-	sinHalf := v.Len()
-	if sinHalf < 1e-7 {
-		return physics3d.Vec3{}
-	}
-	angle := float32(2 * detmath.Atan2(float64(sinHalf), float64(dq.W)))
-	return v.Scale(angle / (sinHalf * dtSec))
 }
 
 // physicsAssetResolver resolves glTF models, terrain heightfields, and physics materials for BuildPhysics, preferring caller's resolver and falling back to b's built terrains and ModelResolver.

@@ -1081,6 +1081,145 @@ tracks:
 	})
 }
 
+// TestSimulationKinematicBodyCarriesTrackVelocity checks that a kinematic body moved by timeline tracks gets Vel and AngVel from its per-step motion (#3560): the contact solver takes a kinematic body's motion from its velocity, so a body teleported at rest would only shove the crate out of overlap and leave it touching the pusher after the pusher stops. The pusher's scene pose is away from the clip's fromPos, so the first step must measure its motion from the pose at the clip start rather than from the initial pose.
+func TestSimulationKinematicBodyCarriesTrackVelocity(t *testing.T) {
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+        y: -0.5
+        scaleX: 40
+        scaleY: 1
+        scaleZ: 40
+      - id: pusher
+        mesh: box
+        x: -5
+        y: 0.5
+      - id: crate
+        mesh: box
+        x: 0
+        y: 0.5
+      - id: spinner
+        mesh: box
+        y: 0.5
+        z: 10
+`
+	const cutYAML = `version: 2
+kind: timeline
+length: 2s
+tracks:
+  - id: sim
+    kind: simulation
+    clips:
+      - start: 0s
+        duration: 2s
+  - id: move_pusher
+    kind: actor
+    target: pusher
+    clips:
+      - start: 0s
+        duration: 1s
+        action: move3d
+        fromPos: [-2, 0.5, 0]
+        toPos: [2, 0.5, 0]
+        fromRot: [0, 0, 0]
+        toRot: [0, 0, 0]
+  - id: spin
+    kind: actor
+    target: spinner
+    clips:
+      - start: 0s
+        duration: 1s
+        action: move3d
+        fromPos: [0, 0.5, 10]
+        toPos: [0, 0.5, 10]
+        fromRot: [0, 0, 0]
+        toRot: [0, 90, 0]
+`
+	c, err := cutscene.Parse([]byte(cutYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	type rig struct {
+		tl                     *cutscene.TimelinePlayer
+		world                  *physics3d.World
+		pusher, crate, spinner *physics3d.Body
+	}
+	newRig := func() rig {
+		doc, err := sceneformat.Parse([]byte(sceneYAML))
+		if err != nil {
+			t.Fatalf("parse scene: %v", err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		cube := physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}})
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 20, Y: 0.5, Z: 20}}),
+			physics3d.Vec3{Y: -0.5},
+		))
+		r := rig{world: w}
+		r.pusher = w.AddBody(physics3d.Body{Shape: cube, Pos: physics3d.Vec3{X: -5, Y: 0.5}, Mass: 1, Kinematic: true})
+		r.crate = w.AddBody(physics3d.NewDynamicBody(cube, physics3d.Vec3{Y: 0.5}, 1))
+		r.spinner = w.AddBody(physics3d.Body{Shape: cube, Pos: physics3d.Vec3{Y: 0.5, Z: 10}, Mass: 1, Kinematic: true})
+		r.tl, err = cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
+			Scene3D: &cutscene.Scene3DTarget{
+				Built:         built,
+				Physics:       w,
+				PhysicsBodies: map[string]*physics3d.Body{"pusher": r.pusher, "crate": r.crate, "spinner": r.spinner},
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewTimelinePlayer: %v", err)
+		}
+		return r
+	}
+	near := func(got, want float32) bool { return math.Abs(float64(got-want)) <= 1e-2 }
+	const quarterTurnPerSecond = float32(math.Pi / 2)
+
+	// One fixed step: the pusher moved 4/60 m from its clip-start pose, not 3 m from its initial scene pose.
+	first := newRig()
+	first.tl.Seek(20 * time.Millisecond)
+	if v := first.pusher.Vel; !near(v.X, 4) || !near(v.Y, 0) || !near(v.Z, 0) {
+		t.Fatalf("pusher Vel after the first step = %+v, want {4 0 0}", v)
+	}
+	if w := first.spinner.AngVel; !near(w.X, 0) || !near(w.Y, quarterTurnPerSecond) || !near(w.Z, 0) {
+		t.Fatalf("spinner AngVel after the first step = %+v, want {0 %v 0}", w, quarterTurnPerSecond)
+	}
+
+	stepped := newRig()
+	stepped.tl.Play()
+	stepPlayerTo(stepped.tl, 500*time.Millisecond)
+	if v := stepped.pusher.Vel; !near(v.X, 4) || !near(v.Y, 0) || !near(v.Z, 0) {
+		t.Fatalf("pusher Vel at 0.5s = %+v, want {4 0 0}", v)
+	}
+	if w := stepped.spinner.AngVel; !near(w.X, 0) || !near(w.Y, quarterTurnPerSecond) || !near(w.Z, 0) {
+		t.Fatalf("spinner AngVel at 0.5s = %+v, want {0 %v 0}", w, quarterTurnPerSecond)
+	}
+	if stepped.spinner.Vel != (physics3d.Vec3{}) || stepped.pusher.AngVel != (physics3d.Vec3{}) {
+		t.Fatalf("spinner Vel = %+v and pusher AngVel = %+v, want zero", stepped.spinner.Vel, stepped.pusher.AngVel)
+	}
+
+	stepPlayerTo(stepped.tl, 2*time.Second)
+	if stepped.pusher.Vel != (physics3d.Vec3{}) || stepped.spinner.AngVel != (physics3d.Vec3{}) {
+		t.Fatalf("after the movers stop, pusher Vel = %+v and spinner AngVel = %+v, want zero", stepped.pusher.Vel, stepped.spinner.AngVel)
+	}
+	// The pusher stops touching the crate at x = 3; a crate launched at 4 m/s slides on well past that.
+	if stepped.crate.Pos.X < 3.3 {
+		t.Fatalf("crate x at 2s = %v, want the pusher to launch it beyond 3.3", stepped.crate.Pos.X)
+	}
+
+	seeked := newRig()
+	seeked.tl.Seek(2 * time.Second)
+	if seeked.world.Checksum() != stepped.world.Checksum() {
+		t.Fatalf("Seek(2s) checksum %#x != stepped Update checksum %#x", seeked.world.Checksum(), stepped.world.Checksum())
+	}
+}
+
 // TestSimulationGoldenRender renders the #3264 repro drop scene through scenemodel.Renderer on the software GPU at t = 0.25s (crate in the air), 1.2s (mid-fall/bouncing) and 2.9s (at rest), checks each frame against testdata/golden/sim_*.png, and verifies that Seek (including out-of-order) and stepped Update produce identical pixels. UPDATE_GOLDEN=1 rewrites the references.
 func TestSimulationGoldenRender(t *testing.T) {
 	const (

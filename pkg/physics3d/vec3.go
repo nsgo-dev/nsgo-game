@@ -298,3 +298,32 @@ func IntegrateQuat(q Quat, angVel Vec3, dt float32) Quat {
 	dq := QuatFromAxisAngle(angVel.Scale(1/wLen), wLen*dt)
 	return dq.Mul(u).Norm()
 }
+
+// AngularVelocityBetween returns the world-space angular velocity that turns from into to over dt seconds along the shortest arc, the inverse of IntegrateQuat. It returns zero when dt is not positive or the two orientations are equal. Code that teleports a kinematic body each fixed step uses it, with the position delta divided by dt for Vel, so the contact solver sees the body's real motion.
+func AngularVelocityBetween(from, to Quat, dt float32) Vec3 {
+	if dt <= 0 {
+		return Vec3{}
+	}
+	if from.IsIdentity() {
+		from = QuatIdentity()
+	} else {
+		from = from.Norm()
+	}
+	if to.IsIdentity() {
+		to = QuatIdentity()
+	} else {
+		to = to.Norm()
+	}
+	dot := float32(float32(from.X*to.X)+float32(from.Y*to.Y)) + float32(float32(from.Z*to.Z)+float32(from.W*to.W))
+	if dot < 0 {
+		to = Quat{X: -to.X, Y: -to.Y, Z: -to.Z, W: -to.W}
+	}
+	dq := to.Mul(from.Conjugate()).Norm()
+	v := Vec3{X: dq.X, Y: dq.Y, Z: dq.Z}
+	sinHalf := v.Len()
+	if sinHalf < 1e-7 {
+		return Vec3{}
+	}
+	angle := float32(2 * detmath.Atan2(float64(sinHalf), float64(dq.W)))
+	return v.Scale(angle / (sinHalf * dt))
+}
