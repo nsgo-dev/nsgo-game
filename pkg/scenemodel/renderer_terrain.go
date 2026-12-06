@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
@@ -535,16 +536,29 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 	fLayouts[render3d.LightGroup] = r.sceneLayout
 	fLayouts[render3d.PBRDrawGroup] = r.drawLayout
 	fLayouts[BaseColorGroup] = r.texLayout
-	for id := range r.foliagePipes[s] {
-		doubleSided, blend := id&1 != 0, id&2 != 0
+	ids := []int{0, 1, 2, 3, 4, 5, 6, 7}
+	for _, t := range r.built.TerrainList {
+		if t == nil {
+			continue
+		}
+		for _, fl := range t.Foliage {
+			if fl == nil {
+				continue
+			}
+			for _, fp := range fl.Parts {
+				if id := int(DrawPipeline(fp.Material)); !slices.Contains(ids, id) {
+					ids = append(ids, id)
+				}
+			}
+		}
+	}
+	for _, id := range ids {
+		blend := id&2 != 0
 		mod, pipeSuffix := fMod, fSuffix
 		if id&unlitPipeline != 0 {
 			mod, pipeSuffix = fUnlitMod, fUnlitSuffix
 		}
-		cull := gpu.CullBack
-		if doubleSided {
-			cull = gpu.CullNone
-		}
+		cull, depth := pipelineState(id, depthFormat)
 		target := gpu.ColorTargetState{Format: colorFormat, WriteMask: gpu.ColorWriteAll}
 		if blend {
 			target.Blend = gpu.BlendAlpha()
@@ -556,7 +570,7 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
 			VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout(), render3d.InstancedMeshLayout()},
 			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
-			DepthStencil:  &gpu.DepthStencilState{Format: depthFormat, DepthWrite: !blend, DepthCompare: gpu.CompareLess},
+			DepthStencil:  depth,
 			Targets:       []gpu.ColorTargetState{target},
 			SampleCount:   opts.SampleCount,
 			Retained:      opts.Retained,

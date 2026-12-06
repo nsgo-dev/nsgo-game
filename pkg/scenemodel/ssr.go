@@ -187,7 +187,7 @@ func getSSRBlitShader() (*gpu.ShaderModule, error) {
 type ssrState struct {
 	pass        *render3d.SSRPass
 	normalTex   *gpu.Texture
-	normalPipes [4]*gpu.Pipeline // bit 0: doubleSided, bit 1: mirrored (CW front face)
+	normalPipes [6]*gpu.Pipeline // 0-2 CCW (CullBack, CullNone, CullFront), 3-5 CW (mirrored)
 	roughLayout *gpu.BindGroupLayout
 	whiteGroup  *gpu.BindGroup
 
@@ -463,6 +463,20 @@ func (r *Renderer) ensureSSRResources(w, h uint32, colorFmt, depthFmt, outFmt gp
 	return nil
 }
 
+// ssrNormalPipeIndex maps an opaque DrawItem PipelineID to its slot in ssrState.normalPipes: 0-2 CCW (CullBack, CullNone, CullFront), 3-5 CW (mirrored).
+func ssrNormalPipeIndex(id uint32) int {
+	cullIdx := 0
+	if id&cullFrontPipeline != 0 {
+		cullIdx = 2
+	} else if id&1 != 0 {
+		cullIdx = 1
+	}
+	if id&mirroredPipeline != 0 {
+		return cullIdx + 3
+	}
+	return cullIdx
+}
+
 func (r *Renderer) buildSSRNormalPipelines(depthFmt gpu.TextureFormat) error {
 	mod, err := getSSRNormalRoughnessShader()
 	if err != nil {
@@ -474,16 +488,12 @@ func (r *Renderer) buildSSRNormalPipelines(depthFmt gpu.TextureFormat) error {
 		r.texLayout,
 		r.ssr.roughLayout,
 	}
-	var pipes [4]*gpu.Pipeline
+	var pipes [6]*gpu.Pipeline
+	cullModes := [3]gpu.CullMode{gpu.CullBack, gpu.CullNone, gpu.CullFront}
 	for id := range pipes {
-		doubleSided := id&1 != 0
-		mirrored := id&2 != 0
-		cull := gpu.CullBack
-		if doubleSided {
-			cull = gpu.CullNone
-		}
+		cull := cullModes[id%3]
 		frontFace := gpu.FrontCCW
-		if mirrored {
+		if id >= 3 {
 			frontFace = gpu.FrontCW
 		}
 		p, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
@@ -598,7 +608,7 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 	pass.SetBindGroup(0, r.cam.BindGroup())
 	var lastPipe *gpu.Pipeline
 	for _, rd := range r.plan.Opaque {
-		if rd.PipelineID == fogVolumePipelineID {
+		if rd.PipelineID == fogVolumePipelineID || isOverlay(rd) {
 			continue
 		}
 		pr := r.partRecordFor(rd.ID)
@@ -617,8 +627,7 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 		if mat.roughGroup != nil && mat.roughGroup.Valid() {
 			roughGroup = mat.roughGroup
 		}
-		pipeIdx := (rd.PipelineID & 1) | ((rd.PipelineID & mirroredPipeline) >> 1)
-		pipe := s.normalPipes[pipeIdx]
+		pipe := s.normalPipes[ssrNormalPipeIndex(rd.PipelineID)]
 		if pipe != lastPipe {
 			pass.SetPipeline(pipe)
 			lastPipe = pipe

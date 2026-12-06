@@ -136,7 +136,7 @@ func TestMirroredPartsSelectTheClockwisePipelines(t *testing.T) {
 	if ids["plain"] != 0 || ids["mirrorX"] != mirroredPipeline || ids["mirrorXZ"] != 0 {
 		t.Fatalf("pipelines = %v, want only mirrorX on %d", ids, mirroredPipeline)
 	}
-	for id := mirroredPipeline; id < len(r.pipes[ShadingLit]); id++ {
+	for id := mirroredPipeline; id < 2*mirroredPipeline; id++ {
 		if r.pipes[ShadingLit][id] == nil {
 			t.Fatalf("mirrored pipeline %d missing after a mirrored part was prepared", id)
 		}
@@ -167,7 +167,7 @@ func TestMirroredPartsSelectTheClockwisePipelines(t *testing.T) {
 	if ids["plain"] != unlitPipeline || ids["mirrorXZ"] != unlitPipeline|mirroredPipeline {
 		t.Fatalf("unlit pipelines = %v, want plain=%d mirrorXZ=%d", ids, unlitPipeline, unlitPipeline|mirroredPipeline)
 	}
-	for id := mirroredPipeline; id < len(r.pipes[ShadingUnlit]); id++ {
+	for id := mirroredPipeline; id < 2*mirroredPipeline; id++ {
 		if r.pipes[ShadingUnlit][id] == nil {
 			t.Fatalf("ShadingUnlit mirrored pipeline %d missing", id)
 		}

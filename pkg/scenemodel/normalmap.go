@@ -14,8 +14,8 @@ import (
 
 // Normal maps on Renderer's lit path (#3213). A part whose material has a NormalTexture and whose mesh has UVs gets one tangent per vertex at Build; Renderer uploads them as a second vertex buffer and draws the part with a pipeline variant that binds the normal map next to the PBR maps and perturbs the shading normal with the interpolated tangent frame. The frame comes from vertex data only, never from dpdx/dpdy: on NSGo's software GPU derivatives are always zero. Parts without a normal map keep their meshes, pipelines and bind groups exactly as before.
 
-// normalMapPipelineBit is set in the render3d.DrawItem PipelineID of a part Renderer draws with its normal map; the bits below it are DrawPipeline's (0-7) and mirroredPipeline (8).
-const normalMapPipelineBit uint32 = 16
+// normalMapPipelineBit is set in the render3d.DrawItem PipelineID of a part Renderer draws with its normal map; the bits below it are DrawPipeline's (bits 0-2, 4-6) and mirroredPipeline (bit 3).
+const normalMapPipelineBit uint32 = 128
 
 // normalMapTangentLocation is the shader @location of the tangent attribute in the normal-mapped pipelines' second vertex buffer.
 const normalMapTangentLocation = 3
@@ -25,15 +25,6 @@ const normalMapTangentStride = 16
 
 // normalMapParamsSize is the byte size of the normal-mapped material uniform: the normal scale in X, the rest reserved.
 const normalMapParamsSize = 16
-
-// normalPipeIndex maps a lit DrawItem PipelineID (with or without mirroredPipeline and normalMapPipelineBit) to its slot in Renderer.normalPipes (0-3 CCW, 4-7 CW).
-func normalPipeIndex(id uint32) int {
-	idx := int(id & 3)
-	if id&mirroredPipeline != 0 {
-		idx |= lmMirroredPipeline
-	}
-	return idx
-}
 
 // effectiveNormalScale returns s when it is finite and non-zero, or 0 otherwise, so NaN, Inf, -0 and 0 all disable normal perturbation safely.
 func effectiveNormalScale(s float32) float32 {
@@ -207,7 +198,7 @@ func compileNormalMapShader(src string) (*gpu.ShaderModule, error) {
 	return mod, nil
 }
 
-// createNormalMapPipeline creates the normal-mapped variant of the lit pipeline desc using the compiled shader module mod and stores it at r.normalPipes[normalPipeIndex(id)].
+// createNormalMapPipeline creates the normal-mapped variant of the lit pipeline desc using the compiled shader module mod and stores it at r.normalPipes[litPipeIndex(uint32(id))].
 func (r *Renderer) createNormalMapPipeline(desc gpu.PipelineDesc, mod *gpu.ShaderModule, id int) error {
 	desc.Label += ".normalmap"
 	desc.Layouts = append(desc.Layouts[:BaseColorGroup:BaseColorGroup], r.normalTexLayout)
@@ -218,7 +209,7 @@ func (r *Renderer) createNormalMapPipeline(desc gpu.PipelineDesc, mod *gpu.Shade
 	if err != nil {
 		return fmt.Errorf("scenemodel: normal-mapped pipeline %d: %w", id, err)
 	}
-	r.normalPipes[normalPipeIndex(uint32(id))] = pipe
+	r.normalPipes[litPipeIndex(uint32(id))] = pipe
 	return nil
 }
 

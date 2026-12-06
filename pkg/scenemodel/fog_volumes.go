@@ -3,6 +3,7 @@ package scenemodel
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -433,7 +434,7 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 	volSlot := 0
 	maxSlots := r.fogVols.activeCount()
 	trans := r.plan.Transparent
-	foliageDrawn := false
+	foliageDrawn, overlaysDrawn := false, false
 	for i := 0; i < len(trans); {
 		if trans[i].PipelineID == fogVolumePipelineID {
 			j := i
@@ -461,19 +462,28 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 		}
 		moreAfter := j < len(trans)
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, moreAfter)); pass != nil {
-			r.drawList(pass, trans[i:j])
-			if !moreAfter && !foliageDrawn && r.hasTransparentFoliage() {
-				r.drawFoliage(pass, true)
-				foliageDrawn = true
+			r.drawList(pass, trans[i:j], false)
+			if !moreAfter {
+				if !foliageDrawn && r.hasTransparentFoliage() {
+					r.drawFoliage(pass, true)
+					foliageDrawn = true
+				}
+				r.drawList(pass, trans, true)
+				overlaysDrawn = true
 			}
 			pass.End()
 			preserve = true
 		}
 		i = j
 	}
-	if !foliageDrawn && r.hasTransparentFoliage() {
+	if (!foliageDrawn && r.hasTransparentFoliage()) || (!overlaysDrawn && slices.ContainsFunc(trans, isOverlay)) {
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, false)); pass != nil {
-			r.drawFoliage(pass, true)
+			if !foliageDrawn {
+				r.drawFoliage(pass, true)
+			}
+			if !overlaysDrawn {
+				r.drawList(pass, trans, true)
+			}
 			pass.End()
 			preserve = true
 		}
