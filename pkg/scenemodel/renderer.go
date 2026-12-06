@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -764,7 +765,16 @@ type Renderer struct {
 
 	particlePipes      map[particlePipeKey]*gpu.Pipeline
 	particleWhiteGroup *gpu.BindGroup
+	particleSceneDraws []particleDraw
 	particleDraws      []particleDraw
+	particleEmitters   []*particles.Emitter3D
+	particleExtBuffers []particleExtGPU
+	particleCamPos     math3d.Vec3
+	particleCamFwd     math3d.Vec3
+	particleCamRight   math3d.Vec3
+	particleCamUp      math3d.Vec3
+	hasParticleCam     bool
+	particlesDirty     bool
 
 	visTracker        render3d.VisibilityTracker
 	objNames          []string
@@ -3307,7 +3317,7 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	r.drawList(pass, r.plan.Opaque, true)
 }
 
-// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters, and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID.
+// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters (both built into the scene and set via SetParticles3D), and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID.
 func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -3324,11 +3334,12 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	r.drawList(pass, r.plan.Transparent, true)
 }
 
-// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks, static fur strands and opaque foliage) first, then the blended ones back to front along with any live 3D particle emitters. pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
+// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks, static fur strands and opaque foliage) first, then the blended ones back to front along with any live 3D particle emitters (both built into the scene and set via SetParticles3D). pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
 func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
 	}
+	r.syncDirtyParticles()
 	if len(r.plan.Opaque) > 0 || len(r.terrains) > 0 || r.hasVisibleFur() {
 		r.DrawOpaque(pass)
 	}
@@ -3350,6 +3361,7 @@ func (r *Renderer) RecordScene(target render3d.ShadowPassTarget, desc gpu.Render
 	if r == nil || target == nil || r.cam == nil {
 		return
 	}
+	r.syncDirtyParticles()
 	pushDebugGroup(target, "render3d.scene")
 	defer popDebugGroup(target)
 
@@ -3500,6 +3512,7 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	if !render3d.FrameCaptureEnabled() {
 		return nil, nil
 	}
+	r.syncDirtyParticles()
 	if width <= 0 || height <= 0 {
 		vpW, vpH := r.effectiveViewport()
 		width, height = int(vpW), int(vpH)

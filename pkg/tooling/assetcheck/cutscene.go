@@ -323,6 +323,23 @@ func (c *checker) checkCutscene(p string) {
 						}
 					}
 				}
+				if cl.Particles3D != "" {
+					line := lineAt("tracks", tIdx, "clips", cIdx, "particles3d")
+					if sInfo != nil {
+						if sInfo.version < 4 {
+							c.problem(p, line, "cutscene clip %q: particles3d requires a version 4+ 3D scene, but %q is version %d", cutsceneClipName(cl, ci), doc.Scene, sInfo.version)
+						} else if !sInfo.is3D {
+							c.problem(p, line, "cutscene clip %q: particles3d cannot run in 2D scene %q", cutsceneClipName(cl, ci), doc.Scene)
+						}
+					}
+					if partPath, ok := c.fileRef(p, line, proj, cl.Particles3D, "cutscene particles3d"); ok {
+						if raw, rerr := fs.ReadFile(c.fsys, partPath); rerr == nil {
+							if _, perr := particles.UnmarshalConfig3DYAML(raw); perr != nil {
+								c.problem(p, line, "cutscene particles3d %q: %v", cl.Particles3D, perr)
+							}
+						}
+					}
+				}
 			}
 		default:
 			if !cutscene.IsBuiltinTrackKind(tr.Kind) && tr.Target != "" && sInfo != nil {

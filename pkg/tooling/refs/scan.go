@@ -95,22 +95,23 @@ const (
 	FieldTilemapSource       = "tilemap source"
 	FieldTilesetFile         = "tileset file"
 	// FieldSceneTile is a scene file path referenced by a YAML tileset's scenes[*].scene entry.
-	FieldSceneTile         = "scene tile"
-	FieldTexture           = "texture"
-	FieldExternalTileset   = "external tileset"
-	FieldTilesetImage      = "tileset image"
-	FieldTileImage         = "tile image"
-	FieldImageLayer        = "image layer"
-	FieldLevelBackground   = "level background"
-	FieldExternalLevel     = "external level"
-	FieldAtlasImage        = "atlas image"
-	FieldModelBuffer       = "model buffer"
-	FieldModelImage        = "model image"
-	FieldCutsceneSource    = "cutscene source"
-	FieldCutsceneAudio     = "cutscene audio"
-	FieldCutsceneAnimation = "cutscene animation"
-	FieldCutsceneNested    = "cutscene nested"
-	FieldCutsceneParticles = "cutscene particles"
+	FieldSceneTile           = "scene tile"
+	FieldTexture             = "texture"
+	FieldExternalTileset     = "external tileset"
+	FieldTilesetImage        = "tileset image"
+	FieldTileImage           = "tile image"
+	FieldImageLayer          = "image layer"
+	FieldLevelBackground     = "level background"
+	FieldExternalLevel       = "external level"
+	FieldAtlasImage          = "atlas image"
+	FieldModelBuffer         = "model buffer"
+	FieldModelImage          = "model image"
+	FieldCutsceneSource      = "cutscene source"
+	FieldCutsceneAudio       = "cutscene audio"
+	FieldCutsceneAnimation   = "cutscene animation"
+	FieldCutsceneNested      = "cutscene nested"
+	FieldCutsceneParticles   = "cutscene particles"
+	FieldCutsceneParticles3D = "cutscene particles3d"
 	// FieldCutsceneTarget is a scene object ID a cutscene names in a track's or a clip's target (CutsceneObjectRef).
 	FieldCutsceneTarget = "cutscene target"
 	// FieldCutscenePath is a Path3D scene object ID a cutscene clip names in path (CutsceneObjectRef).
@@ -1394,6 +1395,9 @@ func (p *Project) cutsceneRefs(f *File, doc *yaml.Node) {
 				}
 				if part := field(cl, "particles"); part != nil {
 					p.ref(f, part, FieldCutsceneParticles)
+				}
+				if part3d := field(cl, "particles3d"); part3d != nil {
+					p.ref(f, part3d, FieldCutsceneParticles3D)
 				}
 			}
 		}

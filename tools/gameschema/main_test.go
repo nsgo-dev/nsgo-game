@@ -935,6 +935,11 @@ tracks:
       - start: 4s
         duration: 2s
         particles: particles/sparks.particles.yaml
+      - start: 6s
+        duration: 2s
+        target: anvil
+        offset: [0, 0.3, 0]
+        particles3d: fx/sparks.particles3d.yaml
   - kind: parent
     target: cup
     clips:

@@ -265,10 +265,13 @@ func cutsceneHasDimensions(c Cutscene) (has2D, has3D bool) {
 			has3D = true
 		}
 		for ci := range tr.Clips {
-			a := tr.Clips[ci].Action
-			if a.Is2DOnly() {
+			cl := &tr.Clips[ci]
+			if cl.Action.Is2DOnly() {
 				has2D = true
-			} else if a.Is3DOnly() {
+			} else if cl.Action.Is3DOnly() {
+				has3D = true
+			}
+			if cl.Particles3D != "" {
 				has3D = true
 			}
 		}
@@ -392,6 +395,8 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 					resolveID(id)
 				}
 			case TrackAim, TrackCopy:
+				resolveID(tr.Target)
+			case TrackControl:
 				resolveID(tr.Target)
 			case TrackSplineIK:
 				for _, id := range tr.Chain {
@@ -562,6 +567,9 @@ func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 			if !sceneIs3D && cl.Action.Is3DOnly() {
 				return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "action"), fmt.Sprintf("cutscene: track %d clip %d (%s): 3D action %q is not valid in a 2D scene", ti, ci, clipLabelForErr(cl, ci), cl.Action))
 			}
+			if !sceneIs3D && cl.Particles3D != "" {
+				return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "particles3d"), fmt.Sprintf("cutscene: track %d clip %d (%s): particles3d clip is not valid in a 2D scene", ti, ci, clipLabelForErr(cl, ci)))
+			}
 		}
 	}
 	return timelineFieldError("tracks", "cutscene: cutscene action dimension does not match scene")
@@ -577,6 +585,9 @@ func first3DVersionError(c Cutscene, version int) error {
 			cl := &tr.Clips[ci]
 			if cl.Action.Is3DOnly() {
 				return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "action"), fmt.Sprintf("cutscene: track %d clip %d (%s): 3D action %q requires a version 4+ 3D scene, got scene version %d", ti, ci, clipLabelForErr(cl, ci), cl.Action, version))
+			}
+			if cl.Particles3D != "" {
+				return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "particles3d"), fmt.Sprintf("cutscene: track %d clip %d (%s): particles3d clip requires a version 4+ 3D scene, got scene version %d", ti, ci, clipLabelForErr(cl, ci), version))
 			}
 		}
 	}
@@ -643,6 +654,13 @@ func (p *TimelinePlayer) ensurePath3D(ti, ci int, pathID string) error {
 	}
 	p.paths3D[pathID] = curve
 	return nil
+}
+
+func (p *TimelinePlayer) objectWorldTransform3D(id string) math3d.Transform {
+	if n := p.nodes3D[id]; n != nil {
+		return n.WorldTransform()
+	}
+	return p.docWorldTransform3D(id)
 }
 
 func (p *TimelinePlayer) objectWorldMatrix3D(id string) math3d.Mat4 {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -27,12 +28,35 @@ type particleEmitterGPU struct {
 	texGroup *gpu.BindGroup
 }
 
+type particleExtGPU struct {
+	gpu      *particles.GPUParticles3D
+	flipbook bool
+}
+
 type particleDraw struct {
 	gpu      *particles.GPUParticles3D
 	pipe     *gpu.Pipeline
 	texGroup *gpu.BindGroup
+	name     string
+	blend    particles.ParticleBlendMode
 	count    int
 	depth    float32
+}
+
+// SetParticles3D sets the external 3D particle emitters drawn after transparent geometry during Draw, DrawTransparent, RecordScene and CaptureFrame. Passing no emitters clears the list; nil entries are ignored.
+//
+// Each emitter is uploaded into a renderer-owned particles.GPUParticles3D using the camera right and up axes from the last Prepare or PrepareScene call, drawn depth-tested without depth writes using the emitter's Blend mode, sorted back-to-front by camera depth together with built-in scene emitters (preserving submission order for equal depths), and released by Close.
+func (r *Renderer) SetParticles3D(emitters ...*particles.Emitter3D) {
+	if r == nil || r.closed {
+		return
+	}
+	r.particleEmitters = r.particleEmitters[:0]
+	for _, e := range emitters {
+		if e != nil {
+			r.particleEmitters = append(r.particleEmitters, e)
+		}
+	}
+	r.particlesDirty = true
 }
 
 func (r *Renderer) setupHandleParticles(slot uint32, b *Built) error {
@@ -147,6 +171,14 @@ func (r *Renderer) releaseHandleParticles(he *handleEntry) {
 
 func (r *Renderer) closeParticles() error {
 	var err error
+	for i := range r.particleExtBuffers {
+		if r.particleExtBuffers[i].gpu != nil {
+			err = errors.Join(err, r.particleExtBuffers[i].gpu.Close())
+			r.particleExtBuffers[i].gpu = nil
+		}
+	}
+	r.particleExtBuffers = nil
+	r.particleEmitters = nil
 	if r.particleWhiteGroup != nil {
 		err = errors.Join(err, r.particleWhiteGroup.Close())
 		r.particleWhiteGroup = nil
@@ -157,8 +189,37 @@ func (r *Renderer) closeParticles() error {
 		}
 		delete(r.particlePipes, k)
 	}
+	r.particleSceneDraws = nil
 	r.particleDraws = nil
+	r.hasParticleCam = false
+	r.particlesDirty = false
 	return err
+}
+
+func (r *Renderer) ensureExternalParticleBuffer(slot, capacity int, flipbook bool) (*particles.GPUParticles3D, error) {
+	for len(r.particleExtBuffers) <= slot {
+		r.particleExtBuffers = append(r.particleExtBuffers, particleExtGPU{})
+	}
+	cur := &r.particleExtBuffers[slot]
+	if cur.gpu != nil && cur.gpu.Valid() && cur.flipbook == flipbook {
+		return cur.gpu, nil
+	}
+	if cur.gpu != nil {
+		_ = cur.gpu.Close()
+		cur.gpu = nil
+	}
+	buf, err := particles.NewGPUParticles3D(nil, r.dev, particles.GPUParticles3DOptions{
+		Label:    fmt.Sprintf("%s.particles3d.ext.%d", r.label, slot),
+		Capacity: max(capacity, 1),
+		Flipbook: flipbook,
+		Retained: r.opts.Retained,
+	})
+	if err != nil {
+		return nil, err
+	}
+	cur.gpu = buf
+	cur.flipbook = flipbook
+	return buf, nil
 }
 
 func (r *Renderer) ensureParticleWhiteGroup() (*gpu.BindGroup, error) {
@@ -219,12 +280,19 @@ func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, tex
 }
 
 func (r *Renderer) prepareParticles(cam *scene3d.Camera, writeGPU bool) error {
-	r.particleDraws = r.particleDraws[:0]
 	layerMask := render3d.EffectiveLightMask(r.queue.LayerMask)
 	camPos := cam.Pos
 	camFwd := cam.Forward()
 	camRight := cam.Right()
 	camUp := cam.Up()
+	if writeGPU {
+		r.particleCamPos = camPos
+		r.particleCamFwd = camFwd
+		r.particleCamRight = camRight
+		r.particleCamUp = camUp
+		r.hasParticleCam = true
+		r.particleSceneDraws = r.particleSceneDraws[:0]
+	}
 
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
@@ -251,10 +319,10 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, writeGPU bool) error {
 			if n == 0 {
 				continue
 			}
-			if em.Emitter.Blend != particles.BlendAdditive {
-				em.Emitter.SortByDepth(camPos, camFwd)
-			}
 			if writeGPU {
+				if em.Emitter.Blend != particles.BlendAdditive {
+					em.Emitter.SortByDepth(camPos, camFwd)
+				}
 				flipbook := em.Emitter.Flipbook.Active()
 				textured := pe.texGroup != nil || flipbook
 				if pe.gpu == nil || pe.flipbook != flipbook {
@@ -290,10 +358,12 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, writeGPU bool) error {
 				}
 				if cnt := int(pe.gpu.Count()); cnt > 0 {
 					depth := em.Emitter.Position.Sub(camPos).Dot(camFwd)
-					r.particleDraws = append(r.particleDraws, particleDraw{
+					r.particleSceneDraws = append(r.particleSceneDraws, particleDraw{
 						gpu:      pe.gpu,
 						pipe:     pipe,
 						texGroup: texGroup,
+						name:     em.Object,
+						blend:    em.Emitter.Blend,
 						count:    cnt,
 						depth:    depth,
 					})
@@ -306,22 +376,135 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, writeGPU bool) error {
 			r.plan.Stats.Vertices += 4 * uint64(n)
 		}
 	}
+
+	extStats, err := r.prepareExternalParticles(writeGPU)
+	if err != nil {
+		return err
+	}
+	r.plan.Stats = r.plan.Stats.Add(extStats)
+	return nil
+}
+
+func (r *Renderer) prepareExternalParticles(writeGPU bool) (render3d.RenderStats, error) {
+	var stats render3d.RenderStats
+	if !writeGPU {
+		for _, e := range r.particleEmitters {
+			if e == nil {
+				continue
+			}
+			n := e.TotalCount()
+			if n == 0 {
+				continue
+			}
+			stats.Particles += n
+			stats.TransparentDraws++
+			stats.TotalDrawCalls++
+			stats.Triangles += 2 * uint64(n)
+			stats.Vertices += 4 * uint64(n)
+		}
+		return stats, nil
+	}
+
+	r.particleDraws = append(r.particleDraws[:0], r.particleSceneDraws...)
+	for i, e := range r.particleEmitters {
+		if e == nil {
+			continue
+		}
+		n := e.TotalCount()
+		if n == 0 {
+			if i < len(r.particleExtBuffers) && r.particleExtBuffers[i].gpu.Valid() {
+				_ = r.particleExtBuffers[i].gpu.Upload(nil, r.particleCamRight, r.particleCamUp)
+			}
+			continue
+		}
+		stats.Particles += n
+		stats.TransparentDraws++
+		stats.TotalDrawCalls++
+		stats.Triangles += 2 * uint64(n)
+		stats.Vertices += 4 * uint64(n)
+
+		if e.Blend != particles.BlendAdditive {
+			e.SortByDepth(r.particleCamPos, r.particleCamFwd)
+		}
+		flipbook := e.Flipbook.Active()
+		pipe, err := r.ensureParticlePipeline(e.Blend, flipbook, flipbook)
+		if err != nil {
+			return render3d.RenderStats{}, err
+		}
+		var texGroup *gpu.BindGroup
+		if flipbook {
+			texGroup, err = r.ensureParticleWhiteGroup()
+			if err != nil {
+				return render3d.RenderStats{}, err
+			}
+		}
+		buf, err := r.ensureExternalParticleBuffer(i, max(n, e.MaxParticles), flipbook)
+		if err != nil {
+			return render3d.RenderStats{}, fmt.Errorf("scenemodel: particles3d buffer: %w", err)
+		}
+		if err := buf.Upload(e, r.particleCamRight, r.particleCamUp); err != nil {
+			return render3d.RenderStats{}, fmt.Errorf("scenemodel: particles3d upload: %w", err)
+		}
+		if cnt := int(buf.Count()); cnt > 0 {
+			depth := e.Position.Sub(r.particleCamPos).Dot(r.particleCamFwd)
+			r.particleDraws = append(r.particleDraws, particleDraw{
+				gpu:      buf,
+				pipe:     pipe,
+				texGroup: texGroup,
+				name:     fmt.Sprintf("particles3d[%d]", i),
+				blend:    e.Blend,
+				count:    cnt,
+				depth:    depth,
+			})
+		}
+	}
+	for i := len(r.particleEmitters); i < len(r.particleExtBuffers); i++ {
+		if r.particleExtBuffers[i].gpu.Valid() {
+			_ = r.particleExtBuffers[i].gpu.Upload(nil, math3d.Vec3{}, math3d.Vec3{})
+		}
+	}
 	if len(r.particleDraws) > 1 {
 		slices.SortStableFunc(r.particleDraws, func(a, b particleDraw) int {
 			return cmp.Compare(b.depth, a.depth)
 		})
 	}
-	return nil
+	r.particlesDirty = false
+	return stats, nil
+}
+
+func (r *Renderer) syncDirtyParticles() {
+	if r != nil && !r.closed && r.particlesDirty && r.hasParticleCam {
+		_, _ = r.prepareExternalParticles(true)
+	}
 }
 
 func (r *Renderer) hasParticles() bool {
-	return len(r.particleDraws) > 0
+	if r == nil || r.closed {
+		return false
+	}
+	if len(r.particleDraws) > 0 {
+		return true
+	}
+	if r.particlesDirty && r.hasParticleCam {
+		for _, e := range r.particleEmitters {
+			if e != nil && e.TotalCount() > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *Renderer) drawParticles(pass *gpu.RenderPass) {
+	if r == nil || pass == nil || r.cam == nil || r.closed {
+		return
+	}
+	r.syncDirtyParticles()
 	if len(r.particleDraws) == 0 {
 		return
 	}
+	fc := r.activeCapture()
+	pushed := false
 	var lastPipe *gpu.Pipeline
 	var lastTex *gpu.BindGroup
 	for i := range r.particleDraws {
@@ -329,9 +512,30 @@ func (r *Renderer) drawParticles(pass *gpu.RenderPass) {
 		if !d.gpu.Valid() || d.pipe == nil || d.count == 0 {
 			continue
 		}
+		if fc != nil {
+			if !fc.RecordDraw(render3d.CapturedDraw{
+				ObjectName:    d.name,
+				Mesh:          "billboard_quad",
+				Material:      "particles3d",
+				Shader:        "particles3d",
+				PipelineKey:   "particles3d." + d.blend.String(),
+				BlendState:    d.blend.String(),
+				DepthState:    "less_equal/read",
+				InstanceCount: d.count,
+				Triangles:     uint64(2 * d.count),
+				Vertices:      uint64(4 * d.count),
+			}) {
+				continue
+			}
+		}
+		if !pushed {
+			pass.PushDebugGroup("render3d.particles3d")
+			defer pass.PopDebugGroup()
+			pushed = true
+		}
 		if d.pipe != lastPipe {
 			pass.SetPipeline(d.pipe)
-			pass.SetBindGroup(0, r.cam.BindGroup())
+			pass.SetBindGroup(render3d.CameraGroup, r.cam.BindGroup())
 			lastPipe = d.pipe
 			lastTex = nil
 		}

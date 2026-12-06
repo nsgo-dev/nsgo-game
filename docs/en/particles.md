@@ -428,6 +428,10 @@ gpuParticles.Draw(pass) // 1 DrawIndexedInstanced call for all live particles
 
 `Emitter3DConfig` uses the same versioned YAML (and JSON) conventions as 2D `Config`: `LoadConfig3DFile`, `LoadConfig3DFS`, `UnmarshalConfig3DYAML`, `SaveConfig3DFile`, `MarshalConfig3DYAML`, `UnmarshalConfig3DJSON`, and `MarshalConfig3DJSON`. Saving is deterministic with fixed key order, and loading refuses unknown fields, missing/wrong `version`, nested `version` keys inside sub-emitters, excessive sub-emitter depth (> 4), null values, non-finite floats, negative counts/radii/FPS, and shape parameters that do not apply to `shape.kind`. Its JSON Schema is published at `https://nsgo.games/schemas/particles3d.v1.json` (`particles.Schema3DURL`; see [Schemas for YAML files](schemas.md)).
 
+### 3D emitters in cutscene timelines
+
+A 3D timeline cutscene's `control` track can reference a version 1 3D emitter definition via `particles3d:` (with optional `target` and local-space `offset: [x, y, z]`; see [Cutscenes](cutscene.md)). Because timeline scrubbing (`Seek`) requires exact, order-independent replay, `cutscene.TimelinePlayer` always builds and steps a CPU `particles.Emitter3D` at fixed 60 Hz steps regardless of the definition's `simulation:` field, promoting seed `0` to `1`. Pass `tl.ActiveParticleEmitters3D()` to `scenemodel.Renderer.SetParticles3D(...)` so `PrepareScene`, `RecordScene`, `CaptureFrame` and `Draw` render them after transparent geometry (depth-tested, no depth write, blend mode from the emitter) and include them in `RenderStats`. External emitters are sorted back-to-front by camera depth together with built-in scene emitters, preserving submission order for equal depths.
+
 ### 3D 10k particle benchmarks
 
 `Emitter3D` stores particles in dense structure-of-arrays slices with swap-remove expiration and reusable radix-sort scratch buffers:
@@ -501,7 +505,7 @@ rain.Draw(pass)
 - Sorts alpha-blended and premultiplied effects back to front in compute shaders, a bitonic sort run by `Prepare` from `camPos` along `camForward`, as the CPU path's `SortByDepth` does; additive effects skip it. The sort pads `maxParticles` to a power of two, n, and runs log2(n)·(log2(n)+1)/2 dispatches a frame (171 at 200,000 particles), so prefer `blend: additive` for the largest effects, where order does not matter.
 - Draws `maxParticles` instances in one call, dead slots zero-sized, because NSGo has no indirect draw yet.
 - Queues each `Step` until `Prepare` records it, so call `Prepare` every frame the emitter steps, also while it is off screen and `Draw` is skipped.
-- Is visual only: GPU results differ in the last bits between vendors, so keep it out of replay state checks.
+- Is visual only: GPU results differ in the last bits between vendors, so keep it out of replay state checks. Cutscene timeline `particles3d:` clips always simulate on the CPU `Emitter3D` regardless of `simulation: gpu` so `Seek` replays deterministically.
 - Refuses, naming the field (`ValidateGPUConfig3D`), instead of falling back: a `maxParticles` the device cannot hold or, for a sorted effect, sort, and the fields only the CPU simulator runs, `maxTotalParticles`, `orbitVelocity`, `radialAccel`, `tangentialAccel`, `damping`, `angularVelocityMin`, `angularVelocityMax`, `alignToVelocity`, `flipbook`, `colliders`, `attractors`, `turbulence`, `trail`, `subEmitters` and `drawPasses`; set `simulation: cpu` for effects that use them.
 
 ```sh

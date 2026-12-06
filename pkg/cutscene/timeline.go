@@ -58,6 +58,8 @@ type TimelineTarget struct {
 	LoadCutscene func(path string) (Cutscene, error)
 	// LoadParticles, when non-nil, loads a particles.Config for a "control" track particle clip; when nil, FS is read and parsed with particles.UnmarshalConfigYAML.
 	LoadParticles func(path string) (particles.Config, error)
+	// LoadParticles3D, when non-nil, loads a particles.Emitter3DConfig for a "control" track particles3d clip; when nil, FS is read and parsed with particles.UnmarshalConfig3DYAML.
+	LoadParticles3D func(path string) (particles.Emitter3DConfig, error)
 	// OnActorState is called whenever an actor track's active state changes (and with "" when leaving a state clip).
 	OnActorState func(actorID, state string)
 	// OnDialogue is called whenever the active dialogue line changes.
@@ -76,6 +78,8 @@ type TimelineTarget struct {
 	OnDriverError func(track int, err error)
 	// OnControlParticles is called when a control track's particle emitter becomes active or inactive (allowing the game to bind an atlas/frames or observe lifecycle).
 	OnControlParticles func(clip Clip, emitter *particles.Emitter, active bool)
+	// OnControlParticles3D is called when a control track's 3D particle emitter becomes active or inactive.
+	OnControlParticles3D func(clip Clip, emitter *particles.Emitter3D, active bool)
 	// OnDone is called once when the cutscene finishes, is skipped or is stopped.
 	OnDone func(Result)
 	// Director, when non-nil, automatically receives a cutscene VirtualCamera while the timeline plays and disables it on finish, skip, stop, or reset so the Director blends back to gameplay.
@@ -118,25 +122,26 @@ type TimelinePlayer struct {
 	hadCam      bool
 
 	// Tracks grouped by kind for fast evaluation.
-	actorTracks      map[string]*Track
-	actorOrder       []string
-	camTracks        []*Track
-	activationTracks map[string]*Track
-	activationOrder  []string
-	animCache        map[string]*resource.Animation
-	animClips        []animClipRuntime
-	nestedCutscenes  []nestedCutsceneRuntime
-	controlParticles []*particleControlRuntime
-	customClips      []*customClipRuntime
-	ikTracks         []ikTrackRuntime
-	aimTracks        []aimTrackRuntime
-	copyTracks       []copyTrackRuntime
-	constraintOrder  []constraintTrackRef
-	splineIKTracks   []splineIKTrackRuntime
-	parentTracks     []parentTrackRuntime
-	springTracks     []springTrackRuntime
-	driverTracks     []driverTrackRuntime
-	touchedOrder     []string
+	actorTracks        map[string]*Track
+	actorOrder         []string
+	camTracks          []*Track
+	activationTracks   map[string]*Track
+	activationOrder    []string
+	animCache          map[string]*resource.Animation
+	animClips          []animClipRuntime
+	nestedCutscenes    []nestedCutsceneRuntime
+	controlParticles   []*particleControlRuntime
+	controlParticles3D []*particle3DControlRuntime
+	customClips        []*customClipRuntime
+	ikTracks           []ikTrackRuntime
+	aimTracks          []aimTrackRuntime
+	copyTracks         []copyTrackRuntime
+	constraintOrder    []constraintTrackRef
+	splineIKTracks     []splineIKTrackRuntime
+	parentTracks       []parentTrackRuntime
+	springTracks       []springTrackRuntime
+	driverTracks       []driverTrackRuntime
+	touchedOrder       []string
 
 	// Live playback state.
 	playing     bool

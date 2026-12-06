@@ -891,6 +891,7 @@ tracks:
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
 	}
 }
+
 func TestCheckCutsceneAnimationClipOffsetPastLength(t *testing.T) {
 	const anim = `type: animation
 version: 1
@@ -1332,5 +1333,87 @@ tracks:
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}
+
+func TestCheckCutsceneParticles3D(t *testing.T) {
+	const scene3D = `version: 4
+name: Spark
+layers:
+  - name: main
+    objects:
+      - id: anvil
+        mesh: box
+`
+	const valid = `version: 2
+kind: timeline
+scene: scenes/spark.scene.yaml
+length: 2s
+tracks:
+  - id: fx
+    kind: control
+    clips:
+      - {start: 0.5s, duration: 1s, target: anvil, offset: [0, 0.3, 0], particles3d: fx/sparks.particles3d.yaml}
+`
+	const broken = `version: 2
+kind: timeline
+scene: scenes/spark.scene.yaml
+length: 2s
+tracks:
+  - id: fx
+    kind: control
+    clips:
+      - {id: miss, start: 0s, duration: 0.5s, target: gone, particles3d: fx/missing.particles3d.yaml}
+      - {id: bad, start: 0.5s, duration: 0.5s, particles3d: fx/bad.particles3d.yaml}
+`
+	const in2D = `version: 2
+kind: timeline
+scene: scenes/level_01.scene.yaml
+length: 2s
+tracks:
+  - id: fx
+    kind: control
+    clips:
+      - {id: sparks2d, start: 0s, duration: 1s, particles3d: fx/sparks.particles3d.yaml}
+`
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                      {Data: []byte("name: test\n")},
+		"scenes/spark.scene.yaml":        {Data: []byte(scene3D)},
+		"scenes/level_01.scene.yaml":     {Data: []byte(testCutsceneScene)},
+		"fx/sparks.particles3d.yaml":     {Data: []byte("version: 1\nrate: 100\n")},
+		"fx/bad.particles3d.yaml":        {Data: []byte("version: 1\nunknownKey: 1\n")},
+		"cutscenes/valid.cutscene.yaml":  {Data: []byte(valid)},
+		"cutscenes/broken.cutscene.yaml": {Data: []byte(broken)},
+		"cutscenes/in_2d.cutscene.yaml":  {Data: []byte(in2D)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	for _, needle := range []string{
+		`cutscenes/broken.cutscene.yaml:9: cutscene control target "gone": scene "scenes/spark.scene.yaml" has no object "gone"`,
+		`cutscenes/broken.cutscene.yaml:9: cutscene particles3d "fx/missing.particles3d.yaml": not found`,
+		`cutscenes/broken.cutscene.yaml:10: cutscene particles3d "fx/bad.particles3d.yaml":`,
+		`cutscenes/in_2d.cutscene.yaml:9: cutscene clip "sparks2d": particles3d requires a version 4+ 3D scene, but "scenes/level_01.scene.yaml" is version 2`,
+	} {
+		found := false
+		for _, g := range got {
+			if strings.Contains(g, needle) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing expected problem %q in:\n%s", needle, strings.Join(got, "\n"))
+		}
+	}
+	for _, g := range got {
+		if strings.HasPrefix(g, "cutscenes/valid.cutscene.yaml") {
+			t.Fatalf("valid particles3d cutscene reported problem: %s", g)
+		}
 	}
 }

@@ -428,6 +428,10 @@ gpuParticles.Draw(pass) // 单次 DrawIndexedInstanced 绘制全部存活粒子
 
 `Emitter3DConfig` 遵循与 2D `Config` 相同的版本化 YAML（及 JSON）约定，提供 `LoadConfig3DFile`、`LoadConfig3DFS`、`UnmarshalConfig3DYAML`、`SaveConfig3DFile`、`MarshalConfig3DYAML`、`UnmarshalConfig3DJSON` 与 `MarshalConfig3DJSON`。保存时按固定键序确定性输出；读取时拒绝未知字段、错误或缺失的 `version`、嵌套子发射器中的 `version` 键、超过 4 层的子发射器递归、空值、非有限浮点数、负的计数/半径/帧率以及与 `shape.kind` 不匹配的形状参数。其 JSON Schema 发布在 `https://nsgo.games/schemas/particles3d.v1.json`（`particles.Schema3DURL`，见 [YAML 文件的 Schema](schemas.md)）。
 
+### 在过场动画时间轴中使用 3D 发射器
+
+3D 时间轴过场动画的 `control` 轨道可通过 `particles3d:` 引用版本 1 的 3D 发射器定义（可配合 `target` 与局部空间 `offset: [x, y, z]`，见 [过场动画](cutscene.md)）。由于时间轴拖动（`Seek`）需要精确且与访问顺序无关的回放，无论定义中是否写了 `simulation:`，`cutscene.TimelinePlayer` 始终构建 CPU 版 `particles.Emitter3D` 并以 60 Hz 固定步长模拟，同时将种子 `0` 提升为 `1`。将 `tl.ActiveParticleEmitters3D()` 传给 `scenemodel.Renderer.SetParticles3D(...)`，`PrepareScene`、`RecordScene`、`CaptureFrame` 与 `Draw` 就会在透明几何之后开启深度测试（不写深度、沿用发射器的混合模式）绘制它们，并将数量计入 `RenderStats`。外部发射器会与场景内置发射器一起按相机深度由远到近稳定排序，等深度时保留提交顺序。
+
 ### 3D 一万粒子性能基准
 
 `Emitter3D` 采用紧凑的数组结构体（SoA）存储、交换删除（swap-remove）过期回收与可复用基数排序缓冲：
@@ -501,7 +505,7 @@ rain.Draw(pass)
 - 透明混合与预乘混合的特效在计算着色器中由远到近排序：`Prepare` 以 `camPos` 为起点、沿 `camForward` 做双调排序，与 CPU 路径的 `SortByDepth` 一致；加法混合的特效跳过排序。排序把 `maxParticles` 补齐到 2 的幂 n，每帧执行 log2(n)·(log2(n)+1)/2 次调度（20 万粒子时为 171 次），因此最大的特效宜用顺序无关的 `blend: additive`。
 - 由于 NSGo 尚无间接绘制，每次以单次调用绘制 `maxParticles` 个实例，死亡槽位尺寸为零。
 - 每次 `Step` 都排入队列，直到 `Prepare` 把它录制下来，因此发射器步进的每一帧都要调用 `Prepare`，即使它在屏幕外、跳过了 `Draw`。
-- 仅用于视觉：不同厂商的 GPU 结果末几位不同，不要把它纳入回放状态校验。
+- 仅用于视觉：不同厂商的 GPU 结果末几位不同，不要把它纳入回放状态校验。过场动画时间轴中的 `particles3d:` 片段无论是否设置了 `simulation: gpu`，都始终在 CPU 版 `Emitter3D` 上模拟，以保证 `Seek` 的确定性回放。
 - 以下情况会被拒绝并指出该字段（`ValidateGPUConfig3D`），而不是回退：设备容纳不下（或对需排序的特效而言排不下）的 `maxParticles`，以及只有 CPU 模拟器支持的字段 `maxTotalParticles`、`orbitVelocity`、`radialAccel`、`tangentialAccel`、`damping`、`angularVelocityMin`、`angularVelocityMax`、`alignToVelocity`、`flipbook`、`colliders`、`attractors`、`turbulence`、`trail`、`subEmitters` 与 `drawPasses`；用到这些字段的效果请设 `simulation: cpu`。
 
 ```sh

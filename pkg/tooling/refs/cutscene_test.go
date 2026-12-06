@@ -135,6 +135,49 @@ tracks:
 	clean(t, dir)
 }
 
+func TestCutsceneParticles3DRefsAndMove(t *testing.T) {
+	const cut = `# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
+version: 2
+kind: timeline
+scene: scenes/spark.scene.yaml
+length: 2s
+tracks:
+  - id: fx
+    kind: control
+    clips:
+      - start: 0.5s
+        duration: 1s
+        target: anvil
+        offset: [0, 0.3, 0]
+        particles3d: fx/sparks.particles3d.yaml
+`
+	fsys := fstest.MapFS{
+		"game.yaml":                      {Data: []byte(gameHead)},
+		"scenes/spark.scene.yaml":        {Data: []byte("version: 4\nname: Spark\nlayers:\n  - name: main\n    objects:\n      - id: anvil\n        mesh: box\n")},
+		"cutscenes/strike.cutscene.yaml": {Data: []byte(cut)},
+		"fx/sparks.particles3d.yaml":     {Data: []byte("version: 1\nrate: 100\n")},
+	}
+	p := scan(t, fsys)
+	want := []string{
+		`cutscenes/strike.cutscene.yaml:4 scene "scenes/spark.scene.yaml" -> scenes/spark.scene.yaml`,
+		`cutscenes/strike.cutscene.yaml:14 cutscene particles3d "fx/sparks.particles3d.yaml" -> fx/sparks.particles3d.yaml`,
+	}
+	if got := refList(p); !slices.Equal(got, want) {
+		t.Fatalf("refs:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if got := checkList(p); len(got) != 0 {
+		t.Fatalf("problems: %v", got)
+	}
+
+	dir := dirFS(t, fsys)
+	move(t, dir, "fx/sparks.particles3d.yaml", "vfx/anvil_sparks.particles3d.yaml")
+	got := read(t, dir, "cutscenes/strike.cutscene.yaml")
+	if !strings.Contains(got, "particles3d: vfx/anvil_sparks.particles3d.yaml\n") {
+		t.Fatalf("cutscene missing rewritten particles3d path:\n%s", got)
+	}
+	clean(t, dir)
+}
+
 func TestCutsceneObjectIDs(t *testing.T) {
 	const cut = `version: 2
 kind: timeline

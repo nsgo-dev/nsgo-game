@@ -305,7 +305,7 @@
           }
         },
         "offset": {
-          "description": "Offset is an optional 3D world-space offset [x, y, z] added to a 3D camera clip's or \"aim\" clip's target object position, or to the location a \"copy\" clip copies, on its listed location axes only.",
+          "description": "Offset is an optional 3D world-space offset [x, y, z] added to a 3D camera clip's or \"aim\" clip's target object position, to the location a \"copy\" clip copies (on its listed location axes only), or an optional 3D local-space offset [x, y, z] on a \"control\" track particles3d clip (world-space when no target is set).",
           "type": "array",
           "items": {
             "type": "number",
@@ -633,6 +633,10 @@
         },
         "particles": {
           "description": "Particles is the project-relative path to a 2D particle emitter YAML definition played by a \"control\" track clip.",
+          "type": "string"
+        },
+        "particles3d": {
+          "description": "Particles3D is the project-relative path to a version 1 3D particle emitter YAML definition played by a \"control\" track clip in a 3D timeline.",
           "type": "string"
         },
         "custom": {
