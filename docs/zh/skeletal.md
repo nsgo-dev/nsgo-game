@@ -83,7 +83,7 @@ import "github.com/nsgo-dev/game/pkg/skeletal"
 
 骨骼轨道相对于绑定姿势生效：`translate`（`x`、`y`）和 `rotate`（`angle`）叠加到绑定姿势上，`scale`（`x`、`y`，省略时默认为 `1`）与绑定姿势相乘。旋转轨道始终沿跨越 `±π` 的最短角路径插值。
 
-插槽 `attachment` 关键帧（`{time, frame}`）在到达 `time` 时立即切换帧（空字符串隐藏插槽）；`alpha` 关键帧（`{time, value}`）在 `[0, 1]` 内插值不透明度；`deform` 关键帧（`{time, offsets, curve, bezier}`）在附件空间中插值网格顶点的 x/y 偏移，空的 `offsets: []` 表示零偏移，非空时必须与网格顶点数匹配（`2 * 顶点数`）。
+插槽 `attachment` 关键帧（`{time, frame}`）在到达 `time` 时立即切换帧（空字符串隐藏插槽）；`alpha` 关键帧（`{time, value}`）在 `[0, 1]` 内插值不透明度；`deform` 关键帧（`{time, offsets, curve, bezier}`）在附件空间中插值网格顶点的 x/y 偏移，空的 `offsets: []` 表示零偏移，非空时必须与该插槽在所有皮肤中的每个网格的顶点数匹配（`2 * 顶点数`），因此网格顶点数在不同皮肤间不同的插槽不能带非空的 deform 关键帧。
 
 每个连续关键帧都可指定从该帧到下一帧的插值曲线 `curve`：
 

@@ -430,6 +430,11 @@ func TestMeshAndDeformValidationErrors(t *testing.T) {
 			want: "one x/y pair per vertex",
 		},
 		{
+			name: "deform offsets mismatch another skin's mesh",
+			yaml: "version: 1\nbones: [{name: r}]\nslots: [{name: s, bone: r}]\nskins:\n  default:\n    s:\n      mesh:\n        frame: f\n        uvs: [0,0, 1,0, 0,1]\n        vertices: [0,0, 1,0, 0,1]\n        triangles: [0, 1, 2]\n        weights: [[{bone: r, w: 1}], [{bone: r, w: 1}], [{bone: r, w: 1}]]\n  red:\n    s:\n      mesh:\n        frame: f\n        uvs: [0,0, 1,0, 0,1, 1,1]\n        vertices: [0,0, 1,0, 0,1, 1,1]\n        triangles: [0, 1, 2, 1, 3, 2]\n        weights: [[{bone: r, w: 1}], [{bone: r, w: 1}], [{bone: r, w: 1}], [{bone: r, w: 1}]]\nanimations:\n  a:\n    slots:\n      s:\n        deform: [{time: 0, offsets: [0, 0, 1, 0, 0, 1]}]\n",
+			want: `skin "red"`,
+		},
+		{
 			name: "deform offsets odd count",
 			yaml: "version: 1\nbones: [{name: r}]\nslots: [{name: s, bone: r}]\nskins:\n  default:\n    s:\n      mesh:\n        frame: f\n        uvs: [0,0, 1,0, 0,1]\n        vertices: [0,0, 1,0, 0,1]\n        triangles: [0, 1, 2]\n        weights: [[{bone: r, w: 1}], [{bone: r, w: 1}], [{bone: r, w: 1}]]\nanimations:\n  a:\n    slots:\n      s:\n        deform: [{time: 0, offsets: [1]}]\n",
 			want: "odd offset count",

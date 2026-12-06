@@ -432,7 +432,11 @@ func (sd *SkeletonData) compile() error {
 	slotMaxTriVerts := make([]int, len(sd.Slots))
 	sd.maxMeshVertFloats = 0
 	sd.totalMeshTriVerts = 0
-	slotMeshes := make([][]*MeshAttachment, len(sd.Slots))
+	type skinMesh struct {
+		skin string
+		mesh *MeshAttachment
+	}
+	slotMeshes := make([][]skinMesh, len(sd.Slots))
 
 	// Maps are walked in sorted order, so the same problem is reported every time when several are there.
 	for _, skinName := range slices.Sorted(maps.Keys(sd.Skins)) {
@@ -469,7 +473,7 @@ func (sd *SkeletonData) compile() error {
 					weights:       cw,
 					weightOffsets: offsets,
 				}
-				slotMeshes[si] = append(slotMeshes[si], mesh)
+				slotMeshes[si] = append(slotMeshes[si], skinMesh{skin: skinName, mesh: mesh})
 				if len(mesh.Vertices) > sd.slotMaxMeshFloats[si] {
 					sd.slotMaxMeshFloats[si] = len(mesh.Vertices)
 				}
@@ -533,9 +537,10 @@ func (sd *SkeletonData) compile() error {
 					if i > 0 && dk.Time < st.Deform[i-1].Time {
 						return loaderr.Errorf(loaderr.Join(at, "time"), fixKeyTime, "keyframe %d time %v precedes previous keyframe %v", i, dk.Time, st.Deform[i-1].Time)
 					}
-					for _, mesh := range meshes {
-						if err := mesh.ValidateDeformOffsets(dk.Offsets); err != nil {
-							return loaderr.Errorf(loaderr.Join(at, "offsets"), "give empty offsets or one finite x/y pair per mesh vertex", "%w", err)
+					// Offsets are applied as a prefix of the slot's deform buffer, so they must suit every mesh the slot shows in any skin.
+					for _, sm := range meshes {
+						if err := sm.mesh.ValidateDeformOffsets(dk.Offsets); err != nil {
+							return loaderr.Errorf(loaderr.Join(at, "offsets"), "give empty offsets or one finite x/y pair per vertex of every mesh this slot has in any skin", "skin %q: %w", sm.skin, err)
 						}
 					}
 				}

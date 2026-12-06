@@ -83,7 +83,7 @@ When the active skin does not define an entry for a slot, the skeleton falls bac
 
 Bone timelines apply relative to the bone's bind pose: `translate` (`x`, `y`) and `rotate` (`angle`) add to the bind pose, while `scale` (`x`, `y`, each defaulting to `1`) multiplies it. Rotation tracks interpolate along the shortest arc across `±π`.
 
-Slot `attachment` keyframes (`{time, frame}`) step immediately to `frame` at `time` (empty hides the slot). Slot `alpha` keyframes (`{time, value}`) interpolate opacity in `[0, 1]`. Slot `deform` keyframes (`{time, offsets, curve, bezier}`) interpolate per-vertex attachment-space x/y deltas for a mesh slot; empty `offsets: []` means zero deformation, and non-empty `offsets` must match the mesh's vertex count (`2 * vertices`).
+Slot `attachment` keyframes (`{time, frame}`) step immediately to `frame` at `time` (empty hides the slot). Slot `alpha` keyframes (`{time, value}`) interpolate opacity in `[0, 1]`. Slot `deform` keyframes (`{time, offsets, curve, bezier}`) interpolate per-vertex attachment-space x/y deltas for a mesh slot; empty `offsets: []` means zero deformation, and non-empty `offsets` must match the vertex count (`2 * vertices`) of every mesh the slot has in any skin, so a slot whose meshes differ in vertex count between skins cannot carry non-empty deform keys.
 
 Every continuous keyframe accepts an optional easing curve applied to the segment starting at that keyframe:
 
