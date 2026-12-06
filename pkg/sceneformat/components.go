@@ -53,9 +53,11 @@ const (
 	FieldScene
 	// FieldResource holds a slash-separated project-relative path to a resource file (optionally restricted by Field.ResourceKind) and decodes to a Go string.
 	FieldResource
+	// FieldJointAxes holds a list of three 6DOF joint axis configs [{mode, min, max, drive, stiffness, damping, targetPos, targetVel, maxForce}, ...] and decodes to a Go []JointAxisDoc.
+	FieldJointAxes
 )
 
-// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene" or "resource".
+// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource" or "joint_axes".
 func (k FieldKind) String() string {
 	switch k {
 	case FieldBool:
@@ -92,6 +94,8 @@ func (k FieldKind) String() string {
 		return "scene"
 	case FieldResource:
 		return "resource"
+	case FieldJointAxes:
+		return "joint_axes"
 	default:
 		return "FieldKind(" + strconv.Itoa(int(k)) + ")"
 	}
@@ -251,7 +255,7 @@ func normalizeFields(owner, noun string, fields []Field) ([]Field, error) {
 		}
 		seen[f.Name] = struct{}{}
 		where := fmt.Sprintf("%s %s %q", owner, noun, f.Name)
-		if f.Kind < FieldBool || f.Kind > FieldResource {
+		if f.Kind < FieldBool || f.Kind > FieldJointAxes {
 			return nil, fmt.Errorf("sceneformat: %s has unknown kind %v", where, f.Kind)
 		}
 		if len(f.Enum) > 0 && f.Kind != FieldString {
@@ -551,17 +555,21 @@ func collectObjectIDSet(doc *SceneDoc) map[string]struct{} {
 	return ids
 }
 
-// prefixObjectFieldRefs rewrites relative FieldObject component values on objs and their descendants by prepending prefix+"/". When origSet is non-nil, only IDs present in origSet are prefixed (used by runtime Instantiate so references to outer scene objects stay untouched); when origSet is nil, every non-empty FieldObject value is prefixed (used by static ResolveWith for self-contained instanced scenes).
+// prefixObjectFieldRefs rewrites relative FieldObject component values on objs and their descendants by prepending prefix+"/". Built-in physics FieldObject references (such as joint3d.bodyA and joint3d.bodyB) are always rewritten even when reg is nil or omits them. When origSet is non-nil, only IDs present in origSet are prefixed (used by runtime Instantiate so references to outer scene objects stay untouched); when origSet is nil, every non-empty FieldObject value is prefixed (used by static ResolveWith for self-contained instanced scenes).
 func prefixObjectFieldRefs(objs []ObjectDoc, prefix string, reg *ComponentRegistry, origSet map[string]struct{}) {
-	if reg == nil || prefix == "" {
+	if prefix == "" {
 		return
 	}
+	builtinPhys := getBuiltinPhysicsReg()
 	WalkObjects(objs, func(c, _ *ObjectDoc) bool {
 		if len(c.Components) == 0 {
 			return true
 		}
 		for compName, raw := range c.Components {
 			t := reg.lookup(compName)
+			if t == nil {
+				t = builtinPhys.lookup(compName)
+			}
 			if t == nil {
 				continue
 			}
@@ -731,6 +739,8 @@ func zeroValue(k FieldKind) any {
 		return []PathPoint2D(nil)
 	case FieldEventPages:
 		return []flow.EventPage(nil)
+	case FieldJointAxes:
+		return []JointAxisDoc(nil)
 	default:
 		return ""
 	}
@@ -890,6 +900,12 @@ func (f Field) check(v any) (any, string) {
 			return nil, fmt.Sprintf("resource path %q must be a slash-separated path relative to the project root", s)
 		}
 		return s, ""
+	case FieldJointAxes:
+		axes, msg := checkJointAxes(v)
+		if msg != "" {
+			return nil, msg
+		}
+		return axes, ""
 	default:
 		return nil, fmt.Sprintf("unknown kind %v", f.Kind)
 	}

@@ -3823,6 +3823,14 @@ func registeredFieldControlFor(
 				},
 			},
 		}
+	case sceneformat.FieldJointAxes:
+		return core.Text{
+			TestID: testID,
+			ContentFunc: func() string {
+				return formatJointAxesSummary(get())
+			},
+			Style: core.Style{FontSize: 12},
+		}
 	default:
 		if len(f.Enum) > 0 {
 			opts := make([]ui.Option[string], len(f.Enum))
@@ -3853,6 +3861,23 @@ func registeredFieldControlFor(
 			OnChange: func(text string) { set(text) },
 		}
 	}
+}
+
+func formatJointAxesSummary(v any) string {
+	axes, err := sceneformat.ParseJointAxes(v)
+	if err != nil || len(axes) != 3 {
+		return "X: free, Y: free, Z: free"
+	}
+	labels := [3]string{"X", "Y", "Z"}
+	parts := make([]string, 3)
+	for i, ax := range axes {
+		mode := ax.Mode
+		if mode == "" {
+			mode = "free"
+		}
+		parts[i] = labels[i] + ": " + mode
+	}
+	return strings.Join(parts, ", ")
 }
 
 // meshOptions are the choices of the inspector's Mesh field: none, then each built-in primitive sceneformat.ObjectDoc.Mesh accepts.

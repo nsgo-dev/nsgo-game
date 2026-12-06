@@ -37,6 +37,8 @@ const (
 	Collider3DComponentName = "collider3d"
 	// Trigger3DComponentName is the built-in 3D non-solid trigger sensor component (box, sphere, capsule, cylinder, or convex).
 	Trigger3DComponentName = "trigger3d"
+	// Joint3DComponentName is the built-in 3D physics joint component (hinge, ball, slider, fixed, distance, swingTwist, or sixDof).
+	Joint3DComponentName = "joint3d"
 )
 
 // PhysicsMaterialResolver may optionally be implemented by an AssetResolver (such as *resource.Library)
@@ -62,6 +64,7 @@ func PhysicsComponentNames() []string {
 		Body3DComponentName,
 		Collider3DComponentName,
 		Trigger3DComponentName,
+		Joint3DComponentName,
 	}
 }
 
@@ -69,7 +72,7 @@ func PhysicsComponentNames() []string {
 func IsPhysicsComponent(name string) bool {
 	switch name {
 	case Body2DComponentName, Collider2DComponentName, Trigger2DComponentName,
-		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName:
+		Body3DComponentName, Collider3DComponentName, Trigger3DComponentName, Joint3DComponentName:
 		return true
 	default:
 		return false
@@ -279,7 +282,7 @@ func Trigger3DComponent() ComponentType {
 	}
 }
 
-// RegisterPhysicsComponents registers all six built-in 2D and 3D physics component types on reg.
+// RegisterPhysicsComponents registers all built-in 2D and 3D physics component types on reg.
 func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 	for _, ct := range []ComponentType{
 		Body2DComponent(),
@@ -288,6 +291,7 @@ func RegisterPhysicsComponents(reg *ComponentRegistry) error {
 		Body3DComponent(),
 		Collider3DComponent(),
 		Trigger3DComponent(),
+		Joint3DComponent(),
 	} {
 		if err := reg.Register(ct); err != nil {
 			return err
@@ -765,15 +769,19 @@ type PhysicsScene struct {
 	TriMeshes3D map[string]*physics3d.TriMeshCollider
 	// Heightfields3D maps object IDs to their static 3D terrain heightfield colliders.
 	Heightfields3D map[string]*physics3d.HeightfieldCollider
+	// Joints3D maps joint object IDs to their active 3D Joint3D constraints.
+	Joints3D map[string]physics3d.Joint3D
 
 	// OnTrigger is called deterministically for every 2D and 3D trigger enter/stay/exit transition during Step.
 	OnTrigger func(PhysicsTriggerEvent)
-	// Signals, when non-nil, receives enter/stay/exit events emitted from trigger objects during Step.
+	// Signals, when non-nil, receives enter/stay/exit events emitted from trigger objects and break events emitted from joint3d objects during Step.
 	Signals *Signals
 
 	bindings2D    []*physicsBinding2D
 	bindings3D    []*physicsBinding3D
+	joints3D      []*physicsJointBinding3D
 	bodyID3D      map[int]string
+	jointID3D     map[physics3d.Joint3D]string
 	triggerComp3D map[int]string
 	triggerEvents []PhysicsTriggerEvent
 	layers        *PhysicsLayerTable
@@ -782,12 +790,12 @@ type PhysicsScene struct {
 	pmCache       map[string]*resource.PhysicsMaterial
 }
 
-// HasPhysics reports whether ps contains at least one 2D or 3D body, collider, or trigger.
+// HasPhysics reports whether ps contains at least one 2D or 3D body, collider, trigger, or joint.
 func (ps *PhysicsScene) HasPhysics() bool {
 	if ps == nil {
 		return false
 	}
-	return len(ps.bindings2D) > 0 || len(ps.bindings3D) > 0 || len(ps.TriMeshes3D) > 0 || len(ps.Heightfields3D) > 0
+	return len(ps.bindings2D) > 0 || len(ps.bindings3D) > 0 || len(ps.TriMeshes3D) > 0 || len(ps.Heightfields3D) > 0 || len(ps.Joints3D) > 0
 }
 
 // TriggerEvents returns the trigger events produced by the most recent Step call.
@@ -799,7 +807,7 @@ func (ps *PhysicsScene) TriggerEvents() []PhysicsTriggerEvent {
 }
 
 // BuildPhysics constructs 2D and 3D physics worlds from scene's built-in physics components
-// (body2d, collider2d, trigger2d, body3d, collider3d, trigger3d).
+// (body2d, collider2d, trigger2d, body3d, collider3d, trigger3d, joint3d).
 // settings may be nil (using default gravity, default solver iterations, and no named layers).
 // resolver may be nil unless a body component specifies a shared .physics.yaml material path.
 func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetResolver) (*PhysicsScene, error) {
@@ -843,7 +851,9 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 		Bodies3D:          make(map[string]*physics3d.Body),
 		TriMeshes3D:       make(map[string]*physics3d.TriMeshCollider),
 		Heightfields3D:    make(map[string]*physics3d.HeightfieldCollider),
+		Joints3D:          make(map[string]physics3d.Joint3D),
 		bodyID3D:          make(map[int]string),
+		jointID3D:         make(map[physics3d.Joint3D]string),
 		triggerComp3D:     make(map[int]string),
 		layers:            layers,
 		resolver:          resolver,
@@ -855,6 +865,7 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 	ps.pmCache = pmCache
 	getPhysicsMat := ps.physicsMaterialGetter(resolver)
 
+	var pendingJoints []pendingJoint3D
 	var walk func(objs []*BuiltObject, parentWorld3D math3d.Transform) error
 	walk = func(objs []*BuiltObject, parentWorld3D math3d.Transform) error {
 		for _, bo := range objs {
@@ -868,6 +879,9 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 			if err := ps.buildObject3D(bo, world3D, layers, getPhysicsMat, assetCache); err != nil {
 				return err
 			}
+			if _, hasJoint := bo.Doc.Components[Joint3DComponentName]; hasJoint {
+				pendingJoints = append(pendingJoints, pendingJoint3D{bo: bo, world3D: world3D})
+			}
 			if len(bo.Children) > 0 {
 				if err := walk(bo.Children, world3D); err != nil {
 					return err
@@ -879,6 +893,12 @@ func BuildPhysics(scene *BuiltScene, settings *PhysicsSettings, resolver AssetRe
 
 	for _, bl := range scene.Layers {
 		if err := walk(bl.Objects, math3d.TransformIdentity()); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, pj := range pendingJoints {
+		if err := ps.registerJoint3D(pj.bo, pj.world3D); err != nil {
 			return nil, err
 		}
 	}
@@ -1884,6 +1904,7 @@ func (ps *PhysicsScene) Step(dt time.Duration) {
 				syncBuiltObject3D(b3.bo, b3.body.Pos, b3.body.Rot)
 			}
 		}
+		ps.handleJointBreakEvents3D()
 		for _, ev := range ps.World3D.ContactEvents() {
 			if !ev.IsTrigger || ev.BodyA == nil || ev.BodyB == nil {
 				continue
@@ -2192,11 +2213,12 @@ func (ps *PhysicsScene) syncCharacterMoved2D(bo *BuiltObject, b *physics.Body) {
 	}
 }
 
-// removeObject3D removes all 3D physics bodies, triggers, triangle meshes, and heightfields belonging to objectID.
+// removeObject3D removes all 3D physics bodies, triggers, triangle meshes, heightfields, and joints belonging to or referencing objectID.
 func (ps *PhysicsScene) removeObject3D(objectID string) {
 	if ps == nil || objectID == "" {
 		return
 	}
+	ps.removeJointsForObject3D(objectID)
 	kept := ps.bindings3D[:0]
 	for _, b3 := range ps.bindings3D {
 		if b3.bo == nil || b3.bo.ID != objectID {
@@ -2280,6 +2302,7 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 	getPhysicsMat := ps.physicsMaterialGetter(effResolver)
 
 	var added []string
+	var pendingJoints []pendingJoint3D
 	var walk func(bo *BuiltObject, pw3D math3d.Transform) error
 	walk = func(bo *BuiltObject, pw3D math3d.Transform) error {
 		if bo == nil || bo.Doc == nil {
@@ -2293,6 +2316,9 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 		if err := ps.buildObject3D(bo, world3D, ps.layers, getPhysicsMat, assetCache); err != nil {
 			return err
 		}
+		if _, hasJoint := bo.Doc.Components[Joint3DComponentName]; hasJoint {
+			pendingJoints = append(pendingJoints, pendingJoint3D{bo: bo, world3D: world3D})
+		}
 		for _, child := range bo.Children {
 			if err := walk(child, world3D); err != nil {
 				return err
@@ -2300,12 +2326,29 @@ func (ps *PhysicsScene) addSubtree(root *BuiltObject, parentWorld3D math3d.Trans
 		}
 		return nil
 	}
-	if err := walk(root, parentWorld3D); err != nil {
+	rollback := func() {
 		for i := len(added) - 1; i >= 0; i-- {
 			ps.removeObject2D(added[i])
 			ps.removeObject3D(added[i])
 		}
+	}
+	if err := walk(root, parentWorld3D); err != nil {
+		rollback()
 		return err
+	}
+	for _, pj := range pendingJoints {
+		if err := ps.registerJoint3D(pj.bo, pj.world3D); err != nil {
+			rollback()
+			return err
+		}
+	}
+	for _, id := range added {
+		if ps.Bodies3D[id] != nil {
+			if err := ps.rebuildDetachedJoints3D(id); err != nil {
+				rollback()
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -2333,6 +2376,20 @@ func (ps *PhysicsScene) addSingleObject(bo *BuiltObject, parentWorld3D math3d.Tr
 	if err := ps.buildObject3D(bo, world3D, ps.layers, getPhysicsMat, assetCache); err != nil {
 		ps.removeObject2D(bo.ID)
 		return err
+	}
+	if _, hasJoint := bo.Doc.Components[Joint3DComponentName]; hasJoint {
+		if err := ps.registerSingleJoint3D(bo, world3D); err != nil {
+			ps.removeObject2D(bo.ID)
+			ps.removeObject3D(bo.ID)
+			return err
+		}
+	}
+	if ps.Bodies3D[bo.ID] != nil {
+		if err := ps.rebuildDetachedJoints3D(bo.ID); err != nil {
+			ps.removeObject2D(bo.ID)
+			ps.removeObject3D(bo.ID)
+			return err
+		}
 	}
 	return nil
 }

@@ -309,6 +309,12 @@ func canonicalComponentMap(comps map[string]any) map[string]any {
 				if pts, msg := checkPathPoint2DList(fv); msg == "" {
 					wrapped = flowPathPoint2DList(pts)
 				}
+			} else if axes, ok := fv.([]JointAxisDoc); ok {
+				wrapped = canonicalJointAxisList(axes)
+			} else if cn == Joint3DComponentName && (fk == "linear" || fk == "angular") && fv != nil {
+				if axes, msg := checkJointAxes(fv); msg == "" && len(axes) > 0 {
+					wrapped = canonicalJointAxisList(axes)
+				}
 			}
 			if wrapped != nil {
 				if cmOut == nil {

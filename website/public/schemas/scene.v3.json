@@ -1052,6 +1052,318 @@
       },
       "additionalProperties": false
     },
+    "Joint3DComponent": {
+      "description": "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, or sixDof).",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "Component schema version (1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        },
+        "kind": {
+          "description": "Joint kind: \"hinge\", \"ball\", \"slider\", \"fixed\", \"distance\", \"swingTwist\", or \"sixDof\".",
+          "type": "string",
+          "default": "hinge",
+          "enum": [
+            "hinge",
+            "ball",
+            "slider",
+            "fixed",
+            "distance",
+            "swingTwist",
+            "sixDof"
+          ]
+        },
+        "bodyA": {
+          "description": "Object ID of the first 3D body; empty uses this object. (Object ID in the same scene (relative ID inside an instanced scene).)",
+          "type": "string"
+        },
+        "bodyB": {
+          "description": "Object ID of the second 3D body (required). (Object ID in the same scene (relative ID inside an instanced scene).)",
+          "type": "string"
+        },
+        "anchorX": {
+          "description": "Joint anchor X coordinate in this object's local space.",
+          "type": "number",
+          "default": 0
+        },
+        "anchorY": {
+          "description": "Joint anchor Y coordinate in this object's local space.",
+          "type": "number",
+          "default": 0
+        },
+        "anchorZ": {
+          "description": "Joint anchor Z coordinate in this object's local space.",
+          "type": "number",
+          "default": 0
+        },
+        "axisX": {
+          "description": "Local joint axis X component (normalized; defaults to +Y for hinge and swingTwist, +X for slider when axisX/Y/Z are omitted).",
+          "type": "number",
+          "default": 0
+        },
+        "axisY": {
+          "description": "Local joint axis Y component (normalized; defaults to +Y for hinge and swingTwist, +X for slider when axisX/Y/Z are omitted).",
+          "type": "number",
+          "default": 0
+        },
+        "axisZ": {
+          "description": "Local joint axis Z component (normalized; defaults to +Y for hinge and swingTwist, +X for slider when axisX/Y/Z are omitted).",
+          "type": "number",
+          "default": 0
+        },
+        "limits": {
+          "description": "Enable angular (hinge, ball cone, swingTwist) or linear (slider) limits.",
+          "type": "boolean",
+          "default": false
+        },
+        "min": {
+          "description": "Lower limit: radians for hinge, units for slider.",
+          "type": "number",
+          "default": 0
+        },
+        "max": {
+          "description": "Upper limit: radians for hinge (or cone half-angle for ball), units for slider.",
+          "type": "number",
+          "default": 0
+        },
+        "minDistance": {
+          "description": "Minimum allowed distance for a distance joint (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "maxDistance": {
+          "description": "Maximum allowed distance for a distance joint (>= minDistance).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "stiffness": {
+          "description": "Spring stiffness for a distance joint (0 = rigid, > 0 = soft spring).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "damping": {
+          "description": "Damping coefficient for a distance joint (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "motorTargetVel": {
+          "description": "Motor target velocity (rad/s for hinge, units/s for slider).",
+          "type": "number",
+          "default": 0
+        },
+        "motorMax": {
+          "description": "Maximum motor torque (hinge, N*m) or force (slider, N); active when > 0.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "driveTarget": {
+          "description": "Position drive target (radians for hinge, units for slider).",
+          "type": "number",
+          "default": 0
+        },
+        "driveStiffness": {
+          "description": "Position drive spring stiffness (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "driveDamping": {
+          "description": "Position drive damping coefficient (>= 0).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "driveMax": {
+          "description": "Maximum drive torque (hinge, N*m) or force (slider, N); 0 means unlimited.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "swingMin1": {
+          "description": "Lower swing limit around PlaneAxisA in radians (swingTwist).",
+          "type": "number",
+          "default": 0
+        },
+        "swingMax1": {
+          "description": "Upper swing limit around PlaneAxisA in radians (swingTwist).",
+          "type": "number",
+          "default": 0
+        },
+        "swingMin2": {
+          "description": "Lower swing limit around TwistAxisA x PlaneAxisA in radians (swingTwist).",
+          "type": "number",
+          "default": 0
+        },
+        "swingMax2": {
+          "description": "Upper swing limit around TwistAxisA x PlaneAxisA in radians (swingTwist).",
+          "type": "number",
+          "default": 0
+        },
+        "minTwist": {
+          "description": "Lower twist limit in radians (swingTwist).",
+          "type": "number",
+          "default": 0
+        },
+        "maxTwist": {
+          "description": "Upper twist limit in radians (swingTwist).",
+          "type": "number",
+          "default": 0
+        },
+        "linear": {
+          "description": "Three linear axis configurations (X, Y, Z) for a sixDof joint.",
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "description": "Axis constraint mode: \"free\", \"locked\", or \"limited\".",
+                "type": "string",
+                "default": "free",
+                "enum": [
+                  "free",
+                  "locked",
+                  "limited"
+                ]
+              },
+              "min": {
+                "description": "Lower limit in units (linear) or radians (angular) when mode is limited.",
+                "type": "number"
+              },
+              "max": {
+                "description": "Upper limit in units (linear) or radians (angular) when mode is limited.",
+                "type": "number"
+              },
+              "drive": {
+                "description": "Axis drive mode: \"none\", \"position\", or \"velocity\".",
+                "type": "string",
+                "default": "none",
+                "enum": [
+                  "none",
+                  "position",
+                  "velocity"
+                ]
+              },
+              "stiffness": {
+                "description": "Spring stiffness (N/m for linear, N*m/rad for angular; >= 0).",
+                "type": "number",
+                "minimum": 0
+              },
+              "damping": {
+                "description": "Damping coefficient (N*s/m for linear, N*m*s/rad for angular; >= 0).",
+                "type": "number",
+                "minimum": 0
+              },
+              "targetPos": {
+                "description": "Target position (units) or angle (radians) for spring or position drives.",
+                "type": "number"
+              },
+              "targetVel": {
+                "description": "Target velocity (units/s) or angular velocity (rad/s) for velocity drives.",
+                "type": "number"
+              },
+              "maxForce": {
+                "description": "Maximum drive force (N) or torque (N*m); 0 means unlimited.",
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "angular": {
+          "description": "Three angular axis configurations (X, Y, Z) for a sixDof joint.",
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "description": "Axis constraint mode: \"free\", \"locked\", or \"limited\".",
+                "type": "string",
+                "default": "free",
+                "enum": [
+                  "free",
+                  "locked",
+                  "limited"
+                ]
+              },
+              "min": {
+                "description": "Lower limit in units (linear) or radians (angular) when mode is limited.",
+                "type": "number"
+              },
+              "max": {
+                "description": "Upper limit in units (linear) or radians (angular) when mode is limited.",
+                "type": "number"
+              },
+              "drive": {
+                "description": "Axis drive mode: \"none\", \"position\", or \"velocity\".",
+                "type": "string",
+                "default": "none",
+                "enum": [
+                  "none",
+                  "position",
+                  "velocity"
+                ]
+              },
+              "stiffness": {
+                "description": "Spring stiffness (N/m for linear, N*m/rad for angular; >= 0).",
+                "type": "number",
+                "minimum": 0
+              },
+              "damping": {
+                "description": "Damping coefficient (N*s/m for linear, N*m*s/rad for angular; >= 0).",
+                "type": "number",
+                "minimum": 0
+              },
+              "targetPos": {
+                "description": "Target position (units) or angle (radians) for spring or position drives.",
+                "type": "number"
+              },
+              "targetVel": {
+                "description": "Target velocity (units/s) or angular velocity (rad/s) for velocity drives.",
+                "type": "number"
+              },
+              "maxForce": {
+                "description": "Maximum drive force (N) or torque (N*m); 0 means unlimited.",
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "breakForce": {
+          "description": "Maximum reaction force in Newtons before the joint breaks (0 disables).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "breakTorque": {
+          "description": "Maximum reaction torque in N*m before the joint breaks (0 disables).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "collideConnected": {
+          "description": "When true, the two connected bodies continue to collide with each other.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
     "Label3DDoc": {
       "description": "Label3DDoc places world-space text (ObjectDoc.Label3D). The scene format records it; Build does not create a label from it yet.",
       "type": "object",
@@ -2630,6 +2942,14 @@
               "allOf": [
                 {
                   "$ref": "#/definitions/MapEventComponent"
+                }
+              ]
+            },
+            "joint3d": {
+              "description": "3D physics joint connecting two 3D bodies (hinge, ball, slider, fixed, distance, swingTwist, or sixDof).",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/Joint3DComponent"
                 }
               ]
             }

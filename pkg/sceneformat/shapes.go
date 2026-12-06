@@ -319,6 +319,8 @@ func cloneFieldDefault(v any) any {
 		return slices.Clone(x)
 	case []flow.EventPage:
 		return cloneEventPages(x)
+	case []JointAxisDoc:
+		return cloneJointAxisDocs(x)
 	default:
 		return v
 	}
