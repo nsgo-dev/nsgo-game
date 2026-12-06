@@ -162,7 +162,40 @@ pass.End()
 
 Under `LinearOutput`, `ClearColor` returns the linear `sky: color` color and `DrawSky` redraws it at full float precision, so the background goes through the same grade as the geometry. The scene pass stores its depth, so later passes can sample `DepthTexture()` (multisampled when `SampleCount` is above 1). `RenderPassDesc` and `Resolve` allocate nothing in steady state, and `Resize` follows the view's size. Without adjustments, the result stays within 2/255 per channel of the in-shader tone map for every operator, sky and fog. The editor viewport and a plain `Renderer` keep the in-shader tone map.
 
-`Environment.RequiresToneMapPass()` reports whether the built environment carries adjustments or a LUT that only this path applies; a render loop can use it to draw through a `PostTarget` only when the scene needs one. `RenderImage` takes this path when it returns true (that is, when the scene sets `environment.adjustments`), or always with `RenderImageOptions.HDR`; it refuses unlit shading and an MSAA count the HDR target cannot match rather than render ungraded. Auto exposure, bloom, SSAO and SSR are not wired to scene files yet; a camera's depth of field is (see below).
+`Environment.RequiresToneMapPass()` reports whether the built environment carries adjustments or a LUT that only this path applies; a render loop can use it to draw through a `PostTarget` only when the scene needs one. `RenderImage` takes this path when it returns true (that is, when the scene sets `environment.adjustments`), or always with `RenderImageOptions.HDR`; it refuses unlit shading and an MSAA count the HDR target cannot match rather than render ungraded. Auto exposure, bloom and SSR are not wired to scene files yet; SSAO and a camera's depth of field are (see below).
+
+### Screen-space ambient occlusion (SSAO)
+
+`environment.ssao` enables depth-based screen-space ambient occlusion in version 4 scenes, darkening only ambient light and probe/sky image-based lighting in corners and crevices while leaving direct lights unoccluded:
+
+```yaml
+environment:
+  ambientIntensity: 1
+  ssao:
+    radius: 0.5
+    intensity: 1.5
+    samples: 12
+```
+
+- `radius`: world-space sampling hemisphere radius (finite and non-negative; `0` or omitted uses `render3d.DefaultSSAOConfig().Radius`, `0.6`).
+- `intensity`: occlusion darkening strength in `[0, 4]` (finite; `0` or omitted uses `render3d.DefaultSSAOConfig().Intensity`, `1.2`).
+- `samples`: hemisphere sample count per pixel (`0` or omitted uses `render3d.DefaultSSAOConfig().SampleCount`, `12`; any non-zero value must be in `[4, 16]`).
+
+`Build` resolves `environment.ssao` into `Environment.SSAO` and `Environment.HasSSAO`, starting from `render3d.DefaultSSAOConfig()` and overriding non-zero `radius`, `intensity` and `samples`. `Environment.ForQuality(preset)` turns `HasSSAO` off whenever `preset.Effects` is false (such as `quality.DefaultPreset(quality.Low)`) and preserves it on `Medium` and `High`. At render time `Renderer` fills the active camera's projection matrix and clip planes in with `render3d.SSAOConfigFromCamera` semantics so perspective and orthographic cameras match the depth buffer.
+
+`RenderImage` calls `Renderer.RecordDepthPrepass` automatically on both its direct path and its HDR path. Custom render loops (such as an editor viewport) opt in by calling `r.RecordDepthPrepass(enc)` after `PrepareScene` / `RecordShadows` and before beginning the main render pass:
+
+```go
+r.SetViewport(float32(w), float32(h))
+r.PrepareScene(cam)
+r.RecordShadows(enc)
+if err := r.RecordDepthPrepass(enc); err != nil {
+	return err
+}
+// begin main pass and call DrawSky / Draw
+```
+
+`RecordDepthPrepass` draws opaque geometry depth-only into a single-sampled `gpu.FormatDepth32Float` texture owned by the renderer (sized by `SetViewport`), runs `render3d.SSAOPass.ComputeAO`, and binds the blurred AO texture for the main pass. When `environment.ssao` is absent, disabled, in `ShadingUnlit`, or when a caller never calls `RecordDepthPrepass` for the frame, the renderer binds a 1×1 white fallback AO texture so output is byte-identical to rendering without SSAO.
 
 ### Depth of field
 

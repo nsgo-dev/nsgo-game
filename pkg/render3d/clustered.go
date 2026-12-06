@@ -1121,8 +1121,8 @@ fn cluster_find_slice(view_z: f32) -> u32 {
 	return min(lo, slices - 1u);
 }
 
-fn shade_pbr_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, frag_pos: vec4<f32>, draw_layer: u32) -> vec3<f32> {
-	var lo = shade_pbr_layered(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot0_vis, draw_layer);
+fn shade_pbr_clustered_layered_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	var lo = shade_pbr_layered_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot0_vis, draw_layer, ao);
 	let tiles_x = cluster_params.grid_info.x;
 	let tiles_y = cluster_params.grid_info.y;
 	if (tiles_x == 0u || tiles_y == 0u) {
@@ -1144,6 +1144,10 @@ fn shade_pbr_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir
 	return lo;
 }
 
+fn shade_pbr_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, frag_pos: vec4<f32>, draw_layer: u32) -> vec3<f32> {
+	return shade_pbr_clustered_layered_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot0_vis, frag_pos, draw_layer, 1.0);
+}
+
 fn shade_pbr_clustered_visibility(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, frag_pos: vec4<f32>) -> vec3<f32> {
 	return shade_pbr_clustered_layered(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot0_vis, frag_pos, 1u);
 }
@@ -1162,8 +1166,8 @@ struct FallbackLightUniform {
 
 @group(1) @binding(1) var<uniform> fallback_lights: FallbackLightUniform;
 
-fn shade_pbr_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, frag_pos: vec4<f32>, draw_layer: u32) -> vec3<f32> {
-	var lo = shade_pbr_layered(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot0_vis, draw_layer);
+fn shade_pbr_clustered_layered_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	var lo = shade_pbr_layered_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot0_vis, draw_layer, ao);
 	let n = normalize(normal);
 	let v = normalize(view_dir);
 	let count = min(fallback_lights.info.x, 16u);
@@ -1171,6 +1175,10 @@ fn shade_pbr_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir
 		lo = lo + cluster_light_radiance(fallback_lights.local[i], world_pos, n, v, base_color, metallic, roughness, draw_layer);
 	}
 	return lo;
+}
+
+fn shade_pbr_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, frag_pos: vec4<f32>, draw_layer: u32) -> vec3<f32> {
+	return shade_pbr_clustered_layered_ao(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot0_vis, frag_pos, draw_layer, 1.0);
 }
 
 fn shade_pbr_clustered_visibility(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, frag_pos: vec4<f32>) -> vec3<f32> {

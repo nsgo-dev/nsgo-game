@@ -127,6 +127,10 @@ type Environment struct {
 	SSR render3d.SSRConfig
 	// HasSSR reports whether screen-space reflections are enabled for this environment.
 	HasSSR bool
+	// SSAO holds the resolved render3d.SSAOConfig from Doc.SSAO; Renderer fills the active camera's projection matrix and clip planes in at render time with render3d.SSAOConfigFromCamera semantics.
+	SSAO render3d.SSAOConfig
+	// HasSSAO reports whether screen-space ambient occlusion is enabled for this environment.
+	HasSSAO bool
 	// Antialiasing is the anti-aliasing mode Doc.Antialiasing asks for, render3d.AANone when it is empty or "none". Renderer does not apply it by itself, because the caller owns the render target: for an MSAA mode, create the target with Antialiasing.SampleCount() (render3d.NewMSAATarget) and pass the same count as RendererOptions.SampleCount; for render3d.AAFXAA, draw into a single-sampled texture and run render3d.FXAAPass over it.
 	Antialiasing render3d.AAMode
 }
@@ -136,10 +140,13 @@ func (e Environment) RequiresToneMapPass() bool {
 	return e.ColorAdjust.Enabled || e.LUTImage != nil
 }
 
-// ForQuality returns a copy of e adjusted for preset: when preset disables SSR or auto exposure (such as quality.DefaultPreset(quality.Low)), HasSSR and HasAutoExposure / AutoExposure.Enabled are turned off while color adjustments and tone mapping stay intact.
+// ForQuality returns a copy of e adjusted for preset: when preset disables SSR, SSAO or auto exposure (such as quality.DefaultPreset(quality.Low)), HasSSR, HasSSAO (following preset.Effects) and HasAutoExposure / AutoExposure.Enabled are turned off while color adjustments and tone mapping stay intact.
 func (e Environment) ForQuality(preset quality.Preset) Environment {
 	if !preset.AllowSSR() {
 		e.HasSSR = false
+	}
+	if !preset.Effects {
+		e.HasSSAO = false
 	}
 	if !preset.AllowAutoExposure() {
 		e.HasAutoExposure = false
@@ -718,6 +725,24 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 		}
 		env.SSR = ssr
 		env.HasSSR = doc.SSR.EffectiveEnabled()
+	}
+
+	if doc.SSAO != nil {
+		ssao := render3d.DefaultSSAOConfig()
+		if doc.SSAO.Radius != 0 {
+			ssao.Radius = doc.SSAO.Radius
+		}
+		if doc.SSAO.Intensity != 0 {
+			ssao.Intensity = doc.SSAO.Intensity
+		}
+		if doc.SSAO.Samples != 0 {
+			ssao.SampleCount = doc.SSAO.Samples
+		}
+		if err := ssao.Validate(); err != nil {
+			return Environment{}, fmt.Errorf("scenemodel: environment ssao: %w", err)
+		}
+		env.SSAO = ssao
+		env.HasSSAO = true
 	}
 	env.Antialiasing = antialiasingMode(doc.Antialiasing)
 

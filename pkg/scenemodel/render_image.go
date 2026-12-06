@@ -134,6 +134,9 @@ func RenderImage(doc *sceneformat.SceneDoc, assets ModelResolver, opts RenderIma
 	}
 	// Same order as the editor viewport: the shadow maps are recorded before the main pass samples them, and a `sky: color` scene clears to its sky color.
 	r.RecordShadows(enc)
+	if err := r.RecordDepthPrepass(enc); err != nil {
+		return nil, err
+	}
 	var pass *gpu.RenderPass
 	if post != nil {
 		pass = post.BeginScenePass(enc, r.ClearColor(core.RGB(0x000000)))
@@ -199,6 +202,9 @@ func renderImageHDR(built *Built, cam *scene3d.Camera, width, height int, dof re
 		return nil, err
 	}
 	enc := dev.BeginEncoder()
+	if err := r.RecordDepthPrepass(enc); err != nil {
+		return nil, err
+	}
 	r.RecordScene(enc, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
 	color := post.HDRTarget().ColorTexture()
 	if hasDOF {

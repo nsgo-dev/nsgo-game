@@ -25,7 +25,7 @@ const BaseColorGroup = render3d.PBRDrawGroup + 1
 const (
 	sceneEnvUniformSize     = 32
 	skyboxUniformSize       = 80
-	sceneClusterBaseBinding = 12
+	sceneClusterBaseBinding = 14
 )
 
 func rebindGroup1(src string, b0, b1, b2 int) string {
@@ -151,11 +151,13 @@ fn scene_tonemap_srgb(rgb: vec3<f32>, exposure: f32, op: f32) -> vec3<f32> {
 const sceneEnvDeclWGSL = `
 struct SceneEnvUniform {
 	params: vec4<f32>, // x=exposure, y=tonemap_op, z=has_dir_shadow, w=has_point_shadow
-	extra: vec4<f32>,  // x=has_spot_shadow
+	extra: vec4<f32>,  // x=has_spot_shadow, y=inv_viewport_w, z=inv_viewport_h, w=0
 }
 
 @group(1) @binding(1) var<uniform> fog: Fog;
 @group(1) @binding(2) var<uniform> scene_env: SceneEnvUniform;
+@group(1) @binding(12) var ssao_tex: texture_2d<f32>;
+@group(1) @binding(13) var ssao_samp: sampler;
 `
 
 func buildShaderPreludeWGSL(fallback bool) string {
@@ -251,9 +253,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (scene_env.extra.x > 0.5) {
 		spot_vis = sample_spot_shadow(in.world_pos, n);
 	}
-	var lit = shade_pbr_clustered_layered(in.world_pos, n, view_dir, base.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + pbr_draw.emissive.rgb;
+	let ao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.extra.yz, 0.0).r;
+	var lit = shade_pbr_clustered_layered_ao(in.world_pos, n, view_dir, base.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao) + pbr_draw.emissive.rgb;
 	if (probe_ibl.params.x > 0.0) {
-		lit = lit + evaluate_probe_ibl(in.world_pos, n, view_dir, base.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, 1.0);
+		lit = lit + evaluate_probe_ibl(in.world_pos, n, view_dir, base.rgb, pbr_draw.pbr_params.x, pbr_draw.pbr_params.y, ao);
 	}
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 `
@@ -483,20 +486,35 @@ type Renderer struct {
 	dev           *gpu.Device
 	pipelineCache *gpu.PipelineCache
 
-	cam           *render3d.CameraBuffer
-	clustered     *render3d.ClusteredLightSystem
-	sceneLayout   *gpu.BindGroupLayout
-	sceneGroup    *gpu.BindGroup
-	fogBuf        *gpu.Buffer
-	envBuf        *gpu.Buffer
-	dirShadowBuf  *gpu.Buffer
-	spotShadowBuf *gpu.Buffer
-	ptShadowBuf   *gpu.Buffer
-	dummyCube     *render3d.GPUCubemap
-	iblCube       *render3d.GPUCubemap
-	probeCubes    []*render3d.GPUCubemap
-	dummyDepth    *gpu.Texture
-	shadowSampler *gpu.Sampler
+	cam               *render3d.CameraBuffer
+	clustered         *render3d.ClusteredLightSystem
+	sceneLayout       *gpu.BindGroupLayout
+	sceneGroup        *gpu.BindGroup
+	sceneGroupWhite   *gpu.BindGroup
+	sceneGroupAO      *gpu.BindGroup
+	fogBuf            *gpu.Buffer
+	envBuf            *gpu.Buffer
+	dirShadowBuf      *gpu.Buffer
+	spotShadowBuf     *gpu.Buffer
+	ptShadowBuf       *gpu.Buffer
+	dummyCube         *render3d.GPUCubemap
+	iblCube           *render3d.GPUCubemap
+	probeCubes        []*render3d.GPUCubemap
+	dummyDepth        *gpu.Texture
+	shadowSampler     *gpu.Sampler
+	ssaoWhiteTex      *gpu.Texture
+	ssaoSampler       *gpu.Sampler
+	ssaoBoundTex      *gpu.Texture
+	ssaoDepthTex      *gpu.Texture
+	ssaoDepthW        uint32
+	ssaoDepthH        uint32
+	ssaoPass          *render3d.SSAOPass
+	ssaoCamProj       math3d.Mat4
+	ssaoCamNear       float32
+	ssaoCamFar        float32
+	depthPipes        [4]*gpu.Pipeline
+	terrainDepthPipe  *gpu.Pipeline
+	foliageDepthPipes [2]*gpu.Pipeline
 
 	dirShadow        *render3d.DirectionalShadowMap
 	spotShadow       *render3d.SpotShadowMap
@@ -1242,6 +1260,9 @@ func (r *Renderer) sceneTextureBytes() uint64 {
 	if r.dummyDepth != nil {
 		total += depth32Bytes(1, 1)
 	}
+	if r.ssaoWhiteTex != nil {
+		total += 4
+	}
 	if r.dirShadow != nil {
 		res := r.dirShadow.Resolution()
 		total += depth32Bytes(res, res)
@@ -1473,17 +1494,28 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		}
 	}
 
-	dirTex := r.dummyDepth
-	if r.dirShadow != nil {
-		dirTex = r.dirShadow.DepthTexture()
+	if r.ssaoWhiteTex, err = dev.CreateTexture(cx, gpu.TextureDesc{
+		Label:    label + ".ssao.white",
+		Width:    1,
+		Height:   1,
+		Format:   gpu.FormatRGBA8Unorm,
+		Usage:    gpu.TextureSampled | gpu.TextureCopyDst,
+		Retained: retained,
+	}); err != nil {
+		return fmt.Errorf("scenemodel: ssao fallback texture: %w", err)
 	}
-	spotTex, spotSamp := r.dummyDepth, r.shadowSampler
-	if r.spotShadow != nil {
-		spotTex, spotSamp = r.spotShadow.DepthTexture(), r.spotShadow.Sampler()
-	}
-	ptTex, ptSamp := r.dummyDepth, r.shadowSampler
-	if r.pointShadow != nil {
-		ptTex, ptSamp = r.pointShadow.DepthTexture(), r.pointShadow.Sampler()
+	dev.WriteTextureMip(r.ssaoWhiteTex, 0, 0, []byte{255, 255, 255, 255}, 4)
+	if r.ssaoSampler, err = dev.CreateSampler(cx, gpu.SamplerDesc{
+		Label:        label + ".ssao.sampler",
+		MinFilter:    gpu.FilterLinear,
+		MagFilter:    gpu.FilterLinear,
+		MipmapFilter: gpu.FilterNearest,
+		AddressU:     gpu.AddressClampToEdge,
+		AddressV:     gpu.AddressClampToEdge,
+		AddressW:     gpu.AddressClampToEdge,
+		Retained:     retained,
+	}); err != nil {
+		return fmt.Errorf("scenemodel: ssao sampler: %w", err)
 	}
 
 	sceneLayoutEntries := []gpu.BindGroupLayoutEntry{
@@ -1499,6 +1531,8 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		{Binding: 9, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
 		{Binding: 10, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 		{Binding: 11, Visibility: gpu.StageFragment, Type: gpu.BindingComparisonSampler},
+		{Binding: 12, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		{Binding: 13, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 	}
 	sceneLayoutEntries = r.clustered.AppendLocalLayoutEntries(sceneLayoutEntries, sceneClusterBaseBinding)
 	if r.sceneLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
@@ -1506,6 +1540,35 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		Entries: sceneLayoutEntries,
 	}); err != nil {
 		return fmt.Errorf("scenemodel: scene layout: %w", err)
+	}
+	if r.sceneGroupWhite, err = r.buildSceneBindGroup(cx, label+".scene", r.ssaoWhiteTex); err != nil {
+		return fmt.Errorf("scenemodel: scene bind group: %w", err)
+	}
+	r.sceneGroup = r.sceneGroupWhite
+
+	// Upload initial fog & env uniforms.
+	r.fogScratch = render3d.AppendFogUniforms(r.fogScratch[:0], r.built.Environment.Fog.Uniforms())
+	dev.WriteBuffer(r.fogBuf, 0, r.fogScratch)
+	vpW, vpH := r.effectiveViewport()
+	r.writeEnvUniform(false, false, false, vpW, vpH)
+	return nil
+}
+
+func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.Texture) (*gpu.BindGroup, error) {
+	dirTex := r.dummyDepth
+	if r.dirShadow != nil {
+		dirTex = r.dirShadow.DepthTexture()
+	}
+	spotTex, spotSamp := r.dummyDepth, r.shadowSampler
+	if r.spotShadow != nil {
+		spotTex, spotSamp = r.spotShadow.DepthTexture(), r.spotShadow.Sampler()
+	}
+	ptTex, ptSamp := r.dummyDepth, r.shadowSampler
+	if r.pointShadow != nil {
+		ptTex, ptSamp = r.pointShadow.DepthTexture(), r.pointShadow.Sampler()
+	}
+	if aoTex == nil {
+		aoTex = r.ssaoWhiteTex
 	}
 	sceneGroupEntries := []gpu.BindGroupEntry{
 		{Binding: 0, Buffer: r.clustered.RigBuffer(), Size: render3d.LightUniformSize},
@@ -1520,21 +1583,15 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		{Binding: 9, Buffer: r.ptShadowBuf, Size: render3d.PointShadowUniformSize},
 		{Binding: 10, Texture: ptTex},
 		{Binding: 11, Sampler: ptSamp},
+		{Binding: 12, Texture: aoTex},
+		{Binding: 13, Sampler: r.ssaoSampler},
 	}
 	sceneGroupEntries = r.clustered.AppendLocalBindGroupEntries(sceneGroupEntries, sceneClusterBaseBinding)
-	if r.sceneGroup, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-		Label:   label + ".scene",
+	return r.dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
+		Label:   label,
 		Layout:  r.sceneLayout,
 		Entries: sceneGroupEntries,
-	}); err != nil {
-		return fmt.Errorf("scenemodel: scene bind group: %w", err)
-	}
-
-	// Upload initial fog & env uniforms.
-	r.fogScratch = render3d.AppendFogUniforms(r.fogScratch[:0], r.built.Environment.Fog.Uniforms())
-	dev.WriteBuffer(r.fogBuf, 0, r.fogScratch)
-	r.writeEnvUniform(false, false, false)
-	return nil
+	})
 }
 
 func (r *Renderer) rebindPartDraw(pd *partDraw, tex0, tex1, texSky *gpu.Texture) error {
@@ -1651,7 +1708,7 @@ func (r *Renderer) setupSkybox(cx *core.Scope, label string, opts RendererOption
 	return nil
 }
 
-func (r *Renderer) writeEnvUniform(dirShadow, ptShadow, spotShadow bool) {
+func (r *Renderer) writeEnvUniform(dirShadow, ptShadow, spotShadow bool, vpW, vpH float32) {
 	tm := r.built.Environment.ToneMap.Normalized()
 	put := func(off int, v float32) {
 		binary.LittleEndian.PutUint32(r.envScratch[off:], math.Float32bits(v))
@@ -1666,13 +1723,17 @@ func (r *Renderer) writeEnvUniform(dirShadow, ptShadow, spotShadow bool) {
 	if spotShadow {
 		ss = 1
 	}
+	var invW, invH float32
+	if vpW > 0 && vpH > 0 {
+		invW, invH = 1/vpW, 1/vpH
+	}
 	put(0, tm.Exposure)
 	put(4, float32(tm.Operator))
 	put(8, ds)
 	put(12, ps)
 	put(16, ss)
-	put(20, 0)
-	put(24, 0)
+	put(20, invW)
+	put(24, invH)
 	put(28, 0)
 	r.dev.WriteBuffer(r.envBuf, 0, r.envScratch[:])
 }
@@ -2150,6 +2211,14 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	if r.cam == nil || r.clustered == nil {
 		return render3d.RenderStats{}, errors.New("scenemodel: Prepare on a closed renderer")
 	}
+	// Reset to the 1x1 white fallback AO texture each frame so a caller that skips RecordDepthPrepass sees unoccluded lighting.
+	r.sceneGroup = r.sceneGroupWhite
+	if r.built != nil && r.built.Environment.HasSSAO {
+		camSSAO := render3d.SSAOConfigFromCamera(cam)
+		r.ssaoCamProj = camSSAO.ProjMatrix
+		r.ssaoCamNear = camSSAO.Near
+		r.ssaoCamFar = camSSAO.Far
+	}
 	vpW, vpH := r.effectiveViewport()
 	var writeDev *gpu.Device
 	if writeGPU {
@@ -2231,7 +2300,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		}
 	}
 	if writeGPU {
-		r.writeEnvUniform(r.dirShadowActive, r.ptShadowActive, r.spotShadowActive)
+		r.writeEnvUniform(r.dirShadowActive, r.ptShadowActive, r.spotShadowActive, vpW, vpH)
 	}
 
 	var probeSet render3d.ReflectionProbeSet
@@ -3175,15 +3244,36 @@ func (r *Renderer) Close() error {
 			}
 		}
 	}
-	for _, p := range []*gpu.Pipeline{r.skyPipe} {
+	for _, p := range []*gpu.Pipeline{r.skyPipe, r.terrainDepthPipe} {
 		if p != nil {
 			err = errors.Join(err, p.Close())
 		}
 	}
-	for _, bg := range []*gpu.BindGroup{r.skyGroup, r.sceneGroup} {
+	for _, p := range r.depthPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, p := range r.foliageDepthPipes {
+		if p != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}
+	for _, bg := range []*gpu.BindGroup{r.skyGroup, r.sceneGroupWhite, r.sceneGroupAO} {
 		if bg != nil {
 			err = errors.Join(err, bg.Close())
 		}
+	}
+	if r.ssaoPass != nil {
+		err = errors.Join(err, r.ssaoPass.Close())
+	}
+	for _, t := range []*gpu.Texture{r.ssaoDepthTex, r.ssaoWhiteTex} {
+		if t != nil {
+			err = errors.Join(err, t.Close())
+		}
+	}
+	if r.ssaoSampler != nil {
+		err = errors.Join(err, r.ssaoSampler.Close())
 	}
 	for _, l := range []*gpu.BindGroupLayout{r.drawLayout, r.texLayout, r.sceneLayout, r.skyLayout} {
 		if l != nil {

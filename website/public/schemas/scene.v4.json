@@ -4421,26 +4421,34 @@
       "additionalProperties": false
     },
     "SSAODoc": {
-      "description": "SSAODoc configures screen-space ambient occlusion (EnvironmentDoc.SSAO). The scene format records it for the renderer, which does not read it yet.",
+      "description": "SSAODoc configures screen-space ambient occlusion (EnvironmentDoc.SSAO), darkening ambient light and image-based lighting in corners and crevices.",
       "type": "object",
       "properties": {
         "radius": {
-          "description": "Radius is the world-space sampling radius; must be finite and non-negative.",
+          "description": "Radius is the world-space sampling radius; must be finite and non-negative. Zero uses render3d's default (0.6).",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "intensity": {
-          "description": "Intensity scales the occlusion; must be finite and non-negative.",
+          "description": "Intensity scales the occlusion darkening strength in [0, 4]; must be finite. Zero uses render3d's default (1.2).",
           "type": "number",
           "minimum": 0,
-          "maximum": 3.4028234663852886e+38
+          "maximum": 4
         },
         "samples": {
-          "description": "Samples is the number of samples per pixel; must be non-negative, and 0 leaves it to the renderer.",
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9223372036854776000
+          "description": "Samples is the number of hemisphere samples per pixel; must be 0 or in [4, 16], and 0 uses render3d's default (12).",
+          "oneOf": [
+            {
+              "type": "integer",
+              "const": 0
+            },
+            {
+              "type": "integer",
+              "minimum": 4,
+              "maximum": 16
+            }
+          ]
         }
       },
       "additionalProperties": false

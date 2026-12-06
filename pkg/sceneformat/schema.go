@@ -66,6 +66,17 @@ func SceneSchema(reg *ComponentRegistry) (*jsonschema.Schema, error) {
 			args.AdditionalProperties = &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeBoolean, jsonschema.TypeNumber, jsonschema.TypeString}}
 		}
 	}
+	if ssao := s.Definitions["SSAODoc"]; ssao != nil {
+		if samples := ssao.Property("samples"); samples != nil {
+			*samples = jsonschema.Schema{
+				Description: samples.Description,
+				OneOf: []*jsonschema.Schema{
+					{Types: []jsonschema.Type{jsonschema.TypeInteger}, Const: 0},
+					{Types: []jsonschema.Type{jsonschema.TypeInteger}, Minimum: Float64(4), Maximum: Float64(16)},
+				},
+			}
+		}
+	}
 	var compSchema *jsonschema.Schema
 	if reg != nil {
 		compSchema = reg.JSONSchema()

@@ -162,7 +162,40 @@ pass.End()
 
 在 `LinearOutput` 下，`ClearColor` 返回 `sky: color` 的线性颜色，`DrawSky` 再以完整浮点精度重绘它，因此背景和几何体经过同一套调色。场景通道会保存深度，后续通道可以采样 `DepthTexture()`（`SampleCount` 大于 1 时为多重采样纹理）。`RenderPassDesc` 和 `Resolve` 在稳态下不分配内存，`Resize` 随视图尺寸调整。没有调整时，对每种算子、天空和雾效，结果与着色器内色调映射的差异每通道不超过 2/255。编辑器视口和直接使用的 `Renderer` 保留着色器内色调映射。
 
-`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整或 LUT；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。自动曝光、泛光、SSAO 和 SSR 尚未接入场景文件；相机的景深已经接入（见下文）。
+`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整或 LUT；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。自动曝光、泛光和 SSR 尚未接入场景文件；SSAO 与相机的景深已经接入（见下文）。
+
+### 屏幕空间环境光遮蔽（SSAO）
+
+`environment.ssao` 在版本 4 场景中启用基于深度的屏幕空间环境光遮蔽，仅压暗角落与缝隙处的环境光及探针/天空 IBL，不遮蔽直接光源：
+
+```yaml
+environment:
+  ambientIntensity: 1
+  ssao:
+    radius: 0.5
+    intensity: 1.5
+    samples: 12
+```
+
+- `radius`：世界空间采样半球半径（有限且非负；`0` 或省略时取 `render3d.DefaultSSAOConfig().Radius`，即 `0.6`）。
+- `intensity`：遮蔽压暗强度，范围 `[0, 4]`（有限值；`0` 或省略时取 `render3d.DefaultSSAOConfig().Intensity`，即 `1.2`）。
+- `samples`：每像素半球采样数（`0` 或省略时取 `render3d.DefaultSSAOConfig().SampleCount`，即 `12`；非零值必须位于 `[4, 16]`）。
+
+`Build` 从 `render3d.DefaultSSAOConfig()` 出发，用非零的 `radius`、`intensity` 与 `samples` 覆盖默认值，并解析为 `Environment.SSAO` 与 `Environment.HasSSAO`。当 `preset.Effects` 为 false（例如 `quality.DefaultPreset(quality.Low)`）时，`Environment.ForQuality(preset)` 会关闭 `HasSSAO`，在 `Medium` 与 `High` 档位下保持开启。渲染时，`Renderer` 会按 `render3d.SSAOConfigFromCamera` 语义填入当前相机的投影矩阵与裁剪面，使透视相机与正交相机都能与深度缓冲保持一致。
+
+`RenderImage` 在直接路径和 HDR 路径上都会自动调用 `Renderer.RecordDepthPrepass`。自行驱动渲染循环的调用方（例如编辑器视口）可在 `PrepareScene` / `RecordShadows` 之后、开始主渲染通道之前显式调用 `r.RecordDepthPrepass(enc)` 以启用 SSAO：
+
+```go
+r.SetViewport(float32(w), float32(h))
+r.PrepareScene(cam)
+r.RecordShadows(enc)
+if err := r.RecordDepthPrepass(enc); err != nil {
+	return err
+}
+// 开始主渲染通道并调用 DrawSky / Draw
+```
+
+`RecordDepthPrepass` 将不透明几何体以纯深度方式绘制到渲染器持有的单采样 `gpu.FormatDepth32Float` 纹理（尺寸由 `SetViewport` 决定），运行 `render3d.SSAOPass.ComputeAO`，并将模糊后的 AO 纹理绑定到主渲染通道。当场景未设置 `environment.ssao`、已关闭、处于 `ShadingUnlit` 模式，或调用方在该帧未调用 `RecordDepthPrepass` 时，渲染器会绑定 1×1 白色回退 AO 纹理，使渲染结果与未开启 SSAO 时逐字节一致。
 
 ### 景深
 
