@@ -423,7 +423,7 @@ layers:
 		t.Fatal("mixed scene unexpectedly compiled colored or normal-mapped feature pipelines")
 	}
 
-	// Verify toonPipelineBit and featurePipelineBit are distinct and every feature shader variant (including normal-mapped) compiles within the 64 KiB WGSL source limit.
+	// Verify toonPipelineBit and featurePipelineBit are distinct and every feature shader variant (including normal-mapped) compiles within the 64 KiB WGSL source limit. The limit is https://github.com/nsgo-dev/nsgo/issues/3308; drop this size check with the stripping workaround once it is fixed.
 	if featurePipelineBit == toonPipelineBit || featurePipelineBit&toonPipelineBit != 0 {
 		t.Fatalf("featurePipelineBit (%d) collides with toonPipelineBit (%d)", featurePipelineBit, toonPipelineBit)
 	}

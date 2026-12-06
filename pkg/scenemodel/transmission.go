@@ -463,7 +463,7 @@ fn sample_trans(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>) ->
 `, transmissiveUnusedWGSLFunctions...)
 }
 
-// transmissiveUnusedWGSLFunctions are the clearcoat helpers render3d's light, clustered and probe WGSL declare; the transmissive shader does not shade the coat, and dropping them keeps its source under the shader compiler's 64 KiB limit.
+// transmissiveUnusedWGSLFunctions are the clearcoat helpers render3d's light, clustered and probe WGSL declare; the transmissive shader does not shade the coat, and dropping them keeps its source under the shader compiler's 64 KiB limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
 var transmissiveUnusedWGSLFunctions = []string{
 	"pbr_brdf_clearcoat",
 	"shade_pbr_clearcoat_layered_spots",
@@ -475,7 +475,7 @@ var transmissiveUnusedWGSLFunctions = []string{
 	"evaluate_probe_ibl_clearcoat",
 }
 
-// stripWGSLFunctions removes every top-level declaration of each named function from src, from its "fn name(" line through the closing brace at the start of a line. It panics when a name is not declared, so a renamed render3d helper fails at package init instead of silently keeping its bytes.
+// stripWGSLFunctions removes every top-level declaration of each named function from src, from its "fn name(" line through the closing brace at the start of a line. It panics when a name is not declared, so a renamed render3d helper fails at package init instead of silently keeping its bytes. It exists to work around https://github.com/nsgo-dev/nsgo/issues/3308 (NSGo's 64 KiB WGSL source limit); remove it with its callers once that is fixed.
 func stripWGSLFunctions(src string, names ...string) string {
 	for _, name := range names {
 		head := "\nfn " + name + "("

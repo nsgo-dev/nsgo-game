@@ -276,7 +276,7 @@ struct PBRDrawUniform {
 `+vertexStage+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL, sceneUnusedWGSLFunctions...)
 }
 
-// sceneUnusedWGSLFunctions are the legacy non-clearcoat/unlayered convenience wrappers render3d's LightWGSL and clustered WGSL declare that scenemodel's shaders never call; stripping them keeps every shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit.
+// sceneUnusedWGSLFunctions are the legacy non-clearcoat/unlayered convenience wrappers render3d's LightWGSL and clustered WGSL declare that scenemodel's shaders never call; stripping them keeps every shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
 var sceneUnusedWGSLFunctions = []string{
 	"shade_pbr_layered_spots",
 	"shade_pbr_layered_ao",
@@ -610,7 +610,7 @@ var (
 	fallbackColoredObjectIDShaderWGSL            = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(objectIDFragmentBodyWGSL, true)
 )
 
-// featureUnusedWGSLFunctions are the remaining clearcoat helpers kept by buildShaderPreludeWGSL that the feature shader does not call; stripping them keeps every feature shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit.
+// featureUnusedWGSLFunctions are the remaining clearcoat helpers kept by buildShaderPreludeWGSL that the feature shader does not call; stripping them keeps every feature shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
 var featureUnusedWGSLFunctions = []string{
 	"pbr_brdf_clearcoat",
 	"shade_pbr_clearcoat_layered_spots",
