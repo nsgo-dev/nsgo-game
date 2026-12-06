@@ -246,10 +246,10 @@ func (ir *ImageRenderer) render(cam *scene3d.Camera, dof render3d.DepthOfFieldCo
 	dev := ir.sr.Device()
 	enc := dev.BeginEncoder()
 	// Per-frame passes and targets close only after the encoder is submitted and the device has finished with them.
-	var closers []func()
+	var closers []func() error
 	defer func() {
 		for _, c := range closers {
-			c()
+			_ = c()
 		}
 	}()
 	var err error
@@ -273,7 +273,7 @@ func (ir *ImageRenderer) render(cam *scene3d.Camera, dof render3d.DepthOfFieldCo
 }
 
 // recordDirect records a frame drawn straight into the RGBA8 software swapchain, with SSR and/or depth of field when the scene asks for them.
-func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func(), err error) {
+func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func() error, err error) {
 	r, dev := ir.r, ir.sr.Device()
 	width, height := ir.width, ir.height
 	hasSSR := ir.built.Environment.HasSSR && ir.opts.Shading == ShadingLit
@@ -360,7 +360,7 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 }
 
 // recordHDR records a frame into the PostTarget's linear HDR target, runs SSR and/or depth of field there, then tone-maps and grades it into the RGBA8 software swapchain.
-func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func(), err error) {
+func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func() error, err error) {
 	r, post, dev := ir.r, ir.post, ir.sr.Device()
 	r.RecordScene(enc, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
 	color := post.HDRTarget().ColorTexture()

@@ -234,38 +234,38 @@ func TestRenderImageDepthOfFieldRejectsMSAA(t *testing.T) {
 	}
 }
 
-
-// An ImageRenderer draws the same frame as RenderImage on every call, on the plain path and on the HDR path a graded scene takes, and follows a node moved between calls.
+// An ImageRenderer draws the same frame as RenderImage on every call, on the plain path, on the HDR path a graded scene takes, with the camera's depth of field on both paths and with a render region, and follows a node moved between calls.
 func TestImageRendererRendersBuiltSceneRepeatedly(t *testing.T) {
 	const w, h = 48, 32
-	for name, doc := range map[string]func() *sceneformat.SceneDoc{
-		"plain":  func() *sceneformat.SceneDoc { return renderImageDoc(false) },
-		"graded": func() *sceneformat.SceneDoc { return gradedDoc(reproAdjust()) },
+	for name, tc := range map[string]struct {
+		doc  func() *sceneformat.SceneDoc
+		opts scenemodel.RenderImageOptions
+	}{
+		"plain":      {func() *sceneformat.SceneDoc { return renderImageDoc(false) }, scenemodel.RenderImageOptions{Width: w, Height: h}},
+		"graded":     {func() *sceneformat.SceneDoc { return gradedDoc(reproAdjust()) }, scenemodel.RenderImageOptions{Width: w, Height: h}},
+		"dof":        {func() *sceneformat.SceneDoc { return withDOF(renderImageDoc(false), "cam_main", focusOnBox()) }, scenemodel.RenderImageOptions{Width: w, Height: h}},
+		"graded dof": {func() *sceneformat.SceneDoc { return withDOF(gradedDoc(reproAdjust()), "cam_main", focusOnBox()) }, scenemodel.RenderImageOptions{Width: w, Height: h}},
+		"region":     {func() *sceneformat.SceneDoc { return renderImageDoc(false) }, scenemodel.RenderImageOptions{Width: w, Height: h, Region: image.Rect(8, 4, 40, 28)}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			opts := scenemodel.RenderImageOptions{Width: w, Height: h}
-			want, err := scenemodel.RenderImage(doc(), nil, opts)
+			want, err := scenemodel.RenderImage(tc.doc(), nil, tc.opts)
 			if err != nil {
 				t.Fatalf("RenderImage: %v", err)
 			}
-			built, err := scenemodel.Build(doc(), scene3d.NewScene().Root(), nil)
+			built, err := scenemodel.Build(tc.doc(), scene3d.NewScene().Root(), nil)
 			if err != nil {
 				t.Fatalf("Build: %v", err)
 			}
-			renderer, err := scenemodel.NewImageRenderer(built, opts)
+			renderer, err := scenemodel.NewImageRenderer(built, tc.opts)
 			if err != nil {
 				t.Fatalf("NewImageRenderer: %v", err)
 			}
 			defer renderer.Close()
 			render := func() []byte {
 				t.Helper()
-				cam, err := renderer.Camera()
+				img, err := renderer.RenderSceneCamera()
 				if err != nil {
-					t.Fatalf("Camera: %v", err)
-				}
-				img, err := renderer.Render(cam)
-				if err != nil {
-					t.Fatalf("Render: %v", err)
+					t.Fatalf("RenderSceneCamera: %v", err)
 				}
 				return img.Pix
 			}
@@ -280,5 +280,42 @@ func TestImageRendererRendersBuiltSceneRepeatedly(t *testing.T) {
 				t.Fatal("moving the box between renders left the frame unchanged")
 			}
 		})
+	}
+}
+
+// Render draws from a caller's camera, such as one a timeline posed, crops it to the render region without modifying it, and matches RenderSceneCamera when given the scene camera on a scene without depth of field.
+func TestImageRendererRenderFromCamera(t *testing.T) {
+	const w, h = 48, 32
+	opts := scenemodel.RenderImageOptions{Width: w, Height: h, Region: image.Rect(8, 4, 40, 28)}
+	built, err := scenemodel.Build(renderImageDoc(false), scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	renderer, err := scenemodel.NewImageRenderer(built, opts)
+	if err != nil {
+		t.Fatalf("NewImageRenderer: %v", err)
+	}
+	defer renderer.Close()
+	want, err := renderer.RenderSceneCamera()
+	if err != nil {
+		t.Fatalf("RenderSceneCamera: %v", err)
+	}
+	cam, ok := built.ActiveCamera(float32(w) / float32(h))
+	if !ok {
+		t.Fatal("scene has no active camera")
+	}
+	before := *cam
+	got, err := renderer.Render(cam)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if *cam != before {
+		t.Fatalf("Render modified the camera: %+v, want %+v", *cam, before)
+	}
+	if got.Bounds() != image.Rect(0, 0, 32, 24) || !bytes.Equal(got.Pix, want.Pix) {
+		t.Fatalf("Render from the scene camera = %v image differing from RenderSceneCamera", got.Bounds())
+	}
+	if _, err := renderer.Render(nil); err == nil {
+		t.Fatal("Render(nil) succeeded")
 	}
 }

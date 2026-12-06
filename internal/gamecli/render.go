@@ -176,11 +176,7 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 					return renderer.Render(&cam)
 				}
 			}
-			cam, err := renderer.Camera()
-			if err != nil {
-				return nil, err
-			}
-			return renderer.Render(cam)
+			return renderer.RenderSceneCamera()
 		}
 
 		if *framesArg == 0 {
