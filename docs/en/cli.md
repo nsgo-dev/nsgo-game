@@ -53,6 +53,7 @@ Running the command as `nsgo game` through NSGo's generic extension mechanism (a
 | `navmesh` | Bakes a scene's glTF level geometry into a navigation mesh for each agent type `game.yaml` declares, written to the file the scene's `navMesh` names |
 | `placement` | Runs a `*.placement.yaml` pipeline against a scene and writes its spawned prefabs, meshes and tiles into a generated group |
 | `bake` | Bakes a scene's CSG subtree into a `.glb` model (`bake csg`) or bakes static scene lightmaps and light probes into a `*.lightmaps.yaml` sidecar (`bake lightmaps`) |
+| `export` | Exports a built 3D scene and optional timeline cutscene sampled at a fixed fps to a deterministic `.glb` file (`export glb`) |
 | `merge` | Merges scene, project index, and keyed YAML files structurally for Git, or sets up and checks the `nsgo-scene`, `nsgo-index`, and `nsgo-yaml` Git merge drivers in a project |
 | `schema` | Writes the project's scene JSON Schema, including its registered components and plugins, or the built-in scene schema when the project has no editor command of its own |
 | `admin` | Adds an operator to a service's operators file, sets its password, enrolls it for TOTP sign-in, or revokes its bearer tokens |
@@ -778,6 +779,18 @@ Bakes offline 3D scene assets in pure Go:
 
 - `bake csg <scene.yaml> <object>` evaluates a scene's CSG subtree into a static `.glb` mesh (defaulting to `<object>.glb` beside the scene, or `-out`) and replaces the CSG subtree in the scene file with a `model:` reference.
 - `bake lightmaps <scene.yaml>` runs `pkg/render3d/lightbake` over all static objects (`lightmap.static: true`) and static lights (`bake: static`), unwrapping missing UV2 channels into a glTF-style `.uv2.bin` buffer, path-tracing direct and indirect lighting, emissives, sky, ambient occlusion, and optional L1 SH directional maps (`-directional`), writing RGBM PNG (`-format rgbm`) or Radiance `.hdr` (`-format hdr`) atlases, a `LightProbeGrid` (`*.probes.yaml`, unless `-no-probes`), and a versioned `<scene>.lightmaps.yaml` sidecar beside the scene (or at `-out`). Output is deterministic for a fixed `-seed`, and `game check` reports a stale sidecar whenever the scene's `sceneHash` no longer matches.
+
+### export
+
+```sh
+go tool game export glb scenes/spin.scene.yaml -o spin.glb
+go tool game export glb scenes/spin.scene.yaml --cutscene cutscenes/spin.cutscene.yaml --fps 30 -o spin.glb
+```
+
+Exports a built 3D scene (and optional `kind: timeline` cutscene) to a deterministic binary glTF 2.0 (`.glb`) file:
+
+- `export glb <scene.yaml> -o <out.glb>` resolves and builds `<scene.yaml>` and encodes its layer/object/model node hierarchy, meshes, PBR material factors and cameras through `scenemodel.EncodeGLB`.
+- Passing `--cutscene <file.cutscene.yaml>` (with `--fps` in `1..240`, default `30`) samples the timeline cutscene via `cutscene.SampleGLTFAnimation` into `LINEAR` per-node TRS channels (plus a `cutscene_camera` node with `translation`/`rotation` channels when camera clips are present). Refuses `--fps` outside `1..240`, non-timeline cutscenes, and cutscenes whose `scene:` does not match `<scene.yaml>`.
 
 ### merge
 

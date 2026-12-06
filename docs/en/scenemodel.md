@@ -302,6 +302,10 @@ world.Root().RemoveChild(projNode)
 
 ## Exporting to GLB
 
+`pkg/scenemodel` offers two deterministic binary glTF 2.0 (`.glb`) exporters: `ExportGLB` for static or posed drawable scenes with embedded base-color textures, optional flattening and a skip report, and `EncodeGLB` for full scene hierarchies with cameras and sampled `LINEAR` animations (such as timeline cutscenes).
+
+### Static and posed scenes (`ExportGLB`)
+
 `scenemodel.ExportGLB(built, w, opts)` writes a built scene to `w` as a deterministic binary glTF 2.0 (`.glb`) asset using each `scene3d.Node`'s live transform, so exporting after `cutscene.TimelinePlayer.Seek` writes the posed scene rather than the authored defaults:
 
 ```go
@@ -318,6 +322,23 @@ if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{Report: &re
 - **Determinism**: exporting the same `Built` twice produces byte-identical output with 4-byte-aligned GLB chunks and stable ordering.
 - **Reported omissions (`ExportReport.Skipped`)**: when `ExportOptions.Report` is non-nil, `ExportGLB` records counts of exported nodes, meshes, materials and textures alongside every intentionally omitted item in `Skipped`: KTX2-only textures (`ktx2_texture`), non-base-color material maps (`normal_texture`, `metallic_roughness_texture`, `roughness_texture`, `occlusion_texture`, `emissive_texture`), custom shader materials (`shader_material`), material UV transforms without an exported base color texture (`uv_transform`), coarser LODs (`lod`), baked lightmaps (`lightmap`), and out-of-scope scene objects (`camera`, `light`, `terrain`, `decal`, `fog_volume`, `particles3d`, `reflection_probe`, `light_probe_grid`).
 
+### Animated scenes and cameras (`EncodeGLB`)
+
+`scenemodel.EncodeGLB(built, opts)` encodes a built 3D scene into a deterministic binary glTF 2.0 (`.glb`) asset with cameras and optional sampled animations:
+
+```go
+glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{
+	Animations: []scenemodel.GLBAnimation{anim}, // optional, e.g. from cutscene.SampleGLTFAnimation
+})
+```
+
+- **Nodes and hierarchy**: one glTF node is emitted per `scene3d.Node` reached from `Built.Layers` (layer nodes, scene objects named by object ID, and model sub-nodes named `<objectID>/<nodeName>`), preserving the node hierarchy and each node's current local `translation`, `rotation` and `scale`.
+- **Geometry and materials**: binary `POSITION`, `NORMAL`, `TEXCOORD_0` (when present) and `uint32` triangle indices are written once per distinct `Part.MeshID`, and one PBR metallic-roughness material is emitted per distinct `Part.MaterialID` with `baseColorFactor`, `metallicFactor`, `roughnessFactor`, `emissiveFactor` (using `KHR_materials_emissive_strength` when any channel exceeds 1), `alphaMode`, `alphaCutoff` (for `render3d.AlphaMask`) and `doubleSided`. Embedding textures is out of scope for `EncodeGLB`.
+- **Cameras**: each entry in `Built.Cameras` attaches a perspective or orthographic glTF camera to its node.
+- **Animations**: `GLBExportOptions.Animations` embeds sampled `LINEAR` per-node TRS animations (for example from `cutscene.SampleGLTFAnimation`) alongside any synthetic camera node such as `cutscene_camera`.
+- **Determinism**: encoding the same `Built` and options twice produces byte-identical output with 4-byte-aligned GLB chunks and fixed ordering.
+
+For command-line export of a scene (and optional timeline cutscene), run `go tool game export glb <scene.yaml> [--cutscene <file.cutscene.yaml>] [--fps 30] -o <out.glb>` ([CLI](cli.md#export)).
 ## Checking and moving
 
 - `game check` reports a model or grid map that is missing or does not load, a `modelNode` or `modelMesh` the model does not have, and a missing or undecodable `environment.sky.hdr` image, at the scene file and line that names it, including what an override of an instanced or inherited scene changes, at the override; a model's load error, a buffer or image a `.gltf` file names that is missing, or an invalid `meshLibrary` / unknown tile in a `.gridmap.yaml` file is reported against that asset file ([CLI](cli.md)).

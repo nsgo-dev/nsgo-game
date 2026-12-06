@@ -118,7 +118,8 @@ type completionCase struct {
 
 // gameCompletionCases run in a directory holding a.png, scene.yaml and the directory sub.
 var gameCompletionCases = []completionCase{
-	{"game ", []string{"admin", "assets", "audio", "bake", "bench", "capture", "check", "completion", "credits", "datatable", "deps", "dev", "diff", "dlc", "doctor", "editor", "generate", "help", "index", "l10n", "library", "loadtest", "manifest", "mcp", "merge", "migrate", "mod", "mv", "navmesh", "net", "new", "pack", "partition", "pixelfx", "placement", "playtest", "plugin", "project", "release", "remoteconfig", "render", "replay", "roomstate", "schema", "size", "sprite", "steam", "tex", "version", "wire"}},
+	{"game ", []string{"admin", "assets", "audio", "bake", "bench", "capture", "check", "completion", "credits", "datatable", "deps", "dev", "diff", "dlc", "doctor", "editor", "export", "generate", "help", "index", "l10n", "library", "loadtest", "manifest", "mcp", "merge", "migrate", "mod", "mv", "navmesh", "net", "new", "pack", "partition", "pixelfx", "placement", "playtest", "plugin", "project", "release", "remoteconfig", "render", "replay", "roomstate", "schema", "size", "sprite", "steam", "tex", "version", "wire"}},
+	{"game export ", []string{"glb"}},
 	{"game mod ", []string{"check", "new", "pack", "run", "sdk", "test"}},
 	{"game loadtest ", []string{"check", "run"}},
 	{"game pa", []string{"pack", "partition"}},

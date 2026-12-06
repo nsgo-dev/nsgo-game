@@ -1,0 +1,550 @@
+package cutscene_test
+
+import (
+	"bytes"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
+)
+
+const spinSceneYAML = `
+version: 4
+name: Spin
+layers:
+  - name: main
+    objects:
+      - id: cam
+        "y": 2
+        posZ: 6
+        camera:
+          fov: 50
+          current: true
+      - id: cube
+        mesh: box
+      - id: ball
+        x: 2
+        mesh: sphere
+`
+
+const spinCutsceneYAML = `
+version: 2
+kind: timeline
+scene: scenes/spin.scene.yaml
+length: 2s
+tracks:
+  - id: cube
+    kind: actor
+    target: cube
+    clips:
+      - id: spin
+        start: 0s
+        duration: 2s
+        easing: easeInOut
+        action: move3d
+        fromPos: [0, 0, 0]
+        toPos: [0, 1, 0]
+        toRot: [0, 90, 0]
+        toScale: [2, 2, 2]
+`
+
+func TestSampleGLTFAnimationSpinRepro(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(spinSceneYAML))
+	if err != nil {
+		t.Fatalf("parse scene: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("build scene: %v", err)
+	}
+
+	// Snapshot every node transform before sampling.
+	origTransforms := make(map[string]math3d.Transform, len(built.Objects))
+	for id, n := range built.Objects {
+		origTransforms[id] = n.Local
+	}
+
+	cs, err := cutscene.Parse([]byte(spinCutsceneYAML))
+	if err != nil {
+		t.Fatalf("parse cutscene: %v", err)
+	}
+	player, err := cutscene.NewTimelinePlayer(cs, cutscene.TimelineTarget{
+		Scene3D:      &cutscene.Scene3DTarget{Built: built, Doc: doc},
+		CutscenePath: "cutscenes/spin.cutscene.yaml",
+	})
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer: %v", err)
+	}
+
+	anim, err := cutscene.SampleGLTFAnimation(player, built, 30)
+	if err != nil {
+		t.Fatalf("SampleGLTFAnimation: %v", err)
+	}
+
+	// Verify Built node transforms equal pre-sampling values and player is reset.
+	if player.Time() != 0 {
+		t.Errorf("player.Time() = %v after sampling, want 0", player.Time())
+	}
+	for id, orig := range origTransforms {
+		got := built.Objects[id].Local
+		if got != orig {
+			t.Errorf("Built node %q transform mutated after sampling: got %+v, want %+v", id, got, orig)
+		}
+	}
+
+	// Encode and check determinism.
+	glb1, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{anim}})
+	if err != nil {
+		t.Fatalf("EncodeGLB(1): %v", err)
+	}
+	glb2, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{anim}})
+	if err != nil {
+		t.Fatalf("EncodeGLB(2): %v", err)
+	}
+	if !bytes.Equal(glb1, glb2) {
+		t.Fatal("animated EncodeGLB output is not deterministic")
+	}
+
+	reloaded, err := gltf.Load(glb1, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+
+	nodeIdxByName := make(map[string]int, len(reloaded.Nodes))
+	for i := range reloaded.Nodes {
+		nodeIdxByName[reloaded.Nodes[i].Name] = i
+	}
+	for _, want := range []string{"cam", "cube", "ball"} {
+		if _, ok := nodeIdxByName[want]; !ok {
+			t.Fatalf("missing node %q in reloaded GLB", want)
+		}
+	}
+	cubeIdx := nodeIdxByName["cube"]
+
+	if len(reloaded.Animations) != 1 {
+		t.Fatalf("animations = %d, want 1", len(reloaded.Animations))
+	}
+	ga := &reloaded.Animations[0]
+	if ga.Name != "spin" {
+		t.Errorf("animation name = %q, want %q", ga.Name, "spin")
+	}
+	if len(ga.Channels) != 3 {
+		t.Fatalf("channels = %d, want 3 (translation, rotation, scale on cube only)", len(ga.Channels))
+	}
+
+	gotPaths := make(map[gltf.TargetPath]bool, 3)
+	for _, ch := range ga.Channels {
+		if ch.TargetNode != cubeIdx {
+			t.Errorf("channel targets node %d (%q), want cube (%d)", ch.TargetNode, reloaded.Nodes[ch.TargetNode].Name, cubeIdx)
+		}
+		if ch.Interpolation != gltf.InterpolationLinear {
+			t.Errorf("channel %s interpolation = %q, want LINEAR", ch.Path, ch.Interpolation)
+		}
+		if len(ch.Times) != 61 {
+			t.Errorf("channel %s keyframe count = %d, want 61", ch.Path, len(ch.Times))
+		}
+		if ch.Times[0] != 0 || math.Abs(float64(ch.Times[len(ch.Times)-1]-2.0)) > 1e-6 {
+			t.Errorf("channel %s time range = [%v, %v], want [0, 2.0]", ch.Path, ch.Times[0], ch.Times[len(ch.Times)-1])
+		}
+		gotPaths[ch.Path] = true
+	}
+	for _, p := range []gltf.TargetPath{gltf.PathTranslation, gltf.PathRotation, gltf.PathScale} {
+		if !gotPaths[p] {
+			t.Errorf("missing channel path %q on cube", p)
+		}
+	}
+
+	// Verify Sample(t) matches cube.Local after TimelinePlayer.Seek(t) within 1e-4 at every sample time.
+	for k := 0; k <= 60; k++ {
+		tSec := float32(float64(k) / 30.0)
+		dur := time.Duration(math.Round(float64(k) * float64(time.Second) / 30.0))
+		player.Seek(dur)
+		want := built.Objects["cube"].Local
+
+		samples := ga.Sample(tSec)
+		got := applyChannelSamples(cubeIdx, samples)
+		assertVec3NearExport(t, "sample pos", got.Pos, want.Pos, 1e-4)
+		assertQuatNearExport(t, "sample rot", got.Rot, want.Rot, 1e-4)
+		assertVec3NearExport(t, "sample scale", got.Scale, want.Scale, 1e-4)
+	}
+
+	// Verify mid-frame time within easing linear interpolation tolerance.
+	midSec := float32(1.0 + 1.0/60.0)
+	player.Seek(time.Duration(math.Round(float64(midSec) * float64(time.Second))))
+	wantMid := built.Objects["cube"].Local
+	gotMid := applyChannelSamples(cubeIdx, ga.Sample(midSec))
+	assertVec3NearExport(t, "mid-frame pos", gotMid.Pos, wantMid.Pos, 5e-3)
+	assertQuatNearExport(t, "mid-frame rot", gotMid.Rot, wantMid.Rot, 5e-3)
+	assertVec3NearExport(t, "mid-frame scale", gotMid.Scale, wantMid.Scale, 5e-3)
+}
+
+func TestSampleGLTFAnimationQuaternionDoubleCover(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(spinSceneYAML))
+	if err != nil {
+		t.Fatalf("parse scene: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("build scene: %v", err)
+	}
+
+	// Sweep yaw from 0 to 270 degrees (crossing the 180-degree quaternion double cover).
+	csYAML := `
+version: 2
+kind: timeline
+scene: scenes/spin.scene.yaml
+length: 1s
+tracks:
+  - id: cube
+    kind: actor
+    target: cube
+    clips:
+      - id: turn
+        start: 0s
+        duration: 1s
+        action: move3d
+        fromPos: [0, 0, 0]
+        toPos: [0, 0, 0]
+        fromYaw: 0
+        toYaw: 270
+`
+	cs, err := cutscene.Parse([]byte(csYAML))
+	if err != nil {
+		t.Fatalf("parse cutscene: %v", err)
+	}
+	player, err := cutscene.NewTimelinePlayer(cs, cutscene.TimelineTarget{
+		Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc},
+	})
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer: %v", err)
+	}
+
+	anim, err := cutscene.SampleGLTFAnimation(player, built, 30)
+	if err != nil {
+		t.Fatalf("SampleGLTFAnimation: %v", err)
+	}
+	glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{anim}})
+	if err != nil {
+		t.Fatalf("EncodeGLB: %v", err)
+	}
+	reloaded, err := gltf.Load(glbBytes, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+
+	var rotCh *gltf.AnimationChannel
+	for i := range reloaded.Animations[0].Channels {
+		ch := &reloaded.Animations[0].Channels[i]
+		if ch.Path == gltf.PathRotation {
+			rotCh = ch
+			break
+		}
+	}
+	if rotCh == nil {
+		t.Fatal("missing rotation channel")
+	}
+
+	// Every consecutive pair of keyframe quaternions must have non-negative dot product.
+	for k := 1; k < len(rotCh.Times); k++ {
+		prev := math3d.Quat{
+			X: rotCh.Values[(k-1)*4+0],
+			Y: rotCh.Values[(k-1)*4+1],
+			Z: rotCh.Values[(k-1)*4+2],
+			W: rotCh.Values[(k-1)*4+3],
+		}
+		cur := math3d.Quat{
+			X: rotCh.Values[k*4+0],
+			Y: rotCh.Values[k*4+1],
+			Z: rotCh.Values[k*4+2],
+			W: rotCh.Values[k*4+3],
+		}
+		if dot := prev.Dot(cur); dot < 0 {
+			t.Fatalf("keyframes %d -> %d have negative dot product %v (prev=%+v cur=%+v)", k-1, k, dot, prev, cur)
+		}
+	}
+
+	// Verify mid-frame around the 180-degree crossing (t = 2/3 s) interpolates cleanly.
+	midSec := float32(2.0/3.0 + 1.0/60.0)
+	player.Seek(time.Duration(math.Round(float64(midSec) * float64(time.Second))))
+	wantRot := built.Objects["cube"].Local.Rot
+	gotRot := rotCh.Sample(midSec).Rotation
+	assertQuatNearExport(t, "double-cover mid-frame rot", gotRot, wantRot, 1e-2)
+}
+
+func TestSampleGLTFAnimationCameraClips(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(spinSceneYAML))
+	if err != nil {
+		t.Fatalf("parse scene: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("build scene: %v", err)
+	}
+
+	csYAML := `
+version: 2
+kind: timeline
+scene: scenes/spin.scene.yaml
+length: 1s
+tracks:
+  - id: cam_track
+    kind: camera
+    clips:
+      - id: orbit
+        start: 0s
+        duration: 1s
+        action: move
+        fromPos: [0, 2, 6]
+        toPos: [4, 3, 4]
+        fromLookAt: [0, 0, 0]
+        toLookAt: [0, 0, 0]
+        fromFov: 45
+        fov: 45
+`
+	cs, err := cutscene.Parse([]byte(csYAML))
+	if err != nil {
+		t.Fatalf("parse cutscene: %v", err)
+	}
+	player, err := cutscene.NewTimelinePlayer(cs, cutscene.TimelineTarget{
+		Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc, Aspect: 16.0 / 9.0},
+	})
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer: %v", err)
+	}
+
+	anim, err := cutscene.SampleGLTFAnimation(player, built, 20)
+	if err != nil {
+		t.Fatalf("SampleGLTFAnimation: %v", err)
+	}
+	glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{anim}})
+	if err != nil {
+		t.Fatalf("EncodeGLB: %v", err)
+	}
+	reloaded, err := gltf.Load(glbBytes, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+
+	camNodeIdx := -1
+	for i := range reloaded.Nodes {
+		if reloaded.Nodes[i].Name == cutscene.CutsceneCameraNodeName {
+			camNodeIdx = i
+			break
+		}
+	}
+	if camNodeIdx < 0 {
+		t.Fatalf("missing %q node in exported GLB", cutscene.CutsceneCameraNodeName)
+	}
+	camNode := &reloaded.Nodes[camNodeIdx]
+	if camNode.Camera < 0 || camNode.Camera >= len(reloaded.Cameras) {
+		t.Fatalf("%q node has no attached glTF camera", cutscene.CutsceneCameraNodeName)
+	}
+	gc := reloaded.Cameras[camNode.Camera]
+	if gc.Type != gltf.CameraPerspective {
+		t.Fatalf("cutscene_camera type = %q, want perspective", gc.Type)
+	}
+	if math.Abs(float64(gc.YFOV-math3d.DegToRad(45))) > 1e-4 {
+		t.Errorf("cutscene_camera yfov = %v, want %v", gc.YFOV, math3d.DegToRad(45))
+	}
+
+	ga := &reloaded.Animations[0]
+	hasPos, hasRot := false, false
+	for _, ch := range ga.Channels {
+		if ch.TargetNode == camNodeIdx {
+			switch ch.Path {
+			case gltf.PathTranslation:
+				hasPos = true
+			case gltf.PathRotation:
+				hasRot = true
+			}
+		}
+	}
+	if !hasPos || !hasRot {
+		t.Fatalf("cutscene_camera channels: translation=%v rotation=%v, want both true", hasPos, hasRot)
+	}
+
+	// Verify view matrix matches TimelinePlayer.Camera3D() at every sample time.
+	for k := 0; k <= 20; k++ {
+		tSec := float32(float64(k) / 20.0)
+		dur := time.Duration(math.Round(float64(k) * float64(time.Second) / 20.0))
+		player.Seek(dur)
+		wantCam, ok := player.Camera3D()
+		if !ok {
+			t.Fatalf("k=%d: Camera3D() returned ok=false", k)
+		}
+		ga.Apply(reloaded, tSec)
+		gotCam := scene3d.Camera{
+			Pos:        reloaded.Nodes[camNodeIdx].Translation,
+			Rot:        reloaded.Nodes[camNodeIdx].Rotation,
+			Projection: wantCam.Projection,
+		}
+		wantV := wantCam.ViewMatrix()
+		gotV := gotCam.ViewMatrix()
+		for i := range 16 {
+			if math.Abs(float64(gotV[i]-wantV[i])) > 1e-4 {
+				t.Fatalf("k=%d view[%d] = %v, want %v", k, i, gotV[i], wantV[i])
+			}
+		}
+	}
+}
+
+func TestSampleGLTFAnimationNonIntegerLengthAndSinglePath(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(spinSceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1.05s at 30 fps: ceil(31.5) = 32 -> 33 samples, last clamped to 1.05s.
+	// Only translation changes, so only a translation channel should be emitted.
+	csYAML := `
+version: 2
+kind: timeline
+scene: scenes/spin.scene.yaml
+length: 1050ms
+tracks:
+  - id: cube
+    kind: actor
+    target: cube
+    clips:
+      - id: slide
+        start: 0s
+        duration: 1050ms
+        action: move3d
+        fromPos: [0, 0, 0]
+        toPos: [0, 3, 0]
+`
+	cs, err := cutscene.Parse([]byte(csYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	player, err := cutscene.NewTimelinePlayer(cs, cutscene.TimelineTarget{
+		Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	anim, err := cutscene.SampleGLTFAnimation(player, built, 30)
+	if err != nil {
+		t.Fatalf("SampleGLTFAnimation: %v", err)
+	}
+	if len(anim.Times) != 33 {
+		t.Fatalf("len(Times) = %d, want 33", len(anim.Times))
+	}
+	if math.Abs(float64(anim.Times[len(anim.Times)-1]-1.05)) > 1e-5 {
+		t.Fatalf("last time = %v, want 1.05", anim.Times[len(anim.Times)-1])
+	}
+	for i := 1; i < len(anim.Times); i++ {
+		if anim.Times[i] <= anim.Times[i-1] {
+			t.Fatalf("Times not strictly increasing at %d: %v <= %v", i, anim.Times[i], anim.Times[i-1])
+		}
+	}
+	if len(anim.Channels) != 1 || anim.Channels[0].Path != scenemodel.GLBPathTranslation {
+		t.Fatalf("got %d channels (%+v), want single translation channel", len(anim.Channels), anim.Channels)
+	}
+}
+
+func TestSampleGLTFAnimationErrors(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(spinSceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := cutscene.Parse([]byte(spinCutsceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	player, err := cutscene.NewTimelinePlayer(cs, cutscene.TimelineTarget{
+		Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := cutscene.SampleGLTFAnimation(nil, built, 30); err == nil {
+		t.Error("nil player succeeded, want error")
+	}
+	if _, err := cutscene.SampleGLTFAnimation(player, nil, 30); err == nil {
+		t.Error("nil built succeeded, want error")
+	}
+	for _, badFPS := range []int{-10, 0, 241, 1000} {
+		if _, err := cutscene.SampleGLTFAnimation(player, built, badFPS); err == nil {
+			t.Errorf("fps=%d succeeded, want error", badFPS)
+		}
+	}
+
+	// 2D player rejected.
+	cs2D, err := cutscene.Parse([]byte(`
+version: 2
+kind: timeline
+length: 1s
+tracks:
+  - id: dlg
+    kind: dialogue
+    clips:
+      - id: line1
+        start: 0s
+        duration: 1s
+        line: hello
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	player2D, err := cutscene.NewTimelinePlayer(cs2D, cutscene.TimelineTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cutscene.SampleGLTFAnimation(player2D, built, 30); err == nil {
+		t.Error("2D player succeeded, want error")
+	}
+}
+
+func applyChannelSamples(nodeIdx int, samples []gltf.ChannelSample) math3d.Transform {
+	tr := math3d.TransformIdentity()
+	for _, s := range samples {
+		if s.Node != nodeIdx {
+			continue
+		}
+		switch s.Path {
+		case gltf.PathTranslation:
+			tr.Pos = s.Translation
+		case gltf.PathRotation:
+			tr.Rot = s.Rotation
+		case gltf.PathScale:
+			tr.Scale = s.Scale
+		}
+	}
+	return tr
+}
+
+func assertVec3NearExport(t *testing.T, label string, got, want math3d.Vec3, tol float64) {
+	t.Helper()
+	if math.Abs(float64(got.X-want.X)) > tol || math.Abs(float64(got.Y-want.Y)) > tol || math.Abs(float64(got.Z-want.Z)) > tol {
+		t.Fatalf("%s = %+v, want %+v (tol %g)", label, got, want, tol)
+	}
+}
+
+func assertQuatNearExport(t *testing.T, label string, got, want math3d.Quat, tol float64) {
+	t.Helper()
+	ga := got.Norm()
+	wb := want.Norm()
+	if ga.Dot(wb) < 0 {
+		wb = math3d.Quat{X: -wb.X, Y: -wb.Y, Z: -wb.Z, W: -wb.W}
+	}
+	if math.Abs(float64(ga.X-wb.X)) > tol || math.Abs(float64(ga.Y-wb.Y)) > tol || math.Abs(float64(ga.Z-wb.Z)) > tol || math.Abs(float64(ga.W-wb.W)) > tol {
+		t.Fatalf("%s = %+v, want %+v (tol %g)", label, ga, wb, tol)
+	}
+}

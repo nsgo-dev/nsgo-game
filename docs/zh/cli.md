@@ -53,6 +53,7 @@ go tool game help
 | `navmesh` | 把场景的 glTF 关卡几何体为 `game.yaml` 声明的每种代理类型烘焙成导航网格，写入场景的 `navMesh` 指定的文件 |
 | `placement` | 对场景运行 `*.placement.yaml` 放置管线，把生成的预制体、网格与瓦片写入带标记的生成分组 |
 | `bake` | 把场景的 CSG 子树烘焙为 `.glb` 模型（`bake csg`），或将静态场景光照贴图与光照探针烘焙为 `*.lightmaps.yaml` 附属文件（`bake lightmaps`） |
+| `export` | 将构建后的 3D 场景及可选的固定帧率采样时间轴过场动画导出为确定性 `.glb` 文件（`export glb`） |
 | `merge` | 为 Git 结构化合并场景、项目索引与键值 YAML 文件，或在项目中配置与检查 `nsgo-scene`、`nsgo-index` 与 `nsgo-yaml` Git 合并驱动 |
 | `schema` | 输出项目的场景 JSON Schema（含项目注册的组件与插件），项目没有自己的编辑器命令时输出内置场景 Schema |
 | `admin` | 向服务的运维人员文件添加运维人员、设置其密码、为其启用 TOTP 登录，或吊销其持有者令牌 |
@@ -778,6 +779,18 @@ go tool game bake -res 512 -samples 64 -bounces 2 -format rgbm lightmaps scenes/
 
 - `bake csg <scene.yaml> <object>` 将场景中的 CSG 子树求值并导出为静态 `.glb` 网格（默认写入场景旁的 `<object>.glb` 或 `-out`），并把场景文件中的 CSG 子树替换为 `model:` 引用。
 - `bake lightmaps <scene.yaml>` 对场景中所有静态对象（`lightmap.static: true`）与静态光源（`bake: static`）运行 `pkg/render3d/lightbake`：为缺少 `TEXCOORD_1` 的网格展开 UV2 并写出 glTF 风格的 `.uv2.bin` 缓冲区，通过 CPU 路径追踪计算直接光、多反弹间接光、自发光、天空光、环境光遮蔽与可选的 L1 球谐方向图（`-directional`），输出 RGBM PNG（`-format rgbm`）或 Radiance `.hdr`（`-format hdr`）图集、供动态物体使用的 `LightProbeGrid`（`*.probes.yaml`，除非指定 `-no-probes`），以及位于场景旁（或 `-out`）的带版本号 `<scene>.lightmaps.yaml` 附属文件。固定 `-seed` 下输出逐字节确定，场景改动导致 `sceneHash` 失配时 `game check` 会报告附属文件过期。
+
+### export
+
+```sh
+go tool game export glb scenes/spin.scene.yaml -o spin.glb
+go tool game export glb scenes/spin.scene.yaml --cutscene cutscenes/spin.cutscene.yaml --fps 30 -o spin.glb
+```
+
+将构建后的 3D 场景（以及可选的 `kind: timeline` 过场动画）导出为确定性的二进制 glTF 2.0（`.glb`）文件：
+
+- `export glb <scene.yaml> -o <out.glb>` 解析并构建 `<scene.yaml>`，通过 `scenemodel.EncodeGLB` 写出图层、对象与模型子节点层级、网格、PBR 材质因子与相机。
+- 传入 `--cutscene <file.cutscene.yaml>`（配合 `1..240` 范围内的 `--fps`，默认 `30`）时，通过 `cutscene.SampleGLTFAnimation` 将时间轴过场动画采样为逐节点 `LINEAR` TRS 通道（存在相机片段时额外写出带 `translation`/`rotation` 通道的 `cutscene_camera` 节点）。若 `--fps` 超出 `1..240`、过场动画不是 `timeline` 类型或其 `scene:` 与 `<scene.yaml>` 不匹配，则拒绝执行。
 
 ### merge
 

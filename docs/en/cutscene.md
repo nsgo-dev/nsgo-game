@@ -577,6 +577,27 @@ app.Play("id:cutscene", core.VideoInfo{Duration: 3 * time.Second})
 app.Progress("id:cutscene", 3*time.Second, 3*time.Second) // done gets Finished
 ```
 
+## Exporting a 3D timeline cutscene to GLB
+
+`cutscene.SampleGLTFAnimation(player, built, fps)` samples a 3D `TimelinePlayer` at a fixed frame rate (`fps` in `1..240`) and returns a `scenemodel.GLBAnimation` that `scenemodel.EncodeGLB` embeds into a deterministic `.glb` file:
+
+```go
+anim, err := cutscene.SampleGLTFAnimation(tl, built3D, 30)
+if err != nil {
+	return err
+}
+glbBytes, err := scenemodel.EncodeGLB(built3D, scenemodel.GLBExportOptions{
+	Animations: []scenemodel.GLBAnimation{anim},
+})
+```
+
+- **Sampled LINEAR model**: `SampleGLTFAnimation` seeks the player to `k/fps` for `k = 0..ceil(Length*fps)` (clamping the final sample to `Length`) and writes a single shared `float32` keyframe time track. Because it samples `TimelinePlayer.Seek` directly, any track that poses `scene3d.Node.Local` — `move3d` actor clips, 3D `animation` tracks (`x`/`y`/`posZ`/`rotX..Z`/`scaleX..Z`), `aim`, `ik` and `splineik` tracks, and nested `control` cutscenes — exports deterministically without track-specific encoder logic.
+- **Per-node TRS channels**: for every node under `Built.Layers` whose `Local` transform changes during the cutscene, only the changing paths emit `LINEAR` channels (`translation` as `VEC3`, `rotation` as unit `VEC4` quaternions, `scale` as `VEC3`). Consecutive rotation keyframes are sign-flipped whenever their dot product is negative so `LINEAR` slerp always takes the shortest arc across the quaternion double cover. Untouched nodes emit no channels.
+- **Camera clips (`cutscene_camera`)**: when the cutscene contains camera clips, the evaluated `TimelinePlayer.Camera3D()` pose at each sample is exported on an extra root node named `cutscene_camera` with a perspective or orthographic glTF camera (looking down `-Z`, matching `scene3d.Camera`) and `translation`/`rotation` channels.
+- **Non-destructive sampling**: after sampling finishes, `TimelinePlayer.Reset()` is called and every `Built` node's `Local` transform is restored to its value before sampling.
+- **Tracks and properties not exported**: core glTF 2.0 does not represent activation/visibility (`kind: activation`), animated camera FOV, dialogue (`kind: dialogue`), sound (`kind: sound`), music (`kind: music`), signals (`kind: signal`), 2D particle emitters, or `anim3d` skeletal joint playback triggered by `move3d` `state` changes, so these are omitted from the exported animation.
+- **CLI**: run `go tool game export glb <scene.yaml> --cutscene <file.cutscene.yaml> --fps 30 -o <out.glb>` to write a scene and sampled timeline cutscene directly to `.glb` ([CLI](cli.md#export)).
+
 ## Captions for dialogue
 
 `cutscene.NewCaptionBridge(player, captions)` mirrors the timeline's active dialogue line into an `a11y.CaptionTrack`, so cutscene lines get the player's caption settings in `CaptionsView`. Call its `Update` after `Player.Step` on each fixed update. It shows each line once with its speaker, and dismisses the caption when the dialogue clip ends or the next line replaces it, so the caption lasts as long as the clip and a replayed line shows again. Visual novels and branching dialogue runners have matching bridges in `vn.NewCaptionBridge` ([vn](vn.md#captions-for-dialogue)) and `a11y.NewDialogueCaptionBridge` ([dialogue](dialogue.md#captions-for-dialogue)).

@@ -302,6 +302,10 @@ world.Root().RemoveChild(projNode)
 
 ## 导出为 GLB
 
+`pkg/scenemodel` 提供两个确定性的二进制 glTF 2.0（`.glb`）导出器：`ExportGLB` 用于导出带内嵌基础色纹理、可选扁平化与未导出项报告的静态或定格绘制场景；`EncodeGLB` 用于导出完整节点层级、相机与采样 `LINEAR` 动画（例如时间轴过场动画）。
+
+### 静态与定格场景（`ExportGLB`）
+
 `scenemodel.ExportGLB(built, w, opts)` 将已构建的场景按各 `scene3d.Node` 当前的实时变换写入 `w`，生成确定性的二进制 glTF 2.0（`.glb`）资源；因此在 `cutscene.TimelinePlayer.Seek` 之后导出会写入定格后的姿势，而不是文件里编写的初始变换：
 
 ```go
@@ -318,6 +322,23 @@ if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{Report: &re
 - **确定性**：对同一 `Built` 重复导出得到逐字节一致的输出，遵循 4 字节对齐的 GLB 块格式与稳定排序。
 - **未导出项报告（`ExportReport.Skipped`）**：当 `ExportOptions.Report` 非 nil 时，`ExportGLB` 会记录导出的节点、网格、材质与纹理数量，并在 `Skipped` 中列出所有有意未导出的项：仅 KTX2 纹理（`ktx2_texture`）、其余材质贴图（`normal_texture`、`metallic_roughness_texture`、`roughness_texture`、`occlusion_texture`、`emissive_texture`）、自定义着色器材质（`shader_material`）、缺少已导出基础色纹理时的材质 UV 变换（`uv_transform`）、更粗糙的 LOD 级别（`lod`）、烘焙光照贴图（`lightmap`）以及超出范围的场景对象（`camera`、`light`、`terrain`、`decal`、`fog_volume`、`particles3d`、`reflection_probe`、`light_probe_grid`）。
 
+### 动画场景与相机（`EncodeGLB`）
+
+`scenemodel.EncodeGLB(built, opts)` 将已构建的 3D 场景连同相机与可选采样动画编码为确定性的二进制 glTF 2.0（`.glb`）资源：
+
+```go
+glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{
+	Animations: []scenemodel.GLBAnimation{anim}, // 可选，例如由 cutscene.SampleGLTFAnimation 生成
+})
+```
+
+- **节点与层级**：从 `Built.Layers` 可达的每个 `scene3d.Node`（图层节点、按对象 ID 命名的场景对象以及命名为 `<objectID>/<nodeName>` 的模型子节点）都对应一个 glTF 节点，保留完整层级以及各节点当前的局部 `translation`、`rotation` 与 `scale`。
+- **几何体与材质**：每个不同的 `Part.MeshID` 只写出一份二进制 `POSITION`、`NORMAL`、`TEXCOORD_0`（存在时）和 `uint32` 三角形索引，每个不同的 `Part.MaterialID` 输出一个 PBR 金属粗糙度材质，携带 `baseColorFactor`、`metallicFactor`、`roughnessFactor`、`emissiveFactor`（任一通道大于 1 时附带 `KHR_materials_emissive_strength`）、`alphaMode`、`alphaCutoff`（用于 `render3d.AlphaMask`）与 `doubleSided`。`EncodeGLB` 不内嵌纹理图像。
+- **相机**：`Built.Cameras` 中的每一项都会在其对应节点上附加透视或正交 glTF 相机。
+- **动画**：`GLBExportOptions.Animations` 嵌入按节点采样的 `LINEAR` TRS 动画（例如由 `cutscene.SampleGLTFAnimation` 生成）以及其附带的合成相机节点（如 `cutscene_camera`）。
+- **确定性**：对同一 `Built` 和选项重复编码总是得到逐字节一致的输出，遵循 4 字节对齐的 GLB 块格式与固定顺序。
+
+如需在命令行中导出场景（以及可选的时间轴过场动画），可运行 `go tool game export glb <scene.yaml> [--cutscene <file.cutscene.yaml>] [--fps 30] -o <out.glb>`（见[命令行](cli.md#export)）。
 ## 检查与移动
 
 - `game check` 会在指定模型、网格地图或天空的场景文件和行号处，报告缺失或无法加载的模型或网格地图、模型中没有的 `modelNode` 或 `modelMesh`，以及缺失或无法解码的 `environment.sky.hdr` 图像，覆盖项对被实例化或被继承的场景做的改动则报告在该覆盖项处；模型的加载错误、`.gltf` 文件引用的缓冲区或图片缺失，以及 `.gridmap.yaml` 中无效的 `meshLibrary` 或未知瓦片，则报告在对应资源文件上（[CLI](cli.md)）。

@@ -1,11 +1,8 @@
 package csg
 
 import (
-	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"math"
 
 	"github.com/nsgo-dev/game/internal/glb"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -59,23 +56,6 @@ func EncodeGLB(res Result, opts GLBOptions) ([]byte, error) {
 		Version   string `json:"version"`
 		Generator string `json:"generator"`
 	}
-	type gltfBuffer struct {
-		ByteLength int `json:"byteLength"`
-	}
-	type gltfBufferView struct {
-		Buffer     int `json:"buffer"`
-		ByteOffset int `json:"byteOffset"`
-		ByteLength int `json:"byteLength"`
-		Target     int `json:"target,omitempty"`
-	}
-	type gltfAccessor struct {
-		BufferView    int       `json:"bufferView"`
-		ComponentType int       `json:"componentType"`
-		Count         int       `json:"count"`
-		Type          string    `json:"type"`
-		Min           []float32 `json:"min,omitempty"`
-		Max           []float32 `json:"max,omitempty"`
-	}
 	type gltfPBR struct {
 		BaseColorFactor [4]float32 `json:"baseColorFactor"`
 		MetallicFactor  float32    `json:"metallicFactor"`
@@ -121,36 +101,14 @@ func EncodeGLB(res Result, opts GLBOptions) ([]byte, error) {
 		Nodes       []gltfNode       `json:"nodes"`
 		Meshes      []gltfMesh       `json:"meshes"`
 		Materials   []gltfMaterial   `json:"materials"`
-		Accessors   []gltfAccessor   `json:"accessors"`
-		BufferViews []gltfBufferView `json:"bufferViews"`
-		Buffers     []gltfBuffer     `json:"buffers"`
+		Accessors   []glb.Accessor   `json:"accessors"`
+		BufferViews []glb.BufferView `json:"bufferViews"`
+		Buffers     []glb.Buffer     `json:"buffers"`
 	}
 
-	var bin bytes.Buffer
-	align4 := func() {
-		for bin.Len()%4 != 0 {
-			bin.WriteByte(0)
-		}
-	}
-
-	var bufferViews []gltfBufferView
-	var accessors []gltfAccessor
+	var bb glb.BufferBuilder
 	var materials []gltfMaterial
 	var primitives []gltfPrimitive
-
-	addBufferView := func(data []byte, target int) int {
-		align4()
-		off := bin.Len()
-		bin.Write(data)
-		idx := len(bufferViews)
-		bufferViews = append(bufferViews, gltfBufferView{
-			Buffer:     0,
-			ByteOffset: off,
-			ByteLength: len(data),
-			Target:     target,
-		})
-		return idx
-	}
 
 	for matIdx, sm := range submeshes {
 		m := sm.Mesh
@@ -189,115 +147,25 @@ func EncodeGLB(res Result, opts GLBOptions) ([]byte, error) {
 		}
 		materials = append(materials, gm)
 
-		// POSITION buffer + bounds.
-		posBuf := make([]byte, len(m.Positions)*12)
-		minP := m.Positions[0]
-		maxP := m.Positions[0]
-		for i, p := range m.Positions {
-			if p.X < minP.X {
-				minP.X = p.X
-			}
-			if p.Y < minP.Y {
-				minP.Y = p.Y
-			}
-			if p.Z < minP.Z {
-				minP.Z = p.Z
-			}
-			if p.X > maxP.X {
-				maxP.X = p.X
-			}
-			if p.Y > maxP.Y {
-				maxP.Y = p.Y
-			}
-			if p.Z > maxP.Z {
-				maxP.Z = p.Z
-			}
-			binary.LittleEndian.PutUint32(posBuf[i*12+0:], math.Float32bits(p.X))
-			binary.LittleEndian.PutUint32(posBuf[i*12+4:], math.Float32bits(p.Y))
-			binary.LittleEndian.PutUint32(posBuf[i*12+8:], math.Float32bits(p.Z))
-		}
-		posBV := addBufferView(posBuf, 34962) // ARRAY_BUFFER
-		posAcc := len(accessors)
-		accessors = append(accessors, gltfAccessor{
-			BufferView:    posBV,
-			ComponentType: 5126, // FLOAT
-			Count:         len(m.Positions),
-			Type:          "VEC3",
-			Min:           []float32{minP.X, minP.Y, minP.Z},
-			Max:           []float32{maxP.X, maxP.Y, maxP.Z},
-		})
-
+		posAcc := bb.AddVec3(m.Positions, glb.TargetArrayBuffer, true)
 		attrs := map[string]int{"POSITION": posAcc}
 
-		// NORMAL buffer.
 		if len(m.Normals) == len(m.Positions) {
-			nrmBuf := make([]byte, len(m.Normals)*12)
-			for i, n := range m.Normals {
-				binary.LittleEndian.PutUint32(nrmBuf[i*12+0:], math.Float32bits(n.X))
-				binary.LittleEndian.PutUint32(nrmBuf[i*12+4:], math.Float32bits(n.Y))
-				binary.LittleEndian.PutUint32(nrmBuf[i*12+8:], math.Float32bits(n.Z))
-			}
-			nrmBV := addBufferView(nrmBuf, 34962)
-			nrmAcc := len(accessors)
-			accessors = append(accessors, gltfAccessor{
-				BufferView:    nrmBV,
-				ComponentType: 5126,
-				Count:         len(m.Normals),
-				Type:          "VEC3",
-			})
-			attrs["NORMAL"] = nrmAcc
+			attrs["NORMAL"] = bb.AddVec3(m.Normals, glb.TargetArrayBuffer, false)
 		}
-
-		// TEXCOORD_0 buffer.
 		if len(m.UVs) == len(m.Positions) {
-			uvBuf := make([]byte, len(m.UVs)*8)
-			for i, uv := range m.UVs {
-				binary.LittleEndian.PutUint32(uvBuf[i*8+0:], math.Float32bits(uv.X))
-				binary.LittleEndian.PutUint32(uvBuf[i*8+4:], math.Float32bits(uv.Y))
-			}
-			uvBV := addBufferView(uvBuf, 34962)
-			uvAcc := len(accessors)
-			accessors = append(accessors, gltfAccessor{
-				BufferView:    uvBV,
-				ComponentType: 5126,
-				Count:         len(m.UVs),
-				Type:          "VEC2",
-			})
-			attrs["TEXCOORD_0"] = uvAcc
+			attrs["TEXCOORD_0"] = bb.AddVec2(m.UVs, glb.TargetArrayBuffer)
 		}
-
-		// Indices buffer (uint16 when every index < 0xFFFF, else uint32).
-		var idxBuf []byte
-		idxCompType := 5125 // UNSIGNED_INT
-		if len(m.Positions) <= math.MaxUint16 {
-			idxCompType = 5123 // UNSIGNED_SHORT
-			idxBuf = make([]byte, len(m.Indices)*2)
-			for i, idx := range m.Indices {
-				binary.LittleEndian.PutUint16(idxBuf[i*2:], uint16(idx))
-			}
-		} else {
-			idxBuf = make([]byte, len(m.Indices)*4)
-			for i, idx := range m.Indices {
-				binary.LittleEndian.PutUint32(idxBuf[i*4:], idx)
-			}
-		}
-		idxBV := addBufferView(idxBuf, 34963) // ELEMENT_ARRAY_BUFFER
-		idxAcc := len(accessors)
-		accessors = append(accessors, gltfAccessor{
-			BufferView:    idxBV,
-			ComponentType: idxCompType,
-			Count:         len(m.Indices),
-			Type:          "SCALAR",
-		})
+		idxAcc := bb.AddIndicesCompact(m.Indices, len(m.Positions))
 
 		primitives = append(primitives, gltfPrimitive{
 			Attributes: attrs,
 			Indices:    idxAcc,
 			Material:   matIdx,
-			Mode:       4, // TRIANGLES
+			Mode:       glb.ModeTriangles,
 		})
 	}
-	align4()
+	binBytes := bb.Bytes()
 
 	var nodeExtras *gltfNodeExtras
 	if opts.Collider.Enabled {
@@ -332,16 +200,16 @@ func EncodeGLB(res Result, opts GLBOptions) ([]byte, error) {
 			Primitives: primitives,
 		}},
 		Materials:   materials,
-		Accessors:   accessors,
-		BufferViews: bufferViews,
-		Buffers:     []gltfBuffer{{ByteLength: bin.Len()}},
+		Accessors:   bb.Accessors(),
+		BufferViews: bb.BufferViews(),
+		Buffers:     []glb.Buffer{{ByteLength: len(binBytes)}},
 	}
 
 	jsonBytes, err := json.Marshal(root)
 	if err != nil {
 		return nil, fmt.Errorf("csg: encode GLB JSON: %w", err)
 	}
-	out, err := glb.Encode(jsonBytes, bin.Bytes())
+	out, err := glb.Encode(jsonBytes, binBytes)
 	if err != nil {
 		return nil, fmt.Errorf("csg: %w", err)
 	}

@@ -650,6 +650,22 @@ go tool game bake [flags] <csg|lightmaps> <scene.yaml> [object]
 | `-seed uint` | `1` | deterministic path-tracer RNG seed (lightmaps) |
 | `-texels-per-unit float` | `8` | lightmap texels per world unit (lightmaps) |
 
+## game export
+
+Export a built 3D scene and optional timeline cutscene to a .glb file.
+
+```sh
+go tool game export [flags] <glb> <scene.yaml>
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-cutscene file` |  | optional timeline cutscene YAML file to sample into glTF animation channels |
+| `-fps int` | `30` | cutscene sampling rate in frames per second (1..240) |
+| `-in string` |  | project directory from which the scene's paths start (defaults to the nearest directory at or above the working directory holding game.yaml, nsgo.yaml or go.mod) |
+| `-o file` |  | output .glb file (required) |
+| `-out file` |  | output .glb file (alias for -o) |
+
 ## game merge
 
 Merge scene, project index, and keyed YAML files structurally for Git, or set up and check the Git merge drivers in a project.
