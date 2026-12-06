@@ -389,7 +389,7 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 			curPipe = pipe
 			pass.SetPipeline(pipe)
 		}
-		if int(pr.matSlot) >= len(r.materials) || r.materials[pr.matSlot] == nil {
+		if int(pr.matSlot) >= len(r.materials) || r.materials[pr.matSlot] == nil || r.materials[pr.matSlot].group == nil {
 			continue
 		}
 		pass.SetBindGroup(1, pr.draw.group)
