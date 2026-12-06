@@ -9,17 +9,18 @@ import (
 )
 
 func TestCheckCutsceneUseCameraOnModelCameras(t *testing.T) {
-	// Nodes 1 and 2 share the name "Dup", so they are addressed as #1 and #2; "Inner" sits under "Rig".
+	// Nodes 1 and 2 share the name "Dup", so they are addressed as #1 and #2; "Inner" sits under "Rig". "AltCam" is only in scene 1, which Build does not walk because scene 0 is the default.
 	const rig = `{
   "asset": {"version": "2.0"},
   "scene": 0,
-  "scenes": [{"nodes": [0, 1, 2, 3]}],
+  "scenes": [{"nodes": [0, 1, 2, 3]}, {"nodes": [5]}],
   "nodes": [
     {"name": "ShotCam", "camera": 0},
     {"name": "Dup", "camera": 0},
     {"name": "Dup", "camera": 0},
     {"name": "Rig", "children": [4]},
-    {"name": "Inner", "camera": 0}
+    {"name": "Inner", "camera": 0},
+    {"name": "AltCam", "camera": 0}
   ],
   "cameras": [{"type": "perspective", "perspective": {"yfov": 1, "znear": 0.1, "zfar": 100}}]
 }`
@@ -44,7 +45,7 @@ layers:
 	const cs = `version: 2
 kind: timeline
 scene: scenes/keep.scene.yaml
-length: 7s
+length: 8s
 tracks:
   - kind: camera
     clips:
@@ -78,6 +79,11 @@ tracks:
         duration: 1s
         action: useCamera
         target: enemy_1/body/Missing
+      - id: other_scene
+        start: 6s
+        duration: 1s
+        action: useCamera
+        target: enemy_1/body/AltCam
 `
 	fsys := fstest.MapFS{
 		"nsgo.yaml":                     {Data: []byte("name: test\n")},
@@ -98,6 +104,7 @@ tracks:
 		`cutscenes/shots.cutscene.yaml:27: cutscene camera target "enemy_1/body/Dup": scene "scenes/keep.scene.yaml" has no object "enemy_1/body/Dup"`,
 		`cutscenes/shots.cutscene.yaml:32: cutscene camera target "sub/ShotCam": scene "scenes/keep.scene.yaml" has no object "sub/ShotCam"`,
 		`cutscenes/shots.cutscene.yaml:37: cutscene camera target "enemy_1/body/Missing": scene "scenes/keep.scene.yaml" has no object "enemy_1/body/Missing"`,
+		`cutscenes/shots.cutscene.yaml:42: cutscene camera target "enemy_1/body/AltCam": scene "scenes/keep.scene.yaml" has no object "enemy_1/body/AltCam"`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)

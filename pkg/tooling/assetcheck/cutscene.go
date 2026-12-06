@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/resource"
@@ -51,6 +52,52 @@ func (s *sceneCutsceneInfo) hasModelCamera(target string) bool {
 		}
 	}
 	return false
+}
+
+// modelReachableNodes returns the nodes of model that scenemodel.Build walks for an object: modelNode (the first node with that name) and its descendants when modelNode is set, and otherwise the root nodes of the default scene (or of the first scene, or every parentless node when there are no scenes) and their descendants. Only cameras on these nodes reach Built.Cameras.
+func modelReachableNodes(model *gltf.Document, modelNode string) map[int]bool {
+	var roots []int
+	if modelNode != "" {
+		for i := range model.Nodes {
+			if model.Nodes[i].Name == modelNode {
+				roots = []int{i}
+				break
+			}
+		}
+	} else {
+		si := model.Scene
+		if si < 0 || si >= len(model.Scenes) {
+			si = 0
+		}
+		if si < len(model.Scenes) {
+			roots = model.Scenes[si].Roots
+		} else {
+			for i := range model.Nodes {
+				if model.Nodes[i].Parent < 0 {
+					roots = append(roots, i)
+				}
+			}
+		}
+	}
+	seen := make(map[int]bool)
+	stack := make([]int, 0, len(roots))
+	for _, r := range roots {
+		if r >= 0 && r < len(model.Nodes) && !seen[r] {
+			seen[r] = true
+			stack = append(stack, r)
+		}
+	}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, child := range model.Nodes[cur].Children {
+			if child >= 0 && child < len(model.Nodes) && !seen[child] {
+				seen[child] = true
+				stack = append(stack, child)
+			}
+		}
+	}
+	return seen
 }
 
 func cutsceneClipName(cl *cutscene.Clip, ci int) string {
@@ -533,37 +580,10 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 					if model := c.loadModel(modelPath); model != nil {
 						info.model = true
 						info.modelCameras = make(map[string]bool)
-						allowed := func(ni int) bool {
-							if o.ModelNode == "" {
-								return true
-							}
-							root := -1
-							for i := range model.Nodes {
-								if model.Nodes[i].Name == o.ModelNode {
-									root = i
-									break
-								}
-							}
-							if root < 0 {
-								return false
-							}
-							seen := map[int]bool{root: true}
-							stack := []int{root}
-							for len(stack) > 0 {
-								cur := stack[len(stack)-1]
-								stack = stack[:len(stack)-1]
-								for _, child := range model.Nodes[cur].Children {
-									if !seen[child] {
-										seen[child] = true
-										stack = append(stack, child)
-									}
-								}
-							}
-							return seen[ni]
-						}
+						allowed := modelReachableNodes(model, o.ModelNode)
 						for ni := range model.Nodes {
 							n := &model.Nodes[ni]
-							if allowed(ni) && n.Camera >= 0 && n.Camera < len(model.Cameras) {
+							if allowed[ni] && n.Camera >= 0 && n.Camera < len(model.Cameras) {
 								name := strings.TrimSpace(n.Name)
 								duplicate := false
 								if name != "" {
