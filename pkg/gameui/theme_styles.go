@@ -10,14 +10,28 @@ import (
 
 // Style type names key Theme.Styles with the look of every widget of that type; a variation's WidgetStyle.Base names one of them or another variation.
 const (
-	StyleTypeButton = "button"
-	StyleTypeLabel  = "label"
-	StyleTypePanel  = "panel"
+	StyleTypeButton      = "button"
+	StyleTypeLabel       = "label"
+	StyleTypePanel       = "panel"
+	StyleTypeToggle      = "toggle"
+	StyleTypeSlider      = "slider"
+	StyleTypeList        = "list"
+	StyleTypeProgressBar = "progress_bar"
+	StyleTypeTextField   = "text_field"
 )
 
 // StyleTypes returns the widget type names Theme.Styles styles, in a fixed order.
 func StyleTypes() []string {
-	return []string{StyleTypeButton, StyleTypeLabel, StyleTypePanel}
+	return []string{
+		StyleTypeButton,
+		StyleTypeLabel,
+		StyleTypePanel,
+		StyleTypeToggle,
+		StyleTypeSlider,
+		StyleTypeList,
+		StyleTypeProgressBar,
+		StyleTypeTextField,
+	}
 }
 
 // StyleBoxKind selects how a StyleBox draws.

@@ -547,7 +547,7 @@
           ]
         },
         "variation": {
-          "description": "Variation names a variation in the screen's theme (such as danger_button or title) that styles a label or button node in place of its widget type's style. game check refuses a name the theme does not define or a variation of another widget type.",
+          "description": "Variation names a variation in the screen's theme (such as danger_button, title or dialog_panel) that styles a widget or container node in place of its widget type's style. game check refuses a name the theme does not define or a variation of another widget type.",
           "type": "string",
           "minLength": 1
         },
@@ -871,7 +871,7 @@
           ]
         },
         "variation": {
-          "description": "Variation overrides the theme variation a label or button node draws with (an empty string uses the widget type's own style).",
+          "description": "Variation overrides the theme variation a styled widget or container node draws with (an empty string uses the widget type's own style, or leaves a container unframed).",
           "type": "string"
         },
         "checked": {
@@ -1022,7 +1022,7 @@
           "minLength": 1
         },
         "variation": {
-          "description": "Variation overrides the theme variation a label or button node draws with (an empty string uses the widget type's own style).",
+          "description": "Variation overrides the theme variation a styled widget or container node draws with (an empty string uses the widget type's own style, or leaves a container unframed).",
           "type": "string"
         },
         "sprite": {

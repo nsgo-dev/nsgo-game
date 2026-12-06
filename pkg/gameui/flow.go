@@ -36,22 +36,24 @@ func ParseJustify(s string) (Justify, bool) {
 // Vertical wraps into columns), breaking onto a new line whenever the next child would exceed
 // the available main-axis space.
 type Flow struct {
-	Children       []Widget
-	Direction      ScrollDirection
-	Spacing        float32
-	LineSpacing    float32
-	Justify        Justify
-	Align          Align
-	Padding        core.Edges
-	Width          float32
-	Height         float32
-	MinWidth       float32
-	MinHeight      float32
-	Flex           float32
-	Hidden         bool
-	Background     core.Color
-	Border         core.Color
-	CornerRadius   float32
+	Children     []Widget
+	Direction    ScrollDirection
+	Spacing      float32
+	LineSpacing  float32
+	Justify      Justify
+	Align        Align
+	Padding      core.Edges
+	Width        float32
+	Height       float32
+	MinWidth     float32
+	MinHeight    float32
+	Flex         float32
+	Hidden       bool
+	Background   core.Color
+	Border       core.Color
+	CornerRadius float32
+	// Variation names a panel variation in Theme.Styles drawn as this container's frame; empty leaves it transparent.
+	Variation      string
 	Transform      Transform
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
@@ -351,6 +353,14 @@ func (f *Flow) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	if drawCustomFrame(d, b, state, f.DrawBackground, f.FrameDrawer, f.NineSlice, nil, nil) {
+		return
+	}
+	if f.Background == 0 && f.Border == 0 {
+		if f.Variation != "" && theme != nil {
+			if box := theme.widgetStyle(StyleTypePanel, f.Variation, state).box; box != nil {
+				box.Draw(d, b)
+			}
+		}
 		return
 	}
 	if (f.Background == 0 || f.Background == core.Transparent) && (f.Border == 0 || f.Border == core.Transparent) {

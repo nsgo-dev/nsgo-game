@@ -374,6 +374,7 @@ type BuiltScreen struct {
 	animOrder    []string
 	listItems    map[string]string
 	buildOpts    ScreenBuildOptions
+	themeLoader  func(path string) (*Theme, error)
 	textLookup   func(key string) string
 	sprites      func(path, frame string) (core.ImageSource, core.Bounds, bool)
 	spriteInsets func(path, frame string) (NineSliceInsets, bool)
@@ -728,6 +729,24 @@ func (s *BuiltScreen) Draw(d *core.Drawing, bounds core.Bounds) {
 	}
 }
 
+// ReloadTheme re-runs ScreenBuildOptions.Themes for Doc.Theme and updates Root.Theme with the result.
+// It is a no-op returning nil when the screen names no theme or was built without a Themes loader.
+func (s *BuiltScreen) ReloadTheme() error {
+	if s == nil || s.Doc == nil || s.Doc.Theme == "" || s.themeLoader == nil || s.Root == nil {
+		return nil
+	}
+	loaded, err := s.themeLoader(s.Doc.Theme)
+	if err != nil {
+		return fmt.Errorf("gameui: screen theme %s: %w", s.Doc.Theme, err)
+	}
+	if loaded == nil {
+		return fmt.Errorf("gameui: screen theme %s: loader returned no theme", s.Doc.Theme)
+	}
+	th := resolveTheme(loaded)
+	s.Root.Theme = &th
+	return nil
+}
+
 // AttachInput mounts the hidden native input layer for text_field nodes in this screen.
 func (s *BuiltScreen) AttachInput(cx *core.Scope) core.Node {
 	if s == nil || s.Root == nil {
@@ -856,6 +875,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 		return nil, err
 	}
 
+	themeLoader := opts.Themes
 	if doc.Theme != "" && opts.Themes != nil {
 		loaded, err := opts.Themes(doc.Theme)
 		if err != nil {
@@ -924,6 +944,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 		titleBar:     opts.TitleBar,
 		listItems:    make(map[string]string),
 		buildOpts:    opts,
+		themeLoader:  themeLoader,
 		textLookup:   resolveText,
 		sprites:      opts.Sprites,
 		spriteInsets: opts.SpriteInsets,
@@ -999,12 +1020,13 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 		switch n.Type {
 		case NodeVBox:
 			box := &VBox{
-				Spacing:  n.Spacing,
-				Padding:  pad,
-				Width:    width,
-				Height:   n.Height,
-				Hidden:   hidden,
-				Children: make([]Widget, 0, len(n.Children)),
+				Spacing:   n.Spacing,
+				Padding:   pad,
+				Variation: n.Variation,
+				Width:     width,
+				Height:    n.Height,
+				Hidden:    hidden,
+				Children:  make([]Widget, 0, len(n.Children)),
 			}
 			if bgColor != 0 {
 				cr := n.CornerRadius
@@ -1023,12 +1045,13 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 
 		case NodeHBox:
 			box := &HBox{
-				Spacing:  n.Spacing,
-				Padding:  pad,
-				Width:    width,
-				Height:   n.Height,
-				Hidden:   hidden,
-				Children: make([]Widget, 0, len(n.Children)),
+				Spacing:   n.Spacing,
+				Padding:   pad,
+				Variation: n.Variation,
+				Width:     width,
+				Height:    n.Height,
+				Hidden:    hidden,
+				Children:  make([]Widget, 0, len(n.Children)),
 			}
 			if bgColor != 0 {
 				cr := n.CornerRadius
@@ -1057,6 +1080,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Hidden:       hidden,
 				Background:   bgColor,
 				CornerRadius: n.CornerRadius,
+				Variation:    n.Variation,
 				Children:     make([]Widget, 0, len(n.Children)),
 			}
 			for _, ch := range n.Children {
@@ -1085,6 +1109,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Hidden:       hidden,
 				Background:   bgColor,
 				CornerRadius: n.CornerRadius,
+				Variation:    n.Variation,
 				Children:     make([]Widget, 0, len(n.Children)),
 			}
 			for _, ch := range n.Children {
@@ -1116,6 +1141,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Hidden:       hidden,
 				Background:   bgColor,
 				CornerRadius: n.CornerRadius,
+				Variation:    n.Variation,
 			}
 
 		case NodeScroll:
@@ -1151,6 +1177,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Hidden:           hidden,
 				Background:       bgColor,
 				CornerRadius:     n.CornerRadius,
+				Variation:        n.Variation,
 			}
 
 		case NodeTabs:
@@ -1183,6 +1210,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Hidden:       hidden,
 				Background:   bgColor,
 				CornerRadius: n.CornerRadius,
+				Variation:    n.Variation,
 			}
 			tb.Refresh()
 			w = tb
@@ -1191,6 +1219,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 			sub := &ScreenCanvas{
 				Background:   bgColor,
 				CornerRadius: n.CornerRadius,
+				Variation:    n.Variation,
 				Width:        width,
 				Height:       n.Height,
 				Hidden:       hidden,
@@ -1232,6 +1261,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 		case NodeRichLabel:
 			rich := &RichLabel{
 				Markup:     textFor(n.TextKey),
+				Variation:  n.Variation,
 				Color:      textColor,
 				Font:       font,
 				Width:      width,
@@ -1432,6 +1462,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Min:        n.Min,
 				Max:        n.Max,
 				Label:      textFor(n.TextKey),
+				Variation:  n.Variation,
 				FillColor:  fillColor,
 				TrackColor: bgColor,
 				TextColor:  textColor,
@@ -1445,6 +1476,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 		case NodeSlider:
 			w = &Slider{
 				Label:        textFor(n.TextKey),
+				Variation:    n.Variation,
 				Min:          n.Min,
 				Max:          n.Max,
 				Value:        n.Value,
@@ -1465,6 +1497,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 			style, _ := ParseToggleStyle(n.Style)
 			tog := &Toggle{
 				Label:        textFor(n.TextKey),
+				Variation:    n.Variation,
 				Checked:      n.Checked,
 				Style:        style,
 				Font:         font,
@@ -1526,6 +1559,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 			}
 			w = &TextField{
 				Placeholder:  textFor(n.PlaceholderKey),
+				Variation:    n.Variation,
 				MaxLength:    n.MaxLength,
 				Keyboard:     kb,
 				Secret:       n.Secret,
@@ -1555,6 +1589,7 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 				Padding:      pad,
 				Loop:         n.Loop,
 				Selected:     -1,
+				Variation:    n.Variation,
 				Background:   bgColor,
 				CornerRadius: n.CornerRadius,
 				FocusOrder:   n.FocusOrder,

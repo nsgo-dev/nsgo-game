@@ -178,15 +178,31 @@ func (p *Panel) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 }
 
-func (b *VBox) draw(d *core.Drawing, _ *Theme, state WidgetState) {
-	if b.bounds.Size.Width > 0 && b.bounds.Size.Height > 0 {
-		drawCustomFrame(d, b.bounds, state, b.DrawBackground, b.FrameDrawer, b.NineSlice, nil, nil)
+func (b *VBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
+	if b.bounds.Size.Width <= 0 || b.bounds.Size.Height <= 0 {
+		return
+	}
+	if drawCustomFrame(d, b.bounds, state, b.DrawBackground, b.FrameDrawer, b.NineSlice, nil, nil) {
+		return
+	}
+	if b.Variation != "" && theme != nil {
+		if box := theme.widgetStyle(StyleTypePanel, b.Variation, state).box; box != nil {
+			box.Draw(d, b.bounds)
+		}
 	}
 }
 
-func (b *HBox) draw(d *core.Drawing, _ *Theme, state WidgetState) {
-	if b.bounds.Size.Width > 0 && b.bounds.Size.Height > 0 {
-		drawCustomFrame(d, b.bounds, state, b.DrawBackground, b.FrameDrawer, b.NineSlice, nil, nil)
+func (b *HBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
+	if b.bounds.Size.Width <= 0 || b.bounds.Size.Height <= 0 {
+		return
+	}
+	if drawCustomFrame(d, b.bounds, state, b.DrawBackground, b.FrameDrawer, b.NineSlice, nil, nil) {
+		return
+	}
+	if b.Variation != "" && theme != nil {
+		if box := theme.widgetStyle(StyleTypePanel, b.Variation, state).box; box != nil {
+			box.Draw(d, b.bounds)
+		}
 	}
 }
 
@@ -352,9 +368,12 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	x, y := float32(rect.Origin.X), float32(rect.Origin.Y)
 	radius := resolveRadius(0, theme.CornerRadius)
+	style := theme.widgetStyle(StyleTypeToggle, t.Variation, state)
 
 	if !drawCustomFrame(d, rect, state, t.DrawBackground, t.FrameDrawer, t.NineSlice, nil, nil) {
-		if !state.Disabled && state.Pressed {
+		if t.Background == 0 && style.box != nil {
+			style.box.Draw(d, rect)
+		} else if !state.Disabled && state.Pressed {
 			d.SetFillColor(theme.Active).FillPath(rectPath(x, y, w, h, radius), core.NonZero)
 		} else if !state.Disabled && state.Hovered {
 			d.SetFillColor(theme.Hover).FillPath(rectPath(x, y, w, h, radius), core.NonZero)
@@ -364,23 +383,32 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 
 	if state.Focused && !state.Disabled {
-		drawFocusRing(d, rect, radius, theme)
+		if style.focusBox != nil {
+			style.focusBox.Draw(d, rect)
+		} else {
+			drawFocusRing(d, rect, radius, theme)
+		}
 	}
 
-	font := resolveFont(t.Font, theme.Font, theme.TextScale)
+	font := resolveFont(t.Font, theme.styleFont(StyleTypeToggle, t.Variation), theme.TextScale)
 	pad := min(max(theme.Padding*0.5, 4), w*0.25)
 	boxSize := min(max(float32(font.Size)*1.15, 16), max(h-4, 8))
 	cy := y + h/2
 
 	accent := theme.Accent
 	textColor := theme.Text
-	if t.TextColor != 0 {
+	if state.Disabled {
+		textColor = theme.DisabledText
+	}
+	if style.textColor != 0 {
+		textColor = style.textColor
+	}
+	if t.TextColor != 0 && !state.Disabled {
 		textColor = t.TextColor
 	}
 	trackColor := theme.Track
 	if state.Disabled {
 		accent = theme.Disabled
-		textColor = theme.DisabledText
 		trackColor = theme.Disabled
 	} else if state.Pressed {
 		accent = theme.AccentActive
@@ -446,8 +474,8 @@ func (t *Toggle) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		gap := max(theme.Padding*0.75, 8)
 		drawText(d, t.TextDrawer, theme, TextDrawParams{
 			Text:     t.Label,
-			X:        indicatorRight + gap,
-			Y:        cy,
+			X:        indicatorRight + gap + float32(style.offset.X),
+			Y:        cy + float32(style.offset.Y),
 			Font:     font,
 			Color:    textColor,
 			Effects:  resolveTextEffects(t.Effects, theme.TextEffects),
@@ -466,9 +494,12 @@ func (s *Slider) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	x, y := float32(rect.Origin.X), float32(rect.Origin.Y)
 	radius := resolveRadius(0, theme.CornerRadius)
+	style := theme.widgetStyle(StyleTypeSlider, s.Variation, state)
 
 	if !drawCustomFrame(d, rect, state, s.DrawBackground, s.FrameDrawer, s.NineSlice, nil, nil) {
-		if !state.Disabled && state.Pressed {
+		if s.Background == 0 && style.box != nil {
+			style.box.Draw(d, rect)
+		} else if !state.Disabled && state.Pressed {
 			d.SetFillColor(theme.Active).FillPath(rectPath(x, y, w, h, radius), core.NonZero)
 		} else if !state.Disabled && state.Hovered {
 			d.SetFillColor(theme.Hover).FillPath(rectPath(x, y, w, h, radius), core.NonZero)
@@ -478,17 +509,26 @@ func (s *Slider) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 
 	if state.Focused && !state.Disabled {
-		drawFocusRing(d, rect, radius, theme)
+		if style.focusBox != nil {
+			style.focusBox.Draw(d, rect)
+		} else {
+			drawFocusRing(d, rect, radius, theme)
+		}
 	}
 
 	textColor := theme.Text
-	if s.TextColor != 0 {
+	if state.Disabled {
+		textColor = theme.DisabledText
+	}
+	if style.textColor != 0 {
+		textColor = style.textColor
+	}
+	if s.TextColor != 0 && !state.Disabled {
 		textColor = s.TextColor
 	}
 	trackColor := theme.Track
 	fillColor := theme.Accent
 	if state.Disabled {
-		textColor = theme.DisabledText
 		trackColor = theme.Disabled
 		fillColor = theme.DisabledText
 	} else if state.Pressed {
@@ -499,11 +539,11 @@ func (s *Slider) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 
 	cy := y + h/2
 	if s.Label != "" {
-		font := resolveFont(s.Font, theme.Font, theme.TextScale)
+		font := resolveFont(s.Font, theme.styleFont(StyleTypeSlider, s.Variation), theme.TextScale)
 		drawText(d, s.TextDrawer, theme, TextDrawParams{
 			Text:     s.Label,
-			X:        x + 4,
-			Y:        cy,
+			X:        x + 4 + float32(style.offset.X),
+			Y:        cy + float32(style.offset.Y),
 			Font:     font,
 			Color:    textColor,
 			Effects:  resolveTextEffects(s.Effects, theme.TextEffects),
@@ -513,11 +553,11 @@ func (s *Slider) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		})
 	}
 	if s.ValueText != nil {
-		font := resolveFont(s.Font, theme.Font, theme.TextScale)
+		font := resolveFont(s.Font, theme.styleFont(StyleTypeSlider, s.Variation), theme.TextScale)
 		drawText(d, s.TextDrawer, theme, TextDrawParams{
 			Text:     s.ValueText(s.Value),
-			X:        x + w - 4,
-			Y:        cy,
+			X:        x + w - 4 + float32(style.offset.X),
+			Y:        cy + float32(style.offset.Y),
 			Font:     font,
 			Color:    textColor,
 			Align:    core.TextAlignEnd,
@@ -566,16 +606,21 @@ func (p *ProgressBar) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	x, y := float32(rect.Origin.X), float32(rect.Origin.Y)
 	radius := min(resolveRadius(0, theme.CornerRadius), h/2)
+	style := theme.widgetStyle(StyleTypeProgressBar, p.Variation, state)
 
 	if !drawCustomFrame(d, rect, state, p.DrawBackground, p.FrameDrawer, p.NineSlice, nil, nil) {
-		track := p.TrackColor
-		if track == 0 {
-			track = theme.Track
-		}
-		shape := rectPath(x, y, w, h, radius)
-		d.SetFillColor(track).FillPath(shape, core.NonZero)
-		if theme.Border != 0 && theme.Border != core.Transparent && theme.BorderWidth > 0 {
-			d.SetStrokeColor(theme.Border).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+		if p.TrackColor == 0 && style.box != nil {
+			style.box.Draw(d, rect)
+		} else {
+			track := p.TrackColor
+			if track == 0 {
+				track = theme.Track
+			}
+			shape := rectPath(x, y, w, h, radius)
+			d.SetFillColor(track).FillPath(shape, core.NonZero)
+			if theme.Border != 0 && theme.Border != core.Transparent && theme.BorderWidth > 0 {
+				d.SetStrokeColor(theme.Border).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+			}
 		}
 	}
 
@@ -590,15 +635,18 @@ func (p *ProgressBar) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 
 	if p.Label != "" {
-		font := resolveFont(p.Font, theme.Font, theme.TextScale)
+		font := resolveFont(p.Font, theme.styleFont(StyleTypeProgressBar, p.Variation), theme.TextScale)
 		textColor := p.TextColor
+		if textColor == 0 {
+			textColor = style.textColor
+		}
 		if textColor == 0 {
 			textColor = theme.Text
 		}
 		drawText(d, p.TextDrawer, theme, TextDrawParams{
 			Text:     p.Label,
-			X:        x + w/2,
-			Y:        y + h/2,
+			X:        x + w/2 + float32(style.offset.X),
+			Y:        y + h/2 + float32(style.offset.Y),
 			Font:     font,
 			Color:    textColor,
 			Effects:  resolveTextEffects(p.Effects, theme.TextEffects),
@@ -738,19 +786,22 @@ func (l *List) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	x, y := float32(rect.Origin.X), float32(rect.Origin.Y)
 	radius := resolveRadius(0, theme.CornerRadius)
 
-	if !drawCustomFrame(d, rect, state, l.DrawBackground, l.FrameDrawer, l.NineSlice, theme.PanelFrame, theme.FrameDrawer) {
-		bg := theme.PanelBackground
-		if state.Disabled {
-			bg = theme.Disabled
-		}
-		shape := rectPath(x, y, w, h, radius)
-		d.SetFillColor(bg).FillPath(shape, core.NonZero)
-		if theme.PanelBorder != 0 && theme.PanelBorder != core.Transparent && theme.BorderWidth > 0 {
-			d.SetStrokeColor(theme.PanelBorder).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+	if !drawCustomFrame(d, rect, state, l.DrawBackground, l.FrameDrawer, l.NineSlice, nil, nil) {
+		panelBox := theme.widgetStyle(StyleTypePanel, "", state).box
+		if !drawStyledFrame(d, rect, state, panelBox, theme.PanelFrame, theme.FrameDrawer) {
+			bg := theme.PanelBackground
+			if state.Disabled {
+				bg = theme.Disabled
+			}
+			shape := rectPath(x, y, w, h, radius)
+			d.SetFillColor(bg).FillPath(shape, core.NonZero)
+			if theme.PanelBorder != 0 && theme.PanelBorder != core.Transparent && theme.BorderWidth > 0 {
+				d.SetStrokeColor(theme.PanelBorder).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+			}
 		}
 	}
 
-	font := resolveFont(l.Font, theme.Font, theme.TextScale)
+	font := resolveFont(l.Font, theme.styleFont(StyleTypeList, l.Variation), theme.TextScale)
 	itemR := min(radius*0.75, 4)
 	padX := max(theme.Padding*0.6, 6)
 
@@ -767,6 +818,12 @@ func (l *List) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		selected := i == l.Selected
 		rowHovered := !state.Disabled && ((l.hoveredOne == i+1) || (state.Hovered && l.hoveredOne == 0 && selected))
 		rowPressed := !state.Disabled && ((l.pressedOne == i+1) || (state.Pressed && l.pressedOne == 0 && selected))
+		rowState := WidgetState{
+			Disabled: state.Disabled,
+			Hovered:  rowHovered,
+			Pressed:  rowPressed || (selected && !state.Disabled && !rowHovered),
+		}
+		rowStyle := theme.widgetStyle(StyleTypeList, l.Variation, rowState)
 
 		fill := theme.Background
 		textColor := theme.Text
@@ -785,13 +842,20 @@ func (l *List) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		case selected:
 			fill = theme.Accent
 		}
+		if rowStyle.textColor != 0 {
+			textColor = rowStyle.textColor
+		}
 
-		d.SetFillColor(fill).FillPath(rectPath(ix, iy, iw, ih, itemR), core.NonZero)
+		if rowStyle.box != nil {
+			rowStyle.box.Draw(d, ir)
+		} else {
+			d.SetFillColor(fill).FillPath(rectPath(ix, iy, iw, ih, itemR), core.NonZero)
+		}
 		if item != "" {
 			drawText(d, l.TextDrawer, theme, TextDrawParams{
 				Text:     item,
-				X:        ix + padX,
-				Y:        iy + ih/2,
+				X:        ix + padX + float32(rowStyle.offset.X),
+				Y:        iy + ih/2 + float32(rowStyle.offset.Y),
 				Font:     font,
 				Color:    textColor,
 				Effects:  resolveTextEffects(l.Effects, theme.TextEffects),
@@ -803,6 +867,10 @@ func (l *List) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 
 	if state.Focused && !state.Disabled {
-		drawFocusRing(d, rect, radius, theme)
+		if focusBox := theme.widgetStyle(StyleTypeList, l.Variation, state).focusBox; focusBox != nil {
+			focusBox.Draw(d, rect)
+		} else {
+			drawFocusRing(d, rect, radius, theme)
+		}
 	}
 }

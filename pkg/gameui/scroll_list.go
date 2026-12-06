@@ -106,6 +106,8 @@ type ScrollList struct {
 	Selected int
 	// Disabled prevents pointer, wheel, and keyboard/gamepad interaction.
 	Disabled bool
+	// Variation names a Theme.Styles entry that styles this list in place of the theme's list style.
+	Variation string
 	// FocusOrder sets explicit focus traversal order (1-based; 0 uses document order).
 	FocusOrder int
 	// Width, Height, MinWidth, MinHeight, Flex, Align, and Hidden configure layout sizing and visibility.
@@ -1193,6 +1195,12 @@ func (s *ScrollList) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if drawCustomFrame(d, rect, state, s.DrawBackground, s.FrameDrawer, s.NineSlice, nil, nil) {
 		return
 	}
+	if s.Background == 0 && s.Border == 0 {
+		if box := theme.widgetStyle(StyleTypeList, s.Variation, state).box; box != nil {
+			box.Draw(d, rect)
+			return
+		}
+	}
 	x, y := float32(rect.Origin.X), float32(rect.Origin.Y)
 	radius := resolveRadius(s.CornerRadius, theme.CornerRadius)
 	shape := rectPath(x, y, w, h, radius)
@@ -1228,12 +1236,20 @@ func (s *ScrollList) drawClippedOverlay(d *core.Drawing, theme *Theme, state Wid
 	if rb.Size.Width <= 0 || rb.Size.Height <= 0 {
 		return
 	}
+	if focusBox := theme.widgetStyle(StyleTypeList, s.Variation, state).focusBox; focusBox != nil {
+		focusBox.Draw(d, rb)
+		return
+	}
 	radius := resolveRadius(0, theme.CornerRadius)
 	drawFocusRing(d, rb, radius, theme)
 }
 
 func (s *ScrollList) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 	if state.Focused && !state.Disabled && (s.ItemCount <= 0 || s.FocusedIndex() < 0) {
+		if focusBox := theme.widgetStyle(StyleTypeList, s.Variation, state).focusBox; focusBox != nil {
+			focusBox.Draw(d, s.bounds)
+			return
+		}
 		radius := resolveRadius(s.CornerRadius, theme.CornerRadius)
 		drawFocusRing(d, s.bounds, radius, theme)
 	}

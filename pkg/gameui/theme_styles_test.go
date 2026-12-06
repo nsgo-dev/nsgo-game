@@ -96,3 +96,253 @@ func TestStyleBoxLineGolden(t *testing.T) {
 	assertPixel(t, img, 11, 4, styleBoxBackdrop, "above the vertical line")
 	gametest.AssertGolden(t, "stylebox_line_vertical", img)
 }
+
+func renderRoot(root *gameui.Root, w, h int) *image.RGBA {
+	d := &core.Drawing{}
+	root.Draw(d, core.Bounds{Size: core.Size{Width: core.Points(w), Height: core.Points(h)}})
+	return gametest.RenderOps(w, h, d, gametest.RenderOptions{Background: styleBoxBackdrop})
+}
+
+func TestThemeStylesToggleSliderProgressBarTextField(t *testing.T) {
+	normalBox := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x223344)}
+	hoverBox := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x334455)}
+	altBox := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x552233)}
+	focusBox := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, BorderColor: core.RGB(0x11cc44), BorderWidth: core.All(3)}
+
+	th := gameui.DefaultTheme()
+	th.Styles = map[string]gameui.WidgetStyle{
+		gameui.StyleTypeToggle: {
+			Normal: gameui.StateStyle{Box: normalBox, TextColor: core.RGB(0xeeffee)},
+			Hover:  gameui.StateStyle{Box: hoverBox},
+			Focus:  gameui.StateStyle{Box: focusBox},
+			Font:   core.Font{Size: 22},
+		},
+		"alt_toggle": {
+			Base:   gameui.StyleTypeToggle,
+			Normal: gameui.StateStyle{Box: altBox},
+		},
+		gameui.StyleTypeSlider: {
+			Normal: gameui.StateStyle{Box: normalBox, TextColor: core.RGB(0xeeffee)},
+			Hover:  gameui.StateStyle{Box: hoverBox},
+			Focus:  gameui.StateStyle{Box: focusBox},
+			Font:   core.Font{Size: 22},
+		},
+		gameui.StyleTypeProgressBar: {
+			Normal: gameui.StateStyle{Box: normalBox, TextColor: core.RGB(0xffffff)},
+			Font:   core.Font{Size: 20},
+		},
+		gameui.StyleTypeTextField: {
+			Normal: gameui.StateStyle{Box: normalBox, TextColor: core.RGB(0xeeffee)},
+			Hover:  gameui.StateStyle{Box: hoverBox},
+			Focus:  gameui.StateStyle{Box: focusBox},
+			Font:   core.Font{Size: 24},
+		},
+	}
+
+	// Toggle: normal, variation, hover fallback from base, focus box, and style font in measure.
+	tog := &gameui.Toggle{Label: "Music", Variation: "alt_toggle", Width: 120, Height: 36}
+	root := gameui.NewRoot(tog)
+	root.Theme = &th
+	img := renderRoot(root, 120, 36)
+	assertPixel(t, img, 110, 18, color.RGBA{R: 0x55, G: 0x22, B: 0x33, A: 255}, "toggle variation normal box")
+
+	root.OnPointerMove(core.Point{X: 60, Y: 18})
+	img = renderRoot(root, 120, 36)
+	assertPixel(t, img, 110, 18, color.RGBA{R: 0x33, G: 0x44, B: 0x55, A: 255}, "toggle variation inherits base hover box")
+
+	root.SetFocus(tog)
+	img = renderRoot(root, 120, 36)
+	assertPixel(t, img, 60, 1, color.RGBA{R: 0x11, G: 0xcc, B: 0x44, A: 255}, "toggle focus box")
+
+	// Inline Background wins over style box.
+	tog.Background = core.RGB(0x771122)
+	root.OnPointerMove(core.Point{X: 200, Y: 200})
+	root.ClearFocus()
+	img = renderRoot(root, 120, 36)
+	assertPixel(t, img, 110, 18, color.RGBA{R: 0x77, G: 0x11, B: 0x22, A: 255}, "toggle inline background overrides style box")
+
+	// Slider: normal, hover, focus box.
+	sl := &gameui.Slider{Label: "Vol", Value: 0.5, Width: 160, Height: 36}
+	slRoot := gameui.NewRoot(sl)
+	slRoot.Theme = &th
+	img = renderRoot(slRoot, 160, 36)
+	assertPixel(t, img, 155, 2, color.RGBA{R: 0x22, G: 0x33, B: 0x44, A: 255}, "slider normal box")
+	slRoot.OnPointerMove(core.Point{X: 80, Y: 18})
+	img = renderRoot(slRoot, 160, 36)
+	assertPixel(t, img, 155, 2, color.RGBA{R: 0x33, G: 0x44, B: 0x55, A: 255}, "slider hover box")
+	slRoot.SetFocus(sl)
+	img = renderRoot(slRoot, 160, 36)
+	assertPixel(t, img, 80, 1, color.RGBA{R: 0x11, G: 0xcc, B: 0x44, A: 255}, "slider focus box")
+
+	// ProgressBar: style box replaces track when TrackColor == 0.
+	pb := &gameui.ProgressBar{Value: 0.2, Width: 100, Height: 24}
+	pbRoot := gameui.NewRoot(pb)
+	pbRoot.Theme = &th
+	img = renderRoot(pbRoot, 100, 24)
+	assertPixel(t, img, 80, 12, color.RGBA{R: 0x22, G: 0x33, B: 0x44, A: 255}, "progress bar style box")
+
+	// TextField and TextArea: normal, hover, focus box, and caret placement with styled font.
+	tf := &gameui.TextField{Text: "Hello", Width: 140, Height: 40}
+	tfRoot := gameui.NewRoot(tf)
+	tfRoot.Theme = &th
+	img = renderRoot(tfRoot, 140, 40)
+	assertPixel(t, img, 130, 20, color.RGBA{R: 0x22, G: 0x33, B: 0x44, A: 255}, "text field normal box")
+	tfRoot.OnPointerMove(core.Point{X: 70, Y: 20})
+	img = renderRoot(tfRoot, 140, 40)
+	assertPixel(t, img, 130, 20, color.RGBA{R: 0x33, G: 0x44, B: 0x55, A: 255}, "text field hover box")
+	tfRoot.SetFocus(tf)
+	img = renderRoot(tfRoot, 140, 40)
+	assertPixel(t, img, 70, 1, color.RGBA{R: 0x11, G: 0xcc, B: 0x44, A: 255}, "text field focus box")
+
+	ta := &gameui.TextArea{Text: "Note", Width: 140, Height: 60}
+	taRoot := gameui.NewRoot(ta)
+	taRoot.Theme = &th
+	img = renderRoot(taRoot, 140, 60)
+	assertPixel(t, img, 130, 50, color.RGBA{R: 0x22, G: 0x33, B: 0x44, A: 255}, "text area normal box")
+}
+
+func TestThemeStylesListAndScrollList(t *testing.T) {
+	rowNormal := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x203040)}
+	rowPressed := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x405020)}
+	panelBox := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x101418)}
+	focusBox := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, BorderColor: core.RGB(0xffaa00), BorderWidth: core.All(3)}
+
+	th := gameui.DefaultTheme()
+	th.Styles = map[string]gameui.WidgetStyle{
+		gameui.StyleTypePanel: {Normal: gameui.StateStyle{Box: panelBox}},
+		gameui.StyleTypeList: {
+			Normal:  gameui.StateStyle{Box: rowNormal, TextColor: core.RGB(0xffffff)},
+			Pressed: gameui.StateStyle{Box: rowPressed},
+			Focus:   gameui.StateStyle{Box: focusBox},
+		},
+	}
+
+	lst := &gameui.List{Items: []string{"Alpha", "Beta"}, Selected: 1, Width: 140, Height: 90}
+	root := gameui.NewRoot(lst)
+	root.Theme = &th
+	img := renderRoot(root, 140, 90)
+	r0 := lst.ItemBounds(0)
+	r1 := lst.ItemBounds(1)
+	assertPixel(t, img, int(r0.Origin.X+r0.Size.Width)-4, int(r0.Origin.Y+r0.Size.Height/2), color.RGBA{R: 0x20, G: 0x30, B: 0x40, A: 255}, "unselected list row normal box")
+	assertPixel(t, img, int(r1.Origin.X+r1.Size.Width)-4, int(r1.Origin.Y+r1.Size.Height/2), color.RGBA{R: 0x40, G: 0x50, B: 0x20, A: 255}, "selected list row pressed box")
+	root.SetFocus(lst)
+	img = renderRoot(root, 140, 90)
+	assertPixel(t, img, 70, 1, color.RGBA{R: 0xff, G: 0xaa, B: 0x00, A: 255}, "list focus box")
+
+	sl := &gameui.ScrollList{ItemCount: 0, Width: 120, Height: 80}
+	slRoot := gameui.NewRoot(sl)
+	slRoot.Theme = &th
+	img = renderRoot(slRoot, 120, 80)
+	assertPixel(t, img, 60, 40, color.RGBA{R: 0x20, G: 0x30, B: 0x40, A: 255}, "scroll list style box")
+	slRoot.SetFocus(sl)
+	img = renderRoot(slRoot, 120, 80)
+	assertPixel(t, img, 60, 1, color.RGBA{R: 0xff, G: 0xaa, B: 0x00, A: 255}, "scroll list focus box")
+}
+
+func TestThemeStylesContainersAndDropdown(t *testing.T) {
+	panelBox := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x182838)}
+	cardBox := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x382818)}
+	btnBox := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x283828)}
+	lblBox := &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x281838)}
+
+	th := gameui.DefaultTheme()
+	th.Styles = map[string]gameui.WidgetStyle{
+		gameui.StyleTypePanel:  {Normal: gameui.StateStyle{Box: panelBox}},
+		"card":                 {Base: gameui.StyleTypePanel, Normal: gameui.StateStyle{Box: cardBox}},
+		gameui.StyleTypeButton: {Normal: gameui.StateStyle{Box: btnBox, TextColor: core.RGB(0xffffff)}},
+		gameui.StyleTypeLabel:  {Normal: gameui.StateStyle{Box: lblBox, TextColor: core.RGB(0xffffff)}},
+	}
+
+	// Plain VBox with no Variation remains transparent even when StyleTypePanel is defined.
+	plain := &gameui.VBox{Width: 60, Height: 40}
+	root := gameui.NewRoot(plain)
+	root.Theme = &th
+	img := renderRoot(root, 60, 40)
+	assertPixel(t, img, 30, 20, styleBoxBackdrop, "plain vbox remains transparent")
+
+	// Containers with Variation draw the panel variation's box.
+	for name, w := range map[string]gameui.Widget{
+		"vbox":         &gameui.VBox{Variation: "card", Width: 60, Height: 40},
+		"hbox":         &gameui.HBox{Variation: "card", Width: 60, Height: 40},
+		"grid":         &gameui.Grid{Variation: "card", Columns: 1, Width: 60, Height: 40},
+		"flow":         &gameui.Flow{Variation: "card", Width: 60, Height: 40},
+		"aspect_box":   &gameui.AspectBox{Variation: "card", Ratio: 1.5, Width: 60, Height: 40},
+		"scroll":       &gameui.Scroll{Variation: "card", Width: 60, Height: 40},
+		"screenCanvas": &gameui.ScreenCanvas{Variation: "card", Width: 60, Height: 40},
+	} {
+		r := gameui.NewRoot(w)
+		r.Theme = &th
+		got := renderRoot(r, 60, 40)
+		assertPixel(t, got, 30, 20, color.RGBA{R: 0x38, G: 0x28, B: 0x18, A: 255}, name+" card variation")
+	}
+
+	// Tabs content area uses StyleTypePanel / Variation.
+	tabs := &gameui.Tabs{Variation: "card", Width: 100, Height: 80, Tabs: []gameui.Tab{{Text: "One"}}}
+	tabs.Refresh()
+	tRoot := gameui.NewRoot(tabs)
+	tRoot.Theme = &th
+	img = renderRoot(tRoot, 100, 80)
+	assertPixel(t, img, 50, 65, color.RGBA{R: 0x38, G: 0x28, B: 0x18, A: 255}, "tabs content panel variation")
+
+	// Dropdown, MenuButton, and RichLabel draw through StyleTypeButton / StyleTypeLabel.
+	dd := &gameui.Dropdown{Items: []gameui.MenuItem{{ID: "a", Text: "A"}}, Selected: 0, Width: 100, Height: 32}
+	dRoot := gameui.NewRoot(dd)
+	dRoot.Theme = &th
+	img = renderRoot(dRoot, 100, 32)
+	assertPixel(t, img, 50, 4, color.RGBA{R: 0x28, G: 0x38, B: 0x28, A: 255}, "dropdown button style box")
+
+	mb := &gameui.MenuButton{Text: "Menu", Width: 100, Height: 32}
+	mRoot := gameui.NewRoot(mb)
+	mRoot.Theme = &th
+	img = renderRoot(mRoot, 100, 32)
+	assertPixel(t, img, 50, 4, color.RGBA{R: 0x28, G: 0x38, B: 0x28, A: 255}, "menu button style box")
+
+	rl := &gameui.RichLabel{Markup: "Hi", Width: 80, Height: 24}
+	rl.Parse()
+	rRoot := gameui.NewRoot(rl)
+	rRoot.Theme = &th
+	img = renderRoot(rRoot, 80, 24)
+	assertPixel(t, img, 70, 12, color.RGBA{R: 0x28, G: 0x18, B: 0x38, A: 255}, "rich label style box")
+}
+
+func TestThemeWithReload(t *testing.T) {
+	var rev uint64
+	var loads int
+	boxColor := core.RGB(0x224466)
+	makeTheme := func() gameui.Theme {
+		th := gameui.DefaultTheme()
+		th.Styles = map[string]gameui.WidgetStyle{
+			gameui.StyleTypeButton: {Normal: gameui.StateStyle{Box: &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: boxColor}}},
+		}
+		return th
+	}
+	live := makeTheme().WithReload(func() uint64 { return rev }, func() (gameui.Theme, bool) {
+		loads++
+		return makeTheme(), true
+	})
+
+	btn := &gameui.Button{Text: "Go", Width: 80, Height: 30}
+	root := gameui.NewRoot(btn)
+	root.Theme = &live
+
+	img := renderRoot(root, 80, 30)
+	assertPixel(t, img, 4, 15, color.RGBA{R: 0x22, G: 0x44, B: 0x66, A: 255}, "initial live theme")
+	if loads != 0 {
+		t.Fatalf("loads = %d before revision change, want 0", loads)
+	}
+
+	boxColor = core.RGB(0x883322)
+	rev++
+	img = renderRoot(root, 80, 30)
+	assertPixel(t, img, 4, 15, color.RGBA{R: 0x88, G: 0x33, B: 0x22, A: 255}, "reloaded live theme")
+	if loads != 1 {
+		t.Fatalf("loads = %d after 1 revision change, want 1", loads)
+	}
+
+	// Subsequent draws at the same revision do not reload again.
+	img = renderRoot(root, 80, 30)
+	assertPixel(t, img, 4, 15, color.RGBA{R: 0x88, G: 0x33, B: 0x22, A: 255}, "cached reloaded theme")
+	if loads != 1 {
+		t.Fatalf("loads = %d after steady draw, want 1", loads)
+	}
+}

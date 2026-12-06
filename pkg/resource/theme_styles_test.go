@@ -203,7 +203,7 @@ func TestThemeStylesRefuseInvalidStyles(t *testing.T) {
 		{"ImageWithFill", "styleBoxes:\n  b: {kind: image, image: ui/a.png, fill: '#fff'}\n", "styleBoxes.b.fill"},
 		{"LineWithoutColor", "styleBoxes:\n  b: {kind: line}\n", "styleBoxes.b.color"},
 		{"FlatWithThickness", "styleBoxes:\n  b: {kind: flat, thickness: 2}\n", "styleBoxes.b.thickness"},
-		{"UnknownType", "types:\n  slider: {normal: {textColor: '#fff'}}\n", "types.slider"},
+		{"UnknownType", "types:\n  knob: {normal: {textColor: '#fff'}}\n", "types.knob"},
 		{"UnknownBox", "types:\n  button: {hover: {box: missing}}\n", "types.button.hover.box"},
 		{"BadTextColor", "types:\n  label: {normal: {textColor: nope}}\n", "types.label.normal.textColor"},
 		{"FocusTextColor", box + "types:\n  button: {focus: {box: b, textColor: '#fff'}}\n", "types.button.focus"},
@@ -233,6 +233,62 @@ func TestThemeStylesRefuseUnknownFields(t *testing.T) {
 	} {
 		if _, err := resource.Parse([]byte("type: theme\nversion: 1\n" + body)); err == nil {
 			t.Errorf("Parse accepted an unknown field:\n%s", body)
+		}
+	}
+}
+
+func TestThemeStylesAllWidgetTypes(t *testing.T) {
+	const raw = `type: theme
+version: 1
+name: complete
+styleBoxes:
+  box: {kind: flat, fill: "#203040", radius: 4}
+  focus_ring: {kind: flat, border: {width: 2, color: "#fbbf24"}, radius: 4}
+types:
+  button: {normal: {box: box, textColor: "#ffffff"}}
+  label: {normal: {textColor: "#f0f4f8"}}
+  panel: {normal: {box: box}}
+  toggle: {normal: {box: box, textColor: "#e2e8f0"}, focus: {box: focus_ring}}
+  slider: {normal: {box: box, textColor: "#e2e8f0"}, focus: {box: focus_ring}}
+  list: {normal: {box: box, textColor: "#e2e8f0"}, focus: {box: focus_ring}}
+  progress_bar: {normal: {box: box, textColor: "#ffffff"}}
+  text_field: {normal: {box: box, textColor: "#ffffff"}, focus: {box: focus_ring}}
+variations:
+  compact_toggle: {base: toggle, font: {size: 13}}
+  volume_slider: {base: slider, normal: {textColor: "#fde68a"}}
+  inventory_list: {base: list, normal: {box: box}}
+  health_bar: {base: progress_bar, normal: {textColor: "#fef08a"}}
+  search_input: {base: text_field, font: {size: 15}}
+  dialog_panel: {base: panel, normal: {box: box}}
+`
+	th, err := resource.ParseAs[*resource.Theme]([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseAs: %v", err)
+	}
+	encoded, err := resource.Encode(th)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	again, err := resource.ParseAs[*resource.Theme](encoded)
+	if err != nil {
+		t.Fatalf("ParseAs(encoded): %v", err)
+	}
+	encoded2, err := resource.Encode(again)
+	if err != nil {
+		t.Fatalf("Encode(again): %v", err)
+	}
+	if string(encoded) != string(encoded2) {
+		t.Fatalf("round trip changed output:\n%s\n---\n%s", encoded, encoded2)
+	}
+	applied := th.Apply(gameui.DefaultTheme())
+	for _, typ := range gameui.StyleTypes() {
+		if _, ok := applied.Styles[typ]; !ok {
+			t.Errorf("Apply missing style type %q", typ)
+		}
+	}
+	for _, v := range []string{"compact_toggle", "volume_slider", "inventory_list", "health_bar", "search_input", "dialog_panel"} {
+		if _, ok := applied.Styles[v]; !ok {
+			t.Errorf("Apply missing variation %q", v)
 		}
 	}
 }

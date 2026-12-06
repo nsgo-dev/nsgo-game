@@ -102,11 +102,13 @@ func (p *Panel) setBounds(b core.Bounds) {
 
 // VBox arranges Children vertically from top to bottom with Spacing and Padding.
 type VBox struct {
-	Children       []Widget
-	Spacing        float32
-	Padding        core.Edges
-	Align          Align
-	Justify        Justify
+	Children []Widget
+	Spacing  float32
+	Padding  core.Edges
+	Align    Align
+	Justify  Justify
+	// Variation names a panel variation in Theme.Styles drawn as this container's frame; empty leaves it transparent.
+	Variation      string
 	Width          float32
 	Height         float32
 	MinWidth       float32
@@ -151,11 +153,13 @@ func (b *VBox) setBounds(r core.Bounds) { b.bounds = r }
 
 // HBox arranges Children horizontally from left to right with Spacing and Padding.
 type HBox struct {
-	Children       []Widget
-	Spacing        float32
-	Padding        core.Edges
-	Align          Align
-	Justify        Justify
+	Children []Widget
+	Spacing  float32
+	Padding  core.Edges
+	Align    Align
+	Justify  Justify
+	// Variation names a panel variation in Theme.Styles drawn as this container's frame; empty leaves it transparent.
+	Variation      string
 	Width          float32
 	Height         float32
 	MinWidth       float32
@@ -331,11 +335,13 @@ func (b *Button) setBounds(r core.Bounds)        { b.bounds = r }
 
 // Toggle is a focusable boolean checkbox or switch control.
 type Toggle struct {
-	Label          string
-	Checked        bool
-	Style          ToggleStyle
-	OnChange       func(checked bool)
-	Disabled       bool
+	Label    string
+	Checked  bool
+	Style    ToggleStyle
+	OnChange func(checked bool)
+	Disabled bool
+	// Variation names a Theme.Styles entry that styles this toggle in place of the theme's toggle style.
+	Variation      string
 	Font           core.Font
 	Effects        text.TextEffects
 	TextColor      core.Color
@@ -400,13 +406,15 @@ type Slider struct {
 	// ValueText formats the current value for a right-aligned readout. The
 	// slider reserves a slot wide enough for the formatted Min and Max values
 	// so changing the readout never moves the track.
-	ValueText      func(value float32) string
-	Min            float32
-	Max            float32
-	Value          float32
-	Step           float32
-	OnChange       func(value float32)
-	Disabled       bool
+	ValueText func(value float32) string
+	Min       float32
+	Max       float32
+	Value     float32
+	Step      float32
+	OnChange  func(value float32)
+	Disabled  bool
+	// Variation names a Theme.Styles entry that styles this slider in place of the theme's slider style.
+	Variation      string
 	Font           core.Font
 	Effects        text.TextEffects
 	TextColor      core.Color
@@ -530,10 +538,12 @@ func (s *Slider) setBounds(r core.Bounds)        { s.bounds = r }
 
 // ProgressBar displays a read-only progress meter in [Min, Max] (or [0, 1] when both Min and Max are 0).
 type ProgressBar struct {
-	Value          float32
-	Min            float32
-	Max            float32
-	Label          string
+	Value float32
+	Min   float32
+	Max   float32
+	Label string
+	// Variation names a Theme.Styles entry that styles this progress bar in place of the theme's progress_bar style.
+	Variation      string
 	FillColor      core.Color
 	TrackColor     core.Color
 	TextColor      core.Color
@@ -782,12 +792,14 @@ func (s *Spacer) setBounds(r core.Bounds) { s.bounds = r }
 // List is a focusable vertical list of selectable string items supporting pointer and keyboard/gamepad selection.
 // List fits all rows inside its bounds without scrolling; for long lists, grids, carousels, or custom row widgets, use ScrollList.
 type List struct {
-	Items          []string
-	Selected       int
-	ItemHeight     float32
-	Spacing        float32
-	OnSelect       func(index int, item string)
-	Disabled       bool
+	Items      []string
+	Selected   int
+	ItemHeight float32
+	Spacing    float32
+	OnSelect   func(index int, item string)
+	Disabled   bool
+	// Variation names a Theme.Styles entry that styles this list's rows in place of the theme's list style.
+	Variation      string
 	Font           core.Font
 	Effects        text.TextEffects
 	Width          float32
@@ -862,7 +874,7 @@ func (l *List) effectiveItemHeight(theme *Theme) float32 {
 	if l.ItemHeight > 0 {
 		return l.ItemHeight
 	}
-	font := resolveFont(l.Font, theme.Font, theme.TextScale)
+	font := resolveFont(l.Font, theme.styleFont(StyleTypeList, l.Variation), theme.TextScale)
 	return max(float32(font.Size)+theme.Padding, 28)
 }
 

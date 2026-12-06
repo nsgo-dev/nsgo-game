@@ -46,7 +46,7 @@ uiRoot.Theme = &theme
 
 ### 主题样式
 
-`Theme.Styles` 为按钮、标签和面板提供逐状态的外观，键是控件类型（`StyleTypeButton`、`StyleTypeLabel`、`StyleTypePanel`）或变体名。`WidgetStyle` 为 `Normal`、`Hover`、`Pressed`、`Disabled` 与 `Focus` 各保存一个 `StateStyle`（`Box`、`TextColor` 和文本偏移 `Offset`），以及合并到 `Theme.Font` 之上的 `Font`。控件的 `Variation` 字段选用一个具名样式，该样式的 `Base` 指向它所扩展的类型或另一个变体。
+`Theme.Styles` 为各类控件提供逐状态的外观，键是控件类型（`StyleTypeButton`、`StyleTypeLabel`、`StyleTypePanel`、`StyleTypeToggle`、`StyleTypeSlider`、`StyleTypeList`、`StyleTypeProgressBar`、`StyleTypeTextField`）或变体名。`WidgetStyle` 为 `Normal`、`Hover`、`Pressed`、`Disabled` 与 `Focus` 各保存一个 `StateStyle`（`Box`、`TextColor` 和文本偏移 `Offset`），以及合并到 `Theme.Font` 之上的 `Font`。控件的 `Variation` 字段选用一个具名样式，该样式的 `Base` 指向它所扩展的类型或另一个变体：`Button`、`Dropdown` 与 `MenuButton` 按 `StyleTypeButton` 解析；`Label` 与 `RichLabel` 按 `StyleTypeLabel`；`Toggle` 按 `StyleTypeToggle`；`Slider` 按 `StyleTypeSlider`；`List`（逐行）与 `ScrollList` 按 `StyleTypeList`；`ProgressBar` 按 `StyleTypeProgressBar`；`TextField` 与 `TextArea` 按 `StyleTypeTextField`；`Panel` 与 `Tabs` 按 `StyleTypePanel`。透明布局容器（`VBox`、`HBox`、`Grid`、`Flow`、`AspectBox`、`Scroll`、`ScreenCanvas`）默认不绘制边框，设置 `Variation` 后按 `StyleTypePanel` 绘制。
 
 每个属性逐状态解析：按下时依次查 `Pressed`、`Hover`、`Normal`；悬停时查 `Hover`、`Normal`；禁用时查 `Disabled`、`Normal`。同一状态内先查变体再查其基础样式，因此只设置了 `Normal` 的 `danger_button` 仍会使用按钮类型的悬停与按下边框。`Focus` 的 `Box` 会画在获得焦点的控件之上，代替焦点框。
 
@@ -63,7 +63,7 @@ theme.Styles = map[string]gameui.WidgetStyle{
 quit := &gameui.Button{Text: "Quit", Variation: "danger_button"}
 ```
 
-`Panel.Theme` 用另一个主题为面板及其整个子树进行布局和绘制；它的零值字段取 `DefaultTheme` 的值，文本缩放沿用继承下来的值。主题资源文件可以保存同样的样式（见[资源](resources.md#theme)）。屏幕文件可以指定主题和变体（见[主题与变体](#主题与变体)）；开关、滑块、列表等其他控件仍按主题的平铺字段绘制。
+`Panel.Theme` 用另一个主题为面板及其整个子树进行布局和绘制；它的零值字段取 `DefaultTheme` 的值，文本缩放沿用继承下来的值。`Theme.WithReload(revision, reload)` 让运行中的 `Root.Theme` 或 `Panel.Theme` 在底层 `resource.Library` 修订号递增时自动刷新。主题资源文件可以保存同样的样式（见[资源](resources.md#theme)），屏幕文件可以指定主题和变体（见[主题与变体](#主题与变体)）。
 
 `Slider.ValueText` 可选地格式化右对齐的数值读数。布局会为格式化后的最小值和最大值中较宽的文本预留空间，因此数值从 `0%` 变成 `100%` 时滑轨不会移动。滑轨末端还会按旋钮半径和边框宽度内缩，最大值时旋钮仍保持在滑块边界内。
 
@@ -571,7 +571,7 @@ if screen.State("mail_row", "read") == "read" {
 
 ### 主题与变体
 
-屏幕在 `theme` 中写明绘制所用的主题，即项目相对的 `*.theme.yaml` 路径；`label` 和 `button` 节点在 `variation` 中写明该主题的一个变体。片段的 `overrides` 和具名状态也可以改变节点的 `variation`：
+屏幕在 `theme` 中写明绘制所用的主题，即项目相对的 `*.theme.yaml` 路径；任意支持样式的控件或容器节点（`label`、`rich_label`、`button`、`toggle`、`slider`、`list`、`progress_bar`、`text_field`、`vbox`、`hbox`、`grid`、`flow`、`aspect_box`、`scroll`、`tabs`、`container`）都可以在 `variation` 中写明该主题的一个变体。片段的 `overrides` 和具名状态也可以改变节点的 `variation`：
 
 ```yaml
 version: 1
@@ -587,7 +587,7 @@ nodes:
     variation: danger_button
 ```
 
-`BuildScreen` 通过 `ScreenBuildOptions.Themes` 加载主题，返回的主题取代 `ScreenBuildOptions.Theme`；`resource.ScreenThemes(lib, nil, images)` 从 `resource.Library` 加载主题，并叠加在 `DefaultScreenFontSize` 字号的 `DefaultTheme` 之上，因此文件重新加载后再构建的屏幕会使用新主题。未设置 `Themes` 时不加载该字段。实例化的片段和列表项使用实例化它们的屏幕的主题。与 Go 中构建的控件一样，节点自己的 `textColor` 和 `background` 仍优先于样式。
+`BuildScreen` 通过 `ScreenBuildOptions.Themes` 加载主题，返回的主题取代 `ScreenBuildOptions.Theme`；`resource.ScreenThemes(lib, nil, images)` 从 `resource.Library` 加载主题，叠加在 `DefaultScreenFontSize` 字号的 `DefaultTheme` 之上，并接入 `Theme.WithReload`，因此新构建的屏幕和已构建的屏幕都会在 `lib.Reload` 推进 `lib.Revision()` 时自动切换新外观（自定义 `Themes` 加载器也可调用 `BuiltScreen.ReloadTheme()` 手动刷新）。未设置 `Themes` 时不加载该字段。实例化的片段和列表项使用实例化它们的屏幕的主题。与 Go 中构建的控件一样，节点自己的 `textColor` 和 `background` 仍优先于样式。
 
 ### 静态检查（`game check`）与安全重构（`tooling/refs`、`game mv`）
 
@@ -597,7 +597,7 @@ nodes:
 - 本地化文本（含全角中文字符宽度）在参考尺寸——横屏 `Phone 19.5:9 (notch)`、`Tablet 4:3`、`Desktop 16:9`、`Ultrawide 21:9`（`ReferenceDevicesFor`）以及竖屏 `Phone 9:19.5 (portrait)`、`Phone 9:19.5 (mobile browser)`（`PortraitReferenceDevicesFor`）——下超出固定框或安全区，包括仅在非默认状态下出现的溢出；
 - 可见节点的布局边界超出设备视口安全区（`IssueOutsideSafeArea`，按设备分别报告，忽略 `anchor: fill` 且 `safeArea: false` 的满屏背景和透传分组容器）；仅横屏界面可声明 `orientation: landscape`（仅竖屏可声明 `orientation: portrait`，也可通过 `ScreenCheckOptions.Orientation` 覆盖）来限定检查方向；
 - `textKey`、`placeholderKey`、`titleKey`、`messageKey` 或 `prompt.label` 在项目的任意语言字符串表中缺失（含状态覆盖中的 `textKey`）；
-- 文本与其填充背景的 WCAG 对比度低于 `4.5:1`（当节点或 `Theme.TextEffects` 设置了 `outline` 与 `outlineColor` 时，改为按描边颜色计算对比度），填充和文字颜色取自屏幕主题的样式，带样式的按钮除常态外还检查悬停和按下时的外观；
+- 文本与其填充背景的 WCAG 对比度低于 `4.5:1`（当节点或 `Theme.TextEffects` 设置了 `outline` 与 `outlineColor` 时，改为按描边颜色计算对比度），填充和文字颜色取自屏幕主题的样式（含带主题样式的容器面板填充），带样式的交互控件除常态外还检查悬停和按下时的外观；
 - `theme` 文件缺失、其中样式框引用的图片缺失，以及 `variation` 不在主题中、是控件类型名或扩展了与节点不同的控件类型（没有 `theme` 的屏幕，其变体在实例化它的带主题屏幕中检查）；
 - 引用的 `sprite` 图片或图集帧缺失（含状态覆盖中的 `sprite` 与 `spriteFrame`）；
 - `scale: nine_slice` 的 `image` 节点引用了没有 `meta.slices` 的图集帧（或缺少有效 `image.nineSlice` 伴随文件的普通 PNG）；

@@ -549,14 +549,16 @@ type ScreenCanvas struct {
 	Items        []AnchoredItem
 	Background   core.Color
 	CornerRadius float32
-	Width        float32
-	Height       float32
-	MinWidth     float32
-	MinHeight    float32
-	Flex         float32
-	Align        Align
-	Hidden       bool
-	Transform    Transform
+	// Variation names a panel variation in Theme.Styles drawn as this canvas's frame; empty leaves it transparent.
+	Variation string
+	Width     float32
+	Height    float32
+	MinWidth  float32
+	MinHeight float32
+	Flex      float32
+	Align     Align
+	Hidden    bool
+	Transform Transform
 	// PointerFilter controls whether the canvas consumes a pointer hit.
 	PointerFilter PointerFilter
 	Tooltip       *Tooltip
@@ -662,14 +664,22 @@ func (c *ScreenCanvas) setBounds(r core.Bounds) {
 	c.bounds = r
 }
 
-func (c *ScreenCanvas) draw(d *core.Drawing, _ *Theme, _ WidgetState) {
+func (c *ScreenCanvas) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	b := c.bounds
 	w, h := float32(b.Size.Width), float32(b.Size.Height)
-	if w <= 0 || h <= 0 || c.Background == 0 || c.Background == core.Transparent {
+	if w <= 0 || h <= 0 {
 		return
 	}
-	x, y := float32(b.Origin.X), float32(b.Origin.Y)
-	d.SetFillColor(c.Background).FillPath(rectPath(x, y, w, h, max(0, c.CornerRadius)), core.NonZero)
+	if c.Background != 0 && c.Background != core.Transparent {
+		x, y := float32(b.Origin.X), float32(b.Origin.Y)
+		d.SetFillColor(c.Background).FillPath(rectPath(x, y, w, h, max(0, c.CornerRadius)), core.NonZero)
+		return
+	}
+	if c.Background == 0 && c.Variation != "" && theme != nil {
+		if box := theme.widgetStyle(StyleTypePanel, c.Variation, state).box; box != nil {
+			box.Draw(d, b)
+		}
+	}
 }
 
 func clampSafeInset(p core.Points) float32 {

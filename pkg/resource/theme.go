@@ -39,7 +39,7 @@ type Theme struct {
 	Strike *bool `yaml:"strike,omitempty"`
 	// StyleBoxes are named widget frames that widget styles refer to by name.
 	StyleBoxes map[string]StyleBox `yaml:"styleBoxes,omitempty"`
-	// Types holds the style of each widget type, keyed by button, label or panel.
+	// Types holds the style of each widget type, keyed by button, label, panel, toggle, slider, list, progress_bar or text_field.
 	Types map[string]WidgetStyle `yaml:"types,omitempty"`
 	// Variations are named styles that extend a widget type's style or another variation, which a widget picks by name.
 	Variations map[string]ThemeVariation `yaml:"variations,omitempty"`
@@ -209,7 +209,7 @@ func validateThemeFont(path string, f *ThemeFont) error {
 	return nil
 }
 
-// ScreenThemes returns a loader for gameui.ScreenBuildOptions.Themes that loads the theme a screen file names from l and applies it over base with ApplyWithImages, loading image style boxes through images (nil leaves them out). A nil base is the theme screens draw with when they name none: gameui.DefaultTheme at gameui.DefaultScreenFontSize. Each call loads the theme's current revision, so a screen built after the file reloads draws with the new theme.
+// ScreenThemes returns a loader for gameui.ScreenBuildOptions.Themes that loads the theme a screen file names from l and applies it over base with ApplyWithImages, loading image style boxes through images (nil leaves them out). A nil base is the theme screens draw with when they name none: gameui.DefaultTheme at gameui.DefaultScreenFontSize. The returned theme watches l.Revision and re-applies itself automatically whenever l reloads a file, so an already built screen or Panel.Theme restyles without rebuilding.
 func ScreenThemes(l *Library, base *gameui.Theme, images func(path string) (gameui.NineSlice, bool)) func(path string) (*gameui.Theme, error) {
 	return func(path string) (*gameui.Theme, error) {
 		t, err := l.Theme(path)
@@ -223,7 +223,13 @@ func ScreenThemes(l *Library, base *gameui.Theme, images func(path string) (game
 			b = gameui.DefaultTheme()
 			b.Font.Size = core.Points(gameui.DefaultScreenFontSize)
 		}
-		th := t.ApplyWithImages(b, images)
+		th := t.ApplyWithImages(b, images).WithReload(l.Revision, func() (gameui.Theme, bool) {
+			cur := t
+			if reloaded, err := l.Theme(path); err == nil {
+				cur = reloaded
+			}
+			return cur.ApplyWithImages(b, images), true
+		})
 		return &th, nil
 	}
 }

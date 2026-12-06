@@ -38,6 +38,7 @@ type textInputWidget interface {
 	attachRoot(*Root)
 	attachedRoot() *Root
 	placeCaretAt(p core.Point, theme *Theme)
+	styleVariation() string
 }
 
 type textFieldState struct {
@@ -132,6 +133,8 @@ type TextField struct {
 
 	// TestID optionally sets the TestID on the backing native core.Input when this field is focused.
 	TestID string
+	// Variation names a Theme.Styles entry that styles this text field in place of the theme's text_field style.
+	Variation string
 
 	Font             core.Font
 	Effects          text.TextEffects
@@ -203,6 +206,9 @@ func (t *TextField) maxRuneLength() int              { return t.MaxLength }
 func (t *TextField) textFilter() TextFilter          { return t.Filter }
 func (t *TextField) attachRoot(r *Root)              { t.state.root = r }
 func (t *TextField) attachedRoot() *Root             { return t.state.root }
+func (t *TextField) styleVariation() string {
+	return t.Variation
+}
 func (t *TextField) fireChange(s string) {
 	if t.OnChange != nil {
 		t.OnChange(s)
@@ -340,6 +346,8 @@ type TextArea struct {
 
 	// TestID optionally sets the TestID on the backing native core.Input when this text area is focused.
 	TestID string
+	// Variation names a Theme.Styles entry that styles this text area in place of the theme's text_field style.
+	Variation string
 
 	Font             core.Font
 	Effects          text.TextEffects
@@ -411,6 +419,9 @@ func (t *TextArea) maxRuneLength() int              { return t.MaxLength }
 func (t *TextArea) textFilter() TextFilter          { return t.Filter }
 func (t *TextArea) attachRoot(r *Root)              { t.state.root = r }
 func (t *TextArea) attachedRoot() *Root             { return t.state.root }
+func (t *TextArea) styleVariation() string {
+	return t.Variation
+}
 func (t *TextArea) fireChange(s string) {
 	if t.OnChange != nil {
 		t.OnChange(s)
@@ -880,7 +891,7 @@ func resolveTextFieldPadding(pad core.Edges, theme *Theme) (left, right, top, bo
 }
 
 func measureTextInputWidget(w textInputWidget, fontOverride core.Font, pad core.Edges, rows int, theme *Theme) core.Size {
-	font := resolveFont(fontOverride, theme.Font, theme.TextScale)
+	font := resolveFont(fontOverride, theme.styleFont(StyleTypeTextField, w.styleVariation()), theme.TextScale)
 	_, th := measureText("Ag", font, theme)
 	padL, padR, padT, padB := resolveTextFieldPadding(pad, theme)
 	lineH := max(th, float32(font.Size)*1.3)
@@ -946,6 +957,7 @@ func drawTextInputWidget(
 	}
 	x, y := float32(rect.Origin.X), float32(rect.Origin.Y)
 	radius := resolveRadius(cornerRadius, theme.CornerRadius)
+	style := theme.widgetStyle(StyleTypeTextField, w.styleVariation(), state)
 
 	fill := theme.Track
 	if bgOverride != 0 {
@@ -956,7 +968,13 @@ func drawTextInputWidget(
 		border = borderOverride
 	}
 	textCol := theme.Text
-	if textColorOverride != 0 {
+	if state.Disabled {
+		textCol = theme.DisabledText
+	}
+	if style.textColor != 0 {
+		textCol = style.textColor
+	}
+	if textColorOverride != 0 && !state.Disabled {
 		textCol = textColorOverride
 	}
 	placeholderCol := theme.MutedText
@@ -966,7 +984,6 @@ func drawTextInputWidget(
 	switch {
 	case state.Disabled:
 		fill = theme.Disabled
-		textCol = theme.DisabledText
 		placeholderCol = theme.DisabledText
 	case state.Focused:
 		border = theme.Accent
@@ -974,16 +991,26 @@ func drawTextInputWidget(
 		border = theme.AccentHover
 	}
 
-	if !drawCustomFrame(d, rect, state, drawBg, frame, ns, nil, theme.FrameDrawer) {
-		shape := rectPath(x, y, bw, bh, radius)
-		d.SetFillColor(fill).FillPath(shape, core.NonZero)
-		if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
-			d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+	if !drawCustomFrame(d, rect, state, drawBg, frame, ns, nil, nil) {
+		var box *StyleBox
+		if bgOverride == 0 && borderOverride == 0 {
+			box = style.box
+		}
+		if !drawStyledFrame(d, rect, state, box, nil, theme.FrameDrawer) {
+			shape := rectPath(x, y, bw, bh, radius)
+			d.SetFillColor(fill).FillPath(shape, core.NonZero)
+			if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
+				d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+			}
 		}
 	}
 
 	if state.Focused && !state.Disabled {
-		drawFocusRing(d, rect, radius, theme)
+		if style.focusBox != nil {
+			style.focusBox.Draw(d, rect)
+		} else {
+			drawFocusRing(d, rect, radius, theme)
+		}
 	}
 
 	padL, padR, padT, padB := resolveTextFieldPadding(pad, theme)
@@ -995,23 +1022,25 @@ func drawTextInputWidget(
 		return
 	}
 
-	font := resolveFont(fontOverride, theme.Font, theme.TextScale)
+	font := resolveFont(fontOverride, theme.styleFont(StyleTypeTextField, w.styleVariation()), theme.TextScale)
 	effects := resolveTextEffects(effectsOverride, theme.TextEffects)
 	display, compStart, compEnd := displayRunesForWidget(w)
 
 	d.Save()
 	d.ClipPath(rectPath(innerX, innerY, innerW, innerH, 0), core.NonZero)
+	textOriginX := innerX + float32(style.offset.X)
+	textOriginY := innerY + float32(style.offset.Y)
 
 	if display == "" {
 		if ph := w.placeholderText(); ph != "" {
-			py := innerY + innerH/2
+			py := textOriginY + innerH/2
 			baseline := core.BaselineMiddle
 			if w.isMultiline() {
-				py = innerY + float32(font.Size)*0.65
+				py = textOriginY + float32(font.Size)*0.65
 			}
 			drawText(d, textDrawer, theme, TextDrawParams{
 				Text:     ph,
-				X:        innerX,
+				X:        textOriginX,
 				Y:        py,
 				Font:     font,
 				Color:    placeholderCol,
@@ -1023,11 +1052,11 @@ func drawTextInputWidget(
 		}
 		if state.Focused && !state.Disabled && !w.isReadonly() {
 			caretH := min(innerH, max(float32(font.Size)*1.2, 12))
-			caretY := innerY + (innerH-caretH)/2
+			caretY := textOriginY + (innerH-caretH)/2
 			if w.isMultiline() {
-				caretY = innerY
+				caretY = textOriginY
 			}
-			d.SetFillColor(theme.Accent).FillRect(innerX, caretY, 1.5, caretH)
+			d.SetFillColor(theme.Accent).FillRect(textOriginX, caretY, 1.5, caretH)
 		}
 		d.Restore()
 		return
@@ -1037,11 +1066,11 @@ func drawTextInputWidget(
 	selLo, selHi := st.orderedSelection(w.textValue())
 
 	if !w.isMultiline() {
-		st.scrollX = drawSingleLineText(d, display, compStart, compEnd, selLo, selHi, state.Focused && !state.Disabled, !w.isReadonly(), innerX, innerY, innerW, innerH, rect, font, textCol, effects, textDrawer, theme)
+		st.scrollX = drawSingleLineText(d, display, compStart, compEnd, selLo, selHi, state.Focused && !state.Disabled, !w.isReadonly(), textOriginX, textOriginY, innerW, innerH, rect, font, textCol, effects, textDrawer, theme)
 		st.scrollY = 0
 	} else {
 		st.scrollX = 0
-		st.scrollY = drawMultiLineText(d, display, compStart, compEnd, selLo, selHi, state.Focused && !state.Disabled, !w.isReadonly(), innerX, innerY, innerW, innerH, rect, font, textCol, effects, textDrawer, theme)
+		st.scrollY = drawMultiLineText(d, display, compStart, compEnd, selLo, selHi, state.Focused && !state.Disabled, !w.isReadonly(), textOriginX, textOriginY, innerW, innerH, rect, font, textCol, effects, textDrawer, theme)
 	}
 
 	d.Restore()
@@ -1247,7 +1276,7 @@ func drawMultiLineText(
 
 func placeCaretInTextWidget(w textInputWidget, rect core.Bounds, fontOverride core.Font, pad core.Edges, p core.Point, theme *Theme) {
 	th := resolveTheme(theme)
-	font := resolveFont(fontOverride, th.Font, th.TextScale)
+	font := resolveFont(fontOverride, th.styleFont(StyleTypeTextField, w.styleVariation()), th.TextScale)
 	padL, _, padT, _ := resolveTextFieldPadding(pad, &th)
 	st := w.textFieldState()
 	relX := float32(p.X) - float32(rect.Origin.X) - padL + st.scrollX

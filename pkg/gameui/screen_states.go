@@ -33,7 +33,7 @@ type ScreenNodeOverrideDoc struct {
 	TextColor *string `yaml:"textColor,omitempty" schema:"minLength=1"`
 	// Background overrides the node's CSS background (or fallback sprite tint / touch_stick ring) color.
 	Background *string `yaml:"background,omitempty" schema:"minLength=1"`
-	// Variation overrides the theme variation a label or button node draws with (an empty string uses the widget type's own style).
+	// Variation overrides the theme variation a styled widget or container node draws with (an empty string uses the widget type's own style, or leaves a container unframed).
 	Variation *string `yaml:"variation,omitempty"`
 	// Sprite overrides the node's project-relative sprite image or atlas path (sprite_row, image).
 	Sprite *string `yaml:"sprite,omitempty" schema:"minLength=1"`
@@ -454,7 +454,7 @@ func validateScreenNodeOverride(
 	}
 	if ov.Variation != nil {
 		if !nodeSupportsVariation(target.Type) {
-			return loaderr.Errorf(ovPath("variation"), "remove variation; only label and button nodes support variation", "gameui: state %s.%s=%s: node %q of type %q does not support variation", ownerID, setName, valName, target.ID, target.Type)
+			return loaderr.Errorf(ovPath("variation"), "remove variation; only styled widget and container nodes support variation", "gameui: state %s.%s=%s: node %q of type %q does not support variation", ownerID, setName, valName, target.ID, target.Type)
 		}
 		if *ov.Variation != "" && !validVariationName(*ov.Variation) {
 			return loaderr.Errorf(ovPath("variation"), "set variation to a theme variation name without surrounding spaces or control characters", "gameui: state %s.%s=%s: node %q has invalid variation %q", ownerID, setName, valName, target.ID, *ov.Variation)
@@ -768,7 +768,35 @@ func (s *BuiltScreen) applyNodeStateFields(targetID string, mask overrideFieldMa
 		switch w := rec.widget.(type) {
 		case *Label:
 			w.Variation = variation
+		case *RichLabel:
+			w.Variation = variation
 		case *Button:
+			w.Variation = variation
+		case *Toggle:
+			w.Variation = variation
+		case *Slider:
+			w.Variation = variation
+		case *ProgressBar:
+			w.Variation = variation
+		case *TextField:
+			w.Variation = variation
+		case *ScrollList:
+			w.Variation = variation
+		case *VBox:
+			w.Variation = variation
+		case *HBox:
+			w.Variation = variation
+		case *Grid:
+			w.Variation = variation
+		case *Flow:
+			w.Variation = variation
+		case *AspectBox:
+			w.Variation = variation
+		case *Scroll:
+			w.Variation = variation
+		case *Tabs:
+			w.Variation = variation
+		case *ScreenCanvas:
 			w.Variation = variation
 		}
 	}

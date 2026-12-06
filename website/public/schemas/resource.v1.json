@@ -891,7 +891,7 @@
           }
         },
         "types": {
-          "description": "Types holds the style of each widget type, keyed by button, label or panel.",
+          "description": "Types holds the style of each widget type, keyed by button, label, panel, toggle, slider, list, progress_bar or text_field.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/definitions/WidgetStyle"
@@ -1232,7 +1232,7 @@
           "type": "object",
           "properties": {
             "base": {
-              "description": "Base names the widget type (button, label or panel) or the variation this one extends.",
+              "description": "Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar or text_field) or the variation this one extends.",
               "type": "string"
             },
             "normal": {
@@ -5270,7 +5270,7 @@
       "type": "object",
       "properties": {
         "base": {
-          "description": "Base names the widget type (button, label or panel) or the variation this one extends.",
+          "description": "Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar or text_field) or the variation this one extends.",
           "type": "string"
         },
         "normal": {

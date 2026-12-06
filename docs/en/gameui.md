@@ -46,7 +46,7 @@ Customize visuals with `Theme` fields, `NineSlice` frames (`NineSlice.FrameDrawe
 
 ### Theme styles
 
-`Theme.Styles` gives buttons, labels and panels a look per state, keyed by widget type (`StyleTypeButton`, `StyleTypeLabel`, `StyleTypePanel`) and by variation name. A `WidgetStyle` holds a `StateStyle` for `Normal`, `Hover`, `Pressed`, `Disabled` and `Focus` (a `Box`, a `TextColor` and a text `Offset`) and a `Font` merged over `Theme.Font`. A widget's `Variation` field picks a named style whose `Base` names the type or another variation it extends.
+`Theme.Styles` gives widgets a look per state, keyed by widget type (`StyleTypeButton`, `StyleTypeLabel`, `StyleTypePanel`, `StyleTypeToggle`, `StyleTypeSlider`, `StyleTypeList`, `StyleTypeProgressBar`, `StyleTypeTextField`) and by variation name. A `WidgetStyle` holds a `StateStyle` for `Normal`, `Hover`, `Pressed`, `Disabled` and `Focus` (a `Box`, a `TextColor` and a text `Offset`) and a `Font` merged over `Theme.Font`. A widget's `Variation` field picks a named style whose `Base` names the type or another variation it extends: `Button`, `Dropdown` and `MenuButton` resolve through `StyleTypeButton`; `Label` and `RichLabel` through `StyleTypeLabel`; `Toggle` through `StyleTypeToggle`; `Slider` through `StyleTypeSlider`; `List` (per row) and `ScrollList` through `StyleTypeList`; `ProgressBar` through `StyleTypeProgressBar`; `TextField` and `TextArea` through `StyleTypeTextField`; and `Panel` and `Tabs` through `StyleTypePanel`. Transparent layout containers (`VBox`, `HBox`, `Grid`, `Flow`, `AspectBox`, `Scroll`, `ScreenCanvas`) remain unframed until their `Variation` is set, at which point they draw through `StyleTypePanel`.
 
 A property resolves state by state: pressed looks in `Pressed`, then `Hover`, then `Normal`; hovered in `Hover`, then `Normal`; disabled in `Disabled`, then `Normal`. Within a state the variation comes before its base, so a `danger_button` that sets only `Normal` still takes the button type's hover and pressed boxes. A `Focus` box is drawn over the focused widget in place of the focus ring.
 
@@ -63,7 +63,7 @@ theme.Styles = map[string]gameui.WidgetStyle{
 quit := &gameui.Button{Text: "Quit", Variation: "danger_button"}
 ```
 
-`Panel.Theme` styles a panel and its whole subtree with another theme, for layout and drawing alike; its zero fields take `DefaultTheme`'s values, and the text scale stays the inherited one. Theme resource files hold the same styles (see [resources](resources.md#theme)). Screen files name a theme and variations (see [themes and variations](#themes-and-variations)); toggles, sliders, lists and the other widgets still draw from the flat theme fields.
+`Panel.Theme` styles a panel and its whole subtree with another theme, for layout and drawing alike; its zero fields take `DefaultTheme`'s values, and the text scale stays the inherited one. `Theme.WithReload(revision, reload)` lets a live `Root.Theme` or `Panel.Theme` refresh automatically whenever an underlying `resource.Library` revision advances. Theme resource files hold the same styles (see [resources](resources.md#theme)), and screen files name a theme and variations (see [themes and variations](#themes-and-variations)).
 
 `Slider.ValueText` optionally formats a right-aligned value readout. The layout reserves space for the wider of the formatted minimum and maximum values, so the track stays fixed while a value such as `0%` changes to `100%`. The track endpoint is inset by the knob radius and border width, keeping the knob inside the slider at its maximum.
 
@@ -571,7 +571,7 @@ The editor's HUD & Menu Layout view shows a state picker bar whenever the active
 
 ### Themes and variations
 
-A screen names the theme it draws with in `theme`, a project-relative `*.theme.yaml` path, and a `label` or `button` node names one of that theme's variations in `variation`. Fragment `overrides` and named states can change a node's `variation` too:
+A screen names the theme it draws with in `theme`, a project-relative `*.theme.yaml` path, and any styled widget or container node (`label`, `rich_label`, `button`, `toggle`, `slider`, `list`, `progress_bar`, `text_field`, `vbox`, `hbox`, `grid`, `flow`, `aspect_box`, `scroll`, `tabs`, `container`) names one of that theme's variations in `variation`. Fragment `overrides` and named states can change a node's `variation` too:
 
 ```yaml
 version: 1
@@ -587,7 +587,7 @@ nodes:
     variation: danger_button
 ```
 
-`BuildScreen` loads the theme through `ScreenBuildOptions.Themes`, and the theme it returns replaces `ScreenBuildOptions.Theme`; `resource.ScreenThemes(lib, nil, images)` loads it from a `resource.Library` over `DefaultTheme` at `DefaultScreenFontSize`, so a screen built after the file reloads draws with the new theme. Without `Themes` the field is not loaded. Instanced fragments and list items draw with the theme of the screen that instances them. A node's own `textColor` and `background` still win over its style, as they do for widgets built in Go.
+`BuildScreen` loads the theme through `ScreenBuildOptions.Themes`, and the theme it returns replaces `ScreenBuildOptions.Theme`; `resource.ScreenThemes(lib, nil, images)` loads it from a `resource.Library` over `DefaultTheme` at `DefaultScreenFontSize` and wires `Theme.WithReload`, so both newly built and already built screens restyle automatically whenever `lib.Reload` advances `lib.Revision()` (call `BuiltScreen.ReloadTheme()` to re-run a custom `Themes` loader manually). Without `Themes` the field is not loaded. Instanced fragments and list items draw with the theme of the screen that instances them. A node's own `textColor` and `background` still win over its style, as they do for widgets built in Go.
 
 ### Validation (`game check`) and safe refactoring (`tooling/refs`, `game mv`)
 
@@ -597,7 +597,7 @@ nodes:
 - localized text that overflows its box in any project locale at the reference sizes—landscape `Phone 19.5:9 (notch)`, `Tablet 4:3`, `Desktop 16:9`, `Ultrawide 21:9` (`ReferenceDevicesFor`) and portrait `Phone 9:19.5 (portrait)`, `Phone 9:19.5 (mobile browser)` (`PortraitReferenceDevicesFor`)—accounting for full-width CJK glyphs, including overflows that appear only in a non-default state;
 - visible nodes whose laid-out bounds extend outside a device viewport's safe area (`IssueOutsideSafeArea`, reported per device, skipping full-bleed `anchor: fill` backdrops with `safeArea: false` and pass-through grouping containers); set `orientation: landscape` on landscape-only screens (or `orientation: portrait` on portrait-only screens, or override with `ScreenCheckOptions.Orientation`) to narrow which orientations are checked;
 - a `textKey`, `placeholderKey`, `titleKey`, `messageKey`, or `prompt.label` missing from any project locale string table (including `textKey` state overrides);
-- text under `4.5:1` WCAG contrast against its fill (or against its outline color when `outline` and `outlineColor` are set on the node or inherited from `Theme.TextEffects`), taking fills and text colors from the screen's theme styles and checking a styled button's hover and pressed looks as well as its normal one;
+- text under `4.5:1` WCAG contrast against its fill (or against its outline color when `outline` and `outlineColor` are set on the node or inherited from `Theme.TextEffects`), taking fills and text colors from the screen's theme styles (including themed container panel fills) and checking styled interactive controls' hover and pressed looks as well as their normal one;
 - a missing `theme` file, missing style box images in it, and a `variation` the theme does not define, that names a widget type, or that extends another widget type than the node's (a screen without `theme` has its variations checked where a themed screen instances it);
 - missing `sprite` images or atlas frames (including `sprite` and `spriteFrame` state overrides);
 - `image` nodes with `scale: nine_slice` whose atlas frame has no entry in `meta.slices` (or whose plain PNG lacks a valid `image.nineSlice` sidecar);

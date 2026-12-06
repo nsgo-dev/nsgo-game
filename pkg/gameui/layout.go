@@ -346,7 +346,7 @@ func (b *Button) measureForWidth(maxW float32, theme *Theme) core.Size {
 }
 
 func (t *Toggle) measure(theme *Theme) core.Size {
-	font := resolveFont(t.Font, theme.Font, theme.TextScale)
+	font := resolveFont(t.Font, theme.styleFont(StyleTypeToggle, t.Variation), theme.TextScale)
 	tw, th := measureText(t.Label, font, theme)
 	boxSize := max(float32(font.Size)*1.15, 18)
 	indicatorW := boxSize
@@ -363,7 +363,7 @@ func (t *Toggle) measure(theme *Theme) core.Size {
 }
 
 func (s *Slider) measure(theme *Theme) core.Size {
-	font := resolveFont(s.Font, theme.Font, theme.TextScale)
+	font := resolveFont(s.Font, theme.styleFont(StyleTypeSlider, s.Variation), theme.TextScale)
 	prefW := float32(160)
 	if s.ValueText != nil {
 		minV, maxV := s.boundsRange()
@@ -381,7 +381,7 @@ func (s *Slider) measure(theme *Theme) core.Size {
 }
 
 func (p *ProgressBar) measure(theme *Theme) core.Size {
-	font := resolveFont(p.Font, theme.Font, theme.TextScale)
+	font := resolveFont(p.Font, theme.styleFont(StyleTypeProgressBar, p.Variation), theme.TextScale)
 	prefH := float32(16)
 	if p.Label != "" {
 		_, th := measureText(p.Label, font, theme)
@@ -408,7 +408,7 @@ func (s *Spacer) measure(_ *Theme) core.Size {
 }
 
 func (l *List) measure(theme *Theme) core.Size {
-	font := resolveFont(l.Font, theme.Font, theme.TextScale)
+	font := resolveFont(l.Font, theme.styleFont(StyleTypeList, l.Variation), theme.TextScale)
 	pad := max(theme.Padding*0.5, 4)
 	itemH := l.effectiveItemHeight(theme)
 	spacing := max(0, l.Spacing)
@@ -781,7 +781,7 @@ func (s *Slider) layout(bounds core.Bounds, theme *Theme) {
 	tw := max(0, end-tx)
 
 	if s.Label != "" {
-		font := resolveFont(s.Font, theme.Font, theme.TextScale)
+		font := resolveFont(s.Font, theme.styleFont(StyleTypeSlider, s.Variation), theme.TextScale)
 		lw, _ := measureText(s.Label, font, theme)
 		gap := max(theme.Padding*0.75, 8)
 		labelReserve := min(lw+gap, w*0.45)
@@ -797,7 +797,7 @@ func (s *Slider) layout(bounds core.Bounds, theme *Theme) {
 		}
 		tw = max(0, end-tx)
 	} else if s.ValueText != nil {
-		font := resolveFont(s.Font, theme.Font, theme.TextScale)
+		font := resolveFont(s.Font, theme.styleFont(StyleTypeSlider, s.Variation), theme.TextScale)
 		minV, maxV := s.boundsRange()
 		minText, maxText := s.ValueText(minV), s.ValueText(maxV)
 		minW, _ := measureText(minText, font, theme)

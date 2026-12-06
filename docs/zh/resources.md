@@ -159,7 +159,7 @@ font:
 
 `colors` 中每个键对应 `gameui.Theme` 的一种颜色（`panelBackground`、`panelBorder`、`background`、`hover`、`active`、`focusedBorder`、`disabled`、`border`、`text`、`disabledText`、`mutedText`、`accent`、`accentHover`、`accentActive`、`track`）。尺寸字段是 `padding`、`cornerRadius`、`borderWidth` 和 `focusWidth`，`font.weight` 取 `light`、`normal`、`medium`、`semibold` 或 `bold`。可选的默认文本效果字段包括 `outline`、`outlineColor`、`shadow`（`x`、`y`）、`shadowColor`、`shadowBlur`、`underline` 与 `strike`，`Theme.Apply` 会将它们写入 `gameui.Theme.TextEffects`。
 
-`styleBoxes` 定义具名边框，`types` 为 `button`、`label` 与 `panel` 类型提供逐状态外观（`normal`、`hover`、`pressed`、`disabled`，以及只接受 `box` 的 `focus`），`variations` 通过 `base` 定义扩展某个类型或另一个变体的具名样式。它们会转换为 `gameui.Theme.Styles`，按 [gameui](gameui.md#主题样式) 所述规则解析。
+`styleBoxes` 定义具名边框，`types` 为 `button`、`label`、`panel`、`toggle`、`slider`、`list`、`progress_bar` 与 `text_field` 类型提供逐状态外观（`normal`、`hover`、`pressed`、`disabled`，以及只接受 `box` 的 `focus`），`variations` 通过 `base` 定义扩展某个类型或另一个变体的具名样式。它们会转换为 `gameui.Theme.Styles`，按 [gameui](gameui.md#主题样式) 所述规则解析。
 
 ```yaml
 styleBoxes:
@@ -181,9 +181,9 @@ variations:
   title: {base: label, font: {size: 32, weight: bold}}
 ```
 
-`flat` 边框接受 `fill`、`border`（`width` 与 `color`，`top`、`right`、`bottom`、`left` 可单独覆盖某一边的宽度）、`radius`、`corners`（`topLeft`、`topRight`、`bottomRight`、`bottomLeft` 可单独覆盖某个角的半径）与 `shadow`（`color`、`size`、`offset`）；`image` 边框接受 `image`，即项目相对路径，九宫格边距来自该图像的导入 sidecar；`line` 边框接受 `color`、`thickness` 与 `vertical`。所有类型都接受 `expand`（`top`、`right`、`bottom`、`left`）。加载时会拒绝属于其他类型的字段、指向不存在边框的 `box`、`button`、`label`、`panel` 以外的类型、与类型同名的变体，以及基础链最终不落到某个类型上的变体。`Theme.ApplyWithImages(base, images)` 通过 `images` 加载图像边框，`images` 返回该图像的 `gameui.NineSlice`；`Theme.Apply` 会略过图像边框。每个类型和变体会替换 `base` 主题 `Styles` 中的同名项。
+`flat` 边框接受 `fill`、`border`（`width` 与 `color`，`top`、`right`、`bottom`、`left` 可单独覆盖某一边的宽度）、`radius`、`corners`（`topLeft`、`topRight`、`bottomRight`、`bottomLeft` 可单独覆盖某个角的半径）与 `shadow`（`color`、`size`、`offset`）；`image` 边框接受 `image`，即项目相对路径，九宫格边距来自该图像的导入 sidecar；`line` 边框接受 `color`、`thickness` 与 `vertical`。所有类型都接受 `expand`（`top`、`right`、`bottom`、`left`）。加载时会拒绝属于其他类型的字段、指向不存在边框的 `box`、`gameui.StyleTypes()` 以外的类型、与类型同名的变体，以及基础链最终不落到某个类型上的变体。`Theme.ApplyWithImages(base, images)` 通过 `images` 加载图像边框，`images` 返回该图像的 `gameui.NineSlice`；`Theme.Apply` 会略过图像边框。每个类型和变体会替换 `base` 主题 `Styles` 中的同名项。
 
-屏幕文件在 `theme` 中指定主题，在节点的 `variation` 中指定变体（见 [gameui](gameui.md#主题与变体)）。`Library.Theme(path)` 加载主题，`resource.ScreenThemes(lib, base, images)` 返回用于 `gameui.ScreenBuildOptions.Themes` 的加载函数，把主题叠加在 `base` 之上；`base` 为 nil 时叠加在屏幕的默认主题之上。
+屏幕文件在 `theme` 中指定主题，在节点的 `variation` 中指定变体（见 [gameui](gameui.md#主题与变体)）。`Library.Theme(path)` 加载主题，`resource.ScreenThemes(lib, base, images)` 返回用于 `gameui.ScreenBuildOptions.Themes` 的加载函数，把主题叠加在 `base`（为 nil 时为屏幕默认主题）之上，并通过 `Theme.WithReload` 监听 `lib.Revision()`，让已构建的屏幕与 `Panel.Theme` 子树在热重载时自动更新外观。
 
 ### labelStyle
 

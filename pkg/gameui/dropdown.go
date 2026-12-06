@@ -48,7 +48,9 @@ type Dropdown struct {
 	// When nil, Dropdown automatically uses the Layers stack owning its Root (or a Root-local popup fallback).
 	Layers *Layers
 
-	Disabled       bool
+	Disabled bool
+	// Variation names a Theme.Styles entry that styles this dropdown in place of the theme's button style.
+	Variation      string
 	Font           core.Font
 	Effects        text.TextEffects
 	TextColor      core.Color
@@ -281,7 +283,7 @@ func (dd *Dropdown) toggleOpen() bool {
 }
 
 func (dd *Dropdown) measure(theme *Theme) core.Size {
-	font := resolveFont(dd.Font, theme.Font, theme.TextScale)
+	font := resolveFont(dd.Font, theme.styleFont(StyleTypeButton, dd.Variation), theme.TextScale)
 	var maxValW float32
 	hasIcon := false
 	for _, it := range dd.Items {
@@ -340,6 +342,11 @@ func (dd *Dropdown) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	x, y := float32(rect.Origin.X), float32(rect.Origin.Y)
 	radius := resolveRadius(dd.CornerRadius, theme.CornerRadius)
+	styleState := state
+	if dd.IsOpen() && !state.Disabled {
+		styleState.Pressed = true
+	}
+	style := theme.widgetStyle(StyleTypeButton, dd.Variation, styleState)
 
 	fill := theme.Background
 	if dd.Background != 0 {
@@ -347,13 +354,18 @@ func (dd *Dropdown) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	border := theme.Border
 	textColor := theme.Text
-	if dd.TextColor != 0 {
+	if state.Disabled {
+		textColor = theme.DisabledText
+	}
+	if style.textColor != 0 {
+		textColor = style.textColor
+	}
+	if dd.TextColor != 0 && !state.Disabled {
 		textColor = dd.TextColor
 	}
 	switch {
 	case state.Disabled:
 		fill = theme.Disabled
-		textColor = theme.DisabledText
 	case state.Pressed || dd.IsOpen():
 		fill = theme.Active
 		border = theme.Accent
@@ -361,26 +373,37 @@ func (dd *Dropdown) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		fill = theme.Hover
 	}
 
-	if !drawCustomFrame(d, rect, state, dd.DrawBackground, dd.FrameDrawer, dd.NineSlice, theme.ButtonFrame, theme.FrameDrawer) {
-		shape := rectPath(x, y, w, h, radius)
-		d.SetFillColor(fill).FillPath(shape, core.NonZero)
-		if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
-			d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+	if !drawCustomFrame(d, rect, state, dd.DrawBackground, dd.FrameDrawer, dd.NineSlice, nil, nil) {
+		var box *StyleBox
+		if dd.Background == 0 {
+			box = style.box
+		}
+		if !drawStyledFrame(d, rect, state, box, theme.ButtonFrame, theme.FrameDrawer) {
+			shape := rectPath(x, y, w, h, radius)
+			d.SetFillColor(fill).FillPath(shape, core.NonZero)
+			if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
+				d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+			}
 		}
 	}
 
 	if state.Focused && !state.Disabled {
-		drawFocusRing(d, rect, radius, theme)
+		if style.focusBox != nil {
+			style.focusBox.Draw(d, rect)
+		} else {
+			drawFocusRing(d, rect, radius, theme)
+		}
 	}
 
-	font := resolveFont(dd.Font, theme.Font, theme.TextScale)
+	font := resolveFont(dd.Font, theme.styleFont(StyleTypeButton, dd.Variation), theme.TextScale)
 	padL := max(theme.Padding, 10)
 	padR := max(theme.Padding, 10)
 	if dd.Padding != (core.Edges{}) {
 		padL = float32(dd.Padding.Left)
 		padR = float32(dd.Padding.Right)
 	}
-	cy := y + h/2
+	x += float32(style.offset.X)
+	cy := y + h/2 + float32(style.offset.Y)
 
 	// Downward (or upward when open) chevron on the right.
 	chevX := x + w - padR - 4
@@ -474,7 +497,9 @@ type MenuButton struct {
 	// When nil, MenuButton automatically uses the Layers stack owning its Root (or a Root-local popup fallback).
 	Layers *Layers
 
-	Disabled       bool
+	Disabled bool
+	// Variation names a Theme.Styles entry that styles this menu button in place of the theme's button style.
+	Variation      string
 	Font           core.Font
 	Effects        text.TextEffects
 	TextColor      core.Color
@@ -639,7 +664,7 @@ func (mb *MenuButton) toggleOpen() bool {
 }
 
 func (mb *MenuButton) measure(theme *Theme) core.Size {
-	font := resolveFont(mb.Font, theme.Font, theme.TextScale)
+	font := resolveFont(mb.Font, theme.styleFont(StyleTypeButton, mb.Variation), theme.TextScale)
 	tw, th := measureText(mb.Text, font, theme)
 	var iconW float32
 	if hasImageSource(mb.Icon) {
@@ -675,6 +700,11 @@ func (mb *MenuButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	x, y := float32(rect.Origin.X), float32(rect.Origin.Y)
 	radius := resolveRadius(mb.CornerRadius, theme.CornerRadius)
+	styleState := state
+	if mb.IsOpen() && !state.Disabled {
+		styleState.Pressed = true
+	}
+	style := theme.widgetStyle(StyleTypeButton, mb.Variation, styleState)
 
 	fill := theme.Background
 	if mb.Background != 0 {
@@ -682,13 +712,18 @@ func (mb *MenuButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	border := theme.Border
 	textColor := theme.Text
-	if mb.TextColor != 0 {
+	if state.Disabled {
+		textColor = theme.DisabledText
+	}
+	if style.textColor != 0 {
+		textColor = style.textColor
+	}
+	if mb.TextColor != 0 && !state.Disabled {
 		textColor = mb.TextColor
 	}
 	switch {
 	case state.Disabled:
 		fill = theme.Disabled
-		textColor = theme.DisabledText
 	case state.Pressed || mb.IsOpen():
 		fill = theme.Active
 		border = theme.Accent
@@ -696,26 +731,37 @@ func (mb *MenuButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		fill = theme.Hover
 	}
 
-	if !drawCustomFrame(d, rect, state, mb.DrawBackground, mb.FrameDrawer, mb.NineSlice, theme.ButtonFrame, theme.FrameDrawer) {
-		shape := rectPath(x, y, w, h, radius)
-		d.SetFillColor(fill).FillPath(shape, core.NonZero)
-		if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
-			d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+	if !drawCustomFrame(d, rect, state, mb.DrawBackground, mb.FrameDrawer, mb.NineSlice, nil, nil) {
+		var box *StyleBox
+		if mb.Background == 0 {
+			box = style.box
+		}
+		if !drawStyledFrame(d, rect, state, box, theme.ButtonFrame, theme.FrameDrawer) {
+			shape := rectPath(x, y, w, h, radius)
+			d.SetFillColor(fill).FillPath(shape, core.NonZero)
+			if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
+				d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+			}
 		}
 	}
 
 	if state.Focused && !state.Disabled {
-		drawFocusRing(d, rect, radius, theme)
+		if style.focusBox != nil {
+			style.focusBox.Draw(d, rect)
+		} else {
+			drawFocusRing(d, rect, radius, theme)
+		}
 	}
 
-	font := resolveFont(mb.Font, theme.Font, theme.TextScale)
+	font := resolveFont(mb.Font, theme.styleFont(StyleTypeButton, mb.Variation), theme.TextScale)
 	padL := max(theme.Padding, 10)
 	padR := max(theme.Padding, 10)
 	if mb.Padding != (core.Edges{}) {
 		padL = float32(mb.Padding.Left)
 		padR = float32(mb.Padding.Right)
 	}
-	cy := y + h/2
+	x += float32(style.offset.X)
+	cy := y + h/2 + float32(style.offset.Y)
 
 	chevX := x + w - padR - 4
 	chevColor := theme.MutedText

@@ -48,20 +48,22 @@ func ParseAspectStretch(s string) (AspectStretch, bool) {
 
 // AspectBox lays out a single Child preserving a fixed width/height Ratio (<= 0 defaults to 1).
 type AspectBox struct {
-	Child          Widget
-	Ratio          float32
-	Stretch        AspectStretch
-	Align          Align
-	Padding        core.Edges
-	Width          float32
-	Height         float32
-	MinWidth       float32
-	MinHeight      float32
-	Flex           float32
-	Hidden         bool
-	Background     core.Color
-	Border         core.Color
-	CornerRadius   float32
+	Child        Widget
+	Ratio        float32
+	Stretch      AspectStretch
+	Align        Align
+	Padding      core.Edges
+	Width        float32
+	Height       float32
+	MinWidth     float32
+	MinHeight    float32
+	Flex         float32
+	Hidden       bool
+	Background   core.Color
+	Border       core.Color
+	CornerRadius float32
+	// Variation names a panel variation in Theme.Styles drawn as this container's frame; empty leaves it transparent.
+	Variation      string
 	Transform      Transform
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
@@ -306,6 +308,14 @@ func (a *AspectBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	if drawCustomFrame(d, b, state, a.DrawBackground, a.FrameDrawer, a.NineSlice, nil, nil) {
+		return
+	}
+	if a.Background == 0 && a.Border == 0 {
+		if a.Variation != "" && theme != nil {
+			if box := theme.widgetStyle(StyleTypePanel, a.Variation, state).box; box != nil {
+				box.Draw(d, b)
+			}
+		}
 		return
 	}
 	if (a.Background == 0 || a.Background == core.Transparent) && (a.Border == 0 || a.Border == core.Transparent) {

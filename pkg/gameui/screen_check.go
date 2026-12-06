@@ -262,7 +262,7 @@ func resolveCheckStateOverrides(doc *ScreenDoc, pass checkStatePass) map[string]
 	return out
 }
 
-func flattenScreenNodesForCheck(doc *ScreenDoc, backdrop core.Color, overrides map[string]*resolvedCheckOverride) []flatScreenNode {
+func flattenScreenNodesForCheck(doc *ScreenDoc, backdrop core.Color, overrides map[string]*resolvedCheckOverride, th *Theme) []flatScreenNode {
 	var nodes []flatScreenNode
 	var walkOne func(n ScreenNodeDoc, p []string, parentIdx int, parentDC deviceClassFilter, ancBG core.Color, hasAncBG bool, isRoot, parentHidden, insideScroll bool)
 	walkList := func(list []ScreenNodeDoc, prefix []string, parentIdx int, parentDC deviceClassFilter, ancBG core.Color, hasAncBG bool, isRoot, parentHidden, insideScroll bool) {
@@ -345,6 +345,24 @@ func flattenScreenNodesForCheck(doc *ScreenDoc, backdrop core.Color, overrides m
 				}
 				nextBG = parsed
 				nextHasBG = true
+			}
+		} else if th != nil && screenStyleType(effDoc.Type) == StyleTypePanel && (effDoc.Variation != "" || effDoc.Type == NodeTabs) {
+			if box := th.widgetStyle(StyleTypePanel, effDoc.Variation, WidgetState{}).box; box != nil {
+				switch {
+				case box.Kind == StyleBoxFlat && visibleColor(box.Fill):
+					base := backdrop
+					if hasAncBG {
+						base = ancBG
+					}
+					fill := box.Fill
+					if fill&0xff < 0xff {
+						fill = fill.Over(base)
+					}
+					nextBG = fill
+					nextHasBG = true
+				case box.Kind == StyleBoxImage:
+					nextHasBG = false
+				}
 			}
 		}
 		childInsideScroll := insideScroll || effDoc.Type == NodeScroll
@@ -490,7 +508,7 @@ func CheckScreen(doc *ScreenDoc, opts ScreenCheckOptions) []ScreenIssue {
 	for _, pass := range passes {
 		isDefault := pass.label == ""
 		overrides := resolveCheckStateOverrides(doc, pass)
-		nodes := flattenScreenNodesForCheck(doc, backdrop, overrides)
+		nodes := flattenScreenNodesForCheck(doc, backdrop, overrides, &th)
 		safeHits := make(map[safeAreaKey][]safeAreaLocaleHit)
 
 		shouldEmit := func(code ScreenIssueCode, fn flatScreenNode, locale string, relevantFields ...string) bool {
@@ -1144,10 +1162,15 @@ func CheckScreen(doc *ScreenDoc, opts ScreenCheckOptions) []ScreenIssue {
 				base = fn.inheritedBG
 			}
 			styleType := screenStyleType(n.Type)
-			// A button drawn with theme styles is checked in each look it shows text in; disabled text is exempt, as WCAG exempts inactive controls.
+			// Interactive controls drawn with theme styles are checked in each look they show text in; disabled text is exempt, as WCAG exempts inactive controls.
 			states := []WidgetState{{}}
-			if n.Type == NodeButton && len(th.Styles) > 0 {
-				states = append(states, WidgetState{Hovered: true}, WidgetState{Pressed: true})
+			if len(th.Styles) > 0 {
+				switch n.Type {
+				case NodeButton, NodeToggle, NodeSlider:
+					states = append(states, WidgetState{Hovered: true}, WidgetState{Pressed: true})
+				case NodeTextField:
+					states = append(states, WidgetState{Hovered: true})
+				}
 			}
 			for _, state := range states {
 				var style resolvedStyle
@@ -1157,9 +1180,9 @@ func CheckScreen(doc *ScreenDoc, opts ScreenCheckOptions) []ScreenIssue {
 				var bg core.Color
 				hasBG := false
 				fromStyle := false
-				// A button's hover and pressed looks fill with the theme's colors over its own background, as Button.draw does.
-				buttonStateFill := n.Type == NodeButton && (state.Hovered || state.Pressed)
-				if n.Background != "" && !buttonStateFill {
+				// Interactive controls fill hover and pressed looks with theme colors over their own background, as Button.draw, Toggle.draw and Slider.draw do.
+				stateFill := (n.Type == NodeButton || n.Type == NodeToggle || n.Type == NodeSlider) && (state.Hovered || state.Pressed)
+				if n.Background != "" && !stateFill {
 					if parsed, err := core.ParseColor(n.Background); err == nil && parsed != core.Transparent {
 						if parsed&0xff < 0xff {
 							parsed = parsed.Over(base)
@@ -1179,7 +1202,7 @@ func CheckScreen(doc *ScreenDoc, opts ScreenCheckOptions) []ScreenIssue {
 					case style.box.Kind != StyleBoxImage && fn.hasAncBG:
 						bg, hasBG = fn.inheritedBG, true
 					}
-				} else if n.Type == NodeButton {
+				} else if stateFill || n.Type == NodeButton {
 					switch {
 					case state.Pressed:
 						bg = th.Active

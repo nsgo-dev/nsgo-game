@@ -113,3 +113,86 @@ func TestScreenThemesErrors(t *testing.T) {
 		t.Fatalf("theme = %+v, want menu.theme.yaml over base", th)
 	}
 }
+
+func TestScreenThemesHotReloadRestylesBuiltScreenAndPanel(t *testing.T) {
+	fsys := os.DirFS("testdata/pause")
+	lib := resource.NewLibrary(fsys)
+	doc, err := gameui.LoadScreenFS(fsys, "pause.screen.yaml")
+	if err != nil {
+		t.Fatalf("LoadScreenFS: %v", err)
+	}
+	built, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
+		Text:   func(key string) string { return pauseText[key] },
+		Themes: resource.ScreenThemes(lib, nil, nil),
+	})
+	if err != nil {
+		t.Fatalf("BuildScreen: %v", err)
+	}
+	resumeWidget := built.Nodes["resume"]
+
+	drawScreen := func() *image.RGBA {
+		d := &core.Drawing{}
+		built.Draw(d, core.Bounds{Size: core.Size{Width: 640, Height: 360}})
+		return gametest.RenderOps(640, 360, d, gametest.RenderOptions{Background: color.RGBA{R: 0x3a, G: 0x4a, B: 0x5a, A: 255}})
+	}
+
+	before := drawScreen()
+	if got, want := pixelAt(before, built.Nodes["quit"], 4), (color.RGBA{R: 0x6e, G: 0x2a, B: 0x24, A: 255}); got != want {
+		t.Fatalf("before reload quit fill = %v, want forest danger_button %v", got, want)
+	}
+
+	emberBytes, err := fs.ReadFile(fsys, "themes/ember.theme.yaml")
+	if err != nil {
+		t.Fatalf("ReadFile ember: %v", err)
+	}
+	loaded, err := lib.Reload("themes/forest.theme.yaml", emberBytes)
+	if err != nil || !loaded {
+		t.Fatalf("lib.Reload = (%v, %v), want (true, nil)", loaded, err)
+	}
+	if built.Nodes["resume"] != resumeWidget {
+		t.Fatal("reload replaced widget instance")
+	}
+
+	after := drawScreen()
+	if got, want := pixelAt(after, built.Nodes["quit"], 4), (color.RGBA{R: 0xf1, G: 0xc4, B: 0x0f, A: 255}); got != want {
+		t.Fatalf("after reload quit fill = %v, want ember danger_button %v", got, want)
+	}
+	if got, want := pixelAt(after, built.Nodes["resume"], 4), (color.RGBA{R: 0x17, G: 0x1a, B: 0x21, A: 255}); got != want {
+		t.Fatalf("after reload resume fill = %v, want panel behind ember unfilled button %v", got, want)
+	}
+
+	// An invalid reload leaves the last good theme intact.
+	if _, err := lib.Reload("themes/forest.theme.yaml", []byte("type: theme\nversion: 1\nunknownField: true\n")); err == nil {
+		t.Fatal("invalid theme reload succeeded")
+	}
+	stillEmber := drawScreen()
+	if got, want := pixelAt(stillEmber, built.Nodes["quit"], 4), (color.RGBA{R: 0xf1, G: 0xc4, B: 0x0f, A: 255}); got != want {
+		t.Fatalf("after failed reload quit fill = %v, want last good ember %v", got, want)
+	}
+
+	// Panel.Theme loaded from ScreenThemes also hot-reloads in place.
+	subLib := resource.NewLibrary(fsys)
+	subTheme, err := resource.ScreenThemes(subLib, nil, nil)("themes/forest.theme.yaml")
+	if err != nil {
+		t.Fatalf("ScreenThemes for Panel.Theme: %v", err)
+	}
+	btn := &gameui.Button{Text: "Quit", Variation: "danger_button", Width: 100, Height: 30}
+	panel := &gameui.Panel{Theme: subTheme, Child: btn, Padding: core.All(4)}
+	root := gameui.NewRoot(panel)
+	renderSub := func() *image.RGBA {
+		d := &core.Drawing{}
+		root.Draw(d, core.Bounds{Size: core.Size{Width: 120, Height: 50}})
+		return gametest.RenderOps(120, 50, d, gametest.RenderOptions{})
+	}
+	subBefore := renderSub()
+	if got, want := pixelAt(subBefore, btn, 4), (color.RGBA{R: 0x6e, G: 0x2a, B: 0x24, A: 255}); got != want {
+		t.Fatalf("panel subtree before reload = %v, want forest %v", got, want)
+	}
+	if _, err := subLib.Reload("themes/forest.theme.yaml", emberBytes); err != nil {
+		t.Fatalf("subLib.Reload: %v", err)
+	}
+	subAfter := renderSub()
+	if got, want := pixelAt(subAfter, btn, 4), (color.RGBA{R: 0xf1, G: 0xc4, B: 0x0f, A: 255}); got != want {
+		t.Fatalf("panel subtree after reload = %v, want ember %v", got, want)
+	}
+}

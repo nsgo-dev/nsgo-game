@@ -299,7 +299,7 @@ type ScreenNodeOverride struct {
 	FillColor *string `yaml:"fillColor,omitempty"`
 	// Style overrides the visual presentation of a toggle node: checkbox or switch.
 	Style *string `yaml:"style,omitempty" schema:"enum=checkbox|switch"`
-	// Variation overrides the theme variation a label or button node draws with (an empty string uses the widget type's own style).
+	// Variation overrides the theme variation a styled widget or container node draws with (an empty string uses the widget type's own style, or leaves a container unframed).
 	Variation *string `yaml:"variation,omitempty"`
 	// Checked overrides the initial checked state of a toggle node.
 	Checked *bool `yaml:"checked,omitempty"`
@@ -543,7 +543,7 @@ type ScreenNodeDoc struct {
 	FillColor string `yaml:"fillColor,omitempty"`
 	// Style picks the visual presentation of a toggle node: checkbox (default) or switch.
 	Style string `yaml:"style,omitempty" schema:"enum=checkbox|switch"`
-	// Variation names a variation in the screen's theme (such as danger_button or title) that styles a label or button node in place of its widget type's style. game check refuses a name the theme does not define or a variation of another widget type.
+	// Variation names a variation in the screen's theme (such as danger_button, title or dialog_panel) that styles a widget or container node in place of its widget type's style. game check refuses a name the theme does not define or a variation of another widget type.
 	Variation string `yaml:"variation,omitempty" schema:"minLength=1"`
 	// Checked sets the initial checked state of a toggle node.
 	Checked bool `yaml:"checked,omitempty"`
@@ -1966,7 +1966,7 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 	}
 	if n.Variation != "" {
 		if !nodeSupportsVariation(effType) {
-			return fail(loaderr.Errorf(fieldPath("variation"), "remove variation; only label and button nodes support variation", "gameui: node %q of type %q does not support variation", n.ID, effType))
+			return fail(loaderr.Errorf(fieldPath("variation"), "remove variation; only styled widget and container nodes support variation", "gameui: node %q of type %q does not support variation", n.ID, effType))
 		}
 		if !validVariationName(n.Variation) {
 			return fail(loaderr.Errorf(fieldPath("variation"), "set variation to a theme variation name without surrounding spaces or control characters", "gameui: node %q has invalid variation %q", n.ID, n.Variation))
@@ -2178,18 +2178,30 @@ func parseScreenOverrun(s string) text.Overrun {
 	return o
 }
 
-// nodeSupportsVariation reports whether a node of type t draws through a Theme.Styles widget type (StyleTypeLabel or StyleTypeButton) and so takes a variation.
+// nodeSupportsVariation reports whether a node of type t draws through a Theme.Styles widget type and so takes a variation.
 func nodeSupportsVariation(t ScreenNodeType) bool {
-	return t == NodeLabel || t == NodeButton
+	return screenStyleType(t) != ""
 }
 
 // screenStyleType returns the Theme.Styles widget type a node of type t draws with, or "" when it draws with none.
 func screenStyleType(t ScreenNodeType) string {
 	switch t {
-	case NodeLabel:
+	case NodeLabel, NodeRichLabel:
 		return StyleTypeLabel
 	case NodeButton:
 		return StyleTypeButton
+	case NodeToggle:
+		return StyleTypeToggle
+	case NodeSlider:
+		return StyleTypeSlider
+	case NodeList:
+		return StyleTypeList
+	case NodeProgressBar:
+		return StyleTypeProgressBar
+	case NodeTextField:
+		return StyleTypeTextField
+	case NodeVBox, NodeHBox, NodeGrid, NodeFlow, NodeAspectBox, NodeScroll, NodeTabs, NodeContainer:
+		return StyleTypePanel
 	}
 	return ""
 }

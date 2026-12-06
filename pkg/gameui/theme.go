@@ -1,6 +1,8 @@
 package gameui
 
 import (
+	"sync"
+
 	"github.com/nsgo-dev/game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -55,9 +57,11 @@ type Theme struct {
 	TextMeasurer TextMeasurer
 	// FocusRing optionally customizes the focus ring drawn around focused widgets.
 	FocusRing *FocusRingStyle
-	// Styles holds per-state looks keyed by widget type (StyleTypeButton, StyleTypeLabel, StyleTypePanel) and by variation name; a widget's Variation field picks a variation. A widget with no style keeps the flat fields above.
+	// Styles holds per-state looks keyed by widget type (StyleTypes) and by variation name; a widget's Variation field picks a variation. A widget with no style keeps the flat fields above.
 	Styles map[string]WidgetStyle
 
+	// source optionally refreshes this Theme whenever an underlying resource revision advances (see WithReload).
+	source *themeSource
 	// drawing is set on the internal resolved Theme copy during Root.Draw so layout measures real text via d.MeasureText.
 	drawing *core.Drawing
 	// drawingSig caches the per-frame probe of drawing's text engine so measureTextBox does not re-probe on every cache hit.
@@ -66,6 +70,47 @@ type Theme struct {
 	hasDrawingSig bool
 	// measureCache caches text measurements per string, font, width, and wrap/overrun options across frames.
 	measureCache *textMeasureCache
+}
+
+type themeSource struct {
+	mu       sync.Mutex
+	revision func() uint64
+	load     func() (Theme, bool)
+	lastRev  uint64
+	reloaded bool
+	cached   Theme
+}
+
+func (s *themeSource) sync() (Theme, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revision != nil && s.load != nil {
+		if rev := s.revision(); rev != s.lastRev {
+			if next, ok := s.load(); ok {
+				next.source = nil
+				s.cached = next
+				s.reloaded = true
+			}
+			s.lastRev = rev
+		}
+	}
+	if s.reloaded {
+		return s.cached, true
+	}
+	return Theme{}, false
+}
+
+// WithReload returns a copy of t that checks revision during layout, drawing and hit testing and calls reload to refresh its fields whenever the revision changes. It lets a built screen, Root.Theme or Panel.Theme follow a resource.Library across hot reloads without rebuilding widgets. Passing a nil revision or reload returns t unchanged.
+func (t Theme) WithReload(revision func() uint64, reload func() (Theme, bool)) Theme {
+	if revision == nil || reload == nil {
+		return t
+	}
+	t.source = &themeSource{
+		revision: revision,
+		load:     reload,
+		lastRev:  revision(),
+	}
+	return t
 }
 
 // DefaultTheme returns a high-contrast dark theme suited for in-game overlays and menus.
@@ -105,6 +150,12 @@ func resolveTheme(t *Theme) Theme {
 		return def
 	}
 	out := *t
+	if out.source != nil {
+		if refreshed, ok := out.source.sync(); ok {
+			refreshed.source = out.source
+			out = refreshed
+		}
+	}
 	if out.PanelBackground == 0 {
 		out.PanelBackground = def.PanelBackground
 	}

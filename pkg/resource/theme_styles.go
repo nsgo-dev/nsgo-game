@@ -99,7 +99,7 @@ type ThemeStateStyle struct {
 
 // ThemeVariation is a named style that extends Base, a widget type or another variation: every state and font field it sets overrides Base's.
 type ThemeVariation struct {
-	// Base names the widget type (button, label or panel) or the variation this one extends.
+	// Base names a styled widget type (button, label, panel, toggle, slider, list, progress_bar or text_field) or the variation this one extends.
 	Base        string `yaml:"base" schema:"required"`
 	WidgetStyle `yaml:",inline"`
 }

@@ -80,16 +80,18 @@ type Scroll struct {
 	Background       core.Color
 	Border           core.Color
 	CornerRadius     float32
-	DrawBackground   func(*core.Drawing, core.Bounds)
-	FrameDrawer      FrameDrawer
-	NineSlice        *NineSlice
-	Transform        Transform
-	OnContextMenu    func(core.Point)
-	PointerFilter    PointerFilter
-	Tooltip          *Tooltip
-	TooltipText      string
-	Drag             *DragSource
-	Drop             *DropTarget
+	// Variation names a panel variation in Theme.Styles drawn as this container's frame; empty leaves it transparent.
+	Variation      string
+	DrawBackground func(*core.Drawing, core.Bounds)
+	FrameDrawer    FrameDrawer
+	NineSlice      *NineSlice
+	Transform      Transform
+	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds      core.Bounds
 	viewport    core.Bounds
@@ -700,6 +702,14 @@ func (s *Scroll) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	if drawCustomFrame(d, b, state, s.DrawBackground, s.FrameDrawer, s.NineSlice, nil, nil) {
+		return
+	}
+	if s.Background == 0 && s.Border == 0 {
+		if s.Variation != "" && theme != nil {
+			if box := theme.widgetStyle(StyleTypePanel, s.Variation, state).box; box != nil {
+				box.Draw(d, b)
+			}
+		}
 		return
 	}
 	if (s.Background == 0 || s.Background == core.Transparent) && (s.Border == 0 || s.Border == core.Transparent) {

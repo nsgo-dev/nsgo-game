@@ -43,6 +43,8 @@ type Tabs struct {
 	Background     core.Color
 	Border         core.Color
 	CornerRadius   float32
+	// Variation names a panel variation in Theme.Styles drawn as the tab content frame in place of the theme's panel style.
+	Variation      string
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
@@ -456,6 +458,12 @@ func (t *Tabs) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	if t.contentBounds.Size.Width <= 0 || t.contentBounds.Size.Height <= 0 {
 		return
+	}
+	if t.Background == 0 && t.Border == 0 && theme != nil {
+		if box := theme.widgetStyle(StyleTypePanel, t.Variation, state).box; box != nil {
+			box.Draw(d, t.contentBounds)
+			return
+		}
 	}
 	var baseRadius float32
 	if theme != nil {

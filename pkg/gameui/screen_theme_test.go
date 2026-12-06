@@ -96,8 +96,8 @@ func TestScreenVariationRefused(t *testing.T) {
 		yaml string
 		want string
 	}{
-		"variation on a box": {
-			yaml: head + "nodes:\n  - id: row\n    type: hbox\n    variation: wide\n",
+		"variation on a color_rect": {
+			yaml: head + "nodes:\n  - id: dim\n    type: color_rect\n    variation: wide\n",
 			want: `does not support variation`,
 		},
 		"blank variation": {
@@ -108,8 +108,8 @@ func TestScreenVariationRefused(t *testing.T) {
 			yaml: head + "theme: ../themes/forest.theme.yaml\nnodes:\n  - id: ok\n    type: button\n",
 			want: `invalid theme path`,
 		},
-		"state variation on a box": {
-			yaml: head + "nodes:\n  - id: row\n    type: hbox\n    states:\n      mode:\n        default: a\n        values:\n          a: {}\n          b:\n            row: {variation: wide}\n",
+		"state variation on a color_rect": {
+			yaml: head + "nodes:\n  - id: dim\n    type: color_rect\n    states:\n      mode:\n        default: a\n        values:\n          a: {}\n          b:\n            dim: {variation: wide}\n",
 			want: `does not support variation`,
 		},
 		"unknown field": {
@@ -350,5 +350,254 @@ nodes:
 	}
 	if is := byNode["title"]; !strings.Contains(is.Message, "against fill") || is.NodePath[len(is.NodePath)-1] != "variation" {
 		t.Errorf("title issue = %+v, want its normal look at its variation", is)
+	}
+}
+
+func TestScreenVariationsForAllWidgetsAndContainers(t *testing.T) {
+	const raw = `version: 2
+designWidth: 640
+designHeight: 360
+nodes:
+  - id: root_panel
+    type: vbox
+    anchor: center
+    width: 300
+    variation: dialog_panel
+    states:
+      mode:
+        default: normal
+        values:
+          normal: {}
+          alert:
+            root_panel: {variation: alert_panel}
+            music_toggle: {variation: alert_toggle}
+            volume: {variation: alert_slider}
+            hp: {variation: alert_bar}
+            search: {variation: alert_input}
+            items: {variation: alert_list}
+            rich: {variation: title}
+    children:
+      - id: row
+        type: hbox
+        variation: dialog_panel
+        children:
+          - id: rich
+            type: rich_label
+            textKey: menu.title
+            variation: subtitle
+      - id: music_toggle
+        type: toggle
+        textKey: menu.music
+        variation: compact_toggle
+      - id: volume
+        type: slider
+        textKey: menu.volume
+        variation: volume_slider
+      - id: hp
+        type: progress_bar
+        textKey: menu.hp
+        variation: health_bar
+      - id: search
+        type: text_field
+        placeholderKey: menu.search
+        variation: search_input
+      - id: items
+        type: list
+        height: 60
+        item: screens/parts/row.screen.yaml
+        variation: inventory_list
+      - id: sub_container
+        type: container
+        width: 100
+        height: 40
+        variation: dialog_panel
+      - id: sub_grid
+        type: grid
+        columns: 2
+        variation: dialog_panel
+      - id: sub_flow
+        type: flow
+        variation: dialog_panel
+      - id: sub_aspect
+        type: aspect_box
+        ratio: 1.5
+        variation: dialog_panel
+      - id: sub_scroll
+        type: scroll
+        height: 40
+        variation: dialog_panel
+      - id: sub_tabs
+        type: tabs
+        height: 60
+        variation: dialog_panel
+        tabs:
+          - textKey: tab.one
+`
+	doc, err := gameui.ParseScreen([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseScreen: %v", err)
+	}
+	fsys := fstest.MapFS{
+		"screens/parts/row.screen.yaml": {Data: []byte("version: 1\ndesignWidth: 200\ndesignHeight: 30\nnodes:\n  - id: row_lbl\n    type: label\n    textKey: menu.item\n")},
+	}
+	resolved, err := gameui.ResolveScreen(doc, fsys)
+	if err != nil {
+		t.Fatalf("ResolveScreen: %v", err)
+	}
+	built, err := gameui.BuildScreen(resolved, gameui.ScreenBuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildScreen: %v", err)
+	}
+
+	checks := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"vbox", built.Nodes["root_panel"].(*gameui.VBox).Variation, "dialog_panel"},
+		{"hbox", built.Nodes["row"].(*gameui.HBox).Variation, "dialog_panel"},
+		{"rich_label", built.Nodes["rich"].(*gameui.RichLabel).Variation, "subtitle"},
+		{"toggle", built.Nodes["music_toggle"].(*gameui.Toggle).Variation, "compact_toggle"},
+		{"slider", built.Nodes["volume"].(*gameui.Slider).Variation, "volume_slider"},
+		{"progress_bar", built.Nodes["hp"].(*gameui.ProgressBar).Variation, "health_bar"},
+		{"text_field", built.Nodes["search"].(*gameui.TextField).Variation, "search_input"},
+		{"list", built.Nodes["items"].(*gameui.ScrollList).Variation, "inventory_list"},
+		{"container", built.Nodes["sub_container"].(*gameui.ScreenCanvas).Variation, "dialog_panel"},
+		{"grid", built.Nodes["sub_grid"].(*gameui.Grid).Variation, "dialog_panel"},
+		{"flow", built.Nodes["sub_flow"].(*gameui.Flow).Variation, "dialog_panel"},
+		{"aspect_box", built.Nodes["sub_aspect"].(*gameui.AspectBox).Variation, "dialog_panel"},
+		{"scroll", built.Nodes["sub_scroll"].(*gameui.Scroll).Variation, "dialog_panel"},
+		{"tabs", built.Nodes["sub_tabs"].(*gameui.Tabs).Variation, "dialog_panel"},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("%s variation = %q, want %q", c.name, c.got, c.want)
+		}
+	}
+
+	if err := built.SetState("root_panel", "mode", "alert"); err != nil {
+		t.Fatalf("SetState(alert): %v", err)
+	}
+	stateChecks := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"vbox", built.Nodes["root_panel"].(*gameui.VBox).Variation, "alert_panel"},
+		{"toggle", built.Nodes["music_toggle"].(*gameui.Toggle).Variation, "alert_toggle"},
+		{"slider", built.Nodes["volume"].(*gameui.Slider).Variation, "alert_slider"},
+		{"progress_bar", built.Nodes["hp"].(*gameui.ProgressBar).Variation, "alert_bar"},
+		{"text_field", built.Nodes["search"].(*gameui.TextField).Variation, "alert_input"},
+		{"list", built.Nodes["items"].(*gameui.ScrollList).Variation, "alert_list"},
+		{"rich_label", built.Nodes["rich"].(*gameui.RichLabel).Variation, "title"},
+	}
+	for _, c := range stateChecks {
+		if c.got != c.want {
+			t.Errorf("alert state %s variation = %q, want %q", c.name, c.got, c.want)
+		}
+	}
+}
+
+func TestCheckScreenContainerPanelAndControlContrast(t *testing.T) {
+	const raw = `version: 1
+designWidth: 640
+designHeight: 360
+nodes:
+  - id: card
+    type: vbox
+    anchor: center
+    width: 240
+    variation: light_card
+    children:
+      - id: faint_lbl
+        type: label
+        textKey: menu.title
+        variation: light_label
+      - id: bad_toggle
+        type: toggle
+        textKey: menu.music
+        variation: ghost_toggle
+      - id: wrong_panel
+        type: hbox
+        variation: ghost_toggle
+`
+	doc, err := gameui.ParseScreen([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseScreen: %v", err)
+	}
+	th := gameui.DefaultTheme()
+	th.Styles = map[string]gameui.WidgetStyle{
+		"light_card": {
+			Base:   gameui.StyleTypePanel,
+			Normal: gameui.StateStyle{Box: &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0xf0f0f0)}},
+		},
+		"light_label": {
+			Base:   gameui.StyleTypeLabel,
+			Normal: gameui.StateStyle{TextColor: core.RGB(0xd8d8d8)},
+		},
+		"ghost_toggle": {
+			Base:   gameui.StyleTypeToggle,
+			Normal: gameui.StateStyle{Box: &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0x18202c)}, TextColor: core.RGB(0xf0f0f0)},
+			Hover:  gameui.StateStyle{Box: &gameui.StyleBox{Kind: gameui.StyleBoxFlat, Fill: core.RGB(0xe5e5e5)}},
+		},
+	}
+	issues := gameui.CheckScreen(doc, gameui.ScreenCheckOptions{Theme: &th})
+	var sawLabelContrast, sawToggleHover, sawWrongPanel bool
+	for _, is := range issues {
+		switch {
+		case is.Code == gameui.IssueLowContrast && is.NodeID == "faint_lbl":
+			sawLabelContrast = true
+		case is.Code == gameui.IssueLowContrast && is.NodeID == "bad_toggle" && strings.Contains(is.Message, "against hover fill"):
+			sawToggleHover = true
+		case is.Code == gameui.IssueUnknownVariation && is.NodeID == "wrong_panel" && strings.Contains(is.Message, "extends toggle, not panel"):
+			sawWrongPanel = true
+		}
+	}
+	if !sawLabelContrast {
+		t.Errorf("expected low contrast on faint_lbl over light_card panel fill, issues = %v", issues)
+	}
+	if !sawToggleHover {
+		t.Errorf("expected hover low contrast on bad_toggle, issues = %v", issues)
+	}
+	if !sawWrongPanel {
+		t.Errorf("expected unknown_variation on wrong_panel extending toggle not panel, issues = %v", issues)
+	}
+}
+
+func TestBuiltScreenReloadTheme(t *testing.T) {
+	doc, err := gameui.ParseScreen([]byte(themedScreenYAML))
+	if err != nil {
+		t.Fatalf("ParseScreen: %v", err)
+	}
+	accent := core.RGB(0x11aa22)
+	var failReload bool
+	loader := func(path string) (*gameui.Theme, error) {
+		if failReload {
+			return nil, errors.New("broken yaml")
+		}
+		th := gameui.DefaultTheme()
+		th.Accent = accent
+		return &th, nil
+	}
+	built, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{Themes: loader})
+	if err != nil {
+		t.Fatalf("BuildScreen: %v", err)
+	}
+	if built.Root.Theme.Accent != core.RGB(0x11aa22) {
+		t.Fatalf("initial accent = %v, want 0x11aa22", built.Root.Theme.Accent)
+	}
+	accent = core.RGB(0xcc3344)
+	if err := built.ReloadTheme(); err != nil {
+		t.Fatalf("ReloadTheme: %v", err)
+	}
+	if built.Root.Theme.Accent != core.RGB(0xcc3344) {
+		t.Fatalf("reloaded accent = %v, want 0xcc3344", built.Root.Theme.Accent)
+	}
+	failReload = true
+	if err := built.ReloadTheme(); err == nil {
+		t.Fatal("ReloadTheme succeeded on loader error")
+	}
+	if built.Root.Theme.Accent != core.RGB(0xcc3344) {
+		t.Fatalf("accent changed on failed reload = %v, want 0xcc3344", built.Root.Theme.Accent)
 	}
 }

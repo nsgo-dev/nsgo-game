@@ -33,22 +33,24 @@ func GridRects(count, columns int, bounds core.Bounds, spacing float32) []core.B
 // When no visible child sets Flex > 0, all cells share equal widths and heights (matching GridRects);
 // when any visible child sets Flex > 0, columns and rows with Flex distribute remaining space proportionally.
 type Grid struct {
-	Children       []Widget
-	Columns        int
-	Spacing        float32
-	HSpacing       float32
-	VSpacing       float32
-	Padding        core.Edges
-	Width          float32
-	Height         float32
-	MinWidth       float32
-	MinHeight      float32
-	Flex           float32
-	Align          Align
-	Hidden         bool
-	Background     core.Color
-	Border         core.Color
-	CornerRadius   float32
+	Children     []Widget
+	Columns      int
+	Spacing      float32
+	HSpacing     float32
+	VSpacing     float32
+	Padding      core.Edges
+	Width        float32
+	Height       float32
+	MinWidth     float32
+	MinHeight    float32
+	Flex         float32
+	Align        Align
+	Hidden       bool
+	Background   core.Color
+	Border       core.Color
+	CornerRadius float32
+	// Variation names a panel variation in Theme.Styles drawn as this container's frame; empty leaves it transparent.
+	Variation      string
 	Transform      Transform
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
@@ -384,6 +386,14 @@ func (g *Grid) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	if drawCustomFrame(d, b, state, g.DrawBackground, g.FrameDrawer, g.NineSlice, nil, nil) {
+		return
+	}
+	if g.Background == 0 && g.Border == 0 {
+		if g.Variation != "" && theme != nil {
+			if box := theme.widgetStyle(StyleTypePanel, g.Variation, state).box; box != nil {
+				box.Draw(d, b)
+			}
+		}
 		return
 	}
 	if (g.Background == 0 || g.Background == core.Transparent) && (g.Border == 0 || g.Border == core.Transparent) {
