@@ -575,14 +575,14 @@ func TestExportGLBMaterialsTexturesSamplersAndSkippedReport(t *testing.T) {
 	pngBytes := checkerPNG(t)
 	ktxBytes := encodeTestKTX2(t, ktx2CheckerImage(4, color.NRGBA{R: 255, G: 0, B: 0, A: 255}, color.NRGBA{R: 0, G: 255, B: 0, A: 255}), ktx2.FormatUASTC, true, false, "")
 	fsys := fstest.MapFS{
-		"textures/albedo.png":              {Data: pngBytes},
-		"textures/normal.png":              {Data: pngBytes},
-		"textures/orm.png":                 {Data: pngBytes},
-		"textures/emissive.png":            {Data: pngBytes},
-		"textures/compressed.ktx2":         {Data: ktxBytes},
+		"textures/albedo.png":               {Data: pngBytes},
+		"textures/normal.png":               {Data: pngBytes},
+		"textures/orm.png":                  {Data: pngBytes},
+		"textures/emissive.png":             {Data: pngBytes},
+		"textures/compressed.ktx2":          {Data: ktxBytes},
 		"materials/full_maps.material.yaml": {Data: []byte("type: material\nversion: 1\nname: FullMaps\ntexture: textures/albedo.png\nnormalMap:\n  texture: textures/normal.png\n  scale: 0.8\normMap: textures/orm.png\nemissiveMap:\n  texture: textures/emissive.png\n  strength: 2.5\nmetallic: 0.3\nroughness: 0.6\ndoubleSided: true\nfilter: nearest\nrepeat: false\n")},
-		"materials/ktx_only.material.yaml": {Data: []byte("type: material\nversion: 1\nname: KtxOnly\ntexture: textures/compressed.ktx2\nroughness: 0.5\n")},
-		"materials/shader.material.yaml":   {Data: []byte("type: material\nversion: 1\nname: Custom\nshader: shaders/custom.wgsl\n")},
+		"materials/ktx_only.material.yaml":  {Data: []byte("type: material\nversion: 1\nname: KtxOnly\ntexture: textures/compressed.ktx2\nroughness: 0.5\n")},
+		"materials/shader.material.yaml":    {Data: []byte("type: material\nversion: 1\nname: Custom\nshader: shaders/custom.wgsl\n")},
 	}
 	const sceneYAML = `version: 4
 layers:
@@ -944,5 +944,67 @@ func TestExportGLBEdgeCasesAndValidation(t *testing.T) {
 	}
 	if err := scenemodel.ExportGLB(badColorBuilt, &bytes.Buffer{}, scenemodel.ExportOptions{}); err == nil {
 		t.Fatal("ExportGLB accepted NaN vertex color, want error")
+	}
+
+	// Drawables-only Built with parent+child nodes must not duplicate the child.
+	parentNode := scene3d.NewNode("parent")
+	childNode := scene3d.NewNode("child")
+	childNode.SetPosition(math3d.Vec3{Y: 2})
+	_ = parentNode.AddChild(childNode)
+	drawablesOnlyBuilt := &scenemodel.Built{
+		Drawables: []*scenemodel.Drawable{
+			{Node: parentNode, Object: "parent", Parts: nonIdxBuilt.Drawables[0].Parts},
+			{Node: childNode, Object: "child", Parts: nonIdxBuilt.Drawables[0].Parts},
+		},
+	}
+	hierLoaded, err := gltf.Load(exportBytes(t, drawablesOnlyBuilt, scenemodel.ExportOptions{}), nil)
+	if err != nil {
+		t.Fatalf("gltf.Load drawables-only hierarchical: %v", err)
+	}
+	if len(hierLoaded.Nodes) != 2 || hierLoaded.Nodes[1].Parent != 0 {
+		t.Fatalf("drawables-only hierarchical nodes = %+v, want 2 nodes with child under parent", hierLoaded.Nodes)
+	}
+	flatLoaded, err := gltf.Load(exportBytes(t, drawablesOnlyBuilt, scenemodel.ExportOptions{Flatten: true}), nil)
+	if err != nil {
+		t.Fatalf("gltf.Load drawables-only flattened: %v", err)
+	}
+	if len(flatLoaded.Nodes) != 2 {
+		t.Fatalf("drawables-only flattened nodes = %d, want 2", len(flatLoaded.Nodes))
+	}
+
+	// Extreme finite rotation, normal, and tangent values whose float32 LenSq overflows must normalize to unit length.
+	extremeNode := scene3d.NewNode("extreme")
+	extremeNode.Local.Rot = math3d.Quat{X: 1e20, W: 1e20}
+	extremeBuilt := &scenemodel.Built{
+		Drawables: []*scenemodel.Drawable{{
+			Node:   extremeNode,
+			Object: "extreme",
+			Parts: []scenemodel.Part{{
+				Mesh: render3d.Mesh{
+					Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+					Normals:   []math3d.Vec3{{Z: 1e20}, {Z: 1e20}, {Z: 1e20}},
+					Tangents:  []math3d.Vec4{{X: 1e20, W: 1}, {X: 1e20, W: 1}, {X: 1e20, W: -1}},
+				},
+				Material: scenemodel.Material{
+					BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+					Roughness: 1,
+				},
+			}},
+		}},
+	}
+	extremeLoaded, err := gltf.Load(exportBytes(t, extremeBuilt, scenemodel.ExportOptions{}), nil)
+	if err != nil {
+		t.Fatalf("gltf.Load extreme normals/quat: %v", err)
+	}
+	if gotLen := extremeLoaded.Nodes[0].Rotation.Len(); math.Abs(float64(gotLen-1)) > 1e-5 {
+		t.Fatalf("extreme node rotation len = %v, want 1", gotLen)
+	}
+	extPrim := extremeLoaded.Meshes[0].Primitives[0]
+	if gotLen := extPrim.Normals[0].Len(); math.Abs(float64(gotLen-1)) > 1e-5 {
+		t.Fatalf("extreme normal len = %v, want 1", gotLen)
+	}
+	extTan := math3d.Vec3{X: extPrim.Tangents[0].X, Y: extPrim.Tangents[0].Y, Z: extPrim.Tangents[0].Z}
+	if gotLen := extTan.Len(); math.Abs(float64(gotLen-1)) > 1e-5 {
+		t.Fatalf("extreme tangent xyz len = %v, want 1", gotLen)
 	}
 }

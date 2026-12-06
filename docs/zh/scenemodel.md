@@ -316,7 +316,7 @@ if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{Report: &re
 - **几何体与实例化**：基本体（`mesh`）、CSG 结果、glTF 模型（绑定姿势及默认变形权重）和网格地图实例都会导出为三角形网格，包含 `POSITION`、`NORMAL`、`TEXCOORD_0`、索引，以及存在时的 `TANGENT` 和 `COLOR_0`。共用同一 `MeshID` 的部件共用二进制顶点与索引访问器，部件和材质完全相同的绘制对象共用一个 glTF 网格。仅导出 LOD 0。
 - **材质与纹理**：每个 `MaterialID` 输出一个 glTF 材质，携带 `baseColorFactor`、`metallicFactor`、`roughnessFactor`、`emissiveFactor`（任一通道大于 1 时附带 `KHR_materials_emissive_strength`）、`alphaMode`、`alphaCutoff`（用于 `render3d.AlphaMask`）与 `doubleSided`。带有已解码 `Image`（PNG 或 JPEG）的 `BaseColorTexture` 会无损编码为 PNG 内嵌，保留其采样器（过滤、多级渐远与寻址模式），并在 `Material.UVTransform` 非单位变换时附带 `KHR_texture_transform`。
 - **确定性**：对同一 `Built` 重复导出得到逐字节一致的输出，遵循 4 字节对齐的 GLB 块格式与稳定排序。
-- **未导出项报告（`ExportReport.Skipped`）**：当 `ExportOptions.Report` 非 nil 时，`ExportGLB` 会记录导出的节点、网格、材质与纹理数量，并在 `Skipped` 中列出所有有意未导出的项：仅 KTX2 纹理（`ktx2_texture`）、其余材质贴图（`normal_texture`、`metallic_roughness_texture`、`occlusion_texture`、`emissive_texture`）、自定义着色器材质（`shader_material`）、缺少已导出基础色纹理时的材质 UV 变换（`uv_transform`）、更粗糙的 LOD 级别（`lod`）、烘焙光照贴图（`lightmap`）以及超出范围的场景对象（`camera`、`light`、`terrain`、`decal`、`fog_volume`、`particles3d`、`reflection_probe`、`light_probe_grid`）。
+- **未导出项报告（`ExportReport.Skipped`）**：当 `ExportOptions.Report` 非 nil 时，`ExportGLB` 会记录导出的节点、网格、材质与纹理数量，并在 `Skipped` 中列出所有有意未导出的项：仅 KTX2 纹理（`ktx2_texture`）、其余材质贴图（`normal_texture`、`metallic_roughness_texture`、`roughness_texture`、`occlusion_texture`、`emissive_texture`）、自定义着色器材质（`shader_material`）、缺少已导出基础色纹理时的材质 UV 变换（`uv_transform`）、更粗糙的 LOD 级别（`lod`）、烘焙光照贴图（`lightmap`）以及超出范围的场景对象（`camera`、`light`、`terrain`、`decal`、`fog_volume`、`particles3d`、`reflection_probe`、`light_probe_grid`）。
 
 ## 检查与移动
 

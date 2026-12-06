@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,7 +48,7 @@ type ExportReport struct {
 
 // ExportSkipped records one texture, material map, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "ktx2_texture", "normal_texture", "metallic_roughness_texture", "occlusion_texture", "emissive_texture", "shader_material", "uv_transform", "lod", "lightmap", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "ktx2_texture", "normal_texture", "metallic_roughness_texture", "roughness_texture", "occlusion_texture", "emissive_texture", "shader_material", "uv_transform", "lod", "lightmap", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -368,21 +369,36 @@ func (e *glbExporter) orderedExportRoots() []*scene3d.Node {
 		}
 		topObjects := make(map[string]*scene3d.Node)
 		for id, n := range e.built.Objects {
-			if n != nil && !inObjects[n.Parent()] {
+			if n != nil && !hasAncestorIn(n, inObjects) {
 				topObjects[id] = n
 			}
 		}
 		return orderedMapNodes(topObjects)
 	}
+	inDrawables := make(map[*scene3d.Node]bool, len(e.built.Drawables))
+	for _, d := range e.built.Drawables {
+		if d != nil && d.Node != nil {
+			inDrawables[d.Node] = true
+		}
+	}
 	seen := make(map[*scene3d.Node]bool, len(e.built.Drawables))
 	var roots []*scene3d.Node
 	for _, d := range e.built.Drawables {
-		if d != nil && d.Node != nil && !seen[d.Node] {
+		if d != nil && d.Node != nil && !seen[d.Node] && !hasAncestorIn(d.Node, inDrawables) {
 			seen[d.Node] = true
 			roots = append(roots, d.Node)
 		}
 	}
 	return roots
+}
+
+func hasAncestorIn(n *scene3d.Node, set map[*scene3d.Node]bool) bool {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if set[p] {
+			return true
+		}
+	}
+	return false
 }
 
 // orderedMapNodes recovers sibling document order for nodes stored in a map by
@@ -543,12 +559,7 @@ func makeGLTFNode(name string, t math3d.Transform) (exportGLTFNode, error) {
 		return exportGLTFNode{}, fmt.Errorf("scenemodel: node %q rotation is not finite", name)
 	}
 
-	rot := t.Rot
-	if rot.LenSq() == 0 {
-		rot = math3d.QuatIdentity()
-	} else {
-		rot = rot.Norm()
-	}
+	rot := normalizeExportQuat(t.Rot)
 
 	pos := [3]float32{cleanFloat32(t.Pos.X), cleanFloat32(t.Pos.Y), cleanFloat32(t.Pos.Z)}
 	q := [4]float32{cleanFloat32(rot.X), cleanFloat32(rot.Y), cleanFloat32(rot.Z), cleanFloat32(rot.W)}
@@ -600,7 +611,7 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 		sig.WriteString(strconv.Itoa(matIdx))
 		if geomKey.hasColor0 {
 			sig.WriteByte(':')
-			sig.Write(geomKey.colorHash[:])
+			sig.WriteString(hex.EncodeToString(geomKey.colorHash[:]))
 		}
 
 		attrs := make(map[string]int, len(acc.attrs))
@@ -699,12 +710,7 @@ func (e *glbExporter) exportPartGeometry(p *Part) (exportGeomKey, exportGeomAcce
 	if len(m.Normals) == n {
 		nrmBuf := make([]byte, n*12)
 		for i, nrm := range m.Normals {
-			l := nrm.Len()
-			if l == 0 {
-				nrm = math3d.Vec3{Y: 1}
-			} else if math.Abs(float64(l)-1) > 1e-5 {
-				nrm = nrm.Scale(1 / l)
-			}
+			nrm = normalizeExportVec3(nrm, math3d.Vec3{Y: 1})
 			binary.LittleEndian.PutUint32(nrmBuf[i*12+0:], math.Float32bits(cleanFloat32(nrm.X)))
 			binary.LittleEndian.PutUint32(nrmBuf[i*12+4:], math.Float32bits(cleanFloat32(nrm.Y)))
 			binary.LittleEndian.PutUint32(nrmBuf[i*12+8:], math.Float32bits(cleanFloat32(nrm.Z)))
@@ -736,13 +742,7 @@ func (e *glbExporter) exportPartGeometry(p *Part) (exportGeomKey, exportGeomAcce
 	if len(m.Tangents) == n {
 		tanBuf := make([]byte, n*16)
 		for i, t := range m.Tangents {
-			v := math3d.Vec3{X: t.X, Y: t.Y, Z: t.Z}
-			l := v.Len()
-			if l == 0 {
-				v = math3d.Vec3{X: 1}
-			} else if math.Abs(float64(l)-1) > 1e-5 {
-				v = v.Scale(1 / l)
-			}
+			v := normalizeExportVec3(math3d.Vec3{X: t.X, Y: t.Y, Z: t.Z}, math3d.Vec3{X: 1})
 			w := float32(1)
 			if t.W < 0 {
 				w = -1
@@ -951,6 +951,9 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 
 	if m.MetallicRoughnessTexture != nil {
 		e.addSkip("metallic_roughness_texture", name, textureDetail(m.MetallicRoughnessTexture, "metallicRoughnessTexture"))
+	}
+	if m.RoughnessTexture != nil {
+		e.addSkip("roughness_texture", name, textureDetail(m.RoughnessTexture, "roughnessTexture"))
 	}
 	if m.NormalTexture != nil {
 		e.addSkip("normal_texture", name, textureDetail(m.NormalTexture, "normalTexture"))
@@ -1222,11 +1225,10 @@ func isIdentityTransform(t math3d.Transform) bool {
 	if t.Scale != (math3d.Vec3{X: 1, Y: 1, Z: 1}) {
 		return false
 	}
-	rot := t.Rot
-	if rot.LenSq() == 0 {
-		return true
+	if !isFinite(t.Rot.X) || !isFinite(t.Rot.Y) || !isFinite(t.Rot.Z) || !isFinite(t.Rot.W) {
+		return false
 	}
-	rot = rot.Norm()
+	rot := normalizeExportQuat(t.Rot)
 	return rot == math3d.QuatIdentity() || rot == (math3d.Quat{W: -1})
 }
 
@@ -1239,6 +1241,49 @@ func validateFiniteVec3(v math3d.Vec3, label string) error {
 
 func isFinite(v float32) bool {
 	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
+}
+
+func normalizeExportQuat(q math3d.Quat) math3d.Quat {
+	if q.X == 0 && q.Y == 0 && q.Z == 0 && q.W == 0 {
+		return math3d.QuatIdentity()
+	}
+	if lsq := q.LenSq(); lsq > 0 && isFinite(lsq) {
+		return q.Norm()
+	}
+	x, y, z, w := float64(q.X), float64(q.Y), float64(q.Z), float64(q.W)
+	l := math.Sqrt(x*x + y*y + z*z + w*w)
+	if l == 0 {
+		return math3d.QuatIdentity()
+	}
+	return math3d.Quat{
+		X: float32(x / l),
+		Y: float32(y / l),
+		Z: float32(z / l),
+		W: float32(w / l),
+	}
+}
+
+func normalizeExportVec3(v, fallback math3d.Vec3) math3d.Vec3 {
+	if v.X == 0 && v.Y == 0 && v.Z == 0 {
+		return fallback
+	}
+	if lsq := v.LenSq(); lsq > 0 && isFinite(lsq) {
+		l := float32(math.Sqrt(float64(lsq)))
+		if math.Abs(float64(l)-1) > 1e-5 {
+			return v.Scale(1 / l)
+		}
+		return v
+	}
+	x, y, z := float64(v.X), float64(v.Y), float64(v.Z)
+	l := math.Sqrt(x*x + y*y + z*z)
+	if l == 0 {
+		return fallback
+	}
+	return math3d.Vec3{
+		X: float32(x / l),
+		Y: float32(y / l),
+		Z: float32(z / l),
+	}
 }
 
 func cleanFloat32(v float32) float32 {

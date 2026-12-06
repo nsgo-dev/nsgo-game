@@ -3,6 +3,8 @@ package glb_test
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"io"
 	"testing"
 
 	"github.com/nsgo-dev/game/internal/glb"
@@ -97,4 +99,24 @@ func TestWriteErrors(t *testing.T) {
 	if _, err := glb.Encode(nil, nil); err == nil {
 		t.Fatal("Encode(empty JSON) succeeded, want error")
 	}
+	if err := glb.Write(shortWriter{}, []byte(`{}`), nil); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("Write(shortWriter) = %v, want io.ErrShortWrite", err)
+	}
+	wantErr := errors.New("boom")
+	if err := glb.Write(errWriter{err: wantErr}, []byte(`{}`), []byte{1}); !errors.Is(err, wantErr) {
+		t.Fatalf("Write(errWriter) = %v, want %v", err, wantErr)
+	}
 }
+
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) {
+	if len(p) > 0 {
+		return len(p) - 1, nil
+	}
+	return 0, nil
+}
+
+type errWriter struct{ err error }
+
+func (w errWriter) Write([]byte) (int, error) { return 0, w.err }
