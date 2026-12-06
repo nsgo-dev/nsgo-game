@@ -68,7 +68,7 @@ type CalibrationScreen struct {
 func NewCalibrationScreen(cal *Calibration, store *OffsetStore, device string) *CalibrationScreen {
 	s := &CalibrationScreen{Text: DefaultCalibrationText(), cal: cal, store: store, device: device}
 	s.prompt = &gameui.Label{TextAlign: core.TextAlignCenter}
-	s.flash = &gameui.Panel{Flex: 1, DrawBackground: s.drawFlash}
+	s.flash = &gameui.Panel{Flex: 1, DrawBackground: s.drawFlash, PointerFilter: gameui.PointerIgnore}
 	s.bar = &gameui.ProgressBar{Height: 20}
 	s.result = &gameui.Label{TextAlign: core.TextAlignCenter}
 	s.retry = &gameui.Button{Flex: 1, OnClick: s.Retry}
