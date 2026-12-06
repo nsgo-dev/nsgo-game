@@ -94,11 +94,11 @@ func TestDefaultPresetsGrowFromLowToHigh(t *testing.T) {
 	if low.Effects || low.Shadows || !med.Effects || med.Shadows || !high.Effects || !high.Shadows {
 		t.Fatalf("effects and shadows: low %+v, medium %+v, high %+v", low, med, high)
 	}
-	if low.AllowSSR() || low.AllowAutoExposure() {
-		t.Fatalf("low preset must disable SSR and auto exposure: low=%+v", low)
+	if low.AllowSSR() || low.AllowAutoExposure() || low.AllowBloom() {
+		t.Fatalf("low preset must disable SSR, auto exposure and bloom: low=%+v", low)
 	}
-	if !med.AllowSSR() || !med.AllowAutoExposure() || !high.AllowSSR() || !high.AllowAutoExposure() {
-		t.Fatalf("medium/high presets should allow SSR and auto exposure by default: med=%+v high=%+v", med, high)
+	if !med.AllowSSR() || !med.AllowAutoExposure() || !med.AllowBloom() || !high.AllowSSR() || !high.AllowAutoExposure() || !high.AllowBloom() {
+		t.Fatalf("medium/high presets should allow SSR, auto exposure and bloom by default: med=%+v high=%+v", med, high)
 	}
 	if quality.DefaultPreset(quality.Level(9)) != med {
 		t.Fatal("an invalid level does not fall back to medium")
@@ -120,6 +120,7 @@ presets:
     shadows: false
     ssr: false
     auto_exposure: true
+    bloom: false
   high:
     resolution_scale: 1
     particle_scale: 1
@@ -127,19 +128,20 @@ presets:
     shadows: true
     ssr: true
     auto_exposure: true
+    bloom: true
 `
 	cfg, err := quality.ParseConfig([]byte(raw))
 	if err != nil {
 		t.Fatalf("ParseConfig: %v", err)
 	}
-	if cfg.Presets.Low.AllowSSR() || cfg.Presets.Low.AllowAutoExposure() {
-		t.Fatal("low preset allowed SSR or auto exposure")
+	if cfg.Presets.Low.AllowSSR() || cfg.Presets.Low.AllowAutoExposure() || cfg.Presets.Low.AllowBloom() {
+		t.Fatal("low preset allowed SSR, auto exposure or bloom")
 	}
-	if cfg.Presets.Medium.AllowSSR() || !cfg.Presets.Medium.AllowAutoExposure() {
-		t.Fatalf("medium override not honored: ssr=%v ae=%v", cfg.Presets.Medium.AllowSSR(), cfg.Presets.Medium.AllowAutoExposure())
+	if cfg.Presets.Medium.AllowSSR() || !cfg.Presets.Medium.AllowAutoExposure() || cfg.Presets.Medium.AllowBloom() {
+		t.Fatalf("medium override not honored: ssr=%v ae=%v bloom=%v", cfg.Presets.Medium.AllowSSR(), cfg.Presets.Medium.AllowAutoExposure(), cfg.Presets.Medium.AllowBloom())
 	}
-	if !cfg.Presets.High.AllowSSR() || !cfg.Presets.High.AllowAutoExposure() {
-		t.Fatalf("high override not honored: ssr=%v ae=%v", cfg.Presets.High.AllowSSR(), cfg.Presets.High.AllowAutoExposure())
+	if !cfg.Presets.High.AllowSSR() || !cfg.Presets.High.AllowAutoExposure() || !cfg.Presets.High.AllowBloom() {
+		t.Fatalf("high override not honored: ssr=%v ae=%v bloom=%v", cfg.Presets.High.AllowSSR(), cfg.Presets.High.AllowAutoExposure(), cfg.Presets.High.AllowBloom())
 	}
 	enc, err := quality.EncodeConfig(cfg)
 	if err != nil {

@@ -684,6 +684,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.CameraShakeDoc]():     5,
 		reflect.TypeFor[sceneformat.BoundsDoc]():          4,
 		reflect.TypeFor[sceneformat.EnvironmentDoc]():     15,
+		reflect.TypeFor[sceneformat.GlowDoc]():            5,
 		reflect.TypeFor[sceneformat.LensDoc]():            4,
 		reflect.TypeFor[sceneformat.LensDistortionDoc]():  3,
 		reflect.TypeFor[sceneformat.LensVignetteDoc]():    4,
@@ -1129,7 +1130,7 @@ func TestMergeKeepsSkyLightingCSGAndSoundFields(t *testing.T) {
 
 	ours.Lightmaps = "scenes/base3d.lightmaps.yaml"
 	ours.Environment.Sky.Rotation = [3]float32{0, 90, 0}
-	ours.Environment.Glow = &sceneformat.GlowDoc{Intensity: 0.5}
+	ours.Environment.Glow = &sceneformat.GlowDoc{Intensity: sceneformat.Float32(0.5)}
 	ours.Layers[0].Objects[0].Light.Bake = "static"
 	ours.Layers[0].Objects[1].Camera.DOF = &sceneformat.DOFDoc{FocusDistance: 4}
 	ours.Layers[0].Objects[3].Sound = &sceneformat.SoundEmitterDoc{Sound: "sfx/hum.ogg", Loop: true}
@@ -1154,7 +1155,7 @@ func TestMergeKeepsSkyLightingCSGAndSoundFields(t *testing.T) {
 		t.Errorf("merged lightmaps = %q, want scenes/base3d.lightmaps.yaml", res.Doc.Lightmaps)
 	}
 	env := res.Doc.Environment
-	if env.Sky.Rotation != [3]float32{0, 90, 0} || env.Sky.Update != "incremental" || env.Glow == nil || env.Glow.Intensity != 0.5 || env.Antialiasing != "fxaa" {
+	if env.Sky.Rotation != [3]float32{0, 90, 0} || env.Sky.Update != "incremental" || env.Glow == nil || env.Glow.Intensity == nil || *env.Glow.Intensity != 0.5 || env.Antialiasing != "fxaa" {
 		t.Errorf("merged environment = %+v, sky %+v", env, env.Sky)
 	}
 	objs := res.Doc.Layers[0].Objects
@@ -1240,5 +1241,37 @@ func TestMergeLightMaskFields(t *testing.T) {
 	}
 	if len(resConflict.Conflicts) != 1 || resConflict.Conflicts[0].Field != "lightMask" {
 		t.Fatalf("expected 1 lightMask conflict, got %+v", resConflict.Conflicts)
+	}
+}
+
+func TestMergeGlowFieldLevel(t *testing.T) {
+	base := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Environment: &sceneformat.EnvironmentDoc{
+			Glow: &sceneformat.GlowDoc{
+				Intensity: sceneformat.Float32(0.6),
+				Threshold: sceneformat.Float32(0.8),
+				SoftKnee:  sceneformat.Float32(0.5),
+				Radius:    2,
+				HalfRes:   true,
+			},
+		},
+	}
+	ours := cloneDoc(t, base)
+	theirs := cloneDoc(t, base)
+	ours.Environment.Glow.Intensity = sceneformat.Float32(1.2)
+	theirs.Environment.Glow.Threshold = sceneformat.Float32(1.5)
+	theirs.Environment.Glow.Radius = 3
+
+	res, err := sceneformat.Merge(base, ours, theirs)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if res.HasConflicts() {
+		t.Fatalf("unexpected conflicts: %+v", res.Conflicts)
+	}
+	g := res.Doc.Environment.Glow
+	if g == nil || g.Intensity == nil || *g.Intensity != 1.2 || g.Threshold == nil || *g.Threshold != 1.5 || g.SoftKnee == nil || *g.SoftKnee != 0.5 || g.Radius != 3 || !g.HalfRes {
+		t.Fatalf("merged glow = %+v, want intensity=1.2 threshold=1.5 softKnee=0.5 radius=3 halfRes=true", g)
 	}
 }

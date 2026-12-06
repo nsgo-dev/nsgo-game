@@ -26,21 +26,25 @@ type PostTargetOptions struct {
 	Retained bool
 }
 
-// PostTarget renders a Built scene through a linear HDR intermediate and resolves it to display with render3d.ToneMapPass, applying the environment's tone mapping operator, exposure and color adjustments (brightness, contrast, saturation and the LUT), which the in-shader tone map of a Renderer drawing straight to the screen leaves out.
+// PostTarget renders a Built scene through a linear HDR intermediate, runs render3d.BloomPass when the environment enables glow, and resolves the result to display with render3d.ToneMapPass, applying the environment's tone mapping operator, exposure and color adjustments (brightness, contrast, saturation and the LUT), which the in-shader tone map of a Renderer drawing straight to the screen leaves out.
 //
-// Create the Renderer with RendererOptions.LinearOutput set, ColorFormat set to ColorFormat and DepthFormat set to DepthFormat, record the scene with Renderer.RecordScene (or DrawSky and Draw) into a pass begun from RenderPassDesc, then call Resolve inside the pass that draws to the screen. The depth texture is stored by the scene pass, so later passes can sample it. Its GPU resources belong to the scope given to NewPostTarget, or are released by Close.
+// Create the Renderer with RendererOptions.LinearOutput set, ColorFormat set to ColorFormat and DepthFormat set to DepthFormat, record the scene with Renderer.RecordScene (or DrawSky and Draw) into a pass begun from RenderPassDesc, optionally call ApplyBloom before the display pass when HasBloom is true, then call Resolve (or ResolveTexture with the bloomed texture) inside the pass that draws to the screen. The depth texture is stored by the scene pass, so later passes can sample it. Its GPU resources belong to the scope given to NewPostTarget, or are released by Close.
 type PostTarget struct {
-	dev     *gpu.Device
-	hdr     *render3d.HDRTarget
-	tonemap *render3d.ToneMapPass
-	lut     *render3d.GPUTexture
-	opts    render3d.ToneMapOptions
+	dev      *gpu.Device
+	label    string
+	retained bool
+	hdr      *render3d.HDRTarget
+	bloom    *render3d.BloomPass
+	bloomOut *gpu.RenderTarget
+	tonemap  *render3d.ToneMapPass
+	lut      *render3d.GPUTexture
+	opts     render3d.ToneMapOptions
 
 	colors [1]gpu.ColorAttachment
 	depth  gpu.DepthStencilAttachment
 }
 
-// NewPostTarget creates the HDR color and depth target, the tone map pass and, when the environment names a LUT, the uploaded LUT strip for built on dev, scoped to cx (nil for resources Close releases).
+// NewPostTarget creates the HDR color and depth target, an optional render3d.BloomPass and HDR bloom output target when built.Environment.HasBloom is set, the tone map pass and, when the environment names a LUT, the uploaded LUT strip for built on dev, scoped to cx (nil for resources Close releases).
 func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTargetOptions) (*PostTarget, error) {
 	if dev == nil {
 		return nil, errors.New("scenemodel: post target: nil device")
@@ -60,8 +64,8 @@ func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTarge
 	if depthFormat == gpu.FormatUndefined {
 		depthFormat = gpu.FormatDepth24Plus
 	}
-	p := &PostTarget{dev: dev, opts: built.Environment.ToneMap}
-	if p.hdr, err = render3d.NewHDRTarget(cx, dev, render3d.HDRTargetDesc{
+	p := &PostTarget{dev: dev, label: label, retained: opts.Retained, opts: built.Environment.ToneMap}
+	if p.hdr, err = render3d.NewHDRTarget(nil, dev, render3d.HDRTargetDesc{
 		Label:       label + ".hdr",
 		Width:       w,
 		Height:      h,
@@ -71,7 +75,32 @@ func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTarge
 	}); err != nil {
 		return nil, fmt.Errorf("scenemodel: post target: %w", err)
 	}
-	if p.tonemap, err = render3d.NewToneMapPass(cx, dev, render3d.ToneMapPassDesc{
+	if built.Environment.HasBloom {
+		hdrFmt := p.hdr.Format()
+		if p.bloom, err = render3d.NewBloomPass(nil, dev, render3d.BloomPassOptions{
+			Label:        label + ".bloom",
+			Width:        w,
+			Height:       h,
+			ColorFormat:  hdrFmt,
+			OutputFormat: hdrFmt,
+			Retained:     opts.Retained,
+			Config:       built.Environment.Bloom,
+		}); err != nil {
+			_ = p.Close()
+			return nil, fmt.Errorf("scenemodel: post target bloom: %w", err)
+		}
+		if p.bloomOut, err = dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+			Label:       label + ".bloom.out",
+			Width:       w,
+			Height:      h,
+			ColorFormat: hdrFmt,
+			Retained:    opts.Retained,
+		}); err != nil {
+			_ = p.Close()
+			return nil, fmt.Errorf("scenemodel: post target bloom output: %w", err)
+		}
+	}
+	if p.tonemap, err = render3d.NewToneMapPass(nil, dev, render3d.ToneMapPassDesc{
 		Label:        label + ".tonemap",
 		TargetFormat: opts.TargetFormat,
 		Retained:     opts.Retained,
@@ -80,11 +109,16 @@ func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTarge
 		return nil, fmt.Errorf("scenemodel: post target tone map: %w", err)
 	}
 	if img := built.Environment.LUTImage; img != nil {
-		if p.lut, err = render3d.UploadLUTImage(cx, dev, img, opts.Retained); err != nil {
+		if p.lut, err = render3d.UploadLUTImage(nil, dev, img, opts.Retained); err != nil {
 			_ = p.Close()
 			return nil, fmt.Errorf("scenemodel: post target LUT %q: %w", built.Environment.LUTPath, err)
 		}
 		p.opts.Adjust.LUT = p.lut
+	}
+	if cx != nil {
+		cx.Cleanup(func() {
+			_ = p.Close()
+		})
 	}
 	return p, nil
 }
@@ -123,23 +157,80 @@ func (p *PostTarget) RenderPassDesc(clear core.Color) gpu.RenderPassDesc {
 	}
 }
 
+// HasBloom reports whether p owns an active render3d.BloomPass for the scene's environment.glow.
+func (p *PostTarget) HasBloom() bool {
+	return p != nil && p.bloom != nil && p.bloomOut != nil
+}
+
+// ApplyBloom runs the bloom pass on src (or HDRTarget().ColorTexture() when src is nil) into the target's second HDR texture and returns the texture to pass to ResolveTexture. When HasBloom is false, it returns src (or HDRTarget().ColorTexture()) unchanged.
+func (p *PostTarget) ApplyBloom(rec render3d.RenderPassRecorder, src *gpu.Texture) (*gpu.Texture, error) {
+	if p == nil || p.hdr == nil {
+		return nil, errors.New("scenemodel: post target: closed")
+	}
+	if src == nil {
+		src = p.hdr.ColorTexture()
+	}
+	if !p.HasBloom() || p.bloom.Config().Intensity <= 0 {
+		return src, nil
+	}
+	if err := p.bloom.Apply(p.dev, rec, src, p.bloomOut.Color); err != nil {
+		return nil, err
+	}
+	return p.bloomOut.Color, nil
+}
+
 // Resolve tone-maps and grades the HDR color into pass, which must target the format given as PostTargetOptions.TargetFormat and be single-sampled, with no depth attachment.
 func (p *PostTarget) Resolve(pass *gpu.RenderPass) error {
+	if p == nil || p.tonemap == nil || p.hdr == nil {
+		return errors.New("scenemodel: post target: closed")
+	}
 	return p.tonemap.DrawTarget(pass, p.dev, p.hdr, p.opts)
 }
 
-// ResolveTexture is Resolve for src instead of the HDR target's own color, for a pass such as depth of field that wrote the scene's linear color into another texture in ColorFormat and of the target's size.
+// ResolveTexture is Resolve for src instead of the HDR target's own color, for a pass such as bloom or depth of field that wrote the scene's linear color into another texture in ColorFormat and of the target's size.
 func (p *PostTarget) ResolveTexture(pass *gpu.RenderPass, src *gpu.Texture) error {
+	if p == nil || p.tonemap == nil || p.hdr == nil {
+		return errors.New("scenemodel: post target: closed")
+	}
 	return p.tonemap.Draw(pass, p.dev, src, p.opts)
 }
 
-// Resize recreates the HDR target at width x height when the size changed.
+// Resize recreates the HDR target and bloom targets at width x height when the size changed.
 func (p *PostTarget) Resize(width, height int) error {
+	if p == nil || p.hdr == nil {
+		return errors.New("scenemodel: post target: closed")
+	}
 	w, h, err := postTargetSize(width, height)
 	if err != nil {
 		return err
 	}
-	return p.hdr.Resize(nil, w, h)
+	if p.hdr.Width() == w && p.hdr.Height() == h && p.hdr.Valid() &&
+		(!p.HasBloom() || (p.bloom.Width() == w && p.bloom.Height() == h && p.bloom.Valid() && p.bloomOut.Valid())) {
+		return nil
+	}
+	if err := p.hdr.Resize(nil, w, h); err != nil {
+		return err
+	}
+	if p.bloom != nil {
+		if err := p.bloom.Resize(p.dev, w, h); err != nil {
+			return err
+		}
+		nextOut, err := p.dev.CreateRenderTarget(nil, gpu.RenderTargetDesc{
+			Label:       p.label + ".bloom.out",
+			Width:       w,
+			Height:      h,
+			ColorFormat: p.hdr.Format(),
+			Retained:    p.retained,
+		})
+		if err != nil {
+			return err
+		}
+		if p.bloomOut != nil {
+			_ = p.bloomOut.Close()
+		}
+		p.bloomOut = nextOut
+	}
+	return nil
 }
 
 // postTargetSize checks that width and height are positive and fit a texture dimension.
@@ -167,6 +258,14 @@ func (p *PostTarget) Close() error {
 	if p.lut != nil {
 		err = errors.Join(err, p.lut.Close())
 		p.lut = nil
+	}
+	if p.bloom != nil {
+		err = errors.Join(err, p.bloom.Close())
+		p.bloom = nil
+	}
+	if p.bloomOut != nil {
+		err = errors.Join(err, p.bloomOut.Close())
+		p.bloomOut = nil
 	}
 	if p.hdr != nil {
 		err = errors.Join(err, p.hdr.Close())

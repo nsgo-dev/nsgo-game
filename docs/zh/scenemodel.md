@@ -311,7 +311,15 @@ pass.End()
 
 在 `LinearOutput` 下，`ClearColor` 返回 `sky: color` 的线性颜色，`DrawSky` 再以完整浮点精度重绘它，因此背景和几何体经过同一套调色。场景通道会保存深度，后续通道可以采样 `DepthTexture()`（`SampleCount` 大于 1 时为多重采样纹理）。`RenderPassDesc` 和 `Resolve` 在稳态下不分配内存，`Resize` 随视图尺寸调整。没有调整时，对每种算子、天空和雾效，结果与着色器内色调映射的差异每通道不超过 2/255。编辑器视口和直接使用的 `Renderer` 保留着色器内色调映射。
 
-`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整或 LUT；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。自动曝光、泛光与 SSAO 尚未接入场景文件；`environment.ssr` 与相机的景深已经接入（见下文），`environment.lens` 则解析到 `Environment.Lens`，通过 `Environment.LensChain(frame)` 返回 `*postfx.Chain` 与 uniform，供调用方经 `postfx.View`、`postfx.Over`/`postfx.OverScreen` 或 `Chain.Reference` 应用（[scene3d](scene3d.md#场景环境镜头效果)）。
+`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整、LUT 或泛光；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments` 或 `environment.glow` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。自动曝光与 SSAO 尚未接入场景文件；`environment.glow`、`environment.ssr` 与相机的景深已经接入（见下文），`environment.lens` 则解析到 `Environment.Lens`，通过 `Environment.LensChain(frame)` 返回 `*postfx.Chain` 与 uniform，供调用方经 `postfx.View`、`postfx.Over`/`postfx.OverScreen` 或 `Chain.Reference` 应用（[scene3d](scene3d.md#场景环境镜头效果)）。
+
+### 泛光与辉光
+
+`Build` 会把 `environment.glow` 解析到 `Environment.Bloom`（`render3d.BloomConfig`）与 `Environment.HasBloom`。省略的 `intensity`、`threshold` 与 `softKnee`（`sceneformat.GlowDoc` 上的可选 `*float32` 指针）采用 `render3d.DefaultBloomConfig` 的默认值（`0.6`、`0.8`、`0.5`），显式写出的 `0` 会原样保留（显式 `intensity: 0` 时 `HasBloom` 为 false）。省略的 `radius`（`0`）保留 `DefaultBloomConfig().Radius`（`1.5`），正整数转换为 `float32`，`halfRes` 直接映射到 `HalfRes`，`BlurPasses` 保持默认值（`2`）。当 `preset.AllowBloom()` 为 false（`quality.Low` 默认关闭，`Medium` 与 `High` 默认开启，也可通过 `quality.Preset.Bloom` 覆盖）时，`Environment.ForQuality(preset)` 会关闭 `HasBloom`。
+
+当 `Built.Environment.HasBloom` 为真且 `RendererOptions.LinearOutput` 为 false 时，`NewRenderer` 会编译线性 HDR 场景和天空管线，并分配内部 `PostTarget`（`render3d.HDRTarget`、带第二张 HDR 纹理的 `render3d.BloomPass` 与 `render3d.ToneMapPass`）。`RecordScene` 将天空、不透明几何体、透明几何体与局部雾体积绘制到 HDR 目标（按线性 `SkyColor` 清屏），在解析后的 HDR 颜色上运行 `BloomPass`，最后用 `Environment.ToneMap` 做一次色调映射写入调用方的颜色附件（多重采样时写入其 `ResolveTarget`）。使用 `RecordScene` 的调用方无需改动 API；视口尺寸变化时可调用 `Renderer.Resize(width, height)`，`Renderer.Close()` 会释放 HDR、泛光与色调映射资源。自行驱动 `PostTarget` 的调用方在 `ResolveTexture(pass, src)` 之前调用 `PostTarget.ApplyBloom(enc, src)`。`RenderImage` 会在其 HDR 路径上、可选 SSR 与景深之后且色调映射之前运行泛光（也在 `environment.screenEffects` 与 `environment.lens` 之前）；辅助着色模式（`ShadingDepth`、`ShadingNormal`、`ShadingObjectID`）和 `ShadingUnlit` 会跳过泛光与色调映射。未设置 `glow` 的场景保持原有单通道着色器内路径不变。
+
+材质文件的 `emissive` 颜色是 sRGB，在线性光下每通道最大为 1.0，因此普通 `emissive` 表面仅在 `threshold <= 1` 时产生泛光。高于 1.0 的 HDR 自发光来自 `emissiveMap.strength > 1` 或 glTF `KHR_materials_emissive_strength`，从而可以用较高的 `threshold`（例如 `1.5`）只让 HDR 发光体泛光而不影响 LDR 表面。
 
 ### 景深
 

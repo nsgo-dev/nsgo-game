@@ -19,7 +19,7 @@ type RenderImageOptions struct {
 	CameraID      string
 	Shading       Shading
 	MSAA          int
-	// HDR renders the scene into a linear HDR target and resolves it with a PostTarget, which applies the environment's color adjustments and LUT. RenderImage and NewImageRenderer take this path by themselves when the scene's environment needs a tone map pass (Environment.RequiresToneMapPass) or declares fog volumes / smoke domains; without one it stays within 2/255 per channel of the default in-shader tone map. It needs ShadingLit.
+	// HDR renders the scene into a linear HDR target and resolves it with a PostTarget, which applies environment.glow bloom, color adjustments and LUT. RenderImage and NewImageRenderer take this path by themselves when the scene's environment needs a tone map pass (Environment.RequiresToneMapPass, including environment.adjustments and environment.glow) or declares fog volumes / smoke domains; without one it stays within 2/255 per channel of the default in-shader tone map. It needs ShadingLit.
 	HDR bool
 	// Time optionally seeks any simulated smoke domains in the scene to this timeline time before rendering.
 	Time time.Duration
@@ -410,7 +410,7 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 	return closers, nil
 }
 
-// recordHDR records a frame into the PostTarget's linear HDR target, runs SSR and/or depth of field there, then tone-maps and grades it into the RGBA8 software swapchain.
+// recordHDR records a frame into the PostTarget's linear HDR target, runs SSR, depth of field and/or bloom there, then tone-maps and grades it into the RGBA8 software swapchain.
 func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func() error, err error) {
 	r, post, dev := ir.r, ir.post, ir.sr.Device()
 	r.RecordScene(enc, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
@@ -442,6 +442,12 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 			return closers, err
 		}
 		color = blurred.Color
+	}
+	if post.HasBloom() {
+		color, err = post.ApplyBloom(enc, color)
+		if err != nil {
+			return closers, err
+		}
 	}
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
 	if pass == nil {

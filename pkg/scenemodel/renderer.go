@@ -674,11 +674,14 @@ type Renderer struct {
 	depthNear float32
 	depthFar  float32
 	// cx, label and opts are what the pipelines SetShading makes need.
-	cx       *core.Scope
-	label    string
-	opts     RendererOptions
-	uploader *render3d.Uploader
-	closed   bool
+	cx                *core.Scope
+	label             string
+	opts              RendererOptions
+	callerColorFormat gpu.TextureFormat
+	callerSampleCount int
+	bloomPost         *PostTarget
+	uploader          *render3d.Uploader
+	closed            bool
 
 	white          *render3d.GPUTexture
 	defaultSampler *render3d.GPUSampler
@@ -856,7 +859,7 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 	} else {
 		opts.SampleCount = 1
 	}
-	r := &Renderer{built: b, dev: dev, cx: cx, opts: opts, uploader: opts.Uploader}
+	r := &Renderer{built: b, dev: dev, cx: cx, opts: opts, callerColorFormat: opts.ColorFormat, callerSampleCount: opts.SampleCount, uploader: opts.Uploader}
 	// Keep a cache the game attached (render3d.AttachPipelineCache or its own), so several renderers share one cache instead of each reloading the directory and replacing the last.
 	cache := dev.PipelineCache()
 	if cache == nil {
@@ -866,6 +869,35 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 		}
 	}
 	r.pipelineCache = cache
+	if b.Environment.HasBloom && !opts.LinearOutput {
+		label := opts.Label
+		if label == "" {
+			label = "scenemodel"
+		}
+		w, h := dev.SurfaceSize()
+		if w <= 0 || h <= 0 {
+			w, h = 1280, 720
+		}
+		post, err := NewPostTarget(nil, dev, b, PostTargetOptions{
+			Label:        label + ".post",
+			Width:        w,
+			Height:       h,
+			SampleCount:  opts.SampleCount,
+			TargetFormat: opts.ColorFormat,
+			DepthFormat:  opts.DepthFormat,
+			Retained:     opts.Retained,
+		})
+		if err != nil {
+			_ = r.Close()
+			return nil, err
+		}
+		r.bloomPost = post
+		r.opts.ColorFormat = post.ColorFormat()
+		r.opts.DepthFormat = post.DepthFormat()
+		r.opts.SampleCount = post.SampleCount()
+		r.opts.LinearOutput = true
+		opts = r.opts
+	}
 	if err := r.setup(opts); err != nil {
 		_ = r.Close()
 		return nil, err
@@ -1113,8 +1145,8 @@ func (r *Renderer) prepareDecals() error {
 
 // drawDecals draws the geometry prepareDecals uploaded, with the frame's camera, over the opaque geometry already in pass.
 func (r *Renderer) drawDecals(pass *gpu.RenderPass) {
-	// A decal blends its texture over the surface it projects onto, which would replace the auxiliary passes' exact value per pixel.
-	if r.decalRenderer == nil || r.shading.auxiliary() {
+	// A decal blends its texture over the surface it projects onto, which would replace the auxiliary passes' exact value per pixel; on a bloom-enabled renderer, decals target the HDR format and only run in ShadingLit.
+	if r.decalRenderer == nil || r.shading.auxiliary() || (r.bloomPost != nil && r.shading != ShadingLit) {
 		return
 	}
 	r.decalRenderer.DrawWithCamera(pass, r.cam.BindGroup())
@@ -1965,6 +1997,26 @@ func (r *Renderer) writeSkyUniform(cam *scene3d.Camera) {
 	r.dev.WriteBuffer(r.skyUniform, 0, r.skyScratch[:])
 }
 
+// colorFormatFor returns the color target format for shading s: non-lit pipelines (unlit and auxiliary depth/normal/object-ID passes) on a bloom-enabled renderer target the caller's display format directly so they bypass bloom and tone mapping.
+func (r *Renderer) colorFormatFor(s Shading) gpu.TextureFormat {
+	fmt := r.opts.ColorFormat
+	if s != ShadingLit && r.bloomPost != nil {
+		fmt = r.callerColorFormat
+	}
+	if fmt == gpu.FormatUndefined {
+		fmt = r.dev.SurfaceFormat()
+	}
+	return fmt
+}
+
+// sampleCountFor returns the MSAA sample count for shading s: non-lit pipelines on a bloom-enabled renderer target the caller's attachment directly.
+func (r *Renderer) sampleCountFor(s Shading) int {
+	if s != ShadingLit && r.bloomPost != nil {
+		return r.callerSampleCount
+	}
+	return r.opts.SampleCount
+}
+
 const (
 	// unlitPipeline is bit 2 of DrawPipeline, set for parts whose Material.Unlit is true.
 	unlitPipeline = 4
@@ -2032,10 +2084,8 @@ func (r *Renderer) createPipelines(s Shading, g int) error {
 			return fmt.Errorf("scenemodel: compile %s unlit-material shader: %w", s, err)
 		}
 	}
-	colorFormat := opts.ColorFormat
-	if colorFormat == gpu.FormatUndefined {
-		colorFormat = r.dev.SurfaceFormat()
-	}
+	colorFormat := r.colorFormatFor(s)
+	sampleCount := r.sampleCountFor(s)
 	depthFormat := opts.DepthFormat
 	if depthFormat == gpu.FormatUndefined {
 		depthFormat = gpu.FormatDepth24Plus
@@ -2075,7 +2125,7 @@ func (r *Renderer) createPipelines(s Shading, g int) error {
 			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
 			DepthStencil:  depth,
 			Targets:       []gpu.ColorTargetState{target},
-			SampleCount:   opts.SampleCount,
+			SampleCount:   sampleCount,
 			Retained:      opts.Retained,
 		}
 		pipe, err := r.dev.CreatePipeline(nil, desc)
@@ -2202,7 +2252,7 @@ func (r *Renderer) HasSky() bool {
 	return r != nil && r.skyPipe != nil && r.skyGroup != nil
 }
 
-// ClearColor returns the scene environment's solid sky color when SkyKind is SkyColor, or fallback otherwise. The color is tone-mapped for display, or under RendererOptions.LinearOutput the linear sky color, so a PostTarget grades the background like the geometry (DrawSky then redraws it at full float precision).
+// ClearColor returns the scene environment's solid sky color when SkyKind is SkyColor, or fallback otherwise. The color is tone-mapped for display, or under RendererOptions.LinearOutput (and lit shading when environment.glow renders through an internal HDR target) the linear sky color, so a PostTarget grades the background like the geometry (DrawSky then redraws it at full float precision).
 func (r *Renderer) ClearColor(fallback core.Color) core.Color {
 	if r != nil && r.shading == ShadingNormal {
 		return core.RGB(0x808080)
@@ -2211,7 +2261,7 @@ func (r *Renderer) ClearColor(fallback core.Color) core.Color {
 		return core.RGB(0x000000)
 	}
 	if r != nil && r.built != nil && r.built.Environment.SkyKind == sceneformat.SkyColor {
-		if r.opts.LinearOutput {
+		if r.opts.LinearOutput && (r.bloomPost == nil || r.shading == ShadingLit) {
 			return srgbColorFromVec3(r.built.Environment.SkyColor)
 		}
 		return r.built.Environment.SkyClearColor
@@ -2481,6 +2531,22 @@ func (r *Renderer) SetViewport(width, height float32) {
 		return
 	}
 	r.viewportW, r.viewportH = 0, 0
+}
+
+// Resize updates the renderer's viewport size in physical pixels and recreates its internal HDR, bloom and tone-map targets when environment.glow is active. Both dimensions must be positive.
+func (r *Renderer) Resize(width, height int) error {
+	if r == nil || r.closed || r.cam == nil {
+		return errors.New("scenemodel: Resize on a closed renderer")
+	}
+	w, h, err := postTargetSize(width, height)
+	if err != nil {
+		return err
+	}
+	r.viewportW, r.viewportH = float32(w), float32(h)
+	if r.bloomPost != nil {
+		return r.bloomPost.Resize(width, height)
+	}
+	return nil
 }
 
 // ClusteredLights returns the underlying render3d.ClusteredLightSystem owned by r, for inspecting whether the clustered or fallback path is active and reading per-frame cluster stats.
@@ -3165,7 +3231,7 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 
 // DrawSky draws the scene's gradient, procedural, HDR or physical skybox cubemap into pass using the scene's exposure and tone mapping operator, or under RendererOptions.LinearOutput as linear radiance, where it also draws a `sky: color` sky. Call it before Draw inside the render pass; it does nothing when HasSky is false or in ShadingDepth, ShadingNormal and ShadingObjectID.
 func (r *Renderer) DrawSky(pass *gpu.RenderPass) {
-	if r == nil || pass == nil || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil {
+	if r == nil || pass == nil || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil || (r.bloomPost != nil && r.shading != ShadingLit) {
 		return
 	}
 	if fc := r.activeCapture(); fc != nil {
@@ -3340,6 +3406,12 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 // RecordScene records the complete prepared scene into target (a *gpu.Frame or *gpu.Encoder):
 // shadow passes followed by sky, opaque, and transparent draws targeting desc.
 //
+// When the scene enables environment.glow and RendererOptions.LinearOutput is false
+// (with lit shading), RecordScene renders into its internal linear HDR target (including
+// local fog volumes and MSAA when configured), runs render3d.BloomPass on the resolved
+// HDR color, and tone-maps with Environment.ToneMap through render3d.ToneMapPass into
+// desc's color attachment (its ResolveTarget when multisampled).
+//
 // When SetGPUTimer or an armed SetFrameCapture is set, RecordScene splits sky,
 // opaque, and transparent into separate passes labeled "sky", "opaque", and
 // "transparent" (preserving color and depth across passes with gpu.LoadLoad
@@ -3353,6 +3425,75 @@ func (r *Renderer) RecordScene(target render3d.ShadowPassTarget, desc gpu.Render
 	pushDebugGroup(target, "render3d.scene")
 	defer popDebugGroup(target)
 
+	if r.bloomPost != nil && r.shading == ShadingLit {
+		r.recordSceneWithBloom(target, desc)
+		return
+	}
+	r.recordScenePass(target, desc)
+}
+
+func (r *Renderer) postTargetSizeFor(desc gpu.RenderPassDesc) (int, int) {
+	if len(desc.ColorAttachments) > 0 {
+		ca := desc.ColorAttachments[0]
+		if ca.ResolveTarget != nil && ca.ResolveTarget.Valid() {
+			d := ca.ResolveTarget.Desc()
+			if d.Width > 0 && d.Height > 0 {
+				return int(d.Width), int(d.Height)
+			}
+		}
+		if ca.Texture != nil && ca.Texture.Valid() {
+			d := ca.Texture.Desc()
+			if d.Width > 0 && d.Height > 0 {
+				return int(d.Width), int(d.Height)
+			}
+		}
+	}
+	w, h := r.effectiveViewport()
+	return int(w), int(h)
+}
+
+func (r *Renderer) recordSceneWithBloom(target render3d.ShadowPassTarget, desc gpu.RenderPassDesc) {
+	w, h := r.postTargetSizeFor(desc)
+	if err := r.bloomPost.Resize(w, h); err != nil {
+		return
+	}
+	var clear core.Color
+	if r.built.Environment.SkyKind == sceneformat.SkyColor {
+		clear = r.ClearColor(core.RGB(0x000000))
+	} else if len(desc.ColorAttachments) > 0 {
+		clear = desc.ColorAttachments[0].ClearColor
+	}
+	r.recordScenePass(target, r.bloomPost.RenderPassDesc(clear))
+	src, err := r.bloomPost.ApplyBloom(target, nil)
+	if err != nil {
+		return
+	}
+	var outColor gpu.ColorAttachment
+	if len(desc.ColorAttachments) > 0 {
+		ca := desc.ColorAttachments[0]
+		if ca.ResolveTarget != nil {
+			outColor.Texture = ca.ResolveTarget
+		} else {
+			outColor.Texture = ca.Texture
+		}
+	}
+	outColor.LoadOp = gpu.LoadClear
+	outColor.StoreOp = gpu.StoreStore
+	outDesc := gpu.RenderPassDesc{
+		Label:            "scenemodel.post.tonemap",
+		ColorAttachments: []gpu.ColorAttachment{outColor},
+	}
+	if r.gpuTimer.Supported() {
+		outDesc.TimingLabel = "post.tonemap"
+		outDesc.TimestampQuery = r.gpuTimer.Pass("post.tonemap")
+	}
+	if pass := target.BeginRenderPass(outDesc); pass != nil {
+		_ = r.bloomPost.ResolveTexture(pass, src)
+		pass.End()
+	}
+}
+
+func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.RenderPassDesc) {
 	if r.fogVols.activeCount() > 0 {
 		r.recordSceneWithFogVolumes(target, desc)
 		return
@@ -3790,6 +3931,9 @@ func (r *Renderer) Close() error {
 	}
 	if r.cam != nil {
 		err = errors.Join(err, r.cam.Close())
+	}
+	if r.bloomPost != nil {
+		err = errors.Join(err, r.bloomPost.Close())
 	}
 	err = errors.Join(err, r.fogVols.close())
 	err = errors.Join(err, r.ssr.close())

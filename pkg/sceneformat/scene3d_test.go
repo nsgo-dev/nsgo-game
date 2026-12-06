@@ -641,20 +641,62 @@ func TestPostProcessSceneSettings(t *testing.T) {
 	if doc.Environment.Glow == nil || doc.Environment.Antialiasing != "fxaa" {
 		t.Fatal("post settings not decoded")
 	}
+	if doc.Environment.Glow.Intensity == nil || *doc.Environment.Glow.Intensity != 0.8 ||
+		doc.Environment.Glow.Threshold == nil || *doc.Environment.Glow.Threshold != 1 ||
+		doc.Environment.Glow.SoftKnee == nil || *doc.Environment.Glow.SoftKnee != 0.5 ||
+		doc.Environment.Glow.Radius != 1 || !doc.Environment.Glow.HalfRes {
+		t.Fatalf("glow = %+v, want intensity=0.8 threshold=1 softKnee=0.5 radius=1 halfRes=true", doc.Environment.Glow)
+	}
 	clone := doc.Clone()
-	clone.Environment.Glow.Intensity = 2
+	*clone.Environment.Glow.Intensity = 2
+	*clone.Environment.Glow.Threshold = 3
+	*clone.Environment.Glow.SoftKnee = 0.25
 	clone.Environment.SSAO.Radius = 2
 	clone.Layers[0].Objects[0].Camera.DOF.MaxBlur = 9
-	if doc.Environment.Glow.Intensity == 2 || doc.Environment.SSAO.Radius == 2 || doc.Layers[0].Objects[0].Camera.DOF.MaxBlur == 9 {
+	if *doc.Environment.Glow.Intensity == 2 || *doc.Environment.Glow.Threshold == 3 || *doc.Environment.Glow.SoftKnee == 0.25 || doc.Environment.SSAO.Radius == 2 || doc.Layers[0].Objects[0].Camera.DOF.MaxBlur == 9 {
 		t.Fatal("post-processing clone shares pointers")
+	}
+	// Omitted glow fields stay nil; explicit 0 fields decode as non-nil zero pointers and round-trip.
+	omitted, err := sceneformat.Parse([]byte("version: 4\nenvironment: {glow: {}}\n"))
+	if err != nil {
+		t.Fatalf("parse omitted glow: %v", err)
+	}
+	if omitted.Environment.Glow == nil || omitted.Environment.Glow.Intensity != nil || omitted.Environment.Glow.Threshold != nil || omitted.Environment.Glow.SoftKnee != nil {
+		t.Fatalf("omitted glow = %+v, want nil optional float pointers", omitted.Environment.Glow)
+	}
+	explicitZero, err := sceneformat.Parse([]byte("version: 4\nenvironment: {glow: {intensity: 0, threshold: 0, softKnee: 0}}\n"))
+	if err != nil {
+		t.Fatalf("parse explicit zero glow: %v", err)
+	}
+	g := explicitZero.Environment.Glow
+	if g == nil || g.Intensity == nil || *g.Intensity != 0 || g.Threshold == nil || *g.Threshold != 0 || g.SoftKnee == nil || *g.SoftKnee != 0 {
+		t.Fatalf("explicit zero glow = %+v, want non-nil zero pointers", g)
+	}
+	enc, err := sceneformat.Encode(explicitZero)
+	if err != nil {
+		t.Fatalf("encode explicit zero glow: %v", err)
+	}
+	rt, err := sceneformat.Parse(enc)
+	if err != nil {
+		t.Fatalf("re-parse explicit zero glow: %v", err)
+	}
+	rg := rt.Environment.Glow
+	if rg == nil || rg.Intensity == nil || *rg.Intensity != 0 || rg.Threshold == nil || *rg.Threshold != 0 || rg.SoftKnee == nil || *rg.SoftKnee != 0 {
+		t.Fatalf("round-trip explicit zero glow = %+v, want non-nil zero pointers", rg)
 	}
 	if _, err := sceneformat.Parse([]byte("version: 4\nenvironment: {antialiasing: taa}\n")); err == nil {
 		t.Fatal("expected invalid AA mode")
 	}
 	for name, data := range map[string]string{
-		"non-finite glow": "version: 4\nenvironment: {glow: {intensity: .nan}}\n",
-		"non-finite ssao": "version: 4\nenvironment: {ssao: {radius: .inf}}\n",
-		"non-finite dof":  "version: 4\nlayers: [{name: world, objects: [{id: camera, camera: {dof: {maxBlur: .nan}}}]}]\n",
+		"non-finite glow intensity": "version: 4\nenvironment: {glow: {intensity: .nan}}\n",
+		"negative glow intensity":   "version: 4\nenvironment: {glow: {intensity: -0.1}}\n",
+		"non-finite glow threshold": "version: 4\nenvironment: {glow: {threshold: .inf}}\n",
+		"negative glow threshold":   "version: 4\nenvironment: {glow: {threshold: -1}}\n",
+		"non-finite glow softKnee":  "version: 4\nenvironment: {glow: {softKnee: .nan}}\n",
+		"out of range softKnee":     "version: 4\nenvironment: {glow: {softKnee: 1.2}}\n",
+		"negative glow radius":      "version: 4\nenvironment: {glow: {radius: -1}}\n",
+		"non-finite ssao":           "version: 4\nenvironment: {ssao: {radius: .inf}}\n",
+		"non-finite dof":            "version: 4\nlayers: [{name: world, objects: [{id: camera, camera: {dof: {maxBlur: .nan}}}]}]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := sceneformat.Parse([]byte(data)); err == nil {

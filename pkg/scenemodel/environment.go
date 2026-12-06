@@ -187,6 +187,10 @@ type Environment struct {
 	SSAO render3d.SSAOConfig
 	// HasSSAO reports whether screen-space ambient occlusion is enabled for this environment: true whenever Doc.SSAO is set, since a zero field there keeps the default rather than turning the effect off.
 	HasSSAO bool
+	// Bloom holds the resolved render3d.BloomConfig from Doc.Glow.
+	Bloom render3d.BloomConfig
+	// HasBloom reports whether bloom/glow is enabled for this environment (Doc.Glow is set with positive intensity).
+	HasBloom bool
 	// Antialiasing is the anti-aliasing mode Doc.Antialiasing asks for, render3d.AANone when it is empty or "none". Renderer does not apply it by itself, because the caller owns the render target: for an MSAA mode, create the target with Antialiasing.SampleCount() (render3d.NewMSAATarget) and pass the same count as RendererOptions.SampleCount; for render3d.AAFXAA, draw into a single-sampled texture and run render3d.FXAAPass over it.
 	Antialiasing render3d.AAMode
 	// Lens holds the resolved camera lens and film-response post-processing settings from Doc.Lens.
@@ -199,13 +203,16 @@ type Environment struct {
 	ScreenEffectUniforms []core.Uniforms
 }
 
-// RequiresToneMapPass reports whether this environment carries color adjustments or a LUT, which only a PostTarget applies: the in-shader tone map of a Renderer drawing straight to the screen leaves them out. RenderImage uses it to choose its HDR path, and a render loop can use it the same way to decide whether to draw through a PostTarget.
+// RequiresToneMapPass reports whether this environment carries color adjustments, a LUT or bloom, which only a PostTarget applies: the in-shader tone map of a Renderer drawing straight to the screen leaves them out. RenderImage uses it to choose its HDR path, and a render loop can use it the same way to decide whether to draw through a PostTarget.
 func (e Environment) RequiresToneMapPass() bool {
-	return e.ColorAdjust.Enabled || e.LUTImage != nil
+	return e.ColorAdjust.Enabled || e.LUTImage != nil || e.HasBloom
 }
 
-// ForQuality returns a copy of e adjusted for preset: when preset disables SSR or auto exposure (such as quality.DefaultPreset(quality.Low)), HasSSR and HasAutoExposure / AutoExposure.Enabled are turned off while color adjustments and tone mapping stay intact.
+// ForQuality returns a copy of e adjusted for preset: when preset disables bloom, SSR or auto exposure (such as quality.DefaultPreset(quality.Low)), HasBloom, HasSSR and HasAutoExposure / AutoExposure.Enabled are turned off while color adjustments and tone mapping stay intact.
 func (e Environment) ForQuality(preset quality.Preset) Environment {
+	if !preset.AllowBloom() {
+		e.HasBloom = false
+	}
 	if !preset.AllowSSR() {
 		e.HasSSR = false
 	}
@@ -854,6 +861,28 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 		}
 		env.SSR = ssr
 		env.HasSSR = doc.SSR.EffectiveEnabled()
+	}
+
+	if doc.Glow != nil {
+		bloom := render3d.DefaultBloomConfig()
+		if doc.Glow.Threshold != nil {
+			bloom.Threshold = *doc.Glow.Threshold
+		}
+		if doc.Glow.SoftKnee != nil {
+			bloom.SoftKnee = *doc.Glow.SoftKnee
+		}
+		if doc.Glow.Intensity != nil {
+			bloom.Intensity = *doc.Glow.Intensity
+		}
+		if doc.Glow.Radius != 0 {
+			bloom.Radius = float32(doc.Glow.Radius)
+		}
+		bloom.HalfRes = doc.Glow.HalfRes
+		if err := bloom.Validate(); err != nil {
+			return Environment{}, fmt.Errorf("scenemodel: environment glow: %w", err)
+		}
+		env.Bloom = bloom
+		env.HasBloom = bloom.Intensity > 0
 	}
 	env.Antialiasing = antialiasingMode(doc.Antialiasing)
 	if doc.Lens != nil {

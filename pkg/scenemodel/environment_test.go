@@ -627,6 +627,170 @@ func TestEnvironmentRequiresToneMapPass(t *testing.T) {
 	if !build(&sceneformat.EnvironmentDoc{Adjustments: &sceneformat.ColorAdjustDoc{Saturation: 0.5}}).RequiresToneMapPass() {
 		t.Error("environment.adjustments not detected")
 	}
+	if !build(&sceneformat.EnvironmentDoc{Glow: &sceneformat.GlowDoc{}}).RequiresToneMapPass() {
+		t.Error("environment.glow not detected")
+	}
+	if build(&sceneformat.EnvironmentDoc{Glow: &sceneformat.GlowDoc{Intensity: sceneformat.Float32(0)}}).RequiresToneMapPass() {
+		t.Error("environment.glow with intensity 0 should not require a tone map pass")
+	}
+}
+
+func TestBuildEnvironmentGlowAndQuality(t *testing.T) {
+	def := render3d.DefaultBloomConfig()
+	tests := []struct {
+		name      string
+		glow      *sceneformat.GlowDoc
+		wantHas   bool
+		wantBloom render3d.BloomConfig
+	}{
+		{
+			name:    "nil glow",
+			glow:    nil,
+			wantHas: false,
+		},
+		{
+			name:    "omitted fields take defaults",
+			glow:    &sceneformat.GlowDoc{},
+			wantHas: true,
+			wantBloom: render3d.BloomConfig{
+				Threshold:  def.Threshold,
+				SoftKnee:   def.SoftKnee,
+				Intensity:  def.Intensity,
+				Radius:     def.Radius,
+				BlurPasses: def.BlurPasses,
+				HalfRes:    false,
+			},
+		},
+		{
+			name: "explicit zero threshold and softKnee preserved",
+			glow: &sceneformat.GlowDoc{
+				Threshold: sceneformat.Float32(0),
+				SoftKnee:  sceneformat.Float32(0),
+			},
+			wantHas: true,
+			wantBloom: render3d.BloomConfig{
+				Threshold:  0,
+				SoftKnee:   0,
+				Intensity:  def.Intensity,
+				Radius:     def.Radius,
+				BlurPasses: def.BlurPasses,
+				HalfRes:    false,
+			},
+		},
+		{
+			name: "explicit zero intensity kept and disables HasBloom",
+			glow: &sceneformat.GlowDoc{
+				Intensity: sceneformat.Float32(0),
+				Threshold: sceneformat.Float32(0),
+				SoftKnee:  sceneformat.Float32(0),
+			},
+			wantHas: false,
+			wantBloom: render3d.BloomConfig{
+				Threshold:  0,
+				SoftKnee:   0,
+				Intensity:  0,
+				Radius:     def.Radius,
+				BlurPasses: def.BlurPasses,
+				HalfRes:    false,
+			},
+		},
+		{
+			name: "radius int to float and halfRes true",
+			glow: &sceneformat.GlowDoc{
+				Intensity: sceneformat.Float32(1.2),
+				Threshold: sceneformat.Float32(1.5),
+				SoftKnee:  sceneformat.Float32(0.25),
+				Radius:    3,
+				HalfRes:   true,
+			},
+			wantHas: true,
+			wantBloom: render3d.BloomConfig{
+				Threshold:  1.5,
+				SoftKnee:   0.25,
+				Intensity:  1.2,
+				Radius:     3,
+				BlurPasses: def.BlurPasses,
+				HalfRes:    true,
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := &sceneformat.SceneDoc{
+				Version:     sceneformat.CurrentVersion,
+				Name:        "Glow",
+				Environment: &sceneformat.EnvironmentDoc{Glow: tc.glow},
+				Layers:      []sceneformat.LayerDoc{{Name: "world"}},
+			}
+			built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if built.Environment.HasBloom != tc.wantHas {
+				t.Fatalf("HasBloom = %v, want %v", built.Environment.HasBloom, tc.wantHas)
+			}
+			if built.Environment.Bloom != tc.wantBloom {
+				t.Fatalf("Bloom = %+v, want %+v", built.Environment.Bloom, tc.wantBloom)
+			}
+		})
+	}
+
+	// Quality gating: Low turns HasBloom off; Medium/High keep it on; explicit Preset.Bloom overrides Effects.
+	doc := &sceneformat.SceneDoc{
+		Version:     sceneformat.CurrentVersion,
+		Name:        "GlowQuality",
+		Environment: &sceneformat.EnvironmentDoc{Glow: &sceneformat.GlowDoc{Intensity: sceneformat.Float32(1.1)}},
+		Layers:      []sceneformat.LayerDoc{{Name: "world"}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !built.Environment.HasBloom {
+		t.Fatal("expected HasBloom true before quality filtering")
+	}
+	if low := built.Environment.ForQuality(quality.DefaultPreset(quality.Low)); low.HasBloom {
+		t.Fatal("ForQuality(Low) kept HasBloom enabled")
+	}
+	if med := built.Environment.ForQuality(quality.DefaultPreset(quality.Medium)); !med.HasBloom {
+		t.Fatal("ForQuality(Medium) disabled HasBloom")
+	}
+	if high := built.Environment.ForQuality(quality.DefaultPreset(quality.High)); !high.HasBloom {
+		t.Fatal("ForQuality(High) disabled HasBloom")
+	}
+	allowTrue := true
+	lowOverride := quality.DefaultPreset(quality.Low)
+	lowOverride.Bloom = &allowTrue
+	if got := built.Environment.ForQuality(lowOverride); !got.HasBloom {
+		t.Fatal("ForQuality with Bloom=true override did not keep HasBloom enabled")
+	}
+	allowFalse := false
+	highOverride := quality.DefaultPreset(quality.High)
+	highOverride.Bloom = &allowFalse
+	if got := built.Environment.ForQuality(highOverride); got.HasBloom {
+		t.Fatal("ForQuality with Bloom=false override did not disable HasBloom")
+	}
+
+	// Invalid programmatic GlowDoc values (negative radius, NaN/Inf/negative floats) must fail Build.
+	for name, bad := range map[string]*sceneformat.GlowDoc{
+		"negative radius":    {Radius: -2},
+		"negative intensity": {Intensity: sceneformat.Float32(-0.5)},
+		"NaN threshold":      {Threshold: sceneformat.Float32(float32(math.NaN()))},
+		"Inf softKnee":       {SoftKnee: sceneformat.Float32(float32(math.Inf(1)))},
+	} {
+		t.Run("invalid_"+name, func(t *testing.T) {
+			badDoc := &sceneformat.SceneDoc{
+				Version:     sceneformat.CurrentVersion,
+				Name:        "BadGlow",
+				Environment: &sceneformat.EnvironmentDoc{Glow: bad},
+				Layers:      []sceneformat.LayerDoc{{Name: "world"}},
+			}
+			if _, err := scenemodel.Build(badDoc, scene3d.NewScene().Root(), nil); err == nil {
+				t.Errorf("Build succeeded for %s, want error", name)
+			}
+		})
+	}
 }
 
 func TestBuildEnvironmentSSAOAndQuality(t *testing.T) {

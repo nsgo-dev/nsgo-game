@@ -115,6 +115,8 @@ type Preset struct {
 	SSR *bool `yaml:"ssr,omitempty"`
 	// AutoExposure optionally overrides whether 3D auto exposure is allowed at this tier; when nil, AllowAutoExposure follows Effects (disabled on Low, enabled on Medium and High).
 	AutoExposure *bool `yaml:"auto_exposure,omitempty"`
+	// Bloom optionally overrides whether 3D bloom/glow is allowed at this tier; when nil, AllowBloom follows Effects (disabled on Low, enabled on Medium and High).
+	Bloom *bool `yaml:"bloom,omitempty"`
 }
 
 // AllowSSR reports whether 3D screen-space reflections are allowed under p: *p.SSR when explicitly configured, otherwise p.Effects (false for DefaultPreset(Low), true for Medium and High).
@@ -129,6 +131,14 @@ func (p Preset) AllowSSR() bool {
 func (p Preset) AllowAutoExposure() bool {
 	if p.AutoExposure != nil {
 		return *p.AutoExposure
+	}
+	return p.Effects
+}
+
+// AllowBloom reports whether 3D bloom/glow is allowed under p: *p.Bloom when explicitly configured, otherwise p.Effects (false for DefaultPreset(Low), true for Medium and High).
+func (p Preset) AllowBloom() bool {
+	if p.Bloom != nil {
+		return *p.Bloom
 	}
 	return p.Effects
 }

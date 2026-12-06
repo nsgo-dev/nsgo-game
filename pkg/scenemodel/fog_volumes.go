@@ -233,8 +233,8 @@ func (r *Renderer) appendFogVolumeItems() {
 	}
 	r.fogVols.volumes = r.fogVols.volumes[:0]
 	r.fogVols.volumeSmokeIdx = r.fogVols.volumeSmokeIdx[:0]
-	// The auxiliary passes write exact depth, normal and ID values, which a fog volume composited over them would change; with no volume planned, uploadFogVolumes prepares none and RecordScene composites none.
-	if r.shading.auxiliary() {
+	// The auxiliary passes write exact depth, normal and ID values, which a fog volume composited over them would change; on a bloom-enabled renderer, fog volumes target the HDR format and only run in ShadingLit.
+	if r.shading.auxiliary() || (r.bloomPost != nil && r.shading != ShadingLit) {
 		return
 	}
 	r.fogVols.volumes = r.built.ActiveFogVolumes(r.fogVols.volumes)

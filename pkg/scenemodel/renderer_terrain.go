@@ -450,10 +450,8 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s terrain shader: %w", s, err)
 	}
-	colorFormat := opts.ColorFormat
-	if colorFormat == gpu.FormatUndefined {
-		colorFormat = r.dev.SurfaceFormat()
-	}
+	colorFormat := r.colorFormatFor(s)
+	sampleCount := r.sampleCountFor(s)
 	depthFormat := opts.DepthFormat
 	if depthFormat == gpu.FormatUndefined {
 		depthFormat = gpu.FormatDepth24Plus
@@ -478,7 +476,7 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullBack},
 		DepthStencil:  &gpu.DepthStencilState{Format: depthFormat, DepthWrite: true, DepthCompare: gpu.CompareLess},
 		Targets:       []gpu.ColorTargetState{{Format: colorFormat, WriteMask: gpu.ColorWriteAll}},
-		SampleCount:   opts.SampleCount,
+		SampleCount:   sampleCount,
 		Retained:      opts.Retained,
 	})
 	if err != nil {
@@ -573,7 +571,7 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 			DepthStencil:  depth,
 			Targets:       []gpu.ColorTargetState{target},
-			SampleCount:   opts.SampleCount,
+			SampleCount:   sampleCount,
 			Retained:      opts.Retained,
 		})
 		if err != nil {

@@ -210,18 +210,30 @@ const (
 	ProjectionOrthographic ProjectionKind = "orthographic"
 )
 
-// GlowDoc configures bloom/glow extraction and compositing (EnvironmentDoc.Glow). The scene format records it for the renderer, which does not read it yet.
+// GlowDoc configures bloom/glow extraction and compositing (EnvironmentDoc.Glow). Omitted intensity, threshold and softKnee take render3d.DefaultBloomConfig's values, while an explicit 0 is kept; omitted radius (0) uses the default radius. A material file's emissive color is at most 1.0 per channel, so a plain emissive surface needs threshold <= 1; HDR emission above 1.0 comes from emissiveMap.strength > 1 or glTF KHR_materials_emissive_strength.
 type GlowDoc struct {
-	// Intensity scales the bloom added back to the image; must be finite and non-negative.
-	Intensity float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
-	// Threshold is the brightness above which a pixel blooms; must be finite and non-negative.
-	Threshold float32 `yaml:"threshold,omitempty" schema:"minimum=0"`
-	// SoftKnee softens the threshold's cutoff, in [0, 1].
-	SoftKnee float32 `yaml:"softKnee,omitempty" schema:"minimum=0,maximum=1"`
-	// Radius is the blur radius in pixels; must be non-negative.
+	// Intensity scales the bloom added back to the image; nil defaults to render3d.DefaultBloomConfig().Intensity (0.6). Must be finite and non-negative.
+	Intensity *float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
+	// Threshold is the brightness above which a pixel blooms; nil defaults to render3d.DefaultBloomConfig().Threshold (0.8). Must be finite and non-negative.
+	Threshold *float32 `yaml:"threshold,omitempty" schema:"minimum=0"`
+	// SoftKnee softens the threshold's cutoff, in [0, 1]; nil defaults to render3d.DefaultBloomConfig().SoftKnee (0.5).
+	SoftKnee *float32 `yaml:"softKnee,omitempty" schema:"minimum=0,maximum=1"`
+	// Radius is the blur radius in pixels; must be non-negative, and 0 uses render3d.DefaultBloomConfig().Radius (1.5).
 	Radius int `yaml:"radius,omitempty" schema:"minimum=0"`
 	// HalfRes computes the bloom at half resolution.
 	HalfRes bool `yaml:"halfRes,omitempty"`
+}
+
+// Clone returns a deep copy of g, or nil when g is nil.
+func (g *GlowDoc) Clone() *GlowDoc {
+	if g == nil {
+		return nil
+	}
+	out := *g
+	out.Intensity = clonePtr(g.Intensity)
+	out.Threshold = clonePtr(g.Threshold)
+	out.SoftKnee = clonePtr(g.SoftKnee)
+	return &out
 }
 
 // SSAODoc configures screen-space ambient occlusion (EnvironmentDoc.SSAO). Its presence turns SSAO on, and each zero field keeps render3d.DefaultSSAOConfig's value; omit the whole block to leave SSAO off. The scene model resolves it, but the renderer does not draw it yet.
@@ -972,11 +984,7 @@ func (e *EnvironmentDoc) Clone() *EnvironmentDoc {
 	out.Adjustments = e.Adjustments.Clone()
 	out.AutoExposure = e.AutoExposure.Clone()
 	out.SSR = e.SSR.Clone()
-
-	if e.Glow != nil {
-		glow := *e.Glow
-		out.Glow = &glow
-	}
+	out.Glow = e.Glow.Clone()
 	if e.SSAO != nil {
 		ssao := *e.SSAO
 		out.SSAO = &ssao
@@ -1124,14 +1132,14 @@ func validateEnvironment(version int, env *EnvironmentDoc) error {
 	}
 
 	if env.Glow != nil {
-		for _, nv := range []namedFloat{{"intensity", env.Glow.Intensity}, {"threshold", env.Glow.Threshold}} {
-			name, value := nv.name, nv.value
-			if !isFinite(value) || value < 0 {
-				return fieldErr(at(ep, "glow", name), "sceneformat: glow %s %v must be finite and non-negative", name, value)
-			}
+		if env.Glow.Intensity != nil && (!isFinite(*env.Glow.Intensity) || *env.Glow.Intensity < 0) {
+			return fieldErr(at(ep, "glow", "intensity"), "sceneformat: glow intensity %v must be finite and non-negative", *env.Glow.Intensity)
 		}
-		if !isFinite(env.Glow.SoftKnee) || env.Glow.SoftKnee < 0 || env.Glow.SoftKnee > 1 {
-			return fieldErr(at(ep, "glow", "softKnee"), "sceneformat: glow softKnee %v must be finite and in [0, 1]", env.Glow.SoftKnee)
+		if env.Glow.Threshold != nil && (!isFinite(*env.Glow.Threshold) || *env.Glow.Threshold < 0) {
+			return fieldErr(at(ep, "glow", "threshold"), "sceneformat: glow threshold %v must be finite and non-negative", *env.Glow.Threshold)
+		}
+		if env.Glow.SoftKnee != nil && (!isFinite(*env.Glow.SoftKnee) || *env.Glow.SoftKnee < 0 || *env.Glow.SoftKnee > 1) {
+			return fieldErr(at(ep, "glow", "softKnee"), "sceneformat: glow softKnee %v must be finite and in [0, 1]", *env.Glow.SoftKnee)
 		}
 		if env.Glow.Radius < 0 {
 			return fieldErr(at(ep, "glow", "radius"), "sceneformat: glow radius must be non-negative")

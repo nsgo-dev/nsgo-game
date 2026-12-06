@@ -1880,29 +1880,29 @@
       "additionalProperties": false
     },
     "GlowDoc": {
-      "description": "GlowDoc configures bloom/glow extraction and compositing (EnvironmentDoc.Glow). The scene format records it for the renderer, which does not read it yet.",
+      "description": "GlowDoc configures bloom/glow extraction and compositing (EnvironmentDoc.Glow). Omitted intensity, threshold and softKnee take render3d.DefaultBloomConfig's values, while an explicit 0 is kept; omitted radius (0) uses the default radius. A material file's emissive color is at most 1.0 per channel, so a plain emissive surface needs threshold <= 1; HDR emission above 1.0 comes from emissiveMap.strength > 1 or glTF KHR_materials_emissive_strength.",
       "type": "object",
       "properties": {
         "intensity": {
-          "description": "Intensity scales the bloom added back to the image; must be finite and non-negative.",
+          "description": "Intensity scales the bloom added back to the image; nil defaults to render3d.DefaultBloomConfig().Intensity (0.6). Must be finite and non-negative.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "threshold": {
-          "description": "Threshold is the brightness above which a pixel blooms; must be finite and non-negative.",
+          "description": "Threshold is the brightness above which a pixel blooms; nil defaults to render3d.DefaultBloomConfig().Threshold (0.8). Must be finite and non-negative.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "softKnee": {
-          "description": "SoftKnee softens the threshold's cutoff, in [0, 1].",
+          "description": "SoftKnee softens the threshold's cutoff, in [0, 1]; nil defaults to render3d.DefaultBloomConfig().SoftKnee (0.5).",
           "type": "number",
           "minimum": 0,
           "maximum": 1
         },
         "radius": {
-          "description": "Radius is the blur radius in pixels; must be non-negative.",
+          "description": "Radius is the blur radius in pixels; must be non-negative, and 0 uses render3d.DefaultBloomConfig().Radius (1.5).",
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854776000

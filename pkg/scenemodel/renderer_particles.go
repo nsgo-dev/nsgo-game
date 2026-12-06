@@ -13,9 +13,11 @@ import (
 )
 
 type particlePipeKey struct {
-	blend    particles.ParticleBlendMode
-	textured bool
-	flipbook bool
+	blend       particles.ParticleBlendMode
+	textured    bool
+	flipbook    bool
+	colorFormat gpu.TextureFormat
+	sampleCount int
 }
 
 type particleEmitterGPU struct {
@@ -177,13 +179,11 @@ func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, tex
 	if r.particlePipes == nil {
 		r.particlePipes = make(map[particlePipeKey]*gpu.Pipeline)
 	}
-	key := particlePipeKey{blend: blend, textured: textured, flipbook: flipbook}
+	colorFmt := r.colorFormatFor(r.shading)
+	sampleCount := r.sampleCountFor(r.shading)
+	key := particlePipeKey{blend: blend, textured: textured, flipbook: flipbook, colorFormat: colorFmt, sampleCount: sampleCount}
 	if p, ok := r.particlePipes[key]; ok && p != nil {
 		return p, nil
-	}
-	colorFmt := r.opts.ColorFormat
-	if colorFmt == gpu.FormatUndefined {
-		colorFmt = r.dev.SurfaceFormat()
 	}
 	depthFmt := r.opts.DepthFormat
 	if depthFmt == gpu.FormatUndefined {
@@ -208,7 +208,7 @@ func (r *Renderer) ensureParticlePipeline(blend particles.ParticleBlendMode, tex
 		DepthWrite:    false,
 		Blend:         blend,
 		Flipbook:      flipbook,
-		SampleCount:   r.opts.SampleCount,
+		SampleCount:   sampleCount,
 		Retained:      r.opts.Retained,
 	})
 	if err != nil {
