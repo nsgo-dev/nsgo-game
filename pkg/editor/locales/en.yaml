@@ -2000,6 +2000,8 @@ strings:
   envPanel.camera.currentLabel: Current Camera
   envPanel.camera.far: Far
   envPanel.camera.farLabel: Far Clip
+  envPanel.camera.focalLength: Focal
+  envPanel.camera.focalLengthLabel: Focal Length (mm)
   envPanel.camera.fov: FOV
   envPanel.camera.fovLabel: Field of View
   envPanel.camera.lookThrough: Look Through

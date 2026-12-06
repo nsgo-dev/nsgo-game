@@ -2000,6 +2000,8 @@ strings:
   envPanel.camera.currentLabel: 当前摄像机
   envPanel.camera.far: 远裁剪面
   envPanel.camera.farLabel: 远裁剪面
+  envPanel.camera.focalLength: 焦距
+  envPanel.camera.focalLengthLabel: 焦距（毫米）
   envPanel.camera.fov: 视场角
   envPanel.camera.fovLabel: 视场角
   envPanel.camera.lookThrough: 从此视角查看

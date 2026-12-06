@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/expr"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
@@ -392,6 +393,15 @@ type Clip struct {
 	FOV *float32 `yaml:"fov,omitempty" schema:"exclusiveMinimum=0,exclusiveMaximum=180"`
 	// FromFOV is the optional starting vertical field of view in degrees, in (0, 180), for a 3D camera "move" clip.
 	FromFOV *float32 `yaml:"fromFov,omitempty" schema:"exclusiveMinimum=0,exclusiveMaximum=180"`
+	// FocalLength is the optional perspective lens focal length in millimetres (positive) for 3D camera clips ("shot", "move", "orbit", "dolly", "useCamera"); mutually exclusive with FOV.
+	FocalLength *float32 `yaml:"focalLength,omitempty" schema:"exclusiveMinimum=0"`
+	// FromFocalLength is the optional starting perspective lens focal length in millimetres (positive) for a 3D camera "move" clip; mutually exclusive with FromFOV and requires FocalLength.
+	FromFocalLength *float32 `yaml:"fromFocalLength,omitempty" schema:"exclusiveMinimum=0"`
+	// SensorWidth and SensorHeight are optional physical sensor dimensions in millimetres (positive, defaulting to 36 and 24) when FocalLength is set.
+	SensorWidth  *float32 `yaml:"sensorWidth,omitempty" schema:"exclusiveMinimum=0"`
+	SensorHeight *float32 `yaml:"sensorHeight,omitempty" schema:"exclusiveMinimum=0"`
+	// SensorFit selects "auto", "horizontal" or "vertical" sensor fitting when FocalLength is set; empty defaults to "auto".
+	SensorFit scene3d.SensorFit `yaml:"sensorFit,omitempty" schema:"enum=auto|horizontal|vertical"`
 	// Path names a Path3D scene object ID followed by a 3D camera "dolly" clip, a 3D actor "move3d" clip or a "splineik" clip.
 	Path string `yaml:"path,omitempty"`
 	// Orient selects how a path-following move3d or dolly clip aligns its rotation. Empty defaults to yaw for move3d and level for dolly.
@@ -1044,7 +1054,7 @@ func checkClip(ti, ci int, tr *Track, cl *Clip, length time.Duration, clipIDs ma
 		p    *float32
 	}{
 		{"fromX", cl.FromX}, {"fromY", cl.FromY}, {"toX", cl.ToX}, {"toY", cl.ToY},
-		{"zoom", cl.Zoom}, {"fov", cl.FOV}, {"fromFov", cl.FromFOV},
+		{"zoom", cl.Zoom}, {"fov", cl.FOV}, {"fromFov", cl.FromFOV}, {"focalLength", cl.FocalLength}, {"fromFocalLength", cl.FromFocalLength}, {"sensorWidth", cl.SensorWidth}, {"sensorHeight", cl.SensorHeight},
 		{"radius", cl.Radius}, {"height", cl.Height}, {"startAngle", cl.StartAngle}, {"endAngle", cl.EndAngle},
 		{"fromYaw", cl.FromYaw}, {"toYaw", cl.ToYaw},
 		{"speed", cl.Speed}, {"volume", cl.Volume}, {"influence", cl.Influence},
@@ -1143,6 +1153,7 @@ func has3DCameraFields(cl *Clip) bool {
 		cl.FromLookAt != nil || cl.ToLookAt != nil ||
 		cl.FromEuler != nil || cl.ToEuler != nil ||
 		cl.Offset != nil || cl.FOV != nil || cl.FromFOV != nil ||
+		cl.FocalLength != nil || cl.FromFocalLength != nil || cl.SensorWidth != nil || cl.SensorHeight != nil || cl.SensorFit != "" ||
 		cl.Path != "" || cl.Orient != "" || cl.Radius != nil || cl.Height != nil ||
 		cl.StartAngle != nil || cl.EndAngle != nil || hasShakeFields(cl)
 }
@@ -1204,6 +1215,7 @@ func hasAimOther3DFields(cl *Clip) bool {
 	return cl.Pos != nil || cl.LookAt != nil || cl.Euler != nil ||
 		cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil ||
 		cl.FromEuler != nil || cl.ToEuler != nil || cl.FOV != nil || cl.FromFOV != nil ||
+		cl.FocalLength != nil || cl.FromFocalLength != nil || cl.SensorWidth != nil || cl.SensorHeight != nil || cl.SensorFit != "" ||
 		cl.Path != "" || cl.Orient != "" || cl.Radius != nil || cl.Height != nil || cl.StartAngle != nil || cl.EndAngle != nil
 }
 
@@ -1370,6 +1382,26 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 	if cl.FromFOV != nil && (*cl.FromFOV <= 0 || *cl.FromFOV >= 180) {
 		return loaderr.Errorf(loaderr.Join(cPath, "fromFov"), "set fromFov to a vertical angle in degrees between 0 and 180", "%s (camera): fromFov must be in (0, 180), got %v", prefix, *cl.FromFOV)
 	}
+	if cl.FOV != nil && cl.FocalLength != nil {
+		return loaderr.Errorf(loaderr.Join(cPath, "focalLength"), "set either fov or focalLength on a camera clip", "%s (camera): fov and focalLength are mutually exclusive", prefix)
+	}
+	if cl.FromFOV != nil && cl.FromFocalLength != nil {
+		return loaderr.Errorf(loaderr.Join(cPath, "fromFocalLength"), "set either fromFov or fromFocalLength on a camera move clip", "%s (camera): fromFov and fromFocalLength are mutually exclusive", prefix)
+	}
+	if cl.SensorFit != "" && cl.SensorFit != scene3d.SensorFitAuto && cl.SensorFit != scene3d.SensorFitHorizontal && cl.SensorFit != scene3d.SensorFitVertical {
+		return loaderr.Errorf(loaderr.Join(cPath, "sensorFit"), "set sensorFit to auto, horizontal or vertical", "%s (camera): unknown sensorFit %q", prefix, cl.SensorFit)
+	}
+	if (cl.SensorWidth != nil || cl.SensorHeight != nil || cl.SensorFit != "") && cl.FocalLength == nil {
+		return loaderr.Errorf(loaderr.Join(cPath, "focalLength"), "set focalLength when sensor fields are present", "%s (camera): sensor fields require focalLength", prefix)
+	}
+	for _, fp := range []struct {
+		name string
+		p    *float32
+	}{{"focalLength", cl.FocalLength}, {"fromFocalLength", cl.FromFocalLength}, {"sensorWidth", cl.SensorWidth}, {"sensorHeight", cl.SensorHeight}} {
+		if fp.p != nil && *fp.p <= 0 {
+			return loaderr.Errorf(loaderr.Join(cPath, fp.name), "set a finite positive value", "%s (camera): %s must be positive", prefix, fp.name)
+		}
+	}
 	if cl.Radius != nil && *cl.Radius <= 0 {
 		return loaderr.Errorf(loaderr.Join(cPath, "radius"), "set radius to a positive number", "%s (camera): radius must be positive, got %v", prefix, *cl.Radius)
 	}
@@ -1435,7 +1467,7 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 		if hasShakeFields(cl) {
 			return loaderr.Errorf(cPath, "remove posAmplitude, rotAmplitude, frequency, decay, strength and seed, or change action to shake", "%s (camera shot): shake fields are only valid on shake", prefix)
 		}
-		if cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.FromFOV != nil || cl.Path != "" || cl.Orient != "" || cl.Radius != nil || cl.Height != nil || cl.StartAngle != nil || cl.EndAngle != nil {
+		if cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.FromFOV != nil || cl.FromFocalLength != nil || cl.Path != "" || cl.Orient != "" || cl.Radius != nil || cl.Height != nil || cl.StartAngle != nil || cl.EndAngle != nil {
 			return loaderr.Errorf(cPath, "remove fields that do not belong on a camera shot clip", "%s (camera shot): uses fields belonging to another camera action", prefix)
 		}
 		if cl.Pos == nil {
@@ -1468,7 +1500,7 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 			return loaderr.Errorf(cPath, "remove posAmplitude, rotAmplitude, frequency, decay, strength and seed, or change action to shake", "%s (camera move): shake fields are only valid on shake", prefix)
 		}
 		if cl.Pos != nil || cl.LookAt != nil || cl.Euler != nil || cl.Path != "" || cl.Orient != "" || cl.Radius != nil || cl.Height != nil || cl.StartAngle != nil || cl.EndAngle != nil {
-			return loaderr.Errorf(cPath, "use fromPos/toPos, fromLookAt/toLookAt, fromEuler/toEuler, target and fromFov/fov on a camera move clip", "%s (camera move): uses fields belonging to another camera action", prefix)
+			return loaderr.Errorf(cPath, "use fromPos/toPos, fromLookAt/toLookAt, fromEuler/toEuler, target and fromFov/fov or fromFocalLength/focalLength on a camera move clip", "%s (camera move): uses fields belonging to another camera action", prefix)
 		}
 		hasTarget := strings.TrimSpace(cl.Target) != ""
 		hasLookAt := cl.FromLookAt != nil || cl.ToLookAt != nil
@@ -1498,8 +1530,11 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 		if cl.FromFOV != nil && cl.FOV == nil {
 			return loaderr.Errorf(loaderr.Join(cPath, "fov"), "set fov when fromFov is set", "%s (camera move): fromFov requires fov", prefix)
 		}
-		if cl.ToPos == nil && cl.ToLookAt == nil && cl.ToEuler == nil && !hasTarget && cl.FOV == nil {
-			return loaderr.Errorf(cPath, "set toPos, toLookAt, toEuler, target or fov on the camera move clip", "%s (camera move): requires toPos, toLookAt, toEuler, target or fov", prefix)
+		if cl.FromFocalLength != nil && cl.FocalLength == nil {
+			return loaderr.Errorf(loaderr.Join(cPath, "focalLength"), "set focalLength when fromFocalLength is set", "%s (camera move): fromFocalLength requires focalLength", prefix)
+		}
+		if cl.ToPos == nil && cl.ToLookAt == nil && cl.ToEuler == nil && !hasTarget && cl.FOV == nil && cl.FocalLength == nil {
+			return loaderr.Errorf(cPath, "set toPos, toLookAt, toEuler, target, fov or focalLength on the camera move clip", "%s (camera move): requires toPos, toLookAt, toEuler, target, fov or focalLength", prefix)
 		}
 	case ActionOrbit:
 		if has2DCameraFields(cl) {
@@ -1508,7 +1543,7 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 		if hasShakeFields(cl) {
 			return loaderr.Errorf(cPath, "remove posAmplitude, rotAmplitude, frequency, decay, strength and seed, or change action to shake", "%s (camera orbit): shake fields are only valid on shake", prefix)
 		}
-		if cl.Pos != nil || cl.Euler != nil || cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.FromFOV != nil || cl.Path != "" || cl.Orient != "" {
+		if cl.Pos != nil || cl.Euler != nil || cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.FromFOV != nil || cl.FromFocalLength != nil || cl.Path != "" || cl.Orient != "" {
 			return loaderr.Errorf(cPath, "remove fields that do not belong on a camera orbit clip", "%s (camera orbit): uses fields belonging to another camera action", prefix)
 		}
 		hasTarget := strings.TrimSpace(cl.Target) != ""
@@ -1532,7 +1567,7 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 		if hasShakeFields(cl) {
 			return loaderr.Errorf(cPath, "remove posAmplitude, rotAmplitude, frequency, decay, strength and seed, or change action to shake", "%s (camera dolly): shake fields are only valid on shake", prefix)
 		}
-		if cl.Pos != nil || cl.Euler != nil || cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.FromFOV != nil || cl.Radius != nil || cl.Height != nil || cl.StartAngle != nil || cl.EndAngle != nil {
+		if cl.Pos != nil || cl.Euler != nil || cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.FromFOV != nil || cl.FromFocalLength != nil || cl.Radius != nil || cl.Height != nil || cl.StartAngle != nil || cl.EndAngle != nil {
 			return loaderr.Errorf(cPath, "remove fields that do not belong on a camera dolly clip", "%s (camera dolly): uses fields belonging to another camera action", prefix)
 		}
 		if strings.TrimSpace(cl.Path) == "" {
@@ -1560,8 +1595,8 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 		if hasShakeFields(cl) {
 			return loaderr.Errorf(cPath, "remove posAmplitude, rotAmplitude, frequency, decay, strength and seed, or change action to shake", "%s (camera useCamera): shake fields are only valid on shake", prefix)
 		}
-		if cl.Pos != nil || cl.LookAt != nil || cl.Euler != nil || cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.Offset != nil || cl.FromFOV != nil || cl.Path != "" || cl.Orient != "" || cl.Radius != nil || cl.Height != nil || cl.StartAngle != nil || cl.EndAngle != nil {
-			return loaderr.Errorf(cPath, "remove fields other than target and optional fov from a useCamera clip", "%s (camera useCamera): uses fields belonging to another camera action", prefix)
+		if cl.Pos != nil || cl.LookAt != nil || cl.Euler != nil || cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.Offset != nil || cl.FromFOV != nil || cl.FromFocalLength != nil || cl.Path != "" || cl.Orient != "" || cl.Radius != nil || cl.Height != nil || cl.StartAngle != nil || cl.EndAngle != nil {
+			return loaderr.Errorf(cPath, "remove fields other than target and optional fov or focalLength from a useCamera clip", "%s (camera useCamera): uses fields belonging to another camera action", prefix)
 		}
 		if strings.TrimSpace(cl.Target) == "" {
 			return loaderr.Errorf(loaderr.Join(cPath, "target"), "set target to the 3D camera object id in the scene", "%s (camera useCamera): requires target", prefix)
@@ -1577,6 +1612,7 @@ func checkActorClip(cPath, prefix string, cl *Clip) error {
 		cl.Pos != nil || cl.LookAt != nil || cl.Euler != nil ||
 		cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil ||
 		cl.Offset != nil || cl.FOV != nil || cl.FromFOV != nil ||
+		cl.FocalLength != nil || cl.FromFocalLength != nil || cl.SensorWidth != nil || cl.SensorHeight != nil || cl.SensorFit != "" ||
 		cl.Radius != nil || cl.Height != nil || cl.StartAngle != nil || cl.EndAngle != nil || hasShakeFields(cl) ||
 		cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || hasExtendedClipFields(cl) {
 		return loaderr.Errorf(cPath, "remove fields that do not belong on an actor clip", "%s (actor): uses fields belonging to another track kind", prefix)

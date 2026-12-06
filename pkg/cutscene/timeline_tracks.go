@@ -1087,7 +1087,7 @@ func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight
 	var cur float32
 	switch field {
 	case "fov":
-		cur = cam.EffectiveFOV()
+		cur = cam.FOVYDegrees(p.aspect3D)
 	case "orthoHeight":
 		cur = cam.EffectiveOrthoHeight()
 	case "near":
@@ -1105,6 +1105,10 @@ func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight
 	case "fov":
 		v = min(max(v, 0.001), 179.999)
 		cam.FOV = &v
+		cam.FocalLength = nil
+		cam.SensorWidth = nil
+		cam.SensorHeight = nil
+		cam.SensorFit = ""
 	case "orthoHeight":
 		v = max(v, 0.001)
 		cam.OrthoHeight = &v

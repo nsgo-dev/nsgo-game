@@ -9,6 +9,45 @@ import (
 	"github.com/nsgo-dev/game/pkg/save"
 )
 
+// SensorFit selects which sensor dimension a focal-length lens fits to the viewport.
+type SensorFit string
+
+const (
+	// SensorFitAuto fits the sensor width to the larger viewport dimension, matching Blender's Auto sensor fit.
+	SensorFitAuto SensorFit = "auto"
+	// SensorFitHorizontal fits the sensor width to the viewport width.
+	SensorFitHorizontal SensorFit = "horizontal"
+	// SensorFitVertical fits the sensor height to the viewport height.
+	SensorFitVertical SensorFit = "vertical"
+)
+
+func isFinitePos32(v float32) bool {
+	f := float64(v)
+	return !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0
+}
+
+// FOVYFromFocalLength converts a lens focal length and sensor dimensions (in millimetres) to a vertical field of view in radians for the given viewport aspect ratio (width / height). SensorFitAuto and the empty string apply sensorWidthMM to the larger viewport dimension, matching Blender's Auto rule. Non-finite or non-positive focal length or sensor dimensions fall back to 60 degrees; a non-finite or non-positive aspect falls back to 1.
+func FOVYFromFocalLength(focalMM, sensorWidthMM, sensorHeightMM float32, fit SensorFit, aspect float32) float32 {
+	if !isFinitePos32(focalMM) || !isFinitePos32(sensorWidthMM) || !isFinitePos32(sensorHeightMM) {
+		return math3d.DegToRad(60)
+	}
+	if !isFinitePos32(aspect) {
+		aspect = 1
+	}
+	switch fit {
+	case SensorFitVertical:
+		return float32(2 * math.Atan(float64(sensorHeightMM)/(2*float64(focalMM))))
+	case SensorFitHorizontal:
+		return float32(2 * math.Atan(float64(sensorWidthMM)/(2*float64(focalMM)*float64(aspect))))
+	default:
+		// SensorFitAuto (and empty default): apply sensorWidthMM to the larger frame dimension.
+		if aspect < 1 {
+			return float32(2 * math.Atan(float64(sensorWidthMM)/(2*float64(focalMM))))
+		}
+		return float32(2 * math.Atan(float64(sensorWidthMM)/(2*float64(focalMM)*float64(aspect))))
+	}
+}
+
 // ProjectionKind selects perspective or orthographic camera projection.
 type ProjectionKind uint8
 

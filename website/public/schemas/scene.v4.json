@@ -597,6 +597,36 @@
           "maximum": 3.4028234663852886e+38,
           "exclusiveMaximum": 180
         },
+        "focalLength": {
+          "description": "FocalLength is a perspective lens focal length in millimetres. It is mutually exclusive with FOV.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sensorWidth": {
+          "description": "SensorWidth and SensorHeight are the physical sensor dimensions in millimetres. They default to 36 and 24 when focalLength is set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sensorHeight": {
+          "description": "SensorWidth and SensorHeight are the physical sensor dimensions in millimetres. They default to 36 and 24 when focalLength is set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sensorFit": {
+          "description": "SensorFit selects horizontal, vertical or Blender-compatible automatic sensor fitting; empty defaults to auto.",
+          "type": "string",
+          "enum": [
+            "auto",
+            "horizontal",
+            "vertical"
+          ]
+        },
         "orthoHeight": {
           "description": "OrthoHeight is an orthographic camera's full vertical world height; nil defaults to 10. Must be finite and positive; refused on perspective cameras.",
           "type": "number",

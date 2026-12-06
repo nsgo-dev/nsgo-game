@@ -944,12 +944,13 @@ func camera3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string,
 					c.Projection = sceneformat.ProjectionKind(v)
 					if c.Projection == sceneformat.ProjectionOrthographic {
 						c.FOV = nil
+						clearCameraLens3D(c)
 						if c.OrthoHeight == nil {
 							c.OrthoHeight = sceneformat.Float32(10)
 						}
 					} else {
 						c.OrthoHeight = nil
-						if c.FOV == nil {
+						if c.FOV == nil && c.FocalLength == nil {
 							c.FOV = sceneformat.Float32(60)
 						}
 					}
@@ -979,6 +980,28 @@ func camera3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string,
 				mutate(func(c *sceneformat.Camera3DDoc) { c.OrthoHeight = sceneformat.Float32(float32(v)) })
 			},
 		}))
+	} else if obj.Camera.FocalLength != nil {
+		rows = append(rows, fieldRow(ed.T("envPanel.camera.focalLength"), ui.NumberInput{
+			TestID:   "inspector-cam3d-focal-length",
+			Label:    ed.T("envPanel.camera.focalLengthLabel"),
+			Min:      1,
+			Step:     1,
+			Format:   formatFloat,
+			Disabled: disabled,
+			Value: func() float64 {
+				_ = rev.Get()
+				if o, _ := ed.FindResolvedObject(objID); o != nil && o.Camera != nil && o.Camera.FocalLength != nil {
+					return float64(*o.Camera.FocalLength)
+				}
+				return 50
+			},
+			OnChange: func(v float64) {
+				if v < 1 {
+					v = 1
+				}
+				mutate(func(c *sceneformat.Camera3DDoc) { c.FocalLength = sceneformat.Float32(float32(v)) })
+			},
+		}))
 	} else {
 		rows = append(rows, fieldRow(ed.T("envPanel.camera.fov"), ui.NumberInput{
 			TestID:   "inspector-cam3d-fov",
@@ -1002,7 +1025,10 @@ func camera3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string,
 				if v > 170 {
 					v = 170
 				}
-				mutate(func(c *sceneformat.Camera3DDoc) { c.FOV = sceneformat.Float32(float32(v)) })
+				mutate(func(c *sceneformat.Camera3DDoc) {
+					clearCameraLens3D(c)
+					c.FOV = sceneformat.Float32(float32(v))
+				})
 			},
 		}))
 	}

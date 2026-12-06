@@ -369,6 +369,43 @@
           "maximum": 3.4028234663852886e+38,
           "exclusiveMaximum": 180
         },
+        "focalLength": {
+          "description": "FocalLength is the optional perspective lens focal length in millimetres (positive) for 3D camera clips (\"shot\", \"move\", \"orbit\", \"dolly\", \"useCamera\"); mutually exclusive with FOV.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "fromFocalLength": {
+          "description": "FromFocalLength is the optional starting perspective lens focal length in millimetres (positive) for a 3D camera \"move\" clip; mutually exclusive with FromFOV and requires FocalLength.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sensorWidth": {
+          "description": "SensorWidth and SensorHeight are optional physical sensor dimensions in millimetres (positive, defaulting to 36 and 24) when FocalLength is set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sensorHeight": {
+          "description": "SensorWidth and SensorHeight are optional physical sensor dimensions in millimetres (positive, defaulting to 36 and 24) when FocalLength is set.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "sensorFit": {
+          "description": "SensorFit selects \"auto\", \"horizontal\" or \"vertical\" sensor fitting when FocalLength is set; empty defaults to \"auto\".",
+          "type": "string",
+          "enum": [
+            "auto",
+            "horizontal",
+            "vertical"
+          ]
+        },
         "path": {
           "description": "Path names a Path3D scene object ID followed by a 3D camera \"dolly\" clip, a 3D actor \"move3d\" clip or a \"splineik\" clip.",
           "type": "string"

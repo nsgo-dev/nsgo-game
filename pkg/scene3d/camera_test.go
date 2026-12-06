@@ -10,6 +10,59 @@ import (
 	"github.com/nsgo-dev/game/pkg/scene3d"
 )
 
+func TestFOVYFromFocalLength(t *testing.T) {
+	for _, fit := range []scene3d.SensorFit{scene3d.SensorFitAuto, ""} {
+		got := math3d.RadToDeg(scene3d.FOVYFromFocalLength(50, 36, 24, fit, 16.0/9.0))
+		if math.Abs(float64(got-22.895)) > 0.01 {
+			t.Fatalf("fit=%q 16:9 FOVY = %v, want about 22.895", fit, got)
+		}
+		got = math3d.RadToDeg(scene3d.FOVYFromFocalLength(50, 36, 24, fit, 9.0/16.0))
+		if math.Abs(float64(got-39.598)) > 0.01 {
+			t.Fatalf("fit=%q 9:16 FOVY = %v, want about 39.598", fit, got)
+		}
+	}
+
+	const f, sw, sh, aspect = 35.0, 36.0, 24.0, 2.0
+	fovX := 2 * math.Atan(sw/(2*f))
+	wantH := 2 * math.Atan(math.Tan(fovX/2)/aspect)
+	if got := scene3d.FOVYFromFocalLength(f, sw, sh, scene3d.SensorFitHorizontal, aspect); math.Abs(float64(got)-wantH) > 1e-5 {
+		t.Fatalf("horizontal fit = %v, want %v", got, wantH)
+	}
+	wantV := 2 * math.Atan(sh/(2*f))
+	if got := scene3d.FOVYFromFocalLength(f, sw, sh, scene3d.SensorFitVertical, aspect); math.Abs(float64(got)-wantV) > 1e-5 {
+		t.Fatalf("vertical fit = %v, want %v", got, wantV)
+	}
+
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	ninf := float32(math.Inf(-1))
+	wantFallback := math3d.DegToRad(60)
+	for _, tc := range []struct {
+		name           string
+		focal, w, h, a float32
+	}{
+		{"zero_focal", 0, 36, 24, 16.0 / 9},
+		{"neg_focal", -50, 36, 24, 16.0 / 9},
+		{"nan_focal", nan, 36, 24, 16.0 / 9},
+		{"inf_focal", inf, 36, 24, 16.0 / 9},
+		{"zero_sw", 50, 0, 24, 16.0 / 9},
+		{"nan_sw", 50, nan, 24, 16.0 / 9},
+		{"inf_sw", 50, inf, 24, 16.0 / 9},
+		{"zero_sh", 50, 36, 0, 16.0 / 9},
+		{"ninf_sh", 50, 36, ninf, 16.0 / 9},
+	} {
+		if got := scene3d.FOVYFromFocalLength(tc.focal, tc.w, tc.h, scene3d.SensorFitAuto, tc.a); got != wantFallback {
+			t.Fatalf("%s: FOVY = %v, want fallback %v", tc.name, got, wantFallback)
+		}
+	}
+	wantSquare := scene3d.FOVYFromFocalLength(50, 36, 24, scene3d.SensorFitAuto, 1)
+	for _, badAspect := range []float32{0, -1, nan, inf, ninf} {
+		if got := scene3d.FOVYFromFocalLength(50, 36, 24, scene3d.SensorFitAuto, badAspect); got != wantSquare {
+			t.Fatalf("bad aspect %v: FOVY = %v, want aspect=1 value %v", badAspect, got, wantSquare)
+		}
+	}
+}
+
 func TestCameraEye(t *testing.T) {
 	persp := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 1, Y: 2, Z: 3}, math3d.DegToRad(60), 1, 0.1, 100)
 	if e := persp.Eye(); e != (math3d.Vec4{X: 1, Y: 2, Z: 3, W: 1}) {

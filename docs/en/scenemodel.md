@@ -358,6 +358,7 @@ A model's import sidecar can record clip slices and material remaps beside the g
 
 ### Screen-space reflections
 
+<<<<<<< HEAD
 `scenemodel` draws a scene's `environment.ssr` settings (`enabled`, `maxSteps`, `fadeIn`, `fadeOut`, `depthTolerance`, `roughnessCutoff`) through `Renderer.RecordPost(target, color, depth, dst)`. When `Renderer.HasSSR()` is true (`Built.Environment.HasSSR` is enabled, including after `Environment.ForQuality`, and shading is `ShadingLit`), `RecordPost` runs two passes:
 
 1. A depth-tested view-space normal and roughness pass (`DepthLoadOp: gpu.LoadLoad`, `DepthStoreOp: gpu.StoreStore`, `DepthCompare: gpu.CompareLessEqual`, `DepthWrite: false`) over the opaque draw items into an internal `FormatRGBA8Unorm` target (RGB = `n * 0.5 + 0.5`, A = `roughness` multiplied by `roughnessMap` or `ormMap` G when present). Transparent items are excluded, and uncovered pixels clear to roughness 1.0 so they never reflect.
@@ -410,3 +411,7 @@ if err := phys.SeekTo(frameTime); err != nil {
 - **Live pose sync**: `Step` and `SeekTo` write every dynamic and kinematic body's world pose back into its `Built.Objects[id].Local` transform (converted into parent-local space, preserving local scale) and its `ObjectDoc` fields, so `Renderer` draws the updated poses on the next `PrepareScene` without rebuilding.
 - **Animated kinematic bodies (`BeforeStep`)**: when `BeforeStep` is set, it runs with the step's target simulation time before every fixed step—including every step replayed by `SeekTo`. Each kinematic body's pose and velocity are then sampled from its `scene3d.Node`, so animated doors and paddles push dynamic bodies identically regardless of frame render order.
 - **Deterministic seeking (`SeekTo`)**: `SeekTo(t)` advances in fixed steps of `PhysicsSettings.FixedStep` (default 1/60 s) from the state captured at build time, caching `physics3d.World.Save` checkpoints at `t = 0` and every 60 steps and restoring the nearest earlier checkpoint when seeking backward. Rendering frames in forward, reverse, or random order produces bit-identical node transforms that match stepping forward with `Step`.
+
+### Camera lens fields
+
+Perspective scene cameras may set `focalLength` in millimetres instead of `fov`. Optional `sensorWidth` and `sensorHeight` default to 36 and 24, and `sensorFit` accepts `auto`, `horizontal` or `vertical` (default `auto`). `auto` applies `sensorWidth` to the larger viewport dimension (horizontal fit when `aspect >= 1`, vertical fit using `sensorWidth` when `aspect < 1`), matching Blender's sensor-fit rule. Sensor fields require `focalLength`, `fov` cannot be combined with `focalLength`, and none of them are valid on orthographic cameras. `Camera.SceneCamera(aspect)` and `Built.ActiveCamera(aspect)` resolve the lens to the vertical field of view for the supplied aspect ratio.

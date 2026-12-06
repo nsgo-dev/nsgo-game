@@ -2314,6 +2314,14 @@ func applyCamera3DFieldFrom(dst **sceneformat.Camera3DDoc, src *sceneformat.Came
 		(*dst).Projection = src.Projection
 	case "fov":
 		(*dst).FOV = cloneFloat32Ptr(src.FOV)
+	case "focalLength":
+		(*dst).FocalLength = cloneFloat32Ptr(src.FocalLength)
+	case "sensorWidth":
+		(*dst).SensorWidth = cloneFloat32Ptr(src.SensorWidth)
+	case "sensorHeight":
+		(*dst).SensorHeight = cloneFloat32Ptr(src.SensorHeight)
+	case "sensorFit":
+		(*dst).SensorFit = src.SensorFit
 	case "orthoHeight":
 		(*dst).OrthoHeight = cloneFloat32Ptr(src.OrthoHeight)
 	case "near":
