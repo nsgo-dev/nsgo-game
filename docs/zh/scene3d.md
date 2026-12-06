@@ -174,12 +174,12 @@ environment:
     grain: { strength: 0.06, size: 1.5, seed: 7 }
 ```
 
-- `distortion`：径向 Brown-Conrady 畸变，含有限数值 `k1`、`k2`（正数为桶形畸变，负数为枕形畸变）以及有限正数 `scale`（大于 1 放大，小于 1 缩小；默认 `1`）。
+- `distortion`：径向 Brown-Conrady 畸变，含有限数值 `k1`、`k2`（正数为桶形畸变，负数为枕形畸变）以及 `[0.0625, 16]` 范围内的 `scale`（大于 1 放大，小于 1 缩小；默认 `1`；该范围即 `postfx.LensDistortionEffect` 的裁剪范围）。
 - `chromaticAberration`：有限数值的径向 RGB 色差偏移，以画面四角相对半对角线的比例计（`0` 禁用该通道）。
 - `vignette`：径向边缘暗角，含 `[0, 1]` 范围内的有限 `strength`、非负有限 `radius` 与 `softness`（均默认 `0.5`）以及 CSS 颜色 `color`（默认 `"#000000"`）。
-- `grain`：带种子的零均值亮度胶片颗粒，含 `[0, 1]` 范围内的有限 `strength`、以画面像素计的有限正数 `size`（默认 `1`）以及非负整数 `seed`。
+- `grain`：带种子的零均值亮度胶片颗粒，含 `[0, 1]` 范围内的有限 `strength`、以画面像素计的有限正数 `size`（默认 `1`）以及 `[0, 16777215]` 范围内的整数 `seed`（该效果以 float32 uniform 传递种子，`2^24` 及以上会退化为种子 `0` 的图案，因此更大的种子会被拒绝）。
 
-校验会拒绝非有限值、非正数的 `scale` 或 `size`、越界的 `strength`、负值的 `radius`/`softness`/`seed` 以及非法 CSS 颜色，并在 `game check` 中报告字段路径与行号。`scenemodel.Build` 会将该配置块解析到 `Built.Environment.Lens`，`Environment.LensChain(frame)` 按固定顺序（镜头畸变、色差、暗角、颗粒）仅返回已启用的通道所对应的已编译 `*postfx.Chain` 与各通道 `[]core.Uniforms`，若未声明 `lens` 或所有通道均未启用则返回 `(nil, nil)`。与 `Environment.Antialiasing` 一样，渲染目标归调用方所有：在 GPU 上用 `postfx.View` 将 `scenemodel.Renderer` 的输出经过该效果链绘制；需要无头确定性输出时，回读帧并调用 `Chain.Reference`，由 `frame` 驱动颗粒的 `Frame` uniform（[postfx](postfx.md#镜头畸变色差与胶片颗粒)）。
+校验会拒绝非有限值、非正数的 `size`、越界的 `scale`、`strength` 或 `seed`、负值的 `radius`/`softness` 以及非法 CSS 颜色，并在 `game check` 中报告字段路径与行号。`scenemodel.Build` 会将该配置块解析到 `Built.Environment.Lens`，`Environment.LensChain(frame)` 按固定顺序（镜头畸变、色差、暗角、颗粒）仅返回已启用的通道所对应的已编译 `*postfx.Chain` 与各通道 `[]core.Uniforms`，若未声明 `lens` 或所有通道均未启用则返回 `(nil, nil)`。与 `Environment.Antialiasing` 一样，渲染目标归调用方所有：在 GPU 上用 `postfx.View` 将 `scenemodel.Renderer` 的输出经过该效果链绘制；需要无头确定性输出时，回读帧并调用 `Chain.Reference`，由 `frame` 驱动颗粒的 `Frame` uniform（[postfx](postfx.md#镜头畸变色差与胶片颗粒)）。
 
 ## 地形对象
 

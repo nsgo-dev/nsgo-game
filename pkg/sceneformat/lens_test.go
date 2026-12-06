@@ -166,6 +166,8 @@ func TestEnvironmentLensValidationRejectsInvalidValuesWithFieldPaths(t *testing.
 	inf := float32(math.Inf(1))
 	zero := float32(0)
 	neg := float32(-0.5)
+	tiny := float32(0.06)
+	huge := float32(16.5)
 
 	cases := []struct {
 		name string
@@ -177,6 +179,9 @@ func TestEnvironmentLensValidationRejectsInvalidValuesWithFieldPaths(t *testing.
 		{"scale zero", &sceneformat.LensDoc{Distortion: &sceneformat.LensDistortionDoc{Scale: &zero}}, []string{"environment", "lens", "distortion", "scale"}},
 		{"scale negative", &sceneformat.LensDoc{Distortion: &sceneformat.LensDistortionDoc{Scale: &neg}}, []string{"environment", "lens", "distortion", "scale"}},
 		{"scale nan", &sceneformat.LensDoc{Distortion: &sceneformat.LensDistortionDoc{Scale: &nan}}, []string{"environment", "lens", "distortion", "scale"}},
+		{"scale inf", &sceneformat.LensDoc{Distortion: &sceneformat.LensDistortionDoc{Scale: &inf}}, []string{"environment", "lens", "distortion", "scale"}},
+		{"scale below 1/16", &sceneformat.LensDoc{Distortion: &sceneformat.LensDistortionDoc{Scale: &tiny}}, []string{"environment", "lens", "distortion", "scale"}},
+		{"scale above 16", &sceneformat.LensDoc{Distortion: &sceneformat.LensDistortionDoc{Scale: &huge}}, []string{"environment", "lens", "distortion", "scale"}},
 		{"chromaticAberration nan", &sceneformat.LensDoc{ChromaticAberration: nan}, []string{"environment", "lens", "chromaticAberration"}},
 		{"chromaticAberration inf", &sceneformat.LensDoc{ChromaticAberration: inf}, []string{"environment", "lens", "chromaticAberration"}},
 		{"vignette strength negative", &sceneformat.LensDoc{Vignette: &sceneformat.LensVignetteDoc{Strength: -0.1}}, []string{"environment", "lens", "vignette", "strength"}},
@@ -191,6 +196,7 @@ func TestEnvironmentLensValidationRejectsInvalidValuesWithFieldPaths(t *testing.
 		{"grain size negative", &sceneformat.LensDoc{Grain: &sceneformat.FilmGrainDoc{Size: &neg}}, []string{"environment", "lens", "grain", "size"}},
 		{"grain size inf", &sceneformat.LensDoc{Grain: &sceneformat.FilmGrainDoc{Size: &inf}}, []string{"environment", "lens", "grain", "size"}},
 		{"grain seed negative", &sceneformat.LensDoc{Grain: &sceneformat.FilmGrainDoc{Seed: -1}}, []string{"environment", "lens", "grain", "seed"}},
+		{"grain seed 2^24", &sceneformat.LensDoc{Grain: &sceneformat.FilmGrainDoc{Seed: 1 << 24}}, []string{"environment", "lens", "grain", "seed"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,6 +214,28 @@ func TestEnvironmentLensValidationRejectsInvalidValuesWithFieldPaths(t *testing.
 			}
 			if !slices.Equal(fe.Path, tc.path) {
 				t.Fatalf("FieldError.Path = %v, want %v", fe.Path, tc.path)
+			}
+		})
+	}
+}
+
+// The bounds are the range postfx draws distinctly: LensDistortionEffect clamps Scale to [1/16, 16] and FilmGrainEffect resets a seed of 2^24 or more to 0.
+func TestEnvironmentLensValidationAcceptsRangeBounds(t *testing.T) {
+	minScale := float32(sceneformat.MinLensDistortionScale)
+	maxScale := float32(sceneformat.MaxLensDistortionScale)
+	cases := []struct {
+		name string
+		lens *sceneformat.LensDoc
+	}{
+		{"scale 1/16", &sceneformat.LensDoc{Distortion: &sceneformat.LensDistortionDoc{Scale: &minScale}}},
+		{"scale 16", &sceneformat.LensDoc{Distortion: &sceneformat.LensDistortionDoc{Scale: &maxScale}}},
+		{"grain seed 2^24-1", &sceneformat.LensDoc{Grain: &sceneformat.FilmGrainDoc{Seed: sceneformat.MaxFilmGrainSeed}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := &sceneformat.SceneDoc{Version: 4, Environment: &sceneformat.EnvironmentDoc{Lens: tc.lens}}
+			if err := sceneformat.Validate(doc); err != nil {
+				t.Fatalf("Validate(%s) = %v, want nil", tc.name, err)
 			}
 		})
 	}

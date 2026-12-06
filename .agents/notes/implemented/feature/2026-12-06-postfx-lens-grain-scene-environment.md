@@ -18,7 +18,7 @@ Two new built-in effects join the existing `LensDistortionEffect()` in `pkg/post
 
 ### Scene format and `scenemodel` wiring
 
-- `sceneformat.EnvironmentDoc.Lens` (`LensDoc` with `Distortion *LensDistortionDoc`, `ChromaticAberration float32`, `Vignette *LensVignetteDoc`, `Grain *FilmGrainDoc`) adds text-authored camera-look settings to `version: 4` scenes with `schema` tags, `Effective*` defaults, deep `Clone`, 3-way `Merge`, and `FieldError` path validation (`scale > 0`, `size > 0`, `strength` in `[0, 1]`, `radius >= 0`, `softness >= 0`, `seed >= 0`, finite floats, valid CSS vignette color). Pointer fields for `Scale`, `Size`, `Radius`, and `Softness` distinguish omitted defaults from explicit `0` so `scale: 0` and `size: 0` are rejected while explicit hard-edge `vignette.softness: 0` is preserved.
+- `sceneformat.EnvironmentDoc.Lens` (`LensDoc` with `Distortion *LensDistortionDoc`, `ChromaticAberration float32`, `Vignette *LensVignetteDoc`, `Grain *FilmGrainDoc`) adds text-authored camera-look settings to `version: 4` scenes with `schema` tags, `Effective*` defaults, deep `Clone`, 3-way `Merge`, and `FieldError` path validation (`scale` in `[1/16, 16]`, `size > 0`, `strength` in `[0, 1]`, `radius >= 0`, `softness >= 0`, `seed` in `[0, 2^24 - 1]`, finite floats, valid CSS vignette color). The `scale` and `seed` bounds are the range the effects draw distinctly: `LensDistortionEffect` clamps `Scale` to `[1/16, 16]`, and `FilmGrainEffect` receives `Seed` as a float32 uniform and resets `|Seed| >= 2^24` to `0`, so a larger value would load and silently render as the clamped zoom or as seed `0`'s grain. `sceneformat.MinLensDistortionScale`, `MaxLensDistortionScale` and `MaxFilmGrainSeed` name the bounds and the schema tags repeat them.. Pointer fields for `Scale`, `Size`, `Radius`, and `Softness` distinguish omitted defaults from explicit `0` so `scale: 0` and `size: 0` are rejected while explicit hard-edge `vignette.softness: 0` is preserved.
 - `scenemodel.Build` resolves `doc.Lens` into `Environment.Lens` and `Environment.HasLens`. `(Environment).LensChain(frame int) (*postfx.Chain, []core.Uniforms)` returns `(nil, nil)` when absent or all passes are inactive, and otherwise returns a cached `*postfx.Chain` (keyed by the 4-bit enabled-pass mask so `*core.ShaderProgram` identity stays stable across frames) and fresh uniforms in the fixed order: distortion, chromatic aberration, vignette, grain, with `frame` feeding grain's `Frame`. As with `Environment.Antialiasing`, callers own the render target and apply the chain via `postfx.View` (GPU) or `Chain.Reference` (headless).
 
 ## Alternatives considered
@@ -31,9 +31,13 @@ A classic `fract(sin(dot(...)) * 43758.5453)` hash is short, and a prime modulus
 
 Wiring `LensChain` into `RenderImage` would let single-frame offline renders pick up `environment.lens` without an extra call, but `RenderImage` has no `frame` parameter for moving grain sequences and other caller-owned post effects (`Environment.Antialiasing`) intentionally stay explicit on `Environment`. Keeping `LensChain(frame)` explicit matches `Environment.Antialiasing` and gives sequence renderers deterministic per-frame control.
 
+### Wrapping or hashing out-of-range seeds instead of refusing them
+
+`LensChain` could reduce a large seed modulo `2^24` (or hash it) before handing it to the effect, so every integer stays accepted. That makes two different authored seeds draw the same grain without any signal, which is the defect the bound exists to remove, and it adds a second seed mapping that the `postfx` docs do not describe. Refusing the value in validation keeps the authored seed equal to the uniform and reports the problem in `game check` with a field path.
+
 ### Non-pointer `float32` fields for `distortion.scale` and `grain.size`
 
-Plain `float32` fields would simplify struct initialization, but YAML decoding could not distinguish an omitted `scale` (valid, defaults to `1`) from an explicit `scale: 0` (invalid under `scale > 0`). Using `*float32` matches `EnvironmentDoc.Exposure` and `LightDoc.OuterCone` and makes JSON Schema `exclusiveMinimum=0` agree with Go validation.
+Plain `float32` fields would simplify struct initialization, but YAML decoding could not distinguish an omitted `scale` (valid, defaults to `1`) from an explicit `scale: 0` (invalid under `scale > 0`). Using `*float32` matches `EnvironmentDoc.Exposure` and `LightDoc.OuterCone` and makes the JSON Schema bounds agree with Go validation.
 
 ## Consequences
 

@@ -851,8 +851,8 @@ type LensDistortionDoc struct {
 	K1 float32 `yaml:"k1,omitempty"`
 	// K2 is the quartic radial distortion coefficient (positive for barrel, negative for pincushion); must be finite.
 	K2 float32 `yaml:"k2,omitempty"`
-	// Scale zooms the sampled image so an author can hide edges pulled in by barrel distortion (above 1 zooms in, below 1 zooms out); nil defaults to 1. Must be finite and positive.
-	Scale *float32 `yaml:"scale,omitempty" schema:"exclusiveMinimum=0"`
+	// Scale zooms the sampled image so an author can hide edges pulled in by barrel distortion (above 1 zooms in, below 1 zooms out); nil defaults to 1. Must be in [1/16, 16], the range postfx.LensDistortionEffect clamps to.
+	Scale *float32 `yaml:"scale,omitempty" schema:"minimum=0.0625,maximum=16"`
 }
 
 // EffectiveScale returns d.Scale, defaulting to 1 when nil.
@@ -920,14 +920,23 @@ func (v *LensVignetteDoc) Clone() *LensVignetteDoc {
 	return &out
 }
 
+// MaxFilmGrainSeed is the largest FilmGrainDoc.Seed, 2^24 - 1: the largest integer a float32 uniform holds exactly, and the last seed postfx.FilmGrainEffect hashes rather than resetting to 0.
+const MaxFilmGrainSeed = 1<<24 - 1
+
+// Lens distortion Scale bounds, matching the range postfx.LensDistortionEffect clamps Scale to.
+const (
+	MinLensDistortionScale = 1.0 / 16
+	MaxLensDistortionScale = 16
+)
+
 // FilmGrainDoc configures deterministic, zero-mean luminance film grain (LensDoc.Grain).
 type FilmGrainDoc struct {
 	// Strength scales the noise amplitude added to unpremultiplied RGB, in [0, 1]; must be finite. 0 disables grain.
 	Strength float32 `yaml:"strength,omitempty" schema:"minimum=0,maximum=1"`
 	// Size is the grain cell size in frame pixels; nil defaults to 1. Must be finite and positive.
 	Size *float32 `yaml:"size,omitempty" schema:"exclusiveMinimum=0"`
-	// Seed selects the deterministic noise pattern; must be non-negative.
-	Seed int `yaml:"seed,omitempty" schema:"minimum=0"`
+	// Seed selects the deterministic noise pattern; must be in [0, 16777215] (MaxFilmGrainSeed, 2^24 - 1). postfx.FilmGrainEffect carries the seed as a float32 uniform and treats 2^24 and above as 0, so a larger seed would silently draw seed 0's pattern.
+	Seed int `yaml:"seed,omitempty" schema:"minimum=0,maximum=16777215"`
 }
 
 // EffectiveSize returns g.Size, defaulting to 1 when nil.
@@ -1223,8 +1232,8 @@ func validateLens(lp []string, lens *LensDoc) error {
 				return fieldErr(at(dp, nv.name), "sceneformat: environment lens distortion %s %v must be finite", nv.name, nv.value)
 			}
 		}
-		if lens.Distortion.Scale != nil && (!isFinite(*lens.Distortion.Scale) || *lens.Distortion.Scale <= 0) {
-			return fieldErr(at(dp, "scale"), "sceneformat: environment lens distortion scale %v must be finite and positive", *lens.Distortion.Scale)
+		if sc := lens.Distortion.Scale; sc != nil && !(*sc >= MinLensDistortionScale && *sc <= MaxLensDistortionScale) {
+			return fieldErr(at(dp, "scale"), "sceneformat: environment lens distortion scale %v must be in [%v, %v]", *sc, MinLensDistortionScale, MaxLensDistortionScale)
 		}
 	}
 	if !isFinite(lens.ChromaticAberration) {
@@ -1255,8 +1264,8 @@ func validateLens(lp []string, lens *LensDoc) error {
 		if lens.Grain.Size != nil && (!isFinite(*lens.Grain.Size) || *lens.Grain.Size <= 0) {
 			return fieldErr(at(gp, "size"), "sceneformat: environment lens grain size %v must be finite and positive", *lens.Grain.Size)
 		}
-		if lens.Grain.Seed < 0 {
-			return fieldErr(at(gp, "seed"), "sceneformat: environment lens grain seed %d must be non-negative", lens.Grain.Seed)
+		if lens.Grain.Seed < 0 || lens.Grain.Seed > MaxFilmGrainSeed {
+			return fieldErr(at(gp, "seed"), "sceneformat: environment lens grain seed %d must be in [0, %d]", lens.Grain.Seed, MaxFilmGrainSeed)
 		}
 	}
 	return nil
