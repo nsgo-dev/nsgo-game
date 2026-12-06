@@ -3,6 +3,7 @@ package scenemodel
 import (
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/render3d"
@@ -30,6 +31,7 @@ type particleDraw struct {
 	pipe     *gpu.Pipeline
 	texGroup *gpu.BindGroup
 	count    int
+	depth    float32
 }
 
 func (r *Renderer) setupHandleParticles(slot uint32, b *Built) error {
@@ -286,11 +288,13 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, writeGPU bool) error {
 					return fmt.Errorf("scenemodel: object %q particles3d upload: %w", em.Object, err)
 				}
 				if cnt := int(pe.gpu.Count()); cnt > 0 {
+					depth := em.Emitter.Position.Sub(camPos).Dot(camFwd)
 					r.particleDraws = append(r.particleDraws, particleDraw{
 						gpu:      pe.gpu,
 						pipe:     pipe,
 						texGroup: texGroup,
 						count:    cnt,
+						depth:    depth,
 					})
 				}
 			}
@@ -301,6 +305,9 @@ func (r *Renderer) prepareParticles(cam *scene3d.Camera, writeGPU bool) error {
 			r.plan.Stats.Vertices += 4 * uint64(n)
 		}
 	}
+	sort.SliceStable(r.particleDraws, func(i, j int) bool {
+		return r.particleDraws[i].depth > r.particleDraws[j].depth
+	})
 	return nil
 }
 

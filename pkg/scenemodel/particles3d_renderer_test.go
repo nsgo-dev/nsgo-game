@@ -228,6 +228,42 @@ func TestRendererParticles3DDepthTestWithoutDepthWrite(t *testing.T) {
 	wantParticlePixel(t, img2, 32, 32, color.RGBA{R: 255, G: 255, B: 0, A: 255}, 4)
 }
 
+func TestRendererSortsAlphaParticlesAcrossEmitters(t *testing.T) {
+	cam := orthoParticleCamera()
+	fsys := fstest.MapFS{
+		"fx/far.particles3d.yaml":  {Data: []byte("version: 1\nblend: alpha\nmaxParticles: 2\nlifetimeMin: 1h\nlifetimeMax: 1h\nsizeMin: 2\nsizeMax: 2\n")},
+		"fx/near.particles3d.yaml": {Data: []byte("version: 1\nblend: alpha\nmaxParticles: 2\nlifetimeMin: 1h\nlifetimeMax: 1h\nsizeMin: 2\nsizeMax: 2\n")},
+	}
+	// Put the near emitter first in document order so the old per-emitter
+	// sorting submits it before the far emitter and produces the wrong result.
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{
+			{ID: "near", PosZ: 2, Particles3D: &sceneformat.Particles3DRef{File: "fx/near.particles3d.yaml"}},
+			{ID: "far", PosZ: -2, Particles3D: &sceneformat.Particles3DRef{File: "fx/far.particles3d.yaml"}},
+		}}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	// Apply node transforms before spawning so the world-space particles land
+	// at the two distinct emitter depths.
+	built.StepParticles(time.Nanosecond)
+	near := built.Emitter3D("near").Emitter
+	near.Color = core.RGBA(0xff0000, 0.5)
+	near.Burst(1)
+	far := built.Emitter3D("far").Emitter
+	far.Color = core.RGBA(0x0000ff, 1)
+	far.Burst(1)
+
+	img, _ := renderBuiltParticles(t, built, cam, 64, 64, 1, scenemodel.ShadingUnlit)
+	// The far opaque blue particle must blend first, followed by the near
+	// translucent red particle. If emitters are submitted in document order,
+	// the blue draw overwrites the red draw and the center pixel is blue.
+	wantParticlePixel(t, img, 32, 32, color.RGBA{R: 128, G: 0, B: 127, A: 255}, 5)
+}
+
 func TestRendererParticles3DFlipbookFrames(t *testing.T) {
 	// 2x2 atlas with distinct quadrant colors: top-left red, top-right green, bottom-left blue, bottom-right yellow.
 	quadColors := [4]color.RGBA{
