@@ -1169,6 +1169,7 @@ type Renderer struct {
 	particleCamUp      math3d.Vec3
 	hasParticleCam     bool
 	particlesDirty     bool
+	particleSyncErr    error
 
 	visTracker        render3d.VisibilityTracker
 	objNames          []string
@@ -3584,7 +3585,7 @@ func (r *Renderer) effectiveViewport() (float32, float32) {
 	return 1280, 720
 }
 
-// Prepare writes cam and lights to their buffers and each visible part's world transform to its draw buffer, and plans the frame with the renderer's render3d.Queue: frustum culling and draw order. Call it once a frame before the render pass that Draw records into. It returns the plan's statistics, and an error when lights fails render3d's validation or the renderer is closed.
+// Prepare writes cam and lights to their buffers and each visible part's world transform to its draw buffer, and plans the frame with the renderer's render3d.Queue: frustum culling and draw order. Call it once a frame before the render pass that Draw records into. It returns the plan's statistics, and an error when lights fails render3d's validation or the renderer is closed. It also returns, along with the complete plan's statistics, the error of an upload of SetParticles3D emitters that a draw call since the previous Prepare could not report.
 func (r *Renderer) Prepare(cam *scene3d.Camera, lights render3d.LightRig) (render3d.RenderStats, error) {
 	return r.prepare(cam, lights, nil, false, true)
 }
@@ -4087,8 +4088,12 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			return render3d.RenderStats{}, err
 		}
 	}
+	var particleSyncErr error
+	if writeGPU {
+		particleSyncErr, r.particleSyncErr = r.particleSyncErr, nil
+	}
 	if err := r.prepareParticles(cam, writeGPU); err != nil {
-		return render3d.RenderStats{}, err
+		return render3d.RenderStats{}, errors.Join(particleSyncErr, err)
 	}
 	if r.gpuTimer != nil {
 		r.gpuTimer.BeginFrame()
@@ -4097,7 +4102,8 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		}
 		r.plan.Stats.GPUMs = r.gpuTimer.TotalMs()
 	}
-	return r.plan.Stats, nil
+	// The frame is planned; the error is an earlier draw call's failed upload of SetParticles3D emitters, which had no error result to carry it.
+	return r.plan.Stats, particleSyncErr
 }
 
 // Plan returns the render3d.RenderPlan from the most recent Prepare call, allowing callers to inspect selected LOD indices and culling statistics.
@@ -4919,7 +4925,9 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	if !render3d.FrameCaptureEnabled() {
 		return nil, nil
 	}
-	r.syncDirtyParticles()
+	if err := r.trySyncDirtyParticles(); err != nil {
+		return nil, err
+	}
 	if width <= 0 || height <= 0 {
 		vpW, vpH := r.effectiveViewport()
 		width, height = int(vpW), int(vpH)

@@ -48,6 +48,8 @@ type particleDraw struct {
 // SetParticles3D sets the external 3D particle emitters drawn after transparent geometry during Draw, DrawTransparent, RecordScene and CaptureFrame. Passing no emitters clears the list; nil entries are ignored.
 //
 // Each emitter is uploaded into a renderer-owned particles.GPUParticles3D using the camera right and up axes from the last Prepare or PrepareScene call, drawn depth-tested without depth writes using the emitter's Blend mode, sorted back-to-front by camera depth together with built-in scene emitters (preserving submission order for equal depths), and released by Close.
+//
+// Emitters set after Prepare are uploaded by the next draw call. When that upload fails (creating the pipeline or the instance buffer), those emitters are not drawn, CaptureFrame returns the error, and otherwise the next Prepare or PrepareScene returns it.
 func (r *Renderer) SetParticles3D(emitters ...*particles.Emitter3D) {
 	if r == nil || r.closed {
 		return
@@ -195,6 +197,7 @@ func (r *Renderer) closeParticles() error {
 	r.particleDraws = nil
 	r.hasParticleCam = false
 	r.particlesDirty = false
+	r.particleSyncErr = nil
 	return err
 }
 
@@ -472,10 +475,23 @@ func (r *Renderer) prepareExternalParticles(writeGPU bool) (render3d.RenderStats
 	return stats, nil
 }
 
+// syncDirtyParticles uploads the emitters SetParticles3D set since the last upload for the draw calls that have no error result, keeping the first failure for the next Prepare or PrepareScene to return.
 func (r *Renderer) syncDirtyParticles() {
-	if r != nil && !r.closed && r.particlesDirty && r.hasParticleCam {
-		_, _ = r.prepareExternalParticles(true)
+	if err := r.trySyncDirtyParticles(); err != nil && r.particleSyncErr == nil {
+		r.particleSyncErr = err
 	}
+}
+
+// trySyncDirtyParticles uploads the emitters SetParticles3D set since the last upload. A failure clears particlesDirty so the remaining draw calls of the frame do not retry it; the next Prepare or SetParticles3D does.
+func (r *Renderer) trySyncDirtyParticles() error {
+	if r == nil || r.closed || !r.particlesDirty || !r.hasParticleCam {
+		return nil
+	}
+	if _, err := r.prepareExternalParticles(true); err != nil {
+		r.particlesDirty = false
+		return err
+	}
+	return nil
 }
 
 func (r *Renderer) hasParticles() bool {
