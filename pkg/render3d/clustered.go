@@ -261,6 +261,9 @@ func (l ClusterLight) Validate() error {
 		if l.Projector != nil && !l.Projector.Valid() {
 			return fmt.Errorf("%w: spot projector texture is not valid", ErrInvalidClusterLight)
 		}
+		if l.Projector != nil && !l.Projector.hasCookiePixels() {
+			return fmt.Errorf("%w: spot projector texture has no CPU pixels; upload it with TextureUpload.Projector", ErrInvalidClusterLight)
+		}
 	}
 	if l.ShadowTile < -1 || l.ShadowTile >= MaxShadowedSpotLights {
 		return fmt.Errorf("%w: shadow tile %d must be in [-1, %d]", ErrInvalidClusterLight, l.ShadowTile, MaxShadowedSpotLights-1)

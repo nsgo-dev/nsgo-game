@@ -155,6 +155,8 @@ type TextureUpload struct {
 	MaxMipLevels uint32
 	// Retained keeps a CPU copy of the texture and its uploaded mip levels so NSGo recreates them after a device loss (see [gpu.TextureDesc].Retained).
 	Retained bool
+	// Projector keeps a CPU copy of the base level (refreshed by [GPUTexture.UpdatePixels]) so the texture can be a spot light cookie ([SpotLight.Projector], [ClusterLight.Projector]): the cookie atlas resamples it on the CPU, and [EvaluateSpotCookie] samples it. A projector texture uploaded without it is refused by light validation. Leave it false for every other texture so it does not hold a second copy of its pixels.
+	Projector bool
 }
 
 // GPUTexture is a 2D texture uploaded to an NSGo [gpu.Device]. Its underlying [gpu.Texture] belongs to the [core.Scope] passed at upload and is released when that scope is disposed or when [GPUTexture.Close] is called. Use it from the engine goroutine, like the [gpu.Device] it came from.
@@ -222,8 +224,10 @@ func UploadTexturePixels(cx *core.Scope, dev *gpu.Device, buf PixelBuffer, opts 
 		height:    h,
 		mipLevels: mipLevels,
 		format:    format,
-		cpuPixels: copyTightPixels(buf, format),
-		cpuGen:    1,
+	}
+	if opts.Projector {
+		gt.cpuPixels = copyTightPixels(nil, buf, format)
+		gt.cpuGen = 1
 	}
 	gt.trackID = trackGPUResource(cx, GPUResource{
 		Label:  label,
@@ -262,8 +266,10 @@ func (t *GPUTexture) UpdatePixels(dev *gpu.Device, buf PixelBuffer) error {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
 	uploadTextureLevels(dev, t.tex, buf, t.format, t.mipLevels)
-	t.cpuPixels = copyTightPixels(buf, t.format)
-	t.cpuGen++
+	if t.cpuPixels != nil {
+		t.cpuPixels = copyTightPixels(t.cpuPixels, buf, t.format)
+		t.cpuGen++
+	}
 	return nil
 }
 
@@ -665,7 +671,8 @@ func packPixelRows(src []byte, w, h, bpp, stride int) []byte {
 	return out
 }
 
-func copyTightPixels(buf PixelBuffer, format gpu.TextureFormat) []byte {
+// copyTightPixels copies buf's rows without stride padding into dst's storage when it is large enough, or into a new slice.
+func copyTightPixels(dst []byte, buf PixelBuffer, format gpu.TextureFormat) []byte {
 	bpp := pixelBytesPerPixel(format)
 	if bpp == 0 || buf.Width <= 0 || buf.Height <= 0 {
 		return nil
@@ -675,7 +682,13 @@ func copyTightPixels(buf PixelBuffer, format gpu.TextureFormat) []byte {
 	if stride == 0 {
 		stride = rowBytes
 	}
-	out := make([]byte, rowBytes*buf.Height)
+	need := rowBytes * buf.Height
+	out := dst[:0]
+	if cap(out) < need {
+		out = make([]byte, need)
+	} else {
+		out = out[:need]
+	}
 	for y := range buf.Height {
 		copy(out[y*rowBytes:(y+1)*rowBytes], buf.Pixels[y*stride:y*stride+rowBytes])
 	}

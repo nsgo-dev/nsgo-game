@@ -97,6 +97,11 @@ func sampleCookieProjected(tex *GPUTexture, vp math3d.Mat4, worldPos math3d.Vec3
 	return tex.sampleLinearRGB(u, v)
 }
 
+// hasCookiePixels reports whether t keeps the base-level CPU copy the cookie atlas and [EvaluateSpotCookie] sample, which [TextureUpload].Projector requests.
+func (t *GPUTexture) hasCookiePixels() bool {
+	return t != nil && len(t.cpuPixels) > 0
+}
+
 // sampleLinearRGB samples t's base-level CPU pixels with bilinear clamp-to-edge filtering in linear light, matching GPU sampling of FormatRGBA8UnormSRGB (or linear formats).
 func (t *GPUTexture) sampleLinearRGB(u, v float32) math3d.Vec3 {
 	if t == nil || len(t.cpuPixels) == 0 || t.width == 0 || t.height == 0 {
@@ -297,21 +302,26 @@ func (a *spotCookieAtlas) allocateFull(dev *gpu.Device) error {
 	return nil
 }
 
-// pack ensures every distinct projector across rigSpots (up to MaxSpotLights) and localLights has a cached tile in a's atlas (up to MaxSpotLights distinct textures) and returns the atlas UV rects for rigSpots. Steady-state calls with unchanged textures perform zero GPU writes and zero allocations.
+// pack ensures every distinct projector across rigSpots (up to MaxSpotLights) and localLights has a cached tile in a's atlas and returns the atlas UV rects for rigSpots. More than MaxSpotLights distinct projectors return an error wrapping [ErrInvalidLight] rather than shading some spots without their cookie, which the CPU reference would still apply. Steady-state calls with unchanged textures perform zero GPU writes and zero allocations.
 func (a *spotCookieAtlas) pack(dev *gpu.Device, rigSpots []SpotLight, localLights []ClusterLight) (spotUVs [MaxSpotLights]math3d.Vec4, upgraded bool, err error) {
 	if a == nil {
 		return spotUVs, false, nil
 	}
 	var want [MaxSpotLights]*GPUTexture
 	wantCount := 0
+	overflow := false
 	addWant := func(t *GPUTexture) {
-		if t == nil || wantCount >= MaxSpotLights {
+		if t == nil {
 			return
 		}
 		for i := range wantCount {
 			if want[i] == t {
 				return
 			}
+		}
+		if wantCount >= MaxSpotLights {
+			overflow = true
+			return
 		}
 		want[wantCount] = t
 		wantCount++
@@ -324,6 +334,9 @@ func (a *spotCookieAtlas) pack(dev *gpu.Device, rigSpots []SpotLight, localLight
 		if localLights[i].Kind == ClusterLightSpot {
 			addWant(localLights[i].Projector)
 		}
+	}
+	if overflow {
+		return spotUVs, false, fmt.Errorf("%w: more than %d distinct spot light projector textures are active in one update, and the cookie atlas holds %d", ErrInvalidLight, MaxSpotLights, MaxSpotLights)
 	}
 	if wantCount == 0 {
 		return spotUVs, false, nil

@@ -78,7 +78,7 @@ func TestSpotCookieValidation(t *testing.T) {
 	defer sr.Close()
 	dev := sr.Device()
 
-	tex, err := render3d.UploadTexture(nil, dev, makeQuadrantCookieImage(8), render3d.TextureUpload{SRGB: true})
+	tex, err := render3d.UploadTexture(nil, dev, makeQuadrantCookieImage(8), render3d.TextureUpload{SRGB: true, Projector: true})
 	if err != nil {
 		t.Fatalf("UploadTexture: %v", err)
 	}
@@ -105,11 +105,35 @@ func TestSpotCookieValidation(t *testing.T) {
 		t.Fatalf("ClusterLight.Validate(closed projector) = %v, want ErrInvalidClusterLight", err)
 	}
 
-	validTex, err := render3d.UploadTexture(nil, dev, makeQuadrantCookieImage(8), render3d.TextureUpload{SRGB: true})
+	validTex, err := render3d.UploadTexture(nil, dev, makeQuadrantCookieImage(8), render3d.TextureUpload{SRGB: true, Projector: true})
 	if err != nil {
 		t.Fatalf("UploadTexture: %v", err)
 	}
 	defer validTex.Close()
+
+	plainTex, err := render3d.UploadTexture(nil, dev, makeQuadrantCookieImage(8), render3d.TextureUpload{SRGB: true})
+	if err != nil {
+		t.Fatalf("UploadTexture without Projector: %v", err)
+	}
+	defer plainTex.Close()
+	spot.Projector = plainTex
+	if err := spot.Validate(); !errors.Is(err, render3d.ErrInvalidLight) {
+		t.Fatalf("SpotLight.Validate(projector uploaded without TextureUpload.Projector) = %v, want ErrInvalidLight", err)
+	}
+	clSpot.Projector = plainTex
+	if err := clSpot.Validate(); !errors.Is(err, render3d.ErrInvalidClusterLight) {
+		t.Fatalf("ClusterLight.Validate(projector uploaded without TextureUpload.Projector) = %v, want ErrInvalidClusterLight", err)
+	}
+	if err := plainTex.UpdateImage(dev, makeQuadrantCookieImage(8)); err != nil {
+		t.Fatalf("UpdateImage: %v", err)
+	}
+	if err := spot.Validate(); !errors.Is(err, render3d.ErrInvalidLight) {
+		t.Fatalf("SpotLight.Validate after UpdateImage on a non-projector texture = %v, want ErrInvalidLight", err)
+	}
+	spot.Projector = validTex
+	if err := spot.Validate(); err != nil {
+		t.Fatalf("SpotLight.Validate(projector texture) = %v", err)
+	}
 
 	clPt := render3d.NewPointClusterLight(math3d.Vec3{Y: 2}, math3d.Vec3One(), 4, 10)
 	clPt.Projector = validTex
@@ -129,11 +153,44 @@ func TestSpotCookieValidation(t *testing.T) {
 	}
 }
 
+func TestClusteredSpotCookieAtlasOverflowIsAnError(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+
+	sys, err := render3d.NewClusteredLightSystem(nil, dev, render3d.DefaultClusterConfig())
+	if err != nil {
+		t.Fatalf("NewClusteredLightSystem: %v", err)
+	}
+	defer sys.Close()
+
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 6}, 12, 1, 0.1, 20)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3{Z: -1})
+	lights := make([]render3d.ClusterLight, 0, render3d.MaxSpotLights+1)
+	for i := range render3d.MaxSpotLights + 1 {
+		tex, err := render3d.UploadTexture(nil, dev, makeQuadrantCookieImage(8), render3d.TextureUpload{SRGB: true, Projector: true})
+		if err != nil {
+			t.Fatalf("UploadTexture %d: %v", i, err)
+		}
+		defer tex.Close()
+		l := render3d.NewSpotClusterLight(math3d.Vec3{X: float32(i) - 4, Y: 3}, math3d.Vec3{Y: -1}, math3d.Vec3One(), 4, 10, 0.2, 0.6)
+		l.Projector = tex
+		lights = append(lights, l)
+	}
+
+	if _, err := sys.UpdateCamera(dev, cam, 16, 16, render3d.LightRig{}, lights[:render3d.MaxSpotLights]); err != nil {
+		t.Fatalf("UpdateCamera(%d distinct projectors) = %v, want nil", render3d.MaxSpotLights, err)
+	}
+	if _, err := sys.UpdateCamera(dev, cam, 16, 16, render3d.LightRig{}, lights); !errors.Is(err, render3d.ErrInvalidLight) {
+		t.Fatalf("UpdateCamera(%d distinct projectors) = %v, want ErrInvalidLight", len(lights), err)
+	}
+}
+
 func TestSpotCookieViewProjAndCPUReference(t *testing.T) {
 	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatDepth24Plus)
 	defer sr.Close()
 
-	cookie, err := render3d.UploadTexture(nil, sr.Device(), makeQuadrantCookieImage(16), render3d.TextureUpload{SRGB: true})
+	cookie, err := render3d.UploadTexture(nil, sr.Device(), makeQuadrantCookieImage(16), render3d.TextureUpload{SRGB: true, Projector: true})
 	if err != nil {
 		t.Fatalf("UploadTexture: %v", err)
 	}
@@ -214,7 +271,7 @@ func TestSpotCookieGPUMatchesShadePointAndCachesUploads(t *testing.T) {
 	dev := sr.Device()
 
 	cookieImg := makeQuadrantCookieImage(64)
-	cookie, err := render3d.UploadTexture(nil, dev, cookieImg, render3d.TextureUpload{Label: "quadrant", SRGB: true})
+	cookie, err := render3d.UploadTexture(nil, dev, cookieImg, render3d.TextureUpload{Label: "quadrant", SRGB: true, Projector: true})
 	if err != nil {
 		t.Fatalf("UploadTexture: %v", err)
 	}
@@ -306,8 +363,8 @@ func TestSpotCookieGPUMatchesShadePointAndCachesUploads(t *testing.T) {
 	vp := cam.ViewProj()
 	for _, wp := range probeWorld {
 		clip := vp.MulVec4(wp.Vec4(1))
-		px := int(math.Floor(float64((clip.X/clip.W+1)*0.5*w)))
-		py := int(math.Floor(float64((1-clip.Y/clip.W)*0.5*h)))
+		px := int(math.Floor(float64((clip.X/clip.W + 1) * 0.5 * w)))
+		py := int(math.Floor(float64((1 - clip.Y/clip.W) * 0.5 * h)))
 		got := img.RGBAAt(px, py)
 		ndcX := (float32(px)+0.5)/w*2 - 1
 		ndcY := 1 - (float32(py)+0.5)/h*2
@@ -375,10 +432,10 @@ func TestClusteredSpotCookiePerLightSelectionAndZeroAllocs(t *testing.T) {
 					OnReady: func(d *gpu.Device) {
 						dev = d
 						var err error
-						if cookieA, err = render3d.UploadTexture(cx, d, makeCheckerCookieImage(32, 8, color.NRGBA{R: 255, G: 30, B: 30, A: 255}, color.NRGBA{R: 0, G: 0, B: 0, A: 255}), render3d.TextureUpload{SRGB: true}); err != nil {
+						if cookieA, err = render3d.UploadTexture(cx, d, makeCheckerCookieImage(32, 8, color.NRGBA{R: 255, G: 30, B: 30, A: 255}, color.NRGBA{R: 0, G: 0, B: 0, A: 255}), render3d.TextureUpload{SRGB: true, Projector: true}); err != nil {
 							t.Fatalf("UploadTexture A: %v", err)
 						}
-						if cookieB, err = render3d.UploadTexture(cx, d, makeCheckerCookieImage(32, 8, color.NRGBA{R: 30, G: 80, B: 255, A: 255}, color.NRGBA{R: 0, G: 0, B: 0, A: 255}), render3d.TextureUpload{SRGB: true}); err != nil {
+						if cookieB, err = render3d.UploadTexture(cx, d, makeCheckerCookieImage(32, 8, color.NRGBA{R: 30, G: 80, B: 255, A: 255}, color.NRGBA{R: 0, G: 0, B: 0, A: 255}), render3d.TextureUpload{SRGB: true, Projector: true}); err != nil {
 							t.Fatalf("UploadTexture B: %v", err)
 						}
 						cfg := render3d.DefaultClusterConfig()
@@ -473,8 +530,8 @@ func TestClusteredSpotCookiePerLightSelectionAndZeroAllocs(t *testing.T) {
 				{X: 4.0, Y: 0, Z: 0.0},
 			} {
 				clip := vp.MulVec4(wp.Vec4(1))
-				px := int(math.Floor(float64((clip.X/clip.W+1)*0.5*w)))
-				py := int(math.Floor(float64((1-clip.Y/clip.W)*0.5*h)))
+				px := int(math.Floor(float64((clip.X/clip.W + 1) * 0.5 * w)))
+				py := int(math.Floor(float64((1 - clip.Y/clip.W) * 0.5 * h)))
 				got := shot.RGBAAt(px, py)
 				ndcX := (float32(px)+0.5)/w*2 - 1
 				ndcY := 1 - (float32(py)+0.5)/h*2

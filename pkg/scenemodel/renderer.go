@@ -2122,7 +2122,7 @@ func (r *Renderer) uploadProjectorTextures(label string, retained bool) error {
 		if _, ok := r.projectorTextures[l.Projector]; ok {
 			continue
 		}
-		key := makeTextureResKey(l.Projector)
+		key := makeTextureResKey(l.Projector, true)
 		if existing, ok := byKey[key]; ok {
 			r.projectorTextures[l.Projector] = existing
 			continue
@@ -2139,22 +2139,15 @@ func (r *Renderer) uploadProjectorTextures(label string, retained bool) error {
 }
 
 func (r *Renderer) uploadProjectorTexture(label string, t *Texture, retained bool) (*render3d.GPUTexture, error) {
+	opts := render3d.TextureUpload{Label: label, SRGB: true, Retained: retained, Projector: true}
 	if t.KTX2 != nil && len(t.KTX2.Bytes) > 0 {
 		img, err := ktx2.DecodeRGBA(t.KTX2.Bytes, 0)
 		if err != nil {
 			return nil, err
 		}
-		return render3d.UploadTexture(nil, r.dev, img, render3d.TextureUpload{
-			Label:    label,
-			SRGB:     true,
-			Retained: retained,
-		})
+		return render3d.UploadTexture(nil, r.dev, img, opts)
 	}
-	return render3d.UploadTexture(nil, r.dev, t.Image, render3d.TextureUpload{
-		Label:    label,
-		SRGB:     true,
-		Retained: retained,
-	})
+	return render3d.UploadTexture(nil, r.dev, t.Image, opts)
 }
 
 func (r *Renderer) rebindPartDraw(pd *partDraw, tex0, tex1, texSky *gpu.Texture) error {

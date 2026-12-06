@@ -71,6 +71,9 @@ func (l SpotLight) Validate() error {
 	if l.Projector != nil && !l.Projector.Valid() {
 		return fmt.Errorf("%w: spot light projector texture is not valid", ErrInvalidLight)
 	}
+	if l.Projector != nil && !l.Projector.hasCookiePixels() {
+		return fmt.Errorf("%w: spot light projector texture has no CPU pixels; upload it with TextureUpload.Projector", ErrInvalidLight)
+	}
 	return nil
 }
 
