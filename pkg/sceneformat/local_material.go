@@ -28,7 +28,11 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalPtr(&local.Opacity, b.Opacity, src.Opacity)
 	mergeLocalScalar(&local.Blend, b.Blend, src.Blend)
 	mergeLocalScalar(&local.Metallic, b.Metallic, src.Metallic)
+	mergeLocalScalar(&local.Clearcoat, b.Clearcoat, src.Clearcoat)
+	mergeLocalScalar(&local.ClearcoatRoughness, b.ClearcoatRoughness, src.ClearcoatRoughness)
 	mergeLocalPtr(&local.Roughness, b.Roughness, src.Roughness)
+	mergeLocalScalar(&local.Transmission, b.Transmission, src.Transmission)
+	mergeLocalScalar(&local.IOR, b.IOR, src.IOR)
 	mergeLocalScalar(&local.Emissive, b.Emissive, src.Emissive)
 	mergeLocalScalar(&local.DoubleSided, b.DoubleSided, src.DoubleSided)
 	mergeLocalScalar(&local.Unlit, b.Unlit, src.Unlit)
@@ -214,7 +218,11 @@ func materialsEqual(a, b *resource.Material) bool {
 		ptrEqual(a.Opacity, b.Opacity) &&
 		a.Blend == b.Blend &&
 		a.Metallic == b.Metallic &&
+		a.Clearcoat == b.Clearcoat &&
+		a.ClearcoatRoughness == b.ClearcoatRoughness &&
 		ptrEqual(a.Roughness, b.Roughness) &&
+		a.Transmission == b.Transmission &&
+		a.IOR == b.IOR &&
 		a.Emissive == b.Emissive &&
 		a.DoubleSided == b.DoubleSided &&
 		a.Unlit == b.Unlit &&
