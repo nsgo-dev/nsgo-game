@@ -3197,6 +3197,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		return render3d.RenderStats{}, errors.New("scenemodel: Prepare on a closed renderer")
 	}
 	r.transFrameBG = nil
+	r.syncMorphMeshes(writeGPU)
 	r.poseSkinnedParts(writeGPU)
 	// Reset to the 1x1 white fallback AO texture each frame so a caller that skips RecordDepthPrepass sees unoccluded lighting.
 	r.sceneGroup = r.sceneGroupWhite
@@ -3404,7 +3405,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 					}
 				}
 			}
-			bounds := partBounds(pr)
+			bounds := r.partBounds(pr)
 			gBit := uint16(1) << pipelineGroup(pipeline)
 			if pipeline&coloredPipelineBit != 0 {
 				coloredGroups |= gBit
@@ -3534,7 +3535,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			}
 		}
 
-		worldCenter := world.TransformPoint(partBounds(pr).Center())
+		worldCenter := world.TransformPoint(r.partBounds(pr).Center())
 		blend := render3d.ProbeBlendResult{SkyWeight: 1}
 		var sh render3d.IrradianceSH
 		hasLPG := false
@@ -4521,7 +4522,11 @@ func (r *Renderer) Close() error {
 				err = errors.Join(err, sm.colored.Close())
 				sm.colored = nil
 			}
-			if sm.gpu != nil {
+			if sm.morph != nil {
+				err = errors.Join(err, sm.morph.Close())
+				sm.morph = nil
+				sm.gpu = nil
+			} else if sm.gpu != nil {
 				err = errors.Join(err, sm.gpu.Close())
 				sm.gpu = nil
 			}

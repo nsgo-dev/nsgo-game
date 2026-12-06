@@ -212,8 +212,10 @@ type Part struct {
 	// meshKey and materialKey carry the canonical resource keys assigned by
 	// Build/BuildObject/BuildPrefab so Renderer shares GPU meshes and materials
 	// across dynamically added Built instances.
-	meshKey     meshKey
-	materialKey materialKey
+	meshKey       meshKey
+	materialKey   materialKey
+	morph         *render3d.MorphMesh
+	morphRawNames []string
 	// cloth links a deforming cloth3d part back to its *Cloth so Renderer.Prepare detects revision changes.
 	cloth *Cloth
 }
@@ -236,6 +238,87 @@ type Drawable struct {
 	SkipOcclusion bool
 	// Skin is the skeleton that deforms the parts that have a PartSkin, or nil when the drawable is rigid. Several drawables of one glTF model share the *Skin of the glTF skin they name; a scene object declaring ObjectDoc.Skin gets its own WorldSpace *Skin also recorded in Built.Skins.
 	Skin *Skin
+
+	// morphRawNames holds the raw glTF morph target names ("" for unnamed targets), nil when the drawable has no morph targets.
+	morphRawNames []string
+	// morphWeights holds the active per-target weights, updated by SetMorphWeights and uploaded on Renderer.Prepare.
+	morphWeights []float32
+	// morphGen increments whenever morphWeights changes so any Renderer holding this drawable syncs its GPUMorphMesh.
+	morphGen uint64
+}
+
+// MorphTargetNames returns the morph target names of d in target index order, or nil when d is nil or has no morph targets. Each unnamed target falls back to its decimal index ("0", "1", ...).
+func (d *Drawable) MorphTargetNames() []string {
+	if d == nil || len(d.morphRawNames) == 0 {
+		return nil
+	}
+	out := make([]string, len(d.morphRawNames))
+	for i, name := range d.morphRawNames {
+		if name != "" {
+			out[i] = name
+		} else {
+			out[i] = strconv.Itoa(i)
+		}
+	}
+	return out
+}
+
+// MorphWeights returns a copy of d's active morph target weights, or nil when d is nil or has no morph targets.
+func (d *Drawable) MorphWeights() []float32 {
+	if d == nil || len(d.morphWeights) == 0 {
+		return nil
+	}
+	return slices.Clone(d.morphWeights)
+}
+
+// MorphTargetIndex resolves key to a morph target index on d: exact match against the glTF target names first, then canonical decimal index ("0", "1", ...) as a fallback. It returns -1 when d is nil or key names no target.
+func (d *Drawable) MorphTargetIndex(key string) int {
+	if d == nil || len(d.morphRawNames) == 0 {
+		return -1
+	}
+	return resolveMorphTargetIndex(d.morphRawNames, key)
+}
+
+// SetMorphWeights updates d's active morph target weights; the next Renderer.Prepare uploads the blended geometry to the GPU. Passing fewer weights than targets (including nil) zeroes the remaining trailing targets. Passing more weights than targets, a non-finite weight, or calling on a nil drawable returns an error without modifying the current weights.
+func (d *Drawable) SetMorphWeights(weights []float32) error {
+	if d == nil {
+		return errors.New("scenemodel: nil drawable")
+	}
+	n := len(d.morphRawNames)
+	if len(weights) > n {
+		return fmt.Errorf("%w: object %q: %d weights for %d morph targets", render3d.ErrInvalidMesh, d.Object, len(weights), n)
+	}
+	for i, w := range weights {
+		if math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) {
+			return fmt.Errorf("%w: object %q: morph weight %d is not finite", render3d.ErrInvalidMesh, d.Object, i)
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	changed := false
+	for i := range n {
+		var next float32
+		if i < len(weights) {
+			next = weights[i]
+		}
+		if next != d.morphWeights[i] {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return nil
+	}
+	for i := range n {
+		if i < len(weights) {
+			d.morphWeights[i] = weights[i]
+		} else {
+			d.morphWeights[i] = 0
+		}
+	}
+	d.morphGen++
+	return nil
 }
 
 // Model records the parsed glTF document and the scene3d nodes Build created for one scene object that named ObjectDoc.Model.
@@ -310,7 +393,7 @@ type Built struct {
 //   - ObjectDoc.GridMap, a 3D grid map loaded through a GridMapResolver and its glTF mesh library through models, instanced with world3d.GridMap.BuildInstances as child nodes of the object's node sharing the tile meshes and materials, with the built *world3d.GridMap recorded in Built.GridMaps.
 //   - ObjectDoc.Particles3D, a 3D particle emitter definition loaded through a Particles3DResolver, recorded as a CPU-simulated *Emitter3D on Built.Emitters3D that follows the object's node.
 //
-// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A scene object with ObjectDoc.Skin (a built-in primitive or CSG root) is baked in world space at its rest pose, weighted automatically to its named scene joint objects (subdividing capsules and cylinders along Y), and recorded in Built.Skins; moving the skinned object afterwards does not move its vertices, only its joints do. A model draws with its meshes' default morph weights applied, or the node's weights, with the object's MorphWeights replacing the weights of the targets it names; animations are not used, nor are points and lines. A model's KHR_lights_punctual lights are used only when the object sets ModelLights: each lit glTF node Build makes adds a Light to Built.Lights on that node, with its intensity multiplied by ModelLightIntensity, its cone angles in degrees and shadows off; with ModelNode only that node's subtree adds lights, and with ModelMesh none does. Cameras on glTF nodes are added to Built.Cameras and can be selected by their model-object/node ID. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors in linear RGBA, one per vertex of the part's Mesh, and Renderer multiplies the base color (including alpha for cutout and blend modes, and when an object's material file replaces the glTF materials) by them, except on skinned primitives, which keep drawing without vertex colors. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
+// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A scene object with ObjectDoc.Skin (a built-in primitive or CSG root) is baked in world space at its rest pose, weighted automatically to its named scene joint objects (subdividing capsules and cylinders along Y), and recorded in Built.Skins; moving the skinned object afterwards does not move its vertices, only its joints do. Primitives with morph targets start at their glTF default weights (or the node's weights) overridden by ObjectDoc.MorphWeights, upload as per-instance render3d.GPUMorphMesh instances (static primitives without targets keep sharing cached static geometry), and can be updated at run time with Drawable.SetMorphWeights; points and lines are not used. A model's KHR_lights_punctual lights are used only when the object sets ModelLights: each lit glTF node Build makes adds a Light to Built.Lights on that node, with its intensity multiplied by ModelLightIntensity, its cone angles in degrees and shadows off; with ModelNode only that node's subtree adds lights, and with ModelMesh none does. Cameras on glTF nodes are added to Built.Cameras and can be selected by their model-object/node ID. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors in linear RGBA, one per vertex of the part's Mesh, and Renderer multiplies the base color (including alpha for cutout and blend modes, and when an object's material file replaces the glTF materials) by them, except on skinned primitives, which keep drawing without vertex colors. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
 //
@@ -1093,10 +1176,24 @@ func (b *builder) attach(id string, n *scene3d.Node, parts []Part) *Drawable {
 		return nil
 	}
 	bounds := math3d.AABBEmpty()
+	var (
+		morphRawNames []string
+		morphWeights  []float32
+	)
 	for i := range parts {
 		bounds = bounds.Union(parts[i].Mesh.Bounds())
+		if morphRawNames == nil && parts[i].morph != nil {
+			morphRawNames = slices.Clone(parts[i].morphRawNames)
+			morphWeights = make([]float32, len(parts[i].morph.Targets))
+			copy(morphWeights, parts[i].morph.Weights)
+		}
 	}
 	d := &Drawable{Node: n, Object: id, Parts: parts}
+	if len(morphRawNames) > 0 {
+		d.morphRawNames = morphRawNames
+		d.morphWeights = morphWeights
+		d.morphGen = 1
+	}
 	n.SetLocalBounds(bounds)
 	n.SetAttachment(AttachmentKey, d)
 	b.built.Drawables = append(b.built.Drawables, d)
@@ -1124,6 +1221,17 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 		buildErr = &objectFieldError{field: "model", err: buildErr}
 	}()
 
+	if len(o.MorphWeights) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(o.MorphWeights)) {
+			if strings.TrimSpace(name) == "" {
+				return &objectFieldError{field: "morphWeights", err: errors.New("morphWeights contains an empty target name")}
+			}
+			w := o.MorphWeights[name]
+			if math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) {
+				return &objectFieldError{field: "morphWeights", path: []string{name}, err: fmt.Errorf("morphWeights[%q] must be finite", name)}
+			}
+		}
+	}
 	doc, err := b.loadModel(o.Model)
 	if err != nil {
 		return err
@@ -1143,17 +1251,32 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 	if o.ModelLightIntensity != nil {
 		modelLightIntensity = *o.ModelLightIntensity
 	}
-	g := gltfObject{builder: b, doc: doc, modelPath: o.Model, object: o.ID, override: o.Material, overrideLocal: o.LocalMaterial, sidecarLODs: sidecarLODs, modelLights: o.ModelLights, modelLightIntensity: modelLightIntensity}
+	var matchedMorph map[string]bool
 	if len(o.MorphWeights) > 0 {
-		g.morph, g.morphUsed = o.MorphWeights, map[string]bool{}
-		// Runs before the deferred wrapper above, so a key no drawn mesh has is reported at morphWeights once the rest of the model has built.
+		matchedMorph = make(map[string]bool, len(o.MorphWeights))
+	}
+	g := gltfObject{
+		builder:             b,
+		doc:                 doc,
+		modelPath:           o.Model,
+		object:              o.ID,
+		override:            o.Material,
+		overrideLocal:       o.LocalMaterial,
+		sidecarLODs:         sidecarLODs,
+		morphWeights:        o.MorphWeights,
+		matchedMorphKeys:    matchedMorph,
+		modelLights:         o.ModelLights,
+		modelLightIntensity: modelLightIntensity,
+	}
+	if len(o.MorphWeights) > 0 {
+		// Runs before the deferred wrapper above, so a key no drawn mesh has is reported at morphWeights.<key> once the rest of the model has built.
 		defer func() {
 			if buildErr != nil {
 				return
 			}
 			for _, key := range slices.Sorted(maps.Keys(o.MorphWeights)) {
-				if !g.morphUsed[key] {
-					buildErr = &objectFieldError{field: "morphWeights", err: fmt.Errorf("model %q draws no mesh with morph target %q", o.Model, key)}
+				if !g.matchedMorphKeys[key] {
+					buildErr = &objectFieldError{field: "morphWeights", path: []string{key}, err: fmt.Errorf("model %q draws no mesh with morph target %q", o.Model, key)}
 					return
 				}
 			}
@@ -1462,10 +1585,10 @@ type gltfObject struct {
 	overrideKey   materialKey
 	// sidecarLODs holds threshold-only LOD entries from the model's *.import.yaml sidecar, if any.
 	sidecarLODs []importsettings.ModelLOD
-	// morph is the object's sceneformat.ObjectDoc.MorphWeights, keyed by target name or index, or nil.
-	morph map[string]float32
-	// morphUsed records the keys of morph that named a target of a mesh meshParts built.
-	morphUsed map[string]bool
+	// morphWeights holds per-object morph target overrides from ObjectDoc.MorphWeights.
+	morphWeights map[string]float32
+	// matchedMorphKeys records which keys of morphWeights matched at least one mesh built for this object.
+	matchedMorphKeys map[string]bool
 	// nodes maps each glTF node index built so far to its scene3d node, and skinned lists the drawables of skinned nodes, both for bindSkins.
 	nodes   map[int]*scene3d.Node
 	skinned []pendingSkin
@@ -1635,7 +1758,21 @@ func (g *gltfObject) meshParts(mi int, weights []float32) ([]Part, error) {
 // meshPartsSkinned is meshParts giving each primitive with JOINTS_0 and WEIGHTS_0 a PartSkin against skin, when skin is not nil.
 func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin) ([]Part, error) {
 	gm := &g.doc.Meshes[mi]
-	weights = g.morphWeights(gm, weights)
+	if len(weights) == 0 {
+		weights = gm.Weights
+	}
+	var (
+		rawNames        []string
+		resolvedWeights []float32
+	)
+	if len(gm.Primitives) > 0 && len(gm.Primitives[0].Targets) > 0 {
+		rawNames = gm.MorphTargetNames()
+		resolvedWeights = make([]float32, len(gm.Primitives[0].Targets))
+		copy(resolvedWeights, weights)
+		if len(g.morphWeights) > 0 {
+			applyMorphWeightOverrides(resolvedWeights, rawNames, g.morphWeights, g.matchedMorphKeys)
+		}
+	}
 	var parts []Part
 	for pi := range gm.Primitives {
 		prim := &gm.Primitives[pi]
@@ -1676,18 +1813,47 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				uvRef, uvFrom = ref, prim.Material
 			}
 		}
-		var weightKey string
-		if len(prim.Targets) > 0 && anyNonZero(weights) {
-			weightKey = fmt.Sprint(weights)
+		if len(prim.Targets) > 0 {
+			primWeights := make([]float32, len(prim.Targets))
+			copy(primWeights, resolvedWeights)
+			mesh, colors, mm, err := g.primitiveMorphMesh(prim, uvRef, lmRef, primWeights)
+			if err != nil {
+				return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
+			}
+			written := prim.Tangents
+			if uvFrom != -1 || len(prim.Normals) == 0 || anyNonZero(primWeights) {
+				written = nil
+			}
+			if mesh, _, err = withNormalMapTangents(mesh, &mat, written); err != nil {
+				return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
+			}
+			part := Part{
+				Mesh:          mesh,
+				VertexColors:  colors,
+				MeshID:        g.allocUniqueMeshID(),
+				Material:      mat,
+				MaterialID:    matID,
+				Lightmap:      plm,
+				materialKey:   matKey,
+				morph:         mm,
+				morphRawNames: rawNames,
+			}
+			if skin != nil {
+				if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
+					return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
+				}
+			}
+			parts = append(parts, part)
+			continue
 		}
-		key := makeGLTFMeshKey(g.modelPath, g.doc, mi, pi, uvFrom, weightKey)
-		mesh, colors, err := g.primitiveMesh(prim, uvRef, lmRef, weights)
+		key := makeGLTFMeshKey(g.modelPath, g.doc, mi, pi, uvFrom, "")
+		mesh, colors, err := g.primitiveMesh(prim, uvRef, lmRef)
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 		}
-		// A written TANGENT follows TEXCOORD_0 and the authored un-morphed normals; generate tangents when the base color's UV set or transform replaced the UVs, when normals were flat-shaded, or when morph targets deformed the mesh.
+		// A written TANGENT follows TEXCOORD_0 and the authored normals; generate tangents when the base color's UV set or transform replaced the UVs or when normals were flat-shaded.
 		written := prim.Tangents
-		if uvFrom != -1 || len(prim.Normals) == 0 || weightKey != "" {
+		if uvFrom != -1 || len(prim.Normals) == 0 {
 			written = nil
 		}
 		if mesh, key.tangents, err = withNormalMapTangents(mesh, &mat, written); err != nil {
@@ -1722,38 +1888,65 @@ func cornerColors(colors []math3d.Vec4, m render3d.Mesh) []math3d.Vec4 {
 	return out
 }
 
-// morphWeights returns the morph target weights gm draws with: node (the weights of the node drawing it), or gm's own default weights when node is empty, with the entries of g.morph that name one of gm's targets, by its name in gm's extras.targetNames or by its index, replacing the weight of that target. A name wins over an index for the same target.
-func (g *gltfObject) morphWeights(gm *gltf.Mesh, node []float32) []float32 {
-	weights := node
-	if len(weights) == 0 {
-		weights = gm.Weights
+// resolveMorphTargetIndex resolves key against rawNames ("" for unnamed targets): exact non-empty name match first, then canonical decimal index ("0", "1", ...). Returns -1 when unmatched.
+func resolveMorphTargetIndex(rawNames []string, key string) int {
+	if key == "" || len(rawNames) == 0 {
+		return -1
 	}
-	if len(g.morph) == 0 {
-		return weights
-	}
-	targets := 0
-	for i := range gm.Primitives {
-		targets = max(targets, len(gm.Primitives[i].Targets))
-	}
-	if targets == 0 {
-		return weights
-	}
-	names := gm.TargetNames()
-	out := make([]float32, targets)
-	copy(out, weights)
-	for t := range targets {
-		if w, ok := g.morph[strconv.Itoa(t)]; ok {
-			out[t] = w
-			g.morphUsed[strconv.Itoa(t)] = true
+	for i, name := range rawNames {
+		if name != "" && name == key {
+			return i
 		}
-		if t < len(names) {
-			if w, ok := g.morph[names[t]]; ok {
-				out[t] = w
-				g.morphUsed[names[t]] = true
+	}
+	if idx, err := strconv.Atoi(key); err == nil && idx >= 0 && idx < len(rawNames) && strconv.Itoa(idx) == key {
+		return idx
+	}
+	return -1
+}
+
+// applyMorphWeightOverrides writes matching entries of overrides onto dst in deterministic order (index fallbacks first, then exact name matches so explicit names win when both target the same slot) and records matched keys in matched.
+func applyMorphWeightOverrides(dst []float32, rawNames []string, overrides map[string]float32, matched map[string]bool) {
+	keys := slices.Sorted(maps.Keys(overrides))
+	// Pass 1: decimal index fallbacks (keys that do not match an explicit name).
+	for _, k := range keys {
+		if hasExactMorphName(rawNames, k) {
+			continue
+		}
+		if idx, err := strconv.Atoi(k); err == nil && idx >= 0 && idx < len(dst) && strconv.Itoa(idx) == k {
+			dst[idx] = overrides[k]
+			if matched != nil {
+				matched[k] = true
 			}
 		}
 	}
-	return out
+	// Pass 2: explicit target name matches (applied to every target carrying that name).
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		hit := false
+		for i, name := range rawNames {
+			if name == k {
+				dst[i] = overrides[k]
+				hit = true
+			}
+		}
+		if hit && matched != nil {
+			matched[k] = true
+		}
+	}
+}
+
+func hasExactMorphName(rawNames []string, key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, name := range rawNames {
+		if name == key {
+			return true
+		}
+	}
+	return false
 }
 
 // anyNonZero reports whether any weight is not zero.
@@ -1764,6 +1957,40 @@ func anyNonZero(weights []float32) bool {
 		}
 	}
 	return false
+}
+
+// evalMorphMeshCPU evaluates mm's base geometry with weights into posDst and normDst, growing or reusing the provided slices.
+func evalMorphMeshCPU(mm *render3d.MorphMesh, weights []float32, posDst, normDst []math3d.Vec3) ([]math3d.Vec3, []math3d.Vec3) {
+	pos := append(posDst[:0], mm.Base.Positions...)
+	var norm []math3d.Vec3
+	hasNormals := len(mm.Base.Normals) > 0
+	if hasNormals {
+		norm = append(normDst[:0], mm.Base.Normals...)
+	}
+	morphedNormals := false
+	for ti, w := range weights {
+		if w == 0 || ti >= len(mm.Targets) {
+			continue
+		}
+		t := mm.Targets[ti]
+		if len(t.Positions) > 0 {
+			for i, d := range t.Positions {
+				pos[i] = pos[i].Add(d.Scale(w))
+			}
+		}
+		if hasNormals && len(t.Normals) > 0 {
+			morphedNormals = true
+			for i, d := range t.Normals {
+				norm[i] = norm[i].Add(d.Scale(w))
+			}
+		}
+	}
+	if morphedNormals {
+		for i := range norm {
+			norm[i] = norm[i].Norm()
+		}
+	}
+	return pos, norm
 }
 
 // linearRGBHex returns linear RGB c, clamped to [0, 1], as an sRGB "#rrggbb" color.
@@ -1785,15 +2012,9 @@ func linearRGBHex(c [3]float32) string {
 	return fmt.Sprintf("#%02x%02x%02x", toSRGB(c[0]), toSRGB(c[1]), toSRGB(c[2]))
 }
 
-// primitiveMesh converts a glTF triangle primitive into a triangle list, with UVs from uvRef's UV set and transform when it is not nil, UV2s from lmRef (or TEXCOORD_1 when present), and morph weights applied. It also returns the primitive's COLOR_0 values, one per vertex of the returned mesh, or nil when it has none.
-func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, weights []float32) (render3d.Mesh, []math3d.Vec4, error) {
+// primitiveMesh converts a static glTF triangle primitive into a triangle list, with UVs from uvRef's UV set and transform when it is not nil and UV2s from lmRef (or TEXCOORD_1 when present). It also returns the primitive's COLOR_0 values, one per vertex of the returned mesh, or nil when it has none.
+func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef) (render3d.Mesh, []math3d.Vec4, error) {
 	m := render3d.Mesh{Positions: prim.Positions, Normals: prim.Normals, UVs: prim.TexCoords0}
-	if len(prim.Targets) > 0 && anyNonZero(weights) {
-		m.Positions = gltf.EvaluateMorphPositions(*prim, weights, nil)
-		if len(prim.Normals) > 0 {
-			m.Normals = gltf.EvaluateMorphNormals(*prim, weights, nil)
-		}
-	}
 	if uvRef != nil {
 		uvs, err := g.doc.TransformTexCoords(*prim, uvRef, nil)
 		if err != nil {
@@ -1841,6 +2062,106 @@ func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef,
 		return render3d.Mesh{}, nil, fmt.Errorf("%d COLOR_0 values for %d positions", len(colors), len(m.Positions))
 	}
 	return m, colors, nil
+}
+
+// primitiveMorphMesh converts a glTF triangle primitive with morph targets into both its runtime render3d.MorphMesh (base geometry, targets and initial weights) and its initially evaluated render3d.Mesh for bounds, picking and static inspection. It also returns the primitive's COLOR_0 values aligned with the mesh's vertices, or nil when it has none.
+func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef, lmRef *gltf.LightmapRef, weights []float32) (render3d.Mesh, []math3d.Vec4, *render3d.MorphMesh, error) {
+	base := render3d.Mesh{Positions: prim.Positions, Normals: prim.Normals, UVs: prim.TexCoords0}
+	if uvRef != nil {
+		uvs, err := g.doc.TransformTexCoords(*prim, uvRef, nil)
+		if err != nil {
+			return render3d.Mesh{}, nil, nil, err
+		}
+		base.UVs = uvs
+	}
+	if lmRef != nil {
+		uv2, _, err := g.doc.LightmapTexCoords(*prim, lmRef)
+		if err != nil {
+			return render3d.Mesh{}, nil, nil, err
+		}
+		base.UV2s = uv2
+	} else if len(prim.TexCoords1) == len(base.Positions) && len(prim.TexCoords1) > 0 {
+		base.UV2s = prim.TexCoords1
+	}
+	indices, err := triangleList(prim.Mode, prim.Indices, len(base.Positions))
+	if err != nil {
+		return render3d.Mesh{}, nil, nil, err
+	}
+	base.Indices = indices
+	var colors []math3d.Vec4
+	if len(prim.Colors0) > 0 {
+		if len(prim.Colors0) != len(base.Positions) {
+			return render3d.Mesh{}, nil, nil, fmt.Errorf("%d COLOR_0 values for %d positions", len(prim.Colors0), len(base.Positions))
+		}
+		for i, c := range prim.Colors0 {
+			if math.IsNaN(float64(c.X)) || math.IsInf(float64(c.X), 0) ||
+				math.IsNaN(float64(c.Y)) || math.IsInf(float64(c.Y), 0) ||
+				math.IsNaN(float64(c.Z)) || math.IsInf(float64(c.Z), 0) ||
+				math.IsNaN(float64(c.W)) || math.IsInf(float64(c.W), 0) {
+				return render3d.Mesh{}, nil, nil, fmt.Errorf("COLOR_0 element %d is not finite", i)
+			}
+		}
+		colors = slices.Clone(prim.Colors0)
+	}
+
+	targets := make([]render3d.MorphTarget, len(prim.Targets))
+	if len(base.Normals) == 0 {
+		origPosCount := len(base.Positions)
+		idx := base.Indices
+		if len(idx) == 0 {
+			idx = make([]uint32, origPosCount-origPosCount%3)
+			for i := range idx {
+				idx[i] = uint32(i)
+			}
+		}
+		colors = cornerColors(colors, base)
+		base = flatShaded(base)
+		for ti, rt := range prim.Targets {
+			if len(rt.Positions) == origPosCount && len(base.Positions) == len(idx) {
+				expanded := make([]math3d.Vec3, len(idx))
+				valid := true
+				for j, v := range idx {
+					if int(v) >= origPosCount {
+						valid = false
+						break
+					}
+					expanded[j] = rt.Positions[v]
+				}
+				if valid {
+					targets[ti].Positions = expanded
+				}
+			}
+		}
+	} else {
+		for ti, rt := range prim.Targets {
+			targets[ti] = render3d.MorphTarget{
+				Positions: rt.Positions,
+				Normals:   rt.Normals,
+			}
+		}
+	}
+
+	mm := &render3d.MorphMesh{
+		Base:    base,
+		Targets: targets,
+		Weights: slices.Clone(weights),
+	}
+	if err := mm.Validate(); err != nil {
+		return render3d.Mesh{}, nil, nil, err
+	}
+	if len(colors) != 0 && len(colors) != len(base.Positions) {
+		return render3d.Mesh{}, nil, nil, fmt.Errorf("%d COLOR_0 values for %d positions", len(colors), len(base.Positions))
+	}
+
+	evalMesh := base
+	if anyNonZero(weights) {
+		pos, norm := evalMorphMeshCPU(mm, weights, nil, nil)
+		evalMesh.Positions = pos
+		if norm != nil {
+			evalMesh.Normals = norm
+		}
+	}
+	return evalMesh, colors, mm, nil
 }
 
 // triangleList returns the indices of a triangle list drawing the triangles of mode, with indices or, when it has none, its count vertices in order. A list keeps its indices, nil when it has none; a strip or fan is unrolled, with every other strip triangle's first two vertices swapped to keep its winding.

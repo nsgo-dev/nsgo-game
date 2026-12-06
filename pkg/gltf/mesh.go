@@ -54,6 +54,8 @@ type Mesh struct {
 	Primitives []Primitive
 	Weights    []float32
 	Extras     json.RawMessage
+	// accessorTargetNames holds optional morph target names read from target accessor names when extras.targetNames omits them.
+	accessorTargetNames []string
 }
 
 // TargetNames returns the names of the mesh's morph targets from its extras.targetNames, the convention Blender and most exporters write, in target order, or nil when its extras give none.

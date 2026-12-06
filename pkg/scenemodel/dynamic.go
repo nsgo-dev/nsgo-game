@@ -183,6 +183,7 @@ type sharedMesh struct {
 	slot           uint32
 	gpu            *render3d.GPUMesh
 	colored        *render3d.GPUColoredMesh
+	morph          *render3d.GPUMorphMesh
 	refs           int
 	state          resState
 	err            error
@@ -265,17 +266,19 @@ type sharedMaterialMap struct {
 }
 
 type partRecord struct {
-	drawable   *Drawable
-	part       *Part
-	objIdx     uint64
-	meshSlot   uint32
-	matSlot    uint32
-	hasOutline bool
-	lodSlots   []uint32
-	lodLevels  []render3d.LODLevel
-	triangles  uint32
-	vertices   uint32
-	draw       partDraw
+	drawable        *Drawable
+	part            *Part
+	objIdx          uint64
+	meshSlot        uint32
+	matSlot         uint32
+	hasOutline      bool
+	lodSlots        []uint32
+	lodLevels       []render3d.LODLevel
+	triangles       uint32
+	vertices        uint32
+	morphGen        uint64
+	morphExtraDirty bool
+	draw            partDraw
 	// lmMesh and lmMat are the handle's lightmap mesh and material the part draws with when draw.lm is set. lmMatOwn is true once this part has forked its own GPUMaterial so per-part edits do not leak to siblings sharing MaterialID.
 	lmMesh   *render3d.GPULightmapMesh
 	lmMat    *render3d.GPUMaterial
@@ -550,15 +553,22 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 			skinned := p.Skin != nil && d.Skin != nil
 			partColored := drawsVertexColors(p)
-			meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID, partColored)
+			var (
+				meshSlot    uint32
+				meshPending int
+			)
 			if skinned {
 				if err := checkPartSkin(d.Skin, p); err != nil {
 					r.releaseMaterial(matSlot)
 					return rollback(fmt.Errorf("scenemodel: object %q drawable %d part %d: %w", d.Object, di, pi, err))
 				}
-				meshKeyVal = meshResKey{skinned: p}
+				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p}, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil)
+			} else if p.morph != nil {
+				meshSlot, err = r.acquireMorphMesh(d.Object, *p.morph, d.morphWeights, p.Mesh, p.VertexColors, partColored, hasOutline, &p.Material)
+			} else {
+				meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID, partColored)
+				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshKeyVal, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil)
 			}
-			meshSlot, meshPending, err := r.acquireMesh(d.Object, meshKeyVal, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil)
 			if err != nil {
 				r.releaseMaterial(matSlot)
 				return rollback(err)
@@ -579,8 +589,29 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 						r.releaseMaterial(matSlot)
 						return rollback(fmt.Errorf("scenemodel: object %q mesh ID %d is out of range for %d meshes", d.Object, lv.MeshID, b.Meshes))
 					}
-					lk := makeMeshResKey(b, lv.meshKey, lv.MeshID, partColored)
-					lSlot, lPending, lErr := r.acquireMesh(d.Object, lk, lv.Mesh, lv.VertexColors, partColored, hasOutline, ref, allowAsync)
+					var (
+						lSlot    uint32
+						lPending int
+						lErr     error
+					)
+					if lv.morph != nil {
+						if li == 0 && p.morph != nil && lv.MeshID == p.MeshID {
+							lSlot = meshSlot
+							r.meshes[meshSlot].refs++
+							if hasOutline {
+								r.meshes[meshSlot].outlineRefs++
+							}
+						} else {
+							w := lv.morph.Weights
+							if len(lv.morph.Targets) == len(d.morphWeights) {
+								w = d.morphWeights
+							}
+							lSlot, lErr = r.acquireMorphMesh(d.Object, *lv.morph, w, lv.Mesh, lv.VertexColors, partColored, hasOutline, &p.Material)
+						}
+					} else {
+						lk := makeMeshResKey(b, lv.meshKey, lv.MeshID, partColored)
+						lSlot, lPending, lErr = r.acquireMesh(d.Object, lk, lv.Mesh, lv.VertexColors, partColored, hasOutline, ref, allowAsync)
+					}
 					if lErr != nil {
 						for _, ls := range lodSlots {
 							r.releaseMesh(ls, hasOutline)
@@ -675,6 +706,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				lodLevels:  lodLevels,
 				triangles:  tris,
 				vertices:   uint32(len(p.Mesh.Positions)),
+				morphGen:   d.morphGen,
 				draw:       pd,
 				skin:       newPartSkinState(skinned),
 				cloth:      p.cloth,
@@ -782,6 +814,72 @@ func (r *Renderer) allocMatSlot() uint32 {
 
 func (r *Renderer) needsUncoloredGeometry() bool {
 	return r.dirShadow != nil || r.spotShadow != nil || r.pointShadow != nil || (r.built != nil && r.built.Environment.HasSSR)
+}
+
+func (r *Renderer) acquireMorphMesh(obj string, mm render3d.MorphMesh, weights []float32, evalMesh render3d.Mesh, colors []math3d.Vec4, colored, needOutline bool, mat *Material) (uint32, error) {
+	slot := r.allocMeshSlot()
+	origWeights := mm.Weights
+	mm.Weights = slices.Clone(weights)
+	gm, err := render3d.UploadMorphMesh(nil, r.dev, mm, render3d.MeshUpload{
+		Label:    fmt.Sprintf("%s.morph.%d", r.label, slot),
+		Retained: r.opts.Retained,
+	})
+	if err != nil {
+		r.freeMeshSlots = append(r.freeMeshSlots, slot)
+		return 0, fmt.Errorf("scenemodel: object %q morph mesh: %w", obj, err)
+	}
+	sm := &sharedMesh{
+		slot:  slot,
+		gpu:   gm.Mesh(),
+		morph: gm,
+		refs:  1,
+		state: resReady,
+	}
+	r.meshes[slot] = sm
+	r.residentBufferBytes += gm.ByteSize()
+
+	// If the caller mutated Drawable weights before registering this Built with Renderer, re-evaluate positions/normals for auxiliary buffers (tangents, vertex colors, outline) so they match the uploaded GPUMorphMesh.
+	auxMesh := evalMesh
+	if !slices.Equal(weights, origWeights) || len(evalMesh.Positions) != len(mm.Base.Positions) {
+		pos, norm := evalMorphMeshCPU(&mm, weights, nil, nil)
+		auxMesh = render3d.Mesh{Positions: pos, Normals: norm, UVs: mm.Base.UVs, Indices: mm.Base.Indices}
+		if len(evalMesh.Tangents) == len(evalMesh.Positions) && mat != nil {
+			if nm, ok, tErr := withNormalMapTangents(auxMesh, mat, nil); tErr == nil && ok {
+				auxMesh.Tangents = nm.Tangents
+			}
+		}
+	}
+
+	if sm.tangents, err = r.uploadTangents(slot, auxMesh); err != nil {
+		r.releaseMesh(slot, false)
+		return 0, fmt.Errorf("scenemodel: object %q morph mesh tangents: %w", obj, err)
+	}
+	if colored {
+		cm := render3d.ColoredMesh{
+			Positions: auxMesh.Positions,
+			Normals:   auxMesh.Normals,
+			UVs:       auxMesh.UVs,
+			Colors:    colors,
+			Indices:   auxMesh.Indices,
+		}
+		gcm, cErr := render3d.UploadColoredMesh(nil, r.dev, cm, render3d.MeshUpload{
+			Label:    fmt.Sprintf("%s.morph.%d.colored", r.label, slot),
+			Retained: r.opts.Retained,
+		})
+		if cErr != nil {
+			r.releaseMesh(slot, false)
+			return 0, fmt.Errorf("scenemodel: object %q morph colored mesh: %w", obj, cErr)
+		}
+		sm.colored = gcm
+		r.residentBufferBytes += gcm.ByteSize()
+	}
+	if needOutline {
+		if _, outErr := r.acquireMeshOutline(obj, sm, auxMesh, handleRef{}, false); outErr != nil {
+			r.releaseMesh(slot, false)
+			return 0, outErr
+		}
+	}
+	return slot, nil
 }
 
 func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, colors []math3d.Vec4, colored, needOutline bool, waiter handleRef, allowAsync bool) (slot uint32, pending int, err error) {
@@ -1132,8 +1230,10 @@ func (r *Renderer) releaseMesh(slot uint32, hadOutline bool) {
 	if sm.refs > 0 {
 		return
 	}
-	if cur, ok := r.meshByKey[sm.key]; ok && cur == slot {
-		delete(r.meshByKey, sm.key)
+	if sm.morph == nil {
+		if cur, ok := r.meshByKey[sm.key]; ok && cur == slot {
+			delete(r.meshByKey, sm.key)
+		}
 	}
 	r.meshes[slot] = nil
 	r.freeMeshSlots = append(r.freeMeshSlots, slot)
@@ -1152,7 +1252,17 @@ func (r *Renderer) releaseMesh(slot uint32, hadOutline bool) {
 		_ = sm.colored.Close()
 		sm.colored = nil
 	}
-	if sm.gpu != nil {
+	if sm.morph != nil {
+		sz := sm.morph.ByteSize()
+		if r.residentBufferBytes >= sz {
+			r.residentBufferBytes -= sz
+		} else {
+			r.residentBufferBytes = 0
+		}
+		_ = sm.morph.Close()
+		sm.morph = nil
+		sm.gpu = nil
+	} else if sm.gpu != nil {
 		sz := sm.gpu.ByteSize()
 		if r.residentBufferBytes >= sz {
 			r.residentBufferBytes -= sz
@@ -2069,6 +2179,116 @@ func (r *Renderer) failHandleWaiter(w handleRef, err error) {
 	}
 }
 
+// partBounds returns pr's mesh bounds in its drawable's draw space (node space, or world space when Skin.WorldSpace is true): posed bounds for a skinned part, live morphed bounds for a morphed part, or the static mesh bounds.
+func (r *Renderer) partBounds(pr *partRecord) math3d.AABB {
+	if pr.skin != nil && pr.skin.valid {
+		return pr.skin.bounds
+	}
+	if int(pr.meshSlot) < len(r.meshes) {
+		if sm := r.meshes[pr.meshSlot]; sm != nil && sm.morph != nil {
+			return sm.morph.Bounds()
+		}
+	}
+	return pr.part.Mesh.Bounds()
+}
+
+func (r *Renderer) updateMorphAuxBuffers(sm *sharedMesh, mm *render3d.MorphMesh, weights []float32, colors []math3d.Vec4, mat *Material) {
+	if sm == nil || mm == nil || (sm.colored == nil && sm.outlineGPU == nil && sm.tangents == nil) {
+		return
+	}
+	pos, norm := evalMorphMeshCPU(mm, weights, nil, nil)
+	m := render3d.Mesh{
+		Positions: pos,
+		Normals:   norm,
+		UVs:       mm.Base.UVs,
+		Indices:   mm.Base.Indices,
+	}
+	if sm.colored != nil && sm.colored.Valid() {
+		cm := render3d.ColoredMesh{
+			Positions: pos,
+			Normals:   norm,
+			UVs:       mm.Base.UVs,
+			Colors:    colors,
+			Indices:   mm.Base.Indices,
+		}
+		if data := cm.AppendVertexData(nil); len(data) > 0 {
+			r.dev.WriteBuffer(sm.colored.VertexBuffer(), 0, data)
+		}
+	}
+	if sm.outlineGPU != nil && sm.outlineGPU.Valid() {
+		om := m
+		if smoothed, err := render3d.SmoothOutlineNormals(m); err == nil {
+			om = smoothed
+		}
+		if data := om.AppendVertexData(nil); len(data) > 0 {
+			r.dev.WriteBuffer(sm.outlineGPU.VertexBuffer(), 0, data)
+		}
+	}
+	if sm.tangents != nil {
+		r.updateTangents(sm.tangents, m, mat)
+	}
+}
+
+func (r *Renderer) syncMorphMeshes(writeGPU bool) {
+	for _, hSlot := range r.activeHandles {
+		he := &r.handles[hSlot]
+		for pi := range he.parts {
+			pr := &he.parts[pi]
+			if int(pr.meshSlot) >= len(r.meshes) {
+				continue
+			}
+			sm := r.meshes[pr.meshSlot]
+			if sm == nil || sm.morph == nil {
+				continue
+			}
+			d := pr.drawable
+			if d != nil && pr.morphGen != d.morphGen {
+				_ = sm.morph.SetWeights(d.morphWeights)
+				hasAux := sm.colored != nil || sm.outlineGPU != nil || sm.tangents != nil
+				for _, ls := range pr.lodSlots {
+					if ls == pr.meshSlot || int(ls) >= len(r.meshes) {
+						continue
+					}
+					if lsm := r.meshes[ls]; lsm != nil && lsm.morph != nil && lsm.morph.TargetCount() == len(d.morphWeights) {
+						_ = lsm.morph.SetWeights(d.morphWeights)
+						if lsm.colored != nil || lsm.outlineGPU != nil || lsm.tangents != nil {
+							hasAux = true
+						}
+					}
+				}
+				if hasAux {
+					pr.morphExtraDirty = true
+				}
+				pr.morphGen = d.morphGen
+			}
+			if writeGPU {
+				sm.morph.Update(r.dev)
+				for _, ls := range pr.lodSlots {
+					if ls == pr.meshSlot || int(ls) >= len(r.meshes) {
+						continue
+					}
+					if lsm := r.meshes[ls]; lsm != nil && lsm.morph != nil {
+						lsm.morph.Update(r.dev)
+					}
+				}
+				if pr.morphExtraDirty && d != nil {
+					r.updateMorphAuxBuffers(sm, pr.part.morph, d.morphWeights, pr.part.VertexColors, &pr.part.Material)
+					for li, ls := range pr.lodSlots {
+						if ls == pr.meshSlot || int(ls) >= len(r.meshes) || li >= len(pr.part.LODs) {
+							continue
+						}
+						if lsm := r.meshes[ls]; lsm != nil && lsm.morph != nil && lsm.morph.TargetCount() == len(d.morphWeights) {
+							lv := &pr.part.LODs[li]
+							r.updateMorphAuxBuffers(lsm, lv.morph, d.morphWeights, lv.VertexColors, &pr.part.Material)
+						}
+					}
+					pr.morphExtraDirty = false
+				}
+			}
+		}
+	}
+}
+
 // worldBounds computes the union world-space AABB of all visible, enabled
 // drawables across the initial Built and all active ready handles with zero
 // allocations.
@@ -2084,7 +2304,7 @@ func (r *Renderer) worldBounds() (math3d.AABB, bool) {
 				continue
 			}
 			world := drawableWorldMatrix(pr.drawable)
-			b := partBounds(pr)
+			b := r.partBounds(pr)
 			if b.Empty() {
 				continue
 			}

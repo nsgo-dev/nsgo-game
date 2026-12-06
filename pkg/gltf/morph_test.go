@@ -573,7 +573,6 @@ func TestEvaluateMorphTangentsAndDegenerateCases(t *testing.T) {
 		t.Fatalf("empty prim tangents len = %d, want 0", len(got))
 	}
 }
-
 func TestMeshTargetNames(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -592,5 +591,53 @@ func TestMeshTargetNames(t *testing.T) {
 				t.Fatalf("TargetNames() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestMeshMorphTargetNames(t *testing.T) {
+	// Khronos AnimatedMorphCube stores "thin" and "angle" on its target accessors.
+	cube := loadAnimatedMorphCube(t)
+	got := cube.Meshes[0].MorphTargetNames()
+	want := []string{"thin", "angle"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("AnimatedMorphCube MorphTargetNames() = %q, want %q", got, want)
+	}
+
+	// MorphPrimitivesTest has 1 unnamed morph target.
+	mpDir := filepath.Join("testdata", "khronos", "MorphPrimitivesTest", "glTF")
+	mpDoc, err := gltf.LoadFS(os.DirFS(mpDir), "MorphPrimitivesTest.gltf")
+	if err != nil {
+		t.Fatalf("LoadFS MorphPrimitivesTest: %v", err)
+	}
+	mpNames := mpDoc.Meshes[0].MorphTargetNames()
+	if len(mpNames) != 1 || mpNames[0] != "" {
+		t.Fatalf("MorphPrimitivesTest MorphTargetNames() = %q, want [\"\"]", mpNames)
+	}
+
+	// Mesh.Extras targetNames takes precedence over primitive extras, ignoring non-string entries.
+	m := gltf.Mesh{
+		Primitives: []gltf.Primitive{{
+			Targets: []gltf.MorphTarget{{}, {}, {}},
+			Extras:  json.RawMessage(`{"targetNames":["prim0","prim1","prim2"]}`),
+		}},
+		Extras: json.RawMessage(`{"targetNames":["smile", 123, ""]}`),
+	}
+	resolved := m.MorphTargetNames()
+	wantResolved := []string{"smile", "prim1", "prim2"}
+	if !slices.Equal(resolved, wantResolved) {
+		t.Fatalf("MorphTargetNames() = %q, want %q", resolved, wantResolved)
+	}
+
+	// Non-object extras and meshes without targets return nil or empty names without error.
+	noTargets := gltf.Mesh{Primitives: []gltf.Primitive{{}}}
+	if names := noTargets.MorphTargetNames(); names != nil {
+		t.Fatalf("mesh without targets MorphTargetNames() = %q, want nil", names)
+	}
+	badExtras := gltf.Mesh{
+		Primitives: []gltf.Primitive{{Targets: []gltf.MorphTarget{{}}}},
+		Extras:     json.RawMessage(`"not-an-object"`),
+	}
+	if names := badExtras.MorphTargetNames(); len(names) != 1 || names[0] != "" {
+		t.Fatalf("non-object extras MorphTargetNames() = %q, want [\"\"]", names)
 	}
 }

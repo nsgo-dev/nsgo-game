@@ -277,19 +277,24 @@ func (r *Renderer) createColoredNormalMapPipeline(desc gpu.PipelineDesc, mod *gp
 	return nil
 }
 
-// uploadTangents creates the tangent vertex buffer of the mesh in slot when m has tangents, and returns nil when it has none.
-func (r *Renderer) uploadTangents(slot uint32, m render3d.Mesh) (*gpu.Buffer, error) {
-	if len(m.Tangents) == 0 || len(m.Tangents) != len(m.Positions) {
-		return nil, nil
-	}
-	data := make([]byte, len(m.Tangents)*normalMapTangentStride)
-	for i, t := range m.Tangents {
+func encodeTangents(tangents []math3d.Vec4) []byte {
+	data := make([]byte, len(tangents)*normalMapTangentStride)
+	for i, t := range tangents {
 		o := i * normalMapTangentStride
 		binary.LittleEndian.PutUint32(data[o:], math.Float32bits(t.X))
 		binary.LittleEndian.PutUint32(data[o+4:], math.Float32bits(t.Y))
 		binary.LittleEndian.PutUint32(data[o+8:], math.Float32bits(t.Z))
 		binary.LittleEndian.PutUint32(data[o+12:], math.Float32bits(t.W))
 	}
+	return data
+}
+
+// uploadTangents creates the tangent vertex buffer of the mesh in slot when m has tangents, and returns nil when it has none.
+func (r *Renderer) uploadTangents(slot uint32, m render3d.Mesh) (*gpu.Buffer, error) {
+	if len(m.Tangents) == 0 || len(m.Tangents) != len(m.Positions) {
+		return nil, nil
+	}
+	data := encodeTangents(m.Tangents)
 	buf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 		Label:    fmt.Sprintf("%s.mesh.%d tangents", r.label, slot),
 		Size:     uint64(len(data)),
@@ -302,6 +307,22 @@ func (r *Renderer) uploadTangents(slot uint32, m render3d.Mesh) (*gpu.Buffer, er
 	}
 	r.residentBufferBytes += buf.Size()
 	return buf, nil
+}
+
+// updateTangents rewrites buf with tangents generated for m when buf is non-nil and matches m's vertex count.
+func (r *Renderer) updateTangents(buf *gpu.Buffer, m render3d.Mesh, mat *Material) {
+	if buf == nil || mat == nil || len(m.UVs) == 0 || len(m.UVs) != len(m.Positions) {
+		return
+	}
+	nm, ok, err := withNormalMapTangents(m, mat, nil)
+	if err != nil || !ok || len(nm.Tangents) != len(m.Positions) {
+		return
+	}
+	data := encodeTangents(nm.Tangents)
+	if uint64(len(data)) != buf.Size() {
+		return
+	}
+	r.dev.WriteBuffer(buf, 0, data)
 }
 
 // releaseTangents closes sm's tangent buffer.

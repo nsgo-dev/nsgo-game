@@ -32,6 +32,8 @@ type PartLOD struct {
 
 	// meshKey carries the canonical mesh cache key from Build/BuildObject/BuildPrefab.
 	meshKey meshKey
+	// morph carries the base mesh and morph targets when this LOD level has morph targets.
+	morph *render3d.MorphMesh
 }
 
 // defaultLODMinScreenRatios are the viewport-height fractions used when LOD levels
@@ -72,6 +74,7 @@ func partLODEntry(p Part, minScreenRatio, maxDistance float32) PartLOD {
 		Triangles:      meshTriCount(p.Mesh),
 		Vertices:       uint32(len(p.Mesh.Positions)),
 		meshKey:        p.meshKey,
+		morph:          p.morph,
 	}
 }
 
@@ -440,7 +443,7 @@ func (g *gltfObject) resolveSidecarLODParts(modelPath string, lv importsettings.
 		targetDoc = d
 		targetPath = lv.Model
 	}
-	sub := gltfObject{builder: g.builder, doc: targetDoc, modelPath: targetPath, object: g.object, override: g.override, morph: g.morph, morphUsed: g.morphUsed}
+	sub := gltfObject{builder: g.builder, doc: targetDoc, modelPath: targetPath, object: g.object, override: g.override, morphWeights: g.morphWeights, matchedMorphKeys: g.matchedMorphKeys}
 	switch {
 	case lv.Mesh != "":
 		mi := FindMesh(targetDoc, lv.Mesh)

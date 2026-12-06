@@ -84,7 +84,7 @@ func TestMorphWeightsChangeBuiltGeometry(t *testing.T) {
 		})
 	}
 
-	// Objects with the same weights share geometry; different weights get their own.
+	// Morphed objects get distinct MeshIDs so runtime Drawable.SetMorphWeights on one instance never mutates another.
 	built := build(t,
 		sceneformat.ObjectDoc{ID: "plain", Model: "models/face.glb"},
 		sceneformat.ObjectDoc{ID: "same", Model: "models/face.glb", MorphWeights: map[string]float32{"thin": 0.5}},
@@ -94,8 +94,8 @@ func TestMorphWeightsChangeBuiltGeometry(t *testing.T) {
 	for _, d := range built.Drawables {
 		ids[d.Object] = d.Parts[0].MeshID
 	}
-	if ids["plain"] != ids["same"] || ids["plain"] == ids["smiling"] {
-		t.Fatalf("MeshIDs = %v, want plain and same to share one and smiling to have its own", ids)
+	if ids["plain"] == ids["same"] || ids["plain"] == ids["smiling"] || ids["same"] == ids["smiling"] {
+		t.Fatalf("MeshIDs = %v, want distinct per-instance MeshIDs for morphed drawables", ids)
 	}
 }
 
@@ -111,7 +111,7 @@ func TestMorphWeightsUnknownTargetIsAFieldError(t *testing.T) {
 			if !errors.As(err, &fe) {
 				t.Fatalf("Build error = %v, want a *sceneformat.FieldError", err)
 			}
-			if want := []string{"layers", "0", "objects", "0", "morphWeights"}; !slices.Equal(fe.Path, want) {
+			if want := []string{"layers", "0", "objects", "0", "morphWeights", key}; !slices.Equal(fe.Path, want) {
 				t.Fatalf("FieldError.Path = %q, want %q", fe.Path, want)
 			}
 			if !strings.Contains(err.Error(), `no mesh with morph target "`+key+`"`) {

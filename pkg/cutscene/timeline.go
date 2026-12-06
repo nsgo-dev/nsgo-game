@@ -189,6 +189,10 @@ type TimelinePlayer struct {
 	parts3D            map[string][]*scenemodel.Part
 	initMaterials3D    map[string][]scenemodel.Material
 	materialTouchOrder []string
+	drawables3D        map[string][]*scenemodel.Drawable
+	morphStates        map[*scenemodel.Drawable]*morphDrawableState
+	morphOrder         []*morphDrawableState
+	morphBindings      map[morphKey][]morphTargetRef
 	docParents         map[string]*sceneformat.ObjectDoc
 	initCam3D          scene3d.Camera
 	curCam3D           scene3d.Camera
@@ -680,6 +684,7 @@ func (p *TimelinePlayer) restorePose3D() {
 	p.restoreSpringJoints()
 	p.restoreStretchTracks()
 	p.restoreMaterials3D()
+	p.resetMorphWorkingWeights()
 	for _, id := range p.touchedOrder {
 		p.restoreObjectSnapshot(id)
 		if snap := p.initObjects[id]; snap != nil && snap.touchedByAnimation {

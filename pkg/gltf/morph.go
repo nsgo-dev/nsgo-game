@@ -1,6 +1,8 @@
 package gltf
 
 import (
+	"bytes"
+	"encoding/json"
 	"math"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -248,4 +250,50 @@ func SampleMorphWeights(anim Animation, nodeIndex int, t float32, dst []float32)
 		dst[k] = math3d.Lerp(ch.Values[off0+k], ch.Values[off1+k], s)
 	}
 	return dst, true
+}
+
+// MorphTargetNames returns the resolved name for each morph target on m, one entry per target in m.Primitives[0].Targets, or nil when m has no morph targets. Names come from m.Extras ("targetNames") when present, falling back to primitive 0's Extras ("targetNames") and target accessor names (as used by Khronos AnimatedMorphCube), with "" for targets that have no name.
+func (m Mesh) MorphTargetNames() []string {
+	if len(m.Primitives) == 0 {
+		return nil
+	}
+	n := len(m.Primitives[0].Targets)
+	if n == 0 {
+		return nil
+	}
+	out := make([]string, n)
+	fillTargetNames(out, parseExtrasTargetNames(m.Extras))
+	fillTargetNames(out, parseExtrasTargetNames(m.Primitives[0].Extras))
+	fillTargetNames(out, m.accessorTargetNames)
+	return out
+}
+
+func fillTargetNames(dst, src []string) {
+	limit := min(len(dst), len(src))
+	for i := range limit {
+		if dst[i] == "" && src[i] != "" {
+			dst[i] = src[i]
+		}
+	}
+}
+
+func parseExtrasTargetNames(raw json.RawMessage) []string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	var obj struct {
+		TargetNames []json.RawMessage `json:"targetNames"`
+	}
+	if err := json.Unmarshal(trimmed, &obj); err != nil || len(obj.TargetNames) == 0 {
+		return nil
+	}
+	out := make([]string, len(obj.TargetNames))
+	for i, elem := range obj.TargetNames {
+		var s string
+		if err := json.Unmarshal(elem, &s); err == nil {
+			out[i] = s
+		}
+	}
+	return out
 }

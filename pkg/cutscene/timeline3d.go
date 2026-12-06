@@ -337,6 +337,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 	p.lights3D = make(map[string]*scenemodel.Light)
 	p.parts3D = make(map[string][]*scenemodel.Part)
 	p.initMaterials3D = make(map[string][]scenemodel.Material)
+	p.drawables3D = make(map[string][]*scenemodel.Drawable)
 	p.docParents = make(map[string]*sceneformat.ObjectDoc)
 
 	// Index SceneDoc objects (for Path3D, Camera3DDoc, and transforms when no Built node exists).
@@ -379,6 +380,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 			if d == nil || d.Object == "" {
 				continue
 			}
+			p.drawables3D[d.Object] = append(p.drawables3D[d.Object], d)
 			for pi := range d.Parts {
 				p.parts3D[d.Object] = append(p.parts3D[d.Object], &d.Parts[pi])
 			}
@@ -1329,6 +1331,7 @@ func (p *TimelinePlayer) reset3D() {
 		}
 	}
 	p.resetSimulation()
+	p.restoreMorphDrawables()
 	for _, id := range p.actorOrder {
 		initPose := p.initActors3D[id]
 		p.curActors3D[id] = initPose

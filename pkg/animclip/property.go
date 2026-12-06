@@ -35,6 +35,9 @@ const (
 	PropertyMaterialEmissiveStrength = "material.emissiveStrength"
 )
 
+// PropertyMorphPrefix is the reserved property prefix for 3D morph target weights ("morph.<targetName>" or "morph.<index>").
+const PropertyMorphPrefix = "morph."
+
 // MaxNestedClipDepth caps nested clip recursion depth to prevent runaway nesting chains.
 const MaxNestedClipDepth = 16
 
@@ -197,6 +200,17 @@ func Lookup(reg *sceneformat.ComponentRegistry, name string) (Property, error) {
 		if p.Name == name {
 			return cloneProperty(p), nil
 		}
+	}
+	if target, ok := strings.CutPrefix(name, PropertyMorphPrefix); ok {
+		if strings.TrimSpace(target) == "" {
+			return Property{}, fmt.Errorf("animclip: property %q must name a morph target after %q", name, PropertyMorphPrefix)
+		}
+		if reg != nil {
+			if _, collides := reg.Lookup("morph"); collides {
+				return Property{}, fmt.Errorf("animclip: property %q collides with registered component %q; the %q prefix is reserved for morph targets", name, "morph", PropertyMorphPrefix)
+			}
+		}
+		return Property{Name: name, Kind: KindFloat, Doc: "Morph target weight."}, nil
 	}
 	comp, field, isComp := strings.Cut(name, ".")
 	if !isComp {
@@ -483,6 +497,9 @@ func (p Property) Get(o *sceneformat.ObjectDoc, reg *sceneformat.ComponentRegist
 			return 0, fmt.Errorf("animclip: property %q holds %T, not a number", p.Name, v)
 		}
 	}
+	if target, ok := strings.CutPrefix(p.Name, PropertyMorphPrefix); ok {
+		return float64(o.MorphWeights[target]), nil
+	}
 	switch p.Name {
 	case "x":
 		return float64(o.X), nil
@@ -552,6 +569,13 @@ func (p Property) Set(o *sceneformat.ObjectDoc, v float64) {
 		default:
 			m[p.Field] = v
 		}
+		return
+	}
+	if target, ok := strings.CutPrefix(p.Name, PropertyMorphPrefix); ok {
+		if o.MorphWeights == nil {
+			o.MorphWeights = make(map[string]float32)
+		}
+		o.MorphWeights[target] = float32(v)
 		return
 	}
 	f := float32(v)

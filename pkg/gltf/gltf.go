@@ -1376,6 +1376,23 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 		if len(mesh.Weights) > 0 && len(mesh.Primitives) > 0 && len(mesh.Weights) != len(mesh.Primitives[0].Targets) {
 			return fmt.Errorf("gltf: mesh %d has %d weights for %d morph targets", mi, len(mesh.Weights), len(mesh.Primitives[0].Targets))
 		}
+		if len(mesh.Primitives) > 0 && len(mesh.Primitives[0].Targets) > 0 && len(rm.Primitives) > 0 && len(rm.Primitives[0].Targets) == len(mesh.Primitives[0].Targets) {
+			n := len(mesh.Primitives[0].Targets)
+			names := make([]string, n)
+			anyNamed := false
+			for ti, rt := range rm.Primitives[0].Targets {
+				for _, attr := range []string{"POSITION", "NORMAL", "TANGENT"} {
+					if accIdx, ok := rt[attr]; ok && accIdx >= 0 && accIdx < len(d.Accessors) && d.Accessors[accIdx].Name != "" {
+						names[ti] = d.Accessors[accIdx].Name
+						anyNamed = true
+						break
+					}
+				}
+			}
+			if anyNamed {
+				mesh.accessorTargetNames = names
+			}
+		}
 		d.Meshes[mi] = mesh
 	}
 	return nil

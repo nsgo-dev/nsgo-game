@@ -28,6 +28,10 @@ type partSkinState struct {
 	// outlineWritten tracks the smoothed outline mesh last updated for this skinned part; outlineDirty reports that the pose changed since.
 	outlineWritten *render3d.GPUMesh
 	outlineDirty   bool
+	// morphGen, morphPos and morphNrm hold the CPU-blended morph vertices before skinning when a skinned part also has morph targets.
+	morphGen uint64
+	morphPos []math3d.Vec3
+	morphNrm []math3d.Vec3
 	// verts is the scratch the vertex data is encoded into.
 	verts []byte
 }
@@ -45,8 +49,20 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 	s, d, p := pr.skin, pr.drawable, pr.part
 	s.joints = d.Skin.JointMatrices(s.joints, d.Node)
 	changed := false
-	if !s.valid || !slices.Equal(s.joints, s.posed) {
-		s.pos, s.nrm, s.bounds = skinMesh(s.pos, s.nrm, &p.Mesh, p.Skin, s.joints)
+	morphChanged := p.morph != nil && (!s.valid || s.morphGen != d.morphGen)
+	if !s.valid || morphChanged || !slices.Equal(s.joints, s.posed) {
+		srcMesh := &p.Mesh
+		if p.morph != nil {
+			s.morphPos, s.morphNrm = evalMorphMeshCPU(p.morph, d.morphWeights, s.morphPos, s.morphNrm)
+			morphed := p.Mesh
+			morphed.Positions = s.morphPos
+			if len(s.morphNrm) > 0 {
+				morphed.Normals = s.morphNrm
+			}
+			srcMesh = &morphed
+			s.morphGen = d.morphGen
+		}
+		s.pos, s.nrm, s.bounds = skinMesh(s.pos, s.nrm, srcMesh, p.Skin, s.joints)
 		s.posed = append(s.posed[:0], s.joints...)
 		s.mirrored = d.Skin.WorldSpace && len(s.joints) > 0 && s.joints[0].Mat3().Det() < 0
 		s.valid = true
@@ -140,14 +156,6 @@ func (r *Renderer) poseSkinnedParts(writeGPU bool) {
 		}
 		flushWorldSkin()
 	}
-}
-
-// partBounds returns pr's mesh bounds in its drawable's draw space (node space, or world space when Skin.WorldSpace is true): the posed bounds for a skinned part, which poseSkinnedParts has posed this frame.
-func partBounds(pr *partRecord) math3d.AABB {
-	if pr.skin != nil && pr.skin.valid {
-		return pr.skin.bounds
-	}
-	return pr.part.Mesh.Bounds()
 }
 
 // partMirrored reports whether pr's triangle winding is inverted on screen.

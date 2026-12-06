@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"path"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
@@ -54,6 +56,23 @@ type objectSnapshot struct {
 	touchedByAnimation bool
 	touchedByActivate  bool
 	light              *sceneformat.LightDoc
+	morphWeights       map[string]float32
+}
+
+type morphKey struct {
+	objID  string
+	target string
+}
+
+type morphDrawableState struct {
+	drawable *scenemodel.Drawable
+	init     []float32
+	cur      []float32
+}
+
+type morphTargetRef struct {
+	state *morphDrawableState
+	index int
 }
 
 type animClipRuntime struct {
@@ -154,6 +173,9 @@ func snapshotObjectDoc(o *sceneformat.ObjectDoc) *objectSnapshot {
 	if o.Light != nil {
 		snap.light = o.Light.Clone()
 	}
+	if o.MorphWeights != nil {
+		snap.morphWeights = maps.Clone(o.MorphWeights)
+	}
 	return snap
 }
 
@@ -227,6 +249,11 @@ func (p *TimelinePlayer) restoreObjectSnapshot(id string) {
 		if light := p.lights3D[id]; light != nil {
 			light.Doc = *o.Light.Clone()
 		}
+	}
+	if snap.morphWeights != nil {
+		o.MorphWeights = maps.Clone(snap.morphWeights)
+	} else {
+		o.MorphWeights = nil
 	}
 	for comp, fields := range snap.components {
 		if cm, ok := o.Components[comp].(map[string]any); ok {
@@ -491,6 +518,12 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 							problem = "the object has no built mesh parts whose material the track could animate"
 						}
 						if problem != "" {
+							return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation"), fmt.Sprintf("cutscene: track %d clip %d: animation %q track %d (%s) on object %q: %s", ti, ci, cl.Animation, ai, atr.Property, objID, problem))
+						}
+						continue
+					}
+					if strings.HasPrefix(atr.Property, animclip.PropertyMorphPrefix) {
+						if problem := p.bindMorphTrack(objID, atr, hasScene); problem != "" {
 							return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation"), fmt.Sprintf("cutscene: track %d clip %d: animation %q track %d (%s) on object %q: %s", ti, ci, cl.Animation, ai, atr.Property, objID, problem))
 						}
 						continue
@@ -944,6 +977,9 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 		p.writeAnimNode3D(id, channels)
 	}
 	p.flushMatAnims(matAnims)
+	for _, ms := range p.morphOrder {
+		_ = ms.drawable.SetMorphWeights(ms.cur)
+	}
 	p.evalGLTFAnimations(at)
 	return alphaWritten
 }
@@ -959,6 +995,31 @@ func (p *TimelinePlayer) applyAnimNumeric(id, property string, val, weight float
 	o := p.docObjects[id]
 	if strings.HasPrefix(property, "camera.") && oCameraDoc(p, id) != nil {
 		return p.applyCameraAnimNumeric(id, property, val, weight, additive)
+	}
+	if targetName, isMorph := strings.CutPrefix(property, animclip.PropertyMorphPrefix); isMorph {
+		refs := p.morphBindings[morphKey{objID: id, target: targetName}]
+		for _, ref := range refs {
+			if additive {
+				ref.state.cur[ref.index] += float32(val * weight)
+			} else {
+				ref.state.cur[ref.index] = blendFloat32(ref.state.cur[ref.index], val, weight)
+			}
+		}
+		if o != nil {
+			var next float32
+			if len(refs) > 0 {
+				next = refs[0].state.cur[refs[0].index]
+			} else if additive {
+				next = o.MorphWeights[targetName] + float32(val*weight)
+			} else {
+				next = blendFloat32(o.MorphWeights[targetName], val, weight)
+			}
+			if o.MorphWeights == nil {
+				o.MorphWeights = make(map[string]float32)
+			}
+			o.MorphWeights[targetName] = next
+		}
+		return len(refs) > 0 || o != nil
 	}
 	if o == nil {
 		return false
@@ -1555,6 +1616,127 @@ func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight
 	return true
 }
 
+func (p *TimelinePlayer) resetMorphWorkingWeights() {
+	for _, ms := range p.morphOrder {
+		copy(ms.cur, ms.init)
+	}
+}
+
+func (p *TimelinePlayer) restoreMorphDrawables() {
+	for _, ms := range p.morphOrder {
+		copy(ms.cur, ms.init)
+		_ = ms.drawable.SetMorphWeights(ms.cur)
+	}
+}
+
+func (p *TimelinePlayer) morphDrawablesFor(id string) []*scenemodel.Drawable {
+	if ds := p.drawables3D[id]; len(ds) > 0 {
+		return ds
+	}
+	n := p.nodes3D[id]
+	if n == nil {
+		return nil
+	}
+	var out []*scenemodel.Drawable
+	var walk func(cur *scene3d.Node)
+	walk = func(cur *scene3d.Node) {
+		if d, ok := scene3d.AttachmentAs[*scenemodel.Drawable](cur, scenemodel.AttachmentKey); ok && d != nil {
+			out = append(out, d)
+		}
+		for _, ch := range cur.Children() {
+			walk(ch)
+		}
+	}
+	walk(n)
+	return out
+}
+
+// bindMorphTrack validates a "morph.<target>" animation track against objID's model drawables and records the target bindings and initial weight snapshots. It returns "" on success or a user-facing problem description.
+func (p *TimelinePlayer) bindMorphTrack(objID string, tr *resource.Track, hasScene bool) string {
+	targetName, _ := strings.CutPrefix(tr.Property, animclip.PropertyMorphPrefix)
+	if o := p.docObjects[objID]; o != nil && o.Components != nil {
+		if _, hasComp := o.Components["morph"]; hasComp {
+			return `collides with component "morph"; the "morph." prefix is reserved for 3D morph targets`
+		}
+	}
+	if strings.TrimSpace(targetName) == "" {
+		return `morph property must name a target after "morph."`
+	}
+	if len(tr.Keys) == 0 || len(tr.Colors) > 0 || len(tr.Frames) > 0 {
+		return tr.Property + " needs a numeric keys track"
+	}
+	for ki, k := range tr.Keys {
+		if math.IsNaN(float64(k.Value)) || math.IsInf(float64(k.Value), 0) {
+			return fmt.Sprintf("key %d value %v must be finite", ki, k.Value)
+		}
+	}
+	if !p.mode3D {
+		return "morph targets require a 3D scene"
+	}
+	drawables := p.morphDrawablesFor(objID)
+	hasBuilt := p.target.Scene3D != nil && (p.target.Scene3D.Built != nil || p.target.Scene3D.Node != nil)
+
+	type matchedTarget struct {
+		drawable *scenemodel.Drawable
+		index    int
+	}
+	var matched []matchedTarget
+	var avail []string
+	availSeen := make(map[string]bool)
+	for _, d := range drawables {
+		names := d.MorphTargetNames()
+		for _, name := range names {
+			if !availSeen[name] {
+				availSeen[name] = true
+				avail = append(avail, name)
+			}
+		}
+		if idx := d.MorphTargetIndex(targetName); idx >= 0 {
+			matched = append(matched, matchedTarget{drawable: d, index: idx})
+		}
+	}
+	if len(matched) == 0 {
+		if hasBuilt || len(drawables) > 0 {
+			if len(avail) == 0 {
+				return "the object has no morph targets"
+			}
+			return fmt.Sprintf("model has no morph target %q (available: %s)", targetName, strings.Join(avail, ", "))
+		}
+		if hasScene {
+			if o := p.docObjects[objID]; o == nil || o.Model == "" {
+				return "the object has no model"
+			}
+		}
+		return ""
+	}
+	if p.morphStates == nil {
+		p.morphStates = make(map[*scenemodel.Drawable]*morphDrawableState)
+	}
+	if p.morphBindings == nil {
+		p.morphBindings = make(map[morphKey][]morphTargetRef)
+	}
+	key := morphKey{objID: objID, target: targetName}
+	existing := p.morphBindings[key]
+	for _, m := range matched {
+		ms := p.morphStates[m.drawable]
+		if ms == nil {
+			initW := m.drawable.MorphWeights()
+			ms = &morphDrawableState{
+				drawable: m.drawable,
+				init:     initW,
+				cur:      slices.Clone(initW),
+			}
+			p.morphStates[m.drawable] = ms
+			p.morphOrder = append(p.morphOrder, ms)
+		}
+		ref := morphTargetRef{state: ms, index: m.index}
+		if !slices.Contains(existing, ref) {
+			existing = append(existing, ref)
+		}
+	}
+	p.morphBindings[key] = existing
+	return ""
+}
 func (p *TimelinePlayer) applyAnimFrame(id, property, frame string) bool {
 	if property != "sprite.frame" {
 		return false
