@@ -130,6 +130,8 @@ type view3DCam struct {
 	halfH   float64
 	near    float64
 	far     float64
+	shiftX  float64
+	shiftY  float64
 	ortho   bool
 }
 
@@ -174,6 +176,14 @@ func view3DCamFromSceneCamera(cam *scene3d.Camera) view3DCam {
 	if math.IsNaN(far) || math.IsInf(far, 0) || far <= near {
 		far = near + 1000
 	}
+	shiftX := float64(p.ShiftX)
+	if math.IsNaN(shiftX) || math.IsInf(shiftX, 0) {
+		shiftX = 0
+	}
+	shiftY := float64(p.ShiftY)
+	if math.IsNaN(shiftY) || math.IsInf(shiftY, 0) {
+		shiftY = 0
+	}
 	r := cam.Right()
 	u := cam.Up()
 	f := cam.Forward()
@@ -186,21 +196,25 @@ func view3DCamFromSceneCamera(cam *scene3d.Camera) view3DCam {
 		halfH:   halfH,
 		near:    near,
 		far:     far,
+		shiftX:  shiftX,
+		shiftY:  shiftY,
 		ortho:   ortho,
 	}
 }
 
 func (v view3DCam) screen64(p [3]float64, w, h float32) (sx, sy float32) {
 	aspect := float64(w) / float64(h)
-	var ndcX, ndcY float64
+	var halfH float64
 	if v.ortho {
-		ndcX = p[0] / (v.halfH * aspect)
-		ndcY = p[1] / v.halfH
+		halfH = v.halfH
 	} else {
-		tanHalf := math.Tan(v.fov * 0.5)
-		ndcX = p[0] / (p[2] * tanHalf * aspect)
-		ndcY = p[1] / (p[2] * tanHalf)
+		halfH = p[2] * math.Tan(v.fov*0.5)
 	}
+	halfW := halfH * aspect
+	s := 2 * math.Max(halfW, halfH)
+	dx, dy := v.shiftX*s, v.shiftY*s
+	ndcX := (p[0] - dx) / halfW
+	ndcY := (p[1] - dy) / halfH
 	return float32((ndcX + 1) * 0.5 * float64(w)), float32((1 - ndcY) * 0.5 * float64(h))
 }
 
@@ -246,12 +260,18 @@ func (v view3DCam) screenRay(sx, sy, w, h float32) (origin, dir [3]float32) {
 	ndcX := (float64(sx)/float64(w))*2 - 1
 	ndcY := 1 - (float64(sy)/float64(h))*2
 	if v.ortho {
-		o := add64(v.eye, add64(scale64(v.right, ndcX*v.halfH*aspect), scale64(v.up, ndcY*v.halfH)))
+		halfW := v.halfH * aspect
+		s := 2 * math.Max(halfW, v.halfH)
+		dx, dy := v.shiftX*s, v.shiftY*s
+		o := add64(v.eye, add64(scale64(v.right, ndcX*halfW+dx), scale64(v.up, ndcY*v.halfH+dy)))
 		return vec32(o), vec32(v.forward)
 	}
-	tanHalf := math.Tan(v.fov * 0.5)
+	halfH := math.Tan(v.fov * 0.5)
+	halfW := halfH * aspect
+	s := 2 * math.Max(halfW, halfH)
+	dx, dy := v.shiftX*s, v.shiftY*s
 	d := normalize64(add64(
-		add64(scale64(v.right, ndcX*tanHalf*aspect), scale64(v.up, ndcY*tanHalf)),
+		add64(scale64(v.right, ndcX*halfW+dx), scale64(v.up, ndcY*halfH+dy)),
 		v.forward,
 	))
 	return vec32(v.eye), vec32(d)
@@ -1294,12 +1314,15 @@ func (e *Editor) drawSceneHandles3D(d *core.Drawing, w, h float32) {
 				halfH = dist * math.Tan(float64(math3d.DegToRad(obj.Camera.EffectiveFOV()))*0.5)
 			}
 			halfW := halfH * aspect
+			s := 2 * math.Max(halfW, halfH)
+			dx := float64(obj.Camera.EffectiveShiftX()) * s
+			dy := float64(obj.Camera.EffectiveShiftY()) * s
 			c := add64(pos64, scale64(fwd, dist))
 			return [4][3]float32{
-				vec32(add64(c, add64(scale64(right, -halfW), scale64(up, -halfH)))),
-				vec32(add64(c, add64(scale64(right, +halfW), scale64(up, -halfH)))),
-				vec32(add64(c, add64(scale64(right, +halfW), scale64(up, +halfH)))),
-				vec32(add64(c, add64(scale64(right, -halfW), scale64(up, +halfH)))),
+				vec32(add64(c, add64(scale64(right, -halfW+dx), scale64(up, -halfH+dy)))),
+				vec32(add64(c, add64(scale64(right, +halfW+dx), scale64(up, -halfH+dy)))),
+				vec32(add64(c, add64(scale64(right, +halfW+dx), scale64(up, +halfH+dy)))),
+				vec32(add64(c, add64(scale64(right, -halfW+dx), scale64(up, +halfH+dy)))),
 			}
 		}
 

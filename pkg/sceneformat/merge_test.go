@@ -694,7 +694,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.SpriteRef]():          2,
 		reflect.TypeFor[sceneformat.ParticlesRef]():       4,
 		reflect.TypeFor[sceneformat.LightDoc]():           14,
-		reflect.TypeFor[sceneformat.Camera3DDoc]():        7,
+		reflect.TypeFor[sceneformat.Camera3DDoc]():        9,
 		reflect.TypeFor[sceneformat.ReflectionProbeDoc](): 8,
 		reflect.TypeFor[sceneformat.LightProbeGridDoc]():  5,
 		reflect.TypeFor[sceneformat.FogVolumeDoc]():       7,
@@ -773,6 +773,7 @@ func TestMergeScene3DLightsEnvironmentAndCameras(t *testing.T) {
 	ours.Environment.Exposure = sceneformat.Float32(1.3)
 	ours.Layers[0].Objects[0].Light.Intensity = sceneformat.Float32(6)
 	ours.Layers[0].Objects[1].Camera.FOV = sceneformat.Float32(50)
+	ours.Layers[0].Objects[1].Camera.ShiftX = sceneformat.Float32(-0.1)
 	lampOurs := ours.Overrides["lamp"]
 	lampOurs.Light.Range = 20
 	ours.Overrides["lamp"] = lampOurs
@@ -785,6 +786,7 @@ func TestMergeScene3DLightsEnvironmentAndCameras(t *testing.T) {
 	theirs.Layers[0].Objects[0].Light.Range = 25
 	theirs.Layers[0].Objects[0].Light.Shadows = true
 	theirs.Layers[0].Objects[1].Camera.Far = sceneformat.Float32(800)
+	theirs.Layers[0].Objects[1].Camera.ShiftY = sceneformat.Float32(0.25)
 	lampTheirs := theirs.Overrides["lamp"]
 	lampTheirs.Light.Color = "#ffd0a0"
 	theirs.Overrides["lamp"] = lampTheirs
@@ -808,7 +810,7 @@ func TestMergeScene3DLightsEnvironmentAndCameras(t *testing.T) {
 		t.Errorf("merged spot light mismatch: %+v", gotLight)
 	}
 	gotCam := res.Doc.Layers[0].Objects[1].Camera
-	if *gotCam.FOV != 50 || *gotCam.Far != 800 {
+	if *gotCam.FOV != 50 || *gotCam.Far != 800 || gotCam.EffectiveShiftX() != -0.1 || gotCam.EffectiveShiftY() != 0.25 {
 		t.Errorf("merged camera mismatch: %+v", gotCam)
 	}
 	if res.Doc.Overrides["lamp"].Light.Range != 20 || res.Doc.Overrides["lamp"].Light.Color != "#ffd0a0" {

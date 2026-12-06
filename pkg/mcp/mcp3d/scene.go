@@ -136,6 +136,8 @@ type Camera struct {
 	Aspect      float32 `json:"aspect,omitempty"`
 	Near        float32 `json:"near,omitempty"`
 	Far         float32 `json:"far,omitempty"`
+	ShiftX      float32 `json:"shiftX,omitempty"`
+	ShiftY      float32 `json:"shiftY,omitempty"`
 	Frustum     []Plane `json:"frustum,omitempty"`
 }
 

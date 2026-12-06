@@ -83,6 +83,8 @@ func (c *Camera) SceneCamera(aspect float32) *scene3d.Camera {
 	} else {
 		cam = scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(c.Doc.EffectiveFOV()), aspect, near, far)
 	}
+	cam.Projection.ShiftX = c.Doc.EffectiveShiftX()
+	cam.Projection.ShiftY = c.Doc.EffectiveShiftY()
 	if c.Node != nil {
 		cam.SyncFromNode(c.Node)
 	}

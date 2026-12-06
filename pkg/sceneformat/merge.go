@@ -1814,6 +1814,8 @@ func (m *sceneMerger) mergeCamera3D(st *sideTracker, ctx conflictCtx, prefix str
 		OrthoHeight: mergePtr(m, st, ctx, prefix+".orthoHeight", b.OrthoHeight, ours.OrthoHeight, theirs.OrthoHeight),
 		Near:        mergePtr(m, st, ctx, prefix+".near", b.Near, ours.Near, theirs.Near),
 		Far:         mergePtr(m, st, ctx, prefix+".far", b.Far, ours.Far, theirs.Far),
+		ShiftX:      mergePtr(m, st, ctx, prefix+".shiftX", b.ShiftX, ours.ShiftX, theirs.ShiftX),
+		ShiftY:      mergePtr(m, st, ctx, prefix+".shiftY", b.ShiftY, ours.ShiftY, theirs.ShiftY),
 		Current:     mergeScalar(m, st, ctx, prefix+".current", b.Current, ours.Current, theirs.Current),
 		DOF:         mergePtr(m, st, ctx, prefix+".dof", b.DOF, ours.DOF, theirs.DOF),
 	}
@@ -3042,6 +3044,8 @@ func camera3DEqual(a, b *Camera3DDoc) bool {
 		ptrEqual(a.OrthoHeight, b.OrthoHeight) &&
 		ptrEqual(a.Near, b.Near) &&
 		ptrEqual(a.Far, b.Far) &&
+		ptrEqual(a.ShiftX, b.ShiftX) &&
+		ptrEqual(a.ShiftY, b.ShiftY) &&
 		a.Current == b.Current &&
 		ptrEqual(a.DOF, b.DOF)
 }

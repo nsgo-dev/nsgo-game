@@ -221,6 +221,15 @@ func cameraFromSanitized(cam *scene3d.Camera) Camera {
 		}
 	}
 
+	shiftX := proj.ShiftX
+	if !isFiniteFloat32(shiftX) {
+		shiftX = 0
+	}
+	shiftY := proj.ShiftY
+	if !isFiniteFloat32(shiftY) {
+		shiftY = 0
+	}
+
 	return Camera{
 		Position:    vec3FromMath(cam.Pos),
 		Forward:     vec3FromMath(cam.Forward()),
@@ -233,6 +242,8 @@ func cameraFromSanitized(cam *scene3d.Camera) Camera {
 		Aspect:      aspect,
 		Near:        near,
 		Far:         far,
+		ShiftX:      shiftX,
+		ShiftY:      shiftY,
 		Frustum:     planes,
 	}
 }
@@ -380,6 +391,12 @@ func sanitizeCamera(cam *scene3d.Camera) (scene3d.Camera, error) {
 	p := &out.Projection
 	if !isFiniteFloat32(p.Aspect) || p.Aspect <= 0 {
 		p.Aspect = 1
+	}
+	if !isFiniteFloat32(p.ShiftX) {
+		p.ShiftX = 0
+	}
+	if !isFiniteFloat32(p.ShiftY) {
+		p.ShiftY = 0
 	}
 	if p.Kind == scene3d.ProjectionOrthographic {
 		if !isFiniteFloat32(p.OrthoHeight) || p.OrthoHeight <= 0 {

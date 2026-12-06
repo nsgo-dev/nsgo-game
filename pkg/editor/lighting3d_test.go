@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -587,5 +588,53 @@ func TestLookThroughOrthoCameraPreservesNegativeNearAndGuardsTools(t *testing.T)
 	}
 	if ed.EnvironmentPanelOpen() {
 		t.Error("OpenDemo left EnvironmentPanelOpen true")
+	}
+}
+
+func TestLookThroughCamera3DLensShift(t *testing.T) {
+	const w, h = float32(640), float32(360)
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "ShiftLookThrough",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{{
+				ID:   "cam",
+				Y:    1.6,
+				PosZ: 12,
+				Camera: &sceneformat.Camera3DDoc{
+					Projection: sceneformat.ProjectionPerspective,
+					FOV:        sceneformat.Float32(50),
+					ShiftX:     sceneformat.Float32(-0.1),
+					ShiftY:     sceneformat.Float32(0.25),
+					Current:    true,
+				},
+			}},
+		}},
+	}
+	ed, err := editor.New(doc, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ed.SetViewMode(editor.ViewMode3D)
+	if err := ed.SetLookThroughCamera3D(true); err != nil {
+		t.Fatalf("SetLookThroughCamera3D(true): %v", err)
+	}
+	proj := ed.Projection3D(w, h)
+	sc, _, ok := ed.ActiveSceneCamera3D(w, h)
+	if !ok {
+		t.Fatal("ActiveSceneCamera3D returned ok=false")
+	}
+	pt := math3d.Vec3{X: 0, Y: 1.6, Z: 2}
+	sx, sy, _, vis := proj.Project(pt)
+	wantScreen, _, _ := sc.WorldToScreen(pt, w, h)
+	if !vis || math.Abs(float64(sx-wantScreen.X)) > 1e-2 || math.Abs(float64(sy-wantScreen.Y)) > 1e-2 {
+		t.Fatalf("Projection3D.Project = (%v, %v, vis=%v), want WorldToScreen (%v, %v)", sx, sy, vis, wantScreen.X, wantScreen.Y)
+	}
+	ray := ed.PickRay3D(sx, sy, w, h)
+	toPt := pt.Sub(ray.Origin)
+	closest := ray.At(toPt.Dot(ray.Dir))
+	if dist := closest.Sub(pt).Len(); dist > 1e-2 {
+		t.Fatalf("PickRay3D missed projected point by %v", dist)
 	}
 }

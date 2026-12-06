@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 )
 
@@ -68,6 +69,8 @@ func TestSceneV4RoundTripAndDefaults(t *testing.T) {
 						FOV:        sceneformat.Float32(55),
 						Near:       sceneformat.Float32(0.2),
 						Far:        sceneformat.Float32(250),
+						ShiftX:     sceneformat.Float32(-0.15),
+						ShiftY:     sceneformat.Float32(0.25),
 						Current:    true,
 					},
 				},
@@ -108,8 +111,15 @@ func TestSceneV4RoundTripAndDefaults(t *testing.T) {
 		t.Fatalf("unexpected nil LightDoc defaults")
 	}
 	var nilCam *sceneformat.Camera3DDoc
-	if nilCam.EffectiveProjection() != sceneformat.ProjectionPerspective || nilCam.EffectiveFOV() != 60 || nilCam.EffectiveOrthoHeight() != 10 || nilCam.EffectiveNear() != 0.1 || nilCam.EffectiveFar() != 1000 {
+	if nilCam.EffectiveProjection() != sceneformat.ProjectionPerspective || nilCam.EffectiveFOV() != 60 || nilCam.EffectiveOrthoHeight() != 10 || nilCam.EffectiveNear() != 0.1 || nilCam.EffectiveFar() != 1000 || nilCam.EffectiveShiftX() != 0 || nilCam.EffectiveShiftY() != 0 {
 		t.Fatalf("unexpected nil Camera3DDoc defaults")
+	}
+	origCam := doc.Layers[0].Objects[3].Camera
+	clonedCam := origCam.Clone()
+	*clonedCam.ShiftX = 0.5
+	*clonedCam.ShiftY = -0.5
+	if origCam.EffectiveShiftX() != -0.15 || origCam.EffectiveShiftY() != 0.25 {
+		t.Fatalf("Clone aliased ShiftX/ShiftY pointers: got (%v, %v)", origCam.EffectiveShiftX(), origCam.EffectiveShiftY())
 	}
 }
 
@@ -165,8 +175,65 @@ func TestSceneV4ValidationErrors(t *testing.T) {
 
 	// Non-finite check on struct validation directly.
 	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
 	if err := sceneformat.Validate(&sceneformat.SceneDoc{Version: 4, Environment: &sceneformat.EnvironmentDoc{Exposure: &nan}}); err == nil {
 		t.Fatal("Validate accepted NaN exposure")
+	}
+	for _, tc := range []struct {
+		name     string
+		cam      sceneformat.Camera3DDoc
+		wantPath []string
+	}{
+		{"shiftX_nan", sceneformat.Camera3DDoc{ShiftX: &nan}, []string{"layers", "0", "objects", "0", "camera", "shiftX"}},
+		{"shiftX_pos_inf", sceneformat.Camera3DDoc{ShiftX: &posInf}, []string{"layers", "0", "objects", "0", "camera", "shiftX"}},
+		{"shiftX_neg_inf", sceneformat.Camera3DDoc{ShiftX: &negInf}, []string{"layers", "0", "objects", "0", "camera", "shiftX"}},
+		{"shiftY_nan", sceneformat.Camera3DDoc{ShiftY: &nan}, []string{"layers", "0", "objects", "0", "camera", "shiftY"}},
+		{"shiftY_pos_inf", sceneformat.Camera3DDoc{ShiftY: &posInf}, []string{"layers", "0", "objects", "0", "camera", "shiftY"}},
+		{"shiftY_neg_inf", sceneformat.Camera3DDoc{ShiftY: &negInf}, []string{"layers", "0", "objects", "0", "camera", "shiftY"}},
+		{"ortho_shiftY_nan", sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionOrthographic, ShiftY: &nan}, []string{"layers", "0", "objects", "0", "camera", "shiftY"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := &sceneformat.SceneDoc{
+				Version: 4,
+				Layers: []sceneformat.LayerDoc{{
+					Name:    "world",
+					Objects: []sceneformat.ObjectDoc{{ID: "cam", Camera: &tc.cam}},
+				}},
+			}
+			err := sceneformat.Validate(doc)
+			if err == nil {
+				t.Fatalf("Validate accepted %s", tc.name)
+			}
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) {
+				t.Fatalf("Validate(%s) error = %T (%v), want *sceneformat.FieldError", tc.name, err, err)
+			}
+			if fmt.Sprint(fe.Path) != fmt.Sprint(tc.wantPath) {
+				t.Fatalf("Validate(%s) path = %v, want %v", tc.name, fe.Path, tc.wantPath)
+			}
+		})
+	}
+
+	// YAML parsing rejects .nan and .inf on shiftX/shiftY with a field error too.
+	for _, tc := range []struct {
+		name      string
+		yaml      string
+		wantField string
+	}{
+		{"yaml_shiftX_nan", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          shiftX: .nan\n", "layers[0].objects[0].camera.shiftX"},
+		{"yaml_shiftY_inf", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          shiftY: .inf\n", "layers[0].objects[0].camera.shiftY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := sceneformat.Parse([]byte(tc.yaml))
+			var fe *loaderr.Error
+			if !errors.As(err, &fe) {
+				t.Fatalf("Parse(%s) error = %T (%v), want *loaderr.Error", tc.name, err, err)
+			}
+			if fe.Field != tc.wantField {
+				t.Fatalf("Parse(%s) field = %q, want %q", tc.name, fe.Field, tc.wantField)
+			}
+		})
 	}
 }
 

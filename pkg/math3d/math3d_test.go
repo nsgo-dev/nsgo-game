@@ -393,6 +393,73 @@ func TestCameraAndProjections(t *testing.T) {
 	}
 }
 
+func TestPerspectiveOffCenter(t *testing.T) {
+	// Symmetric near-plane window matches Perspective / PerspectiveZO / PerspectiveNO.
+	fovY := math3d.DegToRad(50)
+	aspect := float32(16.0 / 9.0)
+	near, far := float32(0.25), float32(250)
+	halfH := near * float32(math.Tan(float64(fovY)*0.5))
+	halfW := halfH * aspect
+
+	if got, want := math3d.PerspectiveOffCenter(-halfW, halfW, -halfH, halfH, near, far), math3d.Perspective(fovY, aspect, near, far); !got.ApproxEqual(want, eps) {
+		t.Fatalf("PerspectiveOffCenter symmetric = %v, want %v", got, want)
+	}
+	if got, want := math3d.PerspectiveOffCenterZO(-halfW, halfW, -halfH, halfH, near, far), math3d.PerspectiveZO(fovY, aspect, near, far); !got.ApproxEqual(want, eps) {
+		t.Fatalf("PerspectiveOffCenterZO symmetric = %v, want %v", got, want)
+	}
+	if got, want := math3d.PerspectiveOffCenterNO(-halfW, halfW, -halfH, halfH, near, far), math3d.PerspectiveNO(fovY, aspect, near, far); !got.ApproxEqual(want, eps) {
+		t.Fatalf("PerspectiveOffCenterNO symmetric = %v, want %v", got, want)
+	}
+
+	// Asymmetric window [left, right] x [bottom, top] on the near plane maps corners to [-1, 1] and depths to [0, 1] (ZO) or [-1, 1] (NO).
+	left, right, bottom, top := float32(-0.5), float32(2.5), float32(0.2), float32(1.8)
+	n, f := float32(1.0), float32(50.0)
+	offZO := math3d.PerspectiveOffCenterZO(left, right, bottom, top, n, f)
+	if offZO != math3d.PerspectiveOffCenter(left, right, bottom, top, n, f) {
+		t.Fatal("PerspectiveOffCenter should equal PerspectiveOffCenterZO")
+	}
+	// Near plane corners.
+	if got := offZO.TransformPoint(math3d.Vec3{X: left, Y: bottom, Z: -n}); !got.ApproxEqual(math3d.Vec3{X: -1, Y: -1, Z: 0}, eps) {
+		t.Fatalf("offZO near bottom-left = %v, want (-1,-1,0)", got)
+	}
+	if got := offZO.TransformPoint(math3d.Vec3{X: right, Y: top, Z: -n}); !got.ApproxEqual(math3d.Vec3{X: 1, Y: 1, Z: 0}, eps) {
+		t.Fatalf("offZO near top-right = %v, want (1,1,0)", got)
+	}
+	// Far plane scaled corners (rays from origin through near corners hit far plane at f/n times the near coords).
+	scale := f / n
+	if got := offZO.TransformPoint(math3d.Vec3{X: left * scale, Y: bottom * scale, Z: -f}); !got.ApproxEqual(math3d.Vec3{X: -1, Y: -1, Z: 1}, eps) {
+		t.Fatalf("offZO far bottom-left = %v, want (-1,-1,1)", got)
+	}
+	if got := offZO.TransformPoint(math3d.Vec3{X: right * scale, Y: top * scale, Z: -f}); !got.ApproxEqual(math3d.Vec3{X: 1, Y: 1, Z: 1}, eps) {
+		t.Fatalf("offZO far top-right = %v, want (1,1,1)", got)
+	}
+	// Center of the shifted near window maps to NDC (0, 0, 0).
+	cx, cy := (left+right)*0.5, (bottom+top)*0.5
+	if got := offZO.TransformPoint(math3d.Vec3{X: cx, Y: cy, Z: -n}); !got.ApproxEqual(math3d.Vec3{X: 0, Y: 0, Z: 0}, eps) {
+		t.Fatalf("offZO near window center = %v, want (0,0,0)", got)
+	}
+	// Invertibility round-trip.
+	inv, ok := offZO.Inverse()
+	if !ok {
+		t.Fatal("offZO should be invertible")
+	}
+	if prod := offZO.Mul(inv); !prod.ApproxEqual(math3d.Mat4Identity(), eps) {
+		t.Fatalf("offZO * inv = %v, want identity", prod)
+	}
+
+	// NO depth maps near to -1 and far to +1 with the same XY mapping.
+	offNO := math3d.PerspectiveOffCenterNO(left, right, bottom, top, n, f)
+	if got := offNO.TransformPoint(math3d.Vec3{X: left, Y: bottom, Z: -n}); !got.ApproxEqual(math3d.Vec3{X: -1, Y: -1, Z: -1}, eps) {
+		t.Fatalf("offNO near bottom-left = %v, want (-1,-1,-1)", got)
+	}
+	if got := offNO.TransformPoint(math3d.Vec3{X: right * scale, Y: top * scale, Z: -f}); !got.ApproxEqual(math3d.Vec3{X: 1, Y: 1, Z: 1}, eps) {
+		t.Fatalf("offNO far top-right = %v, want (1,1,1)", got)
+	}
+	if got := offNO.TransformPoint(math3d.Vec3{X: cx, Y: cy, Z: -n}); !got.ApproxEqual(math3d.Vec3{X: 0, Y: 0, Z: -1}, eps) {
+		t.Fatalf("offNO near window center = %v, want (0,0,-1)", got)
+	}
+}
+
 func TestTRSAndDecomposeRoundTrip(t *testing.T) {
 	cases := []struct {
 		name  string

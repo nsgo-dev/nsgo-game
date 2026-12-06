@@ -1240,3 +1240,156 @@ tracks:
 		t.Fatalf("shake clip = %+v", cl)
 	}
 }
+
+func TestTimeline3DUseCameraCarriesLensShift(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "ShiftCutscene",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "world",
+			Objects: []sceneformat.ObjectDoc{
+				{
+					ID:   "main_cam",
+					Y:    1.6,
+					PosZ: 12,
+					Camera: &sceneformat.Camera3DDoc{
+						Projection: sceneformat.ProjectionPerspective,
+						FOV:        sceneformat.Float32(50),
+						ShiftX:     sceneformat.Float32(-0.1),
+						ShiftY:     sceneformat.Float32(0.25),
+						Current:    true,
+					},
+				},
+				{
+					ID:   "ortho_cam",
+					Y:    2,
+					PosZ: 10,
+					Camera: &sceneformat.Camera3DDoc{
+						Projection:  sceneformat.ProjectionOrthographic,
+						OrthoHeight: sceneformat.Float32(8),
+						ShiftX:      sceneformat.Float32(0.2),
+						ShiftY:      sceneformat.Float32(-0.15),
+					},
+				},
+			},
+		}},
+	}
+
+	c := cutscene.Cutscene{
+		Version:  cutscene.CurrentVersion,
+		Kind:     cutscene.KindTimeline,
+		Length:   cutscene.Duration(2 * time.Second),
+		BlendOut: cutscene.Duration(time.Second),
+		Tracks: []cutscene.Track{{
+			Kind: cutscene.TrackCamera,
+			Clips: []cutscene.Clip{
+				{
+					Start:    0,
+					Duration: cutscene.Duration(time.Second),
+					Action:   cutscene.ActionUseCamera,
+					Target:   "main_cam",
+				},
+				{
+					Start:    cutscene.Duration(time.Second),
+					Duration: cutscene.Duration(time.Second),
+					Action:   cutscene.ActionUseCamera,
+					Target:   "ortho_cam",
+				},
+			},
+		}},
+	}
+
+	checkPlayer := func(t *testing.T, name string, built *scenemodel.Built) {
+		t.Helper()
+		gameplayCam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 1.6, Z: 12}, math3d.DegToRad(50), 16.0/9.0, 0.1, 1000)
+		gameplayCam.Projection.ShiftY = 0.05
+
+		tl, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
+			Scene3D: &cutscene.Scene3DTarget{
+				Doc:    doc,
+				Built:  built,
+				Aspect: 16.0 / 9.0,
+				GameplayCamera: func() scene3d.Camera {
+					return *gameplayCam
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("%s: NewTimelinePlayer: %v", name, err)
+		}
+		tl.Play()
+
+		// At 0.5s: active clip is useCamera "main_cam" (perspective with shift (-0.1, 0.25)).
+		tl.Seek(500 * time.Millisecond)
+		cam, ok := tl.Camera3D()
+		if !ok {
+			t.Fatalf("%s: Camera3D() returned ok=false at 0.5s", name)
+		}
+		if cam.Projection.Kind != scene3d.ProjectionPerspective {
+			t.Fatalf("%s: kind = %v, want perspective", name, cam.Projection.Kind)
+		}
+		if cam.Projection.ShiftX != -0.1 || cam.Projection.ShiftY != 0.25 {
+			t.Fatalf("%s: main_cam shift = (%v, %v), want (-0.1, 0.25)", name, cam.Projection.ShiftX, cam.Projection.ShiftY)
+		}
+
+		// At 1.0s (start of ortho_cam clip, before blendOut progresses): ortho shift (0.2, -0.15).
+		tl.Seek(time.Second)
+		cam, ok = tl.Camera3D()
+		if !ok {
+			t.Fatalf("%s: Camera3D() returned ok=false at 1.0s", name)
+		}
+		if cam.Projection.Kind != scene3d.ProjectionOrthographic {
+			t.Fatalf("%s: kind = %v, want orthographic", name, cam.Projection.Kind)
+		}
+		if cam.Projection.ShiftX != 0.2 || cam.Projection.ShiftY != -0.15 {
+			t.Fatalf("%s: ortho_cam shift = (%v, %v), want (0.2, -0.15)", name, cam.Projection.ShiftX, cam.Projection.ShiftY)
+		}
+	}
+
+	// Both SceneDoc-only (camera3DFromDoc) and Built (scenemodel.Camera.SceneCamera) paths must carry shift.
+	checkPlayer(t, "doc_only", nil)
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+	checkPlayer(t, "built", built)
+
+	// BlendOut between two perspective cameras interpolates shift smoothly.
+	blendCut := cutscene.Cutscene{
+		Version:  cutscene.CurrentVersion,
+		Kind:     cutscene.KindTimeline,
+		Length:   cutscene.Duration(time.Second),
+		BlendOut: cutscene.Duration(time.Second),
+		Tracks: []cutscene.Track{{
+			Kind: cutscene.TrackCamera,
+			Clips: []cutscene.Clip{{
+				Start:    0,
+				Duration: cutscene.Duration(time.Second),
+				Action:   cutscene.ActionUseCamera,
+				Target:   "main_cam",
+			}},
+		}},
+	}
+	gameplayCam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 1.6, Z: 12}, math3d.DegToRad(50), 16.0/9.0, 0.1, 1000)
+	gameplayCam.Projection.ShiftX = 0.3
+	gameplayCam.Projection.ShiftY = 0.05
+	tl, err := cutscene.NewTimelinePlayer(blendCut, cutscene.TimelineTarget{
+		Scene3D: &cutscene.Scene3DTarget{
+			Doc:            doc,
+			Aspect:         16.0 / 9.0,
+			GameplayCamera: func() scene3d.Camera { return *gameplayCam },
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer blendOut: %v", err)
+	}
+	tl.Play()
+	tl.Seek(500 * time.Millisecond)
+	mid, ok := tl.Camera3D()
+	if !ok {
+		t.Fatal("Camera3D() returned ok=false during blendOut")
+	}
+	if math.Abs(float64(mid.Projection.ShiftX-0.1)) > 1e-5 || math.Abs(float64(mid.Projection.ShiftY-0.15)) > 1e-5 {
+		t.Fatalf("blendOut midpoint shift = (%v, %v), want (0.1, 0.15)", mid.Projection.ShiftX, mid.Projection.ShiftY)
+	}
+}

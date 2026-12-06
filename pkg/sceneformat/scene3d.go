@@ -252,6 +252,10 @@ type Camera3DDoc struct {
 	Near *float32 `yaml:"near,omitempty"`
 	// Far is the far clip plane distance; nil defaults to 1000. Must be finite and greater than near.
 	Far *float32 `yaml:"far,omitempty"`
+	// ShiftX shifts the projection window horizontally as a fraction of the larger frame dimension (positive moves the frame right, moving subjects left); nil defaults to 0. Must be finite.
+	ShiftX *float32 `yaml:"shiftX,omitempty"`
+	// ShiftY shifts the projection window vertically as a fraction of the larger frame dimension (positive moves the frame up, moving subjects down); nil defaults to 0. Must be finite.
+	ShiftY *float32 `yaml:"shiftY,omitempty"`
 	// Current marks this camera as the scene's active 3D camera. At most one camera in a scene may be current; when none is marked, the first 3D camera in document order is used.
 	Current bool `yaml:"current,omitempty"`
 	// DOF optionally configures depth of field for this camera; nil leaves it disabled.
@@ -298,6 +302,22 @@ func (c *Camera3DDoc) EffectiveFar() float32 {
 	return *c.Far
 }
 
+// EffectiveShiftX returns the horizontal lens shift as a fraction of the larger frame dimension, defaulting to 0 when nil.
+func (c *Camera3DDoc) EffectiveShiftX() float32 {
+	if c == nil || c.ShiftX == nil {
+		return 0
+	}
+	return *c.ShiftX
+}
+
+// EffectiveShiftY returns the vertical lens shift as a fraction of the larger frame dimension, defaulting to 0 when nil.
+func (c *Camera3DDoc) EffectiveShiftY() float32 {
+	if c == nil || c.ShiftY == nil {
+		return 0
+	}
+	return *c.ShiftY
+}
+
 // Clone returns a deep copy of c, or nil when c is nil.
 func (c *Camera3DDoc) Clone() *Camera3DDoc {
 	if c == nil {
@@ -308,6 +328,8 @@ func (c *Camera3DDoc) Clone() *Camera3DDoc {
 	out.OrthoHeight = clonePtr(c.OrthoHeight)
 	out.Near = clonePtr(c.Near)
 	out.Far = clonePtr(c.Far)
+	out.ShiftX = clonePtr(c.ShiftX)
+	out.ShiftY = clonePtr(c.ShiftY)
 	if c.DOF != nil {
 		dof := *c.DOF
 		out.DOF = &dof
@@ -1122,6 +1144,12 @@ func validateCamera3D(version int, p []string, where string, c *Camera3DDoc) err
 	}
 	if c.EffectiveFar() <= c.EffectiveNear() {
 		return fieldErr(at(cp, "far"), "sceneformat: %s camera far %v must be greater than near %v", where, c.EffectiveFar(), c.EffectiveNear())
+	}
+	if c.ShiftX != nil && !isFinite(*c.ShiftX) {
+		return fieldErr(at(cp, "shiftX"), "sceneformat: %s camera shiftX must be finite", where)
+	}
+	if c.ShiftY != nil && !isFinite(*c.ShiftY) {
+		return fieldErr(at(cp, "shiftY"), "sceneformat: %s camera shiftY must be finite", where)
 	}
 	if c.DOF != nil {
 		for _, nv := range []namedFloat{{"focusDistance", c.DOF.FocusDistance}, {"focusRange", c.DOF.FocusRange}, {"maxBlur", c.DOF.MaxBlur}} {

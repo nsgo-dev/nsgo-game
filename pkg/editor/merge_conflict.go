@@ -2320,6 +2320,10 @@ func applyCamera3DFieldFrom(dst **sceneformat.Camera3DDoc, src *sceneformat.Came
 		(*dst).Near = cloneFloat32Ptr(src.Near)
 	case "far":
 		(*dst).Far = cloneFloat32Ptr(src.Far)
+	case "shiftX":
+		(*dst).ShiftX = cloneFloat32Ptr(src.ShiftX)
+	case "shiftY":
+		(*dst).ShiftY = cloneFloat32Ptr(src.ShiftY)
 	case "current":
 		(*dst).Current = src.Current
 	default:

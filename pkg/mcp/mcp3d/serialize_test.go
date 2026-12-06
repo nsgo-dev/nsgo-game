@@ -1,6 +1,7 @@
 package mcp3d_test
 
 import (
+	"encoding/json"
 	"math"
 	"slices"
 	"testing"
@@ -106,5 +107,39 @@ func TestCameraFromScene3D(t *testing.T) {
 	bad.Pos.X = float32(math.Inf(1))
 	if _, err := mcp3d.CameraFromScene3D(bad); err == nil {
 		t.Fatal("non-finite position: want error")
+	}
+
+	// Lens shift is serialized, round-trips through JSON, and non-finite shifts sanitize to 0.
+	shifted := serializeCamera()
+	shifted.Projection.ShiftX = -0.15
+	shifted.Projection.ShiftY = 0.25
+	gotShifted, err := mcp3d.CameraFromScene3D(shifted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotShifted.ShiftX != -0.15 || gotShifted.ShiftY != 0.25 {
+		t.Fatalf("shifted camera = (%v, %v), want (-0.15, 0.25)", gotShifted.ShiftX, gotShifted.ShiftY)
+	}
+	raw, err := json.Marshal(gotShifted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded mcp3d.Camera
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.ShiftX != -0.15 || decoded.ShiftY != 0.25 {
+		t.Fatalf("JSON round-trip shift = (%v, %v), want (-0.15, 0.25)", decoded.ShiftX, decoded.ShiftY)
+	}
+
+	nanShift := serializeCamera()
+	nanShift.Projection.ShiftX = float32(math.NaN())
+	nanShift.Projection.ShiftY = float32(math.Inf(1))
+	safeShift, err := mcp3d.CameraFromScene3D(nanShift)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if safeShift.ShiftX != 0 || safeShift.ShiftY != 0 {
+		t.Fatalf("non-finite shift sanitized to (%v, %v), want (0, 0)", safeShift.ShiftX, safeShift.ShiftY)
 	}
 }

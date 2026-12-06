@@ -702,6 +702,8 @@ func (p *TimelinePlayer) camera3DFromDoc(o *sceneformat.ObjectDoc) scene3d.Camer
 	} else {
 		cam = scene3d.NewPerspectiveCamera(math3d.Vec3Zero(), math3d.DegToRad(doc.EffectiveFOV()), p.aspect3D, near, far)
 	}
+	cam.Projection.ShiftX = doc.EffectiveShiftX()
+	cam.Projection.ShiftY = doc.EffectiveShiftY()
 	if n := p.nodes3D[o.ID]; n != nil {
 		cam.SyncFromNode(n)
 	} else {

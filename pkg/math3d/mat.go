@@ -467,6 +467,44 @@ func PerspectiveNO(fovY, aspect, near, far float32) Mat4 {
 	}
 }
 
+// PerspectiveOffCenter returns a right-handed off-center perspective projection
+// matrix for the near-plane window [left, right] x [bottom, top] at z = -near
+// and far plane z = -far (0 < near < far), mapping view-space z in [-near, -far]
+// to WebGPU/Metal NDC depth [0, 1].
+//
+// This is equivalent to PerspectiveOffCenterZO. Use PerspectiveOffCenterNO for OpenGL [-1, 1] depth.
+func PerspectiveOffCenter(left, right, bottom, top, near, far float32) Mat4 {
+	return PerspectiveOffCenterZO(left, right, bottom, top, near, far)
+}
+
+// PerspectiveOffCenterZO returns a right-handed off-center perspective projection
+// matrix for zero-to-one NDC depth [0, 1] (WebGPU, Metal, Vulkan, D3D).
+func PerspectiveOffCenterZO(left, right, bottom, top, near, far float32) Mat4 {
+	invRL := 1 / (right - left)
+	invTB := 1 / (top - bottom)
+	invFN := 1 / (far - near)
+	return Mat4{
+		2 * near * invRL, 0, 0, 0,
+		0, 2 * near * invTB, 0, 0,
+		(right + left) * invRL, (top + bottom) * invTB, -far * invFN, -1,
+		0, 0, -far * near * invFN, 0,
+	}
+}
+
+// PerspectiveOffCenterNO returns a right-handed off-center perspective projection
+// matrix for negative-one-to-one NDC depth [-1, 1] (OpenGL, WebGL).
+func PerspectiveOffCenterNO(left, right, bottom, top, near, far float32) Mat4 {
+	invRL := 1 / (right - left)
+	invTB := 1 / (top - bottom)
+	invFN := 1 / (far - near)
+	return Mat4{
+		2 * near * invRL, 0, 0, 0,
+		0, 2 * near * invTB, 0, 0,
+		(right + left) * invRL, (top + bottom) * invTB, -(far + near) * invFN, -1,
+		0, 0, -2 * far * near * invFN, 0,
+	}
+}
+
 // Ortho returns a right-handed orthographic projection matrix mapping
 // view-space [left, right] x [bottom, top] x [-far, -near] to
 // [-1, 1] x [-1, 1] x [0, 1] (WebGPU/Metal NDC depth [0, 1]).
