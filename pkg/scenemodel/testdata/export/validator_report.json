@@ -1,0 +1,17 @@
+{
+  "validatorVersion": "2.0.0-dev.3.10",
+  "files": {
+    "repro.glb": {
+      "sha256": "d41ce69d1235ec19042d9e17e64ba144e6022f4302ce12355ccebf3afad7cfa0",
+      "byteLength": 27240,
+      "numErrors": 0,
+      "numWarnings": 0
+    },
+    "composite.glb": {
+      "sha256": "5d6c5c1552a67393e2e21b594eb0eb7000a24ec47d16ada172aa8c66a6b3b1b6",
+      "byteLength": 42812,
+      "numErrors": 0,
+      "numWarnings": 0
+    }
+  }
+}
