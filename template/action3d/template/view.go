@@ -88,10 +88,10 @@ func newPlay(cx *core.Scope) (*play, core.Node) {
 		return nil, errorView(err)
 	}
 	p := &play{
-		env:       cx.Env(),
-		g:         g,
-		actions:   input.NewActions(),
-		touch:     touch,
+		env:         cx.Env(),
+		g:           g,
+		actions:     input.NewActions(),
+		touch:       touch,
 		hud:         core.NewSignal(cx, g.hud()),
 		paused:      core.NewSignal(cx, false),
 		padTick:     core.NewSignal(cx, 0),

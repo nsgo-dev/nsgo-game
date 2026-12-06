@@ -63,8 +63,8 @@ type roomClient struct {
 	actions *input.Actions
 	touch   *input.TouchControls
 	// frame changes on every step, so the screens read the session again.
-	frame   *core.Signal[uint64]
-	joined  *core.Signal[bool]
+	frame       *core.Signal[uint64]
+	joined      *core.Signal[bool]
 	status      *core.Signal[string]
 	code        *core.Signal[string]
 	creditsView *core.Signal[gameui.CreditsOverlayView]
@@ -89,12 +89,12 @@ func roomScreenWithHook(cx *core.Scope, l Launch, hook func(*roomClient)) core.N
 		panic(err)
 	}
 	c := &roomClient{
-		cx:     cx,
-		env:    cx.Env(),
-		launch: l,
-		touch:  touch,
-		frame:  core.NewSignal(cx, uint64(0)),
-		joined: core.NewSignal(cx, false),
+		cx:          cx,
+		env:         cx.Env(),
+		launch:      l,
+		touch:       touch,
+		frame:       core.NewSignal(cx, uint64(0)),
+		joined:      core.NewSignal(cx, false),
 		status:      core.NewSignal(cx, ""),
 		code:        core.NewSignal(cx, ""),
 		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),

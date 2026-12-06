@@ -125,11 +125,11 @@ func newMarketGame(cx *core.Scope) *marketGame {
 	// The counters, orders, board and buttons stack vertically: a phone stays upright while the game runs.
 	cx.RequestOrientation(core.OrientationPortrait)
 	g := &marketGame{
-		cx:      cx,
-		data:    Game,
-		actions: input.NewActions(),
-		store:   newGardenStore(cx.Storage()),
-		pops:    map[mergegame.Cell]time.Duration{},
+		cx:          cx,
+		data:        Game,
+		actions:     input.NewActions(),
+		store:       newGardenStore(cx.Storage()),
+		pops:        map[mergegame.Cell]time.Duration{},
 		hud:         core.NewSignal(cx, hudState{}),
 		notice:      core.NewSignal(cx, ""),
 		frame:       core.NewSignal(cx, uint64(0)),

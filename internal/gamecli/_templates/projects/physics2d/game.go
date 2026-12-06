@@ -117,10 +117,10 @@ type toppleGame struct {
 	shownScore float32
 	starScale  [3]float32
 
-	screen     *core.Signal[screen]
-	cursor     *core.Signal[int]
-	hud        *core.Signal[hudState]
-	saved      *core.Signal[int]
+	screen      *core.Signal[screen]
+	cursor      *core.Signal[int]
+	hud         *core.Signal[hudState]
+	saved       *core.Signal[int]
 	frame       *core.Signal[uint64]
 	saveNotice  *core.Signal[saveNotice]
 	creditsView *core.Signal[gameui.CreditsOverlayView]
@@ -149,17 +149,17 @@ func newToppleGame(cx *core.Scope) *toppleGame {
 	cx.RequestOrientation(core.OrientationLandscape)
 	locale := l10n.TemplateLocale(cx.Env().Locale(), []string{"en", "zh"})
 	g := &toppleGame{
-		cx:         cx,
-		levels:     Levels,
-		tuning:     Physics,
-		actions:    input.NewActions(),
-		store:      newProgressStore(cx.Storage()),
-		text:       func(key string, args ...l10n.Arg) string { return gameStrings.T(locale, key, args...) },
-		aim:        defaultAim,
-		screen:     core.NewSignal(cx, screenLevels),
-		cursor:     core.NewSignal(cx, 0),
-		hud:        core.NewSignal(cx, hudState{}),
-		saved:      core.NewSignal(cx, 0),
+		cx:          cx,
+		levels:      Levels,
+		tuning:      Physics,
+		actions:     input.NewActions(),
+		store:       newProgressStore(cx.Storage()),
+		text:        func(key string, args ...l10n.Arg) string { return gameStrings.T(locale, key, args...) },
+		aim:         defaultAim,
+		screen:      core.NewSignal(cx, screenLevels),
+		cursor:      core.NewSignal(cx, 0),
+		hud:         core.NewSignal(cx, hudState{}),
+		saved:       core.NewSignal(cx, 0),
 		frame:       core.NewSignal(cx, uint64(0)),
 		saveNotice:  core.NewSignal(cx, saveNotice{}),
 		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),

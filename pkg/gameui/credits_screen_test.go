@@ -287,6 +287,21 @@ func TestCreditsScreenParsesModuleHeadingsAndPagesLongNotices(t *testing.T) {
 	if s.Page() != 0 {
 		t.Fatalf("Page() after PrevPage = %d, want 0", s.Page())
 	}
+
+	// Keyboard/gamepad navigation skips disabled Prev on page 0 and moves focus off disabled Next on the last page.
+	s.Layout(core.Bounds{Size: core.Size{Width: 640, Height: 480}})
+	s.Root().SetFocus(s.BackButton())
+	if !s.HandleAction(gameui.NavRight) || s.Root().Focused() != s.NextPageButton() {
+		t.Fatalf("NavRight from Back on page 0 focused %T, want NextPageButton", s.Root().Focused())
+	}
+	for s.Page() < s.PageCount()-1 {
+		if !s.HandleAction(gameui.NavConfirm) {
+			t.Fatalf("NavConfirm failed at page %d", s.Page())
+		}
+	}
+	if s.Root().Focused() != s.PrevPageButton() {
+		t.Fatalf("focus after reaching last page = %v, want PrevPageButton", s.Root().Focused())
+	}
 }
 
 func TestAboutPanelCopyButtonInvokesOnCopyWithSupportSummary(t *testing.T) {

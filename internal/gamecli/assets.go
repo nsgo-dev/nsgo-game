@@ -1,12 +1,14 @@
 package gamecli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"go/build"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -64,7 +66,13 @@ func defineAssets(a *app, fs *flag.FlagSet) func() error {
 					return err
 				}
 				if !*check {
-					return writeAssetsResourcesCredits(root, f)
+					changed, err := writeAssetsResourcesCredits(root, f)
+					if err != nil {
+						return err
+					}
+					if changed && manifestScansResources(f.Assets, *resources) {
+						return runOwnEditorAssets(a, root, run, *inPath, false, false, *resources)
+					}
 				}
 				return nil
 			}
@@ -115,42 +123,66 @@ func defineAssets(a *app, fs *flag.FlagSet) func() error {
 			fmt.Fprintf(a.stdout, "%d up to date\n", len(r.Targets))
 			return nil
 		}
-		if err := writeAssetsResourcesCredits(b.Root, f); err != nil {
+		changed, err := writeAssetsResourcesCredits(b.Root, f)
+		if err != nil {
 			return err
+		}
+		if changed && manifestScansResources(f.Assets, *resources) {
+			b.Force = false
+			if _, err := b.Build(context.Background(), f.Assets); err != nil {
+				return err
+			}
 		}
 		fmt.Fprintf(a.stdout, "%d built, %d up to date\n", r.Count(assetbuild.Built), r.Count(assetbuild.UpToDate))
 		return nil
 	}
 }
 
+func manifestScansResources(a *project.Assets, resources bool) bool {
+	if a == nil || a.Manifest == nil {
+		return false
+	}
+	return resources || path.Clean(a.Manifest.In) == "resources"
+}
+
 // writeAssetsResourcesCredits updates resources/credits.yaml from the project's credited assets unless export.credits is set to "beside".
 // During development builds, assets without credit sidecars are skipped rather than failing game assets (game release and game credits enforce complete credits).
-func writeAssetsResourcesCredits(root string, f *project.File) error {
+// It reports whether resources/credits.yaml was created or modified on disk.
+func writeAssetsResourcesCredits(root string, f *project.File) (bool, error) {
 	if f == nil || f.Assets == nil {
-		return nil
+		return false, nil
 	}
 	if f.Export != nil && f.Export.Credits == project.ExportCreditsBeside {
-		return nil
+		return false, nil
 	}
 	entries, err := credits.Collect(root, f.Assets)
 	if err != nil {
 		var missing *credits.MissingError
 		if !errors.As(err, &missing) {
-			return err
+			return false, err
 		}
 		if len(entries) == 0 && len(f.Packs) == 0 {
-			return nil
+			return false, nil
 		}
 	}
 	entries, err = appendPackCredits(root, f.Packs, entries)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(entries) == 0 {
-		return nil
+		return false, nil
 	}
-	_, err = credits.WriteResourcesYAML(root, f.Name, f.AppVersion, entries)
-	return err
+	target := filepath.Join(root, "resources", credits.ResourcesFileName)
+	before, beforeErr := os.ReadFile(target)
+	name, err := credits.WriteResourcesYAML(root, f.Name, f.AppVersion, entries)
+	if err != nil {
+		return false, err
+	}
+	after, afterErr := os.ReadFile(name)
+	if afterErr != nil {
+		return false, afterErr
+	}
+	return beforeErr != nil || !bytes.Equal(before, after), nil
 }
 
 // runOwnEditorAssets runs the project in root's own editor command with -assets on inPath so registered data table row types build dataTables targets alongside the other asset targets.

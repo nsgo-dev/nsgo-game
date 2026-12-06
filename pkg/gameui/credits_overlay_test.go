@@ -51,21 +51,29 @@ func TestCreditsOverlayAboutCopyCreditsAndPaging(t *testing.T) {
 	}))
 
 	app.Press("open-about")
-	app.Find("about-overlay")
+	aboutOverlay := app.Find("about-overlay")
+	if aboutOverlay.Props.PointerEvents == core.PointerEventsBoxOnly {
+		t.Fatal("about-overlay must not use PointerEventsBoxOnly, which blocks pointer clicks on its buttons")
+	}
 	app.Find("text:Star Run")
 	app.Find("text:Version 1.4.0")
 	app.Find("text:Build 77")
 	app.Find("text:Platform macos")
 	app.Find("text:OS 15.2")
 
-	app.Press("about-copy")
+	// Verify real pointer hit-testing reaches modal buttons inside the overlay.
+	copyBtn := app.Find("about-copy")
+	app.PressAt("about-copy", core.Point{X: copyBtn.Frame.Size.Width / 2, Y: copyBtn.Frame.Size.Height / 2})
 	if !strings.Contains(copied, "Star Run") || !strings.Contains(copied, "Version 1.4.0") || !strings.Contains(copied, "OS 15.2") {
 		t.Fatalf("unexpected support summary copied: %q", copied)
 	}
 	app.Find("text:Copied")
 
 	app.Press("about-credits")
-	app.Find("credits-overlay")
+	creditsOverlay := app.Find("credits-overlay")
+	if creditsOverlay.Props.PointerEvents == core.PointerEventsBoxOnly {
+		t.Fatal("credits-overlay must not use PointerEventsBoxOnly, which blocks pointer clicks and scrolling")
+	}
 	app.Find("text:Lin — Code")
 	app.Find("role:header CC0-1.0")
 	app.Find("text:assets/ship.png — Kenney (CC0-1.0)")

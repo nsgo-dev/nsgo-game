@@ -447,10 +447,30 @@ func (s *CreditsScreen) SetPage(index int) {
 	if index == s.page {
 		return
 	}
+	wasFocused := s.root.Focused()
 	s.page = index
 	s.rebuildBody()
 	if b := s.root.Bounds(); b.Size.Width > 0 && b.Size.Height > 0 {
 		s.root.Layout(b)
+	}
+	// If the focused paging button became disabled on the first or last page, move focus to its enabled sibling or Back.
+	switch wasFocused {
+	case s.nextBtn:
+		if s.nextBtn != nil && s.nextBtn.Disabled {
+			if s.prevBtn != nil && !s.prevBtn.Disabled {
+				s.root.SetFocus(s.prevBtn)
+			} else {
+				s.root.SetFocus(s.back)
+			}
+		}
+	case s.prevBtn:
+		if s.prevBtn != nil && s.prevBtn.Disabled {
+			if s.nextBtn != nil && !s.nextBtn.Disabled {
+				s.root.SetFocus(s.nextBtn)
+			} else {
+				s.root.SetFocus(s.back)
+			}
+		}
 	}
 }
 

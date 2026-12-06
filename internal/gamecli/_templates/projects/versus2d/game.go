@@ -63,12 +63,12 @@ type versusGame struct {
 	online *Online
 	scr    screenKind
 
-	screen  *core.Signal[screenKind]
-	hud     *core.Signal[hudState]
-	status  *core.Signal[string]
-	code    *core.Signal[string]
-	result  *core.Signal[string]
-	showNet *core.Signal[bool]
+	screen      *core.Signal[screenKind]
+	hud         *core.Signal[hudState]
+	status      *core.Signal[string]
+	code        *core.Signal[string]
+	result      *core.Signal[string]
+	showNet     *core.Signal[bool]
 	frame       *core.Signal[uint64]
 	pending     *core.Signal[bool]
 	creditsView *core.Signal[gameui.CreditsOverlayView]
@@ -103,14 +103,14 @@ func newVersusGame(cx *core.Scope, l Launch) *versusGame {
 	}
 	g := &versusGame{
 		cx: cx, launch: l, sampler: sampler,
-		players:  input.NewPlayers(2),
-		monitors: gamedebug.NewMonitors(240),
-		screen:   core.NewSignal(cx, screenTitle),
-		hud:      core.NewSignal(cx, hudState{}),
-		status:   core.NewSignal(cx, ""),
-		code:     core.NewSignal(cx, ""),
-		result:   core.NewSignal(cx, ""),
-		showNet:  core.NewSignal(cx, false),
+		players:     input.NewPlayers(2),
+		monitors:    gamedebug.NewMonitors(240),
+		screen:      core.NewSignal(cx, screenTitle),
+		hud:         core.NewSignal(cx, hudState{}),
+		status:      core.NewSignal(cx, ""),
+		code:        core.NewSignal(cx, ""),
+		result:      core.NewSignal(cx, ""),
+		showNet:     core.NewSignal(cx, false),
 		frame:       core.NewSignal(cx, uint64(0)),
 		pending:     core.NewSignal(cx, false),
 		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),

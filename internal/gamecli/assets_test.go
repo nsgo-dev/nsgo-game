@@ -564,6 +564,19 @@ func TestAssetsWritesResourcesCreditsYAMLUnlessBeside(t *testing.T) {
 		t.Fatalf("unexpected credits file: %+v", cf)
 	}
 
+	// Building with -resources writes resources/credits.yaml and keeps the generated manifest up to date for -check.
+	if err := os.Remove(resCredits); err != nil {
+		t.Fatal(err)
+	}
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"assets", "-in", projectPath, "-resources"}, a); code != 0 {
+		t.Fatalf("-resources exit %d (stderr: %s)", code, stderr)
+	}
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"assets", "-in", projectPath, "-resources", "-check"}, a); code != 0 {
+		t.Fatalf("-resources -check after build exit %d (stderr: %s)", code, stderr)
+	}
+
 	// With export.credits: beside, game assets leaves resources/credits.yaml unwritten.
 	if err := os.Remove(resCredits); err != nil {
 		t.Fatal(err)

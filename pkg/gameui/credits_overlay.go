@@ -1,6 +1,7 @@
 package gameui
 
 import (
+	"cmp"
 	"fmt"
 	"runtime"
 	"strings"
@@ -78,7 +79,7 @@ func CreditsOverlay(cx *core.Scope, cfg CreditsOverlayConfig) core.Node {
 				uri = "asset:credits.yaml"
 			}
 			cx.ReadAsset(uri, func(data []byte, err error) {
-				if err != nil || len(data) == 0 {
+				if cx.Disposed() || err != nil || len(data) == 0 {
 					return
 				}
 				if cf, err := ParseCreditsFile(data); err == nil {
@@ -271,8 +272,7 @@ func aboutOverlayView(cx *core.Scope, cfg CreditsOverlayConfig, copied *core.Sig
 
 	panelChildren := append(rows, actions)
 	return core.View{
-		TestID:        "about-overlay",
-		PointerEvents: core.PointerEventsBoxOnly,
+		TestID: "about-overlay",
 		OnKeyDown: func(ev core.KeyEvent) bool {
 			if ev.Key == "Escape" || ev.Key == "Backspace" {
 				onBack()
@@ -289,7 +289,7 @@ func aboutOverlayView(cx *core.Scope, cfg CreditsOverlayConfig, copied *core.Sig
 			TestID:     "about-panel",
 			Accessible: true,
 			Role:       core.RoleDialog,
-			Label:      lines[0],
+			Label:      cmp.Or(lines[0], txt.Credits),
 			Style: core.Style{
 				Width: core.Pct(100), MaxWidth: core.Pt(460),
 				Background: theme.PanelBackground,
@@ -421,8 +421,7 @@ func creditsOverlayView(cx *core.Scope, cfg CreditsOverlayConfig, page *core.Sig
 	}
 
 	return core.View{
-		TestID:        "credits-overlay",
-		PointerEvents: core.PointerEventsBoxOnly,
+		TestID: "credits-overlay",
 		OnKeyDown: func(ev core.KeyEvent) bool {
 			if ev.Key == "Escape" || ev.Key == "Backspace" {
 				onBack()
