@@ -159,6 +159,12 @@ func TestTextSegmentsChangeVertexCountDeterministically(t *testing.T) {
 	if def := count(4); def != four {
 		t.Errorf("segments 0 gave %d vertices, segments 4 gave %d; want the default to be 4", four, def)
 	}
+	// Small text at maximum segments must stay watertight rather than simplifying away its smooth outline.
+	_, dense := buildText(t, csg.Text{Text: "O", Size: 0.5, Depth: 0.2, Segments: 16})
+	_, _, _, euler, boundary, nonManifold := meshTopology(dense.Mesh)
+	if boundary != 0 || nonManifold != 0 || euler != 0 {
+		t.Errorf("small dense O topology: euler=%d boundary=%d nonManifold=%d, want 0/0/0", euler, boundary, nonManifold)
+	}
 }
 
 func TestTextEngravesABox(t *testing.T) {

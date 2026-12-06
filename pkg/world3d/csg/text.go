@@ -511,7 +511,8 @@ func bridgeHole(pts []v2, ring, hole []int) ([]int, error) {
 	m := -1
 	for i := range n {
 		a, b := pts[ring[i]], pts[ring[(i+1)%n]]
-		if a.y == b.y || h.y < min(a.y, b.y) || h.y > max(a.y, b.y) {
+		// The solid lies on the left of every directed ring edge, so a ray cast left from inside the solid can only exit across a downward edge.
+		if a.y <= b.y || h.y > a.y || h.y < b.y {
 			continue
 		}
 		x := a.x + (h.y-a.y)*(b.x-a.x)/(b.y-a.y)
@@ -586,11 +587,14 @@ func simplifyContour(pts []v2, tol float64) []v2 {
 		changed = false
 		out := pts[:0:0]
 		for i, p := range pts {
-			prev := pts[(i+len(pts)-1)%len(pts)]
+			prev := pts[len(pts)-1]
 			if len(out) > 0 {
 				prev = out[len(out)-1]
 			}
 			next := pts[(i+1)%len(pts)]
+			if i == len(pts)-1 && len(out) > 0 {
+				next = out[0]
+			}
 			dx, dy := next.x-prev.x, next.y-prev.y
 			lenSq := dx*dx + dy*dy
 			c := cross2D(prev, next, p)

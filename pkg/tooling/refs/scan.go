@@ -959,6 +959,7 @@ func (p *Project) prefabRefs(f *File, doc *yaml.Node) {
 	p.animatorRefs(f, field(doc, "components"))
 	p.ref(f, field(field(doc, "particles"), "file"), FieldParticles)
 	p.ref(f, field(field(doc, "particles"), "effect"), FieldParticles)
+	p.ref(f, field(field(doc, "csg"), "font"), FieldCSGFont)
 	p.skeletalComponentRef(f, doc)
 	p.soundEmitterRefs(f, doc)
 	p.componentFieldRefs(f, field(doc, "components"))
