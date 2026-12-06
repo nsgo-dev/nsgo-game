@@ -140,6 +140,14 @@ func TestSpotCookieValidation(t *testing.T) {
 	if err := clPt.Validate(); !errors.Is(err, render3d.ErrInvalidClusterLight) {
 		t.Fatalf("ClusterLight.Validate(point with projector) = %v, want ErrInvalidClusterLight", err)
 	}
+	clArea, err := render3d.ClusterLightFromArea(render3d.AreaLight{Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1}, Right: math3d.Vec3{X: 1}, Width: 1, Height: 1, Color: math3d.Vec3One(), Intensity: 4, Range: 10})
+	if err != nil {
+		t.Fatalf("ClusterLightFromArea: %v", err)
+	}
+	clArea.Projector = validTex
+	if err := clArea.Validate(); !errors.Is(err, render3d.ErrInvalidClusterLight) {
+		t.Fatalf("ClusterLight.Validate(area with projector) = %v, want ErrInvalidClusterLight", err)
+	}
 
 	for _, bad := range []uint32{8, 100, 2048} {
 		if _, err := render3d.NewLightBuffer(nil, dev, render3d.LightRig{}, render3d.LightBufferOptions{CookieTileSize: bad}); !errors.Is(err, render3d.ErrInvalidLight) {
