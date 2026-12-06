@@ -80,7 +80,7 @@ func PhysicalSkyHDRCubemap(p PhysicalSky, faceSize int) (*HDRCubemap, error) {
 	inv := rot.Inverse()
 
 	sun := a.sun
-	diskRadius := physSkySunAngularRadius * float64(p.SunDiskScale)
+	diskRadius := min(physSkySunAngularRadius*float64(p.SunDiskScale), math.Pi)
 	var disk [3]float64
 	if diskRadius > 0 {
 		tv, _ := a.viewTransmittance(sun)
@@ -89,6 +89,7 @@ func PhysicalSkyHDRCubemap(p PhysicalSky, faceSize int) (*HDRCubemap, error) {
 		}
 	}
 	cosDisk := math.Cos(diskRadius)
+	sinDip := math.Sin(lut.dip)
 
 	invSize := 1.0 / float64(faceSize)
 	for face := range gpu.CubeFace(6) {
@@ -100,9 +101,9 @@ func PhysicalSkyHDRCubemap(p PhysicalSky, faceSize int) (*HDRCubemap, error) {
 				d := inv.RotateVec3(CubeFaceDirection(face, u, v))
 				dir := physNormalize([3]float64{float64(d.X), float64(d.Y), float64(d.Z)})
 				col := lut.lookup(dir, sun)
-				if diskRadius > 0 {
+				if diskRadius > 0 && dir[1] >= -sinDip {
 					if cosTheta := physDot(dir, sun); cosTheta > cosDisk {
-						limb := physSkyLimb(math.Acos(math.Min(cosTheta, 1)) / diskRadius)
+						limb := physSkyLimb(math.Acos(max(-1, min(1, cosTheta))) / diskRadius)
 						for c := range 3 {
 							col[c] += disk[c] * limb
 						}
@@ -314,6 +315,10 @@ func (a *physSkyAtmosphere) buildLUT() *physSkyLUT {
 		t := float64(i) / (physSkyLUTElevations - 1)
 		up := math.Pi / 2 * t * t
 		down := -l.dip - (math.Pi/2-l.dip)*t*t
+		if i == 0 {
+			// Nudge past the tangent angle so floating-point rounding in physRaySphere always hits the ground.
+			down -= 1e-9
+		}
 		for j := range physSkyLUTAzimuths {
 			s := float64(j) / (physSkyLUTAzimuths - 1)
 			az := sunAz + math.Pi*s*s

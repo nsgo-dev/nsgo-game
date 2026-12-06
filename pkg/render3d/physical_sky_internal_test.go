@@ -83,3 +83,17 @@ func TestPhysicalSkyMatchesReferenceIntegral(t *testing.T) {
 		}
 	}
 }
+
+func TestPhysicalSkyLowerLUTRowZeroHitsGround(t *testing.T) {
+	sun := physDirection(45*math.Pi/180, 0)
+	base := PhysicalSky{
+		SunDirection: math3d.Vec3{X: float32(sun[0]), Y: float32(sun[1]), Z: float32(sun[2])},
+		SunColor:     [3]float32{3, 3, 3},
+	}
+	darkLUT := newPhysSkyAtmosphere(base).buildLUT()
+	base.GroundColor = [3]float32{0.5, 0.5, 0.5}
+	litLUT := newPhysSkyAtmosphere(base).buildLUT()
+	if litLUT.lower[0][0][0] <= darkLUT.lower[0][0][0] {
+		t.Fatalf("lower LUT row 0 did not hit ground: lit=%v dark=%v", litLUT.lower[0][0], darkLUT.lower[0][0])
+	}
+}

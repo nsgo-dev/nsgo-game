@@ -2078,7 +2078,7 @@ func (r *Renderer) Shading() Shading {
 	return r.shading
 }
 
-// HasSky reports whether DrawSky draws anything: the built scene has a gradient or HDR skybox cubemap, or a `sky: color` sky under RendererOptions.LinearOutput.
+// HasSky reports whether DrawSky draws anything: the built scene has a gradient, HDR or physical skybox cubemap, or a `sky: color` sky under RendererOptions.LinearOutput.
 func (r *Renderer) HasSky() bool {
 	return r != nil && r.skyPipe != nil && r.skyGroup != nil
 }

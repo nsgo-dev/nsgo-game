@@ -145,3 +145,54 @@ func TestPhysicalSkyInvalidInput(t *testing.T) {
 		}
 	}
 }
+
+func TestPhysicalSkyEdgeCases(t *testing.T) {
+	// A very large SunDiskScale must clamp at pi instead of wrapping cos(diskRadius) and must not paint the sun disk below the horizon.
+	hugeDisk := bakePhysicalSky(t, render3d.PhysicalSky{
+		SunDirection: physicalSkySun(20, 0),
+		SunColor:     [3]float32{3, 3, 3},
+		SunDiskScale: 1350,
+		GroundColor:  [3]float32{0.2, 0.2, 0.2},
+	}, 16)
+	noDisk := bakePhysicalSky(t, render3d.PhysicalSky{
+		SunDirection: physicalSkySun(20, 0),
+		SunColor:     [3]float32{3, 3, 3},
+		GroundColor:  [3]float32{0.2, 0.2, 0.2},
+	}, 16)
+	if luminance(cubeSample(hugeDisk, math3d.Vec3{Y: 1})) <= 10*luminance(cubeSample(noDisk, math3d.Vec3{Y: 1})) {
+		t.Fatalf("huge SunDiskScale wrapped instead of lighting the upper sky: %v vs %v", cubeSample(hugeDisk, math3d.Vec3{Y: 1}), cubeSample(noDisk, math3d.Vec3{Y: 1}))
+	}
+	below := physicalSkySun(-20, 0)
+	if got, want := cubeSample(hugeDisk, below), cubeSample(noDisk, below); got != want {
+		t.Fatalf("huge SunDiskScale bled below the horizon: got %v, want ground %v", got, want)
+	}
+
+	// A sun below the horizon produces a finite dark sky with no disk.
+	night := bakePhysicalSky(t, render3d.PhysicalSky{
+		SunDirection: physicalSkySun(-30, 0),
+		SunColor:     [3]float32{3, 3, 3},
+		SunDiskScale: 1,
+		GroundColor:  [3]float32{0.2, 0.2, 0.2},
+	}, 16)
+	for f := range 6 {
+		for _, c := range night.Faces[f] {
+			if c != [3]float32{} {
+				t.Fatalf("sun below horizon produced non-zero radiance %v on face %d", c, f)
+			}
+		}
+	}
+
+	// A sun straight at the zenith produces a finite, azimuthally symmetric sky.
+	zenithSun := bakePhysicalSky(t, render3d.PhysicalSky{
+		SunDirection: math3d.Vec3{Y: 1},
+		SunColor:     [3]float32{3, 3, 3},
+		SunDiskScale: 1,
+	}, 16)
+	east := cubeSample(zenithSun, physicalSkySun(20, 0))
+	north := cubeSample(zenithSun, physicalSkySun(20, 90))
+	for c := range 3 {
+		if math.Abs(float64(east[c]-north[c])) > 1e-4 {
+			t.Fatalf("zenith sun broke azimuthal symmetry: east %v vs north %v", east, north)
+		}
+	}
+}

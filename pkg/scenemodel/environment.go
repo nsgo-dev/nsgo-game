@@ -946,7 +946,7 @@ func (b *Built) bakePhysicalSky() error {
 		if dir.LenSq() > 1e-12 {
 			p.SunDirection = dir.Scale(-1)
 		}
-		p.SunColor = vec3ToArray(parseCSSLinearRGB(l.Doc.EffectiveColor()).Scale(l.Doc.EffectiveIntensity()))
+		p.SunColor = vec3ToArray(lightLinearColor(&l.Doc).Scale(l.Doc.EffectiveIntensity()))
 		break
 	}
 	size := physicalSkyDefaultFaceSize
@@ -959,7 +959,14 @@ func (b *Built) bakePhysicalSky() error {
 	}
 	env.SkyCubemap = cube
 	if env.IBLIntensity > 0 {
-		return computeEnvIBL(env, cube)
+		iblCube := cube
+		if cube.Size > physicalSkyDefaultFaceSize {
+			iblCube, err = render3d.PhysicalSkyHDRCubemap(p, physicalSkyDefaultFaceSize)
+			if err != nil {
+				return fmt.Errorf("scenemodel: environment physical sky IBL: %w", err)
+			}
+		}
+		return computeEnvIBL(env, iblCube)
 	}
 	return nil
 }

@@ -2,8 +2,10 @@ package scenemodel_test
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -11,7 +13,9 @@ import (
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 // physicalSkyYAML is the #3228 repro scene; the format verbs are the sky's extra fields and the sun's rotX and rotY.
@@ -159,7 +163,76 @@ func TestBuildPhysicalSkyWithoutSunLightUsesDefaultSun(t *testing.T) {
 	assertSunNear(t, built.Environment.SkyCubemap, math3d.Vec3{Y: 1, Z: -1})
 }
 
-// TestPhysicalSkyGolden renders the #3228 repro scene at noon and at sunset and compares them with testdata/golden/physical_sky_noon.png and physical_sky_sunset.png. UPDATE_GOLDEN=1 rewrites the references.
+func TestBuildPhysicalSkyFollowsLightTemperature(t *testing.T) {
+	buildWithTemp := func(kelvin float32) [3]float32 {
+		doc := parsePhysicalSky(t, "", -0.8, 0.6)
+		doc.Layers[0].Objects[0].Light.Color = "#ffffff"
+		doc.Layers[0].Objects[0].Light.Temperature = &kelvin
+		built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+		if err != nil {
+			t.Fatalf("Build(%vK): %v", kelvin, err)
+		}
+		return built.Environment.SkyCubemap.Sample(math3d.Vec3{Y: 1})
+	}
+	warm := buildWithTemp(2500)
+	cool := buildWithTemp(9000)
+	if warm[0]/warm[2] <= cool[0]/cool[2] {
+		t.Fatalf("2500K sky zenith %v is not warmer than 9000K %v", warm, cool)
+	}
+}
+
+func renderPhysicalSkyView(t *testing.T, doc *sceneformat.SceneDoc, testOpts ...nsgotest.Option) *image.RGBA {
+	t.Helper()
+	const w, h = 160, 100
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cam, ok := built.ActiveCamera(float32(w) / h)
+	if !ok {
+		t.Fatal("ActiveCamera returned none")
+	}
+	var r *scenemodel.Renderer
+	opts := append([]nsgotest.Option{nsgotest.Size(w, h), nsgotest.ManualFrames()}, testOpts...)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return gpu.View(cx, gpu.ViewProps{
+			TestID:      "physical-sky-view",
+			Style:       core.Style{Width: core.Pt(w), Height: core.Pt(h)},
+			DepthFormat: gpu.FormatDepth24Plus,
+			OnReady: func(dev *gpu.Device) {
+				var err error
+				r, err = scenemodel.NewRenderer(cx, dev, built, scenemodel.RendererOptions{Label: "physical-sky", DepthFormat: gpu.FormatDepth24Plus})
+				if err != nil {
+					t.Fatalf("NewRenderer: %v", err)
+				}
+			},
+			OnFrame: func(frame *gpu.Frame) {
+				fw, fh := frame.Size()
+				r.SetViewport(float32(fw), float32(fh))
+				if _, err := r.PrepareScene(cam); err != nil {
+					t.Fatalf("PrepareScene: %v", err)
+				}
+				pass := frame.BeginRenderPass(gpu.RenderPassDesc{
+					Label:            "physical-sky",
+					ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0))}},
+					DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+				})
+				r.DrawSky(pass)
+				r.Draw(pass)
+				pass.End()
+				frame.Submit()
+			},
+		})
+	}, opts...)
+	app.Advance(16 * time.Millisecond)
+	img, err := app.GPUReadPixels("id:physical-sky-view")
+	if err != nil {
+		t.Fatalf("GPUReadPixels: %v", err)
+	}
+	return img
+}
+
+// TestPhysicalSkyGolden renders the #3228 repro scene at noon and at sunset, verifies the full and NoGPUCompute software GPU profiles match, and compares RenderImage against testdata/golden/physical_sky_noon.png and physical_sky_sunset.png. UPDATE_GOLDEN=1 rewrites the references.
 func TestPhysicalSkyGolden(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -169,11 +242,17 @@ func TestPhysicalSkyGolden(t *testing.T) {
 		{"physical_sky_sunset", -0.05},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			img, err := scenemodel.RenderImage(parsePhysicalSky(t, "", tc.rotX, 0.6), nil, scenemodel.RenderImageOptions{Width: 160, Height: 100})
+			doc := parsePhysicalSky(t, "", tc.rotX, 0.6)
+			img, err := scenemodel.RenderImage(doc, nil, scenemodel.RenderImageOptions{Width: 160, Height: 100})
 			if err != nil {
 				t.Fatalf("RenderImage: %v", err)
 			}
 			assertReference(t, gametest.GoldenPath("", tc.name), img)
+			full := renderPhysicalSkyView(t, doc)
+			noCompute := renderPhysicalSkyView(t, doc, nsgotest.NoGPUCompute())
+			if d, x, y := maxChannelDiff(full, noCompute); d > 2 {
+				t.Errorf("%s: full and NoGPUCompute profiles differ by %d at (%d, %d)", tc.name, d, x, y)
+			}
 		})
 	}
 }
