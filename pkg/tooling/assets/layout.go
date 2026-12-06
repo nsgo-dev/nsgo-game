@@ -276,6 +276,8 @@ func writePlatformSubpackageDeclarations(pkgDir, target string, names []string) 
 
 func miniProgramPageExts(target string) (markup, style string) {
 	switch target {
+	case "minigame_douyin":
+		return "ttml", "ttss"
 	case "miniprogram_qq":
 		return "qml", "qss"
 	case "miniprogram_alipay":

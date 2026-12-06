@@ -123,6 +123,28 @@ func TestLayoutForPlatformCollapsesWithoutSubpackages(t *testing.T) {
 	if mpReport.Collapsed || len(mpReport.Subpackages) != 1 || mpReport.Main.Bytes != 5 || mpReport.Subpackages[0].Bytes != 10 {
 		t.Fatalf("miniprogram report = %+v", mpReport)
 	}
+	for _, target := range []string{"minigame_wechat", "minigame_douyin"} {
+		t.Run(target, func(t *testing.T) {
+			report, err := LayoutForPlatform(target, d, groups)
+			if err != nil {
+				t.Fatalf("LayoutForPlatform(%s): %v", target, err)
+			}
+			if report.Collapsed || len(report.Subpackages) != 1 || report.Main.Bytes != 5 || report.Subpackages[0].Bytes != 10 {
+				t.Fatalf("%s report = %+v, want split subpackage", target, report)
+			}
+		})
+	}
+}
+
+func TestSupportsSubpackagesIncludesMiniGames(t *testing.T) {
+	for _, target := range []string{"minigame", "minigame_wechat", "minigame_douyin"} {
+		if !SupportsSubpackages(target) {
+			t.Errorf("SupportsSubpackages(%q) = false, want true", target)
+		}
+	}
+	if SupportsSubpackages("minigame_other") == false {
+		t.Fatal("SupportsSubpackages(minigame_other) = false, want target-prefix support")
+	}
 }
 
 func TestPackageLargestFilesDeterministic(t *testing.T) {

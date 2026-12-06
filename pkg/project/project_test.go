@@ -326,6 +326,9 @@ func TestValidateRefusesInvalidFiles(t *testing.T) {
 	if _, err := project.Parse([]byte(head)); err != nil {
 		t.Fatalf("the valid head fails: %v", err)
 	}
+	if _, err := project.Parse([]byte(head + "export: {presets: [{platform: minigame, targets: [minigame_wechat, minigame_douyin]}]}\n")); err != nil {
+		t.Fatalf("minigame export preset fails: %v", err)
+	}
 	if err := project.Validate(nil); err == nil {
 		t.Fatal("Validate(nil) succeeded")
 	}
@@ -745,6 +748,9 @@ func TestTargetsOf(t *testing.T) {
 		if len(project.TargetsOf(p)) == 0 {
 			t.Fatalf("platform %s has no targets", p)
 		}
+	}
+	if got := project.TargetsOf("minigame"); !reflect.DeepEqual(got, []string{"minigame_wechat", "minigame_douyin"}) {
+		t.Fatalf("TargetsOf(minigame) = %v", got)
 	}
 }
 

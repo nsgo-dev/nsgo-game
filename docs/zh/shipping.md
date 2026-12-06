@@ -242,7 +242,7 @@ go tool game assets -preset steam-demo
 
 当 `game.yaml` 中的导出预设声明了 `delivery`（`main`、`subpackages`、`remote` 与 `caps`）时，`go tool game release` 会在构建前按 `resources/` 校验资源组映射，在 `nsgo build` 完成后按目标平台摆放构建产物，并校验预设的 `caps`（主包 `main` 与打包总量 `total`，不含 `remote`）：
 
-- 在小程序目标（`miniprogram_*`）上，分包资源组会移至 `subpackages/<name>/resources/`，并按确定顺序将分包声明合并写入 `app.json` 或 `game.json`（保留 NSGo 自带的 `nsgo-app` 模块分包）。
+- 在小程序和小游戏目标（`miniprogram_*` 与 `minigame_*`）上，分包资源组会移至 `subpackages/<name>/resources/`，并按确定顺序将分包声明合并写入 `app.json` 或 `game.json`（保留 NSGo 自带的 `nsgo-app` 模块分包）。
 - 在不支持分包的 Web、桌面端和移动端目标上，`subpackages` 会折叠回主包，一份 `game.yaml` 即可服务全部平台。
 - 列入 `remote` 的资源组会从构建包中移除，并连同内容哈希文件名和规范 `remote.yaml` 清单导出到 `<output>/remote/<target>/`，供 CDN 分发与运行时 `pkg/assets/remote` 的 `remote.With` 加载。
 - 若主包或总包体积超过 `caps.main` 或 `caps.total`，`game release` 会失败并输出超限字节数以及每个包中最大的文件列表。YAML 格式与运行时 `SubpackageHost` 加载见[资源交付](project.md#资源交付)与[资源](assets.md#按导出预设交付)。

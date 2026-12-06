@@ -242,7 +242,7 @@ Running `go tool game release` without `-preset` builds each named preset into i
 
 When an export preset in `game.yaml` declares `delivery` (`main`, `subpackages`, `remote`, and `caps`), `go tool game release` validates the group mapping against `resources/` before building, lays out each built target directory after `nsgo build`, and enforces the preset's `caps` (`main` and `total` packaged bytes, excluding `remote`):
 
-- On mini-program targets (`miniprogram_*`), subpackage asset groups move into `subpackages/<name>/resources/` and their declarations are merged deterministically into `app.json` or `game.json` alongside NSGo's `nsgo-app` module subpackage.
+- On mini-program and mini-game targets (`miniprogram_*` and `minigame_*`), subpackage asset groups move into `subpackages/<name>/resources/` and their declarations are merged deterministically into `app.json` or `game.json` alongside NSGo's `nsgo-app` module subpackage.
 - On web, desktop, and mobile targets without subpackages, `subpackages` collapse into the main package so one `game.yaml` serves every target.
 - Groups listed under `remote` are removed from the built package and written to `<output>/remote/<target>/` with content-hashed filenames and a canonical `remote.yaml` manifest for CDN hosting (`remote.With` in `pkg/assets/remote`).
 - If either `caps.main` or `caps.total` is exceeded, `game release` fails and prints the exceeded byte counts alongside the largest files per package. See [Asset delivery](project.md#asset-delivery) and [Assets](assets.md#delivery-per-export-preset) for the YAML format and runtime `SubpackageHost` loading.

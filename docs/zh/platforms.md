@@ -86,12 +86,12 @@ NSGo Game 面向六个主要构建目标（macOS、Windows、Linux、iOS、Andro
 
 ## 实验性目标平台
 
-鸿蒙、tvOS、watchOS 和小程序不在 NSGo Game 第一阶段范围内，本仓库的 CI 也不会为它们执行构建或 `nsgo check`。在 NSGo `v0.3.4` 中，这四个目标全部关闭了 `Env.SupportsGPU()` 与 `Env.CanPlayAudio()`，因此 3D 游戏只会显示空的回退视图，使用 `pkg/sound` 的游戏也将全程静音：
+鸿蒙、tvOS、watchOS、小程序和小游戏不在 NSGo Game 第一阶段范围内，本仓库的 CI 也不会为它们执行构建或 `nsgo check`。在 NSGo `v0.3.4` 中，这五个目标全部关闭了 `Env.SupportsGPU()` 与 `Env.CanPlayAudio()`，因此 3D 游戏只会显示空的回退视图，使用 `pkg/sound` 的游戏也将全程静音：
 
 - **鸿蒙**：ArkWeb + ArkUI 预览目标；缺少 GPU 视图、音频、手柄、触觉反馈、运动传感器、持久化 `core.Storage`、原生通知、UDP 与游戏服务（[nsgo#1521](https://github.com/nsgo-dev/nsgo/issues/1521)、[nsgo#1320](https://github.com/nsgo-dev/nsgo/issues/1320)）。
 - **tvOS**：与 iOS 共用后端，支持手柄、Game Center、StoreKit 和 iCloud，但 `ios/env.go` 在完成 tvOS 验证前禁用了音频与 GPU 视图（[nsgo#1317](https://github.com/nsgo-dev/nsgo/issues/1317)）。
 - **watchOS**：SwiftUI 宿主，支持 2D `Canvas`、触摸、运动传感器、本地存档与本地通知，但无 Metal/GPU 视图、音频、手柄、触觉反馈、iCloud 与 Game Center（[nsgo#1318](https://github.com/nsgo-dev/nsgo/issues/1318)）。
-- **小程序**（微信、QQ、支付宝、抖音）：运行在逻辑层 `js/wasm` 中，带 `nsgo_noshader` 标签并受 2 MB 分包体积限制；无 GPU 视图、音频、手柄、触觉反馈、运动传感器，也没有浏览器标准的 `fetch` 与 `WebSocket` 全局对象（[nsgo#1505](https://github.com/nsgo-dev/nsgo/issues/1505)）。
+- **小程序和小游戏**（微信、QQ、支付宝、抖音）：运行在逻辑层 `js/wasm` 中，带 `nsgo_noshader` 标签并受 2 MB 分包体积限制；无 GPU 视图、音频、手柄、触觉反馈、运动传感器，也没有浏览器标准的 `fetch` 与 `WebSocket` 全局对象（[nsgo#1505](https://github.com/nsgo-dev/nsgo/issues/1505)）。
 
 ## 上游能力缺口
 

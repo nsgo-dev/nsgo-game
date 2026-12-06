@@ -132,7 +132,7 @@ func (e *CapExceededError) Error() string {
 // it returns false, subpackage mappings collapse into the main package.
 func SupportsSubpackages(platformOrTarget string) bool {
 	p := strings.TrimSpace(platformOrTarget)
-	if p == "miniprogram" || strings.HasPrefix(p, "miniprogram_") {
+	if p == "miniprogram" || strings.HasPrefix(p, "miniprogram_") || p == "minigame" || strings.HasPrefix(p, "minigame_") {
 		return true
 	}
 	return false
@@ -141,7 +141,7 @@ func SupportsSubpackages(platformOrTarget string) bool {
 // LayoutOptions configures LayoutWithOptions.
 type LayoutOptions struct {
 	// Platform is the export platform or target name (such as "miniprogram",
-	// "miniprogram_wechat", "web", or "macos"). When non-empty and
+	// "miniprogram_wechat", "minigame_wechat", "web", or "macos"). When non-empty and
 	// !SupportsSubpackages(Platform), subpackage groups collapse into Main.
 	// When empty, subpackages are kept separate.
 	Platform string

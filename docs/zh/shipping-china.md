@@ -187,6 +187,10 @@ HarmonyOS NEXT 仅运行原生鸿蒙安装包（`.hap` / `.app`），无法运�
 - **NSGo `v0.3.4` 预览阶段限制**：`harmonyos` 属于实验性预览目标，目前尚不满足正式游戏发布条件。如[平台支持](platforms.md)所述，当前仍缺少 3D GPU 视图、音频（`CanPlayAudio()` 为 `false`）、手柄、触觉反馈、运动传感器、持久化 `core.Storage`（目前仅内存存储）、原生本地通知、UDP、游戏服务以及鸿蒙 IAP Kit（[nsgo#1521](https://github.com/nsgo-dev/nsgo/issues/1521)、[nsgo#1320](https://github.com/nsgo-dev/nsgo/issues/1320)、[nsgo#1370](https://github.com/nsgo-dev/nsgo/issues/1370)）。
 - **应用市场上架要求**：HarmonyOS NEXT 应用上架同样需要鸿蒙 APP 备案（绑定鸿蒙包名与签名公钥）、软件著作权、隐私声明，商业化游戏还需国家新闻出版署版号。
 
+### 小程序和小游戏（微信、QQ、抖音、支付宝）
+
+NSGo 也接受实验性目标 `minigame_wechat` 和 `minigame_douyin`。它们与小程序目标共用确定性的资源分包布局，平台专属发布流程见 [nsgo#3078](https://github.com/nsgo-dev/game/issues/3078)。
+
 ### 小程序（微信、QQ、抖音、支付宝）
 
 NSGo 提供实验性目标 `miniprogram_wechat`、`miniprogram_qq`、`miniprogram_alipay` 与 `miniprogram_douyin`，在 `dist/releases/miniprogram/<platform>` 生成对应开发者工具工程，并在 `nsgo.yaml` 的 `miniprogram.appid` 中填写各平台 AppID：

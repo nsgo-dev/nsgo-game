@@ -37,7 +37,7 @@ const PlatformSupportURLZH = "https://nsgo.games/zh/docs/platforms/#实验性目
 
 // ExperimentalInfo describes why an NSGo platform is marked experimental and where its support status and upstream tracking issue are documented.
 type ExperimentalInfo struct {
-	// Platform is the canonical NSGo platform name (such as "tvos", "watchos", "harmonyos", or "miniprogram").
+	// Platform is the canonical NSGo platform name (such as "tvos", "watchos", "harmonyos", or "miniprogram" or "minigame").
 	Platform string
 	// Missing summarizes the core game capabilities unavailable on this platform in the current NSGo release.
 	Missing string
@@ -66,6 +66,11 @@ var Experimental = map[string]ExperimentalInfo{
 		Platform: "miniprogram",
 		Missing:  "no audio, no GPU view, no gamepad, and not tested in CI",
 		IssueURL: "https://github.com/nsgo-dev/nsgo/issues/1505",
+	},
+	"minigame": {
+		Platform: "minigame",
+		Missing:  "no audio, no GPU view, and not tested in CI",
+		IssueURL: "https://github.com/nsgo-dev/nsgo/issues/2671",
 	},
 }
 

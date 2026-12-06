@@ -187,6 +187,10 @@ HarmonyOS NEXT runs native HarmonyOS packages (`.hap` / `.app`) exclusively—An
 - **Preview limitations in NSGo `v0.3.4`**: `harmonyos` is an experimental preview target and is not yet ready for production game releases. As documented in [Platform support](platforms.md), it currently lacks 3D GPU views, audio (`CanPlayAudio()` is `false`), gamepads, haptics, motion sensors, persistent `core.Storage` (currently in-memory only), native local notifications, UDP, game services, and HarmonyOS IAP Kit ([nsgo#1521](https://github.com/nsgo-dev/nsgo/issues/1521), [nsgo#1320](https://github.com/nsgo-dev/nsgo/issues/1320), [nsgo#1370](https://github.com/nsgo-dev/nsgo/issues/1370)).
 - **AppGallery submission**: HarmonyOS NEXT apps require HarmonyOS APP filing (bound to the HarmonyOS bundle name and signing public key), software copyright, privacy disclosure, and NPPA publishing approval for monetized games.
 
+### Mini programs and mini-games (WeChat, QQ, Douyin, Alipay)
+
+NSGo also accepts the experimental `minigame_wechat` and `minigame_douyin` targets. They use the same deterministic asset delivery and subpackage layout as mini-program targets, while their host-specific publishing flow is tracked in [nsgo#3078](https://github.com/nsgo-dev/game/issues/3078).
+
 ### Mini programs (WeChat, QQ, Douyin, Alipay)
 
 NSGo provides experimental targets `miniprogram_wechat`, `miniprogram_qq`, `miniprogram_alipay`, and `miniprogram_douyin`, writing a project for each platform's DevTools under `dist/releases/miniprogram/<platform>` with AppIDs configured under `miniprogram.appid` in `nsgo.yaml`:

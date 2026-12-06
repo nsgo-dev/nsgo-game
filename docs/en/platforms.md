@@ -1,6 +1,6 @@
 # Platform support
 
-NSGo Game targets six primary build targets (macOS, Windows, Linux, iOS, Android, and Web) and also compiles with NSGo's four experimental targets (HarmonyOS, tvOS, watchOS, and mini programs), though feature availability and CI test coverage differ by target. Every cell below is verified against NSGo `v0.3.4` and this repository's build tags and workflows, with links to the upstream issue tracking each gap.
+NSGo Game targets six primary build targets (macOS, Windows, Linux, iOS, Android, and Web) and also compiles with NSGo's five experimental targets (HarmonyOS, tvOS, watchOS, mini programs, and mini-games), though feature availability and CI test coverage differ by target. Every cell below is verified against NSGo `v0.3.4` and this repository's build tags and workflows, with links to the upstream issue tracking each gap.
 
 - **Supported**: works in NSGo `v0.3.4` and `nsgo-dev/game` without missing platform plumbing.
 - **Partial (N)**: works with platform limits or missing pieces explained in [Footnotes](#footnotes).
@@ -86,12 +86,12 @@ Reviewers can keep the matrix current by checking these exact runtime guards, bu
 
 ## Experimental targets
 
-HarmonyOS, tvOS, watchOS, and mini programs are outside the first stage of NSGo Game and are not built or vetted by this repository's CI. In NSGo `v0.3.4`, all four disable `Env.SupportsGPU()` and `Env.CanPlayAudio()`, so a 3D game renders an empty fallback view and any game using `pkg/sound` runs silent:
+HarmonyOS, tvOS, watchOS, mini programs, and mini-games are outside the first stage of NSGo Game and are not built or vetted by this repository's CI. In NSGo `v0.3.4`, all five disable `Env.SupportsGPU()` and `Env.CanPlayAudio()`, so a 3D game renders an empty fallback view and any game using `pkg/sound` runs silent:
 
 - **HarmonyOS**: preview ArkWeb + ArkUI target; lacks GPU views, audio, gamepads, haptics, motion sensors, persistent `core.Storage`, native notifications, UDP, and game services ([nsgo#1521](https://github.com/nsgo-dev/nsgo/issues/1521), [nsgo#1320](https://github.com/nsgo-dev/nsgo/issues/1320)).
 - **tvOS**: shares the iOS backend with gamepads, Game Center, StoreKit, and iCloud, but `ios/env.go` disables audio and GPU views until tvOS verification finishes ([nsgo#1317](https://github.com/nsgo-dev/nsgo/issues/1317)).
 - **watchOS**: SwiftUI host with 2D `Canvas`, touch, motion sensors, local saves, and local notifications, but no Metal/GPU view, no audio, no gamepads, no haptics, no iCloud, and no Game Center ([nsgo#1318](https://github.com/nsgo-dev/nsgo/issues/1318)).
-- **Mini programs** (WeChat, QQ, Alipay, Douyin): logic-layer `js/wasm` with `nsgo_noshader` and a 2 MB package cap; no GPU view, no audio, no gamepads, no haptics, no motion sensors, and no standard browser `fetch` or `WebSocket` globals ([nsgo#1505](https://github.com/nsgo-dev/nsgo/issues/1505)).
+- **Mini programs and mini-games** (WeChat, QQ, Alipay, Douyin): logic-layer `js/wasm` with `nsgo_noshader` and a 2 MB package cap; no GPU view, no audio, no gamepads, no haptics, no motion sensors, and no standard browser `fetch` or `WebSocket` globals ([nsgo#1505](https://github.com/nsgo-dev/nsgo/issues/1505)).
 
 ## Upstream gaps
 

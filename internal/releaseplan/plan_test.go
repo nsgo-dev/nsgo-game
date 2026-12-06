@@ -192,6 +192,7 @@ func TestExperimentalPlatformsAndDeduplication(t *testing.T) {
 		"watchos", "watchos_simulator",
 		"harmonyos",
 		"miniprogram", "miniprogram_wechat", "miniprogram_qq", "miniprogram_alipay", "miniprogram_douyin",
+		"minigame", "minigame_wechat", "minigame_douyin",
 	} {
 		info, ok := ExperimentalInfoFor(target)
 		if !ok {
@@ -203,8 +204,8 @@ func TestExperimentalPlatformsAndDeduplication(t *testing.T) {
 		}
 	}
 
-	got := ExperimentalPlatforms([]string{"macos", "tvos", "tvos_simulator", "miniprogram_wechat", "web", "miniprogram_qq", "harmonyos", "watchos_simulator"})
-	wantPlats := []string{"tvos", "miniprogram", "harmonyos", "watchos"}
+	got := ExperimentalPlatforms([]string{"macos", "tvos", "tvos_simulator", "miniprogram_wechat", "web", "miniprogram_qq", "minigame_douyin", "harmonyos", "watchos_simulator"})
+	wantPlats := []string{"tvos", "miniprogram", "minigame", "harmonyos", "watchos"}
 	if len(got) != len(wantPlats) {
 		t.Fatalf("ExperimentalPlatforms returned %d entries (%+v), want %d", len(got), got, len(wantPlats))
 	}

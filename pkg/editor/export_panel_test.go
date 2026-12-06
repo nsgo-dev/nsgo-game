@@ -549,7 +549,7 @@ func TestExportPanelStreamingCancelFailureAndValidation(t *testing.T) {
 	mu.Unlock()
 }
 
-// #1309: Experimental export presets (tvos, watchos, harmonyos, miniprogram) show an Experimental badge and platform support link in the Export panel and Build & Release screen without blocking the build.
+// #1309: Experimental export presets (tvos, watchos, harmonyos, miniprogram, minigame) show an Experimental badge and platform support link in the Export panel and Build & Release screen without blocking the build.
 func TestExportPanelExperimentalPresetsBadgeLinkAndNonBlockingBuild(t *testing.T) {
 	dir := writeEditorProject(t)
 	gameYAML := projectYAML + `export:
@@ -559,6 +559,7 @@ func TestExportPanelExperimentalPresetsBadgeLinkAndNonBlockingBuild(t *testing.T
     - platform: tvos
     - platform: watchos
     - platform: miniprogram
+    - platform: minigame
 `
 	if err := os.WriteFile(filepath.Join(dir, project.FileName), []byte(gameYAML), 0o644); err != nil {
 		t.Fatal(err)
@@ -585,11 +586,11 @@ func TestExportPanelExperimentalPresetsBadgeLinkAndNonBlockingBuild(t *testing.T
 		t.Fatal(err)
 	}
 
-	// Verify metadata helper covers all four experimental platforms and excludes primary platforms.
+	// Verify metadata helper covers the experimental platforms and excludes primary platforms.
 	if _, ok := ed.ExportPresetExperimental("web"); ok {
 		t.Fatal("web must not be marked experimental")
 	}
-	for _, plat := range []string{"tvos", "watchos", "harmonyos", "miniprogram"} {
+	for _, plat := range []string{"tvos", "watchos", "harmonyos", "miniprogram", "minigame"} {
 		info, ok := ed.ExportPresetExperimental(plat)
 		if !ok {
 			t.Fatalf("ExportPresetExperimental(%q) = false, want true", plat)
@@ -606,14 +607,14 @@ func TestExportPanelExperimentalPresetsBadgeLinkAndNonBlockingBuild(t *testing.T
 		return editor.EditorView(cx, ed)
 	}, nsgotest.Size(1440, 900))
 
-	// Open Export panel and verify Experimental badges and links appear on all four experimental presets but not on web.
+	// Open Export panel and verify Experimental badges and links appear on all experimental presets but not on web.
 	runEditorCommand(t, app, ed, editor.CmdExport)
 	app.Settle()
 
 	if app.Exists("id:export-preset-experimental-web") {
 		t.Fatal("web preset must not display Experimental badge")
 	}
-	for _, plat := range []string{"harmonyos", "tvos", "watchos", "miniprogram"} {
+	for _, plat := range []string{"harmonyos", "tvos", "watchos", "miniprogram", "minigame"} {
 		badge := app.Find("id:export-preset-experimental-" + plat)
 		if got := strings.TrimSpace(allText(badge)); got != "Experimental" {
 			t.Fatalf("export-preset-experimental-%s text = %q, want Experimental", plat, got)
