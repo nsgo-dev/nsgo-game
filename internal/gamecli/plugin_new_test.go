@@ -1,10 +1,12 @@
 package gamecli
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -400,5 +402,613 @@ func TestPluginNewAddsToANewGameAndOpensInItsEditor(t *testing.T) {
 	out := goIn(t, projDir, env, "tool", "nsgo", "test", "-run", "^TestEditorOpensTheProject$", ".", "-tags", "gameeditor", "-count=1", "-v")
 	if n, ok := passedTests([]byte(out)); !ok || n != 1 {
 		t.Errorf("%d tests passed, want 1:\n%s", n, out)
+	}
+}
+
+// withEnv returns a copy of base with each KEY=VALUE pair in overrides replacing any existing entry for that key.
+func withEnv(base []string, overrides ...string) []string {
+	out := slices.Clone(base)
+	for _, kv := range overrides {
+		k, _, _ := strings.Cut(kv, "=")
+		prefix := k + "="
+		replaced := false
+		for i, existing := range out {
+			if strings.HasPrefix(existing, prefix) {
+				out[i] = kv
+				replaced = true
+			}
+		}
+		if !replaced {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// TestPluginAcceptanceEndToEndAllContributionsAndTargets verifies the end-to-end acceptance bar of issue #1266:
+// a third-party Go module plugin installs into a fresh project with one `game plugin add` command, contributes
+// a runtime component, a runtime system, an editor panel, an editor context action and an editor agent tool,
+// and builds for iOS and the web unchanged.
+func TestPluginAcceptanceEndToEndAllContributionsAndTargets(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a project")
+	}
+	gameDir, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	starterGoMod, err := os.ReadFile(filepath.Join("_templates", "projects", "starter", "go.mod.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	starterGoSum, err := os.ReadFile(filepath.Join("_templates", "projects", "starter", "go.sum"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := pluginEngine(devVersion, starterGoMod)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Author a standalone third-party Go module plugin contributing all five extension points:
+	// runtime component + runtime system, and editor panel + context action + agent tool.
+	pluginDir := filepath.Join(t.TempDir(), "acceptkit")
+	pluginGoMod := strings.Replace(string(starterGoMod), "{{.Module}}", "example.com/acceptkit", 1)
+	writeFiles(t, pluginDir, map[string]string{
+		"go.mod": pluginGoMod,
+		"go.sum": string(starterGoSum),
+		"plugin.yaml": fmt.Sprintf(`manifestVersion: 1
+name: acceptkit
+module: example.com/acceptkit
+engine: %q
+api: %d
+entries:
+  runtime: example.com/acceptkit/acceptkit
+  editor: example.com/acceptkit/acceptkiteditor
+contributes:
+  components: [acceptkit]
+  editor:
+    panels: [overview]
+  agentTools: [plugin.acceptkit.boost, plugin.acceptkit.inspect]
+`, engine, gameplugin.APIVersion),
+		"acceptkit/acceptkit.go": `package acceptkit
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameplugin"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
+)
+
+const (
+	Name         = "acceptkit"
+	Module       = "example.com/acceptkit"
+	FieldValue   = "value"
+	DefaultValue = 1
+	SystemTick   = "acceptkit.tick"
+)
+
+type State struct {
+	Value int
+}
+
+func Type() sceneformat.ComponentType {
+	return sceneformat.ComponentType{
+		Name: Name,
+		Doc:  "A value incremented each tick by acceptkit.tick.",
+		Fields: []sceneformat.Field{
+			{Name: FieldValue, Kind: sceneformat.FieldInt, Default: DefaultValue, Min: sceneformat.Float64(0), Doc: "Current value."},
+		},
+		Spawn: func(w *entities.World, e entities.Entity, fields map[string]any) error {
+			v, ok := fields[FieldValue].(int)
+			if !ok {
+				return fmt.Errorf("%s: field %q must be int, got %T", Name, FieldValue, fields[FieldValue])
+			}
+			entities.Set(w, e, State{Value: v})
+			return nil
+		},
+	}
+}
+
+func TickSystem(w *entities.World, _ time.Duration) {
+	entities.Each1[State](w, func(_ entities.Entity, s *State) bool {
+		s.Value++
+		return true
+	})
+}
+
+func Plugin() gameplugin.Plugin {
+	return gameplugin.Plugin{
+		Name:       Name,
+		Module:     Module,
+		API:        gameplugin.APIVersion,
+		Components: []sceneformat.ComponentType{Type()},
+		Systems: []gameplugin.System{
+			{Name: SystemTick, Stage: gameplugin.StageUpdate, Fn: TickSystem},
+		},
+		Codecs: func(w *entities.World) error {
+			return entities.RegisterCodec[State](w, Name)
+		},
+	}
+}
+`,
+		"acceptkiteditor/plugin.go": `package acceptkiteditor
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"example.com/acceptkit/acceptkit"
+	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+const (
+	PanelOverview      = "overview"
+	ContextActionBoost = "boost"
+	AgentToolInspect   = "inspect"
+	BoostDelta         = 10
+)
+
+func Plugin() editor.Plugin {
+	return editor.Plugin{
+		Name:   acceptkit.Name,
+		Module: acceptkit.Module,
+		API:    gameplugin.APIVersion,
+		Panels: []editor.Panel{{
+			ID:    PanelOverview,
+			Title: "AcceptKit",
+			Dock:  editor.DockRight,
+			View: func(cx *core.Scope, ed *editor.Editor, rev *core.Signal[uint64]) core.Node {
+				return core.Text{
+					TestID:      "acceptkit-overview",
+					Style:       core.Style{FontFamily: core.FontMonospace, FontSize: 12},
+					ContentFunc: func() string { _ = rev.Get(); return Summary(ed) },
+				}
+			},
+		}},
+		ContextActions: []editor.ContextAction{{
+			ID:     ContextActionBoost,
+			Label:  "Boost AcceptKit",
+			Target: editor.TargetObject,
+			Action: editor.AgentEdit,
+			Applies: func(ed *editor.Editor, ref editor.ContextRef) bool {
+				o, _, _ := ed.FindObject(ref.ObjectID)
+				if o == nil {
+					return false
+				}
+				_, ok := o.Components[acceptkit.Name]
+				return ok
+			},
+			Run: func(ed *editor.Editor, ref editor.ContextRef) error {
+				v, ok := ed.ComponentField(ref.ObjectID, acceptkit.Name, acceptkit.FieldValue)
+				if !ok {
+					return fmt.Errorf("%s: %s has no %s component", acceptkit.Name, ref.ObjectID, acceptkit.Name)
+				}
+				n, ok := v.(int)
+				if !ok {
+					return fmt.Errorf("%s: unexpected value type %T", acceptkit.Name, v)
+				}
+				return ed.SetComponentField(ref.ObjectID, acceptkit.Name, acceptkit.FieldValue, n+BoostDelta)
+			},
+		}},
+		AgentTools: []editor.AgentTool{{
+			Name:        AgentToolInspect,
+			Title:       "Inspect AcceptKit",
+			Description: "List objects carrying the acceptkit component and their total value.",
+			InputSchema: json.RawMessage("{\"type\":\"object\",\"additionalProperties\":false}"),
+			Action:      editor.AgentRead,
+			Run: func(ed *editor.Editor, _ json.RawMessage) (editor.AgentResult, error) {
+				count, total := totals(ed)
+				return editor.AgentResult{
+					Text: Summary(ed),
+					Structured: map[string]any{
+						"count": count,
+						"total": total,
+					},
+				}, nil
+			},
+		}},
+	}
+}
+
+func totals(ed *editor.Editor) (count, total int) {
+	if ed.Doc == nil {
+		return 0, 0
+	}
+	for _, layer := range ed.Doc.Layers {
+		for _, o := range layer.Objects {
+			if _, ok := o.Components[acceptkit.Name]; !ok {
+				continue
+			}
+			v, _ := ed.ComponentField(o.ID, acceptkit.Name, acceptkit.FieldValue)
+			if n, ok := v.(int); ok {
+				total += n
+			}
+			count++
+		}
+	}
+	return count, total
+}
+
+func Summary(ed *editor.Editor) string {
+	var rows []string
+	if ed.Doc != nil {
+		for _, layer := range ed.Doc.Layers {
+			for _, o := range layer.Objects {
+				if _, ok := o.Components[acceptkit.Name]; !ok {
+					continue
+				}
+				v, _ := ed.ComponentField(o.ID, acceptkit.Name, acceptkit.FieldValue)
+				rows = append(rows, fmt.Sprintf("%s %v", o.ID, v))
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return "none"
+	}
+	return strings.Join(rows, "\n")
+}
+`,
+	})
+	pointAtCheckout(t, pluginDir, gameDir)
+	env := pluginOfflineEnv()
+
+	// Validate the third-party plugin module with `game plugin check` (manifest parity + runtime/editor boundary).
+	a, stdout, stderr := newTestApp(t)
+	a.goRun = func(d string, args []string, outW, errW io.Writer) error {
+		cmd := exec.Command("go", args...)
+		cmd.Dir, cmd.Env = d, env
+		cmd.Stdout, cmd.Stderr = outW, errW
+		return cmd.Run()
+	}
+	if code := run([]string{"plugin", "check", pluginDir}, a); code != 0 {
+		t.Fatalf("plugin check: exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "ok: acceptkit (example.com/acceptkit)") {
+		t.Errorf("plugin check stdout = %q, want ok line", stdout.String())
+	}
+
+	// 2. Create a fresh project and install the plugin with one `game plugin add` command.
+	stubGo(t, nil)
+	projDir := filepath.Join(t.TempDir(), "mygame")
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"new", "-module", "example.com/mygame", projDir}, a); code != 0 {
+		t.Fatalf("game new: exit %d: %s", code, stderr)
+	}
+	if code, _, stderr := runGenerate(t, projDir, "editor"); code != 0 {
+		t.Fatalf("game generate editor: exit %d: %s", code, stderr)
+	}
+	pointAtCheckout(t, projDir, gameDir, "-replace=example.com/acceptkit="+pluginDir)
+
+	a, _, stderr = newTestApp(t)
+	a.goRun = func(d string, args []string, outW, errW io.Writer) error {
+		cmd := exec.Command("go", args...)
+		cmd.Dir, cmd.Env = d, env
+		cmd.Stdout, cmd.Stderr = outW, errW
+		return cmd.Run()
+	}
+	if code := run([]string{"plugin", "-project", projDir, "add", "example.com/acceptkit"}, a); code != 0 {
+		t.Fatalf("plugin add: exit %d: %s", code, stderr)
+	}
+	f, err := project.ReadFS(os.DirFS(projDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := f.FindPlugin("acceptkit"); p == nil || p.Module != "example.com/acceptkit" {
+		t.Fatalf("game.yaml plugins = %+v", f.Plugins)
+	}
+	if code := run([]string{"plugin", "-project", projDir, "sync", "-check"}, a); code != 0 {
+		t.Fatalf("plugin sync -check: exit %d: %s", code, stderr)
+	}
+	if gen := readFile(t, projDir, pluginsGenFile); !strings.Contains(gen, "acceptkit.Plugin()") {
+		t.Fatalf("plugins_gen.go does not call acceptkit.Plugin():\n%s", gen)
+	}
+	if gen := readFile(t, projDir, editorPluginsGenFile); !strings.Contains(gen, "acceptkiteditor.Plugin()") {
+		t.Fatalf("editor_plugins_gen.go does not call acceptkiteditor.Plugin():\n%s", gen)
+	}
+
+	// 3. Verify the project builds unchanged for web and iOS (with the runtime plugin linked and no editor code).
+	checkTargetDeps := func(label string, targetEnv []string) {
+		t.Helper()
+		depsOut := goIn(t, projDir, targetEnv, "list", "-f", `{{join .Deps "\n"}}`, ".")
+		deps := strings.Split(strings.TrimSpace(depsOut), "\n")
+		if !slices.Contains(deps, "example.com/acceptkit/acceptkit") {
+			t.Fatalf("%s build does not link runtime plugin package example.com/acceptkit/acceptkit", label)
+		}
+		for _, dep := range deps {
+			if dep == "example.com/acceptkit/acceptkiteditor" || dep == editorPkgPath || strings.HasPrefix(dep, editorPkgPath+"/") {
+				t.Fatalf("%s build unexpectedly imports editor package %s", label, dep)
+			}
+		}
+	}
+
+	webEnv := withEnv(env, "GOOS=js", "GOARCH=wasm")
+	checkTargetDeps("web", webEnv)
+	goIn(t, projDir, env, "tool", "nsgo", "check", "-target", "web")
+	goIn(t, projDir, webEnv, "build", "-o", filepath.Join(t.TempDir(), "mygame.wasm"), ".")
+
+	iosEnv := withEnv(env, "GOOS=ios", "GOARCH=arm64", "CGO_ENABLED=1")
+	checkTargetDeps("ios", iosEnv)
+	if runtime.GOOS == "darwin" && exec.Command("xcrun", "--sdk", "iphoneos", "--show-sdk-path").Run() == nil {
+		goIn(t, projDir, env, "tool", "nsgo", "check", "-target", "ios,ios_simulator")
+	}
+
+	// 4. Verify all five contributed extension points live in the project's runtime and editor tests.
+	writeFiles(t, projDir, map[string]string{
+		"scenes/main.scene.yaml": `# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v1.json
+version: 1
+name: Main
+layers:
+  - name: main
+    objects:
+      - id: crate
+        x: 64
+        "y": 64
+        components:
+          acceptkit:
+            value: 5
+`,
+		"acceptance_runtime_test.go": `package main
+
+import (
+	"os"
+	"testing"
+	"time"
+
+	"example.com/acceptkit/acceptkit"
+	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameplugin"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
+)
+
+func TestInstalledPluginRuntimeContributions(t *testing.T) {
+	host := &gameplugin.Host{
+		Components: sceneformat.NewComponentRegistry(),
+		Scheduler:  entities.NewScheduler(),
+	}
+	if err := gameplugin.Install(host, Plugins...); err != nil {
+		t.Fatalf("gameplugin.Install(Plugins...): %v", err)
+	}
+	if !host.Has(acceptkit.Name) {
+		t.Fatalf("host does not have %s installed", acceptkit.Name)
+	}
+	raw, err := os.ReadFile("scenes/main.scene.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := sceneformat.ParseWith(raw, sceneformat.ParseOptions{File: "scenes/main.scene.yaml", Components: host.Components})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	w1 := entities.NewWorld()
+	if err := host.OnWorld(w1); err != nil {
+		t.Fatalf("OnWorld: %v", err)
+	}
+	spawned, err := sceneformat.SpawnEntitiesWith(doc, w1, sceneformat.SpawnOptions{Components: host.Components})
+	if err != nil {
+		t.Fatalf("SpawnEntitiesWith: %v", err)
+	}
+	crate := spawned["crate"]
+	if s, ok := entities.Get[acceptkit.State](w1, crate); !ok || s.Value != 5 {
+		t.Fatalf("initial crate state = %+v, %v; want Value=5", s, ok)
+	}
+
+	// Step the scheduler to verify the contributed runtime system runs in StageUpdate.
+	host.Scheduler.Step(w1, time.Second/60)
+	if s, ok := entities.Get[acceptkit.State](w1, crate); !ok || s.Value != 6 {
+		t.Fatalf("crate state after system step = %+v, %v; want Value=6", s, ok)
+	}
+
+	// Snapshot and restore into a fresh world to verify the plugin's registered codec.
+	snap, err := w1.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	w2 := entities.NewWorld()
+	if err := host.OnWorld(w2); err != nil {
+		t.Fatalf("OnWorld(w2): %v", err)
+	}
+	if err := w2.Restore(snap); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if s, ok := entities.Get[acceptkit.State](w2, crate); !ok || s.Value != 6 {
+		t.Fatalf("restored crate state = %+v, %v; want Value=6", s, ok)
+	}
+}
+`,
+		"acceptance_editor_test.go": `//go:build gameeditor
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+
+	"example.com/acceptkit/acceptkit"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/game/pkg/gameplugin"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func openProjectEditor(t *testing.T) *editor.Editor {
+	t.Helper()
+	opts := editorOptions()
+	opts.Components = sceneformat.NewComponentRegistry()
+	if err := gameplugin.Install(&gameplugin.Host{Components: opts.Components}, Plugins...); err != nil {
+		t.Fatalf("install runtime plugin components: %v", err)
+	}
+	ed, err := editorcmd.New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed.AgentRunner = editor.AgentRunnerFunc(func(_ context.Context, _ editor.AgentRequest, emit func(editor.AgentEvent)) error {
+		if emit != nil {
+			emit(editor.AgentEvent{Kind: editor.AgentEventDone})
+		}
+		return nil
+	})
+	t.Cleanup(ed.WaitForProblems)
+	t.Cleanup(func() { _ = ed.Close() })
+	if err := editorcmd.Open(ed, []string{"."}); err != nil {
+		t.Fatal(err)
+	}
+	ed.WaitForProblems()
+	if got := ed.ActivePlugins(); !slices.Equal(got, []string{acceptkit.Name}) {
+		t.Fatalf("ActivePlugins = %v, want [%s]", got, acceptkit.Name)
+	}
+	if probs := ed.PluginProblems(); len(probs) > 0 {
+		t.Fatalf("PluginProblems = %v", probs)
+	}
+	if ed.BuildErr != nil {
+		t.Fatalf("BuildErr = %v", ed.BuildErr)
+	}
+	return ed
+}
+
+func TestInstalledPluginEditorContributions(t *testing.T) {
+	// Part A: Panel docking + Context Action via right-click context menu + Undo.
+	t.Run("panel and context action", func(t *testing.T) {
+		ed := openProjectEditor(t)
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return editor.EditorView(cx, ed)
+		}, nsgotest.Size(1400, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+		if !app.Exists("id:plugin-panel-acceptkit-overview") {
+			t.Fatal("plugin panel acceptkit/overview is not docked")
+		}
+		if got := app.Find("id:acceptkit-overview").Text; got != "crate 5" {
+			t.Fatalf("panel overview = %q, want %q", got, "crate 5")
+		}
+
+		app.Post(func() {
+			ed.SelectObject("crate")
+			ed.FrameSelection2D()
+		})
+		app.Settle()
+		app.RightClick("id:editor-viewport")
+		if !app.Exists("id:context-menu-plugin-acceptkit-boost") {
+			t.Fatal("context action boost missing from object context menu")
+		}
+		app.Press("id:context-menu-plugin-acceptkit-boost")
+		if v, ok := ed.ComponentField("crate", acceptkit.Name, acceptkit.FieldValue); !ok || v != 15 {
+			t.Fatalf("crate value after context action = %v (%v), want 15", v, ok)
+		}
+		if got := app.Find("id:acceptkit-overview").Text; got != "crate 15" {
+			t.Fatalf("panel overview after boost = %q, want %q", got, "crate 15")
+		}
+		app.Key("meta+z")
+		if v, ok := ed.ComponentField("crate", acceptkit.Name, acceptkit.FieldValue); !ok || v != 5 {
+			t.Fatalf("crate value after undo = %v (%v), want 5", v, ok)
+		}
+	})
+
+	// Part B: Explicit AgentTool and ContextAction exposed through editormcp.
+	t.Run("agent tool via editormcp", func(t *testing.T) {
+		ed := openProjectEditor(t)
+		if err := ed.SelectPermissionProfile(editor.PermissionProfileAutonomous); err != nil {
+			t.Fatal(err)
+		}
+		var srv *editormcp.Server
+		ed.RunHeadless(func() {
+			srv = editormcp.New(ed, editormcp.Options{})
+		})
+		t.Cleanup(func() {
+			ed.RunHeadless(func() { _ = srv.Close() })
+		})
+
+		st, ct := mcp.NewInMemoryTransports()
+		if _, err := srv.Connect(context.Background(), st); err != nil {
+			t.Fatal(err)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "acceptance-test"}, nil)
+		cs, err := client.Connect(context.Background(), ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+
+		list, err := cs.ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		toolNames := make([]string, 0, len(list.Tools))
+		for _, tool := range list.Tools {
+			toolNames = append(toolNames, tool.Name)
+		}
+		for _, want := range []string{"plugin.acceptkit.inspect", "plugin.acceptkit.boost"} {
+			if !slices.Contains(toolNames, want) {
+				t.Fatalf("MCP tools missing %s (have %v)", want, toolNames)
+			}
+		}
+
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "plugin.acceptkit.inspect",
+			Arguments: map[string]any{},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("plugin.acceptkit.inspect failed: err=%v res=%+v", err, res)
+		}
+		structured, ok := res.StructuredContent.(map[string]any)
+		if !ok || fmt.Sprint(structured["count"]) != "1" || fmt.Sprint(structured["total"]) != "5" {
+			t.Fatalf("inspect structured = %#v, want count=1 total=5", res.StructuredContent)
+		}
+
+		boostRes, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "plugin.acceptkit.boost",
+			Arguments: map[string]any{"id": "crate"},
+		})
+		if err != nil || boostRes.IsError {
+			t.Fatalf("plugin.acceptkit.boost failed: err=%v res=%+v", err, boostRes)
+		}
+
+		res2, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "plugin.acceptkit.inspect",
+			Arguments: map[string]any{},
+		})
+		if err != nil || res2.IsError {
+			t.Fatalf("second plugin.acceptkit.inspect failed: err=%v res=%+v", err, res2)
+		}
+		structured2, ok := res2.StructuredContent.(map[string]any)
+		if !ok || fmt.Sprint(structured2["count"]) != "1" || fmt.Sprint(structured2["total"]) != "15" {
+			t.Fatalf("second inspect structured = %#v, want count=1 total=15", res2.StructuredContent)
+		}
+	})
+}
+`,
+	})
+
+	// Point game.yaml's autoload.mainScene at scenes/main.scene.yaml so the editor opens it automatically.
+	f.Autoload = &project.Autoload{
+		MainScene: "main",
+		Scenes:    []project.Entry{{Name: "main", Path: "scenes/main.scene.yaml"}},
+	}
+	encoded, err := project.Encode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, project.FileName), encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rtOut := goIn(t, projDir, env, "tool", "nsgo", "test", "-run", "^TestInstalledPluginRuntimeContributions$", ".", "-count=1", "-v")
+	if n, ok := passedTests([]byte(rtOut)); !ok || n != 1 {
+		t.Fatalf("%d runtime acceptance tests passed, want 1:\n%s", n, rtOut)
+	}
+
+	edOut := goIn(t, projDir, env, "tool", "nsgo", "test", "-run", "^TestInstalledPluginEditorContributions$", ".", "-tags", "gameeditor", "-count=1", "-v")
+	if n, ok := passedTests([]byte(edOut)); !ok || n < 1 {
+		t.Fatalf("%d editor acceptance tests passed, want >= 1:\n%s", n, edOut)
 	}
 }
