@@ -3309,11 +3309,12 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			// A negative scale on an odd number of axes reverses every triangle's winding on screen, so the part is drawn with clockwise front faces (#3202).
 			if partMirrored(pr, world) {
 				pipeline |= mirroredPipeline
-				if int(pr.matSlot) < len(r.materials) {
-					if sm := r.materials[pr.matSlot]; writeGPU && sm != nil && sm.custom != nil && sm.customMirrored == nil && sm.customDesc.Cull != gpu.CullNone {
-						if err := r.ensureMirroredCustomMaterial(sm); err != nil {
-							return render3d.RenderStats{}, fmt.Errorf("scenemodel: mirrored custom material: %w", err)
-						}
+			}
+			// A custom shader part draws with the CustomMaterial variant for this shading's color target and winding, compiled here on first use.
+			if writeGPU && int(pr.matSlot) < len(r.materials) {
+				if sm := r.materials[pr.matSlot]; sm != nil && sm.custom != nil {
+					if _, err := r.customMaterialFor(sm, pipeline&mirroredPipeline != 0, true); err != nil {
+						return render3d.RenderStats{}, fmt.Errorf("scenemodel: custom material variant: %w", err)
 					}
 				}
 			}
@@ -3849,7 +3850,7 @@ func (st *drawState) setLightGroup(pass *gpu.RenderPass, group *gpu.BindGroup) {
 	}
 }
 
-// drawResolved records one planned part: through its render3d.CustomMaterial when it uses a custom shader material, through the PBR lightmap pipeline when it carries a baked lightmap, its material is lit and the shading is lit, through the scene pipeline otherwise.
+// drawResolved records one planned part: through its render3d.CustomMaterial when it uses a custom shader material and the shading is lit or unlit, through the PBR lightmap pipeline when it carries a baked lightmap, its material is lit and the shading is lit, through the scene pipeline otherwise.
 func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d.ResolvedDraw) {
 	pr := r.partRecordFor(rd.ID)
 	if pr == nil {
@@ -3858,13 +3859,14 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if int(rd.MaterialID) < len(r.materials) && int(rd.MeshID) < len(r.meshes) {
 		mat := r.materials[rd.MaterialID]
 		mesh := r.meshes[rd.MeshID]
-		if mat != nil && mat.custom != nil {
+		// The auxiliary shadings write depth, normals or object IDs for custom parts too, so those fall through to the built-in pipelines below.
+		if mat != nil && mat.custom != nil && !r.shading.auxiliary() {
 			if mesh == nil || mesh.gpu == nil {
 				return
 			}
-			cm := mat.custom
-			if rd.PipelineID&mirroredPipeline != 0 && mat.customMirrored != nil {
-				cm = mat.customMirrored
+			cm, _ := r.customMaterialFor(mat, rd.PipelineID&mirroredPipeline != 0, false)
+			if cm == nil {
+				return
 			}
 			pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 			cm.Draw(pass, mesh.gpu)
@@ -4510,14 +4512,8 @@ func (r *Renderer) Close() error {
 				}
 				sm.normal = nil
 			}
-			if sm.custom != nil {
-				err = errors.Join(err, sm.custom.Close())
-				sm.custom = nil
-			}
-			if sm.customMirrored != nil {
-				err = errors.Join(err, sm.customMirrored.Close())
-				sm.customMirrored = nil
-			}
+			_, closeErr := sm.closeCustomMaterials()
+			err = errors.Join(err, closeErr)
 		}
 	}
 	for _, st := range r.textures {

@@ -821,7 +821,8 @@ func (r *Renderer) drawFoliage(pass *gpu.RenderPass, transparent bool) {
 				}
 				mat := r.materials[fp.matSlot]
 				mesh := r.meshes[fp.meshSlot]
-				if mat == nil || mat.group == nil || mesh == nil || mesh.gpu == nil {
+				// Foliage has no custom shader pipeline; a custom material's group only holds the defaults the auxiliary shadings use.
+				if mat == nil || mat.group == nil || mat.custom != nil || mesh == nil || mesh.gpu == nil {
 					continue
 				}
 				if !boundHeader {

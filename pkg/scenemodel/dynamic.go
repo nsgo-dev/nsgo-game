@@ -239,9 +239,10 @@ type sharedMaterial struct {
 	normal *materialNormalMap
 	// trans is the transmission texture and sampler of a material Renderer draws as transmissive, nil when using r.white and r.defaultSampler.
 	trans sharedMaterialMap
-	// custom is the render3d.CustomMaterial of a custom shader material, customMirrored its front-face-flipped twin for mirrored transforms (created on first use), customDesc the description both are built from, customTex the parameter textures they bind and customPending how many of those are still uploading.
+	// custom is the render3d.CustomMaterial of a custom shader material, built for the lit shading target; customMirrored its front-face-flipped twin for mirrored transforms (created on first use); customTargets the variants for a shading whose color target differs from the lit one (ShadingUnlit on a bloom-enabled renderer, created on first use); customDesc the description all of them are built from, customTex the parameter textures they bind and customPending how many of those are still uploading. A custom material also has a group of default textures so that the auxiliary shadings can draw its parts with their built-in pipelines.
 	custom         *render3d.CustomMaterial
 	customMirrored *render3d.CustomMaterial
+	customTargets  map[customTargetKey]*render3d.CustomMaterial
 	customDesc     render3d.CustomShaderDesc
 	customTex      []customTexBinding
 	customPending  int
@@ -249,6 +250,13 @@ type sharedMaterial struct {
 	state          resState
 	err            error
 	waiters        []handleRef
+}
+
+// customTargetKey names one variant of a custom material's pipeline: the color format and sample count of the pass it draws into and whether it uses clockwise front faces.
+type customTargetKey struct {
+	format   gpu.TextureFormat
+	samples  int
+	mirrored bool
 }
 
 type sharedMaterialMap struct {
@@ -1745,10 +1753,7 @@ func (r *Renderer) releaseMaterialMap(mm *sharedMaterialMap) {
 
 func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Material, waiter handleRef, allowAsync bool) (slot uint32, pending bool, err error) {
 	cs := mat.Shader
-	colorFmt := r.opts.ColorFormat
-	if colorFmt == gpu.FormatUndefined {
-		colorFmt = r.dev.SurfaceFormat()
-	}
+	colorFmt := r.colorFormatFor(ShadingLit)
 	depthFmt := r.opts.DepthFormat
 	if depthFmt == gpu.FormatUndefined {
 		depthFmt = gpu.FormatDepth24Plus
@@ -1757,14 +1762,22 @@ func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Ma
 	if cs.Path != "" {
 		label = r.label + ".custom." + cs.Path
 	}
-	desc := customShaderDescFromMaterial(label, mat, r.cam.Layout(), r.drawLayout, gpu.FrontCCW, colorFmt, depthFmt, r.opts.SampleCount, r.opts.Retained)
+	desc := customShaderDescFromMaterial(label, mat, r.cam.Layout(), r.drawLayout, gpu.FrontCCW, colorFmt, depthFmt, r.sampleCountFor(ShadingLit), r.opts.Retained)
 	cm, err := render3d.NewCustomMaterial(nil, r.dev, desc)
 	if err != nil {
 		return 0, false, fmt.Errorf("scenemodel: object %q custom material %q: %w", obj, cs.Path, err)
 	}
 
+	// The auxiliary shadings draw custom parts with their built-in pipelines, which sample the base color and map textures at BaseColorGroup; the defaults stand in for them.
+	group, err := r.bindMaterial(&sharedMaterial{})
+	if err != nil {
+		_ = cm.Close()
+		return 0, false, fmt.Errorf("scenemodel: object %q custom material %q default group: %w", obj, cs.Path, err)
+	}
+
 	var bindings []customTexBinding
 	rollback := func(retErr error) (uint32, bool, error) {
+		_ = group.Close()
 		for _, ct := range bindings {
 			if ct.tex != nil {
 				r.releaseTexture(ct.tex)
@@ -1817,6 +1830,7 @@ func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Ma
 	sm := &sharedMaterial{
 		key:           key,
 		slot:          slot,
+		group:         group,
 		custom:        cm,
 		customDesc:    desc,
 		customTex:     bindings,
@@ -1840,16 +1854,67 @@ func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Ma
 	return slot, false, nil
 }
 
-func (r *Renderer) ensureMirroredCustomMaterial(sm *sharedMaterial) error {
-	if sm == nil || sm.custom == nil || sm.customMirrored != nil || sm.customDesc.Cull == gpu.CullNone {
-		return nil
+// customMaterialFor returns the render3d.CustomMaterial that draws the parts of the custom material sm in the current shading, with clockwise front faces when mirrored: sm.custom or sm.customMirrored when the shading's color target is the lit one, otherwise a variant in sm.customTargets compiled for that target. It returns nil in the auxiliary shadings, which draw custom parts with their built-in pipelines, and when the variant does not exist yet and create is false or sm is still waiting on its textures.
+func (r *Renderer) customMaterialFor(sm *sharedMaterial, mirrored, create bool) (*render3d.CustomMaterial, error) {
+	if sm == nil || sm.custom == nil || r.shading.auxiliary() {
+		return nil, nil
+	}
+	mirrored = mirrored && sm.customDesc.Cull != gpu.CullNone
+	format, samples := r.colorFormatFor(r.shading), r.sampleCountFor(r.shading)
+	primary := format == sm.customDesc.ColorFormat && normalizedSampleCount(samples) == normalizedSampleCount(sm.customDesc.SampleCount)
+	if primary && !mirrored {
+		return sm.custom, nil
+	}
+	if primary && sm.customMirrored != nil {
+		return sm.customMirrored, nil
+	}
+	key := customTargetKey{format: format, samples: normalizedSampleCount(samples), mirrored: mirrored}
+	if !primary {
+		if cm := sm.customTargets[key]; cm != nil {
+			return cm, nil
+		}
+	}
+	if !create || sm.state != resReady {
+		return nil, nil
 	}
 	desc := sm.customDesc
-	desc.FrontFace = gpu.FrontCW
-	desc.Label += ".mirrored"
+	desc.ColorFormat = format
+	desc.SampleCount = samples
+	if !primary {
+		desc.Label += fmt.Sprintf(".%s.x%d", format, key.samples)
+	}
+	if mirrored {
+		desc.FrontFace = gpu.FrontCW
+		desc.Label += ".mirrored"
+	}
+	cm, err := r.newCustomVariant(sm, desc)
+	if err != nil {
+		return nil, err
+	}
+	if primary {
+		sm.customMirrored = cm
+		return cm, nil
+	}
+	if sm.customTargets == nil {
+		sm.customTargets = make(map[customTargetKey]*render3d.CustomMaterial)
+	}
+	sm.customTargets[key] = cm
+	return cm, nil
+}
+
+// normalizedSampleCount returns n, with 0 (which pipelines take as one sample) as 1.
+func normalizedSampleCount(n int) int {
+	if n <= 0 {
+		return 1
+	}
+	return n
+}
+
+// newCustomVariant compiles desc, a variant of sm.customDesc, and binds the parameter textures sm holds.
+func (r *Renderer) newCustomVariant(sm *sharedMaterial, desc render3d.CustomShaderDesc) (*render3d.CustomMaterial, error) {
 	cm, err := render3d.NewCustomMaterial(nil, r.dev, desc)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, ct := range sm.customTex {
 		if ct.tex == nil || ct.tex.gpu == nil {
@@ -1861,16 +1926,32 @@ func (r *Renderer) ensureMirroredCustomMaterial(sm *sharedMaterial) error {
 		}
 		if err := cm.SetTexture(ct.name, ct.tex.gpu, samp); err != nil {
 			_ = cm.Close()
-			return err
+			return nil, err
 		}
 	}
 	if err := cm.Sync(r.dev); err != nil {
 		_ = cm.Close()
-		return err
+		return nil, err
 	}
-	sm.customMirrored = cm
 	r.residentBufferBytes += cm.ByteSize()
-	return nil
+	return cm, nil
+}
+
+// closeCustomMaterials closes every render3d.CustomMaterial sm holds and returns the resident bytes they used.
+func (sm *sharedMaterial) closeCustomMaterials() (bytes uint64, err error) {
+	closeOne := func(cm *render3d.CustomMaterial) {
+		if cm != nil {
+			bytes += cm.ByteSize()
+			err = errors.Join(err, cm.Close())
+		}
+	}
+	closeOne(sm.custom)
+	closeOne(sm.customMirrored)
+	for _, cm := range sm.customTargets {
+		closeOne(cm)
+	}
+	sm.custom, sm.customMirrored, sm.customTargets = nil, nil, nil
+	return bytes, err
 }
 
 func (r *Renderer) releaseMaterial(slot uint32) {
@@ -1924,25 +2005,10 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 	r.releaseNormalMap(sm.normal)
 	sm.normal = nil
 	r.releaseMaterialTextures(sm)
-	if sm.custom != nil {
-		sz := sm.custom.ByteSize()
-		if r.residentBufferBytes >= sz {
-			r.residentBufferBytes -= sz
-		} else {
-			r.residentBufferBytes = 0
-		}
-		_ = sm.custom.Close()
-		sm.custom = nil
-	}
-	if sm.customMirrored != nil {
-		sz := sm.customMirrored.ByteSize()
-		if r.residentBufferBytes >= sz {
-			r.residentBufferBytes -= sz
-		} else {
-			r.residentBufferBytes = 0
-		}
-		_ = sm.customMirrored.Close()
-		sm.customMirrored = nil
+	if sz, _ := sm.closeCustomMaterials(); r.residentBufferBytes >= sz {
+		r.residentBufferBytes -= sz
+	} else {
+		r.residentBufferBytes = 0
 	}
 	for _, ct := range sm.customTex {
 		if ct.tex != nil {

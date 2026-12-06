@@ -629,7 +629,8 @@ func (r *Renderer) recordSSRNormalRoughnessPass(target render3d.ShadowPassTarget
 		}
 		mat := r.materials[rd.MaterialID]
 		mesh := r.meshes[rd.MeshID]
-		if mat == nil || mat.group == nil || mesh == nil || mesh.gpu == nil {
+		// A custom shader part's output is written as the shader returns it, so SSR does not reflect on it.
+		if mat == nil || mat.group == nil || mat.custom != nil || mesh == nil || mesh.gpu == nil {
 			continue
 		}
 		roughGroup := s.whiteGroup
