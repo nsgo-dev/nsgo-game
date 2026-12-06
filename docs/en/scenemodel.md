@@ -43,6 +43,7 @@ layers:
 | `modelNode` | Version 2, with `model`. The first node of the model with this name, drawn on the object's node with its descendants as child nodes; the object's transform replaces the node's own. |
 | `modelMesh` | Version 2, with `model`, not with `modelNode`. The first mesh of the model with this name, drawn at the object's origin. |
 | `gridMap` | Version 2. A modular 3D [`*.gridmap.yaml` file](world3d.md#modular-3d-gridmap), named by its slash-separated path from the project root. `Build` loads the grid map and its glTF `meshLibrary`, calls `world3d.GridMap.BuildInstances`, creates child nodes for each tile instance sharing `MeshID` and `MaterialID`, and sets the object node's `LocalBounds` from `GridMap.Bounds()`. Cannot be combined with `mesh` or `model`. |
+| `array` | Version 4, with `mesh` or `model`, not with `gridMap`, `terrain` or `csg`. Repeats the object's mesh or model: `{ count: N, offset: [x, y, z], rotate: [rx, ry, rz], pivot: [x, y, z] }`. `count` (1 to 4096) is the number of copies, the original included; `offset` is the translation of each step in object-local units, `rotate` the rotation of each step in radians composed as `rotX`, `rotY` and `rotZ` are, and `pivot` the object-local point that rotation turns about, each defaulting to zeros. Copy `i` (from 0) gets the local transform `T(pivot) · R(i·rotate) · T(-pivot) · T(i·offset)`, so the steps do not compound and copy 0 is the object itself. With a count above 1, `Build` draws each copy on a child node `<id>_array_<i>` of the object's node; the copies share `MeshID` and `MaterialID`, so they batch, keep the object's ID, `castShadow`, `layers`, `visibilityRange`, `skipOcclusion` and `extraCullMargin`, and move with the object. The object's `children` are not repeated. A count of 1 builds the same nodes as no `array`. |
 | `material` | A [material file](resources.md). On a primitive it is the surface, white, non-metallic and fully rough without one; on a model or grid map it replaces every material of the model or tile library. Its base color and emissive colors are sRGB and are converted to linear light, its opacity multiplies the base color's alpha and blends the surface when below 1, and its `metallic`, `roughness`, `doubleSided`, `filter`, `repeat` and texture maps (`texture`, `normalMap`, `ormMap`, `emissiveMap` — PNG, JPEG, or `.ktx2`) are used as written. `uv.scale` and `uv.offset` tile and shift every texture it samples (`uv * scale + offset`, an unset scale being `[1, 1]`), applied per draw on top of the mesh's own UVs, so a 10 m plane or CSG floor with `scale: [10, 10]` repeats a texture ten times each way; `uv.triplanar` is copied into `Material.Triplanar` but not drawn yet, so textures are still sampled at the mesh's UVs. Its 2D blend mode and `unlit` do not apply in 3D. |
 | `occluder` | Version 2. Marks the object as a 3D occluder for `render3d.OcclusionBuffer`: `{ mode: model }` uses the object's `mesh` or `model` geometry (at its coarsest LOD when available), and `{ mode: box, center: [x, y, z], size: [w, h, d] }` uses an explicit box in the object's local space (defaulting to centered `[1, 1, 1]`). Optional `doubleSided: true` rasterizes both faces. |
 | `castShadow` | Version 4. Per-object shadow casting mode: `on` (default when omitted), `off` (visible in main pass, skipped in shadows), `doubleSided` (no face culling in shadow passes), or `only` (casts shadows without drawing in the main pass). |
@@ -51,7 +52,18 @@ layers:
 | `skipOcclusion` | Version 4. When `true`, exempts the object from CPU software occlusion culling. |
 | `extraCullMargin` | Version 4. Expands the world-space AABB by this distance for frustum and occlusion culling (for example, displaced or animated bounds). |
 
-An override (`overrides`) can replace each of these fields on an object of an instanced or inherited scene. The merged object must still follow the rules above, so an override that turns a primitive into a model or grid map writes `mesh: ""` beside its `model` or `gridMap`, and one that keeps a `modelNode` or `modelMesh` while it changes `model` needs that part in the new model. `scene.v2.json` describes them for editors and AI tools ([schemas](schemas.md)).
+A row of nine boxes one meter apart, and a ring of twelve spheres turned 30° each about a point 4 meters behind the first:
+
+```yaml
+- id: posts
+  mesh: box
+  array: { count: 9, offset: [1, 0, 0] }
+- id: ring
+  mesh: sphere
+  array: { count: 12, rotate: [0, 0.5235988, 0], pivot: [0, 0, -4] }
+```
+
+An override (`overrides`) can replace each of these fields on an object of an instanced or inherited scene. The merged object must still follow the rules above, so an override that turns a primitive into a model or grid map writes `mesh: ""` beside its `model` or `gridMap`, and one that keeps a `modelNode` or `modelMesh` while it changes `model` needs that part in the new model. An override may set `array` alone on an object whose `mesh` or `model` comes from the scene it changes: on the override only the count and finiteness are checked, and the rest once the scene is resolved. `scene.v2.json` describes them for editors and AI tools ([schemas](schemas.md)).
 
 ## LOD levels and occluders (#904)
 
