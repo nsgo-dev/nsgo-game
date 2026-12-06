@@ -120,9 +120,12 @@ func resolveEnvironmentLens(doc *sceneformat.LensDoc) (Lens, bool) {
 	return out, has
 }
 
+// lensGrainFrameWrap is 2^24, the bound past which postfx.FilmGrainEffect resets its Frame uniform to 0.
+const lensGrainFrameWrap = 1 << 24
+
 // LensChain builds the postfx chain and per-effect uniforms for e.Lens at the given frame index, containing only the enabled effects in a fixed order: lens distortion, chromatic aberration, vignette, film grain. It returns (nil, nil) when the scene has no lens block or none of its effects are enabled.
 //
-// As with Environment.Antialiasing, the caller owns the render target and applies the chain: on the GPU, draw the scenemodel.Renderer output through the returned chain with postfx.View (or wrap a canvas with postfx.Over / postfx.OverScreen); for headless, deterministic output, read the rendered frame back as *image.RGBA and call Chain.Reference(frame, width, height, uniforms). frame feeds the film grain pass's Frame uniform so a rendered sequence gets moving, reproducible grain.
+// As with Environment.Antialiasing, the caller owns the render target and applies the chain: on the GPU, draw the scenemodel.Renderer output through the returned chain with postfx.View (or wrap a canvas with postfx.Over / postfx.OverScreen); for headless, deterministic output, read the rendered frame back as *image.RGBA and call Chain.Reference(frame, width, height, uniforms). frame feeds the film grain pass's Frame uniform so a rendered sequence gets moving, reproducible grain. LensChain reduces frame modulo 2^24 (lensGrainFrameWrap): postfx.FilmGrainEffect resets a Frame whose magnitude reaches 2^24, the first integer a float32 uniform cannot step by one, to 0, which would freeze the grain after about 77 hours at 60 fps; wrapping keeps it moving.
 func (e Environment) LensChain(frame int) (*postfx.Chain, []core.Uniforms) {
 	if !e.HasLens {
 		return nil, nil
@@ -158,7 +161,7 @@ func (e Environment) LensChain(frame int) (*postfx.Chain, []core.Uniforms) {
 			"Strength": e.Lens.GrainStrength,
 			"Size":     e.Lens.GrainSize,
 			"Seed":     e.Lens.GrainSeed,
-			"Frame":    frame,
+			"Frame":    frame % lensGrainFrameWrap,
 		})
 	}
 	if mask == 0 {

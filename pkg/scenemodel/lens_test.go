@@ -218,3 +218,32 @@ func TestEnvironmentLensAllFourEffectsFixedOrder(t *testing.T) {
 		t.Fatalf("grain Seed uniform = %v, want 7", got)
 	}
 }
+
+func TestEnvironmentLensGrainFrameWrapsBelowFloat32Limit(t *testing.T) {
+	doc := &sceneformat.SceneDoc{
+		Version: 4,
+		Environment: &sceneformat.EnvironmentDoc{
+			Lens: &sceneformat.LensDoc{Grain: &sceneformat.FilmGrainDoc{Strength: 0.06, Seed: 7}},
+		},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	// postfx.FilmGrainEffect resets |Frame| >= 2^24 to 0, so LensChain must hand it a wrapped frame for the grain to keep moving.
+	for _, tc := range []struct{ frame, want int }{
+		{1<<24 - 1, 1<<24 - 1},
+		{1 << 24, 0},
+		{1<<24 + 5, 5},
+		{3<<24 + 9, 9},
+		{-(1 << 24) - 3, -3},
+	} {
+		_, u := built.Environment.LensChain(tc.frame)
+		if len(u) != 1 {
+			t.Fatalf("LensChain(%d) uniforms = %d, want 1", tc.frame, len(u))
+		}
+		if got := u[0]["Frame"]; got != tc.want {
+			t.Fatalf("LensChain(%d) grain Frame uniform = %v, want %d", tc.frame, got, tc.want)
+		}
+	}
+}
