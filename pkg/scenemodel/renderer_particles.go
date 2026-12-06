@@ -62,7 +62,7 @@ func (r *Renderer) setupHandleParticles(slot uint32, b *Built) error {
 			flipbook: flipbook,
 		}
 		if em.Texture != nil {
-			gt, err := r.uploadTextureSync(fmt.Sprintf("%s.particles3d.%d.%d.tex", r.label, slot, i), em.Texture, r.opts.LinearOutput)
+			gt, err := r.uploadTextureSync(fmt.Sprintf("%s.particles3d.%d.%d.tex", r.label, slot, i), em.Texture, true)
 			if err != nil {
 				_ = gp.Close()
 				return fmt.Errorf("scenemodel: object %q particles3d texture: %w", em.Object, err)

@@ -135,7 +135,7 @@ pass.End()
 
 ### 场景 3D 粒子
 
-`Renderer` 在透明阶段（`DrawTransparent`、`Draw`、`RecordScene` 与 `CaptureFrame`）于半透明部件与植被之后绘制 `Built.Emitters3D`（含通过 `Renderer.Add` 添加的发射器）中的活跃广告牌粒子。在 `Prepare` / `PrepareScene` 期间，每个可见且匹配 `Renderer.LayerMask()` 的发射器都会同步节点世界变换，在混合模式为 `alpha` 或 `premultiplied` 时按相机深度从后向前排序，将打包后的实例上传至渲染器持有的 `particles.GPUParticles3D` 缓冲，并将粒子数、绘制调用数、三角形数与顶点数计入 `RenderStats`。粒子会对不透明几何体执行深度测试但不写入深度，支持 `alpha`、`additive` 与 `premultiplied` 混合模式，并在配置了 `flipbook` 时使用翻页图集管线变体。网格绘制通道（`drawPasses` 中的 `kind: mesh`）与 `trail` 拖尾带目前由 `Renderer` 跳过。
+`Renderer` 在透明阶段（`DrawTransparent`、`Draw`、`RecordScene` 与 `CaptureFrame`）于半透明部件与植被之后绘制 `Built.Emitters3D`（含通过 `Renderer.Add` 添加的发射器）中的活跃广告牌粒子。在 `Prepare` / `PrepareScene` 期间，每个可见且匹配 `Renderer.LayerMask()` 的发射器都会同步节点世界变换，在混合模式为 `alpha` 或 `premultiplied` 时按相机深度从后向前排序，将打包后的实例上传至渲染器持有的 `particles.GPUParticles3D` 缓冲，并将粒子数、绘制调用数、三角形数与顶点数计入 `RenderStats`。粒子会对不透明几何体执行深度测试但不写入深度，支持 `alpha`、`additive` 与 `premultiplied` 混合模式，并在配置了 `flipbook` 时使用翻页图集管线变体。 即使 `RendererOptions.LinearOutput` 将场景渲染到线性 HDR 目标，材质基础色纹理仍按 sRGB 解码。网格绘制通道（`drawPasses` 中的 `kind: mesh`）与 `trail` 拖尾带目前由 `Renderer` 跳过。
 
 `Renderer` 同时遵循逐对象阴影模式（`castShadow`）、渲染图层（`layers`，主通道通过 `SetLayerMask` 过滤，光照与阴影通过 `light.lightMask` 和 `light.shadowMask` 过滤）以及 `visibilityRange`（距离剔除与 Bayer 屏幕门抖动淡出）。每次 `Prepare` / `PrepareScene` 都会通过内置的 `render3d.VisibilityTracker` 跨帧比对逐对象在屏可见性，可通过 `Visible(objectID)`、`EnteredObjects()`、`ExitedObjects()`、防重入且稳态零分配的 `DispatchVisibility(onEnter, onExit)` 以及 `ResetVisibility()` 读取或重置。
 
