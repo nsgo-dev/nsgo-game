@@ -138,7 +138,10 @@ func words(id string) string {
 // LevelsVersion is the version of data/levels.yaml's format.
 const LevelsVersion = 1
 
-// Levels is data/levels.yaml: the board's size, the energy meter, the items a new game starts with, and the levels a player reaches with XP from orders, each opening regions of the board and paying energy and items.
+// maxHoldSlots is the largest hold area data/levels.yaml may declare.
+const maxHoldSlots = 8
+
+// Levels is data/levels.yaml: the board's size, the energy meter, the hold area's size, the items a new game starts with, and the levels a player reaches with XP from orders, each opening regions of the board and paying energy and items.
 type Levels struct {
 	// Version is LevelsVersion.
 	Version int `yaml:"version"`
@@ -146,6 +149,8 @@ type Levels struct {
 	Board BoardSize `yaml:"board"`
 	// Energy is the meter generator taps spend.
 	Energy Energy `yaml:"energy"`
+	// Hold is how many storage slots the hold area has, from 0 to maxHoldSlots.
+	Hold int `yaml:"hold,omitempty"`
 	// Start are the items a new game starts with, each on an open cell.
 	Start []mergegame.Placed `yaml:"start"`
 	// Levels are the levels after level 1, in order: level 2 first.
@@ -254,6 +259,9 @@ func (l Levels) Validate() error {
 	}
 	if l.Energy.Refill <= 0 || l.Energy.Refill%time.Second != 0 {
 		return fmt.Errorf("%s: energy.refill %s, want a positive whole number of seconds such as 2m0s", file, l.Energy.Refill)
+	}
+	if l.Hold < 0 || l.Hold > maxHoldSlots {
+		return fmt.Errorf("%s: hold %d, want 0 to %d", file, l.Hold, maxHoldSlots)
 	}
 	inside := func(c mergegame.Cell) bool { return c.X >= 0 && c.Y >= 0 && c.X < w && c.Y < h }
 	locked := map[mergegame.Cell]int{}

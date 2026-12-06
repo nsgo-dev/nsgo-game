@@ -5,8 +5,8 @@ title:
   en: Merge
   zh: 合成
 summary:
-  en: 'A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, levels that open more of the board, and a sell with an undo'
-  zh: 7×9 棋盘上的合成游戏：YAML 定义的三条八级合成链、两个消耗体力的生成器（关闭期间体力照样恢复）、订单栏、逐级开放棋盘的等级，以及可撤销的出售
+  en: 'A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, a hold area, levels that open more of the board, and a sell with an undo'
+  zh: 7×9 棋盘上的合成游戏：YAML 定义的三条八级合成链、两个消耗体力的生成器（关闭期间体力照样恢复）、订单栏、暂存区、逐级开放棋盘的等级，以及可撤销的出售
 genre: puzzle
 dimension: 2d
 orientation: portrait
@@ -20,3 +20,4 @@ controls:
   en: Touch, mouse, keyboard, or gamepad controls.
   zh: 支持触屏、鼠标、键盘或手柄操作。
 tags: [puzzle, merge, casual]
+cover: store/media/gallery-720x1280.png

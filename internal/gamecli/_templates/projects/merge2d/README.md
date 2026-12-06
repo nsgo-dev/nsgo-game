@@ -4,7 +4,7 @@ A merge game built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.co
 
 Drag an item onto an equal one to merge the two into the next tier of their chain: a seed into a sprout, two sprouts into a bud, up to a garland; grain up to a feast; a tea leaf up to a tea party. Dragged onto an empty cell an item moves, and onto anything else the two swap. Tap the basket or the mill for new items: each tap spends one energy and one of the generator's charges. Energy comes back one every two minutes and charges one every few minutes, also while the game is closed.
 
-The order bar shows three orders. Once the board holds an order's items, Deliver takes them and pays its coins and XP, and the next order takes its place. XP raises the level: levels 2 to 5 each open a row of the 7×9 board and add energy, and levels 4 and 5 put a second basket and mill on the new row, which merge with the first into a hamper and a bakery that hold more charges and drop better items. Sell turns the selected item into coins, and Undo sell puts the last one sold back. There are no real-money purchases.
+The order bar shows three orders. Once the board holds an order's items, Deliver takes them and pays its coins and XP, and the next order takes its place. XP raises the level: levels 2 to 5 each open a row of the 7×9 board and add energy, and levels 4 and 5 put a second basket and mill on the new row, which merge with the first into a hamper and a bakery that hold more charges and drop better items. A four-slot hold area under the board lets you stash items (including generators, which keep recharging while held) to make room and put them back later. Sell turns the selected item into coins, and Undo sell puts the last one sold back. There are no real-money purchases.
 
 It demonstrates:
 
@@ -27,6 +27,7 @@ It demonstrates:
 | Sell the selected item | X | North | Sell |
 | Undo the last sale | Z | Left shoulder | Undo sell |
 | Deliver the first ready order | F | Right shoulder | Deliver |
+| Stash or retrieve an item in the hold area | H | Left trigger | Hold or a hold slot |
 
 The keyboard and game controller bindings are the input map in `game.yaml`; edit them there.
 
@@ -86,13 +87,13 @@ GOFLAGS=-tags=release go tool nsgo build -target ios,android_arm64
 - `data/chains.yaml` lists each chain's tiers in order with what each sells for. The game draws up to six chains, each in its own color, with an item's tier as its size, its star's points and its number.
 - `data/generators.yaml` makes items generators: the energy a tap costs, how many charges it holds, how long one takes to come back, and the items it drops with their weights.
 - `data/orders.yaml` lists the orders with the level each is offered from, the items it asks for, and the coins and XP it pays. The bar cycles through the orders offered at the player's level in the file's order.
-- `data/levels.yaml` sets the board's size, the energy meter, the items a new game starts with, and each level after the first: the total XP that reaches it, the rectangles of the board it opens, and the energy and items it gives, which go on the cells it opens.
+- `data/levels.yaml` sets the board's size, the energy meter, the hold area's slot count, the items a new game starts with, and each level after the first: the total XP that reaches it, the rectangles of the board it opens, and the energy and items it gives, which go on the cells it opens.
 
 `TestDataFilesAreCanonical` prints a file's canonical form when it is not in it, and the game refuses at startup data whose files disagree, such as an order for a tier no chain has.
 
 ## Saving
 
-The game saves after every move, tap, sale and order, so closing it at any moment loses nothing: an item held mid-drag goes back to its cell. The save holds the board in the merge board format, each generator's charges, the energy meter, the drop stream and the XP, coins and order bar. To change what it holds, add a field to `savedGame`, raise `saveVersion` and register a `save.WithMigration` for older saves. A save the game cannot read is never overwritten: the game says so and plays without saving.
+The game saves after every move, tap, hold, sale and order, so closing it at any moment loses nothing: an item held mid-drag goes back to its cell. The save holds the board in the merge board format, each generator's charges, the hold area, the energy meter, the drop stream and the XP, coins and order bar. To change what it holds, add a field to `savedGame`, raise `saveVersion` and register a `save.WithMigration` for older saves (version 1 saves migrate automatically to version 2). A save the game cannot read is never overwritten: the game says so and plays without saving.
 
 ## Layout
 

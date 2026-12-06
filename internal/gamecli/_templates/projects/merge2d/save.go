@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -20,16 +21,17 @@ const (
 	// saveSlot is the one slot the game keeps.
 	saveSlot = "garden"
 	// saveVersion is the version of savedGame's form; raise it with a save.WithMigration when the fields change.
-	saveVersion = 1
+	saveVersion = 2
 	// newGameSeed seeds the stream generators drop items from in a new game, so every new game drops the same items for the same taps.
 	newGameSeed = 1527
 )
 
-// savedGame is the JSON the game keeps in its save slot after every move, tap, sale and order: the board in the merge board format, each generator's charges by its cell, the energy meter, the drop stream, and the XP, coins and order bar.
+// savedGame is the JSON the game keeps in its save slot after every move, tap, sale, hold and order: the board in the merge board format, each generator's charges by its cell, the held items, the energy meter, the drop stream, and the XP, coins and order bar.
 type savedGame struct {
 	// Board is the board as mergegame.EncodeBoard writes it, YAML with its cells row by row.
 	Board   string          `json:"board"`
 	Charges []savedCharges  `json:"charges,omitempty"`
+	Hold    []savedHoldSlot `json:"hold,omitempty"`
 	Energy  idle.MeterState `json:"energy"`
 	Random  random.State    `json:"random"`
 	XP      int             `json:"xp"`
@@ -47,11 +49,27 @@ type savedCharges struct {
 	Meter idle.MeterState `json:"meter"`
 }
 
+// savedHoldSlot is an item kept in one slot of the hold area, with its charge meter when it is a generator.
+type savedHoldSlot struct {
+	Slot  int              `json:"slot"`
+	Chain string           `json:"chain"`
+	Tier  string           `json:"tier"`
+	Meter *idle.MeterState `json:"meter,omitempty"`
+}
+
+// holdSlot is one slot of the hold area: an item stashed off the board, with its charge meter when it is a generator.
+type holdSlot struct {
+	item    mergegame.Item
+	charges *idle.Meter
+}
+
 // garden is the player's whole game, which the game keeps between runs.
 type garden struct {
 	board *mergegame.Board
 	// charges are the charge meters of the generators on the board, by cell; they move with their generators.
 	charges map[mergegame.Cell]*idle.Meter
+	// hold are the off-board storage slots.
+	hold []holdSlot
 	// energy is what tapping a generator spends; it refills on the wall clock.
 	energy idle.Meter
 	rng    *random.Stream
@@ -82,6 +100,7 @@ func newGarden(d *gameData) *garden {
 	g := &garden{
 		board:   b,
 		charges: map[mergegame.Cell]*idle.Meter{},
+		hold:    make([]holdSlot, l.Hold),
 		energy:  idle.Meter{Max: l.Energy.Max, Interval: l.Energy.Refill, ValueNow: l.Energy.Max},
 		rng:     random.New(newGameSeed),
 	}
@@ -147,10 +166,21 @@ func (g *garden) snapshot() (savedGame, error) {
 		s.Charges = append(s.Charges, savedCharges{X: c.X, Y: c.Y, Meter: m.State()})
 	}
 	slices.SortFunc(s.Charges, func(a, b savedCharges) int { return cmp.Or(cmp.Compare(a.Y, b.Y), cmp.Compare(a.X, b.X)) })
+	for i, h := range g.hold {
+		if h.item.IsZero() {
+			continue
+		}
+		sh := savedHoldSlot{Slot: i, Chain: h.item.Chain, Tier: h.item.Tier}
+		if h.charges != nil {
+			m := h.charges.State()
+			sh.Meter = &m
+		}
+		s.Hold = append(s.Hold, sh)
+	}
 	return s, nil
 }
 
-// restore rebuilds a game from s: the board must parse and hold only tiers of the chains and have the data's size. Orders that data/orders.yaml no longer has leave their slots to be filled again, the regions of levels the XP has reached open, and generators without a meter get a full one.
+// restore rebuilds a game from s: the board and hold area must parse and hold only tiers of the chains and match the data's sizes. Orders that data/orders.yaml no longer has leave their slots to be filled again, the regions of levels the XP has reached open, and generators without a meter get a full one.
 func restore(d *gameData, s savedGame) (*garden, error) {
 	state, err := mergegame.ParseBoard([]byte(s.Board))
 	if err != nil {
@@ -172,6 +202,7 @@ func restore(d *gameData, s savedGame) (*garden, error) {
 	g := &garden{
 		board:   b,
 		charges: map[mergegame.Cell]*idle.Meter{},
+		hold:    make([]holdSlot, d.Levels.Hold),
 		energy:  idle.Meter{Max: d.Levels.Energy.Max, Interval: d.Levels.Energy.Refill},
 		rng:     random.New(newGameSeed),
 		xp:      s.XP,
@@ -192,6 +223,29 @@ func restore(d *gameData, s savedGame) (*garden, error) {
 			return nil, err
 		}
 		g.charges[c] = &m
+	}
+	for _, sh := range s.Hold {
+		if sh.Slot < 0 || sh.Slot >= len(g.hold) {
+			return nil, fmt.Errorf("hold slot %d is outside 0..%d", sh.Slot, len(g.hold)-1)
+		}
+		if !g.hold[sh.Slot].item.IsZero() {
+			return nil, fmt.Errorf("hold slot %d is listed twice", sh.Slot)
+		}
+		it := mergegame.Item{Chain: sh.Chain, Tier: sh.Tier}
+		if _, ok := d.Chains.Tier(it.Chain, it.Tier); !ok {
+			return nil, fmt.Errorf("hold slot %d: %s is not a tier of data/chains.yaml", sh.Slot, it)
+		}
+		slot := holdSlot{item: it}
+		if gen, ok := d.Generators.Generator(it); ok {
+			m := gen.Meter()
+			if sh.Meter != nil {
+				if err := m.Restore(*sh.Meter); err != nil {
+					return nil, err
+				}
+			}
+			slot.charges = &m
+		}
+		g.hold[sh.Slot] = slot
 	}
 	g.reconcileCharges(d)
 	for c, lv := range d.Levels.lockedAt() {
@@ -218,10 +272,18 @@ type gardenStore struct {
 
 // newGardenStore returns a store of the game in storage.
 func newGardenStore(storage core.Storage) *gardenStore {
-	return &gardenStore{store: save.NewStorageStore(storage, savePrefix, save.WithVersion(saveVersion))}
+	return &gardenStore{
+		store: save.NewStorageStore(
+			storage,
+			savePrefix,
+			save.WithVersion(saveVersion),
+			// Version 1 predates the hold area; its JSON decodes with an empty hold slice.
+			save.WithMigration(1, func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil }),
+		),
+	}
 }
 
-// Load returns the saved game, or a new one when there is none. Energy and charges refill for the time the app was closed when their meters are next read at now. It returns the error of a save it cannot read along with a new game, so the game still starts.
+// Load returns the saved game, or a new one when there is none. Energy and charges refill for the time the app was closed when their meters are read at now. It returns the error of a save it cannot read along with a new game, so the game still starts.
 func (s *gardenStore) Load(d *gameData, now time.Time) (*garden, error) {
 	var saved savedGame
 	var g *garden
@@ -238,6 +300,14 @@ func (s *gardenStore) Load(d *gameData, now time.Time) (*garden, error) {
 		g = newGarden(d)
 	}
 	g.energy.Value(now)
+	for _, m := range g.charges {
+		m.Value(now)
+	}
+	for _, h := range g.hold {
+		if h.charges != nil {
+			h.charges.Value(now)
+		}
+	}
 	return g, err
 }
 

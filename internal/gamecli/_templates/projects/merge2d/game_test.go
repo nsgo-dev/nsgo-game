@@ -152,7 +152,7 @@ func TestTouchMergesAndFillsAnOrder(t *testing.T) {
 	}
 }
 
-// TestMouseTapsAGeneratorAndMerges clicks the mill with the mouse, checks the item it drops and the energy and charge the click spent, and merges the seeds with a mouse drag.
+// TestMouseTapsAGeneratorAndMerges plays a full session with the mouse: clicks the mill, merges the seeds into a sprout, delivers the order, spends the rest of its energy until a click is refused, and restores after a simulated absence to find energy refilled and a click dropping again.
 func TestMouseTapsAGeneratorAndMerges(t *testing.T) {
 	app, g := startGame(t)
 	b := g.garden.board
@@ -168,6 +168,9 @@ func TestMouseTapsAGeneratorAndMerges(t *testing.T) {
 		t.Fatalf("the mill's charges after a tap = %d, want 11", got)
 	}
 	expectText(t, app, "energy", "⚡ 29/30  +1 in 2:00")
+	if got := savedBoard(t, app); !reflect.DeepEqual(got, b.State()) {
+		t.Fatal("the mouse tap was not saved")
+	}
 	mouseDrag(app, g, seedA, seedB)
 	if b.At(seedB) != flowerSprout || !b.At(seedA).IsZero() {
 		t.Fatalf("after the mouse drag %v holds %v", seedB, b.At(seedB))
@@ -178,6 +181,45 @@ func TestMouseTapsAGeneratorAndMerges(t *testing.T) {
 		t.Fatal("a click moved the item or did not select it")
 	}
 	expectText(t, app, "selected", "Sprout: sells for ● 2")
+
+	// Deliver the first order and confirm coins, XP and save.
+	if !app.Enabled("id:deliver-0") {
+		t.Fatal("deliver-0 is not enabled after the mouse merge")
+	}
+	app.Press("id:deliver-0")
+	app.Advance(stepTime)
+	expectText(t, app, "coins", "● 5")
+	expectText(t, app, "xp", "4/12 XP")
+	if got := savedBoard(t, app); !reflect.DeepEqual(got, b.State()) {
+		t.Fatal("the order delivery was not saved")
+	}
+
+	// Drain energy with mouse clicks until out of energy, then refill across a simulated absence.
+	app.Post(func() { g.garden.energy.Spend(g.garden.energy.Value(g.now())-2, g.now()) })
+	app.Advance(stepTime)
+	mouseClick(app, g, basket)
+	mouseClick(app, g, basket)
+	if got := g.garden.energy.Value(g.now()); got != 0 {
+		t.Fatalf("energy = %d after mouse clicks spent the last of it", got)
+	}
+	drained := b.State()
+	mouseClick(app, g, basket)
+	if !reflect.DeepEqual(drained, b.State()) {
+		t.Fatal("a mouse click without energy dropped an item")
+	}
+	if got := app.Find("id:notice").Text; !strings.HasPrefix(got, "Out of energy: +1 in ") {
+		t.Fatalf("notice = %q", got)
+	}
+
+	refill := Game.Levels.Energy.Refill
+	later, g2 := startGame(t, nsgotest.Storage(keep(app)), nsgotest.WallTime(app.Clock.WallTime().Add(3*refill+refill/2)))
+	if got := g2.hud.Get().Energy; got != 3 {
+		t.Fatalf("energy after absence = %d, want 3", got)
+	}
+	mouseClick(later, g2, basket)
+	if reflect.DeepEqual(drained, g2.garden.board.State()) {
+		t.Fatal("a mouse click dropped nothing after energy refilled")
+	}
 }
 
 // TestEnergyRunsOutAndRefillsWhileClosed taps the basket until the energy is spent, checks a tap without energy drops nothing and says when the next comes, and starts the game again later to find energy refilled for the time it was closed, one every two minutes.
@@ -508,5 +550,206 @@ func TestRequestsOrientation(t *testing.T) {
 	app := nsgotest.Start(t, Root, nsgotest.Size(480, 800))
 	if app.Orientation != core.OrientationPortrait {
 		t.Fatalf("orientation = %v, want portrait (%v)", app.Orientation, core.OrientationPortrait)
+	}
+}
+
+// assertSavedMatches checks that the storage slot holds the exact live board, hold area, coins, XP and orders.
+func assertSavedMatches(t *testing.T, app *nsgotest.App, g *marketGame, step string) {
+	t.Helper()
+	got, err := newGardenStore(app.Storage()).Load(Game, app.Clock.WallTime())
+	if err != nil {
+		t.Fatalf("%s: load failed: %v", step, err)
+	}
+	if !reflect.DeepEqual(got.board.State(), g.garden.board.State()) {
+		t.Fatalf("%s: saved board does not match live board", step)
+	}
+	if got.coins != g.garden.coins || got.xp != g.garden.xp || got.orders != g.garden.orders {
+		t.Fatalf("%s: saved counters/orders differ", step)
+	}
+	if len(got.hold) != len(g.garden.hold) {
+		t.Fatalf("%s: saved hold len = %d, want %d", step, len(got.hold), len(g.garden.hold))
+	}
+	for i := range got.hold {
+		if got.hold[i].item != g.garden.hold[i].item {
+			t.Fatalf("%s: saved hold[%d] = %v, want %v", step, i, got.hold[i].item, g.garden.hold[i].item)
+		}
+	}
+}
+
+// TestSaveAndRestoreAfterEveryMove checks that storage matches the garden after every state-changing action: tap, move, swap, merge, hold stash, hold retrieve, sell, undo sell, deliver, and closing while holding an item with the keyboard cursor.
+func TestSaveAndRestoreAfterEveryMove(t *testing.T) {
+	app, g := startGame(t)
+	// Tap generator.
+	touchTap(app, g, mill)
+	assertSavedMatches(t, app, g, "tap")
+
+	// Move to empty cell.
+	empty := mergegame.Cell{X: 0, Y: 3}
+	touchDrag(app, g, seedA, empty)
+	assertSavedMatches(t, app, g, "move")
+
+	// Swap two different items.
+	grainCell := mergegame.Cell{X: 4, Y: 3}
+	touchDrag(app, g, empty, grainCell)
+	assertSavedMatches(t, app, g, "swap")
+
+	// Merge two equal items (seed on grainCell onto seedB).
+	touchDrag(app, g, grainCell, seedB)
+	assertSavedMatches(t, app, g, "merge")
+
+	// Stash into hold area and retrieve back.
+	touchTap(app, g, seedB)
+	app.Press("id:hold")
+	app.Advance(stepTime)
+	assertSavedMatches(t, app, g, "hold stash")
+
+	app.Press("id:hold-0")
+	app.Advance(stepTime)
+	assertSavedMatches(t, app, g, "hold retrieve")
+
+	// Sell and undo sell.
+	app.Press("id:sell")
+	app.Advance(stepTime)
+	assertSavedMatches(t, app, g, "sell")
+
+	app.Press("id:undo")
+	app.Advance(stepTime)
+	assertSavedMatches(t, app, g, "undo sell")
+
+	// Deliver order.
+	app.Press("id:deliver-0")
+	app.Advance(stepTime)
+	assertSavedMatches(t, app, g, "deliver")
+
+	// Closing while an item is picked up with the keyboard cursor keeps it on its cell and saves.
+	beforeHold := g.garden.board.State()
+	g.cursor = empty
+	app.Key("enter")
+	app.Advance(2 * stepTime)
+	if g.held == nil || *g.held != empty {
+		t.Fatalf("keyboard did not pick up item on %v", empty)
+	}
+	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleBackground})
+	app.Advance(stepTime)
+	if g.held != nil {
+		t.Fatal("leaving foreground did not drop cursor hold")
+	}
+	if !reflect.DeepEqual(savedBoard(t, app), beforeHold) {
+		t.Fatal("closing mid-cursor-hold changed the saved board")
+	}
+}
+
+// TestHoldAreaStashesRetrievesAndRecharges exercises stashing items and generators in the hold tray via buttons, keyboard and gamepad, generator recharging while held across a simulated absence, full-hold refusal and full-board retrieve refusal.
+func TestHoldAreaStashesRetrievesAndRecharges(t *testing.T) {
+	app, g := startGame(t)
+	b := g.garden.board
+
+	// Stash seedA via the Hold button into slot 0.
+	touchTap(app, g, seedA)
+	app.Press("id:hold")
+	app.Advance(stepTime)
+	if !b.At(seedA).IsZero() || g.garden.hold[0].item != flowerSeed {
+		t.Fatalf("after Hold: board=%v hold[0]=%v", b.At(seedA), g.garden.hold[0].item)
+	}
+
+	// Spend a charge on basket, then stash it directly into hold slot 1.
+	touchTap(app, g, basket)
+	if got := g.garden.charges[basket].Value(g.now()); got != 11 {
+		t.Fatalf("basket charges after tap = %d, want 11", got)
+	}
+	touchTap(app, g, basket)
+	// Tapping a generator selects it and taps it (charges = 10); stash it in slot 1.
+	app.Press("id:hold-1")
+	app.Advance(stepTime)
+	if !b.At(basket).IsZero() || g.garden.hold[1].item.Tier != "basket" || g.garden.charges[basket] != nil {
+		t.Fatalf("basket did not move cleanly into hold slot 1")
+	}
+	if got := g.garden.hold[1].charges.Value(g.now()); got != 10 {
+		t.Fatalf("held basket charges = %d, want 10", got)
+	}
+
+	// Reopen after the basket's recharge interval: the held generator recharged while closed.
+	gen, _ := Game.Generators.Generator(mergegame.Item{Chain: "basket", Tier: "basket"})
+	later, g2 := startGame(t, nsgotest.Storage(keep(app)), nsgotest.WallTime(app.Clock.WallTime().Add(gen.Recharge)))
+	if g2.garden.hold[0].item != flowerSeed || g2.garden.hold[1].item.Tier != "basket" {
+		t.Fatalf("reloaded hold slots = %v, %v", g2.garden.hold[0].item, g2.garden.hold[1].item)
+	}
+	if got := g2.garden.hold[1].charges.Value(g2.now()); got != 11 {
+		t.Fatalf("held basket charges after %v away = %d, want 11", gen.Recharge, got)
+	}
+
+	// Retrieve basket back to board on empty cursor cell.
+	g2.cursor = basket
+	later.Press("id:hold-1")
+	later.Advance(stepTime)
+	if g2.garden.board.At(basket).Tier != "basket" || !g2.garden.hold[1].item.IsZero() {
+		t.Fatal("hold-1 did not retrieve basket onto cursor cell")
+	}
+	if got := g2.garden.charges[basket].Value(g2.now()); got != 11 {
+		t.Fatalf("retrieved basket charges = %d, want 11", got)
+	}
+
+	// Keyboard H stashes selected item and retrieves it onto an empty cell.
+	later.Key("h")
+	later.Advance(2 * stepTime)
+	if !g2.garden.board.At(basket).IsZero() || g2.garden.hold[1].item.Tier != "basket" {
+		t.Fatal("H did not stash the selected basket")
+	}
+	later.Key("h")
+	later.Advance(2 * stepTime)
+	// Cursor is on empty basket cell; H retrieves the first held item (slot 0: flowerSeed).
+	if g2.garden.board.At(basket) != flowerSeed || !g2.garden.hold[0].item.IsZero() {
+		t.Fatalf("H on empty cell retrieved %v, want flowerSeed", g2.garden.board.At(basket))
+	}
+
+	// Gamepad leftTrigger stashes the selected item.
+	later.ConnectGamepad(1, "Xbox Wireless Controller")
+	later.Advance(stepTime)
+	later.SetGamepadButton(1, gamepad.ButtonLT, 1)
+	later.Advance(2 * stepTime)
+	later.SetGamepadButton(1, gamepad.ButtonLT, 0)
+	later.Advance(2 * stepTime)
+	if !g2.garden.board.At(basket).IsZero() || g2.garden.hold[0].item != flowerSeed {
+		t.Fatal("gamepad leftTrigger did not stash the selected item")
+	}
+
+	// Fill remaining hold slots and verify a 5th stash is refused with a notice.
+	later.Post(func() {
+		for i := range g2.garden.hold {
+			if g2.garden.hold[i].item.IsZero() {
+				g2.garden.hold[i] = holdSlot{item: flowerSeed}
+			}
+		}
+		g2.cursor = mill
+		g2.syncHUD()
+	})
+	later.Advance(stepTime)
+	if later.Enabled("id:hold") {
+		t.Fatal("Hold button should be disabled when hold area is full")
+	}
+	later.Key("h")
+	later.Advance(2 * stepTime)
+	expectText(t, later, "notice", "Hold area is full")
+	if g2.garden.board.At(mill).Tier != "mill" {
+		t.Fatal("full-hold refusal removed the board item")
+	}
+
+	// Fill every unlocked cell and verify retrieving shows the full-board notice without losing the held item.
+	later.Post(func() {
+		for {
+			c, ok := g2.garden.board.FreeCellNear(mergegame.Cell{})
+			if !ok {
+				break
+			}
+			_ = g2.garden.board.Place(c, flowerSeed)
+		}
+		g2.syncHUD()
+	})
+	later.Advance(stepTime)
+	later.Press("id:hold-0")
+	later.Advance(stepTime)
+	expectText(t, later, "notice", "The board is full: merge, sell or deliver to make room")
+	if g2.garden.hold[0].item != flowerSeed {
+		t.Fatal("failed retrieve lost the held item")
 	}
 }

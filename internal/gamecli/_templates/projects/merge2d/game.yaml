@@ -77,6 +77,12 @@ input:
           key: f
         - kind: gamepadButton
           button: rightShoulder
+    - name: hold
+      bindings:
+        - kind: key
+          key: h
+        - kind: gamepadButton
+          button: leftTrigger
   gamepadAxes:
     - name: moveX
       axis: leftX

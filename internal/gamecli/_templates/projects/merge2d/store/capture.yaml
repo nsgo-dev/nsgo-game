@@ -1,0 +1,8 @@
+version: 1
+shots:
+  - name: gallery
+    frame: 30
+    output: gallery
+    sizes:
+      - width: 720
+        height: 1280

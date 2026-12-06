@@ -5,6 +5,7 @@ board:
 energy:
   max: 30
   refill: 2m0s
+hold: 4
 start:
   - x: 2
     "y": 4

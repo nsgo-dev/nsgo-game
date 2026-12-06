@@ -6,6 +6,7 @@ import type { ShowcaseEntry } from './showcase.ts'
 import cover0 from "../../../template/template/store/media/gallery-1280x720.png"
 import cover5 from "../../../template/fighting2d/template/store/media/gallery-1280x720.png"
 import cover8 from "../../../template/league2d/template/store/media/gallery-720x1280.png"
+import cover10 from "../../../template/merge2d/template/store/media/gallery-720x1280.png"
 import cover11 from "../../../template/metroidvania2d/template/store/media/gallery-1280x720.png"
 import cover12 from "../../../template/physics2d/template/store/media/gallery-1280x720.png"
 import cover13 from "../../../template/platformer2d/template/store/media/gallery-1280x720.png"
@@ -366,22 +367,23 @@ export const GENERATED_TEMPLATE_SHOWCASE_ENTRIES: ShowcaseEntry[] = [
       ru: "Merge",
     },
     description: {
-      en: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, levels that open more of the board, and a sell with an undo",
-      zh: "7×9 棋盘上的合成游戏：YAML 定义的三条八级合成链、两个消耗体力的生成器（关闭期间体力照样恢复）、订单栏、逐级开放棋盘的等级，以及可撤销的出售",
-      "zh-tw": "7×9 棋盤上的合成遊戲：YAML 定義的三條八級合成鏈、兩個消耗體力的生成器（關閉期間體力照樣恢復）、訂單欄、逐級開放棋盤的等級，以及可撤銷的出售",
-      ja: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, levels that open more of the board, and a sell with an undo",
-      ko: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, levels that open more of the board, and a sell with an undo",
-      es: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, levels that open more of the board, and a sell with an undo",
-      fr: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, levels that open more of the board, and a sell with an undo",
-      de: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, levels that open more of the board, and a sell with an undo",
-      pt: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, levels that open more of the board, and a sell with an undo",
-      ru: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, levels that open more of the board, and a sell with an undo",
+      en: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, a hold area, levels that open more of the board, and a sell with an undo",
+      zh: "7×9 棋盘上的合成游戏：YAML 定义的三条八级合成链、两个消耗体力的生成器（关闭期间体力照样恢复）、订单栏、暂存区、逐级开放棋盘的等级，以及可撤销的出售",
+      "zh-tw": "7×9 棋盤上的合成遊戲：YAML 定義的三條八級合成鏈、兩個消耗體力的生成器（關閉期間體力照樣恢復）、訂單欄、暫存區、逐級開放棋盤的等級，以及可撤銷的出售",
+      ja: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, a hold area, levels that open more of the board, and a sell with an undo",
+      ko: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, a hold area, levels that open more of the board, and a sell with an undo",
+      es: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, a hold area, levels that open more of the board, and a sell with an undo",
+      fr: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, a hold area, levels that open more of the board, and a sell with an undo",
+      de: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, a hold area, levels that open more of the board, and a sell with an undo",
+      pt: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, a hold area, levels that open more of the board, and a sell with an undo",
+      ru: "A merge game on a 7×9 board: three chains of eight tiers in YAML, two generators with energy that refills while closed, an order bar, a hold area, levels that open more of the board, and a sell with an undo",
     },
     author: "NSGo",
     kind: "template",
     tags: ["Puzzle", "Merge", "Casual", "Portrait"],
     targets: ["macOS", "iOS", "Windows", "Linux", "Android", "Web"],
     sourceUrl: repoTreeUrl("template/merge2d/template"),
+    cover: cover10,
     license: "Apache-2.0",
   },
   {

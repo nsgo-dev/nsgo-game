@@ -23,16 +23,20 @@ var (
 	colorHighlight = core.RGB(0xfde68a)
 )
 
-// view is the game's whole tree, top to bottom: the counters, the order bar, the board, and the bar of the selected item's actions, with a notice line over the board when there is one.
+// view is the game's whole tree, top to bottom: the counters, the order bar, the board, the hold area, and the bar of the selected item's actions, with a notice line over the board when there is one.
 func (g *marketGame) view() core.Node {
+	children := []core.Node{
+		g.hudView(),
+		g.ordersView(),
+		g.boardView(),
+	}
+	if len(g.garden.hold) > 0 {
+		children = append(children, g.holdView())
+	}
+	children = append(children, g.barView())
 	return core.View{
-		Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Background: colorBackground, PaddingEnv: core.EnvAll(core.EnvSafeArea)},
-		Children: []core.Node{
-			g.hudView(),
-			g.ordersView(),
-			g.boardView(),
-			g.barView(),
-		},
+		Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Background: colorBackground, PaddingEnv: core.EnvAll(core.EnvSafeArea)},
+		Children: children,
 	}
 }
 
@@ -225,15 +229,89 @@ func (g *marketGame) selectedText(h hudState) string {
 	return fmt.Sprintf("%s: sells for ● %d", itemName(h.Selected), tier.Value)
 }
 
-// barView is the selected item's name and value, Sell, and Undo of the last sale.
-func (g *marketGame) barView() core.Node {
+// holdView is the off-board hold tray: tap an empty slot to stash the selected item, or an occupied slot to put it back on the board.
+func (g *marketGame) holdView() core.Node {
+	slots := make([]core.Node, 0, len(g.garden.hold)+1)
+	slots = append(slots, core.Text{
+		TestID:  "hold-label",
+		Content: "Hold",
+		Style:   core.Style{Color: colorTextDim, FontSize: 13, FontWeight: core.FontWeightSemibold},
+	})
+	for i := range len(g.garden.hold) {
+		slot := i
+		slots = append(slots, base.Button{
+			TestID: fmt.Sprintf("hold-%d", slot),
+			LabelFunc: func() string {
+				it := g.hud.Get().Hold[slot]
+				if it.IsZero() {
+					return fmt.Sprintf("Hold slot %d: empty", slot+1)
+				}
+				return fmt.Sprintf("Hold slot %d: %s", slot+1, itemName(it))
+			},
+			Disabled: func() bool {
+				h := g.hud.Get()
+				return h.Hold[slot].IsZero() && h.Selected.IsZero()
+			},
+			OnPress: func(ev core.PressEvent) {
+				if ev.Keyboard {
+					g.actions.Reset()
+				}
+				g.pressHold(slot)
+			},
+			Style: core.Style{
+				Width:          core.Pt(48),
+				Height:         core.Pt(48),
+				Background:     colorPanel,
+				CornerRadius:   10,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyCenter,
+				Active:         &core.Style{Opacity: core.Alpha(0.8)},
+				Disabled:       &core.Style{Opacity: core.Alpha(0.55)},
+			},
+			Children: []core.Node{
+				core.Canvas{
+					Style: core.Style{Width: core.Pt(40), Height: core.Pt(40)},
+					Draw: func(d *core.Drawing, size core.Size) {
+						h := g.hud.Get()
+						it := h.Hold[slot]
+						cx, cy := float32(size.Width)/2, float32(size.Height)/2
+						r := min(cx, cy) * 0.88
+						if it.IsZero() {
+							d.SetStrokeColor(colorLockedText).SetLineWidth(1.5).BeginPath().
+								RoundRect(cx-r*0.7, cy-r*0.7, r*1.4, r*1.4, r*0.25).Stroke()
+							return
+						}
+						g.drawItem(d, it, cx, cy, r)
+						if h.HoldMax[slot] > 0 {
+							drawCharges(d, h.HoldCharge[slot], h.HoldMax[slot], cx, cy, r)
+						}
+					},
+				},
+			},
+		})
+	}
 	return core.View{
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Padding: core.Symmetric(10, 14)},
-		Children: []core.Node{
-			core.Text{TestID: "selected", ContentFunc: func() string { return g.selectedText(g.hud.Get()) }, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Color: colorText, FontSize: 15}},
-			g.button("sell", "Sell", false, func() bool { h := g.hud.Get(); return h.Selected.IsZero() || h.SelectedGenerator }, g.sellSelected),
-			g.button("undo", "Undo sell", false, func() bool { return !g.hud.Get().CanUndo }, g.undoSell),
-		},
+		TestID:   "hold-bar",
+		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 8, Padding: core.Symmetric(4, 14)},
+		Children: slots,
+	}
+}
+
+// barView is the selected item's name and value, Hold, Sell, and Undo of the last sale.
+func (g *marketGame) barView() core.Node {
+	children := []core.Node{
+		core.Text{TestID: "selected", ContentFunc: func() string { return g.selectedText(g.hud.Get()) }, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Color: colorText, FontSize: 15}},
+	}
+	if len(g.garden.hold) > 0 {
+		children = append(children, g.button("hold", "Hold", false, func() bool { h := g.hud.Get(); return h.Selected.IsZero() || !h.HoldFree }, func() { g.stashSelected(-1) }))
+	}
+	children = append(children,
+		g.button("sell", "Sell", false, func() bool { h := g.hud.Get(); return h.Selected.IsZero() || h.SelectedGenerator }, g.sellSelected),
+		g.button("undo", "Undo sell", false, func() bool { return !g.hud.Get().CanUndo }, g.undoSell),
+	)
+	return core.View{
+		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(8, 14)},
+		Children: children,
 	}
 }
 

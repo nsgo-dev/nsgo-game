@@ -12,7 +12,7 @@ const (
 	// boardMargin is the least space beside the board in its view.
 	boardMargin = 8
 	// maxCell is the largest a cell is drawn, in points.
-	maxCell = 64
+	maxCell = 96
 )
 
 // The board's colors.

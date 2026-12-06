@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/mergegame"
+	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 // TestGameDataShape checks what the template promises: a 7×9 board, three chains of eight tiers, two generators on the starting board, and energy that refills every two minutes.
@@ -34,6 +37,9 @@ func TestGameDataShape(t *testing.T) {
 	}
 	if Game.Levels.Energy.Refill != 2*time.Minute {
 		t.Fatalf("energy refills every %v, want 2m", Game.Levels.Energy.Refill)
+	}
+	if Game.Levels.Hold != 4 {
+		t.Fatalf("hold = %d, want 4", Game.Levels.Hold)
 	}
 }
 
@@ -63,6 +69,8 @@ func TestLevelsAreRefused(t *testing.T) {
 		{"board", "width: 7\n", "width: 70\n", "board 70x9"},
 		{"energy", "max: 30\n", "max: 0\n", "energy.max 0"},
 		{"refill", "refill: 2m0s\n", "refill: 1500ms\n", "energy.refill 1.5s"},
+		{"negative hold", "hold: 4\n", "hold: -1\n", "hold -1"},
+		{"too many hold slots", "hold: 4\n", "hold: 9\n", "hold 9"},
 		{"level order", "level: 3\n", "level: 4\n", "level 4, want 3"},
 		{"xp", "xp: 32\n", "xp: 12\n", "xp 12, want more than"},
 		{"region outside", "width: 7\n        height: 1\n    energy: 10\n  - level: 3", "width: 8\n        height: 1\n    energy: 10\n  - level: 3", "not a rectangle inside"},
@@ -170,5 +178,62 @@ func TestSwapCarriesCharges(t *testing.T) {
 	}
 	if g.charges[mill].Value(now) != 7 || g.charges[seedA].Value(now) != 12 {
 		t.Fatal("swapping the basket and the mill did not swap their meters")
+	}
+}
+
+// TestV1SaveMigratesToV2 checks that a version 1 save written before the hold area existed loads cleanly under saveVersion 2 with an empty hold area.
+func TestV1SaveMigratesToV2(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	g := newGarden(Game)
+	g.coins = 42
+	g.xp = 12
+	snap, err := g.snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := nsgotest.Start(t, func(*core.Scope) core.Node { return core.View{} }).Storage()
+	v1 := save.NewStorageStore(st, savePrefix, save.WithVersion(1))
+	if err := v1.Save(saveSlot, snap); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := newGardenStore(st).Load(Game, now)
+	if err != nil {
+		t.Fatalf("v1 save did not migrate: %v", err)
+	}
+	if loaded.coins != 42 || loaded.xp != 12 || len(loaded.hold) != Game.Levels.Hold {
+		t.Fatalf("migrated coins=%d xp=%d hold=%d", loaded.coins, loaded.xp, len(loaded.hold))
+	}
+	for i, h := range loaded.hold {
+		if !h.item.IsZero() {
+			t.Fatalf("migrated hold[%d] = %v, want empty", i, h.item)
+		}
+	}
+}
+
+// TestRestoreRefusesBadHold checks that restoring a save refuses out-of-range, duplicate or unknown items in the hold area.
+func TestRestoreRefusesBadHold(t *testing.T) {
+	g := newGarden(Game)
+	base, err := g.snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		hold []savedHoldSlot
+		want string
+	}{
+		{"outside", []savedHoldSlot{{Slot: 4, Chain: "flower", Tier: "seed"}}, "outside"},
+		{"negative", []savedHoldSlot{{Slot: -1, Chain: "flower", Tier: "seed"}}, "outside"},
+		{"duplicate", []savedHoldSlot{{Slot: 0, Chain: "flower", Tier: "seed"}, {Slot: 0, Chain: "tea", Tier: "leaf"}}, "listed twice"},
+		{"unknown item", []savedHoldSlot{{Slot: 0, Chain: "flower", Tier: "pip"}}, "not a tier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := base
+			s.Hold = tc.hold
+			_, err := restore(Game, s)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("restore error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

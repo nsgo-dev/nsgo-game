@@ -12,7 +12,11 @@ import (
 const orderSlots = 3
 
 // errGeneratorSale refuses selling a generator, which would lose it for good.
-var errGeneratorSale = errors.New("generators cannot be sold")
+var (
+	errGeneratorSale = errors.New("generators cannot be sold")
+	errHoldFull      = errors.New("hold area is full")
+	errHoldEmpty     = errors.New("hold slot is empty")
+)
 
 // move drags the item on from onto to, as mergegame.Board.Move does, and carries the generators' charge meters with them: a generator that moves or swaps keeps its charges, and two generators that merge make a fully charged one of the next tier.
 func (g *garden) move(d *gameData, from, to mergegame.Cell) (mergegame.Move, error) {
@@ -88,6 +92,80 @@ func (g *garden) undoSell() (mergegame.Sale, error) {
 	}
 	g.coins -= s.Value
 	return s, nil
+}
+
+// hasFreeHold reports whether the hold area has at least one empty slot.
+func (g *garden) hasFreeHold() bool {
+	for _, h := range g.hold {
+		if h.item.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
+// firstHeld returns the index of the first occupied hold slot, or -1 when the hold area is empty.
+func (g *garden) firstHeld() int {
+	for i, h := range g.hold {
+		if !h.item.IsZero() {
+			return i
+		}
+	}
+	return -1
+}
+
+// stash moves the item on c off the board into hold slot slot, or the first empty hold slot when slot is negative. A generator's charge meter moves with it and keeps recharging while held.
+func (g *garden) stash(d *gameData, c mergegame.Cell, slot int) (int, error) {
+	if slot < 0 {
+		for i, h := range g.hold {
+			if h.item.IsZero() {
+				slot = i
+				break
+			}
+		}
+		if slot < 0 {
+			return -1, errHoldFull
+		}
+	} else if slot >= len(g.hold) || !g.hold[slot].item.IsZero() {
+		return -1, errHoldFull
+	}
+	it, err := g.board.Remove(c)
+	if err != nil {
+		return -1, err
+	}
+	m := g.charges[c]
+	delete(g.charges, c)
+	if gen, ok := d.Generators.Generator(it); ok && m == nil {
+		full := gen.Meter()
+		m = &full
+	}
+	g.hold[slot] = holdSlot{item: it, charges: m}
+	return slot, nil
+}
+
+// retrieve puts the item in hold slot back on the board, on near when that cell is open and empty and otherwise on the free cell nearest to it, carrying a generator's charge meter back with it.
+func (g *garden) retrieve(d *gameData, slot int, near mergegame.Cell) (mergegame.Cell, error) {
+	if slot < 0 || slot >= len(g.hold) || g.hold[slot].item.IsZero() {
+		return mergegame.Cell{}, errHoldEmpty
+	}
+	dest := near
+	if !g.board.Contains(dest) || g.board.IsLocked(dest) || !g.board.At(dest).IsZero() {
+		var ok bool
+		dest, ok = g.board.FreeCellNear(near)
+		if !ok {
+			return mergegame.Cell{}, mergegame.ErrBoardFull
+		}
+	}
+	h := g.hold[slot]
+	if err := g.board.Place(dest, h.item); err != nil {
+		return mergegame.Cell{}, err
+	}
+	if h.charges != nil {
+		g.charges[dest] = h.charges
+	}
+	g.hold[slot] = holdSlot{}
+	g.reconcileCharges(d)
+	return dest, nil
 }
 
 // levelUp is a level reached by filling an order: the cells it opened and the items it placed on them.

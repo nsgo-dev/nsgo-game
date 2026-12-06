@@ -26,6 +26,7 @@ const (
 	actionSell    = "sell"
 	actionUndo    = "undo"
 	actionDeliver = "deliver"
+	actionHold    = "hold"
 	// axisMoveX and axisMoveY are the left stick, which game.yaml gives a dead zone of half its travel so a push reads as one direction.
 	axisMoveX = "moveX"
 	axisMoveY = "moveY"
@@ -55,6 +56,11 @@ type hudState struct {
 	Selected          mergegame.Item
 	SelectedGenerator bool
 	CanUndo           bool
+	Hold              [maxHoldSlots]mergegame.Item
+	HoldCharge        [maxHoldSlots]int
+	HoldMax           [maxHoldSlots]int
+	HoldSlots         int
+	HoldFree          bool
 }
 
 // drag is an item a finger or the mouse holds on the board.
@@ -184,6 +190,15 @@ func (g *marketGame) syncHUD() {
 		Coins:      gd.coins,
 		Orders:     gd.orders,
 		CanUndo:    gd.canUndoSell(),
+		HoldSlots:  len(gd.hold),
+		HoldFree:   gd.hasFreeHold(),
+	}
+	for i, hs := range gd.hold {
+		h.Hold[i] = hs.item
+		if hs.charges != nil {
+			h.HoldCharge[i] = hs.charges.Value(now)
+			h.HoldMax[i] = hs.charges.Max
+		}
 	}
 	for slot, id := range gd.orders {
 		if o, ok := g.data.order(id); ok {
@@ -279,6 +294,8 @@ func (g *marketGame) boardInput() {
 				break
 			}
 		}
+	case a.JustPressed(actionHold):
+		g.toggleHold()
 	}
 }
 
@@ -418,6 +435,7 @@ func (g *marketGame) sellSelected() {
 		}
 		return
 	}
+	g.drag = nil
 	g.held = nil
 	g.save()
 	g.syncHUD()
@@ -429,6 +447,8 @@ func (g *marketGame) undoSell() {
 	if err != nil {
 		return
 	}
+	g.drag = nil
+	g.held = nil
 	g.cursor = s.Cell
 	g.pops[s.Cell] = popTime
 	g.save()
@@ -441,6 +461,7 @@ func (g *marketGame) deliver(slot int) {
 	if err != nil {
 		return
 	}
+	g.drag = nil
 	g.held = nil
 	for _, up := range ups {
 		for _, c := range up.Placed {
@@ -450,6 +471,62 @@ func (g *marketGame) deliver(slot int) {
 	}
 	g.save()
 	g.syncHUD()
+}
+
+// toggleHold stashes the item on the selected cell into the first free hold slot, or retrieves the first held item onto the selected cell when it is open and empty.
+func (g *marketGame) toggleHold() {
+	if !g.garden.board.At(g.cursor).IsZero() {
+		g.stashSelected(-1)
+		return
+	}
+	if slot := g.garden.firstHeld(); slot >= 0 {
+		g.retrieveHold(slot)
+	}
+}
+
+// stashSelected moves the selected board item into hold slot slot, or the first empty slot when slot is negative.
+func (g *marketGame) stashSelected(slot int) {
+	if _, err := g.garden.stash(g.data, g.cursor, slot); err != nil {
+		if errors.Is(err, errHoldFull) {
+			g.showNotice("Hold area is full", noticeTime)
+		}
+		return
+	}
+	g.drag = nil
+	g.held = nil
+	g.save()
+	g.syncHUD()
+}
+
+// retrieveHold puts the item in hold slot back on the board, on the selected cell when it is open and empty and otherwise on the nearest free cell.
+func (g *marketGame) retrieveHold(slot int) {
+	dest, err := g.garden.retrieve(g.data, slot, g.cursor)
+	if err != nil {
+		if errors.Is(err, mergegame.ErrBoardFull) {
+			g.showNotice("The board is full: merge, sell or deliver to make room", noticeTime)
+		}
+		return
+	}
+	g.drag = nil
+	g.held = nil
+	g.cursor = dest
+	g.pops[dest] = popTime
+	g.save()
+	g.syncHUD()
+}
+
+// pressHold retrieves the item in hold slot when it is occupied, or stashes the selected board item into it when it is empty.
+func (g *marketGame) pressHold(slot int) {
+	if slot < 0 || slot >= len(g.garden.hold) {
+		return
+	}
+	if !g.garden.hold[slot].item.IsZero() {
+		g.retrieveHold(slot)
+		return
+	}
+	if !g.garden.board.At(g.cursor).IsZero() {
+		g.stashSelected(slot)
+	}
 }
 
 func abs[T float32 | float64](v T) T {
