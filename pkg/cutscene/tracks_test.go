@@ -1379,6 +1379,7 @@ func TestAnimationClipRetimingRejectedOnOtherKinds(t *testing.T) {
 		"ragdoll":  "  - kind: ragdoll\n    target: hips\n    clips:\n      - {start: 0s, duration: 1s, clipOffset: 1s}\n",
 		"copy":     "  - kind: copy\n    target: lamp\n    clips:\n      - {start: 0s, duration: 1s, target: cart, location: xz, clipOffset: 1s}\n",
 		"driver":   "  - kind: driver\n    target: wheel\n    property: rotZ\n    expr: \"1\"\n    clips:\n      - {start: 0s, duration: 1s, clipOffset: 1s}\n",
+		"spring":   "  - kind: spring\n    root: a\n    tip: b\n    spring: {stiffness: 1}\n    clips:\n      - {start: 0s, duration: 1s, clipOffset: 1s}\n",
 	} {
 		if _, err := cutscene.Parse([]byte(head + track)); err == nil || !strings.Contains(err.Error(), "uses fields belonging to") {
 			t.Errorf("%s clip with clipOffset: err=%v, want foreign field refusal", name, err)

@@ -153,6 +153,7 @@ Clip easing is `linear` (the default), `easeIn`, `easeOut`, `easeInOut` or `hold
 | `ragdoll` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID at the root of the ragdoll), `clips` | Optional `velocity` (`[x, y, z]` initial linear velocity in m/s), `easeIn`, `easeOut`, `easing`, `hold`. Format only for now; see below. |
 | `copy` (3D, scene v4+) | `id`, `name`, `kind`, `target` (constrained scene object ID), `clips` | `target` (source scene object ID), at least one of `location`, `rotation`, `scale` (distinct lowercase letters from `xyz`), optional `mix` (`replace` default, or `add`), `offset` (`[x, y, z]`, only with `location`), `influence` in `(0, 1]`, `easeIn`, `easeOut`, `easing`. See Copy tracks (3D) below. |
 | `parent` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID of the child being carried), `clips` | `parent` (scene object ID the child follows), optional `keepWorld` (default `true`; with `false`, optional `pos` `[x, y, z]` local offset and `euler` `[pitch, yaw, roll]` degrees), optional `hold` (keep the world pose at release). See Parent tracks (3D) below. |
+| `spring` (3D, scene v4+) | `id`, `name`, `kind`, `root`, `tip` (scene object IDs, `tip` below `root`), `spring`, `clips` | `spring` holds non-negative `stiffness` and `radius`, `drag` in `[0, 1]`, optional `gravity` and `wind`, and optional sphere `colliders` on other scene objects (`object`, `radius`, `offset`); clips take optional `easeIn`, `easeOut`, `easing`. See Spring tracks (3D) below. |
 | `<namespace>.<name>` | `id`, `name`, `kind`, optional `target`, `clips` | Registered via `cutscene.RegisterTrackKind(spec)`; clip parameters live under `custom:` (deterministic key order) with optional `easeIn`, `easeOut`, `easing` and `hold`. |
 
 An `aim` track turns a scene object's local -Z axis toward a moving scene object or world point on every `Update` and `Seek`. `axis: yaw` turns only around +Y, preserving pitch and roll. Aim tracks require 3D scene objects and reject the object itself or a descendant as a target.
@@ -381,8 +382,39 @@ A `kind: parent` track attaches a 3D scene object (`target`, the child) to anoth
 - With `keepWorld: true` (the default when omitted), the child's world pose is continuous at the clip's start: the player captures `offset = parentWorld(start)⁻¹ · childWorld(start)` from the timeline poses evaluated at `start` (not from playback history), and computes `world = parentWorld(t) · offset` on every frame. With `keepWorld: false`, the child snaps to `parent`'s origin plus the optional `pos` (`[x, y, z]`) and `euler` (`[pitch, yaw, roll]` degrees), keeping the child's local scale.
 - Without `hold`, the child returns to the pose its other tracks (or authored scene transform) give it once the clip ends. With `hold: true`, the child stays at the world pose it had at the clip's last instant until a later clip on the track takes over. `Reset` restores the authored pose.
 - The scene graph's authored parenting is never mutated: each frame the player solves `local = authoredParent⁻¹ · world` on the drawn matrices (as `scene3d.Node.SetParent` does) and writes the local transform to both the `scene3d.Node` and the `ObjectDoc`. Every frame starts from the `NewTimelinePlayer` snapshot so `Seek(t)` matches stepping to `t` forward, backward and across `hold` or handoff boundaries.
-- Parent tracks run after actor, animation and activation tracks and before `copy`, `aim`, `ik`, `splineik` and camera tracks, in file order. A parent moved by `move3d`, an `animation` clip or an earlier `parent` track in the same frame is followed, and a `copy`, `aim`, `ik` or camera clip targeting the carried object follows its live pose.
+- Parent tracks run after actor, animation and activation tracks and before `copy`, `aim`, `ik`, `splineik`, `spring` and camera tracks, in file order. A parent moved by `move3d`, an `animation` clip or an earlier `parent` track in the same frame is followed, and a `copy`, `aim`, `ik` or camera clip targeting the carried object follows its live pose.
 - `parent` tracks are 3D only. `Parse` refuses a missing or blank track `target`, a clip without `parent`, overlapping clips on one track, `pos` or `euler` with `keepWorld: true` (or omitted), non-finite `pos`/`euler`, foreign clip fields, and a `parent` track in a 2D cutscene. `NewTimelinePlayer` and `game check` refuse a `target` or `parent` missing from the scene and any cycle (`parent` is `target` or below it, or simultaneous parent tracks form a cycle), at `tracks[i].target` and `tracks[i].clips[j].parent`. `NewTimelinePlayer` also refuses a singular or shearing parent whose world matrix cannot be decomposed in the child's authored parent space.
+### Spring tracks (3D)
+
+A `kind: spring` track gives a parent chain of scene objects (a tail, antenna, ponytail, hanging sign or cable made of primitives, CSG parts or models parented joint to joint) secondary motion: the chain lags behind its parent when the parent moves, swings on after it stops and settles, without keying a single joint. It runs `anim3d.SpringBones` on the chain, so stiffness, drag, gravity, wind and colliders mean what they do there. The physical parameters live on the track and the clips give the windows in which the simulation runs:
+
+```yaml
+- id: tail
+  kind: spring
+  root: tail0          # first joint; its local rotation is simulated
+  tip: tail3           # a descendant of root; gives the last segment's end, its own rotation is left alone
+  spring:
+    stiffness: 1.5     # >= 0, pull back toward the pose the other tracks give
+    drag: 0.4          # [0, 1]
+    gravity: [0, -1, 0]
+    radius: 0.05       # joint hit radius against colliders, >= 0
+    wind: [0.3, 0, 0]  # optional
+    colliders:         # optional spheres on other scene objects
+      - {object: body, radius: 0.55, offset: [0, 0, 0]}
+  clips:
+    - id: sway
+      start: 0s
+      duration: 4s
+      easeIn: 200ms    # optional blend over the unsimulated pose, as on ik clips
+      easeOut: 200ms
+```
+
+- The simulated pose at time `t` depends only on `t`: at the start of the active clip the simulation is reset to rest in the chain's pose, then it advances in fixed 1/60 s steps up to `t`, each step reading the world matrix of `root`'s parent, the chain's local transforms and the collider objects' world matrices as actor, animation, parent, copy, aim, ik and splineik tracks leave them at that step's time (without raising any callback). The rotations at `t` are the state after the last whole step applied to the chain's pose at `t`. Stepping forward with `Update` only runs the new steps; a `Seek` to an earlier time or into another clip simulates again from the clip's start, so `Seek(t)` gives the same pose as stepping to `t` at any frame rate, and seeking to the end of a long clip costs one step per 1/60 s of it.
+- Spring tracks are evaluated in file order after ik and splineik tracks and before camera tracks, so cameras see the simulated chain. Each one reads the pose the other kinds of track give and not the output of other spring tracks, so a chain under another spring chain does not follow it.
+- The track writes only the local rotations of `root` to the joint before `tip` (on their `scene3d.Node` and on their scene object); positions, scale and `tip`'s rotation are left alone, so bone lengths never change. For the whole cutscene, those rotations are reset to their values at `NewTimelinePlayer` at the start of every frame, as for ik joints. `easeIn`, `easeOut` and `easing` blend the simulated rotations over the unsimulated ones; outside clips nothing is written and the joints keep the pose the other tracks give.
+- A collider is a sphere centered at `offset` in its object's local space, with `radius` scaled by the object's world scale; it follows the object as other tracks move it. Joint centers stay outside each collider.
+- `spring` tracks are 3D only. `Parse` refuses a track without `root`, `tip` or `spring`, with `root` equal to `tip` or a track-level `target`, a negative `stiffness` or `radius`, a `drag` outside [0, 1], a non-finite vector, a collider without `object`, and clips with `hold` or fields of other kinds. `NewTimelinePlayer` and `game check` refuse objects the scene does not have, a `tip` that is not below `root`, a joint from `root` to the one before `tip` with non-uniform scale, and a collider object that is part of the chain.
+
 ### Signal markers, activation, animation, control and custom tracks
 
 ```yaml
@@ -523,10 +555,11 @@ Unlike video cutscenes, `PlayTimeline` leaves `Options.Loop` and `Options.Mixer`
 - Verifies that a `splineik` track runs against a v4+ 3D scene, that its `chain` objects exist, that each is the direct child of the one before, that every joint but the tip scales every axis alike, and that each clip `path` names a `Path3D` object.
 - Verifies that a `copy` track runs against a v4+ 3D scene, that its track `target` and each clip `target` exist, and that no clip `target` is the constrained object or one of its descendants.
 - Verifies that a `parent` track runs against a v4+ 3D scene, that its `target` and each clip's `parent` exist, and that no clip creates a parenting cycle (either against the scene hierarchy or across simultaneous `parent` tracks).
+- Verifies that a `spring` track runs against a v4+ 3D scene, that its `root`, `tip` and every collider `object` exist, that `tip` lies below `root`, that every joint from `root` to the one before `tip` scales every axis alike, and that no collider object is part of the chain.
 - Detects recursive nested cutscene cycles and nesting beyond `cutscene.MaxNestingDepth`.
 - Verifies that every dialogue clip `line` ID exists in the project's YAML localization string tables (`l10n.ParseYAML`), reporting missing IDs with file and line.
 
-`tooling/refs` (`game mv` and `game index`) tracks `scene`, project-relative video `source`, timeline audio `source`, animation `animation`, nested `cutscene`, and `particles` paths in `*.cutscene.yaml` files so moving an asset rewrites cutscene references in place. It also lists every scene object ID a cutscene names (track and clip `target`, clip `path`, an `ik` track's `upper`, `lower`, `end` and each `limits` entry's `joint`, a `splineik` track's `chain`, and a `parent` clip's `parent`) with its file, line and column in `Project.CutsceneObjects`.
+`tooling/refs` (`game mv` and `game index`) tracks `scene`, project-relative video `source`, timeline audio `source`, animation `animation`, nested `cutscene`, and `particles` paths in `*.cutscene.yaml` files so moving an asset rewrites cutscene references in place. It also lists every scene object ID a cutscene names (track and clip `target`, clip `path`, an `ik` track's `upper`, `lower`, `end` and each `limits` entry's `joint`, a `splineik` track's `chain`, a `spring` track's `root`, `tip` and each collider's `object`, and a `parent` clip's `parent`) with its file, line and column in `Project.CutsceneObjects`.
 
 ## Playing a video cutscene
 

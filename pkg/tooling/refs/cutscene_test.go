@@ -276,3 +276,25 @@ tracks:
 		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestCutsceneSpringObjectIDs(t *testing.T) {
+	const cut = "version: 2\nkind: timeline\nscene: scenes/rig.scene.yaml\nlength: 1s\ntracks:\n  - kind: spring\n    root: t0\n    tip: t3\n    spring:\n      stiffness: 1\n      colliders:\n        - {object: body, radius: 0.5}\n    clips:\n      - {start: 0s, duration: 1s}\n"
+	fsys := fstest.MapFS{
+		"game.yaml":                    {Data: []byte(gameHead)},
+		"scenes/rig.scene.yaml":        {Data: []byte("version: 4\nuid: rig0000000001\n")},
+		"cutscenes/tail.cutscene.yaml": {Data: []byte(cut)},
+	}
+	p := scan(t, fsys)
+	var got []string
+	for _, o := range p.CutsceneObjects {
+		got = append(got, fmt.Sprintf("%s:%d:%d %s %q in %s", o.File, o.Line, o.Column, o.Field, o.Object, o.Scene))
+	}
+	want := []string{
+		`cutscenes/tail.cutscene.yaml:7:11 cutscene spring root "t0" in scenes/rig.scene.yaml`,
+		`cutscenes/tail.cutscene.yaml:8:10 cutscene spring tip "t3" in scenes/rig.scene.yaml`,
+		`cutscenes/tail.cutscene.yaml:12:20 cutscene spring collider "body" in scenes/rig.scene.yaml`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

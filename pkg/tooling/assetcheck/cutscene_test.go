@@ -1235,3 +1235,102 @@ tracks:
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
 	}
 }
+
+func TestCheckCutsceneSpringTracks(t *testing.T) {
+	const scene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: body
+        mesh: sphere
+      - id: t0
+        mesh: sphere
+        children:
+          - id: t1
+            "y": 0.4
+            scaleY: 2
+            mesh: sphere
+            children:
+              - id: t2
+                "y": 0.4
+                mesh: sphere
+`
+	const valid = `version: 2
+kind: timeline
+scene: scenes/tail.scene.yaml
+length: 1s
+tracks:
+  - kind: spring
+    root: t0
+    tip: t1
+    spring:
+      stiffness: 1
+      colliders:
+        - {object: body, radius: 0.5}
+    clips:
+      - {start: 0s, duration: 1s}
+`
+	const broken = `version: 2
+kind: timeline
+scene: scenes/tail.scene.yaml
+length: 1s
+tracks:
+  - kind: spring
+    root: t0
+    tip: gone
+    spring:
+      stiffness: 1
+      colliders:
+        - {object: nowhere, radius: 0.1}
+    clips:
+      - {start: 0s, duration: 1s}
+  - kind: spring
+    root: t1
+    tip: t0
+    spring: {stiffness: 1}
+  - kind: spring
+    root: t0
+    tip: t2
+    spring:
+      stiffness: 1
+      colliders:
+        - {object: t1, radius: 0.1}
+`
+	const in2D = `version: 2
+kind: timeline
+scene: scenes/level_01.scene.yaml
+length: 1s
+tracks:
+  - kind: spring
+    root: door
+    tip: knight
+    spring: {stiffness: 1}
+`
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                      {Data: []byte("name: test\n")},
+		"scenes/tail.scene.yaml":         {Data: []byte(scene)},
+		"scenes/level_01.scene.yaml":     {Data: []byte(testCutsceneScene)},
+		"cutscenes/valid.cutscene.yaml":  {Data: []byte(valid)},
+		"cutscenes/broken.cutscene.yaml": {Data: []byte(broken)},
+		"cutscenes/in_2d.cutscene.yaml":  {Data: []byte(in2D)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{
+		`cutscenes/broken.cutscene.yaml:8: cutscene spring tip "gone": scene "scenes/tail.scene.yaml" has no object "gone"`,
+		`cutscenes/broken.cutscene.yaml:12: cutscene spring collider "nowhere": scene "scenes/tail.scene.yaml" has no object "nowhere"`,
+		`cutscenes/broken.cutscene.yaml:17: cutscene spring tip "t0": in scene "scenes/tail.scene.yaml" it is not below root "t1"`,
+		`cutscenes/broken.cutscene.yaml:20: cutscene spring joint "t1": in scene "scenes/tail.scene.yaml" it has non-uniform scale [1, 2, 1]; every spring joint from root to the one before tip must scale every axis alike`,
+		`cutscenes/broken.cutscene.yaml:25: cutscene spring collider "t1": it is part of the chain from root "t0" to tip "t2"`,
+		`cutscenes/in_2d.cutscene.yaml:6: cutscene spring track: spring tracks require a version 4+ 3D scene, but "scenes/level_01.scene.yaml" is version 2`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}

@@ -261,7 +261,7 @@ func lerpAngleRad(from, to float32, t float64) float32 {
 func cutsceneHasDimensions(c Cutscene) (has2D, has3D bool) {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent {
+		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent || tr.Kind == TrackSpring {
 			has3D = true
 		}
 		for ci := range tr.Clips {
@@ -389,6 +389,14 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 				}
 			case TrackParent:
 				resolveID(tr.Target)
+			case TrackSpring:
+				resolveID(tr.Root)
+				resolveID(tr.Tip)
+				if tr.Spring != nil {
+					for _, c := range tr.Spring.Colliders {
+						resolveID(c.Object)
+					}
+				}
 			}
 			for ci := range tr.Clips {
 				cl := &tr.Clips[ci]
@@ -516,6 +524,10 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 			if err := p.initParentTrack(ti, tr, hasScene3D); err != nil {
 				return err
 			}
+		case TrackSpring:
+			if err := p.initSpringTrack(ti, tr, hasScene3D); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -524,7 +536,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if !sceneIs3D && (tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent) {
+		if !sceneIs3D && (tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent || tr.Kind == TrackSpring) {
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (%s): %s tracks are not valid in a 2D scene", ti, tr.Kind, tr.Kind))
 		}
 		for ci := range tr.Clips {
@@ -543,7 +555,7 @@ func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 func first3DVersionError(c Cutscene, version int) error {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent {
+		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackRagdoll || tr.Kind == TrackCopy || tr.Kind == TrackParent || tr.Kind == TrackSpring {
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (%s): %s tracks require a version 4+ 3D scene, got scene version %d", ti, tr.Kind, tr.Kind, version))
 		}
 		for ci := range tr.Clips {
@@ -734,13 +746,14 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 		return
 	}
 
-	// 2a. Parent tracks in file order over actors, animations and activations, so copy, aim, ik, splineik and camera tracks see carried objects.
+	// 2a. Parent tracks in file order over actors, animations and activations, so copy, aim, ik, splineik, spring and camera tracks see carried objects.
 	p.evalParent(at)
 
-	// 2b. Copy and aim tracks in one file-ordered pass, then ik tracks and splineik tracks in file order, over what actors, animations, activations and parent tracks left, so IK and cameras see the constrained objects.
+	// 2b. Copy and aim tracks in one file-ordered pass, then ik, splineik and spring tracks in file order, over what actors, animations, activations and parent tracks left, so IK, springs and cameras see the constrained objects.
 	p.evalConstraints(at)
 	p.evalIK(at)
 	p.evalSplineIK(at)
+	p.evalSpring()
 
 	// 3. Evaluate 3D camera tracks and optional BlendOut.
 	if len(p.camTracks) > 0 || p.baseCam3DAnimated || (p.c.BlendOut > 0 && p.hadCam3D) {

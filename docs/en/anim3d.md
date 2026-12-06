@@ -157,6 +157,8 @@ springs.Reset() // clear accumulated velocity on teleport
 - **`VRMC_springBone` loading**: `anim3d.SpringBonesFromGLTF(doc)` reads glTF `VRMC_springBone` (`specVersion: "1.0"`) springs, joints, center nodes, colliders (including `VRMC_springBone_extended_collider` plane and inside volumes), and collider groups directly with no conversion step. Unsupported extension versions (including legacy VRM 0.x) are refused with a clear error.
 - **Modifier stack and zero per-step allocations**: `springs.Modifier()` adapts `*SpringBones` into a `ModifierStack` entry (supporting `SetInfluence` and `ModifierStack.Reset`). All scratch pose, forward kinematics, collider, and segment buffers are preallocated so `Apply` and `ModifierStack.ApplyStep` perform zero heap allocations per step.
 
+For scene-object chains authored in a cutscene, use the `kind: spring` track documented in [Spring tracks (3D)](cutscene.md#spring-tracks-3d). It shares these stiffness, drag, gravity, wind, and collider concepts; glTF skin modifiers remain a separate path.
+
 ### Modifier stacks
 
 Build a `Rig` from a loaded `*gltf.Document` (`anim3d.NewRig(doc, skinIndex)`) or an explicit bone hierarchy (`anim3d.NewRigFromBones(bones)`), then stack post-animation pose corrections addressed by bone name with `anim3d.NewModifierStack(rig, modifiers...)`:

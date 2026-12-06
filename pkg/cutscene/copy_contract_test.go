@@ -149,6 +149,7 @@ func TestCopyClipFieldsRefusedOnOtherKinds(t *testing.T) {
 		{"activation", "  - kind: activation\n    target: lamp\n    clips:\n      - {start: 0s, duration: 1s, %s}\n"},
 		{"control", "  - kind: control\n    clips:\n      - {start: 0s, duration: 1s, cutscene: cutscenes/b.cutscene.yaml, %s}\n"},
 		{"parent", "  - kind: parent\n    target: lamp\n    clips:\n      - {start: 0s, duration: 1s, parent: cart, %s}\n"},
+		{"spring", "  - kind: spring\n    root: a\n    tip: b\n    spring: {stiffness: 1}\n    clips:\n      - {start: 0s, duration: 1s, %s}\n"},
 	}
 	for _, tc := range cases {
 		for _, field := range []string{"location: xz", "rotation: xyz", "scale: x", "mix: replace", "influence: 0.5"} {

@@ -153,6 +153,7 @@ tracks:
 | `ragdoll`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（布娃娃层级根部的场景对象 ID）、`clips` | 可选 `velocity`（`[x, y, z]` 初始线速度，单位 m/s）、`easeIn`、`easeOut`、`easing`、`hold`。目前只有文件格式，见下文。 |
 | `copy`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（受约束的场景对象 ID）、`clips` | `target`（源场景对象 ID），`location`、`rotation`、`scale` 至少设置一项（由 `xyz` 中不重复的小写字母组成），可选 `mix`（默认 `replace`，或 `add`）、`offset`（`[x, y, z]`，仅在与 `location` 同用时合法）、`influence`（`(0, 1]`）、`easeIn`、`easeOut`、`easing`。见下文“复制轨道（3D）”。 |
 | `parent`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（被携带子对象的场景对象 ID）、`clips` | `parent`（子对象跟随的场景对象 ID），可选 `keepWorld`（默认 `true`；设为 `false` 时可选 `pos` `[x, y, z]` 局部偏移与 `euler` `[pitch, yaw, roll]` 角度），可选 `hold`（片段结束后保留释放瞬间的世界姿态）。见下文“父级轨道（3D）”。 |
+| `spring`（3D，场景 v4+） | `id`、`name`、`kind`、`root`、`tip`（场景对象 ID，`tip` 位于 `root` 下方）、`spring`、`clips` | `spring` 包含非负的 `stiffness` 与 `radius`、`[0, 1]` 范围内的 `drag`、可选的 `gravity` 与 `wind`，以及可选的、附在其他场景对象上的球形 `colliders`（`object`、`radius`、`offset`）；片段可选 `easeIn`、`easeOut`、`easing`。见下文“弹簧轨道（3D）”。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
 
 `kind: aim` 轨道在每次 `Update` 与 `Seek` 中让场景对象的本地 -Z 轴朝向移动目标或世界坐标点。`axis: yaw` 只绕 +Y 旋转，保留俯仰与滚转；对象与目标必须是 3D 场景对象，且不能把自身或子对象作为目标。
@@ -381,8 +382,39 @@ tracks:
 - 当 `keepWorld: true`（省略时的默认值）时，子对象的世界姿态在片段起点连续：播放器按片段起点 `start` 处的时间轴姿态（而非播放历史）捕获 `offset = parentWorld(start)⁻¹ · childWorld(start)`，并在每一帧计算 `world = parentWorld(t) · offset`。当 `keepWorld: false` 时，子对象吸附到 `parent` 原点并叠加可选的 `pos`（`[x, y, z]`）与 `euler`（`[pitch, yaw, roll]` 角度），同时保留子对象自身的局部缩放。
 - 未设置 `hold` 时，片段结束后子对象恢复到其他轨道（或场景初始变换）给出的姿态；设置 `hold: true` 时，子对象保持片段结束瞬间的世界姿态，直到该轨道后续片段接管。`Reset` 会还原初始编写的姿态。
 - 场景图原本的父子层级不会被改动：每一帧播放器用绘制矩阵求解 `local = authoredParent⁻¹ · world`（与 `scene3d.Node.SetParent` 相同），把局部变换同时写入 `scene3d.Node` 与 `ObjectDoc`。每帧开始时先还原到 `NewTimelinePlayer` 时的快照，因此 `Seek(t)` 无论向前、向后还是跨越 `hold` 与交接边界，结果都与逐步推进到 `t` 一致。
-- `parent` 轨道按文件顺序在 actor、animation 与 activation 轨道之后，在 `copy`、`aim`、`ik`、`splineik` 与相机轨道之前求值。同一帧内由 `move3d`、`animation` 片段或前面的 `parent` 轨道移动的父对象都会被跟随，复制、瞄准或追踪被携带对象的 `copy`、`aim`、`ik` 与相机片段也会跟随其实时姿态。
+- `parent` 轨道按文件顺序在 actor、animation 与 activation 轨道之后，在 `copy`、`aim`、`ik`、`splineik`、`spring` 与相机轨道之前求值。同一帧内由 `move3d`、`animation` 片段或前面的 `parent` 轨道移动的父对象都会被跟随，复制、瞄准或追踪被携带对象的 `copy`、`aim`、`ik` 与相机片段也会跟随其实时姿态。
 - `parent` 轨道只用于 3D。`Parse` 拒绝缺少或空白的轨道 `target`、缺少 `parent` 的片段、同一轨道上重叠的片段、与 `keepWorld: true`（或省略）同用的 `pos` 或 `euler`、非有限的 `pos`/`euler`、属于其他轨道类型的片段字段，以及 2D 过场动画中的 `parent` 轨道。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的 `target` 或 `parent`，以及任何父子循环（`parent` 为 `target` 或其后代，或同时生效的多条 `parent` 轨道构成环），字段路径为 `tracks[i].target` 与 `tracks[i].clips[j].parent`。`NewTimelinePlayer` 还会拒绝在子对象原父级空间中无法分解的奇异或错切父对象。
+### 弹簧轨道（3D）
+
+`kind: spring` 轨道为一条父子相连的场景对象链（由基本体、CSG 部件或模型逐节相连组成的尾巴、触角、马尾、吊牌或线缆）加上次级运动：父对象移动时链条滞后，停下后继续摆动并逐渐静止，无需为任何关节打关键帧。它在链条上运行 `anim3d.SpringBones`，因此刚度、阻尼、重力、风力与碰撞体的含义与那里相同。物理参数写在轨道上，片段给出模拟运行的时间窗口：
+
+```yaml
+- id: tail
+  kind: spring
+  root: tail0          # 第一个关节；模拟它的局部旋转
+  tip: tail3           # root 的后代；给出最后一段的末端，自身旋转保持不变
+  spring:
+    stiffness: 1.5     # >= 0，拉回其他轨道给出的姿态
+    drag: 0.4          # [0, 1]
+    gravity: [0, -1, 0]
+    radius: 0.05       # 关节与碰撞体相撞的半径，>= 0
+    wind: [0.3, 0, 0]  # 可选
+    colliders:         # 可选，附在其他场景对象上的球体
+      - {object: body, radius: 0.55, offset: [0, 0, 0]}
+  clips:
+    - id: sway
+      start: 0s
+      duration: 4s
+      easeIn: 200ms    # 可选，混合到未模拟的姿态上，与 ik 片段相同
+      easeOut: 200ms
+```
+
+- 时间 `t` 的模拟姿态只取决于 `t`：在当前片段开始时，模拟以链条的姿态重置为静止，然后以固定的 1/60 秒步长推进到 `t`，每一步读取 `root` 父对象的世界矩阵、链条各关节的局部变换以及碰撞体对象的世界矩阵，取值为 actor、animation、parent、copy、aim、ik 与 splineik 轨道在该步时刻留下的结果（不触发任何回调）。`t` 时的旋转是最后一个完整步之后的状态作用于 `t` 时链条姿态的结果。用 `Update` 向前推进时只运行新增的步；`Seek` 到更早的时间或另一个片段时会从片段开始重新模拟，因此无论帧率如何，`Seek(t)` 都与逐步推进到 `t` 得到相同的姿态，而跳到长片段末尾的开销是片段中每 1/60 秒一步。
+- 弹簧轨道按文件顺序在 ik 与 splineik 轨道之后、相机轨道之前求值，因此相机看到的是模拟后的链条。每条弹簧轨道读取的是其他类型轨道给出的姿态，而不是其他弹簧轨道的输出，因此位于另一条弹簧链下方的链条不会跟随它。
+- 该轨道只写入 `root` 到 `tip` 前一个关节的局部旋转（同时写到它们的 `scene3d.Node` 与场景对象上）；位置、缩放以及 `tip` 的旋转保持不变，因此骨骼长度始终不变。在整个过场动画期间，这些旋转在每一帧开始时都会重置为 `NewTimelinePlayer` 时的值，与 ik 关节相同。`easeIn`、`easeOut` 与 `easing` 把模拟出的旋转混合到未模拟的旋转上；片段之外不写入任何值，关节保持其他轨道给出的姿态。
+- 碰撞体是一个球体，球心为其对象局部空间中的 `offset`，`radius` 按对象的世界缩放放大；其他轨道移动该对象时碰撞体随之移动。关节中心始终留在每个碰撞体之外。
+- `spring` 轨道只用于 3D。`Parse` 拒绝缺少 `root`、`tip` 或 `spring`、`root` 与 `tip` 相同或带有轨道级 `target` 的轨道，拒绝负的 `stiffness` 或 `radius`、超出 [0, 1] 的 `drag`、非有限向量、缺少 `object` 的碰撞体，以及带有 `hold` 或其他类型字段的片段。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的对象、不在 `root` 下方的 `tip`、`root` 到 `tip` 前一个关节中缩放非均匀的关节，以及属于该链条的碰撞体对象。
+
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
 ```yaml
@@ -523,10 +555,11 @@ player.Step(dt)
 - 校验 `splineik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `chain` 对象都存在，每个都是前一个的直接子对象，除末端外每个关节的各轴缩放相同，且每个片段的 `path` 都是 `Path3D` 对象。
 - 校验 `copy` 轨道所用的场景是版本 4+ 的 3D 场景，其轨道 `target` 与每个片段的 `target` 都存在，且没有片段的 `target` 是受约束对象自身或其子孙对象。
 - 校验 `parent` 轨道所用的场景是版本 4+ 的 3D 场景，其 `target` 与每个片段的 `parent` 都存在，且没有任何片段形成父子循环（包括与场景层级或同时生效的多条 `parent` 轨道构成的环）。
+- 校验 `spring` 轨道所用的场景是版本 4+ 的 3D 场景，其 `root`、`tip` 与每个碰撞体的 `object` 都存在，`tip` 位于 `root` 下方，从 `root` 到 `tip` 前一个关节的每个关节各轴缩放相同，且没有碰撞体对象属于该链条。
 - 检测嵌套过场动画的递归循环引用及超过 `cutscene.MaxNestingDepth` 的嵌套深度。
 - 校验每个对白片段的 `line` ID 是否存在于项目的 YAML 本地化字符串表（`l10n.ParseYAML`）中，缺失时报告精确的文件与行号。
 
-`tooling/refs`（`game mv` 与 `game index`）会跟踪 `*.cutscene.yaml` 中的 `scene`、项目相对路径的视频 `source`、时间轴音频 `source`、动画 `animation`、嵌套 `cutscene` 与粒子 `particles` 路径，在移动资源时原地重写过场动画中的路径引用。它还会在 `Project.CutsceneObjects` 中列出过场动画提到的每个场景对象 ID（轨道与片段的 `target`、片段的 `path`，`ik` 轨道的 `upper`、`lower`、`end` 与每个 `limits` 项的 `joint`，`splineik` 轨道的 `chain`，以及 `parent` 片段的 `parent`），附带文件、行号与列号。
+`tooling/refs`（`game mv` 与 `game index`）会跟踪 `*.cutscene.yaml` 中的 `scene`、项目相对路径的视频 `source`、时间轴音频 `source`、动画 `animation`、嵌套 `cutscene` 与粒子 `particles` 路径，在移动资源时原地重写过场动画中的路径引用。它还会在 `Project.CutsceneObjects` 中列出过场动画提到的每个场景对象 ID（轨道与片段的 `target`、片段的 `path`，`ik` 轨道的 `upper`、`lower`、`end` 与每个 `limits` 项的 `joint`，`splineik` 轨道的 `chain`，`spring` 轨道的 `root`、`tip` 与每个碰撞体的 `object`，以及 `parent` 片段的 `parent`），附带文件、行号与列号。
 
 ## 播放视频过场动画
 

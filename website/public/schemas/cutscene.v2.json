@@ -727,8 +727,88 @@
       ],
       "additionalProperties": false
     },
+    "SpringCollider": {
+      "description": "SpringCollider describes a spherical collider used by a spring track.",
+      "type": "object",
+      "properties": {
+        "object": {
+          "description": "Object is the scene object ID the sphere follows; it must not be part of the chain.",
+          "type": "string",
+          "minLength": 1
+        },
+        "radius": {
+          "description": "Radius is the sphere's radius in the object's local units, scaled by the object's world scale (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offset": {
+          "description": "Offset is the sphere's center in the object's local space as [x, y, z] (defaults to the origin).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        }
+      },
+      "required": [
+        "object"
+      ],
+      "additionalProperties": false
+    },
+    "SpringSettings": {
+      "description": "SpringSettings configures deterministic secondary motion for a spring track.",
+      "type": "object",
+      "properties": {
+        "stiffness": {
+          "description": "Stiffness pulls each joint back toward the pose the other tracks give (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "drag": {
+          "description": "Drag is the per-step velocity damping in [0, 1].",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "gravity": {
+          "description": "Gravity is the world-space gravity acceleration as [x, y, z].",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "radius": {
+          "description": "Radius is each joint's hit radius against the colliders (>= 0).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "wind": {
+          "description": "Wind is an optional world-space force as [x, y, z].",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "colliders": {
+          "description": "Colliders are optional spheres on other scene objects that the chain's joints cannot enter.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SpringCollider"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "Track": {
-      "description": "Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy, driver, parent or a registered custom kind) holding timed clips or signal markers.",
+      "description": "Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy, driver, parent, spring or a registered custom kind) holding timed clips or signal markers.",
       "type": "object",
       "properties": {
         "id": {
@@ -740,7 +820,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "Kind selects what the track drives: \"camera\", \"actor\", \"dialogue\", \"sound\", \"music\", \"signal\", \"activation\", \"animation\", \"control\", \"ik\", \"aim\", \"splineik\", \"ragdoll\", \"copy\", \"driver\", \"parent\" or a registered \"<namespace>.<name>\" track kind.",
+          "description": "Kind selects what the track drives: \"camera\", \"actor\", \"dialogue\", \"sound\", \"music\", \"signal\", \"activation\", \"animation\", \"control\", \"ik\", \"aim\", \"splineik\", \"ragdoll\", \"copy\", \"driver\", \"parent\", \"spring\" or a registered \"<namespace>.<name>\" track kind.",
           "type": "string",
           "minLength": 1
         },
@@ -809,6 +889,22 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "root": {
+          "description": "Root is the scene object ID of the first joint of a \"spring\" track's chain, whose local rotation the track simulates (required on \"spring\" tracks, refused on others).",
+          "type": "string"
+        },
+        "tip": {
+          "description": "Tip is the scene object ID of the last object of a \"spring\" track's chain, a descendant of Root; it gives the last segment's end and its own rotation is left alone (required on \"spring\" tracks, refused on others).",
+          "type": "string"
+        },
+        "spring": {
+          "description": "Spring holds the physical parameters and optional colliders of a \"spring\" track (required on \"spring\" tracks, refused on others).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SpringSettings"
+            }
+          ]
         },
         "group": {
           "description": "Group is the default mixer group for audio clips on a \"sound\" or \"music\" track (defaults to \"sfx\" for sound and \"music\" for music).",

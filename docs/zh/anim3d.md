@@ -157,6 +157,8 @@ springs.Reset() // 传送时清除累积速度
 - **直接读取 `VRMC_springBone`**：`anim3d.SpringBonesFromGLTF(doc)` 无需中间转换即可读取 glTF `VRMC_springBone`（`specVersion: "1.0"`）中的弹簧链、关节、中心节点、碰撞体（含 `VRMC_springBone_extended_collider` 平面与内部体积）与碰撞组；遇到不支持的扩展版本（包括旧版 VRM 0.x）时会返回清晰错误。
 - **修改器栈与零每步分配**：`springs.Modifier()` 可将 `*SpringBones` 接入 `ModifierStack`（支持 `SetInfluence` 与 `ModifierStack.Reset`）。所有姿态缓冲、正运动学矩阵、碰撞体与链段状态均在构造期预分配，确保 `Apply` 与 `ModifierStack.ApplyStep` 每步零堆分配。
 
+对于在过场动画中编写的场景对象链，请使用 [“弹簧轨道（3D）”](cutscene.md#弹簧轨道3d) 中记录的 `kind: spring` 轨道。它复用刚度、阻尼、重力、风力与碰撞体概念；glTF 皮肤修改器仍是独立路径。
+
 ### 修改器栈
 
 从已加载的 `*gltf.Document`（`anim3d.NewRig(doc, skinIndex)`）或显式骨骼层级（`anim3d.NewRigFromBones(bones)`）构建 `Rig`，再通过 `anim3d.NewModifierStack(rig, modifiers...)` 按骨骼名称编排动画后姿态修正：

@@ -129,6 +129,12 @@ const (
 	FieldCutsceneSplineIKChain = "cutscene splineik chain"
 	// FieldCutsceneParent is the scene object ID a parent track clip names in parent (CutsceneObjectRef).
 	FieldCutsceneParent = "cutscene parent"
+	// FieldCutsceneSpringRoot is the scene object ID a spring track names in root (CutsceneObjectRef).
+	FieldCutsceneSpringRoot = "cutscene spring root"
+	// FieldCutsceneSpringTip is the scene object ID a spring track names in tip (CutsceneObjectRef).
+	FieldCutsceneSpringTip = "cutscene spring tip"
+	// FieldCutsceneSpringCollider is a scene object ID a spring track names in spring.colliders[].object (CutsceneObjectRef).
+	FieldCutsceneSpringCollider = "cutscene spring collider"
 	// FieldMusicSource is a single-track audio path referenced by a music resource clip.
 	FieldMusicSource = "music source"
 	// FieldMusicStem is a synchronized stem audio path referenced by a music resource clip.
@@ -223,7 +229,7 @@ type CutsceneObjectRef struct {
 	Line, Column int
 	// Scene is the cutscene's scene path as File writes it, or "" when it names none.
 	Scene string
-	// Field says what the ID is: FieldCutsceneTarget, FieldCutscenePath, FieldCutsceneIKUpper, FieldCutsceneIKLower, FieldCutsceneIKEnd, FieldCutsceneIKLimit, FieldCutsceneIKChain, FieldCutsceneSplineIKChain or FieldCutsceneParent.
+	// Field says what the ID is: FieldCutsceneTarget, FieldCutscenePath, FieldCutsceneIKUpper, FieldCutsceneIKLower, FieldCutsceneIKEnd, FieldCutsceneIKLimit, FieldCutsceneIKChain, FieldCutsceneSplineIKChain, FieldCutsceneParent, FieldCutsceneSpringRoot, FieldCutsceneSpringTip or FieldCutsceneSpringCollider.
 	Field string
 	// Object is the scene object ID.
 	Object string
@@ -1347,6 +1353,11 @@ func (p *Project) cutsceneRefs(f *File, doc *yaml.Node) {
 		}
 		for _, id := range items(field(tr, "chain")) {
 			object(id, chainField)
+		}
+		object(field(tr, "root"), FieldCutsceneSpringRoot)
+		object(field(tr, "tip"), FieldCutsceneSpringTip)
+		for _, col := range items(field(field(tr, "spring"), "colliders")) {
+			object(field(col, "object"), FieldCutsceneSpringCollider)
 		}
 		for _, cl := range items(field(tr, "clips")) {
 			object(field(cl, "target"), FieldCutsceneTarget)

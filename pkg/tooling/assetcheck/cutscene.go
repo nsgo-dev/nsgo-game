@@ -294,6 +294,10 @@ func (c *checker) checkCutscene(p string) {
 			if sInfo != nil {
 				c.checkParentTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
 			}
+		case cutscene.TrackSpring:
+			if sInfo != nil {
+				c.checkSpringTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
+			}
 		case cutscene.TrackControl:
 			if tr.Target != "" && sInfo != nil {
 				if _, ok := sInfo.objects[tr.Target]; !ok {
@@ -830,4 +834,56 @@ func looksLikeL10nStringTable(data []byte) bool {
 		}
 	}
 	return hasVersion && hasLocale
+}
+
+// checkSpringTrack checks a spring track against its cutscene's scene, as cutscene.NewTimelinePlayer does: the scene is a version 4+ 3D scene, root, tip and every collider object exist, tip lies below root, every joint from root to the one before tip scales every axis alike, and no collider object is part of the chain.
+func (c *checker) checkSpringTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cutscene.Track, tIdx string, lineAt func(...string) int) {
+	if sInfo.version < 4 {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene spring track: spring tracks require a version 4+ 3D scene, but %q is version %d", scene, sInfo.version)
+		return
+	}
+	if !sInfo.is3D {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene spring track: spring tracks cannot run in 2D scene %q", scene)
+		return
+	}
+	chainOK := true
+	for _, f := range []struct{ field, id string }{{"root", tr.Root}, {"tip", tr.Tip}} {
+		if _, ok := sInfo.objects[f.id]; !ok {
+			c.problem(p, lineAt("tracks", tIdx, f.field), "cutscene spring %s %q: scene %q has no object %q", f.field, f.id, scene, f.id)
+			chainOK = false
+		}
+	}
+	var colliders []cutscene.SpringCollider
+	if tr.Spring != nil {
+		colliders = tr.Spring.Colliders
+	}
+	for ci, col := range colliders {
+		if _, ok := sInfo.objects[col.Object]; !ok {
+			c.problem(p, lineAt("tracks", tIdx, "spring", "colliders", strconv.Itoa(ci), "object"), "cutscene spring collider %q: scene %q has no object %q", col.Object, scene, col.Object)
+		}
+	}
+	if !chainOK {
+		return
+	}
+	// Walk up from tip to root through the scene hierarchy; the chain is every object on the way.
+	chain := []string{tr.Tip}
+	for cur := tr.Tip; cur != tr.Root; {
+		parent := sInfo.objects[cur].parent
+		if parent == "" || slices.Contains(chain, parent) {
+			c.problem(p, lineAt("tracks", tIdx, "tip"), "cutscene spring tip %q: in scene %q it is not below root %q", tr.Tip, scene, tr.Root)
+			return
+		}
+		chain = append(chain, parent)
+		cur = parent
+	}
+	for _, id := range chain[1:] {
+		if sc := sInfo.objects[id].scale; !uniformScale3(sc) {
+			c.problem(p, lineAt("tracks", tIdx, "root"), "cutscene spring joint %q: in scene %q it has non-uniform scale [%g, %g, %g]; every spring joint from root to the one before tip must scale every axis alike", id, scene, sc[0], sc[1], sc[2])
+		}
+	}
+	for ci, col := range colliders {
+		if slices.Contains(chain, col.Object) {
+			c.problem(p, lineAt("tracks", tIdx, "spring", "colliders", strconv.Itoa(ci), "object"), "cutscene spring collider %q: it is part of the chain from root %q to tip %q", col.Object, tr.Root, tr.Tip)
+		}
+	}
 }
