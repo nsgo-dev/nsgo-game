@@ -435,7 +435,7 @@
               }
             },
             "triplanar": {
-              "description": "Triplanar projects textures along the three world axes instead of reading texture coordinates.",
+              "description": "Triplanar projects textures along the three object-space axes instead of reading texture coordinates.",
               "type": "boolean"
             }
           },
@@ -5589,7 +5589,7 @@
           }
         },
         "triplanar": {
-          "description": "Triplanar projects textures along the three world axes instead of reading texture coordinates.",
+          "description": "Triplanar projects textures along the three object-space axes instead of reading texture coordinates.",
           "type": "boolean"
         }
       },

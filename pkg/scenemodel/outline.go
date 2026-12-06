@@ -102,6 +102,8 @@ struct OutlineVertexOut {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) world_pos: vec3<f32>,
 	@location(1) uv: vec2<f32>,
+	@location(2) local_pos: vec3<f32>,
+	@location(3) local_normal: vec3<f32>,
 }
 
 @vertex
@@ -109,6 +111,8 @@ fn vs_outline(in: OutlineVertexIn) -> OutlineVertexOut {
 	var out: OutlineVertexOut;
 	let world_pos = (pbr_draw.model * vec4<f32>(in.pos, 1.0)).xyz;
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.local_pos = in.pos;
+	out.local_normal = in.normal;
 	let raw_n = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	let n_len = length(raw_n);
 	var world_n = vec3<f32>(0.0, 0.0, 0.0);
@@ -139,13 +143,26 @@ fn vs_outline(in: OutlineVertexIn) -> OutlineVertexOut {
 	}
 	return out;
 }
-`
+` + triplanarWeightsWGSL
 
 const outlineFragmentHeadWGSL = `
 @fragment
 fn fs_outline(in: OutlineVertexOut) -> @location(0) vec4<f32> {
 	// Sample in uniform control flow, before any cutout, alpha-hash or dither discard.
-	let texel = textureSample(base_tex, base_samp, in.uv);
+	var texel: vec4<f32>;
+	if ((pbr_draw.visibility.y & 131072u) != 0u) {
+		let tw = triplanar_weights(in.local_normal, 4.0);
+		let scale = pbr_draw.uv_transform.xy;
+		let offset = pbr_draw.uv_transform.zw;
+		let uv_x = vec2<f32>(in.local_pos.z, -in.local_pos.y) * scale + offset;
+		let uv_y = vec2<f32>(in.local_pos.x, in.local_pos.z) * scale + offset;
+		let uv_z = vec2<f32>(in.local_pos.x, -in.local_pos.y) * scale + offset;
+		texel = textureSample(base_tex, base_samp, uv_x) * tw.x
+			+ textureSample(base_tex, base_samp, uv_y) * tw.y
+			+ textureSample(base_tex, base_samp, uv_z) * tw.z;
+	} else {
+		texel = textureSample(base_tex, base_samp, in.uv);
+	}
 	let alpha = pbr_draw.base_color.a * texel.a;
 	if (pbr_draw.pbr_params.z > 0.0 && alpha < pbr_draw.pbr_params.z) {
 		discard;

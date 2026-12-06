@@ -70,12 +70,15 @@ fn vs_depth(in: DepthVertexIn) -> @builtin(position) vec4<f32> {
 
 struct DepthMaskVertexIn {
 	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
 }
 
 struct DepthMaskVertexOut {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) uv: vec2<f32>,
+	@location(1) local_pos: vec3<f32>,
+	@location(2) local_normal: vec3<f32>,
 }
 
 @vertex
@@ -83,12 +86,14 @@ fn vs_depth(in: DepthMaskVertexIn) -> DepthMaskVertexOut {
 	var out: DepthMaskVertexOut;
 	out.clip = camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.local_pos = in.pos;
+	out.local_normal = in.normal;
 	return out;
 }
-
+` + triplanarWeightsWGSL + baseColorSampleWGSL + `
 @fragment
 fn fs_depth_mask(in: DepthMaskVertexOut) -> @builtin(frag_depth) f32 {
-	let texel = textureSample(base_tex, base_samp, in.uv);
+	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
 	let base_a = pbr_draw.base_color.a * texel.a;
 	if (pbr_draw.pbr_params.z > 0.0 && base_a < pbr_draw.pbr_params.z) {
 		discard;
@@ -112,6 +117,7 @@ fn fs_depth_mask(in: DepthMaskVertexOut) -> @builtin(frag_depth) f32 {
 
 struct DepthColoredMaskVertexIn {
 	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
 	@location(3) color: vec4<f32>,
 }
@@ -120,6 +126,8 @@ struct DepthColoredMaskVertexOut {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) uv: vec2<f32>,
 	@location(1) color: vec4<f32>,
+	@location(2) local_pos: vec3<f32>,
+	@location(3) local_normal: vec3<f32>,
 }
 
 @vertex
@@ -128,12 +136,14 @@ fn vs_depth(in: DepthColoredMaskVertexIn) -> DepthColoredMaskVertexOut {
 	out.clip = camera.view_proj * (pbr_draw.model * vec4<f32>(in.pos, 1.0));
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
 	out.color = in.color;
+	out.local_pos = in.pos;
+	out.local_normal = in.normal;
 	return out;
 }
-
+` + triplanarWeightsWGSL + baseColorSampleWGSL + `
 @fragment
 fn fs_depth_mask(in: DepthColoredMaskVertexOut) -> @builtin(frag_depth) f32 {
-	let texel = textureSample(base_tex, base_samp, in.uv);
+	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
 	let base_a = pbr_draw.base_color.a * texel.a * in.color.a;
 	if (pbr_draw.pbr_params.z > 0.0 && base_a < pbr_draw.pbr_params.z) {
 		discard;
@@ -188,6 +198,7 @@ fn vs_depth(in: FoliageDepthVertexIn) -> @builtin(position) vec4<f32> {
 
 struct FoliageDepthMaskVertexIn {
 	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
 	@location(3) inst_m0: vec4<f32>,
 	@location(4) inst_m1: vec4<f32>,
@@ -198,6 +209,8 @@ struct FoliageDepthMaskVertexIn {
 struct FoliageDepthMaskVertexOut {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) uv: vec2<f32>,
+	@location(1) local_pos: vec3<f32>,
+	@location(2) local_normal: vec3<f32>,
 }
 
 @vertex
@@ -206,12 +219,14 @@ fn vs_depth(in: FoliageDepthMaskVertexIn) -> FoliageDepthMaskVertexOut {
 	var out: FoliageDepthMaskVertexOut;
 	out.clip = camera.view_proj * world;
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.local_pos = in.pos;
+	out.local_normal = in.normal;
 	return out;
 }
-
+` + triplanarWeightsWGSL + baseColorSampleWGSL + `
 @fragment
 fn fs_depth_mask(in: FoliageDepthMaskVertexOut) -> @builtin(frag_depth) f32 {
-	let texel = textureSample(base_tex, base_samp, in.uv);
+	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
 	let base_a = pbr_draw.base_color.a * texel.a;
 	if (pbr_draw.pbr_params.z > 0.0 && base_a < pbr_draw.pbr_params.z) {
 		discard;

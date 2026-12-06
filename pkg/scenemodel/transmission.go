@@ -436,6 +436,8 @@ struct VertexOut {
 	@location(0) world_pos: vec3<f32>,
 	@location(1) world_normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
+	@location(3) local_pos: vec3<f32>,
+	@location(4) local_normal: vec3<f32>,
 }
 
 @vertex
@@ -446,7 +448,17 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	out.world_pos = world.xyz;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.local_pos = in.pos;
+	out.local_normal = in.normal;
 	return out;
+}
+`+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL+`
+fn sample_trans(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>) -> vec4<f32> {
+	if ((pbr_draw.visibility.y & 131072u) != 0u) {
+		let s = triplanar_sample(local_pos, local_normal);
+		return textureSample(trans_tex, trans_samp, s.uv_x) * s.tw.x + textureSample(trans_tex, trans_samp, s.uv_y) * s.tw.y + textureSample(trans_tex, trans_samp, s.uv_z) * s.tw.z;
+	}
+	return textureSample(trans_tex, trans_samp, uv);
 }
 `, transmissiveUnusedWGSLFunctions...)
 }
@@ -492,11 +504,11 @@ const transmissiveFragmentBodyWGSL = `
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	// Sample in uniform control flow, before any cutout, alpha-hash or dither discard.
-	let texel = textureSample(base_tex, base_samp, in.uv);
-	let tr_sample = textureSample(trans_tex, trans_samp, in.uv);
-	let mr_texel = textureSample(mr_tex, mr_samp, in.uv);
-	let occlusion_texel = textureSample(occlusion_tex, occlusion_samp, in.uv);
-	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
+	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
+	let tr_sample = sample_trans(in.uv, in.local_pos, in.local_normal);
+	let mr_texel = sample_mr(in.uv, in.local_pos, in.local_normal);
+	let occlusion_texel = sample_occlusion(in.uv, in.local_pos, in.local_normal);
+	let emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;

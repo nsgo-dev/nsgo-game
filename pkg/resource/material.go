@@ -164,7 +164,7 @@ type UVSettings struct {
 	Scale [2]float32 `yaml:"scale,omitempty"`
 	// Offset is added to texture coordinates after Scale.
 	Offset [2]float32 `yaml:"offset,omitempty"`
-	// Triplanar projects textures along the three world axes instead of reading texture coordinates.
+	// Triplanar projects textures along the three object-space axes instead of reading texture coordinates.
 	Triplanar bool `yaml:"triplanar,omitempty"`
 }
 

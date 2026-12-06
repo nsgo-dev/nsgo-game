@@ -121,17 +121,17 @@ func buildFoliageShaderPreludeWGSL(fallback bool) string {
 		localLightsWGSL = render3d.ClusteredFallbackLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	}
 
-	return render3d.CameraWGSL +
-		render3d.LightWGSL + "\n" +
-		localLightsWGSL + "\n" +
-		render3d.FogWGSL + "\n" +
-		render3d.FogCameraWGSL + "\n" +
-		sceneEnvDeclWGSL + "\n" +
-		probeIBLWGSL + "\n" +
-		dirShadowWGSL + "\n" +
-		spotShadowWGSL + "\n" +
-		pointShadowWGSL + "\n" +
-		sceneTonemapWGSL + `
+	return stripWGSLFunctions(render3d.CameraWGSL+
+		render3d.LightWGSL+"\n"+
+		localLightsWGSL+"\n"+
+		render3d.FogWGSL+"\n"+
+		render3d.FogCameraWGSL+"\n"+
+		sceneEnvDeclWGSL+"\n"+
+		probeIBLWGSL+"\n"+
+		dirShadowWGSL+"\n"+
+		spotShadowWGSL+"\n"+
+		pointShadowWGSL+"\n"+
+		sceneTonemapWGSL+`
 struct PBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -170,6 +170,8 @@ struct VertexOut {
 	@location(0) world_pos: vec3<f32>,
 	@location(1) world_normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
+	@location(3) local_pos: vec3<f32>,
+	@location(4) local_normal: vec3<f32>,
 }
 
 @vertex
@@ -183,10 +185,12 @@ fn vs_main(in: FoliageVertexIn) -> VertexOut {
 	let nz = cross(in.inst_m0.xyz, in.inst_m1.xyz);
 	let det_sign = select(1.0, -1.0, dot(in.inst_m0.xyz, nx) < 0.0);
 	out.world_normal = (nx * in.normal.x + ny * in.normal.y + nz * in.normal.z) * det_sign;
-	out.uv = in.uv;
+	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.local_pos = in.pos;
+	out.local_normal = in.normal;
 	return out;
 }
-`
+`+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL, sceneUnusedWGSLFunctions...)
 }
 
 var (
@@ -416,6 +420,8 @@ func foliageDrawUniform(p *Part) render3d.PBRDrawUniform {
 		u.Emissive.W = 1
 	}
 	u.AlphaHash = m.AlphaHash && m.AlphaMode != render3d.AlphaBlend
+	u.UVTransform = sanitizeUVTransform(m.UVTransform)
+	u.Triplanar = m.Triplanar
 	return u
 }
 

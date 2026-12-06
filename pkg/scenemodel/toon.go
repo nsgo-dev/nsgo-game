@@ -204,8 +204,8 @@ const toonFragmentBodyWGSL = `
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	// Sample in uniform control flow, before any cutout or alpha-hash discard.
-	let texel = textureSample(base_tex, base_samp, in.uv);
-	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
+	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
+	let emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;

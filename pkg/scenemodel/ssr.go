@@ -41,8 +41,11 @@ struct VertexOut {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) world_normal: vec3<f32>,
 	@location(1) uv: vec2<f32>,
+	@location(2) local_pos: vec3<f32>,
+	@location(3) local_normal: vec3<f32>,
 }
 
+` + triplanarWeightsWGSL + baseColorSampleWGSL + `
 fn ssr_visibility_dither_threshold(frag_xy: vec2<f32>) -> f32 {
 	let p = vec2<u32>(u32(max(floor(frag_xy.x), 0.0)), u32(max(floor(frag_xy.y), 0.0)));
 	let x = p.x & 3u;
@@ -78,14 +81,29 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	out.clip = camera.view_proj * world;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.local_pos = in.pos;
+	out.local_normal = in.normal;
 	return out;
 }
 
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	// Sample both textures in uniform control flow before any cutout, alpha-hash or dither discard.
-	let base_texel = textureSample(base_tex, base_samp, in.uv);
-	let rough_texel = textureSample(rough_tex, rough_samp, in.uv);
+	let base_texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
+	var rough_texel: vec4<f32>;
+	if ((pbr_draw.visibility.y & 131072u) != 0u) {
+		let tw = triplanar_weights(in.local_normal, 4.0);
+		let scale = pbr_draw.uv_transform.xy;
+		let offset = pbr_draw.uv_transform.zw;
+		let uv_x = vec2<f32>(in.local_pos.z, -in.local_pos.y) * scale + offset;
+		let uv_y = vec2<f32>(in.local_pos.x, in.local_pos.z) * scale + offset;
+		let uv_z = vec2<f32>(in.local_pos.x, -in.local_pos.y) * scale + offset;
+		rough_texel = textureSample(rough_tex, rough_samp, uv_x) * tw.x
+			+ textureSample(rough_tex, rough_samp, uv_y) * tw.y
+			+ textureSample(rough_tex, rough_samp, uv_z) * tw.z;
+	} else {
+		rough_texel = textureSample(rough_tex, rough_samp, in.uv);
+	}
 	let base_a = pbr_draw.base_color.a * base_texel.a;
 	if (pbr_draw.pbr_params.z > 0.0 && base_a < pbr_draw.pbr_params.z) {
 		discard;

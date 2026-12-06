@@ -17,7 +17,7 @@ The transform is applied on the GPU per draw, never baked into mesh UVs, so prim
 
 Zero scale encodes as `{1, 1}` in both encoders and identity is `uv * 1 + 0`, which is exact in IEEE arithmetic, so materials without `uv` render bit for bit as before. A glTF model with a `material` override samples TEXCOORD_0 with the file's transform on top; a glTF's own `KHR_texture_transform` stays baked into its mesh UVs and is untouched. Material IDs are keyed by file path, so two files that differ only in `uv` already get different `MaterialID`s.
 
-`uv.triplanar` is still not drawn; it needs a different shader path (#3201).
+`uv.triplanar` is drawn through object-space box projection on the non-lightmapped path ([material triplanar](2026-12-06-material-uv-triplanar-3201.md)).
 
 ## Alternatives considered
 

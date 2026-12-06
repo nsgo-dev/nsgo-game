@@ -190,6 +190,8 @@ struct VertexOut {
 	@location(0) world_pos: vec3<f32>,
 	@location(1) world_normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
+	@location(3) local_pos: vec3<f32>,
+	@location(4) local_normal: vec3<f32>,
 }
 
 @vertex
@@ -200,6 +202,8 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	out.world_pos = world.xyz;
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	out.local_pos = in.pos;
+	out.local_normal = in.normal;
 	return out;
 }
 `
@@ -218,6 +222,8 @@ struct VertexOut {
 	@location(1) world_normal: vec3<f32>,
 	@location(2) uv: vec2<f32>,
 	@location(3) color: vec4<f32>,
+	@location(4) local_pos: vec3<f32>,
+	@location(5) local_normal: vec3<f32>,
 }
 
 @vertex
@@ -229,22 +235,24 @@ fn vs_main(in: VertexIn) -> VertexOut {
 	out.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
 	out.color = in.color;
+	out.local_pos = in.pos;
+	out.local_normal = in.normal;
 	return out;
 }
 `
 	}
 
-	return render3d.CameraWGSL +
-		render3d.LightWGSL + "\n" +
-		localLightsWGSL + "\n" +
-		render3d.FogWGSL + "\n" +
-		render3d.FogCameraWGSL + "\n" +
-		sceneEnvDeclWGSL + "\n" +
-		probeIBLWGSL + "\n" +
-		dirShadowWGSL + "\n" +
-		spotShadowWGSL + "\n" +
-		pointShadowWGSL + "\n" +
-		sceneTonemapWGSL + `
+	return stripWGSLFunctions(render3d.CameraWGSL+
+		render3d.LightWGSL+"\n"+
+		localLightsWGSL+"\n"+
+		render3d.FogWGSL+"\n"+
+		render3d.FogCameraWGSL+"\n"+
+		sceneEnvDeclWGSL+"\n"+
+		probeIBLWGSL+"\n"+
+		dirShadowWGSL+"\n"+
+		spotShadowWGSL+"\n"+
+		pointShadowWGSL+"\n"+
+		sceneTonemapWGSL+`
 struct PBRDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
@@ -265,8 +273,101 @@ struct PBRDrawUniform {
 @group(3) @binding(5) var occlusion_samp: sampler;
 @group(3) @binding(6) var emissive_tex: texture_2d<f32>;
 @group(3) @binding(7) var emissive_samp: sampler;
-` + vertexStage
+`+vertexStage+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL, sceneUnusedWGSLFunctions...)
 }
+
+// sceneUnusedWGSLFunctions are the legacy non-clearcoat/unlayered convenience wrappers render3d's LightWGSL and clustered WGSL declare that scenemodel's shaders never call; stripping them keeps every shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit.
+var sceneUnusedWGSLFunctions = []string{
+	"shade_pbr_layered_spots",
+	"shade_pbr_layered_ao",
+	"shade_pbr_layered",
+	"shade_pbr_clearcoat_layered",
+	"shade_pbr_visibility_spots",
+	"shade_pbr_visibility",
+	"shade_pbr_shadowed",
+	"shade_pbr",
+	"cluster_light_radiance",
+	"cluster_light_radiance_clearcoat",
+	"shade_pbr_clustered_layered_spots",
+	"shade_pbr_clustered_layered_ao",
+	"shade_pbr_clustered_layered",
+	"shade_pbr_clustered_clearcoat_layered",
+	"shade_pbr_clustered_visibility_spots",
+	"shade_pbr_clustered_visibility",
+	"shade_pbr_clustered",
+}
+
+// triplanarWeightsWGSL computes normalized pow(abs(n), sharpness) weights (sharpness 4.0, matching render3d.DefaultTerrainTriplanarSharp) from an object-space normal with guards for degenerate, zero or overflowing normals, and packs the three projected plane UVs and blend weights into TriplanarSample.
+const triplanarWeightsWGSL = `
+struct TriplanarSample {
+	uv_x: vec2<f32>,
+	uv_y: vec2<f32>,
+	uv_z: vec2<f32>,
+	tw: vec3<f32>,
+}
+
+fn triplanar_weights(local_n: vec3<f32>, sharpness: f32) -> vec3<f32> {
+	var n = vec3<f32>(0.0, 1.0, 0.0);
+	let len2 = dot(local_n, local_n);
+	if (len2 > 1e-12 && len2 < 1e30) {
+		n = local_n / sqrt(len2);
+	}
+	let an = max(abs(n), vec3<f32>(0.0001, 0.0001, 0.0001));
+	let sh = max(sharpness, 0.5);
+	let pw = pow(an, vec3<f32>(sh, sh, sh));
+	let sum = max(pw.x + pw.y + pw.z, 1e-6);
+	return pw / sum;
+}
+
+fn triplanar_sample(local_pos: vec3<f32>, local_normal: vec3<f32>) -> TriplanarSample {
+	let scale = pbr_draw.uv_transform.xy;
+	let offset = pbr_draw.uv_transform.zw;
+	var s: TriplanarSample;
+	s.uv_x = vec2<f32>(local_pos.z, -local_pos.y) * scale + offset;
+	s.uv_y = vec2<f32>(local_pos.x, local_pos.z) * scale + offset;
+	s.uv_z = vec2<f32>(local_pos.x, -local_pos.y) * scale + offset;
+	s.tw = triplanar_weights(local_normal, 4.0);
+	return s;
+}
+`
+
+// baseColorSampleWGSL samples base_tex either at mesh UVs or by object-space box projection when bit 17 (131072u) of pbr_draw.visibility.y is set.
+const baseColorSampleWGSL = `
+fn sample_base_color(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>) -> vec4<f32> {
+	if ((pbr_draw.visibility.y & 131072u) != 0u) {
+		let s = triplanar_sample(local_pos, local_normal);
+		return textureSample(base_tex, base_samp, s.uv_x) * s.tw.x + textureSample(base_tex, base_samp, s.uv_y) * s.tw.y + textureSample(base_tex, base_samp, s.uv_z) * s.tw.z;
+	}
+	return textureSample(base_tex, base_samp, uv);
+}
+`
+
+// pbrMapsSampleWGSL samples mr_tex, occlusion_tex and emissive_tex at mesh UVs or by the same object-space box projection as sample_base_color when bit 17 (131072u) of pbr_draw.visibility.y is set.
+const pbrMapsSampleWGSL = `
+fn sample_mr(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>) -> vec4<f32> {
+	if ((pbr_draw.visibility.y & 131072u) != 0u) {
+		let s = triplanar_sample(local_pos, local_normal);
+		return textureSample(mr_tex, mr_samp, s.uv_x) * s.tw.x + textureSample(mr_tex, mr_samp, s.uv_y) * s.tw.y + textureSample(mr_tex, mr_samp, s.uv_z) * s.tw.z;
+	}
+	return textureSample(mr_tex, mr_samp, uv);
+}
+
+fn sample_occlusion(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>) -> vec4<f32> {
+	if ((pbr_draw.visibility.y & 131072u) != 0u) {
+		let s = triplanar_sample(local_pos, local_normal);
+		return textureSample(occlusion_tex, occlusion_samp, s.uv_x) * s.tw.x + textureSample(occlusion_tex, occlusion_samp, s.uv_y) * s.tw.y + textureSample(occlusion_tex, occlusion_samp, s.uv_z) * s.tw.z;
+	}
+	return textureSample(occlusion_tex, occlusion_samp, uv);
+}
+
+fn sample_emissive(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>) -> vec4<f32> {
+	if ((pbr_draw.visibility.y & 131072u) != 0u) {
+		let s = triplanar_sample(local_pos, local_normal);
+		return textureSample(emissive_tex, emissive_samp, s.uv_x) * s.tw.x + textureSample(emissive_tex, emissive_samp, s.uv_y) * s.tw.y + textureSample(emissive_tex, emissive_samp, s.uv_z) * s.tw.z;
+	}
+	return textureSample(emissive_tex, emissive_samp, uv);
+}
+`
 
 func coloredBaseExpr(body string, colored bool) string {
 	if !colored {
@@ -279,10 +380,10 @@ const litFragmentBodyWGSL = `
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	// Sample in uniform control flow, before any cutout or alpha-hash discard.
-	let texel = textureSample(base_tex, base_samp, in.uv);
-	let mr_texel = textureSample(mr_tex, mr_samp, in.uv);
-	let occlusion_texel = textureSample(occlusion_tex, occlusion_samp, in.uv);
-	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
+	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
+	let mr_texel = sample_mr(in.uv, in.local_pos, in.local_normal);
+	let occlusion_texel = sample_occlusion(in.uv, in.local_pos, in.local_normal);
+	let emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
@@ -353,7 +454,7 @@ const auxFragmentHeadWGSL = auxHelpersWGSL + `
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	// Sample in uniform control flow, before any cutout, alpha-hash or dither discard.
-	let texel = textureSample(base_tex, base_samp, in.uv);
+	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
@@ -407,8 +508,8 @@ const (
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	// Sample in uniform control flow, before any cutout, alpha-hash or dither discard.
-	let texel = textureSample(base_tex, base_samp, in.uv);
-	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
+	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
+	let emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
@@ -430,8 +531,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	// Sample in uniform control flow, before any cutout or alpha-hash discard.
-	let texel = textureSample(base_tex, base_samp, in.uv);
-	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
+	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
+	let emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
@@ -2848,9 +2949,25 @@ func drawUniform(d *Drawable, p *Part, layer uint32, fade float32) render3d.PBRD
 	u.AlphaHash = m.AlphaHash && m.AlphaMode != render3d.AlphaBlend
 	u.Layer = layer
 	u.Fade = fade
-	u.UVTransform = m.UVTransform
+	u.UVTransform = sanitizeUVTransform(m.UVTransform)
 	u.ObjectID = objectIDHash(d.Object)
+	u.Triplanar = m.Triplanar
 	return u
+}
+
+// sanitizeUVTransform replaces non-finite scale components with 1 and non-finite offset components with 0 so Go-constructed materials cannot upload NaN or Inf into the per-draw UV transform uniform.
+func sanitizeUVTransform(t render3d.UVTransform) render3d.UVTransform {
+	for i := range t.Scale {
+		if !isFinite32(t.Scale[i]) {
+			t.Scale[i] = 1
+		}
+	}
+	for i := range t.Offset {
+		if !isFinite32(t.Offset[i]) {
+			t.Offset[i] = 0
+		}
+	}
+	return t
 }
 
 // objectColor returns the linear RGB color that the object owning node n multiplies its parts' base colors by, read from the live documents so an edit or animation shows on the next PrepareScene: the modulate of the owner and every ancestor object, times the owner's selfModulate and tint, composed in sRGB as sceneformat composes a sprite's color and then converted to linear light as MaterialFromFile converts a material file's base color. The owner is the nearest node at or above n whose UserData is a *sceneformat.ObjectDoc, so the nodes made for a model's nodes and a grid map's tiles take their object's color. The alpha channels are ignored. It reports false when the color is white, leaving the base color untouched.

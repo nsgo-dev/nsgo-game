@@ -1362,6 +1362,8 @@ type PBRDrawUniform struct {
 	Transmission float32
 	// IOR is the dielectric index of refraction (>= 1.0; zero defaults to [DefaultMaterialIOR] = 1.5), encoded in ext_params.w at byte offset 220.
 	IOR float32
+	// Triplanar projects material textures along the three object-space axes instead of reading mesh UVs, encoded in bit 17 (0x20000) of visibility.y.
+	Triplanar bool
 }
 
 // NewPBRDrawUniform constructs a [PBRDrawUniform] from an object-to-world model matrix and a [PBRMaterial],
@@ -1416,6 +1418,9 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	visY := encodeDissolveU16(u.Fade)
 	if u.AlphaHash {
 		visY |= 1 << 16
+	}
+	if u.Triplanar {
+		visY |= 1 << 17
 	}
 	binary.LittleEndian.PutUint32(dst[180:], visY)
 	binary.LittleEndian.PutUint32(dst[184:], u.ObjectID)

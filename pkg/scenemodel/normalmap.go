@@ -101,8 +101,8 @@ struct NormalMapParams {
 		"\t@location(2) uv: vec2<f32>,\n\t@location(3) tangent: vec4<f32>,\n}\n\nstruct VertexOut {",
 	},
 	{
-		"\t@location(2) uv: vec2<f32>,\n}\n\n@vertex",
-		"\t@location(2) uv: vec2<f32>,\n\t@location(3) world_tangent: vec4<f32>,\n}\n\n@vertex",
+		"\t@location(4) local_normal: vec3<f32>,\n}\n\n@vertex",
+		"\t@location(4) local_normal: vec3<f32>,\n\t@location(5) world_tangent: vec4<f32>,\n}\n\n@vertex",
 	},
 	{
 		"\tout.world_normal = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;\n",
@@ -118,8 +118,25 @@ struct NormalMapParams {
 `,
 	},
 	{
-		"\tlet emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);\n",
-		"\tlet emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);\n\tlet normal_texel = textureSample(normal_tex, normal_samp, in.uv);\n",
+		"\tlet emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);\n",
+		`	let emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);
+	var normal_texel: vec4<f32>;
+	var normal_texel_x: vec4<f32>;
+	var normal_texel_y: vec4<f32>;
+	var normal_texel_z: vec4<f32>;
+	if ((pbr_draw.visibility.y & 131072u) != 0u) {
+		let n_scale = pbr_draw.uv_transform.xy;
+		let n_offset = pbr_draw.uv_transform.zw;
+		let n_uv_x = vec2<f32>(in.local_pos.z, -in.local_pos.y) * n_scale + n_offset;
+		let n_uv_y = vec2<f32>(in.local_pos.x, in.local_pos.z) * n_scale + n_offset;
+		let n_uv_z = vec2<f32>(in.local_pos.x, -in.local_pos.y) * n_scale + n_offset;
+		normal_texel_x = textureSample(normal_tex, normal_samp, n_uv_x);
+		normal_texel_y = textureSample(normal_tex, normal_samp, n_uv_y);
+		normal_texel_z = textureSample(normal_tex, normal_samp, n_uv_z);
+	} else {
+		normal_texel = textureSample(normal_tex, normal_samp, in.uv);
+	}
+`,
 	},
 	{
 		`	var n = normalize(in.world_normal);
@@ -128,7 +145,7 @@ struct NormalMapParams {
 	}
 	let geom_n = n;
 `,
-		`	// Tangent frame from the vertex tangent, not from derivatives, which the software GPU does not have.
+		`	// Tangent frame from the vertex tangent (or object-space Whiteout blending for triplanar), never from derivatives, which the software GPU does not have.
 	var n = vec3<f32>(0.0, 1.0, 0.0);
 	if (dot(in.world_normal, in.world_normal) > 1e-12) {
 		n = normalize(in.world_normal);
@@ -138,22 +155,48 @@ struct NormalMapParams {
 	if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
 		geom_n = -geom_n;
 	}
-	var t = in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz);
-	if (dot(t, t) > 1e-12) {
-		t = normalize(t);
-		var b = cross(n, t) * select(1.0, -1.0, in.world_tangent.w < 0.0);
+	if ((pbr_draw.visibility.y & 131072u) != 0u) {
+		var ln = vec3<f32>(0.0, 1.0, 0.0);
+		let ln_len2 = dot(in.local_normal, in.local_normal);
+		if (ln_len2 > 1e-12 && ln_len2 < 1e30) {
+			ln = in.local_normal / sqrt(ln_len2);
+		}
+		let tw = triplanar_weights(ln, 4.0);
+		let u_sign = select(1.0, -1.0, pbr_draw.uv_transform.x < 0.0);
+		let v_sign = select(1.0, -1.0, pbr_draw.uv_transform.y < 0.0);
+		let ns = normal_map.params.x;
+		let tx = vec3<f32>((normal_texel_x.xy * 2.0 - 1.0) * ns, normal_texel_x.z * 2.0 - 1.0);
+		let ty = vec3<f32>((normal_texel_y.xy * 2.0 - 1.0) * ns, normal_texel_y.z * 2.0 - 1.0);
+		let tz = vec3<f32>((normal_texel_z.xy * 2.0 - 1.0) * ns, normal_texel_z.z * 2.0 - 1.0);
+		let nx = vec3<f32>(tx.z * ln.x, ln.y + tx.y * v_sign, ln.z + tx.x * u_sign);
+		let ny = vec3<f32>(ln.x + ty.x * u_sign, ty.z * ln.y, ln.z - ty.y * v_sign);
+		let nz = vec3<f32>(ln.x + tz.x * u_sign, ln.y + tz.y * v_sign, tz.z * ln.z);
+		let obj_n = nx * tw.x + ny * tw.y + nz * tw.z;
+		let wn = (pbr_draw.normal_matrix * vec4<f32>(obj_n, 0.0)).xyz;
+		if (dot(wn, wn) > 1e-12) {
+			n = normalize(wn);
+		}
 		if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
 			n = -n;
-			t = -t;
-			b = -b;
 		}
-		let tn = vec3<f32>((normal_texel.xy * 2.0 - 1.0) * normal_map.params.x, normal_texel.z * 2.0 - 1.0);
-		let perturbed = t * tn.x + b * tn.y + n * tn.z;
-		if (dot(perturbed, perturbed) > 1e-12) {
-			n = normalize(perturbed);
+	} else {
+		var t = in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz);
+		if (dot(t, t) > 1e-12) {
+			t = normalize(t);
+			var b = cross(n, t) * select(1.0, -1.0, in.world_tangent.w < 0.0);
+			if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
+				n = -n;
+				t = -t;
+				b = -b;
+			}
+			let tn = vec3<f32>((normal_texel.xy * 2.0 - 1.0) * normal_map.params.x, normal_texel.z * 2.0 - 1.0);
+			let perturbed = t * tn.x + b * tn.y + n * tn.z;
+			if (dot(perturbed, perturbed) > 1e-12) {
+				n = normalize(perturbed);
+			}
+		} else if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
+			n = -n;
 		}
-	} else if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
-		n = -n;
 	}
 `,
 	},
@@ -178,8 +221,8 @@ func applyNormalMapWGSLEdits(src string, colored bool) (string, error) {
 				old = "\t@location(3) color: vec4<f32>,\n}\n\nstruct VertexOut {"
 				repl = "\t@location(3) color: vec4<f32>,\n\t@location(4) tangent: vec4<f32>,\n}\n\nstruct VertexOut {"
 			case 2:
-				old = "\t@location(3) color: vec4<f32>,\n}\n\n@vertex"
-				repl = "\t@location(3) color: vec4<f32>,\n\t@location(4) world_tangent: vec4<f32>,\n}\n\n@vertex"
+				old = "\t@location(5) local_normal: vec3<f32>,\n}\n\n@vertex"
+				repl = "\t@location(5) local_normal: vec3<f32>,\n\t@location(6) world_tangent: vec4<f32>,\n}\n\n@vertex"
 			}
 		}
 		if !strings.Contains(src, old) {
