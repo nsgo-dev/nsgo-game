@@ -553,6 +553,12 @@ func (e *Editor) ObjectOverrideFields(objectID string) []string {
 	if ov.ModelMesh != nil {
 		fields = append(fields, "modelMesh")
 	}
+	if ov.ModelLights != nil {
+		fields = append(fields, "modelLights")
+	}
+	if ov.ModelLightIntensity != nil {
+		fields = append(fields, "modelLightIntensity")
+	}
 	if ov.GridMap != nil {
 		fields = append(fields, "gridMap")
 	}
@@ -1851,6 +1857,12 @@ func applyObjectOverrideToDoc(o *sceneformat.ObjectDoc, ov sceneformat.ObjectOve
 	if ov.ModelMesh != nil {
 		o.ModelMesh = *ov.ModelMesh
 	}
+	if ov.ModelLights != nil {
+		o.ModelLights = *ov.ModelLights
+	}
+	if ov.ModelLightIntensity != nil {
+		o.ModelLightIntensity = cloneFloat32Ptr(ov.ModelLightIntensity)
+	}
 	if ov.GridMap != nil {
 		o.GridMap = *ov.GridMap
 	}
@@ -1982,6 +1994,12 @@ func mergeObjectOverride(dst, src sceneformat.ObjectOverride) sceneformat.Object
 	}
 	if src.ModelMesh != nil {
 		out.ModelMesh = clonePtr(src.ModelMesh)
+	}
+	if src.ModelLights != nil {
+		out.ModelLights = clonePtr(src.ModelLights)
+	}
+	if src.ModelLightIntensity != nil {
+		out.ModelLightIntensity = cloneFloat32Ptr(src.ModelLightIntensity)
 	}
 	if src.GridMap != nil {
 		out.GridMap = clonePtr(src.GridMap)
@@ -2314,6 +2332,8 @@ func isEmptyObjectOverride(ov sceneformat.ObjectOverride) bool {
 		ov.Model == nil &&
 		ov.ModelNode == nil &&
 		ov.ModelMesh == nil &&
+		ov.ModelLights == nil &&
+		ov.ModelLightIntensity == nil &&
 		ov.GridMap == nil &&
 		ov.Occluder == nil &&
 		ov.FlipX == nil &&
@@ -2379,6 +2399,8 @@ func cloneResolvedObjectOverride(ov sceneformat.ObjectOverride) sceneformat.Obje
 	c.Model = clonePtr(ov.Model)
 	c.ModelNode = clonePtr(ov.ModelNode)
 	c.ModelMesh = clonePtr(ov.ModelMesh)
+	c.ModelLights = clonePtr(ov.ModelLights)
+	c.ModelLightIntensity = cloneFloat32Ptr(ov.ModelLightIntensity)
 	c.GridMap = clonePtr(ov.GridMap)
 	c.Occluder = cloneOccluderDoc(ov.Occluder)
 	c.FlipX = clonePtr(ov.FlipX)

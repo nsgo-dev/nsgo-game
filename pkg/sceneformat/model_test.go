@@ -40,6 +40,12 @@ func TestModelFieldsAreValidated(t *testing.T) {
 		{"node_and_mesh", objectScene("2", "model: m.glb", "modelNode: Lid", "modelMesh: LidMesh"), "modelMesh", "modelMesh: LidMesh", "names both modelNode"},
 		{"node_without_model", objectScene("2", "modelNode: Lid"), "modelNode", "modelNode: Lid", `modelNode "Lid" requires model`},
 		{"mesh_without_model", objectScene("2", "modelMesh: LidMesh"), "modelMesh", "modelMesh: LidMesh", `modelMesh "LidMesh" requires model`},
+		{"v3_model_lights", objectScene("3", "model: m.glb", "modelLights: true"), "modelLights", "modelLights: true", "model lights need version 4"},
+		{"v3_model_light_intensity", objectScene("3", "model: m.glb", "modelLightIntensity: 2"), "modelLightIntensity", "modelLightIntensity: 2", "model lights need version 4"},
+		{"lights_without_model", objectScene("4", "modelLights: true"), "modelLights", "modelLights: true", "modelLights requires model"},
+		{"light_intensity_without_model", objectScene("4", "modelLightIntensity: 2"), "modelLightIntensity", "modelLightIntensity: 2", "modelLightIntensity requires model"},
+		{"negative_model_light_intensity", objectScene("4", "model: m.glb", "modelLights: true", "modelLightIntensity: -2"), "modelLightIntensity", "modelLightIntensity: -2", "must be finite and non-negative"},
+		{"infinite_model_light_intensity", objectScene("4", "model: m.glb", "modelLights: true", "modelLightIntensity: .inf"), "modelLightIntensity", "modelLightIntensity: .inf", "must be finite and non-negative"},
 		{"model_escapes_root", objectScene("2", "model: ../x.glb"), "model", "model: ../x.glb", "must be a slash-separated path"},
 		{"model_absolute", objectScene("2", "model: /x.glb"), "model", "model: /x.glb", "must be a slash-separated path"},
 		{"model_not_gltf", objectScene("2", "model: x.ply"), "model", "model: x.ply", "must be a model file ending in .gltf, .glb, .obj or .stl"},
@@ -70,6 +76,36 @@ func lineOf(src, marker string) int {
 		}
 	}
 	return 0
+}
+
+func TestOverrideTurnsOnModelLights(t *testing.T) {
+	scenes := newMemScenes(map[string]string{
+		"room.scene.yaml": objectScene("4", "model: models/lamp.glb"),
+	})
+	doc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: a\n    objects:\n      - id: lamp\n        scene: room.scene.yaml\n        overrides:\n          o: {modelLights: true, modelLightIntensity: 0.5}\n"))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	resolved, err := sceneformat.Resolve(doc, scenes)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	o := resolved.Layers[0].Objects[0].Children[0]
+	if !o.ModelLights || o.ModelLightIntensity == nil || *o.ModelLightIntensity != 0.5 || o.Model != "models/lamp.glb" {
+		t.Fatalf("resolved object modelLights %v intensity %v model %q, want the override on the instanced model", o.ModelLights, o.ModelLightIntensity, o.Model)
+	}
+
+	for _, field := range []string{"modelLights: true", "modelLightIntensity: 2"} {
+		_, err := sceneformat.Parse([]byte("version: 3\ninherits: room.scene.yaml\noverrides:\n  o:\n    " + field + "\n"))
+		key := strings.Split(field, ":")[0]
+		if err == nil || !strings.Contains(err.Error(), key+" needs version 4") {
+			t.Fatalf("Parse v3 override %q error = %v, want %q", field, err, key+" needs version 4")
+		}
+	}
+	_, err = sceneformat.Parse([]byte("version: 4\ninherits: room.scene.yaml\noverrides:\n  o:\n    modelLightIntensity: -1\n"))
+	if err == nil || !strings.Contains(err.Error(), "must be finite and non-negative") {
+		t.Fatalf("Parse negative override intensity error = %v", err)
+	}
 }
 
 func TestOverrideSwapsPrimitiveForModel(t *testing.T) {

@@ -172,6 +172,7 @@ type Document struct {
 	Images             []Image
 	Textures           []Texture
 	Materials          []Material
+	Lights             []Light
 	Variants           []MaterialVariant
 	Meshes             []Mesh
 	Skins              []Skin
@@ -188,6 +189,7 @@ const (
 	extTextureBasisU     = "KHR_texture_basisu"
 	extTextureTransform  = "KHR_texture_transform"
 	extMaterialsVariants = "KHR_materials_variants"
+	extLightsPunctual    = "KHR_lights_punctual"
 
 	// Safety cap for zero-initialized (bufferView-less) accessors to prevent
 	// adversarial inputs from triggering huge allocations.
@@ -312,11 +314,13 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 	if err := doc.loadCameras(raw.Cameras); err != nil {
 		return nil, jsonData, err
 	}
-
 	if err := doc.loadMeshes(raw.Meshes, &decodedBytes); err != nil {
 		return nil, jsonData, err
 	}
 	if err := doc.loadNodes(raw.Nodes); err != nil {
+		return nil, jsonData, err
+	}
+	if err := doc.loadLights(raw.Extensions); err != nil {
 		return nil, jsonData, err
 	}
 	if err := doc.loadScenes(raw.Scene, raw.Scenes); err != nil {
@@ -339,7 +343,7 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 		switch ext {
 		case "KHR_materials_unlit", "KHR_materials_emissive_strength", extMaterialsClearcoat, extMaterialsTransmission, extTextureBasisU,
 			extTextureTransform, extMaterialsVariants, "KHR_mesh_quantization",
-			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap,
+			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual,
 			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider:
 			if (ext == ExtVRMCSpringBone || ext == ExtVRMCSpringBoneExtendedCollider) && !validatedSpringBone {
 				validatedSpringBone = true
@@ -1509,6 +1513,7 @@ func (d *Document) loadNodes(raws []rawNode) (err error) {
 			Mesh:        -1,
 			Skin:        -1,
 			Camera:      -1,
+			Light:       -1,
 			Weights:     rn.Weights,
 			Extras:      cloneRawMessage(rn.Extras),
 			Extensions:  cloneExtensions(rn.Extensions),
@@ -1570,6 +1575,94 @@ func (d *Document) loadNodes(raws []rawNode) (err error) {
 		}
 
 		d.Nodes[i] = node
+	}
+	return nil
+}
+
+// loadLights parses KHR_lights_punctual and resolves each node's light index.
+func (d *Document) loadLights(root map[string]json.RawMessage) error {
+	rawExt, ok := root[extLightsPunctual]
+	if !ok {
+		return nil
+	}
+	var ext rawLightsExtension
+	if err := json.Unmarshal(rawExt, &ext); err != nil {
+		return loaderr.Errorf(loaderr.Path("extensions", extLightsPunctual), fixGLTF, "gltf: parse %s: %w", extLightsPunctual, err)
+	}
+	if ext.Lights == nil {
+		return loaderr.Errorf(loaderr.Path("extensions", extLightsPunctual, "lights"), fixGLTF, "gltf: %s lights must be an array", extLightsPunctual)
+	}
+	d.Lights = make([]Light, len(ext.Lights))
+	for i, rl := range ext.Lights {
+		// p is the JSON path of a field of light i; loaderr.Path quotes a part that already holds a path, so the parts are joined here.
+		p := func(field ...any) string {
+			return loaderr.Path(append([]any{"extensions", extLightsPunctual, "lights", i}, field...)...)
+		}
+		if rl.Type != string(LightDirectional) && rl.Type != string(LightPoint) && rl.Type != string(LightSpot) {
+			return loaderr.Errorf(p("type"), fixGLTF, "gltf: light type %q must be directional, point, or spot", rl.Type)
+		}
+		intensity := float32(1)
+		if rl.Intensity != nil {
+			intensity = *rl.Intensity
+		}
+		if !finite32(intensity) || intensity < 0 {
+			return loaderr.Errorf(p("intensity"), fixGLTF, "gltf: light intensity must be finite and non-negative")
+		}
+		if rl.Range != nil && (!finite32(*rl.Range) || *rl.Range <= 0) {
+			return loaderr.Errorf(p("range"), fixGLTF, "gltf: light range must be finite and positive")
+		}
+		color := [3]float32{1, 1, 1}
+		if len(rl.Color) > 0 {
+			if len(rl.Color) != 3 {
+				return loaderr.Errorf(p("color"), fixGLTF, "gltf: light color must have 3 elements")
+			}
+			for j, c := range rl.Color {
+				if !finite32(c) || c < 0 {
+					return loaderr.Errorf(p("color", j), fixGLTF, "gltf: light color must be finite and non-negative")
+				}
+				color[j] = c
+			}
+		}
+		light := Light{Name: rl.Name, Type: LightType(rl.Type), Color: color, Intensity: intensity}
+		if rl.Range != nil {
+			light.Range = *rl.Range
+		}
+		if rl.Type == string(LightSpot) {
+			if rl.Spot == nil {
+				return loaderr.Errorf(p("spot"), fixGLTF, "gltf: spot light requires spot settings")
+			}
+			inner, outer := float32(0), float32(math.Pi/4)
+			if rl.Spot.InnerConeAngle != nil {
+				inner = *rl.Spot.InnerConeAngle
+			}
+			if rl.Spot.OuterConeAngle != nil {
+				outer = *rl.Spot.OuterConeAngle
+			}
+			if !finite32(inner) || !finite32(outer) || inner < 0 || inner >= outer || outer > float32(math.Pi/2) {
+				return loaderr.Errorf(p("spot"), fixGLTF, "gltf: spot cone angles must satisfy 0 <= inner < outer <= pi/2")
+			}
+			light.InnerCone, light.OuterCone = inner, outer
+		} else if rl.Spot != nil {
+			return loaderr.Errorf(p("spot"), fixGLTF, "gltf: spot settings are only valid for spot lights")
+		}
+		d.Lights[i] = light
+	}
+	for i := range d.Nodes {
+		raw, ok := d.Nodes[i].Extensions[extLightsPunctual]
+		if !ok {
+			continue
+		}
+		var ref struct {
+			Light *int `json:"light"`
+		}
+		p := loaderr.Path("nodes", i, "extensions", extLightsPunctual, "light")
+		if err := json.Unmarshal(raw, &ref); err != nil || ref.Light == nil {
+			return loaderr.Errorf(p, fixGLTF, "gltf: %s node extension must contain a light index", extLightsPunctual)
+		}
+		if *ref.Light < 0 || *ref.Light >= len(d.Lights) {
+			return loaderr.Errorf(p, fixGLTF, "gltf: light index %d out of range [0, %d)", *ref.Light, len(d.Lights))
+		}
+		d.Nodes[i].Light = *ref.Light
 	}
 	return nil
 }
@@ -2394,6 +2487,24 @@ type rawNode struct {
 	Weights     []float32                  `json:"weights"`
 	Extras      json.RawMessage            `json:"extras"`
 	Extensions  map[string]json.RawMessage `json:"extensions"`
+}
+
+type rawLightsExtension struct {
+	Lights []rawLight `json:"lights"`
+}
+
+type rawLight struct {
+	Name      string        `json:"name"`
+	Type      string        `json:"type"`
+	Color     []float32     `json:"color"`
+	Intensity *float32      `json:"intensity"`
+	Range     *float32      `json:"range"`
+	Spot      *rawLightSpot `json:"spot"`
+}
+
+type rawLightSpot struct {
+	InnerConeAngle *float32 `json:"innerConeAngle"`
+	OuterConeAngle *float32 `json:"outerConeAngle"`
 }
 
 type rawCamera struct {

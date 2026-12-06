@@ -3286,6 +3286,16 @@
             "maximum": 3.4028234663852886e+38
           }
         },
+        "modelLights": {
+          "description": "ModelLights, when true, adds a 3D light for every node of Model that carries a KHR_lights_punctual light, attached to that node so it moves and turns with the object: with ModelNode only the lights in that node's subtree, and with ModelMesh none. Shadows stay off. It requires Model. Version 4.",
+          "type": "boolean"
+        },
+        "modelLightIntensity": {
+          "description": "ModelLightIntensity multiplies the intensity of every light ModelLights adds; nil means 1. glTF light intensities are photometric (candela for point and spot lights, lux for directional ones) while a scene light's intensity is a unitless scale, so this adapts an exporter's units to the scene. It requires Model and must be finite and non-negative. Version 4.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
         "gridMap": {
           "description": "GridMap optionally names a 3D grid map file (*.gridmap.yaml or *.gridmap.yml) by its slash-separated path from the project root, such as \"levels/dungeon.gridmap.yaml\". Package scenemodel loads it and instances its tiles with world3d.GridMap.BuildInstances. It cannot be combined with Mesh or Model. Version 2.",
           "type": "string"
@@ -3969,6 +3979,16 @@
             "minimum": -3.4028234663852886e+38,
             "maximum": 3.4028234663852886e+38
           }
+        },
+        "modelLights": {
+          "description": "ModelLights replaces whether the object adds the KHR_lights_punctual lights of its model.",
+          "type": "boolean"
+        },
+        "modelLightIntensity": {
+          "description": "ModelLightIntensity replaces the multiplier of the object's model light intensities.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
         },
         "gridMap": {
           "description": "GridMap replaces the 3D grid map file the object draws, a slash-separated path from the project root; \"\" removes it.",

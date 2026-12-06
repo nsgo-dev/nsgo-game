@@ -1394,6 +1394,9 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		AlwaysLoaded:     mergePtr(m, st, ctx, fn("alwaysLoaded"), b.AlwaysLoaded, o.AlwaysLoaded, t.AlwaysLoaded),
 		Grid:             mergePtr(m, st, ctx, fn("grid"), b.Grid, o.Grid, t.Grid),
 		DataLayers:       m.mergeStringSlice(st, ctx, fn("dataLayers"), b.DataLayers, o.DataLayers, t.DataLayers),
+
+		ModelLights:         mergePtr(m, st, ctx, fn("modelLights"), b.ModelLights, o.ModelLights, t.ModelLights),
+		ModelLightIntensity: mergePtr(m, st, ctx, fn("modelLightIntensity"), b.ModelLightIntensity, o.ModelLightIntensity, t.ModelLightIntensity),
 	}
 }
 
@@ -2613,6 +2616,9 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		DataLayers:       m.mergeStringSlice(st, ctx, "dataLayers", b.DataLayers, o.DataLayers, t.DataLayers),
 		Scene:            mergeScalar(m, st, ctx, "scene", b.Scene, o.Scene, t.Scene),
 		Overrides:        m.mergeObjectOverrides(st, ctx, "overrides", b.Overrides, o.Overrides, t.Overrides),
+
+		ModelLights:         mergeScalar(m, st, ctx, "modelLights", b.ModelLights, o.ModelLights, t.ModelLights),
+		ModelLightIntensity: mergePtr(m, st, ctx, "modelLightIntensity", b.ModelLightIntensity, o.ModelLightIntensity, t.ModelLightIntensity),
 	}
 }
 
@@ -3201,6 +3207,8 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.ModelNode, b.ModelNode) &&
 		ptrEqual(a.ModelMesh, b.ModelMesh) &&
 		morphWeightsPtrEqual(a.MorphWeights, b.MorphWeights) &&
+		ptrEqual(a.ModelLights, b.ModelLights) &&
+		ptrEqual(a.ModelLightIntensity, b.ModelLightIntensity) &&
 		ptrEqual(a.GridMap, b.GridMap) &&
 		ptrEqual(a.Array, b.Array) &&
 		ptrEqual(a.Terrain, b.Terrain) &&
@@ -3273,6 +3281,8 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		a.ModelNode == b.ModelNode &&
 		a.ModelMesh == b.ModelMesh &&
 		maps.Equal(a.MorphWeights, b.MorphWeights) &&
+		a.ModelLights == b.ModelLights &&
+		ptrEqual(a.ModelLightIntensity, b.ModelLightIntensity) &&
 		a.GridMap == b.GridMap &&
 		ptrEqual(a.Array, b.Array) &&
 		a.Terrain == b.Terrain &&
@@ -3497,6 +3507,9 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		AlwaysLoaded:     clonePtr(o.AlwaysLoaded),
 		Grid:             clonePtr(o.Grid),
 		DataLayers:       slices.Clone(o.DataLayers),
+
+		ModelLights:         clonePtr(o.ModelLights),
+		ModelLightIntensity: clonePtr(o.ModelLightIntensity),
 	}
 }
 

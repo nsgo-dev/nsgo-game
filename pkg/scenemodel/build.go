@@ -196,7 +196,7 @@ type Built struct {
 	Occluders []Occluder
 	// LODHysteresis is the largest non-zero lodHysteresis declared by any model import sidecar in the built scene, or 0 when none sets one.
 	LODHysteresis float32
-	// Lights are the scene's 3D light objects in depth-first document order, linked to their scene3d nodes.
+	// Lights are the scene's 3D light objects in depth-first document order, linked to their scene3d nodes, together with the lights imported from models whose object sets ModelLights.
 	Lights []*Light
 	// Cameras are the scene's 3D camera objects in depth-first document order, linked to their scene3d nodes.
 	Cameras []*Camera
@@ -230,7 +230,7 @@ type Built struct {
 //   - ObjectDoc.GridMap, a 3D grid map loaded through a GridMapResolver and its glTF mesh library through models, instanced with world3d.GridMap.BuildInstances as child nodes of the object's node sharing the tile meshes and materials, with the built *world3d.GridMap recorded in Built.GridMaps.
 //   - ObjectDoc.Particles3D, a 3D particle emitter definition loaded through a Particles3DResolver, recorded as a CPU-simulated *Emitter3D on Built.Emitters3D that follows the object's node.
 //
-// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws with its meshes' default morph weights applied, or the node's weights, with the object's MorphWeights replacing the weights of the targets it names; lights and animations are not used, nor are points and lines. Cameras on glTF nodes are added to Built.Cameras and can be selected by their model-object/node ID. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
+// A node Build makes for a glTF node is named after it, and is added after the object's child objects. Every node that draws gets its geometry's bounds as its LocalBounds and its *Drawable as the attachment AttachmentKey. Build attaches no collider, so scene3d picking hits a drawing node's LocalBounds box; BuildWith with BuildOptions.PickColliders, or Built.AttachMeshColliders, makes picks hit its triangles. A model draws with its meshes' default morph weights applied, or the node's weights, with the object's MorphWeights replacing the weights of the targets it names; animations are not used, nor are points and lines. A model's KHR_lights_punctual lights are used only when the object sets ModelLights: each lit glTF node Build makes adds a Light to Built.Lights on that node, with its intensity multiplied by ModelLightIntensity, its cone angles in degrees and shadows off; with ModelNode only that node's subtree adds lights, and with ModelMesh none does. Cameras on glTF nodes are added to Built.Cameras and can be selected by their model-object/node ID. A node with a skin draws its triangle primitives skinned to the nodes Build made for the skin's joints (Drawable.Skin), as glTF 2.0 places a skinned mesh: by its joints' world transforms, ignoring the mesh node's own transform, so the model draws in its bind pose until a joint node moves (Skin.ApplyPose poses them from an anim3d pose). A skin whose joints are not all under the object's node, as with ModelNode naming a part of the skeleton, is dropped and its meshes draw rigidly at their node; a ModelNode that is a joint is built as a child of the object's node with its own transform, so posing it does not move the object. A primitive's COLOR_0 values are kept on Part.VertexColors, one per vertex of the part's Mesh, for a renderer with a colored vertex pipeline; Renderer does not draw them yet. A primitive without normals draws flat-shaded, and the base color texture's UV set and KHR_texture_transform are applied to the UVs.
 //
 // models may be nil when no object names a model, grid map or 3D particle emitter. It must implement sceneformat.MaterialResolver when an object names a material file, ImageResolver when such a file names a texture, GridMapResolver when an object names a grid map, and Particles3DResolver when an object names a particles3d file; Assets does all five. A material file is read when Build runs: build again to see it edited.
 //
@@ -866,7 +866,11 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 			b.built.LODHysteresis = sidecar.Model.LODHysteresis
 		}
 	}
-	g := gltfObject{builder: b, doc: doc, modelPath: o.Model, object: o.ID, override: o.Material, sidecarLODs: sidecarLODs}
+	modelLightIntensity := float32(1)
+	if o.ModelLightIntensity != nil {
+		modelLightIntensity = *o.ModelLightIntensity
+	}
+	g := gltfObject{builder: b, doc: doc, modelPath: o.Model, object: o.ID, override: o.Material, sidecarLODs: sidecarLODs, modelLights: o.ModelLights, modelLightIntensity: modelLightIntensity}
 	if len(o.MorphWeights) > 0 {
 		g.morph, g.morphUsed = o.MorphWeights, map[string]bool{}
 		// Runs before the deferred wrapper above, so a key no drawn mesh has is reported at morphWeights once the rest of the model has built.
@@ -1182,6 +1186,9 @@ type gltfObject struct {
 	// nodes maps each glTF node index built so far to its scene3d node, and skinned lists the drawables of skinned nodes, both for bindSkins.
 	nodes   map[int]*scene3d.Node
 	skinned []pendingSkin
+	// modelLights reports whether the object adds the KHR_lights_punctual lights of the nodes it builds (ObjectDoc.ModelLights), each with its intensity multiplied by modelLightIntensity.
+	modelLights         bool
+	modelLightIntensity float32
 }
 
 func (g *gltfObject) modelCameraID(ni int) string {
@@ -1254,6 +1261,26 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 		if err := n.AddChild(at); err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
+	}
+	if g.modelLights && gn.Light >= 0 && gn.Light < len(g.doc.Lights) {
+		gl := g.doc.Lights[gn.Light]
+		// glTF light colors are linear and may exceed 1, while LightDoc.Color is an 8-bit sRGB CSS color, so the brightest channel above 1 moves into the intensity.
+		color, scale := gl.Color, float32(1)
+		if peak := max(color[0], color[1], color[2]); peak > 1 {
+			scale = peak
+			for i := range color {
+				color[i] /= peak
+			}
+		}
+		ld := sceneformat.LightDoc{Kind: sceneformat.LightKind(gl.Type), Color: linearRGBHex(color), Range: gl.Range}
+		intensity := gl.Intensity * scale * g.modelLightIntensity
+		ld.Intensity = &intensity
+		if gl.Type == gltf.LightSpot {
+			ld.InnerCone = math3d.RadToDeg(gl.InnerCone)
+			outer := math3d.RadToDeg(gl.OuterCone)
+			ld.OuterCone = &outer
+		}
+		g.built.Lights = append(g.built.Lights, &Light{Node: at, Object: g.object, ModelNode: gn.Name, Doc: ld})
 	}
 	if g.nodes == nil {
 		g.nodes = make(map[int]*scene3d.Node)
@@ -1422,6 +1449,25 @@ func anyNonZero(weights []float32) bool {
 		}
 	}
 	return false
+}
+
+// linearRGBHex returns linear RGB c, clamped to [0, 1], as an sRGB "#rrggbb" color.
+func linearRGBHex(c [3]float32) string {
+	toSRGB := func(v float32) int {
+		if v < 0 {
+			v = 0
+		}
+		if v > 1 {
+			v = 1
+		}
+		if v <= 0.0031308 {
+			v *= 12.92
+		} else {
+			v = 1.055*float32(math.Pow(float64(v), 1/2.4)) - 0.055
+		}
+		return int(v*255 + 0.5)
+	}
+	return fmt.Sprintf("#%02x%02x%02x", toSRGB(c[0]), toSRGB(c[1]), toSRGB(c[2]))
 }
 
 // primitiveMesh converts a glTF triangle primitive into a triangle list, with UVs from uvRef's UV set and transform when it is not nil, UV2s from lmRef (or TEXCOORD_1 when present), and morph weights applied. It also returns the primitive's COLOR_0 values, one per vertex of the returned mesh, or nil when it has none.

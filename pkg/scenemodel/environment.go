@@ -18,12 +18,14 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Light is a 3D light built from a scene object (sceneformat.ObjectDoc.Light), attached to its scene3d.Node so moving or rotating the node updates the light's world position and direction (-Z in local space).
+// Light is a 3D light built from a scene object (sceneformat.ObjectDoc.Light) or from a KHR_lights_punctual light of its model (sceneformat.ObjectDoc.ModelLights), attached to its scene3d.Node so moving or rotating the node updates the light's world position and direction (-Z in local space).
 type Light struct {
 	// Node is the scene3d node placing and aiming the light.
 	Node *scene3d.Node
 	// Object is the ID of the scene object the light belongs to.
 	Object string
+	// ModelNode is the name of the glTF node a light imported from the object's model with ObjectDoc.ModelLights hangs on, and "" for a light the scene file declares.
+	ModelNode string
 	// Doc is a copy of the source light definition.
 	Doc sceneformat.LightDoc
 }

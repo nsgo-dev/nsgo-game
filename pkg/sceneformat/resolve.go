@@ -591,6 +591,10 @@ func validateOverrides(version int, path []string, where string, ovs map[string]
 				return fieldErr(at(op, "deform"), "sceneformat: %s: deform needs version 4, not %d", owhere, version)
 			case ov.Subdivide != nil:
 				return fieldErr(at(op, "subdivide"), "sceneformat: %s: subdivide needs version 4, not %d", owhere, version)
+			case ov.ModelLights != nil:
+				return fieldErr(at(op, "modelLights"), "sceneformat: %s: modelLights needs version 4, not %d", owhere, version)
+			case ov.ModelLightIntensity != nil:
+				return fieldErr(at(op, "modelLightIntensity"), "sceneformat: %s: modelLightIntensity needs version 4, not %d", owhere, version)
 			}
 		}
 		var probe ObjectDoc
@@ -647,6 +651,8 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 			o.MorphWeights = maps.Clone(*ov.MorphWeights)
 		}
 	}
+	setValue(&o.ModelLights, ov.ModelLights)
+	setPointer(&o.ModelLightIntensity, ov.ModelLightIntensity)
 	setValue(&o.GridMap, ov.GridMap)
 	setValue(&o.Terrain, ov.Terrain)
 	if ov.Occluder != nil {
@@ -989,6 +995,8 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.ModelMesh = clonePtr(ov.ModelMesh)
 		c.Array = clonePtr(ov.Array)
 		c.MorphWeights = cloneMorphWeightsPtr(ov.MorphWeights)
+		c.ModelLights = clonePtr(ov.ModelLights)
+		c.ModelLightIntensity = clonePtr(ov.ModelLightIntensity)
 		c.GridMap = clonePtr(ov.GridMap)
 		c.Terrain = clonePtr(ov.Terrain)
 		c.Occluder = cloneOccluder(ov.Occluder)

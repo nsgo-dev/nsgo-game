@@ -35,9 +35,32 @@ type Node struct {
 	Mesh         int
 	Skin         int
 	Camera       int
-	Weights      []float32
-	Extras       json.RawMessage
-	Extensions   map[string]json.RawMessage
+	// Light is the index into Document.Lights from KHR_lights_punctual, or -1.
+	Light      int
+	Weights    []float32
+	Extras     json.RawMessage
+	Extensions map[string]json.RawMessage
+}
+
+// LightType identifies a KHR_lights_punctual light.
+type LightType string
+
+const (
+	LightDirectional LightType = "directional"
+	LightPoint       LightType = "point"
+	LightSpot        LightType = "spot"
+)
+
+// Light describes a KHR_lights_punctual light. Color is linear RGB. Range is
+// zero when the light has no finite range. Spot cone angles are radians.
+type Light struct {
+	Name      string
+	Type      LightType
+	Color     [3]float32
+	Intensity float32
+	Range     float32
+	InnerCone float32
+	OuterCone float32
 }
 
 // Transform returns the node's local TRS transform.
