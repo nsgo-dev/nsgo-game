@@ -12,7 +12,7 @@ Status: implemented
 
 Dolly clips accept `level` and `tangent`. Empty and `level` preserve the existing level tangent behavior. `tangent` uses the same rotation-minimizing frame. Orientation modes are mutually exclusive with actor yaw or rotation fields, and dolly orientation cannot be combined with `target` or `lookAt`.
 
-The path adapter retains a camera path alongside its arc-length curve so position and frame evaluation use the same transformed control points. Validation, generated schema, English and Chinese cutscene docs, and timeline tests describe the contract.
+The path adapter wraps `camera.Path3D` directly so position, tangent, distance and frame evaluation share one arc-length curve built from the transformed control points, matching scene-file vcam dollies. Validation, generated schema, English and Chinese cutscene docs, and timeline tests describe the contract.
 
 ## Alternatives considered
 

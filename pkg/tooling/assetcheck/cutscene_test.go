@@ -2,6 +2,7 @@ package assetcheck_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -963,5 +964,73 @@ tracks:
 	want := []string{`cutscenes/main.cutscene.yaml:16: cutscene animation "anims/wave.anim.yaml": clipOffset 1.5s exceeds animation length 1s`}
 	if !slices.Equal(got, want) {
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}
+
+func TestCheckCutscenePathOrient(t *testing.T) {
+	const scene3D = `version: 4
+name: Flight
+layers:
+  - name: world
+    objects:
+      - id: flight
+        path3d:
+          points:
+            - {p: [0, 0, 0], out: [1, 1, 0]}
+            - {p: [4, 2, 0], in: [-1, 0, 0], tilt: 30}
+      - id: glider
+        mesh: box
+`
+	const validCS = `version: 2
+kind: timeline
+scene: scenes/flight.scene.yaml
+length: 2s
+tracks:
+  - kind: actor
+    target: glider
+    clips:
+      - {start: 0s, duration: 2s, action: move3d, path: flight, orient: tangent}
+  - kind: camera
+    clips:
+      - {start: 0s, duration: 2s, action: dolly, path: flight, orient: tangent}
+`
+	rep, err := assetcheck.Check(fstest.MapFS{
+		"nsgo.yaml":                      {Data: []byte("name: test\n")},
+		"scenes/flight.scene.yaml":       {Data: []byte(scene3D)},
+		"cutscenes/flight.cutscene.yaml": {Data: []byte(validCS)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.OK() {
+		t.Fatalf("unexpected problems for valid orient cutscene: %v", rep.Problems)
+	}
+
+	const invalidCS = `version: 2
+kind: timeline
+scene: scenes/flight.scene.yaml
+length: 2s
+tracks:
+  - kind: camera
+    clips:
+      - start: 0s
+        duration: 2s
+        action: dolly
+        path: flight
+        orient: yaw
+`
+	repBad, err := assetcheck.Check(fstest.MapFS{
+		"nsgo.yaml":                   {Data: []byte("name: test\n")},
+		"scenes/flight.scene.yaml":    {Data: []byte(scene3D)},
+		"cutscenes/bad.cutscene.yaml": {Data: []byte(invalidCS)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repBad.OK() {
+		t.Fatal("assetcheck accepted invalid dolly orient: yaw")
+	}
+	if got := repBad.Problems[0].String(); !strings.Contains(got, "cutscenes/bad.cutscene.yaml:12:") || !strings.Contains(got, "orient") {
+		t.Fatalf("unexpected problem: %s", got)
 	}
 }

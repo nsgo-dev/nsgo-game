@@ -176,7 +176,7 @@ const (
 	ActionMove Action = "move"
 	// ActionOrbit circles the 3D camera around a target object or lookAt point.
 	ActionOrbit Action = "orbit"
-	// ActionDolly moves the 3D camera along a Path3D object while looking at a target object, lookAt point or the path tangent.
+	// ActionDolly moves the 3D camera along a Path3D object while looking at a target object, lookAt point or the path tangent/frame.
 	ActionDolly Action = "dolly"
 	// ActionShake adds deterministic seeded camera shake over the active 3D camera pose.
 	ActionShake Action = "shake"
@@ -190,7 +190,7 @@ const (
 	ActionDrop Action = "drop"
 	// ActionPatrol moves a 2D actor back and forth between two coordinates.
 	ActionPatrol Action = "patrol"
-	// ActionMove3D moves a 3D actor (position and yaw) along a straight line or a Path3D object.
+	// ActionMove3D moves a 3D actor (position, yaw/rotation or path orientation, and scale) along a straight line or a Path3D object.
 	ActionMove3D Action = "move3d"
 )
 
@@ -1483,7 +1483,7 @@ func checkCameraClip(cPath, prefix string, cl *Clip) error {
 		if hasShakeFields(cl) {
 			return loaderr.Errorf(cPath, "remove posAmplitude, rotAmplitude, frequency, decay, strength and seed, or change action to shake", "%s (camera orbit): shake fields are only valid on shake", prefix)
 		}
-		if cl.Pos != nil || cl.Euler != nil || cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.FromFOV != nil || cl.Path != "" {
+		if cl.Pos != nil || cl.Euler != nil || cl.FromPos != nil || cl.ToPos != nil || cl.FromLookAt != nil || cl.ToLookAt != nil || cl.FromEuler != nil || cl.ToEuler != nil || cl.FromFOV != nil || cl.Path != "" || cl.Orient != "" {
 			return loaderr.Errorf(cPath, "remove fields that do not belong on a camera orbit clip", "%s (camera orbit): uses fields belonging to another camera action", prefix)
 		}
 		hasTarget := strings.TrimSpace(cl.Target) != ""
@@ -1600,7 +1600,7 @@ func checkActorClip(cPath, prefix string, cl *Clip) error {
 		default:
 			return loaderr.Errorf(loaderr.Join(cPath, "orient"), "set orient to yaw, level or tangent on a move3d clip", "%s (actor move3d): unknown orient %q (want yaw, level or tangent)", prefix, cl.Orient)
 		}
-		if cl.Orient != "" && cl.Path == "" {
+		if cl.Orient != "" && strings.TrimSpace(cl.Path) == "" {
 			return loaderr.Errorf(loaderr.Join(cPath, "orient"), "set path when orient is used on a move3d clip", "%s (actor move3d): orient requires path", prefix)
 		}
 		if cl.Orient != "" && (cl.ToYaw != nil || cl.FromYaw != nil || cl.ToRot != nil || cl.FromRot != nil) {

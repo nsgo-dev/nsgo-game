@@ -140,128 +140,67 @@ func objectHas3DFeatures(o *sceneformat.ObjectDoc) bool {
 
 // path3DCurve adapts a sceneformat.Path3DDoc transformed into world space to arc-length parameterized Bezier evaluation.
 type path3DCurve struct {
-	segs   []*math3d.CubicBezier3D
-	cumLen []float32
-	total  float32
-	closed bool
-	frame  *camera.Path3D
+	path *camera.Path3D
 }
 
 func (c *path3DCurve) Length() float32 {
-	if c == nil {
+	if c == nil || c.path == nil {
 		return 0
 	}
-	return c.total
+	return c.path.Length()
 }
+
 func (c *path3DCurve) PointAtDistance(dist float32) math3d.Vec3 {
-	if c == nil || len(c.segs) == 0 {
+	if c == nil || c.path == nil {
 		return math3d.Vec3{}
 	}
-	i, local := c.locateDist(dist)
-	return c.segs[i].PointAtDistance(local)
+	return c.path.PointAtDistance(dist)
 }
+
 func (c *path3DCurve) TangentAtDistance(dist float32) math3d.Vec3 {
-	if c == nil || len(c.segs) == 0 {
+	if c == nil || c.path == nil {
 		return math3d.Vec3Forward()
 	}
-	i, local := c.locateDist(dist)
-	return c.segs[i].TangentAtDistance(local)
+	return c.path.TangentAtDistance(dist)
 }
-func (c *path3DCurve) Closed() bool { return c != nil && c.closed }
+
+func (c *path3DCurve) Closed() bool { return c != nil && c.path != nil && c.path.Closed() }
 
 func newPath3DCurve(doc *sceneformat.Path3DDoc, xform math3d.Mat4) (*path3DCurve, error) {
 	if doc == nil || len(doc.Points) < 2 {
 		return nil, errors.New("cutscene: Path3D requires at least 2 points")
 	}
-	n := len(doc.Points)
-	segCount := n - 1
-	if doc.Closed {
-		segCount = n
-	}
-	c := &path3DCurve{
-		segs:   make([]*math3d.CubicBezier3D, segCount),
-		cumLen: make([]float32, segCount+1),
-		closed: doc.Closed,
-	}
-	framePoints := make([]camera.PathPoint3D, n)
-	var acc float32
-	for i := range segCount {
-		a := doc.Points[i]
-		b := doc.Points[(i+1)%n]
-		p0 := xform.TransformPoint(vec3FromArr(a.P))
-		p1 := xform.TransformPoint(vec3FromArr(a.P).Add(vec3FromArr(a.Out)))
-		p2 := xform.TransformPoint(vec3FromArr(b.P).Add(vec3FromArr(b.In)))
-		p3 := xform.TransformPoint(vec3FromArr(b.P))
-		seg := math3d.NewCubicBezier3D(p0, p1, p2, p3)
-		c.segs[i] = seg
-		if i < n {
-			framePoints[i] = camera.PathPoint3D{Pos: p0, In: xform.TransformDir(vec3FromArr(a.In)), Out: xform.TransformDir(vec3FromArr(a.Out)), Tilt: math3d.DegToRad(a.Tilt)}
-		}
-		acc += seg.Length()
-		c.cumLen[i+1] = acc
-	}
-	c.total = acc
-	if doc.Closed {
-		// The closing segment starts at the final point, so populate its point as well.
-		last := doc.Points[n-1]
-		framePoints[n-1] = camera.PathPoint3D{Pos: xform.TransformPoint(vec3FromArr(last.P)), In: xform.TransformDir(vec3FromArr(last.In)), Out: xform.TransformDir(vec3FromArr(last.Out)), Tilt: math3d.DegToRad(last.Tilt)}
-	} else {
-		last := doc.Points[n-1]
-		framePoints[n-1] = camera.PathPoint3D{Pos: xform.TransformPoint(vec3FromArr(last.P)), In: xform.TransformDir(vec3FromArr(last.In)), Out: xform.TransformDir(vec3FromArr(last.Out)), Tilt: math3d.DegToRad(last.Tilt)}
-	}
-	c.frame = camera.NewPath3D(framePoints, doc.Closed)
-	return c, nil
-}
-
-func (c *path3DCurve) locateDist(dist float32) (int, float32) {
-	if c == nil || len(c.segs) == 0 {
-		return 0, 0
-	}
-	if c.total <= 0 {
-		return 0, 0
-	}
-	d := dist
-	if c.closed {
-		d = float32(math.Mod(float64(dist), float64(c.total)))
-		if d < 0 {
-			d += c.total
-		}
-	} else {
-		if d < 0 {
-			d = 0
-		} else if d > c.total {
-			d = c.total
+	pts := make([]camera.PathPoint3D, len(doc.Points))
+	for i, pt := range doc.Points {
+		pts[i] = camera.PathPoint3D{
+			Pos:  xform.TransformPoint(vec3FromArr(pt.P)),
+			In:   xform.TransformDir(vec3FromArr(pt.In)),
+			Out:  xform.TransformDir(vec3FromArr(pt.Out)),
+			Tilt: math3d.DegToRad(pt.Tilt),
 		}
 	}
-	for i := range c.segs {
-		if d <= c.cumLen[i+1] || i == len(c.segs)-1 {
-			return i, d - c.cumLen[i]
-		}
-	}
-	return 0, 0
+	return &path3DCurve{path: camera.NewPath3D(pts, doc.Closed)}, nil
 }
 
 func (c *path3DCurve) Point(t float32) math3d.Vec3 {
-	if c == nil || len(c.segs) == 0 {
+	if c == nil || c.path == nil {
 		return math3d.Vec3{}
 	}
-	idx, local := c.locateDist(t * c.total)
-	return c.segs[idx].PointAtDistance(local)
+	return c.path.Point(t)
 }
 
 func (c *path3DCurve) Frame(t float32) math3d.CurveFrame {
-	if c == nil || c.frame == nil {
+	if c == nil || c.path == nil {
 		return math3d.CurveFrame{Tangent: math3d.Vec3Forward(), Up: math3d.Vec3Up(), Right: math3d.Vec3Right()}
 	}
-	return c.frame.FrameAt(t, math3d.Vec3Up())
+	return c.path.FrameAt(t, math3d.Vec3Up())
 }
 
 func (c *path3DCurve) Tangent(t float32) math3d.Vec3 {
-	if c == nil || len(c.segs) == 0 {
+	if c == nil || c.path == nil {
 		return math3d.Vec3Forward()
 	}
-	idx, local := c.locateDist(t * c.total)
-	return c.segs[idx].TangentAtDistance(local)
+	return c.path.Tangent(t)
 }
 
 func vec3FromArr(a [3]float32) math3d.Vec3 {
@@ -836,9 +775,11 @@ func (p *TimelinePlayer) evalActor3D(id string, at time.Duration) (actorPose3D, 
 			startYaw := pose.yaw
 			newPos := startPos
 			var autoDir math3d.Vec3
+			var curve *path3DCurve
+			var pe float32
 			if cl.Path != "" {
-				curve := p.paths3D[cl.Path]
-				pe := pathProgress(e)
+				curve = p.paths3D[cl.Path]
+				pe = pathProgress(e)
 				newPos = curve.Point(pe)
 				autoDir = curve.Tangent(pe)
 			} else if cl.ToPos != nil {
@@ -855,7 +796,7 @@ func (p *TimelinePlayer) evalActor3D(id string, at time.Duration) (actorPose3D, 
 			next.moved = true
 			if cl.Orient == "level" || cl.Orient == "tangent" {
 				if cl.Orient == "tangent" {
-					next.rot = p.paths3D[cl.Path].Frame(float32(e)).Rotation()
+					next.rot = curve.Frame(pe).Rotation()
 				} else if autoDir.LenSq() > 1e-8 {
 					next.rot = math3d.LookRotation(autoDir, math3d.Vec3Up())
 				}
@@ -1131,7 +1072,7 @@ func (p *TimelinePlayer) evalCamera3D(at time.Duration) scene3d.Camera {
 				cam.Pos = curve.Point(pe)
 				switch {
 				case cl.Orient == "tangent":
-					cam.Rot = curve.Frame(float32(e)).Rotation()
+					cam.Rot = curve.Frame(pe).Rotation()
 				case cl.Target != "":
 					look := p.worldPos3DAt(cl.Target, evalT).Add(vec3Opt(cl.Offset))
 					cam.LookAt(look, math3d.Vec3Up())
