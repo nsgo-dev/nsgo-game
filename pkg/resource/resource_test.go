@@ -148,6 +148,24 @@ func TestParseAsRefusesAnotherType(t *testing.T) {
 	}
 }
 
+func TestMaterialClearcoatRoundTripAndValidation(t *testing.T) {
+	doc := "type: material\nversion: 1\nclearcoat: 0.8\nclearcoatRoughness: 0.15\n"
+	m, err := resource.ParseAs[*resource.Material]([]byte(doc))
+	if err != nil || m.Clearcoat != 0.8 || m.ClearcoatRoughness != 0.15 {
+		t.Fatalf("Parse clearcoat = %+v, %v", m, err)
+	}
+	encoded, err := resource.Encode(m)
+	if err != nil || !bytes.Contains(encoded, []byte("clearcoat: 0.8\nclearcoatRoughness: 0.15\n")) {
+		t.Fatalf("Encode clearcoat = %s, %v", encoded, err)
+	}
+	for _, field := range []string{"clearcoat", "clearcoatRoughness"} {
+		_, err := resource.Parse([]byte("type: material\nversion: 1\n" + field + ": 1.1\n"))
+		if err == nil || !strings.Contains(err.Error(), field) {
+			t.Fatalf("Parse accepted invalid %s: %v", field, err)
+		}
+	}
+}
+
 func TestEncodeWritesHeaderFirstAndIsDeterministic(t *testing.T) {
 	op := float32(0.5)
 	m := &resource.Material{Header: resource.NewHeader(resource.KindMaterial), BaseColor: "red", Opacity: &op, Blend: "screen"}

@@ -1,0 +1,1 @@
+- Added `clearcoat` and `clearcoatRoughness` fields to material resources, with range validation and schema support. Renderer shading support will follow.
