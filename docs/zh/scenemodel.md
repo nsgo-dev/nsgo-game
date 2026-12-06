@@ -387,7 +387,7 @@ if r.HasSSR() {
 
 ## 3D 物理
 
-`BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver sceneformat.AssetResolver) (*Physics, error)` 会直接基于已构建的 3D 场景 `*Built` 中的 `body3d`、`collider3d` 与 `trigger3d` 组件，连同全部 `Built.CSGColliders`（保留各自的图层与掩码）和地形 `heightfield` 碰撞体，构建可运行的 [`physics3d.World`](physics3d.md)，无需再走 2D 的 `sceneformat.BuiltScene`。传入 `gameProject.PhysicsSettings()` 即可应用 `game.yaml` 中的 3D 重力、求解器迭代次数、具名碰撞层以及可选的 `FixedStep`（默认为 `DefaultPhysicsStep`，即 1/60 秒）。当 `resolver` 为 nil 时，`BuildPhysics` 会复用 `b` 中已构建的地形以及 `Build` 保留的 `ModelResolver`（`Assets` 可解析 glTF 模型、`*.terrain.yaml` 高度图与 `*.physics.yaml` 物理材质）。
+`BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver sceneformat.AssetResolver) (*Physics, error)` 会直接基于已构建的 3D 场景 `*Built` 中的 `body3d`、`collider3d`、`trigger3d` 与 `joint3d` 组件，连同全部 `Built.CSGColliders`（保留各自的图层与掩码）和地形 `heightfield` 碰撞体，构建可运行的 [`physics3d.World`](physics3d.md)，无需再走 2D 的 `sceneformat.BuiltScene`。3D 关节会按文档顺序确定性地创建并通过 `Physics.Joints` 暴露（关节断裂时自动移出，`SeekTo` 回溯检查点时与物理世界一并恢复）。传入 `gameProject.PhysicsSettings()` 即可应用 `game.yaml` 中的 3D 重力、求解器迭代次数、具名碰撞层以及可选的 `FixedStep`（默认为 `DefaultPhysicsStep`，即 1/60 秒）。当 `resolver` 为 nil 时，`BuildPhysics` 会复用 `b` 中已构建的地形以及 `Build` 保留的 `ModelResolver`（`Assets` 可解析 glTF 模型、`*.terrain.yaml` 高度图与 `*.physics.yaml` 物理材质）。
 
 ```go
 phys, err := scenemodel.BuildPhysics(built, gameProject.PhysicsSettings(), nil)

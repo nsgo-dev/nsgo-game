@@ -1167,3 +1167,170 @@ func TestBuildPhysicsValidationAndEdgeCases(t *testing.T) {
 		t.Fatalf("solo object did not fall: Y = %v", soloBuilt.Objects["solo"].Local.Pos.Y)
 	}
 }
+
+func TestBuildPhysicsJoint3DHingedDoorAndSeekTo(t *testing.T) {
+	const raw = `version: 4
+name: Hinged door
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: frame
+        mesh: box
+        y: 1
+        scaleX: 0.1
+        scaleY: 2
+        scaleZ: 0.1
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box, width: 1, height: 1, depth: 1 }
+      - id: door
+        mesh: box
+        x: 0.5
+        y: 1
+        scaleX: 1
+        scaleY: 2
+        scaleZ: 0.05
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 10, vz: -2 }
+          collider3d: { version: 1, shape: box, width: 1, height: 1, depth: 1 }
+      - id: door_hinge
+        y: 1
+        components:
+          joint3d:
+            version: 1
+            kind: hinge
+            bodyA: frame
+            bodyB: door
+            axisY: 1
+            limits: true
+            min: 0
+            max: 1.57
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	phys, err := scenemodel.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	hj, ok := phys.Joints["door_hinge"].(*physics3d.HingeJoint)
+	if !ok {
+		t.Fatalf("Joints[door_hinge] = %T, want *physics3d.HingeJoint", phys.Joints["door_hinge"])
+	}
+
+	// Capture forward poses at 30, 90, and 150 steps.
+	want := make(map[time.Duration]math3d.Transform)
+	for _, steps := range []int64{0, 30, 90, 150} {
+		ts := time.Duration(steps) * scenemodel.DefaultPhysicsStep
+		if err := phys.SeekTo(ts); err != nil {
+			t.Fatalf("SeekTo(%v): %v", ts, err)
+		}
+		want[ts] = built.Objects["door"].Local
+	}
+	// Door must have swung around the hinge within [min, max] without falling freely.
+	ang := hj.Angle()
+	if ang <= 0.1 || ang > 1.62 {
+		t.Fatalf("hinge angle at 150 steps = %v, want in (0.1, 1.62]", ang)
+	}
+	if math.Abs(float64(built.Objects["door"].Local.Pos.Y-1.0)) > 0.05 {
+		t.Fatalf("door fell off hinge: Y = %v, want ~1.0", built.Objects["door"].Local.Pos.Y)
+	}
+
+	// Seeking backward and in random order must produce bit-identical node transforms.
+	for _, steps := range []int64{90, 0, 150, 30, 90} {
+		ts := time.Duration(steps) * scenemodel.DefaultPhysicsStep
+		if err := phys.SeekTo(ts); err != nil {
+			t.Fatalf("SeekTo(%v) replay: %v", ts, err)
+		}
+		got := built.Objects["door"].Local
+		if got != want[ts] {
+			t.Fatalf("SeekTo(%v) Local = %+v, want %+v", ts, got, want[ts])
+		}
+	}
+}
+
+func TestBuildPhysicsJoint3DBreakAndSeekToRestore(t *testing.T) {
+	const raw = `version: 4
+name: Breakable weld seek
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: ceiling
+        mesh: box
+        y: 5
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box, width: 1, height: 0.2, depth: 1 }
+      - id: anvil
+        mesh: box
+        y: 4
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 50 }
+          collider3d: { version: 1, shape: box, width: 1, height: 1, depth: 1 }
+      - id: weak_weld
+        y: 4.5
+        components:
+          joint3d:
+            version: 1
+            kind: fixed
+            bodyA: ceiling
+            bodyB: anvil
+            breakForce: 10
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	phys, err := scenemodel.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	if phys.Joints["weak_weld"] == nil || len(phys.World.Joints()) != 1 {
+		t.Fatalf("expected weak_weld active before stepping")
+	}
+
+	afterBreak := 40 * scenemodel.DefaultPhysicsStep
+	if err := phys.SeekTo(afterBreak); err != nil {
+		t.Fatalf("SeekTo(afterBreak): %v", err)
+	}
+	if _, exists := phys.Joints["weak_weld"]; exists {
+		t.Fatalf("broken joint weak_weld still in Physics.Joints")
+	}
+	if len(phys.World.Joints()) != 0 {
+		t.Fatalf("World.Joints() len = %d after break, want 0", len(phys.World.Joints()))
+	}
+	poseAfterBreak := built.Objects["anvil"].Local
+
+	// Seek back to t = 0: checkpoint restore must bring weak_weld back into World and Physics.Joints.
+	if err := phys.SeekTo(0); err != nil {
+		t.Fatalf("SeekTo(0): %v", err)
+	}
+	if phys.Joints["weak_weld"] == nil || len(phys.World.Joints()) != 1 {
+		t.Fatalf("SeekTo(0) did not restore weak_weld: map=%v worldLen=%d", phys.Joints["weak_weld"] != nil, len(phys.World.Joints()))
+	}
+	if phys.Joints["weak_weld"] != phys.World.Joints()[0] {
+		t.Fatalf("SeekTo(0) Physics.Joints[weak_weld] does not point to restored World joint")
+	}
+
+	// Seek forward again: must break identically and match the bit-exact anvil pose.
+	if err := phys.SeekTo(afterBreak); err != nil {
+		t.Fatalf("SeekTo(afterBreak) replay: %v", err)
+	}
+	if _, exists := phys.Joints["weak_weld"]; exists {
+		t.Fatalf("broken joint weak_weld still in Physics.Joints after replay")
+	}
+	if built.Objects["anvil"].Local != poseAfterBreak {
+		t.Fatalf("replayed anvil pose = %+v, want %+v", built.Objects["anvil"].Local, poseAfterBreak)
+	}
+}

@@ -40,11 +40,15 @@ type Physics3DWorld struct {
 	TriMeshes map[string]*physics3d.TriMeshCollider
 	// Heightfields maps object IDs to their registered static *physics3d.HeightfieldCollider.
 	Heightfields map[string]*physics3d.HeightfieldCollider
+	// Joints maps joint object IDs to their registered physics3d.Joint3D in World.
+	Joints map[string]physics3d.Joint3D
+	// JointOrder lists the joint object IDs in the deterministic document order their joints were added to World.
+	JointOrder []string
 	// Bindings lists every body and trigger binding in build order.
 	Bindings []Physics3DBinding
 }
 
-// BuildPhysics3D constructs a physics3d.World directly from the body3d, collider3d, and trigger3d components of nodes, using each node's WorldTransform without requiring a 2D BuiltScene.
+// BuildPhysics3D constructs a physics3d.World directly from the body3d, collider3d, trigger3d, and joint3d components of nodes, using each node's WorldTransform without requiring a 2D BuiltScene.
 // Each node in nodes.Objects is expected to store its *ObjectDoc in Node.UserData, as BuildNodes3D sets it.
 // When objectOrder is non-empty, objects are visited in that order; otherwise BuildPhysics3D walks nodes.Layers in sorted layer-name order (depth-first through node children) followed by any remaining nodes.Objects in sorted ID order.
 // settings may be nil (using physics3d defaults and no named layers).
@@ -80,11 +84,18 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 		Bodies:       make(map[string]*physics3d.Body),
 		TriMeshes:    make(map[string]*physics3d.TriMeshCollider),
 		Heightfields: make(map[string]*physics3d.HeightfieldCollider),
+		Joints:       make(map[string]physics3d.Joint3D),
 	}
 
 	assetCache := newPhysics3DAssetCache(resolver)
 	getPhysicsMat := newPhysicsMaterialGetter(resolver, make(map[string]*resource.PhysicsMaterial))
 	order := resolveNodes3DObjectOrder(nodes, objectOrder)
+
+	type pendingNodeJoint3D struct {
+		doc     *ObjectDoc
+		world3D math3d.Transform
+	}
+	var pendingJoints []pendingNodeJoint3D
 
 	for _, id := range order {
 		node := nodes.Objects[id]
@@ -95,6 +106,7 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 		if o == nil {
 			continue
 		}
+		world3D := node.WorldTransform()
 		col := physics3DCollector{
 			world:         w3,
 			bodies:        out.Bodies,
@@ -115,8 +127,23 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 				})
 			},
 		}
-		if err := buildObject3DInto(&col, o, node.WorldTransform()); err != nil {
+		if err := buildObject3DInto(&col, o, world3D); err != nil {
 			return nil, err
+		}
+		if _, hasJoint := o.Components[Joint3DComponentName]; hasJoint {
+			pendingJoints = append(pendingJoints, pendingNodeJoint3D{doc: o, world3D: world3D})
+		}
+	}
+
+	for _, pj := range pendingJoints {
+		j, _, _, err := buildJoint3DFromBodies(out.Bodies, pj.doc, pj.world3D)
+		if err != nil {
+			return nil, err
+		}
+		if j != nil {
+			w3.AddJoint(j)
+			out.Joints[pj.doc.ID] = j
+			out.JointOrder = append(out.JointOrder, pj.doc.ID)
 		}
 	}
 

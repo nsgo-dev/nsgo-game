@@ -554,7 +554,16 @@ func resolveJoint3DComponent(objID string, raw any) (resolved map[string]any, ra
 }
 
 func (ps *PhysicsScene) buildJoint3D(bo *BuiltObject, world3D math3d.Transform) (physics3d.Joint3D, string, string, error) {
-	o := bo.Doc
+	if bo == nil || bo.Doc == nil {
+		return nil, "", "", nil
+	}
+	return buildJoint3DFromBodies(ps.Bodies3D, bo.Doc, world3D)
+}
+
+func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, world3D math3d.Transform) (physics3d.Joint3D, string, string, error) {
+	if o == nil {
+		return nil, "", "", nil
+	}
 	raw, ok := o.Components[Joint3DComponentName]
 	if !ok {
 		return nil, "", "", nil
@@ -564,7 +573,7 @@ func (ps *PhysicsScene) buildJoint3D(bo *BuiltObject, world3D math3d.Transform) 
 		return nil, "", "", err
 	}
 
-	bodyA := ps.Bodies3D[bodyAID]
+	bodyA := bodies[bodyAID]
 	if bodyA == nil {
 		return nil, "", "", &ComponentError{
 			Object:    o.ID,
@@ -573,7 +582,7 @@ func (ps *PhysicsScene) buildJoint3D(bo *BuiltObject, world3D math3d.Transform) 
 			Msg:       fmt.Sprintf("unknown 3D body %q", bodyAID),
 		}
 	}
-	bodyB := ps.Bodies3D[bodyBID]
+	bodyB := bodies[bodyBID]
 	if bodyB == nil {
 		return nil, "", "", &ComponentError{
 			Object:    o.ID,
@@ -678,9 +687,7 @@ func (ps *PhysicsScene) buildJoint3D(bo *BuiltObject, world3D math3d.Transform) 
 
 	case "ball":
 		j := physics3d.NewBallJoint(bodyA, bodyB, localAnchorA, localAnchorB)
-		if hasAxis {
-			j.LocalAxisA, j.LocalAxisB = resolveLocalAxes(physics3d.Vec3{Y: 1})
-		}
+		j.LocalAxisA, j.LocalAxisB = resolveLocalAxes(physics3d.Vec3{Y: 1})
 		if resolved["limits"].(bool) {
 			j.ConeLimit = float32(resolved["max"].(float64))
 		}
@@ -949,8 +956,12 @@ func (ps *PhysicsScene) handleJointBreakEvents3D() {
 				break
 			}
 		}
-		if ps.Signals != nil && (ps.Scene == nil || !ps.Scene.Objects[objID].isDead()) {
-			_ = ps.Signals.Emit(objID, Joint3DComponentName+".break", ev)
+		if ps.Signals != nil {
+			if ps.Scene == nil {
+				_ = ps.Signals.Emit(objID, Joint3DComponentName+".break", ev)
+			} else if obj := ps.Scene.Objects[objID]; obj != nil && !obj.isDead() {
+				_ = ps.Signals.Emit(objID, Joint3DComponentName+".break", ev)
+			}
 		}
 	}
 }

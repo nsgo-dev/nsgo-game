@@ -1515,6 +1515,135 @@ connections:
 	}
 }
 
+func TestJoint3DBreakWithMissingObjectSkipsSignal(t *testing.T) {
+	const raw = `version: 2
+name: Breakable weld
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: ceiling
+        "y": 5
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box, width: 1, height: 0.2, depth: 1 }
+      - id: anvil
+        "y": 4
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 50 }
+          collider3d: { version: 1, shape: box, width: 1, height: 1, depth: 1 }
+      - id: weak_weld
+        "y": 4.5
+        components:
+          joint3d:
+            version: 1
+            kind: fixed
+            bodyA: ceiling
+            bodyB: anvil
+            breakForce: 10
+      - id: watcher
+        components:
+          watcher: {}
+connections:
+  - from: weak_weld
+    event: break
+    to: watcher
+    handler: on_break
+`
+	reg := sceneformat.PhysicsComponentRegistry()
+	var breakCalls int
+	reg.MustRegister(sceneformat.ComponentType{
+		Name: "watcher",
+		Handlers: []sceneformat.Handler{{
+			Name: "on_break",
+			Func: func(sceneformat.Call) { breakCalls++ },
+		}},
+	})
+	doc, err := sceneformat.ParseWith([]byte(raw), sceneformat.ParseOptions{
+		File:       "scenes/breakable-missing-object.scene.yaml",
+		Components: reg,
+	})
+	if err != nil {
+		t.Fatalf("ParseWith: %v", err)
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sigs, err := sceneformat.Connect(doc, reg, built)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	ps.Signals = sigs
+	if ps.Joints3D["weak_weld"] == nil {
+		t.Fatalf("expected weak_weld in Joints3D before stepping")
+	}
+
+	// A pending break event can be delivered after the scene index no longer has
+	// the joint object, so the event path must treat the missing object as gone.
+	delete(built.Objects, "weak_weld")
+	for range 30 {
+		ps.Step(time.Second / 60)
+		if len(ps.World3D.JointBreakEvents()) > 0 {
+			break
+		}
+	}
+	if _, exists := ps.Joints3D["weak_weld"]; exists {
+		t.Fatalf("broken joint weak_weld still present in Joints3D")
+	}
+	if len(ps.World3D.Joints()) != 0 {
+		t.Fatalf("broken joint still present in World3D.Joints(): %d", len(ps.World3D.Joints()))
+	}
+	if breakCalls != 0 {
+		t.Fatalf("break signal count = %d, want 0 for missing joint object", breakCalls)
+	}
+}
+
+func TestJoint3DRotatedBallConeDefaultAxis(t *testing.T) {
+	// Joint object rotated +90 deg around Z: its default +Y axis maps to world -X.
+	// With bodyA/bodyB unrotated, LocalAxisA and LocalAxisB must both be (-1, 0, 0)
+	// rather than staying at (0, 1, 0).
+	const raw = `version: 2
+name: Rotated ball cone
+layers:
+  - name: world
+    space: world
+    objects:
+      - id: a
+        "y": 2
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box }
+      - id: b
+        "y": 1
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 2 }
+          collider3d: { version: 1, shape: box }
+      - id: j
+        "y": 1.5
+        rotZ: 1.57079632679
+        components:
+          joint3d:
+            version: 1
+            kind: ball
+            bodyA: a
+            bodyB: b
+            limits: true
+            max: 0.5
+`
+	_, ps := buildPhysicsFromYAML(t, raw, nil)
+	bj := ps.Joints3D["j"].(*physics3d.BallJoint)
+	if math.Abs(float64(bj.ConeLimit-0.5)) > 1e-5 {
+		t.Fatalf("ConeLimit = %v, want 0.5", bj.ConeLimit)
+	}
+	assertVec3Near(t, "LocalAxisA", bj.LocalAxisA, physics3d.Vec3{X: -1, Y: 0, Z: 0}, 1e-4)
+	assertVec3Near(t, "LocalAxisB", bj.LocalAxisB, physics3d.Vec3{X: -1, Y: 0, Z: 0}, 1e-4)
+}
+
 func TestJoint3DRotatedAnchorAndAxisTransform(t *testing.T) {
 	// Joint object at (1, 2, 0) rotated +90 deg around Y (local +X -> world -Z, local +Z -> world +X).
 	// anchorX: 1 in joint local space -> world (1, 2, -1).

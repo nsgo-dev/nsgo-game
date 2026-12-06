@@ -99,3 +99,75 @@ layers:
 		t.Fatal("BuildPhysics3D negative fixedStep succeeded, want error")
 	}
 }
+
+func TestBuildPhysics3DBuildsJointsInDocumentOrder(t *testing.T) {
+	yamlData := []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: frame
+        y: 1
+        components:
+          body3d: { version: 1, kind: static }
+          collider3d: { version: 1, shape: box, width: 0.1, height: 2, depth: 0.1 }
+      - id: door
+        x: 0.5
+        y: 1
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 10, vz: -2 }
+          collider3d: { version: 1, shape: box, width: 1, height: 2, depth: 0.05 }
+      - id: door_hinge
+        y: 1
+        components:
+          joint3d:
+            version: 1
+            kind: hinge
+            bodyA: frame
+            bodyB: door
+            axisY: 1
+            limits: true
+            min: 0
+            max: 1.57
+      - id: knob
+        x: 0.9
+        y: 1
+        components:
+          body3d: { version: 1, kind: dynamic, mass: 0.5 }
+          collider3d: { version: 1, shape: sphere, radius: 0.1 }
+      - id: knob_weld
+        x: 0.9
+        y: 1
+        components:
+          joint3d:
+            version: 1
+            kind: fixed
+            bodyA: door
+            bodyB: knob
+`)
+	doc, err := sceneformat.Parse(yamlData)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	root := scene3d.NewNode("")
+	nodes, err := sceneformat.BuildNodes3D(doc, root)
+	if err != nil {
+		t.Fatalf("BuildNodes3D: %v", err)
+	}
+	order := []string{"frame", "door", "door_hinge", "knob", "knob_weld"}
+	built3D, err := sceneformat.BuildPhysics3D(nodes, order, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics3D: %v", err)
+	}
+	if len(built3D.JointOrder) != 2 || built3D.JointOrder[0] != "door_hinge" || built3D.JointOrder[1] != "knob_weld" {
+		t.Fatalf("JointOrder = %v, want [door_hinge knob_weld]", built3D.JointOrder)
+	}
+	if _, ok := built3D.Joints["door_hinge"].(*physics3d.HingeJoint); !ok {
+		t.Fatalf("Joints[door_hinge] = %T, want *physics3d.HingeJoint", built3D.Joints["door_hinge"])
+	}
+	if _, ok := built3D.Joints["knob_weld"].(*physics3d.FixedJoint); !ok {
+		t.Fatalf("Joints[knob_weld] = %T, want *physics3d.FixedJoint", built3D.Joints["knob_weld"])
+	}
+	if len(built3D.World.Joints()) != 2 {
+		t.Fatalf("World.Joints() len = %d, want 2", len(built3D.World.Joints()))
+	}
+}

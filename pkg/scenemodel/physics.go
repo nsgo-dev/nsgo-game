@@ -26,9 +26,9 @@ const DefaultPhysicsStep = time.Second / 60
 // physicsCheckpointInterval is the number of fixed steps between cached World.Save checkpoints used by SeekTo.
 const physicsCheckpointInterval int64 = 60
 
-// Physics simulates the 3D rigid bodies, triggers, CSG colliders, and terrain heightfields of a *Built scene, writing dynamic and kinematic poses back into Built.Objects nodes and their ObjectDocs.
+// Physics simulates the 3D rigid bodies, joints, triggers, CSG colliders, and terrain heightfields of a *Built scene, writing dynamic and kinematic poses back into Built.Objects nodes and their ObjectDocs.
 type Physics struct {
-	// World is the 3D physics world holding all built rigid bodies, triggers, CSG triangle meshes, model triangle meshes, and terrain heightfields.
+	// World is the 3D physics world holding all built rigid bodies, joints, triggers, CSG triangle meshes, model triangle meshes, and terrain heightfields.
 	World *physics3d.World
 	// Bodies maps each scene object ID with a body3d, collider3d, or trigger3d body to its *physics3d.Body in World.
 	Bodies map[string]*physics3d.Body
@@ -36,12 +36,15 @@ type Physics struct {
 	TriMeshes map[string]*physics3d.TriMeshCollider
 	// Heightfields maps each scene object ID with a static heightfield collider to its *physics3d.HeightfieldCollider in World.
 	Heightfields map[string]*physics3d.HeightfieldCollider
+	// Joints maps each scene object ID with an active joint3d component to its physics3d.Joint3D in World.
+	Joints map[string]physics3d.Joint3D
 	// BeforeStep, if set, is called before every step (including steps replayed by SeekTo) with the step's target simulation time (step * fixedStep on the fixed grid, or simTime + dt for off-grid Step calls), so the caller can pose animated (kinematic) nodes to where they should be at the end of that step, for example by seeking a cutscene timeline.
 	BeforeStep func(t time.Duration)
 
 	built       *Built
 	fixedStep   time.Duration
 	bindings    []*physicsBodyBinding
+	jointOrder  []string
 	simTime     time.Duration
 	curStep     int64
 	onFixedGrid bool
@@ -75,12 +78,13 @@ type physicsNodeCheckpoint struct {
 }
 
 type physicsCheckpoint struct {
-	step  int64
-	world physics3d.WorldSnapshot
-	nodes []physicsNodeCheckpoint
+	step       int64
+	world      physics3d.WorldSnapshot
+	nodes      []physicsNodeCheckpoint
+	jointOrder []string
 }
 
-// BuildPhysics builds the body3d/collider3d/trigger3d components of the scene b was built from, plus b.CSGColliders and terrain heightfields, into a physics3d world whose dynamic and kinematic bodies drive b.Objects nodes.
+// BuildPhysics builds the body3d/collider3d/trigger3d/joint3d components of the scene b was built from, plus b.CSGColliders and terrain heightfields, into a physics3d world whose dynamic and kinematic bodies drive b.Objects nodes.
 //
 // settings may be nil (using physics3d defaults, 1/60 s fixed step, and no named layers).
 // resolver may be nil; when non-nil it takes precedence for .physics.yaml materials, glTF models, and *.terrain.yaml heightfields, falling back to any terrains and ModelResolver (such as *Assets) retained on b.
@@ -162,9 +166,11 @@ func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver scen
 		Bodies:       built3D.Bodies,
 		TriMeshes:    built3D.TriMeshes,
 		Heightfields: built3D.Heightfields,
+		Joints:       built3D.Joints,
 		built:        b,
 		fixedStep:    fixedStep,
 		bindings:     bindings,
+		jointOrder:   slices.Clone(built3D.JointOrder),
 		onFixedGrid:  true,
 	}
 	p.saveCheckpoint(0)
@@ -263,7 +269,36 @@ func (p *Physics) stepOnce(dt, nextTime time.Duration) {
 	}
 
 	p.World.Step(dt)
+	p.pruneBrokenJoints()
 	p.syncBodiesToNodes()
+}
+
+func (p *Physics) pruneBrokenJoints() {
+	if len(p.jointOrder) == 0 {
+		return
+	}
+	events := p.World.JointBreakEvents()
+	if len(events) == 0 {
+		return
+	}
+	broken := make(map[physics3d.Joint3D]struct{}, len(events))
+	for _, ev := range events {
+		if ev.Joint != nil {
+			broken[ev.Joint] = struct{}{}
+		}
+	}
+	kept := p.jointOrder[:0]
+	for _, id := range p.jointOrder {
+		if j, ok := p.Joints[id]; ok {
+			if _, isBroken := broken[j]; isBroken {
+				delete(p.Joints, id)
+				continue
+			}
+		}
+		kept = append(kept, id)
+	}
+	clear(p.jointOrder[len(kept):])
+	p.jointOrder = kept
 }
 
 func (p *Physics) syncBodiesToNodes() {
@@ -305,15 +340,28 @@ func (p *Physics) saveCheckpoint(step int64) {
 		nodes[i] = nc
 	}
 	p.checkpoints = append(p.checkpoints, physicsCheckpoint{
-		step:  step,
-		world: p.World.Save(),
-		nodes: nodes,
+		step:       step,
+		world:      p.World.Save(),
+		nodes:      nodes,
+		jointOrder: slices.Clone(p.jointOrder),
 	})
 }
 
 func (p *Physics) restoreCheckpoint(cp physicsCheckpoint) error {
 	if err := p.World.Restore(cp.world); err != nil {
 		return err
+	}
+	if p.Joints == nil {
+		p.Joints = make(map[string]physics3d.Joint3D, len(cp.jointOrder))
+	} else {
+		clear(p.Joints)
+	}
+	wJoints := p.World.Joints()
+	p.jointOrder = slices.Clone(cp.jointOrder)
+	for i, id := range p.jointOrder {
+		if i < len(wJoints) {
+			p.Joints[id] = wJoints[i]
+		}
 	}
 	for i, bind := range p.bindings {
 		if i >= len(cp.nodes) {
