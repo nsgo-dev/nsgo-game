@@ -1,0 +1,1 @@
+- Add a scenemodel physics entry point for stepping body3d/collider3d scenes, including CSG colliders, with deterministic seeking for headless rendering.
