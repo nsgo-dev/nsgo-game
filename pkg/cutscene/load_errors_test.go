@@ -46,6 +46,10 @@ func TestParseRefusesBlendOutsideAnimationClips(t *testing.T) {
 		"kind: control",
 		"kind: ik\n    upper: a\n    lower: b\n    end: c",
 		"kind: aim\n    target: hero",
+		"kind: splineik\n    chain: [a, b]",
+		"kind: ragdoll\n    target: hero",
+		"kind: copy\n    target: hero",
+		"kind: driver\n    target: hero\n    property: rotZ\n    expr: \"1\"",
 		"kind: testgame.lights",
 	} {
 		t.Run(track, func(t *testing.T) {
