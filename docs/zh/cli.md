@@ -948,7 +948,7 @@ go tool game render scenes/level.scene.yaml
 go tool game render -size 1920x1080 -camera overview -shading unlit -out build/level.png scenes/level.scene.yaml
 ```
 
-场景必须包含活动 3D 摄像机，也可以用 `-camera` 指定对象 ID。`-size` 默认是 `1280x720`，`-shading` 默认是 `lit`，`-msaa` 接受 `1` 或 `4` 个采样。
+场景必须包含活动 3D 摄像机，也可以用 `-camera` 指定对象 ID。`-size` 默认是 `1280x720`，`-shading` 默认是 `lit`（也接受 `unlit`、`depth`、`normal` 或 `id`），`-msaa` 接受 `1` 或 `4` 个采样。
 
 `-timeline cutscenes/intro.cutscene.yaml` 在渲染前用一个 `kind: timeline` 的过场摆放场景。`-time` 选择时间点，可以写秒数（`1.5`）或分数（`36/24`），默认是开头。`-fps 24 -frames 48` 则改为在 `-out` 目录中写入 `frame-000001.png` 至 `frame-000048.png` 和一个 `movie.yaml`，此时必须给出 `-out`；第 `k` 帧摆放在 `k/fps` 秒处，因此与 `-time k/fps` 的渲染逐字节相同。除非 `-camera` 指定了摄像机对象，各帧跟随时间线的摄像机轨道；整个序列只构建一次场景和软件渲染器。
 

@@ -334,3 +334,39 @@ func TestRenderPathTraceTimeline(t *testing.T) {
 		t.Fatal("-time 1/2 path-traced render differs from frame 1")
 	}
 }
+
+// TestRenderAuxiliaryShadings renders the scene with each auxiliary -shading name and checks the pass's background: black for depth and id instead of the sky color, mid gray for normal, and that the box drew something else.
+func TestRenderAuxiliaryShadings(t *testing.T) {
+	dir := writeRenderProject(t)
+	for _, tc := range []struct {
+		shading string
+		bg      [3]uint32
+	}{
+		{"depth", [3]uint32{0, 0, 0}},
+		{"normal", [3]uint32{0x80, 0x80, 0x80}},
+		{"id", [3]uint32{0, 0, 0}},
+	} {
+		t.Run(tc.shading, func(t *testing.T) {
+			a, _, stderr := newTestApp(t)
+			out := filepath.Join(dir, "out", tc.shading+".png")
+			if code := run([]string{"render", "-in", dir, "-out", out, "-size", "64x40", "-shading", tc.shading, filepath.Join(dir, "scenes", "level.scene.yaml")}, a); code != 0 {
+				t.Fatalf("render exit %d (stderr: %s)", code, stderr.String())
+			}
+			f, err := os.Open(out)
+			if err != nil {
+				t.Fatalf("open rendered PNG: %v", err)
+			}
+			defer f.Close()
+			img, err := png.Decode(f)
+			if err != nil {
+				t.Fatalf("decode rendered PNG: %v", err)
+			}
+			if r, g, b, _ := img.At(0, 0).RGBA(); [3]uint32{r >> 8, g >> 8, b >> 8} != tc.bg {
+				t.Fatalf("top-left pixel = %02x%02x%02x, want the %s background %02x%02x%02x", r>>8, g>>8, b>>8, tc.shading, tc.bg[0], tc.bg[1], tc.bg[2])
+			}
+			if r, g, b, _ := img.At(32, 18).RGBA(); [3]uint32{r >> 8, g >> 8, b >> 8} == tc.bg {
+				t.Fatalf("center pixel is the background, want the box")
+			}
+		})
+	}
+}

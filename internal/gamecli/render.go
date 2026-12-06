@@ -37,7 +37,7 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 	outArg := outFlag(fs, "render.png", "PNG file to write, or the directory a -frames sequence is written into")
 	sizeArg := fs.String("size", "1280x720", "output size in pixels as WxH")
 	cameraArg := fs.String("camera", "", "camera object ID")
-	shadingArg := fs.String("shading", "lit", "shading mode: lit or unlit")
+	shadingArg := fs.String("shading", "lit", "shading mode: lit, unlit, depth, normal or id")
 	msaaArg := fs.Int("msaa", 1, "software renderer sample count")
 	timelineArg := fs.String("timeline", "", "timeline cutscene file that poses the scene")
 	timeArg := fs.String("time", "", "timeline position to render, in seconds or as a fraction such as 3/24")
@@ -68,8 +68,14 @@ func defineRender(a *app, fs *flag.FlagSet) func() error {
 		case "lit":
 		case "unlit":
 			shading = scenemodel.ShadingUnlit
+		case "depth":
+			shading = scenemodel.ShadingDepth
+		case "normal":
+			shading = scenemodel.ShadingNormal
+		case "id":
+			shading = scenemodel.ShadingObjectID
 		default:
-			return usagef("invalid shading %q, want lit or unlit", *shadingArg)
+			return usagef("invalid shading %q, want lit, unlit, depth, normal or id", *shadingArg)
 		}
 		if *msaaArg != 1 && *msaaArg != 4 {
 			return usagef("msaa must be 1 or 4")

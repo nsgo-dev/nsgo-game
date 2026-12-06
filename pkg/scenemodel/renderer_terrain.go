@@ -1,6 +1,7 @@
 package scenemodel
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -72,7 +73,24 @@ const (
 	terrainUnlitFragmentTailWGSL = `	return vec4<f32>(linear_to_srgb(blend_albedo), 1.0);
 }
 `
+	terrainDepthFragmentTailWGSL = `	return aux_depth(in.world_pos);
+}
+`
+	// terrainNormalFragmentTailWGSL writes the geometric normal, as the part shaders do, not the splat layers' normal-mapped one.
+	terrainNormalFragmentTailWGSL = `	return aux_normal(geom_n);
+}
+`
+	terrainObjectIDFragmentTailWGSL = `	return aux_object_id(terrain_object.x);
+}
+`
+	// terrainObjectIDBindingsWGSL declares the per-terrain uniform the ShadingObjectID terrain pipeline reads its object's objectIDHash from, at group 3, which the other terrain pipelines leave unused.
+	terrainObjectIDBindingsWGSL = `
+@group(3) @binding(0) var<uniform> terrain_object: vec4<u32>;
+`
 )
+
+// terrainObjectIDGroup is the bind group index of terrainObjectIDBindingsWGSL.
+const terrainObjectIDGroup = 3
 
 var (
 	terrainShaderWGSL               = buildTerrainShaderPreludeWGSL(false) + render3d.TerrainFragmentBlendWGSL + terrainLitFragmentTailWGSL
@@ -81,6 +99,13 @@ var (
 	fallbackTerrainShaderWGSL       = buildTerrainShaderPreludeWGSL(true) + render3d.TerrainFragmentBlendWGSL + terrainLitFragmentTailWGSL
 	fallbackTerrainLinearShaderWGSL = buildTerrainShaderPreludeWGSL(true) + render3d.TerrainFragmentBlendWGSL + terrainLinearFragmentTailWGSL
 	fallbackTerrainUnlitShaderWGSL  = buildTerrainShaderPreludeWGSL(true) + render3d.TerrainFragmentBlendWGSL + terrainUnlitFragmentTailWGSL
+
+	terrainDepthShaderWGSL            = buildTerrainShaderPreludeWGSL(false) + auxHelpersWGSL + render3d.TerrainFragmentBlendWGSL + terrainDepthFragmentTailWGSL
+	terrainNormalShaderWGSL           = buildTerrainShaderPreludeWGSL(false) + auxHelpersWGSL + render3d.TerrainFragmentBlendWGSL + terrainNormalFragmentTailWGSL
+	terrainObjectIDShaderWGSL         = buildTerrainShaderPreludeWGSL(false) + auxHelpersWGSL + terrainObjectIDBindingsWGSL + render3d.TerrainFragmentBlendWGSL + terrainObjectIDFragmentTailWGSL
+	fallbackTerrainDepthShaderWGSL    = buildTerrainShaderPreludeWGSL(true) + auxHelpersWGSL + render3d.TerrainFragmentBlendWGSL + terrainDepthFragmentTailWGSL
+	fallbackTerrainNormalShaderWGSL   = buildTerrainShaderPreludeWGSL(true) + auxHelpersWGSL + render3d.TerrainFragmentBlendWGSL + terrainNormalFragmentTailWGSL
+	fallbackTerrainObjectIDShaderWGSL = buildTerrainShaderPreludeWGSL(true) + auxHelpersWGSL + terrainObjectIDBindingsWGSL + render3d.TerrainFragmentBlendWGSL + terrainObjectIDFragmentTailWGSL
 )
 
 func buildFoliageShaderPreludeWGSL(fallback bool) string {
@@ -164,6 +189,13 @@ var (
 	fallbackFoliageMaterialUnlitShaderWGSL       = buildFoliageShaderPreludeWGSL(true) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
 	fallbackFoliageMaterialUnlitLinearShaderWGSL = buildFoliageShaderPreludeWGSL(true) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
 	fallbackFoliageUnlitShaderWGSL               = buildFoliageShaderPreludeWGSL(true) + unlitFragmentBodyWGSL
+
+	foliageDepthShaderWGSL            = buildFoliageShaderPreludeWGSL(false) + depthFragmentBodyWGSL
+	foliageNormalShaderWGSL           = buildFoliageShaderPreludeWGSL(false) + normalFragmentBodyWGSL
+	foliageObjectIDShaderWGSL         = buildFoliageShaderPreludeWGSL(false) + objectIDFragmentBodyWGSL
+	fallbackFoliageDepthShaderWGSL    = buildFoliageShaderPreludeWGSL(true) + depthFragmentBodyWGSL
+	fallbackFoliageNormalShaderWGSL   = buildFoliageShaderPreludeWGSL(true) + normalFragmentBodyWGSL
+	fallbackFoliageObjectIDShaderWGSL = buildFoliageShaderPreludeWGSL(true) + objectIDFragmentBodyWGSL
 )
 
 type gpuTerrainChunk struct {
@@ -198,6 +230,9 @@ type gpuTerrain struct {
 	chunks        map[world3d.ChunkCoord]gpuTerrainChunk
 	visibleChunks []*render3d.GPUMesh
 	foliage       []gpuTerrainFoliage
+	// idBuf and idGroup hold the terrain's objectIDHash at terrainObjectIDGroup, made with the ShadingObjectID terrain pipeline.
+	idBuf   *gpu.Buffer
+	idGroup *gpu.BindGroup
 }
 
 func (r *Renderer) hasFoliage() bool {
@@ -299,6 +334,7 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 					gp.hasMesh = true
 
 					u := foliageDrawUniform(&fp.Part)
+					u.ObjectID = objectIDHash(t.Object)
 					drawBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 						Label:    fmt.Sprintf("%s.foliage.%d.%d.%d.draw", label, ti, fi, pi),
 						Size:     render3d.PBRDrawUniformSize,
@@ -385,11 +421,21 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 		} else {
 			src, suffix = terrainLinearShaderWGSL, ".linear"
 		}
-	} else if s == ShadingUnlit {
+	} else if s != ShadingLit {
+		var storage, uniform string
+		switch s {
+		case ShadingUnlit:
+			storage, uniform = terrainUnlitShaderWGSL, fallbackTerrainUnlitShaderWGSL
+		case ShadingDepth:
+			storage, uniform = terrainDepthShaderWGSL, fallbackTerrainDepthShaderWGSL
+		case ShadingNormal:
+			storage, uniform = terrainNormalShaderWGSL, fallbackTerrainNormalShaderWGSL
+		case ShadingObjectID:
+			storage, uniform = terrainObjectIDShaderWGSL, fallbackTerrainObjectIDShaderWGSL
+		}
+		src, suffix = storage, "."+s.String()
 		if fallback {
-			src, suffix = fallbackTerrainUnlitShaderWGSL, ".fallback.unlit"
-		} else {
-			src, suffix = terrainUnlitShaderWGSL, ".unlit"
+			src, suffix = uniform, ".fallback."+s.String()
 		}
 	}
 	mod, err := gpu.CompileWGSL(src)
@@ -408,6 +454,12 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 		render3d.CameraGroup:          r.cam.Layout(),
 		render3d.LightGroup:           r.sceneLayout,
 		render3d.TerrainMaterialGroup: r.terrainLayout,
+	}
+	if s == ShadingObjectID {
+		if err := r.ensureTerrainObjectIDGroups(); err != nil {
+			return err
+		}
+		layouts = append(layouts, r.terrainIDLayout)
 	}
 	pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
 		Label:         fmt.Sprintf("%s.terrain.pipeline%s", label, suffix),
@@ -443,11 +495,21 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 			fSrc, fSuffix = foliageLinearShaderWGSL, ".linear"
 			fUnlitSrc, fUnlitSuffix = foliageMaterialUnlitLinearShaderWGSL, ".linear.mat_unlit"
 		}
-	} else if s == ShadingUnlit {
+	} else if s != ShadingLit {
+		var storage, uniform string
+		switch s {
+		case ShadingUnlit:
+			storage, uniform = foliageUnlitShaderWGSL, fallbackFoliageUnlitShaderWGSL
+		case ShadingDepth:
+			storage, uniform = foliageDepthShaderWGSL, fallbackFoliageDepthShaderWGSL
+		case ShadingNormal:
+			storage, uniform = foliageNormalShaderWGSL, fallbackFoliageNormalShaderWGSL
+		case ShadingObjectID:
+			storage, uniform = foliageObjectIDShaderWGSL, fallbackFoliageObjectIDShaderWGSL
+		}
+		fSrc, fSuffix = storage, "."+s.String()
 		if fallback {
-			fSrc, fSuffix = fallbackFoliageUnlitShaderWGSL, ".fallback.unlit"
-		} else {
-			fSrc, fSuffix = foliageUnlitShaderWGSL, ".unlit"
+			fSrc, fSuffix = uniform, ".fallback."+s.String()
 		}
 		fUnlitSrc, fUnlitSuffix = fSrc, fSuffix
 	}
@@ -705,6 +767,9 @@ func (r *Renderer) drawTerrainsOpaque(pass *gpu.RenderPass) {
 				boundHeader = true
 			}
 			gt.gpuMat.Bind(pass)
+			if r.shading == ShadingObjectID {
+				pass.SetBindGroup(terrainObjectIDGroup, gt.idGroup)
+			}
 			for _, chMesh := range gt.visibleChunks {
 				chMesh.Draw(pass)
 			}
@@ -769,6 +834,12 @@ func (r *Renderer) closeTerrains() error {
 		if gt.gpuMat != nil {
 			err = errors.Join(err, gt.gpuMat.Close())
 		}
+		if gt.idGroup != nil {
+			err = errors.Join(err, gt.idGroup.Close())
+		}
+		if gt.idBuf != nil {
+			err = errors.Join(err, gt.idBuf.Close())
+		}
 		for fi := range gt.foliage {
 			for pi := range gt.foliage[fi].parts {
 				fp := &gt.foliage[fi].parts[pi]
@@ -820,7 +891,57 @@ func (r *Renderer) closeTerrains() error {
 	if r.terrainLayout != nil {
 		err = errors.Join(err, r.terrainLayout.Close())
 	}
+	if r.terrainIDLayout != nil {
+		err = errors.Join(err, r.terrainIDLayout.Close())
+	}
 	return err
+}
+
+// ensureTerrainObjectIDGroups creates the terrainObjectIDGroup layout and, for each terrain, the uniform holding its objectIDHash and the bind group over it, the first time the ShadingObjectID terrain pipeline is made. It creates only what an earlier failed call left missing; closeTerrains closes them.
+func (r *Renderer) ensureTerrainObjectIDGroups() error {
+	if r.terrainIDLayout == nil {
+		layout, err := r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+			Label:   r.label + ".terrain.id",
+			Entries: []gpu.BindGroupLayoutEntry{{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform}},
+		})
+		if err != nil {
+			return fmt.Errorf("scenemodel: terrain object ID layout: %w", err)
+		}
+		r.terrainIDLayout = layout
+	}
+	for ti := range r.terrains {
+		gt := &r.terrains[ti]
+		if gt.src == nil {
+			continue
+		}
+		if gt.idBuf == nil {
+			var data [16]byte
+			binary.LittleEndian.PutUint32(data[:], objectIDHash(gt.src.Object))
+			buf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
+				Label:    fmt.Sprintf("%s.terrain.%d.id", r.label, ti),
+				Size:     uint64(len(data)),
+				Usage:    gpu.UsageUniform,
+				Data:     data[:],
+				Retained: r.opts.Retained,
+			})
+			if err != nil {
+				return fmt.Errorf("scenemodel: terrain %q object ID buffer: %w", gt.src.Object, err)
+			}
+			gt.idBuf = buf
+		}
+		if gt.idGroup == nil {
+			group, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+				Label:   fmt.Sprintf("%s.terrain.%d.id", r.label, ti),
+				Layout:  r.terrainIDLayout,
+				Entries: []gpu.BindGroupEntry{{Binding: 0, Buffer: gt.idBuf, Size: gt.idBuf.Size()}},
+			})
+			if err != nil {
+				return fmt.Errorf("scenemodel: terrain %q object ID bind group: %w", gt.src.Object, err)
+			}
+			gt.idGroup = group
+		}
+	}
+	return nil
 }
 
 func mat4Finite(m math3d.Mat4) bool {

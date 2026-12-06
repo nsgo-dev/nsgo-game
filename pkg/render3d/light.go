@@ -994,6 +994,8 @@ type PBRDrawUniform struct {
 	Fade float32
 	// UVTransform scales and offsets the texture coordinates a shader samples the material's textures at (uv * Scale + Offset), encoded after the visibility block. A zero Scale is {1, 1}, so the zero value is the identity.
 	UVTransform UVTransform
+	// ObjectID is a caller-defined stable identifier available to fragment shaders for auxiliary object-ID passes.
+	ObjectID uint32
 }
 
 // NewPBRDrawUniform constructs a [PBRDrawUniform] from an object-to-world model matrix and a [PBRMaterial],
@@ -1042,7 +1044,7 @@ func (u *PBRDrawUniform) Encode(dst []byte) []byte {
 	putVec4(dst[160:], u.Emissive)
 	binary.LittleEndian.PutUint32(dst[176:], EffectiveLayer(u.Layer))
 	binary.LittleEndian.PutUint32(dst[180:], encodeDissolveU16(u.Fade))
-	binary.LittleEndian.PutUint32(dst[184:], 0)
+	binary.LittleEndian.PutUint32(dst[184:], u.ObjectID)
 	binary.LittleEndian.PutUint32(dst[188:], 0)
 	uvt := u.UVTransform.Normalized()
 	putVec4(dst[192:], math3d.Vec4{X: uvt.Scale[0], Y: uvt.Scale[1], Z: uvt.Offset[0], W: uvt.Offset[1]})
