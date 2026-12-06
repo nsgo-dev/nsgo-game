@@ -406,7 +406,7 @@ In release builds (`-tags release`) `WatchResources` does nothing.
 
 ### Shader materials
 
-Set `shader` to a project-relative `.wgsl` or `.kage` file and use `params.float`, `params.vec2`, `params.vec3`, `params.vec4`, `params.color` and `params.texture` for typed uniform values. A shader material cannot set the built-in surface fields (`texture`, `procedural`, `metallic`, `roughness`, `transmission`, `ior`, `emissive`, `unlit`, the texture maps, `vertexColors`, `shading`, `toon` and `outline`), and `params` requires `shader`. Each parameter name, which is the uniform's, appears in one map only, numbers must be finite, and maps are written in sorted key order. Nothing draws a shader material from a material file yet: `scenemodel` does not bind it to a `render3d.CustomMaterial`.
+Set `shader` to a project-relative `.wgsl` or `.kage` file and use `params.float`, `params.vec2`, `params.vec3`, `params.vec4`, `params.color` and `params.texture` for typed uniform values. A shader material cannot set the built-in surface fields (`texture`, `procedural`, `metallic`, `clearcoat`, `clearcoatRoughness`, `roughness`, `transmission`, `ior`, `emissive`, `unlit`, the texture maps, `vertexColors`, `shading`, `toon` and `outline`), and `params` requires `shader`. Each parameter name, which is the uniform's, appears in one map only, numbers must be finite, and maps are written in sorted key order. Nothing draws a shader material from a material file yet: `scenemodel` does not bind it to a `render3d.CustomMaterial`.
 
 ### Procedural textures
 

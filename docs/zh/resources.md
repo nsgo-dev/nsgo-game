@@ -406,7 +406,7 @@ w.WatchResources(lib, func(path string, err error) {
 
 ### 着色器材质
 
-将 `shader` 设置为项目相对的 `.wgsl` 或 `.kage` 文件，并使用 `params.float`、`params.vec2`、`params.vec3`、`params.vec4`、`params.color` 与 `params.texture` 提供类型化 uniform 值。着色器材质不能设置内置表面字段（`texture`、`procedural`、`metallic`、`roughness`、`transmission`、`ior`、`emissive`、`unlit`、各类贴图、`vertexColors`、`shading`、`toon` 与 `outline`），`params` 也必须与 `shader` 一起使用。每个参数名（即 uniform 名）只能出现在一个映射中，数值必须是有限数，映射按键名排序写出。目前还没有流程会根据材质文件绘制着色器材质：`scenemodel` 尚不会把它绑定到 `render3d.CustomMaterial`。
+将 `shader` 设置为项目相对的 `.wgsl` 或 `.kage` 文件，并使用 `params.float`、`params.vec2`、`params.vec3`、`params.vec4`、`params.color` 与 `params.texture` 提供类型化 uniform 值。着色器材质不能设置内置表面字段（`texture`、`procedural`、`metallic`、`clearcoat`、`clearcoatRoughness`、`roughness`、`transmission`、`ior`、`emissive`、`unlit`、各类贴图、`vertexColors`、`shading`、`toon` 与 `outline`），`params` 也必须与 `shader` 一起使用。每个参数名（即 uniform 名）只能出现在一个映射中，数值必须是有限数，映射按键名排序写出。目前还没有流程会根据材质文件绘制着色器材质：`scenemodel` 尚不会把它绑定到 `render3d.CustomMaterial`。
 
 ### 程序化纹理
 
