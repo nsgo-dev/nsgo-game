@@ -392,6 +392,11 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 			case TrackSpring:
 				resolveID(tr.Root)
 				resolveID(tr.Tip)
+				// The track names only root and tip, so walk up from tip and resolve the joints between them too; springChain3D needs every joint registered to find the chain through node parents, and evalSpring rotates only registered nodes.
+				for cur := tr.Tip; cur != "" && cur != tr.Root; {
+					cur = p.springParentID3D(s3.Node, cur)
+					resolveID(cur)
+				}
 				if tr.Spring != nil {
 					for _, c := range tr.Spring.Colliders {
 						resolveID(c.Object)

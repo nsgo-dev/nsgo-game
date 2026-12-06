@@ -565,3 +565,69 @@ tracks:
 		}
 	})
 }
+
+func TestTimelineSpringThroughACustomNodeLookup(t *testing.T) {
+	ref, refBuilt := newSpringPlayer(t, springTailScene, springTailRun)
+	built := buildSpringScene(t, springTailScene)
+	c, err := cutscene.Parse([]byte(springTailRun))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// The lookup names only what the cutscene asks for, so the player must find tail1 and tail2 itself.
+	p, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Node: func(id string) *scene3d.Node { return built.Objects[id] }}})
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer: %v", err)
+	}
+	for _, at := range []time.Duration{500 * time.Millisecond, 1200 * time.Millisecond} {
+		ref.Seek(at)
+		p.Seek(at)
+		got := springRotations(built)
+		assertSameRotations(t, "node lookup at "+at.String(), got, springRotations(refBuilt))
+		if got[1] == springRotations(buildSpringScene(t, springTailScene))[1] {
+			t.Fatalf("at %v: tail1 kept its rest rotation, want it simulated", at)
+		}
+	}
+}
+
+func TestTimelineSpringNestedChainReadsTheUnsimulatedPose(t *testing.T) {
+	const outer = `  - id: outer
+    kind: spring
+    root: tail0
+    tip: tail2
+    spring: {stiffness: 0.3, drag: 0.2, gravity: [0, -2, 0]}
+    clips:
+      - {start: 0s, duration: 4s}
+`
+	const inner = `  - id: inner
+    kind: spring
+    root: tail2
+    tip: tail3
+    spring: {stiffness: 1.5, drag: 0.4, gravity: [0, -1, 0]}
+    clips:
+      - {start: 0s, duration: 4s}
+`
+	const head = `version: 2
+kind: timeline
+length: 4s
+tracks:
+  - id: run
+    kind: actor
+    target: body
+    clips:
+      - {start: 0s, duration: 1s, action: move3d, fromPos: [0, 1, 0], toPos: [3, 1, 0], toRot: [0, 0, 0]}
+`
+	alone, aloneBuilt := newSpringPlayer(t, springTailScene, head+inner)
+	both, bothBuilt := newSpringPlayer(t, springTailScene, head+outer+inner)
+	for _, at := range []time.Duration{300 * time.Millisecond, 800 * time.Millisecond, 1500 * time.Millisecond} {
+		alone.Seek(at)
+		both.Seek(at)
+		if bothBuilt.Objects["tail1"].Local.Rot == aloneBuilt.Objects["tail1"].Local.Rot {
+			t.Fatalf("at %v: outer chain did not move tail1", at)
+		}
+		// inner's simulation steps never see outer's output, so its frame output must not either.
+		got, want := bothBuilt.Objects["tail2"].Local.Rot, aloneBuilt.Objects["tail2"].Local.Rot
+		if 1-math.Abs(float64(got.Dot(want))) > 1e-5 {
+			t.Fatalf("at %v: inner tail2 rotation %+v with outer chain, want %+v as without it", at, got, want)
+		}
+	}
+}

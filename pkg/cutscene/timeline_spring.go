@@ -9,6 +9,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
 )
 
 // springStepsPerSecond is the rate at which spring tracks advance their simulation, matching anim3d's fixed spring step.
@@ -36,6 +37,8 @@ type springTrackRuntime struct {
 	clip   int
 	steps  int64
 	weight float64
+	// out is the simulator's output for the current frame, computed by evalSpring's first pass and written by its second; it aliases the simulator's buffer.
+	out anim3d.Pose
 }
 
 // springColliderRuntime is a sphere collider of a spring track: a point offset in object's local space.
@@ -269,10 +272,11 @@ func (p *TimelinePlayer) stepSpring(rt *springTrackRuntime, dt float32) {
 	rt.sim.Apply(rt.pose, model, dt)
 }
 
-// evalSpring writes each spring track's simulated rotations over the frame's pose, in file order after ik and splineik tracks and before camera tracks. advanceSprings has already brought the simulator to at; the simulated tails are applied to the joints' current transforms without integrating, and blended over the current local rotations by the clip's ease weight. Outside clips nothing is written, so the joints keep the rotations the other tracks give.
+// evalSpring writes each spring track's simulated rotations over the frame's pose, in file order after ik and splineik tracks and before camera tracks. advanceSprings has already brought the simulator to at; the simulated tails are applied to the joints' current transforms without integrating, and blended over the current local rotations by the clip's ease weight. Every active track reads its inputs before any spring track writes, so a chain below another spring chain sees the same unsimulated pose its simulation steps saw (samplePose3D runs no spring track). Outside clips nothing is written, so the joints keep the rotations the other tracks give.
 func (p *TimelinePlayer) evalSpring() {
 	for i := range p.springTracks {
 		rt := &p.springTracks[i]
+		rt.out = anim3d.Pose{}
 		if !rt.resolved || rt.weight <= 0 {
 			continue
 		}
@@ -280,13 +284,38 @@ func (p *TimelinePlayer) evalSpring() {
 		if !ok {
 			continue
 		}
-		out := rt.sim.Apply(rt.pose, model, 0)
+		rt.out = rt.sim.Apply(rt.pose, model, 0)
+	}
+	for i := range p.springTracks {
+		rt := &p.springTracks[i]
+		if len(rt.out.Joints) == 0 {
+			continue
+		}
 		for j, id := range rt.joints[:len(rt.joints)-1] {
-			q := out.Joints[j].Rot
+			q := rt.out.Joints[j].Rot
 			if rt.weight < 1 {
 				q = rt.pose.Joints[j].Rot.Slerp(q, float32(rt.weight))
 			}
 			p.writeLocalRot3D(id, q.Norm())
 		}
 	}
+}
+
+// springParentID3D returns the ID of id's parent for resolving a spring chain through a Scene3DTarget.Node lookup, or "" when it has none. It takes the parent node's ID from its *sceneformat.ObjectDoc user data or its name (as scenemodel builds them), accepted only when lookup maps that ID back to the same node, and falls back to the scene document's hierarchy.
+func (p *TimelinePlayer) springParentID3D(lookup func(string) *scene3d.Node, id string) string {
+	if n := lookup(id); n != nil {
+		if parent := n.Parent(); parent != nil {
+			candidate := parent.Name
+			if o, ok := parent.UserData.(*sceneformat.ObjectDoc); ok && o != nil {
+				candidate = o.ID
+			}
+			if candidate != "" && lookup(candidate) == parent {
+				return candidate
+			}
+		}
+	}
+	if po := p.docParents[id]; po != nil {
+		return po.ID
+	}
+	return ""
 }
