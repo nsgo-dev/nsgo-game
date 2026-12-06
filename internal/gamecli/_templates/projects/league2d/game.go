@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/placeholder"
@@ -98,6 +100,16 @@ type leagueGame struct {
 	newBest, saveFailed  *core.Signal[bool]
 	boards               *core.Signal[boardsState]
 	standings            *core.Signal[syncResult]
+	creditsView          *core.Signal[gameui.CreditsOverlayView]
+}
+
+func (g *leagueGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 // Root is the game, playing against the server its launch names.
@@ -127,8 +139,9 @@ func root(cx *core.Scope, l Launch, started func(*leagueGame)) core.Node {
 		over:       core.NewSignal(cx, false),
 		newBest:    core.NewSignal(cx, false),
 		saveFailed: core.NewSignal(cx, false),
-		boards:     core.NewSignal(cx, boardsLoading),
-		standings:  core.NewSignalFunc(cx, syncResult{}, func(a, b syncResult) bool { return false }),
+		boards:      core.NewSignal(cx, boardsLoading),
+		standings:   core.NewSignalFunc(cx, syncResult{}, func(a, b syncResult) bool { return false }),
+		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	g.round = newRound(cfg, g.seeds.Uint64())
 	g.loadScores()
@@ -149,6 +162,11 @@ func root(cx *core.Scope, l Launch, started func(*leagueGame)) core.Node {
 		core.Canvas{TestID: "game-canvas", Label: "Track", Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0)}, OnPress: func(core.PressEvent) { g.press() }, Draw: g.draw},
 		g.hud(),
 		core.Show{When: g.over.Get, Then: g.results},
+		gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+			View:     g.creditsView.Get,
+			OnChange: g.creditsView.Set,
+			Credits:  g.appCredits(),
+		}),
 	}}
 }
 

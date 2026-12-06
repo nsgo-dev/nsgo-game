@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/online/liveops"
@@ -58,6 +60,16 @@ type tapGame struct {
 	canvasScale       *core.Signal[float32]
 	canvasSampling    *core.Signal[core.ImageSampling]
 	saveNotice        *core.Signal[saveNotice]
+	creditsView       *core.Signal[gameui.CreditsOverlayView]
+}
+
+func (g *tapGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 func Root(cx *core.Scope) core.Node {
@@ -96,6 +108,7 @@ func newTapRoot(cx *core.Scope, opts tapOptions) core.Node {
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
 		saveNotice:     core.NewSignal(cx, saveNotice{}),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	if opts.adHost != nil {
 		g.ads = liveops.NewAds(liveops.AdsOptions{
@@ -133,6 +146,11 @@ func newTapRoot(cx *core.Scope, opts tapOptions) core.Node {
 						Then: g.saveNoticeView,
 					},
 					g.arenaView(),
+					gameui.CreditsOverlay(playScope, gameui.CreditsOverlayConfig{
+						View:     g.creditsView.Get,
+						OnChange: g.creditsView.Set,
+						Credits:  g.appCredits(),
+					}),
 				}}
 			},
 			Else: func(*core.Scope) core.Node {
@@ -213,28 +231,42 @@ func (g *tapGame) arenaView() core.Node {
 }
 
 func (g *tapGame) hudView() core.Node {
-	return core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Direction: core.Row, JustifyContent: core.JustifySpaceBetween, Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea)}, Children: []core.Node{
+	return core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter, Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea)}, Children: []core.Node{
 		core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{Background: core.RGBA(0x1f2937, .9), CornerRadius: 10, Padding: core.Symmetric(8, 14)}, Children: []core.Node{
 			core.Text{TestID: "score", ContentFunc: func() string { return fmt.Sprintf("Score: %d", g.score.Get()) }, Style: core.Style{Color: core.RGB(0xf9fafb), FontSize: 18, FontWeight: core.FontWeightBold}},
 			core.Text{ContentFunc: func() string { return fmt.Sprintf("Best: %d", g.best.Get()) }, Style: core.Style{Color: core.RGB(0x9ca3af), FontSize: 12}},
 		}},
-		core.Show{
-			When: func() bool { return !g.gameOver.Get() },
-			Then: func(*core.Scope) core.Node {
-				return base.Button{
-					TestID: "hud-retry",
-					OnPress: func(ev core.PressEvent) {
-						if ev.Keyboard {
-							g.actions.Reset()
-						}
-						g.requestRetry()
-					},
-					Label:    "Retry",
-					Style:    core.Style{Background: core.RGBA(0x2563eb, .9), CornerRadius: 10, Padding: core.Symmetric(10, 16)},
-					Children: []core.Node{core.Text{Content: "Retry", Style: core.Style{Color: core.RGB(0xffffff), FontWeight: core.FontWeightBold}}},
-				}
+		core.View{Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter}, Children: []core.Node{
+			base.Button{
+				TestID: "open-about",
+				OnPress: func(ev core.PressEvent) {
+					if ev.Keyboard {
+						g.actions.Reset()
+					}
+					g.creditsView.Set(gameui.CreditsOverlayAbout)
+				},
+				Label:    "About",
+				Style:    core.Style{Background: core.RGBA(0x374151, .9), CornerRadius: 10, Padding: core.Symmetric(10, 14)},
+				Children: []core.Node{core.Text{Content: "About", Style: core.Style{Color: core.RGB(0xf9fafb), FontWeight: core.FontWeightBold}}},
 			},
-		},
+			core.Show{
+				When: func() bool { return !g.gameOver.Get() },
+				Then: func(*core.Scope) core.Node {
+					return base.Button{
+						TestID: "hud-retry",
+						OnPress: func(ev core.PressEvent) {
+							if ev.Keyboard {
+								g.actions.Reset()
+							}
+							g.requestRetry()
+						},
+						Label:    "Retry",
+						Style:    core.Style{Background: core.RGBA(0x2563eb, .9), CornerRadius: 10, Padding: core.Symmetric(10, 16)},
+						Children: []core.Node{core.Text{Content: "Retry", Style: core.Style{Color: core.RGB(0xffffff), FontWeight: core.FontWeightBold}}},
+					}
+				},
+			},
+		}},
 	}}
 }
 

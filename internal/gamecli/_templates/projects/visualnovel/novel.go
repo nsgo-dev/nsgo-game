@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/dialogue"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -171,6 +173,17 @@ type novel struct {
 	quality        *quality.Selector
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
+	cx             *core.Scope
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
+}
+
+func (n *novel) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 // Root is the game's root NSGo component.
@@ -196,7 +209,9 @@ func newNovel(cx *core.Scope) *novel {
 		panic(err)
 	}
 	n := &novel{
+		cx:           cx,
 		story:        st,
+		creditsView:  core.NewSignal(cx, gameui.CreditsOverlayNone),
 		actions:      input.NewActions(),
 		saves:        save.NewStorageStore(cx.Storage(), storagePrefix),
 		blockedSaves: map[string]error{},

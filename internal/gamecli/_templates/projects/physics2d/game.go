@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"math"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -78,6 +80,7 @@ type aimKey struct {
 
 // toppleGame is the whole game: the levels and the player's progress, the level being played, the aim, and what the stage draws between steps.
 type toppleGame struct {
+	cx       *core.Scope
 	levels   *LevelFile
 	tuning   *Tuning
 	actions  *input.Actions
@@ -118,8 +121,18 @@ type toppleGame struct {
 	cursor     *core.Signal[int]
 	hud        *core.Signal[hudState]
 	saved      *core.Signal[int]
-	frame      *core.Signal[uint64]
-	saveNotice *core.Signal[saveNotice]
+	frame       *core.Signal[uint64]
+	saveNotice  *core.Signal[saveNotice]
+	creditsView *core.Signal[gameui.CreditsOverlayView]
+}
+
+func (g *toppleGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 // Root is the game's root NSGo component: the level select, or a level on a full-screen Canvas driven by a fixed-step game.Loop with native controls above it.
@@ -136,6 +149,7 @@ func newToppleGame(cx *core.Scope) *toppleGame {
 	cx.RequestOrientation(core.OrientationLandscape)
 	locale := l10n.TemplateLocale(cx.Env().Locale(), []string{"en", "zh"})
 	g := &toppleGame{
+		cx:         cx,
 		levels:     Levels,
 		tuning:     Physics,
 		actions:    input.NewActions(),
@@ -146,8 +160,9 @@ func newToppleGame(cx *core.Scope) *toppleGame {
 		cursor:     core.NewSignal(cx, 0),
 		hud:        core.NewSignal(cx, hudState{}),
 		saved:      core.NewSignal(cx, 0),
-		frame:      core.NewSignal(cx, uint64(0)),
-		saveNotice: core.NewSignal(cx, saveNotice{}),
+		frame:       core.NewSignal(cx, uint64(0)),
+		saveNotice:  core.NewSignal(cx, saveNotice{}),
+		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	for i, a := range []string{actionUp, actionDown, actionLeft, actionRight} {
 		g.keys[i].action = a

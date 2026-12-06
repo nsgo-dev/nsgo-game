@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/importsettings"
 	"github.com/nsgo-dev/game/pkg/project"
 	"github.com/nsgo-dev/game/pkg/tooling/credits"
@@ -339,5 +340,83 @@ func TestMarkdownReportsEditedGeneratedAsset(t *testing.T) {
 	}}))
 	if !strings.Contains(got, "## Generated asset integrity") || !strings.Contains(got, "`art/hero.png` — edited after generation") {
 		t.Fatalf("markdown = %q, want edited generated asset section", got)
+	}
+}
+
+func TestWriteResourcesYAMLPreservesTeamAndIsDeterministic(t *testing.T) {
+	root := t.TempDir()
+	resDir := filepath.Join(root, "resources")
+	if err := os.MkdirAll(resDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	authored, err := gameui.MarshalCreditsFile(gameui.CreditsFile{
+		Title:      "Old Title",
+		AppVersion: "0.1.0",
+		Build:      "dev",
+		Team:       []gameui.CreditPerson{{Name: "Lin", Role: "Design"}, {Name: "Bo", Role: "Audio"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(resDir, credits.ResourcesFileName), authored, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entries := []credits.Entry{
+		{Asset: "art/zeta.png", Credit: importsettings.Credit{Author: "Zoe", License: "CC-BY-4.0", Source: "https://example.com/zeta", Notice: "Copyright 2026 Zoe"}},
+		{Asset: "art/alpha.png", Credit: importsettings.Credit{Author: "Kenney", License: "CC0-1.0"}},
+	}
+	path, err := credits.WriteResourcesYAML(root, "Star Run", "1.2.3", entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := gameui.ParseCreditsFile(first)
+	if err != nil {
+		t.Fatalf("ParseCreditsFile: %v", err)
+	}
+	if parsed.Title != "Star Run" || parsed.AppVersion != "1.2.3" || parsed.Build != "dev" {
+		t.Fatalf("metadata = %+v", parsed)
+	}
+	if len(parsed.Team) != 2 || parsed.Team[0].Name != "Lin" || parsed.Team[1].Role != "Audio" {
+		t.Fatalf("team not preserved: %+v", parsed.Team)
+	}
+	if len(parsed.Entries) != 2 || parsed.Entries[0].Name != "art/alpha.png" || parsed.Entries[1].Name != "art/zeta.png" || parsed.Entries[1].Source != "https://example.com/zeta" || parsed.Entries[1].Notice != "Copyright 2026 Zoe" {
+		t.Fatalf("entries = %+v", parsed.Entries)
+	}
+	if _, err := credits.WriteResourcesYAML(root, "Star Run", "1.2.3", entries); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatalf("WriteResourcesYAML not deterministic:\n%s\n---\n%s", first, second)
+	}
+}
+
+func TestAssetsSkipsResourcesCreditsYAML(t *testing.T) {
+	root := t.TempDir()
+	resDir := filepath.Join(root, "resources")
+	if err := os.MkdirAll(resDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(resDir, "credits.yaml"), []byte("version: 1\ntitle: Demo\nappVersion: \"1.0\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(resDir, "level.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := credits.Assets(root, &project.Assets{
+		Manifest: &project.ManifestTarget{In: "resources", Out: "gen/assets_gen.go"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "resources/level.yaml" {
+		t.Fatalf("Assets = %v, want [resources/level.yaml]", got)
 	}
 }

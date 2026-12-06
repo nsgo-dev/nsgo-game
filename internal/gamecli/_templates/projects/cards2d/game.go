@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"time"
 
 	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/cards"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -54,7 +56,16 @@ func root(cx *core.Scope, started func(*cardGame)) core.Node {
 	if started != nil {
 		started(g)
 	}
-	return g.view()
+	return g.view(cx)
+}
+
+func (g *cardGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 // cardGame ties a table to the screen: the loop steps its cards' moves and the player's input, the Canvas draws it in the virtual resolution of game.yaml, and the game is saved after every move.
@@ -86,6 +97,7 @@ type cardGame struct {
 	quality        *quality.Selector
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
 }
 
 // newCardGame loads the rules and the table's layout, and resumes the saved game from storage or deals the next one.
@@ -122,6 +134,7 @@ func newCardGame(cx *core.Scope, storage core.Storage) (*cardGame, error) {
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)

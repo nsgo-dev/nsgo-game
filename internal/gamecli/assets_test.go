@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/project"
 	"golang.org/x/image/font/gofont/goregular"
 )
@@ -535,5 +536,47 @@ func TestAssetsReportsPluginOwnedSources(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("stdout =\n%s\nwant %q", out, want)
 		}
+	}
+}
+
+func TestAssetsWritesResourcesCreditsYAMLUnlessBeside(t *testing.T) {
+	projectPath := newAssetsProject(t)
+	root := filepath.Dir(projectPath)
+	sidecar := "version: 2\ncredit:\n  author: Kenney\n  license: CC0-1.0\n  source: https://kenney.nl\n  notice: Public domain.\n"
+	if err := os.WriteFile(filepath.Join(root, "art/ui/dot.png.import.yaml"), []byte(sidecar), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"assets", "-in", projectPath}, a); code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, stderr)
+	}
+	resCredits := filepath.Join(root, "resources", "credits.yaml")
+	raw, err := os.ReadFile(resCredits)
+	if err != nil {
+		t.Fatalf("expected resources/credits.yaml to be written: %v", err)
+	}
+	cf, err := gameui.ParseCreditsFile(raw)
+	if err != nil {
+		t.Fatalf("ParseCreditsFile: %v", err)
+	}
+	if cf.Title != "Test Game" || cf.AppVersion != "0.1.0" || len(cf.Entries) != 1 || cf.Entries[0].Name != "art/ui/dot.png" || cf.Entries[0].Author != "Kenney" || cf.Entries[0].License != "CC0-1.0" || cf.Entries[0].Source != "https://kenney.nl" || cf.Entries[0].Notice != "Public domain." {
+		t.Fatalf("unexpected credits file: %+v", cf)
+	}
+
+	// With export.credits: beside, game assets leaves resources/credits.yaml unwritten.
+	if err := os.Remove(resCredits); err != nil {
+		t.Fatal(err)
+	}
+	besideCfg := assetsProjectHead + "export:\n  credits: beside\nassets:\n  atlases:\n    - name: ui\n      in: art/ui\n      out: assets\n  manifest:\n    in: assets\n    out: gen/assets_gen.go\n"
+	if err := os.WriteFile(projectPath, []byte(besideCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"assets", "-in", projectPath}, a); code != 0 {
+		t.Fatalf("beside exit %d (stderr: %s)", code, stderr)
+	}
+	if _, err := os.Stat(resCredits); !os.IsNotExist(err) {
+		t.Fatalf("expected no resources/credits.yaml with export.credits: beside, stat err = %v", err)
 	}
 }

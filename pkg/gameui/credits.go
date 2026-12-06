@@ -8,8 +8,12 @@ type CreditEntry struct {
 	Author string `yaml:"author,omitempty"`
 	// License is the optional license name or SPDX identifier, such as "CC0-1.0" or "MIT".
 	License string `yaml:"license,omitempty"`
+	// Source is the optional origin of the asset, such as a URL or pack name.
+	Source string `yaml:"source,omitempty"`
 	// URL is the optional address of the asset's source or license text.
 	URL string `yaml:"url,omitempty"`
+	// Notice is optional license text or copyright notice shipped with the asset.
+	Notice string `yaml:"notice,omitempty"`
 }
 
 // Credits groups app version/build metadata and acknowledgements.

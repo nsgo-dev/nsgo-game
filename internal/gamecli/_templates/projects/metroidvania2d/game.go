@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -58,6 +60,7 @@ type metroidvaniaGame struct {
 	frame             *core.Signal[uint64]
 	canvasScale       *core.Signal[float32]
 	canvasSampling    *core.Signal[core.ImageSampling]
+	creditsView       *core.Signal[gameui.CreditsOverlayView]
 }
 
 // Root is the game's root NSGo component: the world drawn on a full-window Canvas by a fixed-step game.Loop, with a native HUD on top.
@@ -103,6 +106,7 @@ func newRoot(cx *core.Scope, hook func(*metroidvaniaGame)) core.Node {
 		frame:             core.NewSignal(cx, uint64(0)),
 		canvasScale:       core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling:    core.NewSignal(cx, qual.CanvasSampling()),
+		creditsView:       core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
@@ -311,7 +315,21 @@ func (g *metroidvaniaGame) view(cx *core.Scope) core.Node {
 				Then: func(*core.Scope) core.Node { return g.endPanel() },
 			},
 			reconnectPanel(g.strings, g.controllerWaiting),
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 		},
+	}
+}
+
+func (g *metroidvaniaGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
 	}
 }
 
@@ -433,6 +451,7 @@ func (g *metroidvaniaGame) pausePanel() core.Node {
 				core.View{Style: core.Style{Direction: core.Row, Gap: 10}, Children: []core.Node{
 					textButton("resume", t("pause.resume"), func() { g.paused.Set(false); g.actions.Reset() }),
 					textButton("new-game", t("pause.newGame"), g.newGame),
+					textButton("open-about", "About", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 				}},
 			},
 		}},

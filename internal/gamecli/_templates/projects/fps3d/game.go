@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"time"
@@ -31,9 +32,10 @@ type session struct {
 	controllerWaiting *core.Signal[bool]
 	quit              core.Node
 
-	hud    *core.Signal[hudState]
-	tick   *core.Signal[uint64]
-	gpuErr *core.Signal[string]
+	hud         *core.Signal[hudState]
+	tick        *core.Signal[uint64]
+	gpuErr      *core.Signal[string]
+	creditsView *core.Signal[gameui.CreditsOverlayView]
 }
 
 // hudState is everything the HUD shows; it changes only when one of its fields does, so the HUD rebuilds rarely.
@@ -74,6 +76,7 @@ func newSession(cx *core.Scope) *session {
 		hud:               core.NewSignal(cx, hudState{}),
 		tick:              core.NewSignal(cx, uint64(0)),
 		gpuErr:            core.NewSignal(cx, ""),
+		creditsView:       core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	s.touch.BindActions(s.actions)
 	s.touch.Haptics = input.NewHaptics(cx)
@@ -127,10 +130,25 @@ func (s *session) view(cx *core.Scope) core.Node {
 		Children: []core.Node{
 			s.arenaView(cx),
 			s.hudView(),
+			s.pausePanel(),
 			s.endPanel(),
 			reconnectPanel(cx, s.controllerWaiting),
 			s.quit,
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     s.creditsView.Get,
+				OnChange: s.creditsView.Set,
+				Credits:  s.appCredits(),
+			}),
 		},
+	}
+}
+
+func (s *session) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
 	}
 }
 
@@ -306,15 +324,17 @@ func (s *session) hudView() core.Node {
 		}
 	}
 	return core.View{
-		PointerEvents: core.PointerEventsNone,
+		PointerEvents: core.PointerEventsBoxNone,
 		Style: core.Style{
 			Position:       core.Absolute,
 			Top:            core.Pt(0),
 			Left:           core.Pt(0),
 			Right:          core.Pt(0),
 			Direction:      core.Row,
+			Wrap:           core.Wrap,
 			JustifyContent: core.JustifySpaceBetween,
 			AlignItems:     core.AlignStart,
+			Gap:            8,
 			Padding:        core.All(16),
 			PaddingEnv:     core.EnvAll(core.EnvSafeArea),
 		},
@@ -329,10 +349,61 @@ func (s *session) hudView() core.Node {
 				}),
 			),
 			text("status", 20, statusLine),
-			panel(
-				text("wave", 18, func(h hudState) string { return fmt.Sprintf("Wave %d / %d", h.wave, h.waves) }),
-				text("enemies", 14, func(h hudState) string { return fmt.Sprintf("Enemies %d", h.enemies) }),
-			),
+			core.View{
+				PointerEvents: core.PointerEventsBoxNone,
+				Style:         core.Style{AlignItems: core.AlignEnd, Gap: 6},
+				Children: []core.Node{
+					panel(
+						text("wave", 18, func(h hudState) string { return fmt.Sprintf("Wave %d / %d", h.wave, h.waves) }),
+						text("enemies", 14, func(h hudState) string { return fmt.Sprintf("Enemies %d", h.enemies) }),
+					),
+					base.Button{
+						TestID: "pause-button",
+						Label:  "Pause",
+						OnPress: func(core.PressEvent) {
+							if !s.match.over() {
+								s.paused = true
+								s.actions.UnlockPointer()
+								s.publish()
+							}
+						},
+						Style:    core.Style{Background: core.RGB(0x0284c7), CornerRadius: 10, Padding: core.Symmetric(6, 12)},
+						Children: []core.Node{core.Text{Content: "Pause", Style: core.Style{Color: core.RGB(0xf8fafc), FontSize: 13, FontWeight: core.FontWeightBold}}},
+					},
+				},
+			},
+		},
+	}
+}
+
+func (s *session) pausePanel() core.Node {
+	btn := func(id, label string, onPress func()) core.Node {
+		return base.Button{
+			TestID:   id,
+			Label:    label,
+			OnPress:  func(core.PressEvent) { onPress() },
+			Style:    core.Style{Background: core.RGB(0x0284c7), CornerRadius: 10, Padding: core.Symmetric(10, 20)},
+			Children: []core.Node{core.Text{Content: label, Style: core.Style{Color: core.RGB(0xf8fafc), FontSize: 15, FontWeight: core.FontWeightBold}}},
+		}
+	}
+	return core.Show{
+		When: func() bool { return s.hud.Get().paused },
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				TestID: "pause-menu",
+				Style: core.Style{
+					Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0),
+					JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter,
+					Background: core.RGBA(0x020617, 0.55),
+				},
+				Children: []core.Node{core.View{
+					Style: core.Style{AlignItems: core.AlignCenter, Gap: 10, Padding: core.Symmetric(18, 28), CornerRadius: 12, Background: core.RGBA(0x0f172a, 0.92)},
+					Children: []core.Node{
+						btn("resume", "Resume", func() { s.paused = false; s.publish() }),
+						btn("open-about", "About", func() { s.creditsView.Set(gameui.CreditsOverlayAbout) }),
+					},
+				}},
+			}
 		},
 	}
 }

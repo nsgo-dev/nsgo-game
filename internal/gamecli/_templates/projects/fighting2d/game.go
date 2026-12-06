@@ -104,6 +104,7 @@ type fightingGame struct {
 	assist          *a11y.Assist
 	captions        *a11y.CaptionTrack
 	video           *screen.Video
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
 }
 
 // Root is the game's root NSGo component.
@@ -143,6 +144,7 @@ func newFightingGame(cx *core.Scope) *fightingGame {
 		disconnected:   core.NewSignal(cx, [2]bool{}),
 		hud:            core.NewSignal(cx, hudState{}),
 		result:         core.NewSignal(cx, ""),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 		frame:          core.NewSignal(cx, uint64(0)),
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),

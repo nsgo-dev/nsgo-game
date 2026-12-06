@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -20,7 +21,7 @@ var (
 )
 
 // view returns the game's view: a status bar, the battlefield canvas with the end-of-game banner over it, and the toolbar.
-func (g *Game) view() core.Node {
+func (g *Game) view(cx *core.Scope) core.Node {
 	return core.View{
 		Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Background: colorBackground},
 		Children: []core.Node{
@@ -53,6 +54,11 @@ func (g *Game) view() core.Node {
 				},
 			},
 			g.toolbar(),
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 		},
 	}
 }
@@ -150,6 +156,11 @@ func (g *Game) toolbar() core.Node {
 			},
 			press:    g.act(g.TogglePause),
 			disabled: func() bool { return hud().Outcome != Playing },
+		}),
+		button(buttonSpec{
+			id:    "open-about",
+			label: func() string { return "About" },
+			press: func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
 		}),
 	)
 	return core.View{

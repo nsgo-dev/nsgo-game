@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/match3"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -158,6 +160,16 @@ type gemGame struct {
 	quality        *quality.Selector
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
+}
+
+func (g *gemGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 // Root is the game's root NSGo component: the level map, or a level on a full-screen Canvas driven by a fixed-step game.Loop with native controls above it.
@@ -198,6 +210,7 @@ func newGemGame(cx *core.Scope) *gemGame {
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)

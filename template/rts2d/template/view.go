@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -47,6 +48,7 @@ type rootSkirmish struct {
 	version        *core.Signal[uint64]
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
 	state          hudState
 	quit           core.Node
 }
@@ -71,6 +73,7 @@ func newRootSkirmish(cx *core.Scope) *rootSkirmish {
 		version:        core.NewSignal(cx, uint64(0)),
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
@@ -137,7 +140,21 @@ func (g *rootSkirmish) view(cx *core.Scope) core.Node {
 			g.commandBar(),
 			g.overlay(),
 			g.quit,
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 		},
+	}
+}
+
+func (g *rootSkirmish) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
 	}
 }
 
@@ -284,6 +301,7 @@ func (g *rootSkirmish) overlay() core.Node {
 									g.togglePause()
 								}
 							}, nil),
+							button("About", "open-about", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }, nil),
 						},
 					},
 				},

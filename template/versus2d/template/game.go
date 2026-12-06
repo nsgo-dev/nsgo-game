@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"sync"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/fighting"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/online/netplay"
 	"github.com/nsgo-dev/game/pkg/screen"
@@ -67,8 +69,9 @@ type versusGame struct {
 	code    *core.Signal[string]
 	result  *core.Signal[string]
 	showNet *core.Signal[bool]
-	frame   *core.Signal[uint64]
-	pending *core.Signal[bool]
+	frame       *core.Signal[uint64]
+	pending     *core.Signal[bool]
+	creditsView *core.Signal[gameui.CreditsOverlayView]
 
 	// openMu guards the hand-over of a room opened off the UI goroutine: pendingTx holds a joined room until the UI goroutine takes it, and dispose closes one it never took, so a room joined as the screens go away does not keep a seat.
 	openMu    sync.Mutex
@@ -108,8 +111,9 @@ func newVersusGame(cx *core.Scope, l Launch) *versusGame {
 		code:     core.NewSignal(cx, ""),
 		result:   core.NewSignal(cx, ""),
 		showNet:  core.NewSignal(cx, false),
-		frame:    core.NewSignal(cx, uint64(0)),
-		pending:  core.NewSignal(cx, false),
+		frame:       core.NewSignal(cx, uint64(0)),
+		pending:     core.NewSignal(cx, false),
+		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	g.viewport, _ = Project.Viewport()
 	for i := range 2 {
@@ -488,7 +492,21 @@ func (g *versusGame) render() core.Node {
 			core.Show{When: is(screenTitle), Then: func(*core.Scope) core.Node { return g.title() }},
 			core.Show{When: is(screenRoom), Then: func(*core.Scope) core.Node { return g.room() }},
 			core.Show{When: is(screenResult), Then: func(*core.Scope) core.Node { return g.resultMenu() }},
+			gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 		},
+	}
+}
+
+func (g *versusGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
 	}
 }
 
@@ -539,6 +557,7 @@ func (g *versusGame) title() core.Node {
 				ui.Button{TestID: "join", Text: "Join", Variant: ui.ButtonSecondary, Disabled: func() bool { return busy() || g.code.Get() == "" }, OnPress: g.join},
 			},
 		},
+		ui.Button{TestID: "open-about", Text: "About", Variant: ui.ButtonSecondary, OnPress: func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }},
 		g.statusLine(),
 	)
 }

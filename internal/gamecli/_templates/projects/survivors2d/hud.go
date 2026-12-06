@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -191,11 +192,13 @@ func (g *survivors) menus() core.Node {
 				heading(Project.Title()),
 				core.Text{Content: g.data.stage.Name, Style: core.Style{Color: mutedColor, FontSize: 14}},
 				button("start", "Start", g.start),
+				button("open-about", "About", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 			)),
 			when(func() bool { return g.phase.Get() == phasePlaying && g.paused.Get() }, menu("pause-menu",
 				heading("Paused"),
 				button("resume", "Resume", func() { g.setPaused(false) }),
 				button("restart", "Restart", g.start),
+				button("pause-about", "About", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 			)),
 			when(func() bool { return g.phase.Get() == phaseEnded }, core.Dynamic(func(*core.Scope) core.Node {
 				_ = g.phase.Get()

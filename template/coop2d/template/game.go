@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/online/netplay"
 	"github.com/nsgo-dev/nsgo/core"
@@ -63,9 +65,10 @@ type roomClient struct {
 	// frame changes on every step, so the screens read the session again.
 	frame   *core.Signal[uint64]
 	joined  *core.Signal[bool]
-	status  *core.Signal[string]
-	code    *core.Signal[string]
-	pending bool
+	status      *core.Signal[string]
+	code        *core.Signal[string]
+	creditsView *core.Signal[gameui.CreditsOverlayView]
+	pending     bool
 
 	// openMu guards the hand-over of a session opened off the UI goroutine, so one that arrives after the screens are gone is detached.
 	openMu   sync.Mutex
@@ -92,8 +95,9 @@ func roomScreenWithHook(cx *core.Scope, l Launch, hook func(*roomClient)) core.N
 		touch:  touch,
 		frame:  core.NewSignal(cx, uint64(0)),
 		joined: core.NewSignal(cx, false),
-		status: core.NewSignal(cx, ""),
-		code:   core.NewSignal(cx, ""),
+		status:      core.NewSignal(cx, ""),
+		code:        core.NewSignal(cx, ""),
+		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	c.actions = input.NewActions()
 	Project.BindInput(c.actions)
@@ -124,7 +128,21 @@ func roomScreenWithHook(cx *core.Scope, l Launch, hook func(*roomClient)) core.N
 					return core.Text{TestID: "status", ContentFunc: c.status.Get, Style: core.Style{Position: core.Absolute, Bottom: core.Pt(16), Color: core.RGB(colorAlert)}}
 				},
 			},
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     c.creditsView.Get,
+				OnChange: c.creditsView.Set,
+				Credits:  c.appCredits(),
+			}),
 		},
+	}
+}
+
+func (c *roomClient) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
 	}
 }
 
@@ -153,6 +171,7 @@ func (c *roomClient) lobby(*core.Scope) core.Node {
 					ui.Button{TestID: "join", Text: "Join", Disabled: func() bool { return c.busy() || c.code.Get() == "" }, OnPress: c.join},
 				},
 			},
+			ui.Button{TestID: "open-about", Text: "About", Variant: ui.ButtonSecondary, OnPress: func() { c.creditsView.Set(gameui.CreditsOverlayAbout) }},
 		},
 	}
 }

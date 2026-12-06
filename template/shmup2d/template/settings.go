@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -93,6 +94,15 @@ func parseScaleMode(name string) screen.Mode {
 	return screen.ModeFit
 }
 
+func (g *shooter) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
+}
+
 // initSettings loads the player's settings, applies them before anything plays, and builds the settings menu, the first-launch accessibility prompt and the captions they drive. Call it once the sounds and controls exist.
 func (g *shooter) initSettings(cx *core.Scope) {
 	g.settingsStore = save.NewStorageSettingsStore(cx.Storage(), settingsKey)
@@ -137,6 +147,13 @@ func (g *shooter) initSettings(cx *core.Scope) {
 		// Each change is applied and saved at once, so leaving the menu never loses one.
 		AutoSave: true,
 		OnBack:   g.closeSettings,
+		About: &gameui.AboutPanelConfig{
+			Credits: g.appCredits(),
+			OnCredits: func() {
+				g.closeSettings()
+				g.creditsView.Set(gameui.CreditsOverlayCredits)
+			},
+		},
 	})
 	// A saved file is applied at once, before the first sound, so its volumes, bindings and assists hold from the title screen on.
 	if g.settingsStore.Exists() {

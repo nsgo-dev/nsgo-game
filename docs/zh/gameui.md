@@ -848,17 +848,18 @@ view := credits.Credits()
 
 ## Credits 与 About 界面
 
-`NewCreditsScreen` 根据 `Credits`、排序后的资源条目、团队成员以及 `core.ThirdPartyNotices()` 生成可聚焦、可滚动的致谢界面。它填满布局时给定的区域，每一行都按这个宽度自动换行，所以较长的通知行在窄的手机屏幕上也能完整显示；通知比屏幕长时，NavUp 和 NavDown 会滚动浏览，滚到末尾后再按 NavDown 会把焦点移到返回按钮。没有第三方通知时（开发构建就是这样）显示 `CreditsText.NoNotices` 占位文本。`NewAboutPanel` 显示标题、版本、构建号、平台，以及设置了 `AboutPanelConfig.OS` 时的操作系统，并提供 Credits 按钮和返回操作。两个界面在标题、版本或构建号为空时都回退到 `core.App()`，返回按钮和 `NavBack`（手柄 B 键或 Escape）都会调用 `OnBack`。`CreditsText` 用于本地化界面文字，未设置的字段沿用 `DefaultCreditsText` 的英文默认值，切换语言时重新构建界面即可。`SettingsMenuConfig.OnAbout` 在设置页脚加入一个由 `SettingsText.About` 命名的 About 按钮，可以用 NavLeft 和 NavRight 在 Reset 与 Back 之间切换到它；未配置时页脚保持不变。
+`NewCreditsScreen` 根据 `Credits`、团队成员（保持书写顺序）、按许可证分组的资源条目（有 `Source`/`URL` 与 `Notice` 时一并展示）以及 `core.ThirdPartyNotices()` 生成可聚焦、可滚动的致谢界面。NSGo 内置声明中的每个模块标题都会以小标题形式显示（去除原始下划线），较长的声明按页切分（`NoticesPageLines`，默认 100 行）并提供上一页/下一页控件，避免一次性布局全部内容。界面填满布局区域并按宽度自动换行，确保在窄屏手机上也能完整阅读；单页内容超出屏幕时，NavUp 和 NavDown 滚动浏览，滚到底部后再按 NavDown 会把焦点移到返回按钮。没有第三方声明时（如开发构建）显示 `CreditsText.NoNotices` 占位文本。`NewAboutPanel` 显示标题、版本、构建号、平台，以及设置了 `AboutPanelConfig.OS` 时的操作系统版本，并提供用于支持工单的复制按钮（`OnCopy` / `SupportSummary`）、Credits 按钮和返回操作。两个界面在标题、版本或构建号为空时都回退到 `core.App()`，返回按钮和 `NavBack`（手柄 B 键或 Escape）都会调用 `OnBack`。`CreditsOverlay` 以原生 NSGo 弹窗形式把 About 和 Credits 流程挂载在任意游戏的根 `core.View` 上，自动从 `cx.Env()` 读取平台与系统版本、通过 `cx.SetClipboard` 复制支持信息，并在打开时通过 `cx.ReadAsset` 加载随包打包的 `asset:credits.yaml`。`CreditsText` 用于本地化界面文字，未设置的字段沿用 `DefaultCreditsText` 的英文默认值，切换语言时重新构建界面即可。`SettingsMenuConfig.About` 会在设置菜单中增加由 `SettingsText.About` 命名的可选 `SettingsTabAbout` 标签页，`SettingsMenuConfig.OnAbout` 则在设置页脚的 Reset 与 Back 之间加入可选 About 按钮；未配置时设置菜单保持原有五个标签页与页脚不变。
 
 ```go
 credits := gameui.NewCreditsScreen(gameui.CreditsScreenConfig{
     Credits: creditsFile.Credits(),
     Notices: core.ThirdPartyNotices(),
-    OnBack: closeCredits,
+    OnBack:  closeCredits,
 })
 about := gameui.NewAboutPanel(gameui.AboutPanelConfig{
-    Credits: creditsFile.Credits(),
+    Credits:   creditsFile.Credits(),
+    OnCopy:    func(summary string) { cx.SetClipboard(summary) },
     OnCredits: showCredits,
-    OnBack: closeAbout,
+    OnBack:    closeAbout,
 })
 ```

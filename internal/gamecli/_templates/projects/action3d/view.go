@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 
 	gamelib "github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/nsgo/base"
@@ -52,10 +54,11 @@ type play struct {
 	loop    *gamelib.Loop
 	alpha   float32
 
-	hud       *core.Signal[hudState]
-	paused    *core.Signal[bool]
-	padTick   *core.Signal[int]
-	gpuStatus *core.Signal[string]
+	hud         *core.Signal[hudState]
+	paused      *core.Signal[bool]
+	padTick     *core.Signal[int]
+	gpuStatus   *core.Signal[string]
+	creditsView *core.Signal[gameui.CreditsOverlayView]
 
 	// grace is how many steps left in which resuming ignores the hero's controls, and lossPaused whether the pause menu was opened by a controller loss, so a still-lost controller does not reopen it.
 	grace      int
@@ -89,10 +92,11 @@ func newPlay(cx *core.Scope) (*play, core.Node) {
 		g:         g,
 		actions:   input.NewActions(),
 		touch:     touch,
-		hud:       core.NewSignal(cx, g.hud()),
-		paused:    core.NewSignal(cx, false),
-		padTick:   core.NewSignal(cx, 0),
-		gpuStatus: core.NewSignal(cx, ""),
+		hud:         core.NewSignal(cx, g.hud()),
+		paused:      core.NewSignal(cx, false),
+		padTick:     core.NewSignal(cx, 0),
+		gpuStatus:   core.NewSignal(cx, ""),
+		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	g.onChange = func() { p.hud.Set(g.hud()) }
 	Project.BindInput(p.actions)
@@ -281,6 +285,11 @@ func (p *play) view(cx *core.Scope) core.Node {
 			}}},
 			p.hudView(),
 			p.pauseView(),
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     p.creditsView.Get,
+				OnChange: p.creditsView.Set,
+				Credits:  p.appCredits(),
+			}),
 		},
 	}
 	p.actions.Attach(&root)
@@ -398,11 +407,21 @@ func (p *play) pauseView() core.Node {
 						core.Text{TestID: "pause-title", Content: "Paused", Style: core.Style{Color: core.RGB(0xfde68a), FontSize: 28, FontWeight: core.FontWeightBold}},
 						button("resume", "Resume", func() { p.setPaused(false) }),
 						button("restart", "Restart", p.restart),
+						button("open-about", "About", func() { p.creditsView.Set(gameui.CreditsOverlayAbout) }),
 					},
 				},
 			},
 		}
 	}}
+}
+
+func (p *play) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 // errorView reports content that failed to load, which the tests keep from happening in a shipped game.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -34,6 +35,11 @@ func (g *toppleGame) view() core.Node {
 				Then: func(*core.Scope) core.Node { return g.playView() },
 				Else: func(*core.Scope) core.Node { return g.levelsView() },
 			},
+			gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 		},
 	}
 }
@@ -63,6 +69,13 @@ func (g *toppleGame) levelsView() core.Node {
 			core.View{Style: core.Style{Direction: core.Row, Gap: 12, JustifyContent: core.JustifyCenter, Wrap: core.Wrap}, Children: cells},
 		)
 	}
+	children = append(children, base.Button{
+		TestID:   "open-about",
+		Label:    "About",
+		OnPress:  func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
+		Style:    core.Style{Background: colorButton, CornerRadius: 10, Padding: core.Symmetric(8, 16), Margin: core.Edges{Top: 8}},
+		Children: []core.Node{core.Text{Content: "About", Style: core.Style{Color: colorText, FontSize: 14, FontWeight: core.FontWeightSemibold}}},
+	})
 	return core.View{
 		Style: core.Style{
 			FlexGrow:       1,

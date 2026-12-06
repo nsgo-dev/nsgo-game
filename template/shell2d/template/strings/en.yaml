@@ -9,6 +9,7 @@ strings:
   home.settings: Settings
   home.stats: Stats
   home.credits: Credits
+  home.about: About
   game.title: Play
   game.score: 'Score {score}'
   game.time: '{time}'

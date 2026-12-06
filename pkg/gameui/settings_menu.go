@@ -30,7 +30,7 @@ const (
 	SettingsCustomReduceFlashes = "reduce_flashes"
 )
 
-// SettingsTab identifies one of the five built-in sections of a SettingsMenu.
+// SettingsTab identifies one of the built-in sections of a SettingsMenu.
 type SettingsTab uint8
 
 const (
@@ -44,9 +44,14 @@ const (
 	SettingsTabLanguage
 	// SettingsTabAccessibility edits captions, SFX captions, text scale, high contrast, reduced motion, screen shake, flash reduction, color-blind mode, game speed, invincibility, auto-aim, and hold-to-toggle.
 	SettingsTabAccessibility
+	// SettingsTabAbout displays app identity, version, build, platform, OS, a Copy support button, and a Credits button when SettingsMenuConfig.About is set.
+	SettingsTabAbout
 )
 
-const settingsTabCount = int(SettingsTabAccessibility) + 1
+const (
+	settingsBaseTabCount = int(SettingsTabAccessibility) + 1
+	settingsMaxTabCount  = int(SettingsTabAbout) + 1
+)
 
 // String returns the canonical lowercase name of tab.
 func (t SettingsTab) String() string {
@@ -61,6 +66,8 @@ func (t SettingsTab) String() string {
 		return "language"
 	case SettingsTabAccessibility:
 		return "accessibility"
+	case SettingsTabAbout:
+		return "about"
 	default:
 		return fmt.Sprintf("SettingsTab(%d)", uint8(t))
 	}
@@ -641,6 +648,8 @@ type SettingsMenuConfig struct {
 	OnBack func()
 	// OnAbout runs when the optional About footer button is activated. An empty callback hides the button; SettingsText.About labels it.
 	OnAbout func()
+	// About adds an optional SettingsTabAbout tab labeled by SettingsText.About showing app version, build, platform, OS, Copy and Credits actions. When nil, SettingsMenu keeps its five standard tabs.
+	About *AboutPanelConfig
 	// OnResolutionChange runs when the selected resolution changes.
 	OnResolutionChange func(SettingsResolution)
 }
@@ -696,6 +705,7 @@ type SettingsMenu struct {
 	onReset            func(save.Settings)
 	onBack             func()
 	onAbout            func()
+	aboutCfg           *AboutPanelConfig
 	onResolutionChange func(SettingsResolution)
 
 	root      *Root
@@ -705,8 +715,8 @@ type SettingsMenu struct {
 	titleLabel  *Label
 	statusLabel *Label
 	tabs        *Tabs
-	tabPanels   [settingsTabCount]*VBox
-	tabControls [settingsTabCount][]Widget
+	tabPanels   [settingsMaxTabCount]*VBox
+	tabControls [settingsMaxTabCount][]Widget
 
 	// Audio widgets
 	muteToggle    *Toggle
@@ -781,6 +791,12 @@ type SettingsMenu struct {
 	autoAimToggle            *Toggle
 	holdToToggleToggle       *Toggle
 
+	// About tab widgets (populated when About is configured)
+	aboutText       CreditsText
+	aboutLines      []*Label
+	aboutCopyBtn    *Button
+	aboutCreditsBtn *Button
+
 	// Footer widgets
 	applyBtn *Button
 	saveBtn  *Button
@@ -831,6 +847,7 @@ func NewSettingsMenu(cfg SettingsMenuConfig) *SettingsMenu {
 		onReset:            cfg.OnReset,
 		onBack:             cfg.OnBack,
 		onAbout:            cfg.OnAbout,
+		aboutCfg:           cloneAboutPanelConfig(cfg.About),
 		onResolutionChange: cfg.OnResolutionChange,
 		cycleHandlers:      make(map[Widget]func(delta int)),
 		prevPadButtons:     make(map[int]uint32),
@@ -1241,6 +1258,20 @@ func (m *SettingsMenu) buildTree(vp *Viewport) {
 	m.buildControlsTab()
 	m.buildLanguageTab()
 	m.buildAccessibilityTab()
+	if m.aboutCfg != nil {
+		m.buildAboutTab()
+	}
+
+	tabList := []Tab{
+		{Text: m.text.TabAudio, Child: m.tabPanels[SettingsTabAudio]},
+		{Text: m.text.TabVideo, Child: m.tabPanels[SettingsTabVideo]},
+		{Text: m.text.TabControls, Child: m.tabPanels[SettingsTabControls]},
+		{Text: m.text.TabLanguage, Child: m.tabPanels[SettingsTabLanguage]},
+		{Text: m.text.TabAccessibility, Child: m.tabPanels[SettingsTabAccessibility]},
+	}
+	if m.aboutCfg != nil {
+		tabList = append(tabList, Tab{Text: m.text.About, Child: m.tabPanels[SettingsTabAbout]})
+	}
 
 	m.tabs = &Tabs{
 		TabHeight:      32,
@@ -1248,13 +1279,7 @@ func (m *SettingsMenu) buildTree(vp *Viewport) {
 		Spacing:        8,
 		ContentPadding: core.All(10),
 		Flex:           1,
-		Tabs: []Tab{
-			{Text: m.text.TabAudio, Child: m.tabPanels[SettingsTabAudio]},
-			{Text: m.text.TabVideo, Child: m.tabPanels[SettingsTabVideo]},
-			{Text: m.text.TabControls, Child: m.tabPanels[SettingsTabControls]},
-			{Text: m.text.TabLanguage, Child: m.tabPanels[SettingsTabLanguage]},
-			{Text: m.text.TabAccessibility, Child: m.tabPanels[SettingsTabAccessibility]},
-		},
+		Tabs:           tabList,
 		OnChange: func(index int) {
 			m.SetTab(SettingsTab(index))
 		},
@@ -2269,6 +2294,82 @@ func (m *SettingsMenu) buildAccessibilityTab() {
 	m.tabControls[SettingsTabAccessibility] = controls
 }
 
+func cloneAboutPanelConfig(cfg *AboutPanelConfig) *AboutPanelConfig {
+	if cfg == nil {
+		return nil
+	}
+	cp := *cfg
+	cp.Credits.Team = slices.Clone(cfg.Credits.Team)
+	cp.Credits.Entries = slices.Clone(cfg.Credits.Entries)
+	return &cp
+}
+
+func (m *SettingsMenu) tabCount() int {
+	if m.aboutCfg != nil {
+		return settingsMaxTabCount
+	}
+	return settingsBaseTabCount
+}
+
+func (m *SettingsMenu) buildAboutTab() {
+	cfg := *m.aboutCfg
+	if cfg.Platform == "" && m.env != nil {
+		if osName := string(m.env.OS()); osName != "" {
+			cfg.Platform = osName
+		}
+	}
+	if cfg.OS == "" && m.env != nil {
+		v := m.env.OSVersion()
+		if v.Major != 0 || v.Minor != 0 {
+			cfg.OS = v.String()
+		}
+	}
+	m.aboutText = resolveCreditsText(cfg.Text)
+	rawLines := aboutInfoLines(cfg, m.aboutText)
+	m.aboutLines = make([]*Label, len(rawLines))
+	children := make([]Widget, 0, len(rawLines)+2)
+	for i, line := range rawLines {
+		var size core.Points
+		if i == 0 {
+			size = 20
+		}
+		l := creditsLine(line, size)
+		m.aboutLines[i] = l
+		children = append(children, l)
+	}
+	summary := strings.Join(rawLines, "\n")
+	m.aboutCopyBtn = &Button{
+		Text:   m.aboutText.Copy,
+		Width:  160,
+		Height: 34,
+		Align:  AlignStart,
+		OnClick: func() {
+			if m.scope != nil {
+				m.scope.SetClipboard(summary)
+			}
+			if cfg.OnCopy != nil {
+				cfg.OnCopy(summary)
+			}
+			m.aboutCopyBtn.Text = m.aboutText.Copied
+		},
+	}
+	m.aboutCreditsBtn = &Button{
+		Text:    m.aboutText.Credits,
+		Width:   160,
+		Height:  34,
+		Align:   AlignStart,
+		OnClick: cfg.OnCredits,
+	}
+	children = append(children, m.aboutCopyBtn, m.aboutCreditsBtn)
+	m.tabPanels[SettingsTabAbout] = &VBox{
+		Spacing:  8,
+		Align:    AlignStretch,
+		Flex:     1,
+		Children: children,
+	}
+	m.tabControls[SettingsTabAbout] = []Widget{m.aboutCopyBtn, m.aboutCreditsBtn}
+}
+
 // CaptionPreviewLine describes one wrapped caption line rendered inside the
 // SettingsMenu Accessibility tab's live preview swatch.
 type CaptionPreviewLine struct {
@@ -2584,10 +2685,11 @@ func (m *SettingsMenu) wireNav() {
 		lastCtrl = controls[len(controls)-1]
 	}
 
-	for i := range settingsTabCount {
+	tabCount := m.tabCount()
+	for i := range tabCount {
 		btn := m.TabButton(SettingsTab(i))
-		prev := m.TabButton(SettingsTab((i - 1 + settingsTabCount) % settingsTabCount))
-		next := m.TabButton(SettingsTab((i + 1) % settingsTabCount))
+		prev := m.TabButton(SettingsTab((i - 1 + tabCount) % tabCount))
+		next := m.TabButton(SettingsTab((i + 1) % tabCount))
 		down := Widget(footer[0])
 		if firstCtrl != nil {
 			down = firstCtrl
@@ -2660,6 +2762,9 @@ func (m *SettingsMenu) syncWidgets() {
 	m.tabs.Tabs[SettingsTabControls].Text = m.text.TabControls
 	m.tabs.Tabs[SettingsTabLanguage].Text = m.text.TabLanguage
 	m.tabs.Tabs[SettingsTabAccessibility].Text = m.text.TabAccessibility
+	if m.aboutCfg != nil && len(m.tabs.Tabs) > int(SettingsTabAbout) {
+		m.tabs.Tabs[SettingsTabAbout].Text = m.text.About
+	}
 	m.tabs.Refresh()
 
 	// Audio
@@ -2980,12 +3085,13 @@ func (m *SettingsMenu) Tab() SettingsTab { return m.activeTab }
 // SetTab switches the active settings tab, cancelling any in-progress control capture
 // and updating focus and directional navigation cleanly.
 func (m *SettingsMenu) SetTab(tab SettingsTab) {
-	if int(tab) >= settingsTabCount {
+	tabCount := m.tabCount()
+	if int(tab) >= tabCount {
 		tab = SettingsTabAudio
 	}
 	wasOnTabBar := false
 	curFocus := m.root.Focused()
-	for i := range settingsTabCount {
+	for i := range tabCount {
 		if curFocus == m.TabButton(SettingsTab(i)) {
 			wasOnTabBar = true
 			break
@@ -3010,19 +3116,21 @@ func (m *SettingsMenu) SetTab(tab SettingsTab) {
 	}
 }
 
-// NextTab switches to the next settings tab, wrapping from Accessibility back to Audio.
+// NextTab switches to the next settings tab, wrapping from the last tab back to Audio.
 func (m *SettingsMenu) NextTab() {
-	m.SetTab(SettingsTab((int(m.activeTab) + 1) % settingsTabCount))
+	tabCount := m.tabCount()
+	m.SetTab(SettingsTab((int(m.activeTab) + 1) % tabCount))
 }
 
-// PrevTab switches to the previous settings tab, wrapping from Audio to Accessibility.
+// PrevTab switches to the previous settings tab, wrapping from Audio to the last tab.
 func (m *SettingsMenu) PrevTab() {
-	m.SetTab(SettingsTab((int(m.activeTab) - 1 + settingsTabCount) % settingsTabCount))
+	tabCount := m.tabCount()
+	m.SetTab(SettingsTab((int(m.activeTab) - 1 + tabCount) % tabCount))
 }
 
 // TabButton returns the tab-bar Button for tab.
 func (m *SettingsMenu) TabButton(tab SettingsTab) *Button {
-	if int(tab) >= settingsTabCount {
+	if int(tab) >= m.tabCount() {
 		return nil
 	}
 	return m.tabs.TabButton(int(tab))
@@ -3030,7 +3138,7 @@ func (m *SettingsMenu) TabButton(tab SettingsTab) *Button {
 
 // TabControls returns the ordered focusable widgets inside tab.
 func (m *SettingsMenu) TabControls(tab SettingsTab) []Widget {
-	if int(tab) >= settingsTabCount {
+	if int(tab) >= m.tabCount() {
 		return nil
 	}
 	return slices.Clone(m.tabControls[tab])
@@ -3043,6 +3151,24 @@ func (m *SettingsMenu) FooterButtons() (apply, saveBtn, reset, back *Button) {
 
 // AboutButton returns the optional About footer button, or nil when OnAbout was not configured.
 func (m *SettingsMenu) AboutButton() *Button { return m.aboutBtn }
+
+// AboutCopyButton returns the Copy button inside the optional About tab, or nil when About was not configured.
+func (m *SettingsMenu) AboutCopyButton() *Button { return m.aboutCopyBtn }
+
+// AboutCreditsButton returns the Credits button inside the optional About tab, or nil when About was not configured.
+func (m *SettingsMenu) AboutCreditsButton() *Button { return m.aboutCreditsBtn }
+
+// AboutLines returns the rows shown in the optional About tab, or nil when About was not configured.
+func (m *SettingsMenu) AboutLines() []string {
+	if len(m.aboutLines) == 0 {
+		return nil
+	}
+	out := make([]string, len(m.aboutLines))
+	for i, l := range m.aboutLines {
+		out[i] = l.Text
+	}
+	return out
+}
 
 // syncEnvFullScreen reflects transitions of Env.FullScreen into the working Display.Fullscreen
 // without clobbering unapplied edits while Env.FullScreen has not changed, and refreshes

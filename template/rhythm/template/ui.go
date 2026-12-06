@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/rhythm"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -46,6 +47,11 @@ func (g *rhythmGame) view() core.Node {
 					return g.calibrateView()
 				}
 				return g.menuView()
+			}),
+			gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
 			}),
 		},
 	}
@@ -139,6 +145,13 @@ func (g *rhythmGame) menuView() core.Node {
 			TestID:  "offsets",
 			Content: fmt.Sprintf("Audio offset %+d ms · Video offset %+d ms", g.offsets.Audio.Milliseconds(), g.offsets.Video.Milliseconds()),
 			Style:   core.Style{Color: colorTextDim, FontSize: 13, Margin: core.Edges{Top: 8}},
+		},
+		base.Button{
+			TestID:   "open-about",
+			Label:    "About",
+			OnPress:  func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
+			Style:    core.Style{Background: colorButton, CornerRadius: 10, Padding: core.Symmetric(8, 18), Margin: core.Edges{Top: 4}},
+			Children: []core.Node{core.Text{Content: "About", Style: core.Style{Color: colorText, FontSize: 14, FontWeight: core.FontWeightSemibold}}},
 		},
 	)
 	return core.View{Style: screenStyle, Children: children}

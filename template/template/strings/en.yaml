@@ -2,6 +2,7 @@
 version: 1
 locale: en
 strings:
+  about: About
   hint.reverse: Tap anywhere to reverse
   reset: Reset
   score: 'Score: {score}'

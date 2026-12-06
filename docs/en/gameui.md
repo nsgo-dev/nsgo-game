@@ -848,7 +848,7 @@ view := credits.Credits()
 
 ## Credits and About views
 
-`NewCreditsScreen` builds a focusable, scrollable attribution view from `Credits`, sorted asset entries, team members, and the text returned by `core.ThirdPartyNotices()`. It fills the bounds it is laid out in and wraps every line to that width, so long notice lines stay readable on narrow phone screens; when the notices are longer than the screen, NavUp and NavDown scroll through them and NavDown at the end moves focus to Back. Empty notices show the `CreditsText.NoNotices` placeholder, as they do in development builds. `NewAboutPanel` displays the title, version, build, platform and, when `AboutPanelConfig.OS` is set, the OS, and exposes a Credits button and a Back action. Both views fall back to `core.App()` for an empty title, version or build, and run `OnBack` from the Back button and from `NavBack` (gamepad B or Escape). `CreditsText` localizes their strings; unset fields keep the English defaults from `DefaultCreditsText`, and a locale change builds the view again. `SettingsMenuConfig.OnAbout` adds an About footer button labeled by `SettingsText.About`, reachable with NavLeft and NavRight between Reset and Back; when it is unset the footer is unchanged.
+`NewCreditsScreen` builds a focusable, scrollable attribution view from `Credits`, team members (in authored order), asset entries grouped by license (with `Source`/`URL` and `Notice` lines when present), and the third-party notices returned by `core.ThirdPartyNotices()`. Each module header in NSGo's bundled notices renders as a heading without raw underline dashes, and long notices are split into pages (`NoticesPageLines`, defaulting to 100 lines) with Previous/Next controls so a full notice list is never laid out at once. It fills the bounds it is laid out in and wraps every line to that width, so long notice lines stay readable on narrow phone screens; when a page is taller than the screen, NavUp and NavDown scroll through it and NavDown at the end moves focus to Back. Empty notices show the `CreditsText.NoNotices` placeholder, as they do in development builds. `NewAboutPanel` displays the title, version, build, platform and, when `AboutPanelConfig.OS` is set, the OS, together with a Copy button (`OnCopy` / `SupportSummary`) for support tickets, a Credits button and a Back action. Both views fall back to `core.App()` for an empty title, version or build, and run `OnBack` from the Back button and from `NavBack` (gamepad B or Escape). `CreditsOverlay` mounts these About and Credits flows as a native NSGo modal over any game's root `core.View`, reading platform and OS version from `cx.Env()`, copying support details via `cx.SetClipboard`, and optionally loading bundled `asset:credits.yaml` via `cx.ReadAsset`. `CreditsText` localizes their strings; unset fields keep the English defaults from `DefaultCreditsText`, and a locale change builds the view again. `SettingsMenuConfig.About` adds an optional `SettingsTabAbout` tab labeled by `SettingsText.About`, and `SettingsMenuConfig.OnAbout` adds an optional About footer button between Reset and Back; when unset, `SettingsMenu` keeps its five standard tabs and footer.
 
 ```go
 credits := gameui.NewCreditsScreen(gameui.CreditsScreenConfig{
@@ -857,8 +857,9 @@ credits := gameui.NewCreditsScreen(gameui.CreditsScreenConfig{
     OnBack:  closeCredits,
 })
 about := gameui.NewAboutPanel(gameui.AboutPanelConfig{
-    Credits: creditsFile.Credits(),
+    Credits:   creditsFile.Credits(),
+    OnCopy:    func(summary string) { cx.SetClipboard(summary) },
     OnCredits: showCredits,
-    OnBack: closeAbout,
+    OnBack:    closeAbout,
 })
 ```

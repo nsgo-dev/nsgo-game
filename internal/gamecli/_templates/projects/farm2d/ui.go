@@ -1,15 +1,18 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
@@ -76,6 +79,8 @@ type app struct {
 	quality        *quality.Selector
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
+	credits        core.Node
 }
 
 // newApp binds game.yaml's input map and runs the game loop under cx.
@@ -101,7 +106,13 @@ func newApp(cx *core.Scope, g *Game) *app {
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
+	a.credits = gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+		View:     a.creditsView.Get,
+		OnChange: a.creditsView.Set,
+		Credits:  a.appCredits(),
+	})
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		a.canvasScale.Set(scale)
 		a.canvasSampling.Set(sampling)
@@ -235,7 +246,17 @@ func (a *app) node() core.Node {
 				}
 				return core.Group{}
 			}),
+			a.credits,
 		},
+	}
+}
+
+func (a *app) appCredits() gameui.Credits {
+	info := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(info.Name, Project.Name),
+		Version: cmp.Or(info.Version, Project.AppVersion),
+		Build:   info.Build,
 	}
 }
 
@@ -262,14 +283,27 @@ func (a *app) hudNode() core.Node {
 		},
 		Children: []core.Node{
 			core.View{
-				PointerEvents: core.PointerEventsNone,
-				Style:         core.Style{Direction: core.Row, Gap: 12, Background: core.RGBA(0x10131f, 0.8), CornerRadius: 8, Padding: core.Symmetric(6, 12)},
+				PointerEvents: core.PointerEventsBoxNone,
+				Style:         core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8, AlignItems: core.AlignCenter},
 				Children: []core.Node{
-					badge("hud-date", core.RGB(0xf8fafc), func(h hudState) string { return h.date }),
-					badge("hud-time", core.RGB(0x9fd8ff), func(h hudState) string { return h.time }),
-					badge("hud-coins", core.RGB(0xf2d14b), func(h hudState) string { return fmt.Sprintf("%dg", h.coins) }),
-					badge("hud-water", core.RGB(0x60a5fa), func(h hudState) string { return fmt.Sprintf("Water %d", h.water) }),
-					badge("hud-held", core.RGB(0xd9f99d), func(h hudState) string { return h.held }),
+					core.View{
+						PointerEvents: core.PointerEventsNone,
+						Style:         core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 12, Background: core.RGBA(0x10131f, 0.8), CornerRadius: 8, Padding: core.Symmetric(6, 12)},
+						Children: []core.Node{
+							badge("hud-date", core.RGB(0xf8fafc), func(h hudState) string { return h.date }),
+							badge("hud-time", core.RGB(0x9fd8ff), func(h hudState) string { return h.time }),
+							badge("hud-coins", core.RGB(0xf2d14b), func(h hudState) string { return fmt.Sprintf("%dg", h.coins) }),
+							badge("hud-water", core.RGB(0x60a5fa), func(h hudState) string { return fmt.Sprintf("Water %d", h.water) }),
+							badge("hud-held", core.RGB(0xd9f99d), func(h hudState) string { return h.held }),
+						},
+					},
+					base.Button{
+						TestID:   "open-about",
+						Label:    "About",
+						OnPress:  func(core.PressEvent) { a.creditsView.Set(gameui.CreditsOverlayAbout) },
+						Style:    core.Style{Background: core.RGBA(0x1e293b, 0.88), CornerRadius: 8, Padding: core.Symmetric(6, 12)},
+						Children: []core.Node{core.Text{Content: "About", Style: core.Style{Color: core.RGB(0xf8fafc), FontSize: 13, FontWeight: core.FontWeightSemibold}}},
+					},
 				},
 			},
 			core.Dynamic(func(cx *core.Scope) core.Node {

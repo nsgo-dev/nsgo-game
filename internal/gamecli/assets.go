@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/project"
 	"github.com/nsgo-dev/game/pkg/tooling/assetbuild"
+	"github.com/nsgo-dev/game/pkg/tooling/credits"
 )
 
 // assetsCommand builds every asset target game.yaml's assets section declares, reading game.yaml through package project, rebuilding only those whose inputs or settings changed. When game.yaml declares dataTables targets, it delegates to the project's own editor command so registered Go row types filter each table by side.
@@ -59,7 +60,13 @@ func defineAssets(a *app, fs *flag.FlagSet) func() error {
 				return err
 			}
 			if ok {
-				return runOwnEditorAssets(a, root, run, *inPath, *force, *check, *resources)
+				if err := runOwnEditorAssets(a, root, run, *inPath, *force, *check, *resources); err != nil {
+					return err
+				}
+				if !*check {
+					return writeAssetsResourcesCredits(root, f)
+				}
+				return nil
 			}
 			if p, err := build.ImportDir(filepath.Join(root, "cmd", "editor"), 0); err == nil && p.Name == "main" {
 				return fmt.Errorf("assets: %s does not use package editorcmd, so it cannot build dataTables targets", filepath.Join(root, "cmd", "editor"))
@@ -108,9 +115,42 @@ func defineAssets(a *app, fs *flag.FlagSet) func() error {
 			fmt.Fprintf(a.stdout, "%d up to date\n", len(r.Targets))
 			return nil
 		}
+		if err := writeAssetsResourcesCredits(b.Root, f); err != nil {
+			return err
+		}
 		fmt.Fprintf(a.stdout, "%d built, %d up to date\n", r.Count(assetbuild.Built), r.Count(assetbuild.UpToDate))
 		return nil
 	}
+}
+
+// writeAssetsResourcesCredits updates resources/credits.yaml from the project's credited assets unless export.credits is set to "beside".
+// During development builds, assets without credit sidecars are skipped rather than failing game assets (game release and game credits enforce complete credits).
+func writeAssetsResourcesCredits(root string, f *project.File) error {
+	if f == nil || f.Assets == nil {
+		return nil
+	}
+	if f.Export != nil && f.Export.Credits == project.ExportCreditsBeside {
+		return nil
+	}
+	entries, err := credits.Collect(root, f.Assets)
+	if err != nil {
+		var missing *credits.MissingError
+		if !errors.As(err, &missing) {
+			return err
+		}
+		if len(entries) == 0 && len(f.Packs) == 0 {
+			return nil
+		}
+	}
+	entries, err = appendPackCredits(root, f.Packs, entries)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	_, err = credits.WriteResourcesYAML(root, f.Name, f.AppVersion, entries)
+	return err
 }
 
 // runOwnEditorAssets runs the project in root's own editor command with -assets on inPath so registered data table row types build dataTables targets alongside the other asset targets.

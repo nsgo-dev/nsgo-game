@@ -11,8 +11,11 @@ import (
 func TestCreditsFileRoundTripKeepsAuthoredOrder(t *testing.T) {
 	input := CreditsFile{
 		Title: "Cave Run", AppVersion: "1.2.3", Build: "42",
-		Team:    []CreditPerson{{Name: "A", Role: "Design"}},
-		Entries: []CreditEntry{{Name: "z-lib", License: "MIT"}, {Name: "a-lib", Author: "A"}},
+		Team: []CreditPerson{{Name: "A", Role: "Design"}},
+		Entries: []CreditEntry{
+			{Name: "z-lib", Author: "Zoe", License: "MIT", Source: "https://example.com/z", Notice: "Copyright 2026 Zoe\nPermission is hereby granted."},
+			{Name: "a-lib", Author: "A"},
+		},
 	}
 	raw, err := MarshalCreditsFile(input)
 	if err != nil {
@@ -29,7 +32,7 @@ func TestCreditsFileRoundTripKeepsAuthoredOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Title != input.Title || got.AppVersion != input.AppVersion || got.Entries[0].Name != "z-lib" || got.Team[0].Role != "Design" {
+	if got.Title != input.Title || got.AppVersion != input.AppVersion || got.Entries[0].Name != "z-lib" || got.Entries[0].Source != input.Entries[0].Source || got.Entries[0].Notice != input.Entries[0].Notice || got.Team[0].Role != "Design" {
 		t.Fatalf("round trip = %+v", got)
 	}
 	again, err := MarshalCreditsFile(got)

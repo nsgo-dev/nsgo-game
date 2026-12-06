@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
@@ -75,6 +77,7 @@ type survivors struct {
 	quality        *quality.Selector
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
 }
 
 // newSurvivors loads the game's data, binds its controls and starts its loop on the title screen.
@@ -113,6 +116,7 @@ func newSurvivors(cx *core.Scope) (*survivors, error) {
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
@@ -364,6 +368,20 @@ func (g *survivors) view() core.Node {
 			g.hudView(),
 			g.levelUpView(),
 			g.menus(),
+			gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 		},
+	}
+}
+
+func (g *survivors) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
 	}
 }

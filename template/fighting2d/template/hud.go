@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -50,6 +51,11 @@ func (g *fightingGame) render(cx *core.Scope) core.Node {
 			core.Show{When: func() bool { return g.screen.Get() == screenReconnect }, Then: func(*core.Scope) core.Node { return g.reconnectMenu() }},
 			core.Show{When: func() bool { return g.screen.Get() == screenResult }, Then: func(*core.Scope) core.Node { return g.resultMenu() }},
 			g.settingsView(),
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 			g.firstLaunch.View(cx),
 		},
 	}
@@ -192,6 +198,7 @@ func (g *fightingGame) titleMenu() core.Node {
 				button("vs-cpu", "Versus CPU", true, func() { g.startMatch(modeCPU) }),
 				button("vs-player", "Versus player", true, func() { g.startMatch(modeVersus) }),
 				button("title-settings", "Settings", false, g.openSettings),
+				button("open-about", "About", false, func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 			}},
 			core.Text{
 				Content: "P1  WASD · J light · K heavy · Enter     P2  Arrows · . light · / heavy · Right Shift",
@@ -208,6 +215,7 @@ func (g *fightingGame) pauseMenu() core.Node {
 		core.View{Style: core.Style{Direction: core.Row, Gap: 10}, Children: []core.Node{
 			button("resume-btn", "Resume", true, func() { g.pause(false) }),
 			button("pause-settings", "Settings", false, g.openSettings),
+			button("pause-about", "About", false, func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 			button("quit-btn", "Quit", false, g.quit),
 		}},
 	))

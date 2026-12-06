@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -49,6 +50,11 @@ func (g *gemGame) view() core.Node {
 			Then: func(*core.Scope) core.Node { return g.dialogView(d) },
 		})
 	}
+	children = append(children, gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
+		View:     g.creditsView.Get,
+		OnChange: g.creditsView.Set,
+		Credits:  g.appCredits(),
+	}))
 	return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Background: colorBackground}, Children: children}
 }
 
@@ -87,10 +93,22 @@ func livesText(m metaState) string {
 // walletView is the row of lives and coins above the map.
 func (g *gemGame) walletView() core.Node {
 	return core.View{
-		Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, Gap: 12},
+		Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter, Gap: 12},
 		Children: []core.Node{
 			core.Text{TestID: "lives", ContentFunc: func() string { return livesText(g.meta.Get()) }, Style: core.Style{Color: colorText, FontSize: 17, FontWeight: core.FontWeightSemibold}},
-			core.Text{TestID: "coins", ContentFunc: func() string { return fmt.Sprintf("● %d", g.meta.Get().Coins) }, Label: "Coins", Style: core.Style{Color: colorStar, FontSize: 17, FontWeight: core.FontWeightSemibold}},
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+				Children: []core.Node{
+					core.Text{TestID: "coins", ContentFunc: func() string { return fmt.Sprintf("● %d", g.meta.Get().Coins) }, Label: "Coins", Style: core.Style{Color: colorStar, FontSize: 17, FontWeight: core.FontWeightSemibold}},
+					base.Button{
+						TestID:   "open-about",
+						Label:    "About",
+						OnPress:  func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
+						Style:    core.Style{Background: colorButton, CornerRadius: 8, Padding: core.Symmetric(4, 10)},
+						Children: []core.Node{core.Text{Content: "About", Style: core.Style{Color: colorText, FontSize: 13, FontWeight: core.FontWeightSemibold}}},
+					},
+				},
+			},
 		},
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"embed"
 	"image"
 	"image/color"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
@@ -45,6 +47,7 @@ func Root(cx *core.Scope) core.Node {
 	desktop.SetTitle(cx, Project.Title())
 	score := core.NewSignal(cx, 0)
 	frame := core.NewSignal(cx, uint64(0))
+	creditsView := core.NewSignal(cx, gameui.CreditsOverlayNone)
 	g := newStarterGame(score)
 	locale := starterLocale(cx.Env().Locale())
 
@@ -106,15 +109,29 @@ func Root(cx *core.Scope) core.Node {
 					g.draw(d, size)
 				},
 			},
-			hudOverlay(score, g.reset, locale),
+			hudOverlay(score, g.reset, func() { creditsView.Set(gameui.CreditsOverlayAbout) }, locale),
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     creditsView.Get,
+				OnChange: creditsView.Set,
+				Credits:  starterCredits(),
+			}),
 			debug.View(cx),
 		},
 	}
 }
 
+func starterCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
+}
+
 // hudOverlay renders native NSGo controls above the Canvas while letting taps
 // outside the controls pass through to the arena.
-func hudOverlay(score *core.Signal[int], onReset func(), locale string) core.Node {
+func hudOverlay(score *core.Signal[int], onReset, onAbout func(), locale string) core.Node {
 	t := func(key string, args ...l10n.Arg) string { return starterCatalog.T(locale, key, args...) }
 	return core.View{
 		PointerEvents: core.PointerEventsBoxNone,
@@ -157,22 +174,48 @@ func hudOverlay(score *core.Signal[int], onReset func(), locale string) core.Nod
 					},
 				},
 			},
-			base.Button{
-				OnPress: func(core.PressEvent) { onReset() },
-				Label:   t("reset"),
-				Style: core.Style{
-					Background:   core.RGBA(0x0284c7, 0.9),
-					CornerRadius: 10,
-					Padding:      core.Symmetric(10, 16),
-					Active:       &core.Style{Opacity: core.Alpha(0.8)},
-				},
+			core.View{
+				Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter},
 				Children: []core.Node{
-					core.Text{
-						Content: t("reset"),
+					base.Button{
+						TestID:  "open-about",
+						OnPress: func(core.PressEvent) { onAbout() },
+						Label:   t("about"),
 						Style: core.Style{
-							Color:      core.RGB(0xffffff),
-							FontSize:   14,
-							FontWeight: core.FontWeightBold,
+							Background:   core.RGBA(0x334155, 0.9),
+							CornerRadius: 10,
+							Padding:      core.Symmetric(10, 14),
+							Active:       &core.Style{Opacity: core.Alpha(0.8)},
+						},
+						Children: []core.Node{
+							core.Text{
+								Content: t("about"),
+								Style: core.Style{
+									Color:      core.RGB(0xf8fafc),
+									FontSize:   14,
+									FontWeight: core.FontWeightBold,
+								},
+							},
+						},
+					},
+					base.Button{
+						OnPress: func(core.PressEvent) { onReset() },
+						Label:   t("reset"),
+						Style: core.Style{
+							Background:   core.RGBA(0x0284c7, 0.9),
+							CornerRadius: 10,
+							Padding:      core.Symmetric(10, 16),
+							Active:       &core.Style{Opacity: core.Alpha(0.8)},
+						},
+						Children: []core.Node{
+							core.Text{
+								Content: t("reset"),
+								Style: core.Style{
+									Color:      core.RGB(0xffffff),
+									FontSize:   14,
+									FontWeight: core.FontWeightBold,
+								},
+							},
 						},
 					},
 				},

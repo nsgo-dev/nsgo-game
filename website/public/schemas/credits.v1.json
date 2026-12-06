@@ -63,8 +63,16 @@
           "description": "License is the optional license name or SPDX identifier, such as \"CC0-1.0\" or \"MIT\".",
           "type": "string"
         },
+        "source": {
+          "description": "Source is the optional origin of the asset, such as a URL or pack name.",
+          "type": "string"
+        },
         "url": {
           "description": "URL is the optional address of the asset's source or license text.",
+          "type": "string"
+        },
+        "notice": {
+          "description": "Notice is optional license text or copyright notice shipped with the asset.",
           "type": "string"
         }
       },

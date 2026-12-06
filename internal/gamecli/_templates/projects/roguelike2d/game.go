@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
@@ -59,6 +61,7 @@ type roguelikeGame struct {
 	quality        *quality.Selector
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
 }
 
 // options are what the tests change about the game.
@@ -109,6 +112,7 @@ func newRoot(cx *core.Scope, opts options) core.Node {
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
@@ -339,7 +343,21 @@ func (g *roguelikeGame) view(cx *core.Scope) core.Node {
 	if g.runSave.diagnostic.Code != "" || g.recordsSave.diagnostic.Code != "" {
 		children = append(children, g.saveNoticeView(cx))
 	}
+	children = append(children, gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+		View:     g.creditsView.Get,
+		OnChange: g.creditsView.Set,
+		Credits:  g.appCredits(),
+	}))
 	return core.View{Style: core.Style{FlexGrow: 1, Background: core.RGB(colorVoid)}, Children: children}
+}
+
+func (g *roguelikeGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 var (
@@ -361,18 +379,21 @@ func (g *roguelikeGame) hud() core.Node {
 		}
 	}
 	return core.View{
-		PointerEvents: core.PointerEventsNone,
+		PointerEvents: core.PointerEventsBoxNone,
 		Style: core.Style{
-			Position:   core.Absolute,
-			Top:        core.Pt(0),
-			Left:       core.Pt(0),
-			Right:      core.Pt(0),
-			Padding:    core.All(10),
-			PaddingEnv: core.EnvAll(core.EnvSafeArea),
-			AlignItems: core.AlignStart,
+			Position:       core.Absolute,
+			Top:            core.Pt(0),
+			Left:           core.Pt(0),
+			Right:          core.Pt(0),
+			Direction:      core.Row,
+			JustifyContent: core.JustifySpaceBetween,
+			AlignItems:     core.AlignStart,
+			Padding:        core.All(10),
+			PaddingEnv:     core.EnvAll(core.EnvSafeArea),
 		},
 		Children: []core.Node{
 			core.View{
+				PointerEvents: core.PointerEventsNone,
 				Style: core.Style{
 					Gap:          3,
 					Padding:      core.Symmetric(6, 10),
@@ -406,6 +427,13 @@ func (g *roguelikeGame) hud() core.Node {
 					},
 					line("message", hudDim, func(r *run) string { return r.lastMessage() }),
 				},
+			},
+			base.Button{
+				TestID:   "open-about",
+				Label:    "About",
+				OnPress:  func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
+				Style:    core.Style{Padding: core.Symmetric(6, 12), CornerRadius: 8, Background: core.RGBA(0x1e293b, 0.85)},
+				Children: []core.Node{core.Text{Content: "About", Style: hudText}},
 			},
 		},
 	}

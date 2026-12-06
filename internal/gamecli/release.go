@@ -121,6 +121,7 @@ type exportSection struct {
 	Output         string           `yaml:"output"`
 	Budgets        *project.Budgets `yaml:"budgets"`
 	AllowResources []string         `yaml:"allowResources"`
+	Credits        string           `yaml:"credits"`
 	Presets        []exportPreset   `yaml:"presets"`
 }
 
@@ -206,7 +207,7 @@ func parseExportSettings(data []byte) (releaseSettings, bool, error) {
 		return releaseSettings{}, hasAssets, nil
 	}
 	// Node.Decode cannot refuse unknown fields, so the section's keys are checked first, keeping the file's line numbers in the errors.
-	if err := knownFields(&head.Export, "export", "output", "budgets", "allowResources", "presets"); err != nil {
+	if err := knownFields(&head.Export, "export", "output", "budgets", "allowResources", "credits", "presets"); err != nil {
 		return releaseSettings{}, false, err
 	}
 	if budgets := field(&head.Export, "budgets"); budgets != nil && budgets.Tag != "!!null" {
@@ -261,7 +262,12 @@ func parseExportSettings(data []byte) (releaseSettings, bool, error) {
 			return releaseSettings{}, false, fmt.Errorf("export allowResources[%d] path %q must be a clean path under resources/", i, p)
 		}
 	}
-	settings := releaseSettings{Output: export.Output, AllowResources: slices.Clone(export.AllowResources)}
+	switch export.Credits {
+	case "", project.ExportCreditsResources, project.ExportCreditsBeside:
+	default:
+		return releaseSettings{}, false, fmt.Errorf("export credits %q must be %q or %q", export.Credits, project.ExportCreditsResources, project.ExportCreditsBeside)
+	}
+	settings := releaseSettings{Output: export.Output, AllowResources: slices.Clone(export.AllowResources), CreditsMode: export.Credits}
 	platformCount := make(map[string]int, len(export.Presets))
 	for _, p := range export.Presets {
 		platformCount[p.Platform]++
@@ -563,6 +569,13 @@ func defineRelease(a *app, fs *flag.FlagSet) func() error {
 		}
 		if err := partitionProjectScenes(dir, a.stdout); err != nil {
 			return fmt.Errorf("partition scenes: %w", err)
+		}
+		if plan.ResourcesCreditsPath != "" {
+			name, err := credits.WriteResourcesYAML(plan.Dir, plan.AppName, plan.AppVersion, plan.Credits)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(a.stdout, "wrote the asset credits of %d assets to %s\n", len(plan.Credits), name)
 		}
 		for _, pb := range builds {
 			if err := hooks.runPhase(editor.BuildHookBefore, pb); err != nil {

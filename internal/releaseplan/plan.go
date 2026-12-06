@@ -451,6 +451,8 @@ type Settings struct {
 	Assets *project.Assets
 	// AllowResources lists intentionally shipped dotfiles under resources/.
 	AllowResources []string
+	// CreditsMode is export.credits ("resources" or "beside"); empty defaults to "resources".
+	CreditsMode string
 }
 
 // SettingsFromProject extracts release Settings from an in-memory project.File.
@@ -461,6 +463,7 @@ func SettingsFromProject(f *project.File) Settings {
 	var s Settings
 	if f.Export != nil {
 		s.Output = f.Export.Output
+		s.CreditsMode = f.Export.Credits
 		if len(f.Export.Presets) > 0 {
 			s.Targets = f.BuildTargets()
 			s.Presets = make([]project.Preset, len(f.Export.Presets))
@@ -852,6 +855,8 @@ type Plan struct {
 	Credits []credits.Entry
 	// CreditsPath is the full path where CREDITS.md will be written, or empty when AssetsConfigured is false.
 	CreditsPath string
+	// ResourcesCreditsPath is the full path where resources/credits.yaml will be written before nsgo build, or empty when AssetsConfigured is false or export.credits is "beside".
+	ResourcesCreditsPath string
 	// GeneratedAssets are the generated asset provenance records scanned from *.source.yaml sidecars under Dir.
 	GeneratedAssets []credits.GeneratedAssetLicense
 	// GeneratedContentPath is the full path where GENERATED_CONTENT.md will be written beside CREDITS.md, or empty when the project has no generated assets.
@@ -969,6 +974,9 @@ func populatePlanCredits(p *Plan, absDir, outDir string, settings Settings) erro
 		}
 		p.Credits = entries
 		p.CreditsPath = filepath.Join(outDir, credits.FileName)
+		if settings.CreditsMode != project.ExportCreditsBeside {
+			p.ResourcesCreditsPath = filepath.Join(absDir, "resources", credits.ResourcesFileName)
+		}
 		generated, err = credits.ScanGeneratedLicenses(absDir)
 		if err != nil {
 			return err
@@ -1399,6 +1407,9 @@ func ReleaseTreeDir(outDir, target string) string {
 
 // WriteDryRun writes the exact dry-run lines printed by `game release -dry-run` for p.
 func WriteDryRun(w io.Writer, p *Plan) {
+	if p.ResourcesCreditsPath != "" {
+		fmt.Fprintf(w, "# writes the asset credits of %d assets to %s\n", len(p.Credits), p.ResourcesCreditsPath)
+	}
 	if len(p.Builds) > 1 {
 		for _, b := range p.Builds {
 			if b.PresetName != "" {

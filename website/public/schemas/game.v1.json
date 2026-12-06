@@ -1468,7 +1468,7 @@
       "additionalProperties": false
     },
     "Export": {
-      "description": "Export holds the build output directory, optional release budgets, and one export preset per platform.",
+      "description": "Export holds the build output directory, optional release budgets, credits output mode, and one export preset per platform.",
       "type": "object",
       "properties": {
         "output": {
@@ -1489,6 +1489,14 @@
           "items": {
             "type": "string"
           }
+        },
+        "credits": {
+          "description": "Credits controls whether game assets and game release also write resources/credits.yaml (\"resources\", the default when empty) or only write CREDITS.md beside release packages (\"beside\").",
+          "type": "string",
+          "enum": [
+            "resources",
+            "beside"
+          ]
         },
         "presets": {
           "description": "Presets are the platforms the game exports to, in build order.",

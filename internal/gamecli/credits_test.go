@@ -95,8 +95,13 @@ func TestReleaseWritesTheCredits(t *testing.T) {
 	if string(data) != wantCredits {
 		t.Fatalf("credits =\n%s\nwant\n%s", data, wantCredits)
 	}
-	if got, want := stdout.String(), "wrote the credits of 3 assets to "+name+"\n"; got != want {
-		t.Fatalf("stdout = %q, want %q", got, want)
+	resCredits := filepath.Join(dir, "resources", credits.ResourcesFileName)
+	if _, err := os.Stat(resCredits); err != nil {
+		t.Fatalf("expected bundled credits resource %s: %v", resCredits, err)
+	}
+	wantStdout := "wrote the asset credits of 3 assets to " + resCredits + "\nwrote the credits of 3 assets to " + name + "\n"
+	if got := stdout.String(); got != wantStdout {
+		t.Fatalf("stdout = %q, want %q", got, wantStdout)
 	}
 }
 

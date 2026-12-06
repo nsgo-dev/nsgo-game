@@ -198,3 +198,156 @@ func TestSettingsMenuAboutButtonFollowsText(t *testing.T) {
 		t.Fatalf("About label with default text = %q, want About", got)
 	}
 }
+
+func TestCreditsScreenGroupsAssetsByLicenseAndShowsSourceAndNotice(t *testing.T) {
+	s := gameui.NewCreditsScreen(gameui.CreditsScreenConfig{
+		Credits: gameui.Credits{
+			Title:   "Demo",
+			Version: "1.0",
+			Team:    []gameui.CreditPerson{{Name: "Lin", Role: "Design"}},
+			Entries: []gameui.CreditEntry{
+				{Name: "assets/font.ttf", Author: "Ana", License: "OFL-1.1", Source: "https://example.com/font", Notice: "Copyright 2026 Ana"},
+				{Name: "assets/hero.png", Author: "Kenney", License: "CC0-1.0"},
+				{Name: "assets/sfx.wav", Author: "Bo", License: "CC0-1.0"},
+				{Name: "assets/custom.png", Author: "Studio"},
+			},
+		},
+	})
+	texts := creditsTexts(t, s)
+	idxCC0 := slices.Index(texts, "CC0-1.0")
+	idxHero := slices.Index(texts, "assets/hero.png — Kenney (CC0-1.0)")
+	idxSFX := slices.Index(texts, "assets/sfx.wav — Bo (CC0-1.0)")
+	idxOFL := slices.Index(texts, "OFL-1.1")
+	idxFont := slices.Index(texts, "assets/font.ttf — Ana (OFL-1.1)")
+	idxSource := slices.Index(texts, "https://example.com/font")
+	idxNotice := slices.Index(texts, "Copyright 2026 Ana")
+	idxOther := slices.Index(texts, "Other")
+	idxCustom := slices.Index(texts, "assets/custom.png — Studio")
+	if !(idxCC0 >= 0 && idxCC0 < idxHero && idxHero < idxSFX && idxSFX < idxOFL && idxOFL < idxFont && idxFont < idxSource && idxSource < idxNotice && idxNotice < idxOther && idxOther < idxCustom) {
+		t.Fatalf("assets not grouped by license in order: %q", texts)
+	}
+}
+
+func TestCreditsScreenParsesModuleHeadingsAndPagesLongNotices(t *testing.T) {
+	var notices strings.Builder
+	notices.WriteString("Third-party license notices\n\n")
+	for _, mod := range []string{"Go runtime and standard library (go1.27)", "github.com/ebitengine/purego v0.9.0", "go.yaml.in/yaml/v3 v3.0.4"} {
+		notices.WriteString(mod + "\n" + strings.Repeat("-", len(mod)) + "\n\nLICENSE\n\n")
+		for i := range 25 {
+			notices.WriteString("Notice body line for " + mod + " " + strings.Repeat("x", i%5+1) + "\n")
+		}
+		notices.WriteString("\n")
+	}
+	s := gameui.NewCreditsScreen(gameui.CreditsScreenConfig{
+		Credits:          gameui.Credits{Title: "Demo", Version: "1.0"},
+		Notices:          notices.String(),
+		NoticesPageLines: 30,
+	})
+	wantHeadings := []string{
+		"Go runtime and standard library (go1.27)",
+		"github.com/ebitengine/purego v0.9.0",
+		"go.yaml.in/yaml/v3 v3.0.4",
+	}
+	if got := s.NoticeHeadings(); !slices.Equal(got, wantHeadings) {
+		t.Fatalf("NoticeHeadings() = %q, want %q", got, wantHeadings)
+	}
+	if s.PageCount() < 2 {
+		t.Fatalf("expected multiple pages, got %d", s.PageCount())
+	}
+	if s.PrevPageButton() == nil || s.NextPageButton() == nil {
+		t.Fatal("expected pagination buttons for multi-page notices")
+	}
+	// Verify only one page is laid out at a time and no raw underline dashes appear.
+	page0Texts := creditsTexts(t, s)
+	if len(page0Texts) > 40 {
+		t.Fatalf("page 0 laid out %d labels; expected single page only", len(page0Texts))
+	}
+	for _, line := range page0Texts {
+		if strings.HasPrefix(line, "---") {
+			t.Fatalf("raw underline dash line should not be rendered: %q", line)
+		}
+	}
+	// Verify every module heading appears across the pages and pagination reaches the final page.
+	var seenAll []string
+	for p := 0; p < s.PageCount(); p++ {
+		s.SetPage(p)
+		seenAll = append(seenAll, creditsTexts(t, s)...)
+	}
+	for _, h := range wantHeadings {
+		if !slices.Contains(seenAll, h) {
+			t.Fatalf("module heading %q not found across pages", h)
+		}
+	}
+	s.SetPage(0)
+	s.NextPage()
+	if s.Page() != 1 {
+		t.Fatalf("Page() after NextPage = %d, want 1", s.Page())
+	}
+	s.PrevPage()
+	if s.Page() != 0 {
+		t.Fatalf("Page() after PrevPage = %d, want 0", s.Page())
+	}
+}
+
+func TestAboutPanelCopyButtonInvokesOnCopyWithSupportSummary(t *testing.T) {
+	var copied string
+	a := gameui.NewAboutPanel(gameui.AboutPanelConfig{
+		Credits:  gameui.Credits{Title: "Demo", Version: "1.2", Build: "42"},
+		Platform: "macos",
+		OS:       "15.1",
+		OnCopy:   func(s string) { copied = s },
+	})
+	if a.CopyButton() == nil {
+		t.Fatal("expected Copy button on AboutPanel")
+	}
+	a.CopyButton().OnClick()
+	want := "Demo\nVersion 1.2\nBuild 42\nPlatform macos\nOS 15.1"
+	if copied != want {
+		t.Fatalf("copied = %q, want %q", copied, want)
+	}
+	if a.CopyButton().Text != gameui.DefaultCreditsText().Copied {
+		t.Fatalf("Copy button caption = %q, want %q", a.CopyButton().Text, gameui.DefaultCreditsText().Copied)
+	}
+}
+
+func TestSettingsMenuOptionalAboutTab(t *testing.T) {
+	defaultMenu := gameui.NewSettingsMenu(gameui.SettingsMenuConfig{})
+	if defaultMenu.TabButton(gameui.SettingsTabAbout) != nil {
+		t.Fatal("About tab should be absent when SettingsMenuConfig.About is nil")
+	}
+
+	var copied string
+	var creditsOpened bool
+	m := gameui.NewSettingsMenu(gameui.SettingsMenuConfig{
+		About: &gameui.AboutPanelConfig{
+			Credits:   gameui.Credits{Title: "Skyline", Version: "2.0.1", Build: "99"},
+			Platform:  "linux",
+			OS:        "6.12",
+			OnCopy:    func(s string) { copied = s },
+			OnCredits: func() { creditsOpened = true },
+		},
+	})
+	if m.TabButton(gameui.SettingsTabAbout) == nil {
+		t.Fatal("expected SettingsTabAbout tab button")
+	}
+	m.SetTab(gameui.SettingsTabAbout)
+	if m.Tab() != gameui.SettingsTabAbout {
+		t.Fatalf("Tab() = %v, want SettingsTabAbout", m.Tab())
+	}
+	wantLines := []string{"Skyline", "Version 2.0.1", "Build 99", "Platform linux", "OS 6.12"}
+	if got := m.AboutLines(); !slices.Equal(got, wantLines) {
+		t.Fatalf("AboutLines() = %q, want %q", got, wantLines)
+	}
+	m.AboutCopyButton().OnClick()
+	if copied != strings.Join(wantLines, "\n") {
+		t.Fatalf("copied = %q, want %q", copied, strings.Join(wantLines, "\n"))
+	}
+	m.AboutCreditsButton().OnClick()
+	if !creditsOpened {
+		t.Fatal("About tab Credits button did not invoke OnCredits")
+	}
+	m.SetText(gameui.SettingsText{About: "关于"})
+	if got := m.TabButton(gameui.SettingsTabAbout).Text; got != "关于" {
+		t.Fatalf("About tab caption = %q, want 关于", got)
+	}
+}

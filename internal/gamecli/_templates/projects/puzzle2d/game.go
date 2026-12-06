@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
@@ -66,6 +68,7 @@ type hudState struct {
 
 // sparkGame is the whole game: the levels and the player's progress, the level being played with its undo history, and what the board draws between moves.
 type sparkGame struct {
+	cx       *core.Scope
 	levels   []Level
 	actions  *input.Actions
 	gestures *input.GestureRecognizer
@@ -99,6 +102,16 @@ type sparkGame struct {
 	quality        *quality.Selector
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
+}
+
+func (g *sparkGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 // Root is the game's root NSGo component: the level select, or a level on a full-screen Canvas driven by a fixed-step game.Loop with native controls above it.
@@ -121,6 +134,7 @@ func newSparkGame(cx *core.Scope) *sparkGame {
 		panic(err)
 	}
 	g := &sparkGame{
+		cx:             cx,
 		levels:         Levels.Levels,
 		actions:        input.NewActions(),
 		store:          newProgressStore(cx.Storage()),
@@ -134,6 +148,7 @@ func newSparkGame(cx *core.Scope) *sparkGame {
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)

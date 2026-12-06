@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -84,11 +85,13 @@ func (g *shooter) menus() core.Node {
 				core.Text{Content: "Drag or arrows to fly · Z fire · X bomb", Style: core.Style{Color: mutedColor, FontSize: 12, TextAlign: core.TextAlignCenter}},
 				button("start", "Start", g.start),
 				button("title-settings", "Settings", g.openSettings),
+				button("open-about", "About", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 			)),
 			when(func() bool { return g.phase.Get() == phasePlaying && g.paused.Get() }, menu("pause-menu",
 				heading("Paused"),
 				button("resume", "Resume", func() { g.setPaused(false) }),
 				button("pause-settings", "Settings", g.openSettings),
+				button("pause-about", "About", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 				button("restart", "Restart", g.start),
 			)),
 			when(func() bool { return g.phase.Get() == phaseEnded }, menu("end-menu",

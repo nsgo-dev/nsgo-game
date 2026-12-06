@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -67,6 +68,7 @@ func (n *novel) menuItems() []menuItem {
 			{id: "resume", label: n.t("menu.resume"), enabled: true, run: func() { n.openPanel(panelNone) }},
 			{id: "save", label: n.t("menu.save"), enabled: true, run: func() { n.openPanel(panelSave) }},
 			{id: "load", label: n.t("menu.load"), enabled: n.anySave(), run: func() { n.openPanel(panelLoad) }},
+			{id: "about", label: "About", enabled: true, run: func() { n.creditsView.Set(gameui.CreditsOverlayAbout) }},
 			{id: "title", label: n.t("menu.title"), enabled: true, run: n.toTitle},
 		}
 	case ph == phaseTitle:
@@ -77,6 +79,7 @@ func (n *novel) menuItems() []menuItem {
 				n.setLocale(nextLanguage(n.locale.GetUntracked()))
 				n.saveSettings()
 			}},
+			{id: "about", label: "About", enabled: true, run: func() { n.creditsView.Set(gameui.CreditsOverlayAbout) }},
 		}
 	case ph == phaseEnded:
 		return []menuItem{{id: "title", label: n.t("menu.title"), enabled: true, run: n.toTitle}}
@@ -175,6 +178,11 @@ func (n *novel) view() core.Node {
 					}
 				},
 			},
+			gameui.CreditsOverlay(n.cx, gameui.CreditsOverlayConfig{
+				View:     n.creditsView.Get,
+				OnChange: n.creditsView.Set,
+				Credits:  n.appCredits(),
+			}),
 		},
 	}
 }

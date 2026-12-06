@@ -174,7 +174,7 @@ export:
 
 `game.yaml` 有 `assets` 部分时（此时整个文件都必须通过[项目文件](project.md)的校验），发布会附带一份署名文件：`nsgo build` 成功后，命令把 `CREDITS.md` 写入输出目录、与各个包放在一起，列出该部分涉及的每个资源的作者、许可证和来源，以及许可证要求随资源附带的每段声明，内容取自每个资源的[导入设置附属文件](#资源旁的导入设置)中的 `credit` 部分，与 [`game credits`](#credits) 写出的相同。这些资源是每个图集打包的图片、每个纹理、音频、字体和模型目标的输入、每个模型以相对路径引用并嵌入其 GLB 的缓冲区和图片，以及资源清单在其文件夹里列出的每个文件（例如字体、地图和模型），但不含各目标写出的文件，因为它们由这些输入生成。只要有资源缺少署名，发布就会在构建任何东西之前停止，并列出需要写的附属文件；资源清单列出的文件如果是某个目标在输出改变之前写出的，在 `game assets` 删除它之前仍算作资源。`-dry-run` 同样检查署名，并给出它会写出的文件。没有 `assets` 部分的游戏不生成署名文件，命令会在标准错误上提示这一点。游戏从别处加载的文件，例如 `autoload` 资源或嵌入在资源清单文件夹之外的文件，不会被列出，需要自行署名。
 
-署名文件写在各个包旁边，而不是包里面，因为包里装什么由 `nsgo build` 决定：它供发布者放到商店页面或下载页面上。若还要让每个包内都带上它，在发布之前把它写进 NSGo 的 `resources` 文件夹，`nsgo build` 会把该文件夹复制进每个包：`go tool game credits -out resources/CREDITS.md`。
+Markdown 格式的 `CREDITS.md` 写在各个包旁边，供发布者放到商店页面或下载页面上。此外，除非在 `game.yaml` 中设置了 `export.credits: beside`，否则 `game release`（在运行 `nsgo build` 之前）和 `game assets` 都会把同样的资源署名以第 1 版 `gameui.CreditsFile` 格式写入 `resources/credits.yaml`（保留该文件中已手写的 `team` 部分），以便 `nsgo build` 将其打入每个安装包，供游戏内的 Credits 界面读取。若只需要在包旁保留 `CREDITS.md` 而不写 `resources/credits.yaml`，可设置 `export.credits: beside`。
 
 一台机器能构建哪些目标，以 `nsgo doctor` 的显示为准：iOS 需要装有 Xcode 的 Mac，macOS 磁盘映像需要在已登录的会话里运行 `hdiutil`，所以为所有平台发布要在 Mac 上运行。
 

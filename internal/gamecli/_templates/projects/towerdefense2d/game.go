@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/pathfind"
@@ -80,6 +82,7 @@ type Game struct {
 	hud            *core.Signal[HUD]
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
 }
 
 // HUD is what the native HUD shows: a copy of the world's and the controls' state, compared each frame so the HUD only changes when it does.
@@ -131,6 +134,7 @@ func NewGameView(cx *core.Scope) (*Game, core.Node) {
 	g.hud = core.NewSignal(cx, g.HUD())
 	g.canvasScale = core.NewSignal(cx, qual.CanvasScale())
 	g.canvasSampling = core.NewSignal(cx, qual.CanvasSampling())
+	g.creditsView = core.NewSignal(cx, gameui.CreditsOverlayNone)
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
 		g.canvasSampling.Set(sampling)
@@ -154,7 +158,16 @@ func NewGameView(cx *core.Scope) (*Game, core.Node) {
 		},
 	}
 	g.Loop.Run(cx)
-	return g, g.view()
+	return g, g.view(cx)
+}
+
+func (g *Game) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 // NewGame returns a game of d's level with the cursor on the spawn and the first tower kind chosen.

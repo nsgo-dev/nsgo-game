@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/a11y"
@@ -104,6 +106,7 @@ type shell struct {
 	stats         *core.Signal[stats]
 	hasRun        *core.Signal[bool]
 	saveFailed    *core.Signal[bool]
+	creditsView   *core.Signal[gameui.CreditsOverlayView]
 
 	// newSeed seeds each new run; onPlay, when set, receives each play page as it mounts, as the tests do to look inside it.
 	newSeed func() uint64
@@ -126,22 +129,49 @@ func root(cx *core.Scope, onReady func(*shell)) core.Node {
 	}
 	// A controller moves the focus between the pages' controls, presses with South and goes back with East; the play page takes the controller for the game while it is on top.
 	gamepad.EnableFocusNavigation(cx)
-	return s.nav.Stack(core.Style{FlexGrow: 1}, s.page)
+	return core.View{
+		Style: core.Style{FlexGrow: 1},
+		Children: []core.Node{
+			s.nav.Stack(core.Style{FlexGrow: 1}, s.page),
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     s.creditsView.Get,
+				OnChange: s.creditsView.Set,
+				Credits:  s.appCredits(),
+			}),
+		},
+	}
+}
+
+func (s *shell) appCredits() gameui.Credits {
+	app := core.App()
+	var team []gameui.CreditPerson
+	for _, g := range gameCredits.Groups {
+		for _, e := range g.Entries {
+			team = append(team, gameui.CreditPerson{Name: e.Name, Role: e.Role.in(s.text.Locale())})
+		}
+	}
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+		Team:    team,
+	}
 }
 
 // newShell loads the settings and applies them before anything plays, and loads the stats.
 func newShell(cx *core.Scope) *shell {
 	s := &shell{
-		cx:         cx,
-		nav:        base.NewNav(cx, route{page: pageHome}),
-		text:       l10n.NewLocalizer(cx, catalog),
-		actions:    input.NewActions(),
-		mixer:      sound.NewMixer(cx, storagePrefix+".sound"),
-		store:      save.NewStorageStore(cx.Storage(), storagePrefix, save.WithVersion(saveVersion)),
-		stats:      core.NewSignal(cx, stats{}),
-		hasRun:     core.NewSignal(cx, false),
-		saveFailed: core.NewSignal(cx, false),
-		newSeed:    func() uint64 { return uint64(cx.WallTime().UnixNano()) },
+		cx:          cx,
+		nav:         base.NewNav(cx, route{page: pageHome}),
+		text:        l10n.NewLocalizer(cx, catalog),
+		actions:     input.NewActions(),
+		mixer:       sound.NewMixer(cx, storagePrefix+".sound"),
+		store:       save.NewStorageStore(cx.Storage(), storagePrefix, save.WithVersion(saveVersion)),
+		stats:       core.NewSignal(cx, stats{}),
+		hasRun:      core.NewSignal(cx, false),
+		saveFailed:  core.NewSignal(cx, false),
+		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
+		newSeed:     func() uint64 { return uint64(cx.WallTime().UnixNano()) },
 	}
 	Project.BindInput(s.actions)
 	s.actions.SetStepRate(stepRate)
@@ -330,6 +360,7 @@ func (s *shell) homePage(cx *core.Scope) base.NavPage {
 					button("open-settings", "home.settings", ui.ButtonSecondary, func() { s.push(pageSettings) }),
 					button("open-stats", "home.stats", ui.ButtonSecondary, func() { s.push(pageStats) }),
 					button("open-credits", "home.credits", ui.ButtonSecondary, func() { s.push(pageCredits) }),
+					button("open-about", "home.about", ui.ButtonSecondary, func() { s.creditsView.Set(gameui.CreditsOverlayAbout) }),
 				},
 			},
 			core.Show{When: s.saveFailed.Get, Then: func(*core.Scope) core.Node {
@@ -355,7 +386,7 @@ func (s *shell) statsPage(cx *core.Scope) base.NavPage {
 	})
 }
 
-// creditsPage scrolls through data/credits.yaml's groups.
+// creditsPage scrolls through data/credits.yaml's groups and NSGo's bundled third-party notices.
 func (s *shell) creditsPage(cx *core.Scope) base.NavPage {
 	var sections []core.Node
 	for _, g := range gameCredits.Groups {
@@ -365,6 +396,16 @@ func (s *shell) creditsPage(cx *core.Scope) base.NavPage {
 		}
 		sections = append(sections, ui.FormSection{TitleFunc: func() string { return g.Title.in(s.text.Locale()) }, Children: rows})
 	}
+	notices := strings.TrimSpace(core.ThirdPartyNotices())
+	if notices == "" {
+		notices = gameui.DefaultCreditsText().NoNotices
+	}
+	sections = append(sections, ui.FormSection{
+		Title: gameui.DefaultCreditsText().Notices,
+		Children: []core.Node{
+			core.Text{TestID: "credits-notices", Content: notices, Style: core.Style{FontSize: 13, Padding: core.All(12)}},
+		},
+	})
 	return s.navPage(cx, "credits.title", "credits", nil, ui.ScrollView{
 		TestID:       "credits-list",
 		Style:        core.Style{FlexGrow: 1},

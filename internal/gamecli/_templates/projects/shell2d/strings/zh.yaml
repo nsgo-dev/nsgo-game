@@ -9,6 +9,7 @@ strings:
   home.settings: 设置
   home.stats: 统计
   home.credits: 制作人员
+  home.about: 关于
   game.title: 游戏
   game.score: '得分 {score}'
   game.time: '{time}'

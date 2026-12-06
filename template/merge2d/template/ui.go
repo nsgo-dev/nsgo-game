@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/mergegame"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -33,7 +34,14 @@ func (g *marketGame) view() core.Node {
 	if len(g.garden.hold) > 0 {
 		children = append(children, g.holdView())
 	}
-	children = append(children, g.barView())
+	children = append(children,
+		g.barView(),
+		gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
+			View:     g.creditsView.Get,
+			OnChange: g.creditsView.Set,
+			Credits:  g.appCredits(),
+		}),
+	)
 	return core.View{
 		Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Background: colorBackground, PaddingEnv: core.EnvAll(core.EnvSafeArea)},
 		Children: children,
@@ -93,10 +101,22 @@ func (g *marketGame) hudView() core.Node {
 				},
 			},
 			core.View{
-				Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween},
+				Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter},
 				Children: []core.Node{
 					text("energy", colorEnergy, func() string { return energyText(g.hud.Get()) }),
-					core.Text{TestID: "coins", Label: "Coins", ContentFunc: func() string { return fmt.Sprintf("● %d", g.hud.Get().Coins) }, Style: core.Style{Color: colorCoins, FontSize: 16, FontWeight: core.FontWeightSemibold}},
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+						Children: []core.Node{
+							core.Text{TestID: "coins", Label: "Coins", ContentFunc: func() string { return fmt.Sprintf("● %d", g.hud.Get().Coins) }, Style: core.Style{Color: colorCoins, FontSize: 16, FontWeight: core.FontWeightSemibold}},
+							base.Button{
+								TestID:   "open-about",
+								Label:    "About",
+								OnPress:  func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
+								Style:    core.Style{Background: colorButton, CornerRadius: 8, Padding: core.Symmetric(4, 10)},
+								Children: []core.Node{core.Text{Content: "About", Style: core.Style{Color: colorText, FontSize: 13, FontWeight: core.FontWeightSemibold}}},
+							},
+						},
+					},
 				},
 			},
 		},

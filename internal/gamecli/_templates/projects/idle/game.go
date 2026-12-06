@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/idle"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -80,6 +82,7 @@ type hearthGame struct {
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
 	locale         *core.Signal[string]
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
 }
 
 // Root is the game's root NSGo component: a native HUD over a canvas that draws the hearth and its shop, driven by a fixed-step game.Loop.
@@ -121,6 +124,7 @@ func newHearthGame(cx *core.Scope, data *hearthData) *hearthGame {
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
 		locale:         core.NewSignal(cx, idleLocale(cx.Env().Locale())),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
@@ -338,7 +342,21 @@ func (g *hearthGame) render() core.Node {
 				},
 			},
 			g.renderOverlay(),
+			gameui.CreditsOverlay(g.cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 		},
+	}
+}
+
+func (g *hearthGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
 	}
 }
 
@@ -380,6 +398,12 @@ func (g *hearthGame) renderHUD() core.Node {
 				TextFunc:  func() string { _ = g.tick.Get(); return g.format.Notation.String() },
 				LabelFunc: func() string { return g.t("hud.notation") },
 				OnPress:   g.cycleNotation,
+			},
+			ui.Button{
+				TestID:  "open-about",
+				Variant: ui.ButtonSecondary,
+				Text:    "About",
+				OnPress: func() { g.creditsView.Set(gameui.CreditsOverlayAbout) },
 			},
 		},
 	}

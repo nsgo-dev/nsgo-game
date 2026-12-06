@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/mergegame"
@@ -95,9 +97,19 @@ type marketGame struct {
 	noticeLeft time.Duration
 	viewSize   core.Size
 
-	hud    *core.Signal[hudState]
-	notice *core.Signal[string]
-	frame  *core.Signal[uint64]
+	hud         *core.Signal[hudState]
+	notice      *core.Signal[string]
+	frame       *core.Signal[uint64]
+	creditsView *core.Signal[gameui.CreditsOverlayView]
+}
+
+func (g *marketGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
+	}
 }
 
 // Root is the game's root NSGo component: the counters, the order bar and the board on a Canvas driven by a fixed-step game.Loop.
@@ -118,9 +130,10 @@ func newMarketGame(cx *core.Scope) *marketGame {
 		actions: input.NewActions(),
 		store:   newGardenStore(cx.Storage()),
 		pops:    map[mergegame.Cell]time.Duration{},
-		hud:     core.NewSignal(cx, hudState{}),
-		notice:  core.NewSignal(cx, ""),
-		frame:   core.NewSignal(cx, uint64(0)),
+		hud:         core.NewSignal(cx, hudState{}),
+		notice:      core.NewSignal(cx, ""),
+		frame:       core.NewSignal(cx, uint64(0)),
+		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	var err error
 	g.garden, err = g.store.Load(g.data, cx.WallTime())

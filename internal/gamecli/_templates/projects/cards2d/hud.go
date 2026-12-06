@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -16,7 +17,7 @@ var (
 )
 
 // view is the game's whole screen: the table, the counts along the top, the buttons along the bottom and, once a game is over, its result. The board hears the touches and the mouse of the view holding the Canvas, so cards drag with either.
-func (g *cardGame) view() core.Node {
+func (g *cardGame) view(cx *core.Scope) core.Node {
 	table := core.View{
 		TestID: "table",
 		Style:  core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Background: feltColor},
@@ -46,6 +47,11 @@ func (g *cardGame) view() core.Node {
 				Then: g.saveNoticeView,
 			},
 			table,
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 		},
 	}
 }
@@ -78,6 +84,21 @@ func (g *cardGame) bottomBar() core.Node {
 			return "Draw"
 		}),
 		button("New deal", g.newDeal),
+		base.Button{
+			TestID:  "open-about",
+			Label:   "About",
+			OnPress: func(core.PressEvent) { g.creditsView.Set(gameui.CreditsOverlayAbout) },
+			Style: core.Style{
+				Background:   buttonColor,
+				CornerRadius: 10,
+				Padding:      core.Symmetric(8, 16),
+				AlignItems:   core.AlignCenter,
+				Active:       &core.Style{Opacity: core.Alpha(0.8)},
+			},
+			Children: []core.Node{
+				core.Text{Content: "About", Style: core.Style{Color: textColor, FontSize: 15, FontWeight: core.FontWeightBold}},
+			},
+		},
 	)
 }
 

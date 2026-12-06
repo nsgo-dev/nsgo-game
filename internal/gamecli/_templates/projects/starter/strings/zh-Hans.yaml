@@ -2,6 +2,7 @@
 version: 1
 locale: zh-Hans
 strings:
+  about: 关于
   hint.reverse: 点击任意位置反向
   reset: 重置
   score: '得分：{score}'

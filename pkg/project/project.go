@@ -918,7 +918,15 @@ type Entry struct {
 	Path string `yaml:"path" schema:"required"`
 }
 
-// Export holds the build output directory, optional release budgets, and one export preset per platform.
+// ExportCreditsMode values control where game assets and game release write asset credits.
+const (
+	// ExportCreditsResources, the default when Export.Credits is empty, writes resources/credits.yaml in addition to CREDITS.md beside release packages.
+	ExportCreditsResources = "resources"
+	// ExportCreditsBeside writes only CREDITS.md beside release packages and leaves resources/credits.yaml unwritten.
+	ExportCreditsBeside = "beside"
+)
+
+// Export holds the build output directory, optional release budgets, credits output mode, and one export preset per platform.
 type Export struct {
 	// Output is the directory builds are written to; empty is NSGo's default (dist).
 	Output string `yaml:"output,omitempty"`
@@ -926,6 +934,8 @@ type Export struct {
 	Budgets *Budgets `yaml:"budgets,omitempty"`
 	// AllowResources lists project-relative dotfiles or dot-directories in resources/ that are intentionally shipped. They remain warnings in release readiness.
 	AllowResources []string `yaml:"allowResources,omitempty"`
+	// Credits controls whether game assets and game release also write resources/credits.yaml ("resources", the default when empty) or only write CREDITS.md beside release packages ("beside").
+	Credits string `yaml:"credits,omitempty" schema:"enum=resources|beside"`
 	// Presets are the platforms the game exports to, in build order.
 	Presets []Preset `yaml:"presets,omitempty"`
 }
@@ -1528,6 +1538,7 @@ func (f *File) Clone() *File {
 			Output:         f.Export.Output,
 			Budgets:        clonePtr(f.Export.Budgets),
 			AllowResources: slices.Clone(f.Export.AllowResources),
+			Credits:        f.Export.Credits,
 		}
 		if f.Export.Presets != nil {
 			e.Presets = make([]Preset, len(f.Export.Presets))
@@ -2911,6 +2922,11 @@ func validateExport(e *Export) error {
 		if p == "" || path.IsAbs(p) || path.Clean(p) != p || strings.HasPrefix(p, "../") || p == ".." || !strings.HasPrefix(p, "resources/") {
 			return loaderr.Errorf(field, "set an allowResources path under resources/ using slash separators", "project: export allowResources path %q must be a clean resources-relative path", p)
 		}
+	}
+	switch e.Credits {
+	case "", ExportCreditsResources, ExportCreditsBeside:
+	default:
+		return loaderr.Errorf("export.credits", "set export.credits to \"resources\" or \"beside\"", "project: export credits %q must be %q or %q", e.Credits, ExportCreditsResources, ExportCreditsBeside)
 	}
 	platformCount := make(map[string]int, len(e.Presets))
 	for _, p := range e.Presets {

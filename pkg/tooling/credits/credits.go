@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/importsettings"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/project"
@@ -21,6 +22,12 @@ import (
 
 // FileName is the name of the credits file game release writes beside a release's packages.
 const FileName = "CREDITS.md"
+
+// ResourcesFileName is the name of the versioned YAML credits resource game assets and game release write inside resources/.
+const ResourcesFileName = "credits.yaml"
+
+// ResourcesPath is the project-relative slash-separated path of the bundled credits resource.
+const ResourcesPath = "resources/" + ResourcesFileName
 
 // Entry is one asset and its credit.
 type Entry struct {
@@ -123,7 +130,7 @@ func Assets(root string, a *project.Assets) ([]string, error) {
 			return nil, fmt.Errorf("credits: %w", err)
 		}
 		for _, e := range entries {
-			if p := path.Join(m.In, e.Path); !a.IsOutput(p) {
+			if p := path.Join(m.In, e.Path); !a.IsOutput(p) && p != ResourcesPath {
 				add(p)
 			}
 		}
@@ -351,6 +358,74 @@ func Write(dir string, entries []Entry) (string, error) {
 	}
 	name := filepath.Join(dir, FileName)
 	if err := os.WriteFile(name, Markdown(entries), 0o644); err != nil {
+		return "", fmt.Errorf("credits: %w", err)
+	}
+	return name, nil
+}
+
+// ResourcesYAML encodes entries as a version 1 gameui.CreditsFile (credits.yaml), sorted deterministically by asset path.
+// When existing is non-empty, it is parsed with gameui.ParseCreditsFile to preserve its authored team and build metadata (and title/appVersion when the caller passes empty strings).
+func ResourcesYAML(existing []byte, title, appVersion string, entries []Entry) ([]byte, error) {
+	var file gameui.CreditsFile
+	if len(bytes.TrimSpace(existing)) > 0 {
+		parsed, err := gameui.ParseCreditsFile(existing)
+		if err != nil {
+			return nil, fmt.Errorf("credits: parse existing %s: %w", ResourcesPath, err)
+		}
+		file = parsed
+	}
+	file.Version = gameui.CreditsFileVersion
+	if title != "" {
+		file.Title = title
+	}
+	if file.Title == "" {
+		file.Title = "Game"
+	}
+	if appVersion != "" {
+		file.AppVersion = appVersion
+	}
+	if file.AppVersion == "" {
+		file.AppVersion = "0.1.0"
+	}
+	sorted := slices.Clone(entries)
+	slices.SortStableFunc(sorted, func(a, b Entry) int { return strings.Compare(a.Asset, b.Asset) })
+	out := make([]gameui.CreditEntry, len(sorted))
+	for i, e := range sorted {
+		out[i] = gameui.CreditEntry{
+			Name:    e.Asset,
+			Author:  e.Credit.Author,
+			License: e.Credit.License,
+			Source:  e.Credit.Source,
+			Notice:  e.Credit.Notice,
+		}
+	}
+	file.Entries = out
+	data, err := gameui.MarshalCreditsFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("credits: marshal %s: %w", ResourcesPath, err)
+	}
+	return data, nil
+}
+
+// WriteResourcesYAML writes entries to resources/credits.yaml under root, preserving any authored team section already in that file and skipping the write when the bytes are already identical.
+func WriteResourcesYAML(root, title, appVersion string, entries []Entry) (string, error) {
+	dir := filepath.Join(root, "resources")
+	name := filepath.Join(dir, ResourcesFileName)
+	existing, err := os.ReadFile(name)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("credits: %w", err)
+	}
+	data, err := ResourcesYAML(existing, title, appVersion, entries)
+	if err != nil {
+		return "", err
+	}
+	if bytes.Equal(existing, data) {
+		return name, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("credits: %w", err)
+	}
+	if err := os.WriteFile(name, data, 0o644); err != nil {
 		return "", fmt.Errorf("credits: %w", err)
 	}
 	return name, nil

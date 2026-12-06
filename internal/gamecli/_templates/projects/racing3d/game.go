@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 
 	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -47,6 +49,7 @@ type racingGame struct {
 	over                                 *core.Signal[bool]
 	errText                              *core.Signal[string]
 	paused                               *core.Signal[bool]
+	creditsView                          *core.Signal[gameui.CreditsOverlayView]
 	ghostReadOnly                        bool
 	padTick                              *core.Signal[int]
 
@@ -109,7 +112,21 @@ func root(cx *core.Scope, started func(*racingGame)) core.Node {
 				},
 				Children: []core.Node{g.touchLayer(), g.hudView(), g.countdownView(), g.resultsView(), g.pauseView()},
 			}),
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 		},
+	}
+}
+
+func (g *racingGame) appCredits() gameui.Credits {
+	app := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(app.Name, Project.Name),
+		Version: cmp.Or(app.Version, Project.AppVersion),
+		Build:   app.Build,
 	}
 }
 
@@ -139,8 +156,9 @@ func newRacingGame(cx *core.Scope) (*racingGame, error) {
 		countdown: core.NewSignal(cx, ""),
 		over:      core.NewSignal(cx, false),
 		errText:   core.NewSignal(cx, ""),
-		paused:    core.NewSignal(cx, false),
-		padTick:   core.NewSignal(cx, 0),
+		paused:      core.NewSignal(cx, false),
+		creditsView: core.NewSignal(cx, gameui.CreditsOverlayNone),
+		padTick:     core.NewSignal(cx, 0),
 	}
 	Project.BindInput(g.actions)
 	g.actions.WatchKeys(cx)
@@ -413,6 +431,7 @@ func (g *racingGame) pauseView() core.Node {
 						core.Text{TestID: "pause-title", Content: "Paused", Style: core.Style{Color: core.RGB(0xfde68a), FontSize: 28, FontWeight: core.FontWeightBold}},
 						button("resume", "Resume", func() { g.setPaused(false) }),
 						button("restart", "Restart", g.again),
+						button("open-about", "About", func() { g.creditsView.Set(gameui.CreditsOverlayAbout) }),
 					},
 				},
 			},

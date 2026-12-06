@@ -100,6 +100,7 @@ type shooter struct {
 	assist          *a11y.Assist
 	captions        *a11y.CaptionTrack
 	video           *screen.Video
+	creditsView     *core.Signal[gameui.CreditsOverlayView]
 }
 
 // newShooter loads the game's data, binds its controls and starts its loop on the title screen.
@@ -132,6 +133,7 @@ func newShooter(cx *core.Scope) (*shooter, error) {
 		quality:           qual,
 		canvasScale:       core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling:    core.NewSignal(cx, qual.CanvasSampling()),
+		creditsView:       core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
@@ -425,6 +427,11 @@ func (g *shooter) view(cx *core.Scope) core.Node {
 			g.captionsView(cx),
 			g.menus(),
 			g.settingsView(),
+			gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+				View:     g.creditsView.Get,
+				OnChange: g.creditsView.Set,
+				Credits:  g.appCredits(),
+			}),
 			g.firstLaunch.View(cx),
 			reconnectPanel(g.cx, g.controllerWaiting, g.resumeFromControllerLoss),
 		},

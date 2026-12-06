@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 
@@ -115,6 +116,8 @@ type app struct {
 	quality        *quality.Selector
 	canvasScale    *core.Signal[float32]
 	canvasSampling *core.Signal[core.ImageSampling]
+	creditsView    *core.Signal[gameui.CreditsOverlayView]
+	credits        core.Node
 	quit           core.Node
 }
 
@@ -149,6 +152,7 @@ func newApp(cx *core.Scope, g *Game) *app {
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
+		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	a.scenes.OnLoadError = func(err error) {
 		g.say(fmt.Sprintf("Could not load area: %v", err))
@@ -209,8 +213,22 @@ func newApp(cx *core.Scope, g *Game) *app {
 			Report: report,
 		},
 	}
+	a.credits = gameui.CreditsOverlay(cx, gameui.CreditsOverlayConfig{
+		View:     a.creditsView.Get,
+		OnChange: a.creditsView.Set,
+		Credits:  a.appCredits(),
+	})
 	loop.Run(cx)
 	return a
+}
+
+func (a *app) appCredits() gameui.Credits {
+	info := core.App()
+	return gameui.Credits{
+		Title:   cmp.Or(info.Name, Project.Name),
+		Version: cmp.Or(info.Version, Project.AppVersion),
+		Build:   info.Build,
+	}
 }
 
 // update runs one fixed step: it samples the input, moves the game on and shows the scene the game's mode calls for.
@@ -371,6 +389,7 @@ func (a *app) node() core.Node {
 				Then: a.noticeNode,
 			},
 			a.quit,
+			a.credits,
 		},
 	}
 }
@@ -450,6 +469,9 @@ func (a *app) menuNode(v menuView) core.Node {
 	}
 	for i, item := range v.items {
 		children = append(children, a.button("menu-"+item.id, item.label, item.disabled, func() bool { return a.sel.Get() == i }, func() { a.g.pick(item.id) }))
+	}
+	if a.g.mode == modeTitle || a.g.mode == modeMenu {
+		children = append(children, a.button("open-about", "About", false, func() bool { return false }, func() { a.creditsView.Set(gameui.CreditsOverlayAbout) }))
 	}
 	justify := core.JustifyCenter
 	if v.bottom {

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/game/internal/releaseplan"
+	"github.com/nsgo-dev/game/pkg/gameui"
 )
 
 // newGameDir returns a project directory with an nsgo.yaml and, when gameYAML is not empty, a game.yaml holding it.
@@ -968,6 +969,58 @@ func TestReleaseWritesGeneratedContentSummaryForEveryPreset(t *testing.T) {
 				t.Errorf("%s missing from the %s output: %v", name, preset, err)
 			}
 		}
+	}
+}
+
+func TestReleaseWritesResourcesCreditsYAMLUnlessBeside(t *testing.T) {
+	dir := newGameDir(t, "version: 2\nname: Demo\nid: dev.example.demo\nappVersion: 1.0.0\nwindow:\n  width: 640\n  height: 360\nexport:\n  output: dist\n  presets:\n    - platform: web\nassets:\n  textures:\n    - in: art/hero.png\n      out: resources/hero.ktx2\n")
+	if err := os.MkdirAll(filepath.Join(dir, "art"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "art", "hero.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "art", "hero.png.import.yaml"), []byte("version: 2\ncredit:\n  author: Kenney\n  license: CC0-1.0\n  source: https://kenney.nl\n  notice: Public domain.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recordNSGo(t, nil)
+
+	a, _, stderr := newTestApp(t)
+	if code := run([]string{"release", dir}, a); code != 0 {
+		t.Fatalf("release exit %d (stderr: %s)", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dist", "CREDITS.md")); err != nil {
+		t.Fatalf("CREDITS.md missing: %v", err)
+	}
+	resCredits := filepath.Join(dir, "resources", "credits.yaml")
+	raw, err := os.ReadFile(resCredits)
+	if err != nil {
+		t.Fatalf("resources/credits.yaml missing: %v", err)
+	}
+	cf, err := gameui.ParseCreditsFile(raw)
+	if err != nil {
+		t.Fatalf("ParseCreditsFile: %v", err)
+	}
+	if len(cf.Entries) != 1 || cf.Entries[0].Name != "art/hero.png" || cf.Entries[0].Author != "Kenney" || cf.Entries[0].License != "CC0-1.0" || cf.Entries[0].Source != "https://kenney.nl" || cf.Entries[0].Notice != "Public domain." {
+		t.Fatalf("unexpected resources/credits.yaml: %+v", cf)
+	}
+
+	// export.credits: beside keeps CREDITS.md beside packages and skips resources/credits.yaml.
+	if err := os.Remove(resCredits); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte("version: 2\nname: Demo\nid: dev.example.demo\nappVersion: 1.0.0\nwindow:\n  width: 640\n  height: 360\nexport:\n  output: dist\n  credits: beside\n  presets:\n    - platform: web\nassets:\n  textures:\n    - in: art/hero.png\n      out: resources/hero.ktx2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, _, stderr = newTestApp(t)
+	if code := run([]string{"release", dir}, a); code != 0 {
+		t.Fatalf("beside release exit %d (stderr: %s)", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dist", "CREDITS.md")); err != nil {
+		t.Fatalf("CREDITS.md missing with export.credits: beside: %v", err)
+	}
+	if _, err := os.Stat(resCredits); !os.IsNotExist(err) {
+		t.Fatalf("expected no resources/credits.yaml with export.credits: beside, stat err = %v", err)
 	}
 }
 

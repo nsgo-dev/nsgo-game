@@ -168,6 +168,10 @@ CI 的模板任务对每个模板不设 `UPDATE_GOLDEN` 运行同一个测试，
 
 每个模板都带有规范化的 `brief.yaml`（游戏简报，`project.Brief`），记录简介、类型、平台、美术方向、基调与音频；对于 `playtest.yaml` 从简报取目标的模板，还以手感目标的形式记录这些目标，上下限与 `playtest.yaml` 相同。每项内容都带有 `basis`：`locked` 是只能由人修改的决定，`target` 是要达成的体验目标，`assumption` 是智能体可以调整的默认值。模板把简报标为 `assumption`，把体验目标（包括 `playtest.yaml` 引用的目标）标为 `target`。模板的 `brief.yaml` 缺失、不是规范形式或溯源标记错误，或者 `source: brief.yaml` 的 `playtest.yaml` 目标在简报中找不到对应场景的目标、溯源标记错误或与之不一致时，`internal/gamecli` 的测试都会失败；`playtest.RunTest` 会在 `playtest.report.yaml` 中列出每个简报目标，尚未测量的目标保持 `pending`（[试玩](playtest.md#无头运行与回放)）。
 
+## Credits 与 About
+
+每个模板都在标题菜单、暂停菜单或 HUD 菜单中接入了 `gameui.CreditsOverlay`（`fighting2d` 和 `shmup2d` 同时启用了 `SettingsMenuConfig.About`），玩家可随时查看游戏名称、版本、构建号（`core.App()`）、平台与操作系统版本，一键复制支持信息到剪贴板，并打开可滚动、分页显示的 Credits 界面查看随包打包的资源署名（`resources/credits.yaml`）以及 NSGo 内置的第三方声明（`core.ThirdPartyNotices()`）。每个模板都附带 `credits_test.go` 测试，验证 About、复制与 Credits 界面的打开与关闭流程。
+
 ## 在桌面端保护游戏进度
 
 如果关闭窗口会结束进行中的比赛，或丢弃只能手动保存的进度，让游戏报告是否有未保存进度，用 `gameui.GuardQuit` 处理关闭请求，再显示 `gameui.QuitConfirmation`。比赛无法保存时，请说明玩家即将离开比赛，并省略对话框的 `Save` 回调。自动保存的游戏可让适配器先完成保存。适配器也会处理系统强制退出。[退出时保护未保存进度](loop.md#退出时保护未保存进度)。
