@@ -2764,6 +2764,93 @@
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
+        "limits": {
+          "description": "Limits optionally clamps the object's local transform properties (x, y, posZ, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ) to per-property [min, max] bounds in parent local space (radians for rotations). Both Build and cutscene TimelinePlayer enforce them.",
+          "type": "object",
+          "properties": {
+            "x": {
+              "description": "Local X position limit, in the parent's coordinate space.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "y": {
+              "description": "Local Y position limit, in the parent's coordinate space.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "posZ": {
+              "description": "Local 3D Z position limit, in the parent's coordinate space.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "rotation": {
+              "description": "Local 2D clockwise rotation limit, in radians.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "rotX": {
+              "description": "Local 3D Euler X rotation limit, in radians.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "rotY": {
+              "description": "Local 3D Euler Y rotation limit, in radians.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "rotZ": {
+              "description": "Local 3D Euler Z rotation limit, in radians.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "scaleX": {
+              "description": "Local X scale limit.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "scaleY": {
+              "description": "Local Y scale limit.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "scaleZ": {
+              "description": "Local 3D Z scale limit.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
         "depth": {
           "description": "Depth is the optional 3D extent along the Z axis in world units; 0 uses a default extent.",
           "type": "number",
@@ -3352,6 +3439,93 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "limits": {
+          "description": "Limits replaces the object's per-property transform limits key by key, keeping limits on other properties. Set a property's limit to {} to clear its bounds.",
+          "type": "object",
+          "properties": {
+            "x": {
+              "description": "Local X position limit, in the parent's coordinate space.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "y": {
+              "description": "Local Y position limit, in the parent's coordinate space.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "posZ": {
+              "description": "Local 3D Z position limit, in the parent's coordinate space.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "rotation": {
+              "description": "Local 2D clockwise rotation limit, in radians.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "rotX": {
+              "description": "Local 3D Euler X rotation limit, in radians.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "rotY": {
+              "description": "Local 3D Euler Y rotation limit, in radians.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "rotZ": {
+              "description": "Local 3D Euler Z rotation limit, in radians.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "scaleX": {
+              "description": "Local X scale limit.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "scaleY": {
+              "description": "Local Y scale limit.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            },
+            "scaleZ": {
+              "description": "Local 3D Z scale limit.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TransformLimit"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
         },
         "depth": {
           "description": "Depth replaces the object's 3D extent along the Z axis.",
@@ -4728,6 +4902,25 @@
           "description": "When true, the timer starts running as soon as the scene is connected.",
           "type": "boolean",
           "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "TransformLimit": {
+      "description": "TransformLimit is an optional [Min, Max] range clamp on one transform property of an ObjectDoc (ObjectDoc.Limits, ObjectOverride.Limits). Values use the same units and coordinate space as the property: the parent's local space, and radians for rotations. Leaving Min or Max nil leaves that side unbounded.",
+      "type": "object",
+      "properties": {
+        "min": {
+          "description": "Min is the optional lower bound on the transform property, in the property's units and parent local space.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "max": {
+          "description": "Max is the optional upper bound on the transform property, in the property's units and parent local space.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false

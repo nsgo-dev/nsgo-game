@@ -147,6 +147,7 @@ type TimelinePlayer struct {
 	driverTracks       []driverTrackRuntime
 	sim                *simRuntime
 	touchedOrder       []string
+	limitedOrder       []string
 
 	// Live playback state.
 	playing     bool
@@ -282,8 +283,9 @@ func newTimelinePlayer(c Cutscene, target TimelineTarget, nesting *nestingState)
 				if bo != nil && bo.Doc != nil {
 					p.builtObjects[id] = bo
 					p.docObjects[id] = bo.Doc
-					p.initActors[id] = vec2{x: bo.Doc.X, y: bo.Doc.Y}
-					p.curActors[id] = vec2{x: bo.Doc.X, y: bo.Doc.Y}
+					initPos := clampVec2Limits(bo.Doc.Limits, vec2{x: bo.Doc.X, y: bo.Doc.Y})
+					p.initActors[id] = initPos
+					p.curActors[id] = initPos
 					p.initObjects[id] = snapshotObjectDoc(bo.Doc)
 				}
 			}
@@ -302,8 +304,9 @@ func newTimelinePlayer(c Cutscene, target TimelineTarget, nesting *nestingState)
 			for li := range target.Doc.Layers {
 				sceneformat.WalkObjects(target.Doc.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
 					p.docObjects[o.ID] = o
-					p.initActors[o.ID] = vec2{x: o.X, y: o.Y}
-					p.curActors[o.ID] = vec2{x: o.X, y: o.Y}
+					initPos := clampVec2Limits(o.Limits, vec2{x: o.X, y: o.Y})
+					p.initActors[o.ID] = initPos
+					p.curActors[o.ID] = initPos
 					p.initObjects[o.ID] = snapshotObjectDoc(o)
 					return true
 				})
@@ -359,6 +362,7 @@ func newTimelinePlayer(c Cutscene, target TimelineTarget, nesting *nestingState)
 	if err := p.prepareParentTracks(); err != nil {
 		return nil, err
 	}
+	p.collectLimitedObjects()
 	if target.Director != nil {
 		pri := target.CutscenePriority
 		if pri == 0 {
@@ -487,6 +491,12 @@ func (p *TimelinePlayer) Reset() {
 	if p.mode3D {
 		p.reset3D()
 	} else {
+		for _, id := range p.limitedOrder {
+			p.restoreObjectSnapshot(id)
+			if bo := p.builtObjects[id]; bo != nil {
+				bo.Sync()
+			}
+		}
 		for _, id := range p.actorOrder {
 			initPos := p.initActors[id]
 			p.curActors[id] = initPos
@@ -734,11 +744,13 @@ func (p *TimelinePlayer) applyPose(at time.Duration, notify, fromSeek bool) {
 		return
 	}
 
-	// 3a. Evaluate driver tracks in dependency order over actors, animations and activations, before control and camera tracks. A 2D camera follow clip reads the target's actor track, not the scene object, so it does not see driven (or animated) positions.
+	// 3a. Evaluate driver tracks in dependency order over actors, animations and activations, before limits, control and camera tracks. A 2D camera follow clip reads the target's actor track, not the scene object, so it does not see driven (or animated) positions.
 	if !p.evalDriverTracks(at) || p.gen != gen || p.poseGen != poseGen {
 		return
 	}
 
+	// 3b. Enforce per-object transform limits after actors, animations, activations and drivers, before control and camera tracks.
+	p.applyLimits2D()
 	// 4. Evaluate control tracks (particles always sync here; nested cutscenes seek here when fromSeek is true, and step in stepNestedCutscenes during Update).
 	p.evalControlParticles(at, notify)
 	if p.gen != gen || p.poseGen != poseGen {
@@ -881,6 +893,14 @@ func patrolFactor(fromX, fromY, toX, toY float32, elapsed time.Duration, u float
 	return easing.At(2 - phase)
 }
 
+func (p *TimelinePlayer) targetPos2DAt(id string, evalT time.Duration) vec2 {
+	pos, _ := p.evalActor(id, evalT)
+	if o := p.docObjects[id]; o != nil && len(o.Limits) > 0 {
+		pos = clampVec2Limits(o.Limits, pos)
+	}
+	return pos
+}
+
 func (p *TimelinePlayer) evalCamera(at time.Duration) camPose {
 	cam := p.initCam
 	for _, tr := range p.camTracks {
@@ -900,7 +920,7 @@ func (p *TimelinePlayer) evalCamera(at time.Duration) camPose {
 			switch cl.Action {
 			case ActionHold:
 				if cl.Target != "" {
-					pos, _ := p.evalActor(cl.Target, evalT)
+					pos := p.targetPos2DAt(cl.Target, evalT)
 					cam.x = pos.x + cl.OffsetX
 					cam.y = pos.y + cl.OffsetY
 				} else {
@@ -916,7 +936,7 @@ func (p *TimelinePlayer) evalCamera(at time.Duration) camPose {
 					cam.hasZoom = true
 				}
 			case ActionFollow:
-				pos, _ := p.evalActor(cl.Target, evalT)
+				pos := p.targetPos2DAt(cl.Target, evalT)
 				cam.x = pos.x + cl.OffsetX
 				cam.y = pos.y + cl.OffsetY
 				if cl.Zoom != nil {
@@ -933,7 +953,7 @@ func (p *TimelinePlayer) evalCamera(at time.Duration) camPose {
 				}
 				endX, endY, endZoom := startX, startY, startZoom
 				if cl.Target != "" {
-					pos, _ := p.evalActor(cl.Target, evalT)
+					pos := p.targetPos2DAt(cl.Target, evalT)
 					endX = pos.x + cl.OffsetX
 					endY = pos.y + cl.OffsetY
 				} else {

@@ -730,7 +730,13 @@ func TestObjectOverrideCoversEveryObjectField(t *testing.T) {
 					set[key] = true
 					continue
 				}
-				f.Set(reflect.ValueOf(map[string]any{"k": 1}))
+				if f.Type() == reflect.TypeFor[map[string]sceneformat.TransformLimit]() {
+					f.Set(reflect.ValueOf(map[string]sceneformat.TransformLimit{
+						"x": {Min: sceneformat.Float32(-2), Max: sceneformat.Float32(2)},
+					}))
+				} else {
+					f.Set(reflect.ValueOf(map[string]any{"k": 1}))
+				}
 			case reflect.Slice:
 				f.Set(reflect.ValueOf([]string{"v"}))
 			}

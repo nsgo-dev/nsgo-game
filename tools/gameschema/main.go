@@ -1150,6 +1150,13 @@ func generate(root string) ([]schemaFile, error) {
 				Description: "Project-relative path to a resource file, used by FieldResource component fields.",
 				Types:       []jsonschema.Type{jsonschema.TypeString},
 			}
+			for _, defName := range []string{"ObjectDoc", "ObjectOverride"} {
+				if def := s.Definitions[defName]; def != nil {
+					if lims := def.Property("limits"); lims != nil {
+						*lims = *sceneformat.TransformLimitsSchema(lims.Description, "#/definitions/TransformLimit")
+					}
+				}
+			}
 			if obj := s.Definitions["ObjectDoc"]; obj != nil {
 				if comps := obj.Property("components"); comps != nil {
 					if s.Definitions == nil {

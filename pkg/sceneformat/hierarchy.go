@@ -323,21 +323,22 @@ func BuildNodes3D(doc *SceneDoc, parent *scene3d.Node) (*Nodes3D, error) {
 	return out, nil
 }
 
-// ObjectLocalTransform3D returns o's 3D transform relative to its parent (or to its layer for a top-level object): position (X, Y, PosZ), rotation RotX then RotY then RotZ about fixed axes (the quaternion Rz * Ry * Rx, matching the editor's 3D viewport), and scale (ScaleX, ScaleY, ScaleZ).
+// ObjectLocalTransform3D returns o's 3D transform relative to its parent (or to its layer for a top-level object): position (X, Y, PosZ), rotation RotX then RotY then RotZ about fixed axes (the quaternion Rz * Ry * Rx, matching the editor's 3D viewport), and scale (ScaleX, ScaleY, ScaleZ), clamped to o.Limits when present.
 func ObjectLocalTransform3D(o *ObjectDoc) math3d.Transform {
 	if o == nil {
 		return math3d.TransformIdentity()
 	}
+	x, y, z, rxAngle, ryAngle, rzAngle, sx, sy, sz := o.clampedTransform3D()
 	rot := math3d.QuatIdentity()
-	if o.RotX != 0 || o.RotY != 0 || o.RotZ != 0 {
-		rx := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, o.RotX)
-		ry := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, o.RotY)
-		rz := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, o.RotZ)
+	if rxAngle != 0 || ryAngle != 0 || rzAngle != 0 {
+		rx := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, rxAngle)
+		ry := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, ryAngle)
+		rz := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, rzAngle)
 		rot = rz.Mul(ry).Mul(rx)
 	}
 	return math3d.Transform{
-		Pos:   math3d.Vec3{X: o.X, Y: o.Y, Z: o.PosZ},
+		Pos:   math3d.Vec3{X: x, Y: y, Z: z},
 		Rot:   rot,
-		Scale: math3d.Vec3{X: o.EffectiveScaleX(), Y: o.EffectiveScaleY(), Z: o.EffectiveScaleZ()},
+		Scale: math3d.Vec3{X: sx, Y: sy, Z: sz},
 	}
 }

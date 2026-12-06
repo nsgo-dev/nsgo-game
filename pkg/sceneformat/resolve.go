@@ -642,6 +642,7 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	setPointer(&o.ScaleX, ov.ScaleX)
 	setPointer(&o.ScaleY, ov.ScaleY)
 	setPointer(&o.ScaleZ, ov.ScaleZ)
+	o.Limits = mergeTransformLimitsOverride(o.Limits, ov.Limits)
 	setValue(&o.Depth, ov.Depth)
 	setValue(&o.Mesh, ov.Mesh)
 	if ov.Subdivide != nil {
@@ -952,6 +953,7 @@ func cloneObjectFields(o *ObjectDoc) ObjectDoc {
 	out.ScaleX = clonePtr(o.ScaleX)
 	out.ScaleY = clonePtr(o.ScaleY)
 	out.ScaleZ = clonePtr(o.ScaleZ)
+	out.Limits = cloneTransformLimits(o.Limits)
 	out.Alpha = clonePtr(o.Alpha)
 	out.Visible = clonePtr(o.Visible)
 	out.MorphWeights = maps.Clone(o.MorphWeights)
@@ -1010,6 +1012,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.ScaleX = clonePtr(ov.ScaleX)
 		c.ScaleY = clonePtr(ov.ScaleY)
 		c.ScaleZ = clonePtr(ov.ScaleZ)
+		c.Limits = cloneTransformLimits(ov.Limits)
 		c.Depth = clonePtr(ov.Depth)
 		c.Mesh = clonePtr(ov.Mesh)
 		c.Subdivide = clonePtr(ov.Subdivide)

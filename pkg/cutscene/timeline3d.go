@@ -349,7 +349,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 				}
 				p.initDoc3D[o.ID] = newDocPose3D(o)
 				tr := sceneformat.ObjectLocalTransform3D(o)
-				p.initActors3D[o.ID] = actorPose3D{pos: tr.Pos, yaw: o.RotY, rot: tr.Rot, scale: tr.Scale}
+				p.initActors3D[o.ID] = actorPose3D{pos: tr.Pos, yaw: clampLimitFloat(o.Limits, "rotY", o.RotY), rot: tr.Rot, scale: tr.Scale}
 				p.curActors3D[o.ID] = p.initActors3D[o.ID]
 				return true
 			})
@@ -624,7 +624,7 @@ func (p *TimelinePlayer) registerNode3D(id string, n *scene3d.Node) {
 			p.docObjects[id] = o
 			p.initDoc3D[id] = newDocPose3D(o)
 		}
-		yaw = o.RotY
+		yaw = clampLimitFloat(o.Limits, "rotY", o.RotY)
 	} else {
 		yaw = yawFromQuat(n.Local.Rot)
 	}
@@ -773,17 +773,11 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 	// 0. Evaluate simulation tracks first so actor, animation, activation, driver, parent, constraint, IK and spring tracks overwrite physics poses on the same object, and camera tracks see live simulated bodies.
 	p.evalSimulations(at)
 
-	// 1. Evaluate 3D actors next so camera tracks can target their live positions.
+	// 1. Evaluate 3D actors next so animations, aim, ik and camera tracks see live actor poses.
 	for _, id := range p.actorOrder {
 		pose, state, crossfade := p.evalActor3D(id, at)
 		p.curActors3D[id] = pose
 		p.writeActor3D(id, pose)
-		if p.target.Scene3D != nil && p.target.Scene3D.OnActorPose3D != nil {
-			p.target.Scene3D.OnActorPose3D(id, pose.pos, pose.yaw)
-			if p.poseGen != gen {
-				return
-			}
-		}
 		if prev := p.actorStates[id]; prev != state {
 			p.actorStates[id] = state
 			p.applyActorAnim3D(id, state, crossfade)
@@ -819,6 +813,18 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 	p.evalIK(at)
 	p.evalSplineIK(at)
 	p.evalSpring()
+
+	// 2e. Enforce per-object transform limits as the final pose step before cameras, then notify OnActorPose3D with the clamped poses.
+	p.applyLimits3D()
+	if p.target.Scene3D != nil && p.target.Scene3D.OnActorPose3D != nil {
+		for _, id := range p.actorOrder {
+			pose := p.curActors3D[id]
+			p.target.Scene3D.OnActorPose3D(id, pose.pos, pose.yaw)
+			if p.poseGen != gen {
+				return
+			}
+		}
+	}
 
 	// 3. Evaluate 3D camera tracks and optional BlendOut.
 	if len(p.camTracks) > 0 || p.baseCam3DAnimated || (p.c.BlendOut > 0 && p.hadCam3D) {
@@ -1032,6 +1038,9 @@ func (p *TimelinePlayer) worldPos3DAt(id string, at, posedAt time.Duration) math
 	}
 	if tr := p.actorTracks[id]; tr != nil {
 		pose, _, _ := p.evalActor3D(id, at)
+		if o := p.docObjects[id]; o != nil && len(o.Limits) > 0 {
+			pose.pos = clampVec3Limits(o.Limits, pose.pos)
+		}
 		if n := p.nodes3D[id]; n != nil && n.Parent() != nil {
 			return n.Parent().WorldMatrix().TransformPoint(pose.pos)
 		}

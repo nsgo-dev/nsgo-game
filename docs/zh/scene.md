@@ -375,6 +375,25 @@ components:
 - **事件与处理函数**：将 `Connect(doc, reg, built)` 返回的 `*sceneformat.Signals` 赋给 `BuiltScene.Signals`，即可在 YAML 场景中直接把 `bullet.bounced`、`move_to.arrived`、`wrap.wrapped`、`destroy_outside.destroyed`、`fade.finished` 和 `flash.finished` 连接到处理函数（`setSpeed`、`setAngle`、`start`、`stop`、`moveTo`、`flash`），无需编写胶水 Go 代码。
 - **Go 辅助包**：不使用场景文件的游戏可直接导入 `github.com/nsgo-dev/game/pkg/motion`（`motion.Bullet`、`motion.Sine`、`motion.Rotate`、`motion.Orbit`、`motion.MoveTo`、`motion.Wrap`、`motion.Bound`、`motion.DestroyOutside`、`motion.Fade` 与 `motion.Flash`），复用同一套步率无关的 `detmath` 确定性数学实现。
 
+## 逐对象变换限制
+
+2D 或 3D YAML 场景中的任意对象（以及 `ObjectOverride`）都可以声明可选的 `limits` 映射，将自身的局部变换属性钳制在 `[min, max]` 范围内：
+
+```yaml
+objects:
+  - id: door
+    rotY: 0
+    limits:
+      x: {min: -2, max: 2}
+      rotY: {min: 0, max: 1.92}
+      scaleX: {min: 0.5}
+```
+
+- **支持的键**：`x`、`y`、`posZ`、`rotation`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY` 与 `scaleZ`。每项接受可选的 `min` 和 `max` 数值；省略任一端表示该侧不设上限或下限，在 `overrides` 中写 `{}` 可清除从基础场景继承的该属性限制。未知键、非有限数值（`NaN`/`Inf`）以及 `min > max` 都会被 `sceneformat.Parse`、`sceneformat.Validate` 与 `game check` 拒绝，并在错误中指出具体字段路径。
+- **单位与坐标空间**：边界与对象自身变换字段使用相同的单位和空间——父对象的局部坐标空间（顶层对象为所在图层空间），旋转属性（`rotation`、`rotX`、`rotY`、`rotZ`）使用弧度。
+- **构建与运行时执行**：`sceneformat.Build`、`BuiltObject.Sync`、`sceneformat.BuildNodes3D` 与 `scenemodel.Build` 会按 `limits` 钳制编写的初始变换，同时不修改源 `SceneDoc`。在时间轴过场动画中，`cutscene.TimelinePlayer` 会在每次 `Update` 与 `Seek` 中，在全部姿态轨道之后（3D 为 actor、animation、activation、`driver`、`parent`、`copy`、`aim`、`ik`、`splineik` 与 `spring` 轨道；2D 为 actor、animation、activation 与 `driver` 轨道）、相机轨道之前统一执行 `limits`（详见[过场动画](cutscene.md#逐对象变换限制)）。
+- **与 2D `bound` 行为组件的区别**：内置的 `bound` 运动行为组件只在 `BuiltScene.Step` 玩法步进期间把 2D 对象的位置限制在场景或相机视野矩形内；而 `limits` 是声明式的逐对象范围约束，覆盖 2D 与 3D 中的位置、旋转与缩放，在场景构建与过场动画摆放后生效。
+
 ## 将场景组件生成到 ECS
 
 `sceneformat.ComponentType` 可以声明可选的 `Spawn func(w *entities.World, e entities.Entity, fields map[string]any) error` 工厂函数，将 YAML 组件转换为 `game/entities` 中的强类型 ECS 组件状态（[实体](entities.md#从-yaml-场景生成实体)）。将组件注册表传入 `sceneformat.SpawnEntitiesWith(doc, world, sceneformat.SpawnOptions{Components: reg})`（或传入 `sceneformat.SpawnConnected`，它会自动转发注册表）即可启用。在生成第一个实体之前，所有组件都会先按注册表校验并填充默认值；随后实体按深度优先的文档顺序生成，同一对象上的组件按组件名升序执行 `Spawn`。若任一 `Spawn` 返回错误，已生成的实体会全部销毁回滚，并返回包含图层名、对象 ID 与组件名的错误。`SpawnEntities(doc, world)` 仍等价于 `SpawnEntitiesWith(doc, world, sceneformat.SpawnOptions{})`。

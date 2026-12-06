@@ -267,13 +267,13 @@ func TestSceneSchemaV4Shape(t *testing.T) {
 		if def == nil {
 			t.Fatalf("version 4 lacks %s", name)
 		}
-		for _, key := range []string{"light", "camera", "reflectionProbe", "lightProbeGrid", "fogVolume"} {
+		for _, key := range []string{"light", "camera", "reflectionProbe", "lightProbeGrid", "fogVolume", "limits"} {
 			if p := def.Property(key); p == nil || p.Description == "" {
 				t.Errorf("version 4 %s.%s = %+v, want one with a description", name, key, p)
 			}
 		}
 	}
-	for _, name := range []string{"EnvironmentDoc", "SkyDoc", "FogDoc", "LightDoc", "Camera3DDoc", "ReflectionProbeDoc", "LightProbeGridDoc", "FogVolumeDoc"} {
+	for _, name := range []string{"EnvironmentDoc", "SkyDoc", "FogDoc", "LightDoc", "Camera3DDoc", "ReflectionProbeDoc", "LightProbeGridDoc", "FogVolumeDoc", "TransformLimit"} {
 		def := s.Definitions[name]
 		if def == nil || def.Description == "" {
 			t.Fatalf("version 4 definition %s = %+v, want one with a description", name, def)
@@ -283,6 +283,10 @@ func TestSceneSchemaV4Shape(t *testing.T) {
 				t.Errorf("version 4 %s.%s has no description", name, p.Name)
 			}
 		}
+	}
+	badLimitsYAML := []byte("version: 4\nlayers:\n  - name: level\n    objects:\n      - id: crate\n        limits:\n          bogus: {min: 0}\n")
+	if err := s.ValidateYAML(badLimitsYAML); err == nil {
+		t.Fatal("version 4 schema accepted unknown limits property key")
 	}
 }
 

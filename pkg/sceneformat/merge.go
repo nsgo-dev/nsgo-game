@@ -1563,6 +1563,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		ScaleX:           mergePtr(m, st, ctx, fn("scaleX"), b.ScaleX, o.ScaleX, t.ScaleX),
 		ScaleY:           mergePtr(m, st, ctx, fn("scaleY"), b.ScaleY, o.ScaleY, t.ScaleY),
 		ScaleZ:           mergePtr(m, st, ctx, fn("scaleZ"), b.ScaleZ, o.ScaleZ, t.ScaleZ),
+		Limits:           m.mergeTransformLimits(st, ctx, fn("limits"), b.Limits, o.Limits, t.Limits),
 		Depth:            mergePtr(m, st, ctx, fn("depth"), b.Depth, o.Depth, t.Depth),
 		Mesh:             mergePtr(m, st, ctx, fn("mesh"), b.Mesh, o.Mesh, t.Mesh),
 		Subdivide:        mergePtr(m, st, ctx, fn("subdivide"), b.Subdivide, o.Subdivide, t.Subdivide),
@@ -2330,6 +2331,85 @@ func (m *sceneMerger) mergeSmokeSources(st *sideTracker, ctx conflictCtx, field 
 	})
 	return slices.Clone(ours)
 }
+
+func (m *sceneMerger) mergeTransformLimits(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs map[string]TransformLimit) map[string]TransformLimit {
+	keys := unionKeys(base, ours, theirs)
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make(map[string]TransformLimit)
+	for _, k := range keys {
+		b, hasB := base[k]
+		o, hasO := ours[k]
+		t, hasT := theirs[k]
+		field := prefix + "." + k
+		switch {
+		case !hasB && hasO && !hasT:
+			out[k] = o.Clone()
+			st.mark(true, false)
+		case !hasB && !hasO && hasT:
+			out[k] = t.Clone()
+			st.mark(false, true)
+		case !hasB && hasO && hasT:
+			if transformLimitEqual(o, t) {
+				out[k] = o.Clone()
+				st.mark(true, true)
+			} else {
+				out[k] = TransformLimit{
+					Min: mergePtr(m, st, ctx, field+".min", nil, o.Min, t.Min),
+					Max: mergePtr(m, st, ctx, field+".max", nil, o.Max, t.Max),
+				}
+			}
+		case hasB && !hasO && !hasT:
+			st.mark(true, true)
+		case hasB && !hasO && hasT:
+			if transformLimitEqual(b, t) {
+				st.mark(true, false)
+			} else {
+				m.addConflict(MergeConflict{
+					Kind:    ConflictDeleteModify,
+					Scope:   ctx.scope,
+					Layer:   ctx.layer,
+					Object:  ctx.object,
+					Target:  ctx.target,
+					Field:   field,
+					Message: "deleted on ours, modified on theirs",
+					Base:    toYAMLValue(b),
+					Ours:    nil,
+					Theirs:  toYAMLValue(t),
+				})
+			}
+		case hasB && hasO && !hasT:
+			if transformLimitEqual(b, o) {
+				st.mark(false, true)
+			} else {
+				m.addConflict(MergeConflict{
+					Kind:    ConflictDeleteModify,
+					Scope:   ctx.scope,
+					Layer:   ctx.layer,
+					Object:  ctx.object,
+					Target:  ctx.target,
+					Field:   field,
+					Message: "modified on ours, deleted on theirs",
+					Base:    toYAMLValue(b),
+					Ours:    toYAMLValue(o),
+					Theirs:  nil,
+				})
+				out[k] = o.Clone()
+			}
+		case hasB && hasO && hasT:
+			out[k] = TransformLimit{
+				Min: mergePtr(m, st, ctx, field+".min", b.Min, o.Min, t.Min),
+				Max: mergePtr(m, st, ctx, field+".max", b.Max, o.Max, t.Max),
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func (m *sceneMerger) mergeAnyMap(st *sideTracker, ctx conflictCtx, prefix string, base, ours, theirs map[string]any) map[string]any {
 	keys := unionKeys(base, ours, theirs)
 	if len(keys) == 0 {
@@ -2923,6 +3003,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		ScaleX:           mergePtr(m, st, ctx, "scaleX", b.ScaleX, o.ScaleX, t.ScaleX),
 		ScaleY:           mergePtr(m, st, ctx, "scaleY", b.ScaleY, o.ScaleY, t.ScaleY),
 		ScaleZ:           mergePtr(m, st, ctx, "scaleZ", b.ScaleZ, o.ScaleZ, t.ScaleZ),
+		Limits:           m.mergeTransformLimits(st, ctx, "limits", b.Limits, o.Limits, t.Limits),
 		Depth:            mergeScalar(m, st, ctx, "depth", b.Depth, o.Depth, t.Depth),
 		Mesh:             mergeScalar(m, st, ctx, "mesh", b.Mesh, o.Mesh, t.Mesh),
 		Subdivide:        mergePtr(m, st, ctx, "subdivide", b.Subdivide, o.Subdivide, t.Subdivide),
@@ -3482,6 +3563,23 @@ func lightEqual(a, b *LightDoc) bool {
 		a.Projector == b.Projector
 }
 
+func transformLimitEqual(a, b TransformLimit) bool {
+	return ptrEqual(a.Min, b.Min) && ptrEqual(a.Max, b.Max)
+}
+
+func transformLimitsEqual(a, b map[string]TransformLimit) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || !transformLimitEqual(va, vb) {
+			return false
+		}
+	}
+	return true
+}
+
 func visibilityRangeEqual(a, b *VisibilityRangeDoc) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -3684,6 +3782,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		ptrEqual(a.ScaleX, b.ScaleX) &&
 		ptrEqual(a.ScaleY, b.ScaleY) &&
 		ptrEqual(a.ScaleZ, b.ScaleZ) &&
+		transformLimitsEqual(a.Limits, b.Limits) &&
 		ptrEqual(a.Depth, b.Depth) &&
 		ptrEqual(a.Mesh, b.Mesh) &&
 		ptrEqual(a.Subdivide, b.Subdivide) &&
@@ -3761,6 +3860,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		ptrEqual(a.ScaleX, b.ScaleX) &&
 		ptrEqual(a.ScaleY, b.ScaleY) &&
 		ptrEqual(a.ScaleZ, b.ScaleZ) &&
+		transformLimitsEqual(a.Limits, b.Limits) &&
 		a.Depth == b.Depth &&
 		a.Mesh == b.Mesh &&
 		ptrEqual(a.Subdivide, b.Subdivide) &&
@@ -3948,6 +4048,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		ScaleX:           clonePtr(o.ScaleX),
 		ScaleY:           clonePtr(o.ScaleY),
 		ScaleZ:           clonePtr(o.ScaleZ),
+		Limits:           cloneTransformLimits(o.Limits),
 		Depth:            clonePtr(o.Depth),
 		Mesh:             clonePtr(o.Mesh),
 		Subdivide:        clonePtr(o.Subdivide),
@@ -4046,6 +4147,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.ScaleX = clonePtr(o.ScaleX)
 	cp.ScaleY = clonePtr(o.ScaleY)
 	cp.ScaleZ = clonePtr(o.ScaleZ)
+	cp.Limits = cloneTransformLimits(o.Limits)
 	cp.Alpha = clonePtr(o.Alpha)
 	cp.Visible = clonePtr(o.Visible)
 	cp.MorphWeights = maps.Clone(o.MorphWeights)

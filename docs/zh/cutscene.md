@@ -470,6 +470,17 @@ tracks:
 - `easeIn` 从动画姿态平滑混入且在片段起点无跳变；`easeOut` 平滑混回其他轨道给出的姿态；`hold: true`（在 `easeOut` 为 0 时）在片段结束后保持最终模拟姿态；未设置 `hold` 时骨骼恢复为其他轨道给出的姿态；`Reset` 还原场景文件初始变换。
 - 布娃娃轨道在 `simulation`、`actor`、`animation`、`activation`、`driver` 与 `parent` 轨道之后，在 `copy`、`aim`、`ik`、`splineik`、`spring` 与相机轨道之前求值，因此指向布娃娃骨骼（如 `head`）的相机 `target` 片段以及作用在布娃娃骨骼上的 `ik` 轨道会在同一帧内看到模拟后的姿态。
 - `ragdoll` 轨道只用于 3D。`Parse` 拒绝缺少 `target`、同一 `target` 上出现第二条 `ragdoll` 轨道、片段时间重叠、在其他轨道类型上使用 `velocity`、含非有限分量的 `velocity` 以及与 2D 动作混用。`NewTimelinePlayer` 与 `game check` 拒绝不存在或未挂载 `ragdoll3d` 的 `target`、任一包含骨骼的非均匀缩放，以及位于 `ragdoll3d` 层级之外的 `ragdollBone3d`，并附带精确字段路径与源码位置。
+
+### 逐对象变换限制
+
+场景对象（以及 `overrides` 条目）可以声明 `limits` 映射（支持 `x`、`y`、`posZ`、`rotation`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY`、`scaleZ`），为各属性设置可选的 `{min, max}` 边界，单位与坐标空间为父对象的局部空间（旋转使用弧度；详见[场景](scene.md#逐对象变换限制)）。
+
+- **求值顺序**：`TimelinePlayer` 在每次 `Update` 与 `Seek` 中都将对象 `limits` 作为最后一步姿态处理，在相机求值之前执行。在 3D 中位于 `simulation`、actor（`move3d`）、animation、activation、`driver`、`parent`、`ragdoll`、`copy`、`aim`、`ik`、`splineik` 与 `spring` 轨道之后、3D 相机轨道之前；在 2D 中位于 actor、animation、activation 与 `driver` 轨道之后、2D 相机轨道之前。
+- **文档、节点与相机一致性**：钳制同时更新 `ObjectDoc` 字段与活体 `scene3d.Node.Local`（2D 中通过 `Sync` 同步 `BuiltObject`），因此 `Seek(t)` 与逐步 `Update` 到 `t` 得到完全一致的受限值，任何以受限对象为 `target` 的相机轨道都会对准钳制后的位置。
+- **3D 旋转钳制**：旋转限制作用于文档中的欧拉角（`rotX`、`rotY`、`rotZ`，弧度），在四元数写入（`simulation`、`move3d`、`parent`、`ragdoll`、`copy`、`aim`、`ik`、`splineik`、`spring`）分解回欧拉角之后执行，再由钳制后的欧拉角重建 `scene3d.Node.Local.Rot`。
+- **与 `ik` 轨道的交互**：对象 `limits` 在 `ik` 轨道求解之后执行，之后不会重新求解，因此对 `ik` 关节（`upper` 或 `lower`）施加对象级 `limits` 可能让 `end` 偏离目标——这与 Blender 的约束栈顺序一致。若需在 `ik` 求解内部执行的铰链或摆动锥关节约束，请使用上文 `ik` 轨道自身的 `limits` 列表。
+- **与 2D `bound` 行为组件的区别**：2D `bound` 组件只在玩法阶段 `BuiltScene.Step` 时把对象的 2D 位置限制在场景或相机视野矩形内；而 `limits` 是逐对象的局部范围约束，同时覆盖 2D 与 3D 中的位置、旋转与缩放，在场景构建与过场动画摆放后生效。
+
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
 ```yaml

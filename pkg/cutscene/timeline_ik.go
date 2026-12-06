@@ -24,7 +24,11 @@ func (p *TimelinePlayer) initialLocalRot3D(id string) math3d.Quat {
 		return tr.Rot
 	}
 	if d, ok := p.initDoc3D[id]; ok {
-		return sceneformat.ObjectLocalTransform3D(&sceneformat.ObjectDoc{RotX: d.rotX, RotY: d.rotY, RotZ: d.rotZ}).Rot
+		var limits map[string]sceneformat.TransformLimit
+		if o := p.docObjects[id]; o != nil {
+			limits = o.Limits
+		}
+		return sceneformat.ObjectLocalTransform3D(&sceneformat.ObjectDoc{RotX: d.rotX, RotY: d.rotY, RotZ: d.rotZ, Limits: limits}).Rot
 	}
 	return math3d.QuatIdentity()
 }

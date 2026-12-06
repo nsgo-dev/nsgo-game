@@ -470,6 +470,17 @@ A `kind: ragdoll` track simulates a 3D scene-object bone hierarchy rooted at `ta
 - `easeIn` blends smoothly from the animated pose with no pop at clip start; `easeOut` blends back toward the pose earlier tracks give; `hold: true` (when `easeOut` is 0) keeps the final simulated pose after the clip ends; without `hold`, the bones return to the other tracks' pose; `Reset` restores the scene-file transforms.
 - Ragdoll tracks evaluate after `simulation`, `actor`, `animation`, `activation`, `driver` and `parent` tracks and before `copy`, `aim`, `ik`, `splineik`, `spring` and camera tracks, so a camera `target` clip on a ragdoll bone (such as `head`) and an `ik` track on a ragdoll bone see the simulated pose in the same frame.
 - `ragdoll` tracks are 3D only. `Parse` refuses a missing `target`, a second `ragdoll` track on the same `target`, overlapping clips, `velocity` on any other track kind, non-finite `velocity` components, and mixing with 2D actions. `NewTimelinePlayer` and `game check` refuse a missing or non-`ragdoll3d` `target`, non-uniform scale on any included bone, and a `ragdollBone3d` outside a `ragdoll3d` hierarchy, carrying exact field paths and locations.
+
+### Per-object transform limits
+
+Scene objects (and `overrides` entries) may declare a `limits` map (`x`, `y`, `posZ`, `rotation`, `rotX`, `rotY`, `rotZ`, `scaleX`, `scaleY`, `scaleZ`) with optional `{min, max}` bounds in parent local space (radians for rotations; see [Scene](scene.md#per-object-transform-limits)).
+
+- **Evaluation order**: `TimelinePlayer` enforces object `limits` on every `Update` and `Seek` as the last pose step, before cameras evaluate. In 3D that runs after `simulation`, actors (`move3d`), animations, activations, `driver`, `parent`, `ragdoll`, `copy`, `aim`, `ik`, `splineik`, and `spring` tracks, and before 3D camera tracks. In 2D it runs after actors, animations, activations, and `driver` tracks, and before 2D camera tracks.
+- **Document, node and camera parity**: clamping updates both the `ObjectDoc` fields and the live `scene3d.Node.Local` (or 2D `BuiltObject` via `Sync`), so `Seek(t)` and stepped `Update` to `t` produce identical clamped values, and any camera track targeting a limited object frames the clamped position.
+- **3D rotation clamping**: rotation limits apply to the document's Euler angles (`rotX`, `rotY`, `rotZ`, in radians) after quaternion writes (`simulation`, `move3d`, `parent`, `ragdoll`, `copy`, `aim`, `ik`, `splineik`, `spring`) decompose back into Euler angles, and `scene3d.Node.Local.Rot` is then rebuilt from the clamped angles.
+- **Interaction with `ik` tracks**: object `limits` run after `ik` tracks solve and nothing re-solves afterwards, so clamping an `ik` joint (`upper` or `lower`) can leave `end` off its goal — matching Blender's constraint stack order. For joint hinge or swing-cone constraints evaluated inside the `ik` solve itself, use the `ik` track's `limits` list above.
+- **Difference from the 2D `bound` behavior**: the 2D `bound` component constrains an object's 2D position to the scene or camera view rectangle during gameplay `BuiltScene.Step` updates, whereas `limits` enforces per-object local ranges on position, rotation, and scale in both 2D and 3D scenes at build time and after cutscene posing.
+
 ### Signal markers, activation, animation, control and custom tracks
 
 ```yaml

@@ -789,10 +789,8 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		}
 		sp := sprite.NewSprite(frame)
 		if parent == nil {
-			// A top-level object draws with its own fields exactly, without a round trip through a matrix.
-			sp.X, sp.Y = od.X, od.Y
-			sp.Rotation = od.Rotation
-			sp.ScaleX, sp.ScaleY = od.EffectiveScaleX(), od.EffectiveScaleY()
+			// A top-level object draws with its own fields (clamped to limits) without a round trip through a matrix.
+			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
 		} else {
 			x, y, rot, sx, sy, ok := decomposeTRS(bo.World)
 			if !ok {
@@ -922,7 +920,8 @@ func checkParticleFrames(atlas *sprite.Atlas, atlasName string, cfg particles.Co
 
 func emitterWorldTransform(parent *BuiltObject, od *ObjectDoc, world math2d.Affine) (x, y, rot float32) {
 	if parent == nil {
-		return od.X, od.Y, od.Rotation
+		cx, cy, crot, _, _ := od.clampedTransform2D()
+		return cx, cy, crot
 	}
 	if tx, ty, r, _, _, ok := decomposeTRS(world); ok {
 		return tx, ty, r
@@ -1387,9 +1386,7 @@ func (bo *BuiltObject) syncSkeleton() bool {
 	od := bo.Doc
 	sk := bo.Skeleton
 	if bo.Parent == nil {
-		sk.X, sk.Y = od.X, od.Y
-		sk.Rotation = od.Rotation
-		sk.ScaleX, sk.ScaleY = od.EffectiveScaleX(), od.EffectiveScaleY()
+		sk.X, sk.Y, sk.Rotation, sk.ScaleX, sk.ScaleY = od.clampedTransform2D()
 	} else if x, y, rot, sx, sy, drawable := decomposeTRS(bo.World); drawable {
 		sk.X, sk.Y, sk.Rotation, sk.ScaleX, sk.ScaleY = x, y, rot, sx, sy
 	} else {
@@ -1440,9 +1437,7 @@ func (bo *BuiltObject) Sync() bool {
 	ok := true
 	if sp := bo.Sprite; sp != nil {
 		if bo.Parent == nil {
-			sp.X, sp.Y = od.X, od.Y
-			sp.Rotation = od.Rotation
-			sp.ScaleX, sp.ScaleY = od.EffectiveScaleX(), od.EffectiveScaleY()
+			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
 		} else if x, y, rot, sx, sy, drawable := decomposeTRS(bo.World); drawable {
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = x, y, rot, sx, sy
 		} else {

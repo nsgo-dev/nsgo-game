@@ -1175,6 +1175,8 @@ type ObjectDoc struct {
 	ScaleX *float32 `yaml:"scaleX,omitempty"`
 	ScaleY *float32 `yaml:"scaleY,omitempty"`
 	ScaleZ *float32 `yaml:"scaleZ,omitempty"`
+	// Limits optionally clamps the object's local transform properties (x, y, posZ, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ) to per-property [min, max] bounds in parent local space (radians for rotations). Both Build and cutscene TimelinePlayer enforce them.
+	Limits map[string]TransformLimit `yaml:"limits,omitempty"`
 	// Depth is the optional 3D extent along the Z axis in world units; 0 uses a default extent.
 	Depth float32 `yaml:"depth,omitempty" schema:"minimum=0"`
 	// Mesh optionally names the built-in primitive the object draws in 3D: "box", "sphere", "plane", "capsule" or "cylinder" (MeshPrimitives lists them, and package scenemodel builds them). It cannot be combined with Model; scale the object to size the primitive.
@@ -1327,6 +1329,8 @@ type ObjectOverride struct {
 	ScaleY *float32 `yaml:"scaleY,omitempty"`
 	// ScaleZ replaces the object's z scale in 3D.
 	ScaleZ *float32 `yaml:"scaleZ,omitempty"`
+	// Limits replaces the object's per-property transform limits key by key, keeping limits on other properties. Set a property's limit to {} to clear its bounds.
+	Limits map[string]TransformLimit `yaml:"limits,omitempty"`
 	// Depth replaces the object's 3D extent along the Z axis.
 	Depth *float32 `yaml:"depth,omitempty" schema:"minimum=0"`
 	// Mesh replaces the built-in 3D primitive the object draws; "" removes it, as an override that gives the object a Model in place of a primitive must.
@@ -1466,12 +1470,13 @@ func (o *ObjectDoc) EffectiveScaleZ() float32 {
 	return *o.ScaleZ
 }
 
-// LocalTransform returns the object's 2D transform relative to its parent (or to its layer for a top-level object): translate by (X, Y), rotate by Rotation, then scale by (ScaleX, ScaleY). OriginX, OriginY and the flips place a sprite inside this space and are not part of it.
+// LocalTransform returns the object's 2D transform relative to its parent (or to its layer for a top-level object): translate by (X, Y), rotate by Rotation, then scale by (ScaleX, ScaleY), clamped to Limits when present. OriginX, OriginY and the flips place a sprite inside this space and are not part of it.
 func (o *ObjectDoc) LocalTransform() math2d.Affine {
 	if o == nil {
 		return math2d.Identity()
 	}
-	return math2d.TRS(math2d.Vec2{X: o.X, Y: o.Y}, o.Rotation, math2d.Vec2{X: o.EffectiveScaleX(), Y: o.EffectiveScaleY()})
+	x, y, rot, sx, sy := o.clampedTransform2D()
+	return math2d.TRS(math2d.Vec2{X: x, Y: y}, rot, math2d.Vec2{X: sx, Y: sy})
 }
 
 // EffectiveAlpha returns Alpha, defaulting to 1 when nil.
@@ -2530,6 +2535,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	}
 	if o.ScaleZ != nil && !isFinite(*o.ScaleZ) {
 		return fieldErr(at(path, "scaleZ"), "sceneformat: %s has non-finite scaleZ", where)
+	}
+	if err := validateTransformLimits(at(path, "limits"), where, o.Limits); err != nil {
+		return err
 	}
 	if o.Alpha != nil {
 		if !isFinite(*o.Alpha) || *o.Alpha < 0 || *o.Alpha > 1 {

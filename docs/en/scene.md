@@ -375,6 +375,25 @@ components:
 - **Events & handlers**: set `BuiltScene.Signals` to the `*sceneformat.Signals` returned by `Connect(doc, reg, built)` so scenes can wire `bullet.bounced`, `move_to.arrived`, `wrap.wrapped`, `destroy_outside.destroyed`, `fade.finished`, and `flash.finished` directly to handlers (`setSpeed`, `setAngle`, `start`, `stop`, `moveTo`, `flash`) with no Go glue code.
 - **Go helpers**: Games that drive objects from Go without scene files get the exact same rate-independent, `detmath`-backed math from `github.com/nsgo-dev/game/pkg/motion` (`motion.Bullet`, `motion.Sine`, `motion.Rotate`, `motion.Orbit`, `motion.MoveTo`, `motion.Wrap`, `motion.Bound`, `motion.DestroyOutside`, `motion.Fade`, and `motion.Flash`).
 
+## Per-object transform limits
+
+Any object (or `ObjectOverride`) in a 2D or 3D YAML scene can declare an optional `limits` map to clamp its local transform properties to `[min, max]` bounds:
+
+```yaml
+objects:
+  - id: door
+    rotY: 0
+    limits:
+      x: {min: -2, max: 2}
+      rotY: {min: 0, max: 1.92}
+      scaleX: {min: 0.5}
+```
+
+- **Supported keys**: `x`, `y`, `posZ`, `rotation`, `rotX`, `rotY`, `rotZ`, `scaleX`, `scaleY`, and `scaleZ`. Each entry takes optional `min` and `max` numbers; omitting either leaves that side unbounded, and `{}` clears an inherited limit on that property in an `overrides` entry. Unknown keys, non-finite bounds, and `min > max` are refused by `sceneformat.Parse`, `sceneformat.Validate`, and `game check` with the offending field path.
+- **Units and coordinate space**: bounds use the same units and space as the object's transform fields — the parent's local coordinate space (layer space for top-level objects), and radians for rotations (`rotation`, `rotX`, `rotY`, `rotZ`).
+- **Build and runtime enforcement**: `sceneformat.Build`, `BuiltObject.Sync`, `sceneformat.BuildNodes3D`, and `scenemodel.Build` clamp authored transforms against `limits` without mutating the source `SceneDoc`. During timeline cutscenes, `cutscene.TimelinePlayer` enforces `limits` on both `Update` and `Seek` after all pose tracks (`actor`, `animation`, `activation`, `driver`, `parent`, `copy`, `aim`, `ik`, `splineik`, and `spring` in 3D; `actor`, `animation`, `activation`, and `driver` in 2D) and before cameras ([Cutscene](cutscene.md#per-object-transform-limits)).
+- **Difference from the 2D `bound` behavior**: the built-in `bound` motion behavior clamps a 2D object's position to the scene or camera view rectangle during `BuiltScene.Step` gameplay updates. `limits` is declarative per-object range clamping across position, rotation, and scale in both 2D and 3D scenes, enforced at build time and after cutscene posing.
+
 ## Spawning scene components into ECS
 
 A `sceneformat.ComponentType` can declare an optional `Spawn func(w *entities.World, e entities.Entity, fields map[string]any) error` factory that turns a YAML component into typed ECS state in `game/entities` ([Entities](entities.md#spawning-from-yaml-scenes)). Pass the registry to `sceneformat.SpawnEntitiesWith(doc, world, sceneformat.SpawnOptions{Components: reg})` (or to `sceneformat.SpawnConnected`, which forwards its registry automatically). Every component is validated and resolved with its registered defaults before the first entity is spawned; entities spawn in depth-first document order and each object's components run in sorted component-name order. If any `Spawn` returns an error, all entities created so far are destroyed and the error names the layer, object ID and component. `SpawnEntities(doc, world)` remains equivalent to `SpawnEntitiesWith(doc, world, sceneformat.SpawnOptions{})`.

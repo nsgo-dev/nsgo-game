@@ -89,16 +89,17 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 		}
 		writeTag(h, "obj")
 		writeString(h, o.ID)
-		writeFloat32(h, o.X)
-		writeFloat32(h, o.Y)
-		writeFloat32(h, o.PosZ)
-		writeFloat32(h, o.Rotation)
-		writeFloat32(h, o.RotX)
-		writeFloat32(h, o.RotY)
-		writeFloat32(h, o.RotZ)
-		writeFloat32(h, effectiveScale(o.ScaleX))
-		writeFloat32(h, effectiveScale(o.ScaleY))
-		writeFloat32(h, effectiveScale(o.ScaleZ))
+		x, y, z, rx, ry, rz, sx, sy, sz := o.clampedTransform3D()
+		writeFloat32(h, x)
+		writeFloat32(h, y)
+		writeFloat32(h, z)
+		writeFloat32(h, clampLimit(o.Limits, "rotation", o.Rotation))
+		writeFloat32(h, rx)
+		writeFloat32(h, ry)
+		writeFloat32(h, rz)
+		writeFloat32(h, sx)
+		writeFloat32(h, sy)
+		writeFloat32(h, sz)
 		if o.Lightmap != nil && o.Lightmap.Static {
 			writeTag(h, "static")
 			writeFloat32(h, o.Lightmap.EffectiveTexelScale())
@@ -304,25 +305,19 @@ func hashCSGForLightmap(h hash.Hash, c *CSGDoc, children []ObjectDoc) {
 			writeTag(h, "csgchild")
 			writeString(h, ch.ID)
 			writeString(h, ch.Material)
-			writeFloat32(h, ch.X)
-			writeFloat32(h, ch.Y)
-			writeFloat32(h, ch.PosZ)
-			writeFloat32(h, ch.RotX)
-			writeFloat32(h, ch.RotY)
-			writeFloat32(h, ch.RotZ)
-			writeFloat32(h, effectiveScale(ch.ScaleX))
-			writeFloat32(h, effectiveScale(ch.ScaleY))
-			writeFloat32(h, effectiveScale(ch.ScaleZ))
+			cx, cy, cz, crx, cry, crz, csx, csy, csz := ch.clampedTransform3D()
+			writeFloat32(h, cx)
+			writeFloat32(h, cy)
+			writeFloat32(h, cz)
+			writeFloat32(h, crx)
+			writeFloat32(h, cry)
+			writeFloat32(h, crz)
+			writeFloat32(h, csx)
+			writeFloat32(h, csy)
+			writeFloat32(h, csz)
 			hashCSGForLightmap(h, ch.CSG, ch.Children)
 		}
 	}
-}
-
-func effectiveScale(p *float32) float32 {
-	if p == nil {
-		return 1
-	}
-	return *p
 }
 
 func writeTag(h hash.Hash, s string) {
