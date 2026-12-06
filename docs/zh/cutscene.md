@@ -151,6 +151,7 @@ tracks:
 | `splineik`（3D，场景 v4+） | `id`、`name`、`kind`、`chain`（两个或更多场景对象 ID，根关节在前，每个都是前一个的子对象）、`clips` | `path`（`Path3D` 场景对象 ID），可选 `distance`、`toDistance`（以场景单位计的弧长）、`easeIn`、`easeOut`、`easing`。见下文“3D 样条 IK 轨道”。 |
 | `ragdoll`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（布娃娃层级根部的场景对象 ID）、`clips` | 可选 `velocity`（`[x, y, z]` 初始线速度，单位 m/s）、`easeIn`、`easeOut`、`easing`、`hold`。目前只有文件格式，见下文。 |
 | `copy`（3D，预留） | `id`、`name`、`kind`、`target`（被约束的场景对象）、`clips` | `target`（来源场景对象），`location`、`rotation`、`scale` 中至少一个（如 `xz` 这样的轴），可选 `mix: replace|add`、`offset`、`influence`、`easeIn`、`easeOut`、`easing`。格式已定义并会校验；`TimelinePlayer` 目前还不执行它。见下文“复制轨道（3D）”。 |
+| `driver` | `id`、`name`、`kind`、`target`（场景对象 ID）、`property`（数值通道）、`expr`（`pkg/expr` 表达式）、可选 `vars`（别名映射）、`clips` | 可选 `easeIn`、`easeOut`、`easing`、`hold`；按时间与其他对象的通道求值 `expr` 并混合写入 `target` 的 `property`，适用于 2D 与 3D 场景。见下文“驱动轨道”。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
 
 `kind: aim` 轨道在每次 `Update` 与 `Seek` 中让场景对象的本地 -Z 轴朝向移动目标或世界坐标点。`axis: yaw` 只绕 +Y 旋转，保留俯仰与滚转；对象与目标必须是 3D 场景对象，且不能把自身或子对象作为目标。
@@ -308,6 +309,34 @@ tracks:
 - `location`、`rotation`、`scale` 各自由 `xyz` 中互不重复的字母组成（顺序不限），或者省略；`rotation` 使用场景的 `rotX`/`rotY`/`rotZ` 约定。三者至少要有一个。
 - `copy` 轨道与 `move3d`、`ik` 一样只用于 3D。`Parse` 拒绝缺少 `target` 的轨道，也拒绝缺少 `target`、把轨道自身的对象作为 `target`、没有任何通道、轴字母重复或未知、`mix` 未知、`influence` 不在 (0, 1] 内或非有限、没有 `location` 却设置了 `offset`、设置了 `hold`，或带有其他轨道类型字段的片段。其他所有轨道类型的片段都会拒绝这些复制字段。
 
+### 驱动轨道
+
+`kind: driver` 轨道通过确定的 `pkg/expr` 表达式，根据时间轴时间与其他场景对象的通道值计算并写入目标对象的单个数值通道，同时适用于 2D 与 3D 场景：例如随推车行驶距离转动的车轮、齿轮联动、与门反向联动的配重，或在关键帧动画之上叠加程序化抖动。
+
+```yaml
+- id: wheel_spin
+  kind: driver
+  target: wheel              # 要写入通道的场景对象（必填）
+  property: rotZ             # x、y、posZ、originX、originY、rotation、rotX、rotY、rotZ、scaleX、scaleY、scaleZ、alpha 或 component.field
+  expr: "-cart.x / 0.5"      # 返回数值的 pkg/expr 表达式（必填）
+  vars:                      # 可选别名映射，用于含非标识符字符的对象 ID
+    hub: "front-hub.rotY"
+  clips:
+    - start: 0s
+      duration: 4s
+      easeIn: 200ms          # 可选混合，过渡到通道未被驱动时的值
+      easeOut: 200ms
+      hold: true
+```
+
+- **字段**：`target`（必填场景对象 ID）、`property`（必填数值通道：`x`、`y`、`posZ`、`originX`、`originY`、`rotation`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY`、`scaleZ`、`alpha` 或 `component.field`；拒绝 `light.*` 与 `sprite.frame`）、`expr`（必填数值表达式）、可选的 `vars`（把标识符别名映射到 `"<objectID>.<channel>"`，以确定性键序编码），以及带可选 `easeIn`、`easeOut`、`easing` 与 `hold` 的 `clips`。
+- **变量**：`t`（时间轴时间，单位秒）、`local`（片段内局部时间，单位秒）、`self`（本驱动运行前目标通道的当前值，因此 `self + 0.1 * sin(t * 6)` 可在关键帧动画之上叠加）、`pi`、任意场景对象与数值通道的 `<objectID>.<channel>`，以及每个 `vars` 别名。
+- **函数**：除 `pkg/expr` 内置函数（`floor`、`round`、`abs`、`min`、`max`、`clamp`）外，驱动表达式提供纯 float64 的 `sin`、`cos`、`tan`、`atan2`、`sqrt`、`pow`、`lerp` 与 `mod`（向下取整模，区别于 `%`）。
+- **求值顺序与确定性**：驱动轨道在 actor、animation 与 activation 轨道之后，以及 `aim`、`ik`、`splineik` 与相机轨道之前执行，因此被驱动移动的 `ik` 目标或相机目标会在同一帧生效。多条驱动按依赖顺序执行（读取 `a.x` 的驱动在写入 `a.x` 的驱动之后执行），无依赖关系时保持文件顺序。被驱动的目标对象会在每帧开始时从初始快照还原，因此 `Seek(t)` 与逐步推进到 `t` 一致，`hold: false` 在片段结束后回到未驱动值，`Reset` 会还原被驱动对象（同时还原 `ObjectDoc` 与 `scene3d.Node`）。
+- **循环规则**：驱动之间的依赖循环（包括直接读取 `<target>.<property>` 而不是 `self`，以及通过 `expr` 或 `vars` 形成的两条或多条轨道循环）会被 `NewTimelinePlayer` 与 `game check` 拒绝，并在报错中列出环上所有轨道与 `loaderr` 字段路径。
+- **运行时求值错误**：运行时求值错误（如除以零、对负数开方 `sqrt`、对零取模 `mod` 或产生非有限数）会在该帧保持通道未驱动，并通过 `TimelineTarget.OnError` 报告一次（直到 `Reset` 后才再次报告），不会 panic。
+- **校验**：`Parse` 使用 `expr.CheckSyntax` 检查 `expr` 语法（报告列号），拒绝缺少 `target`、`property` 或 `expr`、未知的 `property`、非法的 `vars` 别名或引用、`markers` 与其他轨道类型的片段字段，也在非驱动轨道上拒绝 `property`、`expr` 与 `vars`。`NewTimelinePlayer` 与 `game check` 会把 `expr` 与 `vars` 绑定到场景，拒绝未知对象或通道、非数值表达式以及驱动依赖循环。
+
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
 ```yaml
@@ -446,6 +475,7 @@ player.Step(dt)
 - 拒绝在 3D 场景中使用 2D 专属动作（`hold`、`pan`、`follow`、`walk`、`drop`、`patrol`），以及在 2D 或版本低于 4 的场景中使用 3D 专属动作（`shot`、`move`、`orbit`、`dolly`、`useCamera`、`move3d`），并在报错中指明片段。
 - 校验 `ik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `upper`、`lower`、`end` 与片段 `target` 对象都存在，每个关节都是前一个的直接子对象，且没有片段 `target` 属于该链条或位于其下方。
 - 校验 `splineik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `chain` 对象都存在，每个都是前一个的直接子对象，除末端外每个关节的各轴缩放相同，且每个片段的 `path` 都是 `Path3D` 对象。
+- 将 `driver` 轨道的 `expr` 与 `vars` 绑定到引用场景，拒绝未知对象或通道、非数值表达式，以及驱动之间的依赖循环。
 - 检测嵌套过场动画的递归循环引用及超过 `cutscene.MaxNestingDepth` 的嵌套深度。
 - 校验每个对白片段的 `line` ID 是否存在于项目的 YAML 本地化字符串表（`l10n.ParseYAML`）中，缺失时报告精确的文件与行号。
 

@@ -753,14 +753,18 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 		}
 	}
 
-	// 2. Evaluate animation tracks over the actor poses, then activation tracks, so camera tracks see the animated nodes.
+	// 2. Evaluate animation tracks over the actor poses, then activation tracks, then driver tracks in dependency order, so aim, ik, splineik and camera tracks see the driven nodes.
 	alphaWritten := p.evalAnimations(at)
 	p.evalActivations(at, notify, alphaWritten)
 	if p.poseGen != gen {
 		return
 	}
+	p.evalDrivers(at)
+	if p.poseGen != gen {
+		return
+	}
 
-	// 2b. Aim tracks, then ik tracks and splineik tracks, each in file order, over what actors, animations and activations left, so cameras see the posed objects.
+	// 2b. Aim tracks, then ik tracks and splineik tracks, each in file order, over what actors, animations, activations and drivers left, so cameras see the posed objects.
 	p.evalAim(at)
 	p.evalIK(at)
 	p.evalSplineIK(at)
@@ -957,6 +961,16 @@ func (p *TimelinePlayer) applyActorAnim3D(id, state string, crossfade time.Durat
 
 func (p *TimelinePlayer) worldPos3DAt(id string, at time.Duration) math3d.Vec3 {
 	if tr := p.actorTracks[id]; tr != nil {
+		if at == p.elapsed {
+			if snap := p.initObjects[id]; snap != nil && (snap.touchedByAnimation || snap.touchedByDriver) {
+				if n := p.nodes3D[id]; n != nil {
+					return n.WorldTransform().Pos
+				}
+				if _, ok := p.docObjects[id]; ok {
+					return p.docWorldTransform3D(id).Pos
+				}
+			}
+		}
 		pose, _, _ := p.evalActor3D(id, at)
 		if n := p.nodes3D[id]; n != nil && n.Parent() != nil {
 			return n.Parent().WorldTransform().TransformPoint(pose.pos)

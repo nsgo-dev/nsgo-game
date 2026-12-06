@@ -49,6 +49,7 @@ type objectSnapshot struct {
 	components         map[string]map[string]any
 	touchedByAnimation bool
 	touchedByActivate  bool
+	touchedByDriver    bool
 	light              *sceneformat.LightDoc
 }
 
@@ -519,9 +520,13 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 		}
 	}
 
-	// Record deterministic restore order for objects touched by animation or activation tracks.
+	if err := p.initDriverTracks(hasScene); err != nil {
+		return err
+	}
+
+	// Record deterministic restore order for objects touched by animation, activation or driver tracks.
 	for id, snap := range p.initObjects {
-		if snap.touchedByAnimation || snap.touchedByActivate {
+		if snap.touchedByAnimation || snap.touchedByActivate || snap.touchedByDriver {
 			p.touchedOrder = append(p.touchedOrder, id)
 		}
 	}
@@ -1193,8 +1198,14 @@ func (p *TimelinePlayer) resetExtendedTracks() {
 	for i := range p.nestedCutscenes {
 		p.nestedCutscenes[i].player.Reset()
 	}
+	for _, dr := range p.driverTracks {
+		dr.errorReported = false
+	}
 	for _, id := range p.touchedOrder {
 		p.restoreObjectSnapshot(id)
+		if initPos, ok := p.initActors[id]; ok {
+			p.curActors[id] = initPos
+		}
 	}
 	for _, id := range p.activationOrder {
 		initActive := p.initActivationActive(id)

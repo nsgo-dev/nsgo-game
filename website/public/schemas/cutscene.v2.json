@@ -456,15 +456,15 @@
           "type": "string"
         },
         "easeIn": {
-          "description": "EaseIn is the blend-in duration at the start of an \"animation\", \"ik\", \"aim\", \"copy\" or custom track clip, as a Go duration string such as \"200ms\".",
+          "description": "EaseIn is the blend-in duration at the start of an \"animation\", \"ik\", \"aim\", \"copy\", \"driver\" or custom track clip, as a Go duration string such as \"200ms\".",
           "type": "string"
         },
         "easeOut": {
-          "description": "EaseOut is the blend-out duration at the end of an \"animation\", \"ik\", \"aim\", \"copy\" or custom track clip, as a Go duration string such as \"200ms\".",
+          "description": "EaseOut is the blend-out duration at the end of an \"animation\", \"ik\", \"aim\", \"copy\", \"driver\" or custom track clip, as a Go duration string such as \"200ms\".",
           "type": "string"
         },
         "hold": {
-          "description": "Hold keeps the clip's final pose after an \"animation\" or custom track clip ends instead of restoring the pre-clip values.",
+          "description": "Hold keeps the clip's final pose after an \"animation\", \"driver\" or custom track clip ends instead of restoring the pre-clip values.",
           "type": "boolean"
         },
         "velocity": {
@@ -615,7 +615,7 @@
       "additionalProperties": false
     },
     "Track": {
-      "description": "Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy or a registered custom kind) holding timed clips or signal markers.",
+      "description": "Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy, driver or a registered custom kind) holding timed clips or signal markers.",
       "type": "object",
       "properties": {
         "id": {
@@ -627,13 +627,28 @@
           "type": "string"
         },
         "kind": {
-          "description": "Kind selects what the track drives: \"camera\", \"actor\", \"dialogue\", \"sound\", \"music\", \"signal\", \"activation\", \"animation\", \"control\", \"ik\", \"aim\", \"splineik\", \"ragdoll\", \"copy\" or a registered \"<namespace>.<name>\" track kind.",
+          "description": "Kind selects what the track drives: \"camera\", \"actor\", \"dialogue\", \"sound\", \"music\", \"signal\", \"activation\", \"animation\", \"control\", \"ik\", \"aim\", \"splineik\", \"ragdoll\", \"copy\", \"driver\" or a registered \"<namespace>.<name>\" track kind.",
           "type": "string",
           "minLength": 1
         },
         "target": {
-          "description": "Target is the scene object ID driven by an \"actor\", \"activation\", \"animation\", \"aim\", \"ragdoll\" or \"copy\" track (required for those kinds), or an optional target object ID on a \"control\" or custom track.",
+          "description": "Target is the scene object ID driven by an \"actor\", \"activation\", \"animation\", \"aim\", \"ragdoll\", \"copy\" or \"driver\" track (required for those kinds), or an optional target object ID on a \"control\" or custom track.",
           "type": "string"
+        },
+        "property": {
+          "description": "Property is the numeric channel written by a \"driver\" track: x, y, posZ, originX, originY, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, alpha or component.field (required on \"driver\" tracks, refused on others).",
+          "type": "string"
+        },
+        "expr": {
+          "description": "Expr is the number-valued pkg/expr expression evaluated by a \"driver\" track over timeline time t, clip-local time local, the undriven channel value self, pi, other scene objects' channels and Vars aliases (required on \"driver\" tracks, refused on others).",
+          "type": "string"
+        },
+        "vars": {
+          "description": "Vars maps optional alias variable names to \"<objectID>.<channel>\" references on a \"driver\" track, for object IDs that are not identifier-safe in expr, encoded in deterministic sorted key order (refused on non-driver tracks).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "upper": {
           "description": "Upper is the scene object ID of the first joint of an \"ik\" track's chain (the hip or shoulder), whose local rotation the track turns (required on \"ik\" tracks, refused on others).",

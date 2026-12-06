@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/camera"
+	"github.com/nsgo-dev/game/pkg/expr"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -74,6 +75,8 @@ type TimelineTarget struct {
 	OnActivation func(target string, active bool)
 	// OnControlParticles is called when a control track's particle emitter becomes active or inactive (allowing the game to bind an atlas/frames or observe lifecycle).
 	OnControlParticles func(clip Clip, emitter *particles.Emitter, active bool)
+	// OnError, when non-nil, receives non-fatal runtime evaluation errors such as a driver track dividing by zero or taking sqrt of a negative number (reported once per failing driver track until Reset).
+	OnError func(err error)
 	// OnDone is called once when the cutscene finishes, is skipped or is stopped.
 	OnDone func(Result)
 	// Director, when non-nil, automatically receives a cutscene VirtualCamera while the timeline plays and disables it on finish, skip, stop, or reset so the Director blends back to gameplay.
@@ -129,6 +132,8 @@ type TimelinePlayer struct {
 	ikTracks         []ikTrackRuntime
 	aimTracks        []aimTrackRuntime
 	splineIKTracks   []splineIKTrackRuntime
+	driverTracks     []*driverTrackRuntime
+	driverFuncs      map[string]expr.Func
 	touchedOrder     []string
 
 	// Live playback state.
@@ -648,7 +653,7 @@ func (p *TimelinePlayer) applyPose(at time.Duration, notify, fromSeek bool) {
 		p.restoreSplineIKJoints()
 		for _, id := range p.touchedOrder {
 			p.restoreObjectSnapshot(id)
-			if snap := p.initObjects[id]; snap != nil && snap.touchedByAnimation {
+			if snap := p.initObjects[id]; snap != nil && (snap.touchedByAnimation || snap.touchedByDriver) {
 				if n, initTr := p.nodes3D[id], p.initNodes3D[id]; n != nil {
 					n.Local = initTr
 				}
@@ -671,12 +676,15 @@ func (p *TimelinePlayer) applyPose(at time.Duration, notify, fromSeek bool) {
 		p.evalCustomTracks(at)
 		return
 	}
-	// 0. Restore base snapshots for objects touched by animation or activation tracks.
+	// 0. Restore base snapshots for objects touched by animation, activation or driver tracks.
 	for _, id := range p.touchedOrder {
 		p.restoreObjectSnapshot(id)
+		if initPos, ok := p.initActors[id]; ok {
+			p.curActors[id] = initPos
+		}
 	}
 
-	// 1. Evaluate actors first so animations and camera tracks see live actor positions.
+	// 1. Evaluate actors first so animations, drivers and camera tracks see live actor positions.
 	for _, id := range p.actorOrder {
 		pos, state := p.evalActor(id, at)
 		p.curActors[id] = pos
@@ -697,6 +705,12 @@ func (p *TimelinePlayer) applyPose(at time.Duration, notify, fromSeek bool) {
 
 	// 3. Evaluate activation tracks (controlling visibility during clips).
 	p.evalActivations(at, notify, alphaWritten)
+	if p.gen != gen || p.poseGen != poseGen {
+		return
+	}
+
+	// 3b. Evaluate driver tracks in dependency order over actor, animation and activation poses.
+	p.evalDrivers(at)
 	if p.gen != gen || p.poseGen != poseGen {
 		return
 	}
@@ -843,6 +857,18 @@ func patrolFactor(fromX, fromY, toX, toY float32, elapsed time.Duration, u float
 	return easing.At(2 - phase)
 }
 
+func (p *TimelinePlayer) cameraTargetPos2D(id string, evalT, at time.Duration) vec2 {
+	if p.actorTracks[id] != nil && evalT != at {
+		pos, _ := p.evalActor(id, evalT)
+		return pos
+	}
+	if pos, ok := p.curActors[id]; ok {
+		return pos
+	}
+	pos, _ := p.evalActor(id, evalT)
+	return pos
+}
+
 func (p *TimelinePlayer) evalCamera(at time.Duration) camPose {
 	cam := p.initCam
 	for _, tr := range p.camTracks {
@@ -862,7 +888,7 @@ func (p *TimelinePlayer) evalCamera(at time.Duration) camPose {
 			switch cl.Action {
 			case ActionHold:
 				if cl.Target != "" {
-					pos, _ := p.evalActor(cl.Target, evalT)
+					pos := p.cameraTargetPos2D(cl.Target, evalT, at)
 					cam.x = pos.x + cl.OffsetX
 					cam.y = pos.y + cl.OffsetY
 				} else {
@@ -878,7 +904,7 @@ func (p *TimelinePlayer) evalCamera(at time.Duration) camPose {
 					cam.hasZoom = true
 				}
 			case ActionFollow:
-				pos, _ := p.evalActor(cl.Target, evalT)
+				pos := p.cameraTargetPos2D(cl.Target, evalT, at)
 				cam.x = pos.x + cl.OffsetX
 				cam.y = pos.y + cl.OffsetY
 				if cl.Zoom != nil {
@@ -895,7 +921,7 @@ func (p *TimelinePlayer) evalCamera(at time.Duration) camPose {
 				}
 				endX, endY, endZoom := startX, startY, startZoom
 				if cl.Target != "" {
-					pos, _ := p.evalActor(cl.Target, evalT)
+					pos := p.cameraTargetPos2D(cl.Target, evalT, at)
 					endX = pos.x + cl.OffsetX
 					endY = pos.y + cl.OffsetY
 				} else {

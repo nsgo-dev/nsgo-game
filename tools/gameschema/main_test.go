@@ -932,6 +932,18 @@ tracks:
       - start: 4s
         duration: 2s
         particles: particles/sparks.particles.yaml
+  - kind: driver
+    target: wheel
+    property: rotZ
+    expr: "-cart.x / 0.5 + hub"
+    vars:
+      hub: "front-hub.rotY"
+    clips:
+      - start: 0s
+        duration: 4s
+        easeIn: 200ms
+        easeOut: 200ms
+        hold: true
   - kind: mygame.lights
     clips:
       - start: 0s

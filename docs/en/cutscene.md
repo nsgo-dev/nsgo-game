@@ -151,6 +151,7 @@ Clip easing is `linear` (the default), `easeIn`, `easeOut`, `easeInOut` or `hold
 | `splineik` (3D, scene v4+) | `id`, `name`, `kind`, `chain` (two or more scene object IDs, root first, each the child of the one before), `clips` | `path` (`Path3D` scene object ID), optional `distance`, `toDistance` (arc lengths in scene units), `easeIn`, `easeOut`, `easing`. See Spline IK tracks (3D) below. |
 | `ragdoll` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID at the root of the ragdoll), `clips` | Optional `velocity` (`[x, y, z]` initial linear velocity in m/s), `easeIn`, `easeOut`, `easing`, `hold`. Format only for now; see below. |
 | `copy` (3D, reserved) | `id`, `name`, `kind`, `target` (the scene object it constrains), `clips` | `target` (the source scene object), at least one of `location`, `rotation`, `scale` (axes such as `xz`), optional `mix: replace|add`, `offset`, `influence`, `easeIn`, `easeOut`, `easing`. The format is defined and checked; `TimelinePlayer` does not evaluate it yet. See Copy tracks (3D) below. |
+| `driver` | `id`, `name`, `kind`, `target` (scene object ID), `property` (numeric channel), `expr` (`pkg/expr` formula), optional `vars` (alias map), `clips` | Optional `easeIn`, `easeOut`, `easing`, `hold`; evaluates `expr` over time and other objects' channels and blends onto `target`'s `property` in 2D and 3D scenes. See Driver tracks below. |
 | `<namespace>.<name>` | `id`, `name`, `kind`, optional `target`, `clips` | Registered via `cutscene.RegisterTrackKind(spec)`; clip parameters live under `custom:` (deterministic key order) with optional `easeIn`, `easeOut`, `easing` and `hold`. |
 
 An `aim` track turns a scene object's local -Z axis toward a moving scene object or world point on every `Update` and `Seek`. `axis: yaw` turns only around +Y, preserving pitch and roll. Aim tracks require 3D scene objects and reject the object itself or a descendant as a target.
@@ -308,6 +309,34 @@ A `kind: copy` track makes one scene object copy another's world location, rotat
 - `location`, `rotation` and `scale` each hold distinct letters from `xyz` in any order, or are omitted; `rotation` uses the scene's `rotX`/`rotY`/`rotZ` convention. At least one of the three is required.
 - `copy` tracks are 3D only, like `move3d` and `ik`. `Parse` refuses a track without `target`, and a clip without `target`, with the track's own object as `target`, without a channel, with a repeated or unknown axis letter, an unknown `mix`, an `influence` outside (0, 1] or not finite, `offset` without `location`, `hold`, or a field of another track kind. The copy fields are refused on clips of every other track kind.
 
+### Driver tracks
+
+A `kind: driver` track sets one numeric channel on a scene object from a deterministic `pkg/expr` expression over timeline time and other scene objects' channels, available in both 2D and 3D scenes: a wheel rotating from its cart's travel distance, a gear train, a counterweight mirroring a door, or procedural wobble layered over keyed motion.
+
+```yaml
+- id: wheel_spin
+  kind: driver
+  target: wheel              # scene object whose channel is written (required)
+  property: rotZ             # x, y, posZ, originX, originY, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, alpha or component.field
+  expr: "-cart.x / 0.5"      # number-valued pkg/expr expression (required)
+  vars:                      # optional aliases for object IDs that are not identifier-safe
+    hub: "front-hub.rotY"
+  clips:
+    - start: 0s
+      duration: 4s
+      easeIn: 200ms          # optional blend over the channel's undriven value
+      easeOut: 200ms
+      hold: true
+```
+
+- **Fields**: `target` (required scene object ID), `property` (required numeric channel: `x`, `y`, `posZ`, `originX`, `originY`, `rotation`, `rotX`, `rotY`, `rotZ`, `scaleX`, `scaleY`, `scaleZ`, `alpha` or `component.field`; `light.*` and `sprite.frame` are refused), `expr` (required number-valued expression), optional `vars` mapping identifier aliases to `"<objectID>.<channel>"` references (encoded in deterministic sorted key order), and `clips` with optional `easeIn`, `easeOut`, `easing` and `hold`.
+- **Variables**: `t` (timeline time in seconds), `local` (clip-local time in seconds), `self` (the target channel's value before this driver runs, so `self + 0.1 * sin(t * 6)` layers over keyed animation), `pi`, `<objectID>.<channel>` for every scene object and numeric channel, and each `vars` alias.
+- **Functions**: in addition to `pkg/expr`'s builtins (`floor`, `round`, `abs`, `min`, `max`, `clamp`), driver expressions provide pure float64 `sin`, `cos`, `tan`, `atan2`, `sqrt`, `pow`, `lerp` and `mod` (floored modulo, unlike `%`).
+- **Order and determinism**: drivers run after actor, animation and activation tracks, and before `aim`, `ik`, `splineik` and camera tracks, so an `ik` goal or camera target moved by a driver is seen in the same frame. Multiple drivers run in dependency order (a driver reading `a.x` runs after any driver writing `a.x`), with ties kept in file order. Driven targets are restored from their initial snapshot at the start of every frame, so `Seek(t)` matches stepped playback, `hold: false` returns the channel to its undriven value after the clip, and `Reset` restores driven objects (both `ObjectDoc` and `scene3d.Node`).
+- **Cycles**: dependency cycles between drivers (direct self-reads of `<target>.<property>` instead of `self`, or two- and multi-track cycles through `expr` or `vars`) are refused by `NewTimelinePlayer` and `game check`, naming every track on the cycle with a `loaderr` field path.
+- **Runtime errors**: a runtime evaluation error (such as division by zero, `sqrt` of a negative number, `mod` by zero or a non-finite result) leaves the channel at its undriven value for that frame, reports once through `TimelineTarget.OnError` until `Reset`, and never panics.
+- **Validation**: `Parse` checks `expr` syntax with `expr.CheckSyntax` (reporting the column) and refuses a missing `target`, `property` or `expr`, an unknown `property`, invalid `vars` aliases or references, `markers`, or foreign clip fields, as well as `property`, `expr` or `vars` on non-driver tracks. `NewTimelinePlayer` and `game check` bind `expr` and `vars` against the scene and refuse unknown objects or channels, non-number results, and driver cycles.
+
 ### Signal markers, activation, animation, control and custom tracks
 
 ```yaml
@@ -446,6 +475,7 @@ Unlike video cutscenes, `PlayTimeline` leaves `Options.Loop` and `Options.Mixer`
 - Refuses 2D-only actions (`hold`, `pan`, `follow`, `walk`, `drop`, `patrol`) in a 3D scene and 3D-only actions (`shot`, `move`, `orbit`, `dolly`, `useCamera`, `move3d`) in a 2D or pre-v4 scene, naming the clip.
 - Verifies that an `ik` track runs against a v4+ 3D scene, that its `upper`, `lower`, `end` and clip `target` objects exist, that each joint is the direct child of the one before, and that no clip `target` is part of the chain or below it.
 - Verifies that a `splineik` track runs against a v4+ 3D scene, that its `chain` objects exist, that each is the direct child of the one before, that every joint but the tip scales every axis alike, and that each clip `path` names a `Path3D` object.
+- Binds `driver` tracks' `expr` and `vars` against the referenced scene, refusing unknown objects or channels, non-number expressions, and dependency cycles between drivers.
 - Detects recursive nested cutscene cycles and nesting beyond `cutscene.MaxNestingDepth`.
 - Verifies that every dialogue clip `line` ID exists in the project's YAML localization string tables (`l10n.ParseYAML`), reporting missing IDs with file and line.
 

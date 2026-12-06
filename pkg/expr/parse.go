@@ -2,6 +2,8 @@ package expr
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -148,6 +150,34 @@ func (e *Expr) NodeCount() int {
 		return 0
 	}
 	return countNodes(e.root)
+}
+
+// Vars returns the sorted unique variable names referenced by e, or nil when e references none.
+func (e *Expr) Vars() []string {
+	if e == nil || e.root == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	collectVars(e.root, seen)
+	if len(seen) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+func collectVars(n *node, seen map[string]struct{}) {
+	if n == nil {
+		return
+	}
+	if n.op == opVar {
+		seen[n.name] = struct{}{}
+	}
+	collectVars(n.a, seen)
+	collectVars(n.b, seen)
+	collectVars(n.c, seen)
+	for _, arg := range n.args {
+		collectVars(arg, seen)
+	}
 }
 
 func countNodes(n *node) int {

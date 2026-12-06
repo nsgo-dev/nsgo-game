@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -534,6 +535,28 @@ func FuzzParse(f *testing.F) {
 		}
 		_, _ = e.Number(&expr.Env{Vars: func(string) (expr.Value, bool) { return expr.Number(1), true }})
 	})
+}
+
+func TestExprVars(t *testing.T) {
+	var nilExpr *expr.Expr
+	if got := nilExpr.Vars(); got != nil {
+		t.Fatalf("nil.Vars() = %v, want nil", got)
+	}
+	e0, err := expr.Parse(`1 + min(2, 3)`, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e0.Vars(); got != nil {
+		t.Fatalf("constant.Vars() = %v, want nil", got)
+	}
+	e1, err := expr.Parse(`min(cart.x, b.y) + cart.x + (t > 0 ? self : a.z)`, []string{"cart.x", "b.y", "t", "self", "a.z"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a.z", "b.y", "cart.x", "self", "t"}
+	if got := e1.Vars(); !slices.Equal(got, want) {
+		t.Fatalf("Vars() = %v, want %v", got, want)
+	}
 }
 
 func ExampleParse() {

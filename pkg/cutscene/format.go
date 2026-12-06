@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nsgo-dev/game/internal/yamlzero"
+	"github.com/nsgo-dev/game/pkg/expr"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/nsgo/core"
@@ -114,6 +116,8 @@ const (
 	TrackRagdoll TrackKind = "ragdoll"
 	// TrackCopy makes a 3D scene object copy the world location, rotation or scale of another scene object on the axes each clip lists, blended by influence and ease weights. 3D scenes only.
 	TrackCopy TrackKind = "copy"
+	// TrackDriver sets one numeric channel on a scene object from a deterministic pkg/expr expression over timeline time and other scene objects' channels, blended by each clip's easeIn and easeOut. Available in 2D and 3D scenes.
+	TrackDriver TrackKind = "driver"
 )
 
 // SkipBehavior controls whether an unfired signal marker still fires when the player skips the cutscene.
@@ -246,16 +250,22 @@ func (e Easing) At(u float64) float64 {
 	}
 }
 
-// Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy or a registered custom kind) holding timed clips or signal markers.
+// Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy, driver or a registered custom kind) holding timed clips or signal markers.
 type Track struct {
 	// ID optionally identifies the track for tools and editors; non-empty track IDs must be unique within the cutscene.
 	ID string `yaml:"id,omitempty"`
 	// Name is an optional human-readable display label for the track.
 	Name string `yaml:"name,omitempty"`
-	// Kind selects what the track drives: "camera", "actor", "dialogue", "sound", "music", "signal", "activation", "animation", "control", "ik", "aim", "splineik", "ragdoll", "copy" or a registered "<namespace>.<name>" track kind.
+	// Kind selects what the track drives: "camera", "actor", "dialogue", "sound", "music", "signal", "activation", "animation", "control", "ik", "aim", "splineik", "ragdoll", "copy", "driver" or a registered "<namespace>.<name>" track kind.
 	Kind TrackKind `yaml:"kind" schema:"required,minLength=1"`
-	// Target is the scene object ID driven by an "actor", "activation", "animation", "aim", "ragdoll" or "copy" track (required for those kinds), or an optional target object ID on a "control" or custom track.
+	// Target is the scene object ID driven by an "actor", "activation", "animation", "aim", "ragdoll", "copy" or "driver" track (required for those kinds), or an optional target object ID on a "control" or custom track.
 	Target string `yaml:"target,omitempty"`
+	// Property is the numeric channel written by a "driver" track: x, y, posZ, originX, originY, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, alpha or component.field (required on "driver" tracks, refused on others).
+	Property string `yaml:"property,omitempty"`
+	// Expr is the number-valued pkg/expr expression evaluated by a "driver" track over timeline time t, clip-local time local, the undriven channel value self, pi, other scene objects' channels and Vars aliases (required on "driver" tracks, refused on others).
+	Expr string `yaml:"expr,omitempty"`
+	// Vars maps optional alias variable names to "<objectID>.<channel>" references on a "driver" track, for object IDs that are not identifier-safe in expr, encoded in deterministic sorted key order (refused on non-driver tracks).
+	Vars map[string]string `yaml:"vars,omitempty"`
 	// Upper is the scene object ID of the first joint of an "ik" track's chain (the hip or shoulder), whose local rotation the track turns (required on "ik" tracks, refused on others).
 	Upper string `yaml:"upper,omitempty"`
 	// Lower is the scene object ID of the middle joint of an "ik" track's chain (the knee or elbow), a direct child of Upper, whose local rotation the track turns (required on "ik" tracks, refused on others).
@@ -402,11 +412,11 @@ type Clip struct {
 	Loop bool `yaml:"loop,omitempty"`
 	// Animation is the project-relative path to a resource.Animation file played by an "animation" track clip.
 	Animation string `yaml:"animation,omitempty"`
-	// EaseIn is the blend-in duration at the start of an "animation", "ik", "aim", "copy" or custom track clip, as a Go duration string such as "200ms".
+	// EaseIn is the blend-in duration at the start of an "animation", "ik", "aim", "copy", "driver" or custom track clip, as a Go duration string such as "200ms".
 	EaseIn Duration `yaml:"easeIn,omitempty"`
-	// EaseOut is the blend-out duration at the end of an "animation", "ik", "aim", "copy" or custom track clip, as a Go duration string such as "200ms".
+	// EaseOut is the blend-out duration at the end of an "animation", "ik", "aim", "copy", "driver" or custom track clip, as a Go duration string such as "200ms".
 	EaseOut Duration `yaml:"easeOut,omitempty"`
-	// Hold keeps the clip's final pose after an "animation" or custom track clip ends instead of restoring the pre-clip values.
+	// Hold keeps the clip's final pose after an "animation", "driver" or custom track clip ends instead of restoring the pre-clip values.
 	Hold bool `yaml:"hold,omitempty"`
 	// Velocity is an optional initial linear velocity [x, y, z] in m/s given to a "ragdoll" clip's bodies when the clip starts (refused on other kinds).
 	Velocity *[3]float32 `yaml:"velocity,omitempty,flow"`
@@ -728,7 +738,7 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 	var customSpec TrackKindSpec
 	isCustom := false
 	switch tr.Kind {
-	case TrackCamera, TrackActor, TrackDialogue, TrackSound, TrackMusic, TrackSignal, TrackActivation, TrackAnimation, TrackControl, TrackIK, TrackAim, TrackSplineIK, TrackRagdoll, TrackCopy:
+	case TrackCamera, TrackActor, TrackDialogue, TrackSound, TrackMusic, TrackSignal, TrackActivation, TrackAnimation, TrackControl, TrackIK, TrackAim, TrackSplineIK, TrackRagdoll, TrackCopy, TrackDriver:
 	default:
 		if spec, ok := LookupTrackKind(tr.Kind); ok {
 			customSpec = spec
@@ -742,8 +752,8 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 		} else {
 			return loaderr.Errorf(
 				loaderr.Join(tPath, "kind"),
-				"set kind to camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy or a registered <namespace>.<name> kind",
-				"cutscene: track %d: unknown kind %q (want camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy or a registered <namespace>.<name> kind)", ti, tr.Kind,
+				"set kind to camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy, driver or a registered <namespace>.<name> kind",
+				"cutscene: track %d: unknown kind %q (want camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy, driver or a registered <namespace>.<name> kind)", ti, tr.Kind,
 			)
 		}
 	}
@@ -793,6 +803,10 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 		if err := checkCopyTrack(ti, tr, seen2D, seen3D); err != nil {
 			return err
 		}
+	case TrackDriver:
+		if err := checkDriverTrack(ti, tr); err != nil {
+			return err
+		}
 	default:
 		if isCustom {
 			if customSpec.RequiresTarget && strings.TrimSpace(tr.Target) == "" {
@@ -804,6 +818,18 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 		} else if tr.Target != "" {
 			return loaderr.Errorf(loaderr.Join(tPath, "target"), "remove target from tracks that do not target a scene object", "cutscene: track %d (%s): target is not valid on %s tracks", ti, tr.Kind, tr.Kind)
 		}
+	}
+
+	if tr.Kind != TrackDriver && (tr.Property != "" || tr.Expr != "" || len(tr.Vars) > 0) {
+		field := "property"
+		if tr.Property == "" {
+			if tr.Expr != "" {
+				field = "expr"
+			} else {
+				field = "vars"
+			}
+		}
+		return loaderr.Errorf(loaderr.Join(tPath, field), "remove property, expr and vars from tracks that are not driver tracks", "cutscene: track %d (%s): property, expr and vars are only valid on driver tracks", ti, tr.Kind)
 	}
 
 	if tr.Kind != TrackIK && (tr.Upper != "" || tr.Lower != "" || tr.End != "" || len(tr.Limits) > 0 || tr.Solver != "" || tr.Iterations != 0 || tr.Tolerance != 0) {
@@ -1047,6 +1073,8 @@ func checkClip(ti, ci int, tr *Track, cl *Clip, length time.Duration, clipIDs ma
 		return checkRagdollClip(cPath, prefix, cl)
 	case TrackCopy:
 		return checkCopyClip(cPath, prefix, tr, cl)
+	case TrackDriver:
+		return checkDriverClip(cPath, prefix, cl)
 	}
 	return nil
 }
@@ -1805,4 +1833,46 @@ func checkRagdollClip(cPath, prefix string, cl *Clip) error {
 		return loaderr.Errorf(cPath, "keep only velocity, easeIn, easeOut, hold and easing on a ragdoll clip", "%s (ragdoll): uses fields belonging to another track kind", prefix)
 	}
 	return checkEaseBlend(cPath, prefix, "ragdoll", cl)
+}
+
+// checkDriverTrack checks a driver track's target, property, expr syntax and vars aliases. Binding expr and vars against the scene and checking for driver cycles happens in NewTimelinePlayer and game check.
+func checkDriverTrack(ti int, tr *Track) error {
+	tPath := loaderr.Path("tracks", ti)
+	if strings.TrimSpace(tr.Target) == "" {
+		return loaderr.Errorf(loaderr.Join(tPath, "target"), "set target to the scene object id this driver track writes", "cutscene: track %d (driver): requires target", ti)
+	}
+	if strings.TrimSpace(tr.Property) == "" {
+		return loaderr.Errorf(loaderr.Join(tPath, "property"), "set property to a numeric channel such as x, y, posZ, rotZ, scaleX, alpha or component.field", "cutscene: track %d (driver): requires property", ti)
+	}
+	if !isValidDriverProperty(tr.Property) {
+		return loaderr.Errorf(loaderr.Join(tPath, "property"), "set property to x, y, posZ, originX, originY, rotation, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, alpha or component.field", "cutscene: track %d (driver): unknown property %q", ti, tr.Property)
+	}
+	if strings.TrimSpace(tr.Expr) == "" {
+		return loaderr.Errorf(loaderr.Join(tPath, "expr"), "set expr to a number-valued pkg/expr expression", "cutscene: track %d (driver): requires expr", ti)
+	}
+	if err := expr.CheckSyntax(tr.Expr); err != nil {
+		return loaderr.Errorf(loaderr.Join(tPath, "expr"), "fix the driver expression syntax", "cutscene: track %d (driver): invalid expr: %v", ti, err)
+	}
+	for _, alias := range slices.Sorted(maps.Keys(tr.Vars)) {
+		vPath := loaderr.Join(tPath, "vars")
+		if alias != "" {
+			vPath = loaderr.Join(vPath, alias)
+		}
+		if !isValidDriverVarAlias(alias) {
+			return loaderr.Errorf(vPath, "use an identifier alias such as hub that does not shadow t, local, self, pi, true or false", "cutscene: track %d (driver): invalid vars alias %q", ti, alias)
+		}
+		ref := tr.Vars[alias]
+		if !looksLikeDriverChannelRef(ref) {
+			return loaderr.Errorf(vPath, `set each vars entry to "<objectID>.<channel>" such as "front-hub.rotY"`, "cutscene: track %d (driver): vars[%q] %q must be <objectID>.<channel>", ti, alias, ref)
+		}
+	}
+	return nil
+}
+
+// checkDriverClip checks a driver clip: optional easeIn, easeOut, easing and hold, and no field of another track kind.
+func checkDriverClip(cPath, prefix string, cl *Clip) error {
+	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Axis != "" || cl.Velocity != nil || hasCopyClipFields(cl) {
+		return loaderr.Errorf(cPath, "keep only start, duration, easeIn, easeOut, easing and hold on a driver clip", "%s (driver): uses fields belonging to another track kind", prefix)
+	}
+	return checkEaseBlend(cPath, prefix, "driver", cl)
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -34,6 +35,7 @@ type sceneObjInfo struct {
 type sceneCutsceneInfo struct {
 	version int
 	is3D    bool
+	doc     *sceneformat.SceneDoc
 	objects map[string]sceneObjInfo
 }
 
@@ -249,6 +251,13 @@ func (c *checker) checkCutscene(p string) {
 				}
 			}
 		}
+	}
+	var sceneDoc *sceneformat.SceneDoc
+	if sInfo != nil {
+		sceneDoc = sInfo.doc
+	}
+	if err := cutscene.ValidateDrivers(doc, sceneDoc); err != nil {
+		c.yamlError(p, data, loaderr.Locate(err, "", data, ""))
 	}
 }
 
@@ -504,6 +513,7 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 	info := &sceneCutsceneInfo{
 		version: doc.Version,
 		is3D:    cutscene.SceneIs3D(doc),
+		doc:     doc,
 		objects: objs,
 	}
 	c.sceneInfo[scenePath] = info

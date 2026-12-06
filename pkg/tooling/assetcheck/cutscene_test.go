@@ -2,6 +2,7 @@ package assetcheck_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -916,5 +917,243 @@ tracks:
 	want := []string{`cutscenes/copy.cutscene.yaml:5: cutscene copy track: cutscene.TimelinePlayer does not evaluate copy tracks yet, so this cutscene cannot play`}
 	if !slices.Equal(got, want) {
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}
+
+func TestCheckCutsceneDriverTracks(t *testing.T) {
+	const scene = `version: 4
+name: Cart
+layers:
+  - name: level
+    objects:
+      - id: cart
+        mesh: box
+      - id: wheel
+        mesh: cylinder
+      - id: hub-a
+        mesh: box
+      - id: c_obj
+        mesh: box
+`
+	const valid = `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 4s
+tracks:
+  - id: wheel_follow
+    kind: driver
+    target: wheel
+    property: x
+    expr: "cart.x + hub"
+    vars:
+      hub: "hub-a.rotY"
+    clips:
+      - {start: 0s, duration: 4s, hold: true}
+`
+	cases := []struct {
+		name     string
+		cutscene string
+		wantLine int
+		wantSubs []string
+	}{
+		{
+			name: "unknown target",
+			cutscene: `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 2s
+tracks:
+  - id: drv
+    kind: driver
+    target: missing_obj
+    property: x
+    expr: "cart.x"
+    clips: [{start: 0s, duration: 2s}]
+`,
+			wantLine: 8,
+			wantSubs: []string{"missing_obj"},
+		},
+		{
+			name: "unknown object in expr",
+			cutscene: `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 2s
+tracks:
+  - id: drv
+    kind: driver
+    target: wheel
+    property: x
+    expr: "ghost.x + 1"
+    clips: [{start: 0s, duration: 2s}]
+`,
+			wantLine: 10,
+			wantSubs: []string{"ghost.x"},
+		},
+		{
+			name: "unknown channel in expr",
+			cutscene: `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 2s
+tracks:
+  - id: drv
+    kind: driver
+    target: wheel
+    property: x
+    expr: "cart.badchan"
+    clips: [{start: 0s, duration: 2s}]
+`,
+			wantLine: 10,
+			wantSubs: []string{"cart.badchan"},
+		},
+		{
+			name: "unknown object in vars",
+			cutscene: `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 2s
+tracks:
+  - id: drv
+    kind: driver
+    target: wheel
+    property: x
+    expr: "h"
+    vars:
+      h: "ghost.x"
+    clips: [{start: 0s, duration: 2s}]
+`,
+			wantLine: 12,
+			wantSubs: []string{"ghost"},
+		},
+		{
+			name: "unknown channel in vars",
+			cutscene: `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 2s
+tracks:
+  - id: drv
+    kind: driver
+    target: wheel
+    property: x
+    expr: "h"
+    vars:
+      h: "cart.nope"
+    clips: [{start: 0s, duration: 2s}]
+`,
+			wantLine: 12,
+			wantSubs: []string{"nope"},
+		},
+		{
+			name: "non-number expression",
+			cutscene: `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 2s
+tracks:
+  - id: drv
+    kind: driver
+    target: wheel
+    property: x
+    expr: "t > 1"
+    clips: [{start: 0s, duration: 2s}]
+`,
+			wantLine: 10,
+			wantSubs: []string{"bool", "want number"},
+		},
+		{
+			name: "two-track cycle",
+			cutscene: `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 2s
+tracks:
+  - id: drv_a
+    kind: driver
+    target: cart
+    property: x
+    expr: "wheel.x + 1"
+    clips: [{start: 0s, duration: 2s}]
+  - id: drv_b
+    kind: driver
+    target: wheel
+    property: x
+    expr: "cart.x + 1"
+    clips: [{start: 0s, duration: 2s}]
+`,
+			wantLine: 10,
+			wantSubs: []string{"cycle", "drv_a", "drv_b"},
+		},
+		{
+			name: "three-track cycle",
+			cutscene: `version: 2
+kind: timeline
+scene: scenes/cart.scene.yaml
+length: 2s
+tracks:
+  - id: drv_a
+    kind: driver
+    target: cart
+    property: x
+    expr: "wheel.x + 1"
+    clips: [{start: 0s, duration: 2s}]
+  - id: drv_b
+    kind: driver
+    target: wheel
+    property: x
+    expr: "c_obj.x + 1"
+    clips: [{start: 0s, duration: 2s}]
+  - id: drv_c
+    kind: driver
+    target: c_obj
+    property: x
+    expr: "cart.x + 1"
+    clips: [{start: 0s, duration: 2s}]
+`,
+			wantLine: 10,
+			wantSubs: []string{"cycle", "drv_a", "drv_b", "drv_c"},
+		},
+	}
+
+	t.Run("valid", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"nsgo.yaml":                     {Data: []byte("name: test\n")},
+			"scenes/cart.scene.yaml":        {Data: []byte(scene)},
+			"cutscenes/valid.cutscene.yaml": {Data: []byte(valid)},
+		}
+		rep, err := assetcheck.Check(fsys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Problems) != 0 {
+			t.Fatalf("unexpected problems: %v", rep.Problems)
+		}
+	})
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := fstest.MapFS{
+				"nsgo.yaml":                      {Data: []byte("name: test\n")},
+				"scenes/cart.scene.yaml":         {Data: []byte(scene)},
+				"cutscenes/broken.cutscene.yaml": {Data: []byte(tc.cutscene)},
+			}
+			rep, err := assetcheck.Check(fsys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rep.Problems) != 1 {
+				t.Fatalf("problems = %v, want 1", rep.Problems)
+			}
+			prob := rep.Problems[0]
+			if prob.Line != tc.wantLine {
+				t.Fatalf("line = %d, want %d (problem: %v)", prob.Line, tc.wantLine, prob)
+			}
+			for _, sub := range tc.wantSubs {
+				if !strings.Contains(prob.Message, sub) {
+					t.Fatalf("message = %q, want substring %q", prob.Message, sub)
+				}
+			}
+		})
 	}
 }
