@@ -516,6 +516,10 @@ go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k
 
 For the 200,000-particle effect above, stepping and packing on the CPU (`BenchmarkEmitter3D200kStepAndPack`) takes about 35 ms a frame on a Ryzen 9 3900X, while the CPU's share of the GPU path (`BenchmarkGPUEmitter3D200kStep`) takes about 0.8 ms, with no allocations.
 
+| Before (CPU simulator / fallback without compute) | After (GPU compute simulator, `simulation: gpu`) |
+| --- | --- |
+| ![3D ember fountain simulated on the CPU path](../screenshots/particles3d-gpu-sim/before.png) | ![The same 3D ember fountain simulated and depth-sorted in compute shaders](../screenshots/particles3d-gpu-sim/after.png) |
+
 ## Damping, radial and tangential forces
 
 A 2D emitter can damp its particles and push them around its position, as Godot's `CPUParticles2D` does. Each force is a range, from which every particle picks one value at spawn from the emitter's seed, as with `speedMin` and `speedMax`; all are zero by default, which leaves an emitter as it was:

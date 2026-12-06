@@ -34,6 +34,7 @@ var docsReaders = map[string][]string{
 
 // docsNonReaders are the test files outside internal/repocheck that name a documentation path without reading a light documentation file of the repository, each with why.
 var docsNonReaders = map[string]string{
+	"examples/starburst/postfx_test.go":            "writes before/after Starburst postfx.Over screenshots under docs/screenshots/postfx-over-starburst when UPDATE_POSTFX_SCREENSHOTS=1, never reads repository documentation",
 	"internal/ciscope/main_test.go":                "classifies docs/ paths given as fixtures or written to a temporary repository",
 	"internal/formattest/formattest_test.go":       "reads only formattest.DocPages, which internal/ciscope classifies as full (TestFormatReferencePagesAreFull), and fixture pages",
 	"internal/gamecli/credits_test.go":             "writes a docs folder in a temporary directory",
@@ -49,6 +50,7 @@ var docsNonReaders = map[string]string{
 	"pkg/editor/you_only_test.go":                  "a docs/ path as a permission target",
 	"pkg/gametime/daynight_test.go":                "writes noon, sunset, and midnight screenshots under docs/screenshots/day-night when UPDATE_DAYNIGHT_SCREENSHOTS=1, never reads repository documentation",
 	"pkg/gameui/multiline_label_test.go":           "writes German and Japanese dialogue box screenshots under docs/screenshots/text-wrapping when NSGO_WRITE_SCREENSHOTS=1, never reads repository documentation",
+	"pkg/particles/gpusim3d_screenshot_test.go":    "writes before/after CPU vs GPU 3D particle simulation screenshots under docs/screenshots/particles3d-gpu-sim when UPDATE_PARTICLES3D_GPU_SCREENSHOTS=1, never reads repository documentation",
 	"pkg/render3d/lightbake/scene_test.go":         "writes before/after lightmap screenshots under docs/screenshots/render3d-lightmaps when UPDATE_SCREENSHOTS=1, never reads repository documentation",
 	"pkg/sceneformat/sceneformat_test.go":          "checks published schema URLs in diagnostics, never reads repository documentation",
 	"pkg/skeletal/mesh_screenshot_test.go":         "writes before/after bending cape screenshots under docs/screenshots/skeletal-mesh when UPDATE_SKELETAL_MESH_SCREENSHOTS=1, never reads repository documentation",

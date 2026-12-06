@@ -516,6 +516,10 @@ go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k
 
 对上面的 20 万粒子特效，在 Ryzen 9 3900X 上 CPU 步进与打包（`BenchmarkEmitter3D200kStepAndPack`）每帧约 35 ms，而 GPU 路径中 CPU 承担的部分（`BenchmarkGPUEmitter3D200kStep`）每帧约 0.8 ms，且无内存分配。
 
+| 之前（CPU 模拟器 / 无计算着色器回退路径） | 之后（GPU 计算着色器模拟器，`simulation: gpu`） |
+| --- | --- |
+| ![在 CPU 路径上模拟的 3D 火星喷泉](../screenshots/particles3d-gpu-sim/before.png) | ![同一份定义在计算着色器中模拟并按深度排序的 3D 火星喷泉](../screenshots/particles3d-gpu-sim/after.png) |
+
 ## 阻尼、径向与切向力
 
 2D 发射器可以像 Godot 的 `CPUParticles2D` 一样给粒子加阻尼，并绕发射器位置推动粒子。每种力都是一个范围，每个粒子在生成时按发射器的种子从中取一个值，与 `speedMin`、`speedMax` 相同；默认全部为零，发射器保持原样：

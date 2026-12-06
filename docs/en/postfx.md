@@ -40,6 +40,10 @@ return core.View{
 
 [`examples/starburst`](../../examples/starburst/README.md) wraps its `sprite.Batch` arena canvas in `postfx.Over` with `ShakeEffect` and `FlashEffect` while keeping the HUD and touch controls responsive.
 
+| Before (`postfx.Over` off) | After (`postfx.Over` with `ShakeEffect` + `FlashEffect` on Nova) |
+| --- | --- |
+| ![Starburst arena canvas before postfx.Over](../screenshots/postfx-over-starburst/before.png) | ![Starburst arena canvas through postfx.Over with screen shake and Nova flash](../screenshots/postfx-over-starburst/after.png) |
+
 ## Write an effect
 
 An effect is a fragment program in Kage, Go's syntax for shaders (`core.CompileShader`). It defines `Effect`, which returns the premultiplied color of a point of the frame, in the frame's pixels from its top left corner, and reads the pass before it with `Input(pos)` and the frame's size with `InputSize()`. The first effect's `Input` reads the frame itself: the pixel under the point, transparent outside the frame. Exported package-level variables are the effect's uniforms.

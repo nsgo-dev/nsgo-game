@@ -40,6 +40,10 @@ return core.View{
 
 [`examples/starburst`](../../examples/starburst/README.md) 使用 `postfx.Over` 将 `ShakeEffect` 与 `FlashEffect` 套在 `sprite.Batch` 竞技场画布上，同时保持 HUD 独立且触控正常响应。
 
+| 之前（关闭 `postfx.Over`） | 之后（Nova 时通过 `postfx.Over` 运行 `ShakeEffect` + `FlashEffect`） |
+| --- | --- |
+| ![未套用 postfx.Over 的 Starburst 竞技场画布](../screenshots/postfx-over-starburst/before.png) | ![通过 postfx.Over 套用震屏与 Nova 闪屏后的 Starburst 竞技场画布](../screenshots/postfx-over-starburst/after.png) |
+
 ## 编写效果
 
 一个效果是用 Kage（Go 语法的着色器语言，见 `core.CompileShader`）写的片元程序。它定义 `Effect`，返回画面上某一点的预乘颜色，坐标以画面像素为单位、从左上角起算；用 `Input(pos)` 读取上一个通道，用 `InputSize()` 读取画面尺寸。第一个效果的 `Input` 读的就是画面本身：该点所在的像素，画面之外为透明。包级导出变量即效果的 uniform。

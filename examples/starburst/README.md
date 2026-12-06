@@ -25,6 +25,8 @@ It demonstrates high-throughput 2D rendering (**1,000+ active moving sprites, bu
 
 These browser captures show the same Low preset at [full canvas resolution](testdata/screenshots/quality-low-full-resolution.png) and [half canvas resolution](testdata/screenshots/quality-low-half-resolution.png). Reproduce the screenshots at a 640 × 360 point viewport with `go tool nsgo test -target web -run '^TestLowCanvasResolutionScreenshots$' ./...`.
 
+Before/after captures of the `postfx.Over` canvas chain (`ShakeEffect` + `FlashEffect` on Nova) are in [`docs/screenshots/postfx-over-starburst/`](../../docs/screenshots/postfx-over-starburst/CREDITS.md) ([before](../../docs/screenshots/postfx-over-starburst/before.png), [after](../../docs/screenshots/postfx-over-starburst/after.png)), reproducible with `UPDATE_POSTFX_SCREENSHOTS=1 go tool nsgo test . -- -run '^TestArenaPostFXOverScreenshots$'`.
+
 From `examples/starburst/`:
 
 ```sh
