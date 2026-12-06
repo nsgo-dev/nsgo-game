@@ -302,18 +302,18 @@ if err != nil {
 
 ## Steam Deck 验证清单
 
-提交审核前，请对照 Valve 的四项 **Steam Deck Verified（通过验证）** 标准测试你的 `linux_x64` Depot（或 Proton 下的 `windows_x64`）。内置 Steam Deck 按键图标、自动呼出 Steam 屏幕键盘、Deck 下默认 `1280×800` 全屏以及从 `game.yaml` 导出 Steam Input 动作集规划在 [#1765](https://github.com/nsgo-dev/game/issues/1765)；下表标明了当前可直接满足的条目与等待该 issue 的项。
+提交审核前，请对照 Valve 的四项 **Steam Deck Verified（通过验证）** 标准测试你的 `linux_x64` Depot（或 Proton 下的 `windows_x64`）。
 
 ### 输入
 
 - [ ] 所有菜单、暂停界面、对话框和游玩操作都能完全仅用手柄完成：通过 [`input.Actions`](input.md#游戏手柄)（`GamepadButton`、`BindGamepadAxis`、`WatchGamepads`）和 [`gameui`](gameui.md) 的空间焦点导航实现。
-- [ ] 当前手柄断开时能够干净暂停或提醒玩家（内置手柄断开提示条跟踪于 [#1568](https://github.com/nsgo-dev/game/issues/1568)）。
-- [ ] 使用手柄游玩时显示手柄按键提示，而不是键盘或鼠标图标（原生 Deck 图标检测与基于 `game.yaml` 的 Steam Input 动作集规划于 [#1765](https://github.com/nsgo-dev/game/issues/1765)）。
-- [ ] 正常游玩流程不依赖无法用手柄完成的强制文字输入（通过 `ShowFloatingGamepadTextInput` 自动调起 Steam 屏幕键盘规划于 [#1765](https://github.com/nsgo-dev/game/issues/1765)）。
+- [ ] 当前手柄断开时能够干净暂停或提醒玩家：通过 [`input.ControllerLossPolicy`](input.md#单人游戏手柄掉线) 和 [`gameui`](gameui.md) 实现。
+- [ ] 使用手柄游玩时显示 Steam Deck（或外接手柄）按键提示，而不是键盘或鼠标图标：在 `steamworks.Client.RunningOnSteamDeck()` 为真时调用 [`tracker.SetGamepadOverride(input.DeviceGamepadSteamDeck)`](input.md#steam-deck)，或通过 `go tool game steam actions -appid <id>` 与 [`steamworks.Client.OpenInput`](steamworks.md#steam-input)（`InputBridge.ControllerType().DeviceKind()`、`InputBridge.Origins`）接入 Steam Input 动作集与图标。
+- [ ] 文本框在 Deck 上自动呼出 Steam 屏幕键盘并接收结果：将 [`gameui.Root.SystemKeyboard`](gameui.md) 接到 [`steamworks.Client.ShowTextInput`](steamworks.md#身份overlay-与身份票据)（模态键盘）或 [`steamworks.Client.ShowFloatingTextInput`](steamworks.md#身份overlay-与身份票据)（浮动键盘，传入 `SystemKeyboardRequest.Bounds`），并在非 Steam 环境下回退到 `gameui.OnScreenKeyboard`。
 
 ### 显示
 
-- [ ] 游戏在 `1280×800`（Steam Deck 原生 16:10）与 `1280×720`（16:9）下完整渲染且无 HUD 裁切，使用 [`screen.Viewport`](screen.md)（`ModeFit` 或 `ModeExpand`）与 [`screen.Video`](screen.md#视频设置)（`Fullscreen: true`）。Deck 上自动默认 `1280×800` 全屏跟踪于 [#1765](https://github.com/nsgo-dev/game/issues/1765)。
+- [ ] 游戏在 Steam Deck 上默认以 `1280×800` 全屏启动，并在 `1280×800`（原生 16:10）与 `1280×720`（16:9）下完整渲染且无 HUD 裁切：调用 [`project.File.ApplyWindow(cx, client.RunningOnSteamDeck())`](project.md#steam-deck)（或用 `WindowSizeFor` 与 `FullscreenFor` 初始化 [`screen.Video`](screen.md#视频设置)）并配合 [`screen.Viewport`](screen.md)（`ModeFit` 或 `ModeExpand`）。
 - [ ] 在 7 英寸 1280×800 屏幕上所有界面文字、提示与字幕清晰易读（避免小于 9px 的极小字体）。
 - [ ] 帧步调稳定且兼顾续航：接入 `screen.Video` 的 `FrameCap`（支持玩家调节或锁定 60/90 fps）与 `AutoDropLowPower`。
 

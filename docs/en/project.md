@@ -380,7 +380,16 @@ A reference is rewritten in place: its quotes are kept, and the rest of the file
 ## The starter and the examples
 
 The starter template and the four example games (`caverun`, `cryptquest`, `slidegem`, `starburst`) keep their settings in `game.yaml`: each its window, and where it has them its virtual resolution, input map, audio buses and export presets. Cave Run also autoloads its level from it. Each has a test that its `game.yaml` is canonical and its `nsgo.yaml` agrees with it. They are indexed too: Cave Run, whose `game.yaml` and maps name files, carries a `game.index.yaml`, and a test in `game/tooling/refs` fails when `game index` would change anything in the examples or the starter, so run `go run ./cmd/game index <dir>` from the repository root after moving or editing a file they name. The others, and the starter, have no scene or resource file and name no file from one, so they have nothing to index until a game adds one.
-# Steam Deck
+## Steam Deck
 
-Steam Deck controller detection is exposed by `pkg/input`; display defaults and Steam Input action files remain export-platform integrations.
+`window.fullscreen` is an optional boolean in `game.yaml`. Leaving it unset keeps the platform default (windowed on desktop, fullscreen on a Steam Deck); setting `true` or `false` forces that startup policy everywhere.
+
+When a desktop build runs on a Steam Deck (`steamworks.Client.RunningOnSteamDeck()`), `project.File` provides helpers that default to the Deck's native `1280×800` (`SteamDeckWidth` by `SteamDeckHeight`) fullscreen display without requiring a separate `game.yaml`:
+
+- `WindowSizeFor(steamDeck)` returns `(1280, 800)` on a Deck and `WindowSize()` elsewhere.
+- `WindowConstraintsFor(steamDeck)` relaxes `NoResize` and conflicting min/max bounds on a Deck so the window can fill `1280×800`.
+- `FullscreenFor(steamDeck)` returns the explicit `window.fullscreen` value when set, or `steamDeck` when omitted.
+- `ApplyWindow(cx, steamDeck)` relaxes constraints if needed, sets the window size to `1280×800` on a Deck, and calls `cx.SetFullScreen(true)` whenever `FullscreenFor(steamDeck)` is true. Games that persist display settings with `screen.Video` can instead seed `Video.NativeWindowSize` from `WindowSizeFor(onDeck)` and their first-launch `save.DisplaySettings.Fullscreen` default from `FullscreenFor(onDeck)`.
+
+For Steam Deck controller glyphs, Steam's on-screen keyboard, Steam Input action sets (`game steam actions`), and the Deck Verified checklist, see [input](input.md#steam-deck), [gameui](gameui.md), [steamworks](steamworks.md#steam-input), and [Shipping on Steam](steam.md#steam-deck-checklist).
 <!-- assets plan proposal fields are documented in formats.md -->

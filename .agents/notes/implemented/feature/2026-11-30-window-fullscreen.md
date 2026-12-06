@@ -8,7 +8,7 @@ Steam Deck builds commonly target a 1280×800 fullscreen window, but `game.yaml`
 
 ## Decision
 
-`project.Window` stores an optional `Fullscreen` boolean under `window.fullscreen`. An omitted field preserves the platform's existing default. `File.Fullscreen()` is nil-safe and reports whether the project requests fullscreen, so startup code can pass the policy to the platform window without coupling `pkg/project` to desktop APIs. `File.Clone()` deep-copies the pointer, and parsing, encoding and cloning tests cover the field and its false default.
+`project.Window` stores an optional `Fullscreen` boolean under `window.fullscreen`. An omitted field preserves the platform's existing default (windowed on desktop, fullscreen on a Steam Deck). `File.Fullscreen()` is nil-safe and reports whether the project explicitly requests fullscreen. For runtime Steam Deck detection (`steamworks.Client.RunningOnSteamDeck()`), `pkg/project` exposes `SteamDeckWidth` (`1280`), `SteamDeckHeight` (`800`), `File.WindowSizeFor(steamDeck)`, `File.WindowConstraintsFor(steamDeck)` (clearing `NoResize` and relaxing min/max bounds that conflict with `1280×800`), `File.FullscreenFor(steamDeck)` (honoring explicit `window.fullscreen` and defaulting to `steamDeck` when omitted), and `File.ApplyWindow(cx, steamDeck)` (applying relaxed constraints, `1280×800` size, and `cx.SetFullScreen(true)` on `cx` without importing `pkg/online`). `File.Clone()` deep-copies the pointer, and parsing, encoding, cloning, and `nsgotest.WindowRequests` tests cover both the field and the Steam Deck startup defaults.
 
 ## Alternatives considered
 
@@ -16,8 +16,8 @@ Making the field a plain boolean would make omitted configuration indistinguisha
 
 ## Consequences
 
-Projects can express a Steam Deck-friendly fullscreen startup request in the shared YAML format, while callers that omit it retain platform behavior. Platform startup code still owns the actual window API call, and player settings can override the project request after launch. The helper reports `false` for nil receivers and omitted fields.
+Projects can express an explicit fullscreen startup policy in `game.yaml`, while omitting `window.fullscreen` keeps desktop builds windowed and lets `ApplyWindow(cx, client.RunningOnSteamDeck())` (or `WindowSizeFor` / `FullscreenFor` with `screen.Video`) default to `1280×800` fullscreen on a Steam Deck. `pkg/project` remains free of `pkg/online` imports, and player settings loaded after launch can still override the startup default. Nil receivers report `false` off Deck and `1280×800` fullscreen on Deck.
 
 ## Verification
 
-`go tool nsgo test ./pkg/project`, `git diff --check`, `go run ./tools/changelog check`, and `bun run verify-notes` cover the configuration round trip and repository metadata.
+`go tool nsgo test ./pkg/project ./pkg/online/steamworks`, `git diff --check`, `go run ./tools/changelog check`, and `bun run verify-notes` cover the configuration round trip, `nsgotest.WindowRequests` assertions, and repository metadata.

@@ -76,21 +76,23 @@ type desktopDriver struct {
 	getFriends   func() uintptr
 	getUserStats func() uintptr
 
-	getAppID                func(self uintptr) uint32
-	isSteamDeck             func(self uintptr) bool
-	isOverlayEnabled        func(self uintptr) bool
-	showGamepadTextInput    func(self uintptr, inputMode, lineMode int32, desc *byte, charMax uint32, existing *byte) bool
-	getEnteredTextLen       func(self uintptr) uint32
-	getEnteredTextInput     func(self uintptr, pchText *byte, cchText uint32) bool
-	getSteamID              func(self uintptr) uint64
-	getAuthTicketForWebAPI  func(self uintptr, identity *byte) uint32
-	cancelAuthTicket        func(self uintptr, handle uint32)
-	getPersonaName          func(self uintptr) *byte
-	getFriendPersonaName    func(self uintptr, steamIDFriend uint64) *byte
-	setRichPresence         func(self uintptr, key, value *byte) bool
-	clearRichPresence       func(self uintptr)
-	activateOverlay         func(self uintptr, dialog *byte)
-	activateOverlayToWebURL func(self uintptr, url *byte, mode int32)
+	getAppID                        func(self uintptr) uint32
+	isSteamDeck                     func(self uintptr) bool
+	isOverlayEnabled                func(self uintptr) bool
+	showGamepadTextInput            func(self uintptr, inputMode, lineMode int32, desc *byte, charMax uint32, existing *byte) bool
+	getEnteredTextLen               func(self uintptr) uint32
+	getEnteredTextInput             func(self uintptr, pchText *byte, cchText uint32) bool
+	showFloatingGamepadTextInput    func(self uintptr, mode, x, y, width, height int32) bool
+	dismissFloatingGamepadTextInput func(self uintptr) bool
+	getSteamID                      func(self uintptr) uint64
+	getAuthTicketForWebAPI          func(self uintptr, identity *byte) uint32
+	cancelAuthTicket                func(self uintptr, handle uint32)
+	getPersonaName                  func(self uintptr) *byte
+	getFriendPersonaName            func(self uintptr, steamIDFriend uint64) *byte
+	setRichPresence                 func(self uintptr, key, value *byte) bool
+	clearRichPresence               func(self uintptr)
+	activateOverlay                 func(self uintptr, dialog *byte)
+	activateOverlayToWebURL         func(self uintptr, url *byte, mode int32)
 
 	requestCurrentStats           func(self uintptr) bool
 	getStatInt32                  func(self uintptr, name *byte, data *int32) bool
@@ -197,6 +199,8 @@ func (d *desktopDriver) bindCoreSymbols() error {
 	d.bindOptional(&d.showGamepadTextInput, "SteamAPI_ISteamUtils_ShowGamepadTextInput")
 	d.bindOptional(&d.getEnteredTextLen, "SteamAPI_ISteamUtils_GetEnteredGamepadTextLength")
 	d.bindOptional(&d.getEnteredTextInput, "SteamAPI_ISteamUtils_GetEnteredGamepadTextInput")
+	d.bindOptional(&d.showFloatingGamepadTextInput, "SteamAPI_ISteamUtils_ShowFloatingGamepadTextInput")
+	d.bindOptional(&d.dismissFloatingGamepadTextInput, "SteamAPI_ISteamUtils_DismissFloatingGamepadTextInput")
 
 	d.bindOptional(&d.getSteamID, "SteamAPI_ISteamUser_GetSteamID")
 	d.bindOptional(&d.getAuthTicketForWebAPI, "SteamAPI_ISteamUser_GetAuthTicketForWebApi")
@@ -796,6 +800,28 @@ func (d *desktopDriver) GetEnteredGamepadTextInput() (string, bool) {
 		return "", false
 	}
 	return cString(buf), true
+}
+
+func (d *desktopDriver) ShowFloatingGamepadTextInput(mode FloatingTextInputMode, x, y, width, height int32) bool {
+	if d.showFloatingGamepadTextInput == nil {
+		return false
+	}
+	u := d.utilsPtr()
+	if u == 0 {
+		return false
+	}
+	return d.showFloatingGamepadTextInput(u, int32(mode), x, y, width, height)
+}
+
+func (d *desktopDriver) DismissFloatingGamepadTextInput() bool {
+	if d.dismissFloatingGamepadTextInput == nil {
+		return false
+	}
+	u := d.utilsPtr()
+	if u == 0 {
+		return false
+	}
+	return d.dismissFloatingGamepadTextInput(u)
 }
 
 func (d *desktopDriver) ResolveSymbol(names ...string) (uintptr, error) {

@@ -159,7 +159,7 @@ func useDeckPrompts(client *steamworks.Client, tracker *input.DeviceTracker) {
 }
 ```
 
-For a project that should request fullscreen at startup, set `window.fullscreen: true` in `game.yaml` and use `File.Fullscreen()` when configuring the platform window. Leave it unset when the platform or player should choose the window mode.
+For startup display policy, set `window.fullscreen` in `game.yaml` when forcing a window mode, or leave it unset so desktop stays windowed while a Steam Deck defaults to `1280×800` fullscreen via `project.File.ApplyWindow(cx, client.RunningOnSteamDeck())` (or `WindowSizeFor` and `FullscreenFor` with `screen.Video`; see [project](project.md#steam-deck)).
 
 ### Single-player controller loss
 

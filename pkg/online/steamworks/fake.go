@@ -36,6 +36,8 @@ type FakeDriver struct {
 
 	// GamepadKeyboardUnavailable makes ShowGamepadTextInput fail, as Steam does outside Big Picture and the Steam Deck.
 	GamepadKeyboardUnavailable bool
+	// FloatingKeyboardUnavailable makes ShowFloatingGamepadTextInput and DismissFloatingGamepadTextInput fail.
+	FloatingKeyboardUnavailable bool
 
 	// SteamInputUnavailable makes InputInit fail.
 	SteamInputUnavailable bool
@@ -59,21 +61,23 @@ type FakeDriver struct {
 	FriendIDs             []uint64
 
 	// Observed counters and records.
-	restartCalls    int
-	initCalls       int
-	shutdownCalls   int
-	runFrameCalls   int
-	freedCallbacks  int
-	overlayDialogs  []string
-	overlayURLs     []string
-	richPresence    map[string]string
-	richClears      int
-	nextAuthHandle  uint32
-	authRequests    []string
-	canceledTickets []uint32
-	enteredText     string
-	enteredTextOK   bool
-	textInputs      []FakeGamepadTextInput
+	restartCalls       int
+	initCalls          int
+	shutdownCalls      int
+	runFrameCalls      int
+	freedCallbacks     int
+	overlayDialogs     []string
+	overlayURLs        []string
+	richPresence       map[string]string
+	richClears         int
+	nextAuthHandle     uint32
+	authRequests       []string
+	canceledTickets    []uint32
+	enteredText        string
+	enteredTextOK      bool
+	textInputs         []FakeGamepadTextInput
+	floatingTextInputs []FakeFloatingGamepadTextInput
+	floatingDismissals int
 
 	userStats fakeUserStatsState
 	input     fakeInputState
@@ -302,6 +306,57 @@ func (f *FakeDriver) GetEnteredGamepadTextInput() (string, bool) {
 	return f.enteredText, f.enteredTextOK
 }
 
+// FakeFloatingGamepadTextInput records one ShowFloatingGamepadTextInput call on a [FakeDriver].
+type FakeFloatingGamepadTextInput struct {
+	Mode   FloatingTextInputMode
+	X      int32
+	Y      int32
+	Width  int32
+	Height int32
+}
+
+// ShowFloatingGamepadTextInput implements [FloatingTextInputDriver]. It records the request and fails when FloatingKeyboardUnavailable is set.
+func (f *FakeDriver) ShowFloatingGamepadTextInput(mode FloatingTextInputMode, x, y, width, height int32) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.FloatingKeyboardUnavailable {
+		return false
+	}
+	f.floatingTextInputs = append(f.floatingTextInputs, FakeFloatingGamepadTextInput{
+		Mode:   mode,
+		X:      x,
+		Y:      y,
+		Width:  width,
+		Height: height,
+	})
+	return true
+}
+
+// DismissFloatingGamepadTextInput implements [FloatingTextInputDriver]. It records the dismissal and fails when FloatingKeyboardUnavailable is set.
+func (f *FakeDriver) DismissFloatingGamepadTextInput() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.FloatingKeyboardUnavailable {
+		return false
+	}
+	f.floatingDismissals++
+	return true
+}
+
+// FloatingTextInputs returns the floating keyboards ShowFloatingGamepadTextInput opened, in call order.
+func (f *FakeDriver) FloatingTextInputs() []FakeFloatingGamepadTextInput {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.floatingTextInputs)
+}
+
+// FloatingTextDismissals returns how many times DismissFloatingGamepadTextInput succeeded.
+func (f *FakeDriver) FloatingTextDismissals() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.floatingDismissals
+}
+
 // ResolveSymbol implements [Driver].
 func (f *FakeDriver) ResolveSymbol(names ...string) (uintptr, error) {
 	f.mu.Lock()
@@ -387,6 +442,11 @@ func (f *FakeDriver) EmitGamepadTextInput(submitted bool, text string, appID uin
 	binary.LittleEndian.PutUint32(buf[4:8], uint32(len(text)))
 	binary.LittleEndian.PutUint32(buf[8:12], appID)
 	f.EmitCallback(CallbackGamepadTextInputDismissed, buf[:])
+}
+
+// EmitFloatingGamepadTextInputDismissed queues a FloatingGamepadTextInputDismissed_t callback.
+func (f *FakeDriver) EmitFloatingGamepadTextInputDismissed() {
+	f.EmitCallback(CallbackFloatingGamepadTextInputDismissed, nil)
 }
 
 // EmitAuthTicket queues a GetTicketForWebApiResponse_t callback for handle.

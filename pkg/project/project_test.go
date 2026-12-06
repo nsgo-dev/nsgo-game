@@ -181,6 +181,108 @@ func TestWindowFullscreenRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSteamDeckWindowDefaultsAndApplyWindow(t *testing.T) {
+	var nilFile *project.File
+	if w, h := nilFile.WindowSize(); w != 0 || h != 0 {
+		t.Fatalf("nil WindowSize = (%v, %v), want (0, 0)", w, h)
+	}
+	if w, h := nilFile.WindowSizeFor(true); w != project.SteamDeckWidth || h != project.SteamDeckHeight {
+		t.Fatalf("nil WindowSizeFor(true) = (%v, %v), want (1280, 800)", w, h)
+	}
+	if !nilFile.FullscreenFor(true) || nilFile.FullscreenFor(false) {
+		t.Fatalf("nil FullscreenFor = (true:%v, false:%v), want (true, false)", nilFile.FullscreenFor(true), nilFile.FullscreenFor(false))
+	}
+	if nilFile.Title() != "" || nilFile.WindowConstraints() != (core.WindowConstraints{}) {
+		t.Fatalf("nil Title/WindowConstraints non-zero")
+	}
+	// Nil scope is a no-op.
+	nilFile.ApplyWindow(nil, true)
+
+	starter := project.MustParse([]byte("version: 2\nname: Starter\nid: dev.example.starter\nappVersion: 1.0.0\nwindow: {width: 480, height: 640}\n"))
+	if w, h := starter.WindowSizeFor(false); w != 480 || h != 640 {
+		t.Fatalf("starter WindowSizeFor(false) = (%v, %v), want (480, 640)", w, h)
+	}
+	if w, h := starter.WindowSizeFor(true); w != 1280 || h != 800 {
+		t.Fatalf("starter WindowSizeFor(true) = (%v, %v), want (1280, 800)", w, h)
+	}
+	if starter.FullscreenFor(false) || !starter.FullscreenFor(true) {
+		t.Fatalf("starter FullscreenFor = (false:%v, true:%v), want (false, true)", starter.FullscreenFor(false), starter.FullscreenFor(true))
+	}
+
+	windowedOnDeck := project.MustParse([]byte("version: 2\nname: Windowed\nid: dev.example.windowed\nappVersion: 1.0.0\nwindow: {width: 480, height: 640, fullscreen: false}\n"))
+	if windowedOnDeck.FullscreenFor(true) || windowedOnDeck.FullscreenFor(false) {
+		t.Fatal("explicit fullscreen: false must stay false on and off Deck")
+	}
+
+	fullDesktop := project.MustParse([]byte("version: 2\nname: Full\nid: dev.example.full\nappVersion: 1.0.0\nwindow: {width: 960, height: 540, fullscreen: true}\n"))
+	if !fullDesktop.FullscreenFor(false) || !fullDesktop.FullscreenFor(true) {
+		t.Fatal("explicit fullscreen: true must stay true on and off Deck")
+	}
+
+	constrained := project.MustParse([]byte("version: 2\nname: Box\nid: dev.example.box\nappVersion: 1.0.0\nwindow: {width: 480, height: 640, maxWidth: 800, maxHeight: 700, resizable: false}\n"))
+	wantDeckC := core.WindowConstraints{
+		MaxWidth:  project.SteamDeckWidth,
+		MaxHeight: project.SteamDeckHeight,
+		NoResize:  false,
+	}
+	if got := constrained.WindowConstraintsFor(true); got != wantDeckC {
+		t.Fatalf("WindowConstraintsFor(true) = %+v, want %+v", got, wantDeckC)
+	}
+	if got := constrained.WindowConstraintsFor(false); got != constrained.WindowConstraints() {
+		t.Fatalf("WindowConstraintsFor(false) = %+v, want %+v", got, constrained.WindowConstraints())
+	}
+
+	largeMin := project.MustParse([]byte("version: 2\nname: Large\nid: dev.example.large\nappVersion: 1.0.0\nwindow: {width: 1600, height: 900, minWidth: 1600, minHeight: 900}\n"))
+	wantLargeDeckC := core.WindowConstraints{
+		MinWidth:  project.SteamDeckWidth,
+		MinHeight: project.SteamDeckHeight,
+	}
+	if got := largeMin.WindowConstraintsFor(true); got != wantLargeDeckC {
+		t.Fatalf("largeMin WindowConstraintsFor(true) = %+v, want %+v", got, wantLargeDeckC)
+	}
+
+	runApply := func(f *project.File, steamDeck bool) []nsgotest.WindowRequest {
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			f.ApplyWindow(cx, steamDeck)
+			return core.View{}
+		})
+		return app.Window
+	}
+
+	// Off Deck with omitted fullscreen sends no window requests.
+	if reqs := runApply(starter, false); len(reqs) != 0 {
+		t.Fatalf("off-Deck starter WindowRequests = %+v, want none", reqs)
+	}
+
+	// Off Deck with explicit fullscreen: true requests fullscreen without resizing.
+	if reqs := runApply(fullDesktop, false); len(reqs) != 1 || reqs[0].Action != nsgotest.WindowSetFullScreen || !reqs[0].On {
+		t.Fatalf("off-Deck fullscreen WindowRequests = %+v, want [setFullScreen(true)]", reqs)
+	}
+
+	// On Deck with starter 480x640 omitted fullscreen sizes to 1280x800 and enters fullscreen.
+	reqs := runApply(starter, true)
+	if len(reqs) != 2 ||
+		reqs[0].Action != nsgotest.WindowSetFrame || reqs[0].Frame.Width != 1280 || reqs[0].Frame.Height != 800 ||
+		reqs[1].Action != nsgotest.WindowSetFullScreen || !reqs[1].On {
+		t.Fatalf("on-Deck starter WindowRequests = %+v, want [setFrame(1280x800), setFullScreen(true)]", reqs)
+	}
+
+	// On Deck with explicit fullscreen: false still sizes to 1280x800 without forcing fullscreen.
+	reqs = runApply(windowedOnDeck, true)
+	if len(reqs) != 1 || reqs[0].Action != nsgotest.WindowSetFrame || reqs[0].Frame.Width != 1280 || reqs[0].Frame.Height != 800 {
+		t.Fatalf("on-Deck fullscreen:false WindowRequests = %+v, want [setFrame(1280x800)]", reqs)
+	}
+
+	// On Deck with restrictive constraints relaxes them before sizing to 1280x800 and entering fullscreen.
+	reqs = runApply(constrained, true)
+	if len(reqs) != 3 ||
+		reqs[0].Action != nsgotest.WindowSetConstraints || reqs[0].Constraints != wantDeckC ||
+		reqs[1].Action != nsgotest.WindowSetFrame || reqs[1].Frame.Width != 1280 || reqs[1].Frame.Height != 800 ||
+		reqs[2].Action != nsgotest.WindowSetFullScreen || !reqs[2].On {
+		t.Fatalf("on-Deck constrained WindowRequests = %+v, want [setConstraints, setFrame(1280x800), setFullScreen(true)]", reqs)
+	}
+}
+
 func TestValidateRefusesInvalidFiles(t *testing.T) {
 	const head = "version: 2\nname: Game\nid: dev.example.game\nappVersion: 1.0.0\nwindow: {width: 640, height: 360}\n"
 	const sum = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"

@@ -159,7 +159,7 @@ func useDeckPrompts(client *steamworks.Client, tracker *input.DeviceTracker) {
 }
 ```
 
-如果项目应在启动时请求全屏，请在 `game.yaml` 中设置 `window.fullscreen: true`，并在配置平台窗口时使用 `File.Fullscreen()`。如果应由平台或玩家选择窗口模式，请省略该字段。
+启动显示策略方面，可在 `game.yaml` 中显式设置 `window.fullscreen` 以固定窗口模式，或省略该字段以在桌面端保持窗口化、在 Steam Deck 上通过 `project.File.ApplyWindow(cx, client.RunningOnSteamDeck())`（或配合 `screen.Video` 使用 `WindowSizeFor` 与 `FullscreenFor`）默认以 `1280×800` 全屏启动（见 [project](project.md#steam-deck)）。
 
 ### 单人游戏手柄掉线
 

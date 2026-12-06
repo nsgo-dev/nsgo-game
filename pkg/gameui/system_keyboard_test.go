@@ -55,9 +55,18 @@ func TestSystemKeyboardReplacesOnScreenKeyboardOnSteamDeck(t *testing.T) {
 	if !root.SystemKeyboardOpen() {
 		t.Fatal("SystemKeyboardOpen false while waiting for the result")
 	}
-	want := gameui.SystemKeyboardRequest{Prompt: "Hero name", Text: "Ada", MaxLength: 8, Keyboard: gameui.KeyboardText}
+	want := gameui.SystemKeyboardRequest{
+		Prompt:    "Hero name",
+		Text:      "Ada",
+		MaxLength: 8,
+		Keyboard:  gameui.KeyboardText,
+		Bounds:    root.FieldWindowBounds(field),
+	}
 	if len(kb.requests) != 1 || kb.requests[0] != want {
 		t.Fatalf("requests = %+v, want %+v", kb.requests, want)
+	}
+	if kb.requests[0].Bounds.Size.Width <= 0 || kb.requests[0].Bounds.Size.Height != 40 {
+		t.Fatalf("Bounds = %+v, want positive width and height 40", kb.requests[0].Bounds)
 	}
 
 	// A second confirm while Steam's keyboard is up waits for the first result.
@@ -152,5 +161,41 @@ func TestSystemKeyboardSkippedForMouseAndReadonly(t *testing.T) {
 	newSystemKeyboardRoot(readonly, kb).Activate()
 	if len(kb.requests) != 0 {
 		t.Fatalf("SystemKeyboard opened for a readonly field: %+v", kb.requests)
+	}
+}
+
+func TestSystemKeyboardFloatingBoundsAndDirectKeyEntry(t *testing.T) {
+	field := &gameui.TextField{Placeholder: "Callsign", Height: 40}
+	kb := &fakeSystemKeyboard{available: true}
+	root := gameui.NewRoot(&gameui.Panel{Width: 320, Padding: core.All(16), Child: &gameui.VBox{Children: []gameui.Widget{field}}})
+	root.DeviceTracker = input.NewDeviceTracker(nil, input.DeviceGamepadSteamDeck)
+	root.SystemKeyboard = kb.open
+	vp := gameui.NewViewport(640, 400, gameui.ScaleFit).WithWindowSize(1280, 800)
+	root.Viewport = &vp
+	root.Layout(core.Bounds{Size: core.Size{Width: 1280, Height: 800}})
+	root.SetFocus(field)
+
+	if !root.Activate() {
+		t.Fatal("Activate returned false")
+	}
+	if len(kb.requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(kb.requests))
+	}
+	// Viewport doubles 640x400 to 1280x800, so Bounds carries window coordinates for floating keyboards.
+	wantBounds := root.FieldWindowBounds(field)
+	if kb.requests[0].Bounds != wantBounds || wantBounds.Size.Height != 80 {
+		t.Fatalf("Bounds = %+v, want %+v with window height 80", kb.requests[0].Bounds, wantBounds)
+	}
+
+	// A floating keyboard types ordinary key events into the focused field, then dismisses with submitted=false.
+	root.OnKeyDown(core.KeyEvent{Key: "A"})
+	root.OnKeyDown(core.KeyEvent{Key: "d"})
+	root.OnKeyDown(core.KeyEvent{Key: "a"})
+	kb.done("", false)
+	if root.SystemKeyboardOpen() {
+		t.Fatal("SystemKeyboardOpen true after floating keyboard dismissed")
+	}
+	if field.Text != "Ada" {
+		t.Fatalf("field text = %q, want Ada", field.Text)
 	}
 }

@@ -33,6 +33,8 @@ const (
 	CallbackSteamShutdown int32 = 704
 	// CallbackGamepadTextInputDismissed is GamepadTextInputDismissed_t (k_iSteamUtilsCallbacks + 14).
 	CallbackGamepadTextInputDismissed int32 = 714
+	// CallbackFloatingGamepadTextInputDismissed is FloatingGamepadTextInputDismissed_t (k_iSteamUtilsCallbacks + 38).
+	CallbackFloatingGamepadTextInputDismissed int32 = 738
 	// CallbackUserStatsReceived is UserStatsReceived_t (k_iSteamUserStatsCallbacks + 1).
 	CallbackUserStatsReceived int32 = 1101
 	// CallbackUserStatsStored is UserStatsStored_t (k_iSteamUserStatsCallbacks + 2).
@@ -188,6 +190,29 @@ type Driver interface {
 	CallbackPack() int
 }
 
+// FloatingTextInputMode selects the Steam Deck floating keyboard layout
+// (Steamworks EFloatingGamepadTextInputMode).
+type FloatingTextInputMode int32
+
+const (
+	// FloatingTextInputSingleLine dismisses the floating keyboard on Enter (k_EFloatingGamepadTextInputModeModeSingleLine).
+	FloatingTextInputSingleLine FloatingTextInputMode = 0
+	// FloatingTextInputMultipleLines inserts newlines on Enter (k_EFloatingGamepadTextInputModeModeMultipleLines).
+	FloatingTextInputMultipleLines FloatingTextInputMode = 1
+	// FloatingTextInputEmail shows an email keyboard layout (k_EFloatingGamepadTextInputModeModeEmail).
+	FloatingTextInputEmail FloatingTextInputMode = 2
+	// FloatingTextInputNumeric shows a numeric keypad (k_EFloatingGamepadTextInputModeModeNumeric).
+	FloatingTextInputNumeric FloatingTextInputMode = 3
+)
+
+// FloatingTextInputDriver is an optional interface implemented by [Driver]
+// implementations that bind ISteamUtils::ShowFloatingGamepadTextInput and
+// DismissFloatingGamepadTextInput.
+type FloatingTextInputDriver interface {
+	ShowFloatingGamepadTextInput(mode FloatingTextInputMode, x, y, width, height int32) bool
+	DismissFloatingGamepadTextInput() bool
+}
+
 // OverlayEvent is delivered when the Steam Overlay opens or closes
 // (GameOverlayActivated_t).
 type OverlayEvent struct {
@@ -292,26 +317,28 @@ type Client struct {
 	drvMu sync.Mutex
 	drv   Driver
 
-	mu                 sync.Mutex
-	closed             bool
-	appID              uint32
-	launchConnect      string
-	launchJoinPending  bool
-	launchLobbyID      uint64
-	launchLobbyPending bool
-	overlayActive      bool
-	textInputOpen      bool
+	mu                    sync.Mutex
+	closed                bool
+	appID                 uint32
+	launchConnect         string
+	launchJoinPending     bool
+	launchLobbyID         uint64
+	launchLobbyPending    bool
+	overlayActive         bool
+	textInputOpen         bool
+	floatingTextInputOpen bool
 
 	scopes      []scopeAttachment
 	pumpScopeID uint64
 	cancelPump  func()
 
-	overlaySubs []callbackSub[OverlayEvent]
-	joinSubs    []callbackSub[JoinEvent]
-	lobbySubs   []callbackSub[LobbyJoinEvent]
-	shutSubs    []callbackSub[ShutdownEvent]
-	textSubs    []callbackSub[GamepadTextInputEvent]
-	rawSubs     []rawCallbackSub
+	overlaySubs      []callbackSub[OverlayEvent]
+	joinSubs         []callbackSub[JoinEvent]
+	lobbySubs        []callbackSub[LobbyJoinEvent]
+	shutSubs         []callbackSub[ShutdownEvent]
+	textSubs         []callbackSub[GamepadTextInputEvent]
+	floatingTextSubs []callbackSub[struct{}]
+	rawSubs          []rawCallbackSub
 
 	callWaiters    map[uint64]chan apiCallOutcome
 	callCallbacks  map[uint64]apiCallCallback
@@ -531,11 +558,14 @@ func (c *Client) detachScope(attachID uint64) {
 	c.storeWaiters = nil
 	clear(c.completedCalls)
 	c.completedOrder = nil
+	c.textInputOpen = false
+	c.floatingTextInputOpen = false
 	c.overlaySubs = nil
 	c.joinSubs = nil
 	c.lobbySubs = nil
 	c.shutSubs = nil
 	c.textSubs = nil
+	c.floatingTextSubs = nil
 	c.rawSubs = nil
 
 	if activeClient == c {
@@ -760,6 +790,93 @@ func (c *Client) ShowTextInput(desc, existing string, maxChars uint32, multiLine
 		maxChars = defaultTextInputMax
 	}
 	if !c.ShowGamepadTextInput(desc, existing, maxChars, multiLine, password) {
+		once.Do(func() {})
+		stop()
+		finish()
+		return false
+	}
+	return true
+}
+
+// ShowFloatingGamepadTextInput opens Steam's floating on-screen keyboard
+// positioned clear of the window-space text field rectangle (x, y, width, height)
+// (ISteamUtils::ShowFloatingGamepadTextInput). Keystrokes reach the focused
+// text field directly; when the keyboard closes,
+// [OnFloatingGamepadTextInputDismissed] fires.
+func (c *Client) ShowFloatingGamepadTextInput(mode FloatingTextInputMode, x, y, width, height int32) bool {
+	if c == nil {
+		return false
+	}
+	c.drvMu.Lock()
+	defer c.drvMu.Unlock()
+	if c.Closed() {
+		return false
+	}
+	fd, ok := c.drv.(FloatingTextInputDriver)
+	if !ok {
+		return false
+	}
+	return fd.ShowFloatingGamepadTextInput(mode, x, y, max(width, 0), max(height, 0))
+}
+
+// DismissFloatingGamepadTextInput dismisses an open floating gamepad keyboard
+// (ISteamUtils::DismissFloatingGamepadTextInput).
+func (c *Client) DismissFloatingGamepadTextInput() bool {
+	if c == nil {
+		return false
+	}
+	c.drvMu.Lock()
+	defer c.drvMu.Unlock()
+	if c.Closed() {
+		return false
+	}
+	fd, ok := c.drv.(FloatingTextInputDriver)
+	if !ok {
+		return false
+	}
+	return fd.DismissFloatingGamepadTextInput()
+}
+
+// ShowFloatingTextInput opens Steam's floating gamepad keyboard like
+// [Client.ShowFloatingGamepadTextInput] and calls dismissed (if non-nil) once
+// on the engine goroutine when the keyboard closes. It returns false, and never
+// calls dismissed, when Steam cannot show the floating keyboard, when the
+// driver does not support it, or while an earlier ShowFloatingTextInput is
+// still open.
+func (c *Client) ShowFloatingTextInput(mode FloatingTextInputMode, x, y, width, height int32, dismissed func()) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	if c.closed || c.floatingTextInputOpen {
+		c.mu.Unlock()
+		return false
+	}
+	c.floatingTextInputOpen = true
+	c.mu.Unlock()
+
+	finish := func() {
+		c.mu.Lock()
+		c.floatingTextInputOpen = false
+		c.mu.Unlock()
+	}
+	var (
+		once sync.Once
+		stop func()
+	)
+	subscribed := make(chan struct{})
+	stop = c.OnFloatingGamepadTextInputDismissed(func() {
+		once.Do(func() {
+			<-subscribed
+			stop()
+			finish()
+			if dismissed != nil {
+				dismissed()
+			}
+		})
+	})
+	close(subscribed)
+	if !c.ShowFloatingGamepadTextInput(mode, x, y, width, height) {
 		once.Do(func() {})
 		stop()
 		finish()
@@ -1100,6 +1217,34 @@ func (c *Client) OnGamepadTextInput(fn func(GamepadTextInputEvent)) (stop func()
 	}
 }
 
+// OnFloatingGamepadTextInputDismissed registers fn to run on the engine
+// goroutine when Steam's floating gamepad keyboard closes
+// (FloatingGamepadTextInputDismissed_t).
+func (c *Client) OnFloatingGamepadTextInputDismissed(fn func()) (stop func()) {
+	if c == nil || fn == nil {
+		return func() {}
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return func() {}
+	}
+	nextSubID++
+	id := nextSubID
+	c.floatingTextSubs = append(c.floatingTextSubs, callbackSub[struct{}]{id: id, fn: func(struct{}) { fn() }})
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for i, s := range c.floatingTextSubs {
+			if s.id == id {
+				c.floatingTextSubs = append(c.floatingTextSubs[:i], c.floatingTextSubs[i+1:]...)
+				return
+			}
+		}
+	}
+}
+
 // OnCallback registers fn to run on the engine goroutine whenever Steamworks
 // broadcasts a callback with the given callbackID. Subsystem packages (such as
 // Workshop for CallbackItemInstalled) use this to receive broadcast callbacks
@@ -1192,13 +1337,14 @@ func (c *Client) PauseOnOverlay(loop *game.Loop) (stop func()) {
 }
 
 type drainedEvent struct {
-	callbackID int32
-	rawData    []byte
-	overlay    *OverlayEvent
-	join       *JoinEvent
-	lobbyJoin  *LobbyJoinEvent
-	shutdown   bool
-	textInput  *GamepadTextInputEvent
+	callbackID        int32
+	rawData           []byte
+	overlay           *OverlayEvent
+	join              *JoinEvent
+	lobbyJoin         *LobbyJoinEvent
+	shutdown          bool
+	textInput         *GamepadTextInputEvent
+	floatingDismissed bool
 }
 
 // Pump runs one manual-dispatch frame: calls SteamAPI_ManualDispatch_RunFrame,
@@ -1302,6 +1448,12 @@ func (c *Client) Pump() {
 				callbackID: cb.CallbackID,
 				rawData:    cb.Data,
 				textInput:  &ev,
+			})
+		case CallbackFloatingGamepadTextInputDismissed:
+			events = append(events, drainedEvent{
+				callbackID:        cb.CallbackID,
+				rawData:           cb.Data,
+				floatingDismissed: true,
 			})
 		case CallbackGetTicketForWebApiResponse:
 			if handle, res, ticketBytes, ok := decodeTicketForWebAPI(cb.Data); ok {
@@ -1460,6 +1612,11 @@ func (c *Client) Pump() {
 				sub.fn(*ev.textInput)
 			}
 		}
+		if ev.floatingDismissed {
+			for _, sub := range c.snapshotFloatingTextSubs() {
+				sub.fn(struct{}{})
+			}
+		}
 		for _, sub := range c.snapshotRawSubs(ev.callbackID) {
 			cp := make([]byte, len(ev.rawData))
 			copy(cp, ev.rawData)
@@ -1505,6 +1662,14 @@ func (c *Client) snapshotTextSubs() []callbackSub[GamepadTextInputEvent] {
 	defer c.mu.Unlock()
 	out := make([]callbackSub[GamepadTextInputEvent], len(c.textSubs))
 	copy(out, c.textSubs)
+	return out
+}
+
+func (c *Client) snapshotFloatingTextSubs() []callbackSub[struct{}] {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]callbackSub[struct{}], len(c.floatingTextSubs))
+	copy(out, c.floatingTextSubs)
 	return out
 }
 

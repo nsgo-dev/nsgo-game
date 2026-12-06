@@ -380,6 +380,15 @@ scenes/room.scene.yaml:10: material "materials/stone.material.yaml": not found; 
 ## 起手模板与示例
 
 起手模板和四个示例游戏（`caverun`、`cryptquest`、`slidegem`、`starburst`）都把设置放在 `game.yaml` 中：每个项目都有窗口设置，用到时还包括虚拟分辨率、输入映射、音频总线和导出预设。Cave Run 还通过它自动加载关卡。每个项目都有一个测试，检查 `game.yaml` 是规范形式，并且 `nsgo.yaml` 与它一致。它们也都建立了索引：Cave Run 的 `game.yaml` 和地图引用了文件，因此带有 `game.index.yaml`；`game/tooling/refs` 中的一个测试会在 `game index` 要对示例或起手模板做任何修改时失败，所以移动或编辑它们引用的文件后，请在仓库根目录运行 `go run ./cmd/game index <dir>`。其余示例和起手模板没有场景文件或资源文件，也不引用任何文件，因此在游戏加入这类文件之前没有需要索引的内容。
-# Steam Deck
+## Steam Deck
 
-`pkg/input` 提供 Steam Deck 控制器识别，显示默认值和 Steam Input action 文件仍由导出平台集成提供。
+`game.yaml` 中的 `window.fullscreen` 是可选布尔值。省略时保留平台默认行为（桌面端窗口化，Steam Deck 上默认全屏）；显式设置为 `true` 或 `false` 时，在所有平台上都按该启动策略执行。
+
+当桌面端构建运行在 Steam Deck 上（`steamworks.Client.RunningOnSteamDeck()`）时，`project.File` 提供了一组辅助方法，无需单独维护另一份 `game.yaml` 即可默认以 Deck 原生的 `1280×800`（`SteamDeckWidth` × `SteamDeckHeight`）全屏启动：
+
+- `WindowSizeFor(steamDeck)` 在 Deck 上返回 `(1280, 800)`，在其他设备上返回 `WindowSize()`。
+- `WindowConstraintsFor(steamDeck)` 在 Deck 上放宽 `NoResize` 及冲突的最小/最大尺寸限制，确保窗口能够铺满 `1280×800`。
+- `FullscreenFor(steamDeck)` 在 `window.fullscreen` 显式设置时返回该值，省略时返回 `steamDeck`。
+- `ApplyWindow(cx, steamDeck)` 在 Deck 上按需放宽约束并将窗口尺寸设为 `1280×800`，并在 `FullscreenFor(steamDeck)` 为真时调用 `cx.SetFullScreen(true)`。使用 `screen.Video` 持久化显示设置的游戏，也可以用 `WindowSizeFor(onDeck)` 初始化 `Video.NativeWindowSize`，并用 `FullscreenFor(onDeck)` 设置首次启动的 `save.DisplaySettings.Fullscreen` 默认值。
+
+关于 Steam Deck 按键图标、Steam 屏幕键盘、Steam Input 动作集（`game steam actions`）以及 Deck 验证清单，请参阅 [input](input.md#steam-deck)、[gameui](gameui.md)、[steamworks](steamworks.md#steam-input) 和 [发布到 Steam](steam.md#steam-deck-验证清单)。

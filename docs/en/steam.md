@@ -302,18 +302,18 @@ What works on Steam today:
 
 ## Steam Deck checklist
 
-Use Valve's four **Steam Deck Verified** categories when testing your `linux_x64` depot (or `windows_x64` under Proton) on Steam Deck before submitting for review. Built-in Steam Deck glyphs, automatic Steam on-screen keyboard invocation, a `1280×800` fullscreen default on Deck, and Steam Input action sets from `game.yaml` are planned in [#1765](https://github.com/nsgo-dev/game/issues/1765); the checklist below notes what you can satisfy today and what waits on that issue.
+Use Valve's four **Steam Deck Verified** categories when testing your `linux_x64` depot (or `windows_x64` under Proton) on Steam Deck before submitting for review.
 
 ### Input
 
 - [ ] Every menu, pause screen, dialog, and gameplay action is playable end-to-end with a gamepad alone using [`input.Actions`](input.md#game-controllers) (`GamepadButton`, `BindGamepadAxis`, `WatchGamepads`) and spatial focus navigation in [`gameui`](gameui.md).
-- [ ] Gameplay pauses cleanly or alerts the player if the active controller disconnects (a built-in disconnect dialog is tracked in [#1568](https://github.com/nsgo-dev/game/issues/1568)).
-- [ ] Controller prompts match gamepad buttons rather than keyboard/mouse icons when playing on a controller (native Deck glyph detection and `game.yaml` Steam Input action sets are planned in [#1765](https://github.com/nsgo-dev/game/issues/1765)).
-- [ ] No mandatory text entry blocks normal play without a controller-friendly fallback (automatic Steam on-screen keyboard summoning via `ShowFloatingGamepadTextInput` is planned in [#1765](https://github.com/nsgo-dev/game/issues/1765)).
+- [ ] Gameplay pauses cleanly or alerts the player if the active controller disconnects using [`input.ControllerLossPolicy`](input.md#single-player-controller-loss) and [`gameui`](gameui.md).
+- [ ] Controller prompts match Steam Deck buttons (or an external controller's buttons) rather than keyboard/mouse icons: call [`tracker.SetGamepadOverride(input.DeviceGamepadSteamDeck)`](input.md#steam-deck) when `steamworks.Client.RunningOnSteamDeck()` is true, or drive overrides and Steam's own bindings/glyphs with `go tool game steam actions -appid <id>` and [`steamworks.Client.OpenInput`](steamworks.md#steam-input) (`InputBridge.ControllerType().DeviceKind()`, `InputBridge.Origins`).
+- [ ] Text fields open Steam's on-screen keyboard on a Deck and accept its result: wire [`gameui.Root.SystemKeyboard`](gameui.md) to [`steamworks.Client.ShowTextInput`](steamworks.md#identity-overlay-and-auth-tickets) (modal) or [`steamworks.Client.ShowFloatingTextInput`](steamworks.md#identity-overlay-and-auth-tickets) (floating, using `SystemKeyboardRequest.Bounds`), with `gameui.OnScreenKeyboard` as the off-Steam fallback.
 
 ### Display
 
-- [ ] The game renders cleanly at `1280×800` (16:10 native Steam Deck) and `1280×720` (16:9) without clipped HUD elements, using [`screen.Viewport`](screen.md) (`ModeFit` or `ModeExpand`) and [`screen.Video`](screen.md#video-settings) (`Fullscreen: true`). Automatic `1280×800` fullscreen detection on Deck is tracked in [#1765](https://github.com/nsgo-dev/game/issues/1765).
+- [ ] The game defaults to `1280×800` fullscreen on a Steam Deck and renders cleanly at both `1280×800` (16:10 native) and `1280×720` (16:9) without clipped HUD elements: call [`project.File.ApplyWindow(cx, client.RunningOnSteamDeck())`](project.md#steam-deck) (or seed [`screen.Video`](screen.md#video-settings) from `WindowSizeFor` and `FullscreenFor`) together with [`screen.Viewport`](screen.md) (`ModeFit` or `ModeExpand`).
 - [ ] All UI text, prompts, and subtitles remain legible on a 7-inch 1280×800 screen (avoid tiny sub-9px text).
 - [ ] Frame rate is steady and battery-friendly: wire `screen.Video`'s `FrameCap` (player-configurable or capped at 60/90 fps) and `AutoDropLowPower`.
 

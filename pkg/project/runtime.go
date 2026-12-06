@@ -13,8 +13,17 @@ import (
 	"github.com/nsgo-dev/nsgo/gamepad"
 )
 
+// SteamDeckWidth and SteamDeckHeight are the Steam Deck's native 16:10 display dimensions in points.
+const (
+	SteamDeckWidth  core.Points = 1280
+	SteamDeckHeight core.Points = 800
+)
+
 // Title returns the window's title: Window.Title, or Name when it is empty.
 func (f *File) Title() string {
+	if f == nil {
+		return ""
+	}
 	if f.Window.Title != "" {
 		return f.Window.Title
 	}
@@ -23,11 +32,25 @@ func (f *File) Title() string {
 
 // WindowSize returns the main window's starting content size, as nsgo.WindowSize takes it: nsgo.WindowSize(f.WindowSize()).
 func (f *File) WindowSize() (width, height core.Points) {
+	if f == nil {
+		return 0, 0
+	}
 	return core.Points(f.Window.Width), core.Points(f.Window.Height)
+}
+
+// WindowSizeFor returns the starting content size for the runtime environment: 1280x800 (SteamDeckWidth by SteamDeckHeight) when steamDeck is true, or WindowSize otherwise.
+func (f *File) WindowSizeFor(steamDeck bool) (width, height core.Points) {
+	if steamDeck {
+		return SteamDeckWidth, SteamDeckHeight
+	}
+	return f.WindowSize()
 }
 
 // WindowConstraints returns the main window's size limits and whether the user may resize it, as nsgo.WindowConstraints takes them.
 func (f *File) WindowConstraints() core.WindowConstraints {
+	if f == nil {
+		return core.WindowConstraints{}
+	}
 	w := f.Window
 	return core.WindowConstraints{
 		MinWidth:  core.Points(w.MinWidth),
@@ -38,9 +61,58 @@ func (f *File) WindowConstraints() core.WindowConstraints {
 	}
 }
 
+// WindowConstraintsFor returns the window constraints for the runtime environment. When steamDeck is true, NoResize is cleared and min/max bounds are relaxed as needed so the window can fill 1280x800 fullscreen on a Steam Deck.
+func (f *File) WindowConstraintsFor(steamDeck bool) core.WindowConstraints {
+	c := f.WindowConstraints()
+	if !steamDeck {
+		return c
+	}
+	c.NoResize = false
+	if c.MinWidth > SteamDeckWidth {
+		c.MinWidth = SteamDeckWidth
+	}
+	if c.MinHeight > SteamDeckHeight {
+		c.MinHeight = SteamDeckHeight
+	}
+	if c.MaxWidth > 0 && c.MaxWidth < SteamDeckWidth {
+		c.MaxWidth = SteamDeckWidth
+	}
+	if c.MaxHeight > 0 && c.MaxHeight < SteamDeckHeight {
+		c.MaxHeight = SteamDeckHeight
+	}
+	return c
+}
+
 // Fullscreen reports the requested startup fullscreen state, or false when the project leaves it at the platform default.
 func (f *File) Fullscreen() bool {
 	return f != nil && f.Window.Fullscreen != nil && *f.Window.Fullscreen
+}
+
+// FullscreenFor reports whether the window should start in fullscreen for the runtime environment: the explicit window.fullscreen setting when set in game.yaml, or steamDeck when omitted (defaulting to fullscreen on a Steam Deck and windowed elsewhere).
+func (f *File) FullscreenFor(steamDeck bool) bool {
+	if f != nil && f.Window.Fullscreen != nil {
+		return *f.Window.Fullscreen
+	}
+	return steamDeck
+}
+
+// ApplyWindow applies the project's startup window policy to cx for the runtime environment. When steamDeck is true, it relaxes conflicting window constraints if needed and sets the window content size to 1280x800. Whenever FullscreenFor(steamDeck) is true, it requests fullscreen via cx.SetFullScreen(true).
+func (f *File) ApplyWindow(cx *core.Scope, steamDeck bool) {
+	if cx == nil {
+		return
+	}
+	if steamDeck {
+		base := f.WindowConstraints()
+		deck := f.WindowConstraintsFor(true)
+		if deck != base {
+			cx.SetWindowConstraints(deck)
+		}
+		w, h := f.WindowSizeFor(true)
+		cx.SetWindowFrame(core.WindowFrame{Width: w, Height: h})
+	}
+	if f.FullscreenFor(steamDeck) {
+		cx.SetFullScreen(true)
+	}
 }
 
 // Appearance returns the appearance the app starts in, as nsgo.Appearance takes it: core.AppearanceSystem when Window.Appearance is empty.

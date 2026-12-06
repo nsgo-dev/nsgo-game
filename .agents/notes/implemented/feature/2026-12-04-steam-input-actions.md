@@ -29,4 +29,4 @@ Under Steam Input, Steam hands a game a virtual Xbox pad unless the game declare
 - An action held both through Steam and through a physical binding reads once as pressed; an axis or vector driven by both sums and clamps, as two bound sources already do.
 - Steam applies dead zones and sensitivity from the player's configuration, so game.yaml's `deadZone`, `axial` and `sensitivity` do not apply to Steam's analog reads; only `invert`, `invertX` and `invertY` do.
 - Not verified on a Steam client or a Deck: the flat API bindings, the y-axis sign and the file's acceptance by Steam were exercised only through `FakeDriver` and the round-trip test.
-- Remaining parts of #1765: the 1280x800 full-screen default on a Deck and Steam's floating keyboard (`ShowFloatingGamepadTextInput`).
+- Companion parts of #1765: the 1280x800 full-screen default on a Deck is in [window fullscreen policy](2026-11-30-window-fullscreen.md), and Steam's modal and floating keyboards are in [Deck prompts and Steam's keyboard](2026-12-03-steam-deck-prompts-and-steam-keyboard.md).

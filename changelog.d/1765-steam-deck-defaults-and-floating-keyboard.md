@@ -1,0 +1,4 @@
+### Added
+
+- `project`: add Steam Deck `1280×800` fullscreen startup defaults (`SteamDeckWidth`, `SteamDeckHeight`, `File.WindowSizeFor`, `File.WindowConstraintsFor`, `File.FullscreenFor`, and `File.ApplyWindow`) so games default to native Deck fullscreen when `window.fullscreen` is omitted while still honoring explicit `game.yaml` overrides (#1765).
+- `online/steamworks`, `gameui`: add `ISteamUtils::ShowFloatingGamepadTextInput` / `DismissFloatingGamepadTextInput` bindings (`FloatingTextInputDriver`, `FloatingTextInputMode`, `Client.ShowFloatingGamepadTextInput`, `Client.DismissFloatingGamepadTextInput`, `Client.OnFloatingGamepadTextInputDismissed`, `Client.ShowFloatingTextInput`, and `FakeDriver` test hooks) and populate `gameui.SystemKeyboardRequest.Bounds` with the focused field's window-space rectangle (#1765).

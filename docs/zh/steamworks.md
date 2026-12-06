@@ -39,6 +39,7 @@ case err != nil:
 | `OnLobbyJoin` | `GameLobbyJoinRequested_t`，或 `+connect_lobby` 启动参数 | `LobbyJoinEvent{LobbyID, FriendID, FromLaunch}` |
 | `OnShutdown` | `SteamShutdown_t` | `ShutdownEvent{}` |
 | `OnGamepadTextInput` | `GamepadTextInputDismissed_t` | 调用 `ShowGamepadTextInput` 后的 `GamepadTextInputEvent{Submitted, Text, AppID}` |
+| `OnFloatingGamepadTextInputDismissed` | `FloatingGamepadTextInputDismissed_t` | 由 `ShowFloatingGamepadTextInput` 打开的浮动键盘关闭时的通知 |
 | `OnCallback` | 任意回调 ID | 原始回调结构体的副本，供自行解码回调的包使用（Workshop 用它接收 `ItemInstalled_t`） |
 
 每个方法都返回一个注销处理函数的函数。启动游戏的那次加入（`os.Args` 或 `Options.Args` 中的 `+connect`、`+connect_lobby`）会在注册处理函数后的第一帧投递一次，并设置 `FromLaunch`，所以在 `Open` 之后注册的处理函数也不会错过它。`LaunchConnect` 返回捕获到的 `+connect` 值。
@@ -55,7 +56,7 @@ defer stop()
 ## 身份、Overlay 与身份票据
 
 - `SteamID`、`PersonaName`、`AppID`、`RunningOnSteamDeck` 和 `OverlayEnabled` 读取已登录用户和会话信息。
-- `ShowTextInput(desc, existing, maxChars, multiLine, password, done)` 打开 Steam 的手柄键盘（`ShowGamepadTextInput`），键盘关闭时在引擎 goroutine 上调用一次 `done(text, submitted)`。Steam 无法显示键盘或上一个键盘仍未关闭时返回 false，且不会调用 `done`；`maxChars` 为 0 时允许 1024 个字符。`gameui.Root.SystemKeyboard` 和 `input.DeviceTracker.SetGamepadOverride` 借助它和 `RunningOnSteamDeck` 在 Deck 上提供 Steam 键盘和 Deck 提示（[gameui](gameui.md)、[input](input.md)）。
+- `ShowTextInput(desc, existing, maxChars, multiLine, password, done)` 打开 Steam 的模态手柄键盘（`ShowGamepadTextInput`），键盘关闭时在引擎 goroutine 上调用一次 `done(text, submitted)`。Steam 无法显示键盘或上一个键盘仍未关闭时返回 false，且不会调用 `done`；`maxChars` 为 0 时允许 1024 个字符。`ShowFloatingTextInput(mode, x, y, width, height, dismissed)` 打开 Steam 的浮动手柄键盘（`ShowFloatingGamepadTextInput`，模式为 `FloatingTextInputSingleLine`、`FloatingTextInputMultipleLines`、`FloatingTextInputEmail` 或 `FloatingTextInputNumeric`），避开文本框在窗口坐标系中的矩形，将按键直接输入到聚焦的文本框，并在关闭时调用一次 `dismissed`（也可用 `DismissFloatingGamepadTextInput` 主动收起）。`gameui.Root.SystemKeyboard`（会传入 `SystemKeyboardRequest.Bounds`）和 `input.DeviceTracker.SetGamepadOverride` 借助这些接口与 `RunningOnSteamDeck` 在 Deck 上提供 Steam 键盘和 Deck 提示（[gameui](gameui.md)、[input](input.md)）。
 - `OpenOverlay(dialog)` 和 `OpenOverlayURL(url)` 将 Overlay 打开到指定对话框（`"friends"`、`"achievements"` 等）或网页。
 - `SetRichPresence` 和 `ClearRichPresence` 写入 `ISteamFriends` 富状态；设置了 `SteamConfig.Client` 的 `presence.Steam` 会替你调用它们。
 - `AuthTicketForWebAPI(ctx, identity)` 用 `GetAuthTicketForWebApi` 请求会话票据并等待 `GetTicketForWebApiResponse_t`；把 `AuthTicket.Hex()` 发给服务器，由服务器用相同的 identity 调用 `ISteamUserAuth/AuthenticateUserTicket` Web API 校验。取消 `ctx` 会取消该票据。
@@ -101,4 +102,4 @@ loop.Update = func(dt float64) {
 
 ## 测试
 
-`NewFakeDriver` 返回同时实现 `Driver`、`UserStatsDriver` 和 `InputDriver` 的进程内 `*FakeDriver`。将它传入 `Options.Driver`，用 `EmitOverlay`、`EmitJoin`、`EmitLobbyJoin`、`EmitShutdown`、`EmitGamepadTextInput`、`EmitAuthTicket`、`EmitUserStatsStored`、`CompleteAPICall` 或 `EmitCallback` 排队回调，用 `SeedLeaderboard` 和 `SeedLeaderboardScore` 写入测试排行榜数据，运行一个显示帧，再检查 `InitCount`、`ShutdownCount`、`RichPresence`、`Achievements`、`IntStats`、`FloatStats`、`AvgRateUpdates`、`ProgressToasts`、`StoreStatsCount`、`UploadedScores`、`DownloadRequests` 和 `GamepadTextInputs`；设置 `SteamDeck` 可模拟 Deck，设置 `GamepadKeyboardUnavailable` 可让键盘打开失败。对于 Steam Input，`ConnectController` 和 `DisconnectController` 增删手柄，`SetDigitalAction`、`SetAnalogAction` 和 `SetActionOrigins` 驱动它们，`OriginNames` 和 `OriginGlyphs` 为按键来源命名，`SteamInputUnavailable` 让 `OpenInput` 失败，`ActiveActionSet`、`SteamInputInitialized` 和 `BindingPanels` 报告游戏发出的请求。
+`NewFakeDriver` 返回同时实现 `Driver`、`FloatingTextInputDriver`、`UserStatsDriver` 和 `InputDriver` 的进程内 `*FakeDriver`。将它传入 `Options.Driver`，用 `EmitOverlay`、`EmitJoin`、`EmitLobbyJoin`、`EmitShutdown`、`EmitGamepadTextInput`、`EmitFloatingGamepadTextInputDismissed`、`EmitAuthTicket`、`EmitUserStatsStored`、`CompleteAPICall` 或 `EmitCallback` 排队回调，用 `SeedLeaderboard` 和 `SeedLeaderboardScore` 写入测试排行榜数据，运行一个显示帧，再检查 `InitCount`、`ShutdownCount`、`RichPresence`、`Achievements`、`IntStats`、`FloatStats`、`AvgRateUpdates`、`ProgressToasts`、`StoreStatsCount`、`UploadedScores`、`DownloadRequests`、`GamepadTextInputs`、`FloatingTextInputs` 和 `FloatingTextDismissals`；设置 `SteamDeck` 可模拟 Deck，设置 `GamepadKeyboardUnavailable` 可让模态键盘打开失败，设置 `FloatingKeyboardUnavailable` 可让浮动键盘打开失败。对于 Steam Input，`ConnectController` 和 `DisconnectController` 增删手柄，`SetDigitalAction`、`SetAnalogAction` 和 `SetActionOrigins` 驱动它们，`OriginNames` 和 `OriginGlyphs` 为按键来源命名，`SteamInputUnavailable` 让 `OpenInput` 失败，`ActiveActionSet`、`SteamInputInitialized` 和 `BindingPanels` 报告游戏发出的请求。
