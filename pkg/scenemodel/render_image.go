@@ -178,7 +178,7 @@ func renderImageHDR(built *Built, cam *scene3d.Camera, width, height int, dof re
 	if hasDOF {
 		depthFormat = gpu.FormatDepth32Float
 	}
-	post, err := NewPostTarget(nil, dev, built, PostTargetOptions{Width: width, Height: height, SampleCount: opts.MSAA, TargetFormat: gpu.FormatRGBA8Unorm, DepthFormat: depthFormat})
+	post, err := NewPostTarget(nil, dev, built, PostTargetOptions{Width: width, Height: height, SampleCount: opts.MSAA, TargetFormat: gpu.FormatRGBA8Unorm, DepthFormat: depthFormat, Camera: cam})
 	if err != nil {
 		return nil, err
 	}

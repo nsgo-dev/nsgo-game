@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
@@ -24,6 +25,8 @@ type PostTargetOptions struct {
 	DepthFormat gpu.TextureFormat
 	// Retained opts the target's GPU resources into automatic recreation after a device loss.
 	Retained bool
+	// Camera supplies the projection used to reconstruct view positions for SSAO. When nil, the built scene's active camera supplies it.
+	Camera *scene3d.Camera
 }
 
 // PostTarget renders a Built scene through a linear HDR intermediate and resolves it to display with render3d.ToneMapPass, applying the environment's tone mapping operator, exposure and color adjustments (brightness, contrast, saturation and the LUT), which the in-shader tone map of a Renderer drawing straight to the screen leaves out.
@@ -88,7 +91,9 @@ func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTarge
 			return nil, errors.New("scenemodel: SSAO requires MSAA=1")
 		}
 		cfg := built.Environment.SSAO
-		if camDoc, ok := built.ActiveCameraObject(); ok {
+		if opts.Camera != nil {
+			cfg.ProjMatrix = opts.Camera.ProjMatrix()
+		} else if camDoc, ok := built.ActiveCameraObject(); ok {
 			cfg.ProjMatrix = camDoc.SceneCamera(float32(w) / float32(h)).ProjMatrix()
 		}
 		p.ssao, err = render3d.NewPostStack3D(cx, dev, render3d.PostStack3DOptions{

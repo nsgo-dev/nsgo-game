@@ -1,1 +1,3 @@
-`scenemodel.Build` now resolves scene `environment.ssao` settings into a validated `render3d.SSAOConfig` for runtime post-processing.
+### Changed
+
+- `scenemodel`: applies authored `environment.ssao` settings through `RenderImage` and `PostTarget.ApplyEnvironment`.

@@ -645,3 +645,21 @@ func TestEnvironmentResolvesSSAO(t *testing.T) {
 		t.Fatalf("SSAO = %+v", got)
 	}
 }
+
+func TestEnvironmentSSAOZeroFieldsUseDefaults(t *testing.T) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Environment: &sceneformat.EnvironmentDoc{
+		SSAO: &sceneformat.SSAODoc{},
+	}}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !built.Environment.HasSSAO {
+		t.Fatal("HasSSAO = false, want authored SSAO enabled")
+	}
+	defaults := render3d.DefaultSSAOConfig()
+	got := built.Environment.SSAO
+	if got.Radius != defaults.Radius || got.Intensity != defaults.Intensity || got.SampleCount != defaults.SampleCount {
+		t.Fatalf("SSAO zero fields = %+v, want defaults %+v", got, defaults)
+	}
+}

@@ -151,6 +151,7 @@ r, err := scenemodel.NewRenderer(cx, dev, built, scenemodel.RendererOptions{
 // each frame
 r.PrepareScene(cam)
 r.RecordScene(frame, post.RenderPassDesc(r.ClearColor(core.RGB(0x000000))))
+post.ApplyEnvironment(frame)
 pass := frame.BeginRenderPass(gpu.RenderPassDesc{})
 post.Resolve(pass)
 pass.End()
@@ -158,7 +159,7 @@ pass.End()
 
 Under `LinearOutput`, `ClearColor` returns the linear `sky: color` color and `DrawSky` redraws it at full float precision, so the background goes through the same grade as the geometry. The scene pass stores its depth, so later passes can sample `DepthTexture()` (multisampled when `SampleCount` is above 1). `RenderPassDesc` and `Resolve` allocate nothing in steady state, and `Resize` follows the view's size. Without adjustments, the result stays within 2/255 per channel of the in-shader tone map for every operator, sky and fog. The editor viewport and a plain `Renderer` keep the in-shader tone map.
 
-`Environment.RequiresToneMapPass()` reports whether the built environment carries adjustments or a LUT that only this path applies; a render loop can use it to draw through a `PostTarget` only when the scene needs one. `RenderImage` takes this path when it returns true (that is, when the scene sets `environment.adjustments`), or always with `RenderImageOptions.HDR`; it refuses unlit shading and an MSAA count the HDR target cannot match rather than render ungraded. Auto exposure, bloom, SSAO and SSR are not wired to scene files yet; a camera's depth of field is (see below).
+`Environment.RequiresToneMapPass()` reports whether the built environment carries adjustments or a LUT that only this path applies; a render loop can use it to draw through a `PostTarget` only when the scene needs one. `RenderImage` takes this path when it returns true (that is, when the scene sets `environment.adjustments`), or always with `RenderImageOptions.HDR`; it refuses unlit shading and an MSAA count the HDR target cannot match rather than render ungraded. Auto exposure, bloom and SSR are not wired to scene files yet; scene SSAO is applied by `RenderImage` and `PostTarget.ApplyEnvironment`, and a camera's depth of field is (see below).
 
 ### Depth of field
 

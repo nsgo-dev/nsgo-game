@@ -743,23 +743,6 @@ func buildEnvironment(doc *sceneformat.EnvironmentDoc, resolver ModelResolver) (
 		env.SSR = ssr
 		env.HasSSR = doc.SSR.EffectiveEnabled()
 	}
-	if doc.SSAO != nil {
-		ao := render3d.DefaultSSAOConfig()
-		if doc.SSAO.Radius != 0 {
-			ao.Radius = doc.SSAO.Radius
-		}
-		if doc.SSAO.Intensity != 0 {
-			ao.Intensity = doc.SSAO.Intensity
-		}
-		if doc.SSAO.Samples != 0 {
-			ao.SampleCount = doc.SSAO.Samples
-		}
-		if err := ao.Validate(); err != nil {
-			return Environment{}, fmt.Errorf("scenemodel: environment ssao: %w", err)
-		}
-		env.SSAO = ao
-		env.HasSSAO = true
-	}
 	env.Antialiasing = antialiasingMode(doc.Antialiasing)
 
 	if doc.Fog != nil {

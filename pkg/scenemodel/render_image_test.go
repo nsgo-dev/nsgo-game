@@ -257,3 +257,41 @@ func TestRenderImageAppliesSSAO(t *testing.T) {
 		t.Fatal("SSAO scene rendered identically to scene without SSAO")
 	}
 }
+
+func TestRenderImageSSAOUsesSelectedCameraProjection(t *testing.T) {
+	const w, h = 96, 64
+	selected := renderImageDoc(false)
+	selected.Environment.SSAO = &sceneformat.SSAODoc{Intensity: 4, Radius: 1.5, Samples: 16}
+	for i := range selected.Layers {
+		for j := range selected.Layers[i].Objects {
+			obj := &selected.Layers[i].Objects[j]
+			if obj.ID == "cam_top" && obj.Camera != nil {
+				fov := float32(95)
+				obj.Camera.FOV = &fov
+			}
+		}
+	}
+	throughTop, err := scenemodel.RenderImage(selected, nil, scenemodel.RenderImageOptions{Width: w, Height: h, CameraID: "cam_top"})
+	if err != nil {
+		t.Fatalf("RenderImage selected camera: %v", err)
+	}
+
+	activeTop := selected.Clone()
+	for i := range activeTop.Layers {
+		for j := range activeTop.Layers[i].Objects {
+			obj := &activeTop.Layers[i].Objects[j]
+			if obj.Camera == nil {
+				continue
+			}
+			current := obj.ID == "cam_top"
+			obj.Camera.Current = current
+		}
+	}
+	defaultTop, err := scenemodel.RenderImage(activeTop, nil, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("RenderImage active camera: %v", err)
+	}
+	if !bytes.Equal(throughTop.Pix, defaultTop.Pix) {
+		t.Fatal("SSAO render through CameraID differs from the same camera selected as active")
+	}
+}
