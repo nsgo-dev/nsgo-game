@@ -2734,12 +2734,13 @@
       "type": "object",
       "properties": {
         "kind": {
-          "description": "Kind selects LightDirectional (\"directional\"), LightPoint (\"point\") or LightSpot (\"spot\").",
+          "description": "Kind selects LightDirectional (\"directional\"), LightPoint (\"point\"), LightSpot (\"spot\") or LightArea (\"area\").",
           "type": "string",
           "enum": [
             "directional",
             "point",
-            "spot"
+            "spot",
+            "area"
           ]
         },
         "color": {
@@ -2753,16 +2754,25 @@
           "maximum": 40000
         },
         "intensity": {
-          "description": "Intensity scales the light's color; nil defaults to 1. Must be finite and non-negative.",
+          "description": "Intensity scales the light's color; nil defaults to 1. Must be finite and non-negative. On area lights, intensity is the same total quantity as a point light's spread over the rectangle (radiance = intensity / area).",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "range": {
-          "description": "Range is the smooth distance falloff cutoff in world units for point and spot lights; 0 gives unbounded inverse-square falloff. Must be finite and non-negative; refused on directional lights when non-zero.",
+          "description": "Range is the smooth distance falloff cutoff in world units for point, spot and area lights; 0 derives a range from intensity on clustered lights or gives unbounded inverse-square falloff on rig lights. Must be finite and non-negative; refused on directional lights when non-zero.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "size": {
+          "description": "Size is an area light's width along local X and height along local Y in world units, multiplied by the object's world scale X and Y. Required, finite and positive on area lights; refused on other kinds.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
         },
         "innerCone": {
           "description": "InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.",
@@ -2778,7 +2788,7 @@
           "maximum": 90
         },
         "shadows": {
-          "description": "Shadows enables shadow casting for this light.",
+          "description": "Shadows enables shadow casting for this light; refused on area lights until area shadows are supported.",
           "type": "boolean"
         },
         "lightMask": {
@@ -2794,7 +2804,7 @@
           "maximum": 4294967295
         },
         "bake": {
-          "description": "Bake selects how lightmap baking treats this light: \"static\" bakes it, \"dynamic\" leaves it real-time, \"off\" excludes it from bakes; empty leaves the renderer default.",
+          "description": "Bake selects how lightmap baking treats this light: \"static\" bakes it, \"dynamic\" leaves it real-time, \"off\" excludes it from bakes; empty leaves the renderer default. \"static\" is refused on area lights until area baking is supported.",
           "type": "string",
           "enum": [
             "static",

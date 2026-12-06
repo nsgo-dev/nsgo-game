@@ -132,6 +132,8 @@ func builtSignature(built *scenemodel.Built) uint64 {
 		}
 		write(l.Doc.EffectiveIntensity())
 		write(l.Doc.Range)
+		write(l.Doc.Size[0])
+		write(l.Doc.Size[1])
 	}
 	return h.Sum64()
 }

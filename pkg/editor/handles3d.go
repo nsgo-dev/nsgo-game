@@ -374,14 +374,14 @@ func (e *Editor) handlePosition3D(kind Handle3DKind, aspect float64) ([3]float32
 
 	switch kind {
 	case Handle3DLightDirection:
-		if obj.Light == nil || (obj.Light.Kind != sceneformat.LightDirectional && obj.Light.Kind != sceneformat.LightSpot) {
+		if obj.Light == nil || (obj.Light.Kind != sceneformat.LightDirectional && obj.Light.Kind != sceneformat.LightSpot && obj.Light.Kind != sceneformat.LightArea) {
 			return [3]float32{}, false
 		}
 		dist := e.effectiveDirHandleLen3D(pos, obj.Light)
 		return vec32(add64(pos64, scale64(fwd, dist))), true
 
 	case Handle3DLightRange:
-		if obj.Light == nil || (obj.Light.Kind != sceneformat.LightPoint && obj.Light.Kind != sceneformat.LightSpot) {
+		if obj.Light == nil || (obj.Light.Kind != sceneformat.LightPoint && obj.Light.Kind != sceneformat.LightSpot && obj.Light.Kind != sceneformat.LightArea) {
 			return [3]float32{}, false
 		}
 		r := e.effectiveLightRange3D(pos, obj.Light)
@@ -457,6 +457,8 @@ func (e *Editor) availableHandles3D(obj *sceneformat.ObjectDoc) []Handle3DKind {
 			kinds = append(kinds, Handle3DLightRange)
 		case sceneformat.LightSpot:
 			kinds = append(kinds, Handle3DLightOuterCone, Handle3DLightInnerCone, Handle3DLightRange, Handle3DLightDirection)
+		case sceneformat.LightArea:
+			kinds = append(kinds, Handle3DLightRange, Handle3DLightDirection)
 		}
 	}
 	if obj.Camera != nil {
@@ -1136,6 +1138,15 @@ func drawLightIcon2D(d *core.Drawing, pal theme.Palette, x, y float32, l *scenef
 			ClosePath().
 			Stroke().Restore()
 		d.Save().SetFillColor(col).BeginPath().Arc(x, y-5.5, 2.2, 0, float32(2*math.Pi), false).Fill().Restore()
+	case sceneformat.LightArea:
+		d.Save().SetStrokeColor(col).SetLineWidth(1.5).BeginPath().
+			MoveTo(x-5.5, y-3.5).
+			LineTo(x+5.5, y-3.5).
+			LineTo(x+5.5, y+3.5).
+			LineTo(x-5.5, y+3.5).
+			ClosePath().
+			Stroke().Restore()
+		d.Save().SetFillColor(ui.Alpha(col, 0.35)).FillRect(x-5.5, y-3.5, 11, 7).Restore()
 	}
 }
 
@@ -1326,6 +1337,45 @@ func (e *Editor) drawSceneHandles3D(d *core.Drawing, w, h float32) {
 			}
 			if innerTip, ok := e.HandlePosition3D(Handle3DLightInnerCone); ok {
 				drawHandleKnob(Handle3DLightInnerCone, innerTip, spec.Warning.Fg)
+			}
+
+		case sceneformat.LightArea:
+			posed := e.posed3D(obj)
+			world := e.parentWorld3D(obj.ID).mul(local3(posed))
+			hw := float64(obj.Light.Size[0]) * 0.5 * len64(world.vector([3]float64{1, 0, 0}))
+			hh := float64(obj.Light.Size[1]) * 0.5 * len64(world.vector([3]float64{0, 1, 0}))
+			if hw > 1e-4 && hh > 1e-4 {
+				rx := scale64(right, hw)
+				uy := scale64(up, hh)
+				corners := [4][3]float32{
+					vec32(add64(add64(pos64, scale64(rx, -1)), scale64(uy, -1))),
+					vec32(add64(add64(pos64, rx), scale64(uy, -1))),
+					vec32(add64(add64(pos64, rx), uy)),
+					vec32(add64(add64(pos64, scale64(rx, -1)), uy)),
+				}
+				d.Save().SetStrokeColor(col).SetLineWidth(1.75).BeginPath()
+				hasSeg := false
+				for i := range 4 {
+					a, b := corners[i], corners[(i+1)%4]
+					if x0, y0, x1, y1, vis := vc.projectSegment(a, b, w, h); vis {
+						d.MoveTo(x0, y0).LineTo(x1, y1)
+						hasSeg = true
+					}
+				}
+				if hasSeg {
+					d.Stroke()
+				}
+				d.Restore()
+			}
+			if dirTip, ok := e.HandlePosition3D(Handle3DLightDirection); ok {
+				if x0, y0, x1, y1, vis := vc.projectSegment(pos, dirTip, w, h); vis {
+					d.Save().SetStrokeColor(col).SetLineWidth(2).BeginPath().MoveTo(x0, y0).LineTo(x1, y1).Stroke().Restore()
+					drawArrowHead2D(d, x0, y0, x1, y1, col)
+				}
+				drawHandleKnob(Handle3DLightDirection, dirTip, col)
+			}
+			if rangeTip, ok := e.HandlePosition3D(Handle3DLightRange); ok {
+				drawHandleKnob(Handle3DLightRange, rangeTip, soft)
 			}
 		}
 	}

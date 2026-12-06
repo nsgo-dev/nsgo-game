@@ -475,3 +475,80 @@ layers:
 		t.Error("editor viewport ssrRT remained valid after close")
 	}
 }
+
+func TestEditorOpensAreaLightReproAndDrawsGizmo(t *testing.T) {
+	const repro = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        scaleX: 8
+        scaleZ: 8
+        mesh: plane
+      - id: ball
+        "y": 0.5
+        mesh: sphere
+      - id: softbox
+        "y": 2
+        rotX: -1.5708
+        light:
+          kind: area
+          size: [2, 1]
+          intensity: 20
+          color: "#fff4e0"
+      - id: cam
+        "y": 2.5
+        posZ: 5
+        rotX: -0.4
+        camera:
+          fov: 50
+          current: true
+`
+	dir := t.TempDir()
+	scenePath := filepath.Join(dir, "area.scene.yaml")
+	if err := os.WriteFile(scenePath, []byte(repro), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ed, err := New(nil, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := ed.OpenFile(scenePath); err != nil {
+		t.Fatalf("OpenFile(area repro): %v", err)
+	}
+	ed.SetViewMode(ViewMode3D)
+	ed.SelectObject("softbox")
+
+	if _, ok := ed.HandlePosition3D(Handle3DLightDirection); !ok {
+		t.Fatal("HandlePosition3D(Handle3DLightDirection) returned false for area light")
+	}
+	if _, ok := ed.HandlePosition3D(Handle3DLightRange); !ok {
+		t.Fatal("HandlePosition3D(Handle3DLightRange) returned false for area light")
+	}
+
+	// Render 3D viewport frame and draw 3D viewport overlay (icons + area light rectangle gizmo) without error.
+	v := newSoftwareViewport(t, ed)
+	if _, img := v.frame(); img == nil {
+		t.Fatal("software viewport returned nil image")
+	}
+	d := core.NewDrawing(nil)
+	ed.DrawViewport(d, core.Size{Width: 800, Height: 600})
+	if len(d.Ops) == 0 {
+		t.Fatal("expected non-empty drawing ops for 3D viewport overlay")
+	}
+	gizmo := core.NewDrawing(nil)
+	ed.drawSceneHandles3D(gizmo, 800, 600)
+	if len(gizmo.Ops) == 0 {
+		t.Fatal("expected non-empty drawing ops for area light rectangle gizmo")
+	}
+
+	// AddLight3D supports LightArea.
+	addedID, err := ed.AddLight3D(sceneformat.LightArea)
+	if err != nil {
+		t.Fatalf("AddLight3D(LightArea): %v", err)
+	}
+	obj, _, idx := ed.FindObject(addedID)
+	if idx < 0 || obj == nil || obj.Light == nil || obj.Light.Kind != sceneformat.LightArea || obj.Light.Size[0] <= 0 || obj.Light.Size[1] <= 0 {
+		t.Fatalf("added area light invalid: %+v", obj)
+	}
+}

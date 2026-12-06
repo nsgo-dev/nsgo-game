@@ -162,7 +162,7 @@ if err != nil {
 
 两者在失败时都不会改动 `parent`，并会在构建出的部件上记录规范的网格、材质与纹理键，供 `Renderer.Add` 复用已经常驻的 GPU 资源。
 
-构建结果 `Built` 包含图层和对象的节点（`Layers`、`Objects`）、按对象 ID 索引的已构建 `*world3d.GridMap`（`GridMaps`）、已构建的遮挡体（`Occluders`）、`Drawables`、CPU 3D 粒子发射器（`Emitters3D`）、3D 光源（`Lights`）、3D 相机（`Cameras`）和构建好的场景环境（`Environment`：天空立方体贴图或清屏色、预滤波 IBL 与球谐辐照度、雾效、曝光与色调映射）：每个会绘制内容的节点，可能是对象的节点、为其模型的某个节点创建的节点，或为其网格地图的瓦片实例创建的子节点。glTF 模型相机会加入 `Built.Cameras`，ID 为 `<对象>/<节点>`，并在 `ModelNode` 中保留节点名。未命名或重名相机使用 `<对象>/#<节点索引>`。透视相机 `yfov` 转为垂直角度，正交相机 `ymag` 转为两倍的 `orthoHeight`，宽高比由输出视口决定。相机参数按场景文件相机的规则检查（透视相机的 `yfov` 在 (0, 180) 度之间且 `znear` 为正，正交相机的 `ymag` 为正，far 大于 near），不符合时构建失败，错误中会写明模型、节点和相机。没有 `zfar` 的透视相机沿用默认 far 1000，除非它的 `znear` 不小于 1000，此时 far 取 `znear` 的 1000 倍。`Built.Emitters3D` 按对象顺序排列，`Built.Emitter3D(id)` 按对象 ID 查找发射器。`Built.StepParticles(dt)` 推进运行中的发射器并让已停止的粒子自然消亡，`StartEmitter` 与 `StopEmitter` 按对象 ID 控制发射。`Built.SeekParticles(t, step)` 会把每个发射器重置为它的 `autostart` 状态并按固定步长重放，从而得到确定性的时间点状态。每个发射器在推进与绘制前跟随所属对象的世界变换，保持配置中的 `position` 偏移相对于节点，并将节点旋转与文件中的 `rotation` 组合。当 `particles3d` 对象（不带几何体）设置了 `material` 或粒子文件声明了带 `material` 的 `quad` 绘制通道时，`Emitter3D.Texture` 会保存该材质的基础色纹理以供纹理化或翻页图集粒子绘制。`Built.ActiveCamera(aspect)` 优先使用当前场景相机，再使用第一个场景相机，最后使用模型相机生成 `scene3d.Camera`，`Built.SceneLights()` 将可见光源拆分为 `render3d.LightRig`（环境光、方向光以及位于 0 号槽位的阴影点光/聚光）与其余所有可见点光/聚光的 `[]render3d.ClusterLight` 切片，`Built.LightRig()` 与 `Built.LightRigNear(cameraPos)` 将可见光源打包进单个 `render3d.LightRig`（保留 0 号阴影光源，超出上限时优先选取距离相机最近的光源），`Built.HasSceneLighting()` 报告场景是否定义了自己的光源或环境。每个 drawable 列出它的 `Parts`，每个 glTF 三角形图元一个，基本形体则只有一个，包含节点空间中的三角形 `Mesh` 和它的 `Material`。绘制相同几何体的部件共用一个 `MeshID`，材质相同的部件共用一个 `MaterialID`，因此渲染器只需上传一次。每个绘制节点的 `LocalBounds` 由它的几何体设置，它的 `*Drawable` 存放在附件 `scenemodel.AttachmentKey` 下，拾取或编辑器可以借此找到节点画的是什么。
+构建结果 `Built` 包含图层和对象的节点（`Layers`、`Objects`）、按对象 ID 索引的已构建 `*world3d.GridMap`（`GridMaps`）、已构建的遮挡体（`Occluders`）、`Drawables`、CPU 3D 粒子发射器（`Emitters3D`）、3D 光源（`Lights`）、3D 相机（`Cameras`）和构建好的场景环境（`Environment`：天空立方体贴图或清屏色、预滤波 IBL 与球谐辐照度、雾效、曝光与色调映射）：每个会绘制内容的节点，可能是对象的节点、为其模型的某个节点创建的节点，或为其网格地图的瓦片实例创建的子节点。glTF 模型相机会加入 `Built.Cameras`，ID 为 `<对象>/<节点>`，并在 `ModelNode` 中保留节点名。未命名或重名相机使用 `<对象>/#<节点索引>`。透视相机 `yfov` 转为垂直角度，正交相机 `ymag` 转为两倍的 `orthoHeight`，宽高比由输出视口决定。相机参数按场景文件相机的规则检查（透视相机的 `yfov` 在 (0, 180) 度之间且 `znear` 为正，正交相机的 `ymag` 为正，far 大于 near），不符合时构建失败，错误中会写明模型、节点和相机。没有 `zfar` 的透视相机沿用默认 far 1000，除非它的 `znear` 不小于 1000，此时 far 取 `znear` 的 1000 倍。`Built.Emitters3D` 按对象顺序排列，`Built.Emitter3D(id)` 按对象 ID 查找发射器。`Built.StepParticles(dt)` 推进运行中的发射器并让已停止的粒子自然消亡，`StartEmitter` 与 `StopEmitter` 按对象 ID 控制发射。`Built.SeekParticles(t, step)` 会把每个发射器重置为它的 `autostart` 状态并按固定步长重放，从而得到确定性的时间点状态。每个发射器在推进与绘制前跟随所属对象的世界变换，保持配置中的 `position` 偏移相对于节点，并将节点旋转与文件中的 `rotation` 组合。当 `particles3d` 对象（不带几何体）设置了 `material` 或粒子文件声明了带 `material` 的 `quad` 绘制通道时，`Emitter3D.Texture` 会保存该材质的基础色纹理以供纹理化或翻页图集粒子绘制。`Built.ActiveCamera(aspect)` 优先使用当前场景相机，再使用第一个场景相机，最后使用模型相机生成 `scene3d.Camera`，`Built.SceneLights()` 将可见光源拆分为 `render3d.LightRig`（环境光、方向光以及位于 0 号槽位的阴影点光/聚光）与其余所有可见点光、聚光和矩形面光源的 `[]render3d.ClusterLight` 切片，`Built.LightRig()` 与 `Built.LightRigNear(cameraPos)` 将可见光源打包进单个 `render3d.LightRig`（保留 0 号阴影光源，超出上限时优先选取距离相机最近的光源），`Built.HasSceneLighting()` 报告场景是否定义了自己的光源或环境。每个 drawable 列出它的 `Parts`，每个 glTF 三角形图元一个，基本形体则只有一个，包含节点空间中的三角形 `Mesh` 和它的 `Material`。绘制相同几何体的部件共用一个 `MeshID`，材质相同的部件共用一个 `MaterialID`，因此渲染器只需上传一次。每个绘制节点的 `LocalBounds` 由它的几何体设置，它的 `*Drawable` 存放在附件 `scenemodel.AttachmentKey` 下，拾取或编辑器可以借此找到节点画的是什么。
 
 构建出的节点没有 `Collider`，因此 `scene3d` 拾取（`Scene.Raycast`、`RaycastFirst`、`Pick`、`PickAll` 以及 `game3d_raycast` 智能体工具）命中的是绘制节点的 `LocalBounds` 包围盒：圆形或凹形几何体四角的空白处也算命中，法线总是与坐标轴对齐，`TriangleIndex` 为 -1。要拾取实际绘制的三角形，可在 `BuildWith` 中设置 `BuildOptions.PickColliders`，或对 `Build`、`BuildObject`、`BuildPrefab` 的结果调用 `Built.AttachMeshColliders()`。两者都会为每个绘制节点挂载一个 `*scene3d.MeshCollider`，其中是节点空间中各部件的三角形；只有一个部件的 drawable 按 `MeshID` 共用同一个三角形切片。该功能默认关闭，因为三角形是从网格中复制出来的，内存开销与场景中不同几何体的总量成正比。
 
@@ -410,15 +410,23 @@ world.Root().RemoveChild(projNode)
 - **配合 `render3d.Uploader` 非阻塞上传**：设置 `RendererOptions.Uploader` 可将新出现的网格和纹理按每帧字节预算分帧流式上传，避免生成大型预制体时卡顿。`Add` 会立即返回，待 `Uploader.Step()` 完成全部必需上传后 `Handle.Ready()` 变为 `true`（未配置上传器或所需资源已常驻时立刻为 `true`）。`Handle.Err()` 返回异步上传错误；在完成前调用 `Remove` 会取消不再被其他句柄等待的在途上传。
 - **烘焙光照贴图与 KTX2 纹理**：部件带有烘焙光照贴图的动态 `Built` 与初始场景使用同一套 PBR 光照贴图管线绘制；光照贴图网格、材质与纹理归该句柄所有，`Remove` 时一并关闭。KTX2 纹理（`Texture.KTX2`）即使设置了 `RendererOptions.Uploader` 也通过 `render3d.LoadKTX2` 同步上传，因为上传器只流式处理已解码的图像。
 - **句柄安全与实时统计**：对零值、已移除、来自其他渲染器或渲染器已关闭后的 `Handle` 调用 `Remove` 均安全且幂等。`Renderer.DrawableCount()` 与 `RenderStats`（`TotalItems`、`BufferBytes`、`TextureBytes`）实时反映存活绘制对象与常驻 GPU 内存，且在没有增删对象的稳态帧中零分配。
+### 矩形面光源
+
+版本 4 对象的 `light` 设置 `kind: area` 时，定义一个位于对象局部 XY 平面、以对象原点为中心、沿局部 `-Z` 方向单面发光的矩形光源：
+
+- **`size: [width, height]`**：必填、有限且为正，分别表示沿局部 X 的宽度和沿局部 Y 的高度（世界单位），运行时会乘以对象世界缩放 X、Y 的绝对值。`directional`、`point` 与 `spot` 光源禁止设置该字段。
+- **强度约定**：`intensity` 采用与 `point` 光源相同的总光量约定并均匀分布在整个矩形上（`radiance = intensity / area`），因此小面积面光源在远处沿法线观察时与同 `intensity` 的点光源乘以发射面余弦一致。`color`、`temperature`、`range` 和 `lightMask` 的行为与点光源相同。
+- **路由与当前限制**：`Built.SceneLights()` 与 `Renderer` 将面光源统一送入集群 `[]render3d.ClusterLight` 切片（不会进入 `LightRig` 或阴影槽位），在存储缓冲集群路径与 16 光源 uniform 回退路径上均可着色。当前仅支持矩形形状；在后续支持落地前，面光源拒绝 `innerCone`、`outerCone`、`projector`、`shadows: true` 和 `bake: static`。
+
 ### 各目标平台光源上限
 
-`Renderer.PrepareScene` 将方向光与首个投射阴影的点光和聚光保留在 `render3d.LightRig` uniform 块中，其余所有可见点光与聚光均通过 `render3d.ClusteredLightSystem` 着色：
+`Renderer.PrepareScene` 将方向光与首个投射阴影的点光和聚光保留在 `render3d.LightRig` uniform 块中，其余所有可见点光、聚光和面光源均通过 `render3d.ClusteredLightSystem` 着色：
 
-| 目标平台 / GPU 配置 | 方向光 | 阴影局部光（0 号槽位） | 其余局部光（点光 + 聚光） | 超限行为 |
+| 目标平台 / GPU 配置 | 方向光 | 阴影局部光（0 号槽位） | 其余局部光（点光 + 聚光 + 面光） | 超限行为 |
 | --- | --- | --- | --- | --- |
 | Metal（macOS / iOS）、WebGPU、Vulkan、Direct3D 11、无头软件渲染器 | 4 | 1 个点光 + 1 个聚光 | 每帧最多 512 个可见局部光（每集群单元 64 个） | 视锥体集群裁剪；超过 512 的部分按序截断 |
 | WebGL 2、OpenGL ES 3.0、Linux GtkGLArea、`nsgotest.NoGPUCompute` | 4 | 1 个点光 + 1 个聚光 | 每帧最多 16 个优先可见局部光 | 视锥体裁剪后按光功率、作用半径与相机距离排序选取 |
-| 直接调用 `Built.LightRig()` / `Built.LightRigNear(pos)`（非集群 uniform 灯光组） | 4 | 1 个点光 + 1 个聚光 | 共 16 个点光 + 8 个聚光（含 0 号槽位） | 保留 0 号阴影光源，其余按距相机由近到远选取 |
+| 直接调用 `Built.LightRig()` / `Built.LightRigNear(pos)`（非集群 uniform 灯光组） | 4 | 1 个点光 + 1 个聚光 | 共 16 个点光 + 8 个聚光（含 0 号槽位；面光源需使用 `SceneLights()`） | 保留 0 号阴影光源，其余按距相机由近到远选取 |
 
 ## 导出为 GLB
 
@@ -462,7 +470,7 @@ glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{
 ## 检查与移动
 
 - `game check` 会在指定模型、网格地图、3D 粒子或天空的场景文件和行号处，报告缺失或无法加载的模型、网格地图或 `particles3d.file`、模型中没有的 `modelNode` 或 `modelMesh`，以及缺失或无法解码的 `environment.sky.hdr` 图像，覆盖项对被实例化或被继承的场景做的改动则报告在该覆盖项处；模型的加载错误、`.gltf` 文件引用的缓冲区或图片缺失，以及 `.gridmap.yaml` 中无效的 `meshLibrary` 或未知瓦片，则报告在对应资源文件上（[CLI](cli.md)）。
-- 当场景中的无阴影局部光源（点光与聚光）超过无存储缓冲目标的 16 光源回退上限，或方向光超过 4 个时，`game check`（以及编辑器的问题面板）会以文件与行号发出警告，并说明被舍弃的光源数量。
+- 当场景中的无阴影局部光源（点光、聚光与面光）超过无存储缓冲目标的 16 光源回退上限，或方向光超过 4 个时，`game check`（以及编辑器的问题面板）会以文件与行号发出警告，并说明被舍弃的光源数量。
 - `game mv`、`game index` 和编辑器的 `MoveFile` 把 `model`、`gridMap`、`particles3d.file`、网格地图的 `meshLibrary` 和 `environment.sky.hdr` 当作引用：移动模型、网格地图、3D 粒子文件或 HDR 天空会改写所有指定它的场景、覆盖项、预制体和 `.gridmap.yaml` 文件，移动 `.gltf` 文件的缓冲区或图片会改写该 `.gltf` 文件，并按 glTF 的要求对新名字做百分号编码（[项目文件](project.md)）。
 
 ## 示例

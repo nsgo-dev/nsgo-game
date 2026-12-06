@@ -362,6 +362,18 @@ func (e *Editor) AddLight3D(kind sceneformat.LightKind) (string, error) {
 				OuterCone: sceneformat.Float32(30),
 			},
 		}
+	case sceneformat.LightArea:
+		obj = sceneformat.ObjectDoc{
+			Name: "Area Light",
+			Y:    2.5,
+			RotX: -1.5708,
+			Light: &sceneformat.LightDoc{
+				Kind:      sceneformat.LightArea,
+				Color:     "#fff4e0",
+				Intensity: sceneformat.Float32(10),
+				Size:      [2]float32{2, 1},
+			},
+		}
 	default:
 		return "", fmt.Errorf("editor: unknown light kind %q", kind)
 	}

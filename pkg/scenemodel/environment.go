@@ -488,7 +488,7 @@ type sceneLightScratch struct {
 	rigSpotTiles []int32
 }
 
-// SceneLights evaluates every visible, enabled light node in b at its current world transform and splits them for clustered forward lighting (render3d.ClusteredLightSystem): rig keeps b.Environment.Ambient, up to render3d.MaxDirectionalLights directional lights (shadow casters first), at most one shadow-casting point light in slot 0, and up to render3d.MaxShadowedSpotLights shadow-casting spot lights in document order in slots 0..N-1 with matching rig.SpotShadowTiles; local holds every other visible point and spot light as a render3d.ClusterLight without truncating at 16 or 8.
+// SceneLights evaluates every visible, enabled light node in b at its current world transform and splits them for clustered forward lighting (render3d.ClusteredLightSystem): rig keeps b.Environment.Ambient, up to render3d.MaxDirectionalLights directional lights (shadow casters first), at most one shadow-casting point light in slot 0, and up to render3d.MaxShadowedSpotLights shadow-casting spot lights in document order in slots 0..N-1 with matching rig.SpotShadowTiles; local holds every other visible point, spot and area light as a render3d.ClusterLight without truncating at 16 or 8.
 func (b *Built) SceneLights() (rig render3d.LightRig, local []render3d.ClusterLight) {
 	rig, local, _ = b.appendSceneLights(nil, nil)
 	return rig, local
@@ -605,6 +605,35 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				continue
 			}
 			cl, err := render3d.ClusterLightFromSpot(sl)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("light %q: %w", l.Object, err)
+				}
+				continue
+			}
+			dst = append(dst, cl)
+		case sceneformat.LightArea:
+			right := wt.Rot.Norm().RotateVec3(math3d.Vec3Right())
+			if right.LenSq() <= 1e-12 {
+				right = math3d.Vec3Right()
+			}
+			scaleX := float32(math.Abs(float64(wt.Scale.X)))
+			scaleY := float32(math.Abs(float64(wt.Scale.Y)))
+			if l.Doc.Size[0] > 0 && l.Doc.Size[1] > 0 && (scaleX == 0 || scaleY == 0) {
+				continue
+			}
+			al := render3d.AreaLight{
+				Position:  wt.Pos,
+				Direction: dir,
+				Right:     right,
+				Width:     l.Doc.Size[0] * scaleX,
+				Height:    l.Doc.Size[1] * scaleY,
+				Color:     col,
+				Intensity: intensity,
+				Range:     l.Doc.Range,
+				LightMask: l.Doc.LightMask,
+			}
+			cl, err := render3d.ClusterLightFromArea(al)
 			if err != nil {
 				if firstErr == nil {
 					firstErr = fmt.Errorf("light %q: %w", l.Object, err)

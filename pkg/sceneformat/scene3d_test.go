@@ -142,7 +142,7 @@ func TestSceneV4ValidationErrors(t *testing.T) {
 		{"v3_light", "version: 3\nlayers:\n  - name: a\n    objects:\n      - id: l\n        light:\n          kind: point\n", "light needs version 4"},
 		{"v3_camera", "version: 3\nlayers:\n  - name: a\n    objects:\n      - id: c\n        camera:\n          current: true\n", "camera needs version 4"},
 		{"v3_override_light", "version: 3\ninherits: base.scene.yaml\noverrides:\n  l:\n    light:\n      kind: point\n", "light needs version 4"},
-		{"bad_light_kind", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: l\n        light:\n          kind: area\n", "light kind"},
+		{"bad_light_kind", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: l\n        light:\n          kind: tube\n", "light kind"},
 		{"bad_light_color", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: l\n        light:\n          kind: point\n          color: nope\n", "light color"},
 		{"neg_light_intensity", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: l\n        light:\n          kind: point\n          intensity: -1\n", "intensity"},
 		{"dir_light_range", "version: 4\nlayers:\n  - name: a\n    objects:\n      - id: l\n        light:\n          kind: directional\n          range: 5\n", "directional light cannot set range"},
@@ -957,7 +957,6 @@ func TestCSGTopRadius(t *testing.T) {
 		t.Fatal("LightmapSceneHash ignores csg.topRadius")
 	}
 }
-
 func TestCSGBevel(t *testing.T) {
 	scene := func(body string) []byte {
 		return []byte("version: 4\nlayers: [{name: world, objects: [{id: o, csg: {op: union}, children: [{id: c, " + body + "}]}]}]\n")
@@ -1266,5 +1265,180 @@ func TestCSGShading(t *testing.T) {
 	}
 	if smooth30 != smooth30Exp {
 		t.Fatal("LightmapSceneHash differed between omitted smoothAngle and explicit 30")
+	}
+}
+
+func TestAreaLightValidationAndRoundTrip(t *testing.T) {
+	wrap := func(lightYAML string) []byte {
+		return []byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: softbox\n        light:\n" + lightYAML)
+	}
+
+	validCases := []struct {
+		name      string
+		lightYAML string
+		wantSize  [2]float32
+	}{
+		{
+			name:      "minimal_area",
+			lightYAML: "          kind: area\n          size: [2, 1]\n",
+			wantSize:  [2]float32{2, 1},
+		},
+		{
+			name:      "full_area_dynamic",
+			lightYAML: "          kind: area\n          color: \"#fff4e0\"\n          temperature: 3200\n          intensity: 20\n          range: 12\n          size: [2.5, 0.75]\n          lightMask: 3\n          bake: dynamic\n",
+			wantSize:  [2]float32{2.5, 0.75},
+		},
+		{
+			name:      "area_bake_off",
+			lightYAML: "          kind: area\n          size: [1, 1]\n          bake: off\n",
+			wantSize:  [2]float32{1, 1},
+		},
+	}
+	schema, err := sceneformat.SceneSchema(nil)
+	if err != nil {
+		t.Fatalf("SceneSchema: %v", err)
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := sceneformat.Parse(wrap(tc.lightYAML))
+			if err != nil {
+				t.Fatalf("Parse failed: %v", err)
+			}
+			gotLight := doc.Layers[0].Objects[0].Light
+			if gotLight == nil || gotLight.Kind != sceneformat.LightArea || gotLight.Size != tc.wantSize {
+				t.Fatalf("got light %+v, want kind=area size=%v", gotLight, tc.wantSize)
+			}
+			encoded, err := sceneformat.Encode(doc)
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			if err := schema.ValidateYAML(encoded); err != nil {
+				t.Fatalf("SceneSchema rejected encoded YAML:\n%s\nerr: %v", encoded, err)
+			}
+			reparsed, err := sceneformat.Parse(encoded)
+			if err != nil {
+				t.Fatalf("re-Parse: %v", err)
+			}
+			reencoded, err := sceneformat.Encode(reparsed)
+			if err != nil {
+				t.Fatalf("re-Encode: %v", err)
+			}
+			if !bytes.Equal(encoded, reencoded) {
+				t.Fatalf("round-trip changed bytes:\n--- first ---\n%s\n--- second ---\n%s", encoded, reencoded)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name      string
+		lightYAML string
+		wantPath  string
+		wantSub   string
+	}{
+		{
+			name:      "missing_size",
+			lightYAML: "          kind: area\n",
+			wantPath:  "layers.0.objects.0.light.size",
+			wantSub:   "finite and positive",
+		},
+		{
+			name:      "zero_width",
+			lightYAML: "          kind: area\n          size: [0, 1]\n",
+			wantPath:  "layers.0.objects.0.light.size",
+			wantSub:   "finite and positive",
+		},
+		{
+			name:      "zero_height",
+			lightYAML: "          kind: area\n          size: [2, 0]\n",
+			wantPath:  "layers.0.objects.0.light.size",
+			wantSub:   "finite and positive",
+		},
+		{
+			name:      "negative_width",
+			lightYAML: "          kind: area\n          size: [-2, 1]\n",
+			wantPath:  "layers.0.objects.0.light.size",
+			wantSub:   "finite and positive",
+		},
+		{
+			name:      "negative_height",
+			lightYAML: "          kind: area\n          size: [2, -1]\n",
+			wantPath:  "layers.0.objects.0.light.size",
+			wantSub:   "finite and positive",
+		},
+		{
+			name:      "nan_width",
+			lightYAML: "          kind: area\n          size: [.nan, 1]\n",
+			wantPath:  "layers.0.objects.0.light.size",
+			wantSub:   "finite and positive",
+		},
+		{
+			name:      "inf_height",
+			lightYAML: "          kind: area\n          size: [2, .inf]\n",
+			wantPath:  "layers.0.objects.0.light.size",
+			wantSub:   "finite and positive",
+		},
+		{
+			name:      "size_on_directional",
+			lightYAML: "          kind: directional\n          size: [2, 1]\n",
+			wantPath:  "layers.0.objects.0.light.size",
+			wantSub:   "directional light cannot set size",
+		},
+		{
+			name:      "size_on_point",
+			lightYAML: "          kind: point\n          size: [2, 1]\n",
+			wantPath:  "layers.0.objects.0.light.size",
+			wantSub:   "point light cannot set size",
+		},
+		{
+			name:      "size_on_spot",
+			lightYAML: "          kind: spot\n          size: [2, 1]\n",
+			wantPath:  "layers.0.objects.0.light.size",
+			wantSub:   "spot light cannot set size",
+		},
+		{
+			name:      "inner_cone_on_area",
+			lightYAML: "          kind: area\n          size: [2, 1]\n          innerCone: 10\n",
+			wantPath:  "layers.0.objects.0.light.innerCone",
+			wantSub:   "area light cannot set innerCone",
+		},
+		{
+			name:      "outer_cone_on_area",
+			lightYAML: "          kind: area\n          size: [2, 1]\n          outerCone: 30\n",
+			wantPath:  "layers.0.objects.0.light.outerCone",
+			wantSub:   "area light cannot set outerCone",
+		},
+		{
+			name:      "projector_on_area",
+			lightYAML: "          kind: area\n          size: [2, 1]\n          projector: tex/gobo.png\n",
+			wantPath:  "layers.0.objects.0.light.projector",
+			wantSub:   "area light cannot set projector",
+		},
+		{
+			name:      "shadows_on_area",
+			lightYAML: "          kind: area\n          size: [2, 1]\n          shadows: true\n",
+			wantPath:  "layers.0.objects.0.light.shadows",
+			wantSub:   "not supported yet",
+		},
+		{
+			name:      "bake_static_on_area",
+			lightYAML: "          kind: area\n          size: [2, 1]\n          bake: static\n",
+			wantPath:  "layers.0.objects.0.light.bake",
+			wantSub:   "not supported yet",
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := sceneformat.Parse(wrap(tc.lightYAML))
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) {
+				t.Fatalf("Parse error = %v, want *sceneformat.FieldError", err)
+			}
+			if got := strings.Join(fe.Path, "."); got != tc.wantPath {
+				t.Fatalf("FieldError path = %q, want %q (err: %v)", got, tc.wantPath, err)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("error %q missing substring %q", err.Error(), tc.wantSub)
+			}
+		})
 	}
 }

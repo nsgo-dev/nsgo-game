@@ -145,3 +145,60 @@ func TestCheckSceneDirectionalAndHiddenAndInstancedLightCaps(t *testing.T) {
 		t.Errorf("unexpected 5-shadow-spot problem: %+v", p)
 	}
 }
+
+func TestAreaLightReproAcceptedAndCountedAsLocal(t *testing.T) {
+	const repro = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        scaleX: 8
+        scaleZ: 8
+        mesh: plane
+      - id: ball
+        "y": 0.5
+        mesh: sphere
+      - id: softbox
+        "y": 2
+        rotX: -1.5708
+        light:
+          kind: area
+          size: [2, 1]
+          intensity: 20
+          color: "#fff4e0"
+      - id: cam
+        "y": 2.5
+        posZ: 5
+        rotX: -0.4
+        camera:
+          fov: 50
+          current: true
+`
+	rep, err := assetcheck.Check(fstest.MapFS{
+		"nsgo.yaml":               {Data: []byte("name: test\n")},
+		"scenes/area.scene.yaml": {Data: []byte(repro)},
+	})
+	if err != nil {
+		t.Fatalf("Check repro: %v", err)
+	}
+	if len(rep.Problems) != 0 {
+		t.Fatalf("Check repro reported problems: %+v", rep.Problems)
+	}
+
+	// 17 area lights exceed the 16-light fallback cap by 1.
+	var sb strings.Builder
+	sb.WriteString("version: 4\nlayers:\n  - name: world\n    objects:\n")
+	for i := range 17 {
+		fmt.Fprintf(&sb, "      - id: panel_%d\n        x: %d\n        light:\n          kind: area\n          size: [2, 1]\n", i, i)
+	}
+	repMany, err := assetcheck.Check(fstest.MapFS{
+		"nsgo.yaml":               {Data: []byte("name: test\n")},
+		"scenes/many.scene.yaml": {Data: []byte(sb.String())},
+	})
+	if err != nil {
+		t.Fatalf("Check 17 area lights: %v", err)
+	}
+	if len(repMany.Problems) != 1 || !strings.Contains(repMany.Problems[0].Message, "17 local lights") {
+		t.Fatalf("expected 17-local-light warning, got %+v", repMany.Problems)
+	}
+}

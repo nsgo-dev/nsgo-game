@@ -24,6 +24,8 @@ const (
 	LightPoint LightKind = "point"
 	// LightSpot is a cone-shaped punctual light at the object's position shining along its local -Z axis.
 	LightSpot LightKind = "spot"
+	// LightArea is a one-sided rectangular area light centered on the object's origin in its local XY plane, emitting along its local -Z axis.
+	LightArea LightKind = "area"
 )
 
 // namedFloat is one named value a validator checks, kept in a slice so that the first bad value is reported in field order.
@@ -60,27 +62,29 @@ type FadeSettings struct {
 
 // LightDoc configures a 3D light attached to an object (ObjectDoc.Light). Its world position and forward direction (local -Z) come from the object's 3D transform. Version 4.
 type LightDoc struct {
-	// Kind selects LightDirectional ("directional"), LightPoint ("point") or LightSpot ("spot").
-	Kind LightKind `yaml:"kind" schema:"required,enum=directional|point|spot"`
+	// Kind selects LightDirectional ("directional"), LightPoint ("point"), LightSpot ("spot") or LightArea ("area").
+	Kind LightKind `yaml:"kind" schema:"required,enum=directional|point|spot|area"`
 	// Color is an optional CSS color string parsed with core.ParseColor (sRGB, converted to linear light when shaded); empty defaults to white.
 	Color string `yaml:"color,omitempty"`
 	// Temperature is an optional blackbody color temperature in Kelvin, from 1000 to 40000, whose linear tint (render3d.BlackbodyColor, largest channel 1) multiplies Color; nil leaves the light untinted. Must be finite.
 	Temperature *float32 `yaml:"temperature,omitempty" schema:"minimum=1000,maximum=40000"`
-	// Intensity scales the light's color; nil defaults to 1. Must be finite and non-negative.
+	// Intensity scales the light's color; nil defaults to 1. Must be finite and non-negative. On area lights, intensity is the same total quantity as a point light's spread over the rectangle (radiance = intensity / area).
 	Intensity *float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
-	// Range is the smooth distance falloff cutoff in world units for point and spot lights; 0 gives unbounded inverse-square falloff. Must be finite and non-negative; refused on directional lights when non-zero.
+	// Range is the smooth distance falloff cutoff in world units for point, spot and area lights; 0 derives a range from intensity on clustered lights or gives unbounded inverse-square falloff on rig lights. Must be finite and non-negative; refused on directional lights when non-zero.
 	Range float32 `yaml:"range,omitempty" schema:"minimum=0"`
+	// Size is an area light's width along local X and height along local Y in world units, multiplied by the object's world scale X and Y. Required, finite and positive on area lights; refused on other kinds.
+	Size [2]float32 `yaml:"size,omitempty"`
 	// InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.
 	InnerCone float32 `yaml:"innerCone,omitempty" schema:"minimum=0,maximum=90"`
 	// OuterCone is a spot light's outer cone half-angle in degrees, in (0, 90]; nil defaults to 45 for spot lights. Refused on non-spot lights.
 	OuterCone *float32 `yaml:"outerCone,omitempty" schema:"exclusiveMinimum=0,maximum=90"`
-	// Shadows enables shadow casting for this light.
+	// Shadows enables shadow casting for this light; refused on area lights until area shadows are supported.
 	Shadows bool `yaml:"shadows,omitempty"`
 	// LightMask is the 32-bit bitmask of 3D render layers this light illuminates; 0 illuminates all layers.
 	LightMask uint32 `yaml:"lightMask,omitempty"`
 	// ShadowMask is the 32-bit bitmask of 3D render layers that cast shadows for this light; 0 includes all layers.
 	ShadowMask uint32 `yaml:"shadowMask,omitempty"`
-	// Bake selects how lightmap baking treats this light: "static" bakes it, "dynamic" leaves it real-time, "off" excludes it from bakes; empty leaves the renderer default.
+	// Bake selects how lightmap baking treats this light: "static" bakes it, "dynamic" leaves it real-time, "off" excludes it from bakes; empty leaves the renderer default. "static" is refused on area lights until area baking is supported.
 	Bake string `yaml:"bake,omitempty" schema:"enum=static|dynamic|off"`
 
 	// Shadow contains optional bias, opacity, softness, cascade and distance settings (ShadowSettings says which ones the renderer reads).
@@ -89,6 +93,50 @@ type LightDoc struct {
 	Fade FadeSettings `yaml:"fade,omitempty"`
 	// Projector is the slash-separated path from the project root to a cookie texture the spot light projects, recorded for the renderer, which does not read it yet. Refused on non-spot lights.
 	Projector string `yaml:"projector,omitempty"`
+}
+
+// MarshalYAML omits Size when zero (yaml/v3's omitempty does not omit fixed-length arrays)
+// and writes a non-zero Size in flow style ([w, h]) so directional, point and spot lights
+// keep byte-identical YAML output.
+func (l LightDoc) MarshalYAML() (any, error) {
+	type lightDocYAML struct {
+		Kind        LightKind      `yaml:"kind"`
+		Color       string         `yaml:"color,omitempty"`
+		Temperature *float32       `yaml:"temperature,omitempty"`
+		Intensity   *float32       `yaml:"intensity,omitempty"`
+		Range       float32        `yaml:"range,omitempty"`
+		Size        *[2]float32    `yaml:"size,omitempty,flow"`
+		InnerCone   float32        `yaml:"innerCone,omitempty"`
+		OuterCone   *float32       `yaml:"outerCone,omitempty"`
+		Shadows     bool           `yaml:"shadows,omitempty"`
+		LightMask   uint32         `yaml:"lightMask,omitempty"`
+		ShadowMask  uint32         `yaml:"shadowMask,omitempty"`
+		Bake        string         `yaml:"bake,omitempty"`
+		Shadow      ShadowSettings `yaml:"shadow,omitempty"`
+		Fade        FadeSettings   `yaml:"fade,omitempty"`
+		Projector   string         `yaml:"projector,omitempty"`
+	}
+	out := lightDocYAML{
+		Kind:        l.Kind,
+		Color:       l.Color,
+		Temperature: l.Temperature,
+		Intensity:   l.Intensity,
+		Range:       l.Range,
+		InnerCone:   l.InnerCone,
+		OuterCone:   l.OuterCone,
+		Shadows:     l.Shadows,
+		LightMask:   l.LightMask,
+		ShadowMask:  l.ShadowMask,
+		Bake:        l.Bake,
+		Shadow:      l.Shadow,
+		Fade:        l.Fade,
+		Projector:   l.Projector,
+	}
+	if l.Size != ([2]float32{}) {
+		sz := l.Size
+		out.Size = &sz
+	}
+	return out, nil
 }
 
 // EffectiveIntensity returns l.Intensity, defaulting to 1 when nil.
@@ -1344,9 +1392,9 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 		return fieldErr(lp, "sceneformat: %s: light needs version 4, not %d", where, version)
 	}
 	switch l.Kind {
-	case LightDirectional, LightPoint, LightSpot:
+	case LightDirectional, LightPoint, LightSpot, LightArea:
 	default:
-		return fieldErr(at(lp, "kind"), "sceneformat: %s light kind %q is invalid (want directional, point or spot)", where, l.Kind)
+		return fieldErr(at(lp, "kind"), "sceneformat: %s light kind %q is invalid (want directional, point, spot or area)", where, l.Kind)
 	}
 	if l.Color != "" {
 		if _, err := core.ParseColor(l.Color); err != nil {
@@ -1364,6 +1412,16 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	}
 	if l.Kind == LightDirectional && l.Range != 0 {
 		return fieldErr(at(lp, "range"), "sceneformat: %s directional light cannot set range", where)
+	}
+	if l.Kind == LightArea {
+		if !isFinite(l.Size[0]) || !isFinite(l.Size[1]) || l.Size[0] <= 0 || l.Size[1] <= 0 {
+			return fieldErr(at(lp, "size"), "sceneformat: %s area light size %v must be finite and positive", where, l.Size)
+		}
+		if l.Shadows {
+			return fieldErr(at(lp, "shadows"), "sceneformat: %s area light shadows are not supported yet", where)
+		}
+	} else if !isFinite(l.Size[0]) || !isFinite(l.Size[1]) || l.Size[0] != 0 || l.Size[1] != 0 {
+		return fieldErr(at(lp, "size"), "sceneformat: %s %s light cannot set size", where, l.Kind)
 	}
 	if !isFinite(l.InnerCone) || l.InnerCone < 0 || l.InnerCone > 90 {
 		return fieldErr(at(lp, "innerCone"), "sceneformat: %s light innerCone %v must be finite and in [0, 90]", where, l.InnerCone)
@@ -1408,6 +1466,9 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	}
 	if l.Bake != "" && !slices.Contains([]string{"static", "dynamic", "off"}, l.Bake) {
 		return fieldErr(at(lp, "bake"), "sceneformat: light bake mode %q is unknown", l.Bake)
+	}
+	if l.Kind == LightArea && l.Bake == "static" {
+		return fieldErr(at(lp, "bake"), "sceneformat: %s area light static baking is not supported yet", where)
 	}
 	return nil
 }

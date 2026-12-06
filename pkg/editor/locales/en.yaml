@@ -2039,9 +2039,12 @@ strings:
   envPanel.ibl: IBL
   envPanel.iblIntensityLabel: IBL Intensity
   envPanel.light.add: Add Light
+  envPanel.light.area: Area
   envPanel.light.color: Color
   envPanel.light.colorLabel: Light Color
   envPanel.light.directional: Directional
+  envPanel.light.height: Height
+  envPanel.light.heightLabel: Area Light Height
   envPanel.light.innerCone: Inner Cone
   envPanel.light.innerConeLabel: Inner Cone Degrees
   envPanel.light.intensity: Intensity
@@ -2057,6 +2060,8 @@ strings:
   envPanel.light.shadows: Shadows
   envPanel.light.shadowsLabel: Cast Shadows
   envPanel.light.spot: Spot
+  envPanel.light.width: Width
+  envPanel.light.widthLabel: Area Light Width
   envPanel.none: None
   envPanel.reset: Reset
   envPanel.section.fog: FOG

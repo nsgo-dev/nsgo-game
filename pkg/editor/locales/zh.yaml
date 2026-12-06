@@ -2039,9 +2039,12 @@ strings:
   envPanel.ibl: IBL
   envPanel.iblIntensityLabel: IBL 强度
   envPanel.light.add: 添加灯光
+  envPanel.light.area: 面光源
   envPanel.light.color: 颜色
   envPanel.light.colorLabel: 灯光颜色
   envPanel.light.directional: 方向光
+  envPanel.light.height: 高度
+  envPanel.light.heightLabel: 面光源高度
   envPanel.light.innerCone: 内锥角
   envPanel.light.innerConeLabel: 内锥角度数
   envPanel.light.intensity: 强度
@@ -2057,6 +2060,8 @@ strings:
   envPanel.light.shadows: 阴影
   envPanel.light.shadowsLabel: 投射阴影
   envPanel.light.spot: 聚光灯
+  envPanel.light.width: 宽度
+  envPanel.light.widthLabel: 面光源宽度
   envPanel.none: 无
   envPanel.reset: 重置
   envPanel.section.fog: 雾效

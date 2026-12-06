@@ -702,6 +702,7 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 				{Value: string(sceneformat.LightDirectional), Label: ed.T("envPanel.light.directional")},
 				{Value: string(sceneformat.LightPoint), Label: ed.T("envPanel.light.point")},
 				{Value: string(sceneformat.LightSpot), Label: ed.T("envPanel.light.spot")},
+				{Value: string(sceneformat.LightArea), Label: ed.T("envPanel.light.area")},
 			},
 			Value: func() string {
 				_ = rev.Get()
@@ -716,15 +717,20 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 					switch l.Kind {
 					case sceneformat.LightDirectional:
 						l.Range = 0
+						l.Size = [2]float32{}
 						l.InnerCone = 0
 						l.OuterCone = nil
+						l.Projector = ""
 					case sceneformat.LightPoint:
+						l.Size = [2]float32{}
 						l.InnerCone = 0
 						l.OuterCone = nil
+						l.Projector = ""
 						if l.Range <= 0 {
 							l.Range = 10
 						}
 					case sceneformat.LightSpot:
+						l.Size = [2]float32{}
 						if l.Range <= 0 {
 							l.Range = 12
 						}
@@ -733,6 +739,20 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 						}
 						if l.InnerCone > *l.OuterCone {
 							l.InnerCone = *l.OuterCone
+						}
+					case sceneformat.LightArea:
+						l.InnerCone = 0
+						l.OuterCone = nil
+						l.Projector = ""
+						l.Shadows = false
+						if l.Bake == "static" {
+							l.Bake = ""
+						}
+						if l.Size[0] <= 0 {
+							l.Size[0] = 2
+						}
+						if l.Size[1] <= 0 {
+							l.Size[1] = 1
 						}
 					}
 				})
@@ -776,7 +796,7 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 			},
 		}),
 	}
-	if obj.Light.Kind == sceneformat.LightPoint || obj.Light.Kind == sceneformat.LightSpot {
+	if obj.Light.Kind == sceneformat.LightPoint || obj.Light.Kind == sceneformat.LightSpot || obj.Light.Kind == sceneformat.LightArea {
 		rows = append(rows, fieldRow(ed.T("envPanel.light.range"), ui.NumberInput{
 			TestID:   "inspector-light-range",
 			Label:    ed.T("envPanel.light.rangeLabel"),
@@ -798,6 +818,52 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 				mutate(func(l *sceneformat.LightDoc) { l.Range = float32(v) })
 			},
 		}))
+	}
+	if obj.Light.Kind == sceneformat.LightArea {
+		rows = append(rows,
+			fieldRow(ed.T("envPanel.light.width"), ui.NumberInput{
+				TestID:   "inspector-light-width",
+				Label:    ed.T("envPanel.light.widthLabel"),
+				Min:      0.01,
+				Step:     0.25,
+				Format:   formatFloat,
+				Disabled: disabled,
+				Value: func() float64 {
+					_ = rev.Get()
+					if o, _ := ed.FindResolvedObject(objID); o != nil && o.Light != nil {
+						return float64(o.Light.Size[0])
+					}
+					return 1
+				},
+				OnChange: func(v float64) {
+					if v < 0.01 {
+						v = 0.01
+					}
+					mutate(func(l *sceneformat.LightDoc) { l.Size[0] = float32(v) })
+				},
+			}),
+			fieldRow(ed.T("envPanel.light.height"), ui.NumberInput{
+				TestID:   "inspector-light-height",
+				Label:    ed.T("envPanel.light.heightLabel"),
+				Min:      0.01,
+				Step:     0.25,
+				Format:   formatFloat,
+				Disabled: disabled,
+				Value: func() float64 {
+					_ = rev.Get()
+					if o, _ := ed.FindResolvedObject(objID); o != nil && o.Light != nil {
+						return float64(o.Light.Size[1])
+					}
+					return 1
+				},
+				OnChange: func(v float64) {
+					if v < 0.01 {
+						v = 0.01
+					}
+					mutate(func(l *sceneformat.LightDoc) { l.Size[1] = float32(v) })
+				},
+			}),
+		)
 	}
 	if obj.Light.Kind == sceneformat.LightSpot {
 		rows = append(rows,
@@ -861,8 +927,8 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 			}),
 		)
 	}
-	rows = append(rows,
-		fieldRow(ed.T("envPanel.light.shadows"), SpecSwitch{
+	if obj.Light.Kind != sceneformat.LightArea {
+		rows = append(rows, fieldRow(ed.T("envPanel.light.shadows"), SpecSwitch{
 			TestID:   "inspector-light-shadows",
 			Label:    ed.T("envPanel.light.shadowsLabel"),
 			Disabled: disabled,
@@ -874,7 +940,9 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 			OnChange: func(on bool) {
 				mutate(func(l *sceneformat.LightDoc) { l.Shadows = on })
 			},
-		}),
+		}))
+	}
+	rows = append(rows,
 		ui.Button{
 			TestID:   "inspector-light-remove",
 			Text:     ed.T("envPanel.light.remove"),

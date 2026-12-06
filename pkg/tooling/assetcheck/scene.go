@@ -1047,6 +1047,12 @@ func countSceneLights(doc *sceneformat.SceneDoc) sceneLightSummary {
 						sum.firstExcessLoc = append(slices.Clip(op), "light")
 						sum.firstExcessLocO = o.ID
 					}
+				case sceneformat.LightArea:
+					sum.local++
+					if sum.local == render3d.DefaultFallbackMaxLights+1 {
+						sum.firstExcessLoc = append(slices.Clip(op), "light")
+						sum.firstExcessLocO = o.ID
+					}
 				}
 			}
 			walk(o.Children, append(slices.Clip(op), "children"))
@@ -1072,9 +1078,9 @@ func (s *sceneCheck) reportLightCapWarnings(sum sceneLightSummary, locSteps, dir
 		fallbackDrop := sum.local - render3d.DefaultFallbackMaxLights
 		if sum.local > render3d.DefaultClusterMaxLights {
 			clusterDrop := sum.local - render3d.DefaultClusterMaxLights
-			s.problemOnObject(s.path, line, col, locObj, "warning: scene has %d local lights (point/spot), exceeding the %d-light fallback cap (%d dropped on targets without storage buffers) and the %d-light clustered cap (%d dropped on clustered targets)", sum.local, render3d.DefaultFallbackMaxLights, fallbackDrop, render3d.DefaultClusterMaxLights, clusterDrop)
+			s.problemOnObject(s.path, line, col, locObj, "warning: scene has %d local lights (point/spot/area), exceeding the %d-light fallback cap (%d dropped on targets without storage buffers) and the %d-light clustered cap (%d dropped on clustered targets)", sum.local, render3d.DefaultFallbackMaxLights, fallbackDrop, render3d.DefaultClusterMaxLights, clusterDrop)
 		} else {
-			s.problemOnObject(s.path, line, col, locObj, "warning: scene has %d local lights (point/spot), exceeding the %d-light fallback cap on targets without storage buffers (%d dropped per frame on WebGL 2 / OpenGL ES 3.0; clustered targets support up to %d)", sum.local, render3d.DefaultFallbackMaxLights, fallbackDrop, render3d.DefaultClusterMaxLights)
+			s.problemOnObject(s.path, line, col, locObj, "warning: scene has %d local lights (point/spot/area), exceeding the %d-light fallback cap on targets without storage buffers (%d dropped per frame on WebGL 2 / OpenGL ES 3.0; clustered targets support up to %d)", sum.local, render3d.DefaultFallbackMaxLights, fallbackDrop, render3d.DefaultClusterMaxLights)
 		}
 	}
 	if reportDir && sum.directional > render3d.MaxDirectionalLights {
