@@ -3515,6 +3515,7 @@ func cloneScene3D[T any](v *T) *T {
 			sh.Open = slices.Clone(sh.Open)
 			c.Shell = &sh
 		}
+		c.SmoothAngle = clonePtr(c.SmoothAngle)
 		out = any(c).(T)
 	}
 	return &out

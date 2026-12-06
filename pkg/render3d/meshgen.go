@@ -2,41 +2,349 @@ package render3d
 
 import (
 	"fmt"
-	"github.com/nsgo-dev/game/pkg/math3d"
 	"math"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // GenerateNormals replaces m.Normals with normals computed from triangle winding (counter-clockwise front faces).
 //
-// With smooth set, each vertex gets the area-weighted average of the faces that share it. Without it, each vertex gets the normal of the last triangle that uses it, so flat shading needs vertices that are not shared between faces (a non-indexed mesh, or one indexed without sharing). The angle argument is accepted for a future crease threshold and is not used: smoothing does not split vertices. A degenerate triangle contributes a zero normal.
-func (m *Mesh) GenerateNormals(smooth bool, _ float32) error {
+// When smooth is false, m is unrolled to one unshared vertex per triangle corner (Indices becomes nil), each carrying its triangle's unit face normal (or +Y for a degenerate triangle) and all existing per-vertex attributes.
+//
+// When smooth is true, angle is the crease threshold in radians (must be finite and non-negative): positions are welded to compute area-weighted averages of incident face normals within angle radians of each triangle's face normal, splitting vertices at sharper creases while keeping UV seams and other per-vertex attributes intact. An angle of 0 or at least pi smooths across all incident faces at each position without crease splitting. The resulting mesh is indexed.
+func (m *Mesh) GenerateNormals(smooth bool, angle float32) error {
 	if m == nil {
 		return fmt.Errorf("%w: nil mesh", ErrInvalidMesh)
 	}
 	if err := m.Validate(); err != nil {
 		return err
 	}
-	m.Normals = make([]math3d.Vec3, len(m.Positions))
+	if !smooth {
+		m.generateFlatNormals()
+		return nil
+	}
+	if !finite(angle) || angle < 0 {
+		return fmt.Errorf("%w: crease angle %v must be finite and non-negative", ErrInvalidMesh, angle)
+	}
+	m.generateSmoothNormals(angle)
+	return nil
+}
+
+func (a vec3d) len() float64 { return math.Sqrt(a.lenSq()) }
+
+func (a vec3d) toCleanVec3() math3d.Vec3 {
+	return cleanMeshVec3(a.toVec3())
+}
+
+func cleanMeshFloat32(f float32) float32 {
+	if f == 0 {
+		return 0
+	}
+	return f
+}
+
+func cleanMeshVec2(v math3d.Vec2) math3d.Vec2 {
+	return math3d.Vec2{X: cleanMeshFloat32(v.X), Y: cleanMeshFloat32(v.Y)}
+}
+
+func cleanMeshVec3(v math3d.Vec3) math3d.Vec3 {
+	return math3d.Vec3{X: cleanMeshFloat32(v.X), Y: cleanMeshFloat32(v.Y), Z: cleanMeshFloat32(v.Z)}
+}
+
+func cleanMeshVec4(v math3d.Vec4) math3d.Vec4 {
+	return math3d.Vec4{X: cleanMeshFloat32(v.X), Y: cleanMeshFloat32(v.Y), Z: cleanMeshFloat32(v.Z), W: cleanMeshFloat32(v.W)}
+}
+
+func faceNormal64(p0, p1, p2 math3d.Vec3) (cross vec3d, unit vec3d, ok bool) {
+	a, b, c := vec3ToD(p0), vec3ToD(p1), vec3ToD(p2)
+	cross = b.sub(a).cross(c.sub(a))
+	l := cross.len()
+	if l <= 1e-12 || math.IsNaN(l) || math.IsInf(l, 0) {
+		return vec3d{}, vec3d{}, false
+	}
+	inv := 1.0 / l
+	return cross, vec3d{x: cross.x * inv, y: cross.y * inv, z: cross.z * inv}, true
+}
+
+func (m *Mesh) generateFlatNormals() {
+	triCount := len(m.Positions) / 3
+	if len(m.Indices) > 0 {
+		triCount = len(m.Indices) / 3
+	}
+	cornerCount := triCount * 3
+	outPos := make([]math3d.Vec3, 0, cornerCount)
+	outNrm := make([]math3d.Vec3, 0, cornerCount)
+	var outUV []math3d.Vec2
+	if len(m.UVs) == len(m.Positions) {
+		outUV = make([]math3d.Vec2, 0, cornerCount)
+	}
+	var outColors []core.Color
+	if len(m.Colors) == len(m.Positions) {
+		outColors = make([]core.Color, 0, cornerCount)
+	}
+	var outTangents []math3d.Vec4
+	if len(m.Tangents) == len(m.Positions) {
+		outTangents = make([]math3d.Vec4, 0, cornerCount)
+	}
+	var outUV2 []math3d.Vec2
+	if len(m.UV2s) == len(m.Positions) {
+		outUV2 = make([]math3d.Vec2, 0, cornerCount)
+	}
 	m.eachTriangle(func(a, b, c uint32) {
-		p0, p1, p2 := m.Positions[a], m.Positions[b], m.Positions[c]
-		n := p1.Sub(p0).Cross(p2.Sub(p0))
-		if smooth {
-			m.Normals[a] = m.Normals[a].Add(n)
-			m.Normals[b] = m.Normals[b].Add(n)
-			m.Normals[c] = m.Normals[c].Add(n)
-		} else {
-			n = n.Norm()
-			m.Normals[a] = n
-			m.Normals[b] = n
-			m.Normals[c] = n
+		_, unit, ok := faceNormal64(m.Positions[a], m.Positions[b], m.Positions[c])
+		n := math3d.Vec3{Y: 1}
+		if ok {
+			n = unit.toCleanVec3()
+		}
+		for _, idx := range [3]uint32{a, b, c} {
+			outPos = append(outPos, m.Positions[idx])
+			outNrm = append(outNrm, n)
+			if outUV != nil {
+				outUV = append(outUV, m.UVs[idx])
+			}
+			if outColors != nil {
+				outColors = append(outColors, m.Colors[idx])
+			}
+			if outTangents != nil {
+				outTangents = append(outTangents, m.Tangents[idx])
+			}
+			if outUV2 != nil {
+				outUV2 = append(outUV2, m.UV2s[idx])
+			}
 		}
 	})
-	if smooth {
-		for i := range m.Normals {
-			m.Normals[i] = m.Normals[i].Norm()
+	m.Positions = outPos
+	m.Normals = outNrm
+	m.UVs = outUV
+	m.Colors = outColors
+	m.Tangents = outTangents
+	m.UV2s = outUV2
+	m.Indices = nil
+}
+
+func (m *Mesh) generateSmoothNormals(angle float32) {
+	triCount := len(m.Positions) / 3
+	if len(m.Indices) > 0 {
+		triCount = len(m.Indices) / 3
+	}
+	tris := make([][3]uint32, 0, triCount)
+	m.eachTriangle(func(a, b, c uint32) {
+		tris = append(tris, [3]uint32{a, b, c})
+	})
+
+	// Quantize positions at 1e-5 for welding unless a coordinate exceeds 1e12, in which case fall back to exact float32 bits.
+	const (
+		posWeldScale    = 1e5
+		posWeldMaxCoord = 1e12
+	)
+	quantizePos := true
+	for _, p := range m.Positions {
+		if math.Abs(float64(p.X)) > posWeldMaxCoord || math.Abs(float64(p.Y)) > posWeldMaxCoord || math.Abs(float64(p.Z)) > posWeldMaxCoord {
+			quantizePos = false
+			break
 		}
 	}
-	return nil
+	type posKey struct{ x, y, z int64 }
+	posKeyOf := func(p math3d.Vec3) posKey {
+		if quantizePos {
+			return posKey{
+				x: int64(math.Round(float64(p.X) * posWeldScale)),
+				y: int64(math.Round(float64(p.Y) * posWeldScale)),
+				z: int64(math.Round(float64(p.Z) * posWeldScale)),
+			}
+		}
+		cp := cleanMeshVec3(p)
+		return posKey{
+			x: int64(math.Float32bits(cp.X)),
+			y: int64(math.Float32bits(cp.Y)),
+			z: int64(math.Float32bits(cp.Z)),
+		}
+	}
+
+	vertPosKeys := make([]posKey, len(m.Positions))
+	for i, p := range m.Positions {
+		vertPosKeys[i] = posKeyOf(p)
+	}
+
+	triCross := make([]vec3d, len(tris))
+	triUnit := make([]vec3d, len(tris))
+	triValid := make([]bool, len(tris))
+	posGroups := make(map[posKey][]int, len(m.Positions))
+	for ti, tri := range tris {
+		cross, unit, ok := faceNormal64(m.Positions[tri[0]], m.Positions[tri[1]], m.Positions[tri[2]])
+		if !ok {
+			continue
+		}
+		triCross[ti] = cross
+		triUnit[ti] = unit
+		triValid[ti] = true
+		k0, k1, k2 := vertPosKeys[tri[0]], vertPosKeys[tri[1]], vertPosKeys[tri[2]]
+		posGroups[k0] = append(posGroups[k0], ti)
+		if k1 != k0 {
+			posGroups[k1] = append(posGroups[k1], ti)
+		}
+		if k2 != k0 && k2 != k1 {
+			posGroups[k2] = append(posGroups[k2], ti)
+		}
+	}
+
+	unlimited := angle == 0 || float64(angle) >= math.Pi
+	var cosThresh float64
+	var unlimitedNrm map[posKey]math3d.Vec3
+	if unlimited {
+		unlimitedNrm = make(map[posKey]math3d.Vec3, len(posGroups))
+		for pk, group := range posGroups {
+			var sum vec3d
+			for _, u := range group {
+				sum = sum.add(triCross[u])
+			}
+			if l := sum.len(); l > 1e-12 && !math.IsNaN(l) && !math.IsInf(l, 0) {
+				inv := 1.0 / l
+				unlimitedNrm[pk] = vec3d{x: sum.x * inv, y: sum.y * inv, z: sum.z * inv}.toCleanVec3()
+			}
+		}
+	} else {
+		// Small angular slack (1e-5 rad ≈ 0.00057°) absorbs float32 DegToRad rounding at exact boundary angles.
+		cosThresh = math.Cos(min(float64(angle)+1e-5, math.Pi))
+	}
+
+	hasUV := len(m.UVs) == len(m.Positions)
+	hasColors := len(m.Colors) == len(m.Positions)
+	hasTangents := len(m.Tangents) == len(m.Positions)
+	hasUV2 := len(m.UV2s) == len(m.Positions)
+
+	type vertKey struct {
+		px, py, pz     uint32
+		nx, ny, nz     uint32
+		u, v           uint32
+		color          core.Color
+		tx, ty, tz, tw uint32
+		u2, v2         uint32
+	}
+
+	outPos := make([]math3d.Vec3, 0, len(m.Positions))
+	outNrm := make([]math3d.Vec3, 0, len(m.Positions))
+	var outUV []math3d.Vec2
+	if hasUV {
+		outUV = make([]math3d.Vec2, 0, len(m.Positions))
+	}
+	var outColors []core.Color
+	if hasColors {
+		outColors = make([]core.Color, 0, len(m.Positions))
+	}
+	var outTangents []math3d.Vec4
+	if hasTangents {
+		outTangents = make([]math3d.Vec4, 0, len(m.Positions))
+	}
+	var outUV2 []math3d.Vec2
+	if hasUV2 {
+		outUV2 = make([]math3d.Vec2, 0, len(m.Positions))
+	}
+	outIndices := make([]uint32, 0, len(tris)*3)
+	vertMap := make(map[vertKey]uint32, len(m.Positions))
+
+	for ti, tri := range tris {
+		for _, origV := range tri {
+			pk := vertPosKeys[origV]
+			var nrm math3d.Vec3
+			if unlimited {
+				if cached, ok := unlimitedNrm[pk]; ok && cached != (math3d.Vec3{}) {
+					nrm = cached
+				} else if triValid[ti] {
+					nrm = triUnit[ti].toCleanVec3()
+				} else {
+					nrm = math3d.Vec3{Y: 1}
+				}
+			} else if !triValid[ti] {
+				var sum vec3d
+				for _, u := range posGroups[pk] {
+					sum = sum.add(triCross[u])
+				}
+				if l := sum.len(); l > 1e-12 && !math.IsNaN(l) && !math.IsInf(l, 0) {
+					inv := 1.0 / l
+					nrm = vec3d{x: sum.x * inv, y: sum.y * inv, z: sum.z * inv}.toCleanVec3()
+				} else {
+					nrm = math3d.Vec3{Y: 1}
+				}
+			} else {
+				ref := triUnit[ti]
+				var sum vec3d
+				for _, u := range posGroups[pk] {
+					if ref.dot(triUnit[u]) >= cosThresh {
+						sum = sum.add(triCross[u])
+					}
+				}
+				if l := sum.len(); l > 1e-12 && !math.IsNaN(l) && !math.IsInf(l, 0) {
+					inv := 1.0 / l
+					nrm = vec3d{x: sum.x * inv, y: sum.y * inv, z: sum.z * inv}.toCleanVec3()
+				} else {
+					nrm = ref.toCleanVec3()
+				}
+			}
+
+			pos := cleanMeshVec3(m.Positions[origV])
+			nrm = cleanMeshVec3(nrm)
+			key := vertKey{
+				px: math.Float32bits(pos.X), py: math.Float32bits(pos.Y), pz: math.Float32bits(pos.Z),
+				nx: math.Float32bits(nrm.X), ny: math.Float32bits(nrm.Y), nz: math.Float32bits(nrm.Z),
+			}
+			var uv math3d.Vec2
+			if hasUV {
+				uv = cleanMeshVec2(m.UVs[origV])
+				key.u = math.Float32bits(uv.X)
+				key.v = math.Float32bits(uv.Y)
+			}
+			var col core.Color
+			if hasColors {
+				col = m.Colors[origV]
+				key.color = col
+			}
+			var tan math3d.Vec4
+			if hasTangents {
+				tan = cleanMeshVec4(m.Tangents[origV])
+				key.tx = math.Float32bits(tan.X)
+				key.ty = math.Float32bits(tan.Y)
+				key.tz = math.Float32bits(tan.Z)
+				key.tw = math.Float32bits(tan.W)
+			}
+			var uv2 math3d.Vec2
+			if hasUV2 {
+				uv2 = cleanMeshVec2(m.UV2s[origV])
+				key.u2 = math.Float32bits(uv2.X)
+				key.v2 = math.Float32bits(uv2.Y)
+			}
+
+			id, ok := vertMap[key]
+			if !ok {
+				id = uint32(len(outPos))
+				vertMap[key] = id
+				outPos = append(outPos, pos)
+				outNrm = append(outNrm, nrm)
+				if hasUV {
+					outUV = append(outUV, uv)
+				}
+				if hasColors {
+					outColors = append(outColors, col)
+				}
+				if hasTangents {
+					outTangents = append(outTangents, tan)
+				}
+				if hasUV2 {
+					outUV2 = append(outUV2, uv2)
+				}
+			}
+			outIndices = append(outIndices, id)
+		}
+	}
+
+	m.Positions = outPos
+	m.Normals = outNrm
+	m.UVs = outUV
+	m.Colors = outColors
+	m.Tangents = outTangents
+	m.UV2s = outUV2
+	m.Indices = outIndices
 }
 
 // GenerateTangents replaces m.Tangents with a tangent frame built from positions, normals and UVs, so a tangent-space normal map can be applied.

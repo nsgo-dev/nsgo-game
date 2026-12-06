@@ -1030,3 +1030,128 @@ func TestSSAORefusesValuesOutsideTheRendererRange(t *testing.T) {
 		}
 	}
 }
+
+func TestCSGShading(t *testing.T) {
+	for name, raw := range map[string]string{
+		"standalone auto":             "version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: box, size: [1, 1, 1], shading: auto}}]}]\n",
+		"standalone flat":             "version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: cylinder, radius: 1, height: 2, segments: 6, shading: flat}}]}]\n",
+		"standalone smooth default":   "version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: cylinder, radius: 1, height: 2, shading: smooth}}]}]\n",
+		"standalone smooth 45":        "version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: cylinder, radius: 1, height: 2, shading: smooth, smoothAngle: 45}}]}]\n",
+		"standalone smooth 180":       "version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: box, size: [1, 1, 1], shading: smooth, smoothAngle: 180}}]}]\n",
+		"root combiner smooth":        "version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shading: smooth, smoothAngle: 60}, children: [{id: c, csg: {shape: box, size: [1, 1, 1]}}]}]}]\n",
+		"standalone under plain node": "version: 4\nlayers: [{name: world, objects: [{id: g, x: 1, children: [{id: c, csg: {shape: box, size: [1, 1, 1], shading: flat}}]}]}]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := sceneformat.Parse([]byte(raw))
+			if err != nil {
+				t.Fatalf("Parse refused valid scene: %v", err)
+			}
+			encoded, err := sceneformat.Encode(doc)
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			again, err := sceneformat.Parse(encoded)
+			if err != nil {
+				t.Fatalf("re-Parse: %v", err)
+			}
+			encoded2, err := sceneformat.Encode(again)
+			if err != nil {
+				t.Fatalf("Encode 2: %v", err)
+			}
+			if string(encoded) != string(encoded2) {
+				t.Fatalf("round trip changed bytes:\n---1---\n%s\n---2---\n%s", encoded, encoded2)
+			}
+			schema, err := sceneformat.SceneSchema(nil)
+			if err != nil {
+				t.Fatalf("SceneSchema: %v", err)
+			}
+			if err := schema.ValidateYAML(encoded); err != nil {
+				t.Fatalf("SceneSchema rejected encoded YAML: %v\n%s", err, encoded)
+			}
+		})
+	}
+
+	// Defaults when omitted.
+	var nilCSG *sceneformat.CSGDoc
+	if nilCSG.EffectiveShading() != "auto" || nilCSG.EffectiveSmoothAngle() != 30 {
+		t.Fatalf("nil CSGDoc defaults = (%q, %v), want (auto, 30)", nilCSG.EffectiveShading(), nilCSG.EffectiveSmoothAngle())
+	}
+
+	// Enum, range and root-only errors must report exact field paths.
+	for name, tc := range map[string]struct{ raw, path string }{
+		"bad enum": {
+			"version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: box, size: [1, 1, 1], shading: phong}}]}]\n",
+			"layers.0.objects.0.csg.shading",
+		},
+		"zero smoothAngle": {
+			"version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: box, size: [1, 1, 1], shading: smooth, smoothAngle: 0}}]}]\n",
+			"layers.0.objects.0.csg.smoothAngle",
+		},
+		"negative smoothAngle": {
+			"version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: box, size: [1, 1, 1], shading: smooth, smoothAngle: -5}}]}]\n",
+			"layers.0.objects.0.csg.smoothAngle",
+		},
+		"above 180 smoothAngle": {
+			"version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: box, size: [1, 1, 1], shading: smooth, smoothAngle: 180.5}}]}]\n",
+			"layers.0.objects.0.csg.smoothAngle",
+		},
+		"NaN smoothAngle": {
+			"version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: box, size: [1, 1, 1], shading: smooth, smoothAngle: .nan}}]}]\n",
+			"layers.0.objects.0.csg.smoothAngle",
+		},
+		"Inf smoothAngle": {
+			"version: 4\nlayers: [{name: world, objects: [{id: o, csg: {shape: box, size: [1, 1, 1], shading: smooth, smoothAngle: .inf}}]}]\n",
+			"layers.0.objects.0.csg.smoothAngle",
+		},
+		"shading on child primitive": {
+			"version: 4\nlayers: [{name: world, objects: [{id: o, csg: {}, children: [{id: c, csg: {shape: box, size: [1, 1, 1], shading: flat}}]}]}]\n",
+			"layers.0.objects.0.children.0.csg.shading",
+		},
+		"shading auto on child primitive": {
+			"version: 4\nlayers: [{name: world, objects: [{id: o, csg: {}, children: [{id: c, csg: {shape: box, size: [1, 1, 1], shading: auto}}]}]}]\n",
+			"layers.0.objects.0.children.0.csg.shading",
+		},
+		"smoothAngle on child primitive": {
+			"version: 4\nlayers: [{name: world, objects: [{id: o, csg: {}, children: [{id: c, csg: {shape: box, size: [1, 1, 1], smoothAngle: 45}}]}]}]\n",
+			"layers.0.objects.0.children.0.csg.smoothAngle",
+		},
+		"shading on nested combiner": {
+			"version: 4\nlayers: [{name: world, objects: [{id: o, csg: {}, children: [{id: inner, csg: {shading: smooth}, children: [{id: c, csg: {shape: box, size: [1, 1, 1]}}]}]}]}]\n",
+			"layers.0.objects.0.children.0.csg.shading",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := sceneformat.Parse([]byte(tc.raw))
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) {
+				t.Fatalf("Parse error = %v, want a FieldError", err)
+			}
+			if got := strings.Join(fe.Path, "."); got != tc.path {
+				t.Fatalf("FieldError path = %s, want %s (%v)", got, tc.path, err)
+			}
+		})
+	}
+
+	// Lightmap hash stays unchanged when shading is omitted or auto, and invalidates for flat/smooth/smoothAngle.
+	hash := func(csgBody string) string {
+		doc, err := sceneformat.Parse([]byte("version: 4\nlayers: [{name: world, objects: [{id: o, lightmap: {static: true}, csg: {" + csgBody + "}}]}]\n"))
+		if err != nil {
+			t.Fatalf("Parse(%s): %v", csgBody, err)
+		}
+		return sceneformat.LightmapSceneHash(doc)
+	}
+	base := hash("shape: cylinder, radius: 1, height: 2")
+	if base != hash("shape: cylinder, radius: 1, height: 2, shading: auto") {
+		t.Fatal("LightmapSceneHash changed for shading: auto")
+	}
+	flat := hash("shape: cylinder, radius: 1, height: 2, shading: flat")
+	smooth30 := hash("shape: cylinder, radius: 1, height: 2, shading: smooth")
+	smooth30Exp := hash("shape: cylinder, radius: 1, height: 2, shading: smooth, smoothAngle: 30")
+	smooth45 := hash("shape: cylinder, radius: 1, height: 2, shading: smooth, smoothAngle: 45")
+	if flat == base || smooth30 == base || smooth30 == flat || smooth45 == smooth30 {
+		t.Fatal("LightmapSceneHash did not distinguish CSG shading modes or smoothAngle")
+	}
+	if smooth30 != smooth30Exp {
+		t.Fatal("LightmapSceneHash differed between omitted smoothAngle and explicit 30")
+	}
+}

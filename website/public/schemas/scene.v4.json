@@ -535,6 +535,22 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 4294967295
+        },
+        "shading": {
+          "description": "Shading controls the normals of the evaluated CSG mesh on a root CSG object (a standalone primitive or the top combiner): \"auto\" (default, keeps each shape's built-in normals), \"flat\" (face normal per triangle with unshared vertices) or \"smooth\" (area-weighted vertex normals split at creases sharper than SmoothAngle). Only allowed on root CSG objects.",
+          "type": "string",
+          "enum": [
+            "auto",
+            "flat",
+            "smooth"
+          ]
+        },
+        "smoothAngle": {
+          "description": "SmoothAngle is the crease angle threshold in degrees in (0, 180] used when Shading is \"smooth\"; nil defaults to DefaultCSGSmoothAngle (30). Only allowed on root CSG objects.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 180
         }
       },
       "additionalProperties": false

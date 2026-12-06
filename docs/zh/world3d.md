@@ -246,6 +246,8 @@ _, _, _ = err, res, collider
 
 `game check` 会按文件和行号报告：`plane`、`torus`、`polygon` 或 `mesh` 上的 `shell` 报在 `csg.shell`；不是有限正数的 `thickness`，或不小于盒子每个尺寸的一半、球体或胶囊体的半径、圆柱的半径与高度的一半（开一端时为整个高度）的 `thickness`，报在 `csg.shell.thickness`；未知或重复的 `open` 项、用在 sphere 或 capsule 上的项、以及开在圆锥尖端的项，报在该项上。圆锥或锥形圆柱的壁厚大到没有内部实体时，要到构建时才能发现，由 `scenemodel.Build` 与 `scenemodel.BakeCSG` 报在 `csg.shell.thickness`。
 
+根 CSG 对象（独立形状或顶层组合节点）支持 `shading: auto|flat|smooth` 和可选的 `smoothAngle`（角度制，范围 `(0, 180]`，默认 `30`，供 `smooth` 使用）。`auto`（默认）保留各内置形状原本的法线，网格、缓存键与烘焙出的 GLB 与省略 `shading` 时完全一致；`flat` 为每个三角形赋予面法线且不共享顶点；`smooth` 按位置焊接顶点，对夹角不超过 `smoothAngle` 度的相邻面法线按面积加权平均，在更锐利的折痕处拆分顶点，同时保留 UV 接缝与逐三角形材质 ID。在组合节点内部的非根 CSG 节点上设置 `shading` 或 `smoothAngle` 会在 `sceneformat.Validate` 与 `game check` 中以字段路径报错。Go 代码中可对 `Solid.ToMesh()` 的结果调用 `Result.Shade(mode, angleDeg)`（`ShadingAuto`、`ShadingFlat`、`ShadingSmooth`）。
+
 设置了 `csg` 的对象只以 CSG 作为几何：CSG 组合节点或形状不能同时设置 `mesh`、`model`、`gridMap` 或 `terrain`，否则场景加载失败，错误指向该对象的 `csg` 字段并写出两者（保留其一，或把另一份几何移到子对象上）。
 
 `scenemodel.Build` 会按文档子树的 SHA-256 哈希缓存 CSG 结果，避免重复构建未改动的灰盒。设置 `collision: true` 会在 `Built.CSGColliders` 中生成世界空间 `*physics3d.TriMeshCollider`（可用 `Built.AddCSGCollidersToWorld` 批量注册到物理世界）。放在组合节点之外的 CSG 形状是合法的，会作为独立的根 CSG 对象单独求值（忽略其 `op`），因此单个灰盒方块无需再包一层只有一个子对象的 `union`；`game check`、`sceneformat.Validate` 与 `scenemodel.Build` 对此结论一致。`game check` 会校验 `csg.mesh` 模型路径与 `csg.path` 指向的 `Path3D` 对象；`go tool game bake csg <scene.yaml> <object>` 将组合结果烘焙为 `.glb`（保留材质与 `extras.collider` 碰撞元数据），并把场景中的 CSG 子树替换为 `model:` 对象。

@@ -244,6 +244,15 @@ func hashCSGForLightmap(h hash.Hash, c *CSGDoc, children []ObjectDoc) {
 		writeString(h, c.Align)
 		writeFloat32(h, c.LineSpacing)
 	}
+	// Shading and SmoothAngle are hashed only when non-auto so that existing lightmap sidecars stay fresh for scenes that omit them.
+	if shading := c.EffectiveShading(); shading != "auto" {
+		writeTag(h, "shading")
+		writeString(h, shading)
+		if shading == "smooth" {
+			writeTag(h, "smoothAngle")
+			writeFloat32(h, c.EffectiveSmoothAngle())
+		}
+	}
 	// Include CSG children of a static CSG combiner even if they omit lightmap.static.
 	if c.Shape == "" {
 		for i := range children {

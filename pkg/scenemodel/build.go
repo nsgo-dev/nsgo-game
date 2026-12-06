@@ -1498,48 +1498,10 @@ func triangleList(mode gltf.PrimitiveMode, indices []uint32, count int) ([]uint3
 
 // flatShaded returns m with one vertex per triangle corner and each triangle's face normal, as glTF says to draw a primitive without normals.
 func flatShaded(m render3d.Mesh) render3d.Mesh {
-	idx := m.Indices
-	if len(idx) == 0 {
-		idx = make([]uint32, len(m.Positions)-len(m.Positions)%3)
-		for i := range idx {
-			idx[i] = uint32(i)
-		}
+	if err := m.GenerateNormals(false, 0); err != nil {
+		return m // Validate reports the bad index or attribute.
 	}
-	out := render3d.Mesh{
-		Positions: make([]math3d.Vec3, len(idx)),
-		Normals:   make([]math3d.Vec3, len(idx)),
-	}
-	if len(m.UVs) == len(m.Positions) {
-		out.UVs = make([]math3d.Vec2, len(idx))
-	}
-	if len(m.UV2s) == len(m.Positions) {
-		out.UV2s = make([]math3d.Vec2, len(idx))
-	}
-	for t := 0; t+2 < len(idx); t += 3 {
-		var p [3]math3d.Vec3
-		for k := range 3 {
-			v := idx[t+k]
-			if int(v) >= len(m.Positions) {
-				return m // Validate reports the bad index.
-			}
-			p[k] = m.Positions[v]
-			out.Positions[t+k] = p[k]
-			if out.UVs != nil {
-				out.UVs[t+k] = m.UVs[v]
-			}
-			if out.UV2s != nil {
-				out.UV2s[t+k] = m.UV2s[v]
-			}
-		}
-		n := p[1].Sub(p[0]).Cross(p[2].Sub(p[0]))
-		if l := n.Len(); l > 0 && !math.IsInf(float64(l), 0) {
-			n = n.Scale(1 / l)
-		} else {
-			n = math3d.Vec3{Y: 1}
-		}
-		out.Normals[t], out.Normals[t+1], out.Normals[t+2] = n, n, n
-	}
-	return out
+	return m
 }
 
 // gltfMaterial returns the glTF material mi of the model, or glTF's default material for -1.

@@ -282,6 +282,10 @@ func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]by
 		return [32]byte{}, csgCacheEntry{}, err
 	}
 	res := solid.ToMesh()
+	shadingMode, err := csg.ParseShadingMode(o.CSG.Shading)
+	if err != nil {
+		return [32]byte{}, csgCacheEntry{}, &csgError{rel: []string{"csg", "shading"}, err: err}
+	}
 	entry := csgCacheEntry{
 		result:    res,
 		collider:  res.Mesh,
@@ -298,6 +302,9 @@ func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]by
 			ids[i] = res.MaterialIDs[i>>(2*levels)]
 		}
 		entry.result = csg.Result{Mesh: sub, MaterialIDs: ids}
+	}
+	if shadingMode != csg.ShadingAuto {
+		entry.result = entry.result.Shade(shadingMode, o.CSG.EffectiveSmoothAngle())
 	}
 	entry.submeshes = entry.result.SubMeshes()
 
@@ -404,6 +411,16 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 	writeFloat32Hash(h, c.FontSize)
 	writeStringHash(h, c.Align)
 	writeFloat32Hash(h, c.LineSpacing)
+	// Hash root shading settings only when non-auto so scenes that omit shading keep identical cache keys.
+	if len(rel) == 0 {
+		if shading := c.EffectiveShading(); shading != "auto" {
+			writeStringHash(h, "shading")
+			writeStringHash(h, shading)
+			if shading == "smooth" {
+				writeFloat32Hash(h, c.EffectiveSmoothAngle())
+			}
+		}
+	}
 
 	// Resolve and hash external Path3D curve in the shape's local space.
 	if (c.Shape == "polygon" && c.Mode == "path") || c.Shape == "tube" {

@@ -244,3 +244,102 @@ layers:
 		}
 	})
 }
+
+func TestCSGShadingCheck(t *testing.T) {
+	file := func(s string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(s)} }
+	t.Run("root combiner and standalone primitive are accepted", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"scenes/ok.scene.yaml": file(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: vase
+        csg: {shape: cylinder, radius: 1, height: 2, segments: 6, shading: flat}
+      - id: comb
+        csg: {shading: smooth, smoothAngle: 45}
+        children:
+          - id: a
+            csg: {shape: box, size: [2, 2, 2]}
+          - id: b
+            csg: {shape: cylinder, radius: 0.5, height: 3, op: subtract}
+`),
+		}
+		r := mustCheck(t, fsys)
+		if len(r.Problems) != 0 {
+			t.Fatalf("valid CSG shading rejected:\n%s", problems(r))
+		}
+	})
+
+	for name, tc := range map[string]struct {
+		scene string
+		line  int
+		want  string
+	}{
+		"shading on child primitive": {
+			scene: `version: 4
+layers:
+  - name: world
+    objects:
+      - id: comb
+        csg: {}
+        children:
+          - id: child
+            csg:
+              shape: box
+              size: [1, 1, 1]
+              shading: smooth
+`,
+			line: 12,
+			want: "only allowed on a root CSG object",
+		},
+		"smoothAngle on child primitive": {
+			scene: `version: 4
+layers:
+  - name: world
+    objects:
+      - id: comb
+        csg: {}
+        children:
+          - id: child
+            csg:
+              shape: box
+              size: [1, 1, 1]
+              smoothAngle: 45
+`,
+			line: 12,
+			want: "only allowed on a root CSG object",
+		},
+		"shading on nested combiner": {
+			scene: `version: 4
+layers:
+  - name: world
+    objects:
+      - id: outer
+        csg: {}
+        children:
+          - id: inner
+            csg:
+              shading: flat
+            children:
+              - id: leaf
+                csg: {shape: box, size: [1, 1, 1]}
+`,
+			line: 10,
+			want: "only allowed on a root CSG object",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fsys := fstest.MapFS{"scenes/bad.scene.yaml": file(tc.scene)}
+			r := mustCheck(t, fsys)
+			var found bool
+			for _, p := range r.Problems {
+				if p.File == "scenes/bad.scene.yaml" && p.Line == tc.line && strings.Contains(p.Message, tc.want) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("want problem containing %q at line %d, got:\n%s", tc.want, tc.line, problems(r))
+			}
+		})
+	}
+}
