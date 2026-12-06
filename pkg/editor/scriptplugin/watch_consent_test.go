@@ -200,6 +200,52 @@ registerCommand("nudge", "Nudge", () => moveObject("hero", 99, 99));
 	if !ed2.PluginEnabled("tidy") {
 		t.Fatal("previously consented plugin did not enable automatically on reopen")
 	}
+
+	// Escalating capabilities on disk while the consent dialog is open (before Allow) must not execute the unconsented capability.
+	dirEsc := writeScriptProject(t, "esc")
+	escSettings := filepath.Join(t.TempDir(), "esc-editor.yaml")
+	writeScriptPluginFile(t, dirEsc, "esc", "mod.yaml", manifest("dev.example.esc", "editor.command"))
+	writeScriptPluginFile(t, dirEsc, "esc", "plugin.ts", `import { registerCommand } from "editor";
+registerCommand("go", "Go", () => {});
+`)
+	var edEsc *editor.Editor
+	appEsc := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		var err error
+		edEsc, err = editor.New(nil, sceneformat.AtlasMap{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := edEsc.LoadSettings(escSettings); err != nil {
+			t.Fatal(err)
+		}
+		if err := edEsc.OpenProject(dirEsc); err != nil {
+			t.Fatal(err)
+		}
+		h := scriptplugin.New(cx, edEsc, scriptplugin.Options{RequireConsent: true})
+		if err := h.LoadProject(dirEsc); err != nil {
+			t.Fatal(err)
+		}
+		return editor.EditorView(cx, edEsc)
+	}, nsgotest.Size(1200, 800))
+	appEsc.Settle()
+	if !edEsc.PluginConsentOpen() {
+		t.Fatal("initial consent dialog did not open")
+	}
+	// Escalate mod.yaml before the user clicks Allow on the initial prompt.
+	writeScriptPluginFile(t, dirEsc, "esc", "mod.yaml", manifest("dev.example.esc", "editor.command, scene.edit"))
+	appEsc.Press("id:plugin-consent-allow")
+	appEsc.Settle()
+	if edEsc.PluginEnabled("esc") {
+		t.Fatal("plugin enabled despite mod.yaml escalating capabilities before Allow")
+	}
+	if !edEsc.PluginConsentOpen() || !appEsc.Exists("id:plugin-consent-cap-scene.edit") {
+		t.Fatal("consent dialog did not re-open for newly added scene.edit capability")
+	}
+	appEsc.Press("id:plugin-consent-allow")
+	appEsc.Settle()
+	if !edEsc.PluginEnabled("esc") {
+		t.Fatal("plugin did not enable after approving escalated capability")
+	}
 }
 
 func TestWatchProjectHotReloadsPanelCommandsAndKeepsHistory(t *testing.T) {

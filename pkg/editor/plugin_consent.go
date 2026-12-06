@@ -137,6 +137,12 @@ func (e *Editor) RevokeScriptPluginConsent(name string) error {
 	}
 	e.settings.ScriptPluginConsent = entries
 	e.settingsMu.Unlock()
+	if p := e.plugin(name); p != nil && p.RequireConsent {
+		e.turnPluginOff(p)
+		e.dropStalePluginTool()
+		e.dropStaleFocusedPluginPanel()
+		e.resyncPluginDocks()
+	}
 	if err := e.persistEditorSettings(); err != nil {
 		e.notify()
 		return err

@@ -117,6 +117,7 @@ func TestPluginConsentDialogAndUserSettingsPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	var enabledCount int
+	var disabledCount int
 	var consentedCount int
 	if err := ed.RegisterPlugin(editor.Plugin{
 		Name:           "tidy",
@@ -142,11 +143,17 @@ func TestPluginConsentDialogAndUserSettingsPersistence(t *testing.T) {
 					enabledCount++
 					return nil
 				},
+				OnDisable: func(*editor.Editor) {
+					disabledCount++
+				},
 			})
 		},
 		OnEnable: func(*editor.Editor) error {
 			enabledCount++
 			return nil
+		},
+		OnDisable: func(*editor.Editor) {
+			disabledCount++
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -219,6 +226,36 @@ func TestPluginConsentDialogAndUserSettingsPersistence(t *testing.T) {
 	}
 	if want := []string{"editor.command", "scene.edit"}; !reflect.DeepEqual(savedSettings.ScriptPluginConsent[0].Capabilities, want) {
 		t.Fatalf("saved capabilities = %v, want %v", savedSettings.ScriptPluginConsent[0].Capabilities, want)
+	}
+
+	// Revoking consent disables the active plugin (running OnDisable) and removes the persisted entry.
+	app.Post(func() {
+		if err := ed.RevokeScriptPluginConsent("tidy"); err != nil {
+			t.Error(err)
+		}
+	})
+	app.Settle()
+	if ed.PluginEnabled("tidy") || disabledCount != 1 {
+		t.Fatalf("after revoke: enabled=%v disabledCount=%d, want false and 1", ed.PluginEnabled("tidy"), disabledCount)
+	}
+	if ed.ScriptPluginConsented("tidy", []string{"editor.command"}) {
+		t.Fatal("consent remained after RevokeScriptPluginConsent")
+	}
+
+	// Re-granting consent via SetPluginEnabled + Allow re-enables and runs OnEnable again.
+	app.Post(func() {
+		if err := ed.SetPluginEnabled("tidy", true); err != nil {
+			t.Error(err)
+		}
+	})
+	app.Settle()
+	if !ed.PluginConsentOpen() {
+		t.Fatal("re-enabling after revoke did not open consent dialog")
+	}
+	app.Press("id:plugin-consent-allow")
+	app.Settle()
+	if !ed.PluginEnabled("tidy") || enabledCount != 2 {
+		t.Fatalf("after re-allow: enabled=%v enabledCount=%d, want true and 2", ed.PluginEnabled("tidy"), enabledCount)
 	}
 
 	// Project B does NOT inherit consent granted for Project A.

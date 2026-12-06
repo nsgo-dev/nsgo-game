@@ -263,7 +263,7 @@ func (h *Host) activateConsented(sp *scriptPlugin) error {
 		return sp.err
 	}
 	if sp.awaitingConsent {
-		return h.reloadNow(sp)
+		return h.Reload(sp.name)
 	}
 	return h.ed.ReplacePlugin(h.editorPlugin(sp))
 }

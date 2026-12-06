@@ -2043,6 +2043,10 @@ func (e *Editor) syncPluginLifecycle() []string {
 		name := e.enabledPlugins[i]
 		if _, ok := desiredReg[name]; !ok {
 			toDisable = append(toDisable, name)
+			continue
+		}
+		if p := e.plugin(name); p != nil && p.RequireConsent && !e.ScriptPluginConsented(name, p.capabilityNames()) {
+			toDisable = append(toDisable, name)
 		}
 	}
 	if len(toDisable) > 0 {

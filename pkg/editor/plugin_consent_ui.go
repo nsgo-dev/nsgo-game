@@ -9,7 +9,6 @@ import (
 
 // PluginConsentDialogView renders the modal dialog asking the user to review and allow a script plugin's requested capabilities before the plugin runs. Consent is stored in per-user editor settings, never in game.yaml.
 func PluginConsentDialogView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
-	pal := ed.Palette(cx)
 	isOpen := func() bool {
 		_ = rev.Get()
 		return ed.PluginConsentOpen()
@@ -22,8 +21,9 @@ func PluginConsentDialogView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 		}
 	}
 
-	body := core.Dynamic(func(*core.Scope) core.Node {
+	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		_ = rev.Get()
+		pal := ed.Palette(cx)
 		req := ed.PendingPluginConsent()
 		if req == nil {
 			return core.View{}
