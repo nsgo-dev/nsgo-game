@@ -19,12 +19,117 @@ const profile = budget.network_profile ?? {
   latency_ms: 150,
 }
 
+const PROBES = {
+  "examples/starburst": {
+    viewport: { width: 1280, height: 720 },
+    async waitFirstFrame(page, timeout) {
+      return page.evaluate(async (limit) => {
+        const deadline = performance.now() + limit
+        while (performance.now() < deadline) {
+          const canvas = document.querySelector('[data-testid="arena-canvas"]')
+          if (canvas) {
+            const rect = canvas.getBoundingClientRect()
+            if (rect.width > 0 && rect.height > 0) {
+              await new Promise((r) => requestAnimationFrame(r))
+              return performance.now()
+            }
+          }
+          await new Promise((r) => requestAnimationFrame(r))
+        }
+        throw new Error("timed out waiting for arena-canvas first frame")
+      }, timeout)
+    },
+    async waitFirstPlayable(page, timeout) {
+      return page.evaluate(async (limit) => {
+        const deadline = performance.now() + limit
+        while (performance.now() < deadline) {
+          const root = document.querySelector('[data-testid="starburst-root"]')
+          const wave = document.querySelector('[data-testid="hud-wave"]')
+          const pauseBtn = document.querySelector('[data-testid="btn-pause"]')
+          if (root && wave && pauseBtn) {
+            const waveRect = wave.getBoundingClientRect()
+            const pauseRect = pauseBtn.getBoundingClientRect()
+            if (waveRect.width > 0 && pauseRect.width > 0 && (wave.textContent ?? "").includes("WAVE")) {
+              await new Promise((r) => requestAnimationFrame(r))
+              return performance.now()
+            }
+          }
+          await new Promise((r) => requestAnimationFrame(r))
+        }
+        throw new Error("timed out waiting for Starburst playable HUD")
+      }, timeout)
+    },
+    async verifyInteractive(page) {
+      await page.locator('[data-testid="btn-pause"]').click({ timeout: 10_000 })
+      await page.locator('[data-testid="overlay-title"]').waitFor({ state: "visible", timeout: 10_000 })
+      const overlayTitle = await page.locator('[data-testid="overlay-title"]').innerText()
+      if (!overlayTitle.includes("PAUSED")) {
+        throw new Error(`expected PAUSED overlay after clicking pause button, got ${JSON.stringify(overlayTitle)}`)
+      }
+    },
+  },
+  "template/tap2d/template": {
+    viewport: { width: 420, height: 720 },
+    async waitFirstFrame(page, timeout) {
+      return page.evaluate(async (limit) => {
+        const deadline = performance.now() + limit
+        while (performance.now() < deadline) {
+          const canvas = document.querySelector('[data-testid="game-canvas"]')
+          if (canvas) {
+            const rect = canvas.getBoundingClientRect()
+            if (rect.width > 0 && rect.height > 0) {
+              await new Promise((r) => requestAnimationFrame(r))
+              return performance.now()
+            }
+          }
+          await new Promise((r) => requestAnimationFrame(r))
+        }
+        throw new Error("timed out waiting for game-canvas first frame")
+      }, timeout)
+    },
+    async waitFirstPlayable(page, timeout) {
+      return page.evaluate(async (limit) => {
+        const deadline = performance.now() + limit
+        while (performance.now() < deadline) {
+          const loading = document.querySelector('[data-testid="loading-screen"]')
+          const canvas = document.querySelector('[data-testid="game-canvas"]')
+          const score = document.querySelector('[data-testid="score"]')
+          if (!loading && canvas && score) {
+            const canvasRect = canvas.getBoundingClientRect()
+            const scoreRect = score.getBoundingClientRect()
+            if (canvasRect.width > 0 && scoreRect.width > 0 && (score.textContent ?? "").includes("Score: 0")) {
+              await new Promise((r) => requestAnimationFrame(r))
+              return performance.now()
+            }
+          }
+          await new Promise((r) => requestAnimationFrame(r))
+        }
+        throw new Error("timed out waiting for Tap2D playable HUD")
+      }, timeout)
+    },
+    async verifyInteractive(page) {
+      await page.locator('[data-testid="game-canvas"]').click({ position: { x: 210, y: 300 }, timeout: 10_000 })
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="score"]')?.textContent ?? "").includes("Score: 1"),
+        undefined,
+        { timeout: 10_000 },
+      )
+    },
+  },
+}
+
+const probe = PROBES[budget.target ?? "examples/starburst"]
+if (!probe) {
+  console.error(`unsupported startup target ${JSON.stringify(budget.target)}; supported targets: ${Object.keys(PROBES).join(", ")}`)
+  process.exit(2)
+}
+
 const server = await serveBundle(webDir)
 const { url } = server
 
 const browser = await launchChromium(chromium)
 try {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+  const context = await browser.newContext({ viewport: probe.viewport })
   const page = await context.newPage()
   const errors = []
   page.on("pageerror", (error) => errors.push(error.message))
@@ -54,44 +159,8 @@ try {
   const timeoutMs = Math.max(90_000, Math.ceil((budget.max_first_playable_ms ?? 45_000) * 2))
   await page.goto(url, { waitUntil: "commit", timeout: timeoutMs })
 
-  // Time to first frame: Starburst's canvas is mounted with non-zero dimensions
-  // and has completed an animation frame paint.
-  const firstFrameMs = await page.evaluate(async (timeout) => {
-    const deadline = performance.now() + timeout
-    while (performance.now() < deadline) {
-      const canvas = document.querySelector('[data-testid="arena-canvas"]')
-      if (canvas) {
-        const rect = canvas.getBoundingClientRect()
-        if (rect.width > 0 && rect.height > 0) {
-          await new Promise((r) => requestAnimationFrame(r))
-          return performance.now()
-        }
-      }
-      await new Promise((r) => requestAnimationFrame(r))
-    }
-    throw new Error("timed out waiting for arena-canvas first frame")
-  }, timeoutMs)
-
-  // Time to first playable: Starburst's playable HUD and controls are visible
-  // and painted alongside the active arena canvas.
-  const firstPlayableMs = await page.evaluate(async (timeout) => {
-    const deadline = performance.now() + timeout
-    while (performance.now() < deadline) {
-      const root = document.querySelector('[data-testid="starburst-root"]')
-      const wave = document.querySelector('[data-testid="hud-wave"]')
-      const pauseBtn = document.querySelector('[data-testid="btn-pause"]')
-      if (root && wave && pauseBtn) {
-        const waveRect = wave.getBoundingClientRect()
-        const pauseRect = pauseBtn.getBoundingClientRect()
-        if (waveRect.width > 0 && pauseRect.width > 0 && (wave.textContent ?? "").includes("WAVE")) {
-          await new Promise((r) => requestAnimationFrame(r))
-          return performance.now()
-        }
-      }
-      await new Promise((r) => requestAnimationFrame(r))
-    }
-    throw new Error("timed out waiting for Starburst playable HUD")
-  }, timeoutMs)
+  const firstFrameMs = await probe.waitFirstFrame(page, timeoutMs)
+  const firstPlayableMs = await probe.waitFirstPlayable(page, timeoutMs)
 
   // Gather resource timing for the .wasm module.
   const wasmStats = await page.evaluate(() => {
@@ -105,12 +174,7 @@ try {
   })
 
   // Confirm interactivity after recording timings so the check does not inflate measurements.
-  await page.locator('[data-testid="btn-pause"]').click({ timeout: 10_000 })
-  await page.locator('[data-testid="overlay-title"]').waitFor({ state: "visible", timeout: 10_000 })
-  const overlayTitle = await page.locator('[data-testid="overlay-title"]').innerText()
-  if (!overlayTitle.includes("PAUSED")) {
-    throw new Error(`expected PAUSED overlay after clicking pause button, got ${JSON.stringify(overlayTitle)}`)
-  }
+  await probe.verifyInteractive(page)
 
   if (errors.length > 0) {
     throw new Error(`browser page errors: ${errors.join("; ")}`)

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "target": "template/tap2d/template",
+  "platform": "web",
+  "network_profile": {
+    "name": "slow-4g",
+    "download_bps": 200000,
+    "upload_bps": 93750,
+    "latency_ms": 150
+  },
+  "max_first_frame_ms": 34500,
+  "max_first_playable_ms": 35000,
+  "note": "Web startup budget for template/tap2d/template under slow-4G throttling (1.6 Mbps down / 750 Kbps up / 150 ms RTT) serving precompressed Brotli .wasm. Current baseline measured 27.00 s first frame / 27.01 s first playable (4.91 MiB br); budget adds ~25% headroom for CI runner CPU and Chromium scheduling variance."
+}

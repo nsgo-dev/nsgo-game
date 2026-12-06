@@ -1,0 +1,7 @@
+{
+  "target": "template/tap2d/template",
+  "ldflags": "-s -w",
+  "max_raw_bytes": 26990000,
+  "max_gzip_bytes": 6490000,
+  "note": "Tap2D template WebAssembly release baseline measured 24.51 MiB (25703250 B) raw / 5.89 MiB (6180510 B) gzipped from template/tap2d/template (game release -target web with GOOS=js GOARCH=wasm, -trimpath and -ldflags=\"-s -w\"). Budget adds 5% headroom."
+}

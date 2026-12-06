@@ -50,7 +50,7 @@ func TestMeasureWasmAndBudgetEvaluation(t *testing.T) {
 }
 
 func TestLoadBudget(t *testing.T) {
-	for _, name := range []string{"web-budget.json", "caverun-web-budget.json"} {
+	for _, name := range []string{"web-budget.json", "caverun-web-budget.json", "tap2d-web-budget.json"} {
 		p := filepath.Join("..", "..", "..", "benchmarks", name)
 		b, err := LoadBudget(p)
 		if err != nil {

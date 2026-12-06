@@ -1,13 +1,13 @@
 # startupcheck
 
-`tools/startupcheck` measures web startup timings for a built NSGo game bundle in headless Chromium under throttled network conditions and evaluates the result against a JSON startup budget (such as `benchmarks/startup-budget.json`).
+`tools/startupcheck` measures web startup timings for a built NSGo game bundle in headless Chromium under throttled network conditions and evaluates the result against a JSON startup budget (such as `benchmarks/startup-budget.json` for `examples/starburst` or `benchmarks/tap2d-startup-budget.json` for `template/tap2d/template`).
 
 ## Usage
 
 Run from the repository root:
 
 ```sh
-# 1. Build Starburst for the web
+# 1. Build Starburst (or template/tap2d/template) for the web
 go run ./cmd/game release -target web -output examples/starburst/.startupcheck-web examples/starburst
 web_dir=$(find examples/starburst/.startupcheck-web -maxdepth 1 -type d -name '*-web' -print -quit)
 
@@ -15,6 +15,8 @@ web_dir=$(find examples/starburst/.startupcheck-web -maxdepth 1 -type d -name '*
 bunx --bun --package=playwright@1.65.1 node tools/startupcheck/measure-web.mjs "$web_dir" benchmarks/startup-budget.json \
   | go run ./tools/startupcheck -budget benchmarks/startup-budget.json -markdown
 ```
+
+For `template/tap2d/template`, build `template/tap2d/template` with `game release -target web` and pass `benchmarks/tap2d-startup-budget.json` to both `measure-web.mjs` and `go run ./tools/startupcheck`.
 
 Set `CHROMIUM_EXECUTABLE_PATH` when running locally against an existing Chrome or Chromium binary instead of Playwright's downloaded browser.
 

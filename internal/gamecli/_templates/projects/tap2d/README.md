@@ -18,11 +18,11 @@ If a write fails, choose **Retry save** to write the current best score. Free up
 ## Files
 
 - `resources/data/difficulty.yaml` is versioned, strict YAML for the starting speed, score ramp, obstacle gap and obstacle width, loaded asynchronously at startup through `assets.Manager` and `assets.LoadingScreen`.
-- `difficulty.go` loads and validates that data with unknown fields refused.
-- `run.go` contains deterministic, clock-driven run rules that can be tested without a window.
-- `game.go` binds the run to a fixed-step `game.Loop`, a touch canvas, a native score HUD and `save.Store`.
-- `notice.go` and `strings/` show English or Chinese save guidance and copyable details.
-- `game_test.go` tests score and retry behavior, difficulty ramping, obstacle motion and canvas output.
+- `difficulty.go` loads and validates that data with unknown fields, non-finite numbers and trailing documents refused.
+- `run.go` contains deterministic, clock-driven run rules (including one-shot continue danger clearing) that can be tested without a window.
+- `game.go` binds the run to a fixed-step `game.Loop`, a full-screen touch and mouse arena, `input.Actions`, `input.Haptics`, a localized game-over screen with retry and optional `liveops.Ads` rewarded continue and frequency-capped interstitial hooks, a native score HUD and `save.Store`.
+- `notice.go` and `strings/` show English or Chinese game-over copy, save guidance and copyable details.
+- `game_test.go` tests touch, mouse and Space playthroughs to game over and retry, haptics, rewarded continue and capped interstitial ad hooks, difficulty validation, obstacle motion and canvas output.
 
 Debug the game's Go code with [Delve](https://github.com/go-delve/delve) (`dlv` on `PATH`):
 
@@ -32,7 +32,7 @@ go tool nsgo dev -target native -debug
 
 Attach from VS Code with the `Attach to game` configuration in `.vscode/launch.json`, replacing `40000` with the port in Delve's `API server listening at` line, or from GoLand with a **Go Remote** configuration at the same host and port.
 
-Run the headless tests with `go tool nsgo test ./...`, or launch the template with `go tool nsgo dev`. Replace the procedural rectangles in `game.go` with the game's art and connect an ad or analytics service at the `tapGame` hooks when those platform packages are available.
+Run the headless tests with `go tool nsgo test ./...`, or launch the template with `go tool nsgo dev`. Replace the procedural rectangles in `game.go` with the game's art and pass a `liveops.AdHost` (such as a web portal or mini-game ad host) into `tapOptions` to enable the rewarded Continue button and frequency-capped retry interstitials.
 
 ## Performance and retry budget
 
@@ -42,4 +42,4 @@ The fixed-step loop is benchmarked without a renderer:
 go tool nsgo test -run '^$' -bench '^BenchmarkRunStep$' ./...
 ```
 
-The benchmark resets the run at game over, so it includes the same in-memory retry path used by a player. `TestRetryIsPlayableOnTheNextFixedFrame` advances exactly one 60 Hz step after a game-over tap and verifies that the next tap is playable without a loading screen. Keep the web build small by retaining the procedural art and the single gameplay asset group. Compare the release WebAssembly artifact's size before and after adding a dependency.
+The benchmark resets the run at game over, so it includes the same in-memory retry path used by a player. `TestRetryIsPlayableOnTheNextFixedFrame` advances exactly one 60 Hz step after a game-over tap and verifies that the next tap is playable without a loading screen. Keep the web build small by retaining the procedural art and the single gameplay asset group. Compare the release WebAssembly artifact's size before and after adding a dependency; the repository enforces the release `.wasm` size and slow-4G startup budgets in CI (`benchmarks/tap2d-web-budget.json` and `benchmarks/tap2d-startup-budget.json`).

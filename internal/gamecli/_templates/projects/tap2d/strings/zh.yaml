@@ -2,6 +2,10 @@
 version: 1
 locale: zh
 strings:
+  gameover.continue: 继续游戏
+  gameover.retry: 重试
+  gameover.summary: 得分 {score} · 最高 {best}
+  gameover.title: 游戏结束
   loading.title: 正在加载 Tap2D
   save.copy: 复制详情
   save.damaged: 最高分存档已损坏

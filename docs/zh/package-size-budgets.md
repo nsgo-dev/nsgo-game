@@ -28,6 +28,7 @@
 
 - [`benchmarks/web-budget.json`](../../benchmarks/web-budget.json)：四包探针 `./internal/sizeprobe` 原始 `.wasm` 7.82 MiB / gzip 后 2.09 MiB
 - [`benchmarks/caverun-web-budget.json`](../../benchmarks/caverun-web-budget.json)：Cave Run 原始 `.wasm` 29.98 MiB / gzip 后 7.17 MiB
+- [`benchmarks/tap2d-web-budget.json`](../../benchmarks/tap2d-web-budget.json)：Tap2D 模板原始 `.wasm` 25.74 MiB / gzip 后 6.19 MiB
 - [`benchmarks/caverun-android-aab-budget.json`](../../benchmarks/caverun-android-aab-budget.json)：Cave Run `.aab` 总计 8.97 MiB / 每 ABI 7.72 MiB
 - [`benchmarks/android-aab-budget.json`](../../benchmarks/android-aab-budget.json)：`./internal/sizeprobe` `.aab` 总计 3.10 MiB / 单 ABI 2.21 MiB
 - [`benchmarks/ios-ipa-budget.json`](../../benchmarks/ios-ipa-budget.json)：`./internal/sizeprobe` `.ipa` 总计 1.78 MiB / 主程序 1.77 MiB
@@ -128,10 +129,12 @@ go run github.com/nsgo-dev/game/cmd/game size -kind aab release/MyGame.aab
 
 1. **`web-size-budget`**（`ubuntu-24.04`）：构建 `GOOS=js GOARCH=wasm` 的 `./internal/sizeprobe`，对照 `benchmarks/web-budget.json` 检查体积。
 2. **`caverun-web-size-budget`**（`ubuntu-24.04`）：执行 `game release -target web` 构建 `examples/caverun`，再对照 `benchmarks/caverun-web-budget.json` 检查生成的 `.wasm`。
-3. **`caverun-android-size-budget`**（`ubuntu-24.04`）：构建 Cave Run 商店 AAB，对照 `benchmarks/caverun-android-aab-budget.json` 检查体积。
-4. **`android-size-budget`**（`ubuntu-24.04`）：执行 `go tool nsgo build -target android -channel store ./internal/sizeprobe`，对照 `benchmarks/android-aab-budget.json` 检查生成的 `.aab`，并将 Markdown 报告写入 `$GITHUB_STEP_SUMMARY`。
-5. **`macos`**（`macos-15`）：在 macOS 测试套件之后执行 `go tool nsgo build -target ios ./internal/sizeprobe`，对照 `benchmarks/ios-ipa-budget.json` 检查生成的 `.ipa`，并将 Markdown 报告写入 `$GITHUB_STEP_SUMMARY`，即使前面的测试失败也会执行。CI 工作流的 `Test (macOS)` 任务会在每个拉取请求上检查 `ios` 和 `ios_simulator` 两个目标。
-6. **`starburst-web-startup-budget`**（`ubuntu-24.04`）：执行 `game release -target web` 构建 `examples/starburst`，通过本地 HTTP 服务提供预压缩资源，使用无头 Chromium 按 [`benchmarks/startup-budget.json`](../../benchmarks/startup-budget.json) 中的慢速 4G 网络配置测量首帧与首次可玩时间，对照预算校验并将 Markdown 报告写入 `$GITHUB_STEP_SUMMARY`。
+3. **`tap2d-web-size-budget`**（`ubuntu-24.04`）：执行 `game release -target web` 构建 `template/tap2d/template`，再对照 `benchmarks/tap2d-web-budget.json` 检查生成的 `.wasm`。
+4. **`caverun-android-size-budget`**（`ubuntu-24.04`）：构建 Cave Run 商店 AAB，对照 `benchmarks/caverun-android-aab-budget.json` 检查体积。
+5. **`android-size-budget`**（`ubuntu-24.04`）：执行 `go tool nsgo build -target android -channel store ./internal/sizeprobe`，对照 `benchmarks/android-aab-budget.json` 检查生成的 `.aab`，并将 Markdown 报告写入 `$GITHUB_STEP_SUMMARY`。
+6. **`macos`**（`macos-15`）：在 macOS 测试套件之后执行 `go tool nsgo build -target ios ./internal/sizeprobe`，对照 `benchmarks/ios-ipa-budget.json` 检查生成的 `.ipa`，并将 Markdown 报告写入 `$GITHUB_STEP_SUMMARY`，即使前面的测试失败也会执行。CI 工作流的 `Test (macOS)` 任务会在每个拉取请求上检查 `ios` 和 `ios_simulator` 两个目标。
+7. **`starburst-web-startup-budget`**（`ubuntu-24.04`）：执行 `game release -target web` 构建 `examples/starburst`，通过本地 HTTP 服务提供预压缩资源，使用无头 Chromium 按 [`benchmarks/startup-budget.json`](../../benchmarks/startup-budget.json) 中的慢速 4G 网络配置测量首帧与首次可玩时间，对照预算校验并将 Markdown 报告写入 `$GITHUB_STEP_SUMMARY`。
+8. **`tap2d-web-startup-budget`**（`ubuntu-24.04`）：执行 `game release -target web` 构建 `template/tap2d/template`，通过本地 HTTP 服务提供预压缩资源，使用无头 Chromium 按 [`benchmarks/tap2d-startup-budget.json`](../../benchmarks/tap2d-startup-budget.json) 中的慢速 4G 网络配置测量首帧、首次可玩时间并验证首次点击响应，对照预算校验并将 Markdown 报告写入 `$GITHUB_STEP_SUMMARY`。
 
 ## 启动时间预算
 

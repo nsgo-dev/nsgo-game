@@ -165,13 +165,23 @@ func TestDecodeMeasurementRejectsUnknownAndInvalid(t *testing.T) {
 }
 
 func TestRepositoryStartupBudgetFileIsValid(t *testing.T) {
-	budgetPath := filepath.Join("..", "..", "benchmarks", "startup-budget.json")
-	b, err := LoadBudget(budgetPath)
-	if err != nil {
-		t.Fatalf("LoadBudget(%s): %v", budgetPath, err)
-	}
-	if b.Target != "examples/starburst" || b.Platform != "web" || b.NetworkProfile == nil {
-		t.Fatalf("unexpected repo startup budget: %+v", b)
+	for _, tc := range []struct {
+		file   string
+		target string
+	}{
+		{"startup-budget.json", "examples/starburst"},
+		{"tap2d-startup-budget.json", "template/tap2d/template"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			budgetPath := filepath.Join("..", "..", "benchmarks", tc.file)
+			b, err := LoadBudget(budgetPath)
+			if err != nil {
+				t.Fatalf("LoadBudget(%s): %v", budgetPath, err)
+			}
+			if b.Target != tc.target || b.Platform != "web" || b.NetworkProfile == nil {
+				t.Fatalf("unexpected repo startup budget: %+v", b)
+			}
+		})
 	}
 }
 

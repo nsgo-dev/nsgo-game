@@ -28,6 +28,7 @@ For this repository's CI gates, tighter baseline files (each set to a fresh meas
 
 - [`benchmarks/web-budget.json`](../../benchmarks/web-budget.json): 7.82 MiB raw / 2.09 MiB gzipped `.wasm` for the four-package `./internal/sizeprobe` probe
 - [`benchmarks/caverun-web-budget.json`](../../benchmarks/caverun-web-budget.json): 29.98 MiB raw / 7.17 MiB gzipped Cave Run `.wasm`
+- [`benchmarks/tap2d-web-budget.json`](../../benchmarks/tap2d-web-budget.json): 25.74 MiB raw / 6.19 MiB gzipped Tap2D template `.wasm`
 - [`benchmarks/caverun-android-aab-budget.json`](../../benchmarks/caverun-android-aab-budget.json): 8.97 MiB total / 7.72 MiB per ABI Cave Run `.aab`
 - [`benchmarks/android-aab-budget.json`](../../benchmarks/android-aab-budget.json): 3.10 MiB total `.aab` / 2.21 MiB per ABI for `./internal/sizeprobe`
 - [`benchmarks/ios-ipa-budget.json`](../../benchmarks/ios-ipa-budget.json): 1.78 MiB total `.ipa` / 1.77 MiB executable for `./internal/sizeprobe`
@@ -128,10 +129,12 @@ Any omitted or `<= 0` field is left unbounded.
 
 1. **`web-size-budget`** (`ubuntu-24.04`): builds `./internal/sizeprobe` for `GOOS=js GOARCH=wasm` and checks `benchmarks/web-budget.json`.
 2. **`caverun-web-size-budget`** (`ubuntu-24.04`): runs `game release -target web` for `examples/caverun`, then checks its generated `.wasm` against `benchmarks/caverun-web-budget.json`.
-3. **`caverun-android-size-budget`** (`ubuntu-24.04`): builds Cave Run's store AAB and checks it against `benchmarks/caverun-android-aab-budget.json`.
-4. **`android-size-budget`** (`ubuntu-24.04`): runs `go tool nsgo build -target android -channel store ./internal/sizeprobe`, inspects the generated `.aab` against `benchmarks/android-aab-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`.
-5. **`macos`** (`macos-15`): after the macOS test suite, runs `go tool nsgo build -target ios ./internal/sizeprobe`, inspects the generated `.ipa` against `benchmarks/ios-ipa-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`, even when the tests failed. The CI workflow's `Test (macOS)` job vets the `ios` and `ios_simulator` targets on every pull request.
-6. **`starburst-web-startup-budget`** (`ubuntu-24.04`): runs `game release -target web` for `examples/starburst`, serves the precompressed bundle over local HTTP, launches headless Chromium throttled to the slow-4G profile in [`benchmarks/startup-budget.json`](../../benchmarks/startup-budget.json), verifies first frame and first playable timings against the stored budget, and appends the Markdown summary to `$GITHUB_STEP_SUMMARY`.
+3. **`tap2d-web-size-budget`** (`ubuntu-24.04`): runs `game release -target web` for `template/tap2d/template`, then checks its generated `.wasm` against `benchmarks/tap2d-web-budget.json`.
+4. **`caverun-android-size-budget`** (`ubuntu-24.04`): builds Cave Run's store AAB and checks it against `benchmarks/caverun-android-aab-budget.json`.
+5. **`android-size-budget`** (`ubuntu-24.04`): runs `go tool nsgo build -target android -channel store ./internal/sizeprobe`, inspects the generated `.aab` against `benchmarks/android-aab-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`.
+6. **`macos`** (`macos-15`): after the macOS test suite, runs `go tool nsgo build -target ios ./internal/sizeprobe`, inspects the generated `.ipa` against `benchmarks/ios-ipa-budget.json`, and appends the Markdown report to `$GITHUB_STEP_SUMMARY`, even when the tests failed. The CI workflow's `Test (macOS)` job vets the `ios` and `ios_simulator` targets on every pull request.
+7. **`starburst-web-startup-budget`** (`ubuntu-24.04`): runs `game release -target web` for `examples/starburst`, serves the precompressed bundle over local HTTP, launches headless Chromium throttled to the slow-4G profile in [`benchmarks/startup-budget.json`](../../benchmarks/startup-budget.json), verifies first frame and first playable timings against the stored budget, and appends the Markdown summary to `$GITHUB_STEP_SUMMARY`.
+8. **`tap2d-web-startup-budget`** (`ubuntu-24.04`): runs `game release -target web` for `template/tap2d/template`, serves the precompressed bundle over local HTTP, launches headless Chromium throttled to the slow-4G profile in [`benchmarks/tap2d-startup-budget.json`](../../benchmarks/tap2d-startup-budget.json), verifies first frame, first playable and interactive tap timings against the stored budget, and appends the Markdown summary to `$GITHUB_STEP_SUMMARY`.
 
 ## Startup time budgets
 

@@ -2,6 +2,10 @@
 version: 1
 locale: en
 strings:
+  gameover.continue: Continue
+  gameover.retry: Retry
+  gameover.summary: Score {score} · Best {best}
+  gameover.title: Game Over
   loading.title: Loading Tap2D
   save.copy: Copy details
   save.damaged: Your best-score save is damaged

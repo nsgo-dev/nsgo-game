@@ -294,6 +294,72 @@ jobs:
             go tool game size -kind wasm -budget benchmarks/caverun-web-budget.json -wasm "$wasm" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
+  tap2d-web-size-budget:
+    name: Tap2D WebAssembly size budget
+    needs: base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            template/tap2d/template/go.sum
+            go.sum
+      - name: Build Tap2D web bundle and check size budget
+        env:
+          BASE_SHA: ${{ needs.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          base_root=""
+          base_dir=""
+          base_json=""
+          cleanup() {
+            rm -rf template/tap2d/template/.sizecheck-web
+            if [ -n "$base_dir" ]; then
+              git worktree remove --force "$base_dir" >/dev/null 2>&1 || true
+            fi
+            if [ -n "$base_root" ]; then
+              rm -rf "$base_root"
+            fi
+          }
+          trap cleanup EXIT
+          if [ -n "${BASE_SHA:-}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            base_root=$(mktemp -d)
+            base_dir="$base_root/worktree"
+            candidate="$base_root/base.json"
+            if git worktree add --detach "$base_dir" "$BASE_SHA" >/dev/null 2>&1; then
+              (
+                cd "$base_dir"
+                go run ./cmd/game release -target web -output "$base_root/base-web" template/tap2d/template >/dev/null 2>&1
+                base_wasm=$(find "$base_root/base-web" -type f -name '*.wasm' -print -quit)
+                [ -n "$base_wasm" ]
+                go tool game size -kind wasm -budget benchmarks/tap2d-web-budget.json -wasm "$base_wasm" -json > "$candidate" 2>/dev/null
+              ) || true
+              if [ -s "$candidate" ] && grep -q '"raw_bytes"' "$candidate"; then
+                base_json="$candidate"
+              fi
+            fi
+          fi
+          go run ./cmd/game release -target web -output template/tap2d/template/.sizecheck-web template/tap2d/template
+          wasm=$(find template/tap2d/template/.sizecheck-web -type f -name '*.wasm' -print -quit)
+          if [ -z "$wasm" ]; then
+            echo "no Tap2D WebAssembly binary produced" >&2
+            exit 1
+          fi
+          if [ -n "$base_json" ]; then
+            go tool game size -kind wasm -budget benchmarks/tap2d-web-budget.json -wasm "$wasm" -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            go tool game size -kind wasm -budget benchmarks/tap2d-web-budget.json -wasm "$wasm" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   caverun-android-size-budget:
     name: Cave Run Android AAB size budget
     needs: base
@@ -469,6 +535,53 @@ jobs:
           measured="$out_dir/measured.json"
           bunx --bun --package=playwright@1.65.1 node tools/startupcheck/measure-web.mjs "$web_dir" benchmarks/startup-budget.json > "$measured"
           go run ./tools/startupcheck -budget benchmarks/startup-budget.json -measured "$measured" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
+  tap2d-web-startup-budget:
+    name: Tap2D web startup budget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            template/tap2d/template/go.sum
+            tools/go.sum
+            go.sum
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-1.65.1-chromium
+      - name: Install Chromium
+        run: bunx --bun --package=playwright@1.65.1 playwright install --with-deps chromium
+      - name: Build Tap2D for the web and check startup budget
+        run: |
+          set -euo pipefail
+          out_dir=$(mktemp -d)
+          cleanup() {
+            rm -rf "$out_dir"
+          }
+          trap cleanup EXIT
+          go run ./cmd/game release -target web -output "$out_dir" template/tap2d/template
+          web_dir=$(find "$out_dir" -maxdepth 1 -type d -name '*-web' -print -quit)
+          if [ -z "$web_dir" ]; then
+            echo "no Tap2D web bundle directory produced" >&2
+            exit 1
+          fi
+          measured="$out_dir/measured.json"
+          bunx --bun --package=playwright@1.65.1 node tools/startupcheck/measure-web.mjs "$web_dir" benchmarks/tap2d-startup-budget.json > "$measured"
+          go run ./tools/startupcheck -budget benchmarks/tap2d-startup-budget.json -measured "$measured" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
   # One Mac for the whole suite and the tools module on macOS, the iOS IPA size budget and Cave Run's Steam depots; ci.yml's Test (macOS) vets iOS and tests the examples on every change.
   macos:

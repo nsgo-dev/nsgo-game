@@ -9,6 +9,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/assets"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/game/pkg/online/liveops"
 	"github.com/nsgo-dev/game/pkg/quality"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/nsgo/base"
@@ -17,9 +18,11 @@ import (
 )
 
 const (
-	actionTap  = "tap"
-	bestKey    = "best"
-	bestPrefix = "tap2d"
+	actionTap           = "tap"
+	bestKey             = "best"
+	bestPrefix          = "tap2d"
+	adPlacementContinue = "continue"
+	adPlacementRetry    = "retry"
 	// firstFrameBackground is the color behind the arena, which nsgo.yaml's launch screen matches so a cold start does not flash a different color.
 	firstFrameBackground = 0x111827
 )
@@ -28,20 +31,40 @@ type bestScore struct {
 	Best int `json:"best"`
 }
 
+// tapOptions configures optional platform hooks such as a liveops.AdHost for rewarded continues and frequency-capped interstitials. Leaving them empty keeps the template self-contained with no-op ad hooks.
+type tapOptions struct {
+	adHost   liveops.AdHost
+	adConfig *liveops.AdsConfig
+	adNow    func() time.Time
+	onHaptic func(core.Haptic)
+}
+
 type tapGame struct {
-	run            *run
-	actions        *input.Actions
-	store          *save.Store
-	quality        *quality.Selector
-	score          *core.Signal[int]
-	best           *core.Signal[int]
-	frame          *core.Signal[uint64]
-	canvasScale    *core.Signal[float32]
-	canvasSampling *core.Signal[core.ImageSampling]
-	saveNotice     *core.Signal[saveNotice]
+	run               *run
+	actions           *input.Actions
+	haptics           *input.Haptics
+	store             *save.Store
+	quality           *quality.Selector
+	ads               *liveops.Ads
+	loop              *game.Loop
+	adShowing         bool
+	touching          bool
+	suppressNextPress bool
+	score             *core.Signal[int]
+	best              *core.Signal[int]
+	gameOver          *core.Signal[bool]
+	canContinue       *core.Signal[bool]
+	frame             *core.Signal[uint64]
+	canvasScale       *core.Signal[float32]
+	canvasSampling    *core.Signal[core.ImageSampling]
+	saveNotice        *core.Signal[saveNotice]
 }
 
 func Root(cx *core.Scope) core.Node {
+	return newTapRoot(cx, tapOptions{})
+}
+
+func newTapRoot(cx *core.Scope, opts tapOptions) core.Node {
 	desktop.SetTitle(cx, Project.Title())
 	cx.RequestOrientation(core.OrientationPortrait)
 	mgr := assets.NewManager(cx)
@@ -54,17 +77,37 @@ func Root(cx *core.Scope) core.Node {
 	if err != nil {
 		panic(err)
 	}
+	haptics := input.NewHaptics(cx)
+	if opts.onHaptic != nil {
+		haptics.OnHaptic = opts.onHaptic
+	}
+	actions := input.NewActions()
 	g := &tapGame{
 		run:            newRun(defaultDifficulty()),
-		actions:        input.NewActions(),
+		actions:        actions,
+		haptics:        haptics,
 		store:          save.NewStorageStore(cx.Storage(), bestPrefix, save.WithVersion(1)),
 		quality:        qual,
 		score:          core.NewSignal(cx, 0),
 		best:           core.NewSignal(cx, 0),
+		gameOver:       core.NewSignal(cx, false),
+		canContinue:    core.NewSignal(cx, false),
 		frame:          core.NewSignal(cx, uint64(0)),
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
 		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
 		saveNotice:     core.NewSignal(cx, saveNotice{}),
+	}
+	if opts.adHost != nil {
+		g.ads = liveops.NewAds(liveops.AdsOptions{
+			Host:    opts.adHost,
+			Config:  opts.adConfig,
+			Now:     opts.adNow,
+			Actions: g.actions,
+			Hooks: liveops.BreakHooks{
+				Pause:  g.pauseForAd,
+				Resume: g.resumeFromAd,
+			},
+		})
 	}
 	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
@@ -82,6 +125,7 @@ func Root(cx *core.Scope) core.Node {
 				g.actions.WatchKeys(playScope)
 				g.actions.WatchGamepads(playScope)
 				loop := &game.Loop{Rate: 60, Update: g.update, FrameTime: func(dt time.Duration) { g.quality.Observe(dt) }, Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) }}
+				g.loop = loop
 				loop.Run(playScope)
 				return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 					core.Show{
@@ -114,19 +158,166 @@ func Root(cx *core.Scope) core.Node {
 
 func (g *tapGame) arenaView() core.Node {
 	return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1)}, Children: []core.Node{
-		core.Canvas{TestID: "game-canvas", Label: "Tap arena", ResolutionScaleFunc: g.canvasScale.Get, SamplingFunc: g.canvasSampling.Get, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0)}, OnPress: func(core.PressEvent) { g.tap() }, Draw: func(d *core.Drawing, size core.Size) { g.draw(d, size) }},
-		hud(g.score, g.best, g.run, g.reset),
+		core.View{
+			TestID:  "arena",
+			NoFocus: true,
+			Style:   core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0)},
+			OnTouch: func(ev core.TouchEvent) {
+				switch ev.Phase {
+				case core.TouchStart:
+					g.touching = true
+					g.suppressNextPress = true
+					g.tap()
+				case core.TouchEnd, core.TouchCancel:
+					g.touching = false
+					if ev.Phase == core.TouchCancel {
+						g.suppressNextPress = false
+					}
+				}
+			},
+			OnMouseDown: func(ev core.MouseButtonEvent) {
+				if ev.Button == core.MouseButtonLeft && !g.touching {
+					g.suppressNextPress = true
+					g.tap()
+				}
+			},
+			OnMouseLeave: func(core.MouseEvent) {
+				g.suppressNextPress = false
+			},
+			Children: []core.Node{
+				core.Canvas{
+					TestID:              "game-canvas",
+					Label:               "Tap arena",
+					ResolutionScaleFunc: g.canvasScale.Get,
+					SamplingFunc:        g.canvasSampling.Get,
+					Style:               core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+					OnPress: func(ev core.PressEvent) {
+						if g.suppressNextPress {
+							g.suppressNextPress = false
+							return
+						}
+						if !ev.Keyboard {
+							g.tap()
+						}
+					},
+					Draw: func(d *core.Drawing, size core.Size) { g.draw(d, size) },
+				},
+			},
+		},
+		g.hudView(),
+		core.Show{
+			When: g.gameOver.Get,
+			Then: g.gameOverView,
+		},
 	}}
 }
 
-func hud(score, best *core.Signal[int], r *run, reset func()) core.Node {
+func (g *tapGame) hudView() core.Node {
 	return core.View{PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Direction: core.Row, JustifyContent: core.JustifySpaceBetween, Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea)}, Children: []core.Node{
 		core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{Background: core.RGBA(0x1f2937, .9), CornerRadius: 10, Padding: core.Symmetric(8, 14)}, Children: []core.Node{
-			core.Text{TestID: "score", ContentFunc: func() string { return fmt.Sprintf("Score: %d", score.Get()) }, Style: core.Style{Color: core.RGB(0xf9fafb), FontSize: 18, FontWeight: core.FontWeightBold}},
-			core.Text{ContentFunc: func() string { return fmt.Sprintf("Best: %d", best.Get()) }, Style: core.Style{Color: core.RGB(0x9ca3af), FontSize: 12}},
+			core.Text{TestID: "score", ContentFunc: func() string { return fmt.Sprintf("Score: %d", g.score.Get()) }, Style: core.Style{Color: core.RGB(0xf9fafb), FontSize: 18, FontWeight: core.FontWeightBold}},
+			core.Text{ContentFunc: func() string { return fmt.Sprintf("Best: %d", g.best.Get()) }, Style: core.Style{Color: core.RGB(0x9ca3af), FontSize: 12}},
 		}},
-		base.Button{OnPress: func(core.PressEvent) { reset() }, Label: "Retry", Style: core.Style{Background: core.RGBA(0x2563eb, .9), CornerRadius: 10, Padding: core.Symmetric(10, 16)}, Children: []core.Node{core.Text{Content: "Retry", Style: core.Style{Color: core.RGB(0xffffff), FontWeight: core.FontWeightBold}}}},
+		core.Show{
+			When: func() bool { return !g.gameOver.Get() },
+			Then: func(*core.Scope) core.Node {
+				return base.Button{
+					TestID: "hud-retry",
+					OnPress: func(ev core.PressEvent) {
+						if ev.Keyboard {
+							g.actions.Reset()
+						}
+						g.requestRetry()
+					},
+					Label: "Retry",
+					Style: core.Style{Background: core.RGBA(0x2563eb, .9), CornerRadius: 10, Padding: core.Symmetric(10, 16)},
+					Children: []core.Node{core.Text{Content: "Retry", Style: core.Style{Color: core.RGB(0xffffff), FontWeight: core.FontWeightBold}}},
+				}
+			},
+		},
 	}}
+}
+
+func (g *tapGame) gameOverView(cx *core.Scope) core.Node {
+	locale := l10n.TemplateLocale(cx.Env().Locale(), []string{"en", "zh"})
+	text := func(key string, args ...l10n.Arg) string { return noticeStrings.T(locale, key, args...) }
+	actionButton := func(id, key string, bg core.Color, onPress func()) core.Node {
+		label := text(key)
+		return base.Button{
+			TestID: id,
+			Label:  label,
+			OnPress: func(ev core.PressEvent) {
+				if ev.Keyboard {
+					g.actions.Reset()
+				}
+				onPress()
+			},
+			Style: core.Style{Background: bg, CornerRadius: 10, Padding: core.Symmetric(10, 18), Active: &core.Style{Opacity: core.Alpha(0.8)}},
+			Children: []core.Node{
+				core.Text{Content: label, Style: core.Style{Color: core.RGB(0xffffff), FontSize: 15, FontWeight: core.FontWeightBold}},
+			},
+		}
+	}
+	return core.View{
+		PointerEvents: core.PointerEventsBoxNone,
+		Style: core.Style{
+			Position:   core.Absolute,
+			Left:       core.Pt(0),
+			Right:      core.Pt(0),
+			Bottom:     core.Pt(24),
+			Padding:    core.Symmetric(0, 16),
+			PaddingEnv: core.EnvEdges{Bottom: core.EnvSafeArea, Left: core.EnvSafeArea, Right: core.EnvSafeArea},
+			AlignItems: core.AlignCenter,
+		},
+		Children: []core.Node{
+			core.View{
+				TestID: "game-over",
+				Style: core.Style{
+					Background:   core.RGBA(0x1f2937, .95),
+					CornerRadius: 14,
+					Padding:      core.Symmetric(14, 20),
+					Gap:          10,
+					AlignItems:   core.AlignCenter,
+				},
+				Children: []core.Node{
+					core.Text{TestID: "gameover-title", Content: text("gameover.title"), Style: core.Style{Color: core.RGB(0xf9fafb), FontSize: 20, FontWeight: core.FontWeightBold}},
+					core.Text{
+						TestID: "gameover-summary",
+						ContentFunc: func() string {
+							return text("gameover.summary", l10n.Param("score", g.score.Get()), l10n.Param("best", g.best.Get()))
+						},
+						Style: core.Style{Color: core.RGB(0xd1d5db), FontSize: 14},
+					},
+					core.View{
+						Style: core.Style{Direction: core.Row, Gap: 10},
+						Children: []core.Node{
+							actionButton("gameover-retry", "gameover.retry", core.RGB(0x2563eb), g.requestRetry),
+							core.Show{
+								When: func() bool { return g.ads != nil && g.canContinue.Get() },
+								Then: func(*core.Scope) core.Node {
+									return actionButton("gameover-continue", "gameover.continue", core.RGB(0x059669), g.requestContinue)
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func (g *tapGame) pauseForAd() {
+	if g.loop != nil {
+		g.loop.Paused = true
+	}
+	g.haptics.SetPaused(true)
+}
+
+func (g *tapGame) resumeFromAd() {
+	g.haptics.SetPaused(false)
+	if g.loop != nil {
+		g.loop.Paused = false
+	}
 }
 
 func (g *tapGame) loadBest() {
@@ -151,13 +342,17 @@ func (g *tapGame) saveBest() {
 	g.saveNotice.Set(bestNotice(g.store.Save(bestKey, bestScore{Best: g.best.Get()}), false))
 }
 
-// tap scores a tap, or starts the next run once the current one is over, so a player on a keyboard or gamepad can retry without reaching for the Retry button.
+// tap scores a tap, or starts the next run once the current one is over, so a player on touch, mouse, keyboard or gamepad can retry immediately.
 func (g *tapGame) tap() {
+	if g.adShowing {
+		return
+	}
 	if g.run.GameOver {
-		g.reset()
+		g.requestRetry()
 		return
 	}
 	if g.run.Tap() {
+		g.haptics.Light()
 		g.score.Set(g.run.Score)
 		if g.run.Score > g.best.Get() {
 			g.best.Set(g.run.Score)
@@ -166,14 +361,65 @@ func (g *tapGame) tap() {
 	}
 }
 
-func (g *tapGame) reset() { g.run.Reset(); g.score.Set(0) }
+// requestContinue asks liveops.Ads for a rewarded continue when an ad host is attached, and is a no-op otherwise.
+func (g *tapGame) requestContinue() {
+	if g.ads == nil || g.adShowing || !g.run.CanContinue() {
+		return
+	}
+	g.adShowing = true
+	_ = g.ads.ShowRewarded(adPlacementContinue, func(show liveops.AdShow) {
+		g.adShowing = false
+		if show.Result == liveops.AdRewarded {
+			g.applyContinue()
+		}
+	})
+}
+
+func (g *tapGame) applyContinue() {
+	if !g.run.Continue() {
+		return
+	}
+	g.gameOver.Set(false)
+	g.canContinue.Set(false)
+	g.haptics.Success()
+}
+
+// requestRetry resets the run immediately, or shows a frequency-capped interstitial first when retrying from game over with an ad host attached.
+func (g *tapGame) requestRetry() {
+	if g.adShowing {
+		return
+	}
+	if g.ads != nil && g.run.GameOver {
+		g.adShowing = true
+		_ = g.ads.ShowInterstitial(adPlacementRetry, func(liveops.AdShow) {
+			g.adShowing = false
+			g.reset()
+		})
+		return
+	}
+	g.reset()
+}
+
+func (g *tapGame) reset() {
+	g.run.Reset()
+	g.score.Set(0)
+	g.gameOver.Set(false)
+	g.canContinue.Set(false)
+}
 
 func (g *tapGame) update(dt time.Duration) {
+	g.haptics.Update(dt)
 	g.actions.Step()
 	if g.actions.JustPressed(actionTap) {
 		g.tap()
 	}
+	wasOver := g.run.GameOver
 	g.run.Step(dt)
+	if g.run.GameOver && !wasOver {
+		g.gameOver.Set(true)
+		g.canContinue.Set(g.run.CanContinue())
+		g.haptics.Error()
+	}
 	g.score.Set(g.run.Score)
 }
 

@@ -24,7 +24,7 @@
 | `match3` | Gem Garden，一个三消解谜游戏：关卡地图上两个关卡包共二十关，有分数、收集颜色和清除果冻目标，直线与炸弹宝石及其组合，木箱和冰块，每关三颗星，随时间恢复的五条生命，以及用游戏中赚到的金币购买的道具和步数用完时的续关。可用触屏、鼠标、键盘和手柄游玩（[说明](template-match3.md)）。 | `github.com/nsgo-dev/game/template/match3` |
 | `merge2d` | [Market Garden](template-merge2d.md)，一个 7×9 竖屏棋盘上的合并游戏：三条八级合成链，两个消耗体力并会重新充能的生成器，同时显示三个订单、支付金币和经验的订单栏，逐级开放更多棋盘的等级，可撤销的出售，以及关闭期间也每两分钟恢复一点的体力，全部数据来自带版本号的 YAML。可用触屏、鼠标、键盘和手柄游玩。 | `github.com/nsgo-dev/game/template/merge2d` |
 | `metroidvania2d` | 一个银河恶魔城游戏（[说明](template-metroidvania2d.md)）：两个区域共十二个房间，需要折返探索；`data/abilities.yaml` 中的二段跳和冲刺可以打开封印门和裂墙；存档点把所在房间、能力、物品和地图状态存进同一个存档；HUD 小地图和暂停时的世界地图显示每个区域已探索的房间。可用键盘、手柄或触屏操作。 | `github.com/nsgo-dev/game/template/metroidvania2d` |
-| `tap2d` | 面向手机和网页的一触式无尽游戏：确定性的难度曲线、即时重试、保存的最高分和竖屏画布。[tap2d 模板](template-tap2d.md)提供本地化的存档失败提示。 | `github.com/nsgo-dev/game/template/tap2d` |
+| `tap2d` | 面向手机、网页门户和小游戏的一触式无尽游戏：确定性的 YAML 难度曲线、每次点击的触觉反馈、一帧即时重试、带可选 `liveops.Ads` 激励续关与频控插屏钩子的游戏结束界面、保存的最高分、CI 网页体积与启动预算和竖屏画布。[tap2d 模板](template-tap2d.md)提供本地化的游戏结束与存档失败提示。 | `github.com/nsgo-dev/game/template/tap2d` |
 | `physics2d` | [Topple Yard](template-physics2d.md)，一个 2D 物理解谜游戏：拉动弹弓击倒木头、石头和玻璃搭成的结构，扯断绳索和铰链并清除所有目标，带点状弹道预览、YAML 定义的两组共十二关、按发射次数评星和进度存档，可用触屏、鼠标、键盘或手柄操作。 | `github.com/nsgo-dev/game/template/physics2d` |
 | `platformer2d` | 一个横版平台跳跃游戏（[说明](template-platformer2d.md)）：带土狼时间和跳跃缓冲的控制器、三个各有相机边界的房间、尖刺、深坑、可收集的火花、一个检查点和一个终点，可用键盘、手柄或触屏操作。 | `github.com/nsgo-dev/game/template/platformer2d` |
 | `puzzle2d` | Spark Slide，一个 2D 网格解谜游戏：让火花在棋盘上滑行、点亮每一盏灯，关卡用 YAML 定义，支持撤销和重做、步数上限、每关星级，以及保存进度的选关界面。可用键盘、手柄、触屏和鼠标游玩，并提供本地化的[存档提示](template-puzzle2d.md#保存进度)。 | `github.com/nsgo-dev/game/template/puzzle2d` |
