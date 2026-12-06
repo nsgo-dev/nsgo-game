@@ -1473,6 +1473,8 @@ type SSAOPass struct {
 
 	aoRawRT  *gpu.RenderTarget
 	aoBlurRT *gpu.RenderTarget
+	aoW      uint32
+	aoH      uint32
 
 	cachedSSAODepth *gpu.Texture
 	cachedSSAOBG    *gpu.BindGroup
@@ -1715,6 +1717,8 @@ func (p *SSAOPass) allocTargets(dev *gpu.Device) error {
 	p.trackedTargets.addRenderTarget(p.cx, p.label+".blur", "post_target", aoW, aoH, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
 	p.aoRawRT = rawRT
 	p.aoBlurRT = blurRT
+	p.aoW = aoW
+	p.aoH = aoH
 	p.cachedBlurDepth = nil
 	p.cachedBlurBG = nil
 	p.cachedCompSrc = nil
@@ -1732,7 +1736,7 @@ func (p *SSAOPass) Config() SSAOConfig {
 	return p.cfg
 }
 
-// SetConfig validates and updates the SSAO parameters.
+// SetConfig validates and updates the SSAO parameters. Changing [SSAOConfig.HalfRes] takes effect on the next [SSAOPass.Resize], [SSAOPass.ComputeAO], or [SSAOPass.Apply].
 func (p *SSAOPass) SetConfig(cfg SSAOConfig) error {
 	if p == nil || p.closed {
 		return fmt.Errorf("%w: ssao pass is not valid", ErrInvalidPostProcess)
@@ -1804,7 +1808,8 @@ func (p *SSAOPass) Resize(dev *gpu.Device, width, height uint32) error {
 	if dev == nil {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	if p.width == width && p.height == height && p.aoRawRT.Valid() && p.aoBlurRT.Valid() {
+	aoW, aoH := p.aoSize()
+	if p.width == width && p.height == height && p.aoW == aoW && p.aoH == aoH && p.aoRawRT.Valid() && p.aoBlurRT.Valid() {
 		return nil
 	}
 	p.width, p.height = width, height
@@ -1828,6 +1833,14 @@ func (p *SSAOPass) ComputeAO(dev *gpu.Device, rec RenderPassRecorder, depthTex *
 	if err := postCheckInputs(p.width, p.height, nil, depthTex, nil); err != nil {
 		return nil, err
 	}
+	// HalfRes can change through SetConfig between frames. Recreate the AO
+	// targets before encoding so the target dimensions and blur uniforms agree.
+	aoW, aoH := p.aoSize()
+	if p.aoW != aoW || p.aoH != aoH || !p.aoRawRT.Valid() || !p.aoBlurRT.Valid() {
+		if err := p.allocTargets(dev); err != nil {
+			return nil, err
+		}
+	}
 
 	proj, invProj := p.cfg.resolveMatrices(p.width, p.height)
 	kernel := buildSSAOKernel(p.cfg.SampleCount)
@@ -1839,8 +1852,8 @@ func (p *SSAOPass) ComputeAO(dev *gpu.Device, rec RenderPassRecorder, depthTex *
 	postPutFloat32(uData[:], 132, p.cfg.Bias)
 	postPutFloat32(uData[:], 136, p.cfg.Intensity)
 	postPutFloat32(uData[:], 140, p.cfg.Power)
-	postPutFloat32(uData[:], 144, 1.0/float32(p.width))
-	postPutFloat32(uData[:], 148, 1.0/float32(p.height))
+	postPutFloat32(uData[:], 144, 1.0/float32(aoW))
+	postPutFloat32(uData[:], 148, 1.0/float32(aoH))
 	postPutFloat32(uData[:], 152, float32(p.cfg.SampleCount))
 	postPutFloat32(uData[:], 156, 0)
 	for i := range postMaxSSAOSamples {

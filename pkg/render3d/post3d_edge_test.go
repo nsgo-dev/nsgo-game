@@ -551,3 +551,46 @@ func TestPost3DBloomHalfResToggle(t *testing.T) {
 		t.Errorf("full-resolution bloom after a HalfRes round trip differs by %d", d)
 	}
 }
+
+func TestPost3DSSAOHalfResToggle(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(post3dEdgeWidth, post3dEdgeHeight, gpu.FormatDepth32Float)
+	defer sr.Close()
+	dev := sr.Device()
+	scene := newPost3dEdgeScene(t, dev, post3dEdgeCamera())
+	rt := newPost3dEdgeTarget(t, dev, post3dEdgeWidth, post3dEdgeHeight, gpu.FormatRGBA16Float, gpu.FormatDepth32Float)
+	cfg := render3d.SSAOConfigFromCamera(post3dEdgeCamera())
+	cfg.BlurRadius = 1
+	ssao, err := render3d.NewSSAOPass(nil, dev, render3d.SSAOPassOptions{
+		Width: post3dEdgeWidth, Height: post3dEdgeHeight, OutputFormat: gpu.FormatRGBA8Unorm, Config: cfg,
+	})
+	if err != nil {
+		t.Fatalf("NewSSAOPass: %v", err)
+	}
+	defer func() { _ = ssao.Close() }()
+
+	render := func(halfRes bool) {
+		c := cfg
+		c.HalfRes = halfRes
+		if err := ssao.SetConfig(c); err != nil {
+			t.Fatalf("SetConfig(HalfRes=%v): %v", halfRes, err)
+		}
+		enc := dev.BeginEncoder()
+		scene.draw(enc, rt.Color, rt.Depth)
+		if err := ssao.Apply(dev, enc, rt.Color, rt.Depth, nil); err != nil {
+			t.Fatalf("Apply(HalfRes=%v): %v", halfRes, err)
+		}
+		post3dEdgeSubmit(t, sr, enc)
+		wantW, wantH := uint32(post3dEdgeWidth), uint32(post3dEdgeHeight)
+		if halfRes {
+			wantW, wantH = max(1, wantW/2), max(1, wantH/2)
+		}
+		ao := ssao.AOTexture()
+		if ao == nil || ao.Desc().Width != wantW || ao.Desc().Height != wantH {
+			t.Fatalf("AOTexture after HalfRes=%v = %v, want %dx%d", halfRes, ao, wantW, wantH)
+		}
+	}
+
+	render(false)
+	render(true)
+	render(false)
+}
