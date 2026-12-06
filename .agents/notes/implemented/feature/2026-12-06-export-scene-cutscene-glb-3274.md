@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-Text-authored 3D scenes (`scenemodel.Built`) and `kind: timeline` cutscenes (`cutscene.TimelinePlayer`) could only leave the engine as rendered images or video. `pkg/gltf` is read-only, and the only GLB writer on main was `csg.EncodeGLB` in `pkg/world3d/csg/glb.go` ([World3D CSG BSP](../architecture/2026-12-02-world3d-csg-bsp-1394.md)), which encodes a single CSG `Result` with no node hierarchy, transforms, cameras, or animations. Exporting an animated shot to Blender, a web viewer, or another engine requires a deterministic GLB writer for `scenemodel.Built`, a sampler that records `TimelinePlayer.Seek` output into glTF 2.0 animation channels without duplicating per-track evaluation logic, and a CLI entry point beside `game bake csg`.
+Text-authored 3D scenes (`scenemodel.Built`) and `kind: timeline` cutscenes (`cutscene.TimelinePlayer`) could only leave the engine as static meshes (`csg.EncodeGLB` in `pkg/world3d/csg/glb.go`, [World3D CSG BSP](../architecture/2026-12-02-world3d-csg-bsp-1394.md), and static/posed drawable export via `scenemodel.ExportGLB` in [Static GLB Export](2026-12-06-scenemodel-export-glb-3273.md)) or rendered images and video. `pkg/gltf` is read-only, and neither static writer carries cameras or glTF `animations`. Exporting an animated shot to Blender, a web viewer, or another engine requires a deterministic GLB writer for `scenemodel.Built` with cameras and sampled animations, a sampler that records `TimelinePlayer.Seek` output into glTF 2.0 animation channels without duplicating per-track evaluation logic, and a CLI entry point beside `game bake csg`.
 
 ## Decision
 

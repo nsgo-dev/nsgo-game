@@ -593,9 +593,21 @@ layers:
 				Name:  "bad",
 				Times: []float32{0, 1},
 				Channels: []scenemodel.GLBChannel{{
-					Node:         cube,
-					Path:         scenemodel.GLBPathScale,
-					Scales:       []math3d.Vec3{{X: 1, Y: 1, Z: 1}},
+					Node:   cube,
+					Path:   scenemodel.GLBPathScale,
+					Scales: []math3d.Vec3{{X: 1, Y: 1, Z: 1}},
+				}},
+			},
+		},
+		{
+			name: "zero-length rotation quaternion",
+			anim: scenemodel.GLBAnimation{
+				Name:  "bad",
+				Times: []float32{0, 1},
+				Channels: []scenemodel.GLBChannel{{
+					Node:      cube,
+					Path:      scenemodel.GLBPathRotation,
+					Rotations: []math3d.Quat{{W: 1}, {}},
 				}},
 			},
 		},

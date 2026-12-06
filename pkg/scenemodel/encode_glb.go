@@ -244,19 +244,19 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 			return idx, nil
 		}
 		m := part.Material
-		if err := validateFiniteVec4("baseColor", m.BaseColor); err != nil {
+		if err := encodeFiniteVec4("baseColor", m.BaseColor); err != nil {
 			return 0, err
 		}
-		if err := validateFiniteFloat32("metallic", m.Metallic); err != nil {
+		if err := encodeFiniteFloat32("metallic", m.Metallic); err != nil {
 			return 0, err
 		}
-		if err := validateFiniteFloat32("roughness", m.Roughness); err != nil {
+		if err := encodeFiniteFloat32("roughness", m.Roughness); err != nil {
 			return 0, err
 		}
-		if err := validateFiniteVec3("emissive", m.Emissive); err != nil {
+		if err := encodeFiniteVec3("emissive", m.Emissive); err != nil {
 			return 0, err
 		}
-		if err := validateFiniteFloat32("alphaCutoff", m.AlphaCutoff); err != nil {
+		if err := encodeFiniteFloat32("alphaCutoff", m.AlphaCutoff); err != nil {
 			return 0, err
 		}
 
@@ -328,7 +328,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 			return cachedGeom{}, fmt.Errorf("scenemodel: mesh %d has invalid triangle index count %d", part.MeshID, len(mesh.Indices))
 		}
 		for i, p := range mesh.Positions {
-			if err := validateFiniteVec3("position", p); err != nil {
+			if err := encodeFiniteVec3("position", p); err != nil {
 				return cachedGeom{}, fmt.Errorf("scenemodel: mesh %d vertex %d: %w", part.MeshID, i, err)
 			}
 		}
@@ -342,16 +342,18 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 		attrs := map[string]int{"POSITION": posAcc}
 
 		if len(mesh.Normals) == len(mesh.Positions) {
+			normals := make([]math3d.Vec3, len(mesh.Normals))
 			for i, n := range mesh.Normals {
-				if err := validateFiniteVec3("normal", n); err != nil {
+				if err := encodeFiniteVec3("normal", n); err != nil {
 					return cachedGeom{}, fmt.Errorf("scenemodel: mesh %d normal %d: %w", part.MeshID, i, err)
 				}
+				normals[i] = normalizeExportVec3(n, math3d.Vec3{Y: 1})
 			}
-			attrs["NORMAL"] = bb.AddVec3(mesh.Normals, glb.TargetArrayBuffer, false)
+			attrs["NORMAL"] = bb.AddVec3(normals, glb.TargetArrayBuffer, false)
 		}
 		if len(mesh.UVs) == len(mesh.Positions) {
 			for i, uv := range mesh.UVs {
-				if err := validateFiniteVec2("uv", uv); err != nil {
+				if err := encodeFiniteVec2("uv", uv); err != nil {
 					return cachedGeom{}, fmt.Errorf("scenemodel: mesh %d uv %d: %w", part.MeshID, i, err)
 				}
 			}
@@ -415,16 +417,16 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 		}
 		near := cam.Doc.EffectiveNear()
 		far := cam.Doc.EffectiveFar()
-		if err := validateFiniteFloat32("camera near", near); err != nil {
+		if err := encodeFiniteFloat32("camera near", near); err != nil {
 			return 0, err
 		}
-		if err := validateFiniteFloat32("camera far", far); err != nil {
+		if err := encodeFiniteFloat32("camera far", far); err != nil {
 			return 0, err
 		}
 		gc := gltfCamera{Name: name}
 		if cam.Doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
 			orthoH := cam.Doc.EffectiveOrthoHeight()
-			if err := validateFiniteFloat32("camera orthoHeight", orthoH); err != nil {
+			if err := encodeFiniteFloat32("camera orthoHeight", orthoH); err != nil {
 				return 0, err
 			}
 			halfH := orthoH * 0.5
@@ -446,7 +448,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 			}
 		} else {
 			fov := math3d.DegToRad(cam.Doc.EffectiveFOV())
-			if err := validateFiniteFloat32("camera fov", fov); err != nil {
+			if err := encodeFiniteFloat32("camera fov", fov); err != nil {
 				return 0, err
 			}
 			if fov <= 0 {
@@ -473,20 +475,20 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 	addProjectionCamera := func(name string, proj scene3d.Projection) (int, error) {
 		gc := gltfCamera{Name: name}
 		aspect := proj.Aspect
-		if err := validateFiniteFloat32("camera aspect", aspect); err != nil {
+		if err := encodeFiniteFloat32("camera aspect", aspect); err != nil {
 			return 0, err
 		}
 		near := proj.Near
 		far := proj.Far
-		if err := validateFiniteFloat32("camera near", near); err != nil {
+		if err := encodeFiniteFloat32("camera near", near); err != nil {
 			return 0, err
 		}
-		if err := validateFiniteFloat32("camera far", far); err != nil {
+		if err := encodeFiniteFloat32("camera far", far); err != nil {
 			return 0, err
 		}
 		if proj.Kind == scene3d.ProjectionOrthographic {
 			orthoH := proj.OrthoHeight
-			if err := validateFiniteFloat32("camera orthoHeight", orthoH); err != nil {
+			if err := encodeFiniteFloat32("camera orthoHeight", orthoH); err != nil {
 				return 0, err
 			}
 			if orthoH <= 0 {
@@ -515,7 +517,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 			}
 		} else {
 			fovY := proj.FOVY
-			if err := validateFiniteFloat32("camera fovY", fovY); err != nil {
+			if err := encodeFiniteFloat32("camera fovY", fovY); err != nil {
 				return 0, err
 			}
 			if fovY <= 0 {
@@ -586,7 +588,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 		}
 
 		tr := n.Local
-		if err := validateFiniteTransform(gltfName, tr); err != nil {
+		if err := encodeFiniteTransform(gltfName, tr); err != nil {
 			return -1, err
 		}
 		tArr, rArr, sArr := encodeNodeTRS(tr)
@@ -667,10 +669,10 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 			if camName == "" {
 				camName = "cutscene_camera"
 			}
-			if err := validateFiniteVec3("cutscene camera translation", cn.Translation); err != nil {
+			if err := encodeFiniteVec3("cutscene camera translation", cn.Translation); err != nil {
 				return nil, fmt.Errorf("scenemodel: animation %d: %w", ai, err)
 			}
-			if err := validateFiniteQuat("cutscene camera rotation", cn.Rotation); err != nil {
+			if err := encodeFiniteQuat("cutscene camera rotation", cn.Rotation); err != nil {
 				return nil, fmt.Errorf("scenemodel: animation %d: %w", ai, err)
 			}
 			if _, exists := extraNodeIndex[camName]; !exists {
@@ -702,7 +704,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 			return nil, fmt.Errorf("scenemodel: animation %d (%q) has channels but no sample times", ai, anim.Name)
 		}
 		for k, ts := range anim.Times {
-			if err := validateFiniteFloat32("animation time", ts); err != nil {
+			if err := encodeFiniteFloat32("animation time", ts); err != nil {
 				return nil, fmt.Errorf("scenemodel: animation %d (%q) time %d: %w", ai, anim.Name, k, err)
 			}
 			if ts < 0 {
@@ -756,7 +758,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 					return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d translation count %d != %d times", ai, anim.Name, ci, len(ch.Translations), len(anim.Times))
 				}
 				for k, v := range ch.Translations {
-					if err := validateFiniteVec3("translation", v); err != nil {
+					if err := encodeFiniteVec3("translation", v); err != nil {
 						return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: %w", ai, anim.Name, ci, k, err)
 					}
 				}
@@ -767,8 +769,11 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 				}
 				normed := make([]math3d.Quat, len(ch.Rotations))
 				for k, q := range ch.Rotations {
-					if err := validateFiniteQuat("rotation", q); err != nil {
+					if err := encodeFiniteQuat("rotation", q); err != nil {
 						return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: %w", ai, anim.Name, ci, k, err)
+					}
+					if q.LenSq() < 1e-12 {
+						return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: zero-length rotation quaternion", ai, anim.Name, ci, k)
 					}
 					normed[k] = unitQuatPreserveSign(q)
 				}
@@ -778,7 +783,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 					return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d scale count %d != %d times", ai, anim.Name, ci, len(ch.Scales), len(anim.Times))
 				}
 				for k, v := range ch.Scales {
-					if err := validateFiniteVec3("scale", v); err != nil {
+					if err := encodeFiniteVec3("scale", v); err != nil {
 						return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: %w", ai, anim.Name, ci, k, err)
 					}
 				}
@@ -954,51 +959,51 @@ func clamp01(v float32) float32 {
 	return v
 }
 
-func validateFiniteFloat32(label string, v float32) error {
+func encodeFiniteFloat32(label string, v float32) error {
 	if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
 		return fmt.Errorf("%s is not finite (%v)", label, v)
 	}
 	return nil
 }
 
-func validateFiniteVec2(label string, v math3d.Vec2) error {
+func encodeFiniteVec2(label string, v math3d.Vec2) error {
 	return cmp.Or(
-		validateFiniteFloat32(label+".x", v.X),
-		validateFiniteFloat32(label+".y", v.Y),
+		encodeFiniteFloat32(label+".x", v.X),
+		encodeFiniteFloat32(label+".y", v.Y),
 	)
 }
 
-func validateFiniteVec3(label string, v math3d.Vec3) error {
+func encodeFiniteVec3(label string, v math3d.Vec3) error {
 	return cmp.Or(
-		validateFiniteFloat32(label+".x", v.X),
-		validateFiniteFloat32(label+".y", v.Y),
-		validateFiniteFloat32(label+".z", v.Z),
+		encodeFiniteFloat32(label+".x", v.X),
+		encodeFiniteFloat32(label+".y", v.Y),
+		encodeFiniteFloat32(label+".z", v.Z),
 	)
 }
 
-func validateFiniteVec4(label string, v math3d.Vec4) error {
+func encodeFiniteVec4(label string, v math3d.Vec4) error {
 	return cmp.Or(
-		validateFiniteFloat32(label+".x", v.X),
-		validateFiniteFloat32(label+".y", v.Y),
-		validateFiniteFloat32(label+".z", v.Z),
-		validateFiniteFloat32(label+".w", v.W),
+		encodeFiniteFloat32(label+".x", v.X),
+		encodeFiniteFloat32(label+".y", v.Y),
+		encodeFiniteFloat32(label+".z", v.Z),
+		encodeFiniteFloat32(label+".w", v.W),
 	)
 }
 
-func validateFiniteQuat(label string, q math3d.Quat) error {
+func encodeFiniteQuat(label string, q math3d.Quat) error {
 	return cmp.Or(
-		validateFiniteFloat32(label+".x", q.X),
-		validateFiniteFloat32(label+".y", q.Y),
-		validateFiniteFloat32(label+".z", q.Z),
-		validateFiniteFloat32(label+".w", q.W),
+		encodeFiniteFloat32(label+".x", q.X),
+		encodeFiniteFloat32(label+".y", q.Y),
+		encodeFiniteFloat32(label+".z", q.Z),
+		encodeFiniteFloat32(label+".w", q.W),
 	)
 }
 
-func validateFiniteTransform(name string, tr math3d.Transform) error {
+func encodeFiniteTransform(name string, tr math3d.Transform) error {
 	if err := cmp.Or(
-		validateFiniteVec3("translation", tr.Pos),
-		validateFiniteQuat("rotation", tr.Rot),
-		validateFiniteVec3("scale", tr.Scale),
+		encodeFiniteVec3("translation", tr.Pos),
+		encodeFiniteQuat("rotation", tr.Rot),
+		encodeFiniteVec3("scale", tr.Scale),
 	); err != nil {
 		return fmt.Errorf("scenemodel: node %q: %w", name, err)
 	}

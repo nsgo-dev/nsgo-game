@@ -105,6 +105,9 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 		p.Seek(dur)
 		for i, n := range nodes {
 			loc := n.Local
+			if !isFiniteVec3(loc.Pos) || !isFiniteQuat(loc.Rot) || !isFiniteVec3(loc.Scale) {
+				return scenemodel.GLBAnimation{}, fmt.Errorf("cutscene: non-finite transform on node %q at sample %d (%v)", n.Name, s, dur)
+			}
 			q := normalizeQuat(loc.Rot)
 			if s > 0 && rotSamples[i][s-1].Dot(q) < 0 {
 				q = math3d.Quat{X: -q.X, Y: -q.Y, Z: -q.Z, W: -q.W}
@@ -133,6 +136,9 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 		if hasCamClips {
 			cam, ok := p.Camera3D()
 			if ok {
+				if !isFiniteVec3(cam.Pos) || !isFiniteQuat(cam.Rot) {
+					return scenemodel.GLBAnimation{}, fmt.Errorf("cutscene: non-finite camera pose at sample %d (%v)", s, dur)
+				}
 				if !gotCam {
 					firstCamProj = cam.Projection
 					gotCam = true
@@ -337,4 +343,17 @@ func quatDiffers(a, b math3d.Quat) bool {
 	dz := a.Z - b.Z
 	dw := a.W - b.W
 	return dx*dx+dy*dy+dz*dz+dw*dw > 1e-12
+}
+
+func isFiniteFloat32(v float32) bool {
+	f := float64(v)
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+func isFiniteVec3(v math3d.Vec3) bool {
+	return isFiniteFloat32(v.X) && isFiniteFloat32(v.Y) && isFiniteFloat32(v.Z)
+}
+
+func isFiniteQuat(q math3d.Quat) bool {
+	return isFiniteFloat32(q.X) && isFiniteFloat32(q.Y) && isFiniteFloat32(q.Z) && isFiniteFloat32(q.W)
 }
