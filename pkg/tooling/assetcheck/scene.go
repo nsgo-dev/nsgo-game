@@ -94,7 +94,7 @@ func (c *checker) checkScene(p string) {
 		}
 		s.objects(l.Objects, "layers", li, "objects")
 	}
-	ownLocalWarn, ownDirWarn := s.checkSceneLights(doc)
+	ownLocalWarn, ownDirWarn, ownSpotShadowWarn := s.checkSceneLights(doc)
 	var varsDoc *flow.VarsDoc
 	if pv := c.varsByRoot[s.project]; pv != nil {
 		varsDoc = pv.doc
@@ -127,7 +127,7 @@ func (c *checker) checkScene(p string) {
 		}
 	}
 	if doc.RefersToScenes() {
-		s.sceneRefs(doc, registry, varsDoc, ownLocalWarn, ownDirWarn)
+		s.sceneRefs(doc, registry, varsDoc, ownLocalWarn, ownDirWarn, ownSpotShadowWarn)
 	} else {
 		s.checkSceneLightmapSidecar(doc)
 	}
@@ -581,7 +581,7 @@ func connectionErrorObject(ce *sceneformat.ConnectionError) string {
 }
 
 // sceneRefs checks doc, a scene that instances or inherits other scenes: that it resolves, that its own connections name objects of the resolved scene and, given component types reg, that the components its overrides change keep their types and that every connection of the resolved scene, its own and those the scenes it instances and inherits bring, names events, handlers and arguments its objects declare. A fault a scene brings unchanged from a file it instances or inherits is reported on that file, which is checked on its own; one this scene's overrides cause is reported at the override, so each fault is reported once.
-func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.ComponentRegistry, varsDoc *flow.VarsDoc, ownLocalWarn, ownDirWarn bool) {
+func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.ComponentRegistry, varsDoc *flow.VarsDoc, ownLocalWarn, ownDirWarn, ownSpotShadowWarn bool) {
 	projectFS := s.fsys
 	if s.project != "." {
 		sub, err := fs.Sub(s.fsys, s.project)
@@ -643,8 +643,8 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 		})
 	}
 	s.checkSceneParameterValues(doc, files)
-	if !ownLocalWarn || !ownDirWarn {
-		s.checkResolvedSceneLights(doc, resolved, ownLocalWarn, ownDirWarn)
+	if !ownLocalWarn || !ownDirWarn || !ownSpotShadowWarn {
+		s.checkResolvedSceneLights(doc, resolved, ownLocalWarn, ownDirWarn, ownSpotShadowWarn)
 	}
 	s.checkSceneLightmapSidecar(resolved)
 	missing := false
@@ -992,19 +992,22 @@ func (r *sceneFiles) Scene(p string) (*sceneformat.SceneDoc, error) {
 	return doc, err
 }
 
-// sceneLightSummary counts directional and unshadowed local (point/spot) lights in visible layers of a scene, matching scenemodel.Built.SceneLights (at most one shadow-casting point light and one shadow-casting spot light live in rig slot 0, and every other point and spot light goes through render3d.ClusteredLightSystem).
+// sceneLightSummary counts directional, shadowed spot, and unshadowed local (point/spot) lights in visible layers of a scene, matching scenemodel.Built.SceneLights (at most one shadow-casting point light and up to render3d.MaxShadowedSpotLights shadow-casting spot lights live in rig slots, and every other point and spot light goes through render3d.ClusteredLightSystem).
 type sceneLightSummary struct {
-	directional     int
-	firstExcessDir  []string
-	firstExcessDirO string
-	local           int
-	firstExcessLoc  []string
-	firstExcessLocO string
+	directional            int
+	firstExcessDir         []string
+	firstExcessDirO        string
+	local                  int
+	firstExcessLoc         []string
+	firstExcessLocO        string
+	shadowSpots            int
+	firstExcessShadowSpot  []string
+	firstExcessShadowSpotO string
 }
 
 func countSceneLights(doc *sceneformat.SceneDoc) sceneLightSummary {
 	var sum sceneLightSummary
-	hasShadowPt, hasShadowSpot := false, false
+	hasShadowPt := false
 	var walk func(objs []sceneformat.ObjectDoc, steps []string)
 	walk = func(objs []sceneformat.ObjectDoc, steps []string) {
 		for j := range objs {
@@ -1029,14 +1032,20 @@ func countSceneLights(doc *sceneformat.SceneDoc) sceneLightSummary {
 						}
 					}
 				case sceneformat.LightSpot:
-					if o.Light.Shadows && !hasShadowSpot {
-						hasShadowSpot = true
-					} else {
-						sum.local++
-						if sum.local == render3d.DefaultFallbackMaxLights+1 {
-							sum.firstExcessLoc = append(slices.Clip(op), "light")
-							sum.firstExcessLocO = o.ID
+					if o.Light.Shadows {
+						sum.shadowSpots++
+						if sum.shadowSpots <= render3d.MaxShadowedSpotLights {
+							break
 						}
+						if sum.shadowSpots == render3d.MaxShadowedSpotLights+1 {
+							sum.firstExcessShadowSpot = append(slices.Clip(op), "light")
+							sum.firstExcessShadowSpotO = o.ID
+						}
+					}
+					sum.local++
+					if sum.local == render3d.DefaultFallbackMaxLights+1 {
+						sum.firstExcessLoc = append(slices.Clip(op), "light")
+						sum.firstExcessLocO = o.ID
 					}
 				}
 			}
@@ -1053,7 +1062,7 @@ func countSceneLights(doc *sceneformat.SceneDoc) sceneLightSummary {
 	return sum
 }
 
-func (s *sceneCheck) reportLightCapWarnings(sum sceneLightSummary, locSteps, dirSteps []string, locObj, dirObj string, reportLocal, reportDir bool) (warnedLocal, warnedDir bool) {
+func (s *sceneCheck) reportLightCapWarnings(sum sceneLightSummary, locSteps, dirSteps, spotShadowSteps []string, locObj, dirObj, spotShadowObj string, reportLocal, reportDir, reportSpotShadow bool) (warnedLocal, warnedDir, warnedSpotShadow bool) {
 	if reportLocal && sum.local > render3d.DefaultFallbackMaxLights {
 		warnedLocal = true
 		line, col := 1, 0
@@ -1077,15 +1086,24 @@ func (s *sceneCheck) reportLightCapWarnings(sum sceneLightSummary, locSteps, dir
 		dropped := sum.directional - render3d.MaxDirectionalLights
 		s.problemOnObject(s.path, line, col, dirObj, "warning: scene has %d directional lights, exceeding the %d-light cap (%d dropped)", sum.directional, render3d.MaxDirectionalLights, dropped)
 	}
-	return warnedLocal, warnedDir
+	if reportSpotShadow && sum.shadowSpots > render3d.MaxShadowedSpotLights {
+		warnedSpotShadow = true
+		line, col := 1, 0
+		if len(spotShadowSteps) > 0 {
+			line, col = s.pos(spotShadowSteps...)
+		}
+		dropped := sum.shadowSpots - render3d.MaxShadowedSpotLights
+		s.problemOnObject(s.path, line, col, spotShadowObj, "warning: scene has %d shadow-casting spot lights, exceeding the %d-tile spot shadow atlas limit (%d lit without shadows)", sum.shadowSpots, render3d.MaxShadowedSpotLights, dropped)
+	}
+	return warnedLocal, warnedDir, warnedSpotShadow
 }
 
-func (s *sceneCheck) checkSceneLights(doc *sceneformat.SceneDoc) (warnedLocal, warnedDir bool) {
+func (s *sceneCheck) checkSceneLights(doc *sceneformat.SceneDoc) (warnedLocal, warnedDir, warnedSpotShadow bool) {
 	sum := countSceneLights(doc)
-	return s.reportLightCapWarnings(sum, sum.firstExcessLoc, sum.firstExcessDir, sum.firstExcessLocO, sum.firstExcessDirO, true, true)
+	return s.reportLightCapWarnings(sum, sum.firstExcessLoc, sum.firstExcessDir, sum.firstExcessShadowSpot, sum.firstExcessLocO, sum.firstExcessDirO, sum.firstExcessShadowSpotO, true, true, true)
 }
 
-func (s *sceneCheck) checkResolvedSceneLights(doc, resolved *sceneformat.SceneDoc, ownLocalWarn, ownDirWarn bool) {
+func (s *sceneCheck) checkResolvedSceneLights(doc, resolved *sceneformat.SceneDoc, ownLocalWarn, ownDirWarn, ownSpotShadowWarn bool) {
 	sum := countSceneLights(resolved)
 	var refSteps []string
 	var refObj string
@@ -1098,7 +1116,7 @@ func (s *sceneCheck) checkResolvedSceneLights(doc, resolved *sceneformat.SceneDo
 	if len(refSteps) == 0 && doc.Inherits != "" {
 		refSteps = []string{"inherits"}
 	}
-	s.reportLightCapWarnings(sum, refSteps, refSteps, refObj, refObj, !ownLocalWarn, !ownDirWarn)
+	s.reportLightCapWarnings(sum, refSteps, refSteps, refSteps, refObj, refObj, refObj, !ownLocalWarn, !ownDirWarn, !ownSpotShadowWarn)
 }
 
 // objects checks the sprites and materials of objs, found at steps in the scene, and of their descendants.

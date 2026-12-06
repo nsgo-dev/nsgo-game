@@ -439,13 +439,10 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool) render3d.Li
 	}
 
 	spotAll := append(spotShadow, spotOther...)
+	nSpotShadow := min(len(spotShadow), render3d.MaxShadowedSpotLights)
 	if len(spotAll) > render3d.MaxSpotLights {
-		start := 0
-		if len(spotShadow) > 0 {
-			// Keep slot 0 on the first shadow caster so ShadowLights() matches rig.Spot[0].
-			start = 1
-		}
-		slices.SortFunc(spotAll[start:], func(a, b rankedSpot) int {
+		// Keep slots 0..nSpotShadow-1 on the first shadowed spot lights in document order so ShadowedSpotLights() matches rig.Spot[:nSpotShadow].
+		slices.SortFunc(spotAll[nSpotShadow:], func(a, b rankedSpot) int {
 			if c := cmp.Compare(a.distSq, b.distSq); c != 0 {
 				return c
 			}
@@ -461,8 +458,14 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool) render3d.Li
 	}
 	if len(spotAll) > 0 {
 		rig.Spot = make([]render3d.SpotLight, len(spotAll))
+		rig.SpotShadowTiles = make([]int32, len(spotAll))
 		for i, rs := range spotAll {
 			rig.Spot[i] = rs.light
+			if i < nSpotShadow {
+				rig.SpotShadowTiles[i] = int32(i)
+			} else {
+				rig.SpotShadowTiles[i] = -1
+			}
 		}
 	}
 	return rig
@@ -470,14 +473,15 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool) render3d.Li
 
 // sceneLightScratch holds reusable slices for zero-allocation PrepareScene light extraction.
 type sceneLightScratch struct {
-	dirShadow []render3d.DirectionalLight
-	dirOther  []render3d.DirectionalLight
-	rigDirs   []render3d.DirectionalLight
-	rigPoints []render3d.PointLight
-	rigSpots  []render3d.SpotLight
+	dirShadow    []render3d.DirectionalLight
+	dirOther     []render3d.DirectionalLight
+	rigDirs      []render3d.DirectionalLight
+	rigPoints    []render3d.PointLight
+	rigSpots     []render3d.SpotLight
+	rigSpotTiles []int32
 }
 
-// SceneLights evaluates every visible, enabled light node in b at its current world transform and splits them for clustered forward lighting (render3d.ClusteredLightSystem): rig keeps b.Environment.Ambient, up to render3d.MaxDirectionalLights directional lights (shadow casters first), and at most one shadow-casting point light and one shadow-casting spot light in slot 0 (matching ShadowLights); local holds every other visible point and spot light as a render3d.ClusterLight without truncating at 16 or 8.
+// SceneLights evaluates every visible, enabled light node in b at its current world transform and splits them for clustered forward lighting (render3d.ClusteredLightSystem): rig keeps b.Environment.Ambient, up to render3d.MaxDirectionalLights directional lights (shadow casters first), at most one shadow-casting point light in slot 0, and up to render3d.MaxShadowedSpotLights shadow-casting spot lights in document order in slots 0..N-1 with matching rig.SpotShadowTiles; local holds every other visible point and spot light as a render3d.ClusterLight without truncating at 16 or 8.
 func (b *Built) SceneLights() (rig render3d.LightRig, local []render3d.ClusterLight) {
 	rig, local, _ = b.appendSceneLights(nil, nil)
 	return rig, local
@@ -505,14 +509,17 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 		rig.Ambient = render3d.AmbientLight{}
 	}
 	var dirShadow, dirOther []render3d.DirectionalLight
+	var rigSpotTiles []int32
 	if sc != nil {
 		dirShadow = sc.dirShadow[:0]
 		dirOther = sc.dirOther[:0]
 		rig.Point = sc.rigPoints[:0]
 		rig.Spot = sc.rigSpots[:0]
+		rigSpotTiles = sc.rigSpotTiles[:0]
 	}
 	var firstErr error
-	hasShadowPt, hasShadowSpot := false, false
+	hasShadowPt := false
+	shadowSpotCount := 0
 
 	for _, l := range b.Lights {
 		if l == nil || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
@@ -584,9 +591,10 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				LightMask:      l.Doc.LightMask,
 				ShadowMask:     l.Doc.ShadowMask,
 			}
-			if l.Doc.Shadows && shadowFade > 0 && !hasShadowSpot {
+			if l.Doc.Shadows && shadowFade > 0 && shadowSpotCount < render3d.MaxShadowedSpotLights {
 				rig.Spot = append(rig.Spot, sl)
-				hasShadowSpot = true
+				rigSpotTiles = append(rigSpotTiles, int32(shadowSpotCount))
+				shadowSpotCount++
 				continue
 			}
 			cl, err := render3d.ClusterLightFromSpot(sl)
@@ -606,6 +614,7 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 		sc.dirOther = dirOther
 		sc.rigPoints = rig.Point
 		sc.rigSpots = rig.Spot
+		sc.rigSpotTiles = rigSpotTiles
 		dirAll = append(sc.rigDirs[:0], dirShadow...)
 		dirAll = append(dirAll, dirOther...)
 		if len(dirAll) > render3d.MaxDirectionalLights {
@@ -619,28 +628,136 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 		}
 	}
 	rig.Directional = dirAll
+	if len(rigSpotTiles) > 0 {
+		rig.SpotShadowTiles = rigSpotTiles
+	}
 	return rig, dst, firstErr
 }
 
-// ShadowLights returns the first visible shadow-casting directional, point and spot lights in b whose shadows have not faded out relative to the active 3D camera, matching slot 0 of each LightRig slice.
+// ShadowDiagnostic reports visible, enabled shadow-casting lights of one kind that exceed the renderer's shadow budget and are therefore lit without shadows.
+type ShadowDiagnostic struct {
+	// Kind is the light kind whose shadow limit was exceeded.
+	Kind sceneformat.LightKind
+	// Limit is the maximum number of shadow-casting lights of Kind that cast shadows (render3d.MaxShadowedSpotLights for spot, 1 for directional and point).
+	Limit int
+	// Requested is the total number of visible, enabled lights of Kind with shadows: true.
+	Requested int
+	// DroppedObjects lists the scene object IDs of the lights beyond Limit in document order (lit without shadows).
+	DroppedObjects []string
+}
+
+// String formats d as a human-readable warning naming the light kind, count, limit, and unshadowed object IDs.
+func (d ShadowDiagnostic) String() string {
+	dropped := d.Requested - d.Limit
+	if dropped <= 0 {
+		return ""
+	}
+	if len(d.DroppedObjects) > 0 {
+		return fmt.Sprintf("scene has %d shadow-casting %s lights, exceeding the %d-light shadow limit (%d lit without shadows: %s)", d.Requested, d.Kind, d.Limit, dropped, strings.Join(d.DroppedObjects, ", "))
+	}
+	return fmt.Sprintf("scene has %d shadow-casting %s lights, exceeding the %d-light shadow limit (%d lit without shadows)", d.Requested, d.Kind, d.Limit, dropped)
+}
+
+// ShadowDiagnostics inspects visible, enabled shadow-casting lights in b and returns one ShadowDiagnostic for each light kind whose count exceeds the renderer's shadow limit (render3d.MaxShadowedSpotLights for spot lights, 1 for directional and point lights). It returns nil when every kind fits within its shadow budget.
+func (b *Built) ShadowDiagnostics() []ShadowDiagnostic {
+	if b == nil {
+		return nil
+	}
+	var dirObjs, ptObjs, spotObjs []string
+	for _, l := range b.Lights {
+		if l == nil || !l.Doc.Shadows || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
+			continue
+		}
+		switch l.Doc.Kind {
+		case sceneformat.LightDirectional:
+			dirObjs = append(dirObjs, l.Object)
+		case sceneformat.LightPoint:
+			ptObjs = append(ptObjs, l.Object)
+		case sceneformat.LightSpot:
+			spotObjs = append(spotObjs, l.Object)
+		}
+	}
+	var out []ShadowDiagnostic
+	if len(dirObjs) > 1 {
+		out = append(out, ShadowDiagnostic{
+			Kind:           sceneformat.LightDirectional,
+			Limit:          1,
+			Requested:      len(dirObjs),
+			DroppedObjects: dirObjs[1:],
+		})
+	}
+	if len(ptObjs) > 1 {
+		out = append(out, ShadowDiagnostic{
+			Kind:           sceneformat.LightPoint,
+			Limit:          1,
+			Requested:      len(ptObjs),
+			DroppedObjects: ptObjs[1:],
+		})
+	}
+	if len(spotObjs) > render3d.MaxShadowedSpotLights {
+		out = append(out, ShadowDiagnostic{
+			Kind:           sceneformat.LightSpot,
+			Limit:          render3d.MaxShadowedSpotLights,
+			Requested:      len(spotObjs),
+			DroppedObjects: spotObjs[render3d.MaxShadowedSpotLights:],
+		})
+	}
+	return out
+}
+
+// ShadowedSpotLights returns up to render3d.MaxShadowedSpotLights visible, enabled spot lights with shadows: true whose shadows have not faded out relative to the active 3D camera, in document order, matching the tiles of the renderer's spot shadow atlas and the leading slots of LightRig.Spot.
+func (b *Built) ShadowedSpotLights() []render3d.SpotLight {
+	if b == nil {
+		return nil
+	}
+	_, _, _, _, spots, n, _ := b.shadowLights(b.activeCameraPos())
+	if n == 0 {
+		return nil
+	}
+	out := make([]render3d.SpotLight, n)
+	for i := range n {
+		out[i] = spots[i].light
+	}
+	return out
+}
+
+// ShadowLights returns the first visible shadow-casting directional, point and spot lights in b whose shadows have not faded out relative to the active 3D camera, matching slot 0 of each LightRig slice. For all shadow-casting spot lights up to render3d.MaxShadowedSpotLights, see [Built.ShadowedSpotLights].
 func (b *Built) ShadowLights() (dir *render3d.DirectionalLight, point *render3d.PointLight, spot *render3d.SpotLight) {
 	if b == nil {
 		return nil, nil, nil
 	}
-	dir, point, spot, _ = b.shadowLights(b.activeCameraPos())
+	d, hasDir, p, hasPt, spots, n, _ := b.shadowLights(b.activeCameraPos())
+	if hasDir {
+		dir = &d
+	}
+	if hasPt {
+		point = &p
+	}
+	if n > 0 {
+		s := spots[0].light
+		spot = &s
+	}
 	return dir, point, spot
 }
 
-// shadowLightSettings holds the LightDoc.Shadow settings of the lights Built.ShadowLights picks, zero for a kind it picks none of.
-type shadowLightSettings struct {
-	dir, point, spot    sceneformat.ShadowSettings
-	pointFade, spotFade float32
+// shadowedSpot pairs one shadow-casting spot light with its LightDoc.Shadow settings and distance shadow fade factor.
+type shadowedSpot struct {
+	light    render3d.SpotLight
+	settings sceneformat.ShadowSettings
+	fade     float32
 }
 
-// shadowLights is Built.ShadowLights that also returns the picked lights' shadow settings.
-func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir *render3d.DirectionalLight, point *render3d.PointLight, spot *render3d.SpotLight, settings shadowLightSettings) {
+// shadowLightSettings holds the LightDoc.Shadow settings, distance shadow fade factors, and dropped-caster counts of the lights shadowLights inspects.
+type shadowLightSettings struct {
+	dir, point                            sceneformat.ShadowSettings
+	pointFade                             float32
+	dirDropped, pointDropped, spotDropped int
+}
+
+// shadowLights collects the first visible shadow-casting directional and point lights, up to render3d.MaxShadowedSpotLights shadow-casting spot lights in document order with each light's shadow settings and distance fade, and counts of any extra active shadow-casting lights beyond each kind's limit. It allocates nothing.
+func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLight, hasDir bool, point render3d.PointLight, hasPt bool, spots [render3d.MaxShadowedSpotLights]shadowedSpot, spotCount int, settings shadowLightSettings) {
 	if b == nil {
-		return nil, nil, nil, settings
+		return dir, false, point, false, spots, 0, settings
 	}
 	for _, l := range b.Lights {
 		if l == nil || !l.Doc.Shadows || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
@@ -662,20 +779,22 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir *render3d.DirectionalLi
 		intensity := l.Doc.EffectiveIntensity() * lightFade
 		switch l.Doc.Kind {
 		case sceneformat.LightDirectional:
-			if dir == nil {
-				dl := render3d.DirectionalLight{
+			if !hasDir {
+				dir = render3d.DirectionalLight{
 					Direction:  fwd,
 					Color:      col,
 					Intensity:  intensity,
 					LightMask:  l.Doc.LightMask,
 					ShadowMask: l.Doc.ShadowMask,
 				}
-				dir = &dl
+				hasDir = true
 				settings.dir = l.Doc.Shadow
+			} else {
+				settings.dirDropped++
 			}
 		case sceneformat.LightPoint:
-			if point == nil {
-				pl := render3d.PointLight{
+			if !hasPt {
+				point = render3d.PointLight{
 					Position:   wt.Pos,
 					Color:      col,
 					Intensity:  intensity,
@@ -683,30 +802,36 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir *render3d.DirectionalLi
 					LightMask:  l.Doc.LightMask,
 					ShadowMask: l.Doc.ShadowMask,
 				}
-				point = &pl
+				hasPt = true
 				settings.point = l.Doc.Shadow
 				settings.pointFade = shadowFade
+			} else {
+				settings.pointDropped++
 			}
 		case sceneformat.LightSpot:
-			if spot == nil {
-				sl := render3d.SpotLight{
-					Position:       wt.Pos,
-					Direction:      fwd,
-					Color:          col,
-					Intensity:      intensity,
-					Range:          l.Doc.Range,
-					InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
-					OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
-					LightMask:      l.Doc.LightMask,
-					ShadowMask:     l.Doc.ShadowMask,
+			if spotCount < render3d.MaxShadowedSpotLights {
+				spots[spotCount] = shadowedSpot{
+					light: render3d.SpotLight{
+						Position:       wt.Pos,
+						Direction:      fwd,
+						Color:          col,
+						Intensity:      intensity,
+						Range:          l.Doc.Range,
+						InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
+						OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
+						LightMask:      l.Doc.LightMask,
+						ShadowMask:     l.Doc.ShadowMask,
+					},
+					settings: l.Doc.Shadow,
+					fade:     shadowFade,
 				}
-				spot = &sl
-				settings.spot = l.Doc.Shadow
-				settings.spotFade = shadowFade
+				spotCount++
+			} else {
+				settings.spotDropped++
 			}
 		}
 	}
-	return dir, point, spot, settings
+	return dir, hasDir, point, hasPt, spots, spotCount, settings
 }
 
 // WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable in b, or false when b has none.

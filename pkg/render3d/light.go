@@ -100,6 +100,29 @@ fn light_mask_u32(v: vec4<u32>, lane: u32) -> u32 {
 	return v.w;
 }
 
+fn spot_shadow_tile_for_slot(si: u32) -> i32 {
+	let packed = lights.counts.w;
+	if ((packed & 0x80000000u) == 0u) {
+		if (si < 4u) {
+			return i32(si);
+		}
+		return -1;
+	}
+	let code = (packed >> (si * 3u)) & 7u;
+	if (code == 0u || code > 4u) {
+		return -1;
+	}
+	return i32(code - 1u);
+}
+
+fn spot_vis_for_tile(spot_vis: vec4<f32>, tile: i32) -> f32 {
+	if (tile == 0) { return spot_vis.x; }
+	if (tile == 1) { return spot_vis.y; }
+	if (tile == 2) { return spot_vis.z; }
+	if (tile == 3) { return spot_vis.w; }
+	return 1.0;
+}
+
 fn light_mask_matches(light_mask: u32, draw_layer: u32) -> bool {
 	var eff_layer = draw_layer;
 	if (eff_layer == 0u) {
@@ -193,7 +216,7 @@ fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, met
 	return diff + spec;
 }
 
-fn shade_pbr_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, draw_layer: u32) -> vec3<f32> {
+fn shade_pbr_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32) -> vec3<f32> {
 	let n = normalize(normal);
 	let v = normalize(view_dir);
 	var lo = lights.ambient.xyz * base_color;
@@ -257,16 +280,21 @@ fn shade_pbr_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32
 			let l = to_light / sqrt(dist_sq);
 			let atten = point_light_attenuation(dist_sq, sl.position_range.w) * spot_cone_attenuation(sl.direction_scale.xyz, l, sl.direction_scale.w, sl.color_offset.w);
 			let ndotl = max(dot(n, l), 0.0);
-			var svis = 1.0;
-			if (si == 0u) {
-				svis = spot0_vis;
-			}
+			let svis = spot_vis_for_tile(spot_vis, spot_shadow_tile_for_slot(si));
 			if (atten > 0.0 && ndotl > 0.0) {
 				lo = lo + pbr_brdf(n, v, l, base_color, metallic, roughness) * (sl.color_offset.xyz * atten * ndotl * svis);
 			}
 		}
 	}
 	return lo;
+}
+
+fn shade_pbr_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, draw_layer: u32) -> vec3<f32> {
+	return shade_pbr_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, vec4<f32>(spot0_vis, 1.0, 1.0, 1.0), draw_layer);
+}
+
+fn shade_pbr_visibility_spots(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>) -> vec3<f32> {
+	return shade_pbr_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, 1u);
 }
 
 fn shade_pbr_visibility(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32) -> vec3<f32> {
@@ -572,6 +600,29 @@ type LightRig struct {
 	Directional []DirectionalLight
 	Point       []PointLight
 	Spot        []SpotLight
+	// SpotShadowTiles optionally maps each Spot[i] to a [SpotShadowAtlas] tile in [0, MaxShadowedSpotLights-1], or -1 for unshadowed. When nil, slots 0..MaxShadowedSpotLights-1 map to tiles 0..MaxShadowedSpotLights-1 and slots beyond are unshadowed; when non-nil, only slots with an entry in [0, MaxShadowedSpotLights-1] sample a tile (slots past len(SpotShadowTiles) or set to -1 are unshadowed).
+	SpotShadowTiles []int32
+}
+
+// spotShadowTile returns the shadow atlas tile index in [0, MaxShadowedSpotLights-1] for Spot[i], or -1 when unshadowed.
+func (r LightRig) spotShadowTile(i int) int32 {
+	if i < 0 || i >= MaxSpotLights {
+		return -1
+	}
+	if r.SpotShadowTiles == nil {
+		if i < MaxShadowedSpotLights {
+			return int32(i)
+		}
+		return -1
+	}
+	if i >= len(r.SpotShadowTiles) {
+		return -1
+	}
+	tile := r.SpotShadowTiles[i]
+	if tile < 0 || tile >= MaxShadowedSpotLights {
+		return -1
+	}
+	return tile
 }
 
 // Validate checks ambient, directional, point, and spot lights and enforces [MaxDirectionalLights], [MaxPointLights], and [MaxSpotLights]. Every error wraps [ErrInvalidLight].
@@ -601,6 +652,14 @@ func (r LightRig) Validate() error {
 	for i, sl := range r.Spot {
 		if err := sl.Validate(); err != nil {
 			return fmt.Errorf("%w: spot[%d]: %w", ErrInvalidLight, i, err)
+		}
+	}
+	if len(r.SpotShadowTiles) > MaxSpotLights {
+		return fmt.Errorf("%w: %d spot shadow tiles exceed MaxSpotLights (%d)", ErrInvalidLight, len(r.SpotShadowTiles), MaxSpotLights)
+	}
+	for i, tile := range r.SpotShadowTiles {
+		if tile < -1 || tile >= MaxShadowedSpotLights {
+			return fmt.Errorf("%w: spot shadow tile[%d] = %d must be in [-1, %d]", ErrInvalidLight, i, tile, MaxShadowedSpotLights-1)
 		}
 	}
 	return nil
@@ -653,9 +712,11 @@ type LightUniforms struct {
 	DirectionalCount uint32
 	PointCount       uint32
 	SpotCount        uint32
-	Directional      [MaxDirectionalLights]GPUDirectionalLight
-	Point            [MaxPointLights]GPUPointLight
-	Spot             [MaxSpotLights]GPUSpotLight
+	// SpotShadowTilesPacked encodes optional explicit per-spot shadow atlas tile indices in counts.w: 0 means default identity mapping (slot i -> tile i for i < MaxShadowedSpotLights), while bit 31 set means 3-bit codes per slot i in bits [3*i..3*i+2] (0 = unshadowed, 1..4 = tiles 0..3).
+	SpotShadowTilesPacked uint32
+	Directional           [MaxDirectionalLights]GPUDirectionalLight
+	Point                 [MaxPointLights]GPUPointLight
+	Spot                  [MaxSpotLights]GPUSpotLight
 	// DirectionalMasks, PointMasks, and SpotMasks hold the effective 32-bit render
 	// layer masks of the active lights (zero defaults to scene3d.LayerAll during packing).
 	DirectionalMasks [MaxDirectionalLights]uint32
@@ -708,6 +769,16 @@ func packLightUniforms(rig LightRig) LightUniforms {
 
 	nSpot := min(len(rig.Spot), MaxSpotLights)
 	u.SpotCount = uint32(nSpot)
+	if rig.SpotShadowTiles != nil {
+		packed := uint32(0x80000000)
+		for i := range min(len(rig.SpotShadowTiles), MaxSpotLights) {
+			tile := rig.SpotShadowTiles[i]
+			if tile >= 0 && tile < MaxShadowedSpotLights {
+				packed |= uint32(tile+1) << (uint32(i) * 3)
+			}
+		}
+		u.SpotShadowTilesPacked = packed
+	}
 	for i := range nSpot {
 		sl := rig.Spot[i]
 		u.SpotMasks[i] = sl.EffectiveLightMask()
@@ -747,7 +818,7 @@ func (u *LightUniforms) Encode(dst []byte) []byte {
 	binary.LittleEndian.PutUint32(dst[16:], u.DirectionalCount)
 	binary.LittleEndian.PutUint32(dst[20:], u.PointCount)
 	binary.LittleEndian.PutUint32(dst[24:], u.SpotCount)
-	binary.LittleEndian.PutUint32(dst[28:], 0)
+	binary.LittleEndian.PutUint32(dst[28:], u.SpotShadowTilesPacked)
 	off := 32
 	for i := range MaxDirectionalLights {
 		putVec4(dst[off:], u.Directional[i].ToLight)
@@ -1221,6 +1292,8 @@ type LitPBRPipelineOptions struct {
 	ShadowLayout *gpu.BindGroupLayout
 	// SpotShadowLayout, when set, compiles [LitPBRSpotShadowWGSL] with this layout ([SpotShadowMap.Layout]) at [LocalShadowGroup], as [NewLitPBRSpotShadowPipeline] does, so the first spot light of the [LightRig] is attenuated by the spot shadow map. It uses bind group 3 like the directional shadow, fog, IBL and skinning, so it cannot be combined with any of them.
 	SpotShadowLayout *gpu.BindGroupLayout
+	// SpotShadowAtlasLayout, when set, compiles [LitPBRSpotShadowAtlasWGSL] with this layout ([SpotShadowAtlas.Layout]) at [LocalShadowGroup], as [NewLitPBRSpotShadowAtlasPipeline] does, so up to [MaxShadowedSpotLights] spot lights of the [LightRig] are attenuated by the spot shadow atlas. It uses bind group 3 like the single spot shadow, point shadow, directional shadow, CSM, fog, IBL and skinning, so it cannot be combined with any of them.
+	SpotShadowAtlasLayout *gpu.BindGroupLayout
 	// PointShadowLayout, when set, compiles [LitPBRPointShadowWGSL] with this layout ([PointShadowMap.Layout]) at [LocalShadowGroup], as [NewLitPBRPointShadowPipeline] does, so the first point light of the [LightRig] is attenuated by the point shadow atlas. It uses bind group 3 like the directional shadow, fog, IBL and skinning, so it cannot be combined with any of them.
 	PointShadowLayout *gpu.BindGroupLayout
 	// CSMLayout, when set, compiles [LitPBRCSMWGSL] with this layout ([CascadedShadowMap.Layout]) at [CSMGroup], as [NewLitPBRCSMPipeline] does, so the first directional light of the [LightRig] is attenuated by the cascaded shadow map. It uses bind group 3 like the single directional shadow, spot and point shadows, fog, IBL and skinning, so it cannot be combined with any of them.
@@ -1248,9 +1321,9 @@ func NewLitPBRPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLayout, li
 	if opts.ShadowLayout != nil && (opts.FogLayout != nil || opts.IBLLayout != nil || opts.SkinLayout != nil) {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: the directional shadow shares bind group 3 with fog, IBL and skinning; set ShadowLayout without FogLayout, IBLLayout or SkinLayout"}
 	}
-	if opts.SpotShadowLayout != nil || opts.PointShadowLayout != nil {
+	if opts.SpotShadowLayout != nil || opts.SpotShadowAtlasLayout != nil || opts.PointShadowLayout != nil {
 		group3 := 0
-		for _, l := range [...]*gpu.BindGroupLayout{opts.FogLayout, opts.IBLLayout, opts.SkinLayout, opts.ShadowLayout, opts.SpotShadowLayout, opts.PointShadowLayout} {
+		for _, l := range [...]*gpu.BindGroupLayout{opts.FogLayout, opts.IBLLayout, opts.SkinLayout, opts.ShadowLayout, opts.SpotShadowLayout, opts.SpotShadowAtlasLayout, opts.PointShadowLayout} {
 			if l != nil {
 				group3++
 			}
@@ -1260,7 +1333,7 @@ func NewLitPBRPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLayout, li
 		}
 	}
 	if opts.CSMLayout != nil {
-		for _, l := range [...]*gpu.BindGroupLayout{opts.FogLayout, opts.IBLLayout, opts.SkinLayout, opts.ShadowLayout, opts.SpotShadowLayout, opts.PointShadowLayout} {
+		for _, l := range [...]*gpu.BindGroupLayout{opts.FogLayout, opts.IBLLayout, opts.SkinLayout, opts.ShadowLayout, opts.SpotShadowLayout, opts.SpotShadowAtlasLayout, opts.PointShadowLayout} {
 			if l != nil {
 				return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: the cascaded shadow map uses bind group 3 like the directional, spot and point shadows, fog, IBL and skinning; set CSMLayout without any of them"}
 			}
@@ -1289,6 +1362,9 @@ func NewLitPBRPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLayout, li
 	case opts.SpotShadowLayout != nil:
 		label, src, linearSrc = "render3d.lit_pbr_spot_shadow", LitPBRSpotShadowWGSL, litPBRSpotShadowLinearWGSL
 		layouts = append(layouts, opts.SpotShadowLayout)
+	case opts.SpotShadowAtlasLayout != nil:
+		label, src, linearSrc = "render3d.lit_pbr_spot_shadow_atlas", LitPBRSpotShadowAtlasWGSL, litPBRSpotShadowAtlasLinearWGSL
+		layouts = append(layouts, opts.SpotShadowAtlasLayout)
 	case opts.PointShadowLayout != nil:
 		label, src, linearSrc = "render3d.lit_pbr_point_shadow", LitPBRPointShadowWGSL, litPBRPointShadowLinearWGSL
 		layouts = append(layouts, opts.PointShadowLayout)
@@ -1516,11 +1592,30 @@ func ShadePointShadowed(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, 
 	return ShadePointVisibility(worldPos, normal, viewDir, mat, rig, LightVisibility{Directional0: shadowVisibility, Point0: 1, Spot0: 1})
 }
 
-// LightVisibility holds the shadow visibility in [0, 1] of the [LightRig] lights a shadow map can cover: the first directional light ([DirectionalShadowMap]), the first point light ([PointShadowMap]) and the first spot light ([SpotShadowMap]). 1 leaves a light unshadowed and 0 removes its contribution; the ambient term and every other light are never shadowed.
+// LightVisibility holds the shadow visibility in [0, 1] of the [LightRig] lights a shadow map can cover: the first directional light ([DirectionalShadowMap]), the first point light ([PointShadowMap]), and either the first spot light (Spot0, for [SpotShadowMap]) or up to [MaxShadowedSpotLights] spot shadow atlas tiles (SpotTiles, for [SpotShadowAtlas]). 1 leaves a light unshadowed and 0 removes its contribution; the ambient term and every other light are never shadowed.
 type LightVisibility struct {
 	Directional0 float32
 	Point0       float32
 	Spot0        float32
+	// SpotTiles optionally supplies per-tile visibilities in [0, 1] for spot shadow atlas tiles 0..MaxShadowedSpotLights-1 (for example the slice from [EvaluateSpotShadowAtlas]). When nil, tile 0 uses Spot0 and tiles 1..MaxShadowedSpotLights-1 default to 1 (unshadowed). When non-nil, tile i uses SpotTiles[i] for i < len(SpotTiles) and 1 otherwise.
+	SpotTiles []float32
+}
+
+// spotVisibility returns the visibility in [0, 1] for spot shadow tile (or 1 when unshadowed or out of range).
+func (v LightVisibility) spotVisibility(tile int32) float32 {
+	if tile < 0 || tile >= MaxShadowedSpotLights {
+		return 1
+	}
+	if v.SpotTiles != nil {
+		if int(tile) < len(v.SpotTiles) {
+			return v.SpotTiles[tile]
+		}
+		return 1
+	}
+	if tile == 0 {
+		return v.Spot0
+	}
+	return 1
 }
 
 // ShadePointVisibility is [ShadePoint] with rig.Directional[0], rig.Point[0] and rig.Spot[0] scaled by the matching fields of vis, matching shade_pbr_visibility in [LightWGSL] and the lighting of [LitPBRShadowWGSL], [LitPBRSpotShadowWGSL] and [LitPBRPointShadowWGSL]. Pass [EvaluateSpotShadow] or [EvaluatePointShadow] results to reproduce a pixel those shaders draw.
@@ -1638,10 +1733,7 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 			continue
 		}
 		brdf := EvaluatePBR(n, v, l, mat)
-		svis := float32(1)
-		if i == 0 {
-			svis = vis.Spot0
-		}
+		svis := vis.spotVisibility(rig.spotShadowTile(i))
 		rad := sl.Color.Scale(sl.Intensity * atten * ndotl * svis)
 		lo.X += brdf.X * rad.X
 		lo.Y += brdf.Y * rad.Y

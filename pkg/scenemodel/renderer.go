@@ -161,7 +161,7 @@ struct SceneEnvUniform {
 func buildShaderPreludeWGSL(fallback bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
 	dirShadowWGSL := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 3, 4, 5)
-	spotShadowWGSL := rebindGroup1(render3d.SpotShadowWGSLForGroup(render3d.LightGroup), 6, 7, 8)
+	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 6, 7, 8)
 	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 9, 10, 11)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	if fallback {
@@ -265,12 +265,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (scene_env.params.w > 0.5) {
 		pt_vis = sample_point_shadow(in.world_pos, n);
 	}
-	var spot_vis: f32 = 1.0;
+	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if (scene_env.extra.x > 0.5) {
-		spot_vis = sample_spot_shadow(in.world_pos, n);
+		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
 	}
-	// Occlusion darkens the ambient term shade_pbr_clustered_layered adds and the image-based light, never direct light.
-	var lit = shade_pbr_clustered_layered(in.world_pos, n, view_dir, base.rgb, metallic, roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + lights.ambient.xyz * base.rgb * (ao - 1.0) + emissive;
+	// Occlusion darkens the ambient term shade_pbr_clustered_layered_spots adds and the image-based light, never direct light.
+	var lit = shade_pbr_clustered_layered_spots(in.world_pos, n, view_dir, base.rgb, metallic, roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + lights.ambient.xyz * base.rgb * (ao - 1.0) + emissive;
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + evaluate_probe_ibl(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao);
 	}
@@ -552,10 +552,12 @@ type RendererOptions struct {
 	FogVolumeShadowSamples int
 }
 
-// ShadowMapInfo reports one shadow map's state after the most recent Renderer.Prepare or Renderer.PrepareScene call. Resolution is the map width and height in texels. Extent and TexelSize are populated for an active directional map and are zero for spot and point maps.
+// ShadowMapInfo reports one shadow map's state after the most recent Renderer.Prepare or Renderer.PrepareScene call. Resolution is the width and height in texels of the directional map, of one spot atlas tile, or of one point cube face. TileCount is the number of active spot shadow atlas tiles (0..render3d.MaxShadowedSpotLights) on Spot, 1 when Directional or Point is active, and 0 when inactive. Dropped is the number of visible, enabled shadow-casting lights of that kind that exceeded the shadow budget and were lit without shadows. Extent and TexelSize are populated for an active directional map and are zero for spot and point maps.
 type ShadowMapInfo struct {
 	Active     bool
 	Resolution uint32
+	TileCount  int
+	Dropped    int
 	Extent     float32
 	TexelSize  float32
 }
@@ -639,16 +641,20 @@ type Renderer struct {
 	dummyDepth    *gpu.Texture
 	shadowSampler *gpu.Sampler
 
-	dirShadow        *render3d.DirectionalShadowMap
-	spotShadow       *render3d.SpotShadowMap
-	pointShadow      *render3d.PointShadowMap
-	dirShadowActive  bool
-	spotShadowActive bool
-	ptShadowActive   bool
-	dirShadowExtent  float32
-	dirShadowMask    uint32
-	spotShadowMask   uint32
-	ptShadowMask     uint32
+	dirShadow           *render3d.DirectionalShadowMap
+	spotShadow          *render3d.SpotShadowAtlas
+	pointShadow         *render3d.PointShadowMap
+	dirShadowActive     bool
+	spotShadowActive    bool
+	ptShadowActive      bool
+	spotShadowTileCount int
+	dirShadowDropped    int
+	spotShadowDropped   int
+	ptShadowDropped     int
+	dirShadowExtent     float32
+	dirShadowMask       uint32
+	spotShadowMasks     [render3d.MaxShadowedSpotLights]uint32
+	ptShadowMask        uint32
 
 	skyPipe    *gpu.Pipeline
 	skyLayout  *gpu.BindGroupLayout
@@ -736,7 +742,7 @@ type Renderer struct {
 	drawScratch        [render3d.PBRDrawUniformSize]byte
 	probeScratch       [render3d.ProbeIBLUniformSize]byte
 	dirShadowScratch   []byte
-	spotShadowScratch  [render3d.SpotShadowUniformSize]byte
+	spotShadowScratch  [render3d.SpotShadowAtlasUniformSize]byte
 	ptShadowScratch    [render3d.PointShadowUniformSize]byte
 	skyScratch         [skyboxUniformSize]byte
 	clothVertexScratch []byte
@@ -1514,8 +1520,7 @@ func (r *Renderer) sceneTextureBytes() uint64 {
 		total += depth32Bytes(res, res)
 	}
 	if r.spotShadow != nil {
-		res := r.spotShadow.Config().Resolution
-		total += depth32Bytes(res, res)
+		total += depth32Bytes(r.spotShadow.AtlasWidth(), r.spotShadow.AtlasHeight())
 	}
 	if r.pointShadow != nil {
 		res := r.pointShadow.Config().FaceResolution
@@ -1621,7 +1626,7 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	if r.dirShadowBuf, err = newBuf("dir_shadow", render3d.ShadowUniformSize); err != nil {
 		return fmt.Errorf("scenemodel: directional shadow buffer: %w", err)
 	}
-	if r.spotShadowBuf, err = newBuf("spot_shadow", render3d.SpotShadowUniformSize); err != nil {
+	if r.spotShadowBuf, err = newBuf("spot_shadow", render3d.SpotShadowAtlasUniformSize); err != nil {
 		return fmt.Errorf("scenemodel: spot shadow buffer: %w", err)
 	}
 	if r.ptShadowBuf, err = newBuf("point_shadow", render3d.PointShadowUniformSize); err != nil {
@@ -1725,8 +1730,8 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		cfg.Resolution = shadowRes
 		cfg.MaxCasters = maxCasters
 		cfg.Retained = retained
-		if r.spotShadow, err = render3d.NewSpotShadowMap(cx, dev, cfg); err != nil {
-			return fmt.Errorf("scenemodel: spot shadow map: %w", err)
+		if r.spotShadow, err = render3d.NewSpotShadowAtlas(cx, dev, cfg); err != nil {
+			return fmt.Errorf("scenemodel: spot shadow atlas: %w", err)
 		}
 	}
 	if wantPtShadow {
@@ -1781,7 +1786,7 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		{Binding: 3, Buffer: r.dirShadowBuf, Size: render3d.ShadowUniformSize},
 		{Binding: 4, Texture: dirTex},
 		{Binding: 5, Sampler: r.shadowSampler},
-		{Binding: 6, Buffer: r.spotShadowBuf, Size: render3d.SpotShadowUniformSize},
+		{Binding: 6, Buffer: r.spotShadowBuf, Size: render3d.SpotShadowAtlasUniformSize},
 		{Binding: 7, Texture: spotTex},
 		{Binding: 8, Sampler: spotSamp},
 		{Binding: 9, Buffer: r.ptShadowBuf, Size: render3d.PointShadowUniformSize},
@@ -2552,15 +2557,23 @@ func (r *Renderer) PrepareScene(cam *scene3d.Camera) (render3d.RenderStats, erro
 	return r.prepareScene(cam, true)
 }
 
-// ShadowInfo returns the shadow maps used by the most recent prepared frame. It returns a zero value for a nil renderer. Before the first successful Prepare call every Active, Extent and TexelSize field is zero, while Resolution already reports each map's configured size. DirectionalShadowRegion computes the directional map's region without a device or a prepared frame.
+// ShadowInfo returns the shadow maps used by the most recent prepared frame. It returns a zero value for a nil renderer. Before the first successful Prepare call every Active, TileCount, Dropped, Extent and TexelSize field is zero, while Resolution already reports each map's configured size. DirectionalShadowRegion computes the directional map's region without a device or a prepared frame.
 func (r *Renderer) ShadowInfo() ShadowInfo {
 	if r == nil {
 		return ShadowInfo{}
 	}
+	dirTiles := 0
+	if r.dirShadowActive {
+		dirTiles = 1
+	}
+	ptTiles := 0
+	if r.ptShadowActive {
+		ptTiles = 1
+	}
 	info := ShadowInfo{
-		Directional: ShadowMapInfo{Active: r.dirShadowActive, Extent: r.dirShadowExtent},
-		Spot:        ShadowMapInfo{Active: r.spotShadowActive},
-		Point:       ShadowMapInfo{Active: r.ptShadowActive},
+		Directional: ShadowMapInfo{Active: r.dirShadowActive, TileCount: dirTiles, Dropped: r.dirShadowDropped, Extent: r.dirShadowExtent},
+		Spot:        ShadowMapInfo{Active: r.spotShadowActive, TileCount: r.spotShadowTileCount, Dropped: r.spotShadowDropped},
+		Point:       ShadowMapInfo{Active: r.ptShadowActive, TileCount: ptTiles, Dropped: r.ptShadowDropped},
 	}
 	if r.dirShadow != nil {
 		info.Directional.Resolution = r.dirShadow.Resolution()
@@ -2635,11 +2648,17 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	}
 
 	r.dirShadowActive, r.ptShadowActive, r.spotShadowActive = false, false, false
+	r.spotShadowTileCount = 0
+	r.dirShadowDropped, r.ptShadowDropped, r.spotShadowDropped = 0, 0, 0
 	r.dirShadowExtent = 0
-	r.dirShadowMask, r.ptShadowMask, r.spotShadowMask = 0, 0, 0
+	r.dirShadowMask, r.ptShadowMask = 0, 0
+	r.spotShadowMasks = [render3d.MaxShadowedSpotLights]uint32{}
 	if useSceneShadows && r.shading == ShadingLit {
-		dirL, ptL, spotL, shadowSettings := r.built.shadowLights(cam.Pos)
-		if dirL != nil && r.dirShadow != nil {
+		dirL, hasDir, ptL, hasPt, spotLs, spotCount, shadowSettings := r.built.shadowLights(cam.Pos)
+		r.dirShadowDropped = shadowSettings.dirDropped
+		r.ptShadowDropped = shadowSettings.pointDropped
+		r.spotShadowDropped = shadowSettings.spotDropped
+		if hasDir && r.dirShadow != nil {
 			if bounds, padding, ok := r.dirShadowRegion(cam.Pos, shadowSettings.dir.MaxDistance); ok {
 				cfg := render3d.DefaultDirectionalShadowConfig()
 				applyDirShadowSettings(&cfg, shadowSettings.dir)
@@ -2659,31 +2678,42 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 				}
 			}
 		}
-		if spotL != nil && r.spotShadow != nil {
-			sl := *spotL
-			if sl.OuterConeAngle > render3d.MaxSpotShadowConeAngle {
-				sl.OuterConeAngle = render3d.MaxSpotShadowConeAngle
-				if sl.InnerConeAngle >= sl.OuterConeAngle {
-					sl.InnerConeAngle = max(sl.OuterConeAngle-0.01, 0)
+		if spotCount > 0 && r.spotShadow != nil {
+			var clampedSpots [render3d.MaxShadowedSpotLights]render3d.SpotLight
+			near := r.spotShadow.Config().Near
+			for i := range spotCount {
+				sl := spotLs[i].light
+				if sl.OuterConeAngle > render3d.MaxSpotShadowConeAngle {
+					sl.OuterConeAngle = render3d.MaxSpotShadowConeAngle
+					if sl.InnerConeAngle >= sl.OuterConeAngle {
+						sl.InnerConeAngle = max(sl.OuterConeAngle-0.01, 0)
+					}
 				}
+				if sl.Range > 0 && sl.Range <= near {
+					sl.Range = near + 0.01
+				}
+				clampedSpots[i] = sl
 			}
-			if err := r.spotShadow.Update(writeDev, sl); err == nil {
+			if err := r.spotShadow.Update(writeDev, clampedSpots[:spotCount]); err == nil {
 				u := r.spotShadow.Uniforms()
-				u.DepthBias, u.NormalBias = localShadowBias(u.DepthBias, u.NormalBias, shadowSettings.spot)
-				u.Strength = shadowSettings.spotFade
-				if shadowSettings.spot.Opacity > 0 {
-					u.Strength *= shadowSettings.spot.Opacity
+				for i := range spotCount {
+					u.Tiles[i].DepthBias, u.Tiles[i].NormalBias = localShadowBias(u.Tiles[i].DepthBias, u.Tiles[i].NormalBias, spotLs[i].settings)
+					u.Tiles[i].Strength = spotLs[i].fade
+					if spotLs[i].settings.Opacity > 0 {
+						u.Tiles[i].Strength *= spotLs[i].settings.Opacity
+					}
+					r.spotShadowMasks[i] = spotLs[i].light.ShadowMask
 				}
 				encoded := u.Encode(r.spotShadowScratch[:])
 				if writeGPU {
 					r.dev.WriteBuffer(r.spotShadowBuf, 0, encoded)
 				}
+				r.spotShadowTileCount = spotCount
 				r.spotShadowActive = true
-				r.spotShadowMask = spotL.ShadowMask
 			}
 		}
-		if ptL != nil && r.pointShadow != nil {
-			if err := r.pointShadow.Update(writeDev, *ptL); err == nil {
+		if hasPt && r.pointShadow != nil {
+			if err := r.pointShadow.Update(writeDev, ptL); err == nil {
 				u := r.pointShadow.Uniforms()
 				u.DepthBias, u.NormalBias = localShadowBias(u.DepthBias, u.NormalBias, shadowSettings.point)
 				u.Strength = shadowSettings.pointFade
@@ -2988,40 +3018,41 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		}
 		popDebugGroup(target)
 	}
-	if r.spotShadowActive && r.spotShadow != nil {
+	if r.spotShadowActive && r.spotShadow != nil && r.spotShadowTileCount > 0 {
 		pushDebugGroup(target, "render3d.shadow.spot")
-		if pass := r.spotShadow.BeginShadowPass(r.dev, passTarget); pass != nil {
-			if fc != nil {
-				res := int(r.spotShadow.Config().Resolution)
-				fc.BeginPass("shadows.spot", "shadow", render3d.CapturedTarget{
-					Label:       "shadows.spot",
-					Width:       res,
-					Height:      res,
-					DepthFormat: gpu.FormatDepth32Float.String(),
-					SampleCount: 1,
-					LoadDepth:   "clear",
-				}, r.spotShadow.DepthTexture(), true)
-			}
-			for i := range r.items {
-				gm := casterMesh(&r.items[i])
-				if gm == nil || !render3d.ShouldCastShadow(r.items[i], r.spotShadowMask) {
-					continue
+		for tile := range uint32(r.spotShadowTileCount) {
+			if pass := r.spotShadow.BeginTilePass(r.dev, passTarget, tile); pass != nil {
+				if fc != nil {
+					fc.BeginPass(fmt.Sprintf("shadows.spot.tile%d", tile), "shadow", render3d.CapturedTarget{
+						Label:       fmt.Sprintf("shadows.spot.tile%d", tile),
+						Width:       int(r.spotShadow.AtlasWidth()),
+						Height:      int(r.spotShadow.AtlasHeight()),
+						DepthFormat: gpu.FormatDepth32Float.String(),
+						SampleCount: 1,
+						LoadDepth:   loadOpName(tile == 0),
+					}, r.spotShadow.DepthTexture(), true)
 				}
-				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.spot")) {
-					continue
+				for i := range r.items {
+					gm := casterMesh(&r.items[i])
+					if gm == nil || !render3d.ShouldCastShadow(r.items[i], r.spotShadowMasks[tile]) {
+						continue
+					}
+					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.spot.tile%d", tile))) {
+						continue
+					}
+					r.spotShadow.DrawCasterWithMode(pass, gm, r.items[i].Transform, r.items[i].Shadow)
 				}
-				r.spotShadow.DrawCasterWithMode(pass, gm, r.items[i].Transform, r.items[i].Shadow)
-			}
-			for ti := range r.terrains {
-				gt := &r.terrains[ti]
-				for _, chMesh := range gt.visibleChunks {
-					r.spotShadow.DrawCaster(pass, chMesh, gt.worldMat)
+				for ti := range r.terrains {
+					gt := &r.terrains[ti]
+					for _, chMesh := range gt.visibleChunks {
+						r.spotShadow.DrawCaster(pass, chMesh, gt.worldMat)
+					}
 				}
-			}
-			r.recordFurShadows(pass, r.spotShadowMask, r.spotShadow.DrawCasterWithMode)
-			pass.End()
-			if fc != nil {
-				fc.EndPass()
+				r.recordFurShadows(pass, r.spotShadowMasks[tile], r.spotShadow.DrawCasterWithMode)
+				pass.End()
+				if fc != nil {
+					fc.EndPass()
+				}
 			}
 		}
 		popDebugGroup(target)
@@ -3524,8 +3555,10 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 			passIdx++
 		}
 		if r.spotShadowActive && r.spotShadow != nil {
-			fc.CapturePassTarget(r.dev, passIdx, r.spotShadow.DepthTexture(), true)
-			passIdx++
+			for range r.spotShadowTileCount {
+				fc.CapturePassTarget(r.dev, passIdx, r.spotShadow.DepthTexture(), true)
+				passIdx++
+			}
 		}
 		if r.ptShadowActive && r.pointShadow != nil {
 			for range render3d.PointShadowFaceCount {

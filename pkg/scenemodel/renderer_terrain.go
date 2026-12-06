@@ -15,7 +15,7 @@ import (
 
 func buildTerrainShaderPreludeWGSL(fallback bool) string {
 	dirShadowWGSL := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 3, 4, 5)
-	spotShadowWGSL := rebindGroup1(render3d.SpotShadowWGSLForGroup(render3d.LightGroup), 6, 7, 8)
+	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 6, 7, 8)
 	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 9, 10, 11)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	if fallback {
@@ -44,11 +44,11 @@ const (
 	if (scene_env.params.w > 0.5) {
 		pt_vis = sample_point_shadow(in.world_pos, geom_n);
 	}
-	var spot_vis: f32 = 1.0;
+	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if (scene_env.extra.x > 0.5) {
-		spot_vis = sample_spot_shadow(in.world_pos, geom_n);
+		spot_vis = sample_spot_shadow_atlas(in.world_pos, geom_n);
 	}
-	let lit = shade_pbr_clustered_visibility(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos);
+	let lit = shade_pbr_clustered_visibility_spots(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos);
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 	let display = scene_tonemap_srgb(fogged, scene_env.params.x, scene_env.params.y);
 	return vec4<f32>(display, 1.0);
@@ -62,11 +62,11 @@ const (
 	if (scene_env.params.w > 0.5) {
 		pt_vis = sample_point_shadow(in.world_pos, geom_n);
 	}
-	var spot_vis: f32 = 1.0;
+	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	if (scene_env.extra.x > 0.5) {
-		spot_vis = sample_spot_shadow(in.world_pos, geom_n);
+		spot_vis = sample_spot_shadow_atlas(in.world_pos, geom_n);
 	}
-	let lit = shade_pbr_clustered_visibility(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos);
+	let lit = shade_pbr_clustered_visibility_spots(in.world_pos, n, view_dir, blend_albedo, blend_metallic, blend_roughness, dir_vis, pt_vis, spot_vis, in.clip_pos);
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 	return vec4<f32>(fogged, 1.0);
 }
@@ -112,7 +112,7 @@ var (
 func buildFoliageShaderPreludeWGSL(fallback bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
 	dirShadowWGSL := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 3, 4, 5)
-	spotShadowWGSL := rebindGroup1(render3d.SpotShadowWGSLForGroup(render3d.LightGroup), 6, 7, 8)
+	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 6, 7, 8)
 	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 9, 10, 11)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
 	if fallback {

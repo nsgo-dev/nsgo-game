@@ -342,9 +342,9 @@ pass.End()
 
 ### Shadow settings
 
-`RendererOptions.ShadowResolution` sets the width and height in texels of the directional and spot shadow maps (0 is `scenemodel.DefaultShadowResolution`, 512) and `RendererOptions.PointShadowResolution` those of each of a point shadow map's six faces (0 is `scenemodel.DefaultPointShadowResolution`, 256). A non-zero value must be a power of two in `[render3d.MinShadowResolution, render3d.MaxShadowResolution]` (16 to 8192), or `NewRenderer` returns an error. `RenderStats.TextureBytes` counts the maps at their real size.
+`RendererOptions.ShadowResolution` sets the width and height in texels of the directional shadow map and of each tile in the 2x2 spot shadow atlas (0 is `scenemodel.DefaultShadowResolution`, 512), and `RendererOptions.PointShadowResolution` those of each of a point shadow map's six faces (0 is `scenemodel.DefaultPointShadowResolution`, 256). A non-zero value must be a power of two in `[render3d.MinShadowResolution, render3d.MaxShadowResolution]` (16 to 8192), or `NewRenderer` returns an error. `RenderStats.TextureBytes` counts the maps at their real size (including all four tiles of the 2x2 spot shadow atlas).
 
-Each frame the shadow maps follow the first visible shadow-casting light of each kind, and read that light's `shadow` settings. A zero or omitted value keeps the renderer's default:
+Each frame the shadow maps follow up to `render3d.MaxShadowedSpotLights` (4) visible, enabled shadow-casting spot lights in document order (`Built.ShadowedSpotLights`), the first visible shadow-casting directional light, and the first visible shadow-casting point light (`Built.ShadowLights`), reading each selected light's own `shadow` settings. Extra shadow-casting lights beyond those limits stay lit without shadows; `Built.ShadowDiagnostics()` returns structured diagnostics naming any dropped objects, `Renderer.ShadowInfo()` reports each kind's active `TileCount` and `Dropped` count, and `assetcheck` warns when a scene exceeds `render3d.MaxShadowedSpotLights` shadow-casting spot lights. A zero or omitted field keeps the renderer's default:
 
 | Field | Directional | Spot | Point |
 | --- | --- | --- | --- |

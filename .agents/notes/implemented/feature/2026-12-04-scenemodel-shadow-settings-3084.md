@@ -10,7 +10,7 @@ Status: implemented
 
 `RendererOptions.ShadowResolution` sizes the directional and spot maps and `RendererOptions.PointShadowResolution` each point face. Zero keeps the previous sizes, exported as `scenemodel.DefaultShadowResolution` (512) and `scenemodel.DefaultPointShadowResolution` (256), so existing scenes and goldens render unchanged. `NewRenderer` refuses a non-zero size that is not a power of two in `[render3d.MinShadowResolution, render3d.MaxShadowResolution]`, the range render3d's shadow maps accept, before allocating anything.
 
-Each frame the renderer reads the `shadow` block of the light `Built.ShadowLights` picks for each kind, through an unexported `Built.shadowLights` that returns the settings alongside the lights, so the public method keeps its signature. A zero field keeps the renderer default, because the format writes these fields with `omitempty` and cannot tell 0 from absent.
+Each frame the renderer reads the `shadow` block of the first directional light, first point light, and up to `render3d.MaxShadowedSpotLights` (4) spot lights via `Built.shadowLights` (see [Multi-spot shadow atlas in render3d and scenemodel](2026-12-06-spot-shadow-atlas-3232.md)), keeping `Built.ShadowLights`'s signature unchanged. A zero field keeps the renderer default, because the format writes these fields with `omitempty` and cannot tell 0 from absent.
 
 - `bias` and `normalBias` replace the depth and normal bias of the directional, spot and point maps; spot and point take them by overriding the uniforms the renderer encodes itself, since their configs are fixed at creation.
 - `opacity` becomes the directional `Strength`; spot and point shadow uniforms have no strength.

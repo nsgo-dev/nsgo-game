@@ -342,9 +342,9 @@ pass.End()
 
 ### 阴影设置
 
-`RendererOptions.ShadowResolution` 设定方向光与聚光阴影贴图的宽高（单位为纹素，0 表示 `scenemodel.DefaultShadowResolution`，即 512），`RendererOptions.PointShadowResolution` 设定点光阴影贴图六个面中每个面的宽高（0 表示 `scenemodel.DefaultPointShadowResolution`，即 256）。非零值必须是 `[render3d.MinShadowResolution, render3d.MaxShadowResolution]`（16 到 8192）内的 2 的幂，否则 `NewRenderer` 返回错误。`RenderStats.TextureBytes` 按贴图的实际尺寸计入。
+`RendererOptions.ShadowResolution` 设定方向光阴影贴图与 2x2 聚光阴影图集中每个瓦片的宽高（单位为纹素，0 表示 `scenemodel.DefaultShadowResolution`，即 512），`RendererOptions.PointShadowResolution` 设定点光阴影贴图六个面中每个面的宽高（0 表示 `scenemodel.DefaultPointShadowResolution`，即 256）。非零值必须是 `[render3d.MinShadowResolution, render3d.MaxShadowResolution]`（16 到 8192）内的 2 的幂，否则 `NewRenderer` 返回错误。`RenderStats.TextureBytes` 按贴图的实际尺寸计入（包括 2x2 聚光阴影图集的全部 4 个瓦片）。
 
-每帧的阴影贴图跟随每种光源中第一个可见且投射阴影的光源，并读取该光源的 `shadow` 设置。值为零或省略时保留渲染器默认值：
+每帧的阴影贴图按文档顺序跟随最多 `render3d.MaxShadowedSpotLights`（4）盏可见且启用的投射阴影聚光灯（`Built.ShadowedSpotLights`），以及第一盏可见且启用的投射阴影方向光与第一盏点光源（`Built.ShadowLights`），并分别读取每盏选中光源自己的 `shadow` 设置。超出上限的投射阴影光源仍正常照亮场景但不投射阴影；`Built.ShadowDiagnostics()` 会返回列出超限对象 ID 的结构化诊断，`Renderer.ShadowInfo()` 会报告各类光源的活跃瓦片数 `TileCount` 与丢弃数 `Dropped`，`assetcheck` 也会在场景中投射阴影的聚光灯超过 `render3d.MaxShadowedSpotLights` 时发出警告。值为零或省略时保留渲染器默认值：
 
 | 字段 | 方向光 | 聚光 | 点光 |
 | --- | --- | --- | --- |

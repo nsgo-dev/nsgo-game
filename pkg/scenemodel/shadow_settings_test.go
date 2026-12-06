@@ -106,7 +106,8 @@ func TestRendererShadowResolutionOptions(t *testing.T) {
 		t.Fatalf("point shadow face resolution = %d, want 128", got)
 	}
 	depth := func(res uint32) int64 { return int64(res) * int64(res) * 4 }
-	want := 2*(depth(2048)-depth(512)) + 6*(depth(128)-depth(256))
+	// 1 directional tile + 4 tiles in the 2x2 spot atlas + 6 faces in the 3x2 point atlas.
+	want := 5*(depth(2048)-depth(512)) + 6*(depth(128)-depth(256))
 	// sceneTextureBytes is what RenderStats.TextureBytes reports when render3d tracks no resources.
 	if got := int64(custom.sceneTextureBytes()) - int64(r.sceneTextureBytes()); got != want {
 		t.Fatalf("scene texture bytes difference = %d, want %d (the real shadow map sizes)", got, want)
@@ -149,7 +150,7 @@ func TestRendererReadsLightShadowBiasAndOpacity(t *testing.T) {
 		t.Fatalf("directional uniforms bias %v normalBias %v strength %v, want 0.004 0.05 0.4", u.DepthBias, u.NormalBias, u.Strength)
 	}
 	f32 := func(b []byte) float32 { return math.Float32frombits(binary.LittleEndian.Uint32(b)) }
-	if db, nb, st := f32(r.spotShadowScratch[64:]), f32(r.spotShadowScratch[68:]), f32(r.spotShadowScratch[80:]); db != 0.003 || nb != 0.07 || st != 0.6 {
+	if db, nb, st := f32(r.spotShadowScratch[16+64:]), f32(r.spotShadowScratch[16+68:]), f32(r.spotShadowScratch[16+96:]); db != 0.003 || nb != 0.07 || st != 0.6 {
 		t.Fatalf("spot uniforms bias %v normalBias %v strength %v, want 0.003 0.07 0.6", db, nb, st)
 	}
 	if db, nb, st := f32(r.ptShadowScratch[16:]), f32(r.ptShadowScratch[20:]), f32(r.ptShadowScratch[44:]); db != 0.006 || nb != 0.09 || st != 0.5 {
@@ -164,7 +165,7 @@ func TestRendererReadsLightShadowBiasAndOpacity(t *testing.T) {
 	if du.DepthBias == 0.004 || du.NormalBias == 0.05 || du.Strength != 1 {
 		t.Fatalf("default directional uniforms bias %v normalBias %v strength %v, want render3d defaults", du.DepthBias, du.NormalBias, du.Strength)
 	}
-	if st := f32(def.spotShadowScratch[80:]); st != 1 {
+	if st := f32(def.spotShadowScratch[16+96:]); st != 1 {
 		t.Fatalf("default spot shadow strength = %v, want 1", st)
 	}
 	if st := f32(def.ptShadowScratch[44:]); st != 1 {
@@ -332,9 +333,11 @@ func TestDirectionalShadowRegionWithoutDevice(t *testing.T) {
 		})
 	}
 }
-
 func TestRendererLocalShadowFadeStrengthAndFallback(t *testing.T) {
 	f32 := func(b []byte) float32 { return math.Float32frombits(binary.LittleEndian.Uint32(b)) }
+	tileStrength := func(r *Renderer, tile int) float32 {
+		return f32(r.spotShadowScratch[16+tile*render3d.SpotShadowAtlasTileSize+96:])
+	}
 
 	// 1. Spot and point shadow Strength combines fade.shadow with shadow.opacity.
 	// Camera at (0, 1.2, 0); spot at (0, 6, 0) -> d = 4.8; point at (30, 4, 0) -> d = sqrt(900 + 7.84) = 30.13038.
@@ -353,7 +356,7 @@ func TestRendererLocalShadowFadeStrengthAndFallback(t *testing.T) {
 	}
 	_, wantSpotFade := LightFade(spotFade, math3d.Vec3{Y: 6}.Sub(cam.Pos).Len())
 	_, wantPtFade := LightFade(ptFade, math3d.Vec3{X: 30, Y: 4}.Sub(cam.Pos).Len())
-	if got, want := f32(r.spotShadowScratch[80:]), wantSpotFade*0.8; math.Abs(float64(got-want)) > 1e-5 {
+	if got, want := tileStrength(r, 0), wantSpotFade*0.8; math.Abs(float64(got-want)) > 1e-5 {
 		t.Fatalf("spot shadow strength = %v, want %v", got, want)
 	}
 	if got, want := f32(r.ptShadowScratch[44:]), wantPtFade*0.5; math.Abs(float64(got-want)) > 1e-5 {
@@ -415,14 +418,14 @@ layers:
 	if _, err := hr.PrepareScene(cam); err != nil {
 		t.Fatalf("PrepareScene(handoff): %v", err)
 	}
-	if !hr.ShadowInfo().Spot.Active {
-		t.Fatal("expected second spot caster to take the active shadow slot")
+	if !hr.ShadowInfo().Spot.Active || hr.ShadowInfo().Spot.TileCount != 1 {
+		t.Fatalf("expected second spot caster to take tile 0, got %+v", hr.ShadowInfo().Spot)
 	}
-	if got := f32(hr.spotShadowScratch[80:]); math.Abs(float64(got-0.7)) > 1e-5 {
+	if got := tileStrength(hr, 0); math.Abs(float64(got-0.7)) > 1e-5 {
 		t.Fatalf("handoff spot strength = %v, want 0.7 (from spot_second)", got)
 	}
-	if len(hr.clusterLights) != 1 {
-		t.Fatalf("clusterLights len = %d, want 1 (shadow-faded spot_first stays lit in clusters)", len(hr.clusterLights))
+	if len(hr.clusterLights) != 1 || hr.clusterLights[0].ShadowTile != -1 {
+		t.Fatalf("clusterLights = %+v, want 1 unshadowed light (shadow-faded spot_first stays lit in clusters)", hr.clusterLights)
 	}
 
 	// Hide spot_second -> spot_first's shadow is still faded out, so Spot.Active becomes false.
@@ -430,7 +433,223 @@ layers:
 	if _, err := hr.PrepareScene(cam); err != nil {
 		t.Fatalf("PrepareScene(no caster): %v", err)
 	}
-	if hr.ShadowInfo().Spot.Active {
-		t.Fatal("expected Spot.Active = false when the only visible caster's shadow has faded out")
+	if hr.ShadowInfo().Spot.Active || hr.ShadowInfo().Spot.TileCount != 0 {
+		t.Fatalf("expected Spot.Active = false when the only visible caster's shadow has faded out, got %+v", hr.ShadowInfo().Spot)
+	}
+
+	// 3. Multi-tile handoff: with 5 shadowed spots where spot_1's shadow has faded out (light still on),
+	// spots 2..5 take atlas tiles 0..3 with their own opacities, Dropped == 0, and spot_1 stays lit in clusterLights.
+	const fiveSpotHandoff = `version: 4
+name: five_spot_handoff
+layers:
+  - name: world
+    objects:
+      - id: spot_1
+        x: 0
+        "y": 6
+        posZ: -12
+        rotX: -1.5
+        light:
+          kind: spot
+          intensity: 8
+          range: 20
+          shadows: true
+          fade: {begin: 30, length: 4, shadow: 5}
+      - id: spot_2
+        x: -2
+        "y": 4
+        rotX: -1.5
+        light:
+          kind: spot
+          intensity: 8
+          range: 15
+          shadows: true
+          shadow: {opacity: 0.4}
+      - id: spot_3
+        x: 2
+        "y": 4
+        rotX: -1.5
+        light:
+          kind: spot
+          intensity: 8
+          range: 15
+          shadows: true
+          shadow: {opacity: 0.6}
+      - id: spot_4
+        x: -2
+        "y": 4
+        posZ: -2
+        rotX: -1.5
+        light:
+          kind: spot
+          intensity: 8
+          range: 15
+          shadows: true
+          shadow: {opacity: 0.8}
+      - id: spot_5
+        x: 2
+        "y": 4
+        posZ: -2
+        rotX: -1.5
+        light:
+          kind: spot
+          intensity: 8
+          range: 15
+          shadows: true
+      - id: ground
+        mesh: plane
+        scaleX: 20
+        scaleZ: 20
+`
+	doc5, err := sceneformat.Parse([]byte(fiveSpotHandoff))
+	if err != nil {
+		t.Fatalf("Parse(fiveSpotHandoff): %v", err)
+	}
+	built5, err := Build(doc5, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("Build(fiveSpotHandoff): %v", err)
+	}
+	hr5, err := NewRenderer(nil, sr.Device(), built5, RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer(fiveSpotHandoff): %v", err)
+	}
+	t.Cleanup(func() { _ = hr5.Close() })
+	if _, err := hr5.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene(fiveSpotHandoff): %v", err)
+	}
+	info5 := hr5.ShadowInfo().Spot
+	if !info5.Active || info5.TileCount != 4 || info5.Dropped != 0 {
+		t.Fatalf("5-spot handoff ShadowInfo().Spot = %+v, want Active=true TileCount=4 Dropped=0", info5)
+	}
+	wantStrengths := [4]float32{0.4, 0.6, 0.8, 1.0}
+	for i, want := range wantStrengths {
+		if got := tileStrength(hr5, i); math.Abs(float64(got-want)) > 1e-5 {
+			t.Errorf("5-spot handoff tile %d strength = %v, want %v", i, got, want)
+		}
+	}
+	if len(hr5.clusterLights) != 1 || hr5.clusterLights[0].ShadowTile != -1 {
+		t.Fatalf("5-spot handoff clusterLights = %+v, want 1 unshadowed spot_1", hr5.clusterLights)
+	}
+}
+
+func TestRendererReadsPerTileSpotShadowBiasAndCompilesGLESFallback(t *testing.T) {
+	const src = `version: 4
+name: multi_spot_bias
+layers:
+  - name: world
+    objects:
+      - id: sp_1
+        x: -2
+        "y": 4
+        rotX: -1.5
+        light:
+          kind: spot
+          intensity: 10
+          range: 15
+          shadows: true
+          shadow: {bias: 0.0021, normalBias: 0.011, opacity: 0.35}
+      - id: sp_2
+        x: 2
+        "y": 4
+        rotX: -1.5
+        light:
+          kind: spot
+          intensity: 10
+          range: 15
+          shadows: true
+          shadow: {bias: 0.0032, normalBias: 0.022, opacity: 0.55}
+      - id: sp_3
+        x: -2
+        "y": 4
+        posZ: -3
+        rotX: -1.5
+        light:
+          kind: spot
+          intensity: 10
+          range: 15
+          shadows: true
+          shadow: {bias: 0.0043, normalBias: 0.033, opacity: 0.75}
+      - id: sp_4
+        x: 2
+        "y": 4
+        posZ: -3
+        rotX: -1.5
+        light:
+          kind: spot
+          intensity: 10
+          range: 15
+          shadows: true
+      - id: sp_5
+        x: 0
+        "y": 4
+        rotX: -1.5
+        light:
+          kind: spot
+          intensity: 10
+          range: 15
+          shadows: true
+          shadow: {bias: 0.0099, normalBias: 0.099}
+      - id: ground
+        mesh: plane
+        scaleX: 10
+        scaleZ: 10
+`
+	doc, err := sceneformat.Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(func() { sr.Close() })
+	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	if _, err := r.PrepareScene(shadowTestCamera()); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+	info := r.ShadowInfo().Spot
+	if !info.Active || info.TileCount != 4 || info.Dropped != 1 || info.Resolution != DefaultShadowResolution {
+		t.Fatalf("ShadowInfo().Spot = %+v, want Active=true TileCount=4 Dropped=1 Resolution=%d", info, DefaultShadowResolution)
+	}
+	f32 := func(off int) float32 {
+		return math.Float32frombits(binary.LittleEndian.Uint32(r.spotShadowScratch[off:]))
+	}
+	defCfg := render3d.DefaultSpotShadowConfig()
+	want := [4][3]float32{
+		{0.0021, 0.011, 0.35},
+		{0.0032, 0.022, 0.55},
+		{0.0043, 0.033, 0.75},
+		{defCfg.DepthBias, defCfg.NormalBias, 1.0},
+	}
+	for i := range 4 {
+		base := 16 + i*render3d.SpotShadowAtlasTileSize
+		db, nb, st := f32(base+64), f32(base+68), f32(base+96)
+		if db != want[i][0] || nb != want[i][1] || st != want[i][2] {
+			t.Errorf("tile %d (bias, normalBias, strength)=(%v, %v, %v), want (%v, %v, %v)", i, db, nb, st, want[i][0], want[i][1], want[i][2])
+		}
+	}
+
+	// Verify WebGL 2 / GLES 3.0 shader translation succeeds for all scenemodel fallback shaders with the spot shadow atlas.
+	for name, wgsl := range map[string]string{
+		"fallbackShaderWGSL":        fallbackShaderWGSL,
+		"fallbackTerrainShaderWGSL": fallbackTerrainShaderWGSL,
+		"fallbackFoliageShaderWGSL": fallbackFoliageShaderWGSL,
+	} {
+		mod, err := gpu.CompileWGSL(wgsl)
+		if err != nil {
+			t.Fatalf("%s CompileWGSL: %v", name, err)
+		}
+		ps, err := gpu.TranslateShaderModule(mod)
+		if err != nil {
+			t.Fatalf("%s TranslateShaderModule: %v", name, err)
+		}
+		if ps.GLESError != nil || ps.GLESFragment == "" || ps.GLESVertex == "" {
+			t.Errorf("%s GLES 3 / WebGL 2 translation failed: %v", name, ps.GLESError)
+		}
 	}
 }

@@ -113,4 +113,35 @@ func TestCheckSceneDirectionalAndHiddenAndInstancedLightCaps(t *testing.T) {
 	if p := repInst.Problems[0]; p.File != "scenes/hall.scene.yaml" || p.Line <= 0 || !strings.Contains(p.Message, "20 local lights") || !strings.Contains(p.Message, "4 dropped") {
 		t.Errorf("unexpected instanced scene light problem: %+v", p)
 	}
+
+	// Four shadow-casting spot lights fit in the 4-tile spot shadow atlas with no warning; five warn at the 5th light.
+	buildSpotShadows := func(n int) string {
+		var b strings.Builder
+		b.WriteString("version: 4\nlayers:\n  - name: world\n    objects:\n")
+		for i := range n {
+			fmt.Fprintf(&b, "      - id: spot_%d\n        light:\n          kind: spot\n          shadows: true\n", i+1)
+		}
+		return b.String()
+	}
+	rep4Spots, err := assetcheck.Check(fstest.MapFS{
+		"scenes/four_spots.scene.yaml": {Data: []byte(buildSpotShadows(render3d.MaxShadowedSpotLights))},
+	})
+	if err != nil {
+		t.Fatalf("Check 4 shadowed spots: %v", err)
+	}
+	if len(rep4Spots.Problems) != 0 {
+		t.Fatalf("4 shadowed spots should pass cleanly, got: %+v", rep4Spots.Problems)
+	}
+	rep5Spots, err := assetcheck.Check(fstest.MapFS{
+		"scenes/five_spots.scene.yaml": {Data: []byte(buildSpotShadows(render3d.MaxShadowedSpotLights + 1))},
+	})
+	if err != nil {
+		t.Fatalf("Check 5 shadowed spots: %v", err)
+	}
+	if len(rep5Spots.Problems) != 1 {
+		t.Fatalf("5 shadowed spots got %d problems, want 1: %+v", len(rep5Spots.Problems), rep5Spots.Problems)
+	}
+	if p := rep5Spots.Problems[0]; p.Object != "spot_5" || p.Line <= 0 || !strings.Contains(p.Message, "warning:") || !strings.Contains(p.Message, "1 lit without shadows") {
+		t.Errorf("unexpected 5-shadow-spot problem: %+v", p)
+	}
 }

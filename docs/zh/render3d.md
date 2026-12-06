@@ -1294,9 +1294,9 @@ img, err := lightbake.RenderCameraImage(built, cam, lightbake.CameraRenderOption
 - **确定性**：每个采样的随机数生成器由 `(Seed, x, y, sample)` 决定，图像按固定图块划分，因此任意 `Workers` 取值、同一 `Seed` 的每次运行输出的字节都相同，换一个 `Seed` 只改变噪点。
 - **不支持**：镜面反射与金属反射（BRDF 保持 Lambert，`metallic` 和烘焙时一样只会压暗反照率）、透射与透明度、环境的 LUT 与雾、景深、运动模糊、降噪，以及蒙皮或变形网格（按绑定姿势渲染）。两种渲染之间的差异预期就是光栅化器的 GGX 镜面反射与菲涅尔权重。
 
-## 点光源与聚光灯阴影（`SpotShadowMap`、`PointShadowMap`）
+## 点光源与聚光灯阴影（`SpotShadowMap`、`SpotShadowAtlas`、`PointShadowMap`）
 
-`SpotShadowMap` 与 `PointShadowMap` 为 `LightRig` 的第一盏聚光灯（`rig.Spot[0]`）和第一盏点光源（`rig.Point[0]`）生成阴影。它们根据光照组自身的 `SpotLight` 与 `PointLight` 渲染纯深度 `FormatDepth32Float` 阴影贴图，带阴影的 PBR 管线再把该光源的贡献乘以阴影可见度，因此带阴影的光源与 `LitPBRWGSL` 中同一光源的着色完全一致（Cook-Torrance GGX、能量守恒的 Lambert、`PointLightAttenuation`、glTF 锥角衰减）。所有功能在每个 NSGo 后端上都能运行，包括 WebGL 2 / OpenGL ES 3.0 配置（`nsgotest.NoGPUCompute`）与软件渲染器：
+`SpotShadowMap` 为 `LightRig` 的第一盏聚光灯（`rig.Spot[0]`）生成阴影，`SpotShadowAtlas` 通过 2×2 深度图集同时为最多 `MaxShadowedSpotLights`（4）盏聚光灯生成阴影（既支持 `LightRig.Spot` 搭配 `LightRig.SpotShadowTiles`，也支持集群本地光源列表中的 `ClusterLight.ShadowTile`），`PointShadowMap` 为第一盏点光源（`rig.Point[0]`）生成阴影。它们根据光照组自身的 `SpotLight` 与 `PointLight` 渲染纯深度 `FormatDepth32Float` 阴影贴图，带阴影的 PBR 管线再把每盏带阴影光源的贡献乘以其阴影可见度，因此带阴影的光源与 `LitPBRWGSL` 中同一光源的着色完全一致（Cook-Torrance GGX、能量守恒的 Lambert、`PointLightAttenuation`、glTF 锥角衰减）。所有功能在每个 NSGo 后端上都能运行，包括 WebGL 2 / OpenGL ES 3.0 配置（`nsgotest.NoGPUCompute`）与软件渲染器：
 
 ```go
 spot, err := render3d.NewSpotShadowMap(cx, dev, render3d.DefaultSpotShadowConfig())
@@ -1334,11 +1334,12 @@ for face := range gpu.CubeFace(render3d.PointShadowFaceCount) {
 ```
 
 - **聚光灯投影**：从光源 `Position` 沿 `Direction` 看出的正方形 `[0, 1]` 深度透视投影，视场角为 `2 * OuterConeAngle`（`SpotShadowViewProj`）。远平面取光源的 `Range`；`Range` 为 0 的光源取 `SpotShadowConfig.Far`（默认 `DefaultLocalShadowFar`，即 50）；`Near` 默认为 0.1。锥角超过 `MaxSpotShadowConeAngle`（略小于 90°）时无法投影，`Update` 返回 `ErrInvalidLocalShadow`。
+- **聚光灯图集（`SpotShadowAtlas`）**：把最多 `MaxShadowedSpotLights`（4）个透视聚光瓦片打包进一张 `(2 * Resolution) × (2 * Resolution)` 的 2D `FormatDepth32Float` 图集（`SpotShadowConfig.AtlasSize()`）。调用 `atlas.Update(dev, spots)`（或用 `UpdateUniform` 覆盖每个瓦片各自的偏移），在 `atlas.BeginTilePass(dev, target, tile)` 与 `pass.End()` 之间按瓦片绘制投射体（第 0 瓦片以 `LoadClear` 清空整个图集，第 1..3 瓦片以 `LoadLoad` 保留先前瓦片，并由视口与裁剪矩形严格限定），再用 `NewLitPBRSpotShadowAtlasPipeline`（`LitPBRPipelineOptions.SpotShadowAtlasLayout`）或 `SpotShadowAtlasWGSL` / `SpotShadowAtlasWGSLForGroup` 绘制。`sample_spot_shadow_tile` 与 `sample_spot_shadow_atlas` 仅使用 `textureSampleCompareLevel` 并按瓦片钳制 UV（`0.51 / tileRes`）。`LightRig.SpotShadowTiles` 可显式把每个 `rig.Spot[i]` 映射到 `0..3` 号瓦片或 `-1`（为 nil 时默认槽位 `0..3` 对应瓦片 `0..3`），`ClusterLight.ShadowTile`（默认 `-1`）则让 `ClusteredLightSystem` 中集群路径与 uniform 回退路径里的聚光灯也能通过 `shade_pbr_clustered_layered_spots` 采样图集瓦片。
 - **点光源图集**：6 个 90° 立方体面打包进一张 `(3 * FaceResolution) × (2 * FaceResolution)` 的 2D 深度图集，因为 NSGo 无法把深度立方体贴图的单个面作为附件。`sample_point_shadow` 选取主轴方向的面，直接计算透视深度 `(far/(far-near)) * (1 - near/axisDist)`，并把每次采样钳制在所属瓦片内，使 3×3 PCF 不会渗入相邻面。`BeginFacePass` 渲染第 0 面时清除整个图集，第 1..5 面保留已有内容，因此只刷新部分面时，要么连同其他所有面一起刷新第 0 面，要么不刷新第 0 面。
-- **投射体**：`DrawCaster` 把每个投射体的 `(lightViewProj, model)` 写入各自的 256 字节动态偏移槽位，因此一个通道可以绘制多个投射体。`MaxCasters`（默认 256，最大 `MaxLocalShadowCasters`）对聚光灯按每个通道计算，对点光源按每个面计算；每个面有自己的槽位，因此各面可以按任意顺序刷新。通道或面已满、或尚未调用 `Update` 时，`DrawCaster` 返回 false。
-- **滤波与偏移**：`LocalShadowFilterHard`（一次最近邻比较采样）或 `LocalShadowFilterPCF3x3`（九次线性采样），配合常量 `DepthBias` 与世界空间 `NormalBias`。
-- **第 3 绑定组**：`LocalShadowGroup` 即 `ShadowGroup`（3），方向光阴影、雾、IBL 与蒙皮也使用该组，因此一条带光照的 PBR 管线只能选用其中之一（`LitPBRPipelineOptions.SpotShadowLayout` 或 `PointShadowLayout`）。需要同时使用两种阴影、或第 3 组另有用途的自定义着色器，可用 `SpotShadowWGSLForGroup` / `PointShadowWGSLForGroup` 放置绑定，并用 `LightWGSL` 中的 `shade_pbr_visibility(…, directional0_vis, point0_vis, spot0_vis)` 缩放各光源。
-- **设备丢失与 CPU 参考实现**：设置 `Retained: true` 后，深度目标、采样器、缓冲、绑定组与深度管线会在设备丢失后恢复。`EvaluateSpotShadow`、`EvaluatePointShadow` 与 `PointShadowSelectFace` 与 WGSL 一一对应，`ShadePointVisibility` 配合 `LightVisibility` 可复现带光照的像素；测试将它们与 GPU 结果以及参考渲染图 `render3d/testdata/golden/local_shadow_spot.png` 和 `local_shadow_point.png`（`UPDATE_GOLDEN=1` 可重写）进行比较。
+- **投射体**：`DrawCaster` 把每个投射体的 `(lightViewProj, model)` 写入各自的 256 字节动态偏移槽位，因此一个通道可以绘制多个投射体。`MaxCasters`（默认 256，最大 `MaxLocalShadowCasters`）对单聚光灯按通道计算，对聚光灯图集按每个瓦片计算，对点光源按每个面计算；每个瓦片或面有自己的槽位，因此各瓦片与各面可以按任意顺序刷新。通道、瓦片或面已满、或尚未调用 `Update` 时，`DrawCaster` 返回 false。
+- **滤波与偏移**：`LocalShadowFilterHard`（一次最近邻比较采样）或 `LocalShadowFilterPCF3x3`（九次线性采样），配合常量 `DepthBias` 与世界空间 `NormalBias`（在 `SpotShadowAtlas` 中按瓦片独立配置）。
+- **第 3 绑定组**：`LocalShadowGroup` 即 `ShadowGroup`（3），方向光阴影、雾、IBL 与蒙皮也使用该组，因此一条带光照的 PBR 管线只能选用其中之一（`LitPBRPipelineOptions.SpotShadowLayout`、`SpotShadowAtlasLayout` 或 `PointShadowLayout`）。需要同时使用多种阴影、或第 3 组另有用途的自定义着色器，可用 `SpotShadowWGSLForGroup` / `SpotShadowAtlasWGSLForGroup` / `PointShadowWGSLForGroup` 放置绑定，并用 `LightWGSL` 中的 `shade_pbr_visibility` / `shade_pbr_visibility_spots` 缩放各光源。
+- **设备丢失与 CPU 参考实现**：设置 `Retained: true` 后，深度目标、采样器、缓冲、绑定组与深度管线会在设备丢失后恢复。`EvaluateSpotShadow`、`EvaluateSpotShadowTile`、`EvaluateSpotShadowAtlas`、`EvaluatePointShadow` 与 `PointShadowSelectFace` 与 WGSL 一一对应，`ShadePointVisibility`（搭配 `LightVisibility.SpotTiles`）与 `ShadeClusteredPointVisibility` 可复现带光照的像素；测试将它们与 GPU 结果以及参考渲染图 `render3d/testdata/golden/local_shadow_spot.png` 和 `local_shadow_point.png`（`UPDATE_GOLDEN=1` 可重写）进行比较。
 
 ## 级联阴影贴图（`CascadedShadowMap`、`CSMConfig`）
 
