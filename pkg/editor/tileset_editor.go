@@ -1951,7 +1951,7 @@ func (r *liveTilesetResolver) Model(p string) (*gltf.Document, error) {
 	if !ok {
 		return nil, fmt.Errorf("model %q requires a ModelResolver or FileResolver", p)
 	}
-	return gltf.LoadFS(editorFileResolverFS{fr: fr}, p)
+	return gltf.LoadModelFS(editorFileResolverFS{fr: fr}, p)
 }
 
 func (r *liveTilesetResolver) Terrain(p string) (*world3d.Heightmap, error) {
