@@ -724,6 +724,12 @@ type PBRLightmapPipelineOptions struct {
 	AlphaMode AlphaMode
 	// DoubleSided disables back-face culling ([gpu.CullNone]); when false, back faces are culled ([gpu.CullBack]).
 	DoubleSided bool
+	// Cull selects face culling. CullBack is the default.
+	Cull gpu.CullMode
+	// DepthWrite overrides alpha-mode depth writes when non-nil.
+	DepthWrite *bool
+	// DepthCompare overrides the default less comparison when non-zero.
+	DepthCompare gpu.CompareFunc
 	// Mirrored makes clockwise triangles the front faces ([gpu.FrontCW]), for drawing a model whose transform has a negative determinant (mirrored by a negative scale), which reverses the winding of every triangle.
 	Mirrored bool
 	// LinearOutput skips the shader's final linear_to_srgb encode and writes unclamped linear radiance, for drawing into an [HDRTarget] resolved by [ToneMapPass]. When ColorFormat is an sRGB format, linear output is selected automatically so the hardware does not encode twice.
@@ -784,7 +790,10 @@ func NewPBRLightmapPipeline(
 	if opts.AlphaMode == AlphaBlend {
 		target.Blend = gpu.BlendAlpha()
 	}
-	cull := gpu.CullBack
+	cull := opts.Cull
+	if cull != gpu.CullNone && cull != gpu.CullFront && cull != gpu.CullBack {
+		cull = gpu.CullBack
+	}
 	if opts.DoubleSided {
 		cull = gpu.CullNone
 	}
@@ -821,10 +830,18 @@ func NewPBRLightmapPipeline(
 		Retained:    opts.Retained,
 	}
 	if opts.DepthFormat != gpu.FormatUndefined {
+		depthWrite := opts.AlphaMode != AlphaBlend
+		if opts.DepthWrite != nil {
+			depthWrite = *opts.DepthWrite
+		}
+		depthCompare := gpu.CompareLess
+		if opts.DepthCompare != gpu.CompareUndefined {
+			depthCompare = opts.DepthCompare
+		}
 		desc.DepthStencil = &gpu.DepthStencilState{
 			Format:       opts.DepthFormat,
-			DepthWrite:   opts.AlphaMode != AlphaBlend,
-			DepthCompare: gpu.CompareLess,
+			DepthWrite:   depthWrite,
+			DepthCompare: depthCompare,
 		}
 	}
 	return dev.CreatePipeline(cx, desc)

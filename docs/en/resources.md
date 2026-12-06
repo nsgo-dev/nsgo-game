@@ -405,7 +405,7 @@ Set `shader` to a project-relative `.wgsl` or `.kage` file and use `params.float
 
 ### 3D material maps and modes
 
-Material resources accept optional `normalMap`, `ormMap` (or separate `metallicMap` and `roughnessMap`), `emissiveMap`, `alpha`, `cull`, `depth`, `uv`, `filter`, `repeat`, `vertexColors`, `shading` and `toon` fields. Texture paths are project-relative and validated during `resource.Parse`. `scenemodel` maps the texture maps, `filter`, `repeat`, `uv.scale` and `uv.offset` onto the materials it builds (see [scenemodel](scenemodel.md)); the other fields, `uv.triplanar` included, and the scalar `transmission` and `ior` fields are validated but not drawn yet. `alpha.mode` accepts `opaque`, `cutout`, `hash` or `blend`, while `shading` accepts `pbr`, `unlit` or `toon`.
+Material resources accept optional `normalMap`, `ormMap` (or separate `metallicMap` and `roughnessMap`), `emissiveMap`, `alpha`, `cull`, `depth`, `uv`, `filter`, `repeat`, `vertexColors`, `shading` and `toon` fields. Texture paths are project-relative and validated during `resource.Parse`. `scenemodel` maps the texture maps, `filter`, `repeat`, `uv.scale`, `uv.offset`, `cull` and `depth` onto the materials it builds (see [scenemodel](scenemodel.md)); the other fields, `uv.triplanar` included, and the scalar `transmission` and `ior` fields are validated but not drawn yet. `alpha.mode` accepts `opaque`, `cutout`, `hash` or `blend`, while `shading` accepts `pbr`, `unlit` or `toon`.
 
 ## Plugin resource kinds
 

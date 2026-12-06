@@ -521,7 +521,7 @@ type Renderer struct {
 	// pipes holds the pipeline of each DrawPipeline ID for each Shading, the unlit ones made on the first SetShading(ShadingUnlit), and at mirroredPipeline plus that ID its clockwise-front-face variant, made on the first mirrored part (mirroredPipeline).
 	pipes        [2][2 * mirroredPipeline]*gpu.Pipeline
 	terrainPipes [2]*gpu.Pipeline
-	foliagePipes [2][4]*gpu.Pipeline
+	foliagePipes [2][64]*gpu.Pipeline
 	shading      Shading
 	// cx, label and opts are what the pipelines SetShading makes need.
 	cx       *core.Scope
@@ -551,7 +551,7 @@ type Renderer struct {
 	lmLayout      *gpu.BindGroupLayout
 	lmFallbackTex *render3d.GPUTexture
 	lmDefaultSamp *render3d.GPUSampler
-	lmPipes       [2 * mirroredPipeline]*gpu.Pipeline
+	lmPipes       [mirroredPipeline * 2]*gpu.Pipeline
 
 	// fixedTextureBytes is the GPU memory of the sky, IBL and probe cubemaps, shadow maps and lightmap fallback, which residentTextureBytes does not track.
 	fixedTextureBytes uint64
@@ -997,6 +997,24 @@ func (r *Renderer) ensureLightmapPipelines(mirrored bool) error {
 			continue
 		}
 		doubleSided, blend := id&1 != 0, id&2 != 0
+		cull := gpu.CullBack
+		if id&4 != 0 {
+			cull = gpu.CullFront
+		} else if doubleSided {
+			cull = gpu.CullNone
+		}
+		depthWrite := blend == false
+		if id&8 != 0 {
+			depthWrite = false
+		}
+		if id&32 != 0 {
+			depthWrite = true
+		}
+		depthTest := id&16 == 0
+		depthCompare := gpu.CompareLess
+		if !depthTest {
+			depthCompare = gpu.CompareAlways
+		}
 		alphaMode := render3d.AlphaOpaque
 		if blend {
 			alphaMode = render3d.AlphaBlend
@@ -1007,6 +1025,9 @@ func (r *Renderer) ensureLightmapPipelines(mirrored bool) error {
 			DepthFormat:  depthFormat,
 			AlphaMode:    alphaMode,
 			DoubleSided:  doubleSided,
+			Cull:         cull,
+			DepthWrite:   &depthWrite,
+			DepthCompare: depthCompare,
 			Mirrored:     id&mirroredPipeline != 0,
 			LinearOutput: r.opts.LinearOutput,
 			Retained:     retained,
@@ -1699,7 +1720,7 @@ func (r *Renderer) writeSkyUniform(cam *scene3d.Camera) {
 }
 
 // mirroredPipeline is set in the PipelineID of a part whose world matrix has a negative determinant, on top of its DrawPipeline ID; Renderer draws it with that ID's pipeline made with clockwise front faces.
-const mirroredPipeline = 4
+const mirroredPipeline = 64
 
 // createPipelines creates the pipeline of each DrawPipeline ID and the terrain pipelines for shading s, or with mirrored the mirroredPipeline variant of each DrawPipeline ID.
 func (r *Renderer) createPipelines(s Shading, mirrored bool) error {
@@ -1746,8 +1767,21 @@ func (r *Renderer) createPipelines(s Shading, mirrored bool) error {
 	for id := base; id < base+mirroredPipeline; id++ {
 		doubleSided, blend := id&1 != 0, id&2 != 0
 		cull := gpu.CullBack
-		if doubleSided {
+		if id&4 != 0 {
+			cull = gpu.CullFront
+		} else if doubleSided {
 			cull = gpu.CullNone
+		}
+		depthWrite := blend == false
+		if id&8 != 0 {
+			depthWrite = false
+		}
+		if id&32 != 0 {
+			depthWrite = true
+		}
+		depthCompare := gpu.CompareLess
+		if id&16 != 0 {
+			depthCompare = gpu.CompareAlways
 		}
 		target := gpu.ColorTargetState{Format: colorFormat, WriteMask: gpu.ColorWriteAll}
 		if blend {
@@ -1760,7 +1794,7 @@ func (r *Renderer) createPipelines(s Shading, mirrored bool) error {
 			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
 			VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout()},
 			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
-			DepthStencil:  &gpu.DepthStencilState{Format: depthFormat, DepthWrite: !blend, DepthCompare: gpu.CompareLess},
+			DepthStencil:  &gpu.DepthStencilState{Format: depthFormat, DepthWrite: depthWrite, DepthCompare: depthCompare},
 			Targets:       []gpu.ColorTargetState{target},
 			SampleCount:   opts.SampleCount,
 			Retained:      opts.Retained,

@@ -405,7 +405,7 @@ w.WatchResources(lib, func(path string, err error) {
 
 ### 3D 材质贴图与模式
 
-材质资源支持可选的 `normalMap`、`ormMap`（或单独的 `metallicMap` 与 `roughnessMap`）、`emissiveMap`、`alpha`、`cull`、`depth`、`uv`、`filter`、`repeat`、`vertexColors`、`shading` 与 `toon` 字段。纹理路径必须相对于项目根目录，并在 `resource.Parse` 时校验。`scenemodel` 会把各类贴图、`filter`、`repeat`、`uv.scale` 与 `uv.offset` 映射到它构建的材质上（见 [scenemodel](scenemodel.md)）；其余字段（包括 `uv.triplanar`）以及标量字段 `transmission` 与 `ior` 会被校验，但目前还不会被绘制。`alpha.mode` 支持 `opaque`、`cutout`、`hash` 和 `blend`，`shading` 支持 `pbr`、`unlit` 和 `toon`。
+材质资源支持可选的 `normalMap`、`ormMap`（或单独的 `metallicMap` 与 `roughnessMap`）、`emissiveMap`、`alpha`、`cull`、`depth`、`uv`、`filter`、`repeat`、`vertexColors`、`shading` 与 `toon` 字段。纹理路径必须相对于项目根目录，并在 `resource.Parse` 时校验。`scenemodel` 会把各类贴图、`filter`、`repeat`、`uv.scale`、`uv.offset`、`cull` 与 `depth` 映射到它构建的材质上（见 [scenemodel](scenemodel.md)）；其余字段（包括 `uv.triplanar`）以及标量字段 `transmission` 与 `ior` 会被校验，但目前还不会被绘制。`alpha.mode` 支持 `opaque`、`cutout`、`hash` 和 `blend`，`shading` 支持 `pbr`、`unlit` 和 `toon`。
 
 ## 插件资源类型
 

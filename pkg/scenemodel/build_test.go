@@ -346,11 +346,30 @@ func TestMaterialFromFile(t *testing.T) {
 	op := float32(0.25)
 	rough := float32(0.3)
 	m := scenemodel.MaterialFromFile(&resource.Material{BaseColor: "#ffffff", Emissive: "#ff0000", Opacity: &op, Metallic: 0.7, Roughness: &rough, DoubleSided: true, Blend: "multiply", Unlit: true})
-	want := scenemodel.Material{BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 0.25}, Metallic: 0.7, Roughness: 0.3, Emissive: math3d.Vec3{X: 1}, AlphaMode: render3d.AlphaBlend, AlphaCutoff: 0.5, DoubleSided: true}
+	want := scenemodel.Material{BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 0.25}, Metallic: 0.7, Roughness: 0.3, Emissive: math3d.Vec3{X: 1}, AlphaMode: render3d.AlphaBlend, AlphaCutoff: 0.5, DoubleSided: true, Cull: gpu.CullBack}
 	if m != want {
 		t.Fatalf("MaterialFromFile = %+v, want %+v", m, want)
 	}
 	if m := scenemodel.MaterialFromFile(&resource.Material{}); m.AlphaMode != render3d.AlphaOpaque || m.Roughness != 1 || m.BaseColor.W != 1 {
 		t.Fatalf("empty material file = %+v, want opaque white, fully rough", m)
+	}
+}
+
+func TestMaterialFromFileCullAndDepth(t *testing.T) {
+	test := func(name, cull, write string, test bool, wantCull gpu.CullMode, wantCullSet, wantWrite, wantWriteSet, wantTest, wantTestSet bool) {
+		rm := &resource.Material{Cull: cull, Depth: resource.DepthSettings{Write: write, Test: &test}}
+		m := scenemodel.MaterialFromFile(rm)
+		if m.Cull != wantCull || m.CullSet != wantCullSet || m.DepthWrite != wantWrite || m.DepthWriteSet != wantWriteSet || m.DepthTest != wantTest || m.DepthTestSet != wantTestSet {
+			t.Fatalf("%s: got cull=%d/%t write=%t/%t test=%t/%t", name, m.Cull, m.CullSet, m.DepthWrite, m.DepthWriteSet, m.DepthTest, m.DepthTestSet)
+		}
+	}
+	test("back/auto", "back", "auto", true, gpu.CullBack, true, false, false, true, true)
+	test("front/on", "front", "on", true, gpu.CullFront, true, true, true, true, true)
+	test("none/off/test-off", "none", "off", false, gpu.CullNone, true, false, true, false, true)
+	if got := scenemodel.DrawPipeline(scenemodel.Material{AlphaMode: render3d.AlphaBlend}); got != 2 {
+		t.Fatalf("blend auto pipeline = %d, want legacy id 2", got)
+	}
+	if got := scenemodel.DrawPipeline(scenemodel.Material{Cull: gpu.CullFront, CullSet: true, DepthWriteSet: true, DepthWrite: false, DepthTestSet: true, DepthTest: false}); got != 29 {
+		t.Fatalf("front/off/off pipeline = %d, want 29", got)
 	}
 }

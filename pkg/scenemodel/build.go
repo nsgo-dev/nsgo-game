@@ -91,6 +91,16 @@ type Material struct {
 	AlphaCutoff float32
 	// DoubleSided draws the back faces too, lit from the side the viewer sees.
 	DoubleSided bool
+	// Cull selects face culling. The zero value means the default back-face culling.
+	Cull gpu.CullMode
+	// CullSet records whether Cull came from a material file, allowing cull: none (the zero GPU value) to be distinguished from the default.
+	CullSet bool
+	// DepthWrite controls depth writes when DepthWriteSet is true. Otherwise it follows AlphaMode.
+	DepthWrite    bool
+	DepthWriteSet bool
+	// DepthTest controls depth testing when DepthTestSet is true. Otherwise it is enabled.
+	DepthTest    bool
+	DepthTestSet bool
 	// UVTransform scales and offsets the texture coordinates every texture is sampled at (uv * Scale + Offset), as a material file's uv block sets it; Renderer applies it per draw, so parts that share a mesh keep sharing it. The zero value is the identity.
 	UVTransform render3d.UVTransform
 }
@@ -1488,6 +1498,22 @@ func MaterialFromFile(rm *resource.Material) Material {
 		AlphaMode:   render3d.AlphaOpaque,
 		AlphaCutoff: 0.5,
 		DoubleSided: rm.DoubleSided,
+		Cull:        gpu.CullBack,
+		CullSet:     rm.Cull != "",
+	}
+	if rm.Cull == "front" {
+		m.Cull = gpu.CullFront
+		m.DoubleSided = true
+	}
+	if rm.Cull == "none" {
+		m.Cull = gpu.CullNone
+		m.DoubleSided = true
+	}
+	if rm.Depth.Test != nil {
+		m.DepthTest, m.DepthTestSet = *rm.Depth.Test, true
+	}
+	if rm.Depth.Write != "" && rm.Depth.Write != "auto" {
+		m.DepthWrite, m.DepthWriteSet = rm.Depth.Write == "on", true
 	}
 	if m.BaseColor.W < 1 {
 		m.AlphaMode = render3d.AlphaBlend
@@ -1712,11 +1738,27 @@ func (b *Built) Part(id uint64) (*Drawable, *Part, bool) {
 // DrawPipeline returns the render3d.DrawItem PipelineID of a part drawn with m: 0 for a single-sided opaque or cutout surface, 1 for a double-sided one, 2 for a single-sided blended surface and 3 for a double-sided one. Renderer draws each with its own pipeline.
 func DrawPipeline(m Material) uint32 {
 	var id uint32
-	if m.DoubleSided {
+	cull := m.Cull
+	if !m.CullSet {
+		cull = gpu.CullBack
+	}
+	if m.DoubleSided || cull == gpu.CullNone || cull == gpu.CullFront {
 		id = 1
 	}
 	if m.AlphaMode == render3d.AlphaBlend {
 		id += 2
+	}
+	if cull == gpu.CullFront {
+		id |= 1 << 2
+	}
+	if m.DepthWriteSet && !m.DepthWrite {
+		id |= 1 << 3
+	}
+	if m.DepthWriteSet && m.DepthWrite {
+		id |= 1 << 5
+	}
+	if m.DepthTestSet && !m.DepthTest {
+		id |= 1 << 4
 	}
 	return id
 }

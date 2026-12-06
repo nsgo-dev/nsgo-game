@@ -454,8 +454,21 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 	for id := range r.foliagePipes[s] {
 		doubleSided, blend := id&1 != 0, id&2 != 0
 		cull := gpu.CullBack
-		if doubleSided {
+		if id&4 != 0 {
+			cull = gpu.CullFront
+		} else if doubleSided {
 			cull = gpu.CullNone
+		}
+		depthWrite := blend == false
+		if id&8 != 0 {
+			depthWrite = false
+		}
+		if id&32 != 0 {
+			depthWrite = true
+		}
+		depthCompare := gpu.CompareLess
+		if id&16 != 0 {
+			depthCompare = gpu.CompareAlways
 		}
 		target := gpu.ColorTargetState{Format: colorFormat, WriteMask: gpu.ColorWriteAll}
 		if blend {
@@ -468,7 +481,7 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 			Fragment:      gpu.ShaderStage{Module: fMod, EntryPoint: "fs_main"},
 			VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout(), render3d.InstancedMeshLayout()},
 			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
-			DepthStencil:  &gpu.DepthStencilState{Format: depthFormat, DepthWrite: !blend, DepthCompare: gpu.CompareLess},
+			DepthStencil:  &gpu.DepthStencilState{Format: depthFormat, DepthWrite: depthWrite, DepthCompare: depthCompare},
 			Targets:       []gpu.ColorTargetState{target},
 			SampleCount:   opts.SampleCount,
 			Retained:      opts.Retained,
