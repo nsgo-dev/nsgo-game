@@ -32,7 +32,7 @@ A driver must pass the close event's `isEnded` as `ended`, and `true` when the e
 
 - Games can show mini-game ads as soon as a driver exists, with the double-close, not-loaded and stale-promise cases handled once in the host.
 - The host's correctness depends on the driver's `isEnded`; a driver that reports a skipped video as ended grants rewards, and `Ads` cannot detect it.
-- Still open under #1739: a driver from NSGo, per-platform unit IDs in one `ads.yaml` (today a game ships one `ads.yaml` per platform), and banner position and size; show IDs for server grants, analytics, consent and the break wrapper shared with `Portal` followed in `2026-12-04-liveops-ads-wiring-1739.md`.
+- The remaining #1739 items (show IDs, analytics, consent and the shared break wrapper in [2026-12-04-liveops-ads-wiring-1739.md](2026-12-04-liveops-ads-wiring-1739.md), and NSGo's `MiniProgramAdDriver`, per-platform `units` in `ads.yaml` and `AdBannerFrame` in [2026-12-06-liveops-ads-miniprogram-1739.md](2026-12-06-liveops-ads-miniprogram-1739.md)) have now landed.
 
 ## Verification
 

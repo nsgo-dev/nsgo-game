@@ -1458,6 +1458,11 @@ func TestAdsSchemaShapeAndValidation(t *testing.T) {
 		"version: 1\ninterstitialInterval: 30\n",
 		"version: 1\nplacements:\n  - name: revive\n    kind: popup\n    unitId: u\n",
 		"version: 1\nplacements:\n  - name: revive\n    kind: rewarded\n",
+		"version: 1\nplacements:\n  - name: revive\n    kind: rewarded\n    unitId: u\n    units:\n      wechat: wx-u\n",
+		"version: 1\nplacements:\n  - name: revive\n    kind: rewarded\n    units:\n      wechat: \"\"\n",
+		"version: 1\nplacements:\n  - name: menu\n    kind: banner\n    unitId: u\n    banner:\n      width: 0\n",
+		"version: 1\nplacements:\n  - name: menu\n    kind: banner\n    unitId: u\n    banner:\n      left: -1\n      width: 300\n",
+		"version: 1\nplacements:\n  - name: menu\n    kind: banner\n    unitId: u\n    banner:\n      width: 300\n      height: 100\n",
 	} {
 		if err := s.ValidateYAML([]byte(bad)); err == nil {
 			t.Fatalf("ads schema accepted invalid YAML:\n%s", bad)

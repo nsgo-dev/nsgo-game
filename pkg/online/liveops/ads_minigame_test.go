@@ -322,6 +322,149 @@ func TestMiniGameAdErrorNoFill(t *testing.T) {
 	}
 }
 
+type fakeFramedMiniGameAd struct {
+	fakeMiniGameAd
+	preloads  int
+	destroyed int
+}
+
+func (a *fakeFramedMiniGameAd) Preload() { a.preloads++ }
+func (a *fakeFramedMiniGameAd) Destroy() { a.destroyed++ }
+
+type fakeFramedMiniGameDriver struct {
+	ads          map[miniGameAdKey][]*fakeFramedMiniGameAd
+	bannerFrames []AdBannerFrame
+	created      []miniGameAdKey
+}
+
+func (d *fakeFramedMiniGameDriver) CreateAd(kind AdKind, unitID string) (MiniGameAd, error) {
+	key := miniGameAdKey{kind, unitID}
+	d.created = append(d.created, key)
+	if d.ads == nil {
+		d.ads = make(map[miniGameAdKey][]*fakeFramedMiniGameAd)
+	}
+	ad := &fakeFramedMiniGameAd{}
+	d.ads[key] = append(d.ads[key], ad)
+	return ad, nil
+}
+
+func (d *fakeFramedMiniGameDriver) CreateBannerAd(unitID string, frame AdBannerFrame) (MiniGameAd, error) {
+	d.bannerFrames = append(d.bannerFrames, frame)
+	return d.CreateAd(Banner, unitID)
+}
+
+func TestMiniGamePrepareMultiPlatformAndBannerReposition(t *testing.T) {
+	cfg, err := ParseAds([]byte(`version: 1
+placements:
+  - name: revive
+    kind: rewarded
+    units:
+      wechat: wx-rv
+      douyin: tt-rv
+  - name: wx-only
+    kind: interstitial
+    units:
+      wechat: wx-int
+  - name: menu
+    kind: banner
+    units:
+      wechat: wx-banner
+      douyin: tt-banner
+    banner:
+      left: 12
+      top: 520
+      width: 300
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d := &fakeFramedMiniGameDriver{}
+	h := NewMiniGameAdHost(d)
+	h.Platform = "douyin"
+	if err := h.Prepare(cfg); err != nil {
+		t.Fatal(err)
+	}
+	// Preparing a second time must not recreate or double-preload existing slots.
+	if err := h.Prepare(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	wantCreated := []miniGameAdKey{{Rewarded, "tt-rv"}, {Banner, "tt-banner"}}
+	if len(d.created) != len(wantCreated) || d.created[0] != wantCreated[0] || d.created[1] != wantCreated[1] {
+		t.Fatalf("created = %v, want %v", d.created, wantCreated)
+	}
+	rv := d.ads[miniGameAdKey{Rewarded, "tt-rv"}][0]
+	firstBanner := d.ads[miniGameAdKey{Banner, "tt-banner"}][0]
+	if rv.preloads != 1 || firstBanner.preloads != 1 {
+		t.Fatalf("preloads: rv=%d banner=%d, want 1 each", rv.preloads, firstBanner.preloads)
+	}
+	if len(d.bannerFrames) != 1 || d.bannerFrames[0] != (AdBannerFrame{Left: 12, Top: 520, Width: 300}) {
+		t.Fatalf("bannerFrames = %+v", d.bannerFrames)
+	}
+
+	// NewAds inherits host.Platform without repeating AdsOptions.Platform.
+	ads := NewAds(AdsOptions{Host: h, Config: cfg})
+	var got []AdResult
+	rec := func(s AdShow) { got = append(got, s.Result) }
+	if err := ads.ShowBanner("menu", rec); err != nil {
+		t.Fatal(err)
+	}
+	// Same frame reuses the prepared banner.
+	if len(d.ads[miniGameAdKey{Banner, "tt-banner"}]) != 1 {
+		t.Fatalf("ShowBanner recreated prepared banner")
+	}
+	// While the first show is still in flight, repositioning must fail with ErrAdBusy.
+	newFrame := AdBannerFrame{Left: 32, Top: 600, Width: 320}
+	if err := h.ShowBannerWithFrame("tt-banner", newFrame, func(bool, error) {}); !errors.Is(err, ErrAdBusy) {
+		t.Fatalf("reposition during active show = %v, want ErrAdBusy", err)
+	}
+	firstBanner.lastShow(nil)
+
+	// Repositioning after idle hides and destroys the old banner and creates one at newFrame.
+	if err := ads.ShowBannerAt("menu", newFrame, rec); err != nil {
+		t.Fatal(err)
+	}
+	banners := d.ads[miniGameAdKey{Banner, "tt-banner"}]
+	if len(banners) != 2 {
+		t.Fatalf("banners created = %d, want 2 after reposition", len(banners))
+	}
+	if firstBanner.hidden != 1 || firstBanner.destroyed != 1 {
+		t.Fatalf("old banner hidden=%d destroyed=%d, want 1 each", firstBanner.hidden, firstBanner.destroyed)
+	}
+	if d.bannerFrames[1] != newFrame {
+		t.Fatalf("second banner frame = %+v, want %+v", d.bannerFrames[1], newFrame)
+	}
+	banners[1].lastShow(nil)
+	if err := ads.HideBanner("menu"); err != nil {
+		t.Fatal(err)
+	}
+	if banners[1].hidden != 1 {
+		t.Fatalf("new banner hidden = %d, want 1", banners[1].hidden)
+	}
+	if len(got) != 2 || got[0] != AdShown || got[1] != AdShown {
+		t.Fatalf("results = %v, want [shown shown]", got)
+	}
+}
+
+func TestMiniGameUnavailableShowSkipsLoadRetry(t *testing.T) {
+	d := &fakeMiniGameAdDriver{}
+	var paused []bool
+	ads := newMiniGameAds(t, d, &paused)
+	var got AdResult
+	if err := ads.ShowRewarded("revive", func(s AdShow) { got = s.Result }); err != nil {
+		t.Fatal(err)
+	}
+	ad := d.ads[miniGameAdKey{Rewarded, "adunit-rv"}]
+	ad.lastShow(ErrAdUnavailable)
+	if len(ad.loads) != 0 {
+		t.Fatalf("loads = %d, want 0 when show fails with ErrAdUnavailable", len(ad.loads))
+	}
+	if got != AdFailed {
+		t.Fatalf("result = %q, want failed", got)
+	}
+}
+
 func equalBools(a, b []bool) bool {
 	if len(a) != len(b) {
 		return false

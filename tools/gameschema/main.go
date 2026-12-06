@@ -1260,6 +1260,20 @@ func generate(root string) ([]schemaFile, error) {
 				s.Required = append(s.Required, "source")
 			}
 		}
+		if f.url == liveops.AdsSchemaURL {
+			placement := s.Definitions["AdPlacement"]
+			if placement == nil {
+				return nil, fmt.Errorf("%s: no AdPlacement definition", f.url)
+			}
+			placement.OneOf = []*jsonschema.Schema{
+				{Required: []string{"unitId"}},
+				{Required: []string{"units"}},
+			}
+			if units := placement.Property("units"); units != nil && units.AdditionalProperties != nil {
+				minLen := 1
+				units.AdditionalProperties.MinLength = &minLen
+			}
+		}
 		if f.url == cutscene.SchemaURLV2 {
 			if marker := s.Definitions["Marker"]; marker != nil {
 				if args := marker.Property("args"); args != nil {

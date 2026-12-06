@@ -33,8 +33,33 @@
   ],
   "additionalProperties": false,
   "definitions": {
+    "AdBannerFrame": {
+      "description": "AdBannerFrame places a banner ad on screen in points: its left edge, top and width, which the platform scales its height to (matching miniprogram.BannerFrame).",
+      "type": "object",
+      "properties": {
+        "left": {
+          "description": "Left is the banner's left edge in points.",
+          "type": "number",
+          "minimum": 0
+        },
+        "top": {
+          "description": "Top is the banner's top edge in points.",
+          "type": "number",
+          "minimum": 0
+        },
+        "width": {
+          "description": "Width is the banner's width in points; the platform scales its height to fit.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "width"
+      ],
+      "additionalProperties": false
+    },
     "AdPlacement": {
-      "description": "AdPlacement declares a host placement and its platform unit ID.",
+      "description": "AdPlacement declares a host placement and its platform unit ID or per-platform unit IDs.",
       "type": "object",
       "properties": {
         "name": {
@@ -52,17 +77,44 @@
           ]
         },
         "unitId": {
-          "description": "UnitID is the platform's ad unit ID, which Ads passes to AdHost.Show in place of Name.",
+          "description": "UnitID is the platform's ad unit ID when one file targets one platform; mutually exclusive with Units.",
           "type": "string",
           "minLength": 1
+        },
+        "units": {
+          "description": "Units maps each lowercase platform name (such as wechat or douyin, matching miniprogram.Platform) to its ad unit ID when one file serves several platforms; mutually exclusive with UnitID.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "banner": {
+          "description": "Banner places a banner placement on screen in points; only allowed when Kind is banner.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AdBannerFrame"
+            }
+          ]
         }
       },
       "required": [
         "name",
-        "kind",
-        "unitId"
+        "kind"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "unitId"
+          ]
+        },
+        {
+          "required": [
+            "units"
+          ]
+        }
+      ]
     }
   }
 }

@@ -42,7 +42,7 @@ var (
 	ErrAdPlacement = errors.New("liveops: unknown ad placement")
 	// ErrAdUnsupported is returned by HideBanner when the host cannot hide banners.
 	ErrAdUnsupported = errors.New("liveops: ad host cannot hide banners")
-	// ErrAdUnavailable is the error of a host that cannot show an ad at all: MiniGameAdHost without a driver, as on every target until NSGo ships mini-game ads (nsgo-dev/nsgo#2672), and a Portal's AdHost with no provider, once closed, or asked for a banner.
+	// ErrAdUnavailable is the error of a host that cannot show an ad at all: MiniGameAdHost with a nil driver or a MiniProgramAdDriver on a target or host without the ad API, and a Portal's AdHost with no provider, once closed, or asked for a banner.
 	ErrAdUnavailable = errors.New("liveops: ads are unavailable")
 	errNilAdHost     = errors.New("liveops: nil ad host")
 )
@@ -72,10 +72,22 @@ type AdBannerHost interface {
 	HideBanner(placement string) error
 }
 
+// AdBannerFrameHost is an optional interface an AdHost implements (such as MiniGameAdHost) to position and size a banner ad from an AdBannerFrame when ShowBanner or ShowBannerAt runs.
+type AdBannerFrameHost interface {
+	ShowBannerWithFrame(placement string, frame AdBannerFrame, done func(ended bool, err error)) error
+}
+
+// adPlatformProvider is implemented by hosts such as MiniGameAdHost that know which platform key to select from AdPlacement.Units.
+type adPlatformProvider interface {
+	activePlatform() string
+}
+
 // AdsOptions wires an AdHost to the game lifecycle. Config supplies the interstitial cap, interval and placements declared in ads.yaml. Bridge, Actions and Hooks suspend the game while an ad shows and are composed as PortalOptions composes them, so Portal's breaks and Ads' shows share one implementation.
 type AdsOptions struct {
-	Host     AdHost
-	Config   *AdsConfig
+	Host   AdHost
+	Config *AdsConfig
+	// Platform selects each placement's unitId from AdPlacement.Units (such as "wechat" or "douyin"). Empty uses the host's platform when it reports one, or miniprogram.Current().Platform.
+	Platform string
 	Disabled func() bool
 	Now      func() time.Time
 	// Bridge holds the game's pause and audio through hostbridge while an ad shows.
@@ -90,10 +102,11 @@ type AdsOptions struct {
 	NewShowID func() string
 }
 
-// NewAds constructs an Ads lifecycle wrapper from a validated configuration. When Config declares placements, every show must name one of them with the matching kind, and the host receives its unitId.
+// NewAds constructs an Ads lifecycle wrapper from a validated configuration. When Config declares placements, every show must name one of them with the matching kind, and the host receives its unitId (for Platform when declared with per-platform units).
 func NewAds(options AdsOptions) *Ads {
 	a := &Ads{
 		Host:      options.Host,
+		Platform:  options.Platform,
 		Disabled:  options.Disabled,
 		Now:       options.Now,
 		Hooks:     composeBreakHooks(options.Bridge, options.Actions, options.Hooks),
@@ -106,7 +119,7 @@ func NewAds(options AdsOptions) *Ads {
 		if len(options.Config.Placements) > 0 {
 			a.placements = make(map[string]AdPlacement, len(options.Config.Placements))
 			for _, p := range options.Config.Placements {
-				a.placements[p.Name] = p
+				a.placements[p.Name] = p.clone()
 			}
 		}
 	}
@@ -115,7 +128,9 @@ func NewAds(options AdsOptions) *Ads {
 
 // Ads enforces reward correctness and interstitial frequency limits around a host ad API. Only one ad shows at a time: a show requested while another is active reports AdFailed and returns ErrAdBusy.
 type Ads struct {
-	Host                 AdHost
+	Host AdHost
+	// Platform selects each placement's unitId from AdPlacement.Units when non-empty; empty falls back to the host's platform or miniprogram.Current().Platform.
+	Platform             string
 	InterstitialInterval time.Duration
 	InterstitialCap      int
 	Disabled             func() bool
@@ -134,16 +149,32 @@ type Ads struct {
 	placements map[string]AdPlacement
 }
 
-// unit returns the name the host is asked to show for placement: its unitId when NewAds read placements from an AdsConfig, and placement itself otherwise.
-func (a *Ads) unit(kind AdKind, placement string) (string, error) {
+func (a *Ads) effectivePlatform() string {
+	if a.Platform != "" {
+		return a.Platform
+	}
+	if p, ok := a.Host.(adPlatformProvider); ok {
+		if plat := p.activePlatform(); plat != "" {
+			return plat
+		}
+	}
+	return currentMiniProgramPlatform()
+}
+
+// unit returns the unitId and optional banner frame for placement: resolved from AdsConfig when NewAds read placements, and placement itself otherwise.
+func (a *Ads) unit(kind AdKind, placement string) (string, *AdBannerFrame, error) {
 	if a.placements == nil {
-		return placement, nil
+		return placement, nil, nil
 	}
 	p, ok := a.placements[placement]
 	if !ok || p.Kind != kind {
-		return "", fmt.Errorf("%w: %q is not a declared %s placement", ErrAdPlacement, placement, kind)
+		return "", nil, fmt.Errorf("%w: %q is not a declared %s placement", ErrAdPlacement, placement, kind)
 	}
-	return p.UnitID, nil
+	unit, ok := p.UnitFor(a.effectivePlatform())
+	if !ok {
+		return "", nil, fmt.Errorf("%w: %q has no unitId for platform %q", ErrAdPlacement, placement, a.effectivePlatform())
+	}
+	return unit, p.Banner, nil
 }
 
 func (a *Ads) now() time.Time {
@@ -162,17 +193,22 @@ func (a *Ads) newShowID() string {
 
 // ShowRewarded shows a rewarded placement and reports AdRewarded only when the host says playback ended, at most once per show. Disabled does not apply, as the player chooses to watch.
 func (a *Ads) ShowRewarded(placement string, done func(AdShow)) error {
-	return a.request(Rewarded, placement, done)
+	return a.request(Rewarded, placement, nil, done)
 }
 
 // ShowInterstitial enforces Disabled, the per-session cap and the minimum interval, reporting AdCapped when any of them blocks the show.
 func (a *Ads) ShowInterstitial(placement string, done func(AdShow)) error {
-	return a.request(Interstitial, placement, done)
+	return a.request(Interstitial, placement, nil, done)
 }
 
-// ShowBanner asks the host to show a banner placement, which stays on screen until HideBanner. Banners honour Disabled but do not consume the interstitial frequency budget, and share the same pause/mute/overlap lifecycle while the host reports the show operation.
+// ShowBanner asks the host to show a banner placement, which stays on screen until HideBanner, using the placement's banner frame from ads.yaml when declared and supported by the host. Banners honour Disabled but do not consume the interstitial frequency budget, and share the same pause/mute/overlap lifecycle while the host reports the show operation.
 func (a *Ads) ShowBanner(placement string, done func(AdShow)) error {
-	return a.request(Banner, placement, done)
+	return a.request(Banner, placement, nil, done)
+}
+
+// ShowBannerAt asks the host to show a banner placement positioned and sized by frame (in points), overriding any banner frame declared in ads.yaml. An invalid frame (non-finite, negative left/top, or non-positive width) reports AdFailed and returns a validation error without calling the host.
+func (a *Ads) ShowBannerAt(placement string, frame AdBannerFrame, done func(AdShow)) error {
+	return a.request(Banner, placement, &frame, done)
 }
 
 // HideBanner hides a banner placement ShowBanner showed. It returns ErrAdUnsupported when the host does not implement AdBannerHost, and ErrAdPlacement for a placement the config does not declare as a banner.
@@ -180,7 +216,7 @@ func (a *Ads) HideBanner(placement string) error {
 	if a == nil || a.Host == nil {
 		return errNilAdHost
 	}
-	unit, err := a.unit(Banner, placement)
+	unit, _, err := a.unit(Banner, placement)
 	if err != nil {
 		return err
 	}
@@ -192,7 +228,7 @@ func (a *Ads) HideBanner(placement string) error {
 }
 
 // request gives a show its ID, applies the placement, Disabled, overlap and interstitial checks, and runs it on the host when they pass. Every path reports exactly one AdShow, tracked before done runs.
-func (a *Ads) request(kind AdKind, placement string, done func(AdShow)) error {
+func (a *Ads) request(kind AdKind, placement string, frameOverride *AdBannerFrame, done func(AdShow)) error {
 	if a == nil || a.Host == nil {
 		return errNilAdHost
 	}
@@ -204,10 +240,19 @@ func (a *Ads) request(kind AdKind, placement string, done func(AdShow)) error {
 			done(s)
 		}
 	}
-	unit, err := a.unit(kind, placement)
+	if frameOverride != nil {
+		if err := frameOverride.Validate(); err != nil {
+			report(AdFailed)
+			return err
+		}
+	}
+	unit, frame, err := a.unit(kind, placement)
 	if err != nil {
 		report(AdFailed)
 		return err
+	}
+	if frameOverride != nil {
+		frame = frameOverride
 	}
 	if kind != Rewarded && a.Disabled != nil && a.Disabled() {
 		report(AdCapped)
@@ -234,7 +279,7 @@ func (a *Ads) request(kind AdKind, placement string, done func(AdShow)) error {
 	}
 	a.active = true
 	a.mu.Unlock()
-	return a.show(kind, unit, report)
+	return a.show(kind, unit, frame, report)
 }
 
 // track sends s to Analytics as an AdShowEvent.
@@ -246,7 +291,7 @@ func (a *Ads) track(s AdShow) {
 }
 
 // show runs one host show with a.active already set, suspending the game through Hooks around it and reporting exactly one result.
-func (a *Ads) show(kind AdKind, unit string, report func(AdResult)) error {
+func (a *Ads) show(kind AdKind, unit string, frame *AdBannerFrame, report func(AdResult)) error {
 	restore := a.Hooks.suspend()
 	var once sync.Once
 	finish := func(r AdResult) {
@@ -259,7 +304,7 @@ func (a *Ads) show(kind AdKind, unit string, report func(AdResult)) error {
 			report(r)
 		})
 	}
-	err := a.Host.Show(kind, unit, func(ended bool, err error) {
+	cb := func(ended bool, err error) {
 		switch {
 		case err != nil:
 			finish(failure(err))
@@ -270,7 +315,17 @@ func (a *Ads) show(kind AdKind, unit string, report func(AdResult)) error {
 		default:
 			finish(AdSkipped)
 		}
-	})
+	}
+	var err error
+	if kind == Banner && frame != nil {
+		if fh, ok := a.Host.(AdBannerFrameHost); ok {
+			err = fh.ShowBannerWithFrame(unit, *frame, cb)
+		} else {
+			err = a.Host.Show(kind, unit, cb)
+		}
+	} else {
+		err = a.Host.Show(kind, unit, cb)
+	}
 	if err != nil {
 		finish(failure(err))
 	}

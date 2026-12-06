@@ -53,7 +53,7 @@ import "github.com/nsgo-dev/game/pkg/online/liveops"
 | **商店评分提示**（[#1767](https://github.com/nsgo-dev/game/issues/1767)） | 纳入范围 | 基于 `core.Storage` 与 `core.Scope.RequestReview` 的 `ReviewPrompt`：按会话数、距首次启动天数、正向时刻、冷却期和每个版本最多一次的策略控制商店评分请求，负向时刻后在本会话内抑制提示，状态损坏或平台不支持时默认关闭。 |
 | **分享卡片与邀请**（[#1738](https://github.com/nsgo-dev/game/issues/1738)） | 纳入范围 | 基于 `ShareHost` 接口的 `Invites`：有界规范 `key=value&…` 负载、可选 HMAC-SHA256 签名校验、冷启动与运行期重入各至多一次投递、原生/Web 适配器 `PlatformShareHost`、小游戏适配器 `MiniGameShareHost`（等待 [nsgo#2672](https://github.com/nsgo-dev/nsgo/issues/2672)）以及 5:4 画面截图助手。 |
 | **远程推送**（[#1310](https://github.com/nsgo-dev/game/issues/1310)） | 等待上游 | 等待 NSGo 落地远程推送（[nsgo#59](https://github.com/nsgo-dev/nsgo/issues/59)）并确定开放设计决策（[nsgo#1323](https://github.com/nsgo-dev/nsgo/issues/1323)）。在此之前，远程推送在所有平台上均不可用。 |
-| **小游戏广告**（[#1739](https://github.com/nsgo-dev/game/issues/1739)） | 纳入 | 基于宿主 `AdHost` 的 `Ads`：仅在视频完整播放时发放奖励且每次展示至多一次，区分无填充与失败结果，同一时间只展示一个广告，插屏广告遵守会话上限、最小间隔与 `Disabled` 条件，支持横幅的展示与隐藏，并提供暂停与输入重置钩子。`MiniGameAdHost` 通过 `MiniGameAdDriver` 驱动微信与抖音的广告对象，NSGo 将在 [nsgo#2672](https://github.com/nsgo-dev/nsgo/issues/2672) 中提供该驱动。 |
+| **小游戏广告**（[#1739](https://github.com/nsgo-dev/game/issues/1739)） | 纳入范围 | 基于宿主 `AdHost` 的 `Ads`：仅在视频完整播放时发放奖励且每次展示至多一次，区分无填充与失败结果，同一时间只展示一个广告，插屏广告遵守会话上限、最小间隔与 `Disabled` 条件，在 `ads.yaml` 中按平台声明广告单元 ID 与横幅位置尺寸，支持横幅的展示（`ShowBanner` / `ShowBannerAt`）与隐藏，并提供暂停与输入重置钩子。`MiniGameAdHost` 通过 `MiniGameAdDriver` 驱动微信与抖音的广告对象，由 `NewMiniProgramAdDriver` 接入 NSGo 的 `miniprogram` 包。 |
 | **Web 门户 SDK**（[#1766](https://github.com/nsgo-dev/game/issues/1766)） | 纳入范围 | 基于 `hostbridge.Bridge`（#1486）和 `input.Actions` 的 `Portal` 与 `NewPortal`：在 `js/wasm` 上绑定 Poki（`PokiSDK`）和 CrazyGames SDK v3（`CrazyGames.SDK`），支持脚本加载、`game.yaml` 或宿主检测、`muteAudio`、防重叠且带超时恢复的插屏/激励广告间隔，以及非 Web 目标的空操作 `PortalNone`。 |
 | **墙上时钟计划**（[#1333](https://github.com/nsgo-dev/game/issues/1333)） | 纳入范围 | 不依赖 NSGo 的 `pkg/online/liveops/schedule`：基于 IANA 时区（除 Android 外内置 `time/tzdata`，Android 读取系统时区数据）与调用方提供的服务端时间计算日/周/月重置周期和半开区间 `[start, end)` 活动窗口。 |
 | **签名远程配置与 A/B 实验**（[#1645](https://github.com/nsgo-dev/game/issues/1645)） | 纳入范围 | 不依赖 NSGo 的 `pkg/online/liveops/remoteconfig`（`remoteconfig.yaml`、Ed25519 签名与验签、确定性分桶求值器、支持热重载的 `GET /v1/config` 服务），配合客户端 `liveops.RemoteConfig`（ETag 缓存、`Activate` 隔离、强制更新 `minAppVersion`、受同意门控的曝光事件）和 `game remoteconfig check\|sign\|diff\|keygen`。 |
@@ -819,7 +819,7 @@ ads.ShowRewarded("revive", func(s liveops.AdShow) {
 - `ShowRewarded` 仅在宿主报告视频完整播放时返回 `AdRewarded`；提前关闭返回 `AdSkipped`；宿主错误包装了 `ErrAdNoFill` 时返回 `AdNoFill`；其他错误返回 `AdFailed`。即使宿主调用两次 `done`，回调每次展示也只执行一次。
 - `ShowInterstitial` 在 `Disabled` 返回 true、本次会话已展示 `InterstitialCap` 次，或距上次展示不足 `InterstitialInterval` 时直接返回 `AdCapped`，不会请求宿主；插屏关闭时返回 `AdShown`。`Disabled` 不影响激励视频，因为是否观看由玩家自己选择。
 - 同一时间只展示一个广告：已有广告展示时再次请求会返回 `AdFailed`，并返回错误 `ErrAdBusy`。
-- `ShowBanner` 展示横幅广告位，生命周期与重叠检查和其他类型相同，横幅出现在屏幕上后即报告 `AdShown`；横幅会一直显示到调用 `HideBanner`，宿主未实现 `AdBannerHost` 时 `HideBanner` 返回 `ErrAdUnsupported`。`Disabled` 会以 `AdCapped` 抑制它，它也不计入插屏次数上限；`Disabled` 变为 true 时（例如玩家买下 `noads` 之后）请调用 `HideBanner`。
+- `ShowBanner` 展示横幅广告位，生命周期与重叠检查和其他类型相同；若 `ads.yaml` 声明了 `banner` 区域且宿主实现 `AdBannerFrameHost`，会按该位置与宽度展示，横幅出现在屏幕上后即报告 `AdShown`；`ShowBannerAt` 可在运行时用 `AdBannerFrame{Left, Top, Width}`（单位为点）覆盖位置与宽度（例如根据屏幕尺寸居中定位）。横幅会一直显示到调用 `HideBanner`，宿主未实现 `AdBannerHost` 时 `HideBanner` 返回 `ErrAdUnsupported`。`Disabled` 会以 `AdCapped` 抑制它，它也不计入插屏次数上限；`Disabled` 变为 true 时（例如玩家买下 `noads` 之后）请调用 `HideBanner`。
 - 广告展示期间，`Ads` 与[门户广告间隔](#web-门户广告间隔1766)用同一套 `BreakHooks` 暂停游戏：`Bridge.HoldPause()` 与 `Bridge.SuspendAudio()` 让循环保持暂停、混音器保持静音，`Actions.Reset()` 释放按住的按键，`Hooks` 在广告前依次调用 `Pause`、`Mute` 与 `ResetInput`，在报告结果前调用 `Unmute` 与 `Resume`。
 - 每次展示（包括被限频和失败的）都会以 `AdShow` 交给回调，带有新生成的 `ID`、它的 `Kind`、游戏传入的 `Placement` 和 `Result`，并通过 `Analytics` 记录为 `ad_show` 事件（`AdShowEvent`，属性为 `id`、`kind`、`placement` 与 `result`）；玩家[同意](#隐私与同意1647)之前该事件会被丢弃。广告个性化的同意由拥有广告的平台负责。
 
@@ -830,7 +830,7 @@ ads.ShowRewarded("revive", func(s liveops.AdShow) {
 entry, err := svc.Grant(ctx, account, "coins", 50, "ad:"+showID, "rewarded ad")
 ```
 
-把广告位、它们的平台广告单元 ID 以及插屏间隔与次数上限写入版本化的 `ads.yaml`（[文件格式](formats.md#小游戏广告)，Schema 为 `https://nsgo.games/schemas/ads.v1.json`），用 `ParseAds` 或 `LoadAdsConfigFS` 读取后传给 `NewAds`：
+把广告位、它们的广告单元 ID（单个 `unitId`，或按 `wechat`、`douyin` 等小写平台名映射的 `units`）、可选的横幅区域 `banner`（`left`、`top`、`width`，单位为点）以及插屏间隔与次数上限写入版本化的 `ads.yaml`（[文件格式](formats.md#小游戏广告)，Schema 为 `https://nsgo.games/schemas/ads.v1.json`），用 `ParseAds` 或 `LoadAdsConfigFS` 读取后传给 `NewAds`：
 
 ```go
 cfg, err := liveops.ParseAds(adsYAML)
@@ -840,26 +840,27 @@ if err != nil {
 ads := liveops.NewAds(liveops.AdsOptions{Host: host, Config: cfg, Disabled: noAds, Bridge: bridge, Actions: actions})
 ```
 
-`ParseAds` 拒绝未知字段、缺失或不支持的版本、无效的间隔、未知的类型以及重复的广告位名称，`EncodeAds` 以规范形式写回文件。文件声明了广告位时，每次展示都要指定其中一个类型匹配的广告位，宿主收到的是它的广告单元 ID；其他名称会报告 `AdFailed` 并返回 `ErrAdPlacement`。
+`ParseAds` 拒绝未知字段、缺失或不支持的版本、无效的间隔、未知的类型、重复的广告位名称、同时设置或均未设置 `unitId` 与 `units` 的广告位、非法平台名，以及非横幅广告位上或畸形的 `banner` 区域；`EncodeAds` 会按排序后的平台键以规范形式写回文件。文件声明了广告位时，每次展示都要指定其中一个类型匹配的广告位，宿主收到的是它的广告单元 ID（使用 `units` 时依次按 `AdsOptions.Platform`、宿主平台或 `miniprogram.Current().Platform` 解析）；其他名称或当前平台缺失的映射会报告 `AdFailed` 并返回 `ErrAdPlacement`。
 
 ### 小游戏宿主
 
-`MiniGameAdHost` 是小游戏的 `AdHost`，底层是一个 `MiniGameAdDriver`：它创建平台的广告对象（`wx.createRewardedVideoAd`、`wx.createInterstitialAd` 与 `wx.createCustomAd`，或抖音对应的 `tt` 接口），并以 `MiniGameAd` 接口提供：`Load`、`Show`、`Hide` 对应对象的方法，`OnClose`、`OnError` 对应它的事件。
+`MiniGameAdHost` 是小游戏的 `AdHost`，底层是一个 `MiniGameAdDriver`（及可选的 `MiniGameBannerDriver`）：它创建平台的广告对象（`wx.createRewardedVideoAd`、`wx.createInterstitialAd` 与 `wx.createBannerAd`，或抖音对应的 `tt` 接口），并以 `MiniGameAd` 接口提供：`Load`、`Show`、`Hide` 对应对象的方法，`OnClose`、`OnError` 对应它的事件。`NewMiniProgramAdDriver(cx)` 基于 NSGo 的 `miniprogram` 包（`miniprogram.NewRewardedAd`、`NewInterstitialAd` 与 `NewBannerAd`）同时实现了这两个驱动接口。
 
 ```go
-host := liveops.NewMiniGameAdHost(driver)
+host := liveops.NewMiniGameAdHost(liveops.NewMiniProgramAdDriver(cx))
 if err := host.Prepare(cfg); err != nil {
 	return err
 }
 ads := liveops.NewAds(liveops.AdsOptions{Host: host, Config: cfg, Disabled: noAds, Bridge: bridge, Actions: actions})
 ```
 
-- 每种类型与广告单元 ID 只创建一个广告对象，关闭与错误回调也只注册一次，因此复用的激励视频不会把一次关闭报告给两次展示。`Prepare` 预先创建每个广告位的对象，平台随即开始加载。
-- 平台拒绝的激励视频或插屏展示（例如广告尚未加载）会按微信的建议在 `Load` 之后重试一次；加载被拒绝则结束本次展示。横幅与原生模板广告对象没有 `load()`，横幅展示被拒绝时立即结束。在其展示结束之后（例如错误事件之后）才完成的 Promise 既不会重试，也不会结束之后的展示。
-- `MiniGameAdError` 携带运行时的 `errCode` 与 `errMsg`，代码为 1004（`MiniGameAdNoFillCode`，微信的无填充代码）时匹配 `ErrAdNoFill`；无填充代码不同的平台，由驱动自行包装 `ErrAdNoFill`。
-- 驱动把关闭事件的 `isEnded` 作为 `ended` 传入；事件不带结果时传 `true`，这是微信为 2.1.0 以前的基础库所规定的行为。
+- 每种类型与广告单元 ID 只创建一个广告对象，关闭与错误回调也只注册一次，因此复用的激励视频不会把一次关闭报告给两次展示。`Prepare` 为当前平台（`MiniGameAdHost.Platform`、驱动平台或 `miniprogram.Current().Platform`）预先创建每个广告位的对象并开始预加载；`units` 中未包含当前平台的广告位会被跳过。
+- 平台拒绝的激励视频或插屏展示（`ErrAdUnavailable` 除外，例如广告尚未加载）会按微信的建议在 `Load` 之后重试一次；加载被拒绝则结束本次展示。横幅对象在创建时自行加载，横幅展示被拒绝时立即结束。在其展示结束之后（例如错误事件之后）才完成的 Promise 既不会重试，也不会结束之后的展示。
+- 对空闲横幅调用 `ShowBannerAt` 修改位置或宽度时，会先隐藏并销毁旧的横幅对象，再按新的 `AdBannerFrame` 重新创建。
+- `MiniGameAdError` 携带运行时的 `errCode` 与 `errMsg`，代码为 1004（`MiniGameAdNoFillCode`，微信与抖音的无填充代码）时匹配 `ErrAdNoFill`；`NewMiniProgramAdDriver` 会把 `*miniprogram.HostError` 转换为同时匹配 `*MiniGameAdError`（1004 时亦匹配 `ErrAdNoFill`）和 `*miniprogram.HostError` 的错误，并把 `miniprogram.ErrUnsupported` 转换为 `ErrAdUnavailable`。
+- 自定义驱动把关闭事件的 `isEnded` 作为 `ended` 传入；事件不带结果时传 `true`，这是微信为 2.1.0 以前的基础库所规定的行为。
 
-NSGo 尚未提供驱动（[nsgo#2672](https://github.com/nsgo-dev/nsgo/issues/2672)）；在此之前，`NewMiniGameAdHost(nil)` 的每次展示都以 `ErrAdUnavailable` 失败，游戏也可以传入自己的驱动。发放货币类奖励请如上文所述在服务端进行，并以 `AdShow.ID` 作为幂等键。
+在不支持对应小游戏广告 API 的目标或宿主上（以及使用 `NewMiniGameAdHost(nil)` 或 `NewMiniProgramAdDriver(nil)` 时），创建或展示广告会以 `ErrAdUnavailable` 失败。发放货币类奖励请如上文所述在服务端进行，并以 `AdShow.ID` 作为幂等键。
 
 ## 墙上时钟计划
 

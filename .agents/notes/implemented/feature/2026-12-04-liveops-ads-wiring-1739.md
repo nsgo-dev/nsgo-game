@@ -24,7 +24,7 @@ Status: implemented
 
 - Breaking for games on `Ads` and `PortalHooks`/`PortalBridge`: the changelog fragment `changelog.d/liveops-ads-wiring-1739.md` gives the migration.
 - A web game can run the same `Ads` code over `Portal.AdHost` and over `MiniGameAdHost`.
-- Still open under #1739: a `MiniGameAdDriver` from NSGo (nsgo-dev/nsgo#2672), per-platform unit IDs in one `ads.yaml`, and banner position and size.
+- NSGo's `MiniProgramAdDriver`, per-platform `units` in `ads.yaml` and banner frames (`AdBannerFrame`, `ShowBannerAt`) followed in [2026-12-06-liveops-ads-miniprogram-1739.md](2026-12-06-liveops-ads-miniprogram-1739.md), completing #1739.
 
 ## Verification
 

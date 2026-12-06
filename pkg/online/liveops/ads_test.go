@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -116,7 +117,7 @@ func TestAdsConfigRoundTripAndStrictValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := ParseAds(encoded)
-	if err != nil || again.InterstitialInterval != cfg.InterstitialInterval || again.Placements[0] != cfg.Placements[0] {
+	if err != nil || again.InterstitialInterval != cfg.InterstitialInterval || !reflect.DeepEqual(again.Placements[0], cfg.Placements[0]) {
 		t.Fatalf("round trip = %+v, %v", again, err)
 	}
 	if _, err := ParseAds([]byte("version: 1\nunknown: true\n")); err == nil {
@@ -440,5 +441,101 @@ func TestPortalAdHostShowsBreaksThroughAds(t *testing.T) {
 	none := NewAds(AdsOptions{Host: (&Portal{}).AdHost(nil)})
 	if s, err := showAndWait(t, none.ShowRewarded, "revive"); !errors.Is(err, ErrAdUnavailable) || s.Result != AdFailed {
 		t.Fatalf("no portal = %q, %v; want failed, ErrAdUnavailable", s.Result, err)
+	}
+}
+
+type fakeFramedBannerHost struct {
+	fakeAdHost
+	frames []AdBannerFrame
+	hidden []string
+}
+
+func (f *fakeFramedBannerHost) ShowBannerWithFrame(placement string, frame AdBannerFrame, done func(bool, error)) error {
+	f.frames = append(f.frames, frame)
+	return f.Show(Banner, placement, done)
+}
+
+func (f *fakeFramedBannerHost) HideBanner(placement string) error {
+	f.hidden = append(f.hidden, placement)
+	return nil
+}
+
+func TestAdsResolvesPerPlatformUnitsAndBannerFrames(t *testing.T) {
+	cfg, err := ParseAds([]byte(`version: 1
+placements:
+  - name: revive
+    kind: rewarded
+    units:
+      wechat: wx-rv
+      douyin: tt-rv
+  - name: menu
+    kind: banner
+    units:
+      wechat: wx-banner
+      douyin: tt-banner
+    banner:
+      left: 10
+      top: 500
+      width: 320
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := &fakeFramedBannerHost{fakeAdHost: fakeAdHost{end: true}}
+	ads := NewAds(AdsOptions{Host: host, Config: cfg, Platform: "douyin"})
+	// Mutating cfg after NewAds must not affect the Ads instance.
+	cfg.Placements[0].Units["douyin"] = "mutated"
+	cfg.Placements[1].Banner.Width = 999
+
+	var got []AdResult
+	rec := func(s AdShow) { got = append(got, s.Result) }
+	if err := ads.ShowRewarded("revive", rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := ads.ShowBanner("menu", rec); err != nil {
+		t.Fatal(err)
+	}
+	override := AdBannerFrame{Left: 24, Top: 600, Width: 300}
+	if err := ads.ShowBannerAt("menu", override, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := ads.HideBanner("menu"); err != nil {
+		t.Fatal(err)
+	}
+
+	if !reflect.DeepEqual(host.units, []string{"tt-rv", "tt-banner", "tt-banner"}) {
+		t.Fatalf("units = %v, want [tt-rv tt-banner tt-banner]", host.units)
+	}
+	wantFrames := []AdBannerFrame{{Left: 10, Top: 500, Width: 320}, override}
+	if !reflect.DeepEqual(host.frames, wantFrames) {
+		t.Fatalf("frames = %+v, want %+v", host.frames, wantFrames)
+	}
+	if !reflect.DeepEqual(host.hidden, []string{"tt-banner"}) {
+		t.Fatalf("hidden = %v, want [tt-banner]", host.hidden)
+	}
+	if !reflect.DeepEqual(got, []AdResult{AdRewarded, AdShown, AdShown}) {
+		t.Fatalf("results = %v", got)
+	}
+
+	// Missing platform entry returns ErrAdPlacement and reports AdFailed.
+	missingPlat := NewAds(AdsOptions{Host: &fakeAdHost{end: true}, Config: cfg, Platform: "qq"})
+	var missingResult AdResult
+	if err := missingPlat.ShowRewarded("revive", func(s AdShow) { missingResult = s.Result }); !errors.Is(err, ErrAdPlacement) || missingResult != AdFailed {
+		t.Fatalf("missing platform = %q, %v; want failed, ErrAdPlacement", missingResult, err)
+	}
+
+	// ShowBannerAt rejects invalid frames without calling host or pausing.
+	paused := false
+	plainHost := &fakeAdHost{}
+	checked := NewAds(AdsOptions{Host: plainHost, Config: cfg, Platform: "wechat", Hooks: BreakHooks{Pause: func() { paused = true }}})
+	for _, bad := range []AdBannerFrame{{Width: 0}, {Left: -1, Width: 300}, {Top: math.NaN(), Width: 300}} {
+		var r AdResult
+		if err := checked.ShowBannerAt("menu", bad, func(s AdShow) { r = s.Result }); err == nil || r != AdFailed {
+			t.Fatalf("ShowBannerAt(%+v) = %q, %v; want failed and error", bad, r, err)
+		}
+	}
+	if plainHost.calls != 0 || paused {
+		t.Fatalf("invalid ShowBannerAt called host (%d) or paused (%v)", plainHost.calls, paused)
 	}
 }

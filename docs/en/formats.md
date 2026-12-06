@@ -3108,13 +3108,21 @@ interstitialCap: 3
 placements:
     - name: revive
       kind: rewarded
-      unitId: adunit-revive
+      units:
+        douyin: adunit-tt-revive
+        wechat: adunit-wx-revive
     - name: level-end
       kind: interstitial
       unitId: adunit-level-end
     - name: menu
       kind: banner
-      unitId: adunit-menu
+      units:
+        douyin: adunit-tt-menu
+        wechat: adunit-wx-menu
+      banner:
+        left: 16
+        top: 560
+        width: 300
 ```
 
 <!-- format: online/antiaddiction -->

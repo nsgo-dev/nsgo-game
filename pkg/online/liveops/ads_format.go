@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"math"
+	"slices"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
@@ -23,17 +26,78 @@ const adsSchemaComment = "# yaml-language-server: $schema=" + AdsSchemaURL
 const (
 	fixAds          = "write ads.yaml as version: 1 with an optional interstitialInterval and interstitialCap and a list of placements"
 	fixAdsVersion   = "set version: 1"
-	fixAdsPlacement = "give each placement a unique name, a kind of rewarded, interstitial or banner, and its unitId"
+	fixAdsPlacement = "give each placement a unique name, a kind of rewarded, interstitial or banner, and either unitId or per-platform units"
+	fixAdsUnits     = "use lowercase platform names such as wechat or douyin with non-empty unit IDs"
+	fixAdsBanner    = "set banner only on banner placements with non-negative left and top and a positive width in points"
 )
 
-// AdPlacement declares a host placement and its platform unit ID.
+// AdBannerFrame places a banner ad on screen in points: its left edge, top and width, which the platform scales its height to (matching miniprogram.BannerFrame).
+type AdBannerFrame struct {
+	// Left is the banner's left edge in points.
+	Left float64 `yaml:"left,omitempty" schema:"minimum=0"`
+	// Top is the banner's top edge in points.
+	Top float64 `yaml:"top,omitempty" schema:"minimum=0"`
+	// Width is the banner's width in points; the platform scales its height to fit.
+	Width float64 `yaml:"width" schema:"required,exclusiveMinimum=0"`
+}
+
+// Validate checks that the banner frame's coordinates are finite, left and top are non-negative, and width is positive.
+func (f AdBannerFrame) Validate() error {
+	return f.validateAt("")
+}
+
+func (f AdBannerFrame) validateAt(prefix string) error {
+	field := func(name string) string {
+		if prefix == "" {
+			return name
+		}
+		return prefix + "." + name
+	}
+	if math.IsNaN(f.Left) || math.IsInf(f.Left, 0) || f.Left < 0 || f.Left > math.MaxFloat32 {
+		return loaderr.Errorf(field("left"), fixAdsBanner, "liveops: banner left must be a finite non-negative number")
+	}
+	if math.IsNaN(f.Top) || math.IsInf(f.Top, 0) || f.Top < 0 || f.Top > math.MaxFloat32 {
+		return loaderr.Errorf(field("top"), fixAdsBanner, "liveops: banner top must be a finite non-negative number")
+	}
+	if math.IsNaN(f.Width) || math.IsInf(f.Width, 0) || f.Width <= 0 || f.Width > math.MaxFloat32 || float32(f.Width) <= 0 {
+		return loaderr.Errorf(field("width"), fixAdsBanner, "liveops: banner width must be a finite positive number")
+	}
+	return nil
+}
+
+// AdPlacement declares a host placement and its platform unit ID or per-platform unit IDs.
 type AdPlacement struct {
 	// Name is the placement name the game passes to ShowRewarded, ShowInterstitial or ShowBanner; each name appears once in a file.
 	Name string `yaml:"name" schema:"required,minLength=1"`
 	// Kind is the ad kind the placement shows: rewarded, interstitial or banner.
 	Kind AdKind `yaml:"kind" schema:"required,enum=rewarded|interstitial|banner"`
-	// UnitID is the platform's ad unit ID, which Ads passes to AdHost.Show in place of Name.
-	UnitID string `yaml:"unitId" schema:"required,minLength=1"`
+	// UnitID is the platform's ad unit ID when one file targets one platform; mutually exclusive with Units.
+	UnitID string `yaml:"unitId,omitempty" schema:"minLength=1"`
+	// Units maps each lowercase platform name (such as wechat or douyin, matching miniprogram.Platform) to its ad unit ID when one file serves several platforms; mutually exclusive with UnitID.
+	Units map[string]string `yaml:"units,omitempty"`
+	// Banner places a banner placement on screen in points; only allowed when Kind is banner.
+	Banner *AdBannerFrame `yaml:"banner,omitempty"`
+}
+
+// UnitFor returns the placement's ad unit ID for platform: Units[platform] when Units is set (and false when platform has no entry), or UnitID when UnitID is set.
+func (p AdPlacement) UnitFor(platform string) (string, bool) {
+	if len(p.Units) > 0 {
+		id, ok := p.Units[platform]
+		return id, ok && id != ""
+	}
+	return p.UnitID, p.UnitID != ""
+}
+
+func (p AdPlacement) clone() AdPlacement {
+	out := p
+	if len(p.Units) > 0 {
+		out.Units = maps.Clone(p.Units)
+	}
+	if p.Banner != nil {
+		b := *p.Banner
+		out.Banner = &b
+	}
+	return out
 }
 
 // AdsConfig is the root of a versioned, platform-neutral ads.yaml file.
@@ -146,13 +210,34 @@ func (c *AdsConfig) Validate() error {
 	seen := make(map[string]struct{}, len(c.Placements))
 	for i, p := range c.Placements {
 		if p.Name == "" {
-			return loaderr.Errorf(loaderr.Path("placements", i, "name"), fixAdsPlacement, "liveops: ad placement needs a name and unitId")
-		}
-		if p.UnitID == "" {
-			return loaderr.Errorf(loaderr.Path("placements", i, "unitId"), fixAdsPlacement, "liveops: ad placement needs a name and unitId")
+			return loaderr.Errorf(loaderr.Path("placements", i, "name"), fixAdsPlacement, "liveops: ad placement needs a name")
 		}
 		if p.Kind != Rewarded && p.Kind != Interstitial && p.Kind != Banner {
 			return loaderr.Errorf(loaderr.Path("placements", i, "kind"), fixAdsPlacement, "liveops: unknown ad kind %q", p.Kind)
+		}
+		if p.UnitID == "" && len(p.Units) == 0 {
+			return loaderr.Errorf(loaderr.Path("placements", i, "unitId"), fixAdsPlacement, "liveops: ad placement %q needs unitId or units", p.Name)
+		}
+		if p.UnitID != "" && len(p.Units) > 0 {
+			return loaderr.Errorf(loaderr.Path("placements", i, "units"), fixAdsPlacement, "liveops: ad placement %q cannot set both unitId and units", p.Name)
+		}
+		if len(p.Units) > 0 {
+			for _, plat := range slices.Sorted(maps.Keys(p.Units)) {
+				if !isValidAdPlatform(plat) {
+					return loaderr.Errorf(loaderr.Path("placements", i, "units"), fixAdsUnits, "liveops: invalid ad platform %q in placement %q", plat, p.Name)
+				}
+				if p.Units[plat] == "" {
+					return loaderr.Errorf(loaderr.Path("placements", i, "units", plat), fixAdsUnits, "liveops: ad placement %q has an empty unitId for platform %q", p.Name, plat)
+				}
+			}
+		}
+		if p.Banner != nil {
+			if p.Kind != Banner {
+				return loaderr.Errorf(loaderr.Path("placements", i, "banner"), fixAdsBanner, "liveops: banner frame is only valid for banner placements")
+			}
+			if err := p.Banner.validateAt(loaderr.Path("placements", i, "banner")); err != nil {
+				return err
+			}
 		}
 		if _, ok := seen[p.Name]; ok {
 			return loaderr.Errorf(loaderr.Path("placements", i, "name"), fixAdsPlacement, "liveops: duplicate ad placement %q", p.Name)
@@ -160,4 +245,26 @@ func (c *AdsConfig) Validate() error {
 		seen[p.Name] = struct{}{}
 	}
 	return nil
+}
+
+// isValidAdPlatform reports whether name is a lowercase platform identifier such as "wechat" or "douyin".
+func isValidAdPlatform(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isLower && !isDigit {
+				return false
+			}
+			continue
+		}
+		if !isLower && !isDigit && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
 }
