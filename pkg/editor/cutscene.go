@@ -2673,6 +2673,9 @@ func clipIdentity(tr cutscene.Track, cl cutscene.Clip, idx int) string {
 	case cutscene.TrackSound, cutscene.TrackMusic:
 		return fmt.Sprintf("audio:%s:%d", cl.Source, idx)
 	case cutscene.TrackAnimation:
+		if cl.GLTFClip != "" {
+			return fmt.Sprintf("gltf:%s:%d", cl.GLTFClip, idx)
+		}
 		return fmt.Sprintf("anim:%s:%d", cl.Animation, idx)
 	case cutscene.TrackControl:
 		if cl.Cutscene != "" {
@@ -2845,7 +2848,10 @@ func cutsceneClipDisplayLabel(kind cutscene.TrackKind, cl cutscene.Clip) string 
 	case cutscene.TrackActivation:
 		return "Active"
 	case cutscene.TrackAnimation:
-		base := strings.TrimSuffix(path.Base(cl.Animation), path.Ext(cl.Animation))
+		base := cl.GLTFClip
+		if base == "" {
+			base = strings.TrimSuffix(path.Base(cl.Animation), path.Ext(cl.Animation))
+		}
 		if cl.Hold != nil && *cl.Hold {
 			return base + " · hold"
 		}

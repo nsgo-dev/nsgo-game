@@ -545,11 +545,15 @@
           "type": "boolean"
         },
         "animation": {
-          "description": "Animation is the project-relative path to a resource.Animation file played by an \"animation\" track clip.",
+          "description": "Animation is the project-relative path to a resource.Animation file played by an \"animation\" track clip, mutually exclusive with GLTFClip.",
+          "type": "string"
+        },
+        "gltfClip": {
+          "description": "GLTFClip names an animation clip stored inside the target scene object's glTF model, mutually exclusive with Animation on an \"animation\" track clip.",
           "type": "string"
         },
         "clipOffset": {
-          "description": "ClipOffset is the non-negative resource time sampled at the start of an animation clip.",
+          "description": "ClipOffset is the non-negative resource or glTF clip time sampled at the start of an animation clip.",
           "type": "string"
         },
         "easeIn": {

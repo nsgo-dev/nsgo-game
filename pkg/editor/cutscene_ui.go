@@ -1612,7 +1612,11 @@ func cutsceneClipInspector(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 									lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", tr.Target)))
 								case cutscene.TrackAnimation:
 									lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", tr.Target)))
-									lines = append(lines, ed.T("cutscene.animationFile", l10n.Param("path", cl.Animation)))
+									animRef := cl.Animation
+									if animRef == "" {
+										animRef = cl.GLTFClip
+									}
+									lines = append(lines, ed.T("cutscene.animationFile", l10n.Param("path", animRef)))
 									if cl.EaseIn > 0 || cl.EaseOut > 0 {
 										lines = append(lines, ed.T("cutscene.blendRamps",
 											l10n.Param("easeIn", formatCutsceneSecCompact(time.Duration(cl.EaseIn))),

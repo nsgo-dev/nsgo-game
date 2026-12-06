@@ -238,6 +238,14 @@ type Drawable struct {
 	Skin *Skin
 }
 
+// Model records the parsed glTF document and the scene3d nodes Build created for one scene object that named ObjectDoc.Model.
+type Model struct {
+	// Doc is the parsed glTF document loaded for the object.
+	Doc *gltf.Document
+	// Nodes maps each glTF node index in Doc.Nodes to the scene3d.Node built for it, or nil for nodes Build did not create (such as consumed LOD siblings, nodes outside a ModelNode selection, or nodes outside the active glTF scene) and for a ModelNode selection drawn on the object's own node.
+	Nodes []*scene3d.Node
+}
+
 // Built is a scene's 3D node tree with the geometry, lights, cameras and environment each scene declares, from Build.
 type Built struct {
 	// Nodes3D holds the layer and object nodes, as sceneformat.BuildNodes3D builds them.
@@ -246,6 +254,8 @@ type Built struct {
 	Drawables []*Drawable
 	// Skins holds the scene's automatic envelope skins (from ObjectDoc.Skin) in depth-first document order, mapping each skinned drawable's node to its joint nodes, inverse bind matrices and weighted parts.
 	Skins []*Skin
+	// Models maps each object ID that named ObjectDoc.Model to its parsed glTF document and glTF node-index-to-scene3d.Node mapping.
+	Models map[string]*Model
 	// GridMaps maps each object ID that named ObjectDoc.GridMap to its constructed runtime *world3d.GridMap, for collision queries, raycasting, or custom instancing.
 	GridMaps map[string]*world3d.GridMap
 	// Terrains maps each object ID that named ObjectDoc.Terrain to its built *Terrain (heightmap, TerrainLOD, TerrainMaterial and foliage).
@@ -296,7 +306,7 @@ type Built struct {
 // Build builds doc's layers and objects into a 3D node tree under parent, as sceneformat.BuildNodes3D does, and gives every object that names a look its geometry and material:
 //
 //   - ObjectDoc.Mesh, a built-in primitive (PrimitiveMesh), drawn on the object's node with the object's material, or with a white, non-metallic, fully rough surface when it names none;
-//   - ObjectDoc.Model, a glTF model loaded through models: with ModelMesh, that mesh drawn on the object's node; with ModelNode, that node's mesh drawn on the object's node and each of its descendants as a child node with its own transform; and with neither, a child node for each root node of the model's default scene (or of its first scene, or every parentless node when it has none) and their descendants. The model's materials are used unless the object names a material file, which replaces them all.
+//   - ObjectDoc.Model, a glTF model loaded through models: with ModelMesh, that mesh drawn on the object's node; with ModelNode, that node's mesh drawn on the object's node and each of its descendants as a child node with its own transform; and with neither, a child node for each root node of the model's default scene (or of its first scene, or every parentless node when it has none) and their descendants. The model's materials are used unless the object names a material file, which replaces them all. Each model object is also recorded in Built.Models with its parsed *gltf.Document and glTF node-index-to-node slice so animation players (such as anim3d.Player and cutscene.TimelinePlayer) can pose its nodes.
 //   - ObjectDoc.GridMap, a 3D grid map loaded through a GridMapResolver and its glTF mesh library through models, instanced with world3d.GridMap.BuildInstances as child nodes of the object's node sharing the tile meshes and materials, with the built *world3d.GridMap recorded in Built.GridMaps.
 //   - ObjectDoc.Particles3D, a 3D particle emitter definition loaded through a Particles3DResolver, recorded as a CPU-simulated *Emitter3D on Built.Emitters3D that follows the object's node.
 //
@@ -323,7 +333,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	if err != nil {
 		return nil, err
 	}
-	b := newBuilder(&Built{Nodes3D: *nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, models: models}, models)
+	b := newBuilder(&Built{Nodes3D: *nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env, models: models}, models)
 	b.physicsLayers = opts.PhysicsLayers
 	b.initCSGIndex(doc)
 	for li := range doc.Layers {
@@ -450,7 +460,7 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 	if linkErr != nil {
 		return nil, linkErr
 	}
-	b := newBuilder(&Built{Nodes3D: nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), models: models}, models)
+	b := newBuilder(&Built{Nodes3D: nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), models: models}, models)
 	b.initCSGIndex(wrapper)
 	var objErr error
 	sceneformat.WalkObjects(wrapper.Layers[0].Objects, func(obj, po *sceneformat.ObjectDoc) bool {
@@ -1137,10 +1147,11 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 			}
 		}()
 	}
-	// Joints may be built after the meshes they skin, so skins are bound once the whole model is built.
+	// Joints may be built after the meshes they skin, so skins are bound once the whole model is built. The model is recorded in Built.Models on every successful path here too.
 	defer func() {
 		if buildErr == nil {
 			g.bindSkins()
+			g.recordModel(n)
 		}
 	}()
 	if len(sidecarLODs) > 0 && hasExplicitLODTargets(sidecarLODs) {
@@ -1440,6 +1451,20 @@ type gltfObject struct {
 	// modelLights reports whether the object adds the KHR_lights_punctual lights of the nodes it builds (ObjectDoc.ModelLights), each with its intensity multiplied by modelLightIntensity.
 	modelLights         bool
 	modelLightIntensity float32
+}
+
+// recordModel stores the object's glTF document and its glTF node-index-to-node slice in Built.Models. A glTF node built on the object's own node objNode (a ModelNode selection that is not a joint) maps to nil, so an animation player never overwrites the object's scene placement with the glTF node's local transform.
+func (g *gltfObject) recordModel(objNode *scene3d.Node) {
+	nodes := make([]*scene3d.Node, len(g.doc.Nodes))
+	for ni, node := range g.nodes {
+		if ni >= 0 && ni < len(nodes) && node != objNode {
+			nodes[ni] = node
+		}
+	}
+	if g.built.Models == nil {
+		g.built.Models = make(map[string]*Model)
+	}
+	g.built.Models[g.object] = &Model{Doc: g.doc, Nodes: nodes}
 }
 
 func (g *gltfObject) modelCameraID(ni int) string {

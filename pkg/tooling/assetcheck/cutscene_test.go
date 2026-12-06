@@ -1636,3 +1636,62 @@ tracks:
 		t.Fatalf("problems = %v, want %v", gotErr, wantErr)
 	}
 }
+
+func TestCheckCutsceneGLTFClip(t *testing.T) {
+	const scene3D = `version: 4
+layers:
+  - name: main
+    objects:
+      - id: hero
+        model: models/hero.gltf
+      - id: crate
+        mesh: box
+`
+	const validCut = `version: 2
+kind: timeline
+scene: scenes/level.scene.yaml
+length: 2s
+tracks:
+  - kind: animation
+    target: hero
+    clips:
+      - start: 0s
+        duration: 2s
+        gltfClip: Walk
+        loop: true
+        easeIn: 200ms
+`
+	const nonModelCut = `version: 2
+kind: timeline
+scene: scenes/level.scene.yaml
+length: 2s
+tracks:
+  - kind: animation
+    target: crate
+    clips:
+      - start: 0s
+        duration: 2s
+        gltfClip: Walk
+`
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                          {Data: []byte("name: test\n")},
+		"scenes/level.scene.yaml":            {Data: []byte(scene3D)},
+		"models/hero.gltf":                   {Data: []byte(`{"asset":{"version":"2.0"}}`)},
+		"cutscenes/walk.cutscene.yaml":       {Data: []byte(validCut)},
+		"cutscenes/wrong_kind.cutscene.yaml": {Data: []byte(nonModelCut)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{
+		`cutscenes/wrong_kind.cutscene.yaml:11: cutscene gltfClip "Walk": target "crate" in scene "scenes/level.scene.yaml" is not a model object`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}

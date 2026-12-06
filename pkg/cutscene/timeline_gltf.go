@@ -1,0 +1,275 @@
+package cutscene
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nsgo-dev/game/pkg/anim3d"
+	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
+)
+
+type gltfRestNode struct {
+	node *scene3d.Node
+	rest math3d.Transform
+}
+
+type gltfClipRuntime struct {
+	trackIdx     int
+	clipIdx      int
+	target       string
+	clip         Clip
+	model        *scenemodel.Model
+	player       *anim3d.Player
+	touchedNodes []int
+}
+
+type gltfAnimTrackRuntime struct {
+	trackIdx int
+	target   string
+	clips    []gltfClipRuntime
+}
+
+type gltfNodeSample struct {
+	tr     math3d.Transform
+	weight float64
+}
+
+func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (gltfClipRuntime, error) {
+	clipPath := loaderr.Path("tracks", ti, "clips", ci, "gltfClip")
+	if p.target.Scene3D == nil || p.target.Scene3D.Built == nil {
+		return gltfClipRuntime{}, timelineFieldError(clipPath, fmt.Sprintf("cutscene: track %d clip %d: gltfClip %q requires Scene3DTarget.Built", ti, ci, cl.GLTFClip))
+	}
+	model := p.target.Scene3D.Built.Models[target]
+	if model == nil || model.Doc == nil {
+		return gltfClipRuntime{}, timelineFieldError(clipPath, fmt.Sprintf("cutscene: track %d clip %d: target %q is not a glTF model object", ti, ci, target))
+	}
+	animIdx := -1
+	var available []string
+	seenNames := make(map[string]bool)
+	for i := range model.Doc.Animations {
+		name := model.Doc.Animations[i].Name
+		if name == cl.GLTFClip && animIdx < 0 {
+			animIdx = i
+		}
+		if name != "" && !seenNames[name] {
+			seenNames[name] = true
+			available = append(available, fmt.Sprintf("%q", name))
+		}
+	}
+	if animIdx < 0 {
+		var detail string
+		if len(available) == 0 {
+			detail = "model has no named animations"
+		} else {
+			detail = "available: " + strings.Join(available, ", ")
+		}
+		return gltfClipRuntime{}, timelineFieldErrorWrap(
+			clipPath,
+			fmt.Sprintf("cutscene: track %d clip %d: gltfClip %q not found on model %q (%s)", ti, ci, cl.GLTFClip, target, detail),
+			anim3d.ErrAnimationNotFound,
+		)
+	}
+	player, err := anim3d.NewPlayer(model.Doc)
+	if err != nil {
+		return gltfClipRuntime{}, timelineFieldErrorWrap(clipPath, fmt.Sprintf("cutscene: track %d clip %d: gltfClip %q: %v", ti, ci, cl.GLTFClip, err), err)
+	}
+	player.SetLoop(cl.Loop)
+	if err := player.Play(animIdx); err != nil {
+		return gltfClipRuntime{}, timelineFieldErrorWrap(clipPath, fmt.Sprintf("cutscene: track %d clip %d: gltfClip %q: %v", ti, ci, cl.GLTFClip, err), err)
+	}
+	// Match the resource animation rule: an offset past the clip's end is an authoring mistake, not a silent clamp.
+	if off := time.Duration(cl.ClipOffset); off > player.Duration() {
+		return gltfClipRuntime{}, timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "clipOffset"), fmt.Sprintf("cutscene: track %d clip %d: clipOffset %v exceeds gltfClip %q duration %v", ti, ci, off, cl.GLTFClip, player.Duration()))
+	}
+
+	anim := &model.Doc.Animations[animIdx]
+	seenNode := make(map[int]bool)
+	var touched []int
+	for _, ch := range anim.Channels {
+		if ch.Path != gltf.PathTranslation && ch.Path != gltf.PathRotation && ch.Path != gltf.PathScale {
+			continue
+		}
+		ni := ch.TargetNode
+		if ni < 0 || ni >= len(model.Nodes) || model.Nodes[ni] == nil || seenNode[ni] {
+			continue
+		}
+		seenNode[ni] = true
+		touched = append(touched, ni)
+	}
+	slices.Sort(touched)
+
+	if p.gltfRestByNode == nil {
+		p.gltfRestByNode = make(map[*scene3d.Node]math3d.Transform)
+	}
+	for _, ni := range touched {
+		n := model.Nodes[ni]
+		if _, saved := p.gltfRestByNode[n]; !saved {
+			p.gltfRestByNode[n] = n.Local
+			p.gltfRestNodes = append(p.gltfRestNodes, gltfRestNode{node: n, rest: n.Local})
+		}
+	}
+
+	return gltfClipRuntime{
+		trackIdx:     ti,
+		clipIdx:      ci,
+		target:       target,
+		clip:         cl,
+		model:        model,
+		player:       player,
+		touchedNodes: touched,
+	}, nil
+}
+
+func (p *TimelinePlayer) restoreGLTFNodes() {
+	for _, rn := range p.gltfRestNodes {
+		rn.node.SetLocal(rn.rest)
+	}
+}
+
+func (p *TimelinePlayer) selectGLTFTrackClip(tr *gltfAnimTrackRuntime, at time.Duration) (*gltfClipRuntime, time.Duration, float64) {
+	var lastEnded *gltfClipRuntime
+	for i := range tr.clips {
+		gc := &tr.clips[i]
+		start := time.Duration(gc.clip.Start)
+		dur := time.Duration(gc.clip.Duration)
+		end := start + dur
+		if at < start {
+			break
+		}
+		active := at >= start && (at < end || (at == p.length && end == p.length))
+		if active {
+			local := at - start
+			w := clipBlendWeight(local, dur, time.Duration(gc.clip.EaseIn), time.Duration(gc.clip.EaseOut), gc.clip.Easing)
+			return gc, local, w
+		}
+		lastEnded = gc
+	}
+	if lastEnded != nil && lastEnded.clip.effectiveHold(false) && lastEnded.clip.EaseOut == 0 {
+		return lastEnded, time.Duration(lastEnded.clip.Duration), 1
+	}
+	return nil, 0, 0
+}
+
+func gltfClipSampleTime(cl Clip, local time.Duration) time.Duration {
+	var delta time.Duration
+	if cl.Speed == nil || *cl.Speed == 1 {
+		delta = local
+	} else {
+		scaled := float64(local) * float64(*cl.Speed)
+		switch {
+		case scaled >= float64(math.MaxInt64):
+			delta = math.MaxInt64
+		case scaled <= float64(math.MinInt64):
+			delta = math.MinInt64
+		default:
+			delta = time.Duration(math.Round(scaled))
+		}
+	}
+	off := time.Duration(cl.ClipOffset)
+	if delta > 0 && off > math.MaxInt64-delta {
+		return math.MaxInt64
+	}
+	if delta < 0 && off < math.MinInt64-delta {
+		return math.MinInt64
+	}
+	return off + delta
+}
+
+func (p *TimelinePlayer) evalGLTFAnimations(at time.Duration) {
+	if len(p.gltfTracks) == 0 {
+		return
+	}
+	var nodeOrder []*scene3d.Node
+	samples := make(map[*scene3d.Node][]gltfNodeSample)
+
+	for ti := range p.gltfTracks {
+		tr := &p.gltfTracks[ti]
+		gc, local, weight := p.selectGLTFTrackClip(tr, at)
+		if gc == nil || weight <= 0 {
+			continue
+		}
+		gc.player.Seek(gltfClipSampleTime(gc.clip, local))
+		for _, ni := range gc.touchedNodes {
+			n := gc.model.Nodes[ni]
+			if n == nil {
+				continue
+			}
+			if _, exists := samples[n]; !exists {
+				nodeOrder = append(nodeOrder, n)
+			}
+			samples[n] = append(samples[n], gltfNodeSample{
+				tr:     gc.player.LocalTransform(ni),
+				weight: weight,
+			})
+		}
+	}
+
+	for _, n := range nodeOrder {
+		n.SetLocal(blendGLTFTransforms(p.gltfRestByNode[n], samples[n]))
+	}
+}
+
+func blendGLTFTransforms(rest math3d.Transform, samples []gltfNodeSample) math3d.Transform {
+	switch len(samples) {
+	case 0:
+		return rest
+	case 1:
+		s := samples[0]
+		if s.weight >= 1 {
+			return s.tr
+		}
+		return rest.Lerp(s.tr, float32(s.weight))
+	case 2:
+		a, b := samples[0], samples[1]
+		totalW := a.weight + b.weight
+		if totalW <= 0 {
+			return rest
+		}
+		combined := a.tr.Lerp(b.tr, float32(b.weight/totalW))
+		if totalW < 1 {
+			return rest.Lerp(combined, float32(totalW))
+		}
+		return combined
+	default:
+		var totalW float64
+		for _, s := range samples {
+			totalW += s.weight
+		}
+		if totalW <= 0 {
+			return rest
+		}
+		invTotal := 1 / totalW
+		refRot := rest.Rot.Norm()
+		var pos, scale math3d.Vec3
+		var rot math3d.Quat
+		for _, s := range samples {
+			nw := float32(s.weight * invTotal)
+			pos = pos.Add(s.tr.Pos.Scale(nw))
+			scale = scale.Add(s.tr.Scale.Scale(nw))
+			q := s.tr.Rot.Norm()
+			if q.Dot(refRot) < 0 {
+				q = math3d.Quat{X: -q.X, Y: -q.Y, Z: -q.Z, W: -q.W}
+			}
+			rot.X += q.X * nw
+			rot.Y += q.Y * nw
+			rot.Z += q.Z * nw
+			rot.W += q.W * nw
+		}
+		combined := math3d.Transform{
+			Pos:   pos,
+			Rot:   rot.Norm(),
+			Scale: scale,
+		}
+		if totalW < 1 {
+			return rest.Lerp(combined, float32(totalW))
+		}
+		return combined
+	}
+}

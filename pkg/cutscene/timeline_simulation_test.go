@@ -253,6 +253,20 @@ tracks:
 			wantField: "tracks[0].clips[0]",
 		},
 		{
+			name: "gltfClip rejected on simulation clip",
+			yaml: `version: 2
+kind: timeline
+length: 3s
+tracks:
+  - kind: simulation
+    clips:
+      - start: 0s
+        duration: 1s
+        gltfClip: Walk
+`,
+			wantField: "tracks[0].clips[0]",
+		},
+		{
 			name: "easeIn rejected on simulation clip",
 			yaml: `version: 2
 kind: timeline

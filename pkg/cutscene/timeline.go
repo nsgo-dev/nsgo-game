@@ -129,6 +129,9 @@ type TimelinePlayer struct {
 	activationOrder    []string
 	animCache          map[string]*resource.Animation
 	animClips          []animClipRuntime
+	gltfTracks         []gltfAnimTrackRuntime
+	gltfRestByNode     map[*scene3d.Node]math3d.Transform
+	gltfRestNodes      []gltfRestNode
 	nestedCutscenes    []nestedCutsceneRuntime
 	controlParticles   []*particleControlRuntime
 	controlParticles3D []*particle3DControlRuntime
@@ -658,6 +661,7 @@ func (p *TimelinePlayer) restorePose3D() {
 	p.restoreParentTracks()
 	p.restoreIKJoints()
 	p.restoreAimTracks()
+	p.restoreGLTFNodes()
 	p.restoreCopyTracks()
 	p.restoreSplineIKJoints()
 	p.restoreSpringJoints()

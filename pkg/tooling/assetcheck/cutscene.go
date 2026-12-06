@@ -30,6 +30,7 @@ type sceneObjInfo struct {
 	modelCameras map[string]bool
 	model        bool
 	hasPath3D    bool
+	modelPath    string
 	// parent is the ID of the object's parent object, or "" at the top of a layer.
 	parent string
 	// scale is the object's local scale (scaleX, scaleY, scaleZ, each 1 when unset).
@@ -244,14 +245,24 @@ func (c *checker) checkCutscene(p string) {
 				}
 			}
 		case cutscene.TrackAnimation:
+			var animObj sceneObjInfo
+			animObjExists := false
 			if sInfo != nil {
-				if _, ok := sInfo.objects[tr.Target]; !ok {
+				animObj, animObjExists = sInfo.objects[tr.Target]
+				if !animObjExists {
 					c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene animation target %q: scene %q has no object %q", tr.Target, doc.Scene, tr.Target)
 				}
 			}
 			for ci := range tr.Clips {
 				cl := &tr.Clips[ci]
-				line := lineAt("tracks", tIdx, "clips", strconv.Itoa(ci), "animation")
+				cIdx := strconv.Itoa(ci)
+				if cl.GLTFClip != "" {
+					if animObjExists && animObj.modelPath == "" {
+						c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "gltfClip"), "cutscene gltfClip %q: target %q in scene %q is not a model object", cl.GLTFClip, tr.Target, doc.Scene)
+					}
+					continue
+				}
+				line := lineAt("tracks", tIdx, "clips", cIdx, "animation")
 				if animPath, ok := c.fileRef(p, line, proj, cl.Animation, "cutscene animation"); ok {
 					if raw, rerr := fs.ReadFile(c.fsys, animPath); rerr == nil {
 						anim, perr := resource.ParseAs[*resource.Animation](raw)
@@ -785,6 +796,7 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 			info := sceneObjInfo{
 				hasCamera: o.Camera != nil,
 				hasPath3D: o.Path3D != nil,
+				modelPath: o.Model,
 			}
 			if o.Model != "" && o.ModelMesh == "" {
 				modelPath, resolveErr := resolve(proj, o.Model)

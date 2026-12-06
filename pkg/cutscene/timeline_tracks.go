@@ -400,17 +400,33 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 			p.activationActive[tr.Target] = p.initActivationActive(tr.Target)
 
 		case TrackAnimation:
+			if p.target.Scene3D == nil || p.target.Scene3D.Built == nil {
+				for ci := range tr.Clips {
+					if tr.Clips[ci].GLTFClip != "" {
+						return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), fmt.Sprintf("cutscene: track %d clip %d: gltfClip %q requires Scene3DTarget.Built", ti, ci, tr.Clips[ci].GLTFClip))
+					}
+				}
+			}
 			if p.mode3D {
 				p.trackObject3D(tr.Target)
 			}
 			if hasScene && p.docObjects[tr.Target] == nil {
 				return timelineFieldError(loaderr.Path("tracks", ti, "target"), fmt.Sprintf("cutscene: track %d: scene has no animation target %q", ti, tr.Target))
 			}
-			if snap := p.initObjects[tr.Target]; snap != nil {
-				snap.touchedByAnimation = true
-			}
+			var gltfClips []gltfClipRuntime
 			for ci := range tr.Clips {
 				cl := tr.Clips[ci]
+				if cl.GLTFClip != "" {
+					gc, err := p.initGLTFAnimClip(ti, ci, tr.Target, cl)
+					if err != nil {
+						return err
+					}
+					gltfClips = append(gltfClips, gc)
+					continue
+				}
+				if snap := p.initObjects[tr.Target]; snap != nil {
+					snap.touchedByAnimation = true
+				}
 				anim, err := p.loadAnimationResource(cl.Animation)
 				if err != nil {
 					return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "clips", ci, "animation"), fmt.Sprintf("cutscene: track %d clip %d: %v", ti, ci, err), err)
@@ -489,6 +505,13 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 					target:   tr.Target,
 					clip:     cl,
 					anim:     anim,
+				})
+			}
+			if len(gltfClips) > 0 {
+				p.gltfTracks = append(p.gltfTracks, gltfAnimTrackRuntime{
+					trackIdx: ti,
+					target:   tr.Target,
+					clips:    gltfClips,
 				})
 			}
 
@@ -808,7 +831,7 @@ func animationClipTime(anim *resource.Animation, clip Clip, local time.Duration)
 }
 
 func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
-	if len(p.animClips) == 0 {
+	if len(p.animClips) == 0 && len(p.gltfTracks) == 0 {
 		return nil
 	}
 	alphaWritten := make(map[string]bool)
@@ -921,6 +944,7 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 		p.writeAnimNode3D(id, channels)
 	}
 	p.flushMatAnims(matAnims)
+	p.evalGLTFAnimations(at)
 	return alphaWritten
 }
 
@@ -1895,6 +1919,7 @@ func (p *TimelinePlayer) resetExtendedTracks() {
 	for _, id := range p.touchedOrder {
 		p.restoreObjectSnapshot(id)
 	}
+	p.restoreGLTFNodes()
 	for _, id := range p.activationOrder {
 		initActive := p.initActivationActive(id)
 		if n := p.nodes3D[id]; n != nil {
