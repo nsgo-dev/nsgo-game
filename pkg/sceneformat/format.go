@@ -997,8 +997,49 @@ type FurDoc struct {
 // MaxFurCount is the largest FurDoc.Count Validate accepts.
 const MaxFurCount = 200000
 
+// DefaultFurSegments is the polyline segment count a FurDoc uses when Segments is 0.
+const DefaultFurSegments = 4
+
 // MaxFurSegments is the largest FurDoc.Segments Validate accepts.
 const MaxFurSegments = 16
+
+// DefaultFurRootWidth is the root width in meters a FurDoc uses when RootWidth is 0.
+const DefaultFurRootWidth float32 = 0.004
+
+// DefaultFurRootColor is the default sRGB hex color at each strand's root when RootColor is empty.
+const DefaultFurRootColor = "#ffffff"
+
+// EffectiveSegments returns f.Segments, defaulting to DefaultFurSegments when 0 or f is nil.
+func (f *FurDoc) EffectiveSegments() int {
+	if f == nil || f.Segments == 0 {
+		return DefaultFurSegments
+	}
+	return f.Segments
+}
+
+// EffectiveRootWidth returns f.RootWidth, defaulting to DefaultFurRootWidth when 0 or f is nil.
+func (f *FurDoc) EffectiveRootWidth() float32 {
+	if f == nil || f.RootWidth == 0 {
+		return DefaultFurRootWidth
+	}
+	return f.RootWidth
+}
+
+// EffectiveRootColor returns f.RootColor, defaulting to DefaultFurRootColor when empty or f is nil.
+func (f *FurDoc) EffectiveRootColor() string {
+	if f == nil || f.RootColor == "" {
+		return DefaultFurRootColor
+	}
+	return f.RootColor
+}
+
+// EffectiveTipColor returns f.TipColor, defaulting to EffectiveRootColor when empty or f is nil.
+func (f *FurDoc) EffectiveTipColor() string {
+	if f == nil || f.TipColor == "" {
+		return f.EffectiveRootColor()
+	}
+	return f.TipColor
+}
 
 // Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver, exposes its CPU emitter on Built.Emitters3D, and draws live billboard particles in scenemodel.Renderer.
 type Particles3DRef struct {

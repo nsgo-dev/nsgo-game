@@ -694,6 +694,7 @@ type Renderer struct {
 
 	foliageScratch    []world3d.FoliageInstance
 	foliageMatScratch []math3d.Mat4
+	furVertScratch    []byte
 
 	// PBR lightmap resources shared by every Built carrying baked lightmaps, allocated by ensureLightmapPipelines on the first one; each handle owns its lightmap meshes, materials and textures.
 	lmLightBuf    *render3d.GPULightBuffer
@@ -2739,6 +2740,9 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	r.appendFogVolumeItems()
 	// LOD levels are picked by coverage of the full frame, so a projection region draws the same levels as the full frame it is cut from.
 	r.plan = r.queue.BuildWithLODViewProj(viewProj, cam.FullViewProj(), cam.Pos, r.items, occ)
+	if err := r.prepareFurs(cam, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
+		return render3d.RenderStats{}, err
+	}
 	// RenderStats reports render3d's live GPU resource totals (render3d.ResourceTotals), which render3d.Resources and frame captures sum to; the renderer's own resident counts stand in only when nothing is tracked.
 	if r.plan.Stats.TextureBytes == 0 && r.plan.Stats.BufferBytes == 0 {
 		r.plan.Stats.TextureBytes = r.residentTextureBytes + r.fixedTextureBytes
@@ -2901,6 +2905,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					r.dirShadow.DrawCaster(pass, chMesh, gt.worldMat)
 				}
 			}
+			r.recordFurShadows(pass, r.dirShadowMask, r.dirShadow.DrawCasterWithMode)
 			pass.End()
 			if fc != nil {
 				fc.EndPass()
@@ -2938,6 +2943,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					r.spotShadow.DrawCaster(pass, chMesh, gt.worldMat)
 				}
 			}
+			r.recordFurShadows(pass, r.spotShadowMask, r.spotShadow.DrawCasterWithMode)
 			pass.End()
 			if fc != nil {
 				fc.EndPass()
@@ -2975,6 +2981,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 						r.pointShadow.DrawCaster(pass, chMesh, gt.worldMat)
 					}
 				}
+				r.recordFurShadows(pass, r.ptShadowMask, r.pointShadow.DrawCasterWithMode)
 				pass.End()
 				if fc != nil {
 					fc.EndPass()
@@ -3211,7 +3218,7 @@ func (r *Renderer) drawList(pass *gpu.RenderPass, draws []render3d.ResolvedDraw,
 	}
 }
 
-// DrawOpaque records the opaque and cutout parts Prepare planned into pass, along with any visible terrain chunks and opaque/cutout foliage, then the scene decals projected onto them (none in ShadingDepth, ShadingNormal and ShadingObjectID), and last the opaque and cutout parts that do not test depth.
+// DrawOpaque records the opaque and cutout parts Prepare planned into pass, along with any visible terrain chunks, static fur strands and opaque/cutout foliage, then the scene decals projected onto them (none in ShadingDepth, ShadingNormal and ShadingObjectID), and last the opaque and cutout parts that do not test depth.
 func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -3220,6 +3227,7 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	defer pass.PopDebugGroup()
 	r.drawList(pass, r.plan.Opaque, false)
 	r.drawTerrainsOpaque(pass)
+	r.drawFursOpaque(pass)
 	r.drawDecals(pass)
 	r.drawList(pass, r.plan.Opaque, true)
 }
@@ -3241,12 +3249,12 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	r.drawList(pass, r.plan.Transparent, true)
 }
 
-// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks and opaque foliage) first, then the blended ones back to front along with any live 3D particle emitters. pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
+// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks, static fur strands and opaque foliage) first, then the blended ones back to front along with any live 3D particle emitters. pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
 func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
 	}
-	if len(r.plan.Opaque) > 0 || len(r.terrains) > 0 {
+	if len(r.plan.Opaque) > 0 || len(r.terrains) > 0 || r.hasVisibleFur() {
 		r.DrawOpaque(pass)
 	}
 	if len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles() {

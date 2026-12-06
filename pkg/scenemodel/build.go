@@ -244,6 +244,8 @@ type Built struct {
 	Decals []*Decal
 	// Emitters3D are the scene's CPU-simulated 3D particle emitters in depth-first document order.
 	Emitters3D []*Emitter3D
+	// Furs are the static fur/hair strand sets built from objects that set ObjectDoc.Fur, in depth-first document order.
+	Furs []*Fur
 	// Environment holds the resolved sky, ambient/IBL lighting, fog, tone mapping and exposure from SceneDoc.Environment.
 	Environment Environment
 	// Meshes and Materials count the distinct MeshID and MaterialID values the parts use.
@@ -660,6 +662,7 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 	if err := b.buildDecal(o, n); err != nil {
 		return err
 	}
+	var furCopies []furCopyRange
 	inCSGCombiner := parentObj != nil && parentObj.CSG != nil && parentObj.CSG.Shape == ""
 	switch {
 	case o.CSG != nil:
@@ -669,7 +672,9 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 			}
 		}
 	case o.Mesh != "", o.Model != "":
-		if err := b.arrayGeometry(o, n); err != nil {
+		var err error
+		furCopies, err = b.arrayGeometry(o, n)
+		if err != nil {
 			return err
 		}
 	case o.GridMap != "":
@@ -687,6 +692,9 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 	}
 	if len(o.Deform) > 0 {
 		b.deformObject(o, startDrawables, startColliders)
+	}
+	if o.Fur != nil && len(furCopies) > 0 {
+		b.buildObjectFurs(o, furCopies)
 	}
 	shadow := shadowModeFromDoc(o.CastShadow)
 	if hasCloth3DComponent(o) && o.CastShadow == "" {
@@ -763,22 +771,64 @@ func (b *builder) buildDecal(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	return nil
 }
 
+type furCopyRange struct {
+	node       *scene3d.Node
+	start, end int
+}
+
+// buildObjectFurs generates static fur strands after any subdivision and deform have shaped the object's drawables, sharing the generated StrandSet across array copies.
+func (b *builder) buildObjectFurs(o *sceneformat.ObjectDoc, copies []furCopyRange) {
+	var sharedFur *Fur
+	for _, c := range copies {
+		if sharedFur == nil {
+			before := len(b.built.Furs)
+			b.buildFur(o, c.node, b.built.Drawables[c.start:c.end])
+			if len(b.built.Furs) > before {
+				sharedFur = b.built.Furs[len(b.built.Furs)-1]
+			}
+			continue
+		}
+		cp := *sharedFur
+		cp.Node = c.node
+		c.node.SetAttachment(FurAttachmentKey, &cp)
+		b.built.Furs = append(b.built.Furs, &cp)
+	}
+}
+
 // arrayGeometry builds the mesh or model of o at node n, or, when o.Array asks for more than one copy, once per copy on a child node "<id>_array_<i>" of n placed by arrayCopyTransform. A count of 1 builds the same nodes as no array.
-func (b *builder) arrayGeometry(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
+func (b *builder) arrayGeometry(o *sceneformat.ObjectDoc, n *scene3d.Node) ([]furCopyRange, error) {
 	if o.Array == nil || o.Array.Count == 1 {
-		return b.meshOrModel(o, n)
+		start := len(b.built.Drawables)
+		if err := b.meshOrModel(o, n); err != nil {
+			return nil, err
+		}
+		if o.Fur == nil {
+			return nil, nil
+		}
+		return []furCopyRange{{node: n, start: start, end: len(b.built.Drawables)}}, nil
+	}
+	var copies []furCopyRange
+	if o.Fur != nil {
+		copies = make([]furCopyRange, 0, o.Array.Count)
 	}
 	for i := range o.Array.Count {
 		cn := scene3d.NewNode(fmt.Sprintf("%s_array_%d", o.ID, i))
 		cn.Local = arrayCopyTransform(o.Array, i)
-		if err := n.AddChild(cn); err != nil {
-			return &objectFieldError{field: "array", err: fmt.Errorf("copy %d: %w", i, err)}
+		if o.Layers != 0 {
+			cn.Layer = o.Layers
 		}
+		if err := n.AddChild(cn); err != nil {
+			return nil, &objectFieldError{field: "array", err: fmt.Errorf("copy %d: %w", i, err)}
+		}
+		start := len(b.built.Drawables)
 		if err := b.meshOrModel(o, cn); err != nil {
-			return err
+			return nil, err
+		}
+		if o.Fur != nil {
+			copies = append(copies, furCopyRange{node: cn, start: start, end: len(b.built.Drawables)})
 		}
 	}
-	return nil
+	return copies, nil
 }
 
 // meshOrModel builds the primitive mesh or glTF model of o at node n.

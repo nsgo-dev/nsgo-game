@@ -207,7 +207,15 @@ func latLong(b *meshBuilder, rows int, row func(r int) (y, rad, ny, nr, v float3
 			}
 			p := math3d.Vec3{X: rad * s, Y: y, Z: rad * c}
 			n := math3d.Vec3{X: nr * s, Y: ny, Z: nr * c}
-			b.vertex(p, n.Norm(), math3d.Vec2{X: float32(i) / roundSegments, Y: v})
+			// Avoid FMA contraction so arm64 matches amd64's exact float32 normal bits.
+			lsq := float32(float32(n.X*n.X)+float32(n.Y*n.Y)) + float32(n.Z*n.Z)
+			if lsq > 0 {
+				inv := float32(1) / float32(math.Sqrt(float64(lsq)))
+				n = math3d.Vec3{X: n.X * inv, Y: n.Y * inv, Z: n.Z * inv}
+			} else {
+				n = math3d.Vec3{}
+			}
+			b.vertex(p, n, math3d.Vec2{X: float32(i) / roundSegments, Y: v})
 		}
 	}
 	const stride = roundSegments + 1

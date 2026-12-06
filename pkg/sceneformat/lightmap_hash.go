@@ -130,6 +130,20 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 				writeTag(h, "subdivide")
 				writeInt(h, o.Subdivide.Levels)
 			}
+			if f := o.Fur; f != nil {
+				writeTag(h, "fur")
+				writeInt(h, f.Count)
+				writeUint64(h, f.Seed)
+				writeFloat32(h, f.Length)
+				writeFloat32(h, f.LengthVariation)
+				writeFloat32(h, f.EffectiveRootWidth())
+				writeFloat32(h, f.TipWidth)
+				writeString(h, f.EffectiveRootColor())
+				writeString(h, f.EffectiveTipColor())
+				writeInt(h, f.EffectiveSegments())
+				writeFloat32(h, f.Droop)
+				writeFloat32(h, f.NormalJitter)
+			}
 			hashCSGForLightmap(h, o.CSG, o.Children)
 			// Deforms reshape the built mesh, so they are hashed in order; only objects that set them write the tag, so the digest of every other scene stays as it was.
 			if len(o.Deform) > 0 {
@@ -318,8 +332,12 @@ func writeString(h hash.Hash, s string) {
 }
 
 func writeInt(h hash.Hash, v int) {
+	writeUint64(h, uint64(v))
+}
+
+func writeUint64(h hash.Hash, v uint64) {
 	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], uint64(v))
+	binary.LittleEndian.PutUint64(b[:], v)
 	_, _ = h.Write(b[:])
 }
 

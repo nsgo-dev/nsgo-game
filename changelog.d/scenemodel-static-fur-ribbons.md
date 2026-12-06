@@ -1,0 +1,5 @@
+### Added
+
+- `game/sceneformat`: `FurDoc` effective-default helpers (`DefaultFurSegments`, `DefaultFurRootWidth`, `DefaultFurRootColor`, `EffectiveSegments`, `EffectiveRootWidth`, `EffectiveRootColor`, `EffectiveTipColor`) and static lightmap scene hashing for `ObjectDoc.Fur` (#3271).
+- `game/render3d`: `StrandSet`, `AppendStrandRibbons`, `AppendTransformedStrandRibbons`, `AppendStrandRibbonIndices`, `NewStrandRibbonMesh`, and `RenderStats.Strands` support camera-facing strand ribbon expansion and strand count telemetry (#3271).
+- `game/scenemodel`: `Build` deterministically scatters area-weighted local-space fur strands across an object's mesh or model triangles (`Built.Furs`, `FurAttachmentKey`) after subdivision and deform with bit-identical results across amd64 and arm64; `Renderer` expands them into camera-facing ribbons in `Prepare`/`PrepareScene`, draws them in the opaque pass lit by each strand's root surface normal with a linear root-to-tip color gradient, moves them rigidly with object transforms and cutscene actor tracks, and casts shadows honoring `castShadow` (#3271).

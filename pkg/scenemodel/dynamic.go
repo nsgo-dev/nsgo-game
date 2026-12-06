@@ -236,6 +236,8 @@ type handleEntry struct {
 	lmTextures  []*render3d.GPUTexture
 	lmSamplers  []*render3d.GPUSampler
 	emitters    []particleEmitterGPU
+	// furs are the GPU ribbon meshes and gradient textures setupHandleFurs made for the handle's static fur strands.
+	furs []gpuFur
 }
 
 // initSharedResources initializes the fallback white texture, default sampler and
@@ -402,6 +404,7 @@ func (r *Renderer) releaseHandle(slot uint32) {
 	he.parts = he.parts[:0]
 	r.releaseHandleLightmaps(he)
 	r.releaseHandleParticles(he)
+	r.releaseHandleFurs(he)
 	clear(he.occluders)
 	he.occluders = he.occluders[:0]
 	he.drawableCount = 0
@@ -612,6 +615,11 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 	}
 	if len(b.Emitters3D) > 0 {
 		if err := r.setupHandleParticles(slot, b); err != nil {
+			return rollback(err)
+		}
+	}
+	if len(b.Furs) > 0 {
+		if err := r.setupHandleFurs(slot, b.Furs); err != nil {
 			return rollback(err)
 		}
 	}
@@ -1304,6 +1312,14 @@ func (r *Renderer) worldBounds() (math3d.AABB, bool) {
 				continue
 			}
 			bounds = bounds.Union(b.Transform(world))
+			any = true
+		}
+		for fi := range he.furs {
+			f := he.furs[fi].src
+			if f == nil || f.Node == nil || !f.Node.EffectiveVisible() || !f.Node.EffectiveEnabled() || f.LocalBounds.Empty() {
+				continue
+			}
+			bounds = bounds.Union(f.LocalBounds.Transform(f.Node.WorldMatrix()))
 			any = true
 		}
 	}

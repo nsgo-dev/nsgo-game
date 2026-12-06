@@ -23,6 +23,8 @@ type RenderStats struct {
 	// Particles counts the live 3D particles drawn, and GPUParticles those of them simulated in compute shaders.
 	Particles    int
 	GPUParticles int
+	// Strands counts the static fur or hair strands drawn.
+	Strands int
 }
 
 // Add combines s and other, useful when aggregating multiple render passes
@@ -55,6 +57,7 @@ func (s RenderStats) Add(other RenderStats) RenderStats {
 		Passes:       passes,
 		Particles:    s.Particles + other.Particles,
 		GPUParticles: s.GPUParticles + other.GPUParticles,
+		Strands:      s.Strands + other.Strands,
 	}
 }
 
@@ -77,6 +80,9 @@ func (s RenderStats) Summary() string {
 	)
 	if s.Particles > 0 || s.GPUParticles > 0 {
 		base = fmt.Sprintf("%s particles=%d (gpu=%d)", base, s.Particles, s.GPUParticles)
+	}
+	if s.Strands > 0 {
+		base = fmt.Sprintf("%s strands=%d", base, s.Strands)
 	}
 	if s.GPUMs > 0 || len(s.Passes) > 0 {
 		return fmt.Sprintf("%s gpu=%.2fms", base, s.GPUMs)
