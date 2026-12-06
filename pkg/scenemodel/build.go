@@ -1964,8 +1964,8 @@ func redChannel(img image.Image) []byte {
 				case 0:
 					red[y*w+x] = 0
 				default:
-					// The same un-premultiplication color.NRGBAModel does on the 16-bit values.
-					red[y*w+x] = byte((r * 0x101 * 0xffff / (a * 0x101)) >> 8)
+					// The same un-premultiplication color.NRGBAModel does on the 16-bit values, clamped for non-canonical premultiplied pixels.
+					red[y*w+x] = byte(min((r*0x101*0xffff/(a*0x101))>>8, 255))
 				}
 			}
 		}

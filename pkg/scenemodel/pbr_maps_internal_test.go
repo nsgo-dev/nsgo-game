@@ -1,9 +1,11 @@
 package scenemodel
 
 import (
+	"encoding/binary"
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -219,6 +221,34 @@ func TestRedChannelMatchesNRGBAModel(t *testing.T) {
 					t.Fatalf("%T %v at (%d, %d): red %d, want %d", img, b, x, y, g, want)
 				}
 			}
+		}
+	}
+}
+
+func TestEncodeDrawUniformClampsOcclusionStrength(t *testing.T) {
+	tex := &Texture{Name: "occ"}
+	u := render3d.PBRDrawUniform{ObjectID: 0x123456}
+	var dst [render3d.PBRDrawUniformSize]byte
+	for _, tc := range []struct {
+		name string
+		mat  Material
+		want float32
+	}{
+		{"no texture ignores strength", Material{OcclusionStrength: 0.7}, 0},
+		{"in range", Material{OcclusionTexture: tex, OcclusionStrength: 0.4}, 0.4},
+		{"negative clamps to 0", Material{OcclusionTexture: tex, OcclusionStrength: -0.5}, 0},
+		{"above 1 clamps to 1", Material{OcclusionTexture: tex, OcclusionStrength: 2.5}, 1},
+		{"NaN clamps to 0", Material{OcclusionTexture: tex, OcclusionStrength: float32(math.NaN())}, 0},
+		{"pos inf clamps to 1", Material{OcclusionTexture: tex, OcclusionStrength: float32(math.Inf(1))}, 1},
+		{"neg inf clamps to 0", Material{OcclusionTexture: tex, OcclusionStrength: float32(math.Inf(-1))}, 0},
+	} {
+		out := encodeDrawUniform(&u, &tc.mat, dst[:])
+		if gotID := binary.LittleEndian.Uint32(out[184:]); gotID != u.ObjectID {
+			t.Errorf("%s: ObjectID = %#x, want %#x", tc.name, gotID, u.ObjectID)
+		}
+		got := math.Float32frombits(binary.LittleEndian.Uint32(out[drawOcclusionStrengthOffset:]))
+		if got != tc.want {
+			t.Errorf("%s: encoded occlusion strength = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

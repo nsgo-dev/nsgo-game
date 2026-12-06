@@ -90,6 +90,7 @@ func pbrMapsFS(t *testing.T) fstest.MapFS {
 		"materials/mismatch.material.yaml":    material("metallicMap: textures/panel_metallic.png\nroughnessMap: textures/small_roughness.png\n"),
 		"materials/glow.material.yaml":        material("baseColor: '#000000'\nemissive: '#ffffff'\nemissiveMap:\n  texture: textures/panel_emissive.png\n"),
 		"materials/glow_strong.material.yaml": material("baseColor: '#000000'\nemissiveMap:\n  texture: textures/panel_emissive.png\n  strength: 3\n"),
+		"materials/glow_unlit.material.yaml":  material("baseColor: '#000000'\nunlit: true\nemissive: '#ffffff'\nemissiveMap:\n  texture: textures/panel_emissive.png\n"),
 		"materials/ao.material.yaml":          material("baseColor: '#ffffff'\nroughness: 1\normMap: textures/half_ao.png\n"),
 		"materials/ao_none.material.yaml":     material("baseColor: '#ffffff'\nroughness: 1\n"),
 	}
@@ -328,9 +329,9 @@ func TestBuildRejectsMismatchedMetallicRoughnessMaps(t *testing.T) {
 	}
 }
 
-// TestRendererEmissiveMapLimitsEmission checks that an emissive map, with and without strength, makes only its lit texels glow, in ShadingLit and ShadingUnlit and on the fallback path.
+// TestRendererEmissiveMapLimitsEmission checks that an emissive map, with and without strength and on unlit materials, makes only its lit texels glow, in ShadingLit and ShadingUnlit and on the fallback path.
 func TestRendererEmissiveMapLimitsEmission(t *testing.T) {
-	for _, mat := range []string{"materials/glow.material.yaml", "materials/glow_strong.material.yaml"} {
+	for _, mat := range []string{"materials/glow.material.yaml", "materials/glow_strong.material.yaml", "materials/glow_unlit.material.yaml"} {
 		for _, shading := range []scenemodel.Shading{scenemodel.ShadingLit, scenemodel.ShadingUnlit} {
 			for _, fallback := range []bool{false, true} {
 				img := renderPBRMaps(t, buildPBRMaps(t, pbrMapsScene(mat, false, nil)), pbrMapsCamera(), shading, fallback)

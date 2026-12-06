@@ -346,6 +346,7 @@ const (
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 	// Sample in uniform control flow, before the cutout's discard.
 	let texel = textureSample(base_tex, base_samp, in.uv);
+	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
@@ -356,7 +357,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 			discard;
 		}
 	}
-	let lit = base.rgb + pbr_draw.emissive.rgb;
+	let lit = base.rgb + pbr_draw.emissive.rgb * emissive_texel.rgb;
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 `
 	unlitFragmentBodyWGSL = `

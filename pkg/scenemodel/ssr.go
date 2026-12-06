@@ -188,6 +188,7 @@ type ssrState struct {
 	pass        *render3d.SSRPass
 	normalTex   *gpu.Texture
 	normalPipes [4]*gpu.Pipeline // bit 0: doubleSided, bit 1: mirrored (CW front face)
+	roughLayout *gpu.BindGroupLayout
 	whiteGroup  *gpu.BindGroup
 
 	width    uint32
@@ -231,6 +232,9 @@ func (s *ssrState) close() error {
 	}
 	if s.whiteGroup != nil {
 		err = errors.Join(err, s.whiteGroup.Close())
+	}
+	if s.roughLayout != nil {
+		err = errors.Join(err, s.roughLayout.Close())
 	}
 	if s.blitBG != nil {
 		err = errors.Join(err, s.blitBG.Close())
@@ -369,6 +373,7 @@ func (r *Renderer) ensureSSRResources(w, h uint32, colorFmt, depthFmt, outFmt gp
 	s := &r.ssr
 	if s.pass != nil && s.pass.Valid() &&
 		s.normalTex != nil && s.normalTex.Valid() &&
+		s.roughLayout != nil && s.roughLayout.Valid() &&
 		s.whiteGroup != nil && s.whiteGroup.Valid() &&
 		s.normalPipes[0] != nil && s.normalPipes[0].Valid() &&
 		s.width == w && s.height == h &&
@@ -376,8 +381,19 @@ func (r *Renderer) ensureSSRResources(w, h uint32, colorFmt, depthFmt, outFmt gp
 		return nil
 	}
 
+	if s.roughLayout == nil || !s.roughLayout.Valid() {
+		layout, err := render3d.TextureBindingLayout(nil, r.dev)
+		if err != nil {
+			return fmt.Errorf("scenemodel: ssr roughness layout: %w", err)
+		}
+		if s.roughLayout != nil {
+			_ = s.roughLayout.Close()
+		}
+		s.roughLayout = layout
+	}
+
 	if s.whiteGroup == nil || !s.whiteGroup.Valid() {
-		bg, err := render3d.BindTexture(nil, r.dev, r.texLayout, r.white, r.defaultSampler)
+		bg, err := render3d.BindTexture(nil, r.dev, s.roughLayout, r.white, r.defaultSampler)
 		if err != nil {
 			return fmt.Errorf("scenemodel: ssr fallback roughness bind group: %w", err)
 		}
@@ -456,7 +472,7 @@ func (r *Renderer) buildSSRNormalPipelines(depthFmt gpu.TextureFormat) error {
 		r.cam.Layout(),
 		r.drawLayout,
 		r.texLayout,
-		r.texLayout,
+		r.ssr.roughLayout,
 	}
 	var pipes [4]*gpu.Pipeline
 	for id := range pipes {
@@ -525,7 +541,7 @@ func (r *Renderer) prepareSSRRoughnessGroups() error {
 			r.releaseSampler(ss)
 			return err
 		}
-		bg, err := render3d.BindTexture(nil, r.dev, r.texLayout, st.gpu, ss.gpu)
+		bg, err := render3d.BindTexture(nil, r.dev, r.ssr.roughLayout, st.gpu, ss.gpu)
 		if err != nil {
 			r.releaseTexture(st)
 			r.releaseSampler(ss)

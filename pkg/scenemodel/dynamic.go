@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"slices"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
@@ -1035,8 +1036,9 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		sm.waiters = append(sm.waiters, waiter)
 		r.materials[slot] = sm
 		r.matByKey[key] = slot
-		for _, st := range sm.textures() {
-			if st != nil && st.state == resPending {
+		ts := sm.textures()
+		for i, st := range ts {
+			if st != nil && st.state == resPending && !slices.Contains(ts[:i], st) {
 				st.waiters = append(st.waiters, sm)
 			}
 		}
@@ -1172,7 +1174,7 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 }
 
 func (r *Renderer) failMaterial(sm *sharedMaterial, err error) {
-	if sm == nil || sm.refs <= 0 {
+	if sm == nil || sm.refs <= 0 || sm.state == resFailed {
 		return
 	}
 	sm.state = resFailed
