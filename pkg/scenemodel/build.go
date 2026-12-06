@@ -264,6 +264,9 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 		}
 	}
 	b.finalizeCSGColliders()
+	for _, em := range b.built.Emitters3D {
+		em.applyTransform()
+	}
 	b.built.Meshes, b.built.Materials = int(b.nextMeshID), len(b.matIDs)
 	if opts.PickColliders {
 		b.built.AttachMeshColliders()
@@ -361,6 +364,9 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 		}
 	}
 	b.finalizeCSGColliders()
+	for _, em := range b.built.Emitters3D {
+		em.applyTransform()
+	}
 	b.built.Meshes, b.built.Materials = len(b.meshIDs), len(b.matIDs)
 	return b.built, nil
 }

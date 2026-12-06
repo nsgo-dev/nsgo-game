@@ -178,6 +178,7 @@ type handleEntry struct {
 	lmMaterials []*render3d.GPUMaterial
 	lmTextures  []*render3d.GPUTexture
 	lmSamplers  []*render3d.GPUSampler
+	emitters    []particleEmitterGPU
 }
 
 // initSharedResources initializes the fallback white texture, default sampler and
@@ -343,6 +344,7 @@ func (r *Renderer) releaseHandle(slot uint32) {
 	clear(he.parts)
 	he.parts = he.parts[:0]
 	r.releaseHandleLightmaps(he)
+	r.releaseHandleParticles(he)
 	clear(he.occluders)
 	he.occluders = he.occluders[:0]
 	he.drawableCount = 0
@@ -533,6 +535,11 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 	if b.HasLightmaps() {
 		if err := r.setupHandleLightmaps(slot); err != nil {
+			return rollback(err)
+		}
+	}
+	if len(b.Emitters3D) > 0 {
+		if err := r.setupHandleParticles(slot, b); err != nil {
 			return rollback(err)
 		}
 	}

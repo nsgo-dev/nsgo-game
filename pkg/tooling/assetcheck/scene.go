@@ -494,6 +494,7 @@ func isNonResourceYAMLFile(lower string) bool {
 	for _, suf := range []string{
 		".scene.yaml", ".scene.yml",
 		".particles.yaml", ".particles.yml",
+		".particles3d.yaml", ".particles3d.yml",
 		".effect.yaml", ".effect.yml",
 		".states.yaml", ".states.yml",
 		".tileset.yaml", ".tileset.yml",
@@ -600,6 +601,9 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 			}
 			if ov.lightProbeGrid != nil && ov.lightProbeGrid.Data != "" {
 				s.lightProbeGridData(ov.lightProbeGrid.Data, append(slices.Clip(ov.steps), "lightProbeGrid", "data")...)
+			}
+			if ov.particles3D != nil && ov.particles3D.File != "" {
+				s.particles3DRef(ov.particles3D, append(slices.Clip(ov.steps), "particles3d")...)
 			}
 		})
 	}
@@ -744,6 +748,7 @@ type objectOverride struct {
 	model, modelNode, modelMesh, gridMap, terrain *string
 	reflectionProbe                               *sceneformat.ReflectionProbeDoc
 	lightProbeGrid                                *sceneformat.LightProbeGridDoc
+	particles3D                                   *sceneformat.Particles3DRef
 	steps                                         []string
 }
 
@@ -759,6 +764,7 @@ func newObjectOverride(id string, ov *sceneformat.ObjectOverride, steps []string
 		terrain:         ov.Terrain,
 		reflectionProbe: ov.ReflectionProbe,
 		lightProbeGrid:  ov.LightProbeGrid,
+		particles3D:     ov.Particles3D,
 		steps:           steps,
 	}
 }
@@ -1056,6 +1062,9 @@ func (s *sceneCheck) objectsInCSG(objs []sceneformat.ObjectDoc, inCSGCombiner bo
 			}
 			if o.Particles != nil {
 				s.particlesRef(o.Particles, append(slices.Clip(op), "particles")...)
+			}
+			if o.Particles3D != nil {
+				s.particles3DRef(o.Particles3D, append(slices.Clip(op), "particles3d")...)
 			}
 			if o.Model != "" {
 				at := func(key string) int { return s.line(append(slices.Clip(op), key)...) }
@@ -1588,6 +1597,37 @@ func (s *sceneCheck) material(ref string, steps ...string) {
 			s.imageRef(p, yamlLine(&root, []string{"emissiveMap", "texture"}), s.project, mat.EmissiveMap.Texture, "emissiveMap texture")
 		}
 	}
+}
+
+type particles3DCacheEntry struct {
+	err error
+}
+
+// particles3DRef checks that an object's 3D particle emitter file exists and parses with particles.UnmarshalConfig3DYAML, reporting errors at the scene's particles3d.file field.
+func (s *sceneCheck) particles3DRef(ref *sceneformat.Particles3DRef, steps ...string) {
+	fileSteps := append(slices.Clip(steps), "file")
+	fileLine, fileCol := s.pos(fileSteps...)
+	p, ok := s.fileRef(s.path, fileLine, s.project, ref.File, "particles3d")
+	if !ok {
+		return
+	}
+	if err := s.loadParticles3D(p); err != nil {
+		s.problemAt(s.path, fileLine, fileCol, "particles3d %q: %v", ref.File, err)
+	}
+}
+
+func (c *checker) loadParticles3D(p string) error {
+	if entry, ok := c.particles3D[p]; ok {
+		return entry.err
+	}
+	data, ok := c.readFile(p)
+	if !ok {
+		c.particles3D[p] = particles3DCacheEntry{}
+		return nil
+	}
+	_, err := particles.UnmarshalConfig3DYAML(data)
+	c.particles3D[p] = particles3DCacheEntry{err: err}
+	return err
 }
 
 // particlesRef checks that an object's particle emitter or effect file exists and parses, that an atlas named for it exists and contains every frame its emitter definitions name, and that an effect's per-object params name declared parameters of the right type.

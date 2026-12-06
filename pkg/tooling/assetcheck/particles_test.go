@@ -221,3 +221,109 @@ layers:
 		t.Fatalf("expected problems on both broken2d and broken3d files, got: %v", rep.Problems)
 	}
 }
+
+func TestCheckSceneParticles3D(t *testing.T) {
+	valid3D := `version: 1
+direction: {y: 1}
+space: world
+shape: {kind: cone, radius: 0.3, angle: 0.4}
+blend: additive
+rate: 120
+maxParticles: 512
+seed: 7
+`
+	validFS := fstest.MapFS{
+		"fx/sparks.particles3d.yaml": &fstest.MapFile{Data: []byte(valid3D)},
+		"scenes/campfire.scene.yaml": &fstest.MapFile{Data: []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: sparks
+        particles3d:
+          file: fx/sparks.particles3d.yaml
+          autostart: true
+`)},
+	}
+	rep, err := assetcheck.Check(validFS)
+	if err != nil {
+		t.Fatalf("Check(valid3D): %v", err)
+	}
+	if !rep.OK() {
+		t.Fatalf("expected no problems for valid particles3d scene, got: %v", rep.Problems)
+	}
+
+	// Missing particles3d file reports at the scene field.
+	missingFS := fstest.MapFS{
+		"scenes/campfire.scene.yaml": &fstest.MapFile{Data: []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: sparks
+        particles3d:
+          file: fx/missing.particles3d.yaml
+`)},
+	}
+	rep, err = assetcheck.Check(missingFS)
+	if err != nil {
+		t.Fatalf("Check(missing3D): %v", err)
+	}
+	if rep.OK() || rep.Problems[0].File != "scenes/campfire.scene.yaml" || rep.Problems[0].Line != 7 {
+		t.Fatalf("expected missing file problem at scenes/campfire.scene.yaml:7, got: %v", rep.Problems)
+	}
+
+	// Invalid referenced *.particles3d.yaml reports at the scene field.
+	invalidFS := fstest.MapFS{
+		"fx/broken.particles3d.yaml": &fstest.MapFile{Data: []byte("version: 1\nunknownField: 123\n")},
+		"scenes/campfire.scene.yaml": &fstest.MapFile{Data: []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: sparks
+        particles3d:
+          file: fx/broken.particles3d.yaml
+          autostart: true
+`)},
+	}
+	rep, err = assetcheck.Check(invalidFS)
+	if err != nil {
+		t.Fatalf("Check(invalid3D): %v", err)
+	}
+	if rep.OK() {
+		t.Fatal("expected problem for invalid particles3d file")
+	}
+	pr := rep.Problems[0]
+	if pr.File != "scenes/campfire.scene.yaml" || pr.Line != 7 || pr.Object != "sparks" || !strings.Contains(pr.Message, "fx/broken.particles3d.yaml") {
+		t.Fatalf("got problem %+v, want scenes/campfire.scene.yaml:7 object sparks naming fx/broken.particles3d.yaml", pr)
+	}
+
+	// Override setting an invalid *.particles3d.yaml reports at the override scene field.
+	overrideInvalidFS := fstest.MapFS{
+		"fx/sparks.particles3d.yaml": &fstest.MapFile{Data: []byte(valid3D)},
+		"fx/bad.particles3d.yaml":    &fstest.MapFile{Data: []byte("version: 99\n")},
+		"scenes/base.scene.yaml": &fstest.MapFile{Data: []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: sparks
+        particles3d: {file: fx/sparks.particles3d.yaml}
+`)},
+		"scenes/child.scene.yaml": &fstest.MapFile{Data: []byte(`version: 4
+inherits: scenes/base.scene.yaml
+overrides:
+  sparks:
+    particles3d:
+      file: fx/bad.particles3d.yaml
+`)},
+	}
+	rep, err = assetcheck.Check(overrideInvalidFS)
+	if err != nil {
+		t.Fatalf("Check(overrideInvalid3D): %v", err)
+	}
+	if rep.OK() {
+		t.Fatal("expected problem for invalid override particles3d file")
+	}
+	pr = rep.Problems[0]
+	if pr.File != "scenes/child.scene.yaml" || pr.Line != 6 || pr.Object != "sparks" {
+		t.Fatalf("got override problem %+v, want scenes/child.scene.yaml:6 object sparks", pr)
+	}
+}

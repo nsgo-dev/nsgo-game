@@ -11,11 +11,12 @@ import (
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 )
 
-// Emitter3D is a scene object's CPU-simulated 3D particle emitter. The Node's world transform is sampled before each step: it moves the emitter origin and composes the node rotation with the file's `rotation`, so world-space particles keep their existing positions while new ones spawn from the new pose, and local-space particles follow the node.
+// Emitter3D is a scene object's CPU-simulated 3D particle emitter. The Node's world transform is sampled before each step and before drawing: it moves the emitter origin and composes the node rotation with the file's `rotation`, so world-space particles keep their existing positions while new ones spawn from the new pose, and local-space particles follow the node.
 type Emitter3D struct {
 	Object    string
 	Node      *scene3d.Node
 	Emitter   *particles.Emitter3D
+	Texture   *Texture
 	Autostart bool
 	Running   bool
 
@@ -34,10 +35,31 @@ func (b *builder) particles3D(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	if err != nil {
 		return &objectFieldError{field: "particles3d", path: []string{"file"}, err: err}
 	}
+	var tex *Texture
+	hasGeom := o.Mesh != "" || o.Model != "" || o.GridMap != "" || o.Terrain != "" || o.CSG != nil
+	if o.Material != "" && !hasGeom {
+		mat, _, _, err := b.fileMaterial(o.Material)
+		if err != nil {
+			return &objectFieldError{field: "material", err: err}
+		}
+		tex = mat.BaseColorTexture
+	} else {
+		for _, dp := range cfg.DrawPasses {
+			if dp.Kind == particles.DrawPass3DQuad && dp.Material != "" {
+				mat, _, _, err := b.fileMaterial(dp.Material)
+				if err != nil {
+					return &objectFieldError{field: "particles3d", path: []string{"file"}, err: err}
+				}
+				tex = mat.BaseColorTexture
+				break
+			}
+		}
+	}
 	em := &Emitter3D{
 		Object:    o.ID,
 		Node:      n,
 		Emitter:   particles.NewEmitter3D(cfg),
+		Texture:   tex,
 		Autostart: o.Particles3D.Autostart,
 		Running:   o.Particles3D.Autostart,
 		position:  cfg.Position,
@@ -76,6 +98,7 @@ func (b *Built) SeekParticles(t, step time.Duration) {
 		}
 		em.Emitter.Reset()
 		em.Running = em.Autostart
+		em.applyTransform()
 	}
 	for elapsed := time.Duration(0); elapsed < t; {
 		dt := step
@@ -87,9 +110,22 @@ func (b *Built) SeekParticles(t, step time.Duration) {
 	}
 }
 
+// Emitter3D returns the 3D particle emitter attached to objectID, or nil when none exists.
+func (b *Built) Emitter3D(objectID string) *Emitter3D {
+	if b == nil {
+		return nil
+	}
+	for _, em := range b.Emitters3D {
+		if em != nil && em.Object == objectID {
+			return em
+		}
+	}
+	return nil
+}
+
 // StartEmitter starts the emitter attached to objectID. It returns an error when the object has no particles3d field.
 func (b *Built) StartEmitter(objectID string) error {
-	em := b.emitter3D(objectID)
+	em := b.Emitter3D(objectID)
 	if em == nil {
 		return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
 	}
@@ -99,23 +135,11 @@ func (b *Built) StartEmitter(objectID string) error {
 
 // StopEmitter stops new emission for objectID while allowing live particles to expire.
 func (b *Built) StopEmitter(objectID string) error {
-	em := b.emitter3D(objectID)
+	em := b.Emitter3D(objectID)
 	if em == nil {
 		return fmt.Errorf("%w: %q", errEmitterNotFound, objectID)
 	}
 	em.Running = false
-	return nil
-}
-
-func (b *Built) emitter3D(objectID string) *Emitter3D {
-	if b == nil {
-		return nil
-	}
-	for _, em := range b.Emitters3D {
-		if em != nil && em.Object == objectID {
-			return em
-		}
-	}
 	return nil
 }
 

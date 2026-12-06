@@ -1,6 +1,7 @@
 package scenemodel
 
 import (
+	"bytes"
 	"errors"
 	"math"
 	"slices"
@@ -229,5 +230,326 @@ func TestSeekParticlesIsDeterministic(t *testing.T) {
 		if pa[i] != pb[i] {
 			t.Fatalf("particle %d differs: %#v != %#v", i, pa[i], pb[i])
 		}
+	}
+}
+
+func TestBuildParticles3DInvalidYAMLPointsAtFile(t *testing.T) {
+	assets := NewAssets(fstest.MapFS{
+		"fx/bad.particles3d.yaml": &fstest.MapFile{Data: []byte("version: 1\nunknownField: true\n")},
+	})
+	doc := particles3DScene(true)
+	doc.Layers[0].Objects[0].Particles3D.File = "fx/bad.particles3d.yaml"
+	_, err := Build(doc, scene3d.NewNode("root"), assets)
+	var fieldErr *sceneformat.FieldError
+	if !errors.As(err, &fieldErr) {
+		t.Fatalf("Build error = %v, want FieldError", err)
+	}
+	want := []string{"layers", "0", "objects", "0", "particles3d", "file"}
+	if !slices.Equal(fieldErr.Path, want) {
+		t.Fatalf("FieldError.Path = %q, want %q", fieldErr.Path, want)
+	}
+}
+
+func TestBuildParticles3DOverrideAndDocumentOrder(t *testing.T) {
+	const fastParticles3D = `version: 1
+rate: 25
+maxParticles: 64
+lifetimeMin: 1s
+lifetimeMax: 1s
+speedMin: 2
+speedMax: 2
+seed: 11
+`
+	fsys := fstest.MapFS{
+		"fx/sparks.particles3d.yaml": &fstest.MapFile{Data: []byte(testParticles3D)},
+		"fx/fast.particles3d.yaml":   &fstest.MapFile{Data: []byte(fastParticles3D)},
+		"scenes/base.scene.yaml": &fstest.MapFile{Data: []byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: first
+        particles3d: {file: fx/sparks.particles3d.yaml, autostart: true}
+      - id: second
+`)},
+		"scenes/child.scene.yaml": &fstest.MapFile{Data: []byte(`version: 4
+inherits: scenes/base.scene.yaml
+overrides:
+  first:
+    particles3d: {file: fx/fast.particles3d.yaml, autostart: false}
+  second:
+    particles3d: {file: fx/sparks.particles3d.yaml, autostart: true}
+layers:
+  - name: world
+    objects:
+      - id: third
+        particles3d: {file: fx/fast.particles3d.yaml, autostart: true}
+`)},
+	}
+	assets := NewAssets(fsys)
+	raw, err := assets.Scene("scenes/child.scene.yaml")
+	if err != nil {
+		t.Fatalf("Scene: %v", err)
+	}
+	resolved, err := sceneformat.Resolve(raw, assets)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	built, err := Build(resolved, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(built.Emitters3D) != 3 {
+		t.Fatalf("len(Emitters3D) = %d, want 3", len(built.Emitters3D))
+	}
+	gotIDs := []string{built.Emitters3D[0].Object, built.Emitters3D[1].Object, built.Emitters3D[2].Object}
+	wantIDs := []string{"first", "second", "third"}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("emitter order = %q, want %q", gotIDs, wantIDs)
+	}
+	if built.Emitters3D[0].Autostart || built.Emitters3D[0].Emitter.Rate != 25 {
+		t.Fatalf("first emitter override not applied: autostart=%v rate=%v", built.Emitters3D[0].Autostart, built.Emitters3D[0].Emitter.Rate)
+	}
+	if !built.Emitters3D[1].Autostart || built.Emitters3D[1].Emitter.Rate != 10 {
+		t.Fatalf("second emitter override not applied: autostart=%v rate=%v", built.Emitters3D[1].Autostart, built.Emitters3D[1].Emitter.Rate)
+	}
+	if got := built.Emitter3D("second"); got != built.Emitters3D[1] {
+		t.Fatalf("Emitter3D(second) = %v, want %v", got, built.Emitters3D[1])
+	}
+	if got := built.Emitter3D("missing"); got != nil {
+		t.Fatalf("Emitter3D(missing) = %v, want nil", got)
+	}
+}
+
+func TestBuildParticles3DMovingParentWorldAndLocal(t *testing.T) {
+	parentScene := func() *sceneformat.SceneDoc {
+		return &sceneformat.SceneDoc{
+			Version: sceneformat.CurrentVersion,
+			Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{
+				ID: "carrier",
+				Children: []sceneformat.ObjectDoc{{
+					ID:          "sparks",
+					Particles3D: &sceneformat.Particles3DRef{File: "fx/sparks.particles3d.yaml", Autostart: true},
+				}},
+			}}}},
+		}
+	}
+
+	t.Run("world_keeps_earlier_particles_in_place", func(t *testing.T) {
+		world := scene3d.NewScene()
+		built, err := Build(parentScene(), world.Root(), particleAssets())
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		built.StepParticles(time.Second)
+		em := built.Emitter3D("sparks").Emitter
+		before := em.AppendParticles(nil)
+		if len(before) == 0 {
+			t.Fatal("expected initial particles")
+		}
+		built.Objects["carrier"].SetPosition(math3d.Vec3{X: 12})
+		const dt = 100 * time.Millisecond
+		built.StepParticles(dt)
+		after := em.AppendParticles(nil)
+		if len(after) <= len(before) {
+			t.Fatalf("expected new particles after parent move: %d -> %d", len(before), len(after))
+		}
+		for i, p := range before {
+			want := p.Position.Add(p.Velocity.Scale(float32(dt.Seconds())))
+			if !vecNear(after[i].Position, want, 1e-4) {
+				t.Fatalf("world particle %d moved with parent: got %v, want %v", i, after[i].Position, want)
+			}
+		}
+		for i, p := range after[len(before):] {
+			if p.Position.X < 12 {
+				t.Fatalf("new world particle %d spawned at %v, want x>=12", i, p.Position)
+			}
+		}
+	})
+
+	t.Run("local_moves_particles_with_parent", func(t *testing.T) {
+		localAssets := NewAssets(fstest.MapFS{
+			"fx/sparks.particles3d.yaml": &fstest.MapFile{Data: []byte(testParticles3D + "space: local\n")},
+		})
+		world := scene3d.NewScene()
+		built, err := Build(parentScene(), world.Root(), localAssets)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		built.StepParticles(time.Second)
+		em := built.Emitter3D("sparks").Emitter
+		beforeCount := em.Count()
+		if beforeCount == 0 {
+			t.Fatal("expected initial local particles")
+		}
+		beforeWorld := make([]math3d.Vec3, beforeCount)
+		for i := range beforeCount {
+			beforeWorld[i] = em.ParticleWorldPos(i)
+		}
+		built.Objects["carrier"].SetPosition(math3d.Vec3{X: 12, Y: 3})
+		const dt = 100 * time.Millisecond
+		built.StepParticles(dt)
+		for i := range beforeCount {
+			got := em.ParticleWorldPos(i)
+			// Local particle moved +0.1 along +X from velocity AND +12, +3 from the parent shift.
+			want := beforeWorld[i].Add(math3d.Vec3{X: 12 + float32(dt.Seconds()), Y: 3})
+			if !vecNear(got, want, 1e-3) {
+				t.Fatalf("local particle %d world pos = %v, want %v", i, got, want)
+			}
+		}
+	})
+}
+
+func TestBuildParticles3DConfigPositionOffsetRelativeToNode(t *testing.T) {
+	const offsetParticles3D = `version: 1
+position: {x: 2, y: 1, z: 0}
+rate: 20
+maxParticles: 16
+lifetimeMin: 2s
+lifetimeMax: 2s
+speedMin: 0
+speedMax: 0
+seed: 3
+`
+	assets := NewAssets(fstest.MapFS{
+		"fx/offset.particles3d.yaml": &fstest.MapFile{Data: []byte(offsetParticles3D)},
+	})
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{
+			ID:          "sparks",
+			X:           5,
+			RotY:        float32(math.Pi / 2),
+			Particles3D: &sceneformat.Particles3DRef{File: "fx/offset.particles3d.yaml", Autostart: true},
+		}}}},
+	}
+	built, err := Build(doc, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	// +90 deg around Y maps local (2, 1, 0) to (0, 1, -2); added to node pos (5, 0, 0) gives (5, 1, -2).
+	wantPos := math3d.Vec3{X: 5, Y: 1, Z: -2}
+	em := built.Emitter3D("sparks").Emitter
+	if !vecNear(em.Position, wantPos, 1e-4) {
+		t.Fatalf("initial emitter Position = %v, want %v", em.Position, wantPos)
+	}
+	built.StepParticles(200 * time.Millisecond)
+	if em.Count() == 0 {
+		t.Fatal("expected spawned particles")
+	}
+	for i := range em.Count() {
+		if got := em.ParticleWorldPos(i); !vecNear(got, wantPos, 1e-4) {
+			t.Fatalf("particle %d world pos = %v, want %v", i, got, wantPos)
+		}
+	}
+}
+
+func TestBuildParticles3DStopExpiresWithoutNewEmission(t *testing.T) {
+	const shortLife = `version: 1
+rate: 30
+maxParticles: 64
+lifetimeMin: 400ms
+lifetimeMax: 400ms
+speedMin: 1
+speedMax: 1
+seed: 5
+`
+	assets := NewAssets(fstest.MapFS{
+		"fx/sparks.particles3d.yaml": &fstest.MapFile{Data: []byte(shortLife)},
+	})
+	built, err := Build(particles3DScene(true), scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	built.StepParticles(300 * time.Millisecond)
+	em := built.Emitter3D("sparks").Emitter
+	beforeStop := em.Count()
+	if beforeStop == 0 {
+		t.Fatal("expected live particles before StopEmitter")
+	}
+	if err := built.StopEmitter("sparks"); err != nil {
+		t.Fatalf("StopEmitter: %v", err)
+	}
+	built.StepParticles(100 * time.Millisecond)
+	afterShort := em.Count()
+	if afterShort > beforeStop {
+		t.Fatalf("stopped emitter spawned new particles: %d -> %d", beforeStop, afterShort)
+	}
+	built.StepParticles(500 * time.Millisecond)
+	if got := em.Count(); got != 0 {
+		t.Fatalf("stopped emitter still has %d live particles after lifetime expired", got)
+	}
+}
+
+func TestSeekParticlesPackedInstanceDeterminism(t *testing.T) {
+	const flipbookCfg = `version: 1
+direction: {y: 1}
+shape: {kind: cone, radius: 0.3, angle: 0.4}
+rate: 60
+maxParticles: 128
+lifetimeMin: 400ms
+lifetimeMax: 900ms
+speedMin: 1
+speedMax: 3
+gravity: {y: -2}
+sizeMin: 0.05
+sizeMax: 0.12
+flipbook: {columns: 2, rows: 2, fps: 8, loop: true}
+`
+	camRight := math3d.Vec3Right()
+	camUp := math3d.Vec3Up()
+	const step = time.Second / 30
+	const frames = 30
+	target := time.Duration(frames) * step
+
+	for _, tc := range []struct {
+		name string
+		seed string
+	}{
+		{name: "explicit_seed", seed: "seed: 7\n"},
+		{name: "zero_seed", seed: "seed: 0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assets := NewAssets(fstest.MapFS{
+				"fx/sparks.particles3d.yaml": &fstest.MapFile{Data: []byte(flipbookCfg + tc.seed)},
+			})
+			a, err := Build(particles3DScene(true), scene3d.NewScene().Root(), assets)
+			if err != nil {
+				t.Fatalf("Build a: %v", err)
+			}
+			b, err := Build(particles3DScene(true), scene3d.NewScene().Root(), assets)
+			if err != nil {
+				t.Fatalf("Build b: %v", err)
+			}
+			c, err := Build(particles3DScene(true), scene3d.NewScene().Root(), assets)
+			if err != nil {
+				t.Fatalf("Build c: %v", err)
+			}
+
+			a.SeekParticles(target, step)
+			b.SeekParticles(target, step)
+			for range frames {
+				c.StepParticles(step)
+			}
+
+			instA := a.Emitter3D("sparks").Emitter.AppendInstances(nil, camRight, camUp)
+			instB := b.Emitter3D("sparks").Emitter.AppendInstances(nil, camRight, camUp)
+			instC := c.Emitter3D("sparks").Emitter.AppendInstances(nil, camRight, camUp)
+			if len(instA) == 0 {
+				t.Fatal("expected non-empty packed instances")
+			}
+			if !bytes.Equal(instA, instB) {
+				t.Fatal("two separate builds diverged in packed instances after SeekParticles")
+			}
+			if !bytes.Equal(instA, instC) {
+				t.Fatal("SeekParticles(N*step, step) diverged from stepping 0..N in packed instances")
+			}
+
+			fbA := a.Emitter3D("sparks").Emitter.AppendFlipbookInstances(nil, camRight, camUp)
+			fbB := b.Emitter3D("sparks").Emitter.AppendFlipbookInstances(nil, camRight, camUp)
+			fbC := c.Emitter3D("sparks").Emitter.AppendFlipbookInstances(nil, camRight, camUp)
+			if !bytes.Equal(fbA, fbB) || !bytes.Equal(fbA, fbC) {
+				t.Fatal("flipbook packed instances diverged across builds or seek vs step")
+			}
+		})
 	}
 }
