@@ -195,7 +195,7 @@ if err := r.RecordDepthPrepass(enc); err != nil {
 // begin main pass and call DrawSky / Draw
 ```
 
-`RecordDepthPrepass` draws opaque geometry depth-only into a single-sampled `gpu.FormatDepth32Float` texture owned by the renderer (sized by `SetViewport`), runs `render3d.SSAOPass.ComputeAO`, and binds the blurred AO texture for the main pass. When `environment.ssao` is absent, disabled, in `ShadingUnlit`, or when a caller never calls `RecordDepthPrepass` for the frame, the renderer binds a 1×1 white fallback AO texture so output is byte-identical to rendering without SSAO.
+`RecordDepthPrepass` draws opaque geometry depth-only into a single-sampled `gpu.FormatDepth32Float` texture owned by the renderer (sized by `SetViewport`), applies alpha cutouts from masked materials while writing depth, runs `render3d.SSAOPass.ComputeAO`, and binds the blurred AO texture for the main pass. When `environment.ssao` is absent, disabled, in `ShadingUnlit`, or when a caller never calls `RecordDepthPrepass` for the frame, the renderer binds a 1×1 white fallback AO texture so output is byte-identical to rendering without SSAO.
 
 ### Depth of field
 
