@@ -1309,6 +1309,7 @@ func isKnownProjectYAMLRef(v string) bool {
 		".gridmap.yaml", ".gridmap.yml",
 		".foliage.yaml", ".foliage.yml",
 		".particles.yaml", ".particles.yml",
+		".particles3d.yaml", ".particles3d.yml",
 		".effect.yaml", ".effect.yml",
 		".skel.yaml", ".skel.yml",
 	} {

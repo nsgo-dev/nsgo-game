@@ -1000,7 +1000,7 @@ const MaxFurCount = 200000
 // MaxFurSegments is the largest FurDoc.Segments Validate accepts.
 const MaxFurSegments = 16
 
-// Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver and exposes its CPU emitter on Built.Emitters3D.
+// Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver, exposes its CPU emitter on Built.Emitters3D, and draws live billboard particles in scenemodel.Renderer.
 type Particles3DRef struct {
 	// File is the slash-separated path from the project root to the particle emitter resource. Required.
 	File string `yaml:"file" schema:"required,minLength=1"`

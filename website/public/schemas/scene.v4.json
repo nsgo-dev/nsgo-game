@@ -4904,7 +4904,7 @@
       "additionalProperties": false
     },
     "Particles3DRef": {
-      "description": "Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver and exposes its CPU emitter on Built.Emitters3D.",
+      "description": "Particles3DRef places a 3D particle emitter resource (ObjectDoc.Particles3D). The scene model loads it through a Particles3DResolver, exposes its CPU emitter on Built.Emitters3D, and draws live billboard particles in scenemodel.Renderer.",
       "type": "object",
       "properties": {
         "file": {

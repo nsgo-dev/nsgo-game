@@ -745,6 +745,10 @@ type Renderer struct {
 	ssrCamNear    float32
 	ssrCamFar     float32
 
+	particlePipes      map[particlePipeKey]*gpu.Pipeline
+	particleWhiteGroup *gpu.BindGroup
+	particleDraws      []particleDraw
+
 	visTracker        render3d.VisibilityTracker
 	objNames          []string
 	objByName         map[string]uint64
@@ -2769,6 +2773,9 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			return render3d.RenderStats{}, err
 		}
 	}
+	if err := r.prepareParticles(cam, writeGPU); err != nil {
+		return render3d.RenderStats{}, err
+	}
 	if r.gpuTimer != nil {
 		r.gpuTimer.BeginFrame()
 		if last := r.gpuTimer.Last(); len(last) > 0 {
@@ -3167,7 +3174,7 @@ func (r *Renderer) DrawOpaque(pass *gpu.RenderPass) {
 	r.drawList(pass, r.plan.Opaque, true)
 }
 
-// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage, and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID.
+// DrawTransparent records the alpha-blended parts Prepare planned into pass, back to front, along with any alpha-blended foliage and live 3D particle emitters, and last the alpha-blended parts that do not test depth, back to front. It records nothing in ShadingDepth, ShadingNormal and ShadingObjectID.
 func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -3180,10 +3187,11 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	defer pass.PopDebugGroup()
 	r.drawList(pass, r.plan.Transparent, false)
 	r.drawFoliage(pass, true)
+	r.drawParticles(pass)
 	r.drawList(pass, r.plan.Transparent, true)
 }
 
-// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks and opaque foliage) first, then the blended ones back to front. pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
+// Draw records the parts Prepare planned into pass: the opaque and cutout ones (including terrain chunks and opaque foliage) first, then the blended ones back to front along with any live 3D particle emitters. pass must have a color attachment of RendererOptions.ColorFormat and a depth attachment of its DepthFormat. It records nothing once the renderer is closed.
 func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if r == nil || pass == nil || r.cam == nil {
 		return
@@ -3191,7 +3199,7 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if len(r.plan.Opaque) > 0 || len(r.terrains) > 0 {
 		r.DrawOpaque(pass)
 	}
-	if len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() {
+	if len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles() {
 		r.DrawTransparent(pass)
 	}
 }
@@ -3309,7 +3317,7 @@ func (r *Renderer) RecordScene(target render3d.ShadowPassTarget, desc gpu.Render
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage()
+	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles()
 	if r.HasSky() {
 		if pass := target.BeginRenderPass(makeDesc("sky", preserve, true)); pass != nil {
 			if capturing {
@@ -3468,7 +3476,7 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage()
+	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles()
 	if r.HasSky() {
 		runPass("sky", "sky", preserve, true, r.DrawSky)
 		preserve = true
@@ -3539,6 +3547,7 @@ func (r *Renderer) Close() error {
 		err = errors.Join(err, r.decalRenderer.Close())
 		r.decalRenderer = nil
 	}
+	err = errors.Join(err, r.closeParticles())
 	for _, sm := range r.materials {
 		if sm != nil {
 			if sm.group != nil {

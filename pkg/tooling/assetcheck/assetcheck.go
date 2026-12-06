@@ -163,6 +163,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 		soundDocs:       make(map[string]*resource.Sound),
 		screenThemes:    make(map[string]*gameui.Theme),
 		particles:       make(map[string]*particles.Config),
+		particles3D:     make(map[string]particles3DCacheEntry),
 		effects:         make(map[string]*particles.Effect),
 		hdrs:            make(map[string]bool),
 		luts:            make(map[string]bool),
@@ -386,6 +387,8 @@ type checker struct {
 	screenThemes map[string]*gameui.Theme
 	// particles caches each particle emitter file checked, nil for one that did not parse.
 	particles map[string]*particles.Config
+	// particles3D caches each 3D particle emitter file checked and any parse error it returned.
+	particles3D map[string]particles3DCacheEntry
 	// effects caches each particle effect file checked, nil for one that did not parse.
 	effects map[string]*particles.Effect
 	// hdrs marks the Radiance HDR sky files already checked.

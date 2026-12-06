@@ -523,6 +523,7 @@ func isNonResourceYAMLFile(lower string) bool {
 	for _, suf := range []string{
 		".scene.yaml", ".scene.yml",
 		".particles.yaml", ".particles.yml",
+		".particles3d.yaml", ".particles3d.yml",
 		".effect.yaml", ".effect.yml",
 		".states.yaml", ".states.yml",
 		".tileset.yaml", ".tileset.yml",
@@ -635,6 +636,9 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 			}
 			if ov.lightProbeGrid != nil && ov.lightProbeGrid.Data != "" {
 				s.lightProbeGridData(ov.lightProbeGrid.Data, append(slices.Clip(ov.steps), "lightProbeGrid", "data")...)
+			}
+			if ov.particles3D != nil && ov.particles3D.File != "" {
+				s.particles3DRef(ov.particles3D, append(slices.Clip(ov.steps), "particles3d")...)
 			}
 		})
 	}
@@ -803,6 +807,7 @@ type objectOverride struct {
 	model, modelNode, modelMesh, gridMap, terrain *string
 	reflectionProbe                               *sceneformat.ReflectionProbeDoc
 	lightProbeGrid                                *sceneformat.LightProbeGridDoc
+	particles3D                                   *sceneformat.Particles3DRef
 	steps                                         []string
 }
 
@@ -818,6 +823,7 @@ func newObjectOverride(id string, ov *sceneformat.ObjectOverride, steps []string
 		terrain:         ov.Terrain,
 		reflectionProbe: ov.ReflectionProbe,
 		lightProbeGrid:  ov.LightProbeGrid,
+		particles3D:     ov.Particles3D,
 		steps:           steps,
 	}
 }
@@ -1709,6 +1715,40 @@ func (s *sceneCheck) metallicRoughnessMaps(p string, root *yaml.Node, mat *resou
 	}
 }
 
+type particles3DCacheEntry struct {
+	err error
+}
+
+// particles3DRef checks that an object's 3D particle emitter file exists and parses with particles.UnmarshalConfig3DYAML, reporting errors at the scene's particles3d.file field.
+func (s *sceneCheck) particles3DRef(ref *sceneformat.Particles3DRef, steps ...string) {
+	if ref == nil || ref.File == "" {
+		return
+	}
+	fileSteps := append(slices.Clip(steps), "file")
+	fileLine, fileCol := s.pos(fileSteps...)
+	p, ok := s.fileRef(s.path, fileLine, s.project, ref.File, "particles3d")
+	if !ok {
+		return
+	}
+	if err := s.loadParticles3D(p); err != nil {
+		s.problemAt(s.path, fileLine, fileCol, "particles3d file %q: %v", ref.File, err)
+	}
+}
+
+func (c *checker) loadParticles3D(p string) error {
+	if entry, ok := c.particles3D[p]; ok {
+		return entry.err
+	}
+	data, ok := c.readFile(p)
+	if !ok {
+		c.particles3D[p] = particles3DCacheEntry{}
+		return nil
+	}
+	_, err := particles.UnmarshalConfig3DYAML(data)
+	c.particles3D[p] = particles3DCacheEntry{err: err}
+	return err
+}
+
 // particlesRef checks that an object's particle emitter or effect file exists and parses, that an atlas named for it exists and contains every frame its emitter definitions name, and that an effect's per-object params name declared parameters of the right type.
 func (s *sceneCheck) particlesRef(ref *sceneformat.ParticlesRef, steps ...string) {
 	if ref.Effect != "" {
@@ -1730,25 +1770,6 @@ func (s *sceneCheck) particlesRef(ref *sceneformat.ParticlesRef, steps ...string
 		return
 	}
 	s.checkParticleFramesOn(s.path, atlasLine, ref.File, ref.Atlas, atlas, *cfg)
-}
-
-// particles3DRef checks that an object's 3D particle emitter file exists and parses. The diagnostic points at the scene field so a malformed resource is actionable from the scene that references it.
-func (s *sceneCheck) particles3DRef(ref *sceneformat.Particles3DRef, steps ...string) {
-	if ref == nil || ref.File == "" {
-		return
-	}
-	fileLine := s.line(append(slices.Clip(steps), "file")...)
-	p, ok := s.fileRef(s.path, fileLine, s.project, ref.File, "particles3d")
-	if !ok {
-		return
-	}
-	data, ok := s.readFile(p)
-	if !ok {
-		return
-	}
-	if _, err := particles.UnmarshalConfig3DYAML(data); err != nil {
-		s.problem(s.path, fileLine, "particles3d file %q: %v", ref.File, err)
-	}
 }
 
 // effectRef checks that an object's particle effect file exists and parses, that its file-backed emitters exist and that an atlas named for it holds their frames, and that the object's params match the effect's declared parameters.
