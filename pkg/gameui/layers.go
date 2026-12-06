@@ -62,9 +62,11 @@ type Layer struct {
 	restoreTarget *Layer
 	savedFocus    Widget
 
-	opening bool
-	closing bool
-	closed  bool
+	opening      bool
+	closing      bool
+	closed       bool
+	tooltipLayer bool
+	tooltipOwner *Root
 }
 
 // Root returns the gameui.Root drawn and interacted with by this layer.
@@ -171,6 +173,12 @@ func (layer *Layer) layout(bounds core.Bounds) {
 	if layer == nil {
 		return
 	}
+	if layer.tooltipLayer {
+		if layer.tooltipOwner != nil {
+			layer.tooltipOwner.layoutTooltip(bounds, layer.tooltipOwner.lastDrawing)
+		}
+		return
+	}
 	if layer.popupMenu != nil {
 		layer.popupMenu.layout(bounds)
 		return
@@ -186,6 +194,12 @@ func (layer *Layer) layout(bounds core.Bounds) {
 
 func (layer *Layer) draw(d *core.Drawing, bounds core.Bounds) {
 	if layer == nil || d == nil {
+		return
+	}
+	if layer.tooltipLayer {
+		if layer.tooltipOwner != nil {
+			layer.tooltipOwner.drawTooltipOverlay(d, bounds)
+		}
 		return
 	}
 	if layer.opts.Dim != 0 && layer.opts.Dim != core.Transparent {
@@ -377,8 +391,10 @@ type Layers struct {
 	// before raising OnContextMenu. Zero uses DefaultLongPressDuration (500ms).
 	LongPressDuration time.Duration
 
-	stack  []*Layer
-	bounds core.Bounds
+	stack        []*Layer
+	bounds       core.Bounds
+	tooltipLayer *Layer
+	drawing      bool
 
 	activeTouchID         int
 	hasActiveTouch        bool
@@ -450,6 +466,86 @@ func (l *Layers) HasModal() bool {
 	return l.topModalIndex() >= 0
 }
 
+// TooltipLayer returns the active non-modal tooltip overlay layer, or nil when no tooltip is visible.
+func (l *Layers) TooltipLayer() *Layer {
+	if l == nil || l.tooltipLayer == nil || l.tooltipLayer.closed {
+		return nil
+	}
+	return l.tooltipLayer
+}
+
+func (l *Layers) syncTooltipLayer(owner *Root) {
+	if l == nil {
+		return
+	}
+	if owner == nil || owner.tooltipState.Visible() == nil {
+		if l.tooltipLayer != nil && (owner == nil || l.tooltipLayer.tooltipOwner == owner) {
+			l.removeTooltipLayer()
+		}
+		return
+	}
+	if l.tooltipLayer != nil && l.tooltipLayer.tooltipOwner != owner {
+		l.tooltipLayer.tooltipOwner.DismissTooltip()
+	}
+	if l.tooltipLayer == nil {
+		tl := &Layer{
+			owner:        l,
+			opts:         LayerOptions{Modal: false},
+			tooltipLayer: true,
+			tooltipOwner: owner,
+		}
+		l.tooltipLayer = tl
+		l.stack = append(l.stack, tl)
+	} else {
+		l.tooltipLayer.tooltipOwner = owner
+		if idx := slices.Index(l.stack, l.tooltipLayer); idx >= 0 && idx != len(l.stack)-1 {
+			l.stack = slices.Delete(l.stack, idx, idx+1)
+			l.stack = append(l.stack, l.tooltipLayer)
+		}
+	}
+	if l.bounds.Size.Width > 0 && l.bounds.Size.Height > 0 {
+		l.tooltipLayer.layout(l.bounds)
+	}
+}
+
+func (l *Layers) removeTooltipLayer() {
+	if l == nil || l.tooltipLayer == nil {
+		return
+	}
+	tl := l.tooltipLayer
+	l.tooltipLayer = nil
+	tl.closed = true
+	if idx := slices.Index(l.stack, tl); idx >= 0 {
+		l.stack = slices.Delete(l.stack, idx, idx+1)
+	}
+}
+
+func (l *Layers) triggerTouchTooltip(p core.Point) bool {
+	if l == nil || len(l.stack) == 0 {
+		return false
+	}
+	snapshot := slices.Clone(l.stack)
+	for i := len(snapshot) - 1; i >= 0; i-- {
+		layer := snapshot[i]
+		if layer.closed || layer.tooltipLayer {
+			continue
+		}
+		if layer.closing {
+			if layer.opts.Modal {
+				return false
+			}
+			continue
+		}
+		if layer.root != nil && layer.root.triggerTouchTooltip(p) {
+			return true
+		}
+		if layer.opts.Modal {
+			return false
+		}
+	}
+	return false
+}
+
 // Active returns the layer that currently receives keyboard, gamepad, and navigation input,
 // or nil if the stack is empty. When a modal layer is present, Active returns the topmost
 // modal layer unless an open popup menu sits above it.
@@ -460,7 +556,7 @@ func (l *Layers) Active() *Layer {
 	modalIdx := l.topModalIndex()
 	for i := len(l.stack) - 1; i > modalIdx; i-- {
 		layer := l.stack[i]
-		if !layer.closing && layer.popupMenu != nil {
+		if !layer.closing && !layer.tooltipLayer && layer.popupMenu != nil {
 			return layer
 		}
 	}
@@ -469,7 +565,7 @@ func (l *Layers) Active() *Layer {
 	}
 	for i := len(l.stack) - 1; i >= 0; i-- {
 		layer := l.stack[i]
-		if layer.closing {
+		if layer.closing || layer.tooltipLayer {
 			continue
 		}
 		if layer.popupMenu != nil || layer.settings != nil || layer.hasFocusables() {
@@ -477,7 +573,7 @@ func (l *Layers) Active() *Layer {
 		}
 	}
 	for i := len(l.stack) - 1; i >= 0; i-- {
-		if !l.stack[i].closing {
+		if !l.stack[i].closing && !l.stack[i].tooltipLayer {
 			return l.stack[i]
 		}
 	}
@@ -610,13 +706,22 @@ func (l *Layers) pushLayer(layer *Layer) *Layer {
 				prev.root.ClearFocus()
 			}
 		}
-		for _, below := range l.stack {
-			below.root.clearPointerState()
+		for _, below := range slices.Clone(l.stack) {
+			if below.root != nil {
+				below.root.DismissTooltip()
+				below.root.clearPointerState()
+			}
 			below.popupMenu.clearPointerState()
 		}
 	}
 
 	l.stack = append(l.stack, layer)
+	if l.tooltipLayer != nil {
+		if idx := slices.Index(l.stack, l.tooltipLayer); idx >= 0 && idx != len(l.stack)-1 {
+			l.stack = slices.Delete(l.stack, idx, idx+1)
+			l.stack = append(l.stack, l.tooltipLayer)
+		}
+	}
 
 	if l.bounds.Size.Width > 0 && l.bounds.Size.Height > 0 {
 		layer.layout(l.bounds)
@@ -645,12 +750,18 @@ func (l *Layers) Pop() *Layer {
 	if l == nil || len(l.stack) == 0 {
 		return nil
 	}
-	top := l.stack[len(l.stack)-1]
-	if top.base || top.closing || top.closed {
+	for i := len(l.stack) - 1; i >= 0; i-- {
+		top := l.stack[i]
+		if top.tooltipLayer {
+			continue
+		}
+		if top.base || top.closing || top.closed {
+			return nil
+		}
+		if l.closeLayer(top) {
+			return top
+		}
 		return nil
-	}
-	if l.closeLayer(top) {
-		return top
 	}
 	return nil
 }
@@ -664,7 +775,7 @@ func (l *Layers) PopAll() int {
 	closed := 0
 	for i := len(snapshot) - 1; i >= 0; i-- {
 		layer := snapshot[i]
-		if layer.base || layer.closing || layer.closed {
+		if layer.base || layer.closing || layer.closed || layer.tooltipLayer {
 			continue
 		}
 		if l.closeLayer(layer) {
@@ -705,6 +816,7 @@ func (l *Layers) finishRemove(target *Layer) {
 	target.opening = false
 	target.closed = true
 	if target.root != nil {
+		target.root.DismissTooltip()
 		target.root.DismissKeyboard()
 		target.root.clearPointerState()
 	}
@@ -792,11 +904,34 @@ func (l *Layers) Update(dt time.Duration) bool {
 			changed = true
 		}
 	}
+	stopIdx := max(0, l.topModalIndex())
+	if stopIdx < len(l.stack) {
+		updateSnap := slices.Clone(l.stack[stopIdx:])
+		for i := len(updateSnap) - 1; i >= 0; i-- {
+			layer := updateSnap[i]
+			if layer.closed || layer.closing || layer.tooltipLayer || layer.root == nil {
+				continue
+			}
+			if layer.root.updateTooltipAndDrag(dt) {
+				changed = true
+			}
+			if layer.root.Child != nil && updateScrollLists(layer.root.Child, dt) {
+				changed = true
+			}
+			if layer.root.Child != nil && updateScrolls(layer.root.Child, dt) {
+				changed = true
+			}
+		}
+	}
 	if l.hasActiveTouch && !l.touchMoved && !l.touchLongPressChecked {
 		l.touchElapsed += dt
 		if l.touchElapsed >= l.effectiveLongPressDuration() {
 			l.touchLongPressChecked = true
 			if _, invoked := l.dispatchContextMenu(l.touchCurPos); invoked {
+				l.touchLongPressed = true
+				clearPointerIn(l.stack)
+				changed = true
+			} else if l.triggerTouchTooltip(l.touchCurPos) {
 				l.touchLongPressed = true
 				clearPointerIn(l.stack)
 				changed = true
@@ -824,8 +959,15 @@ func (l *Layers) Draw(d *core.Drawing, bounds core.Bounds) {
 		return
 	}
 	l.bounds = bounds
+	l.drawing = true
+	defer func() { l.drawing = false }()
 	for _, layer := range l.stack {
 		layer.draw(d, bounds)
+	}
+	for _, layer := range l.stack {
+		if layer.root != nil && !layer.closed && !layer.tooltipLayer {
+			layer.root.drawDragPreviewOverlay(d)
+		}
 	}
 }
 
@@ -866,10 +1008,10 @@ func (l *Layers) OnPointerMove(p core.Point) bool {
 	snapshot := slices.Clone(l.stack)
 	stopIdx := max(0, l.topModalIndex())
 
-	// Keep an active slider or ScrollList drag smooth even if the pointer passes over a non-modal overlay.
+	// Keep an active slider, ScrollList, or drag-and-drop operation smooth even if the pointer passes over a non-modal overlay.
 	for i := len(snapshot) - 1; i >= stopIdx; i-- {
 		layer := snapshot[i]
-		if !layer.closed && !layer.closing && layer.root != nil && (layer.root.dragging != nil || layer.root.scrollDrag != nil) {
+		if !layer.closed && !layer.closing && !layer.tooltipLayer && layer.root != nil && (layer.root.dragging != nil || layer.root.scrollDrag != nil || layer.root.hasPointerDrag()) {
 			clearHoverIn(snapshot[:i])
 			return layer.onPointerMove(p)
 		}
@@ -877,7 +1019,7 @@ func (l *Layers) OnPointerMove(p core.Point) bool {
 
 	for i := len(snapshot) - 1; i >= 0; i-- {
 		layer := snapshot[i]
-		if layer.closed {
+		if layer.closed || layer.tooltipLayer {
 			continue
 		}
 		if layer.closing {
@@ -908,7 +1050,7 @@ func (l *Layers) OnWheel(ev core.WheelEvent) bool {
 	snapshot := slices.Clone(l.stack)
 	for i := len(snapshot) - 1; i >= 0; i-- {
 		layer := snapshot[i]
-		if layer.closed {
+		if layer.closed || layer.tooltipLayer {
 			continue
 		}
 		if layer.closing {
@@ -938,7 +1080,7 @@ func (l *Layers) OnPointerDown(p core.Point) bool {
 	dismissedTapOutside := false
 	for i := len(snapshot) - 1; i >= 0; i-- {
 		layer := snapshot[i]
-		if layer.closed {
+		if layer.closed || layer.tooltipLayer {
 			continue
 		}
 		if layer.closing {
@@ -977,14 +1119,14 @@ func (l *Layers) OnPointerUp(p core.Point) bool {
 	// Finish an active press or drag on an unblocked layer even if the pointer moved over a non-modal overlay.
 	for i := len(snapshot) - 1; i >= stopIdx; i-- {
 		layer := snapshot[i]
-		if !layer.closed && !layer.closing && layer.root != nil && (layer.root.pressed != nil || layer.root.dragging != nil) {
+		if !layer.closed && !layer.closing && !layer.tooltipLayer && layer.root != nil && (layer.root.pressed != nil || layer.root.dragging != nil || layer.root.hasPointerDrag()) {
 			return layer.onPointerUp(p)
 		}
 	}
 
 	for i := len(snapshot) - 1; i >= 0; i-- {
 		layer := snapshot[i]
-		if layer.closed {
+		if layer.closed || layer.tooltipLayer {
 			continue
 		}
 		if layer.closing {
@@ -1016,7 +1158,7 @@ func (l *Layers) OnPress(ev core.PressEvent) bool {
 	dismissedTapOutside := false
 	for i := len(snapshot) - 1; i >= 0; i-- {
 		layer := snapshot[i]
-		if layer.closed {
+		if layer.closed || layer.tooltipLayer {
 			continue
 		}
 		if layer.closing {
@@ -1174,6 +1316,11 @@ func (l *Layers) OnTouch(ev core.TouchEvent) bool {
 						clearPointerIn(l.stack)
 						return handled || l.HasModal()
 					}
+					if l.triggerTouchTooltip(l.touchCurPos) {
+						l.touchLongPressed = true
+						clearPointerIn(l.stack)
+						return true
+					}
 				}
 				if l.touchLongPressed {
 					return true
@@ -1219,6 +1366,12 @@ func (l *Layers) OnTouch(ev core.TouchEvent) bool {
 		l.touchLongPressChecked = false
 		l.touchMoved = false
 		l.touchElapsed = 0
+		for _, layer := range slices.Clone(l.stack) {
+			if layer.root != nil {
+				layer.root.DismissTooltip()
+				layer.root.CancelDrag()
+			}
+		}
 		clearPointerIn(l.stack)
 		return true
 
@@ -1235,7 +1388,7 @@ func (l *Layers) handleBack() bool {
 	// Check non-modal layers above the topmost modal (if any) for popup menus or CloseOnBack.
 	for i := len(l.stack) - 1; i > modalIdx; i-- {
 		layer := l.stack[i]
-		if layer.closing {
+		if layer.closing || layer.tooltipLayer {
 			continue
 		}
 		if layer.popupMenu != nil {
@@ -1259,6 +1412,9 @@ func (l *Layers) handleBack() bool {
 	}
 	if target.root != nil && target.root.oskOpen() {
 		target.root.OnScreenKeyboard.Close(false)
+		return true
+	}
+	if target.root != nil && target.root.CancelDrag() {
 		return true
 	}
 	if target.settings != nil {

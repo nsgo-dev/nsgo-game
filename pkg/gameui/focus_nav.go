@@ -494,7 +494,7 @@ func (n *SpatialNavigator) Confirm() bool {
 	return activated
 }
 
-// Back triggers the OnBack callback if configured (or closes an open OnScreenKeyboard first).
+// Back cancels an active drag or triggers the OnBack callback if configured (or closes an open popup or OnScreenKeyboard first).
 func (n *SpatialNavigator) Back() bool {
 	if n == nil {
 		return false
@@ -504,6 +504,9 @@ func (n *SpatialNavigator) Back() bool {
 	}
 	if n.Root != nil && n.Root.oskOpen() {
 		return n.Root.OnScreenKeyboard.HandleAction(NavBack)
+	}
+	if n.Root != nil && n.Root.CancelDrag() {
+		return true
 	}
 	if n.OnBack == nil {
 		return false
@@ -554,6 +557,9 @@ func (n *SpatialNavigator) HandleAction(action NavAction) bool {
 	case NavConfirm:
 		return n.Confirm()
 	case NavBack:
+		if n.Root.CancelDrag() {
+			return true
+		}
 		if n.Root.tryCustomNav(NavBack) {
 			return true
 		}

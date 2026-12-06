@@ -174,9 +174,9 @@ func TestCanvasQuitConfirmationPointerAndTouch(t *testing.T) {
 	bounds := core.Bounds{Size: core.Size{Width: 640, Height: 360}}
 	q.Draw(&core.Drawing{}, bounds)
 
-	// Pressing the backdrop outside the dialog does not close it.
-	if q.OnPress(core.PressEvent{Position: core.Point{X: 2, Y: 2}}) {
-		t.Fatal("backdrop press should not activate a button")
+	// Pressing the modal backdrop outside the dialog consumes the press without closing it.
+	if !q.OnPress(core.PressEvent{Position: core.Point{X: 2, Y: 2}}) {
+		t.Fatal("backdrop press should be consumed by the modal backdrop panel")
 	}
 	if !open || len(answers) != 0 {
 		t.Fatalf("backdrop press closed dialog: open=%v answers=%v", open, answers)

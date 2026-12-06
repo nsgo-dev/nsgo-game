@@ -57,6 +57,11 @@ type Flow struct {
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds core.Bounds
 }

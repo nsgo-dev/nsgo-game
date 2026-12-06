@@ -85,6 +85,11 @@ type Scroll struct {
 	NineSlice        *NineSlice
 	Transform        Transform
 	OnContextMenu    func(core.Point)
+	PointerFilter    PointerFilter
+	Tooltip          *Tooltip
+	TooltipText      string
+	Drag             *DragSource
+	Drop             *DropTarget
 
 	bounds      core.Bounds
 	viewport    core.Bounds

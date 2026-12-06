@@ -49,6 +49,11 @@ type Tabs struct {
 	TabFrameDrawer func(index int, active bool) FrameDrawer
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds        core.Bounds
 	contentBounds core.Bounds

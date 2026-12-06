@@ -56,16 +56,17 @@ type Panel struct {
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
-	Transform      Transform
-	OnContextMenu  func(core.Point)
-	// PointerFilter controls whether a hit claims the pointer. The zero value stops propagation.
+	Transform     Transform
+	OnContextMenu func(core.Point)
+	// PointerFilter controls whether a hit claims the pointer. Zero uses the panel default (PointerStop when an explicit background or frame is set; PointerIgnore otherwise).
 	PointerFilter PointerFilter
-	// Tooltip supplies delayed hover/focus help for this panel.
+	// Tooltip supplies delayed hover, touch long-press, or focus help for this panel.
 	Tooltip *Tooltip
-	// Drag and Drop opt this panel into the shared drag-and-drop state machine.
-	Drag             *DragSource
-	Drop             *DropTarget
-	pointerFilterSet bool
+	// TooltipText supplies plain delayed tooltip text when Tooltip is nil.
+	TooltipText string
+	// Drag and Drop opt this panel into drag and drop.
+	Drag *DragSource
+	Drop *DropTarget
 
 	bounds core.Bounds
 }
@@ -74,10 +75,6 @@ type Panel struct {
 func (p *Panel) Bounds() core.Bounds               { return p.bounds }
 func (p *Panel) widgetTransform() *Transform       { return &p.Transform }
 func (p *Panel) contextMenuFunc() func(core.Point) { return p.OnContextMenu }
-func (p *Panel) pointerFilter() PointerFilter      { return p.PointerFilter }
-func (p *Panel) pointerFilterEnabled() bool {
-	return p.pointerFilterSet || p.PointerFilter != PointerStop
-}
 
 // ChildWidgets returns the panel's child if non-nil.
 func (p *Panel) ChildWidgets() []Widget {
@@ -121,6 +118,11 @@ type VBox struct {
 	NineSlice      *NineSlice
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds core.Bounds
 }
@@ -165,6 +167,11 @@ type HBox struct {
 	NineSlice      *NineSlice
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds core.Bounds
 }
@@ -222,6 +229,11 @@ type Label struct {
 	TextDrawer     TextDrawer
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds core.Bounds
 }
@@ -281,6 +293,11 @@ type Button struct {
 	TextDrawer     TextDrawer
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds core.Bounds
 }
@@ -339,6 +356,11 @@ type Toggle struct {
 	TextDrawer     TextDrawer
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds core.Bounds
 }
@@ -405,6 +427,11 @@ type Slider struct {
 	TextDrawer     TextDrawer
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds    core.Bounds
 	trackRect core.Bounds
@@ -525,6 +552,11 @@ type ProgressBar struct {
 	TextDrawer     TextDrawer
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds core.Bounds
 }
@@ -658,6 +690,11 @@ type ImageProgress struct {
 	Hidden        bool
 	Transform     Transform
 	OnContextMenu func(core.Point)
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -709,8 +746,13 @@ type Spacer struct {
 	MinWidth  float32
 	MinHeight float32
 	Flex      float32
-	Hidden    bool
-	Transform Transform
+	Hidden        bool
+	Transform     Transform
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -762,6 +804,11 @@ type List struct {
 	TextDrawer     TextDrawer
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds     core.Bounds
 	itemRects  []core.Bounds

@@ -378,7 +378,7 @@
           "maximum": 9223372036854776000
         },
         "pointerFilter": {
-          "description": "PointerFilter controls pointer propagation for pointer-aware custom and panel nodes. stop (the default) consumes a hit, pass reports it without consuming it, and ignore skips the node.",
+          "description": "PointerFilter controls pointer propagation for this node: stop consumes a hit, pass reports it without consuming it, and ignore skips the node.",
           "type": "string",
           "enum": [
             "stop",
@@ -387,7 +387,7 @@
           ]
         },
         "tooltipKey": {
-          "description": "TooltipKey names a localized tooltip for a game's tooltip controller.",
+          "description": "TooltipKey names a localized tooltip string in the project's l10n tables shown after a hover, focus, or touch long-press delay.",
           "type": "string"
         },
         "touchHitSize": {

@@ -168,8 +168,13 @@ func (p *Panel) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if border == 0 {
 		border = theme.PanelBorder
 	}
-	if border != 0 && border != core.Transparent && theme.BorderWidth > 0 {
-		d.SetStrokeColor(border).SetLineWidth(theme.BorderWidth).StrokePath(shape)
+	borderW := theme.BorderWidth
+	if state.DropHover && !state.Disabled {
+		border = theme.Accent
+		borderW = max(borderW, max(2, theme.FocusWidth))
+	}
+	if border != 0 && border != core.Transparent && borderW > 0 {
+		d.SetStrokeColor(border).SetLineWidth(borderW).StrokePath(shape)
 	}
 }
 
@@ -272,6 +277,9 @@ func (b *Button) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	switch {
 	case state.Disabled:
 		fill = theme.Disabled
+	case state.DropHover:
+		fill = theme.Hover
+		border = theme.Accent
 	case state.Pressed:
 		fill = theme.Active
 		border = theme.Accent

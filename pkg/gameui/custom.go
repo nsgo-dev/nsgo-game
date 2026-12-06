@@ -106,15 +106,17 @@ type Custom struct {
 	Transform Transform
 	// OnContextMenu runs on right-click or touch long-press over this widget.
 	OnContextMenu func(core.Point)
-	// PointerFilter controls whether a hit claims the pointer. The zero value stops propagation.
+	// PointerFilter controls whether a hit claims the pointer. Zero uses the widget default.
 	PointerFilter PointerFilter
-	// Tooltip supplies delayed hover/focus help for this widget.
+	// Tooltip supplies delayed hover, touch long-press, or focus help for this widget.
 	Tooltip *Tooltip
-	// Drag and Drop opt this widget into the shared drag-and-drop state machine.
-	Drag             *DragSource
-	Drop             *DropTarget
-	pointerFilterSet bool
-	bounds           core.Bounds
+	// TooltipText supplies plain delayed tooltip text when Tooltip is nil.
+	TooltipText string
+	// Drag and Drop opt this widget into drag and drop.
+	Drag *DragSource
+	Drop *DropTarget
+
+	bounds core.Bounds
 }
 
 // Bounds returns the rectangle assigned by the last layout pass.
@@ -149,10 +151,6 @@ func (c *Custom) setBounds(b core.Bounds)           { c.bounds = b }
 func (c *Custom) focusOrder() int                   { return c.FocusOrder }
 func (c *Custom) widgetTransform() *Transform       { return &c.Transform }
 func (c *Custom) contextMenuFunc() func(core.Point) { return c.OnContextMenu }
-func (c *Custom) pointerFilter() PointerFilter      { return c.PointerFilter }
-func (c *Custom) pointerFilterEnabled() bool {
-	return !c.Disabled && (c.pointerFilterSet || c.PointerFilter != PointerStop)
-}
 func (c *Custom) localPoint(p core.Point) core.Point {
 	return core.Point{X: p.X - c.bounds.Origin.X, Y: p.Y - c.bounds.Origin.Y}
 }
@@ -226,6 +224,11 @@ type CustomContainer struct {
 	Transform Transform
 	// OnContextMenu runs on right-click or touch long-press over this container.
 	OnContextMenu func(core.Point)
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds      core.Bounds
 	activeTheme *Theme

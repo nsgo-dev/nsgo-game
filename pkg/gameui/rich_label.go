@@ -15,6 +15,11 @@ type RichLabel struct {
 	Width, Height float32
 	Hidden        bool
 	FocusOrder    int
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 	bounds        core.Bounds
 }
 

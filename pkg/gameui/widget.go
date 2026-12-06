@@ -34,10 +34,11 @@ const (
 
 // WidgetState describes the current interaction state of a widget during Draw or StateOf queries.
 type WidgetState struct {
-	Hovered  bool
-	Pressed  bool
-	Focused  bool
-	Disabled bool
+	Hovered   bool
+	Pressed   bool
+	Focused   bool
+	Disabled  bool
+	DropHover bool
 }
 
 // layoutSpec carries sizing and visibility hints read by the box layouter.

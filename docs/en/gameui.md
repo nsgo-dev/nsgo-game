@@ -762,11 +762,39 @@ func useSteamKeyboard(root *gameui.Root, client *steamworks.Client) {
 
 MacOS captures of a name entry screen without and with the gamepad on-screen keyboard: [without on-screen keyboard](../screenshots/text-field/without-osk.png), [with on-screen keyboard](../screenshots/text-field/with-osk.png).
 
-## Pointer filters
+## Pointer filters, tooltips and drag and drop
 
-`PointerFilter` distinguishes widgets that stop a pointer (`PointerStop`), report it while letting it propagate (`PointerPass`), or ignore it entirely (`PointerIgnore`). Set `pointerFilter: pass` or `pointerFilter: ignore` on `container` and `custom` screen nodes. Invalid values fail screen parsing and `BuildScreen` reports the node path. `ResolvePointerFilter` returns both hit and propagation state, while `ShouldConsume` reports whether a filter stops propagation.
+Every `gameui` widget exposes `PointerFilter`, `Tooltip`, `TooltipText`, `Drag`, and `Drop`:
 
-`DragState` provides deterministic pointer-independent drag and drop. Call `Begin` on a `DragSource`, feed pointer positions to `Move`, select a `DropTarget` with `SetTarget`, and call `End` on release. The source preview is created only after the configured slop is crossed, rejected targets never receive `OnDrop`, and `Cancel` clears pending and active drags. `TooltipState` provides the matching delayed-hover primitive: call `Set`, advance it with `Tick`, read `Visible`, and call `Reset` when focus or hover leaves the widget. `Custom` and `Panel` expose `Drag`, `Drop`, and `Tooltip` hooks for game-specific controllers.
+- **Pointer filters**: `PointerFilter` controls whether a hit stops propagation (`PointerStop`), reports the hit while letting it continue to parents, lower layers, and the world (`PointerPass`), or skips the widget completely (`PointerIgnore`). Leaving `PointerFilter` at `PointerDefault` uses each widget's default: interactive controls, widgets with active drag data, and `Panel` widgets with an explicit background or frame stop pointers, while layout-only containers and decorative widgets ignore them. `EffectivePointerFilter`, `ResolvePointerFilter`, `PointerFilter.ShouldConsume`, and `ParsePointerFilter` inspect and apply the same rules. In `*.screen.yaml`, every node accepts `pointerFilter: stop | pass | ignore` (unknown values fail parsing and building).
+- **Tooltips**: set `TooltipText` for a themed default tooltip box or `Tooltip` (`Text`, custom `Content func() Widget`, `Delay`, `Placement`, `Offset`) for custom cards such as item stats. Tooltips open after `DefaultTooltipDelay` (500ms) on desktop hover and gamepad focus, and on touch long press (suppressing button activation on release). `TooltipFollowPointer` tracks the cursor on desktop while `TooltipAnchorWidget` anchors beside the widget; both flip at edges and clamp inside `Root.SafeArea` / `Root.SafeInsets` (via `PlaceTooltip`). When `Root` belongs to a `Layers` stack, open tooltips draw on a dedicated non-modal layer (`Layers.TooltipLayer`) that never steals focus or blocks input underneath. In `*.screen.yaml`, every node accepts `tooltipKey`, which `BuildScreen` and `SetTextLookup` resolve into `TooltipText` and `CheckScreen` validates against locale tables.
+- **Drag and drop**: attach `DragSource` (`Data` or `DataFunc`, `Slop`, `Preview`, `ReturnDuration`, and lifecycle callbacks `OnDragStart`, `OnDragComplete`, `OnDragCancel`) and `DropTarget` (`Accept`, `OnDrop`) to any widget. Pointer and touch drags activate after crossing `Slop` (default 6 pt), move the preview with the pointer, and set `WidgetState.DropHover` on accepting targets; releasing outside, releasing on a rejecting target, or pressing Escape / `NavBack` cancels with an eased return animation to the source (`Root.CancelDrag`, `Root.DragReturning`). With a gamepad, `NavConfirm` picks up the focused `DragSource`, directional navigation moves the held preview across grids and slots, `NavConfirm` places on an accepting target, and `NavBack` cancels without closing the layer. `DragState` and `TooltipState` remain available directly for custom controllers.
+
+```go
+hud := &gameui.Panel{
+	PointerFilter: gameui.PointerStop,
+	TooltipText:   "Player HUD",
+}
+
+slot := &gameui.Custom{
+	Tooltip: &gameui.Tooltip{
+		Placement: gameui.TooltipAnchorWidget,
+		Content:   func() gameui.Widget { return &gameui.Label{Text: "Sunblade (+18 ATK)"} },
+	},
+	Drag: &gameui.DragSource{
+		Data:    "sword",
+		Preview: func() gameui.Widget { return &gameui.Label{Text: "Sunblade"} },
+	},
+	Drop: &gameui.DropTarget{
+		Accept: func(data any) bool { s, ok := data.(string); return ok && s == "sword" },
+		OnDrop: func(data any) { _ = data },
+	},
+}
+_ = hud
+_ = slot
+```
+
+MacOS captures of an inventory with two grids at rest, showing a themed tooltip on a non-modal layer, and dragging an item preview onto an accepting `DropHover` slot: [before](../screenshots/gameui-pointer-dnd/before.png), [tooltip](../screenshots/gameui-pointer-dnd/tooltip.png), [drag preview](../screenshots/gameui-pointer-dnd/after.png).
 
 ## Rich labels and links
 

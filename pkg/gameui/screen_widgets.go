@@ -51,8 +51,13 @@ type ColorRect struct {
 	MinHeight    float32
 	Flex         float32
 	Align        Align
-	Hidden       bool
-	Transform    Transform
+	Hidden        bool
+	Transform     Transform
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -108,8 +113,13 @@ type SpriteRow struct {
 	MinHeight   float32
 	Flex        float32
 	Align       Align
-	Hidden      bool
-	Transform   Transform
+	Hidden        bool
+	Transform     Transform
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -214,8 +224,13 @@ type Image struct {
 	MinHeight   float32
 	Flex        float32
 	Align       Align
-	Hidden      bool
-	Transform   Transform
+	Hidden        bool
+	Transform     Transform
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -321,8 +336,13 @@ type TouchStick struct {
 	MinHeight float32
 	Flex      float32
 	Align     Align
-	Hidden    bool
-	Transform Transform
+	Hidden        bool
+	Transform     Transform
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -409,8 +429,13 @@ type TouchButton struct {
 	Flex       float32
 	Align      Align
 	Hidden     bool
-	TextDrawer TextDrawer
-	Transform  Transform
+	TextDrawer    TextDrawer
+	Transform     Transform
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 }
@@ -531,10 +556,13 @@ type ScreenCanvas struct {
 	Flex         float32
 	Align        Align
 	Hidden       bool
-	Transform    Transform
+	Transform Transform
 	// PointerFilter controls whether the canvas consumes a pointer hit.
-	PointerFilter    PointerFilter
-	pointerFilterSet bool
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds       core.Bounds
 	beforeLayout func()
@@ -542,12 +570,8 @@ type ScreenCanvas struct {
 }
 
 // Bounds returns the canvas's laid-out rectangle.
-func (c *ScreenCanvas) Bounds() core.Bounds          { return c.bounds }
-func (c *ScreenCanvas) widgetTransform() *Transform  { return &c.Transform }
-func (c *ScreenCanvas) pointerFilter() PointerFilter { return c.PointerFilter }
-func (c *ScreenCanvas) pointerFilterEnabled() bool {
-	return c.pointerFilterSet || c.PointerFilter != PointerStop
-}
+func (c *ScreenCanvas) Bounds() core.Bounds         { return c.bounds }
+func (c *ScreenCanvas) widgetTransform() *Transform { return &c.Transform }
 
 // Widget returns the descendant widget with id built into this canvas (for example,
 // a child inside a list item fragment instance), or nil if none has that ID.

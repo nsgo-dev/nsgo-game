@@ -762,11 +762,39 @@ func useSteamKeyboard(root *gameui.Root, client *steamworks.Client) {
 
 macOS 上角色命名界面关闭与打开手柄屏幕键盘的对比截图：[未打开屏幕键盘](../screenshots/text-field/without-osk.png)、[已打开屏幕键盘](../screenshots/text-field/with-osk.png)。
 
-## 指针过滤器
+## 指针过滤器、提示框与拖放
 
-`PointerFilter` 区分停止指针事件（`PointerStop`）、报告事件并继续传播（`PointerPass`）以及完全忽略事件（`PointerIgnore`）的控件。`container` 和 `custom` 屏幕节点可设置 `pointerFilter: pass` 或 `pointerFilter: ignore`，未知值会在解析屏幕时拒绝，`BuildScreen` 会报告节点路径。`ResolvePointerFilter` 同时返回命中和传播状态，`ShouldConsume` 报告过滤器是否停止传播。
+每个 `gameui` 控件都提供 `PointerFilter`、`Tooltip`、`TooltipText`、`Drag` 和 `Drop` 字段：
 
-`DragState` 提供确定性的拖放状态机。按下时对 `DragSource` 调用 `Begin`，把指针位置传给 `Move`，用 `SetTarget` 选择 `DropTarget`，释放时调用 `End`。只有超过拖动阈值才创建源预览，被拒绝的目标不会收到 `OnDrop`，`Cancel` 会清除等待中或进行中的拖动。`TooltipState` 提供对应的延迟悬停原语：调用 `Set`，用 `Tick` 推进时间，读取 `Visible`，在焦点或悬停离开控件时调用 `Reset`。`Custom` 和 `Panel` 暴露 `Drag`、`Drop`、`Tooltip` 钩子供游戏控制器使用。
+- **指针过滤器**：`PointerFilter` 控制命中时是停止传播（`PointerStop`）、报告命中并继续向父控件、下层和游戏世界传播（`PointerPass`），还是完全忽略（`PointerIgnore`）。保留零值 `PointerDefault` 时采用控件默认值：可交互控件、带有可拖动数据的控件以及设置了显式背景或边框的 `Panel` 会拦截指针；纯布局容器和装饰性控件默认忽略指针。`EffectivePointerFilter`、`ResolvePointerFilter`、`PointerFilter.ShouldConsume` 与 `ParsePointerFilter` 用于查询和应用同一套规则。在 `*.screen.yaml` 中，每个节点都支持 `pointerFilter: stop | pass | ignore`（未知值会在解析或构建时拒绝）。
+- **提示框（Tooltip）**：设置 `TooltipText` 显示带主题样式的默认文字提示框，或设置 `Tooltip`（`Text`、自定义 `Content func() Widget`、`Delay`、`Placement`、`Offset`）展示物品属性卡等自定义提示。提示框在桌面悬停和手柄聚焦达到 `DefaultTooltipDelay`（500ms）后打开，在触控上于长按后打开（并在抬手时取消按钮点击）。`TooltipFollowPointer` 在桌面端跟随指针，`TooltipAnchorWidget` 锚定在控件旁；两者在边缘会自动翻转并限制在 `Root.SafeArea` / `Root.SafeInsets` 安全区内（`PlaceTooltip`）。当 `Root` 位于 `Layers` 栈中时，打开的提示框会绘制在独立的非模态图层（`Layers.TooltipLayer`）上，不会抢占焦点，也不会阻塞下层输入。在 `*.screen.yaml` 中，每个节点都支持 `tooltipKey`，`BuildScreen` 与 `SetTextLookup` 会将其解析为 `TooltipText`，`CheckScreen` 也会校验多语言表是否缺键。
+- **拖放**：为任意控件配置 `DragSource`（`Data` 或 `DataFunc`、`Slop`、`Preview`、`ReturnDuration` 及 `OnDragStart`/`OnDragComplete`/`OnDragCancel` 回调）与 `DropTarget`（`Accept`、`OnDrop`）。指针和触控拖动在移动超过 `Slop`（默认 6 pt）后激活，拖拽预览跟随指针移动，可接受的目标会收到 `WidgetState.DropHover` 状态；在目标外松手、放在拒绝目标上或按 Escape / `NavBack` 时取消并播放缓动返回动画（`Root.CancelDrag`、`Root.DragReturning`）。手柄模式下，`NavConfirm` 拾取当前聚焦的 `DragSource`，方向导航在网格与槽位之间移动预览，`NavConfirm` 放置到接受目标，`NavBack` 取消拖动而不关闭当前图层。`DragState` 与 `TooltipState` 仍可直接供自定义控制器使用。
+
+```go
+hud := &gameui.Panel{
+	PointerFilter: gameui.PointerStop,
+	TooltipText:   "Player HUD",
+}
+
+slot := &gameui.Custom{
+	Tooltip: &gameui.Tooltip{
+		Placement: gameui.TooltipAnchorWidget,
+		Content:   func() gameui.Widget { return &gameui.Label{Text: "Sunblade (+18 ATK)"} },
+	},
+	Drag: &gameui.DragSource{
+		Data:    "sword",
+		Preview: func() gameui.Widget { return &gameui.Label{Text: "Sunblade"} },
+	},
+	Drop: &gameui.DropTarget{
+		Accept: func(data any) bool { s, ok := data.(string); return ok && s == "sword" },
+		OnDrop: func(data any) { _ = data },
+	},
+}
+_ = hud
+_ = slot
+```
+
+macOS 上双网格背包界面在静置状态、在非模态图层显示主题提示框以及拖动道具预览至可接受的 `DropHover` 槽位的对比截图：[静置状态](../screenshots/gameui-pointer-dnd/before.png)、[提示框](../screenshots/gameui-pointer-dnd/tooltip.png)、[拖拽预览](../screenshots/gameui-pointer-dnd/after.png)。
 
 ## 富文本标签与链接
 

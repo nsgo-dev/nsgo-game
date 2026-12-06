@@ -155,7 +155,12 @@ type TextField struct {
 	NineSlice        *NineSlice
 	TextDrawer       TextDrawer
 
-	Transform Transform
+	Transform     Transform
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 	state  textFieldState
@@ -358,7 +363,12 @@ type TextArea struct {
 	NineSlice        *NineSlice
 	TextDrawer       TextDrawer
 
-	Transform Transform
+	Transform     Transform
+	PointerFilter PointerFilter
+	Tooltip       *Tooltip
+	TooltipText   string
+	Drag          *DragSource
+	Drop          *DropTarget
 
 	bounds core.Bounds
 	state  textFieldState

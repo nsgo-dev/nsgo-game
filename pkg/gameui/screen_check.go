@@ -647,6 +647,7 @@ func CheckScreen(doc *ScreenDoc, opts ScreenCheckOptions) []ScreenIssue {
 						{primaryField, primaryKey},
 						{"titleKey", fn.doc.TitleKey},
 						{"messageKey", fn.doc.MessageKey},
+						{"tooltipKey", fn.doc.TooltipKey},
 					} {
 						if field.key == "" {
 							continue

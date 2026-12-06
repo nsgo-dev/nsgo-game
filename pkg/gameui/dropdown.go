@@ -71,6 +71,11 @@ type Dropdown struct {
 	TextDrawer     TextDrawer
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds    core.Bounds
 	root      *Root
@@ -492,6 +497,11 @@ type MenuButton struct {
 	TextDrawer     TextDrawer
 	Transform      Transform
 	OnContextMenu  func(core.Point)
+	PointerFilter  PointerFilter
+	Tooltip        *Tooltip
+	TooltipText    string
+	Drag           *DragSource
+	Drop           *DropTarget
 
 	bounds    core.Bounds
 	root      *Root
@@ -801,7 +811,7 @@ func (r *Root) findContextMenuHandler(w Widget, p core.Point) func(core.Point) {
 			}
 		}
 	}
-	if pf, ok := w.(pointerFilterWidget); ok && pf.pointerFilter() == PointerIgnore {
+	if rawPointerFilter(w) == PointerIgnore {
 		return nil
 	}
 	hit := false

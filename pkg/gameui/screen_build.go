@@ -649,6 +649,9 @@ func (s *BuiltScreen) SetTextLookup(fn func(key string) string) {
 	}
 	for i := range s.records {
 		rec := &s.records[i]
+		if rec.doc.TooltipKey != "" {
+			setWidgetTooltipText(rec.widget, resolve(rec.doc.TooltipKey))
+		}
 		if rec.doc.Type == NodeTabs {
 			if tb, ok := rec.widget.(*Tabs); ok {
 				for ti := range tb.Tabs {
@@ -1185,19 +1188,13 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 			w = tb
 
 		case NodeContainer:
-			pointerFilter, ok := ParsePointerFilter(n.PointerFilter)
-			if !ok {
-				return nil, loaderr.Errorf("nodes.%s.pointerFilter", "use stop, pass, or ignore", "gameui: node %q has unknown pointerFilter %q", n.ID, n.PointerFilter)
-			}
 			sub := &ScreenCanvas{
-				Background:       bgColor,
-				CornerRadius:     n.CornerRadius,
-				Width:            width,
-				Height:           n.Height,
-				Hidden:           hidden,
-				Items:            make([]AnchoredItem, 0, len(n.Children)),
-				PointerFilter:    pointerFilter,
-				pointerFilterSet: n.PointerFilter != "",
+				Background:   bgColor,
+				CornerRadius: n.CornerRadius,
+				Width:        width,
+				Height:       n.Height,
+				Hidden:       hidden,
+				Items:        make([]AnchoredItem, 0, len(n.Children)),
 			}
 			for _, ch := range n.Children {
 				childIdx := len(sub.Items)
@@ -1576,23 +1573,28 @@ func buildScreen(doc *ScreenDoc, opts ScreenBuildOptions) (*BuiltScreen, error) 
 			w = sl
 
 		case NodeCustom:
-			pointerFilter, ok := ParsePointerFilter(n.PointerFilter)
-			if !ok {
-				return nil, loaderr.Errorf("nodes.%s.pointerFilter", "use stop, pass, or ignore", "gameui: node %q has unknown pointerFilter %q", n.ID, n.PointerFilter)
-			}
 			var impl CustomWidget
 			if fn := opts.Custom[n.Kind]; fn != nil {
 				impl = fn(n)
 			}
 			w = &Custom{
-				Impl:             impl,
-				Width:            width,
-				Height:           n.Height,
-				Hidden:           hidden,
-				FocusOrder:       n.FocusOrder,
-				PointerFilter:    pointerFilter,
-				pointerFilterSet: n.PointerFilter != "",
+				Impl:       impl,
+				Width:      width,
+				Height:     n.Height,
+				Hidden:     hidden,
+				FocusOrder: n.FocusOrder,
 			}
+		}
+
+		if n.PointerFilter != "" {
+			pf, ok := parseStrictPointerFilter(n.PointerFilter)
+			if !ok {
+				return nil, loaderr.Errorf("nodes.%s.pointerFilter", "use stop, pass, or ignore", "gameui: node %q has unknown pointerFilter %q", n.ID, n.PointerFilter)
+			}
+			setWidgetPointerFilter(w, pf)
+		}
+		if n.TooltipKey != "" {
+			setWidgetTooltipText(w, textFor(n.TooltipKey))
 		}
 
 		if tr := WidgetTransform(w); tr != nil {
