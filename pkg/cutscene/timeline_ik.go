@@ -376,11 +376,12 @@ func applyChainPole(solved []math3d.Vec3, pole math3d.Vec3) {
 	}
 }
 
-// solveIK turns tr's upper and lower so its end reaches cl's goal, bending towards cl's pole, blended over the current local rotations by weight. tr's limits clamp the solved rotations before the blend, and nothing re-solves afterwards, so a limited chain can leave end short of a goal within reach.
+// solveIK turns tr's upper and lower so its end reaches cl's goal, bending towards cl's pole, blended over the current local rotations by weight. When tr has limits, it clamps upper and lower and runs deterministic constrained CCD refinement before the blend so reachable goals within the limits are reached and unreachable ones get as close as the limits allow.
 //
 // It solves in the space of upper's parent: the goal and pole are mapped there with the inverse of the parent's world matrix, and the chain's positions come from the joints' local transforms. The scene is drawn with world matrices, and an ancestor with non-uniform scale adds a shear that math3d.Transform.Mul (and so WorldTransform) drops, so a solve on world transforms would put the drawn end off the goal. The parent's matrix is affine and invertible, so the end that reaches the goal in its space reaches it in the world. Inside that space the chain is rigid apart from upper's own scale, which NewTimelinePlayer and game check require to be uniform, so anim3d.SolveTwoBoneIK's delta rotations apply directly: upper's delta to its local rotation, lower's delta conjugated by upper's new rotation in that space.
 func (p *TimelinePlayer) solveIK(tr *Track, cl *Clip, weight float64) {
-	parentInv, ok := p.parentWorldMatrix3D(tr.Upper).Inverse()
+	parent := p.parentWorldMatrix3D(tr.Upper)
+	parentInv, ok := parent.Inverse()
 	if !ok {
 		return
 	}
@@ -404,8 +405,9 @@ func (p *TimelinePlayer) solveIK(tr *Track, cl *Clip, weight float64) {
 	newUpper := upperDelta.Mul(upperL.Rot).Norm()
 	// Lower's parent frame in this space is upper's new rotation.
 	newLower := newUpper.Inverse().Mul(lowerDelta).Mul(newUpper).Mul(lowerL.Rot).Norm()
-	newUpper = applyIKLimit(newUpper, p.initialLocalRot3D(tr.Upper), ikLimitFor(tr, tr.Upper))
-	newLower = applyIKLimit(newLower, p.initialLocalRot3D(tr.Lower), ikLimitFor(tr, tr.Lower))
+	if len(tr.Limits) > 0 {
+		newUpper, newLower = p.refineIKWithLimits(tr, parent, upperL, lowerL, endL, lowerPos, endPos, goal, pole, newUpper, newLower)
+	}
 
 	if weight < 1 {
 		newUpper = upperL.Rot.Slerp(newUpper, float32(weight)).Norm()
@@ -413,4 +415,237 @@ func (p *TimelinePlayer) solveIK(tr *Track, cl *Clip, weight float64) {
 	}
 	p.writeLocalRot3D(tr.Upper, newUpper)
 	p.writeLocalRot3D(tr.Lower, newLower)
+}
+
+const (
+	ikLimitCCDIters   = 32
+	ikLimitCCDTol     = 1e-4
+	ikLimitImproveEps = 1e-5
+)
+
+// refineIKWithLimits clamps the analytic two-bone result to tr.Limits and runs deterministic CCD sweeps over lower and upper, clamping after every step, so reachable goals within the limits are reached and unreachable ones get closer than clamping alone. If the pole-side solve cannot reach goal within tolerance (for example a pole on the forbidden side of a knee hinge or perpendicular to it), it also tries the reflected pole and interior hinge seeds and keeps the closest valid pose.
+func (p *TimelinePlayer) refineIKWithLimits(
+	tr *Track,
+	parent math3d.Mat4,
+	upperL, lowerL, endL math3d.Transform,
+	lowerPos, endPos, goal, pole math3d.Vec3,
+	analyticUpper, analyticLower math3d.Quat,
+) (math3d.Quat, math3d.Quat) {
+	upperLim := ikLimitFor(tr, tr.Upper)
+	lowerLim := ikLimitFor(tr, tr.Lower)
+	restUpper := p.initialLocalRot3D(tr.Upper)
+	restLower := p.initialLocalRot3D(tr.Lower)
+
+	tol := float32(ikLimitCCDTol)
+	if s := maxAxisScale(parent); s > 0 {
+		tol /= s
+	}
+
+	lowerBone := math3d.Vec3{
+		X: lowerL.Scale.X * endL.Pos.X,
+		Y: lowerL.Scale.Y * endL.Pos.Y,
+		Z: lowerL.Scale.Z * endL.Pos.Z,
+	}
+
+	endPosFor := func(uRot, lRot math3d.Quat) math3d.Vec3 {
+		uT := upperL
+		uT.Rot = uRot
+		lT := lowerL
+		lT.Rot = lRot
+		return uT.ToMat4().Mul(lT.ToMat4()).TransformPoint(endL.Pos)
+	}
+
+	stepLower := func(uRot, lRot math3d.Quat) math3d.Quat {
+		uT := upperL
+		uT.Rot = uRot
+		uM := uT.ToMat4()
+		if lowerLim != nil && lowerLim.Axis != nil {
+			uInv, ok := uM.Inverse()
+			if !ok {
+				return applyIKLimit(lRot, restLower, lowerLim)
+			}
+			goalInUpper := uInv.TransformPoint(goal).Sub(lowerL.Pos)
+			targetInRest := restLower.Inverse().RotateVec3(goalInUpper)
+			axis := ikNormAxis(*lowerLim.Axis)
+			r0Perp := lowerBone.Sub(axis.Scale(lowerBone.Dot(axis)))
+			tPerp := targetInRest.Sub(axis.Scale(targetInRest.Dot(axis)))
+			if r0Perp.LenSq() < 1e-12 || tPerp.LenSq() < 1e-12 {
+				return applyIKLimit(lRot, restLower, lowerLim)
+			}
+			angle := float32(math.Atan2(float64(axis.Dot(r0Perp.Cross(tPerp))), float64(r0Perp.Dot(tPerp))))
+			candidate := restLower.Mul(math3d.QuatFromAxisAngle(axis, angle)).Norm()
+			return applyIKLimit(candidate, restLower, lowerLim)
+		}
+		pivot := uM.TransformPoint(lowerL.Pos)
+		lT := lowerL
+		lT.Rot = lRot
+		curEnd := uM.Mul(lT.ToMat4()).TransformPoint(endL.Pos)
+		toEnd := curEnd.Sub(pivot)
+		toTarget := goal.Sub(pivot)
+		if toEnd.LenSq() < 1e-12 || toTarget.LenSq() < 1e-12 {
+			return applyIKLimit(lRot, restLower, lowerLim)
+		}
+		delta := ikQuatFromTo(toEnd, toTarget, ikArbitraryPerp(toEnd.Norm()))
+		candidate := uRot.Inverse().Mul(delta).Mul(uRot).Mul(lRot).Norm()
+		return applyIKLimit(candidate, restLower, lowerLim)
+	}
+
+	stepUpper := func(uRot, lRot math3d.Quat) math3d.Quat {
+		pivot := upperL.Pos
+		curEnd := endPosFor(uRot, lRot)
+		if upperLim != nil && upperLim.Axis != nil {
+			pInUpper := uRot.Inverse().RotateVec3(curEnd.Sub(pivot))
+			targetInRest := restUpper.Inverse().RotateVec3(goal.Sub(pivot))
+			axis := ikNormAxis(*upperLim.Axis)
+			r0Perp := pInUpper.Sub(axis.Scale(pInUpper.Dot(axis)))
+			tPerp := targetInRest.Sub(axis.Scale(targetInRest.Dot(axis)))
+			if r0Perp.LenSq() < 1e-12 || tPerp.LenSq() < 1e-12 {
+				return applyIKLimit(uRot, restUpper, upperLim)
+			}
+			angle := float32(math.Atan2(float64(axis.Dot(r0Perp.Cross(tPerp))), float64(r0Perp.Dot(tPerp))))
+			candidate := restUpper.Mul(math3d.QuatFromAxisAngle(axis, angle)).Norm()
+			return applyIKLimit(candidate, restUpper, upperLim)
+		}
+		toEnd := curEnd.Sub(pivot)
+		toTarget := goal.Sub(pivot)
+		if toEnd.LenSq() < 1e-12 || toTarget.LenSq() < 1e-12 {
+			return applyIKLimit(uRot, restUpper, upperLim)
+		}
+		delta := ikQuatFromTo(toEnd, toTarget, ikArbitraryPerp(toEnd.Norm()))
+		candidate := delta.Mul(uRot).Norm()
+		return applyIKLimit(candidate, restUpper, upperLim)
+	}
+
+	runCCD := func(startU, startL math3d.Quat, upperFirst bool) (math3d.Quat, math3d.Quat, float32) {
+		u := applyIKLimit(startU, restUpper, upperLim)
+		l := applyIKLimit(startL, restLower, lowerLim)
+		bestU, bestL := u, l
+		bestDist := endPosFor(u, l).Dist(goal)
+		if bestDist <= tol {
+			return bestU, bestL, bestDist
+		}
+		if upperFirst {
+			u = stepUpper(u, l)
+			if d := endPosFor(u, l).Dist(goal); d < bestDist {
+				bestU, bestL, bestDist = u, l, d
+			}
+		}
+		for range ikLimitCCDIters {
+			if bestDist <= tol {
+				break
+			}
+			l = stepLower(u, l)
+			if d := endPosFor(u, l).Dist(goal); d < bestDist {
+				bestU, bestL, bestDist = u, l, d
+				if bestDist <= tol {
+					break
+				}
+			}
+			u = stepUpper(u, l)
+			if d := endPosFor(u, l).Dist(goal); d < bestDist {
+				bestU, bestL, bestDist = u, l, d
+			}
+		}
+		return bestU, bestL, bestDist
+	}
+
+	bestU, bestL, bestDist := runCCD(analyticUpper, analyticLower, false)
+	if bestDist <= tol {
+		return bestU, bestL
+	}
+
+	// Try reflecting the pole across the root-to-goal line so a pole on the forbidden side of a hinge or cone can flip to the allowed side.
+	if toGoal := goal.Sub(upperL.Pos); toGoal.LenSq() > 1e-12 {
+		dir := toGoal.Norm()
+		v := pole.Sub(upperL.Pos)
+		flippedPole := upperL.Pos.Add(dir.Scale(2 * v.Dot(dir))).Sub(v)
+		_, _, uDelta2, lDelta2 := anim3d.SolveTwoBoneIK(upperL.Pos, lowerPos, endPos, goal, flippedPole)
+		u2 := uDelta2.Mul(upperL.Rot).Norm()
+		l2 := u2.Inverse().Mul(lDelta2).Mul(u2).Mul(lowerL.Rot).Norm()
+		if candU, candL, candDist := runCCD(u2, l2, false); candDist < bestDist-ikLimitImproveEps {
+			bestU, bestL, bestDist = candU, candL, candDist
+			if bestDist <= tol {
+				return bestU, bestL
+			}
+		}
+	}
+
+	// If lower has a hinge limit and neither pole-aligned solve reached goal (for example a pole perpendicular to the hinge plane), seed lower inside its allowed range and aim upper first.
+	if lowerLim != nil && lowerLim.Axis != nil && lowerLim.Max != nil {
+		minDeg := float32(-180)
+		if lowerLim.Min != nil {
+			minDeg = *lowerLim.Min
+		}
+		maxDeg := *lowerLim.Max
+		var seeds [2]float32
+		nSeeds := 0
+		switch {
+		case minDeg >= 0:
+			if mid := 0.5 * (minDeg + maxDeg); mid > 0 {
+				seeds[0] = mid
+				nSeeds = 1
+			}
+		case maxDeg <= 0:
+			if mid := 0.5 * (minDeg + maxDeg); mid < 0 {
+				seeds[0] = mid
+				nSeeds = 1
+			}
+		default:
+			seeds[0] = min(maxDeg, 45)
+			seeds[1] = max(minDeg, -45)
+			nSeeds = 2
+		}
+		axis := ikNormAxis(*lowerLim.Axis)
+		const degToRad = float32(math.Pi / 180)
+		for _, seedDeg := range seeds[:nSeeds] {
+			seedLower := restLower.Mul(math3d.QuatFromAxisAngle(axis, seedDeg*degToRad)).Norm()
+			if candU, candL, candDist := runCCD(restUpper, seedLower, true); candDist < bestDist-ikLimitImproveEps {
+				bestU, bestL, bestDist = candU, candL, candDist
+				if bestDist <= tol {
+					return bestU, bestL
+				}
+			}
+		}
+	}
+
+	return bestU, bestL
+}
+
+func ikNormAxis(a [3]float32) math3d.Vec3 {
+	ax, ay, az := float64(a[0]), float64(a[1]), float64(a[2])
+	lenSq := ax*ax + ay*ay + az*az
+	if lenSq <= 1e-12 {
+		return math3d.Vec3{}
+	}
+	inv := 1 / math.Sqrt(lenSq)
+	return math3d.Vec3{X: float32(ax * inv), Y: float32(ay * inv), Z: float32(az * inv)}
+}
+
+func ikArbitraryPerp(unitAxis math3d.Vec3) math3d.Vec3 {
+	ref := math3d.Vec3Up()
+	if math.Abs(float64(unitAxis.Dot(ref))) > 0.9 {
+		ref = math3d.Vec3Right()
+	}
+	return unitAxis.Cross(ref).Norm()
+}
+
+func ikQuatFromTo(from, to, fallbackAxis math3d.Vec3) math3d.Quat {
+	a := from.Norm()
+	b := to.Norm()
+	if a.LenSq() < 1e-12 || b.LenSq() < 1e-12 {
+		return math3d.QuatIdentity()
+	}
+	dot := a.Dot(b)
+	c := a.Cross(b)
+	if c.LenSq() < 1e-14 {
+		if dot >= 0 {
+			return math3d.QuatIdentity()
+		}
+		axis := fallbackAxis
+		if axis.LenSq() < 1e-12 || math.Abs(float64(axis.Norm().Dot(a))) > 0.99 {
+			axis = ikArbitraryPerp(a)
+		}
+		return math3d.QuatFromAxisAngle(axis, math.Pi)
+	}
+	return math3d.Quat{X: c.X, Y: c.Y, Z: c.Z, W: 1 + dot}.Norm()
 }

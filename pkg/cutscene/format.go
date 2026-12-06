@@ -313,7 +313,7 @@ type Track struct {
 	Markers []Marker `yaml:"markers,omitempty"`
 }
 
-// IKLimit constrains one joint of an "ik" track relative to its local rotation at NewTimelinePlayer, after the two-bone solve. With Axis it is a hinge; without it, a swing cone.
+// IKLimit constrains one joint of an "ik" track relative to its local rotation at NewTimelinePlayer, enforced by the two-bone solver. With Axis it is a hinge; without it, a swing cone.
 type IKLimit struct {
 	// Joint is the scene object ID of the limited joint, the track's upper or lower.
 	Joint string `yaml:"joint" schema:"required,minLength=1"`
@@ -2057,8 +2057,11 @@ func checkIKLimits(ti int, tr *Track) error {
 		if err := checkFiniteVec3Ptr(path, prefix, "axis", lim.Axis); err != nil {
 			return err
 		}
-		if lim.Axis != nil && *lim.Axis == [3]float32{} {
-			return loaderr.Errorf(loaderr.Join(path, "axis"), "set axis to a non-zero vector, or omit it for a swing cone", "%s: axis must be non-zero", prefix)
+		if lim.Axis != nil {
+			ax, ay, az := float64(lim.Axis[0]), float64(lim.Axis[1]), float64(lim.Axis[2])
+			if ax*ax+ay*ay+az*az <= 1e-12 {
+				return loaderr.Errorf(loaderr.Join(path, "axis"), "set axis to a non-zero vector, or omit it for a swing cone", "%s: axis must be non-zero", prefix)
+			}
 		}
 		if lim.Max == nil {
 			return loaderr.Errorf(loaderr.Join(path, "max"), "set max in degrees", "%s: requires max", prefix)
@@ -2114,7 +2117,7 @@ func checkSplineIKTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 
 // checkIKClip checks an ik clip: exactly one of target or targetPos, a pole, optional easeIn and easeOut, and no field of another track kind.
 func checkIKClip(cPath, prefix string, tr *Track, cl *Clip) error {
-	if cl.Action != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.ClipOffset != 0 || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || cl.Particles3D != "" || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 || cl.Velocity != nil || hasCopyClipFields(cl) || hasParentClipFields(cl) {
+	if cl.Action != "" || cl.Axis != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.ClipOffset != 0 || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || cl.Particles3D != "" || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 || cl.Velocity != nil || hasCopyClipFields(cl) || hasParentClipFields(cl) {
 		return loaderr.Errorf(cPath, "keep only target or targetPos, pole, easeIn, easeOut and easing on an ik clip", "%s (ik): uses fields belonging to another track kind", prefix)
 	}
 	hasTarget := strings.TrimSpace(cl.Target) != ""

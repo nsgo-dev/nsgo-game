@@ -992,6 +992,86 @@ func TestModifierStackZeroAllocs(t *testing.T) {
 	}
 }
 
+func TestClampJointLimit(t *testing.T) {
+	rest := math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5).Norm()
+	xAxis := math3d.Vec3{X: 1}
+
+	t.Run("hinge strips off-axis and clamps signed angle", func(t *testing.T) {
+		offAxis := math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.7)
+		spin := math3d.QuatFromAxisAngle(xAxis, -0.8)
+		local := rest.Mul(spin).Mul(offAxis).Norm()
+
+		got := anim3d.ClampJointLimit(local, rest, anim3d.JointLimit{
+			Axis:     math3d.Vec3{X: 3}, // non-unit axis
+			MinAngle: 0,
+			MaxAngle: 2.0,
+		})
+		rel := rest.Inverse().Mul(got).Norm()
+		if rel.W < 0 {
+			rel = math3d.Quat{X: -rel.X, Y: -rel.Y, Z: -rel.Z, W: -rel.W}
+		}
+		if math.Abs(float64(rel.Y)) > 1e-4 || math.Abs(float64(rel.Z)) > 1e-4 {
+			t.Fatalf("off-axis leaked: rel=%+v", rel)
+		}
+		angle := 2 * float32(math.Atan2(float64(rel.X), float64(rel.W)))
+		if !math3d.ApproxEqual(angle, 0, 1e-4) {
+			t.Fatalf("angle = %v, want 0", angle)
+		}
+	})
+
+	t.Run("hinge wrap-around across pi picks nearer bound", func(t *testing.T) {
+		local := rest.Mul(math3d.QuatFromAxisAngle(xAxis, -2.9)).Norm()
+		got := anim3d.ClampJointLimit(local, rest, anim3d.JointLimit{
+			Axis:     xAxis,
+			MinAngle: 0,
+			MaxAngle: 2.6,
+		})
+		rel := rest.Inverse().Mul(got).Norm()
+		if rel.W < 0 {
+			rel = math3d.Quat{X: -rel.X, Y: -rel.Y, Z: -rel.Z, W: -rel.W}
+		}
+		angle := 2 * float32(math.Atan2(float64(rel.X), float64(rel.W)))
+		if !math3d.ApproxEqual(angle, 2.6, 1e-3) {
+			t.Fatalf("wrapped angle = %v, want 2.6", angle)
+		}
+	})
+
+	t.Run("swing cone clamps total angle and swaps reversed bounds", func(t *testing.T) {
+		local := rest.Mul(math3d.QuatFromAxisAngle(math3d.Vec3{X: 1, Z: 1}.Norm(), 1.5)).Norm()
+		got := anim3d.ClampJointLimit(local, rest, anim3d.JointLimit{
+			MinAngle: 0.9,
+			MaxAngle: 0.4,
+		})
+		if a := quatAngleBetween(rest, got); !math3d.ApproxEqual(a, 0.9, 1e-3) {
+			t.Fatalf("cone angle = %v, want 0.9", a)
+		}
+	})
+
+	t.Run("non-finite bounds resolve safely", func(t *testing.T) {
+		local := rest.Mul(math3d.QuatFromAxisAngle(xAxis, 1.0)).Norm()
+		got := anim3d.ClampJointLimit(local, rest, anim3d.JointLimit{
+			Axis:     xAxis,
+			MinAngle: float32(math.NaN()),
+			MaxAngle: float32(math.Inf(1)),
+		})
+		if a := quatAngleBetween(rest, got); !math3d.ApproxEqual(a, 1.0, 1e-3) {
+			t.Fatalf("angle with NaN/Inf bounds = %v, want 1.0", a)
+		}
+	})
+
+	t.Run("large finite hinge axis avoids float32 overflow", func(t *testing.T) {
+		local := rest.Mul(math3d.QuatFromAxisAngle(xAxis, 1.2)).Norm()
+		got := anim3d.ClampJointLimit(local, rest, anim3d.JointLimit{
+			Axis:     math3d.Vec3{X: 1e20},
+			MinAngle: 0,
+			MaxAngle: 0.5,
+		})
+		if a := quatAngleBetween(rest, got); !math3d.ApproxEqual(a, 0.5, 1e-3) {
+			t.Fatalf("angle with large axis = %v, want 0.5", a)
+		}
+	})
+}
+
 func BenchmarkModifierStack4Modifiers60Bones(b *testing.B) {
 	_, stack, pose := new4ModifierBenchStack(b)
 	model := math3d.Mat4Identity()

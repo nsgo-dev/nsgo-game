@@ -652,7 +652,7 @@
       "additionalProperties": false
     },
     "IKLimit": {
-      "description": "IKLimit constrains one joint of an \"ik\" track relative to its local rotation at NewTimelinePlayer, after the two-bone solve. With Axis it is a hinge; without it, a swing cone.",
+      "description": "IKLimit constrains one joint of an \"ik\" track relative to its local rotation at NewTimelinePlayer, enforced by the two-bone solver. With Axis it is a hinge; without it, a swing cone.",
       "type": "object",
       "properties": {
         "joint": {

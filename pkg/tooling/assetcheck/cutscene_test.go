@@ -1417,3 +1417,72 @@ tracks:
 		}
 	}
 }
+
+func TestCheckCutsceneIKLimits(t *testing.T) {
+	const valid = `version: 2
+kind: timeline
+scene: scenes/rig.scene.yaml
+length: 1s
+tracks:
+  - kind: ik
+    upper: hip
+    lower: knee
+    end: ankle
+    limits:
+      - {joint: hip, max: 100}
+      - {joint: knee, axis: [1, 0, 0], min: 0, max: 150}
+    clips:
+      - {start: 0s, duration: 1s, target: pedal, pole: [0, 0.5, 2]}
+`
+	fsysValid := fstest.MapFS{
+		"nsgo.yaml":                     {Data: []byte("name: test\n")},
+		"scenes/rig.scene.yaml":         {Data: []byte(testIKScene)},
+		"cutscenes/valid.cutscene.yaml": {Data: []byte(valid)},
+	}
+	rep, err := assetcheck.Check(fsysValid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.OK() {
+		t.Fatalf("valid ik limits reported problems: %v", rep.Problems)
+	}
+
+	ikDoc := func(limits string) string {
+		return "version: 2\nkind: timeline\nscene: scenes/rig.scene.yaml\nlength: 1s\ntracks:\n  - kind: ik\n    upper: hip\n    lower: knee\n    end: ankle\n    limits:\n" + limits + "    clips:\n      - {start: 0s, duration: 1s, target: pedal, pole: [0, 0.5, 2]}\n"
+	}
+	for _, tc := range []struct {
+		name     string
+		doc      string
+		wantLine int
+		wantPath string
+	}{
+		{"end joint", ikDoc("      - {joint: ankle, max: 90}\n"), 11, "tracks[0].limits[0].joint"},
+		{"duplicate joint", ikDoc("      - {joint: knee, max: 90}\n      - {joint: knee, max: 60}\n"), 12, "tracks[0].limits[1].joint"},
+		{"zero axis", ikDoc("      - {joint: knee, axis: [0, 0, 0], max: 90}\n"), 11, "tracks[0].limits[0].axis"},
+		{"non-finite axis", ikDoc("      - {joint: knee, axis: [1, .nan, 0], max: 90}\n"), 11, "tracks[0].limits[0].axis[1]"},
+		{"cone min", ikDoc("      - {joint: hip, min: 10, max: 90}\n"), 11, "tracks[0].limits[0].min"},
+		{"cone max zero", ikDoc("      - {joint: hip, max: 0}\n"), 11, "tracks[0].limits[0].max"},
+		{"hinge min above max", ikDoc("      - {joint: knee, axis: [1, 0, 0], min: 80, max: 40}\n"), 11, "tracks[0].limits[0].min"},
+		{"limits on non-ik", "version: 2\nkind: timeline\nscene: scenes/rig.scene.yaml\nlength: 1s\ntracks:\n  - kind: activation\n    target: hip\n    limits:\n      - {joint: hip, max: 90}\n", 8, "tracks[0].limits"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const cutPath = "cutscenes/bad.cutscene.yaml"
+			fsys := fstest.MapFS{
+				"nsgo.yaml":             {Data: []byte("name: test\n")},
+				"scenes/rig.scene.yaml": {Data: []byte(testIKScene)},
+				cutPath:                 {Data: []byte(tc.doc)},
+			}
+			rep, err := assetcheck.Check(fsys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rep.Problems) != 1 {
+				t.Fatalf("got %d problems %v, want 1", len(rep.Problems), rep.Problems)
+			}
+			p := rep.Problems[0]
+			if p.File != cutPath || p.Line != tc.wantLine || !strings.Contains(p.Message, tc.wantPath) {
+				t.Fatalf("problem = %s (line %d), want %s:%d containing %q", p.String(), p.Line, cutPath, tc.wantLine, tc.wantPath)
+			}
+		})
+	}
+}

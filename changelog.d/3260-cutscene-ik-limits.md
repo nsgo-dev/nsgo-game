@@ -1,3 +1,3 @@
 ### Added
 
-- `pkg/cutscene`: `ik` tracks accept a `limits` list that clamps `upper` and `lower` to a hinge range about a local axis or to a swing cone after the two-bone solve (#3260).
+- `pkg/cutscene`, `pkg/anim3d`: `ik` tracks accept a `limits` list of hinge (`axis`, `min`, `max`) and swing cone (`max`) rotation limits enforced by constrained CCD refinement through the shared `anim3d.ClampJointLimit` (#3260).

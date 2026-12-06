@@ -289,6 +289,9 @@ tracks:
   upper: hip_r       # 关节对象，每个都是前一个的子对象
   lower: knee_r
   end: ankle_r
+  limits:            # 可选：铰链（带 axis）或摆动锥（不带 axis），角度相对初始姿态
+    - {joint: knee_r, axis: [1, 0, 0], min: 0, max: 150}
+    - {joint: hip_r, max: 100}
   clips:
     - id: pedal
       start: 0s
@@ -303,8 +306,8 @@ tracks:
 - 每个片段恰好指定一个目标：`target`（取该场景对象当前的世界坐标）或 `targetPos`（世界坐标点），以及 `pole`，即中间关节弯向的世界坐标点。`easeIn`、`easeOut` 与 `easing` 把求解出的旋转混合到关节原本的旋转上，与 animation 片段相同；不接受 `hold`。
 - 每次 `Update` 与 `Seek` 时，该轨道在 actor、animation 与 activation 轨道之后求解，因此它从这些轨道留下的姿态出发转动 `upper` 与 `lower`，并在同一帧内跟随这些轨道移动的目标或链条祖先。多条 `ik` 轨道按文件顺序求解，且都在相机轨道之前。
 - 求解只写入 `upper` 与 `lower` 的局部旋转（同时写到它们的 `scene3d.Node` 与场景对象上）；`end` 保留自身的旋转。在整个过场动画期间（不只是片段内），每一帧开始时、其他轨道与求解运行之前，`upper` 与 `lower` 的局部旋转都会重置为 `NewTimelinePlayer` 时的值，因此游戏在播放期间给它们设置的旋转会被覆盖；它们的位置与缩放不受影响。片段之间与片段之外，关节保持其他轨道给出的旋转。每一帧都从该姿态开始求解，因此 `Seek(t)` 与逐步推进到 `t` 得到相同姿态，`Reset` 会还原关节。在嵌套过场动画（`control` 片段）中，嵌套播放器只在父过场动画处于该片段的时间窗口内时才设置姿态，因此在窗口之前与之后，`Seek` 与逐步推进可能留下不同的姿态，与嵌套过场动画的其他轨道相同。
-- 轨道级的可选 `limits` 列表约束 `upper` 与 `lower`，每个关节至多一项，均相对该关节在 `NewTimelinePlayer` 时的局部旋转计算。带 `axis` 的项是铰链：`{joint: knee, axis: [1, 0, 0], min: -150, max: 0}` 把绕非零局部 `axis` 的旋转限制在 `min` 到 `max` 度之间（`-180 <= min <= max <= 180`，`min` 默认为 -180），并去掉偏离该轴的旋转。不带 `axis` 的项是摆动锥：`{joint: hip, max: 60}` 把关节的总旋转限制在 `max` 度以内（`0 < max <= 180`），不接受 `min`。限制作用于求解出的旋转，在 `easeIn` 与 `easeOut` 混合之前；之后不会重新求解，因此受限的链条可能让 `end` 够不到本可够到的目标。
-- 没有 `limits` 时，目标在够得着的范围内，`end` 在绘制出的场景中落在目标上；够不着时链条完全伸直并指向目标。骨骼长度始终不变。链条在 `upper` 父对象的空间中、用场景绘制所用的矩阵求解，因此祖先可以有任意缩放（包括非均匀缩放），`lower` 与 `end` 也可以；`upper` 自身的各轴缩放必须相同。播放期间由 actor 或 animation 轨道把 `upper` 缩放为非均匀时不会被检查出来，`end` 会偏离目标。
+- 轨道级的可选 `limits` 列表约束 `upper` 与 `lower`，每个关节至多一项，均相对该关节在 `NewTimelinePlayer` 时的局部旋转计算。带 `axis` 的项是铰链：`{joint: knee, axis: [1, 0, 0], min: 0, max: 150}` 把绕非零局部 `axis` 的旋转限制在 `min` 到 `max` 度之间（`-180 <= min <= max <= 180`，`min` 默认为 -180），并去掉偏离该轴的旋转。不带 `axis` 的项是摆动锥：`{joint: hip, max: 100}` 把关节的总旋转限制在 `max` 度以内（`0 < max <= 180`），不接受 `min`。当轨道声明了 `limits` 时，求解器会先夹紧解析两段骨骼结果，再对 `lower` 与 `upper` 运行固定次数的确定性受限 CCD 细化扫描（每一步都经由 `anim3d.ClampJointLimit` 夹紧），之后再按 `easeIn` 与 `easeOut` 混合。限制范围内可够到的目标会被准确够到（若片段的 `pole` 位于禁止侧，则会回退到镜像极点或铰链内部种子），不可够到的目标也会在保持骨骼长度不变的前提下比仅夹紧解析解更接近目标。未设置 `limits` 的轨道保持原有解析求解不变。
+- 目标在够得着的范围内时，`end` 在绘制出的场景中落在目标上；够不着时链条在任何 `limits` 约束内尽量伸向目标。骨骼长度始终不变。链条在 `upper` 父对象的空间中、用场景绘制所用的矩阵求解，因此祖先可以有任意缩放（包括非均匀缩放），`lower` 与 `end` 也可以；`upper` 自身的各轴缩放必须相同。播放期间由 actor 或 animation 轨道把 `upper` 缩放为非均匀时不会被检查出来，`end` 会偏离目标。
 - `ik` 轨道与 `move3d` 一样只用于 3D。`Parse` 拒绝缺少 `upper`、`lower` 或 `end`、关节重复或带有轨道级 `target` 的轨道，也拒绝没有恰好一个 `target` 或 `targetPos`、缺少 `pole` 或含非有限坐标的片段；还拒绝 `joint` 不是该轨道的 `upper` 或 `lower`、或与另一项重复的限制，为零或非有限的 `axis`，缺少或非有限的 `max`，超出上述范围的铰链角度，带 `min` 的摆动锥，以及其他类型轨道上的 `limits`。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的对象、关节并非依次为前一个子对象的链条、缩放非均匀的 `upper`，以及属于该链条或位于其下方的 `target`。
 
 ### 3D 样条 IK 轨道

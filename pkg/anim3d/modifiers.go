@@ -732,6 +732,52 @@ type resolvedLimit struct {
 	maxAngle float32
 }
 
+func (r resolvedLimit) jointLimit() JointLimit {
+	return JointLimit{
+		Axis:     r.axis,
+		MinAngle: r.minAngle,
+		MaxAngle: r.maxAngle,
+	}
+}
+
+func resolveJointLimit(lim JointLimit) resolvedLimit {
+	minA, maxA := lim.MinAngle, lim.MaxAngle
+	if math.IsNaN(float64(minA)) {
+		minA = 0
+	} else if math.IsInf(float64(minA), -1) {
+		minA = -math.Pi
+	} else if math.IsInf(float64(minA), 1) {
+		minA = math.Pi
+	}
+	if math.IsNaN(float64(maxA)) {
+		maxA = math.Pi
+	} else if math.IsInf(float64(maxA), -1) {
+		maxA = -math.Pi
+	} else if math.IsInf(float64(maxA), 1) {
+		maxA = math.Pi
+	}
+	if minA > maxA {
+		minA, maxA = maxA, minA
+	}
+	minA = math3d.Clamp(minA, -math.Pi, math.Pi)
+	maxA = math3d.Clamp(maxA, -math.Pi, math.Pi)
+
+	rl := resolvedLimit{
+		hasLimit: true,
+		minAngle: minA,
+		maxAngle: maxA,
+	}
+	if lim.Axis.IsFinite() {
+		ax, ay, az := float64(lim.Axis.X), float64(lim.Axis.Y), float64(lim.Axis.Z)
+		if lenSq := ax*ax + ay*ay + az*az; lenSq > 1e-12 {
+			inv := 1 / math.Sqrt(lenSq)
+			rl.hasAxis = true
+			rl.axis = math3d.Vec3{X: float32(ax * inv), Y: float32(ay * inv), Z: float32(az * inv)}
+		}
+	}
+	return rl
+}
+
 // ChainIK solves an arbitrary ancestor-to-descendant chain (Root .. Tip) using
 // FABRIK or CCD with optional per-joint angular limits, writing local rotations
 // that preserve bone twist.
@@ -786,37 +832,7 @@ func (c *ChainIK) bind(rig *Rig) {
 			if jIdx != idx {
 				continue
 			}
-			minA, maxA := lim.MinAngle, lim.MaxAngle
-			if math.IsNaN(float64(minA)) {
-				minA = 0
-			} else if math.IsInf(float64(minA), -1) {
-				minA = -math.Pi
-			} else if math.IsInf(float64(minA), 1) {
-				minA = math.Pi
-			}
-			if math.IsNaN(float64(maxA)) {
-				maxA = math.Pi
-			} else if math.IsInf(float64(maxA), -1) {
-				maxA = -math.Pi
-			} else if math.IsInf(float64(maxA), 1) {
-				maxA = math.Pi
-			}
-			if minA > maxA {
-				minA, maxA = maxA, minA
-			}
-			minA = math3d.Clamp(minA, -math.Pi, math.Pi)
-			maxA = math3d.Clamp(maxA, -math.Pi, math.Pi)
-
-			rl := resolvedLimit{
-				hasLimit: true,
-				minAngle: minA,
-				maxAngle: maxA,
-			}
-			if lim.Axis.IsFinite() && lim.Axis.LenSq() > 1e-12 {
-				rl.hasAxis = true
-				rl.axis = lim.Axis.Norm()
-			}
-			c.limits[pos] = rl
+			c.limits[pos] = resolveJointLimit(lim)
 			break
 		}
 	}
@@ -877,7 +893,7 @@ func (c *ChainIK) applyFABRIK(pose *Pose, ctx *ModifierContext, target math3d.Ve
 			continue
 		}
 		jIdx := c.chain[k]
-		pose.Joints[jIdx].Rot = clampJointLimit(sanitizeQuat(pose.Joints[jIdx].Rot), rig.restLocal[jIdx].Rot, c.limits[k])
+		pose.Joints[jIdx].Rot = ClampJointLimit(pose.Joints[jIdx].Rot, rig.restLocal[jIdx].Rot, c.limits[k].jointLimit())
 	}
 	c.updateChainFK(pose, ctx, 0)
 
@@ -906,7 +922,7 @@ func (c *ChainIK) applyFABRIK(pose *Pose, ctx *ModifierContext, target math3d.Ve
 		}
 		newLocal := aimJointLocal(parentRot, sanitizeQuat(pose.Joints[jIdx].Rot), curDir, wantDir, fallback)
 		if c.limits[k].hasLimit {
-			newLocal = clampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[k])
+			newLocal = ClampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[k].jointLimit())
 		}
 		pose.Joints[jIdx].Rot = newLocal
 		c.updateChainFK(pose, ctx, k)
@@ -925,7 +941,7 @@ func (c *ChainIK) applyCCD(pose *Pose, ctx *ModifierContext, target math3d.Vec3,
 			continue
 		}
 		jIdx := c.chain[k]
-		clamped := clampJointLimit(sanitizeQuat(pose.Joints[jIdx].Rot), rig.restLocal[jIdx].Rot, c.limits[k])
+		clamped := ClampJointLimit(pose.Joints[jIdx].Rot, rig.restLocal[jIdx].Rot, c.limits[k].jointLimit())
 		pose.Joints[jIdx].Rot = clamped
 	}
 	c.updateChainFK(pose, ctx, 0)
@@ -960,7 +976,7 @@ func (c *ChainIK) applyCCD(pose *Pose, ctx *ModifierContext, target math3d.Vec3,
 		localRot := sanitizeQuat(pose.Joints[jIdx].Rot)
 		newLocal := parentRot.Inverse().Mul(deltaWorld).Mul(parentRot).Mul(localRot).Norm()
 		if c.limits[1].hasLimit {
-			newLocal = clampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[1])
+			newLocal = ClampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[1].jointLimit())
 		}
 		pose.Joints[jIdx].Rot = newLocal
 		c.updateChainFK(pose, ctx, 1)
@@ -989,7 +1005,7 @@ func (c *ChainIK) applyCCD(pose *Pose, ctx *ModifierContext, target math3d.Vec3,
 			}
 			newLocal := aimJointLocal(parentRot, sanitizeQuat(pose.Joints[jIdx].Rot), toEnd, toTarget, fallback)
 			if c.limits[k].hasLimit {
-				newLocal = clampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[k])
+				newLocal = ClampJointLimit(newLocal, rig.restLocal[jIdx].Rot, c.limits[k].jointLimit())
 			}
 			pose.Joints[jIdx].Rot = newLocal
 			c.updateChainFK(pose, ctx, k)
@@ -1050,22 +1066,9 @@ func clampJointLimit(localRot, restRot math3d.Quat, lim resolvedLimit) math3d.Qu
 	return restRot.Mul(math3d.QuatFromAxisAngle(axis, clamped)).Norm()
 }
 
-// ClampJointLimit clamps localRot, measured from restRot, to lim exactly as ChainIK clamps its joints: a hinge about lim.Axis to [MinAngle, MaxAngle] radians, or with a zero Axis a swing cone up to MaxAngle. lim.Bone is ignored, and a non-finite MinAngle or MaxAngle means -π or π.
+// ClampJointLimit clamps localRot, measured from restRot, to lim exactly as ChainIK clamps its joints: a hinge about lim.Axis to [MinAngle, MaxAngle] radians when Axis is non-zero, or with a zero Axis a swing cone in [max(0, MinAngle), MaxAngle]. lim.Bone is ignored; non-finite MinAngle or MaxAngle defaults to 0 (NaN min), π (NaN max) or ±π (±Inf), reversed bounds are swapped, and angles are clamped to [-π, π].
 func ClampJointLimit(localRot, restRot math3d.Quat, lim JointLimit) math3d.Quat {
-	minAngle, maxAngle := lim.MinAngle, lim.MaxAngle
-	if !isFiniteFloat32(minAngle) {
-		minAngle = -math.Pi
-	}
-	if !isFiniteFloat32(maxAngle) {
-		maxAngle = math.Pi
-	}
-	axis := lim.Axis
-	resolved := resolvedLimit{hasLimit: true, minAngle: minAngle, maxAngle: maxAngle}
-	if axis.IsFinite() && axis.LenSq() > 1e-12 {
-		resolved.hasAxis = true
-		resolved.axis = axis.Norm()
-	}
-	return clampJointLimit(localRot, restRot, resolved)
+	return clampJointLimit(sanitizeQuat(localRot), sanitizeQuat(restRot), resolveJointLimit(lim))
 }
 
 // RayFunc casts a world-space ray segment from from to to and returns the hit
