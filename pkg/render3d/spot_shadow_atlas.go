@@ -169,6 +169,7 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 		1.0,
 		spot_vis,
 		pbr_draw.visibility.x,
+		1.0,
 	) + pbr_draw.emissive.rgb;
 `
 
