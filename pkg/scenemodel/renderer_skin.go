@@ -25,6 +25,9 @@ type partSkinState struct {
 	// written is the mesh the skinned vertices were last written to; dirty reports that the pose changed since.
 	written *render3d.GPUMesh
 	dirty   bool
+	// outlineWritten tracks the smoothed outline mesh last updated for this skinned part; outlineDirty reports that the pose changed since.
+	outlineWritten *render3d.GPUMesh
+	outlineDirty   bool
 	// verts is the scratch the vertex data is encoded into.
 	verts []byte
 }
@@ -48,20 +51,35 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 		s.mirrored = d.Skin.WorldSpace && len(s.joints) > 0 && s.joints[0].Mat3().Det() < 0
 		s.valid = true
 		s.dirty = true
+		s.outlineDirty = true
 		changed = true
 	}
-	var gm *render3d.GPUMesh
-	if int(pr.meshSlot) < len(r.meshes) && r.meshes[pr.meshSlot] != nil {
-		gm = r.meshes[pr.meshSlot].gpu
+	var sm *sharedMesh
+	if int(pr.meshSlot) < len(r.meshes) {
+		sm = r.meshes[pr.meshSlot]
 	}
-	if writeGPU && gm != nil && (s.dirty || gm != s.written) {
-		m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: p.Mesh.UVs}
-		s.verts = m.AppendVertexData(s.verts[:0])
-		if len(s.verts) > 0 {
-			r.dev.WriteBuffer(gm.VertexBuffer(), 0, s.verts)
+	if writeGPU && sm != nil {
+		if gm := sm.gpu; gm != nil && (s.dirty || gm != s.written) {
+			m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: p.Mesh.UVs}
+			s.verts = m.AppendVertexData(s.verts[:0])
+			if len(s.verts) > 0 {
+				r.dev.WriteBuffer(gm.VertexBuffer(), 0, s.verts)
+			}
+			s.written = gm
+			s.dirty = false
 		}
-		s.written = gm
-		s.dirty = false
+		if om := sm.outlineGPU; om != nil && om.Valid() && (s.outlineDirty || om != s.outlineWritten) {
+			m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: p.Mesh.UVs, Indices: p.Mesh.Indices}
+			if smoothed, err := render3d.SmoothOutlineNormals(m); err == nil {
+				m = smoothed
+			}
+			s.verts = m.AppendVertexData(s.verts[:0])
+			if len(s.verts) > 0 {
+				r.dev.WriteBuffer(om.VertexBuffer(), 0, s.verts)
+			}
+			s.outlineWritten = om
+			s.outlineDirty = false
+		}
 	}
 	return s.bounds, changed
 }

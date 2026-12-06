@@ -333,7 +333,7 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 					gp.matSlot = matSlot
 					gp.hasMat = true
 
-					meshSlot, _, err := r.acquireMesh(t.Object, makeMeshResKey(r.built, fp.meshKey, fp.MeshID, false), fp.Mesh, nil, false, handleRef{}, false)
+					meshSlot, _, err := r.acquireMesh(t.Object, makeMeshResKey(r.built, fp.meshKey, fp.MeshID, false), fp.Mesh, nil, false, false, handleRef{}, false)
 					if err != nil {
 						return fmt.Errorf("scenemodel: terrain %q foliage %q mesh: %w", t.Object, fl.Name, err)
 					}
@@ -887,7 +887,7 @@ func (r *Renderer) closeTerrains() error {
 					}
 				}
 				if fp.hasMesh {
-					r.releaseMesh(fp.meshSlot)
+					r.releaseMesh(fp.meshSlot, false)
 					fp.hasMesh = false
 				}
 				if fp.hasMat {

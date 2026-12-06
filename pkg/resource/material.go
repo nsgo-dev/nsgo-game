@@ -179,6 +179,36 @@ type ToonSettings struct {
 	Rim float32 `yaml:"rim,omitempty"`
 }
 
+// OutlineSettings controls the optional inverted-hull silhouette outline drawn around a 3D surface.
+type OutlineSettings struct {
+	// Color is a CSS color parsed with core.ParseColor (sRGB); empty is opaque black (#000000), and alpha 0 disables the outline.
+	Color string `yaml:"color,omitempty"`
+	// Width is the outline thickness, finite and greater than 0: in pixels at the render target's height when Space is "screen" (the default), or in world units when Space is "world".
+	Width float32 `yaml:"width"`
+	// Space selects "screen" (width in pixels at the render target's height, default when empty) or "world" (width in world units).
+	Space string `yaml:"space,omitempty"`
+}
+
+// EffectiveColor returns the parsed outline color, opaque black when Color is empty or invalid.
+func (o *OutlineSettings) EffectiveColor() core.Color {
+	if o == nil || o.Color == "" {
+		return core.RGB(0x000000)
+	}
+	c, err := core.ParseColor(o.Color)
+	if err != nil {
+		return core.RGB(0x000000)
+	}
+	return c
+}
+
+// EffectiveSpace returns Space, or "screen" when it is empty.
+func (o *OutlineSettings) EffectiveSpace() string {
+	if o == nil || o.Space == "" {
+		return "screen"
+	}
+	return o.Space
+}
+
 // Material describes how a surface draws: its color and texture, how opaque it is and how it blends with what is beneath. 2D sprites use Opacity and Blend; 3D renderers also read the PBR fields.
 type Material struct {
 	Header `yaml:",inline"`
@@ -208,7 +238,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, roughness, transmission, ior, emissive, unlit, the maps, shading, toon and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -240,6 +270,8 @@ type Material struct {
 	Shading string `yaml:"shading,omitempty"`
 	// Toon holds the toon shading controls.
 	Toon ToonSettings `yaml:"toon,omitempty"`
+	// Outline configures an optional inverted-hull silhouette outline drawn around 3D surfaces.
+	Outline *OutlineSettings `yaml:"outline,omitempty"`
 }
 
 var blendModes = map[string]core.CompositeOp{
@@ -310,7 +342,7 @@ func (m *Material) Validate() error {
 		}{
 			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil},
-			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", m.Toon != ToonSettings{}},
+			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", m.Toon != ToonSettings{}}, {"outline", m.Outline != nil},
 		} {
 			if f.set {
 				return loaderr.Errorf(f.name, "remove "+f.name+" or shader: a shader material passes its values through params", "resource: material shader cannot be combined with the built-in field %s", f.name)
@@ -406,6 +438,11 @@ func (m *Material) Validate() error {
 	}
 	if err := checkUnit("toon.rim", "material toon rim", m.Toon.Rim); err != nil {
 		return err
+	}
+	if m.Outline != nil {
+		if err := validateOutline(m.Outline); err != nil {
+			return err
+		}
 	}
 	for i, v := range append(m.UV.Scale[:], m.UV.Offset[:]...) {
 		if !isFinite(v) {
@@ -544,6 +581,21 @@ func validateTextureMap(field string, m *TextureMap) error {
 		if err := checkNonNegative(field+".strength", "material "+field+" strength", *m.Strength); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateOutline(o *OutlineSettings) error {
+	if !isFinite(o.Width) || o.Width <= 0 {
+		return loaderr.Errorf("outline.width", "set outline.width to a finite number greater than 0", "resource: material outline width %v must be greater than 0", o.Width)
+	}
+	if o.Color != "" {
+		if _, err := core.ParseColor(o.Color); err != nil {
+			return loaderr.Errorf("outline.color", "set outline.color to a valid CSS color such as #101018 or rgba(16, 16, 24, 1)", "resource: material outline color %q: %w", o.Color, err)
+		}
+	}
+	if o.Space != "" && !contains([]string{"screen", "world"}, o.Space) {
+		return loaderr.Errorf("outline.space", "set outline.space to screen or world", "resource: material outline space %q is unknown", o.Space)
 	}
 	return nil
 }

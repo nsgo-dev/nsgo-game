@@ -1,0 +1,434 @@
+package scenemodel
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+
+	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/gpu"
+)
+
+const (
+	outlineUniformSize         = 32
+	outlineViewportUniformSize = 16
+	// mirroredPipelineGroupsMask has bit g set for every odd pipeline group (bit 3 / mirroredPipeline set in PipelineID).
+	mirroredPipelineGroupsMask uint16 = 0xAAAA
+)
+
+const outlinePreludeWGSL = render3d.CameraWGSL +
+	render3d.FogWGSL + "\n" +
+	render3d.FogCameraWGSL + "\n" + `
+fn linear_to_srgb_channel(c: f32) -> f32 {
+	let x = clamp(c, 0.0, 1.0);
+	if (x <= 0.0031308) {
+		return 12.92 * x;
+	}
+	return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+fn linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
+	return vec3<f32>(
+		linear_to_srgb_channel(rgb.x),
+		linear_to_srgb_channel(rgb.y),
+		linear_to_srgb_channel(rgb.z),
+	);
+}
+
+fn visibility_dither_threshold(frag_xy: vec2<f32>) -> f32 {
+	let p = vec2<u32>(u32(max(floor(frag_xy.x), 0.0)), u32(max(floor(frag_xy.y), 0.0)));
+	let x = p.x & 3u;
+	let y = p.y & 3u;
+	var row = vec4<f32>(0.0, 8.0, 2.0, 10.0);
+	if (y == 1u) {
+		row = vec4<f32>(12.0, 4.0, 14.0, 6.0);
+	} else if (y == 2u) {
+		row = vec4<f32>(3.0, 11.0, 1.0, 9.0);
+	} else if (y == 3u) {
+		row = vec4<f32>(15.0, 7.0, 13.0, 5.0);
+	}
+	var b: f32 = row.x;
+	if (x == 1u) {
+		b = row.y;
+	} else if (x == 2u) {
+		b = row.z;
+	} else if (x == 3u) {
+		b = row.w;
+	}
+	return (b + 0.5) / 16.0;
+}
+
+fn alpha_hash_threshold(frag_xy: vec2<f32>) -> f32 {
+	let p = floor(frag_xy);
+	return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+` + sceneTonemapWGSL + `
+struct SceneEnvUniform {
+	params: vec4<f32>, // x=exposure, y=tonemap_op, z=has_dir_shadow, w=has_point_shadow
+	extra: vec4<f32>,  // x=has_spot_shadow, y=ShadingDepth near, z=ShadingDepth far
+}
+
+struct PBRDrawUniform {
+	model: mat4x4<f32>,
+	normal_matrix: mat4x4<f32>,
+	base_color: vec4<f32>,
+	pbr_params: vec4<f32>,
+	emissive: vec4<f32>,
+	visibility: vec4<u32>,
+	uv_transform: vec4<f32>,
+}
+
+struct OutlineUniform {
+	color: vec4<f32>,
+	params: vec4<f32>, // x=width, y=is_screen (>0.5 means screen pixels, else world units)
+}
+
+@group(1) @binding(0) var<uniform> fog: Fog;
+@group(1) @binding(1) var<uniform> scene_env: SceneEnvUniform;
+@group(1) @binding(2) var<uniform> outline_viewport: vec4<f32>; // xy=viewport_width, viewport_height
+@group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
+@group(3) @binding(0) var<uniform> outline_mat: OutlineUniform;
+@group(3) @binding(1) var base_tex: texture_2d<f32>;
+@group(3) @binding(2) var base_samp: sampler;
+
+struct OutlineVertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
+struct OutlineVertexOut {
+	@builtin(position) clip: vec4<f32>,
+	@location(0) world_pos: vec3<f32>,
+	@location(1) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_outline(in: OutlineVertexIn) -> OutlineVertexOut {
+	var out: OutlineVertexOut;
+	let world_pos = (pbr_draw.model * vec4<f32>(in.pos, 1.0)).xyz;
+	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
+	let raw_n = (pbr_draw.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
+	let n_len = length(raw_n);
+	var world_n = vec3<f32>(0.0, 0.0, 0.0);
+	if (n_len > 0.00001) {
+		world_n = raw_n / n_len;
+	}
+	let width = outline_mat.params.x;
+	if (outline_mat.params.y > 0.5) {
+		let base_clip = camera.view_proj * vec4<f32>(world_pos, 1.0);
+		let clip_n = (camera.view_proj * vec4<f32>(world_n, 0.0)).xy;
+		let vp_w = outline_viewport.x;
+		let vp_h = outline_viewport.y;
+		var offset = vec2<f32>(0.0, 0.0);
+		if (vp_w > 0.0 && vp_h > 0.0) {
+			let screen_n = vec2<f32>(clip_n.x * vp_w, clip_n.y * vp_h);
+			let sn_len = length(screen_n);
+			if (sn_len > 0.00001) {
+				let dir = screen_n / sn_len;
+				offset = vec2<f32>(dir.x * (2.0 / vp_w), dir.y * (2.0 / vp_h)) * (width * base_clip.w);
+			}
+		}
+		out.clip = vec4<f32>(base_clip.xy + offset, base_clip.z, base_clip.w);
+		out.world_pos = world_pos;
+	} else {
+		let extruded = world_pos + world_n * width;
+		out.clip = camera.view_proj * vec4<f32>(extruded, 1.0);
+		out.world_pos = extruded;
+	}
+	return out;
+}
+`
+
+const outlineFragmentHeadWGSL = `
+@fragment
+fn fs_outline(in: OutlineVertexOut) -> @location(0) vec4<f32> {
+	// Sample in uniform control flow, before any cutout, alpha-hash or dither discard.
+	let texel = textureSample(base_tex, base_samp, in.uv);
+	let alpha = pbr_draw.base_color.a * texel.a;
+	if (pbr_draw.pbr_params.z > 0.0 && alpha < pbr_draw.pbr_params.z) {
+		discard;
+	}
+	if ((pbr_draw.visibility.y & 65536u) != 0u && alpha <= alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
+		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
+			discard;
+		}
+	}
+`
+
+const (
+	outlineLitWGSL = outlinePreludeWGSL + outlineFragmentHeadWGSL + `	let fogged = apply_fog(outline_mat.color.rgb, fog_camera_pos(in.world_pos), in.world_pos, fog);
+	let display = scene_tonemap_srgb(fogged, scene_env.params.x, scene_env.params.y);
+	return vec4<f32>(display, 1.0);
+}
+`
+	outlineLinearWGSL = outlinePreludeWGSL + outlineFragmentHeadWGSL + `	let fogged = apply_fog(outline_mat.color.rgb, fog_camera_pos(in.world_pos), in.world_pos, fog);
+	return vec4<f32>(fogged, 1.0);
+}
+`
+	outlineUnlitWGSL = outlinePreludeWGSL + outlineFragmentHeadWGSL + `	return vec4<f32>(linear_to_srgb(outline_mat.color.rgb), 1.0);
+}
+`
+)
+
+func sanitizeOutlineChannel(v float32) float32 {
+	if !isFinite32(v) || v < 0 {
+		return 0
+	}
+	return v
+}
+
+func sanitizeOutlineAlpha(v float32) float32 {
+	if !isFinite32(v) || v <= 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func encodeOutlineUniform(dst []byte, m *Material) []byte {
+	put := func(off int, v float32) {
+		binary.LittleEndian.PutUint32(dst[off:], math.Float32bits(v))
+	}
+	var isScreen float32
+	if m.OutlineScreen {
+		isScreen = 1
+	}
+	put(0, sanitizeOutlineChannel(m.OutlineColor.X))
+	put(4, sanitizeOutlineChannel(m.OutlineColor.Y))
+	put(8, sanitizeOutlineChannel(m.OutlineColor.Z))
+	put(12, sanitizeOutlineAlpha(m.OutlineColor.W))
+	put(16, sanitizeOutlineChannel(m.OutlineWidth))
+	put(20, isScreen)
+	put(24, 0)
+	put(28, 0)
+	return dst[:outlineUniformSize]
+}
+
+func (r *Renderer) writeOutlineViewport() {
+	if r.outlineViewportBuf == nil {
+		return
+	}
+	vpW, vpH := r.effectiveViewport()
+	binary.LittleEndian.PutUint32(r.outlineViewportScratch[0:], math.Float32bits(vpW))
+	binary.LittleEndian.PutUint32(r.outlineViewportScratch[4:], math.Float32bits(vpH))
+	binary.LittleEndian.PutUint32(r.outlineViewportScratch[8:], 0)
+	binary.LittleEndian.PutUint32(r.outlineViewportScratch[12:], 0)
+	r.dev.WriteBuffer(r.outlineViewportBuf, 0, r.outlineViewportScratch[:])
+}
+
+// ensureOutlineLayouts creates the shared outline bind group layouts, viewport uniform buffer and scene-environment bind group once, the first time an outlined material is registered.
+func (r *Renderer) ensureOutlineLayouts() error {
+	dev, label := r.dev, r.label
+	var err error
+	if r.outlineEnvLayout == nil {
+		if r.outlineEnvLayout, err = dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+			Label: label + ".outline.env",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+				{Binding: 2, Visibility: gpu.StageVertex, Type: gpu.BindingUniform},
+			},
+		}); err != nil {
+			return fmt.Errorf("scenemodel: outline env layout: %w", err)
+		}
+	}
+	if r.outlineViewportBuf == nil {
+		vpW, vpH := r.effectiveViewport()
+		binary.LittleEndian.PutUint32(r.outlineViewportScratch[0:], math.Float32bits(vpW))
+		binary.LittleEndian.PutUint32(r.outlineViewportScratch[4:], math.Float32bits(vpH))
+		binary.LittleEndian.PutUint32(r.outlineViewportScratch[8:], 0)
+		binary.LittleEndian.PutUint32(r.outlineViewportScratch[12:], 0)
+		if r.outlineViewportBuf, err = dev.CreateBuffer(nil, gpu.BufferDesc{
+			Label:    label + ".outline.viewport",
+			Size:     outlineViewportUniformSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Data:     r.outlineViewportScratch[:],
+			Retained: r.opts.Retained,
+		}); err != nil {
+			return fmt.Errorf("scenemodel: outline viewport buffer: %w", err)
+		}
+	}
+	if r.outlineEnvGroup == nil {
+		if r.outlineEnvGroup, err = dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+			Label:  label + ".outline.env",
+			Layout: r.outlineEnvLayout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: 0, Buffer: r.fogBuf, Size: render3d.FogUniformSize},
+				{Binding: 1, Buffer: r.envBuf, Size: sceneEnvUniformSize},
+				{Binding: 2, Buffer: r.outlineViewportBuf, Size: outlineViewportUniformSize},
+			},
+		}); err != nil {
+			return fmt.Errorf("scenemodel: outline env bind group: %w", err)
+		}
+	}
+	if r.outlineMatLayout == nil {
+		if r.outlineMatLayout, err = dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+			Label: label + ".outline.mat",
+			Entries: []gpu.BindGroupLayoutEntry{
+				{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
+				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+				{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			},
+		}); err != nil {
+			return fmt.Errorf("scenemodel: outline material layout: %w", err)
+		}
+	}
+	return nil
+}
+
+// ensureOutlinePipelines creates the inverted-hull outline pipeline(s) for shading s, creating the mirrored clockwise-front-face variant too when mirrored is true. Auxiliary AOV shadings do not draw outlines, though layouts are still created so switching back to lit or unlit shading builds the pipelines lazily.
+func (r *Renderer) ensureOutlinePipelines(s Shading, mirrored bool) error {
+	if err := r.ensureOutlineLayouts(); err != nil {
+		return err
+	}
+	if s.auxiliary() {
+		return nil
+	}
+	wantMirrored := mirrored || (r.pipeGroups|r.coloredPipeGroups)&mirroredPipelineGroupsMask != 0
+	if r.outlinePipes[s][0] != nil && (!wantMirrored || r.outlinePipes[s][1] != nil) {
+		return nil
+	}
+	src, suffix := outlineLitWGSL, ""
+	if r.opts.LinearOutput && s == ShadingLit {
+		src, suffix = outlineLinearWGSL, ".linear"
+	} else if s == ShadingUnlit {
+		src, suffix = outlineUnlitWGSL, ".unlit"
+	}
+	mod, err := gpu.CompileWGSL(src)
+	if err != nil {
+		return fmt.Errorf("scenemodel: compile %s outline shader: %w", s, err)
+	}
+	colorFormat := r.opts.ColorFormat
+	if colorFormat == gpu.FormatUndefined {
+		colorFormat = r.dev.SurfaceFormat()
+	}
+	depthFormat := r.opts.DepthFormat
+	if depthFormat == gpu.FormatUndefined {
+		depthFormat = gpu.FormatDepth24Plus
+	}
+	layouts := []*gpu.BindGroupLayout{
+		r.cam.Layout(),
+		r.outlineEnvLayout,
+		r.drawLayout,
+		r.outlineMatLayout,
+	}
+	for variant := range 2 {
+		if variant == 1 && !wantMirrored {
+			continue
+		}
+		if r.outlinePipes[s][variant] != nil {
+			continue
+		}
+		frontFace := gpu.FrontCCW
+		varSuffix := ""
+		if variant == 1 {
+			frontFace = gpu.FrontCW
+			varSuffix = ".mirrored"
+		}
+		pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+			Label:         fmt.Sprintf("%s.outline.pipeline%s%s", r.label, suffix, varSuffix),
+			Layouts:       layouts,
+			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_outline"},
+			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_outline"},
+			VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout()},
+			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: gpu.CullFront},
+			DepthStencil:  &gpu.DepthStencilState{Format: depthFormat, DepthWrite: true, DepthCompare: gpu.CompareLessEqual},
+			Targets:       []gpu.ColorTargetState{{Format: colorFormat, WriteMask: gpu.ColorWriteAll}},
+			SampleCount:   r.opts.SampleCount,
+			Retained:      r.opts.Retained,
+		})
+		if err != nil {
+			return fmt.Errorf("scenemodel: %s outline pipeline%s: %w", s, varSuffix, err)
+		}
+		r.outlinePipes[s][variant] = pipe
+	}
+	return nil
+}
+
+func (r *Renderer) capturedOutlineDraw(rd render3d.ResolvedDraw) render3d.CapturedDraw {
+	objName := fmt.Sprintf("object_%d", rd.ID)
+	matName := fmt.Sprintf("material#%d", rd.MaterialID)
+	if pr := r.partRecordFor(rd.ID); pr != nil {
+		if pr.drawable != nil && pr.drawable.Object != "" {
+			objName = pr.drawable.Object
+		}
+		if pr.part != nil && pr.part.Material.BaseColorTexture != nil && pr.part.Material.BaseColorTexture.Name != "" {
+			matName = pr.part.Material.BaseColorTexture.Name
+		}
+	}
+	return render3d.CapturedDraw{
+		ObjectID:      rd.ID,
+		ObjectName:    objName,
+		Mesh:          fmt.Sprintf("outline_mesh#%d", rd.MeshID),
+		Material:      matName,
+		Shader:        "outline",
+		PipelineKey:   fmt.Sprintf("outline:pipe#%d", rd.PipelineID&mirroredPipeline),
+		BlendState:    "opaque",
+		DepthState:    "less_equal/write",
+		InstanceCount: 1,
+		Triangles:     uint64(rd.Triangles),
+		Vertices:      uint64(rd.Vertices),
+	}
+}
+
+// drawOutlines records the inverted-hull outline pass for every planned opaque, cutout or alpha-hashed part whose material defines an outline, honoring frustum, occlusion, visibility-range and LOD choices from r.plan.Opaque. Auxiliary AOV passes skip outlines.
+func (r *Renderer) drawOutlines(pass *gpu.RenderPass) {
+	if r.opts.DisableOutlines || r.shading.auxiliary() || len(r.plan.Opaque) == 0 || r.outlineEnvGroup == nil || r.outlinePipes[r.shading][0] == nil {
+		return
+	}
+	fc := r.activeCapture()
+	boundCommon := false
+	var lastPipe *gpu.Pipeline
+	for _, rd := range r.plan.Opaque {
+		if rd.PipelineID == fogVolumePipelineID {
+			continue
+		}
+		pr := r.partRecordFor(rd.ID)
+		if pr == nil || !pr.hasOutline || pr.part == nil {
+			continue
+		}
+		if int(rd.MaterialID) >= len(r.materials) || int(rd.MeshID) >= len(r.meshes) {
+			continue
+		}
+		mat := r.materials[rd.MaterialID]
+		mesh := r.meshes[rd.MeshID]
+		if mat == nil || mat.outlineGroup == nil || mat.group == nil || mesh == nil || mesh.outlineGPU == nil {
+			continue
+		}
+		pipeIdx := 0
+		if rd.PipelineID&mirroredPipeline != 0 {
+			pipeIdx = 1
+		}
+		pipe := r.outlinePipes[r.shading][pipeIdx]
+		if pipe == nil {
+			continue
+		}
+		if fc != nil && !fc.RecordDraw(r.capturedOutlineDraw(rd)) {
+			continue
+		}
+		if !boundCommon {
+			pass.PushDebugGroup("render3d.outline")
+			pass.SetBindGroup(render3d.CameraGroup, r.cam.BindGroup())
+			pass.SetBindGroup(render3d.LightGroup, r.outlineEnvGroup)
+			boundCommon = true
+		}
+		if pipe != lastPipe {
+			pass.SetPipeline(pipe)
+			lastPipe = pipe
+		}
+		pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+		pass.SetBindGroup(BaseColorGroup, mat.outlineGroup)
+		mesh.outlineGPU.Draw(pass)
+	}
+	if boundCommon {
+		pass.PopDebugGroup()
+	}
+}

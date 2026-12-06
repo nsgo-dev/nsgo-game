@@ -114,6 +114,23 @@ type Material struct {
 	ShaderParams *resource.ShaderParams
 	// Triplanar is a material file's uv.triplanar, a request to project textures along the object's axes instead of reading mesh UVs. Renderer does not draw it yet: every part still samples its textures at its mesh UVs.
 	Triplanar bool
+	// OutlineColor is the linear RGBA color of the inverted-hull silhouette outline pass; an alpha of 0 disables the outline.
+	OutlineColor math3d.Vec4
+	// OutlineWidth is the extrusion thickness of the inverted-hull silhouette outline pass: in pixels at the render target's height when OutlineScreen is true, or in world units when OutlineScreen is false. Non-positive disables the outline.
+	OutlineWidth float32
+	// OutlineScreen extrudes outline vertices along their projected normal in clip space (width in pixels at the render target's height) instead of in world space.
+	OutlineScreen bool
+}
+
+// HasOutline reports whether m draws an inverted-hull outline: opaque, cutout or alpha-hashed mode (not AlphaBlend), finite positive OutlineWidth, and positive finite OutlineColor alpha.
+func (m Material) HasOutline() bool {
+	return m.AlphaMode != render3d.AlphaBlend &&
+		m.OutlineWidth > 0 &&
+		!math.IsNaN(float64(m.OutlineWidth)) &&
+		!math.IsInf(float64(m.OutlineWidth), 0) &&
+		m.OutlineColor.W > 0 &&
+		!math.IsNaN(float64(m.OutlineColor.W)) &&
+		!math.IsInf(float64(m.OutlineColor.W), 0)
 }
 
 // DepthWriteMode says whether a part writes depth.
@@ -1953,7 +1970,7 @@ func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, erro
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color and emissive CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], and uv.triplanar as Triplanar, which Renderer does not draw yet. Its 2D blend mode does not apply in 3D. A custom shader material keeps its shader path in Shader and a copy of its params in ShaderParams.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar (which Renderer does not draw yet), and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. A custom shader material keeps its shader path in Shader and a copy of its params in ShaderParams.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -2012,6 +2029,13 @@ func MaterialFromFile(rm *resource.Material) Material {
 	if c, ok := rm.EmissiveColor(); ok {
 		er, eg, eb, _ := c.Components()
 		m.Emissive = math3d.Vec3{X: srgbToLinear(er), Y: srgbToLinear(eg), Z: srgbToLinear(eb)}
+	}
+	if rm.Outline != nil {
+		oc := rm.Outline.EffectiveColor()
+		or, og, ob, oa := oc.Components()
+		m.OutlineColor = math3d.Vec4{X: srgbToLinear(or), Y: srgbToLinear(og), Z: srgbToLinear(ob), W: float32(oa)}
+		m.OutlineWidth = rm.Outline.Width
+		m.OutlineScreen = rm.Outline.EffectiveSpace() == "screen"
 	}
 	return m
 }

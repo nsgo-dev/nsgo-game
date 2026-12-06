@@ -93,6 +93,7 @@ func cloneMaterial(m *Material) *Material {
 	out.Alpha.Cutoff = clonePtr(m.Alpha.Cutoff)
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
+	out.Outline = clonePtr(m.Outline)
 	return &out
 }
 

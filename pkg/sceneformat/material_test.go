@@ -410,7 +410,6 @@ func TestLocalMaterialHotReloadMergesShaderParamsKeyByKey(t *testing.T) {
 		t.Errorf("old key still present after reload removed it: %v", got)
 	}
 }
-
 func TestLocalMaterialHotReloadUpdatesAnUnmodifiedProceduralSpec(t *testing.T) {
 	v1 := "type: material\nversion: 1\nprocedural:\n  kind: checker\n  colors: ['#ffffff', '#000000']\n"
 	v2 := "type: material\nversion: 1\nprocedural:\n  kind: noise\n  seed: 3\n  colors: ['#ffffff', '#000000']\n"
@@ -437,5 +436,70 @@ func TestLocalMaterialHotReloadUpdatesAnUnmodifiedProceduralSpec(t *testing.T) {
 	}
 	if p := built.Object("edited").Material.Procedural; p == nil || p.Kind != "checker" || p.Colors[1] != "#ff0000" {
 		t.Errorf("locally edited spec after reload = %+v, want the local checker kept", p)
+	}
+}
+
+func TestLocalMaterialHotReloadMergesOutline(t *testing.T) {
+	v1 := "type: material\nversion: 1\noutline:\n  color: '#101018'\n  width: 2\n  space: screen\n"
+	v2 := "type: material\nversion: 1\noutline:\n  color: '#202030'\n  width: 4\n  space: world\n"
+	v3 := "type: material\nversion: 1\n"
+
+	lib := resource.NewLibrary(fstest.MapFS{
+		"materials/ink.material.yaml": &fstest.MapFile{Data: []byte(v1)},
+	})
+	resolver := materialResolver{AtlasMap: caveResolver, Library: lib}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "OutlineScene",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "edited", Material: "materials/ink.material.yaml", LocalMaterial: true},
+				{ID: "untouched", Material: "materials/ink.material.yaml", LocalMaterial: true},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	edited := built.Object("edited")
+	untouched := built.Object("untouched")
+	if edited.Material.Outline == nil || untouched.Material.Outline == nil {
+		t.Fatal("expected Outline to be cloned onto local materials")
+	}
+	if edited.Material.Outline == untouched.Material.Outline {
+		t.Fatal("local materials share Outline pointer")
+	}
+	edited.Material.Outline.Width = 5
+
+	if loaded, err := lib.Reload("materials/ink.material.yaml", []byte(v2)); !loaded || err != nil {
+		t.Fatalf("Reload v2: (%v, %v)", loaded, err)
+	}
+	built.SyncMaterials()
+
+	if edited.Material.Outline == nil {
+		t.Fatal("edited Outline became nil after v2 reload")
+	}
+	if edited.Material.Outline.Width != 5 {
+		t.Errorf("local Outline.Width = %v, want 5", edited.Material.Outline.Width)
+	}
+	if edited.Material.Outline.Color != "#202030" || edited.Material.Outline.Space != "world" {
+		t.Errorf("edited Outline unmodified fields not updated: %+v", edited.Material.Outline)
+	}
+	if untouched.Material.Outline == nil || untouched.Material.Outline.Width != 4 || untouched.Material.Outline.Color != "#202030" || untouched.Material.Outline.Space != "world" {
+		t.Errorf("untouched Outline after v2 = %+v", untouched.Material.Outline)
+	}
+
+	if loaded, err := lib.Reload("materials/ink.material.yaml", []byte(v3)); !loaded || err != nil {
+		t.Fatalf("Reload v3: (%v, %v)", loaded, err)
+	}
+	built.SyncMaterials()
+
+	if untouched.Material.Outline != nil {
+		t.Errorf("untouched Outline after v3 = %+v, want nil", untouched.Material.Outline)
+	}
+	if edited.Material.Outline == nil || edited.Material.Outline.Width != 5 {
+		t.Errorf("edited Outline after v3 = %+v, want preserved local override", edited.Material.Outline)
 	}
 }

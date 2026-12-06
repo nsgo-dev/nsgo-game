@@ -404,7 +404,7 @@ w.WatchResources(lib, func(path string, err error) {
 
 ### 着色器材质
 
-将 `shader` 设置为项目相对的 `.wgsl` 或 `.kage` 文件，并使用 `params.float`、`params.vec2`、`params.vec3`、`params.vec4`、`params.color` 与 `params.texture` 提供类型化 uniform 值。着色器材质不能设置内置表面字段（`texture`、`procedural`、`metallic`、`roughness`、`transmission`、`ior`、`emissive`、`unlit`、各类贴图、`vertexColors`、`shading` 与 `toon`），`params` 也必须与 `shader` 一起使用。每个参数名（即 uniform 名）只能出现在一个映射中，数值必须是有限数，映射按键名排序写出。目前还没有流程会根据材质文件绘制着色器材质：`scenemodel` 尚不会把它绑定到 `render3d.CustomMaterial`。
+将 `shader` 设置为项目相对的 `.wgsl` 或 `.kage` 文件，并使用 `params.float`、`params.vec2`、`params.vec3`、`params.vec4`、`params.color` 与 `params.texture` 提供类型化 uniform 值。着色器材质不能设置内置表面字段（`texture`、`procedural`、`metallic`、`roughness`、`transmission`、`ior`、`emissive`、`unlit`、各类贴图、`vertexColors`、`shading`、`toon` 与 `outline`），`params` 也必须与 `shader` 一起使用。每个参数名（即 uniform 名）只能出现在一个映射中，数值必须是有限数，映射按键名排序写出。目前还没有流程会根据材质文件绘制着色器材质：`scenemodel` 尚不会把它绑定到 `render3d.CustomMaterial`。
 
 ### 程序化纹理
 
@@ -435,7 +435,7 @@ gradient 和 noise 在线性光中混合相邻色标，alpha 按原值混合。n
 
 ### 3D 材质贴图与模式
 
-材质资源支持可选的 `normalMap`、`ormMap`（或单独的 `metallicMap` 与 `roughnessMap`）、`emissiveMap`、`alpha`、`cull`、`depth`、`uv`、`filter`、`repeat`、`vertexColors`、`shading` 与 `toon` 字段。纹理路径必须相对于项目根目录，并在 `resource.Parse` 时校验。`scenemodel` 会把各类贴图、`alpha.mode`、`alpha.cutoff`、`cull`、`depth`、`filter`、`repeat`、`uv.scale`、`uv.offset`、`unlit` 与 `shading: unlit` 映射到它构建并绘制的材质上（见 [scenemodel](scenemodel.md)）：`scenemodel.Renderer` 会采样 `normalMap`（及其 `scale`，在光照着色中通过顶点切线应用）、`ormMap`、`metallicMap` 与 `roughnessMap`（合成为一张金属度-粗糙度贴图）以及 `emissiveMap`；金属度-粗糙度的值会乘以 `metallic` 与 `roughness`，因此要让 `metallicMap` 或 `ormMap` 生效需设置 `metallic`（通常为 `1`）；`ormMap` 不能与 `metallicMap` 或 `roughnessMap` 同时使用，`resource.Parse` 会拒绝这种组合。`uv.triplanar`、`vertexColors`、`shading: toon`、`toon` 以及标量字段 `transmission` 与 `ior` 会被校验，但目前还不会被绘制。`alpha.mode` 支持 `opaque`（忽略 alpha，即使 `opacity` 小于 1 也按不透明绘制）、`cutout`（在不透明写深管线上丢弃 alpha 低于 `alpha.cutoff` 的像素，默认 `0.5`）、`hash`（在不透明写深管线上按确定性的屏幕空间哈希阈值抖动镂空）和 `blend`（即使 `opacity: 1` 也与背景透明混合，使纹理 alpha 生效）；省略 `alpha.mode` 时，3D 材质默认不透明，仅当 `baseColor` 的 alpha 乘以 `opacity` 小于 1 时启用混合。`alpha.cutoff` 在非 `cutout` 模式下会被忽略。`shading` 支持 `pbr`、`unlit` 和 `toon`。
+材质资源支持可选的 `normalMap`、`ormMap`（或单独的 `metallicMap` 与 `roughnessMap`）、`emissiveMap`、`alpha`、`cull`、`depth`、`uv`、`filter`、`repeat`、`vertexColors`、`shading`、`toon` 与 `outline` 字段。纹理路径必须相对于项目根目录，并在 `resource.Parse` 时校验。`outline` 独立于 `shading` 配置反向外壳轮廓线：`color` 为 sRGB CSS 颜色（默认为 `#000000`，alpha 为 0 时关闭轮廓），`width` 为大于 0 的有限数，`space` 取 `screen`（默认，按渲染目标高度计算的像素宽度）或 `world`（世界单位宽度）。`scenemodel` 会把各类贴图、`alpha.mode`、`alpha.cutoff`、`cull`、`depth`、`filter`、`repeat`、`uv.scale`、`uv.offset`、`unlit`、`shading: unlit` 与 `outline` 映射到它构建并绘制的材质上（见 [scenemodel](scenemodel.md)）：`scenemodel.Renderer` 会采样 `normalMap`（及其 `scale`，在光照着色中通过顶点切线应用）、`ormMap`、`metallicMap` 与 `roughnessMap`（合成为一张金属度-粗糙度贴图）以及 `emissiveMap`，并以反向外壳通道绘制 `outline`；金属度-粗糙度的值会乘以 `metallic` 与 `roughness`，因此要让 `metallicMap` 或 `ormMap` 生效需设置 `metallic`（通常为 `1`）；`ormMap` 不能与 `metallicMap` 或 `roughnessMap` 同时使用，`resource.Parse` 会拒绝这种组合。`uv.triplanar`、`vertexColors`、`shading: toon`、`toon` 以及标量字段 `transmission` 与 `ior` 会被校验，但目前还不会被绘制。`alpha.mode` 支持 `opaque`（忽略 alpha，即使 `opacity` 小于 1 也按不透明绘制）、`cutout`（在不透明写深管线上丢弃 alpha 低于 `alpha.cutoff` 的像素，默认 `0.5`）、`hash`（在不透明写深管线上按确定性的屏幕空间哈希阈值抖动镂空）和 `blend`（即使 `opacity: 1` 也与背景透明混合，使纹理 alpha 生效）；省略 `alpha.mode` 时，3D 材质默认不透明，仅当 `baseColor` 的 alpha 乘以 `opacity` 小于 1 时启用混合。`alpha.cutoff` 在非 `cutout` 模式下会被忽略。`shading` 支持 `pbr`、`unlit` 和 `toon`。
 
 ## 插件资源类型
 

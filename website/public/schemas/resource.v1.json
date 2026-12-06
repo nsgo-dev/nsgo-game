@@ -89,7 +89,7 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, roughness, transmission, ior, emissive, unlit, the maps, shading, toon and vertexColors).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline and vertexColors).",
           "type": "string"
         },
         "params": {
@@ -179,6 +179,14 @@
               "$ref": "#/definitions/ToonSettings"
             }
           ]
+        },
+        "outline": {
+          "description": "Outline configures an optional inverted-hull silhouette outline drawn around 3D surfaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/OutlineSettings"
+            }
+          ]
         }
       },
       "required": [
@@ -215,6 +223,27 @@
             "test": {
               "description": "Test turns depth testing on or off; nil is on.",
               "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "OutlineSettings": {
+          "description": "OutlineSettings controls the optional inverted-hull silhouette outline drawn around a 3D surface.",
+          "type": "object",
+          "properties": {
+            "color": {
+              "description": "Color is a CSS color parsed with core.ParseColor (sRGB); empty is opaque black (#000000), and alpha 0 disables the outline.",
+              "type": "string"
+            },
+            "width": {
+              "description": "Width is the outline thickness, finite and greater than 0: in pixels at the render target's height when Space is \"screen\" (the default), or in world units when Space is \"world\".",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "space": {
+              "description": "Space selects \"screen\" (width in pixels at the render target's height, default when empty) or \"world\" (width in world units).",
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -4735,6 +4764,27 @@
           "maximum": 3.4028234663852886e+38
         },
         "via": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OutlineSettings": {
+      "description": "OutlineSettings controls the optional inverted-hull silhouette outline drawn around a 3D surface.",
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "Color is a CSS color parsed with core.ParseColor (sRGB); empty is opaque black (#000000), and alpha 0 disables the outline.",
+          "type": "string"
+        },
+        "width": {
+          "description": "Width is the outline thickness, finite and greater than 0: in pixels at the render target's height when Space is \"screen\" (the default), or in world units when Space is \"world\".",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "space": {
+          "description": "Space selects \"screen\" (width in pixels at the render target's height, default when empty) or \"world\" (width in world units).",
           "type": "string"
         }
       },

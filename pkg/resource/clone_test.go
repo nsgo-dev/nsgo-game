@@ -150,6 +150,7 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 			VertexColors: true,
 			Shading:      "toon",
 			Toon:         resource.ToonSettings{Bands: 3, Rim: 0.5},
+			Outline:      &resource.OutlineSettings{Color: "#101018", Width: 2, Space: "screen"},
 		}
 		assertCloneEncodeAndIsolation(t, orig, func(c *resource.Material) {
 			if c.UID != testCloneUID {
@@ -165,6 +166,9 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 			*c.Alpha.Cutoff = 0.9
 			*c.Depth.Test = false
 			*c.Repeat = false
+			c.Outline.Color = "#ffffff"
+			c.Outline.Width = 5
+			c.Outline.Space = "world"
 		})
 	})
 

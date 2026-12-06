@@ -176,6 +176,7 @@ func newProbeSceneBaker(b *Built, size int, opts ProbeBakeOptions) (*probeSceneB
 		DisableOcclusion: true,
 		LinearOutput:     isHDR,
 		DisableProbes:    true,
+		DisableOutlines:  true,
 	})
 	if err != nil {
 		_ = rt.Close()
