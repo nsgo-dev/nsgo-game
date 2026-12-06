@@ -129,6 +129,7 @@ type TimelinePlayer struct {
 	ikTracks         []ikTrackRuntime
 	aimTracks        []aimTrackRuntime
 	splineIKTracks   []splineIKTrackRuntime
+	parentTracks     []parentTrackRuntime
 	touchedOrder     []string
 
 	// Live playback state.
@@ -340,6 +341,9 @@ func newTimelinePlayer(c Cutscene, target TimelineTarget, nesting *nestingState)
 		}
 	}
 	if err := p.initExtendedTracks(hasScene, nesting); err != nil {
+		return nil, err
+	}
+	if err := p.prepareParentTracks(); err != nil {
 		return nil, err
 	}
 	if target.Director != nil {
@@ -646,7 +650,8 @@ func (p *TimelinePlayer) applyPose(at time.Duration, notify, fromSeek bool) {
 	p.poseGen++
 	poseGen := p.poseGen
 	if p.mode3D {
-		// Restore base snapshots for objects and nodes touched by animation, activation or ik tracks before actors and animations write over them.
+		// Restore base snapshots for objects and nodes touched by animation, activation, parent, aim, ik or splineik tracks before actors and animations write over them.
+		p.restoreParentTracks()
 		p.restoreIKJoints()
 		p.restoreAimTracks()
 		p.restoreSplineIKJoints()

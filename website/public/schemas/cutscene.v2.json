@@ -221,7 +221,7 @@
           "maximum": 3.4028234663852886e+38
         },
         "pos": {
-          "description": "Pos is the 3D world position [x, y, z] for a 3D camera \"shot\" clip.",
+          "description": "Pos is the 3D world position [x, y, z] for a 3D camera \"shot\" clip, or the optional local offset [x, y, z] from parent on a \"parent\" clip with keepWorld: false.",
           "type": "array",
           "items": {
             "type": "number",
@@ -239,7 +239,7 @@
           }
         },
         "euler": {
-          "description": "Euler is the 3D camera orientation [pitch, yaw, roll] in degrees for a 3D camera \"shot\" clip.",
+          "description": "Euler is the 3D orientation [pitch, yaw, roll] in degrees for a 3D camera \"shot\" clip, or the optional local rotation [pitch, yaw, roll] in degrees relative to parent on a \"parent\" clip with keepWorld: false.",
           "type": "array",
           "items": {
             "type": "number",
@@ -521,7 +521,7 @@
           "type": "string"
         },
         "hold": {
-          "description": "Hold keeps the clip's final pose after an \"animation\" or custom track clip ends instead of restoring the pre-clip values.",
+          "description": "Hold keeps the clip's final pose after an \"animation\", \"parent\" or custom track clip ends instead of restoring the pre-clip values.",
           "type": "boolean"
         },
         "velocity": {
@@ -540,6 +540,14 @@
             "replace",
             "add"
           ]
+        },
+        "parent": {
+          "description": "Parent is the scene object ID the child follows during a \"parent\" track clip.",
+          "type": "string"
+        },
+        "keepWorld": {
+          "description": "KeepWorld, on a \"parent\" track clip, keeps the child's world pose at clip start when omitted or true; set false to snap to parent's origin plus optional pos and euler.",
+          "type": "boolean"
         },
         "targetPos": {
           "description": "TargetPos is the world point [x, y, z] an \"ik\" or \"aim\" clip uses instead of a target object.",
@@ -680,7 +688,7 @@
       "additionalProperties": false
     },
     "Track": {
-      "description": "Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy or a registered custom kind) holding timed clips or signal markers.",
+      "description": "Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, ragdoll, copy, driver, parent or a registered custom kind) holding timed clips or signal markers.",
       "type": "object",
       "properties": {
         "id": {
@@ -692,12 +700,12 @@
           "type": "string"
         },
         "kind": {
-          "description": "Kind selects what the track drives: \"camera\", \"actor\", \"dialogue\", \"sound\", \"music\", \"signal\", \"activation\", \"animation\", \"control\", \"ik\", \"aim\", \"splineik\", \"ragdoll\", \"copy\", \"driver\" or a registered \"<namespace>.<name>\" track kind.",
+          "description": "Kind selects what the track drives: \"camera\", \"actor\", \"dialogue\", \"sound\", \"music\", \"signal\", \"activation\", \"animation\", \"control\", \"ik\", \"aim\", \"splineik\", \"ragdoll\", \"copy\", \"driver\", \"parent\" or a registered \"<namespace>.<name>\" track kind.",
           "type": "string",
           "minLength": 1
         },
         "target": {
-          "description": "Target is the scene object ID driven by an \"actor\", \"activation\", \"animation\", \"aim\", \"ragdoll\", \"copy\" or \"driver\" track (required for those kinds), or an optional target object ID on a \"control\" or custom track.",
+          "description": "Target is the scene object ID driven by an \"actor\", \"activation\", \"animation\", \"aim\", \"ragdoll\", \"copy\", \"driver\" or \"parent\" track (required for those kinds), or an optional target object ID on a \"control\" or custom track.",
           "type": "string"
         },
         "property": {

@@ -110,7 +110,7 @@ func cutsceneClipName(cl *cutscene.Clip, ci int) string {
 	return fmt.Sprintf("#%d", ci)
 }
 
-// checkCutscene checks the cutscene file at p: that cutscene.Parse accepts it, that its referenced video/audio files and scene file exist, that its actor, camera, useCamera, Path3D and ik object IDs exist and match the scene's 2D/3D kind, that each ik track's upper, lower and end, or its chain, form a parent chain with uniform scale on upper or on every chain joint but the last two, that each splineik track's chain forms a parent chain of uniformly scaled joints along a Path3D, and that its dialogue line IDs exist in the project's localization string tables.
+// checkCutscene checks the cutscene file at p: that cutscene.Parse accepts it, that its referenced video/audio files and scene file exist, that its actor, camera, useCamera, Path3D, ik, splineik and parent object IDs exist and match the scene's 2D/3D kind, that each ik track's upper, lower and end, or its chain, form a parent chain with uniform scale on upper or on every chain joint but the last two, that each splineik track's chain forms a parent chain of uniformly scaled joints along a Path3D, that each parent track names existing target and parent objects without cycles, and that its dialogue line IDs exist in the project's localization string tables.
 func (c *checker) checkCutscene(p string) {
 	c.report.Cutscenes++
 	data, ok := c.readFile(p)
@@ -289,6 +289,10 @@ func (c *checker) checkCutscene(p string) {
 			if sInfo != nil {
 				c.checkSplineIKTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
 			}
+		case cutscene.TrackParent:
+			if sInfo != nil {
+				c.checkParentTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
+			}
 		case cutscene.TrackControl:
 			if tr.Target != "" && sInfo != nil {
 				if _, ok := sInfo.objects[tr.Target]; !ok {
@@ -327,6 +331,9 @@ func (c *checker) checkCutscene(p string) {
 				}
 			}
 		}
+	}
+	if sInfo != nil && sInfo.version >= 4 && sInfo.is3D {
+		c.checkParentTrackCycles(p, doc, sInfo, lineAt)
 	}
 }
 
@@ -453,6 +460,119 @@ func (c *checker) checkSplineIKTrack(p, scene string, sInfo *sceneCutsceneInfo, 
 			c.problem(p, line, "cutscene clip %q: path %q: scene %q has no object %q", cutsceneClipName(cl, ci), cl.Path, scene, cl.Path)
 		} else if !obj.hasPath3D {
 			c.problem(p, line, "cutscene clip %q: path %q in scene %q is not a Path3D object", cutsceneClipName(cl, ci), cl.Path, scene)
+		}
+	}
+}
+
+// checkParentTrack checks a parent track against its cutscene's scene: the scene is a version 4+ 3D scene, target and every clip's parent exist, and no clip's parent is target or a descendant of it.
+func (c *checker) checkParentTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cutscene.Track, tIdx string, lineAt func(...string) int) {
+	if sInfo.version < 4 {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene parent track: parent tracks require a version 4+ 3D scene, but %q is version %d", scene, sInfo.version)
+		return
+	}
+	if !sInfo.is3D {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene parent track: parent tracks cannot run in 2D scene %q", scene)
+		return
+	}
+	_, targetExists := sInfo.objects[tr.Target]
+	if !targetExists {
+		c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene parent target %q: scene %q has no object %q", tr.Target, scene, tr.Target)
+	}
+	for ci := range tr.Clips {
+		cl := &tr.Clips[ci]
+		cIdx := strconv.Itoa(ci)
+		if _, ok := sInfo.objects[cl.Parent]; !ok {
+			c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "parent"), "cutscene clip %q: parent %q: scene %q has no object %q", cutsceneClipName(cl, ci), cl.Parent, scene, cl.Parent)
+			continue
+		}
+		if !targetExists {
+			continue
+		}
+		seen := make(map[string]bool)
+		for id := cl.Parent; id != "" && !seen[id]; id = sInfo.objects[id].parent {
+			seen[id] = true
+			if id == tr.Target {
+				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "parent"), "cutscene clip %q: parent %q is target %q or a descendant of it (cycle)", cutsceneClipName(cl, ci), cl.Parent, tr.Target)
+				break
+			}
+		}
+	}
+}
+
+// checkParentTrackCycles checks for simultaneous cycles formed by two or more parent tracks together with the scene's authored hierarchy.
+func (c *checker) checkParentTrackCycles(p string, doc cutscene.Cutscene, sInfo *sceneCutsceneInfo, lineAt func(...string) int) {
+	var parentTrackIdx []int
+	var times []time.Duration
+	for ti := range doc.Tracks {
+		tr := &doc.Tracks[ti]
+		if tr.Kind != cutscene.TrackParent {
+			continue
+		}
+		if _, ok := sInfo.objects[tr.Target]; !ok {
+			continue
+		}
+		parentTrackIdx = append(parentTrackIdx, ti)
+		for ci := range tr.Clips {
+			times = append(times, time.Duration(tr.Clips[ci].Start))
+		}
+	}
+	if len(parentTrackIdx) < 2 {
+		return
+	}
+	slices.Sort(times)
+	times = slices.Compact(times)
+
+	length := time.Duration(doc.Length)
+	reported := make(map[[2]int]bool)
+	for _, at := range times {
+		dynamicParent := make(map[string]string)
+		for _, ti := range parentTrackIdx {
+			tr := &doc.Tracks[ti]
+			for ci := range tr.Clips {
+				cl := &tr.Clips[ci]
+				if _, ok := sInfo.objects[cl.Parent]; !ok {
+					continue
+				}
+				start := time.Duration(cl.Start)
+				end := start + time.Duration(cl.Duration)
+				if at < start {
+					break
+				}
+				if at < end || (at == length && end == length) {
+					// Skip direct authored cycles already reported by checkParentTrack.
+					direct := false
+					seenAuth := make(map[string]bool)
+					for id := cl.Parent; id != "" && !seenAuth[id]; id = sInfo.objects[id].parent {
+						seenAuth[id] = true
+						if id == tr.Target {
+							direct = true
+							break
+						}
+					}
+					if direct {
+						break
+					}
+					seen := make(map[string]bool)
+					for cur := cl.Parent; cur != "" && !seen[cur]; {
+						if cur == tr.Target {
+							key := [2]int{ti, ci}
+							if !reported[key] {
+								reported[key] = true
+								c.problem(p, lineAt("tracks", strconv.Itoa(ti), "clips", strconv.Itoa(ci), "parent"), "cutscene clip %q: parent %q forms a cycle with target %q", cutsceneClipName(cl, ci), cl.Parent, tr.Target)
+							}
+							break
+						}
+						seen[cur] = true
+						if dp, ok := dynamicParent[cur]; ok {
+							cur = dp
+						} else {
+							cur = sInfo.objects[cur].parent
+						}
+					}
+					dynamicParent[tr.Target] = cl.Parent
+					break
+				}
+			}
 		}
 	}
 }

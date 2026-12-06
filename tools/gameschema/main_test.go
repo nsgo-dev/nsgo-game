@@ -935,6 +935,19 @@ tracks:
       - start: 4s
         duration: 2s
         particles: particles/sparks.particles.yaml
+  - kind: parent
+    target: cup
+    clips:
+      - start: 1s
+        duration: 1s
+        parent: hand
+        hold: true
+      - start: 2s
+        duration: 1s
+        parent: hand
+        keepWorld: false
+        pos: [0, -0.3, 0]
+        euler: [0, 90, 0]
   - kind: mygame.lights
     clips:
       - start: 0s

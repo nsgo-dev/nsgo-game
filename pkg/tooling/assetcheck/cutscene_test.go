@@ -1034,3 +1034,113 @@ tracks:
 		t.Fatalf("unexpected problem: %s", got)
 	}
 }
+
+func TestCheckCutsceneParentTracks(t *testing.T) {
+	const scene3D = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: table
+        mesh: box
+      - id: cup
+        mesh: cylinder
+        children:
+          - id: lid
+            mesh: box
+      - id: hand
+        mesh: sphere
+      - id: hand_b
+        mesh: sphere
+`
+	const scene2D = `version: 2
+layers:
+  - name: world
+    objects:
+      - id: cup
+      - id: hand
+`
+	const valid = `version: 2
+kind: timeline
+scene: scenes/pickup.scene.yaml
+length: 3s
+tracks:
+  - kind: parent
+    target: cup
+    clips:
+      - {id: held, start: 1s, duration: 1s, parent: hand, hold: true}
+      - {id: pass, start: 2s, duration: 1s, parent: hand_b, keepWorld: false, pos: [0, 0.1, 0]}
+`
+	const broken = `version: 2
+kind: timeline
+scene: scenes/pickup.scene.yaml
+length: 2s
+tracks:
+  - kind: parent
+    target: missing_cup
+    clips:
+      - {id: c0, start: 0s, duration: 1s, parent: hand}
+  - kind: parent
+    target: cup
+    clips:
+      - {id: missing_p, start: 0s, duration: 1s, parent: ghost}
+      - {id: self_p, start: 1s, duration: 500ms, parent: cup}
+      - {id: desc_p, start: 1.5s, duration: 500ms, parent: lid}
+  - kind: parent
+    target: hand
+    clips:
+      - {id: a_to_b, start: 0s, duration: 1s, parent: hand_b}
+  - kind: parent
+    target: hand_b
+    clips:
+      - {id: b_to_a, start: 0s, duration: 1s, parent: hand}
+`
+	const in2D = `version: 2
+kind: timeline
+scene: scenes/level_01.scene.yaml
+length: 1s
+tracks:
+  - kind: parent
+    target: cup
+    clips:
+      - {start: 0s, duration: 1s, parent: hand}
+`
+	const badClip = `version: 2
+kind: timeline
+scene: scenes/pickup.scene.yaml
+length: 1s
+tracks:
+  - kind: parent
+    target: cup
+    clips:
+      - {start: 0s, duration: 1s, parent: hand, pos: [0, 1, 0]}
+`
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                        {Data: []byte("name: test\n")},
+		"scenes/pickup.scene.yaml":         {Data: []byte(scene3D)},
+		"scenes/level_01.scene.yaml":       {Data: []byte(scene2D)},
+		"cutscenes/valid.cutscene.yaml":    {Data: []byte(valid)},
+		"cutscenes/broken.cutscene.yaml":   {Data: []byte(broken)},
+		"cutscenes/in_2d.cutscene.yaml":    {Data: []byte(in2D)},
+		"cutscenes/bad_clip.cutscene.yaml": {Data: []byte(badClip)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{
+		`cutscenes/bad_clip.cutscene.yaml:9: tracks[0].clips[0].pos: cutscene: track 0 clip 0 (parent): pos is only valid with keepWorld: false`,
+		`cutscenes/broken.cutscene.yaml:7: cutscene parent target "missing_cup": scene "scenes/pickup.scene.yaml" has no object "missing_cup"`,
+		`cutscenes/broken.cutscene.yaml:13: cutscene clip "missing_p": parent "ghost": scene "scenes/pickup.scene.yaml" has no object "ghost"`,
+		`cutscenes/broken.cutscene.yaml:14: cutscene clip "self_p": parent "cup" is target "cup" or a descendant of it (cycle)`,
+		`cutscenes/broken.cutscene.yaml:15: cutscene clip "desc_p": parent "lid" is target "cup" or a descendant of it (cycle)`,
+		`cutscenes/broken.cutscene.yaml:23: cutscene clip "b_to_a": parent "hand" forms a cycle with target "hand_b"`,
+		`cutscenes/in_2d.cutscene.yaml:6: cutscene parent track: parent tracks require a version 4+ 3D scene, but "scenes/level_01.scene.yaml" is version 2`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

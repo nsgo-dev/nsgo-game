@@ -152,6 +152,7 @@ tracks:
 | `splineik`（3D，场景 v4+） | `id`、`name`、`kind`、`chain`（两个或更多场景对象 ID，根关节在前，每个都是前一个的子对象）、`clips` | `path`（`Path3D` 场景对象 ID），可选 `distance`、`toDistance`（以场景单位计的弧长）、`easeIn`、`easeOut`、`easing`。见下文“3D 样条 IK 轨道”。 |
 | `ragdoll`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（布娃娃层级根部的场景对象 ID）、`clips` | 可选 `velocity`（`[x, y, z]` 初始线速度，单位 m/s）、`easeIn`、`easeOut`、`easing`、`hold`。目前只有文件格式，见下文。 |
 | `copy`（3D，预留） | `id`、`name`、`kind`、`target`（被约束的场景对象）、`clips` | `target`（来源场景对象），`location`、`rotation`、`scale` 中至少一个（如 `xz` 这样的轴），可选 `mix: replace|add`、`offset`、`influence`、`easeIn`、`easeOut`、`easing`。格式已定义并会校验；`TimelinePlayer` 目前还不执行它。见下文“复制轨道（3D）”。 |
+| `parent`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（被携带子对象的场景对象 ID）、`clips` | `parent`（子对象跟随的场景对象 ID），可选 `keepWorld`（默认 `true`；设为 `false` 时可选 `pos` `[x, y, z]` 局部偏移与 `euler` `[pitch, yaw, roll]` 角度），可选 `hold`（片段结束后保留释放瞬间的世界姿态）。见下文“父级轨道（3D）”。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
 
 `kind: aim` 轨道在每次 `Update` 与 `Seek` 中让场景对象的本地 -Z 轴朝向移动目标或世界坐标点。`axis: yaw` 只绕 +Y 旋转，保留俯仰与滚转；对象与目标必须是 3D 场景对象，且不能把自身或子对象作为目标。
@@ -346,6 +347,35 @@ tracks:
 - `location`、`rotation`、`scale` 各自由 `xyz` 中互不重复的字母组成（顺序不限），或者省略；`rotation` 使用场景的 `rotX`/`rotY`/`rotZ` 约定。三者至少要有一个。
 - `copy` 轨道与 `move3d`、`ik` 一样只用于 3D。`Parse` 拒绝缺少 `target` 的轨道，也拒绝缺少 `target`、把轨道自身的对象作为 `target`、没有任何通道、轴字母重复或未知、`mix` 未知、`influence` 不在 (0, 1] 内或非有限、没有 `location` 却设置了 `offset`、设置了 `hold`，或带有其他轨道类型字段的片段。其他所有轨道类型的片段都会拒绝这些复制字段。
 
+### 父级轨道（3D）
+
+`kind: parent` 轨道在片段时间范围内把一个 3D 场景对象（`target`，即子对象）附着到另一个场景对象（`parent`）上，且不改动场景文档本身的层级树，适用于拾取、搬运、交接与放下道具。
+
+```yaml
+- id: carry_cup
+  kind: parent
+  target: cup               # 被携带子对象的场景对象 ID
+  clips:
+    - id: held
+      start: 1s
+      duration: 1s
+      parent: hand          # 片段期间子对象跟随的场景对象 ID
+      keepWorld: true       # 可选，默认 true：在片段开始时捕获相对偏移
+      hold: true            # 可选：片段结束后保持释放瞬间的世界姿态
+    - id: snap_to_socket
+      start: 2.5s
+      duration: 1s
+      parent: hand_b
+      keepWorld: false      # 吸附到父对象原点并叠加可选 pos 与 euler
+      pos: [0, -0.3, 0]     # 可选局部偏移 [x, y, z]（仅限 keepWorld: false）
+      euler: [0, 90, 0]     # 可选局部旋转 [pitch, yaw, roll] 角度（仅限 keepWorld: false）
+```
+
+- 当 `keepWorld: true`（省略时的默认值）时，子对象的世界姿态在片段起点连续：播放器按片段起点 `start` 处的时间轴姿态（而非播放历史）捕获 `offset = parentWorld(start)⁻¹ · childWorld(start)`，并在每一帧计算 `world = parentWorld(t) · offset`。当 `keepWorld: false` 时，子对象吸附到 `parent` 原点并叠加可选的 `pos`（`[x, y, z]`）与 `euler`（`[pitch, yaw, roll]` 角度），同时保留子对象自身的局部缩放。
+- 未设置 `hold` 时，片段结束后子对象恢复到其他轨道（或场景初始变换）给出的姿态；设置 `hold: true` 时，子对象保持片段结束瞬间的世界姿态，直到该轨道后续片段接管。`Reset` 会还原初始编写的姿态。
+- 场景图原本的父子层级不会被改动：每一帧播放器用绘制矩阵求解 `local = authoredParent⁻¹ · world`（与 `scene3d.Node.SetParent` 相同），把局部变换同时写入 `scene3d.Node` 与 `ObjectDoc`。每帧开始时先还原到 `NewTimelinePlayer` 时的快照，因此 `Seek(t)` 无论向前、向后还是跨越 `hold` 与交接边界，结果都与逐步推进到 `t` 一致。
+- `parent` 轨道按文件顺序在 actor、animation 与 activation 轨道之后，在 `aim`、`ik`、`splineik` 与相机轨道之前求值。同一帧内由 `move3d`、`animation` 片段或前面的 `parent` 轨道移动的父对象都会被跟随，瞄准或追踪被携带对象的 `aim`、`ik` 与相机 `shot` 也会跟随其实时姿态。
+- `parent` 轨道只用于 3D。`Parse` 拒绝缺少或空白的轨道 `target`、缺少 `parent` 的片段、同一轨道上重叠的片段、与 `keepWorld: true`（或省略）同用的 `pos` 或 `euler`、非有限的 `pos`/`euler`、属于其他轨道类型的片段字段，以及 2D 过场动画中的 `parent` 轨道。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的 `target` 或 `parent`，以及任何父子循环（`parent` 为 `target` 或其后代，或同时生效的多条 `parent` 轨道构成环），字段路径为 `tracks[i].target` 与 `tracks[i].clips[j].parent`。`NewTimelinePlayer` 还会拒绝在子对象原父级空间中无法分解的奇异或错切父对象。
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
 ```yaml
@@ -484,10 +514,11 @@ player.Step(dt)
 - 拒绝在 3D 场景中使用 2D 专属动作（`hold`、`pan`、`follow`、`walk`、`drop`、`patrol`），以及在 2D 或版本低于 4 的场景中使用 3D 专属动作（`shot`、`move`、`orbit`、`dolly`、`useCamera`、`shake`、`move3d`），并在报错中指明片段。
 - 校验 `ik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `upper`、`lower`、`end` 与片段 `target` 对象都存在，每个关节都是前一个的直接子对象，且没有片段 `target` 属于该链条或位于其下方。
 - 校验 `splineik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `chain` 对象都存在，每个都是前一个的直接子对象，除末端外每个关节的各轴缩放相同，且每个片段的 `path` 都是 `Path3D` 对象。
+- 校验 `parent` 轨道所用的场景是版本 4+ 的 3D 场景，其 `target` 与每个片段的 `parent` 都存在，且没有任何片段形成父子循环（包括与场景层级或同时生效的多条 `parent` 轨道构成的环）。
 - 检测嵌套过场动画的递归循环引用及超过 `cutscene.MaxNestingDepth` 的嵌套深度。
 - 校验每个对白片段的 `line` ID 是否存在于项目的 YAML 本地化字符串表（`l10n.ParseYAML`）中，缺失时报告精确的文件与行号。
 
-`tooling/refs`（`game mv` 与 `game index`）会跟踪 `*.cutscene.yaml` 中的 `scene`、项目相对路径的视频 `source`、时间轴音频 `source`、动画 `animation`、嵌套 `cutscene` 与粒子 `particles` 路径，在移动资源时原地重写过场动画中的路径引用。它还会在 `Project.CutsceneObjects` 中列出过场动画提到的每个场景对象 ID（轨道与片段的 `target`、片段的 `path`，`ik` 轨道的 `upper`、`lower`、`end` 与每个 `limits` 项的 `joint`，以及 `splineik` 轨道的 `chain`），附带文件、行号与列号。
+`tooling/refs`（`game mv` 与 `game index`）会跟踪 `*.cutscene.yaml` 中的 `scene`、项目相对路径的视频 `source`、时间轴音频 `source`、动画 `animation`、嵌套 `cutscene` 与粒子 `particles` 路径，在移动资源时原地重写过场动画中的路径引用。它还会在 `Project.CutsceneObjects` 中列出过场动画提到的每个场景对象 ID（轨道与片段的 `target`、片段的 `path`，`ik` 轨道的 `upper`、`lower`、`end` 与每个 `limits` 项的 `joint`，`splineik` 轨道的 `chain`，以及 `parent` 片段的 `parent`），附带文件、行号与列号。
 
 ## 播放视频过场动画
 

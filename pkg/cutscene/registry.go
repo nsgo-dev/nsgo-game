@@ -84,6 +84,7 @@ var builtinTrackKinds = []TrackKind{
 	TrackRagdoll,
 	TrackCopy,
 	TrackDriver,
+	TrackParent,
 }
 
 // IsBuiltinTrackKind reports whether kind is one of the built-in timeline track kinds.

@@ -209,3 +209,35 @@ func TestCutsceneChainIKObjectIDs(t *testing.T) {
 		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestCutsceneParentObjectIDs(t *testing.T) {
+	const cut = `version: 2
+kind: timeline
+scene: scenes/pickup.scene.yaml
+length: 3s
+tracks:
+  - kind: parent
+    target: cup
+    clips:
+      - {start: 1s, duration: 1s, parent: hand, hold: true}
+      - {start: 2s, duration: 1s, parent: hand_b, keepWorld: false}
+`
+	fsys := fstest.MapFS{
+		"game.yaml":                      {Data: []byte(gameHead)},
+		"scenes/pickup.scene.yaml":       {Data: []byte("version: 4\nuid: pickup0000001\n")},
+		"cutscenes/pickup.cutscene.yaml": {Data: []byte(cut)},
+	}
+	p := scan(t, fsys)
+	var got []string
+	for _, o := range p.CutsceneObjects {
+		got = append(got, fmt.Sprintf("%s:%d:%d %s %q in %s", o.File, o.Line, o.Column, o.Field, o.Object, o.Scene))
+	}
+	want := []string{
+		`cutscenes/pickup.cutscene.yaml:7:13 cutscene target "cup" in scenes/pickup.scene.yaml`,
+		`cutscenes/pickup.cutscene.yaml:9:43 cutscene parent "hand" in scenes/pickup.scene.yaml`,
+		`cutscenes/pickup.cutscene.yaml:10:43 cutscene parent "hand_b" in scenes/pickup.scene.yaml`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
