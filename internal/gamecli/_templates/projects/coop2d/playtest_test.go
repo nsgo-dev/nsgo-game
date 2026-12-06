@@ -47,11 +47,11 @@ func (coopRunnerBot) Decide(_ int, _ time.Duration, raw any, _ *random.Stream) p
 		return playtest.InputState{}
 	}
 	targetX, targetY := obs.Cfg.Objective.At.X, obs.Cfg.Objective.At.Y
-	reach := obs.Cfg.Objective.Radius - 2
+	reach := max(obs.Cfg.Objective.Radius-2, 0)
 	for _, p := range obs.View.Players {
 		if p.ID != obs.View.You && p.Connected && p.Downed {
 			targetX, targetY = float64(p.X), float64(p.Y)
-			reach = obs.Cfg.ReviveRadius - 2
+			reach = max(obs.Cfg.ReviveRadius-2, 0)
 			break
 		}
 	}

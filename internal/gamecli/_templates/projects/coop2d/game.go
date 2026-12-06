@@ -159,6 +159,7 @@ func (c *roomClient) lobby(*core.Scope) core.Node {
 
 // room shows the room's code, its invite link and every player as this player's view has them.
 func (c *roomClient) room(*core.Scope) core.Node {
+	c.touch.Wake()
 	rows := []core.Node{
 		core.Text{TestID: "room-code", ContentFunc: func() string { _ = c.frame.Get(); return "Room " + c.client().Code() }, Style: core.Style{Color: core.RGB(colorText), FontSize: 24}},
 	}
@@ -445,5 +446,6 @@ func (c *roomClient) drop() {
 		_ = c.session.Close()
 		c.session = nil
 	}
+	c.actions.Reset()
 	c.joined.Set(false)
 }

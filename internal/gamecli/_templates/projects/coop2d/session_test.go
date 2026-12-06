@@ -483,7 +483,7 @@ func TestRoomScreenMovesThePlayerWithTouch(t *testing.T) {
 	var client *roomClient
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return roomScreenWithHook(cx, Launch{Server: srv.url}, func(rc *roomClient) { client = rc })
-	})
+	}, nsgotest.Idiom(core.IdiomDesktop))
 	app.Press("create")
 	app.WaitFor("room-view", 5*time.Second)
 	code, ok := srv.roomOf()
@@ -503,6 +503,9 @@ func TestRoomScreenMovesThePlayerWithTouch(t *testing.T) {
 		}
 		return false
 	})
+	if client.touch.Visible() {
+		t.Fatal("touch controls should stay hidden on desktop until touched")
+	}
 	rightOfPad := core.Point{
 		X: moveFrame.Origin.X + moveFrame.Size.Width*0.85,
 		Y: moveFrame.Origin.Y + moveFrame.Size.Height/2,
@@ -513,6 +516,9 @@ func TestRoomScreenMovesThePlayerWithTouch(t *testing.T) {
 		st, ok := srv.Rules().Room(code)
 		return ok && len(st.Players) == 1 && st.Players[0].Pos.X > start.X
 	})
+	if !client.touch.Visible() {
+		t.Fatal("touch controls did not show after touch")
+	}
 	finger.Lift()
 	app.WaitUntil(5*time.Second, func() bool {
 		st, ok := srv.Rules().Room(code)
@@ -566,19 +572,25 @@ func validateLaunchRoomJoin(t *testing.T, root func(*core.Scope) core.Node, time
 }
 
 func TestRoomScreenJoinsTheInviteLinksRoomOnStart(t *testing.T) {
-	if err := validateLaunchRoomJoin(t, Root, 5*time.Second, ""); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("fresh", func(t *testing.T) {
+		if err := validateLaunchRoomJoin(t, Root, 5*time.Second, ""); err != nil {
+			t.Fatal(err)
+		}
+	})
 	// A ?room= invite link overrides a previously saved session for another room on the same server.
-	if err := validateLaunchRoomJoin(t, Root, 5*time.Second, "OLD001"); err != nil {
-		t.Fatalf("with stale saved room on the same server: %v", err)
-	}
+	t.Run("overrides saved room", func(t *testing.T) {
+		if err := validateLaunchRoomJoin(t, Root, 5*time.Second, "OLD001"); err != nil {
+			t.Fatalf("with stale saved room on the same server: %v", err)
+		}
+	})
 }
 
 func TestLaunchLinkValidationFailsWhenClientIgnoresRoom(t *testing.T) {
 	// A multiplayer client that ignores its launch link's ?room= parameter on start must fail validation.
 	ignoringRoot := func(cx *core.Scope) core.Node {
-		return roomScreen(cx, Launch{Server: defaultServer})
+		l := launch.withLink(cx.AppURL())
+		l.Room = ""
+		return roomScreen(cx, l)
 	}
 	if err := validateLaunchRoomJoin(t, ignoringRoot, 300*time.Millisecond, ""); err == nil {
 		t.Fatal("validation passed for a client that ignored the ?room= launch parameter")
