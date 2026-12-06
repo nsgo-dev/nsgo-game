@@ -627,6 +627,8 @@ func (n *bspNode) allPolygons(dst []*poly) []*poly {
 // normals, UVs, and per-face material IDs.
 type Solid struct {
 	polys []*poly
+	// skipTJunctionHealing keeps bridged polygon caps from repeatedly splitting coincident bridge vertices.
+	skipTJunctionHealing bool
 }
 
 // Empty returns an empty Solid containing no faces.
@@ -648,7 +650,7 @@ func (s *Solid) Clone() *Solid {
 	for i, p := range s.polys {
 		cp[i] = p.clone()
 	}
-	return &Solid{polys: cp}
+	return &Solid{polys: cp, skipTJunctionHealing: s.skipTJunctionHealing}
 }
 
 // WithMaterial returns a copy of s with every face assigned material ID matID.
@@ -717,7 +719,7 @@ func (s *Solid) Transform(m math3d.Mat4) *Solid {
 			out = append(out, np)
 		}
 	}
-	return &Solid{polys: out}
+	return &Solid{polys: out, skipTJunctionHealing: s.skipTJunctionHealing}
 }
 
 type aabb64 struct {
@@ -793,7 +795,7 @@ func (s *Solid) Union(other *Solid) (*Solid, error) {
 		}
 		a := s.Clone()
 		b := other.Clone()
-		return &Solid{polys: append(a.polys, b.polys...)}, nil
+		return &Solid{polys: append(a.polys, b.polys...), skipTJunctionHealing: s.skipTJunctionHealing || other.skipTJunctionHealing}, nil
 	}
 	var bud budget
 	a, err := buildBSP(s.Clone().polys, &bud)
@@ -814,7 +816,7 @@ func (s *Solid) Union(other *Solid) (*Solid, error) {
 	}
 	out := a.allPolygons(nil)
 	out = b.allPolygons(out)
-	return &Solid{polys: out}, nil
+	return &Solid{polys: out, skipTJunctionHealing: s.skipTJunctionHealing || other.skipTJunctionHealing}, nil
 }
 
 // Subtract returns a new Solid representing s \ other.
@@ -857,7 +859,7 @@ func (s *Solid) Subtract(other *Solid) (*Solid, error) {
 		p.flip()
 		out = append(out, p)
 	}
-	return &Solid{polys: out}, nil
+	return &Solid{polys: out, skipTJunctionHealing: s.skipTJunctionHealing || other.skipTJunctionHealing}, nil
 }
 
 // Intersect returns a new Solid representing s ∩ other.
@@ -896,7 +898,7 @@ func (s *Solid) Intersect(other *Solid) (*Solid, error) {
 		p.flip()
 		out = append(out, p)
 	}
-	return &Solid{polys: out}, nil
+	return &Solid{polys: out, skipTJunctionHealing: s.skipTJunctionHealing || other.skipTJunctionHealing}, nil
 }
 
 // FromMesh builds a Solid from an arbitrary render3d.Mesh, assigning matID to
@@ -1075,7 +1077,9 @@ func (s *Solid) ToMesh() Result {
 	if len(tris) == 0 {
 		return Result{}
 	}
-	tris = healTJunctions(tris)
+	if !s.skipTJunctionHealing {
+		tris = healTJunctions(tris)
+	}
 
 	// Deduplicate identical (position, normal, uv) vertices deterministically.
 	type vertKey struct {

@@ -114,6 +114,39 @@ func TestPolygonHolesDepthMode(t *testing.T) {
 	}
 }
 
+func TestPolygonHolesConcaveMultipleCapsPreserveArea(t *testing.T) {
+	outer := vec2s(
+		[2]float32{0.814833, 0}, [2]float32{2.8446443, 1.6423562},
+		[2]float32{1.0337788, 1.7905574}, [2]float32{0, 3.6148167},
+		[2]float32{-0.5575152, 0.96564466}, [2]float32{-3.3840241, 1.9537673},
+		[2]float32{-3.1991532, 0}, [2]float32{-3.369376, -1.9453101},
+		[2]float32{-0.9844844, -1.705182}, [2]float32{0, -3.8702328},
+		[2]float32{0.89557546, -1.5511823}, [2]float32{3.183961, -1.8382607},
+	)
+	holes := [][]math3d.Vec2{
+		vec2s([2]float32{-0.15910715, 0.00025269}, [2]float32{0.083100945, 0.00025269}, [2]float32{0.083100945, 0.14938828}, [2]float32{-0.15910715, 0.14938828}),
+		vec2s([2]float32{0.6471172, -0.36334163}, [2]float32{0.77342045, -0.36334163}, [2]float32{0.77342045, -0.075994216}, [2]float32{0.6471172, -0.075994216}),
+	}
+	solid, err := csg.Polygon{Points: outer, Holes: holes, Mode: csg.PolygonDepth, Depth: 1}.Build()
+	if err != nil {
+		t.Fatalf("concave multi-hole polygon: %v", err)
+	}
+	want := polygonArea(outer) - polygonArea(holes[0]) - polygonArea(holes[1])
+	assertApprox(t, "concave multi-hole cap volume", solid.ToMesh().Volume(), want, 1e-5)
+}
+
+func polygonArea(points []math3d.Vec2) float64 {
+	var area float64
+	for i, p := range points {
+		q := points[(i+1)%len(points)]
+		area += float64(p.X*q.Y - q.X*p.Y)
+	}
+	if area < 0 {
+		area = -area
+	}
+	return area / 2
+}
+
 func TestPolygonMultipleHolesAndConcaveBridging(t *testing.T) {
 	// Concave C-shape with a reflex peninsula protruding near the hole, plus two aligned holes that share max X.
 	cShape := vec2s(

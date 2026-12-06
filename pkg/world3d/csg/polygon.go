@@ -172,11 +172,23 @@ func (p Polygon) Build() (*Solid, error) {
 	}
 	switch p.Mode {
 	case PolygonDepth:
-		return extrudeDepth(capPts, loops, tris, p.Depth)
+		solid, err := extrudeDepth(capPts, loops, tris, p.Depth)
+		if solid != nil && len(holes) > 0 {
+			solid.skipTJunctionHealing = true
+		}
+		return solid, err
 	case PolygonSpin:
-		return extrudeSpin(capPts, loops, tris, p.SpinDegrees, p.SpinSides)
+		solid, err := extrudeSpin(capPts, loops, tris, p.SpinDegrees, p.SpinSides)
+		if solid != nil && len(holes) > 0 {
+			solid.skipTJunctionHealing = true
+		}
+		return solid, err
 	case PolygonPath:
-		return extrudePath(capPts, loops, tris, p.Path, p.Interval, p.Rotation, p.Joined, nil)
+		solid, err := extrudePath(capPts, loops, tris, p.Path, p.Interval, p.Rotation, p.Joined, nil)
+		if solid != nil && len(holes) > 0 {
+			solid.skipTJunctionHealing = true
+		}
+		return solid, err
 	default:
 		return nil, fmt.Errorf("%w: unsupported polygon mode %d", ErrInvalidInput, int(p.Mode))
 	}
