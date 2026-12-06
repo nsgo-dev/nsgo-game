@@ -1,0 +1,1 @@
+- Tests and example asset generators no longer derive fixture paths from `runtime.Caller`, so `-trimpath` keeps diff goldens and pixelfx parity coverage active and generators write into the example directories.

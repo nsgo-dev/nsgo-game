@@ -124,3 +124,7 @@ go tool nsgo check
 包装器提供仓库要求的构建标签、链接器设置和目标检查。CI 在 GitHub 的 Ubuntu 与 macOS runner 上运行 Go 测试，并检查示例和模板。录像与黄金 PNG 应保持小型、确定性并提交到仓库，正常测试不要重新生成黄金图像。
 
 新逻辑先写单元测试，玩家路径再加循环或回放测试，影响渲染时再加黄金或结构化绘制测试。包指南提供 API 细节：[gametest](gametest.md)、[replay](replay.md)、[playtest](playtest.md)、[statedump](statedump.md) 和[确定性](determinism.md)。
+
+### trimpath 下的测试路径
+
+仓库的 fixture 测试和示例资源生成器根据文档规定的工作目录解析路径，因此可安全地使用 `-trimpath` 运行（包括 `go test -trimpath ./pkg/pixelfx/...`）；只有确实缺少嵌套参考模块时，pixelfx 奇偶测试才会跳过。

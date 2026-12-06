@@ -127,3 +127,7 @@ go tool nsgo check
 The wrapper supplies the repository's build tags, linker settings and target checks. CI runs the same Go tests on GitHub's Ubuntu and macOS runners, plus the example and template checks. Keep recordings and golden PNGs small, deterministic and checked in. Never regenerate a golden in the normal test command, since an unexpected visual change must fail visibly.
 
 Start with one unit test for new game logic, add a loop or replay test for the player-visible path, and add a golden or structural draw test when the change affects rendering. The focused package guides remain authoritative for API details: [gametest](gametest.md), [replay](replay.md), [playtest](playtest.md), [statedump](statedump.md) and [Determinism](determinism.md).
+
+### Trimmed test paths
+
+The repository's fixture tests and example asset generators resolve paths from their documented working directories. They remain safe to run with `-trimpath` (including `go test -trimpath ./pkg/pixelfx/...`); pixelfx parity tests only skip when the nested reference module is genuinely absent.
