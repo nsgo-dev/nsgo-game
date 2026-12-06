@@ -11,9 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// ssrClearNormalRoughness clears the view-space normal+roughness target to
-// encoded view normal (0, 0, 1) and roughness 1.0 so pixels not written by any
-// opaque surface (such as the sky or transparent-only regions) never reflect.
+// ssrClearNormalRoughness clears the view-space normal+roughness target to encoded view normal (0, 0, 1) and roughness 1.0 so pixels not written by any opaque surface (such as the sky or transparent-only regions) never reflect.
 var ssrClearNormalRoughness = core.RGBA(0x8080ff, 1)
 
 var ssrNormalRoughnessWGSL = render3d.CameraWGSL + `
@@ -250,27 +248,16 @@ func (s *ssrState) close() error {
 	return err
 }
 
-// HasSSR reports whether the renderer will draw screen-space reflections in RecordPost:
-// Built.Environment.HasSSR is true and the renderer is open and using ShadingLit.
+// HasSSR reports whether the renderer will draw screen-space reflections in RecordPost: Built.Environment.HasSSR is true and the renderer is open and using ShadingLit.
 func (r *Renderer) HasSSR() bool {
 	return r != nil && !r.closed && r.cam != nil && r.built != nil && r.built.Environment.HasSSR && r.shading != ShadingUnlit
 }
 
-// RecordPost runs the scene environment's post-processing step (currently screen-space reflections
-// from Built.Environment.SSR) against the single-sampled scene color and depth textures produced
-// by RecordScene (or DrawSky and Draw with DepthStoreOp: gpu.StoreStore), writing the result into
-// dst (or the swapchain when dst is nil).
+// RecordPost runs the scene environment's post-processing step (currently screen-space reflections from Built.Environment.SSR) against the single-sampled scene color and depth textures produced by RecordScene (or DrawSky and Draw with DepthStoreOp: gpu.StoreStore), writing the result into dst (or the swapchain when dst is nil).
 //
-// When HasSSR is true, RecordPost records a depth-tested view-space normal+roughness pass over the
-// opaque draw items (respecting each material's scalar roughness multiplied by roughnessMap or
-// ormMap G, excluding transparent surfaces) and evaluates render3d.SSRPass.ApplyWithNormals using
-// Built.Environment.SSR and the prepared camera's projection. Its GPU resources are created lazily,
-// resized to match color and depth when the viewport resizes, and released by Renderer.Close.
+// When HasSSR is true, RecordPost records a depth-tested view-space normal+roughness pass over the opaque draw items (respecting each material's scalar roughness multiplied by roughnessMap or ormMap G, excluding transparent surfaces) and evaluates render3d.SSRPass.ApplyWithNormals using Built.Environment.SSR and the prepared camera's projection. Its GPU resources are created lazily, resized to match color and depth when the viewport resizes, and released by Renderer.Close.
 //
-// When HasSSR is false (for example ssr.enabled: false, ShadingUnlit, or after
-// Environment.ForQuality(quality.DefaultPreset(quality.Low))), RecordPost skips the normal+roughness
-// and SSR passes; if dst differs from color it copies color into dst unchanged, so callers that
-// always render into an offscreen target and call RecordPost still produce the unreflected frame.
+// When HasSSR is false (for example ssr.enabled: false, ShadingUnlit, or after Environment.ForQuality(quality.DefaultPreset(quality.Low))), RecordPost skips the normal+roughness and SSR passes; if dst differs from color it copies color into dst unchanged, so callers that always render into an offscreen target and call RecordPost still produce the unreflected frame.
 func (r *Renderer) RecordPost(target render3d.ShadowPassTarget, color, depth, dst *gpu.Texture) error {
 	if r == nil || r.closed || r.cam == nil {
 		return errors.New("scenemodel: RecordPost on a closed renderer")
@@ -516,8 +503,7 @@ func (r *Renderer) buildSSRNormalPipelines(depthFmt gpu.TextureFormat) error {
 	return nil
 }
 
-// prepareSSRRoughnessGroups lazily uploads linear roughness/ORM textures for any opaque material
-// in the current plan that carries one, before the normal+roughness render pass begins.
+// prepareSSRRoughnessGroups lazily uploads linear roughness/ORM textures for any opaque material in the current plan that carries one, before the normal+roughness render pass begins.
 func (r *Renderer) prepareSSRRoughnessGroups() error {
 	for _, rd := range r.plan.Opaque {
 		if rd.PipelineID == fogVolumePipelineID {

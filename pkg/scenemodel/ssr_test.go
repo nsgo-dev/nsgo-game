@@ -521,8 +521,7 @@ func TestSSRFullAndNoGPUComputeProfiles(t *testing.T) {
 	assertReference(t, gametest.GoldenPath("", "ssr_glossy_floor"), noCompute1)
 }
 
-// ssrNoopPassRecorder satisfies render3d.ShadowPassTarget without software encoder command-buffer
-// allocations so steady-state Go heap allocations in Renderer.RecordPost can be measured directly.
+// ssrNoopPassRecorder satisfies render3d.ShadowPassTarget without software encoder command-buffer allocations so steady-state Go heap allocations in Renderer.RecordPost can be measured directly.
 type ssrNoopPassRecorder struct {
 	pass gpu.RenderPass
 }
