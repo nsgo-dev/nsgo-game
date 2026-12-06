@@ -149,6 +149,7 @@ Clip easing is `linear` (the default), `easeIn`, `easeOut`, `easeInOut` or `hold
 | `ik` (3D, scene v4+) | `id`, `name`, `kind`, `upper`, `lower`, `end` or `chain` (scene object IDs, each the child of the one before), optional `limits` (with `upper`, `lower` and `end` only), `solver`, `iterations`, `tolerance` (with `chain` only), `clips` | Exactly one of `target` (scene object ID) or `targetPos` (`[x, y, z]` world point), `pole` (`[x, y, z]` world point, required with `upper`, `lower` and `end`, optional with `chain`), optional `easeIn`, `easeOut`, `easing`. A `chain` uses FABRIK by default or `solver: ccd`; `iterations` is 1..64 and `tolerance` is a non-negative world distance. See Two-bone IK tracks (3D) and IK chains below. |
 | `aim` (3D, scene v4+) | `id`, `name`, `kind`, `target` (scene object ID), `clips` | Exactly one of `target` and `targetPos`, optional `offset`, `axis: full|yaw`, `easeIn`, `easeOut`, `easing`; turns the object's local -Z axis toward the target. |
 | `splineik` (3D, scene v4+) | `id`, `name`, `kind`, `chain` (two or more scene object IDs, root first, each the child of the one before), `clips` | `path` (`Path3D` scene object ID), optional `distance`, `toDistance` (arc lengths in scene units), `easeIn`, `easeOut`, `easing`. See Spline IK tracks (3D) below. |
+| `simulation` (3D, scene v4+) | `id`, `name`, `kind`, `clips` (no `target`; clips may not overlap) | `start`, `duration` (at most `60s`), optional `hold` (defaults to `true`: keeps the final simulated pose after the clip; `false` returns to the initial snapshot pose). Replays `Scene3DTarget.Physics` at 60 Hz. See Rigid-body simulation tracks (3D) below. |
 | `<namespace>.<name>` | `id`, `name`, `kind`, optional `target`, `clips` | Registered via `cutscene.RegisterTrackKind(spec)`; clip parameters live under `custom:` (deterministic key order) with optional `easeIn`, `easeOut`, `easing` and `hold`. |
 
 An `aim` track turns a scene object's local -Z axis toward a moving scene object or world point on every `Update` and `Seek`. `axis: yaw` turns only around +Y, preserving pitch and roll. Aim tracks require 3D scene objects and reject the object itself or a descendant as a target.
@@ -277,6 +278,28 @@ A `kind: splineik` track lays a chain of scene objects of any length along a `Pa
 - The solve writes the root's local position and the local rotation of every joint but the tip, which keeps its own rotation; each rotation is the smallest turn that lays its bone along the path. They are reset to their values at `NewTimelinePlayer` at the start of every frame, so `Seek(t)` gives the same pose as stepping to `t` and `Reset` restores the chain, as for `ik` tracks. The track is solved after actor, animation, activation, aim and `ik` tracks, in file order, and before camera tracks, so a chain ancestor that an actor track moves in the same frame is followed.
 - The path is read once, at its pose when `NewTimelinePlayer` runs, as for `dolly` and `move3d`; its points' `tilt` does not roll the chain. Every joint but the tip must scale every axis alike; ancestors may have any scale, though a non-uniformly scaled ancestor stretches the bones away from the path.
 - `splineik` tracks are 3D only. `Parse` refuses a `chain` of fewer than two objects or with a blank or repeated entry, `chain` on other track kinds, `target`, `upper`, `lower` or `end` on a `splineik` track, a clip without `path`, a non-finite `distance` or `toDistance`, `distance` or `toDistance` on other track kinds, and any field of another track kind on a clip, such as `offset`. `NewTimelinePlayer` and `game check` refuse a chain object the scene does not have, a joint that is not the direct child of the one before, a joint other than the tip with non-uniform scale, and a `path` that is not a `Path3D` object, at `tracks[i].chain[k]` and `tracks[i].clips[j].path`.
+
+### Rigid-body simulation tracks (3D)
+
+A `kind: simulation` track replays a deterministic `physics3d.World` from an initial snapshot to the timeline time, so tumbling crates, falling debris and other rigid-body motion stay a pure function of time under both `Update` and arbitrary out-of-order `Seek`.
+
+```yaml
+- id: sim
+  name: Simulation
+  kind: simulation
+  clips:
+    - id: fall
+      start: 500ms
+      duration: 2.5s
+      hold: true   # default true; set hold: false to restore the initial pose after the clip
+```
+
+- **Target binding (`Scene3DTarget.Physics` and `PhysicsBodies`)**: pass the `*physics3d.World` in `Scene3DTarget.Physics` and map scene object IDs to `*physics3d.Body` in `Scene3DTarget.PhysicsBodies`. When `Physics` is nil, `NewTimelinePlayer` fails with an error naming the simulation track (`tracks[i].kind`). `NewTimelinePlayer` calls `World.Save()` once to record the initial snapshot.
+- **60 Hz fixed step and 60 s cap**: each clip runs in clip-local time (`t = 0` at `start` is the initial snapshot). At clip-local time `s`, the target step count is `floor(s / (1/60 s))` whole steps of `1/60 s` (no partial remainder step), capped at 3600 steps (60 s). `Parse` refuses clip durations above `60s`, overlapping clips on the same track, a track-level `target`, and any clip field other than `start`, `duration`, `hold`, `id` and `label`.
+- **Snapshot cache**: while advancing forward, the player caches `World.Save()` snapshots every 30 steps (0.5 s, bounded memory per clip). Forward playback steps from the current step; backward seeks and out-of-order jumps restore the nearest cached snapshot at or before the target step and replay from there, keeping random `Seek` O(30) steps per frame and bit-identical (`World.Checksum()`) to stepped playback.
+- **Pose write-back, `hold`, `Reset` and `Skip`**: after each evaluation, every bound body's `Pos` and `Rot` are written to its `scene3d.Node` (resolved via `Scene3DTarget.Node` or `Built.Objects`) and scene object doc while leaving scale untouched. Before a clip starts, the initial snapshot pose is applied. After a clip ends, `hold: true` (the default) keeps the final simulated pose; `hold: false` returns to the initial snapshot pose. `Reset` restores the initial snapshot and `Skip` evaluates the final pose at `length`.
+- **Evaluation order and kinematic bodies**: simulation tracks run **first** on every frame, before `actor`, `animation`, `activation`, `aim`, `ik`, `splineik` and `camera` tracks. An actor, animation or IK clip driving the same object in the same frame overwrites the physics pose after simulation runs. Bound bodies with `Kinematic: true` read their world `Pos` and `Rot` from those tracks at each fixed simulation step before `World.Step` runs, so animated kinematic movers deterministically push dynamic bodies.
+- **`simulation` tracks are 3D only**: `Parse` rejects mixing them with 2D actions, `NewTimelinePlayer` and `game check` reject 2D or pre-v4 scenes, and `game check` warns when the referenced scene has no `body3d` objects.
 
 ### Signal markers, activation, animation, control and custom tracks
 
@@ -416,6 +439,7 @@ Unlike video cutscenes, `PlayTimeline` leaves `Options.Loop` and `Options.Mixer`
 - Refuses 2D-only actions (`hold`, `pan`, `follow`, `walk`, `drop`, `patrol`) in a 3D scene and 3D-only actions (`shot`, `move`, `orbit`, `dolly`, `useCamera`, `move3d`) in a 2D or pre-v4 scene, naming the clip.
 - Verifies that an `ik` track runs against a v4+ 3D scene, that its `upper`, `lower`, `end` and clip `target` objects exist, that each joint is the direct child of the one before, and that no clip `target` is part of the chain or below it.
 - Verifies that a `splineik` track runs against a v4+ 3D scene, that its `chain` objects exist, that each is the direct child of the one before, that every joint but the tip scales every axis alike, and that each clip `path` names a `Path3D` object.
+- Verifies that a `simulation` track runs against a v4+ 3D scene and warns when the scene has no `body3d` objects.
 - Detects recursive nested cutscene cycles and nesting beyond `cutscene.MaxNestingDepth`.
 - Verifies that every dialogue clip `line` ID exists in the project's YAML localization string tables (`l10n.ParseYAML`), reporting missing IDs with file and line.
 

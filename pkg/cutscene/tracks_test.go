@@ -496,7 +496,7 @@ func TestAnimationTrackEaseInOutHoldAndScrubbing(t *testing.T) {
 				Start:     cutscene.Duration(1 * time.Second),
 				Duration:  cutscene.Duration(2 * time.Second),
 				Animation: "anims/wave.anim.yaml",
-				Hold:      true,
+				Hold:      new(true),
 			}},
 		}},
 	}

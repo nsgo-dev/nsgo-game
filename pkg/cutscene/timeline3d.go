@@ -9,6 +9,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/anim3d"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/physics3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
@@ -52,6 +53,10 @@ type Scene3DTarget struct {
 	Far float32
 	// OnActorPose3D, when non-nil, is called whenever a 3D actor's position or yaw is applied (pos in world/local meters, yaw in radians around +Y where 0 faces -Z).
 	OnActorPose3D func(actorID string, pos math3d.Vec3, yaw float32)
+	// Physics, when non-nil, is the deterministic 3D rigid-body world replayed by "simulation" tracks from an initial World.Save snapshot taken in NewTimelinePlayer.
+	Physics *physics3d.World
+	// PhysicsBodies maps scene object IDs to bodies in Physics whose world Pos and Rot are synchronized with their scene3d.Nodes (and scene objects) during "simulation" tracks.
+	PhysicsBodies map[string]*physics3d.Body
 }
 
 // actorPose3D is a 3D actor's evaluated transform. rot is the full rotation written to a built node; yaw is the heading move3d clips turn, applied on top of rot around +Y so pitch and roll survive a yaw-only clip. rotKeyed and scaleKeyed record that a clip keyed toRot or toScale, so the doc writes its full rotation or scale rather than only rotY.
@@ -134,7 +139,10 @@ func objectHas3DFeatures(o *sceneformat.ObjectDoc) bool {
 		o.RotY != 0 ||
 		o.RotZ != 0 ||
 		o.ScaleZ != nil ||
-		o.Depth != 0
+		o.Depth != 0 ||
+		o.Components[sceneformat.Body3DComponentName] != nil ||
+		o.Components[sceneformat.Collider3DComponentName] != nil ||
+		o.Components[sceneformat.Trigger3DComponentName] != nil
 }
 
 // path3DCurve adapts a sceneformat.Path3DDoc transformed into world space to arc-length parameterized Bezier evaluation.
@@ -300,7 +308,7 @@ func lerpAngleRad(from, to float32, t float64) float32 {
 func cutsceneHasDimensions(c Cutscene) (has2D, has3D bool) {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK {
+		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackSimulation {
 			has3D = true
 		}
 		for ci := range tr.Clips {
@@ -432,6 +440,9 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 				resolveID(cl.Path)
 			}
 		}
+		for id := range s3.PhysicsBodies {
+			resolveID(id)
+		}
 	}
 
 	// Configure default projection settings.
@@ -538,6 +549,10 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 			if err := p.initSplineIKTrack(ti, tr, hasScene3D); err != nil {
 				return err
 			}
+		case TrackSimulation:
+			if err := p.initSimulationTrack(ti, tr); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -546,7 +561,7 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if !sceneIs3D && (tr.Kind == TrackIK || tr.Kind == TrackSplineIK) {
+		if !sceneIs3D && (tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackSimulation) {
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (%s): %s tracks are not valid in a 2D scene", ti, tr.Kind, tr.Kind))
 		}
 		for ci := range tr.Clips {
@@ -565,7 +580,7 @@ func firstDimensionMismatchError(c Cutscene, sceneIs3D bool) error {
 func first3DVersionError(c Cutscene, version int) error {
 	for ti := range c.Tracks {
 		tr := &c.Tracks[ti]
-		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK {
+		if tr.Kind == TrackIK || tr.Kind == TrackAim || tr.Kind == TrackSplineIK || tr.Kind == TrackSimulation {
 			return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d (%s): %s tracks require a version 4+ 3D scene, got scene version %d", ti, tr.Kind, tr.Kind, version))
 		}
 		for ci := range tr.Clips {
@@ -726,8 +741,25 @@ func (p *TimelinePlayer) ActorPose3D(actorID string) (pos math3d.Vec3, yaw float
 	return v.pos, v.yaw, ok
 }
 
+func (p *TimelinePlayer) restoreBasePose3D() {
+	p.restoreIKJoints()
+	p.restoreAimTracks()
+	p.restoreSplineIKJoints()
+	for _, id := range p.touchedOrder {
+		p.restoreObjectSnapshot(id)
+		if snap := p.initObjects[id]; snap != nil && snap.touchedByAnimation {
+			if n, initTr := p.nodes3D[id], p.initNodes3D[id]; n != nil {
+				n.Local = initTr
+			}
+		}
+	}
+}
+
 func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) {
-	// 1. Evaluate 3D actors first so camera tracks can target their live positions.
+	// 0. Evaluate simulation tracks first so actor, animation, activation and IK tracks overwrite physics poses on the same object, and camera tracks see live simulated bodies.
+	p.evalSimulations(at)
+
+	// 1. Evaluate 3D actors next so camera tracks can target their live positions.
 	for _, id := range p.actorOrder {
 		pose, state, crossfade := p.evalActor3D(id, at)
 		p.curActors3D[id] = pose
@@ -878,6 +910,9 @@ func (p *TimelinePlayer) evalActor3D(id string, at time.Duration) (actorPose3D, 
 
 func (p *TimelinePlayer) writeActor3D(id string, pose actorPose3D) {
 	if !pose.moved {
+		if p.sim != nil && p.sim.boundIDs[id] {
+			return
+		}
 		if n := p.nodes3D[id]; n != nil {
 			if initTr, ok := p.initNodes3D[id]; ok {
 				n.Local = initTr
@@ -1154,6 +1189,7 @@ func (p *TimelinePlayer) reset3D() {
 			initD.restore(o)
 		}
 	}
+	p.resetSimulation()
 	for _, id := range p.actorOrder {
 		initPose := p.initActors3D[id]
 		p.curActors3D[id] = initPose

@@ -1619,7 +1619,7 @@ func cutsceneClipInspector(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 											l10n.Param("easeOut", formatCutsceneSecCompact(time.Duration(cl.EaseOut))),
 										))
 									}
-									if cl.Hold {
+									if cl.Hold != nil && *cl.Hold {
 										lines = append(lines, ed.T("cutscene.animationHold"))
 									} else {
 										lines = append(lines, ed.T("cutscene.animationRestore"))

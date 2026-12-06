@@ -110,6 +110,8 @@ const (
 	TrackAim TrackKind = "aim"
 	// TrackSplineIK lays a chain of 3D scene objects of any length along a Path3D, each the direct child of the one before, keeping every bone's length; sliding the chain's distance along the path gives crawling motion. 3D scenes only.
 	TrackSplineIK TrackKind = "splineik"
+	// TrackSimulation replays a physics3d rigid-body simulation from an initial snapshot to timeline time at a fixed 60 Hz step. 3D scenes only.
+	TrackSimulation TrackKind = "simulation"
 )
 
 // SkipBehavior controls whether an unfired signal marker still fires when the player skips the cutscene.
@@ -242,13 +244,13 @@ func (e Easing) At(u float64) float64 {
 	}
 }
 
-// Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik or a registered custom kind) holding timed clips or signal markers.
+// Track is one lane on a timeline cutscene (camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, simulation or a registered custom kind) holding timed clips or signal markers.
 type Track struct {
 	// ID optionally identifies the track for tools and editors; non-empty track IDs must be unique within the cutscene.
 	ID string `yaml:"id,omitempty"`
 	// Name is an optional human-readable display label for the track.
 	Name string `yaml:"name,omitempty"`
-	// Kind selects what the track drives: "camera", "actor", "dialogue", "sound", "music", "signal", "activation", "animation", "control", "ik", "aim", "splineik" or a registered "<namespace>.<name>" track kind.
+	// Kind selects what the track drives: "camera", "actor", "dialogue", "sound", "music", "signal", "activation", "animation", "control", "ik", "aim", "splineik", "simulation" or a registered "<namespace>.<name>" track kind.
 	Kind TrackKind `yaml:"kind" schema:"required,minLength=1"`
 	// Target is the scene object ID driven by an "actor", "activation" or "animation" track (required for those kinds), or an optional target object ID on a "control" or custom track.
 	Target string `yaml:"target,omitempty"`
@@ -392,8 +394,8 @@ type Clip struct {
 	EaseIn Duration `yaml:"easeIn,omitempty"`
 	// EaseOut is the blend-out duration at the end of an "animation", "ik" or custom track clip, as a Go duration string such as "200ms".
 	EaseOut Duration `yaml:"easeOut,omitempty"`
-	// Hold keeps the clip's final pose after an "animation" or custom track clip ends instead of restoring the pre-clip values.
-	Hold bool `yaml:"hold,omitempty"`
+	// Hold keeps the clip's final pose after an "animation", "simulation" or custom track clip ends instead of restoring the pre-clip values (defaults to false on animation and custom tracks, and true on simulation tracks).
+	Hold *bool `yaml:"hold,omitempty"`
 	// TargetPos is the world point [x, y, z] an "ik" or "aim" clip uses instead of a target object.
 	TargetPos *[3]float32 `yaml:"targetPos,omitempty,flow"`
 	// Axis selects full 3D aiming or yaw-only aiming. Empty means full.
@@ -410,6 +412,14 @@ type Clip struct {
 	Particles string `yaml:"particles,omitempty"`
 	// Custom holds arbitrary structured fields validated and consumed by a game-registered custom track kind, encoded in deterministic sorted key order.
 	Custom map[string]any `yaml:"custom,omitempty"`
+}
+
+// effectiveHold reports whether c keeps its final pose after the clip ends, using defaultHold when c.Hold is nil.
+func (c Clip) effectiveHold(defaultHold bool) bool {
+	if c.Hold != nil {
+		return *c.Hold
+	}
+	return defaultHold
 }
 
 // MarshalYAML encodes c with Custom map keys sorted in deterministic lexicographical order.
@@ -712,7 +722,7 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 	var customSpec TrackKindSpec
 	isCustom := false
 	switch tr.Kind {
-	case TrackCamera, TrackActor, TrackDialogue, TrackSound, TrackMusic, TrackSignal, TrackActivation, TrackAnimation, TrackControl, TrackIK, TrackAim, TrackSplineIK:
+	case TrackCamera, TrackActor, TrackDialogue, TrackSound, TrackMusic, TrackSignal, TrackActivation, TrackAnimation, TrackControl, TrackIK, TrackAim, TrackSplineIK, TrackSimulation:
 	default:
 		if spec, ok := LookupTrackKind(tr.Kind); ok {
 			customSpec = spec
@@ -726,8 +736,8 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 		} else {
 			return loaderr.Errorf(
 				loaderr.Join(tPath, "kind"),
-				"set kind to camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim or a registered <namespace>.<name> kind",
-				"cutscene: track %d: unknown kind %q (want camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim or a registered <namespace>.<name> kind)", ti, tr.Kind,
+				"set kind to camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, simulation or a registered <namespace>.<name> kind",
+				"cutscene: track %d: unknown kind %q (want camera, actor, dialogue, sound, music, signal, activation, animation, control, ik, aim, splineik, simulation or a registered <namespace>.<name> kind)", ti, tr.Kind,
 			)
 		}
 	}
@@ -767,6 +777,10 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 		}
 	case TrackSplineIK:
 		if err := checkSplineIKTrack(ti, tr, seen2D, seen3D); err != nil {
+			return err
+		}
+	case TrackSimulation:
+		if err := checkSimulationTrack(ti, tr, seen2D, seen3D); err != nil {
 			return err
 		}
 	default:
@@ -1019,6 +1033,8 @@ func checkClip(ti, ci int, tr *Track, cl *Clip, length time.Duration, clipIDs ma
 		return checkAimClip(cPath, prefix, cl)
 	case TrackSplineIK:
 		return checkSplineIKClip(cPath, prefix, cl)
+	case TrackSimulation:
+		return checkSimulationClip(cPath, prefix, cl)
 	}
 	return nil
 }
@@ -1050,7 +1066,7 @@ func hasAny3DFields(cl *Clip) bool {
 }
 
 func hasExtendedClipFields(cl *Clip) bool {
-	return cl.Animation != "" || cl.EaseIn != 0 || cl.EaseOut != 0 || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl)
+	return cl.Animation != "" || cl.EaseIn != 0 || cl.EaseOut != 0 || cl.Hold != nil || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl)
 }
 
 // hasIKClipFields reports whether cl sets a field only ik, aim or splineik clips use.
@@ -1083,7 +1099,7 @@ func hasAimOther3DFields(cl *Clip) bool {
 }
 
 func checkAimClip(cPath, prefix string, cl *Clip) error {
-	if cl.Action != "" || has2DCameraFields(cl) || hasAimOther3DFields(cl) || has3DActorFields(cl) || cl.State != "" || cl.Crossfade != 0 || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || cl.Pole != nil || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 {
+	if cl.Action != "" || has2DCameraFields(cl) || hasAimOther3DFields(cl) || has3DActorFields(cl) || cl.State != "" || cl.Crossfade != 0 || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold != nil || cl.Cutscene != "" || cl.Particles != "" || cl.Pole != nil || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 {
 		return loaderr.Errorf(cPath, "keep only target or targetPos, offset, axis, easeIn, easeOut and easing on an aim clip", "%s (aim): uses fields belonging to another track kind", prefix)
 	}
 	hasTarget := strings.TrimSpace(cl.Target) != ""
@@ -1428,7 +1444,7 @@ func checkAnimationClip(cPath, prefix string, cl *Clip) error {
 }
 
 func checkControlClip(cPath, prefix string, cl *Clip) error {
-	if cl.Easing != "" || cl.Action != "" || cl.FromX != nil || cl.FromY != nil || cl.ToX != nil || cl.ToY != nil || cl.Zoom != nil || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.EaseIn != 0 || cl.EaseOut != 0 || cl.Hold || len(cl.Custom) > 0 || hasIKClipFields(cl) {
+	if cl.Easing != "" || cl.Action != "" || cl.FromX != nil || cl.FromY != nil || cl.ToX != nil || cl.ToY != nil || cl.Zoom != nil || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.EaseIn != 0 || cl.EaseOut != 0 || cl.Hold != nil || len(cl.Custom) > 0 || hasIKClipFields(cl) {
 		return loaderr.Errorf(cPath, "remove fields that do not belong on a control clip", "%s (control): uses fields belonging to another track kind", prefix)
 	}
 	hasCut := strings.TrimSpace(cl.Cutscene) != ""
@@ -1598,7 +1614,7 @@ func checkSplineIKTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 
 // checkIKClip checks an ik clip: exactly one of target or targetPos, a pole, optional easeIn and easeOut, and no field of another track kind.
 func checkIKClip(cPath, prefix string, tr *Track, cl *Clip) error {
-	if cl.Action != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 {
+	if cl.Action != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold != nil || cl.Cutscene != "" || cl.Particles != "" || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 {
 		return loaderr.Errorf(cPath, "keep only target or targetPos, pole, easeIn, easeOut and easing on an ik clip", "%s (ik): uses fields belonging to another track kind", prefix)
 	}
 	hasTarget := strings.TrimSpace(cl.Target) != ""
@@ -1615,7 +1631,7 @@ func checkIKClip(cPath, prefix string, tr *Track, cl *Clip) error {
 func checkSplineIKClip(cPath, prefix string, cl *Clip) error {
 	other3D := *cl
 	other3D.Path = ""
-	if cl.Action != "" || cl.Target != "" || cl.TargetPos != nil || cl.Pole != nil || cl.Axis != "" || has2DCameraFields(cl) || hasAny3DFields(&other3D) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 {
+	if cl.Action != "" || cl.Target != "" || cl.TargetPos != nil || cl.Pole != nil || cl.Axis != "" || has2DCameraFields(cl) || hasAny3DFields(&other3D) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold != nil || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 {
 		return loaderr.Errorf(cPath, "keep only path, distance, toDistance, easeIn, easeOut and easing on a splineik clip", "%s (splineik): uses fields belonging to another track kind", prefix)
 	}
 	if strings.TrimSpace(cl.Path) == "" {
@@ -1625,6 +1641,30 @@ func checkSplineIKClip(cPath, prefix string, cl *Clip) error {
 		return loaderr.Errorf(loaderr.Join(cPath, "easing"), "use linear, easeIn, easeOut or easeInOut on a splineik clip", "%s (splineik): easing hold is not valid on splineik clips", prefix)
 	}
 	return checkEaseBlend(cPath, prefix, "splineik", cl)
+}
+
+// checkSimulationTrack checks a simulation track: no target, and only in 3D cutscenes.
+func checkSimulationTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
+	tPath := loaderr.Path("tracks", ti)
+	if tr.Target != "" {
+		return loaderr.Errorf(loaderr.Join(tPath, "target"), "remove target from simulation tracks", "cutscene: track %d (simulation): target is not valid on simulation tracks", ti)
+	}
+	if *seen2D {
+		return loaderr.Errorf(loaderr.Join(tPath, "kind"), "use simulation tracks only in a 3D cutscene, or remove the 2D actions", "cutscene: track %d (simulation): simulation tracks are 3D only and the cutscene uses 2D actions", ti)
+	}
+	*seen3D = true
+	return nil
+}
+
+// checkSimulationClip checks a simulation clip: duration at most 60s, optional hold, and no field of another track kind.
+func checkSimulationClip(cPath, prefix string, cl *Clip) error {
+	if cl.Easing != "" || cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.EaseIn != 0 || cl.EaseOut != 0 || cl.Cutscene != "" || cl.Particles != "" || cl.Axis != "" || hasIKClipFields(cl) || len(cl.Custom) > 0 {
+		return loaderr.Errorf(cPath, "keep only start, duration and optional hold on a simulation clip", "%s (simulation): uses fields belonging to another track kind", prefix)
+	}
+	if time.Duration(cl.Duration) > maxSimulationClipDuration {
+		return loaderr.Errorf(loaderr.Join(cPath, "duration"), "set simulation clip duration to at most 60s", "%s (simulation): duration %v exceeds maximum %v", prefix, time.Duration(cl.Duration), maxSimulationClipDuration)
+	}
+	return nil
 }
 
 func checkCustomClip(cPath, prefix string, tr *Track, cl *Clip, spec TrackKindSpec) error {

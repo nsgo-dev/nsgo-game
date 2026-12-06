@@ -149,6 +149,7 @@ tracks:
 | `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end` 或 `chain`（场景对象 ID，每个都是前一个的子对象），可选 `limits`（仅限 `upper`、`lower`、`end` 形式）、`solver`、`iterations`、`tolerance`（仅限 `chain` 形式），`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（`[x, y, z]` 世界坐标点，使用 `upper`、`lower`、`end` 时必填，使用 `chain` 时可选），可选 `easeIn`、`easeOut`、`easing`。`chain` 默认使用 FABRIK，也可用 `solver: ccd`，`iterations` 为 1..64，`tolerance` 为非负世界距离。见下文“两段骨骼 IK 轨道（3D）”与 IK 链。 |
 | `aim`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 在 `target` 与 `targetPos` 中二选一，可选 `offset`、`axis: full|yaw`、`easeIn`、`easeOut`、`easing`。使对象的 -Z 轴朝向目标。 |
 | `splineik`（3D，场景 v4+） | `id`、`name`、`kind`、`chain`（两个或更多场景对象 ID，根关节在前，每个都是前一个的子对象）、`clips` | `path`（`Path3D` 场景对象 ID），可选 `distance`、`toDistance`（以场景单位计的弧长）、`easeIn`、`easeOut`、`easing`。见下文“3D 样条 IK 轨道”。 |
+| `simulation`（3D，场景 v4+） | `id`、`name`、`kind`、`clips`（不含 `target`；片段不可重叠） | `start`、`duration`（最长 `60s`），可选 `hold`（默认 `true`：片段结束后保持最终模拟姿态；`false` 恢复初始快照姿态）。以 60 Hz 固定步长重放 `Scene3DTarget.Physics`。见下文“3D 刚体模拟轨道”。 |
 | `<namespace>.<name>` | `id`、`name`、`kind`，可选 `target`、`clips` | 通过 `cutscene.RegisterTrackKind(spec)` 注册；片段参数写在 `custom:` 下（确定性键序），可选 `easeIn`、`easeOut`、`easing` 与 `hold`。 |
 
 `kind: aim` 轨道在每次 `Update` 与 `Seek` 中让场景对象的本地 -Z 轴朝向移动目标或世界坐标点。`axis: yaw` 只绕 +Y 旋转，保留俯仰与滚转；对象与目标必须是 3D 场景对象，且不能把自身或子对象作为目标。
@@ -277,6 +278,28 @@ tracks:
 - 求解写入根关节的局部位置，以及除末端外每个关节的局部旋转，末端保留自身的旋转；每个旋转都是让该段骨骼沿路径摆放的最小转动。每一帧开始时它们都会重置为 `NewTimelinePlayer` 时的值，因此 `Seek(t)` 与逐步推进到 `t` 得到相同姿态，`Reset` 会还原链条，与 `ik` 轨道相同。该轨道按文件顺序在 actor、animation、activation、aim 与 `ik` 轨道之后、相机轨道之前求解，因此能在同一帧内跟随 actor 轨道移动的链条祖先。
 - 路径只读取一次，取 `NewTimelinePlayer` 运行时的姿态，与 `dolly` 和 `move3d` 相同；路径点的 `tilt` 不会让链条滚转。除末端外每个关节的各轴缩放必须相同；祖先可以有任意缩放，但非均匀缩放的祖先会把骨骼拉离路径。
 - `splineik` 轨道只用于 3D。`Parse` 拒绝少于两个对象、含空白或重复条目的 `chain`，其他轨道类型上的 `chain`，`splineik` 轨道上的 `target`、`upper`、`lower` 或 `end`，缺少 `path` 的片段，非有限的 `distance` 或 `toDistance`，其他轨道类型上的 `distance` 或 `toDistance`，以及片段上属于其他轨道类型的字段（例如 `offset`）。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的链条对象、并非前一个关节直接子对象的关节、末端以外缩放非均匀的关节，以及不是 `Path3D` 对象的 `path`，字段路径为 `tracks[i].chain[k]` 与 `tracks[i].clips[j].path`。
+
+### 3D 刚体模拟轨道
+
+`kind: simulation` 轨道从初始快照确定性地重放 `physics3d.World` 到当前时间轴时刻，使倾倒的箱子、坠落的碎片等刚体运动在 `Update` 与任意乱序 `Seek` 下都纯粹是时间轴时刻的函数。
+
+```yaml
+- id: sim
+  name: Simulation
+  kind: simulation
+  clips:
+    - id: fall
+      start: 500ms
+      duration: 2.5s
+      hold: true   # 默认 true；设为 hold: false 可在片段结束后恢复初始姿态
+```
+
+- **目标绑定（`Scene3DTarget.Physics` 与 `PhysicsBodies`）**：在 `Scene3DTarget.Physics` 中传入 `*physics3d.World`，在 `Scene3DTarget.PhysicsBodies` 中将场景对象 ID 映射到对应的 `*physics3d.Body`。若 `Physics` 为 nil，`NewTimelinePlayer` 会返回指明该模拟轨道的错误（`tracks[i].kind`）。`NewTimelinePlayer` 会调用一次 `World.Save()` 记录初始快照。
+- **60 Hz 固定步长与 60 秒上限**：每个片段使用片段局部时间（`start` 处 `t = 0` 即初始快照）。在片段局部时间 `s`，目标步数为 `floor(s / (1/60 s))` 个完整的 `1/60 s` 步长（不执行不足一步的小数余量步），上限为 3600 步（60 秒）。`Parse` 拒绝超过 `60s` 的片段时长、同一轨道上重叠的片段、轨道级 `target`，以及除 `start`、`duration`、`hold`、`id`、`label` 以外的任何片段字段。
+- **快照缓存**：向前推进时，播放器每隔 30 步（0.5 秒，每个片段占用有界内存）缓存一份 `World.Save()` 快照。向前播放从当前步继续推进；向后 Seek 或跨段跳转会恢复不晚于目标步的最近缓存快照并从那里重放，使随机 `Seek` 保持在每帧 O(30) 步左右，且与逐帧 `Update` 逐比特一致（`World.Checksum()` 相同）。
+- **姿态写回、`hold`、`Reset` 与 `Skip`**：每次求值结束后，每个绑定刚体的 `Pos` 与 `Rot` 会写回其 `scene3d.Node`（通过 `Scene3DTarget.Node` 或 `Built.Objects` 解析）和场景对象文档，并保留原有缩放。片段开始前应用初始快照姿态。片段结束后，`hold: true`（默认）保持最终模拟姿态，`hold: false` 恢复初始快照姿态。`Reset` 恢复初始快照，`Skip` 计算 `length` 处的最终姿态。
+- **求值顺序与运动学刚体**：模拟轨道在每帧**最先**求值，位于 `actor`、`animation`、`activation`、`aim`、`ik`、`splineik` 与 `camera` 轨道之前。同一帧内驱动同一对象的角色、动画或 IK 片段会在模拟之后覆盖物理姿态。设置了 `Kinematic: true` 的绑定刚体会在每个固定模拟步调用 `World.Step` 前从这些轨道读取其世界 `Pos` 与 `Rot`，因此由时间轴驱动的运动学物体能够确定性地推动动态刚体。
+- **`simulation` 轨道只用于 3D**：`Parse` 拒绝与 2D 动作混用，`NewTimelinePlayer` 与 `game check` 拒绝 2D 或版本低于 4 的场景，且 `game check` 会在引用场景中没有任何 `body3d` 对象时发出警告。
 
 ### 信号标记、激活、动画片段、控制与自定义轨道
 
@@ -416,6 +439,7 @@ player.Step(dt)
 - 拒绝在 3D 场景中使用 2D 专属动作（`hold`、`pan`、`follow`、`walk`、`drop`、`patrol`），以及在 2D 或版本低于 4 的场景中使用 3D 专属动作（`shot`、`move`、`orbit`、`dolly`、`useCamera`、`move3d`），并在报错中指明片段。
 - 校验 `ik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `upper`、`lower`、`end` 与片段 `target` 对象都存在，每个关节都是前一个的直接子对象，且没有片段 `target` 属于该链条或位于其下方。
 - 校验 `splineik` 轨道所用的场景是版本 4+ 的 3D 场景，其 `chain` 对象都存在，每个都是前一个的直接子对象，除末端外每个关节的各轴缩放相同，且每个片段的 `path` 都是 `Path3D` 对象。
+- 校验 `simulation` 轨道所用的场景是版本 4+ 的 3D 场景，并在场景中没有任何 `body3d` 对象时发出警告。
 - 检测嵌套过场动画的递归循环引用及超过 `cutscene.MaxNestingDepth` 的嵌套深度。
 - 校验每个对白片段的 `line` ID 是否存在于项目的 YAML 本地化字符串表（`l10n.ParseYAML`）中，缺失时报告精确的文件与行号。
 

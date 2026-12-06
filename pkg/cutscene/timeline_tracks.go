@@ -639,7 +639,7 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 		if active {
 			local = at - start
 			weight = clipBlendWeight(local, dur, time.Duration(ac.clip.EaseIn), time.Duration(ac.clip.EaseOut), ac.clip.Easing)
-		} else if ac.clip.Hold && ac.clip.EaseOut == 0 {
+		} else if ac.clip.effectiveHold(false) && ac.clip.EaseOut == 0 {
 			local = dur
 			weight = 1
 		} else {
@@ -1148,7 +1148,7 @@ func (p *TimelinePlayer) evalCustomTracks(at time.Duration) {
 			}
 			continue
 		}
-		if at >= end && cc.clip.Hold && cc.clip.EaseOut == 0 {
+		if at >= end && cc.clip.effectiveHold(false) && cc.clip.EaseOut == 0 {
 			cc.active = true
 			cc.eval.Evaluate(dur, 1)
 			if p.gen != gen {

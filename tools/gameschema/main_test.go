@@ -932,6 +932,13 @@ tracks:
       - start: 4s
         duration: 2s
         particles: particles/sparks.particles.yaml
+  - kind: simulation
+    clips:
+      - start: 500ms
+        duration: 2.5s
+      - start: 3s
+        duration: 2s
+        hold: false
   - kind: mygame.lights
     clips:
       - start: 0s
