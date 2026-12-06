@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/world3d/csg"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 func TestParseShadingMode(t *testing.T) {
@@ -330,5 +332,33 @@ func TestShadeAutoByteIdenticalAndNonMutating(t *testing.T) {
 	_ = base.Shade(csg.ShadingSmooth, 45)
 	if !slices.Equal(base.Mesh.Normals, origNrm) {
 		t.Fatal("Shade mutated receiver mesh")
+	}
+}
+
+func TestShadePreservesExtendedVertexAttributes(t *testing.T) {
+	mesh := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: -1, Y: 0, Z: -1}, {X: 1, Y: 0, Z: -1}, {X: 1, Y: 0, Z: 1}, {X: -1, Y: 0, Z: 1}},
+		Normals:   []math3d.Vec3{{Y: 1}, {Y: 1}, {Y: 1}, {Y: 1}},
+		UVs:       []math3d.Vec2{{X: 0}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},
+		Colors:    []core.Color{core.RGB(0xff0000), core.RGB(0x00ff00), core.RGB(0x0000ff), core.RGB(0xffffff)},
+		Tangents:  []math3d.Vec4{{X: 1, W: 1}, {Y: 1, W: -1}, {Z: 1, W: 1}, {X: -1, W: -1}},
+		UV2s:      []math3d.Vec2{{X: .1, Y: .2}, {X: .3, Y: .4}, {X: .5, Y: .6}, {X: .7, Y: .8}},
+		Indices:   []uint32{0, 1, 2, 0, 2, 3},
+	}
+	base := csg.Result{Mesh: mesh, MaterialIDs: []int{4, 9}}
+	for _, mode := range []csg.ShadingMode{csg.ShadingFlat, csg.ShadingSmooth} {
+		got := base.Shade(mode, 45)
+		if len(got.Mesh.Colors) != len(got.Mesh.Positions) || len(got.Mesh.Tangents) != len(got.Mesh.Positions) || len(got.Mesh.UV2s) != len(got.Mesh.Positions) {
+			t.Fatalf("mode %s dropped extended attributes: positions=%d colors=%d tangents=%d uv2=%d", mode, len(got.Mesh.Positions), len(got.Mesh.Colors), len(got.Mesh.Tangents), len(got.Mesh.UV2s))
+		}
+		if len(got.Mesh.Colors) == 0 || got.Mesh.Colors[0] != mesh.Colors[0] {
+			t.Fatalf("mode %s did not preserve vertex colors: first=%v", mode, got.Mesh.Colors)
+		}
+		if len(got.Mesh.Tangents) == 0 || got.Mesh.Tangents[0] != mesh.Tangents[0] {
+			t.Fatalf("mode %s did not preserve vertex tangents: first=%v", mode, got.Mesh.Tangents)
+		}
+		if len(got.Mesh.UV2s) == 0 || got.Mesh.UV2s[0] != mesh.UV2s[0] {
+			t.Fatalf("mode %s did not preserve UV2s: first=%v", mode, got.Mesh.UV2s)
+		}
 	}
 }

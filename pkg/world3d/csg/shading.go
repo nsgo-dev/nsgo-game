@@ -62,6 +62,9 @@ func (r Result) Shade(mode ShadingMode, angleDeg float32) Result {
 		Positions: slices.Clone(r.Mesh.Positions),
 		Normals:   slices.Clone(r.Mesh.Normals),
 		UVs:       slices.Clone(r.Mesh.UVs),
+		Colors:    slices.Clone(r.Mesh.Colors),
+		Tangents:  slices.Clone(r.Mesh.Tangents),
+		UV2s:      slices.Clone(r.Mesh.UV2s),
 		Indices:   slices.Clone(r.Mesh.Indices),
 	}
 	switch mode {
