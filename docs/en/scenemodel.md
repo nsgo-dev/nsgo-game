@@ -350,9 +350,11 @@ Each frame the shadow maps follow the first visible shadow-casting light of each
 | --- | --- | --- | --- |
 | `bias` | Depth bias (default `render3d.DefaultShadowDepthBias`) | Depth bias | Depth bias |
 | `normalBias` | Normal offset (default `render3d.DefaultShadowNormalBias`) | Normal offset | Normal offset |
-| `opacity` | Shadow strength in `[0, 1]` (default 1) | Not read | Not read |
+| `opacity` | Shadow strength in `[0, 1]` (default 1) | Shadow strength in `[0, 1]` (default 1) | Shadow strength in `[0, 1]` (default 1) |
 | `maxDistance` | Fits the map to the visible scene within `maxDistance` of the camera instead of the whole visible scene; nothing farther is shadowed | Not read | Not read |
 | `softness`, `cascades` | Not read yet | Not read yet | Not read yet |
+
+Point and spot lights also apply `light.fade` against the active camera distance. `begin` and `length` use a smoothstep falloff, zero `length` cuts off at `begin`, and `shadow` controls when the local shadow fades while never exceeding the light fade.
 
 Without `maxDistance` the directional map covers the bounds of every visible drawable, so one large object, such as a 100 m ground, makes every shadow texel large. Setting `maxDistance` to the range shadows should reach spends the map's texels on the box of that radius around the camera; the texel size is about `2 * sqrt(3) * maxDistance / ShadowResolution` while the scene fills that box.
 

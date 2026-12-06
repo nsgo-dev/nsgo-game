@@ -26,8 +26,8 @@ const (
 	// PointShadowAtlasRows is the vertical tile count of the 3x2 point shadow atlas.
 	PointShadowAtlasRows = 2
 
-	// SpotShadowUniformSize is the byte size of [SpotShadowUniform.Encode] and the WGSL SpotShadow block: one mat4x4<f32> and one vec4<f32> (80 bytes).
-	SpotShadowUniformSize = 64 + 16
+	// SpotShadowUniformSize is the byte size of [SpotShadowUniform.Encode] and the WGSL SpotShadow block: one mat4x4<f32> and two vec4<f32> (96 bytes).
+	SpotShadowUniformSize = 64 + 2*16
 
 	// PointShadowUniformSize is the byte size of [PointShadowUniform.Encode] and the WGSL PointShadow block: three vec4<f32> (48 bytes).
 	PointShadowUniformSize = 3 * 16
@@ -101,12 +101,17 @@ fn vs_local_shadow_depth(in: VertexIn) -> @builtin(position) vec4<f32> {
 const spotShadowStructWGSL = `struct SpotShadow {
 	view_proj: mat4x4<f32>,
 	params: vec4<f32>,
+	settings: vec4<f32>,
 }
 `
 
 // spotShadowSampleFnWGSL is the sample_spot_shadow helper shared by [SpotShadowWGSL] and [SpotShadowWGSLForGroup].
 const spotShadowSampleFnWGSL = `
 fn sample_spot_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+	let strength = clamp(spot_shadow.settings.x, 0.0, 1.0);
+	if (strength <= 0.0) {
+		return 1.0;
+	}
 	var n = vec3<f32>(0.0, 0.0, 0.0);
 	let n_len = length(world_normal);
 	if (n_len > 0.000001) {
@@ -128,7 +133,7 @@ fn sample_spot_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
 	let uv_min = vec2<f32>(pad, pad);
 	let uv_max = vec2<f32>(1.0 - pad, 1.0 - pad);
 	if (spot_shadow.params.w < 0.5) {
-		return textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, clamp(uv, uv_min, uv_max), ref_depth);
+		return mix(1.0, textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, clamp(uv, uv_min, uv_max), ref_depth), strength);
 	}
 	var sum: f32 = 0.0;
 	for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
@@ -137,7 +142,7 @@ fn sample_spot_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
 			sum = sum + textureSampleCompareLevel(spot_shadow_map, spot_shadow_sampler, clamp(uv + off, uv_min, uv_max), ref_depth);
 		}
 	}
-	return sum / 9.0;
+	return mix(1.0, sum / 9.0, strength);
 }
 `
 
@@ -174,6 +179,10 @@ fn point_shadow_tile_tap(col: f32, row: f32, local_uv: vec2<f32>, offset: vec2<f
 }
 
 fn sample_point_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+	let strength = clamp(point_shadow.near_pad.w, 0.0, 1.0);
+	if (strength <= 0.0) {
+		return 1.0;
+	}
 	var n = vec3<f32>(0.0, 0.0, 0.0);
 	let n_len = length(world_normal);
 	if (n_len > 0.000001) {
@@ -223,7 +232,7 @@ fn sample_point_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
 	let inv_res = point_shadow.params.z;
 	let pad = 0.51 * inv_res;
 	if (point_shadow.params.w < 0.5) {
-		return point_shadow_tile_tap(col, row, local_uv, vec2<f32>(0.0, 0.0), pad, ref_depth);
+		return mix(1.0, point_shadow_tile_tap(col, row, local_uv, vec2<f32>(0.0, 0.0), pad, ref_depth), strength);
 	}
 	var sum: f32 = 0.0;
 	for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
@@ -231,7 +240,7 @@ fn sample_point_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
 			sum = sum + point_shadow_tile_tap(col, row, local_uv, vec2<f32>(f32(dx) * inv_res, f32(dy) * inv_res), pad, ref_depth);
 		}
 	}
-	return sum / 9.0;
+	return mix(1.0, sum / 9.0, strength);
 }
 `
 
@@ -465,6 +474,8 @@ type SpotShadowUniform struct {
 	InvResolution float32
 	// FilterMode is 0 for [LocalShadowFilterHard] and 1 for [LocalShadowFilterPCF3x3].
 	FilterMode float32
+	// Strength controls how dark the local shadow is, in [0, 1].
+	Strength float32
 }
 
 // SpotShadowViewProj returns the [0, 1]-depth perspective view-projection matrix a [SpotShadowMap] renders light with: looking from light.Position along light.Direction with a square field of view of 2 * light.OuterConeAngle, from near to far.
@@ -503,6 +514,7 @@ func NewSpotShadowUniform(light SpotLight, cfg SpotShadowConfig) (SpotShadowUnif
 		NormalBias:    n.NormalBias,
 		InvResolution: 1.0 / float32(n.Resolution),
 		FilterMode:    localShadowFilterMode(n.Filter),
+		Strength:      1,
 	}, nil
 }
 
@@ -516,6 +528,7 @@ func (u *SpotShadowUniform) Encode(dst []byte) []byte {
 		binary.LittleEndian.PutUint32(dst[4*i:], math.Float32bits(f))
 	}
 	putVec4(dst[64:], math3d.Vec4{X: u.DepthBias, Y: u.NormalBias, Z: u.InvResolution, W: u.FilterMode})
+	putVec4(dst[80:], math3d.Vec4{X: localShadowStrength(u.Strength)})
 	return dst
 }
 
@@ -602,6 +615,8 @@ type PointShadowUniform struct {
 	InvFaceResolution float32
 	// FilterMode is 0 for [LocalShadowFilterHard] and 1 for [LocalShadowFilterPCF3x3].
 	FilterMode float32
+	// Strength controls how dark the local shadow is, in [0, 1].
+	Strength float32
 }
 
 // NewPointShadowUniform computes the shadow uniform data for the [LightRig] point light light under cfg. The far plane is light.Range, or cfg.Far when Range is 0. It returns an error wrapping [ErrInvalidLight] when light is invalid, and one wrapping [ErrInvalidLocalShadow] when cfg is invalid or the far plane is not beyond the near plane.
@@ -625,6 +640,7 @@ func NewPointShadowUniform(light PointLight, cfg PointShadowConfig) (PointShadow
 		NormalBias:        n.NormalBias,
 		InvFaceResolution: 1.0 / float32(n.FaceResolution),
 		FilterMode:        localShadowFilterMode(n.Filter),
+		Strength:          1,
 	}, nil
 }
 
@@ -659,7 +675,7 @@ func (u *PointShadowUniform) Encode(dst []byte) []byte {
 	dst = dst[:PointShadowUniformSize]
 	putVec4(dst[0:], math3d.Vec4{X: u.Position.X, Y: u.Position.Y, Z: u.Position.Z, W: u.Far})
 	putVec4(dst[16:], math3d.Vec4{X: u.DepthBias, Y: u.NormalBias, Z: u.InvFaceResolution, W: u.FilterMode})
-	putVec4(dst[32:], math3d.Vec4{X: u.Near})
+	putVec4(dst[32:], math3d.Vec4{X: u.Near, W: localShadowStrength(u.Strength)})
 	return dst
 }
 
@@ -1331,7 +1347,8 @@ func DecodeDepth32Float(raw []byte) []float32 {
 
 // EvaluateSpotShadow is the CPU reference of sample_spot_shadow in [SpotShadowWGSL]: the spot light's visibility in [0, 1] at worldPos against a row-major res x res Depth32Float buffer, such as [DecodeDepth32Float] of the [SpotShadowMap.DepthTexture] readback.
 func EvaluateSpotShadow(u SpotShadowUniform, depth []float32, res uint32, worldPos, worldNormal math3d.Vec3) float32 {
-	if res == 0 || len(depth) < int(res)*int(res) {
+	strength := localShadowStrength(u.Strength)
+	if strength <= 0 || res == 0 || len(depth) < int(res)*int(res) {
 		return 1
 	}
 	n := math3d.Vec3{}
@@ -1360,7 +1377,8 @@ func EvaluateSpotShadow(u SpotShadowUniform, depth []float32, res uint32, worldP
 	if u.FilterMode < 0.5 {
 		cu := localShadowClamp(uvX, pad, 1-pad)
 		cv := localShadowClamp(uvY, pad, 1-pad)
-		return localShadowCompareDepth2D(depth, w, h, cu, cv, refDepth, false)
+		vis := localShadowCompareDepth2D(depth, w, h, cu, cv, refDepth, false)
+		return 1 + (vis-1)*strength
 	}
 	var sum float32
 	for dy := -1; dy <= 1; dy++ {
@@ -1370,7 +1388,7 @@ func EvaluateSpotShadow(u SpotShadowUniform, depth []float32, res uint32, worldP
 			sum += localShadowCompareDepth2D(depth, w, h, cu, cv, refDepth, true)
 		}
 	}
-	return sum / 9.0
+	return 1 + (sum/9.0-1)*strength
 }
 
 // PointShadowSelectFace projects light-to-fragment vector v onto the dominant cube face (0..5) and returns the face index, face-local UV in [0, 1]^2, and positive major-axis distance matching [PointShadowWGSL].
@@ -1413,9 +1431,10 @@ func PointShadowSelectFace(v math3d.Vec3) (face gpu.CubeFace, localU, localV, ax
 
 // EvaluatePointShadow is the CPU reference of sample_point_shadow in [PointShadowWGSL]: the point light's visibility in [0, 1] at worldPos against a row-major (3*faceRes) x (2*faceRes) Depth32Float atlas buffer, such as [DecodeDepth32Float] of the [PointShadowMap.DepthTexture] readback.
 func EvaluatePointShadow(u PointShadowUniform, atlasDepth []float32, faceRes uint32, worldPos, worldNormal math3d.Vec3) float32 {
+	strength := localShadowStrength(u.Strength)
 	atlasW := int(faceRes * PointShadowAtlasCols)
 	atlasH := int(faceRes * PointShadowAtlasRows)
-	if faceRes == 0 || len(atlasDepth) < atlasW*atlasH {
+	if strength <= 0 || faceRes == 0 || len(atlasDepth) < atlasW*atlasH {
 		return 1
 	}
 	n := math3d.Vec3{}
@@ -1447,7 +1466,7 @@ func EvaluatePointShadow(u PointShadowUniform, atlasDepth []float32, faceRes uin
 	}
 
 	if u.FilterMode < 0.5 {
-		return tap(0, 0, false)
+		return 1 + (tap(0, 0, false)-1)*strength
 	}
 	var sum float32
 	for dy := -1; dy <= 1; dy++ {
@@ -1455,7 +1474,7 @@ func EvaluatePointShadow(u PointShadowUniform, atlasDepth []float32, faceRes uin
 			sum += tap(float32(dx)*invRes, float32(dy)*invRes, true)
 		}
 	}
-	return sum / 9.0
+	return 1 + (sum/9.0-1)*strength
 }
 
 func localShadowCompareDepth2D(depth []float32, w, h int, u, v, refDepth float32, linear bool) float32 {
@@ -1522,4 +1541,11 @@ func localShadowClamp(v, lo, hi float32) float32 {
 		return hi
 	}
 	return v
+}
+
+func localShadowStrength(v float32) float32 {
+	if !finite(v) {
+		return 0
+	}
+	return clamp01f(v)
 }

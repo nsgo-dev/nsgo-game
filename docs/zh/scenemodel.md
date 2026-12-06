@@ -350,9 +350,11 @@ pass.End()
 | --- | --- | --- | --- |
 | `bias` | 深度偏移（默认 `render3d.DefaultShadowDepthBias`） | 深度偏移 | 深度偏移 |
 | `normalBias` | 法线偏移（默认 `render3d.DefaultShadowNormalBias`） | 法线偏移 | 法线偏移 |
-| `opacity` | 阴影强度，取值 `[0, 1]`（默认 1） | 不读取 | 不读取 |
+| `opacity` | 阴影强度，取值 `[0, 1]`（默认 1） | 阴影强度，取值 `[0, 1]`（默认 1） | 阴影强度，取值 `[0, 1]`（默认 1） |
 | `maxDistance` | 把贴图适配到距相机 `maxDistance` 以内的可见场景，而不是整个可见场景；更远处不产生阴影 | 不读取 | 不读取 |
 | `softness`、`cascades` | 尚未读取 | 尚未读取 | 尚未读取 |
+
+点光和聚光会根据活动相机距离应用 `light.fade`。`begin` 与 `length` 使用 smoothstep 淡出，`length` 为零时在 `begin` 处关闭，`shadow` 控制局部阴影淡出且不会超过光源淡出程度。
 
 未设置 `maxDistance` 时，方向光贴图覆盖所有可见绘制对象的包围盒，因此一个大物体（例如 100 米的地面）会让每个阴影纹素都很大。把 `maxDistance` 设为阴影需要覆盖的距离后，贴图的纹素集中在以相机为中心、该距离为半径的立方体内；当场景填满该立方体时，纹素尺寸约为 `2 * sqrt(3) * maxDistance / ShadowResolution`。
 

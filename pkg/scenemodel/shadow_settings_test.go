@@ -135,8 +135,8 @@ func TestRendererRejectsInvalidShadowResolution(t *testing.T) {
 func TestRendererReadsLightShadowBiasAndOpacity(t *testing.T) {
 	r, _ := newShadowSettingsRenderer(t,
 		"\n          shadow: {bias: 0.004, normalBias: 0.05, opacity: 0.4}",
-		"\n          shadow: {bias: 0.003, normalBias: 0.07}",
-		"\n          shadow: {bias: 0.006, normalBias: 0.09}",
+		"\n          shadow: {bias: 0.003, normalBias: 0.07, opacity: 0.6}",
+		"\n          shadow: {bias: 0.006, normalBias: 0.09, opacity: 0.5}",
 		RendererOptions{})
 	if _, err := r.PrepareScene(shadowTestCamera()); err != nil {
 		t.Fatalf("PrepareScene: %v", err)
@@ -149,11 +149,11 @@ func TestRendererReadsLightShadowBiasAndOpacity(t *testing.T) {
 		t.Fatalf("directional uniforms bias %v normalBias %v strength %v, want 0.004 0.05 0.4", u.DepthBias, u.NormalBias, u.Strength)
 	}
 	f32 := func(b []byte) float32 { return math.Float32frombits(binary.LittleEndian.Uint32(b)) }
-	if db, nb := f32(r.spotShadowScratch[64:]), f32(r.spotShadowScratch[68:]); db != 0.003 || nb != 0.07 {
-		t.Fatalf("spot uniforms bias %v normalBias %v, want 0.003 0.07", db, nb)
+	if db, nb, st := f32(r.spotShadowScratch[64:]), f32(r.spotShadowScratch[68:]), f32(r.spotShadowScratch[80:]); db != 0.003 || nb != 0.07 || st != 0.6 {
+		t.Fatalf("spot uniforms bias %v normalBias %v strength %v, want 0.003 0.07 0.6", db, nb, st)
 	}
-	if db, nb := f32(r.ptShadowScratch[16:]), f32(r.ptShadowScratch[20:]); db != 0.006 || nb != 0.09 {
-		t.Fatalf("point uniforms bias %v normalBias %v, want 0.006 0.09", db, nb)
+	if db, nb, st := f32(r.ptShadowScratch[16:]), f32(r.ptShadowScratch[20:]), f32(r.ptShadowScratch[44:]); db != 0.006 || nb != 0.09 || st != 0.5 {
+		t.Fatalf("point uniforms bias %v normalBias %v strength %v, want 0.006 0.09 0.5", db, nb, st)
 	}
 
 	def, _ := newShadowSettingsRenderer(t, "", "", "", RendererOptions{})
@@ -163,6 +163,12 @@ func TestRendererReadsLightShadowBiasAndOpacity(t *testing.T) {
 	du := def.dirShadow.Uniforms()
 	if du.DepthBias == 0.004 || du.NormalBias == 0.05 || du.Strength != 1 {
 		t.Fatalf("default directional uniforms bias %v normalBias %v strength %v, want render3d defaults", du.DepthBias, du.NormalBias, du.Strength)
+	}
+	if st := f32(def.spotShadowScratch[80:]); st != 1 {
+		t.Fatalf("default spot shadow strength = %v, want 1", st)
+	}
+	if st := f32(def.ptShadowScratch[44:]); st != 1 {
+		t.Fatalf("default point shadow strength = %v, want 1", st)
 	}
 }
 
@@ -324,5 +330,107 @@ func TestDirectionalShadowRegionWithoutDevice(t *testing.T) {
 				t.Fatalf("region %+v padding %v, want %+v %v", region, padding, tc.region, tc.padding)
 			}
 		})
+	}
+}
+
+func TestRendererLocalShadowFadeStrengthAndFallback(t *testing.T) {
+	f32 := func(b []byte) float32 { return math.Float32frombits(binary.LittleEndian.Uint32(b)) }
+
+	// 1. Spot and point shadow Strength combines fade.shadow with shadow.opacity.
+	// Camera at (0, 1.2, 0); spot at (0, 6, 0) -> d = 4.8; point at (30, 4, 0) -> d = sqrt(900 + 7.84) = 30.13038.
+	spotFade := sceneformat.FadeSettings{Begin: 20, Length: 4, Shadow: 3}
+	ptFade := sceneformat.FadeSettings{Begin: 60, Length: 10, Shadow: 25}
+	r, _ := newShadowSettingsRenderer(t, "",
+		"\n          shadow: {opacity: 0.8}\n          fade: {begin: 20, length: 4, shadow: 3}",
+		"\n          shadow: {opacity: 0.5}\n          fade: {begin: 60, length: 10, shadow: 25}",
+		RendererOptions{})
+	cam := shadowTestCamera()
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+	if !r.ShadowInfo().Spot.Active || !r.ShadowInfo().Point.Active {
+		t.Fatalf("ShadowInfo = %+v, want active spot and point shadows", r.ShadowInfo())
+	}
+	_, wantSpotFade := LightFade(spotFade, math3d.Vec3{Y: 6}.Sub(cam.Pos).Len())
+	_, wantPtFade := LightFade(ptFade, math3d.Vec3{X: 30, Y: 4}.Sub(cam.Pos).Len())
+	if got, want := f32(r.spotShadowScratch[80:]), wantSpotFade*0.8; math.Abs(float64(got-want)) > 1e-5 {
+		t.Fatalf("spot shadow strength = %v, want %v", got, want)
+	}
+	if got, want := f32(r.ptShadowScratch[44:]), wantPtFade*0.5; math.Abs(float64(got-want)) > 1e-5 {
+		t.Fatalf("point shadow strength = %v, want %v", got, want)
+	}
+
+	// 2. When the first spot shadow caster's shadow has faded out (while the light itself is still visible),
+	// ShadowInfo().Spot.Active follows the second caster and the first light moves into clusterLights;
+	// when no caster remains, Active becomes false.
+	const handoffScene = `version: 4
+name: shadow_handoff
+layers:
+  - name: world
+    objects:
+      - id: spot_first
+        x: 0
+        y: 6
+        posZ: -12
+        rotX: -1.5707963
+        light:
+          kind: spot
+          intensity: 5
+          range: 20
+          shadows: true
+          fade: {begin: 30, length: 4, shadow: 5}
+      - id: spot_second
+        x: 2
+        y: 5
+        posZ: 0
+        rotX: -1.5707963
+        light:
+          kind: spot
+          intensity: 4
+          range: 15
+          shadows: true
+          shadow: {opacity: 0.7}
+      - id: ground
+        mesh: box
+        y: -0.25
+        scaleX: 40
+        scaleY: 0.5
+        scaleZ: 40
+`
+	doc, err := sceneformat.Parse([]byte(handoffScene))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(func() { sr.Close() })
+	hr, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = hr.Close() })
+	if _, err := hr.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene(handoff): %v", err)
+	}
+	if !hr.ShadowInfo().Spot.Active {
+		t.Fatal("expected second spot caster to take the active shadow slot")
+	}
+	if got := f32(hr.spotShadowScratch[80:]); math.Abs(float64(got-0.7)) > 1e-5 {
+		t.Fatalf("handoff spot strength = %v, want 0.7 (from spot_second)", got)
+	}
+	if len(hr.clusterLights) != 1 {
+		t.Fatalf("clusterLights len = %d, want 1 (shadow-faded spot_first stays lit in clusters)", len(hr.clusterLights))
+	}
+
+	// Hide spot_second -> spot_first's shadow is still faded out, so Spot.Active becomes false.
+	built.Objects["spot_second"].SetVisible(false)
+	if _, err := hr.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene(no caster): %v", err)
+	}
+	if hr.ShadowInfo().Spot.Active {
+		t.Fatal("expected Spot.Active = false when the only visible caster's shadow has faded out")
 	}
 }

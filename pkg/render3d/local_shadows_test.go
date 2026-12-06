@@ -427,8 +427,8 @@ func TestLocalShadowUniformEncodeZeroAlloc(t *testing.T) {
 	}
 	var buf [render3d.SpotShadowUniformSize + 8]byte
 	out := u.Encode(buf[:])
-	if len(out) != render3d.SpotShadowUniformSize || render3d.SpotShadowUniformSize != 80 {
-		t.Fatalf("spot encoded %d bytes, want 80", len(out))
+	if len(out) != render3d.SpotShadowUniformSize || render3d.SpotShadowUniformSize != 96 {
+		t.Fatalf("spot encoded %d bytes, want 96", len(out))
 	}
 	f := func(b []byte, i int) float32 { return math.Float32frombits(binary.LittleEndian.Uint32(b[4*i:])) }
 	for i := range 16 {
@@ -438,6 +438,9 @@ func TestLocalShadowUniformEncodeZeroAlloc(t *testing.T) {
 	}
 	if f(out, 16) != 0.002 || f(out, 17) != 0.03 || f(out, 18) != 1.0/256.0 || f(out, 19) != 1 {
 		t.Fatalf("spot params = %v %v %v %v", f(out, 16), f(out, 17), f(out, 18), f(out, 19))
+	}
+	if f(out, 20) != 1 || f(out, 21) != 0 || f(out, 22) != 0 || f(out, 23) != 0 {
+		t.Fatalf("spot settings = %v %v %v %v, want 1 0 0 0", f(out, 20), f(out, 21), f(out, 22), f(out, 23))
 	}
 	if allocs := testing.AllocsPerRun(100, func() { u.Encode(buf[:]) }); allocs != 0 {
 		t.Fatalf("SpotShadowUniform.Encode allocated %v times", allocs)
@@ -452,7 +455,7 @@ func TestLocalShadowUniformEncodeZeroAlloc(t *testing.T) {
 	if len(pout) != render3d.PointShadowUniformSize || render3d.PointShadowUniformSize != 48 {
 		t.Fatalf("point encoded %d bytes, want 48", len(pout))
 	}
-	want := [12]float32{1, 2, -3, 14, 0.001, 0.02, 1.0 / 128.0, 0, 0.15, 0, 0, 0}
+	want := [12]float32{1, 2, -3, 14, 0.001, 0.02, 1.0 / 128.0, 0, 0.15, 0, 0, 1}
 	for i, w := range want {
 		if f(pout, i) != w {
 			t.Fatalf("point float %d = %v, want %v", i, f(pout, i), w)
@@ -460,6 +463,30 @@ func TestLocalShadowUniformEncodeZeroAlloc(t *testing.T) {
 	}
 	if allocs := testing.AllocsPerRun(100, func() { pu.Encode(pbuf[:]) }); allocs != 0 {
 		t.Fatalf("PointShadowUniform.Encode allocated %v times", allocs)
+	}
+
+	for _, tc := range []struct {
+		name string
+		in   float32
+		want float32
+	}{
+		{"zero", 0, 0},
+		{"half", 0.5, 0.5},
+		{"above-one", 1.5, 1},
+		{"negative", -0.25, 0},
+		{"nan", float32(math.NaN()), 0},
+		{"inf", float32(math.Inf(1)), 0},
+	} {
+		su := u
+		su.Strength = tc.in
+		if got := f(su.Encode(buf[:]), 20); got != tc.want {
+			t.Fatalf("spot Strength(%s) encoded %v, want %v", tc.name, got, tc.want)
+		}
+		ppu := pu
+		ppu.Strength = tc.in
+		if got := f(ppu.Encode(pbuf[:]), 11); got != tc.want {
+			t.Fatalf("point Strength(%s) encoded %v, want %v", tc.name, got, tc.want)
+		}
 	}
 
 	for name, enc := range map[string]func(){
@@ -1403,5 +1430,46 @@ func TestLocalShadowsCloseAndScopeDisposal(t *testing.T) {
 	app.Settle()
 	if scopedSpot.Valid() || scopedPoint.Valid() {
 		t.Fatalf("scoped shadow maps still valid after disposal: spot=%v point=%v", scopedSpot.Valid(), scopedPoint.Valid())
+	}
+}
+
+func TestEvaluateLocalShadowStrength(t *testing.T) {
+	// Occluded depth buffer (all 0.0 -> every sample in range is in shadow).
+	spotDepth := make([]float32, 32*32)
+	pointDepth := make([]float32, (3*16)*(2*16))
+	for _, filter := range []render3d.LocalShadowFilter{render3d.LocalShadowFilterHard, render3d.LocalShadowFilterPCF3x3} {
+		su, err := render3d.NewSpotShadowUniform(localShadowTestSpot, render3d.SpotShadowConfig{Resolution: 32, Filter: filter})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pu, err := render3d.NewPointShadowUniform(localShadowTestPoint, render3d.PointShadowConfig{FaceResolution: 16, Filter: filter})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spotPos := math3d.Vec3{Y: 0}
+		pointPos := math3d.Vec3{X: 2, Y: localShadowTestPoint.Position.Y, Z: localShadowTestPoint.Position.Z}
+		normal := math3d.Vec3{Y: 1}
+
+		for _, tc := range []struct {
+			name     string
+			strength float32
+			wantVis  float32
+		}{
+			{"full", 1, 0},
+			{"partial", 0.4, 0.6},
+			{"zero", 0, 1},
+			{"nan", float32(math.NaN()), 1},
+		} {
+			s := su
+			s.Strength = tc.strength
+			if got := render3d.EvaluateSpotShadow(s, spotDepth, 32, spotPos, normal); math.Abs(float64(got-tc.wantVis)) > 1e-5 {
+				t.Fatalf("EvaluateSpotShadow(%s, %s) = %v, want %v", filter, tc.name, got, tc.wantVis)
+			}
+			p := pu
+			p.Strength = tc.strength
+			if got := render3d.EvaluatePointShadow(p, pointDepth, 16, pointPos, normal); math.Abs(float64(got-tc.wantVis)) > 1e-5 {
+				t.Fatalf("EvaluatePointShadow(%s, %s) = %v, want %v", filter, tc.name, got, tc.wantVis)
+			}
+		}
 	}
 }

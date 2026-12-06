@@ -46,7 +46,7 @@ type ShadowSettings struct {
 	MaxDistance float32 `yaml:"maxDistance,omitempty" schema:"minimum=0"`
 }
 
-// FadeSettings controls distance-based light and shadow fading (LightDoc.Fade). The scene format records it for the renderer, which does not read it yet.
+// FadeSettings controls distance-based light and shadow fading (LightDoc.Fade). Point and spot lights fade with camera distance using a smoothstep curve. A zero length cuts off at the begin distance, and shadow zero follows Begin.
 type FadeSettings struct {
 	// Begin is the distance from the camera at which the light starts to fade; must be finite and non-negative.
 	Begin float32 `yaml:"begin,omitempty" schema:"minimum=0"`
@@ -83,7 +83,7 @@ type LightDoc struct {
 
 	// Shadow contains optional bias, opacity, softness, cascade and distance settings (ShadowSettings says which ones the renderer reads).
 	Shadow ShadowSettings `yaml:"shadow,omitempty"`
-	// Fade contains optional light and shadow distance fade settings, recorded for the renderer, which does not read them yet.
+	// Fade contains optional light and shadow distance fade settings for point and spot lights. Directional lights cannot set fade.
 	Fade FadeSettings `yaml:"fade,omitempty"`
 	// Projector is the slash-separated path from the project root to a cookie texture the spot light projects, recorded for the renderer, which does not read it yet. Refused on non-spot lights.
 	Projector string `yaml:"projector,omitempty"`
@@ -1286,6 +1286,9 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 		if !isFinite(nv.value) || nv.value < 0 {
 			return fieldErr(at(lp, "fade", nv.name), "sceneformat: %s light fade %s %v must be finite and non-negative", where, nv.name, nv.value)
 		}
+	}
+	if l.Kind == LightDirectional && (l.Fade.Begin != 0 || l.Fade.Length != 0 || l.Fade.Shadow != 0) {
+		return fieldErr(at(lp, "fade"), "sceneformat: %s directional light cannot set fade", where)
 	}
 	if l.Projector != "" && !validFilePath(l.Projector) {
 		return fieldErr(at(lp, "projector"), "sceneformat: %s light projector %q must be a slash-separated path relative to the project root", where, l.Projector)
