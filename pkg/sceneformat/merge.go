@@ -3049,6 +3049,7 @@ func camera3DEqual(a, b *Camera3DDoc) bool {
 		ptrEqual(a.OrthoHeight, b.OrthoHeight) &&
 		ptrEqual(a.Near, b.Near) &&
 		ptrEqual(a.Far, b.Far) &&
+		ptrEqual(a.ShiftX, b.ShiftX) && ptrEqual(a.ShiftY, b.ShiftY) &&
 		a.Current == b.Current &&
 		ptrEqual(a.DOF, b.DOF)
 }

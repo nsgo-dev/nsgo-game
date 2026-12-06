@@ -252,6 +252,9 @@ type Camera3DDoc struct {
 	Near *float32 `yaml:"near,omitempty"`
 	// Far is the far clip plane distance; nil defaults to 1000. Must be finite and greater than near.
 	Far *float32 `yaml:"far,omitempty"`
+	// ShiftX and ShiftY offset the lens in frame diameters.
+	ShiftX *float32 `yaml:"shiftX,omitempty"`
+	ShiftY *float32 `yaml:"shiftY,omitempty"`
 	// Current marks this camera as the scene's active 3D camera. At most one camera in a scene may be current; when none is marked, the first 3D camera in document order is used.
 	Current bool `yaml:"current,omitempty"`
 	// DOF optionally configures depth of field for this camera; nil leaves it disabled.
@@ -259,6 +262,19 @@ type Camera3DDoc struct {
 }
 
 // EffectiveProjection returns c.Projection, defaulting to ProjectionPerspective when empty.
+func (c *Camera3DDoc) EffectiveShiftX() float32 {
+	if c == nil || c.ShiftX == nil {
+		return 0
+	}
+	return *c.ShiftX
+}
+func (c *Camera3DDoc) EffectiveShiftY() float32 {
+	if c == nil || c.ShiftY == nil {
+		return 0
+	}
+	return *c.ShiftY
+}
+
 func (c *Camera3DDoc) EffectiveProjection() ProjectionKind {
 	if c == nil || c.Projection == "" {
 		return ProjectionPerspective
@@ -308,6 +324,8 @@ func (c *Camera3DDoc) Clone() *Camera3DDoc {
 	out.OrthoHeight = clonePtr(c.OrthoHeight)
 	out.Near = clonePtr(c.Near)
 	out.Far = clonePtr(c.Far)
+	out.ShiftX = clonePtr(c.ShiftX)
+	out.ShiftY = clonePtr(c.ShiftY)
 	if c.DOF != nil {
 		dof := *c.DOF
 		out.DOF = &dof
@@ -1112,6 +1130,11 @@ func validateCamera3D(version int, p []string, where string, c *Camera3DDoc) err
 		}
 		if c.Near != nil && !isFinite(*c.Near) {
 			return fieldErr(at(cp, "near"), "sceneformat: %s camera near must be finite", where)
+		}
+	}
+	for _, nv := range []namedFloat{{"shiftX", c.EffectiveShiftX()}, {"shiftY", c.EffectiveShiftY()}} {
+		if !isFinite(nv.value) {
+			return fieldErr(at(cp, nv.name), "sceneformat: %s camera %s must be finite", where, nv.name)
 		}
 	}
 	if c.Far != nil && !isFinite(*c.Far) {

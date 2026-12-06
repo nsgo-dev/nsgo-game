@@ -1,0 +1,1 @@
+- Propagate 3D camera lens shift fields from scene files into scenemodel and cutscene cameras.
