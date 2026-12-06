@@ -3,6 +3,7 @@ package scenemodel
 import (
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/particles"
@@ -11,6 +12,11 @@ import (
 )
 
 const particleBlendCount = 3
+
+type externalParticleDraw struct {
+	index int
+	depth float32
+}
 
 func particleBlendIndex(b particles.ParticleBlendMode) int {
 	switch b {
@@ -102,6 +108,7 @@ func (r *Renderer) ensureParticleBuffer(slot, capacity int) (*particles.GPUParti
 
 func (r *Renderer) prepareParticles3D(writeGPU bool) (render3d.RenderStats, error) {
 	var stats render3d.RenderStats
+	r.particleDrawOrder = r.particleDrawOrder[:0]
 	for i, e := range r.particleEmitters {
 		if e == nil {
 			continue
@@ -109,6 +116,10 @@ func (r *Renderer) prepareParticles3D(writeGPU bool) (render3d.RenderStats, erro
 		n := e.TotalCount()
 		stats.Particles += n
 		if n > 0 {
+			r.particleDrawOrder = append(r.particleDrawOrder, externalParticleDraw{
+				index: i,
+				depth: e.Position.Sub(r.particleCamPos).Dot(r.particleCamFwd),
+			})
 			stats.TransparentDraws++
 			stats.TotalDrawCalls++
 			stats.Triangles += 2 * uint64(n)
@@ -137,6 +148,23 @@ func (r *Renderer) prepareParticles3D(writeGPU bool) (render3d.RenderStats, erro
 			return render3d.RenderStats{}, fmt.Errorf("scenemodel: particles3d upload: %w", err)
 		}
 	}
+	transparent := r.particleOrderScratch[:0]
+	for _, draw := range r.particleDrawOrder {
+		if r.particleEmitters[draw.index].Blend != particles.BlendAdditive {
+			transparent = append(transparent, draw)
+		}
+	}
+	sort.SliceStable(transparent, func(i, j int) bool {
+		return transparent[i].depth > transparent[j].depth
+	})
+	transparentIndex := 0
+	for i := range r.particleDrawOrder {
+		if r.particleEmitters[r.particleDrawOrder[i].index].Blend != particles.BlendAdditive {
+			r.particleDrawOrder[i] = transparent[transparentIndex]
+			transparentIndex++
+		}
+	}
+	r.particleOrderScratch = transparent
 	if writeGPU {
 		for i := len(r.particleEmitters); i < len(r.particleBuffers); i++ {
 			if r.particleBuffers[i] != nil {
@@ -162,7 +190,9 @@ func (r *Renderer) drawParticles3D(pass *gpu.RenderPass) {
 	fc := r.activeCapture()
 	pushed := false
 	var activePipe *gpu.Pipeline
-	for i, e := range r.particleEmitters {
+	for _, draw := range r.particleDrawOrder {
+		i := draw.index
+		e := r.particleEmitters[i]
 		if e == nil || i >= len(r.particleBuffers) {
 			continue
 		}
@@ -221,6 +251,8 @@ func (r *Renderer) closeParticles3D() error {
 		}
 	}
 	r.particleEmitters = nil
+	r.particleDrawOrder = nil
+	r.particleOrderScratch = nil
 	r.hasParticleCam = false
 	r.particlesDirty = false
 	return err

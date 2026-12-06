@@ -430,7 +430,7 @@ gpuParticles.Draw(pass) // 单次 DrawIndexedInstanced 绘制全部存活粒子
 
 ### 在过场动画时间轴中使用 3D 发射器
 
-3D 时间轴过场动画的 `control` 轨道可通过 `particles3d:` 引用版本 1 的 3D 发射器定义（可配合 `target` 与局部空间 `offset: [x, y, z]`，见 [过场动画](cutscene.md)）。由于时间轴拖动（`Seek`）需要精确且与访问顺序无关的回放，无论定义中是否写了 `simulation:`，`cutscene.TimelinePlayer` 始终构建 CPU 版 `particles.Emitter3D` 并以 60 Hz 固定步长模拟，同时将种子 `0` 提升为 `1`。将 `tl.ActiveParticleEmitters3D()` 传给 `scenemodel.Renderer.SetParticles3D(...)`，`PrepareScene`、`RecordScene`、`CaptureFrame` 与 `Draw` 就会在透明几何之后开启深度测试（不写深度、沿用发射器的混合模式）绘制它们，并将数量计入 `RenderStats`。
+3D 时间轴过场动画的 `control` 轨道可通过 `particles3d:` 引用版本 1 的 3D 发射器定义（可配合 `target` 与局部空间 `offset: [x, y, z]`，见 [过场动画](cutscene.md)）。由于时间轴拖动（`Seek`）需要精确且与访问顺序无关的回放，无论定义中是否写了 `simulation:`，`cutscene.TimelinePlayer` 始终构建 CPU 版 `particles.Emitter3D` 并以 60 Hz 固定步长模拟，同时将种子 `0` 提升为 `1`。将 `tl.ActiveParticleEmitters3D()` 传给 `scenemodel.Renderer.SetParticles3D(...)`，`PrepareScene`、`RecordScene`、`CaptureFrame` 与 `Draw` 就会在透明几何之后开启深度测试（不写深度、沿用发射器的混合模式）绘制它们，并将数量计入 `RenderStats`。多个外部 alpha 或 premultiplied 发射器会按从远到近的顺序提交，同深度保持调用方顺序。Additive 发射器保持调用方顺序。
 
 ### 3D 一万粒子性能基准
 

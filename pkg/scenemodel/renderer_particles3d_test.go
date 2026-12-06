@@ -204,3 +204,62 @@ func TestRendererParticles3DStatsBlendsCaptureAndClose(t *testing.T) {
 	nilRenderer.SetParticles3D(eAdd)
 	r.SetParticles3D(eAdd)
 }
+
+func TestRendererParticles3DExternalAlphaEmittersSortAcrossEmitters(t *testing.T) {
+	const width, height = 96, 64
+	doc := &sceneformat.SceneDoc{
+		Version: 4,
+		Layers: []sceneformat.LayerDoc{{
+			Name: "main",
+			Objects: []sceneformat.ObjectDoc{{
+				ID: "cam", PosZ: 4,
+				Camera: &sceneformat.Camera3DDoc{Current: true},
+			}},
+		}},
+	}
+	built, err := Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	r.SetViewport(width, height)
+	cam, ok := built.ActiveCamera(float32(width) / float32(height))
+	if !ok {
+		t.Fatal("missing active camera")
+	}
+	makeEmitter := func(z float32, seed uint64) *particles.Emitter3D {
+		e := particles.NewEmitter3D(particles.Emitter3DConfig{
+			Position:     math3d.Vec3{Z: z},
+			Blend:        particles.BlendAlpha,
+			MaxParticles: 1,
+			LifetimeMin:  time.Second,
+			LifetimeMax:  time.Second,
+			SizeMin:      0.2,
+			SizeMax:      0.2,
+			Seed:         seed,
+		})
+		e.Burst(1)
+		return e
+	}
+	near := makeEmitter(2, 1)
+	far := makeEmitter(-1, 2)
+	r.SetParticles3D(near, far)
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+	if len(r.particleDrawOrder) != 2 {
+		t.Fatalf("particle draw order length = %d, want 2", len(r.particleDrawOrder))
+	}
+	if got := r.particleEmitters[r.particleDrawOrder[0].index]; got != far {
+		t.Fatalf("first alpha emitter = %p, want far emitter %p", got, far)
+	}
+	if got := r.particleEmitters[r.particleDrawOrder[1].index]; got != near {
+		t.Fatalf("second alpha emitter = %p, want near emitter %p", got, near)
+	}
+}

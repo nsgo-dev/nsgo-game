@@ -600,15 +600,17 @@ type Renderer struct {
 	decalQueueMask uint32
 	decalProjected bool
 
-	particleEmitters []*particles.Emitter3D
-	particleBuffers  []*particles.GPUParticles3D
-	particlePipes    [particleBlendCount]*gpu.Pipeline
-	particleCamPos   math3d.Vec3
-	particleCamFwd   math3d.Vec3
-	particleCamRight math3d.Vec3
-	particleCamUp    math3d.Vec3
-	hasParticleCam   bool
-	particlesDirty   bool
+	particleEmitters     []*particles.Emitter3D
+	particleBuffers      []*particles.GPUParticles3D
+	particleDrawOrder    []externalParticleDraw
+	particleOrderScratch []externalParticleDraw
+	particlePipes        [particleBlendCount]*gpu.Pipeline
+	particleCamPos       math3d.Vec3
+	particleCamFwd       math3d.Vec3
+	particleCamRight     math3d.Vec3
+	particleCamUp        math3d.Vec3
+	hasParticleCam       bool
+	particlesDirty       bool
 
 	visTracker        render3d.VisibilityTracker
 	objNames          []string
