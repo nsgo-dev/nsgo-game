@@ -10,11 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/anim3d"
 	"github.com/nsgo-dev/game/pkg/animclip"
 	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -58,6 +61,16 @@ type animClipRuntime struct {
 	target   string
 	clip     Clip
 	anim     *resource.Animation
+}
+
+type gltfClipRuntime struct {
+	trackIdx int
+	clipIdx  int
+	target   string
+	clip     Clip
+	player   *anim3d.Player
+	nodes    []*scene3d.Node
+	rest     []math3d.Transform
 }
 
 type nestedCutsceneRuntime struct {
@@ -352,6 +365,48 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 			}
 			for ci := range tr.Clips {
 				cl := tr.Clips[ci]
+				if cl.GltfClip != "" {
+					if p.target.Scene3D == nil || p.target.Scene3D.Built == nil {
+						return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), fmt.Sprintf("cutscene: track %d clip %d: gltfClip requires a built 3D scene", ti, ci))
+					}
+					model := p.target.Scene3D.Built.Models[tr.Target]
+					if model == nil || model.Doc == nil {
+						return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), fmt.Sprintf("cutscene: track %d clip %d: target %q is not a scene model", ti, ci, tr.Target))
+					}
+					player, err := anim3d.NewPlayer(model.Doc)
+					if err != nil {
+						return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), fmt.Sprintf("cutscene: track %d clip %d: %v", ti, ci, err), err)
+					}
+					idx := -1
+					for ai := range model.Doc.Animations {
+						if model.Doc.Animations[ai].Name == cl.GltfClip {
+							idx = ai
+							break
+						}
+					}
+					if idx < 0 {
+						var names []string
+						for ai := range model.Doc.Animations {
+							names = append(names, model.Doc.Animations[ai].Name)
+						}
+						return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), fmt.Sprintf("cutscene: track %d clip %d: model %q has no glTF animation %q (available: %s)", ti, ci, tr.Target, cl.GltfClip, strings.Join(names, ", ")))
+					}
+					if err := player.Play(idx); err != nil {
+						return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "clips", ci, "gltfClip"), fmt.Sprintf("cutscene: track %d clip %d: %v", ti, ci, err), err)
+					}
+					player.SetLoop(cl.Loop)
+					if cl.Speed != nil {
+						player.SetSpeed(*cl.Speed)
+					}
+					rest := make([]math3d.Transform, len(model.Nodes))
+					for ni, n := range model.Nodes {
+						if n != nil {
+							rest[ni] = n.Local
+						}
+					}
+					p.gltfClips = append(p.gltfClips, gltfClipRuntime{trackIdx: ti, clipIdx: ci, target: tr.Target, clip: cl, player: player, nodes: model.Nodes, rest: rest})
+					continue
+				}
 				anim, err := p.loadAnimationResource(cl.Animation)
 				if err != nil {
 					return timelineFieldErrorWrap(loaderr.Path("tracks", ti, "clips", ci, "animation"), fmt.Sprintf("cutscene: track %d clip %d: %v", ti, ci, err), err)

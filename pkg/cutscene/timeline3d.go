@@ -719,6 +719,7 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 
 	// 2. Evaluate animation tracks over the actor poses, then activation tracks, so camera tracks see the animated nodes.
 	alphaWritten := p.evalAnimations(at)
+	p.evalGLTFAnimations(at)
 	p.evalActivations(at, notify, alphaWritten)
 	if p.poseGen != gen {
 		return
@@ -741,6 +742,46 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 		p.dialogue = dl
 		if notify && p.target.OnDialogue != nil {
 			p.target.OnDialogue(dl)
+		}
+	}
+}
+
+func (p *TimelinePlayer) evalGLTFAnimations(at time.Duration) {
+	for i := range p.gltfClips {
+		gc := &p.gltfClips[i]
+		for ni, n := range gc.nodes {
+			if n != nil && ni < len(gc.rest) {
+				n.Local = gc.rest[ni]
+			}
+		}
+		start := time.Duration(gc.clip.Start)
+		dur := time.Duration(gc.clip.Duration)
+		end := start + dur
+		if at < start {
+			continue
+		}
+		active := at < end || (at == p.length && end == p.length)
+		if !active && !gc.clip.Hold {
+			continue
+		}
+		local := at - start
+		if local > dur {
+			local = dur
+		}
+		weight := 1.0
+		if active {
+			weight = clipBlendWeight(local, dur, time.Duration(gc.clip.EaseIn), time.Duration(gc.clip.EaseOut), gc.clip.Easing)
+		}
+		if weight <= 0 {
+			continue
+		}
+		gc.player.Seek(time.Duration(gc.clip.ClipOffset) + local)
+		samples := gc.player.LocalTransforms()
+		for ni, n := range gc.nodes {
+			if n == nil || ni >= len(samples) || ni >= len(gc.rest) {
+				continue
+			}
+			n.Local = gc.rest[ni].Lerp(samples[ni], float32(weight))
 		}
 	}
 }

@@ -428,6 +428,14 @@
           "description": "Animation is the project-relative path to a resource.Animation file played by an \"animation\" track clip.",
           "type": "string"
         },
+        "gltfClip": {
+          "description": "GltfClip names an animation clip embedded in the target scene model's glTF document.",
+          "type": "string"
+        },
+        "clipOffset": {
+          "description": "ClipOffset is the starting time inside a glTF animation clip.",
+          "type": "string"
+        },
         "easeIn": {
           "description": "EaseIn is the blend-in duration at the start of an \"animation\", \"ik\" or custom track clip, as a Go duration string such as \"200ms\".",
           "type": "string"

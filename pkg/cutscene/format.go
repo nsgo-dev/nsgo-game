@@ -363,6 +363,10 @@ type Clip struct {
 	Loop bool `yaml:"loop,omitempty"`
 	// Animation is the project-relative path to a resource.Animation file played by an "animation" track clip.
 	Animation string `yaml:"animation,omitempty"`
+	// GltfClip names an animation clip embedded in the target scene model's glTF document.
+	GltfClip string `yaml:"gltfClip,omitempty"`
+	// ClipOffset is the starting time inside a glTF animation clip.
+	ClipOffset Duration `yaml:"clipOffset,omitempty"`
 	// EaseIn is the blend-in duration at the start of an "animation", "ik" or custom track clip, as a Go duration string such as "200ms".
 	EaseIn Duration `yaml:"easeIn,omitempty"`
 	// EaseOut is the blend-out duration at the end of an "animation", "ik" or custom track clip, as a Go duration string such as "200ms".
@@ -1000,7 +1004,7 @@ func hasAny3DFields(cl *Clip) bool {
 }
 
 func hasExtendedClipFields(cl *Clip) bool {
-	return cl.Animation != "" || cl.EaseIn != 0 || cl.EaseOut != 0 || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl)
+	return cl.Animation != "" || cl.GltfClip != "" || cl.ClipOffset != 0 || cl.EaseIn != 0 || cl.EaseOut != 0 || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl)
 }
 
 func hasIKClipFields(cl *Clip) bool {
@@ -1362,11 +1366,22 @@ func checkEaseBlend(cPath, prefix, kindLabel string, cl *Clip) error {
 }
 
 func checkAnimationClip(cPath, prefix string, cl *Clip) error {
-	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) {
+	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) {
 		return loaderr.Errorf(cPath, "remove fields that do not belong on an animation clip", "%s (animation): uses fields belonging to another track kind", prefix)
 	}
-	if strings.TrimSpace(cl.Animation) == "" {
+	if cl.ClipOffset < 0 {
+		return loaderr.Errorf(loaderr.Join(cPath, "clipOffset"), "set clipOffset to a non-negative duration", "%s (animation): negative clipOffset %v", prefix, time.Duration(cl.ClipOffset))
+	}
+	hasResource := strings.TrimSpace(cl.Animation) != ""
+	hasGLTF := strings.TrimSpace(cl.GltfClip) != ""
+	if hasResource == hasGLTF {
 		return loaderr.Errorf(loaderr.Join(cPath, "animation"), "set animation to a project-relative animation resource path", "%s (animation): requires animation resource path", prefix)
+	}
+	if hasResource && (cl.Loop || cl.Speed != nil || cl.ClipOffset != 0) {
+		return loaderr.Errorf(cPath, "remove glTF-only fields from a resource animation clip", "%s (animation): loop, speed and clipOffset require gltfClip", prefix)
+	}
+	if hasGLTF && cl.Speed != nil && (*cl.Speed <= 0 || math.IsNaN(float64(*cl.Speed)) || math.IsInf(float64(*cl.Speed), 0)) {
+		return loaderr.Errorf(loaderr.Join(cPath, "speed"), "set speed to a finite value greater than zero", "%s (animation): invalid speed", prefix)
 	}
 	return checkEaseBlend(cPath, prefix, "animation", cl)
 }

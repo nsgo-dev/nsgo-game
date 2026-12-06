@@ -6,10 +6,12 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
 type activationEvent struct {
@@ -25,6 +27,28 @@ func newLinearAnim(length float32, tracks ...resource.Track) *resource.Animation
 
 func linearTrack(target, property string, length, from, to float32) resource.Track {
 	return resource.Track{Target: target, Property: property, Keys: []resource.Key{{Time: 0, Value: from}, {Time: length, Value: to}}}
+}
+
+func TestTimelineGLTFClipSeekDrivesModelNodes(t *testing.T) {
+	node := scene3d.NewNode("door")
+	doc := &gltf.Document{Nodes: []gltf.Node{{Name: "door", Parent: -1, Scale: math3d.Vec3{X: 1, Y: 1, Z: 1}, Rotation: math3d.QuatIdentity()}}, Animations: []gltf.Animation{{Name: "Open", Duration: 2, Channels: []gltf.AnimationChannel{{TargetNode: 0, Path: gltf.PathTranslation, Interpolation: gltf.InterpolationLinear, Times: []float32{0, 2}, Values: []float32{0, 0, 0, 2, 0, 0}, Stride: 3}}}}}
+	built := &scenemodel.Built{Nodes3D: sceneformat.Nodes3D{Objects: map[string]*scene3d.Node{"hero": node}}, Models: map[string]*scenemodel.Model{"hero": {Doc: doc, Nodes: []*scene3d.Node{node}}}}
+	c, err := cutscene.Parse([]byte("version: 2\nkind: timeline\nlength: 3s\ntracks:\n  - kind: animation\n    target: hero\n    clips:\n      - start: 0s\n        duration: 2s\n        gltfClip: Open\n"))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	tl, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: built}})
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer: %v", err)
+	}
+	tl.Seek(time.Second)
+	if got := node.Local.Pos.X; math.Abs(float64(got-1)) > 1e-5 {
+		t.Fatalf("node x at 1s = %v, want 1", got)
+	}
+	tl.Seek(3 * time.Second)
+	if got := node.Local.Pos.X; math.Abs(float64(got)) > 1e-5 {
+		t.Fatalf("node x after end = %v, want rest 0", got)
+	}
 }
 
 // The repro from the issue: a 3D timeline's animation track on rotZ turns the target node and its activation track shows and hides the target node, after Seek and during Update.

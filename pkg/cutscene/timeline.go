@@ -123,6 +123,7 @@ type TimelinePlayer struct {
 	activationOrder  []string
 	animCache        map[string]*resource.Animation
 	animClips        []animClipRuntime
+	gltfClips        []gltfClipRuntime
 	nestedCutscenes  []nestedCutsceneRuntime
 	controlParticles []*particleControlRuntime
 	customClips      []*customClipRuntime

@@ -130,6 +130,11 @@ type Built struct {
 	sceneformat.Nodes3D
 	// Drawables are the nodes that draw geometry, depth first in document order: an object's node, then the nodes made for its model's nodes or grid map instances, then its child objects.
 	Drawables []*Drawable
+	// Models exposes each scene object's glTF document and the scene nodes made
+	// for its glTF nodes. Entries are keyed by object ID and use the glTF node
+	// index, with nil entries for nodes not selected by modelNode or consumed by
+	// a model LOD.
+	Models map[string]*Model
 	// GridMaps maps each object ID that named ObjectDoc.GridMap to its constructed runtime *world3d.GridMap, for collision queries, raycasting, or custom instancing.
 	GridMaps map[string]*world3d.GridMap
 	// Terrains maps each object ID that named ObjectDoc.Terrain to its built *Terrain (heightmap, TerrainLOD, TerrainMaterial and foliage).
@@ -158,6 +163,14 @@ type Built struct {
 	Environment Environment
 	// Meshes and Materials count the distinct MeshID and MaterialID values the parts use.
 	Meshes, Materials int
+}
+
+// Model is the runtime view of a glTF model placed in a scene. Nodes follows
+// the document's node indexes so animation playback can apply local TRS
+// samples without relying on names.
+type Model struct {
+	Doc   *gltf.Document
+	Nodes []*scene3d.Node
 }
 
 // Build builds doc's layers and objects into a 3D node tree under parent, as sceneformat.BuildNodes3D does, and gives every object that names a look its geometry and material:
@@ -189,7 +202,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 	if err != nil {
 		return nil, err
 	}
-	b := newBuilder(&Built{Nodes3D: *nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env}, models)
+	b := newBuilder(&Built{Nodes3D: *nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider), Environment: env}, models)
 	b.initCSGIndex(doc)
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
@@ -291,7 +304,7 @@ func BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelRes
 	if linkErr != nil {
 		return nil, linkErr
 	}
-	b := newBuilder(&Built{Nodes3D: nodes, GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider)}, models)
+	b := newBuilder(&Built{Nodes3D: nodes, Models: make(map[string]*Model), GridMaps: make(map[string]*world3d.GridMap), Terrains: make(map[string]*Terrain), CSGColliders: make(map[string]*physics3d.TriMeshCollider)}, models)
 	b.initCSGIndex(wrapper)
 	var objErr error
 	sceneformat.WalkObjects(wrapper.Layers[0].Objects, func(obj, po *sceneformat.ObjectDoc) bool {
@@ -356,6 +369,9 @@ func BuildPrefab(path string, parent *scene3d.Node, models ModelResolver) (*Buil
 }
 
 func newBuilder(built *Built, models ModelResolver) *builder {
+	if built.Models == nil {
+		built.Models = make(map[string]*Model)
+	}
 	assets, _ := models.(*Assets)
 	return &builder{
 		built:         built,
@@ -673,6 +689,11 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 		}
 	}
 	g := gltfObject{builder: b, doc: doc, modelPath: o.Model, object: o.ID, override: o.Material, sidecarLODs: sidecarLODs}
+	defer func() {
+		if buildErr == nil {
+			b.built.Models[o.ID] = &Model{Doc: doc, Nodes: g.nodes}
+		}
+	}()
 	if len(sidecarLODs) > 0 && hasExplicitLODTargets(sidecarLODs) {
 		return g.buildExplicitSidecarLODs(o, n, sidecarLODs)
 	}
@@ -960,6 +981,7 @@ type gltfObject struct {
 	override string
 	// sidecarLODs holds threshold-only LOD entries from the model's *.import.yaml sidecar, if any.
 	sidecarLODs []importsettings.ModelLOD
+	nodes       []*scene3d.Node
 }
 
 // nodeWithConsumed builds glTF node ni: under n as a new child node with the glTF node's transform when child is true, and on n itself otherwise. Any coarser _LOD sibling nodes listed in primary[ni] are attached as Part.LODs instead of being emitted as separate nodes, and nodes in consumed are skipped.
@@ -976,6 +998,10 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
 	}
+	if len(g.nodes) < len(g.doc.Nodes) {
+		g.nodes = append(g.nodes, make([]*scene3d.Node, len(g.doc.Nodes)-len(g.nodes))...)
+	}
+	g.nodes[ni] = at
 	if gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) {
 		parts, err := g.meshParts(gn.Mesh, gn.Weights)
 		if err != nil {
