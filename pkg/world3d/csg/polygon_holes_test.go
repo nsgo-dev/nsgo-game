@@ -131,8 +131,13 @@ func TestPolygonHolesConcaveMultipleCapsPreserveArea(t *testing.T) {
 	if err != nil {
 		t.Fatalf("concave multi-hole polygon: %v", err)
 	}
+	res := solid.ToMesh()
+	assertValidMesh(t, res)
+	if euler := assertClosedConsistentlyWound(t, "concave multi-hole", res.Mesh); euler != -2 {
+		t.Fatalf("concave multi-hole Euler = %d, want -2", euler)
+	}
 	want := polygonArea(outer) - polygonArea(holes[0]) - polygonArea(holes[1])
-	assertApprox(t, "concave multi-hole cap volume", solid.ToMesh().Volume(), want, 1e-5)
+	assertApprox(t, "concave multi-hole cap volume", res.Volume(), want, 1e-5)
 }
 
 func polygonArea(points []math3d.Vec2) float64 {
