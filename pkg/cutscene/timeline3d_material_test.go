@@ -743,6 +743,42 @@ func TestTimeline3DMaterialTracksRefusedAtLoad(t *testing.T) {
 	}
 }
 
+// TestTimeline3DMaterialTracksRefusedWithoutParts checks that a material track the player could not apply is refused at load instead of being accepted and dropped: on a 3D object without built mesh parts (the repro scene's camera and light) and on an object of a 2D scene.
+func TestTimeline3DMaterialTracksRefusedWithoutParts(t *testing.T) {
+	files := fstest.MapFS{"materials/grey.material.yaml": {Data: []byte(greyMaterialYAML)}}
+	checkErr := func(t *testing.T, err error, want string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("NewTimelinePlayer succeeded, want an error")
+		}
+		var fe *cutscene.TimelineFieldError
+		if !errors.As(err, &fe) || fe.Field != "tracks[0].clips[0].animation" {
+			t.Fatalf("error %v is not a TimelineFieldError at tracks[0].clips[0].animation", err)
+		}
+		for _, sub := range []string{"glow.animation.yaml", animclip.PropertyMaterialMetallic, want} {
+			if !strings.Contains(err.Error(), sub) {
+				t.Fatalf("error %q does not mention %q", err, sub)
+			}
+		}
+	}
+	anim := newLinearAnim(2, linearTrack("", animclip.PropertyMaterialMetallic, 2, 0, 1))
+	for _, target := range []string{"cam", "sun"} {
+		t.Run("3D "+target, func(t *testing.T) {
+			cutsceneYAML := strings.Replace(materialReproCutsceneYAML, "target: box", "target: "+target, 1)
+			_, err := buildMaterialFixture(t, materialReproSceneYAML, cutsceneYAML, files, anim)
+			checkErr(t, err, "no built mesh parts")
+		})
+	}
+	t.Run("2D scene", func(t *testing.T) {
+		cutsceneYAML := strings.Replace(materialReproCutsceneYAML, "target: box", "target: cart", 1)
+		_, err := cutscene.NewTimelinePlayer(parseCutscene(t, cutsceneYAML), cutscene.TimelineTarget{
+			Doc:           &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Name: "Flat", Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "cart", Y: 1}}}}},
+			LoadAnimation: func(string) (*resource.Animation, error) { return anim, nil },
+		})
+		checkErr(t, err, "2D scene")
+	})
+}
+
 // TestTimeline3DMaterialAdditiveOffsets checks that an additive clip adds its numeric material and alpha keys to the built values, accepts offsets outside the replace range, clamps the sums, and restores the built material.
 func TestTimeline3DMaterialAdditiveOffsets(t *testing.T) {
 	files := fstest.MapFS{"materials/grey.material.yaml": {Data: []byte(greyMaterialYAML)}}

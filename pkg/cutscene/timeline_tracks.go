@@ -427,7 +427,15 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 						}
 					}
 					if strings.HasPrefix(atr.Property, "material.") {
-						if problem := materialTrackProblem(atr, cl.Blend == BlendAdd); problem != "" {
+						problem := materialTrackProblem(atr, cl.Blend == BlendAdd)
+						// A material key the player cannot apply would otherwise be accepted and dropped at eval: a 2D scene has no 3D material, and a built 3D object without drawable parts (a camera or light) has nothing to write.
+						if problem == "" && hasScene && !p.mode3D {
+							problem = "material properties drive a 3D material and cannot be keyed in a 2D scene"
+						}
+						if problem == "" && p.mode3D && p.target.Scene3D != nil && p.target.Scene3D.Built != nil && len(p.parts3D[objID]) == 0 {
+							problem = "the object has no built mesh parts whose material the track could animate"
+						}
+						if problem != "" {
 							return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "animation"), fmt.Sprintf("cutscene: track %d clip %d: animation %q track %d (%s) on object %q: %s", ti, ci, cl.Animation, ai, atr.Property, objID, problem))
 						}
 						continue
