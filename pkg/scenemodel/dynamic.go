@@ -634,7 +634,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 			u := drawUniform(d, p, d.Node.Layer, 1)
 			trans := drawsTransmission(&p.Material)
-			drawData := encodeDrawUniform(&u, &p.Material, r.drawScratch[:])
+			drawData := encodePartDrawUniform(&u, &p.Material, r.drawScratch[:])
 			if trans {
 				drawData = encodeTransDrawUniform(r.transDrawScratch[:], &u, &p.Material)
 			}

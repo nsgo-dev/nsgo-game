@@ -67,6 +67,35 @@ func (d *Decal) WorldTransform() math3d.Transform {
 	return t
 }
 
+// MaterialShading selects how Renderer lights a Material that is not Unlit when Renderer's shading is ShadingLit.
+type MaterialShading uint8
+
+const (
+	// MaterialPBR lights the surface with metallic-roughness PBR (the zero value).
+	MaterialPBR MaterialShading = iota
+	// MaterialToon lights the surface with banded cel diffuse lighting and an optional Fresnel rim.
+	MaterialToon
+)
+
+// String returns "pbr" or "toon", or "MaterialShading(n)" for any other value.
+func (s MaterialShading) String() string {
+	switch s {
+	case MaterialPBR:
+		return "pbr"
+	case MaterialToon:
+		return "toon"
+	}
+	return fmt.Sprintf("MaterialShading(%d)", uint8(s))
+}
+
+// ToonShading holds the cel-shading controls used when Material.Shading is MaterialToon.
+type ToonShading struct {
+	// Bands is the number of discrete diffuse lighting bands, in [render3d.MinToonBands, render3d.MaxToonBands] (2..8); Renderer draws any other value with render3d.DefaultToonBands (3).
+	Bands int
+	// Rim is the Fresnel rim highlight strength, from 0 to 1.
+	Rim float32
+}
+
 // Material is the surface a Part draws with, in glTF 2.0's metallic-roughness terms.
 type Material struct {
 	// BaseColor is the linear RGBA base color, multiplied by BaseColorTexture's texels.
@@ -127,6 +156,10 @@ type Material struct {
 	OutlineWidth float32
 	// OutlineScreen extrudes outline vertices along their projected normal in clip space (width in pixels at the render target's height) instead of in world space.
 	OutlineScreen bool
+	// Shading selects how the surface is lit when it is not Unlit, has no custom Shader, and Renderer's shading is ShadingLit; the zero value is MaterialPBR. Renderer draws a MaterialToon part with cel shading unless it is transmissive, has a baked lightmap, or is a terrain foliage part, which keep PBR shading; a toon part draws without its normal map.
+	Shading MaterialShading
+	// Toon holds the band count and rim highlight strength when Shading is MaterialToon.
+	Toon ToonShading
 }
 
 // HasOutline reports whether m draws an inverted-hull outline: no custom Shader, opaque, cutout or alpha-hashed mode (not AlphaBlend), finite positive OutlineWidth, and positive finite OutlineColor alpha.
@@ -2412,7 +2445,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar (which Renderer does not draw yet), and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR and double-sidedness as written, Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands) and toon.rim as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar (which Renderer does not draw yet), and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -2479,7 +2512,26 @@ func MaterialFromFile(rm *resource.Material) Material {
 		m.OutlineWidth = rm.Outline.Width
 		m.OutlineScreen = rm.Outline.EffectiveSpace() == "screen"
 	}
+	if rm.Shading == "toon" {
+		m.Shading = MaterialToon
+		m.Toon = ToonShading{Bands: render3d.DefaultToonBands, Rim: rm.Toon.Rim}
+		if rm.Toon.Bands != 0 {
+			m.Toon.Bands = int(rm.Toon.Bands)
+		}
+	}
 	return m
+}
+
+// validateMaterialToon reports a toon.bands that is not 0 or an integer in [render3d.MinToonBands, render3d.MaxToonBands], which resource.Parse lets through, on a shading: toon material file.
+func validateMaterialToon(rm *resource.Material) error {
+	if rm.Shading != "toon" {
+		return nil
+	}
+	b := float64(rm.Toon.Bands)
+	if b != 0 && (math.IsNaN(b) || math.Trunc(b) != b || b < render3d.MinToonBands || b > render3d.MaxToonBands) {
+		return fmt.Errorf("toon.bands %v must be 0 or an integer in [%d, %d]", rm.Toon.Bands, render3d.MinToonBands, render3d.MaxToonBands)
+	}
+	return nil
 }
 
 func materialSampler(rm *resource.Material) (opts render3d.SamplerOptions, mips, explicitFilter bool) {
@@ -2517,6 +2569,9 @@ func materialSampler(rm *resource.Material) (opts render3d.SamplerOptions, mips,
 func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 	if rm == nil {
 		return Material{}, errors.New("the MaterialResolver returned no material")
+	}
+	if err := validateMaterialToon(rm); err != nil {
+		return Material{}, err
 	}
 	m := MaterialFromFile(rm)
 	opts, mips, explicitFilter := materialSampler(rm)

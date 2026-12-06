@@ -808,7 +808,10 @@ type Renderer struct {
 	// pipeGroups has bit g set once an uncolored part drawn with pipeline group g was prepared, and coloredPipeGroups once a colored part in group g was prepared, so SetShading makes the matching groups for the new shading too.
 	pipeGroups        uint16
 	coloredPipeGroups uint16
-	shading           Shading
+	// toonPipes holds the ShadingLit cel-shading pipelines of each lit PipelineID (indexed by litPipeIndex) for MaterialToon parts, uncolored at index 0 and vertex-colored at 1 (toonPipeIndex), made per pipeline group on the first toon part prepared with it; toonPipeGroups has bit g set once such a part in group g was prepared, so SetShading(ShadingLit) makes them too.
+	toonPipes      [2][litPipelineIDs]*gpu.Pipeline
+	toonPipeGroups [2]uint16
+	shading        Shading
 	// depthNear and depthFar are the ShadingDepth range SetDepthRange set; a zero depthFar means the camera's planes (depthRange).
 	depthNear float32
 	depthFar  float32
@@ -2429,12 +2432,12 @@ const (
 
 // pipelineGroup returns the group of eight pipeline IDs (0-15), sharing every bit above alpha, sidedness and unlit (bits 0-2), that the pipeline of PipelineID id is made in.
 func pipelineGroup(id uint32) int {
-	return int((id &^ (normalMapPipelineBit | coloredPipelineBit)) >> 3)
+	return int((id &^ (normalMapPipelineBit | coloredPipelineBit | toonPipelineBit)) >> 3)
 }
 
-// litPipeIndex maps a lit PipelineID (with or without normalMapPipelineBit or coloredPipelineBit) into the compact lit-only space [0, litPipelineIDs) for r.lmPipes, r.lmColoredPipes, r.normalPipes and r.normalColoredPipes by removing unlitPipeline (bit 2).
+// litPipeIndex maps a lit PipelineID (with or without normalMapPipelineBit, coloredPipelineBit or toonPipelineBit) into the compact lit-only space [0, litPipelineIDs) for r.lmPipes, r.lmColoredPipes, r.normalPipes, r.normalColoredPipes and r.toonPipes by removing unlitPipeline (bit 2).
 func litPipeIndex(id uint32) int {
-	id &^= normalMapPipelineBit | coloredPipelineBit
+	id &^= normalMapPipelineBit | coloredPipelineBit | toonPipelineBit
 	return int((id & 3) | ((id &^ 7) >> 1))
 }
 
@@ -2729,6 +2732,11 @@ func (r *Renderer) SetShading(s Shading) error {
 	}
 	if r.outlineEnvGroup != nil && !s.auxiliary() {
 		if err := r.ensureOutlinePipelines(s, (r.pipeGroups|r.coloredPipeGroups)&mirroredPipelineGroupsMask != 0); err != nil {
+			return err
+		}
+	}
+	if s == ShadingLit {
+		if err := r.ensureToonPipelines(); err != nil {
 			return err
 		}
 	}
@@ -3419,6 +3427,9 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			} else {
 				groups |= gBit
 			}
+			if pipeline&toonPipelineBit != 0 {
+				r.toonPipeGroups[toonPipeIndex(pipeline&coloredPipelineBit != 0)] |= gBit
+			}
 			blend := drawBlendMode(p.Material)
 			// A transmissive part goes through the queue's back-to-front transparent list, so it stays out of the opaque background it samples; prepare then moves it to r.transmissive.
 			if pr.trans {
@@ -3454,6 +3465,11 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			return render3d.RenderStats{}, fmt.Errorf("scenemodel: vertex-colored pipeline groups: %w", err)
 		}
 		r.coloredPipeGroups |= coloredGroups
+	}
+	if r.shading == ShadingLit {
+		if err := r.ensureToonPipelines(); err != nil {
+			return render3d.RenderStats{}, fmt.Errorf("scenemodel: toon pipeline groups: %w", err)
+		}
 	}
 	if err := r.prepareTerrains(cam, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
 		return render3d.RenderStats{}, err
@@ -3528,7 +3544,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		if pr.trans {
 			drawEncoded = encodeTransDrawUniform(r.transDrawScratch[:], &u, &p.Material)
 		} else {
-			drawEncoded = encodeDrawUniform(&u, &p.Material, r.drawScratch[:])
+			drawEncoded = encodePartDrawUniform(&u, &p.Material, r.drawScratch[:])
 		}
 		if writeGPU {
 			r.dev.WriteBuffer(pd.drawBuf, 0, drawEncoded)
@@ -3850,6 +3866,8 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 		shaderName = r.shading.String()
 	case rd.PipelineID&unlitPipeline != 0:
 		shaderName = "unlit"
+	case rd.PipelineID&toonPipelineBit != 0:
+		shaderName = "toon"
 	}
 	if pr := r.partRecordFor(rd.ID); pr != nil && pr.part != nil && pr.part.Material.Shader != nil {
 		cs := pr.part.Material.Shader
@@ -3858,7 +3876,7 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 			matName = cs.Path
 		}
 	}
-	_, depth := pipelineState(int(rd.PipelineID&^(normalMapPipelineBit|coloredPipelineBit)), gpu.FormatDepth24Plus)
+	_, depth := pipelineState(int(rd.PipelineID&^(normalMapPipelineBit|coloredPipelineBit|toonPipelineBit)), gpu.FormatDepth24Plus)
 	cmp, wr := "less", "read"
 	if depth.DepthCompare == gpu.CompareAlways {
 		cmp = "always"
@@ -3972,7 +3990,8 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	}
 	isColored := rd.PipelineID&coloredPipelineBit != 0
 	isNormal := rd.PipelineID&normalMapPipelineBit != 0
-	id := rd.PipelineID &^ (normalMapPipelineBit | coloredPipelineBit)
+	isToon := rd.PipelineID&toonPipelineBit != 0 && r.shading == ShadingLit
+	id := rd.PipelineID &^ (normalMapPipelineBit | coloredPipelineBit | toonPipelineBit)
 	if r.shading == ShadingLit && !pr.part.Material.Unlit && pr.draw.lm != nil && pr.lmMesh != nil && pr.lmMat != nil {
 		lmIdx := litPipeIndex(id)
 		pipe := r.lmPipes[lmIdx]
@@ -4012,7 +4031,11 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 				return
 			}
 		}
-		st.setPipeline(pass, r.coloredPipes[r.shading][id])
+		pipe := r.coloredPipes[r.shading][id]
+		if toon := r.toonPipes[toonPipeIndex(true)][litPipeIndex(id)]; isToon && toon != nil {
+			pipe = toon
+		}
+		st.setPipeline(pass, pipe)
 		pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 		pass.SetBindGroup(BaseColorGroup, mat.group)
 		mesh.colored.Draw(pass)
@@ -4032,7 +4055,11 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			return
 		}
 	}
-	st.setPipeline(pass, r.pipes[r.shading][id])
+	pipe := r.pipes[r.shading][id]
+	if toon := r.toonPipes[toonPipeIndex(false)][litPipeIndex(id)]; isToon && toon != nil {
+		pipe = toon
+	}
+	st.setPipeline(pass, pipe)
 	pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 	pass.SetBindGroup(BaseColorGroup, mat.group)
 	mesh.gpu.Draw(pass)
@@ -4646,6 +4673,13 @@ func (r *Renderer) Close() error {
 		}
 	}
 	for _, set := range r.coloredPipes {
+		for _, p := range set {
+			if p != nil {
+				err = errors.Join(err, p.Close())
+			}
+		}
+	}
+	for _, set := range r.toonPipes {
 		for _, p := range set {
 			if p != nil {
 				err = errors.Join(err, p.Close())

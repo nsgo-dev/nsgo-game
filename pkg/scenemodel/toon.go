@@ -1,0 +1,357 @@
+package scenemodel
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+
+	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/gpu"
+)
+
+// Cel shading on Renderer's lit path (#3217). A part whose material is MaterialToon draws, in ShadingLit, with a pipeline made from the toon fragment stage below on the same prelude and bind group layouts as ShaderWGSL, so it shares the scene's lights, shadows, fog, exposure and tone mapping with the PBR parts. The pipelines are made per pipeline group on the first toon part that needs them, so a scene without toon parts compiles none.
+
+// toonPipelineBit is set in the render3d.DrawItem PipelineID of a part Renderer draws with cel shading (drawsToon); the bits below it are DrawPipeline's, mirroredPipeline, normalMapPipelineBit and coloredPipelineBit.
+const toonPipelineBit uint32 = 512
+
+// drawsToon reports whether Renderer draws a part with m with cel shading in ShadingLit: m is MaterialToon, not Unlit, not transmissive (the transmissive shader keeps PBR shading) and has no custom Shader.
+func drawsToon(m *Material) bool {
+	return m.Shading == MaterialToon && !m.Unlit && !drawsTransmission(m) && m.Shader == nil
+}
+
+// toonDrawParams packs m's band count (render3d.DefaultToonBands when outside [render3d.MinToonBands, render3d.MaxToonBands]) into the low 16 bits and its rim strength, clamped to 0..1, as a 16-bit unorm into the high 16 bits of the draw uniform's visibility.w, which the toon shader reads in place of the occlusion strength.
+func toonDrawParams(t ToonShading) uint32 {
+	bands := t.Bands
+	if bands < render3d.MinToonBands || bands > render3d.MaxToonBands {
+		bands = render3d.DefaultToonBands
+	}
+	rim := float64(t.Rim)
+	if math.IsNaN(rim) {
+		rim = 0
+	}
+	rim = min(max(rim, 0), 1)
+	return uint32(bands) | uint32(math.Round(rim*65535))<<16
+}
+
+// encodePartDrawUniform encodes the draw uniform of a part drawn through drawResolved: encodeDrawUniform's, with toonDrawParams in visibility.w when the part draws with cel shading.
+func encodePartDrawUniform(u *render3d.PBRDrawUniform, m *Material, dst []byte) []byte {
+	out := encodeDrawUniform(u, m, dst)
+	if drawsToon(m) {
+		binary.LittleEndian.PutUint32(out[drawOcclusionStrengthOffset:], toonDrawParams(m.Toon))
+	}
+	return out
+}
+
+// toonLightingWGSL quantizes each directional, point and spot light's N·L, times its shadow visibility, into the material's bands as render3d.ToonQuantizeBand does with no smoothing, and adds the ambient light unbanded.
+const toonLightingWGSL = `
+fn sm_toon_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+	let t = clamp((x - edge0) / max(edge1 - edge0, 0.00001), 0.0, 1.0);
+	return t * t * (3.0 - 2.0 * t);
+}
+
+fn sm_toon_quantize_band(ndl: f32, bands: f32) -> f32 {
+	let c = clamp(ndl, 0.0, 1.0);
+	let n = max(bands, 2.0);
+	return min(floor(c * n), n - 1.0) / (n - 1.0);
+}
+
+// Area lights (dir_kind.w = 2) are banded as one-sided point lights at their center.
+fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, base_color: vec3<f32>, bands: f32, draw_layer: u32, spot_vis: vec4<f32>) -> vec3<f32> {
+	if (!light_mask_matches(light.mask_pad.x, draw_layer)) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let intensity = light.color_intensity.w;
+	if (light.pos_range.w <= 0.0 || intensity <= 0.0) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	if (light.dir_kind.w > 1.5 && dot(world_pos - light.pos_range.xyz, light.dir_kind.xyz) <= 0.0) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let to_light = light.pos_range.xyz - world_pos;
+	let dist_sq = dot(to_light, to_light);
+	if (dist_sq <= 1e-12) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	let l = to_light / sqrt(dist_sq);
+	var atten = point_light_attenuation(dist_sq, light.pos_range.w);
+	var svis: f32 = 1.0;
+	var cookie = vec3<f32>(1.0, 1.0, 1.0);
+	if (light.dir_kind.w > 0.5 && light.dir_kind.w <= 1.5) {
+		atten = atten * spot_cone_attenuation(light.dir_kind.xyz, l, light.spot_params.x, light.spot_params.y);
+		if (light.mask_pad.y > 0u && light.mask_pad.y <= 4u) {
+			svis = spot_vis_for_tile(spot_vis, i32(light.mask_pad.y - 1u));
+		}
+		if (atten > 0.0) {
+			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
+		}
+	}
+	let ndl = clamp(dot(n, l), 0.0, 1.0) * clamp(svis, 0.0, 1.0);
+	if (atten <= 0.0 || ndl <= 0.0) {
+		return vec3<f32>(0.0, 0.0, 0.0);
+	}
+	return base_color * (light.color_intensity.rgb * cookie * (intensity * atten * sm_toon_quantize_band(ndl, bands)));
+}
+
+fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, bands: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	let n = normalize(normal);
+	var lo = lights.ambient.xyz * base_color * ao;
+	let dir_count = lights.counts.x;
+	for (var di: u32 = 0u; di < 4u; di = di + 1u) {
+		if (di >= dir_count) {
+			break;
+		}
+		if (!light_mask_matches(light_mask_u32(lights.dir_masks, di), draw_layer)) {
+			continue;
+		}
+		let dl = lights.directional[di];
+		var vis: f32 = 1.0;
+		if (di == 0u) {
+			vis = shadow_vis;
+		}
+		let ndl = clamp(dot(n, dl.to_light.xyz), 0.0, 1.0) * clamp(vis, 0.0, 1.0);
+		if (ndl > 0.0) {
+			lo = lo + base_color * (dl.color.xyz * sm_toon_quantize_band(ndl, bands));
+		}
+	}
+	let pt_count = lights.counts.y;
+	for (var pi_idx: u32 = 0u; pi_idx < 16u; pi_idx = pi_idx + 1u) {
+		if (pi_idx >= pt_count) {
+			break;
+		}
+		if (!light_mask_matches(light_mask_u32(lights.point_masks[pi_idx / 4u], pi_idx % 4u), draw_layer)) {
+			continue;
+		}
+		let pl = lights.point[pi_idx];
+		let to_light = pl.position_range.xyz - world_pos;
+		let dist_sq = dot(to_light, to_light);
+		let atten = point_light_attenuation(dist_sq, pl.position_range.w);
+		if (atten > 0.0 && dist_sq > 1e-12) {
+			var pvis: f32 = 1.0;
+			if (pi_idx == 0u) {
+				pvis = point0_vis;
+			}
+			let ndl = clamp(dot(n, to_light / sqrt(dist_sq)), 0.0, 1.0) * clamp(pvis, 0.0, 1.0);
+			if (ndl > 0.0) {
+				lo = lo + base_color * (pl.color.xyz * (atten * sm_toon_quantize_band(ndl, bands)));
+			}
+		}
+	}
+	let spot_count = lights.counts.z;
+	for (var si: u32 = 0u; si < 8u; si = si + 1u) {
+		if (si >= spot_count) {
+			break;
+		}
+		if (!light_mask_matches(light_mask_u32(lights.spot_masks[si / 4u], si % 4u), draw_layer)) {
+			continue;
+		}
+		let sl = lights.spot[si];
+		let to_light = sl.position_range.xyz - world_pos;
+		let dist_sq = dot(to_light, to_light);
+		if (dist_sq > 1e-12) {
+			let l = to_light / sqrt(dist_sq);
+			let atten = point_light_attenuation(dist_sq, sl.position_range.w) * spot_cone_attenuation(sl.direction_scale.xyz, l, sl.direction_scale.w, sl.color_offset.w);
+			let svis = spot_vis_for_tile(spot_vis, spot_shadow_tile_for_slot(si));
+			let ndl = clamp(dot(n, l), 0.0, 1.0) * clamp(svis, 0.0, 1.0);
+			if (atten > 0.0 && ndl > 0.0) {
+				let cookie = sample_spot_cookie(world_pos, lights.spot_cookie_vp[si], lights.spot_cookie_uv[si]);
+				lo = lo + base_color * (sl.color_offset.xyz * cookie * (atten * sm_toon_quantize_band(ndl, bands)));
+			}
+		}
+	}
+	return lo;
+}
+`
+
+// toonClusteredStorageWGSL adds the clustered local lights of the fragment's cell, read from the storage buffers.
+const toonClusteredStorageWGSL = `
+fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, bands: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	var lo = shade_toon_layered(world_pos, normal, base_color, bands, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
+	let tiles_x = cluster_params.grid_info.x;
+	let tiles_y = cluster_params.grid_info.y;
+	if (tiles_x == 0u || tiles_y == 0u) {
+		return lo;
+	}
+	let n = normalize(normal);
+	let vp_w = max(cluster_params.viewport_depth.x, 1.0);
+	let vp_h = max(cluster_params.viewport_depth.y, 1.0);
+	let tx = min(u32(max(frag_pos.x, 0.0) / vp_w * f32(tiles_x)), tiles_x - 1u);
+	let ty = min(u32(max(frag_pos.y, 0.0) / vp_h * f32(tiles_y)), tiles_y - 1u);
+	let view_pos = camera.view * vec4<f32>(world_pos, 1.0);
+	let slice_z = cluster_find_slice(-view_pos.z);
+	let cell = cluster_cells[(slice_z * tiles_y + ty) * tiles_x + tx];
+	for (var i: u32 = 0u; i < cell.y; i = i + 1u) {
+		lo = lo + sm_toon_cluster_light_radiance(cluster_lights[cluster_indices[cell.x + i]], world_pos, n, base_color, bands, draw_layer, spot_vis);
+	}
+	return lo;
+}
+`
+
+// toonClusteredFallbackWGSL adds the local lights of the uniform-buffer fallback.
+const toonClusteredFallbackWGSL = `
+fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, bands: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	var lo = shade_toon_layered(world_pos, normal, base_color, bands, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
+	let n = normalize(normal);
+	let count = min(fallback_lights.info.x, 16u);
+	for (var i: u32 = 0u; i < count; i = i + 1u) {
+		lo = lo + sm_toon_cluster_light_radiance(fallback_lights.local[i], world_pos, n, base_color, bands, draw_layer, spot_vis);
+	}
+	return lo;
+}
+`
+
+// toonFragmentBodyWGSL opens the toon fragment stage: litFragmentBodyWGSL's discards, normal and shadow lookups, then banded direct light, unbanded light-probe SH irradiance without specular IBL, the Fresnel rim render3d.DefaultToonMaterial uses and emissive, ending in fog like litFragmentBodyWGSL so the lit or linear tail closes it.
+const toonFragmentBodyWGSL = `
+@fragment
+fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+	// Sample in uniform control flow, before any cutout or alpha-hash discard.
+	let texel = textureSample(base_tex, base_samp, in.uv);
+	let emissive_texel = textureSample(emissive_tex, emissive_samp, in.uv);
+	let base = pbr_draw.base_color * texel;
+	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
+		discard;
+	}
+	if ((pbr_draw.visibility.y & 65536u) != 0u && base.a <= alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	let vis_dissolve = pbr_draw.visibility.y & 65535u;
+	if (vis_dissolve > 0u) {
+		let vis_fade = 1.0 - f32(vis_dissolve) / 65535.0;
+		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
+			discard;
+		}
+	}
+	var n = normalize(in.world_normal);
+	if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
+		n = -n;
+	}
+	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
+	var dir_vis: f32 = 1.0;
+	if (scene_env.params.z > 0.5) {
+		dir_vis = sample_directional_shadow(in.world_pos, n);
+	}
+	var pt_vis: f32 = 1.0;
+	if (scene_env.params.w > 0.5) {
+		pt_vis = sample_point_shadow(in.world_pos, n);
+	}
+	var spot_vis = vec4<f32>(1.0, 1.0, 1.0, 1.0);
+	if (scene_env.extra.x > 0.5) {
+		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
+	}
+	// visibility.w holds toonDrawParams: the band count in its low 16 bits and the rim strength as a 16-bit unorm in its high 16 bits.
+	let bands = f32(pbr_draw.visibility.w & 65535u);
+	let rim_strength = f32(pbr_draw.visibility.w >> 16u) / 65535.0;
+	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
+	var lit = shade_toon_clustered_layered(in.world_pos, n, base.rgb, bands, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ssao);
+	if (probe_ibl.params.x > 0.0) {
+		lit = lit + base.rgb * (evaluate_probe_irradiance_sh(n) * (0.31830989 * probe_ibl.params.x * ssao));
+	}
+	if (rim_strength > 0.0) {
+		let rim = sm_toon_smoothstep(0.61, 0.69, 1.0 - clamp(dot(n, view_dir), 0.0, 1.0));
+		lit = lit + vec3<f32>(rim_strength * rim);
+	}
+	lit = lit + pbr_draw.emissive.rgb * emissive_texel.rgb;
+	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
+`
+
+// toonShaderWGSL returns the toon scene shader for the clustered storage or uniform-buffer fallback lights, tone mapped or linear, with or without vertex colors.
+func toonShaderWGSL(fallback, linear, colored bool) string {
+	clustered, tail := toonClusteredStorageWGSL, litFragmentTailWGSL
+	if fallback {
+		clustered = toonClusteredFallbackWGSL
+	}
+	if linear {
+		tail = linearFragmentTailWGSL
+	}
+	return buildShaderPreludeWGSL(fallback, colored) + toonLightingWGSL + clustered + coloredBaseExpr(toonFragmentBodyWGSL, colored) + tail
+}
+
+// toonPipeIndex returns the index of the colored or uncolored toon pipeline set in r.toonPipes.
+func toonPipeIndex(colored bool) int {
+	if colored {
+		return 1
+	}
+	return 0
+}
+
+// createToonPipelineGroup creates the cel-shading pipelines of the lit pipeline IDs of pipeline group g, with or without vertex colors, at their litPipeIndex in r.toonPipes.
+func (r *Renderer) createToonPipelineGroup(g int, colored bool) error {
+	label, opts := r.label, r.opts
+	fallback := r.clustered != nil && r.clustered.IsFallback()
+	mod, err := gpu.CompileWGSL(toonShaderWGSL(fallback, opts.LinearOutput, colored))
+	if err != nil {
+		return fmt.Errorf("scenemodel: compile toon shader: %w", err)
+	}
+	depthFormat := opts.DepthFormat
+	if depthFormat == gpu.FormatUndefined {
+		depthFormat = gpu.FormatDepth24Plus
+	}
+	layouts := make([]*gpu.BindGroupLayout, BaseColorGroup+1)
+	layouts[render3d.CameraGroup] = r.cam.Layout()
+	layouts[render3d.LightGroup] = r.sceneLayout
+	layouts[render3d.PBRDrawGroup] = r.drawLayout
+	layouts[BaseColorGroup] = r.texLayout
+	base, frontFace := g<<3, gpu.FrontCCW
+	if base&mirroredPipeline != 0 {
+		frontFace = gpu.FrontCW
+	}
+	vertexLayout, suffix := render3d.MeshVertexLayout(), ".toon"
+	if colored {
+		vertexLayout, suffix = render3d.ColoredVertexLayout(), ".colored.toon"
+	}
+	c := toonPipeIndex(colored)
+	for id := base; id < base+8; id++ {
+		if id&unlitPipeline != 0 {
+			continue
+		}
+		cull, depth := pipelineState(id, depthFormat)
+		target := gpu.ColorTargetState{Format: r.colorFormatFor(ShadingLit), WriteMask: gpu.ColorWriteAll}
+		if id&2 != 0 {
+			target.Blend = gpu.BlendAlpha()
+		}
+		pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+			Label:         fmt.Sprintf("%s.pipeline.%d%s", label, id, suffix),
+			Layouts:       layouts,
+			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+			VertexBuffers: []gpu.VertexBufferLayout{vertexLayout},
+			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
+			DepthStencil:  depth,
+			Targets:       []gpu.ColorTargetState{target},
+			SampleCount:   r.sampleCountFor(ShadingLit),
+			Retained:      opts.Retained,
+		})
+		if err != nil {
+			return fmt.Errorf("scenemodel: toon pipeline %d: %w", id, err)
+		}
+		r.toonPipes[c][litPipeIndex(uint32(id))] = pipe
+	}
+	return nil
+}
+
+// ensureToonPipelineGroups creates the cel-shading pipelines of every pipeline group with its bit set in groups, with or without vertex colors, that are not made yet. A group that fails is left unmade and the error returned.
+func (r *Renderer) ensureToonPipelineGroups(groups uint16, colored bool) error {
+	c := toonPipeIndex(colored)
+	for g := 0; g < pipelineIDs>>3; g++ {
+		if groups&(1<<g) == 0 || r.toonPipes[c][g<<2] != nil {
+			continue
+		}
+		if err := r.createToonPipelineGroup(g, colored); err != nil {
+			for id := g << 2; id < g<<2+4; id++ {
+				if p := r.toonPipes[c][id]; p != nil {
+					_ = p.Close()
+					r.toonPipes[c][id] = nil
+				}
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureToonPipelines creates the cel-shading pipelines of r.toonPipeGroups that are not made yet.
+func (r *Renderer) ensureToonPipelines() error {
+	if err := r.ensureToonPipelineGroups(r.toonPipeGroups[0], false); err != nil {
+		return err
+	}
+	return r.ensureToonPipelineGroups(r.toonPipeGroups[1], true)
+}

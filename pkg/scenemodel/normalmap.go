@@ -67,10 +67,12 @@ func drawsVertexColors(p *Part) bool {
 	return len(p.VertexColors) > 0 && p.Skin == nil && !drawsTransmission(&p.Material) && p.Material.Shader == nil
 }
 
-// partPipeline is the render3d.DrawItem PipelineID Renderer gives p: DrawPipeline of its material, with normalMapPipelineBit when it draws its normal map and coloredPipelineBit when it draws vertex colors.
+// partPipeline is the render3d.DrawItem PipelineID Renderer gives p: DrawPipeline of its material, with toonPipelineBit when it draws with cel shading (and then never its normal map), normalMapPipelineBit when it draws its normal map and coloredPipelineBit when it draws vertex colors.
 func partPipeline(p *Part) uint32 {
 	id := DrawPipeline(p.Material)
-	if drawsNormalMap(p) {
+	if drawsToon(&p.Material) {
+		id |= toonPipelineBit
+	} else if drawsNormalMap(p) {
 		id |= normalMapPipelineBit
 	}
 	if drawsVertexColors(p) {
