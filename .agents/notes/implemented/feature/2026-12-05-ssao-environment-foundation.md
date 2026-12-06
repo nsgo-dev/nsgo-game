@@ -8,7 +8,7 @@ Scene files accepted `environment.ssao`, but the scene model discarded the setti
 
 ## Decision
 
-`scenemodel.Environment` resolves SSAO from `DefaultSSAOConfig`, applying authored radius, intensity and sample count when they are non-zero. The presence of the `ssao` block is the switch: `HasSSAO` is true whenever the block is set, and a zero field keeps the default. `ForQuality` disables the feature when the preset disables effects. Scene validation accepts sample count zero or 4–16 and limits intensity to 4, matching `SSAOConfig.Validate`, so files fail at their field path before rendering; the `SSAODoc` comments, its `schema:` tags and the published `scene.v4.json` carry the same bounds.
+`scenemodel.Environment` resolves SSAO from `DefaultSSAOConfig`, applying authored radius, intensity and sample count when they are non-zero. The presence of the `ssao` block is the switch: `HasSSAO` is true whenever the block is set, and a zero field keeps the default. `ForQuality` disables the feature when the preset disables effects, and does not follow the preset's SSR override, so a preset can drop reflections and keep SSAO. Scene validation accepts sample count zero or 4–16 and limits intensity to 4, matching `SSAOConfig.Validate`, so files fail at their field path before rendering; the `SSAODoc` comments, its `schema:` tags and the published `scene.v4.json` carry the same bounds.
 
 ## Alternatives considered
 

@@ -646,6 +646,13 @@ func TestBuildEnvironmentSSAOAndQuality(t *testing.T) {
 	if !high.HasSSAO {
 		t.Fatal("high quality disabled SSAO")
 	}
+	// SSAO follows the effects budget, not the SSR override: a preset may drop reflections and keep other post effects.
+	noSSR := false
+	ssrOff := quality.DefaultPreset(quality.High)
+	ssrOff.SSR = &noSSR
+	if !built.Environment.ForQuality(ssrOff).HasSSAO {
+		t.Fatal("disabling only SSR disabled SSAO")
+	}
 }
 
 func TestBuildEnvironmentSSAOZeroFieldsKeepDefaults(t *testing.T) {
