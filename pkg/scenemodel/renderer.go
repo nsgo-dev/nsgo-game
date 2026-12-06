@@ -1308,8 +1308,9 @@ func (r *Renderer) ensureLightmapPipelines(groups uint16) error {
 	var err error
 	if r.lmLightBuf == nil {
 		if r.lmLightBuf, err = render3d.NewLightBuffer(nil, dev, render3d.LightRig{}, render3d.LightBufferOptions{
-			Label:    label + ".lm.lights",
-			Retained: retained,
+			Label:          label + ".lm.lights",
+			Retained:       retained,
+			CookieTileSize: r.opts.CookieTileSize,
 		}); err != nil {
 			return fmt.Errorf("scenemodel: lightmap light buffer: %w", err)
 		}
@@ -1884,10 +1885,13 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	if retained {
 		clusterCfg.Retained = true
 	}
-	if opts.CookieTileSize > 0 {
-		clusterCfg.CookieTileSize = opts.CookieTileSize
-	} else if hasProjectors && clusterCfg.CookieTileSize == 0 {
-		clusterCfg.CookieTileSize = render3d.DefaultCookieTileSize
+	// Only a scene with projector lights sizes the cookie atlas: a non-zero tile size preallocates the whole atlas, and Build is the only source of projectors, so a scene without them keeps the lazy 1x1 placeholder.
+	if hasProjectors {
+		if opts.CookieTileSize > 0 {
+			clusterCfg.CookieTileSize = opts.CookieTileSize
+		} else if clusterCfg.CookieTileSize == 0 {
+			clusterCfg.CookieTileSize = render3d.DefaultCookieTileSize
+		}
 	}
 	if r.clustered, err = render3d.NewClusteredLightSystem(cx, dev, clusterCfg); err != nil {
 		if defaultClusterCfg && errors.Is(err, render3d.ErrInvalidClusterConfig) && !clusterCfg.ForceFallback {
@@ -3381,7 +3385,8 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	}
 	// RenderStats reports render3d's live GPU resource totals (render3d.ResourceTotals), which render3d.Resources and frame captures sum to; the renderer's own resident counts stand in only when nothing is tracked.
 	if r.plan.Stats.TextureBytes == 0 && r.plan.Stats.BufferBytes == 0 {
-		r.plan.Stats.TextureBytes = r.residentTextureBytes + r.fixedTextureBytes
+		// The lightmap light buffer's cookie atlas grows when its rig first carries a projector, so it is read here rather than folded into fixedTextureBytes.
+		r.plan.Stats.TextureBytes = r.residentTextureBytes + r.fixedTextureBytes + r.lmLightBuf.CookieAtlasByteSize()
 		r.plan.Stats.BufferBytes = r.residentBufferBytes
 	}
 	if err := r.uploadFogVolumes(cam, vpW, vpH, lights); err != nil {

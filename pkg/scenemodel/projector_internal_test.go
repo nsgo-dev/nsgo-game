@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
@@ -144,5 +146,61 @@ layers:
 	}
 	if got := r.clustered.CookieAtlasUploads(); got != 2 {
 		t.Errorf("clustered CookieAtlasUploads after 6 renders = %d, want 2 (packed once, reused across frames)", got)
+	}
+}
+
+// A scene without projector lights keeps the clustered cookie atlas as the lazy 1x1 placeholder even when RendererOptions.CookieTileSize is set, and the lightmap light buffer sizes its atlas from the same option.
+func TestCookieTileSizeOnlyAllocatesForProjectorScenes(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte("version: 4\nname: plain\nlayers:\n  - name: world\n    objects:\n      - id: floor\n        mesh: plane\n"))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	const tile = 32
+	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{CookieTileSize: 512})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	if got := r.clustered.CookieAtlasByteSize(); got > 4 {
+		t.Errorf("clustered CookieAtlasByteSize without projectors = %d, want the 1x1 placeholder (4)", got)
+	}
+	_ = r.Close()
+
+	r, err = NewRenderer(nil, sr.Device(), built, RendererOptions{CookieTileSize: tile})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer r.Close()
+	if err := r.ensureLightmapPipelines(0); err != nil {
+		t.Fatalf("ensureLightmapPipelines: %v", err)
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for i := range img.Pix {
+		img.Pix[i] = 255
+	}
+	tex, err := render3d.UploadTexture(nil, sr.Device(), img, render3d.TextureUpload{SRGB: true, Projector: true})
+	if err != nil {
+		t.Fatalf("UploadTexture: %v", err)
+	}
+	defer tex.Close()
+	rig := render3d.LightRig{Spot: []render3d.SpotLight{{
+		Position:       math3d.Vec3{Y: 4},
+		Direction:      math3d.Vec3{Y: -1},
+		Color:          math3d.Vec3One(),
+		Intensity:      4,
+		Range:          10,
+		OuterConeAngle: 0.6,
+		Projector:      tex,
+	}}}
+	if err := r.lmLightBuf.Update(nil, rig); err != nil {
+		t.Fatalf("lightmap light buffer Update: %v", err)
+	}
+	if got, want := r.lmLightBuf.CookieAtlasByteSize(), uint64(4*tile*2*tile*4); got != want {
+		t.Errorf("lightmap CookieAtlasByteSize = %d, want %d (RendererOptions.CookieTileSize %d)", got, want, tile)
 	}
 }

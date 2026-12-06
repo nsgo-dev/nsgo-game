@@ -394,7 +394,7 @@ if ok && dir != nil {
 
 `Build` 使用与材质纹理相同的 `ImageResolver` / `KTX2Resolver` / `Assets` 加载路径解析每个聚光灯的 `light.projector`，并将解码后的 `*Texture` 存入 `Light.Projector`（引用同一路径的多个聚光灯共享同一对象）。若文件缺失或无法解码，`Build` 返回带有图层、对象名与 `light.projector` 字段路径（`sceneformat.FieldError` 路径 `layers.<l>.objects.<o>.light.projector`）的错误。
 
-`Renderer` 在 `NewRenderer` 中将每张不同的 `Light.Projector` 以 sRGB 一次性上传并打包进 `ClusteredLightSystem` 共享的投影纹理图集，后续重复调用 `PrepareScene` / `Draw` 时直接复用已上传的 GPU 纹理与缓存图集瓦片，不会重复上传。投射阴影的聚光灯（`LightRig` 0 号槽位，同时叠加阴影可见性与投影纹理）以及无阴影集群聚光灯（包括存储缓冲与无计算回退 / `nsgotest.NoGPUCompute` 配置）都会按光源独立采样各自的投影纹理；未设置 `projector` 的聚光灯乘以 1。图集最多容纳 8 张投影纹理，若某一帧可见聚光灯使用的不同投影图像超过 8 张，`PrepareScene` 会返回包装 `render3d.ErrInvalidLight` 的错误。可通过 `RendererOptions.CookieTileSize`（0 默认为 `render3d.DefaultCookieTileSize`，即 256）或 `scenemodel.CookieTileSizeForQuality(preset)`（`quality.Low` 为 128、`quality.Medium` 为 256、`quality.High` 为 512）设定图集瓦片尺寸。
+`Renderer` 在 `NewRenderer` 中将每张不同的 `Light.Projector` 以 sRGB 一次性上传并打包进 `ClusteredLightSystem` 共享的投影纹理图集，后续重复调用 `PrepareScene` / `Draw` 时直接复用已上传的 GPU 纹理与缓存图集瓦片，不会重复上传。投射阴影的聚光灯（`LightRig` 0 号槽位，同时叠加阴影可见性与投影纹理）以及无阴影集群聚光灯（包括存储缓冲与无计算回退 / `nsgotest.NoGPUCompute` 配置）都会按光源独立采样各自的投影纹理；未设置 `projector` 的聚光灯乘以 1。图集最多容纳 8 张投影纹理，若某一帧可见聚光灯使用的不同投影图像超过 8 张，`PrepareScene` 会返回包装 `render3d.ErrInvalidLight` 的错误。可通过 `RendererOptions.CookieTileSize`（0 默认为 `render3d.DefaultCookieTileSize`，即 256）或 `scenemodel.CookieTileSizeForQuality(preset)`（`quality.Low` 为 128、`quality.Medium` 为 256、`quality.High` 为 512）设定图集瓦片尺寸；光照贴图管线的光源缓冲使用同一尺寸。没有投影光源的场景忽略该选项，图集只保留 1×1 占位纹理。
 
 ### 运行时动态添加与移除 3D 对象
 
