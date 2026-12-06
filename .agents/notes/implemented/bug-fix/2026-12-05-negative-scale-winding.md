@@ -10,11 +10,11 @@ The scene format documents mirroring by negative scale (`ScaleX`, `ScaleY` and `
 
 The winding follows the sign of each draw's world-matrix determinant, computed every `Prepare` so a scale changed at run time or by a cutscene takes effect on the next frame.
 
-- `scenemodel.Renderer` sets `mirroredPipeline` (4) in a part's `render3d.DrawItem.PipelineID`, on top of its `DrawPipeline` ID (0 to 3), when `world.Mat3().Det() < 0`. `pipes` and `lmPipes` hold eight entries; entries 4 to 7 are the same pipelines made with `gpu.FrontCW`. Because the variant also flips `front_facing`, the shader's double-sided normal flip is correct with no shader change.
+- `scenemodel.Renderer` sets `mirroredPipeline` (8) in a part's `render3d.DrawItem.PipelineID`, on top of its `DrawPipeline` ID (0 to 3 lit, 4 to 7 unlit; see [per-material unlit rendering](../feature/2026-12-06-scenemodel-unlit-materials-3216.md)), when `world.Mat3().Det() < 0`. `pipes` holds sixteen entries (entries 8 to 15 are the `gpu.FrontCW` variants of 0 to 7), while `lmPipes` holds eight entries for lit PBR lightmaps (`lmMirroredPipeline` = 4, entries 4 to 7 are `gpu.FrontCW`). Because the variant also flips `front_facing`, the shader's double-sided normal flip is correct with no shader change.
 - The variants are made by `ensureMirroredPipelines` the first time a prepared plan holds a mirrored part, for the current shading and, when lightmap pipelines exist, for the lightmap ones (`render3d.PBRLightmapPipelineOptions.Mirrored`). `SetShading` makes them for the new shading when the other shading already has them, because `Draw` may record the last plan before the next `Prepare`. A scene with no mirrored part never makes them.
 - `render3d.DirectionalShadowMap`, `SpotShadowMap` and `PointShadowMap` test the determinant of the caster's model matrix in `DrawCasterWithMode` themselves and draw a mirrored caster with a `gpu.FrontCW` copy of the culling depth pipeline (`mirroredCasterPipeline`, `casterPipeline` in `pkg/render3d/shadow.go`), made on the first mirrored caster under the scope the map was created with. A map created with `gpu.CullNone` and a `ShadowDoubleSided` caster need no copy. Every caller of the shadow maps gets the fix, not only `scenemodel`.
 
-`DrawPipeline` and `Built.AppendDrawItems` keep returning 0 to 3: the mirrored bit is the `Renderer`'s own pipeline selection, and a game's own renderer reading `AppendDrawItems` chooses its pipelines itself.
+`DrawPipeline` and `Built.AppendDrawItems` return 0 to 7 without the mirrored bit: the mirrored bit is the `Renderer`'s own pipeline selection, and a game's own renderer reading `AppendDrawItems` chooses its pipelines itself.
 
 ## Alternatives considered
 

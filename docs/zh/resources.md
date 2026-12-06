@@ -49,7 +49,7 @@ roughness: 0.9
 | `transmission` | `0` | 透过表面的光的比例，取值 `0` 到 `1`。 |
 | `ior` | `0` | 折射率；`0` 表示默认值 `1.5`，其他取值必须是不小于 `1` 的有限数。 |
 | `emissive` | | 表面自发光的 CSS 颜色。 |
-| `doubleSided`、`unlit` | `false` | 绘制背面；不受光照影响。 |
+| `doubleSided`、`unlit` | `false` | 绘制背面；不受光照影响（在 `scenemodel` 中等价于 `shading: unlit`：以带纹理的基础色加自发光色绘制，保留雾效、曝光与色调映射，并仍按 `castShadow` 投射阴影）。 |
 
 ### curve
 
@@ -405,7 +405,7 @@ w.WatchResources(lib, func(path string, err error) {
 
 ### 3D 材质贴图与模式
 
-材质资源支持可选的 `normalMap`、`ormMap`（或单独的 `metallicMap` 与 `roughnessMap`）、`emissiveMap`、`alpha`、`cull`、`depth`、`uv`、`filter`、`repeat`、`vertexColors`、`shading` 与 `toon` 字段。纹理路径必须相对于项目根目录，并在 `resource.Parse` 时校验。`scenemodel` 会把各类贴图、`filter`、`repeat`、`uv.scale` 与 `uv.offset` 映射到它构建的材质上（见 [scenemodel](scenemodel.md)）；其余字段（包括 `uv.triplanar`）以及标量字段 `transmission` 与 `ior` 会被校验，但目前还不会被绘制。`alpha.mode` 支持 `opaque`、`cutout`、`hash` 和 `blend`，`shading` 支持 `pbr`、`unlit` 和 `toon`。
+材质资源支持可选的 `normalMap`、`ormMap`（或单独的 `metallicMap` 与 `roughnessMap`）、`emissiveMap`、`alpha`、`cull`、`depth`、`uv`、`filter`、`repeat`、`vertexColors`、`shading` 与 `toon` 字段。纹理路径必须相对于项目根目录，并在 `resource.Parse` 时校验。`scenemodel` 会把各类贴图、`filter`、`repeat`、`uv.scale`、`uv.offset`、`unlit` 与 `shading: unlit` 映射到它构建的材质上（见 [scenemodel](scenemodel.md)）；其余字段（包括 `uv.triplanar` 与 `shading: toon`）以及标量字段 `transmission` 与 `ior` 会被校验，但目前还不会被绘制。`alpha.mode` 支持 `opaque`、`cutout`、`hash` 和 `blend`，`shading` 支持 `pbr`、`unlit` 和 `toon`。
 
 ## 插件资源类型
 

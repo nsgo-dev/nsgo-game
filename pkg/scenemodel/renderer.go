@@ -274,6 +274,24 @@ const (
 	return vec4<f32>(fogged, alpha);
 }
 `
+	materialUnlitFragmentBodyWGSL = `
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+	// Sample in uniform control flow, before the cutout's discard.
+	let texel = textureSample(base_tex, base_samp, in.uv);
+	let base = pbr_draw.base_color * texel;
+	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
+		discard;
+	}
+	if (pbr_draw.visibility.y > 0u) {
+		let vis_fade = 1.0 - f32(min(pbr_draw.visibility.y, 65535u)) / 65535.0;
+		if (vis_fade <= visibility_dither_threshold(in.clip.xy)) {
+			discard;
+		}
+	}
+	let lit = base.rgb + pbr_draw.emissive.rgb;
+	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
+`
 	unlitFragmentBodyWGSL = `
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
@@ -304,14 +322,22 @@ var ShaderWGSL = buildShaderPreludeWGSL(false) + litFragmentBodyWGSL + litFragme
 // linearShaderWGSL is ShaderWGSL writing unclamped linear HDR radiance without tone mapping or sRGB encoding, used when RendererOptions.LinearOutput is set (for example when baking reflection and light probes into an HDR target).
 var linearShaderWGSL = buildShaderPreludeWGSL(false) + litFragmentBodyWGSL + linearFragmentTailWGSL
 
+// materialUnlitShaderWGSL and materialUnlitLinearShaderWGSL draw parts whose Material.Unlit is true in ShadingLit: base color times texture plus emissive without lighting, shadows, IBL or probes, then fog and tone mapping (or unclamped linear output under RendererOptions.LinearOutput).
+var (
+	materialUnlitShaderWGSL       = buildShaderPreludeWGSL(false) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
+	materialUnlitLinearShaderWGSL = buildShaderPreludeWGSL(false) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
+)
+
 // unlitShaderWGSL is ShaderWGSL with a fragment stage that writes the textured base color plus the emissive color and ignores the lights, which ShadingUnlit draws with.
 var unlitShaderWGSL = buildShaderPreludeWGSL(false) + unlitFragmentBodyWGSL
 
-// fallbackShaderWGSL, fallbackLinearShaderWGSL and fallbackUnlitShaderWGSL are the uniform-buffer fallback variants of ShaderWGSL, linearShaderWGSL and unlitShaderWGSL for targets without storage buffers (WebGL 2, OpenGL ES 3.0, Linux GtkGLArea, nsgotest.NoGPUCompute).
+// fallbackShaderWGSL, fallbackLinearShaderWGSL, fallbackMaterialUnlitShaderWGSL, fallbackMaterialUnlitLinearShaderWGSL and fallbackUnlitShaderWGSL are the uniform-buffer fallback variants for targets without storage buffers (WebGL 2, OpenGL ES 3.0, Linux GtkGLArea, nsgotest.NoGPUCompute).
 var (
-	fallbackShaderWGSL       = buildShaderPreludeWGSL(true) + litFragmentBodyWGSL + litFragmentTailWGSL
-	fallbackLinearShaderWGSL = buildShaderPreludeWGSL(true) + litFragmentBodyWGSL + linearFragmentTailWGSL
-	fallbackUnlitShaderWGSL  = buildShaderPreludeWGSL(true) + unlitFragmentBodyWGSL
+	fallbackShaderWGSL                    = buildShaderPreludeWGSL(true) + litFragmentBodyWGSL + litFragmentTailWGSL
+	fallbackLinearShaderWGSL              = buildShaderPreludeWGSL(true) + litFragmentBodyWGSL + linearFragmentTailWGSL
+	fallbackMaterialUnlitShaderWGSL       = buildShaderPreludeWGSL(true) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
+	fallbackMaterialUnlitLinearShaderWGSL = buildShaderPreludeWGSL(true) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
+	fallbackUnlitShaderWGSL               = buildShaderPreludeWGSL(true) + unlitFragmentBodyWGSL
 )
 
 // sceneSkyboxWGSL draws the scene's HDR/gradient skybox cubemap through the exact same exposure and tone mapping curve as ShaderWGSL.
@@ -450,7 +476,7 @@ type ShadowInfo struct {
 type Shading uint8
 
 const (
-	// ShadingLit lights every part with the render3d.LightRig given to Prepare (or built.LightRig via PrepareScene), plus the scene's environment. It is a Renderer's shading until SetShading changes it.
+	// ShadingLit lights lit parts with the render3d.LightRig given to Prepare (or built.LightRig via PrepareScene), plus the scene's environment; parts whose Material.Unlit is true draw at their textured base color plus emissive without lighting, shadows, IBL or probes while still receiving fog, exposure and tone mapping (and casting shadows according to castShadow). It is a Renderer's shading until SetShading changes it.
 	ShadingLit Shading = iota
 	// ShadingUnlit draws every part at its textured base color plus its emissive color and ignores the lights, as an editor's unlit view shows a scene.
 	ShadingUnlit
@@ -518,10 +544,10 @@ type Renderer struct {
 	drawLayout    *gpu.BindGroupLayout
 	texLayout     *gpu.BindGroupLayout
 	terrainLayout *gpu.BindGroupLayout
-	// pipes holds the pipeline of each DrawPipeline ID for each Shading, the unlit ones made on the first SetShading(ShadingUnlit), and at mirroredPipeline plus that ID its clockwise-front-face variant, made on the first mirrored part (mirroredPipeline).
+	// pipes holds the pipeline of each DrawPipeline ID (0-3 lit, 4-7 unlit) for each Shading, the ShadingUnlit ones made on the first SetShading(ShadingUnlit), and at mirroredPipeline plus that ID its clockwise-front-face variant, made on the first mirrored part (mirroredPipeline).
 	pipes        [2][2 * mirroredPipeline]*gpu.Pipeline
 	terrainPipes [2]*gpu.Pipeline
-	foliagePipes [2][4]*gpu.Pipeline
+	foliagePipes [2][mirroredPipeline]*gpu.Pipeline
 	shading      Shading
 	// cx, label and opts are what the pipelines SetShading makes need.
 	cx       *core.Scope
@@ -551,7 +577,7 @@ type Renderer struct {
 	lmLayout      *gpu.BindGroupLayout
 	lmFallbackTex *render3d.GPUTexture
 	lmDefaultSamp *render3d.GPUSampler
-	lmPipes       [2 * mirroredPipeline]*gpu.Pipeline
+	lmPipes       [2 * lmMirroredPipeline]*gpu.Pipeline
 
 	// fixedTextureBytes is the GPU memory of the sky, IBL and probe cubemaps, shadow maps and lightmap fallback, which residentTextureBytes does not track.
 	fixedTextureBytes uint64
@@ -993,7 +1019,7 @@ func (r *Renderer) ensureLightmapPipelines(mirrored bool) error {
 		depthFormat = gpu.FormatDepth24Plus
 	}
 	for id := range r.lmPipes {
-		if r.lmPipes[id] != nil || (id&mirroredPipeline != 0 && !mirrored) {
+		if r.lmPipes[id] != nil || (id&lmMirroredPipeline != 0 && !mirrored) {
 			continue
 		}
 		doubleSided, blend := id&1 != 0, id&2 != 0
@@ -1007,7 +1033,7 @@ func (r *Renderer) ensureLightmapPipelines(mirrored bool) error {
 			DepthFormat:  depthFormat,
 			AlphaMode:    alphaMode,
 			DoubleSided:  doubleSided,
-			Mirrored:     id&mirroredPipeline != 0,
+			Mirrored:     id&lmMirroredPipeline != 0,
 			LinearOutput: r.opts.LinearOutput,
 			Retained:     retained,
 			SampleCount:  r.opts.SampleCount,
@@ -1022,7 +1048,7 @@ func (r *Renderer) ensureLightmapPipelines(mirrored bool) error {
 
 // setupHandleLightmaps uploads the GPULightmapMeshes, full PBR GPUMaterials, baked lightmap textures and per-part GPUPBRLightmap bindings of every part of the handle in slot carrying a baked lightmap. The handle owns them, and releaseHandle closes them.
 func (r *Renderer) setupHandleLightmaps(slot uint32) error {
-	if err := r.ensureLightmapPipelines(r.lmPipes[mirroredPipeline] != nil); err != nil {
+	if err := r.ensureLightmapPipelines(r.lmPipes[lmMirroredPipeline] != nil); err != nil {
 		return err
 	}
 	dev, label, retained := r.dev, r.label, r.opts.Retained
@@ -1698,33 +1724,51 @@ func (r *Renderer) writeSkyUniform(cam *scene3d.Camera) {
 	r.dev.WriteBuffer(r.skyUniform, 0, r.skyScratch[:])
 }
 
-// mirroredPipeline is set in the PipelineID of a part whose world matrix has a negative determinant, on top of its DrawPipeline ID; Renderer draws it with that ID's pipeline made with clockwise front faces.
-const mirroredPipeline = 4
+const (
+	// unlitPipeline is bit 2 of DrawPipeline, set for parts whose Material.Unlit is true.
+	unlitPipeline = 4
+	// mirroredPipeline is set in the PipelineID of a part whose world matrix has a negative determinant, on top of its DrawPipeline ID (0-7); Renderer draws it with that ID's pipeline made with clockwise front faces.
+	mirroredPipeline = 8
+	// lmMirroredPipeline is the mirrored bit in r.lmPipes, which only holds lit PBR lightmap pipelines (IDs 0-3 CCW, 4-7 CW).
+	lmMirroredPipeline = 4
+)
 
-// createPipelines creates the pipeline of each DrawPipeline ID and the terrain pipelines for shading s, or with mirrored the mirroredPipeline variant of each DrawPipeline ID.
+// createPipelines creates the pipeline of each DrawPipeline ID (0-3 lit, 4-7 per-material unlit) and the terrain pipelines for shading s, or with mirrored the mirroredPipeline variant of each DrawPipeline ID.
 func (r *Renderer) createPipelines(s Shading, mirrored bool) error {
 	label, opts := r.label, r.opts
 	fallback := r.clustered != nil && r.clustered.IsFallback()
-	src, suffix := ShaderWGSL, ""
+	litSrc, litSuffix := ShaderWGSL, ""
+	unlitSrc, unlitSuffix := materialUnlitShaderWGSL, ".mat_unlit"
 	if fallback {
-		src, suffix = fallbackShaderWGSL, ".fallback"
+		litSrc, litSuffix = fallbackShaderWGSL, ".fallback"
+		unlitSrc, unlitSuffix = fallbackMaterialUnlitShaderWGSL, ".fallback.mat_unlit"
 	}
 	if opts.LinearOutput && s == ShadingLit {
 		if fallback {
-			src, suffix = fallbackLinearShaderWGSL, ".fallback.linear"
+			litSrc, litSuffix = fallbackLinearShaderWGSL, ".fallback.linear"
+			unlitSrc, unlitSuffix = fallbackMaterialUnlitLinearShaderWGSL, ".fallback.linear.mat_unlit"
 		} else {
-			src, suffix = linearShaderWGSL, ".linear"
+			litSrc, litSuffix = linearShaderWGSL, ".linear"
+			unlitSrc, unlitSuffix = materialUnlitLinearShaderWGSL, ".linear.mat_unlit"
 		}
 	} else if s == ShadingUnlit {
 		if fallback {
-			src, suffix = fallbackUnlitShaderWGSL, ".fallback.unlit"
+			litSrc, litSuffix = fallbackUnlitShaderWGSL, ".fallback.unlit"
 		} else {
-			src, suffix = unlitShaderWGSL, ".unlit"
+			litSrc, litSuffix = unlitShaderWGSL, ".unlit"
 		}
+		unlitSrc, unlitSuffix = litSrc, litSuffix
 	}
-	mod, err := gpu.CompileWGSL(src)
+	litMod, err := gpu.CompileWGSL(litSrc)
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s shader: %w", s, err)
+	}
+	unlitMod := litMod
+	if s == ShadingLit {
+		unlitMod, err = gpu.CompileWGSL(unlitSrc)
+		if err != nil {
+			return fmt.Errorf("scenemodel: compile %s unlit-material shader: %w", s, err)
+		}
 	}
 	colorFormat := opts.ColorFormat
 	if colorFormat == gpu.FormatUndefined {
@@ -1745,6 +1789,10 @@ func (r *Renderer) createPipelines(s Shading, mirrored bool) error {
 	}
 	for id := base; id < base+mirroredPipeline; id++ {
 		doubleSided, blend := id&1 != 0, id&2 != 0
+		mod, suffix := litMod, litSuffix
+		if id&unlitPipeline != 0 {
+			mod, suffix = unlitMod, unlitSuffix
+		}
 		cull := gpu.CullBack
 		if doubleSided {
 			cull = gpu.CullNone
@@ -2660,7 +2708,7 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 			}
 		}
 	}
-	if r.dirShadowActive || r.spotShadowActive || r.ptShadowActive {
+	if r.shading == ShadingLit && rd.PipelineID&unlitPipeline == 0 && (r.dirShadowActive || r.spotShadowActive || r.ptShadowActive) {
 		keywords = append(keywords, "SHADOWS")
 	}
 	if rd.Blend == render3d.BlendAlphaMask {
@@ -2669,7 +2717,7 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 		keywords = append(keywords, "ALPHA_BLEND")
 	}
 	shaderName := "pbr"
-	if r.shading == ShadingUnlit {
+	if r.shading == ShadingUnlit || rd.PipelineID&unlitPipeline != 0 {
 		shaderName = "unlit"
 	}
 	depthState := "less/write"
@@ -2753,15 +2801,19 @@ func (st *drawState) setLightGroup(pass *gpu.RenderPass, group *gpu.BindGroup) {
 	}
 }
 
-// drawResolved records one planned part: through the PBR lightmap pipeline when it carries a baked lightmap and the shading is lit, through the scene pipeline otherwise.
+// drawResolved records one planned part: through the PBR lightmap pipeline when it carries a baked lightmap, its material is lit and the shading is lit, through the scene pipeline otherwise.
 func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d.ResolvedDraw) {
 	pr := r.partRecordFor(rd.ID)
 	if pr == nil {
 		return
 	}
-	if r.shading == ShadingLit && pr.draw.lm != nil && pr.lmMesh != nil && pr.lmMat != nil {
+	if r.shading == ShadingLit && !pr.part.Material.Unlit && pr.draw.lm != nil && pr.lmMesh != nil && pr.lmMat != nil {
+		lmIdx := rd.PipelineID & 3
+		if rd.PipelineID&mirroredPipeline != 0 {
+			lmIdx |= lmMirroredPipeline
+		}
 		st.setLightGroup(pass, r.lmLightBuf.BindGroup())
-		st.setPipeline(pass, r.lmPipes[rd.PipelineID])
+		st.setPipeline(pass, r.lmPipes[lmIdx])
 		pass.SetBindGroup(render3d.PBRLightmapMaterialGroup, pr.lmMat.BindGroup())
 		pr.draw.lm.Bind(pass)
 		pr.lmMesh.Draw(pass)

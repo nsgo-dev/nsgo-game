@@ -49,7 +49,7 @@ roughness: 0.9
 | `transmission` | `0` | The fraction of light transmitted through the surface, from `0` to `1`. |
 | `ior` | `0` | The index of refraction; `0` is the default of `1.5`, and any other value is a finite number of at least `1`. |
 | `emissive` | | A CSS color the surface gives off. |
-| `doubleSided`, `unlit` | `false` | Draw back faces; skip lighting. |
+| `doubleSided`, `unlit` | `false` | Draw back faces; skip lighting (equivalent to `shading: unlit` in `scenemodel`: draws textured base color plus emissive with fog, exposure and tone mapping, and still casts shadows per `castShadow`). |
 
 ### curve
 
@@ -405,7 +405,7 @@ Set `shader` to a project-relative `.wgsl` or `.kage` file and use `params.float
 
 ### 3D material maps and modes
 
-Material resources accept optional `normalMap`, `ormMap` (or separate `metallicMap` and `roughnessMap`), `emissiveMap`, `alpha`, `cull`, `depth`, `uv`, `filter`, `repeat`, `vertexColors`, `shading` and `toon` fields. Texture paths are project-relative and validated during `resource.Parse`. `scenemodel` maps the texture maps, `filter`, `repeat`, `uv.scale` and `uv.offset` onto the materials it builds (see [scenemodel](scenemodel.md)); the other fields, `uv.triplanar` included, and the scalar `transmission` and `ior` fields are validated but not drawn yet. `alpha.mode` accepts `opaque`, `cutout`, `hash` or `blend`, while `shading` accepts `pbr`, `unlit` or `toon`.
+Material resources accept optional `normalMap`, `ormMap` (or separate `metallicMap` and `roughnessMap`), `emissiveMap`, `alpha`, `cull`, `depth`, `uv`, `filter`, `repeat`, `vertexColors`, `shading` and `toon` fields. Texture paths are project-relative and validated during `resource.Parse`. `scenemodel` maps the texture maps, `filter`, `repeat`, `uv.scale`, `uv.offset`, `unlit` and `shading: unlit` onto the materials it builds (see [scenemodel](scenemodel.md)); the other fields (`uv.triplanar` and `shading: toon` included) and the scalar `transmission` and `ior` fields are validated but not drawn yet. `alpha.mode` accepts `opaque`, `cutout`, `hash` or `blend`, while `shading` accepts `pbr`, `unlit` or `toon`.
 
 ## Plugin resource kinds
 

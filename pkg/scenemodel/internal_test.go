@@ -154,4 +154,22 @@ func TestMirroredPartsSelectTheClockwisePipelines(t *testing.T) {
 	if ids["mirrorX"] != 0 || ids["mirrorXZ"] != mirroredPipeline {
 		t.Fatalf("pipelines after flipping the scales = %v, want mirrorX on 0 and mirrorXZ on %d", ids, mirroredPipeline)
 	}
+
+	// An unlit material sets unlitPipeline (4), which combines with mirroredPipeline (8) without colliding.
+	for _, d := range built.Drawables {
+		if d.Object == "plain" || d.Object == "mirrorXZ" {
+			for i := range d.Parts {
+				d.Parts[i].Material.Unlit = true
+			}
+		}
+	}
+	ids = preparedPipelines(t, r, built)
+	if ids["plain"] != unlitPipeline || ids["mirrorXZ"] != unlitPipeline|mirroredPipeline {
+		t.Fatalf("unlit pipelines = %v, want plain=%d mirrorXZ=%d", ids, unlitPipeline, unlitPipeline|mirroredPipeline)
+	}
+	for id := mirroredPipeline; id < len(r.pipes[ShadingUnlit]); id++ {
+		if r.pipes[ShadingUnlit][id] == nil {
+			t.Fatalf("ShadingUnlit mirrored pipeline %d missing", id)
+		}
+	}
 }

@@ -154,12 +154,16 @@ fn vs_main(in: FoliageVertexIn) -> VertexOut {
 }
 
 var (
-	foliageShaderWGSL               = buildFoliageShaderPreludeWGSL(false) + litFragmentBodyWGSL + litFragmentTailWGSL
-	foliageLinearShaderWGSL         = buildFoliageShaderPreludeWGSL(false) + litFragmentBodyWGSL + linearFragmentTailWGSL
-	foliageUnlitShaderWGSL          = buildFoliageShaderPreludeWGSL(false) + unlitFragmentBodyWGSL
-	fallbackFoliageShaderWGSL       = buildFoliageShaderPreludeWGSL(true) + litFragmentBodyWGSL + litFragmentTailWGSL
-	fallbackFoliageLinearShaderWGSL = buildFoliageShaderPreludeWGSL(true) + litFragmentBodyWGSL + linearFragmentTailWGSL
-	fallbackFoliageUnlitShaderWGSL  = buildFoliageShaderPreludeWGSL(true) + unlitFragmentBodyWGSL
+	foliageShaderWGSL                            = buildFoliageShaderPreludeWGSL(false) + litFragmentBodyWGSL + litFragmentTailWGSL
+	foliageLinearShaderWGSL                      = buildFoliageShaderPreludeWGSL(false) + litFragmentBodyWGSL + linearFragmentTailWGSL
+	foliageMaterialUnlitShaderWGSL               = buildFoliageShaderPreludeWGSL(false) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
+	foliageMaterialUnlitLinearShaderWGSL         = buildFoliageShaderPreludeWGSL(false) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
+	foliageUnlitShaderWGSL                       = buildFoliageShaderPreludeWGSL(false) + unlitFragmentBodyWGSL
+	fallbackFoliageShaderWGSL                    = buildFoliageShaderPreludeWGSL(true) + litFragmentBodyWGSL + litFragmentTailWGSL
+	fallbackFoliageLinearShaderWGSL              = buildFoliageShaderPreludeWGSL(true) + litFragmentBodyWGSL + linearFragmentTailWGSL
+	fallbackFoliageMaterialUnlitShaderWGSL       = buildFoliageShaderPreludeWGSL(true) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
+	fallbackFoliageMaterialUnlitLinearShaderWGSL = buildFoliageShaderPreludeWGSL(true) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
+	fallbackFoliageUnlitShaderWGSL               = buildFoliageShaderPreludeWGSL(true) + unlitFragmentBodyWGSL
 )
 
 type gpuTerrainChunk struct {
@@ -426,14 +430,18 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 		return nil
 	}
 	fSrc, fSuffix := foliageShaderWGSL, ""
+	fUnlitSrc, fUnlitSuffix := foliageMaterialUnlitShaderWGSL, ".mat_unlit"
 	if fallback {
 		fSrc, fSuffix = fallbackFoliageShaderWGSL, ".fallback"
+		fUnlitSrc, fUnlitSuffix = fallbackFoliageMaterialUnlitShaderWGSL, ".fallback.mat_unlit"
 	}
 	if opts.LinearOutput && s == ShadingLit {
 		if fallback {
 			fSrc, fSuffix = fallbackFoliageLinearShaderWGSL, ".fallback.linear"
+			fUnlitSrc, fUnlitSuffix = fallbackFoliageMaterialUnlitLinearShaderWGSL, ".fallback.linear.mat_unlit"
 		} else {
 			fSrc, fSuffix = foliageLinearShaderWGSL, ".linear"
+			fUnlitSrc, fUnlitSuffix = foliageMaterialUnlitLinearShaderWGSL, ".linear.mat_unlit"
 		}
 	} else if s == ShadingUnlit {
 		if fallback {
@@ -441,10 +449,18 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 		} else {
 			fSrc, fSuffix = foliageUnlitShaderWGSL, ".unlit"
 		}
+		fUnlitSrc, fUnlitSuffix = fSrc, fSuffix
 	}
 	fMod, err := gpu.CompileWGSL(fSrc)
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s foliage shader: %w", s, err)
+	}
+	fUnlitMod := fMod
+	if s == ShadingLit {
+		fUnlitMod, err = gpu.CompileWGSL(fUnlitSrc)
+		if err != nil {
+			return fmt.Errorf("scenemodel: compile %s unlit-material foliage shader: %w", s, err)
+		}
 	}
 	fLayouts := make([]*gpu.BindGroupLayout, BaseColorGroup+1)
 	fLayouts[render3d.CameraGroup] = r.cam.Layout()
@@ -453,6 +469,10 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 	fLayouts[BaseColorGroup] = r.texLayout
 	for id := range r.foliagePipes[s] {
 		doubleSided, blend := id&1 != 0, id&2 != 0
+		mod, pipeSuffix := fMod, fSuffix
+		if id&unlitPipeline != 0 {
+			mod, pipeSuffix = fUnlitMod, fUnlitSuffix
+		}
 		cull := gpu.CullBack
 		if doubleSided {
 			cull = gpu.CullNone
@@ -462,10 +482,10 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 			target.Blend = gpu.BlendAlpha()
 		}
 		fp, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
-			Label:         fmt.Sprintf("%s.foliage.pipeline.%d%s", label, id, fSuffix),
+			Label:         fmt.Sprintf("%s.foliage.pipeline.%d%s", label, id, pipeSuffix),
 			Layouts:       fLayouts,
-			Vertex:        gpu.ShaderStage{Module: fMod, EntryPoint: "vs_main"},
-			Fragment:      gpu.ShaderStage{Module: fMod, EntryPoint: "fs_main"},
+			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
 			VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout(), render3d.InstancedMeshLayout()},
 			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 			DepthStencil:  &gpu.DepthStencilState{Format: depthFormat, DepthWrite: !blend, DepthCompare: gpu.CompareLess},

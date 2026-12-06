@@ -92,6 +92,8 @@ type Material struct {
 	AlphaCutoff float32
 	// DoubleSided draws the back faces too, lit from the side the viewer sees.
 	DoubleSided bool
+	// Unlit draws the surface at its base color times its base color texture plus emissive without lighting, shadows, IBL or probes, while still applying scene fog, exposure and tone mapping.
+	Unlit bool
 	// UVTransform scales and offsets the texture coordinates every texture is sampled at (uv * Scale + Offset), as a material file's uv block sets it; Renderer applies it per draw, so parts that share a mesh keep sharing it. The zero value is the identity.
 	UVTransform render3d.UVTransform
 	// Shader is a material file's custom shader path and ShaderParams its typed uniform values, set only when Shader is; ShaderParams is a pointer so Material stays comparable. Renderer does not draw custom shader materials yet.
@@ -442,12 +444,13 @@ type meshKey struct {
 	valid   bool
 }
 
-// materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), a material file by path, or the primitives' default.
+// materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), a material file by path, or the primitives' default, along with whether it is unlit.
 type materialKey struct {
 	modelPath string
 	doc       *gltf.Document
 	index     int
 	file      string
+	unlit     bool
 	valid     bool
 }
 
@@ -475,11 +478,11 @@ func makeGLTFMeshKey(modelPath string, doc *gltf.Document, meshIdx, primIdx, uvF
 	return meshKey{doc: doc, mesh: meshIdx, prim: primIdx, uvFrom: uvFrom, weights: weights, valid: true}
 }
 
-func makeGLTFMaterialKey(modelPath string, doc *gltf.Document, matIdx int) materialKey {
+func makeGLTFMaterialKey(modelPath string, doc *gltf.Document, matIdx int, unlit bool) materialKey {
 	if modelPath != "" {
-		return materialKey{modelPath: modelPath, index: matIdx, valid: true}
+		return materialKey{modelPath: modelPath, index: matIdx, unlit: unlit, valid: true}
 	}
-	return materialKey{doc: doc, index: matIdx, valid: true}
+	return materialKey{doc: doc, index: matIdx, unlit: unlit, valid: true}
 }
 
 // fileTexKey identifies a material file texture loaded with one sampler setup.
@@ -1404,7 +1407,8 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 	if mi < 0 || mi >= len(g.doc.Materials) {
 		mi = -1
 	}
-	key := makeGLTFMaterialKey(g.modelPath, g.doc, mi)
+	unlit := mi >= 0 && g.doc.Materials[mi].Unlit
+	key := makeGLTFMaterialKey(g.modelPath, g.doc, mi, unlit)
 	if m, ok := g.gltfMats[key]; ok {
 		return m, g.materialID(key), key, nil
 	}
@@ -1427,6 +1431,7 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 			AlphaMode:   mode,
 			AlphaCutoff: gm.AlphaCutoff,
 			DoubleSided: gm.DoubleSided,
+			Unlit:       gm.Unlit,
 		}
 		if gm.BaseColorTexture != nil {
 			tex, err := g.gltfTexture(gm.BaseColorTexture.TextureIndex)
@@ -1554,8 +1559,8 @@ func (g *gltfObject) gltfTexture(ti int) (*Texture, error) {
 
 // fileMaterial returns the material of the material file at path, loaded through the ModelResolver's sceneformat.MaterialResolver.
 func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, error) {
-	key := materialKey{file: path, index: -1, valid: true}
 	if m, ok := b.fileMats[path]; ok {
+		key := materialKey{file: path, index: -1, unlit: m.Unlit, valid: true}
 		return m, b.materialID(key), key, nil
 	}
 	mr, ok := b.models.(sceneformat.MaterialResolver)
@@ -1571,10 +1576,11 @@ func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, erro
 		return Material{}, 0, materialKey{}, &materialBuildError{err: fmt.Errorf("material %q: %w", path, err)}
 	}
 	b.fileMats[path] = m
+	key := materialKey{file: path, index: -1, unlit: m.Unlit, valid: true}
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color and emissive CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, render3d.AlphaBlend when that alpha is below 1, the metalness, roughness and double-sidedness as written, and uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], and uv.triplanar as Triplanar, which Renderer does not draw yet. Its 2D blend mode does not apply in 3D, and a 3D surface is always lit, so Unlit is not used either. A custom shader material keeps its shader path in Shader and a copy of its params in ShaderParams.
+// MaterialFromFile converts a material file into a Material without its texture: the base color and emissive CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, render3d.AlphaBlend when that alpha is below 1, the metalness, roughness and double-sidedness as written, Unlit when unlit is true or shading is "unlit" (shading: toon is not mapped yet), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], and uv.triplanar as Triplanar, which Renderer does not draw yet. Its 2D blend mode does not apply in 3D. A custom shader material keeps its shader path in Shader and a copy of its params in ShaderParams.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -1584,6 +1590,7 @@ func MaterialFromFile(rm *resource.Material) Material {
 		AlphaMode:   render3d.AlphaOpaque,
 		AlphaCutoff: 0.5,
 		DoubleSided: rm.DoubleSided,
+		Unlit:       rm.Unlit || rm.Shading == "unlit",
 	}
 	if rm.Shader != "" {
 		p := rm.Params
@@ -1810,7 +1817,7 @@ func (b *Built) Part(id uint64) (*Drawable, *Part, bool) {
 	return d, &d.Parts[pi], true
 }
 
-// DrawPipeline returns the render3d.DrawItem PipelineID of a part drawn with m: 0 for a single-sided opaque or cutout surface, 1 for a double-sided one, 2 for a single-sided blended surface and 3 for a double-sided one. Renderer draws each with its own pipeline.
+// DrawPipeline returns the render3d.DrawItem PipelineID of a part drawn with m: 0-3 for a lit surface (0 single-sided opaque or cutout, 1 double-sided opaque or cutout, 2 single-sided blended, 3 double-sided blended) and 4-7 for an unlit surface (the same double-sided and blend combinations with bit 2 set). Renderer draws each with its own pipeline.
 func DrawPipeline(m Material) uint32 {
 	var id uint32
 	if m.DoubleSided {
@@ -1818,6 +1825,9 @@ func DrawPipeline(m Material) uint32 {
 	}
 	if m.AlphaMode == render3d.AlphaBlend {
 		id += 2
+	}
+	if m.Unlit {
+		id += 4
 	}
 	return id
 }
