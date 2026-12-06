@@ -64,6 +64,9 @@ func TestPluginNewWritesEachGoKind(t *testing.T) {
 			if !strings.HasPrefix(readFile(t, dir, "go.mod"), "module example.com/healthkit\n") {
 				t.Errorf("go.mod:\n%s", readFile(t, dir, "go.mod"))
 			}
+			if ci := readFile(t, dir, ".github/workflows/ci.yml"); !strings.Contains(ci, "go tool game plugin check") {
+				t.Errorf("ci.yml does not run game plugin check:\n%s", ci)
+			}
 
 			m, err := manifest.ParseFS(os.DirFS(dir), ".")
 			if err != nil {
@@ -277,7 +280,7 @@ func goIn(t *testing.T, dir string, env []string, args ...string) string {
 	return string(out)
 }
 
-// TestPluginNewScaffoldsBuildVetAndTest is the acceptance test of the scaffold: each Go kind, pointed at this checkout of the game module, builds, passes go vet and passes its own tests with no edits, including the ones that compare plugin.yaml with what the code registers.
+// TestPluginNewScaffoldsBuildVetAndTest is the acceptance test of the scaffold: each Go kind, pointed at this checkout of the game module, builds, passes go vet, passes its own tests with no edits and passes game plugin check; the mod kind passes game plugin check and game mod test.
 func TestPluginNewScaffoldsBuildVetAndTest(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a module")
@@ -304,8 +307,39 @@ func TestPluginNewScaffoldsBuildVetAndTest(t *testing.T) {
 			if n, ok := passedTests([]byte(out)); !ok || n != c.tests {
 				t.Errorf("%d tests passed, want %d:\n%s", n, c.tests, out)
 			}
+			a, stdout, stderr := newTestApp(t)
+			a.goRun = func(d string, args []string, outW, errW io.Writer) error {
+				cmd := exec.Command("go", args...)
+				cmd.Dir, cmd.Env = d, env
+				cmd.Stdout, cmd.Stderr = outW, errW
+				return cmd.Run()
+			}
+			if code := run([]string{"plugin", "check", dir}, a); code != 0 {
+				t.Fatalf("plugin check: exit %d: %s", code, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), "ok: healthkit (example.com/healthkit)") {
+				t.Errorf("plugin check stdout = %q, want ok line", stdout.String())
+			}
 		})
 	}
+	t.Run("mod", func(t *testing.T) {
+		stubGo(t, nil)
+		dir := filepath.Join(t.TempDir(), "glow")
+		if code, _, stderr := runPluginNew(t, "-kind", "mod", "-dir", dir, "glow"); code != 0 {
+			t.Fatalf("plugin new -kind mod: exit %d: %s", code, stderr)
+		}
+		a, stdout, stderr := newTestApp(t)
+		if code := run([]string{"plugin", "check", dir}, a); code != 0 {
+			t.Fatalf("plugin check on mod: exit %d: %s", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "ok: com.example.glow") {
+			t.Errorf("plugin check on mod stdout = %q", stdout.String())
+		}
+		a, _, stderr = newTestApp(t)
+		if code := run([]string{"mod", "test", dir}, a); code != 0 {
+			t.Fatalf("mod test on scaffolded mod: exit %d: %s", code, stderr.String())
+		}
+	})
 }
 
 // TestPluginNewAddsToANewGameAndOpensInItsEditor is the end-to-end test of the scaffold: game plugin add takes it into a project game new creates, through a replace to its directory, and the project's own editor builds with it and opens the project with no plugin missing.

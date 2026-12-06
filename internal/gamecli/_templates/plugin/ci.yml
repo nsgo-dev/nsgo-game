@@ -36,6 +36,8 @@ jobs:
         run: go mod tidy -diff
       - name: Vet every target
         run: go tool nsgo check
+      - name: Check plugin manifest
+        run: go tool game plugin check
 
   test:
     name: Test (${{ matrix.name }})

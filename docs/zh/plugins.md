@@ -224,6 +224,7 @@ go tool game plugin remove healthkit
 go tool game plugin new -module example.com/healthkit healthkit
 cd healthkit
 go tool nsgo test ./...
+go tool game plugin check
 ```
 
 名称遵循上文的插件名称规则，且必须以字母开头，因为包名取自去掉 `-` 的名称。`-module` 默认为 `example.com/<name>`，`-dir` 默认为 `./<name>`（必须是新目录或空目录），`-kind` 选择生成的内容：
@@ -244,9 +245,9 @@ go tool nsgo test ./...
 | `healthkit/` | 运行时入口：`healthkit` 组件（一个 `value` 字段）和带快照编解码器的 `func Plugin() gameplugin.Plugin`，从不导入编辑器 |
 | `healthkiteditor/` | 编辑器入口：`func Plugin() editor.Plugin`，含 Overview 面板和 Reset 命令，代理可通过 `plugin.healthkit.reset` 调用 |
 | `testdata/project/` | 在 `plugins:` 中列出该插件的版本 2 `game.yaml` 与一个主场景，编辑器入口的测试会打开它并通过编辑器运行命令 |
-| `.github/workflows/ci.yml` | 在 Linux、macOS 与 Windows 上运行 `go mod tidy -diff`、`go tool nsgo check` 与 `go tool nsgo test ./...` |
+| `.github/workflows/ci.yml` | 在 Linux、macOS 与 Windows 上运行 `go mod tidy -diff`、`go tool nsgo check`、`go tool game plugin check` 与 `go tool nsgo test ./...` |
 
-每个入口的测试都会比较 `plugin.yaml` 的 `contributes` 与其 `Plugin()` 实际注册的内容（组件、面板、工具、命令与代理工具），因此两者要一起修改。只有游戏的编辑器会通过 `game plugin sync` 在 `gameeditor` 构建标签下生成的 `editor_plugins_gen.go` 导入编辑器入口，所以发布的游戏不会链接任何编辑器代码。
+`game plugin check` 与每个入口的测试都会将 `plugin.yaml`（`name`、`module`、`api`、`engine`、`entries` 以及 `contributes` 中的组件、面板、工具、命令与代理工具）与编译后代码实际注册的内容逐项比对；`game plugin check` 还会确认 `entries.runtime` 从未导入 `pkg/editor`，且所有 `entries.cli` 均作为 `package main` 构建通过。因此清单与代码应同步修改。只有游戏的编辑器会通过 `game plugin sync` 在 `gameeditor` 构建标签下生成的 `editor_plugins_gen.go` 导入编辑器入口，所以发布的游戏不会链接任何编辑器代码。
 
 发布前想在游戏中试用插件，可让游戏指向插件目录后再添加：
 

@@ -298,6 +298,7 @@ go tool game migrate -to scene=3
 
 ```sh
 go tool game plugin new -module example.com/healthkit healthkit
+go tool game plugin check
 go tool game plugin add example.com/healthkit@v0.2.0
 go tool game plugin add healthkit
 go tool game plugin list
@@ -306,9 +307,10 @@ go tool game plugin sync -check
 go tool game plugin remove healthkit
 ```
 
-生成 Go 插件模块，并管理 `game.yaml` 中 `plugins:` 下声明的 Go 插件（项目目录由 `-project` 指定，默认为 `.`），并保持提交到仓库的接入文件 `plugins_gen.go`（`var Plugins = []gameplugin.Plugin{...}`）与 `editor_plugins_gen.go`（`//go:build gameeditor`，`var editorPlugins = []editor.Plugin{...}`）最新：
+生成并检查插件模块，同时管理 `game.yaml` 中 `plugins:` 下声明的 Go 插件（项目目录由 `-project` 指定，默认为 `.`），并保持提交到仓库的接入文件 `plugins_gen.go`（`var Plugins = []gameplugin.Plugin{...}`）与 `editor_plugins_gen.go`（`//go:build gameeditor`，`var editorPlugins = []editor.Plugin{...}`）最新：
 
-- `new <name>` 在 `-dir`（默认 `./<name>`，必须是新目录或空目录）中生成一个新的插件模块，模块路径为 `-module`（默认 `example.com/<name>`），随后在其中为本命令版本的 game 模块运行 `go get -tool` 和 `go mod tidy`。`-kind both`（默认）生成带一个组件的运行时入口和带一个面板与一个命令的编辑器入口，`runtime` 或 `editor` 只生成其中之一，`mod` 则像 [`game mod new`](#mod) 一样生成脚本模组。生成的模块无需修改即可构建并通过测试，其测试会让 `plugin.yaml` 的 `contributes` 与代码保持一致（[编写插件](plugins.md#编写插件)）。
+- `new <name>` 在 `-dir`（默认 `./<name>`，必须是新目录或空目录）中生成一个新的插件模块，模块路径为 `-module`（默认 `example.com/<name>`），随后在其中为本命令版本的 game 模块运行 `go get -tool` 和 `go mod tidy`。`-kind both`（默认）生成带一个组件的运行时入口和带一个面板与一个命令的编辑器入口，`runtime` 或 `editor` 只生成其中之一，`mod` 则像 [`game mod new`](#mod) 一样生成脚本模组。生成的模块无需修改即可构建并通过测试与 `game plugin check`（[编写插件](plugins.md#编写插件)）。
+- `check [dir]` 校验插件模块目录（默认为 `.`）：解析 `plugin.yaml`，对照 `go.mod` 校验 `module`、`api`、`engine` 与 `requires` 约束，确认 `entries.runtime` 不导入 `pkg/editor`，构建所有 `entries.cli` 的 `main` 包，并检查编译后的 `Plugin()` 入口，验证 `name`、`module`、`api` 与 `contributes`（`components`、`editor.panels`、`editor.tools`、`editor.commands` 与 `agentTools`）与 `plugin.yaml` 一致。若 `dir` 是脚本模组目录（存在 `mod.yaml` 且无 `plugin.yaml` 与 `go.mod`），则委派给 `game mod check`。
 - `add <module>[@version]` 运行 `go get`，读取并校验模块的 `plugin.yaml`，检查 `api` 版本、`engine` 约束、`requires` 依赖与 `conflicts` 冲突，向 `game.yaml` 的 `plugins:` 添加 `{name, module}`，随后执行 `sync`。任意一步失败都会回滚 `game.yaml`、`go.mod` 与 `go.sum`。
 - `add <name>`（不含 `.` 或 `/` 的一个词）在项目的[库](library.md#多个库)中（或只在 `-index` 中）查找该插件，再按库中列出的版本像 `add <module>@v<version>` 一样添加模块；`plugin.yaml` 的 SHA-256 不是条目的 `manifestSHA256` 或名称与条目不同、两个库列出同一名称、带版本后缀（`healthkit@v1.3.0`；要别的版本请给出模块路径），以及 `go.mod` 已要求更新版本的模块，都会被拒绝。
 - `remove <name>` 从 `plugins:` 中移除 `<name>`（若有已安装库包仍在 `packs[].plugins` 中引用该插件则拒绝），并重新同步生成文件。

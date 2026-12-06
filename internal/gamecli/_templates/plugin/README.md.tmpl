@@ -18,9 +18,10 @@
 ```sh
 go tool nsgo test ./...
 go tool nsgo check
+go tool game plugin check
 ```
 
-Each entry's test compares `plugin.yaml`'s `contributes` with what the code registers, so update both together when you add a component, panel, tool or command.
+`game plugin check` and each entry's test compare `plugin.yaml`'s `contributes` with what the code registers, so update both together when you add a component, panel, tool or command.
 
 ## Use it in a game
 

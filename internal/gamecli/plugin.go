@@ -39,13 +39,13 @@ const (
 	editorPkgPath        = "github.com/nsgo-dev/game/pkg/editor"
 )
 
-var pluginVerbs = []string{"new", "add", "remove", "list", "sync"}
+var pluginVerbs = []string{"new", "check", "add", "remove", "list", "sync"}
 
-// pluginCommand scaffolds Go plugin modules, manages Go plugins declared under plugins: in game.yaml and regenerates plugins_gen.go and editor_plugins_gen.go.
+// pluginCommand scaffolds or checks plugin modules, manages Go plugins declared under plugins: in game.yaml and regenerates plugins_gen.go and editor_plugins_gen.go.
 var pluginCommand = &command{
 	name:        "plugin",
-	args:        "new <name> | add <module>[@version] | add <name> | remove <name> | list | sync [-check]",
-	summary:     "Scaffold a plugin module, or add, remove, list or sync Go plugins declared in game.yaml",
+	args:        "new <name> | check [dir] | add <module>[@version] | add <name> | remove <name> | list | sync [-check]",
+	summary:     "Scaffold or check a plugin module, or add, remove, list or sync Go plugins declared in game.yaml",
 	define:      definePlugin,
 	prepareArgs: hoistFlags(map[string]bool{"project": true, "check": false, "module": true, "kind": true, "dir": true, "index": true}),
 	complete: map[string]completion{
@@ -76,13 +76,17 @@ func definePlugin(a *app, fs *flag.FlagSet) func() error {
 		if *index != "" && verb != "add" {
 			return usagef("-index is for add")
 		}
-		if verb == "new" {
+		if verb == "new" || verb == "check" {
 			projectSet := false
 			fs.Visit(func(f *flag.Flag) { projectSet = projectSet || f.Name == "project" })
 			if projectSet {
-				return usagef("-project is not for new; give the plugin's directory with -dir")
+				if verb == "new" {
+					return usagef("-project is not for new; give the plugin's directory with -dir")
+				}
+				return usagef("-project is not for check; pass the plugin's directory as an argument")
 			}
-		} else {
+		}
+		if verb != "new" {
 			var newOnly []string
 			fs.Visit(func(f *flag.Flag) {
 				if f.Name == "module" || f.Name == "kind" || f.Name == "dir" {
@@ -99,6 +103,15 @@ func definePlugin(a *app, fs *flag.FlagSet) func() error {
 				return usagef("new takes one plugin name")
 			}
 			return pluginNew(a, pluginNewOptions{name: args[0], module: *module, kind: *kind, dir: *newDir})
+		case "check":
+			if len(args) > 1 {
+				return usagef("check takes at most one plugin directory")
+			}
+			target := "."
+			if len(args) == 1 {
+				target = args[0]
+			}
+			return pluginCheck(a, target)
 		case "add":
 			if len(args) != 1 {
 				return usagef("add takes <module>[@version] or the name of a plugin in a library")

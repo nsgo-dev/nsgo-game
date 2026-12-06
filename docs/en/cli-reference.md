@@ -349,10 +349,10 @@ go tool game migrate [flags] [dir | file]
 
 ## game plugin
 
-Scaffold a plugin module, or add, remove, list or sync Go plugins declared in game.yaml.
+Scaffold or check a plugin module, or add, remove, list or sync Go plugins declared in game.yaml.
 
 ```sh
-go tool game plugin [flags] new <name> | add <module>[@version] | add <name> | remove <name> | list | sync [-check]
+go tool game plugin [flags] new <name> | check [dir] | add <module>[@version] | add <name> | remove <name> | list | sync [-check]
 ```
 
 | Flag | Default | Description |
