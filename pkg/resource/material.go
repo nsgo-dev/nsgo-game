@@ -209,6 +209,50 @@ func (o *OutlineSettings) EffectiveSpace() string {
 	return o.Space
 }
 
+// RimSettings contains the optional view-edge rim lighting controls for a lit 3D material.
+type RimSettings struct {
+	// Amount is the rim light intensity from 0 to 1.
+	Amount float32 `yaml:"amount,omitempty"`
+	// Tint blends the rim color from white (0) to the surface's base color (1), from 0 to 1.
+	Tint float32 `yaml:"tint,omitempty"`
+}
+
+// BacklightSettings contains the optional thin-surface back-face lighting controls for a lit 3D material.
+type BacklightSettings struct {
+	// Color is a CSS color parsed with core.ParseColor (sRGB converted to linear light); empty is none.
+	Color string `yaml:"color,omitempty"`
+	// Strength scales the backlight color, 0 or more; nil is 1.
+	Strength *float32 `yaml:"strength,omitempty"`
+}
+
+// EffectiveStrength returns Strength, 1 when it is nil.
+func (b *BacklightSettings) EffectiveStrength() float32 {
+	if b == nil || b.Strength == nil {
+		return 1
+	}
+	return *b.Strength
+}
+
+// ParsedColor returns the parsed backlight color and whether one is set.
+func (b *BacklightSettings) ParsedColor() (core.Color, bool) {
+	if b == nil || b.Color == "" {
+		return 0, false
+	}
+	c, err := core.ParseColor(b.Color)
+	if err != nil {
+		return 0, false
+	}
+	return c, true
+}
+
+// AnisotropySettings contains the optional anisotropic specular highlight controls for a lit 3D material.
+type AnisotropySettings struct {
+	// Strength controls specular elongation along the surface tangent (-1 to 1); 0 is isotropic.
+	Strength float32 `yaml:"strength,omitempty"`
+	// Rotation rotates the tangent direction in the surface plane, in radians, as KHR_materials_anisotropy's anisotropyRotation.
+	Rotation float32 `yaml:"rotation,omitempty"`
+}
+
 // Material describes how a surface draws: its color and texture, how opaque it is and how it blends with what is beneath. 2D sprites use Opacity and Blend; 3D renderers also read the PBR fields.
 type Material struct {
 	Header `yaml:",inline"`
@@ -242,7 +286,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline, rim, backlight, anisotropy and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -276,6 +320,12 @@ type Material struct {
 	Toon ToonSettings `yaml:"toon,omitempty"`
 	// Outline configures an optional inverted-hull silhouette outline drawn around 3D surfaces.
 	Outline *OutlineSettings `yaml:"outline,omitempty"`
+	// Rim holds optional view-edge rim lighting controls for lit 3D surfaces.
+	Rim *RimSettings `yaml:"rim,omitempty"`
+	// Backlight holds optional thin-surface back-face lighting controls for lit 3D surfaces.
+	Backlight *BacklightSettings `yaml:"backlight,omitempty"`
+	// Anisotropy holds optional anisotropic specular highlight controls for lit 3D surfaces.
+	Anisotropy *AnisotropySettings `yaml:"anisotropy,omitempty"`
 }
 
 var blendModes = map[string]core.CompositeOp{
@@ -347,6 +397,7 @@ func (m *Material) Validate() error {
 			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", m.Toon != ToonSettings{}}, {"outline", m.Outline != nil},
+			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil},
 		} {
 			if f.set {
 				return loaderr.Errorf(f.name, "remove "+f.name+" or shader: a shader material passes its values through params", "resource: material shader cannot be combined with the built-in field %s", f.name)
@@ -452,6 +503,34 @@ func (m *Material) Validate() error {
 	if m.Outline != nil {
 		if err := validateOutline(m.Outline); err != nil {
 			return err
+		}
+	}
+	if m.Rim != nil {
+		if err := checkUnit("rim.amount", "material rim amount", m.Rim.Amount); err != nil {
+			return err
+		}
+		if err := checkUnit("rim.tint", "material rim tint", m.Rim.Tint); err != nil {
+			return err
+		}
+	}
+	if m.Backlight != nil {
+		if m.Backlight.Color != "" {
+			if _, err := core.ParseColor(m.Backlight.Color); err != nil {
+				return loaderr.Errorf("backlight.color", "set backlight.color to a valid CSS color such as #ff9966", "resource: material backlight color %q: %w", m.Backlight.Color, err)
+			}
+		}
+		if m.Backlight.Strength != nil {
+			if err := checkNonNegative("backlight.strength", "material backlight strength", *m.Backlight.Strength); err != nil {
+				return err
+			}
+		}
+	}
+	if m.Anisotropy != nil {
+		if !isFinite(m.Anisotropy.Strength) || m.Anisotropy.Strength < -1 || m.Anisotropy.Strength > 1 {
+			return loaderr.Errorf("anisotropy.strength", "set anisotropy.strength to a finite number in [-1, 1]", "resource: material anisotropy strength %v must be in [-1, 1]", m.Anisotropy.Strength)
+		}
+		if !isFinite(m.Anisotropy.Rotation) {
+			return loaderr.Errorf("anisotropy.rotation", "set anisotropy.rotation to a finite angle in radians", "resource: material anisotropy rotation %v must be finite", m.Anisotropy.Rotation)
 		}
 	}
 	for i, v := range append(m.UV.Scale[:], m.UV.Offset[:]...) {

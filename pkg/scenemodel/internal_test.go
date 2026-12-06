@@ -3,7 +3,9 @@ package scenemodel
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -309,4 +311,152 @@ func (m stubModelResolver) Model(path string) (*gltf.Document, error) {
 		return d, nil
 	}
 	return nil, fmt.Errorf("missing %s", path)
+}
+
+// TestFeaturePipelineZeroCostAndSelection checks that scenes without rim/backlight/anisotropy never allocate feature layouts or pipelines and keep ShaderWGSL and PBRDrawUniformSize unchanged, while a scene with a feature material routes only the feature part through featurePipeline.
+func TestFeaturePipelineZeroCostAndSelection(t *testing.T) {
+	if render3d.PBRDrawUniformSize != 224 {
+		t.Fatalf("PBRDrawUniformSize = %d, want 224", render3d.PBRDrawUniformSize)
+	}
+	if strings.Contains(ShaderWGSL, "mat_features") || strings.Contains(ShaderWGSL, "material_tangent_frame") {
+		t.Fatal("default ShaderWGSL must not contain feature shader declarations")
+	}
+	if strings.Contains(fallbackShaderWGSL, "mat_features") || strings.Contains(fallbackShaderWGSL, "material_tangent_frame") {
+		t.Fatal("default fallbackShaderWGSL must not contain feature shader declarations")
+	}
+
+	plainDoc, err := sceneformat.Parse([]byte(`version: 4
+name: Plain
+layers:
+  - name: world
+    objects:
+      - id: cam
+        posZ: 4
+        camera: {current: true}
+      - id: plain
+        mesh: sphere
+        material: materials/plain.material.yaml
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := fstest.MapFS{
+		"materials/plain.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#888888'\nroughness: 0.6\n")},
+		"materials/rim.material.yaml":   {Data: []byte("type: material\nversion: 1\nbaseColor: '#888888'\nroughness: 0.6\nrim:\n  amount: 0.8\n  tint: 0.3\n")},
+	}
+	plainBuilt, err := Build(plainDoc, scene3d.NewScene().Root(), NewAssets(fsys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	plainR, err := NewRenderer(nil, sr.Device(), plainBuilt, RendererOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = plainR.Close() })
+	ids := preparedPipelines(t, plainR, plainBuilt)
+	if ids["plain"] != 0 {
+		t.Fatalf("plain part pipeline = %d, want 0", ids["plain"])
+	}
+	if plainR.featureTexLayout != nil || plainR.featureNormalTexLayout != nil {
+		t.Fatal("plain scene allocated feature layout")
+	}
+	for i, p := range plainR.featurePipes {
+		if p != nil {
+			t.Fatalf("plain scene compiled featurePipes[%d]", i)
+		}
+	}
+	for i, p := range plainR.featureColoredPipes {
+		if p != nil {
+			t.Fatalf("plain scene compiled featureColoredPipes[%d]", i)
+		}
+	}
+	for i, p := range plainR.featureNormalPipes {
+		if p != nil {
+			t.Fatalf("plain scene compiled featureNormalPipes[%d]", i)
+		}
+	}
+	for i, p := range plainR.featureNormalColoredPipes {
+		if p != nil {
+			t.Fatalf("plain scene compiled featureNormalColoredPipes[%d]", i)
+		}
+	}
+
+	mixedDoc, err := sceneformat.Parse([]byte(`version: 4
+name: Mixed
+layers:
+  - name: world
+    objects:
+      - id: cam
+        posZ: 4
+        camera: {current: true}
+      - id: plain
+        x: -1
+        mesh: sphere
+        material: materials/plain.material.yaml
+      - id: rim
+        x: 1
+        mesh: sphere
+        material: materials/rim.material.yaml
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedBuilt, err := Build(mixedDoc, scene3d.NewScene().Root(), NewAssets(fsys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedR, err := NewRenderer(nil, sr.Device(), mixedBuilt, RendererOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mixedR.Close() })
+	mixedIDs := preparedPipelines(t, mixedR, mixedBuilt)
+	if mixedIDs["plain"] != 0 || mixedIDs["rim"] != featurePipelineBit {
+		t.Fatalf("mixed pipelines = %v, want plain=0 and rim=%d", mixedIDs, featurePipelineBit)
+	}
+	if mixedR.featureTexLayout == nil || mixedR.featurePipes[0] == nil {
+		t.Fatal("mixed scene did not lazily create feature layout and pipelines")
+	}
+	if mixedR.featureNormalTexLayout != nil || mixedR.featureColoredPipes[0] != nil || mixedR.featureNormalPipes[0] != nil || mixedR.featureNormalColoredPipes[0] != nil {
+		t.Fatal("mixed scene unexpectedly compiled colored or normal-mapped feature pipelines")
+	}
+
+	// Verify toonPipelineBit and featurePipelineBit are distinct and every feature shader variant (including normal-mapped) compiles within the 64 KiB WGSL source limit.
+	if featurePipelineBit == toonPipelineBit || featurePipelineBit&toonPipelineBit != 0 {
+		t.Fatalf("featurePipelineBit (%d) collides with toonPipelineBit (%d)", featurePipelineBit, toonPipelineBit)
+	}
+	for _, tc := range []struct {
+		name    string
+		src     string
+		colored bool
+	}{
+		{"storage", featuresShaderWGSL, false},
+		{"storage_linear", featuresLinearShaderWGSL, false},
+		{"fallback", fallbackFeaturesShaderWGSL, false},
+		{"fallback_linear", fallbackFeaturesLinearShaderWGSL, false},
+		{"colored", coloredFeaturesShaderWGSL, true},
+		{"colored_linear", coloredFeaturesLinearShaderWGSL, true},
+		{"fallback_colored", fallbackColoredFeaturesShaderWGSL, true},
+		{"fallback_colored_linear", fallbackColoredFeaturesLinearShaderWGSL, true},
+	} {
+		if len(tc.src) >= 65536 {
+			t.Errorf("%s feature shader source is %d bytes, want < 65536", tc.name, len(tc.src))
+		}
+		if _, err := gpu.CompileWGSL(tc.src); err != nil {
+			t.Errorf("%s feature shader failed to compile: %v", tc.name, err)
+		}
+		nmSrc, err := normalMappedFeaturesWGSL(tc.src, tc.colored)
+		if err != nil {
+			t.Errorf("%s normalMappedFeaturesWGSL: %v", tc.name, err)
+			continue
+		}
+		if len(nmSrc) >= 65536 {
+			t.Errorf("%s normal-mapped feature shader source is %d bytes, want < 65536", tc.name, len(nmSrc))
+		}
+		if _, err := gpu.CompileWGSL(nmSrc); err != nil {
+			t.Errorf("%s normal-mapped feature shader failed to compile: %v", tc.name, err)
+		}
+	}
 }

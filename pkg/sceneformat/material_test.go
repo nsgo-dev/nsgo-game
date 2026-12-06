@@ -451,6 +451,7 @@ func TestLocalMaterialHotReloadMergesShaderParamsKeyByKey(t *testing.T) {
 		t.Errorf("old key still present after reload removed it: %v", got)
 	}
 }
+
 func TestLocalMaterialHotReloadUpdatesAnUnmodifiedProceduralSpec(t *testing.T) {
 	v1 := "type: material\nversion: 1\nprocedural:\n  kind: checker\n  colors: ['#ffffff', '#000000']\n"
 	v2 := "type: material\nversion: 1\nprocedural:\n  kind: noise\n  seed: 3\n  colors: ['#ffffff', '#000000']\n"
@@ -542,5 +543,81 @@ func TestLocalMaterialHotReloadMergesOutline(t *testing.T) {
 	}
 	if edited.Material.Outline == nil || edited.Material.Outline.Width != 5 {
 		t.Errorf("edited Outline after v3 = %+v, want preserved local override", edited.Material.Outline)
+	}
+}
+
+func TestLocalMaterialHotReloadSyncsRimBacklightAndAnisotropy(t *testing.T) {
+	matV1 := "type: material\nversion: 1\nrim:\n  amount: 0.4\n  tint: 0.2\nbacklight:\n  color: '#ff9966'\n  strength: 1\nanisotropy:\n  strength: 0.5\n  rotation: 0.1\n"
+	matV2 := "type: material\nversion: 1\nrim:\n  amount: 0.8\n  tint: 0.6\nbacklight:\n  color: '#b8ff66'\n  strength: 2\nanisotropy:\n  strength: -0.9\n  rotation: 0.7\n"
+	matV3 := "type: material\nversion: 1\n"
+
+	lib := resource.NewLibrary(fstest.MapFS{
+		"materials/feat.material.yaml": &fstest.MapFile{Data: []byte(matV1)},
+	})
+	resolver := materialResolver{AtlasMap: caveResolver, Library: lib}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "FeatureScene",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "untouched", Material: "materials/feat.material.yaml", LocalMaterial: true},
+				{ID: "edited", Material: "materials/feat.material.yaml", LocalMaterial: true},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	shared, err := lib.Material("materials/feat.material.yaml")
+	if err != nil {
+		t.Fatalf("lib.Material: %v", err)
+	}
+	untouched := built.Object("untouched")
+	edited := built.Object("edited")
+
+	// Modify one subfield on each block of edited; leave untouched alone.
+	edited.Material.Rim.Amount = 0.95
+	*edited.Material.Backlight.Strength = 0.5
+	edited.Material.Anisotropy.Rotation = 1.25
+
+	if loaded, err := lib.Reload("materials/feat.material.yaml", []byte(matV2)); !loaded || err != nil {
+		t.Fatalf("Reload v2 = (%v, %v)", loaded, err)
+	}
+	built.SyncMaterials()
+
+	// Untouched picks up every reloaded feature value without sharing pointers with shared.
+	if untouched.Material.Rim == nil || untouched.Material.Rim == shared.Rim || !near(untouched.Material.Rim.Amount, 0.8) || !near(untouched.Material.Rim.Tint, 0.6) {
+		t.Fatalf("untouched Rim = %#v, want {0.8 0.6} with distinct pointer", untouched.Material.Rim)
+	}
+	if untouched.Material.Backlight == nil || untouched.Material.Backlight == shared.Backlight || untouched.Material.Backlight.Strength == shared.Backlight.Strength || untouched.Material.Backlight.Color != "#b8ff66" || !near(untouched.Material.Backlight.EffectiveStrength(), 2) {
+		t.Fatalf("untouched Backlight = %#v, want {#b8ff66 2} with distinct pointers", untouched.Material.Backlight)
+	}
+	if untouched.Material.Anisotropy == nil || untouched.Material.Anisotropy == shared.Anisotropy || !near(untouched.Material.Anisotropy.Strength, -0.9) || !near(untouched.Material.Anisotropy.Rotation, 0.7) {
+		t.Fatalf("untouched Anisotropy = %#v, want {-0.9 0.7} with distinct pointer", untouched.Material.Anisotropy)
+	}
+
+	// Edited keeps its locally modified subfields while picking up unmodified reloaded subfields.
+	if !near(edited.Material.Rim.Amount, 0.95) || !near(edited.Material.Rim.Tint, 0.6) {
+		t.Fatalf("edited Rim = %#v, want {0.95 0.6}", edited.Material.Rim)
+	}
+	if edited.Material.Backlight.Color != "#b8ff66" || !near(edited.Material.Backlight.EffectiveStrength(), 0.5) {
+		t.Fatalf("edited Backlight = %#v, want {#b8ff66 0.5}", edited.Material.Backlight)
+	}
+	if !near(edited.Material.Anisotropy.Strength, -0.9) || !near(edited.Material.Anisotropy.Rotation, 1.25) {
+		t.Fatalf("edited Anisotropy = %#v, want {-0.9 1.25}", edited.Material.Anisotropy)
+	}
+
+	// Clearing all feature blocks on reload clears untouched while keeping edited's blocks intact.
+	if loaded, err := lib.Reload("materials/feat.material.yaml", []byte(matV3)); !loaded || err != nil {
+		t.Fatalf("Reload v3 = (%v, %v)", loaded, err)
+	}
+	built.SyncMaterials()
+	if untouched.Material.Rim != nil || untouched.Material.Backlight != nil || untouched.Material.Anisotropy != nil {
+		t.Fatalf("untouched features not cleared on v3: rim=%v bl=%v aniso=%v", untouched.Material.Rim, untouched.Material.Backlight, untouched.Material.Anisotropy)
+	}
+	if edited.Material.Rim == nil || edited.Material.Backlight == nil || edited.Material.Anisotropy == nil {
+		t.Fatalf("edited features unexpectedly cleared on v3: rim=%v bl=%v aniso=%v", edited.Material.Rim, edited.Material.Backlight, edited.Material.Anisotropy)
 	}
 }

@@ -1554,6 +1554,7 @@ func TestAuthoredFormatSchemasValidateFixtures(t *testing.T) {
 		{modtest.SchemaURL, "pkg/modding/modtest/testdata/boss-rush.test.yaml"},
 		{hotreload.MaterialSchemaURL, "pkg/tooling/hotreload/testdata/crate.material.yaml"},
 		{resource.SchemaURL, "pkg/resource/testdata/stone.material.yaml"},
+		{resource.SchemaURL, "pkg/resource/testdata/features.material.yaml"},
 		{resource.SchemaURL, "pkg/resource/testdata/default.buses.yaml"},
 		{skeletal.SchemaURL, "pkg/skeletal/testdata/runner.skel.yaml"},
 		{library.SchemaURL, "pkg/tooling/library/testdata/pack.yaml"},

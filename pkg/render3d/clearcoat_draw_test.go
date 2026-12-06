@@ -27,6 +27,13 @@ func TestNewPBRDrawUniformEncodesEveryPBRMaterialField(t *testing.T) {
 		if !f.IsExported() {
 			continue
 		}
+		// Rim, Backlight and Anisotropy live in the separate optional MaterialFeatureUniform
+		// (keeping PBRDrawUniform unchanged for default materials), and Tangent comes from
+		// vertex tangents or screen-space derivatives rather than the per-draw uniform.
+		switch f.Name {
+		case "Rim", "Backlight", "Anisotropy", "Tangent":
+			continue
+		}
 		var mat render3d.PBRMaterial
 		fv := reflect.ValueOf(&mat).Elem().Field(i)
 		switch f.Type {

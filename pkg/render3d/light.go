@@ -1310,6 +1310,14 @@ type PBRMaterial struct {
 	Transmission float32
 	// IOR is the dielectric index of refraction (>= 1.0); zero defaults to 1.5 (F0 = 0.04).
 	IOR float32
+	// Rim adds optional per-light Fresnel edge lighting on lit surfaces; a zero Amount disables it.
+	Rim RimFeature
+	// Backlight adds optional wrapped back-face diffuse lighting in linear RGB; a zero Color disables it.
+	Backlight BacklightFeature
+	// Anisotropy selects optional anisotropic GGX specular response; a zero Strength disables it.
+	Anisotropy AnisotropyFeature
+	// Tangent optionally supplies the world-space surface tangent for Anisotropy; when zero, EvaluatePBR derives one via [FallbackTangent] and rotates it by Anisotropy.Rotation.
+	Tangent math3d.Vec3
 }
 
 // WithVertexColor returns a copy of m with BaseColor multiplied by c.XYZ and Alpha multiplied by
@@ -1770,14 +1778,27 @@ func EvaluatePBR(n, v, l math3d.Vec3, mat PBRMaterial) math3d.Vec3 {
 	tr := clamp01(mat.Transmission)
 	cc := clamp01(mat.Clearcoat)
 
+	var rim math3d.Vec3
+	if rimA := sanitizeUnit(mat.Rim.Amount); rimA > 0 {
+		rimTint := sanitizeUnit(mat.Rim.Tint)
+		rimT := clamp01(1 - clamp01(ndotvRaw))
+		rimFresnel := rimT * rimT * rimT
+		rimScale := rimA * rimFresnel / pi
+		rim = math3d.Vec3{
+			X: (1 + (mat.BaseColor.X-1)*rimTint) * rimScale,
+			Y: (1 + (mat.BaseColor.Y-1)*rimTint) * rimScale,
+			Z: (1 + (mat.BaseColor.Z-1)*rimTint) * rimScale,
+		}
+	}
+
 	hRaw := v.Add(l)
 	hLen2 := hRaw.LenSq()
 	if hLen2 <= 1e-8 {
 		invPi := (1 - m) * (1 - tr) / pi
 		base := math3d.Vec3{
-			X: (1 - f0.X) * mat.BaseColor.X * invPi,
-			Y: (1 - f0.Y) * mat.BaseColor.Y * invPi,
-			Z: (1 - f0.Z) * mat.BaseColor.Z * invPi,
+			X: (1-f0.X)*mat.BaseColor.X*invPi + rim.X,
+			Y: (1-f0.Y)*mat.BaseColor.Y*invPi + rim.Y,
+			Z: (1-f0.Z)*mat.BaseColor.Z*invPi + rim.Z,
 		}
 		if cc > 0 {
 			fCCView := float32(dielectricF0) + (1-dielectricF0)*pow5F32(1-ndotv)
@@ -1789,12 +1810,37 @@ func EvaluatePBR(n, v, l math3d.Vec3, mat PBRMaterial) math3d.Vec3 {
 	ndoth := max(n.Dot(h), float32(0))
 	vdoth := max(v.Dot(h), float32(0))
 
-	denom := ndoth*ndoth*(a2-1) + 1
-	d := a2 / (pi * denom * denom)
+	var d, vis float32
+	anisoS := sanitizeAnisoStrength(mat.Anisotropy.Strength)
+	if anisoS != 0 {
+		at, ab := anisotropyAlphas(mat.Roughness, anisoS)
+		tVec := AnisotropyTangent(n, mat.Tangent, mat.Anisotropy.Rotation)
+		bVec := n.Cross(tVec)
+		tdoth := tVec.Dot(h)
+		bdoth := bVec.Dot(h)
+		a2Aniso := at * ab
+		fx := ab * tdoth
+		fy := at * bdoth
+		fz := a2Aniso * ndoth
+		fDot := max(fx*fx+fy*fy+fz*fz, float32(1e-12))
+		w2 := a2Aniso / fDot
+		d = a2Aniso * w2 * w2 / pi
 
-	gv := ndotl * float32(math.Sqrt(float64(ndotv*ndotv*(1-a2)+a2)))
-	gl := ndotv * float32(math.Sqrt(float64(ndotl*ndotl*(1-a2)+a2)))
-	vis := float32(0.5) / max(gv+gl, float32(1e-6))
+		tdotv := tVec.Dot(v)
+		bdotv := bVec.Dot(v)
+		tdotl := tVec.Dot(l)
+		bdotl := bVec.Dot(l)
+		gv := ndotl * float32(math.Sqrt(float64(at*tdotv*at*tdotv+ab*bdotv*ab*bdotv+ndotv*ndotv)))
+		gl := ndotv * float32(math.Sqrt(float64(at*tdotl*at*tdotl+ab*bdotl*ab*bdotl+ndotl*ndotl)))
+		vis = float32(0.5) / max(gv+gl, float32(1e-6))
+	} else {
+		denom := ndoth*ndoth*(a2-1) + 1
+		d = a2 / (pi * denom * denom)
+
+		gv := ndotl * float32(math.Sqrt(float64(ndotv*ndotv*(1-a2)+a2)))
+		gl := ndotv * float32(math.Sqrt(float64(ndotl*ndotl*(1-a2)+a2)))
+		vis = float32(0.5) / max(gv+gl, float32(1e-6))
+	}
 
 	t := clamp01(1 - vdoth)
 	t2 := t * t
@@ -1808,9 +1854,9 @@ func EvaluatePBR(n, v, l math3d.Vec3, mat PBRMaterial) math3d.Vec3 {
 	dv := d * vis
 	invPi := (1 - m) * (1 - tr) / pi
 	res := math3d.Vec3{
-		X: (1-f.X)*mat.BaseColor.X*invPi + dv*f.X,
-		Y: (1-f.Y)*mat.BaseColor.Y*invPi + dv*f.Y,
-		Z: (1-f.Z)*mat.BaseColor.Z*invPi + dv*f.Z,
+		X: (1-f.X)*mat.BaseColor.X*invPi + dv*f.X + rim.X,
+		Y: (1-f.Y)*mat.BaseColor.Y*invPi + dv*f.Y + rim.Y,
+		Z: (1-f.Z)*mat.BaseColor.Z*invPi + dv*f.Z + rim.Z,
 	}
 	if cc > 0 {
 		ccR := clampRange(mat.ClearcoatRoughness, minPerceptualRoughness, 1)
@@ -1952,6 +1998,15 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 		Z: amb.Z*mat.BaseColor.Z*ambScale + ccAmb.Z + mat.Emissive.Z,
 	}
 
+	const pi = float32(3.14159265)
+	blColor := math3d.Vec3{
+		X: sanitizeNonNegativeFinite(mat.Backlight.Color[0]),
+		Y: sanitizeNonNegativeFinite(mat.Backlight.Color[1]),
+		Z: sanitizeNonNegativeFinite(mat.Backlight.Color[2]),
+	}
+	hasBacklight := blColor.X > 0 || blColor.Y > 0 || blColor.Z > 0
+	invPiBacklight := blColor.Scale(1.0 / pi)
+
 	nDir := min(len(rig.Directional), MaxDirectionalLights)
 	for i := range nDir {
 		dl := rig.Directional[i]
@@ -1964,18 +2019,22 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 		}
 		l := dl.Direction.Scale(float32(-1.0 / math.Sqrt(float64(dLenSq))))
 		ndotl := n.Dot(l)
-		if ndotl <= 0 {
-			continue
-		}
-		brdf := EvaluatePBR(n, v, l, mat)
 		dvis := float32(1)
 		if i == 0 {
 			dvis = vis.Directional0
 		}
-		rad := dl.Color.Scale(dl.Intensity * (ndotl * dvis))
-		lo.X += brdf.X * rad.X
-		lo.Y += brdf.Y * rad.Y
-		lo.Z += brdf.Z * rad.Z
+		if ndotl > 0 {
+			brdf := EvaluatePBR(n, v, l, mat)
+			rad := dl.Color.Scale(dl.Intensity * (ndotl * dvis))
+			lo.X += brdf.X * rad.X
+			lo.Y += brdf.Y * rad.Y
+			lo.Z += brdf.Z * rad.Z
+		} else if ndotl < 0 && hasBacklight {
+			rad := dl.Color.Scale(dl.Intensity * ((-ndotl) * dvis))
+			lo.X += invPiBacklight.X * rad.X
+			lo.Y += invPiBacklight.Y * rad.Y
+			lo.Z += invPiBacklight.Z * rad.Z
+		}
 	}
 
 	nPt := min(len(rig.Point), MaxPointLights)
@@ -1992,18 +2051,22 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 		}
 		l := toLight.Scale(float32(1.0 / math.Sqrt(float64(distSq))))
 		ndotl := n.Dot(l)
-		if ndotl <= 0 {
-			continue
-		}
-		brdf := EvaluatePBR(n, v, l, mat)
 		pvis := float32(1)
 		if i == 0 {
 			pvis = vis.Point0
 		}
-		rad := pl.Color.Scale(pl.Intensity * atten * ndotl * pvis)
-		lo.X += brdf.X * rad.X
-		lo.Y += brdf.Y * rad.Y
-		lo.Z += brdf.Z * rad.Z
+		if ndotl > 0 {
+			brdf := EvaluatePBR(n, v, l, mat)
+			rad := pl.Color.Scale(pl.Intensity * atten * ndotl * pvis)
+			lo.X += brdf.X * rad.X
+			lo.Y += brdf.Y * rad.Y
+			lo.Z += brdf.Z * rad.Z
+		} else if ndotl < 0 && hasBacklight {
+			rad := pl.Color.Scale(pl.Intensity * atten * (-ndotl) * pvis)
+			lo.X += invPiBacklight.X * rad.X
+			lo.Y += invPiBacklight.Y * rad.Y
+			lo.Z += invPiBacklight.Z * rad.Z
+		}
 	}
 
 	nSpot := min(len(rig.Spot), MaxSpotLights)
@@ -2024,17 +2087,25 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 		l := toLight.Scale(float32(1.0 / math.Sqrt(float64(distSq))))
 		scale, offset := sl.ConeScaleOffset()
 		atten := PointLightAttenuation(distSq, sl.Range) * SpotConeAttenuation(dir, l, scale, offset)
-		ndotl := n.Dot(l)
-		if atten <= 0 || ndotl <= 0 {
+		if atten <= 0 {
 			continue
 		}
-		brdf := EvaluatePBR(n, v, l, mat)
+		ndotl := n.Dot(l)
 		svis := vis.spotVisibility(rig.spotShadowTile(i))
-		cookie := EvaluateSpotCookie(sl, worldPos)
-		rad := sl.Color.Scale(sl.Intensity * atten * ndotl * svis)
-		lo.X += brdf.X * rad.X * cookie.X
-		lo.Y += brdf.Y * rad.Y * cookie.Y
-		lo.Z += brdf.Z * rad.Z * cookie.Z
+		if ndotl > 0 {
+			brdf := EvaluatePBR(n, v, l, mat)
+			cookie := EvaluateSpotCookie(sl, worldPos)
+			rad := sl.Color.Scale(sl.Intensity * atten * ndotl * svis)
+			lo.X += brdf.X * rad.X * cookie.X
+			lo.Y += brdf.Y * rad.Y * cookie.Y
+			lo.Z += brdf.Z * rad.Z * cookie.Z
+		} else if ndotl < 0 && hasBacklight {
+			cookie := EvaluateSpotCookie(sl, worldPos)
+			rad := sl.Color.Scale(sl.Intensity * atten * (-ndotl) * svis)
+			lo.X += invPiBacklight.X * rad.X * cookie.X
+			lo.Y += invPiBacklight.Y * rad.Y * cookie.Y
+			lo.Z += invPiBacklight.Z * rad.Z * cookie.Z
+		}
 	}
 	return lo
 }

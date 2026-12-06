@@ -57,7 +57,7 @@
 | 信号、`connect`、`emit` | `flow.Bus` 的 `Subscribe` 与 `Publish`；界面状态用 `core.Signal` | [flow](flow.md) |
 | 光源阴影、级联、柔化、淡出与投影纹理 | `sceneformat.LightDoc.shadow`、`fade` 与 `projector` 字段；`render3d.SpotLight.Projector` / `ClusterLight.Projector` sRGB 2D 投影纹理图集，由 `scenemodel.Renderer` 在阴影与集群聚光灯上着色 | [3D 渲染](render3d.md#场景光源阴影与投影纹理设置)、[场景模型](scenemodel.md#聚光灯投影纹理cookie) |
 | `ShaderMaterial`、`ShaderInclude`、全局 uniform | `resource.Material.shader`、类型化 `params` 与后续全局着色器参数绑定 | [资源](resources.md)、[3D 渲染](render3d.md) |
-| `BaseMaterial3D` 高级效果（`rim`、各向异性、细节、高度、淡出、stencil） | 经过校验的 `render3d.Material.Features` 可选特性块 | [3D 渲染](render3d.md) |
+| `BaseMaterial3D` 高级效果（`rim`、`backlight`、`anisotropy`） | `resource.Material` 的 `rim`、`backlight` 与 `anisotropy` 字段，由 `scenemodel.Renderer` 及 `render3d.MaterialFeaturesWGSL` / `EvaluatePBR` / `ShadePoint` 着色（`detail`、`height`、`fade`、`alpha hash` 与 `stencil` 仍仅为 `render3d.Material.Features` 上的已校验契约） | [资源](resources.md)、[scenemodel](scenemodel.md)、[3D 渲染](render3d.md) |
 | `StandardMaterial3D` 贴图、透明度/剔除/深度模式 | `resource.Material` 的贴图、`alpha`、`cull`、`depth`、`uv` 与 `shading` 字段 | [资源](resources.md) |
 | `MultiMesh`、`MultiMeshInstance3D` | `render3d.MultiMesh`、`InstanceBuffer` 与 `GPUMesh.DrawInstanced` | [3D 渲染](render3d.md) |
 | `.tscn` 里的 `[connection]` | 场景文件的 `connections`，由 `sceneformat.Connect` 与 `Signals.Emit` 运行，或者像 `CONNECT_DEFERRED` 那样用 `Signals.Enqueue` 与 `Flush` 延后运行；`SpawnConnected` 把它们绑定到实体，`Signals.Listen` 则像 `Signal.connect` 那样在运行时从 Go 订阅 | [编辑器与场景格式](editor.md#连接490) |

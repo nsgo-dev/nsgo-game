@@ -1558,7 +1558,9 @@ textBatch.Draw(pass)
 
 ## 高级 PBR 特性契约
 
-`render3d.Material.Features` 保存可选的边缘光、背光、各向异性、细节层、高度/视差、距离淡出、邻近淡出、alpha hash 以及 stencil 描边/x-ray 设置。`MaterialFeatures.Validate` 会拒绝越界值和失效的 GPU 句柄，零值会关闭全部特性。目前还没有着色器读取这些特性：它们是后续着色器与管线变体的已校验契约，这些变体可使用 `Enabled` 保持默认材质路径不变。
+`render3d.Material.Features` 保存可选的边缘光、背光、各向异性（`Strength`、`Rotation` 及可选 `FlowMap`/`FlowSampler`）、细节层、高度/视差、距离淡出、邻近淡出、alpha hash 以及 stencil 描边/x-ray 设置。`MaterialFeatures.Validate` 会拒绝越界值、非有限值和失效的 GPU 句柄，零值会关闭全部特性。
+
+边缘光（rim）、背光（backlight）和各向异性（标量 `Strength` 与切平面旋转 `Rotation`；流向贴图暂未着色）现已由 `MaterialFeaturesWGSL`、`ClusteredFeaturesWGSL`（同时覆盖存储缓冲与 uniform 回退路径）及 32 字节的 `MaterialFeatureUniform` 实现，并仅在启用这些特性的材质上按需编译到独立管线变体中，从而保持默认材质的 `PBRDrawUniformSize`（208 字节）与基础着色器完全不变。`EvaluatePBR` 与 `ShadePoint*` 通过 `PBRMaterial.Rim`、`Backlight`、`Anisotropy` 和 `Tangent`（配合与着色器切线架推导一致的 `FallbackTangent` 与 `AnisotropyTangent`）提供匹配的 CPU 参考实现。其余特性块——细节层、高度/视差、距离淡出、邻近淡出、alpha hash 与 stencil——目前仍仅是已校验契约，尚无着色器读取它们。
 
 ## 局部雾体积
 

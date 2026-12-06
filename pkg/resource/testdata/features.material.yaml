@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json
+type: material
+version: 1
+name: Material features
+baseColor: '#7a1f3d'
+metallic: 0.25
+roughness: 0.45
+doubleSided: true
+rim:
+  amount: 0.6
+  tint: 0.5
+backlight:
+  color: '#ff9966'
+  strength: 1.5
+anisotropy:
+  strength: 0.8
+  rotation: 0.5

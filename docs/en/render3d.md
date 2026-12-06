@@ -1558,7 +1558,9 @@ Call `render3d.AttachPipelineCache(cx, dev)` once after the device is created. N
 
 ## Advanced PBR feature contract
 
-`render3d.Material.Features` carries optional rim, backlight, anisotropy, detail, height/parallax, distance fade, proximity fade, alpha hash and stencil outline/x-ray settings. `MaterialFeatures.Validate` rejects invalid ranges and stale GPU handles, while the zero value keeps every feature disabled. No shader reads the features yet: they are the validated contract for the shader and pipeline variants to come, which can use `Enabled` to keep the default material path unchanged.
+`render3d.Material.Features` carries optional rim, backlight, anisotropy (`Strength`, `Rotation`, and optional `FlowMap`/`FlowSampler`), detail, height/parallax, distance fade, proximity fade, alpha hash and stencil outline/x-ray settings. `MaterialFeatures.Validate` rejects invalid ranges, non-finite values and stale GPU handles, while the zero value keeps every feature disabled.
+
+Rim, backlight and anisotropy (scalar `Strength` and tangent-plane `Rotation`; flow maps remain unshaded) are implemented in `MaterialFeaturesWGSL`, `ClusteredFeaturesWGSL` (both storage-buffer and uniform-fallback paths) and the 32-byte `MaterialFeatureUniform`, compiled into separate pipeline variants only for materials that enable them so default materials keep `PBRDrawUniformSize` (208 bytes) and the base shader unchanged. `EvaluatePBR` and `ShadePoint*` implement the matching CPU reference through `PBRMaterial.Rim`, `Backlight`, `Anisotropy` and `Tangent` (with `FallbackTangent` and `AnisotropyTangent` matching the shader's tangent-frame derivation). The remaining blocks—detail, height/parallax, distance fade, proximity fade, alpha hash and stencil—are still validated contracts only: no shader reads those features yet.
 
 ## Local fog volumes
 

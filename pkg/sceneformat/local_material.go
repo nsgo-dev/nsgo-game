@@ -58,6 +58,9 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.Toon.Bands, b.Toon.Bands, src.Toon.Bands)
 	mergeLocalScalar(&local.Toon.Rim, b.Toon.Rim, src.Toon.Rim)
 	mergeLocalOutline(&local.Outline, b.Outline, src.Outline)
+	mergeLocalRim(&local.Rim, b.Rim, src.Rim)
+	mergeLocalBacklight(&local.Backlight, b.Backlight, src.Backlight)
+	mergeLocalAnisotropy(&local.Anisotropy, b.Anisotropy, src.Anisotropy)
 
 	*base = cloneMaterialCopy(src)
 }
@@ -84,6 +87,9 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
 	out.Outline = clonePtr(m.Outline)
+	out.Rim = clonePtr(m.Rim)
+	out.Backlight = cloneBacklightCopy(m.Backlight)
+	out.Anisotropy = clonePtr(m.Anisotropy)
 	return &out
 }
 
@@ -132,6 +138,62 @@ func textureMapsEqual(a, b *resource.TextureMap) bool {
 		return a == nil && b == nil
 	}
 	return a.Texture == b.Texture && ptrEqual(a.Scale, b.Scale) && ptrEqual(a.Strength, b.Strength)
+}
+
+func cloneBacklightCopy(b *resource.BacklightSettings) *resource.BacklightSettings {
+	if b == nil {
+		return nil
+	}
+	return &resource.BacklightSettings{
+		Color:    b.Color,
+		Strength: clonePtr(b.Strength),
+	}
+}
+
+func backlightEqual(a, b *resource.BacklightSettings) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Color == b.Color && ptrEqual(a.Strength, b.Strength)
+}
+
+func mergeLocalRim(local **resource.RimSettings, base, src *resource.RimSettings) {
+	if ptrEqual(*local, base) {
+		if !ptrEqual(src, base) {
+			*local = clonePtr(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Amount, base.Amount, src.Amount)
+		mergeLocalScalar(&(*local).Tint, base.Tint, src.Tint)
+	}
+}
+
+func mergeLocalBacklight(local **resource.BacklightSettings, base, src *resource.BacklightSettings) {
+	if backlightEqual(*local, base) {
+		if !backlightEqual(src, base) {
+			*local = cloneBacklightCopy(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Color, base.Color, src.Color)
+		mergeLocalPtr(&(*local).Strength, base.Strength, src.Strength)
+	}
+}
+
+func mergeLocalAnisotropy(local **resource.AnisotropySettings, base, src *resource.AnisotropySettings) {
+	if ptrEqual(*local, base) {
+		if !ptrEqual(src, base) {
+			*local = clonePtr(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Strength, base.Strength, src.Strength)
+		mergeLocalScalar(&(*local).Rotation, base.Rotation, src.Rotation)
+	}
 }
 
 func mergeLocalTextureMap(local **resource.TextureMap, base, src *resource.TextureMap) {
@@ -249,5 +311,8 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.VertexColors == b.VertexColors &&
 		a.Shading == b.Shading &&
 		a.Toon == b.Toon &&
-		ptrEqual(a.Outline, b.Outline)
+		ptrEqual(a.Outline, b.Outline) &&
+		ptrEqual(a.Rim, b.Rim) &&
+		backlightEqual(a.Backlight, b.Backlight) &&
+		ptrEqual(a.Anisotropy, b.Anisotropy)
 }

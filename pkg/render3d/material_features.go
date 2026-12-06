@@ -8,9 +8,10 @@ type RimFeature struct{ Amount, Tint float32 }
 // BacklightFeature adds wrapped light response for thin surfaces.
 type BacklightFeature struct{ Color [3]float32 }
 
-// AnisotropyFeature selects anisotropic GGX response and an optional flow map.
+// AnisotropyFeature selects anisotropic GGX response, an optional tangent-plane rotation in radians, and an optional flow map.
 type AnisotropyFeature struct {
 	Strength    float32
+	Rotation    float32
 	FlowMap     *GPUTexture
 	FlowSampler *GPUSampler
 }
@@ -108,6 +109,9 @@ func (f MaterialFeatures) Validate() error {
 	if f.Anisotropy != nil {
 		if !finite(f.Anisotropy.Strength) || f.Anisotropy.Strength < -1 || f.Anisotropy.Strength > 1 {
 			return fmt.Errorf("%w: anisotropy strength must be in [-1, 1]", ErrInvalidMaterial)
+		}
+		if !finite(f.Anisotropy.Rotation) {
+			return fmt.Errorf("%w: anisotropy rotation must be finite", ErrInvalidMaterial)
 		}
 		if err := validFeatureHandles(f.Anisotropy.FlowMap, f.Anisotropy.FlowSampler, "anisotropy flow"); err != nil {
 			return err

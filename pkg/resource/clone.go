@@ -75,6 +75,16 @@ func cloneShaderParams(p ShaderParams) ShaderParams {
 	}
 }
 
+func cloneBacklightSettings(b *BacklightSettings) *BacklightSettings {
+	if b == nil {
+		return nil
+	}
+	return &BacklightSettings{
+		Color:    b.Color,
+		Strength: clonePtr(b.Strength),
+	}
+}
+
 func cloneMaterial(m *Material) *Material {
 	if m == nil {
 		return nil
@@ -94,6 +104,9 @@ func cloneMaterial(m *Material) *Material {
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
 	out.Outline = clonePtr(m.Outline)
+	out.Rim = clonePtr(m.Rim)
+	out.Backlight = cloneBacklightSettings(m.Backlight)
+	out.Anisotropy = clonePtr(m.Anisotropy)
 	return &out
 }
 

@@ -97,6 +97,8 @@ type materialResKey struct {
 	trans textureResKey
 	// shaderHash is customShaderKeyHash of a custom shader material, zero otherwise.
 	shaderHash [32]byte
+	// features keeps materials differing only in rim, backlight or anisotropy apart.
+	features materialFeatureKey
 }
 
 type textureResKey struct {
@@ -159,6 +161,9 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 	}
 	if t := transmissionTexture(mat); t != nil {
 		k.trans = makeTextureResKey(t, false)
+	}
+	if drawsFeatures(mat) {
+		k.features = makeMaterialFeatureKey(*mat)
 	}
 	return k
 }
@@ -223,13 +228,16 @@ type customTexBinding struct {
 }
 
 type sharedMaterial struct {
-	key          materialResKey
-	slot         uint32
-	group        *gpu.BindGroup
-	outlineBuf   *gpu.Buffer
-	outlineGroup *gpu.BindGroup
-	tex          *sharedTexture // nil when using r.white
-	sampler      *sharedSampler // nil when using r.defaultSampler
+	key                materialResKey
+	slot               uint32
+	group              *gpu.BindGroup
+	featureBuf         *gpu.Buffer
+	featureGroup       *gpu.BindGroup
+	featureNormalGroup *gpu.BindGroup
+	outlineBuf         *gpu.Buffer
+	outlineGroup       *gpu.BindGroup
+	tex                *sharedTexture // nil when using r.white
+	sampler            *sharedSampler // nil when using r.defaultSampler
 	// maps are the metallic-roughness, occlusion and emissive textures and samplers, each nil when using r.white and r.defaultSampler.
 	maps         [materialMapCount]sharedMaterialMap
 	roughSrc     *Texture // source MetallicRoughnessTexture or RoughnessTexture, uploaded lazily when SSR runs
@@ -1561,6 +1569,15 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 			r.failMaterial(sm, bindErr)
 			continue
 		}
+		if bindErr = r.bindMaterialFeatures(sm); bindErr != nil {
+			_ = bg.Close()
+			if sm.normal != nil && sm.normal.group != nil {
+				_ = sm.normal.group.Close()
+				sm.normal.group = nil
+			}
+			r.failMaterial(sm, bindErr)
+			continue
+		}
 		var outlineBG *gpu.BindGroup
 		if sm.outlineBuf != nil {
 			outlineBG, bindErr = r.createOutlineMaterialGroup(sm)
@@ -1569,6 +1586,14 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 				if sm.normal != nil && sm.normal.group != nil {
 					_ = sm.normal.group.Close()
 					sm.normal.group = nil
+				}
+				if sm.featureGroup != nil {
+					_ = sm.featureGroup.Close()
+					sm.featureGroup = nil
+				}
+				if sm.featureNormalGroup != nil {
+					_ = sm.featureNormalGroup.Close()
+					sm.featureNormalGroup = nil
 				}
 				r.failMaterial(sm, bindErr)
 				continue
@@ -1643,6 +1668,51 @@ func (r *Renderer) createOutlineMaterialGroup(sm *sharedMaterial) (*gpu.BindGrou
 	})
 }
 
+// bindMaterialFeatures creates sm's feature-enabled BaseColorGroup bind group (and normal-mapped feature bind group when sm also has a normal map). It does nothing when sm.featureBuf is nil.
+func (r *Renderer) bindMaterialFeatures(sm *sharedMaterial) error {
+	if sm == nil || sm.featureBuf == nil {
+		return nil
+	}
+	if err := r.ensureFeatureTexLayout(); err != nil {
+		return err
+	}
+	baseCount := uint32(2 * (1 + materialMapCount))
+	entries := append(r.materialBaseEntries(sm),
+		gpu.BindGroupEntry{Binding: baseCount, Buffer: sm.featureBuf, Size: render3d.MaterialFeatureUniformSize},
+	)
+	fbg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+		Label:   r.label + ".material.features",
+		Layout:  r.featureTexLayout,
+		Entries: entries,
+	})
+	if err != nil {
+		return err
+	}
+	if sm.normal != nil {
+		if err := r.ensureFeatureNormalTexLayout(); err != nil {
+			_ = fbg.Close()
+			return err
+		}
+		nEntries := append(r.materialBaseEntries(sm),
+			gpu.BindGroupEntry{Binding: baseCount, Texture: sm.normal.tex.gpu.Texture()},
+			gpu.BindGroupEntry{Binding: baseCount + 1, Sampler: sm.normal.sampler.gpu.Sampler()},
+			gpu.BindGroupEntry{Binding: baseCount + 2, Buffer: sm.normal.params, Size: normalMapParamsSize},
+			gpu.BindGroupEntry{Binding: baseCount + 3, Buffer: sm.featureBuf, Size: render3d.MaterialFeatureUniformSize},
+		)
+		fnbg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+			Label:   r.label + ".normalmap.features",
+			Layout:  r.featureNormalTexLayout,
+			Entries: nEntries,
+		})
+		if err != nil {
+			_ = fbg.Close()
+			return err
+		}
+		sm.featureNormalGroup = fnbg
+	}
+	sm.featureGroup = fbg
+	return nil
+}
 func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material, waiter handleRef, allowAsync bool) (slot uint32, pending bool, err error) {
 	if existingSlot, ok := r.matByKey[key]; ok {
 		sm := r.materials[existingSlot]
@@ -1716,6 +1786,36 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		}
 	}
 
+	if drawsFeatures(mat) {
+		if err := r.ensureFeatureTexLayout(); err != nil {
+			if sm.outlineBuf != nil {
+				_ = sm.outlineBuf.Close()
+				sm.outlineBuf = nil
+			}
+			r.releaseNormalMap(sm.normal)
+			sm.normal = nil
+			r.releaseMaterialTextures(sm)
+			return 0, false, fmt.Errorf("scenemodel: object %q feature layout: %w", obj, err)
+		}
+		sm.featureBuf, err = r.dev.CreateBuffer(nil, gpu.BufferDesc{
+			Label:    fmt.Sprintf("%s.mat.features.%s", r.label, obj),
+			Size:     render3d.MaterialFeatureUniformSize,
+			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+			Data:     mat.FeatureUniform().Encode(r.featureScratch[:]),
+			Retained: r.opts.Retained,
+		})
+		if err != nil {
+			if sm.outlineBuf != nil {
+				_ = sm.outlineBuf.Close()
+				sm.outlineBuf = nil
+			}
+			r.releaseNormalMap(sm.normal)
+			sm.normal = nil
+			r.releaseMaterialTextures(sm)
+			return 0, false, fmt.Errorf("scenemodel: object %q feature uniform buffer: %w", obj, err)
+		}
+	}
+
 	slot = r.allocMatSlot()
 	sm.slot = slot
 	sm.roughSrc = roughSrc
@@ -1726,6 +1826,9 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		r.matByKey[key] = slot
 		if sm.outlineBuf != nil {
 			r.residentBufferBytes += outlineUniformSize
+		}
+		if sm.featureBuf != nil {
+			r.residentBufferBytes += render3d.MaterialFeatureUniformSize
 		}
 		ts := sm.textures()
 		for i, st := range ts {
@@ -1742,6 +1845,11 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			_ = bg.Close()
 		}
 	}
+	if err == nil {
+		if err = r.bindMaterialFeatures(sm); err != nil {
+			_ = bg.Close()
+		}
+	}
 	var outlineBG *gpu.BindGroup
 	if err == nil && sm.outlineBuf != nil {
 		if outlineBG, err = r.createOutlineMaterialGroup(sm); err != nil {
@@ -1749,6 +1857,18 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		}
 	}
 	if err != nil {
+		if sm.featureGroup != nil {
+			_ = sm.featureGroup.Close()
+			sm.featureGroup = nil
+		}
+		if sm.featureNormalGroup != nil {
+			_ = sm.featureNormalGroup.Close()
+			sm.featureNormalGroup = nil
+		}
+		if sm.featureBuf != nil {
+			_ = sm.featureBuf.Close()
+			sm.featureBuf = nil
+		}
 		if sm.outlineBuf != nil {
 			_ = sm.outlineBuf.Close()
 			sm.outlineBuf = nil
@@ -1766,6 +1886,9 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 	r.matByKey[key] = slot
 	if sm.outlineBuf != nil {
 		r.residentBufferBytes += outlineUniformSize
+	}
+	if sm.featureBuf != nil {
+		r.residentBufferBytes += render3d.MaterialFeatureUniformSize
 	}
 	return slot, false, nil
 }
@@ -1809,7 +1932,7 @@ func (sm *sharedMaterial) texturesReady() bool {
 
 // materialBaseEntries returns the BaseColorGroup bind group entries (bindings 0-7) for sm's base color, metallic-roughness, occlusion and emissive textures and samplers, with r.white and r.defaultSampler standing in for those sm does not have.
 func (r *Renderer) materialBaseEntries(sm *sharedMaterial) []gpu.BindGroupEntry {
-	entries := make([]gpu.BindGroupEntry, 0, 2*(1+materialMapCount)+3)
+	entries := make([]gpu.BindGroupEntry, 0, 2*(1+materialMapCount)+4)
 	add := func(st *sharedTexture, ss *sharedSampler) {
 		tex, samp := r.white, r.defaultSampler
 		if st != nil {
@@ -2085,6 +2208,23 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 	if sm.group != nil {
 		_ = sm.group.Close()
 		sm.group = nil
+	}
+	if sm.featureGroup != nil {
+		_ = sm.featureGroup.Close()
+		sm.featureGroup = nil
+	}
+	if sm.featureNormalGroup != nil {
+		_ = sm.featureNormalGroup.Close()
+		sm.featureNormalGroup = nil
+	}
+	if sm.featureBuf != nil {
+		_ = sm.featureBuf.Close()
+		sm.featureBuf = nil
+		if r.residentBufferBytes >= render3d.MaterialFeatureUniformSize {
+			r.residentBufferBytes -= render3d.MaterialFeatureUniformSize
+		} else {
+			r.residentBufferBytes = 0
+		}
 	}
 	if sm.outlineGroup != nil {
 		_ = sm.outlineGroup.Close()

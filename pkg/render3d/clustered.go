@@ -1106,17 +1106,34 @@ func clusterLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMat
 		return areaLightRadiance(l, worldPos, n, v, mat)
 	}
 	lDir, atten := EvaluateLightAttenuation(l, worldPos)
-	ndotl := n.Dot(lDir)
-	if atten <= 0 || ndotl <= 0 {
+	if atten <= 0 {
 		return math3d.Vec3{}
 	}
-	brdf := EvaluatePBR(n, v, lDir, mat)
-	rad := l.Color.Scale(atten * ndotl)
-	if l.Kind == ClusterLightSpot && l.Projector != nil {
-		cookie := evaluateClusterSpotCookie(l, worldPos)
-		rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
+	ndotl := n.Dot(lDir)
+	if ndotl > 0 {
+		brdf := EvaluatePBR(n, v, lDir, mat)
+		rad := l.Color.Scale(atten * ndotl)
+		if l.Kind == ClusterLightSpot && l.Projector != nil {
+			cookie := evaluateClusterSpotCookie(l, worldPos)
+			rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
+		}
+		return math3d.Vec3{X: brdf.X * rad.X, Y: brdf.Y * rad.Y, Z: brdf.Z * rad.Z}
 	}
-	return math3d.Vec3{X: brdf.X * rad.X, Y: brdf.Y * rad.Y, Z: brdf.Z * rad.Z}
+	if ndotl < 0 {
+		blX := sanitizeNonNegativeFinite(mat.Backlight.Color[0])
+		blY := sanitizeNonNegativeFinite(mat.Backlight.Color[1])
+		blZ := sanitizeNonNegativeFinite(mat.Backlight.Color[2])
+		if blX > 0 || blY > 0 || blZ > 0 {
+			const invPi = float32(1.0 / 3.14159265)
+			rad := l.Color.Scale(atten * (-ndotl) * invPi)
+			if l.Kind == ClusterLightSpot && l.Projector != nil {
+				cookie := evaluateClusterSpotCookie(l, worldPos)
+				rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
+			}
+			return math3d.Vec3{X: blX * rad.X, Y: blY * rad.Y, Z: blZ * rad.Z}
+		}
+	}
+	return math3d.Vec3{}
 }
 
 func areaClipHorizon(a math3d.Vec3, za float32, b math3d.Vec3, zb float32) math3d.Vec3 {

@@ -609,9 +609,9 @@ func (r *Renderer) transmissionBGNeedsSRGBDecode() bool {
 	return !r.opts.LinearOutput && !r.effectiveColorFormat().IsSRGB()
 }
 
-// transPipelineID maps a transmissive part's PipelineID to its index in r.transPipes: the transmissive shader does not draw normal maps, so normalMapPipelineBit is dropped.
+// transPipelineID maps a transmissive part's PipelineID to its index in r.transPipes: the transmissive shader does not draw normal maps, toon or lit feature variants, so those bits are dropped.
 func transPipelineID(id uint32) uint32 {
-	return id &^ normalMapPipelineBit
+	return id &^ (normalMapPipelineBit | toonPipelineBit | featurePipelineBit)
 }
 
 // ensureTransmissionResources lazily creates the transmission background, the transmissive draw layout and the transmissive shader module the first time a frame plans a transmissive part.

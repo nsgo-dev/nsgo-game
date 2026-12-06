@@ -2,6 +2,7 @@ package scenemodel
 
 import (
 	"cmp"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -160,6 +161,28 @@ type Material struct {
 	Shading MaterialShading
 	// Toon holds the band count and rim highlight strength when Shading is MaterialToon.
 	Toon ToonShading
+	// Rim adds optional view-edge rim lighting on lit surfaces; a zero Amount disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
+	Rim render3d.RimFeature
+	// Backlight adds optional thin-surface wrapped back-face diffuse lighting in linear RGB; a zero Color disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
+	Backlight render3d.BacklightFeature
+	// Anisotropy selects optional anisotropic GGX highlights; a zero Strength disables it. FlowMap and FlowSampler are not used by Renderer. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
+	Anisotropy render3d.AnisotropyFeature
+}
+
+// FeatureUniform returns the render3d.MaterialFeatureUniform carrying m's rim, backlight and anisotropy settings.
+func (m Material) FeatureUniform() render3d.MaterialFeatureUniform {
+	return render3d.MaterialFeatureUniform{
+		RimAmount:          m.Rim.Amount,
+		RimTint:            m.Rim.Tint,
+		AnisotropyStrength: m.Anisotropy.Strength,
+		AnisotropyRotation: m.Anisotropy.Rotation,
+		BacklightColor:     math3d.Vec3{X: m.Backlight.Color[0], Y: m.Backlight.Color[1], Z: m.Backlight.Color[2]},
+	}
+}
+
+// HasFeatures reports whether m enables any optional lit-pass shading feature (rim, backlight or anisotropy).
+func (m Material) HasFeatures() bool {
+	return m.FeatureUniform().Enabled()
 }
 
 // HasOutline reports whether m draws an inverted-hull outline: no custom Shader, opaque, cutout or alpha-hashed mode (not AlphaBlend), finite positive OutlineWidth, and positive finite OutlineColor alpha.
@@ -705,7 +728,32 @@ type meshKey struct {
 	valid bool
 }
 
-// materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), a material file by path (and shader/parameter content hash for custom shader materials, plus a per-object local ID when localMaterial is set), or the primitives' default, along with whether it is unlit.
+// materialFeatureKey identifies a material's optional lit-pass shading features using canonical IEEE-754 bits of the sanitized uniform so NaN, Inf and -0 never split or poison map keys, and parts differing only in rim, backlight or anisotropy never share a MaterialID.
+type materialFeatureKey struct {
+	rimAmount uint32
+	rimTint   uint32
+	anisoStr  uint32
+	anisoRot  uint32
+	backlight [3]uint32
+}
+
+func makeMaterialFeatureKey(m Material) materialFeatureKey {
+	var buf [render3d.MaterialFeatureUniformSize]byte
+	encoded := m.FeatureUniform().Encode(buf[:])
+	return materialFeatureKey{
+		rimAmount: binary.LittleEndian.Uint32(encoded[0:]),
+		rimTint:   binary.LittleEndian.Uint32(encoded[4:]),
+		anisoStr:  binary.LittleEndian.Uint32(encoded[8:]),
+		anisoRot:  binary.LittleEndian.Uint32(encoded[12:]),
+		backlight: [3]uint32{
+			binary.LittleEndian.Uint32(encoded[16:]),
+			binary.LittleEndian.Uint32(encoded[20:]),
+			binary.LittleEndian.Uint32(encoded[24:]),
+		},
+	}
+}
+
+// materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), a material file by path (and shader/parameter content hash for custom shader materials, plus a per-object local ID when localMaterial is set), or the primitives' default, along with whether it is unlit and its optional shading features.
 type materialKey struct {
 	modelPath  string
 	doc        *gltf.Document
@@ -714,6 +762,7 @@ type materialKey struct {
 	unlit      bool
 	local      uint32
 	shaderHash [32]byte
+	features   materialFeatureKey
 	valid      bool
 }
 
@@ -2411,7 +2460,7 @@ func (g *gltfObject) gltfTexture(ti int) (*Texture, error) {
 // fileMaterial returns the material of the material file at path, loaded through the ModelResolver's sceneformat.MaterialResolver.
 func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, error) {
 	if m, ok := b.fileMats[path]; ok {
-		key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), valid: true}
+		key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), features: makeMaterialFeatureKey(m), valid: true}
 		return m, b.materialID(key), key, nil
 	}
 	mr, ok := b.models.(sceneformat.MaterialResolver)
@@ -2427,7 +2476,7 @@ func (b *builder) fileMaterial(path string) (Material, uint32, materialKey, erro
 		return Material{}, 0, materialKey{}, &materialBuildError{err: fmt.Errorf("material %q: %w", path, err)}
 	}
 	b.fileMats[path] = m
-	key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), valid: true}
+	key := materialKey{file: path, index: -1, unlit: m.Unlit, shaderHash: customShaderKeyHash(&m), features: makeMaterialFeatureKey(m), valid: true}
 	return m, b.materialID(key), key, nil
 }
 
@@ -2445,7 +2494,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR and double-sidedness as written, Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands) and toon.rim as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands) and toon.rim as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -2518,6 +2567,21 @@ func MaterialFromFile(rm *resource.Material) Material {
 		if rm.Toon.Bands != 0 {
 			m.Toon.Bands = int(rm.Toon.Bands)
 		}
+	}
+	if rm.Rim != nil {
+		m.Rim = render3d.RimFeature{Amount: rm.Rim.Amount, Tint: rm.Rim.Tint}
+	}
+	if rm.Backlight != nil {
+		if c, ok := rm.Backlight.ParsedColor(); ok {
+			br, bg, bb, _ := c.Components()
+			s := rm.Backlight.EffectiveStrength()
+			m.Backlight = render3d.BacklightFeature{
+				Color: [3]float32{srgbToLinear(br) * s, srgbToLinear(bg) * s, srgbToLinear(bb) * s},
+			}
+		}
+	}
+	if rm.Anisotropy != nil {
+		m.Anisotropy = render3d.AnisotropyFeature{Strength: rm.Anisotropy.Strength, Rotation: rm.Anisotropy.Rotation}
 	}
 	return m
 }
@@ -2922,7 +2986,7 @@ func (b *Built) Part(id uint64) (*Drawable, *Part, bool) {
 	return d, &d.Parts[pi], true
 }
 
-// The DrawPipeline bits above the alpha, sidedness and unlit ones (0-7); bit 3 (8) is the renderer's mirroredPipeline, bit 7 (128) is normalMapPipelineBit, and bit 8 (256) is coloredPipelineBit.
+// The DrawPipeline bits above the alpha, sidedness and unlit ones (0-7); bit 3 (8) is the renderer's mirroredPipeline, bit 7 (128) is normalMapPipelineBit, bit 8 (256) is coloredPipelineBit, bit 9 (512) is toonPipelineBit, and bit 10 (1024) is featurePipelineBit.
 const (
 	// cullFrontPipeline culls front faces instead of back ones (Material.CullFront).
 	cullFrontPipeline = 16

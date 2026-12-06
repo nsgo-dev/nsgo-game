@@ -54,8 +54,14 @@ func TestLitAndSSRPipeIndexing(t *testing.T) {
 		if withNM := litPipeIndex(id | normalMapPipelineBit); withNM != idx {
 			t.Errorf("litPipeIndex(%d|normalMap) = %d, want %d", id, withNM, idx)
 		}
-		if g1, g2 := pipelineGroup(id), pipelineGroup(id|normalMapPipelineBit); g1 != g2 || g1 < 0 || g1 >= 16 {
-			t.Errorf("pipelineGroup(%d) = %d / with normalMap %d, want equal in [0, 16)", id, g1, g2)
+		if withFeat := litPipeIndex(id | featurePipelineBit); withFeat != idx {
+			t.Errorf("litPipeIndex(%d|feature) = %d, want %d", id, withFeat, idx)
+		}
+		if withAll := litPipeIndex(id | normalMapPipelineBit | coloredPipelineBit | toonPipelineBit | featurePipelineBit); withAll != idx {
+			t.Errorf("litPipeIndex(%d|all) = %d, want %d", id, withAll, idx)
+		}
+		if g1, g2 := pipelineGroup(id), pipelineGroup(id|normalMapPipelineBit|coloredPipelineBit|toonPipelineBit|featurePipelineBit); g1 != g2 || g1 < 0 || g1 >= 16 {
+			t.Errorf("pipelineGroup(%d) = %d / with flags %d, want equal in [0, 16)", id, g1, g2)
 		}
 	}
 	if len(seen) != litPipelineIDs {

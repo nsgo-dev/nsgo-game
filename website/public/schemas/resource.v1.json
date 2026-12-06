@@ -101,7 +101,7 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline and vertexColors).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline, rim, backlight, anisotropy and vertexColors).",
           "type": "string"
         },
         "params": {
@@ -199,6 +199,30 @@
               "$ref": "#/definitions/OutlineSettings"
             }
           ]
+        },
+        "rim": {
+          "description": "Rim holds optional view-edge rim lighting controls for lit 3D surfaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RimSettings"
+            }
+          ]
+        },
+        "backlight": {
+          "description": "Backlight holds optional thin-surface back-face lighting controls for lit 3D surfaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BacklightSettings"
+            }
+          ]
+        },
+        "anisotropy": {
+          "description": "Anisotropy holds optional anisotropic specular highlight controls for lit 3D surfaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AnisotropySettings"
+            }
+          ]
         }
       },
       "required": [
@@ -217,6 +241,42 @@
             },
             "cutoff": {
               "description": "Cutoff is the alpha below which a cutout surface is discarded, from 0 to 1; nil is 0.5. Ignored when Mode is not cutout.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          },
+          "additionalProperties": false
+        },
+        "AnisotropySettings": {
+          "description": "AnisotropySettings contains the optional anisotropic specular highlight controls for a lit 3D material.",
+          "type": "object",
+          "properties": {
+            "strength": {
+              "description": "Strength controls specular elongation along the surface tangent (-1 to 1); 0 is isotropic.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "rotation": {
+              "description": "Rotation rotates the tangent direction in the surface plane, in radians, as KHR_materials_anisotropy's anisotropyRotation.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          },
+          "additionalProperties": false
+        },
+        "BacklightSettings": {
+          "description": "BacklightSettings contains the optional thin-surface back-face lighting controls for a lit 3D material.",
+          "type": "object",
+          "properties": {
+            "color": {
+              "description": "Color is a CSS color parsed with core.ParseColor (sRGB converted to linear light); empty is none.",
+              "type": "string"
+            },
+            "strength": {
+              "description": "Strength scales the backlight color, 0 or more; nil is 1.",
               "type": "number",
               "minimum": -3.4028234663852886e+38,
               "maximum": 3.4028234663852886e+38
@@ -300,6 +360,25 @@
             "direction": {
               "description": "Direction is horizontal, vertical or radial; empty is horizontal. Gradient only.",
               "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "RimSettings": {
+          "description": "RimSettings contains the optional view-edge rim lighting controls for a lit 3D material.",
+          "type": "object",
+          "properties": {
+            "amount": {
+              "description": "Amount is the rim light intensity from 0 to 1.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "tint": {
+              "description": "Tint blends the rim color from white (0) to the surface's base color (1), from 0 to 1.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
             }
           },
           "additionalProperties": false
@@ -4129,6 +4208,42 @@
       },
       "additionalProperties": false
     },
+    "AnisotropySettings": {
+      "description": "AnisotropySettings contains the optional anisotropic specular highlight controls for a lit 3D material.",
+      "type": "object",
+      "properties": {
+        "strength": {
+          "description": "Strength controls specular elongation along the surface tangent (-1 to 1); 0 is isotropic.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "rotation": {
+          "description": "Rotation rotates the tangent direction in the surface plane, in radians, as KHR_materials_anisotropy's anisotropyRotation.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "BacklightSettings": {
+      "description": "BacklightSettings contains the optional thin-surface back-face lighting controls for a lit 3D material.",
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "Color is a CSS color parsed with core.ParseColor (sRGB converted to linear light); empty is none.",
+          "type": "string"
+        },
+        "strength": {
+          "description": "Strength scales the backlight color, 0 or more; nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
     "BandFilterEffect": {
       "description": "BandFilterEffect is a band-pass or notch filter around Hz.",
       "type": "object",
@@ -4902,6 +5017,25 @@
         "wet": {
           "description": "RoomSize, Damping and Wet are each from 0 to 1.",
           "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RimSettings": {
+      "description": "RimSettings contains the optional view-edge rim lighting controls for a lit 3D material.",
+      "type": "object",
+      "properties": {
+        "amount": {
+          "description": "Amount is the rim light intensity from 0 to 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "tint": {
+          "description": "Tint blends the rim color from white (0) to the surface's base color (1), from 0 to 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
         }
       },
       "additionalProperties": false
