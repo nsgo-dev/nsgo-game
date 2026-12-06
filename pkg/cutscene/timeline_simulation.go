@@ -159,8 +159,9 @@ func (p *TimelinePlayer) evalSimulations(at time.Duration) {
 	}
 	targetClip := -1
 	targetStep := 0
-	for ti := range sim.tracks {
-		tr := &sim.tracks[ti]
+	for _, tr := range sim.tracks {
+		trackClip := -1
+		trackStep := 0
 		for ci := range tr.clips {
 			cc := &tr.clips[ci]
 			start := time.Duration(cc.clip.Start)
@@ -170,17 +171,25 @@ func (p *TimelinePlayer) evalSimulations(at time.Duration) {
 				break
 			}
 			if at < end || (at == p.length && end == p.length) {
-				targetClip = cc.id
-				targetStep = simulationStepCount(at - start)
+				trackClip = cc.id
+				trackStep = simulationStepCount(at - start)
 				break
 			}
 			if cc.clip.effectiveHold(true) {
-				targetClip = cc.id
-				targetStep = simulationStepCount(dur)
+				trackClip = cc.id
+				trackStep = simulationStepCount(dur)
 			} else {
-				targetClip = -1
-				targetStep = 0
+				trackClip = -1
+				trackStep = 0
 			}
+		}
+		// All simulation tracks share one physics world. Treat each track as a
+		// source of a desired clip-local step and replay the furthest state. This
+		// lets independent tracks coexist while keeping a single deterministic
+		// world snapshot and avoids a later track silently masking an earlier one.
+		if trackClip >= 0 && (trackStep > targetStep || (trackStep == targetStep && trackClip > targetClip)) {
+			targetClip = trackClip
+			targetStep = trackStep
 		}
 	}
 

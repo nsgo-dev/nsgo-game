@@ -445,6 +445,67 @@ func TestSimulationDeterminismSeekMatchesStepping(t *testing.T) {
 	}
 }
 
+func TestSimulationTracksUseFurthestActiveState(t *testing.T) {
+	const multiTrack = `version: 2
+kind: timeline
+scene: scenes/drop.scene.yaml
+length: 3s
+tracks:
+  - id: long
+    kind: simulation
+    clips:
+      - id: long
+        start: 0s
+        duration: 2.5s
+  - id: short
+    kind: simulation
+    clips:
+      - id: short
+        start: 0s
+        duration: 1s
+`
+	const singleTrack = `version: 2
+kind: timeline
+scene: scenes/drop.scene.yaml
+length: 3s
+tracks:
+  - id: long
+    kind: simulation
+    clips:
+      - id: long
+        start: 0s
+        duration: 2.5s
+`
+	multi, err := cutscene.Parse([]byte(multiTrack))
+	if err != nil {
+		t.Fatalf("Parse multi-track simulation: %v", err)
+	}
+	single, err := cutscene.Parse([]byte(singleTrack))
+	if err != nil {
+		t.Fatalf("Parse single-track simulation: %v", err)
+	}
+	if len(multi.Tracks) != 2 {
+		t.Fatalf("parsed %d simulation tracks, want 2", len(multi.Tracks))
+	}
+
+	multiRig := newSimDropRig(t)
+	multiPlayer, err := cutscene.NewTimelinePlayer(multi, multiRig.target())
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer(multi): %v", err)
+	}
+	multiPlayer.Seek(1500 * time.Millisecond)
+
+	singleRig := newSimDropRig(t)
+	singlePlayer, err := cutscene.NewTimelinePlayer(single, singleRig.target())
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer(single): %v", err)
+	}
+	singlePlayer.Seek(1500 * time.Millisecond)
+	if got, want := multiRig.world.Checksum(), singleRig.world.Checksum(); got != want {
+		t.Fatalf("multi-track checksum %#x != furthest active state %#x", got, want)
+	}
+}
+
 func TestSimulationPoseWriteBackHoldResetAndSkip(t *testing.T) {
 	// Clip [0.5s, 2.0s] inside a 3s cutscene so we can observe before-start, in-clip, and post-clip behavior.
 	makeCutscene := func(holdLine string) cutscene.Cutscene {
