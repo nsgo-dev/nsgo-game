@@ -114,6 +114,105 @@ func TestPolygonHolesDepthMode(t *testing.T) {
 	}
 }
 
+func TestPolygonHolesConcaveMultipleCapsPreserveArea(t *testing.T) {
+	outer := vec2s(
+		[2]float32{0.814833, 0}, [2]float32{2.8446443, 1.6423562},
+		[2]float32{1.0337788, 1.7905574}, [2]float32{0, 3.6148167},
+		[2]float32{-0.5575152, 0.96564466}, [2]float32{-3.3840241, 1.9537673},
+		[2]float32{-3.1991532, 0}, [2]float32{-3.369376, -1.9453101},
+		[2]float32{-0.9844844, -1.705182}, [2]float32{0, -3.8702328},
+		[2]float32{0.89557546, -1.5511823}, [2]float32{3.183961, -1.8382607},
+	)
+	holes := [][]math3d.Vec2{
+		vec2s([2]float32{-0.15910715, 0.00025269}, [2]float32{0.083100945, 0.00025269}, [2]float32{0.083100945, 0.14938828}, [2]float32{-0.15910715, 0.14938828}),
+		vec2s([2]float32{0.6471172, -0.36334163}, [2]float32{0.77342045, -0.36334163}, [2]float32{0.77342045, -0.075994216}, [2]float32{0.6471172, -0.075994216}),
+	}
+	solid, err := csg.Polygon{Points: outer, Holes: holes, Mode: csg.PolygonDepth, Depth: 1}.Build()
+	if err != nil {
+		t.Fatalf("concave multi-hole polygon: %v", err)
+	}
+	res := solid.ToMesh()
+	assertValidMesh(t, res)
+	if euler := assertClosedConsistentlyWound(t, "concave multi-hole", res.Mesh); euler != -2 {
+		t.Fatalf("concave multi-hole Euler = %d, want -2", euler)
+	}
+	want := polygonArea(outer) - polygonArea(holes[0]) - polygonArea(holes[1])
+	assertApprox(t, "concave multi-hole cap volume", res.Volume(), want, 1e-5)
+}
+
+func TestPolygonHolesSplitReflexBlockingVertex(t *testing.T) {
+	// Outer polygon has a reflex spike R=(6, 5.5) whose angle is split into two locally convex wedges by hole 0's bridge; hole 1 lies to the left with R strictly inside its (M, I, P) visibility triangle.
+	outer := vec2s(
+		[2]float32{0, 0},
+		[2]float32{5, 0},
+		[2]float32{6, 5.5},
+		[2]float32{7, 0},
+		[2]float32{12, 0},
+		[2]float32{12, 2},
+		[2]float32{8, 8},
+		[2]float32{0, 10},
+	)
+	holes := [][]math3d.Vec2{
+		// Hole 0 (rightmost, M=(6.1, 6.5)) bridges downward to R=(6, 5.5), splitting R into two convex occurrences.
+		vec2s([2]float32{5.7, 6.1}, [2]float32{6.1, 6.1}, [2]float32{6.1, 6.5}, [2]float32{5.7, 6.5}),
+		// Hole 1 (farther left, M=(2, 7)) casts +X ray onto (12, 2)->(8, 8) with P=(12, 2); R=(6, 5.5) sits inside (M, I, P) and blocks M->P.
+		vec2s([2]float32{1, 6.2}, [2]float32{2, 6.2}, [2]float32{2, 7.0}, [2]float32{1, 7.0}),
+	}
+	solid, err := csg.Polygon{Points: outer, Holes: holes, Mode: csg.PolygonDepth, Depth: 1}.Build()
+	if err != nil {
+		t.Fatalf("split reflex blocking build: %v", err)
+	}
+	res := solid.ToMesh()
+	assertValidMesh(t, res)
+	if euler := assertClosedConsistentlyWound(t, "split reflex blocking", res.Mesh); euler != -2 {
+		t.Fatalf("split reflex blocking Euler = %d, want -2", euler)
+	}
+	want := polygonArea(outer) - polygonArea(holes[0]) - polygonArea(holes[1])
+	assertApprox(t, "split reflex blocking volume", res.Volume(), want, 1e-4)
+}
+
+func TestPolygonHolesShadingModes(t *testing.T) {
+	outer := vec2s([2]float32{-1, -1}, [2]float32{1, -1}, [2]float32{1, 1}, [2]float32{-1, 1})
+	hole := vec2s([2]float32{-0.4, -0.4}, [2]float32{-0.4, 0.4}, [2]float32{0.4, 0.4}, [2]float32{0.4, -0.4})
+	solid, err := csg.Polygon{Points: outer, Holes: [][]math3d.Vec2{hole}, Mode: csg.PolygonDepth, Depth: 0.5}.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	base := solid.ToMesh()
+	wantVol := (4.0 - 0.64) * 0.5
+	for _, tc := range []struct {
+		name  string
+		mode  csg.ShadingMode
+		angle float32
+	}{
+		{"auto", csg.ShadingAuto, 0},
+		{"flat", csg.ShadingFlat, 0},
+		{"smooth30", csg.ShadingSmooth, 30},
+		{"smooth180", csg.ShadingSmooth, 180},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shaded := base.Shade(tc.mode, tc.angle)
+			assertValidMesh(t, shaded)
+			assertApprox(t, tc.name+" volume", shaded.Volume(), wantVol, 1e-4)
+			if tc.mode == csg.ShadingAuto && !reflect.DeepEqual(shaded, base) {
+				t.Error("ShadingAuto modified holed polygon Result")
+			}
+		})
+	}
+}
+
+func polygonArea(points []math3d.Vec2) float64 {
+	var area float64
+	for i, p := range points {
+		q := points[(i+1)%len(points)]
+		area += float64(p.X*q.Y - q.X*p.Y)
+	}
+	if area < 0 {
+		area = -area
+	}
+	return area / 2
+}
+
 func TestPolygonMultipleHolesAndConcaveBridging(t *testing.T) {
 	// Concave C-shape with a reflex peninsula protruding near the hole, plus two aligned holes that share max X.
 	cShape := vec2s(
@@ -388,6 +487,7 @@ func TestPolygonHolesBooleansMatchSubtractEquivalent(t *testing.T) {
 			}
 			gotRes := got.ToMesh()
 			assertValidMesh(t, gotRes)
+			assertClosedConsistentlyWound(t, tc.name+" boolean", gotRes.Mesh)
 			assertApprox(t, tc.name+" volume", gotRes.Volume(), want.Volume(), 1e-3)
 		})
 	}

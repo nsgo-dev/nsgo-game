@@ -1190,16 +1190,25 @@ func healTJunctions(tris []tri64) []tri64 {
 			z: int64(math.Round(p.z * quant)),
 		}
 	}
+	type edgeKey struct{ a, b qKey }
 	seen := make(map[qKey]int, len(tris)*2)
 	uniquePts := make([]v3, 0, len(tris)*2)
+	uniqueKeys := make([]qKey, 0, len(tris)*2)
+	edgeCount := make(map[edgeKey]int, len(tris)*3)
 	for _, t := range tris {
+		var q [3]qKey
 		for k := range 3 {
 			qk := qPos(t.v[k].pos)
+			q[k] = qk
 			if _, ok := seen[qk]; !ok {
 				seen[qk] = len(uniquePts)
 				uniquePts = append(uniquePts, t.v[k].pos)
+				uniqueKeys = append(uniqueKeys, qk)
 			}
 		}
+		edgeCount[edgeKey{q[0], q[1]}]++
+		edgeCount[edgeKey{q[1], q[2]}]++
+		edgeCount[edgeKey{q[2], q[0]}]++
 	}
 
 	// Build a simple spatial hash over uniquePts so each edge only checks nearby points.
@@ -1234,10 +1243,18 @@ func healTJunctions(tris []tri64) []tri64 {
 		t := queue[head]
 		split := false
 		if splits < maxSplits {
+			q := [3]qKey{qPos(t.v[0].pos), qPos(t.v[1].pos), qPos(t.v[2].pos)}
 			for e := range 3 {
+				e1 := (e + 1) % 3
+				e2 := (e + 2) % 3
+				qa, qb, qc := q[e], q[e1], q[e2]
+				// Only unmatched half-edges can be T-junctions; already-sealed shared edges need no healing and skipping them also prevents split cycles on newly created diagonals.
+				if qa == qb || edgeCount[edgeKey{qb, qa}] >= edgeCount[edgeKey{qa, qb}] {
+					continue
+				}
 				va := t.v[e]
-				vb := t.v[(e+1)%3]
-				vc := t.v[(e+2)%3]
+				vb := t.v[e1]
+				vc := t.v[e2]
 				ab := vb.pos.sub(va.pos)
 				abLenSq := ab.lenSq()
 				if abLenSq <= 1e-10 {
@@ -1261,11 +1278,16 @@ func healTJunctions(tris []tri64) []tri64 {
 
 				bestT := 2.0
 				var bestPt v3
+				var bestKey qKey
 				found := false
 				for cx := cx0; cx <= cx1; cx++ {
 					for cy := cy0; cy <= cy1; cy++ {
 						for cz := cz0; cz <= cz1; cz++ {
 							for _, pi := range grid[cellKey{cx, cy, cz}] {
+								qp := uniqueKeys[pi]
+								if qp == qa || qp == qb || qp == qc {
+									continue
+								}
 								p := uniquePts[pi]
 								if p.x < minX || p.x > maxX || p.y < minY || p.y > maxY || p.z < minZ || p.z > maxZ {
 									continue
@@ -1280,6 +1302,7 @@ func healTJunctions(tris []tri64) []tri64 {
 									if u < bestT {
 										bestT = u
 										bestPt = p
+										bestKey = qp
 										found = true
 									}
 								}
@@ -1292,9 +1315,16 @@ func healTJunctions(tris []tri64) []tri64 {
 					mv.pos = bestPt // snap to exact shared vertex position
 					t1 := tri64{v: [3]vertex{va, mv, vc}, matID: t.matID}
 					t2 := tri64{v: [3]vertex{mv, vb, vc}, matID: t.matID}
-					a1 := t1.v[1].pos.sub(t1.v[0].pos).cross(t1.v[2].pos.sub(t1.v[0].pos)).lenSq()
-					a2 := t2.v[1].pos.sub(t2.v[0].pos).cross(t2.v[2].pos.sub(t2.v[0].pos)).lenSq()
-					if a1 > minTriAreaSq && a2 > minTriAreaSq {
+					origN := ab.cross(vc.pos.sub(va.pos))
+					n1 := t1.v[1].pos.sub(t1.v[0].pos).cross(t1.v[2].pos.sub(t1.v[0].pos))
+					n2 := t2.v[1].pos.sub(t2.v[0].pos).cross(t2.v[2].pos.sub(t2.v[0].pos))
+					if n1.lenSq() > minTriAreaSq && n2.lenSq() > minTriAreaSq &&
+						n1.dot(origN) > 0 && n2.dot(origN) > 0 {
+						edgeCount[edgeKey{qa, qb}]--
+						edgeCount[edgeKey{qa, bestKey}]++
+						edgeCount[edgeKey{bestKey, qb}]++
+						edgeCount[edgeKey{bestKey, qc}]++
+						edgeCount[edgeKey{qc, bestKey}]++
 						queue = append(queue, t1, t2)
 						splits++
 						split = true

@@ -523,7 +523,7 @@ func findHoleBridge(allPts []v2, ring []int, mPt v2) (int, bool) {
 		tb, tc = tc, tb
 	}
 
-	// Any reflex (or collinear) vertex strictly facing M inside triangle (M, I, P) blocks M->P; pick the one with minimum angle to +X (breaking ties by distance).
+	// Any ring vertex facing M inside triangle (M, I, P) blocks M->P (including reflex vertices already split into locally convex wedges by an earlier bridge); pick the one with minimum angle to +X (breaking ties by distance).
 	bestReflex := -1
 	bestTan := math.Inf(1)
 	bestDistSq := math.Inf(1)
@@ -542,9 +542,6 @@ func findHoleBridge(allPts []v2, ring []int, mPt v2) (int, bool) {
 		}
 		prevPt := allPts[ring[(j+m-1)%m]]
 		nextPt := allPts[ring[(j+1)%m]]
-		if cross2D(prevPt, rPt, nextPt) > 1e-12 {
-			continue
-		}
 		if !inCone(prevPt, rPt, nextPt, mPt) {
 			continue
 		}
