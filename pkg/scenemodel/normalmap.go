@@ -124,11 +124,17 @@ struct NormalMapParams {
 	if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
 		n = -n;
 	}
+	let geom_n = n;
 `,
 		`	// Tangent frame from the vertex tangent, not from derivatives, which the software GPU does not have.
 	var n = vec3<f32>(0.0, 1.0, 0.0);
 	if (dot(in.world_normal, in.world_normal) > 1e-12) {
 		n = normalize(in.world_normal);
+	}
+	// The clear coat keeps the geometric normal: the base normal map does not apply to it.
+	var geom_n = n;
+	if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
+		geom_n = -geom_n;
 	}
 	var t = in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz);
 	if (dot(t, t) > 1e-12) {

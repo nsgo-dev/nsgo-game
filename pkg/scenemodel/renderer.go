@@ -306,6 +306,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
 		n = -n;
 	}
+	let geom_n = n;
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	var dir_vis: f32 = 1.0;
 	if (scene_env.params.z > 0.5) {
@@ -323,17 +324,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	let ao = mat_ao * ssao;
 	var ambient_unoccluded = lights.ambient.xyz * base.rgb;
+	// The coat is not normal mapped (glTF KHR_materials_clearcoat without clearcoatNormalTexture), so its lobe and Fresnel use the geometric normal geom_n.
 	let cc = clamp(pbr_draw.ext_params.x, 0.0, 1.0);
 	if (cc > 0.0) {
-		let ndotv_cc = max(dot(n, view_dir), 1e-4);
+		let ndotv_cc = max(dot(geom_n, view_dir), 1e-4);
 		let tv_cc = clamp(1.0 - ndotv_cc, 0.0, 1.0);
 		let tv_cc2 = tv_cc * tv_cc;
 		let f_cc = 0.04 + (1.0 - 0.04) * (tv_cc2 * tv_cc2 * tv_cc);
 		ambient_unoccluded = lights.ambient.xyz * base.rgb * (1.0 - cc * f_cc) + lights.ambient.xyz * (cc * f_cc);
 	}
-	var lit = shade_pbr_clustered_clearcoat_layered_spots(in.world_pos, n, view_dir, base.rgb, metallic, roughness, pbr_draw.ext_params.x, pbr_draw.ext_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + ambient_unoccluded * (ao - 1.0) + emissive;
+	var lit = shade_pbr_clustered_clearcoat_layered_spots(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, pbr_draw.ext_params.x, pbr_draw.ext_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x) + ambient_unoccluded * (ao - 1.0) + emissive;
 	if (probe_ibl.params.x > 0.0) {
-		lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
+		lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, ao, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	}
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 `

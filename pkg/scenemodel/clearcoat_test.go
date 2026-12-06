@@ -160,6 +160,133 @@ layers:
 	}
 }
 
+// renderClearcoatYAML builds sceneYAML against files and draws it from its current camera on the software GPU at width by height.
+func renderClearcoatYAML(t *testing.T, width, height int, sceneYAML string, files fstest.MapFS) *image.RGBA {
+	t.Helper()
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("sceneformat.Parse: %v", err)
+	}
+	sc := scene3d.NewScene()
+	built, err := scenemodel.Build(doc, sc.Root(), scenemodel.NewAssets(files))
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+	cam, ok := built.ActiveCamera(float32(width) / float32(height))
+	if !ok || cam == nil {
+		t.Fatal("scene has no active camera")
+	}
+	sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	dev := sr.Device()
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		Label:       "clearcoat-carpaint",
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	r.SetViewport(float32(width), float32(height))
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{
+			LoadOp:     gpu.LoadClear,
+			StoreOp:    gpu.StoreStore,
+			ClearColor: r.ClearColor(core.RGB(0x161b26)),
+		}},
+		DepthStencil: &gpu.DepthStencilAttachment{
+			DepthLoadOp:  gpu.LoadClear,
+			DepthStoreOp: gpu.StoreDiscard,
+			ClearDepth:   1,
+		},
+	})
+	r.Draw(pass)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	out := image.NewRGBA(sr.Image().Bounds())
+	copy(out.Pix, sr.Image().Pix)
+	return out
+}
+
+// TestClearcoatIgnoresBaseNormalMap checks that the coat of a normal-mapped part stays on the geometric normal, as glTF KHR_materials_clearcoat specifies for a coat without its own normal texture: a black, fully rough base under a sharp coat renders the same with a strongly tilted normal map as without one, so the coat highlight does not move with the base normal.
+func TestClearcoatIgnoresBaseNormalMap(t *testing.T) {
+	const (
+		width  = 160
+		height = 120
+	)
+	const sceneYAML = `version: 4
+name: ClearcoatNormalMap
+layers:
+  - name: main
+    objects:
+      - id: sun
+        rotX: -0.785398
+        rotY: 0.523599
+        light:
+          kind: directional
+          intensity: 3.0
+      - id: cam
+        "y": 0.5
+        posZ: 2.2
+        camera:
+          projection: perspective
+          current: true
+      - id: ball
+        "y": 0.5
+        mesh: sphere
+        material: materials/ball.material.yaml
+`
+	const coat = "type: material\nversion: 1\nname: Coat\nbaseColor: '#000000'\nmetallic: 0\nroughness: 1\nclearcoat: 1\nclearcoatRoughness: 0.05\n"
+	var normalPNG bytes.Buffer
+	writePNG(t, &normalPNG, tiltedNormalMap(math3d.Vec3{X: 1, Z: 1}))
+	plain := renderClearcoatYAML(t, width, height, sceneYAML, fstest.MapFS{
+		"materials/ball.material.yaml": &fstest.MapFile{Data: []byte(coat)},
+	})
+	mapped := renderClearcoatYAML(t, width, height, sceneYAML, fstest.MapFS{
+		"textures/normal.png":          &fstest.MapFile{Data: normalPNG.Bytes()},
+		"materials/ball.material.yaml": &fstest.MapFile{Data: []byte(coat + "normalMap:\n  texture: textures/normal.png\n")},
+	})
+
+	peak := func(img *image.RGBA) (int, int, float64) {
+		px, py, best := -1, -1, -1.0
+		for y := range height {
+			for x := range width {
+				if l := clearcoatLuma(img.RGBAAt(x, y)); l > best {
+					px, py, best = x, y, l
+				}
+			}
+		}
+		return px, py, best
+	}
+	plainX, plainY, plainPeak := peak(plain)
+	mappedX, mappedY, mappedPeak := peak(mapped)
+	if plainPeak < 120 {
+		t.Fatalf("coat highlight peak luma %.1f, want a sharp coat highlight of at least 120", plainPeak)
+	}
+	if dx, dy := mappedX-plainX, mappedY-plainY; dx*dx+dy*dy > 2 || math.Abs(mappedPeak-plainPeak) > 12 {
+		t.Errorf("normal-mapped coat highlight at (%d, %d) luma %.1f, want it where the unmapped one is, (%d, %d) luma %.1f", mappedX, mappedY, mappedPeak, plainX, plainY, plainPeak)
+	}
+	var maxDiff float64
+	for y := range height {
+		for x := range width {
+			if d := math.Abs(clearcoatLuma(mapped.RGBAAt(x, y)) - clearcoatLuma(plain.RGBAAt(x, y))); d > maxDiff {
+				maxDiff = d
+			}
+		}
+	}
+	if maxDiff > 48 {
+		t.Errorf("normal-mapped coated sphere differs from the unmapped one by up to %.1f luma, want at most 48 (the base specular alone moves with the normal map): the coat follows the base normal map", maxDiff)
+	}
+}
+
 // TestClearcoatCarPaintGoldenAndZeroByteIdentical renders the #3223 car-paint sphere side by side
 // with the same material at clearcoat: 0 on the software GPU, checks that the coated sphere shows a
 // sharp coat highlight over the rough base, compares against testdata/golden/clearcoat_carpaint.png,
@@ -204,57 +331,7 @@ layers:
 `
 	renderYAML := func(sceneYAML string, files fstest.MapFS) *image.RGBA {
 		t.Helper()
-		doc, err := sceneformat.Parse([]byte(sceneYAML))
-		if err != nil {
-			t.Fatalf("sceneformat.Parse: %v", err)
-		}
-		sc := scene3d.NewScene()
-		built, err := scenemodel.Build(doc, sc.Root(), scenemodel.NewAssets(files))
-		if err != nil {
-			t.Fatalf("scenemodel.Build: %v", err)
-		}
-		cam, ok := built.ActiveCamera(float32(width) / float32(height))
-		if !ok || cam == nil {
-			t.Fatal("scene has no active camera")
-		}
-		sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
-		defer sr.Close()
-		dev := sr.Device()
-		r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
-			Label:       "clearcoat-carpaint",
-			DepthFormat: gpu.FormatDepth24Plus,
-		})
-		if err != nil {
-			t.Fatalf("NewRenderer: %v", err)
-		}
-		defer func() { _ = r.Close() }()
-		r.SetViewport(width, height)
-		if _, err := r.PrepareScene(cam); err != nil {
-			t.Fatalf("PrepareScene: %v", err)
-		}
-		enc := dev.BeginEncoder()
-		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
-			ColorAttachments: []gpu.ColorAttachment{{
-				LoadOp:     gpu.LoadClear,
-				StoreOp:    gpu.StoreStore,
-				ClearColor: r.ClearColor(core.RGB(0x161b26)),
-			}},
-			DepthStencil: &gpu.DepthStencilAttachment{
-				DepthLoadOp:  gpu.LoadClear,
-				DepthStoreOp: gpu.StoreDiscard,
-				ClearDepth:   1,
-			},
-		})
-		r.Draw(pass)
-		pass.End()
-		dev.Submit(enc.Finish())
-		sr.WaitIdle()
-		if err := sr.LastError(); err != nil {
-			t.Fatalf("software renderer: %v", err)
-		}
-		out := image.NewRGBA(sr.Image().Bounds())
-		copy(out.Pix, sr.Image().Pix)
-		return out
+		return renderClearcoatYAML(t, width, height, sceneYAML, files)
 	}
 
 	sideBySideFiles := fstest.MapFS{
@@ -989,5 +1066,54 @@ layers:
 	iblCoated := peakLuma(renderCase(t, iblOnlyYAML, "clearcoat: 1\nclearcoatRoughness: 0.05\n"))
 	if iblCoated <= iblUncoated+15 {
 		t.Errorf("probe/sky IBL clearcoat peak %.1f did not exceed uncoated %.1f by >15", iblCoated, iblUncoated)
+	}
+}
+
+// TestClearcoatUnderAreaLight checks that a rectangular area light, which reaches parts through the clustered local lights, draws the coat: a black, fully rough sphere lit only by a softbox shows the softbox's sharp reflection when coated and almost nothing at clearcoat: 0.
+func TestClearcoatUnderAreaLight(t *testing.T) {
+	const (
+		width  = 160
+		height = 120
+	)
+	const sceneYAML = `version: 4
+name: ClearcoatAreaLight
+layers:
+  - name: main
+    objects:
+      - id: softbox
+        "y": 2
+        rotX: -1.5708
+        light:
+          kind: area
+          size: [2, 1]
+          intensity: 40
+      - id: cam
+        "y": 2.5
+        posZ: 5
+        rotX: -0.4
+        camera:
+          fov: 30
+          current: true
+      - id: ball
+        "y": 0.5
+        mesh: sphere
+        material: materials/ball.material.yaml
+`
+	render := func(clearcoat string) float64 {
+		t.Helper()
+		img := renderClearcoatYAML(t, width, height, sceneYAML, fstest.MapFS{
+			"materials/ball.material.yaml": &fstest.MapFile{Data: []byte("type: material\nversion: 1\nname: Ball\nbaseColor: '#000000'\nmetallic: 0\nroughness: 1\nclearcoat: " + clearcoat + "\nclearcoatRoughness: 0.05\n")},
+		})
+		var best float64
+		for y := range height {
+			for x := range width {
+				best = max(best, clearcoatLuma(img.RGBAAt(x, y)))
+			}
+		}
+		return best
+	}
+	uncoated, coated := render("0"), render("1")
+	if coated <= uncoated+30 {
+		t.Errorf("coated sphere under an area light peaks at luma %.1f, uncoated at %.1f, want the coat to add more than 30", coated, uncoated)
 	}
 }

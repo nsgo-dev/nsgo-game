@@ -158,6 +158,7 @@ fn fs_main(in: PBRVertexOut) -> @location(0) vec4<f32> {
 	let lit = shade_pbr_clearcoat_layered_spots(
 		in.world_pos,
 		in.world_normal,
+		in.world_normal,
 		view_dir,
 		pbr_draw.base_color.rgb,
 		pbr_draw.pbr_params.x,

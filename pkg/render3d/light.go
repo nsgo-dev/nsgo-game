@@ -237,14 +237,15 @@ fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, met
 	return diff + spec;
 }
 
-fn pbr_brdf_clearcoat(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32) -> vec3<f32> {
+// pbr_brdf_clearcoat is pbr_brdf under a clear coat whose lobe and Fresnel attenuation use the coat normal nc, which is the geometric normal unless the coat has its own normal map (glTF KHR_materials_clearcoat: the base normal map does not apply to the coat).
+fn pbr_brdf_clearcoat(n: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32) -> vec3<f32> {
 	let base = pbr_brdf(n, v, l, base_color, metallic, roughness);
 	let cc = clamp(clearcoat, 0.0, 1.0);
 	if (cc <= 0.0) {
 		return base;
 	}
-	let ndotl = dot(n, l);
-	let ndotv_raw = dot(n, v);
+	let ndotl = dot(nc, l);
+	let ndotv_raw = dot(nc, v);
 	if (ndotl <= 0.0 || ndotv_raw <= 0.0) {
 		return base;
 	}
@@ -259,7 +260,7 @@ fn pbr_brdf_clearcoat(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3
 		return base * atten;
 	}
 	let h = h_raw / sqrt(h_len2);
-	let ndoth = max(dot(n, h), 0.0);
+	let ndoth = max(dot(nc, h), 0.0);
 	let vdoth = max(dot(v, h), 0.0);
 	let pi = 3.14159265;
 	let cc_r = clamp(clearcoat_roughness, 0.045, 1.0);
@@ -363,14 +364,15 @@ fn shade_pbr_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32
 	return shade_pbr_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, vec4<f32>(spot0_vis, 1.0, 1.0, 1.0), draw_layer);
 }
 
-fn shade_pbr_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32) -> vec3<f32> {
+fn shade_pbr_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, coat_normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32) -> vec3<f32> {
 	let cc = clamp(clearcoat, 0.0, 1.0);
 	if (cc <= 0.0) {
 		return shade_pbr_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, shadow_vis, point0_vis, spot_vis, draw_layer);
 	}
 	let n = normalize(normal);
+	let nc = normalize(coat_normal);
 	let v = normalize(view_dir);
-	let ndotv = max(dot(n, v), 1e-4);
+	let ndotv = max(dot(nc, v), 1e-4);
 	let tv = clamp(1.0 - ndotv, 0.0, 1.0);
 	let tv2 = tv * tv;
 	let f_cc_view = 0.04 + (1.0 - 0.04) * (tv2 * tv2 * tv);
@@ -391,7 +393,7 @@ fn shade_pbr_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, vi
 			vis = shadow_vis;
 		}
 		if (ndotl > 0.0) {
-			lo = lo + pbr_brdf_clearcoat(n, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * dl.color.xyz * (ndotl * vis);
+			lo = lo + pbr_brdf_clearcoat(n, nc, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * dl.color.xyz * (ndotl * vis);
 		}
 	}
 	let pt_count = lights.counts.y;
@@ -415,7 +417,7 @@ fn shade_pbr_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, vi
 				pvis = point0_vis;
 			}
 			if (ndotl > 0.0) {
-				lo = lo + pbr_brdf_clearcoat(n, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * (pl.color.xyz * atten * ndotl * pvis);
+				lo = lo + pbr_brdf_clearcoat(n, nc, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * (pl.color.xyz * atten * ndotl * pvis);
 			}
 		}
 	}
@@ -438,7 +440,7 @@ fn shade_pbr_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, vi
 			let svis = spot_vis_for_tile(spot_vis, spot_shadow_tile_for_slot(si));
 			if (atten > 0.0 && ndotl > 0.0) {
 				let cookie = sample_spot_cookie(world_pos, lights.spot_cookie_vp[si], lights.spot_cookie_uv[si]);
-				lo = lo + pbr_brdf_clearcoat(n, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * (sl.color_offset.xyz * cookie * (atten * ndotl * svis));
+				lo = lo + pbr_brdf_clearcoat(n, nc, v, l, base_color, metallic, roughness, cc, clearcoat_roughness) * (sl.color_offset.xyz * cookie * (atten * ndotl * svis));
 			}
 		}
 	}
@@ -446,7 +448,7 @@ fn shade_pbr_clearcoat_layered_spots(world_pos: vec3<f32>, normal: vec3<f32>, vi
 }
 
 fn shade_pbr_clearcoat_layered(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32, shadow_vis: f32, point0_vis: f32, spot0_vis: f32, draw_layer: u32) -> vec3<f32> {
-	return shade_pbr_clearcoat_layered_spots(world_pos, normal, view_dir, base_color, metallic, roughness, clearcoat, clearcoat_roughness, shadow_vis, point0_vis, vec4<f32>(spot0_vis, 1.0, 1.0, 1.0), draw_layer);
+	return shade_pbr_clearcoat_layered_spots(world_pos, normal, normal, view_dir, base_color, metallic, roughness, clearcoat, clearcoat_roughness, shadow_vis, point0_vis, vec4<f32>(spot0_vis, 1.0, 1.0, 1.0), draw_layer);
 }
 
 fn shade_pbr_visibility_spots(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>) -> vec3<f32> {
