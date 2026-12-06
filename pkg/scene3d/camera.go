@@ -68,6 +68,8 @@ type Projection struct {
 	Aspect      float32          // Viewport width / height
 	Near        float32          // Near clip plane distance
 	Far         float32          // Far clip plane distance
+	ShiftX      float32          // Horizontal lens shift, in frame diameters
+	ShiftY      float32          // Vertical lens shift, in frame diameters
 	Region      ProjectionRegion // Rectangle of the full frame to render; the zero value renders the whole frame. Aspect stays the full frame's.
 }
 
@@ -97,6 +99,12 @@ func OrthographicProjection(orthoHeight, aspect, near, far float32) Projection {
 func (p Projection) effective() Projection {
 	if p.Aspect <= 0 {
 		p.Aspect = 1
+	}
+	if math.IsNaN(float64(p.ShiftX)) || math.IsInf(float64(p.ShiftX), 0) {
+		p.ShiftX = 0
+	}
+	if math.IsNaN(float64(p.ShiftY)) || math.IsInf(float64(p.ShiftY), 0) {
+		p.ShiftY = 0
 	}
 	switch p.Kind {
 	case ProjectionOrthographic:
@@ -129,9 +137,19 @@ func (p Projection) FullMatrix() math3d.Mat4 {
 	case ProjectionOrthographic:
 		halfH := e.OrthoHeight * 0.5
 		halfW := halfH * e.Aspect
-		return math3d.Ortho(-halfW, halfW, -halfH, halfH, e.Near, e.Far)
+		if e.ShiftX == 0 && e.ShiftY == 0 {
+			return math3d.Ortho(-halfW, halfW, -halfH, halfH, e.Near, e.Far)
+		}
+		s := float32(2) * float32(math.Max(float64(halfW), float64(halfH)))
+		return math3d.Ortho(-halfW+e.ShiftX*s, halfW+e.ShiftX*s, -halfH+e.ShiftY*s, halfH+e.ShiftY*s, e.Near, e.Far)
 	default:
-		return math3d.Perspective(e.FOVY, e.Aspect, e.Near, e.Far)
+		if e.ShiftX == 0 && e.ShiftY == 0 {
+			return math3d.Perspective(e.FOVY, e.Aspect, e.Near, e.Far)
+		}
+		halfH := e.Near * float32(math.Tan(float64(e.FOVY)*0.5))
+		halfW := halfH * e.Aspect
+		s := float32(2) * float32(math.Max(float64(halfW), float64(halfH)))
+		return math3d.PerspectiveOffCenter(-halfW+e.ShiftX*s, halfW+e.ShiftX*s, -halfH+e.ShiftY*s, halfH+e.ShiftY*s, e.Near, e.Far)
 	}
 }
 
@@ -176,6 +194,8 @@ func (p Projection) Lerp(b Projection, t float32) Projection {
 		Aspect:      math3d.Lerp(p.Aspect, b.Aspect, t),
 		Near:        math3d.Lerp(p.Near, b.Near, t),
 		Far:         math3d.Lerp(p.Far, b.Far, t),
+		ShiftX:      math3d.Lerp(p.ShiftX, b.ShiftX, t),
+		ShiftY:      math3d.Lerp(p.ShiftY, b.ShiftY, t),
 		Region:      region,
 	}
 }

@@ -454,6 +454,20 @@ func PerspectiveZO(fovY, aspect, near, far float32) Mat4 {
 	}
 }
 
+// PerspectiveOffCenterZO builds a right-handed perspective matrix for an
+// asymmetric view window and zero-to-one NDC depth.
+func PerspectiveOffCenterZO(left, right, bottom, top, near, far float32) Mat4 {
+	invRL, invTB, invNF := 1/(right-left), 1/(top-bottom), 1/(far-near)
+	return Mat4{2 * near * invRL, 0, 0, 0, 0, 2 * near * invTB, 0, 0,
+		(right + left) * invRL, (top + bottom) * invTB, -far * invNF, -1,
+		0, 0, -far * near * invNF, 0}
+}
+
+// PerspectiveOffCenter is an alias for PerspectiveOffCenterZO.
+func PerspectiveOffCenter(left, right, bottom, top, near, far float32) Mat4 {
+	return PerspectiveOffCenterZO(left, right, bottom, top, near, far)
+}
+
 // PerspectiveNO returns a right-handed perspective projection matrix for
 // negative-one-to-one NDC depth [-1, 1] (OpenGL, WebGL).
 func PerspectiveNO(fovY, aspect, near, far float32) Mat4 {
