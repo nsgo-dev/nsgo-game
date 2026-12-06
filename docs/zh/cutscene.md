@@ -166,7 +166,7 @@ tracks:
 
 `NewTimelinePlayer` 会把每条 driver 绑定到场景，并在轨道字段处以 `TimelineFieldError` 拒绝：场景中不存在的 `target` 或对象、未知的通道或对象上不存在的通道（例如缺失的组件字段）、不属于上述任何一种的裸名称、结果不是数值的表达式、灯光或相机参数（`light.*`、`camera.*`），以及 driver 之间的依赖环（A 读取 B 写入的值，同时 B 读取 A 写入的值，直接或经由其他 driver）；依赖环的错误会列出环上的轨道。`game check` 会对过场动画的场景做同样的检查，但不检查组件字段是否存在。
 
-每次 `Update` 与 `Seek` 时，driver 在 actor、animation 与 activation 轨道之后运行，并早于 control、相机以及（3D 中的）parent、`copy`、`aim`、`ik`、`splineik` 与 `spring` 轨道，因此相机目标或 `ik` 目标被 driver 移动后，在同一帧内就能看到。driver 按依赖顺序运行（读取 `a.x` 的 driver 在写入 `a.x` 的 driver 之后运行），其余情况按文件顺序；读取自身写入的通道得到的是它运行前的值，不构成依赖。driver 与 animation 片段走同一条写入路径（包括 3D 的 `scene3d.Node`），其目标在每帧开始时从快照还原，因此 `Seek(t)` 与逐步推进到 `t` 结果相同，未设置 `hold` 的片段结束后通道回到未驱动的值，`Reset` 会还原对象。运行时的求值错误（例如 `1 / (t - t)` 或对负数求 `sqrt`）会让该帧的通道保持未驱动的值，并通过 `TimelineTarget.OnDriverError` 对每条轨道报告一次，直到 `Reset`。
+每次 `Update` 与 `Seek` 时，driver 在 actor、animation 与 activation 轨道之后运行，并早于 control、相机以及（3D 中的）parent、`copy`、`aim`、`ik`、`splineik` 与 `spring` 轨道，因此在 3D 中，相机目标或 `ik` 目标被 driver 移动后，在同一帧内就能看到。2D 相机的 `follow` 片段读取目标的 `actor` 轨道而不是场景对象，因此不会跟随 driver（或 `animation` 片段）写入的位置；`ActorPosition` 则会返回被驱动后的位置。driver 按依赖顺序运行（读取 `a.x` 的 driver 在写入 `a.x` 的 driver 之后运行），其余情况按文件顺序；读取自身写入的通道得到的是它运行前的值，不构成依赖。driver 与 animation 片段走同一条写入路径（包括 3D 的 `scene3d.Node`），其目标在每帧开始时从快照还原，因此 `Seek(t)` 与逐步推进到 `t` 结果相同，未设置 `hold` 的片段结束后通道回到未驱动的值，`Reset` 会还原对象。运行时的求值错误（例如 `1 / (t - t)` 或对负数求 `sqrt`）会让该帧的通道保持未驱动的值，并通过 `TimelineTarget.OnDriverError` 对每条轨道报告一次，直到 `Reset`。
 
 ### 3D 时间轴过场动画（版本 4+ 场景）
 

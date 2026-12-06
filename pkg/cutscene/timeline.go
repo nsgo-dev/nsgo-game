@@ -718,8 +718,10 @@ func (p *TimelinePlayer) applyPose(at time.Duration, notify, fromSeek bool) {
 		return
 	}
 
-	// 3a. Evaluate driver tracks in dependency order over actors, animations and activations, so camera tracks see the driven objects.
-	p.evalDriverTracks(at)
+	// 3a. Evaluate driver tracks in dependency order over actors, animations and activations, before control and camera tracks. A 2D camera follow clip reads the target's actor track, not the scene object, so it does not see driven (or animated) positions.
+	if !p.evalDriverTracks(at) || p.gen != gen || p.poseGen != poseGen {
+		return
+	}
 
 	// 4. Evaluate control tracks (particles always sync here; nested cutscenes seek here when fromSeek is true, and step in stepNestedCutscenes during Update).
 	p.evalControlParticles(at, notify)

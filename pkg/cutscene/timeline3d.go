@@ -752,7 +752,9 @@ func (p *TimelinePlayer) applyPose3D(at time.Duration, notify bool, gen uint64) 
 	}
 
 	// 2a. Driver tracks in dependency order over actors, animations and activations, so parent, constraint, ik and camera tracks see the driven objects.
-	p.evalDriverTracks(at)
+	if !p.evalDriverTracks(at) || p.poseGen != gen {
+		return
+	}
 
 	// 2b. Parent tracks in file order over actors, animations and activations, so copy, aim, ik, splineik, spring and camera tracks see carried objects.
 	p.evalParent(at)

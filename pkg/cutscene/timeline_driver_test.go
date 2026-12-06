@@ -327,3 +327,69 @@ tracks:
 	want.LookAt(math3d.Vec3{X: -1, Y: 1, Z: -3}, math3d.Vec3Up())
 	assertQuatNear(t, "camera rot", got.Rot, want.Rot, 1e-5)
 }
+
+func TestDriverTrackUpdatesActorPosition2D(t *testing.T) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "box", X: 2, Y: 3}}}}}
+	tl, err := cutscene.NewTimelinePlayer(parseCutscene(t, `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - {kind: driver, target: box, property: x, expr: "10", clips: [{start: 0s, duration: 1s, hold: true}]}
+`), cutscene.TimelineTarget{Doc: doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl.Seek(500 * time.Millisecond)
+	if x, y, ok := tl.ActorPosition("box"); !ok || x != 10 || y != 3 {
+		t.Fatalf("ActorPosition(box) = (%v, %v, %v), want (10, 3, true)", x, y, ok)
+	}
+}
+
+// A 2D camera follow clip evaluates its target's actor track, not the scene object, so it does not see a driven position; the docs limit the same-frame camera guarantee to 3D.
+func TestDriverTrackCameraFollow2DReadsActorTrack(t *testing.T) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "ship", X: 1, Y: 2}}}}}
+	tl, err := cutscene.NewTimelinePlayer(parseCutscene(t, `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - {kind: driver, target: ship, property: x, expr: "5 * t", clips: [{start: 0s, duration: 1s, hold: true}]}
+  - {kind: camera, clips: [{start: 0s, duration: 1s, action: follow, target: ship}]}
+`), cutscene.TimelineTarget{Doc: doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl.Seek(800 * time.Millisecond)
+	if got := findObject(doc, "ship").X; !driverNear(got, 4) {
+		t.Fatalf("ship.x = %v, want driven 4", got)
+	}
+	if x, y, _, ok := tl.CameraState(); !ok || x != 1 || y != 2 {
+		t.Fatalf("camera = (%v, %v, %v), want the actor-track position (1, 2)", x, y, ok)
+	}
+}
+
+func TestDriverTrackErrorCallbackResetAbortsPose(t *testing.T) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "a"}, {ID: "b"}}}}}
+	var tl *cutscene.TimelinePlayer
+	resets := 0
+	var err error
+	tl, err = cutscene.NewTimelinePlayer(parseCutscene(t, `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - {kind: driver, target: a, property: x, expr: "1 / (t - t)", clips: [{start: 0s, duration: 1s, hold: true}]}
+  - {kind: driver, target: b, property: x, expr: "5", clips: [{start: 0s, duration: 1s, hold: true}]}
+`), cutscene.TimelineTarget{Doc: doc, OnDriverError: func(int, error) {
+		resets++
+		tl.Reset()
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl.Seek(500 * time.Millisecond)
+	if resets != 1 {
+		t.Fatalf("OnDriverError calls = %d, want 1", resets)
+	}
+	if got := findObject(doc, "b").X; got != 0 {
+		t.Fatalf("b.x after Reset inside OnDriverError = %v, want its initial 0", got)
+	}
+}

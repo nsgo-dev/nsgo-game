@@ -347,8 +347,9 @@ func (p *TimelinePlayer) driverRead(ref driverRef) (float64, bool) {
 // errDriverChannel reports a channel a driver could not read or write during evaluation.
 var errDriverChannel = errors.New("cutscene: driver channel unavailable")
 
-// evalDriverTracks evaluates the driver tracks in dependency order at timeline time at. A clip blends the driven value over the channel's undriven value with its easeIn and easeOut weight, and a held clip keeps driving after its end. An evaluation error leaves the channel undriven for that frame and goes to OnDriverError once per track until Reset.
-func (p *TimelinePlayer) evalDriverTracks(at time.Duration) {
+// evalDriverTracks evaluates the driver tracks in dependency order at timeline time at. A clip blends the driven value over the channel's undriven value with its easeIn and easeOut weight, and a held clip keeps driving after its end. An evaluation error leaves the channel undriven for that frame and goes to OnDriverError once per track until Reset. It returns false when OnDriverError re-entered the player (Reset, Stop, Seek or Skip), so the caller abandons the stale pose.
+func (p *TimelinePlayer) evalDriverTracks(at time.Duration) bool {
+	gen, poseGen := p.gen, p.poseGen
 	for i := range p.driverTracks {
 		d := &p.driverTracks[i]
 		tr := &p.c.Tracks[d.trackIdx]
@@ -379,11 +380,21 @@ func (p *TimelinePlayer) evalDriverTracks(at time.Duration) {
 			v, err := p.evalDriver(d, at, local)
 			if err != nil {
 				p.reportDriverError(d, err)
+				if p.gen != gen || p.poseGen != poseGen {
+					return false
+				}
 				continue
 			}
 			if !p.applyAnimNumeric(d.write.object, d.write.channel, v, weight, false) {
 				p.reportDriverError(d, fmt.Errorf("%w: cannot write %s.%s", errDriverChannel, d.write.object, d.write.channel))
+				if p.gen != gen || p.poseGen != poseGen {
+					return false
+				}
 				continue
+			}
+			if o := p.docObjects[d.write.object]; o != nil && !p.mode3D && (d.write.channel == "x" || d.write.channel == "y") {
+				// Keep ActorPosition in step with the driven object, as evalAnimations does for animation clips.
+				p.curActors[d.write.object] = vec2{x: o.X, y: o.Y}
 			}
 			if bo := p.builtObjects[d.write.object]; bo != nil {
 				bo.Sync()
@@ -393,6 +404,7 @@ func (p *TimelinePlayer) evalDriverTracks(at time.Duration) {
 			}
 		}
 	}
+	return true
 }
 
 func (p *TimelinePlayer) evalDriver(d *driverTrackRuntime, at, local time.Duration) (float64, error) {
