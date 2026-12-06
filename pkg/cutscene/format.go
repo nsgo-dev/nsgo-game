@@ -1197,7 +1197,7 @@ func checkCopyClip(cPath, prefix string, tr *Track, cl *Clip) error {
 	if cl.Hold {
 		return loaderr.Errorf(loaderr.Join(cPath, "hold"), "remove hold from the copy clip; outside its clips the object keeps the pose the other tracks give", "%s (copy): hold is not valid on copy clips", prefix)
 	}
-	if cl.Action != "" || has2DCameraFields(cl) || hasAimOther3DFields(cl) || hasShakeFields(cl) || has3DActorFields(cl) || cl.State != "" || cl.Crossfade != 0 || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Cutscene != "" || cl.Particles != "" || hasIKClipFields(cl) || cl.Axis != "" || len(cl.Custom) > 0 || cl.Velocity != nil {
+	if cl.Action != "" || has2DCameraFields(cl) || hasAimOther3DFields(cl) || hasShakeFields(cl) || has3DActorFields(cl) || cl.State != "" || cl.Crossfade != 0 || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.ClipOffset != 0 || cl.Cutscene != "" || cl.Particles != "" || hasIKClipFields(cl) || cl.Axis != "" || len(cl.Custom) > 0 || cl.Velocity != nil {
 		return loaderr.Errorf(cPath, "keep only target, location, rotation, scale, mix, offset, influence, easeIn, easeOut and easing on a copy clip", "%s (copy): uses fields belonging to another track kind", prefix)
 	}
 	if strings.TrimSpace(cl.Target) == "" {
@@ -1309,7 +1309,7 @@ func checkDriverTrack(ti int, tr *Track) error {
 
 // checkDriverClip checks a driver clip: only timing, easeIn, easeOut, easing and hold, and no field of another track kind.
 func checkDriverClip(cPath, prefix string, cl *Clip) error {
-	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Axis != "" || cl.Velocity != nil || hasCopyClipFields(cl) {
+	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.ClipOffset != 0 || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Axis != "" || cl.Velocity != nil || hasCopyClipFields(cl) {
 		return loaderr.Errorf(cPath, "keep only start, duration, easeIn, easeOut, easing and hold on a driver clip", "%s (driver): uses fields belonging to another track kind", prefix)
 	}
 	return checkEaseBlend(cPath, prefix, "driver", cl)
@@ -1878,7 +1878,7 @@ func checkIKClip(cPath, prefix string, tr *Track, cl *Clip) error {
 func checkSplineIKClip(cPath, prefix string, cl *Clip) error {
 	other3D := *cl
 	other3D.Path = ""
-	if cl.Action != "" || cl.Target != "" || cl.TargetPos != nil || cl.Pole != nil || cl.Axis != "" || has2DCameraFields(cl) || hasAny3DFields(&other3D) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || cl.Velocity != nil || hasCopyClipFields(cl) {
+	if cl.Action != "" || cl.Target != "" || cl.TargetPos != nil || cl.Pole != nil || cl.Axis != "" || has2DCameraFields(cl) || hasAny3DFields(&other3D) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.ClipOffset != 0 || cl.Hold || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || cl.Velocity != nil || hasCopyClipFields(cl) {
 		return loaderr.Errorf(cPath, "keep only path, distance, toDistance, easeIn, easeOut and easing on a splineik clip", "%s (splineik): uses fields belonging to another track kind", prefix)
 	}
 	if strings.TrimSpace(cl.Path) == "" {
@@ -1969,7 +1969,7 @@ func checkRagdollTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 
 // checkRagdollClip checks a ragdoll clip: optional velocity, easeIn, easeOut, hold and easing, and no field of another track kind.
 func checkRagdollClip(cPath, prefix string, cl *Clip) error {
-	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Axis != "" || hasCopyClipFields(cl) {
+	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.ClipOffset != 0 || cl.Cutscene != "" || cl.Particles != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Axis != "" || hasCopyClipFields(cl) {
 		return loaderr.Errorf(cPath, "keep only velocity, easeIn, easeOut, hold and easing on a ragdoll clip", "%s (ragdoll): uses fields belonging to another track kind", prefix)
 	}
 	return checkEaseBlend(cPath, prefix, "ragdoll", cl)

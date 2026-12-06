@@ -1328,10 +1328,14 @@ func TestAnimationClipRetimingRejectedOnOtherKinds(t *testing.T) {
 	ensureFieldErrorKindRegistered(t)
 	head := "version: 2\nkind: timeline\nlength: 2s\ntracks:\n"
 	for name, track := range map[string]string{
-		"control": "  - kind: control\n    clips:\n      - {start: 0s, duration: 1s, cutscene: child.cutscene.yaml, clipOffset: 1s}\n",
-		"ik":      "  - kind: ik\n    upper: hip\n    lower: knee\n    end: ankle\n    clips:\n      - {start: 0s, duration: 1s, target: goal, clipOffset: 1s}\n",
-		"aim":     "  - kind: aim\n    target: turret\n    clips:\n      - {start: 0s, duration: 1s, target: ship, clipOffset: 1s}\n",
-		"custom":  "  - kind: testfield.player\n    clips:\n      - {start: 0s, duration: 1s, clipOffset: 1s}\n",
+		"control":  "  - kind: control\n    clips:\n      - {start: 0s, duration: 1s, cutscene: child.cutscene.yaml, clipOffset: 1s}\n",
+		"ik":       "  - kind: ik\n    upper: hip\n    lower: knee\n    end: ankle\n    clips:\n      - {start: 0s, duration: 1s, target: goal, clipOffset: 1s}\n",
+		"aim":      "  - kind: aim\n    target: turret\n    clips:\n      - {start: 0s, duration: 1s, target: ship, clipOffset: 1s}\n",
+		"custom":   "  - kind: testfield.player\n    clips:\n      - {start: 0s, duration: 1s, clipOffset: 1s}\n",
+		"splineik": "  - kind: splineik\n    chain: [a, b]\n    clips:\n      - {start: 0s, duration: 1s, path: curve, clipOffset: 1s}\n",
+		"ragdoll":  "  - kind: ragdoll\n    target: hips\n    clips:\n      - {start: 0s, duration: 1s, clipOffset: 1s}\n",
+		"copy":     "  - kind: copy\n    target: lamp\n    clips:\n      - {start: 0s, duration: 1s, target: cart, location: xz, clipOffset: 1s}\n",
+		"driver":   "  - kind: driver\n    target: wheel\n    property: rotZ\n    expr: \"1\"\n    clips:\n      - {start: 0s, duration: 1s, clipOffset: 1s}\n",
 	} {
 		if _, err := cutscene.Parse([]byte(head + track)); err == nil || !strings.Contains(err.Error(), "uses fields belonging to") {
 			t.Errorf("%s clip with clipOffset: err=%v, want foreign field refusal", name, err)
