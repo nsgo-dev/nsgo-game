@@ -56,8 +56,8 @@ type Panel struct {
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
-	Transform     Transform
-	OnContextMenu func(core.Point)
+	Transform      Transform
+	OnContextMenu  func(core.Point)
 	// PointerFilter controls whether a hit claims the pointer. Zero uses the panel default (PointerStop when an explicit background or frame is set; PointerIgnore otherwise).
 	PointerFilter PointerFilter
 	// Tooltip supplies delayed hover, touch long-press, or focus help for this panel.
@@ -741,11 +741,11 @@ func progressFraction(value, min, max float32) float32 {
 // Spacer reserves empty space inside a VBox or HBox.
 // A zero-value Spacer defaults to Flex: 1 so it expands to push siblings apart; setting Width or Height without Flex creates a fixed gap.
 type Spacer struct {
-	Width     float32
-	Height    float32
-	MinWidth  float32
-	MinHeight float32
-	Flex      float32
+	Width         float32
+	Height        float32
+	MinWidth      float32
+	MinHeight     float32
+	Flex          float32
 	Hidden        bool
 	Transform     Transform
 	PointerFilter PointerFilter

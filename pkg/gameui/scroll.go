@@ -805,7 +805,7 @@ func scrollAt(w Widget, p core.Point) (*Scroll, core.Point) {
 	}
 	if cl, ok := w.(childClipper); ok {
 		if cb, _, want := cl.childClipBounds(); want && !cb.Contains(local) {
-			if sc, isSC := w.(*Scroll); isSC && !sc.Disabled && sc.bounds.Contains(local) {
+			if sc, isSC := w.(*Scroll); isSC && !sc.Disabled && sc.PointerFilter != PointerIgnore && sc.bounds.Contains(local) {
 				return sc, local
 			}
 			return nil, core.Point{}
@@ -817,7 +817,7 @@ func scrollAt(w Widget, p core.Point) (*Scroll, core.Point) {
 			return sc, pt
 		}
 	}
-	if sc, ok := w.(*Scroll); ok && !sc.Disabled && sc.bounds.Contains(local) {
+	if sc, ok := w.(*Scroll); ok && !sc.Disabled && sc.PointerFilter != PointerIgnore && sc.bounds.Contains(local) {
 		return sc, local
 	}
 	return nil, core.Point{}

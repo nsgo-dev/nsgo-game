@@ -765,15 +765,15 @@ nodes:
 	}
 
 	en := map[string]string{
-		"hud.hp":    "HP 75/100",
-		"hud.equip": "Equip",
-		"tip.hud":   "HUD Panel",
-		"tip.stats": "Character Stats",
-		"tip.hp":    "Current health points",
-		"tip.equip": "Equip selected weapon",
-		"tip.badge": "Online badge",
+		"hud.hp":     "HP 75/100",
+		"hud.equip":  "Equip",
+		"tip.hud":    "HUD Panel",
+		"tip.stats":  "Character Stats",
+		"tip.hp":     "Current health points",
+		"tip.equip":  "Equip selected weapon",
+		"tip.badge":  "Online badge",
 		"tip.hp_bar": "Health bar",
-		"tip.slot":  "Weapon slot",
+		"tip.slot":   "Weapon slot",
 	}
 	fr := map[string]string{
 		"hud.hp":    "PV 75/100",
@@ -1042,5 +1042,124 @@ func TestInventoryTooltipAndDragPreviewScreenshots(t *testing.T) {
 		save("before.png", beforeImg)
 		save("tooltip.png", tooltipImg)
 		save("after.png", afterImg)
+	}
+}
+
+func TestPointerFilterTooltipDragLayerEdgeCases(t *testing.T) {
+	// 1. Scroll and ScrollList with PointerIgnore let presses reach the world handler.
+	sc := &gameui.Scroll{
+		Width:         120,
+		Height:        80,
+		PointerFilter: gameui.PointerIgnore,
+		Child:         &gameui.Panel{Width: 120, Height: 200},
+	}
+	sl := &gameui.ScrollList{
+		Width:         120,
+		Height:        80,
+		ItemCount:     5,
+		ItemHeight:    24,
+		PointerFilter: gameui.PointerIgnore,
+		NewItem: func() gameui.Widget {
+			return &gameui.Label{Text: "Item", PointerFilter: gameui.PointerIgnore}
+		},
+	}
+	scrollRoot := gameui.NewRoot(&gameui.HBox{Spacing: 16, Children: []gameui.Widget{sc, sl}})
+	scrollRoot.Layout(core.Bounds{Size: core.Size{Width: 320, Height: 120}})
+	if scrollRoot.OnPointerDown(centerOf(sc.Bounds())) {
+		t.Fatal("Scroll with PointerIgnore should not consume OnPointerDown")
+	}
+	if scrollRoot.OnPointerDown(centerOf(sl.Bounds())) {
+		t.Fatal("ScrollList with PointerIgnore should not consume OnPointerDown")
+	}
+	if scrollRoot.OnPress(core.PressEvent{Position: centerOf(sl.Bounds())}) {
+		t.Fatal("ScrollList with PointerIgnore should not consume OnPress")
+	}
+
+	// 2. Hovering an overlay above a base tooltip widget clears the base hover tooltip.
+	baseBtn := &gameui.Button{Text: "Base", Width: 100, Height: 40, TooltipText: "Base tip"}
+	baseRoot := gameui.NewRoot(&gameui.Panel{
+		Background: core.Transparent,
+		Border:     core.Transparent,
+		Align:      gameui.AlignStart,
+		Child:      baseBtn,
+	})
+	overlayBtn := &gameui.Button{Text: "Over", Width: 100, Height: 40}
+	overlayRoot := gameui.NewRoot(&gameui.Panel{
+		Background: core.Transparent,
+		Border:     core.Transparent,
+		Padding:    core.Edges{Left: 120},
+		Align:      gameui.AlignStart,
+		Child:      overlayBtn,
+	})
+	layers := gameui.NewLayers(baseRoot)
+	layers.Push(overlayRoot, gameui.LayerOptions{Modal: false})
+	winBounds := core.Bounds{Size: core.Size{Width: 320, Height: 120}}
+	layers.Layout(winBounds)
+
+	layers.OnPointerMove(centerOf(baseBtn.Bounds()))
+	layers.Update(gameui.DefaultTooltipDelay)
+	if baseRoot.TooltipWidget() == nil || layers.TooltipLayer() == nil {
+		t.Fatal("base hover tooltip did not open")
+	}
+	layers.OnPointerMove(centerOf(overlayBtn.Bounds()))
+	if baseRoot.TooltipWidget() != nil || layers.TooltipLayer() != nil {
+		t.Fatal("moving pointer onto overlay layer did not dismiss base hover tooltip")
+	}
+
+	// 3. Non-modal CloseOnBack layer cancels active drag on Back before closing, and pushing a modal cancels gamepad drag underneath.
+	item := &testInvItem{Name: "Key", Kind: "key", Accent: core.RGB(0xeab308)}
+	slotPtr := item
+	ctxMenuCount := 0
+	dragBtn := &gameui.Button{
+		Text:   "Key",
+		Width:  80,
+		Height: 40,
+		OnContextMenu: func(core.Point) {
+			ctxMenuCount++
+		},
+		Drag: &gameui.DragSource{
+			Data:    &slotPtr,
+			Slop:    6,
+			Preview: func() gameui.Widget { return makeItemPreview(item) },
+		},
+	}
+	nonModalRoot := gameui.NewRoot(&gameui.Panel{
+		Background: core.Transparent,
+		Border:     core.Transparent,
+		Align:      gameui.AlignStart,
+		Child:      dragBtn,
+	})
+	nonModalLayer := layers.Push(nonModalRoot, gameui.LayerOptions{Modal: false, CloseOnBack: true})
+	layers.Layout(winBounds)
+
+	// Touch drag past DragSlop (8pt > 6pt) but inside LongPressMoveSlop (12pt) must not trigger context menu mid-drag.
+	pDrag := centerOf(dragBtn.Bounds())
+	layers.OnTouch(core.TouchEvent{Phase: core.TouchStart, Time: 100 * time.Millisecond, Touches: []core.Touch{{ID: 1, Position: pDrag, Changed: true}}})
+	layers.OnTouch(core.TouchEvent{Phase: core.TouchMove, Time: 200 * time.Millisecond, Touches: []core.Touch{{ID: 1, Position: core.Point{X: pDrag.X + 8, Y: pDrag.Y}, Changed: true}}})
+	if !nonModalRoot.Dragging() {
+		t.Fatal("touch move past DragSlop did not start drag")
+	}
+	layers.Update(gameui.DefaultLongPressDuration + 50*time.Millisecond)
+	if ctxMenuCount != 0 || !nonModalRoot.Dragging() {
+		t.Fatalf("long press fired mid-drag: ctxMenuCount=%d dragging=%v", ctxMenuCount, nonModalRoot.Dragging())
+	}
+	// Back cancels active drag on non-modal CloseOnBack layer without closing the layer.
+	if !layers.OnGamepadButton(gamepad.ButtonEast) {
+		t.Fatal("ButtonEast did not handle Back during non-modal drag")
+	}
+	if nonModalRoot.Dragging() || nonModalLayer.Closed() {
+		t.Fatalf("Back on non-modal layer: dragging=%v closed=%v, want false, false", nonModalRoot.Dragging(), nonModalLayer.Closed())
+	}
+	layers.OnTouch(core.TouchEvent{Phase: core.TouchCancel, Touches: []core.Touch{{ID: 1, Position: pDrag, Changed: true}}})
+
+	// Pushing a modal layer cancels an active gamepad drag underneath.
+	nonModalRoot.SetFocus(dragBtn)
+	if !layers.OnGamepadButton(gamepad.ButtonSouth) || !nonModalRoot.Dragging() {
+		t.Fatal("gamepad drag did not start on non-modal layer")
+	}
+	modalRoot := gameui.NewRoot(&gameui.Button{Text: "OK", Width: 60, Height: 30})
+	layers.Push(modalRoot, gameui.LayerOptions{Modal: true})
+	if nonModalRoot.Dragging() {
+		t.Fatal("pushing modal layer did not cancel active gamepad drag underneath")
 	}
 }

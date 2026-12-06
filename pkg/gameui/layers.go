@@ -520,6 +520,18 @@ func (l *Layers) removeTooltipLayer() {
 	}
 }
 
+func (l *Layers) hasActiveDrag() bool {
+	if l == nil {
+		return false
+	}
+	for _, layer := range l.stack {
+		if !layer.closed && !layer.closing && !layer.tooltipLayer && layer.root != nil && layer.root.Dragging() {
+			return true
+		}
+	}
+	return false
+}
+
 func (l *Layers) triggerTouchTooltip(p core.Point) bool {
 	if l == nil || len(l.stack) == 0 {
 		return false
@@ -709,6 +721,9 @@ func (l *Layers) pushLayer(layer *Layer) *Layer {
 		for _, below := range slices.Clone(l.stack) {
 			if below.root != nil {
 				below.root.DismissTooltip()
+				if below.root.dragState.Active() {
+					below.root.cancelActiveDrag(false)
+				}
 				below.root.clearPointerState()
 			}
 			below.popupMenu.clearPointerState()
@@ -792,6 +807,10 @@ func (l *Layers) closeLayer(target *Layer) bool {
 	}
 	target.opening = false
 	if target.root != nil {
+		target.root.DismissTooltip()
+		if target.root.dragState.Active() {
+			target.root.cancelActiveDrag(false)
+		}
 		target.root.DismissKeyboard()
 	}
 	if target.opts.CloseClip != nil {
@@ -817,6 +836,9 @@ func (l *Layers) finishRemove(target *Layer) {
 	target.closed = true
 	if target.root != nil {
 		target.root.DismissTooltip()
+		if target.root.dragState.Active() {
+			target.root.cancelActiveDrag(false)
+		}
 		target.root.DismissKeyboard()
 		target.root.clearPointerState()
 	}
@@ -923,7 +945,7 @@ func (l *Layers) Update(dt time.Duration) bool {
 			}
 		}
 	}
-	if l.hasActiveTouch && !l.touchMoved && !l.touchLongPressChecked {
+	if l.hasActiveTouch && !l.touchMoved && !l.touchLongPressChecked && !l.hasActiveDrag() {
 		l.touchElapsed += dt
 		if l.touchElapsed >= l.effectiveLongPressDuration() {
 			l.touchLongPressChecked = true
@@ -1076,6 +1098,9 @@ func (l *Layers) OnPointerDown(p core.Point) bool {
 	if l == nil || len(l.stack) == 0 {
 		return false
 	}
+	if l.tooltipLayer != nil && l.tooltipLayer.tooltipOwner != nil {
+		l.tooltipLayer.tooltipOwner.DismissTooltip()
+	}
 	snapshot := slices.Clone(l.stack)
 	dismissedTapOutside := false
 	for i := len(snapshot) - 1; i >= 0; i-- {
@@ -1154,6 +1179,9 @@ func (l *Layers) OnPress(ev core.PressEvent) bool {
 	if ev.Keyboard {
 		return l.HandleAction(NavConfirm)
 	}
+	if !ev.Keyboard && l.tooltipLayer != nil && l.tooltipLayer.tooltipOwner != nil {
+		l.tooltipLayer.tooltipOwner.DismissTooltip()
+	}
 	snapshot := slices.Clone(l.stack)
 	dismissedTapOutside := false
 	for i := len(snapshot) - 1; i >= 0; i-- {
@@ -1208,7 +1236,7 @@ func (l *Layers) dispatchContextMenu(p core.Point) (handled, invoked bool) {
 	snapshot := slices.Clone(l.stack)
 	for i := len(snapshot) - 1; i >= 0; i-- {
 		layer := snapshot[i]
-		if layer.closed {
+		if layer.closed || layer.tooltipLayer {
 			continue
 		}
 		if layer.closing {
@@ -1309,7 +1337,7 @@ func (l *Layers) OnTouch(ev core.TouchEvent) bool {
 				if math.Hypot(dx, dy) > float64(DefaultLongPressMoveSlop) {
 					l.touchMoved = true
 				}
-				if !l.touchMoved && !l.touchLongPressChecked && ev.Time > l.touchStartTime && ev.Time-l.touchStartTime >= l.effectiveLongPressDuration() {
+				if !l.touchMoved && !l.touchLongPressChecked && !l.hasActiveDrag() && ev.Time > l.touchStartTime && ev.Time-l.touchStartTime >= l.effectiveLongPressDuration() {
 					l.touchLongPressChecked = true
 					if handled, invoked := l.dispatchContextMenu(l.touchCurPos); invoked {
 						l.touchLongPressed = true
@@ -1385,7 +1413,7 @@ func (l *Layers) handleBack() bool {
 		return false
 	}
 	modalIdx := l.topModalIndex()
-	// Check non-modal layers above the topmost modal (if any) for popup menus or CloseOnBack.
+	// Check non-modal layers above the topmost modal (if any) for popup menus, active drags, or CloseOnBack.
 	for i := len(l.stack) - 1; i > modalIdx; i-- {
 		layer := l.stack[i]
 		if layer.closing || layer.tooltipLayer {
@@ -1393,6 +1421,9 @@ func (l *Layers) handleBack() bool {
 		}
 		if layer.popupMenu != nil {
 			return layer.popupMenu.back()
+		}
+		if layer.root != nil && layer.root.CancelDrag() {
+			return true
 		}
 		if layer.opts.CloseOnBack && !layer.base {
 			l.closeLayer(layer)

@@ -43,14 +43,14 @@ func pointInCircleBounds(visual core.Bounds, hitSize float32, p core.Point) bool
 
 // ColorRect draws a solid or translucent filled rectangle (such as a modal backdrop or HUD plate).
 type ColorRect struct {
-	Color        core.Color
-	CornerRadius float32
-	Width        float32
-	Height       float32
-	MinWidth     float32
-	MinHeight    float32
-	Flex         float32
-	Align        Align
+	Color         core.Color
+	CornerRadius  float32
+	Width         float32
+	Height        float32
+	MinWidth      float32
+	MinHeight     float32
+	Flex          float32
+	Align         Align
 	Hidden        bool
 	Transform     Transform
 	PointerFilter PointerFilter
@@ -99,20 +99,20 @@ func (c *ColorRect) draw(d *core.Drawing, _ *Theme, _ WidgetState) {
 
 // SpriteRow displays a horizontal row of repeated sprite icons (such as health hearts or ammo pips).
 type SpriteRow struct {
-	SpritePath  string
-	SpriteFrame string
-	Image       core.ImageSource
-	Src         core.Bounds
-	HasImage    bool
-	Count       int
-	Spacing     float32
-	Color       core.Color
-	Width       float32
-	Height      float32
-	MinWidth    float32
-	MinHeight   float32
-	Flex        float32
-	Align       Align
+	SpritePath    string
+	SpriteFrame   string
+	Image         core.ImageSource
+	Src           core.Bounds
+	HasImage      bool
+	Count         int
+	Spacing       float32
+	Color         core.Color
+	Width         float32
+	Height        float32
+	MinWidth      float32
+	MinHeight     float32
+	Flex          float32
+	Align         Align
 	Hidden        bool
 	Transform     Transform
 	PointerFilter PointerFilter
@@ -209,21 +209,21 @@ func (s *SpriteRow) draw(d *core.Drawing, theme *Theme, _ WidgetState) {
 
 // Image displays a sprite image or atlas frame stretched (ImageScaleSimple), nine-sliced (ImageScaleNineSlice), or tiled (ImageScaleTile).
 type Image struct {
-	SpritePath  string
-	SpriteFrame string
-	Image       core.ImageSource
-	Src         core.Bounds
-	HasImage    bool
-	Scale       ImageScale
-	Insets      NineSliceInsets
-	TileCenter  bool
-	Color       core.Color
-	Width       float32
-	Height      float32
-	MinWidth    float32
-	MinHeight   float32
-	Flex        float32
-	Align       Align
+	SpritePath    string
+	SpriteFrame   string
+	Image         core.ImageSource
+	Src           core.Bounds
+	HasImage      bool
+	Scale         ImageScale
+	Insets        NineSliceInsets
+	TileCenter    bool
+	Color         core.Color
+	Width         float32
+	Height        float32
+	MinWidth      float32
+	MinHeight     float32
+	Flex          float32
+	Align         Align
 	Hidden        bool
 	Transform     Transform
 	PointerFilter PointerFilter
@@ -323,19 +323,19 @@ func (im *Image) draw(d *core.Drawing, _ *Theme, _ WidgetState) {
 
 // TouchStick is an on-screen virtual thumbstick with an optional expanded circular touch hit area.
 type TouchStick struct {
-	HitSize   float32
-	BaseColor core.Color
-	KnobColor core.Color
-	ValueX    float32
-	ValueY    float32
-	OnMove    func(x, y float32)
-	Disabled  bool
-	Width     float32
-	Height    float32
-	MinWidth  float32
-	MinHeight float32
-	Flex      float32
-	Align     Align
+	HitSize       float32
+	BaseColor     core.Color
+	KnobColor     core.Color
+	ValueX        float32
+	ValueY        float32
+	OnMove        func(x, y float32)
+	Disabled      bool
+	Width         float32
+	Height        float32
+	MinWidth      float32
+	MinHeight     float32
+	Flex          float32
+	Align         Align
 	Hidden        bool
 	Transform     Transform
 	PointerFilter PointerFilter
@@ -412,23 +412,23 @@ func (t *TouchStick) draw(d *core.Drawing, theme *Theme, _ WidgetState) {
 
 // TouchButton is an on-screen circular touch action button with an expanded touch hit target.
 type TouchButton struct {
-	Text       string
-	HitSize    float32
-	OnClick    func()
-	Disabled   bool
-	Font       core.Font
-	Effects    text.TextEffects
-	TextColor  core.Color
-	Background core.Color
-	FocusOrder int
-	Nav        NavOverrides
-	Width      float32
-	Height     float32
-	MinWidth   float32
-	MinHeight  float32
-	Flex       float32
-	Align      Align
-	Hidden     bool
+	Text          string
+	HitSize       float32
+	OnClick       func()
+	Disabled      bool
+	Font          core.Font
+	Effects       text.TextEffects
+	TextColor     core.Color
+	Background    core.Color
+	FocusOrder    int
+	Nav           NavOverrides
+	Width         float32
+	Height        float32
+	MinWidth      float32
+	MinHeight     float32
+	Flex          float32
+	Align         Align
+	Hidden        bool
 	TextDrawer    TextDrawer
 	Transform     Transform
 	PointerFilter PointerFilter
@@ -556,7 +556,7 @@ type ScreenCanvas struct {
 	Flex         float32
 	Align        Align
 	Hidden       bool
-	Transform Transform
+	Transform    Transform
 	// PointerFilter controls whether the canvas consumes a pointer hit.
 	PointerFilter PointerFilter
 	Tooltip       *Tooltip

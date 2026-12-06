@@ -458,6 +458,7 @@ func (r *Root) handlePointerDragMove(windowPt, virtualPt core.Point, inViewport 
 	}
 	if !wasActive {
 		// Drag just crossed slop: cancel pending click/scroll/custom capture and dismiss tooltip.
+		r.touchMoved = true
 		r.DismissTooltip()
 		r.cancelCustomPointer()
 		clearListPress(r.pressed)
@@ -770,7 +771,7 @@ func findDragSourceWalk(w Widget, p core.Point) (Widget, *DragSource, bool) {
 	if !widgetPointMatch(w, local) {
 		return nil, nil, false
 	}
-	if src := widgetDragSource(w); src != nil && src.hasData() {
+	if src := widgetDragSource(w); src != nil && src.hasData() && rawPointerFilter(w) != PointerPass {
 		return w, src, true
 	}
 	if EffectivePointerFilter(w) == PointerStop {

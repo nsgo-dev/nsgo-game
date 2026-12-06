@@ -647,7 +647,7 @@ func (r *Root) OnTouch(ev core.TouchEvent) bool {
 				if math.Hypot(dx, dy) > float64(DefaultLongPressMoveSlop) {
 					r.touchMoved = true
 				}
-				if !r.touchMoved && !r.touchLongPressChecked && ev.Time > r.touchStartTime && ev.Time-r.touchStartTime >= r.effectiveLongPressDuration() {
+				if !r.touchMoved && !r.touchLongPressChecked && !r.dragState.Active() && ev.Time > r.touchStartTime && ev.Time-r.touchStartTime >= r.effectiveLongPressDuration() {
 					r.touchLongPressChecked = true
 					if r.OnContextMenu(r.touchCurPos) || r.triggerTouchTooltip(r.touchCurPos) {
 						r.touchLongPressed = true
@@ -720,7 +720,7 @@ func (r *Root) Update(dt time.Duration) bool {
 		return false
 	}
 	changed := false
-	if r.hasActiveTouch && !r.touchMoved && !r.touchLongPressChecked {
+	if r.hasActiveTouch && !r.touchMoved && !r.touchLongPressChecked && !r.dragState.Active() {
 		r.touchElapsed += dt
 		if r.touchElapsed >= r.effectiveLongPressDuration() {
 			r.touchLongPressChecked = true
@@ -1628,6 +1628,9 @@ func (r *Root) clearHover() {
 	}
 	clearListHover(r.hovered)
 	r.hovered = nil
+	if r.tooltipSource == tooltipSourcePointer {
+		r.DismissTooltip()
+	}
 }
 
 func (r *Root) cancelCustomTarget(target *Custom) {
@@ -2001,7 +2004,7 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 			sl.beginDrag(slLocal)
 			r.scrollDrag = sl
 		}
-		if hit == nil {
+		if hit == nil && EffectivePointerFilter(sl) != PointerPass {
 			hit = sl
 			localPt = slLocal
 		}
@@ -2010,7 +2013,7 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 			sc.beginDrag(scLocal)
 			r.scrollBoxDrag = sc
 		}
-		if hit == nil && sc.focusable() {
+		if hit == nil && sc.focusable() && EffectivePointerFilter(sc) != PointerPass {
 			hit = sc
 			localPt = scLocal
 		}
@@ -2029,7 +2032,7 @@ func (r *Root) OnPointerDown(p core.Point) bool {
 		if _, isText := r.focused.(textInputWidget); isText {
 			r.ClearFocus()
 		}
-		return sc != nil
+		return sc != nil && EffectivePointerFilter(sc) != PointerPass
 	}
 	if c, isCustom := hit.(*Custom); isCustom && !c.Disabled && c.Impl != nil {
 		if ph, isPH := c.Impl.(PointerHandler); isPH {
@@ -2096,6 +2099,20 @@ func (r *Root) OnPointerUp(p core.Point) bool {
 		r.scrollDrag = nil
 		r.scrollBoxDrag = nil
 		r.capturedCustom = nil
+		if !ok {
+			clearListHover(r.hovered)
+			r.hovered = nil
+		} else {
+			hit, _, pass := r.hitTestWithPass(vp)
+			hovered := hit
+			if hovered == nil && len(pass) > 0 {
+				hovered = pass[0].widget
+			}
+			if r.hovered != hovered {
+				clearListHover(r.hovered)
+			}
+			r.hovered = hovered
+		}
 		return true
 	}
 	wasPressed := r.pressed
@@ -2299,6 +2316,7 @@ func (r *Root) OnPress(ev core.PressEvent) bool {
 		return r.OnScreenKeyboard.OnPress(ev)
 	}
 	r.syncFocusables()
+	r.DismissTooltip()
 	if ev.Keyboard {
 		return r.Activate()
 	}
@@ -2336,10 +2354,10 @@ func (r *Root) OnPress(ev core.PressEvent) bool {
 	if sl != nil {
 		sl.attachedRoot = r
 	}
-	if hit == nil && sl != nil {
+	if hit == nil && sl != nil && EffectivePointerFilter(sl) != PointerPass {
 		hit = sl
 		localPt = slLocal
-	} else if hit == nil && sc != nil && sc.focusable() {
+	} else if hit == nil && sc != nil && sc.focusable() && EffectivePointerFilter(sc) != PointerPass {
 		hit = sc
 		localPt = scLocal
 	}
