@@ -33,7 +33,7 @@ func TestParseEncodeRoundTrip(t *testing.T) {
 		{Version: 1, Model: &importsettings.Model{Scale: 0.01, Animations: ptr(false)}, Credit: &importsettings.Credit{Author: "Kenney", License: "CC0-1.0"}},
 		{Version: 1, Model: &importsettings.Model{LODHysteresis: 0.05, LODs: []importsettings.ModelLOD{
 			{Node: "Tree_LOD0", MinScreenRatio: 0.35},
-			{Ratio: 0.25, MaxError: 0.01, MinScreenRatio: 0.08},
+			{Ratio: ptr(float32(0.25)), MaxError: 0.01, MinScreenRatio: 0.08},
 			{Model: "models/tree_lod1.glb", Node: "Tree_LOD1", MinScreenRatio: 0.06},
 			{Mesh: "TreeBillboard", MinScreenRatio: 0},
 		}}},
@@ -542,5 +542,167 @@ func TestNineSliceValidationAndBounds(t *testing.T) {
 	}
 	if err := (importsettings.NineSlice{Left: math.MaxInt, Right: 1}).ValidateBounds(image.Rect(0, 0, 32, 32)); err == nil || !strings.Contains(err.Error(), "overlaps across 32px width") {
 		t.Fatalf("ValidateBounds(MaxInt+1) = %v, want width overlap error", err)
+	}
+}
+
+func TestModelLODRatioAndMaxErrorValidationAndRoundTrip(t *testing.T) {
+	src := `version: 2
+model:
+  lods:
+    - minScreenRatio: 0.3
+    - ratio: 0.25
+      maxError: 0.01
+      minScreenRatio: 0.08
+    - ratio: 0.05
+`
+	f, err := importsettings.Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse valid generated LODs: %v", err)
+	}
+	if len(f.Model.LODs) != 3 {
+		t.Fatalf("len(LODs) = %d, want 3", len(f.Model.LODs))
+	}
+	if f.Model.LODs[0].Ratio != nil {
+		t.Errorf("LOD 0 Ratio = %v, want nil", f.Model.LODs[0].Ratio)
+	}
+	if f.Model.LODs[1].Ratio == nil || *f.Model.LODs[1].Ratio != 0.25 || f.Model.LODs[1].MaxError != 0.01 {
+		t.Errorf("LOD 1 = %+v, want ratio=0.25 maxError=0.01", f.Model.LODs[1])
+	}
+	if f.Model.LODs[2].Ratio == nil || *f.Model.LODs[2].Ratio != 0.05 || f.Model.LODs[2].MaxError != 0 {
+		t.Errorf("LOD 2 = %+v, want ratio=0.05 maxError=0", f.Model.LODs[2])
+	}
+	encoded, err := importsettings.Encode(f)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	again, err := importsettings.Parse(encoded)
+	if err != nil {
+		t.Fatalf("Parse round-trip: %v", err)
+	}
+	reencoded, err := importsettings.Encode(again)
+	if err != nil {
+		t.Fatalf("Encode round-trip: %v", err)
+	}
+	if string(encoded) != string(reencoded) {
+		t.Fatalf("non-deterministic round-trip:\n%s\nvs\n%s", encoded, reencoded)
+	}
+
+	// Negative zero maxError normalizes cleanly.
+	negZero := float32(math.Copysign(0, -1))
+	r := float32(0.25)
+	nzFile := &importsettings.File{
+		Version: 1,
+		Model: &importsettings.Model{
+			LODs: []importsettings.ModelLOD{
+				{MinScreenRatio: 0.3},
+				{Ratio: &r, MaxError: negZero},
+			},
+		},
+	}
+	nzBytes, err := importsettings.Encode(nzFile)
+	if err != nil {
+		t.Fatalf("Encode negative-zero maxError: %v", err)
+	}
+	if strings.Contains(string(nzBytes), "-0") {
+		t.Errorf("encoded negative zero:\n%s", nzBytes)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		yaml     string
+		wantPath string
+	}{
+		{
+			name:     "ratio on lod 0",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - ratio: 0.5\n",
+			wantPath: "model.lods[0].ratio",
+		},
+		{
+			name:     "ratio zero",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: 0\n",
+			wantPath: "model.lods[1].ratio",
+		},
+		{
+			name:     "ratio negative",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: -0.2\n",
+			wantPath: "model.lods[1].ratio",
+		},
+		{
+			name:     "ratio one",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: 1\n",
+			wantPath: "model.lods[1].ratio",
+		},
+		{
+			name:     "ratio above one",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: 1.5\n",
+			wantPath: "model.lods[1].ratio",
+		},
+		{
+			name:     "ratio nan",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: .nan\n",
+			wantPath: "model.lods[1].ratio",
+		},
+		{
+			name:     "ratio inf",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: .inf\n",
+			wantPath: "model.lods[1].ratio",
+		},
+		{
+			name:     "ratio with model",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - model: models/low.glb\n      ratio: 0.25\n",
+			wantPath: "model.lods[1].ratio",
+		},
+		{
+			name:     "ratio with node",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - node: Statue_LOD1\n      ratio: 0.25\n",
+			wantPath: "model.lods[1].ratio",
+		},
+		{
+			name:     "ratio with mesh",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - mesh: Statue_LOD1\n      ratio: 0.25\n",
+			wantPath: "model.lods[1].ratio",
+		},
+		{
+			name:     "equal ratios",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: 0.25\n      minScreenRatio: 0.1\n    - ratio: 0.25\n",
+			wantPath: "model.lods[2].ratio",
+		},
+		{
+			name:     "increasing ratios",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: 0.2\n      minScreenRatio: 0.1\n    - ratio: 0.4\n",
+			wantPath: "model.lods[2].ratio",
+		},
+		{
+			name:     "maxError negative",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: 0.25\n      maxError: -0.01\n",
+			wantPath: "model.lods[1].maxError",
+		},
+		{
+			name:     "maxError nan",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: 0.25\n      maxError: .nan\n",
+			wantPath: "model.lods[1].maxError",
+		},
+		{
+			name:     "maxError without ratio",
+			yaml:     "version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - maxError: 0.01\n",
+			wantPath: "model.lods[1].maxError",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := importsettings.Parse([]byte(tc.yaml))
+			if err == nil {
+				t.Fatalf("Parse accepted invalid sidecar:\n%s", tc.yaml)
+			}
+			le, ok := loaderr.As(err)
+			if !ok {
+				t.Fatalf("error %T is not a *loaderr.Error: %v", err, err)
+			}
+			if le.Field != tc.wantPath {
+				t.Errorf("loaderr Field = %q, want %q (err: %v)", le.Field, tc.wantPath, err)
+			}
+			if le.Fix == "" {
+				t.Errorf("expected non-empty Fix on %v", err)
+			}
+		})
 	}
 }

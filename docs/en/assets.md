@@ -341,6 +341,24 @@ image:
 
 Insets must be non-negative, at least one side must be positive, and opposite sides must not overlap (`left + right < width` and `top + bottom < height`); unknown fields and invalid or overlapping insets are refused with file, line, and fix guidance. When `go tool game assets` packs an atlas, inputs with `image.nineSlice` stay untrimmed so the packed frame matches the authored insets, and their center rectangles are written to `meta.slices` in the packed JSON so `sprite.LoadAtlas` loads them into `Atlas.Slices` identically to an Aseprite export. Screen files reference them with `type: image` and `scale: nine_slice` (see [gameui](gameui.md#screen-files-screenyaml)).
 
+## Generated model LODs
+
+A glTF/GLB model's `*.import.yaml` sidecar can generate coarser LOD levels at build time by setting `ratio` (target triangle fraction in `(0, 1)`) and an optional object-space `maxError` (0 means no error limit) on entries in `model.lods`:
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/import.v2.json
+version: 2
+model:
+  lods:
+    - minScreenRatio: 0.3        # LOD 0: authored mesh
+    - ratio: 0.25
+      maxError: 0.01
+      minScreenRatio: 0.08
+    - ratio: 0.05                # coarsest, unbounded fallback
+```
+
+Validation rejects `ratio` on `lods[0]`, `ratio` outside `(0, 1)`, `ratio` combined with `model`/`node`/`mesh`, non-decreasing `ratio` values across generated levels, negative `maxError`, and `maxError` without `ratio`. Both `import.v1.json` and `import.v2.json` accept `lods[].ratio` and `lods[].maxError`. When `scenemodel.Build` loads the model, it simplifies LOD 0 via `render3d.SimplifyMesh` (preserving UV/normal seams and open borders), attaches the generated levels to `DrawItem.LODs` and `occluder: { mode: model }` (which uses the coarsest generated level), and caches each simplified mesh in `scenemodel.Assets` across repeated builds.
+
 ## Plugin asset importers
 
 Editor plugins can register custom `editor.AssetImporter` and `editor.AssetPreview` extensions (see [Editor](editor.md)) for source formats outside the built-in image, audio, font, and glTF pipeline. Settings for a plugin-owned source file live in its `*.import.yaml` sidecar under the optional `plugin` section, which uses schema version 2 (`https://nsgo.games/schemas/import.v2.json`); version 1 sidecars without `plugin` remain byte-for-byte unchanged:

@@ -123,6 +123,9 @@ type Assets struct {
 	rawBytes         map[string][]byte
 	gltfTextures     map[textureKey]*Texture
 	fileTextures     map[fileTexKey]*Texture
+	simplifiedMeshes map[meshKey]render3d.Mesh
+	simplifyHits     uint64
+	simplifyMisses   uint64
 }
 
 // NewAssets returns Assets that read from fsys, rooted at the project root.
@@ -145,6 +148,7 @@ func NewAssets(fsys fs.FS) *Assets {
 		rawBytes:         make(map[string][]byte),
 		gltfTextures:     make(map[textureKey]*Texture),
 		fileTextures:     make(map[fileTexKey]*Texture),
+		simplifiedMeshes: make(map[meshKey]render3d.Mesh),
 	}
 }
 
@@ -646,6 +650,43 @@ func (a *Assets) fileTexture(key fileTexKey) (*Texture, error) {
 	}
 	a.fileTextures[key] = tex
 	return tex, nil
+}
+
+// simplifiedMesh returns the cached simplified render3d.Mesh for key, running build once per (model, mesh, primitive, uvFrom, weights, ratio, maxError) across Build, BuildObject and BuildPrefab calls sharing a.
+func (a *Assets) simplifiedMesh(key meshKey, build func() (render3d.Mesh, error)) (render3d.Mesh, error) {
+	a.mu.Lock()
+	if m, ok := a.simplifiedMeshes[key]; ok {
+		a.simplifyHits++
+		a.mu.Unlock()
+		return m, nil
+	}
+	a.mu.Unlock()
+
+	m, err := build()
+	if err != nil {
+		return render3d.Mesh{}, err
+	}
+
+	a.mu.Lock()
+	if existing, ok := a.simplifiedMeshes[key]; ok {
+		a.simplifyHits++
+		a.mu.Unlock()
+		return existing, nil
+	}
+	if a.simplifiedMeshes == nil {
+		a.simplifiedMeshes = make(map[meshKey]render3d.Mesh)
+	}
+	a.simplifiedMeshes[key] = m
+	a.simplifyMisses++
+	a.mu.Unlock()
+	return m, nil
+}
+
+// simplifiedMeshStats reports the cache hit and miss counts of simplified LOD meshes on a.
+func (a *Assets) simplifiedMeshStats() (hits, misses uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.simplifyHits, a.simplifyMisses
 }
 
 // check returns why a cannot read path, or nil.

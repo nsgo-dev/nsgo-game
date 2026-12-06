@@ -1,0 +1,582 @@
+package render3d_test
+
+import (
+	"bytes"
+	"errors"
+	"math"
+	"testing"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+// makeUVSphere builds a UV sphere of radius r with segs longitude segments and rings latitude rings,
+// matching the layout of scenemodel's UV sphere (split longitude seam u=0/u=1, split pole UVs).
+func makeUVSphere(segs, rings int, r float32) render3d.Mesh {
+	var m render3d.Mesh
+	stride := segs + 1
+	radii := make([]float32, rings+1)
+	for row := 0; row <= rings; row++ {
+		phi := math.Pi * float64(row) / float64(rings)
+		s, c := float32(math.Sin(phi)), float32(math.Cos(phi))
+		rad := r * s
+		if rad < 1e-6 {
+			rad = 0
+			s = 0
+		}
+		radii[row] = rad
+		y := r * c
+		v := float32(row) / float32(rings)
+		for i := 0; i <= segs; i++ {
+			a := 2 * math.Pi * float64(i) / float64(segs)
+			sinA, cosA := float32(math.Sin(a)), float32(math.Cos(a))
+			if i == segs {
+				sinA, cosA = 0, 1
+			}
+			p := math3d.Vec3{X: rad * sinA, Y: y, Z: rad * cosA}
+			n := math3d.Vec3{X: s * sinA, Y: c, Z: s * cosA}.Norm()
+			m.Positions = append(m.Positions, p)
+			m.Normals = append(m.Normals, n)
+			m.UVs = append(m.UVs, math3d.Vec2{X: float32(i) / float32(segs), Y: v})
+		}
+	}
+	for row := 0; row < rings; row++ {
+		for i := 0; i < segs; i++ {
+			a := uint32(row*stride + i)
+			d := uint32(row*stride + i + 1)
+			c := uint32((row+1)*stride + i + 1)
+			bl := uint32((row+1)*stride + i)
+			if radii[row] != 0 {
+				m.Indices = append(m.Indices, a, bl, d)
+			}
+			if radii[row+1] != 0 {
+				m.Indices = append(m.Indices, d, bl, c)
+			}
+		}
+	}
+	return m
+}
+
+type uvIsland struct {
+	uMin, uMax, vMin, vMax float32
+}
+
+// makeSubdividedCubeWithUVIslands builds a unit cube subdivided into subdiv x subdiv quads per face,
+// where each of the 6 faces occupies its own disjoint UV island in a 3x2 atlas with padding.
+func makeSubdividedCubeWithUVIslands(subdiv int) (render3d.Mesh, [6]uvIsland) {
+	faces := [6]struct{ n, u, v math3d.Vec3 }{
+		{math3d.Vec3{X: 1}, math3d.Vec3{Z: -1}, math3d.Vec3{Y: -1}},
+		{math3d.Vec3{X: -1}, math3d.Vec3{Z: 1}, math3d.Vec3{Y: -1}},
+		{math3d.Vec3{Y: 1}, math3d.Vec3{X: 1}, math3d.Vec3{Z: 1}},
+		{math3d.Vec3{Y: -1}, math3d.Vec3{X: 1}, math3d.Vec3{Z: -1}},
+		{math3d.Vec3{Z: 1}, math3d.Vec3{X: 1}, math3d.Vec3{Y: -1}},
+		{math3d.Vec3{Z: -1}, math3d.Vec3{X: -1}, math3d.Vec3{Y: -1}},
+	}
+	var m render3d.Mesh
+	var islands [6]uvIsland
+	const pad = float32(0.04)
+	for fi, f := range faces {
+		col := float32(fi % 3)
+		row := float32(fi / 3)
+		u0 := col/3 + pad
+		u1 := (col+1)/3 - pad
+		v0 := row/2 + pad
+		v1 := (row+1)/2 - pad
+		islands[fi] = uvIsland{uMin: u0, uMax: u1, vMin: v0, vMax: v1}
+
+		base := uint32(len(m.Positions))
+		center := f.n.Scale(0.5)
+		stride := subdiv + 1
+		for iy := 0; iy <= subdiv; iy++ {
+			fv := float32(iy) / float32(subdiv)
+			sv := fv*2 - 1
+			for ix := 0; ix <= subdiv; ix++ {
+				fu := float32(ix) / float32(subdiv)
+				su := fu*2 - 1
+				p := center.Add(f.u.Scale(su * 0.5)).Add(f.v.Scale(sv * 0.5))
+				m.Positions = append(m.Positions, p)
+				m.Normals = append(m.Normals, f.n)
+				m.UVs = append(m.UVs, math3d.Vec2{
+					X: u0 + fu*(u1-u0),
+					Y: v0 + fv*(v1-v0),
+				})
+			}
+		}
+		for iy := 0; iy < subdiv; iy++ {
+			for ix := 0; ix < subdiv; ix++ {
+				tl := base + uint32(iy*stride+ix)
+				tr := base + uint32(iy*stride+ix+1)
+				bl := base + uint32((iy+1)*stride+ix)
+				br := base + uint32((iy+1)*stride+ix+1)
+				m.Indices = append(m.Indices, tl, bl, br, tl, br, tr)
+			}
+		}
+	}
+	return m, islands
+}
+
+// makeSubdividedPlane builds a 1x1 subdivided plane in XZ facing +Y with open borders.
+func makeSubdividedPlane(subdiv int) render3d.Mesh {
+	var m render3d.Mesh
+	stride := subdiv + 1
+	up := math3d.Vec3{Y: 1}
+	for iz := 0; iz <= subdiv; iz++ {
+		fz := float32(iz) / float32(subdiv)
+		for ix := 0; ix <= subdiv; ix++ {
+			fx := float32(ix) / float32(subdiv)
+			m.Positions = append(m.Positions, math3d.Vec3{X: fx - 0.5, Z: fz - 0.5})
+			m.Normals = append(m.Normals, up)
+			m.UVs = append(m.UVs, math3d.Vec2{X: fx, Y: fz})
+		}
+	}
+	for iz := 0; iz < subdiv; iz++ {
+		for ix := 0; ix < subdiv; ix++ {
+			tl := uint32(iz*stride + ix)
+			tr := uint32(iz*stride + ix + 1)
+			bl := uint32((iz+1)*stride + ix)
+			br := uint32((iz+1)*stride + ix + 1)
+			m.Indices = append(m.Indices, tl, bl, br, tl, br, tr)
+		}
+	}
+	return m
+}
+
+func triCount(m render3d.Mesh) int {
+	if len(m.Indices) > 0 {
+		return len(m.Indices) / 3
+	}
+	return len(m.Positions) / 3
+}
+
+// TestSimplifyMeshUVSphereRatios checks that a ~32k-triangle UV sphere simplifies within ±2% of 0.5, 0.25, and 0.05 with no inverted or degenerate triangles.
+func TestSimplifyMeshUVSphereRatios(t *testing.T) {
+	src := makeUVSphere(128, 128, 1.0)
+	srcTris := triCount(src)
+	if srcTris < 30000 {
+		t.Fatalf("test setup: srcTris = %d, want >= 30000", srcTris)
+	}
+
+	for _, ratio := range []float32{0.5, 0.25, 0.05} {
+		out, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{Ratio: ratio})
+		if err != nil {
+			t.Fatalf("SimplifyMesh(ratio=%v): %v", ratio, err)
+		}
+		gotTris := triCount(out)
+		wantTris := float64(srcTris) * float64(ratio)
+		relErr := math.Abs(float64(gotTris)-wantTris) / wantTris
+		if relErr > 0.02 {
+			t.Errorf("ratio=%v: got %d tris, want %.0f (±2%%), relErr=%.4f", ratio, gotTris, wantTris, relErr)
+		}
+		// Every triangle must have positive area and outward winding (normal aligned with sphere centroid).
+		for i := 0; i+2 < len(out.Indices); i += 3 {
+			a := out.Positions[out.Indices[i]]
+			b := out.Positions[out.Indices[i+1]]
+			c := out.Positions[out.Indices[i+2]]
+			n := b.Sub(a).Cross(c.Sub(a))
+			if n.LenSq() == 0 {
+				t.Fatalf("ratio=%v: degenerate zero-area triangle %d", ratio, i/3)
+			}
+			centroid := a.Add(b).Add(c).Scale(1.0 / 3.0)
+			if n.Dot(centroid) <= 0 {
+				t.Fatalf("ratio=%v: inverted face %d: centroid=%v normal=%v", ratio, i/3, centroid, n)
+			}
+		}
+		if len(out.Normals) != len(out.Positions) {
+			t.Errorf("ratio=%v: normals count %d != positions %d", ratio, len(out.Normals), len(out.Positions))
+		}
+		if len(out.UVs) != len(out.Positions) {
+			t.Errorf("ratio=%v: UVs count %d != positions %d", ratio, len(out.UVs), len(out.Positions))
+		}
+	}
+}
+
+// TestSimplifyMeshPreservesUVSeams checks that a subdivided cube with 6 separate UV islands simplified to 0.1 keeps every triangle strictly inside one source UV island and preserves hard face normals.
+func TestSimplifyMeshPreservesUVSeams(t *testing.T) {
+	src, islands := makeSubdividedCubeWithUVIslands(16)
+	srcTris := triCount(src)
+	out, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{Ratio: 0.1})
+	if err != nil {
+		t.Fatalf("SimplifyMesh: %v", err)
+	}
+	gotTris := triCount(out)
+	wantTris := float64(srcTris) * 0.1
+	if math.Abs(float64(gotTris)-wantTris)/wantTris > 0.05 {
+		t.Fatalf("got %d tris, want ~%.0f", gotTris, wantTris)
+	}
+
+	findIsland := func(uv math3d.Vec2) int {
+		const eps = 1e-4
+		for i, is := range islands {
+			if uv.X >= is.uMin-eps && uv.X <= is.uMax+eps && uv.Y >= is.vMin-eps && uv.Y <= is.vMax+eps {
+				return i
+			}
+		}
+		return -1
+	}
+
+	for i := 0; i+2 < len(out.Indices); i += 3 {
+		i0, i1, i2 := out.Indices[i], out.Indices[i+1], out.Indices[i+2]
+		is0, is1, is2 := findIsland(out.UVs[i0]), findIsland(out.UVs[i1]), findIsland(out.UVs[i2])
+		if is0 < 0 || is1 < 0 || is2 < 0 {
+			t.Fatalf("triangle %d has UV outside all source islands: %v, %v, %v", i/3, out.UVs[i0], out.UVs[i1], out.UVs[i2])
+		}
+		if is0 != is1 || is1 != is2 {
+			t.Fatalf("triangle %d spans multiple UV islands (%d, %d, %d): %v, %v, %v", i/3, is0, is1, is2, out.UVs[i0], out.UVs[i1], out.UVs[i2])
+		}
+		// Check hard normal preservation: all three vertices of the triangle share the face's exact axis-aligned normal.
+		n0, n1, n2 := out.Normals[i0], out.Normals[i1], out.Normals[i2]
+		if n0.Dot(n1) < 0.999 || n0.Dot(n2) < 0.999 {
+			t.Fatalf("triangle %d lost hard face normal: %v, %v, %v", i/3, n0, n1, n2)
+		}
+	}
+}
+
+// TestSimplifyMeshPreservesOpenBorders checks that simplifying a subdivided plane preserves its exact outer rectangle (convex hull of border vertices equals the source rectangle).
+func TestSimplifyMeshPreservesOpenBorders(t *testing.T) {
+	src := makeSubdividedPlane(24)
+	out, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{Ratio: 0.05})
+	if err != nil {
+		t.Fatalf("SimplifyMesh: %v", err)
+	}
+	if triCount(out) >= triCount(src)/2 {
+		t.Fatalf("expected significant simplification, got %d from %d", triCount(out), triCount(src))
+	}
+
+	// Find all open-border edges (edges belonging to exactly 1 triangle).
+	type edge struct{ a, b uint32 }
+	counts := make(map[edge]int)
+	for i := 0; i+2 < len(out.Indices); i += 3 {
+		tri := [3]uint32{out.Indices[i], out.Indices[i+1], out.Indices[i+2]}
+		for k := range 3 {
+			a, b := tri[k], tri[(k+1)%3]
+			if a > b {
+				a, b = b, a
+			}
+			counts[edge{a, b}]++
+		}
+	}
+	borderVerts := make(map[uint32]bool)
+	for e, c := range counts {
+		if c == 1 {
+			borderVerts[e.a] = true
+			borderVerts[e.b] = true
+		}
+	}
+	if len(borderVerts) < 4 {
+		t.Fatalf("border vertex count = %d, want >= 4", len(borderVerts))
+	}
+	// Every border vertex must lie on the outer boundary of [-0.5, 0.5]^2, and all 4 corners must be present.
+	const eps = 1e-5
+	var corners [4]bool
+	minX, maxX := float32(math.Inf(1)), float32(math.Inf(-1))
+	minZ, maxZ := float32(math.Inf(1)), float32(math.Inf(-1))
+	for vi := range borderVerts {
+		p := out.Positions[vi]
+		if math.Abs(float64(p.Y)) > eps {
+			t.Fatalf("border vertex %v moved off plane Y=0", p)
+		}
+		onX := math.Abs(math.Abs(float64(p.X))-0.5) <= eps
+		onZ := math.Abs(math.Abs(float64(p.Z))-0.5) <= eps
+		if !onX && !onZ {
+			t.Fatalf("border vertex %v is not on outer rectangle boundary", p)
+		}
+		if p.X < minX {
+			minX = p.X
+		}
+		if p.X > maxX {
+			maxX = p.X
+		}
+		if p.Z < minZ {
+			minZ = p.Z
+		}
+		if p.Z > maxZ {
+			maxZ = p.Z
+		}
+		if math.Abs(float64(p.X+0.5)) <= eps && math.Abs(float64(p.Z+0.5)) <= eps {
+			corners[0] = true
+		}
+		if math.Abs(float64(p.X-0.5)) <= eps && math.Abs(float64(p.Z+0.5)) <= eps {
+			corners[1] = true
+		}
+		if math.Abs(float64(p.X-0.5)) <= eps && math.Abs(float64(p.Z-0.5)) <= eps {
+			corners[2] = true
+		}
+		if math.Abs(float64(p.X+0.5)) <= eps && math.Abs(float64(p.Z-0.5)) <= eps {
+			corners[3] = true
+		}
+	}
+	for i, ok := range corners {
+		if !ok {
+			t.Errorf("outer rectangle corner %d missing from simplified plane border", i)
+		}
+	}
+	if math.Abs(float64(minX+0.5)) > eps || math.Abs(float64(maxX-0.5)) > eps || math.Abs(float64(minZ+0.5)) > eps || math.Abs(float64(maxZ-0.5)) > eps {
+		t.Errorf("border bounds = [%v..%v, %v..%v], want [-0.5..0.5, -0.5..0.5]", minX, maxX, minZ, maxZ)
+	}
+}
+
+// TestSimplifyMeshMaxErrorBound checks that with MaxError set, every output vertex lies within MaxError of the source surface.
+func TestSimplifyMeshMaxErrorBound(t *testing.T) {
+	src := makeUVSphere(64, 48, 1.0)
+	maxErr := float32(0.005)
+	out, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{
+		Ratio:    0.02,
+		MaxError: maxErr,
+	})
+	if err != nil {
+		t.Fatalf("SimplifyMesh: %v", err)
+	}
+	if triCount(out) >= triCount(src) {
+		t.Fatalf("expected some simplification, got %d from %d", triCount(out), triCount(src))
+	}
+
+	// Verify every output vertex lies within MaxError of the source mesh surface (point-to-triangle distance).
+	for vi, p := range out.Positions {
+		minDistSq := math.Inf(1)
+		for i := 0; i+2 < len(src.Indices); i += 3 {
+			a := src.Positions[src.Indices[i]]
+			b := src.Positions[src.Indices[i+1]]
+			c := src.Positions[src.Indices[i+2]]
+			dSq := testPointTriDistSq(p, a, b, c)
+			if dSq < minDistSq {
+				minDistSq = dSq
+			}
+		}
+		dist := math.Sqrt(minDistSq)
+		if dist > float64(maxErr)+1e-5 {
+			t.Fatalf("output vertex %d (%v) lies %.6f from source surface, exceeding MaxError=%v", vi, p, dist, maxErr)
+		}
+	}
+
+	// A tighter MaxError should retain at least as many triangles as a looser MaxError.
+	tight, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{
+		Ratio:    0.02,
+		MaxError: 0.001,
+	})
+	if err != nil {
+		t.Fatalf("SimplifyMesh tight: %v", err)
+	}
+	if triCount(tight) <= triCount(out) {
+		t.Errorf("tighter MaxError (0.001 -> %d tris) should retain more triangles than looser MaxError (0.005 -> %d tris)", triCount(tight), triCount(out))
+	}
+}
+
+func testPointTriDistSq(p, a, b, c math3d.Vec3) float64 {
+	px, py, pz := float64(p.X), float64(p.Y), float64(p.Z)
+	ax, ay, az := float64(a.X), float64(a.Y), float64(a.Z)
+	bx, by, bz := float64(b.X), float64(b.Y), float64(b.Z)
+	cx, cy, cz := float64(c.X), float64(c.Y), float64(c.Z)
+
+	abx, aby, abz := bx-ax, by-ay, bz-az
+	acx, acy, acz := cx-ax, cy-ay, cz-az
+	apx, apy, apz := px-ax, py-ay, pz-az
+	d1 := abx*apx + aby*apy + abz*apz
+	d2 := acx*apx + acy*apy + acz*apz
+	if d1 <= 0 && d2 <= 0 {
+		return apx*apx + apy*apy + apz*apz
+	}
+	bpx, bpy, bpz := px-bx, py-by, pz-bz
+	d3 := abx*bpx + aby*bpy + abz*bpz
+	d4 := acx*bpx + acy*bpy + acz*bpz
+	if d3 >= 0 && d4 <= d3 {
+		return bpx*bpx + bpy*bpy + bpz*bpz
+	}
+	vc := d1*d4 - d3*d2
+	if vc <= 0 && d1 >= 0 && d3 <= 0 {
+		v := d1 / (d1 - d3)
+		dx, dy, dz := px-(ax+abx*v), py-(ay+aby*v), pz-(az+abz*v)
+		return dx*dx + dy*dy + dz*dz
+	}
+	cpx, cpy, cpz := px-cx, py-cy, pz-cz
+	d5 := abx*cpx + aby*cpy + abz*cpz
+	d6 := acx*cpx + acy*cpy + acz*cpz
+	if d6 >= 0 && d5 <= d6 {
+		return cpx*cpx + cpy*cpy + cpz*cpz
+	}
+	vb := d5*d2 - d1*d6
+	if vb <= 0 && d2 >= 0 && d6 <= 0 {
+		w := d2 / (d2 - d6)
+		dx, dy, dz := px-(ax+acx*w), py-(ay+acy*w), pz-(az+acz*w)
+		return dx*dx + dy*dy + dz*dz
+	}
+	va := d3*d6 - d5*d4
+	if va <= 0 && (d4-d3) >= 0 && (d5-d6) >= 0 {
+		w := (d4 - d3) / ((d4 - d3) + (d5 - d6))
+		dx, dy, dz := px-(bx+(cx-bx)*w), py-(by+(cy-by)*w), pz-(bz+(cz-bz)*w)
+		return dx*dx + dy*dy + dz*dz
+	}
+	denom := 1.0 / (va + vb + vc)
+	v := vb * denom
+	w := vc * denom
+	dx, dy, dz := px-(ax+abx*v+acx*w), py-(ay+aby*v+acy*w), pz-(az+abz*v+acz*w)
+	return dx*dx + dy*dy + dz*dz
+}
+
+// TestSimplifyMeshDeterminism checks that simplifying the same mesh twice produces byte-identical vertex and index buffers.
+func TestSimplifyMeshDeterminism(t *testing.T) {
+	src := makeUVSphere(48, 32, 1.0)
+	opts := render3d.SimplifyOptions{Ratio: 0.25}
+	a, err := render3d.SimplifyMesh(src, opts)
+	if err != nil {
+		t.Fatalf("first SimplifyMesh: %v", err)
+	}
+	b, err := render3d.SimplifyMesh(src, opts)
+	if err != nil {
+		t.Fatalf("second SimplifyMesh: %v", err)
+	}
+	if !bytes.Equal(a.AppendVertexData(nil), b.AppendVertexData(nil)) {
+		t.Fatal("vertex data differs between two identical SimplifyMesh calls")
+	}
+	if !bytes.Equal(a.AppendIndexData(nil), b.AppendIndexData(nil)) {
+		t.Fatal("index data differs between two identical SimplifyMesh calls")
+	}
+}
+
+// TestSimplifyMeshAttributesAndTangents checks that Colors, UV2s, Tangents, and SkinnedMesh joint/weight data are carried properly.
+func TestSimplifyMeshAttributesAndTangents(t *testing.T) {
+	src := makeUVSphere(32, 24, 1.0)
+	n := len(src.Positions)
+	src.Colors = make([]core.Color, n)
+	src.UV2s = make([]math3d.Vec2, n)
+	for i := range n {
+		src.Colors[i] = core.Color(0x80a0c0ff)
+		src.UV2s[i] = math3d.Vec2{X: src.UVs[i].X * 0.5, Y: src.UVs[i].Y * 0.5}
+	}
+	if err := src.GenerateTangents(); err != nil {
+		t.Fatalf("GenerateTangents: %v", err)
+	}
+	out, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{Ratio: 0.25})
+	if err != nil {
+		t.Fatalf("SimplifyMesh: %v", err)
+	}
+	if len(out.Colors) != len(out.Positions) {
+		t.Fatalf("Colors len = %d, want %d", len(out.Colors), len(out.Positions))
+	}
+	if len(out.UV2s) != len(out.Positions) {
+		t.Fatalf("UV2s len = %d, want %d", len(out.UV2s), len(out.Positions))
+	}
+	if len(out.Tangents) != len(out.Positions) {
+		t.Fatalf("Tangents len = %d, want %d", len(out.Tangents), len(out.Positions))
+	}
+	for i, c := range out.Colors {
+		if c != core.Color(0x80a0c0ff) {
+			t.Fatalf("constant color changed at vertex %d: got %#x", i, uint32(c))
+		}
+	}
+	for i, tan := range out.Tangents {
+		if tan.W != 1 && tan.W != -1 {
+			t.Fatalf("tangent %d handedness W=%v, want ±1", i, tan.W)
+		}
+		lenSq := tan.X*tan.X + tan.Y*tan.Y + tan.Z*tan.Z
+		if math.Abs(float64(lenSq)-1) > 1e-3 {
+			t.Fatalf("tangent %d not unit length: lenSq=%v", i, lenSq)
+		}
+	}
+
+	// SkinnedMesh simplification preserves surviving vertex skin data.
+	sm := render3d.SkinnedMesh{
+		Positions:  src.Positions,
+		Normals:    src.Normals,
+		UVs:        src.UVs,
+		Indices:    src.Indices,
+		Joints:     make([][4]uint16, n),
+		Weights:    make([]math3d.Vec4, n),
+		JointCount: 4,
+	}
+	for i, p := range sm.Positions {
+		if p.Y >= 0 {
+			sm.Joints[i] = [4]uint16{1, 0, 0, 0}
+			sm.Weights[i] = math3d.Vec4{X: 0.75, Y: 0.25}
+		} else {
+			sm.Joints[i] = [4]uint16{2, 3, 0, 0}
+			sm.Weights[i] = math3d.Vec4{X: 0.5, Y: 0.5}
+		}
+	}
+	outSkin, err := render3d.SimplifySkinnedMesh(sm, render3d.SimplifyOptions{Ratio: 0.25})
+	if err != nil {
+		t.Fatalf("SimplifySkinnedMesh: %v", err)
+	}
+	if err := outSkin.Validate(); err != nil {
+		t.Fatalf("simplified SkinnedMesh invalid: %v", err)
+	}
+	if len(outSkin.Indices)/3 >= len(sm.Indices)/3/2 {
+		t.Fatalf("expected skinned mesh simplification, got %d tris from %d", len(outSkin.Indices)/3, len(sm.Indices)/3)
+	}
+}
+
+// TestSimplifyMeshValidationAndEdgeCases checks invalid options, invalid meshes, Ratio==1, TargetTriangles, and non-indexed input.
+func TestSimplifyMeshValidationAndEdgeCases(t *testing.T) {
+	src := makeSubdividedPlane(8)
+	badOpts := []render3d.SimplifyOptions{
+		{},
+		{Ratio: -0.1},
+		{Ratio: 1.1},
+		{Ratio: float32(math.NaN())},
+		{Ratio: float32(math.Inf(1))},
+		{TargetTriangles: -5},
+		{Ratio: 0.5, MaxError: -0.1},
+		{Ratio: 0.5, MaxError: float32(math.NaN())},
+		{Ratio: 0.5, MaxError: float32(math.Inf(1))},
+	}
+	for _, opts := range badOpts {
+		if _, err := render3d.SimplifyMesh(src, opts); !errors.Is(err, render3d.ErrInvalidSimplifyOptions) {
+			t.Errorf("SimplifyMesh(%+v) err = %v, want ErrInvalidSimplifyOptions", opts, err)
+		}
+	}
+	if _, err := render3d.SimplifyMesh(render3d.Mesh{}, render3d.SimplifyOptions{Ratio: 0.5}); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Errorf("empty mesh err = %v, want ErrInvalidMesh", err)
+	}
+
+	// Ratio == 1 keeps triangle count unchanged.
+	same, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{Ratio: 1})
+	if err != nil {
+		t.Fatalf("Ratio=1: %v", err)
+	}
+	if triCount(same) != triCount(src) {
+		t.Errorf("Ratio=1 changed tri count: %d -> %d", triCount(src), triCount(same))
+	}
+
+	// TargetTriangles takes precedence.
+	byTarget, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{TargetTriangles: 20})
+	if err != nil {
+		t.Fatalf("TargetTriangles=20: %v", err)
+	}
+	if triCount(byTarget) > 20 || triCount(byTarget) < 18 {
+		t.Errorf("TargetTriangles=20 produced %d tris", triCount(byTarget))
+	}
+
+	// Non-indexed input simplifies cleanly.
+	nonIdx := render3d.Mesh{}
+	for _, idx := range src.Indices {
+		nonIdx.Positions = append(nonIdx.Positions, src.Positions[idx])
+		nonIdx.Normals = append(nonIdx.Normals, src.Normals[idx])
+		nonIdx.UVs = append(nonIdx.UVs, src.UVs[idx])
+	}
+	outNonIdx, err := render3d.SimplifyMesh(nonIdx, render3d.SimplifyOptions{Ratio: 0.25})
+	if err != nil {
+		t.Fatalf("non-indexed SimplifyMesh: %v", err)
+	}
+	if triCount(outNonIdx) > triCount(src)/3 {
+		t.Errorf("non-indexed simplification produced %d tris from %d", triCount(outNonIdx), triCount(src))
+	}
+}
+
+// BenchmarkSimplifyMesh100k simplifies a ~100k-triangle UV sphere to 25% of its triangles.
+func BenchmarkSimplifyMesh100k(b *testing.B) {
+	src := makeUVSphere(224, 224, 1.0)
+	if n := triCount(src); n < 99000 {
+		b.Fatalf("benchmark setup: %d tris, want >= 99000", n)
+	}
+	opts := render3d.SimplifyOptions{Ratio: 0.25}
+	b.ResetTimer()
+	for range b.N {
+		out, err := render3d.SimplifyMesh(src, opts)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if triCount(out) == 0 {
+			b.Fatal("empty output")
+		}
+	}
+}

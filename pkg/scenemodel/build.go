@@ -416,25 +416,26 @@ func BuildPrefab(path string, parent *scene3d.Node, models ModelResolver) (*Buil
 func newBuilder(built *Built, models ModelResolver) *builder {
 	assets, _ := models.(*Assets)
 	return &builder{
-		built:         built,
-		models:        models,
-		assets:        assets,
-		docs:          make(map[string]*gltf.Document),
-		gridMaps:      make(map[string]*world3d.GridMapDoc),
-		terrains:      make(map[string]*TerrainAsset),
-		sidecars:      make(map[string]*importsettings.File),
-		sidecarLoaded: make(map[string]bool),
-		meshIDs:       make(map[meshKey]uint32),
-		matIDs:        make(map[materialKey]uint32),
-		gltfMats:      make(map[materialKey]Material),
-		fileMats:      make(map[string]Material),
-		textures:      make(map[textureKey]*Texture),
-		fileTexts:     make(map[fileTexKey]*Texture),
-		gltfLightmaps: make(map[gltfLightmapKey]*LightmapTexture),
+		built:            built,
+		models:           models,
+		assets:           assets,
+		docs:             make(map[string]*gltf.Document),
+		gridMaps:         make(map[string]*world3d.GridMapDoc),
+		terrains:         make(map[string]*TerrainAsset),
+		sidecars:         make(map[string]*importsettings.File),
+		sidecarLoaded:    make(map[string]bool),
+		meshIDs:          make(map[meshKey]uint32),
+		matIDs:           make(map[materialKey]uint32),
+		gltfMats:         make(map[materialKey]Material),
+		fileMats:         make(map[string]Material),
+		textures:         make(map[textureKey]*Texture),
+		fileTexts:        make(map[fileTexKey]*Texture),
+		gltfLightmaps:    make(map[gltfLightmapKey]*LightmapTexture),
+		simplifiedMeshes: make(map[meshKey]render3d.Mesh),
 	}
 }
 
-// meshKey identifies a mesh's geometry: a primitive shape by name, or a glTF primitive by its model path (or document when path is empty), mesh and primitive index, morph weights and the UV set its base color texture reads.
+// meshKey identifies a mesh's geometry: a primitive shape by name, or a glTF primitive by its model path (or document when path is empty), mesh and primitive index, morph weights, the UV set its base color texture reads, and optional LOD simplification parameters.
 type meshKey struct {
 	primitive string
 	modelPath string
@@ -445,6 +446,9 @@ type meshKey struct {
 	uvFrom int
 	// weights are the morph weights applied, as written, or "".
 	weights string
+	// lodRatio and lodMaxError hold normalized IEEE-754 float32 bits for a generated simplified LOD; both are 0 for authored geometry.
+	lodRatio    uint32
+	lodMaxError uint32
 	// csgHash identifies a baked CSG submesh by its subtree hash and prim (material ID).
 	csgHash [32]byte
 	valid   bool
@@ -501,22 +505,23 @@ type fileTexKey struct {
 
 // builder holds what one Build has loaded so far.
 type builder struct {
-	built         *Built
-	models        ModelResolver
-	assets        *Assets
-	docs          map[string]*gltf.Document
-	gridMaps      map[string]*world3d.GridMapDoc
-	terrains      map[string]*TerrainAsset
-	sidecars      map[string]*importsettings.File
-	sidecarLoaded map[string]bool
-	meshIDs       map[meshKey]uint32
-	nextMeshID    uint32
-	matIDs        map[materialKey]uint32
-	gltfMats      map[materialKey]Material
-	fileMats      map[string]Material
-	textures      map[textureKey]*Texture
-	fileTexts     map[fileTexKey]*Texture
-	gltfLightmaps map[gltfLightmapKey]*LightmapTexture
+	built            *Built
+	models           ModelResolver
+	assets           *Assets
+	docs             map[string]*gltf.Document
+	gridMaps         map[string]*world3d.GridMapDoc
+	terrains         map[string]*TerrainAsset
+	sidecars         map[string]*importsettings.File
+	sidecarLoaded    map[string]bool
+	meshIDs          map[meshKey]uint32
+	nextMeshID       uint32
+	matIDs           map[materialKey]uint32
+	gltfMats         map[materialKey]Material
+	fileMats         map[string]Material
+	textures         map[textureKey]*Texture
+	fileTexts        map[fileTexKey]*Texture
+	gltfLightmaps    map[gltfLightmapKey]*LightmapTexture
+	simplifiedMeshes map[meshKey]render3d.Mesh
 	// shapes caches the geometry of each primitive shape.
 	shapes map[string]render3d.Mesh
 	// path3Ds maps object ID -> ObjectDoc for Path3D objects in the scene.
@@ -823,9 +828,6 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 	var sidecarLODs []importsettings.ModelLOD
 	if sidecar != nil && sidecar.Model != nil {
 		sidecarLODs = sidecar.Model.LODs
-		if i := generatedLODIndex(sidecarLODs); i >= 0 {
-			return fmt.Errorf("model %q: import sidecar lods[%d] sets ratio, but generating LOD geometry by mesh simplification is not supported yet (nsgo-dev/game#3211); point the level at a node, mesh or model instead", o.Model, i)
-		}
 		if sidecar.Model.LODHysteresis > b.built.LODHysteresis {
 			b.built.LODHysteresis = sidecar.Model.LODHysteresis
 		}

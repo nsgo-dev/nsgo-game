@@ -443,9 +443,12 @@ func TestModelOccluderUsesCoarsestLOD(t *testing.T) {
 	}
 }
 
-// TestSidecarGeneratedLODRefused verifies that Build refuses a sidecar LOD level that sets ratio, instead of treating the ratio-only entry as a threshold override of the discovered _LOD1 sibling, because mesh simplification does not exist yet (nsgo-dev/game#3211).
-func TestSidecarGeneratedLODRefused(t *testing.T) {
+// TestSidecarGeneratedLODOverridesSiblingLODs verifies that a sidecar with ratio entries
+// generates simplified LOD levels (and still consumes sibling _LOD1 nodes so they are not drawn twice),
+// while refusing a hand-constructed sidecar that sets ratio on lods[0].
+func TestSidecarGeneratedLODOverridesSiblingLODs(t *testing.T) {
 	modelDoc, _, _ := twoLODModelDoc(t, "Statue")
+	r25, r05 := float32(0.25), float32(0.05)
 	resolver := &mapModelResolver{
 		models: map[string]*gltf.Document{"models/statue.glb": modelDoc},
 		sidecars: map[string]*importsettings.File{
@@ -454,8 +457,8 @@ func TestSidecarGeneratedLODRefused(t *testing.T) {
 				Model: &importsettings.Model{
 					LODs: []importsettings.ModelLOD{
 						{MinScreenRatio: 0.3},
-						{Ratio: 0.25, MinScreenRatio: 0.08},
-						{Ratio: 0.05},
+						{Ratio: &r25, MinScreenRatio: 0.08},
+						{Ratio: &r05},
 					},
 				},
 			},
@@ -468,8 +471,31 @@ func TestSidecarGeneratedLODRefused(t *testing.T) {
 			Objects: []sceneformat.ObjectDoc{{ID: "statue", Model: "models/statue.glb"}},
 		}},
 	}
-	_, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), resolver)
-	if err == nil || !strings.Contains(err.Error(), "lods[1] sets ratio") || !strings.Contains(err.Error(), "not supported yet") {
-		t.Fatalf("Build error = %v, want it to refuse the generated LOD level lods[1]", err)
+	built, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	items := built.AppendDrawItems(nil)
+	if len(items) != 1 {
+		t.Fatalf("len(DrawItems) = %d, want 1 (_LOD1 sibling must stay consumed)", len(items))
+	}
+	if len(items[0].LODs) != 3 {
+		t.Fatalf("len(DrawItem.LODs) = %d, want 3", len(items[0].LODs))
+	}
+
+	r50 := float32(0.5)
+	badResolver := &mapModelResolver{
+		models: map[string]*gltf.Document{"models/statue.glb": modelDoc},
+		sidecars: map[string]*importsettings.File{
+			"models/statue.glb": {
+				Version: importsettings.CurrentVersion,
+				Model: &importsettings.Model{
+					LODs: []importsettings.ModelLOD{{Ratio: &r50}},
+				},
+			},
+		},
+	}
+	if _, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), badResolver); err == nil || !strings.Contains(err.Error(), "lod 0: ratio") {
+		t.Fatalf("Build with lods[0].ratio err = %v, want lod 0 ratio refusal", err)
 	}
 }

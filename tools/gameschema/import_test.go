@@ -14,6 +14,7 @@ func TestImportSchemaAcceptsWhatEncodeWrites(t *testing.T) {
 	s := schemaAt(t, importsettings.SchemaURL)
 	no, yes := false, true
 	peak, zero := -1.0, 0
+	r25, r05 := float32(0.25), float32(0.05)
 	defaultPivot := importsettings.PivotPoint{0.5, 1}
 	for _, f := range []*importsettings.File{
 		{Version: 1, Image: &importsettings.Image{}},
@@ -25,6 +26,7 @@ func TestImportSchemaAcceptsWhatEncodeWrites(t *testing.T) {
 		{Version: 1, Credit: &importsettings.Credit{Author: "Kenney", License: "CC0-1.0"}},
 		{Version: 1, Font: &importsettings.Font{Size: 24, Chars: " 0123456789", Padding: &zero}},
 		{Version: 1, Model: &importsettings.Model{Scale: 0.01, Animations: &no, LODHysteresis: 0.05, LODs: []importsettings.ModelLOD{{Node: "Tree_LOD0", MinScreenRatio: 0.3}, {Node: "Tree_LOD1", MinScreenRatio: 0}}}},
+		{Version: 1, Model: &importsettings.Model{LODs: []importsettings.ModelLOD{{MinScreenRatio: 0.3}, {Ratio: &r25, MaxError: 0.01, MinScreenRatio: 0.08}, {Ratio: &r05}}}},
 		{Version: 1, Image: &importsettings.Image{Filter: "nearest"}, Credit: &importsettings.Credit{Author: "Ana", License: "CC-BY-4.0", Source: "https://example.com", Notice: "Hero by Ana\nCC BY 4.0"}},
 	} {
 		data, err := importsettings.Encode(f)
@@ -49,6 +51,9 @@ func TestImportSchemaRefusesWhatParseRefuses(t *testing.T) {
 		"unknown font key":           {"version: 1\nfont: {sizes: 3}\n", `/font/sizes: unknown key "sizes"`},
 		"negative model scale":       {"version: 1\nmodel: {scale: -2}\n", "/model/scale: -2 is less than the minimum 0"},
 		"unknown model key":          {"version: 1\nmodel: {animation: false}\n", `/model/animation: unknown key "animation"`},
+		"lod ratio zero":             {"version: 1\nmodel: {lods: [{minScreenRatio: 0.3}, {ratio: 0}]}\n", "/model/lods/1/ratio: 0 is not greater than 0"},
+		"lod ratio one":              {"version: 1\nmodel: {lods: [{minScreenRatio: 0.3}, {ratio: 1}]}\n", "/model/lods/1/ratio: 1 is not less than 1"},
+		"lod maxError negative":      {"version: 1\nmodel: {lods: [{minScreenRatio: 0.3}, {ratio: 0.25, maxError: -0.1}]}\n", "/model/lods/1/maxError: -0.1 is less than the minimum 0"},
 		"unknown image key":          {"version: 1\nimage: {filtre: nearest}\n", `/image/filtre: unknown key "filtre"`},
 		"bad filter":                 {"version: 1\nimage: {filter: cubic}\n", `/image/filter: "cubic" is not one of "linear", "nearest"`},
 		"bad format":                 {"version: 1\nimage: {format: astc}\n", `/image/format: "astc" is not one of`},

@@ -3,6 +3,7 @@ package scenemodel
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
@@ -132,23 +133,108 @@ func (b *builder) loadImportSettings(modelPath string) (*importsettings.File, er
 	return f, nil
 }
 
-// generatedLODIndex returns the index of the first sidecar LOD level that asks for generated geometry (ratio set), or -1 when none does. Build refuses such levels until mesh simplification exists, so a ratio-only entry is never mistaken for a threshold override of discovered _LODn siblings.
-func generatedLODIndex(lods []importsettings.ModelLOD) int {
-	for i, lv := range lods {
-		if lv.Ratio > 0 {
-			return i
-		}
-	}
-	return -1
-}
-
 func hasExplicitLODTargets(lods []importsettings.ModelLOD) bool {
 	for _, lv := range lods {
-		if lv.Model != "" || lv.Node != "" || lv.Mesh != "" {
+		if lv.Model != "" || lv.Node != "" || lv.Mesh != "" || lv.Ratio != nil {
 			return true
 		}
 	}
 	return false
+}
+
+func lodFloat32Bits(f float32) uint32 {
+	if f == 0 {
+		return 0
+	}
+	return math.Float32bits(f)
+}
+
+func makeSimplifiedMeshKey(base meshKey, ratio, maxError float32) meshKey {
+	k := base
+	k.lodRatio = lodFloat32Bits(ratio)
+	k.lodMaxError = lodFloat32Bits(maxError)
+	return k
+}
+
+func (b *builder) simplifiedMesh(key meshKey, compute func() (render3d.Mesh, error)) (render3d.Mesh, error) {
+	if b.assets != nil && key.valid {
+		return b.assets.simplifiedMesh(key, compute)
+	}
+	if key.valid {
+		if m, ok := b.simplifiedMeshes[key]; ok {
+			return m, nil
+		}
+	}
+	m, err := compute()
+	if err != nil {
+		return render3d.Mesh{}, err
+	}
+	if key.valid {
+		b.simplifiedMeshes[key] = m
+	}
+	return m, nil
+}
+
+// simplifyParts generates simplified copies of srcParts using Garland-Heckbert QEM edge collapse,
+// caching each simplified mesh per (model, mesh, primitive, uvFrom, weights, ratio, maxError) in Assets.
+func (g *gltfObject) simplifyParts(srcParts []Part, ratio, maxError float32) ([]Part, error) {
+	out := make([]Part, len(srcParts))
+	for i, p := range srcParts {
+		if p.Skin != nil {
+			out[i] = p
+			continue
+		}
+		key := makeSimplifiedMeshKey(p.meshKey, ratio, maxError)
+		// When the source glTF primitive had no authored normals, primitiveMesh expanded it with flatShaded;
+		// strip generated face normals before simplifying so adjacent faces can collapse, then re-apply flatShaded.
+		flatWithoutAuthoredNormals := false
+		srcDoc := g.doc
+		if p.meshKey.modelPath != "" && p.meshKey.modelPath != g.modelPath {
+			srcDoc = g.docs[p.meshKey.modelPath]
+		}
+		if srcDoc != nil && p.meshKey.valid && p.meshKey.mesh >= 0 && p.meshKey.mesh < len(srcDoc.Meshes) {
+			gm := &srcDoc.Meshes[p.meshKey.mesh]
+			if p.meshKey.prim >= 0 && p.meshKey.prim < len(gm.Primitives) && len(gm.Primitives[p.meshKey.prim].Normals) == 0 {
+				flatWithoutAuthoredNormals = true
+			}
+		}
+		mesh, err := g.builder.simplifiedMesh(key, func() (render3d.Mesh, error) {
+			src := p.Mesh
+			if flatWithoutAuthoredNormals {
+				src.Normals = nil
+			}
+			simplified, err := render3d.SimplifyMesh(src, render3d.SimplifyOptions{
+				Ratio:    ratio,
+				MaxError: maxError,
+			})
+			if err != nil {
+				return render3d.Mesh{}, err
+			}
+			if flatWithoutAuthoredNormals {
+				simplified = flatShaded(simplified)
+			}
+			return simplified, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		var meshID uint32
+		if key.valid {
+			meshID = g.meshID(key)
+		} else {
+			meshID = g.allocUniqueMeshID()
+		}
+		out[i] = Part{
+			Mesh:        mesh,
+			MeshID:      meshID,
+			Material:    p.Material,
+			MaterialID:  p.MaterialID,
+			Lightmap:    p.Lightmap,
+			meshKey:     key,
+			materialKey: p.materialKey,
+		}
+	}
+	return out, nil
 }
 
 type lodCandidate struct {
@@ -469,6 +555,9 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 		for k, v := range autoConsumed {
 			consumed[k] = v
 		}
+		if len(lods) >= 2 {
+			primary = nil
+		}
 		for _, root := range roots {
 			if consumed[root] {
 				continue
@@ -483,25 +572,64 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 		fallbackBase = b
 	}
 
-	if len(lods) < 2 || len(g.built.Drawables) == startDrawables {
+	if len(g.built.Drawables) == startDrawables {
 		return nil
 	}
 
-	// Resolve coarser LOD parts (1..len-1).
-	coarseParts := make([][]Part, len(lods)-1)
-	ratios := make([]float32, len(lods))
-	dists := make([]float32, len(lods))
-	ratios[0], dists[0] = lods[0].MinScreenRatio, lods[0].MaxDistance
-	for k := 1; k < len(lods); k++ {
-		parts, err := g.resolveSidecarLODParts(o.Model, lods[k], k, fallbackBase)
-		if err != nil {
-			return err
-		}
-		coarseParts[k-1] = parts
-		ratios[k], dists[k] = lods[k].MinScreenRatio, lods[k].MaxDistance
+	// Snapshot each drawable's authored LOD 0 parts so generated ratio levels always simplify from the original geometry.
+	drawables := g.built.Drawables[startDrawables:]
+	authoredParts := make([][]Part, len(drawables))
+	for i, d := range drawables {
+		authoredParts[i] = slices.Clone(d.Parts)
 	}
 
-	// Attach the explicit LOD chain to the primary drawable built for this object.
-	attachPartLODs(g.built.Drawables[startDrawables].Parts, coarseParts, ratios, dists)
+	// LOD 0 is always the authored geometry that coarser levels are simplified from.
+	if lod0.Ratio != nil {
+		return fmt.Errorf("lod 0: ratio may not be set on the finest level")
+	}
+
+	if len(lods) < 2 {
+		return nil
+	}
+
+	allCoarseGenerated := true
+	for _, lv := range lods[1:] {
+		if lv.Ratio == nil {
+			allCoarseGenerated = false
+			break
+		}
+	}
+
+	ratios := make([]float32, len(lods))
+	dists := make([]float32, len(lods))
+	for k, lv := range lods {
+		ratios[k], dists[k] = lv.MinScreenRatio, lv.MaxDistance
+	}
+
+	// Attach LOD chains: when all coarser levels are generated by ratio, simplify every drawable built for this object;
+	// when explicit model/node/mesh targets are present, attach to the primary drawable built for this object.
+	targetCount := 1
+	if allCoarseGenerated {
+		targetCount = len(drawables)
+	}
+	for di := range targetCount {
+		d := drawables[di]
+		coarseParts := make([][]Part, len(lods)-1)
+		for k := 1; k < len(lods); k++ {
+			lv := lods[k]
+			var parts []Part
+			var err error
+			if lv.Ratio != nil {
+				parts, err = g.simplifyParts(authoredParts[di], *lv.Ratio, lv.MaxError)
+			} else {
+				parts, err = g.resolveSidecarLODParts(o.Model, lv, k, fallbackBase)
+			}
+			if err != nil {
+				return fmt.Errorf("lod %d: %w", k, err)
+			}
+			coarseParts[k-1] = parts
+		}
+		attachPartLODs(d.Parts, coarseParts, ratios, dists)
+	}
 	return nil
 }

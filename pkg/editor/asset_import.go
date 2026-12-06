@@ -469,10 +469,21 @@ func (info AssetImportInfo) EffectiveModelAnimations() (bool, bool) {
 	return info.DefaultModelAnimations, false
 }
 
+func cloneModelLODs(lods []importsettings.ModelLOD) []importsettings.ModelLOD {
+	out := slices.Clone(lods)
+	for i := range out {
+		if out[i].Ratio != nil {
+			r := *out[i].Ratio
+			out[i].Ratio = &r
+		}
+	}
+	return out
+}
+
 // EffectiveModelLODs returns a copy of the sidecar's declared model LOD levels and whether any are set.
 func (info AssetImportInfo) EffectiveModelLODs() ([]importsettings.ModelLOD, bool) {
 	if info.Sidecar != nil && info.Sidecar.Model != nil && len(info.Sidecar.Model.LODs) > 0 {
-		return slices.Clone(info.Sidecar.Model.LODs), true
+		return cloneModelLODs(info.Sidecar.Model.LODs), true
 	}
 	return nil, false
 }
@@ -1375,7 +1386,7 @@ func (e *Editor) SetModelImportLODs(relPath string, lods []importsettings.ModelL
 			}
 			return
 		}
-		ensureImportModel(f).LODs = slices.Clone(lods)
+		ensureImportModel(f).LODs = cloneModelLODs(lods)
 	})
 }
 

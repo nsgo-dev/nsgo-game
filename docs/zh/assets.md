@@ -341,6 +341,24 @@ image:
 
 边距必须非负、至少有一侧大于 0，且对边不能重叠（`left + right < width` 且 `top + bottom < height`）；未知字段以及负数或重叠的边距都会被拒绝，并附带文件、行号与修复提示。`go tool game assets` 打包图集时，带 `image.nineSlice` 的图片会保持不裁边，使图集帧尺寸与源边距一致，并将其中心矩形写入打包 JSON 的 `meta.slices`，让 `sprite.LoadAtlas` 以与 Aseprite 导出完全相同的方式加载到 `Atlas.Slices`。界面屏幕文件通过 `type: image` 与 `scale: nine_slice` 引用它们（见 [gameui](gameui.md#界面屏幕文件screenyaml)）。
 
+## 自动生成模型 LOD
+
+glTF/GLB 模型的 `*.import.yaml` 伴随文件可在 `model.lods` 条目中设置 `ratio`（`(0, 1)` 范围内的目标三角形比例）与可选对象空间误差上限 `maxError`（0 表示不限制误差），在构建时自动生成更粗糙的 LOD 级别：
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/import.v2.json
+version: 2
+model:
+  lods:
+    - minScreenRatio: 0.3        # LOD 0：原始网格
+    - ratio: 0.25
+      maxError: 0.01
+      minScreenRatio: 0.08
+    - ratio: 0.05                # 最粗糙级别，无下限回退
+```
+
+校验会拒绝设在 `lods[0]` 上的 `ratio`、`(0, 1)` 之外的 `ratio`、`ratio` 与 `model`/`node`/`mesh` 混用、各生成级别间未严格递减的 `ratio`、负的 `maxError`，以及未设置 `ratio` 却设置 `maxError` 的条目。`import.v1.json` 与 `import.v2.json` 均支持 `lods[].ratio` 和 `lods[].maxError`。`scenemodel.Build` 加载模型时会通过 `render3d.SimplifyMesh` 从 LOD 0 简化网格（保留 UV/法线接缝与开放边界），把生成的级别挂载到 `DrawItem.LODs` 和 `occluder: { mode: model }`（使用最粗糙的生成级别），并在 `scenemodel.Assets` 中缓存简化结果供重复构建复用。
+
 ## 插件资源导入器
 
 编辑器插件可以为内置图像、音频、字体与 glTF 管线之外的源格式注册自定义的 `editor.AssetImporter` 和 `editor.AssetPreview`（见[编辑器](editor.md)）。由插件负责导入的源文件将其设置保存在旁边的 `*.import.yaml` 伴随文件的可选 `plugin` 小节中，使用第 2 版 Schema（`https://nsgo.games/schemas/import.v2.json`）；不含 `plugin` 的第 1 版伴随文件按字节保持不变：
