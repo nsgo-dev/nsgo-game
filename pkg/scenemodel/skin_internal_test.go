@@ -202,3 +202,148 @@ func TestSkinnedPoseReachesTheShadowFit(t *testing.T) {
 		t.Fatalf("shadow-fit bounds %+v do not reach the posed cylinder 50 m away", bounds)
 	}
 }
+
+// TestSkinnedVertexColorPipelineAndBufferBookkeeping verifies zero colored overhead for uncolored skinned meshes, colored-only buffer upload when neither shadows nor SSR are active, and synchronized sm.gpu + sm.colored updates when shadows are active (#3600).
+func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
+	// 1. Uncolored skinned model keeps sm.colored == nil and coloredPipeGroups == 0.
+	t.Run("uncolored_zero_overhead", func(t *testing.T) {
+		built, err := Build(&sceneformat.SceneDoc{
+			Version: sceneformat.CurrentVersion,
+			Name:    "uncolored-skin",
+			Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{
+				{ID: "cam", PosZ: 5, Camera: &sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionPerspective, Current: true}},
+				{ID: "man", Model: "RiggedSimple.gltf"},
+			}}},
+		}, scene3d.NewScene().Root(), NewAssets(os.DirFS("../gltf/testdata/khronos/RiggedSimple/glTF")))
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		cam, _ := built.ActiveCamera(1)
+		sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+		t.Cleanup(sr.Close)
+		r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene: %v", err)
+		}
+		if r.coloredPipeGroups != 0 {
+			t.Fatalf("coloredPipeGroups = %#x, want 0 for uncolored skinned scene", r.coloredPipeGroups)
+		}
+		var checked int
+		for _, hSlot := range r.activeHandles {
+			for pi := range r.handles[hSlot].parts {
+				pr := &r.handles[hSlot].parts[pi]
+				if pr.skin == nil {
+					continue
+				}
+				checked++
+				sm := r.meshes[pr.meshSlot]
+				if sm.colored != nil || sm.gpu == nil {
+					t.Fatalf("uncolored skinned mesh: colored=%v gpu=%v, want nil and non-nil", sm.colored != nil, sm.gpu != nil)
+				}
+				if pr.skin.written != sm.gpu || pr.skin.dirty || pr.skin.coloredWritten != nil {
+					t.Fatalf("unexpected skin state: written=%v dirty=%v coloredWritten=%v", pr.skin.written != nil, pr.skin.dirty, pr.skin.coloredWritten != nil)
+				}
+			}
+		}
+		if checked == 0 {
+			t.Fatal("expected at least one skinned part")
+		}
+	})
+
+	// 2. Colored skinned model without shadows/SSR uploads only sm.colored (sm.gpu == nil); with shadows uploads both and keeps both synced across poses.
+	for _, withShadow := range []bool{false, true} {
+		name := "colored_no_shadows"
+		if withShadow {
+			name = "colored_with_shadows"
+		}
+		t.Run(name, func(t *testing.T) {
+			objects := []sceneformat.ObjectDoc{
+				{ID: "cam", PosZ: 5, Camera: &sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionPerspective, Current: true}},
+				{ID: "man", Model: "RiggedSimple.gltf"},
+			}
+			if withShadow {
+				objects = append(objects, sceneformat.ObjectDoc{
+					ID:    "sun",
+					RotX:  -0.8,
+					Light: &sceneformat.LightDoc{Kind: sceneformat.LightDirectional, Intensity: sceneformat.Float32(2), Shadows: true},
+				})
+			}
+			built, err := Build(&sceneformat.SceneDoc{
+				Version: sceneformat.CurrentVersion,
+				Name:    name,
+				Layers:  []sceneformat.LayerDoc{{Name: "world", Objects: objects}},
+			}, scene3d.NewScene().Root(), NewAssets(os.DirFS("../gltf/testdata/khronos/RiggedSimple/glTF")))
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			for _, d := range built.Drawables {
+				for pi := range d.Parts {
+					if d.Parts[pi].Skin != nil {
+						cols := make([]math3d.Vec4, len(d.Parts[pi].Mesh.Positions))
+						for i := range cols {
+							cols[i] = math3d.Vec4{X: 1, Y: 0.2, Z: 0.2, W: 1}
+						}
+						d.Parts[pi].VertexColors = cols
+					}
+				}
+			}
+			cam, _ := built.ActiveCamera(1)
+			sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+			t.Cleanup(sr.Close)
+			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+			if err != nil {
+				t.Fatalf("NewRenderer: %v", err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			if _, err := r.PrepareScene(cam); err != nil {
+				t.Fatalf("PrepareScene(bind): %v", err)
+			}
+			if r.coloredPipeGroups == 0 {
+				t.Fatal("coloredPipeGroups = 0, want non-zero for colored skinned part")
+			}
+			var skinPR *partRecord
+			for _, hSlot := range r.activeHandles {
+				for pi := range r.handles[hSlot].parts {
+					pr := &r.handles[hSlot].parts[pi]
+					if pr.skin != nil {
+						skinPR = pr
+					}
+				}
+			}
+			if skinPR == nil {
+				t.Fatal("missing skinned partRecord")
+			}
+			sm := r.meshes[skinPR.meshSlot]
+			if sm.colored == nil {
+				t.Fatal("sm.colored = nil, want uploaded GPUColoredMesh")
+			}
+			if (sm.gpu != nil) != withShadow {
+				t.Fatalf("sm.gpu != nil is %v, want %v", sm.gpu != nil, withShadow)
+			}
+			if skinPR.skin.coloredWritten != sm.colored || skinPR.skin.coloredDirty {
+				t.Fatalf("after bind PrepareScene: coloredWritten=%v coloredDirty=%v", skinPR.skin.coloredWritten == sm.colored, skinPR.skin.coloredDirty)
+			}
+			if withShadow && (skinPR.skin.written != sm.gpu || skinPR.skin.dirty) {
+				t.Fatalf("after bind PrepareScene: written=%v dirty=%v", skinPR.skin.written == sm.gpu, skinPR.skin.dirty)
+			}
+			// Move a joint and confirm both active buffers are rewritten cleanly.
+			bone := built.Objects["man"].FindByName("Bone.001")
+			loc := bone.Local
+			loc.Rot = loc.Rot.Mul(math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, 0.7))
+			bone.SetLocal(loc)
+			if _, err := r.PrepareScene(cam); err != nil {
+				t.Fatalf("PrepareScene(posed): %v", err)
+			}
+			if skinPR.skin.coloredWritten != sm.colored || skinPR.skin.coloredDirty {
+				t.Fatalf("after posed PrepareScene: coloredWritten=%v coloredDirty=%v", skinPR.skin.coloredWritten == sm.colored, skinPR.skin.coloredDirty)
+			}
+			if withShadow && (skinPR.skin.written != sm.gpu || skinPR.skin.dirty) {
+				t.Fatalf("after posed PrepareScene: written=%v dirty=%v", skinPR.skin.written == sm.gpu, skinPR.skin.dirty)
+			}
+		})
+	}
+}

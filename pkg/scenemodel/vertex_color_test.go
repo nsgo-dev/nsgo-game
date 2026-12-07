@@ -334,7 +334,7 @@ func vcBoxSpec(t testing.TB, colorsForPos func(p math3d.Vec3) math3d.Vec4) vcGLT
 	}
 }
 
-// TestBuildPreservesGLTFVertexColors verifies that Build preserves glTF COLOR_0 on Part.VertexColors across VEC3 float, VEC4 normalized UNSIGNED_BYTE, VEC4 normalized UNSIGNED_SHORT, flat-shaded (no normals), triangle strips, skinned primitives (dropped), and invalid hand-built documents (#3195).
+// TestBuildPreservesGLTFVertexColors verifies that Build preserves glTF COLOR_0 on Part.VertexColors across VEC3 float, VEC4 normalized UNSIGNED_BYTE, VEC4 normalized UNSIGNED_SHORT, flat-shaded (no normals), triangle strips, skinned primitives, and invalid hand-built documents (#3195, #3600).
 func TestBuildPreservesGLTFVertexColors(t *testing.T) {
 	c0 := math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1}
 	c1 := math3d.Vec4{X: 0, Y: 1, Z: 0, W: 1}
@@ -434,7 +434,7 @@ func TestBuildPreservesGLTFVertexColors(t *testing.T) {
 		}
 	}
 
-	// Skinned primitive with COLOR_0 keeps VertexColors on Part (for ExportGLB and custom renderers) and attaches Part.Skin; Renderer ignores VertexColors on skinned parts (verified in TestSceneVertexColorMirroredShadowHDRAndSkinned).
+	// Skinned primitive with COLOR_0 keeps VertexColors on Part and attaches Part.Skin; Renderer draws its vertex colors (#3600, verified in TestSceneVertexColorMirroredShadowHDRAndSkinned and TestSkinnedGLTFVertexColorsBindPoseAndPosed).
 	pSkin := buildOne("models/skinned.gltf")
 	if pSkin.Skin == nil {
 		t.Fatalf("skinned primitive has nil Part.Skin")
@@ -903,7 +903,7 @@ layers:
 	}
 }
 
-// TestSceneVertexColorMirroredShadowHDRAndSkinned covers mirrored negative scale, shadow casting, HDR LinearOutput, and skinned fallback on vertex-colored glTF models (#3195).
+// TestSceneVertexColorMirroredShadowHDRAndSkinned covers mirrored negative scale, shadow casting, HDR LinearOutput, and skinned rendering on vertex-colored glTF models (#3195, #3600).
 func TestSceneVertexColorMirroredShadowHDRAndSkinned(t *testing.T) {
 	boxSpec := vcBoxSpec(t, func(p math3d.Vec3) math3d.Vec4 {
 		if p.X < 0 {
@@ -1006,7 +1006,7 @@ layers:
 		t.Errorf("HDR vs direct render differed at %d pixels", diffHDR)
 	}
 
-	// 2. Skinned primitive with red COLOR_0 renders white (ignores vertex colors).
+	// 2. Skinned primitive with red COLOR_0 renders its red vertex color (#3600).
 	skinScene := fmt.Sprintf(`version: %d
 name: SkinnedVC
 layers:
@@ -1028,8 +1028,8 @@ layers:
 		t.Fatalf("RenderImage(skinned): %v", err)
 	}
 	c := skinImg.RGBAAt(32, 32)
-	if c.R < 240 || c.G < 240 || c.B < 240 {
-		t.Errorf("skinned primitive center = %v, want white (vertex colors ignored on skinned primitives)", c)
+	if c.R < 240 || c.G > 15 || c.B > 15 {
+		t.Errorf("skinned primitive center = %v, want red vertex color", c)
 	}
 }
 
@@ -1522,5 +1522,811 @@ layers:
 	ssrPx := ssrImg.RGBAAt(32, 32)
 	if ssrPx.R <= ssrPx.G+80 || ssrPx.R <= ssrPx.B+80 {
 		t.Errorf("SSR colored quad center = %v, want red", ssrPx)
+	}
+}
+
+type twoJointGLBSpec struct {
+	bottomColor math3d.Vec4
+	topColor    math3d.Vec4
+	alphaMode   string
+	alphaCutoff *float32
+	flatShaded  bool // omit NORMAL to exercise per-corner color + skin expansion
+	unlit       bool
+}
+
+// buildTwoJointColoredGLB encodes a binary .glb containing a single skinned primitive with COLOR_0, JOINTS_0, and WEIGHTS_0: a bottom quad bound 100% to Joint0 and a top quad bound 100% to Joint1.
+func buildTwoJointColoredGLB(t testing.TB, spec twoJointGLBSpec) []byte {
+	t.Helper()
+	bottom := spec.bottomColor
+	if bottom == (math3d.Vec4{}) {
+		bottom = math3d.Vec4{X: 1, Y: 0.05, Z: 0.05, W: 1}
+	}
+	top := spec.topColor
+	if top == (math3d.Vec4{}) {
+		top = math3d.Vec4{X: 0.05, Y: 0.15, Z: 1, W: 1}
+	}
+
+	positions := []math3d.Vec3{
+		// Bottom quad (Joint0): y in [-0.85, -0.05]
+		{X: -0.45, Y: -0.85, Z: 0},
+		{X: 0.45, Y: -0.85, Z: 0},
+		{X: 0.45, Y: -0.05, Z: 0},
+		{X: -0.45, Y: -0.05, Z: 0},
+		// Top quad (Joint1): y in [0.05, 0.85]
+		{X: -0.45, Y: 0.05, Z: 0},
+		{X: 0.45, Y: 0.05, Z: 0},
+		{X: 0.45, Y: 0.85, Z: 0},
+		{X: -0.45, Y: 0.85, Z: 0},
+	}
+	colors := []math3d.Vec4{bottom, bottom, bottom, bottom, top, top, top, top}
+	joints := [][4]byte{
+		{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0},
+		{1, 0, 0, 0}, {1, 0, 0, 0}, {1, 0, 0, 0}, {1, 0, 0, 0},
+	}
+	indices := []uint16{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7}
+
+	var bin bytes.Buffer
+	pad4 := func() {
+		for bin.Len()%4 != 0 {
+			bin.WriteByte(0)
+		}
+	}
+	var views []map[string]any
+	addView := func(data []byte, target int) int {
+		pad4()
+		v := map[string]any{"buffer": 0, "byteOffset": bin.Len(), "byteLength": len(data)}
+		if target != 0 {
+			v["target"] = target
+		}
+		views = append(views, v)
+		bin.Write(data)
+		return len(views) - 1
+	}
+	var accessors []map[string]any
+	addAcc := func(a map[string]any) int {
+		accessors = append(accessors, a)
+		return len(accessors) - 1
+	}
+
+	posBuf := make([]byte, 0, len(positions)*12)
+	for _, p := range positions {
+		posBuf = binary.LittleEndian.AppendUint32(posBuf, math.Float32bits(p.X))
+		posBuf = binary.LittleEndian.AppendUint32(posBuf, math.Float32bits(p.Y))
+		posBuf = binary.LittleEndian.AppendUint32(posBuf, math.Float32bits(p.Z))
+	}
+	attrs := map[string]int{
+		"POSITION": addAcc(map[string]any{
+			"bufferView":    addView(posBuf, 34962),
+			"componentType": 5126,
+			"count":         len(positions),
+			"type":          "VEC3",
+			"min":           []float32{-0.45, -0.85, 0},
+			"max":           []float32{0.45, 0.85, 0},
+		}),
+	}
+	if !spec.flatShaded {
+		nBuf := make([]byte, 0, len(positions)*12)
+		for range positions {
+			nBuf = binary.LittleEndian.AppendUint32(nBuf, 0)
+			nBuf = binary.LittleEndian.AppendUint32(nBuf, 0)
+			nBuf = binary.LittleEndian.AppendUint32(nBuf, math.Float32bits(1))
+		}
+		attrs["NORMAL"] = addAcc(map[string]any{
+			"bufferView":    addView(nBuf, 34962),
+			"componentType": 5126,
+			"count":         len(positions),
+			"type":          "VEC3",
+		})
+	}
+	cBuf := make([]byte, 0, len(colors)*16)
+	for _, c := range colors {
+		cBuf = binary.LittleEndian.AppendUint32(cBuf, math.Float32bits(c.X))
+		cBuf = binary.LittleEndian.AppendUint32(cBuf, math.Float32bits(c.Y))
+		cBuf = binary.LittleEndian.AppendUint32(cBuf, math.Float32bits(c.Z))
+		cBuf = binary.LittleEndian.AppendUint32(cBuf, math.Float32bits(c.W))
+	}
+	attrs["COLOR_0"] = addAcc(map[string]any{
+		"bufferView":    addView(cBuf, 34962),
+		"componentType": 5126,
+		"count":         len(colors),
+		"type":          "VEC4",
+	})
+	jBuf := make([]byte, 0, len(joints)*4)
+	for _, j := range joints {
+		jBuf = append(jBuf, j[:]...)
+	}
+	attrs["JOINTS_0"] = addAcc(map[string]any{
+		"bufferView":    addView(jBuf, 34962),
+		"componentType": 5121,
+		"count":         len(joints),
+		"type":          "VEC4",
+	})
+	wBuf := make([]byte, 0, len(positions)*16)
+	for range positions {
+		wBuf = binary.LittleEndian.AppendUint32(wBuf, math.Float32bits(1))
+		wBuf = binary.LittleEndian.AppendUint32(wBuf, 0)
+		wBuf = binary.LittleEndian.AppendUint32(wBuf, 0)
+		wBuf = binary.LittleEndian.AppendUint32(wBuf, 0)
+	}
+	attrs["WEIGHTS_0"] = addAcc(map[string]any{
+		"bufferView":    addView(wBuf, 34962),
+		"componentType": 5126,
+		"count":         len(positions),
+		"type":          "VEC4",
+	})
+
+	iBuf := make([]byte, 0, len(indices)*2)
+	for _, idx := range indices {
+		iBuf = binary.LittleEndian.AppendUint16(iBuf, idx)
+	}
+	prim := map[string]any{
+		"attributes": attrs,
+		"indices": addAcc(map[string]any{
+			"bufferView":    addView(iBuf, 34963),
+			"componentType": 5123,
+			"count":         len(indices),
+			"type":          "SCALAR",
+		}),
+		"material": 0,
+	}
+	mat := map[string]any{
+		"name": "skinned_vc_mat",
+		"pbrMetallicRoughness": map[string]any{
+			"baseColorFactor": []float32{1, 1, 1, 1},
+			"metallicFactor":  0,
+			"roughnessFactor": 0.85,
+		},
+		"doubleSided": true,
+	}
+	if spec.alphaMode != "" {
+		mat["alphaMode"] = spec.alphaMode
+	}
+	if spec.alphaCutoff != nil {
+		mat["alphaCutoff"] = *spec.alphaCutoff
+	}
+	if spec.unlit {
+		mat["extensions"] = map[string]any{"KHR_materials_unlit": map[string]any{}}
+	}
+	pad4()
+	doc := map[string]any{
+		"asset":  map[string]any{"version": "2.0"},
+		"scene":  0,
+		"scenes": []any{map[string]any{"nodes": []int{0, 1}}},
+		"nodes": []any{
+			map[string]any{"name": "SkinnedChar", "mesh": 0, "skin": 0},
+			map[string]any{"name": "Joint0", "children": []int{2}},
+			map[string]any{"name": "Joint1"},
+		},
+		"skins":       []any{map[string]any{"name": "Rig", "joints": []int{1, 2}}},
+		"meshes":      []any{map[string]any{"name": "SkinnedMesh", "primitives": []any{prim}}},
+		"materials":   []any{mat},
+		"accessors":   accessors,
+		"bufferViews": views,
+		"buffers":     []any{map[string]any{"byteLength": bin.Len()}},
+	}
+	if spec.unlit {
+		doc["extensionsUsed"] = []string{"KHR_materials_unlit"}
+	}
+	jsonChunk, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	for len(jsonChunk)%4 != 0 {
+		jsonChunk = append(jsonChunk, ' ')
+	}
+	binChunk := bin.Bytes()
+	totalLen := 12 + 8 + len(jsonChunk) + 8 + len(binChunk)
+	var glb bytes.Buffer
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(0x46546C67)) // "glTF"
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(2))
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(totalLen))
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(len(jsonChunk)))
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(0x4E4F534A)) // "JSON"
+	glb.Write(jsonChunk)
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(len(binChunk)))
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(0x004E4942)) // "BIN\0"
+	glb.Write(binChunk)
+	return glb.Bytes()
+}
+
+// TestSkinnedGLTFVertexColorsBindPoseAndPosed verifies issue #3600 acceptance criteria for glTF skins: a GLB with COLOR_0 plus JOINTS_0/WEIGHTS_0 draws its vertex colors in both bind pose and posed frames across ShadingLit (with shadows and HDR), ShadingUnlit, NoGPUCompute, MASK/BLEND alpha modes, flat-shaded primitives, material overrides, SSR, and async Uploader streaming.
+func TestSkinnedGLTFVertexColorsBindPoseAndPosed(t *testing.T) {
+	cutoff := float32(0.5)
+	fsys := fstest.MapFS{
+		"models/char.glb": {Data: buildTwoJointColoredGLB(t, twoJointGLBSpec{})},
+		"models/flat.glb": {Data: buildTwoJointColoredGLB(t, twoJointGLBSpec{flatShaded: true})},
+		"models/mask.glb": {Data: buildTwoJointColoredGLB(t, twoJointGLBSpec{
+			bottomColor: math3d.Vec4{X: 0.05, Y: 1, Z: 0.05, W: 0.95},
+			topColor:    math3d.Vec4{X: 1, Y: 0.05, Z: 0.05, W: 0.05},
+			alphaMode:   "MASK",
+			alphaCutoff: &cutoff,
+		})},
+		"models/blend.glb": {Data: buildTwoJointColoredGLB(t, twoJointGLBSpec{
+			bottomColor: math3d.Vec4{X: 1, Y: 0, Z: 0, W: 0.5},
+			topColor:    math3d.Vec4{X: 1, Y: 0, Z: 0, W: 0.5},
+			alphaMode:   "BLEND",
+		})},
+		"models/cyan_red.glb": {Data: buildTwoJointColoredGLB(t, twoJointGLBSpec{
+			bottomColor: math3d.Vec4{X: 1, Y: 0.1, Z: 0.1, W: 1},
+			topColor:    math3d.Vec4{X: 0.1, Y: 1, Z: 1, W: 1},
+		})},
+		"materials/yellow.material.yaml": {Data: []byte("type: material\nversion: 1\nname: Yellow\nbaseColor: '#ffff00'\nroughness: 1\n")},
+	}
+	assets := scenemodel.NewAssets(fsys)
+
+	const (
+		w = 160
+		h = 128
+	)
+	sampleWorld := func(img *image.RGBA, cam *scene3d.Camera, p math3d.Vec3) color.RGBA {
+		clip := cam.ViewProj().MulVec4(p.Vec4(1))
+		x := int((clip.X/clip.W + 1) / 2 * float32(img.Bounds().Dx()))
+		y := int((1 - clip.Y/clip.W) / 2 * float32(img.Bounds().Dy()))
+		return img.RGBAAt(x, y)
+	}
+	renderFrame := func(t *testing.T, sr *gpu.SoftwareRenderer, r *scenemodel.Renderer, cam *scene3d.Camera) *image.RGBA {
+		t.Helper()
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene: %v", err)
+		}
+		enc := sr.Device().BeginEncoder()
+		r.RecordShadows(enc)
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: r.ClearColor(core.RGB(0x141820)),
+			}},
+			DepthStencil: &gpu.DepthStencilAttachment{
+				DepthLoadOp:  gpu.LoadClear,
+				DepthStoreOp: gpu.StoreDiscard,
+				ClearDepth:   1,
+			},
+		})
+		r.DrawSky(pass)
+		r.Draw(pass)
+		pass.End()
+		sr.Device().Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		src := sr.Image()
+		cp := image.NewRGBA(src.Bounds())
+		copy(cp.Pix, src.Pix)
+		return cp
+	}
+
+	// 1. Bind pose + posed in ShadingLit (with directional shadow on floor) and ShadingUnlit.
+	sceneYAML := fmt.Sprintf(`version: %d
+name: SkinnedVCScene
+environment:
+  sky:
+    kind: color
+    color: "#141820"
+  ambientColor: "#ffffff"
+  ambientIntensity: 0.45
+layers:
+  - name: main
+    objects:
+      - id: floor
+        "y": -0.95
+        scaleX: 8
+        scaleZ: 8
+        mesh: plane
+      - id: cam
+        "y": 1.5
+        posZ: 4.0
+        rotX: -0.32
+        camera:
+          current: true
+      - id: sun
+        rotX: -0.95
+        light:
+          kind: directional
+          intensity: 2.4
+          shadows: true
+      - id: char
+        castShadow: doubleSided
+        model: models/char.glb
+`, sceneformat.CurrentVersion)
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	for _, shading := range []scenemodel.Shading{scenemodel.ShadingLit, scenemodel.ShadingUnlit} {
+		t.Run("bind_and_posed_"+shading.String(), func(t *testing.T) {
+			built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), assets)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			cam, ok := built.ActiveCamera(float32(w) / float32(h))
+			if !ok {
+				t.Fatal("ActiveCamera returned false")
+			}
+			sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+			t.Cleanup(sr.Close)
+			r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+				Label:       "skinned-vc-" + shading.String(),
+				DepthFormat: gpu.FormatDepth24Plus,
+			})
+			if err != nil {
+				t.Fatalf("NewRenderer: %v", err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			r.SetViewport(w, h)
+			if err := r.SetShading(shading); err != nil {
+				t.Fatalf("SetShading: %v", err)
+			}
+
+			// Bind pose: red bottom at (0, -0.45, 0), blue top at (0, 0.45, 0), dark sky at (0.9, 0.45, 0).
+			bindImg := renderFrame(t, sr, r, cam)
+			botBind := sampleWorld(bindImg, cam, math3d.Vec3{X: 0, Y: -0.45, Z: 0})
+			topBind := sampleWorld(bindImg, cam, math3d.Vec3{X: 0, Y: 0.45, Z: 0})
+			rightBind := sampleWorld(bindImg, cam, math3d.Vec3{X: 0.9, Y: 0.45, Z: 0})
+			if botBind.R <= botBind.G+60 || botBind.R <= botBind.B+60 {
+				t.Errorf("bind pose bottom = %v, want strongly red", botBind)
+			}
+			if topBind.B <= topBind.R+60 || topBind.B <= topBind.G+40 {
+				t.Errorf("bind pose top = %v, want strongly blue", topBind)
+			}
+			if rightBind.B > 60 {
+				t.Errorf("bind pose right sky = %v, want dark background", rightBind)
+			}
+
+			// Pose Joint1 right by +0.9: blue top quad moves right and keeps its blue vertex color; red bottom stays put.
+			j1 := built.Objects["char"].FindByName("Joint1")
+			if j1 == nil {
+				t.Fatal("Joint1 not found")
+			}
+			loc := j1.Local
+			loc.Pos = math3d.Vec3{X: 0.9}
+			j1.SetLocal(loc)
+
+			posedImg := renderFrame(t, sr, r, cam)
+			botPosed := sampleWorld(posedImg, cam, math3d.Vec3{X: 0, Y: -0.45, Z: 0})
+			oldTopPosed := sampleWorld(posedImg, cam, math3d.Vec3{X: 0, Y: 0.45, Z: 0})
+			newTopPosed := sampleWorld(posedImg, cam, math3d.Vec3{X: 0.9, Y: 0.45, Z: 0})
+			if botPosed.R <= botPosed.G+60 || botPosed.R <= botPosed.B+60 {
+				t.Errorf("posed bottom = %v, want strongly red", botPosed)
+			}
+			if oldTopPosed.B > 60 {
+				t.Errorf("posed old top spot = %v, want cleared dark background", oldTopPosed)
+			}
+			if newTopPosed.B <= newTopPosed.R+60 || newTopPosed.B <= newTopPosed.G+40 {
+				t.Errorf("posed new top spot = %v, want strongly blue", newTopPosed)
+			}
+
+			// In lit mode, verify the directional shadow on the floor followed the posed top quad to +X.
+			if shading == scenemodel.ShadingLit {
+				shadowSpot := math3d.Vec3{X: 0.9, Y: -0.95, Z: -1.0}
+				floorBind := sampleWorld(bindImg, cam, shadowSpot)
+				floorPosed := sampleWorld(posedImg, cam, shadowSpot)
+				if int(floorBind.R)-int(floorPosed.R) < 35 {
+					t.Errorf("shadow did not follow posed colored skinned mesh at %v: bind=%v posed=%v", shadowSpot, floorBind, floorPosed)
+				}
+			}
+		})
+	}
+
+	// 2. Full vs NoGPUCompute parity on posed skinned colored GLB.
+	t.Run("full_vs_no_gpu_compute", func(t *testing.T) {
+		var shots [2]*image.RGBA
+		for pi, extra := range [][]nsgotest.Option{nil, {nsgotest.NoGPUCompute()}} {
+			built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), assets)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			j1 := built.Objects["char"].FindByName("Joint1")
+			j1.SetLocal(math3d.Transform{Pos: math3d.Vec3{X: 0.9}, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()})
+			cam, _ := built.ActiveCamera(float32(w) / float32(h))
+			var r *scenemodel.Renderer
+			var initErr error
+			opts := append([]nsgotest.Option{nsgotest.Size(w, h), nsgotest.ManualFrames()}, extra...)
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return gpu.View(cx, gpu.ViewProps{
+					TestID:      "skinned-vc-view",
+					Style:       core.Style{Width: core.Pt(w), Height: core.Pt(h)},
+					DepthFormat: gpu.FormatDepth24Plus,
+					OnReady: func(dev *gpu.Device) {
+						r, initErr = scenemodel.NewRenderer(cx, dev, built, scenemodel.RendererOptions{
+							Label:       "skinned-vc-prof",
+							DepthFormat: gpu.FormatDepth24Plus,
+							Retained:    true,
+						})
+					},
+					OnFrame: func(frame *gpu.Frame) {
+						if r == nil {
+							return
+						}
+						fw, fh := frame.Size()
+						r.SetViewport(float32(fw), float32(fh))
+						if _, err := r.PrepareScene(cam); err != nil {
+							t.Errorf("PrepareScene: %v", err)
+							return
+						}
+						r.RecordScene(frame, gpu.RenderPassDesc{
+							ColorAttachments: []gpu.ColorAttachment{{
+								LoadOp:     gpu.LoadClear,
+								StoreOp:    gpu.StoreStore,
+								ClearColor: r.ClearColor(core.RGB(0x141820)),
+							}},
+							DepthStencil: &gpu.DepthStencilAttachment{
+								DepthLoadOp:  gpu.LoadClear,
+								DepthStoreOp: gpu.StoreDiscard,
+								ClearDepth:   1,
+							},
+						})
+						frame.Submit()
+					},
+				})
+			}, opts...)
+			app.Advance(16 * time.Millisecond)
+			if initErr != nil {
+				t.Fatalf("NewRenderer: %v", initErr)
+			}
+			shot, err := app.GPUReadPixels("id:skinned-vc-view")
+			if err != nil {
+				t.Fatalf("GPUReadPixels: %v", err)
+			}
+			shots[pi] = shot
+			newTop := sampleWorld(shot, cam, math3d.Vec3{X: 0.9, Y: 0.45, Z: 0})
+			if newTop.B <= newTop.R+60 || newTop.B <= newTop.G+40 {
+				t.Errorf("profile %d posed top = %v, want strongly blue", pi, newTop)
+			}
+		}
+		_, diff := gametest.DiffImageTolerant(shots[0], shots[1], 1)
+		if diff > 0 {
+			t.Errorf("full vs NoGPUCompute posed skinned vertex color differed at %d pixels", diff)
+		}
+	})
+
+	// 3. Alpha MASK, alpha BLEND, flat-shaded, material override, and SSR on skinned colored GLBs.
+	t.Run("mask_blend_flat_override_ssr", func(t *testing.T) {
+		renderSimple := func(model, matOverride, skyColor string, ssr bool, poseJoint string, shift math3d.Vec3) (*image.RGBA, *scene3d.Camera) {
+			matLine := ""
+			if matOverride != "" {
+				matLine = "\n        material: " + matOverride
+			}
+			ssrBlock := ""
+			if ssr {
+				ssrBlock = "\n  ssr:\n    maxSteps: 8\n    roughnessCutoff: 0.6"
+			}
+			y := fmt.Sprintf(`version: %d
+name: SkinnedVCSub
+environment:
+  sky:
+    kind: color
+    color: %q
+  ambientColor: "#ffffff"
+  ambientIntensity: 0.8%s
+layers:
+  - name: main
+    objects:
+      - id: cam
+        posZ: 3.4
+        camera:
+          current: true
+      - id: sun
+        light:
+          kind: directional
+          intensity: 2.0
+      - id: char
+        model: %s%s
+`, sceneformat.CurrentVersion, skyColor, ssrBlock, model, matLine)
+			d, err := sceneformat.Parse([]byte(y))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			built, err := scenemodel.Build(d, scene3d.NewScene().Root(), assets)
+			if err != nil {
+				t.Fatalf("Build(%s): %v", model, err)
+			}
+			if poseJoint != "" {
+				jn := built.Objects["char"].FindByName(poseJoint)
+				if jn == nil {
+					t.Fatalf("joint %q not found", poseJoint)
+				}
+				jn.SetLocal(math3d.Transform{Pos: shift, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()})
+			}
+			cam, _ := built.ActiveCamera(1)
+			sr := gpu.NewSoftwareRenderer(96, 96, gpu.FormatDepth24Plus)
+			t.Cleanup(sr.Close)
+			r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "sub", DepthFormat: gpu.FormatDepth24Plus})
+			if err != nil {
+				t.Fatalf("NewRenderer(%s): %v", model, err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			r.SetViewport(96, 96)
+			return renderFrame(t, sr, r, cam), cam
+		}
+
+		// MASK: bottom quad (alpha 0.95) kept green and moves with Joint0; top quad (alpha 0.05) discarded to blue sky.
+		maskImg, maskCam := renderSimple("models/mask.glb", "", "#0000ff", false, "Joint0", math3d.Vec3{X: 0.7})
+		kept := sampleWorld(maskImg, maskCam, math3d.Vec3{X: 0.7, Y: -0.45, Z: 0})
+		cut := sampleWorld(maskImg, maskCam, math3d.Vec3{X: 0.7, Y: 0.45, Z: 0})
+		if kept.G <= kept.B+60 {
+			t.Errorf("skinned MASK kept bottom = %v, want green", kept)
+		}
+		if cut.B <= cut.R+120 {
+			t.Errorf("skinned MASK discarded top = %v, want blue sky", cut)
+		}
+
+		// BLEND: red (alpha 0.5) blended over blue sky at posed Joint1 position.
+		blendImg, blendCam := renderSimple("models/blend.glb", "", "#0000ff", false, "Joint1", math3d.Vec3{X: 0.7})
+		mid := sampleWorld(blendImg, blendCam, math3d.Vec3{X: 0.7, Y: 0.45, Z: 0})
+		if mid.R < 60 || mid.B < 60 || mid.G > 40 {
+			t.Errorf("skinned BLEND posed top = %v, want red blended over blue", mid)
+		}
+
+		// Flat-shaded (no normals): per-corner colors and skinning follow Joint1.
+		flatImg, flatCam := renderSimple("models/flat.glb", "", "#10141c", false, "Joint1", math3d.Vec3{X: 0.8})
+		flatTop := sampleWorld(flatImg, flatCam, math3d.Vec3{X: 0.8, Y: 0.45, Z: 0})
+		if flatTop.B <= flatTop.R+60 || flatTop.B <= flatTop.G+40 {
+			t.Errorf("skinned flat-shaded posed top = %v, want blue", flatTop)
+		}
+
+		// Material override: yellow (#ffff00) turns cyan top quad green while keeping red bottom quad red.
+		ovImg, ovCam := renderSimple("models/cyan_red.glb", "materials/yellow.material.yaml", "#10141c", false, "Joint1", math3d.Vec3{X: 0.8})
+		ovBot := sampleWorld(ovImg, ovCam, math3d.Vec3{X: 0, Y: -0.45, Z: 0})
+		ovTop := sampleWorld(ovImg, ovCam, math3d.Vec3{X: 0.8, Y: 0.45, Z: 0})
+		if ovBot.R <= ovBot.G+50 || ovBot.B > 40 {
+			t.Errorf("skinned material override bottom = %v, want red", ovBot)
+		}
+		if ovTop.G <= ovTop.R+50 || ovTop.B > 40 {
+			t.Errorf("skinned material override posed top = %v, want green (cyan * yellow)", ovTop)
+		}
+
+		// SSR enabled: both sm.colored and sm.gpu stay synced across pose.
+		ssrImg, ssrCam := renderSimple("models/char.glb", "", "#10141c", true, "Joint1", math3d.Vec3{X: 0.8})
+		ssrTop := sampleWorld(ssrImg, ssrCam, math3d.Vec3{X: 0.8, Y: 0.45, Z: 0})
+		if ssrTop.B <= ssrTop.R+60 || ssrTop.B <= ssrTop.G+40 {
+			t.Errorf("skinned SSR posed top = %v, want blue", ssrTop)
+		}
+	})
+
+	// 4. Async Uploader + Renderer.Add on a skinned colored GLB, then pose after upload completes.
+	t.Run("dynamic_add_uploader", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(96, 96, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+		uploader := render3d.NewUploader(nil, dev, render3d.UploaderOptions{BytesPerFrame: 64 * 1024})
+		t.Cleanup(func() { _ = uploader.Close() })
+
+		world := scene3d.NewScene()
+		emptyBuilt, err := scenemodel.Build(&sceneformat.SceneDoc{Version: sceneformat.CurrentVersion}, world.Root(), assets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := scenemodel.NewRenderer(nil, dev, emptyBuilt, scenemodel.RendererOptions{Label: "dyn-skinned-vc", Uploader: uploader})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		r.SetViewport(96, 96)
+		if err := r.SetShading(scenemodel.ShadingUnlit); err != nil {
+			t.Fatal(err)
+		}
+
+		spawned, err := scenemodel.BuildObject(&sceneformat.ObjectDoc{ID: "char", Model: "models/char.glb"}, world.Root(), assets)
+		if err != nil {
+			t.Fatalf("BuildObject: %v", err)
+		}
+		h, err := r.Add(spawned)
+		if err != nil {
+			t.Fatalf("Add: %v", err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for !h.Ready() && time.Now().Before(deadline) {
+			uploader.Step()
+			if h.Err() != nil {
+				t.Fatalf("async upload failed: %v", h.Err())
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if !h.Ready() {
+			t.Fatalf("handle did not become ready (err=%v)", h.Err())
+		}
+
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 3.4}, math3d.DegToRad(50), 1, 0.1, 20)
+		cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+
+		// Pose before first draw to confirm async mesh upload + initial pose sync both work.
+		j1 := spawned.Objects["char"].FindByName("Joint1")
+		j1.SetLocal(math3d.Transform{Pos: math3d.Vec3{X: 0.8}, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()})
+
+		img := renderFrame(t, sr, r, cam)
+		bot := sampleWorld(img, cam, math3d.Vec3{X: 0, Y: -0.45, Z: 0})
+		top := sampleWorld(img, cam, math3d.Vec3{X: 0.8, Y: 0.45, Z: 0})
+		if bot.R <= bot.G+80 || bot.R <= bot.B+80 {
+			t.Errorf("dynamic skinned bottom = %v, want red", bot)
+		}
+		if top.B <= top.R+80 || top.B <= top.G+60 {
+			t.Errorf("dynamic skinned posed top = %v, want blue", top)
+		}
+	})
+}
+
+// TestEnvelopeSkinnedVertexColorsBindPoseAndPosed verifies issue #3600 acceptance #2: envelope-skinned scene objects (ObjectDoc.Skin) with VertexColors render their vertex colors in bind pose and after posing their joint objects, including shadows and negative-scale winding flips.
+func TestEnvelopeSkinnedVertexColorsBindPoseAndPosed(t *testing.T) {
+	const (
+		w = 160
+		h = 128
+	)
+	sampleWorld := func(img *image.RGBA, cam *scene3d.Camera, p math3d.Vec3) color.RGBA {
+		clip := cam.ViewProj().MulVec4(p.Vec4(1))
+		x := int((clip.X/clip.W + 1) / 2 * float32(img.Bounds().Dx()))
+		y := int((1 - clip.Y/clip.W) / 2 * float32(img.Bounds().Dy()))
+		return img.RGBAAt(x, y)
+	}
+	renderFrame := func(t *testing.T, sr *gpu.SoftwareRenderer, r *scenemodel.Renderer, cam *scene3d.Camera) *image.RGBA {
+		t.Helper()
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene: %v", err)
+		}
+		enc := sr.Device().BeginEncoder()
+		r.RecordShadows(enc)
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: r.ClearColor(core.RGB(0x141820)),
+			}},
+			DepthStencil: &gpu.DepthStencilAttachment{
+				DepthLoadOp:  gpu.LoadClear,
+				DepthStoreOp: gpu.StoreDiscard,
+				ClearDepth:   1,
+			},
+		})
+		r.DrawSky(pass)
+		r.Draw(pass)
+		pass.End()
+		sr.Device().Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		src := sr.Image()
+		cp := image.NewRGBA(src.Bounds())
+		copy(cp.Pix, src.Pix)
+		return cp
+	}
+
+	for _, tc := range []struct {
+		name   string
+		scaleX float32
+	}{
+		{"normal_scale", 0.22},
+		{"mirrored_scale", -0.22},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sceneYAML := fmt.Sprintf(`version: %d
+name: EnvelopeSkinVC
+environment:
+  sky:
+    kind: color
+    color: "#141820"
+  ambientColor: "#ffffff"
+  ambientIntensity: 0.45
+layers:
+  - name: main
+    objects:
+      - id: floor
+        scaleX: 8
+        scaleZ: 8
+        mesh: plane
+      - id: cam
+        "y": 0.9
+        posZ: 3.4
+        rotX: -0.05
+        camera:
+          current: true
+      - id: sun
+        rotX: -0.95
+        rotY: 0.15
+        light:
+          kind: directional
+          intensity: 2.4
+          shadows: true
+      - id: base
+        "y": 0.35
+      - id: tip
+        "y": 1.35
+      - id: limb
+        "y": 0.85
+        scaleX: %g
+        scaleY: 0.55
+        scaleZ: 0.22
+        mesh: capsule
+        skin:
+          joints: [base, tip]
+          radius: 0.4
+          subdivisions: 16
+`, sceneformat.CurrentVersion, tc.scaleX)
+			doc, err := sceneformat.Parse([]byte(sceneYAML))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if len(built.Skins) != 1 || built.Skins[0].Drawable == nil || len(built.Skins[0].Drawable.Parts) != 1 {
+				t.Fatalf("unexpected envelope skin build: skins=%d", len(built.Skins))
+			}
+			part := &built.Skins[0].Drawable.Parts[0]
+			part.VertexColors = make([]math3d.Vec4, len(part.Mesh.Positions))
+			for i, p := range part.Mesh.Positions {
+				if p.Y < 0.85 {
+					part.VertexColors[i] = math3d.Vec4{X: 1, Y: 0.05, Z: 0.05, W: 1} // red lower half
+				} else {
+					part.VertexColors[i] = math3d.Vec4{X: 0.05, Y: 1, Z: 0.05, W: 1} // green upper half
+				}
+			}
+
+			cam, ok := built.ActiveCamera(float32(w) / float32(h))
+			if !ok {
+				t.Fatal("ActiveCamera returned false")
+			}
+			sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+			t.Cleanup(sr.Close)
+			r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+				Label:       "env-vc-" + tc.name,
+				DepthFormat: gpu.FormatDepth24Plus,
+			})
+			if err != nil {
+				t.Fatalf("NewRenderer: %v", err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			r.SetViewport(w, h)
+
+			// Bind pose: lower half red, upper half green, right side sky.
+			bindImg := renderFrame(t, sr, r, cam)
+			botBind := sampleWorld(bindImg, cam, math3d.Vec3{X: 0, Y: 0.45, Z: 0})
+			topBind := sampleWorld(bindImg, cam, math3d.Vec3{X: 0, Y: 1.25, Z: 0})
+			rightBind := sampleWorld(bindImg, cam, math3d.Vec3{X: 0.75, Y: 1.25, Z: 0})
+			if botBind.R <= botBind.G+50 || botBind.R <= botBind.B+50 {
+				t.Errorf("bind pose lower limb = %v, want strongly red", botBind)
+			}
+			if topBind.G <= topBind.R+50 || topBind.G <= topBind.B+50 {
+				t.Errorf("bind pose upper limb = %v, want strongly green", topBind)
+			}
+			if rightBind.G > 60 {
+				t.Errorf("bind pose right sky = %v, want dark background", rightBind)
+			}
+
+			// Pose tip joint to +X: upper green region moves right and retains green vertex color; lower red base stays red.
+			tipNode := built.Objects["tip"]
+			tipNode.SetLocal(math3d.Transform{Pos: math3d.Vec3{X: 0.75, Y: 1.35}, Rot: math3d.QuatIdentity(), Scale: math3d.Vec3One()})
+
+			posedImg := renderFrame(t, sr, r, cam)
+			botPosed := sampleWorld(posedImg, cam, math3d.Vec3{X: 0, Y: 0.40, Z: 0})
+			oldTopPosed := sampleWorld(posedImg, cam, math3d.Vec3{X: 0, Y: 1.30, Z: 0})
+			newTopPosed := sampleWorld(posedImg, cam, math3d.Vec3{X: 0.75, Y: 1.30, Z: 0})
+			if botPosed.R <= botPosed.G+50 || botPosed.R <= botPosed.B+50 {
+				t.Errorf("posed lower limb = %v, want strongly red", botPosed)
+			}
+			if oldTopPosed.G > 60 {
+				t.Errorf("posed old upper spot = %v, want dark background", oldTopPosed)
+			}
+			if newTopPosed.G <= newTopPosed.R+50 || newTopPosed.G <= newTopPosed.B+50 {
+				t.Errorf("posed new upper spot = %v, want strongly green", newTopPosed)
+			}
+
+			// Unlit shading also renders the posed vertex colors.
+			if err := r.SetShading(scenemodel.ShadingUnlit); err != nil {
+				t.Fatalf("SetShading(Unlit): %v", err)
+			}
+			unlitImg := renderFrame(t, sr, r, cam)
+			uBot := sampleWorld(unlitImg, cam, math3d.Vec3{X: 0, Y: 0.40, Z: 0})
+			uTop := sampleWorld(unlitImg, cam, math3d.Vec3{X: 0.75, Y: 1.30, Z: 0})
+			if uBot.R <= uBot.G+80 || uBot.R <= uBot.B+80 {
+				t.Errorf("unlit posed lower limb = %v, want strongly red", uBot)
+			}
+			if uTop.G <= uTop.R+80 || uTop.G <= uTop.B+80 {
+				t.Errorf("unlit posed upper limb = %v, want strongly green", uTop)
+			}
+		})
 	}
 }

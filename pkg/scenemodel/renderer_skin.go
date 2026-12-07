@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/render3d"
 )
 
-// partSkinState is what Renderer keeps to pose one skinned part. The part owns its mesh slot (meshResKey.skinned), whose vertex buffer poseSkinnedPart rewrites with the skinned vertices whenever the joint matrices change, so every pass that draws the mesh, the shadow passes included, draws the pose.
+// partSkinState is what Renderer keeps to pose one skinned part. The part owns its mesh slot (meshResKey.skinned), whose vertex buffers (sm.gpu, sm.colored and sm.outlineGPU when present) poseSkinnedPart rewrites with the skinned vertices whenever the joint matrices change, so every pass that draws the mesh, the shadow, SSR and vertex-colored passes included, draws the pose.
 type partSkinState struct {
 	// joints is the scratch the frame's joint matrices are computed into.
 	joints []math3d.Mat4
@@ -22,9 +22,12 @@ type partSkinState struct {
 	// lastNodeWorld tracks d.Node.WorldMatrix() at the last node-bounds sync for WorldSpace skins.
 	lastNodeWorld  math3d.Mat4
 	nodeWorldValid bool
-	// written is the mesh the skinned vertices were last written to; dirty reports that the pose changed since.
+	// written is the uncolored mesh the skinned vertices were last written to; dirty reports that the pose changed since.
 	written *render3d.GPUMesh
 	dirty   bool
+	// coloredWritten is the vertex-colored mesh the skinned vertices were last written to; coloredDirty reports that the pose changed since.
+	coloredWritten *render3d.GPUColoredMesh
+	coloredDirty   bool
 	// outlineWritten tracks the smoothed outline mesh last updated for this skinned part; outlineDirty reports that the pose changed since.
 	outlineWritten *render3d.GPUMesh
 	outlineDirty   bool
@@ -67,6 +70,7 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 		s.mirrored = d.Skin.WorldSpace && len(s.joints) > 0 && s.joints[0].Mat3().Det() < 0
 		s.valid = true
 		s.dirty = true
+		s.coloredDirty = true
 		s.outlineDirty = true
 		changed = true
 	}
@@ -75,7 +79,7 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 		sm = r.meshes[pr.meshSlot]
 	}
 	if writeGPU && sm != nil {
-		if gm := sm.gpu; gm != nil && (s.dirty || gm != s.written) {
+		if gm := sm.gpu; gm != nil && gm.Valid() && (s.dirty || gm != s.written) {
 			m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: p.Mesh.UVs}
 			s.verts = m.AppendVertexData(s.verts[:0])
 			if len(s.verts) > 0 {
@@ -83,6 +87,15 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 			}
 			s.written = gm
 			s.dirty = false
+		}
+		if gcm := sm.colored; gcm != nil && gcm.Valid() && (s.coloredDirty || gcm != s.coloredWritten) {
+			cm := render3d.ColoredMesh{Positions: s.pos, Normals: s.nrm, UVs: p.Mesh.UVs, Colors: p.VertexColors}
+			s.verts = cm.AppendVertexData(s.verts[:0])
+			if len(s.verts) > 0 {
+				r.dev.WriteBuffer(gcm.VertexBuffer(), 0, s.verts)
+			}
+			s.coloredWritten = gcm
+			s.coloredDirty = false
 		}
 		if om := sm.outlineGPU; om != nil && om.Valid() && (s.outlineDirty || om != s.outlineWritten) {
 			m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: p.Mesh.UVs, Indices: p.Mesh.Indices}

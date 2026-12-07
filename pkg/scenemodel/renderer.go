@@ -2651,7 +2651,7 @@ const (
 	mirroredPipeline = 8
 	// lmMirroredPipeline is the mirrored bit in r.lmPipes and r.normalPipes (litPipeIndex space).
 	lmMirroredPipeline = 4
-	// coloredPipelineBit is bit 8 of PipelineID, set for rigid parts carrying glTF COLOR_0 vertex colors (drawn with render3d.ColoredVertexLayout).
+	// coloredPipelineBit is bit 8 of PipelineID, set for parts carrying linear RGBA vertex colors (drawn with render3d.ColoredVertexLayout).
 	coloredPipelineBit uint32 = 256
 	// featurePipelineBit is bit 10 of PipelineID (after toonPipelineBit = 512), set for non-lightmapped, non-transmissive, non-toon lit parts whose material enables rim, backlight or anisotropy; Renderer draws them in ShadingLit with featurePipes (or their colored/normal-mapped variants) and ignores the bit in non-lit shadings.
 	featurePipelineBit uint32 = 1024
