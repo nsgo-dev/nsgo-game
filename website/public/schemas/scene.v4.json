@@ -3967,7 +3967,7 @@
           ]
         },
         "skin": {
-          "description": "Skin optionally skins this object's built-in Mesh or CSG root geometry to scene joint objects with automatic envelope weights computed by package scenemodel. Cannot be combined with Model, GridMap or Terrain. Version 4.",
+          "description": "Skin optionally skins this object's built-in Mesh, Model (optionally narrowed with ModelMesh or ModelNode), or CSG root geometry to scene joint objects with automatic envelope weights computed by package scenemodel. Cannot be combined with GridMap or Terrain, or with a model that already defines a glTF skin. Version 4.",
           "allOf": [
             {
               "$ref": "#/definitions/SkinDoc"
@@ -5901,7 +5901,7 @@
       "additionalProperties": false
     },
     "SkinDoc": {
-      "description": "SkinDoc binds a built-in 3D primitive (ObjectDoc.Mesh) or CSG root (ObjectDoc.CSG) to a list of scene joint objects using automatic envelope weights computed by package scenemodel (ObjectDoc.Skin). Version 4.",
+      "description": "SkinDoc binds a built-in 3D primitive (ObjectDoc.Mesh), a glTF model (ObjectDoc.Model, optionally narrowed with ObjectDoc.ModelMesh or ObjectDoc.ModelNode), or a CSG root (ObjectDoc.CSG) to a list of scene joint objects using automatic envelope weights computed by package scenemodel (ObjectDoc.Skin). Version 4.",
       "type": "object",
       "properties": {
         "joints": {
