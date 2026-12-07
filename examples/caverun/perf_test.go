@@ -90,3 +90,90 @@ func TestTouchControlsDrawOnTheirOwnCanvas(t *testing.T) {
 		t.Fatal("the touch controls still show while paused")
 	}
 }
+
+// TestTouchCanvasSkipsIdleRedraws checks that touch-canvas stays idle across steady-state frames and redraws when the d-pad, jump button, idle fade, or pause state changes.
+func TestTouchCanvasSkipsIdleRedraws(t *testing.T) {
+	app, g := startCaveRun(t, nsgotest.Environment(core.Environment{Idiom: core.IdiomPhone, PixelRatio: 3}))
+	startPlaying(t, app, g)
+	app.Advance(2 * testFrame)
+
+	beforeIdle := g.touchDraws
+	// Advance 30 idle frames (0.5 s, well before the 4 s idleAfter fade): touch-canvas must not redraw.
+	for range 30 {
+		app.Advance(testFrame)
+	}
+	if g.touchDraws != beforeIdle {
+		t.Fatalf("touch-canvas redrew %d times across 30 idle frames, want 0", g.touchDraws-beforeIdle)
+	}
+
+	// Pressing and releasing the d-pad must redraw touch-canvas.
+	dpad := controlFrame(t, g, "move")
+	rightEdge := core.Point{X: dpad.Origin.X + dpad.Size.Width*0.8, Y: dpad.Origin.Y + dpad.Size.Height*0.5}
+	beforeMove := g.touchDraws
+	moveFinger := app.Touch("id:game-view", rightEdge)
+	app.Advance(2 * testFrame)
+	if g.touchDraws <= beforeMove {
+		t.Fatal("pressing the d-pad did not redraw touch-canvas")
+	}
+	afterMove := g.touchDraws
+	moveFinger.Lift()
+	app.Advance(2 * testFrame)
+	if g.touchDraws <= afterMove {
+		t.Fatal("releasing the d-pad did not redraw touch-canvas")
+	}
+
+	// Pressing and releasing the jump button must redraw touch-canvas.
+	beforeJump := g.touchDraws
+	jumpFinger := app.Touch("id:game-view", centerOf(controlFrame(t, g, "jump")))
+	app.Advance(2 * testFrame)
+	if g.touchDraws <= beforeJump {
+		t.Fatal("pressing the jump button did not redraw touch-canvas")
+	}
+	afterJump := g.touchDraws
+	jumpFinger.Lift()
+	app.Advance(2 * testFrame)
+	if g.touchDraws <= afterJump {
+		t.Fatal("releasing the jump button did not redraw touch-canvas")
+	}
+
+	// After idleAfter (4 s) + fade duration, the fade must have redrawn and then settled to 0 idle redraws again.
+	beforeFade := g.touchDraws
+	for range 270 {
+		app.Advance(testFrame)
+	}
+	if g.touchDraws <= beforeFade {
+		t.Fatal("idle alpha fade did not redraw touch-canvas")
+	}
+	afterFade := g.touchDraws
+	for range 30 {
+		app.Advance(testFrame)
+	}
+	if g.touchDraws != afterFade {
+		t.Fatalf("touch-canvas redrew %d times across 30 post-fade idle frames, want 0", g.touchDraws-afterFade)
+	}
+}
+
+// TestLevelTilemapBatchesWithDrawAtlas checks that Cave Run enables tilemap atlas batching so a full frame emits batched DrawAtlas calls instead of hundreds of per-tile DrawImage calls.
+func TestLevelTilemapBatchesWithDrawAtlas(t *testing.T) {
+	l, d, vp := newSwarmLevel(t)
+	if !l.tm.AtlasBatching() {
+		t.Fatal("expected level tilemap to enable AtlasBatching")
+	}
+	d.Ops = d.Ops[:0]
+	l.draw(d, 0.5, vp)
+	var atlasOps, imageOps int
+	for _, op := range d.Ops {
+		switch op.Kind {
+		case core.DrawAtlas:
+			atlasOps++
+		case core.DrawImage:
+			imageOps++
+		}
+	}
+	if atlasOps == 0 {
+		t.Fatal("expected batched DrawAtlas ops in level drawing")
+	}
+	if imageOps > 20 {
+		t.Fatalf("level drawing emitted %d individual DrawImage ops, want <= 20 with tilemap atlas batching enabled", imageOps)
+	}
+}

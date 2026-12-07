@@ -55,6 +55,13 @@ const (
 // stickDeadZone is the left stick deflection below which the explorer stands still.
 const stickDeadZone = 0.3
 
+type touchVisualState struct {
+	visible bool
+	alpha   float32
+	dpad    input.DPadDirection
+	jump    bool
+}
+
 type caveRun struct {
 	cx       *core.Scope
 	env      *core.Env
@@ -99,6 +106,8 @@ type caveRun struct {
 	totalGems   *core.Signal[int]
 	score       *core.Signal[int]
 	frameTick   *core.Signal[int]
+	touchState  *core.Signal[touchVisualState]
+	touchDraws  int
 	// Session records release-safe frame and runtime metrics for this play session.
 	Session *sessionstats.Recorder
 	// swarm is whether the 1000-firefly stress swarm is on; it stays on across restarts. sprites is how many sprites the level draws.
@@ -150,6 +159,7 @@ func newCaveRun(cx *core.Scope) (*caveRun, error) {
 		totalGems:    core.NewSignal(cx, 0),
 		score:        core.NewSignal(cx, 0),
 		frameTick:    core.NewSignal(cx, 0),
+		touchState:   core.NewSignal(cx, touchVisualState{}),
 		viewSize:     core.NewSignal(cx, core.Size{}),
 		Session:      sessionstats.New(time.Second / 60),
 		swarm:        core.NewSignal(cx, false),
@@ -571,9 +581,30 @@ func (g *caveRun) syncImmersive() {
 	g.loop.Immersive = g.phase.Get() == phasePlaying && !g.paused.Get() && !g.settingsOpen.Get()
 }
 
+func (g *caveRun) currentTouchVisual() touchVisualState {
+	if g.touch == nil {
+		return touchVisualState{}
+	}
+	var dpad input.DPadDirection
+	if p := g.touch.DPad("move"); p != nil {
+		dpad = p.Direction()
+	}
+	var jump bool
+	if b := g.touch.Button("jump"); b != nil {
+		jump = b.Held() || b.Pressed()
+	}
+	return touchVisualState{
+		visible: g.touch.Visible(),
+		alpha:   g.touch.Alpha(),
+		dpad:    dpad,
+		jump:    jump,
+	}
+}
+
 func (g *caveRun) onLoopDraw(alpha float64) {
 	g.alpha = alpha
 	g.frameTick.Update(func(n int) int { return n + 1 })
+	g.touchState.Set(g.currentTouchVisual())
 }
 
 // effectiveViewport returns the viewport used to render and hit-test a view of size. On touch-first devices (phones or coarse pointers) or whenever whole-integer scaling would drop below 2x (such as a landscape phone browser whose height is under 360 pt), it relaxes IntegerScale to fractional ModeFit so the playfield fills the view height instead of shrinking to 1x; drawCanvas disables image smoothing so pixel art stays crisp.
@@ -622,8 +653,10 @@ func (g *caveRun) canvasResolution() float32 {
 
 // drawTouchControls draws the on-screen controls in the view's points, over the letterbox, while the game is played. They have a canvas of their own at the screen's density, as they are vector shapes that the game canvas's reduced resolution would make blocky.
 func (g *caveRun) drawTouchControls(d *core.Drawing, size core.Size) {
-	// Redraw with the game loop's frames, which fade and press the controls.
-	_ = g.frameTick.Get()
+	// Subscribe only to visual touch state so the full-density overlay canvas does not re-rasterize or rebuild accessibility nodes on idle frames (see https://github.com/nsgo-dev/nsgo/issues/3319).
+	_ = g.touchState.Get()
+	_ = g.viewSize.Get()
+	g.touchDraws++
 	g.touch.Resize(size, g.env.SafeArea())
 	if g.phase.Get() == phasePlaying && !g.paused.Get() {
 		g.touch.Draw(d)

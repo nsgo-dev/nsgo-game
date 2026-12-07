@@ -140,6 +140,7 @@ func newLevelState(assets *gameAssets, cb levelCallbacks) (*levelState, error) {
 	if err != nil {
 		return nil, err
 	}
+	tm.SetAtlasBatching(true)
 
 	wb := tm.WorldBounds()
 	l := &levelState{

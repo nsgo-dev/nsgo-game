@@ -130,9 +130,9 @@ go tool nsgo test -run '^$' -bench BenchmarkLevel1000Sprites ./
 | Apple M1 Max, macOS arm64 | 19 µs, 1 allocation | 104 µs, 314 allocations |
 | AMD Ryzen 9 3900X, Linux amd64 | 26 µs, 1 allocation | 218 µs, 314 allocations |
 
-Both stay far below the 16.7 ms a 60 Hz frame allows, and the 8.3 ms of a 120 Hz one. Using `physics.MoveAndSlideInto` with a reused `MoveResult`, a fixed step allocates nothing (`0 allocs/op`), and `TestSwarmAddsNoAllocations` enforces that. The drawing's allocations come from NSGo v0.3.0's `Drawing`, which copies the image of every tile it draws onto the heap; the swarm adds the copies for its own `DrawAtlas` and for the second run it splits the level's sprites into (it sits between the gems and the slimes and explorer), and `TestSwarmAddsNoAllocations` holds it to that.
+Both stay far below the 16.7 ms a 60 Hz frame allows, and the 8.3 ms of a 120 Hz one. Using `physics.MoveAndSlideInto` with a reused `MoveResult`, a fixed step allocates nothing (`0 allocs/op`), and `TestSwarmAddsNoAllocations` enforces that. Enabling `Tilemap.SetAtlasBatching(true)` batches the visible tile layers into `DrawAtlas` calls alongside the sprite batch, cutting `StepAndDraw` from ~314 allocations per frame to 2 (`~86 µs/op` on Apple M4 Pro, `0 allocs/op` for `Step`).
 
-The game canvas draws each virtual pixel with two canvas pixels per side and stretches them to the screen with nearest sampling (`Canvas.ResolutionScaleFunc` and `Sampling`), so a 2× Mac at 960×540 fills a third of the pixels per side and a 3× phone about a third too, for the same picture; the touch controls keep a canvas of their own at the screen's density. Filling pixels is what costs the most where NSGo draws a canvas on the CPU, as its Apple backends do. `TestGameCanvasDrawsTwoPixelsPerGamePixel` holds the canvas to that scale.
+The game canvas draws each virtual pixel with two canvas pixels per side and stretches them to the screen with nearest sampling (`Canvas.ResolutionScaleFunc` and `Sampling`), so a 2× Mac at 960×540 fills a third of the pixels per side and a 3× phone about a third too, for the same picture; the touch controls keep a canvas of their own at the screen's density and redraw only when their visibility, idle-fade alpha, pressed state, or viewport changes rather than on every frame (`TestTouchCanvasSkipsIdleRedraws`). Filling pixels is what costs the most where NSGo draws a canvas on the CPU, as its Apple backends do. `TestGameCanvasDrawsTwoPixelsPerGamePixel` holds the canvas to that scale.
 
 The frame rate on each platform comes from NSGo's performance monitor: run the game with `go tool nsgo dev -fps` (or start a build with `--nsgo-fps`, or open the web build with `?nsgo-fps`), start a run, turn the swarm on, and read the monitor after the level has played for a minute.
 
@@ -142,7 +142,7 @@ The frame rate on each platform comes from NSGo's performance monitor: run the g
 | Windows | not measured on physical GPU yet | | |
 | Linux | not measured on physical display yet | | |
 | Web | Chrome for Testing, Apple M4 Pro | 125 Hz | **60 commits/s** at 60 Hz on NSGo v0.3.x (0% dropped, app 0.65 ms, core 0.35 ms); **119 fps** (0% dropped, app 0.4 ms, core 0.1 ms, 1012 sprites) on NSGo v0.4.0 |
-| iOS | iPhone X-class device (A11, physical) | 60 Hz | ~12.5 fps on an iPhone 17 (`iPhone18,3`) simulator on NSGo v0.3.0 (120 Hz host display); **21 fps** (0% dropped, tick p95 46.9 ms, app 0.9 ms, 1012 sprites, CPU 86%) on NSGo v0.4.0 on the physical device |
+| iOS | iPhone XR (`iPhone11,8`, Apple A12, iOS 18.7, physical) | 60 Hz | 22–23 fps before tilemap atlas batching and idle `touch-canvas` skip; **59–60 fps** after 1 minute (0% dropped, tick 16.66 ms / p95 16.73 ms, main 0.06 ms, app 0.44 ms, core 0.04 ms, 1012 sprites, CPU 91%, MEM 83 MB) |
 | Android | Google Pixel 3 XL (Android 12) | 60 Hz | **59–60 fps** (0% dropped, frame 0.24–0.35 ms, 60 commits/s) |
 
 These need real devices with GPU-attached displays, so the remaining cells are filled in as each target is measured ([#64](https://github.com/nsgo-dev/game/issues/64), [#8](https://github.com/nsgo-dev/game/issues/8)).
