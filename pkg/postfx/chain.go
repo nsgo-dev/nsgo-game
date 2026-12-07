@@ -19,7 +19,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -32,7 +31,7 @@ type Effect struct {
 	Source string
 	// Reference draws the effect on the CPU for Chain.Reference: the premultiplied color, red, green, blue and alpha from 0 to 1, of the frame's point (x, y) given the pass before it and the effect's uniforms, by the names its source declares, as Chain.Reference is given them (Float reads a number). A uniform left out is 0, as on the GPU. It is nil for an effect that has none, which a chain draws on the GPU only.
 	Reference func(in Input, u core.Uniforms, x, y float64) [4]float64
-	// Texture is the effect's extra texture, read in its source with Texture(pos) and TextureSize(), and in its Reference with Input.TextureAt and Input.TextureSize. View binds it automatically and may replace it via View.Textures or View.TexturesFunc.
+	// Texture is the effect's extra texture, read in its source with Texture(pos) and TextureSize(), and in its Reference with Input.TextureAt and Input.TextureSize. View, Over and OverScreen bind it automatically and may replace it via their Textures or TexturesFunc fields.
 	Texture core.ImageSource
 	// MaxSampleOffset is how far beyond each side of the box, in points, the effect reads from its input. Over and OverScreen sum this reach across the chain (and include static numeric Radius for Bloom and Amplitude for ShakeEffect) to size the captured picture's overflow margin. Must be finite and non-negative.
 	MaxSampleOffset float64
@@ -46,10 +45,6 @@ type Chain struct {
 	uniforms []map[string]bool
 	texSlots []int
 	texCount int
-
-	wgslOnce sync.Once
-	wgslSrc  string
-	wgslProg *core.ShaderProgram
 }
 
 // The names an effect's source declares or reads that the chain gives meaning to.
@@ -197,8 +192,8 @@ func (c *Chain) HasTexture(i int) bool {
 	return i >= 0 && i < len(c.texSlots) && c.texSlots[i] > 0
 }
 
-// Images returns the shader's Images slice for frame (image0) and each textured effect's image (image1 through image3 in chain order). A non-zero entry in perEffect[i] replaces effect i's own Texture. It panics when perEffect has more entries than the chain has effects, or when a non-zero entry targets an effect that reads no texture.
-func (c *Chain) Images(frame core.ImageSource, perEffect []core.ImageSource) []core.ImageSource {
+// EffectImages returns the auxiliary Images slice (image1 through image3 in chain order) for core.ShaderEffect and core.ScreenEffect, where image0 is the captured children or surface. A non-zero entry in perEffect[i] replaces effect i's own Texture. Returns nil when the chain has no textured effects. It panics when perEffect has more entries than the chain has effects, or when a non-zero entry targets an effect that reads no texture.
+func (c *Chain) EffectImages(perEffect []core.ImageSource) []core.ImageSource {
 	if len(perEffect) > len(c.effects) {
 		panic(fmt.Sprintf("postfx: textures for %d effects, but the chain has %d", len(perEffect), len(c.effects)))
 	}
@@ -207,8 +202,10 @@ func (c *Chain) Images(frame core.ImageSource, perEffect []core.ImageSource) []c
 			panic(fmt.Sprintf("postfx: %s reads no texture", c.effects[i].label(i)))
 		}
 	}
-	out := make([]core.ImageSource, 1+c.texCount)
-	out[0] = frame
+	if c.texCount == 0 {
+		return nil
+	}
+	out := make([]core.ImageSource, c.texCount)
 	for i, slot := range c.texSlots {
 		if slot == 0 {
 			continue
@@ -217,8 +214,17 @@ func (c *Chain) Images(frame core.ImageSource, perEffect []core.ImageSource) []c
 		if i < len(perEffect) && !isZeroImageSource(perEffect[i]) {
 			src = perEffect[i]
 		}
-		out[slot] = src
+		out[slot-1] = src
 	}
+	return out
+}
+
+// Images returns the shader's Images slice for frame (image0) and each textured effect's image (image1 through image3 in chain order). A non-zero entry in perEffect[i] replaces effect i's own Texture. It panics when perEffect has more entries than the chain has effects, or when a non-zero entry targets an effect that reads no texture.
+func (c *Chain) Images(frame core.ImageSource, perEffect []core.ImageSource) []core.ImageSource {
+	aux := c.EffectImages(perEffect)
+	out := make([]core.ImageSource, 1+len(aux))
+	out[0] = frame
+	copy(out[1:], aux)
 	return out
 }
 

@@ -15,7 +15,7 @@ import (
 
 	"github.com/nsgo-dev/game/internal/semver"
 	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/nsgo/tsx/pkg"
+	"github.com/nsgo-dev/nsgo-tsx/pkg"
 	"go.yaml.in/yaml/v3"
 )
 

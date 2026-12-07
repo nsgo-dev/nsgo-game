@@ -34,9 +34,9 @@ return core.View{
 ```
 
 - **Whole surface (`OverScreen`)**: place `postfx.OverScreen{Chain: chain, Uniforms: uniforms}` anywhere in the tree to post-process the entire window surface through `core.ScreenEffect`, for transitions or global accessibility looks such as `ColorVisionEffect`.
+- **Full Kage and auxiliary textures (`Textures` / `TexturesFunc`)**: `Over` and `OverScreen` run the chain's compiled Kage program directly (`Chain.Program()`), so every chain `View` runs works over a canvas subtree or the whole surface — built-in non-textured effects, textured built-ins (`PaletteSwap`, `PaletteRamp`), custom Kage effects (`Compile`), and multi-pass fused chains mixing all of them. `Effect.Texture` binds automatically to `image1`–`image3` (`image0` is the captured children or surface); set `Over.Textures`/`Over.TexturesFunc` or `OverScreen.Textures`/`OverScreen.TexturesFunc` to replace textures per view without recompiling, or call `Chain.EffectImages` when building a `core.ShaderEffect` or `core.ScreenEffect` yourself. Set `OnError` to observe shader errors or unsupported platforms (`errors.ErrUnsupported`). A `nil` or empty chain leaves `Program` nil so no offscreen picture is captured.
 - **Sample reach (`MaxSampleOffset`)**: passes that read neighboring pixels (such as `ShakeEffect`, `Bloom`, or a custom blur) expand the captured picture margin by `MaxSampleOffset` points. `Chain.MaxSampleOffset(uniforms)` sums each effect's `Effect.MaxSampleOffset` together with static numeric `Amplitude` (`ShakeEffect`) and `Radius` (`Bloom`), and `Over`/`OverScreen` automatically use at least that reach. When an animated node drives `Amplitude` or `Radius` (as `NewShake` does), set `Over.MaxSampleOffset` or `Effect.MaxSampleOffset` to the peak offset.
 - **Targets and phone cost**: macOS, iOS, Windows, Linux, Android and Web picture the subtree or surface and run the effect on the GPU. HarmonyOS and mini programs do not picture views for shader effects and show the children unchanged. Capturing a view allocates and renders an offscreen picture every frame the children redraw; on mobile GPUs keep `Over` scoped to the gameplay canvas (not the whole UI), keep chains short, and stop or bypass heavy effects on low quality presets.
-- **Current Kage bridge boundary**: chains built from the non-textured built-in effects (`Bloom`, `CRT`, `LensDistortionEffect`, `ChromaticAberrationEffect`, `FilmGrainEffect`, `VignetteEffect`, `FlashEffect`, `ShakeEffect`, `ColorVisionEffect`) compile to a fused WGSL program and run in `Over` and `OverScreen` today. Chains that include custom Kage effects or textured effects (`PaletteSwap`, `PaletteRamp`) leave children unchanged in `Over` and `OverScreen` until NSGo supports Kage programs and extra textures in `core.ShaderEffect` and `core.ScreenEffect` ([nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686)); `postfx.View` runs every Kage and textured chain over a pixel buffer.
 
 [`examples/starburst`](../../examples/starburst/README.md) wraps its `sprite.Batch` arena canvas in `postfx.Over` with `ShakeEffect` and `FlashEffect` while keeping the HUD and touch controls responsive.
 
@@ -157,7 +157,7 @@ postfx.View{
 
 ## Lens distortion, chromatic aberration and film grain
 
-Three camera-look finishing effects ship with CPU `Reference` functions, fused WGSL support in `Over` and `OverScreen`, and animated uniforms (`core.AnimatedNode`):
+Three camera-look finishing effects ship with CPU `Reference` functions, `Over` and `OverScreen` support, and animated uniforms (`core.AnimatedNode`):
 
 | Effect | Uniforms | What it draws |
 | --- | --- | --- |
@@ -270,7 +270,7 @@ return postfx.View{
 
 - Colors stay premultiplied: a matched pixel's alpha multiplies the target palette entry's premultiplied color, so translucent sprites keep their alpha and a palette entry may be translucent or transparent.
 - Animate `Amount` or `Row` with a `core.AnimatedNode` to fade or crossfade palettes on the frame clock with no texture re-upload.
-- To replace a textured effect's image per view without recompiling the chain, set `View.Textures` or `View.TexturesFunc` (or call `Chain.Images` when building a `core.Shader` yourself, and `Chain.ReferenceWithTextures` in headless tests).
+- To replace a textured effect's image per view without recompiling the chain, set `Textures` or `TexturesFunc` on `View`, `Over` or `OverScreen` (or call `Chain.Images` when building a `core.Shader` yourself, `Chain.EffectImages` when building a `core.ShaderEffect`/`core.ScreenEffect`, and `Chain.ReferenceWithTextures` in headless tests).
 
 ## Color-vision filter
 

@@ -6,7 +6,7 @@ tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
 require (
 	github.com/nsgo-dev/game v0.0.0
-	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261204.0.20261204145036-93838ced2df3
+	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261207.0.20261207135028-00d727866701
 )
 
 require (
@@ -23,6 +23,7 @@ require (
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/licenseclassifier/v2 v2.0.0 // indirect
 	github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 // indirect
+	github.com/hschendel/stl v1.0.5 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.9.0 // indirect
@@ -32,6 +33,7 @@ require (
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/sergi/go-diff v1.4.5 // indirect
+	github.com/udhos/gwob v1.1.0 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect

@@ -56,6 +56,8 @@ github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqf
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50/go.mod h1:yUo1AMMpsPIDFGuwDK8nLcf8+vvAd5l2O6JDZ6hpwrM=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+github.com/hschendel/stl v1.0.5 h1:cRzVlq0zvjnSkdrRYz2vvrNnyv6H6fk/411ntjhZU5k=
+github.com/hschendel/stl v1.0.5/go.mod h1:3tNiT0HbB1jTtpawGklGQOBnWbaSCdpVKxA2+8DuERc=
 github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
 github.com/jackc/pgpassfile v1.0.0/go.mod h1:CEx0iS5ambNFdcRtxPj5JhEz+xB6uRky5eyVu/W2HEg=
 github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 h1:iCEnooe7UlwOQYpKFhBabPMi4aNAfoODPEFNiAnClxo=
@@ -77,8 +79,10 @@ github.com/modelcontextprotocol/go-sdk v1.9.0 h1:XVjBrIMg82x7ff2bqwSPgRThLp4TC1l
 github.com/modelcontextprotocol/go-sdk v1.9.0/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
 github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL47Hk=
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
-github.com/nsgo-dev/nsgo v0.5.1-nightly.20261204.0.20261204145036-93838ced2df3 h1:ZvzUsYG6O78XxeIJ41TMBZUWh+8l3Bz+EYAy3bhRgYU=
-github.com/nsgo-dev/nsgo v0.5.1-nightly.20261204.0.20261204145036-93838ced2df3/go.mod h1:iSNnO4UtAhmyY1/Ob1GhDyVV5v8x0UqU7WrCBIYPWxM=
+github.com/nsgo-dev/nsgo v0.5.1-nightly.20261207.0.20261207135028-00d727866701 h1:VfsKomZr7qJEdonOUvTPn3usz8by4hbik0sfV7s3IaY=
+github.com/nsgo-dev/nsgo v0.5.1-nightly.20261207.0.20261207135028-00d727866701/go.mod h1:UFbd8I9VCnbwPS/Wg1Fd6Iy6Xt9wEmMHeEIh8CbfLIY=
+github.com/nsgo-dev/nsgo-tsx v0.0.0-20261205090129-81e17f4b736d h1:kfstdVjIjsBtX0gjNTrjJON9LHrkFequDY+KMuuPoHc=
+github.com/nsgo-dev/nsgo-tsx v0.0.0-20261205090129-81e17f4b736d/go.mod h1:3qonG1dL3AMtfxgAdJd8nWVi+QX+4ffkkLLj6rDGh14=
 github.com/pb33f/go-yaml v0.2.0 h1:t9fYMVk2BGlBIu6L07gryB+gOWt8rjEJO7e/jdBSqCo=
 github.com/pb33f/go-yaml v0.2.0/go.mod h1:QvWdkHP5VjFYAeHMQUkaPQqREaQnBNOXmWzAjNrnSdo=
 github.com/pb33f/jsonpath v0.8.5 h1:wsbwJbz6MPUTy5fAtiIlOyQb3oblaa5M7qjtdz6orPw=
@@ -113,6 +117,8 @@ github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+
 github.com/stretchr/testify v1.4.0/go.mod h1:j7eGeouHqKxXV5pUuKE4zz7dFj8WfuZ+81PSLYec5m4=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
+github.com/udhos/gwob v1.1.0 h1:LEiSk28xcOJq/L1s5cZ/Sv5jFjMIdRVL0zpABJ6b0j0=
+github.com/udhos/gwob v1.1.0/go.mod h1:amyhkwmpH6a3mVjsi/caCNI3zMiw5blaYf6yD7qh7Hc=
 github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
 github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
 github.com/yosida95/uritemplate/v3 v3.0.2 h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4=

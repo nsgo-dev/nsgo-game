@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-tsx"
+	"github.com/nsgo-dev/nsgo-tsx/bundler"
+	"github.com/nsgo-dev/nsgo-tsx/pkg"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/tsx"
-	"github.com/nsgo-dev/nsgo/tsx/bundler"
-	"github.com/nsgo-dev/nsgo/tsx/pkg"
 )
 
 const (

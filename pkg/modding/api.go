@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-tsx"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/tsx"
 )
 
 // GameModule is the module specifier mods import to reach the sandboxed game API:

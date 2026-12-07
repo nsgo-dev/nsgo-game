@@ -34,6 +34,8 @@ func In(locale string) Messages { return Messages{lang: Catalog.Match(locale)} }
 // For returns the messages in the language the app shows under cx
 // (i18n.Language), their times as the user reads them; a binding that
 // says them follows both as they change.
+//
+//go:noinline
 func For(cx *core.Scope) Messages {
 	msgs := In(i18n.Language(cx))
 	msgs.hc = cx.Env().LocaleSettings().HourCycle
@@ -397,258 +399,16 @@ var keyOfText = [numTexts]string{
 }
 
 // textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts(""+
-	"Operator Console"+
-	"Operator console"+
-	"Loading…"+
-	"The session ended; sign in again."+
-	"Your role does not allow this."+
-	"Not found."+
-	"Dismiss"+
-	"Operator"+
-	"Password"+
-	"TOTP code"+
-	"Only if your operator requires one"+
-	"Sign in"+
-	"Signing in…"+
-	"Sign out"+
-	"Services"+
-	"Not signed in"+
-	"Accounts"+
-	"Cloud save"+
-	"Leaderboards"+
-	"Game server"+
-	"Dashboard"+
-	"Players"+
-	"Cloud save"+
-	"Leaderboards"+
-	"Live server"+
-	"Audit log"+
-	"Operators"+
-	"Reason"+
-	"Why, for the audit log"+
-	"Until"+
-	"RFC 3339 time such as 2026-12-31T00:00:00Z, or empty for no end"+
-	"Cancel"+
-	"Search"+
-	"Account"+
-	"Email prefix, provider:subject, or account ID prefix"+
-	"No account matches."+
-	"Results"+
-	"Open"+
-	"Back"+
-	"Active"+
-	"Suspended"+
-	"Account"+
-	"Suspension"+
-	"Identities"+
-	"Sessions"+
-	"Saves"+
-	"Scores"+
-	"Account"+
-	"Email"+
-	"Created"+
-	"Status"+
-	"Guest"+
-	"Slot"+
-	"Version"+
-	"Size"+
-	"Hash"+
-	"Board"+
-	"Rank"+
-	"Score"+
-	"Reset"+
-	"Entries"+
-	"Hidden"+
-	"Match"+
-	"Tick rate"+
-	"Ticks"+
-	"Overruns"+
-	"Room"+
-	"State"+
-	"Members"+
-	"Peer"+
-	"Inbox"+
-	"Time"+
-	"Actor"+
-	"Action"+
-	"Subject"+
-	"Details"+
-	"Role"+
-	"Permissions"+
-	"TOTP"+
-	"Yes"+
-	"No"+
-	"Export"+
-	"Delete"+
-	"Delete account"+
-	"Suspend"+
-	"Lift suspension"+
-	"No identities."+
-	"Unlink"+
-	"Revoke sessions"+
-	"Revoke"+
-	"No slots."+
-	"Open in cloud save"+
-	"Account ID"+
-	"Versions"+
-	"Download"+
-	"Restore"+
-	"No boards."+
-	"Boards"+
-	"Entries"+
-	"Reset"+
-	"Current period"+
-	"No entries."+
-	"Delete entry"+
-	"Hide"+
-	"Unhide"+
-	"Hidden"+
-	"Ready"+
-	"Not ready"+
-	"Goroutines"+
-	"Heap in use"+
-	"Garbage collections"+
-	"Total GC pause"+
-	"Refresh"+
-	"Runtime"+
-	"Matches"+
-	"Rooms"+
-	"Peers"+
-	"From"+
-	"To"+
-	"No records."+
-	"Records"+
-	"More"+
-	"Read-only. Operators and roles change in operators.yaml, through review."+
-	"Operators"+
-	"Roles",
+var textsEn = i18n.NewTexts("Operator ConsoleOperator consoleLoading…The session ended; sign in again.Your role does not allow this.Not found.DismissOperatorPasswordTOTP codeOnly if your operator requires oneSign inSigning in…Sign outServicesNot signed inAccountsCloud saveLeaderboardsGame serverDashboardPlayersCloud saveLeaderboardsLive serverAudit logOperatorsReasonWhy, for the audit logUntilRFC 3339 time such as 2026-12-31T00:00:00Z, or empty for no endCancelSearchAccountEmail prefix, provider:subject, or account ID prefixNo account matches.ResultsOpenBackActiveSuspendedAccountSuspensionIdentitiesSessionsSavesScoresAccountEmailCreatedStatusGuestSlotVersionSizeHashBoardRankScoreResetEntriesHiddenMatchTick rateTicksOverrunsRoomStateMembersPeerInboxTimeActorActionSubjectDetailsRolePermissionsTOTPYesNoExportDeleteDelete accountSuspendLift suspensionNo identities.UnlinkRevoke sessionsRevokeNo slots.Open in cloud saveAccount IDVersionsDownloadRestoreNo boards.BoardsEntriesResetCurrent periodNo entries.Delete entryHideUnhideHiddenReadyNot readyGoroutinesHeap in useGarbage collectionsTotal GC pauseRefreshRuntimeMatchesRoomsPeersFromToNo records.RecordsMoreRead-only. Operators and roles change in operators.yaml, through review.OperatorsRoles",
 	[]uint16{
-		16,
-		16,
-		10,
-		33,
-		30,
-		10,
-		7,
-		8,
-		8,
-		9,
-		34,
-		7,
-		13,
-		8,
-		8,
-		13,
-		8,
-		10,
-		12,
-		11,
-		9,
-		7,
-		10,
-		12,
-		11,
-		9,
-		9,
-		6,
-		22,
-		5,
-		63,
-		6,
-		6,
-		7,
-		52,
-		19,
-		7,
-		4,
-		4,
-		6,
-		9,
-		7,
-		10,
-		10,
-		8,
-		5,
-		6,
-		7,
-		5,
-		7,
-		6,
-		5,
-		4,
-		7,
-		4,
-		4,
-		5,
-		4,
-		5,
-		5,
-		7,
-		6,
-		5,
-		9,
-		5,
-		8,
-		4,
-		5,
-		7,
-		4,
-		5,
-		4,
-		5,
-		6,
-		7,
-		7,
-		4,
-		11,
-		4,
-		3,
-		2,
-		6,
-		6,
-		14,
-		7,
-		15,
-		14,
-		6,
-		15,
-		6,
-		9,
-		18,
-		10,
-		8,
-		8,
-		7,
-		10,
-		6,
-		7,
-		5,
-		14,
-		11,
-		12,
-		4,
-		6,
-		6,
-		5,
-		9,
-		10,
-		11,
-		19,
-		14,
-		7,
-		7,
-		7,
-		5,
-		5,
-		4,
-		2,
-		11,
-		7,
-		4,
-		72,
-		9,
-		5,
+		16, 16, 10, 33, 30, 10, 7, 8, 8, 9, 34, 7, 13, 8, 8, 13,
+		8, 10, 12, 11, 9, 7, 10, 12, 11, 9, 9, 6, 22, 5, 63, 6,
+		6, 7, 52, 19, 7, 4, 4, 6, 9, 7, 10, 10, 8, 5, 6, 7,
+		5, 7, 6, 5, 4, 7, 4, 4, 5, 4, 5, 5, 7, 6, 5, 9,
+		5, 8, 4, 5, 7, 4, 5, 4, 5, 6, 7, 7, 4, 11, 4, 3,
+		2, 6, 6, 14, 7, 15, 14, 6, 15, 6, 9, 18, 10, 8, 8, 7,
+		10, 6, 7, 5, 14, 11, 12, 4, 6, 6, 5, 9, 10, 11, 19, 14,
+		7, 7, 7, 5, 5, 4, 2, 11, 7, 4, 72, 9, 5,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -667,6 +427,8 @@ var suppliedTexts = map[string]*[numTexts]string{}
 
 // text says the message without arguments at i in the language of msgs,
 // else of the languages it falls back to, else of the source.
+//
+//go:noinline
 func (msgs Messages) text(i int) string {
 	if i18n.IsPseudo(msgs.lang) {
 		return i18n.Pseudo(msgs.lang, textsEn.At(i))
@@ -684,6 +446,14 @@ func (msgs Messages) text(i int) string {
 			}
 		}
 	}
+}
+
+// textFor says the message without arguments at i in the language the app
+// shows under cx.
+//
+//go:noinline
+func textFor(cx *core.Scope, i int) string {
+	return In(i18n.Language(cx)).text(i)
 }
 
 // Supply adds the messages t has in lang to the catalog, over its own.
@@ -840,7 +610,7 @@ func (msgs Messages) arg(s string) string {
 // in the language the app shows under cx.
 //
 // The console's name, as its web app lists it.
-func AppName(cx *core.Scope) string { return For(cx).AppName() }
+func AppName(cx *core.Scope) string { return textFor(cx, textAppName) }
 
 // AppName is the package's AppName in the language of msgs.
 func (msgs Messages) AppName() string { return msgs.text(textAppName) }
@@ -849,14 +619,14 @@ func (msgs Messages) AppName() string { return msgs.text(textAppName) }
 // in the language the app shows under cx.
 //
 // The console's heading when console.yaml gives no title.
-func ConsoleTitle(cx *core.Scope) string { return For(cx).ConsoleTitle() }
+func ConsoleTitle(cx *core.Scope) string { return textFor(cx, textConsoleTitle) }
 
 // ConsoleTitle is the package's ConsoleTitle in the language of msgs.
 func (msgs Messages) ConsoleTitle() string { return msgs.text(textConsoleTitle) }
 
 // Loading says "Loading…"
 // in the language the app shows under cx.
-func Loading(cx *core.Scope) string { return For(cx).Loading() }
+func Loading(cx *core.Scope) string { return textFor(cx, textLoading) }
 
 // Loading is the package's Loading in the language of msgs.
 func (msgs Messages) Loading() string { return msgs.text(textLoading) }
@@ -903,42 +673,42 @@ func (msgs Messages) RequestFailed(error_ string) string {
 
 // ErrUnauthorized says "The session ended; sign in again."
 // in the language the app shows under cx.
-func ErrUnauthorized(cx *core.Scope) string { return For(cx).ErrUnauthorized() }
+func ErrUnauthorized(cx *core.Scope) string { return textFor(cx, textErrUnauthorized) }
 
 // ErrUnauthorized is the package's ErrUnauthorized in the language of msgs.
 func (msgs Messages) ErrUnauthorized() string { return msgs.text(textErrUnauthorized) }
 
 // ErrForbidden says "Your role does not allow this."
 // in the language the app shows under cx.
-func ErrForbidden(cx *core.Scope) string { return For(cx).ErrForbidden() }
+func ErrForbidden(cx *core.Scope) string { return textFor(cx, textErrForbidden) }
 
 // ErrForbidden is the package's ErrForbidden in the language of msgs.
 func (msgs Messages) ErrForbidden() string { return msgs.text(textErrForbidden) }
 
 // ErrNotFound says "Not found."
 // in the language the app shows under cx.
-func ErrNotFound(cx *core.Scope) string { return For(cx).ErrNotFound() }
+func ErrNotFound(cx *core.Scope) string { return textFor(cx, textErrNotFound) }
 
 // ErrNotFound is the package's ErrNotFound in the language of msgs.
 func (msgs Messages) ErrNotFound() string { return msgs.text(textErrNotFound) }
 
 // Dismiss says "Dismiss"
 // in the language the app shows under cx.
-func Dismiss(cx *core.Scope) string { return For(cx).Dismiss() }
+func Dismiss(cx *core.Scope) string { return textFor(cx, textDismiss) }
 
 // Dismiss is the package's Dismiss in the language of msgs.
 func (msgs Messages) Dismiss() string { return msgs.text(textDismiss) }
 
 // Operator says "Operator"
 // in the language the app shows under cx.
-func Operator(cx *core.Scope) string { return For(cx).Operator() }
+func Operator(cx *core.Scope) string { return textFor(cx, textOperator) }
 
 // Operator is the package's Operator in the language of msgs.
 func (msgs Messages) Operator() string { return msgs.text(textOperator) }
 
 // Password says "Password"
 // in the language the app shows under cx.
-func Password(cx *core.Scope) string { return For(cx).Password() }
+func Password(cx *core.Scope) string { return textFor(cx, textPassword) }
 
 // Password is the package's Password in the language of msgs.
 func (msgs Messages) Password() string { return msgs.text(textPassword) }
@@ -947,35 +717,35 @@ func (msgs Messages) Password() string { return msgs.text(textPassword) }
 // in the language the app shows under cx.
 //
 // The six-digit code of an authenticator app.
-func Totp(cx *core.Scope) string { return For(cx).Totp() }
+func Totp(cx *core.Scope) string { return textFor(cx, textTotp) }
 
 // Totp is the package's Totp in the language of msgs.
 func (msgs Messages) Totp() string { return msgs.text(textTotp) }
 
 // TotpPlaceholder says "Only if your operator requires one"
 // in the language the app shows under cx.
-func TotpPlaceholder(cx *core.Scope) string { return For(cx).TotpPlaceholder() }
+func TotpPlaceholder(cx *core.Scope) string { return textFor(cx, textTotpPlaceholder) }
 
 // TotpPlaceholder is the package's TotpPlaceholder in the language of msgs.
 func (msgs Messages) TotpPlaceholder() string { return msgs.text(textTotpPlaceholder) }
 
 // SignIn says "Sign in"
 // in the language the app shows under cx.
-func SignIn(cx *core.Scope) string { return For(cx).SignIn() }
+func SignIn(cx *core.Scope) string { return textFor(cx, textSignIn) }
 
 // SignIn is the package's SignIn in the language of msgs.
 func (msgs Messages) SignIn() string { return msgs.text(textSignIn) }
 
 // SigningIn says "Signing in…"
 // in the language the app shows under cx.
-func SigningIn(cx *core.Scope) string { return For(cx).SigningIn() }
+func SigningIn(cx *core.Scope) string { return textFor(cx, textSigningIn) }
 
 // SigningIn is the package's SigningIn in the language of msgs.
 func (msgs Messages) SigningIn() string { return msgs.text(textSigningIn) }
 
 // SignOut says "Sign out"
 // in the language the app shows under cx.
-func SignOut(cx *core.Scope) string { return For(cx).SignOut() }
+func SignOut(cx *core.Scope) string { return textFor(cx, textSignOut) }
 
 // SignOut is the package's SignOut in the language of msgs.
 func (msgs Messages) SignOut() string { return msgs.text(textSignOut) }
@@ -1022,7 +792,7 @@ func (msgs Messages) SignInFailed(services string) string {
 
 // ServicesTitle says "Services"
 // in the language the app shows under cx.
-func ServicesTitle(cx *core.Scope) string { return For(cx).ServicesTitle() }
+func ServicesTitle(cx *core.Scope) string { return textFor(cx, textServicesTitle) }
 
 // ServicesTitle is the package's ServicesTitle in the language of msgs.
 func (msgs Messages) ServicesTitle() string { return msgs.text(textServicesTitle) }
@@ -1051,98 +821,98 @@ func (msgs Messages) ServiceSignedIn(operator string, role string) string {
 
 // ServiceSignedOut says "Not signed in"
 // in the language the app shows under cx.
-func ServiceSignedOut(cx *core.Scope) string { return For(cx).ServiceSignedOut() }
+func ServiceSignedOut(cx *core.Scope) string { return textFor(cx, textServiceSignedOut) }
 
 // ServiceSignedOut is the package's ServiceSignedOut in the language of msgs.
 func (msgs Messages) ServiceSignedOut() string { return msgs.text(textServiceSignedOut) }
 
 // ServiceAccounts says "Accounts"
 // in the language the app shows under cx.
-func ServiceAccounts(cx *core.Scope) string { return For(cx).ServiceAccounts() }
+func ServiceAccounts(cx *core.Scope) string { return textFor(cx, textServiceAccounts) }
 
 // ServiceAccounts is the package's ServiceAccounts in the language of msgs.
 func (msgs Messages) ServiceAccounts() string { return msgs.text(textServiceAccounts) }
 
 // ServiceCloudsave says "Cloud save"
 // in the language the app shows under cx.
-func ServiceCloudsave(cx *core.Scope) string { return For(cx).ServiceCloudsave() }
+func ServiceCloudsave(cx *core.Scope) string { return textFor(cx, textServiceCloudsave) }
 
 // ServiceCloudsave is the package's ServiceCloudsave in the language of msgs.
 func (msgs Messages) ServiceCloudsave() string { return msgs.text(textServiceCloudsave) }
 
 // ServiceLeaderboard says "Leaderboards"
 // in the language the app shows under cx.
-func ServiceLeaderboard(cx *core.Scope) string { return For(cx).ServiceLeaderboard() }
+func ServiceLeaderboard(cx *core.Scope) string { return textFor(cx, textServiceLeaderboard) }
 
 // ServiceLeaderboard is the package's ServiceLeaderboard in the language of msgs.
 func (msgs Messages) ServiceLeaderboard() string { return msgs.text(textServiceLeaderboard) }
 
 // ServiceServer says "Game server"
 // in the language the app shows under cx.
-func ServiceServer(cx *core.Scope) string { return For(cx).ServiceServer() }
+func ServiceServer(cx *core.Scope) string { return textFor(cx, textServiceServer) }
 
 // ServiceServer is the package's ServiceServer in the language of msgs.
 func (msgs Messages) ServiceServer() string { return msgs.text(textServiceServer) }
 
 // NavDashboard says "Dashboard"
 // in the language the app shows under cx.
-func NavDashboard(cx *core.Scope) string { return For(cx).NavDashboard() }
+func NavDashboard(cx *core.Scope) string { return textFor(cx, textNavDashboard) }
 
 // NavDashboard is the package's NavDashboard in the language of msgs.
 func (msgs Messages) NavDashboard() string { return msgs.text(textNavDashboard) }
 
 // NavPlayers says "Players"
 // in the language the app shows under cx.
-func NavPlayers(cx *core.Scope) string { return For(cx).NavPlayers() }
+func NavPlayers(cx *core.Scope) string { return textFor(cx, textNavPlayers) }
 
 // NavPlayers is the package's NavPlayers in the language of msgs.
 func (msgs Messages) NavPlayers() string { return msgs.text(textNavPlayers) }
 
 // NavSaves says "Cloud save"
 // in the language the app shows under cx.
-func NavSaves(cx *core.Scope) string { return For(cx).NavSaves() }
+func NavSaves(cx *core.Scope) string { return textFor(cx, textNavSaves) }
 
 // NavSaves is the package's NavSaves in the language of msgs.
 func (msgs Messages) NavSaves() string { return msgs.text(textNavSaves) }
 
 // NavBoards says "Leaderboards"
 // in the language the app shows under cx.
-func NavBoards(cx *core.Scope) string { return For(cx).NavBoards() }
+func NavBoards(cx *core.Scope) string { return textFor(cx, textNavBoards) }
 
 // NavBoards is the package's NavBoards in the language of msgs.
 func (msgs Messages) NavBoards() string { return msgs.text(textNavBoards) }
 
 // NavServer says "Live server"
 // in the language the app shows under cx.
-func NavServer(cx *core.Scope) string { return For(cx).NavServer() }
+func NavServer(cx *core.Scope) string { return textFor(cx, textNavServer) }
 
 // NavServer is the package's NavServer in the language of msgs.
 func (msgs Messages) NavServer() string { return msgs.text(textNavServer) }
 
 // NavAudit says "Audit log"
 // in the language the app shows under cx.
-func NavAudit(cx *core.Scope) string { return For(cx).NavAudit() }
+func NavAudit(cx *core.Scope) string { return textFor(cx, textNavAudit) }
 
 // NavAudit is the package's NavAudit in the language of msgs.
 func (msgs Messages) NavAudit() string { return msgs.text(textNavAudit) }
 
 // NavOperators says "Operators"
 // in the language the app shows under cx.
-func NavOperators(cx *core.Scope) string { return For(cx).NavOperators() }
+func NavOperators(cx *core.Scope) string { return textFor(cx, textNavOperators) }
 
 // NavOperators is the package's NavOperators in the language of msgs.
 func (msgs Messages) NavOperators() string { return msgs.text(textNavOperators) }
 
 // Reason says "Reason"
 // in the language the app shows under cx.
-func Reason(cx *core.Scope) string { return For(cx).Reason() }
+func Reason(cx *core.Scope) string { return textFor(cx, textReason) }
 
 // Reason is the package's Reason in the language of msgs.
 func (msgs Messages) Reason() string { return msgs.text(textReason) }
 
 // ReasonPlaceholder says "Why, for the audit log"
 // in the language the app shows under cx.
-func ReasonPlaceholder(cx *core.Scope) string { return For(cx).ReasonPlaceholder() }
+func ReasonPlaceholder(cx *core.Scope) string { return textFor(cx, textReasonPlaceholder) }
 
 // ReasonPlaceholder is the package's ReasonPlaceholder in the language of msgs.
 func (msgs Messages) ReasonPlaceholder() string { return msgs.text(textReasonPlaceholder) }
@@ -1169,84 +939,84 @@ func (msgs Messages) ReasonTooLong(max_ string) string {
 
 // Until says "Until"
 // in the language the app shows under cx.
-func Until(cx *core.Scope) string { return For(cx).Until() }
+func Until(cx *core.Scope) string { return textFor(cx, textUntil) }
 
 // Until is the package's Until in the language of msgs.
 func (msgs Messages) Until() string { return msgs.text(textUntil) }
 
 // UntilPlaceholder says "RFC 3339 time such as 2026-12-31T00:00:00Z, or empty for no end"
 // in the language the app shows under cx.
-func UntilPlaceholder(cx *core.Scope) string { return For(cx).UntilPlaceholder() }
+func UntilPlaceholder(cx *core.Scope) string { return textFor(cx, textUntilPlaceholder) }
 
 // UntilPlaceholder is the package's UntilPlaceholder in the language of msgs.
 func (msgs Messages) UntilPlaceholder() string { return msgs.text(textUntilPlaceholder) }
 
 // Cancel says "Cancel"
 // in the language the app shows under cx.
-func Cancel(cx *core.Scope) string { return For(cx).Cancel() }
+func Cancel(cx *core.Scope) string { return textFor(cx, textCancel) }
 
 // Cancel is the package's Cancel in the language of msgs.
 func (msgs Messages) Cancel() string { return msgs.text(textCancel) }
 
 // Search says "Search"
 // in the language the app shows under cx.
-func Search(cx *core.Scope) string { return For(cx).Search() }
+func Search(cx *core.Scope) string { return textFor(cx, textSearch) }
 
 // Search is the package's Search in the language of msgs.
 func (msgs Messages) Search() string { return msgs.text(textSearch) }
 
 // SearchLabel says "Account"
 // in the language the app shows under cx.
-func SearchLabel(cx *core.Scope) string { return For(cx).SearchLabel() }
+func SearchLabel(cx *core.Scope) string { return textFor(cx, textSearchLabel) }
 
 // SearchLabel is the package's SearchLabel in the language of msgs.
 func (msgs Messages) SearchLabel() string { return msgs.text(textSearchLabel) }
 
 // SearchPlaceholder says "Email prefix, provider:subject, or account ID prefix"
 // in the language the app shows under cx.
-func SearchPlaceholder(cx *core.Scope) string { return For(cx).SearchPlaceholder() }
+func SearchPlaceholder(cx *core.Scope) string { return textFor(cx, textSearchPlaceholder) }
 
 // SearchPlaceholder is the package's SearchPlaceholder in the language of msgs.
 func (msgs Messages) SearchPlaceholder() string { return msgs.text(textSearchPlaceholder) }
 
 // NoAccounts says "No account matches."
 // in the language the app shows under cx.
-func NoAccounts(cx *core.Scope) string { return For(cx).NoAccounts() }
+func NoAccounts(cx *core.Scope) string { return textFor(cx, textNoAccounts) }
 
 // NoAccounts is the package's NoAccounts in the language of msgs.
 func (msgs Messages) NoAccounts() string { return msgs.text(textNoAccounts) }
 
 // Results says "Results"
 // in the language the app shows under cx.
-func Results(cx *core.Scope) string { return For(cx).Results() }
+func Results(cx *core.Scope) string { return textFor(cx, textResults) }
 
 // Results is the package's Results in the language of msgs.
 func (msgs Messages) Results() string { return msgs.text(textResults) }
 
 // Open says "Open"
 // in the language the app shows under cx.
-func Open(cx *core.Scope) string { return For(cx).Open() }
+func Open(cx *core.Scope) string { return textFor(cx, textOpen) }
 
 // Open is the package's Open in the language of msgs.
 func (msgs Messages) Open() string { return msgs.text(textOpen) }
 
 // Back says "Back"
 // in the language the app shows under cx.
-func Back(cx *core.Scope) string { return For(cx).Back() }
+func Back(cx *core.Scope) string { return textFor(cx, textBack) }
 
 // Back is the package's Back in the language of msgs.
 func (msgs Messages) Back() string { return msgs.text(textBack) }
 
 // Active says "Active"
 // in the language the app shows under cx.
-func Active(cx *core.Scope) string { return For(cx).Active() }
+func Active(cx *core.Scope) string { return textFor(cx, textActive) }
 
 // Active is the package's Active in the language of msgs.
 func (msgs Messages) Active() string { return msgs.text(textActive) }
 
 // Suspended says "Suspended"
 // in the language the app shows under cx.
-func Suspended(cx *core.Scope) string { return For(cx).Suspended() }
+func Suspended(cx *core.Scope) string { return textFor(cx, textSuspended) }
 
 // Suspended is the package's Suspended in the language of msgs.
 func (msgs Messages) Suspended() string { return msgs.text(textSuspended) }
@@ -1293,259 +1063,259 @@ func (msgs Messages) PlayerTitle(id string) string {
 
 // AccountSection says "Account"
 // in the language the app shows under cx.
-func AccountSection(cx *core.Scope) string { return For(cx).AccountSection() }
+func AccountSection(cx *core.Scope) string { return textFor(cx, textAccountSection) }
 
 // AccountSection is the package's AccountSection in the language of msgs.
 func (msgs Messages) AccountSection() string { return msgs.text(textAccountSection) }
 
 // SuspensionSection says "Suspension"
 // in the language the app shows under cx.
-func SuspensionSection(cx *core.Scope) string { return For(cx).SuspensionSection() }
+func SuspensionSection(cx *core.Scope) string { return textFor(cx, textSuspensionSection) }
 
 // SuspensionSection is the package's SuspensionSection in the language of msgs.
 func (msgs Messages) SuspensionSection() string { return msgs.text(textSuspensionSection) }
 
 // IdentitiesSection says "Identities"
 // in the language the app shows under cx.
-func IdentitiesSection(cx *core.Scope) string { return For(cx).IdentitiesSection() }
+func IdentitiesSection(cx *core.Scope) string { return textFor(cx, textIdentitiesSection) }
 
 // IdentitiesSection is the package's IdentitiesSection in the language of msgs.
 func (msgs Messages) IdentitiesSection() string { return msgs.text(textIdentitiesSection) }
 
 // SessionsSection says "Sessions"
 // in the language the app shows under cx.
-func SessionsSection(cx *core.Scope) string { return For(cx).SessionsSection() }
+func SessionsSection(cx *core.Scope) string { return textFor(cx, textSessionsSection) }
 
 // SessionsSection is the package's SessionsSection in the language of msgs.
 func (msgs Messages) SessionsSection() string { return msgs.text(textSessionsSection) }
 
 // SavesSection says "Saves"
 // in the language the app shows under cx.
-func SavesSection(cx *core.Scope) string { return For(cx).SavesSection() }
+func SavesSection(cx *core.Scope) string { return textFor(cx, textSavesSection) }
 
 // SavesSection is the package's SavesSection in the language of msgs.
 func (msgs Messages) SavesSection() string { return msgs.text(textSavesSection) }
 
 // ScoresSection says "Scores"
 // in the language the app shows under cx.
-func ScoresSection(cx *core.Scope) string { return For(cx).ScoresSection() }
+func ScoresSection(cx *core.Scope) string { return textFor(cx, textScoresSection) }
 
 // ScoresSection is the package's ScoresSection in the language of msgs.
 func (msgs Messages) ScoresSection() string { return msgs.text(textScoresSection) }
 
 // ColAccount says "Account"
 // in the language the app shows under cx.
-func ColAccount(cx *core.Scope) string { return For(cx).ColAccount() }
+func ColAccount(cx *core.Scope) string { return textFor(cx, textColAccount) }
 
 // ColAccount is the package's ColAccount in the language of msgs.
 func (msgs Messages) ColAccount() string { return msgs.text(textColAccount) }
 
 // ColEmail says "Email"
 // in the language the app shows under cx.
-func ColEmail(cx *core.Scope) string { return For(cx).ColEmail() }
+func ColEmail(cx *core.Scope) string { return textFor(cx, textColEmail) }
 
 // ColEmail is the package's ColEmail in the language of msgs.
 func (msgs Messages) ColEmail() string { return msgs.text(textColEmail) }
 
 // ColCreated says "Created"
 // in the language the app shows under cx.
-func ColCreated(cx *core.Scope) string { return For(cx).ColCreated() }
+func ColCreated(cx *core.Scope) string { return textFor(cx, textColCreated) }
 
 // ColCreated is the package's ColCreated in the language of msgs.
 func (msgs Messages) ColCreated() string { return msgs.text(textColCreated) }
 
 // ColStatus says "Status"
 // in the language the app shows under cx.
-func ColStatus(cx *core.Scope) string { return For(cx).ColStatus() }
+func ColStatus(cx *core.Scope) string { return textFor(cx, textColStatus) }
 
 // ColStatus is the package's ColStatus in the language of msgs.
 func (msgs Messages) ColStatus() string { return msgs.text(textColStatus) }
 
 // ColGuest says "Guest"
 // in the language the app shows under cx.
-func ColGuest(cx *core.Scope) string { return For(cx).ColGuest() }
+func ColGuest(cx *core.Scope) string { return textFor(cx, textColGuest) }
 
 // ColGuest is the package's ColGuest in the language of msgs.
 func (msgs Messages) ColGuest() string { return msgs.text(textColGuest) }
 
 // ColSlot says "Slot"
 // in the language the app shows under cx.
-func ColSlot(cx *core.Scope) string { return For(cx).ColSlot() }
+func ColSlot(cx *core.Scope) string { return textFor(cx, textColSlot) }
 
 // ColSlot is the package's ColSlot in the language of msgs.
 func (msgs Messages) ColSlot() string { return msgs.text(textColSlot) }
 
 // ColVersion says "Version"
 // in the language the app shows under cx.
-func ColVersion(cx *core.Scope) string { return For(cx).ColVersion() }
+func ColVersion(cx *core.Scope) string { return textFor(cx, textColVersion) }
 
 // ColVersion is the package's ColVersion in the language of msgs.
 func (msgs Messages) ColVersion() string { return msgs.text(textColVersion) }
 
 // ColSize says "Size"
 // in the language the app shows under cx.
-func ColSize(cx *core.Scope) string { return For(cx).ColSize() }
+func ColSize(cx *core.Scope) string { return textFor(cx, textColSize) }
 
 // ColSize is the package's ColSize in the language of msgs.
 func (msgs Messages) ColSize() string { return msgs.text(textColSize) }
 
 // ColHash says "Hash"
 // in the language the app shows under cx.
-func ColHash(cx *core.Scope) string { return For(cx).ColHash() }
+func ColHash(cx *core.Scope) string { return textFor(cx, textColHash) }
 
 // ColHash is the package's ColHash in the language of msgs.
 func (msgs Messages) ColHash() string { return msgs.text(textColHash) }
 
 // ColBoard says "Board"
 // in the language the app shows under cx.
-func ColBoard(cx *core.Scope) string { return For(cx).ColBoard() }
+func ColBoard(cx *core.Scope) string { return textFor(cx, textColBoard) }
 
 // ColBoard is the package's ColBoard in the language of msgs.
 func (msgs Messages) ColBoard() string { return msgs.text(textColBoard) }
 
 // ColRank says "Rank"
 // in the language the app shows under cx.
-func ColRank(cx *core.Scope) string { return For(cx).ColRank() }
+func ColRank(cx *core.Scope) string { return textFor(cx, textColRank) }
 
 // ColRank is the package's ColRank in the language of msgs.
 func (msgs Messages) ColRank() string { return msgs.text(textColRank) }
 
 // ColScore says "Score"
 // in the language the app shows under cx.
-func ColScore(cx *core.Scope) string { return For(cx).ColScore() }
+func ColScore(cx *core.Scope) string { return textFor(cx, textColScore) }
 
 // ColScore is the package's ColScore in the language of msgs.
 func (msgs Messages) ColScore() string { return msgs.text(textColScore) }
 
 // ColReset says "Reset"
 // in the language the app shows under cx.
-func ColReset(cx *core.Scope) string { return For(cx).ColReset() }
+func ColReset(cx *core.Scope) string { return textFor(cx, textColReset) }
 
 // ColReset is the package's ColReset in the language of msgs.
 func (msgs Messages) ColReset() string { return msgs.text(textColReset) }
 
 // ColEntries says "Entries"
 // in the language the app shows under cx.
-func ColEntries(cx *core.Scope) string { return For(cx).ColEntries() }
+func ColEntries(cx *core.Scope) string { return textFor(cx, textColEntries) }
 
 // ColEntries is the package's ColEntries in the language of msgs.
 func (msgs Messages) ColEntries() string { return msgs.text(textColEntries) }
 
 // ColHidden says "Hidden"
 // in the language the app shows under cx.
-func ColHidden(cx *core.Scope) string { return For(cx).ColHidden() }
+func ColHidden(cx *core.Scope) string { return textFor(cx, textColHidden) }
 
 // ColHidden is the package's ColHidden in the language of msgs.
 func (msgs Messages) ColHidden() string { return msgs.text(textColHidden) }
 
 // ColMatch says "Match"
 // in the language the app shows under cx.
-func ColMatch(cx *core.Scope) string { return For(cx).ColMatch() }
+func ColMatch(cx *core.Scope) string { return textFor(cx, textColMatch) }
 
 // ColMatch is the package's ColMatch in the language of msgs.
 func (msgs Messages) ColMatch() string { return msgs.text(textColMatch) }
 
 // ColRate says "Tick rate"
 // in the language the app shows under cx.
-func ColRate(cx *core.Scope) string { return For(cx).ColRate() }
+func ColRate(cx *core.Scope) string { return textFor(cx, textColRate) }
 
 // ColRate is the package's ColRate in the language of msgs.
 func (msgs Messages) ColRate() string { return msgs.text(textColRate) }
 
 // ColTicks says "Ticks"
 // in the language the app shows under cx.
-func ColTicks(cx *core.Scope) string { return For(cx).ColTicks() }
+func ColTicks(cx *core.Scope) string { return textFor(cx, textColTicks) }
 
 // ColTicks is the package's ColTicks in the language of msgs.
 func (msgs Messages) ColTicks() string { return msgs.text(textColTicks) }
 
 // ColOverruns says "Overruns"
 // in the language the app shows under cx.
-func ColOverruns(cx *core.Scope) string { return For(cx).ColOverruns() }
+func ColOverruns(cx *core.Scope) string { return textFor(cx, textColOverruns) }
 
 // ColOverruns is the package's ColOverruns in the language of msgs.
 func (msgs Messages) ColOverruns() string { return msgs.text(textColOverruns) }
 
 // ColRoom says "Room"
 // in the language the app shows under cx.
-func ColRoom(cx *core.Scope) string { return For(cx).ColRoom() }
+func ColRoom(cx *core.Scope) string { return textFor(cx, textColRoom) }
 
 // ColRoom is the package's ColRoom in the language of msgs.
 func (msgs Messages) ColRoom() string { return msgs.text(textColRoom) }
 
 // ColState says "State"
 // in the language the app shows under cx.
-func ColState(cx *core.Scope) string { return For(cx).ColState() }
+func ColState(cx *core.Scope) string { return textFor(cx, textColState) }
 
 // ColState is the package's ColState in the language of msgs.
 func (msgs Messages) ColState() string { return msgs.text(textColState) }
 
 // ColMembers says "Members"
 // in the language the app shows under cx.
-func ColMembers(cx *core.Scope) string { return For(cx).ColMembers() }
+func ColMembers(cx *core.Scope) string { return textFor(cx, textColMembers) }
 
 // ColMembers is the package's ColMembers in the language of msgs.
 func (msgs Messages) ColMembers() string { return msgs.text(textColMembers) }
 
 // ColPeer says "Peer"
 // in the language the app shows under cx.
-func ColPeer(cx *core.Scope) string { return For(cx).ColPeer() }
+func ColPeer(cx *core.Scope) string { return textFor(cx, textColPeer) }
 
 // ColPeer is the package's ColPeer in the language of msgs.
 func (msgs Messages) ColPeer() string { return msgs.text(textColPeer) }
 
 // ColInbox says "Inbox"
 // in the language the app shows under cx.
-func ColInbox(cx *core.Scope) string { return For(cx).ColInbox() }
+func ColInbox(cx *core.Scope) string { return textFor(cx, textColInbox) }
 
 // ColInbox is the package's ColInbox in the language of msgs.
 func (msgs Messages) ColInbox() string { return msgs.text(textColInbox) }
 
 // ColTime says "Time"
 // in the language the app shows under cx.
-func ColTime(cx *core.Scope) string { return For(cx).ColTime() }
+func ColTime(cx *core.Scope) string { return textFor(cx, textColTime) }
 
 // ColTime is the package's ColTime in the language of msgs.
 func (msgs Messages) ColTime() string { return msgs.text(textColTime) }
 
 // ColActor says "Actor"
 // in the language the app shows under cx.
-func ColActor(cx *core.Scope) string { return For(cx).ColActor() }
+func ColActor(cx *core.Scope) string { return textFor(cx, textColActor) }
 
 // ColActor is the package's ColActor in the language of msgs.
 func (msgs Messages) ColActor() string { return msgs.text(textColActor) }
 
 // ColAction says "Action"
 // in the language the app shows under cx.
-func ColAction(cx *core.Scope) string { return For(cx).ColAction() }
+func ColAction(cx *core.Scope) string { return textFor(cx, textColAction) }
 
 // ColAction is the package's ColAction in the language of msgs.
 func (msgs Messages) ColAction() string { return msgs.text(textColAction) }
 
 // ColSubject says "Subject"
 // in the language the app shows under cx.
-func ColSubject(cx *core.Scope) string { return For(cx).ColSubject() }
+func ColSubject(cx *core.Scope) string { return textFor(cx, textColSubject) }
 
 // ColSubject is the package's ColSubject in the language of msgs.
 func (msgs Messages) ColSubject() string { return msgs.text(textColSubject) }
 
 // ColDetails says "Details"
 // in the language the app shows under cx.
-func ColDetails(cx *core.Scope) string { return For(cx).ColDetails() }
+func ColDetails(cx *core.Scope) string { return textFor(cx, textColDetails) }
 
 // ColDetails is the package's ColDetails in the language of msgs.
 func (msgs Messages) ColDetails() string { return msgs.text(textColDetails) }
 
 // ColRole says "Role"
 // in the language the app shows under cx.
-func ColRole(cx *core.Scope) string { return For(cx).ColRole() }
+func ColRole(cx *core.Scope) string { return textFor(cx, textColRole) }
 
 // ColRole is the package's ColRole in the language of msgs.
 func (msgs Messages) ColRole() string { return msgs.text(textColRole) }
 
 // ColPermissions says "Permissions"
 // in the language the app shows under cx.
-func ColPermissions(cx *core.Scope) string { return For(cx).ColPermissions() }
+func ColPermissions(cx *core.Scope) string { return textFor(cx, textColPermissions) }
 
 // ColPermissions is the package's ColPermissions in the language of msgs.
 func (msgs Messages) ColPermissions() string { return msgs.text(textColPermissions) }
@@ -1554,42 +1324,42 @@ func (msgs Messages) ColPermissions() string { return msgs.text(textColPermissio
 // in the language the app shows under cx.
 //
 // Whether an operator signs in with a TOTP code too.
-func ColTotp(cx *core.Scope) string { return For(cx).ColTotp() }
+func ColTotp(cx *core.Scope) string { return textFor(cx, textColTotp) }
 
 // ColTotp is the package's ColTotp in the language of msgs.
 func (msgs Messages) ColTotp() string { return msgs.text(textColTotp) }
 
 // Yes says "Yes"
 // in the language the app shows under cx.
-func Yes(cx *core.Scope) string { return For(cx).Yes() }
+func Yes(cx *core.Scope) string { return textFor(cx, textYes) }
 
 // Yes is the package's Yes in the language of msgs.
 func (msgs Messages) Yes() string { return msgs.text(textYes) }
 
 // No says "No"
 // in the language the app shows under cx.
-func No(cx *core.Scope) string { return For(cx).No() }
+func No(cx *core.Scope) string { return textFor(cx, textNo) }
 
 // No is the package's No in the language of msgs.
 func (msgs Messages) No() string { return msgs.text(textNo) }
 
 // Export says "Export"
 // in the language the app shows under cx.
-func Export(cx *core.Scope) string { return For(cx).Export() }
+func Export(cx *core.Scope) string { return textFor(cx, textExport) }
 
 // Export is the package's Export in the language of msgs.
 func (msgs Messages) Export() string { return msgs.text(textExport) }
 
 // Delete says "Delete"
 // in the language the app shows under cx.
-func Delete(cx *core.Scope) string { return For(cx).Delete() }
+func Delete(cx *core.Scope) string { return textFor(cx, textDelete) }
 
 // Delete is the package's Delete in the language of msgs.
 func (msgs Messages) Delete() string { return msgs.text(textDelete) }
 
 // DeleteAccount says "Delete account"
 // in the language the app shows under cx.
-func DeleteAccount(cx *core.Scope) string { return For(cx).DeleteAccount() }
+func DeleteAccount(cx *core.Scope) string { return textFor(cx, textDeleteAccount) }
 
 // DeleteAccount is the package's DeleteAccount in the language of msgs.
 func (msgs Messages) DeleteAccount() string { return msgs.text(textDeleteAccount) }
@@ -1636,7 +1406,7 @@ func (msgs Messages) AccountDeleted(id string) string {
 
 // Suspend says "Suspend"
 // in the language the app shows under cx.
-func Suspend(cx *core.Scope) string { return For(cx).Suspend() }
+func Suspend(cx *core.Scope) string { return textFor(cx, textSuspend) }
 
 // Suspend is the package's Suspend in the language of msgs.
 func (msgs Messages) Suspend() string { return msgs.text(textSuspend) }
@@ -1705,7 +1475,7 @@ func (msgs Messages) SuspensionDetail(reason string, by string, since string) st
 
 // Unsuspend says "Lift suspension"
 // in the language the app shows under cx.
-func Unsuspend(cx *core.Scope) string { return For(cx).Unsuspend() }
+func Unsuspend(cx *core.Scope) string { return textFor(cx, textUnsuspend) }
 
 // Unsuspend is the package's Unsuspend in the language of msgs.
 func (msgs Messages) Unsuspend() string { return msgs.text(textUnsuspend) }
@@ -1752,14 +1522,14 @@ func (msgs Messages) Unsuspended(id string) string {
 
 // NoIdentities says "No identities."
 // in the language the app shows under cx.
-func NoIdentities(cx *core.Scope) string { return For(cx).NoIdentities() }
+func NoIdentities(cx *core.Scope) string { return textFor(cx, textNoIdentities) }
 
 // NoIdentities is the package's NoIdentities in the language of msgs.
 func (msgs Messages) NoIdentities() string { return msgs.text(textNoIdentities) }
 
 // Unlink says "Unlink"
 // in the language the app shows under cx.
-func Unlink(cx *core.Scope) string { return For(cx).Unlink() }
+func Unlink(cx *core.Scope) string { return textFor(cx, textUnlink) }
 
 // Unlink is the package's Unlink in the language of msgs.
 func (msgs Messages) Unlink() string { return msgs.text(textUnlink) }
@@ -1866,14 +1636,14 @@ func (msgs Messages) SessionCount(count int) string {
 
 // RevokeSessions says "Revoke sessions"
 // in the language the app shows under cx.
-func RevokeSessions(cx *core.Scope) string { return For(cx).RevokeSessions() }
+func RevokeSessions(cx *core.Scope) string { return textFor(cx, textRevokeSessions) }
 
 // RevokeSessions is the package's RevokeSessions in the language of msgs.
 func (msgs Messages) RevokeSessions() string { return msgs.text(textRevokeSessions) }
 
 // Revoke says "Revoke"
 // in the language the app shows under cx.
-func Revoke(cx *core.Scope) string { return For(cx).Revoke() }
+func Revoke(cx *core.Scope) string { return textFor(cx, textRevoke) }
 
 // Revoke is the package's Revoke in the language of msgs.
 func (msgs Messages) Revoke() string { return msgs.text(textRevoke) }
@@ -1920,14 +1690,14 @@ func (msgs Messages) Revoked(id string) string {
 
 // NoSlots says "No slots."
 // in the language the app shows under cx.
-func NoSlots(cx *core.Scope) string { return For(cx).NoSlots() }
+func NoSlots(cx *core.Scope) string { return textFor(cx, textNoSlots) }
 
 // NoSlots is the package's NoSlots in the language of msgs.
 func (msgs Messages) NoSlots() string { return msgs.text(textNoSlots) }
 
 // OpenSaves says "Open in cloud save"
 // in the language the app shows under cx.
-func OpenSaves(cx *core.Scope) string { return For(cx).OpenSaves() }
+func OpenSaves(cx *core.Scope) string { return textFor(cx, textOpenSaves) }
 
 // OpenSaves is the package's OpenSaves in the language of msgs.
 func (msgs Messages) OpenSaves() string { return msgs.text(textOpenSaves) }
@@ -1956,7 +1726,7 @@ func (msgs Messages) SaveStats(accounts int, slots int, size string) string {
 
 // AccountPlaceholder says "Account ID"
 // in the language the app shows under cx.
-func AccountPlaceholder(cx *core.Scope) string { return For(cx).AccountPlaceholder() }
+func AccountPlaceholder(cx *core.Scope) string { return textFor(cx, textAccountPlaceholder) }
 
 // AccountPlaceholder is the package's AccountPlaceholder in the language of msgs.
 func (msgs Messages) AccountPlaceholder() string { return msgs.text(textAccountPlaceholder) }
@@ -1983,7 +1753,7 @@ func (msgs Messages) SlotsSection(account string) string {
 
 // Versions says "Versions"
 // in the language the app shows under cx.
-func Versions(cx *core.Scope) string { return For(cx).Versions() }
+func Versions(cx *core.Scope) string { return textFor(cx, textVersions) }
 
 // Versions is the package's Versions in the language of msgs.
 func (msgs Messages) Versions() string { return msgs.text(textVersions) }
@@ -2030,14 +1800,14 @@ func (msgs Messages) VersionDeleted(version string) string {
 
 // Download says "Download"
 // in the language the app shows under cx.
-func Download(cx *core.Scope) string { return For(cx).Download() }
+func Download(cx *core.Scope) string { return textFor(cx, textDownload) }
 
 // Download is the package's Download in the language of msgs.
 func (msgs Messages) Download() string { return msgs.text(textDownload) }
 
 // Restore says "Restore"
 // in the language the app shows under cx.
-func Restore(cx *core.Scope) string { return For(cx).Restore() }
+func Restore(cx *core.Scope) string { return textFor(cx, textRestore) }
 
 // Restore is the package's Restore in the language of msgs.
 func (msgs Messages) Restore() string { return msgs.text(textRestore) }
@@ -2088,7 +1858,7 @@ func (msgs Messages) Restored(version string, slot string, written string) strin
 
 // NoBoards says "No boards."
 // in the language the app shows under cx.
-func NoBoards(cx *core.Scope) string { return For(cx).NoBoards() }
+func NoBoards(cx *core.Scope) string { return textFor(cx, textNoBoards) }
 
 // NoBoards is the package's NoBoards in the language of msgs.
 func (msgs Messages) NoBoards() string { return msgs.text(textNoBoards) }
@@ -2124,21 +1894,21 @@ func (msgs Messages) BoardCount(count int) string {
 
 // BoardsSection says "Boards"
 // in the language the app shows under cx.
-func BoardsSection(cx *core.Scope) string { return For(cx).BoardsSection() }
+func BoardsSection(cx *core.Scope) string { return textFor(cx, textBoardsSection) }
 
 // BoardsSection is the package's BoardsSection in the language of msgs.
 func (msgs Messages) BoardsSection() string { return msgs.text(textBoardsSection) }
 
 // Entries says "Entries"
 // in the language the app shows under cx.
-func Entries(cx *core.Scope) string { return For(cx).Entries() }
+func Entries(cx *core.Scope) string { return textFor(cx, textEntries) }
 
 // Entries is the package's Entries in the language of msgs.
 func (msgs Messages) Entries() string { return msgs.text(textEntries) }
 
 // Reset says "Reset"
 // in the language the app shows under cx.
-func Reset(cx *core.Scope) string { return For(cx).Reset() }
+func Reset(cx *core.Scope) string { return textFor(cx, textReset) }
 
 // Reset is the package's Reset in the language of msgs.
 func (msgs Messages) Reset() string { return msgs.text(textReset) }
@@ -2205,7 +1975,7 @@ func (msgs Messages) BoardReset(board string) string {
 
 // CurrentPeriod says "Current period"
 // in the language the app shows under cx.
-func CurrentPeriod(cx *core.Scope) string { return For(cx).CurrentPeriod() }
+func CurrentPeriod(cx *core.Scope) string { return textFor(cx, textCurrentPeriod) }
 
 // CurrentPeriod is the package's CurrentPeriod in the language of msgs.
 func (msgs Messages) CurrentPeriod() string { return msgs.text(textCurrentPeriod) }
@@ -2234,14 +2004,14 @@ func (msgs Messages) EntriesSection(board string, period string) string {
 
 // NoEntries says "No entries."
 // in the language the app shows under cx.
-func NoEntries(cx *core.Scope) string { return For(cx).NoEntries() }
+func NoEntries(cx *core.Scope) string { return textFor(cx, textNoEntries) }
 
 // NoEntries is the package's NoEntries in the language of msgs.
 func (msgs Messages) NoEntries() string { return msgs.text(textNoEntries) }
 
 // DeleteEntry says "Delete entry"
 // in the language the app shows under cx.
-func DeleteEntry(cx *core.Scope) string { return For(cx).DeleteEntry() }
+func DeleteEntry(cx *core.Scope) string { return textFor(cx, textDeleteEntry) }
 
 // DeleteEntry is the package's DeleteEntry in the language of msgs.
 func (msgs Messages) DeleteEntry() string { return msgs.text(textDeleteEntry) }
@@ -2292,7 +2062,7 @@ func (msgs Messages) EntryDeleted(account string, board string) string {
 
 // Hide says "Hide"
 // in the language the app shows under cx.
-func Hide(cx *core.Scope) string { return For(cx).Hide() }
+func Hide(cx *core.Scope) string { return textFor(cx, textHide) }
 
 // Hide is the package's Hide in the language of msgs.
 func (msgs Messages) Hide() string { return msgs.text(textHide) }
@@ -2343,7 +2113,7 @@ func (msgs Messages) HiddenNotice(account string, board string) string {
 
 // Unhide says "Unhide"
 // in the language the app shows under cx.
-func Unhide(cx *core.Scope) string { return For(cx).Unhide() }
+func Unhide(cx *core.Scope) string { return textFor(cx, textUnhide) }
 
 // Unhide is the package's Unhide in the language of msgs.
 func (msgs Messages) Unhide() string { return msgs.text(textUnhide) }
@@ -2394,14 +2164,14 @@ func (msgs Messages) Unhidden(account string, board string) string {
 
 // HiddenState says "Hidden"
 // in the language the app shows under cx.
-func HiddenState(cx *core.Scope) string { return For(cx).HiddenState() }
+func HiddenState(cx *core.Scope) string { return textFor(cx, textHiddenState) }
 
 // HiddenState is the package's HiddenState in the language of msgs.
 func (msgs Messages) HiddenState() string { return msgs.text(textHiddenState) }
 
 // Ready says "Ready"
 // in the language the app shows under cx.
-func Ready(cx *core.Scope) string { return For(cx).Ready() }
+func Ready(cx *core.Scope) string { return textFor(cx, textReady) }
 
 // Ready is the package's Ready in the language of msgs.
 func (msgs Messages) Ready() string { return msgs.text(textReady) }
@@ -2428,70 +2198,70 @@ func (msgs Messages) NotReady(error_ string) string {
 
 // NotReadyPlain says "Not ready"
 // in the language the app shows under cx.
-func NotReadyPlain(cx *core.Scope) string { return For(cx).NotReadyPlain() }
+func NotReadyPlain(cx *core.Scope) string { return textFor(cx, textNotReadyPlain) }
 
 // NotReadyPlain is the package's NotReadyPlain in the language of msgs.
 func (msgs Messages) NotReadyPlain() string { return msgs.text(textNotReadyPlain) }
 
 // Goroutines says "Goroutines"
 // in the language the app shows under cx.
-func Goroutines(cx *core.Scope) string { return For(cx).Goroutines() }
+func Goroutines(cx *core.Scope) string { return textFor(cx, textGoroutines) }
 
 // Goroutines is the package's Goroutines in the language of msgs.
 func (msgs Messages) Goroutines() string { return msgs.text(textGoroutines) }
 
 // Heap says "Heap in use"
 // in the language the app shows under cx.
-func Heap(cx *core.Scope) string { return For(cx).Heap() }
+func Heap(cx *core.Scope) string { return textFor(cx, textHeap) }
 
 // Heap is the package's Heap in the language of msgs.
 func (msgs Messages) Heap() string { return msgs.text(textHeap) }
 
 // GcCount says "Garbage collections"
 // in the language the app shows under cx.
-func GcCount(cx *core.Scope) string { return For(cx).GcCount() }
+func GcCount(cx *core.Scope) string { return textFor(cx, textGcCount) }
 
 // GcCount is the package's GcCount in the language of msgs.
 func (msgs Messages) GcCount() string { return msgs.text(textGcCount) }
 
 // GcPause says "Total GC pause"
 // in the language the app shows under cx.
-func GcPause(cx *core.Scope) string { return For(cx).GcPause() }
+func GcPause(cx *core.Scope) string { return textFor(cx, textGcPause) }
 
 // GcPause is the package's GcPause in the language of msgs.
 func (msgs Messages) GcPause() string { return msgs.text(textGcPause) }
 
 // Refresh says "Refresh"
 // in the language the app shows under cx.
-func Refresh(cx *core.Scope) string { return For(cx).Refresh() }
+func Refresh(cx *core.Scope) string { return textFor(cx, textRefresh) }
 
 // Refresh is the package's Refresh in the language of msgs.
 func (msgs Messages) Refresh() string { return msgs.text(textRefresh) }
 
 // RuntimeSection says "Runtime"
 // in the language the app shows under cx.
-func RuntimeSection(cx *core.Scope) string { return For(cx).RuntimeSection() }
+func RuntimeSection(cx *core.Scope) string { return textFor(cx, textRuntimeSection) }
 
 // RuntimeSection is the package's RuntimeSection in the language of msgs.
 func (msgs Messages) RuntimeSection() string { return msgs.text(textRuntimeSection) }
 
 // MatchesSection says "Matches"
 // in the language the app shows under cx.
-func MatchesSection(cx *core.Scope) string { return For(cx).MatchesSection() }
+func MatchesSection(cx *core.Scope) string { return textFor(cx, textMatchesSection) }
 
 // MatchesSection is the package's MatchesSection in the language of msgs.
 func (msgs Messages) MatchesSection() string { return msgs.text(textMatchesSection) }
 
 // RoomsSection says "Rooms"
 // in the language the app shows under cx.
-func RoomsSection(cx *core.Scope) string { return For(cx).RoomsSection() }
+func RoomsSection(cx *core.Scope) string { return textFor(cx, textRoomsSection) }
 
 // RoomsSection is the package's RoomsSection in the language of msgs.
 func (msgs Messages) RoomsSection() string { return msgs.text(textRoomsSection) }
 
 // PeersSection says "Peers"
 // in the language the app shows under cx.
-func PeersSection(cx *core.Scope) string { return For(cx).PeersSection() }
+func PeersSection(cx *core.Scope) string { return textFor(cx, textPeersSection) }
 
 // PeersSection is the package's PeersSection in the language of msgs.
 func (msgs Messages) PeersSection() string { return msgs.text(textPeersSection) }
@@ -2518,56 +2288,56 @@ func (msgs Messages) AuditOf(service string) string {
 
 // From says "From"
 // in the language the app shows under cx.
-func From(cx *core.Scope) string { return For(cx).From() }
+func From(cx *core.Scope) string { return textFor(cx, textFrom) }
 
 // From is the package's From in the language of msgs.
 func (msgs Messages) From() string { return msgs.text(textFrom) }
 
 // To says "To"
 // in the language the app shows under cx.
-func To(cx *core.Scope) string { return For(cx).To() }
+func To(cx *core.Scope) string { return textFor(cx, textTo) }
 
 // To is the package's To in the language of msgs.
 func (msgs Messages) To() string { return msgs.text(textTo) }
 
 // NoRecords says "No records."
 // in the language the app shows under cx.
-func NoRecords(cx *core.Scope) string { return For(cx).NoRecords() }
+func NoRecords(cx *core.Scope) string { return textFor(cx, textNoRecords) }
 
 // NoRecords is the package's NoRecords in the language of msgs.
 func (msgs Messages) NoRecords() string { return msgs.text(textNoRecords) }
 
 // RecordsSection says "Records"
 // in the language the app shows under cx.
-func RecordsSection(cx *core.Scope) string { return For(cx).RecordsSection() }
+func RecordsSection(cx *core.Scope) string { return textFor(cx, textRecordsSection) }
 
 // RecordsSection is the package's RecordsSection in the language of msgs.
 func (msgs Messages) RecordsSection() string { return msgs.text(textRecordsSection) }
 
 // More says "More"
 // in the language the app shows under cx.
-func More(cx *core.Scope) string { return For(cx).More() }
+func More(cx *core.Scope) string { return textFor(cx, textMore) }
 
 // More is the package's More in the language of msgs.
 func (msgs Messages) More() string { return msgs.text(textMore) }
 
 // OperatorsNote says "Read-only. Operators and roles change in operators.yaml, through review."
 // in the language the app shows under cx.
-func OperatorsNote(cx *core.Scope) string { return For(cx).OperatorsNote() }
+func OperatorsNote(cx *core.Scope) string { return textFor(cx, textOperatorsNote) }
 
 // OperatorsNote is the package's OperatorsNote in the language of msgs.
 func (msgs Messages) OperatorsNote() string { return msgs.text(textOperatorsNote) }
 
 // OperatorsSection says "Operators"
 // in the language the app shows under cx.
-func OperatorsSection(cx *core.Scope) string { return For(cx).OperatorsSection() }
+func OperatorsSection(cx *core.Scope) string { return textFor(cx, textOperatorsSection) }
 
 // OperatorsSection is the package's OperatorsSection in the language of msgs.
 func (msgs Messages) OperatorsSection() string { return msgs.text(textOperatorsSection) }
 
 // RolesSection says "Roles"
 // in the language the app shows under cx.
-func RolesSection(cx *core.Scope) string { return For(cx).RolesSection() }
+func RolesSection(cx *core.Scope) string { return textFor(cx, textRolesSection) }
 
 // RolesSection is the package's RolesSection in the language of msgs.
 func (msgs Messages) RolesSection() string { return msgs.text(textRolesSection) }

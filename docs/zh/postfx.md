@@ -34,9 +34,9 @@ return core.View{
 ```
 
 - **整个表面（`OverScreen`）**：在视图树中放置 `postfx.OverScreen{Chain: chain, Uniforms: uniforms}`，可通过 `core.ScreenEffect` 对整个窗口表面做后处理，适合转场或全局无障碍滤镜（例如 `ColorVisionEffect`）。
+- **完整的 Kage 与附加纹理支持（`Textures` / `TexturesFunc`）**：`Over` 与 `OverScreen` 直接运行效果链编译好的 Kage 程序（`Chain.Program()`），凡是 `View` 能运行的效果链都可直接作用于画布子树或整个表面——包括非纹理内置效果、带纹理内置效果（`PaletteSwap`、`PaletteRamp`）、自定义 Kage 效果（`Compile`）以及混合它们的多通道融合链。`Effect.Texture` 会自动绑定到 `image1`–`image3`（`image0` 为捕获的子节点或表面）；可通过 `Over.Textures`/`Over.TexturesFunc` 或 `OverScreen.Textures`/`OverScreen.TexturesFunc` 按视图替换纹理而无需重新编译，自建 `core.ShaderEffect` 或 `core.ScreenEffect` 时可调用 `Chain.EffectImages`。设置 `OnError` 可接收着色器错误或不支持着色器的平台报错（`errors.ErrUnsupported`）。`nil` 或空效果链会使 `Program` 为 nil，避免不必要的离屏截屏。
 - **采样外扩（`MaxSampleOffset`）**：需要读取邻近像素的通道（如 `ShakeEffect`、`Bloom` 或自定义模糊）会把离屏截图的边界向外扩展 `MaxSampleOffset` 点。`Chain.MaxSampleOffset(uniforms)` 会汇总各效果的 `Effect.MaxSampleOffset` 以及静态数值型的 `Amplitude`（`ShakeEffect`）和 `Radius`（`Bloom`），`Over` 和 `OverScreen` 会自动取不小于该值的结果。当 `Amplitude` 或 `Radius` 由动画节点驱动（例如 `NewShake`）时，请将 `Over.MaxSampleOffset` 或 `Effect.MaxSampleOffset` 设为峰值偏移。
 - **目标平台与手机开销**：macOS、iOS、Windows、Linux、Android 和 Web 会对子树或表面截屏并在 GPU 上运行效果；HarmonyOS 与小程序目前不对着色器效果截屏，会原样显示子节点。每次子节点重绘都会分配并渲染一张离屏图像；在移动 GPU 上，应把 `Over` 限定在玩法画布而非整个界面、保持效果链简短，并在低画质预设下停用或跳过重效果。
-- **当前 Kage 桥接边界**：由非纹理内置效果（`Bloom`、`CRT`、`LensDistortionEffect`、`ChromaticAberrationEffect`、`FilmGrainEffect`、`VignetteEffect`、`FlashEffect`、`ShakeEffect`、`ColorVisionEffect`）组成的效果链会编译为融合 WGSL 程序，当前即可在 `Over` 和 `OverScreen` 中运行。包含自定义 Kage 效果或带额外纹理效果（`PaletteSwap`、`PaletteRamp`）的效果链，在 NSGo 的 `core.ShaderEffect` 和 `core.ScreenEffect` 支持 Kage 程序与附加纹理（[nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686)）之前会原样显示子节点；所有 Kage 与纹理效果链均可通过 `postfx.View` 运行在像素缓冲上。
 
 [`examples/starburst`](../../examples/starburst/README.md) 使用 `postfx.Over` 将 `ShakeEffect` 与 `FlashEffect` 套在 `sprite.Batch` 竞技场画布上，同时保持 HUD 独立且触控正常响应。
 
@@ -157,7 +157,7 @@ postfx.View{
 
 ## 镜头畸变、色差与胶片颗粒
 
-本包提供三个用于相机镜头与胶片质感收尾的效果，均自带 CPU `Reference`、支持在 `Over` 与 `OverScreen` 中编译为融合 WGSL 程序，并支持动画 uniform（`core.AnimatedNode`）：
+本包提供三个用于相机镜头与胶片质感收尾的效果，均自带 CPU `Reference`、支持在 `Over` 与 `OverScreen` 中运行，并支持动画 uniform（`core.AnimatedNode`）：
 
 | 效果 | Uniform | 绘制内容 |
 | --- | --- | --- |
@@ -270,7 +270,7 @@ return postfx.View{
 
 - 颜色保持预乘：命中像素的 alpha 会乘到目标调色板条目的预乘颜色上，因此半透明精灵会保留自身 alpha，调色板条目本身也可以是半透明或透明的。
 - 把 `Amount` 或 `Row` 设为 `core.AnimatedNode`，即可随平台帧时钟平滑淡入或在调色板之间过渡，无需重新上传纹理。
-- 如需在视图上动态更换效果纹理而不重新编译效果链，可设置 `View.Textures` 或 `View.TexturesFunc`（自建 `core.Shader` 时用 `Chain.Images`，无头测试中用 `Chain.ReferenceWithTextures`）。
+- 如需在视图上动态更换效果纹理而不重新编译效果链，可在 `View`、`Over` 或 `OverScreen` 上设置 `Textures` 或 `TexturesFunc`（自建 `core.Shader` 时用 `Chain.Images`，自建 `core.ShaderEffect`/`core.ScreenEffect` 时用 `Chain.EffectImages`，无头测试中用 `Chain.ReferenceWithTextures`）。
 
 ## 色觉滤镜
 

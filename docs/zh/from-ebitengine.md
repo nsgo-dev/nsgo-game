@@ -39,7 +39,7 @@ Ebitengine 默认每秒调用 60 次 `Update`，每个显示帧调用一次 `Dra
 
 ## 着色器、混合模式和遮罩
 
-这里的着色器和 Ebitengine 一样用 Kage 编写：`postfx.Compile` 把多个 Kage 效果串成一条链，`sprite.EffectShader` 用内置的 Kage 精灵效果（调色板替换、着色、溶解、闪白和描边）绘制精灵。`DrawImageOptions.Blend` 对应 `sprite.Sprite.Blend`，`sprite.Sprite.Mask` 用 `sprite.RectMask`、`CircleMask`、`EllipseMask` 或 `PolygonMask` 裁剪精灵。离屏图像加 `DrawRectShader` 的后处理做法对应 `postfx.Over`（作用于画布子树，同时保持 HUD 独立与触控正常）和 `postfx.OverScreen`（作用于整个表面）：由非纹理内置效果（`Bloom`、`CRT`、`LensDistortionEffect`、`VignetteEffect`、`FlashEffect`、`ShakeEffect`、`ColorVisionEffect`）组成的效果链当前即可在 macOS、iOS、Windows、Linux、Android 和 Web 上对画布生效；自定义 Kage 效果与带额外纹理的效果（`PaletteSwap`、`PaletteRamp`）在 [nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686) 落地前会保持子节点原样显示；`postfx.View` 则可在 CPU 像素缓冲上运行所有效果链。见 [postfx](postfx.md) 和 [sprite](sprite.md)。
+这里的着色器和 Ebitengine 一样用 Kage 编写：`postfx.Compile` 把多个 Kage 效果串成一条链，`sprite.EffectShader` 用内置的 Kage 精灵效果（调色板替换、着色、溶解、闪白和描边）绘制精灵。`DrawImageOptions.Blend` 对应 `sprite.Sprite.Blend`，`sprite.Sprite.Mask` 用 `sprite.RectMask`、`CircleMask`、`EllipseMask` 或 `PolygonMask` 裁剪精灵。离屏图像加 `DrawRectShader` 的后处理做法对应 `postfx.Over`（作用于画布子树，同时保持 HUD 独立与触控正常）和 `postfx.OverScreen`（作用于整个表面）：任意编译好的 Kage 效果链——包括内置效果、带纹理效果（`PaletteSwap`、`PaletteRamp`）与自定义 Kage 效果——均可直接在 macOS、iOS、Windows、Linux、Android 和 Web 上对捕获的画布生效；`postfx.View` 则可在 CPU 像素缓冲上运行任意效果链。见 [postfx](postfx.md) 和 [sprite](sprite.md)。
 
 ## 窗口和光标
 

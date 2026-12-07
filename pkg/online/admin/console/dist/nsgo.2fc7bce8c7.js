@@ -33,7 +33,7 @@
 // The app's own page, nsgo build's index.html, opens on its launch screen, a .nsgo-launch element holding the bar: mount fills the bar and fades the screen out once the app draws its first frame. An onProgress takes the screen away at once, leaving the page's background, so the page draws its own.
 //
 // A release's nsgo.json names the scripts of the app's realm, which its
-// plugins give, such as TSX's runtime and bundles: mount loads them into an
+// plugins give, such as nsgo-tsx's runtime and bundles: mount loads them into an
 // iframe of the page's own before the app starts, so a
 // Content-Security-Policy that allows no 'unsafe-eval' runs the app
 // (docs/architecture/tool.md#plugins). The iframe is the page's global

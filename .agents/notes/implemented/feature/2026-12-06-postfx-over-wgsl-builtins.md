@@ -24,4 +24,4 @@ Keep the public `Effect` and `Chain` Kage contract unchanged, and add an interna
 ## Consequences
 
 - Built-in non-textured `postfx` chains now execute on GPU canvas subtrees (`Over`) and the whole surface (`OverScreen`) on macOS, iOS, Windows, Linux, Android, and Web, and translate cleanly to MSL, HLSL, GLSL, and GLES.
-- Custom user Kage effects and textured palette effects remain blocked on `nsgo-dev/nsgo#2686` (and extra texture bindings on `core.ShaderEffect`). Once `nsgo#2686` lands, `pkg/postfx/wgsl.go` can be removed cleanly with no public API breakage.
+- Custom user Kage effects and textured palette effects remain blocked on `nsgo-dev/nsgo#2686` (and extra texture bindings on `core.ShaderEffect`). Once `nsgo#2686` lands, `pkg/postfx/wgsl.go` can be removed cleanly with no public API breakage. (The temporary WGSL bridge was later retired in favor of native Kage execution in [2026-12-08-postfx-over-native-kage.md](2026-12-08-postfx-over-native-kage.md); `MaxSampleOffset` derivation and `examples/starburst`'s adoption remain in force.)

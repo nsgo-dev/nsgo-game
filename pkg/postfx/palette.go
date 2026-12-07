@@ -136,7 +136,7 @@ func Effect(pos vec2) vec4 {
 //   - Row, from 0 to height-1: which palette row to swap to; clamped to the texture's height, with NaN as 0. Fractional values blend linearly between adjacent rows, so animating Row transitions smoothly between palettes on the frame clock.
 //   - Tolerance, from 0 to 1: the largest difference in any straight RGB channel that matches a key in row 0. Values at or below 0.002/alpha (including 0, the default, and NaN) match exact 8-bit colors, accounting for premultiplied alpha rounding; larger values pick the nearest matching key in Euclidean RGB distance, and 1 maps every non-transparent color to its nearest key.
 //
-// palette is bound as the effect's Texture and may be left zero to supply or replace it per view via View.Textures or View.TexturesFunc. The effect has a Reference, so a chain of it draws a reference picture when the palette has Pixels or Data.
+// palette is bound as the effect's Texture and may be left zero to supply or replace it per view via View.Textures, Over.Textures or OverScreen.Textures (and their Func variants). The effect has a Reference, so a chain of it draws a reference picture when the palette has Pixels or Data.
 func PaletteSwap(palette core.ImageSource) Effect {
 	return Effect{
 		Name:      "palette-swap",
@@ -153,7 +153,7 @@ func PaletteSwap(palette core.ImageSource) Effect {
 //   - Amount, from 0 to 1: how far the frame turns to the palette; 0 or less, the default, or NaN returns the input unchanged.
 //   - Row, from 0 to height-1: which palette row to map into; clamped to the texture's height, with NaN as 0. Fractional values blend linearly between adjacent rows.
 //
-// palette is bound as the effect's Texture and may be left zero to supply or replace it per view via View.Textures or View.TexturesFunc. The effect has a Reference, so a chain of it draws a reference picture when the palette has Pixels or Data.
+// palette is bound as the effect's Texture and may be left zero to supply or replace it per view via View.Textures, Over.Textures or OverScreen.Textures (and their Func variants). The effect has a Reference, so a chain of it draws a reference picture when the palette has Pixels or Data.
 func PaletteRamp(palette core.ImageSource) Effect {
 	return Effect{
 		Name:      "palette-ramp",

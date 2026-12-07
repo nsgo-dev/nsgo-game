@@ -12,9 +12,9 @@ import (
 
 	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/modding"
+	"github.com/nsgo-dev/nsgo-tsx"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/nsgo-dev/nsgo/tsx"
 )
 
 func TestMain(m *testing.M) { nsgotest.Main(m) }

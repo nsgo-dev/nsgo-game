@@ -31,7 +31,7 @@ Published English docs for agents live at <https://nsgo.games/llms.txt> (index) 
 
 ## Quick-start workflow
 
-1. **Scaffold a project:** Create a project from outside a module with `go run github.com/nsgo-dev/game/cmd/game@latest new my-game` (nothing to install; templates require NSGo main after v0.5.0, v0.5.1-nightly.20261204.0.20261204145036-93838ced2df3). Inside the created module, `go.mod` declares `tool github.com/nsgo-dev/game/cmd/game` and `tool github.com/nsgo-dev/nsgo/cmd/nsgo`, so run the pinned CLI with `go tool game <command>` and NSGo with `go tool nsgo <command>`:
+1. **Scaffold a project:** Create a project from outside a module with `go run github.com/nsgo-dev/game/cmd/game@latest new my-game` (nothing to install; templates require NSGo main after v0.5.0, v0.5.1-nightly.20261207.0.20261207135028-00d727866701). Inside the created module, `go.mod` declares `tool github.com/nsgo-dev/game/cmd/game` and `tool github.com/nsgo-dev/nsgo/cmd/nsgo`, so run the pinned CLI with `go tool game <command>` and NSGo with `go tool nsgo <command>`:
 
    ```sh
    go run github.com/nsgo-dev/game/cmd/game@latest new my-game

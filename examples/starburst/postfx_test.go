@@ -23,8 +23,8 @@ func TestArenaPostFXOverMountsAroundCanvasAndExcludesHUD(t *testing.T) {
 	if over.Shader == nil {
 		t.Fatal("arena-postfx mounted no shader")
 	}
-	if over.Shader.Role != nsgotest.ShaderEffect || !over.Shader.WGSL {
-		t.Fatalf("arena-postfx shader role=%v WGSL=%v, want ShaderEffect WGSL=true", over.Shader.Role, over.Shader.WGSL)
+	if over.Shader.Role != nsgotest.ShaderEffect || over.Shader.WGSL {
+		t.Fatalf("arena-postfx shader role=%v WGSL=%v, want Kage ShaderEffect (WGSL=false)", over.Shader.Role, over.Shader.WGSL)
 	}
 	if over.Shader.Pictures == 0 {
 		t.Fatal("arena-postfx shader does not sample children")

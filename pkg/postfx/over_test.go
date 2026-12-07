@@ -1,6 +1,7 @@
 package postfx_test
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"math"
@@ -9,13 +10,71 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/postfx"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func TestOverCompilesAndTranslatesAllBuiltinNonTexturedEffects(t *testing.T) {
+// tintFromTexSource is a custom Kage effect that blends the input toward the single texel at (0.5, 0.5) of its auxiliary Texture.
+const tintFromTexSource = `package main
+
+var Amount float
+
+func Effect(pos vec2) vec4 {
+	c := Input(pos)
+	size := TextureSize()
+	if !(Amount > 0) || !(size.x >= 1 && size.y >= 1) || !(c.a > 0) {
+		return c
+	}
+	t := Texture(vec2(0.5, 0.5)) * min(c.a, 1.0)
+	return c + (t - c) * min(Amount, 1.0)
+}
+`
+
+func tintFromTexEffect(tex core.ImageSource) postfx.Effect {
+	return postfx.Effect{
+		Name:    "tint-from-tex",
+		Source:  tintFromTexSource,
+		Texture: tex,
+		Reference: func(in postfx.Input, u core.Uniforms, x, y float64) [4]float64 {
+			c := in.At(x, y)
+			amt := postfx.Float(u, "Amount")
+			tw, th := in.TextureSize()
+			if !(amt > 0) || !(tw >= 1 && th >= 1) || !(c[3] > 0) {
+				return c
+			}
+			t := in.TextureAt(0.5, 0.5)
+			ca := math.Min(c[3], 1)
+			k := math.Min(amt, 1)
+			for i := range c {
+				c[i] += (t[i]*ca - c[i]) * k
+			}
+			return c
+		},
+	}
+}
+
+func makePaletteSource(version uint64, rows ...[]core.Color) core.ImageSource {
+	img := postfx.PaletteImage(rows...)
+	return core.ImageSource{
+		Pixels:  img,
+		Size:    core.Size{Width: core.Points(img.Bounds().Dx()), Height: core.Points(img.Bounds().Dy())},
+		Version: version,
+	}
+}
+
+func TestOverCompilesAndTranslatesAllChains(t *testing.T) {
+	pal := makePaletteSource(1,
+		[]core.Color{core.RGB(0x38bdf8), core.RGB(0xf97316)},
+		[]core.Color{core.RGB(0xa855f7), core.RGB(0x22c55e)},
+	)
+	ramp := makePaletteSource(2,
+		[]core.Color{core.RGB(0x0f172a), core.RGB(0x38bdf8), core.RGB(0xf8fafc)},
+	)
+	tintTex := makePaletteSource(3, []core.Color{core.RGB(0xf43f5e)})
+
 	cases := []struct {
 		name    string
 		effects []postfx.Effect
@@ -42,6 +101,18 @@ func TestOverCompilesAndTranslatesAllBuiltinNonTexturedEffects(t *testing.T) {
 		{"colorvision-tritanopia-correct", []postfx.Effect{postfx.ColorVisionEffect(postfx.ColorVisionTritanopia, 0.5, true)}},
 		{"shake-flash", []postfx.Effect{postfx.ShakeEffect(), postfx.FlashEffect()}},
 		{"bloom-crt-vignette", []postfx.Effect{postfx.Bloom(), postfx.CRT(), postfx.VignetteEffect()}},
+		{"palette-swap", []postfx.Effect{postfx.PaletteSwap(pal)}},
+		{"palette-ramp", []postfx.Effect{postfx.PaletteRamp(ramp)}},
+		{"custom-invert", []postfx.Effect{invert}},
+		{"custom-invert-blur", []postfx.Effect{invert, blur}},
+		{"custom-textured-kage", []postfx.Effect{tintFromTexEffect(tintTex)}},
+		{"mixed-custom-builtin-textured", []postfx.Effect{
+			invert,
+			postfx.PaletteSwap(pal),
+			postfx.VignetteEffect(),
+			postfx.PaletteRamp(ramp),
+			postfx.FlashEffect(),
+		}},
 		{"full-pipeline", []postfx.Effect{
 			postfx.ShakeEffect(),
 			postfx.Bloom(),
@@ -51,6 +122,7 @@ func TestOverCompilesAndTranslatesAllBuiltinNonTexturedEffects(t *testing.T) {
 			postfx.VignetteEffect(),
 			postfx.FilmGrainEffect(),
 			postfx.ColorVisionEffect(postfx.ColorVisionDeuteranopia, 0.5, true),
+			postfx.PaletteSwap(pal),
 			postfx.FlashEffect(),
 		}},
 		{"duplicate-effects", []postfx.Effect{postfx.FlashEffect(), postfx.FlashEffect()}},
@@ -62,8 +134,8 @@ func TestOverCompilesAndTranslatesAllBuiltinNonTexturedEffects(t *testing.T) {
 			if !ok {
 				t.Fatalf("Over rendered %T, want core.ShaderEffect", (postfx.Over{Chain: chain}).Render(nil))
 			}
-			if se.Program == nil {
-				t.Fatal("Over left Program nil for built-in non-textured chain")
+			if se.Program != chain.Program() || se.Program == nil {
+				t.Fatalf("Over Program = %v, want chain's compiled Kage program %v", se.Program, chain.Program())
 			}
 			src, err := nsgotest.TranslateShader(se.Program)
 			if err != nil {
@@ -88,137 +160,356 @@ func TestOverCompilesAndTranslatesAllBuiltinNonTexturedEffects(t *testing.T) {
 				t.Fatal("OverScreen did not render core.ScreenEffect")
 			}
 			if scr.Program != se.Program {
-				t.Fatal("OverScreen did not reuse the chain's compiled WGSL program")
+				t.Fatal("OverScreen did not reuse the chain's compiled Kage program")
 			}
 		})
 	}
 }
 
-func TestOverSpriteBatchCanvasMountsShaderAndPreservesTouches(t *testing.T) {
-	// Build a minimal 16x16 sprite atlas with a bright cyan square sprite.
-	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+func makeSpriteBatchFixture() (*sprite.Batch, core.Size) {
+	// 32x16 atlas with two crisp 16x16 sprites (cyan ship on left, orange star on right).
+	img := image.NewRGBA(image.Rect(0, 0, 32, 16))
 	for y := 2; y < 14; y++ {
 		for x := 2; x < 14; x++ {
-			img.SetRGBA(x, y, color.RGBA{R: 56, G: 189, B: 248, A: 255})
+			img.SetRGBA(x, y, color.RGBA{R: 0x38, G: 0xbd, B: 0xf8, A: 255})
+		}
+		for x := 18; x < 30; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 0xf9, G: 0x73, B: 0x16, A: 255})
 		}
 	}
 	atlas := &sprite.Atlas{
-		Image: core.ImageSource{Pixels: img, Size: core.Size{Width: 16, Height: 16}, Version: 1},
+		Image: core.ImageSource{Pixels: img, Size: core.Size{Width: 32, Height: 16}, Version: 1},
 		Frames: map[string]sprite.Frame{
 			"ship": {Name: "ship", X: 0, Y: 0, W: 16, H: 16, Width: 16, Height: 16, PivotX: 8, PivotY: 8},
+			"star": {Name: "star", X: 16, Y: 0, W: 16, H: 16, Width: 16, Height: 16, PivotX: 8, PivotY: 8},
 		},
 	}
 	batch := &sprite.Batch{Atlas: atlas}
 	ship := sprite.NewSprite(atlas.Frames["ship"])
-	ship.X, ship.Y = 32, 24
-	batch.Sprites = []*sprite.Sprite{&ship}
+	ship.X, ship.Y = 20, 24
+	star := sprite.NewSprite(atlas.Frames["star"])
+	star.X, star.Y = 44, 24
+	batch.Sprites = []*sprite.Sprite{&ship, &star}
+	return batch, core.Size{Width: 64, Height: 48}
+}
 
-	chain := postfx.MustCompile(postfx.ShakeEffect(), postfx.VignetteEffect(), postfx.FlashEffect())
-	uniforms := []core.Uniforms{
-		{"Amplitude": 4.0, "Time": 0.25, "Frequency": 12.0, "Phase": []float64{0.1, 0.2, 0.3, 0.4}},
-		{"Strength": 0.5, "Radius": 0.3, "Softness": 0.5, "Color": core.RGB(0x000000)},
-		{"Amount": 0.25, "Color": core.RGB(0xffffff)},
+// assertImageNear verifies that got and want have the same bounds and differ by at most maxDiff per channel.
+func assertImageNear(t *testing.T, label string, got, want *image.RGBA, maxDiff int) {
+	t.Helper()
+	if got.Bounds() != want.Bounds() {
+		t.Fatalf("%s bounds = %v, want %v", label, got.Bounds(), want.Bounds())
+	}
+	worst, worstX, worstY := 0, 0, 0
+	var gotWorst, wantWorst color.RGBA
+	b := want.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			g := got.RGBAAt(x, y)
+			w := want.RGBAAt(x, y)
+			d := max(absInt(int(g.R)-int(w.R)), absInt(int(g.G)-int(w.G)), absInt(int(g.B)-int(w.B)), absInt(int(g.A)-int(w.A)))
+			if d > worst {
+				worst, worstX, worstY, gotWorst, wantWorst = d, x, y, g, w
+			}
+		}
+	}
+	if worst > maxDiff {
+		t.Fatalf("%s max channel diff = %d (> %d) at (%d,%d): got=%+v want=%+v", label, worst, maxDiff, worstX, worstY, gotWorst, wantWorst)
+	}
+}
+
+func absInt(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
+func renderCanvasFixture(t *testing.T, drawing *core.Drawing, size core.Size) (*image.RGBA, bool) {
+	t.Helper()
+	img, err := nsgotest.Render(drawing, size, 1)
+	if err == nil {
+		return img, true
+	}
+	if !errors.Is(err, nsgotest.ErrNoPlayer) {
+		t.Fatalf("nsgotest.Render canvas failed: %v", err)
+	}
+	// Fallback on targets without a windowless player: rasterize ops on CPU so reference assertions still run.
+	return gametest.RenderOps(int(size.Width), int(size.Height), drawing, gametest.RenderOptions{}), false
+}
+
+func TestOverSpriteBatchCanvasMatchesReferenceAndPreservesTouches(t *testing.T) {
+	batch, size := makeSpriteBatchFixture()
+	w, h := int(size.Width), int(size.Height)
+
+	palA := makePaletteSource(10,
+		[]core.Color{core.RGB(0x38bdf8), core.RGB(0xf97316)},
+		[]core.Color{core.RGB(0xa855f7), core.RGB(0x22c55e)},
+	)
+	palB := makePaletteSource(11,
+		[]core.Color{core.RGB(0x38bdf8), core.RGB(0xf97316)},
+		[]core.Color{core.RGB(0xf43f5e), core.RGB(0x3b82f6)},
+	)
+	ramp := makePaletteSource(12,
+		[]core.Color{core.RGB(0x0f172a), core.RGB(0x10b981), core.RGB(0xfef08a)},
+	)
+	tintTex := makePaletteSource(13, []core.Color{core.RGB(0xec4899)})
+	// Key colors matching inverted ship/star colors (0xff-0x38=0xc7, 0xff-0xbd=0x42, 0xff-0xf8=0x07).
+	invPal := makePaletteSource(14,
+		[]core.Color{core.RGB(0xc74207)},
+		[]core.Color{core.RGB(0x22c55e)},
+	)
+
+	cases := []struct {
+		name         string
+		effects      []postfx.Effect
+		uniforms     []core.Uniforms
+		textures     []core.ImageSource
+		wantOverflow float64
+		wantAuxCount int
+		wantMaxDiff  int
+	}{
+		{
+			name:        "builtin-flash",
+			effects:     []postfx.Effect{postfx.FlashEffect()},
+			uniforms:    []core.Uniforms{{"Amount": 0.4, "Color": core.RGB(0xffffff)}},
+			wantMaxDiff: 2,
+		},
+		{
+			name:        "builtin-vignette",
+			effects:     []postfx.Effect{postfx.VignetteEffect()},
+			uniforms:    []core.Uniforms{{"Strength": 0.75, "Radius": 0.25, "Softness": 0.5, "Color": core.RGB(0x100820)}},
+			wantMaxDiff: 2,
+		},
+		{
+			name:    "builtin-shake-vignette-flash",
+			effects: []postfx.Effect{postfx.ShakeEffect(), postfx.VignetteEffect(), postfx.FlashEffect()},
+			uniforms: []core.Uniforms{
+				{"Amplitude": 4.0, "Time": 0.25, "Frequency": 12.0, "Phase": []float64{0.1, 0.2, 0.3, 0.4}},
+				{"Strength": 0.5, "Radius": 0.3, "Softness": 0.5, "Color": core.RGB(0x000000)},
+				{"Amount": 0.25, "Color": core.RGB(0xffffff)},
+			},
+			wantOverflow: 4,
+			wantMaxDiff:  3,
+		},
+		{
+			name:         "builtin-bloom",
+			effects:      []postfx.Effect{postfx.Bloom()},
+			uniforms:     []core.Uniforms{{"Threshold": 0.4, "Intensity": 1.2, "Radius": 3.0}},
+			wantOverflow: 3,
+			wantMaxDiff:  3,
+		},
+		{
+			name:        "builtin-crt",
+			effects:     []postfx.Effect{postfx.CRT()},
+			uniforms:    []core.Uniforms{{"Curvature": 0.2, "Scanlines": 0.4, "Lines": 24}},
+			wantMaxDiff: 3,
+		},
+		{
+			name:         "textured-palette-swap",
+			effects:      []postfx.Effect{postfx.PaletteSwap(palA)},
+			uniforms:     []core.Uniforms{{"Amount": 1.0, "Row": 1.0}},
+			wantAuxCount: 1,
+			wantMaxDiff:  2,
+		},
+		{
+			name:         "textured-palette-swap-override",
+			effects:      []postfx.Effect{postfx.PaletteSwap(palA)},
+			uniforms:     []core.Uniforms{{"Amount": 1.0, "Row": 1.0}},
+			textures:     []core.ImageSource{palB},
+			wantAuxCount: 1,
+			wantMaxDiff:  2,
+		},
+		{
+			name:         "textured-palette-ramp",
+			effects:      []postfx.Effect{postfx.PaletteRamp(ramp)},
+			uniforms:     []core.Uniforms{{"Amount": 0.9, "Row": 0.0}},
+			wantAuxCount: 1,
+			wantMaxDiff:  2,
+		},
+		{
+			name:        "custom-kage-invert-blur",
+			effects:     []postfx.Effect{invert, blur},
+			uniforms:    []core.Uniforms{{"Amount": 0.8}, {"Offset": 2.0}},
+			wantMaxDiff: 2,
+		},
+		{
+			name:         "custom-kage-textured",
+			effects:      []postfx.Effect{tintFromTexEffect(tintTex)},
+			uniforms:     []core.Uniforms{{"Amount": 0.5}},
+			wantAuxCount: 1,
+			wantMaxDiff:  2,
+		},
+		{
+			name: "multipass-custom-textured-builtin",
+			effects: []postfx.Effect{
+				invert,
+				postfx.PaletteSwap(invPal),
+				postfx.VignetteEffect(),
+				postfx.FlashEffect(),
+			},
+			uniforms: []core.Uniforms{
+				{"Amount": 1.0},
+				{"Amount": 1.0, "Row": 1.0},
+				{"Strength": 0.4, "Radius": 0.25, "Softness": 0.5, "Color": core.RGB(0x000000)},
+				{"Amount": 0.15, "Color": core.RGB(0xffffff)},
+			},
+			wantAuxCount: 1,
+			wantMaxDiff:  3,
+		},
 	}
 
-	var pressed, touched, drew bool
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return postfx.Over{
-			TestID:   "world-over",
-			Chain:    chain,
-			Uniforms: uniforms,
-			Style:    core.Style{Width: core.Pt(64), Height: core.Pt(48)},
-			Children: []core.Node{
-				core.View{
-					TestID:  "world-hit",
-					Style:   core.Style{Width: core.Pt(64), Height: core.Pt(48)},
-					OnPress: func(core.PressEvent) { pressed = true },
-					OnTouch: func(core.TouchEvent) { touched = true },
-					Children: []core.Node{
-						core.Canvas{
-							TestID: "world-canvas",
-							Style:  core.Style{Width: core.Pt(64), Height: core.Pt(48)},
-							Draw: func(d *core.Drawing, _ core.Size) {
-								drew = true
-								batch.Draw(d)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chain := postfx.MustCompile(tc.effects...)
+			var pressed, touched, drew bool
+			var capturedDrawing *core.Drawing
+
+			overNode := postfx.Over{
+				TestID:   "world-over",
+				Chain:    chain,
+				Uniforms: tc.uniforms,
+				Textures: tc.textures,
+				Style:    core.Style{Width: core.Pt(size.Width), Height: core.Pt(size.Height)},
+				Children: []core.Node{
+					core.View{
+						TestID:  "world-hit",
+						Style:   core.Style{Width: core.Pt(size.Width), Height: core.Pt(size.Height)},
+						OnPress: func(core.PressEvent) { pressed = true },
+						OnTouch: func(core.TouchEvent) { touched = true },
+						Children: []core.Node{
+							core.Canvas{
+								TestID: "world-canvas",
+								Style:  core.Style{Width: core.Pt(size.Width), Height: core.Pt(size.Height)},
+								Draw: func(d *core.Drawing, s core.Size) {
+									drew = true
+									// Draw a solid dark background + sprite.Batch so every pixel has known premultiplied content.
+									d.SetFillColor(core.RGB(0x0b1220))
+									d.FillRect(0, 0, float32(s.Width), float32(s.Height))
+									batch.Draw(d)
+								},
 							},
 						},
 					},
 				},
-			},
-		}
-	}, nsgotest.Size(64, 48))
+			}
 
-	if !drew {
-		t.Fatal("child core.Canvas with sprite.Batch did not draw")
-	}
+			app := nsgotest.Start(t, func(*core.Scope) core.Node {
+				return overNode
+			}, nsgotest.Size(size.Width, size.Height))
 
-	sh := app.FindMounted("id:world-over").Shader
-	if sh == nil {
-		t.Fatal("Over mounted no shader")
-	}
-	if sh.Role != nsgotest.ShaderEffect || !sh.WGSL {
-		t.Fatalf("Over mounted role=%v WGSL=%v, want ShaderEffect WGSL=true", sh.Role, sh.WGSL)
-	}
-	if sh.Pictures == 0 {
-		t.Fatal("Over shader does not request a picture of its children")
-	}
-	if sh.Overflow != 4 {
-		t.Fatalf("Over Overflow = %v, want 4 derived from Shake Amplitude", sh.Overflow)
-	}
-	for _, want := range []float64{4.0, 0.25, 12.0, 0.5} {
-		if !slices.Contains(sh.Lanes, want) {
-			t.Fatalf("Over Lanes = %v, missing uniform value %v", sh.Lanes, want)
-		}
-	}
+			if !drew {
+				t.Fatal("child core.Canvas with sprite.Batch did not draw")
+			}
 
-	// Children inside Over must continue to receive presses and touches.
-	app.Press("id:world-hit")
-	if !pressed {
-		t.Fatal("child inside Over did not receive press event")
-	}
-	app.Report(nsgotest.Event{
-		Kind:    nsgotest.EventTouch,
-		Phase:   core.GestureBegan,
-		Touches: []core.Touch{{ID: 1, PagePosition: core.Point{X: 32, Y: 24}, Changed: true}},
-	})
-	if !touched {
-		t.Fatal("child inside Over did not receive touch event")
-	}
+			sh := app.FindMounted("id:world-over").Shader
+			if sh == nil {
+				t.Fatal("Over mounted no shader")
+			}
+			if sh.Role != nsgotest.ShaderEffect || sh.WGSL {
+				t.Fatalf("Over mounted role=%v WGSL=%v, want Kage ShaderEffect (WGSL=false)", sh.Role, sh.WGSL)
+			}
+			if sh.Pictures == 0 {
+				t.Fatal("Over shader does not request a picture of its children")
+			}
+			if sh.Overflow != tc.wantOverflow {
+				t.Fatalf("Over Overflow = %v, want %v", sh.Overflow, tc.wantOverflow)
+			}
+			if tc.wantAuxCount == 0 {
+				if len(sh.Images) != 0 {
+					t.Fatalf("Over Images = %+v, want empty for non-textured chain", sh.Images)
+				}
+			} else {
+				if len(sh.Images) != 1+tc.wantAuxCount || !sh.Images[0].Empty() {
+					t.Fatalf("Over Images = %+v, want [empty, %d auxiliary images]", sh.Images, tc.wantAuxCount)
+				}
+				wantAux := chain.EffectImages(tc.textures)
+				for i, wantImg := range wantAux {
+					if sh.Images[i+1].Version != wantImg.Version || sh.Images[i+1].Pixels == nil {
+						t.Fatalf("Over aux image[%d] = %+v, want version %d with pixels", i, sh.Images[i+1], wantImg.Version)
+					}
+				}
+			}
 
-	// The same chain and uniforms drive Chain.Reference headless for pixel verification.
-	frame := image.NewRGBA(image.Rect(0, 0, 64, 48))
-	for y := 24 - 6; y < 24+6; y++ {
-		for x := 32 - 6; x < 32+6; x++ {
-			frame.SetRGBA(x, y, color.RGBA{R: 56, G: 189, B: 248, A: 255})
-		}
-	}
-	ref, err := chain.Reference(frame, 64, 48, uniforms)
-	if err != nil {
-		t.Fatalf("Chain.Reference failed: %v", err)
-	}
-	// Flash Amount=0.25 toward white lifts background pixels from (0,0,0,0) to (64,64,64,64).
-	corner := ref.RGBAAt(0, 0)
-	if math.Abs(float64(corner.R)-64) > 2 || math.Abs(float64(corner.A)-64) > 2 {
-		t.Fatalf("reference corner = %+v, want near {64 64 64 64}", corner)
+			// Children inside Over must continue to receive presses and touches.
+			app.Press("id:world-hit")
+			if !pressed {
+				t.Fatal("child inside Over did not receive press event")
+			}
+			app.Report(nsgotest.Event{
+				Kind:    nsgotest.EventTouch,
+				Phase:   core.GestureBegan,
+				Touches: []core.Touch{{ID: 1, PagePosition: core.Point{X: 20, Y: 24}, Changed: true}},
+			})
+			if !touched {
+				t.Fatal("child inside Over did not receive touch event")
+			}
+
+			// Capture the sprite.Batch canvas pixels and compare Chain.ReferenceWithTextures against GPU execution of Over's Kage program.
+			capturedDrawing = app.Find("world-canvas").Drawing
+			capturedFrame, hasGPU := renderCanvasFixture(t, capturedDrawing, size)
+			ref, err := chain.ReferenceWithTextures(capturedFrame, w, h, tc.uniforms, tc.textures)
+			if err != nil {
+				t.Fatalf("Chain.ReferenceWithTextures failed: %v", err)
+			}
+
+			// Ensure the effect chain actually transformed pixels compared to the raw canvas frame.
+			changed := 0
+			for i := 0; i < len(capturedFrame.Pix); i += 4 {
+				if capturedFrame.Pix[i] != ref.Pix[i] || capturedFrame.Pix[i+1] != ref.Pix[i+1] || capturedFrame.Pix[i+2] != ref.Pix[i+2] {
+					changed++
+				}
+			}
+			if changed == 0 {
+				t.Fatal("Chain.ReferenceWithTextures changed 0 pixels; test fixture did not exercise the effect")
+			}
+
+			if hasGPU {
+				se := overNode.Render(nil).(core.ShaderEffect)
+				imgs := make([]core.ImageSource, 1+len(se.Images))
+				imgs[0] = core.ImageSource{Pixels: capturedFrame, Size: size, Version: 1}
+				copy(imgs[1:], se.Images)
+				outDraw := &core.Drawing{}
+				outDraw.DrawShader(se.Program.Paint(se.Uniforms, imgs...), 0, 0, float32(w), float32(h))
+				gpuOut, err := nsgotest.Render(outDraw, size, 1)
+				if err != nil {
+					t.Fatalf("nsgotest.Render Over Kage shader failed: %v", err)
+				}
+				assertImageNear(t, tc.name+" GPU vs Reference", gpuOut, ref, tc.wantMaxDiff)
+			}
+		})
 	}
 }
 
-func TestOverAnimatedUniformsAndUniformsFunc(t *testing.T) {
+func TestOverAnimatedUniformsUniformsFuncTexturesFuncAndOnError(t *testing.T) {
 	chain := postfx.MustCompile(postfx.ShakeEffect(), postfx.FlashEffect())
+	palA := makePaletteSource(1,
+		[]core.Color{core.RGB(0xff0000)},
+		[]core.Color{core.RGB(0x00ff00)},
+	)
+	palB := makePaletteSource(2,
+		[]core.Color{core.RGB(0xff0000)},
+		[]core.Color{core.RGB(0x0000ff)},
+	)
+	palChain := postfx.MustCompile(postfx.PaletteSwap(palA))
+
 	var shake *postfx.Shake
 	var flash *postfx.Flash
 	var flashAmt *core.Signal[float64]
+	var useSecondPal *core.Signal[bool]
+	var gotErr error
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		shake = postfx.NewShake(cx, postfx.ShakeConfig{Seed: 7})
 		flash = postfx.NewFlash(cx, postfx.FlashConfig{Color: core.RGB(0x38BDF8)})
 		flashAmt = core.NewSignal(cx, 0.15)
+		useSecondPal = core.NewSignal(cx, false)
 		return core.View{Children: []core.Node{
 			postfx.Over{
 				TestID:          "animated-over",
 				Chain:           chain,
 				Uniforms:        []core.Uniforms{shake.Uniforms(), flash.Uniforms()},
 				MaxSampleOffset: 8,
+				OnError:         func(err error) { gotErr = err },
 				Style:           core.Style{Width: core.Pt(100), Height: core.Pt(80)},
 				Children:        []core.Node{core.Canvas{Style: core.Style{Width: core.Pt(100), Height: core.Pt(80)}}},
 			},
@@ -229,17 +520,30 @@ func TestOverAnimatedUniformsAndUniformsFunc(t *testing.T) {
 				Style:        core.Style{Width: core.Pt(100), Height: core.Pt(80)},
 				Children:     []core.Node{core.Canvas{Style: core.Style{Width: core.Pt(100), Height: core.Pt(80)}}},
 			},
+			postfx.Over{
+				TestID:   "reactive-tex-over",
+				Chain:    palChain,
+				Uniforms: []core.Uniforms{{"Amount": 1.0, "Row": 1.0}},
+				TexturesFunc: func() []core.ImageSource {
+					if useSecondPal.Get() {
+						return []core.ImageSource{palB}
+					}
+					return []core.ImageSource{palA}
+				},
+				Style:    core.Style{Width: core.Pt(100), Height: core.Pt(80)},
+				Children: []core.Node{core.Canvas{Style: core.Style{Width: core.Pt(100), Height: core.Pt(80)}}},
+			},
 			core.View{
 				TestID:  "bump",
 				Style:   core.Style{Width: core.Pt(20), Height: core.Pt(20)},
-				OnPress: func(core.PressEvent) { flashAmt.Set(0.6) },
+				OnPress: func(core.PressEvent) { flashAmt.Set(0.6); useSecondPal.Set(true) },
 			},
 		}}
 	})
 
 	sh := app.FindMounted("id:animated-over").Shader
-	if sh == nil || sh.Role != nsgotest.ShaderEffect || !sh.WGSL {
-		t.Fatalf("animated Over shader = %+v, want WGSL ShaderEffect", sh)
+	if sh == nil || sh.Role != nsgotest.ShaderEffect || sh.WGSL {
+		t.Fatalf("animated Over shader = %+v, want Kage ShaderEffect", sh)
 	}
 	if sh.Overflow != 8 {
 		t.Fatalf("animated Over Overflow = %v, want 8", sh.Overflow)
@@ -247,6 +551,9 @@ func TestOverAnimatedUniformsAndUniformsFunc(t *testing.T) {
 	// Shake binds 6 animated nodes (Amplitude, Time, 4 Phase lanes) + Flash binds 1 (Amount).
 	if len(sh.Nodes) < 7 {
 		t.Fatalf("animated Over bound %d animated nodes, want >= 7: %v", len(sh.Nodes), sh.Nodes)
+	}
+	if gotErr != nil {
+		t.Fatalf("unexpected OnError on valid Kage Over: %v", gotErr)
 	}
 
 	app.Post(func() {
@@ -263,36 +570,81 @@ func TestOverAnimatedUniformsAndUniformsFunc(t *testing.T) {
 	if react == nil || !slices.Contains(react.Lanes, 0.15) {
 		t.Fatalf("reactive Over initial lanes = %v, want 0.15", react)
 	}
+	texSh := app.FindMounted("id:reactive-tex-over").Shader
+	if texSh == nil || len(texSh.Images) != 2 || !texSh.Images[0].Empty() || texSh.Images[1].Version != 1 {
+		t.Fatalf("reactive TexturesFunc initial images = %+v, want [empty, v1]", texSh)
+	}
+
 	app.Press("id:bump")
 	react = app.FindMounted("id:reactive-over").Shader
 	if react == nil || !slices.Contains(react.Lanes, 0.6) {
 		t.Fatalf("reactive Over updated lanes = %v, want 0.6", react)
 	}
+	texSh = app.FindMounted("id:reactive-tex-over").Shader
+	if texSh == nil || len(texSh.Images) != 2 || !texSh.Images[0].Empty() || texSh.Images[1].Version != 2 {
+		t.Fatalf("reactive TexturesFunc updated images = %+v, want [empty, v2]", texSh)
+	}
+
+	// Verify OnError callback is forwarded to core.ShaderEffect.
+	var forwarded error
+	sentinel := errors.New("shader unsupported")
+	se := (postfx.Over{
+		Chain:   chain,
+		OnError: func(err error) { forwarded = err },
+	}).Render(nil).(core.ShaderEffect)
+	if se.OnError == nil {
+		t.Fatal("Over did not forward OnError to core.ShaderEffect")
+	}
+	se.OnError(sentinel)
+	if forwarded != sentinel {
+		t.Fatalf("Over OnError received %v, want %v", forwarded, sentinel)
+	}
 }
 
-func TestOverScreenMountsWholeSurfaceShaderAndReactsToUniformsFunc(t *testing.T) {
-	chain := postfx.MustCompile(postfx.Bloom(), postfx.FlashEffect())
+func TestOverScreenMountsKageAuxTexturesAndUniformsFunc(t *testing.T) {
+	palA := makePaletteSource(1,
+		[]core.Color{core.RGB(0x38bdf8)},
+		[]core.Color{core.RGB(0x22c55e)},
+	)
+	palB := makePaletteSource(2,
+		[]core.Color{core.RGB(0x38bdf8)},
+		[]core.Color{core.RGB(0xf43f5e)},
+	)
+	chain := postfx.MustCompile(postfx.Bloom(), postfx.PaletteSwap(palA), invert, postfx.FlashEffect())
 	var amount *core.Signal[float64]
+	var swapPal *core.Signal[bool]
+
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		amount = core.NewSignal(cx, 0.2)
+		swapPal = core.NewSignal(cx, false)
 		return core.View{TestID: "screen-root", Children: []core.Node{
 			postfx.OverScreen{
 				Chain: chain,
 				Uniforms: []core.Uniforms{
 					{"Threshold": 0.6, "Intensity": 1.2, "Radius": 5},
+					{"Amount": 1.0, "Row": 1.0},
+					{"Amount": 0.5},
 					{"Amount": 0.2, "Color": core.RGB(0xffffff)},
 				},
 				UniformsFunc: func() []core.Uniforms {
 					return []core.Uniforms{
 						{"Threshold": 0.6, "Intensity": 1.2, "Radius": 5},
+						{"Amount": 1.0, "Row": 1.0},
+						{"Amount": 0.5},
 						{"Amount": amount.Get(), "Color": core.RGB(0xffffff)},
 					}
+				},
+				TexturesFunc: func() []core.ImageSource {
+					if swapPal.Get() {
+						return []core.ImageSource{nilImg(), palB}
+					}
+					return []core.ImageSource{nilImg(), palA}
 				},
 			},
 			core.View{
 				TestID:  "flash-btn",
 				Style:   core.Style{Width: core.Pt(30), Height: core.Pt(30)},
-				OnPress: func(core.PressEvent) { amount.Set(0.8) },
+				OnPress: func(core.PressEvent) { amount.Set(0.8); swapPal.Set(true) },
 			},
 		}}
 	})
@@ -307,8 +659,8 @@ func TestOverScreenMountsWholeSurfaceShaderAndReactsToUniformsFunc(t *testing.T)
 	}
 
 	sh := findScreenShader()
-	if sh == nil || !sh.WGSL || sh.Pictures == 0 {
-		t.Fatalf("OverScreen shader = %+v, want WGSL ShaderScreen with content picture", sh)
+	if sh == nil || sh.WGSL || sh.Pictures == 0 {
+		t.Fatalf("OverScreen shader = %+v, want Kage ShaderScreen with content picture", sh)
 	}
 	if sh.Overflow != 5 {
 		t.Fatalf("OverScreen Overflow = %v, want 5 derived from Bloom Radius", sh.Overflow)
@@ -316,12 +668,68 @@ func TestOverScreenMountsWholeSurfaceShaderAndReactsToUniformsFunc(t *testing.T)
 	if !slices.Contains(sh.Lanes, 0.2) {
 		t.Fatalf("OverScreen initial lanes = %v, want 0.2", sh.Lanes)
 	}
+	if len(sh.Images) != 2 || !sh.Images[0].Empty() || sh.Images[1].Version != 1 {
+		t.Fatalf("OverScreen initial images = %+v, want [empty, palette v1]", sh.Images)
+	}
+
 	app.Press("id:flash-btn")
 	sh = findScreenShader()
 	if sh == nil || !slices.Contains(sh.Lanes, 0.8) {
-		t.Fatalf("OverScreen updated lanes = %v, want 0.8", sh)
+		t.Fatalf("OverScreen updated lanes = %v, want 0.8", sh.Lanes)
+	}
+	if len(sh.Images) != 2 || !sh.Images[0].Empty() || sh.Images[1].Version != 2 {
+		t.Fatalf("OverScreen updated images = %+v, want [empty, palette v2]", sh.Images)
+	}
+
+	// Verify OverScreen forwards OnError to core.ScreenEffect and its Kage program + auxiliary images match ReferenceWithTextures.
+	var forwarded error
+	sentinel := errors.New("screen shader unsupported")
+	screenUniforms := []core.Uniforms{
+		{"Threshold": 0.6, "Intensity": 1.2, "Radius": 5},
+		{"Amount": 1.0, "Row": 1.0},
+		{"Amount": 0.5},
+		{"Amount": 0.2, "Color": core.RGB(0xffffff)},
+	}
+	scr := (postfx.OverScreen{
+		Chain:    chain,
+		Uniforms: screenUniforms,
+		Textures: []core.ImageSource{nilImg(), palB},
+		OnError:  func(err error) { forwarded = err },
+	}).Render(nil).(core.ScreenEffect)
+	if scr.OnError == nil {
+		t.Fatal("OverScreen did not forward OnError to core.ScreenEffect")
+	}
+	scr.OnError(sentinel)
+	if forwarded != sentinel {
+		t.Fatalf("OverScreen OnError received %v, want %v", forwarded, sentinel)
+	}
+
+	batch, size := makeSpriteBatchFixture()
+	w, h := int(size.Width), int(size.Height)
+	sceneDraw := &core.Drawing{}
+	sceneDraw.SetFillColor(core.RGB(0x0b1220))
+	sceneDraw.FillRect(0, 0, float32(size.Width), float32(size.Height))
+	batch.Draw(sceneDraw)
+	capturedFrame, hasGPU := renderCanvasFixture(t, sceneDraw, size)
+	ref, err := chain.ReferenceWithTextures(capturedFrame, w, h, screenUniforms, []core.ImageSource{nilImg(), palB})
+	if err != nil {
+		t.Fatalf("OverScreen Chain.ReferenceWithTextures failed: %v", err)
+	}
+	if hasGPU {
+		imgs := make([]core.ImageSource, 1+len(scr.Images))
+		imgs[0] = core.ImageSource{Pixels: capturedFrame, Size: size, Version: 1}
+		copy(imgs[1:], scr.Images)
+		outDraw := &core.Drawing{}
+		outDraw.DrawShader(scr.Program.Paint(scr.Uniforms, imgs...), 0, 0, float32(w), float32(h))
+		gpuOut, err := nsgotest.Render(outDraw, size, 1)
+		if err != nil {
+			t.Fatalf("nsgotest.Render OverScreen Kage shader failed: %v", err)
+		}
+		assertImageNear(t, "OverScreen GPU vs Reference", gpuOut, ref, 3)
 	}
 }
+
+func nilImg() core.ImageSource { return core.ImageSource{} }
 
 func TestMaxSampleOffsetValidationAndDerivation(t *testing.T) {
 	// Compile rejects negative, NaN, and infinite Effect.MaxSampleOffset.
@@ -406,8 +814,8 @@ func TestMaxSampleOffsetValidationAndDerivation(t *testing.T) {
 	}
 }
 
-func TestOverFallbacksAndUniformValidation(t *testing.T) {
-	// Empty chain leaves Program nil (zero-cost passthrough).
+func TestOverFallbacksAndValidation(t *testing.T) {
+	// Empty chain and nil chain leave Program nil (zero-cost passthrough).
 	empty := postfx.MustCompile()
 	if se := (postfx.Over{Chain: empty, Children: []core.Node{core.Canvas{}}}).Render(nil).(core.ShaderEffect); se.Program != nil {
 		t.Fatalf("empty chain Over Program = %v, want nil", se.Program)
@@ -415,34 +823,30 @@ func TestOverFallbacksAndUniformValidation(t *testing.T) {
 	if scr := (postfx.OverScreen{Chain: empty}).Render(nil).(core.ScreenEffect); scr.Program != nil {
 		t.Fatalf("empty chain OverScreen Program = %v, want nil", scr.Program)
 	}
-
-	// Custom Kage effect falls back cleanly (Program nil, children preserved) pending nsgo#2686.
-	customChain := postfx.MustCompile(invert)
-	se := (postfx.Over{
-		Chain:    customChain,
-		Uniforms: []core.Uniforms{{"Amount": 0.5}},
-		Children: []core.Node{core.Canvas{TestID: "world"}},
-	}).Render(nil).(core.ShaderEffect)
-	if se.Program != nil || len(se.Children) != 1 {
-		t.Fatalf("custom Kage Over = %#v, want Program=nil with child preserved", se)
+	if se := (postfx.Over{Children: []core.Node{core.Canvas{}}}).Render(nil).(core.ShaderEffect); se.Program != nil {
+		t.Fatalf("nil chain Over Program = %v, want nil", se.Program)
+	}
+	if scr := (postfx.OverScreen{}).Render(nil).(core.ScreenEffect); scr.Program != nil {
+		t.Fatalf("nil chain OverScreen Program = %v, want nil", scr.Program)
 	}
 
-	// Textured built-in effect (PaletteSwap) falls back cleanly (core.ShaderEffect has no Images).
-	pal := postfx.PaletteImage(
-		[]core.Color{core.RGB(0xff0000)},
-		[]core.Color{core.RGB(0x00ff00)},
-	)
-	palChain := postfx.MustCompile(postfx.PaletteSwap(core.ImageSource{Pixels: pal, Version: 1}))
-	se = (postfx.Over{
-		Chain:    palChain,
-		Uniforms: []core.Uniforms{{"Amount": 1, "Row": 1}},
-		Children: []core.Node{core.Canvas{}},
-	}).Render(nil).(core.ShaderEffect)
-	if se.Program != nil {
-		t.Fatalf("PaletteSwap Over Program = %v, want nil", se.Program)
+	// Chain.EffectImages returns nil for non-textured chains and packed auxiliary images for textured chains.
+	vChain := postfx.MustCompile(postfx.VignetteEffect())
+	if aux := vChain.EffectImages(nil); aux != nil {
+		t.Fatalf("non-textured Chain.EffectImages = %+v, want nil", aux)
+	}
+	palA := makePaletteSource(1, []core.Color{core.RGB(0xff0000)}, []core.Color{core.RGB(0x00ff00)})
+	palB := makePaletteSource(2, []core.Color{core.RGB(0xff0000)}, []core.Color{core.RGB(0x0000ff)})
+	ramp := makePaletteSource(3, []core.Color{core.RGB(0x000000), core.RGB(0xffffff)})
+	mixed := postfx.MustCompile(invert, postfx.PaletteSwap(palA), postfx.VignetteEffect(), postfx.PaletteRamp(ramp))
+	if aux := mixed.EffectImages(nil); len(aux) != 2 || aux[0].Version != 1 || aux[1].Version != 3 {
+		t.Fatalf("mixed Chain.EffectImages(nil) = %+v, want [v1, v3]", aux)
+	}
+	if aux := mixed.EffectImages([]core.ImageSource{{}, palB}); len(aux) != 2 || aux[0].Version != 2 || aux[1].Version != 3 {
+		t.Fatalf("mixed Chain.EffectImages(override) = %+v, want [v2, v3]", aux)
 	}
 
-	// Unknown uniform name panics consistently with View.
+	// Unknown uniforms and invalid textures panic consistently with View.
 	assertPanics := func(name string, fn func()) {
 		t.Helper()
 		defer func() {
@@ -452,7 +856,6 @@ func TestOverFallbacksAndUniformValidation(t *testing.T) {
 		}()
 		fn()
 	}
-	vChain := postfx.MustCompile(postfx.VignetteEffect())
 	assertPanics("Over unknown uniform", func() {
 		(postfx.Over{Chain: vChain, Uniforms: []core.Uniforms{{"NoSuchUniform": 1}}}).Render(nil)
 	})
@@ -464,5 +867,20 @@ func TestOverFallbacksAndUniformValidation(t *testing.T) {
 	})
 	assertPanics("OverScreen nil chain with uniforms", func() {
 		(postfx.OverScreen{Uniforms: []core.Uniforms{{"Amount": 1}}}).Render(nil)
+	})
+	assertPanics("Over texture for non-textured effect", func() {
+		(postfx.Over{Chain: vChain, Textures: []core.ImageSource{palA}}).Render(nil)
+	})
+	assertPanics("OverScreen texture for non-textured effect", func() {
+		(postfx.OverScreen{Chain: vChain, Textures: []core.ImageSource{palA}}).Render(nil)
+	})
+	assertPanics("Over nil chain with textures", func() {
+		(postfx.Over{Textures: []core.ImageSource{palA}}).Render(nil)
+	})
+	assertPanics("OverScreen nil chain with textures", func() {
+		(postfx.OverScreen{Textures: []core.ImageSource{palA}}).Render(nil)
+	})
+	assertPanics("Chain.EffectImages too many entries", func() {
+		vChain.EffectImages([]core.ImageSource{{}, {}})
 	})
 }
