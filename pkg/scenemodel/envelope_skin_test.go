@@ -830,6 +830,201 @@ layers:
 	}
 }
 
+func TestEnvelopeWeightsMatchesSceneSkin(t *testing.T) {
+	// Verify exported scenemodel.EnvelopeWeights returns bit-identical joints and weights to scene envelope skins.
+	for _, tc := range []struct {
+		name string
+		yaml string
+	}{
+		{name: "auto_radius", yaml: skinLegSceneYAML},
+		{
+			name: "explicit_radius",
+			yaml: skinLegSceneYAML[:len(skinLegSceneYAML)-1] + "\n          radius: 0.14\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := sceneformat.Parse([]byte(tc.yaml))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			skin := built.Skins[0]
+			sm := skin.PartSkinnedMesh(0)
+
+			// Reconstruct bone segments from the rest joint hierarchy: hip->knee, knee->ankle, ankle point bone.
+			nJoints := len(skin.Joints)
+			jointPos := make([][3]float64, nJoints)
+			for i, jn := range skin.Joints {
+				p := jn.WorldMatrix().TransformPoint(math3d.Vec3{})
+				jointPos[i] = [3]float64{float64(p.X), float64(p.Y), float64(p.Z)}
+			}
+			segA := [][3]float64{jointPos[0], jointPos[1], jointPos[2]}
+			segB := [][3]float64{jointPos[1], jointPos[2], jointPos[2]}
+
+			gotJ, gotW := scenemodel.EnvelopeWeights(sm.Positions, segA, segB, float64(skin.Radius))
+			if !slices.Equal(gotJ, sm.Joints) {
+				t.Fatalf("EnvelopeWeights joints differ from scene skin")
+			}
+			if !slices.Equal(gotW, sm.Weights) {
+				t.Fatalf("EnvelopeWeights weights differ from scene skin")
+			}
+		})
+	}
+}
+
+func TestEnvelopeWeightsAPI(t *testing.T) {
+	t.Run("empty_positions", func(t *testing.T) {
+		segA := [][3]float64{{0, 0, 0}}
+		segB := [][3]float64{{0, 1, 0}}
+		for _, pos := range [][]math3d.Vec3{nil, {}} {
+			js, ws := scenemodel.EnvelopeWeights(pos, segA, segB, 0.5)
+			if len(js) != 0 || len(ws) != 0 {
+				t.Fatalf("empty positions returned lens (%d, %d), want (0, 0)", len(js), len(ws))
+			}
+		}
+	})
+
+	t.Run("empty_bones", func(t *testing.T) {
+		pos := []math3d.Vec3{{X: 1, Y: 2, Z: 3}, {X: -1, Y: 0, Z: 0}}
+		cases := []struct {
+			name       string
+			segA, segB [][3]float64
+		}{
+			{name: "both_empty"},
+			{name: "empty_segA", segB: [][3]float64{{0, 0, 0}}},
+			{name: "empty_segB", segA: [][3]float64{{0, 0, 0}}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				js, ws := scenemodel.EnvelopeWeights(pos, tc.segA, tc.segB, 1.0)
+				if len(js) != len(pos) || len(ws) != len(pos) {
+					t.Fatalf("empty bones returned lens (%d, %d), want (%d, %d)", len(js), len(ws), len(pos), len(pos))
+				}
+				for i := range pos {
+					if js[i] != ([4]uint16{}) || ws[i] != (math3d.Vec4{}) {
+						t.Fatalf("vertex %d = (%v, %v), want zero values", i, js[i], ws[i])
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("mismatched_segment_lengths", func(t *testing.T) {
+		pos := []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 10, Y: 0, Z: 0}}
+		baseA := [][3]float64{{0, 0, 0}, {1, 0, 0}}
+		baseB := [][3]float64{{0, 1, 0}, {1, 1, 0}}
+		wantJ, wantW := scenemodel.EnvelopeWeights(pos, baseA, baseB, 2.0)
+
+		longerA := append(slices.Clone(baseA), [3]float64{10, 0, 0})
+		gotJA, gotWA := scenemodel.EnvelopeWeights(pos, longerA, baseB, 2.0)
+		if !slices.Equal(gotJA, wantJ) || !slices.Equal(gotWA, wantW) {
+			t.Fatalf("len(segA) > len(segB) = (%v, %v), want (%v, %v)", gotJA, gotWA, wantJ, wantW)
+		}
+
+		longerB := append(slices.Clone(baseB), [3]float64{10, 1, 0})
+		gotJB, gotWB := scenemodel.EnvelopeWeights(pos, baseA, longerB, 2.0)
+		if !slices.Equal(gotJB, wantJ) || !slices.Equal(gotWB, wantW) {
+			t.Fatalf("len(segB) > len(segA) = (%v, %v), want (%v, %v)", gotJB, gotWB, wantJ, wantW)
+		}
+	})
+
+	t.Run("non_positive_and_non_finite_radius", func(t *testing.T) {
+		pos := []math3d.Vec3{{X: 0.1, Y: 0.5, Z: 0}, {X: 1.8, Y: 0.5, Z: 0}}
+		segA := [][3]float64{{0, 0, 0}, {2, 0, 0}}
+		segB := [][3]float64{{0, 1, 0}, {2, 1, 0}}
+		refJ, refW := scenemodel.EnvelopeWeights(pos, segA, segB, 0)
+		if refJ[0][0] != 0 || refJ[1][0] != 1 {
+			t.Fatalf("radius=0 dominant joints = [%d, %d], want [0, 1]", refJ[0][0], refJ[1][0])
+		}
+		for _, r := range []float64{-1.0, math.NaN(), math.Inf(1), math.Inf(-1)} {
+			js, ws := scenemodel.EnvelopeWeights(pos, segA, segB, r)
+			if !slices.Equal(js, refJ) || !slices.Equal(ws, refW) {
+				t.Fatalf("radius=%v returned (%v, %v), want (%v, %v)", r, js, ws, refJ, refW)
+			}
+			for i, w := range ws {
+				sum := w.X + w.Y + w.Z + w.W
+				if math.IsNaN(float64(sum)) || math.Abs(float64(sum-1)) > 1e-5 {
+					t.Fatalf("radius=%v vertex %d weight sum = %v, want 1", r, i, sum)
+				}
+			}
+		}
+	})
+
+	t.Run("cubic_hermite_segment_falloff", func(t *testing.T) {
+		// Bone 0 is segment (0,0,0)->(0,1,0); bone 1 is segment (1,0,0)->(1,1,0).
+		// Vertex at (0.25, 0.5, 0) has d0=0.25, d1=0.75 with radius=1.0:
+		// w0 = (1-0.25)^2*(1+0.5) = 0.84375, w1 = (1-0.75)^2*(1+1.5) = 0.15625, sum = 1.0.
+		segA := [][3]float64{{0, 0, 0}, {1, 0, 0}}
+		segB := [][3]float64{{0, 1, 0}, {1, 1, 0}}
+		pos := []math3d.Vec3{
+			{X: 0.25, Y: 0.5, Z: 0},
+			{X: 0, Y: -0.25, Z: 0}, // before segA[0], clamped to endpoint (0,0,0) => d0=0.25, d1=sqrt(1.0625)>1
+		}
+		js, ws := scenemodel.EnvelopeWeights(pos, segA, segB, 1.0)
+		if js[0] != ([4]uint16{0, 1, 0, 0}) {
+			t.Fatalf("midpoint joints = %v, want [0 1 0 0]", js[0])
+		}
+		if math.Abs(float64(ws[0].X-0.84375)) > 1e-5 || math.Abs(float64(ws[0].Y-0.15625)) > 1e-5 || ws[0].Z != 0 || ws[0].W != 0 {
+			t.Fatalf("midpoint weights = %v, want (0.84375, 0.15625, 0, 0)", ws[0])
+		}
+		if js[1] != ([4]uint16{0, 0, 0, 0}) || math.Abs(float64(ws[1].X-1)) > 1e-6 {
+			t.Fatalf("endpoint-clamped vertex = (%v, %v), want joint 0 weight 1", js[1], ws[1])
+		}
+	})
+
+	t.Run("more_than_four_bones_keeps_top_four", func(t *testing.T) {
+		// 6 point bones at distinct distances from origin, all within radius=2.0.
+		// Closest 4 in order are joints 4 (d=0.1), 2 (d=0.2), 5 (d=0.4), 1 (d=0.6); joints 0 (d=0.9) and 3 (d=1.2) drop.
+		segA := [][3]float64{{0.9, 0, 0}, {0.6, 0, 0}, {0.2, 0, 0}, {1.2, 0, 0}, {0.1, 0, 0}, {0.4, 0, 0}}
+		segB := segA
+		js, ws := scenemodel.EnvelopeWeights([]math3d.Vec3{{}}, segA, segB, 2.0)
+		wantJ := [4]uint16{4, 2, 5, 1}
+		if js[0] != wantJ {
+			t.Fatalf("top-4 joints = %v, want %v", js[0], wantJ)
+		}
+		w := ws[0]
+		if !(w.X > w.Y && w.Y > w.Z && w.Z > w.W && w.W > 0) {
+			t.Fatalf("top-4 weights not strictly descending positive: %v", w)
+		}
+		if sum := w.X + w.Y + w.Z + w.W; math.Abs(float64(sum-1)) > 1e-5 {
+			t.Fatalf("top-4 weight sum = %v, want 1", sum)
+		}
+	})
+
+	t.Run("degenerate_zero_length_bones", func(t *testing.T) {
+		pos := []math3d.Vec3{{X: 0.2, Y: 0, Z: 0}, {X: 0.9, Y: 0, Z: 0}}
+		segA := [][3]float64{{0, 0, 0}, {1, 0, 0}}
+		segBExact := [][3]float64{{0, 0, 0}, {1, 0, 0}}
+		segBTiny := [][3]float64{{1e-13, 0, 0}, {1, 1e-13, 0}}
+		j1, w1 := scenemodel.EnvelopeWeights(pos, segA, segBExact, 1.0)
+		j2, w2 := scenemodel.EnvelopeWeights(pos, segA, segBTiny, 1.0)
+		if !slices.Equal(j1, j2) || !slices.Equal(w1, w2) {
+			t.Fatalf("sub-epsilon bone differed from exact zero-length bone: (%v, %v) vs (%v, %v)", j2, w2, j1, w1)
+		}
+		if j1[0][0] != 0 || j1[1][0] != 1 {
+			t.Fatalf("zero-length bone dominant joints = [%d, %d], want [0, 1]", j1[0][0], j1[1][0])
+		}
+	})
+
+	t.Run("determinism", func(t *testing.T) {
+		pos := []math3d.Vec3{
+			{X: 0.1, Y: 0.2, Z: 0.3},
+			{X: -0.4, Y: 0.7, Z: -0.1},
+			{X: 5.0, Y: -3.0, Z: 2.0},
+		}
+		segA := [][3]float64{{0, 0, 0}, {0, 0.5, 0}, {0, 1, 0}, {0.5, 0.5, 0}, {-0.5, 0.5, 0}}
+		segB := [][3]float64{{0, 0.5, 0}, {0, 1, 0}, {0, 1, 0}, {1, 0.5, 0}, {-1, 0.5, 0}}
+		j1, w1 := scenemodel.EnvelopeWeights(pos, segA, segB, 0.8)
+		j2, w2 := scenemodel.EnvelopeWeights(pos, segA, segB, 0.8)
+		if !slices.Equal(j1, j2) || !slices.Equal(w1, w2) {
+			t.Fatalf("repeated EnvelopeWeights calls differed")
+		}
+	})
+}
+
 func countDifferentPixels(a, b *image.RGBA) int {
 	if a.Bounds() != b.Bounds() {
 		return -1

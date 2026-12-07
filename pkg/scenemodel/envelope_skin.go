@@ -169,7 +169,7 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 				}
 			}
 		}
-		vJoints, vWeights := computeEnvelopeWeights(worldPosParts[pi], segA, segB, float64(radius))
+		vJoints, vWeights := EnvelopeWeights(worldPosParts[pi], segA, segB, float64(radius))
 		sm := render3d.SkinnedMesh{
 			Positions:  worldPosParts[pi],
 			Normals:    worldNrmParts[pi],
@@ -266,10 +266,14 @@ func median3(a, b, c float32) float32 {
 	return b
 }
 
-// computeEnvelopeWeights computes up to 4 normalized deterministic envelope weights per vertex from the bone segments [segA[j], segB[j]] and falloff radius. Inside radius, weights follow a smooth cubic Hermite falloff (1-t)^2*(1+2t); vertices farther than radius from every bone (or whose inside weight underflows near the boundary) fall back to inverse-square distance weighting so no vertex is left unweighted. Ties break on ascending joint index.
-func computeEnvelopeWeights(positions []math3d.Vec3, segA, segB [][3]float64, radius float64) ([][4]uint16, []math3d.Vec4) {
+// EnvelopeWeights computes up to 4 normalized deterministic envelope skinning weights per vertex from the bone segments [segA[j], segB[j]] and falloff radius, matching the automatic weighting used by scene envelope skins.
+//
+// For each vertex, distances to every bone segment are evaluated (zero-length segments act as point bones). When radius is finite and positive, bones strictly closer than radius contribute smooth cubic Hermite weights (1-t)^2*(1+2t) where t = d / radius. When radius is non-positive or non-finite, or when no bone produces a usable in-radius weight (farther than radius or underflowing near the boundary), weights fall back to inverse-square distance 1/(d^2+1e-12), scaled in float64 before narrowing to float32 so no vertex is left unweighted. If no finite positive weight is produced, the vertex is rigidly weighted to its nearest joint (or joint 0). Up to 4 largest weights are kept in descending order (ties break on ascending joint index) and normalized with [render3d.NormalizeSkinWeights].
+//
+// If segA and segB have different lengths, only the first min(len(segA), len(segB)) segments are used (capped at 65536 joints to fit uint16 indices). When positions or the bone list is empty, zero-valued slices of length len(positions) are returned.
+func EnvelopeWeights(positions []math3d.Vec3, segA, segB [][3]float64, radius float64) ([][4]uint16, []math3d.Vec4) {
 	nVerts := len(positions)
-	nJoints := len(segA)
+	nJoints := min(len(segA), len(segB), math.MaxUint16+1)
 	vJoints := make([][4]uint16, nVerts)
 	vWeights := make([]math3d.Vec4, nVerts)
 	if nVerts == 0 || nJoints == 0 {
