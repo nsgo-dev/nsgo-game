@@ -1266,7 +1266,7 @@ go tool game bake lightmaps scenes/level.scene.yaml
 
 `github.com/nsgo-dev/game/pkg/render3d/lightbake` 中的离线纯 Go 烘焙器（游戏运行时不会引入）按四个阶段执行：
 
-1. **UV2 展开与打包**：对缺少 `TEXCOORD_1` 的网格按法线和无重叠投影切分 UV 岛，并以可配置的纹素间距（`-padding`）打包进光照图集。已有 glTF `TEXCOORD_1` 时直接复用；生成的 UV2 以 glTF 风格的小端 `float32x2` `.uv2.bin` 缓冲区写在场景旁。
+1. **UV2 展开与打包**：对缺少 `TEXCOORD_1` 的网格按法线和无重叠投影切分 UV 岛（通过自适应 UV 空间哈希加速重叠检测，使高密平滑网格的 UV 岛生长接近线性时间），并以可配置的纹素间距（`-padding`）打包进光照图集。已有 glTF `TEXCOORD_1` 时直接复用；生成的 UV2 以 glTF 风格的小端 `float32x2` `.uv2.bin` 缓冲区写在场景旁。
 2. **确定性多线程 CPU 路径追踪**：在所有可见静态几何体上构建分桶 SAH BVH，积分 `bake: static` 光源的直接光、可配置间接反弹次数（`-bounces`）、天空光、自发光表面、环境光遮蔽以及可选的 L1 球谐方向图（`-directional`）。每个纹素从 `(seed, atlas, y, x)` 派生 SplitMix64 种子，不同线程数下产出逐比特一致的结果。
 3. **保边去噪与边缘膨胀**：先按 UV 岛编号、法线与世界坐标执行 à-trous 小波（`-denoise atrous`）或双边滤波（`-denoise bilateral`），再沿 UV 岛边界向外膨胀有效纹素，避免双线性采样渗出黑边。
 4. **附属文件与光照探针输出**：写出 RGBM PNG（`-format rgbm`）或 Radiance `.hdr`（`-format hdr`）图集、供动态物体采样的 `LightProbeGrid`（`*.probes.yaml`）以及带版本号的 YAML 附属文件（`<scene>.lightmaps.yaml`，参见[烘焙光照贴图附属文件](formats.md#烘焙光照贴图附属文件)），其中记录由 `sceneformat.LightmapSceneHash` 计算的 `sceneHash`。`game check` 会校验全部引用，并在场景光源或静态几何体改动后报告附属文件过期。

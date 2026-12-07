@@ -18,7 +18,7 @@ The offline lightmap baker lives in `pkg/render3d/lightbake` (imported only by `
 
 ### Baking and runtime separation
 
-- `lightbake` segments meshes into non-folding, SAT-verified non-overlapping planar charts, packs them deterministically with skyline bin packing enforcing `padding` gutters, builds a binned-SAH BVH, traces direct `bake: static` lights and emissive NEE plus multi-bounce cosine-hemisphere indirect lighting and sky with SplitMix64 per-texel seeds (bit-identical across worker counts), applies chart-isolated edge-stopping à-trous or bilateral denoising followed by texel dilation, and bakes a `LightProbeGrid` for dynamic objects.
+- `lightbake` segments meshes into non-folding, SAT-verified non-overlapping planar charts (accelerated by an adaptive UV spatial hash; see [spatial-hash acceleration for UnwrapMesh](../bug-fix/2026-12-08-lightbake-unwrap-spatial-hash-3616.md)), packs them deterministically with skyline bin packing enforcing `padding` gutters, builds a binned-SAH BVH, traces direct `bake: static` lights and emissive NEE plus multi-bounce cosine-hemisphere indirect lighting and sky with SplitMix64 per-texel seeds (bit-identical across worker counts), applies chart-isolated edge-stopping à-trous or bilateral denoising followed by texel dilation, and bakes a `LightProbeGrid` for dynamic objects.
 - `scenemodel.BuildWith` (and `scenemodel.Build` via `SceneDoc.Lightmaps` or glTF `MOZ_lightmap` / `EXT_lightmap` / `extras.lightmap`) attaches baked lightmaps and probes. `scenemodel.Renderer` draws lightmapped parts through `render3d.NewPBRLightmapPipeline` with a dynamic-only `GPULightBuffer` (`bake: static` skipped), while dynamic parts remain lit by dynamic lights and the baked `LightProbeGrid`.
 
 ## Alternatives considered

@@ -221,3 +221,78 @@ func TestBakeValidationBoundsPathConfinementAndNonSquareSamples(t *testing.T) {
 		t.Errorf("open sky irradiance with Samples=10 = %v, want (1, 1, 1)", got)
 	}
 }
+
+// makeSmoothSurfaceGrid builds a gently curved N x N quad grid (2*N*N triangles)
+// whose normals stay within ~10 degrees of +Y, so UnwrapMesh grows a single chart.
+func makeSmoothSurfaceGrid(n int) render3d.Mesh {
+	vertsPerSide := n + 1
+	positions := make([]math3d.Vec3, vertsPerSide*vertsPerSide)
+	inv := float64(10) / float64(n)
+	for iz := range vertsPerSide {
+		z := float64(iz) * inv
+		cz := math.Cos(z * 0.5)
+		for ix := range vertsPerSide {
+			x := float64(ix) * inv
+			y := 0.25 * math.Sin(x*0.5) * cz
+			positions[iz*vertsPerSide+ix] = math3d.Vec3{X: float32(x), Y: float32(y), Z: float32(z)}
+		}
+	}
+	indices := make([]uint32, 0, n*n*6)
+	for iz := range n {
+		for ix := range n {
+			i00 := uint32(iz*vertsPerSide + ix)
+			i10 := i00 + 1
+			i01 := i00 + uint32(vertsPerSide)
+			i11 := i01 + 1
+			indices = append(indices, i00, i01, i10, i10, i01, i11)
+		}
+	}
+	return render3d.Mesh{Positions: positions, Indices: indices}
+}
+
+func TestUV2UnwrapLargeSmoothMesh(t *testing.T) {
+	// 128x128 quads = 32,768 triangles in a single chart; quadratic overlap checks
+	// previously took ~1.85 s here, whereas the spatial hash finishes in tens of milliseconds.
+	m := makeSmoothSurfaceGrid(128)
+	res, err := lightbake.UnwrapMesh(m, math3d.Mat4Identity(), 8, 2, 512)
+	if err != nil {
+		t.Fatalf("UnwrapMesh(32k): %v", err)
+	}
+	if len(res.Charts) != 1 {
+		t.Fatalf("expected 1 chart for smooth surface grid, got %d", len(res.Charts))
+	}
+	if len(res.Charts[0].Triangles) != 128*128*2 {
+		t.Fatalf("chart triangle count = %d, want %d", len(res.Charts[0].Triangles), 128*128*2)
+	}
+	if res.PerCorner {
+		t.Fatal("expected PerCorner=false for single-chart indexed grid")
+	}
+	assertNoChartOverlapAndPadding(t, "smooth-32k", res, 2)
+}
+
+func BenchmarkUnwrapMeshSmoothChart(b *testing.B) {
+	sizes := []struct {
+		name string
+		n    int
+	}{
+		{"2k_tris", 32},
+		{"8k_tris", 64},
+		{"32k_tris", 128},
+		{"64k_tris", 180},
+	}
+	for _, tc := range sizes {
+		m := makeSmoothSurfaceGrid(tc.n)
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				res, err := lightbake.UnwrapMesh(m, math3d.Mat4Identity(), 8, 2, 512)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(res.Charts) != 1 {
+					b.Fatalf("expected 1 chart, got %d", len(res.Charts))
+				}
+			}
+		})
+	}
+}

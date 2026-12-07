@@ -147,6 +147,341 @@ func trianglesOverlap2D(t1, t2 uvTri2D) bool {
 	return !separated(p1, p2) && !separated(p2, p1)
 }
 
+const (
+	// uvHashMinTris is the chart size below which a direct scan over placedUVs
+	// beats maintaining a spatial hash table.
+	uvHashMinTris = 32
+	// uvHashMaxTriCells caps the cells a single triangle may span before it is
+	// placed in the oversized fallback list (on insert) or scanned linearly (on query).
+	uvHashMaxTriCells = 64
+	// uvHashMinCellSize guards against degenerate triangles producing an invalid cell size.
+	uvHashMinCellSize = 1e-6
+	// uvHashMaxCellCoord bounds grid indices safely inside float64 exact integer range (2^53)
+	// so int64 conversion and span arithmetic cannot overflow.
+	uvHashMaxCellCoord = float64(1 << 50)
+)
+
+type uvHashBucket struct {
+	cx, cy int64
+	head   int32 // 1-based index into entries; 0 marks an empty slot.
+}
+
+type uvHashEntry struct {
+	triIdx int32
+	next   int32 // 1-based index into entries; 0 ends the chain.
+}
+
+// uvSpatialHash accelerates strict-overlap queries against triangles already placed in
+// one planar UV chart. Because trianglesOverlap2D rejects any pair whose AABBs do not
+// strictly intersect (eps = 1e-5 > 0) and floor((v - origin) * invCellSize) is monotone
+// in v, every pair that can return true shares at least one grid cell unless one of them
+// falls back to the oversized list or direct scan.
+type uvSpatialHash struct {
+	active             bool
+	originX            float64
+	originY            float64
+	cellSize           float64
+	invCellSize        float64
+	nextAdaptCheck     int
+	nextOversizedCheck int
+
+	backingBuckets []uvHashBucket
+	buckets        []uvHashBucket
+	usedBuckets    int
+	entries        []uvHashEntry
+	oversized      []int32
+
+	seenStamp []uint32
+	stamp     uint32
+}
+
+func isFinite64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func isFiniteUVTri(t uvTri2D) bool {
+	return isFinite32(t.minX) && isFinite32(t.maxX) && isFinite32(t.minY) && isFinite32(t.maxY)
+}
+
+func hashUVCell(cx, cy int64) uint64 {
+	x := uint64(cx)*0x9e3779b97f4a7c15 ^ uint64(cy)*0xbf58476d1ce4e5b9
+	x ^= x >> 32
+	x *= 0x94d049bb133111eb
+	x ^= x >> 32
+	return x
+}
+
+func nextPow2AtLeast64(n int) int {
+	p := 64
+	for p < n {
+		p <<= 1
+	}
+	return p
+}
+
+func chooseUVCellSize(placed []uvTri2D) float64 {
+	const maxSamples = 256
+	var buf [maxSamples]float64
+	spans := buf[:0]
+	n := len(placed)
+	if n <= maxSamples {
+		for _, t := range placed {
+			if !isFiniteUVTri(t) {
+				continue
+			}
+			s := max(float64(t.maxX)-float64(t.minX), float64(t.maxY)-float64(t.minY))
+			if s > 0 && isFinite64(s) {
+				spans = append(spans, s)
+			}
+		}
+	} else {
+		for i := range maxSamples {
+			t := placed[(i*n)/maxSamples]
+			if !isFiniteUVTri(t) {
+				continue
+			}
+			s := max(float64(t.maxX)-float64(t.minX), float64(t.maxY)-float64(t.minY))
+			if s > 0 && isFinite64(s) {
+				spans = append(spans, s)
+			}
+		}
+	}
+	if len(spans) == 0 {
+		return uvHashMinCellSize
+	}
+	slices.Sort(spans)
+	cellSize := spans[len(spans)/2] * 1.5
+	if !isFinite64(cellSize) || cellSize < uvHashMinCellSize {
+		return uvHashMinCellSize
+	}
+	return cellSize
+}
+
+func (h *uvSpatialHash) reset() {
+	h.active = false
+	h.usedBuckets = 0
+	h.entries = h.entries[:0]
+	h.oversized = h.oversized[:0]
+	h.seenStamp = h.seenStamp[:0]
+}
+
+func (h *uvSpatialHash) resetBuckets(capHint int) {
+	size := nextPow2AtLeast64(capHint)
+	if cap(h.backingBuckets) < size {
+		h.backingBuckets = make([]uvHashBucket, size)
+	} else {
+		h.backingBuckets = h.backingBuckets[:size]
+		clear(h.backingBuckets)
+	}
+	h.buckets = h.backingBuckets
+	h.usedBuckets = 0
+}
+
+func (h *uvSpatialHash) growBuckets() {
+	oldBuckets := h.buckets
+	newSize := len(oldBuckets) * 2
+	newBuckets := make([]uvHashBucket, newSize)
+	mask := uint64(newSize - 1)
+	for _, b := range oldBuckets {
+		if b.head == 0 {
+			continue
+		}
+		slot := hashUVCell(b.cx, b.cy) & mask
+		for newBuckets[slot].head != 0 {
+			slot = (slot + 1) & mask
+		}
+		newBuckets[slot] = b
+	}
+	h.buckets = newBuckets
+	if cap(newBuckets) >= cap(h.backingBuckets) {
+		h.backingBuckets = newBuckets
+	}
+}
+
+func (h *uvSpatialHash) cellRange(t uvTri2D) (cx0, cx1, cy0, cy1 int64, ok bool) {
+	if !isFiniteUVTri(t) {
+		return 0, 0, 0, 0, false
+	}
+	fx0 := math.Floor((float64(t.minX) - h.originX) * h.invCellSize)
+	fx1 := math.Floor((float64(t.maxX) - h.originX) * h.invCellSize)
+	fy0 := math.Floor((float64(t.minY) - h.originY) * h.invCellSize)
+	fy1 := math.Floor((float64(t.maxY) - h.originY) * h.invCellSize)
+	if !(fx0 >= -uvHashMaxCellCoord && fx1 <= uvHashMaxCellCoord && fy0 >= -uvHashMaxCellCoord && fy1 <= uvHashMaxCellCoord) {
+		return 0, 0, 0, 0, false
+	}
+	cx0, cx1 = int64(fx0), int64(fx1)
+	cy0, cy1 = int64(fy0), int64(fy1)
+	spanX := cx1 - cx0 + 1
+	spanY := cy1 - cy0 + 1
+	if spanX <= 0 || spanY <= 0 || spanX > uvHashMaxTriCells || spanY > uvHashMaxTriCells || spanX*spanY > uvHashMaxTriCells {
+		return 0, 0, 0, 0, false
+	}
+	return cx0, cx1, cy0, cy1, true
+}
+
+func (h *uvSpatialHash) insertCell(cx, cy int64, triIdx int32) {
+	if (h.usedBuckets+1)*2 >= len(h.buckets) {
+		h.growBuckets()
+	}
+	mask := uint64(len(h.buckets) - 1)
+	slot := hashUVCell(cx, cy) & mask
+	for {
+		b := &h.buckets[slot]
+		if b.head == 0 {
+			h.usedBuckets++
+			h.entries = append(h.entries, uvHashEntry{triIdx: triIdx, next: 0})
+			b.cx = cx
+			b.cy = cy
+			b.head = int32(len(h.entries))
+			return
+		}
+		if b.cx == cx && b.cy == cy {
+			h.entries = append(h.entries, uvHashEntry{triIdx: triIdx, next: b.head})
+			b.head = int32(len(h.entries))
+			return
+		}
+		slot = (slot + 1) & mask
+	}
+}
+
+func (h *uvSpatialHash) insertTri(triIdx int, t uvTri2D) {
+	cx0, cx1, cy0, cy1, ok := h.cellRange(t)
+	if !ok {
+		h.oversized = append(h.oversized, int32(triIdx))
+		return
+	}
+	idx32 := int32(triIdx)
+	for cy := cy0; cy <= cy1; cy++ {
+		for cx := cx0; cx <= cx1; cx++ {
+			h.insertCell(cx, cy, idx32)
+		}
+	}
+}
+
+func (h *uvSpatialHash) rebuild(placed []uvTri2D, cellSize float64) {
+	h.active = true
+	h.cellSize = cellSize
+	h.invCellSize = 1.0 / cellSize
+	if !isFinite64(h.invCellSize) || h.invCellSize <= 0 {
+		h.cellSize = uvHashMinCellSize
+		h.invCellSize = 1.0 / uvHashMinCellSize
+	}
+	// Anchor grid origin to the first finite triangle so distant world coordinates
+	// map near (0, 0) with full float64 precision.
+	h.originX, h.originY = 0, 0
+	for _, t := range placed {
+		if isFiniteUVTri(t) {
+			h.originX = float64(t.minX)
+			h.originY = float64(t.minY)
+			break
+		}
+	}
+	h.resetBuckets(len(placed) * 4)
+	h.entries = h.entries[:0]
+	h.oversized = h.oversized[:0]
+	if cap(h.seenStamp) < len(placed) {
+		h.seenStamp = make([]uint32, len(placed))
+	} else {
+		h.seenStamp = h.seenStamp[:len(placed)]
+		clear(h.seenStamp)
+	}
+	for i, t := range placed {
+		h.insertTri(i, t)
+	}
+	h.nextAdaptCheck = max(len(placed)*2, uvHashMinTris*2)
+	h.nextOversizedCheck = max(len(h.oversized)*2, 64)
+}
+
+func (h *uvSpatialHash) add(triIdx int, t uvTri2D, placed []uvTri2D) {
+	n := len(placed)
+	if !h.active {
+		if n < uvHashMinTris {
+			return
+		}
+		h.rebuild(placed, chooseUVCellSize(placed))
+		return
+	}
+	h.seenStamp = append(h.seenStamp, 0)
+	h.insertTri(triIdx, t)
+	if n >= h.nextAdaptCheck {
+		h.nextAdaptCheck = n * 2
+		target := chooseUVCellSize(placed)
+		if target > h.cellSize*2.0 || target < h.cellSize*0.5 {
+			h.rebuild(placed, target)
+			return
+		}
+	}
+	if len(h.oversized) >= h.nextOversizedCheck {
+		h.nextOversizedCheck = len(h.oversized) * 2
+		target := chooseUVCellSize(placed)
+		if target > h.cellSize*2.0 || target < h.cellSize*0.5 {
+			h.rebuild(placed, target)
+		}
+	}
+}
+
+func (h *uvSpatialHash) overlaps(cand uvTri2D, placed []uvTri2D) bool {
+	if !h.active {
+		for _, prev := range placed {
+			if trianglesOverlap2D(cand, prev) {
+				return true
+			}
+		}
+		return false
+	}
+	cx0, cx1, cy0, cy1, ok := h.cellRange(cand)
+	if !ok {
+		for _, prev := range placed {
+			if trianglesOverlap2D(cand, prev) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, idx := range h.oversized {
+		if trianglesOverlap2D(cand, placed[idx]) {
+			return true
+		}
+	}
+	h.stamp++
+	if h.stamp == 0 {
+		clear(h.seenStamp)
+		h.stamp = 1
+	}
+	stamp := h.stamp
+	buckets := h.buckets
+	entries := h.entries
+	seen := h.seenStamp
+	mask := uint64(len(buckets) - 1)
+	for cy := cy0; cy <= cy1; cy++ {
+		for cx := cx0; cx <= cx1; cx++ {
+			slot := hashUVCell(cx, cy) & mask
+			for {
+				b := buckets[slot]
+				if b.head == 0 {
+					break
+				}
+				if b.cx == cx && b.cy == cy {
+					for eIdx := b.head; eIdx != 0; {
+						e := entries[eIdx-1]
+						ti := e.triIdx
+						if seen[ti] != stamp {
+							seen[ti] = stamp
+							if trianglesOverlap2D(cand, placed[ti]) {
+								return true
+							}
+						}
+						eIdx = e.next
+					}
+					break
+				}
+				slot = (slot + 1) & mask
+			}
+		}
+	}
+	return false
+}
+
 // orthonormalBasis builds a deterministic right-handed orthonormal tangent frame (T, B) perpendicular to unit normal n.
 func orthonormalBasis(n math3d.Vec3) (t, b math3d.Vec3) {
 	if nl := n.Len(); nl > 1e-8 {
@@ -174,6 +509,10 @@ func orthonormalBasis(n math3d.Vec3) (t, b math3d.Vec3) {
 // and packs them deterministically with at least padding empty texels between every pair of charts
 // and around the grid borders, fitting within maxSize x maxSize texels.
 func UnwrapMesh(m render3d.Mesh, world math3d.Mat4, texelsPerUnit float32, padding int, maxSize int) (UnwrapResult, error) {
+	return unwrapMesh(m, world, texelsPerUnit, padding, maxSize, true)
+}
+
+func unwrapMesh(m render3d.Mesh, world math3d.Mat4, texelsPerUnit float32, padding int, maxSize int, useSpatialHash bool) (UnwrapResult, error) {
 	if err := m.Validate(); err != nil {
 		return UnwrapResult{}, fmt.Errorf("lightbake: unwrap invalid mesh: %w", err)
 	}
@@ -274,6 +613,8 @@ func UnwrapMesh(m render3d.Mesh, world math3d.Mat4, texelsPerUnit float32, paddi
 	visited := make([]bool, triCount)
 	var rawCharts []rawChart
 	queue := make([]int, 0, 64)
+	placedUVs := make([]uvTri2D, 0, 64)
+	var uvHash uvSpatialHash
 
 	for seed := range triCount {
 		if visited[seed] {
@@ -298,14 +639,17 @@ func UnwrapMesh(m render3d.Mesh, world math3d.Mat4, texelsPerUnit float32, paddi
 			bAxis = bAxis.Scale(-1)
 			seedUV, _ = projTri(seed)
 		}
-		placedUVs := []uvTri2D{seedUV}
+		placedUVs = append(placedUVs[:0], seedUV)
+		if useSpatialHash {
+			uvHash.reset()
+			uvHash.add(0, seedUV, placedUVs)
+		}
 		chartTris := []int{seed}
 		nSum := seedN.Scale(max(faceAreas[seed], 1e-6))
 
 		queue = append(queue[:0], seed)
-		for len(queue) > 0 {
-			cur := queue[0]
-			queue = queue[1:]
+		for head := 0; head < len(queue); head++ {
+			cur := queue[head]
 			for _, nb := range adj[cur] {
 				if visited[nb] {
 					continue
@@ -317,11 +661,15 @@ func UnwrapMesh(m render3d.Mesh, world math3d.Mat4, texelsPerUnit float32, paddi
 				if area2 <= 1e-7 {
 					continue
 				}
-				overlaps := false
-				for _, prev := range placedUVs {
-					if trianglesOverlap2D(uvTri, prev) {
-						overlaps = true
-						break
+				var overlaps bool
+				if useSpatialHash {
+					overlaps = uvHash.overlaps(uvTri, placedUVs)
+				} else {
+					for _, prev := range placedUVs {
+						if trianglesOverlap2D(uvTri, prev) {
+							overlaps = true
+							break
+						}
 					}
 				}
 				if overlaps {
@@ -330,6 +678,9 @@ func UnwrapMesh(m render3d.Mesh, world math3d.Mat4, texelsPerUnit float32, paddi
 				visited[nb] = true
 				chartTris = append(chartTris, nb)
 				placedUVs = append(placedUVs, uvTri)
+				if useSpatialHash {
+					uvHash.add(len(placedUVs)-1, uvTri, placedUVs)
+				}
 				nSum = nSum.Add(faceNormals[nb].Scale(max(faceAreas[nb], 1e-6)))
 				queue = append(queue, nb)
 			}
