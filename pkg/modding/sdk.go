@@ -13,8 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/tsx"
-	"github.com/nsgo-dev/nsgo/tsx/bundler"
+	"github.com/nsgo-dev/nsgo-tsx"
+	"github.com/nsgo-dev/nsgo-tsx/bundler"
 )
 
 // RenderGameAPIDTS generates a deterministic TypeScript declaration file

@@ -21,8 +21,8 @@ import (
 	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
 	"github.com/nsgo-dev/game/pkg/modding"
 	"github.com/nsgo-dev/game/pkg/tooling/hotreload"
+	"github.com/nsgo-dev/nsgo-tsx"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/tsx"
 )
 
 // Dir is where a project keeps its script plugins, one directory per plugin, relative to the project root.

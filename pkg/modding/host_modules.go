@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-tsx"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/tsx"
 )
 
 // HostCapability defines a host-owned capability that mods can request in mod.yaml
