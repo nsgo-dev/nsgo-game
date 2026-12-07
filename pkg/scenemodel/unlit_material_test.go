@@ -738,8 +738,8 @@ layers:
 func TestUnlitBlendCutoutAndShadowCasting(t *testing.T) {
 	t.Run("blended_unlit_depth_and_blend", func(t *testing.T) {
 		fsys := fstest.MapFS{
-			"materials/back.material.yaml": &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: '#0000ff'\nshading: unlit\n")},
-			"materials/mid.material.yaml":  &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: '#00ff00'\nopacity: 0.5\nshading: unlit\ndoubleSided: true\n")},
+			"materials/back.material.yaml":  &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: '#0000ff'\nshading: unlit\n")},
+			"materials/mid.material.yaml":   &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: '#00ff00'\nopacity: 0.5\nshading: unlit\ndoubleSided: true\n")},
 			"materials/front.material.yaml": &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: '#ff0000'\nopacity: 0.5\nshading: unlit\ndoubleSided: true\n")},
 		}
 		sceneYAML := `version: 4
@@ -834,7 +834,7 @@ layers:
 		)
 
 		fsys := fstest.MapFS{
-			"models/cutout.gltf":          &fstest.MapFile{Data: gltfBytes},
+			"models/cutout.gltf":           &fstest.MapFile{Data: gltfBytes},
 			"materials/back.material.yaml": &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: '#0000ff'\nshading: unlit\n")},
 		}
 		sceneYAML := `version: 4

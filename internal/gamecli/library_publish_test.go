@@ -193,7 +193,7 @@ func TestLibraryPublishPluginGoldenAndAddIntegration(t *testing.T) {
 	projDir := writePluginTestProject(t, "version: 2\nname: Clinic\nid: dev.example.clinic\nappVersion: 0.1.0\nwindow:\n  width: 960\n  height: 540\n")
 	writeFiles(t, projDir, map[string]string{"go.mod": "module example.com/clinic\n\ngo 1.27.4\n"})
 	mods := []goModule{{Path: "example.com/clinic", Main: true, Dir: projDir}, {Path: gameModule, Version: "v0.4.0"}}
-	a, stdout, stderr = newTestApp(t)
+	a, _, stderr = newTestApp(t)
 	a.goRun = stubPluginGo(&mods, func(spec string) error {
 		if spec != "example.com/healthkit@v1.2.0" {
 			t.Errorf("go get spec = %q, want example.com/healthkit@v1.2.0", spec)

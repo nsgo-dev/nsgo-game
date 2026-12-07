@@ -320,8 +320,10 @@ registerCommand("jump", "Jump", () => moveObject("hero", 64, 64));
 		if ed.History.Len() != historyBefore+1 {
 			t.Errorf("history len = %d, want %d", ed.History.Len(), historyBefore+1)
 		}
-		if !ed.Undo() || !ed.Undo() {
-			t.Error("could not undo both post-reload and pre-reload edits")
+		if !ed.Undo() {
+			t.Error("could not undo post-reload edit")
+		} else if !ed.Undo() {
+			t.Error("could not undo pre-reload edit")
 		}
 	})
 	app.Settle()

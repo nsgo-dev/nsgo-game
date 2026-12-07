@@ -304,7 +304,7 @@ func TestRendererParticles3DFlipbookFrames(t *testing.T) {
 		for x := range 8 {
 			q := (y/4)*2 + (x / 4)
 			c := quadColors[q]
-			atlas.SetNRGBA(x, y, color.NRGBA{R: c.R, G: c.G, B: c.B, A: c.A})
+			atlas.SetNRGBA(x, y, color.NRGBA(c))
 		}
 	}
 	var pngBuf bytes.Buffer
