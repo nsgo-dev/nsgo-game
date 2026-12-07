@@ -71,10 +71,12 @@ github.com/modelcontextprotocol/go-sdk v1.9.0 h1:XVjBrIMg82x7ff2bqwSPgRThLp4TC1l
 github.com/modelcontextprotocol/go-sdk v1.9.0/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
 github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL47Hk=
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
-github.com/nsgo-dev/game v0.4.0-rc.3.0.20261207000203-a605bce9bf56 h1:q4QSz9oLnVKGCO/zlNDoURbMzzKI3q+yGhnr0gnxXqA=
-github.com/nsgo-dev/game v0.4.0-rc.3.0.20261207000203-a605bce9bf56/go.mod h1:j7EkKMOh0ATqHWVko6RKrTbT21mylnRX6Ur/BiC9duI=
-github.com/nsgo-dev/nsgo v0.5.1-nightly.20261204.0.20261204145036-93838ced2df3 h1:ZvzUsYG6O78XxeIJ41TMBZUWh+8l3Bz+EYAy3bhRgYU=
-github.com/nsgo-dev/nsgo v0.5.1-nightly.20261204.0.20261204145036-93838ced2df3/go.mod h1:iSNnO4UtAhmyY1/Ob1GhDyVV5v8x0UqU7WrCBIYPWxM=
+github.com/nsgo-dev/game v0.4.0-rc.3.0.20261207234819-9d0963f0eb1b h1:KNG+k4vtXkp338xFcUmlvQpZmEsoWA2+inK12MDStNE=
+github.com/nsgo-dev/game v0.4.0-rc.3.0.20261207234819-9d0963f0eb1b/go.mod h1:fHWu70Ae2wCKi8Fnn5RfRIZun0Tx+QSppdqln30GAtM=
+github.com/nsgo-dev/nsgo v0.5.1-nightly.20261207.0.20261207204726-47534c6bea8c h1:sjc1fLEIjkw1YqhyYx7/mOl8wKR0Z7raNoZka9/IQ/Y=
+github.com/nsgo-dev/nsgo v0.5.1-nightly.20261207.0.20261207204726-47534c6bea8c/go.mod h1:UFbd8I9VCnbwPS/Wg1Fd6Iy6Xt9wEmMHeEIh8CbfLIY=
+github.com/nsgo-dev/nsgo-tsx v0.0.0-20261205090129-81e17f4b736d h1:kfstdVjIjsBtX0gjNTrjJON9LHrkFequDY+KMuuPoHc=
+github.com/nsgo-dev/nsgo-tsx v0.0.0-20261205090129-81e17f4b736d/go.mod h1:3qonG1dL3AMtfxgAdJd8nWVi+QX+4ffkkLLj6rDGh14=
 github.com/pb33f/go-yaml v0.2.0 h1:t9fYMVk2BGlBIu6L07gryB+gOWt8rjEJO7e/jdBSqCo=
 github.com/pb33f/go-yaml v0.2.0/go.mod h1:QvWdkHP5VjFYAeHMQUkaPQqREaQnBNOXmWzAjNrnSdo=
 github.com/pb33f/jsonpath v0.8.5 h1:wsbwJbz6MPUTy5fAtiIlOyQb3oblaa5M7qjtdz6orPw=

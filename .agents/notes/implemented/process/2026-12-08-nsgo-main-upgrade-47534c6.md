@@ -18,7 +18,7 @@ Upgrading from `93838ced2df3` to `47534c6bea8c` introduces three upstream breaks
 Follow the established two-commit upgrade pattern (see [moejs upgrade](2026-12-05-nsgo-main-moejs-upgrade.md)):
 
 1. First commit upgrades root `go.mod`/`go.sum`, `tools/go.{mod,sum}`, all 18 `examples/*/go.{mod,sum}`, and `skills/nsgo-game/SKILL.md` to `nsgo@v0.5.1-nightly.20261207.0.20261207204726-47534c6bea8c`; adds `github.com/nsgo-dev/nsgo-tsx@v0.0.0-20261205090129-81e17f4b736d` and migrates all 9 `tsx` import files; migrates `DrawOp.Mesh` callers to `d.MeshVertices(&op)` (copying vertices in `pkg/skeletal/mesh_rig_test.go` before `d1.Reset()` since `MeshVertices` aliases driver memory); and regenerates `pkg/online/admin/console`'s i18n catalog and embedded web bundle.
-2. Second commit pins every project template under `template/` and its embedded mirror under `internal/gamecli/_templates/projects/` to the first commit's `github.com/nsgo-dev/game` pseudo-version and `nsgo@47534c6bea8c`, tidied with `GOWORK=off go mod tidy`.
+2. Second commit pins every project template under `template/` and its embedded mirror under `internal/gamecli/_templates/projects/` to the first commit's `github.com/nsgo-dev/game` pseudo-version (`v0.4.0-rc.3.0.20261207234819-9d0963f0eb1b`) and `nsgo@47534c6bea8c`, tidied with `GOWORK=off go mod tidy`.
 
 ## Alternatives considered
 
