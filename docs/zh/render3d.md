@@ -417,7 +417,7 @@ morph.Draw(pass)
 
 ## GPU 蒙皮（`SkinnedMesh`、`GPUSkinnedMesh`、`GPUSkinPalette`）
 
-`SkinnedMesh` 在 `Mesh` 的基础上增加逐顶点的 glTF 蒙皮属性（`Joints [][4]uint16` 与 `Weights []math3d.Vec4`）以及可选的 `JointCount`。`SkinnedMeshFromGLTF` 与 `SkinnedMeshesFromGLTFNode` 从已加载的 `gltf.Document` 提取并校验三角形图元，检查骨骼索引范围并将每个顶点的四个权重归一化为和等于 1（全零权重回退为 `(1, 0, 0, 0)`）。`UploadSkinnedMesh` 将 64 字节交错顶点缓冲与可选索引缓冲（65,535 个顶点及以下用 `uint16`，超过用 `uint32`）上传为归属于作用域的 `GPUSkinnedMesh`，支持 `Retained` 设备丢失自动恢复。
+`SkinnedMesh` 在 `Mesh` 的基础上增加逐顶点的 glTF 蒙皮属性（`Joints [][4]uint16` 与 `Weights []math3d.Vec4`）以及可选的 `JointCount`，并与 `Mesh` 共享可选的 CPU 逐顶点属性（`Colors []core.Color`、`Tangents []math3d.Vec4` 和第二套 UV `UV2s []math3d.Vec2`，每项均为空或与位置数量一致的有限值）。`SkinnedMeshFromGLTF` 与 `SkinnedMeshesFromGLTFNode` 从已加载的 `gltf.Document` 提取并校验三角形图元（同时透传 `Tangents` 与作为 `UV2s` 的 `TexCoords1`），检查骨骼索引范围并将每个顶点的四个权重归一化为和等于 1（全零权重回退为 `(1, 0, 0, 0)`）。`UploadSkinnedMesh` 将 64 字节交错顶点缓冲（仅写入位置、法线、UV、骨骼索引和权重；可选的 `Colors`、`Tangents` 和 `UV2s` 会参与校验但在上传时忽略）与可选索引缓冲（65,535 个顶点及以下用 `uint16`，超过用 `uint32`）上传为归属于作用域的 `GPUSkinnedMesh`，支持 `Retained` 设备丢失自动恢复。
 
 所有蒙皮网格共用同一种交错小端布局（`SkinnedVertexLayout`），位置 0..2 与 `MeshVertexLayout` 完全一致：
 
@@ -1538,7 +1538,7 @@ textBatch.Draw(pass)
 
 ## 代码生成的网格属性
 
-`Mesh` 支持可选的每顶点 `Colors`、`Tangents` 和第二套 UV `UV2s`；`Validate` 检查它们要么为空，要么每个位置对应一个有限值。`GenerateNormals(smooth, angle)` 按三角形绕序计算法线：`smooth` 为假时将每个三角形展开为不共享的角点并赋予面法线；`smooth` 为真时按位置焊接顶点，对夹角不超过 `angle` 弧度的相邻面法线按面积加权平均，在更锐利的折痕处拆分顶点并保留 UV 接缝及其他每顶点属性（`angle == 0` 或 `angle >= pi` 表示不拆折痕地全部平滑）。`GenerateTangents()` 为每个顶点生成沿 U 增大方向、与法线正交的切线，`W` 记录手性，让带 UV 的程序生成几何体可以使用法线贴图材质。`SimplifyMesh(m, opts)`（以及面向 `SkinnedMesh` 的 `SimplifySkinnedMesh`）使用确定性的 Garland–Heckbert 二次误差度量边折叠算法将网格简化至 `SimplifyOptions.Ratio` 或 `TargetTriangles`，在设置 `MaxError` 时于超出对象空间误差前停止，同时保留 UV/法线/切线接缝、开放边界、三角形绕序、插值后的顶点属性、重新生成的切线以及保留顶点的蒙皮权重。上传布局不变：`UploadMesh` 仍只写入位置、法线和 UV。
+`Mesh` 与 `SkinnedMesh` 支持可选的每顶点 `Colors`、`Tangents` 和第二套 UV `UV2s`；`Validate` 检查它们要么为空，要么每个位置对应一个有限值。`GenerateNormals(smooth, angle)` 按三角形绕序计算法线：`smooth` 为假时将每个三角形展开为不共享的角点并赋予面法线；`smooth` 为真时按位置焊接顶点，对夹角不超过 `angle` 弧度的相邻面法线按面积加权平均，在更锐利的折痕处拆分顶点并保留 UV 接缝及其他每顶点属性（`angle == 0` 或 `angle >= pi` 表示不拆折痕地全部平滑）。`GenerateTangents()` 为每个顶点生成沿 U 增大方向、与法线正交的切线，`W` 记录手性，让带 UV 的程序生成几何体可以使用法线贴图材质。`SimplifyMesh(m, opts)`（以及面向 `SkinnedMesh` 的 `SimplifySkinnedMesh`）使用确定性的 Garland–Heckbert 二次误差度量边折叠算法将网格简化至 `SimplifyOptions.Ratio` 或 `TargetTriangles`，在设置 `MaxError` 时于超出对象空间误差前停止，同时保留 UV/法线/切线接缝、开放边界、三角形绕序、插值后的顶点属性（含 `Colors` 和 `UV2s`）、重新生成的切线（无 UV 时则插值切线并保留手性 `W`）以及保留顶点的蒙皮权重。上传布局不变：`UploadMesh` 仍只写入位置、法线和 UV，`UploadSkinnedMesh` 仍只写入位置、法线、UV、骨骼索引和权重。
 
 `Subdivide(levels)` 返回经过 1 到 3 轮 Loop 细分平滑后的副本，每轮把三角形数乘以 4。它先焊接位置，因此各面拥有独立顶点的平面着色网格（`box` 基本形体）会作为一个连通曲面细分并变圆。恰好被两个三角形共享的边使用 Loop 的内部规则；其他边（开放边界、未修复的 CSG 接缝、非流形边）都是折痕，按边界规则处理，边界在某顶点转折超过 45 度时该顶点保持不动，因此 `plane` 保留四个角和笔直的轮廓。UV、`UV2s` 和 `Colors` 在每个输入三角形内插值，UV 接缝保持原位；法线在焊接后的曲面上平滑，输入带切线时会重新生成切线。结果中的第 `i` 个三角形位于输入的第 `i / 4^levels` 个三角形内，因此材质 ID 这类逐三角形数据可以按这个除法沿用。输出是确定性的。结果超过 `MaxSubdivideTriangles`（524288）个三角形时，在分配任何内存之前就以包装 `ErrSubdivideTooLarge` 的错误拒绝。
 

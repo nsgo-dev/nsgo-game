@@ -685,8 +685,30 @@ func TestSkinnedMeshValidateAndErrors(t *testing.T) {
 		wantErr error
 	}{
 		{"valid", func(*render3d.SkinnedMesh) {}, nil},
+		{"valid with optional colors tangents uv2s", func(m *render3d.SkinnedMesh) {
+			n := len(m.Positions)
+			m.Colors = make([]core.Color, n)
+			m.Tangents = make([]math3d.Vec4, n)
+			m.UV2s = make([]math3d.Vec2, n)
+			for i := range n {
+				m.Colors[i] = core.Color(0xffffffff)
+				m.Tangents[i] = math3d.Vec4{X: 1, W: 1}
+				m.UV2s[i] = math3d.Vec2{X: 0.5, Y: 0.5}
+			}
+		}, nil},
 		{"empty positions", func(m *render3d.SkinnedMesh) { m.Positions = nil }, render3d.ErrInvalidMesh},
 		{"mismatched normals", func(m *render3d.SkinnedMesh) { m.Normals = m.Normals[:1] }, render3d.ErrInvalidMesh},
+		{"mismatched colors", func(m *render3d.SkinnedMesh) { m.Colors = []core.Color{0xffffffff} }, render3d.ErrInvalidMesh},
+		{"mismatched tangents", func(m *render3d.SkinnedMesh) { m.Tangents = []math3d.Vec4{{X: 1, W: 1}} }, render3d.ErrInvalidMesh},
+		{"mismatched uv2s", func(m *render3d.SkinnedMesh) { m.UV2s = []math3d.Vec2{{X: 1}} }, render3d.ErrInvalidMesh},
+		{"nan tangent", func(m *render3d.SkinnedMesh) {
+			m.Tangents = make([]math3d.Vec4, len(m.Positions))
+			m.Tangents[0] = math3d.Vec4{X: nan, W: 1}
+		}, render3d.ErrInvalidMesh},
+		{"inf uv2", func(m *render3d.SkinnedMesh) {
+			m.UV2s = make([]math3d.Vec2, len(m.Positions))
+			m.UV2s[0] = math3d.Vec2{Y: inf}
+		}, render3d.ErrInvalidMesh},
 		{"index out of range", func(m *render3d.SkinnedMesh) { m.Indices = []uint32{0, 1, 9} }, render3d.ErrInvalidMesh},
 		{"mismatched joints", func(m *render3d.SkinnedMesh) { m.Joints = m.Joints[:2] }, render3d.ErrInvalidSkin},
 		{"mismatched weights", func(m *render3d.SkinnedMesh) { m.Weights = m.Weights[:2] }, render3d.ErrInvalidSkin},
@@ -770,6 +792,22 @@ func TestSkinnedMeshFromGLTFValidation(t *testing.T) {
 	badJointPrim.Joints0 = [][4]uint16{{0, 0, 0, 0}, {2, 0, 0, 0}, {0, 0, 0, 0}}
 	if _, err := render3d.SkinnedMeshFromGLTF(badJointPrim, skin); !errors.Is(err, render3d.ErrInvalidSkin) {
 		t.Errorf("out-of-range joint err = %v, want ErrInvalidSkin", err)
+	}
+	// Optional Tangents and TexCoords1 are forwarded and validated by SkinnedMeshFromGLTF.
+	attrPrim := prim
+	attrPrim.Tangents = []math3d.Vec4{{X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: -1}}
+	attrPrim.TexCoords1 = []math3d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 0, Y: 1}}
+	smAttr, err := render3d.SkinnedMeshFromGLTF(attrPrim, skin)
+	if err != nil {
+		t.Fatalf("SkinnedMeshFromGLTF with Tangents/TexCoords1: %v", err)
+	}
+	if len(smAttr.Tangents) != 3 || len(smAttr.UV2s) != 3 {
+		t.Errorf("Tangents=%d UV2s=%d, want 3 and 3", len(smAttr.Tangents), len(smAttr.UV2s))
+	}
+	badAttrPrim := prim
+	badAttrPrim.TexCoords1 = []math3d.Vec2{{X: 0, Y: 0}}
+	if _, err := render3d.SkinnedMeshFromGLTF(badAttrPrim, skin); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Errorf("mismatched TexCoords1 err = %v, want ErrInvalidMesh", err)
 	}
 	// Nil document and invalid node indices.
 	if _, err := render3d.SkinnedMeshesFromGLTFNode(nil, 0); !errors.Is(err, render3d.ErrInvalidSkin) {
@@ -959,6 +997,24 @@ func TestSkinnedMeshPaletteAndPipelineLifecycle(t *testing.T) {
 	gm, err := render3d.UploadSkinnedMesh(nil, dev, skinnedQuadMesh(), render3d.MeshUpload{Label: "life"})
 	if err != nil {
 		t.Fatalf("UploadSkinnedMesh: %v", err)
+	}
+	// Optional Colors, Tangents, UV2s upload cleanly without changing the 64-byte vertex layout, and invalid lengths are rejected.
+	withAttrs := skinnedQuadMesh()
+	withAttrs.Colors = []core.Color{0xffffffff, 0xff0000ff, 0x00ff00ff, 0x0000ffff}
+	withAttrs.Tangents = []math3d.Vec4{{X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: 1}}
+	withAttrs.UV2s = []math3d.Vec2{{}, {X: 1}, {X: 1, Y: 1}, {Y: 1}}
+	gmAttrs, err := render3d.UploadSkinnedMesh(nil, dev, withAttrs, render3d.MeshUpload{Label: "life-attrs"})
+	if err != nil {
+		t.Fatalf("UploadSkinnedMesh with optional attrs: %v", err)
+	}
+	if gmAttrs.ByteSize() != gm.ByteSize() {
+		t.Errorf("ByteSize with optional attrs = %d, want %d", gmAttrs.ByteSize(), gm.ByteSize())
+	}
+	_ = gmAttrs.Close()
+	badAttrs := withAttrs
+	badAttrs.Colors = badAttrs.Colors[:1]
+	if _, err := render3d.UploadSkinnedMesh(nil, dev, badAttrs, render3d.MeshUpload{}); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Errorf("UploadSkinnedMesh with mismatched colors = %v, want ErrInvalidMesh", err)
 	}
 	if !gm.Valid() || !gm.Indexed() || gm.VertexCount() != 4 || gm.IndexCount() != 6 || gm.Triangles() != 2 || gm.JointCount() != 2 {
 		t.Fatalf("unexpected GPUSkinnedMesh state: valid=%v indexed=%v verts=%d idx=%d tris=%d joints=%d",
@@ -1316,5 +1372,14 @@ func cloneSkinnedMesh(m render3d.SkinnedMesh) render3d.SkinnedMesh {
 	out.Joints = append([][4]uint16(nil), m.Joints...)
 	out.Weights = append([]math3d.Vec4(nil), m.Weights...)
 	out.Indices = append([]uint32(nil), m.Indices...)
+	if m.Colors != nil {
+		out.Colors = append([]core.Color(nil), m.Colors...)
+	}
+	if m.Tangents != nil {
+		out.Tangents = append([]math3d.Vec4(nil), m.Tangents...)
+	}
+	if m.UV2s != nil {
+		out.UV2s = append([]math3d.Vec2(nil), m.UV2s...)
+	}
 	return out
 }

@@ -404,6 +404,92 @@ func (m *Mesh) GenerateTangents() error {
 	return nil
 }
 
+// smoothNormalsInPlace computes area-weighted smooth normals per vertex without welding or reordering vertices,
+// matching generateSmoothNormals(0) for every vertex at its quantized spatial position.
+func smoothNormalsInPlace(positions []math3d.Vec3, indices []uint32) []math3d.Vec3 {
+	const (
+		posWeldScale    = 1e5
+		posWeldMaxCoord = 1e12
+	)
+	quantizePos := true
+	for _, p := range positions {
+		if math.Abs(float64(p.X)) > posWeldMaxCoord || math.Abs(float64(p.Y)) > posWeldMaxCoord || math.Abs(float64(p.Z)) > posWeldMaxCoord {
+			quantizePos = false
+			break
+		}
+	}
+	type posKey struct{ x, y, z int64 }
+	posKeyOf := func(p math3d.Vec3) posKey {
+		if quantizePos {
+			return posKey{
+				x: int64(math.Round(float64(p.X) * posWeldScale)),
+				y: int64(math.Round(float64(p.Y) * posWeldScale)),
+				z: int64(math.Round(float64(p.Z) * posWeldScale)),
+			}
+		}
+		cp := cleanMeshVec3(p)
+		return posKey{
+			x: int64(math.Float32bits(cp.X)),
+			y: int64(math.Float32bits(cp.Y)),
+			z: int64(math.Float32bits(cp.Z)),
+		}
+	}
+
+	vertPosKeys := make([]posKey, len(positions))
+	for i, p := range positions {
+		vertPosKeys[i] = posKeyOf(p)
+	}
+
+	sumByKey := make(map[posKey]vec3d, len(positions))
+	fallback := make([]math3d.Vec3, len(positions))
+	hasFallback := make([]bool, len(positions))
+
+	accumTri := func(a, b, c uint32) {
+		cross, unit, ok := faceNormal64(positions[a], positions[b], positions[c])
+		if !ok {
+			return
+		}
+		k0, k1, k2 := vertPosKeys[a], vertPosKeys[b], vertPosKeys[c]
+		sumByKey[k0] = sumByKey[k0].add(cross)
+		if k1 != k0 {
+			sumByKey[k1] = sumByKey[k1].add(cross)
+		}
+		if k2 != k0 && k2 != k1 {
+			sumByKey[k2] = sumByKey[k2].add(cross)
+		}
+		u := unit.toCleanVec3()
+		for _, v := range [3]uint32{a, b, c} {
+			if !hasFallback[v] {
+				fallback[v] = u
+				hasFallback[v] = true
+			}
+		}
+	}
+	if len(indices) > 0 {
+		for i := 0; i+2 < len(indices); i += 3 {
+			accumTri(indices[i], indices[i+1], indices[i+2])
+		}
+	} else {
+		for i := 0; i+2 < len(positions); i += 3 {
+			accumTri(uint32(i), uint32(i+1), uint32(i+2))
+		}
+	}
+
+	normals := make([]math3d.Vec3, len(positions))
+	for i := range positions {
+		sum := sumByKey[vertPosKeys[i]]
+		if l := sum.len(); l > 1e-12 && !math.IsNaN(l) && !math.IsInf(l, 0) {
+			inv := 1.0 / l
+			normals[i] = vec3d{x: sum.x * inv, y: sum.y * inv, z: sum.z * inv}.toCleanVec3()
+		} else if hasFallback[i] {
+			normals[i] = fallback[i]
+		} else {
+			normals[i] = math3d.Vec3{Y: 1}
+		}
+	}
+	return normals
+}
+
 // eachTriangle calls fn with the vertex indices of every triangle of a validated mesh.
 func (m *Mesh) eachTriangle(fn func(a, b, c uint32)) {
 	if len(m.Indices) > 0 {

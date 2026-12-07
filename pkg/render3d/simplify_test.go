@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -474,11 +475,14 @@ func TestSimplifyMeshAttributesAndTangents(t *testing.T) {
 		}
 	}
 
-	// SkinnedMesh simplification preserves surviving vertex skin data.
+	// SkinnedMesh simplification preserves surviving vertex skin data alongside Colors, UV2s, and Tangents.
 	sm := render3d.SkinnedMesh{
 		Positions:  src.Positions,
 		Normals:    src.Normals,
 		UVs:        src.UVs,
+		Colors:     src.Colors,
+		UV2s:       src.UV2s,
+		Tangents:   src.Tangents,
 		Indices:    src.Indices,
 		Joints:     make([][4]uint16, n),
 		Weights:    make([]math3d.Vec4, n),
@@ -502,6 +506,238 @@ func TestSimplifyMeshAttributesAndTangents(t *testing.T) {
 	}
 	if len(outSkin.Indices)/3 >= len(sm.Indices)/3/2 {
 		t.Fatalf("expected skinned mesh simplification, got %d tris from %d", len(outSkin.Indices)/3, len(sm.Indices)/3)
+	}
+	if len(outSkin.Colors) != len(outSkin.Positions) {
+		t.Fatalf("skinned Colors len = %d, want %d", len(outSkin.Colors), len(outSkin.Positions))
+	}
+	if len(outSkin.UV2s) != len(outSkin.Positions) {
+		t.Fatalf("skinned UV2s len = %d, want %d", len(outSkin.UV2s), len(outSkin.Positions))
+	}
+	if len(outSkin.Tangents) != len(outSkin.Positions) {
+		t.Fatalf("skinned Tangents len = %d, want %d", len(outSkin.Tangents), len(outSkin.Positions))
+	}
+	for i, c := range outSkin.Colors {
+		if c != core.Color(0x80a0c0ff) {
+			t.Fatalf("skinned constant color changed at vertex %d: got %#x", i, uint32(c))
+		}
+	}
+	for i, tan := range outSkin.Tangents {
+		if tan.W != 1 && tan.W != -1 {
+			t.Fatalf("skinned tangent %d handedness W=%v, want ±1", i, tan.W)
+		}
+		lenSq := tan.X*tan.X + tan.Y*tan.Y + tan.Z*tan.Z
+		if math.Abs(float64(lenSq)-1) > 1e-3 {
+			t.Fatalf("skinned tangent %d not unit length: lenSq=%v", i, lenSq)
+		}
+		nrm := outSkin.Normals[i]
+		dot := tan.X*nrm.X + tan.Y*nrm.Y + tan.Z*nrm.Z
+		if math.Abs(float64(dot)) > 1e-3 {
+			t.Fatalf("skinned tangent %d not orthogonal to normal: dot=%v", i, dot)
+		}
+	}
+}
+
+// TestSimplifySkinnedMeshAttributesParityAndDeterminism checks unskinned parity, varying color/UV2 interpolation, tangent handling with/without normals and UVs, passthrough cloning, validation errors, and bit-for-bit determinism.
+func TestSimplifySkinnedMeshAttributesParityAndDeterminism(t *testing.T) {
+	src := makeUVSphere(32, 24, 1.0)
+	n := len(src.Positions)
+	src.Colors = make([]core.Color, n)
+	src.UV2s = make([]math3d.Vec2, n)
+	for i, uv := range src.UVs {
+		r := byte(math.Round(float64(uv.X) * 200))
+		g := byte(math.Round(float64(uv.Y) * 200))
+		b := byte(64 + (i % 64))
+		src.Colors[i] = core.Color(uint32(r)<<24 | uint32(g)<<16 | uint32(b)<<8 | 0xff)
+		src.UV2s[i] = math3d.Vec2{X: uv.X * 0.5, Y: 0.25 + uv.Y*0.5}
+	}
+	if err := src.GenerateTangents(); err != nil {
+		t.Fatalf("GenerateTangents: %v", err)
+	}
+
+	// 1. Uniform skinning matches SimplifyMesh identically across all attributes.
+	uniformJoints := make([][4]uint16, n)
+	uniformWeights := make([]math3d.Vec4, n)
+	for i := range n {
+		uniformJoints[i] = [4]uint16{1, 2, 0, 0}
+		uniformWeights[i] = math3d.Vec4{X: 0.6, Y: 0.4}
+	}
+	smUniform := render3d.SkinnedMesh{
+		Positions:  src.Positions,
+		Normals:    src.Normals,
+		UVs:        src.UVs,
+		Colors:     src.Colors,
+		UV2s:       src.UV2s,
+		Tangents:   src.Tangents,
+		Indices:    src.Indices,
+		Joints:     uniformJoints,
+		Weights:    uniformWeights,
+		JointCount: 4,
+	}
+	opts := render3d.SimplifyOptions{Ratio: 0.25}
+	unskinnedOut, err := render3d.SimplifyMesh(src, opts)
+	if err != nil {
+		t.Fatalf("SimplifyMesh: %v", err)
+	}
+	skinnedOut, err := render3d.SimplifySkinnedMesh(smUniform, opts)
+	if err != nil {
+		t.Fatalf("SimplifySkinnedMesh (uniform): %v", err)
+	}
+	if !slices.Equal(skinnedOut.Positions, unskinnedOut.Positions) {
+		t.Fatalf("uniform skinned Positions differ from SimplifyMesh (%d vs %d)", len(skinnedOut.Positions), len(unskinnedOut.Positions))
+	}
+	if !slices.Equal(skinnedOut.Normals, unskinnedOut.Normals) {
+		t.Fatal("uniform skinned Normals differ from SimplifyMesh")
+	}
+	if !slices.Equal(skinnedOut.UVs, unskinnedOut.UVs) {
+		t.Fatal("uniform skinned UVs differ from SimplifyMesh")
+	}
+	if !slices.Equal(skinnedOut.UV2s, unskinnedOut.UV2s) {
+		t.Fatal("uniform skinned UV2s differ from SimplifyMesh")
+	}
+	if !slices.Equal(skinnedOut.Colors, unskinnedOut.Colors) {
+		t.Fatal("uniform skinned Colors differ from SimplifyMesh")
+	}
+	if !slices.Equal(skinnedOut.Tangents, unskinnedOut.Tangents) {
+		t.Fatal("uniform skinned Tangents differ from SimplifyMesh")
+	}
+	if !slices.Equal(skinnedOut.Indices, unskinnedOut.Indices) {
+		t.Fatal("uniform skinned Indices differ from SimplifyMesh")
+	}
+
+	// 2. Multi-bone skinned mesh with varying Colors, UV2s, Tangents is bit-for-bit deterministic.
+	smMulti := smUniform
+	smMulti.Joints = make([][4]uint16, n)
+	smMulti.Weights = make([]math3d.Vec4, n)
+	for i, p := range smMulti.Positions {
+		if p.Y >= 0 {
+			smMulti.Joints[i] = [4]uint16{0, 1, 0, 0}
+			smMulti.Weights[i] = math3d.Vec4{X: 0.7, Y: 0.3}
+		} else {
+			smMulti.Joints[i] = [4]uint16{2, 3, 0, 0}
+			smMulti.Weights[i] = math3d.Vec4{X: 0.4, Y: 0.6}
+		}
+	}
+	runA, err := render3d.SimplifySkinnedMesh(smMulti, opts)
+	if err != nil {
+		t.Fatalf("SimplifySkinnedMesh run A: %v", err)
+	}
+	runB, err := render3d.SimplifySkinnedMesh(smMulti, opts)
+	if err != nil {
+		t.Fatalf("SimplifySkinnedMesh run B: %v", err)
+	}
+	if !bytes.Equal(runA.AppendVertexData(nil), runB.AppendVertexData(nil)) ||
+		!bytes.Equal(runA.AppendIndexData(nil), runB.AppendIndexData(nil)) ||
+		!slices.Equal(runA.Colors, runB.Colors) ||
+		!slices.Equal(runA.UV2s, runB.UV2s) ||
+		!slices.Equal(runA.Tangents, runB.Tangents) {
+		t.Fatal("SimplifySkinnedMesh output is not deterministic across repeated runs")
+	}
+	for i, uv2 := range runA.UV2s {
+		if uv2.X < -1e-4 || uv2.X > 0.5+1e-4 || uv2.Y < 0.25-1e-4 || uv2.Y > 0.75+1e-4 {
+			t.Fatalf("UV2[%d] = %v out of interpolated source range", i, uv2)
+		}
+	}
+
+	// 3. Tangents + UVs without Normals regenerates tangents without adding Normals or misaligning skin data.
+	smNoNormals := smMulti
+	smNoNormals.Normals = nil
+	outNoNormals, err := render3d.SimplifySkinnedMesh(smNoNormals, opts)
+	if err != nil {
+		t.Fatalf("SimplifySkinnedMesh (no normals): %v", err)
+	}
+	if err := outNoNormals.Validate(); err != nil {
+		t.Fatalf("simplified no-normals SkinnedMesh invalid: %v", err)
+	}
+	if len(outNoNormals.Normals) != 0 {
+		t.Fatalf("Normals len = %d, want 0 when input had no normals", len(outNoNormals.Normals))
+	}
+	if len(outNoNormals.Tangents) != len(outNoNormals.Positions) {
+		t.Fatalf("no-normals Tangents len = %d, want %d", len(outNoNormals.Tangents), len(outNoNormals.Positions))
+	}
+	for i, tan := range outNoNormals.Tangents {
+		if tan.W != 1 && tan.W != -1 {
+			t.Fatalf("no-normals tangent %d handedness W=%v, want ±1", i, tan.W)
+		}
+		lenSq := tan.X*tan.X + tan.Y*tan.Y + tan.Z*tan.Z
+		if math.Abs(float64(lenSq)-1) > 1e-3 {
+			t.Fatalf("no-normals tangent %d not unit length: lenSq=%v", i, lenSq)
+		}
+	}
+
+	// 4. Tangents without UVs interpolate and renormalize XYZ while preserving handedness W.
+	smNoUV := smMulti
+	smNoUV.UVs = nil
+	smNoUV.Tangents = make([]math3d.Vec4, n)
+	for i, p := range smNoUV.Positions {
+		w := float32(1)
+		if p.Y < 0 {
+			w = -1
+		}
+		smNoUV.Tangents[i] = math3d.Vec4{X: src.Tangents[i].X, Y: src.Tangents[i].Y, Z: src.Tangents[i].Z, W: w}
+	}
+	outNoUV, err := render3d.SimplifySkinnedMesh(smNoUV, opts)
+	if err != nil {
+		t.Fatalf("SimplifySkinnedMesh (no UVs): %v", err)
+	}
+	if len(outNoUV.Tangents) != len(outNoUV.Positions) {
+		t.Fatalf("no-UV Tangents len = %d, want %d", len(outNoUV.Tangents), len(outNoUV.Positions))
+	}
+	var sawPosW, sawNegW bool
+	for i, tan := range outNoUV.Tangents {
+		switch tan.W {
+		case 1:
+			sawPosW = true
+		case -1:
+			sawNegW = true
+		default:
+			t.Fatalf("no-UV tangent %d handedness W=%v, want ±1", i, tan.W)
+		}
+		lenSq := tan.X*tan.X + tan.Y*tan.Y + tan.Z*tan.Z
+		if math.Abs(float64(lenSq)-1) > 1e-3 {
+			t.Fatalf("no-UV tangent %d not unit length: lenSq=%v", i, lenSq)
+		}
+	}
+	if !sawPosW || !sawNegW {
+		t.Fatalf("expected both +1 and -1 tangent handedness preserved, got +1=%v -1=%v", sawPosW, sawNegW)
+	}
+
+	// 5. Ratio == 1 passthrough keeps and clones Colors, UV2s, Tangents.
+	same, err := render3d.SimplifySkinnedMesh(smMulti, render3d.SimplifyOptions{Ratio: 1})
+	if err != nil {
+		t.Fatalf("SimplifySkinnedMesh Ratio=1: %v", err)
+	}
+	if !slices.Equal(same.Colors, smMulti.Colors) || !slices.Equal(same.UV2s, smMulti.UV2s) || !slices.Equal(same.Tangents, smMulti.Tangents) {
+		t.Fatal("Ratio=1 passthrough did not preserve Colors, UV2s, or Tangents")
+	}
+	origColor0 := smMulti.Colors[0]
+	same.Colors[0] = 0
+	if smMulti.Colors[0] != origColor0 {
+		t.Fatal("Ratio=1 passthrough aliased input Colors slice")
+	}
+
+	// 6. Invalid attribute lengths and non-finite attribute values return ErrInvalidMesh.
+	badCases := []struct {
+		name   string
+		mutate func(*render3d.SkinnedMesh)
+	}{
+		{"mismatched colors", func(m *render3d.SkinnedMesh) { m.Colors = m.Colors[:1] }},
+		{"mismatched uv2s", func(m *render3d.SkinnedMesh) { m.UV2s = m.UV2s[:1] }},
+		{"mismatched tangents", func(m *render3d.SkinnedMesh) { m.Tangents = m.Tangents[:1] }},
+		{"nan uv2", func(m *render3d.SkinnedMesh) {
+			m.UV2s = slices.Clone(m.UV2s)
+			m.UV2s[0].X = float32(math.NaN())
+		}},
+		{"inf tangent", func(m *render3d.SkinnedMesh) {
+			m.Tangents = slices.Clone(m.Tangents)
+			m.Tangents[0].W = float32(math.Inf(1))
+		}},
+	}
+	for _, tc := range badCases {
+		bad := smMulti
+		tc.mutate(&bad)
+		if _, err := render3d.SimplifySkinnedMesh(bad, opts); !errors.Is(err, render3d.ErrInvalidMesh) {
+			t.Errorf("%s: SimplifySkinnedMesh err = %v, want ErrInvalidMesh", tc.name, err)
+		}
 	}
 }
 
