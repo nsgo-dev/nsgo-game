@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -659,10 +661,31 @@ layers:
 		t.Fatalf("materials = %d, want 4", len(loaded.Materials))
 	}
 
-	// Material 0: FullMaps — base color PNG embedded, nearest + clamp-to-edge sampler, HDR emissive strength 2.5.
+	// Material 0: FullMaps — base color, normal, ORM (metallicRoughness + occlusion), and emissive PNGs embedded, nearest + clamp-to-edge sampler, HDR emissive strength 2.5.
 	m0 := loaded.Materials[0]
 	if m0.BaseColorTexture == nil {
 		t.Fatal("FullMaps missing baseColorTexture")
+	}
+	if m0.NormalTexture == nil {
+		t.Fatal("FullMaps missing normalTexture")
+	}
+	if math.Abs(float64(m0.NormalTexture.Scale-0.8)) > 1e-5 {
+		t.Fatalf("FullMaps normalTexture.scale = %v, want 0.8", m0.NormalTexture.Scale)
+	}
+	if m0.MetallicRoughnessTexture == nil {
+		t.Fatal("FullMaps missing metallicRoughnessTexture")
+	}
+	if m0.OcclusionTexture == nil {
+		t.Fatal("FullMaps missing occlusionTexture")
+	}
+	if math.Abs(float64(m0.OcclusionTexture.Strength-1)) > 1e-5 {
+		t.Fatalf("FullMaps occlusionTexture.strength = %v, want 1", m0.OcclusionTexture.Strength)
+	}
+	if m0.MetallicRoughnessTexture.TextureIndex != m0.OcclusionTexture.TextureIndex {
+		t.Fatalf("FullMaps ORM metallicRoughness texture %d != occlusion texture %d, want shared texture", m0.MetallicRoughnessTexture.TextureIndex, m0.OcclusionTexture.TextureIndex)
+	}
+	if m0.EmissiveTexture == nil {
+		t.Fatal("FullMaps missing emissiveTexture")
 	}
 	if !m0.DoubleSided {
 		t.Fatal("FullMaps doubleSided = false, want true")
@@ -703,23 +726,29 @@ layers:
 		t.Fatalf("mask_tri colors0 = %+v, want 3 linear RGBA colors", maskPrim.Colors0)
 	}
 
-	// Verify all skipped items were reported rather than silently dropped.
+	// Verify only genuinely unsupported items were reported as skipped.
 	skippedKinds := make(map[string]int)
 	for _, s := range report.Skipped {
 		skippedKinds[s.Kind]++
 	}
 	for _, wantKind := range []string{
 		"ktx2_texture",
-		"normal_texture",
-		"metallic_roughness_texture",
-		"occlusion_texture",
-		"emissive_texture",
 		"shader_material",
 		"camera",
 		"light",
 	} {
 		if skippedKinds[wantKind] == 0 {
 			t.Errorf("report.Skipped missing kind %q (got %+v)", wantKind, report.Skipped)
+		}
+	}
+	for _, unexpectedKind := range []string{
+		"normal_texture",
+		"metallic_roughness_texture",
+		"occlusion_texture",
+		"emissive_texture",
+	} {
+		if skippedKinds[unexpectedKind] != 0 {
+			t.Errorf("report.Skipped unexpectedly contains exported map kind %q (got %+v)", unexpectedKind, report.Skipped)
 		}
 	}
 }
@@ -1007,5 +1036,760 @@ func TestExportGLBEdgeCasesAndValidation(t *testing.T) {
 	extTan := math3d.Vec3{X: extPrim.Tangents[0].X, Y: extPrim.Tangents[0].Y, Z: extPrim.Tangents[0].Z}
 	if gotLen := extTan.Len(); math.Abs(float64(gotLen-1)) > 1e-5 {
 		t.Fatalf("extreme tangent xyz len = %v, want 1", gotLen)
+	}
+}
+
+func encodeSolidPNG(t *testing.T, w, h int, c color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func parseExportedGLBJSON(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	if len(data) < 20 {
+		t.Fatalf("GLB too short: %d bytes", len(data))
+	}
+	if string(data[0:4]) != "glTF" {
+		t.Fatalf("GLB magic = %q, want glTF", string(data[0:4]))
+	}
+	jsonLen := int(uint32(data[12]) | uint32(data[13])<<8 | uint32(data[14])<<16 | uint32(data[15])<<24)
+	if len(data) < 20+jsonLen {
+		t.Fatalf("GLB JSON chunk truncated: len=%d need=%d", len(data), 20+jsonLen)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data[20:20+jsonLen], &doc); err != nil {
+		t.Fatalf("json.Unmarshal GLB JSON: %v", err)
+	}
+	return doc
+}
+
+func assertMat4Near(t *testing.T, label string, got, want math3d.Mat4, tol float64) {
+	t.Helper()
+	for i := range 16 {
+		if math.Abs(float64(got[i]-want[i])) > tol {
+			t.Fatalf("%s[%d] = %v, want %v (tol %g)\ngot:  %v\nwant: %v", label, i, got[i], want[i], tol, got, want)
+		}
+	}
+}
+
+// TestExportGLBPBRMaterialMapsAndDeduplication verifies embedding of distinct
+// baseColor, normal (with scale), metallicRoughness (both ORM and composed
+// metallic+roughness), occlusion (with strength), and emissive PNGs, shared
+// ORM image/texture deduplication, KHR_texture_transform across maps, KTX2
+// skip reporting, and validation errors.
+func TestExportGLBPBRMaterialMapsAndDeduplication(t *testing.T) {
+	albedoColor := color.NRGBA{R: 200, G: 120, B: 60, A: 255}
+	normalColor := color.NRGBA{R: 128, G: 128, B: 255, A: 255}
+	ormColor := color.NRGBA{R: 180, G: 110, B: 40, A: 255}
+	emissiveColor := color.NRGBA{R: 250, G: 80, B: 20, A: 255}
+	metallicColor := color.NRGBA{R: 220, G: 220, B: 220, A: 255}
+	roughnessColor := color.NRGBA{R: 90, G: 90, B: 90, A: 255}
+	occOnlyColor := color.NRGBA{R: 150, G: 150, B: 150, A: 255}
+
+	ktxORM := encodeTestKTX2(t, ktx2CheckerImage(4, color.NRGBA{R: 200, G: 100, B: 50, A: 255}, color.NRGBA{R: 100, G: 200, B: 25, A: 255}), ktx2.FormatUASTC, false, false, "")
+
+	fsys := fstest.MapFS{
+		"textures/albedo.png":    {Data: encodeSolidPNG(t, 4, 4, albedoColor)},
+		"textures/normal.png":    {Data: encodeSolidPNG(t, 4, 4, normalColor)},
+		"textures/orm.png":       {Data: encodeSolidPNG(t, 4, 4, ormColor)},
+		"textures/emissive.png":  {Data: encodeSolidPNG(t, 4, 4, emissiveColor)},
+		"textures/metallic.png":  {Data: encodeSolidPNG(t, 4, 4, metallicColor)},
+		"textures/roughness.png": {Data: encodeSolidPNG(t, 4, 4, roughnessColor)},
+		"textures/orm.ktx2":      {Data: ktxORM},
+		"materials/orm.material.yaml": {Data: []byte(`type: material
+version: 1
+name: ORMMat
+texture: textures/albedo.png
+normalMap:
+  texture: textures/normal.png
+  scale: 0.65
+ormMap: textures/orm.png
+emissiveMap:
+  texture: textures/emissive.png
+  strength: 1.5
+uv:
+  scale: [2, 3]
+  offset: [0.1, 0.2]
+`)},
+		"materials/split_mr.material.yaml": {Data: []byte(`type: material
+version: 1
+name: SplitMR
+metallicMap: textures/metallic.png
+roughnessMap: textures/roughness.png
+`)},
+		"materials/ktx_orm.material.yaml": {Data: []byte(`type: material
+version: 1
+name: KtxORM
+ormMap: textures/orm.ktx2
+`)},
+	}
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: box_orm
+        mesh: box
+        material: materials/orm.material.yaml
+      - id: box_split
+        x: 2
+        mesh: box
+        material: materials/split_mr.material.yaml
+      - id: box_ktx
+        x: 4
+        mesh: box
+        material: materials/ktx_orm.material.yaml
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// Add a custom-occlusion drawable (OcclusionStrength != 1) and a standalone RoughnessTexture-only drawable.
+	occImg := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	for y := range 2 {
+		for x := range 2 {
+			occImg.SetNRGBA(x, y, occOnlyColor)
+		}
+	}
+	occNode := scene3d.NewNode("custom_occ")
+	occNode.SetPosition(math3d.Vec3{X: 6})
+	_ = built.Layers["world"].AddChild(occNode)
+	triMesh := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+		Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:       []math3d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 0, Y: 1}},
+		Indices:   []uint32{0, 1, 2},
+	}
+	built.Drawables = append(built.Drawables, &scenemodel.Drawable{
+		Node:   occNode,
+		Object: "custom_occ",
+		Parts: []scenemodel.Part{{
+			Mesh:       triMesh,
+			MeshID:     200,
+			MaterialID: 200,
+			Material: scenemodel.Material{
+				BaseColor:         math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+				Roughness:         0.5,
+				OcclusionTexture:  &scenemodel.Texture{Name: "occ_only", Image: occImg},
+				OcclusionStrength: 0.45,
+				RoughnessTexture:  &scenemodel.Texture{Name: "raw_rough", Image: occImg},
+			},
+		}},
+	})
+
+	var report scenemodel.ExportReport
+	data1 := exportBytes(t, built, scenemodel.ExportOptions{Report: &report})
+	data2 := exportBytes(t, built, scenemodel.ExportOptions{})
+	if !bytes.Equal(data1, data2) {
+		t.Fatal("PBR material map ExportGLB is not deterministic")
+	}
+
+	loaded, err := gltf.Load(data1, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	if len(loaded.Materials) != 4 {
+		t.Fatalf("materials = %d, want 4", len(loaded.Materials))
+	}
+	// Images: albedo, orm (shared for MR+occ), normal, emissive, split MR, occ_only = 6 unique images.
+	if len(loaded.Images) != 6 {
+		t.Fatalf("images = %d, want 6 (ORM shared across MR and occlusion)", len(loaded.Images))
+	}
+	if report.Textures != len(loaded.Textures) {
+		t.Fatalf("report.Textures = %d, want %d", report.Textures, len(loaded.Textures))
+	}
+
+	// Verify Material 0 (ORMMat): all 5 slots present, ORM deduplicated, KHR_texture_transform on every slot.
+	m0 := loaded.Materials[0]
+	if m0.BaseColorTexture == nil || m0.MetallicRoughnessTexture == nil || m0.NormalTexture == nil || m0.OcclusionTexture == nil || m0.EmissiveTexture == nil {
+		t.Fatalf("ORMMat missing texture ref: %+v", m0)
+	}
+	if m0.MetallicRoughnessTexture.TextureIndex != m0.OcclusionTexture.TextureIndex {
+		t.Fatalf("ORMMat MR tex %d != occlusion tex %d, want shared texture", m0.MetallicRoughnessTexture.TextureIndex, m0.OcclusionTexture.TextureIndex)
+	}
+	if math.Abs(float64(m0.NormalTexture.Scale-0.65)) > 1e-5 {
+		t.Fatalf("ORMMat normalTexture.scale = %v, want 0.65", m0.NormalTexture.Scale)
+	}
+	if math.Abs(float64(m0.OcclusionTexture.Strength-1)) > 1e-5 {
+		t.Fatalf("ORMMat occlusionTexture.strength = %v, want 1", m0.OcclusionTexture.Strength)
+	}
+	for slotName, ref := range map[string]*gltf.TextureRef{
+		"baseColor":         m0.BaseColorTexture,
+		"metallicRoughness": m0.MetallicRoughnessTexture,
+		"normal":            m0.NormalTexture,
+		"occlusion":         m0.OcclusionTexture,
+		"emissive":          m0.EmissiveTexture,
+	} {
+		if ref.Transform == nil {
+			t.Fatalf("ORMMat %s missing KHR_texture_transform", slotName)
+		}
+		if math.Abs(float64(ref.Transform.Scale[0]-2)) > 1e-5 || math.Abs(float64(ref.Transform.Scale[1]-3)) > 1e-5 {
+			t.Fatalf("ORMMat %s transform scale = %v, want [2 3]", slotName, ref.Transform.Scale)
+		}
+		if math.Abs(float64(ref.Transform.Offset[0]-0.1)) > 1e-5 || math.Abs(float64(ref.Transform.Offset[1]-0.2)) > 1e-5 {
+			t.Fatalf("ORMMat %s transform offset = %v, want [0.1 0.2]", slotName, ref.Transform.Offset)
+		}
+	}
+
+	// Verify decoded pixels of each ORMMat embedded image.
+	checkTexPixel := func(label string, ref *gltf.TextureRef, want color.NRGBA) {
+		t.Helper()
+		imgIdx := loaded.Textures[ref.TextureIndex].Source
+		img, err := loaded.DecodeImage(imgIdx)
+		if err != nil {
+			t.Fatalf("DecodeImage(%s): %v", label, err)
+		}
+		got := color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA)
+		if got != want {
+			t.Fatalf("%s pixel(0,0) = %+v, want %+v", label, got, want)
+		}
+	}
+	checkTexPixel("albedo", m0.BaseColorTexture, albedoColor)
+	checkTexPixel("orm", m0.MetallicRoughnessTexture, ormColor)
+	checkTexPixel("normal", m0.NormalTexture, normalColor)
+	checkTexPixel("emissive", m0.EmissiveTexture, emissiveColor)
+
+	// Verify Material 1 (SplitMR): composed metallic (B=220) + roughness (G=90), no roughness_texture skip.
+	m1 := loaded.Materials[1]
+	if m1.MetallicRoughnessTexture == nil {
+		t.Fatal("SplitMR missing composed metallicRoughnessTexture")
+	}
+	checkTexPixel("split_mr", m1.MetallicRoughnessTexture, color.NRGBA{R: 255, G: roughnessColor.R, B: metallicColor.R, A: 255})
+
+	// Verify Material 2 (KtxORM): no exported textures, single deduplicated ktx2_texture skip.
+	m2 := loaded.Materials[2]
+	if m2.MetallicRoughnessTexture != nil || m2.OcclusionTexture != nil {
+		t.Fatalf("KtxORM unexpectedly exported textures: %+v", m2)
+	}
+
+	// Verify Material 3 (custom_occ): OcclusionStrength 0.45 and standalone RoughnessTexture skipped.
+	m3 := loaded.Materials[3]
+	if m3.OcclusionTexture == nil || math.Abs(float64(m3.OcclusionTexture.Strength-0.45)) > 1e-5 {
+		t.Fatalf("custom_occ occlusionTexture = %+v, want strength 0.45", m3.OcclusionTexture)
+	}
+	checkTexPixel("occ_only", m3.OcclusionTexture, occOnlyColor)
+
+	// Verify report.Skipped: exactly one ktx2_texture (for shared KTX2 ORM) and one roughness_texture (for standalone RoughnessTexture).
+	var ktxSkips, roughSkips int
+	for _, s := range report.Skipped {
+		switch s.Kind {
+		case "ktx2_texture":
+			ktxSkips++
+		case "roughness_texture":
+			roughSkips++
+		default:
+			t.Errorf("unexpected skipped entry: %+v", s)
+		}
+	}
+	if ktxSkips != 1 || roughSkips != 1 {
+		t.Fatalf("skipped counts ktx2=%d roughness=%d, want 1 and 1 (got %+v)", ktxSkips, roughSkips, report.Skipped)
+	}
+
+	// Verify glTF 2.0 JSON invariants: image bufferViews omit target, bufferViews are 4-byte aligned.
+	rawDoc := parseExportedGLBJSON(t, data1)
+	bvs := rawDoc["bufferViews"].([]any)
+	for i, rawBV := range bvs {
+		bv := rawBV.(map[string]any)
+		if off := int(bv["byteOffset"].(float64)); off%4 != 0 {
+			t.Errorf("bufferView[%d].byteOffset = %d is not 4-byte aligned", i, off)
+		}
+	}
+	for i, rawImg := range rawDoc["images"].([]any) {
+		bvIdx := int(rawImg.(map[string]any)["bufferView"].(float64))
+		if _, hasTarget := bvs[bvIdx].(map[string]any)["target"]; hasTarget {
+			t.Errorf("image[%d] bufferView %d must not set target", i, bvIdx)
+		}
+	}
+
+	// Validation errors for invalid NormalScale and OcclusionStrength.
+	badNormalBuilt := &scenemodel.Built{
+		Drawables: []*scenemodel.Drawable{{
+			Node:   scene3d.NewNode("bad_nrm"),
+			Object: "bad_nrm",
+			Parts: []scenemodel.Part{{
+				Mesh: triMesh,
+				Material: scenemodel.Material{
+					BaseColor:     math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+					Roughness:     1,
+					NormalTexture: &scenemodel.Texture{Name: "n", Image: occImg},
+					NormalScale:   float32(math.NaN()),
+				},
+			}},
+		}},
+	}
+	if err := scenemodel.ExportGLB(badNormalBuilt, &bytes.Buffer{}, scenemodel.ExportOptions{}); err == nil {
+		t.Fatal("ExportGLB accepted NaN NormalScale, want error")
+	}
+	badOccBuilt := &scenemodel.Built{
+		Drawables: []*scenemodel.Drawable{{
+			Node:   scene3d.NewNode("bad_occ"),
+			Object: "bad_occ",
+			Parts: []scenemodel.Part{{
+				Mesh: triMesh,
+				Material: scenemodel.Material{
+					BaseColor:         math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+					Roughness:         1,
+					OcclusionTexture:  &scenemodel.Texture{Name: "o", Image: occImg},
+					OcclusionStrength: 1.5,
+				},
+			}},
+		}},
+	}
+	if err := scenemodel.ExportGLB(badOccBuilt, &bytes.Buffer{}, scenemodel.ExportOptions{}); err == nil {
+		t.Fatal("ExportGLB accepted OcclusionStrength > 1, want error")
+	}
+}
+
+// TestExportGLBEnvelopeSkinRoundTrip verifies exporting an envelope-skinned
+// scene object (ObjectDoc.Skin) in both hierarchical and flattened modes,
+// preserving posed joint transforms, JOINTS_0/WEIGHTS_0, InverseBindMatrices,
+// and matching JointMatrices after re-importing through scenemodel.Build.
+func TestExportGLBEnvelopeSkinRoundTrip(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(skinLegSceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// Pose the knee joint before exporting.
+	knee := built.Objects["knee"]
+	kneeLocal := knee.Local
+	kneeLocal.Rot = math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, 0.7)
+	knee.SetLocal(kneeLocal)
+
+	origSkin := built.Skins[0]
+	origPartSkin := origSkin.Drawable.Parts[0].Skin
+	origJointMats := origSkin.JointMatrices(nil, nil)
+
+	var report scenemodel.ExportReport
+	glb1 := exportBytes(t, built, scenemodel.ExportOptions{Report: &report})
+	glb2 := exportBytes(t, built, scenemodel.ExportOptions{})
+	if !bytes.Equal(glb1, glb2) {
+		t.Fatal("envelope-skinned ExportGLB is not deterministic")
+	}
+	if report.Skins != 1 {
+		t.Fatalf("report.Skins = %d, want 1", report.Skins)
+	}
+
+	loaded, err := gltf.Load(glb1, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	if len(loaded.Skins) != 1 {
+		t.Fatalf("len(loaded.Skins) = %d, want 1", len(loaded.Skins))
+	}
+	gs := loaded.Skins[0]
+	if gs.Name != "leg" {
+		t.Fatalf("skin.Name = %q, want leg", gs.Name)
+	}
+	if len(gs.Joints) != 3 {
+		t.Fatalf("len(skin.Joints) = %d, want 3", len(gs.Joints))
+	}
+	wantJointNames := []string{"hip", "knee", "ankle"}
+	for i, wantName := range wantJointNames {
+		if gotName := loaded.Nodes[gs.Joints[i]].Name; gotName != wantName {
+			t.Fatalf("skin.Joints[%d] node name = %q, want %q", i, gotName, wantName)
+		}
+	}
+	if gs.Skeleton != gs.Joints[0] {
+		t.Fatalf("skin.Skeleton = %d, want hip (%d)", gs.Skeleton, gs.Joints[0])
+	}
+	if len(gs.InverseBindMatrices) != 3 {
+		t.Fatalf("len(InverseBindMatrices) = %d, want 3", len(gs.InverseBindMatrices))
+	}
+	for i := range 3 {
+		assertMat4Near(t, fmt.Sprintf("IBM[%d]", i), gs.InverseBindMatrices[i], origSkin.InverseBind[i], 1e-6)
+	}
+
+	// Verify posed knee rotation is preserved on the exported knee node.
+	assertExportTransformNear(t, "posed knee", loaded.Nodes[gs.Joints[1]].Transform(), knee.Local, 1e-6)
+
+	// Verify leg node references skin 0 and its primitive has JOINTS_0 / WEIGHTS_0 matching origPartSkin.
+	legNodeIdx := -1
+	for i, n := range loaded.Nodes {
+		if n.Name == "leg" {
+			legNodeIdx = i
+			break
+		}
+	}
+	if legNodeIdx < 0 {
+		t.Fatal("exported GLB missing leg node")
+	}
+	legNode := loaded.Nodes[legNodeIdx]
+	if legNode.Skin != 0 || legNode.Mesh < 0 {
+		t.Fatalf("leg node skin=%d mesh=%d, want skin=0 mesh>=0", legNode.Skin, legNode.Mesh)
+	}
+	prim := loaded.Meshes[legNode.Mesh].Primitives[0]
+	if len(prim.Joints0) != len(origPartSkin.Joints) || len(prim.Weights0) != len(origPartSkin.Weights) {
+		t.Fatalf("prim joints/weights = (%d, %d), want (%d, %d)", len(prim.Joints0), len(prim.Weights0), len(origPartSkin.Joints), len(origPartSkin.Weights))
+	}
+	for i := range prim.Weights0 {
+		wGot, wWant := prim.Weights0[i], origPartSkin.Weights[i]
+		if math.Abs(float64(wGot.X-wWant.X)) > 1e-5 ||
+			math.Abs(float64(wGot.Y-wWant.Y)) > 1e-5 ||
+			math.Abs(float64(wGot.Z-wWant.Z)) > 1e-5 ||
+			math.Abs(float64(wGot.W-wWant.W)) > 1e-5 {
+			t.Fatalf("vertex %d weights = %v, want %v", i, wGot, wWant)
+		}
+		jGot, jWant := prim.Joints0[i], origPartSkin.Joints[i]
+		ws := [4]float32{wWant.X, wWant.Y, wWant.Z, wWant.W}
+		for k := range 4 {
+			if ws[k] > 0 && jGot[k] != jWant[k] {
+				t.Fatalf("vertex %d joint[%d] = %d, want %d", i, k, jGot[k], jWant[k])
+			}
+			if ws[k] == 0 && jGot[k] != 0 {
+				t.Fatalf("vertex %d zero-weight joint[%d] = %d, want 0", i, k, jGot[k])
+			}
+		}
+	}
+
+	// Verify glTF 2.0 accessor/bufferView types in raw JSON.
+	rawDoc := parseExportedGLBJSON(t, glb1)
+	rawBVs := rawDoc["bufferViews"].([]any)
+	rawAccs := rawDoc["accessors"].([]any)
+	rawSkin := rawDoc["skins"].([]any)[0].(map[string]any)
+	ibmAccIdx := int(rawSkin["inverseBindMatrices"].(float64))
+	ibmAcc := rawAccs[ibmAccIdx].(map[string]any)
+	if ibmAcc["type"] != "MAT4" || int(ibmAcc["componentType"].(float64)) != int(gltf.ComponentFloat) {
+		t.Fatalf("IBM accessor = %+v, want MAT4 FLOAT", ibmAcc)
+	}
+	ibmBV := rawBVs[int(ibmAcc["bufferView"].(float64))].(map[string]any)
+	if _, hasTarget := ibmBV["target"]; hasTarget {
+		t.Fatalf("IBM bufferView must not set target, got %+v", ibmBV)
+	}
+	jointsAccIdx := prim.Attributes["JOINTS_0"]
+	if gotCT := int(rawAccs[jointsAccIdx].(map[string]any)["componentType"].(float64)); gotCT != int(gltf.ComponentUnsignedByte) {
+		t.Fatalf("JOINTS_0 componentType = %d, want UNSIGNED_BYTE (%d)", gotCT, gltf.ComponentUnsignedByte)
+	}
+	rawLegNode := rawDoc["nodes"].([]any)[legNodeIdx].(map[string]any)
+	if _, hasT := rawLegNode["translation"]; hasT {
+		t.Fatalf("WorldSpace skinned leg node should omit translation, got %+v", rawLegNode)
+	}
+	if _, hasS := rawLegNode["scale"]; hasS {
+		t.Fatalf("WorldSpace skinned leg node should omit scale, got %+v", rawLegNode)
+	}
+
+	// Re-import into scenemodel.Build and verify posed JointMatrices match original.
+	checkReimport := func(label string, glbData []byte) {
+		t.Helper()
+		rtFS := fstest.MapFS{"models/leg.glb": {Data: glbData}}
+		rtDoc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: main\n    objects:\n      - id: imp\n        model: models/leg.glb\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rtBuilt, err := scenemodel.Build(rtDoc, scene3d.NewScene().Root(), scenemodel.NewAssets(rtFS))
+		if err != nil {
+			t.Fatalf("%s Build: %v", label, err)
+		}
+		var rtSkinDrawable *scenemodel.Drawable
+		for _, d := range rtBuilt.Drawables {
+			if d.Skin != nil {
+				rtSkinDrawable = d
+				break
+			}
+		}
+		if rtSkinDrawable == nil {
+			t.Fatalf("%s re-imported scene has no skinned drawable", label)
+		}
+		rtJointMats := rtSkinDrawable.Skin.JointMatrices(nil, rtSkinDrawable.Node)
+		if len(rtJointMats) != len(origJointMats) {
+			t.Fatalf("%s joint matrices = %d, want %d", label, len(rtJointMats), len(origJointMats))
+		}
+		for i := range origJointMats {
+			assertMat4Near(t, fmt.Sprintf("%s jointMat[%d]", label, i), rtJointMats[i], origJointMats[i], 1e-4)
+		}
+	}
+	checkReimport("hierarchical", glb1)
+
+	// Flattened export must also preserve joints, skinning, and deformed pose.
+	flatGLB := exportBytes(t, built, scenemodel.ExportOptions{Flatten: true})
+	flatLoaded, err := gltf.Load(flatGLB, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load flattened envelope skin: %v", err)
+	}
+	if len(flatLoaded.Skins) != 1 || flatLoaded.Skins[0].Skeleton != -1 {
+		t.Fatalf("flattened skin = %+v, want 1 skin with omitted skeleton (-1)", flatLoaded.Skins)
+	}
+	checkReimport("flattened", flatGLB)
+
+	// Hidden rig layer: joints in a hidden layer must still be exported for a visible skinned object.
+	const hiddenRigYAML = `version: 4
+layers:
+  - name: rig
+    visible: false
+    objects:
+      - id: hip
+        "y": 1
+        children:
+          - id: knee
+            "y": -0.4
+  - name: mesh
+    objects:
+      - id: limb
+        "y": 0.8
+        scaleX: 0.1
+        scaleY: 0.3
+        scaleZ: 0.1
+        mesh: capsule
+        skin:
+          joints: [hip, knee]
+`
+	hrDoc, err := sceneformat.Parse([]byte(hiddenRigYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hrBuilt, err := scenemodel.Build(hrDoc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hrGLB := exportBytes(t, hrBuilt, scenemodel.ExportOptions{})
+	hrLoaded, err := gltf.Load(hrGLB, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load hidden rig layer: %v", err)
+	}
+	if len(hrLoaded.Skins) != 1 || len(hrLoaded.Skins[0].Joints) != 2 {
+		t.Fatalf("hidden rig layer skins = %+v, want 1 skin with 2 joints", hrLoaded.Skins)
+	}
+}
+
+// TestExportGLBGLTFSkinnedModelRoundTrip verifies exporting a scene containing
+// a posed glTF-skinned model (RiggedSimple), round-tripping through gltf.Load
+// and rendering identically when re-imported as a model.
+func TestExportGLBGLTFSkinnedModelRoundTrip(t *testing.T) {
+	origBuilt := buildSkinned(t)
+	bendElbow(t, origBuilt)
+	origImg := renderSkinned(t, origBuilt)
+
+	origDrawable := skinnedDrawable(t, origBuilt, "man", "Cylinder")
+	origSkin := origDrawable.Skin
+
+	var report scenemodel.ExportReport
+	glb1 := exportBytes(t, origBuilt, scenemodel.ExportOptions{Report: &report})
+	glb2 := exportBytes(t, origBuilt, scenemodel.ExportOptions{})
+	if !bytes.Equal(glb1, glb2) {
+		t.Fatal("glTF-skinned ExportGLB is not deterministic")
+	}
+	if report.Skins != 1 {
+		t.Fatalf("report.Skins = %d, want 1", report.Skins)
+	}
+
+	loaded, err := gltf.Load(glb1, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	if len(loaded.Skins) != 1 {
+		t.Fatalf("len(loaded.Skins) = %d, want 1", len(loaded.Skins))
+	}
+	gs := loaded.Skins[0]
+	if gs.Name != origSkin.Name {
+		t.Fatalf("skin.Name = %q, want %q", gs.Name, origSkin.Name)
+	}
+	if len(gs.Joints) != 2 || loaded.Nodes[gs.Joints[0]].Name != "Bone" || loaded.Nodes[gs.Joints[1]].Name != "Bone.001" {
+		t.Fatalf("skin joints = %v, want [Bone Bone.001]", gs.Joints)
+	}
+	if gs.Skeleton != gs.Joints[0] {
+		t.Fatalf("skin.Skeleton = %d, want Bone (%d)", gs.Skeleton, gs.Joints[0])
+	}
+	for i := range origSkin.InverseBind {
+		assertMat4Near(t, fmt.Sprintf("RiggedSimple IBM[%d]", i), gs.InverseBindMatrices[i], origSkin.InverseBind[i], 1e-5)
+	}
+
+	// Place the exported GLB back into an identical lighting/camera scene and compare renders.
+	rtDoc := skinnedDoc(false)
+	rtDoc.Layers[0].Objects = append(rtDoc.Layers[0].Objects, sceneformat.ObjectDoc{
+		ID:    "exported",
+		Model: "exported.glb",
+	})
+	// Remove the duplicate floor from rtDoc since exported.glb already includes floor.
+	filtered := rtDoc.Layers[0].Objects[:0]
+	for _, o := range rtDoc.Layers[0].Objects {
+		if o.ID != "floor" {
+			filtered = append(filtered, o)
+		}
+	}
+	rtDoc.Layers[0].Objects = filtered
+
+	rtBuilt, err := scenemodel.Build(rtDoc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{
+		"exported.glb": {Data: glb1},
+	}))
+	if err != nil {
+		t.Fatalf("Build round-trip skinned scene: %v", err)
+	}
+	rtImg := renderSkinned(t, rtBuilt)
+	assertImagesWithinTolerance(t, "skinned round-trip vs original", rtImg, origImg, 4, 0.005)
+
+	// Flattened export of a glTF-skinned model must also render identically.
+	flatGLB := exportBytes(t, origBuilt, scenemodel.ExportOptions{Flatten: true})
+	flatBuilt, err := scenemodel.Build(rtDoc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{
+		"exported.glb": {Data: flatGLB},
+	}))
+	if err != nil {
+		t.Fatalf("Build flattened skinned scene: %v", err)
+	}
+	flatImg := renderSkinned(t, flatBuilt)
+	assertImagesWithinTolerance(t, "flattened skinned round-trip vs original", flatImg, origImg, 4, 0.005)
+}
+
+// TestExportGLBSkinEdgeCases verifies UNSIGNED_SHORT JOINTS_0 for >256 joints,
+// skin sharing across multiple drawables, IncludeHidden filtering of skins,
+// and validation errors on malformed skin inputs.
+func TestExportGLBSkinEdgeCases(t *testing.T) {
+	triMesh := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+		Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+		Indices:   []uint32{0, 1, 2},
+	}
+	mat := scenemodel.Material{
+		BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+		Roughness: 1,
+	}
+
+	// 260 joints forces JOINTS_0 UNSIGNED_SHORT (5123) and tests shared *Skin across 2 drawables.
+	const numJoints = 260
+	joints := make([]*scene3d.Node, numJoints)
+	ibms := make([]math3d.Mat4, numJoints)
+	rootJoint := scene3d.NewNode("j0")
+	joints[0] = rootJoint
+	ibms[0] = math3d.Mat4Identity()
+	for i := 1; i < numJoints; i++ {
+		jn := scene3d.NewNode(fmt.Sprintf("j%d", i))
+		jn.SetPosition(math3d.Vec3{X: float32(i) * 0.01})
+		_ = rootJoint.AddChild(jn)
+		joints[i] = jn
+		ibms[i] = math3d.Translate(math3d.Vec3{X: -float32(i) * 0.01})
+	}
+	sharedSkin := &scenemodel.Skin{
+		Name:        "big_rig",
+		Joints:      joints,
+		InverseBind: ibms,
+	}
+	partSkin := &scenemodel.PartSkin{
+		Joints:  [][4]uint16{{0, 0, 0, 0}, {259, 0, 0, 0}, {100, 259, 0, 0}},
+		Weights: []math3d.Vec4{{X: 1}, {X: 1}, {X: 0.4, Y: 0.6}},
+	}
+	meshA := scene3d.NewNode("mesh_a")
+	meshB := scene3d.NewNode("mesh_b")
+	meshB.SetVisible(false)
+	built := &scenemodel.Built{
+		Drawables: []*scenemodel.Drawable{
+			{
+				Node:   meshA,
+				Object: "mesh_a",
+				Skin:   sharedSkin,
+				Parts:  []scenemodel.Part{{Mesh: triMesh, MeshID: 1, Material: mat, MaterialID: 1, Skin: partSkin}},
+			},
+			{
+				Node:   meshB,
+				Object: "mesh_b",
+				Skin:   sharedSkin,
+				Parts:  []scenemodel.Part{{Mesh: triMesh, MeshID: 1, Material: mat, MaterialID: 1, Skin: partSkin}},
+			},
+		},
+	}
+
+	var report scenemodel.ExportReport
+	data := exportBytes(t, built, scenemodel.ExportOptions{IncludeHidden: true, Report: &report})
+	if report.Skins != 1 {
+		t.Fatalf("shared skin report.Skins = %d, want 1", report.Skins)
+	}
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load 260-joint skin: %v", err)
+	}
+	if len(loaded.Skins) != 1 || len(loaded.Skins[0].Joints) != numJoints {
+		t.Fatalf("loaded skins = %d joints = %d, want 1 and %d", len(loaded.Skins), len(loaded.Skins[0].Joints), numJoints)
+	}
+	// Both mesh_a and mesh_b must reference skin 0 and share mesh 0.
+	skinnedNodeCount := 0
+	for _, n := range loaded.Nodes {
+		if n.Name == "mesh_a" || n.Name == "mesh_b" {
+			if n.Skin != 0 || n.Mesh != 0 {
+				t.Fatalf("node %q skin=%d mesh=%d, want skin=0 mesh=0", n.Name, n.Skin, n.Mesh)
+			}
+			skinnedNodeCount++
+		}
+	}
+	if skinnedNodeCount != 2 {
+		t.Fatalf("skinnedNodeCount = %d, want 2", skinnedNodeCount)
+	}
+	prim := loaded.Meshes[0].Primitives[0]
+	if prim.Joints0[1][0] != 259 || prim.Joints0[2][1] != 259 {
+		t.Fatalf("260-joint Joints0 = %v, want index 259 preserved", prim.Joints0)
+	}
+	rawDoc := parseExportedGLBJSON(t, data)
+	rawAccs := rawDoc["accessors"].([]any)
+	if gotCT := int(rawAccs[prim.Attributes["JOINTS_0"]].(map[string]any)["componentType"].(float64)); gotCT != int(gltf.ComponentUnsignedShort) {
+		t.Fatalf("260-joint JOINTS_0 componentType = %d, want UNSIGNED_SHORT (%d)", gotCT, gltf.ComponentUnsignedShort)
+	}
+
+	// Hidden skinned drawable with IncludeHidden: false exports 0 skins and 0 joints.
+	meshA.SetVisible(false)
+	var hiddenReport scenemodel.ExportReport
+	hiddenData := exportBytes(t, built, scenemodel.ExportOptions{Report: &hiddenReport})
+	if hiddenReport.Skins != 0 || hiddenReport.Nodes != 0 {
+		t.Fatalf("all-hidden skinned scene report = %+v, want 0 skins and 0 nodes", hiddenReport)
+	}
+	if _, err := gltf.Load(hiddenData, nil); err != nil {
+		t.Fatalf("gltf.Load all-hidden: %v", err)
+	}
+
+	// Validation error cases.
+	j0 := scene3d.NewNode("j0")
+	makeErrBuilt := func(skin *scenemodel.Skin, ps *scenemodel.PartSkin) *scenemodel.Built {
+		return &scenemodel.Built{
+			Drawables: []*scenemodel.Drawable{{
+				Node:   scene3d.NewNode("bad_skin"),
+				Object: "bad_skin",
+				Skin:   skin,
+				Parts:  []scenemodel.Part{{Mesh: triMesh, Material: mat, Skin: ps}},
+			}},
+		}
+	}
+	errCases := []struct {
+		name string
+		b    *scenemodel.Built
+	}{
+		{
+			name: "nil joint node",
+			b:    makeErrBuilt(&scenemodel.Skin{Name: "s", Joints: []*scene3d.Node{nil}}, &scenemodel.PartSkin{Joints: make([][4]uint16, 3), Weights: []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}}}),
+		},
+		{
+			name: "joint index out of range",
+			b:    makeErrBuilt(&scenemodel.Skin{Name: "s", Joints: []*scene3d.Node{j0}}, &scenemodel.PartSkin{Joints: [][4]uint16{{1, 0, 0, 0}, {}, {}}, Weights: []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}}}),
+		},
+		{
+			name: "negative weight",
+			b:    makeErrBuilt(&scenemodel.Skin{Name: "s", Joints: []*scene3d.Node{j0}}, &scenemodel.PartSkin{Joints: make([][4]uint16, 3), Weights: []math3d.Vec4{{X: -0.5}, {X: 1}, {X: 1}}}),
+		},
+		{
+			name: "NaN inverseBindMatrix",
+			b:    makeErrBuilt(&scenemodel.Skin{Name: "s", Joints: []*scene3d.Node{j0}, InverseBind: []math3d.Mat4{{float32(math.NaN())}}}, &scenemodel.PartSkin{Joints: make([][4]uint16, 3), Weights: []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}}}),
+		},
+		{
+			name: "mismatched PartSkin length",
+			b:    makeErrBuilt(&scenemodel.Skin{Name: "s", Joints: []*scene3d.Node{j0}}, &scenemodel.PartSkin{Joints: make([][4]uint16, 2), Weights: []math3d.Vec4{{X: 1}, {X: 1}}}),
+		},
+	}
+	for _, tc := range errCases {
+		if err := scenemodel.ExportGLB(tc.b, &bytes.Buffer{}, scenemodel.ExportOptions{}); err == nil {
+			t.Errorf("ExportGLB(%s) succeeded, want error", tc.name)
+		}
 	}
 }

@@ -37,18 +37,19 @@ type ExportOptions struct {
 
 // ExportReport summarizes what [ExportGLB] wrote and what it intentionally left out.
 type ExportReport struct {
-	// Nodes, Meshes, Materials, and Textures count the entities written to the GLB.
+	// Nodes, Meshes, Materials, Textures, and Skins count the entities written to the GLB.
 	Nodes     int
 	Meshes    int
 	Materials int
 	Textures  int
+	Skins     int
 	// Skipped lists textures, material maps, LODs, lightmaps, and out-of-scope scene objects (such as cameras, lights, and terrains) that were not written into the GLB, in deterministic order.
 	Skipped []ExportSkipped
 }
 
 // ExportSkipped records one texture, material map, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "ktx2_texture", "normal_texture", "metallic_roughness_texture", "roughness_texture", "occlusion_texture", "emissive_texture", "shader_material", "uv_transform", "lod", "lightmap", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "ktx2_texture", "roughness_texture", "shader_material", "uv_transform", "lod", "lightmap", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -58,9 +59,9 @@ type ExportSkipped struct {
 
 // ExportGLB writes the built scene b to w as a deterministic binary glTF 2.0 (.glb) document using each scene3d node's current live transform, so calling ExportGLB after cutscene.TimelinePlayer.Seek exports the posed scene.
 //
-// Each visible, enabled node with geometry (and any ancestor needed to hold its transform) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. Only LOD level 0 is written.
+// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. Only LOD level 0 is written.
 //
-// Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), and doubleSided. A BaseColorTexture with a decoded Image is embedded as PNG with its glTF sampler and optional KHR_texture_transform for Material.UVTransform. KTX2-only textures, other material maps (normal, metallic-roughness, occlusion, emissive), custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (cameras, lights, terrains, decals, fog volumes, 3D particle emitters, and probes) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), and doubleSided. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), and EmissiveTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. KTX2-only textures, standalone RoughnessTexture without a composed metallic-roughness map, custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (cameras, lights, terrains, decals, fog volumes, 3D particle emitters, and probes) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
 	if b == nil {
 		return errors.New("scenemodel: nil Built")
@@ -138,11 +139,24 @@ type exportGLTFTextureInfo struct {
 	Extensions map[string]any `json:"extensions,omitempty"`
 }
 
+type exportGLTFNormalTextureInfo struct {
+	Index      int            `json:"index"`
+	Scale      *float32       `json:"scale,omitempty"`
+	Extensions map[string]any `json:"extensions,omitempty"`
+}
+
+type exportGLTFOcclusionTextureInfo struct {
+	Index      int            `json:"index"`
+	Strength   *float32       `json:"strength,omitempty"`
+	Extensions map[string]any `json:"extensions,omitempty"`
+}
+
 type exportGLTFPBR struct {
-	BaseColorFactor  [4]float32             `json:"baseColorFactor"`
-	BaseColorTexture *exportGLTFTextureInfo `json:"baseColorTexture,omitempty"`
-	MetallicFactor   float32                `json:"metallicFactor"`
-	RoughnessFactor  float32                `json:"roughnessFactor"`
+	BaseColorFactor          [4]float32             `json:"baseColorFactor"`
+	BaseColorTexture         *exportGLTFTextureInfo `json:"baseColorTexture,omitempty"`
+	MetallicFactor           float32                `json:"metallicFactor"`
+	RoughnessFactor          float32                `json:"roughnessFactor"`
+	MetallicRoughnessTexture *exportGLTFTextureInfo `json:"metallicRoughnessTexture,omitempty"`
 }
 
 type exportGLTFEmissiveStrength struct {
@@ -150,13 +164,16 @@ type exportGLTFEmissiveStrength struct {
 }
 
 type exportGLTFMaterial struct {
-	Name                 string         `json:"name,omitempty"`
-	PBRMetallicRoughness exportGLTFPBR  `json:"pbrMetallicRoughness"`
-	EmissiveFactor       *[3]float32    `json:"emissiveFactor,omitempty"`
-	AlphaMode            string         `json:"alphaMode,omitempty"`
-	AlphaCutoff          *float32       `json:"alphaCutoff,omitempty"`
-	DoubleSided          bool           `json:"doubleSided,omitempty"`
-	Extensions           map[string]any `json:"extensions,omitempty"`
+	Name                 string                          `json:"name,omitempty"`
+	PBRMetallicRoughness exportGLTFPBR                   `json:"pbrMetallicRoughness"`
+	NormalTexture        *exportGLTFNormalTextureInfo    `json:"normalTexture,omitempty"`
+	OcclusionTexture     *exportGLTFOcclusionTextureInfo `json:"occlusionTexture,omitempty"`
+	EmissiveTexture      *exportGLTFTextureInfo          `json:"emissiveTexture,omitempty"`
+	EmissiveFactor       *[3]float32                     `json:"emissiveFactor,omitempty"`
+	AlphaMode            string                          `json:"alphaMode,omitempty"`
+	AlphaCutoff          *float32                        `json:"alphaCutoff,omitempty"`
+	DoubleSided          bool                            `json:"doubleSided,omitempty"`
+	Extensions           map[string]any                  `json:"extensions,omitempty"`
 }
 
 type exportGLTFPrimitive struct {
@@ -171,9 +188,17 @@ type exportGLTFMesh struct {
 	Primitives []exportGLTFPrimitive `json:"primitives"`
 }
 
+type exportGLTFSkin struct {
+	Name                string `json:"name,omitempty"`
+	InverseBindMatrices *int   `json:"inverseBindMatrices,omitempty"`
+	Skeleton            *int   `json:"skeleton,omitempty"`
+	Joints              []int  `json:"joints"`
+}
+
 type exportGLTFNode struct {
 	Name        string      `json:"name,omitempty"`
 	Children    []int       `json:"children,omitempty"`
+	Skin        *int        `json:"skin,omitempty"`
 	Mesh        *int        `json:"mesh,omitempty"`
 	Translation *[3]float32 `json:"translation,omitempty"`
 	Rotation    *[4]float32 `json:"rotation,omitempty"`
@@ -192,6 +217,7 @@ type exportGLTFRoot struct {
 	Scenes         []exportGLTFScene      `json:"scenes"`
 	Nodes          []exportGLTFNode       `json:"nodes,omitempty"`
 	Meshes         []exportGLTFMesh       `json:"meshes,omitempty"`
+	Skins          []exportGLTFSkin       `json:"skins,omitempty"`
 	Materials      []exportGLTFMaterial   `json:"materials,omitempty"`
 	Textures       []exportGLTFTexture    `json:"textures,omitempty"`
 	Samplers       []exportGLTFSampler    `json:"samplers,omitempty"`
@@ -205,6 +231,14 @@ type exportGeomKey struct {
 	meshID    uint32
 	hasColor0 bool
 	colorHash [32]byte
+	hasSkin   bool
+	jointsU16 bool
+	skinHash  [32]byte
+}
+
+type pendingNodeSkin struct {
+	nodeIdx int
+	skin    *Skin
 }
 
 type exportGeomAccessors struct {
@@ -238,6 +272,7 @@ type glbExporter struct {
 	textures    []exportGLTFTexture
 	materials   []exportGLTFMaterial
 	meshes      []exportGLTFMesh
+	skins       []exportGLTFSkin
 	nodes       []exportGLTFNode
 	rootNodes   []int
 	extUsed     map[string]bool
@@ -249,6 +284,13 @@ type glbExporter struct {
 	imgHashCache map[[32]byte]int
 	samplerCache map[exportSamplerKey]int
 	texCache     map[exportTexKey]int
+	skinCache    map[*Skin]int
+
+	exportedSkins     []*Skin
+	requiredJoints    map[*scene3d.Node]bool
+	requiredAncestors map[*scene3d.Node]bool
+	nodeIndex         map[*scene3d.Node]int
+	pendingNodeSkins  []pendingNodeSkin
 
 	report ExportReport
 }
@@ -261,22 +303,29 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		}
 	}
 	return &glbExporter{
-		built:          b,
-		opts:           opts,
-		drawableByNode: drawableByNode,
-		extUsed:        make(map[string]bool),
-		geomCache:      make(map[exportGeomKey]exportGeomAccessors),
-		meshCache:      make(map[string]int),
-		matCache:       make(map[uint32]int),
-		imgPtrCache:    make(map[*Texture]int),
-		imgHashCache:   make(map[[32]byte]int),
-		samplerCache:   make(map[exportSamplerKey]int),
-		texCache:       make(map[exportTexKey]int),
+		built:             b,
+		opts:              opts,
+		drawableByNode:    drawableByNode,
+		extUsed:           make(map[string]bool),
+		geomCache:         make(map[exportGeomKey]exportGeomAccessors),
+		meshCache:         make(map[string]int),
+		matCache:          make(map[uint32]int),
+		imgPtrCache:       make(map[*Texture]int),
+		imgHashCache:      make(map[[32]byte]int),
+		samplerCache:      make(map[exportSamplerKey]int),
+		texCache:          make(map[exportTexKey]int),
+		skinCache:         make(map[*Skin]int),
+		requiredJoints:    make(map[*scene3d.Node]bool),
+		requiredAncestors: make(map[*scene3d.Node]bool),
+		nodeIndex:         make(map[*scene3d.Node]int),
 	}
 }
 
 func (e *glbExporter) build() error {
-	roots := e.orderedExportRoots()
+	roots, err := e.prepareSkins(e.orderedExportRoots())
+	if err != nil {
+		return err
+	}
 	if e.opts.Flatten {
 		for _, r := range roots {
 			if err := e.visitFlattened(r); err != nil {
@@ -295,12 +344,17 @@ func (e *glbExporter) build() error {
 		}
 	}
 
+	if err := e.exportSkins(); err != nil {
+		return err
+	}
+
 	e.recordSkippedSceneObjects()
 	e.align4()
 	e.report.Nodes = len(e.nodes)
 	e.report.Meshes = len(e.meshes)
 	e.report.Materials = len(e.materials)
 	e.report.Textures = len(e.textures)
+	e.report.Skins = len(e.skins)
 	return nil
 }
 
@@ -322,6 +376,7 @@ func (e *glbExporter) write(w io.Writer) error {
 		}},
 		Nodes:       e.nodes,
 		Meshes:      e.meshes,
+		Skins:       e.skins,
 		Materials:   e.materials,
 		Textures:    e.textures,
 		Samplers:    e.samplers,
@@ -448,6 +503,248 @@ func (e *glbExporter) nodeIncluded(n *scene3d.Node) bool {
 	return n.EffectiveVisible() && n.EffectiveEnabled()
 }
 
+func drawableHasSkin(d *Drawable) bool {
+	if d == nil || d.Skin == nil || len(d.Skin.Joints) == 0 {
+		return false
+	}
+	for i := range d.Parts {
+		if d.Parts[i].Skin != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *glbExporter) prepareSkins(roots []*scene3d.Node) ([]*scene3d.Node, error) {
+	seenSkins := make(map[*Skin]bool)
+	var collect func(n *scene3d.Node) error
+	collect = func(n *scene3d.Node) error {
+		if !e.nodeIncluded(n) {
+			return nil
+		}
+		if d := e.drawableByNode[n]; drawableHasSkin(d) {
+			if err := validateExportSkin(d); err != nil {
+				return err
+			}
+			if !seenSkins[d.Skin] {
+				seenSkins[d.Skin] = true
+				e.exportedSkins = append(e.exportedSkins, d.Skin)
+			}
+		}
+		for _, c := range n.Children() {
+			if err := collect(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, r := range roots {
+		if err := collect(r); err != nil {
+			return nil, err
+		}
+	}
+	if len(e.exportedSkins) == 0 {
+		return roots, nil
+	}
+
+	isLayerNode := make(map[*scene3d.Node]bool, len(e.built.Layers))
+	for _, ln := range e.built.Layers {
+		if ln != nil {
+			isLayerNode[ln] = true
+		}
+	}
+	rootSet := make(map[*scene3d.Node]bool, len(roots))
+	rootAncestors := make(map[*scene3d.Node]bool)
+	recordRoot := func(r *scene3d.Node) {
+		rootSet[r] = true
+		for p := r.Parent(); p != nil; p = p.Parent() {
+			rootAncestors[p] = true
+		}
+	}
+	for _, r := range roots {
+		if r != nil {
+			recordRoot(r)
+		}
+	}
+
+	for _, s := range e.exportedSkins {
+		for _, jn := range s.Joints {
+			e.requiredJoints[jn] = true
+			path := []*scene3d.Node{jn}
+			cur := jn
+			for {
+				if rootSet[cur] {
+					for _, anc := range path[1:] {
+						e.requiredAncestors[anc] = true
+					}
+					break
+				}
+				p := cur.Parent()
+				if p == nil || rootAncestors[p] {
+					addRoot := cur
+					markEnd := len(path)
+					if isLayerNode[cur] && e.drawableByNode[cur] == nil && isIdentityTransform(cur.Local) && len(path) >= 2 {
+						addRoot = path[len(path)-2]
+						markEnd = len(path) - 1
+					}
+					if !rootSet[addRoot] {
+						roots = append(roots, addRoot)
+						recordRoot(addRoot)
+					}
+					for _, anc := range path[1:markEnd] {
+						e.requiredAncestors[anc] = true
+					}
+					break
+				}
+				cur = p
+				path = append(path, cur)
+			}
+		}
+	}
+	return roots, nil
+}
+
+func validateExportSkin(d *Drawable) error {
+	s := d.Skin
+	if len(s.Joints) == 0 {
+		return fmt.Errorf("scenemodel: object %q skin %q has no joints", d.Object, s.Name)
+	}
+	for i, jn := range s.Joints {
+		if jn == nil {
+			return fmt.Errorf("scenemodel: object %q skin %q joint %d has no node", d.Object, s.Name, i)
+		}
+	}
+	limit := min(len(s.InverseBind), len(s.Joints))
+	for i := range limit {
+		for k, v := range s.InverseBind[i] {
+			if !isFinite(v) {
+				return fmt.Errorf("scenemodel: object %q skin %q inverseBindMatrices[%d][%d] is not finite", d.Object, s.Name, i, k)
+			}
+		}
+	}
+	for pi := range d.Parts {
+		p := &d.Parts[pi]
+		if p.Skin == nil {
+			continue
+		}
+		if err := checkPartSkin(s, p); err != nil {
+			return fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
+		}
+		for vi, js := range p.Skin.Joints {
+			w := p.Skin.Weights[vi]
+			ws := [4]float32{w.X, w.Y, w.Z, w.W}
+			for k := range 4 {
+				if !isFinite(ws[k]) || ws[k] < 0 {
+					return fmt.Errorf("scenemodel: object %q part %d vertex %d weight[%d] = %v must be finite and non-negative", d.Object, pi, vi, k, ws[k])
+				}
+				if int(js[k]) >= len(s.Joints) {
+					return fmt.Errorf("scenemodel: object %q part %d vertex %d joint %d is past skin %q's %d joints", d.Object, pi, vi, js[k], s.Name, len(s.Joints))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (e *glbExporter) exportSkins() error {
+	if len(e.exportedSkins) == 0 {
+		return nil
+	}
+	for _, s := range e.exportedSkins {
+		jointIndices := make([]int, len(s.Joints))
+		for i, jn := range s.Joints {
+			idx, ok := e.nodeIndex[jn]
+			if !ok {
+				return fmt.Errorf("scenemodel: skin %q joint %d (%q) was not exported", s.Name, i, jn.Name)
+			}
+			jointIndices[i] = idx
+		}
+
+		ibmBuf := make([]byte, len(s.Joints)*64)
+		for i := range s.Joints {
+			mat := math3d.Mat4Identity()
+			if i < len(s.InverseBind) {
+				mat = s.InverseBind[i]
+			}
+			off := i * 64
+			for k := range 16 {
+				binary.LittleEndian.PutUint32(ibmBuf[off+k*4:], math.Float32bits(cleanFloat32(mat[k])))
+			}
+		}
+		// Per glTF 2.0 spec, bufferViews for inverseBindMatrices must omit target.
+		ibmBV := e.addBufferView(ibmBuf, 0)
+		ibmAcc := e.addAccessor(exportGLTFAccessor{
+			BufferView:    ibmBV,
+			ComponentType: int(gltf.ComponentFloat),
+			Count:         len(s.Joints),
+			Type:          string(gltf.AccessorMat4),
+		})
+
+		gs := exportGLTFSkin{
+			Name:                s.Name,
+			InverseBindMatrices: &ibmAcc,
+			Joints:              jointIndices,
+		}
+		if skelIdx, ok := e.skeletonRootIndex(s); ok {
+			gs.Skeleton = &skelIdx
+		}
+		skinIdx := len(e.skins)
+		e.skins = append(e.skins, gs)
+		e.skinCache[s] = skinIdx
+	}
+
+	for _, ps := range e.pendingNodeSkins {
+		skinIdx, ok := e.skinCache[ps.skin]
+		if !ok {
+			return fmt.Errorf("scenemodel: missing exported skin %q", ps.skin.Name)
+		}
+		e.nodes[ps.nodeIdx].Skin = &skinIdx
+	}
+	return nil
+}
+
+func (e *glbExporter) skeletonRootIndex(s *Skin) (int, bool) {
+	if len(s.Joints) == 0 {
+		return -1, false
+	}
+	if e.opts.Flatten {
+		if len(s.Joints) == 1 {
+			idx, ok := e.nodeIndex[s.Joints[0]]
+			return idx, ok
+		}
+		return -1, false
+	}
+	var chain []*scene3d.Node
+	for cur := s.Joints[0]; cur != nil; cur = cur.Parent() {
+		if _, ok := e.nodeIndex[cur]; ok {
+			chain = append(chain, cur)
+		}
+	}
+	if len(chain) == 0 {
+		return -1, false
+	}
+	for _, jn := range s.Joints[1:] {
+		anc := make(map[*scene3d.Node]bool)
+		for cur := jn; cur != nil; cur = cur.Parent() {
+			if _, ok := e.nodeIndex[cur]; ok {
+				anc[cur] = true
+			}
+		}
+		filtered := chain[:0]
+		for _, n := range chain {
+			if anc[n] {
+				filtered = append(filtered, n)
+			}
+		}
+		chain = filtered
+		if len(chain) == 0 {
+			return -1, false
+		}
+	}
+	idx, ok := e.nodeIndex[chain[0]]
+	return idx, ok
+}
+
 func (e *glbExporter) subtreeHasDrawable(n *scene3d.Node) bool {
 	if !e.nodeIncluded(n) {
 		return false
@@ -463,16 +760,47 @@ func (e *glbExporter) subtreeHasDrawable(n *scene3d.Node) bool {
 	return false
 }
 
+func (e *glbExporter) subtreeNeeded(n *scene3d.Node) bool {
+	if n == nil {
+		return false
+	}
+	if e.requiredJoints[n] || e.requiredAncestors[n] {
+		return true
+	}
+	return e.subtreeHasDrawable(n)
+}
+
 func (e *glbExporter) visitHierarchical(n *scene3d.Node) (int, bool, error) {
-	if !e.subtreeHasDrawable(n) {
+	if !e.subtreeNeeded(n) {
 		return -1, false, nil
 	}
-	gn, err := makeGLTFNode(n.Name, n.Local)
+	var drawable *Drawable
+	if e.nodeIncluded(n) {
+		if d := e.drawableByNode[n]; d != nil && len(d.Parts) > 0 {
+			drawable = d
+		}
+	}
+	hasSkin := drawableHasSkin(drawable)
+
+	hasExportedChild := false
+	for _, c := range n.Children() {
+		if e.subtreeNeeded(c) {
+			hasExportedChild = true
+			break
+		}
+	}
+
+	localTransform := n.Local
+	if hasSkin && drawable.Skin.WorldSpace && !e.requiredJoints[n] && !hasExportedChild {
+		localTransform = math3d.TransformIdentity()
+	}
+
+	gn, err := makeGLTFNode(n.Name, localTransform)
 	if err != nil {
 		return -1, false, err
 	}
-	if d := e.drawableByNode[n]; d != nil && len(d.Parts) > 0 {
-		meshIdx, err := e.exportDrawableMesh(d)
+	if drawable != nil {
+		meshIdx, err := e.exportDrawableMesh(drawable)
 		if err != nil {
 			return -1, false, err
 		}
@@ -482,6 +810,10 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node) (int, bool, error) {
 	// Reserve this node's index in pre-order (document order) before visiting children.
 	idx := len(e.nodes)
 	e.nodes = append(e.nodes, gn)
+	e.nodeIndex[n] = idx
+	if hasSkin {
+		e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: drawable.Skin})
+	}
 
 	var childIndices []int
 	for _, c := range n.Children() {
@@ -500,26 +832,49 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node) (int, bool, error) {
 }
 
 func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
-	if !e.nodeIncluded(n) {
+	if n == nil {
 		return nil
 	}
-	if d := e.drawableByNode[n]; d != nil && len(d.Parts) > 0 {
-		world, err := flattenedWorldTransform(n)
-		if err != nil {
-			return err
+	included := e.nodeIncluded(n)
+	if !included && !e.requiredJoints[n] && !e.requiredAncestors[n] {
+		return nil
+	}
+	var drawable *Drawable
+	if included {
+		if d := e.drawableByNode[n]; d != nil && len(d.Parts) > 0 {
+			drawable = d
+		}
+	}
+	hasSkin := drawableHasSkin(drawable)
+	if drawable != nil || e.requiredJoints[n] {
+		var world math3d.Transform
+		if hasSkin && !e.requiredJoints[n] {
+			world = math3d.TransformIdentity()
+		} else {
+			var err error
+			world, err = flattenedWorldTransform(n)
+			if err != nil {
+				return err
+			}
 		}
 		gn, err := makeGLTFNode(n.Name, world)
 		if err != nil {
 			return err
 		}
-		meshIdx, err := e.exportDrawableMesh(d)
-		if err != nil {
-			return err
+		if drawable != nil {
+			meshIdx, err := e.exportDrawableMesh(drawable)
+			if err != nil {
+				return err
+			}
+			gn.Mesh = &meshIdx
 		}
-		gn.Mesh = &meshIdx
 		idx := len(e.nodes)
 		e.nodes = append(e.nodes, gn)
+		e.nodeIndex[n] = idx
 		e.rootNodes = append(e.rootNodes, idx)
+		if hasSkin {
+			e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: drawable.Skin})
+		}
 	}
 	for _, c := range n.Children() {
 		if err := e.visitFlattened(c); err != nil {
@@ -581,6 +936,10 @@ func makeGLTFNode(name string, t math3d.Transform) (exportGLTFNode, error) {
 func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 	var sig strings.Builder
 	prims := make([]exportGLTFPrimitive, 0, len(d.Parts))
+	var skin *Skin
+	if drawableHasSkin(d) {
+		skin = d.Skin
+	}
 	for pi := range d.Parts {
 		p := &d.Parts[pi]
 		if len(p.LODs) > 1 {
@@ -598,7 +957,7 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 		if err != nil {
 			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 		}
-		geomKey, acc, err := e.exportPartGeometry(p)
+		geomKey, acc, err := e.exportPartGeometry(p, skin)
 		if err != nil {
 			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 		}
@@ -612,6 +971,15 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 		if geomKey.hasColor0 {
 			sig.WriteByte(':')
 			sig.WriteString(hex.EncodeToString(geomKey.colorHash[:]))
+		}
+		if geomKey.hasSkin {
+			sig.WriteString(":s")
+			if geomKey.jointsU16 {
+				sig.WriteByte('2')
+			} else {
+				sig.WriteByte('1')
+			}
+			sig.WriteString(hex.EncodeToString(geomKey.skinHash[:]))
 		}
 
 		attrs := make(map[string]int, len(acc.attrs))
@@ -647,7 +1015,7 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 	return meshIdx, nil
 }
 
-func (e *glbExporter) exportPartGeometry(p *Part) (exportGeomKey, exportGeomAccessors, error) {
+func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin) (exportGeomKey, exportGeomAccessors, error) {
 	m := p.Mesh
 	if err := m.Validate(); err != nil {
 		return exportGeomKey{}, exportGeomAccessors{}, err
@@ -656,12 +1024,20 @@ func (e *glbExporter) exportPartGeometry(p *Part) (exportGeomKey, exportGeomAcce
 	if err != nil {
 		return exportGeomKey{}, exportGeomAccessors{}, err
 	}
+	var skinJoints [][4]uint16
+	var skinWeights []math3d.Vec4
 	key := exportGeomKey{
 		meshID:    p.MeshID,
 		hasColor0: len(colors) > 0,
 	}
 	if key.hasColor0 {
 		key.colorHash = hashVec4Slice(colors)
+	}
+	if skin != nil && p.Skin != nil {
+		skinJoints, skinWeights = preparePartSkinData(p.Skin)
+		key.hasSkin = true
+		key.jointsU16 = len(skin.Joints) > 256
+		key.skinHash = hashPartSkin(skinJoints, skinWeights)
 	}
 	if acc, ok := e.geomCache[key]; ok {
 		return key, acc, nil
@@ -778,6 +1154,51 @@ func (e *glbExporter) exportPartGeometry(p *Part) (exportGeomKey, exportGeomAcce
 		})
 	}
 
+	if key.hasSkin {
+		var jointBuf []byte
+		jointCompType := int(gltf.ComponentUnsignedByte)
+		if key.jointsU16 {
+			jointCompType = int(gltf.ComponentUnsignedShort)
+			jointBuf = make([]byte, n*8)
+			for i, js := range skinJoints {
+				binary.LittleEndian.PutUint16(jointBuf[i*8+0:], js[0])
+				binary.LittleEndian.PutUint16(jointBuf[i*8+2:], js[1])
+				binary.LittleEndian.PutUint16(jointBuf[i*8+4:], js[2])
+				binary.LittleEndian.PutUint16(jointBuf[i*8+6:], js[3])
+			}
+		} else {
+			jointBuf = make([]byte, n*4)
+			for i, js := range skinJoints {
+				jointBuf[i*4+0] = byte(js[0])
+				jointBuf[i*4+1] = byte(js[1])
+				jointBuf[i*4+2] = byte(js[2])
+				jointBuf[i*4+3] = byte(js[3])
+			}
+		}
+		jointBV := e.addBufferView(jointBuf, 34962)
+		attrs["JOINTS_0"] = e.addAccessor(exportGLTFAccessor{
+			BufferView:    jointBV,
+			ComponentType: jointCompType,
+			Count:         n,
+			Type:          string(gltf.AccessorVec4),
+		})
+
+		weightBuf := make([]byte, n*16)
+		for i, w := range skinWeights {
+			binary.LittleEndian.PutUint32(weightBuf[i*16+0:], math.Float32bits(w.X))
+			binary.LittleEndian.PutUint32(weightBuf[i*16+4:], math.Float32bits(w.Y))
+			binary.LittleEndian.PutUint32(weightBuf[i*16+8:], math.Float32bits(w.Z))
+			binary.LittleEndian.PutUint32(weightBuf[i*16+12:], math.Float32bits(w.W))
+		}
+		weightBV := e.addBufferView(weightBuf, 34962)
+		attrs["WEIGHTS_0"] = e.addAccessor(exportGLTFAccessor{
+			BufferView:    weightBV,
+			ComponentType: int(gltf.ComponentFloat),
+			Count:         n,
+			Type:          string(gltf.AccessorVec4),
+		})
+	}
+
 	var idxAccPtr *int
 	if len(m.Indices) > 0 {
 		var idxBuf []byte
@@ -808,6 +1229,62 @@ func (e *glbExporter) exportPartGeometry(p *Part) (exportGeomKey, exportGeomAcce
 	acc := exportGeomAccessors{attrs: attrs, indices: idxAccPtr}
 	e.geomCache[key] = acc
 	return key, acc, nil
+}
+
+func preparePartSkinData(ps *PartSkin) ([][4]uint16, []math3d.Vec4) {
+	n := len(ps.Joints)
+	joints := make([][4]uint16, n)
+	weights := make([]math3d.Vec4, n)
+	for i := range n {
+		w := ps.Weights[i]
+		sum := float64(w.X) + float64(w.Y) + float64(w.Z) + float64(w.W)
+		if math.Abs(sum-1) > 1e-5 {
+			w = render3d.NormalizeSkinWeights(w)
+		}
+		w = math3d.Vec4{
+			X: cleanFloat32(w.X),
+			Y: cleanFloat32(w.Y),
+			Z: cleanFloat32(w.Z),
+			W: cleanFloat32(w.W),
+		}
+		js := ps.Joints[i]
+		if w.X == 0 {
+			js[0] = 0
+		}
+		if w.Y == 0 {
+			js[1] = 0
+		}
+		if w.Z == 0 {
+			js[2] = 0
+		}
+		if w.W == 0 {
+			js[3] = 0
+		}
+		joints[i] = js
+		weights[i] = w
+	}
+	return joints, weights
+}
+
+func hashPartSkin(joints [][4]uint16, weights []math3d.Vec4) [32]byte {
+	h := sha256.New()
+	var buf [24]byte
+	for i := range joints {
+		js := joints[i]
+		w := weights[i]
+		binary.LittleEndian.PutUint16(buf[0:2], js[0])
+		binary.LittleEndian.PutUint16(buf[2:4], js[1])
+		binary.LittleEndian.PutUint16(buf[4:6], js[2])
+		binary.LittleEndian.PutUint16(buf[6:8], js[3])
+		binary.LittleEndian.PutUint32(buf[8:12], math.Float32bits(w.X))
+		binary.LittleEndian.PutUint32(buf[12:16], math.Float32bits(w.Y))
+		binary.LittleEndian.PutUint32(buf[16:20], math.Float32bits(w.Z))
+		binary.LittleEndian.PutUint32(buf[20:24], math.Float32bits(w.W))
+		_, _ = h.Write(buf[:])
+	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
 }
 
 func partColor0(p *Part) ([]math3d.Vec4, error) {
@@ -916,53 +1393,122 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 
 	uvNorm := m.UVTransform.Normalized()
 	hasUVTransform := uvNorm != render3d.IdentityUVTransform()
+	var uvExt map[string]any
+	makeUVExt := func() map[string]any {
+		if !hasUVTransform {
+			return nil
+		}
+		if uvExt == nil {
+			tr := exportGLTFTextureTransform{}
+			off := [2]float32{cleanFloat32(uvNorm.Offset[0]), cleanFloat32(uvNorm.Offset[1])}
+			sc := [2]float32{cleanFloat32(uvNorm.Scale[0]), cleanFloat32(uvNorm.Scale[1])}
+			if off != [2]float32{0, 0} {
+				tr.Offset = &off
+			}
+			if sc != [2]float32{1, 1} {
+				tr.Scale = &sc
+			}
+			uvExt = map[string]any{"KHR_texture_transform": tr}
+			e.extUsed["KHR_texture_transform"] = true
+		}
+		return uvExt
+	}
 
-	exportedBaseColorTex := false
-	if m.BaseColorTexture != nil {
+	exportedAnyTex := false
+	var skippedKTX2 map[*Texture]bool
+	recordKTX2Skip := func(tex *Texture, fallback string) {
+		if skippedKTX2 == nil {
+			skippedKTX2 = make(map[*Texture]bool)
+		}
+		if skippedKTX2[tex] {
+			return
+		}
+		skippedKTX2[tex] = true
+		e.addSkip("ktx2_texture", name, textureDetail(tex, fallback))
+	}
+	exportSlot := func(tex *Texture, slotLabel, fallback string) (int, bool, error) {
+		if tex == nil {
+			return -1, false, nil
+		}
 		switch {
-		case m.BaseColorTexture.Image != nil:
-			texIdx, err := e.exportTexture(m.BaseColorTexture)
+		case tex.Image != nil:
+			texIdx, err := e.exportTexture(tex)
 			if err != nil {
-				return -1, fmt.Errorf("material %q base color texture: %w", name, err)
+				return -1, false, fmt.Errorf("material %q %s: %w", name, slotLabel, err)
 			}
-			info := &exportGLTFTextureInfo{Index: texIdx}
-			if hasUVTransform {
-				tr := exportGLTFTextureTransform{}
-				off := [2]float32{cleanFloat32(uvNorm.Offset[0]), cleanFloat32(uvNorm.Offset[1])}
-				sc := [2]float32{cleanFloat32(uvNorm.Scale[0]), cleanFloat32(uvNorm.Scale[1])}
-				if off != [2]float32{0, 0} {
-					tr.Offset = &off
-				}
-				if sc != [2]float32{1, 1} {
-					tr.Scale = &sc
-				}
-				info.Extensions = map[string]any{"KHR_texture_transform": tr}
-				e.extUsed["KHR_texture_transform"] = true
-			}
-			gm.PBRMetallicRoughness.BaseColorTexture = info
-			exportedBaseColorTex = true
-		case m.BaseColorTexture.KTX2 != nil:
-			e.addSkip("ktx2_texture", name, textureDetail(m.BaseColorTexture, "baseColorTexture"))
+			exportedAnyTex = true
+			return texIdx, true, nil
+		case tex.KTX2 != nil:
+			recordKTX2Skip(tex, fallback)
+		}
+		return -1, false, nil
+	}
+
+	if texIdx, ok, err := exportSlot(m.BaseColorTexture, "base color texture", "baseColorTexture"); err != nil {
+		return -1, err
+	} else if ok {
+		gm.PBRMetallicRoughness.BaseColorTexture = &exportGLTFTextureInfo{
+			Index:      texIdx,
+			Extensions: makeUVExt(),
 		}
 	}
-	if hasUVTransform && !exportedBaseColorTex {
-		e.addSkip("uv_transform", name, "material UV transform without an exported base color texture")
+
+	exportedMRTex := false
+	if texIdx, ok, err := exportSlot(m.MetallicRoughnessTexture, "metallic-roughness texture", "metallicRoughnessTexture"); err != nil {
+		return -1, err
+	} else if ok {
+		gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
+			Index:      texIdx,
+			Extensions: makeUVExt(),
+		}
+		exportedMRTex = true
 	}
 
-	if m.MetallicRoughnessTexture != nil {
-		e.addSkip("metallic_roughness_texture", name, textureDetail(m.MetallicRoughnessTexture, "metallicRoughnessTexture"))
+	if m.RoughnessTexture != nil && !exportedMRTex {
+		if m.RoughnessTexture.KTX2 != nil {
+			recordKTX2Skip(m.RoughnessTexture, "roughnessTexture")
+		} else {
+			e.addSkip("roughness_texture", name, textureDetail(m.RoughnessTexture, "roughnessTexture"))
+		}
 	}
-	if m.RoughnessTexture != nil {
-		e.addSkip("roughness_texture", name, textureDetail(m.RoughnessTexture, "roughnessTexture"))
+
+	if texIdx, ok, err := exportSlot(m.NormalTexture, "normal texture", "normalTexture"); err != nil {
+		return -1, err
+	} else if ok {
+		info := &exportGLTFNormalTextureInfo{
+			Index:      texIdx,
+			Extensions: makeUVExt(),
+		}
+		if sc := cleanFloat32(m.NormalScale); sc != 1 {
+			info.Scale = &sc
+		}
+		gm.NormalTexture = info
 	}
-	if m.NormalTexture != nil {
-		e.addSkip("normal_texture", name, textureDetail(m.NormalTexture, "normalTexture"))
+
+	if texIdx, ok, err := exportSlot(m.OcclusionTexture, "occlusion texture", "occlusionTexture"); err != nil {
+		return -1, err
+	} else if ok {
+		info := &exportGLTFOcclusionTextureInfo{
+			Index:      texIdx,
+			Extensions: makeUVExt(),
+		}
+		if st := cleanFloat32(m.OcclusionStrength); st != 1 {
+			info.Strength = &st
+		}
+		gm.OcclusionTexture = info
 	}
-	if m.OcclusionTexture != nil {
-		e.addSkip("occlusion_texture", name, textureDetail(m.OcclusionTexture, "occlusionTexture"))
+
+	if texIdx, ok, err := exportSlot(m.EmissiveTexture, "emissive texture", "emissiveTexture"); err != nil {
+		return -1, err
+	} else if ok {
+		gm.EmissiveTexture = &exportGLTFTextureInfo{
+			Index:      texIdx,
+			Extensions: makeUVExt(),
+		}
 	}
-	if m.EmissiveTexture != nil {
-		e.addSkip("emissive_texture", name, textureDetail(m.EmissiveTexture, "emissiveTexture"))
+
+	if hasUVTransform && !exportedAnyTex {
+		e.addSkip("uv_transform", name, "material UV transform without an exported texture")
 	}
 	if m.Shader != nil {
 		e.addSkip("shader_material", name, m.Shader.Path)
@@ -1009,6 +1555,12 @@ func validateExportMaterial(m Material, name string) error {
 		if !isFinite(c) || c < 0 {
 			return fmt.Errorf("material %q emissive[%d] = %v must be finite and non-negative", name, i, c)
 		}
+	}
+	if m.NormalTexture != nil && !isFinite(m.NormalScale) {
+		return fmt.Errorf("material %q normalScale = %v must be finite", name, m.NormalScale)
+	}
+	if m.OcclusionTexture != nil && (!isFinite(m.OcclusionStrength) || m.OcclusionStrength < 0 || m.OcclusionStrength > 1) {
+		return fmt.Errorf("material %q occlusionStrength = %v must be finite in [0, 1]", name, m.OcclusionStrength)
 	}
 	switch m.AlphaMode {
 	case render3d.AlphaOpaque, render3d.AlphaMask, render3d.AlphaBlend:

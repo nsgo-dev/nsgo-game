@@ -501,7 +501,7 @@ world.Root().RemoveChild(projNode)
 
 ## 导出为 GLB
 
-`pkg/scenemodel` 提供两个确定性的二进制 glTF 2.0（`.glb`）导出器：`ExportGLB` 用于导出带内嵌基础色纹理、可选扁平化与未导出项报告的静态或定格绘制场景；`EncodeGLB` 用于导出完整节点层级、相机与采样 `LINEAR` 动画（例如时间轴过场动画）。
+`pkg/scenemodel` 提供两个确定性的二进制 glTF 2.0（`.glb`）导出器：`ExportGLB` 用于导出带内嵌 PBR 纹理、glTF 蒙皮、可选扁平化与未导出项报告的静态或定格绘制场景；`EncodeGLB` 用于导出完整节点层级、相机与采样 `LINEAR` 动画（例如时间轴过场动画）。
 
 ### 静态与定格场景（`ExportGLB`）
 
@@ -515,11 +515,11 @@ if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{Report: &re
 }
 ```
 
-- **节点与层级**：按文档顺序为每个可见且启用的绘制节点（以及承载其变换所需的祖先节点）写出当前的局部 `translation`、`rotation` 与 `scale`。默认跳过隐藏或禁用的节点（包括隐藏图层），与 `Built.AppendDrawItems` 一致；设置 `ExportOptions.IncludeHidden` 可一并导出。设置 `ExportOptions.Flatten` 可将每个绘制节点的世界矩阵烘焙到单层根节点列表中（若节点存在无法表示为 glTF TRS 的切变，则返回包装 `scene3d.ErrNotDecomposable` 的错误）。
-- **几何体与实例化**：基本体（`mesh`）、CSG 结果、glTF 模型（绑定姿势及默认变形权重）和网格地图实例都会导出为三角形网格，包含 `POSITION`、`NORMAL`、`TEXCOORD_0`、索引，以及存在时的 `TANGENT` 和 `COLOR_0`。共用同一 `MeshID` 的部件共用二进制顶点与索引访问器，部件和材质完全相同的绘制对象共用一个 glTF 网格。仅导出 LOD 0。
-- **材质与纹理**：每个 `MaterialID` 输出一个 glTF 材质，携带 `baseColorFactor`、`metallicFactor`、`roughnessFactor`、`emissiveFactor`（任一通道大于 1 时附带 `KHR_materials_emissive_strength`）、`alphaMode`、`alphaCutoff`（用于 `render3d.AlphaMask`）与 `doubleSided`。带有已解码 `Image`（PNG 或 JPEG）的 `BaseColorTexture` 会无损编码为 PNG 内嵌，保留其采样器（过滤、多级渐远与寻址模式），并在 `Material.UVTransform` 非单位变换时附带 `KHR_texture_transform`。
+- **节点与层级**：按文档顺序为每个可见且启用的绘制节点（以及承载其变换或蒙皮所需的祖先节点与关节节点）写出当前的局部 `translation`、`rotation` 与 `scale`。默认跳过隐藏或禁用的节点（包括隐藏图层），与 `Built.AppendDrawItems` 一致（被已导出蒙皮对象引用的关节节点仍会保留以保证蒙皮有效）；设置 `ExportOptions.IncludeHidden` 可一并导出隐藏的绘制对象。设置 `ExportOptions.Flatten` 可将每个绘制节点与关节节点的世界矩阵烘焙到单层根节点列表中（若节点存在无法表示为 glTF TRS 的切变，则返回包装 `scene3d.ErrNotDecomposable` 的错误）。
+- **几何体、蒙皮与实例化**：基本体（`mesh`）、CSG 结果、glTF 模型（包含带实时关节姿势的蒙皮模型及默认变形权重）、包络蒙皮场景对象（`ObjectDoc.Skin`）和网格地图实例都会导出为三角形网格，包含 `POSITION`、`NORMAL`、`TEXCOORD_0`、索引，以及存在时的 `TANGENT`、`COLOR_0`、`JOINTS_0`（关节数不超过 256 时使用 `UNSIGNED_BYTE`，超过时使用 `UNSIGNED_SHORT`）与 `WEIGHTS_0`。每个导出的蒙皮会写出一条 glTF `skins` 记录（包含 `joints`、`inverseBindMatrices` 及可选的公共 `skeleton` 根节点），并在对应网格节点上关联 `skin`。共用同一 `MeshID`（及蒙皮/顶点色属性）的部件共用二进制顶点与索引访问器，部件和材质完全相同的绘制对象共用一个 glTF 网格。仅导出 LOD 0。
+- **材质与纹理**：每个 `MaterialID` 输出一个 glTF 材质，携带 `baseColorFactor`、`metallicFactor`、`roughnessFactor`、`emissiveFactor`（任一通道大于 1 时附带 `KHR_materials_emissive_strength`）、`alphaMode`、`alphaCutoff`（用于 `render3d.AlphaMask`）与 `doubleSided`。带有已解码 `Image`（PNG 或 JPEG）的 `BaseColorTexture`、`MetallicRoughnessTexture`、`NormalTexture`（含 `scale`）、`OcclusionTexture`（含 `strength`）与 `EmissiveTexture` 会无损编码为去重后的 PNG 内嵌（共享的 ORM 贴图仅嵌入一次并由 `metallicRoughnessTexture` 与 `occlusionTexture` 共用），保留其采样器（过滤、多级渐远与寻址模式），并在 `Material.UVTransform` 非单位变换时附带 `KHR_texture_transform`。
 - **确定性**：对同一 `Built` 重复导出得到逐字节一致的输出，遵循 4 字节对齐的 GLB 块格式与稳定排序。
-- **未导出项报告（`ExportReport.Skipped`）**：当 `ExportOptions.Report` 非 nil 时，`ExportGLB` 会记录导出的节点、网格、材质与纹理数量，并在 `Skipped` 中列出所有有意未导出的项：仅 KTX2 纹理（`ktx2_texture`）、其余材质贴图（`normal_texture`、`metallic_roughness_texture`、`roughness_texture`、`occlusion_texture`、`emissive_texture`）、自定义着色器材质（`shader_material`）、缺少已导出基础色纹理时的材质 UV 变换（`uv_transform`）、更粗糙的 LOD 级别（`lod`）、烘焙光照贴图（`lightmap`）以及超出范围的场景对象（`camera`、`light`、`terrain`、`decal`、`fog_volume`、`particles3d`、`reflection_probe`、`light_probe_grid`）。
+- **未导出项报告（`ExportReport.Skipped`）**：当 `ExportOptions.Report` 非 nil 时，`ExportGLB` 会记录导出的节点、网格、材质、纹理与蒙皮数量，并在 `Skipped` 中列出所有有意未导出的项：仅 KTX2 纹理（`ktx2_texture`）、未合成到金属粗糙度贴图中的独立 `RoughnessTexture`（`roughness_texture`）、自定义着色器材质（`shader_material`）、缺少已导出纹理时的材质 UV 变换（`uv_transform`）、更粗糙的 LOD 级别（`lod`）、烘焙光照贴图（`lightmap`）以及超出范围的场景对象（`camera`、`light`、`terrain`、`decal`、`fog_volume`、`particles3d`、`reflection_probe`、`light_probe_grid`）。
 
 ### 动画场景与相机（`EncodeGLB`）
 
