@@ -668,7 +668,7 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 	overrides := s.overrides(doc)
 	for _, ov := range overrides {
 		s.withObject(s.path, ov.id, func() {
-			if o := byID[ov.id]; o != nil && o.Model != "" && (ov.model != nil || ov.modelNode != nil || ov.modelMesh != nil) {
+			if o := byID[ov.id]; o != nil && o.Model != "" && (ov.model != nil || ov.modelNode != nil || ov.modelMesh != nil || ov.skin != nil) {
 				s.overrideModel(o, ov)
 			}
 			if o := byID[ov.id]; o != nil && o.GridMap != "" && ov.gridMap != nil {
@@ -851,6 +851,7 @@ type objectOverride struct {
 	id                                            string
 	components                                    map[string]any
 	model, modelNode, modelMesh, gridMap, terrain *string
+	skin                                          *sceneformat.SkinDoc
 	reflectionProbe                               *sceneformat.ReflectionProbeDoc
 	lightProbeGrid                                *sceneformat.LightProbeGridDoc
 	particles3D                                   *sceneformat.Particles3DRef
@@ -867,6 +868,7 @@ func newObjectOverride(id string, ov *sceneformat.ObjectOverride, steps []string
 		modelMesh:       ov.ModelMesh,
 		gridMap:         ov.GridMap,
 		terrain:         ov.Terrain,
+		skin:            ov.Skin,
 		reflectionProbe: ov.ReflectionProbe,
 		lightProbeGrid:  ov.LightProbeGrid,
 		particles3D:     ov.Particles3D,
@@ -1197,7 +1199,10 @@ func (s *sceneCheck) objectsInCSG(objs []sceneformat.ObjectDoc, inCSGCombiner bo
 			}
 			if o.Model != "" {
 				at := func(key string) int { return s.line(append(slices.Clip(op), key)...) }
-				s.model(o.Model, o.ModelNode, o.ModelMesh, at("model"), at("modelNode"), at("modelMesh"), true)
+				doc := s.model(o.Model, o.ModelNode, o.ModelMesh, at("model"), at("modelNode"), at("modelMesh"), true)
+				if o.Skin != nil && doc != nil {
+					s.checkModelSkin(doc, o.Model, o.ModelNode, o.ModelMesh, at("skin"))
+				}
 			}
 			if o.GridMap != "" {
 				s.gridMap(o.GridMap, s.line(append(slices.Clip(op), "gridMap")...))
@@ -1352,6 +1357,15 @@ func (s *sceneCheck) mapEvent(o *sceneformat.ObjectDoc, op []string) {
 // overrideModel checks the model that o, an object of the resolved scene, draws after ov, an override of this scene that sets its model, node or mesh, changed it. An override that sets the model is checked like an object that names it, a node or mesh it keeps from the object it overrides reported at the model line; one that sets only the node or mesh is checked against the model the overridden object names, whose own faults its scene reports.
 func (s *sceneCheck) overrideModel(o *sceneformat.ObjectDoc, ov objectOverride) {
 	at := func(key string) int { return s.line(append(slices.Clip(ov.steps), key)...) }
+	skinLine := at("skin")
+	if skinLine == 0 {
+		skinLine = at("model")
+		if ov.modelMesh != nil {
+			skinLine = at("modelMesh")
+		} else if ov.modelNode != nil {
+			skinLine = at("modelNode")
+		}
+	}
 	if ov.model != nil {
 		ref, node, mesh := at("model"), at("model"), at("model")
 		if ov.modelNode != nil {
@@ -1360,7 +1374,10 @@ func (s *sceneCheck) overrideModel(o *sceneformat.ObjectDoc, ov objectOverride) 
 		if ov.modelMesh != nil {
 			mesh = at("modelMesh")
 		}
-		s.model(o.Model, o.ModelNode, o.ModelMesh, ref, node, mesh, true)
+		doc := s.model(o.Model, o.ModelNode, o.ModelMesh, ref, node, mesh, true)
+		if o.Skin != nil && doc != nil {
+			s.checkModelSkin(doc, o.Model, o.ModelNode, o.ModelMesh, skinLine)
+		}
 		return
 	}
 	var node, mesh string
@@ -1370,32 +1387,124 @@ func (s *sceneCheck) overrideModel(o *sceneformat.ObjectDoc, ov objectOverride) 
 	if ov.modelMesh != nil {
 		mesh = o.ModelMesh
 	}
-	s.model(o.Model, node, mesh, 0, at("modelNode"), at("modelMesh"), false)
+	doc := s.model(o.Model, node, mesh, 0, at("modelNode"), at("modelMesh"), false)
+	if o.Skin != nil && doc != nil {
+		s.checkModelSkin(doc, o.Model, o.ModelNode, o.ModelMesh, skinLine)
+	}
 }
 
 // model checks that ref, a glTF model file named from the project root, loads, and that node and mesh, when not "", are a node and a mesh of it, reporting them at refLine, nodeLine and meshLine of the scene. When own is true the scene names ref, and a ref that is not a usable path or names no file is reported at refLine; otherwise the scene that names it reports that and model checks nothing more. A model that does not load is reported against the model file itself.
-func (s *sceneCheck) model(ref, node, mesh string, refLine, nodeLine, meshLine int, own bool) {
+func (s *sceneCheck) model(ref, node, mesh string, refLine, nodeLine, meshLine int, own bool) *gltf.Document {
 	var p string
 	if own {
 		var ok bool
 		if p, ok = s.fileRef(s.path, refLine, s.project, ref, "model"); !ok {
-			return
+			return nil
 		}
 	} else {
 		var err error
 		if p, err = resolve(s.project, ref); err != nil || s.fileMissing(p) != nil {
-			return
+			return nil
 		}
 	}
 	doc := s.loadModel(p)
 	if doc == nil {
-		return
+		return nil
 	}
 	if node != "" && !slices.ContainsFunc(doc.Nodes, func(n gltf.Node) bool { return n.Name == node }) {
 		s.problem(s.path, nodeLine, "modelNode %q is not a node of model %q (%s)", node, ref, p)
 	}
 	if mesh != "" && !slices.ContainsFunc(doc.Meshes, func(m gltf.Mesh) bool { return m.Name == mesh }) {
 		s.problem(s.path, meshLine, "modelMesh %q is not a mesh of model %q (%s)", mesh, ref, p)
+	}
+	return doc
+}
+
+func (s *sceneCheck) checkModelSkin(doc *gltf.Document, ref, node, mesh string, skinLine int) {
+	meshHasSkin := func(mi int) bool {
+		if mi < 0 || mi >= len(doc.Meshes) {
+			return false
+		}
+		for i := range doc.Meshes[mi].Primitives {
+			p := &doc.Meshes[mi].Primitives[i]
+			if len(p.Joints0) > 0 || len(p.Weights0) > 0 {
+				return true
+			}
+		}
+		for i := range doc.Nodes {
+			gn := &doc.Nodes[i]
+			if gn.Mesh == mi && gn.Skin >= 0 && gn.Skin < len(doc.Skins) {
+				return true
+			}
+		}
+		return false
+	}
+	subtreeHasSkin := func(root int) bool {
+		visited := make(map[int]bool)
+		var walk func(ni int) bool
+		walk = func(ni int) bool {
+			if ni < 0 || ni >= len(doc.Nodes) || visited[ni] {
+				return false
+			}
+			visited[ni] = true
+			gn := &doc.Nodes[ni]
+			if gn.Skin >= 0 && gn.Skin < len(doc.Skins) {
+				return true
+			}
+			if gn.Mesh >= 0 && gn.Mesh < len(doc.Meshes) {
+				for i := range doc.Meshes[gn.Mesh].Primitives {
+					p := &doc.Meshes[gn.Mesh].Primitives[i]
+					if len(p.Joints0) > 0 || len(p.Weights0) > 0 {
+						return true
+					}
+				}
+			}
+			for _, c := range gn.Children {
+				if walk(c) {
+					return true
+				}
+			}
+			return false
+		}
+		return walk(root)
+	}
+
+	switch {
+	case mesh != "":
+		mi := slices.IndexFunc(doc.Meshes, func(m gltf.Mesh) bool { return m.Name == mesh })
+		if mi >= 0 && meshHasSkin(mi) {
+			s.problem(s.path, skinLine, "skin cannot be combined with model %q mesh %q because it already defines a glTF skin", ref, mesh)
+		}
+	case node != "":
+		ni := slices.IndexFunc(doc.Nodes, func(n gltf.Node) bool { return n.Name == node })
+		if ni >= 0 && subtreeHasSkin(ni) {
+			s.problem(s.path, skinLine, "skin cannot be combined with model %q node %q because it already defines a glTF skin", ref, node)
+		}
+	default:
+		if len(doc.Skins) > 0 {
+			s.problem(s.path, skinLine, "skin cannot be combined with model %q because it already defines a glTF skin", ref)
+			return
+		}
+		si := doc.Scene
+		if si < 0 || si >= len(doc.Scenes) {
+			si = 0
+		}
+		var roots []int
+		if si < len(doc.Scenes) {
+			roots = doc.Scenes[si].Roots
+		} else {
+			for i := range doc.Nodes {
+				if doc.Nodes[i].Parent < 0 {
+					roots = append(roots, i)
+				}
+			}
+		}
+		for _, root := range roots {
+			if subtreeHasSkin(root) {
+				s.problem(s.path, skinLine, "skin cannot be combined with model %q because it already defines a glTF skin", ref)
+				return
+			}
+		}
 	}
 }
 

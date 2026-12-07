@@ -243,7 +243,7 @@ pass.End()
 
 ### 自动包络蒙皮
 
-版本 4 场景中的内置基本体（`mesh`）或根级 CSG 对象（`csg`）可以通过 `skin` 把顶点绑定到场景中的关节对象：
+版本 4 场景中的内置基本体（`mesh`）、glTF 模型（`model`，可选配合 `modelMesh` 或 `modelNode`）或根级 CSG 对象（`csg`）可以通过 `skin` 把顶点绑定到场景中的关节对象：
 
 ```yaml
 - id: hip
@@ -266,10 +266,10 @@ pass.End()
     subdivisions: 16
 ```
 
-- **细分与静止姿势烘焙**：`Build` 会沿 Y 轴为蒙皮 `capsule` 和 `cylinder` 插入 `subdivisions` 个额外环（为 0 时默认 16，上限 `sceneformat.MaxSkinSubdivisions` = 256），使柱体能够平滑弯曲；`box` 也可通过显式 `subdivisions > 0` 沿 Y 轴细分。对象上的 `subdivide` 与 `deform` 会在蒙皮之前应用。蒙皮对象自身的静止世界变换会在 `Build` 时烘焙到世界空间顶点位置与单位法线中（与 glTF 蒙皮语义一致），因此之后移动蒙皮对象自身节点不会移动顶点，只有移动关节才会带动网格变形。
+- **细分与静止姿势烘焙**：`Build` 会沿 Y 轴为蒙皮 `capsule` 和 `cylinder` 插入 `subdivisions` 个额外环（为 0 时默认 16，上限 `sceneformat.MaxSkinSubdivisions` = 256），使柱体能够平滑弯曲；`box` 也可通过显式 `subdivisions > 0` 沿 Y 轴细分。对象上的 `subdivide` 与 `deform` 会在蒙皮之前应用。对 glTF `model`，`Build` 会将模型绘制的所有图元（活动 glTF 场景中的全部网格，或仅选中的 `modelMesh` / `modelNode` 子树）合并到对象自身节点上的单个 `Drawable` 中，把每个 glTF 节点的层级变换烘焙进世界空间顶点位置、单位法线与切线（对负行列式镜像变换自动翻转绕序），同时完整保留每个图元的 `Material`、贴图与 `COLOR_0` `VertexColors`。蒙皮对象自身的静止世界变换会在 `Build` 时烘焙到世界空间（与 glTF 蒙皮语义一致），因此之后移动蒙皮对象自身节点不会移动顶点，只有移动关节才会带动网格变形。
 - **权重模型**：列表中的每个关节定义一条从其静止世界位置到列表中下一个作为其后代的关节的骨骼线段，没有后代关节时退化为点骨骼。对每个顶点，`Build` 通过 `scenemodel.EnvelopeWeights(positions, segA, segB, radius)` 计算到每条骨骼线段的距离：当 `radius` 为有限正数时（YAML 中为 `0` 会在调用 `EnvelopeWeights` 前按静止包围盒取 `max(0.15*对角线, 0.6*中位轴长)`），使用平滑三次 Hermite 衰减 `(1-t)^2*(1+2t)`；当 `radius <= 0`、非有限，或所有骨骼都在 `radius` 外或边界下溢时，回退到距离平方反比 `1/(d^2+eps)`，保留权重最大的 4 个关节（权重相同时按关节索引升序决胜），并用 `render3d.NormalizeSkinWeights` 归一化。离线工具（例如自定义蒙皮 GLB 构建工具）可直接调用 `scenemodel.EnvelopeWeights` 以获得与场景包络蒙皮完全一致的变形权重。每个关节的逆绑定矩阵为其静止世界矩阵的逆矩阵。构建出的蒙皮与 glTF 蒙皮共享 `Part.Skin`（`*PartSkin`）和 `Drawable.Skin`（`WorldSpace: true` 的 `*Skin`），同时记录在 `Built.Skins` 中（包含 `Object`、`Node`、`Drawable`、`Joints`、`InverseBind`、`Radius` 与 `PartSkinnedMesh(i)`）。
-- **变形、阴影、雾体积与包围盒**：`Renderer` 在 `Prepare` / `PrepareScene` 中复用与 glTF 蒙皮相同的 CPU 蒙皮路径，在关节变化时计算 `joint.WorldMatrix * inverseBind`（静止姿势直接返回精确单位矩阵以保证与未蒙皮像素完全一致），通过 `render3d.SkinVertex` 变形并写入蒙皮部件独享的 GPU 顶点缓冲区。由于变形后的网格以单位模型矩阵走渲染器标准光照、阴影与雾体积管线，直接设置关节旋转或通过 `cutscene.NewTimelinePlayer` + `Seek`（如 `ik` 与 `animation` 轨道）设置的姿势会在同一帧生效，投射与弯曲形状一致的方向光/聚光/点光阴影，在局部雾体积内正常绘制，并让视锥/遮挡剔除、阴影范围与 `scene3d` 拾取包围盒（`Node.WorldBounds` 与 `*scene3d.MeshCollider`）同步跟随姿势。未创建渲染器时可调用 `Built.UpdateSkinBounds()` 刷新拾取包围盒；`Built.AppendDrawItems` 与 `Built.WorldBounds` 通过 `render3d.SkinnedBounds` 返回姿势包围盒。
-- **限制**：单个 `skin` 块支持 1 到 128 个（`sceneformat.MaxSkinJoints` / `render3d.MaxSkinJoints`）不重复关节 ID，每顶点最多 4 个影响关节；不能与 `model`、`gridMap`、`terrain` 组合，也不能挂在 CSG 组合器的 CSG 子节点上；关节不能是蒙皮对象自身或其后代，且每个关节的静止变换矩阵必须可逆。
+- **变形、阴影、雾体积与包围盒**：`Renderer` 在 `Prepare` / `PrepareScene` 中复用与 glTF 蒙皮相同的 CPU 蒙皮路径，在关节变化时计算 `joint.WorldMatrix * inverseBind`（静止姿势直接返回精确单位矩阵以保证与未蒙皮像素完全一致），通过 `render3d.SkinVertex` 变形并写入蒙皮部件独享的 GPU 顶点缓冲区（当存在 `Part.VertexColors` 时同步更新 48 字节 `GPUColoredMesh` 以及供阴影/SSR 使用的 32 字节 `GPUMesh`）。由于变形后的网格以单位模型矩阵走渲染器标准光照、阴影与雾体积管线，直接设置关节旋转或通过 `cutscene.NewTimelinePlayer` + `Seek`（如 `ik` 与 `animation` 轨道）设置的姿势会在同一帧生效，投射与弯曲形状一致的方向光/聚光/点光阴影，在局部雾体积内正常绘制，并让视锥/遮挡剔除、阴影范围与 `scene3d` 拾取包围盒（`Node.WorldBounds` 与 `*scene3d.MeshCollider`）同步跟随姿势。未创建渲染器时可调用 `Built.UpdateSkinBounds()` 刷新拾取包围盒；`Built.AppendDrawItems` 与 `Built.WorldBounds` 通过 `render3d.SkinnedBounds` 返回姿势包围盒。
+- **限制**：单个 `skin` 块支持 1 到 128 个（`sceneformat.MaxSkinJoints` / `render3d.MaxSkinJoints`）不重复关节 ID，每顶点最多 4 个影响关节；不能与 `gridMap`、`terrain` 组合，不能挂在 CSG 组合器的 CSG 子节点上，也不能用于已定义 glTF 蒙皮的 `model` / `modelMesh` / `modelNode`（会返回指向 `skin` 的 `*sceneformat.FieldError`）；关节不能是蒙皮对象自身或其后代，且每个关节的静止变换矩阵必须可逆。
 
 ### 自定义着色器材质
 

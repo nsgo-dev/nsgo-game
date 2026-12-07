@@ -12,7 +12,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 )
 
-// Skin is the skeleton that deforms a skinned Drawable: either the nodes Build made for a glTF skin's joints, or scene joint objects bound to a built-in primitive or CSG root through ObjectDoc.Skin (#3258). Posing a skinned object means setting Local on its joint nodes (directly, with ApplyPose for glTF skins, or through cutscene animation/ik tracks); Renderer reads the joints' world transforms every frame.
+// Skin is the skeleton that deforms a skinned Drawable: either the nodes Build made for a glTF skin's joints, or scene joint objects bound to a built-in primitive, glTF model/modelMesh/modelNode, or CSG root through ObjectDoc.Skin (#3258, #3599). Posing a skinned object means setting Local on its joint nodes (directly, with ApplyPose for glTF skins, or through cutscene animation/ik tracks); Renderer reads the joints' world transforms every frame.
 type Skin struct {
 	// Name is the glTF skin's name, or the skinned object's ID for a scene envelope skin.
 	Name string

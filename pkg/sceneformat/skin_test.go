@@ -51,6 +51,21 @@ layers:
             csg:
               shape: box
               size: [1, 1, 1]
+      - id: blob
+        model: models/blob.glb
+        skin:
+          joints: [hip, knee, ankle]
+          radius: 0.2
+      - id: body_mesh
+        model: models/blob.glb
+        modelMesh: Body
+        skin:
+          joints: [hip, knee]
+      - id: body_node
+        model: models/blob.glb
+        modelNode: Creature
+        skin:
+          joints: [hip, knee]
 `
 	doc, err := sceneformat.Parse([]byte(input))
 	if err != nil {
@@ -68,6 +83,24 @@ layers:
 	}
 	if leg.Skin.Subdivisions != 16 {
 		t.Fatalf("leg.Skin.Subdivisions = %d, want 16", leg.Skin.Subdivisions)
+	}
+	blob := doc.Layers[0].Objects[4]
+	if blob.Model != "models/blob.glb" || blob.Skin == nil || !slices.Equal(blob.Skin.Joints, []string{"hip", "knee", "ankle"}) || blob.Skin.Radius != 0.2 {
+		t.Fatalf("unexpected blob object: %+v", blob)
+	}
+	bodyMesh := doc.Layers[0].Objects[5]
+	if bodyMesh.Model != "models/blob.glb" || bodyMesh.ModelMesh != "Body" || bodyMesh.Skin == nil || !slices.Equal(bodyMesh.Skin.Joints, []string{"hip", "knee"}) {
+		t.Fatalf("unexpected body_mesh object: %+v", bodyMesh)
+	}
+	bodyNode := doc.Layers[0].Objects[6]
+	if bodyNode.Model != "models/blob.glb" || bodyNode.ModelNode != "Creature" || bodyNode.Skin == nil || !slices.Equal(bodyNode.Skin.Joints, []string{"hip", "knee"}) {
+		t.Fatalf("unexpected body_node object: %+v", bodyNode)
+	}
+	if err := sceneformat.CheckObjectModel(&blob); err != nil {
+		t.Fatalf("CheckObjectModel(model+skin): %v", err)
+	}
+	if err := sceneformat.CheckObjectModel(&bodyMesh); err != nil {
+		t.Fatalf("CheckObjectModel(model+modelMesh+skin): %v", err)
 	}
 
 	encoded, err := sceneformat.Encode(doc)
@@ -232,21 +265,6 @@ func TestSkinValidationErrors(t *testing.T) {
 			wantSub:  "exceeding maximum",
 		},
 		{
-			name: "skin with model",
-			doc: &sceneformat.SceneDoc{
-				Version: 4,
-				Layers: []sceneformat.LayerDoc{{
-					Name: "main",
-					Objects: []sceneformat.ObjectDoc{
-						{ID: "hip"},
-						{ID: "hero", Model: "models/hero.glb", Skin: &sceneformat.SkinDoc{Joints: []string{"hip"}}},
-					},
-				}},
-			},
-			wantPath: []string{"layers", "0", "objects", "1", "skin"},
-			wantSub:  "model",
-		},
-		{
 			name: "skin with gridMap",
 			doc: &sceneformat.SceneDoc{
 				Version: 4,
@@ -277,7 +295,7 @@ func TestSkinValidationErrors(t *testing.T) {
 			wantSub:  "terrain",
 		},
 		{
-			name: "skin without mesh or csg",
+			name: "skin without mesh, model or csg",
 			doc: &sceneformat.SceneDoc{
 				Version: 4,
 				Layers: []sceneformat.LayerDoc{{
@@ -289,7 +307,7 @@ func TestSkinValidationErrors(t *testing.T) {
 				}},
 			},
 			wantPath: []string{"layers", "0", "objects", "1", "skin"},
-			wantSub:  "requires mesh or csg",
+			wantSub:  "requires mesh, model or csg",
 		},
 		{
 			name: "skin on CSG child inside combiner",

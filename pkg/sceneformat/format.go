@@ -1127,7 +1127,7 @@ const MaxSkinJoints = 128
 // MaxSkinSubdivisions is the maximum number of extra axial rings one SkinDoc may request along a skinned built-in primitive's Y axis.
 const MaxSkinSubdivisions = 256
 
-// SkinDoc binds a built-in 3D primitive (ObjectDoc.Mesh) or CSG root (ObjectDoc.CSG) to a list of scene joint objects using automatic envelope weights computed by package scenemodel (ObjectDoc.Skin). Version 4.
+// SkinDoc binds a built-in 3D primitive (ObjectDoc.Mesh), a glTF model (ObjectDoc.Model, optionally narrowed with ObjectDoc.ModelMesh or ObjectDoc.ModelNode), or a CSG root (ObjectDoc.CSG) to a list of scene joint objects using automatic envelope weights computed by package scenemodel (ObjectDoc.Skin). Version 4.
 type SkinDoc struct {
 	// Joints lists the scene object IDs of the skeleton's joints in chain order (1 to MaxSkinJoints unique IDs). Each joint defines a bone segment from its rest world position to the next listed joint that is its descendant in the scene tree, or a point when none is. A joint may not be the skinned object itself or one of its descendants.
 	Joints []string `yaml:"joints,flow" schema:"required,minItems=1,maxItems=128"`
@@ -1257,7 +1257,7 @@ type ObjectDoc struct {
 	SmokeDomain *SmokeDomainDoc `yaml:"smokeDomain,omitempty"`
 	// CSG optionally makes this object a constructive-solid-geometry primitive, or a combiner of its CSG children.
 	CSG *CSGDoc `yaml:"csg,omitempty"`
-	// Skin optionally skins this object's built-in Mesh or CSG root geometry to scene joint objects with automatic envelope weights computed by package scenemodel. Cannot be combined with Model, GridMap or Terrain. Version 4.
+	// Skin optionally skins this object's built-in Mesh, Model (optionally narrowed with ModelMesh or ModelNode), or CSG root geometry to scene joint objects with automatic envelope weights computed by package scenemodel. Cannot be combined with GridMap or Terrain, or with a model that already defines a glTF skin. Version 4.
 	Skin *SkinDoc `yaml:"skin,omitempty"`
 	// Sound optionally attaches a looping or one-shot sound emitter to this object.
 	Sound *SoundEmitterDoc `yaml:"sound,omitempty"`
@@ -3001,8 +3001,6 @@ func validateSkin(version int, p []string, where string, o *ObjectDoc) error {
 		return fieldErr(at(p, "skin"), "sceneformat: %s: skin needs version 4, not %d", where, version)
 	}
 	switch {
-	case o.Model != "":
-		return fieldErr(at(p, "skin"), "sceneformat: %s skin cannot be combined with model %q", where, o.Model)
 	case o.GridMap != "":
 		return fieldErr(at(p, "skin"), "sceneformat: %s skin cannot be combined with gridMap %q", where, o.GridMap)
 	case o.Terrain != "":
@@ -3034,7 +3032,7 @@ func validateSkin(version int, p []string, where string, o *ObjectDoc) error {
 	return nil
 }
 
-// validateSkins checks whole-object and cross-object skin constraints across every layer: skin requires mesh or a root CSG object (not a CSG child inside a combiner), a joint may not be the skinned object itself or one of its descendants, and in a self-contained scene every joint ID must name an object of doc.
+// validateSkins checks whole-object and cross-object skin constraints across every layer: skin requires mesh, model or a root CSG object (not a CSG child inside a combiner), a joint may not be the skinned object itself or one of its descendants, and in a self-contained scene every joint ID must name an object of doc.
 func validateSkins(doc *SceneDoc, ids map[string]struct{}) error {
 	selfContained := !doc.RefersToScenes()
 	var walk func(layer string, base []string, objs []ObjectDoc, inCSGCombiner bool) error
@@ -3047,8 +3045,8 @@ func validateSkins(doc *SceneDoc, ids map[string]struct{}) error {
 				if inCSGCombiner && o.CSG != nil {
 					return fieldErr(at(op, "skin"), "sceneformat: %s skin cannot be set on a CSG child inside a combiner", where)
 				}
-				if o.Mesh == "" && o.CSG == nil {
-					return fieldErr(at(op, "skin"), "sceneformat: %s skin requires mesh or csg", where)
+				if o.Mesh == "" && o.CSG == nil && o.Model == "" {
+					return fieldErr(at(op, "skin"), "sceneformat: %s skin requires mesh, model or csg", where)
 				}
 				var descendants map[string]struct{}
 				if len(o.Children) > 0 {
@@ -3446,8 +3444,8 @@ func checkModelRefs(p []string, where string, o *ObjectDoc) error {
 	if o.Subdivide != nil && o.Mesh == "" && o.CSG == nil {
 		return fieldErr(at(p, "subdivide"), "sceneformat: %s subdivide requires mesh or csg", where)
 	}
-	if o.Skin != nil && o.Mesh == "" && o.CSG == nil {
-		return fieldErr(at(p, "skin"), "sceneformat: %s skin requires mesh or csg", where)
+	if o.Skin != nil && o.Mesh == "" && o.CSG == nil && o.Model == "" {
+		return fieldErr(at(p, "skin"), "sceneformat: %s skin requires mesh, model or csg", where)
 	}
 	if o.Fur != nil && o.Mesh == "" && o.Model == "" {
 		return fieldErr(at(p, "fur"), "sceneformat: %s fur requires mesh or model", where)

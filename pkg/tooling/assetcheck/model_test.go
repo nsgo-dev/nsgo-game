@@ -348,3 +348,72 @@ func TestOBJAndSTLModelsInScenes(t *testing.T) {
 		})
 	}
 }
+
+// TestEnvelopeSkinOnModelInScenes checks that game check accepts envelope skin on an unskinned glTF model / modelMesh and reports a problem on the skin line when the model already defines a glTF skin.
+func TestEnvelopeSkinOnModelInScenes(t *testing.T) {
+	fsys := project(t)
+	fsys["models/blob.gltf"] = &fstest.MapFile{Data: []byte(triangleGLTF())}
+	fsys["scenes/ok.scene.yaml"] = &fstest.MapFile{Data: []byte(`version: 4
+name: Ok
+layers:
+  - name: main
+    objects:
+      - id: hip
+      - id: blob
+        model: models/blob.gltf
+        skin:
+          joints: [hip]
+      - id: body
+        model: models/blob.gltf
+        modelMesh: BodyMesh
+        skin:
+          joints: [hip]
+`)}
+	if r := mustCheck(t, fsys); !r.OK() {
+		t.Fatalf("unexpected problems for unskinned model+skin:\n%s", problems(r))
+	}
+
+	// Build a minimal glTF document that defines a glTF skin on node 0.
+	var bin bytes.Buffer
+	for _, f := range []float32{0, 0, 0, 1, 0, 0, 0, 1, 0} {
+		_ = binary.Write(&bin, binary.LittleEndian, math.Float32bits(f))
+	}
+	uri := "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(bin.Bytes())
+	skinnedGLTF := fmt.Sprintf(`{
+  "asset": {"version": "2.0"},
+  "scene": 0,
+  "scenes": [{"nodes": [0, 1]}],
+  "nodes": [
+    {"name": "Rigged", "mesh": 0, "skin": 0},
+    {"name": "Joint0"}
+  ],
+  "skins": [{"joints": [1]}],
+  "meshes": [{"name": "RiggedMesh", "primitives": [{"attributes": {"POSITION": 0}}]}],
+  "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+  "bufferViews": [{"buffer": 0, "byteLength": 36}],
+  "buffers": [{"byteLength": 36, "uri": %q}]
+}
+`, uri)
+
+	fsys["models/rigged.gltf"] = &fstest.MapFile{Data: []byte(skinnedGLTF)}
+	fsys["scenes/bad.scene.yaml"] = &fstest.MapFile{Data: []byte(`version: 4
+name: Bad
+layers:
+  - name: main
+    objects:
+      - id: hip
+      - id: hero
+        model: models/rigged.gltf
+        skin:
+          joints: [hip]
+`)}
+	r := mustCheck(t, fsys)
+	if len(r.Problems) != 1 {
+		t.Fatalf("%d problems, want 1:\n%s", len(r.Problems), problems(r))
+	}
+	p := r.Problems[0]
+	wantLine := lineOf(t, string(fsys["scenes/bad.scene.yaml"].Data), "skin:")
+	if p.File != "scenes/bad.scene.yaml" || p.Line != wantLine || !strings.Contains(p.Message, "glTF skin") {
+		t.Fatalf("problem = %q, want scenes/bad.scene.yaml:%d containing %q", p, wantLine, "glTF skin")
+	}
+}

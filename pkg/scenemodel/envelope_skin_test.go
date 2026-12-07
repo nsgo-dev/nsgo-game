@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"image"
+	"image/png"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -1036,4 +1039,645 @@ func countDifferentPixels(a, b *image.RGBA) int {
 		}
 	}
 	return n
+}
+
+// buildSubdividedStripPrim builds a front-facing (+Z) vertical strip primitive spanning X in [-hx, +hx] and Y in [yMin, yMax] with rows horizontal bands and optional per-vertex COLOR_0 callback.
+func buildSubdividedStripPrim(hx, yMin, yMax float32, rows, matIdx int, colorFn func(p math3d.Vec3) math3d.Vec4) gltf.Primitive {
+	cols := 2
+	verts := (rows + 1) * (cols + 1)
+	pos := make([]math3d.Vec3, 0, verts)
+	nrm := make([]math3d.Vec3, 0, verts)
+	uv := make([]math3d.Vec2, 0, verts)
+	var col []math3d.Vec4
+	if colorFn != nil {
+		col = make([]math3d.Vec4, 0, verts)
+	}
+	for r := 0; r <= rows; r++ {
+		v := float32(r) / float32(rows)
+		y := yMin + (yMax-yMin)*v
+		for c := 0; c <= cols; c++ {
+			u := float32(c) / float32(cols)
+			x := -hx + 2*hx*u
+			p := math3d.Vec3{X: x, Y: y, Z: 0}
+			pos = append(pos, p)
+			nrm = append(nrm, math3d.Vec3{Z: 1})
+			uv = append(uv, math3d.Vec2{X: u, Y: 1 - v})
+			if colorFn != nil {
+				col = append(col, colorFn(p))
+			}
+		}
+	}
+	stride := cols + 1
+	idx := make([]uint32, 0, rows*cols*6)
+	for r := 0; r < rows; r++ {
+		for c := 0; c < cols; c++ {
+			i0 := uint32(r*stride + c)
+			i1 := i0 + 1
+			i2 := i0 + uint32(stride)
+			i3 := i2 + 1
+			idx = append(idx, i0, i1, i3, i0, i3, i2)
+		}
+	}
+	return gltf.Primitive{
+		Mode:       gltf.ModeTriangles,
+		Material:   matIdx,
+		Positions:  pos,
+		Normals:    nrm,
+		TexCoords0: uv,
+		Colors0:    col,
+		Indices:    idx,
+	}
+}
+
+func solidPNGBytes(t testing.TB, r, g, b, a uint8) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = r, g, b, a
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestSkinModelMultiMaterialAndVertexColors(t *testing.T) {
+	// Multi-material GLB:
+	//  - Primitive 0 (upper half, Y in [0.5, 1.0]): textured green material (metallic 0.2, roughness 0.4).
+	//  - Primitive 1 (lower half, Y in [0.0, 0.5]): white base material (roughness 0.8) with linear COLOR_0 red on -X and blue on +X.
+	greenPNG := solidPNGBytes(t, 40, 220, 60, 255)
+	upperPrim := buildSubdividedStripPrim(0.25, 0.5, 1.0, 4, 0, nil)
+	lowerPrim := buildSubdividedStripPrim(0.25, 0.0, 0.5, 4, 1, func(p math3d.Vec3) math3d.Vec4 {
+		if p.X < 0 {
+			return math3d.Vec4{X: 1, Y: 0.05, Z: 0.05, W: 1}
+		}
+		return math3d.Vec4{X: 0.05, Y: 0.15, Z: 1, W: 1}
+	})
+	blobDoc := &gltf.Document{
+		Scene:       0,
+		Scenes:      []gltf.Scene{{Roots: []int{0}}},
+		Buffers:     []gltf.Buffer{{ByteLength: len(greenPNG), Data: greenPNG}},
+		BufferViews: []gltf.BufferView{{Buffer: 0, ByteOffset: 0, ByteLength: len(greenPNG)}},
+		Images:      []gltf.Image{{MimeType: "image/png", BufferView: 0}},
+		Textures:    []gltf.Texture{{Source: 0, Sampler: -1, BasisSource: -1}},
+		Materials: []gltf.Material{
+			{
+				Name:             "UpperTexMat",
+				BaseColorFactor:  math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+				BaseColorTexture: &gltf.TextureRef{TextureIndex: 0},
+				MetallicFactor:   0.2,
+				RoughnessFactor:  0.4,
+				DoubleSided:      true,
+			},
+			{
+				Name:            "LowerVCMat",
+				BaseColorFactor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+				MetallicFactor:  0,
+				RoughnessFactor: 0.8,
+				DoubleSided:     true,
+			},
+		},
+		Nodes: []gltf.Node{{
+			Name:     "BlobNode",
+			Mesh:     0,
+			Skin:     -1,
+			Camera:   -1,
+			Light:    -1,
+			Parent:   -1,
+			Scale:    math3d.Vec3One(),
+			Rotation: math3d.QuatIdentity(),
+		}},
+		Meshes: []gltf.Mesh{{
+			Name:       "BlobMesh",
+			Primitives: []gltf.Primitive{upperPrim, lowerPrim},
+		}},
+	}
+	models := mapModels{"models/blob.glb": blobDoc}
+
+	baseYAML := `version: 4
+name: SkinnedModelBlob
+layers:
+  - name: main
+    objects:
+      - id: cam
+        "y": 0.5
+        posZ: 2.0
+        camera:
+          fov: 40
+          current: true
+      - id: sun
+        "y": 2
+        posZ: 2
+        rotX: -0.4
+        light:
+          kind: directional
+          intensity: 2
+      - id: hip
+        "y": 0.95
+        children:
+          - id: knee
+            "y": -0.45
+            children:
+              - id: ankle
+                "y": -0.45
+      - id: blob
+        model: models/blob.glb
+`
+	skinnedYAML := baseYAML + `        skin:
+          joints: [hip, knee, ankle]
+`
+
+	unskinnedDoc, err := sceneformat.Parse([]byte(baseYAML))
+	if err != nil {
+		t.Fatalf("Parse unskinned: %v", err)
+	}
+	skinnedDoc, err := sceneformat.Parse([]byte(skinnedYAML))
+	if err != nil {
+		t.Fatalf("Parse skinned: %v", err)
+	}
+
+	built, err := scenemodel.Build(skinnedDoc, scene3d.NewNode("root"), models)
+	if err != nil {
+		t.Fatalf("Build skinned model: %v", err)
+	}
+	if len(built.Skins) != 1 {
+		t.Fatalf("len(Built.Skins) = %d, want 1", len(built.Skins))
+	}
+	if len(built.Drawables) != 1 {
+		t.Fatalf("len(Built.Drawables) = %d, want 1 (no duplicate unskinned drawable)", len(built.Drawables))
+	}
+	skin := built.Skins[0]
+	if skin.Object != "blob" || skin.Node != built.Objects["blob"] || !skin.WorldSpace || skin.Drawable != built.Drawables[0] {
+		t.Fatalf("unexpected Skin metadata: object=%q nodeMatch=%v worldSpace=%v", skin.Object, skin.Node == built.Objects["blob"], skin.WorldSpace)
+	}
+	if len(skin.Drawable.Parts) != 2 {
+		t.Fatalf("len(skin.Drawable.Parts) = %d, want 2", len(skin.Drawable.Parts))
+	}
+	p0 := &skin.Drawable.Parts[0]
+	p1 := &skin.Drawable.Parts[1]
+	if p0.Skin == nil || p1.Skin == nil {
+		t.Fatal("expected Part.Skin populated on every primitive part")
+	}
+	if p0.Material.BaseColorTexture == nil || math.Abs(float64(p0.Material.Metallic-0.2)) > 1e-5 || math.Abs(float64(p0.Material.Roughness-0.4)) > 1e-5 {
+		t.Fatalf("part 0 lost material properties: tex=%v metallic=%v roughness=%v", p0.Material.BaseColorTexture != nil, p0.Material.Metallic, p0.Material.Roughness)
+	}
+	if math.Abs(float64(p1.Material.Roughness-0.8)) > 1e-5 {
+		t.Fatalf("part 1 roughness = %v, want 0.8", p1.Material.Roughness)
+	}
+	if len(p1.VertexColors) != len(p1.Mesh.Positions) {
+		t.Fatalf("part 1 VertexColors len = %d, want %d", len(p1.VertexColors), len(p1.Mesh.Positions))
+	}
+	for i, pos := range p1.Mesh.Positions {
+		c := p1.VertexColors[i]
+		if pos.X < 0 && !(c.X > 0.9 && c.Z < 0.2) {
+			t.Fatalf("part 1 left vertex %d color = %v, want red", i, c)
+		}
+		if pos.X >= 0 && !(c.Z > 0.9 && c.X < 0.2) {
+			t.Fatalf("part 1 right vertex %d color = %v, want blue", i, c)
+		}
+	}
+
+	// Rest pose must match unskinned model pixel-for-pixel and render green top + red/blue COLOR_0 bottom.
+	const w, h = 120, 120
+	imgPlain, err := scenemodel.RenderImage(unskinnedDoc, models, scenemodel.RenderImageOptions{Width: w, Height: h, Shading: scenemodel.ShadingUnlit})
+	if err != nil {
+		t.Fatalf("RenderImage unskinned: %v", err)
+	}
+	imgSkinned, err := scenemodel.RenderImage(skinnedDoc, models, scenemodel.RenderImageOptions{Width: w, Height: h, Shading: scenemodel.ShadingUnlit})
+	if err != nil {
+		t.Fatalf("RenderImage skinned: %v", err)
+	}
+	if !bytes.Equal(imgPlain.Pix, imgSkinned.Pix) {
+		t.Fatalf("rest-pose skinned model differs from unskinned by %d pixels", countDifferentPixels(imgPlain, imgSkinned))
+	}
+
+	// Verify actual rendered pixels carry the green textured material on top and red/blue COLOR_0 on bottom.
+	topPx := imgSkinned.RGBAAt(w/2, h/2-18)
+	botLeftPx := imgSkinned.RGBAAt(w/2-10, h/2+18)
+	botRightPx := imgSkinned.RGBAAt(w/2+10, h/2+18)
+	if topPx.G <= topPx.R+80 || topPx.G <= topPx.B+80 {
+		t.Fatalf("top textured part pixel = %v, want green", topPx)
+	}
+	if botLeftPx.R <= botLeftPx.B+80 {
+		t.Fatalf("bottom-left COLOR_0 pixel = %v, want red", botLeftPx)
+	}
+	if botRightPx.B <= botRightPx.R+80 {
+		t.Fatalf("bottom-right COLOR_0 pixel = %v, want blue", botRightPx)
+	}
+
+	// Rotate knee joint and verify live deformation in Renderer while preserving colors and determinism.
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	r.SetShading(scenemodel.ShadingUnlit)
+
+	restFrame := renderBuiltFrame(t, built, r, sr, w, h)
+	beforeBounds := skin.WorldBounds(nil)
+	built.Objects["knee"].SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 1.2))
+	afterBounds := skin.WorldBounds(nil)
+	if afterBounds.Max.X <= beforeBounds.Max.X+0.15 {
+		t.Fatalf("knee rotation did not swing lower bounds along +X: before=%v after=%v", beforeBounds, afterBounds)
+	}
+	bentFrame := renderBuiltFrame(t, built, r, sr, w, h)
+	if diff := countDifferentPixels(restFrame, bentFrame); diff < 80 {
+		t.Fatalf("rotating knee changed only %d pixels on skinned model, want visible deformation", diff)
+	}
+	// Confirm red/blue COLOR_0 pixels still exist in the bent frame (deformed into +X).
+	var foundBentBlue int
+	for y := 0; y < h; y++ {
+		for x := w/2 + 20; x < w; x++ {
+			c := bentFrame.RGBAAt(x, y)
+			if c.B > 150 && c.R < 100 && c.G < 120 {
+				foundBentBlue++
+			}
+		}
+	}
+	if foundBentBlue < 10 {
+		t.Fatalf("bent frame had only %d blue COLOR_0 pixels on right half, want deformed vertex-colored geometry", foundBentBlue)
+	}
+
+	// Verify ShadingLit + directional shadow casting updates both sm.colored and sm.gpu cleanly when joints move.
+	litYAML := `version: 4
+name: SkinnedModelBlobLitShadow
+layers:
+  - name: main
+    objects:
+      - id: cam
+        x: 0.4
+        "y": 0.6
+        posZ: 2.2
+        rotY: 0.2
+        rotX: -0.15
+        camera:
+          fov: 40
+          current: true
+      - id: sun
+        "y": 3
+        posZ: 1.5
+        rotX: -0.9
+        rotY: 0.3
+        light:
+          kind: directional
+          intensity: 2
+          shadows: true
+      - id: ground
+        scaleX: 4
+        scaleZ: 4
+        mesh: plane
+      - id: hip
+        "y": 0.95
+        children:
+          - id: knee
+            "y": -0.45
+            children:
+              - id: ankle
+                "y": -0.45
+      - id: blob
+        model: models/blob.glb
+        skin:
+          joints: [hip, knee, ankle]
+`
+	litDoc, err := sceneformat.Parse([]byte(litYAML))
+	if err != nil {
+		t.Fatalf("Parse lit shadow scene: %v", err)
+	}
+	litBuilt, err := scenemodel.Build(litDoc, scene3d.NewNode("rootLit"), models)
+	if err != nil {
+		t.Fatalf("Build lit shadow scene: %v", err)
+	}
+	srLit := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(srLit.Close)
+	rLit, err := scenemodel.NewRenderer(nil, srLit.Device(), litBuilt, scenemodel.RendererOptions{DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatalf("NewRenderer lit: %v", err)
+	}
+	t.Cleanup(func() { _ = rLit.Close() })
+	litRest := renderBuiltFrame(t, litBuilt, rLit, srLit, w, h)
+	litBuilt.Objects["knee"].SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 1.2))
+	litBent := renderBuiltFrame(t, litBuilt, rLit, srLit, w, h)
+	if diff := countDifferentPixels(litRest, litBent); diff < 80 {
+		t.Fatalf("lit+shadow knee rotation changed only %d pixels, want visible lit deformation and shadow shift", diff)
+	}
+	// Turning shadows off on the skinned blob must visibly change the bent frame's floor shadow.
+	litBuilt.Drawables[1].Shadow = render3d.ShadowOff
+	litBentNoShadow := renderBuiltFrame(t, litBuilt, rLit, srLit, w, h)
+	if shadowDiff := countDifferentPixels(litBent, litBentNoShadow); shadowDiff < 15 {
+		t.Fatalf("bent skinned vertex-colored model cast no visible shadow on floor (diff=%d)", shadowDiff)
+	}
+}
+
+func TestSkinModelMeshSelectsOnlyNamedMesh(t *testing.T) {
+	bodyMat0 := buildSubdividedStripPrim(0.2, 0.0, 0.5, 2, 0, nil)
+	bodyMat1 := buildSubdividedStripPrim(0.2, 0.5, 1.0, 2, 1, func(math3d.Vec3) math3d.Vec4 {
+		return math3d.Vec4{X: 1, Y: 0.4, Z: 0.1, W: 1}
+	})
+	decoyPrim := buildSubdividedStripPrim(0.2, 0.0, 1.0, 2, 2, nil)
+	for i := range decoyPrim.Positions {
+		decoyPrim.Positions[i].X += 5
+	}
+	packDoc := &gltf.Document{
+		Scene:  0,
+		Scenes: []gltf.Scene{{Roots: []int{0, 1}}},
+		Materials: []gltf.Material{
+			{Name: "MatA", BaseColorFactor: math3d.Vec4{X: 0.2, Y: 0.8, Z: 0.3, W: 1}, RoughnessFactor: 0.3},
+			{Name: "MatB", BaseColorFactor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, RoughnessFactor: 0.7},
+			{Name: "MatDecoy", BaseColorFactor: math3d.Vec4{X: 0.9, Y: 0.1, Z: 0.9, W: 1}, RoughnessFactor: 1},
+		},
+		Nodes: []gltf.Node{
+			{Name: "BodyNode", Mesh: 0, Skin: -1, Camera: -1, Light: -1, Parent: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()},
+			{Name: "DecoyNode", Mesh: 1, Skin: -1, Camera: -1, Light: -1, Parent: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()},
+		},
+		Meshes: []gltf.Mesh{
+			{Name: "Body", Primitives: []gltf.Primitive{bodyMat0, bodyMat1}},
+			{Name: "Decoy", Primitives: []gltf.Primitive{decoyPrim}},
+		},
+	}
+	models := mapModels{"models/pack.glb": packDoc}
+
+	raw := `version: 4
+layers:
+  - name: main
+    objects:
+      - id: root_j
+        "y": 0.9
+        children:
+          - id: tip_j
+            "y": -0.8
+      - id: hero
+        model: models/pack.glb
+        modelMesh: Body
+        skin:
+          joints: [root_j, tip_j]
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), models)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(built.Skins) != 1 || len(built.Drawables) != 1 {
+		t.Fatalf("got %d skins, %d drawables; want 1, 1", len(built.Skins), len(built.Drawables))
+	}
+	skin := built.Skins[0]
+	if len(skin.Drawable.Parts) != 2 {
+		t.Fatalf("len(Parts) = %d, want 2 (only Body mesh)", len(skin.Drawable.Parts))
+	}
+	if math.Abs(float64(skin.Drawable.Parts[0].Material.Roughness-0.3)) > 1e-5 {
+		t.Fatalf("part 0 roughness = %v, want 0.3", skin.Drawable.Parts[0].Material.Roughness)
+	}
+	if len(skin.Drawable.Parts[1].VertexColors) != len(skin.Drawable.Parts[1].Mesh.Positions) {
+		t.Fatalf("part 1 VertexColors len = %d, want %d", len(skin.Drawable.Parts[1].VertexColors), len(skin.Drawable.Parts[1].Mesh.Positions))
+	}
+	wb := skin.WorldBounds(nil)
+	if wb.Max.X > 1.0 {
+		t.Fatalf("WorldBounds included Decoy mesh: %v", wb)
+	}
+	built.Objects["root_j"].SetPosition(math3d.Vec3{X: 2, Y: 0.9, Z: 0})
+	moved := skin.WorldBounds(nil)
+	if math.Abs(float64(moved.Center().X-(wb.Center().X+2))) > 1e-3 {
+		t.Fatalf("moving root_j by +2 X gave center %v, want x=%.3f", moved.Center(), wb.Center().X+2)
+	}
+}
+
+func TestSkinModelHierarchyTransformsAndMirroredNode(t *testing.T) {
+	// Multi-node GLB with hierarchical transforms including a negative-determinant mirrored child node.
+	leftPrim := buildSubdividedStripPrim(0.2, -0.3, 0.3, 3, 0, func(math3d.Vec3) math3d.Vec4 {
+		return math3d.Vec4{X: 1, Y: 0.1, Z: 0.1, W: 1}
+	})
+	rightPrim := buildSubdividedStripPrim(0.2, -0.3, 0.3, 3, 0, func(math3d.Vec3) math3d.Vec4 {
+		return math3d.Vec4{X: 0.1, Y: 0.2, Z: 1, W: 1}
+	})
+	creatureDoc := &gltf.Document{
+		Scene:  0,
+		Scenes: []gltf.Scene{{Roots: []int{0}}},
+		Materials: []gltf.Material{{
+			Name:            "WingMat",
+			BaseColorFactor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+			RoughnessFactor: 0.7,
+			// Back-face culling enabled on purpose so mirrored winding errors show up immediately!
+			DoubleSided: false,
+		}},
+		Nodes: []gltf.Node{
+			{
+				Name:        "Rig",
+				Mesh:        -1,
+				Skin:        -1,
+				Camera:      -1,
+				Light:       -1,
+				Parent:      -1,
+				Translation: math3d.Vec3{X: 0.05, Y: 0.5, Z: 0},
+				Rotation:    math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.25),
+				Scale:       math3d.Vec3One(),
+				Children:    []int{1, 2},
+			},
+			{
+				Name:        "LeftWing",
+				Mesh:        0,
+				Skin:        -1,
+				Camera:      -1,
+				Light:       -1,
+				Parent:      0,
+				Translation: math3d.Vec3{X: -0.3, Y: 0, Z: 0},
+				Rotation:    math3d.QuatIdentity(),
+				Scale:       math3d.Vec3{X: -1, Y: 1, Z: 1}, // negative determinant
+			},
+			{
+				Name:        "RightWing",
+				Mesh:        1,
+				Skin:        -1,
+				Camera:      -1,
+				Light:       -1,
+				Parent:      0,
+				Translation: math3d.Vec3{X: 0.3, Y: 0, Z: 0},
+				Rotation:    math3d.QuatIdentity(),
+				Scale:       math3d.Vec3{X: 1, Y: 1.1, Z: 1},
+			},
+		},
+		Meshes: []gltf.Mesh{
+			{Name: "LeftWingMesh", Primitives: []gltf.Primitive{leftPrim}},
+			{Name: "RightWingMesh", Primitives: []gltf.Primitive{rightPrim}},
+		},
+	}
+	models := mapModels{"models/creature.glb": creatureDoc}
+
+	for _, extra := range []struct {
+		name string
+		line string
+	}{
+		{"whole_model", ""},
+		{"modelNode", "        modelNode: Rig\n"},
+	} {
+		t.Run(extra.name, func(t *testing.T) {
+			baseYAML := `version: 4
+layers:
+  - name: main
+    objects:
+      - id: cam
+        "y": 0.5
+        posZ: 2.2
+        camera:
+          fov: 40
+          current: true
+      - id: sun
+        "y": 2
+        posZ: 2
+        rotX: -0.4
+        light:
+          kind: directional
+          intensity: 2
+      - id: spine
+        "y": 0.5
+        children:
+          - id: wing_l
+            x: -0.3
+          - id: wing_r
+            x: 0.3
+      - id: creature
+        x: -0.05
+        model: models/creature.glb
+` + extra.line
+			skinnedYAML := baseYAML + `        skin:
+          joints: [spine, wing_l, wing_r]
+`
+			unskinnedDoc, err := sceneformat.Parse([]byte(baseYAML))
+			if err != nil {
+				t.Fatalf("Parse unskinned: %v", err)
+			}
+			skinnedDoc, err := sceneformat.Parse([]byte(skinnedYAML))
+			if err != nil {
+				t.Fatalf("Parse skinned: %v", err)
+			}
+
+			built, err := scenemodel.Build(skinnedDoc, scene3d.NewNode("root"), models)
+			if err != nil {
+				t.Fatalf("Build skinned: %v", err)
+			}
+			if len(built.Skins) != 1 || len(built.Drawables) != 1 {
+				t.Fatalf("got %d skins, %d drawables; want 1, 1", len(built.Skins), len(built.Drawables))
+			}
+			if len(built.Drawables[0].Parts) != 2 {
+				t.Fatalf("consolidated parts = %d, want 2", len(built.Drawables[0].Parts))
+			}
+			// Child glTF nodes must not retain stale Drawable attachments.
+			for _, ch := range built.Objects["creature"].Children() {
+				if _, ok := ch.Attachment(scenemodel.AttachmentKey); ok {
+					t.Fatalf("glTF child node %q still has Drawable attachment after consolidation", ch.Name)
+				}
+			}
+
+			const w, h = 120, 90
+			imgPlain, err := scenemodel.RenderImage(unskinnedDoc, models, scenemodel.RenderImageOptions{Width: w, Height: h})
+			if err != nil {
+				t.Fatalf("RenderImage unskinned: %v", err)
+			}
+			imgSkinned, err := scenemodel.RenderImage(skinnedDoc, models, scenemodel.RenderImageOptions{Width: w, Height: h})
+			if err != nil {
+				t.Fatalf("RenderImage skinned: %v", err)
+			}
+			if !bytes.Equal(imgPlain.Pix, imgSkinned.Pix) {
+				t.Fatalf("rest-pose hierarchical/mirrored skinned model differs from unskinned by %d pixels", countDifferentPixels(imgPlain, imgSkinned))
+			}
+		})
+	}
+}
+
+func TestSkinRefusesGLTFSkinnedModel(t *testing.T) {
+	riggedPrim := buildSubdividedStripPrim(0.2, 0.0, 0.5, 1, 0, nil)
+	riggedPrim.Joints0 = make([][4]uint16, len(riggedPrim.Positions))
+	riggedPrim.Weights0 = make([]math3d.Vec4, len(riggedPrim.Positions))
+	for i := range riggedPrim.Weights0 {
+		riggedPrim.Weights0[i] = math3d.Vec4{X: 1}
+	}
+	propPrim := buildSubdividedStripPrim(0.15, 0.0, 0.3, 1, 0, nil)
+
+	mixedDoc := &gltf.Document{
+		Scene:  0,
+		Scenes: []gltf.Scene{{Roots: []int{0, 1, 2}}},
+		Materials: []gltf.Material{{
+			Name:            "Mat",
+			BaseColorFactor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+			RoughnessFactor: 1,
+		}},
+		Nodes: []gltf.Node{
+			{Name: "Joint0", Mesh: -1, Skin: -1, Camera: -1, Light: -1, Parent: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()},
+			{Name: "RiggedNode", Mesh: 0, Skin: 0, Camera: -1, Light: -1, Parent: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()},
+			{Name: "PropNode", Mesh: 1, Skin: -1, Camera: -1, Light: -1, Parent: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()},
+		},
+		Skins: []gltf.Skin{{
+			Name:                "GLTFCharSkin",
+			Joints:              []int{0},
+			Skeleton:            -1,
+			InverseBindMatrices: []math3d.Mat4{math3d.Mat4Identity()},
+		}},
+		Meshes: []gltf.Mesh{
+			{Name: "Rigged", Primitives: []gltf.Primitive{riggedPrim}},
+			{Name: "StaticProp", Primitives: []gltf.Primitive{propPrim}},
+		},
+	}
+	models := mapModels{"models/mixed.glb": mixedDoc}
+
+	for _, tc := range []struct {
+		name      string
+		modelMesh string
+		modelNode string
+		wantErr   bool
+	}{
+		{name: "whole model refused", wantErr: true},
+		{name: "skinned modelMesh refused", modelMesh: "Rigged", wantErr: true},
+		{name: "skinned modelNode refused", modelNode: "RiggedNode", wantErr: true},
+		{name: "unskinned modelMesh allowed", modelMesh: "StaticProp", wantErr: false},
+		{name: "unskinned modelNode allowed", modelNode: "PropNode", wantErr: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := &sceneformat.SceneDoc{
+				Version: 4,
+				Layers: []sceneformat.LayerDoc{{
+					Name: "main",
+					Objects: []sceneformat.ObjectDoc{
+						{ID: "j0"},
+						{
+							ID:        "subject",
+							Model:     "models/mixed.glb",
+							ModelMesh: tc.modelMesh,
+							ModelNode: tc.modelNode,
+							Skin:      &sceneformat.SkinDoc{Joints: []string{"j0"}},
+						},
+					},
+				}},
+			}
+			parent := scene3d.NewNode("root")
+			built, err := scenemodel.Build(doc, parent, models)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected Build to refuse glTF-skinned model with skin:")
+				}
+				if !strings.Contains(err.Error(), "glTF skin") || !strings.Contains(err.Error(), "models/mixed.glb") {
+					t.Fatalf("unexpected error message: %v", err)
+				}
+				var fe *sceneformat.FieldError
+				if !errors.As(err, &fe) || !slices.Equal(fe.Path, []string{"layers", "0", "objects", "1", "skin"}) {
+					t.Fatalf("expected FieldError at layers.0.objects.1.skin, got %v", err)
+				}
+				if len(parent.Children()) != 0 {
+					t.Fatalf("parent modified on Build error: %d children", len(parent.Children()))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("expected Build to succeed, got: %v", err)
+			}
+			if len(built.Skins) != 1 || built.Skins[0].Object != "subject" {
+				t.Fatalf("expected 1 envelope skin for subject, got %d", len(built.Skins))
+			}
+		})
+	}
 }

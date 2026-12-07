@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -13,10 +14,206 @@ import (
 )
 
 type pendingEnvelopeSkin struct {
-	obj      *sceneformat.ObjectDoc
+	obj *sceneformat.ObjectDoc
+	// drawable is the single Drawable that holds all parts to envelope-skin for this object (or array copy).
 	drawable *Drawable
-	layer    string
-	docPath  []string
+	// partNodes optionally records the rest-pose source node of each part in drawable.Parts (used when a multi-node glTF model was consolidated onto the object's own node so each part bakes its own glTF node hierarchy transform). When nil, drawable.Node is used for every part.
+	partNodes []*scene3d.Node
+	layer     string
+	docPath   []string
+}
+
+// checkModelHasNoGLTFSkin refuses ObjectDoc.Skin on a glTF model (or selected modelMesh / modelNode) that already defines a glTF skin or vertex skinning attributes (JOINTS_0 / WEIGHTS_0).
+func checkModelHasNoGLTFSkin(o *sceneformat.ObjectDoc, doc *gltf.Document) error {
+	switch {
+	case o.ModelMesh != "":
+		mi := FindMesh(doc, o.ModelMesh)
+		if mi < 0 {
+			return nil
+		}
+		if gltfMeshHasSkin(doc, mi) {
+			return &objectFieldError{
+				field: "skin",
+				err:   fmt.Errorf("skin cannot be combined with model %q mesh %q because it already defines a glTF skin", o.Model, o.ModelMesh),
+			}
+		}
+	case o.ModelNode != "":
+		ni := FindNode(doc, o.ModelNode)
+		if ni < 0 {
+			return nil
+		}
+		if gltfSubtreeHasSkin(doc, ni) {
+			return &objectFieldError{
+				field: "skin",
+				err:   fmt.Errorf("skin cannot be combined with model %q node %q because it already defines a glTF skin", o.Model, o.ModelNode),
+			}
+		}
+	default:
+		if gltfModelHasSkin(doc) {
+			return &objectFieldError{
+				field: "skin",
+				err:   fmt.Errorf("skin cannot be combined with model %q because it already defines a glTF skin", o.Model),
+			}
+		}
+	}
+	return nil
+}
+
+func gltfMeshPrimitivesHaveSkin(m *gltf.Mesh) bool {
+	for i := range m.Primitives {
+		p := &m.Primitives[i]
+		if len(p.Joints0) > 0 || len(p.Weights0) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func gltfMeshHasSkin(doc *gltf.Document, mi int) bool {
+	if mi < 0 || mi >= len(doc.Meshes) {
+		return false
+	}
+	if gltfMeshPrimitivesHaveSkin(&doc.Meshes[mi]) {
+		return true
+	}
+	for i := range doc.Nodes {
+		gn := &doc.Nodes[i]
+		if gn.Mesh == mi && gn.Skin >= 0 && gn.Skin < len(doc.Skins) {
+			return true
+		}
+	}
+	return false
+}
+
+func gltfSubtreeHasSkin(doc *gltf.Document, root int) bool {
+	visited := make(map[int]bool)
+	var walk func(ni int) bool
+	walk = func(ni int) bool {
+		if ni < 0 || ni >= len(doc.Nodes) || visited[ni] {
+			return false
+		}
+		visited[ni] = true
+		gn := &doc.Nodes[ni]
+		if gn.Skin >= 0 && gn.Skin < len(doc.Skins) {
+			return true
+		}
+		if gn.Mesh >= 0 && gn.Mesh < len(doc.Meshes) && gltfMeshPrimitivesHaveSkin(&doc.Meshes[gn.Mesh]) {
+			return true
+		}
+		for _, c := range gn.Children {
+			if walk(c) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(root)
+}
+
+func gltfModelHasSkin(doc *gltf.Document) bool {
+	if len(doc.Skins) > 0 {
+		return true
+	}
+	for _, root := range sceneRoots(doc) {
+		if gltfSubtreeHasSkin(doc, root) {
+			return true
+		}
+	}
+	return false
+}
+
+// queueEnvelopeSkins prepares drawables built for an object with ObjectDoc.Skin and queues them for finalizeEnvelopeSkins. When a glTF model emitted drawables on child glTF nodes, they are consolidated into a single Drawable on the object's (or array copy's) root node while preserving each part's source node so buildEnvelopeSkin bakes its glTF hierarchy transform into bind-pose world space.
+func (b *builder) queueEnvelopeSkins(o *sceneformat.ObjectDoc, n *scene3d.Node, startDrawables int, layer string, docPath []string) {
+	raw := b.built.Drawables[startDrawables:]
+	if len(raw) == 0 {
+		return
+	}
+	isArray := o.Array != nil && o.Array.Count > 1
+	copyRootOf := func(node *scene3d.Node) *scene3d.Node {
+		if !isArray || node == nil || node == n {
+			return n
+		}
+		for cur := node; cur != nil; cur = cur.Parent() {
+			if cur.Parent() == n {
+				return cur
+			}
+		}
+		return n
+	}
+
+	type copyGroup struct {
+		root      *scene3d.Node
+		drawables []*Drawable
+	}
+	var groups []copyGroup
+	groupIdx := make(map[*scene3d.Node]int, len(raw))
+	for _, d := range raw {
+		root := copyRootOf(d.Node)
+		if idx, ok := groupIdx[root]; ok {
+			groups[idx].drawables = append(groups[idx].drawables, d)
+		} else {
+			groupIdx[root] = len(groups)
+			groups = append(groups, copyGroup{root: root, drawables: []*Drawable{d}})
+		}
+	}
+
+	out := make([]*Drawable, 0, len(groups))
+	for _, g := range groups {
+		if len(g.drawables) == 1 && g.drawables[0].Node == g.root {
+			d := g.drawables[0]
+			out = append(out, d)
+			b.pendingEnvelopeSkins = append(b.pendingEnvelopeSkins, pendingEnvelopeSkin{
+				obj:      o,
+				drawable: d,
+				layer:    layer,
+				docPath:  docPath,
+			})
+			continue
+		}
+		totalParts := 0
+		for _, d := range g.drawables {
+			totalParts += len(d.Parts)
+		}
+		parts := make([]Part, 0, totalParts)
+		partNodes := make([]*scene3d.Node, 0, totalParts)
+		first := g.drawables[0]
+		consolidated := &Drawable{
+			Node:            g.root,
+			Object:          o.ID,
+			Shadow:          first.Shadow,
+			VisibilityRange: first.VisibilityRange,
+			ExtraCullMargin: first.ExtraCullMargin,
+			SkipOcclusion:   first.SkipOcclusion,
+		}
+		for _, d := range g.drawables {
+			if len(consolidated.morphRawNames) == 0 && len(d.morphRawNames) > 0 {
+				consolidated.morphRawNames = d.morphRawNames
+				consolidated.morphWeights = d.morphWeights
+				consolidated.morphGen = d.morphGen
+			}
+			for pi := range d.Parts {
+				parts = append(parts, d.Parts[pi])
+				partNodes = append(partNodes, d.Node)
+			}
+			if d.Node != nil && d.Node != g.root {
+				d.Node.RemoveAttachment(AttachmentKey)
+				d.Node.SetLocalBounds(math3d.AABBEmpty())
+			}
+		}
+		consolidated.Parts = parts
+		if g.root != nil {
+			g.root.SetAttachment(AttachmentKey, consolidated)
+		}
+		out = append(out, consolidated)
+		b.pendingEnvelopeSkins = append(b.pendingEnvelopeSkins, pendingEnvelopeSkin{
+			obj:       o,
+			drawable:  consolidated,
+			partNodes: partNodes,
+			layer:     layer,
+			docPath:   docPath,
+		})
+	}
+	b.built.Drawables = append(b.built.Drawables[:startDrawables], out...)
 }
 
 // finalizeEnvelopeSkins computes inverse bind matrices, rest world-space geometry, and automatic envelope weights for every object declaring ObjectDoc.Skin once all scene nodes are attached under the caller's parent node.
@@ -36,6 +233,7 @@ func (b *builder) finalizeEnvelopeSkins() error {
 			return fmt.Errorf("scenemodel: object %q: %w", ps.obj.ID, err)
 		}
 		ps.drawable.Skin = skin
+		skin.SyncNodeBounds(nil)
 		b.built.Skins = append(b.built.Skins, skin)
 	}
 	b.pendingEnvelopeSkins = nil
@@ -81,25 +279,38 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 		}
 	}
 
-	objWorld := ps.drawable.Node.WorldMatrix()
-	normalMat, hasNormalMat := math3d.NormalMatrix(objWorld)
-	flipWinding := objWorld.Mat3().Det() < 0
-
-	// Bake each part into world space at rest pose and compute the union bounds for auto radius.
+	// Bake each part into world space at rest pose (using its own glTF node transform when consolidated from a model) and compute the union bounds for auto radius.
 	partCount := len(ps.drawable.Parts)
 	worldPosParts := make([][]math3d.Vec3, partCount)
 	worldNrmParts := make([][]math3d.Vec3, partCount)
+	worldTanParts := make([][]math3d.Vec4, partCount)
 	indicesParts := make([][]uint32, partCount)
+	partWorlds := make([]math3d.Mat4, partCount)
+	partNormalMats := make([]math3d.Mat3, partCount)
+	partHasNormalMat := make([]bool, partCount)
+	partFlipWinding := make([]bool, partCount)
 	bindBounds := make([]math3d.AABB, partCount)
 	totalBounds := math3d.AABBEmpty()
 
 	for pi := range partCount {
+		partNode := ps.drawable.Node
+		if pi < len(ps.partNodes) && ps.partNodes[pi] != nil {
+			partNode = ps.partNodes[pi]
+		}
+		partWorld := partNode.WorldMatrix()
+		normalMat, hasNormalMat := math3d.NormalMatrix(partWorld)
+		flipWinding := partWorld.Mat3().Det() < 0
+		partWorlds[pi] = partWorld
+		partNormalMats[pi] = normalMat
+		partHasNormalMat[pi] = hasNormalMat
+		partFlipWinding[pi] = flipWinding
+
 		src := &ps.drawable.Parts[pi].Mesh
 		n := len(src.Positions)
 		pos := make([]math3d.Vec3, n)
 		bounds := math3d.AABBEmpty()
 		for v := range n {
-			wp := objWorld.TransformPoint(src.Positions[v])
+			wp := partWorld.TransformPoint(src.Positions[v])
 			pos[v] = wp
 			bounds = bounds.ExpandPoint(wp)
 		}
@@ -111,12 +322,31 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 				if hasNormalMat {
 					wn = normalMat.MulVec3(src.Normals[v])
 				} else {
-					wn = objWorld.TransformDir(src.Normals[v])
+					wn = partWorld.TransformDir(src.Normals[v])
 				}
 				if wn.LenSq() > 1e-12 {
 					wn = wn.Norm()
 				}
 				nrm[v] = wn
+			}
+		}
+		var tan []math3d.Vec4
+		if len(src.Tangents) == n {
+			tan = make([]math3d.Vec4, n)
+			detSign := float32(1)
+			if flipWinding {
+				detSign = -1
+			}
+			for v := range n {
+				t := src.Tangents[v]
+				wt := partWorld.TransformDir(math3d.Vec3{X: t.X, Y: t.Y, Z: t.Z})
+				if len(nrm) == n {
+					wt = wt.Sub(nrm[v].Scale(wt.Dot(nrm[v])))
+				}
+				if wt.LenSq() > 1e-12 {
+					wt = wt.Norm()
+				}
+				tan[v] = math3d.Vec4{X: wt.X, Y: wt.Y, Z: wt.Z, W: t.W * detSign}
 			}
 		}
 		idx := slices.Clone(src.Indices)
@@ -131,11 +361,15 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 					if len(nrm) == n {
 						nrm[k+1], nrm[k+2] = nrm[k+2], nrm[k+1]
 					}
+					if len(tan) == n {
+						tan[k+1], tan[k+2] = tan[k+2], tan[k+1]
+					}
 				}
 			}
 		}
 		worldPosParts[pi] = pos
 		worldNrmParts[pi] = nrm
+		worldTanParts[pi] = tan
 		indicesParts[pi] = idx
 		bindBounds[pi] = bounds
 		totalBounds = totalBounds.Union(bounds)
@@ -152,7 +386,7 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 		uvs := slices.Clone(src.UVs)
 		uv2s := slices.Clone(src.UV2s)
 		vcols := slices.Clone(part.VertexColors)
-		if flipWinding && len(src.Indices) == 0 {
+		if partFlipWinding[pi] && len(src.Indices) == 0 {
 			if len(uvs) == len(worldPosParts[pi]) {
 				for k := 0; k+2 < len(uvs); k += 3 {
 					uvs[k+1], uvs[k+2] = uvs[k+2], uvs[k+1]
@@ -194,9 +428,12 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 		}
 		if len(bakedMesh.Positions) > 0 {
 			var err error
-			if bakedMesh, _, err = withNormalMapTangents(bakedMesh, &part.Material, nil); err != nil {
+			if bakedMesh, _, err = withNormalMapTangents(bakedMesh, &part.Material, worldTanParts[pi]); err != nil {
 				return nil, fmt.Errorf("skin mesh part %d tangents: %w", pi, err)
 			}
+		}
+		if part.morph != nil {
+			part.morph = bakeMorphMeshWorld(part.morph, partWorlds[pi], partNormalMats[pi], partHasNormalMat[pi], partFlipWinding[pi])
 		}
 		part.Mesh = bakedMesh
 		part.VertexColors = vcols
@@ -223,6 +460,96 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 		restWorld:   restWorld,
 		bindBounds:  bindBounds,
 	}, nil
+}
+
+// bakeMorphMeshWorld returns a deep copy of mm baked into world space by partWorld so runtime morph weights evaluate cleanly before world-space envelope skinning.
+func bakeMorphMeshWorld(mm *render3d.MorphMesh, partWorld math3d.Mat4, normalMat math3d.Mat3, hasNormalMat, flipWinding bool) *render3d.MorphMesh {
+	n := len(mm.Base.Positions)
+	basePos := make([]math3d.Vec3, n)
+	for v := range n {
+		basePos[v] = partWorld.TransformPoint(mm.Base.Positions[v])
+	}
+	var baseNrm []math3d.Vec3
+	if len(mm.Base.Normals) == n {
+		baseNrm = make([]math3d.Vec3, n)
+		for v := range n {
+			var wn math3d.Vec3
+			if hasNormalMat {
+				wn = normalMat.MulVec3(mm.Base.Normals[v])
+			} else {
+				wn = partWorld.TransformDir(mm.Base.Normals[v])
+			}
+			if wn.LenSq() > 1e-12 {
+				wn = wn.Norm()
+			}
+			baseNrm[v] = wn
+		}
+	}
+	baseUV := slices.Clone(mm.Base.UVs)
+	baseUV2 := slices.Clone(mm.Base.UV2s)
+	baseIdx := slices.Clone(mm.Base.Indices)
+	if flipWinding {
+		if len(baseIdx) > 0 {
+			for k := 0; k+2 < len(baseIdx); k += 3 {
+				baseIdx[k+1], baseIdx[k+2] = baseIdx[k+2], baseIdx[k+1]
+			}
+		} else {
+			for k := 0; k+2 < n; k += 3 {
+				basePos[k+1], basePos[k+2] = basePos[k+2], basePos[k+1]
+				if len(baseNrm) == n {
+					baseNrm[k+1], baseNrm[k+2] = baseNrm[k+2], baseNrm[k+1]
+				}
+				if len(baseUV) == n {
+					baseUV[k+1], baseUV[k+2] = baseUV[k+2], baseUV[k+1]
+				}
+				if len(baseUV2) == n {
+					baseUV2[k+1], baseUV2[k+2] = baseUV2[k+2], baseUV2[k+1]
+				}
+			}
+		}
+	}
+	targets := make([]render3d.MorphTarget, len(mm.Targets))
+	for ti, srcT := range mm.Targets {
+		var tPos, tNrm []math3d.Vec3
+		if len(srcT.Positions) == n {
+			tPos = make([]math3d.Vec3, n)
+			for v := range n {
+				tPos[v] = partWorld.TransformDir(srcT.Positions[v])
+			}
+			if flipWinding && len(mm.Base.Indices) == 0 {
+				for k := 0; k+2 < n; k += 3 {
+					tPos[k+1], tPos[k+2] = tPos[k+2], tPos[k+1]
+				}
+			}
+		}
+		if len(srcT.Normals) == n {
+			tNrm = make([]math3d.Vec3, n)
+			for v := range n {
+				if hasNormalMat {
+					tNrm[v] = normalMat.MulVec3(srcT.Normals[v])
+				} else {
+					tNrm[v] = partWorld.TransformDir(srcT.Normals[v])
+				}
+			}
+			if flipWinding && len(mm.Base.Indices) == 0 {
+				for k := 0; k+2 < n; k += 3 {
+					tNrm[k+1], tNrm[k+2] = tNrm[k+2], tNrm[k+1]
+				}
+			}
+		}
+		targets[ti] = render3d.MorphTarget{Positions: tPos, Normals: tNrm}
+	}
+	return &render3d.MorphMesh{
+		Base: render3d.Mesh{
+			Positions: basePos,
+			Normals:   baseNrm,
+			UVs:       baseUV,
+			UV2s:      baseUV2,
+			Indices:   baseIdx,
+		},
+		Targets: targets,
+		Weights: slices.Clone(mm.Weights),
+	}
 }
 
 // isNodeDescendant reports whether child is a strict descendant of ancestor in the scene3d node hierarchy.

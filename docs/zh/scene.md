@@ -483,7 +483,7 @@ components:
 
 ## 场景文件中的自动包络蒙皮
 
-版本 4 的 YAML 场景支持在声明了 `mesh` 或根级 `csg` 基本体/组合器的 3D 对象上配置可选的 `skin` 块：
+版本 4 的 YAML 场景支持在声明了 `mesh`、`model`（可选配合 `modelMesh` 或 `modelNode`）或根级 `csg` 基本体/组合器的 3D 对象上配置可选的 `skin` 块：
 
 ```yaml
 - id: hip
@@ -507,5 +507,5 @@ components:
 ```
 
 - **字段**：`joints` 按骨骼链顺序列出 1 到 128 个（`sceneformat.MaxSkinJoints`）不重复的场景对象 ID；可选 `radius` 指定米为单位的包络衰减距离（`0` 按网格静止包围盒自动选取）；可选 `subdivisions` 沿蒙皮内置基本体的 Y 轴插入 0 到 256 个（`sceneformat.MaxSkinSubdivisions`）额外环数（`0` 对 `capsule` 和 `cylinder` 默认插入 16 个额外环）。
-- **校验与实例化**：`sceneformat.Parse` / `Validate` 与 `go tool game check` 要求场景版本为 4+，禁止将 `skin` 与 `model`、`gridMap`、`terrain` 或 CSG 组合器子节点混用，拒绝空、重复、未知、自身或后代关节 ID 以及负数/非有限参数，并返回带精确字段路径的 `*sceneformat.FieldError`。通过 `scene:` 实例化包含蒙皮骨骼的场景时，`sceneformat.Resolve` 会自动为该实例内的关节 ID 加上实例前缀。
+- **校验与实例化**：`sceneformat.Parse` / `Validate` 与 `go tool game check` 要求场景版本为 4+，禁止将 `skin` 与 `gridMap`、`terrain` 或 CSG 组合器子节点混用（同时 `scenemodel.Build` 与 `go tool game check` 会拒绝已包含 glTF 蒙皮的 `model`、`modelMesh` 或 `modelNode`），拒绝空、重复、未知、自身或后代关节 ID 以及负数/非有限参数，并返回带精确字段路径的 `*sceneformat.FieldError`。通过 `scene:` 实例化包含蒙皮骨骼的场景时，`sceneformat.Resolve` 会自动为该实例内的关节 ID 加上实例前缀。
 - **运行时变形**：`scenemodel.Build` 将蒙皮对象的静止变换烘焙到世界空间，计算确定性的骨骼线段包络权重与逆绑定矩阵并存入 `Built.Skins`，`scenemodel.Renderer` 在每次 `Prepare` / `PrepareScene` 时同步更新变形网格、阴影、剔除包围盒与拾取包围盒——详见 [`scenemodel`](scenemodel.md#自动包络蒙皮)。
