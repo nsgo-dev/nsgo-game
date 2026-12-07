@@ -171,7 +171,7 @@ func (p *TimelinePlayer) isSelfOrDescendant3D(id, ancestor string) bool {
 		return true
 	}
 	if n, an := p.nodes3D[id], p.nodes3D[ancestor]; n != nil && an != nil {
-		return n.IsDescendantOf(an)
+		return n == an || n.IsDescendantOf(an)
 	}
 	for po := p.docParents[id]; po != nil; po = p.docParents[po.ID] {
 		if po.ID == ancestor {

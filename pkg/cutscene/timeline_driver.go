@@ -124,7 +124,7 @@ func bindDriverTrack(ti int, tr *Track, hasObject func(id string) bool) (driverT
 			continue
 		}
 		if ref, ok := tr.Vars[name]; ok {
-			obj, ch, _ := strings.Cut(ref, ".")
+			obj, ch, _ := splitDriverVarRef(ref)
 			vPath := loaderr.Join(tPath, "vars", name)
 			if isDriverOutOfScope(ch) {
 				return driverTrackRuntime{}, timelineFieldError(vPath, fmt.Sprintf("%s: vars alias %q: driver tracks do not read light or camera parameters", prefix, name))
@@ -153,7 +153,7 @@ func bindDriverTrack(ti int, tr *Track, hasObject func(id string) bool) (driverT
 		if _, used := kinds[alias]; used {
 			continue
 		}
-		obj, _, _ := strings.Cut(tr.Vars[alias], ".")
+		obj, _, _ := splitDriverVarRef(tr.Vars[alias])
 		if !hasObject(obj) {
 			return driverTrackRuntime{}, timelineFieldError(loaderr.Join(tPath, "vars", alias), fmt.Sprintf("%s: vars alias %q: scene has no object %q", prefix, alias, obj))
 		}

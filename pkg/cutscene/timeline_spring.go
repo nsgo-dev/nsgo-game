@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
 // springStepsPerSecond is the rate at which spring tracks advance their simulation, matching anim3d's fixed spring step.
@@ -123,11 +124,18 @@ func (p *TimelinePlayer) springChain3D(root, tip string) ([]string, bool) {
 			nodeIDs[n] = id
 		}
 	}
+	rootNode := p.nodes3D[root]
 	chain := []string{tip}
 	for cur := tip; cur != root; {
 		parent := ""
 		if n := p.nodes3D[cur]; n != nil {
-			parent = nodeIDs[n.Parent()]
+			if par := n.Parent(); par != nil {
+				if rootNode != nil && par == rootNode {
+					parent = root
+				} else {
+					parent = nodeIDs[par]
+				}
+			}
 		}
 		if parent == "" {
 			if po := p.docParents[cur]; po != nil {
@@ -305,16 +313,30 @@ func (p *TimelinePlayer) evalSpring() {
 	}
 }
 
-// springParentID3D returns the ID of id's parent for resolving a spring chain through a Scene3DTarget.Node lookup, or "" when it has none. It takes the parent node's ID from its *sceneformat.ObjectDoc user data or its name (as scenemodel builds them), accepted only when lookup maps that ID back to the same node, and falls back to the scene document's hierarchy.
-func (p *TimelinePlayer) springParentID3D(lookup func(string) *scene3d.Node, id string) string {
-	if n := lookup(id); n != nil {
+// springParentID3D returns the ID of id's parent for resolving a spring chain through Scene3DTarget.Node or Built, or "" when it has none. It takes the parent node's ID from its *sceneformat.ObjectDoc user data or its name when lookup maps it back to the same node, then from Built.NodePath (covering glTF model nodes), and falls back to the scene document's hierarchy.
+func (p *TimelinePlayer) springParentID3D(lookup func(string) *scene3d.Node, built *scenemodel.Built, id string) string {
+	var n *scene3d.Node
+	if lookup != nil {
+		n = lookup(id)
+	}
+	if n == nil && built != nil {
+		n = built.Node(id)
+	}
+	if n != nil {
 		if parent := n.Parent(); parent != nil {
-			candidate := parent.Name
-			if o, ok := parent.UserData.(*sceneformat.ObjectDoc); ok && o != nil {
-				candidate = o.ID
+			if lookup != nil {
+				candidate := parent.Name
+				if o, ok := parent.UserData.(*sceneformat.ObjectDoc); ok && o != nil {
+					candidate = o.ID
+				}
+				if candidate != "" && lookup(candidate) == parent {
+					return candidate
+				}
 			}
-			if candidate != "" && lookup(candidate) == parent {
-				return candidate
+			if built != nil {
+				if candidate := built.NodePath(parent); candidate != "" {
+					return candidate
+				}
 			}
 		}
 	}

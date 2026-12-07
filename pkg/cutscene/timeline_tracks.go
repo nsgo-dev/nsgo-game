@@ -673,6 +673,9 @@ func (p *TimelinePlayer) initExtendedTracks(hasScene bool, nesting *nestingState
 				if !ok {
 					return timelineFieldError(loaderr.Path("tracks", ti, "kind"), fmt.Sprintf("cutscene: track %d: track kind %q is not registered", ti, tr.Kind))
 				}
+				if tr.Target != "" && p.mode3D {
+					p.trackObject3D(tr.Target)
+				}
 				if tr.Target != "" && hasScene && p.docObjects[tr.Target] == nil {
 					return timelineFieldError(loaderr.Path("tracks", ti, "target"), fmt.Sprintf("cutscene: track %d (%s): scene has no target %q", ti, tr.Kind, tr.Target))
 				}

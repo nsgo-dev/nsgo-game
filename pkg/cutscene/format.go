@@ -996,6 +996,9 @@ func checkTrack(ti int, tr *Track, length time.Duration, trackIDs, clipIDs, acto
 			return loaderr.Errorf(loaderr.Join(tPath, "target"), "remove target from tracks that do not target a scene object", "cutscene: track %d (%s): target is not valid on %s tracks", ti, tr.Kind, tr.Kind)
 		}
 	}
+	if err := checkObjectIDPath(loaderr.Join(tPath, "target"), fmt.Sprintf("cutscene: track %d (%s)", ti, tr.Kind), "target", tr.Target); err != nil {
+		return err
+	}
 
 	if tr.Kind != TrackIK && (tr.Upper != "" || tr.Lower != "" || tr.End != "" || len(tr.Limits) > 0 || tr.Solver != "" || tr.Iterations != 0 || tr.Tolerance != 0) {
 		field := "upper"
@@ -1248,14 +1251,23 @@ func checkClip(ti, ci int, tr *Track, cl *Clip, length time.Duration, clipIDs ma
 	if cl.Target != "" && strings.TrimSpace(cl.Target) == "" {
 		return loaderr.Errorf(loaderr.Join(cPath, "target"), "set target to a non-blank scene object id or omit it", "%s: target cannot be blank", prefix)
 	}
+	if err := checkObjectIDPath(loaderr.Join(cPath, "target"), prefix, "target", cl.Target); err != nil {
+		return err
+	}
 	if cl.Path != "" && strings.TrimSpace(cl.Path) == "" {
 		return loaderr.Errorf(loaderr.Join(cPath, "path"), "set path to a non-blank Path3D scene object id or omit it", "%s: path cannot be blank", prefix)
+	}
+	if err := checkObjectIDPath(loaderr.Join(cPath, "path"), prefix, "path", cl.Path); err != nil {
+		return err
 	}
 	if cl.Blend != "" && (isCustom || kind != TrackAnimation) {
 		return loaderr.Errorf(loaderr.Join(cPath, "blend"), "remove blend; it is only valid on animation track clips", "%s (%s): blend is only valid on animation clips", prefix, kind)
 	}
 	if cl.Parent != "" && strings.TrimSpace(cl.Parent) == "" {
 		return loaderr.Errorf(loaderr.Join(cPath, "parent"), "set parent to a non-blank scene object id or omit it", "%s: parent cannot be blank", prefix)
+	}
+	if err := checkObjectIDPath(loaderr.Join(cPath, "parent"), prefix, "parent", cl.Parent); err != nil {
+		return err
 	}
 
 	if isCustom {
@@ -1310,8 +1322,14 @@ func checkSpringTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 	if strings.TrimSpace(tr.Root) == "" {
 		return loaderr.Errorf(loaderr.Join(tPath, "root"), "set root to the first scene object in the spring chain", "cutscene: track %d (spring): requires root", ti)
 	}
+	if err := checkObjectIDPath(loaderr.Join(tPath, "root"), fmt.Sprintf("cutscene: track %d (spring)", ti), "root", tr.Root); err != nil {
+		return err
+	}
 	if strings.TrimSpace(tr.Tip) == "" {
 		return loaderr.Errorf(loaderr.Join(tPath, "tip"), "set tip to the final scene object in the spring chain", "cutscene: track %d (spring): requires tip", ti)
+	}
+	if err := checkObjectIDPath(loaderr.Join(tPath, "tip"), fmt.Sprintf("cutscene: track %d (spring)", ti), "tip", tr.Tip); err != nil {
+		return err
 	}
 	if tr.Root == tr.Tip {
 		return loaderr.Errorf(loaderr.Join(tPath, "tip"), "choose a descendant of root, not the same object", "cutscene: track %d (spring): root and tip must differ", ti)
@@ -1346,6 +1364,9 @@ func checkSpringSettings(path string, ti int, s *SpringSettings) error {
 		cp := loaderr.Join(path, "spring", "colliders", i)
 		if strings.TrimSpace(c.Object) == "" {
 			return loaderr.Errorf(loaderr.Join(cp, "object"), "set the collider scene object id", "cutscene: track %d (spring): collider %d requires object", ti, i)
+		}
+		if err := checkObjectIDPath(loaderr.Join(cp, "object"), fmt.Sprintf("cutscene: track %d (spring) collider %d", ti, i), "object", c.Object); err != nil {
+			return err
 		}
 		if math.IsNaN(float64(c.Radius)) || math.IsInf(float64(c.Radius), 0) || c.Radius < 0 {
 			return loaderr.Errorf(loaderr.Join(cp, "radius"), "set a finite non-negative collider radius", "cutscene: track %d (spring): invalid collider radius %v", ti, c.Radius)
@@ -1547,6 +1568,41 @@ func isDriverIdent(s string) bool {
 	return true
 }
 
+// splitDriverVarRef splits a driver vars reference "<objectID>.<channel>" into its object ID and channel. Splitting from the end allows object IDs and glTF model node names that contain dots (such as "hero/Bone.001.rotX").
+func splitDriverVarRef(ref string) (obj, ch string, ok bool) {
+	last := strings.LastIndexByte(ref, '.')
+	if last <= 0 {
+		return "", "", false
+	}
+	tail := ref[last+1:]
+	if slices.Contains(driverChannels, tail) {
+		return ref[:last], tail, true
+	}
+	if prev := strings.LastIndexByte(ref[:last], '.'); prev > 0 {
+		compField := ref[prev+1:]
+		if isDriverChannel(compField) {
+			return ref[:prev], compField, true
+		}
+	}
+	return "", "", false
+}
+
+// checkObjectIDPath rejects malformed node paths: leading or trailing '/', or a blank segment before the first '/' or after the last '/'. Ordinary object IDs and valid "<objectID>/<nodeName>" or "<objectID>/#<nodeIndex>" paths pass.
+func checkObjectIDPath(fieldPath, prefix, fieldName, id string) error {
+	if id == "" {
+		return nil
+	}
+	if strings.HasPrefix(id, "/") || strings.HasSuffix(id, "/") {
+		return loaderr.Errorf(fieldPath, "write an object ID or <objectID>/<nodeName> (or <objectID>/#<nodeIndex>) without a leading or trailing '/'", "%s: invalid %s %q: node path cannot start or end with '/'", prefix, fieldName, id)
+	}
+	if i := strings.IndexByte(id, '/'); i >= 0 {
+		if strings.TrimSpace(id[:i]) == "" || strings.TrimSpace(id[strings.LastIndexByte(id, '/')+1:]) == "" {
+			return loaderr.Errorf(fieldPath, "write <objectID>/<nodeName> or <objectID>/#<nodeIndex> with non-blank segments", "%s: invalid %s %q: node path has a blank segment", prefix, fieldName, id)
+		}
+	}
+	return nil
+}
+
 // checkDriverTrack checks a driver track's own fields: a target, a known property, an expression with valid syntax and well-formed vars aliases. Binding the expression's names against the scene happens when the player is built.
 func checkDriverTrack(ti int, tr *Track) error {
 	tPath := loaderr.Path("tracks", ti)
@@ -1574,9 +1630,12 @@ func checkDriverTrack(ti int, tr *Track) error {
 			return loaderr.Errorf(vPath, "rename the alias; t, local, self and pi are bound by every driver", "cutscene: track %d (driver): vars alias %q is reserved", ti, alias)
 		}
 		ref := tr.Vars[alias]
-		obj, ch, ok := strings.Cut(ref, ".")
+		obj, ch, ok := splitDriverVarRef(ref)
 		if !ok || strings.TrimSpace(obj) == "" || !isDriverChannel(ch) {
 			return loaderr.Errorf(vPath, "set the alias to <objectID>.<channel>, such as front-hub.rotY", "cutscene: track %d (driver): vars alias %q: %q is not an <objectID>.<channel> reference", ti, alias, ref)
+		}
+		if err := checkObjectIDPath(vPath, fmt.Sprintf("cutscene: track %d (driver) vars alias %q", ti, alias), "object", obj); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -2105,6 +2164,9 @@ func checkIKTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 			if strings.TrimSpace(id) == "" {
 				return loaderr.Errorf(loaderr.Join(tPath, "chain", i), "set a non-blank scene object ID", "cutscene: track %d (ik): chain object %d is blank", ti, i)
 			}
+			if err := checkObjectIDPath(loaderr.Join(tPath, "chain", i), fmt.Sprintf("cutscene: track %d (ik)", ti), fmt.Sprintf("chain[%d]", i), id); err != nil {
+				return err
+			}
 			if seen[id] {
 				return loaderr.Errorf(loaderr.Join(tPath, "chain", i), "name each chain object once", "cutscene: track %d (ik): chain repeats %q", ti, id)
 			}
@@ -2137,6 +2199,9 @@ func checkIKTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 	for i, j := range joints {
 		if strings.TrimSpace(j.id) == "" {
 			return loaderr.Errorf(loaderr.Join(tPath, j.field), fmt.Sprintf("set %s to a scene object id of the ik chain", j.field), "cutscene: track %d (ik): requires %s", ti, j.field)
+		}
+		if err := checkObjectIDPath(loaderr.Join(tPath, j.field), fmt.Sprintf("cutscene: track %d (ik)", ti), j.field, j.id); err != nil {
+			return err
 		}
 		for _, prev := range joints[:i] {
 			if prev.id == j.id {
@@ -2217,6 +2282,9 @@ func checkSplineIKTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 	for i, id := range tr.Chain {
 		if strings.TrimSpace(id) == "" {
 			return loaderr.Errorf(loaderr.Join(tPath, "chain", i), "set each chain entry to a scene object id", "cutscene: track %d (splineik): chain[%d] is blank", ti, i)
+		}
+		if err := checkObjectIDPath(loaderr.Join(tPath, "chain", i), fmt.Sprintf("cutscene: track %d (splineik)", ti), fmt.Sprintf("chain[%d]", i), id); err != nil {
+			return err
 		}
 		if j := slices.Index(tr.Chain[:i], id); j >= 0 {
 			return loaderr.Errorf(loaderr.Join(tPath, "chain", i), "name each chain object once", "cutscene: track %d (splineik): chain[%d] %q is also chain[%d]", ti, i, id, j)
@@ -2327,6 +2395,9 @@ func checkStretchTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 	}
 	if strings.TrimSpace(tr.Object) == "" {
 		return loaderr.Errorf(loaderr.Join(tPath, "object"), "set object to the scene object id this stretch track drives", "cutscene: track %d (stretch): requires object", ti)
+	}
+	if err := checkObjectIDPath(loaderr.Join(tPath, "object"), fmt.Sprintf("cutscene: track %d (stretch)", ti), "object", tr.Object); err != nil {
+		return err
 	}
 	switch tr.Axis {
 	case "", "x", "y", "z", "-x", "-y", "-z":

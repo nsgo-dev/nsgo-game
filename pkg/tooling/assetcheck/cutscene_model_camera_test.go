@@ -101,10 +101,10 @@ tracks:
 		got = append(got, p.String())
 	}
 	want := []string{
-		`cutscenes/shots.cutscene.yaml:27: cutscene camera target "enemy_1/body/Dup": scene "scenes/keep.scene.yaml" has no object "enemy_1/body/Dup"`,
-		`cutscenes/shots.cutscene.yaml:32: cutscene camera target "sub/ShotCam": scene "scenes/keep.scene.yaml" has no object "sub/ShotCam"`,
-		`cutscenes/shots.cutscene.yaml:37: cutscene camera target "enemy_1/body/Missing": scene "scenes/keep.scene.yaml" has no object "enemy_1/body/Missing"`,
-		`cutscenes/shots.cutscene.yaml:42: cutscene camera target "enemy_1/body/AltCam": scene "scenes/keep.scene.yaml" has no object "enemy_1/body/AltCam"`,
+		`cutscenes/shots.cutscene.yaml:27: cutscene camera target "enemy_1/body/Dup": model of "enemy_1/body" in scene "scenes/keep.scene.yaml" has multiple nodes named "Dup" (use "enemy_1/body/#1" or "enemy_1/body/#2")`,
+		`cutscenes/shots.cutscene.yaml:32: cutscene camera target "sub/ShotCam": model of "sub" in scene "scenes/keep.scene.yaml" has no node "ShotCam" (nearest: "Inner")`,
+		`cutscenes/shots.cutscene.yaml:37: cutscene camera target "enemy_1/body/Missing": model of "enemy_1/body" in scene "scenes/keep.scene.yaml" has no node "Missing" (nearest: "Rig", "Inner", "ShotCam")`,
+		`cutscenes/shots.cutscene.yaml:42: cutscene camera target "enemy_1/body/AltCam": model of "enemy_1/body" in scene "scenes/keep.scene.yaml" has no node "AltCam" (nearest: "ShotCam", "Inner", "Rig")`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)

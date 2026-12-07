@@ -3,6 +3,7 @@ package cutscene
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -232,8 +233,20 @@ func (p *TimelinePlayer) checkParentDecomposable(ti, ci int, cl *Clip, childID s
 // checkParentTrackCycles refuses any simultaneous cycle formed by active parent tracks together with the scene's authored hierarchy.
 func (p *TimelinePlayer) checkParentTrackCycles() error {
 	nodeToID := make(map[*scene3d.Node]string, len(p.nodes3D))
-	for id, n := range p.nodes3D {
-		nodeToID[n] = id
+	for _, id := range slices.Sorted(maps.Keys(p.nodes3D)) {
+		if n := p.nodes3D[id]; n != nil {
+			if _, exists := nodeToID[n]; !exists {
+				nodeToID[n] = id
+			}
+		}
+	}
+	canon := func(id string) string {
+		if n := p.nodes3D[id]; n != nil {
+			if cid, ok := nodeToID[n]; ok {
+				return cid
+			}
+		}
+		return id
 	}
 	authoredParentID := func(id string) string {
 		if n := p.nodes3D[id]; n != nil {
@@ -245,7 +258,7 @@ func (p *TimelinePlayer) checkParentTrackCycles() error {
 			return ""
 		}
 		if po := p.docParents[id]; po != nil {
-			return po.ID
+			return canon(po.ID)
 		}
 		return ""
 	}
@@ -278,13 +291,14 @@ func (p *TimelinePlayer) checkParentTrackCycles() error {
 					break
 				}
 				if at < end || (at == p.length && end == p.length) {
-					child := rt.track.Target
+					child := canon(rt.track.Target)
+					parentCanon := canon(cl.Parent)
 					seen := make(map[string]bool)
-					for cur := cl.Parent; cur != "" && !seen[cur]; {
+					for cur := parentCanon; cur != "" && !seen[cur]; {
 						if cur == child {
 							return timelineFieldError(
 								loaderr.Path("tracks", rt.trackIndex, "clips", ci, "parent"),
-								fmt.Sprintf("cutscene: track %d clip %d (%s): parent %q forms a cycle with target %q", rt.trackIndex, ci, clipLabelForErr(cl, ci), cl.Parent, child),
+								fmt.Sprintf("cutscene: track %d clip %d (%s): parent %q forms a cycle with target %q", rt.trackIndex, ci, clipLabelForErr(cl, ci), cl.Parent, rt.track.Target),
 							)
 						}
 						seen[cur] = true
@@ -294,7 +308,7 @@ func (p *TimelinePlayer) checkParentTrackCycles() error {
 							cur = authoredParentID(cur)
 						}
 					}
-					dynamicParent[child] = cl.Parent
+					dynamicParent[child] = parentCanon
 					break
 				}
 			}

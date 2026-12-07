@@ -387,14 +387,22 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 		}
 	}
 
-	// Resolve any custom Node lookups for referenced IDs.
-	if s3 != nil && s3.Node != nil {
+	// Resolve custom Node lookups and default model node paths (<objectID>/<nodeName>, <objectID>/#<nodeIndex>) for referenced IDs.
+	if s3 != nil && (s3.Node != nil || s3.Built != nil) {
 		resolveID := func(id string) {
 			if id == "" {
 				return
 			}
-			if n := s3.Node(id); n != nil {
-				p.registerNode3D(id, n)
+			if s3.Node != nil {
+				if n := s3.Node(id); n != nil {
+					p.registerNode3D(id, n)
+					return
+				}
+			}
+			if s3.Built != nil && p.nodes3D[id] == nil {
+				if n := s3.Built.Node(id); n != nil {
+					p.registerNode3D(id, n)
+				}
 			}
 		}
 		for ti := range p.c.Tracks {
@@ -423,9 +431,22 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 				resolveID(tr.Root)
 				resolveID(tr.Tip)
 				// The track names only root and tip, so walk up from tip and resolve the joints between them too; springChain3D needs every joint registered to find the chain through node parents, and evalSpring rotates only registered nodes.
+				rootNode := p.nodes3D[tr.Root]
+				seenSpring := map[string]bool{tr.Tip: true}
 				for cur := tr.Tip; cur != "" && cur != tr.Root; {
-					cur = p.springParentID3D(s3.Node, cur)
-					resolveID(cur)
+					if curNode := p.nodes3D[cur]; curNode != nil && rootNode != nil && curNode == rootNode {
+						break
+					}
+					next := p.springParentID3D(s3.Node, s3.Built, cur)
+					if next == "" || seenSpring[next] {
+						break
+					}
+					seenSpring[next] = true
+					if nextNode := p.lookupNode3D(next); nextNode != nil && rootNode != nil && nextNode == rootNode {
+						break
+					}
+					resolveID(next)
+					cur = next
 				}
 				if tr.Spring != nil {
 					for _, c := range tr.Spring.Colliders {
@@ -1352,15 +1373,33 @@ func (p *TimelinePlayer) reset3D() {
 	p.hasCam3DPose = false
 }
 
-// trackObject3D prepares id as an animation or activation target in 3D mode. It resolves the node through Scene3DTarget.Node (which takes precedence over Built.Objects), gives a node with no scene object a private ObjectDoc built from its local transform so animation tracks see the same properties as on scene objects, and snapshots the object and the node's visibility for Reset.
+// lookupNode3D resolves id through Scene3DTarget.Node (when set, taking precedence) and then through Scene3DTarget.Built.Node (covering scene objects and "<objectID>/<nodeName>" / "<objectID>/#<nodeIndex>" glTF model node paths).
+func (p *TimelinePlayer) lookupNode3D(id string) *scene3d.Node {
+	if id == "" {
+		return nil
+	}
+	s3 := p.target.Scene3D
+	if s3 == nil {
+		return nil
+	}
+	if s3.Node != nil {
+		if n := s3.Node(id); n != nil {
+			return n
+		}
+	}
+	if s3.Built != nil {
+		return s3.Built.Node(id)
+	}
+	return nil
+}
+
+// trackObject3D prepares id as an animation, activation, driver or custom target in 3D mode. It resolves the node through Scene3DTarget.Node (taking precedence) or Built.Node (including glTF model node paths), gives a node with no scene object a private ObjectDoc built from its local transform so animation and driver tracks see the same properties as on scene objects, and snapshots the object and the node's visibility for Reset.
 func (p *TimelinePlayer) trackObject3D(id string) {
 	if id == "" {
 		return
 	}
-	if s3 := p.target.Scene3D; s3 != nil && s3.Node != nil {
-		if n := s3.Node(id); n != nil && n != p.nodes3D[id] {
-			p.registerNode3D(id, n)
-		}
+	if n := p.lookupNode3D(id); n != nil && n != p.nodes3D[id] {
+		p.registerNode3D(id, n)
 	}
 	n := p.nodes3D[id]
 	if n != nil {
@@ -1375,6 +1414,9 @@ func (p *TimelinePlayer) trackObject3D(id string) {
 	if o == nil && n != nil {
 		o = objectDocFromTransform3D(id, p.initNodes3D[id])
 		p.docObjects[id] = o
+		if _, exists := p.initDoc3D[id]; !exists {
+			p.initDoc3D[id] = newDocPose3D(o)
+		}
 	}
 	if o != nil && p.initObjects[id] == nil {
 		p.initObjects[id] = snapshotObjectDoc(o)

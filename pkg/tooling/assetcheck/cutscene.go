@@ -1,8 +1,10 @@
 package assetcheck
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"path"
 	"slices"
@@ -25,10 +27,27 @@ type l10nIndex struct {
 	keys   map[string]bool
 }
 
+type modelNodeInfo struct {
+	index     int
+	name      string
+	parent    int // parent glTF node index among built nodes, or -1 if direct child of the scene object
+	scale     [3]float32
+	hasCamera bool
+}
+
+type modelNodeIndex struct {
+	nodes        map[int]*modelNodeInfo
+	byName       map[string][]int
+	docNodeCount int
+	uniqueNames  []string
+	allIndices   []int
+}
+
 type sceneObjInfo struct {
 	hasCamera    bool
 	modelCameras map[string]bool
 	model        bool
+	modelNodes   *modelNodeIndex
 	hasPath3D    bool
 	modelPath    string
 	hasRagdoll3D bool
@@ -43,6 +62,413 @@ type sceneCutsceneInfo struct {
 	is3D      bool
 	hasBody3D bool
 	objects   map[string]sceneObjInfo
+}
+
+type resolvedTarget struct {
+	ok               bool
+	canonical        string
+	parent           string
+	scale            [3]float32
+	isModelNode      bool
+	obj              sceneObjInfo
+	hasCamera        bool
+	modelObjID       string
+	nodeRef          string
+	ambiguousIndices []int
+	nearest          []string
+}
+
+func parseModelNodeIndex(ref string) (int, bool) {
+	if len(ref) < 2 || ref[0] != '#' {
+		return -1, false
+	}
+	digits := ref[1:]
+	idx, err := strconv.Atoi(digits)
+	if err != nil || idx < 0 || strconv.Itoa(idx) != digits {
+		return -1, false
+	}
+	return idx, true
+}
+
+// resolve looks up id in s: first as a scene object ID, then as a glTF model node path "<objectID>/<nodeName>" or "<objectID>/#<nodeIndex>" (trying the longest object ID first so instanced scene object IDs containing '/' and node names containing '/' both work).
+func (s *sceneCutsceneInfo) resolve(id string) resolvedTarget {
+	if s == nil || id == "" {
+		return resolvedTarget{}
+	}
+	if o, ok := s.objects[id]; ok {
+		return resolvedTarget{
+			ok:        true,
+			canonical: id,
+			parent:    o.parent,
+			scale:     o.scale,
+			obj:       o,
+			hasCamera: o.hasCamera,
+		}
+	}
+	for i := len(id) - 1; i > 0; i-- {
+		if id[i] != '/' {
+			continue
+		}
+		prefix, suffix := id[:i], id[i+1:]
+		if suffix == "" {
+			continue
+		}
+		o, ok := s.objects[prefix]
+		if !ok || !o.model || o.modelNodes == nil {
+			continue
+		}
+		idx := o.modelNodes
+		if ni, isIdx := parseModelNodeIndex(suffix); isIdx {
+			if mn := idx.nodes[ni]; mn != nil {
+				parent := prefix
+				if mn.parent >= 0 {
+					parent = fmt.Sprintf("%s/#%d", prefix, mn.parent)
+				}
+				return resolvedTarget{
+					ok:          true,
+					canonical:   fmt.Sprintf("%s/#%d", prefix, ni),
+					parent:      parent,
+					scale:       mn.scale,
+					isModelNode: true,
+					hasCamera:   mn.hasCamera,
+				}
+			}
+			return resolvedTarget{
+				modelObjID: prefix,
+				nodeRef:    suffix,
+				nearest:    nearestModelNodeNames(idx, suffix),
+			}
+		}
+		matches := idx.byName[suffix]
+		if len(matches) == 1 {
+			ni := matches[0]
+			mn := idx.nodes[ni]
+			parent := prefix
+			if mn.parent >= 0 {
+				parent = fmt.Sprintf("%s/#%d", prefix, mn.parent)
+			}
+			return resolvedTarget{
+				ok:          true,
+				canonical:   fmt.Sprintf("%s/#%d", prefix, ni),
+				parent:      parent,
+				scale:       mn.scale,
+				isModelNode: true,
+				hasCamera:   mn.hasCamera,
+			}
+		}
+		if len(matches) > 1 {
+			return resolvedTarget{
+				modelObjID:       prefix,
+				nodeRef:          suffix,
+				ambiguousIndices: matches,
+			}
+		}
+		return resolvedTarget{
+			modelObjID: prefix,
+			nodeRef:    suffix,
+			nearest:    nearestModelNodeNames(idx, suffix),
+		}
+	}
+	return resolvedTarget{}
+}
+
+// parentOf returns the canonical parent key of canonical (a scene object ID or "<objID>/#<index>"), or "" at the top of a layer.
+func (s *sceneCutsceneInfo) parentOf(canonical string) string {
+	if s == nil || canonical == "" {
+		return ""
+	}
+	if o, ok := s.objects[canonical]; ok {
+		return o.parent
+	}
+	if res := s.resolve(canonical); res.ok {
+		return res.parent
+	}
+	return ""
+}
+
+// scaleOf returns the local scale of canonical (a scene object ID or "<objID>/#<index>").
+func (s *sceneCutsceneInfo) scaleOf(canonical string) [3]float32 {
+	if s == nil || canonical == "" {
+		return [3]float32{1, 1, 1}
+	}
+	if o, ok := s.objects[canonical]; ok {
+		return o.scale
+	}
+	if res := s.resolve(canonical); res.ok {
+		return res.scale
+	}
+	return [3]float32{1, 1, 1}
+}
+
+// isSelfOrDescendant reports whether canonical key child is ancestor or lies below it in the scene and model node hierarchy.
+func (s *sceneCutsceneInfo) isSelfOrDescendant(child, ancestor string) bool {
+	seen := make(map[string]bool)
+	for cur := child; cur != "" && !seen[cur]; cur = s.parentOf(cur) {
+		if cur == ancestor {
+			return true
+		}
+		seen[cur] = true
+	}
+	return false
+}
+
+func nearestModelNodeNames(idx *modelNodeIndex, query string) []string {
+	if idx == nil {
+		return nil
+	}
+	const maxSuggestions = 3
+	if len(idx.uniqueNames) == 0 {
+		n := min(maxSuggestions, len(idx.allIndices))
+		out := make([]string, n)
+		for i := range n {
+			out[i] = fmt.Sprintf("#%d", idx.allIndices[i])
+		}
+		return out
+	}
+	type scored struct {
+		name      string
+		dist      int
+		noSubstr  bool
+	}
+	qLower := strings.ToLower(query)
+	cands := make([]scored, 0, len(idx.uniqueNames))
+	for _, name := range idx.uniqueNames {
+		cLower := strings.ToLower(name)
+		d := nodeNameEditDistance(qLower, cLower)
+		sub := len(qLower) >= 2 && (strings.Contains(cLower, qLower) || strings.Contains(qLower, cLower))
+		cands = append(cands, scored{name: name, dist: d, noSubstr: !sub})
+	}
+	slices.SortFunc(cands, func(a, b scored) int {
+		if c := cmp.Compare(a.dist, b.dist); c != 0 {
+			return c
+		}
+		if a.noSubstr != b.noSubstr {
+			if !a.noSubstr {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.name, b.name)
+	})
+	n := min(maxSuggestions, len(cands))
+	out := make([]string, n)
+	for i := range n {
+		out[i] = cands[i].name
+	}
+	return out
+}
+
+// nodeNameEditDistance returns the optimal string alignment distance between a and b, counting insertions, deletions, substitutions and adjacent transpositions as 1 edit each.
+func nodeNameEditDistance(a, b string) int {
+	if a == b {
+		return 0
+	}
+	ra, rb := []rune(a), []rune(b)
+	la, lb := len(ra), len(rb)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev2 := make([]int, lb+1)
+	prev := make([]int, lb+1)
+	curr := make([]int, lb+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		curr[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			d := min(prev[j]+1, min(curr[j-1]+1, prev[j-1]+cost))
+			if i > 1 && j > 1 && ra[i-1] == rb[j-2] && ra[i-2] == rb[j-1] {
+				d = min(d, prev2[j-2]+1)
+			}
+			curr[j] = d
+		}
+		prev2, prev, curr = prev, curr, prev2
+	}
+	return prev[lb]
+}
+
+func (c *checker) reportMissingTarget(p string, line int, label, id, scene string, res resolvedTarget) {
+	if res.modelObjID == "" {
+		c.problem(p, line, "%s %q: scene %q has no object %q", label, id, scene, id)
+		return
+	}
+	if len(res.ambiguousIndices) > 0 {
+		alts := make([]string, len(res.ambiguousIndices))
+		for i, ni := range res.ambiguousIndices {
+			alts[i] = fmt.Sprintf("%q", fmt.Sprintf("%s/#%d", res.modelObjID, ni))
+		}
+		c.problem(p, line, "%s %q: model of %q in scene %q has multiple nodes named %q (use %s)", label, id, res.modelObjID, scene, res.nodeRef, strings.Join(alts, " or "))
+		return
+	}
+	if len(res.nearest) > 0 {
+		quoted := make([]string, len(res.nearest))
+		for i, name := range res.nearest {
+			quoted[i] = fmt.Sprintf("%q", name)
+		}
+		c.problem(p, line, "%s %q: model of %q in scene %q has no node %q (nearest: %s)", label, id, res.modelObjID, scene, res.nodeRef, strings.Join(quoted, ", "))
+		return
+	}
+	c.problem(p, line, "%s %q: model of %q in scene %q has no node %q", label, id, res.modelObjID, scene, res.nodeRef)
+}
+
+func gltfNodeIsJoint(model *gltf.Document, ni int) bool {
+	for si := range model.Skins {
+		if slices.Contains(model.Skins[si].Joints, ni) {
+			return true
+		}
+	}
+	return false
+}
+
+func gltfConsumedLODSiblings(doc *gltf.Document, siblings []int) map[int]bool {
+	type cand struct {
+		idx   int
+		level int
+	}
+	byBase := make(map[string][]cand)
+	var order []string
+	for _, ni := range siblings {
+		if ni < 0 || ni >= len(doc.Nodes) {
+			continue
+		}
+		gn := &doc.Nodes[ni]
+		if gn.Name == "" || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) {
+			continue
+		}
+		base, lv, ok := gltf.ParseLODNodeName(gn.Name)
+		if !ok {
+			base = gn.Name
+			lv = 0
+		}
+		if _, exists := byBase[base]; !exists {
+			order = append(order, base)
+		}
+		byBase[base] = append(byBase[base], cand{idx: ni, level: lv})
+	}
+	var consumed map[int]bool
+	for _, base := range order {
+		cands := byBase[base]
+		if len(cands) < 2 {
+			continue
+		}
+		hasSuffixed := false
+		for _, cd := range cands {
+			if _, _, ok := gltf.ParseLODNodeName(doc.Nodes[cd.idx].Name); ok {
+				hasSuffixed = true
+				break
+			}
+		}
+		if !hasSuffixed {
+			continue
+		}
+		slices.SortStableFunc(cands, func(a, b cand) int { return cmp.Compare(a.level, b.level) })
+		var levels []cand
+		for _, cd := range cands {
+			if len(levels) > 0 && levels[len(levels)-1].level == cd.level {
+				continue
+			}
+			levels = append(levels, cd)
+		}
+		if len(levels) < 2 {
+			continue
+		}
+		if consumed == nil {
+			consumed = make(map[int]bool)
+		}
+		for _, cd := range levels[1:] {
+			consumed[cd.idx] = true
+		}
+	}
+	return consumed
+}
+
+// buildModelNodeIndex mirrors scenemodel.Build's traversal of model for an object with modelNode (empty for the whole active scene), recording every child scene3d node that Build creates in Built.Models.
+func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex {
+	idx := &modelNodeIndex{
+		nodes:        make(map[int]*modelNodeInfo),
+		byName:       make(map[string][]int),
+		docNodeCount: len(model.Nodes),
+	}
+	seen := make(map[int]bool)
+	var walk func(ni, parent int, emitSelf bool)
+	walk = func(ni, parent int, emitSelf bool) {
+		if ni < 0 || ni >= len(model.Nodes) || seen[ni] {
+			return
+		}
+		seen[ni] = true
+		gn := &model.Nodes[ni]
+		nextParent := parent
+		if emitSelf {
+			tr := gn.Transform()
+			name := strings.TrimSpace(gn.Name)
+			idx.nodes[ni] = &modelNodeInfo{
+				index:     ni,
+				name:      name,
+				parent:    parent,
+				scale:     [3]float32{tr.Scale.X, tr.Scale.Y, tr.Scale.Z},
+				hasCamera: gn.Camera >= 0 && gn.Camera < len(model.Cameras),
+			}
+			if name != "" {
+				idx.byName[name] = append(idx.byName[name], ni)
+			}
+			nextParent = ni
+		}
+		childConsumed := gltfConsumedLODSiblings(model, gn.Children)
+		for _, ch := range gn.Children {
+			if childConsumed[ch] {
+				continue
+			}
+			walk(ch, nextParent, true)
+		}
+	}
+	if modelNode != "" {
+		for ni := range model.Nodes {
+			if model.Nodes[ni].Name == modelNode {
+				walk(ni, -1, gltfNodeIsJoint(model, ni))
+				break
+			}
+		}
+	} else {
+		var roots []int
+		si := model.Scene
+		if si < 0 || si >= len(model.Scenes) {
+			si = 0
+		}
+		if si < len(model.Scenes) {
+			roots = model.Scenes[si].Roots
+		} else {
+			for i := range model.Nodes {
+				if model.Nodes[i].Parent < 0 {
+					roots = append(roots, i)
+				}
+			}
+		}
+		consumed := gltfConsumedLODSiblings(model, roots)
+		for _, r := range roots {
+			if consumed[r] {
+				continue
+			}
+			walk(r, -1, true)
+		}
+	}
+	idx.allIndices = slices.Sorted(maps.Keys(idx.nodes))
+	for name, indices := range idx.byName {
+		slices.Sort(indices)
+		idx.byName[name] = indices
+		if len(indices) == 1 {
+			idx.uniqueNames = append(idx.uniqueNames, name)
+		}
+	}
+	slices.Sort(idx.uniqueNames)
+	return idx
 }
 
 // hasModelCamera reports whether target names a camera on a glTF node of a model object, written "<object>/<node>" as scenemodel registers it. An object from an instanced scene has an ID with a '/' in it ("<instance>/<id>") and a glTF node name may contain one too, so every split is tried, the longest object ID first.
@@ -172,8 +598,8 @@ func (c *checker) checkCutscene(p string) {
 		switch tr.Kind {
 		case cutscene.TrackActor:
 			if sInfo != nil {
-				if _, ok := sInfo.objects[tr.Target]; !ok {
-					c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene actor target %q: scene %q has no object %q", tr.Target, doc.Scene, tr.Target)
+				if res := sInfo.resolve(tr.Target); !res.ok {
+					c.reportMissingTarget(p, lineAt("tracks", tIdx, "target"), "cutscene actor target", tr.Target, doc.Scene, res)
 				}
 			}
 			for ci := range tr.Clips {
@@ -196,14 +622,13 @@ func (c *checker) checkCutscene(p string) {
 				cIdx := strconv.Itoa(ci)
 				checkClipDim(tIdx, cIdx, cl, ci)
 				if cl.Target != "" && sInfo != nil {
-					obj, exists := sInfo.objects[cl.Target]
-					if !exists && cl.Action == cutscene.ActionUseCamera && sInfo.hasModelCamera(cl.Target) {
-						exists = true
-						obj = sceneObjInfo{hasCamera: true}
+					res := sInfo.resolve(cl.Target)
+					if !res.ok && cl.Action == cutscene.ActionUseCamera && sInfo.hasModelCamera(cl.Target) {
+						res = resolvedTarget{ok: true, hasCamera: true}
 					}
-					if !exists {
-						c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene camera target %q: scene %q has no object %q", cl.Target, doc.Scene, cl.Target)
-					} else if cl.Action == cutscene.ActionUseCamera && !obj.hasCamera {
+					if !res.ok {
+						c.reportMissingTarget(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene camera target", cl.Target, doc.Scene, res)
+					} else if cl.Action == cutscene.ActionUseCamera && !res.hasCamera {
 						c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: useCamera target %q in scene %q is not a 3D camera object", cutsceneClipName(cl, ci), cl.Target, doc.Scene)
 					}
 				}
@@ -241,24 +666,23 @@ func (c *checker) checkCutscene(p string) {
 			}
 		case cutscene.TrackActivation:
 			if sInfo != nil {
-				if _, ok := sInfo.objects[tr.Target]; !ok {
-					c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene activation target %q: scene %q has no object %q", tr.Target, doc.Scene, tr.Target)
+				if res := sInfo.resolve(tr.Target); !res.ok {
+					c.reportMissingTarget(p, lineAt("tracks", tIdx, "target"), "cutscene activation target", tr.Target, doc.Scene, res)
 				}
 			}
 		case cutscene.TrackAnimation:
-			var animObj sceneObjInfo
-			animObjExists := false
+			var animRes resolvedTarget
 			if sInfo != nil {
-				animObj, animObjExists = sInfo.objects[tr.Target]
-				if !animObjExists {
-					c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene animation target %q: scene %q has no object %q", tr.Target, doc.Scene, tr.Target)
+				animRes = sInfo.resolve(tr.Target)
+				if !animRes.ok {
+					c.reportMissingTarget(p, lineAt("tracks", tIdx, "target"), "cutscene animation target", tr.Target, doc.Scene, animRes)
 				}
 			}
 			for ci := range tr.Clips {
 				cl := &tr.Clips[ci]
 				cIdx := strconv.Itoa(ci)
 				if cl.GLTFClip != "" {
-					if animObjExists && animObj.modelPath == "" {
+					if animRes.ok && (animRes.isModelNode || animRes.obj.modelPath == "") {
 						c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "gltfClip"), "cutscene gltfClip %q: target %q in scene %q is not a model object", cl.GLTFClip, tr.Target, doc.Scene)
 					}
 					continue
@@ -276,8 +700,8 @@ func (c *checker) checkCutscene(p string) {
 							if sInfo != nil {
 								for _, atr := range anim.Tracks {
 									if atr.Target != "" {
-										if _, exists := sInfo.objects[atr.Target]; !exists {
-											c.problem(p, line, "cutscene animation %q target %q: scene %q has no object %q", cl.Animation, atr.Target, doc.Scene, atr.Target)
+										if res := sInfo.resolve(atr.Target); !res.ok {
+											c.reportMissingTarget(p, line, fmt.Sprintf("cutscene animation %q target", cl.Animation), atr.Target, doc.Scene, res)
 										}
 									}
 								}
@@ -285,6 +709,10 @@ func (c *checker) checkCutscene(p string) {
 						}
 					}
 				}
+			}
+		case cutscene.TrackAim:
+			if sInfo != nil {
+				c.checkAimTrack(p, doc.Scene, sInfo, tr, tIdx, lineAt)
 			}
 		case cutscene.TrackCopy:
 			if sInfo != nil {
@@ -320,16 +748,16 @@ func (c *checker) checkCutscene(p string) {
 			}
 		case cutscene.TrackControl:
 			if tr.Target != "" && sInfo != nil {
-				if _, ok := sInfo.objects[tr.Target]; !ok {
-					c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene control target %q: scene %q has no object %q", tr.Target, doc.Scene, tr.Target)
+				if res := sInfo.resolve(tr.Target); !res.ok {
+					c.reportMissingTarget(p, lineAt("tracks", tIdx, "target"), "cutscene control target", tr.Target, doc.Scene, res)
 				}
 			}
 			for ci := range tr.Clips {
 				cl := &tr.Clips[ci]
 				cIdx := strconv.Itoa(ci)
 				if cl.Target != "" && sInfo != nil {
-					if _, ok := sInfo.objects[cl.Target]; !ok {
-						c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene control target %q: scene %q has no object %q", cl.Target, doc.Scene, cl.Target)
+					if res := sInfo.resolve(cl.Target); !res.ok {
+						c.reportMissingTarget(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene control target", cl.Target, doc.Scene, res)
 					}
 				}
 				if cl.Cutscene != "" {
@@ -368,8 +796,8 @@ func (c *checker) checkCutscene(p string) {
 			}
 		default:
 			if !cutscene.IsBuiltinTrackKind(tr.Kind) && tr.Target != "" && sInfo != nil {
-				if _, ok := sInfo.objects[tr.Target]; !ok {
-					c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene %s target %q: scene %q has no object %q", tr.Kind, tr.Target, doc.Scene, tr.Target)
+				if res := sInfo.resolve(tr.Target); !res.ok {
+					c.reportMissingTarget(p, lineAt("tracks", tIdx, "target"), fmt.Sprintf("cutscene %s target", tr.Kind), tr.Target, doc.Scene, res)
 				}
 			}
 		}
@@ -378,15 +806,41 @@ func (c *checker) checkCutscene(p string) {
 		c.checkParentTrackCycles(p, doc, sInfo, lineAt)
 	}
 	if sInfo != nil {
-		c.checkDriverTracks(p, data, doc, sInfo)
+		c.checkDriverTracks(p, data, doc, sInfo, lineAt)
 	}
 }
 
 // checkDriverTracks binds the cutscene's driver tracks against its scene as cutscene.NewTimelinePlayer does (objects named by target, expr and vars, a number-valued expression and no dependency cycle) and reports the first problem at its field.
-func (c *checker) checkDriverTracks(p string, data []byte, doc cutscene.Cutscene, sInfo *sceneCutsceneInfo) {
+func (c *checker) checkDriverTracks(p string, data []byte, doc cutscene.Cutscene, sInfo *sceneCutsceneInfo, lineAt func(...string) int) {
+	// Report unknown model node paths with nearest existing node names before binding driver tracks.
+	reportedModelNode := false
+	for ti := range doc.Tracks {
+		tr := &doc.Tracks[ti]
+		if tr.Kind != cutscene.TrackDriver {
+			continue
+		}
+		tIdx := strconv.Itoa(ti)
+		if res := sInfo.resolve(tr.Target); !res.ok && res.modelObjID != "" {
+			c.reportMissingTarget(p, lineAt("tracks", tIdx, "target"), "cutscene driver target", tr.Target, doc.Scene, res)
+			reportedModelNode = true
+		}
+		for _, alias := range slices.Sorted(maps.Keys(tr.Vars)) {
+			ref := tr.Vars[alias]
+			obj := driverVarRefObject(ref)
+			if obj == "" {
+				continue
+			}
+			if res := sInfo.resolve(obj); !res.ok && res.modelObjID != "" {
+				c.reportMissingTarget(p, lineAt("tracks", tIdx, "vars", alias), fmt.Sprintf("cutscene driver vars alias %q target", alias), obj, doc.Scene, res)
+				reportedModelNode = true
+			}
+		}
+	}
+	if reportedModelNode {
+		return
+	}
 	err := cutscene.CheckDriverTracks(doc, func(id string) bool {
-		_, ok := sInfo.objects[id]
-		return ok
+		return sInfo.resolve(id).ok
 	})
 	if err == nil {
 		return
@@ -396,6 +850,55 @@ func (c *checker) checkDriverTracks(p string, data []byte, doc cutscene.Cutscene
 		line, _ = loaderr.FindField(data, le.Field)
 	}
 	c.problem(p, max(line, 1), "%v (scene %q)", err, doc.Scene)
+}
+
+func driverVarRefObject(ref string) string {
+	last := strings.LastIndexByte(ref, '.')
+	if last <= 0 {
+		return ""
+	}
+	switch ref[last+1:] {
+	case "x", "y", "posZ", "originX", "originY", "rotation", "rotX", "rotY", "rotZ", "scaleX", "scaleY", "scaleZ", "alpha":
+		return ref[:last]
+	}
+	if prev := strings.LastIndexByte(ref[:last], '.'); prev > 0 {
+		return ref[:prev]
+	}
+	return ""
+}
+
+// checkAimTrack checks an aim track against its cutscene's scene: the scene is a version 4+ 3D scene, target and every clip's target exist, and no clip's target is target or a descendant of it.
+func (c *checker) checkAimTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cutscene.Track, tIdx string, lineAt func(...string) int) {
+	if sInfo.version < 4 {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene aim track: aim tracks require a version 4+ 3D scene, but %q is version %d", scene, sInfo.version)
+		return
+	}
+	if !sInfo.is3D {
+		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene aim track: aim tracks cannot run in 2D scene %q", scene)
+		return
+	}
+	targetRes := sInfo.resolve(tr.Target)
+	if !targetRes.ok {
+		c.reportMissingTarget(p, lineAt("tracks", tIdx, "target"), "cutscene aim target", tr.Target, scene, targetRes)
+	}
+	for ci := range tr.Clips {
+		cl := &tr.Clips[ci]
+		if cl.Target == "" {
+			continue
+		}
+		cIdx := strconv.Itoa(ci)
+		goalRes := sInfo.resolve(cl.Target)
+		if !goalRes.ok {
+			c.reportMissingTarget(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene aim target", cl.Target, scene, goalRes)
+			continue
+		}
+		if !targetRes.ok {
+			continue
+		}
+		if sInfo.isSelfOrDescendant(goalRes.canonical, targetRes.canonical) {
+			c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: aim target %q is the object or a descendant of %q", cutsceneClipName(cl, ci), cl.Target, tr.Target)
+		}
+	}
 }
 
 // checkIKTrack checks an ik track against its cutscene's scene: the scene is a version 4+ 3D scene, the named joints exist and form a direct-child chain, and every clip's target exists and is not part of the chain or below it.
@@ -421,20 +924,23 @@ func (c *checker) checkIKTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cu
 			fields[i] = "chain[" + strconv.Itoa(i) + "]"
 		}
 	}
+	resolved := make([]resolvedTarget, len(chain))
 	for i, id := range chain {
 		field := fields[i]
 		lineField := []string{field}
 		if len(tr.Chain) > 0 {
 			lineField = []string{"chain", strconv.Itoa(i)}
 		}
-		if _, ok := sInfo.objects[id]; !ok {
-			c.problem(p, lineAt(append([]string{"tracks", tIdx}, lineField...)...), "cutscene ik %s %q: scene %q has no object %q", field, id, scene, id)
+		res := sInfo.resolve(id)
+		resolved[i] = res
+		if !res.ok {
+			c.reportMissingTarget(p, lineAt(append([]string{"tracks", tIdx}, lineField...)...), "cutscene ik "+field, id, scene, res)
 			chainOK = false
 		}
 	}
 	if chainOK {
 		for i := 1; i < len(chain); i++ {
-			if got := sInfo.objects[chain[i]].parent; got != chain[i-1] {
+			if got := resolved[i].parent; got != resolved[i-1].canonical {
 				lineField := []string{fields[i]}
 				if len(tr.Chain) > 0 {
 					lineField = []string{"chain", strconv.Itoa(i)}
@@ -444,13 +950,13 @@ func (c *checker) checkIKTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cu
 			}
 		}
 		if len(tr.Chain) == 0 {
-			if sc := sInfo.objects[chain[0]].scale; !uniformScale3(sc) {
+			if sc := resolved[0].scale; !uniformScale3(sc) {
 				c.problem(p, lineAt("tracks", tIdx, fields[0]), "cutscene ik upper %q: in scene %q it has non-uniform scale [%g, %g, %g]; an ik chain's upper joint must scale every axis alike", chain[0], scene, sc[0], sc[1], sc[2])
 			}
 		} else {
 			// Every joint whose child is also turned (all but the last two) must scale alike, as cutscene.NewTimelinePlayer requires.
 			for i, id := range chain[:len(chain)-2] {
-				if sc := sInfo.objects[id].scale; !uniformScale3(sc) {
+				if sc := resolved[i].scale; !uniformScale3(sc) {
 					c.problem(p, lineAt("tracks", tIdx, "chain", strconv.Itoa(i)), "cutscene ik chain[%d] %q: in scene %q it has non-uniform scale [%g, %g, %g]; every ik chain joint but the last two must scale every axis alike", i, id, scene, sc[0], sc[1], sc[2])
 				}
 			}
@@ -462,23 +968,19 @@ func (c *checker) checkIKTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cu
 			continue
 		}
 		cIdx := strconv.Itoa(ci)
-		if _, ok := sInfo.objects[cl.Target]; !ok {
-			c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene ik target %q: scene %q has no object %q", cl.Target, scene, cl.Target)
+		goalRes := sInfo.resolve(cl.Target)
+		if !goalRes.ok {
+			c.reportMissingTarget(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene ik target", cl.Target, scene, goalRes)
 			continue
 		}
 		if !chainOK {
 			continue
 		}
-		seen := make(map[string]bool)
-		for id := cl.Target; id != "" && !seen[id]; id = sInfo.objects[id].parent {
-			seen[id] = true
-			if id == chain[0] {
-				if len(tr.Chain) == 0 {
-					c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: ik target %q is part of the chain it poses (at or below upper %q)", cutsceneClipName(cl, ci), cl.Target, chain[0])
-				} else {
-					c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: ik target %q is part of the chain it poses (at or below root %q)", cutsceneClipName(cl, ci), cl.Target, chain[0])
-				}
-				break
+		if sInfo.isSelfOrDescendant(goalRes.canonical, resolved[0].canonical) {
+			if len(tr.Chain) == 0 {
+				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: ik target %q is part of the chain it poses (at or below upper %q)", cutsceneClipName(cl, ci), cl.Target, chain[0])
+			} else {
+				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: ik target %q is part of the chain it poses (at or below root %q)", cutsceneClipName(cl, ci), cl.Target, chain[0])
 			}
 		}
 	}
@@ -495,20 +997,23 @@ func (c *checker) checkSplineIKTrack(p, scene string, sInfo *sceneCutsceneInfo, 
 		return
 	}
 	chainOK := true
+	resolved := make([]resolvedTarget, len(tr.Chain))
 	for k, id := range tr.Chain {
-		if _, ok := sInfo.objects[id]; !ok {
-			c.problem(p, lineAt("tracks", tIdx, "chain", strconv.Itoa(k)), "cutscene splineik chain[%d] %q: scene %q has no object %q", k, id, scene, id)
+		res := sInfo.resolve(id)
+		resolved[k] = res
+		if !res.ok {
+			c.reportMissingTarget(p, lineAt("tracks", tIdx, "chain", strconv.Itoa(k)), fmt.Sprintf("cutscene splineik chain[%d]", k), id, scene, res)
 			chainOK = false
 		}
 	}
 	if chainOK {
 		for k := 1; k < len(tr.Chain); k++ {
-			if got := sInfo.objects[tr.Chain[k]].parent; got != tr.Chain[k-1] {
+			if got := resolved[k].parent; got != resolved[k-1].canonical {
 				c.problem(p, lineAt("tracks", tIdx, "chain", strconv.Itoa(k)), "cutscene splineik chain[%d] %q: in scene %q it is not a child of chain[%d] %q", k, tr.Chain[k], scene, k-1, tr.Chain[k-1])
 			}
 		}
 		for k, id := range tr.Chain[:len(tr.Chain)-1] {
-			if sc := sInfo.objects[id].scale; !uniformScale3(sc) {
+			if sc := resolved[k].scale; !uniformScale3(sc) {
 				c.problem(p, lineAt("tracks", tIdx, "chain", strconv.Itoa(k)), "cutscene splineik chain[%d] %q: in scene %q it has non-uniform scale [%g, %g, %g]; every splineik joint but the tip must scale every axis alike", k, id, scene, sc[0], sc[1], sc[2])
 			}
 		}
@@ -535,27 +1040,23 @@ func (c *checker) checkParentTrack(p, scene string, sInfo *sceneCutsceneInfo, tr
 		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene parent track: parent tracks cannot run in 2D scene %q", scene)
 		return
 	}
-	_, targetExists := sInfo.objects[tr.Target]
-	if !targetExists {
-		c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene parent target %q: scene %q has no object %q", tr.Target, scene, tr.Target)
+	targetRes := sInfo.resolve(tr.Target)
+	if !targetRes.ok {
+		c.reportMissingTarget(p, lineAt("tracks", tIdx, "target"), "cutscene parent target", tr.Target, scene, targetRes)
 	}
 	for ci := range tr.Clips {
 		cl := &tr.Clips[ci]
 		cIdx := strconv.Itoa(ci)
-		if _, ok := sInfo.objects[cl.Parent]; !ok {
-			c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "parent"), "cutscene clip %q: parent %q: scene %q has no object %q", cutsceneClipName(cl, ci), cl.Parent, scene, cl.Parent)
+		parentRes := sInfo.resolve(cl.Parent)
+		if !parentRes.ok {
+			c.reportMissingTarget(p, lineAt("tracks", tIdx, "clips", cIdx, "parent"), fmt.Sprintf("cutscene clip %q: parent", cutsceneClipName(cl, ci)), cl.Parent, scene, parentRes)
 			continue
 		}
-		if !targetExists {
+		if !targetRes.ok {
 			continue
 		}
-		seen := make(map[string]bool)
-		for id := cl.Parent; id != "" && !seen[id]; id = sInfo.objects[id].parent {
-			seen[id] = true
-			if id == tr.Target {
-				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "parent"), "cutscene clip %q: parent %q is target %q or a descendant of it (cycle)", cutsceneClipName(cl, ci), cl.Parent, tr.Target)
-				break
-			}
+		if sInfo.isSelfOrDescendant(parentRes.canonical, targetRes.canonical) {
+			c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "parent"), "cutscene clip %q: parent %q is target %q or a descendant of it (cycle)", cutsceneClipName(cl, ci), cl.Parent, tr.Target)
 		}
 	}
 }
@@ -569,7 +1070,7 @@ func (c *checker) checkParentTrackCycles(p string, doc cutscene.Cutscene, sInfo 
 		if tr.Kind != cutscene.TrackParent {
 			continue
 		}
-		if _, ok := sInfo.objects[tr.Target]; !ok {
+		if !sInfo.resolve(tr.Target).ok {
 			continue
 		}
 		parentTrackIdx = append(parentTrackIdx, ti)
@@ -589,9 +1090,11 @@ func (c *checker) checkParentTrackCycles(p string, doc cutscene.Cutscene, sInfo 
 		dynamicParent := make(map[string]string)
 		for _, ti := range parentTrackIdx {
 			tr := &doc.Tracks[ti]
+			targetCanon := sInfo.resolve(tr.Target).canonical
 			for ci := range tr.Clips {
 				cl := &tr.Clips[ci]
-				if _, ok := sInfo.objects[cl.Parent]; !ok {
+				parentRes := sInfo.resolve(cl.Parent)
+				if !parentRes.ok {
 					continue
 				}
 				start := time.Duration(cl.Start)
@@ -601,21 +1104,12 @@ func (c *checker) checkParentTrackCycles(p string, doc cutscene.Cutscene, sInfo 
 				}
 				if at < end || (at == length && end == length) {
 					// Skip direct authored cycles already reported by checkParentTrack.
-					direct := false
-					seenAuth := make(map[string]bool)
-					for id := cl.Parent; id != "" && !seenAuth[id]; id = sInfo.objects[id].parent {
-						seenAuth[id] = true
-						if id == tr.Target {
-							direct = true
-							break
-						}
-					}
-					if direct {
+					if sInfo.isSelfOrDescendant(parentRes.canonical, targetCanon) {
 						break
 					}
 					seen := make(map[string]bool)
-					for cur := cl.Parent; cur != "" && !seen[cur]; {
-						if cur == tr.Target {
+					for cur := parentRes.canonical; cur != "" && !seen[cur]; {
+						if cur == targetCanon {
 							key := [2]int{ti, ci}
 							if !reported[key] {
 								reported[key] = true
@@ -627,10 +1121,10 @@ func (c *checker) checkParentTrackCycles(p string, doc cutscene.Cutscene, sInfo 
 						if dp, ok := dynamicParent[cur]; ok {
 							cur = dp
 						} else {
-							cur = sInfo.objects[cur].parent
+							cur = sInfo.parentOf(cur)
 						}
 					}
-					dynamicParent[tr.Target] = cl.Parent
+					dynamicParent[targetCanon] = parentRes.canonical
 					break
 				}
 			}
@@ -648,27 +1142,23 @@ func (c *checker) checkCopyTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *
 		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene copy track: copy tracks cannot run in 2D scene %q", scene)
 		return
 	}
-	_, targetOK := sInfo.objects[tr.Target]
-	if !targetOK {
-		c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene copy target %q: scene %q has no object %q", tr.Target, scene, tr.Target)
+	targetRes := sInfo.resolve(tr.Target)
+	if !targetRes.ok {
+		c.reportMissingTarget(p, lineAt("tracks", tIdx, "target"), "cutscene copy target", tr.Target, scene, targetRes)
 	}
 	for ci := range tr.Clips {
 		cl := &tr.Clips[ci]
 		cIdx := strconv.Itoa(ci)
-		if _, ok := sInfo.objects[cl.Target]; !ok {
-			c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene copy source %q: scene %q has no object %q", cl.Target, scene, cl.Target)
+		srcRes := sInfo.resolve(cl.Target)
+		if !srcRes.ok {
+			c.reportMissingTarget(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene copy source", cl.Target, scene, srcRes)
 			continue
 		}
-		if !targetOK {
+		if !targetRes.ok {
 			continue
 		}
-		seen := make(map[string]bool)
-		for id := cl.Target; id != "" && !seen[id]; id = sInfo.objects[id].parent {
-			seen[id] = true
-			if id == tr.Target {
-				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: copy source %q is the constrained object %q or a descendant of it", cutsceneClipName(cl, ci), cl.Target, tr.Target)
-				break
-			}
+		if sInfo.isSelfOrDescendant(srcRes.canonical, targetRes.canonical) {
+			c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: copy source %q is the constrained object %q or a descendant of it", cutsceneClipName(cl, ci), cl.Target, tr.Target)
 		}
 	}
 }
@@ -698,12 +1188,12 @@ func (c *checker) checkRagdollTrack(p, scene string, sInfo *sceneCutsceneInfo, t
 		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene ragdoll track: ragdoll tracks cannot run in 2D scene %q", scene)
 		return
 	}
-	obj, ok := sInfo.objects[tr.Target]
-	if !ok {
-		c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene ragdoll target %q: scene %q has no object %q", tr.Target, scene, tr.Target)
+	res := sInfo.resolve(tr.Target)
+	if !res.ok {
+		c.reportMissingTarget(p, lineAt("tracks", tIdx, "target"), "cutscene ragdoll target", tr.Target, scene, res)
 		return
 	}
-	if !obj.hasRagdoll3D {
+	if res.isModelNode || !res.obj.hasRagdoll3D {
 		c.problem(p, lineAt("tracks", tIdx, "target"), "cutscene ragdoll target %q: object %q in scene %q has no ragdoll3d component", tr.Target, tr.Target, scene)
 	}
 }
@@ -718,10 +1208,9 @@ func (c *checker) checkStretchTrack(p, scene string, sInfo *sceneCutsceneInfo, t
 		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene stretch track: stretch tracks cannot run in 2D scene %q", scene)
 		return
 	}
-	objOK := true
-	if _, ok := sInfo.objects[tr.Object]; !ok {
-		c.problem(p, lineAt("tracks", tIdx, "object"), "cutscene stretch object %q: scene %q has no object %q", tr.Object, scene, tr.Object)
-		objOK = false
+	objRes := sInfo.resolve(tr.Object)
+	if !objRes.ok {
+		c.reportMissingTarget(p, lineAt("tracks", tIdx, "object"), "cutscene stretch object", tr.Object, scene, objRes)
 	}
 	for ci := range tr.Clips {
 		cl := &tr.Clips[ci]
@@ -729,20 +1218,16 @@ func (c *checker) checkStretchTrack(p, scene string, sInfo *sceneCutsceneInfo, t
 			continue
 		}
 		cIdx := strconv.Itoa(ci)
-		if _, ok := sInfo.objects[cl.Target]; !ok {
-			c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene stretch target %q: scene %q has no object %q", cl.Target, scene, cl.Target)
+		goalRes := sInfo.resolve(cl.Target)
+		if !goalRes.ok {
+			c.reportMissingTarget(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene stretch target", cl.Target, scene, goalRes)
 			continue
 		}
-		if !objOK {
+		if !objRes.ok {
 			continue
 		}
-		seen := make(map[string]bool)
-		for id := cl.Target; id != "" && !seen[id]; id = sInfo.objects[id].parent {
-			seen[id] = true
-			if id == tr.Object {
-				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: stretch target %q is the object or a descendant of object %q", cutsceneClipName(cl, ci), cl.Target, tr.Object)
-				break
-			}
+		if sInfo.isSelfOrDescendant(goalRes.canonical, objRes.canonical) {
+			c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: stretch target %q is the object or a descendant of object %q", cutsceneClipName(cl, ci), cl.Target, tr.Object)
 		}
 	}
 }
@@ -876,6 +1361,7 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 				if modelPath != "" {
 					if model := c.loadModel(modelPath); model != nil {
 						info.model = true
+						info.modelNodes = buildModelNodeIndex(model, o.ModelNode)
 						info.modelCameras = make(map[string]bool)
 						allowed := modelReachableNodes(model, o.ModelNode)
 						for ni := range model.Nodes {
@@ -984,29 +1470,37 @@ func (c *checker) checkSpringTrack(p, scene string, sInfo *sceneCutsceneInfo, tr
 		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene spring track: spring tracks cannot run in 2D scene %q", scene)
 		return
 	}
+	rootRes := sInfo.resolve(tr.Root)
+	tipRes := sInfo.resolve(tr.Tip)
 	chainOK := true
-	for _, f := range []struct{ field, id string }{{"root", tr.Root}, {"tip", tr.Tip}} {
-		if _, ok := sInfo.objects[f.id]; !ok {
-			c.problem(p, lineAt("tracks", tIdx, f.field), "cutscene spring %s %q: scene %q has no object %q", f.field, f.id, scene, f.id)
-			chainOK = false
-		}
+	if !rootRes.ok {
+		c.reportMissingTarget(p, lineAt("tracks", tIdx, "root"), "cutscene spring root", tr.Root, scene, rootRes)
+		chainOK = false
+	}
+	if !tipRes.ok {
+		c.reportMissingTarget(p, lineAt("tracks", tIdx, "tip"), "cutscene spring tip", tr.Tip, scene, tipRes)
+		chainOK = false
 	}
 	var colliders []cutscene.SpringCollider
 	if tr.Spring != nil {
 		colliders = tr.Spring.Colliders
 	}
+	colliderCanon := make([]string, len(colliders))
 	for ci, col := range colliders {
-		if _, ok := sInfo.objects[col.Object]; !ok {
-			c.problem(p, lineAt("tracks", tIdx, "spring", "colliders", strconv.Itoa(ci), "object"), "cutscene spring collider %q: scene %q has no object %q", col.Object, scene, col.Object)
+		colRes := sInfo.resolve(col.Object)
+		if !colRes.ok {
+			c.reportMissingTarget(p, lineAt("tracks", tIdx, "spring", "colliders", strconv.Itoa(ci), "object"), "cutscene spring collider", col.Object, scene, colRes)
+		} else {
+			colliderCanon[ci] = colRes.canonical
 		}
 	}
 	if !chainOK {
 		return
 	}
-	// Walk up from tip to root through the scene hierarchy; the chain is every object on the way.
-	chain := []string{tr.Tip}
-	for cur := tr.Tip; cur != tr.Root; {
-		parent := sInfo.objects[cur].parent
+	// Walk up from tip to root through the scene and model node hierarchy; the chain is every node on the way.
+	chain := []string{tipRes.canonical}
+	for cur := tipRes.canonical; cur != rootRes.canonical; {
+		parent := sInfo.parentOf(cur)
 		if parent == "" || slices.Contains(chain, parent) {
 			c.problem(p, lineAt("tracks", tIdx, "tip"), "cutscene spring tip %q: in scene %q it is not below root %q", tr.Tip, scene, tr.Root)
 			return
@@ -1014,13 +1508,13 @@ func (c *checker) checkSpringTrack(p, scene string, sInfo *sceneCutsceneInfo, tr
 		chain = append(chain, parent)
 		cur = parent
 	}
-	for _, id := range chain[1:] {
-		if sc := sInfo.objects[id].scale; !uniformScale3(sc) {
-			c.problem(p, lineAt("tracks", tIdx, "root"), "cutscene spring joint %q: in scene %q it has non-uniform scale [%g, %g, %g]; every spring joint from root to the one before tip must scale every axis alike", id, scene, sc[0], sc[1], sc[2])
+	for _, cid := range chain[1:] {
+		if sc := sInfo.scaleOf(cid); !uniformScale3(sc) {
+			c.problem(p, lineAt("tracks", tIdx, "root"), "cutscene spring joint %q: in scene %q it has non-uniform scale [%g, %g, %g]; every spring joint from root to the one before tip must scale every axis alike", cid, scene, sc[0], sc[1], sc[2])
 		}
 	}
 	for ci, col := range colliders {
-		if slices.Contains(chain, col.Object) {
+		if colliderCanon[ci] != "" && slices.Contains(chain, colliderCanon[ci]) {
 			c.problem(p, lineAt("tracks", tIdx, "spring", "colliders", strconv.Itoa(ci), "object"), "cutscene spring collider %q: it is part of the chain from root %q to tip %q", col.Object, tr.Root, tr.Tip)
 		}
 	}
