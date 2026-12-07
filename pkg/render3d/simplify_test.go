@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -795,6 +796,146 @@ func TestSimplifyMeshValidationAndEdgeCases(t *testing.T) {
 	}
 	if triCount(outNonIdx) > triCount(src)/3 {
 		t.Errorf("non-indexed simplification produced %d tris from %d", triCount(outNonIdx), triCount(src))
+	}
+}
+
+func TestSimplifyMeshLinearColorsPrecisionSeamsAndDeterminism(t *testing.T) {
+	// 1. Passthrough (Ratio == 1) preserves LinearColors bit-for-bit and clones the slice.
+	plane := makeSubdividedPlane(8)
+	plane.LinearColors = make([]math3d.Vec4, len(plane.Positions))
+	linearColorAt := func(p math3d.Vec3) math3d.Vec4 {
+		// Linearly varying sub-8-bit and HDR channels + fractional alpha so any 8-bit quantization fails immediately.
+		u := (p.X + 0.5)
+		v := (p.Z + 0.5)
+		return math3d.Vec4{
+			X: 0.001 + 0.002*u,
+			Y: 0.0005 + 0.0015*v,
+			Z: 1.25 + 1.5*u,
+			W: 0.123456 + 0.5*v,
+		}
+	}
+	for i, p := range plane.Positions {
+		plane.LinearColors[i] = linearColorAt(p)
+	}
+	same, err := render3d.SimplifyMesh(plane, render3d.SimplifyOptions{Ratio: 1})
+	if err != nil {
+		t.Fatalf("Ratio=1 SimplifyMesh: %v", err)
+	}
+	if !reflect.DeepEqual(same.LinearColors, plane.LinearColors) {
+		t.Fatal("Ratio=1 did not preserve LinearColors bit-for-bit")
+	}
+	same.LinearColors[0].X = 99
+	if plane.LinearColors[0].X == 99 {
+		t.Fatal("Ratio=1 aliased input LinearColors slice")
+	}
+
+	// 2. Simplifying a linear gradient preserves float32 precision across collapses (no 8-bit quantization).
+	gradOut, err := render3d.SimplifyMesh(plane, render3d.SimplifyOptions{Ratio: 0.25})
+	if err != nil {
+		t.Fatalf("gradient SimplifyMesh: %v", err)
+	}
+	if len(gradOut.LinearColors) != len(gradOut.Positions) {
+		t.Fatalf("LinearColors len = %d, want %d", len(gradOut.LinearColors), len(gradOut.Positions))
+	}
+	if triCount(gradOut) >= triCount(plane)/2 {
+		t.Fatalf("expected simplification, got %d tris from %d", triCount(gradOut), triCount(plane))
+	}
+	for i, p := range gradOut.Positions {
+		want := linearColorAt(p)
+		got := gradOut.LinearColors[i]
+		if !got.ApproxEqual(want, 1e-5) {
+			t.Fatalf("vertex %d at %v: LinearColor = %v, want %v (within 1e-5)", i, p, got, want)
+		}
+	}
+
+	// 3. Constant high-precision linear color survives sphere edge collapses exactly.
+	sphere := makeUVSphere(24, 16, 1.0)
+	constCol := math3d.Vec4{X: 0.001234, Y: 0.000567, Z: 2.345678, W: 0.432109}
+	sphere.LinearColors = make([]math3d.Vec4, len(sphere.Positions))
+	for i := range sphere.LinearColors {
+		sphere.LinearColors[i] = constCol
+	}
+	sphereOutA, err := render3d.SimplifyMesh(sphere, render3d.SimplifyOptions{Ratio: 0.25})
+	if err != nil {
+		t.Fatalf("sphere SimplifyMesh A: %v", err)
+	}
+	sphereOutB, err := render3d.SimplifyMesh(sphere, render3d.SimplifyOptions{Ratio: 0.25})
+	if err != nil {
+		t.Fatalf("sphere SimplifyMesh B: %v", err)
+	}
+	if !reflect.DeepEqual(sphereOutA, sphereOutB) {
+		t.Fatal("SimplifyMesh with LinearColors is not deterministic")
+	}
+	if len(sphereOutA.LinearColors) != len(sphereOutA.Positions) {
+		t.Fatalf("sphere LinearColors len = %d, want %d", len(sphereOutA.LinearColors), len(sphereOutA.Positions))
+	}
+	for i, got := range sphereOutA.LinearColors {
+		if got != constCol {
+			t.Fatalf("sphere vertex %d constant LinearColor changed: got %v, want %v", i, got, constCol)
+		}
+	}
+
+	// 4. Hard LinearColors seam along X == 0 stays split with zero bleeding across sides.
+	leftCol := math3d.Vec4{X: 0.001111, Y: 0.002222, Z: 0.003333, W: 0.9}
+	rightCol := math3d.Vec4{X: 1.8, Y: 0.004444, Z: 0.75, W: 0.35}
+	var seam render3d.Mesh
+	const divs = 6
+	addHalf := func(xStart, xEnd float32, col math3d.Vec4) {
+		base := uint32(len(seam.Positions))
+		stride := divs + 1
+		for iz := 0; iz <= divs; iz++ {
+			z := -0.5 + float32(iz)/float32(divs)
+			for ix := 0; ix <= divs; ix++ {
+				x := xStart + (xEnd-xStart)*float32(ix)/float32(divs)
+				seam.Positions = append(seam.Positions, math3d.Vec3{X: x, Y: 0, Z: z})
+				seam.Normals = append(seam.Normals, math3d.Vec3Up())
+				seam.LinearColors = append(seam.LinearColors, col)
+			}
+		}
+		for iz := range divs {
+			for ix := range divs {
+				a := base + uint32(iz*stride+ix)
+				b := a + 1
+				c := a + uint32(stride)
+				d := c + 1
+				seam.Indices = append(seam.Indices, a, c, b, b, c, d)
+			}
+		}
+	}
+	addHalf(-0.5, 0.0, leftCol)
+	addHalf(0.0, 0.5, rightCol)
+	seamOut, err := render3d.SimplifyMesh(seam, render3d.SimplifyOptions{Ratio: 0.3})
+	if err != nil {
+		t.Fatalf("seam SimplifyMesh: %v", err)
+	}
+	if triCount(seamOut) >= triCount(seam)/2 {
+		t.Fatalf("expected seam mesh simplification, got %d from %d tris", triCount(seamOut), triCount(seam))
+	}
+	for ti := 0; ti < len(seamOut.Indices); ti += 3 {
+		i0, i1, i2 := seamOut.Indices[ti], seamOut.Indices[ti+1], seamOut.Indices[ti+2]
+		cx := (seamOut.Positions[i0].X + seamOut.Positions[i1].X + seamOut.Positions[i2].X) / 3
+		want := leftCol
+		if cx > 0 {
+			want = rightCol
+		}
+		for _, vi := range [3]uint32{i0, i1, i2} {
+			if seamOut.LinearColors[vi] != want {
+				t.Fatalf("seam tri %d (cx=%v) vertex %d LinearColor = %v, want %v", ti/3, cx, vi, seamOut.LinearColors[vi], want)
+			}
+		}
+	}
+
+	// 5. Validation rejects mismatched length and non-finite LinearColors.
+	badLen := plane
+	badLen.LinearColors = []math3d.Vec4{constCol}
+	if _, err := render3d.SimplifyMesh(badLen, render3d.SimplifyOptions{Ratio: 0.5}); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Errorf("bad LinearColors length err = %v, want ErrInvalidMesh", err)
+	}
+	badNaN := plane
+	badNaN.LinearColors = append([]math3d.Vec4(nil), plane.LinearColors...)
+	badNaN.LinearColors[0].Y = float32(math.NaN())
+	if _, err := render3d.SimplifyMesh(badNaN, render3d.SimplifyOptions{Ratio: 0.5}); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Errorf("NaN LinearColors err = %v, want ErrInvalidMesh", err)
 	}
 }
 

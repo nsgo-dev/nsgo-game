@@ -368,3 +368,132 @@ func TestSubdivideDegenerateAndLargeCoordinates(t *testing.T) {
 		t.Fatalf("large coordinate positions = %d, want 6 distinct vertices", len(outLarge.Positions))
 	}
 }
+
+func TestSubdivideLinearColorsPrecisionSeamsAndValidation(t *testing.T) {
+	// High-precision sub-8-bit and HDR linear RGBA values on a non-indexed triangle with LinearColors only.
+	c0 := math3d.Vec4{X: 0.001234, Y: 0.000567, Z: 2.25, W: 0.123456}
+	c1 := math3d.Vec4{X: 0.003456, Y: 0.002345, Z: 0.75, W: 0.876544}
+	c2 := math3d.Vec4{X: 0.000111, Y: 1.5, Z: 0.000888, W: 0.5}
+	m := render3d.Mesh{
+		Positions:    []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
+		LinearColors: []math3d.Vec4{c0, c1, c2},
+	}
+	origCopy := append([]math3d.Vec4(nil), m.LinearColors...)
+
+	out1, err := m.Subdivide(1)
+	if err != nil {
+		t.Fatalf("Subdivide(1): %v", err)
+	}
+	if !reflect.DeepEqual(m.LinearColors, origCopy) {
+		t.Fatal("Subdivide mutated input LinearColors")
+	}
+	if err := out1.Validate(); err != nil {
+		t.Fatalf("out1.Validate: %v", err)
+	}
+	if len(out1.LinearColors) != len(out1.Positions) || len(out1.LinearColors) != 6 {
+		t.Fatalf("LinearColors len = %d, Positions len = %d, want 6", len(out1.LinearColors), len(out1.Positions))
+	}
+	if out1.Colors != nil {
+		t.Fatalf("Colors = %v, want nil when input had only LinearColors", out1.Colors)
+	}
+
+	// Verify exact float32 linear midpoints with zero 8-bit quantization.
+	wantMid01 := math3d.Vec4{
+		X: float32(0.5 * (float64(c0.X) + float64(c1.X))),
+		Y: float32(0.5 * (float64(c0.Y) + float64(c1.Y))),
+		Z: float32(0.5 * (float64(c0.Z) + float64(c1.Z))),
+		W: float32(0.5 * (float64(c0.W) + float64(c1.W))),
+	}
+	foundMid01 := false
+	for _, c := range out1.LinearColors {
+		if c == wantMid01 {
+			foundMid01 = true
+			break
+		}
+	}
+	if !foundMid01 {
+		t.Fatalf("exact linear midpoint %v not found in %v", wantMid01, out1.LinearColors)
+	}
+
+	// Level 2 subdivision is deterministic and keeps full precision.
+	out2a, err := m.Subdivide(2)
+	if err != nil {
+		t.Fatalf("Subdivide(2) first: %v", err)
+	}
+	out2b, err := m.Subdivide(2)
+	if err != nil {
+		t.Fatalf("Subdivide(2) second: %v", err)
+	}
+	if !reflect.DeepEqual(out2a, out2b) {
+		t.Fatal("Subdivide(2) with LinearColors is not deterministic")
+	}
+	if len(out2a.LinearColors) != len(out2a.Positions) {
+		t.Fatalf("level 2 LinearColors=%d != Positions=%d", len(out2a.LinearColors), len(out2a.Positions))
+	}
+
+	// Hard color seam across a shared edge: geometry stays welded while seam colors stay separate per side.
+	leftColor := math3d.Vec4{X: 0.001234, Y: 0.002345, Z: 0.003456, W: 0.9}
+	rightColor := math3d.Vec4{X: 1.75, Y: 0.25, Z: 0.5, W: 0.4}
+	seamMesh := render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -1, Y: 0, Z: 0}, {X: 0, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}, // left tri
+			{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}, // right tri (split seam vertices)
+		},
+		LinearColors: []math3d.Vec4{
+			leftColor, leftColor, leftColor,
+			rightColor, rightColor, rightColor,
+		},
+		Indices: []uint32{0, 1, 2, 3, 4, 5},
+	}
+	seamOut, err := seamMesh.Subdivide(2)
+	if err != nil {
+		t.Fatalf("seam Subdivide: %v", err)
+	}
+	if err := seamOut.Validate(); err != nil {
+		t.Fatalf("seamOut.Validate: %v", err)
+	}
+	// First half of triangles belong to parent 0 (left), second half to parent 1 (right).
+	totalTris := len(seamOut.Indices) / 3
+	for ti := range totalTris {
+		want := leftColor
+		if ti >= totalTris/2 {
+			want = rightColor
+		}
+		for k := range 3 {
+			got := seamOut.LinearColors[seamOut.Indices[ti*3+k]]
+			if got != want {
+				t.Fatalf("seam tri %d corner %d linear color = %v, want exact %v (bleed across seam)", ti, k, got, want)
+			}
+		}
+	}
+	// Verify shared seam edge was geometrically welded (every interior seam edge has 2 incident triangles).
+	seamEdges := edgeUse(seamOut)
+	interiorCount := 0
+	for _, cnt := range seamEdges {
+		if cnt == 2 {
+			interiorCount++
+		}
+	}
+	if interiorCount == 0 {
+		t.Fatal("seam mesh was not geometrically welded along shared edge")
+	}
+
+	// Validation: mismatched length and non-finite components must fail with ErrInvalidMesh.
+	badLen := m
+	badLen.LinearColors = []math3d.Vec4{c0}
+	if _, err := badLen.Subdivide(1); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Errorf("bad LinearColors length err = %v, want ErrInvalidMesh", err)
+	}
+	for _, bad := range []math3d.Vec4{
+		{X: float32(math.NaN()), W: 1},
+		{Y: float32(math.Inf(1)), W: 1},
+		{Z: float32(math.Inf(-1)), W: 1},
+		{W: float32(math.NaN())},
+	} {
+		badVal := m
+		badVal.LinearColors = []math3d.Vec4{bad, c1, c2}
+		if _, err := badVal.Subdivide(1); !errors.Is(err, render3d.ErrInvalidMesh) {
+			t.Errorf("non-finite LinearColor %v err = %v, want ErrInvalidMesh", bad, err)
+		}
+	}
+}

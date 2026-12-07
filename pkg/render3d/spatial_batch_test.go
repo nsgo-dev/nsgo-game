@@ -26,6 +26,7 @@ func TestSplitMeshSpatialXZ(t *testing.T) {
 	nrm := make([]math3d.Vec3, 0, n*3)
 	uvs := make([]math3d.Vec2, 0, n*3)
 	cols := make([]core.Color, 0, n*3)
+	linCols := make([]math3d.Vec4, 0, n*3)
 	tans := make([]math3d.Vec4, 0, n*3)
 	uv2s := make([]math3d.Vec2, 0, n*3)
 	idx := make([]uint32, 0, n*3)
@@ -43,19 +44,22 @@ func TestSplitMeshSpatialXZ(t *testing.T) {
 		uvs = append(uvs, math3d.Vec2{X: 0, Y: 0}, math3d.Vec2{X: 1, Y: 0}, math3d.Vec2{X: 0, Y: 1})
 		c := core.RGB(uint32(i) & 0xffffff)
 		cols = append(cols, c, c, c)
+		lc := math3d.Vec4{X: float32(i) * 1e-4, Y: 0.001234, Z: 1.5, W: 0.75}
+		linCols = append(linCols, lc, lc, lc)
 		tan := math3d.Vec4{X: 1, Y: 0, Z: 0, W: 1}
 		tans = append(tans, tan, tan, tan)
 		uv2s = append(uv2s, math3d.Vec2{X: 0.5, Y: 0.5}, math3d.Vec2{X: 1, Y: 0.5}, math3d.Vec2{X: 0.5, Y: 1})
 		idx = append(idx, base, base+1, base+2)
 	}
 	fullMesh := render3d.Mesh{
-		Positions: pos,
-		Normals:   nrm,
-		UVs:       uvs,
-		Colors:    cols,
-		Tangents:  tans,
-		UV2s:      uv2s,
-		Indices:   idx,
+		Positions:    pos,
+		Normals:      nrm,
+		UVs:          uvs,
+		Colors:       cols,
+		LinearColors: linCols,
+		Tangents:     tans,
+		UV2s:         uv2s,
+		Indices:      idx,
 	}
 	chunks := render3d.SplitMeshSpatialXZ(
 		fullMesh,
@@ -76,11 +80,12 @@ func TestSplitMeshSpatialXZ(t *testing.T) {
 		if len(c.Mesh.Normals) != len(c.Mesh.Positions) ||
 			len(c.Mesh.UVs) != len(c.Mesh.Positions) ||
 			len(c.Mesh.Colors) != len(c.Mesh.Positions) ||
+			len(c.Mesh.LinearColors) != len(c.Mesh.Positions) ||
 			len(c.Mesh.Tangents) != len(c.Mesh.Positions) ||
 			len(c.Mesh.UV2s) != len(c.Mesh.Positions) {
-			t.Fatalf("chunk vertex attribute counts mismatched: pos=%d nrm=%d uv=%d col=%d tan=%d uv2=%d",
+			t.Fatalf("chunk vertex attribute counts mismatched: pos=%d nrm=%d uv=%d col=%d linCol=%d tan=%d uv2=%d",
 				len(c.Mesh.Positions), len(c.Mesh.Normals), len(c.Mesh.UVs),
-				len(c.Mesh.Colors), len(c.Mesh.Tangents), len(c.Mesh.UV2s))
+				len(c.Mesh.Colors), len(c.Mesh.LinearColors), len(c.Mesh.Tangents), len(c.Mesh.UV2s))
 		}
 	}
 	if totalTris != n {

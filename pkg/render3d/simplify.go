@@ -47,7 +47,7 @@ func (opts SimplifyOptions) Validate() error {
 
 // SimplifyMesh simplifies m using deterministic Garland-Heckbert quadric error metric edge collapse.
 //
-// Attribute seams (UV, UV2, normal, color, and tangent splits) and open mesh borders are preserved: vertices sharing a 3D position with distinct attributes remain separate wedges, seam edges collapse synchronously per seam side, and open borders preserve their outer hull. UVs, UV2s, and vertex colors are interpolated along collapsed edges, normals are interpolated and renormalized per seam side without overwriting authored hard edges, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs.
+// Attribute seams (UV, UV2, normal, color, linear color, and tangent splits) and open mesh borders are preserved: vertices sharing a 3D position with distinct attributes remain separate wedges, seam edges collapse synchronously per seam side, and open borders preserve their outer hull. UVs, UV2s, vertex colors, and linear vertex colors (interpolated directly in linear floating-point space without 8-bit quantization) are interpolated along collapsed edges, normals are interpolated and renormalized per seam side without overwriting authored hard edges, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs.
 //
 // Collapses that would invert triangle winding or create degenerate zero-area triangles are rejected. Output is deterministic for the same input.
 func SimplifyMesh(m Mesh, opts SimplifyOptions) (Mesh, error) {
@@ -60,24 +60,26 @@ func SimplifyMesh(m Mesh, opts SimplifyOptions) (Mesh, error) {
 	hadTangents := len(m.Tangents) > 0
 	hadNormals := len(m.Normals) > 0
 	res, err := simplifyCore(simplifyInput{
-		positions: m.Positions,
-		normals:   m.Normals,
-		uvs:       m.UVs,
-		uv2s:      m.UV2s,
-		colors:    m.Colors,
-		tangents:  m.Tangents,
-		indices:   m.Indices,
+		positions:    m.Positions,
+		normals:      m.Normals,
+		uvs:          m.UVs,
+		uv2s:         m.UV2s,
+		colors:       m.Colors,
+		linearColors: m.LinearColors,
+		tangents:     m.Tangents,
+		indices:      m.Indices,
 	}, opts)
 	if err != nil {
 		return Mesh{}, err
 	}
 	out := Mesh{
-		Positions: res.positions,
-		Normals:   res.normals,
-		UVs:       res.uvs,
-		UV2s:      res.uv2s,
-		Colors:    res.colors,
-		Indices:   res.indices,
+		Positions:    res.positions,
+		Normals:      res.normals,
+		UVs:          res.uvs,
+		UV2s:         res.uv2s,
+		Colors:       res.colors,
+		LinearColors: res.linearColors,
+		Indices:      res.indices,
 	}
 	if hadTangents {
 		if !res.unchanged && len(out.UVs) == len(out.Positions) {
@@ -161,28 +163,30 @@ func SimplifySkinnedMesh(m SkinnedMesh, opts SimplifyOptions) (SkinnedMesh, erro
 }
 
 type simplifyInput struct {
-	positions []math3d.Vec3
-	normals   []math3d.Vec3
-	uvs       []math3d.Vec2
-	uv2s      []math3d.Vec2
-	colors    []core.Color
-	tangents  []math3d.Vec4
-	joints    [][4]uint16
-	weights   []math3d.Vec4
-	indices   []uint32
+	positions    []math3d.Vec3
+	normals      []math3d.Vec3
+	uvs          []math3d.Vec2
+	uv2s         []math3d.Vec2
+	colors       []core.Color
+	linearColors []math3d.Vec4
+	tangents     []math3d.Vec4
+	joints       [][4]uint16
+	weights      []math3d.Vec4
+	indices      []uint32
 }
 
 type simplifyOutput struct {
-	positions []math3d.Vec3
-	normals   []math3d.Vec3
-	uvs       []math3d.Vec2
-	uv2s      []math3d.Vec2
-	colors    []core.Color
-	tangents  []math3d.Vec4
-	joints    [][4]uint16
-	weights   []math3d.Vec4
-	indices   []uint32
-	unchanged bool
+	positions    []math3d.Vec3
+	normals      []math3d.Vec3
+	uvs          []math3d.Vec2
+	uv2s         []math3d.Vec2
+	colors       []core.Color
+	linearColors []math3d.Vec4
+	tangents     []math3d.Vec4
+	joints       [][4]uint16
+	weights      []math3d.Vec4
+	indices      []uint32
+	unchanged    bool
 }
 
 type vec3d struct{ x, y, z float64 }
@@ -329,20 +333,22 @@ type wedgeKey struct {
 	ux, uy         uint32
 	u2x, u2y       uint32
 	color          uint32
+	lcr, lcg, lcb, lca uint32
 	tx, ty, tz, tw uint32
 	joints         [4]uint16
 	wx, wy, wz, ww uint32
 }
 
 type simpWedge struct {
-	posID   int32
-	normal  vec3d
-	uv      [2]float64
-	uv2     [2]float64
-	color   [4]float64
-	tangent [4]float64
-	joints  [4]uint16
-	weights math3d.Vec4
+	posID       int32
+	normal      vec3d
+	uv          [2]float64
+	uv2         [2]float64
+	color       [4]float64
+	linearColor [4]float64
+	tangent     [4]float64
+	joints      [4]uint16
+	weights     math3d.Vec4
 }
 
 type simpTri struct {
@@ -590,16 +596,17 @@ func (b *sourceTriBVH) withinDistanceSq(p vec3d, maxDistSq float64) bool {
 
 func cloneOutput(in simplifyInput) simplifyOutput {
 	return simplifyOutput{
-		positions: slices.Clone(in.positions),
-		normals:   slices.Clone(in.normals),
-		uvs:       slices.Clone(in.uvs),
-		uv2s:      slices.Clone(in.uv2s),
-		colors:    slices.Clone(in.colors),
-		tangents:  slices.Clone(in.tangents),
-		joints:    slices.Clone(in.joints),
-		weights:   slices.Clone(in.weights),
-		indices:   slices.Clone(in.indices),
-		unchanged: true,
+		positions:    slices.Clone(in.positions),
+		normals:      slices.Clone(in.normals),
+		uvs:          slices.Clone(in.uvs),
+		uv2s:         slices.Clone(in.uv2s),
+		colors:       slices.Clone(in.colors),
+		linearColors: slices.Clone(in.linearColors),
+		tangents:     slices.Clone(in.tangents),
+		joints:       slices.Clone(in.joints),
+		weights:      slices.Clone(in.weights),
+		indices:      slices.Clone(in.indices),
+		unchanged:    true,
 	}
 }
 
@@ -608,6 +615,7 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 	hasUVs := len(in.uvs) == len(in.positions) && len(in.uvs) > 0
 	hasUV2s := len(in.uv2s) == len(in.positions) && len(in.uv2s) > 0
 	hasColors := len(in.colors) == len(in.positions) && len(in.colors) > 0
+	hasLinearColors := len(in.linearColors) == len(in.positions) && len(in.linearColors) > 0
 	hasTangents := len(in.tangents) == len(in.positions) && len(in.tangents) > 0
 	hasSkin := len(in.joints) == len(in.positions) && len(in.joints) > 0
 
@@ -658,6 +666,10 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 		if hasColors {
 			wk.color = uint32(in.colors[i])
 		}
+		if hasLinearColors {
+			lc := in.linearColors[i]
+			wk.lcr, wk.lcg, wk.lcb, wk.lca = normFloat32Bits(lc.X), normFloat32Bits(lc.Y), normFloat32Bits(lc.Z), normFloat32Bits(lc.W)
+		}
 		if hasTangents {
 			t := in.tangents[i]
 			wk.tx, wk.ty, wk.tz, wk.tw = normFloat32Bits(t.X), normFloat32Bits(t.Y), normFloat32Bits(t.Z), normFloat32Bits(t.W)
@@ -684,6 +696,10 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			if hasColors {
 				c := uint32(in.colors[i])
 				sw.color = [4]float64{float64(c >> 24), float64((c >> 16) & 0xff), float64((c >> 8) & 0xff), float64(c & 0xff)}
+			}
+			if hasLinearColors {
+				lc := in.linearColors[i]
+				sw.linearColor = [4]float64{float64(lc.X), float64(lc.Y), float64(lc.Z), float64(lc.W)}
 			}
 			if hasTangents {
 				t := in.tangents[i]
@@ -1430,6 +1446,13 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 						sv.color[c] = omt*su.color[c] + t*sv.color[c]
 					}
 				}
+				if hasLinearColors {
+					for c := range 4 {
+						if su.linearColor[c] != sv.linearColor[c] {
+							sv.linearColor[c] = omt*su.linearColor[c] + t*sv.linearColor[c]
+						}
+					}
+				}
 				if hasNormals {
 					n := su.normal.scale(omt).add(sv.normal.scale(t))
 					if nLen := math.Sqrt(n.lenSq()); nLen > 1e-12 {
@@ -1636,6 +1659,9 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 	if hasColors {
 		out.colors = make([]core.Color, 0, outVerts)
 	}
+	if hasLinearColors {
+		out.linearColors = make([]math3d.Vec4, 0, outVerts)
+	}
 	if hasTangents {
 		out.tangents = make([]math3d.Vec4, 0, outVerts)
 	}
@@ -1665,6 +1691,14 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			b := simplifyClampByte(sw.color[2])
 			a := simplifyClampByte(sw.color[3])
 			out.colors = append(out.colors, core.Color(uint32(r)<<24|uint32(g)<<16|uint32(b)<<8|uint32(a)))
+		}
+		if hasLinearColors {
+			out.linearColors = append(out.linearColors, math3d.Vec4{
+				X: float32(sw.linearColor[0]),
+				Y: float32(sw.linearColor[1]),
+				Z: float32(sw.linearColor[2]),
+				W: float32(sw.linearColor[3]),
+			})
 		}
 		if hasTangents {
 			out.tangents = append(out.tangents, math3d.Vec4{X: float32(sw.tangent[0]), Y: float32(sw.tangent[1]), Z: float32(sw.tangent[2]), W: float32(sw.tangent[3])})

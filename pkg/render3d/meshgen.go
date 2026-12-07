@@ -83,6 +83,10 @@ func (m *Mesh) generateFlatNormals() {
 	if len(m.Colors) == len(m.Positions) {
 		outColors = make([]core.Color, 0, cornerCount)
 	}
+	var outLinearColors []math3d.Vec4
+	if len(m.LinearColors) == len(m.Positions) {
+		outLinearColors = make([]math3d.Vec4, 0, cornerCount)
+	}
 	var outTangents []math3d.Vec4
 	if len(m.Tangents) == len(m.Positions) {
 		outTangents = make([]math3d.Vec4, 0, cornerCount)
@@ -106,6 +110,9 @@ func (m *Mesh) generateFlatNormals() {
 			if outColors != nil {
 				outColors = append(outColors, m.Colors[idx])
 			}
+			if outLinearColors != nil {
+				outLinearColors = append(outLinearColors, m.LinearColors[idx])
+			}
 			if outTangents != nil {
 				outTangents = append(outTangents, m.Tangents[idx])
 			}
@@ -118,6 +125,7 @@ func (m *Mesh) generateFlatNormals() {
 	m.Normals = outNrm
 	m.UVs = outUV
 	m.Colors = outColors
+	m.LinearColors = outLinearColors
 	m.Tangents = outTangents
 	m.UV2s = outUV2
 	m.Indices = nil
@@ -211,16 +219,18 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 
 	hasUV := len(m.UVs) == len(m.Positions)
 	hasColors := len(m.Colors) == len(m.Positions)
+	hasLinearColors := len(m.LinearColors) == len(m.Positions)
 	hasTangents := len(m.Tangents) == len(m.Positions)
 	hasUV2 := len(m.UV2s) == len(m.Positions)
 
 	type vertKey struct {
-		px, py, pz     uint32
-		nx, ny, nz     uint32
-		u, v           uint32
-		color          core.Color
-		tx, ty, tz, tw uint32
-		u2, v2         uint32
+		px, py, pz         uint32
+		nx, ny, nz         uint32
+		u, v               uint32
+		color              core.Color
+		lcr, lcg, lcb, lca uint32
+		tx, ty, tz, tw     uint32
+		u2, v2             uint32
 	}
 
 	outPos := make([]math3d.Vec3, 0, len(m.Positions))
@@ -232,6 +242,10 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 	var outColors []core.Color
 	if hasColors {
 		outColors = make([]core.Color, 0, len(m.Positions))
+	}
+	var outLinearColors []math3d.Vec4
+	if hasLinearColors {
+		outLinearColors = make([]math3d.Vec4, 0, len(m.Positions))
 	}
 	var outTangents []math3d.Vec4
 	if hasTangents {
@@ -300,6 +314,14 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 				col = m.Colors[origV]
 				key.color = col
 			}
+			var linCol math3d.Vec4
+			if hasLinearColors {
+				linCol = cleanMeshVec4(m.LinearColors[origV])
+				key.lcr = math.Float32bits(linCol.X)
+				key.lcg = math.Float32bits(linCol.Y)
+				key.lcb = math.Float32bits(linCol.Z)
+				key.lca = math.Float32bits(linCol.W)
+			}
 			var tan math3d.Vec4
 			if hasTangents {
 				tan = cleanMeshVec4(m.Tangents[origV])
@@ -327,6 +349,9 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 				if hasColors {
 					outColors = append(outColors, col)
 				}
+				if hasLinearColors {
+					outLinearColors = append(outLinearColors, linCol)
+				}
 				if hasTangents {
 					outTangents = append(outTangents, tan)
 				}
@@ -342,6 +367,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 	m.Normals = outNrm
 	m.UVs = outUV
 	m.Colors = outColors
+	m.LinearColors = outLinearColors
 	m.Tangents = outTangents
 	m.UV2s = outUV2
 	m.Indices = outIndices

@@ -30,7 +30,7 @@ const subdivideCornerCos = -0.70710678
 //
 // Topology is built after welding positions on a fixed grid, so a mesh whose faces have their own vertices (a flat-shaded box) subdivides as one connected surface. An edge shared by exactly two triangles is smoothed with Loop's interior rules; any other edge (an open border, an unhealed seam or a non-manifold edge) is a crease that follows Loop's boundary rules, and a vertex on more or fewer than two creases, or where the two creases turn by more than 45 degrees, stays in place, so a plane keeps its outline and corners.
 //
-// UVs, UV2s and Colors are interpolated per triangle corner, linearly within each input triangle, so UV seams stay where they are. The result is indexed: its vertices are shared where both position and attributes are, and its normals are smooth across the welded surface, seams included. Tangents are regenerated when m has them. Triangle i of the result lies in triangle i / 4^levels of m, in m's triangle order, so per-triangle data such as material IDs carries over by that division. The output depends only on m and levels.
+// UVs, UV2s, Colors and LinearColors are interpolated per triangle corner, linearly within each input triangle, so UV and color seams stay where they are (LinearColors are interpolated directly in linear floating-point space without 8-bit quantization). The result is indexed: its vertices are shared where both position and attributes are, and its normals are smooth across the welded surface, seams included. Tangents are regenerated when m has them. Triangle i of the result lies in triangle i / 4^levels of m, in m's triangle order, so per-triangle data such as material IDs carries over by that division. The output depends only on m and levels.
 //
 // It returns an error wrapping [ErrInvalidMesh] for a mesh [Mesh.Validate] refuses or levels out of range, and one wrapping [ErrSubdivideTooLarge] when the result would have more than [MaxSubdivideTriangles] triangles.
 func (m Mesh) Subdivide(levels int) (Mesh, error) {
@@ -205,11 +205,12 @@ type loopSurface struct {
 	pos []math3d.Vec3
 	// geo holds three welded position indices per triangle.
 	geo []uint32
-	// attr holds three attribute indices per triangle, into uv, uv2 and color; it is nil when the mesh has no attributes.
-	attr  []uint32
-	uv    []math3d.Vec2
-	uv2   []math3d.Vec2
-	color []core.Color
+	// attr holds three attribute indices per triangle, into uv, uv2, color and linearColor; it is nil when the mesh has no attributes.
+	attr        []uint32
+	uv          []math3d.Vec2
+	uv2         []math3d.Vec2
+	color       []core.Color
+	linearColor []math3d.Vec4
 	// skin holds one canonicalized influence per welded vertex in pos; nil for unskinned meshes.
 	skin []skinInfluence
 }
@@ -231,7 +232,7 @@ func newLoopSurfaceWithCanon(m Mesh) (loopSurface, []uint32) {
 	}
 	weld := make(map[qKey]uint32, len(m.Positions))
 	canon := make([]uint32, len(m.Positions))
-	s := loopSurface{uv: m.UVs, uv2: m.UV2s, color: m.Colors}
+	s := loopSurface{uv: m.UVs, uv2: m.UV2s, color: m.Colors, linearColor: m.LinearColors}
 	for i, p := range m.Positions {
 		k := qKey{q(p.X), q(p.Y), q(p.Z)}
 		c, ok := weld[k]
@@ -242,7 +243,7 @@ func newLoopSurfaceWithCanon(m Mesh) (loopSurface, []uint32) {
 		}
 		canon[i] = c
 	}
-	hasAttr := len(m.UVs) > 0 || len(m.UV2s) > 0 || len(m.Colors) > 0
+	hasAttr := len(m.UVs) > 0 || len(m.UV2s) > 0 || len(m.Colors) > 0 || len(m.LinearColors) > 0
 	m.eachTriangle(func(a, b, c uint32) {
 		s.geo = append(s.geo, canon[a], canon[b], canon[c])
 		if hasAttr {
@@ -462,7 +463,8 @@ func (next *loopSurface) subdivideAttrs(s loopSurface) {
 	next.uv = append([]math3d.Vec2(nil), s.uv...)
 	next.uv2 = append([]math3d.Vec2(nil), s.uv2...)
 	next.color = append([]core.Color(nil), s.color...)
-	n := uint32(max(len(s.uv), len(s.uv2), len(s.color)))
+	next.linearColor = append([]math3d.Vec4(nil), s.linearColor...)
+	n := uint32(max(len(s.uv), len(s.uv2), len(s.color), len(s.linearColor)))
 	mid := make(map[[2]uint32]uint32, len(s.attr))
 	midpoint := func(a, b uint32) uint32 {
 		if a > b {
@@ -486,6 +488,9 @@ func (next *loopSurface) subdivideAttrs(s loopSurface) {
 		if len(next.color) > 0 {
 			next.color = append(next.color, midColor(next.color[a], next.color[b]))
 		}
+		if len(next.linearColor) > 0 {
+			next.linearColor = append(next.linearColor, midLinearColor(next.linearColor[a], next.linearColor[b]))
+		}
 		return i
 	}
 	next.attr = make([]uint32, 0, len(s.attr)*4)
@@ -504,6 +509,16 @@ func midColor(a, b core.Color) core.Color {
 		out |= ((ca + cb + 1) / 2) << shift
 	}
 	return out
+}
+
+// midLinearColor returns the channel-wise linear midpoint of a and b in float64 precision.
+func midLinearColor(a, b math3d.Vec4) math3d.Vec4 {
+	return math3d.Vec4{
+		X: float32(0.5 * (float64(a.X) + float64(b.X))),
+		Y: float32(0.5 * (float64(a.Y) + float64(b.Y))),
+		Z: float32(0.5 * (float64(a.Z) + float64(b.Z))),
+		W: float32(0.5 * (float64(a.W) + float64(b.W))),
+	}
 }
 
 // mesh returns s as an indexed Mesh with smooth normals averaged over the welded surface.
@@ -574,6 +589,9 @@ func (s loopSurface) buildMesh() (Mesh, [][4]uint16, []math3d.Vec4) {
 			}
 			if len(s.color) > 0 {
 				out.Colors = append(out.Colors, s.color[key[1]])
+			}
+			if len(s.linearColor) > 0 {
+				out.LinearColors = append(out.LinearColors, s.linearColor[key[1]])
 			}
 			if hasSkin {
 				joints = append(joints, s.skin[g].joints)

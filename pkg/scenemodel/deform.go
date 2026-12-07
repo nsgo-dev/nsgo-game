@@ -35,9 +35,21 @@ func (b *builder) deformObject(o *sceneformat.ObjectDoc, startDrawables, startCo
 		for _, d := range drawables {
 			for i := range d.Parts {
 				p := &d.Parts[i]
+				if len(p.Mesh.LinearColors) == 0 && len(p.VertexColors) > 0 {
+					p.Mesh.LinearColors = p.VertexColors
+				}
 				p.Mesh = df.apply(p.Mesh)
+				if len(p.Mesh.LinearColors) > 0 {
+					p.VertexColors = p.Mesh.LinearColors
+				}
 				for k := 1; k < len(p.LODs); k++ {
+					if len(p.LODs[k].Mesh.LinearColors) == 0 && len(p.LODs[k].VertexColors) > 0 {
+						p.LODs[k].Mesh.LinearColors = p.LODs[k].VertexColors
+					}
 					p.LODs[k].Mesh = df.apply(p.LODs[k].Mesh)
+					if len(p.LODs[k].Mesh.LinearColors) > 0 {
+						p.LODs[k].VertexColors = p.LODs[k].Mesh.LinearColors
+					}
 				}
 			}
 		}
@@ -54,7 +66,7 @@ func (b *builder) deformObject(o *sceneformat.ObjectDoc, startDrawables, startCo
 			for k := range p.LODs {
 				lv := &p.LODs[k]
 				if k == 0 {
-					lv.Mesh, lv.MeshID = p.Mesh, p.MeshID
+					lv.Mesh, lv.MeshID, lv.VertexColors = p.Mesh, p.MeshID, p.VertexColors
 				} else {
 					lv.MeshID = b.allocUniqueMeshID()
 				}
@@ -341,19 +353,29 @@ func appendLerpVertex(mesh *render3d.Mesh, a, b uint32, f float32) uint32 {
 		}
 		mesh.Colors = append(mesh.Colors, core.Color(c))
 	}
+	if len(mesh.LinearColors) > 0 {
+		ca, cb := mesh.LinearColors[a], mesh.LinearColors[b]
+		mesh.LinearColors = append(mesh.LinearColors, math3d.Vec4{
+			X: lerp(ca.X, cb.X),
+			Y: lerp(ca.Y, cb.Y),
+			Z: lerp(ca.Z, cb.Z),
+			W: lerp(ca.W, cb.W),
+		})
+	}
 	return i
 }
 
 // cloneMesh returns a copy of m that shares no slice with it.
 func cloneMesh(m render3d.Mesh) render3d.Mesh {
 	return render3d.Mesh{
-		Positions: append([]math3d.Vec3(nil), m.Positions...),
-		Normals:   append([]math3d.Vec3(nil), m.Normals...),
-		UVs:       append([]math3d.Vec2(nil), m.UVs...),
-		Indices:   append([]uint32(nil), m.Indices...),
-		Colors:    append([]core.Color(nil), m.Colors...),
-		Tangents:  append([]math3d.Vec4(nil), m.Tangents...),
-		UV2s:      append([]math3d.Vec2(nil), m.UV2s...),
+		Positions:    append([]math3d.Vec3(nil), m.Positions...),
+		Normals:      append([]math3d.Vec3(nil), m.Normals...),
+		UVs:          append([]math3d.Vec2(nil), m.UVs...),
+		Indices:      append([]uint32(nil), m.Indices...),
+		Colors:       append([]core.Color(nil), m.Colors...),
+		LinearColors: append([]math3d.Vec4(nil), m.LinearColors...),
+		Tangents:     append([]math3d.Vec4(nil), m.Tangents...),
+		UV2s:         append([]math3d.Vec2(nil), m.UV2s...),
 	}
 }
 

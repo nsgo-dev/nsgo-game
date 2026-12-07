@@ -420,11 +420,12 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 		}
 		// Replace the drawable part's mesh with its world-space rest mesh, attach PartSkin, clear LODs (skinned parts never have LODs), and assign a unique unshared MeshID.
 		bakedMesh := render3d.Mesh{
-			Positions: worldPosParts[pi],
-			Normals:   worldNrmParts[pi],
-			UVs:       uvs,
-			UV2s:      uv2s,
-			Indices:   indicesParts[pi],
+			Positions:    worldPosParts[pi],
+			Normals:      worldNrmParts[pi],
+			UVs:          uvs,
+			LinearColors: vcols,
+			UV2s:         uv2s,
+			Indices:      indicesParts[pi],
 		}
 		if len(bakedMesh.Positions) > 0 {
 			var err error

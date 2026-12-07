@@ -233,8 +233,12 @@ func TestGenerateNormalsPreservesUVSeamsAndExtendedAttributes(t *testing.T) {
 			{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}, // tri 0 (UV seam U=0)
 			{X: 0, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}, {X: -c, Y: 0, Z: -s}, // tri 1 (UV seam U=1)
 		},
-		UVs:      []math3d.Vec2{{X: 0, Y: 0}, {X: 0.5, Y: 0}, {X: 0, Y: 1}, {X: 1, Y: 0}, {X: 1, Y: 1}, {X: 0.5, Y: 0}},
-		Colors:   []core.Color{1, 2, 3, 4, 5, 6},
+		UVs:    []math3d.Vec2{{X: 0, Y: 0}, {X: 0.5, Y: 0}, {X: 0, Y: 1}, {X: 1, Y: 0}, {X: 1, Y: 1}, {X: 0.5, Y: 0}},
+		Colors: []core.Color{1, 2, 3, 4, 5, 6},
+		LinearColors: []math3d.Vec4{
+			{X: 0.001, W: 1}, {X: 0.002, W: 1}, {X: 0.003, W: 1},
+			{X: 1.5, W: 0.5}, {X: 1.6, W: 0.5}, {X: 1.7, W: 0.5},
+		},
 		Tangents: []math3d.Vec4{{X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: 1}, {X: 1, W: -1}, {X: 1, W: -1}, {X: 1, W: -1}},
 		UV2s:     []math3d.Vec2{{X: 0.1, Y: 0.2}, {X: 0.3, Y: 0.4}, {X: 0.5, Y: 0.6}, {X: 0.7, Y: 0.8}, {X: 0.9, Y: 0.1}, {X: 0.2, Y: 0.3}},
 	}
@@ -258,7 +262,7 @@ func TestGenerateNormalsPreservesUVSeamsAndExtendedAttributes(t *testing.T) {
 	if m.UVs[v0a].X != 0 || m.UVs[v0b].X != 1 {
 		t.Fatalf("seam UVs = %v / %v, want U=0 and U=1", m.UVs[v0a], m.UVs[v0b])
 	}
-	if m.Colors[v0a] != 1 || m.Colors[v0b] != 4 || m.Tangents[v0a].W != 1 || m.Tangents[v0b].W != -1 || m.UV2s[v0a].X != 0.1 || m.UV2s[v0b].X != 0.7 {
+	if m.Colors[v0a] != 1 || m.Colors[v0b] != 4 || m.LinearColors[v0a].X != 0.001 || m.LinearColors[v0b].X != 1.5 || m.Tangents[v0a].W != 1 || m.Tangents[v0b].W != -1 || m.UV2s[v0a].X != 0.1 || m.UV2s[v0b].X != 0.7 {
 		t.Fatal("extended attributes did not follow their seam vertices")
 	}
 }

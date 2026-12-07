@@ -207,6 +207,9 @@ func (g *gltfObject) simplifyParts(srcParts []Part, ratio, maxError float32) ([]
 		}
 		mesh, err := g.builder.simplifiedMesh(key, func() (render3d.Mesh, error) {
 			src := p.Mesh
+			if len(p.VertexColors) > 0 {
+				src.LinearColors = p.VertexColors
+			}
 			if flatWithoutAuthoredNormals {
 				src.Normals = nil
 			}
@@ -232,13 +235,14 @@ func (g *gltfObject) simplifyParts(srcParts []Part, ratio, maxError float32) ([]
 			meshID = g.allocUniqueMeshID()
 		}
 		out[i] = Part{
-			Mesh:        mesh,
-			MeshID:      meshID,
-			Material:    p.Material,
-			MaterialID:  p.MaterialID,
-			Lightmap:    p.Lightmap,
-			meshKey:     key,
-			materialKey: p.materialKey,
+			Mesh:         mesh,
+			VertexColors: mesh.LinearColors,
+			MeshID:       meshID,
+			Material:     p.Material,
+			MaterialID:   p.MaterialID,
+			Lightmap:     p.Lightmap,
+			meshKey:      key,
+			materialKey:  p.materialKey,
 		}
 	}
 	return out, nil

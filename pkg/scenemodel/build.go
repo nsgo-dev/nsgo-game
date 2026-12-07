@@ -250,7 +250,7 @@ type Texture struct {
 type Part struct {
 	// Mesh is the triangle geometry in the space of the node that draws it.
 	Mesh render3d.Mesh
-	// VertexColors holds the glTF primitive's COLOR_0 values as linear RGBA, one per vertex of Mesh (so they follow Mesh when a primitive without normals is flat-shaded or a lightmap sidecar expands it per corner). VEC3 COLOR_0 accessors expand to alpha 1. Renderer uploads both rigid and skinned parts (glTF skins and envelope skins) with VertexColors through render3d's colored vertex pipelines and multiplies the base color and alpha by them (even when an object's material file replaces the glTF materials); transmissive parts (Material.Transmission above 0, not unlit) and custom-shader parts keep drawing without vertex colors. It is nil when the primitive has no COLOR_0, and for parts that are not from glTF models unless populated by the caller.
+	// VertexColors holds the glTF primitive's COLOR_0 values as linear RGBA, one per vertex of Mesh (so they follow Mesh when a primitive without normals is flat-shaded, simplified into a generated LOD, deformed, or expanded per corner by a lightmap sidecar). Mesh.LinearColors carries the same slice so callers passing Mesh directly to render3d.Mesh.Subdivide or render3d.SimplifyMesh keep linear vertex colors without precision loss. VEC3 COLOR_0 accessors expand to alpha 1. Renderer uploads both rigid and skinned parts (glTF skins and envelope skins) with VertexColors through render3d's colored vertex pipelines and multiplies the base color and alpha by them (even when an object's material file replaces the glTF materials); transmissive parts (Material.Transmission above 0, not unlit) and custom-shader parts keep drawing without vertex colors. It is nil when the primitive has no COLOR_0, and for parts that are not from glTF models unless populated by the caller.
 	VertexColors []math3d.Vec4
 	// MeshID identifies Mesh among the meshes of one Built, from 0 up: parts that draw the same glTF primitive or primitive shape share it, as render3d.DrawItem.MeshID expects.
 	MeshID uint32
@@ -2132,10 +2132,11 @@ func (g *gltfObject) primitiveMesh(prim *gltf.Primitive, uvRef *gltf.TextureRef,
 			}
 		}
 		colors = slices.Clone(prim.Colors0)
+		m.LinearColors = colors
 	}
 	if len(m.Normals) == 0 {
-		colors = cornerColors(colors, m)
 		m = flatShaded(m)
+		colors = m.LinearColors
 	}
 	if err := m.Validate(); err != nil {
 		return render3d.Mesh{}, nil, err
@@ -2184,6 +2185,7 @@ func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.Textur
 			}
 		}
 		colors = slices.Clone(prim.Colors0)
+		base.LinearColors = colors
 	}
 
 	targets := make([]render3d.MorphTarget, len(prim.Targets))
@@ -2196,8 +2198,8 @@ func (g *gltfObject) primitiveMorphMesh(prim *gltf.Primitive, uvRef *gltf.Textur
 				idx[i] = uint32(i)
 			}
 		}
-		colors = cornerColors(colors, base)
 		base = flatShaded(base)
+		colors = base.LinearColors
 		for ti, rt := range prim.Targets {
 			if len(rt.Positions) == origPosCount && len(base.Positions) == len(idx) {
 				expanded := make([]math3d.Vec3, len(idx))

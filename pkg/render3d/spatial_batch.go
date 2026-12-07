@@ -100,6 +100,7 @@ func SplitMeshSpatialXZ(mesh Mesh, lmin, lmax math3d.Vec3, cellSize float32, min
 	hasNorm := len(mesh.Normals) == len(pos)
 	hasUV := len(mesh.UVs) == len(pos)
 	hasColor := len(mesh.Colors) == len(pos)
+	hasLinearColor := len(mesh.LinearColors) == len(pos)
 	hasTangent := len(mesh.Tangents) == len(pos)
 	hasUV2 := len(mesh.UV2s) == len(pos)
 	remapStamp := make([]uint32, len(pos))
@@ -125,6 +126,10 @@ func SplitMeshSpatialXZ(mesh Mesh, lmin, lmax math3d.Vec3, cellSize float32, min
 		var cColor []core.Color
 		if hasColor {
 			cColor = make([]core.Color, 0, cap(cPos))
+		}
+		var cLinearColor []math3d.Vec4
+		if hasLinearColor {
+			cLinearColor = make([]math3d.Vec4, 0, cap(cPos))
 		}
 		var cTangent []math3d.Vec4
 		if hasTangent {
@@ -153,6 +158,9 @@ func SplitMeshSpatialXZ(mesh Mesh, lmin, lmax math3d.Vec3, cellSize float32, min
 				}
 				if hasColor {
 					cColor = append(cColor, mesh.Colors[vi])
+				}
+				if hasLinearColor {
+					cLinearColor = append(cLinearColor, mesh.LinearColors[vi])
 				}
 				if hasTangent {
 					cTangent = append(cTangent, mesh.Tangents[vi])
@@ -183,13 +191,14 @@ func SplitMeshSpatialXZ(mesh Mesh, lmin, lmax math3d.Vec3, cellSize float32, min
 		}
 		chunks = append(chunks, SpatialMeshChunk{
 			Mesh: Mesh{
-				Positions: cPos,
-				Normals:   cNorm,
-				UVs:       cUV,
-				Indices:   cIdx,
-				Colors:    cColor,
-				Tangents:  cTangent,
-				UV2s:      cUV2,
+				Positions:    cPos,
+				Normals:      cNorm,
+				UVs:          cUV,
+				Indices:      cIdx,
+				Colors:       cColor,
+				LinearColors: cLinearColor,
+				Tangents:     cTangent,
+				UV2s:         cUV2,
 			},
 			LocalMin: cmin,
 			LocalMax: cmax,

@@ -412,3 +412,254 @@ model:
 		})
 	}
 }
+
+// coloredSphereGLB encodes a single-node GLB holding m with float32 VEC4 COLOR_0 linear vertex colors (and optional normals).
+func coloredSphereGLB(t *testing.T, m render3d.Mesh, colors []math3d.Vec4, includeNormals bool) []byte {
+	t.Helper()
+	var bin bytes.Buffer
+	type bv struct {
+		Buffer     int `json:"buffer"`
+		ByteOffset int `json:"byteOffset"`
+		ByteLength int `json:"byteLength"`
+		Target     int `json:"target,omitempty"`
+	}
+	var views []bv
+	addView := func(data []byte, target int) int {
+		for bin.Len()%4 != 0 {
+			bin.WriteByte(0)
+		}
+		views = append(views, bv{ByteOffset: bin.Len(), ByteLength: len(data), Target: target})
+		bin.Write(data)
+		return len(views) - 1
+	}
+	packVec3 := func(vs []math3d.Vec3) ([]byte, [3]float32, [3]float32) {
+		minP := [3]float32{math.MaxFloat32, math.MaxFloat32, math.MaxFloat32}
+		maxP := [3]float32{-math.MaxFloat32, -math.MaxFloat32, -math.MaxFloat32}
+		out := make([]byte, len(vs)*12)
+		for i, v := range vs {
+			for k, c := range [3]float32{v.X, v.Y, v.Z} {
+				minP[k], maxP[k] = min(minP[k], c), max(maxP[k], c)
+			}
+			binary.LittleEndian.PutUint32(out[i*12+0:], math.Float32bits(v.X))
+			binary.LittleEndian.PutUint32(out[i*12+4:], math.Float32bits(v.Y))
+			binary.LittleEndian.PutUint32(out[i*12+8:], math.Float32bits(v.Z))
+		}
+		return out, minP, maxP
+	}
+	packVec4 := func(vs []math3d.Vec4) []byte {
+		out := make([]byte, len(vs)*16)
+		for i, v := range vs {
+			binary.LittleEndian.PutUint32(out[i*16+0:], math.Float32bits(v.X))
+			binary.LittleEndian.PutUint32(out[i*16+4:], math.Float32bits(v.Y))
+			binary.LittleEndian.PutUint32(out[i*16+8:], math.Float32bits(v.Z))
+			binary.LittleEndian.PutUint32(out[i*16+12:], math.Float32bits(v.W))
+		}
+		return out
+	}
+
+	posBytes, minP, maxP := packVec3(m.Positions)
+	colBytes := packVec4(colors)
+	idxBytes := make([]byte, len(m.Indices)*4)
+	for i, idx := range m.Indices {
+		binary.LittleEndian.PutUint32(idxBytes[i*4:], idx)
+	}
+
+	posView := addView(posBytes, 34962)
+	colView := addView(colBytes, 34962)
+	idxView := addView(idxBytes, 34963)
+	attrs := map[string]int{"POSITION": 0, "COLOR_0": 1}
+	accessors := []any{
+		map[string]any{"bufferView": posView, "componentType": 5126, "count": len(m.Positions), "type": "VEC3", "min": minP[:], "max": maxP[:]},
+		map[string]any{"bufferView": colView, "componentType": 5126, "count": len(colors), "type": "VEC4"},
+		map[string]any{"bufferView": idxView, "componentType": 5125, "count": len(m.Indices), "type": "SCALAR"},
+	}
+	if includeNormals {
+		nrmBytes, _, _ := packVec3(m.Normals)
+		nrmView := addView(nrmBytes, 34962)
+		attrs["NORMAL"] = len(accessors)
+		accessors = append(accessors, map[string]any{"bufferView": nrmView, "componentType": 5126, "count": len(m.Normals), "type": "VEC3"})
+	}
+	for bin.Len()%4 != 0 {
+		bin.WriteByte(0)
+	}
+
+	doc := map[string]any{
+		"asset":       map[string]any{"version": "2.0"},
+		"scene":       0,
+		"scenes":      []any{map[string]any{"nodes": []int{0}}},
+		"nodes":       []any{map[string]any{"name": "Colored", "mesh": 0}},
+		"meshes":      []any{map[string]any{"name": "ColoredMesh", "primitives": []any{map[string]any{"attributes": attrs, "indices": 2, "material": 0}}}},
+		"materials":   []any{map[string]any{"name": "White", "pbrMetallicRoughness": map[string]any{"baseColorFactor": []float32{1, 1, 1, 1}, "metallicFactor": 0, "roughnessFactor": 1}}},
+		"buffers":     []any{map[string]any{"byteLength": bin.Len()}},
+		"bufferViews": views,
+		"accessors":   accessors,
+	}
+	jsonBytes, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(jsonBytes)%4 != 0 {
+		jsonBytes = append(jsonBytes, ' ')
+	}
+	var glb bytes.Buffer
+	totalLen := 12 + 8 + len(jsonBytes) + 8 + bin.Len()
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(0x46546C67))
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(2))
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(totalLen))
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(len(jsonBytes)))
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(0x4E4F534A))
+	glb.Write(jsonBytes)
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(bin.Len()))
+	_ = binary.Write(&glb, binary.LittleEndian, uint32(0x004E4942))
+	glb.Write(bin.Bytes())
+	return glb.Bytes()
+}
+
+// TestGLBLinearVertexColorsThroughSubdivideSimplifyAndLODs verifies that a GLB part with high-precision
+// linear COLOR_0 keeps its vertex colors without 8-bit quantization across Mesh.Subdivide, SimplifyMesh,
+// generated sidecar ratio LODs (both smooth and flat-shaded without authored normals), Assets caching,
+// and software GPU rendering (#3604).
+func TestGLBLinearVertexColorsThroughSubdivideSimplifyAndLODs(t *testing.T) {
+	sphere := makeSubdividedUVSphere(24, 16)
+	// Sub-8-bit linear red/blue and distinctive green so 8-bit quantization would destroy X/Z and rendering is unmistakably green.
+	wantColor := math3d.Vec4{X: 0.001234, Y: 0.812345, Z: 0.000567, W: 0.987654}
+	colors := make([]math3d.Vec4, len(sphere.Positions))
+	for i := range colors {
+		colors[i] = wantColor
+	}
+
+	sidecar := []byte(`version: 2
+model:
+  lods:
+    - minScreenRatio: 0.9
+    - ratio: 0.25
+      minScreenRatio: 0.2
+    - ratio: 0.1
+`)
+	fsys := fstest.MapFS{
+		"models/smooth.glb":             {Data: coloredSphereGLB(t, sphere, colors, true)},
+		"models/smooth.glb.import.yaml": {Data: sidecar},
+		"models/flat.glb":               {Data: coloredSphereGLB(t, sphere, colors, false)},
+		"models/flat.glb.import.yaml":   {Data: sidecar},
+	}
+	assets := scenemodel.NewAssets(fsys)
+
+	checkColorsExact := func(t *testing.T, label string, got []math3d.Vec4, wantLen int) {
+		t.Helper()
+		if len(got) != wantLen {
+			t.Fatalf("%s: color len = %d, want %d", label, len(got), wantLen)
+		}
+		for i, c := range got {
+			if c != wantColor {
+				t.Fatalf("%s: vertex %d color = %v, want exact %v", label, i, c, wantColor)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		modelPath string
+	}{
+		{name: "authored normals", modelPath: "models/smooth.glb"},
+		{name: "flat without normals", modelPath: "models/flat.glb"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := &sceneformat.SceneDoc{
+				Version: sceneformat.CurrentVersion,
+				Layers: []sceneformat.LayerDoc{{
+					Name:    "world",
+					Objects: []sceneformat.ObjectDoc{{ID: "orb", Model: tc.modelPath}},
+				}},
+			}
+			// Build twice against the same Assets to verify both cache miss and cache hit preserve VertexColors on generated LODs.
+			for pass := range 2 {
+				built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), assets)
+				if err != nil {
+					t.Fatalf("pass %d Build: %v", pass, err)
+				}
+				if len(built.Drawables) != 1 || len(built.Drawables[0].Parts) != 1 {
+					t.Fatalf("pass %d: unexpected drawables/parts", pass)
+				}
+				part := built.Drawables[0].Parts[0]
+				checkColorsExact(t, "LOD0 Part.VertexColors", part.VertexColors, len(part.Mesh.Positions))
+				checkColorsExact(t, "LOD0 Part.Mesh.LinearColors", part.Mesh.LinearColors, len(part.Mesh.Positions))
+
+				if len(part.LODs) != 3 {
+					t.Fatalf("pass %d: len(part.LODs) = %d, want 3", pass, len(part.LODs))
+				}
+				for li, lv := range part.LODs {
+					checkColorsExact(t, "LOD VertexColors", lv.VertexColors, len(lv.Mesh.Positions))
+					checkColorsExact(t, "LOD Mesh.LinearColors", lv.Mesh.LinearColors, len(lv.Mesh.Positions))
+					if li > 0 && lv.Triangles >= part.LODs[0].Triangles/2 {
+						t.Fatalf("pass %d LOD %d did not simplify: %d tris from %d", pass, li, lv.Triangles, part.LODs[0].Triangles)
+					}
+				}
+
+				if pass == 0 {
+					// Direct Mesh.Subdivide on loaded GLB part keeps linear colors without precision loss.
+					sub, err := part.Mesh.Subdivide(1)
+					if err != nil {
+						t.Fatalf("part.Mesh.Subdivide: %v", err)
+					}
+					checkColorsExact(t, "Subdivide(1)", sub.LinearColors, len(sub.Positions))
+
+					// Direct SimplifyMesh on loaded GLB part keeps linear colors without precision loss.
+					simp, err := render3d.SimplifyMesh(part.Mesh, render3d.SimplifyOptions{Ratio: 0.4})
+					if err != nil {
+						t.Fatalf("SimplifyMesh: %v", err)
+					}
+					checkColorsExact(t, "SimplifyMesh(0.4)", simp.LinearColors, len(simp.Positions))
+				}
+			}
+		})
+	}
+
+	// Verify Renderer draws generated colored LOD 1 with its linear green vertex color (not white fallback).
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "world",
+			Objects: []sceneformat.ObjectDoc{{ID: "orb", Model: "models/smooth.glb"}},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), assets)
+	if err != nil {
+		t.Fatalf("Build for render: %v", err)
+	}
+	const w, h = 64, 64
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "colored_lod"})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 2.6}, math3d.DegToRad(45), 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	if _, err := r.Prepare(cam, levelLights); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	plan := r.Plan()
+	if len(plan.Opaque) != 1 || plan.Opaque[0].LODIndex != 1 {
+		t.Fatalf("expected LOD 1 to be active, got plan=%+v", plan.Opaque)
+	}
+	enc := dev.BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		Label:            "colored_lod1",
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	r.Draw(pass)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	center := sr.Image().RGBAAt(w/2, h/2)
+	if center.G <= 80 || center.R > 30 || center.B > 30 {
+		t.Fatalf("LOD 1 center pixel = %v, want green linear vertex color (not white/uncolored)", center)
+	}
+}

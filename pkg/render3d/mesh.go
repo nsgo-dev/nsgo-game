@@ -45,13 +45,15 @@ type Mesh struct {
 	Normals   []math3d.Vec3
 	UVs       []math3d.Vec2
 	Indices   []uint32
-	// Colors, Tangents and UV2s are optional per-vertex data for CPU mesh generation and future extended layouts.
-	Colors   []core.Color
-	Tangents []math3d.Vec4
-	UV2s     []math3d.Vec2
+	// Colors, LinearColors, Tangents and UV2s are optional per-vertex data for CPU mesh generation, geometry operations and extended layouts.
+	// Colors holds 8-bit packed sRGB colors; LinearColors holds linear RGBA float32 colors (matching glTF COLOR_0 and scenemodel.Part.VertexColors).
+	Colors       []core.Color
+	LinearColors []math3d.Vec4
+	Tangents     []math3d.Vec4
+	UV2s         []math3d.Vec2
 }
 
-// Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, tangents and UV2s that are each empty or match the position count, finite attribute values, an index count (or, without indices, a vertex count) that is a multiple of three, and every index in range. Every error wraps [ErrInvalidMesh].
+// Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, linear colors, tangents and UV2s that are each empty or match the position count, finite attribute values, an index count (or, without indices, a vertex count) that is a multiple of three, and every index in range. Every error wraps [ErrInvalidMesh].
 func (m Mesh) Validate() error {
 	n := len(m.Positions)
 	if n == 0 {
@@ -68,6 +70,9 @@ func (m Mesh) Validate() error {
 	}
 	if len(m.Colors) != 0 && len(m.Colors) != n {
 		return fmt.Errorf("%w: %d colors for %d positions", ErrInvalidMesh, len(m.Colors), n)
+	}
+	if len(m.LinearColors) != 0 && len(m.LinearColors) != n {
+		return fmt.Errorf("%w: %d linear colors for %d positions", ErrInvalidMesh, len(m.LinearColors), n)
 	}
 	if len(m.Tangents) != 0 && len(m.Tangents) != n {
 		return fmt.Errorf("%w: %d tangents for %d positions", ErrInvalidMesh, len(m.Tangents), n)
@@ -88,6 +93,11 @@ func (m Mesh) Validate() error {
 	for i, uv := range m.UVs {
 		if !finite(uv.X) || !finite(uv.Y) {
 			return fmt.Errorf("%w: UV %d is not finite", ErrInvalidMesh, i)
+		}
+	}
+	for i, c := range m.LinearColors {
+		if !finite(c.X) || !finite(c.Y) || !finite(c.Z) || !finite(c.W) {
+			return fmt.Errorf("%w: linear color %d is not finite", ErrInvalidMesh, i)
 		}
 	}
 	for i, t := range m.Tangents {
