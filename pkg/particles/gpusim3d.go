@@ -28,8 +28,9 @@ const (
 	// gpuSimSpawnSlotOff is the byte offset of a spawn record's slot; spawnSuperseded there marks a record a later spawn of the same slot replaced, which the spawn shader skips as out of range.
 	gpuSimSpawnSlotOff = 48
 	spawnSuperseded    = math.MaxUint32
-	gpuSimSortPair     = 8  // a (key, slot) pair of vec2<u32>
-	gpuSimSortStage    = 16 // the SortStep uniform in gpuSimSortStepWGSL
+	gpuSimSortPair     = 8  // a (key, slot) pair of u32s, or two u32 ping-pong scan slots
+	gpuSimSortStage    = 16 // the SortStep / CompactStep uniform
+	gpuSimIndirectSize = 20 // DrawIndexedIndirect arguments: 5 little-endian u32s
 )
 
 // GPUEmitter3DOptions configures [NewGPUEmitter3D].
@@ -69,34 +70,38 @@ type GPUEmitter3D struct {
 	pending    []int32
 	superseded int
 
-	cx        *core.Scope
-	dev       *gpu.Device
-	label     string
-	layout    *gpu.BindGroupLayout
-	pipeClear *gpu.ComputePipeline
-	pipeSim   *gpu.ComputePipeline
-	pipeSpawn *gpu.ComputePipeline
-	pipePack  *gpu.ComputePipeline
-	pipeKeys  *gpu.ComputePipeline
-	pipeSort  *gpu.ComputePipeline
-	sortLay   *gpu.BindGroupLayout
-	// keys holds the (key, slot) pairs the sort orders, sortN of them, a power of two; an additive emitter, which does not sort, binds a placeholder of one pair.
-	keys       *gpu.Buffer
-	sortN      int
-	sortStages *gpu.Buffer
-	sortGroups []*gpu.BindGroup
-	state      *gpu.Buffer
-	instances  *gpu.Buffer
-	spawns     *gpu.Buffer
-	stops      *gpu.Buffer
-	quadVB     *gpu.Buffer
-	quadIB     *gpu.Buffer
-	params     []*gpu.Buffer
-	groups     []*gpu.BindGroup
-	spawnCap   int
-	curveOff   [4]uint32
-	curveLen   [4]uint32
-	paramData  [gpuSimParamsSize]byte
+	cx              *core.Scope
+	dev             *gpu.Device
+	label           string
+	layout          *gpu.BindGroupLayout
+	pipeClear       *gpu.ComputePipeline
+	pipeSim         *gpu.ComputePipeline
+	pipeSpawn       *gpu.ComputePipeline
+	pipePack        *gpu.ComputePipeline
+	pipeKeys        *gpu.ComputePipeline
+	pipeSort        *gpu.ComputePipeline
+	pipeCompactInit *gpu.ComputePipeline
+	pipeCompactStep *gpu.ComputePipeline
+	sortLay         *gpu.BindGroupLayout
+	// keys holds the (key, slot) pairs the sort orders (sortN pairs, a power of two) for alpha-blended emitters, or two capacity-length ping-pong u32 halves for additive alive-list prefix-sum compaction.
+	keys            *gpu.Buffer
+	sortN           int
+	compactFinalOff uint32
+	sortStages      *gpu.Buffer
+	sortGroups      []*gpu.BindGroup
+	state           *gpu.Buffer
+	instances       *gpu.Buffer
+	indirect        *gpu.Buffer
+	spawns          *gpu.Buffer
+	stops           *gpu.Buffer
+	quadVB          *gpu.Buffer
+	quadIB          *gpu.Buffer
+	params          []*gpu.Buffer
+	groups          []*gpu.BindGroup
+	spawnCap        int
+	curveOff        [4]uint32
+	curveLen        [4]uint32
+	paramData       [gpuSimParamsSize]byte
 }
 
 type gpuSimOp struct {
@@ -305,21 +310,20 @@ func (g *GPUEmitter3D) createResources() error {
 			{Binding: 3, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
 			{Binding: 4, Visibility: gpu.StageCompute, Type: gpu.BindingStorageRead},
 			{Binding: 5, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+			{Binding: 6, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
 		},
 	}); err != nil {
 		return err
 	}
 	sorts := gpuSorts(g.cfg)
-	if sorts {
-		if g.sortLay, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
-			Label: g.label + " sort layout",
-			Entries: []gpu.BindGroupLayoutEntry{
-				{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
-				{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
-			},
-		}); err != nil {
-			return err
-		}
+	if g.sortLay, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
+		Label: g.label + " stage layout",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageCompute, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageCompute, Type: gpu.BindingStorage},
+		},
+	}); err != nil {
+		return err
 	}
 	type pipeline struct {
 		dst    **gpu.ComputePipeline
@@ -337,6 +341,10 @@ func (g *GPUEmitter3D) createResources() error {
 		pipes = append(pipes,
 			pipeline{&g.pipeKeys, "sort_keys", gpuSimCommonWGSL + "\n" + gpuSimSortKeysWGSL, g.layout},
 			pipeline{&g.pipeSort, "sort_step", gpuSimSortStepWGSL, g.sortLay})
+	} else {
+		pipes = append(pipes,
+			pipeline{&g.pipeCompactInit, "compact_init", gpuSimCommonWGSL + "\n" + gpuSimCompactInitWGSL, g.layout},
+			pipeline{&g.pipeCompactStep, "compact_step", gpuSimCompactStepWGSL, g.sortLay})
 	}
 	for _, p := range pipes {
 		mod, err := gpu.CompileWGSL(p.src)
@@ -368,6 +376,13 @@ func (g *GPUEmitter3D) createResources() error {
 	}); err != nil {
 		return err
 	}
+	if g.indirect, err = dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label: g.label + " indirect",
+		Usage: gpu.UsageStorage | gpu.UsageIndirect | gpu.UsageCopySrc | gpu.UsageCopyDst,
+		Data:  indirectInitBytes(),
+	}); err != nil {
+		return err
+	}
 	if g.stops, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label: g.label + " curves",
 		Usage: gpu.UsageStorage | gpu.UsageCopyDst,
@@ -392,11 +407,19 @@ func (g *GPUEmitter3D) createResources() error {
 	return g.ensureSpawnCapacity(gpuSimWorkgroup)
 }
 
-// createSortResources creates the pair buffer and, when the emitter sorts, one uniform per bitonic stage, each with its bind group. The stages depend only on the capacity, so they are written once here and every Simulate reuses them.
+// indirectInitBytes returns the initial 20-byte DrawIndexedIndirect arguments: 6 quad indices, 0 live instances.
+func indirectInitBytes() []byte {
+	b := make([]byte, gpuSimIndirectSize)
+	binary.LittleEndian.PutUint32(b[0:], 6)
+	return b
+}
+
+// createSortResources creates the scratch buffer and pre-baked stage uniforms/bind groups: bitonic sort stages for alpha-blended emitters, or Hillis-Steele prefix-sum compaction stages for additive emitters. Both depend only on capacity, so they are written once here and every Simulate reuses them.
 func (g *GPUEmitter3D) createSortResources(sorts bool) error {
 	dev, cx := g.dev, g.cx
 	g.sortN = 0
-	pairs := 1
+	g.compactFinalOff = 0
+	pairs := g.capacity
 	if sorts {
 		g.sortN = gpuSortSize(g.capacity)
 		pairs = g.sortN
@@ -409,18 +432,27 @@ func (g *GPUEmitter3D) createSortResources(sorts bool) error {
 	}); err != nil {
 		return err
 	}
-	if !sorts {
-		return nil
-	}
-	type stage struct{ k, j uint32 }
+	type stage struct{ a, b, c, d uint32 }
 	var stages []stage
-	for k := 2; k <= g.sortN; k <<= 1 {
-		for j := k >> 1; j > 0; j >>= 1 {
-			stages = append(stages, stage{uint32(k), uint32(j)})
+	if sorts {
+		for k := 2; k <= g.sortN; k <<= 1 {
+			for j := k >> 1; j > 0; j >>= 1 {
+				stages = append(stages, stage{uint32(k), uint32(j), uint32(g.sortN), 0})
+			}
 		}
+	} else {
+		n := uint32(g.capacity)
+		step := 0
+		for d := uint32(1); d < n; d <<= 1 {
+			srcOff := uint32(step&1) * n
+			dstOff := uint32(1-(step&1)) * n
+			stages = append(stages, stage{n, d, srcOff, dstOff})
+			step++
+		}
+		g.compactFinalOff = uint32(step&1) * n
 	}
 	if len(stages) == 0 {
-		// A single slot is already sorted.
+		// A single slot is already sorted and compacted.
 		return nil
 	}
 	stride := uint64(gpuSimSortStage)
@@ -430,12 +462,13 @@ func (g *GPUEmitter3D) createSortResources(sorts bool) error {
 	data := make([]byte, uint64(len(stages))*stride)
 	for i, st := range stages {
 		off := uint64(i) * stride
-		binary.LittleEndian.PutUint32(data[off:], st.k)
-		binary.LittleEndian.PutUint32(data[off+4:], st.j)
-		binary.LittleEndian.PutUint32(data[off+8:], uint32(g.sortN))
+		binary.LittleEndian.PutUint32(data[off:], st.a)
+		binary.LittleEndian.PutUint32(data[off+4:], st.b)
+		binary.LittleEndian.PutUint32(data[off+8:], st.c)
+		binary.LittleEndian.PutUint32(data[off+12:], st.d)
 	}
 	if g.sortStages, err = dev.CreateBuffer(cx, gpu.BufferDesc{
-		Label: g.label + " sort stages",
+		Label: g.label + " stages",
 		Usage: gpu.UsageUniform | gpu.UsageCopyDst,
 		Data:  data,
 	}); err != nil {
@@ -444,7 +477,7 @@ func (g *GPUEmitter3D) createSortResources(sorts bool) error {
 	g.sortGroups = make([]*gpu.BindGroup, 0, len(stages))
 	for i := range stages {
 		bg, err := dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
-			Label:  g.label + " sort stage",
+			Label:  g.label + " stage",
 			Layout: g.sortLay,
 			Entries: []gpu.BindGroupEntry{
 				{Binding: 0, Buffer: g.sortStages, Offset: uint64(i) * stride, Size: gpuSimSortStage},
@@ -538,6 +571,7 @@ func (g *GPUEmitter3D) bindGroup(params *gpu.Buffer) (*gpu.BindGroup, error) {
 			{Binding: 3, Buffer: g.spawns},
 			{Binding: 4, Buffer: g.stops},
 			{Binding: 5, Buffer: g.keys},
+			{Binding: 6, Buffer: g.indirect},
 		},
 	})
 }
@@ -814,6 +848,21 @@ func (g *GPUEmitter3D) Simulate(pass *gpu.ComputePass, camPos, camForward, camRi
 				return err
 			}
 		}
+	} else {
+		pass.SetPipeline(g.pipeCompactInit)
+		pass.SetBindGroup(0, g.groups[slot])
+		if err := pass.Dispatch(groups, 1, 1); err != nil {
+			return err
+		}
+		if len(g.sortGroups) > 0 {
+			pass.SetPipeline(g.pipeCompactStep)
+		}
+		for _, bg := range g.sortGroups {
+			pass.SetBindGroup(0, bg)
+			if err := pass.Dispatch(groups, 1, 1); err != nil {
+				return err
+			}
+		}
 	}
 	pass.SetPipeline(g.pipePack)
 	pass.SetBindGroup(0, g.groups[slot])
@@ -886,7 +935,7 @@ func (g *GPUEmitter3D) fillStaticParams(camPos, camForward, camRight, camUp math
 	if g.sortN > 0 {
 		sortFlag = 1
 	}
-	putU(256, uint32(g.sortN), sortFlag, 0, 0)
+	putU(256, uint32(g.sortN), sortFlag, g.compactFinalOff, 0)
 	fwd, ok := unitVec3(camForward)
 	if !ok {
 		fwd = math3d.Vec3Forward()
@@ -912,7 +961,7 @@ func (g *GPUEmitter3D) writeParams(slot int, op gpuSimOp) {
 	g.dev.WriteBuffer(g.params[slot], 0, b)
 }
 
-// Draw binds the unit quad and the instance buffer Simulate packed, then records one [gpu.RenderPass.DrawIndexedInstanced] over every slot; dead slots are zero-sized, cover no pixels and, when sorted, come last. The pass needs a pipeline built with [ParticleVertexLayouts], such as [NewParticlePipeline]'s, and its bind groups set.
+// Draw binds the unit quad and the compacted instance buffer Simulate packed, then records one [gpu.RenderPass.DrawIndexedIndirect] whose instanceCount the GPU wrote during Simulate so only live particles are drawn with no CPU readback. The pass needs a pipeline built with [ParticleVertexLayouts], such as [NewParticlePipeline]'s, and its bind groups set.
 func (g *GPUEmitter3D) Draw(pass *gpu.RenderPass) {
 	if pass == nil || !g.Valid() {
 		return
@@ -920,19 +969,25 @@ func (g *GPUEmitter3D) Draw(pass *gpu.RenderPass) {
 	pass.SetVertexBuffer(0, g.quadVB, 0)
 	pass.SetVertexBuffer(1, g.instances, 0)
 	pass.SetIndexBuffer(g.quadIB, gpu.IndexUint16, 0)
-	pass.DrawIndexedInstanced(6, uint32(g.capacity), 0, 0, 0)
+	_ = pass.DrawIndexedIndirect(g.indirect, 0)
 }
 
-// InstanceBuffer returns the storage and vertex buffer Simulate packs, one [ParticleInstanceStride] instance per slot.
+// InstanceBuffer returns the storage and vertex buffer Simulate packs, with live [ParticleInstanceStride] instances compacted at [0, liveCount) and zeroed slots after them.
 func (g *GPUEmitter3D) InstanceBuffer() *gpu.Buffer { return g.instances }
+
+// IndirectBuffer returns the 20-byte storage and indirect buffer holding the [gpu.RenderPass.DrawIndexedIndirect] arguments ({indexCount=6, instanceCount=liveCount, firstIndex=0, baseVertex=0, firstInstance=0}) written by Simulate on the GPU.
+func (g *GPUEmitter3D) IndirectBuffer() *gpu.Buffer { return g.indirect }
 
 // Valid reports whether the emitter's buffers and pipelines are open on a live device.
 func (g *GPUEmitter3D) Valid() bool {
-	if g == nil || !g.state.Valid() || !g.instances.Valid() || !g.spawns.Valid() || !g.stops.Valid() || !g.keys.Valid() ||
+	if g == nil || !g.state.Valid() || !g.instances.Valid() || !g.indirect.Valid() || !g.spawns.Valid() || !g.stops.Valid() || !g.keys.Valid() ||
 		!g.quadVB.Valid() || !g.quadIB.Valid() || !g.pipeClear.Valid() || !g.pipeSim.Valid() || !g.pipeSpawn.Valid() || !g.pipePack.Valid() {
 		return false
 	}
-	return g.sortN == 0 || (g.pipeKeys.Valid() && g.pipeSort.Valid() && (len(g.sortGroups) == 0 || g.sortStages.Valid()))
+	if g.sortN > 0 {
+		return g.pipeKeys.Valid() && g.pipeSort.Valid() && (len(g.sortGroups) == 0 || g.sortStages.Valid())
+	}
+	return g.pipeCompactInit.Valid() && g.pipeCompactStep.Valid() && (len(g.sortGroups) == 0 || g.sortStages.Valid())
 }
 
 // Sorted reports whether Simulate sorts the particles back to front, which it does unless Blend is additive.
@@ -943,7 +998,7 @@ func (g *GPUEmitter3D) ByteSize() uint64 {
 	if g == nil {
 		return 0
 	}
-	n := g.state.Size() + g.instances.Size() + g.spawns.Size() + g.stops.Size() + g.keys.Size() + g.quadVB.Size() + g.quadIB.Size()
+	n := g.state.Size() + g.instances.Size() + g.indirect.Size() + g.spawns.Size() + g.stops.Size() + g.keys.Size() + g.quadVB.Size() + g.quadIB.Size()
 	if g.sortStages != nil {
 		n += g.sortStages.Size()
 	}
@@ -969,10 +1024,10 @@ func (g *GPUEmitter3D) Close() error {
 		errs = append(errs, bg.Close())
 	}
 	g.groups, g.params, g.sortGroups = nil, nil, nil
-	for _, b := range []*gpu.Buffer{g.state, g.instances, g.spawns, g.stops, g.keys, g.sortStages, g.quadVB, g.quadIB} {
+	for _, b := range []*gpu.Buffer{g.state, g.instances, g.indirect, g.spawns, g.stops, g.keys, g.sortStages, g.quadVB, g.quadIB} {
 		errs = append(errs, b.Close())
 	}
-	for _, p := range []*gpu.ComputePipeline{g.pipeClear, g.pipeSim, g.pipeSpawn, g.pipePack, g.pipeKeys, g.pipeSort} {
+	for _, p := range []*gpu.ComputePipeline{g.pipeClear, g.pipeSim, g.pipeSpawn, g.pipePack, g.pipeKeys, g.pipeSort, g.pipeCompactInit, g.pipeCompactStep} {
 		errs = append(errs, p.Close())
 	}
 	errs = append(errs, g.layout.Close(), g.sortLay.Close())

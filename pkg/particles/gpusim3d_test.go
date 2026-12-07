@@ -666,3 +666,108 @@ func TestGPUEmitter3DAdditiveKeepsSlotOrder(t *testing.T) {
 		}
 	}
 }
+
+func readIndirectArgs(t *testing.T, sr *gpu.SoftwareRenderer, g *particles.GPUEmitter3D) [5]uint32 {
+	t.Helper()
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	var args [5]uint32
+	called := false
+	sr.Device().ReadBuffer(g.IndirectBuffer(), 0, 20, func(data []byte, err error) {
+		called = true
+		if err != nil {
+			t.Fatalf("ReadBuffer indirect: %v", err)
+		}
+		if len(data) != 20 {
+			t.Fatalf("indirect bytes = %d, want 20", len(data))
+		}
+		for i := range args {
+			args[i] = binary.LittleEndian.Uint32(data[4*i:])
+		}
+	})
+	if !called {
+		t.Fatal("ReadBuffer indirect did not call back")
+	}
+	return args
+}
+
+// TestGPUEmitter3DIndirectBufferAndCompaction checks that Simulate compacts live
+// particles into [0, liveCount), zeroes trailing slots, and writes the exact
+// 20-byte DrawIndexedIndirect arguments ({6, liveCount, 0, 0, 0}) on the GPU for
+// both additive (prefix-sum compacted) and alpha-blended (depth-sorted) emitters,
+// including when staggered deaths leave holes in the slot array.
+func TestGPUEmitter3DIndirectBufferAndCompaction(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		blend particles.ParticleBlendMode
+		cap   int
+	}{
+		{"additive-nonpow2", particles.BlendAdditive, 37},
+		{"additive-single", particles.BlendAdditive, 1},
+		{"alpha-sorted-nonpow2", particles.BlendAlpha, 37},
+		{"alpha-sorted-single", particles.BlendAlpha, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := particles.Emitter3DConfig{
+				Simulation:   particles.SimulationGPU,
+				MaxParticles: tc.cap,
+				Blend:        tc.blend,
+				LifetimeMin:  50 * time.Millisecond,
+				LifetimeMax:  250 * time.Millisecond,
+				Shape:        particles.Sphere(1.5),
+				SpeedMin:     0.5,
+				SpeedMax:     2,
+				SizeMin:      0.2,
+				SizeMax:      0.4,
+				Seed:         1639,
+			}
+			sr := gpu.NewSoftwareRenderer(16, 16, gpu.FormatUndefined)
+			g, err := particles.NewGPUEmitter3D(nil, sr.Device(), cfg, particles.GPUEmitter3DOptions{Label: tc.name})
+			if err != nil {
+				t.Fatalf("NewGPUEmitter3D: %v", err)
+			}
+			defer g.Close()
+
+			// Before the first Simulate, indirect args hold 0 live instances.
+			if got := readIndirectArgs(t, sr, g); got != [5]uint32{6, 0, 0, 0, 0} {
+				t.Fatalf("initial indirect args = %v, want [6 0 0 0 0]", got)
+			}
+
+			cpu := particles.NewEmitter3D(cfg)
+			camRight, camUp := math3d.Vec3Right(), math3d.Vec3Up()
+
+			g.Burst(tc.cap)
+			cpu.Burst(tc.cap)
+			for frame := range 6 {
+				g.Step(45 * time.Millisecond)
+				cpu.Step(45 * time.Millisecond)
+				simulateOnce(t, sr, g, camRight, camUp)
+
+				wantCount := uint32(cpu.Count())
+				gotArgs := readIndirectArgs(t, sr, g)
+				if gotArgs != [5]uint32{6, wantCount, 0, 0, 0} {
+					t.Fatalf("frame %d: indirect args = %v, want [6 %d 0 0 0]", frame, gotArgs, wantCount)
+				}
+				slots := decodeSlots(t, readInstances(t, sr, g), false)
+				var zero packedInstance
+				for i, in := range slots {
+					if uint32(i) < wantCount && in == zero {
+						t.Fatalf("frame %d: compacted slot %d is zero (want %d dense live instances first)", frame, i, wantCount)
+					}
+					if uint32(i) >= wantCount && in != zero {
+						t.Fatalf("frame %d: trailing slot %d is non-zero after %d live instances", frame, i, wantCount)
+					}
+				}
+				compareInstances(t, readInstances(t, sr, g), cpu.AppendInstances(nil, camRight, camUp))
+			}
+
+			g.Clear()
+			simulateOnce(t, sr, g, camRight, camUp)
+			if got := readIndirectArgs(t, sr, g); got != [5]uint32{6, 0, 0, 0, 0} {
+				t.Fatalf("after Clear: indirect args = %v, want [6 0 0 0 0]", got)
+			}
+		})
+	}
+}

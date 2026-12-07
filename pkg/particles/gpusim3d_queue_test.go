@@ -117,7 +117,7 @@ func TestGPUSortStagesCoverEveryPowerOfTwo(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.Close()
-	if g.Sorted() || len(g.sortGroups) != 0 || g.keys.Size() != gpuSimSortPair {
-		t.Fatalf("additive emitter: sorted %v, %d stages, %d-byte key buffer; want unsorted with a one-pair placeholder", g.Sorted(), len(g.sortGroups), g.keys.Size())
+	if g.Sorted() || len(g.sortGroups) != 7 || g.keys.Size() != 100*gpuSimSortPair || !g.Valid() {
+		t.Fatalf("additive emitter: sorted %v, %d stages, %d-byte scan buffer (valid %v); want unsorted with 7 compaction stages and %d bytes", g.Sorted(), len(g.sortGroups), g.keys.Size(), g.Valid(), 100*gpuSimSortPair)
 	}
 }

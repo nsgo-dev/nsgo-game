@@ -132,14 +132,14 @@ func TestParticleStatsCountsBothSimulators(t *testing.T) {
 	}
 
 	got := render3d.ParticleStats(onGPU, nil, onCPU)
-	// The CPU fallback holds FallbackMaxParticles; the GPU emitter draws all MaxParticles slots.
+	// Both simulators draw only their live particles (DrawIndexedIndirect on the GPU, DrawIndexedInstanced on the CPU).
 	want := render3d.RenderStats{
 		Particles:        30,
 		GPUParticles:     20,
 		TransparentDraws: 2,
 		TotalDrawCalls:   2,
-		Triangles:        2 * (50 + 10),
-		Vertices:         4 * (50 + 10),
+		Triangles:        2 * (20 + 10),
+		Vertices:         4 * (20 + 10),
 	}
 	if got.Particles != want.Particles || got.GPUParticles != want.GPUParticles || got.TransparentDraws != want.TransparentDraws ||
 		got.TotalDrawCalls != want.TotalDrawCalls || got.Triangles != want.Triangles || got.Vertices != want.Vertices {
