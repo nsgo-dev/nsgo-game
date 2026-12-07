@@ -36,7 +36,7 @@ return core.View{
 - **整个表面（`OverScreen`）**：在视图树中放置 `postfx.OverScreen{Chain: chain, Uniforms: uniforms}`，可通过 `core.ScreenEffect` 对整个窗口表面做后处理，适合转场或全局无障碍滤镜（例如 `ColorVisionEffect`）。
 - **采样外扩（`MaxSampleOffset`）**：需要读取邻近像素的通道（如 `ShakeEffect`、`Bloom` 或自定义模糊）会把离屏截图的边界向外扩展 `MaxSampleOffset` 点。`Chain.MaxSampleOffset(uniforms)` 会汇总各效果的 `Effect.MaxSampleOffset` 以及静态数值型的 `Amplitude`（`ShakeEffect`）和 `Radius`（`Bloom`），`Over` 和 `OverScreen` 会自动取不小于该值的结果。当 `Amplitude` 或 `Radius` 由动画节点驱动（例如 `NewShake`）时，请将 `Over.MaxSampleOffset` 或 `Effect.MaxSampleOffset` 设为峰值偏移。
 - **目标平台与手机开销**：macOS、iOS、Windows、Linux、Android 和 Web 会对子树或表面截屏并在 GPU 上运行效果；HarmonyOS 与小程序目前不对着色器效果截屏，会原样显示子节点。每次子节点重绘都会分配并渲染一张离屏图像；在移动 GPU 上，应把 `Over` 限定在玩法画布而非整个界面、保持效果链简短，并在低画质预设下停用或跳过重效果。
-- **当前 Kage 桥接边界**：由非纹理内置效果（`Bloom`、`CRT`、`LensDistortionEffect`、`ChromaticAberrationEffect`、`FilmGrainEffect`、`VignetteEffect`、`FlashEffect`、`ShakeEffect`、`ColorVisionEffect`）组成的效果链会编译为融合 WGSL 程序，当前即可在 `Over` 和 `OverScreen` 中运行。包含自定义 Kage 效果或带额外纹理效果（`PaletteSwap`、`PaletteRamp`）的效果链，在 NSGo 的 `core.ShaderEffect` 和 `core.ScreenEffect` 支持 Kage 程序与附加纹理（[nsgo#2686](https://github.com/nsgo-dev/nsgo/issues/2686)）之前会原样显示子节点；所有 Kage 与纹理效果链均可通过 `postfx.View` 运行在像素缓冲上。
+- **自定义 Kage 与带纹理效果链**：由非纹理内置效果（`Bloom`、`CRT`、`LensDistortionEffect`、`ChromaticAberrationEffect`、`FilmGrainEffect`、`VignetteEffect`、`FlashEffect`、`ShakeEffect`、`ColorVisionEffect`）组成的效果链会编译为融合 WGSL 程序；包含自定义 Kage 效果或带额外纹理效果（`PaletteSwap`、`PaletteRamp`）的效果链会在 `Over` 和 `OverScreen` 中直接运行融合后的 Kage 程序，并将各纹理效果的 `Texture`（或 `Textures` / `TexturesFunc` 覆盖）依次绑定到 `image1` 至 `image3`。可通过 `OnError` 接收平台或着色器错误。
 
 [`examples/starburst`](../../examples/starburst/README.md) 使用 `postfx.Over` 将 `ShakeEffect` 与 `FlashEffect` 套在 `sprite.Batch` 竞技场画布上，同时保持 HUD 独立且触控正常响应。
 

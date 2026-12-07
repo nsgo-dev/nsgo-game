@@ -416,33 +416,70 @@ func TestOverFallbacksAndUniformValidation(t *testing.T) {
 		t.Fatalf("empty chain OverScreen Program = %v, want nil", scr.Program)
 	}
 
-	// Custom Kage effect falls back cleanly (Program nil, children preserved) pending nsgo#2686.
+	// Custom Kage effect runs its compiled Kage program directly in Over and OverScreen.
 	customChain := postfx.MustCompile(invert)
 	se := (postfx.Over{
 		Chain:    customChain,
 		Uniforms: []core.Uniforms{{"Amount": 0.5}},
 		Children: []core.Node{core.Canvas{TestID: "world"}},
 	}).Render(nil).(core.ShaderEffect)
-	if se.Program != nil || len(se.Children) != 1 {
-		t.Fatalf("custom Kage Over = %#v, want Program=nil with child preserved", se)
+	if se.Program != customChain.Program() || len(se.Children) != 1 {
+		t.Fatalf("custom Kage Over = %#v, want Chain.Program() with child preserved", se)
+	}
+	if len(se.Images) != 0 {
+		t.Fatalf("custom Kage Over Images = %v, want empty", se.Images)
+	}
+	scr := (postfx.OverScreen{
+		Chain:    customChain,
+		Uniforms: []core.Uniforms{{"Amount": 0.5}},
+	}).Render(nil).(core.ScreenEffect)
+	if scr.Program != customChain.Program() {
+		t.Fatalf("custom Kage OverScreen Program = %v, want Chain.Program()", scr.Program)
 	}
 
-	// Textured built-in effect (PaletteSwap) falls back cleanly (core.ShaderEffect has no Images).
+	// Textured built-in effect (PaletteSwap) runs its Kage program and binds auxiliary Images.
 	pal := postfx.PaletteImage(
 		[]core.Color{core.RGB(0xff0000)},
 		[]core.Color{core.RGB(0x00ff00)},
 	)
-	palChain := postfx.MustCompile(postfx.PaletteSwap(core.ImageSource{Pixels: pal, Version: 1}))
+	palSrc := core.ImageSource{Pixels: pal, Version: 1}
+	palChain := postfx.MustCompile(postfx.PaletteSwap(palSrc))
 	se = (postfx.Over{
 		Chain:    palChain,
 		Uniforms: []core.Uniforms{{"Amount": 1, "Row": 1}},
 		Children: []core.Node{core.Canvas{}},
 	}).Render(nil).(core.ShaderEffect)
-	if se.Program != nil {
-		t.Fatalf("PaletteSwap Over Program = %v, want nil", se.Program)
+	if se.Program != palChain.Program() {
+		t.Fatalf("PaletteSwap Over Program = %v, want Chain.Program()", se.Program)
+	}
+	if len(se.Images) != 1 || !se.Images[0].Same(palSrc) {
+		t.Fatalf("PaletteSwap Over Images = %+v, want [palSrc]", se.Images)
 	}
 
-	// Unknown uniform name panics consistently with View.
+	// Textures override replaces the effect's default texture; TexturesFunc wires ImagesFunc.
+	altPal := postfx.PaletteImage(
+		[]core.Color{core.RGB(0xff0000)},
+		[]core.Color{core.RGB(0x0000ff)},
+	)
+	altSrc := core.ImageSource{Pixels: altPal, Version: 2}
+	se = (postfx.Over{
+		Chain:    palChain,
+		Uniforms: []core.Uniforms{{"Amount": 1, "Row": 1}},
+		Textures: []core.ImageSource{altSrc},
+		Children: []core.Node{core.Canvas{}},
+	}).Render(nil).(core.ShaderEffect)
+	if len(se.Images) != 1 || !se.Images[0].Same(altSrc) {
+		t.Fatalf("PaletteSwap Over override Images = %+v, want [altSrc]", se.Images)
+	}
+	se = (postfx.Over{
+		Chain:        palChain,
+		TexturesFunc: func() []core.ImageSource { return []core.ImageSource{altSrc} },
+	}).Render(nil).(core.ShaderEffect)
+	if se.ImagesFunc == nil || len(se.ImagesFunc()) != 1 || !se.ImagesFunc()[0].Same(altSrc) {
+		t.Fatalf("PaletteSwap Over ImagesFunc did not return [altSrc]")
+	}
+
+	// Unknown uniform or mismatched texture panics consistently with View.
 	assertPanics := func(name string, fn func()) {
 		t.Helper()
 		defer func() {
@@ -465,4 +502,105 @@ func TestOverFallbacksAndUniformValidation(t *testing.T) {
 	assertPanics("OverScreen nil chain with uniforms", func() {
 		(postfx.OverScreen{Uniforms: []core.Uniforms{{"Amount": 1}}}).Render(nil)
 	})
+	assertPanics("Over texture for non-textured effect", func() {
+		(postfx.Over{Chain: vChain, Textures: []core.ImageSource{palSrc}}).Render(nil)
+	})
+	assertPanics("OverScreen texture for non-textured effect", func() {
+		(postfx.OverScreen{Chain: vChain, Textures: []core.ImageSource{palSrc}}).Render(nil)
+	})
+	assertPanics("Over nil chain with textures", func() {
+		(postfx.Over{Textures: []core.ImageSource{palSrc}}).Render(nil)
+	})
+	assertPanics("OverScreen nil chain with textures", func() {
+		(postfx.OverScreen{Textures: []core.ImageSource{palSrc}}).Render(nil)
+	})
+}
+
+func TestOverAndOverScreenMountCustomKageAndTexturedChains(t *testing.T) {
+	pal := postfx.PaletteImage(
+		[]core.Color{core.RGB(0xff0000)},
+		[]core.Color{core.RGB(0x00ff00)},
+	)
+	pal2 := postfx.PaletteImage(
+		[]core.Color{core.RGB(0xff0000)},
+		[]core.Color{core.RGB(0x0000ff)},
+	)
+	src1 := core.ImageSource{Pixels: pal, Version: 1}
+	src2 := core.ImageSource{Pixels: pal2, Version: 2}
+	chain := postfx.MustCompile(invert, postfx.PaletteSwap(src1))
+
+	var useAlt *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		useAlt = core.NewSignal(cx, false)
+		texFn := func() []core.ImageSource {
+			if useAlt.Get() {
+				return []core.ImageSource{{}, src2}
+			}
+			return []core.ImageSource{{}, src1}
+		}
+		return core.View{TestID: "kage-root", Children: []core.Node{
+			postfx.Over{
+				TestID:       "kage-over",
+				Chain:        chain,
+				Uniforms:     []core.Uniforms{{"Amount": 0.4}, {"Amount": 1, "Row": 1}},
+				TexturesFunc: texFn,
+				Style:        core.Style{Width: core.Pt(64), Height: core.Pt(48)},
+				Children:     []core.Node{core.Canvas{Style: core.Style{Width: core.Pt(64), Height: core.Pt(48)}}},
+			},
+			postfx.OverScreen{
+				Chain:        chain,
+				Uniforms:     []core.Uniforms{{"Amount": 0.2}, {"Amount": 1, "Row": 1}},
+				TexturesFunc: texFn,
+			},
+			core.View{
+				TestID:  "swap-pal",
+				Style:   core.Style{Width: core.Pt(20), Height: core.Pt(20)},
+				OnPress: func(core.PressEvent) { useAlt.Set(true) },
+			},
+		}}
+	}, nsgotest.Size(64, 80))
+
+	sh := app.FindMounted("id:kage-over").Shader
+	if sh == nil {
+		t.Fatal("Over mounted no Kage shader")
+	}
+	if sh.Role != nsgotest.ShaderEffect || sh.WGSL {
+		t.Fatalf("Over mounted role=%v WGSL=%v, want ShaderEffect WGSL=false", sh.Role, sh.WGSL)
+	}
+	if sh.Pictures == 0 {
+		t.Fatal("Kage Over shader does not request a picture of its children")
+	}
+	if !slices.Contains(sh.Lanes, 0.4) {
+		t.Fatalf("Kage Over Lanes = %v, missing Amount=0.4", sh.Lanes)
+	}
+	// Slot 0 is reserved for the captured picture; slot 1 holds the PaletteSwap texture.
+	if len(sh.Images) != 2 || sh.Images[1].Version != 1 || sh.Images[1].Pixels == nil || sh.Images[1].Pixels.RGBAAt(0, 1) != (color.RGBA{G: 255, A: 255}) {
+		t.Fatalf("Kage Over Images = %+v, want [zero, version=1 green palette]", sh.Images)
+	}
+
+	findScreenShader := func() *nsgotest.Shader {
+		for _, c := range app.FindMounted("id:kage-root").Children {
+			if c.Shader != nil && c.Shader.Role == nsgotest.ShaderScreen {
+				return c.Shader
+			}
+		}
+		return nil
+	}
+	scr := findScreenShader()
+	if scr == nil || scr.WGSL || scr.Pictures == 0 {
+		t.Fatalf("Kage OverScreen shader = %+v, want Kage ShaderScreen with content picture", scr)
+	}
+	if len(scr.Images) != 2 || scr.Images[1].Version != 1 || scr.Images[1].Pixels == nil || scr.Images[1].Pixels.RGBAAt(0, 1) != (color.RGBA{G: 255, A: 255}) {
+		t.Fatalf("Kage OverScreen Images = %+v, want [zero, version=1 green palette]", scr.Images)
+	}
+
+	app.Press("id:swap-pal")
+	sh = app.FindMounted("id:kage-over").Shader
+	if len(sh.Images) != 2 || sh.Images[1].Version != 2 || sh.Images[1].Pixels == nil || sh.Images[1].Pixels.RGBAAt(0, 1) != (color.RGBA{B: 255, A: 255}) {
+		t.Fatalf("Kage Over updated Images = %+v, want [zero, version=2 blue palette]", sh.Images)
+	}
+	scr = findScreenShader()
+	if len(scr.Images) != 2 || scr.Images[1].Version != 2 || scr.Images[1].Pixels == nil || scr.Images[1].Pixels.RGBAAt(0, 1) != (color.RGBA{B: 255, A: 255}) {
+		t.Fatalf("Kage OverScreen updated Images = %+v, want [zero, version=2 blue palette]", scr.Images)
+	}
 }

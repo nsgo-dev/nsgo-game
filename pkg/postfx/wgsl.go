@@ -16,9 +16,9 @@ type wgslUniform struct {
 type wgslEffectBuilder func(i int, inFn string, params []string) (uniforms []wgslUniform, body string)
 
 // wgslBuiltinBuilders maps built-in non-textured templates to their WGSL pass builders.
-// Textured built-ins (PaletteSwap, PaletteRamp) and custom user Kage effects are omitted
-// because core.ShaderEffect and core.ScreenEffect do not yet bind extra textures or Kage
-// programs (tracked in nsgo-dev/nsgo#2686).
+// Chains containing custom Kage effects or textured effects (PaletteSwap, PaletteRamp)
+// run their fused Kage program (c.program) directly through core.ShaderEffect and
+// core.ScreenEffect, binding auxiliary textures on Images (image1..image3).
 var wgslBuiltinBuilders = map[*effectTemplate]wgslEffectBuilder{
 	&vignetteTemplate:                buildVignetteWGSL,
 	&flashTemplate:                   buildFlashWGSL,
@@ -33,9 +33,10 @@ var wgslBuiltinBuilders = map[*effectTemplate]wgslEffectBuilder{
 	&colorVisionMatrixTemplate:       buildColorVisionMatrixWGSL,
 }
 
-// overProgram returns the compiled WGSL shader program for core.ShaderEffect and
-// core.ScreenEffect, or nil when the chain has no effects, contains an effect without a
-// WGSL bridge (custom Kage or textured effects), or WGSL compilation is unavailable.
+// overProgram returns the compiled shader program for core.ShaderEffect and
+// core.ScreenEffect: nil for a nil or empty chain (zero-cost passthrough), the fused
+// WGSL program for built-in non-textured chains, or the chain's fused Kage program for
+// custom Kage and textured chains.
 func (c *Chain) overProgram() *core.ShaderProgram {
 	if c == nil || len(c.effects) == 0 {
 		return nil
@@ -52,7 +53,10 @@ func (c *Chain) overProgram() *core.ShaderProgram {
 		c.wgslSrc = src
 		c.wgslProg = p
 	})
-	return c.wgslProg
+	if c.wgslProg != nil {
+		return c.wgslProg
+	}
+	return c.program
 }
 
 // buildWGSL fuses built-in non-textured effects into one WGSL program matching the Kage
