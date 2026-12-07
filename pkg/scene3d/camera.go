@@ -21,9 +21,15 @@ const (
 	SensorFitVertical SensorFit = "vertical"
 )
 
+func finiteOrZero32(v float32) float32 {
+	if !finite32(v) {
+		return 0
+	}
+	return v
+}
+
 func isFinitePos32(v float32) bool {
-	f := float64(v)
-	return !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0
+	return finite32(v) && v > 0
 }
 
 // FOVYFromFocalLength converts a lens focal length and sensor dimensions (in millimetres) to a vertical field of view in radians for the given viewport aspect ratio (width / height). SensorFitAuto and the empty string apply sensorWidthMM to the larger viewport dimension, matching Blender's Auto rule. Non-finite or non-positive focal length or sensor dimensions fall back to 60 degrees; a non-finite or non-positive aspect falls back to 1.
@@ -99,6 +105,25 @@ func (r ProjectionRegion) orFull() ProjectionRegion {
 	return r
 }
 
+// ProjectionJitterFromPixels converts a pixel offset (offsetX, offsetY) in a frame of size (width, height) into the full-frame NDC offset for [Projection.Jitter]. Coordinates use top-left image conventions (+X right, +Y down): a positive offsetX shifts the rendered image right (+2*offsetX/width in NDC X) and a positive offsetY shifts it down (-2*offsetY/height in NDC Y). Returns the zero vector when width or height is not positive and finite; a non-finite offset component produces 0 on that axis.
+func ProjectionJitterFromPixels(offsetX, offsetY, width, height float32) math3d.Vec2 {
+	if !validViewportSize(width) || !validViewportSize(height) {
+		return math3d.Vec2{}
+	}
+	var j math3d.Vec2
+	if finite32(offsetX) && offsetX != 0 {
+		if x := float32(2 * float64(offsetX) / float64(width)); finite32(x) {
+			j.X = x
+		}
+	}
+	if finite32(offsetY) && offsetY != 0 {
+		if y := float32(-2 * float64(offsetY) / float64(height)); finite32(y) {
+			j.Y = y
+		}
+	}
+	return j
+}
+
 // Projection configures a Camera's projection matrix.
 type Projection struct {
 	Kind        ProjectionKind
@@ -110,6 +135,7 @@ type Projection struct {
 	ShiftX      float32          // Horizontal lens shift as a fraction of the larger frame dimension; positive moves the frame right (subjects left)
 	ShiftY      float32          // Vertical lens shift as a fraction of the larger frame dimension; positive moves the frame up (subjects down)
 	Region      ProjectionRegion // Rectangle of the full frame to render; the zero value renders the whole frame. Aspect stays the full frame's.
+	Jitter      math3d.Vec2      // Sub-pixel clip-space offset in full-frame NDC (+X right, +Y up) for accumulation or temporal antialiasing; applied in Matrix before Region and ignored by FullMatrix. Non-finite components are treated as 0.
 }
 
 // PerspectiveProjection returns a perspective Projection configuration.
@@ -134,17 +160,15 @@ func OrthographicProjection(orthoHeight, aspect, near, far float32) Projection {
 	}
 }
 
-// effective returns p with the defaults Matrix applies filled in: Aspect 1 when not positive; for a perspective projection FOVY 60 degrees when not positive and Near 0.1 when not positive; for an orthographic one OrthoHeight 2 when not positive and Near, Far 0.1, 1000 when both are zero; under either kind Far Near+1000 when it is not beyond Near; and ShiftX/ShiftY 0 when non-finite.
+// effective returns p with the defaults Matrix applies filled in: Aspect 1 when not positive; for a perspective projection FOVY 60 degrees when not positive and Near 0.1 when not positive; for an orthographic one OrthoHeight 2 when not positive and Near, Far 0.1, 1000 when both are zero; under either kind Far Near+1000 when it is not beyond Near; and ShiftX/ShiftY and Jitter components 0 when non-finite.
 func (p Projection) effective() Projection {
 	if p.Aspect <= 0 {
 		p.Aspect = 1
 	}
-	if math.IsNaN(float64(p.ShiftX)) || math.IsInf(float64(p.ShiftX), 0) {
-		p.ShiftX = 0
-	}
-	if math.IsNaN(float64(p.ShiftY)) || math.IsInf(float64(p.ShiftY), 0) {
-		p.ShiftY = 0
-	}
+	p.ShiftX = finiteOrZero32(p.ShiftX)
+	p.ShiftY = finiteOrZero32(p.ShiftY)
+	p.Jitter.X = finiteOrZero32(p.Jitter.X)
+	p.Jitter.Y = finiteOrZero32(p.Jitter.Y)
 	switch p.Kind {
 	case ProjectionOrthographic:
 		if p.OrthoHeight <= 0 {
@@ -169,7 +193,7 @@ func (p Projection) effective() Projection {
 	return p
 }
 
-// FullMatrix builds the column-major projection matrix of the full frame for p using [0, 1] NDC depth, ignoring Region. Fields left at zero or otherwise out of range take defaults: Aspect 1; FOVY 60 degrees and Near 0.1 for a perspective projection; OrthoHeight 2, and Near, Far 0.1, 1000 when both are zero, for an orthographic one; Far Near+1000 when it is not beyond Near; and non-finite ShiftX/ShiftY become 0. When ShiftX and ShiftY are non-zero, the projection window shifts by ShiftX*s horizontally and ShiftY*s vertically, where s is the larger dimension of the near-plane (perspective) or view-plane (orthographic) window.
+// FullMatrix builds the column-major projection matrix of the full frame for p using [0, 1] NDC depth, ignoring Region and Jitter. Fields left at zero or otherwise out of range take defaults: Aspect 1; FOVY 60 degrees and Near 0.1 for a perspective projection; OrthoHeight 2, and Near, Far 0.1, 1000 when both are zero, for an orthographic one; Far Near+1000 when it is not beyond Near; and non-finite ShiftX/ShiftY become 0. When ShiftX and ShiftY are non-zero, the projection window shifts by ShiftX*s horizontally and ShiftY*s vertically, where s is the larger dimension of the near-plane (perspective) or view-plane (orthographic) window.
 func (p Projection) FullMatrix() math3d.Mat4 {
 	e := p.effective()
 	switch e.Kind {
@@ -194,22 +218,34 @@ func (p Projection) FullMatrix() math3d.Mat4 {
 	}
 }
 
-// Matrix builds the column-major projection matrix for p using [0, 1] NDC depth: [Projection.FullMatrix], left-multiplied by the clip-space scale and offset that map Region to [-1, 1] in X and Y. Depth is untouched, and the same remap serves perspective and orthographic projections. A full-frame Region (see [ProjectionRegion.IsFull]) returns FullMatrix unchanged, and so does a Region that fails [ProjectionRegion.Validate]; callers that take a region from outside validate it first.
+// Matrix builds the column-major projection matrix for p using [0, 1] NDC depth: [Projection.FullMatrix], left-multiplied by the clip-space offset for Jitter and scale/offset that map Region to [-1, 1] in X and Y. Depth is untouched, and the same remap serves perspective and orthographic projections. Jitter applies in full-frame NDC before Region crops the frame, so a jittered region image matches the same rectangle of the jittered full frame. A full-frame Region (see [ProjectionRegion.IsFull]) with zero Jitter returns FullMatrix unchanged, and a Region that fails [ProjectionRegion.Validate] is ignored while any valid Jitter still applies; callers that take a region from outside validate it first. Non-finite Jitter components are treated as 0.
 func (p Projection) Matrix() math3d.Mat4 {
 	base := p.FullMatrix()
+	jx, jy := finiteOrZero32(p.Jitter.X), finiteOrZero32(p.Jitter.Y)
 	r := p.Region
-	if r.IsFull() || r.Validate() != nil {
+	hasRegion := !r.IsFull() && r.Validate() == nil
+	if !hasRegion && jx == 0 && jy == 0 {
 		return base
 	}
-	// Region X grows rightward like NDC X, so the region's clip-space center is MinX+MaxX-1. Region Y grows downward, against NDC Y, so its center is 1-(MinY+MaxY).
-	sx, sy := 1/(r.MaxX-r.MinX), 1/(r.MaxY-r.MinY)
-	ox := -(r.MinX + r.MaxX - 1) * sx
-	oy := (r.MinY + r.MaxY - 1) * sy
+	sx, sy := float32(1), float32(1)
+	var ox, oy float32
+	if hasRegion {
+		// Region X grows rightward like NDC X, so the region's clip-space center is MinX+MaxX-1. Region Y grows downward, against NDC Y, so its center is 1-(MinY+MaxY).
+		sx, sy = 1/(r.MaxX-r.MinX), 1/(r.MaxY-r.MinY)
+		ox = -(r.MinX + r.MaxX - 1) * sx
+		oy = (r.MinY + r.MaxY - 1) * sy
+	}
+	if jx != 0 {
+		ox += jx * sx
+	}
+	if jy != 0 {
+		oy += jy * sy
+	}
 	remap := math3d.Mat4FromCols(math3d.Vec4{X: sx}, math3d.Vec4{Y: sy}, math3d.Vec4{Z: 1}, math3d.Vec4{X: ox, Y: oy, W: 1})
 	return remap.Mul(base)
 }
 
-// Lerp interpolates from p (t=0) to b (t=1). When both projections share a Kind, FOVY, OrthoHeight, Aspect, Near, Far, ShiftX and ShiftY blend linearly between the values Matrix uses, so a field left at zero blends from its default rather than from zero. Region blends the same way, with the zero value standing for the full frame, and stays the zero value when both regions are full; when the Kinds differ there is nothing between them to blend, so Lerp returns p for t < 1 and b from t = 1 on.
+// Lerp interpolates from p (t=0) to b (t=1). When both projections share a Kind, FOVY, OrthoHeight, Aspect, Near, Far, ShiftX, ShiftY and Jitter blend linearly between the values Matrix uses, so a field left at zero blends from its default rather than from zero. Region blends the same way, with the zero value standing for the full frame, and stays the zero value when both regions are full; when the Kinds differ there is nothing between them to blend, so Lerp returns p for t < 1 and b from t = 1 on.
 func (p Projection) Lerp(b Projection, t float32) Projection {
 	if p.Kind != b.Kind {
 		if t < 1 {
@@ -238,6 +274,7 @@ func (p Projection) Lerp(b Projection, t float32) Projection {
 		ShiftX:      math3d.Lerp(p.ShiftX, b.ShiftX, t),
 		ShiftY:      math3d.Lerp(p.ShiftY, b.ShiftY, t),
 		Region:      region,
+		Jitter:      p.Jitter.Lerp(b.Jitter, t),
 	}
 }
 
@@ -346,6 +383,14 @@ func (c *Camera) SetViewport(width, height float32) {
 	c.Projection.Aspect = width / height
 }
 
+// SetSubPixelJitter sets Projection.Jitter from a pixel offset (offsetX, offsetY) in a frame of size (width, height), using [ProjectionJitterFromPixels]. Positive offsetX shifts the rendered image right and positive offsetY shifts it down. Passing zero offsets or a non-positive or non-finite frame size clears the jitter to zero.
+func (c *Camera) SetSubPixelJitter(offsetX, offsetY, width, height float32) {
+	if c == nil {
+		return
+	}
+	c.Projection.Jitter = ProjectionJitterFromPixels(offsetX, offsetY, width, height)
+}
+
 func validViewportSize(v float32) bool {
 	return v > 0 && !math.IsInf(float64(v), 1)
 }
@@ -362,22 +407,22 @@ func (c *Camera) Lerp(b *Camera, t float32) Camera {
 	}
 }
 
-// ProjMatrix returns the camera's projection matrix, [Projection.Matrix], which renders only the projection's Region.
+// ProjMatrix returns the camera's projection matrix, [Projection.Matrix], which includes Jitter and renders only the projection's Region.
 func (c *Camera) ProjMatrix() math3d.Mat4 {
 	return c.Projection.Matrix()
 }
 
-// FullProjMatrix returns the camera's full-frame projection matrix, [Projection.FullMatrix], which ignores the projection's Region. Decisions that must not change with the region, such as shadow cascade fitting, use it.
+// FullProjMatrix returns the camera's full-frame projection matrix, [Projection.FullMatrix], which ignores the projection's Region and Jitter. Decisions that must not change with the region or per-sample jitter, such as shadow cascade fitting, use it.
 func (c *Camera) FullProjMatrix() math3d.Mat4 {
 	return c.Projection.FullMatrix()
 }
 
-// ViewProj returns the combined projection-view matrix (Proj * View) of the projection's Region. Frustum culling, ScreenRay and WorldToScreen use it.
+// ViewProj returns the combined projection-view matrix (Proj * View) including Jitter and the projection's Region. Frustum culling, ScreenRay and WorldToScreen use it.
 func (c *Camera) ViewProj() math3d.Mat4 {
 	return c.ProjMatrix().Mul(c.ViewMatrix())
 }
 
-// FullViewProj returns the combined full-frame projection-view matrix (FullProjMatrix * View), ignoring the projection's Region. Decisions that size something by its share of the frame, such as LOD selection, use it.
+// FullViewProj returns the combined full-frame projection-view matrix (FullProjMatrix * View), ignoring the projection's Region and Jitter. Decisions that size something by its share of the frame, such as LOD selection, use it.
 func (c *Camera) FullViewProj() math3d.Mat4 {
 	return c.FullProjMatrix().Mul(c.ViewMatrix())
 }
