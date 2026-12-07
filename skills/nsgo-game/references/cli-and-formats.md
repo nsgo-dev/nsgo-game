@@ -46,7 +46,9 @@ go get -tool github.com/nsgo-dev/game/cmd/game@latest
 | `game pixelfx` | `game pixelfx [-out -name -fps -act -flip -set name=value -list] <category/name>` | Render a pixelfx effect (or it acted out) to a PNG sprite sheet + Aseprite JSON for `sprite.LoadAtlas` |
 | `game navmesh` | `game navmesh [-in project-dir -out file] <scene.yaml>` | Bake a scene's glTF level geometry into a `*.navmesh.yaml` navigation mesh per agent type of `game.yaml`'s `navigation` section |
 | `game partition` | `game partition [-in project-dir -out dir] <scene.yaml>` | Partition a scene with a `partition` section into deterministic per-cell YAML fragments and a manifest under `.game/partition` |
+| `game placement` | `game placement [-in dir -out file -group id -width W -height H -cell-scale S -dry-run] run <placement.yaml> <scene.yaml>` | Run a versioned `*.placement.yaml` procedural placement pipeline against a scene and write its generated group |
 | `game bake` | `game bake [-in dir -out file -res -samples -bounces -padding -format -directional -denoise -seed -no-probes] csg\|lightmaps <scene.yaml> [object]` | Bake a scene's CSG blockout geometry into a static `.glb` mesh (`csg`) or bake static scene lightmaps, UV2 buffers and light probes (`lightmaps`) |
+| `game export` | `game export [-in dir -o file -cutscene file -fps N] glb <scene.yaml>` | Export a built 3D scene and optional sampled timeline cutscene to a binary glTF 2.0 (`.glb`) file |
 
 ### Testing, performance, shipping and shell support
 

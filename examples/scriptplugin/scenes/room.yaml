@@ -1,5 +1,6 @@
 # yaml-language-server: $schema=https://nsgo.games/schemas/scene.v1.json
 version: 1
+uid: x9f4n9nwp1f3x
 name: Room
 virtualWidth: 320
 virtualHeight: 180

@@ -1,0 +1,5 @@
+# The stable IDs of this project's files, kept by game index, game mv and the editor. Keep it in version control.
+version: 1
+files:
+  - path: scenes/room.yaml
+    uid: x9f4n9nwp1f3x

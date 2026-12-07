@@ -19,6 +19,7 @@ import (
 func TestGalleryCover(t *testing.T) {
 	// Step at a tiny GPU surface so headless software rasterization only renders full 1280x720 on the capture frame.
 	app, p := startRendered(t, nsgotest.Size(8, 4), nsgotest.Idiom(core.IdiomDesktop))
+	p.completeFirstLaunch()
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		Step: func(step int, dt time.Duration, _ replay.ActionSource) error {
 			switch step {

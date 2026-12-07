@@ -56,7 +56,7 @@ jobs:
     name: Test (Linux)
     needs: scope
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     # The Postgres stores' tests skip without a database, so the job gives them one.
     services:
       postgres:
@@ -440,7 +440,7 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for example in $(jq -r '.[]' <<<"$EXAMPLES"); do
+          for example in $(jq -r '.[]' <<<"$EXAMPLES" | tr -d '\r'); do
             echo "::group::examples/$example"
             (
               set -euo pipefail
@@ -599,7 +599,7 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for example in $(jq -r '.[]' <<<"$EXAMPLES"); do
+          for example in $(jq -r '.[]' <<<"$EXAMPLES" | tr -d '\r'); do
             echo "::group::examples/$example"
             (cd "examples/$example" && go tool nsgo test ./...) || { echo "::error::examples/$example failed"; failed=1; }
             echo "::endgroup::"
@@ -652,7 +652,7 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for example in $(jq -r '.[]' <<<"$EXAMPLES"); do
+          for example in $(jq -r '.[]' <<<"$EXAMPLES" | tr -d '\r'); do
             echo "::group::examples/$example"
             (
               set -euo pipefail

@@ -18,7 +18,8 @@ import (
 // TestGalleryCover checks that store/capture.yaml's gallery shot, captured from the 3D PBR race-view after launch off the starting grid, reproduces the cover template.yaml declares. Run it with -tags gallery, and add -update-golden to capture the cover again after changing how the game looks.
 func TestGalleryCover(t *testing.T) {
 	// Step at a tiny GPU surface so headless software rasterization only renders full 1280x720 on the capture frame.
-	app, g := startGame(t, nsgotest.Size(8, 4), nsgotest.Idiom(core.IdiomDesktop), nsgotest.ManualFrames())
+	app, g := launchGame(t, nsgotest.Size(8, 4), nsgotest.Idiom(core.IdiomDesktop), nsgotest.ManualFrames())
+	g.completeFirstLaunch()
 	app.Advance(time.Millisecond)
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		Step: func(step int, dt time.Duration, _ replay.ActionSource) error {

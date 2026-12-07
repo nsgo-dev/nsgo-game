@@ -26,9 +26,7 @@ func TestGalleryCover(t *testing.T) {
 	if s == nil {
 		t.Fatal("the game did not start")
 	}
-	if app.Exists("id:first-launch-continue") {
-		app.Press("id:first-launch-continue")
-	}
+	s.completeFirstLaunch()
 	app.Advance(time.Millisecond)
 	capturetest.AssertGalleryCover(t, ".", capturetest.GalleryGame{
 		Step: func(step int, dt time.Duration, _ replay.ActionSource) error {
