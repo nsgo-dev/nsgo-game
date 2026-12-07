@@ -328,15 +328,15 @@ func makePosKey(p math3d.Vec3) posKey {
 }
 
 type wedgeKey struct {
-	px, py, pz     uint32
-	nx, ny, nz     uint32
-	ux, uy         uint32
-	u2x, u2y       uint32
-	color          uint32
+	px, py, pz         uint32
+	nx, ny, nz         uint32
+	ux, uy             uint32
+	u2x, u2y           uint32
+	color              uint32
 	lcr, lcg, lcb, lca uint32
-	tx, ty, tz, tw uint32
-	joints         [4]uint16
-	wx, wy, wz, ww uint32
+	tx, ty, tz, tw     uint32
+	joints             [4]uint16
+	wx, wy, wz, ww     uint32
 }
 
 type simpWedge struct {
