@@ -1714,3 +1714,11 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 - **空间网格分块**：`SplitMeshSpatialXZ(mesh, localMin, localMax, cellSize, minTris)` 将大跨度的合并城市/地形网格按 XZ 单元格确定性地拆分为紧凑 AABB 的 `SpatialMeshChunk`（保留 `Normals`、`UVs`、`Colors`、`Tangents`、`UV2s` 等可选顶点属性），使视锥裁剪能剔除屏幕外几何体且保持小网格不变。
 - **预合并静态阴影单元格**：`BuildStaticShadowGrid(cx, dev, sources, cellSize, retained)` 将静态阴影投射体按确定性顺序预合并到世界空间 XZ 仅深度单元格（`StaticShadowGrid`），`DrawCascade` 执行视锥裁剪并以单位矩阵提交（每帧零 uniform 写入），不再使用时调用 `Close` 释放单元格 GPU 缓冲。
 - **屏幕占比距离剔除**：`VisibleByScreenRatio(center, radius, eye, minRatio, minDist)` 为小道具与植被提供轻量的屏幕占比距离剔除。
+
+## 静态大世界 Mega-Buffer 合批、材质调色板与多级分层剔除
+
+针对包含数万个独立静态网格与数百种材质的大规模 3D 场景，`BuildStaticMegaBatch` 与 `StaticMaterialPalette` 将逐网格的 VB/IB 切换与逐绘制调用的变换/材质 uniform 更新收敛为共享大页缓冲：
+
+- **36 字节世界空间顶点与 64 KiB 材质调色板**：`StaticBatchVertexLayout`（`StaticBatchVertexInWGSL`）紧凑存储预变换的世界坐标、世界单位法线、UV 以及 `float32` 类型的 `mat_slot` 槽位索引。`NewStaticMaterialPalette`（`StaticPaletteWGSLAt`）将最多 `MaxStaticPaletteSlots`（`1024`）个 64 字节 PBR 材质条目（`StaticPaletteSlot`，支持 `Update` 与单槽位 `UpdateSlot`）打包进单个 64 KiB uniform 缓冲，兼容所有渲染后端。
+- **空间 XZ 网格分桶与 64 MiB 大页打包**：`BuildStaticMegaBatch` 将顶点与法线预变换至世界空间，在 `det(World) < 0` 的镜像变换上自动翻转三角形绕序以保证 `CullBack` 管线背面剔除正确，并按 `(Pipeline, Textures, CellZ, CellX, Category, DetailTier, Flags)` 合并进默认 `DefaultStaticMegaPageBytes`（`64 MiB`）的共享页（`StaticMegaPage`）。配置 `SmallTextureMaxTris` 可让低面数的 Tier-0 Category-0 独立立面贴图保持单次绘制，同时确保 Tier 1+ 细节道具维持紧凑的空间网格包围盒。`StaticBatchDraw.Draw(pass, &lastVB, &lastIB)` 会自动跳过同一大页上连续绘制的重复缓冲绑定。
+- **稳态零分配多级剔除**：`StaticMegaBatch.FilterVisible` 依次执行视锥剔除、增量 `DetailTier` 点到 AABB 最近距离剔除（`AABBDistanceSq` 对比 `TierMaxDist`）、`CategoryMaxDist` 类别距离上限、小物件 `VisibleByScreenRatio` / 微发光体距离裁剪，以及 `OcclusionBuffer.TestAABB` 软件 Hi-Z 遮挡剔除，并将存活绘制索引按 `StaticPipelineKind` 写入可复用的 `StaticVisibleSet`（`StaticFlagPinned` 可让主体地标建筑免于层级/距离/遮挡降级；`StaticFlagSkipOcclusion` 可为大面积地面接收体跳过 Hi-Z 检测）。
