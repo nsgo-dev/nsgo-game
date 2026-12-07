@@ -502,8 +502,8 @@ rain.Draw(pass)
 - 在 CPU 上用与 `Emitter3D` 相同的带种子 PCG 序列发射，粒子的出生位置、速度、寿命、尺寸与旋转都与 CPU 路径一致，且只上传新粒子；GPU 负责每个槽位的老化、积分、过期与打包，CPU 从不回读粒子数据。
 - 支持 3D 定义中发射、运动、大小、颜色、透明度与旋转的字段及其曲线，以及 `space: local`、所有公告板模式与 `ReduceFlashes`。
 - 不提供逐粒子读取（`Particle`、`Particles`）：`CPU()` 返回 nil。
-- 透明混合与预乘混合的特效在计算着色器中由远到近排序：`Prepare` 以 `camPos` 为起点、沿 `camForward` 做双调排序，与 CPU 路径的 `SortByDepth` 一致；加法混合的特效跳过排序。排序把 `maxParticles` 补齐到 2 的幂 n，每帧执行 log2(n)·(log2(n)+1)/2 次调度（20 万粒子时为 171 次），因此最大的特效宜用顺序无关的 `blend: additive`。
-- 由于 NSGo 尚无间接绘制，每次以单次调用绘制 `maxParticles` 个实例，死亡槽位尺寸为零。
+- 透明混合与预乘混合的特效在计算着色器中由远到近排序：`Prepare` 以 `camPos` 为起点、沿 `camForward` 做双调排序，与 CPU 路径的 `SortByDepth` 一致；加法混合的特效跳过排序，改用计算着色器前缀和按槽位顺序压缩存活粒子。排序把 `maxParticles` 补齐到 2 的幂 n，每帧执行 log2(n)·(log2(n)+1)/2 次调度（20 万粒子时为 171 次），而加法混合压缩只需 ceil(log2(`maxParticles`)) 次调度（20 万粒子时为 18 次），因此最大的特效宜用顺序无关的 `blend: additive`。
+- 在 GPU 上把存活实例压缩到实例缓冲头部并写入 20 字节的 `DrawIndexedIndirect` 参数缓冲，随后用单次 `DrawIndexedIndirect` 调用只绘制存活粒子，CPU 无需回读。
 - 每次 `Step` 都排入队列，直到 `Prepare` 把它录制下来，因此发射器步进的每一帧都要调用 `Prepare`，即使它在屏幕外、跳过了 `Draw`。
 - 仅用于视觉：不同厂商的 GPU 结果末几位不同，不要把它纳入回放状态校验。过场动画时间轴中的 `particles3d:` 片段无论是否设置了 `simulation: gpu`，都始终在 CPU 版 `Emitter3D` 上模拟，以保证 `Seek` 的确定性回放。
 - 以下情况会被拒绝并指出该字段（`ValidateGPUConfig3D`），而不是回退：设备容纳不下（或对需排序的特效而言排不下）的 `maxParticles`，以及只有 CPU 模拟器支持的字段 `maxTotalParticles`、`orbitVelocity`、`radialAccel`、`tangentialAccel`、`damping`、`angularVelocityMin`、`angularVelocityMax`、`alignToVelocity`、`flipbook`、`colliders`、`attractors`、`turbulence`、`trail`、`subEmitters` 与 `drawPasses`；用到这些字段的效果请设 `simulation: cpu`。
@@ -512,7 +512,7 @@ rain.Draw(pass)
 go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k
 ```
 
-`render3d.ParticleStats(emitters...)` 报告这些发射器为一帧增加的统计，可通过 `RenderStats.Add` 与渲染计划的统计合并：存活粒子数记入 `Particles`，其中在计算着色器中模拟的也记入 `GPUParticles`；每个有绘制的发射器记一次透明绘制，每个绘制的实例记两个三角形和四个顶点，GPU 路径下即每个槽位。`RenderStats.Summary` 以 `particles=N (gpu=M)` 输出它们，MCP 桥的 `game_perf_readout` 以 `particles` 与 `gpu_particles` 输出。
+`render3d.ParticleStats(emitters...)` 报告这些发射器为一帧增加的统计，可通过 `RenderStats.Add` 与渲染计划的统计合并：存活粒子数记入 `Particles`，其中在计算着色器中模拟的也记入 `GPUParticles`；每个有绘制的发射器记一次透明绘制，每个绘制的存活实例记两个三角形和四个顶点（GPU 路径经 `DrawIndexedIndirect`，CPU 路径经 `DrawIndexedInstanced`）。`RenderStats.Summary` 以 `particles=N (gpu=M)` 输出它们，MCP 桥的 `game_perf_readout` 以 `particles` 与 `gpu_particles` 输出。
 
 对上面的 20 万粒子特效，在 Ryzen 9 3900X 上 CPU 步进与打包（`BenchmarkEmitter3D200kStepAndPack`）每帧约 35 ms，而 GPU 路径中 CPU 承担的部分（`BenchmarkGPUEmitter3D200kStep`）每帧约 0.8 ms，且无内存分配。
 

@@ -118,10 +118,10 @@ func (s *SimulatedEmitter3D) Count() int {
 	return s.cpu.Count()
 }
 
-// DrawnInstances returns the number of instances the next Draw draws: every slot, live or not, on the GPU, whose dead slots are zero-sized, and the particles the last Prepare uploaded on the CPU.
+// DrawnInstances returns the number of instances the next Draw draws: the live particles simulated on the GPU (drawn through DrawIndexedIndirect) or the particles the last Prepare uploaded on the CPU.
 func (s *SimulatedEmitter3D) DrawnInstances() int {
 	if s.gpuEmit != nil {
-		return s.gpuEmit.Capacity()
+		return s.gpuEmit.Count()
 	}
 	return int(s.cpuDraw.Count())
 }

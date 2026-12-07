@@ -34,7 +34,7 @@ func UploadParticleInstances(b *InstanceBuffer, e *particles.Emitter3D) error {
 	return b.UploadBytes(b.scratch)
 }
 
-// ParticleStats returns what drawing emitters adds to a frame's [RenderStats], to combine with a plan's through [RenderStats.Add]: their live particles in Particles, those simulated in compute shaders also in GPUParticles, and for each emitter that draws, one transparent instanced draw of two triangles and four vertices per instance it draws. A GPU emitter draws every slot, live or not, so its triangles follow MaxParticles rather than its live count. Nil emitters are skipped.
+// ParticleStats returns what drawing emitters adds to a frame's [RenderStats], to combine with a plan's through [RenderStats.Add]: their live particles in Particles, those simulated in compute shaders also in GPUParticles, and for each emitter that draws, one transparent instanced draw of two triangles and four vertices per live instance it draws (via DrawIndexedIndirect on the GPU or DrawIndexedInstanced on the CPU). Nil emitters are skipped.
 func ParticleStats(emitters ...*particles.SimulatedEmitter3D) RenderStats {
 	var s RenderStats
 	for _, e := range emitters {
