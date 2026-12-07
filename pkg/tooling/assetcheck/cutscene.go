@@ -226,9 +226,9 @@ func nearestModelNodeNames(idx *modelNodeIndex, query string) []string {
 		return out
 	}
 	type scored struct {
-		name      string
-		dist      int
-		noSubstr  bool
+		name     string
+		dist     int
+		noSubstr bool
 	}
 	qLower := strings.ToLower(query)
 	cands := make([]scored, 0, len(idx.uniqueNames))
