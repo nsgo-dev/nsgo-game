@@ -1714,3 +1714,10 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 - **空间网格分块**：`SplitMeshSpatialXZ(mesh, localMin, localMax, cellSize, minTris)` 将大跨度的合并城市/地形网格按 XZ 单元格确定性地拆分为紧凑 AABB 的 `SpatialMeshChunk`（保留 `Normals`、`UVs`、`Colors`、`Tangents`、`UV2s` 等可选顶点属性），使视锥裁剪能剔除屏幕外几何体且保持小网格不变。
 - **预合并静态阴影单元格**：`BuildStaticShadowGrid(cx, dev, sources, cellSize, retained)` 将静态阴影投射体按确定性顺序预合并到世界空间 XZ 仅深度单元格（`StaticShadowGrid`），`DrawCascade` 执行视锥裁剪并以单位矩阵提交（每帧零 uniform 写入），不再使用时调用 `Close` 释放单元格 GPU 缓冲。
 - **屏幕占比距离剔除**：`VisibleByScreenRatio(center, radius, eye, minRatio, minDist)` 为小道具与植被提供轻量的屏幕占比距离剔除。
+
+## 自发光网格空间聚类光源提取与预算筛选
+
+当夜景或室内场景以自发光静态网格（而非显式点光源节点）制作路灯、灯笼、招牌与亮灯窗户时，`ExtractEmissiveClusterLights` 与 `EmissiveLightSelector` 可将其直接转换为供 `ClusteredLightSystem` 使用的标准 `ClusterLight` 光源：
+
+- **面积加权三维体素聚类**：`ExtractEmissiveClusterLights(sources, opts)` 按 Rec.709 线性亮度阈值 `MinLuminance` 过滤 `EmissiveMeshSource`，按 `(Category, gx, gy, gz)` 空间体素（`CellSize` 及可选 `CellSizeY`）确定性合并相邻发光三角面，沿面积加权法线向外偏移 `NormalOffset` 以避免与墙面共面自遮挡，并自动推导点光源色度、面积加权强度（限制在 `[MinIntensity, MaxIntensity]`）与作用半径 `Range`（限制在 `[MinRange, MaxRange]`）。
+- **逐帧重要性预算筛选**：`EmissiveLightSelector.Select(dst, clusters, params)`（或单次调用 `SelectBudgetedClusterLights`）支持 `GlobalScale` 与按类别动态调光的 `CategoryScale`（`<= 0` 自动关闭该类别回路，如白天熄灭的楼层灯光），执行 `MaxDistance` 裁剪与 `NearBoostDistance` 近景提权，在稳态零堆分配下筛选出得分最高的前 `MaxLights` 盏 `ClusterLight`。

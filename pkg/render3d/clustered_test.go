@@ -1008,3 +1008,127 @@ func TestLightAndClusteredWGSLNoForwardCalls(t *testing.T) {
 		}
 	}
 }
+
+func emissiveTestPanelMesh(half float32) render3d.Mesh {
+	n := math3d.Vec3{Z: 1}
+	return render3d.Mesh{
+		Positions: []math3d.Vec3{
+			{X: -half, Y: -half, Z: 0},
+			{X: half, Y: -half, Z: 0},
+			{X: half, Y: half, Z: 0},
+			{X: -half, Y: half, Z: 0},
+		},
+		Normals: []math3d.Vec3{n, n, n, n},
+		Indices: []uint32{0, 1, 2, 0, 2, 3},
+	}
+}
+
+func TestExtractEmissiveClusterLightsValidationAndMerging(t *testing.T) {
+	panel := emissiveTestPanelMesh(0.5)
+
+	if _, err := render3d.ExtractEmissiveClusterLights(nil, render3d.EmissiveClusterOptions{
+		MinRange: 20,
+		MaxRange: 5,
+	}); !errors.Is(err, render3d.ErrInvalidEmissiveCluster) {
+		t.Fatalf("expected ErrInvalidEmissiveCluster for inverted range, got %v", err)
+	}
+
+	if _, err := render3d.ExtractEmissiveClusterLights([]render3d.EmissiveMeshSource{{
+		Mesh:     panel,
+		Radiance: math3d.Vec3{X: float32(math.NaN()), Y: 1, Z: 1},
+	}}, render3d.EmissiveClusterOptions{}); !errors.Is(err, render3d.ErrInvalidEmissiveCluster) {
+		t.Fatalf("expected ErrInvalidEmissiveCluster for NaN radiance, got %v", err)
+	}
+
+	at := func(x, y, z float32) math3d.Mat4 {
+		return math3d.TRS(math3d.Vec3{X: x, Y: y, Z: z}, math3d.QuatIdentity(), math3d.Vec3{X: 1, Y: 1, Z: 1})
+	}
+
+	sources := []render3d.EmissiveMeshSource{
+		{Mesh: panel, World: at(1.0, 2.0, 1.0), Radiance: math3d.Vec3{X: 4, Y: 2, Z: 1}, Category: 1, Priority: 2.0},
+		{Mesh: panel, World: at(3.0, 2.0, 1.0), Radiance: math3d.Vec3{X: 4, Y: 2, Z: 1}, Category: 1, Priority: 3.5},
+		{Mesh: panel, World: at(2.0, 2.0, 1.0), Radiance: math3d.Vec3{X: 1, Y: 2, Z: 4}, Category: 2, LightMask: 0x2},
+		{Mesh: panel, World: at(20.0, 2.0, 1.0), Radiance: math3d.Vec3{X: 0.001, Y: 0.001, Z: 0.001}, Category: 1},
+	}
+
+	clusters, err := render3d.ExtractEmissiveClusterLights(sources, render3d.EmissiveClusterOptions{
+		CellSize:     8.0,
+		NormalOffset: 0.25,
+	})
+	if err != nil {
+		t.Fatalf("ExtractEmissiveClusterLights: %v", err)
+	}
+	if len(clusters) != 2 {
+		t.Fatalf("got %d clusters, want 2", len(clusters))
+	}
+	c0 := clusters[0]
+	if c0.Category != 1 || c0.TriCount != 4 || c0.Priority != 3.5 {
+		t.Fatalf("unexpected merged cluster: %+v", c0)
+	}
+	if math.Abs(float64(c0.Light.Position.X-2.0)) > 1e-3 || math.Abs(float64(c0.Light.Position.Z-1.25)) > 1e-3 {
+		t.Fatalf("unexpected offset position %v, want (2, 2, 1.25)", c0.Light.Position)
+	}
+	if err := c0.Light.Validate(); err != nil {
+		t.Fatalf("generated ClusterLight invalid: %v", err)
+	}
+	if clusters[1].Category != 2 || clusters[1].Light.LightMask != 0x2 {
+		t.Fatalf("unexpected category-2 cluster: %+v", clusters[1])
+	}
+}
+
+func TestSelectBudgetedClusterLightsAndClusteredSystem(t *testing.T) {
+	panel := emissiveTestPanelMesh(0.4)
+	var sources []render3d.EmissiveMeshSource
+	for i := range 20 {
+		sources = append(sources, render3d.EmissiveMeshSource{
+			Mesh:     panel,
+			World:    math3d.TRS(math3d.Vec3{X: 2.0 + float32(i)*12.0, Y: 2, Z: -5}, math3d.QuatIdentity(), math3d.Vec3{X: 1, Y: 1, Z: 1}),
+			Radiance: math3d.Vec3{X: 5, Y: 4, Z: 3},
+			Category: uint16(i % 2),
+			Priority: 1.0,
+		})
+	}
+	clusters, err := render3d.ExtractEmissiveClusterLights(sources, render3d.EmissiveClusterOptions{CellSize: 8.0})
+	if err != nil {
+		t.Fatalf("ExtractEmissiveClusterLights: %v", err)
+	}
+
+	var sel render3d.EmissiveLightSelector
+	var active []render3d.ClusterLight
+	params := render3d.EmissiveBudgetParams{
+		Eye:               math3d.Vec3{X: 2.0, Y: 2, Z: 0},
+		MaxLights:         4,
+		MaxDistance:       150,
+		NearBoostDistance: 20,
+		NearBoostFactor:   8,
+		GlobalScale:       1.5,
+		CategoryScale:     []float32{1.0, 0.0},
+	}
+	active = sel.Select(active[:0], clusters, params)
+	if len(active) != 4 {
+		t.Fatalf("got %d budgeted lights, want 4", len(active))
+	}
+	if math.Abs(float64(active[0].Position.X-2.0)) > 1e-3 {
+		t.Fatalf("expected nearest cluster at X=2.0 first, got X=%v", active[0].Position.X)
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		active = sel.Select(active[:0], clusters, params)
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 steady-state allocations, got %v", allocs)
+	}
+
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	sys, err := render3d.NewClusteredLightSystem(nil, sr.Device(), render3d.DefaultClusterConfig())
+	if err != nil {
+		t.Fatalf("NewClusteredLightSystem: %v", err)
+	}
+	defer func() { _ = sys.Close() }()
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 2}, math3d.DegToRad(60), 1.0, 0.5, 200)
+	if _, err := sys.UpdateCamera(sr.Device(), cam, 32, 32, clusterTestRig(), active); err != nil {
+		t.Fatalf("ClusteredLightSystem.UpdateCamera: %v", err)
+	}
+}
