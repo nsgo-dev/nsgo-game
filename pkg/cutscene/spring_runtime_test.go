@@ -564,6 +564,113 @@ tracks:
 			p.Update(time.Second / 60)
 		}
 	})
+
+	const multiScene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: body
+        y: 1
+        mesh: box
+        children:
+          - id: a0
+            posZ: -0.6
+            mesh: sphere
+            children:
+              - id: a1
+                posZ: -0.5
+                mesh: sphere
+                children:
+                  - id: a2
+                    posZ: -0.5
+                    mesh: sphere
+          - id: b0
+            posZ: -0.6
+            mesh: sphere
+            children:
+              - id: b1
+                posZ: -0.5
+                mesh: sphere
+                children:
+                  - id: b2
+                    posZ: -0.5
+                    mesh: sphere
+          - id: c0
+            posZ: -0.6
+            mesh: sphere
+            children:
+              - id: c1
+                posZ: -0.5
+                mesh: sphere
+                children:
+                  - id: c2
+                    posZ: -0.5
+                    mesh: sphere
+          - id: d0
+            posZ: -0.6
+            mesh: sphere
+            children:
+              - id: d1
+                posZ: -0.5
+                mesh: sphere
+                children:
+                  - id: d2
+                    posZ: -0.5
+                    mesh: sphere
+`
+	const multiCut = `version: 2
+kind: timeline
+length: 10s
+tracks:
+  - kind: actor
+    target: body
+    clips:
+      - {start: 0s, duration: 10s, action: move3d, fromPos: [0, 1, 0], toPos: [10, 1, 0], toRot: [0, 0, 0]}
+  - kind: spring
+    root: a0
+    tip: a2
+    spring: {stiffness: 1.5, drag: 0.4, gravity: [0, -1, 0]}
+    clips:
+      - {start: 0s, duration: 10s}
+  - kind: spring
+    root: b0
+    tip: b2
+    spring: {stiffness: 1.5, drag: 0.4, gravity: [0, -1, 0]}
+    clips:
+      - {start: 0s, duration: 10s}
+  - kind: spring
+    root: c0
+    tip: c2
+    spring: {stiffness: 1.5, drag: 0.4, gravity: [0, -1, 0]}
+    clips:
+      - {start: 0s, duration: 10s}
+  - kind: spring
+    root: d0
+    tip: d2
+    spring: {stiffness: 1.5, drag: 0.4, gravity: [0, -1, 0]}
+    clips:
+      - {start: 0s, duration: 10s}
+`
+	b.Run("seek-to-end-4tracks", func(b *testing.B) {
+		p, _ := newSpringPlayer(b, multiScene, multiCut)
+		b.ReportAllocs()
+		for b.Loop() {
+			p.Seek(0)
+			p.Seek(10 * time.Second)
+		}
+	})
+	b.Run("step-frame-4tracks", func(b *testing.B) {
+		p, _ := newSpringPlayer(b, multiScene, multiCut)
+		p.Play()
+		b.ReportAllocs()
+		for b.Loop() {
+			if p.Done() {
+				p.Reset()
+				p.Play()
+			}
+			p.Update(time.Second / 60)
+		}
+	})
 }
 
 func TestTimelineSpringThroughACustomNodeLookup(t *testing.T) {

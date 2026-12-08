@@ -190,6 +190,13 @@ func ClipsFromGLTF(doc *gltf.Document) ([]*Clip, error) {
 	return clips, nil
 }
 
+type sceneNodeBinding struct {
+	docIdx          int
+	node            *scene3d.Node
+	parent          *scene3d.Node
+	parentBoundPrev bool // true when parent was already verified earlier in boundNodes (or is root)
+}
+
 // Player drives glTF 2.0 node animation playback on fixed time.Duration steps
 // matching gameloop.Loop.Update.
 //
@@ -204,8 +211,12 @@ func ClipsFromGLTF(doc *gltf.Document) ([]*Clip, error) {
 type Player struct {
 	doc *gltf.Document
 
-	parents   []int
-	evalOrder []int
+	parents       []int
+	evalOrder     []int
+	skinMeshNodes []int
+
+	hasMatrices bool
+	hasWeights  bool
 
 	restLocal     []math3d.Transform
 	restHasMatrix []bool
@@ -220,6 +231,7 @@ type Player struct {
 	world          []math3d.Mat4
 	weights        [][]float32
 
+	// Lazily allocated only when Crossfade / snapshot is used.
 	blendLocal        []math3d.Transform
 	blendHasMatrix    []bool
 	blendMatrix       []math3d.Mat4
@@ -228,6 +240,14 @@ type Player struct {
 	snapshotHasMatrix []bool
 	snapshotMatrix    []math3d.Mat4
 	snapshotWeights   [][]float32
+
+	// Lazily allocated per-animation keyframe index cursors for O(1) sequential sampling.
+	channelCursors [][]int
+
+	// Cached scene node bindings for allocation-free ApplyToScene.
+	boundScene *scene3d.Scene
+	boundRoot  *scene3d.Node
+	boundNodes []sceneNodeBinding
 
 	animIndex int
 	time      time.Duration
@@ -262,10 +282,42 @@ func NewPlayer(doc *gltf.Document) (*Player, error) {
 		return nil, err
 	}
 
+	hasMatrices := false
+	hasWeights := false
+	for i := range doc.Nodes {
+		node := &doc.Nodes[i]
+		if node.HasMatrix {
+			hasMatrices = true
+		}
+		if len(node.Weights) > 0 || (node.Mesh >= 0 && node.Mesh < len(doc.Meshes) && len(doc.Meshes[node.Mesh].Weights) > 0) {
+			hasWeights = true
+		}
+	}
+	if !hasWeights {
+		for ai := range doc.Animations {
+			for ci := range doc.Animations[ai].Channels {
+				if doc.Animations[ai].Channels[ci].Path == gltf.PathWeights {
+					hasWeights = true
+					break
+				}
+			}
+			if hasWeights {
+				break
+			}
+		}
+	}
+
 	restLocal := make([]math3d.Transform, n)
-	restHasMatrix := make([]bool, n)
-	restMatrix := make([]math3d.Mat4, n)
-	restWeights := make([][]float32, n)
+	var restHasMatrix []bool
+	var restMatrix []math3d.Mat4
+	if hasMatrices {
+		restHasMatrix = make([]bool, n)
+		restMatrix = make([]math3d.Mat4, n)
+	}
+	var restWeights [][]float32
+	if hasWeights {
+		restWeights = make([][]float32, n)
+	}
 	for i := range doc.Nodes {
 		node := &doc.Nodes[i]
 		tr := math3d.Transform{
@@ -273,25 +325,43 @@ func NewPlayer(doc *gltf.Document) (*Player, error) {
 			Rot:   node.Rotation.Norm(),
 			Scale: node.Scale,
 		}
-		if node.HasMatrix {
-			restHasMatrix[i] = true
-			restMatrix[i] = node.LocalMatrix
-			if pos, rot, scale, ok := node.LocalMatrix.Decompose(); ok {
-				tr = math3d.Transform{Pos: pos, Rot: rot, Scale: scale}
+		if hasMatrices {
+			if node.HasMatrix {
+				restHasMatrix[i] = true
+				restMatrix[i] = node.LocalMatrix
+				if pos, rot, scale, ok := node.LocalMatrix.Decompose(); ok {
+					tr = math3d.Transform{Pos: pos, Rot: rot, Scale: scale}
+				}
+			} else {
+				restMatrix[i] = tr.ToMat4()
 			}
-		} else {
-			restMatrix[i] = tr.ToMat4()
 		}
 		restLocal[i] = tr
-		if len(node.Weights) > 0 {
-			w := make([]float32, len(node.Weights))
-			copy(w, node.Weights)
-			restWeights[i] = w
-		} else if node.Mesh >= 0 && node.Mesh < len(doc.Meshes) && len(doc.Meshes[node.Mesh].Weights) > 0 {
-			mw := doc.Meshes[node.Mesh].Weights
-			w := make([]float32, len(mw))
-			copy(w, mw)
-			restWeights[i] = w
+		if hasWeights {
+			if len(node.Weights) > 0 {
+				w := make([]float32, len(node.Weights))
+				copy(w, node.Weights)
+				restWeights[i] = w
+			} else if node.Mesh >= 0 && node.Mesh < len(doc.Meshes) && len(doc.Meshes[node.Mesh].Weights) > 0 {
+				mw := doc.Meshes[node.Mesh].Weights
+				w := make([]float32, len(mw))
+				copy(w, mw)
+				restWeights[i] = w
+			}
+		}
+	}
+
+	var skinMeshNodes []int
+	if len(doc.Skins) > 0 {
+		skinMeshNodes = make([]int, len(doc.Skins))
+		for i := range skinMeshNodes {
+			skinMeshNodes[i] = -1
+		}
+		for i := range doc.Nodes {
+			s := doc.Nodes[i].Skin
+			if s >= 0 && s < len(skinMeshNodes) && skinMeshNodes[s] == -1 {
+				skinMeshNodes[s] = i
+			}
 		}
 	}
 
@@ -300,32 +370,38 @@ func NewPlayer(doc *gltf.Document) (*Player, error) {
 		animDurations[i] = animationDuration(&doc.Animations[i])
 	}
 
+	var localHasMatrix []bool
+	var localMatrix []math3d.Mat4
+	if hasMatrices {
+		localHasMatrix = make([]bool, n)
+		localMatrix = make([]math3d.Mat4, n)
+	}
+	var weights [][]float32
+	if hasWeights {
+		weights = make([][]float32, n)
+	}
+
 	p := &Player{
-		doc:               doc,
-		parents:           parents,
-		evalOrder:         evalOrder,
-		restLocal:         restLocal,
-		restHasMatrix:     restHasMatrix,
-		restMatrix:        restMatrix,
-		restWeights:       restWeights,
-		animDurations:     animDurations,
-		local:             make([]math3d.Transform, n),
-		localHasMatrix:    make([]bool, n),
-		localMatrix:       make([]math3d.Mat4, n),
-		world:             make([]math3d.Mat4, n),
-		weights:           make([][]float32, n),
-		blendLocal:        make([]math3d.Transform, n),
-		blendHasMatrix:    make([]bool, n),
-		blendMatrix:       make([]math3d.Mat4, n),
-		blendWeights:      make([][]float32, n),
-		snapshotLocal:     make([]math3d.Transform, n),
-		snapshotHasMatrix: make([]bool, n),
-		snapshotMatrix:    make([]math3d.Mat4, n),
-		snapshotWeights:   make([][]float32, n),
-		animIndex:         -1,
-		loop:              true,
-		speed:             1,
-		prevAnim:          -1,
+		doc:            doc,
+		parents:        parents,
+		evalOrder:      evalOrder,
+		skinMeshNodes:  skinMeshNodes,
+		hasMatrices:    hasMatrices,
+		hasWeights:     hasWeights,
+		restLocal:      restLocal,
+		restHasMatrix:  restHasMatrix,
+		restMatrix:     restMatrix,
+		restWeights:    restWeights,
+		animDurations:  animDurations,
+		local:          make([]math3d.Transform, n),
+		localHasMatrix: localHasMatrix,
+		localMatrix:    localMatrix,
+		world:          make([]math3d.Mat4, n),
+		weights:        weights,
+		animIndex:      -1,
+		loop:           true,
+		speed:          1,
+		prevAnim:       -1,
 	}
 	if len(doc.Animations) > 0 {
 		p.animIndex = 0
@@ -406,10 +482,15 @@ func (p *Player) Crossfade(animIndex int, duration time.Duration) error {
 	}
 
 	if p.blending || !p.playing {
+		p.ensureSnapshotBuffers()
 		copy(p.snapshotLocal, p.local)
-		copy(p.snapshotHasMatrix, p.localHasMatrix)
-		copy(p.snapshotMatrix, p.localMatrix)
-		copyWeightSlices(p.snapshotWeights, p.weights)
+		if p.hasMatrices {
+			copy(p.snapshotHasMatrix, p.localHasMatrix)
+			copy(p.snapshotMatrix, p.localMatrix)
+		}
+		if p.hasWeights {
+			copyWeightSlices(p.snapshotWeights, p.weights)
+		}
 		p.hasSnapshot = true
 	} else {
 		p.hasSnapshot = false
@@ -730,11 +811,8 @@ func (p *Player) SkinMatrices(skinIndex int) ([]math3d.Mat4, error) {
 	}
 
 	meshNode := -1
-	for i := range p.doc.Nodes {
-		if p.doc.Nodes[i].Skin == skinIndex {
-			meshNode = i
-			break
-		}
+	if skinIndex < len(p.skinMeshNodes) {
+		meshNode = p.skinMeshNodes[skinIndex]
 	}
 	return p.computeSkinMatrices(skinIndex, meshNode)
 }
@@ -798,27 +876,60 @@ func (p *Player) ApplyToScene(scene *scene3d.Scene) int {
 		return 0
 	}
 
-	byName := make(map[string]*scene3d.Node, len(p.local))
-	scene.Walk(func(n *scene3d.Node) bool {
-		if n.Name != "" {
-			if _, exists := byName[n.Name]; !exists {
-				byName[n.Name] = n
+	root := scene.Root()
+	valid := p.boundScene == scene && p.boundRoot == root && len(p.boundNodes) > 0
+	if valid {
+		for _, b := range p.boundNodes {
+			if b.node.Name != p.doc.Nodes[b.docIdx].Name || b.node.Parent() != b.parent {
+				valid = false
+				break
+			}
+			if !b.parentBoundPrev && b.node != root && !b.node.IsDescendantOf(root) {
+				valid = false
+				break
 			}
 		}
-		return true
-	})
-
-	updated := 0
-	for i := range p.doc.Nodes {
-		name := p.doc.Nodes[i].Name
-		if name == "" {
-			continue
-		}
-		if sn, ok := byName[name]; ok {
-			sn.SetLocal(p.local[i])
-			updated++
-		}
 	}
+
+	if !valid {
+		byName := make(map[string]*scene3d.Node, len(p.local))
+		scene.Walk(func(n *scene3d.Node) bool {
+			if n.Name != "" {
+				if _, exists := byName[n.Name]; !exists {
+					byName[n.Name] = n
+				}
+			}
+			return true
+		})
+
+		p.boundNodes = p.boundNodes[:0]
+		seenNodes := make(map[*scene3d.Node]struct{}, len(p.local))
+		seenNodes[root] = struct{}{}
+		for _, i := range p.evalOrder {
+			name := p.doc.Nodes[i].Name
+			if name == "" {
+				continue
+			}
+			if sn, ok := byName[name]; ok {
+				par := sn.Parent()
+				_, parentVerified := seenNodes[par]
+				p.boundNodes = append(p.boundNodes, sceneNodeBinding{
+					docIdx:          i,
+					node:            sn,
+					parent:          par,
+					parentBoundPrev: parentVerified,
+				})
+				seenNodes[sn] = struct{}{}
+			}
+		}
+		p.boundScene = scene
+		p.boundRoot = root
+	}
+
+	for _, b := range p.boundNodes {
+		b.node.SetLocal(p.local[b.docIdx])
+	}
+	updated := len(p.boundNodes)
 	if updated > 0 {
 		scene.UpdateTransforms()
 	}
@@ -864,6 +975,44 @@ func (p *Player) clearCrossfade() {
 	p.hasSnapshot = false
 }
 
+func (p *Player) ensureBlendBuffers() {
+	n := len(p.local)
+	if p.blendLocal == nil {
+		p.blendLocal = make([]math3d.Transform, n)
+	}
+	if p.hasMatrices && p.blendHasMatrix == nil {
+		p.blendHasMatrix = make([]bool, n)
+		p.blendMatrix = make([]math3d.Mat4, n)
+	}
+	if p.hasWeights && p.blendWeights == nil {
+		p.blendWeights = make([][]float32, n)
+	}
+}
+
+func (p *Player) ensureSnapshotBuffers() {
+	n := len(p.local)
+	if p.snapshotLocal == nil {
+		p.snapshotLocal = make([]math3d.Transform, n)
+	}
+	if p.hasMatrices && p.snapshotHasMatrix == nil {
+		p.snapshotHasMatrix = make([]bool, n)
+		p.snapshotMatrix = make([]math3d.Mat4, n)
+	}
+	if p.hasWeights && p.snapshotWeights == nil {
+		p.snapshotWeights = make([][]float32, n)
+	}
+}
+
+func (p *Player) channelCursorsFor(animIndex int) []int {
+	if p.channelCursors == nil {
+		p.channelCursors = make([][]int, len(p.doc.Animations))
+	}
+	if p.channelCursors[animIndex] == nil {
+		p.channelCursors[animIndex] = make([]int, len(p.doc.Animations[animIndex].Channels))
+	}
+	return p.channelCursors[animIndex]
+}
+
 func (p *Player) evaluate() {
 	if p.animIndex < 0 || p.animIndex >= len(p.doc.Animations) {
 		p.resetState(p.local, p.localHasMatrix, p.localMatrix, p.weights)
@@ -877,6 +1026,7 @@ func (p *Player) evaluate() {
 		return
 	}
 
+	p.ensureBlendBuffers()
 	alpha := p.CrossfadeProgress()
 	p.sampleAnimationInto(p.animIndex, p.time, p.blendLocal, p.blendHasMatrix, p.blendMatrix, p.blendWeights)
 
@@ -903,33 +1053,37 @@ func (p *Player) evaluate() {
 	}
 
 	for i := range p.local {
-		if prevHasMatrix[i] && p.blendHasMatrix[i] && prevMatrix[i] == p.blendMatrix[i] {
+		if p.hasMatrices && prevHasMatrix[i] && p.blendHasMatrix[i] && prevMatrix[i] == p.blendMatrix[i] {
 			p.local[i] = p.blendLocal[i]
 			p.localHasMatrix[i] = true
 			p.localMatrix[i] = p.blendMatrix[i]
 		} else {
 			p.local[i] = prevLocal[i].Lerp(p.blendLocal[i], alpha)
-			p.localHasMatrix[i] = false
+			if p.hasMatrices {
+				p.localHasMatrix[i] = false
+			}
 		}
 
-		pw := prevWeights[i]
-		cw := p.blendWeights[i]
-		wLen := max(len(pw), len(cw))
-		if wLen == 0 {
-			p.weights[i] = p.weights[i][:0]
-		} else {
-			dst := growFloat32(p.weights[i], wLen)
-			for k := range wLen {
-				var a, b float32
-				if k < len(pw) {
-					a = pw[k]
+		if p.hasWeights {
+			pw := prevWeights[i]
+			cw := p.blendWeights[i]
+			wLen := max(len(pw), len(cw))
+			if wLen == 0 {
+				p.weights[i] = p.weights[i][:0]
+			} else {
+				dst := growFloat32(p.weights[i], wLen)
+				for k := range wLen {
+					var a, b float32
+					if k < len(pw) {
+						a = pw[k]
+					}
+					if k < len(cw) {
+						b = cw[k]
+					}
+					dst[k] = math3d.Lerp(a, b, alpha)
 				}
-				if k < len(cw) {
-					b = cw[k]
-				}
-				dst[k] = math3d.Lerp(a, b, alpha)
+				p.weights[i] = dst
 			}
-			p.weights[i] = dst
 		}
 	}
 
@@ -943,9 +1097,13 @@ func (p *Player) resetState(
 	dstWeights [][]float32,
 ) {
 	copy(dstLocal, p.restLocal)
-	copy(dstHasMatrix, p.restHasMatrix)
-	copy(dstMatrix, p.restMatrix)
-	copyWeightSlices(dstWeights, p.restWeights)
+	if p.hasMatrices {
+		copy(dstHasMatrix, p.restHasMatrix)
+		copy(dstMatrix, p.restMatrix)
+	}
+	if p.hasWeights {
+		copyWeightSlices(dstWeights, p.restWeights)
+	}
 }
 
 func (p *Player) sampleAnimationInto(
@@ -959,18 +1117,41 @@ func (p *Player) sampleAnimationInto(
 	p.resetState(dstLocal, dstHasMatrix, dstMatrix, dstWeights)
 
 	anim := &p.doc.Animations[animIndex]
+	cursors := p.channelCursorsFor(animIndex)
 	tSec := t.Seconds()
+	hasMatrices := p.hasMatrices
+	hasWeights := p.hasWeights
 	for ci := range anim.Channels {
 		ch := &anim.Channels[ci]
 		nodeIdx := ch.TargetNode
 		if nodeIdx < 0 || nodeIdx >= len(dstLocal) {
 			continue
 		}
-		applyChannelSample(ch, tSec, &dstLocal[nodeIdx], &dstHasMatrix[nodeIdx], &dstWeights[nodeIdx])
+		var hm *bool
+		if hasMatrices {
+			hm = &dstHasMatrix[nodeIdx]
+		}
+		var w *[]float32
+		if hasWeights {
+			w = &dstWeights[nodeIdx]
+		}
+		applyChannelSample(ch, tSec, &cursors[ci], &dstLocal[nodeIdx], hm, w)
 	}
 }
 
 func (p *Player) computeWorldMatrices() {
+	if !p.hasMatrices {
+		for _, idx := range p.evalOrder {
+			localMat := p.local[idx].ToMat4()
+			parent := p.parents[idx]
+			if parent < 0 {
+				p.world[idx] = localMat
+			} else {
+				p.world[idx] = p.world[parent].Mul(localMat)
+			}
+		}
+		return
+	}
 	for _, idx := range p.evalOrder {
 		var localMat math3d.Mat4
 		if p.localHasMatrix[idx] {
@@ -987,12 +1168,62 @@ func (p *Player) computeWorldMatrices() {
 	}
 }
 
+func keyValOffset(key, stride int, isCubic bool) int {
+	if isCubic {
+		return (key*3 + 1) * stride
+	}
+	return key * stride
+}
+
+// findKeyframeIndex returns the largest i in [0, len(times)-2] such that
+// times[i] <= tSec < times[i+1], accelerating sequential playback via *cursor.
+func findKeyframeIndex(times []float32, tSec float64, cursor *int) int {
+	n := len(times)
+	last := n - 2
+	c := *cursor
+	if c < 0 || c > last {
+		c = 0
+	}
+	if float64(times[c]) <= tSec && tSec < float64(times[c+1]) {
+		return c
+	}
+	if c < last && float64(times[c+1]) <= tSec && tSec < float64(times[c+2]) {
+		c++
+		*cursor = c
+		return c
+	}
+	if c > 0 && float64(times[c-1]) <= tSec && tSec < float64(times[c]) {
+		c--
+		*cursor = c
+		return c
+	}
+	// Fallback: binary search for smallest k such that times[k] > tSec.
+	lo, hi := 0, n
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if float64(times[mid]) <= tSec {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	i := lo - 1
+	if i < 0 {
+		i = 0
+	} else if i > last {
+		i = last
+	}
+	*cursor = i
+	return i
+}
+
 // applyChannelSample evaluates ch at tSec (in seconds) and writes the result
 // directly into the target node's local TRS or morph target weights without
 // heap allocations for TRS channels.
 func applyChannelSample(
 	ch *gltf.AnimationChannel,
 	tSec float64,
+	cursor *int,
 	dstLocal *math3d.Transform,
 	dstHasMatrix *bool,
 	dstWeights *[]float32,
@@ -1012,35 +1243,22 @@ func applyChannelSample(
 		return
 	}
 
-	valOffset := func(key int) int {
-		if isCubic {
-			return (key*3 + 1) * stride
-		}
-		return key * stride
-	}
-
 	if math.IsNaN(tSec) || math.IsInf(tSec, 0) || tSec <= float64(ch.Times[0]) || n == 1 {
-		off := valOffset(0)
+		off := keyValOffset(0, stride, isCubic)
 		applyRawValues(ch.Path, ch.Values[off:off+stride], dstLocal, dstHasMatrix, dstWeights)
 		return
 	}
 	if tSec >= float64(ch.Times[n-1]) {
-		off := valOffset(n - 1)
+		off := keyValOffset(n-1, stride, isCubic)
 		applyRawValues(ch.Path, ch.Values[off:off+stride], dstLocal, dstHasMatrix, dstWeights)
 		return
 	}
 
 	// Largest i such that Times[i] <= tSec < Times[i+1].
-	i := sort.Search(n, func(k int) bool { return float64(ch.Times[k]) > tSec }) - 1
-	if i < 0 {
-		i = 0
-	}
-	if i >= n-1 {
-		i = n - 2
-	}
+	i := findKeyframeIndex(ch.Times, tSec, cursor)
 
 	if ch.Interpolation == gltf.InterpolationStep {
-		off := valOffset(i)
+		off := keyValOffset(i, stride, isCubic)
 		applyRawValues(ch.Path, ch.Values[off:off+stride], dstLocal, dstHasMatrix, dstWeights)
 		return
 	}
@@ -1049,7 +1267,7 @@ func applyChannelSample(
 	t1 := float64(ch.Times[i+1])
 	dt := t1 - t0
 	if dt <= 0 {
-		off := valOffset(i)
+		off := keyValOffset(i, stride, isCubic)
 		applyRawValues(ch.Path, ch.Values[off:off+stride], dstLocal, dstHasMatrix, dstWeights)
 		return
 	}
@@ -1069,34 +1287,52 @@ func applyChannelSample(
 		h10 := (s3 - 2*s2 + s) * dt32
 		h01 := -2*s3 + 3*s2
 		h11 := (s3 - s2) * dt32
-
-		eval := func(k int) float32 {
-			return h00*ch.Values[v0Off+k] + h10*ch.Values[b0Off+k] + h01*ch.Values[v1Off+k] + h11*ch.Values[a1Off+k]
-		}
+		vals := ch.Values
 
 		switch ch.Path {
 		case gltf.PathTranslation:
 			if stride >= 3 {
-				dstLocal.Pos = math3d.Vec3{X: eval(0), Y: eval(1), Z: eval(2)}
-				*dstHasMatrix = false
+				dstLocal.Pos = math3d.Vec3{
+					X: h00*vals[v0Off] + h10*vals[b0Off] + h01*vals[v1Off] + h11*vals[a1Off],
+					Y: h00*vals[v0Off+1] + h10*vals[b0Off+1] + h01*vals[v1Off+1] + h11*vals[a1Off+1],
+					Z: h00*vals[v0Off+2] + h10*vals[b0Off+2] + h01*vals[v1Off+2] + h11*vals[a1Off+2],
+				}
+				if dstHasMatrix != nil {
+					*dstHasMatrix = false
+				}
 			}
 		case gltf.PathScale:
 			if stride >= 3 {
-				dstLocal.Scale = math3d.Vec3{X: eval(0), Y: eval(1), Z: eval(2)}
-				*dstHasMatrix = false
+				dstLocal.Scale = math3d.Vec3{
+					X: h00*vals[v0Off] + h10*vals[b0Off] + h01*vals[v1Off] + h11*vals[a1Off],
+					Y: h00*vals[v0Off+1] + h10*vals[b0Off+1] + h01*vals[v1Off+1] + h11*vals[a1Off+1],
+					Z: h00*vals[v0Off+2] + h10*vals[b0Off+2] + h01*vals[v1Off+2] + h11*vals[a1Off+2],
+				}
+				if dstHasMatrix != nil {
+					*dstHasMatrix = false
+				}
 			}
 		case gltf.PathRotation:
 			if stride >= 4 {
 				// glTF 2.0 Appendix C: normalize the Hermite-interpolated quaternion.
-				dstLocal.Rot = math3d.Quat{X: eval(0), Y: eval(1), Z: eval(2), W: eval(3)}.Norm()
-				*dstHasMatrix = false
+				dstLocal.Rot = math3d.Quat{
+					X: h00*vals[v0Off] + h10*vals[b0Off] + h01*vals[v1Off] + h11*vals[a1Off],
+					Y: h00*vals[v0Off+1] + h10*vals[b0Off+1] + h01*vals[v1Off+1] + h11*vals[a1Off+1],
+					Z: h00*vals[v0Off+2] + h10*vals[b0Off+2] + h01*vals[v1Off+2] + h11*vals[a1Off+2],
+					W: h00*vals[v0Off+3] + h10*vals[b0Off+3] + h01*vals[v1Off+3] + h11*vals[a1Off+3],
+				}.Norm()
+				if dstHasMatrix != nil {
+					*dstHasMatrix = false
+				}
 			}
 		case gltf.PathWeights:
-			dst := growFloat32(*dstWeights, stride)
-			for k := range stride {
-				dst[k] = eval(k)
+			if dstWeights != nil {
+				dst := growFloat32(*dstWeights, stride)
+				for k := range stride {
+					dst[k] = h00*vals[v0Off+k] + h10*vals[b0Off+k] + h01*vals[v1Off+k] + h11*vals[a1Off+k]
+				}
+				*dstWeights = dst
 			}
-			*dstWeights = dst
 		}
 		return
 	}
@@ -1113,14 +1349,18 @@ func applyChannelSample(
 			a := math3d.Vec3{X: v0[0], Y: v0[1], Z: v0[2]}
 			b := math3d.Vec3{X: v1[0], Y: v1[1], Z: v1[2]}
 			dstLocal.Pos = a.Lerp(b, s)
-			*dstHasMatrix = false
+			if dstHasMatrix != nil {
+				*dstHasMatrix = false
+			}
 		}
 	case gltf.PathScale:
 		if stride >= 3 {
 			a := math3d.Vec3{X: v0[0], Y: v0[1], Z: v0[2]}
 			b := math3d.Vec3{X: v1[0], Y: v1[1], Z: v1[2]}
 			dstLocal.Scale = a.Lerp(b, s)
-			*dstHasMatrix = false
+			if dstHasMatrix != nil {
+				*dstHasMatrix = false
+			}
 		}
 	case gltf.PathRotation:
 		if stride >= 4 {
@@ -1129,14 +1369,18 @@ func applyChannelSample(
 			// Quat.Slerp normalizes both inputs and performs shortest-path
 			// hemisphere alignment when a.Dot(b) < 0.
 			dstLocal.Rot = a.Slerp(b, s)
-			*dstHasMatrix = false
+			if dstHasMatrix != nil {
+				*dstHasMatrix = false
+			}
 		}
 	case gltf.PathWeights:
-		dst := growFloat32(*dstWeights, stride)
-		for k := range stride {
-			dst[k] = math3d.Lerp(v0[k], v1[k], s)
+		if dstWeights != nil {
+			dst := growFloat32(*dstWeights, stride)
+			for k := range stride {
+				dst[k] = math3d.Lerp(v0[k], v1[k], s)
+			}
+			*dstWeights = dst
 		}
-		*dstWeights = dst
 	}
 }
 
@@ -1151,22 +1395,30 @@ func applyRawValues(
 	case gltf.PathTranslation:
 		if len(vals) >= 3 {
 			dstLocal.Pos = math3d.Vec3{X: vals[0], Y: vals[1], Z: vals[2]}
-			*dstHasMatrix = false
+			if dstHasMatrix != nil {
+				*dstHasMatrix = false
+			}
 		}
 	case gltf.PathScale:
 		if len(vals) >= 3 {
 			dstLocal.Scale = math3d.Vec3{X: vals[0], Y: vals[1], Z: vals[2]}
-			*dstHasMatrix = false
+			if dstHasMatrix != nil {
+				*dstHasMatrix = false
+			}
 		}
 	case gltf.PathRotation:
 		if len(vals) >= 4 {
 			dstLocal.Rot = math3d.Quat{X: vals[0], Y: vals[1], Z: vals[2], W: vals[3]}.Norm()
-			*dstHasMatrix = false
+			if dstHasMatrix != nil {
+				*dstHasMatrix = false
+			}
 		}
 	case gltf.PathWeights:
-		dst := growFloat32(*dstWeights, len(vals))
-		copy(dst, vals)
-		*dstWeights = dst
+		if dstWeights != nil {
+			dst := growFloat32(*dstWeights, len(vals))
+			copy(dst, vals)
+			*dstWeights = dst
+		}
 	}
 }
 

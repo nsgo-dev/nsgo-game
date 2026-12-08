@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -1070,5 +1071,169 @@ func TestPlayerErrorHandling(t *testing.T) {
 	}
 	if _, err := p.SkinMatricesForNode(0); !errors.Is(err, anim3d.ErrInvalidSkin) {
 		t.Fatalf("SkinMatricesForNode(0) err = %v, want ErrInvalidSkin (node 0 has no skin)", err)
+	}
+}
+
+func buildBenchRigDoc(numJoints, numKeys int) *gltf.Document {
+	nodes := make([]gltf.Node, numJoints)
+	joints := make([]int, numJoints)
+	ibms := make([]math3d.Mat4, numJoints)
+	for i := range numJoints {
+		parent := i - 1
+		if i == 0 {
+			parent = -1
+		}
+		var children []int
+		if i+1 < numJoints {
+			children = []int{i + 1}
+		}
+		skin := -1
+		if i == 0 {
+			skin = 0
+		}
+		nodes[i] = gltf.Node{
+			Name:        fmt.Sprintf("joint_%02d", i),
+			Parent:      parent,
+			Children:    children,
+			Translation: math3d.Vec3{Y: 0.1},
+			Rotation:    math3d.QuatIdentity(),
+			Scale:       math3d.Vec3One(),
+			Skin:        skin,
+		}
+		joints[i] = i
+		ibms[i] = math3d.Mat4Identity()
+	}
+
+	times := make([]float32, numKeys)
+	for k := range numKeys {
+		times[k] = float32(k) / 30.0
+	}
+	channels := make([]gltf.AnimationChannel, 0, numJoints*2)
+	for i := range numJoints {
+		tVals := make([]float32, numKeys*3)
+		rVals := make([]float32, numKeys*4)
+		for k := range numKeys {
+			ang := float32(k) * 0.05
+			tVals[k*3+1] = 0.1 + 0.01*float32(k%5)
+			q := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, ang)
+			rVals[k*4+0] = q.X
+			rVals[k*4+1] = q.Y
+			rVals[k*4+2] = q.Z
+			rVals[k*4+3] = q.W
+		}
+		channels = append(channels,
+			gltf.AnimationChannel{
+				TargetNode:    i,
+				Path:          gltf.PathTranslation,
+				Interpolation: gltf.InterpolationLinear,
+				Times:         times,
+				Values:        tVals,
+				Stride:        3,
+			},
+			gltf.AnimationChannel{
+				TargetNode:    i,
+				Path:          gltf.PathRotation,
+				Interpolation: gltf.InterpolationLinear,
+				Times:         times,
+				Values:        rVals,
+				Stride:        4,
+			},
+		)
+	}
+
+	return &gltf.Document{
+		Nodes: nodes,
+		Skins: []gltf.Skin{{Joints: joints, InverseBindMatrices: ibms}},
+		Animations: []gltf.Animation{{
+			Name:     "Run",
+			Duration: times[len(times)-1],
+			Channels: channels,
+		}},
+	}
+}
+
+func BenchmarkPlayerNew(b *testing.B) {
+	doc := buildBenchRigDoc(64, 120)
+	b.ReportAllocs()
+	for b.Loop() {
+		p, err := anim3d.NewPlayer(doc)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_ = p
+	}
+}
+
+func BenchmarkPlayerStep(b *testing.B) {
+	doc := buildBenchRigDoc(64, 120)
+	p, err := anim3d.NewPlayer(doc)
+	if err != nil {
+		b.Fatal(err)
+	}
+	_ = p.Play(0)
+	dt := time.Second / 60
+	b.ReportAllocs()
+	for b.Loop() {
+		p.Step(dt)
+	}
+}
+
+func BenchmarkPlayerUpdate(b *testing.B) {
+	doc := buildBenchRigDoc(64, 120)
+	p, err := anim3d.NewPlayer(doc)
+	if err != nil {
+		b.Fatal(err)
+	}
+	_ = p.Play(0)
+	dt := time.Second / 60
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = p.Update(dt)
+	}
+}
+
+func BenchmarkPlayerSkinMatrices(b *testing.B) {
+	doc := buildBenchRigDoc(64, 120)
+	p, err := anim3d.NewPlayer(doc)
+	if err != nil {
+		b.Fatal(err)
+	}
+	_ = p.Play(0)
+	p.Step(time.Second / 60)
+	b.ReportAllocs()
+	for b.Loop() {
+		mats, err := p.SkinMatrices(0)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_ = mats
+	}
+}
+
+func BenchmarkPlayerApplyToScene(b *testing.B) {
+	doc := buildBenchRigDoc(64, 120)
+	p, err := anim3d.NewPlayer(doc)
+	if err != nil {
+		b.Fatal(err)
+	}
+	_ = p.Play(0)
+	p.Step(time.Second / 60)
+
+	sc := scene3d.NewScene()
+	nodes := make([]*scene3d.Node, len(doc.Nodes))
+	for i, gn := range doc.Nodes {
+		nodes[i] = scene3d.NewNode(gn.Name)
+	}
+	for i, gn := range doc.Nodes {
+		if gn.Parent < 0 {
+			_ = sc.Add(nodes[i])
+		} else {
+			_ = nodes[gn.Parent].AddChild(nodes[i])
+		}
+	}
+	p.ApplyToScene(sc)
+	b.ReportAllocs()
+	for b.Loop() {
+		p.ApplyToScene(sc)
 	}
 }

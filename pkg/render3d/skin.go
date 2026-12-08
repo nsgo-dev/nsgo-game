@@ -938,7 +938,7 @@ func NewSkinnedMeshPipeline(cx *core.Scope, dev *gpu.Device, camLayout, skinLayo
 	if skinLayout == nil || !skinLayout.Valid() {
 		return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid skin bind group layout"}
 	}
-	mod, err := gpu.CompileWGSL(SkinnedMeshWGSL)
+	mod, err := compileCachedWGSL(SkinnedMeshWGSL)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile skinned mesh shader: %w", err)
 	}

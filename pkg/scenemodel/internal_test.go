@@ -138,9 +138,14 @@ func TestMirroredPartsSelectTheClockwisePipelines(t *testing.T) {
 	if ids["plain"] != 0 || ids["mirrorX"] != mirroredPipeline || ids["mirrorXZ"] != 0 {
 		t.Fatalf("pipelines = %v, want only mirrorX on %d", ids, mirroredPipeline)
 	}
-	for id := mirroredPipeline; id < 2*mirroredPipeline; id++ {
+	for id := mirroredPipeline; id < mirroredPipeline+unlitPipeline; id++ {
 		if r.pipes[ShadingLit][id] == nil {
-			t.Fatalf("mirrored pipeline %d missing after a mirrored part was prepared", id)
+			t.Fatalf("mirrored lit pipeline %d missing after a mirrored part was prepared", id)
+		}
+	}
+	for id := mirroredPipeline + unlitPipeline; id < 2*mirroredPipeline; id++ {
+		if r.pipes[ShadingLit][id] != nil {
+			t.Fatalf("mirrored unlit-material pipeline %d created eagerly before any unlit part was prepared", id)
 		}
 	}
 	if err := r.SetShading(ShadingUnlit); err != nil {
@@ -276,8 +281,8 @@ layers:
 	if r.coloredPipes[ShadingLit][0] == nil || r.coloredPipes[ShadingLit][mirroredPipeline] != nil {
 		t.Fatal("expected unmirrored colored lit pipelines only")
 	}
-	if r.normalColoredPipes[0] == nil || r.normalColoredPipes[litPipeIndex(mirroredPipeline)] != nil {
-		t.Fatal("expected unmirrored colored normal-mapped pipelines only")
+	if r.normalColoredPipes[0] != nil || r.normalColoredPipes[litPipeIndex(mirroredPipeline)] != nil {
+		t.Fatal("colored normal-mapped pipelines created eagerly before any normal-mapped part was prepared")
 	}
 
 	// Flip painted to negative X scale -> selects coloredPipelineBit|mirroredPipeline.
@@ -289,8 +294,8 @@ layers:
 	if r.coloredPipes[ShadingLit][mirroredPipeline] == nil {
 		t.Fatal("mirrored colored lit pipeline missing after mirrored colored part")
 	}
-	if r.normalColoredPipes[litPipeIndex(mirroredPipeline)] == nil {
-		t.Fatal("mirrored colored normal-mapped pipeline missing after mirrored colored part")
+	if r.normalColoredPipes[litPipeIndex(mirroredPipeline)] != nil {
+		t.Fatal("mirrored colored normal-mapped pipeline created eagerly before any normal-mapped part was prepared")
 	}
 
 	// Switching to ShadingUnlit and auxiliary shadings creates the matching colored and mirrored-colored pipelines.
@@ -461,5 +466,26 @@ layers:
 		if _, err := gpu.CompileWGSL(nmSrc); err != nil {
 			t.Errorf("%s normal-mapped feature shader failed to compile: %v", tc.name, err)
 		}
+	}
+}
+
+func BenchmarkNewRenderer(b *testing.B) {
+	doc, err := sceneformat.Parse(fmt.Appendf(nil, mirrorPipelineDoc, sceneformat.CurrentVersion))
+	if err != nil {
+		b.Fatal(err)
+	}
+	built, err := Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	b.ReportAllocs()
+	for b.Loop() {
+		r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+		if err != nil {
+			b.Fatal(err)
+		}
+		_ = r.Close()
 	}
 }

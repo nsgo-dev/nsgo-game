@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
 	"sort"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -263,8 +265,9 @@ func ComputeIrradianceSHFromFunc(size int, sample func(dir math3d.Vec3) [3]float
 		return IrradianceSH{}, fmt.Errorf("%w: nil SH sampler function", ErrInvalidProbe)
 	}
 	invSize := 1.0 / float64(size)
-	var accum [9][3]float64
-	for face := range gpu.CubeFace(ProbeCubeFaceCount) {
+	var faceAccum [ProbeCubeFaceCount][9][3]float64
+	runFace := func(face gpu.CubeFace) {
+		var local [9][3]float64
 		for py := range size {
 			v := float32((float64(py) + 0.5) * invSize)
 			for px := range size {
@@ -288,11 +291,35 @@ func ComputeIrradianceSHFromFunc(size int, sample func(dir math3d.Vec3) [3]float
 				}
 				for k := range 9 {
 					w := basis[k] * dw
-					accum[k][0] += r * w
-					accum[k][1] += g * w
-					accum[k][2] += bl * w
+					local[k][0] += r * w
+					local[k][1] += g * w
+					local[k][2] += bl * w
 				}
 			}
+		}
+		faceAccum[face] = local
+	}
+	if size >= 16 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(ProbeCubeFaceCount)
+		for f := range gpu.CubeFace(ProbeCubeFaceCount) {
+			go func(face gpu.CubeFace) {
+				defer wg.Done()
+				runFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range gpu.CubeFace(ProbeCubeFaceCount) {
+			runFace(f)
+		}
+	}
+	var accum [9][3]float64
+	for f := range ProbeCubeFaceCount {
+		for k := range 9 {
+			accum[k][0] += faceAccum[f][k][0]
+			accum[k][1] += faceAccum[f][k][1]
+			accum[k][2] += faceAccum[f][k][2]
 		}
 	}
 	conv := [9]float64{
@@ -761,24 +788,44 @@ func BakeReflectionProbeCPU(probe *ReflectionProbe, size int, srgb bool, sample 
 	if sample == nil {
 		return nil, fmt.Errorf("%w: nil bake sampler function", ErrInvalidProbe)
 	}
+	ensureSRGBLUTs()
 	cm := &Cubemap{SRGB: srgb}
 	invSize := 1.0 / float64(size)
 	for face := range gpu.CubeFace(ProbeCubeFaceCount) {
-		dst := image.NewRGBA(image.Rect(0, 0, size, size))
+		cm.Faces[face] = image.NewRGBA(image.Rect(0, 0, size, size))
+	}
+	origin := probe.Position
+	renderFace := func(face gpu.CubeFace) {
+		dst := cm.Faces[face]
 		for py := range size {
 			v := float32((float64(py) + 0.5) * invSize)
+			rowOff := dst.PixOffset(0, py)
 			for px := range size {
 				u := float32((float64(px) + 0.5) * invSize)
 				dir := CubeFaceDirection(face, u, v)
-				c := sample(probe.Position, dir)
-				off := dst.PixOffset(px, py)
+				c := sample(origin, dir)
+				off := rowOff + px*4
 				dst.Pix[off+0] = encodeTexelByte(float64(c[0]), srgb)
 				dst.Pix[off+1] = encodeTexelByte(float64(c[1]), srgb)
 				dst.Pix[off+2] = encodeTexelByte(float64(c[2]), srgb)
 				dst.Pix[off+3] = 255
 			}
 		}
-		cm.Faces[face] = dst
+	}
+	if size >= 16 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(ProbeCubeFaceCount)
+		for f := range gpu.CubeFace(ProbeCubeFaceCount) {
+			go func(face gpu.CubeFace) {
+				defer wg.Done()
+				renderFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range gpu.CubeFace(ProbeCubeFaceCount) {
+			renderFace(f)
+		}
 	}
 	return cm, nil
 }

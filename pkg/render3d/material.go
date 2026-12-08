@@ -902,7 +902,7 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 		}
 		vertexLayout = ColoredVertexLayout()
 	}
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
 	}

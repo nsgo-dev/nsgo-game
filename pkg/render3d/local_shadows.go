@@ -802,7 +802,7 @@ func newLocalShadowResources(cx *core.Scope, dev *gpu.Device, label string, widt
 	}); err != nil {
 		return fail(err)
 	}
-	depthMod, err := gpu.CompileWGSL(localShadowDepthWGSL)
+	depthMod, err := compileCachedWGSL(localShadowDepthWGSL)
 	if err != nil {
 		return fail(err)
 	}

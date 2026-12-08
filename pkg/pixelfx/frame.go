@@ -40,18 +40,119 @@ func Composite(f *Frame, out []byte, bg []uint32, lightK float64) []byte {
 	if len(out) < n*4 {
 		out = make([]byte, n*4)
 	}
+	if n == 0 {
+		return out
+	}
+	colors := f.Color[:n]
+	lights := f.Light[:n]
+	dst := out[:n*4]
+
+	if bg == nil {
+		for i := range n {
+			c := colors[i]
+			l := lights[i] & 0xffffff
+			j := i * 4
+			if c == 0 && l == 0 {
+				dst[j], dst[j+1], dst[j+2], dst[j+3] = 0, 0, 0, 0
+				continue
+			}
+			ca := c >> 24
+			if l == 0 {
+				dst[j], dst[j+1], dst[j+2], dst[j+3] = byte(c), byte(c>>8), byte(c>>16), byte(ca)
+				continue
+			}
+			if ca == 255 {
+				if lightK == 1 {
+					r := (c & 255) + (l & 255)
+					if r > 255 {
+						r = 255
+					}
+					g := ((c >> 8) & 255) + ((l >> 8) & 255)
+					if g > 255 {
+						g = 255
+					}
+					b := ((c >> 16) & 255) + ((l >> 16) & 255)
+					if b > 255 {
+						b = 255
+					}
+					dst[j], dst[j+1], dst[j+2], dst[j+3] = byte(r), byte(g), byte(b), 255
+					continue
+				}
+				r := math.Min(255, float64(c&255)+float64(l&255)*lightK)
+				g := math.Min(255, float64((c>>8)&255)+float64((l>>8)&255)*lightK)
+				b := math.Min(255, float64((c>>16)&255)+float64((l>>16)&255)*lightK)
+				dst[j], dst[j+1], dst[j+2], dst[j+3] = clampByte(r), clampByte(g), clampByte(b), 255
+				continue
+			}
+			r, g, b, a := float64(c&255), float64((c>>8)&255), float64((c>>16)&255), float64(ca)
+			lr, lg, lb := float64(l&255)*lightK, float64((l>>8)&255)*lightK, float64((l>>16)&255)*lightK
+			// over transparency: premultiply what's there, add the light, divide by the new alpha
+			pa := a / 255
+			pr, pg, pb := r*pa+lr, g*pa+lg, b*pa+lb
+			na := math.Min(1, math.Max(pa, math.Max(lr, math.Max(lg, lb))/255))
+			if na > 0 {
+				r, g, b, a = math.Min(255, pr/na), math.Min(255, pg/na), math.Min(255, pb/na), na*255
+			}
+			dst[j], dst[j+1], dst[j+2], dst[j+3] = clampByte(r), clampByte(g), clampByte(b), clampByte(a)
+		}
+		return out
+	}
+
 	flat := len(bg) == 1
+	var bgR, bgG, bgB byte
+	if flat {
+		k0 := bg[0]
+		bgR, bgG, bgB = byte(k0), byte(k0>>8), byte(k0>>16)
+	}
 	for i := range n {
-		c, l := f.Color[i], f.Light[i]&0xffffff
-		var r, g, b, a float64
+		c := colors[i]
+		l := lights[i] & 0xffffff
+		j := i * 4
+		if c == 0 && l == 0 {
+			if flat {
+				dst[j], dst[j+1], dst[j+2], dst[j+3] = bgR, bgG, bgB, 255
+			} else {
+				k := bg[i]
+				dst[j], dst[j+1], dst[j+2], dst[j+3] = byte(k), byte(k>>8), byte(k>>16), 255
+			}
+			continue
+		}
 		ca := c >> 24
-		switch {
-		case ca == 255:
-			r, g, b, a = float64(c&255), float64((c>>8)&255), float64((c>>16)&255), 255
-		case bg == nil:
-			// translucent color over nothing keeps its alpha
-			r, g, b, a = float64(c&255), float64((c>>8)&255), float64((c>>16)&255), float64(ca)
-		default:
+		if l == 0 {
+			if ca == 255 {
+				dst[j], dst[j+1], dst[j+2], dst[j+3] = byte(c), byte(c>>8), byte(c>>16), 255
+				continue
+			}
+			if ca == 0 {
+				if flat {
+					dst[j], dst[j+1], dst[j+2], dst[j+3] = bgR, bgG, bgB, 255
+				} else {
+					k := bg[i]
+					dst[j], dst[j+1], dst[j+2], dst[j+3] = byte(k), byte(k>>8), byte(k>>16), 255
+				}
+				continue
+			}
+		}
+		if ca == 255 && lightK == 1 {
+			r := (c & 255) + (l & 255)
+			if r > 255 {
+				r = 255
+			}
+			g := ((c >> 8) & 255) + ((l >> 8) & 255)
+			if g > 255 {
+				g = 255
+			}
+			b := ((c >> 16) & 255) + ((l >> 16) & 255)
+			if b > 255 {
+				b = 255
+			}
+			dst[j], dst[j+1], dst[j+2], dst[j+3] = byte(r), byte(g), byte(b), 255
+			continue
+		}
+		var r, g, b float64
+		if ca == 255 {
+			r, g, b = float64(c&255), float64((c>>8)&255), float64((c>>16)&255)
+		} else {
 			k := bg[0]
 			if !flat {
 				k = bg[i]
@@ -60,24 +161,12 @@ func Composite(f *Frame, out []byte, bg []uint32, lightK float64) []byte {
 			r = float64(c&255)*fa + float64(k&255)*(1-fa)
 			g = float64((c>>8)&255)*fa + float64((k>>8)&255)*(1-fa)
 			b = float64((c>>16)&255)*fa + float64((k>>16)&255)*(1-fa)
-			a = 255
 		}
 		if l != 0 {
 			lr, lg, lb := float64(l&255)*lightK, float64((l>>8)&255)*lightK, float64((l>>16)&255)*lightK
-			if a < 255 {
-				// over transparency: premultiply what's there, add the light, divide by the new alpha
-				pa := a / 255
-				pr, pg, pb := r*pa+lr, g*pa+lg, b*pa+lb
-				na := math.Min(1, math.Max(pa, math.Max(lr, math.Max(lg, lb))/255))
-				if na > 0 {
-					r, g, b, a = math.Min(255, pr/na), math.Min(255, pg/na), math.Min(255, pb/na), na*255
-				}
-			} else {
-				r, g, b = math.Min(255, r+lr), math.Min(255, g+lg), math.Min(255, b+lb)
-			}
+			r, g, b = math.Min(255, r+lr), math.Min(255, g+lg), math.Min(255, b+lb)
 		}
-		j := i * 4
-		out[j], out[j+1], out[j+2], out[j+3] = clampByte(r), clampByte(g), clampByte(b), clampByte(a)
+		dst[j], dst[j+1], dst[j+2], dst[j+3] = clampByte(r), clampByte(g), clampByte(b), 255
 	}
 	return out
 }

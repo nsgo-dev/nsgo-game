@@ -137,12 +137,12 @@ layers:
 	wantGroup := pipelineGroup(noDepthTestPipeline)
 	for id := uint32(0); id < pipelineIDs; id++ {
 		made := r.pipes[ShadingLit][id] != nil
-		if want := pipelineGroup(id) == 0 || pipelineGroup(id) == wantGroup; made != want {
+		if want := (id&unlitPipeline == 0) && (pipelineGroup(id) == 0 || pipelineGroup(id) == wantGroup); made != want {
 			t.Errorf("lit pipeline %d made = %v, want %v", id, made, want)
 		}
 	}
-	if r.normalPipes[litPipeIndex(noDepthTestPipeline)] == nil {
-		t.Fatal("Prepare did not create the normal-mapped pipeline for the xray group")
+	if r.normalPipes[litPipeIndex(noDepthTestPipeline)] != nil {
+		t.Fatal("Prepare created the normal-mapped pipeline eagerly when no normal-mapped part was prepared")
 	}
 	for _, s := range []Shading{ShadingUnlit, ShadingDepth, ShadingNormal, ShadingObjectID} {
 		if err := r.SetShading(s); err != nil {

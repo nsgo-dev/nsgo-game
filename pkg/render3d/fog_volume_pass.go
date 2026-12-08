@@ -656,7 +656,7 @@ func NewFogVolumePass(cx *core.Scope, dev *gpu.Device, opts FogVolumePassOptions
 	if !fogVolumeUsesLinearOutput(colorFmt, opts.LinearOutput) {
 		src = fogVolumeSRGBWGSL
 	}
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile fog volume shader: %w", err)
 	}
@@ -1108,7 +1108,7 @@ func (p *FogVolumePass) ensureDensityResources(dev *gpu.Device) error {
 	if !fogVolumeUsesLinearOutput(p.colorFormat, p.linearOutput) {
 		src = fogVolumeDensitySRGBWGSL
 	}
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return fmt.Errorf("render3d: compile density fog volume shader: %w", err)
 	}

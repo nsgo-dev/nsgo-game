@@ -172,7 +172,7 @@ func NewMaterialIBLPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayou
 	if opts.LinearOutput {
 		src = MaterialIBLLinearWGSL
 	}
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
 	}

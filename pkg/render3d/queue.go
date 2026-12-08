@@ -138,7 +138,11 @@ type Queue struct {
 	BufferBytes  uint64
 
 	opaque           []ResolvedDraw
+	opaqueRaw        []ResolvedDraw
+	opaqueSort       []queueSortEntry
 	transparent      []ResolvedDraw
+	transparentRaw   []ResolvedDraw
+	transparentSort  []queueSortEntry
 	shadowCasters    []ResolvedDraw
 	batches          []InstanceBatch
 	transforms       []math3d.Mat4
@@ -147,6 +151,28 @@ type Queue struct {
 	prevRangeVisible map[uint64]bool
 	rangeSeen        map[uint64]struct{}
 	visibleIDs       map[uint64]struct{}
+}
+
+type queueSortEntry struct {
+	key uint64
+	sub uint32
+	idx uint32
+}
+
+func float32SortKeyDesc(f float32) uint32 {
+	if math.IsNaN(float64(f)) {
+		return 0xffffffff
+	}
+	if f == 0 {
+		f = 0
+	}
+	u := math.Float32bits(f)
+	if u&(1<<31) != 0 {
+		u = ^u
+	} else {
+		u ^= 1 << 31
+	}
+	return ^u
 }
 
 // ResetLODHistory clears cached per-ID LOD indices used for hysteresis.
@@ -241,7 +267,11 @@ func (q *Queue) BuildWithOcclusion(viewProj math3d.Mat4, camPos math3d.Vec3, ite
 // BuildWithLODViewProj is [Queue.BuildWithOcclusion] with LOD selection measuring screen coverage through lodViewProj instead of viewProj. A camera rendering a projection region culls, occludes and sorts with its region matrix ([scene3d.Camera.ViewProj]) and passes its full-frame matrix ([scene3d.Camera.FullViewProj]) as lodViewProj, so the region draws the same LOD levels as the full frame.
 func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos math3d.Vec3, items []DrawItem, occluder *OcclusionBuffer) RenderPlan {
 	q.opaque = q.opaque[:0]
+	q.opaqueRaw = q.opaqueRaw[:0]
+	q.opaqueSort = q.opaqueSort[:0]
 	q.transparent = q.transparent[:0]
+	q.transparentRaw = q.transparentRaw[:0]
+	q.transparentSort = q.transparentSort[:0]
 	q.batches = q.batches[:0]
 	q.transforms = q.transforms[:0]
 	if q.lodSeen != nil {
@@ -398,24 +428,104 @@ func (q *Queue) BuildWithLODViewProj(viewProj, lodViewProj math3d.Mat4, camPos m
 		stats.Vertices += uint64(verts)
 
 		if item.Blend == BlendAlphaBlend {
-			q.transparent = append(q.transparent, draw)
+			idx := uint32(len(q.transparentRaw))
+			q.transparentRaw = append(q.transparentRaw, draw)
+			q.transparentSort = append(q.transparentSort, queueSortEntry{
+				key: uint64(float32SortKeyDesc(draw.SortDepth))<<32 | uint64(draw.PipelineID),
+				sub: draw.MaterialID,
+				idx: idx,
+			})
 		} else {
-			q.opaque = append(q.opaque, draw)
+			idx := uint32(len(q.opaqueRaw))
+			q.opaqueRaw = append(q.opaqueRaw, draw)
+			q.opaqueSort = append(q.opaqueSort, queueSortEntry{
+				key: uint64(draw.PipelineID)<<32 | uint64(draw.MaterialID),
+				sub: draw.MeshID,
+				idx: idx,
+			})
 		}
 	}
 
-	// Sort opaque draws to minimize pipeline/material/mesh state changes and
-	// draw front-to-back within each state group (#245).
-	// Stable sorts keep submission order between draws whose keys tie (such as several ID 0 items at one depth), so their order cannot flip between frames (#546).
-	slices.SortStableFunc(q.opaque, cmpOpaque)
+	// Sort compact 16-byte (key, sub, idx) entries instead of swapping 128-byte ResolvedDraw structs directly.
+	// Final tie-break on submission index preserves stable ordering (#546).
+	opaqueRaw := q.opaqueRaw
+	slices.SortFunc(q.opaqueSort, func(a, b queueSortEntry) int {
+		if a.key != b.key {
+			if a.key < b.key {
+				return -1
+			}
+			return 1
+		}
+		if a.sub != b.sub {
+			if a.sub < b.sub {
+				return -1
+			}
+			return 1
+		}
+		da, db := &opaqueRaw[a.idx], &opaqueRaw[b.idx]
+		if c := cmp.Compare(da.Blend, db.Blend); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(da.SortDepth, db.SortDepth); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(da.ID, db.ID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.idx, b.idx)
+	})
 
-	// Sort transparent draws strictly back-to-front by distance from camPos (#248).
-	slices.SortStableFunc(q.transparent, cmpTransparent)
+	transparentRaw := q.transparentRaw
+	slices.SortFunc(q.transparentSort, func(a, b queueSortEntry) int {
+		if a.key != b.key {
+			if a.key < b.key {
+				return -1
+			}
+			return 1
+		}
+		if a.sub != b.sub {
+			if a.sub < b.sub {
+				return -1
+			}
+			return 1
+		}
+		da, db := &transparentRaw[a.idx], &transparentRaw[b.idx]
+		if c := cmp.Compare(da.MeshID, db.MeshID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(da.ID, db.ID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.idx, b.idx)
+	})
 
-	// Populate contiguous transform buffer first so batch subslices never alias
-	// a reallocated backing array.
-	for i := range q.opaque {
-		q.transforms = append(q.transforms, q.opaque[i].Transform)
+	// Gather sorted opaque draws and contiguous transform buffer in one pass so
+	// batch subslices never alias a reallocated backing array.
+	nOpaque := len(q.opaqueSort)
+	if cap(q.opaque) < nOpaque {
+		q.opaque = make([]ResolvedDraw, nOpaque)
+	} else {
+		q.opaque = q.opaque[:nOpaque]
+	}
+	if cap(q.transforms) < nOpaque {
+		q.transforms = make([]math3d.Mat4, nOpaque)
+	} else {
+		q.transforms = q.transforms[:nOpaque]
+	}
+	for i, e := range q.opaqueSort {
+		d := opaqueRaw[e.idx]
+		q.opaque[i] = d
+		q.transforms[i] = d.Transform
+	}
+
+	nTrans := len(q.transparentSort)
+	if cap(q.transparent) < nTrans {
+		q.transparent = make([]ResolvedDraw, nTrans)
+	} else {
+		q.transparent = q.transparent[:nTrans]
+	}
+	for i, e := range q.transparentSort {
+		q.transparent[i] = transparentRaw[e.idx]
 	}
 
 	// Group consecutive identical (PipelineID, MaterialID, MeshID, Blend) opaque

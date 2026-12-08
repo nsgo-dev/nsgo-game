@@ -1701,3 +1701,41 @@ func TestIBLValidationAndNonFiniteInputs(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkComputeIrradianceSH(b *testing.B) {
+	cm, err := render3d.GradientSkyCubemap([3]float32{0.2, 0.4, 0.9}, [3]float32{0.8, 0.85, 0.9}, [3]float32{0.15, 0.12, 0.1}, 64)
+	if err != nil {
+		b.Fatal(err)
+	}
+	cm.SRGB = true
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := render3d.ComputeIrradianceSH(cm); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkPrefilterEnvironment(b *testing.B) {
+	cm, err := render3d.GradientSkyCubemap([3]float32{0.2, 0.4, 0.9}, [3]float32{0.8, 0.85, 0.9}, [3]float32{0.15, 0.12, 0.1}, 32)
+	if err != nil {
+		b.Fatal(err)
+	}
+	cm.SRGB = true
+	opts := render3d.PrefilterOptions{BaseSize: 32, MipLevels: 4, SampleCount: 64}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := render3d.PrefilterEnvironment(cm, opts); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkGenerateBRDFLUTWithSamples(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := render3d.GenerateBRDFLUTWithSamples(64, 128); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -1701,7 +1701,7 @@ func NewLitPBRPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLayout, li
 
 // newLitPBRPipeline compiles src and creates the back-face-culled triangle-list pipeline [NewLitPBRPipeline] and [NewLitPBRFogPipeline] share.
 func newLitPBRPipeline(cx *core.Scope, dev *gpu.Device, label, src string, layouts []*gpu.BindGroupLayout, vertexLayout gpu.VertexBufferLayout, colorFormat, depthFormat gpu.TextureFormat) (*gpu.Pipeline, error) {
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
 	}

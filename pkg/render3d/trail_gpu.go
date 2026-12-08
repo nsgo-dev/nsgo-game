@@ -318,7 +318,7 @@ func NewTrailRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGroupL
 		return cleanup(err)
 	}
 
-	mod, err := gpu.CompileWGSL(TrailWGSL)
+	mod, err := compileCachedWGSL(TrailWGSL)
 	if err != nil {
 		_ = texGroup.Close()
 		_ = texLayout.Close()

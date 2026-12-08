@@ -3,9 +3,38 @@ package lightbake
 import (
 	"image"
 	"math"
+	"runtime"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 )
+
+func pow16f32(x float32) float32 {
+	x2 := x * x
+	x4 := x2 * x2
+	x8 := x4 * x4
+	return x8 * x8
+}
+
+func parallelRows(h int, fn func(y0, y1 int)) {
+	workers := runtime.GOMAXPROCS(0)
+	if workers <= 1 || h < 16 {
+		fn(0, h)
+		return
+	}
+	nWorkers := min(workers, h)
+	var wg sync.WaitGroup
+	wg.Add(nWorkers)
+	for wi := range nWorkers {
+		y0 := wi * h / nWorkers
+		y1 := (wi + 1) * h / nWorkers
+		go func(lo, hi int) {
+			defer wg.Done()
+			fn(lo, hi)
+		}(y0, y1)
+	}
+	wg.Wait()
+}
 
 // denoiseATrous applies an edge-stopping à-trous wavelet filter guided by chart ID, world normal,
 // and world position so corners and separate charts never bleed while Monte Carlo noise is smoothed.
@@ -21,57 +50,75 @@ func denoiseATrous(src []math3d.Vec3, gb []texelSample, w, h, iterations int) []
 	const (
 		sigmaColorSq float32 = 0.65
 		sigmaPosSq   float32 = 0.50
-		normalPower  float64 = 16.0
+		inv2ColSq    float64 = -1.0 / float64(2*sigmaColorSq)
 	)
 
 	for iter := range iterations {
 		step := 1 << iter
-		for y := range h {
-			for x := range w {
-				idx := y*w + x
-				center := &gb[idx]
-				if center.priority == 0 {
-					next[idx] = cur[idx]
-					continue
-				}
-				cCol := cur[idx]
-				var sum math3d.Vec3
-				var wSum float32
-				for ky := -2; ky <= 2; ky++ {
-					ny := y + ky*step
-					if ny < 0 || ny >= h {
+		inv2PosSq := -1.0 / float64(2*sigmaPosSq*float32(step*step))
+		parallelRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				rowOff := y * w
+				for x := range w {
+					idx := rowOff + x
+					center := &gb[idx]
+					if center.priority == 0 {
+						next[idx] = cur[idx]
 						continue
 					}
-					wkY := kernel[ky+2]
-					for kx := -2; kx <= 2; kx++ {
-						nx := x + kx*step
-						if nx < 0 || nx >= w {
+					cCol := cur[idx]
+					cPos := center.worldPos
+					cNorm := center.normal
+					cChart := center.chartID
+					var sum math3d.Vec3
+					var wSum float32
+					for ky := -2; ky <= 2; ky++ {
+						ny := y + ky*step
+						if ny < 0 || ny >= h {
 							continue
 						}
-						nIdx := ny*w + nx
-						nbr := &gb[nIdx]
-						if nbr.priority == 0 || nbr.chartID != center.chartID {
-							continue
+						wkY := kernel[ky+2]
+						nRowOff := ny * w
+						for kx := -2; kx <= 2; kx++ {
+							nx := x + kx*step
+							if nx < 0 || nx >= w {
+								continue
+							}
+							nIdx := nRowOff + nx
+							nbr := &gb[nIdx]
+							if nbr.priority == 0 || nbr.chartID != cChart {
+								continue
+							}
+							ndot := cNorm.Dot(nbr.normal)
+							if ndot <= 0 {
+								continue
+							}
+							wN := pow16f32(ndot)
+							if wN == 0 {
+								continue
+							}
+							wK := wkY * kernel[kx+2]
+							dp := cPos.Sub(nbr.worldPos)
+							wP := float32(math.Exp(float64(dp.LenSq()) * inv2PosSq))
+							nCol := cur[nIdx]
+							dc := cCol.Sub(nCol)
+							wC := float32(math.Exp(float64(dc.LenSq()) * inv2ColSq))
+							weight := wK * wN * wP * wC
+							sum.X += nCol.X * weight
+							sum.Y += nCol.Y * weight
+							sum.Z += nCol.Z * weight
+							wSum += weight
 						}
-						wK := wkY * kernel[kx+2]
-						ndot := max(center.normal.Dot(nbr.normal), 0)
-						wN := float32(math.Pow(float64(ndot), normalPower))
-						dp := center.worldPos.Sub(nbr.worldPos)
-						wP := float32(math.Exp(-float64(dp.LenSq()) / float64(2*sigmaPosSq*float32(step*step))))
-						dc := cCol.Sub(cur[nIdx])
-						wC := float32(math.Exp(-float64(dc.LenSq()) / float64(2*sigmaColorSq)))
-						weight := wK * wN * wP * wC
-						sum = sum.Add(cur[nIdx].Scale(weight))
-						wSum += weight
+					}
+					if wSum > 1e-8 {
+						invW := 1 / wSum
+						next[idx] = math3d.Vec3{X: sum.X * invW, Y: sum.Y * invW, Z: sum.Z * invW}
+					} else {
+						next[idx] = cCol
 					}
 				}
-				if wSum > 1e-8 {
-					next[idx] = sum.Scale(1 / wSum)
-				} else {
-					next[idx] = cCol
-				}
 			}
-		}
+		})
 		cur, next = next, cur
 	}
 	return cur
@@ -88,54 +135,78 @@ func denoiseBilateral(src []math3d.Vec3, gb []texelSample, w, h int) []math3d.Ve
 		sigmaSpatialSq float32 = 2.0
 		sigmaColorSq   float32 = 0.20
 		sigmaPosSq     float32 = 0.50
-		normalPower    float64 = 16.0
+		inv2ColSq      float64 = -1.0 / float64(2*sigmaColorSq)
+		inv2PosSq      float64 = -1.0 / float64(2*sigmaPosSq)
 	)
-	for y := range h {
-		for x := range w {
-			idx := y*w + x
-			center := &gb[idx]
-			if center.priority == 0 {
-				out[idx] = src[idx]
-				continue
-			}
-			cCol := src[idx]
-			var sum math3d.Vec3
-			var wSum float32
-			for dy := -2; dy <= 2; dy++ {
-				ny := y + dy
-				if ny < 0 || ny >= h {
-					continue
-				}
-				for dx := -2; dx <= 2; dx++ {
-					nx := x + dx
-					if nx < 0 || nx >= w {
-						continue
-					}
-					nIdx := ny*w + nx
-					nbr := &gb[nIdx]
-					if nbr.priority == 0 || nbr.chartID != center.chartID {
-						continue
-					}
-					d2 := float32(dx*dx + dy*dy)
-					wS := float32(math.Exp(-float64(d2) / float64(2*sigmaSpatialSq)))
-					ndot := max(center.normal.Dot(nbr.normal), 0)
-					wN := float32(math.Pow(float64(ndot), normalPower))
-					dp := center.worldPos.Sub(nbr.worldPos)
-					wP := float32(math.Exp(-float64(dp.LenSq()) / float64(2*sigmaPosSq)))
-					dc := cCol.Sub(src[nIdx])
-					wC := float32(math.Exp(-float64(dc.LenSq()) / float64(2*sigmaColorSq)))
-					weight := wS * wN * wP * wC
-					sum = sum.Add(src[nIdx].Scale(weight))
-					wSum += weight
-				}
-			}
-			if wSum > 1e-8 {
-				out[idx] = sum.Scale(1 / wSum)
-			} else {
-				out[idx] = cCol
-			}
+	var spatialWeights [5][5]float32
+	for dy := -2; dy <= 2; dy++ {
+		for dx := -2; dx <= 2; dx++ {
+			d2 := float32(dx*dx + dy*dy)
+			spatialWeights[dy+2][dx+2] = float32(math.Exp(-float64(d2) / float64(2*sigmaSpatialSq)))
 		}
 	}
+	parallelRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			rowOff := y * w
+			for x := range w {
+				idx := rowOff + x
+				center := &gb[idx]
+				if center.priority == 0 {
+					out[idx] = src[idx]
+					continue
+				}
+				cCol := src[idx]
+				cPos := center.worldPos
+				cNorm := center.normal
+				cChart := center.chartID
+				var sum math3d.Vec3
+				var wSum float32
+				for dy := -2; dy <= 2; dy++ {
+					ny := y + dy
+					if ny < 0 || ny >= h {
+						continue
+					}
+					nRowOff := ny * w
+					swRow := &spatialWeights[dy+2]
+					for dx := -2; dx <= 2; dx++ {
+						nx := x + dx
+						if nx < 0 || nx >= w {
+							continue
+						}
+						nIdx := nRowOff + nx
+						nbr := &gb[nIdx]
+						if nbr.priority == 0 || nbr.chartID != cChart {
+							continue
+						}
+						ndot := cNorm.Dot(nbr.normal)
+						if ndot <= 0 {
+							continue
+						}
+						wN := pow16f32(ndot)
+						if wN == 0 {
+							continue
+						}
+						dp := cPos.Sub(nbr.worldPos)
+						wP := float32(math.Exp(float64(dp.LenSq()) * inv2PosSq))
+						nCol := src[nIdx]
+						dc := cCol.Sub(nCol)
+						wC := float32(math.Exp(float64(dc.LenSq()) * inv2ColSq))
+						weight := swRow[dx+2] * wN * wP * wC
+						sum.X += nCol.X * weight
+						sum.Y += nCol.Y * weight
+						sum.Z += nCol.Z * weight
+						wSum += weight
+					}
+				}
+				if wSum > 1e-8 {
+					invW := 1 / wSum
+					out[idx] = math3d.Vec3{X: sum.X * invW, Y: sum.Y * invW, Z: sum.Z * invW}
+				} else {
+					out[idx] = cCol
+				}
+			}
+		}
+	})
 	return out
 }
 
@@ -145,85 +216,162 @@ func dilateAtlas(irr []math3d.Vec3, dirBuf []math3d.Vec3, dirCoh []float32, vali
 	if passes <= 0 || w <= 0 || h <= 0 {
 		return
 	}
+	n := w * h
 	hasDir := len(dirBuf) == len(irr) && len(dirCoh) == len(irr)
 	curValid := make([]bool, len(valid))
 	copy(curValid, valid)
-	nextValid := make([]bool, len(valid))
-	nextIrr := make([]math3d.Vec3, len(irr))
-	var nextDir []math3d.Vec3
-	var nextCoh []float32
-	if hasDir {
-		nextDir = make([]math3d.Vec3, len(dirBuf))
-		nextCoh = make([]float32, len(dirCoh))
-	}
+	queued := make([]bool, n)
 
-	for range passes {
-		copy(nextValid, curValid)
-		copy(nextIrr, irr)
-		if hasDir {
-			copy(nextDir, dirBuf)
-			copy(nextCoh, dirCoh)
-		}
-		changed := false
-		for y := range h {
-			for x := range w {
-				idx := y*w + x
-				if curValid[idx] {
+	// Collect initial frontier: invalid pixels adjacent (8-connected) to at least one valid pixel.
+	var frontier []int
+	for y := range h {
+		rowOff := y * w
+		for x := range w {
+			idx := rowOff + x
+			if !curValid[idx] {
+				continue
+			}
+			for dy := -1; dy <= 1; dy++ {
+				ny := y + dy
+				if ny < 0 || ny >= h {
 					continue
 				}
-				var sumIrr, sumDir math3d.Vec3
-				var sumCoh float32
-				count := 0
-				for dy := -1; dy <= 1; dy++ {
-					ny := y + dy
-					if ny < 0 || ny >= h {
+				nRowOff := ny * w
+				for dx := -1; dx <= 1; dx++ {
+					if dx == 0 && dy == 0 {
 						continue
 					}
-					for dx := -1; dx <= 1; dx++ {
-						if dx == 0 && dy == 0 {
-							continue
-						}
-						nx := x + dx
-						if nx < 0 || nx >= w {
-							continue
-						}
-						nIdx := ny*w + nx
-						if !curValid[nIdx] {
-							continue
-						}
-						sumIrr = sumIrr.Add(irr[nIdx])
-						if hasDir {
-							sumDir = sumDir.Add(dirBuf[nIdx])
-							sumCoh += dirCoh[nIdx]
-						}
-						count++
+					nx := x + dx
+					if nx < 0 || nx >= w {
+						continue
 					}
-				}
-				if count > 0 {
-					inv := 1 / float32(count)
-					nextIrr[idx] = sumIrr.Scale(inv)
-					if hasDir {
-						d := sumDir.Scale(inv)
-						if dl := d.Len(); dl > 1e-8 {
-							d = d.Scale(1 / dl)
-						}
-						nextDir[idx] = d
-						nextCoh[idx] = sumCoh * inv
+					nIdx := nRowOff + nx
+					if !curValid[nIdx] && !queued[nIdx] {
+						queued[nIdx] = true
+						frontier = append(frontier, nIdx)
 					}
-					nextValid[idx] = true
-					changed = true
 				}
 			}
 		}
-		copy(irr, nextIrr)
-		if hasDir {
-			copy(dirBuf, nextDir)
-			copy(dirCoh, nextCoh)
-		}
-		curValid, nextValid = nextValid, curValid
-		if !changed {
+	}
+	if len(frontier) == 0 {
+		return
+	}
+
+	var nextFrontier []int
+	var fIrr []math3d.Vec3
+	var fDir []math3d.Vec3
+	var fCoh []float32
+
+	for pass := range passes {
+		m := len(frontier)
+		if m == 0 {
 			break
 		}
+		if cap(fIrr) < m {
+			fIrr = make([]math3d.Vec3, m)
+		} else {
+			fIrr = fIrr[:m]
+		}
+		if hasDir {
+			if cap(fDir) < m {
+				fDir = make([]math3d.Vec3, m)
+				fCoh = make([]float32, m)
+			} else {
+				fDir = fDir[:m]
+				fCoh = fCoh[:m]
+			}
+		}
+
+		for fi, idx := range frontier {
+			y := idx / w
+			x := idx - y*w
+			var sumIrr, sumDir math3d.Vec3
+			var sumCoh float32
+			count := 0
+			for dy := -1; dy <= 1; dy++ {
+				ny := y + dy
+				if ny < 0 || ny >= h {
+					continue
+				}
+				nRowOff := ny * w
+				for dx := -1; dx <= 1; dx++ {
+					if dx == 0 && dy == 0 {
+						continue
+					}
+					nx := x + dx
+					if nx < 0 || nx >= w {
+						continue
+					}
+					nIdx := nRowOff + nx
+					if !curValid[nIdx] {
+						continue
+					}
+					sumIrr.X += irr[nIdx].X
+					sumIrr.Y += irr[nIdx].Y
+					sumIrr.Z += irr[nIdx].Z
+					if hasDir {
+						sumDir.X += dirBuf[nIdx].X
+						sumDir.Y += dirBuf[nIdx].Y
+						sumDir.Z += dirBuf[nIdx].Z
+						sumCoh += dirCoh[nIdx]
+					}
+					count++
+				}
+			}
+			inv := 1 / float32(count)
+			fIrr[fi] = math3d.Vec3{X: sumIrr.X * inv, Y: sumIrr.Y * inv, Z: sumIrr.Z * inv}
+			if hasDir {
+				d := math3d.Vec3{X: sumDir.X * inv, Y: sumDir.Y * inv, Z: sumDir.Z * inv}
+				if dl := d.Len(); dl > 1e-8 {
+					invL := 1 / dl
+					d = math3d.Vec3{X: d.X * invL, Y: d.Y * invL, Z: d.Z * invL}
+				}
+				fDir[fi] = d
+				fCoh[fi] = sumCoh * inv
+			}
+		}
+
+		// Commit pass results synchronously.
+		for fi, idx := range frontier {
+			irr[idx] = fIrr[fi]
+			if hasDir {
+				dirBuf[idx] = fDir[fi]
+				dirCoh[idx] = fCoh[fi]
+			}
+			curValid[idx] = true
+		}
+
+		if pass+1 == passes {
+			break
+		}
+		nextFrontier = nextFrontier[:0]
+		for _, idx := range frontier {
+			y := idx / w
+			x := idx - y*w
+			for dy := -1; dy <= 1; dy++ {
+				ny := y + dy
+				if ny < 0 || ny >= h {
+					continue
+				}
+				nRowOff := ny * w
+				for dx := -1; dx <= 1; dx++ {
+					if dx == 0 && dy == 0 {
+						continue
+					}
+					nx := x + dx
+					if nx < 0 || nx >= w {
+						continue
+					}
+					nIdx := nRowOff + nx
+					if !curValid[nIdx] && !queued[nIdx] {
+						queued[nIdx] = true
+						nextFrontier = append(nextFrontier, nIdx)
+					}
+				}
+			}
+		}
+		frontier, nextFrontier = nextFrontier, frontier
 	}
 }
 

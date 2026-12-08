@@ -681,7 +681,7 @@ func NewDirectionalShadowMap(cx *core.Scope, dev *gpu.Device, opts ShadowMapOpti
 		return nil, err
 	}
 
-	depthMod, err := gpu.CompileWGSL(ShadowDepthWGSL)
+	depthMod, err := compileCachedWGSL(ShadowDepthWGSL)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile shadow depth shader: %w", err)
 	}

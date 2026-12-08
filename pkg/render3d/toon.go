@@ -1076,7 +1076,7 @@ func NewToonPipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOptions) 
 	if err := validateToonPipelineOpts(dev, opts); err != nil {
 		return nil, err
 	}
-	mod, err := gpu.CompileWGSL(ToonWGSL)
+	mod, err := compileCachedWGSL(ToonWGSL)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile toon shader: %w", err)
 	}
@@ -1117,7 +1117,7 @@ func NewToonOutlinePipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOp
 	if err := validateToonPipelineOpts(dev, opts); err != nil {
 		return nil, err
 	}
-	mod, err := gpu.CompileWGSL(ToonOutlineWGSL)
+	mod, err := compileCachedWGSL(ToonOutlineWGSL)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile toon outline shader: %w", err)
 	}

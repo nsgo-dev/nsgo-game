@@ -1,10 +1,6 @@
 package lightbake
 
-import (
-	"math"
-
-	"github.com/nsgo-dev/game/pkg/math3d"
-)
+import "github.com/nsgo-dev/game/pkg/math3d"
 
 // Ray is a world-space ray used by the lightmap path tracer.
 type Ray struct {
@@ -47,9 +43,10 @@ type bvhNode struct {
 
 // BVH is a flat binned-SAH bounding volume hierarchy over static world-space triangles.
 type BVH struct {
-	tris  []bvhTriangle
-	order []int
-	nodes []bvhNode
+	tris     []bvhTriangle // original triangle order (kept for emissive table callers)
+	leafTris []bvhTriangle // triangles reordered in leaf-contiguous order for cache-friendly traversal
+	order    []int
+	nodes    []bvhNode
 }
 
 // buildBVH constructs a deterministic binned-SAH BVH over tris.
@@ -68,6 +65,12 @@ func buildBVH(tris []bvhTriangle) *BVH {
 	b.nodes[0] = bvhNode{leftFirst: 0, triCount: uint32(len(tris))}
 	b.updateBounds(0)
 	b.subdivide(0, 0)
+	// Pack leaf triangles contiguously in traversal order so Intersect/Occluded avoid indirect indexing.
+	b.leafTris = make([]bvhTriangle, len(tris))
+	for i, ti := range b.order {
+		b.leafTris[i] = tris[ti]
+	}
+	b.order = nil
 	return b
 }
 
@@ -224,17 +227,18 @@ func vec3Axis(v math3d.Vec3, axis int) float32 {
 	}
 }
 
-func invRayDir(d math3d.Vec3) math3d.Vec3 {
-	inv := func(c float32) float32 {
-		if math.Abs(float64(c)) < 1e-12 {
-			if c < 0 {
-				return -1e12
-			}
-			return 1e12
+func invCoord(c float32) float32 {
+	if c > -1e-12 && c < 1e-12 {
+		if c < 0 {
+			return -1e12
 		}
-		return 1 / c
+		return 1e12
 	}
-	return math3d.Vec3{X: inv(d.X), Y: inv(d.Y), Z: inv(d.Z)}
+	return 1 / c
+}
+
+func invRayDir(d math3d.Vec3) math3d.Vec3 {
+	return math3d.Vec3{X: invCoord(d.X), Y: invCoord(d.Y), Z: invCoord(d.Z)}
 }
 
 func intersectAABB(box math3d.AABB, orig, invDir math3d.Vec3, tMin, tMax float32) (float32, bool) {
@@ -306,10 +310,9 @@ func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
 		if n.triCount > 0 {
 			end := n.leftFirst + n.triCount
 			for i := n.leftFirst; i < end; i++ {
-				ti := b.order[i]
-				if d, u, v, ok := intersectTriangle(&b.tris[ti], ray, tMin, bestT); ok {
+				if d, u, v, ok := intersectTriangle(&b.leafTris[i], ray, tMin, bestT); ok {
 					bestT = d
-					bestTri = ti
+					bestTri = int(i)
 					bestU = u
 					bestV = v
 				}
@@ -343,7 +346,7 @@ func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
 	if bestTri < 0 {
 		return Hit{}, false
 	}
-	t := &b.tris[bestTri]
+	t := &b.leafTris[bestTri]
 	w := 1 - bestU - bestV
 	n := t.n0.Scale(w).Add(t.n1.Scale(bestU)).Add(t.n2.Scale(bestV))
 	if nl := n.Len(); nl > 1e-8 {
@@ -391,7 +394,7 @@ func (b *BVH) Occluded(ray Ray, tMin, tMax float32) bool {
 		if n.triCount > 0 {
 			end := n.leftFirst + n.triCount
 			for i := n.leftFirst; i < end; i++ {
-				if _, _, _, ok := intersectTriangle(&b.tris[b.order[i]], ray, tMin, tMax); ok {
+				if _, _, _, ok := intersectTriangle(&b.leafTris[i], ray, tMin, tMax); ok {
 					return true
 				}
 			}

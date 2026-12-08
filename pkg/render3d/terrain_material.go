@@ -975,7 +975,7 @@ func NewTerrainMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, ligh
 		suffix = ".fog"
 	}
 
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
 	}

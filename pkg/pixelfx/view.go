@@ -2,29 +2,87 @@ package pixelfx
 
 import (
 	"image"
+	"math"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 // Image holds a frame's picture as an NSGo image source: Set composites a frame over transparency into its pixels, premultiplied as core.ImageSource.Pixels wants them, and steps its version, so a core.Image, a canvas or a shader shows each new frame in place. The zero Image is ready to use.
 type Image struct {
-	buf     []byte
 	img     *image.RGBA
 	version uint64
 }
 
 // Set composites f into the image and returns its source.
 func (im *Image) Set(f *Frame) core.ImageSource {
-	im.buf = Composite(f, im.buf, nil, 1)
 	if im.img == nil || im.img.Rect.Dx() != f.W || im.img.Rect.Dy() != f.H {
 		im.img = image.NewRGBA(image.Rect(0, 0, f.W, f.H))
 	}
-	for i := 0; i < f.W*f.H*4; i += 4 {
-		a := uint32(im.buf[i+3])
-		im.img.Pix[i] = uint8((uint32(im.buf[i])*a + 127) / 255)
-		im.img.Pix[i+1] = uint8((uint32(im.buf[i+1])*a + 127) / 255)
-		im.img.Pix[i+2] = uint8((uint32(im.buf[i+2])*a + 127) / 255)
-		im.img.Pix[i+3] = uint8(a)
+	n := f.W * f.H
+	if n > 0 {
+		colors := f.Color[:n]
+		lights := f.Light[:n]
+		pix := im.img.Pix[:n*4]
+		for i := range n {
+			c := colors[i]
+			l := lights[i] & 0xffffff
+			j := i * 4
+			if c == 0 && l == 0 {
+				pix[j], pix[j+1], pix[j+2], pix[j+3] = 0, 0, 0, 0
+				continue
+			}
+			ca := c >> 24
+			if l == 0 {
+				switch ca {
+				case 0:
+					pix[j], pix[j+1], pix[j+2], pix[j+3] = 0, 0, 0, 0
+				case 255:
+					pix[j], pix[j+1], pix[j+2], pix[j+3] = byte(c), byte(c>>8), byte(c>>16), 255
+				default:
+					pix[j] = uint8(((c&255)*ca + 127) / 255)
+					pix[j+1] = uint8((((c>>8)&255)*ca + 127) / 255)
+					pix[j+2] = uint8((((c>>16)&255)*ca + 127) / 255)
+					pix[j+3] = byte(ca)
+				}
+				continue
+			}
+			if ca == 255 {
+				r := (c & 255) + (l & 255)
+				if r > 255 {
+					r = 255
+				}
+				g := ((c >> 8) & 255) + ((l >> 8) & 255)
+				if g > 255 {
+					g = 255
+				}
+				b := ((c >> 16) & 255) + ((l >> 16) & 255)
+				if b > 255 {
+					b = 255
+				}
+				pix[j], pix[j+1], pix[j+2], pix[j+3] = byte(r), byte(g), byte(b), 255
+				continue
+			}
+			r, g, b, a := float64(c&255), float64((c>>8)&255), float64((c>>16)&255), float64(ca)
+			lr, lg, lb := float64(l&255), float64((l>>8)&255), float64((l>>16)&255)
+			pa := a / 255
+			pr, pg, pb := r*pa+lr, g*pa+lg, b*pa+lb
+			na := math.Min(1, math.Max(pa, math.Max(lr, math.Max(lg, lb))/255))
+			if na > 0 {
+				r, g, b, a = math.Min(255, pr/na), math.Min(255, pg/na), math.Min(255, pb/na), na*255
+			}
+			ab := uint32(clampByte(a))
+			switch ab {
+			case 0:
+				pix[j], pix[j+1], pix[j+2], pix[j+3] = 0, 0, 0, 0
+			case 255:
+				pix[j], pix[j+1], pix[j+2], pix[j+3] = clampByte(r), clampByte(g), clampByte(b), 255
+			default:
+				pix[j] = uint8((uint32(clampByte(r))*ab + 127) / 255)
+				pix[j+1] = uint8((uint32(clampByte(g))*ab + 127) / 255)
+				pix[j+2] = uint8((uint32(clampByte(b))*ab + 127) / 255)
+				pix[j+3] = uint8(ab)
+			}
+		}
 	}
 	im.version++
 	return im.Source()

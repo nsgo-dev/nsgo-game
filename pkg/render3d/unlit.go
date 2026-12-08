@@ -990,7 +990,7 @@ func NewUnlitPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *gpu
 	if !validAlphaMode(opts.AlphaMode) {
 		return nil, fmt.Errorf("%w: invalid AlphaMode %d", ErrInvalidUnlitMaterial, opts.AlphaMode)
 	}
-	mod, err := gpu.CompileWGSL(UnlitWGSL)
+	mod, err := compileCachedWGSL(UnlitWGSL)
 	if err != nil {
 		return nil, err
 	}

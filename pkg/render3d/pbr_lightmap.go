@@ -832,7 +832,7 @@ func NewPBRLightmapPipeline(
 	default:
 		src = PBRLightmapWGSL()
 	}
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile PBR lightmap shader: %w", err)
 	}

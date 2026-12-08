@@ -379,6 +379,9 @@ func candidateLess(a, b collapseCandidate) bool {
 func (h *candidateHeap) init() {
 	s := *h
 	n := len(s)
+	if n < 2 {
+		return
+	}
 	for i := (n - 2) / 4; i >= 0; i-- {
 		h.down(i, n)
 	}

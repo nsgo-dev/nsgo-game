@@ -1,6 +1,7 @@
 package lightbake_test
 
 import (
+	"image"
 	"math"
 	"slices"
 	"testing"
@@ -256,5 +257,68 @@ func TestCornellBoxEnergyColorBleedAndDeterminism(t *testing.T) {
 	domDir := a.Direction[cy*a.Width+cx]
 	if domDir.Y < 0.5 {
 		t.Errorf("floor center dominant light direction = %v, want Y >= 0.5 (toward ceiling light)", domDir)
+	}
+}
+
+func BenchmarkBakeCornellTextured(b *testing.B) {
+	white := math3d.Vec3{X: 0.75, Y: 0.75, Z: 0.75}
+	red := math3d.Vec3{X: 0.75, Y: 0.12, Z: 0.12}
+	green := math3d.Vec3{X: 0.12, Y: 0.75, Z: 0.12}
+	zero := math3d.Vec3Zero()
+	meshes := buildClosedBox(
+		[6]math3d.Vec3{white, white, white, red, green, white},
+		[6]math3d.Vec3{zero, zero, zero, zero, zero, zero},
+	)
+	panel := makeQuad(
+		math3d.Vec3{X: -0.45, Y: 0.99, Z: -0.45},
+		math3d.Vec3{X: 0.45, Y: 0.99, Z: -0.45},
+		math3d.Vec3{X: 0.45, Y: 0.99, Z: 0.45},
+		math3d.Vec3{X: -0.45, Y: 0.99, Z: 0.45},
+		math3d.Vec3{Y: -1},
+	)
+	meshes = append(meshes, lightbake.StaticMesh{
+		Object: "light_panel",
+		Mesh:   panel,
+		World:  math3d.Mat4Identity(),
+		Material: lightbake.Material{
+			BaseColor: math3d.Vec3One(),
+			Roughness: 1,
+			Emissive:  math3d.Vec3{X: 8, Y: 8, Z: 8},
+		},
+		HasUV2: true,
+	})
+	tex := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := range 64 {
+		for x := range 64 {
+			off := tex.PixOffset(x, y)
+			tex.Pix[off+0] = uint8((x*4 + y*2) & 255)
+			tex.Pix[off+1] = uint8((x*2 + y*4) & 255)
+			tex.Pix[off+2] = uint8((x + y) & 255)
+			tex.Pix[off+3] = 255
+		}
+	}
+	for i := range meshes {
+		if meshes[i].Material.Emissive.LenSq() == 0 {
+			meshes[i].Material.BaseColorTexture = tex
+		}
+	}
+	scene := &lightbake.Scene{Meshes: meshes}
+	opts := lightbake.Options{
+		Resolution:    64,
+		TexelsPerUnit: 8,
+		Padding:       2,
+		Samples:       16,
+		Bounces:       2,
+		Directional:   true,
+		Denoise:       lightbake.DenoiseATrous,
+		Dilation:      4,
+		Seed:          42,
+		Workers:       4,
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := lightbake.Bake(scene, opts); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

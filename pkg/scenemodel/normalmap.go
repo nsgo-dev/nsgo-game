@@ -278,7 +278,7 @@ func compileNormalMapShader(src string) (*gpu.ShaderModule, error) {
 	if err != nil {
 		return nil, err
 	}
-	mod, err := gpu.CompileWGSL(nsrc)
+	mod, err := compileCachedWGSL(nsrc)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: compile normal-mapped shader: %w", err)
 	}
@@ -291,7 +291,7 @@ func compileColoredNormalMapShader(src string) (*gpu.ShaderModule, error) {
 	if err != nil {
 		return nil, err
 	}
-	mod, err := gpu.CompileWGSL(nsrc)
+	mod, err := compileCachedWGSL(nsrc)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: compile colored normal-mapped shader: %w", err)
 	}

@@ -1264,3 +1264,22 @@ func TestProbeIBLUniformValidationAndLifecycle(t *testing.T) {
 		t.Fatal("nil GPUProbeIBLBuffer should be safe and invalid")
 	}
 }
+
+func BenchmarkBakeReflectionProbeCPU(b *testing.B) {
+	probe := &render3d.ReflectionProbe{
+		ID:       "bench",
+		Position: math3d.Vec3{Y: 1},
+		BoxMin:   math3d.Vec3{X: -5, Y: 0, Z: -5},
+		BoxMax:   math3d.Vec3{X: 5, Y: 5, Z: 5},
+	}
+	sample := func(_, dir math3d.Vec3) [3]float32 {
+		t := dir.Y*0.5 + 0.5
+		return [3]float32{0.2 + 0.6*t, 0.3 + 0.5*t, 0.4 + 0.5*t}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := render3d.BakeReflectionProbeCPU(probe, 64, true, sample); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

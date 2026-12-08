@@ -40,6 +40,12 @@ type springTrackRuntime struct {
 	weight float64
 	// out is the simulator's output for the current frame, computed by evalSpring's first pass and written by its second; it aliases the simulator's buffer.
 	out anim3d.Pose
+
+	// step scratch used by advanceSprings to batch samplePose3D across tracks without allocating.
+	stepStart   time.Duration
+	stepTarget  int64
+	stepNext    time.Duration
+	stepPending bool
 }
 
 // springColliderRuntime is a sphere collider of a spring track: a point offset in object's local space.
@@ -205,9 +211,14 @@ func springWholeSteps(elapsed time.Duration) int64 {
 //
 // The state at at is defined as Reset at the clip's start followed by one 1/60 s step for every whole step time up to at, each step fed the chain's inputs at that step's time: the world matrix of root's parent, the joints' local transforms and the collider objects' world matrices, as actor, animation, parent, aim, copy, ik and splineik tracks leave them (samplePose3D, which raises no callbacks). The state after the last whole step is cached, so stepping forward only runs the new steps, and a seek that is earlier or in another clip starts again from the clip's start; either way the result depends only on at. evalSpring then applies the cached state to the frame's own inputs without integrating.
 func (p *TimelinePlayer) advanceSprings(at time.Duration) {
+	if len(p.springTracks) == 0 {
+		return
+	}
+	anyPending := false
 	for i := range p.springTracks {
 		rt := &p.springTracks[i]
 		rt.weight = 0
+		rt.stepPending = false
 		if !rt.resolved {
 			continue
 		}
@@ -218,18 +229,65 @@ func (p *TimelinePlayer) advanceSprings(at time.Duration) {
 		cl := &rt.track.Clips[ci]
 		start := time.Duration(cl.Start)
 		target := springWholeSteps(at - start)
+		rt.stepStart = start
+		rt.stepTarget = target
+		rt.weight = clipBlendWeight(at-start, time.Duration(cl.Duration), time.Duration(cl.EaseIn), time.Duration(cl.EaseOut), cl.Easing)
+
 		if rt.clip != ci || rt.steps > target {
 			rt.sim.Reset()
-			p.samplePose3D(start)
-			p.stepSpring(rt, 0)
-			rt.clip, rt.steps = ci, 0
+			rt.clip = ci
+			rt.steps = -1 // needs dt=0 initialization at start
+			rt.stepNext = start
+			rt.stepPending = true
+			anyPending = true
+		} else if rt.steps < target {
+			rt.stepNext = start + springStepTime(rt.steps+1)
+			rt.stepPending = true
+			anyPending = true
 		}
-		for rt.steps < target {
-			rt.steps++
-			p.samplePose3D(start + springStepTime(rt.steps))
-			p.stepSpring(rt, springStepDt)
+	}
+
+	for anyPending {
+		var minT time.Duration
+		first := true
+		for i := range p.springTracks {
+			rt := &p.springTracks[i]
+			if !rt.stepPending {
+				continue
+			}
+			if first || rt.stepNext < minT {
+				minT = rt.stepNext
+				first = false
+			}
 		}
-		rt.weight = clipBlendWeight(at-start, time.Duration(cl.Duration), time.Duration(cl.EaseIn), time.Duration(cl.EaseOut), cl.Easing)
+		if first {
+			break
+		}
+		p.samplePose3D(minT)
+		anyPending = false
+		for i := range p.springTracks {
+			rt := &p.springTracks[i]
+			if !rt.stepPending {
+				continue
+			}
+			if rt.stepNext == minT {
+				if rt.steps < 0 {
+					p.stepSpring(rt, 0)
+					rt.steps = 0
+				} else {
+					rt.steps++
+					p.stepSpring(rt, springStepDt)
+				}
+				if rt.steps < rt.stepTarget {
+					rt.stepNext = rt.stepStart + springStepTime(rt.steps+1)
+					anyPending = true
+				} else {
+					rt.stepPending = false
+				}
+			} else {
+				anyPending = true
+			}
+		}
 	}
 }
 

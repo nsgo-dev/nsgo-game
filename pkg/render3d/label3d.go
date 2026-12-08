@@ -742,7 +742,7 @@ func NewSDFTextPipeline(cx *core.Scope, dev *gpu.Device, camLayout, atlasLayout,
 		layouts = append(layouts, lightLayout)
 		src = SDFTextLitWGSL
 	}
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
 	}

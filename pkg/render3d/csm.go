@@ -1312,7 +1312,7 @@ func NewCascadedShadowMap(cx *core.Scope, dev *gpu.Device, cfg CSMConfig) (*Casc
 		return nil, err
 	}
 
-	depthMod, err := gpu.CompileWGSL(CSMDepthWGSL)
+	depthMod, err := compileCachedWGSL(CSMDepthWGSL)
 	if err != nil {
 		cleanup()
 		return nil, err

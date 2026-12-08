@@ -460,6 +460,7 @@ type ClusterGrid struct {
 	cachedFar   float32
 	sliceDepths [MaxClusterSlicesZ + 1]float32
 	aabbs       []math3d.AABB
+	spheres     []clusterSphere
 
 	// Preallocated per-frame assignment scratch and packed outputs.
 	activeLights   []ClusterLight
@@ -469,6 +470,11 @@ type ClusterGrid struct {
 	offsets        []ClusterOffsetCount
 	lightIndices   []uint32
 	lastStats      ClusterStats
+}
+
+type clusterSphere struct {
+	center math3d.Vec3
+	radius float32
 }
 
 // NewClusterGrid validates cfg and allocates reusable storage for frustum clusters and light assignment.
@@ -481,6 +487,7 @@ func NewClusterGrid(cfg ClusterConfig) (*ClusterGrid, error) {
 	return &ClusterGrid{
 		cfg:            cfg,
 		aabbs:          make([]math3d.AABB, numClusters),
+		spheres:        make([]clusterSphere, numClusters),
 		activeLights:   make([]ClusterLight, 0, cfg.MaxLights),
 		clusterCounts:  make([]uint32, numClusters),
 		clusterTrunc:   make([]bool, numClusters),
@@ -630,7 +637,12 @@ func (g *ClusterGrid) BuildFrustum(proj math3d.Mat4, near, far float32) bool {
 
 				minV := c0.Min(c1).Min(c2).Min(c3).Min(c4).Min(c5).Min(c6).Min(c7)
 				maxV := c0.Max(c1).Max(c2).Max(c3).Max(c4).Max(c5).Max(c6).Max(c7)
-				g.aabbs[rowBase+tx] = math3d.AABB{Min: minV, Max: maxV}
+				box := math3d.AABB{Min: minV, Max: maxV}
+				g.aabbs[rowBase+tx] = box
+				g.spheres[rowBase+tx] = clusterSphere{
+					center: box.Center(),
+					radius: box.HalfExtents().Len(),
+				}
 			}
 		}
 	}
@@ -746,7 +758,8 @@ func (g *ClusterGrid) AssignLights(view, proj math3d.Mat4, near, far float32, li
 						continue
 					}
 					if isSpot && cosOuter > 0 {
-						if !spotConeIntersectsAABB(posV, dirV, l.Range, cosOuter, sinOuter, box) {
+						sp := g.spheres[cIdx]
+						if !spotConeIntersectsSphere(posV, dirV, l.Range, cosOuter, sinOuter, sp.center, sp.radius) {
 							continue
 						}
 					}
@@ -842,9 +855,11 @@ func sphereIntersectsAABBSq(center math3d.Vec3, radiusSq float32, b math3d.AABB)
 
 // spotConeIntersectsAABB conservatively tests whether a spotlight cone (cosOuter > 0) intersects box b by testing the cone against b's bounding sphere. Guaranteed zero false negatives.
 func spotConeIntersectsAABB(apex, dir math3d.Vec3, lightRange, cosOuter, sinOuter float32, b math3d.AABB) bool {
-	center := b.Center()
-	radius := b.HalfExtents().Len()
+	return spotConeIntersectsSphere(apex, dir, lightRange, cosOuter, sinOuter, b.Center(), b.HalfExtents().Len())
+}
 
+// spotConeIntersectsSphere conservatively tests whether a spotlight cone (cosOuter > 0) intersects a sphere (center, radius) without any square roots. Guaranteed zero false negatives.
+func spotConeIntersectsSphere(apex, dir math3d.Vec3, lightRange, cosOuter, sinOuter float32, center math3d.Vec3, radius float32) bool {
 	v := center.Sub(apex)
 	vLenSq := v.LenSq()
 	v1Len := v.Dot(dir)
@@ -854,17 +869,23 @@ func spotConeIntersectsAABB(apex, dir math3d.Vec3, lightRange, cosOuter, sinOute
 	}
 
 	perpSq := vLenSq - v1Len*v1Len
-	if perpSq < 0 {
-		perpSq = 0
+	if perpSq <= 0 {
+		return true
 	}
-	dPerp := float32(math.Sqrt(float64(perpSq)))
 
-	// Projection along the closest cone generator ray: if <= 0, the apex is the closest point on the cone.
-	if v1Len*cosOuter+dPerp*sinOuter <= 0 {
-		return vLenSq <= radius*radius
+	if v1Len < 0 {
+		v1Cos := -v1Len * cosOuter
+		if perpSq*(sinOuter*sinOuter) <= v1Cos*v1Cos {
+			return vLenSq <= radius*radius
+		}
+		rhs := radius + v1Len*sinOuter
+		if rhs < 0 {
+			return false
+		}
+		return perpSq*(cosOuter*cosOuter) <= rhs*rhs
 	}
-	closestDist := dPerp*cosOuter - v1Len*sinOuter
-	return closestDist <= radius
+	rhs := radius + v1Len*sinOuter
+	return perpSq*(cosOuter*cosOuter) <= rhs*rhs
 }
 
 // projectSphereTiles computes a conservative [txMin..txMax] x [tyMin..tyMax] screen-tile rectangle for a view-space bounding sphere.

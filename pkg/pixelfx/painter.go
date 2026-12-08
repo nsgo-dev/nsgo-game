@@ -54,6 +54,7 @@ type Painter struct {
 
 	clip               bool
 	cx0, cy0, cx1, cy1 float64
+	shadeOut           Out
 }
 
 // Reset re-reads the frame and clears placement, fade, light strength and clip.
@@ -178,13 +179,18 @@ func (p *Painter) BlendPx(sx, sy int, c uint32, a float64) {
 	}
 	i := y*p.W + x
 	d := p.C[i]
+	if d == 0 && a <= 1 {
+		p.C[i] = uint32(ToInt32(a*255)&255)<<24 | (c & 0xffffff)
+		return
+	}
 	da := float64(d>>24) / 255
 	oa := a + da*(1-a)
 	k := a / oa
-	ch := func(s uint) uint32 {
-		return uint32(ToInt32(float64((c>>s)&255)*k+float64((d>>s)&255)*(1-k)) & 255)
-	}
-	p.C[i] = uint32(ToInt32(oa*255)&255)<<24 | ch(16)<<16 | ch(8)<<8 | ch(0)
+	ik := 1 - k
+	r := uint32(ToInt32(float64(c&255)*k+float64(d&255)*ik) & 255)
+	g := uint32(ToInt32(float64((c>>8)&255)*k+float64((d>>8)&255)*ik) & 255)
+	b := uint32(ToInt32(float64((c>>16)&255)*k+float64((d>>16)&255)*ik) & 255)
+	p.C[i] = uint32(ToInt32(oa*255)&255)<<24 | b<<16 | g<<8 | r
 }
 
 // Blend draws a translucent pixel at the local point (x, y).
@@ -212,19 +218,57 @@ func (p *Painter) DiscFn(cx, cy, r float64, fn func(d, ang float64) (uint32, flo
 }
 
 func (p *Painter) discFn(cx, cy, r float64, c uint32, a float64, fn func(d, ang float64) (uint32, float64)) {
-	p.Each(cx-r, cy-r, cx+r, cy+r, func(x, y float64, sx, sy int) {
-		dx, dy := x-cx, y-cy
-		d2 := dx*dx + dy*dy
-		if d2 > r*r {
-			return
+	isx0, isx1, isy0, isy1, ok := p.eachBounds(cx-r, cy-r, cx+r, cy+r)
+	if !ok {
+		return
+	}
+	r2 := r * r
+	tx, ty, fx, cs, sn := p.TX, p.TY, p.FX, p.CS, p.SN
+	if sn == 0 && cs == 1 {
+		for sy := isy0; sy <= isy1; sy++ {
+			ly := float64(sy) + 0.5 - ty
+			dy := ly - cy
+			dy2 := dy * dy
+			if dy2 > r2 {
+				continue
+			}
+			for sx := isx0; sx <= isx1; sx++ {
+				lx := (float64(sx) + 0.5 - tx) * fx
+				dx := lx - cx
+				d2 := dx*dx + dy2
+				if d2 > r2 {
+					continue
+				}
+				if fn == nil {
+					p.BlendPx(sx, sy, c, a)
+					continue
+				}
+				cc, aa := fn(math.Sqrt(d2)/r, math.Atan2(dy, dx))
+				p.BlendPx(sx, sy, cc, aa)
+			}
 		}
-		if fn == nil {
-			p.BlendPx(sx, sy, c, a)
-			return
+		return
+	}
+	for sy := isy0; sy <= isy1; sy++ {
+		fdy := float64(sy) + 0.5 - ty
+		dySN, dyCS := fdy*sn, fdy*cs
+		for sx := isx0; sx <= isx1; sx++ {
+			fdx := float64(sx) + 0.5 - tx
+			lx := (fdx*cs + dySN) * fx
+			ly := -fdx*sn + dyCS
+			dx, dy := lx-cx, ly-cy
+			d2 := dx*dx + dy*dy
+			if d2 > r2 {
+				continue
+			}
+			if fn == nil {
+				p.BlendPx(sx, sy, c, a)
+				continue
+			}
+			cc, aa := fn(math.Sqrt(d2)/r, math.Atan2(dy, dx))
+			p.BlendPx(sx, sy, cc, aa)
 		}
-		cc, aa := fn(math.Sqrt(d2)/r, math.Atan2(dy, dx))
-		p.BlendPx(sx, sy, cc, aa)
-	})
+	}
 }
 
 // Get reads back the color under the local point (x, y), 0 if empty.
@@ -251,64 +295,134 @@ func (p *Painter) Light(x, y float64, c uint32, k float64) {
 	p.Add(p.CellX(x, y), p.CellY(x, y), c, k)
 }
 
-// Each visits every frame pixel whose center falls in the local box [x0, x1] x [y0, y1], with that center in local space: fn(lx, ly, sx, sy). It is the basis of every filled shape, so shapes mirror and rotate exactly.
-func (p *Painter) Each(x0, y0, x1, y1 float64, fn func(lx, ly float64, sx, sy int)) {
-	ax, bx, ay, by := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
-	for k := range 4 {
-		x, y := x0, y0
-		if k&1 != 0 {
-			x = x1
-		}
-		if k&2 != 0 {
-			y = y1
-		}
-		sx, sy := p.ToX(x, y), p.ToY(x, y)
-		if sx < ax {
-			ax = sx
-		}
-		if sx > bx {
-			bx = sx
-		}
-		if sy < ay {
-			ay = sy
-		}
-		if sy > by {
-			by = sy
+func (p *Painter) eachBounds(x0, y0, x1, y1 float64) (isx0, isx1, isy0, isy1 int, ok bool) {
+	tx, ty, fx, cs, sn := p.TX, p.TY, p.FX, p.CS, p.SN
+	var ax, bx, ay, by float64
+	if sn == 0 && cs == 1 {
+		s0, s1 := tx+x0*fx, tx+x1*fx
+		ax, bx = math.Min(s0, s1), math.Max(s0, s1)
+		t0, t1 := ty+y0, ty+y1
+		ay, by = math.Min(t0, t1), math.Max(t0, t1)
+	} else {
+		ax, bx, ay, by = math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
+		for k := range 4 {
+			x, y := x0, y0
+			if k&1 != 0 {
+				x = x1
+			}
+			if k&2 != 0 {
+				y = y1
+			}
+			sx := tx + x*fx*cs - y*sn
+			sy := ty + x*fx*sn + y*cs
+			if sx < ax {
+				ax = sx
+			}
+			if sx > bx {
+				bx = sx
+			}
+			if sy < ay {
+				ay = sy
+			}
+			if sy > by {
+				by = sy
+			}
 		}
 	}
 	sx0, sx1 := math.Max(math.Floor(ax), float64(p.OX)), math.Min(math.Ceil(bx), float64(p.OX+p.W-1))
 	sy0, sy1 := math.Max(math.Floor(ay), float64(p.OY)), math.Min(math.Ceil(by), float64(p.OY+p.H-1))
 	if math.IsNaN(sx0) || math.IsNaN(sx1) || math.IsNaN(sy0) || math.IsNaN(sy1) {
+		return 0, 0, 0, 0, false
+	}
+	isx0, isx1, isy0, isy1 = int(sx0), int(sx1), int(sy0), int(sy1)
+	if isx0 > isx1 || isy0 > isy1 {
+		return 0, 0, 0, 0, false
+	}
+	return isx0, isx1, isy0, isy1, true
+}
+
+// Each visits every frame pixel whose center falls in the local box [x0, x1] x [y0, y1], with that center in local space: fn(lx, ly, sx, sy). It is the basis of every filled shape, so shapes mirror and rotate exactly.
+func (p *Painter) Each(x0, y0, x1, y1 float64, fn func(lx, ly float64, sx, sy int)) {
+	isx0, isx1, isy0, isy1, ok := p.eachBounds(x0, y0, x1, y1)
+	if !ok {
 		return
 	}
-	for sy := int(sy0); sy <= int(sy1); sy++ {
-		for sx := int(sx0); sx <= int(sx1); sx++ {
-			cx, cy := float64(sx)+0.5, float64(sy)+0.5
-			fn(p.FromX(cx, cy), p.FromY(cx, cy), sx, sy)
+	tx, ty, fx, cs, sn := p.TX, p.TY, p.FX, p.CS, p.SN
+	if sn == 0 && cs == 1 {
+		for sy := isy0; sy <= isy1; sy++ {
+			ly := float64(sy) + 0.5 - ty
+			for sx := isx0; sx <= isx1; sx++ {
+				fn((float64(sx)+0.5-tx)*fx, ly, sx, sy)
+			}
+		}
+		return
+	}
+	for sy := isy0; sy <= isy1; sy++ {
+		dy := float64(sy) + 0.5 - ty
+		dySN, dyCS := dy*sn, dy*cs
+		for sx := isx0; sx <= isx1; sx++ {
+			dx := float64(sx) + 0.5 - tx
+			fn((dx*cs+dySN)*fx, -dx*sn+dyCS, sx, sy)
 		}
 	}
 }
 
 // Shade runs a pixel shader over a local box: fn(x, y, out) returns a color, or sets out.C, out.A, out.L and out.K (Out says what each is). Returning 0 with out.C left 0 leaves the pixel alone.
 func (p *Painter) Shade(x0, y0, x1, y1 float64, fn func(x, y float64, o *Out) uint32) {
-	var o Out
-	p.Each(x0, y0, x1, y1, func(lx, ly float64, sx, sy int) {
-		o = Out{A: 1}
-		c := fn(lx, ly, &o)
-		if c == 0 {
-			c = o.C
-		}
-		if c != 0 {
-			p.Put(sx, sy, c, o.A)
-		}
-		if o.K > 0 {
-			l := o.L
-			if l == 0 {
-				l = c
+	isx0, isx1, isy0, isy1, ok := p.eachBounds(x0, y0, x1, y1)
+	if !ok {
+		return
+	}
+	saved := p.shadeOut
+	o := &p.shadeOut
+	tx, ty, fx, cs, sn := p.TX, p.TY, p.FX, p.CS, p.SN
+	if sn == 0 && cs == 1 {
+		for sy := isy0; sy <= isy1; sy++ {
+			ly := float64(sy) + 0.5 - ty
+			for sx := isx0; sx <= isx1; sx++ {
+				*o = Out{A: 1}
+				c := fn((float64(sx)+0.5-tx)*fx, ly, o)
+				if c == 0 {
+					c = o.C
+				}
+				if c != 0 {
+					p.Put(sx, sy, c, o.A)
+				}
+				if o.K > 0 {
+					l := o.L
+					if l == 0 {
+						l = c
+					}
+					p.Add(sx, sy, l, o.K)
+				}
 			}
-			p.Add(sx, sy, l, o.K)
 		}
-	})
+		p.shadeOut = saved
+		return
+	}
+	for sy := isy0; sy <= isy1; sy++ {
+		dy := float64(sy) + 0.5 - ty
+		dySN, dyCS := dy*sn, dy*cs
+		for sx := isx0; sx <= isx1; sx++ {
+			dx := float64(sx) + 0.5 - tx
+			*o = Out{A: 1}
+			c := fn((dx*cs+dySN)*fx, -dx*sn+dyCS, o)
+			if c == 0 {
+				c = o.C
+			}
+			if c != 0 {
+				p.Put(sx, sy, c, o.A)
+			}
+			if o.K > 0 {
+				l := o.L
+				if l == 0 {
+					l = c
+				}
+				p.Add(sx, sy, l, o.K)
+			}
+		}
+	}
+	p.shadeOut = saved
 }
 
 // Line draws a 1 px line.
@@ -635,12 +749,19 @@ func (p *Painter) Glow(x, y, r float64, c uint32, k float64) {
 		return
 	}
 	cx, cy := p.ToX(x, y), p.ToY(x, y)
-	x0, x1, y0, y1 := int(math.Floor(cx-r)), int(math.Ceil(cx+r)), int(math.Floor(cy-r)), int(math.Ceil(cy+r))
+	x0 := max(int(math.Floor(cx-r)), p.OX)
+	x1 := min(int(math.Ceil(cx+r)), p.OX+p.W-1)
+	y0 := max(int(math.Floor(cy-r)), p.OY)
+	y1 := min(int(math.Ceil(cy+r)), p.OY+p.H-1)
 	for sy := y0; sy <= y1; sy++ {
 		dy := (float64(sy) + 0.5 - cy) / r
+		dy2 := dy * dy
+		if dy2 >= 1 {
+			continue
+		}
 		for sx := x0; sx <= x1; sx++ {
 			dx := (float64(sx) + 0.5 - cx) / r
-			d := dx*dx + dy*dy
+			d := dx*dx + dy2
 			if d >= 1 {
 				continue
 			}
@@ -661,8 +782,10 @@ func (p *Painter) GlowLine(x0, y0, x1, y1, r float64, c uint32, k float64) {
 	if L2 == 0 {
 		L2 = 1e-9
 	}
-	X0, X1 := int(math.Floor(math.Min(ax, bx)-r)), int(math.Ceil(math.Max(ax, bx)+r))
-	Y0, Y1 := int(math.Floor(math.Min(ay, by)-r)), int(math.Ceil(math.Max(ay, by)+r))
+	X0 := max(int(math.Floor(math.Min(ax, bx)-r)), p.OX)
+	X1 := min(int(math.Ceil(math.Max(ax, bx)+r)), p.OX+p.W-1)
+	Y0 := max(int(math.Floor(math.Min(ay, by)-r)), p.OY)
+	Y1 := min(int(math.Ceil(math.Max(ay, by)+r)), p.OY+p.H-1)
 	for sy := Y0; sy <= Y1; sy++ {
 		for sx := X0; sx <= X1; sx++ {
 			px, py := float64(sx)+0.5, float64(sy)+0.5
@@ -684,8 +807,12 @@ func (p *Painter) GlowRing(x, y, R, r float64, c uint32, k float64) {
 		return
 	}
 	cx, cy, E := p.ToX(x, y), p.ToY(x, y), R+r
-	for sy := int(math.Floor(cy - E)); sy <= int(math.Ceil(cy+E)); sy++ {
-		for sx := int(math.Floor(cx - E)); sx <= int(math.Ceil(cx+E)); sx++ {
+	x0 := max(int(math.Floor(cx-E)), p.OX)
+	x1 := min(int(math.Ceil(cx+E)), p.OX+p.W-1)
+	y0 := max(int(math.Floor(cy-E)), p.OY)
+	y1 := min(int(math.Ceil(cy+E)), p.OY+p.H-1)
+	for sy := y0; sy <= y1; sy++ {
+		for sx := x0; sx <= x1; sx++ {
 			d := math.Abs(Hypot(float64(sx)+0.5-cx, float64(sy)+0.5-cy)-R) / r
 			if d >= 1 {
 				continue

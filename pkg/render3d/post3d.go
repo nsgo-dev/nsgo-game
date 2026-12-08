@@ -402,47 +402,96 @@ fn fs_dof_bokeh(in: PostVertexOut) -> @location(0) vec4<f32> {
 }
 `
 
+var staticWGSLCache sync.Map // map[string]*gpu.ShaderModule
+
+// compileCachedWGSL compiles a static built-in WGSL shader module once per process and reuses the portable ShaderModule across pipelines and devices.
+func compileCachedWGSL(src string) (*gpu.ShaderModule, error) {
+	if cached, ok := staticWGSLCache.Load(src); ok {
+		return cached.(*gpu.ShaderModule), nil
+	}
+	mod, err := gpu.CompileWGSL(src)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := staticWGSLCache.LoadOrStore(src, mod)
+	return actual.(*gpu.ShaderModule), nil
+}
+
 type postShaderCache struct {
-	once           sync.Once
-	err            error
+	blitOnce       sync.Once
+	blitErr        error
 	blit           *gpu.ShaderModule
+	bloomOnce      sync.Once
+	bloomErr       error
 	bloomExtract   *gpu.ShaderModule
 	bloomBlur      *gpu.ShaderModule
 	bloomComposite *gpu.ShaderModule
+	ssaoOnce       sync.Once
+	ssaoErr        error
 	ssao           *gpu.ShaderModule
 	ssaoBlur       *gpu.ShaderModule
 	ssaoComposite  *gpu.ShaderModule
+	dofOnce        sync.Once
+	dofErr         error
 	dofCoC         *gpu.ShaderModule
 	dofBokeh       *gpu.ShaderModule
 }
 
 var postShaders postShaderCache
 
-func getPostShaders() (*postShaderCache, error) {
-	postShaders.once.Do(func() {
-		compile := func(label, src string) *gpu.ShaderModule {
-			if postShaders.err != nil {
-				return nil
-			}
-			m, err := gpu.CompileShader(gpu.ShaderDesc{Label: label, Source: src})
-			if err != nil {
-				postShaders.err = fmt.Errorf("render3d: compile %s shader: %w", label, err)
-				return nil
-			}
-			return m
-		}
-		postShaders.blit = compile("render3d.post.blit", postBlitWGSL)
-		postShaders.bloomExtract = compile("render3d.post.bloom.extract", postBloomExtractWGSL)
-		postShaders.bloomBlur = compile("render3d.post.bloom.blur", postBloomBlurWGSL)
-		postShaders.bloomComposite = compile("render3d.post.bloom.composite", postBloomCompositeWGSL)
-		postShaders.ssao = compile("render3d.post.ssao", postSSAOWGSL)
-		postShaders.ssaoBlur = compile("render3d.post.ssao.blur", postSSAOBlurWGSL)
-		postShaders.ssaoComposite = compile("render3d.post.ssao.composite", postSSAOCompositeWGSL)
-		postShaders.dofCoC = compile("render3d.post.dof.coc", postDoFCoCWGSL)
-		postShaders.dofBokeh = compile("render3d.post.dof.bokeh", postDoFBokehWGSL)
+func compilePostShader(label, src string, errDst *error) *gpu.ShaderModule {
+	if *errDst != nil {
+		return nil
+	}
+	m, err := gpu.CompileShader(gpu.ShaderDesc{Label: label, Source: src})
+	if err != nil {
+		*errDst = fmt.Errorf("render3d: compile %s shader: %w", label, err)
+		return nil
+	}
+	return m
+}
+
+func getPostBlitShaders() (*postShaderCache, error) {
+	postShaders.blitOnce.Do(func() {
+		postShaders.blit = compilePostShader("render3d.post.blit", postBlitWGSL, &postShaders.blitErr)
 	})
-	if postShaders.err != nil {
-		return nil, postShaders.err
+	if postShaders.blitErr != nil {
+		return nil, postShaders.blitErr
+	}
+	return &postShaders, nil
+}
+
+func getPostBloomShaders() (*postShaderCache, error) {
+	postShaders.bloomOnce.Do(func() {
+		postShaders.bloomExtract = compilePostShader("render3d.post.bloom.extract", postBloomExtractWGSL, &postShaders.bloomErr)
+		postShaders.bloomBlur = compilePostShader("render3d.post.bloom.blur", postBloomBlurWGSL, &postShaders.bloomErr)
+		postShaders.bloomComposite = compilePostShader("render3d.post.bloom.composite", postBloomCompositeWGSL, &postShaders.bloomErr)
+	})
+	if postShaders.bloomErr != nil {
+		return nil, postShaders.bloomErr
+	}
+	return &postShaders, nil
+}
+
+func getPostSSAOShaders() (*postShaderCache, error) {
+	postShaders.ssaoOnce.Do(func() {
+		postShaders.ssao = compilePostShader("render3d.post.ssao", postSSAOWGSL, &postShaders.ssaoErr)
+		postShaders.ssaoBlur = compilePostShader("render3d.post.ssao.blur", postSSAOBlurWGSL, &postShaders.ssaoErr)
+		postShaders.ssaoComposite = compilePostShader("render3d.post.ssao.composite", postSSAOCompositeWGSL, &postShaders.ssaoErr)
+	})
+	if postShaders.ssaoErr != nil {
+		return nil, postShaders.ssaoErr
+	}
+	return &postShaders, nil
+}
+
+func getPostDoFShaders() (*postShaderCache, error) {
+	postShaders.dofOnce.Do(func() {
+		postShaders.dofCoC = compilePostShader("render3d.post.dof.coc", postDoFCoCWGSL, &postShaders.dofErr)
+		postShaders.dofBokeh = compilePostShader("render3d.post.dof.bokeh", postDoFBokehWGSL, &postShaders.dofErr)
+	})
+	if postShaders.dofErr != nil {
+		return nil, postShaders.dofErr
 	}
 	return &postShaders, nil
 }
@@ -803,7 +852,7 @@ func NewBloomPass(cx *core.Scope, dev *gpu.Device, opts BloomPassOptions) (*Bloo
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	shaders, err := getPostShaders()
+	shaders, err := getPostBloomShaders()
 	if err != nil {
 		return nil, err
 	}
@@ -1075,7 +1124,7 @@ func (p *BloomPass) ensureLive(dev *gpu.Device) error {
 	if !p.retained || !p.vb.Valid() || !p.pingRT.Valid() || !p.pongRT.Valid() {
 		return fmt.Errorf("%w: bloom pass is not valid", ErrInvalidPostProcess)
 	}
-	shaders, err := getPostShaders()
+	shaders, err := getPostBloomShaders()
 	if err != nil {
 		return err
 	}
@@ -1105,7 +1154,7 @@ func (p *BloomPass) Resize(dev *gpu.Device, width, height uint32) error {
 		return nil
 	}
 	if !p.singleLayout.Valid() && p.retained {
-		shaders, err := getPostShaders()
+		shaders, err := getPostBloomShaders()
 		if err != nil {
 			return err
 		}
@@ -1509,7 +1558,7 @@ func NewSSAOPass(cx *core.Scope, dev *gpu.Device, opts SSAOPassOptions) (*SSAOPa
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	shaders, err := getPostShaders()
+	shaders, err := getPostSSAOShaders()
 	if err != nil {
 		return nil, err
 	}
@@ -1790,7 +1839,7 @@ func (p *SSAOPass) ensureLive(dev *gpu.Device) error {
 	if !p.retained || !p.vb.Valid() || !p.aoRawRT.Valid() || !p.aoBlurRT.Valid() {
 		return fmt.Errorf("%w: ssao pass is not valid", ErrInvalidPostProcess)
 	}
-	shaders, err := getPostShaders()
+	shaders, err := getPostSSAOShaders()
 	if err != nil {
 		return err
 	}
@@ -2158,7 +2207,7 @@ func NewDepthOfFieldPass(cx *core.Scope, dev *gpu.Device, opts DepthOfFieldPassO
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	shaders, err := getPostShaders()
+	shaders, err := getPostDoFShaders()
 	if err != nil {
 		return nil, err
 	}
@@ -2377,7 +2426,7 @@ func (p *DepthOfFieldPass) ensureLive(dev *gpu.Device) error {
 	if !p.retained || !p.vb.Valid() || !p.cocRT.Valid() {
 		return fmt.Errorf("%w: dof pass is not valid", ErrInvalidPostProcess)
 	}
-	shaders, err := getPostShaders()
+	shaders, err := getPostDoFShaders()
 	if err != nil {
 		return err
 	}
@@ -2694,7 +2743,7 @@ func NewPostStack3D(cx *core.Scope, dev *gpu.Device, opts PostStack3DOptions) (*
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
 	}
-	shaders, err := getPostShaders()
+	shaders, err := getPostBlitShaders()
 	if err != nil {
 		return nil, err
 	}
@@ -3094,7 +3143,7 @@ func (s *PostStack3D) ensureLive(dev *gpu.Device) error {
 	if !s.retained || !s.sceneRT.Valid() || !s.pingRT.Valid() || !s.pongRT.Valid() || !s.vb.Valid() {
 		return fmt.Errorf("%w: post stack is not valid", ErrInvalidPostProcess)
 	}
-	shaders, err := getPostShaders()
+	shaders, err := getPostBlitShaders()
 	if err != nil {
 		return err
 	}

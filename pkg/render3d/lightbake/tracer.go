@@ -26,6 +26,140 @@ type Material struct {
 	DoubleSided bool
 }
 
+type linearTexture struct {
+	w, h int
+	pix  [][3]float32
+}
+
+var (
+	srgb8ToLinearOnce sync.Once
+	srgb8ToLinearLUT  [256]float32
+)
+
+func ensureSRGB8LUT() {
+	srgb8ToLinearOnce.Do(func() {
+		for i := range 256 {
+			srgb8ToLinearLUT[i] = render3d.SRGBToLinearChannel(float32(i) / 255.0)
+		}
+	})
+}
+
+func decodeSRGBImage(img image.Image) *linearTexture {
+	if img == nil {
+		return nil
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	ensureSRGB8LUT()
+	pix := make([][3]float32, w*h)
+	switch src := img.(type) {
+	case *image.RGBA:
+		for y := range h {
+			rowOff := src.PixOffset(b.Min.X, b.Min.Y+y)
+			dstOff := y * w
+			for x := range w {
+				off := rowOff + x*4
+				pix[dstOff+x] = [3]float32{
+					srgb8ToLinearLUT[src.Pix[off+0]],
+					srgb8ToLinearLUT[src.Pix[off+1]],
+					srgb8ToLinearLUT[src.Pix[off+2]],
+				}
+			}
+		}
+	case *image.NRGBA:
+		for y := range h {
+			rowOff := src.PixOffset(b.Min.X, b.Min.Y+y)
+			dstOff := y * w
+			for x := range w {
+				off := rowOff + x*4
+				a := uint32(src.Pix[off+3])
+				if a == 255 {
+					pix[dstOff+x] = [3]float32{
+						srgb8ToLinearLUT[src.Pix[off+0]],
+						srgb8ToLinearLUT[src.Pix[off+1]],
+						srgb8ToLinearLUT[src.Pix[off+2]],
+					}
+				} else {
+					// Match NRGBA.RGBA() premultiplied 16-bit conversion.
+					r16 := (uint32(src.Pix[off+0]) * 0x101 * a) / 0xff
+					g16 := (uint32(src.Pix[off+1]) * 0x101 * a) / 0xff
+					b16 := (uint32(src.Pix[off+2]) * 0x101 * a) / 0xff
+					pix[dstOff+x] = [3]float32{
+						render3d.SRGBToLinearChannel(float32(r16) / 65535.0),
+						render3d.SRGBToLinearChannel(float32(g16) / 65535.0),
+						render3d.SRGBToLinearChannel(float32(b16) / 65535.0),
+					}
+				}
+			}
+		}
+	default:
+		for y := range h {
+			dstOff := y * w
+			for x := range w {
+				r16, g16, b16, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+				pix[dstOff+x] = [3]float32{
+					render3d.SRGBToLinearChannel(float32(r16) / 65535.0),
+					render3d.SRGBToLinearChannel(float32(g16) / 65535.0),
+					render3d.SRGBToLinearChannel(float32(b16) / 65535.0),
+				}
+			}
+		}
+	}
+	return &linearTexture{w: w, h: h, pix: pix}
+}
+
+func (t *linearTexture) sample(uv math3d.Vec2) math3d.Vec3 {
+	u := uv.X - float32(math.Floor(float64(uv.X)))
+	v := uv.Y - float32(math.Floor(float64(uv.Y)))
+	x := min(max(int(u*float32(t.w)), 0), t.w-1)
+	y := min(max(int(v*float32(t.h)), 0), t.h-1)
+	c := t.pix[y*t.w+x]
+	return math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}
+}
+
+func decodeMaterialTextures(materials []Material) []*linearTexture {
+	var cache map[image.Image]*linearTexture
+	var out []*linearTexture
+	for i := range materials {
+		img := materials[i].BaseColorTexture
+		if img == nil {
+			continue
+		}
+		if out == nil {
+			out = make([]*linearTexture, len(materials))
+			cache = make(map[image.Image]*linearTexture, 4)
+		}
+		tex, ok := cache[img]
+		if !ok {
+			tex = decodeSRGBImage(img)
+			cache[img] = tex
+		}
+		out[i] = tex
+	}
+	return out
+}
+
+func (rt *rayTracer) diffuseAlbedo(matIdx int, uv0 math3d.Vec2) math3d.Vec3 {
+	m := &rt.materials[matIdx]
+	c := m.BaseColor
+	if matIdx < len(rt.texs) && rt.texs[matIdx] != nil {
+		tex := rt.texs[matIdx].sample(uv0)
+		c = math3d.Vec3{X: c.X * tex.X, Y: c.Y * tex.Y, Z: c.Z * tex.Z}
+	} else if m.BaseColorTexture != nil {
+		tex := sampleSRGBImage(m.BaseColorTexture, uv0)
+		c = math3d.Vec3{X: c.X * tex.X, Y: c.Y * tex.Y, Z: c.Z * tex.Z}
+	}
+	kd := 1 - math3d.Clamp(m.Metallic, 0, 1)
+	return math3d.Vec3{
+		X: max(c.X*kd, 0),
+		Y: max(c.Y*kd, 0),
+		Z: max(c.Z*kd, 0),
+	}
+}
+
 func (m *Material) diffuseAlbedo(uv0 math3d.Vec2) math3d.Vec3 {
 	c := m.BaseColor
 	if m.BaseColorTexture != nil {
@@ -429,6 +563,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 		bvh:               bvh,
 		tris:              bvhTris,
 		materials:         materials,
+		texs:              decodeMaterialTextures(materials),
 		lights:            scene.Lights,
 		sky:               &scene.Sky,
 		emissives:         emissives,
@@ -798,6 +933,7 @@ type rayTracer struct {
 	bvh               *BVH
 	tris              []bvhTriangle
 	materials         []Material
+	texs              []*linearTexture
 	lights            []StaticLight
 	sky               *Sky
 	emissives         []emissiveTri
@@ -932,8 +1068,7 @@ func (rt *rayTracer) traceIndirectPath(orig, dir math3d.Vec3, bounces int, rng *
 			total = total.Add(mulVec3(throughput, skyRad))
 			break
 		}
-		mat := &rt.materials[hit.MatIdx]
-		albedo := mat.diffuseAlbedo(hit.UV0)
+		albedo := rt.diffuseAlbedo(hit.MatIdx, hit.UV0)
 		throughput = mulVec3(throughput, albedo)
 		if throughput.X < 1e-4 && throughput.Y < 1e-4 && throughput.Z < 1e-4 {
 			break

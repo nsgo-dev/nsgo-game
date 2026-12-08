@@ -40,6 +40,7 @@ func BakeLightProbeGrid(bvh *BVH, scene *Scene, bounds math3d.AABB, counts [3]in
 		bvh:               bvh,
 		tris:              tris,
 		materials:         materials,
+		texs:              decodeMaterialTextures(materials),
 		lights:            scene.Lights,
 		sky:               &scene.Sky,
 		emissives:         emissives,
@@ -172,7 +173,7 @@ func (rt *rayTracer) traceProbeRay(orig, dir math3d.Vec3, rng *texelRNG) math3d.
 	}
 	mat := &rt.materials[hit.MatIdx]
 	rad := mat.Emissive
-	albedo := mat.diffuseAlbedo(hit.UV0)
+	albedo := rt.diffuseAlbedo(hit.MatIdx, hit.UV0)
 	if albedo.X > 1e-4 || albedo.Y > 1e-4 || albedo.Z > 1e-4 {
 		dl, _, _ := rt.evalDirectLights(hit.Pos, hit.Normal, hit.FaceNormal)
 		if len(rt.emissives) > 0 {

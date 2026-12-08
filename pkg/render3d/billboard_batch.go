@@ -911,7 +911,7 @@ func NewBillboardPipeline(cx *core.Scope, dev *gpu.Device, camLayout, texLayout,
 		layouts = append(layouts, lightLayout)
 		src = BillboardLitWGSL
 	}
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
 	}

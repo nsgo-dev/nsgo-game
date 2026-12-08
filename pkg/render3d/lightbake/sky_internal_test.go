@@ -104,3 +104,61 @@ func TestBakeSkySamplesProceduralCubemap(t *testing.T) {
 		t.Fatalf("procedural bake sky colors unexpected: zenith=%v nadir=%v", zenith, nadir)
 	}
 }
+
+func makeBenchPostprocessData(w, h int) ([]math3d.Vec3, []texelSample, []math3d.Vec3, []float32, []bool) {
+	n := w * h
+	src := make([]math3d.Vec3, n)
+	gb := make([]texelSample, n)
+	dir := make([]math3d.Vec3, n)
+	coh := make([]float32, n)
+	valid := make([]bool, n)
+	for y := range h {
+		for x := range w {
+			idx := y*w + x
+			inside := x >= 8 && x < w-8 && y >= 8 && y < h-8
+			if inside {
+				src[idx] = math3d.Vec3{X: float32(x) / float32(w), Y: float32(y) / float32(h), Z: 0.5}
+				gb[idx] = texelSample{
+					worldPos: math3d.Vec3{X: float32(x) * 0.05, Y: 0, Z: float32(y) * 0.05},
+					normal:   math3d.Vec3{Y: 1},
+					chartID:  1,
+					priority: 2,
+				}
+				dir[idx] = math3d.Vec3{Y: 1}
+				coh[idx] = 0.8
+				valid[idx] = true
+			}
+		}
+	}
+	return src, gb, dir, coh, valid
+}
+
+func BenchmarkDenoiseATrous(b *testing.B) {
+	src, gb, _, _, _ := makeBenchPostprocessData(128, 128)
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = denoiseATrous(src, gb, 128, 128, 3)
+	}
+}
+
+func BenchmarkDenoiseBilateral(b *testing.B) {
+	src, gb, _, _, _ := makeBenchPostprocessData(128, 128)
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = denoiseBilateral(src, gb, 128, 128)
+	}
+}
+
+func BenchmarkDilateAtlas(b *testing.B) {
+	src, _, dir, coh, valid := makeBenchPostprocessData(256, 256)
+	irr := make([]math3d.Vec3, len(src))
+	dBuf := make([]math3d.Vec3, len(dir))
+	cBuf := make([]float32, len(coh))
+	b.ReportAllocs()
+	for b.Loop() {
+		copy(irr, src)
+		copy(dBuf, dir)
+		copy(cBuf, coh)
+		dilateAtlas(irr, dBuf, cBuf, valid, 256, 256, 6)
+	}
+}

@@ -1144,7 +1144,7 @@ func NewLightmapRenderer(cx *core.Scope, dev *gpu.Device, camLayout *gpu.BindGro
 	if colorFmt.IsSRGB() {
 		src = lightmapSRGBTargetWGSL
 	}
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile lightmap shader: %w", err)
 	}

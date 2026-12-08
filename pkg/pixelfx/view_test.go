@@ -55,3 +55,42 @@ func TestViewScalesWithoutSmoothing(t *testing.T) {
 		t.Fatalf("pixel (5, 2) is %v, want empty", c)
 	}
 }
+
+func BenchmarkComposite(b *testing.B) {
+	f := pixelfx.NewFrame(128, 128, 0, 0)
+	p := f.Painter()
+	p.Circle(64, 64, 24, pixelfx.RGB(255, 160, 40), 1)
+	p.Disc(48, 48, 18, pixelfx.RGB(180, 180, 180), 0.5)
+	p.Glow(64, 64, 30, pixelfx.RGB(255, 200, 80), 0.8)
+	out := make([]byte, 128*128*4)
+	b.ReportAllocs()
+	for b.Loop() {
+		out = pixelfx.Composite(f, out, nil, 1)
+	}
+}
+
+func BenchmarkImageSet(b *testing.B) {
+	f := pixelfx.NewFrame(128, 128, 0, 0)
+	p := f.Painter()
+	p.Circle(64, 64, 24, pixelfx.RGB(255, 160, 40), 1)
+	p.Disc(48, 48, 18, pixelfx.RGB(180, 180, 180), 0.5)
+	p.Glow(64, 64, 30, pixelfx.RGB(255, 200, 80), 0.8)
+	var im pixelfx.Image
+	im.Set(f)
+	b.ReportAllocs()
+	for b.Loop() {
+		im.Set(f)
+	}
+}
+
+func BenchmarkPainterDisc(b *testing.B) {
+	f := pixelfx.NewFrame(128, 128, 0, 0)
+	p := f.Painter()
+	b.ReportAllocs()
+	for b.Loop() {
+		f.Clear()
+		p.Disc(64, 64, 24, pixelfx.RGB(200, 180, 160), 0.4)
+		p.Circle(64, 64, 20, pixelfx.RGB(255, 120, 40), 0.9)
+		p.Glow(64, 64, 30, pixelfx.RGB(255, 200, 80), 0.7)
+	}
+}

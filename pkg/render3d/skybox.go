@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -786,7 +788,7 @@ func NewSkyboxPipeline(cx *core.Scope, dev *gpu.Device, desc SkyboxPipelineDesc)
 	if desc.ToneMap {
 		src = SkyboxToneMapWGSL
 	}
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
 	}
@@ -947,20 +949,34 @@ func ComputeIrradianceSH(env *Cubemap) (IrradianceSH, error) {
 	if err := env.Validate(); err != nil {
 		return IrradianceSH{}, err
 	}
+	ensureSRGBLUTs()
 	size := env.Size()
 	invSize := 1.0 / float64(size)
-	var accum [9][3]float64
-	for face := range gpu.CubeFace(6) {
+	isSRGB := env.SRGB
+
+	var faceAccum [6][9][3]float64
+	runFace := func(face gpu.CubeFace) {
 		img := env.Faces[face]
 		b := img.Bounds()
+		var local [9][3]float64
 		for py := range size {
 			v := float32((float64(py) + 0.5) * invSize)
+			rowOff := img.PixOffset(b.Min.X, b.Min.Y+py)
 			for px := range size {
 				u := float32((float64(px) + 0.5) * invSize)
 				d := CubeFaceDirection(face, u, v)
 				dw := cubemapTexelSolidAngle(px, py, size)
-				off := img.PixOffset(b.Min.X+px, b.Min.Y+py)
-				r, g, bl := decodeTexelRGB(img.Pix[off+0], img.Pix[off+1], img.Pix[off+2], env.SRGB)
+				off := rowOff + px*4
+				var r, g, bl float64
+				if isSRGB {
+					r = srgbToLinearLUT[img.Pix[off+0]]
+					g = srgbToLinearLUT[img.Pix[off+1]]
+					bl = srgbToLinearLUT[img.Pix[off+2]]
+				} else {
+					r = float64(img.Pix[off+0]) / 255.0
+					g = float64(img.Pix[off+1]) / 255.0
+					bl = float64(img.Pix[off+2]) / 255.0
+				}
 
 				x, y, z := float64(d.X), float64(d.Y), float64(d.Z)
 				basis := [9]float64{
@@ -976,11 +992,38 @@ func ComputeIrradianceSH(env *Cubemap) (IrradianceSH, error) {
 				}
 				for k := range 9 {
 					w := basis[k] * dw
-					accum[k][0] += r * w
-					accum[k][1] += g * w
-					accum[k][2] += bl * w
+					local[k][0] += r * w
+					local[k][1] += g * w
+					local[k][2] += bl * w
 				}
 			}
+		}
+		faceAccum[face] = local
+	}
+
+	if size >= 16 && runtime.GOMAXPROCS(0) > 1 {
+		var wg sync.WaitGroup
+		wg.Add(6)
+		for f := range gpu.CubeFace(6) {
+			go func(face gpu.CubeFace) {
+				defer wg.Done()
+				runFace(face)
+			}(f)
+		}
+		wg.Wait()
+	} else {
+		for f := range gpu.CubeFace(6) {
+			runFace(f)
+		}
+	}
+
+	// Deterministic reduction in fixed face order 0..5.
+	var accum [9][3]float64
+	for f := range 6 {
+		for k := range 9 {
+			accum[k][0] += faceAccum[f][k][0]
+			accum[k][1] += faceAccum[f][k][1]
+			accum[k][2] += faceAccum[f][k][2]
 		}
 	}
 	conv := [9]float64{
@@ -1090,16 +1133,19 @@ func PrefilterEnvironment(env *Cubemap, opts PrefilterOptions) (*Cubemap, error)
 		sampleCount = 64
 	}
 
+	ensureSRGBLUTs()
 	// Build an internal linear float32 mip pyramid of the source environment so GGX importance samples can use solid-angle filtered LOD lookups.
 	srcPyr := buildLinearCubemapPyramid(env)
 	srcBaseSize := float64(env.Size())
 	saTexel := 4.0 * math.Pi / (6.0 * srcBaseSize * srcBaseSize)
+	hammersley := precomputeHammersley(sampleCount)
 
 	out := &Cubemap{SRGB: env.SRGB}
 	if mipLevels > 1 {
 		out.Mips = make([][6]*image.RGBA, mipLevels-1)
 	}
 
+	workers := runtime.GOMAXPROCS(0)
 	for lvl := range mipLevels {
 		mwU, _ := gpu.MipSize(uint32(baseSize), uint32(baseSize), uint32(lvl))
 		mw := int(mwU)
@@ -1108,28 +1154,57 @@ func PrefilterEnvironment(env *Cubemap, opts PrefilterOptions) (*Cubemap, error)
 		if mipLevels > 1 {
 			roughness = float64(lvl) / float64(mipLevels-1)
 		}
+		var ggxSamples []ggxPrefilterSample
+		if lvl > 0 && roughness > 1e-4 {
+			ggxSamples = precomputeGGXPrefilterSamples(hammersley, roughness, sampleCount, saTexel)
+		}
 		var faces [6]*image.RGBA
 		for face := range gpu.CubeFace(6) {
-			dst := image.NewRGBA(image.Rect(0, 0, mw, mw))
-			for py := range mw {
-				v := float32((float64(py) + 0.5) * invW)
-				for px := range mw {
-					u := float32((float64(px) + 0.5) * invW)
-					n := CubeFaceDirection(face, u, v)
-					var col [3]float64
-					if lvl == 0 || roughness <= 1e-4 {
-						col = srcPyr.sampleLOD(n, 0)
-					} else {
-						col = prefilterTexelGGX(srcPyr, n, roughness, sampleCount, saTexel)
+			faces[face] = image.NewRGBA(image.Rect(0, 0, mw, mw))
+		}
+		renderRow := func(face gpu.CubeFace, py int) {
+			dst := faces[face]
+			v := float32((float64(py) + 0.5) * invW)
+			rowOff := dst.PixOffset(0, py)
+			for px := range mw {
+				u := float32((float64(px) + 0.5) * invW)
+				n := CubeFaceDirection(face, u, v)
+				var col [3]float64
+				if ggxSamples == nil {
+					col = srcPyr.sampleLOD(n, 0)
+				} else {
+					col = prefilterTexelGGXPrecomputed(srcPyr, n, ggxSamples)
+				}
+				off := rowOff + px*4
+				dst.Pix[off+0] = encodeTexelByte(col[0], env.SRGB)
+				dst.Pix[off+1] = encodeTexelByte(col[1], env.SRGB)
+				dst.Pix[off+2] = encodeTexelByte(col[2], env.SRGB)
+				dst.Pix[off+3] = 255
+			}
+		}
+
+		totalRows := 6 * mw
+		if workers > 1 && totalRows >= 24 && (ggxSamples != nil || mw >= 32) {
+			nWorkers := min(workers, totalRows)
+			var wg sync.WaitGroup
+			wg.Add(nWorkers)
+			for wi := range nWorkers {
+				start := wi * totalRows / nWorkers
+				end := (wi + 1) * totalRows / nWorkers
+				go func(lo, hi int) {
+					defer wg.Done()
+					for r := lo; r < hi; r++ {
+						renderRow(gpu.CubeFace(r/mw), r%mw)
 					}
-					off := dst.PixOffset(px, py)
-					dst.Pix[off+0] = encodeTexelByte(col[0], env.SRGB)
-					dst.Pix[off+1] = encodeTexelByte(col[1], env.SRGB)
-					dst.Pix[off+2] = encodeTexelByte(col[2], env.SRGB)
-					dst.Pix[off+3] = 255
+				}(start, end)
+			}
+			wg.Wait()
+		} else {
+			for face := range gpu.CubeFace(6) {
+				for py := range mw {
+					renderRow(face, py)
 				}
 			}
-			faces[face] = dst
 		}
 		if lvl == 0 {
 			out.Faces = faces
@@ -1155,16 +1230,75 @@ func GenerateBRDFLUTWithSamples(size, sampleCount int) (*image.RGBA, error) {
 	}
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	invSize := 1.0 / float64(size)
-	for py := range size {
+	hammersley := precomputeHammersley(sampleCount)
+
+	renderRow := func(py int, samples []ggxHalfVec) {
 		roughness := clamp64((float64(py)+0.5)*invSize, 1e-3, 1.0)
+		a := roughness * roughness
+		a2 := a * a
+		a2m1 := a2 - 1.0
+		for i, h := range hammersley {
+			cosTheta := math.Sqrt((1.0 - h.xi2) / (1.0 + a2m1*h.xi2))
+			sinTheta := math.Sqrt(max(1.0-cosTheta*cosTheta, 0.0))
+			// For N=(0,0,1), up=(1,0,0) -> tangent=(0,-1,0), bitangent=(1,0,0), so H = (hy, -hx, hz).
+			samples[i] = ggxHalfVec{
+				x: h.sinPhi * sinTheta,
+				z: cosTheta,
+			}
+		}
+		k := a * 0.5
+		oneMinusK := 1.0 - k
+		invCount := 1.0 / float64(sampleCount)
+		rowOff := img.PixOffset(0, py)
 		for px := range size {
 			nDotV := clamp64((float64(px)+0.5)*invSize, 1e-3, 1.0)
-			scale, bias := integrateBRDFTexel(nDotV, roughness, sampleCount)
-			off := img.PixOffset(px, py)
-			img.Pix[off+0] = floatToByte(scale)
-			img.Pix[off+1] = floatToByte(bias)
+			vx := math.Sqrt(max(1.0-nDotV*nDotV, 0.0))
+			vz := nDotV
+			gv := nDotV / (nDotV*oneMinusK + k)
+			var aSum, bSum float64
+			for _, h := range samples {
+				vDotH := vx*h.x + vz*h.z
+				lZ := 2.0*vDotH*h.z - vz
+				if lZ > 0 && h.z > 1e-6 {
+					hDotV := max(vDotH, 0.0)
+					gl := lZ / (lZ*oneMinusK + k)
+					gVis := (gv * gl * hDotV) / (h.z * nDotV)
+					t := 1.0 - hDotV
+					t2 := t * t
+					fc := t2 * t2 * t
+					aSum += (1.0 - fc) * gVis
+					bSum += fc * gVis
+				}
+			}
+			off := rowOff + px*4
+			img.Pix[off+0] = floatToByte(aSum * invCount)
+			img.Pix[off+1] = floatToByte(bSum * invCount)
 			img.Pix[off+2] = 0
 			img.Pix[off+3] = 255
+		}
+	}
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 1 && size >= 8 {
+		nWorkers := min(workers, size)
+		var wg sync.WaitGroup
+		wg.Add(nWorkers)
+		for wi := range nWorkers {
+			start := wi * size / nWorkers
+			end := (wi + 1) * size / nWorkers
+			go func(lo, hi int) {
+				defer wg.Done()
+				samples := make([]ggxHalfVec, sampleCount)
+				for py := lo; py < hi; py++ {
+					renderRow(py, samples)
+				}
+			}(start, end)
+		}
+		wg.Wait()
+	} else {
+		samples := make([]ggxHalfVec, sampleCount)
+		for py := range size {
+			renderRow(py, samples)
 		}
 	}
 	return img, nil
@@ -1522,18 +1656,19 @@ func linearToSRGB(c float64) float64 {
 }
 
 func decodeTexelRGB(r, g, b byte, srgb bool) (float64, float64, float64) {
-	fr := float64(r) / 255.0
-	fg := float64(g) / 255.0
-	fb := float64(b) / 255.0
 	if srgb {
-		return srgbToLinear(fr), srgbToLinear(fg), srgbToLinear(fb)
+		ensureSRGBLUTs()
+		return srgbToLinearLUT[r], srgbToLinearLUT[g], srgbToLinearLUT[b]
 	}
-	return fr, fg, fb
+	return float64(r) / 255.0, float64(g) / 255.0, float64(b) / 255.0
 }
 
 func encodeTexelByte(v float64, srgb bool) byte {
 	if srgb {
-		v = linearToSRGB(v)
+		if !(v > 0) {
+			return 0
+		}
+		return linearToSRGBByte(v)
 	}
 	return floatToByte(v)
 }
@@ -1807,6 +1942,105 @@ func radicalInverseVdC(bits uint32) float64 {
 	bits = ((bits & 0x0F0F0F0F) << 4) | ((bits & 0xF0F0F0F0) >> 4)
 	bits = ((bits & 0x00FF00FF) << 8) | ((bits & 0xFF00FF00) >> 8)
 	return float64(bits) * 2.3283064365386963e-10 // 1 / 2^32
+}
+
+type hammersleySample struct {
+	cosPhi, sinPhi, xi2 float64
+}
+
+type ggxHalfVec struct {
+	x, z float64
+}
+
+type ggxPrefilterSample struct {
+	hx, hy, hz float32
+	nDotL      float64
+	lod        float64
+}
+
+func precomputeHammersley(n int) []hammersleySample {
+	out := make([]hammersleySample, n)
+	invN := 1.0 / float64(n)
+	for i := range n {
+		phi := 2.0 * math.Pi * (float64(i) * invN)
+		sinPhi, cosPhi := math.Sincos(phi)
+		out[i] = hammersleySample{
+			cosPhi: cosPhi,
+			sinPhi: sinPhi,
+			xi2:    radicalInverseVdC(uint32(i)),
+		}
+	}
+	return out
+}
+
+func precomputeGGXPrefilterSamples(hammersley []hammersleySample, roughness float64, sampleCount int, saTexel float64) []ggxPrefilterSample {
+	a := roughness * roughness
+	a2 := a * a
+	a2m1 := a2 - 1.0
+	out := make([]ggxPrefilterSample, 0, len(hammersley))
+	for _, s := range hammersley {
+		cosTheta := math.Sqrt((1.0 - s.xi2) / (1.0 + a2m1*s.xi2))
+		nDotL := 2.0*cosTheta*cosTheta - 1.0
+		if nDotL <= 0 {
+			continue
+		}
+		sinTheta := math.Sqrt(max(1.0-cosTheta*cosTheta, 0.0))
+		hx := float32(s.cosPhi * sinTheta)
+		hy := float32(s.sinPhi * sinTheta)
+		hz := float32(cosTheta)
+		d := distributionGGX(cosTheta, roughness)
+		pdf := d*0.25 + 1e-4
+		saSample := 1.0 / (float64(sampleCount)*pdf + 1e-4)
+		lod := 0.5 * math.Log2(saSample/saTexel)
+		if lod < 0 || math.IsNaN(lod) {
+			lod = 0
+		}
+		out = append(out, ggxPrefilterSample{
+			hx:    hx,
+			hy:    hy,
+			hz:    hz,
+			nDotL: nDotL,
+			lod:   lod,
+		})
+	}
+	return out
+}
+
+func prefilterTexelGGXPrecomputed(src *linearCubePyramid, n math3d.Vec3, samples []ggxPrefilterSample) [3]float64 {
+	var up math3d.Vec3
+	if math.Abs(float64(n.Z)) < 0.999 {
+		up = math3d.Vec3{Z: 1}
+	} else {
+		up = math3d.Vec3{X: 1}
+	}
+	tangent := up.Cross(n).Norm()
+	bitangent := n.Cross(tangent)
+
+	var accum [3]float64
+	var totalWeight float64
+	for i := range samples {
+		s := &samples[i]
+		hx := tangent.X*s.hx + bitangent.X*s.hy + n.X*s.hz
+		hy := tangent.Y*s.hx + bitangent.Y*s.hy + n.Y*s.hz
+		hz := tangent.Z*s.hx + bitangent.Z*s.hy + n.Z*s.hz
+		k := 2.0 * s.hz
+		l := math3d.Vec3{
+			X: hx*k - n.X,
+			Y: hy*k - n.Y,
+			Z: hz*k - n.Z,
+		}
+		c := src.sampleLOD(l, s.lod)
+		w := s.nDotL
+		accum[0] += c[0] * w
+		accum[1] += c[1] * w
+		accum[2] += c[2] * w
+		totalWeight += w
+	}
+	if totalWeight <= 1e-12 {
+		return src.sampleLOD(n, 0)
+	}
+	invW := 1.0 / totalWeight
+	return [3]float64{accum[0] * invW, accum[1] * invW, accum[2] * invW}
 }
 
 func hammersley2D(i, n int) (float64, float64) {

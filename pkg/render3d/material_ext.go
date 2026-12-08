@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -763,19 +764,19 @@ func NewExtendedMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, mat
 		layouts = append(layouts, opts.LightLayout, opts.TransmissionLayout)
 		src = ExtendedMaterialLitTransmissionWGSL
 		if opts.LinearOutput {
-			src = extendedMaterialLitTransmissionLinearWGSL
+			src = extendedMaterialLitTransmissionLinearWGSL()
 		}
 	case opts.LightLayout != nil:
 		layouts = append(layouts, opts.LightLayout)
 		src = ExtendedMaterialLitWGSL
 		if opts.LinearOutput {
-			src = extendedMaterialLitLinearWGSL
+			src = extendedMaterialLitLinearWGSL()
 		}
 	case opts.TransmissionLayout != nil:
 		layouts = append(layouts, opts.TransmissionLayout)
 		src = ExtendedMaterialTransmissionWGSL
 		if opts.LinearOutput {
-			src = extendedMaterialTransmissionLinearWGSL
+			src = extendedMaterialTransmissionLinearWGSL()
 		}
 	default:
 		src = ExtendedMaterialWGSL
@@ -784,7 +785,7 @@ func NewExtendedMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, mat
 		}
 	}
 
-	mod, err := gpu.CompileWGSL(src)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
 	}
@@ -1325,19 +1326,25 @@ const extendedMaterialLinearWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + m
 var ExtendedMaterialTransmissionWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + TransmissionBackgroundWGSLForGroup(MaterialTransmissionBackgroundGroup) + materialVertexStageWGSL + extFragmentPreludeWGSL + extWithBGWGSL + extDefaultLightingBodyWGSL + `	let srgb_rgb = ext_tonemap_srgb(linear_rgb);
 ` + materialStagesTailWGSL
 
-var extendedMaterialTransmissionLinearWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + TransmissionBackgroundWGSLForGroup(MaterialTransmissionBackgroundGroup) + materialVertexStageWGSL + extFragmentPreludeWGSL + extWithBGWGSL + extDefaultLightingBodyWGSL + `	let srgb_rgb = linear_rgb;
+var extendedMaterialTransmissionLinearWGSL = sync.OnceValue(func() string {
+	return CameraWGSL + ExtendedMaterialBindingsWGSL + TransmissionBackgroundWGSLForGroup(MaterialTransmissionBackgroundGroup) + materialVertexStageWGSL + extFragmentPreludeWGSL + extWithBGWGSL + extDefaultLightingBodyWGSL + `	let srgb_rgb = linear_rgb;
 ` + materialStagesTailWGSL
+})
 
 // ExtendedMaterialLitWGSL is the [LightRig]-lit extended PBR shader compiled by [NewExtendedMaterialPipeline] when LightLayout is set (groups 0: Camera, 1: ExtendedMaterial, 2: LightRig).
 var ExtendedMaterialLitWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + LightWGSLForGroup(ExtendedLightGroup) + materialVertexStageWGSL + extFragmentPreludeWGSL + extNoBGWGSL + extRigLightingBodyWGSL + `	let srgb_rgb = linear_to_srgb(linear_rgb);
 ` + materialStagesTailWGSL
 
-var extendedMaterialLitLinearWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + LightWGSLForGroup(ExtendedLightGroup) + materialVertexStageWGSL + extFragmentPreludeWGSL + extNoBGWGSL + extRigLightingBodyWGSL + `	let srgb_rgb = linear_rgb;
+var extendedMaterialLitLinearWGSL = sync.OnceValue(func() string {
+	return CameraWGSL + ExtendedMaterialBindingsWGSL + LightWGSLForGroup(ExtendedLightGroup) + materialVertexStageWGSL + extFragmentPreludeWGSL + extNoBGWGSL + extRigLightingBodyWGSL + `	let srgb_rgb = linear_rgb;
 ` + materialStagesTailWGSL
+})
 
 // ExtendedMaterialLitTransmissionWGSL is the full [LightRig]-lit extended PBR shader with per-frame [TransmissionBackground] at [TransmissionBackgroundGroup] (groups 0: Camera, 1: ExtendedMaterial, 2: LightRig, 3: TransmissionBackground).
 var ExtendedMaterialLitTransmissionWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + LightWGSLForGroup(ExtendedLightGroup) + TransmissionBackgroundWGSL + materialVertexStageWGSL + extFragmentPreludeWGSL + extWithBGWGSL + extRigLightingBodyWGSL + `	let srgb_rgb = linear_to_srgb(linear_rgb);
 ` + materialStagesTailWGSL
 
-var extendedMaterialLitTransmissionLinearWGSL = CameraWGSL + ExtendedMaterialBindingsWGSL + LightWGSLForGroup(ExtendedLightGroup) + TransmissionBackgroundWGSL + materialVertexStageWGSL + extFragmentPreludeWGSL + extWithBGWGSL + extRigLightingBodyWGSL + `	let srgb_rgb = linear_rgb;
+var extendedMaterialLitTransmissionLinearWGSL = sync.OnceValue(func() string {
+	return CameraWGSL + ExtendedMaterialBindingsWGSL + LightWGSLForGroup(ExtendedLightGroup) + TransmissionBackgroundWGSL + materialVertexStageWGSL + extFragmentPreludeWGSL + extWithBGWGSL + extRigLightingBodyWGSL + `	let srgb_rgb = linear_rgb;
 ` + materialStagesTailWGSL
+})

@@ -953,6 +953,31 @@ func BenchmarkClusterAssign256Lights(b *testing.B) {
 	}
 }
 
+func BenchmarkClusterAssign256SpotLights(b *testing.B) {
+	grid, err := render3d.NewClusterGrid(render3d.DefaultClusterConfig())
+	if err != nil {
+		b.Fatalf("NewClusterGrid: %v", err)
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 14, Z: 18}, math3d.DegToRad(50), 16.0/9.0, 0.5, 60)
+	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+	view := cam.ViewMatrix()
+	proj := cam.ProjMatrix()
+	pts := clusterTest256PointLights()
+	spots := make([]render3d.ClusterLight, len(pts))
+	for i, pl := range pts {
+		dir := math3d.Vec3{X: float32(i%5-2) * 0.15, Y: -1, Z: float32((i/5)%5-2) * 0.15}.Norm()
+		spots[i] = render3d.NewSpotClusterLight(pl.Position, dir, pl.Color, pl.Intensity, pl.Range*1.5, math3d.DegToRad(20), math3d.DegToRad(35))
+	}
+
+	grid.AssignLights(view, proj, 0.5, 60, spots)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		grid.AssignLights(view, proj, 0.5, 60, spots)
+	}
+}
+
 func BenchmarkClusterFallbackSelect256Lights(b *testing.B) {
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 14, Z: 18}, math3d.DegToRad(50), 16.0/9.0, 0.5, 60)
 	cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())

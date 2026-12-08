@@ -948,12 +948,12 @@ func NewDynamicResolutionTarget(cx *core.Scope, dev *gpu.Device, opts DynamicRes
 	}
 	created = append(created, nearestSamp)
 
-	blitMod, err := gpu.CompileWGSL(dynResBlitWGSL)
+	blitMod, err := compileCachedWGSL(dynResBlitWGSL)
 	if err != nil {
 		cleanupOnErr()
 		return nil, fmt.Errorf("render3d: compile dynamic resolution blit shader: %w", err)
 	}
-	sharpenMod, err := gpu.CompileWGSL(dynResSharpenWGSL)
+	sharpenMod, err := compileCachedWGSL(dynResSharpenWGSL)
 	if err != nil {
 		cleanupOnErr()
 		return nil, fmt.Errorf("render3d: compile dynamic resolution sharpen shader: %w", err)

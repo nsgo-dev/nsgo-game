@@ -688,7 +688,7 @@ func NewFXAAPass(cx *core.Scope, dev *gpu.Device, desc FXAAPassDesc) (*FXAAPass,
 		label = "render3d.fxaa"
 	}
 
-	mod, err := gpu.CompileWGSL(FXAAWGSL)
+	mod, err := compileCachedWGSL(FXAAWGSL)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile FXAA shader: %w", err)
 	}

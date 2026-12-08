@@ -199,6 +199,7 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 		bvh:               buildBVH(tris),
 		tris:              tris,
 		materials:         materials,
+		texs:              decodeMaterialTextures(materials),
 		lights:            scene.Lights,
 		sky:               &scene.Sky,
 		emissives:         emissives,
@@ -278,5 +279,5 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, rng *texelRNG) math3d.Ve
 		ind := rt.traceIndirectPath(hit.Pos.Add(hit.FaceNormal.Scale(rayNormalBias)), dir, bounces, rng)
 		irr = irr.Add(clampRadianceMax(ind, maxIndirectClamp))
 	}
-	return mat.Emissive.Add(mulVec3(mat.diffuseAlbedo(hit.UV0), irr))
+	return mat.Emissive.Add(mulVec3(rt.diffuseAlbedo(hit.MatIdx, hit.UV0), irr))
 }
