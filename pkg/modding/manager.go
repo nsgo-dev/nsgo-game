@@ -164,12 +164,20 @@ type Manager struct {
 	release  ed25519.PrivateKey
 	cert     *pkg.Certificate
 	buildSeq uint64
+
+	// Reusable per-step callback dispatch state to avoid per-hook closure allocations in Step.
+	stepMod   *managedMod
+	stepFn    func(float64)
+	stepDt    float64
+	stepFault error
+	stepRun   func()
 }
 
 // NewManager creates a mod manager scoped to cx. Disposing cx automatically unloads all mods.
 //
 // Any host modules in opts.Modules are validated against opts.Capabilities and registered with [tsx.RegisterFunctions] (or attached to a prior [RegisterModule] registration). NewManager panics if opts.Capabilities or opts.Modules contain invalid names, duplicates, a name colliding with "game" or "nsgo", or a module without a declared capability.
 func NewManager(cx *core.Scope, opts ManagerOptions) *Manager {
+	ensureGameModuleRegistered()
 	declaredCaps, orderedCaps, modules, moduleOrder, err := validateHostConfig(opts)
 	if err != nil {
 		panic(err)
@@ -194,6 +202,7 @@ func NewManager(cx *core.Scope, opts ManagerOptions) *Manager {
 		hostModules:      modules,
 		hostModuleOrder:  moduleOrder,
 	}
+	m.stepRun = m.execStepHook
 	m.contentSnap.Store(&contentSnapshot{})
 	cx.Cleanup(m.Close)
 	return m
@@ -1033,6 +1042,7 @@ func (m *Manager) loadSingle(mod *managedMod) (loadErr error) {
 				}
 			}
 		}()
+		ensureGameModuleRegistered()
 		plugin, loadErr = tsx.Load(modScope, verifiedPkg, sandbox)
 	})
 
@@ -1182,14 +1192,50 @@ func (m *Manager) Step(dt time.Duration) {
 		if mod == nil || mod.state != StateLoaded || mod.api == nil {
 			continue
 		}
-		hooks := slices.Clone(mod.api.stepHooks)
+		hooks := mod.api.stepHooks
 		for _, h := range hooks {
 			if !h.active || mod.state != StateLoaded {
 				continue
 			}
-			m.runMod(mod, func() { h.fn(dtSec) })
+			m.runStepHook(mod, h.fn, dtSec)
 		}
 	}
+}
+
+func (m *Manager) execStepHook() {
+	defer func() {
+		if r := recover(); r != nil {
+			if e, isErr := r.(error); isErr {
+				m.stepFault = e
+			} else {
+				m.stepFault = fmt.Errorf("modding: mod %q panicked: %v", m.stepMod.manifest.ID, r)
+			}
+		}
+	}()
+	m.stepFn(m.stepDt)
+}
+
+func (m *Manager) runStepHook(mod *managedMod, fn func(float64), dtSec float64) bool {
+	if mod == nil || mod.state != StateLoaded || mod.api == nil {
+		return false
+	}
+	runScope := mod.api.vmScope
+	if runScope == nil {
+		runScope = mod.scope
+	}
+	if runScope == nil || runScope.Disposed() {
+		return false
+	}
+	prevMod, prevFn, prevDt, prevFault := m.stepMod, m.stepFn, m.stepDt, m.stepFault
+	m.stepMod, m.stepFn, m.stepDt, m.stepFault = mod, fn, dtSec, nil
+	runScope.Run(m.stepRun)
+	fault := m.stepFault
+	m.stepMod, m.stepFn, m.stepDt, m.stepFault = prevMod, prevFn, prevDt, prevFault
+	if fault != nil {
+		m.failMod(mod, fault)
+		return false
+	}
+	return true
 }
 
 // Emit dispatches a host event to all loaded mods subscribed via onEvent or registerHook,

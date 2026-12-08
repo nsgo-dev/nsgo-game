@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo-tsx"
 	"github.com/nsgo-dev/nsgo-tsx/bundler"
@@ -850,12 +851,12 @@ func (r *CheckReport) Warnings() []CheckDiagnostic {
 }
 
 var (
-	reRequireCall   = regexp.MustCompile(`\brequire\(\s*["']([^"']+)["']\s*\)`)
-	reGameImport    = regexp.MustCompile(`import\s*\{([^}]+)\}\s*from\s*["']game["']`)
-	reSpawnLiteral  = regexp.MustCompile(`\bspawn\(\s*["']([^"']+)["']`)
-	reSoundLiteral  = regexp.MustCompile(`\bplaySound\(\s*["']([^"']+)["']`)
-	reSetStateLit   = regexp.MustCompile(`\bsetState\(\s*["']([^"']+)["']`)
-	reMountPanelLit = regexp.MustCompile(`\bmountPanel\([^,]+,[^,]+,\s*["']([^"']+)["']`)
+	reRequireCall   = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\brequire\(\s*["']([^"']+)["']\s*\)`) })
+	reGameImport    = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`import\s*\{([^}]+)\}\s*from\s*["']game["']`) })
+	reSpawnLiteral  = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\bspawn\(\s*["']([^"']+)["']`) })
+	reSoundLiteral  = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\bplaySound\(\s*["']([^"']+)["']`) })
+	reSetStateLit   = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\bsetState\(\s*["']([^"']+)["']`) })
+	reMountPanelLit = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\bmountPanel\([^,]+,[^,]+,\s*["']([^"']+)["']`) })
 )
 
 // gameFuncCapabilities maps privileged "game" exports to the capabilities that permit them.
@@ -1093,7 +1094,7 @@ func checkSiblingDependencies(modDir string, manifest ModManifest, modsDir strin
 
 func checkBundledImports(entry, bundled string, manifest ModManifest, surface *Surface, surfaceModules map[string]ModuleSpec, report *CheckReport) {
 	seen := make(map[string]struct{})
-	for _, m := range reRequireCall.FindAllStringSubmatch(bundled, -1) {
+	for _, m := range reRequireCall().FindAllStringSubmatch(bundled, -1) {
 		modName := m[1]
 		if _, dup := seen[modName]; dup {
 			continue
@@ -1203,7 +1204,7 @@ func checkSourceSurfaceUsage(root *os.Root, dir string, manifest ModManifest, su
 		src := stripJSComments(string(raw))
 
 		// Verify imported privileged "game" functions have matching capabilities in mod.yaml.
-		for _, m := range reGameImport.FindAllStringSubmatch(src, -1) {
+		for _, m := range reGameImport().FindAllStringSubmatch(src, -1) {
 			for item := range strings.SplitSeq(m[1], ",") {
 				item = strings.TrimSpace(item)
 				if item == "" {
@@ -1247,7 +1248,7 @@ func checkSourceSurfaceUsage(root *os.Root, dir string, manifest ModManifest, su
 			continue
 		}
 		if len(prefabSet) > 0 {
-			for _, m := range reSpawnLiteral.FindAllStringSubmatch(src, -1) {
+			for _, m := range reSpawnLiteral().FindAllStringSubmatch(src, -1) {
 				if _, ok := prefabSet[m[1]]; !ok {
 					report.Diagnostics = append(report.Diagnostics, CheckDiagnostic{
 						Severity: CheckWarning,
@@ -1258,7 +1259,7 @@ func checkSourceSurfaceUsage(root *os.Root, dir string, manifest ModManifest, su
 			}
 		}
 		if len(soundSet) > 0 {
-			for _, m := range reSoundLiteral.FindAllStringSubmatch(src, -1) {
+			for _, m := range reSoundLiteral().FindAllStringSubmatch(src, -1) {
 				if _, ok := soundSet[m[1]]; !ok {
 					report.Diagnostics = append(report.Diagnostics, CheckDiagnostic{
 						Severity: CheckWarning,
@@ -1269,7 +1270,7 @@ func checkSourceSurfaceUsage(root *os.Root, dir string, manifest ModManifest, su
 			}
 		}
 		if len(slotSet) > 0 {
-			for _, m := range reMountPanelLit.FindAllStringSubmatch(src, -1) {
+			for _, m := range reMountPanelLit().FindAllStringSubmatch(src, -1) {
 				if _, ok := slotSet[m[1]]; !ok {
 					report.Diagnostics = append(report.Diagnostics, CheckDiagnostic{
 						Severity: CheckWarning,
@@ -1280,7 +1281,7 @@ func checkSourceSurfaceUsage(root *os.Root, dir string, manifest ModManifest, su
 			}
 		}
 		if len(stateMap) > 0 {
-			for _, m := range reSetStateLit.FindAllStringSubmatch(src, -1) {
+			for _, m := range reSetStateLit().FindAllStringSubmatch(src, -1) {
 				if st, ok := stateMap[m[1]]; ok && !st.Writable {
 					report.Diagnostics = append(report.Diagnostics, CheckDiagnostic{
 						Severity: CheckWarning,

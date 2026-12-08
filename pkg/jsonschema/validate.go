@@ -2,12 +2,12 @@ package jsonschema
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,8 +58,12 @@ const maxDepth = 512
 //
 // v is a value as encoding/json or ValidateYAML decodes one into an interface: nil, bool, string, a number of any Go numeric kind, []any, and map[string]any. $refs resolve against s, so call Validate on the root schema.
 func (s *Schema) Validate(v any) error {
-	val := validator{root: s}
-	val.check(s, v, "", 0)
+	var pathBuf [16]pathSeg
+	val := validator{
+		root: s,
+		path: pathBuf[:0],
+	}
+	val.check(s, v, 0)
 	if len(val.issues) == 0 {
 		return nil
 	}
@@ -139,11 +143,23 @@ func (c *yamlConverter) convert(n *yaml.Node, depth int) (any, error) {
 				merged = append(merged, m...)
 				continue
 			}
-			k, err := c.convert(key, depth+1)
-			if err != nil {
-				return nil, err
+			var name string
+			if key.Kind == yaml.ScalarNode && key.Tag == "!!str" {
+				c.nodes++
+				if c.nodes > maxYAMLNodes {
+					return nil, fmt.Errorf("jsonschema: decode YAML: more than %d values once aliases are expanded", maxYAMLNodes)
+				}
+				if depth+1 > maxDepth {
+					return nil, fmt.Errorf("jsonschema: decode YAML: nested more than %d deep", maxDepth)
+				}
+				name = key.Value
+			} else {
+				k, err := c.convert(key, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				name = keyString(k)
 			}
-			name := keyString(k)
 			if _, dup := out[name]; dup {
 				// yaml.v3 refuses a repeated key when it decodes into a struct or map, as Parse does, and so does a language server.
 				return nil, fmt.Errorf("jsonschema: decode YAML: line %d: mapping key %q already defined", key.Line, name)
@@ -207,17 +223,74 @@ func keyString(k any) string {
 	}
 }
 
+func isSimpleDecimalInt(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	if s == "0" {
+		return true
+	}
+	i := 0
+	if s[0] == '-' || s[0] == '+' {
+		i = 1
+		if i == len(s) {
+			return false
+		}
+		if len(s) == 2 && s[1] == '0' {
+			return true
+		}
+	}
+	// Avoid leading zeros (YAML treats 010 as octal).
+	if s[i] < '1' || s[i] > '9' {
+		return false
+	}
+	for i++; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isSimpleDecimalFloat(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func scalar(n *yaml.Node) (any, error) {
 	switch n.ShortTag() {
 	case "!!null":
 		return nil, nil
 	case "!!bool":
+		switch n.Value {
+		case "true", "True", "TRUE":
+			return true, nil
+		case "false", "False", "FALSE":
+			return false, nil
+		}
 		var b bool
 		if err := n.Decode(&b); err != nil {
 			return nil, fmt.Errorf("jsonschema: decode YAML: line %d: %w", n.Line, err)
 		}
 		return b, nil
 	case "!!int":
+		if isSimpleDecimalInt(n.Value) {
+			if i, err := strconv.ParseInt(n.Value, 10, 64); err == nil {
+				return i, nil
+			}
+			if u, err := strconv.ParseUint(n.Value, 10, 64); err == nil {
+				return u, nil
+			}
+		}
 		var i int64
 		if err := n.Decode(&i); err == nil {
 			return i, nil
@@ -232,6 +305,11 @@ func scalar(n *yaml.Node) (any, error) {
 		}
 		return f, nil
 	case "!!float":
+		if isSimpleDecimalFloat(n.Value) {
+			if f, err := strconv.ParseFloat(n.Value, 64); err == nil {
+				return f, nil
+			}
+		}
 		var f float64
 		if err := n.Decode(&f); err != nil {
 			return nil, fmt.Errorf("jsonschema: decode YAML: line %d: %w", n.Line, err)
@@ -243,29 +321,60 @@ func scalar(n *yaml.Node) (any, error) {
 	}
 }
 
+type pathSeg struct {
+	key   string
+	index int
+	isIdx bool
+}
+
 type validator struct {
-	root     *Schema
-	issues   []Issue
-	patterns map[string]*regexp.Regexp
+	root      *Schema
+	issues    []Issue
+	path      []pathSeg
+	probeOnly bool
+	failed    bool
 }
 
-func (val *validator) compilePattern(pattern string) (*regexp.Regexp, error) {
-	if re, ok := val.patterns[pattern]; ok {
-		return re, nil
+func (val *validator) formatPath() string {
+	if len(val.path) == 0 {
+		return ""
 	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, err
+	var sb strings.Builder
+	for _, seg := range val.path {
+		sb.WriteByte('/')
+		if seg.isIdx {
+			var numBuf [20]byte
+			sb.Write(strconv.AppendInt(numBuf[:0], int64(seg.index), 10))
+		} else {
+			writeEscapedPointer(&sb, seg.key)
+		}
 	}
-	if val.patterns == nil {
-		val.patterns = make(map[string]*regexp.Regexp)
-	}
-	val.patterns[pattern] = re
-	return re, nil
+	return sb.String()
 }
 
-func (val *validator) fail(path, format string, args ...any) {
-	val.issues = append(val.issues, Issue{Path: path, Message: fmt.Sprintf(format, args...)})
+func writeEscapedPointer(sb *strings.Builder, key string) {
+	if !strings.ContainsAny(key, "~/") {
+		sb.WriteString(key)
+		return
+	}
+	for i := range len(key) {
+		switch key[i] {
+		case '~':
+			sb.WriteString("~0")
+		case '/':
+			sb.WriteString("~1")
+		default:
+			sb.WriteByte(key[i])
+		}
+	}
+}
+
+func (val *validator) fail(format string, args ...any) {
+	if val.probeOnly {
+		val.failed = true
+		return
+	}
+	val.issues = append(val.issues, Issue{Path: val.formatPath(), Message: fmt.Sprintf(format, args...)})
 }
 
 func (val *validator) resolve(ref string) (*Schema, bool) {
@@ -280,152 +389,316 @@ func (val *validator) resolve(ref string) (*Schema, bool) {
 	return def, ok
 }
 
-func (val *validator) check(s *Schema, v any, path string, depth int) {
-	if s == nil {
+func (val *validator) check(s *Schema, v any, depth int) {
+	if s == nil || (val.probeOnly && val.failed) {
 		return
 	}
 	if depth > maxDepth {
-		val.fail(path, "nested more than %d deep", maxDepth)
+		val.fail("nested more than %d deep", maxDepth)
 		return
 	}
 	if b, ok := s.Boolean(); ok {
 		if !b {
-			val.fail(path, "no value is allowed here")
+			val.fail("no value is allowed here")
 		}
 		return
 	}
 	if s.Ref != "" {
 		target, ok := val.resolve(s.Ref)
 		if !ok {
-			val.fail(path, "schema $ref %q does not resolve", s.Ref)
+			val.fail("schema $ref %q does not resolve", s.Ref)
 			return
 		}
-		val.check(target, v, path, depth+1)
+		val.check(target, v, depth+1)
 		return
 	}
 	for _, sub := range s.AllOf {
-		val.check(sub, v, path, depth+1)
+		val.check(sub, v, depth+1)
+		if val.probeOnly && val.failed {
+			return
+		}
 	}
 	if len(s.OneOf) > 0 {
 		matches := 0
+		prevProbe, prevFailed := val.probeOnly, val.failed
+		val.probeOnly = true
 		for _, sub := range s.OneOf {
-			branch := validator{root: val.root}
-			branch.check(sub, v, path, depth+1)
-			if len(branch.issues) == 0 {
+			val.failed = false
+			val.check(sub, v, depth+1)
+			if !val.failed {
 				matches++
 			}
 		}
+		val.probeOnly, val.failed = prevProbe, prevFailed
 		if matches != 1 {
-			val.fail(path, "matches %d of the oneOf schemas, want exactly 1", matches)
+			val.fail("matches %d of the oneOf schemas, want exactly 1", matches)
+			if val.probeOnly {
+				return
+			}
 		}
 	}
-	v = normalize(v)
-	if len(s.Types) > 0 && !slices.ContainsFunc(s.Types, func(t Type) bool { return hasType(v, t) }) {
-		val.fail(path, "want %s, got %s", joinTypes(s.Types), typeOf(v))
+	if num, isNum := number(v); isNum {
+		if len(s.Types) > 0 {
+			matched := false
+			for _, t := range s.Types {
+				if hasNumberType(num, t) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				if val.probeOnly {
+					val.failed = true
+				} else {
+					val.fail("want %s, got %s", joinTypes(s.Types), typeOfNumber(num))
+				}
+				return
+			}
+		}
+		if s.Const != nil && !equalNumber(num, s.Const) {
+			if val.probeOnly {
+				val.failed = true
+				return
+			}
+			val.fail("%s is not the allowed value %s", formatNumber(num), describe(s.Const))
+		}
+		if len(s.Enum) > 0 {
+			matched := false
+			for _, e := range s.Enum {
+				if equalNumber(num, e) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				if val.probeOnly {
+					val.failed = true
+					return
+				}
+				allowed := make([]string, len(s.Enum))
+				for i, e := range s.Enum {
+					allowed[i] = describe(e)
+				}
+				val.fail("%s is not one of %s", formatNumber(num), strings.Join(allowed, ", "))
+			}
+		}
+		val.checkNumber(s, num)
 		return
 	}
-	if s.Const != nil && !equal(v, s.Const) {
-		val.fail(path, "%s is not the allowed value %s", describe(v), describe(s.Const))
-	}
-	if len(s.Enum) > 0 && !slices.ContainsFunc(s.Enum, func(e any) bool { return equal(v, e) }) {
-		allowed := make([]string, len(s.Enum))
-		for i, e := range s.Enum {
-			allowed[i] = describe(e)
+	v = normalizeNonNumber(v)
+	if len(s.Types) > 0 {
+		matched := false
+		for _, t := range s.Types {
+			if hasType(v, t) {
+				matched = true
+				break
+			}
 		}
-		val.fail(path, "%s is not one of %s", describe(v), strings.Join(allowed, ", "))
+		if !matched {
+			if val.probeOnly {
+				val.failed = true
+			} else {
+				val.fail("want %s, got %s", joinTypes(s.Types), typeOf(v))
+			}
+			return
+		}
+	}
+	if s.Const != nil && !equal(v, s.Const) {
+		if val.probeOnly {
+			val.failed = true
+			return
+		}
+		val.fail("%s is not the allowed value %s", describe(v), describe(s.Const))
+	}
+	if len(s.Enum) > 0 {
+		matched := false
+		for _, e := range s.Enum {
+			if equal(v, e) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			if val.probeOnly {
+				val.failed = true
+				return
+			}
+			allowed := make([]string, len(s.Enum))
+			for i, e := range s.Enum {
+				allowed[i] = describe(e)
+			}
+			val.fail("%s is not one of %s", describe(v), strings.Join(allowed, ", "))
+		}
 	}
 	switch v := v.(type) {
-	case float64:
-		val.checkNumber(s, v, path)
 	case string:
 		if s.MinLength != nil && utf8.RuneCountInString(v) < *s.MinLength {
-			val.fail(path, "string is shorter than %d characters", *s.MinLength)
+			val.fail("string is shorter than %d characters", *s.MinLength)
+			if val.probeOnly {
+				return
+			}
 		}
 		if s.Pattern != "" {
-			re, err := val.compilePattern(s.Pattern)
+			re, err := s.compilePattern()
 			if err != nil {
-				val.fail(path, "invalid schema pattern %q: %v", s.Pattern, err)
+				val.fail("invalid schema pattern %q: %v", s.Pattern, err)
 			} else if !re.MatchString(v) {
-				val.fail(path, "string %q does not match pattern %q", v, s.Pattern)
+				val.fail("string %q does not match pattern %q", v, s.Pattern)
 			}
 		}
 	case []any:
 		if s.MinItems != nil && len(v) < *s.MinItems {
-			val.fail(path, "array has %d items, want at least %d", len(v), *s.MinItems)
+			val.fail("array has %d items, want at least %d", len(v), *s.MinItems)
+			if val.probeOnly {
+				return
+			}
 		}
 		if s.MaxItems != nil && len(v) > *s.MaxItems {
-			val.fail(path, "array has %d items, want at most %d", len(v), *s.MaxItems)
+			val.fail("array has %d items, want at most %d", len(v), *s.MaxItems)
+			if val.probeOnly {
+				return
+			}
 		}
 		if s.Items != nil {
-			for i, item := range v {
-				val.check(s.Items, item, path+"/"+strconv.Itoa(i), depth+1)
+			if val.probeOnly {
+				for _, item := range v {
+					val.check(s.Items, item, depth+1)
+					if val.failed {
+						return
+					}
+				}
+			} else {
+				for i, item := range v {
+					val.path = append(val.path, pathSeg{index: i, isIdx: true})
+					val.check(s.Items, item, depth+1)
+					val.path = val.path[:len(val.path)-1]
+				}
 			}
 		}
 	case map[string]any:
-		val.checkObject(s, v, path, depth)
+		val.checkObject(s, v, depth)
 	}
 }
 
-func (val *validator) checkNumber(s *Schema, n float64, path string) {
+func (val *validator) checkNumber(s *Schema, n float64) {
 	if s.Minimum != nil && n < *s.Minimum {
-		val.fail(path, "%s is less than the minimum %s", formatNumber(n), formatNumber(*s.Minimum))
+		if val.probeOnly {
+			val.failed = true
+			return
+		}
+		val.fail("%s is less than the minimum %s", formatNumber(n), formatNumber(*s.Minimum))
 	}
 	if s.ExclusiveMinimum != nil && n <= *s.ExclusiveMinimum {
-		val.fail(path, "%s is not greater than %s", formatNumber(n), formatNumber(*s.ExclusiveMinimum))
+		if val.probeOnly {
+			val.failed = true
+			return
+		}
+		val.fail("%s is not greater than %s", formatNumber(n), formatNumber(*s.ExclusiveMinimum))
 	}
 	if s.Maximum != nil && n > *s.Maximum {
-		val.fail(path, "%s is greater than the maximum %s", formatNumber(n), formatNumber(*s.Maximum))
+		if val.probeOnly {
+			val.failed = true
+			return
+		}
+		val.fail("%s is greater than the maximum %s", formatNumber(n), formatNumber(*s.Maximum))
 	}
 	if s.ExclusiveMaximum != nil && n >= *s.ExclusiveMaximum {
-		val.fail(path, "%s is not less than %s", formatNumber(n), formatNumber(*s.ExclusiveMaximum))
+		if val.probeOnly {
+			val.failed = true
+			return
+		}
+		val.fail("%s is not less than %s", formatNumber(n), formatNumber(*s.ExclusiveMaximum))
 	}
 }
 
-func (val *validator) checkObject(s *Schema, m map[string]any, path string, depth int) {
+func (val *validator) checkObject(s *Schema, m map[string]any, depth int) {
 	for _, name := range s.Required {
 		if _, ok := m[name]; !ok {
-			val.fail(path, "missing required key %q", name)
+			val.fail("missing required key %q", name)
+			if val.probeOnly {
+				return
+			}
 		}
 	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+	if len(m) == 0 {
+		return
 	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		child := path + "/" + escapePointer(k)
-		if ps := s.Property(k); ps != nil {
-			val.check(ps, m[k], child, depth+1)
-			continue
+	if val.probeOnly {
+		for k, mv := range m {
+			val.checkObjectKey(s, k, mv, depth)
+			if val.failed {
+				return
+			}
 		}
-		if s.AdditionalProperties == nil {
-			continue
+		return
+	}
+	startIssues := len(val.issues)
+	var firstKey string
+	var firstStart, firstEnd int
+	type keySpan struct {
+		key   string
+		start int
+		end   int
+	}
+	var multi []keySpan
+	for k, mv := range m {
+		before := len(val.issues)
+		val.path = append(val.path, pathSeg{key: k})
+		val.checkObjectKey(s, k, mv, depth)
+		val.path = val.path[:len(val.path)-1]
+		after := len(val.issues)
+		if after > before {
+			if firstEnd == 0 {
+				firstKey, firstStart, firstEnd = k, before, after
+			} else {
+				if multi == nil {
+					multi = []keySpan{{key: firstKey, start: firstStart, end: firstEnd}}
+				}
+				multi = append(multi, keySpan{key: k, start: before, end: after})
+			}
 		}
-		if b, ok := s.AdditionalProperties.Boolean(); ok && !b {
+	}
+	if len(multi) > 1 {
+		slices.SortFunc(multi, func(a, b keySpan) int {
+			return cmp.Compare(a.key, b.key)
+		})
+		reordered := make([]Issue, 0, len(val.issues)-startIssues)
+		for _, sp := range multi {
+			reordered = append(reordered, val.issues[sp.start:sp.end]...)
+		}
+		copy(val.issues[startIssues:], reordered)
+	}
+}
+
+func (val *validator) checkObjectKey(s *Schema, k string, mv any, depth int) {
+	if ps := s.lookupProperty(k); ps != nil {
+		val.check(ps, mv, depth+1)
+		return
+	}
+	if s.AdditionalProperties == nil {
+		return
+	}
+	if b, ok := s.AdditionalProperties.Boolean(); ok && !b {
+		if val.probeOnly {
+			val.failed = true
+			return
+		}
+		if len(s.Properties) == 0 {
+			val.fail("unknown key %q: this object takes no keys", k)
+		} else {
 			names := make([]string, len(s.Properties))
 			for i, p := range s.Properties {
 				names[i] = p.Name
 			}
-			if len(names) == 0 {
-				val.fail(child, "unknown key %q: this object takes no keys", k)
-			} else {
-				val.fail(child, "unknown key %q (known keys: %s)", k, strings.Join(names, ", "))
-			}
-			continue
+			val.fail("unknown key %q (known keys: %s)", k, strings.Join(names, ", "))
 		}
-		val.check(s.AdditionalProperties, m[k], child, depth+1)
+		return
 	}
+	val.check(s.AdditionalProperties, mv, depth+1)
 }
 
-func escapePointer(key string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
-}
-
-// normalize turns every Go number into float64 (the keywords Validate checks need no more precision than that) and other maps, slices, strings and booleans into the map[string]any, []any, string and bool forms.
-func normalize(v any) any {
-	if f, ok := number(v); ok {
-		return f
-	}
+// normalizeNonNumber normalizes a non-numeric value into nil, bool, string, []any, or map[string]any.
+func normalizeNonNumber(v any) any {
 	switch v.(type) {
 	case nil, bool, string, []any, map[string]any:
 		return v
@@ -456,8 +729,72 @@ func normalize(v any) any {
 	return v
 }
 
+func hasNumberType(f float64, t Type) bool {
+	switch t {
+	case TypeNumber:
+		return !math.IsNaN(f) && !math.IsInf(f, 0)
+	case TypeInteger:
+		return !math.IsInf(f, 0) && f == math.Trunc(f)
+	}
+	return false
+}
+
+func typeOfNumber(v float64) string {
+	switch {
+	case math.IsNaN(v) || math.IsInf(v, 0):
+		return formatNumber(v) + ", which is not a finite number"
+	case v == math.Trunc(v):
+		return "the integer " + formatNumber(v)
+	default:
+		return "the number " + formatNumber(v)
+	}
+}
+
+func equalNumber(n float64, want any) bool {
+	w, ok := number(want)
+	return ok && n == w
+}
+
+// normalize turns every Go number into float64 (the keywords Validate checks need no more precision than that) and other maps, slices, strings and booleans into the map[string]any, []any, string and bool forms.
+func normalize(v any) any {
+	if f, ok := number(v); ok {
+		return f
+	}
+	return normalizeNonNumber(v)
+}
+
 // number reports v as a float64 when it is any Go number.
 func number(v any) (float64, bool) {
+	switch v := v.(type) {
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case int32:
+		return float64(v), true
+	case int16:
+		return float64(v), true
+	case int8:
+		return float64(v), true
+	case uint:
+		return float64(v), true
+	case uint64:
+		return float64(v), true
+	case uint32:
+		return float64(v), true
+	case uint16:
+		return float64(v), true
+	case uint8:
+		return float64(v), true
+	case uintptr:
+		return float64(v), true
+	case float32:
+		return float64(v), true
+	case nil, bool, string, []any, map[string]any:
+		return 0, false
+	}
 	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:

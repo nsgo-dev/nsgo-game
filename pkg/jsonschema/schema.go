@@ -9,7 +9,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
+	"sync"
+	"sync/atomic"
+	"unsafe"
 )
 
 // Draft07 is the $schema URI of the JSON Schema dialect this package writes, the newest one editors' YAML and JSON language servers support everywhere.
@@ -93,6 +97,80 @@ type Schema struct {
 	Definitions map[string]*Schema
 
 	boolean *bool
+	// cache holds a lazily initialized *schemaCache via atomic operations so Schema stays copyable by value.
+	cache unsafe.Pointer
+}
+
+type schemaCache struct {
+	propOnce sync.Once
+	propData *Property
+	propLen  int
+	propMap  map[string]*Schema
+
+	patternOnce sync.Once
+	patternStr  string
+	patternRe   *regexp.Regexp
+	patternErr  error
+}
+
+func (s *Schema) getCache() *schemaCache {
+	if p := atomic.LoadPointer(&s.cache); p != nil {
+		return (*schemaCache)(p)
+	}
+	c := &schemaCache{}
+	if atomic.CompareAndSwapPointer(&s.cache, nil, unsafe.Pointer(c)) {
+		return c
+	}
+	return (*schemaCache)(atomic.LoadPointer(&s.cache))
+}
+
+// lookupProperty looks up a property by name using a lazily built map when s has many properties.
+func (s *Schema) lookupProperty(name string) *Schema {
+	if s == nil || len(s.Properties) == 0 {
+		return nil
+	}
+	if len(s.Properties) <= 4 {
+		for _, p := range s.Properties {
+			if p.Name == name {
+				return p.Schema
+			}
+		}
+		return nil
+	}
+	c := s.getCache()
+	c.propOnce.Do(func() {
+		m := make(map[string]*Schema, len(s.Properties))
+		for _, p := range s.Properties {
+			if _, exists := m[p.Name]; !exists {
+				m[p.Name] = p.Schema
+			}
+		}
+		c.propData = unsafe.SliceData(s.Properties)
+		c.propLen = len(s.Properties)
+		c.propMap = m
+	})
+	if c.propLen == len(s.Properties) && c.propData == unsafe.SliceData(s.Properties) {
+		return c.propMap[name]
+	}
+	for _, p := range s.Properties {
+		if p.Name == name {
+			return p.Schema
+		}
+	}
+	return nil
+}
+
+// compilePattern lazily compiles and caches s.Pattern on s.
+func (s *Schema) compilePattern() (*regexp.Regexp, error) {
+	c := s.getCache()
+	c.patternOnce.Do(func() {
+		c.patternStr = s.Pattern
+		c.patternRe, c.patternErr = regexp.Compile(s.Pattern)
+	})
+	if c.patternStr == s.Pattern {
+		return c.patternRe, c.patternErr
+	}
+	return regexp.Compile(s.Pattern)
 }
 
 // True returns the boolean schema that accepts every value.

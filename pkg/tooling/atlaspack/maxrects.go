@@ -9,6 +9,7 @@ import (
 type bin struct {
 	width, height int
 	free          []image.Rectangle
+	added         []image.Rectangle // reusable scratch buffer for split rectangles
 }
 
 func newBin(width, height int) *bin {
@@ -27,11 +28,13 @@ func (b *bin) insert(w, h int) (image.Point, bool) {
 	found := false
 
 	for _, r := range b.free {
-		if r.Dx() < w || r.Dy() < h {
+		dx := r.Max.X - r.Min.X
+		dy := r.Max.Y - r.Min.Y
+		if dx < w || dy < h {
 			continue
 		}
-		remX := r.Dx() - w
-		remY := r.Dy() - h
+		remX := dx - w
+		remY := dy - h
 		shortFit := min(remX, remY)
 		longFit := max(remX, remY)
 		if !found ||
@@ -49,54 +52,73 @@ func (b *bin) insert(w, h int) (image.Point, bool) {
 		return image.Point{}, false
 	}
 
-	placed := image.Rect(bestPos.X, bestPos.Y, bestPos.X+w, bestPos.Y+h)
-	next := make([]image.Rectangle, 0, len(b.free)+4)
+	placed := image.Rectangle{Min: bestPos, Max: image.Point{X: bestPos.X + w, Y: bestPos.Y + h}}
+	// Partition b.free in place into kept (non-overlapping) and newly split rectangles.
+	// Because b.free is already maximally pruned and every split rect is a strict subset of
+	// an existing rect, no kept rect can ever be contained in another kept rect or in any split rect.
+	keptLen := 0
+	added := b.added[:0]
 	for _, f := range b.free {
-		if !f.Overlaps(placed) {
-			next = append(next, f)
+		if f.Max.X <= placed.Min.X || placed.Max.X <= f.Min.X || f.Max.Y <= placed.Min.Y || placed.Max.Y <= f.Min.Y {
+			b.free[keptLen] = f
+			keptLen++
 			continue
 		}
 		if placed.Min.X > f.Min.X {
-			next = append(next, image.Rect(f.Min.X, f.Min.Y, placed.Min.X, f.Max.Y))
+			added = append(added, image.Rectangle{Min: f.Min, Max: image.Point{X: placed.Min.X, Y: f.Max.Y}})
 		}
 		if placed.Max.X < f.Max.X {
-			next = append(next, image.Rect(placed.Max.X, f.Min.Y, f.Max.X, f.Max.Y))
+			added = append(added, image.Rectangle{Min: image.Point{X: placed.Max.X, Y: f.Min.Y}, Max: f.Max})
 		}
 		if placed.Min.Y > f.Min.Y {
-			next = append(next, image.Rect(f.Min.X, f.Min.Y, f.Max.X, placed.Min.Y))
+			added = append(added, image.Rectangle{Min: f.Min, Max: image.Point{X: f.Max.X, Y: placed.Min.Y}})
 		}
 		if placed.Max.Y < f.Max.Y {
-			next = append(next, image.Rect(f.Min.X, placed.Max.Y, f.Max.X, f.Max.Y))
+			added = append(added, image.Rectangle{Min: image.Point{X: f.Min.X, Y: placed.Max.Y}, Max: f.Max})
 		}
 	}
-	b.free = pruneFree(next)
-	return bestPos, true
-}
 
-// pruneFree drops every rectangle contained in another free rectangle, keeping the first copy of any equal pair.
-func pruneFree(rects []image.Rectangle) []image.Rectangle {
-	out := rects[:0]
-	for i, r := range rects {
+	// Prune newly split rects against each other first (keeping the first copy of equal pairs).
+	prunedAdded := added[:0]
+	for i := range len(added) {
+		r := added[i]
 		contained := false
-		for j, o := range rects {
-			if i == j {
-				continue
-			}
-			if r == o {
-				if j < i {
-					contained = true
-					break
-				}
-				continue
-			}
-			if r.In(o) {
+		for _, o := range prunedAdded {
+			if o.Min.X <= r.Min.X && o.Min.Y <= r.Min.Y && r.Max.X <= o.Max.X && r.Max.Y <= o.Max.Y {
 				contained = true
 				break
 			}
 		}
 		if !contained {
-			out = append(out, r)
+			for j := i + 1; j < len(added); j++ {
+				o := added[j]
+				if o.Min.X <= r.Min.X && o.Min.Y <= r.Min.Y && r.Max.X <= o.Max.X && r.Max.Y <= o.Max.Y && r != o {
+					contained = true
+					break
+				}
+			}
+		}
+		if !contained {
+			prunedAdded = append(prunedAdded, r)
 		}
 	}
-	return out
+
+	// Append surviving split rects that are not contained in any kept rect.
+	kept := b.free[:keptLen]
+	origKept := kept
+	for _, r := range prunedAdded {
+		contained := false
+		for _, o := range origKept {
+			if o.Min.X <= r.Min.X && o.Min.Y <= r.Min.Y && r.Max.X <= o.Max.X && r.Max.Y <= o.Max.Y {
+				contained = true
+				break
+			}
+		}
+		if !contained {
+			kept = append(kept, r)
+		}
+	}
+	b.free = kept
+	b.added = added[:0]
+	return bestPos, true
 }

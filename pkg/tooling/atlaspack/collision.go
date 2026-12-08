@@ -565,61 +565,159 @@ func reduceConvexPolygon(poly Polygon, maxVerts int) Polygon {
 	return cleanPolygon(out)
 }
 
+type earVert struct {
+	cross     float64
+	quality   float64
+	prev      int32
+	next      int32
+	blocker   int32
+	reflexPos int32
+	active    bool
+	convex    bool
+	ear       bool
+}
+
 // triangulateEarClip triangulates a simple CW polygon (positive signed area in Y-down) into CW triangles.
 func triangulateEarClip(poly Polygon) []Polygon {
-	ring := slices.Clone(poly)
-	if len(ring) < minCollisionVertices {
+	n := len(poly)
+	if n < minCollisionVertices {
 		return nil
 	}
-	var tris []Polygon
-	maxIter := len(ring) * len(ring)
-	for iter := 0; len(ring) > 3 && iter < maxIter; iter++ {
-		n := len(ring)
-		bestIdx := -1
+	if n == 3 {
+		if signedArea(poly) > geomEps {
+			return []Polygon{{poly[0], poly[1], poly[2]}}
+		}
+		return nil
+	}
+
+	// Circular doubly-linked list of active vertices in original index order.
+	verts := make([]earVert, n)
+	reflex := make([]int32, 0, n/2)
+
+	for i := range n {
+		verts[i] = earVert{
+			prev:      int32((i + n - 1) % n),
+			next:      int32((i + 1) % n),
+			blocker:   -1,
+			reflexPos: -1,
+			active:    true,
+		}
+	}
+
+	addReflex := func(i int32) {
+		if verts[i].reflexPos < 0 {
+			verts[i].reflexPos = int32(len(reflex))
+			reflex = append(reflex, i)
+		}
+	}
+	removeReflex := func(i int32) {
+		pos := verts[i].reflexPos
+		if pos < 0 {
+			return
+		}
+		last := reflex[len(reflex)-1]
+		reflex[pos] = last
+		verts[last].reflexPos = pos
+		reflex = reflex[:len(reflex)-1]
+		verts[i].reflexPos = -1
+	}
+
+	// Pass 1: classify convexity and collect all non-convex (reflex/collinear) vertices.
+	for i := range int32(n) {
+		v := &verts[i]
+		cr := cross2(poly[v.prev], poly[i], poly[v.next])
+		v.cross = cr
+		if cr > geomEps {
+			v.convex = true
+		} else {
+			addReflex(i)
+		}
+	}
+
+	evalEar := func(i int32) {
+		v := &verts[i]
+		pIdx, nIdx := v.prev, v.next
+		p, c, nx := poly[pIdx], poly[i], poly[nIdx]
+		// Only reflex (non-convex) vertices can lie inside a candidate ear of a simple polygon.
+		for _, r := range reflex {
+			if r == pIdx || r == i || r == nIdx {
+				continue
+			}
+			pt := poly[r]
+			if pt == p || pt == c || pt == nx {
+				continue
+			}
+			if pointInTriangleCW(pt, p, c, nx) {
+				v.ear = false
+				v.blocker = r
+				return
+			}
+		}
+		v.ear = true
+		v.blocker = -1
+		d1 := distSq(p, c)
+		d2 := distSq(c, nx)
+		d3 := distSq(nx, p)
+		v.quality = v.cross / (d1 + d2 + d3 + 1e-12)
+	}
+
+	// Pass 2: evaluate initial ears against the reflex set.
+	for i := range int32(n) {
+		if verts[i].convex {
+			evalEar(i)
+		}
+	}
+
+	updateConvexity := func(i int32) {
+		v := &verts[i]
+		cr := cross2(poly[v.prev], poly[i], poly[v.next])
+		v.cross = cr
+		if cr > geomEps {
+			v.convex = true
+			removeReflex(i)
+		} else {
+			v.convex = false
+			v.ear = false
+			v.blocker = -1
+			addReflex(i)
+		}
+	}
+
+	tris := make([]Polygon, 0, n-2)
+	triBuf := make([]Point, 0, 3*(n-2))
+	var head int32
+	rem := n
+	maxIter := n * n
+
+	for iter := 0; rem > 3 && iter < maxIter; iter++ {
+		bestIdx := int32(-1)
 		bestQuality := -1.0
-		for i := range n {
-			prev := ring[(i+n-1)%n]
-			curr := ring[i]
-			next := ring[(i+1)%n]
-			c := cross2(prev, curr, next)
-			if c <= geomEps {
-				continue
-			}
-			hasInside := false
-			for j := range n {
-				if j == (i+n-1)%n || j == i || j == (i+1)%n {
-					continue
+		// Walking from head preserves ascending original index order for deterministic tie-breaking.
+		for curr := head; ; {
+			v := &verts[curr]
+			if v.convex {
+				if v.blocker >= 0 && !verts[v.blocker].active {
+					evalEar(curr)
 				}
-				p := ring[j]
-				if p == prev || p == curr || p == next {
-					continue
-				}
-				if pointInTriangleCW(p, prev, curr, next) {
-					hasInside = true
-					break
+				if v.ear && v.quality > bestQuality {
+					bestQuality = v.quality
+					bestIdx = curr
 				}
 			}
-			if hasInside {
-				continue
-			}
-			// Prefer well-conditioned triangles (higher area / perimeter^2) to avoid slivers.
-			d1 := distSq(prev, curr)
-			d2 := distSq(curr, next)
-			d3 := distSq(next, prev)
-			q := c / (d1 + d2 + d3 + 1e-12)
-			if q > bestQuality {
-				bestQuality = q
-				bestIdx = i
+			curr = v.next
+			if curr == head {
+				break
 			}
 		}
 		if bestIdx < 0 {
-			// Fallback if numeric degeneracy blocks strict ear clipping: drop the shallowest convex corner.
-			for i := range n {
-				prev := ring[(i+n-1)%n]
-				curr := ring[i]
-				next := ring[(i+1)%n]
-				if cross2(prev, curr, next) > geomEps {
-					bestIdx = i
+			// Fallback if numeric degeneracy blocks strict ear clipping: drop the first convex corner.
+			for curr := head; ; {
+				if verts[curr].convex {
+					bestIdx = curr
+					break
+				}
+				curr = verts[curr].next
+				if curr == head {
 					break
 				}
 			}
@@ -627,14 +725,44 @@ func triangulateEarClip(poly Polygon) []Polygon {
 				break
 			}
 		}
-		prev := ring[(bestIdx+n-1)%n]
-		curr := ring[bestIdx]
-		next := ring[(bestIdx+1)%n]
-		tris = append(tris, Polygon{prev, curr, next})
-		ring = slices.Delete(ring, bestIdx, bestIdx+1)
+
+		pIdx := verts[bestIdx].prev
+		nIdx := verts[bestIdx].next
+		base := len(triBuf)
+		triBuf = append(triBuf, poly[pIdx], poly[bestIdx], poly[nIdx])
+		tris = append(tris, triBuf[base:base+3:base+3])
+
+		// Unlink bestIdx from the active ring.
+		verts[bestIdx].active = false
+		removeReflex(bestIdx)
+		verts[pIdx].next = nIdx
+		verts[nIdx].prev = pIdx
+		if bestIdx == head {
+			head = nIdx
+		}
+		rem--
+
+		// Update convexity of both neighbors first, then re-evaluate ear status.
+		updateConvexity(pIdx)
+		updateConvexity(nIdx)
+		if verts[pIdx].convex {
+			evalEar(pIdx)
+		}
+		if verts[nIdx].convex {
+			evalEar(nIdx)
+		}
 	}
-	if len(ring) == 3 && signedArea(ring) > geomEps {
-		tris = append(tris, Polygon{ring[0], ring[1], ring[2]})
+
+	if rem == 3 {
+		a := head
+		b := verts[a].next
+		c := verts[b].next
+		base := len(triBuf)
+		triBuf = append(triBuf, poly[a], poly[b], poly[c])
+		tri := triBuf[base : base+3 : base+3]
+		if signedArea(tri) > geomEps {
+			tris = append(tris, tri)
+		}
 	}
 	return tris
 }

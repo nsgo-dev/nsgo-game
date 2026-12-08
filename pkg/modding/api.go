@@ -194,23 +194,27 @@ type ModAPI struct {
 // sessionKey binds the active *ModAPI to a mod's core.Scope hierarchy.
 var sessionKey = core.NewKey[*ModAPI]("game.modding.session", nil)
 
-func init() {
-	tsx.RegisterFunctions(GameModule, map[string]any{
-		"registerHook":  jsRegisterHook,
-		"onStep":        jsOnStep,
-		"onEvent":       jsOnEvent,
-		"emit":          jsEmit,
-		"spawn":         jsSpawn,
-		"getState":      jsGetState,
-		"setState":      jsSetState,
-		"playSound":     jsPlaySound,
-		"log":           jsLog,
-		"mountPanel":    jsMountPanel,
-		"unmountPanel":  jsUnmountPanel,
-		"storageGet":    jsStorageGet,
-		"storageSet":    jsStorageSet,
-		"storageRemove": jsStorageRemove,
-		"modInfo":       jsModInfo,
+var registerGameModuleOnce sync.Once
+
+func ensureGameModuleRegistered() {
+	registerGameModuleOnce.Do(func() {
+		tsx.RegisterFunctions(GameModule, map[string]any{
+			"registerHook":  jsRegisterHook,
+			"onStep":        jsOnStep,
+			"onEvent":       jsOnEvent,
+			"emit":          jsEmit,
+			"spawn":         jsSpawn,
+			"getState":      jsGetState,
+			"setState":      jsSetState,
+			"playSound":     jsPlaySound,
+			"log":           jsLog,
+			"mountPanel":    jsMountPanel,
+			"unmountPanel":  jsUnmountPanel,
+			"storageGet":    jsStorageGet,
+			"storageSet":    jsStorageSet,
+			"storageRemove": jsStorageRemove,
+			"modInfo":       jsModInfo,
+		})
 	})
 }
 
@@ -342,14 +346,24 @@ func (a *ModAPI) OnStep(fn func(dt float64)) (func(), error) {
 	}
 	a.nextHookID++
 	h := &stepHook{id: a.nextHookID, fn: fn, active: true}
-	a.stepHooks = append(a.stepHooks, h)
+	// Copy-on-write replacement lets Manager.Step iterate stepHooks directly without cloning per frame.
+	next := make([]*stepHook, len(a.stepHooks)+1)
+	copy(next, a.stepHooks)
+	next[len(a.stepHooks)] = h
+	a.stepHooks = next
 	return func() {
 		if !h.active || a.closed {
 			h.active = false
 			return
 		}
 		h.active = false
-		a.stepHooks = slices.DeleteFunc(a.stepHooks, func(x *stepHook) bool { return x.id == h.id })
+		idx := slices.IndexFunc(a.stepHooks, func(x *stepHook) bool { return x.id == h.id })
+		if idx >= 0 {
+			next := make([]*stepHook, len(a.stepHooks)-1)
+			copy(next, a.stepHooks[:idx])
+			copy(next[idx:], a.stepHooks[idx+1:])
+			a.stepHooks = next
+		}
 	}, nil
 }
 
@@ -874,6 +888,7 @@ declare module "game" {
 // WriteGameAPIDTS writes [GameAPIDTS] to dst (creating parent directories as needed)
 // so mod projects can reference game.d.ts for TypeScript type checking.
 func WriteGameAPIDTS(dst string) error {
+	ensureGameModuleRegistered()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
