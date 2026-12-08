@@ -155,6 +155,12 @@ func notificationsPopover(l *Launcher) core.Node {
 			},
 		},
 	}
+	if len(notifs) == 0 {
+		rows = append(rows, core.Text{
+			Content: l.tr("暂无通知。", "No notifications yet."),
+			Style:   core.Style{Padding: core.All(16), FontSize: 13, Color: colMuted},
+		})
+	}
 	for _, n := range notifs {
 		item := n
 		dot := colAccentText

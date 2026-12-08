@@ -36,7 +36,10 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 			BuildProject:   func(launcher.BuildRequest, func(launcher.LogLevel, string)) error { return nil },
 			PublishProject: func(launcher.PublishRequest, func(launcher.LogLevel, string)) error { return nil },
 			RunKiln:        func([]string, func(launcher.LogLevel, string)) error { return nil },
-			LaunchGame:     func(launcher.LibraryGame) error { return nil },
+			RunCommand:     func(string, string, []string, func(launcher.LogLevel, string)) error { return nil },
+			RunGameTool:    func(string, []string, func(launcher.LogLevel, string)) error { return nil },
+			CheckUpdate:    func() (string, error) { return "v0.4.2", nil },
+			LaunchGame:     func(launcher.LibraryGame, func(launcher.LogLevel, string), func(error)) error { return nil },
 			RunDoctor: func(logf func(launcher.LogLevel, string)) error {
 				logf(launcher.LogInfo, "go1.27.4 ok")
 				return nil

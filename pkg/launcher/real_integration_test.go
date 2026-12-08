@@ -319,3 +319,175 @@ func TestRealManagedProcessStartAndStop(t *testing.T) {
 		t.Fatal("expected EditorOpened=false after StopProjectEditor")
 	}
 }
+
+func TestRealGitWorkbenchInspectsActualRepoAndDirtyFiles(t *testing.T) {
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "game.yaml"), []byte("version: 2\nname: Git Real\nid: dev.nsgo.gitreal\nappVersion: 0.1.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-b", "feature-real")
+	runGit("add", "game.yaml")
+	runGit("commit", "-m", "initial")
+	// Add an uncommitted file to verify dirty count is real, not hardcoded clean.
+	if err := os.WriteFile(filepath.Join(repoDir, "dirty.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	l := launcher.New(launcher.Options{
+		RepoDir:      repoDir,
+		SeedDefaults: false,
+	})
+	defer l.Close()
+
+	proj := l.SelectedProject()
+	st := l.ProjectGitStatus(proj.ID)
+	if !st.IsRepo || st.Branch != "feature-real" || st.DirtyCount != 1 {
+		t.Fatalf("expected real git status branch=feature-real dirty=1, got %+v", st)
+	}
+
+	// Running the git-workbench.status project action executes real `git status -sb`.
+	for _, act := range l.PluginProjectActions() {
+		if act.ID == "git-workbench.status" {
+			act.Run(l, proj)
+		}
+	}
+	sawDirty := false
+	for _, entry := range l.Logs() {
+		if strings.Contains(entry.Text, "dirty.txt") {
+			sawDirty = true
+			break
+		}
+	}
+	if !sawDirty {
+		t.Fatalf("expected real `git status -sb` output containing dirty.txt, got logs: %+v", l.Logs())
+	}
+}
+
+func TestRealLoadKilnSceneFromDisk(t *testing.T) {
+	sceneFile := filepath.Join(t.TempDir(), "tower.scene.yaml")
+	sceneYAML := `objects:
+  - id: sun_key
+    kind: light
+  - id: watchtower
+    kind: mesh
+    material: stone
+materials:
+  stone:
+    baseColor: "#7A7E85"
+    roughness: "0.85"
+    metallic: "0.0"
+`
+	if err := os.WriteFile(sceneFile, []byte(sceneYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l := launcher.New(launcher.Options{SeedDefaults: false})
+	defer l.Close()
+
+	if err := l.OpenKilnScene(sceneFile); err != nil {
+		t.Fatalf("OpenKilnScene: %v", err)
+	}
+	ks := l.Kiln()
+	if len(ks.Nodes) != 3 {
+		t.Fatalf("expected 3 real scene nodes (root + 2 objects), got %d: %+v", len(ks.Nodes), ks.Nodes)
+	}
+	if len(ks.Materials) != 1 || ks.Materials[0].Name != "stone" {
+		t.Fatalf("expected real material 'stone', got %+v", ks.Materials)
+	}
+}
+
+func TestRealNonSeededNoFakeNotificationsActivityLibraryOrWiz(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
+	l := launcher.New(launcher.Options{
+		ConfigPath:   cfgPath,
+		SeedDefaults: false,
+	})
+	defer l.Close()
+
+	if n := len(l.Notifications()); n != 0 {
+		t.Fatalf("non-seeded launcher must not show fake notifications, got %d", n)
+	}
+	if a := len(l.Activity()); a != 0 {
+		t.Fatalf("non-seeded launcher must not show fake activity, got %d", a)
+	}
+	if g := len(l.AllGames()); g != 0 {
+		t.Fatalf("non-seeded launcher must not seed fake library games, got %d", g)
+	}
+	// ToggleWizConnect must NOT pretend Wiz Games is connected when no cloud backend exists.
+	l.ToggleWizConnect()
+	if l.Config().WizConnected {
+		t.Fatal("non-seeded ToggleWizConnect must not fake WizConnected=true")
+	}
+
+	// Missing external CLI plugins (such as itch-butler when `butler` is absent) must fail honestly.
+	if _, err := exec.LookPath("butler"); err != nil {
+		if _, err := l.InstallCatalogPlugin("itch-butler"); err != nil {
+			t.Fatalf("InstallCatalogPlugin(itch-butler): %v", err)
+		}
+		if err := l.ApprovePluginConsent("itch-butler"); err != nil {
+			t.Fatalf("ApprovePluginConsent: %v", err)
+		}
+		for _, act := range l.PluginProjectActions() {
+			if act.ID == "itch-butler.deploy" {
+				act.Run(l, launcher.Project{ID: "p", Name: "P", Path: t.TempDir(), Repo: "p"})
+			}
+		}
+		sawErr := false
+		for _, entry := range l.Logs() {
+			if entry.Level == launcher.LogError && strings.Contains(entry.Text, "butler") {
+				sawErr = true
+				break
+			}
+		}
+		if !sawErr {
+			t.Fatalf("expected honest error when butler CLI is missing, got logs: %+v", l.Logs())
+		}
+	}
+}
+
+func TestRealLocalLibraryGameLaunchAndStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix executable script test")
+	}
+	gamesDir := t.TempDir()
+	// Create a real runnable macOS .app-like or project dir? Create a real executable + project dir.
+	projDir := filepath.Join(gamesDir, "mini-runner")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "game.yaml"), []byte("version: 2\nname: Mini Runner\nid: dev.nsgo.minirunner\nappVersion: 0.1.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "go.mod"), []byte("module example.com/minirunner\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := launcher.DefaultConfig()
+	cfg.GamesDir = gamesDir
+	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
+	if err := launcher.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	l := launcher.New(launcher.Options{
+		ConfigPath:   cfgPath,
+		SeedDefaults: false,
+	})
+	defer l.Close()
+
+	games := l.AllGames()
+	if len(games) != 1 || games[0].Title != "Mini Runner" || games[0].State != launcher.GameInstalled {
+		t.Fatalf("expected 1 real discovered local game Mini Runner, got %+v", games)
+	}
+}

@@ -358,40 +358,71 @@ func engineView(l *Launcher) core.Node {
 	}
 
 	// Right aside: Build Target Modules + Update Channel + Install Path
-	targetMods := make([]core.Node, 0, len(AllPlatforms)+1)
-	targetMods = append(targetMods, core.Text{Content: l.tr("构建目标模块", "Build Target Modules"), Style: core.Style{FontSize: 16, FontWeight: 600, Color: colText}})
+	seeded := l.IsSeeded()
+	targetMods := make([]core.Node, 0, len(AllPlatforms)+2)
+	targetMods = append(targetMods, core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween},
+		Children: []core.Node{
+			core.Text{Content: l.tr("构建目标工具链", "Build Target Toolchains"), Style: core.Style{FontSize: 16, FontWeight: 600, Color: colText}},
+			ghostBtn("engine-doctor-btn", "nsgo doctor", colAccentText, 26, func() { l.RunDoctor() }),
+		},
+	})
 	for _, p := range AllPlatforms {
 		pl := p
 		on := l.EngineTargetInstalled(pl.ID)
-		stTxt := l.tr("未安装", "Not installed")
+		stTxt := l.tr("未检测到", "Not detected")
 		stCol := colMuted
+		dotCol := colIdleDot
 		if on {
-			stTxt = l.tr("已安装", "Installed")
+			stTxt = l.tr("可用", "Available")
 			stCol = colLive
+			dotCol = colLive
 		}
-		targetMods = append(targetMods, core.View{
-			TestID: "engine-target-" + string(pl.ID),
-			Style: core.Style{
-				Direction:    core.Row,
-				AlignItems:   core.AlignCenter,
-				MinHeight:    core.Pt(36),
-				Padding:      core.Symmetric(0, 12),
-				Gap:          10,
-				Background:   colField,
-				BorderWidth:  1,
-				BorderColor:  colFieldRim,
-				CornerRadius: 6,
-			},
-			OnPress: func(core.PressEvent) { l.ToggleEngineTarget(pl.ID) },
-			Children: []core.Node{
-				ui.Checkbox{
-					Checked:  func() bool { return on },
-					OnChange: func(bool) { l.ToggleEngineTarget(pl.ID) },
+		if seeded {
+			targetMods = append(targetMods, core.View{
+				TestID: "engine-target-" + string(pl.ID),
+				Style: core.Style{
+					Direction:    core.Row,
+					AlignItems:   core.AlignCenter,
+					MinHeight:    core.Pt(36),
+					Padding:      core.Symmetric(0, 12),
+					Gap:          10,
+					Background:   colField,
+					BorderWidth:  1,
+					BorderColor:  colFieldRim,
+					CornerRadius: 6,
 				},
-				core.Text{Content: pl.Name, Style: core.Style{FlexGrow: 1, FontSize: 14, Color: colText}},
-				core.Text{Content: stTxt, Style: core.Style{FontSize: 12, Color: stCol}},
-			},
-		})
+				OnPress: func(core.PressEvent) { l.ToggleEngineTarget(pl.ID) },
+				Children: []core.Node{
+					ui.Checkbox{
+						Checked:  func() bool { return on },
+						OnChange: func(bool) { l.ToggleEngineTarget(pl.ID) },
+					},
+					core.Text{Content: pl.Name, Style: core.Style{FlexGrow: 1, FontSize: 14, Color: colText}},
+					core.Text{Content: stTxt, Style: core.Style{FontSize: 12, Color: stCol}},
+				},
+			})
+		} else {
+			targetMods = append(targetMods, core.View{
+				TestID: "engine-target-" + string(pl.ID),
+				Style: core.Style{
+					Direction:    core.Row,
+					AlignItems:   core.AlignCenter,
+					MinHeight:    core.Pt(36),
+					Padding:      core.Symmetric(0, 12),
+					Gap:          10,
+					Background:   colField,
+					BorderWidth:  1,
+					BorderColor:  colFieldRim,
+					CornerRadius: 6,
+				},
+				Children: []core.Node{
+					statusDot(dotCol, 7),
+					core.Text{Content: pl.Name, Style: core.Style{FlexGrow: 1, FontSize: 14, Color: colText}},
+					core.Text{Content: stTxt, Style: core.Style{FontSize: 12, Color: stCol}},
+				},
+			})
+		}
 	}
 
 	subChSpecs := []struct {
@@ -484,8 +515,8 @@ func engineView(l *Launcher) core.Node {
 									}),
 								},
 							},
-							secondaryBtn("engine-dir-change", l.tr("更改", "Change"), nil, 36, func() {
-								l.Flash("选择新的位置…")
+							secondaryBtn("engine-dir-change", l.tr("选择目录", "Browse"), nil, 36, func() {
+								l.PickEngineDir()
 							}),
 						},
 					},

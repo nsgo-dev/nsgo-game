@@ -173,7 +173,18 @@ func libraryGridView(l *Launcher) core.Node {
 			},
 		})
 	}
-	children = append(children, core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 24}, Children: cards})
+	if len(cards) == 0 {
+		children = append(children, cardBox(core.View{
+			TestID: "lib-empty-state",
+			Style:  core.Style{Padding: core.Symmetric(36, 20), AlignItems: core.AlignCenter, Gap: 8},
+			Children: []core.Node{
+				core.Text{Content: l.tr("本地游戏库为空", "Local Game Library is empty"), Style: core.Style{FontSize: 15, FontWeight: 500, Color: colText}},
+				core.Text{Content: l.tr("在工作台创建、导入或发布项目后，本地可玩游戏会显示在这里。", "Create, import, or publish a local project in Workspace to launch it here."), Style: core.Style{FontSize: 13, Color: colMuted}},
+			},
+		}))
+	} else {
+		children = append(children, core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 24}, Children: cards})
+	}
 
 	return core.View{
 		TestID:   "view-library",

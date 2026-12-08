@@ -140,27 +140,34 @@ type Launcher struct {
 	copiedTarget string
 
 	// Library
-	games         []LibraryGame
-	libTab        string // "all", "installed", "mine", "fav"
-	openGameTitle string
-	justPublished string
-	dlDone        []DownloadRecord
+	games          []LibraryGame
+	gamesUsedBytes int64
+	libTab         string // "all", "installed", "mine", "fav"
+	openGameTitle  string
+	justPublished  string
+	dlDone         []DownloadRecord
 
-	// Profile
+	// Profile & Identity
 	profileTab     string // "works", "activity", "fav"
 	profileEditing bool
 	profileDraft   string
+	githubUser     string
 	activity       []ActivityItem
 
 	// Settings
-	setSection string // "general", "engine", "build", "kiln", "download", "account", "about"
-	updStatus  string // "idle", "busy", "done"
+	setSection        string // "general", "engine", "build", "kiln", "download", "account", "about"
+	updStatus         string // "idle", "busy", "done", "error"
+	latestGameVersion string
 
 	// Command palette, notifications, logs, toast
-	cmdQuery  string
-	notifRead bool
-	logs      []LogEntry
-	toast     string
+	cmdQuery      string
+	notifRead     bool
+	notifications []Notification
+	logs          []LogEntry
+	toast         string
+
+	// Live Git status cache (keyed by project ID)
+	gitStatuses map[string]GitRepoStatus
 
 	// Plugin system
 	pluginsByID            map[string]*registeredPlugin
@@ -235,6 +242,24 @@ func New(opts Options) *Launcher {
 	if opts.Hooks.RunKiln != nil {
 		hooks.RunKiln = opts.Hooks.RunKiln
 	}
+	if opts.Hooks.RunCommand != nil {
+		hooks.RunCommand = opts.Hooks.RunCommand
+	}
+	if opts.Hooks.RunGameTool != nil {
+		hooks.RunGameTool = opts.Hooks.RunGameTool
+	}
+	if opts.Hooks.InspectGit != nil {
+		hooks.InspectGit = opts.Hooks.InspectGit
+	}
+	if opts.Hooks.DetectIdentity != nil {
+		hooks.DetectIdentity = opts.Hooks.DetectIdentity
+	}
+	if opts.Hooks.CheckUpdate != nil {
+		hooks.CheckUpdate = opts.Hooks.CheckUpdate
+	}
+	if opts.Hooks.PickFolder != nil {
+		hooks.PickFolder = opts.Hooks.PickFolder
+	}
 	if opts.Hooks.LaunchDemo != nil {
 		hooks.LaunchDemo = opts.Hooks.LaunchDemo
 	}
@@ -289,6 +314,14 @@ func New(opts Options) *Launcher {
 	var initCachePresent bool
 	var initOpenProj, initPubProj, initImportPath string
 
+	var initGames []LibraryGame
+	var initGamesUsedBytes int64
+	var initActivity []ActivityItem
+	var initGitHubUser string
+	var initKilnScenePath string
+	var initKilnNodes []KilnNode
+	var initKilnMats []KilnMaterial
+
 	if opts.SeedDefaults {
 		initProjects = defaultProjects()
 		initEngines = defaultInstalledEngines()
@@ -313,6 +346,13 @@ func New(opts Options) *Launcher {
 		initOpenProj = "orbit"
 		initPubProj = "orbit"
 		initImportPath = "~/code/nsgo-game/examples/caverun"
+		initGames = defaultLibraryGames()
+		initGamesUsedBytes = 1800 * 1024 * 1024
+		initActivity = defaultActivity()
+		initGitHubUser = "haduki"
+		initKilnScenePath = "examples/pelican/pelican.scene.yaml"
+		initKilnNodes = defaultKilnNodes()
+		initKilnMats = defaultKilnMaterials()
 	} else {
 		initAvail = map[ReleaseChannel][]AvailableRelease{
 			ChannelStable:  nil,
@@ -345,9 +385,22 @@ func New(opts Options) *Launcher {
 				cfg.DefaultEngine = initEngines[0].ID
 			}
 		}
+		if hooks.DetectIdentity != nil {
+			ident := hooks.DetectIdentity()
+			if ident.Name != "" && cfg.ProfileName == "Haduki" {
+				cfg.ProfileName = ident.Name
+			}
+			if ident.Email != "" && cfg.ProfileEmail == "suzukaze.haduki@gmail.com" {
+				cfg.ProfileEmail = ident.Email
+			}
+			initGitHubUser = ident.GitHubUser
+		}
 		if opts.RepoDir != "" {
 			initImportPath = shortenHome(opts.RepoDir)
 		}
+		initKilnNodes = defaultKilnNodes()
+		initKilnMats = defaultKilnMaterials()
+		initKilnScenePath = ""
 	}
 
 	l := &Launcher{
@@ -383,16 +436,16 @@ func New(opts Options) *Launcher {
 		engineUsedBytes: initUsedBytes,
 		cacheBytes:      initCacheBytes,
 		cachePresent:    initCachePresent,
-		kilnScenePath:   "examples/pelican/pelican.scene.yaml",
-		kilnNodes:       defaultKilnNodes(),
-		kilnMaterials:   defaultKilnMaterials(),
+		kilnScenePath:   initKilnScenePath,
+		kilnNodes:       initKilnNodes,
+		kilnMaterials:   initKilnMats,
 		kilnOutputs:     defaultKilnOutputs(),
 		kilnSel:         "scene",
 		kilnShading:     "lit",
 		kilnCamera:      "scene",
 		kilnAzimuth:     60,
 		kilnFrame:       7,
-		kilnMatSel:      "feather",
+		kilnMatSel:      initKilnMats[0].ID,
 		demos:           defaultDemos(),
 		demoCat:         "全部",
 		templates:       templates,
@@ -402,15 +455,18 @@ func New(opts Options) *Launcher {
 		docVer:          "NSGo " + cfg.DefaultEngine,
 		curDocID:        "快速开始",
 		docTOCSec:       "s1",
-		games:           defaultLibraryGames(),
+		games:           initGames,
+		gamesUsedBytes:  initGamesUsedBytes,
 		libTab:          "all",
-		openGameTitle:   "Starburst",
+		openGameTitle:   "",
 		profileTab:      "works",
 		profileDraft:    cfg.ProfileName,
-		activity:        defaultActivity(),
+		githubUser:      initGitHubUser,
+		activity:        initActivity,
 		setSection:      "general",
 		updStatus:       "idle",
 		logs:            initLogs,
+		gitStatuses:     map[string]GitRepoStatus{},
 		pluginsByID:     map[string]*registeredPlugin{},
 		catalogPlugins:  defaultCatalogPlugins(),
 		pluginsTab:      "installed",
@@ -536,6 +592,11 @@ func New(opts Options) *Launcher {
 		l.openProjID = l.projects[0].ID
 		l.pubProjID = l.projects[0].ID
 		l.pubVer = l.projects[0].Version
+	}
+
+	// In real (non-seeded) mode, discover locally playable games from cfg.GamesDir and workspace projects.
+	if !opts.SeedDefaults {
+		l.games, l.gamesUsedBytes = DiscoverLocalGames(cfg.GamesDir, l.projects)
 	}
 
 	// Apply persisted favorites.
@@ -1445,6 +1506,11 @@ func (l *Launcher) StartBuild(projectID string, target TargetPlatform) {
 					Level: LogSuccess,
 				})
 				l.toast = pr.Name + " › " + PlatformName(target) + " 构建成功"
+				l.recordActivityLocked(pr.ID, pr.Name+" "+PlatformName(target)+" 构建成功", PlatformCode(target))
+				l.pushNotificationLocked("build-ok-"+pr.ID+"-"+finishAt, pr.Name+" "+PlatformName(target)+" 构建成功", finishAt, "ok", func() {
+					l.MarkAllNotificationsRead()
+					l.OpenProjectDetail(pr.ID)
+				})
 			} else {
 				pr.BuildStatus = BuildFailed
 				pr.BuildText = PlatformName(target) + " · 构建失败"
@@ -1454,6 +1520,16 @@ func (l *Launcher) StartBuild(projectID string, target TargetPlatform) {
 					Level: LogError,
 				})
 				l.toast = pr.Name + " › " + PlatformName(target) + " 构建失败"
+				l.recordActivityLocked(pr.ID, pr.Name+" "+PlatformName(target)+" 构建失败", errMsg)
+				l.pushNotificationLocked("build-fail-"+pr.ID+"-"+finishAt, pr.Name+" "+PlatformName(target)+" 构建失败", finishAt+" · 查看日志", "fail", func() {
+					l.mu.Lock()
+					l.notifRead = true
+					l.showNotif = false
+					l.showLog = true
+					s := l.bumpLocked()
+					l.mu.Unlock()
+					l.notify(s)
+				})
 			}
 			foundTgt := false
 			for i := range pr.Targets {
@@ -1905,6 +1981,10 @@ func (l *Launcher) CreateProject() error {
 		Targets:      tgts,
 	}
 	l.projects = append(l.projects, np)
+	if !l.seeded {
+		l.games, l.gamesUsedBytes = DiscoverLocalGames(l.cfg.GamesDir, l.projects)
+	}
+	l.recordActivityLocked(id, "创建了项目 "+name, projPath)
 	l.showNew = false
 	l.view = ViewProject
 	l.openProjID = id
@@ -2043,6 +2123,10 @@ func (l *Launcher) ConfirmImport() {
 		AccentColor: accent,
 		Targets:     tgts,
 	})
+	if !l.seeded {
+		l.games, l.gamesUsedBytes = DiscoverLocalGames(l.cfg.GamesDir, l.projects)
+	}
+	l.recordActivityLocked(id, "导入了项目 "+insp.Name, shortenHome(insp.Dir))
 	l.showImport = false
 	l.toast = "已导入 " + insp.Name
 	l.persistLocked()
@@ -2199,6 +2283,7 @@ func (l *Launcher) ConfirmPublish() {
 				Description: "已发布到本地游戏库的项目。",
 				Developer:   l.cfg.ProfileName,
 				Repo:        pr.Repo,
+				Path:        pr.Path,
 				Engine:      "NSGo " + pr.Engine,
 				Platforms:   "Web · Windows · macOS",
 				Version:     pr.Version,
@@ -2216,6 +2301,11 @@ func (l *Launcher) ConfirmPublish() {
 			Level: LogSuccess,
 		})
 		l.toast = pr.Name + " 已发布到本地游戏库"
+		l.recordActivityLocked(pr.ID, "发布了 "+pr.Name+" v"+pr.Version, pr.Path)
+		l.pushNotificationLocked("pub-"+pr.ID, pr.Name+" v"+pr.Version+" 发布完成", l.nowHM(), "ok", func() {
+			l.MarkAllNotificationsRead()
+			l.OpenGameDetail(pr.Name)
+		})
 		l.persistLocked()
 		s := l.bumpLocked()
 		l.mu.Unlock()
@@ -3770,7 +3860,7 @@ func (l *Launcher) SelectedGame() (LibraryGame, bool) {
 	return LibraryGame{}, false
 }
 
-// TriggerGameAction advances a Library game's state (play/stop/install/pause/resume/update/web).
+// TriggerGameAction launches/stops an installed local game, opens a web game, or handles download state.
 func (l *Launcher) TriggerGameAction(title string) {
 	l.mu.Lock()
 	idx := -1
@@ -3785,23 +3875,71 @@ func (l *Launcher) TriggerGameAction(title string) {
 		return
 	}
 	g := &l.games[idx]
+	gameID := g.ID
+	gameTitle := g.Title
 	launchFn := l.hooks.LaunchGame
+	stopFn := l.hooks.StopProcess
 	openURL := l.hooks.OpenURL
+	seeded := l.seeded
 	switch g.State {
 	case GameInstalled:
-		g.State = GameRunning
-		l.toast = g.Title + " 已启动"
 		gameCopy := *g
-		subs := l.bumpLocked()
 		l.mu.Unlock()
 		if launchFn != nil {
-			_ = launchFn(gameCopy)
+			onExit := func(exitErr error) {
+				l.mu.Lock()
+				for i := range l.games {
+					if l.games[i].ID == gameID {
+						l.games[i].State = GameInstalled
+						break
+					}
+				}
+				if exitErr != nil {
+					l.logs = append(l.logs, LogEntry{
+						Text:  fmt.Sprintf("%s  [game] %s exited: %v", l.nowHM(), gameTitle, exitErr),
+						Level: LogError,
+					})
+				}
+				s := l.bumpLocked()
+				l.mu.Unlock()
+				l.notify(s)
+			}
+			if err := launchFn(gameCopy, l.AppendLog, onExit); err != nil {
+				l.mu.Lock()
+				l.showLog = true
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s  [game] failed to launch %s: %v", l.nowHM(), gameTitle, err),
+					Level: LogError,
+				})
+				l.toast = fmt.Sprintf("%s %s：%v", l.trLocked("启动失败", "Failed to launch"), gameTitle, err)
+				s := l.bumpLocked()
+				l.mu.Unlock()
+				l.notify(s)
+				return
+			}
 		}
+		l.mu.Lock()
+		for i := range l.games {
+			if l.games[i].ID == gameID {
+				l.games[i].State = GameRunning
+				break
+			}
+		}
+		l.toast = gameTitle + " 已启动"
+		subs := l.bumpLocked()
+		l.mu.Unlock()
 		l.notify(subs)
 		return
 	case GameRunning:
 		g.State = GameInstalled
 		l.toast = g.Title + " 已停止"
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		if stopFn != nil {
+			_ = stopFn("game:" + gameID)
+		}
+		l.notify(subs)
+		return
 	case GameDownloading:
 		g.State = GamePaused
 		l.toast = "已暂停下载 " + g.Title
@@ -3809,26 +3947,45 @@ func (l *Launcher) TriggerGameAction(title string) {
 		g.State = GameDownloading
 		l.toast = "继续下载 " + g.Title
 	case GameNotInstalled:
+		if !seeded {
+			l.toast = l.trLocked("未配置远端游戏分发服务，请从本地项目构建并发布", "No remote game store backend configured; publish a local project instead")
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return
+		}
 		g.State = GameDownloading
 		if g.Progress == 0 {
 			g.Progress = 12
 		}
 		l.toast = "开始下载 " + g.Title
 	case GameUpdate:
+		if !seeded {
+			l.toast = l.trLocked("请重新构建本地项目以更新版本", "Rebuild your local project to update")
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return
+		}
 		g.State = GameInstalled
 		l.toast = g.Title + " 已更新到最新版本"
 	case GameWeb:
 		url := g.WebURL
 		if url == "" {
-			url = "orbit-academy.nsgo.games"
+			l.toast = l.trLocked("未配置网页版链接", "No web URL configured")
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return
 		}
-		l.toast = "已在浏览器中打开 " + url
-		subs := l.bumpLocked()
 		l.mu.Unlock()
 		if openURL != nil {
-			_ = openURL(url)
+			if err := openURL(url); err != nil {
+				l.Flash(l.tr("打开浏览器失败：", "Failed to open browser: ") + err.Error())
+				return
+			}
 		}
-		l.notify(subs)
+		l.Flash("已在浏览器中打开 " + url)
 		return
 	}
 	subs := l.bumpLocked()
@@ -4126,9 +4283,17 @@ func (l *Launcher) CacheSizeLabel() string {
 	return "0 B"
 }
 
-// ToggleWizConnect connects or disconnects the Wiz Games publishing integration.
+// ToggleWizConnect connects or disconnects the Wiz Games publishing integration (seeded/demo mode)
+// or informs the user honestly when no cloud publishing service is configured.
 func (l *Launcher) ToggleWizConnect() {
 	l.mu.Lock()
+	if !l.seeded {
+		l.toast = l.trLocked("Wiz Games 云服务尚未接入，当前支持本地构建与发布", "Wiz Games cloud publishing is not yet configured; local release builds are supported")
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
 	l.cfg.WizConnected = !l.cfg.WizConnected
 	if l.cfg.WizConnected {
 		l.toast = "已连接 Wiz Games，发布时可以直接上架"
@@ -4141,17 +4306,48 @@ func (l *Launcher) ToggleWizConnect() {
 	l.notify(subs)
 }
 
-// CheckLauncherUpdate checks for launcher updates in Settings -> About.
+// CheckLauncherUpdate checks for the latest github.com/nsgo-dev/game release via Hooks.CheckUpdate.
 func (l *Launcher) CheckLauncherUpdate() {
 	l.mu.Lock()
-	l.updStatus = "done"
-	l.toast = "已是最新版本"
+	checkFn := l.hooks.CheckUpdate
+	if checkFn == nil {
+		l.updStatus = "done"
+		l.toast = l.trLocked("已是最新版本", "Up to date")
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	l.updStatus = "busy"
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+
+	l.runAsync(func() {
+		latest, err := checkFn()
+		l.mu.Lock()
+		if err != nil {
+			l.updStatus = "error"
+			l.toast = l.trLocked("检查更新失败：", "Update check failed: ") + err.Error()
+		} else {
+			l.updStatus = "done"
+			l.latestGameVersion = latest
+			l.toast = l.trLocked("最新 NSGo Game 版本：", "Latest NSGo Game release: ") + latest
+		}
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+	})
 }
 
-// UpdateCheckStatus returns "idle", "busy", or "done".
+// LatestGameVersion returns the latest upstream NSGo Game version reported by CheckLauncherUpdate, or "".
+func (l *Launcher) LatestGameVersion() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.latestGameVersion
+}
+
+// UpdateCheckStatus returns "idle", "busy", "done", or "error".
 func (l *Launcher) UpdateCheckStatus() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -4159,6 +4355,332 @@ func (l *Launcher) UpdateCheckStatus() string {
 }
 
 // --- Account / Sign-in ---
+
+// GitHubUser returns the authenticated local GitHub CLI username detected from ~/.config/gh/hosts.yml, or "".
+func (l *Launcher) GitHubUser() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.githubUser
+}
+
+// IsSeeded reports whether the launcher was initialized with seeded sample fixtures for tests/demos.
+func (l *Launcher) IsSeeded() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seeded
+}
+
+// GamesUsedSizeLabel returns the formatted disk usage of locally discovered games under cfg.GamesDir.
+func (l *Launcher) GamesUsedSizeLabel() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return formatByteSize(l.gamesUsedBytes)
+}
+
+// SetGamesDir updates the local games installation directory, rescans local games, and persists launcher.yaml.
+func (l *Launcher) SetGamesDir(dir string) {
+	l.mu.Lock()
+	l.cfg.GamesDir = strings.TrimSpace(dir)
+	if !l.seeded {
+		l.games, l.gamesUsedBytes = DiscoverLocalGames(l.cfg.GamesDir, l.projects)
+	}
+	l.persistLocked()
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// PickEngineDir opens the native OS folder picker to update cfg.EngineDir and rescans local engines.
+func (l *Launcher) PickEngineDir() {
+	l.mu.Lock()
+	pickFn := l.hooks.PickFolder
+	cur := l.cfg.EngineDir
+	l.mu.Unlock()
+	if pickFn == nil {
+		l.Flash(l.tr("当前平台不支持系统目录选择器，请直接输入路径", "Native folder picker unavailable; type the path directly"))
+		return
+	}
+	l.runAsync(func() {
+		chosen, err := pickFn(l.tr("选择引擎安装目录", "Select Engine Directory"), cur)
+		if err != nil {
+			l.Flash(l.tr("未更改目录：", "Directory unchanged: ") + err.Error())
+			return
+		}
+		l.SetEngineDir(shortenHome(chosen))
+		l.RefreshEngines()
+	})
+}
+
+// PickGamesDir opens the native OS folder picker to update cfg.GamesDir and rescans local games.
+func (l *Launcher) PickGamesDir() {
+	l.mu.Lock()
+	pickFn := l.hooks.PickFolder
+	cur := l.cfg.GamesDir
+	l.mu.Unlock()
+	if pickFn == nil {
+		l.Flash(l.tr("当前平台不支持系统目录选择器，请直接输入路径", "Native folder picker unavailable; type the path directly"))
+		return
+	}
+	l.runAsync(func() {
+		chosen, err := pickFn(l.tr("选择游戏安装目录", "Select Games Directory"), cur)
+		if err != nil {
+			l.Flash(l.tr("未更改目录：", "Directory unchanged: ") + err.Error())
+			return
+		}
+		l.SetGamesDir(shortenHome(chosen))
+	})
+}
+
+// OpenKilnScene loads a real local `.scene.yaml` file on disk into the Kiln outliner and material inspector.
+func (l *Launcher) OpenKilnScene(path string) error {
+	nodes, mats, err := LoadKilnScene(path)
+	if err != nil {
+		l.Flash(l.tr("加载场景失败：", "Failed to load scene: ") + err.Error())
+		return err
+	}
+	l.mu.Lock()
+	l.kilnScenePath = shortenHome(expandHome(path))
+	l.kilnNodes = nodes
+	l.kilnMaterials = mats
+	l.kilnSel = nodes[0].ID
+	l.kilnMatSel = mats[0].ID
+	l.kilnIsolate = false
+	l.toast = l.trLocked("已加载场景：", "Loaded scene: ") + filepath.Base(path)
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+	return nil
+}
+
+// ImportKilnAsset runs real `kiln import <path>` via Hooks.RunKiln (or opens a folder/file error honestly).
+func (l *Launcher) ImportKilnAsset(path string) {
+	if strings.TrimSpace(path) == "" {
+		l.mu.Lock()
+		pickFn := l.hooks.PickFolder
+		l.mu.Unlock()
+		if pickFn != nil {
+			if chosen, err := pickFn(l.tr("选择要导入的模型目录", "Select Asset Folder"), ""); err == nil && chosen != "" {
+				path = chosen
+			}
+		}
+	}
+	if strings.TrimSpace(path) == "" {
+		l.Flash(l.tr("请提供本地 .glb / .gltf / .obj / .stl 文件路径", "Provide a local .glb / .gltf / .obj / .stl path"))
+		return
+	}
+	l.mu.Lock()
+	kilnFn := l.hooks.RunKiln
+	l.showLog = true
+	l.logs = append(l.logs, LogEntry{Text: fmt.Sprintf("%s  $ kiln import %s", l.nowHM(), path), Level: LogInfo})
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	l.runAsync(func() {
+		if kilnFn == nil {
+			l.Flash(l.tr("当前平台不支持 kiln CLI", "kiln CLI unavailable on this platform"))
+			return
+		}
+		if err := kilnFn([]string{"import", path}, l.AppendLog); err != nil {
+			l.AppendLog(LogError, "kiln import failed: "+err.Error())
+			l.Flash("kiln import 失败：" + err.Error())
+			return
+		}
+		l.AppendLog(LogSuccess, "kiln import ok: "+path)
+		l.Flash("kiln import 完成：" + filepath.Base(path))
+	})
+}
+
+// RunPluginCommand executes a real external CLI command on behalf of an enabled plugin, streaming output to the log drawer.
+func (l *Launcher) RunPluginCommand(pluginID, dir, name string, args []string, label string) {
+	l.mu.Lock()
+	runFn := l.hooks.RunCommand
+	l.showLog = true
+	l.logs = append(l.logs, LogEntry{
+		Text:  fmt.Sprintf("%s  [%s] $ %s %s", l.nowHM(), pluginID, name, strings.Join(args, " ")),
+		Level: LogInfo,
+	})
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	l.runAsync(func() {
+		if runFn == nil {
+			l.AppendLog(LogError, fmt.Sprintf("[%s] command execution unavailable on this platform", pluginID))
+			l.Flash(label + l.tr("：当前平台不支持执行外部命令", ": shell execution unavailable"))
+			return
+		}
+		if err := runFn(dir, name, args, l.AppendLog); err != nil {
+			l.AppendLog(LogError, fmt.Sprintf("[%s] %s failed: %v", pluginID, name, err))
+			l.Flash(fmt.Sprintf("%s 失败：%v", label, err))
+			return
+		}
+		l.AppendLog(LogSuccess, fmt.Sprintf("[%s] %s ok", pluginID, label))
+		l.Flash(label + l.tr(" 完成", " succeeded"))
+	})
+}
+
+// RunPluginGameTool executes a real `game <subcommand>` invocation on behalf of an enabled plugin.
+func (l *Launcher) RunPluginGameTool(pluginID, dir string, args []string, label string) {
+	l.mu.Lock()
+	runFn := l.hooks.RunGameTool
+	l.showLog = true
+	l.logs = append(l.logs, LogEntry{
+		Text:  fmt.Sprintf("%s  [%s] $ game %s", l.nowHM(), pluginID, strings.Join(args, " ")),
+		Level: LogInfo,
+	})
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	l.runAsync(func() {
+		if runFn == nil {
+			l.AppendLog(LogError, fmt.Sprintf("[%s] game CLI unavailable on this platform", pluginID))
+			l.Flash(label + l.tr("：当前平台不支持 game CLI", ": game CLI unavailable"))
+			return
+		}
+		if err := runFn(dir, args, l.AppendLog); err != nil {
+			l.AppendLog(LogError, fmt.Sprintf("[%s] game %s failed: %v", pluginID, strings.Join(args, " "), err))
+			l.Flash(fmt.Sprintf("%s 失败：%v", label, err))
+			return
+		}
+		l.AppendLog(LogSuccess, fmt.Sprintf("[%s] %s ok", pluginID, label))
+		l.Flash(label + l.tr(" 完成", " succeeded"))
+	})
+}
+
+// ProjectGitStatus returns the real Git branch and working-tree status for projectID (inspected via Hooks.InspectGit).
+func (l *Launcher) ProjectGitStatus(projectID string) GitRepoStatus {
+	l.mu.Lock()
+	if st, ok := l.gitStatuses[projectID]; ok {
+		l.mu.Unlock()
+		return st
+	}
+	p := l.findProjectLocked(projectID)
+	inspectFn := l.hooks.InspectGit
+	seeded := l.seeded
+	l.mu.Unlock()
+	if p == nil {
+		return GitRepoStatus{Error: "unknown project"}
+	}
+	if inspectFn == nil {
+		if seeded {
+			return GitRepoStatus{IsRepo: true, Branch: "main", DirtyCount: 0}
+		}
+		return GitRepoStatus{IsRepo: false}
+	}
+	st := inspectFn(p.Path)
+	if seeded && !st.IsRepo && st.Error != "" {
+		st = GitRepoStatus{IsRepo: true, Branch: "main", DirtyCount: 0}
+	}
+	l.mu.Lock()
+	l.gitStatuses[projectID] = st
+	l.mu.Unlock()
+	return st
+}
+
+// RefreshGitStatuses re-inspects the Git working-tree state of every workspace project.
+func (l *Launcher) RefreshGitStatuses() {
+	l.mu.Lock()
+	projs := make([]Project, len(l.projects))
+	copy(projs, l.projects)
+	inspectFn := l.hooks.InspectGit
+	seeded := l.seeded
+	l.mu.Unlock()
+	if inspectFn == nil {
+		return
+	}
+	l.runAsync(func() {
+		next := make(map[string]GitRepoStatus, len(projs))
+		for _, p := range projs {
+			st := inspectFn(p.Path)
+			if seeded && !st.IsRepo && st.Error != "" {
+				st = GitRepoStatus{IsRepo: true, Branch: "main", DirtyCount: 0}
+			}
+			next[p.ID] = st
+		}
+		l.mu.Lock()
+		l.gitStatuses = next
+		l.toast = l.trLocked("已刷新 Git 仓库状态", "Refreshed Git repository status")
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+	})
+}
+
+// RunGitFetchAll runs real `git fetch <remote>` across every workspace project that is a Git repository.
+func (l *Launcher) RunGitFetchAll(remote string) {
+	if strings.TrimSpace(remote) == "" {
+		remote = "origin"
+	}
+	l.mu.Lock()
+	projs := make([]Project, len(l.projects))
+	copy(projs, l.projects)
+	runFn := l.hooks.RunCommand
+	inspectFn := l.hooks.InspectGit
+	l.showLog = true
+	l.logs = append(l.logs, LogEntry{
+		Text:  fmt.Sprintf("%s  [git-workbench] $ git fetch %s (%d projects)", l.nowHM(), remote, len(projs)),
+		Level: LogInfo,
+	})
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	l.runAsync(func() {
+		okCount, failCount, skipped := 0, 0, 0
+		for _, p := range projs {
+			if inspectFn != nil {
+				st := inspectFn(p.Path)
+				if !st.IsRepo {
+					skipped++
+					continue
+				}
+			}
+			if runFn == nil {
+				skipped++
+				continue
+			}
+			if err := runFn(p.Path, "git", []string{"fetch", remote}, l.AppendLog); err != nil {
+				failCount++
+				l.AppendLog(LogError, fmt.Sprintf("[git-workbench] %s fetch %s failed: %v", p.Name, remote, err))
+			} else {
+				okCount++
+				l.AppendLog(LogSuccess, fmt.Sprintf("[git-workbench] %s fetch %s ok", p.Name, remote))
+			}
+		}
+		l.RefreshGitStatuses()
+		if failCount > 0 {
+			l.Flash(fmt.Sprintf("Git fetch 完成：成功 %d，失败 %d，跳过 %d", okCount, failCount, skipped))
+		} else if okCount == 0 {
+			l.Flash(l.tr("工作台没有可拉取的本地 Git 仓库", "No local Git repositories to fetch"))
+		} else {
+			l.Flash(fmt.Sprintf("已拉取 %d 个 Git 仓库的远端分支", okCount))
+		}
+	})
+}
+
+func (l *Launcher) recordActivityLocked(projectID, text, detail string) {
+	item := ActivityItem{
+		ProjectID: projectID,
+		Text:      text,
+		Detail:    detail,
+		When:      l.nowHM(),
+	}
+	l.activity = append([]ActivityItem{item}, l.activity...)
+	if len(l.activity) > 50 {
+		l.activity = l.activity[:50]
+	}
+}
+
+func (l *Launcher) pushNotificationLocked(id, title, meta, tone string, action func()) {
+	l.notifRead = false
+	n := Notification{ID: id, Title: title, Meta: meta, Tone: tone, Read: false, Action: action}
+	l.notifications = append([]Notification{n}, l.notifications...)
+	if len(l.notifications) > 30 {
+		l.notifications = l.notifications[:30]
+	}
+}
 
 // SignedIn reports whether the user is signed into their NSGo account.
 func (l *Launcher) SignedIn() bool {
@@ -4207,8 +4729,40 @@ func (l *Launcher) ToggleSignIn() {
 	l.notify(subs)
 }
 
-// SignInWithGitHub completes the GitHub sign-in flow.
+// SignInWithGitHub reads the authenticated local GitHub CLI session (or signs in directly in seeded test mode).
 func (l *Launcher) SignInWithGitHub() {
+	l.mu.Lock()
+	seeded := l.seeded
+	detectFn := l.hooks.DetectIdentity
+	l.mu.Unlock()
+
+	if !seeded && detectFn != nil {
+		ident := detectFn()
+		l.mu.Lock()
+		if ident.GitHubUser == "" {
+			l.toast = l.trLocked("未检测到 GitHub CLI 登录，请先在终端运行 gh auth login", "GitHub CLI not signed in; run `gh auth login` first")
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return
+		}
+		l.githubUser = ident.GitHubUser
+		l.signedIn = true
+		l.signStep = ""
+		if ident.Name != "" {
+			l.cfg.ProfileName = ident.Name
+		}
+		if ident.Email != "" {
+			l.cfg.ProfileEmail = ident.Email
+		}
+		l.toast = l.trLocked("已通过 GitHub CLI 识别账号 ", "Signed in via GitHub CLI as ") + ident.GitHubUser
+		l.persistLocked()
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+
 	l.mu.Lock()
 	l.signedIn = true
 	l.signStep = ""
@@ -4392,11 +4946,20 @@ func (l *Launcher) MarkAllNotificationsRead() {
 	l.notify(subs)
 }
 
-// Notifications returns the current notification entries.
+// Notifications returns real event notifications (or seeded sample notifications in SeedDefaults mode).
 func (l *Launcher) Notifications() []Notification {
 	l.mu.Lock()
 	read := l.notifRead
+	seeded := l.seeded
+	realNotifs := make([]Notification, len(l.notifications))
+	copy(realNotifs, l.notifications)
 	l.mu.Unlock()
+	if !seeded {
+		for i := range realNotifs {
+			realNotifs[i].Read = read
+		}
+		return realNotifs
+	}
 	return []Notification{
 		{
 			ID: "rc3", Title: "NSGo Game v0.4.0-rc.3 发布（RC）", Meta: "12 月 4 日 · 星环学院正在使用", Tone: "accent", Read: read,

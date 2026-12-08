@@ -127,32 +127,39 @@ func profileView(l *Launcher) core.Node {
 	switch activeTab {
 	case "activity":
 		acts := l.Activity()
-		rows := make([]core.Node, 0, len(acts))
-		for _, a := range acts {
-			rows = append(rows, core.View{
-				Style: core.Style{
-					Direction:   core.Row,
-					AlignItems:  core.AlignStart,
-					Padding:     core.Symmetric(12, 16),
-					Gap:         12,
-					Background:  colSurface,
-					Borders:     core.Edges{Bottom: 1},
-					BorderColor: colRowBorder,
-				},
-				Children: []core.Node{
-					projectIcon(a.ProjectID, a.ProjectID, 0x2563EB, 28, 6),
-					core.View{
-						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
-						Children: []core.Node{
-							core.Text{Content: a.Text, Style: core.Style{FontSize: 13, Color: colText}},
-							core.Text{Content: a.Detail, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
-						},
+		if len(acts) == 0 {
+			tabContent = core.Text{
+				Content: l.tr("暂无动态记录。创建、构建或发布项目后会显示在这里。", "No activity yet. Creating, building, or publishing projects will appear here."),
+				Style:   core.Style{FontSize: 13, Color: colMuted},
+			}
+		} else {
+			rows := make([]core.Node, 0, len(acts))
+			for _, a := range acts {
+				rows = append(rows, core.View{
+					Style: core.Style{
+						Direction:   core.Row,
+						AlignItems:  core.AlignStart,
+						Padding:     core.Symmetric(12, 16),
+						Gap:         12,
+						Background:  colSurface,
+						Borders:     core.Edges{Bottom: 1},
+						BorderColor: colRowBorder,
 					},
-					core.Text{Content: a.When, Style: core.Style{FontSize: 12, Color: colMuted}},
-				},
-			})
+					Children: []core.Node{
+						projectIcon(a.ProjectID, a.ProjectID, 0x2563EB, 28, 6),
+						core.View{
+							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
+							Children: []core.Node{
+								core.Text{Content: a.Text, Style: core.Style{FontSize: 13, Color: colText}},
+								core.Text{Content: a.Detail, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
+							},
+						},
+						core.Text{Content: a.When, Style: core.Style{FontSize: 12, Color: colMuted}},
+					},
+				})
+			}
+			tabContent = cardBox(rows...)
 		}
-		tabContent = cardBox(rows...)
 	case "fav":
 		if len(favGames) == 0 {
 			tabContent = core.Text{
@@ -189,74 +196,80 @@ func profileView(l *Launcher) core.Node {
 			tabContent = core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 16}, Children: cards}
 		}
 	default:
-		workMeta := map[string]struct{ desc, play, url string }{
-			"orbit":   {"二次元魔法学院里的俯视角竞技场生存游戏，法器自动环绕出击。", l.tr("网页版", "Web"), "orbit-academy.nsgo.games"},
-			"sandial": {"横版肉鸽动作：被时间残响困住的拾遗者，一遍遍横穿干涸的大陆。", l.tr("开始游戏", "Play"), ""},
-			"ember":   {"十二分钟的类幸存者：在灰烬森林里守住最后一簇余烬，活到天亮。", l.tr("开始游戏", "Play"), ""},
-		}
-		var cards []core.Node
-		for _, p := range projects {
-			m, ok := workMeta[p.ID]
-			if !ok {
-				continue
+		if len(projects) == 0 {
+			tabContent = core.Text{
+				Content: l.tr("工作台还没有项目，先新建或导入一个项目。", "No projects in workspace yet. Create or import a project first."),
+				Style:   core.Style{FontSize: 13, Color: colMuted},
 			}
-			proj := p
-			meta := m
-			cards = append(cards, core.View{
-				TestID: "profile-work-" + proj.ID,
-				Style: core.Style{
-					Width:        core.Pt(320),
-					Background:   colSurface,
-					BorderWidth:  1,
-					BorderColor:  colCardBorder,
-					CornerRadius: 8,
-					Overflow:     core.Hidden,
-				},
-				Children: []core.Node{
-					coverArtCanvas(proj.ID, proj.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pt(165)}),
-					core.View{
-						Style: core.Style{Padding: core.Symmetric(12, 14), Gap: 4},
-						Children: []core.Node{
-							core.View{
-								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-								Children: []core.Node{
-									projectIcon(proj.ID, proj.Name, proj.AccentColor, 20, 5),
-									core.Text{Content: proj.Name, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-								},
-							},
-							core.Text{Content: meta.desc, Style: core.Style{FontSize: 13, LineHeight: 19, Color: colSecondary}},
-							core.Text{Content: fmt.Sprintf("nsgo-dev/%s · NSGo %s", proj.Repo, proj.Engine), Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
-						},
+		} else {
+			var cards []core.Node
+			for _, p := range projects {
+				proj := p
+				isApp := proj.Kind.Effective() == ProjectKindApp
+				openLbl := l.tr("打开编辑器", "Open Editor")
+				runLbl := l.tr("运行", "Run")
+				if isApp {
+					openLbl = l.tr("查看详情", "Details")
+					if proj.DevRunning {
+						runLbl = l.tr("停止", "Stop")
+					}
+				}
+				cards = append(cards, core.View{
+					TestID: "profile-work-" + proj.ID,
+					Style: core.Style{
+						Width:        core.Pt(320),
+						Background:   colSurface,
+						BorderWidth:  1,
+						BorderColor:  colCardBorder,
+						CornerRadius: 8,
+						Overflow:     core.Hidden,
 					},
-					core.View{
-						Style: core.Style{Direction: core.Row, Padding: core.Edges{Left: 14, Right: 14, Bottom: 14}, Gap: 8},
-						Children: []core.Node{
-							core.View{
-								Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
-								Children: []core.Node{
-									secondaryBtn("profile-open-"+proj.ID, l.tr("打开项目", "Open Project"), nil, 32, func() {
-										l.OpenProjectInEditor(proj.ID)
-									}),
+					Children: []core.Node{
+						coverArtCanvas(proj.ID, proj.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pt(165)}),
+						core.View{
+							Style: core.Style{Padding: core.Symmetric(12, 14), Gap: 4},
+							Children: []core.Node{
+								core.View{
+									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+									Children: []core.Node{
+										projectIcon(proj.ID, proj.Name, proj.AccentColor, 20, 5),
+										core.Text{Content: proj.Name, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+									},
 								},
-							},
-							core.View{
-								Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
-								Children: []core.Node{
-									primaryBtn("profile-play-"+proj.ID, meta.play, nil, 32, func() {
-										if meta.url != "" {
-											l.OpenURL(meta.url)
-										} else {
-											l.Flash(proj.Name + " 已启动")
-										}
-									}),
-								},
+								core.Text{Content: proj.Path, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary, TextOverflow: core.EllipsizeTail}},
+								core.Text{Content: fmt.Sprintf("%s · NSGo %s", proj.SDK, proj.Engine), Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
 							},
 						},
+						core.View{
+							Style: core.Style{Direction: core.Row, Padding: core.Edges{Left: 14, Right: 14, Bottom: 14}, Gap: 8},
+							Children: []core.Node{
+								core.View{
+									Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
+									Children: []core.Node{
+										secondaryBtn("profile-open-"+proj.ID, openLbl, nil, 32, func() {
+											if isApp {
+												l.OpenProjectDetail(proj.ID)
+											} else {
+												l.OpenProjectInEditor(proj.ID)
+											}
+										}),
+									},
+								},
+								core.View{
+									Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
+									Children: []core.Node{
+										primaryBtn("profile-play-"+proj.ID, runLbl, nil, 32, func() {
+											l.ToggleAppDev(proj.ID)
+										}),
+									},
+								},
+							},
+						},
 					},
-				},
-			})
+				})
+			}
+			tabContent = core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 16}, Children: cards}
 		}
-		tabContent = core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 16}, Children: cards}
 	}
 
 	return core.View{
@@ -296,8 +309,16 @@ func profileView(l *Launcher) core.Node {
 						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 6},
 						Children: []core.Node{
 							nameBlock,
-							core.Text{Content: cfg.ProfileEmail + " · " + l.tr("东京", "Tokyo"), Style: core.Style{FontSize: 13, Color: colSecondary}},
-							core.Text{Content: l.tr("GitHub 已关联 nsgo-dev · ", "GitHub linked to nsgo-dev · ") + wizTxt, Style: core.Style{FontSize: 13, Color: colMuted}},
+							core.Text{Content: cfg.ProfileEmail, Style: core.Style{FontSize: 13, Color: colSecondary}},
+							core.Text{
+								Content: func() string {
+									if gh := l.GitHubUser(); gh != "" {
+										return "GitHub @" + gh + " · " + wizTxt
+									}
+									return l.tr("未关联 GitHub CLI · ", "GitHub CLI not linked · ") + wizTxt
+								}(),
+								Style: core.Style{FontSize: 13, Color: colMuted},
+							},
 						},
 					},
 					core.View{

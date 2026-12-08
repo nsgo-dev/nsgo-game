@@ -249,3 +249,213 @@ func formatByteSize(n int64) string {
 		return fmt.Sprintf("%d B", n)
 	}
 }
+
+// LoadKilnScene parses a local `.scene.yaml` / `.yaml` scene file on disk into Kiln outliner
+// nodes and PBR material swatches so the Modeling workspace reflects real project assets.
+func LoadKilnScene(path string) ([]KilnNode, []KilnMaterial, error) {
+	exp := expandHome(strings.TrimSpace(path))
+	if exp == "" {
+		return nil, nil, fmt.Errorf("launcher: scene path is empty")
+	}
+	data, err := os.ReadFile(exp)
+	if err != nil {
+		return nil, nil, err
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, nil, fmt.Errorf("launcher: parse scene %s: %w", path, err)
+	}
+	nodes := []KilnNode{{
+		ID:    "scene",
+		Label: filepath.Base(exp),
+		Depth: 0,
+		Kind:  "scene",
+		Props: [][2]string{{"file", filepath.Base(exp)}},
+	}}
+	var mats []KilnMaterial
+	// Support both Kiln-style `objects` / `nodes` / `entities` and NSGo `sceneformat` YAML trees.
+	for _, key := range []string{"objects", "nodes", "entities", "children"} {
+		if rawList, ok := doc[key].([]any); ok {
+			for i, item := range rawList {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				id := stringField(m, "id")
+				if id == "" {
+					id = stringField(m, "name")
+				}
+				if id == "" {
+					id = fmt.Sprintf("node-%d", i+1)
+				}
+				kind := stringField(m, "kind")
+				if kind == "" {
+					kind = stringField(m, "type")
+				}
+				if kind == "" {
+					kind = "object"
+				}
+				var props [][2]string
+				if t := stringField(m, "tag"); t != "" {
+					props = append(props, [2]string{"tag", t})
+				}
+				if mat := stringField(m, "material"); mat != "" {
+					props = append(props, [2]string{"material", mat})
+				}
+				nodes = append(nodes, KilnNode{
+					ID:      id,
+					Label:   id,
+					Depth:   1,
+					Kind:    kind,
+					Isolate: id,
+					Props:   props,
+				})
+			}
+		}
+	}
+	if rawMats, ok := doc["materials"].(map[string]any); ok {
+		for name, raw := range rawMats {
+			m, _ := raw.(map[string]any)
+			bc := stringField(m, "baseColor")
+			if bc == "" {
+				bc = "#8B95A5"
+			}
+			rough := stringField(m, "roughness")
+			if rough == "" {
+				rough = "0.5"
+			}
+			metal := stringField(m, "metallic")
+			if metal == "" {
+				metal = "0.0"
+			}
+			mats = append(mats, KilnMaterial{
+				ID:        strings.ToLower(name),
+				Name:      name,
+				BaseColor: bc,
+				ColorHex:  parseHexColorOrDefault(bc, 0x8B95A5),
+				Roughness: rough,
+				Metallic:  metal,
+			})
+		}
+	}
+	if len(mats) == 0 {
+		mats = []KilnMaterial{{ID: "default", Name: "Default", BaseColor: "#9BA3B0", ColorHex: 0x9BA3B0, Roughness: "0.5", Metallic: "0.0"}}
+	}
+	nodes[0].Props = append(nodes[0].Props, [2]string{"objects", fmt.Sprintf("%d", len(nodes)-1)})
+	return nodes, mats, nil
+}
+
+func stringField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	return strings.TrimSpace(fmt.Sprint(v))
+}
+
+func parseHexColorOrDefault(s string, fallback uint32) uint32 {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if len(s) != 6 {
+		return fallback
+	}
+	var out uint32
+	if _, err := fmt.Sscanf(s, "%06x", &out); err != nil {
+		return fallback
+	}
+	return out
+}
+
+// DiscoverLocalGames scans gamesDir (and optional workspace projects) for locally playable games.
+func DiscoverLocalGames(gamesDir string, projects []Project) ([]LibraryGame, int64) {
+	var out []LibraryGame
+	seen := map[string]bool{}
+	var totalBytes int64
+
+	// 1. Scan gamesDir for installed game folders / .app bundles.
+	if exp := expandHome(strings.TrimSpace(gamesDir)); exp != "" {
+		if entries, err := os.ReadDir(exp); err == nil {
+			for _, ent := range entries {
+				full := filepath.Join(exp, ent.Name())
+				if ent.IsDir() {
+					if strings.HasSuffix(strings.ToLower(ent.Name()), ".app") {
+						title := strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
+						id := strings.ToLower(strings.ReplaceAll(title, " ", "-"))
+						if !seen[id] {
+							seen[id] = true
+							out = append(out, LibraryGame{
+								ID:          id,
+								Title:       title,
+								Description: "本地已安装的应用程序包。",
+								Path:        shortenHome(full),
+								Platforms:   "macOS",
+								State:       GameInstalled,
+								AccentColor: 0x3B82F6,
+							})
+						}
+					} else if insp, err := InspectProjectDir(full); err == nil && (insp.HasGameYAML || insp.HasNSGoYAML) {
+						id := strings.ToLower(strings.ReplaceAll(insp.Name, " ", "-"))
+						if !seen[id] {
+							seen[id] = true
+							out = append(out, LibraryGame{
+								ID:          id,
+								Title:       insp.Name,
+								Description: "本地目录中的 NSGo 游戏项目。",
+								Repo:        filepath.Base(full),
+								Path:        shortenHome(full),
+								Engine:      "NSGo " + insp.EngineVer,
+								Version:     insp.Version,
+								State:       GameInstalled,
+								AccentColor: 0x10B981,
+							})
+						}
+					}
+					totalBytes += dirSizeBytesPortable(full)
+				}
+			}
+		}
+	}
+
+	// 2. Include local game projects from the workspace that exist on disk.
+	for _, p := range projects {
+		if p.Kind.Effective() != ProjectKindGame {
+			continue
+		}
+		if _, err := os.Stat(expandHome(p.Path)); err != nil {
+			continue
+		}
+		if seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		out = append(out, LibraryGame{
+			ID:          p.ID,
+			Title:       p.Name,
+			Description: "工作台中的本地 NSGo 游戏项目，点击可直接通过 nsgo dev 启动。",
+			Repo:        p.Repo,
+			Path:        p.Path,
+			Engine:      "NSGo " + p.Engine,
+			Version:     p.Version,
+			Mine:        true,
+			State:       GameInstalled,
+			AccentColor: p.AccentColor,
+		})
+	}
+	return out, totalBytes
+}
+
+func dirSizeBytesPortable(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, ierr := d.Info(); ierr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}

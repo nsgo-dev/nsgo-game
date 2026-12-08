@@ -1321,13 +1321,23 @@ func pluginFromInspection(insp *PluginInspection) Plugin {
 		}
 		for _, ma := range insp.Manifest.ProjectActions {
 			act := ma
+			hasShell := slices.Contains(p.Permissions, PermShell)
 			p.ProjectActions = append(p.ProjectActions, PluginProjectAction{
 				ID:    p.ID + "." + act.ID,
 				Label: act.Label,
 				Run: func(l *Launcher, proj Project) {
-					cmdLine := act.Command
+					cmdLine := strings.TrimSpace(act.Command)
 					if cmdLine == "" {
-						cmdLine = act.Label
+						l.AppendLog(LogInfo, fmt.Sprintf("[plugin:%s] (%s) %s", p.ID, proj.Name, act.Label))
+						l.Flash(fmt.Sprintf("%s · %s", proj.Name, act.Label))
+						return
+					}
+					if hasShell {
+						fields := strings.Fields(cmdLine)
+						if len(fields) > 0 {
+							l.RunPluginCommand(p.ID, proj.Path, fields[0], fields[1:], proj.Name+" · "+act.Label)
+							return
+						}
 					}
 					l.AppendLog(LogInfo, fmt.Sprintf("[plugin:%s] (%s) %s", p.ID, proj.Name, cmdLine))
 					l.Flash(fmt.Sprintf("%s · %s", proj.Name, act.Label))
@@ -1412,8 +1422,7 @@ func DefaultBuiltinPlugins() []Plugin {
 						if remote == "" {
 							remote = "origin"
 						}
-						l.AppendLog(LogInfo, fmt.Sprintf("[git-workbench] git fetch %s (%d projects)", remote, len(l.Projects())))
-						l.Flash(l.tr("已同步全部项目远端分支状态", "Fetched remote status for all projects"))
+						l.RunGitFetchAll(remote)
 					},
 				},
 			},
@@ -1422,12 +1431,7 @@ func DefaultBuiltinPlugins() []Plugin {
 					ID:    "git-workbench.status",
 					Label: "Git 状态",
 					Run: func(l *Launcher, proj Project) {
-						remote := l.PluginSetting("git-workbench", "remote")
-						if remote == "" {
-							remote = "origin"
-						}
-						l.AppendLog(LogSuccess, fmt.Sprintf("[git-workbench] %s (%s): branch main · clean (%s)", proj.Name, proj.Path, remote))
-						l.Flash(proj.Name + l.tr("：工作区干净（main）", ": working tree clean (main)"))
+						l.RunPluginCommand("git-workbench", proj.Path, "git", []string{"status", "-sb"}, proj.Name+" · Git 状态")
 					},
 				},
 			},
@@ -1473,9 +1477,7 @@ func DefaultBuiltinPlugins() []Plugin {
 					Subtitle: "game steam actions",
 					Run: func(l *Launcher) {
 						proj := l.SelectedProject()
-						branch := l.PluginSetting("steam-packager", "branch")
-						l.AppendLog(LogSuccess, fmt.Sprintf("[steam-packager] game steam actions (%s, branch=%s) ok", proj.Name, branch))
-						l.Flash(proj.Name + l.tr("：已检查 Steam VDF 清单", ": checked Steam VDF manifest"))
+						l.RunPluginGameTool("steam-packager", proj.Path, []string{"steam", "actions"}, proj.Name+" · Steam VDF")
 					},
 				},
 			},
@@ -1484,8 +1486,7 @@ func DefaultBuiltinPlugins() []Plugin {
 					ID:    "steam-packager.check",
 					Label: "Steam 打包检查",
 					Run: func(l *Launcher, proj Project) {
-						l.AppendLog(LogInfo, fmt.Sprintf("[steam-packager] checking Steam depot config for %s", proj.Name))
-						l.Flash(proj.Name + l.tr("：Steam 打包检查通过", ": Steam packaging check passed"))
+						l.RunPluginGameTool("steam-packager", proj.Path, []string{"check"}, proj.Name+" · Steam 打包检查")
 					},
 				},
 			},
@@ -1524,8 +1525,7 @@ func defaultCatalogPlugins() []CatalogPlugin {
 							Run: func(l *Launcher) {
 								proj := l.SelectedProject()
 								ch := l.PluginSetting("itch-butler", "channel")
-								l.AppendLog(LogSuccess, fmt.Sprintf("[itch-butler] butler push %s/dist %s:%s", proj.Path, proj.Repo, ch))
-								l.Flash(fmt.Sprintf("%s → itch.io (%s)", proj.Name, ch))
+								l.RunPluginCommand("itch-butler", proj.Path, "butler", []string{"push", "dist", proj.Repo + ":" + ch}, proj.Name+" → itch.io")
 							},
 						},
 					},
@@ -1535,8 +1535,7 @@ func defaultCatalogPlugins() []CatalogPlugin {
 							Label: "推送 itch.io",
 							Run: func(l *Launcher, proj Project) {
 								ch := l.PluginSetting("itch-butler", "channel")
-								l.AppendLog(LogSuccess, fmt.Sprintf("[itch-butler] queued butler push for %s (%s)", proj.Name, ch))
-								l.Flash(fmt.Sprintf("%s：%s", proj.Name, l.tr("已推送到 itch.io", "pushed to itch.io")))
+								l.RunPluginCommand("itch-butler", proj.Path, "butler", []string{"push", "dist", proj.Repo + ":" + ch}, proj.Name+" → itch.io")
 							},
 						},
 					},
@@ -1610,12 +1609,15 @@ func defaultCatalogPlugins() []CatalogPlugin {
 					Commands: []PluginCommand{
 						{
 							ID:       "kiln-blender-sync.export",
-							Title:    "Kiln：从 Blender 重新导出当前场景 glTF",
+							Title:    "Kiln：检测 Blender 并校验当前场景",
 							Subtitle: "插件 · kiln-blender-sync",
 							Run: func(l *Launcher) {
 								bin := l.PluginSetting("kiln-blender-sync", "blenderBin")
-								l.AppendLog(LogSuccess, fmt.Sprintf("[kiln-blender-sync] %s --background --python export_glb.py && kiln check", bin))
-								l.Flash(l.tr("已同步 Blender glTF 并执行 kiln check", "Synced Blender glTF and ran kiln check"))
+								if bin == "" {
+									bin = "blender"
+								}
+								proj := l.SelectedProject()
+								l.RunPluginCommand("kiln-blender-sync", proj.Path, bin, []string{"--version"}, "Blender 桥接检查")
 							},
 						},
 					},
@@ -1647,8 +1649,7 @@ func defaultCatalogPlugins() []CatalogPlugin {
 							Subtitle: "插件 · perf-profiler",
 							Run: func(l *Launcher) {
 								proj := l.SelectedProject()
-								l.AppendLog(LogSuccess, fmt.Sprintf("[perf-profiler] game size -kind wasm %s: 3.1 MB / 8.0 MB (pass)", proj.Name))
-								l.Flash(proj.Name + l.tr("：Wasm 包体 3.1 MB，符合预算", ": Wasm size 3.1 MB, within budget"))
+								l.RunPluginGameTool("perf-profiler", proj.Path, []string{"size"}, proj.Name+" · game size")
 							},
 						},
 					},
@@ -1656,10 +1657,10 @@ func defaultCatalogPlugins() []CatalogPlugin {
 						{
 							ID:   "perf-profiler.budget",
 							Tone: "accent",
-							Text: func(l *Launcher) string { return "Size OK" },
+							Text: func(l *Launcher) string { return "game size" },
 							OnPress: func(l *Launcher) {
-								l.AppendLog(LogInfo, "[perf-profiler] size budget check passed across desktop and web")
-								l.Flash(l.tr("包体预算状态正常", "Package size budget healthy"))
+								proj := l.SelectedProject()
+								l.RunPluginGameTool("perf-profiler", proj.Path, []string{"size"}, proj.Name+" · game size")
 							},
 						},
 					},

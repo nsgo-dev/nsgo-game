@@ -74,10 +74,21 @@ func defineLauncher(a *app, fs *flag.FlagSet) func() error {
 					}
 					return targetDir, nil
 				}
+				tplID := req.TemplateID
+				knownTpl := false
+				for _, pt := range projectTemplates {
+					if pt.name == tplID {
+						knownTpl = true
+						break
+					}
+				}
+				if !knownTpl {
+					tplID = "starter"
+				}
 				if err := createProject(createProjectOptions{
 					dir:      targetDir,
 					name:     req.Name,
-					template: req.TemplateID,
+					template: tplID,
 				}, &outBuf, &errBuf); err != nil {
 					if msg := strings.TrimSpace(errBuf.String()); msg != "" {
 						return "", fmt.Errorf("%w: %s", err, msg)

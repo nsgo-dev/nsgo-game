@@ -339,6 +339,7 @@ type LibraryGame struct {
 	Description string
 	Developer   string
 	Repo        string
+	Path        string // local directory or executable path for launching installed games
 	Engine      string
 	Platforms   string
 	Version     string
@@ -509,6 +510,28 @@ type EngineDiscovery struct {
 	CacheBytes int64
 }
 
+// GitRepoStatus summarizes the real Git working tree state of a local project directory.
+type GitRepoStatus struct {
+	// IsRepo reports whether the directory is inside a Git repository.
+	IsRepo bool
+	// Branch is the checked-out Git branch or short commit hash.
+	Branch string
+	// DirtyCount is the number of modified/untracked files reported by `git status --porcelain`.
+	DirtyCount int
+	// Error holds any inspection error when the path does not exist or git failed.
+	Error string
+}
+
+// LocalIdentity summarizes the developer identity detected from local git / gh CLI configuration.
+type LocalIdentity struct {
+	// Name is the local `git config user.name` value, if configured.
+	Name string
+	// Email is the local `git config user.email` value, if configured.
+	Email string
+	// GitHubUser is the authenticated `gh` CLI login, if signed in.
+	GitHubUser string
+}
+
 // Hooks lets callers (such as gamecli or tests) plug in real CLI/OS integrations.
 type Hooks struct {
 	// Now overrides time.Now for deterministic timestamps in tests.
@@ -545,10 +568,22 @@ type Hooks struct {
 	RunDoctor func(logf func(LogLevel, string)) error
 	// RunKiln runs a `kiln` command (or `game render` fallback) and writes output lines to logf.
 	RunKiln func(args []string, logf func(LogLevel, string)) error
+	// RunCommand runs an external CLI command in dir and streams output to logf (used by plugins such as git, butler, blender).
+	RunCommand func(dir, name string, args []string, logf func(LogLevel, string)) error
+	// RunGameTool runs a `game` subcommand (such as `steam`, `size`, `check`) in dir and streams output to logf.
+	RunGameTool func(dir string, args []string, logf func(LogLevel, string)) error
+	// InspectGit reads the real Git branch and dirty count of a project directory.
+	InspectGit func(dir string) GitRepoStatus
+	// DetectIdentity reads local developer identity from git config and gh CLI auth status.
+	DetectIdentity func() LocalIdentity
+	// CheckUpdate queries the latest released version of github.com/nsgo-dev/game.
+	CheckUpdate func() (string, error)
+	// PickFolder opens a native OS directory picker dialog and returns the selected path.
+	PickFolder func(title, initial string) (string, error)
 	// LaunchDemo launches an example project directory via `go tool nsgo dev`.
 	LaunchDemo func(id, demoDir string, logf func(LogLevel, string), onExit func(error)) error
-	// LaunchGame runs a library game or opens its web URL.
-	LaunchGame func(game LibraryGame) error
+	// LaunchGame runs a library game (local executable, `nsgo dev`, or web URL) and invokes onExit when a local process exits.
+	LaunchGame func(game LibraryGame, logf func(LogLevel, string), onExit func(error)) error
 	// ClearCache cleans downloaded build/module caches and returns freed bytes.
 	ClearCache func(logf func(LogLevel, string)) (int64, error)
 	// RevealPath opens a directory in the OS file manager (Finder / Explorer / xdg-open).

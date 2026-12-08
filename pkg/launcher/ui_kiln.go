@@ -75,7 +75,7 @@ func kilnView(l *Launcher) core.Node {
 			},
 			Children: []core.Node{
 				core.Text{Content: l.tr("大纲", "Outliner"), Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText}},
-				core.Text{Content: l.tr("120 个对象", "120 objects"), Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+				core.Text{Content: fmt.Sprintf(l.tr("%d 个节点", "%d nodes"), len(ks.Nodes)), Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
 			},
 		},
 		ui.ScrollView{
@@ -535,7 +535,7 @@ func kilnView(l *Launcher) core.Node {
 						Style: core.Style{Direction: core.Row, Gap: 8},
 						Children: []core.Node{
 							outlineBtn("kiln-import-btn", l.tr("导入 glb / obj / stl", "Import glb / obj / stl"), colBody, colFieldRim, 32, func() {
-								l.Flash("kiln import：选择 .glb / .gltf / .obj / .stl 文件")
+								l.ImportKilnAsset("")
 							}),
 							primaryBtn("kiln-new-asset-btn", l.tr("新建资产", "New Asset"), nil, 32, func() {
 								l.ToggleKilnInitMenu()

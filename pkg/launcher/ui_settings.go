@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -83,8 +84,8 @@ func settingsView(l *Launcher) core.Node {
 				}),
 			settingsRow(l.tr("自动安装引擎更新", "Auto-install engine updates"), l.tr("只在没有项目正在构建时安装，不会改动项目锁定的版本", "Installs when idle without changing locked project versions"),
 				ui.Switch{TestID: "settings-sw-autoupdate", Checked: func() bool { return cfg.AutoUpdateEngine }, OnChange: func(bool) { l.ToggleSettingSwitch("autoupdate") }}),
-			settingsRow(l.tr("安装位置", "Install directory"), cfg.EngineDir+" · "+l.tr("已用 3.4 GB", "3.4 GB used"),
-				secondaryBtn("settings-eng-dir", l.tr("更改", "Change"), nil, 32, func() { l.Flash("选择新的位置…") })),
+			settingsRow(l.tr("安装位置", "Install directory"), cfg.EngineDir+" · "+l.tr("已用 ", "Used ")+l.EngineUsedSizeLabel(),
+				secondaryBtn("settings-eng-dir", l.tr("选择目录", "Browse"), nil, 32, func() { l.PickEngineDir() })),
 		)
 
 	case "build":
@@ -110,7 +111,7 @@ func settingsView(l *Launcher) core.Node {
 					TestID: "settings-jobs",
 					Value:  func() string { return cfg.ParallelJobs },
 					Options: []ui.Option[string]{
-						{Value: "auto", Label: l.tr("自动（12 核）", "Auto (12 cores)")},
+						{Value: "auto", Label: fmt.Sprintf(l.tr("自动（%d 核）", "Auto (%d cores)"), runtime.NumCPU())},
 						{Value: "8", Label: "8"},
 						{Value: "4", Label: "4"},
 						{Value: "2", Label: "2"},
@@ -176,8 +177,8 @@ func settingsView(l *Launcher) core.Node {
 				}),
 			settingsRow(l.tr("下载缓存", "Download cache"), "~/Library/Caches/nsgo · "+l.CacheSizeLabel(),
 				secondaryBtn("settings-clear-cache", cacheBtn, nil, 32, func() { l.ClearCache() })),
-			settingsRow(l.tr("游戏安装位置", "Games install directory"), cfg.GamesDir+" · "+l.tr("已用 1.8 GB", "1.8 GB used"),
-				secondaryBtn("settings-games-dir", l.tr("更改", "Change"), nil, 32, func() { l.Flash("选择新的位置…") })),
+			settingsRow(l.tr("游戏安装位置", "Games install directory"), cfg.GamesDir+" · "+l.tr("已用 ", "Used ")+l.GamesUsedSizeLabel(),
+				secondaryBtn("settings-games-dir", l.tr("选择目录", "Browse"), nil, 32, func() { l.PickGamesDir() })),
 		)
 
 	case "account":
@@ -192,6 +193,19 @@ func settingsView(l *Launcher) core.Node {
 		wizBtn := l.tr("连接", "Connect")
 		if cfg.WizConnected {
 			wizBtn = l.tr("断开", "Disconnect")
+		}
+		ghUser := l.GitHubUser()
+		ghDesc := l.tr("未检测到本机 gh CLI 登录（终端运行 gh auth login 可关联）", "No local gh CLI login detected (run `gh auth login` to link)")
+		ghBadge := l.tr("未连接", "Not linked")
+		ghBadgeCol := colMuted
+		if ghUser != "" {
+			ghDesc = l.tr("已通过本机 GitHub CLI 识别账号 @", "Authenticated via local GitHub CLI as @") + ghUser
+			ghBadge = "@" + ghUser
+			ghBadgeCol = colLive
+		}
+		wizDesc := l.tr("wiz.games · 云服务尚未接入，当前仅支持本地构建发布", "wiz.games · Cloud publishing not yet configured; local release builds supported")
+		if l.IsSeeded() {
+			wizDesc = l.tr("wiz.games · 连接后可以在发布时直接上架", "wiz.games · Publish directly when connected")
 		}
 		pane = settingsSectionCard(l.tr("账户", "Account"),
 			core.View{
@@ -225,9 +239,9 @@ func settingsView(l *Launcher) core.Node {
 					secondaryBtn("settings-sign-toggle", signBtn, nil, 32, func() { l.ToggleSignIn() }),
 				},
 			},
-			settingsRow("GitHub", l.tr("已关联 nsgo-dev，用来读取项目仓库和发布构建", "Linked to nsgo-dev for repositories and release builds"),
-				core.Text{Content: l.tr("已连接", "Connected"), Style: core.Style{FontSize: 13, Color: colLive}}),
-			settingsRow("Wiz Games", l.tr("wiz.games · 连接后可以在发布时直接上架", "wiz.games · Publish directly when connected"),
+			settingsRow("GitHub", ghDesc,
+				core.Text{Content: ghBadge, Style: core.Style{FontSize: 13, Color: ghBadgeCol}}),
+			settingsRow("Wiz Games", wizDesc,
 				secondaryBtn("settings-wiz-btn", wizBtn, nil, 32, func() { l.ToggleWizConnect() })),
 		)
 
@@ -252,11 +266,18 @@ func settingsView(l *Launcher) core.Node {
 
 	case "about":
 		updBtn := l.tr("检查更新", "Check for Updates")
-		if l.UpdateCheckStatus() == "done" {
-			updBtn = l.tr("已是最新", "Up to date")
+		switch l.UpdateCheckStatus() {
+		case "busy":
+			updBtn = l.tr("检查中...", "Checking...")
+		case "done":
+			updBtn = l.tr("重新检查", "Recheck")
+		}
+		aboutSub := l.tr("默认引擎 NSGo ", "Default engine NSGo ") + l.DefaultEngineVersion()
+		if latest := l.LatestGameVersion(); latest != "" {
+			aboutSub += " · " + l.tr("最新 NSGo Game ", "Latest NSGo Game ") + latest
 		}
 		pane = settingsSectionCard(l.tr("关于", "About"),
-			settingsRow(l.tr("NSGo Game 启动器", "NSGo Game Launcher"), "默认引擎 NSGo "+l.DefaultEngineVersion()+" · NSGo Game v0.3.0",
+			settingsRow(l.tr("NSGo Game 启动器", "NSGo Game Launcher"), aboutSub,
 				secondaryBtn("settings-check-upd", updBtn, nil, 32, func() { l.CheckLauncherUpdate() })),
 			settingsRow(l.tr("文档与反馈", "Docs & Feedback"), "github.com/nsgo-dev/game",
 				secondaryBtn("settings-open-docs", l.tr("打开文档", "Open Docs"), nil, 32, func() { l.Navigate(ViewDocs) })),

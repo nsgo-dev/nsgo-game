@@ -545,6 +545,23 @@ func renderGitWorkbenchView(l *Launcher) core.Node {
 	}
 	for _, p := range projs {
 		proj := p
+		st := l.ProjectGitStatus(proj.ID)
+		branchTxt := "—"
+		statusTxt := l.tr("非 Git 仓库", "Not a Git repo")
+		dotCol := colIdleDot
+		if st.Error != "" {
+			statusTxt = st.Error
+			dotCol = colDanger
+		} else if st.IsRepo {
+			branchTxt = st.Branch
+			if st.DirtyCount == 0 {
+				statusTxt = l.tr("工作区干净", "Clean")
+				dotCol = colLive
+			} else {
+				statusTxt = fmt.Sprintf(l.tr("%d 处未提交改动", "%d uncommitted changes"), st.DirtyCount)
+				dotCol = colWarn
+			}
+		}
 		rows = append(rows, core.View{
 			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(14, 20), Borders: core.Edges{Bottom: 1}, BorderColor: colRowBorder},
 			Children: []core.Node{
@@ -557,7 +574,7 @@ func renderGitWorkbenchView(l *Launcher) core.Node {
 				},
 				core.View{
 					Style:    core.Style{Width: core.Pt(140), Direction: core.Row, AlignItems: core.AlignCenter},
-					Children: []core.Node{badgePill("main", colField, colAccentText, true)},
+					Children: []core.Node{badgePill(branchTxt, colField, colAccentText, true)},
 				},
 				core.Text{Content: remote, Style: core.Style{Width: core.Pt(120), FontFamily: monoFont, FontSize: 12, Color: colSecondary}},
 				core.View{
@@ -566,8 +583,8 @@ func renderGitWorkbenchView(l *Launcher) core.Node {
 						core.View{
 							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 							Children: []core.Node{
-								statusDot(colLive, 6),
-								core.Text{Content: l.tr("工作区干净", "Clean"), Style: core.Style{FontSize: 12, Color: colBody}},
+								statusDot(dotCol, 6),
+								core.Text{Content: statusTxt, Style: core.Style{FontSize: 12, Color: colBody}},
 							},
 						},
 						ghostBtn("git-view-open-"+proj.ID, l.tr("详情", "Open"), colAccentText, 28, func() {
@@ -575,6 +592,14 @@ func renderGitWorkbenchView(l *Launcher) core.Node {
 						}),
 					},
 				},
+			},
+		})
+	}
+	if len(projs) == 0 {
+		rows = append(rows, core.View{
+			Style: core.Style{Padding: core.Symmetric(18, 20)},
+			Children: []core.Node{
+				core.Text{Content: l.tr("工作台暂无项目仓库。", "No repositories in workspace yet."), Style: core.Style{FontSize: 13, Color: colMuted}},
 			},
 		})
 	}
@@ -590,13 +615,20 @@ func renderGitWorkbenchView(l *Launcher) core.Node {
 						Style: core.Style{Gap: 4},
 						Children: []core.Node{
 							core.Text{Content: l.tr("Git 工作流总览", "Git Workbench Overview"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
-							core.Text{Content: l.tr("由 git-workbench 插件提供的自定义侧栏视图", "Custom sidebar view contributed by the git-workbench plugin"), Style: core.Style{FontSize: 13, Color: colMuted}},
+							core.Text{Content: l.tr("实时读取各项目目录的 Git 分支与工作区状态", "Live Git branch and working-tree status across workspace projects"), Style: core.Style{FontSize: 13, Color: colMuted}},
 						},
 					},
-					primaryBtn("git-workbench-fetch-btn", l.tr("全部 Fetch", "Fetch All"), lucide.RefreshCw, 34, func() {
-						l.AppendLog(LogSuccess, fmt.Sprintf("[git-workbench] git fetch %s (%d repos) ok", remote, len(projs)))
-						l.Flash(l.tr("已同步全部仓库远端分支", "Fetched all repositories"))
-					}),
+					core.View{
+						Style: core.Style{Direction: core.Row, Gap: 8},
+						Children: []core.Node{
+							secondaryBtn("git-workbench-refresh-btn", l.tr("刷新状态", "Refresh"), nil, 34, func() {
+								l.RefreshGitStatuses()
+							}),
+							primaryBtn("git-workbench-fetch-btn", l.tr("全部 Fetch", "Fetch All"), lucide.RefreshCw, 34, func() {
+								l.RunGitFetchAll(remote)
+							}),
+						},
+					},
 				},
 			},
 			cardBox(rows...),

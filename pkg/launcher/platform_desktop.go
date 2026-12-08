@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
 )
@@ -48,8 +49,19 @@ func defaultHooks(pm *processManager, gameBin string) Hooks {
 		SwitchEngine:       switchEngineDesktop,
 		CheckCompatibility: checkCompatibilityDesktop,
 		RunKiln:            func(args []string, logf func(LogLevel, string)) error { return runKilnDesktop(gameBin, args, logf) },
+		RunCommand:         runCommandDesktop,
+		RunGameTool: func(dir string, args []string, logf func(LogLevel, string)) error {
+			return runGameToolDesktop(gameBin, dir, args, logf)
+		},
+		InspectGit:     inspectGitDesktop,
+		DetectIdentity: detectIdentityDesktop,
+		CheckUpdate:    checkUpdateDesktop,
+		PickFolder:     pickFolderDesktop,
 		LaunchDemo: func(id, demoDir string, logf func(LogLevel, string), onExit func(error)) error {
 			return launchDemoDesktop(pm, id, demoDir, logf, onExit)
+		},
+		LaunchGame: func(game LibraryGame, logf func(LogLevel, string), onExit func(error)) error {
+			return launchGameDesktop(pm, game, logf, onExit)
 		},
 		ClearCache: clearCacheDesktop,
 	}
@@ -800,4 +812,205 @@ func streamCommand(cmd *exec.Cmd, logf func(LogLevel, string)) error {
 	scan(stdout, LogInfo)
 	<-done
 	return cmd.Wait()
+}
+
+func runCommandDesktop(dir, name string, args []string, logf func(LogLevel, string)) error {
+	bin, err := exec.LookPath(name)
+	if err != nil {
+		return fmt.Errorf("%s CLI not found in PATH", name)
+	}
+	cmd := exec.Command(bin, args...)
+	if strings.TrimSpace(dir) != "" {
+		exp := expandHome(dir)
+		if _, err := os.Stat(exp); err != nil {
+			return fmt.Errorf("directory not found (%s): %w", dir, err)
+		}
+		cmd.Dir = exp
+	}
+	return streamCommand(cmd, logf)
+}
+
+func runGameToolDesktop(gameBin, dir string, args []string, logf func(LogLevel, string)) error {
+	exp := ""
+	if strings.TrimSpace(dir) != "" {
+		exp = expandHome(dir)
+		if _, err := os.Stat(exp); err != nil {
+			return fmt.Errorf("project directory not found (%s): %w", dir, err)
+		}
+	}
+	cmd := resolveGameSubcommand(gameBin, exp, args...)
+	if exp != "" {
+		cmd.Dir = exp
+	}
+	return streamCommand(cmd, logf)
+}
+
+func inspectGitDesktop(dir string) GitRepoStatus {
+	exp := expandHome(strings.TrimSpace(dir))
+	if exp == "" {
+		return GitRepoStatus{Error: "empty path"}
+	}
+	if _, err := os.Stat(exp); err != nil {
+		return GitRepoStatus{Error: "missing directory"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	brOut, err := exec.CommandContext(ctx, "git", "-C", exp, "rev-parse", "--abbrev-ref", "HEAD").Output()
+	if err != nil {
+		return GitRepoStatus{IsRepo: false}
+	}
+	branch := strings.TrimSpace(string(brOut))
+	if branch == "HEAD" {
+		if shaOut, serr := exec.CommandContext(ctx, "git", "-C", exp, "rev-parse", "--short", "HEAD").Output(); serr == nil {
+			branch = strings.TrimSpace(string(shaOut))
+		}
+	}
+	stOut, _ := exec.CommandContext(ctx, "git", "-C", exp, "status", "--porcelain").Output()
+	dirty := 0
+	for _, line := range strings.Split(string(stOut), "\n") {
+		if strings.TrimSpace(line) != "" {
+			dirty++
+		}
+	}
+	return GitRepoStatus{IsRepo: true, Branch: branch, DirtyCount: dirty}
+}
+
+func detectIdentityDesktop() LocalIdentity {
+	var id LocalIdentity
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "git", "config", "--get", "user.name").Output(); err == nil {
+		id.Name = strings.TrimSpace(string(out))
+	}
+	if out, err := exec.CommandContext(ctx, "git", "config", "--get", "user.email").Output(); err == nil {
+		id.Email = strings.TrimSpace(string(out))
+	}
+	// Read authenticated GitHub CLI user from local ~/.config/gh/hosts.yml (instant, no network latency).
+	var ghPaths []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		ghPaths = append(ghPaths, filepath.Join(home, ".config", "gh", "hosts.yml"))
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+		ghPaths = append(ghPaths, filepath.Join(cfgDir, "gh", "hosts.yml"))
+	}
+	for _, p := range ghPaths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var hosts map[string]struct {
+			User string `yaml:"user"`
+		}
+		if yaml.Unmarshal(data, &hosts) == nil {
+			if gh, ok := hosts["github.com"]; ok && strings.TrimSpace(gh.User) != "" {
+				id.GitHubUser = strings.TrimSpace(gh.User)
+				break
+			}
+		}
+	}
+	return id
+}
+
+func checkUpdateDesktop() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	raw, err := exec.CommandContext(ctx, "go", "list", "-m", "-versions", "github.com/nsgo-dev/game").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("check update failed: %w (%s)", err, strings.TrimSpace(string(raw)))
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) <= 1 {
+		return "", fmt.Errorf("no released versions found")
+	}
+	vers := fields[1:]
+	sort.Slice(vers, func(i, j int) bool {
+		vi, vj := canonicalSemver(vers[i]), canonicalSemver(vers[j])
+		if vi != "" && vj != "" {
+			return semver.Compare(vi, vj) > 0
+		}
+		return vers[i] > vers[j]
+	})
+	return vers[0], nil
+}
+
+func pickFolderDesktop(title, initial string) (string, error) {
+	if title == "" {
+		title = "Select Folder"
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		script := fmt.Sprintf(`POSIX path of (choose folder with prompt %q)`, title)
+		out, err := exec.Command("osascript", "-e", script).Output()
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimRight(strings.TrimSpace(string(out)), "/"), nil
+	case "windows":
+		ps := `Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; if ($f.ShowDialog() -eq 'OK') { $f.SelectedPath }`
+		out, err := exec.Command("powershell", "-NoProfile", "-Command", ps).Output()
+		if err != nil {
+			return "", err
+		}
+		res := strings.TrimSpace(string(out))
+		if res == "" {
+			return "", fmt.Errorf("cancelled")
+		}
+		return res, nil
+	default:
+		if bin, err := exec.LookPath("zenity"); err == nil {
+			out, err := exec.Command(bin, "--file-selection", "--directory", "--title="+title).Output()
+			if err != nil {
+				return "", err
+			}
+			return strings.TrimSpace(string(out)), nil
+		}
+		if bin, err := exec.LookPath("kdialog"); err == nil {
+			start := expandHome(initial)
+			if start == "" {
+				start = "."
+			}
+			out, err := exec.Command(bin, "--getexistingdirectory", start).Output()
+			if err != nil {
+				return "", err
+			}
+			return strings.TrimSpace(string(out)), nil
+		}
+		return "", fmt.Errorf("no native folder picker found (install zenity or kdialog, or type the path directly)")
+	}
+}
+
+func launchGameDesktop(pm *processManager, game LibraryGame, logf func(LogLevel, string), onExit func(error)) error {
+	if strings.TrimSpace(game.Path) == "" {
+		if game.WebURL != "" {
+			if err := openURLDesktop(game.WebURL); err != nil {
+				return err
+			}
+			if onExit != nil {
+				onExit(nil)
+			}
+			return nil
+		}
+		return fmt.Errorf("game %q has no local directory or executable configured", game.Title)
+	}
+	p := expandHome(game.Path)
+	info, err := os.Stat(p)
+	if err != nil {
+		return fmt.Errorf("game path not found (%s): %w", game.Path, err)
+	}
+	var cmd *exec.Cmd
+	switch {
+	case runtime.GOOS == "darwin" && strings.HasSuffix(strings.ToLower(p), ".app"):
+		cmd = exec.Command("open", "-W", p)
+	case !info.IsDir():
+		cmd = exec.Command(p)
+		cmd.Dir = filepath.Dir(p)
+	default:
+		if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
+			cmd = exec.Command("go", "tool", "nsgo", "dev", ".")
+			cmd.Dir = p
+		} else {
+			return fmt.Errorf("no go.mod or executable found in %s", game.Path)
+		}
+	}
+	return pm.Start("game:"+game.ID, cmd, logf, onExit)
 }
