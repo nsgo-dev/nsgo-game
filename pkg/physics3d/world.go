@@ -739,10 +739,6 @@ func (w *World) QueryOverlap(shape Shape) []OverlapHit {
 	return w.OverlapLayer(shape, LayerAll)
 }
 
-// Step advances the rigid-body simulation by dt using symplectic Euler
-// integration, deterministic collision detection, warm-started iterative
-// impulse resolution with Coulomb friction, 3D joint solving, positional
-// correction, and deterministic contact/trigger event dispatch.
 // trySkipSleepingStep checks whether every body in w is still unchanged and
 // asleep from the previous step (no joints, no triggers, no voxels, no
 // pending Enter/Exit events, and no external edits). When true, w.contactEvents
@@ -820,6 +816,7 @@ func (w *World) updateAllSleepingStable() {
 	w.allSleepingStable = true
 }
 
+// Step advances the rigid-body simulation by dt using symplectic Euler integration, deterministic collision detection, warm-started iterative impulse resolution with Coulomb friction, 3D joint solving, positional correction, and deterministic contact/trigger event dispatch.
 func (w *World) Step(dt time.Duration) {
 	if dt <= 0 {
 		return

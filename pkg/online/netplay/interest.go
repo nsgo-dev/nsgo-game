@@ -26,22 +26,14 @@ type gridNode struct {
 	next uint32 // 1-based index into GridInterest.nodes; 0 marks end of cell list
 }
 
-// GridInterest is a ready-made spatial interest filter backed by a uniform grid
-// over EntityState.X and EntityState.Y. A peer sees entities within Radius grid
-// cells of its Focus position (Chebyshev distance <= Radius, a
-// (2*Radius+1)×(2*Radius+1) square of cells), plus any entity matched by Always.
-//
-// Pass a *GridInterest to ServerWorld.SetInterestProvider to bucket entities
-// once per Step in O(entities) time and query only nearby cells per peer.
-// Visible is read-only and safe for concurrent calls; Prepare and Query reuse
-// internal buffers, so a *GridInterest attached via SetInterestProvider must
-// not be stepped concurrently across multiple ServerWorlds. Visible can also
-// be used directly or composed inside ServerWorld.SetInterest.
 type gridCellHead struct {
 	head uint32
 	gen  uint32
 }
 
+// GridInterest is a ready-made spatial interest filter backed by a uniform grid over EntityState.X and EntityState.Y. A peer sees entities within Radius grid cells of its Focus position (Chebyshev distance <= Radius, a (2*Radius+1)×(2*Radius+1) square of cells), plus any entity matched by Always.
+//
+// Pass a *GridInterest to ServerWorld.SetInterestProvider to bucket entities once per Step in O(entities) time and query only nearby cells per peer. Visible is read-only and safe for concurrent calls; Prepare and Query reuse internal buffers, so a *GridInterest attached via SetInterestProvider must not be stepped concurrently across multiple ServerWorlds. Visible can also be used directly or composed inside ServerWorld.SetInterest.
 type GridInterest struct {
 	CellSize float32
 	Radius   int
