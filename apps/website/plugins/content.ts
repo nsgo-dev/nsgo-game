@@ -382,6 +382,7 @@ function docTransform(meta: { title: string; description: string }, lang: Lang, 
     if (paragraph) meta.description = textOf(paragraph)
     walk(tree, (node) => {
       if ((node.type === 'link' || node.type === 'definition') && node.url) node.url = rewriteLink(node.url, lang, from, ctx.base, ctx.siteVersion)
+      else if (node.type === 'image' && node.url) node.url = rewriteImage(node.url, from, ctx.siteVersion)
     })
   }
 }
@@ -397,6 +398,13 @@ export function rewriteLink(url: string, lang: Lang, from: Lang, base: string, g
   // Anything else is a file or directory of the repository, relative to the Markdown's directory, docs/<from>/.
   const repoPath = path.posix.normalize(path.posix.join('docs', from, target))
   return `https://github.com/${REPO}/blob/${gitRef}/${repoPath}${hash}`
+}
+
+// rewriteImage points an image of a page written in from at the file's raw bytes on GitHub, since the site does not copy the repository's screenshots: a path relative to docs/<from>/, such as ../screenshots/x.png, would otherwise resolve against the page's route and miss. An absolute address stays as it is.
+export function rewriteImage(url: string, from: Lang, gitRef = 'main'): string {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith('//') || url.startsWith('/')) return url
+  const repoPath = path.posix.normalize(path.posix.join('docs', from, url))
+  return `https://raw.githubusercontent.com/${REPO}/${gitRef}/${repoPath}`
 }
 
 function walk(node: MdNode, visit: (node: MdNode) => void) {
