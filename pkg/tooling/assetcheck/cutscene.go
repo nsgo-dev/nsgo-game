@@ -1367,9 +1367,11 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 						for ni := range model.Nodes {
 							n := &model.Nodes[ni]
 							if allowed[ni] && n.Camera >= 0 && n.Camera < len(model.Cameras) {
+								// Mirror scenemodel's modelCameraID: a name starting with '#' or containing '/' is written by index, so it cannot be read as another camera's index or as a child path.
 								name := strings.TrimSpace(n.Name)
+								named := name != "" && name[0] != '#' && !strings.Contains(name, "/")
 								duplicate := false
-								if name != "" {
+								if named {
 									for oi := range model.Nodes {
 										if oi != ni && model.Nodes[oi].Camera >= 0 && strings.TrimSpace(model.Nodes[oi].Name) == name {
 											duplicate = true
@@ -1380,7 +1382,7 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 										info.modelCameras[name] = true
 									}
 								}
-								if name == "" || duplicate {
+								if !named || duplicate {
 									info.modelCameras[fmt.Sprintf("#%d", ni)] = true
 								}
 							}

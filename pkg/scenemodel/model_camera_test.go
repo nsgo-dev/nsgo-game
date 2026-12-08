@@ -154,3 +154,55 @@ func TestModelCameraInfiniteFarStaysPastNear(t *testing.T) {
 		t.Fatalf("far %v, want past near %v", d.EffectiveFar(), d.EffectiveNear())
 	}
 }
+
+// TestModelCameraIDsNeverCollide checks that a camera name in the index form ("#5"), a bare "#", a name with a '/', a blank name and duplicate names all fall back to "<object>/#<index>", so no two camera nodes of one model share an ID, while a unique ordinary name stays "<object>/<name>".
+func TestModelCameraIDsNeverCollide(t *testing.T) {
+	names := []string{"Cam", "#0", "#5", "#", "a/b", "", "   ", "Dup", "Dup", " Shin ", "#1"}
+	want := []string{"room/Cam", "room/#1", "room/#2", "room/#3", "room/#4", "room/#5", "room/#6", "room/#7", "room/#8", "room/Shin", "room/#10"}
+	doc := &gltf.Document{
+		Scene:   0,
+		Scenes:  []gltf.Scene{{}},
+		Cameras: []gltf.Camera{{Type: gltf.CameraPerspective, YFOV: 1, ZNear: 0.1, ZFar: 100}},
+	}
+	for i, name := range names {
+		doc.Nodes = append(doc.Nodes, cameraNode(name, 0))
+		doc.Scenes[0].Roots = append(doc.Scenes[0].Roots, i)
+	}
+	built, err := buildModelScene(t, doc, sceneformat.ObjectDoc{ID: "room", Model: "room.glb"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	seen := make(map[string]string)
+	var got []string
+	for _, c := range built.Cameras {
+		if prev, ok := seen[c.Object]; ok {
+			t.Errorf("cameras %q and %q share the ID %q", prev, c.ModelNode, c.Object)
+		}
+		seen[c.Object] = c.ModelNode
+		got = append(got, c.Object)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("camera IDs = %v, want %v", got, want)
+	}
+}
+
+// TestModelCameraNamedLikeAnIndex is the repro from #3652: node 0 named "#1" and an unnamed camera on node 1 both built as "room/#1".
+func TestModelCameraNamedLikeAnIndex(t *testing.T) {
+	doc := &gltf.Document{
+		Scene:   0,
+		Scenes:  []gltf.Scene{{Roots: []int{0, 1}}},
+		Nodes:   []gltf.Node{cameraNode("#1", 0), cameraNode("", 0)},
+		Cameras: []gltf.Camera{{Type: gltf.CameraPerspective, YFOV: 1, ZNear: 0.1, ZFar: 100}},
+	}
+	built, err := buildModelScene(t, doc, sceneformat.ObjectDoc{ID: "room", Model: "room.glb"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	var got []string
+	for _, c := range built.Cameras {
+		got = append(got, c.Object)
+	}
+	if want := []string{"room/#0", "room/#1"}; !slices.Equal(got, want) {
+		t.Fatalf("camera IDs = %v, want %v", got, want)
+	}
+}

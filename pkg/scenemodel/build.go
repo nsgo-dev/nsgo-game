@@ -1693,10 +1693,11 @@ func (g *gltfObject) recordModel(objNode *scene3d.Node) {
 	g.built.Models[g.object] = &Model{Doc: g.doc, Nodes: nodes}
 }
 
+// modelCameraID returns the object ID of the camera on glTF node ni: "<object>/<name>" when ni's trimmed name is not empty, does not start with '#', contains no '/' and is unique among the model's camera nodes, and "<object>/#<ni>" otherwise. A kept name never has the index form and two camera nodes never share a name, so no two camera nodes of one model share an ID, and no ID reads as a child path.
 func (g *gltfObject) modelCameraID(ni int) string {
 	gn := &g.doc.Nodes[ni]
 	name := strings.TrimSpace(gn.Name)
-	if name != "" {
+	if name != "" && name[0] != '#' && !strings.Contains(name, "/") {
 		duplicate := false
 		for i := range g.doc.Nodes {
 			if i != ni && g.doc.Nodes[i].Camera >= 0 && strings.TrimSpace(g.doc.Nodes[i].Name) == name {
