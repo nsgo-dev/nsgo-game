@@ -46,21 +46,26 @@ type Query []Term
 
 func (q Query) matches(t *Ticket) (bool, float64) {
 	score := 0.0
-	for _, term := range q {
+	for i := range q {
+		term := &q[i]
 		if term.Field == "" {
 			continue
 		}
 		ok := false
-		if v, exists := t.Strings[term.Field]; exists {
-			for _, want := range term.In {
-				if v == want {
-					ok = true
-					break
+		if len(term.In) > 0 && len(t.Strings) > 0 {
+			if v, exists := t.Strings[term.Field]; exists {
+				for _, want := range term.In {
+					if v == want {
+						ok = true
+						break
+					}
 				}
 			}
 		}
-		if n, exists := t.Numbers[term.Field]; exists && term.Range != nil {
-			ok = n >= term.Range.Min && n <= term.Range.Max
+		if term.Range != nil && len(t.Numbers) > 0 {
+			if n, exists := t.Numbers[term.Field]; exists {
+				ok = n >= term.Range.Min && n <= term.Range.Max
+			}
 		}
 		switch term.Kind {
 		case Must:
@@ -82,6 +87,15 @@ func (q Query) matches(t *Ticket) (bool, float64) {
 		}
 	}
 	return true, score
+}
+
+func (q Query) hasShould() bool {
+	for i := range q {
+		if q[i].Kind == Should && q[i].Field != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Ticket is one matchmaking request. A party stays together in a room.
@@ -143,9 +157,10 @@ type Matchmaker struct {
 	// TicketTTL sets a deadline for tickets whose Deadline is zero. Zero disables expiry.
 	TicketTTL time.Duration
 	// Rule replaces the default matching rule when set.
-	Rule  Rule
-	queue map[uint64]*Ticket
-	mu    sync.Mutex
+	Rule         Rule
+	queue        map[uint64]*Ticket
+	hasDeadlines bool
+	mu           sync.Mutex
 }
 
 // NewMatchmaker returns a matchmaker for rooms of roomSize players.
@@ -179,6 +194,9 @@ func (m *Matchmaker) Enqueue(t Ticket) error {
 	if m.Teams < 0 || (m.Teams > 1 && m.RoomSize%m.Teams != 0) || (m.Teams > 1 && len(t.Party) > m.RoomSize/m.Teams) {
 		return fmt.Errorf("%w: ticket %d does not fit %d teams", ErrInvalidTicket, t.ID, m.Teams)
 	}
+	if t.Rating != t.Rating { // NaN can never enter a window
+		return fmt.Errorf("%w: ticket %d has a NaN rating", ErrInvalidTicket, t.ID)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.queue[t.ID]; ok {
@@ -190,8 +208,8 @@ func (m *Matchmaker) Enqueue(t Ticket) error {
 	if t.Deadline.IsZero() && m.TicketTTL > 0 {
 		t.Deadline = t.EnqueuedAt.Add(m.TicketTTL)
 	}
-	if t.Rating != t.Rating { // NaN can never enter a window
-		return fmt.Errorf("%w: ticket %d has a NaN rating", ErrInvalidTicket, t.ID)
+	if !t.Deadline.IsZero() {
+		m.hasDeadlines = true
 	}
 	if m.queue == nil {
 		m.queue = make(map[uint64]*Ticket)
@@ -200,7 +218,11 @@ func (m *Matchmaker) Enqueue(t Ticket) error {
 	cp.Party = append([]string(nil), t.Party...)
 	cp.Strings = cloneStrings(t.Strings)
 	cp.Numbers = cloneNumbers(t.Numbers)
-	cp.Query = append(Query(nil), t.Query...)
+	if len(t.Query) > 0 {
+		cp.Query = append(Query(nil), t.Query...)
+	} else {
+		cp.Query = nil
+	}
 	m.queue[t.ID] = &cp
 	return nil
 }
@@ -222,22 +244,31 @@ func (m *Matchmaker) Expire() []Ticket {
 
 // expireLocked removes and returns the tickets expired at now; m.mu must be held.
 func (m *Matchmaker) expireLocked(now time.Time) []Ticket {
+	if !m.hasDeadlines || len(m.queue) == 0 {
+		return nil
+	}
 	var expired []Ticket
+	remainingDeadlines := false
 	for id, t := range m.queue {
 		if t.Expired(now) {
 			expired = append(expired, copyTicket(t))
 			delete(m.queue, id)
+		} else if !t.Deadline.IsZero() {
+			remainingDeadlines = true
 		}
 	}
-	sort.Slice(expired, func(i, j int) bool {
-		if !expired[i].Deadline.Equal(expired[j].Deadline) {
-			return expired[i].Deadline.Before(expired[j].Deadline)
-		}
-		if !expired[i].EnqueuedAt.Equal(expired[j].EnqueuedAt) {
-			return expired[i].EnqueuedAt.Before(expired[j].EnqueuedAt)
-		}
-		return expired[i].ID < expired[j].ID
-	})
+	m.hasDeadlines = remainingDeadlines
+	if len(expired) > 1 {
+		sort.Slice(expired, func(i, j int) bool {
+			if !expired[i].Deadline.Equal(expired[j].Deadline) {
+				return expired[i].Deadline.Before(expired[j].Deadline)
+			}
+			if !expired[i].EnqueuedAt.Equal(expired[j].EnqueuedAt) {
+				return expired[i].EnqueuedAt.Before(expired[j].EnqueuedAt)
+			}
+			return expired[i].ID < expired[j].ID
+		})
+	}
 	return expired
 }
 
@@ -320,6 +351,7 @@ func (m *Matchmaker) Match() []Matchup {
 
 	var out []Matchup
 	for _, key := range order {
+		group := groups[key]
 		rule := m.Rule
 		if rule == nil {
 			rule = defaultRule
@@ -333,12 +365,16 @@ func (m *Matchmaker) Match() []Matchup {
 				}
 			}
 		}
-		for _, room := range rule(groups[key], m.RoomSize, window) {
+		rooms := rule(group, m.RoomSize, window)
+		var byID map[uint64]*Ticket
+		if m.Teams > 1 && len(rooms) > 0 {
+			byID = make(map[uint64]*Ticket, len(group))
+			for _, ticket := range group {
+				byID[ticket.ID] = ticket
+			}
+		}
+		for _, room := range rooms {
 			if m.Teams > 1 {
-				byID := make(map[uint64]*Ticket, len(groups[key]))
-				for _, ticket := range groups[key] {
-					byID[ticket.ID] = ticket
-				}
 				selected := make([]*Ticket, 0, len(room.TicketIDs))
 				for _, id := range room.TicketIDs {
 					if ticket := byID[id]; ticket != nil {
@@ -408,27 +444,19 @@ func ticketCounts(t *Ticket, roomSize int) (minCount, maxCount, multiple int) {
 	}
 	return
 }
-func compatible(a, b *Ticket, window func(*Ticket) float64) bool {
-	if math.Abs(a.Rating-b.Rating) > math.Min(window(a), window(b)) {
-		return false
-	}
-	if ok, _ := a.Query.matches(b); !ok {
-		return false
-	}
-	if ok, _ := b.Query.matches(a); !ok {
-		return false
-	}
-	return true
-}
-
-// acceptsRoom reports whether t and every ticket already in room satisfy each other's Must and MustNot terms, so a match holds no pair where one refuses the other. The rating window stays measured from the room's oldest ticket, as compatible checks it.
+// acceptsRoom reports whether t and every ticket already in room satisfy each other's Must and MustNot terms, so a match holds no pair where one refuses the other. The rating window stays measured from the room's oldest ticket.
 func acceptsRoom(t *Ticket, room []*Ticket) bool {
+	hasTQ := len(t.Query) > 0
 	for _, other := range room {
-		if ok, _ := t.Query.matches(other); !ok {
-			return false
+		if hasTQ {
+			if ok, _ := t.Query.matches(other); !ok {
+				return false
+			}
 		}
-		if ok, _ := other.Query.matches(t); !ok {
-			return false
+		if len(other.Query) > 0 {
+			if ok, _ := other.Query.matches(t); !ok {
+				return false
+			}
 		}
 	}
 	return true
@@ -441,88 +469,233 @@ func defaultRule(tickets []*Ticket, roomSize int, window func(*Ticket) float64) 
 
 // fillRooms is defaultRule with an optional fits check: a candidate party joins a room only when fits, if set, accepts the room with it, so a team match never takes a party its teams cannot hold.
 func fillRooms(tickets []*Ticket, roomSize int, window func(*Ticket) float64, fits func([]*Ticket) bool) []Matchup {
-	if roomSize <= 0 || len(tickets) == 0 {
+	n := len(tickets)
+	if roomSize <= 0 || n == 0 {
 		return nil
 	}
 	remaining := append([]*Ticket(nil), tickets...)
-	sort.SliceStable(remaining, func(i, j int) bool {
-		if !remaining[i].EnqueuedAt.Equal(remaining[j].EnqueuedAt) {
-			return remaining[i].EnqueuedAt.Before(remaining[j].EnqueuedAt)
+	slices.SortStableFunc(remaining, func(a, b *Ticket) int {
+		if !a.EnqueuedAt.Equal(b.EnqueuedAt) {
+			if a.EnqueuedAt.Before(b.EnqueuedAt) {
+				return -1
+			}
+			return 1
 		}
-		return remaining[i].ID < remaining[j].ID
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
 	})
 
+	// Precompute skill windows and query presence once per ticket.
+	windows := make([]float64, n)
+	anyShould := false
+	anyQuery := false
+	for i, t := range remaining {
+		windows[i] = window(t)
+		if len(t.Query) > 0 {
+			anyQuery = true
+			if !anyShould && t.Query.hasShould() {
+				anyShould = true
+			}
+		}
+	}
+
+	// Intrusive doubly-linked list of active indices avoids O(n) slice compaction per formed room.
+	prevIdx := make([]int, n)
+	nextIdx := make([]int, n)
+	for i := range n {
+		prevIdx[i] = i - 1
+		nextIdx[i] = i + 1
+	}
+	nextIdx[n-1] = -1
+	head := 0
+
+	unlink := func(idx int) {
+		p := prevIdx[idx]
+		nx := nextIdx[idx]
+		if p >= 0 {
+			nextIdx[p] = nx
+		} else {
+			head = nx
+		}
+		if nx >= 0 {
+			prevIdx[nx] = p
+		}
+	}
+
+	type candidate struct {
+		index int
+		score float64
+	}
+	var candidates []candidate
 	var matches []Matchup
-	capHint := min(roomSize, len(remaining))
+	if n >= roomSize {
+		matches = make([]Matchup, 0, n/roomSize)
+	}
+	capHint := min(roomSize, n)
 	chosen := make([]int, 0, capHint)
 	room := make([]*Ticket, 0, capHint)
-	for i := 0; i < len(remaining); {
-		anchor := remaining[i]
+
+	for cur := head; cur != -1; {
+		anchor := remaining[cur]
 		minCount, maxCount, multiple := ticketCounts(anchor, roomSize)
 		if len(anchor.Party) == 0 || len(anchor.Party) > maxCount || minCount > maxCount {
-			i++
+			cur = nextIdx[cur]
 			continue
 		}
-		chosen = append(chosen[:0], i)
+		chosen = append(chosen[:0], cur)
 		room = append(room[:0], anchor)
 		count := len(anchor.Party)
-		type candidate struct {
-			index int
-			score float64
-		}
-		candidates := make([]candidate, 0, len(remaining)-i-1)
-		for j := i + 1; j < len(remaining); j++ {
-			t := remaining[j]
-			if len(t.Party) == 0 || count+len(t.Party) > maxCount || !compatible(anchor, t, window) {
-				continue
+		anchorWin := windows[cur]
+		anchorRating := anchor.Rating
+		anchorHasQ := len(anchor.Query) > 0
+
+		if !anyShould {
+			// Without Should terms every compatible candidate has score 0, so scanning in enqueue order
+			// and stopping as soon as maxCount is reached is exact and O(roomSize) in the common case.
+			if count < maxCount {
+				for j := nextIdx[cur]; j != -1; j = nextIdx[j] {
+					t := remaining[j]
+					partyLen := len(t.Party)
+					if partyLen == 0 || count+partyLen > maxCount {
+						continue
+					}
+					w := anchorWin
+					if windows[j] < w {
+						w = windows[j]
+					}
+					if math.Abs(anchorRating-t.Rating) > w {
+						continue
+					}
+					if anchorHasQ {
+						if ok, _ := anchor.Query.matches(t); !ok {
+							continue
+						}
+					}
+					if len(t.Query) > 0 {
+						if ok, _ := t.Query.matches(anchor); !ok {
+							continue
+						}
+					}
+					if anyQuery && len(room) > 1 && !acceptsRoom(t, room[1:]) {
+						continue
+					}
+					if fits != nil && !fits(append(room, t)) {
+						continue
+					}
+					chosen = append(chosen, j)
+					room = append(room, t)
+					count += partyLen
+					if count == maxCount {
+						break
+					}
+				}
 			}
-			_, aScore := anchor.Query.matches(t)
-			_, bScore := t.Query.matches(anchor)
-			candidates = append(candidates, candidate{index: j, score: aScore + bScore})
-		}
-		sort.SliceStable(candidates, func(a, b int) bool { return candidates[a].score > candidates[b].score })
-		for _, candidate := range candidates {
-			t := remaining[candidate.index]
-			if count+len(t.Party) > maxCount || !acceptsRoom(t, room[1:]) {
-				continue
+		} else {
+			candidates = candidates[:0]
+			hasDistinctScores := false
+			firstScore := 0.0
+			for j := nextIdx[cur]; j != -1; j = nextIdx[j] {
+				t := remaining[j]
+				if len(t.Party) == 0 || count+len(t.Party) > maxCount {
+					continue
+				}
+				w := anchorWin
+				if windows[j] < w {
+					w = windows[j]
+				}
+				if math.Abs(anchorRating-t.Rating) > w {
+					continue
+				}
+				var aScore, bScore float64
+				if anchorHasQ {
+					ok, s := anchor.Query.matches(t)
+					if !ok {
+						continue
+					}
+					aScore = s
+				}
+				if len(t.Query) > 0 {
+					ok, s := t.Query.matches(anchor)
+					if !ok {
+						continue
+					}
+					bScore = s
+				}
+				score := aScore + bScore
+				if len(candidates) == 0 {
+					firstScore = score
+				} else if score != firstScore {
+					hasDistinctScores = true
+				}
+				candidates = append(candidates, candidate{index: j, score: score})
 			}
-			if fits != nil && !fits(append(room, t)) {
-				continue
+			if hasDistinctScores {
+				slices.SortStableFunc(candidates, func(a, b candidate) int {
+					if a.score > b.score {
+						return -1
+					}
+					if a.score < b.score {
+						return 1
+					}
+					return 0
+				})
 			}
-			chosen = append(chosen, candidate.index)
-			room = append(room, t)
-			count += len(t.Party)
+			for _, cand := range candidates {
+				t := remaining[cand.index]
+				if count+len(t.Party) > maxCount {
+					continue
+				}
+				if anyQuery && len(room) > 1 && !acceptsRoom(t, room[1:]) {
+					continue
+				}
+				if fits != nil && !fits(append(room, t)) {
+					continue
+				}
+				chosen = append(chosen, cand.index)
+				room = append(room, t)
+				count += len(t.Party)
+				if count == maxCount {
+					break
+				}
+			}
 		}
+
 		if count < minCount || count > maxCount || count%multiple != 0 {
-			i++
+			cur = nextIdx[cur]
 			continue
 		}
-		matches = append(matches, combineMatchup(room))
-		// Candidates were taken in score order; the removal below walks remaining once and needs the indexes ascending.
-		slices.Sort(chosen)
-		write := i
-		nextChosen := 0
-		for read := i; read < len(remaining); read++ {
-			if nextChosen < len(chosen) && read == chosen[nextChosen] {
-				nextChosen++
-				continue
-			}
-			remaining[write] = remaining[read]
-			write++
+		matches = append(matches, combineMatchup(room, count))
+		prev := prevIdx[cur]
+		for _, idx := range chosen {
+			unlink(idx)
 		}
-		clear(remaining[write:])
-		remaining = remaining[:write]
+		if prev >= 0 {
+			cur = nextIdx[prev]
+		} else {
+			cur = head
+		}
 	}
 	return matches
 }
 
-func combineMatchup(room []*Ticket) Matchup {
-	result := Matchup{Mode: room[0].Mode, Region: room[0].Region}
-	for _, t := range room {
-		result.TicketIDs = append(result.TicketIDs, t.ID)
-		result.Players = append(result.Players, t.Party...)
+func combineMatchup(room []*Ticket, totalPlayers int) Matchup {
+	ticketIDs := make([]uint64, len(room))
+	players := make([]string, 0, totalPlayers)
+	for i, t := range room {
+		ticketIDs[i] = t.ID
+		players = append(players, t.Party...)
 	}
-	return result
+	return Matchup{
+		Mode:      room[0].Mode,
+		Region:    room[0].Region,
+		TicketIDs: ticketIDs,
+		Players:   players,
+	}
 }
 
 // splitTicketTeams assigns whole parties, largest and highest rated first, to the team with the lowest rating total that still has room, and reports false when a party fits in no team.

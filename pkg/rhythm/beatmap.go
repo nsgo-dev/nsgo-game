@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/nsgo-dev/game/internal/yamlzero"
@@ -96,6 +97,9 @@ func parseBeatMap(data []byte) (*BeatMap, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, loaderr.Errorf("", fixBeatMap, "rhythm: empty beat map")
 	}
+	if m, ok := tryParseBeatMapFast(data); ok {
+		return m, nil
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var m BeatMap
@@ -121,6 +125,427 @@ func parseBeatMap(data []byte) (*BeatMap, error) {
 	}
 	yamlzero.Normalize(&m)
 	return &m, nil
+}
+
+// tryParseBeatMapFast parses canonical block-style beat map YAML in a single
+// zero-reflection pass. Any syntax outside the strict canonical subset (flow
+// collections, quotes, anchors/aliases, document markers, unknown/duplicate
+// fields, or invalid values) returns (nil, false) so parseBeatMap falls back
+// to yaml.v3 for full YAML support and exact error reporting.
+func tryParseBeatMapFast(data []byte) (*BeatMap, bool) {
+	// Reject UTF-8 BOM or tabs/special YAML indicators up front.
+	if len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
+		return nil, false
+	}
+	const (
+		secNone = iota
+		secTempos
+		secMeters
+	)
+	const (
+		seenVersion = 1 << iota
+		seenTitle
+		seenOffset
+		seenTempos
+		seenMeters
+	)
+
+	var m BeatMap
+	var seenTop uint8
+	section := secNone
+	itemDashIndent := -1
+	itemFieldIndent := -1
+	var itemSeen uint8 // bit 0: beat, bit 1: bpm / beatsPerBar
+
+	pos := 0
+	n := len(data)
+	for pos < n {
+		lineStart := pos
+		nl := bytes.IndexByte(data[pos:], '\n')
+		var line []byte
+		if nl < 0 {
+			line = data[pos:]
+			pos = n
+		} else {
+			line = data[pos : pos+nl]
+			pos += nl + 1
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		// Count leading spaces; reject leading tabs.
+		indent := 0
+		for indent < len(line) && line[indent] == ' ' {
+			indent++
+		}
+		if indent < len(line) && line[indent] == '\t' {
+			return nil, false
+		}
+		rest := trimRightASCII(line[indent:])
+		if len(rest) == 0 || rest[0] == '#' {
+			continue
+		}
+		// Document markers or YAML directives fall back to yaml.v3.
+		if indent == 0 && (bytes.HasPrefix(rest, []byte("---")) || bytes.HasPrefix(rest, []byte("..."))) {
+			return nil, false
+		}
+		if rest[0] == '%' || rest[0] == '&' || rest[0] == '*' || rest[0] == '!' {
+			return nil, false
+		}
+		if indent == 0 {
+			section = secNone
+			itemDashIndent = -1
+			itemFieldIndent = -1
+			colon := bytes.IndexByte(rest, ':')
+			if colon <= 0 {
+				return nil, false
+			}
+			key := rest[:colon]
+			val := trimSpaceASCII(rest[colon+1:])
+			// Strip inline comment only when preceded by space, unless in title (fallback on # in title).
+			switch string(key) {
+			case "version":
+				if seenTop&seenVersion != 0 {
+					return nil, false
+				}
+				seenTop |= seenVersion
+				v, ok := parseStrictInt(stripInlineComment(val))
+				if !ok {
+					return nil, false
+				}
+				m.Version = v
+			case "title":
+				if seenTop&seenTitle != 0 || !isSafePlainTitle(val) {
+					return nil, false
+				}
+				seenTop |= seenTitle
+				m.Title = string(val)
+			case "offsetMs":
+				if seenTop&seenOffset != 0 {
+					return nil, false
+				}
+				seenTop |= seenOffset
+				v, ok := parseStrictFloat(stripInlineComment(val))
+				if !ok {
+					return nil, false
+				}
+				if v == 0 {
+					v = 0
+				}
+				m.OffsetMs = v
+			case "tempos":
+				if seenTop&seenTempos != 0 || len(stripInlineComment(val)) != 0 {
+					return nil, false
+				}
+				seenTop |= seenTempos
+				section = secTempos
+				if cap(m.Tempos) == 0 {
+					est := (n - lineStart) / 24
+					if est > MaxChanges {
+						est = MaxChanges
+					}
+					if est > 0 {
+						m.Tempos = make([]Tempo, 0, est)
+					}
+				}
+			case "meters":
+				if seenTop&seenMeters != 0 || len(stripInlineComment(val)) != 0 {
+					return nil, false
+				}
+				seenTop |= seenMeters
+				section = secMeters
+				if cap(m.Meters) == 0 {
+					est := (n - lineStart) / 28
+					if est > MaxChanges {
+						est = MaxChanges
+					}
+					if est > 0 {
+						m.Meters = make([]Meter, 0, est)
+					}
+				}
+			default:
+				return nil, false
+			}
+			continue
+		}
+
+		// Indented line: must belong to tempos or meters sequence.
+		if section == secNone {
+			return nil, false
+		}
+		if rest[0] == '-' {
+			if len(rest) < 2 || rest[1] != ' ' {
+				return nil, false
+			}
+			if itemDashIndent < 0 {
+				itemDashIndent = indent
+			} else if indent != itemDashIndent {
+				return nil, false
+			}
+			afterDash := rest[2:]
+			extraSpaces := 0
+			for extraSpaces < len(afterDash) && afterDash[extraSpaces] == ' ' {
+				extraSpaces++
+			}
+			itemFieldIndent = indent + 2 + extraSpaces
+			afterDash = afterDash[extraSpaces:]
+			if len(afterDash) == 0 || afterDash[0] == '#' {
+				return nil, false
+			}
+			itemSeen = 0
+			if section == secTempos {
+				m.Tempos = append(m.Tempos, Tempo{})
+				if !parseTempoField(&m.Tempos[len(m.Tempos)-1], afterDash, &itemSeen) {
+					return nil, false
+				}
+			} else {
+				m.Meters = append(m.Meters, Meter{})
+				if !parseMeterField(&m.Meters[len(m.Meters)-1], afterDash, &itemSeen) {
+					return nil, false
+				}
+			}
+		} else {
+			if itemFieldIndent < 0 || indent != itemFieldIndent {
+				return nil, false
+			}
+			if section == secTempos {
+				if len(m.Tempos) == 0 || !parseTempoField(&m.Tempos[len(m.Tempos)-1], rest, &itemSeen) {
+					return nil, false
+				}
+			} else {
+				if len(m.Meters) == 0 || !parseMeterField(&m.Meters[len(m.Meters)-1], rest, &itemSeen) {
+					return nil, false
+				}
+			}
+		}
+	}
+
+	if len(m.Meters) == 0 {
+		m.Meters = nil
+	}
+	if err := m.Validate(); err != nil {
+		return nil, false
+	}
+	return &m, true
+}
+
+func parseTempoField(t *Tempo, kv []byte, seen *uint8) bool {
+	colon := bytes.IndexByte(kv, ':')
+	if colon <= 0 {
+		return false
+	}
+	key := kv[:colon]
+	val := stripInlineComment(trimSpaceASCII(kv[colon+1:]))
+	switch string(key) {
+	case "beat":
+		if *seen&1 != 0 {
+			return false
+		}
+		*seen |= 1
+		v, ok := parseStrictFloat(val)
+		if !ok {
+			return false
+		}
+		if v == 0 {
+			v = 0
+		}
+		t.Beat = v
+		return true
+	case "bpm":
+		if *seen&2 != 0 {
+			return false
+		}
+		*seen |= 2
+		v, ok := parseStrictFloat(val)
+		if !ok {
+			return false
+		}
+		if v == 0 {
+			v = 0
+		}
+		t.BPM = v
+		return true
+	default:
+		return false
+	}
+}
+
+func parseMeterField(me *Meter, kv []byte, seen *uint8) bool {
+	colon := bytes.IndexByte(kv, ':')
+	if colon <= 0 {
+		return false
+	}
+	key := kv[:colon]
+	val := stripInlineComment(trimSpaceASCII(kv[colon+1:]))
+	switch string(key) {
+	case "beat":
+		if *seen&1 != 0 {
+			return false
+		}
+		*seen |= 1
+		v, ok := parseStrictInt(val)
+		if !ok {
+			return false
+		}
+		me.Beat = v
+		return true
+	case "beatsPerBar":
+		if *seen&2 != 0 {
+			return false
+		}
+		*seen |= 2
+		v, ok := parseStrictInt(val)
+		if !ok {
+			return false
+		}
+		me.BeatsPerBar = v
+		return true
+	default:
+		return false
+	}
+}
+
+func trimRightASCII(b []byte) []byte {
+	for len(b) > 0 && b[len(b)-1] == ' ' {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+func trimSpaceASCII(b []byte) []byte {
+	for len(b) > 0 && b[0] == ' ' {
+		b = b[1:]
+	}
+	return trimRightASCII(b)
+}
+
+func stripInlineComment(b []byte) []byte {
+	for i := 0; i < len(b); i++ {
+		if b[i] == '#' && (i == 0 || b[i-1] == ' ') {
+			return trimRightASCII(b[:i])
+		}
+	}
+	return b
+}
+
+func parseStrictInt(b []byte) (int, bool) {
+	if len(b) == 0 || len(b) > 18 {
+		return 0, false
+	}
+	neg := false
+	i := 0
+	if b[0] == '-' {
+		neg = true
+		i = 1
+		if i == len(b) {
+			return 0, false
+		}
+	}
+	if len(b)-i > 1 && b[i] == '0' {
+		// Octal or leading-zero forms fall back to yaml.v3.
+		return 0, false
+	}
+	var v int64
+	for ; i < len(b); i++ {
+		c := b[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		v = v*10 + int64(c-'0')
+	}
+	if neg {
+		v = -v
+	}
+	return int(v), true
+}
+
+func parseStrictFloat(b []byte) (float64, bool) {
+	if len(b) == 0 || len(b) > 32 {
+		return 0, false
+	}
+	hasDot := false
+	hasExp := false
+	start := 0
+	if b[0] == '-' {
+		start = 1
+		if start == len(b) {
+			return 0, false
+		}
+	}
+	digits := 0
+	var intPart uint64
+	intFit := true
+	for i := start; i < len(b); i++ {
+		c := b[i]
+		if c >= '0' && c <= '9' {
+			digits++
+			if !hasDot && !hasExp && intFit {
+				if intPart < 1_000_000_000_000_000 {
+					intPart = intPart*10 + uint64(c-'0')
+				} else {
+					intFit = false
+				}
+			}
+			continue
+		}
+		if c == '.' && !hasDot && !hasExp {
+			hasDot = true
+			continue
+		}
+		if (c == 'e' || c == 'E') && !hasExp && digits > 0 {
+			hasExp = true
+			if i+1 < len(b) && (b[i+1] == '+' || b[i+1] == '-') {
+				i++
+			}
+			continue
+		}
+		return 0, false
+	}
+	if digits == 0 {
+		return 0, false
+	}
+	// Reject octal-like leading zero integers (e.g. 07) to match yaml.v3.
+	if !hasDot && !hasExp && len(b)-start > 1 && b[start] == '0' {
+		return 0, false
+	}
+	if !hasDot && !hasExp && intFit {
+		v := float64(intPart)
+		if start == 1 {
+			v = -v
+		}
+		return v, true
+	}
+	v, err := strconv.ParseFloat(string(b), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+func isSafePlainTitle(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	// Reject ambiguous YAML keywords/booleans/nulls and special syntax characters.
+	switch string(b) {
+	case "true", "True", "TRUE", "false", "False", "FALSE", "null", "Null", "NULL", "~", "y", "Y", "n", "N", "yes", "Yes", "YES", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF":
+		return false
+	}
+	first := b[0]
+	if !((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c < 0x20 || c >= 0x7f {
+			return false
+		}
+		switch c {
+		case ':', '#', '"', '\'', '&', '*', '!', '|', '>', '%', '@', '`', '[', ']', '{', '}', ',', '?':
+			return false
+		}
+	}
+	return true
 }
 
 // requireIntegers refuses an anchor or alias anywhere in data, which Encode never writes and which would carry a value past the checks below, and then reports the first value that decoded into an int field without being a YAML integer: keys of the top mapping in top, and keys of the mappings listed under a top key in nested. yaml.v3 truncates 1.5 into an int field, which would neither mean what the file says nor round-trip.
@@ -201,6 +626,52 @@ func EncodeBeatMap(m *BeatMap) ([]byte, error) {
 	}
 	if err := m.Validate(); err != nil {
 		return nil, err
+	}
+	// Fast direct writer when Title is empty or a safe plain YAML scalar.
+	if m.Title == "" || isSafePlainTitle([]byte(m.Title)) {
+		est := len(SchemaComment) + 48 + len(m.Title) + len(m.Tempos)*28 + len(m.Meters)*32
+		buf := make([]byte, 0, est)
+		buf = append(buf, SchemaComment...)
+		buf = append(buf, "\nversion: "...)
+		buf = strconv.AppendInt(buf, int64(m.Version), 10)
+		buf = append(buf, '\n')
+		if m.Title != "" {
+			buf = append(buf, "title: "...)
+			buf = append(buf, m.Title...)
+			buf = append(buf, '\n')
+		}
+		if m.OffsetMs != 0 {
+			buf = append(buf, "offsetMs: "...)
+			buf = strconv.AppendFloat(buf, m.OffsetMs, 'g', -1, 64)
+			buf = append(buf, '\n')
+		}
+		buf = append(buf, "tempos:\n"...)
+		for _, tp := range m.Tempos {
+			beat := tp.Beat
+			if beat == 0 {
+				beat = 0
+			}
+			bpm := tp.BPM
+			if bpm == 0 {
+				bpm = 0
+			}
+			buf = append(buf, "  - beat: "...)
+			buf = strconv.AppendFloat(buf, beat, 'g', -1, 64)
+			buf = append(buf, "\n    bpm: "...)
+			buf = strconv.AppendFloat(buf, bpm, 'g', -1, 64)
+			buf = append(buf, '\n')
+		}
+		if len(m.Meters) > 0 {
+			buf = append(buf, "meters:\n"...)
+			for _, me := range m.Meters {
+				buf = append(buf, "  - beat: "...)
+				buf = strconv.AppendInt(buf, int64(me.Beat), 10)
+				buf = append(buf, "\n    beatsPerBar: "...)
+				buf = strconv.AppendInt(buf, int64(me.BeatsPerBar), 10)
+				buf = append(buf, '\n')
+			}
+		}
+		return buf, nil
 	}
 	return encodeYAMLWithComment(SchemaComment, m)
 }
