@@ -259,8 +259,8 @@ func gameDetailView(l *Launcher, game LibraryGame) core.Node {
 		og := other
 		oSt, oCol, _, _, _, _ := gameActionSpec(l, og)
 		moreCards = append(moreCards, core.View{
-			TestID: "game-more-" + og.ID,
-			Style:  core.Style{Width: core.Pt(210), Gap: 6},
+			TestID:  "game-more-" + og.ID,
+			Style:   core.Style{Width: core.Pt(210), Gap: 6},
 			OnPress: func(core.PressEvent) { l.OpenGameDetail(og.Title) },
 			Children: []core.Node{
 				coverArtCanvas(og.ID, og.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pt(118), CornerRadius: 6}),

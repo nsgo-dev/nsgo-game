@@ -499,8 +499,8 @@ func kilnView(l *Launcher) core.Node {
 	for _, it := range initSpecs {
 		kind, name, desc := it[0], it[1], it[2]
 		initMenuItems = append(initMenuItems, core.View{
-			TestID: "kiln-init-" + kind,
-			Style:  core.Style{Padding: core.Symmetric(8, 10), CornerRadius: 6, Gap: 2},
+			TestID:  "kiln-init-" + kind,
+			Style:   core.Style{Padding: core.Symmetric(8, 10), CornerRadius: 6, Gap: 2},
 			OnPress: func(core.PressEvent) { l.RunKilnInit(kind) },
 			Children: []core.Node{
 				core.View{

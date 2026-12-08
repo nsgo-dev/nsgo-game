@@ -344,12 +344,12 @@ type LogEntry struct {
 
 // Notification represents one entry in the top-bar notification popover.
 type Notification struct {
-	ID      string
-	Title   string
-	Meta    string
-	Tone    string // "accent", "warn", "fail", "ok"
-	Read    bool
-	Action  func()
+	ID     string
+	Title  string
+	Meta   string
+	Tone   string // "accent", "warn", "fail", "ok"
+	Read   bool
+	Action func()
 }
 
 // DownloadRecord records a recently completed game or engine download.
@@ -393,7 +393,7 @@ type KilnOutput struct {
 	Label    string
 	Command  string
 	DoneNote string
-	Progress int  // 0..100
+	Progress int // 0..100
 	Running  bool
 	Done     bool
 }

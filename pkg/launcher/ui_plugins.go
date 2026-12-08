@@ -406,7 +406,7 @@ func pluginsCatalogSection(l *Launcher, q string) core.Node {
 				core.Text{Content: item.Description, Style: core.Style{FlexGrow: 1, FontSize: 13, LineHeight: 19, Color: colSecondary}},
 				core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6}, Children: perms},
 				core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyEnd, Padding: core.Edges{Top: 4}},
+					Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyEnd, Padding: core.Edges{Top: 4}},
 					Children: []core.Node{actionBtn},
 				},
 			},
@@ -556,7 +556,7 @@ func renderGitWorkbenchView(l *Launcher) core.Node {
 					},
 				},
 				core.View{
-					Style: core.Style{Width: core.Pt(140), Direction: core.Row, AlignItems: core.AlignCenter},
+					Style:    core.Style{Width: core.Pt(140), Direction: core.Row, AlignItems: core.AlignCenter},
 					Children: []core.Node{badgePill("main", colField, colAccentText, true)},
 				},
 				core.Text{Content: remote, Style: core.Style{Width: core.Pt(120), FontFamily: monoFont, FontSize: 12, Color: colSecondary}},

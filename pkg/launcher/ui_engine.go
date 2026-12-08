@@ -402,11 +402,11 @@ func engineView(l *Launcher) core.Node {
 		Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(300), MinWidth: core.Pt(260), Gap: 20},
 		Children: []core.Node{
 			core.View{
-				Style: core.Style{Padding: core.All(20), Gap: 10, Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 8},
+				Style:    core.Style{Padding: core.All(20), Gap: 10, Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 8},
 				Children: targetMods,
 			},
 			core.View{
-				Style: core.Style{Padding: core.All(20), Gap: 8, Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 8},
+				Style:    core.Style{Padding: core.All(20), Gap: 8, Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 8},
 				Children: subChNodes,
 			},
 			core.View{

@@ -910,8 +910,8 @@ func newProjectModal(l *Launcher) core.Node {
 								},
 							},
 							core.View{
-								TestID: "np-git-toggle",
-								Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+								TestID:  "np-git-toggle",
+								Style:   core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 								OnPress: func(core.PressEvent) { l.ToggleNewProjectGit() },
 								Children: []core.Node{
 									ui.Checkbox{Checked: func() bool { return npGit }, OnChange: func(bool) { l.ToggleNewProjectGit() }},

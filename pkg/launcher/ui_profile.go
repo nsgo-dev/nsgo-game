@@ -168,7 +168,7 @@ func profileView(l *Launcher) core.Node {
 					Style:  core.Style{Width: core.Pt(186), Gap: 8},
 					Children: []core.Node{
 						core.View{
-							Style: core.Style{Width: core.Pct(100), Height: core.Pt(230), CornerRadius: 6, Overflow: core.Hidden},
+							Style:   core.Style{Width: core.Pct(100), Height: core.Pt(230), CornerRadius: 6, Overflow: core.Hidden},
 							OnPress: func(core.PressEvent) { l.OpenGameDetail(game.Title) },
 							Children: []core.Node{
 								coverArtCanvas(game.ID, game.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pct(100)}),

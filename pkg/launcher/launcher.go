@@ -1781,24 +1781,24 @@ func (l *Launcher) SetEngineDir(dir string) {
 
 // KilnState summarizes the active Kiln viewport and inspector state.
 type KilnState struct {
-	ScenePath     string
-	Nodes         []KilnNode
-	SelectedNode  KilnNode
-	IsolateKey    string
-	Shading       string
-	Camera        string
-	Azimuth       int
-	Skeleton      bool
-	Frame         int
-	Playing       bool
-	Materials     []KilnMaterial
-	SelectedMat   KilnMaterial
-	CheckFixed    bool
-	Outputs       []KilnOutput
-	InitMenuOpen  bool
-	OverlayText   string
-	CommandText   string
-	TimelineOff   bool
+	ScenePath    string
+	Nodes        []KilnNode
+	SelectedNode KilnNode
+	IsolateKey   string
+	Shading      string
+	Camera       string
+	Azimuth      int
+	Skeleton     bool
+	Frame        int
+	Playing      bool
+	Materials    []KilnMaterial
+	SelectedMat  KilnMaterial
+	CheckFixed   bool
+	Outputs      []KilnOutput
+	InitMenuOpen bool
+	OverlayText  string
+	CommandText  string
+	TimelineOff  bool
 }
 
 // Kiln returns a snapshot of the Kiln 3D workspace state.
