@@ -347,3 +347,39 @@ func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
 		})
 	}
 }
+
+// TestSkinTangentsFollowTheJoints checks skinTangents moves a tangent with its vertex's joint: a quarter turn about Z carries +X to +Y with the handedness kept, a mirroring joint negates the handedness, an exact identity pose copies the rest tangents, and a mesh without tangents gets none.
+func TestSkinTangentsFollowTheJoints(t *testing.T) {
+	mesh := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: 1}},
+		Normals:   []math3d.Vec3{{Z: 1}},
+		Tangents:  []math3d.Vec4{{X: 1, W: 1}},
+	}
+	ps := &PartSkin{Joints: [][4]uint16{{0}}, Weights: []math3d.Vec4{{X: 1}}}
+	near := func(a, b math3d.Vec4) bool {
+		return math3d.ApproxEqual(a.X, b.X, 1e-5) && math3d.ApproxEqual(a.Y, b.Y, 1e-5) && math3d.ApproxEqual(a.Z, b.Z, 1e-5) && a.W == b.W
+	}
+	for _, tc := range []struct {
+		name  string
+		joint math3d.Mat4
+		want  math3d.Vec4
+	}{
+		{"identity", math3d.Mat4Identity(), math3d.Vec4{X: 1, W: 1}},
+		{"quarter turn", math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, math3d.DegToRad(90)).ToMat4(), math3d.Vec4{Y: 1, W: 1}},
+		{"mirror", math3d.Scale(math3d.Vec3{X: -1, Y: 1, Z: 1}), math3d.Vec4{X: -1, W: -1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			joints := []math3d.Mat4{tc.joint}
+			_, nrm, _ := skinMesh(nil, nil, &mesh, ps, joints)
+			got := skinTangents(nil, &mesh, nrm, ps, joints)
+			if len(got) != 1 || !near(got[0], tc.want) {
+				t.Fatalf("skinTangents = %v, want [%v]", got, tc.want)
+			}
+		})
+	}
+	bare := mesh
+	bare.Tangents = nil
+	if got := skinTangents(make([]math3d.Vec4, 3), &bare, nil, ps, []math3d.Mat4{math3d.Mat4Identity()}); len(got) != 0 {
+		t.Fatalf("skinTangents without tangents = %v, want none", got)
+	}
+}

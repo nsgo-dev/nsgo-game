@@ -5,9 +5,10 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// partSkinState is what Renderer keeps to pose one skinned part. The part owns its mesh slot (meshResKey.skinned), whose vertex buffers (sm.gpu, sm.colored and sm.outlineGPU when present) poseSkinnedPart rewrites with the skinned vertices whenever the joint matrices change, so every pass that draws the mesh, the shadow, SSR and vertex-colored passes included, draws the pose.
+// partSkinState is what Renderer keeps to pose one skinned part. The part owns its mesh slot (meshResKey.skinned), whose vertex buffers (sm.gpu, sm.colored, sm.outlineGPU and the normal map's sm.tangents when present) poseSkinnedPart rewrites with the skinned vertices whenever the joint matrices change, so every pass that draws the mesh, the shadow, SSR and vertex-colored passes included, draws the pose.
 type partSkinState struct {
 	// joints is the scratch the frame's joint matrices are computed into.
 	joints []math3d.Mat4
@@ -17,6 +18,8 @@ type partSkinState struct {
 	// pos and nrm are the skinned positions and normals in the drawable node's space (or world space when Skin.WorldSpace is true), and bounds their box.
 	pos, nrm []math3d.Vec3
 	bounds   math3d.AABB
+	// tan holds the skinned tangents when the part's mesh has one per position (a normal-mapped part), empty otherwise.
+	tan []math3d.Vec4
 	// mirrored reports that a WorldSpace skin's posed matrices flip triangle handedness.
 	mirrored bool
 	// lastNodeWorld tracks d.Node.WorldMatrix() at the last node-bounds sync for WorldSpace skins.
@@ -31,10 +34,14 @@ type partSkinState struct {
 	// outlineWritten tracks the smoothed outline mesh last updated for this skinned part; outlineDirty reports that the pose changed since.
 	outlineWritten *render3d.GPUMesh
 	outlineDirty   bool
-	// morphGen, morphPos and morphNrm hold the CPU-blended morph vertices before skinning when a skinned part also has morph targets.
+	// tangentsWritten is the tangent buffer the skinned tangents were last written to; tangentsDirty reports that the pose changed since.
+	tangentsWritten *gpu.Buffer
+	tangentsDirty   bool
+	// morphGen, morphPos and morphNrm hold the CPU-blended morph vertices before skinning when a skinned part also has morph targets, and morphTan the tangents generated for them when the part is normal-mapped.
 	morphGen uint64
 	morphPos []math3d.Vec3
 	morphNrm []math3d.Vec3
+	morphTan []math3d.Vec4
 	// verts is the scratch the vertex data is encoded into.
 	verts []byte
 }
@@ -62,16 +69,25 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 			if len(s.morphNrm) > 0 {
 				morphed.Normals = s.morphNrm
 			}
+			// Morph targets carry no tangents, so a normal-mapped part regenerates them for the blended shape, as updateMorphAuxBuffers does for an unskinned one, keeping the rest tangents when that fails.
+			if len(morphed.Tangents) == len(morphed.Positions) {
+				if nm, ok, err := withNormalMapTangents(morphed, &p.Material, nil); err == nil && ok && len(nm.Tangents) == len(morphed.Positions) {
+					s.morphTan = nm.Tangents
+					morphed.Tangents = s.morphTan
+				}
+			}
 			srcMesh = &morphed
 			s.morphGen = d.morphGen
 		}
 		s.pos, s.nrm, s.bounds = skinMesh(s.pos, s.nrm, srcMesh, p.Skin, s.joints)
+		s.tan = skinTangents(s.tan, srcMesh, s.nrm, p.Skin, s.joints)
 		s.posed = append(s.posed[:0], s.joints...)
 		s.mirrored = d.Skin.WorldSpace && len(s.joints) > 0 && s.joints[0].Mat3().Det() < 0
 		s.valid = true
 		s.dirty = true
 		s.coloredDirty = true
 		s.outlineDirty = true
+		s.tangentsDirty = true
 		changed = true
 	}
 	var sm *sharedMesh
@@ -108,6 +124,14 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 			}
 			s.outlineWritten = om
 			s.outlineDirty = false
+		}
+		if tb := sm.tangents; tb != nil && len(s.tan) == len(s.pos) && (s.tangentsDirty || tb != s.tangentsWritten) {
+			s.verts = appendTangentData(s.verts[:0], s.tan)
+			if uint64(len(s.verts)) == tb.Size() {
+				r.dev.WriteBuffer(tb, 0, s.verts)
+			}
+			s.tangentsWritten = tb
+			s.tangentsDirty = false
 		}
 	}
 	return s.bounds, changed

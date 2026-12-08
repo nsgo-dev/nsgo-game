@@ -400,6 +400,51 @@ func skinMesh(pos, nrm []math3d.Vec3, m *render3d.Mesh, ps *PartSkin, joints []m
 	return pos, nrm, bounds
 }
 
+// skinTangents skins m's tangents by joints into dst, reusing its storage, for the normals skinMesh returned as nrm: each tangent's xyz goes through the vertex's blended joint matrix (the linear part render3d.SkinVertex moves the normal with), is made orthogonal to the skinned normal and normalized, and keeps its W handedness, negated where that blended matrix mirrors, because cross(N, T) then flips against the transformed bitangent. It returns dst emptied when m has no tangent per position, and copies them verbatim when every joint matrix is exact identity, as skinMesh does.
+func skinTangents(dst []math3d.Vec4, m *render3d.Mesh, nrm []math3d.Vec3, ps *PartSkin, joints []math3d.Mat4) []math3d.Vec4 {
+	n := len(m.Positions)
+	if len(m.Tangents) != n || n == 0 {
+		return dst[:0]
+	}
+	if cap(dst) < n {
+		dst = make([]math3d.Vec4, n)
+	}
+	dst = dst[:n]
+	if allIdentityMatrices(joints) {
+		copy(dst, m.Tangents)
+		return dst
+	}
+	hasNormals := len(nrm) == n
+	ident := math3d.Mat4Identity().Mat3()
+	for i, t := range m.Tangents {
+		w := render3d.NormalizeSkinWeights(ps.Weights[i])
+		ws := [4]float32{w.X, w.Y, w.Z, w.W}
+		var blend math3d.Mat3
+		for k, wk := range ws {
+			jm := ident
+			if idx := int(ps.Joints[i][k]); idx < len(joints) {
+				jm = joints[idx].Mat3()
+			}
+			for e := range blend {
+				blend[e] += jm[e] * wk
+			}
+		}
+		st := blend.MulVec3(math3d.Vec3{X: t.X, Y: t.Y, Z: t.Z})
+		if hasNormals {
+			st = st.Sub(nrm[i].Scale(st.Dot(nrm[i])))
+		}
+		if st.LenSq() > 1e-12 {
+			st = st.Norm()
+		}
+		handed := t.W
+		if blend.Det() < 0 {
+			handed = -handed
+		}
+		dst[i] = math3d.Vec4{X: st.X, Y: st.Y, Z: st.Z, W: handed}
+	}
+	return dst
+}
+
 func allIdentityMatrices(mats []math3d.Mat4) bool {
 	ident := math3d.Mat4Identity()
 	for i := range mats {

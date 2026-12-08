@@ -329,15 +329,18 @@ func (r *Renderer) createColoredNormalMapPipeline(desc gpu.PipelineDesc, mod *gp
 }
 
 func encodeTangents(tangents []math3d.Vec4) []byte {
-	data := make([]byte, len(tangents)*normalMapTangentStride)
-	for i, t := range tangents {
-		o := i * normalMapTangentStride
-		binary.LittleEndian.PutUint32(data[o:], math.Float32bits(t.X))
-		binary.LittleEndian.PutUint32(data[o+4:], math.Float32bits(t.Y))
-		binary.LittleEndian.PutUint32(data[o+8:], math.Float32bits(t.Z))
-		binary.LittleEndian.PutUint32(data[o+12:], math.Float32bits(t.W))
+	return appendTangentData(make([]byte, 0, len(tangents)*normalMapTangentStride), tangents)
+}
+
+// appendTangentData appends tangents to dst in the layout of the normal-mapped pipelines' tangent vertex buffer, four little-endian float32s each, and returns the extended slice.
+func appendTangentData(dst []byte, tangents []math3d.Vec4) []byte {
+	for _, t := range tangents {
+		dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(t.X))
+		dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(t.Y))
+		dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(t.Z))
+		dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(t.W))
 	}
-	return data
+	return dst
 }
 
 // uploadTangents creates the tangent vertex buffer of the mesh in slot when m has tangents, and returns nil when it has none.
