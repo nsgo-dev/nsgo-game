@@ -4,6 +4,7 @@ import (
 	"embed"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/l10n"
 )
@@ -11,7 +12,17 @@ import (
 //go:embed locales/en.yaml locales/zh.yaml
 var embeddedLocalesFS embed.FS
 
-var defaultEditorCatalog = mustLoadDefaultCatalog()
+var (
+	defaultEditorCatalogOnce sync.Once
+	defaultEditorCatalogVal  *l10n.Catalog
+)
+
+func getDefaultEditorCatalog() *l10n.Catalog {
+	defaultEditorCatalogOnce.Do(func() {
+		defaultEditorCatalogVal = mustLoadDefaultCatalog()
+	})
+	return defaultEditorCatalogVal
+}
 
 func mustLoadDefaultCatalog() *l10n.Catalog {
 	cat, err := loadEmbeddedCatalog()
@@ -47,7 +58,7 @@ func DefaultCatalog() *l10n.Catalog {
 // Catalog returns the editor's active localization catalog.
 func (e *Editor) Catalog() *l10n.Catalog {
 	if e == nil || e.catalog == nil {
-		return defaultEditorCatalog
+		return getDefaultEditorCatalog()
 	}
 	return e.catalog
 }

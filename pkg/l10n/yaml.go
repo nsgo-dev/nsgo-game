@@ -73,82 +73,209 @@ func parseStringTable(data []byte) (*StringTable, error) {
 		return nil, errors.New("l10n: empty string table")
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-
-	var t StringTable
-	if err := dec.Decode(&t); err != nil {
+	var root yaml.Node
+	if err := dec.Decode(&root); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil, errors.New("l10n: empty string table")
 		}
 		return nil, fmt.Errorf("l10n: decode string table: %w", err)
 	}
-	var extra any
+	var extra yaml.Node
 	if err := dec.Decode(&extra); err != io.EOF {
 		if err == nil {
 			return nil, errors.New("l10n: unexpected trailing YAML document in string table")
 		}
 		return nil, fmt.Errorf("l10n: decode string table: %w", err)
 	}
-	if err := ValidateStringTable(&t); err != nil {
+	if err := checkNoStringTableYAMLReferences(&root); err != nil {
 		return nil, err
 	}
-	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
-		return nil, fmt.Errorf("l10n: decode string table: %w", err)
-	}
-	if err := checkPlainStringTableNode(&root, t.Version); err != nil {
+	t, err := decodeStringTableNode(&root)
+	if err != nil {
 		return nil, err
 	}
-	return &t, nil
+	if err := ValidateStringTable(t); err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
-// checkPlainStringTableNode refuses YAML anchors, aliases and merge keys, a version not written as a plain decimal integer, and null values in string or plural entries.
-func checkPlainStringTableNode(n *yaml.Node, version int) error {
-	if err := checkNoStringTableYAMLReferences(n); err != nil {
-		return err
-	}
-	doc := n
-	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
+func decodeStringTableNode(root *yaml.Node) (*StringTable, error) {
+	doc := root
+	if doc.Kind == yaml.DocumentNode {
+		if len(doc.Content) == 0 {
+			return nil, errors.New("l10n: empty string table")
+		}
 		doc = doc.Content[0]
 	}
 	if doc.Kind != yaml.MappingNode {
-		return nil
+		return nil, fmt.Errorf("l10n: decode string table: line %d: expected YAML mapping", doc.Line)
 	}
+	var t StringTable
+	seenTop := [4]bool{}
+	var versionNode *yaml.Node
 	for i := 0; i+1 < len(doc.Content); i += 2 {
-		key := doc.Content[i].Value
-		val := doc.Content[i+1]
-		switch key {
+		kn, vn := doc.Content[i], doc.Content[i+1]
+		if kn.Kind != yaml.ScalarNode {
+			return nil, fmt.Errorf("l10n: decode string table: line %d: non-scalar key", kn.Line)
+		}
+		switch kn.Value {
 		case "version":
-			if want := strconv.Itoa(version); val.Value != want {
-				return loaderr.Errorf("version", "write the version as "+want, "l10n: string table version %q must be written as %s", val.Value, want)
+			if seenTop[0] {
+				return nil, fmt.Errorf("l10n: decode string table: line %d: duplicate key %q", kn.Line, kn.Value)
+			}
+			seenTop[0] = true
+			if vn.Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("l10n: decode string table: line %d: version must be an integer", vn.Line)
+			}
+			var v int
+			if err := vn.Decode(&v); err != nil {
+				return nil, fmt.Errorf("l10n: decode string table: %w", err)
+			}
+			t.Version = v
+			versionNode = vn
+		case "locale":
+			if seenTop[1] {
+				return nil, fmt.Errorf("l10n: decode string table: line %d: duplicate key %q", kn.Line, kn.Value)
+			}
+			seenTop[1] = true
+			if vn.Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("l10n: decode string table: line %d: locale must be a string", vn.Line)
+			}
+			if vn.ShortTag() != "!!null" {
+				t.Locale = vn.Value
 			}
 		case "strings":
-			if val.Kind == yaml.MappingNode {
-				for j := 0; j+1 < len(val.Content); j += 2 {
-					k, v := val.Content[j], val.Content[j+1]
-					if v.Kind == yaml.ScalarNode && v.ShortTag() == "!!null" {
-						return loaderr.Errorf(loaderr.Path("strings", k.Value), "write a string value or remove the key", "l10n: string table key %q has null value", k.Value)
-					}
+			if seenTop[2] {
+				return nil, fmt.Errorf("l10n: decode string table: line %d: duplicate key %q", kn.Line, kn.Value)
+			}
+			seenTop[2] = true
+			if vn.Kind == yaml.ScalarNode && vn.ShortTag() == "!!null" {
+				continue
+			}
+			if vn.Kind != yaml.MappingNode {
+				return nil, fmt.Errorf("l10n: decode string table: line %d: strings must be a mapping", vn.Line)
+			}
+			nEntries := len(vn.Content) / 2
+			t.Strings = make(map[string]string, nEntries)
+			for j := 0; j+1 < len(vn.Content); j += 2 {
+				ek, ev := vn.Content[j], vn.Content[j+1]
+				if ek.Kind != yaml.ScalarNode {
+					return nil, fmt.Errorf("l10n: decode string table: line %d: non-scalar string key", ek.Line)
 				}
+				if _, dup := t.Strings[ek.Value]; dup {
+					return nil, fmt.Errorf("l10n: decode string table: line %d: mapping key %q already defined", ek.Line, ek.Value)
+				}
+				if ev.Kind != yaml.ScalarNode {
+					return nil, fmt.Errorf("l10n: decode string table: line %d: cannot unmarshal non-scalar into string", ev.Line)
+				}
+				if ev.ShortTag() == "!!null" {
+					return nil, loaderr.Errorf(loaderr.Path("strings", ek.Value), "write a string value or remove the key", "l10n: string table key %q has null value", ek.Value)
+				}
+				t.Strings[ek.Value] = ev.Value
 			}
 		case "plurals":
-			if val.Kind == yaml.MappingNode {
-				for j := 0; j+1 < len(val.Content); j += 2 {
-					k, forms := val.Content[j], val.Content[j+1]
-					if forms.Kind != yaml.MappingNode {
-						continue
+			if seenTop[3] {
+				return nil, fmt.Errorf("l10n: decode string table: line %d: duplicate key %q", kn.Line, kn.Value)
+			}
+			seenTop[3] = true
+			if vn.Kind == yaml.ScalarNode && vn.ShortTag() == "!!null" {
+				continue
+			}
+			if vn.Kind != yaml.MappingNode {
+				return nil, fmt.Errorf("l10n: decode string table: line %d: plurals must be a mapping", vn.Line)
+			}
+			nEntries := len(vn.Content) / 2
+			t.Plurals = make(map[string]PluralForms, nEntries)
+			for j := 0; j+1 < len(vn.Content); j += 2 {
+				ek, ev := vn.Content[j], vn.Content[j+1]
+				if ek.Kind != yaml.ScalarNode {
+					return nil, fmt.Errorf("l10n: decode string table: line %d: non-scalar plural key", ek.Line)
+				}
+				if _, dup := t.Plurals[ek.Value]; dup {
+					return nil, fmt.Errorf("l10n: decode string table: line %d: mapping key %q already defined", ek.Line, ek.Value)
+				}
+				if ev.Kind != yaml.MappingNode {
+					return nil, fmt.Errorf("l10n: decode string table: line %d: plural %q must be a mapping", ev.Line, ek.Value)
+				}
+				var pf PluralForms
+				var seenCat [6]bool
+				for f := 0; f+1 < len(ev.Content); f += 2 {
+					fk, fv := ev.Content[f], ev.Content[f+1]
+					if fk.Kind != yaml.ScalarNode {
+						return nil, fmt.Errorf("l10n: decode string table: line %d: non-scalar plural form", fk.Line)
 					}
-					for f := 0; f+1 < len(forms.Content); f += 2 {
-						cat, fv := forms.Content[f], forms.Content[f+1]
-						if fv.Kind == yaml.ScalarNode && fv.ShortTag() == "!!null" {
-							return loaderr.Errorf(loaderr.Path("plurals", k.Value, cat.Value), "write a string template or omit the plural form", "l10n: string table plural %q form %q has null value", k.Value, cat.Value)
+					if fv.Kind != yaml.ScalarNode {
+						return nil, fmt.Errorf("l10n: decode string table: line %d: plural form %q must be a string", fv.Line, fk.Value)
+					}
+					if fv.ShortTag() == "!!null" {
+						return nil, loaderr.Errorf(loaderr.Path("plurals", ek.Value, fk.Value), "write a string template or omit the plural form", "l10n: string table plural %q form %q has null value", ek.Value, fk.Value)
+					}
+					switch fk.Value {
+					case "zero":
+						if seenCat[0] {
+							return nil, fmt.Errorf("l10n: decode string table: line %d: mapping key %q already defined", fk.Line, fk.Value)
+						}
+						seenCat[0] = true
+						pf.Zero = fv.Value
+					case "one":
+						if seenCat[1] {
+							return nil, fmt.Errorf("l10n: decode string table: line %d: mapping key %q already defined", fk.Line, fk.Value)
+						}
+						seenCat[1] = true
+						pf.One = fv.Value
+					case "two":
+						if seenCat[2] {
+							return nil, fmt.Errorf("l10n: decode string table: line %d: mapping key %q already defined", fk.Line, fk.Value)
+						}
+						seenCat[2] = true
+						pf.Two = fv.Value
+					case "few":
+						if seenCat[3] {
+							return nil, fmt.Errorf("l10n: decode string table: line %d: mapping key %q already defined", fk.Line, fk.Value)
+						}
+						seenCat[3] = true
+						pf.Few = fv.Value
+					case "many":
+						if seenCat[4] {
+							return nil, fmt.Errorf("l10n: decode string table: line %d: mapping key %q already defined", fk.Line, fk.Value)
+						}
+						seenCat[4] = true
+						pf.Many = fv.Value
+					case "other":
+						if seenCat[5] {
+							return nil, fmt.Errorf("l10n: decode string table: line %d: mapping key %q already defined", fk.Line, fk.Value)
+						}
+						seenCat[5] = true
+						pf.Other = fv.Value
+					default:
+						return nil, &loaderr.Error{
+							Line:    fk.Line,
+							Column:  fk.Column,
+							Field:   loaderr.Path("plurals", ek.Value, fk.Value),
+							Problem: fmt.Sprintf("l10n: decode string table: line %d: field %s not found in type l10n.PluralForms", fk.Line, fk.Value),
+							Fix:     fixYAMLStringTable,
 						}
 					}
 				}
+				t.Plurals[ek.Value] = pf
+			}
+		default:
+			return nil, &loaderr.Error{
+				Line:    kn.Line,
+				Column:  kn.Column,
+				Field:   kn.Value,
+				Problem: fmt.Sprintf("l10n: decode string table: line %d: field %s not found in type l10n.StringTable", kn.Line, kn.Value),
+				Fix:     fixYAMLStringTable,
 			}
 		}
 	}
-	return nil
+	if versionNode != nil && t.Version == StringTableVersion {
+		if want := strconv.Itoa(t.Version); versionNode.Value != want {
+			return nil, loaderr.Errorf("version", "write the version as "+want, "l10n: string table version %q must be written as %s", versionNode.Value, want)
+		}
+	}
+	return &t, nil
 }
 
 func checkNoStringTableYAMLReferences(n *yaml.Node) error {
@@ -188,7 +315,7 @@ func ValidateStringTable(t *StringTable) error {
 		if err := checkStringTableKey(k); err != nil {
 			return loaderr.Errorf(loaderr.Path("strings", k), "give the entry a non-empty key without surrounding spaces or control characters", "l10n: string table strings: %w", err)
 		}
-		if _, err := parseMessage(t.Strings[k]); err != nil {
+		if err := ValidateTemplate(t.Strings[k]); err != nil {
 			return loaderr.Errorf(loaderr.Path("strings", k), fixMessageTemplate, "l10n: string table strings %q: %w", k, err)
 		}
 	}
@@ -208,7 +335,7 @@ func ValidateStringTable(t *StringTable) error {
 			if phErr != nil {
 				return
 			}
-			if _, err := parseMessage(tmpl); err != nil {
+			if err := ValidateTemplate(tmpl); err != nil {
 				phErr = loaderr.Errorf(loaderr.Path("plurals", k, cat.String()), fixMessageTemplate, "l10n: string table plural %q form %q: %w", k, cat, err)
 			}
 		})
@@ -273,7 +400,7 @@ func (c *Catalog) LoadYAML(data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := c.ApplyStringTable(t); err != nil {
+	if err := c.applyStringTable(t, true); err != nil {
 		return loaderr.Locate(err, "", data, fixYAMLStringTable)
 	}
 	return nil
@@ -281,19 +408,25 @@ func (c *Catalog) LoadYAML(data []byte) error {
 
 // ApplyStringTable validates t and merges its string and plural entries into c under t.Locale. Nothing is merged when t is invalid or introduces a cyclic {@key} reference.
 func (c *Catalog) ApplyStringTable(t *StringTable) error {
-	if err := ValidateStringTable(t); err != nil {
-		return err
+	return c.applyStringTable(t, false)
+}
+
+func (c *Catalog) applyStringTable(t *StringTable, validated bool) error {
+	if !validated {
+		if err := ValidateStringTable(t); err != nil {
+			return err
+		}
 	}
 	incoming := make(map[string]entry, len(t.Strings)+len(t.Plurals))
 	for k, v := range t.Strings {
-		pm, err := parseMessage(v)
+		pm, err := parseMessageIfComplex(v)
 		if err != nil {
 			return loaderr.Errorf(loaderr.Path("strings", k), fixMessageTemplate, "l10n: string table strings %q: %w", k, err)
 		}
 		incoming[k] = entry{text: v, parsed: pm}
 	}
 	for k, forms := range t.Plurals {
-		pp, err := parsePluralForms(forms)
+		pp, err := parsePluralFormsIfComplex(forms)
 		if err != nil {
 			return loaderr.Errorf(loaderr.Path("plurals", k), fixMessageTemplate, "l10n: string table plural %q: %w", k, err)
 		}

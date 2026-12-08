@@ -90,8 +90,21 @@ type parsedPluralForms struct {
 // ValidateTemplate parses tmpl strictly as a localization message template and
 // returns a *TemplateError with its 1-based rune column if tmpl is malformed.
 func ValidateTemplate(tmpl string) error {
+	if !strings.ContainsAny(tmpl, "{}") {
+		return nil
+	}
 	_, err := parseMessage(tmpl)
 	return err
+}
+
+// parseMessageIfComplex parses tmpl only when it contains brace syntax; plain
+// literal strings return (nil, nil) so catalog entries avoid allocating an AST
+// and []msgPart slice for literals.
+func parseMessageIfComplex(tmpl string) (*parsedMessage, error) {
+	if !strings.ContainsAny(tmpl, "{}") {
+		return nil, nil
+	}
+	return parseMessage(tmpl)
 }
 
 func parseMessage(tmpl string) (*parsedMessage, error) {
@@ -110,6 +123,42 @@ func parseMessage(tmpl string) (*parsedMessage, error) {
 		return nil, err
 	}
 	return &parsedMessage{raw: tmpl, parts: parts}, nil
+}
+
+func parsePluralFormsIfComplex(forms PluralForms) (parsedPluralForms, error) {
+	var out parsedPluralForms
+	var err error
+	if forms.Zero != "" {
+		if out.zero, err = parseMessageIfComplex(forms.Zero); err != nil {
+			return parsedPluralForms{}, err
+		}
+	}
+	if forms.One != "" {
+		if out.one, err = parseMessageIfComplex(forms.One); err != nil {
+			return parsedPluralForms{}, err
+		}
+	}
+	if forms.Two != "" {
+		if out.two, err = parseMessageIfComplex(forms.Two); err != nil {
+			return parsedPluralForms{}, err
+		}
+	}
+	if forms.Few != "" {
+		if out.few, err = parseMessageIfComplex(forms.Few); err != nil {
+			return parsedPluralForms{}, err
+		}
+	}
+	if forms.Many != "" {
+		if out.many, err = parseMessageIfComplex(forms.Many); err != nil {
+			return parsedPluralForms{}, err
+		}
+	}
+	if forms.Other != "" {
+		if out.other, err = parseMessageIfComplex(forms.Other); err != nil {
+			return parsedPluralForms{}, err
+		}
+	}
+	return out, nil
 }
 
 func parsePluralForms(forms PluralForms) (parsedPluralForms, error) {
@@ -1090,26 +1139,48 @@ func findRefCycle(refsByKey map[string][]string) []string {
 }
 
 func checkStringTableRefCycles(t *StringTable) error {
-	refsByKey := make(map[string][]string, len(t.Strings)+len(t.Plurals))
-	isPluralKey := make(map[string]bool, len(t.Plurals))
-	for _, k := range sortedKeys(t.Strings) {
-		pm, err := parseMessage(t.Strings[k])
+	var refsByKey map[string][]string
+	var isPluralKey map[string]bool
+	for k, v := range t.Strings {
+		if !strings.Contains(v, "{@") {
+			continue
+		}
+		pm, err := parseMessage(v)
 		if err != nil {
 			continue
 		}
 		var refs []string
 		collectMessageRefs(pm.parts, &refs)
-		refsByKey[k] = refs
+		if len(refs) > 0 {
+			if refsByKey == nil {
+				refsByKey = make(map[string][]string)
+			}
+			refsByKey[k] = refs
+		}
 	}
-	for _, k := range sortedKeys(t.Plurals) {
-		isPluralKey[k] = true
+	for k, forms := range t.Plurals {
 		var refs []string
-		t.Plurals[k].EachForm(func(_ PluralCategory, tmpl string) {
+		forms.EachForm(func(_ PluralCategory, tmpl string) {
+			if !strings.Contains(tmpl, "{@") {
+				return
+			}
 			if pm, err := parseMessage(tmpl); err == nil {
 				collectMessageRefs(pm.parts, &refs)
 			}
 		})
-		refsByKey[k] = refs
+		if len(refs) > 0 {
+			if refsByKey == nil {
+				refsByKey = make(map[string][]string)
+			}
+			if isPluralKey == nil {
+				isPluralKey = make(map[string]bool)
+			}
+			isPluralKey[k] = true
+			refsByKey[k] = refs
+		}
+	}
+	if len(refsByKey) == 0 {
+		return nil
 	}
 	if cyc := findRefCycle(refsByKey); len(cyc) > 0 {
 		section := "strings"
@@ -1127,21 +1198,45 @@ func checkStringTableRefCycles(t *StringTable) error {
 }
 
 func checkMergedEntriesRefCycles(existing, incoming map[string]entry, fieldForKey func(key string, isPlural bool) string) error {
-	refsByKey := make(map[string][]string, len(existing)+len(incoming))
-	isPluralKey := make(map[string]bool)
+	var refsByKey map[string][]string
+	var isPluralKey map[string]bool
 	for k, e := range existing {
-		refsByKey[k] = collectEntryRefs(e)
+		if _, overwritten := incoming[k]; overwritten {
+			continue
+		}
+		refs := collectEntryRefs(e)
+		if len(refs) == 0 {
+			continue
+		}
+		if refsByKey == nil {
+			refsByKey = make(map[string][]string)
+		}
+		refsByKey[k] = refs
 		if e.isPlural {
+			if isPluralKey == nil {
+				isPluralKey = make(map[string]bool)
+			}
 			isPluralKey[k] = true
 		}
 	}
 	for k, e := range incoming {
-		refsByKey[k] = collectEntryRefs(e)
-		if e.isPlural {
-			isPluralKey[k] = true
-		} else {
-			delete(isPluralKey, k)
+		refs := collectEntryRefs(e)
+		if len(refs) == 0 {
+			continue
 		}
+		if refsByKey == nil {
+			refsByKey = make(map[string][]string)
+		}
+		refsByKey[k] = refs
+		if e.isPlural {
+			if isPluralKey == nil {
+				isPluralKey = make(map[string]bool)
+			}
+			isPluralKey[k] = true
+		}
+	}
+	if len(refsByKey) == 0 {
+		return nil
 	}
 	if cyc := findRefCycle(refsByKey); len(cyc) > 0 {
 		// Prefer pointing at an incoming key participating in the cycle so the

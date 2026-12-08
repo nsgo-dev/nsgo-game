@@ -115,7 +115,7 @@ func (c *Catalog) Set(locale, key, value string) {
 	if loc == "" || key == "" {
 		return
 	}
-	pm, _ := parseMessage(value)
+	pm, _ := parseMessageIfComplex(value)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	tbl := c.tableLocked(loc)
@@ -256,6 +256,9 @@ func (c *Catalog) formatLocked(locale, key string, explicitCount *int, args []Ar
 	}
 	pm, raw := selectEntryTemplate(matchedLoc, e, explicitCount, args)
 	if pm == nil {
+		if !strings.ContainsAny(raw, "{}") {
+			return raw
+		}
 		return interpolateLocale(fmtLoc, raw, args, c.latinDigits)
 	}
 	if len(pm.parts) == 0 {
@@ -564,7 +567,7 @@ func flattenJSON(path []string, obj map[string]any, out map[string]entry, paths 
 		fullKey := strings.Join(at, ".")
 		switch val := v.(type) {
 		case string:
-			pm, err := parseMessage(val)
+			pm, err := parseMessageIfComplex(val)
 			if err != nil {
 				return loaderr.Errorf(jsonPath(at), fixMessageTemplate, "l10n: key %q: %w", fullKey, err)
 			}
@@ -578,7 +581,7 @@ func flattenJSON(path []string, obj map[string]any, out map[string]entry, paths 
 					if parseErr != nil {
 						return
 					}
-					pm, err := parseMessage(tmpl)
+					pm, err := parseMessageIfComplex(tmpl)
 					if err != nil {
 						formPath := append(slices.Clip(at), cat.String())
 						parseErr = loaderr.Errorf(jsonPath(formPath), fixMessageTemplate, "l10n: plural %q form %q: %w", fullKey, cat, err)

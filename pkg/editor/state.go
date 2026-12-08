@@ -1213,7 +1213,7 @@ func New(doc *sceneformat.SceneDoc, resolver sceneformat.AssetResolver) (*Editor
 			focusedRule:   -1,
 			activeSection: "permissions",
 		},
-		catalog: defaultEditorCatalog,
+		catalog: getDefaultEditorCatalog(),
 		hud: hudLayoutState{
 			overlays: DefaultHUDOverlays(),
 		},
