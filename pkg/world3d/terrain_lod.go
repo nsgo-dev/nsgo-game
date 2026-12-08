@@ -129,6 +129,56 @@ func (h *Heightmap) chunkRawHeightRange(c0, r0, c1, r1 int) (minH, maxH float32)
 // triangles use counter-clockwise upward (+Y) winding and every emitted vertex
 // is referenced by at least one triangle.
 func (h *Heightmap) BuildMeshLOD(chunkCol, chunkRow, chunkCols, chunkRows int, lod int, neighbors TerrainEdgeLODs) TerrainMesh {
+	return h.buildMeshLOD(chunkCol, chunkRow, chunkCols, chunkRows, lod, neighbors, nil, nil)
+}
+
+// terrainMeshArena slabs per-chunk vertex and stitched-index buffers into small
+// fixed-size blocks (1024 verts / 2048 indices) so cold-building thousands of
+// coarse chunks does ~100x fewer allocations while keeping eviction granularity
+// small when EvictHiddenMeshes releases unused chunks.
+type terrainMeshArena struct {
+	posBuf []math3d.Vec3
+	nrmBuf []math3d.Vec3
+	uvBuf  []math3d.Vec2
+	idxBuf []uint32
+}
+
+const (
+	terrainArenaVertBlock = 1024
+	terrainArenaIdxBlock  = 2048
+)
+
+func (a *terrainMeshArena) allocVerts(n int) ([]math3d.Vec3, []math3d.Vec3, []math3d.Vec2) {
+	if a == nil || n > terrainArenaVertBlock/2 {
+		return make([]math3d.Vec3, n), make([]math3d.Vec3, n), make([]math3d.Vec2, n)
+	}
+	if len(a.posBuf) < n {
+		a.posBuf = make([]math3d.Vec3, terrainArenaVertBlock)
+		a.nrmBuf = make([]math3d.Vec3, terrainArenaVertBlock)
+		a.uvBuf = make([]math3d.Vec2, terrainArenaVertBlock)
+	}
+	p := a.posBuf[:n:n]
+	nr := a.nrmBuf[:n:n]
+	u := a.uvBuf[:n:n]
+	a.posBuf = a.posBuf[n:]
+	a.nrmBuf = a.nrmBuf[n:]
+	a.uvBuf = a.uvBuf[n:]
+	return p, nr, u
+}
+
+func (a *terrainMeshArena) allocIndices(capHint int) []uint32 {
+	if a == nil || capHint > terrainArenaIdxBlock/2 {
+		return make([]uint32, 0, capHint)
+	}
+	if len(a.idxBuf) < capHint {
+		a.idxBuf = make([]uint32, terrainArenaIdxBlock)
+	}
+	s := a.idxBuf[:0:capHint]
+	a.idxBuf = a.idxBuf[capHint:]
+	return s
+}
+
+func (h *Heightmap) buildMeshLOD(chunkCol, chunkRow, chunkCols, chunkRows int, lod int, neighbors TerrainEdgeLODs, arena *terrainMeshArena, regIdxCache map[uint64][]uint32) TerrainMesh {
 	c0, r0, nx, nz, ok := h.clampChunkRange(chunkCol, chunkRow, chunkCols, chunkRows)
 	if !ok {
 		return TerrainMesh{}
@@ -140,8 +190,9 @@ func (h *Heightmap) BuildMeshLOD(chunkCol, chunkRow, chunkCols, chunkRows int, l
 	}
 	stride := 1 << lod
 
-	xs := makeSampleOffsets(nx, stride)
-	zs := makeSampleOffsets(nz, stride)
+	var xsStack, zsStack [65]int
+	xs := makeSampleOffsetsInto(xsStack[:0], nx, stride)
+	zs := makeSampleOffsetsInto(zsStack[:0], nz, stride)
 	w := len(xs)
 	ht := len(zs)
 
@@ -155,29 +206,33 @@ func (h *Heightmap) BuildMeshLOD(chunkCol, chunkRow, chunkCols, chunkRows int, l
 
 	// Fast path: no coarser neighbor or single-quad chunk.
 	if (rN == 1 && rS == 1 && rW == 1 && rE == 1) || (w == 2 && ht == 2) {
-		return h.buildRegularLODMesh(c0, r0, xs, zs, invMaxC, invMaxR)
+		return h.buildRegularLODMesh(c0, r0, xs, zs, invMaxC, invMaxR, arena, regIdxCache)
 	}
 
 	// Thin strip chunks (only 2 vertices along X or Z) stitch cleanly with a
 	// two-pointer ribbon connecting the two opposite outer borders.
 	if w == 2 {
-		return h.buildThinXStitchedMesh(c0, r0, xs, zs, rW, rE, invMaxC, invMaxR)
+		return h.buildThinXStitchedMesh(c0, r0, xs, zs, rW, rE, invMaxC, invMaxR, arena)
 	}
 	if ht == 2 {
-		return h.buildThinZStitchedMesh(c0, r0, xs, zs, rN, rS, invMaxC, invMaxR)
+		return h.buildThinZStitchedMesh(c0, r0, xs, zs, rN, rS, invMaxC, invMaxR, arena)
 	}
 
-	return h.buildStitchedLODMesh(c0, r0, xs, zs, rN, rS, rW, rE, invMaxC, invMaxR)
+	return h.buildStitchedLODMesh(c0, r0, xs, zs, rN, rS, rW, rE, invMaxC, invMaxR, arena)
 }
 
-func makeSampleOffsets(span, stride int) []int {
+func makeSampleOffsetsInto(dst []int, span, stride int) []int {
 	count := (span-1)/stride + 2
-	out := make([]int, 0, count)
-	for v := 0; v < span; v += stride {
-		out = append(out, v)
+	if cap(dst) < count {
+		dst = make([]int, 0, count)
+	} else {
+		dst = dst[:0]
 	}
-	out = append(out, span)
-	return out
+	for v := 0; v < span; v += stride {
+		dst = append(dst, v)
+	}
+	dst = append(dst, span)
+	return dst
 }
 
 func edgeStrideRatio(neighborLOD, lod int) int {
@@ -188,28 +243,37 @@ func edgeStrideRatio(neighborLOD, lod int) int {
 	return 1 << diff
 }
 
-func makeEdgeAnchors(n, ratio int) []int {
+func makeEdgeAnchorsInto(dst []int, n, ratio int) []int {
 	if ratio <= 1 {
-		out := make([]int, n)
-		for i := range n {
-			out[i] = i
+		if cap(dst) < n {
+			dst = make([]int, n)
+		} else {
+			dst = dst[:n]
 		}
-		return out
+		for i := range n {
+			dst[i] = i
+		}
+		return dst
 	}
 	last := n - 1
-	out := make([]int, 0, (last-1)/ratio+2)
-	for i := 0; i < last; i += ratio {
-		out = append(out, i)
+	count := (last-1)/ratio + 2
+	if cap(dst) < count {
+		dst = make([]int, 0, count)
+	} else {
+		dst = dst[:0]
 	}
-	out = append(out, last)
-	return out
+	for i := 0; i < last; i += ratio {
+		dst = append(dst, i)
+	}
+	dst = append(dst, last)
+	return dst
 }
 
 func (h *Heightmap) appendVertex(mesh *TerrainMesh, gc, gr int, invMaxC, invMaxR float32) uint32 {
 	idx := uint32(len(mesh.Positions))
 	mesh.Positions = append(mesh.Positions, math3d.Vec3{
 		X: h.Origin.X + float32(gc)*h.CellSize,
-		Y: h.SampleHeight(gc, gr),
+		Y: h.Origin.Y + h.Heights[gr*h.Cols+gc]*h.HeightScale,
 		Z: h.Origin.Z + float32(gr)*h.CellSize,
 	})
 	mesh.Normals = append(mesh.Normals, h.vertexNormal(gc, gr))
@@ -220,71 +284,112 @@ func (h *Heightmap) appendVertex(mesh *TerrainMesh, gc, gr int, invMaxC, invMaxR
 	return idx
 }
 
-func (h *Heightmap) buildRegularLODMesh(c0, r0 int, xs, zs []int, invMaxC, invMaxR float32) TerrainMesh {
+func buildRegularGridIndices(w, ht int) []uint32 {
+	idx := make([]uint32, (w-1)*(ht-1)*6)
+	pos := 0
+	uw := uint32(w)
+	for lr := range ht - 1 {
+		rowOff := uint32(lr) * uw
+		for lc := range w - 1 {
+			i00 := rowOff + uint32(lc)
+			i10 := i00 + 1
+			i01 := i00 + uw
+			i11 := i01 + 1
+			idx[pos+0] = i00
+			idx[pos+1] = i01
+			idx[pos+2] = i10
+			idx[pos+3] = i10
+			idx[pos+4] = i01
+			idx[pos+5] = i11
+			pos += 6
+		}
+	}
+	return idx[:pos:pos]
+}
+
+func (h *Heightmap) buildRegularLODMesh(c0, r0 int, xs, zs []int, invMaxC, invMaxR float32, arena *terrainMeshArena, regIdxCache map[uint64][]uint32) TerrainMesh {
 	w := len(xs)
 	ht := len(zs)
 	vertCount := w * ht
-	mesh := TerrainMesh{
-		Positions: make([]math3d.Vec3, vertCount),
-		Normals:   make([]math3d.Vec3, vertCount),
-		UVs:       make([]math3d.Vec2, vertCount),
-		Indices:   make([]uint32, 0, (w-1)*(ht-1)*6),
+	positions, normals, uvs := arena.allocVerts(vertCount)
+
+	var indices []uint32
+	if regIdxCache != nil {
+		key := (uint64(w) << 32) | uint64(ht)
+		if cached, ok := regIdxCache[key]; ok {
+			indices = cached
+		} else {
+			indices = buildRegularGridIndices(w, ht)
+			regIdxCache[key] = indices
+		}
+	} else {
+		indices = buildRegularGridIndices(w, ht)
 	}
+
+	origX, origY, origZ := h.Origin.X, h.Origin.Y, h.Origin.Z
+	cellSize := h.CellSize
+	heightScale := h.HeightScale
+	cols := h.Cols
+	heights := h.Heights
 
 	for lr, oz := range zs {
 		gr := r0 + oz
 		rowOff := lr * w
+		hRowOff := gr * cols
+		posZ := origZ + float32(gr)*cellSize
+		uvY := float32(gr) * invMaxR
 		for lc, ox := range xs {
 			gc := c0 + ox
 			idx := rowOff + lc
-			mesh.Positions[idx] = math3d.Vec3{
-				X: h.Origin.X + float32(gc)*h.CellSize,
-				Y: h.SampleHeight(gc, gr),
-				Z: h.Origin.Z + float32(gr)*h.CellSize,
+			positions[idx] = math3d.Vec3{
+				X: origX + float32(gc)*cellSize,
+				Y: origY + heights[hRowOff+gc]*heightScale,
+				Z: posZ,
 			}
-			mesh.Normals[idx] = h.vertexNormal(gc, gr)
-			mesh.UVs[idx] = math3d.Vec2{
+			normals[idx] = h.vertexNormal(gc, gr)
+			uvs[idx] = math3d.Vec2{
 				X: float32(gc) * invMaxC,
-				Y: float32(gr) * invMaxR,
+				Y: uvY,
 			}
 		}
 	}
 
-	for lr := range ht - 1 {
-		rowOff := uint32(lr * w)
-		for lc := range w - 1 {
-			i00 := rowOff + uint32(lc)
-			i10 := i00 + 1
-			i01 := i00 + uint32(w)
-			i11 := i01 + 1
-			mesh.Indices = append(mesh.Indices,
-				i00, i01, i10,
-				i10, i01, i11,
-			)
-		}
+	return TerrainMesh{
+		Positions: positions,
+		Normals:   normals,
+		UVs:       uvs,
+		Indices:   indices,
 	}
-	return mesh
 }
 
-func (h *Heightmap) buildThinXStitchedMesh(c0, r0 int, xs, zs []int, rW, rE int, invMaxC, invMaxR float32) TerrainMesh {
+func (h *Heightmap) buildThinXStitchedMesh(c0, r0 int, xs, zs []int, rW, rE int, invMaxC, invMaxR float32, arena *terrainMeshArena) TerrainMesh {
 	ht := len(zs)
-	wAnchors := makeEdgeAnchors(ht, rW)
-	eAnchors := makeEdgeAnchors(ht, rE)
+	var wAStack, eAStack [65]int
+	wAnchors := makeEdgeAnchorsInto(wAStack[:0], ht, rW)
+	eAnchors := makeEdgeAnchorsInto(eAStack[:0], ht, rE)
 	vertCap := len(wAnchors) + len(eAnchors)
 	triCap := (len(wAnchors) + len(eAnchors) - 2) * 3
+	pos, nrm, uv := arena.allocVerts(vertCap)
 	mesh := TerrainMesh{
-		Positions: make([]math3d.Vec3, 0, vertCap),
-		Normals:   make([]math3d.Vec3, 0, vertCap),
-		UVs:       make([]math3d.Vec2, 0, vertCap),
-		Indices:   make([]uint32, 0, triCap),
+		Positions: pos[:0:vertCap],
+		Normals:   nrm[:0:vertCap],
+		UVs:       uv[:0:vertCap],
+		Indices:   arena.allocIndices(triCap),
 	}
-	wVerts := make([]uint32, len(wAnchors))
-	for i, a := range wAnchors {
-		wVerts[i] = h.appendVertex(&mesh, c0+xs[0], r0+zs[a], invMaxC, invMaxR)
+	var wVStack, eVStack [65]uint32
+	wVerts := wVStack[:0]
+	if cap(wVerts) < len(wAnchors) {
+		wVerts = make([]uint32, 0, len(wAnchors))
 	}
-	eVerts := make([]uint32, len(eAnchors))
-	for i, a := range eAnchors {
-		eVerts[i] = h.appendVertex(&mesh, c0+xs[1], r0+zs[a], invMaxC, invMaxR)
+	for _, a := range wAnchors {
+		wVerts = append(wVerts, h.appendVertex(&mesh, c0+xs[0], r0+zs[a], invMaxC, invMaxR))
+	}
+	eVerts := eVStack[:0]
+	if cap(eVerts) < len(eAnchors) {
+		eVerts = make([]uint32, 0, len(eAnchors))
+	}
+	for _, a := range eAnchors {
+		eVerts = append(eVerts, h.appendVertex(&mesh, c0+xs[1], r0+zs[a], invMaxC, invMaxR))
 	}
 
 	i, j := 0, 0
@@ -301,25 +406,34 @@ func (h *Heightmap) buildThinXStitchedMesh(c0, r0 int, xs, zs []int, rW, rE int,
 	return mesh
 }
 
-func (h *Heightmap) buildThinZStitchedMesh(c0, r0 int, xs, zs []int, rN, rS int, invMaxC, invMaxR float32) TerrainMesh {
+func (h *Heightmap) buildThinZStitchedMesh(c0, r0 int, xs, zs []int, rN, rS int, invMaxC, invMaxR float32, arena *terrainMeshArena) TerrainMesh {
 	w := len(xs)
-	nAnchors := makeEdgeAnchors(w, rN)
-	sAnchors := makeEdgeAnchors(w, rS)
+	var nAStack, sAStack [65]int
+	nAnchors := makeEdgeAnchorsInto(nAStack[:0], w, rN)
+	sAnchors := makeEdgeAnchorsInto(sAStack[:0], w, rS)
 	vertCap := len(nAnchors) + len(sAnchors)
 	triCap := (len(nAnchors) + len(sAnchors) - 2) * 3
+	pos, nrm, uv := arena.allocVerts(vertCap)
 	mesh := TerrainMesh{
-		Positions: make([]math3d.Vec3, 0, vertCap),
-		Normals:   make([]math3d.Vec3, 0, vertCap),
-		UVs:       make([]math3d.Vec2, 0, vertCap),
-		Indices:   make([]uint32, 0, triCap),
+		Positions: pos[:0:vertCap],
+		Normals:   nrm[:0:vertCap],
+		UVs:       uv[:0:vertCap],
+		Indices:   arena.allocIndices(triCap),
 	}
-	nVerts := make([]uint32, len(nAnchors))
-	for i, a := range nAnchors {
-		nVerts[i] = h.appendVertex(&mesh, c0+xs[a], r0+zs[0], invMaxC, invMaxR)
+	var nVStack, sVStack [65]uint32
+	nVerts := nVStack[:0]
+	if cap(nVerts) < len(nAnchors) {
+		nVerts = make([]uint32, 0, len(nAnchors))
 	}
-	sVerts := make([]uint32, len(sAnchors))
-	for i, a := range sAnchors {
-		sVerts[i] = h.appendVertex(&mesh, c0+xs[a], r0+zs[1], invMaxC, invMaxR)
+	for _, a := range nAnchors {
+		nVerts = append(nVerts, h.appendVertex(&mesh, c0+xs[a], r0+zs[0], invMaxC, invMaxR))
+	}
+	sVerts := sVStack[:0]
+	if cap(sVerts) < len(sAnchors) {
+		sVerts = make([]uint32, 0, len(sAnchors))
+	}
+	for _, a := range sAnchors {
+		sVerts = append(sVerts, h.appendVertex(&mesh, c0+xs[a], r0+zs[1], invMaxC, invMaxR))
 	}
 
 	i, j := 0, 0
@@ -342,24 +456,26 @@ func (h *Heightmap) buildThinZStitchedMesh(c0, r0 int, xs, zs []int, rN, rS int,
 // only the coarser neighbor's anchor vertices on its outer edge, so adjacent
 // chunks match edge-for-edge with zero cracks and zero T-junctions regardless
 // of neighbor LOD combinations.
-func (h *Heightmap) buildStitchedLODMesh(c0, r0 int, xs, zs []int, rN, rS, rW, rE int, invMaxC, invMaxR float32) TerrainMesh {
+func (h *Heightmap) buildStitchedLODMesh(c0, r0 int, xs, zs []int, rN, rS, rW, rE int, invMaxC, invMaxR float32, arena *terrainMeshArena) TerrainMesh {
 	w := len(xs)
 	ht := len(zs)
 	inW := w - 2
 	inH := ht - 2
 
-	nAnchors := makeEdgeAnchors(w, rN)
-	sAnchors := makeEdgeAnchors(w, rS)
-	wAnchors := makeEdgeAnchors(ht, rW)
-	eAnchors := makeEdgeAnchors(ht, rE)
+	var nAStack, sAStack, wAStack, eAStack [65]int
+	nAnchors := makeEdgeAnchorsInto(nAStack[:0], w, rN)
+	sAnchors := makeEdgeAnchorsInto(sAStack[:0], w, rS)
+	wAnchors := makeEdgeAnchorsInto(wAStack[:0], ht, rW)
+	eAnchors := makeEdgeAnchorsInto(eAStack[:0], ht, rE)
 
 	vertCount := inW*inH + 4 + (len(nAnchors) - 2) + (len(sAnchors) - 2) + (len(wAnchors) - 2) + (len(eAnchors) - 2)
 	estTris := (inW-1)*(inH-1)*2 + (w-1)*4 + (ht-1)*4
+	pos, nrm, uv := arena.allocVerts(vertCount)
 	mesh := TerrainMesh{
-		Positions: make([]math3d.Vec3, 0, vertCount),
-		Normals:   make([]math3d.Vec3, 0, vertCount),
-		UVs:       make([]math3d.Vec2, 0, vertCount),
-		Indices:   make([]uint32, 0, estTris*3),
+		Positions: pos[:0:vertCount],
+		Normals:   nrm[:0:vertCount],
+		UVs:       uv[:0:vertCount],
+		Indices:   arena.allocIndices(estTris * 3),
 	}
 
 	// 1. Interior vertices [1..w-2] x [1..ht-2].
@@ -380,28 +496,49 @@ func (h *Heightmap) buildStitchedLODMesh(c0, r0 int, xs, zs []int, rN, rS, rW, r
 	seIdx := h.appendVertex(&mesh, c0+xs[w-1], r0+zs[ht-1], invMaxC, invMaxR)
 
 	// 3. Border anchor vertices (excluding corners, which are shared above).
-	nVerts := make([]uint32, len(nAnchors))
+	var nVStack, sVStack, wVStack, eVStack [65]uint32
+	nVerts := nVStack[:0]
+	if cap(nVerts) < len(nAnchors) {
+		nVerts = make([]uint32, len(nAnchors))
+	} else {
+		nVerts = nVerts[:len(nAnchors)]
+	}
 	nVerts[0] = nwIdx
 	nVerts[len(nVerts)-1] = neIdx
 	for i := 1; i < len(nAnchors)-1; i++ {
 		nVerts[i] = h.appendVertex(&mesh, c0+xs[nAnchors[i]], r0+zs[0], invMaxC, invMaxR)
 	}
 
-	sVerts := make([]uint32, len(sAnchors))
+	sVerts := sVStack[:0]
+	if cap(sVerts) < len(sAnchors) {
+		sVerts = make([]uint32, len(sAnchors))
+	} else {
+		sVerts = sVerts[:len(sAnchors)]
+	}
 	sVerts[0] = swIdx
 	sVerts[len(sVerts)-1] = seIdx
 	for i := 1; i < len(sAnchors)-1; i++ {
 		sVerts[i] = h.appendVertex(&mesh, c0+xs[sAnchors[i]], r0+zs[ht-1], invMaxC, invMaxR)
 	}
 
-	wVerts := make([]uint32, len(wAnchors))
+	wVerts := wVStack[:0]
+	if cap(wVerts) < len(wAnchors) {
+		wVerts = make([]uint32, len(wAnchors))
+	} else {
+		wVerts = wVerts[:len(wAnchors)]
+	}
 	wVerts[0] = nwIdx
 	wVerts[len(wVerts)-1] = swIdx
 	for i := 1; i < len(wAnchors)-1; i++ {
 		wVerts[i] = h.appendVertex(&mesh, c0+xs[0], r0+zs[wAnchors[i]], invMaxC, invMaxR)
 	}
 
-	eVerts := make([]uint32, len(eAnchors))
+	eVerts := eVStack[:0]
+	if cap(eVerts) < len(eAnchors) {
+		eVerts = make([]uint32, len(eAnchors))
+	} else {
+		eVerts = eVerts[:len(eAnchors)]
+	}
 	eVerts[0] = neIdx
 	eVerts[len(eVerts)-1] = seIdx
 	for i := 1; i < len(eAnchors)-1; i++ {
@@ -600,9 +737,10 @@ type TerrainLOD struct {
 	lodBias       float32
 	biasScale     float64
 
-	chunks  []terrainChunkState
-	visible []TerrainLODChunk
-	stats   TerrainLODStats
+	chunks         []terrainChunkState
+	visible        []TerrainLODChunk
+	stats          TerrainLODStats
+	regularIndices map[uint64][]uint32
 }
 
 // NewTerrainLOD constructs a TerrainLOD manager for hm using cfg.
@@ -1026,6 +1164,10 @@ func (t *TerrainLOD) UpdateWithOrigin(camLocal math3d.Vec3, frustumLocal *math3d
 	rebuiltCount := 0
 	totalTris := 0
 	totalVerts := 0
+	var arena terrainMeshArena
+	if t.regularIndices == nil {
+		t.regularIndices = make(map[uint64][]uint32, 8)
+	}
 
 	for cz := range t.gridRows {
 		rowBase := cz * t.gridCols
@@ -1038,7 +1180,7 @@ func (t *TerrainLOD) UpdateWithOrigin(camLocal math3d.Vec3, frustumLocal *math3d
 			edges := t.effectiveEdges(cx, cz, st.lod)
 			changed := false
 			if !st.hasMesh || st.meshLOD != st.lod || st.meshEdges != edges {
-				st.mesh = t.hm.BuildMeshLOD(st.col, st.row, st.nx, st.nz, st.lod, edges)
+				st.mesh = t.hm.buildMeshLOD(st.col, st.row, st.nx, st.nz, st.lod, edges, &arena, t.regularIndices)
 				st.hasMesh = true
 				st.meshLOD = st.lod
 				st.meshEdges = edges

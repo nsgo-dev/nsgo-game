@@ -564,12 +564,38 @@ func (h *Heightmap) BuildMesh(chunkCol, chunkRow, chunkCols, chunkRows int) Terr
 // vertexNormal computes a smooth unit upward normal at grid vertex (col, row)
 // using central differences (one-sided at terrain borders).
 func (h *Heightmap) vertexNormal(col, row int) math3d.Vec3 {
-	cL := max(0, col-1)
-	cR := min(h.Cols-1, col+1)
-	rU := max(0, row-1)
-	rD := min(h.Rows-1, row+1)
+	cols := h.Cols
+	rows := h.Rows
+	heights := h.Heights
+	cL := col - 1
+	if cL < 0 {
+		cL = 0
+	}
+	cR := col + 1
+	if cR >= cols {
+		cR = cols - 1
+	}
+	rU := row - 1
+	if rU < 0 {
+		rU = 0
+	}
+	rD := row + 1
+	if rD >= rows {
+		rD = rows - 1
+	}
 
-	dhdx := (h.SampleHeight(cR, row) - h.SampleHeight(cL, row)) / (float32(cR-cL) * h.CellSize)
-	dhdz := (h.SampleHeight(col, rD) - h.SampleHeight(col, rU)) / (float32(rD-rU) * h.CellSize)
+	rowOff := row * cols
+	scale := h.HeightScale / h.CellSize
+	var dhdx, dhdz float32
+	if cR-cL == 2 {
+		dhdx = (heights[rowOff+cR] - heights[rowOff+cL]) * (0.5 * scale)
+	} else {
+		dhdx = (heights[rowOff+cR] - heights[rowOff+cL]) * scale
+	}
+	if rD-rU == 2 {
+		dhdz = (heights[rD*cols+col] - heights[rU*cols+col]) * (0.5 * scale)
+	} else {
+		dhdz = (heights[rD*cols+col] - heights[rU*cols+col]) * scale
+	}
 	return math3d.Vec3{X: -dhdx, Y: 1, Z: -dhdz}.Norm()
 }
