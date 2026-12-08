@@ -410,7 +410,7 @@ type ServerWorld struct {
 
 	historyCap      int
 	historyOrder    []uint32
-	history         map[uint32]map[EntityID]EntityState
+	history         map[uint32]*serverSnapshot
 	historyFiltered map[uint32]struct{}
 	peers           map[PeerID]*peerReplState
 
@@ -419,7 +419,9 @@ type ServerWorld struct {
 	stepPeerIDs   []EntityID
 	deltaDespawns []EntityID
 	deltaUpdates  []encodedDeltaUpdate
-	snapPool      []map[EntityID]EntityState
+	snapPool      []*serverSnapshot
+	connMark      map[PeerID]uint64
+	connGen       uint64
 
 	stats     ReplicationStats
 	stepTicks uint64
@@ -463,7 +465,7 @@ func NewServerWorld(transport Transport) *ServerWorld {
 		entities:   make(map[EntityID]EntityState),
 		meta:       make(map[EntityID]*entityReplMeta),
 		historyCap: defaultSnapshotHistory,
-		history:    make(map[uint32]map[EntityID]EntityState),
+		history:    make(map[uint32]*serverSnapshot),
 		peers:      make(map[PeerID]*peerReplState),
 		maxSize:    DefaultMaxSnapshotSize,
 	}
@@ -520,7 +522,7 @@ func (w *ServerWorld) SetEpoch(epoch uint32) {
 	}
 	w.epoch = epoch
 	w.historyOrder = nil
-	w.history = make(map[uint32]map[EntityID]EntityState)
+	w.history = make(map[uint32]*serverSnapshot)
 	w.historyFiltered = nil
 	w.meta = make(map[EntityID]*entityReplMeta)
 	for _, ps := range w.peers {
@@ -725,14 +727,18 @@ func (w *ServerWorld) stampCorrections(tick uint32) {
 // echoed client-owned fields unless corrected) over the Transport.
 func (w *ServerWorld) Step(tick uint32) error {
 	connected := w.transport.Peers()
-	connSet := make(map[PeerID]struct{}, len(connected))
+	w.connGen++
+	gen := w.connGen
+	if w.connMark == nil && len(connected) > 0 {
+		w.connMark = make(map[PeerID]uint64, len(connected))
+	}
 	for _, p := range connected {
-		connSet[p] = struct{}{}
+		w.connMark[p] = gen
 	}
 	// Prune disconnected peers before draining incoming packets so departing
 	// owners lose authority immediately and any late owner updates are refused.
 	for p := range w.peers {
-		if _, ok := connSet[p]; !ok {
+		if w.connMark[p] != gen {
 			delete(w.peers, p)
 			w.releasePeerOwnership(p)
 		}
@@ -742,7 +748,7 @@ func (w *ServerWorld) Step(tick uint32) error {
 
 	// Prune any peer entry created by a stale packet from a peer not in connected.
 	for p := range w.peers {
-		if _, ok := connSet[p]; !ok {
+		if w.connMark[p] != gen {
 			delete(w.peers, p)
 			w.releasePeerOwnership(p)
 		}
@@ -750,21 +756,14 @@ func (w *ServerWorld) Step(tick uint32) error {
 
 	w.stampCorrections(tick)
 	filtered := w.hasInterest()
-	w.recordSnapshot(tick, filtered)
+	snap := w.recordSnapshot(tick, filtered)
 
 	if len(connected) == 0 {
 		return nil
 	}
 
 	if w.interestProvider != nil {
-		w.stepEntities = w.stepEntities[:0]
-		for _, e := range w.entities {
-			w.stepEntities = append(w.stepEntities, e)
-		}
-		w.interestProvider.Prepare(w.stepEntities)
-		// Clear Props slice references so despawned entities are not retained across ticks.
-		clear(w.stepEntities)
-		w.stepEntities = w.stepEntities[:0]
+		w.interestProvider.Prepare(snap.ents)
 	}
 
 	w.stepTicks++
@@ -1123,24 +1122,131 @@ func (w *ServerWorld) peerState(peer PeerID) *peerReplState {
 	return ps
 }
 
-func (w *ServerWorld) recordSnapshot(tick uint32, filtered bool) {
-	var snap map[EntityID]EntityState
+const maxDenseSnapshotID = 1 << 20
+
+// worldSnapshot holds an immutable point-in-time snapshot of ServerWorld entities
+// in a flat reusable slice with O(1) dense ID indexing, avoiding per-tick map
+// reallocations and SwissTable clears in Go 1.24+.
+type serverSnapshot struct {
+	ents     []EntityState
+	idx      []uint32            // 1-based index into ents for id < len(idx); 0 = absent
+	overflow map[EntityID]uint32 // sparse fallback for IDs >= dense cap
+}
+
+func (s *serverSnapshot) reset() {
+	for i := range s.ents {
+		id := uint32(s.ents[i].ID)
+		if id < uint32(len(s.idx)) {
+			s.idx[id] = 0
+		}
+		s.ents[i].Props = nil
+	}
+	s.ents = s.ents[:0]
+	if len(s.overflow) > 0 {
+		clear(s.overflow)
+	}
+}
+
+func (s *serverSnapshot) get(id EntityID) (EntityState, bool) {
+	if uint32(id) < uint32(len(s.idx)) {
+		if pos := s.idx[id]; pos != 0 {
+			return s.ents[pos-1], true
+		}
+		return EntityState{}, false
+	}
+	if s.overflow != nil {
+		if pos := s.overflow[id]; pos != 0 {
+			return s.ents[pos-1], true
+		}
+	}
+	return EntityState{}, false
+}
+
+func (w *ServerWorld) evictOldestSnapshot() {
+	oldest := w.historyOrder[0]
+	copy(w.historyOrder, w.historyOrder[1:])
+	w.historyOrder = w.historyOrder[:len(w.historyOrder)-1]
+	if evicted := w.history[oldest]; evicted != nil {
+		if len(w.snapPool) < 4 {
+			evicted.reset()
+			w.snapPool = append(w.snapPool, evicted)
+		}
+	}
+	delete(w.history, oldest)
+	if w.historyFiltered != nil {
+		delete(w.historyFiltered, oldest)
+	}
+	for _, ps := range w.peers {
+		if ps.sentTicks != nil {
+			delete(ps.sentTicks, oldest)
+		}
+	}
+}
+
+func (w *ServerWorld) recordSnapshot(tick uint32, filtered bool) *serverSnapshot {
+	prev, exists := w.history[tick]
+	if !exists && len(w.historyOrder) >= w.historyCap && w.historyCap > 0 {
+		// Evict before popping from snapPool so steady-state ticks recycle immediately with 0 allocs.
+		w.evictOldestSnapshot()
+	}
+
+	var snap *serverSnapshot
 	if n := len(w.snapPool); n > 0 {
 		snap = w.snapPool[n-1]
 		w.snapPool[n-1] = nil
 		w.snapPool = w.snapPool[:n-1]
-		clear(snap)
 	} else {
-		snap = make(map[EntityID]EntityState, len(w.entities))
+		snap = &serverSnapshot{
+			ents: make([]EntityState, 0, len(w.entities)),
+		}
 	}
+
+	nEnts := len(w.entities)
+	if cap(snap.ents) < nEnts {
+		snap.ents = make([]EntityState, 0, nEnts)
+	}
+	denseLimit := uint32(min(max(nEnts*4, 1024), maxDenseSnapshotID))
+	var maxDense uint32
 	for id, e := range w.entities {
-		snap[id] = e.Clone()
+		snap.ents = append(snap.ents, e.Clone())
+		if uint32(id) < denseLimit && uint32(id) > maxDense {
+			maxDense = uint32(id)
+		}
 	}
-	if prev, exists := w.history[tick]; !exists {
+	if nEnts > 0 {
+		needIdx := int(maxDense) + 1
+		if needIdx > len(snap.idx) {
+			if needIdx <= cap(snap.idx) {
+				oldLen := len(snap.idx)
+				snap.idx = snap.idx[:needIdx]
+				clear(snap.idx[oldLen:])
+			} else {
+				newCap := max(needIdx, len(snap.idx)*2)
+				if newCap > maxDenseSnapshotID {
+					newCap = maxDenseSnapshotID
+				}
+				snap.idx = make([]uint32, needIdx, newCap)
+			}
+		}
+		for i := range snap.ents {
+			id := snap.ents[i].ID
+			pos := uint32(i + 1)
+			if uint32(id) < uint32(len(snap.idx)) {
+				snap.idx[id] = pos
+			} else {
+				if snap.overflow == nil {
+					snap.overflow = make(map[EntityID]uint32)
+				}
+				snap.overflow[id] = pos
+			}
+		}
+	}
+
+	if !exists {
 		w.historyOrder = append(w.historyOrder, tick)
 	} else {
 		if prev != nil && len(w.snapPool) < 4 {
-			clear(prev)
+			prev.reset()
 			w.snapPool = append(w.snapPool, prev)
 		}
 		for _, ps := range w.peers {
@@ -1160,22 +1266,9 @@ func (w *ServerWorld) recordSnapshot(tick uint32, filtered bool) {
 	}
 
 	for len(w.historyOrder) > w.historyCap {
-		oldest := w.historyOrder[0]
-		w.historyOrder = w.historyOrder[1:]
-		if evicted := w.history[oldest]; evicted != nil && len(w.snapPool) < 4 {
-			clear(evicted)
-			w.snapPool = append(w.snapPool, evicted)
-		}
-		delete(w.history, oldest)
-		if w.historyFiltered != nil {
-			delete(w.historyFiltered, oldest)
-		}
-		for _, ps := range w.peers {
-			if ps.sentTicks != nil {
-				delete(ps.sentTicks, oldest)
-			}
-		}
+		w.evictOldestSnapshot()
 	}
+	return snap
 }
 
 func diffComponentMask(base, cur ComponentState) uint16 {
@@ -1416,9 +1509,10 @@ func encodeFullSnapshotPartsIDs(epoch, tick uint32, entities map[EntityID]Entity
 	return parts, nil
 }
 
-func (w *ServerWorld) encodeDeltaForPeer(tick, baselineTick uint32, baseline map[EntityID]EntityState, peerID PeerID) []byte {
+func (w *ServerWorld) encodeDeltaForPeer(tick, baselineTick uint32, baseline *serverSnapshot, peerID PeerID) []byte {
 	despawns := w.deltaDespawns[:0]
-	for id := range baseline {
+	for i := range baseline.ents {
+		id := baseline.ents[i].ID
 		if _, ok := w.entities[id]; !ok {
 			despawns = append(despawns, id)
 		}
@@ -1428,7 +1522,7 @@ func (w *ServerWorld) encodeDeltaForPeer(tick, baselineTick uint32, baseline map
 	updates := w.deltaUpdates[:0]
 	var zero EntityState
 	for id, cur := range w.entities {
-		base, existed := baseline[id]
+		base, existed := baseline.get(id)
 		if !existed {
 			mask := diffEntityMask(zero, cur)
 			updates = append(updates, encodedDeltaUpdate{id: id, mask: mask, ent: cur})
@@ -1469,7 +1563,7 @@ func (w *ServerWorld) encodeDeltaForPeer(tick, baselineTick uint32, baseline map
 // with full state diffed from zero; IDs in both are diffed against baseSnap.
 func (w *ServerWorld) encodeDeltaSubset(
 	tick, baselineTick uint32,
-	baseSnap map[EntityID]EntityState,
+	baseSnap *serverSnapshot,
 	baseIDs, curIDs []EntityID,
 	peerID PeerID,
 ) []byte {
@@ -1493,7 +1587,7 @@ func (w *ServerWorld) encodeDeltaSubset(
 			j++
 		} else {
 			cur := w.entities[cj]
-			base, existed := baseSnap[bi]
+			base, existed := baseSnap.get(bi)
 			if !existed {
 				updates = append(updates, encodedDeltaUpdate{
 					id:   cj,

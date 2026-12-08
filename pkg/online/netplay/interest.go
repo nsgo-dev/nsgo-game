@@ -37,6 +37,11 @@ type gridNode struct {
 // internal buffers, so a *GridInterest attached via SetInterestProvider must
 // not be stepped concurrently across multiple ServerWorlds. Visible can also
 // be used directly or composed inside ServerWorld.SetInterest.
+type gridCellHead struct {
+	head uint32
+	gen  uint32
+}
+
 type GridInterest struct {
 	CellSize float32
 	Radius   int
@@ -44,7 +49,9 @@ type GridInterest struct {
 	Always   func(e EntityState) bool
 
 	preparedCellSize float32
-	cellHead         map[gridCell]uint32
+	cellHead         map[gridCell]gridCellHead
+	activeCells      []gridCell
+	gen              uint32
 	nodes            []gridNode
 	always           []EntityID
 }
@@ -136,13 +143,20 @@ func (g *GridInterest) Prepare(entities []EntityState) {
 	}
 	g.always = g.always[:0]
 	g.nodes = g.nodes[:0]
-	clear(g.cellHead)
+	prevActive := len(g.activeCells)
+	g.activeCells = g.activeCells[:0]
+	g.gen++
+	if g.gen == 0 || (len(g.cellHead) > 4096 && len(g.cellHead) > max(prevActive*4, len(entities)*4)) {
+		clear(g.cellHead)
+		g.gen = 1
+	}
+	gen := g.gen
 
 	cs := g.CellSize
 	g.preparedCellSize = cs
 	spatial := validCellSize(cs) && g.Radius >= 0
 	if spatial && g.cellHead == nil && len(entities) > 0 {
-		g.cellHead = make(map[gridCell]uint32, min(len(entities), 1024))
+		g.cellHead = make(map[gridCell]gridCellHead, min(len(entities), 1024))
 	}
 
 	for _, e := range entities {
@@ -157,9 +171,15 @@ func (g *GridInterest) Prepare(entities []EntityState) {
 		if !ok {
 			continue
 		}
-		prev := g.cellHead[cell]
+		entry := g.cellHead[cell]
+		var prev uint32
+		if entry.gen == gen {
+			prev = entry.head
+		} else {
+			g.activeCells = append(g.activeCells, cell)
+		}
 		g.nodes = append(g.nodes, gridNode{id: e.ID, next: prev})
-		g.cellHead[cell] = uint32(len(g.nodes))
+		g.cellHead[cell] = gridCellHead{head: uint32(len(g.nodes)), gen: gen}
 	}
 }
 
@@ -172,7 +192,7 @@ func (g *GridInterest) Query(peer PeerID, dst []EntityID) []EntityID {
 	}
 	dst = append(dst, g.always...)
 	cs := g.preparedCellSize
-	if g.Radius < 0 || g.Focus == nil || len(g.cellHead) == 0 || !validCellSize(cs) {
+	if g.Radius < 0 || g.Focus == nil || len(g.activeCells) == 0 || !validCellSize(cs) {
 		return dst
 	}
 	fx, fy, ok := g.Focus(peer)
@@ -195,14 +215,19 @@ func (g *GridInterest) Query(peer PeerID, dst []EntityID) []EntityID {
 		fc.y >= math.MinInt64+r64 && fc.y <= math.MaxInt64-r64
 	if direct {
 		side := 2*r64 + 1
-		direct = side*side <= int64(len(g.cellHead))
+		direct = side*side <= int64(len(g.activeCells))
 	}
+	gen := g.gen
 
 	if direct {
 		for dx := -r64; dx <= r64; dx++ {
 			cx := fc.x + dx
 			for dy := -r64; dy <= r64; dy++ {
-				for idx := g.cellHead[gridCell{x: cx, y: fc.y + dy}]; idx != 0; {
+				entry := g.cellHead[gridCell{x: cx, y: fc.y + dy}]
+				if entry.gen != gen {
+					continue
+				}
+				for idx := entry.head; idx != 0; {
 					n := g.nodes[idx-1]
 					dst = append(dst, n.id)
 					idx = n.next
@@ -213,9 +238,9 @@ func (g *GridInterest) Query(peer PeerID, dst []EntityID) []EntityID {
 	}
 
 	ru := uint64(r)
-	for cell, head := range g.cellHead {
+	for _, cell := range g.activeCells {
 		if absDiffLE(cell.x, fc.x, ru) && absDiffLE(cell.y, fc.y, ru) {
-			for idx := head; idx != 0; {
+			for idx := g.cellHead[cell].head; idx != 0; {
 				n := g.nodes[idx-1]
 				dst = append(dst, n.id)
 				idx = n.next
