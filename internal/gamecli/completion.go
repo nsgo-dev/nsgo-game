@@ -14,6 +14,8 @@ type completion struct {
 	files bool
 	// words are the values offered when files is false.
 	words []string
+	// wordsFunc lazily supplies words when building completion scripts so CLI startup avoids sorting large registries.
+	wordsFunc func() []string
 }
 
 // filePaths completes file and directory paths.
@@ -24,9 +26,21 @@ func oneOf(words ...string) completion {
 	return completion{words: words}
 }
 
+// oneOfLazy completes one of the words returned by fn when generating completion scripts.
+func oneOfLazy(fn func() []string) completion {
+	return completion{wordsFunc: fn}
+}
+
+func (c completion) resolveWords() []string {
+	if c.wordsFunc != nil {
+		return c.wordsFunc()
+	}
+	return c.words
+}
+
 // none reports whether c completes nothing.
 func (c completion) none() bool {
-	return !c.files && len(c.words) == 0
+	return !c.files && len(c.resolveWords()) == 0
 }
 
 // nsgoCommands are the words completed after nsgo: game, whose commands follow it, and nsgo's own commands, offered as plain words since nsgo has no completion of its own.
@@ -401,7 +415,7 @@ func zshCompletes(c completion) string {
 	if c.files {
 		return "_files"
 	}
-	return "compadd -- " + quoteAll(c.words, shQuote, " ")
+	return "compadd -- " + quoteAll(c.resolveWords(), shQuote, " ")
 }
 
 // writeBash writes the bash completion script for specs, which works in bash 3.2 as macOS ships it, where there is no compopt and the function is registered with -o filenames instead.
@@ -554,7 +568,7 @@ func bashCompletes(c completion, word string) string {
 	if c.files {
 		return "__game_files " + word
 	}
-	return "__game_reply -W " + shQuote(strings.Join(c.words, " ")) + " -- " + word
+	return "__game_reply -W " + shQuote(strings.Join(c.resolveWords(), " ")) + " -- " + word
 }
 
 // writeFish writes the fish completion script for specs. It completes nsgo game too, with completions for nsgo that each hold only after nsgo game, so a completion of nsgo's own keeps working beside them.
@@ -654,8 +668,8 @@ func writeFishCommand(b *strings.Builder, specs []commandSpec, command, guard st
 			case !f.takesValue:
 			case f.value.files:
 				b.WriteString(" -r -F")
-			case len(f.value.words) > 0:
-				fmt.Fprintf(b, " -x -a %s", fishQuote(strings.Join(f.value.words, " ")))
+			case len(f.value.resolveWords()) > 0:
+				fmt.Fprintf(b, " -x -a %s", fishQuote(strings.Join(f.value.resolveWords(), " ")))
 			default:
 				b.WriteString(" -x")
 			}
@@ -664,8 +678,8 @@ func writeFishCommand(b *strings.Builder, specs []commandSpec, command, guard st
 		switch {
 		case s.args.files:
 			fmt.Fprintf(b, "complete -c %s -n %s -F\n", command, cond)
-		case len(s.args.words) > 0:
-			fmt.Fprintf(b, "complete -c %s -n %s -a %s\n", command, cond, fishQuote(strings.Join(s.args.words, " ")))
+		case len(s.args.resolveWords()) > 0:
+			fmt.Fprintf(b, "complete -c %s -n %s -a %s\n", command, cond, fishQuote(strings.Join(s.args.resolveWords(), " ")))
 		}
 	}
 }

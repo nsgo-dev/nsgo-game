@@ -16,7 +16,6 @@ package postfx
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -59,11 +58,50 @@ const (
 	maxEffectImages = 3
 )
 
+type reservedNameMatcher struct{}
+
+func (reservedNameMatcher) MatchString(s string) bool {
+	if len(s) < 3 || (s[0] != 'p' && s[0] != 'P') {
+		return false
+	}
+	i := 1
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return i > 1 && i < len(s) && s[i] == '_'
+}
+
+type imageNameMatcher struct{}
+
+func (imageNameMatcher) MatchString(s string) bool {
+	if !strings.HasPrefix(s, "image") {
+		return false
+	}
+	rest := s[len("image"):]
+	switch {
+	case strings.HasSuffix(rest, "At"):
+		rest = rest[:len(rest)-2]
+	case strings.HasSuffix(rest, "Size"):
+		rest = rest[:len(rest)-4]
+	default:
+		return false
+	}
+	if len(rest) == 0 {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // reservedName matches the names the chain gives effects' own declarations, which no source may use itself.
-var reservedName = regexp.MustCompile(`^[pP][0-9]+_`)
+var reservedName reservedNameMatcher
 
 // imageName matches the program's image functions, which only the chain reads.
-var imageName = regexp.MustCompile(`^image[0-9]+(At|Size)$`)
+var imageName imageNameMatcher
 
 // viewNames are the built-ins that describe the view, in points, rather than the frame: an effect works in the frame's pixels, which its Reference can draw.
 var viewNames = map[string]bool{"rectSize": true, "pixelScale": true}

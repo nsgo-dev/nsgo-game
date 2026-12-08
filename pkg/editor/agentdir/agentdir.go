@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -53,11 +52,25 @@ type Info struct {
 	Checked time.Time   `yaml:"checked"`
 }
 
-var safe = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]{1,128}$`)
+// isSafeModelID matches ^[A-Za-z0-9._:/@+-]{1,128}$ without compiling a 128-state regexp NFA at init.
+func isSafeModelID(v string) bool {
+	if len(v) == 0 || len(v) > 128 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == ':' || c == '/' || c == '@' || c == '+' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
 
 // ValidateModelID reports an error unless v is a model ID safe to pass to an agent's command line: 1 to 128 letters, digits and the characters . _ : / @ + -.
 func ValidateModelID(v string) error {
-	if !safe.MatchString(v) {
+	if !isSafeModelID(v) {
 		return fmt.Errorf("agentdir: invalid model id %q", v)
 	}
 	return nil

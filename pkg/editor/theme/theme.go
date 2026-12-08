@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -93,8 +94,17 @@ func AgentPulseOpacity(cx *core.Scope, elapsed time.Duration) float32 {
 }
 
 var (
-	parsed, darkPalette, lightPalette = load()
+	loadOnce     sync.Once
+	parsed       *core.Theme
+	darkPalette  Palette
+	lightPalette Palette
 )
+
+func ensureLoaded() {
+	loadOnce.Do(func() {
+		parsed, darkPalette, lightPalette = load()
+	})
+}
 
 func load() (*core.Theme, Palette, Palette) {
 	th, err := core.ParseTheme(themeYAML)
@@ -184,21 +194,25 @@ func YAML() []byte {
 
 // Core returns a clone of the editor's Spec *core.Theme containing both dark and light palettes, mapped onto every NSGo core.Palette and ui.Colors role as well as all Spec-specific tokens.
 func Core() *core.Theme {
+	ensureLoaded()
 	return parsed.Clone()
 }
 
 // Dark returns the dark Spec token palette from docs/design/editor/Spec.dc.html.
 func Dark() Palette {
+	ensureLoaded()
 	return darkPalette
 }
 
 // Light returns the light Spec token palette measured against the same WCAG 2.2 contrast table.
 func Light() Palette {
+	ensureLoaded()
 	return lightPalette
 }
 
 // PaletteFor returns Dark when dark is true and Light otherwise.
 func PaletteFor(dark bool) Palette {
+	ensureLoaded()
 	if dark {
 		return darkPalette
 	}

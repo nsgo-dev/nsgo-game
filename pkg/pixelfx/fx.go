@@ -355,7 +355,7 @@ func (e *Effect) actorAlpha(t float64, o *Options) float64 {
 var registry = struct {
 	sync.RWMutex
 	byID map[string]*Effect
-}{byID: map[string]*Effect{}}
+}{byID: make(map[string]*Effect, 256)}
 
 // Register adds e to the registry as id, "<category>/<name>" such as "fire/torch", and sets e.ID. A category package registers its effects when it is imported. It panics when id is malformed or taken.
 func Register(id string, e *Effect) {

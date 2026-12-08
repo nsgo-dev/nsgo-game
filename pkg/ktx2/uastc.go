@@ -49,7 +49,7 @@ var uastcModes = [20]uastcModeInfo{
 
 var uastcHuffTable [128]uint8
 
-func init() {
+func initUASTCHuffTable() {
 	for i := range uastcHuffTable {
 		uastcHuffTable[i] = 19 // invalid/reserved fallback
 	}

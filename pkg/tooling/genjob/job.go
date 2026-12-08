@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -77,7 +76,20 @@ type Job struct {
 	Candidates  []Candidate       `yaml:"candidates,omitempty"`
 }
 
-var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+// isValidRequestID matches ^[A-Za-z0-9_-]{1,128}$ without compiling a 128-state regexp NFA at init.
+func isValidRequestID(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
 
 // fixJob is the fix a job load error gets when no more specific one applies.
 const fixJob = "write job.yaml as one version: 1 YAML mapping with the request, its state and its candidates, as genjob.Encode writes it"
@@ -168,7 +180,7 @@ func Validate(job *Job) error {
 	if job.Version < Version || job.Version > CurrentVersion {
 		return loaderr.Errorf("version", fmt.Sprintf("set version: %d", CurrentVersion), "genjob: unsupported version %d (want %d..%d)", job.Version, Version, CurrentVersion)
 	}
-	if !idPattern.MatchString(job.RequestID) {
+	if !isValidRequestID(job.RequestID) {
 		return loaderr.Errorf("requestId", "use 1 to 128 ASCII letters, digits, '-' or '_'", "genjob: requestId %q must be 1..128 ASCII letters, digits, '-' or '_'", job.RequestID)
 	}
 	for _, f := range []struct{ name, value string }{{"generator", job.Generator}, {"tool", job.Tool}, {"kind", job.Kind}, {"target", job.Target}, {"fingerprint", job.Fingerprint}, {"phase", job.Phase}} {

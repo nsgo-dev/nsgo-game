@@ -50,16 +50,29 @@ const fixManifest = "write manifest.yaml as version: 1 YAML with the fields Expo
 // redactedMark is what Redact and RedactSecrets replace the Redactor's secrets with.
 const redactedMark = "<redacted>"
 
-// Redaction patterns, applied in this order after the exact paths and secrets of a Redactor.
+// Redaction patterns, compiled lazily on first Redact call so importing diaglog pays zero regex init cost.
 var (
-	pemPattern    = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
-	bearerPattern = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+`)
-	headerPattern = regexp.MustCompile(`(?i)\b(authorization|proxy-authorization|cookie|set-cookie)(\s*[:=]\s*)[^\r\n"]+`)
-	envPattern    = regexp.MustCompile(`\b([A-Z_][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*)=[^\s"]+`)
-	apiKeyPattern = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})`)
-	urlPattern    = regexp.MustCompile(`\b(https?|wss?)://([^\s/?#"'<>]+)[^\s"'<>]*`)
-	emailPattern  = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+	redactPatternsOnce sync.Once
+	pemPattern         *regexp.Regexp
+	bearerPattern      *regexp.Regexp
+	headerPattern      *regexp.Regexp
+	envPattern         *regexp.Regexp
+	apiKeyPattern      *regexp.Regexp
+	urlPattern         *regexp.Regexp
+	emailPattern       *regexp.Regexp
 )
+
+func ensureRedactPatterns() {
+	redactPatternsOnce.Do(func() {
+		pemPattern = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
+		bearerPattern = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+`)
+		headerPattern = regexp.MustCompile(`(?i)\b(authorization|proxy-authorization|cookie|set-cookie)(\s*[:=]\s*)[^\r\n"]+`)
+		envPattern = regexp.MustCompile(`\b([A-Z_][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*)=[^\s"]+`)
+		apiKeyPattern = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})`)
+		urlPattern = regexp.MustCompile(`\b(https?|wss?)://([^\s/?#"'<>]+)[^\s"'<>]*`)
+		emailPattern = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+	})
+}
 
 // Redactor removes secrets and machine-local identifiers from diagnostics text.
 type Redactor struct {
@@ -86,6 +99,7 @@ func (r Redactor) Redact(s string) string {
 			s = strings.ReplaceAll(s, secret, "<redacted>")
 		}
 	}
+	ensureRedactPatterns()
 	s = replacePaths(s, [][2]string{{r.Project, "<project>"}, {r.Data, "<data>"}, {r.Home, "<home>"}})
 	s = pemPattern.ReplaceAllString(s, "<redacted-private-key>")
 	s = bearerPattern.ReplaceAllString(s, "${1}<redacted>")

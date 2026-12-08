@@ -41,7 +41,7 @@ var pixelfxCommand = &command{
 	summary: "Render a pixelfx effect, or the effect acted out, to a PNG sprite sheet and Aseprite JSON for sprite.LoadAtlas",
 	define:  definePixelfx,
 	complete: map[string]completion{
-		"": oneOf(pixelfx.IDs()...),
+		"": oneOfLazy(pixelfx.IDs),
 	},
 }
 

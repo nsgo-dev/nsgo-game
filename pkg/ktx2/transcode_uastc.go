@@ -224,6 +224,7 @@ func ensureUASTCTables() {
 }
 
 func initUASTCTables() {
+	initUASTCHuffTable()
 	// Invert astcUnpackTrits using the smallest canonical 8-bit code for each 5-trit tuple
 	// so trailing zero trits always leave upper bits zero (required for partial BISE groups).
 	var seenT [243]bool

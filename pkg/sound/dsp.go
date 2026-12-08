@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/audio"
@@ -824,7 +825,16 @@ func (l limiterEffect) ProcessSamples(s []float64, sampleRate, channels int) {
 }
 
 // lanczos4Phases holds normalized 8-tap Lanczos-4 polyphase kernels for 4x oversampling at fractional offsets 0.25, 0.50 and 0.75.
-var lanczos4Phases = computeLanczos4Phases()
+var (
+	lanczos4PhasesOnce sync.Once
+	lanczos4Phases     [3][8]float64
+)
+
+func ensureLanczos4Phases() {
+	lanczos4PhasesOnce.Do(func() {
+		lanczos4Phases = computeLanczos4Phases()
+	})
+}
 
 func computeLanczos4Phases() [3][8]float64 {
 	var phases [3][8]float64
@@ -872,6 +882,7 @@ type lookaheadLimiterCore struct {
 }
 
 func newLookaheadLimiterCore(ceiling, releaseMs float64, sampleRate, channels int) *lookaheadLimiterCore {
+	ensureLanczos4Phases()
 	sr := min(sampleRate, maxEffectiveSampleRate)
 	look := int(math.Round(0.005 * float64(sr)))
 	if look < 8 {

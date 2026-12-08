@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -54,7 +53,7 @@ func (o *nsgoOutput) bytes() []byte {
 }
 
 // tallyLine matches the line nsgo test ends a run with, "N passed, N failed, N skipped" (testRun.finish in NSGo v0.3.0's cmd/nsgo/test.go).
-var tallyLine = regexp.MustCompile(`(?m)^\s*(\d+) passed, \d+ failed, \d+ skipped\s*$`)
+var tallyLine = &lazyRegexp{pattern: `(?m)^\s*(\d+) passed, \d+ failed, \d+ skipped\s*$`}
 
 // passedTests returns the number of passed tests in the last tally line of nsgo test's output out, and false when out holds no tally line.
 func passedTests(out []byte) (int, bool) {

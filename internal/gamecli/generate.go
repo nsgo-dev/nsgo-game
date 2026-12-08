@@ -17,7 +17,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -153,7 +152,7 @@ var kinds = map[string]generateKind{
 }
 
 // generateNamePattern is what game generate takes as a name: words of ASCII letters and digits, starting with a letter, written in camel case or joined by - or _.
-var generateNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*([-_][A-Za-z0-9]+)*$`)
+var generateNamePattern = &lazyRegexp{pattern: `^[A-Za-z][A-Za-z0-9]*([-_][A-Za-z0-9]+)*$`}
 
 func defineGenerate(a *app, fs *flag.FlagSet) func() error {
 	dirArg := inFlag(fs, ".", "the game's project directory, which holds its game.yaml and the Go package the code is written into")

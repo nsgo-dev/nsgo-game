@@ -33,15 +33,51 @@ type TouchControlFactory func(spec TouchControlSpec) (TouchControl, error)
 
 var touchRegistry = struct {
 	sync.RWMutex
-	kinds map[string]TouchControlFactory
-	icons map[string]VirtualIcon
-}{kinds: map[string]TouchControlFactory{}, icons: map[string]VirtualIcon{}}
+	initOnce sync.Once
+	kinds    map[string]TouchControlFactory
+	icons    map[string]VirtualIcon
+}{}
+
+func ensureTouchRegistryDefaults() {
+	touchRegistry.initOnce.Do(func() {
+		touchRegistry.Lock()
+		defer touchRegistry.Unlock()
+		if touchRegistry.kinds == nil {
+			touchRegistry.kinds = make(map[string]TouchControlFactory, 4)
+		}
+		if touchRegistry.icons == nil {
+			touchRegistry.icons = make(map[string]VirtualIcon, 4)
+		}
+		touchRegistry.kinds[TouchKindButton] = newTouchButton
+		touchRegistry.kinds[TouchKindDPad] = newTouchDPad
+		touchRegistry.kinds[TouchKindStick] = newTouchStick
+		for _, a := range dpadArrows {
+			var name string
+			switch a.dir {
+			case DPadUp:
+				name = "arrowUp"
+			case DPadDown:
+				name = "arrowDown"
+			case DPadLeft:
+				name = "arrowLeft"
+			case DPadRight:
+				name = "arrowRight"
+			}
+			dx, dy := a.dx, a.dy
+			touchRegistry.icons[name] = func(d *core.Drawing, frame core.Bounds, color core.Color) {
+				size := float32(min(frame.Size.Width, frame.Size.Height)) / 2
+				drawArrow(d, float32(frame.Origin.X+frame.Size.Width/2), float32(frame.Origin.Y+frame.Size.Height/2), dx, dy, size, color)
+			}
+		}
+	})
+}
 
 // RegisterTouchControlKind makes kind a control kind TouchLayout documents can name, built by factory. Call it from an init function, as database/sql drivers register; it panics when kind is empty, factory is nil or kind is already registered, button, dpad and stick included.
 func RegisterTouchControlKind(kind string, factory TouchControlFactory) {
 	if kind == "" || factory == nil {
 		panic("input: RegisterTouchControlKind needs a kind and a factory")
 	}
+	ensureTouchRegistryDefaults()
 	touchRegistry.Lock()
 	defer touchRegistry.Unlock()
 	if _, dup := touchRegistry.kinds[kind]; dup {
@@ -52,6 +88,7 @@ func RegisterTouchControlKind(kind string, factory TouchControlFactory) {
 
 // TouchControlKinds returns the sorted names of every registered control kind.
 func TouchControlKinds() []string {
+	ensureTouchRegistryDefaults()
 	touchRegistry.RLock()
 	defer touchRegistry.RUnlock()
 	return slices.Sorted(maps.Keys(touchRegistry.kinds))
@@ -62,6 +99,7 @@ func RegisterTouchIcon(name string, icon VirtualIcon) {
 	if name == "" || icon == nil {
 		panic("input: RegisterTouchIcon needs a name and an icon")
 	}
+	ensureTouchRegistryDefaults()
 	touchRegistry.Lock()
 	defer touchRegistry.Unlock()
 	if _, dup := touchRegistry.icons[name]; dup {
@@ -72,24 +110,11 @@ func RegisterTouchIcon(name string, icon VirtualIcon) {
 
 // TouchIcon returns the icon registered as name.
 func TouchIcon(name string) (VirtualIcon, bool) {
+	ensureTouchRegistryDefaults()
 	touchRegistry.RLock()
 	defer touchRegistry.RUnlock()
 	icon, ok := touchRegistry.icons[name]
 	return icon, ok
-}
-
-func init() {
-	RegisterTouchControlKind(TouchKindButton, newTouchButton)
-	RegisterTouchControlKind(TouchKindDPad, newTouchDPad)
-	RegisterTouchControlKind(TouchKindStick, newTouchStick)
-	for _, a := range dpadArrows {
-		name := map[DPadDirection]string{DPadUp: "arrowUp", DPadDown: "arrowDown", DPadLeft: "arrowLeft", DPadRight: "arrowRight"}[a.dir]
-		dx, dy := a.dx, a.dy
-		RegisterTouchIcon(name, func(d *core.Drawing, frame core.Bounds, color core.Color) {
-			size := float32(min(frame.Size.Width, frame.Size.Height)) / 2
-			drawArrow(d, float32(frame.Origin.X+frame.Size.Width/2), float32(frame.Origin.Y+frame.Size.Height/2), dx, dy, size, color)
-		})
-	}
 }
 
 // touchButton is a button TouchControls builds: a VirtualButton, round or rectangular.
@@ -310,6 +335,7 @@ func (t *TouchControls) build(l TouchLayout) error {
 	if err := ValidateTouchLayout(l); err != nil {
 		return err
 	}
+	ensureTouchRegistryDefaults()
 	entries := make([]touchEntry, 0, len(l.Controls))
 	for i, spec := range l.Controls {
 		touchRegistry.RLock()

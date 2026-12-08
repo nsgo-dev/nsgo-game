@@ -10,34 +10,37 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 var (
-	inv255LUT [256]float64
-
+	refTablesOnce  sync.Once
+	inv255LUT      [256]float64
 	builtinRefPrep map[uintptr]func(in Input, u core.Uniforms) func(x, y float64) [4]float64
 	bloomRefPtr    uintptr
 )
 
-func init() {
-	for i := range 256 {
-		inv255LUT[i] = float64(i) / 255
-	}
-	bloomRefPtr = reflect.ValueOf(bloomReference).Pointer()
-	builtinRefPrep = map[uintptr]func(in Input, u core.Uniforms) func(x, y float64) [4]float64{
-		bloomRefPtr:                                        prepareBloomRef,
-		reflect.ValueOf(crtReference).Pointer():            prepareCRTRef,
-		reflect.ValueOf(shakeReference).Pointer():          prepareShakeRef,
-		reflect.ValueOf(vignetteReference).Pointer():       prepareVignetteRef,
-		reflect.ValueOf(flashReference).Pointer():          prepareFlashRef,
-		reflect.ValueOf(chromaticAberrationReference).Pointer(): prepareChromaticRef,
-		reflect.ValueOf(lensDistortionReference).Pointer(): prepareLensDistortionRef,
-		reflect.ValueOf(filmGrainReference).Pointer():      prepareFilmGrainRef,
-		reflect.ValueOf(paletteSwapReference).Pointer():    preparePaletteSwapRef,
-		reflect.ValueOf(paletteRampReference).Pointer():    preparePaletteRampRef,
-	}
+func ensureRefTables() {
+	refTablesOnce.Do(func() {
+		for i := range 256 {
+			inv255LUT[i] = float64(i) / 255
+		}
+		bloomRefPtr = reflect.ValueOf(bloomReference).Pointer()
+		builtinRefPrep = map[uintptr]func(in Input, u core.Uniforms) func(x, y float64) [4]float64{
+			bloomRefPtr:                                             prepareBloomRef,
+			reflect.ValueOf(crtReference).Pointer():                 prepareCRTRef,
+			reflect.ValueOf(shakeReference).Pointer():               prepareShakeRef,
+			reflect.ValueOf(vignetteReference).Pointer():            prepareVignetteRef,
+			reflect.ValueOf(flashReference).Pointer():               prepareFlashRef,
+			reflect.ValueOf(chromaticAberrationReference).Pointer(): prepareChromaticRef,
+			reflect.ValueOf(lensDistortionReference).Pointer():      prepareLensDistortionRef,
+			reflect.ValueOf(filmGrainReference).Pointer():           prepareFilmGrainRef,
+			reflect.ValueOf(paletteSwapReference).Pointer():         preparePaletteSwapRef,
+			reflect.ValueOf(paletteRampReference).Pointer():         preparePaletteRampRef,
+		}
+	})
 }
 
 // Input is what an effect's Reference reads: the pass before it, or the frame for the first, as Input and InputSize read them in its source, plus the effect's extra texture as Texture and TextureSize read it.
@@ -139,6 +142,7 @@ func (c *Chain) ReferenceWithTextures(frame *image.RGBA, width, height int, perE
 		fw, fh = float64(frame.Rect.Dx()), float64(frame.Rect.Dy())
 	}
 
+	ensureRefTables()
 	// Fast whole-frame path for a single Bloom pass directly over frame.
 	if len(c.effects) == 1 && reflect.ValueOf(c.effects[0].Reference).Pointer() == bloomRefPtr {
 		var u core.Uniforms

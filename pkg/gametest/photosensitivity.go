@@ -5,6 +5,7 @@ import (
 	"image"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -29,12 +30,17 @@ const (
 	stripeAreaThreshold     = 0.20
 )
 
-var srgbToLinearLUT [256]float64
+var (
+	srgbToLinearLUTOnce sync.Once
+	srgbToLinearLUT     [256]float64
+)
 
-func init() {
-	for i := range srgbToLinearLUT {
-		srgbToLinearLUT[i] = linear(float64(i) / 255.0)
-	}
+func ensureSRGBToLinearLUT() {
+	srgbToLinearLUTOnce.Do(func() {
+		for i := range srgbToLinearLUT {
+			srgbToLinearLUT[i] = linear(float64(i) / 255.0)
+		}
+	})
 }
 
 // PhotosensitivityOptions controls frame analysis. FrameRate defaults to 60 when zero.
@@ -228,6 +234,7 @@ func (p *Photosensitivity) updateCells(img image.Image, b image.Rectangle, frame
 	totalCells := len(p.cells)
 	cut := frameIdx - p.window
 
+	ensureSRGBToLinearLUT()
 	rgbaImg, isRGBA := img.(*image.RGBA)
 	nrgbaImg, isNRGBA := img.(*image.NRGBA)
 
@@ -434,6 +441,7 @@ func linear(c float64) float64 {
 }
 
 func pixelLuminance(img image.Image, x, y int) float64 {
+	ensureSRGBToLinearLUT()
 	switch im := img.(type) {
 	case *image.RGBA:
 		off := (y-im.Rect.Min.Y)*im.Stride + (x-im.Rect.Min.X)*4

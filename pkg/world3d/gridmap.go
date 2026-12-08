@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -23,7 +24,16 @@ const gridChunkDim = 8
 
 // gridOrientations holds exact {-1, 0, 1} right-handed 4x4 rotation matrices
 // for all 24 orthogonal cube orientations. Indices 0..3 are the 4 +Y quarter-turns.
-var gridOrientations = buildGridOrientations()
+var (
+	gridOrientationsOnce sync.Once
+	gridOrientations     [GridOrientationCount]math3d.Mat4
+)
+
+func ensureGridOrientations() {
+	gridOrientationsOnce.Do(func() {
+		gridOrientations = buildGridOrientations()
+	})
+}
 
 func buildGridOrientations() [GridOrientationCount]math3d.Mat4 {
 	// Six base orientations placing local +Y along +Y, -Y, +X, -X, +Z, -Z,
@@ -111,6 +121,7 @@ func buildGridOrientations() [GridOrientationCount]math3d.Mat4 {
 // orientation index orient (modulo GridOrientationCount). Orientations 0..3
 // correspond to 0°, 90°, 180°, and 270° rotations around the +Y axis.
 func GridOrientationMat4(orient uint8) math3d.Mat4 {
+	ensureGridOrientations()
 	return gridOrientations[orient%GridOrientationCount]
 }
 
@@ -154,6 +165,7 @@ var gridAxisQuarterTurns = [3][4]math3d.Mat4{
 // orthogonal rotation matrix matches the upper-left 3x3 of m, or (0, false) if
 // none does.
 func FindGridOrientation(m math3d.Mat4) (uint8, bool) {
+	ensureGridOrientations()
 	for i := range GridOrientationCount {
 		o := gridOrientations[i]
 		if math.Abs(float64(m[0]-o[0])) < 1e-4 &&
@@ -183,6 +195,7 @@ func RotateGridOrientation(orient uint8, axis GridAxis, quarterTurns int) uint8 
 	if turns == 0 {
 		return orient
 	}
+	ensureGridOrientations()
 	combined := gridAxisQuarterTurns[axis][turns].Mul(gridOrientations[orient])
 	if next, ok := FindGridOrientation(combined); ok {
 		return next

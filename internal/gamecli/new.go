@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -82,9 +81,9 @@ type newData struct {
 }
 
 var (
-	appNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9 _-]*$`)
-	nonAlnum       = regexp.MustCompile(`[^A-Za-z0-9]+`)
-	notNameChars   = regexp.MustCompile(`[^A-Za-z0-9 _-]+`)
+	appNamePattern = &lazyRegexp{pattern: `^[A-Za-z][A-Za-z0-9 _-]*$`}
+	nonAlnum       = &lazyRegexp{pattern: `[^A-Za-z0-9]+`}
+	notNameChars   = &lazyRegexp{pattern: `[^A-Za-z0-9 _-]+`}
 )
 
 func defineNew(a *app, fs *flag.FlagSet) func() error {

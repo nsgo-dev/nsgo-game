@@ -5,6 +5,7 @@ package lights2d
 
 import (
 	"math"
+	"sync"
 	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -26,15 +27,18 @@ const (
 var (
 	// spotlightAdditiveFractions holds the normalized half-angle u in (0, 1)
 	// for each concentric wedge, solving smoothstepCone(u) = (i+0.5)/N.
-	spotlightAdditiveFractions [spotlightBands]float32
-	nextLightBufferID          atomic.Uint64
+	spotlightAdditiveFractionsOnce sync.Once
+	spotlightAdditiveFractions     [spotlightBands]float32
+	nextLightBufferID              atomic.Uint64
 )
 
-func init() {
-	for i := range spotlightBands {
-		w := (float64(i) + 0.5) / float64(spotlightBands)
-		spotlightAdditiveFractions[i] = float32(invSmoothstepCone(w))
-	}
+func ensureSpotlightAdditiveFractions() {
+	spotlightAdditiveFractionsOnce.Do(func() {
+		for i := range spotlightBands {
+			w := (float64(i) + 0.5) / float64(spotlightBands)
+			spotlightAdditiveFractions[i] = float32(invSmoothstepCone(w))
+		}
+	})
 }
 
 // Mode selects how Scene.Draw composites lighting onto a drawing.
@@ -785,6 +789,7 @@ func drawTexturedLight(d *core.Drawing, l *Light, comp core.CompositeOp, scale f
 	if eff <= 0 {
 		return
 	}
+	ensureSpotlightAdditiveFractions()
 	rgb := uint32(l.Color) >> 8
 
 	d.Save()
@@ -1332,6 +1337,7 @@ func lightGradientScaled(l *Light, scale float64) *core.CanvasGradient {
 	if la <= 0 || scale <= 0 {
 		return nil
 	}
+	ensureSpotlightAdditiveFractions()
 	rgb := uint32(l.Color) >> 8
 	falloff := l.effectiveFalloff()
 	stops := make([]core.GradientStop, len(gradientOffsets))
@@ -1495,6 +1501,7 @@ func drawSpotlightScaled(d *core.Drawing, l *Light, comp core.CompositeOp, scale
 	if la <= 0 || scale <= 0 {
 		return
 	}
+	ensureSpotlightAdditiveFractions()
 	rgb := uint32(l.Color) >> 8
 	rad := spotlightRadialValues(la, float64(l.Intensity), scale, l.effectiveFalloff())
 	half := l.ConeSpread * 0.5

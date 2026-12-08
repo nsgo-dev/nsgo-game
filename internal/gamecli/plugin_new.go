@@ -98,7 +98,7 @@ var pluginTemplateFiles = []pluginTemplateFile{
 var pluginReservedPackages = []string{"main", "testdata", "vendor"}
 
 // pluginNameStart is what a plugin's name must start with for its packages to be named after it: a Go package name starts with a letter.
-var pluginNameStart = regexp.MustCompile(`^[a-z]`)
+var pluginNameStart = &lazyRegexp{pattern: `^[a-z]`}
 
 // pluginNew scaffolds a plugin as opts describes: a Go module for the Go kinds, which it then points at this command's version of the game module with go get -tool and go mod tidy, or a script mod written as game mod new writes one.
 func pluginNew(a *app, opts pluginNewOptions) error {
@@ -395,7 +395,7 @@ func withParentDirs(files []projectFile) []projectFile {
 }
 
 // gameRequirement matches the game module's requirement in a go.mod.
-var gameRequirement = regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(gameModule) + `\s+(v\S+)`)
+var gameRequirement = &lazyRegexp{pattern: `(?m)^\s*` + regexp.QuoteMeta(gameModule) + `\s+(v\S+)`}
 
 // pluginEngine returns plugin.yaml's engine constraint: the minor release series of version, the game module's version a new plugin requires, such as >=0.4.0 <0.5.0 for v0.4.2. A version that is no release, such as main for a development build, takes the series of the game module goMod requires, which the default template keeps at most a few commits behind main. A prerelease of the series' first version, such as the v0.4.0-rc.3.0.<date>-<commit> pseudo-version of a commit after v0.4.0-rc.2, opens the series at its first prerelease, >=0.4.0-0, so the constraint holds for the version it was made from.
 func pluginEngine(version string, goMod []byte) (string, error) {
