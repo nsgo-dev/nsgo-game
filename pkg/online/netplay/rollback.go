@@ -110,23 +110,31 @@ func encodeInputBundle(inputs []InputFrame) []byte {
 	return buf
 }
 
+func appendInputSync(dst []byte, advantage int16, inputs []InputFrame) []byte {
+	dst = append(dst, syncMsgInputSync)
+	dst = binary.BigEndian.AppendUint16(dst, uint16(advantage))
+	dst = append(dst, byte(len(inputs)))
+	for _, in := range inputs {
+		dst = appendInputFrame(dst, in)
+	}
+	return dst
+}
+
 func encodeInputSync(advantage int16, inputs []InputFrame) []byte {
 	buf := make([]byte, 0, 4+len(inputs)*inputFrameWireSize)
-	buf = append(buf, syncMsgInputSync)
-	buf = binary.BigEndian.AppendUint16(buf, uint16(advantage))
-	buf = append(buf, byte(len(inputs)))
-	for _, in := range inputs {
-		buf = appendInputFrame(buf, in)
-	}
-	return buf
+	return appendInputSync(buf, advantage, inputs)
+}
+
+func putChecksumMsg(dst []byte, tick uint32, peer PeerID, sum uint64) {
+	dst[0] = syncMsgChecksum
+	binary.BigEndian.PutUint32(dst[1:5], tick)
+	binary.BigEndian.PutUint32(dst[5:9], uint32(peer))
+	binary.BigEndian.PutUint64(dst[9:17], sum)
 }
 
 func encodeChecksumMsg(tick uint32, peer PeerID, sum uint64) []byte {
 	buf := make([]byte, 1+4+4+8)
-	buf[0] = syncMsgChecksum
-	binary.BigEndian.PutUint32(buf[1:5], tick)
-	binary.BigEndian.PutUint32(buf[5:9], uint32(peer))
-	binary.BigEndian.PutUint64(buf[9:17], sum)
+	putChecksumMsg(buf, tick, peer, sum)
 	return buf
 }
 
@@ -725,6 +733,575 @@ func (ts *peerTimeSync) avgRemote() float64 {
 	return float64(sum) / float64(ts.remoteCount)
 }
 
+func nextPow2(n int) int {
+	p := 1
+	for p < n {
+		p <<= 1
+	}
+	return p
+}
+
+type snapshotSlot struct {
+	tick  uint32
+	valid bool
+	data  []byte
+}
+
+type snapshotRing struct {
+	slots  []snapshotSlot
+	mask   uint32
+	count  int
+	oldest uint32
+}
+
+func newSnapshotRing(minSize int) snapshotRing {
+	sz := nextPow2(max(minSize, 16))
+	return snapshotRing{
+		slots: make([]snapshotSlot, sz),
+		mask:  uint32(sz - 1),
+	}
+}
+
+func (r *snapshotRing) len() int { return r.count }
+
+func (r *snapshotRing) put(tick uint32, snap []byte) {
+	slot := &r.slots[tick&r.mask]
+	if !slot.valid {
+		if r.count == 0 || tickBefore(tick, r.oldest) {
+			r.oldest = tick
+		}
+		r.count++
+	} else if slot.tick != tick && tickBefore(tick, r.oldest) {
+		r.oldest = tick
+	}
+	slot.tick = tick
+	slot.valid = true
+	slot.data = append(slot.data[:0], snap...)
+}
+
+func (r *snapshotRing) get(tick uint32) ([]byte, bool) {
+	slot := &r.slots[tick&r.mask]
+	if slot.valid && slot.tick == tick {
+		return slot.data, true
+	}
+	return nil, false
+}
+
+func (r *snapshotRing) clear() {
+	for i := range r.slots {
+		r.slots[i].valid = false
+	}
+	r.count = 0
+	r.oldest = 0
+}
+
+func (r *snapshotRing) pruneBefore(floor uint32) {
+	if r.count == 0 {
+		return
+	}
+	d := tickDelta(floor, r.oldest)
+	if d <= 0 {
+		return
+	}
+	if int(d) >= len(r.slots) {
+		var minTick uint32
+		hasMin := false
+		for i := range r.slots {
+			slot := &r.slots[i]
+			if !slot.valid {
+				continue
+			}
+			if tickBefore(slot.tick, floor) {
+				slot.valid = false
+				r.count--
+			} else if !hasMin || tickBefore(slot.tick, minTick) {
+				minTick = slot.tick
+				hasMin = true
+			}
+		}
+		if hasMin {
+			r.oldest = minTick
+		}
+		return
+	}
+	for r.count > 0 && tickBefore(r.oldest, floor) {
+		slot := &r.slots[r.oldest&r.mask]
+		if slot.valid && slot.tick == r.oldest {
+			slot.valid = false
+			r.count--
+		}
+		r.oldest++
+	}
+}
+
+func findFrame(frames []InputFrame, peer PeerID) (InputFrame, bool) {
+	for i := range frames {
+		if frames[i].Peer == peer {
+			return frames[i], true
+		}
+	}
+	return InputFrame{}, false
+}
+
+func upsertFrame(frames []InputFrame, in InputFrame) []InputFrame {
+	for i := range frames {
+		if frames[i].Peer == in.Peer {
+			frames[i] = in
+			return frames
+		}
+	}
+	return append(frames, in)
+}
+
+func removeFrame(frames []InputFrame, peer PeerID) []InputFrame {
+	for i := range frames {
+		if frames[i].Peer == peer {
+			last := len(frames) - 1
+			frames[i] = frames[last]
+			return frames[:last]
+		}
+	}
+	return frames
+}
+
+type tickInputsSlot struct {
+	tick   uint32
+	valid  bool
+	frames []InputFrame
+}
+
+type inputRing struct {
+	slots  []tickInputsSlot
+	mask   uint32
+	count  int
+	oldest uint32
+}
+
+func newInputRing(minSize int) inputRing {
+	sz := nextPow2(max(minSize, 16))
+	return inputRing{
+		slots: make([]tickInputsSlot, sz),
+		mask:  uint32(sz - 1),
+	}
+}
+
+func (r *inputRing) len() int { return r.count }
+
+func (r *inputRing) resetSlot(tick uint32) *tickInputsSlot {
+	slot := &r.slots[tick&r.mask]
+	if !slot.valid {
+		if r.count == 0 || tickBefore(tick, r.oldest) {
+			r.oldest = tick
+		}
+		r.count++
+	} else if slot.tick != tick && tickBefore(tick, r.oldest) {
+		r.oldest = tick
+	}
+	slot.tick = tick
+	slot.valid = true
+	slot.frames = slot.frames[:0]
+	return slot
+}
+
+func (r *inputRing) get(tick uint32, peer PeerID) (InputFrame, bool) {
+	slot := &r.slots[tick&r.mask]
+	if !slot.valid || slot.tick != tick {
+		return InputFrame{}, false
+	}
+	return findFrame(slot.frames, peer)
+}
+
+func (r *inputRing) clear() {
+	for i := range r.slots {
+		r.slots[i].valid = false
+		r.slots[i].frames = r.slots[i].frames[:0]
+	}
+	r.count = 0
+	r.oldest = 0
+}
+
+func (r *inputRing) pruneBefore(floor uint32) {
+	if r.count == 0 {
+		return
+	}
+	d := tickDelta(floor, r.oldest)
+	if d <= 0 {
+		return
+	}
+	if int(d) >= len(r.slots) {
+		var minTick uint32
+		hasMin := false
+		for i := range r.slots {
+			slot := &r.slots[i]
+			if !slot.valid {
+				continue
+			}
+			if tickBefore(slot.tick, floor) {
+				slot.valid = false
+				slot.frames = slot.frames[:0]
+				r.count--
+			} else if !hasMin || tickBefore(slot.tick, minTick) {
+				minTick = slot.tick
+				hasMin = true
+			}
+		}
+		if hasMin {
+			r.oldest = minTick
+		}
+		return
+	}
+	for r.count > 0 && tickBefore(r.oldest, floor) {
+		slot := &r.slots[r.oldest&r.mask]
+		if slot.valid && slot.tick == r.oldest {
+			slot.valid = false
+			slot.frames = slot.frames[:0]
+			r.count--
+		}
+		r.oldest++
+	}
+}
+
+// confirmedInputStore keeps confirmed per-tick inputs in a zero-alloc power-of-2 ring
+// for the active window, falling back to a sparse overflow map only when two live ticks
+// collide modulo ring size (e.g. a remote peer sending far-future inputs).
+type confirmedInputStore struct {
+	ring      []tickInputsSlot
+	mask      uint32
+	ringCount int
+	oldest    uint32
+	overflow  map[uint32][]InputFrame
+}
+
+func newConfirmedInputStore(minSize int) confirmedInputStore {
+	sz := nextPow2(max(minSize, 64))
+	return confirmedInputStore{
+		ring: make([]tickInputsSlot, sz),
+		mask: uint32(sz - 1),
+	}
+}
+
+func (c *confirmedInputStore) len() int {
+	return c.ringCount + len(c.overflow)
+}
+
+func (c *confirmedInputStore) put(in InputFrame) {
+	if len(c.overflow) > 0 {
+		if frames, ok := c.overflow[in.Tick]; ok {
+			c.overflow[in.Tick] = upsertFrame(frames, in)
+			return
+		}
+	}
+	slot := &c.ring[in.Tick&c.mask]
+	if !slot.valid {
+		if c.ringCount == 0 || tickBefore(in.Tick, c.oldest) {
+			c.oldest = in.Tick
+		}
+		c.ringCount++
+		slot.tick = in.Tick
+		slot.valid = true
+		slot.frames = append(slot.frames[:0], in)
+		return
+	}
+	if slot.tick == in.Tick {
+		slot.frames = upsertFrame(slot.frames, in)
+		return
+	}
+	if c.overflow == nil {
+		c.overflow = make(map[uint32][]InputFrame)
+	}
+	c.overflow[in.Tick] = upsertFrame(c.overflow[in.Tick], in)
+}
+
+func (c *confirmedInputStore) tickFrames(tick uint32) []InputFrame {
+	slot := &c.ring[tick&c.mask]
+	if slot.valid && slot.tick == tick {
+		return slot.frames
+	}
+	if len(c.overflow) > 0 {
+		return c.overflow[tick]
+	}
+	return nil
+}
+
+func (c *confirmedInputStore) get(tick uint32, peer PeerID) (InputFrame, bool) {
+	frames := c.tickFrames(tick)
+	if len(frames) == 0 {
+		return InputFrame{}, false
+	}
+	return findFrame(frames, peer)
+}
+
+func (c *confirmedInputStore) latestBefore(peer PeerID, tick uint32) (InputFrame, bool) {
+	var bestTick uint32
+	var best InputFrame
+	hasBest := false
+
+	if c.ringCount > 0 {
+		d := tickDelta(tick, c.oldest)
+		maxSteps := len(c.ring)
+		if d <= 0 {
+			maxSteps = 0
+		} else if int(d) < maxSteps {
+			maxSteps = int(d)
+		}
+		for step := uint32(1); step <= uint32(maxSteps); step++ {
+			t := tick - step
+			slot := &c.ring[t&c.mask]
+			if slot.valid && slot.tick == t {
+				if in, ok := findFrame(slot.frames, peer); ok {
+					bestTick = t
+					best = in
+					hasBest = true
+					break
+				}
+			}
+		}
+		if !hasBest && int(d) > len(c.ring) {
+			for i := range c.ring {
+				slot := &c.ring[i]
+				if !slot.valid || !tickBefore(slot.tick, tick) {
+					continue
+				}
+				if in, ok := findFrame(slot.frames, peer); ok && (!hasBest || tickAfter(slot.tick, bestTick)) {
+					bestTick = slot.tick
+					best = in
+					hasBest = true
+				}
+			}
+		}
+	}
+
+	if len(c.overflow) > 0 {
+		for t, frames := range c.overflow {
+			if !tickBefore(t, tick) {
+				continue
+			}
+			if in, ok := findFrame(frames, peer); ok && (!hasBest || tickAfter(t, bestTick)) {
+				bestTick = t
+				best = in
+				hasBest = true
+			}
+		}
+	}
+	return best, hasBest
+}
+
+func (c *confirmedInputStore) minTick(fallback uint32) uint32 {
+	first := fallback
+	for i := range c.ring {
+		if c.ring[i].valid {
+			first = tickMin(first, c.ring[i].tick)
+		}
+	}
+	for t := range c.overflow {
+		first = tickMin(first, t)
+	}
+	return first
+}
+
+func (c *confirmedInputStore) collectPeerFrom(peer PeerID, fromTick uint32) []InputFrame {
+	var out []InputFrame
+	for i := range c.ring {
+		slot := &c.ring[i]
+		if slot.valid && tickAtOrAfter(slot.tick, fromTick) {
+			if in, ok := findFrame(slot.frames, peer); ok {
+				out = append(out, in)
+			}
+		}
+	}
+	for t, frames := range c.overflow {
+		if tickAtOrAfter(t, fromTick) {
+			if in, ok := findFrame(frames, peer); ok {
+				out = append(out, in)
+			}
+		}
+	}
+	return out
+}
+
+func (c *confirmedInputStore) deletePeerFrom(peer PeerID, fromTick uint32) {
+	for i := range c.ring {
+		slot := &c.ring[i]
+		if slot.valid && tickAtOrAfter(slot.tick, fromTick) {
+			slot.frames = removeFrame(slot.frames, peer)
+			if len(slot.frames) == 0 {
+				slot.valid = false
+				c.ringCount--
+			}
+		}
+	}
+	for t, frames := range c.overflow {
+		if tickAtOrAfter(t, fromTick) {
+			frames = removeFrame(frames, peer)
+			if len(frames) == 0 {
+				delete(c.overflow, t)
+			} else {
+				c.overflow[t] = frames
+			}
+		}
+	}
+}
+
+func (c *confirmedInputStore) clear() {
+	for i := range c.ring {
+		c.ring[i].valid = false
+		c.ring[i].frames = c.ring[i].frames[:0]
+	}
+	c.ringCount = 0
+	c.oldest = 0
+	clear(c.overflow)
+}
+
+func (c *confirmedInputStore) pruneBefore(floor uint32) {
+	if c.ringCount > 0 {
+		d := tickDelta(floor, c.oldest)
+		if d > 0 {
+			if int(d) >= len(c.ring) {
+				var minTick uint32
+				hasMin := false
+				for i := range c.ring {
+					slot := &c.ring[i]
+					if !slot.valid {
+						continue
+					}
+					if tickBefore(slot.tick, floor) {
+						slot.valid = false
+						slot.frames = slot.frames[:0]
+						c.ringCount--
+					} else if !hasMin || tickBefore(slot.tick, minTick) {
+						minTick = slot.tick
+						hasMin = true
+					}
+				}
+				if hasMin {
+					c.oldest = minTick
+				}
+			} else {
+				for c.ringCount > 0 && tickBefore(c.oldest, floor) {
+					slot := &c.ring[c.oldest&c.mask]
+					if slot.valid && slot.tick == c.oldest {
+						slot.valid = false
+						slot.frames = slot.frames[:0]
+						c.ringCount--
+					}
+					c.oldest++
+				}
+			}
+		}
+	}
+	if len(c.overflow) > 0 {
+		for t := range c.overflow {
+			if tickBefore(t, floor) {
+				delete(c.overflow, t)
+			}
+		}
+	}
+}
+
+type checksumSlot struct {
+	sum   uint64
+	tick  uint32
+	valid bool
+	sent  bool
+}
+
+type checksumRing struct {
+	slots  []checksumSlot
+	mask   uint32
+	count  int
+	oldest uint32
+}
+
+func newChecksumRing(minSize int) checksumRing {
+	sz := nextPow2(max(minSize, 64))
+	return checksumRing{
+		slots: make([]checksumSlot, sz),
+		mask:  uint32(sz - 1),
+	}
+}
+
+func (r *checksumRing) len() int { return r.count }
+
+func (r *checksumRing) set(tick uint32, sum uint64) {
+	slot := &r.slots[tick&r.mask]
+	if !slot.valid {
+		if r.count == 0 || tickBefore(tick, r.oldest) {
+			r.oldest = tick
+		}
+		r.count++
+		slot.sent = false
+	} else if slot.tick != tick {
+		if tickBefore(tick, r.oldest) {
+			r.oldest = tick
+		}
+		slot.sent = false
+	}
+	slot.tick = tick
+	slot.valid = true
+	slot.sum = sum
+}
+
+func (r *checksumRing) get(tick uint32) (uint64, bool) {
+	slot := &r.slots[tick&r.mask]
+	if slot.valid && slot.tick == tick {
+		return slot.sum, true
+	}
+	return 0, false
+}
+
+func (r *checksumRing) isSent(tick uint32) bool {
+	slot := &r.slots[tick&r.mask]
+	return slot.valid && slot.tick == tick && slot.sent
+}
+
+func (r *checksumRing) markSent(tick uint32) {
+	slot := &r.slots[tick&r.mask]
+	if slot.valid && slot.tick == tick {
+		slot.sent = true
+	}
+}
+
+func (r *checksumRing) pruneBefore(floor uint32) {
+	if r.count == 0 {
+		return
+	}
+	d := tickDelta(floor, r.oldest)
+	if d <= 0 {
+		return
+	}
+	if int(d) >= len(r.slots) {
+		var minTick uint32
+		hasMin := false
+		for i := range r.slots {
+			slot := &r.slots[i]
+			if !slot.valid {
+				continue
+			}
+			if tickBefore(slot.tick, floor) {
+				slot.valid = false
+				slot.sent = false
+				r.count--
+			} else if !hasMin || tickBefore(slot.tick, minTick) {
+				minTick = slot.tick
+				hasMin = true
+			}
+		}
+		if hasMin {
+			r.oldest = minTick
+		}
+		return
+	}
+	for r.count > 0 && tickBefore(r.oldest, floor) {
+		slot := &r.slots[r.oldest&r.mask]
+		if slot.valid && slot.tick == r.oldest {
+			slot.valid = false
+			slot.sent = false
+			r.count--
+		}
+		r.oldest++
+	}
+}
+
 // RollbackSession runs a GGPO-style optimistic deterministic simulation:
 // missing remote inputs are predicted by repeating the last confirmed input,
 // pre-step snapshots are kept in a ring window, late divergent inputs trigger
@@ -744,18 +1321,22 @@ type RollbackSession struct {
 	confirmedTick uint32 // highest tick with all peers' confirmed inputs and already simulated (valid when hasConfirmed)
 	hasConfirmed  bool
 
-	confirmedInputs map[uint32]map[PeerID]InputFrame
-	usedInputs      map[uint32]map[PeerID]InputFrame
+	confirmedInputs confirmedInputStore
+	usedInputs      inputRing
 	localHistory    []InputFrame
-	snapshots       map[uint32][]byte
+	snapshots       snapshotRing
 
-	computedChecksums map[uint32]uint64
+	computedChecksums checksumRing
 	remoteChecksums   map[uint32]map[PeerID]uint64
-	sentChecksum      map[uint32]bool
 	reportedDesync    map[desyncKey]struct{}
 	desyncs           []DesyncEvent
 	timeSync          map[PeerID]*peerTimeSync
 	stats             RollbackStats
+
+	stepScratch   []InputFrame
+	sendBuf       []byte
+	hasPrunedSum  bool
+	lastPrunedSum uint32
 }
 
 // NewRollbackSession creates a GGPO-style rollback session.
@@ -773,21 +1354,25 @@ func NewRollbackSession(cfg RollbackConfig) *RollbackSession {
 		interval = uint32(cfg.ChecksumInterval)
 	}
 
+	m := newMatch(cfg.Transport, normalizePeers(cfg.Transport, cfg.Peers), cfg.Host, cfg.Join)
+	redundantMax := min(8, max(1, maxRB))
 	s := &RollbackSession{
-		match:             newMatch(cfg.Transport, normalizePeers(cfg.Transport, cfg.Peers), cfg.Host, cfg.Join),
+		match:             m,
 		sim:               cfg.Sim,
 		maxRollback:       maxRB,
 		inputDelay:        delay,
 		checksumInterval:  interval,
 		onDesync:          cfg.OnDesync,
-		confirmedInputs:   make(map[uint32]map[PeerID]InputFrame),
-		usedInputs:        make(map[uint32]map[PeerID]InputFrame),
-		snapshots:         make(map[uint32][]byte),
-		computedChecksums: make(map[uint32]uint64),
+		confirmedInputs:   newConfirmedInputStore(maxRB + delay + 16),
+		usedInputs:        newInputRing(maxRB + 4),
+		localHistory:      make([]InputFrame, 0, redundantMax),
+		snapshots:         newSnapshotRing(maxRB + 4),
+		computedChecksums: newChecksumRing(max(rollbackChecksumHistory, maxRB) + 16),
 		remoteChecksums:   make(map[uint32]map[PeerID]uint64),
-		sentChecksum:      make(map[uint32]bool),
 		reportedDesync:    make(map[desyncKey]struct{}),
 		timeSync:          make(map[PeerID]*peerTimeSync),
+		stepScratch:       make([]InputFrame, 0, max(len(m.members), 4)),
+		sendBuf:           make([]byte, 0, 4+redundantMax*inputFrameWireSize),
 	}
 	for _, mm := range s.members {
 		s.preconfirm(mm)
@@ -902,14 +1487,10 @@ func (s *RollbackSession) removeAt(mm *matchMember, leave uint32) (uint32, error
 	if tickDelta(leave, declareFrom) > maxLeaveInputs {
 		return 0, ErrRollbackWindowExceeded
 	}
-	first := declareFrom
-	for t := range s.confirmedInputs {
-		first = tickMin(first, t)
-	}
+	first := s.confirmedInputs.minTick(declareFrom)
 	first = tickMax(first, mm.from)
 	inputs := leaveInputs(id, first, declareFrom, leave, func(t uint32) (InputFrame, bool) {
-		in, ok := s.confirmedInputs[t][id]
-		return in, ok
+		return s.confirmedInputs.get(t, id)
 	})
 	if len(inputs) > maxLeaveInputs {
 		// Drop the oldest held inputs, which only a peer far behind could still need; every unconfirmed tick fits.
@@ -955,33 +1536,29 @@ func (s *RollbackSession) Step(localInput InputFrame) error {
 		s.broadcastLocalInput(localInput)
 	}
 
-	if err := s.poll(); err != nil {
+	if err := s.pollPackets(); err != nil {
 		return err
 	}
 	if !s.Active() {
+		if err := s.afterPoll(); err != nil {
+			return err
+		}
 		return s.takeBacklog()
 	}
 
 	// Save pre-step snapshot before simulating currentTick.
-	snap := s.sim.Save()
-	snapCopy := make([]byte, len(snap))
-	copy(snapCopy, snap)
-	s.snapshots[s.currentTick] = snapCopy
+	s.snapshots.put(s.currentTick, s.sim.Save())
 
 	// Build deterministic peer-sorted inputs, predicting any missing remote inputs.
-	inputs, used := s.buildTickInputs(s.currentTick, true)
-	s.usedInputs[s.currentTick] = used
+	inputs := s.buildTickInputs(s.currentTick, true)
 
 	s.sim.Step(inputs)
-	s.computedChecksums[s.currentTick] = s.sim.Checksum()
+	s.computedChecksums.set(s.currentTick, s.sim.Checksum())
 	s.currentTick++
 
-	s.advanceConfirmedAndChecksums()
-	if err := s.sendDueJoinStates(); err != nil {
+	if err := s.afterPoll(); err != nil {
 		return err
 	}
-	s.pruneHistory()
-	s.pruneMembers(s.currentTick)
 	return s.takeBacklog()
 }
 
@@ -991,6 +1568,23 @@ func (s *RollbackSession) Poll() error {
 }
 
 func (s *RollbackSession) poll() error {
+	if err := s.pollPackets(); err != nil {
+		return err
+	}
+	return s.afterPoll()
+}
+
+func (s *RollbackSession) afterPoll() error {
+	s.advanceConfirmedAndChecksums()
+	if err := s.sendDueJoinStates(); err != nil {
+		return err
+	}
+	s.pruneHistory()
+	s.pruneMembers(s.currentTick)
+	return nil
+}
+
+func (s *RollbackSession) pollPackets() error {
 	s.resolveHost()
 	s.flush()
 	earliestMispredict := uint32(0)
@@ -1086,27 +1680,23 @@ func (s *RollbackSession) poll() error {
 			return err
 		}
 	}
-
-	s.advanceConfirmedAndChecksums()
-	if err := s.sendDueJoinStates(); err != nil {
-		return err
-	}
-	s.pruneHistory()
-	s.pruneMembers(s.currentTick)
 	return nil
 }
 
 func (s *RollbackSession) broadcastLocalInput(in InputFrame) {
-	s.localHistory = append(s.localHistory, in)
 	redundantMax := min(8, max(1, s.maxRollback))
-	if len(s.localHistory) > redundantMax {
-		s.localHistory = s.localHistory[len(s.localHistory)-redundantMax:]
+	if len(s.localHistory) < redundantMax {
+		s.localHistory = append(s.localHistory, in)
+	} else {
+		copy(s.localHistory, s.localHistory[1:])
+		s.localHistory[redundantMax-1] = in
 	}
 	first, last := s.localHistory[0].Tick, s.localHistory[len(s.localHistory)-1].Tick
 	for _, mm := range s.members {
 		if mm.id != s.localID && tickAtOrAfter(last, mm.from) && (!mm.hasLeave || tickBefore(first, mm.until)) {
 			adv := s.localAdvantageFor(mm.id)
-			_ = s.send(mm.id, encodeInputSync(adv, s.localHistory))
+			s.sendBuf = appendInputSync(s.sendBuf[:0], adv, s.localHistory)
+			_ = s.send(mm.id, s.sendBuf)
 		}
 	}
 }
@@ -1238,10 +1828,14 @@ func (s *RollbackSession) SuggestedWait() int {
 // Waiting returns the sorted IDs of the remote peers whose input the oldest unconfirmed tick still waits for. While Step returns ErrRollbackStalled these are the peers holding the match; one that stays there, having stopped sending or become unreachable, is for the host to remove with RemovePeer.
 func (s *RollbackSession) Waiting() []PeerID {
 	t := s.nextToConfirm()
+	frames := s.confirmedInputs.tickFrames(t)
 	var ids []PeerID
-	for _, id := range s.activeIDs(t) {
-		if _, ok := s.confirmedInputs[t][id]; !ok && id != s.localID {
-			ids = append(ids, id)
+	for _, mm := range s.members {
+		if !mm.activeAt(t) || mm.id == s.localID {
+			continue
+		}
+		if _, ok := findFrame(frames, mm.id); !ok {
+			ids = append(ids, mm.id)
 		}
 	}
 	return ids
@@ -1266,12 +1860,7 @@ func (s *RollbackSession) stalled() bool {
 }
 
 func (s *RollbackSession) storeConfirmed(in InputFrame) {
-	m := s.confirmedInputs[in.Tick]
-	if m == nil {
-		m = make(map[PeerID]InputFrame)
-		s.confirmedInputs[in.Tick] = m
-	}
-	m[in.Peer] = in
+	s.confirmedInputs.put(in)
 }
 
 // maxRollbackLeadTicks bounds how far ahead of the current tick a remote input
@@ -1295,7 +1884,7 @@ func (s *RollbackSession) receiveInput(in InputFrame) (mispredicted bool, tick u
 // confirmInput stores in as confirmed and reports whether a tick already simulated used a different input for its peer, or none.
 func (s *RollbackSession) confirmInput(in InputFrame) (mispredicted bool, tick uint32) {
 	// Ignore duplicate already-confirmed inputs.
-	if existing, ok := s.confirmedInputs[in.Tick][in.Peer]; ok && existing.sameInput(in) {
+	if existing, ok := s.confirmedInputs.get(in.Tick, in.Peer); ok && existing.sameInput(in) {
 		return false, 0
 	}
 	s.storeConfirmed(in)
@@ -1303,7 +1892,7 @@ func (s *RollbackSession) confirmInput(in InputFrame) (mispredicted bool, tick u
 	if tickAtOrAfter(in.Tick, s.currentTick) {
 		return false, 0
 	}
-	used, ok := s.usedInputs[in.Tick][in.Peer]
+	used, ok := s.usedInputs.get(in.Tick, in.Peer)
 	if !ok || !used.sameInput(in) {
 		s.stats.Mispredictions++
 		return true, in.Tick
@@ -1332,12 +1921,7 @@ func (s *RollbackSession) applyChange(c memberChange) (mispredicted bool, tick u
 			}
 		}
 		// Local inputs sent before this peer was known never reached it.
-		var own []InputFrame
-		for t, m := range s.confirmedInputs {
-			if in, ok := m[s.localID]; ok && tickAtOrAfter(t, c.tick) {
-				own = append(own, in)
-			}
-		}
+		own := s.confirmedInputs.collectPeerFrom(s.localID, c.tick)
 		slices.SortFunc(own, func(a, b InputFrame) int { return tickCompare(a.Tick, b.Tick) })
 		if c.peer != s.localID {
 			s.sendInputs(c.peer, own)
@@ -1350,11 +1934,7 @@ func (s *RollbackSession) applyChange(c memberChange) (mispredicted bool, tick u
 		mm.until = c.tick
 		mm.hasLeave = true
 		delete(s.timeSync, c.peer)
-		for t, m := range s.confirmedInputs {
-			if tickAtOrAfter(t, c.tick) {
-				delete(m, c.peer)
-			}
-		}
+		s.confirmedInputs.deletePeerFrom(c.peer, c.tick)
 		mark(true, c.tick)
 		// The host's view of the leaving peer's inputs is final. Ticks this peer has confirmed already hold the same inputs.
 		for _, in := range c.inputs {
@@ -1390,11 +1970,12 @@ func (s *RollbackSession) join(blob []byte) {
 			}
 		}
 	}
-	clear(s.confirmedInputs)
-	clear(s.usedInputs)
-	clear(s.snapshots)
+	s.confirmedInputs.clear()
+	s.usedInputs.clear()
+	s.snapshots.clear()
 	clear(s.timeSync)
-	s.localHistory = nil
+	s.localHistory = s.localHistory[:0]
+	s.hasPrunedSum = false
 	for _, mm := range s.members {
 		s.preconfirm(mm)
 	}
@@ -1413,19 +1994,21 @@ func (s *RollbackSession) join(blob []byte) {
 
 // sendDueJoinStates sends each pending join its state once every tick before its join tick is confirmed, so the state is final. A state grown past MaxJoinStateSize turns the join into a leave.
 func (s *RollbackSession) sendDueJoinStates() error {
+	if len(s.pending) == 0 {
+		return nil
+	}
 	for _, p := range s.takePending(func(p pendingJoin) bool { return tickAtOrAfter(s.nextToConfirm(), p.tick) }) {
 		if mm := s.member(p.peer); mm == nil || (mm.hasLeave && tickAtOrBefore(mm.until, p.tick)) {
 			continue
 		}
-		state, ok := s.snapshots[p.tick]
+		state, ok := s.snapshots.get(p.tick)
 		if p.tick == s.currentTick {
 			state, ok = s.sim.Save(), true
 		}
 		var js joinState
 		if ok {
 			js, ok = s.joinStateFor(p, state, func(id PeerID, t uint32) (InputFrame, bool) {
-				in, ok := s.confirmedInputs[t][id]
-				return in, ok
+				return s.confirmedInputs.get(t, id)
 			})
 		}
 		if !ok {
@@ -1441,20 +2024,7 @@ func (s *RollbackSession) sendDueJoinStates() error {
 
 func (s *RollbackSession) predictInput(peer PeerID, tick uint32) InputFrame {
 	// Repeat the most recent confirmed input for peer strictly before tick.
-	var bestTick uint32
-	hasBest := false
-	var best InputFrame
-	for t, m := range s.confirmedInputs {
-		if !tickBefore(t, tick) {
-			continue
-		}
-		if in, ok := m[peer]; ok && (!hasBest || tickAfter(t, bestTick)) {
-			bestTick = t
-			hasBest = true
-			best = in
-		}
-	}
-	if hasBest {
+	if best, ok := s.confirmedInputs.latestBefore(peer, tick); ok {
 		best.Tick = tick
 		best.Peer = peer
 		return best
@@ -1462,23 +2032,24 @@ func (s *RollbackSession) predictInput(peer PeerID, tick uint32) InputFrame {
 	return InputFrame{Tick: tick, Peer: peer}
 }
 
-func (s *RollbackSession) buildTickInputs(tick uint32, countPredictions bool) ([]InputFrame, map[PeerID]InputFrame) {
-	ids := s.activeIDs(tick)
-	ordered := make([]InputFrame, 0, len(ids))
-	used := make(map[PeerID]InputFrame, len(ids))
-	confirmed := s.confirmedInputs[tick]
-	for _, p := range ids {
-		in, ok := confirmed[p]
+func (s *RollbackSession) buildTickInputs(tick uint32, countPredictions bool) []InputFrame {
+	usedSlot := s.usedInputs.resetSlot(tick)
+	confirmed := s.confirmedInputs.tickFrames(tick)
+	for _, mm := range s.members {
+		if !mm.activeAt(tick) {
+			continue
+		}
+		in, ok := findFrame(confirmed, mm.id)
 		if !ok {
-			in = s.predictInput(p, tick)
+			in = s.predictInput(mm.id, tick)
 			if countPredictions {
 				s.stats.Predictions++
 			}
 		}
-		ordered = append(ordered, in)
-		used[p] = in
+		usedSlot.frames = append(usedSlot.frames, in)
 	}
-	return ordered, used
+	s.stepScratch = append(s.stepScratch[:0], usedSlot.frames...)
+	return s.stepScratch
 }
 
 func (s *RollbackSession) rollbackTo(targetTick uint32) error {
@@ -1489,7 +2060,7 @@ func (s *RollbackSession) rollbackTo(targetTick uint32) error {
 	if int(depth) > s.maxRollback {
 		return ErrRollbackWindowExceeded
 	}
-	snap, ok := s.snapshots[targetTick]
+	snap, ok := s.snapshots.get(targetTick)
 	if !ok {
 		return ErrRollbackWindowExceeded
 	}
@@ -1504,15 +2075,11 @@ func (s *RollbackSession) rollbackTo(targetTick uint32) error {
 
 	for t := targetTick; tickBefore(t, s.currentTick); t++ {
 		if t != targetTick {
-			saved := s.sim.Save()
-			cp := make([]byte, len(saved))
-			copy(cp, saved)
-			s.snapshots[t] = cp
+			s.snapshots.put(t, s.sim.Save())
 		}
-		inputs, used := s.buildTickInputs(t, false)
-		s.usedInputs[t] = used
+		inputs := s.buildTickInputs(t, false)
 		s.sim.Step(inputs)
-		s.computedChecksums[t] = s.sim.Checksum()
+		s.computedChecksums.set(t, s.sim.Checksum())
 		s.stats.ResimulatedFrames++
 	}
 	return nil
@@ -1524,10 +2091,13 @@ func (s *RollbackSession) advanceConfirmedAndChecksums() {
 		if !tickBefore(t, s.currentTick) {
 			break
 		}
-		m := s.confirmedInputs[t]
+		frames := s.confirmedInputs.tickFrames(t)
 		allPresent := true
-		for _, p := range s.activeIDs(t) {
-			if _, ok := m[p]; !ok {
+		for _, mm := range s.members {
+			if !mm.activeAt(t) {
+				continue
+			}
+			if _, ok := findFrame(frames, mm.id); !ok {
 				allPresent = false
 				break
 			}
@@ -1539,13 +2109,14 @@ func (s *RollbackSession) advanceConfirmedAndChecksums() {
 		s.hasConfirmed = true
 
 		if s.checksumInterval > 0 && (t+1)%s.checksumInterval == 0 {
-			if !s.sentChecksum[t] {
-				s.sentChecksum[t] = true
-				sum := s.computedChecksums[t]
-				msg := encodeChecksumMsg(t, s.localID, sum)
+			if !s.computedChecksums.isSent(t) {
+				s.computedChecksums.markSent(t)
+				sum, _ := s.computedChecksums.get(t)
+				var msg [17]byte
+				putChecksumMsg(msg[:], t, s.localID, sum)
 				for _, mm := range s.members {
 					if mm.id != s.localID && mm.activeAt(t) {
-						_ = s.send(mm.id, msg)
+						_ = s.send(mm.id, msg[:])
 					}
 				}
 			}
@@ -1574,14 +2145,18 @@ func (s *RollbackSession) recordRemoteChecksum(tick uint32, peer PeerID, sum uin
 }
 
 func (s *RollbackSession) checkDesyncAt(tick uint32) {
-	if !s.isConfirmed(tick) {
+	if !s.isConfirmed(tick) || len(s.remoteChecksums) == 0 {
 		return
 	}
-	localSum, ok := s.computedChecksums[tick]
+	remotes := s.remoteChecksums[tick]
+	if len(remotes) == 0 {
+		return
+	}
+	localSum, ok := s.computedChecksums.get(tick)
 	if !ok {
 		return
 	}
-	for peer, remoteSum := range s.remoteChecksums[tick] {
+	for peer, remoteSum := range remotes {
 		if remoteSum == localSum {
 			continue
 		}
@@ -1625,45 +2200,31 @@ func (s *RollbackSession) pruneHistory() {
 	if tickAtOrBefore(floor, s.start) {
 		return
 	}
-	for t := range s.snapshots {
-		if tickBefore(t, floor) {
-			delete(s.snapshots, t)
-		}
-	}
-	for t := range s.usedInputs {
-		if tickBefore(t, floor) {
-			delete(s.usedInputs, t)
-		}
-	}
+	s.snapshots.pruneBefore(floor)
+	s.usedInputs.pruneBefore(floor)
 	// Keep extra ticks of confirmedInputs so predictInput always has a prior sample.
 	if tickDelta(floor, s.start) > 2 {
-		inputFloor := floor - 2
-		for t := range s.confirmedInputs {
-			if tickBefore(t, inputFloor) {
-				delete(s.confirmedInputs, t)
-			}
-		}
+		s.confirmedInputs.pruneBefore(floor - 2)
 	}
 	// Keep checksums for a wider window for delayed verification, without dropping unconfirmed ticks. Each map is pruned by its own ticks: a remote checksum may name a tick this peer never computed one for.
 	if sumFloor := s.checksumFloor(); tickAfter(sumFloor, s.start) {
-		for t := range s.computedChecksums {
-			if tickBefore(t, sumFloor) {
-				delete(s.computedChecksums, t)
+		s.computedChecksums.pruneBefore(sumFloor)
+		if !s.hasPrunedSum || tickAfter(sumFloor, s.lastPrunedSum) {
+			s.hasPrunedSum = true
+			s.lastPrunedSum = sumFloor
+			if len(s.remoteChecksums) > 0 {
+				for t := range s.remoteChecksums {
+					if tickBefore(t, sumFloor) {
+						delete(s.remoteChecksums, t)
+					}
+				}
 			}
-		}
-		for t := range s.remoteChecksums {
-			if tickBefore(t, sumFloor) {
-				delete(s.remoteChecksums, t)
-			}
-		}
-		for t := range s.sentChecksum {
-			if tickBefore(t, sumFloor) {
-				delete(s.sentChecksum, t)
-			}
-		}
-		for k := range s.reportedDesync {
-			if tickBefore(k.tick, sumFloor) {
-				delete(s.reportedDesync, k)
+			if len(s.reportedDesync) > 0 {
+				for k := range s.reportedDesync {
+					if tickBefore(k.tick, sumFloor) {
+						delete(s.reportedDesync, k)
+					}
+				}
 			}
 		}
 	}

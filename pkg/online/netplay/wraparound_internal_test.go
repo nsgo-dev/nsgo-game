@@ -79,7 +79,7 @@ func setRollbackStart(s *RollbackSession, start uint32) {
 	s.currentTick = start
 	s.hasConfirmed = false
 	s.confirmedTick = 0
-	clear(s.confirmedInputs)
+	s.confirmedInputs.clear()
 	for i := range s.members {
 		s.members[i].from = start
 		s.preconfirm(s.members[i])
@@ -590,8 +590,8 @@ func TestRollbackLateFirstInputBeyondMaxRollbackConfirms(t *testing.T) {
 			if r.ConfirmedTick() != int64(r.Tick()-1) {
 				t.Fatalf("ConfirmedTick = %d at tick %#x, want %d", r.ConfirmedTick(), r.Tick(), r.Tick()-1)
 			}
-			if len(r.snapshots) > maxRB+4 {
-				t.Fatalf("snapshots not pruned after confirmation: %d entries kept", len(r.snapshots))
+			if r.snapshots.len() > maxRB+4 {
+				t.Fatalf("snapshots not pruned after confirmation: %d entries kept", r.snapshots.len())
 			}
 		})
 	}

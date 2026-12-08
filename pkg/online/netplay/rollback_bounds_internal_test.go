@@ -57,7 +57,7 @@ func TestRollbackRemoteChecksumsStayBounded(t *testing.T) {
 	if n := len(s.remoteChecksums); n > limit {
 		t.Fatalf("remote checksums hold %d ticks after %d steps, want at most %d", n, steps, limit)
 	}
-	if n := len(s.computedChecksums); n > rollbackChecksumHistory+2 {
+	if n := s.computedChecksums.len(); n > rollbackChecksumHistory+2 {
 		t.Fatalf("computed checksums hold %d ticks", n)
 	}
 }
@@ -82,7 +82,7 @@ func TestRollbackSilentPeerStalls(t *testing.T) {
 	if s.Tick() != maxRB {
 		t.Fatalf("tick = %d while peer 2 is silent, want %d", s.Tick(), maxRB)
 	}
-	for name, n := range map[string]int{"snapshots": len(s.snapshots), "usedInputs": len(s.usedInputs), "computedChecksums": len(s.computedChecksums), "confirmedInputs": len(s.confirmedInputs)} {
+	for name, n := range map[string]int{"snapshots": s.snapshots.len(), "usedInputs": s.usedInputs.len(), "computedChecksums": s.computedChecksums.len(), "confirmedInputs": s.confirmedInputs.len()} {
 		if n > maxRB+2 {
 			t.Fatalf("%s holds %d ticks while stalled, want at most %d", name, n, maxRB+2)
 		}

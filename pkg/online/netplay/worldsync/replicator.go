@@ -2,7 +2,7 @@ package worldsync
 
 import (
 	"bytes"
-	"cmp"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -199,8 +199,91 @@ type SyncTarget interface {
 	layoutDoc() *netplay.LayoutDocument
 }
 
+const interpSlotCount = maxInterpSnapshots + 1
+
+type interpTrack interface {
+	has(slot uint8) bool
+	clearSlot(slot uint8)
+	clearAll()
+	copyAndApply(dstSlot, srcSlot uint8, w *entities.World, e entities.Entity)
+	decodeAndApply(slot uint8, recordSample bool, data []byte, w *entities.World, e entities.Entity) error
+	apply(w *entities.World, e entities.Entity, slot uint8)
+	blendApply(w *entities.World, e entities.Entity, slot0, slot1 uint8, alpha float32)
+}
+
+type typedInterpTrack[T any] struct {
+	values    [interpSlotCount]T
+	present   [interpSlotCount]bool
+	decode    func(data []byte) (T, error)
+	decodeECS func(w *entities.World, e entities.Entity, data []byte) error
+	lerp      func(a, b T, alpha float32) T
+}
+
+func (tr *typedInterpTrack[T]) has(slot uint8) bool {
+	return tr.present[slot]
+}
+
+func (tr *typedInterpTrack[T]) clearSlot(slot uint8) {
+	tr.present[slot] = false
+}
+
+func (tr *typedInterpTrack[T]) clearAll() {
+	tr.present = [interpSlotCount]bool{}
+}
+
+func (tr *typedInterpTrack[T]) copyAndApply(dstSlot, srcSlot uint8, w *entities.World, e entities.Entity) {
+	v := tr.values[srcSlot]
+	tr.values[dstSlot] = v
+	tr.present[dstSlot] = true
+	entities.Set[T](w, e, v)
+}
+
+func (tr *typedInterpTrack[T]) decodeAndApply(slot uint8, recordSample bool, data []byte, w *entities.World, e entities.Entity) error {
+	if tr.decode != nil {
+		v, err := tr.decode(data)
+		if err != nil {
+			return err
+		}
+		entities.Set[T](w, e, v)
+		if recordSample {
+			tr.values[slot] = v
+			tr.present[slot] = true
+		}
+		return nil
+	}
+	if err := tr.decodeECS(w, e, data); err != nil {
+		return err
+	}
+	if recordSample {
+		if v, ok := entities.Get[T](w, e); ok {
+			tr.values[slot] = *v
+			tr.present[slot] = true
+		}
+	}
+	return nil
+}
+
+func (tr *typedInterpTrack[T]) apply(w *entities.World, e entities.Entity, slot uint8) {
+	if tr.present[slot] {
+		entities.Set[T](w, e, tr.values[slot])
+	}
+}
+
+func (tr *typedInterpTrack[T]) blendApply(w *entities.World, e entities.Entity, slot0, slot1 uint8, alpha float32) {
+	if !tr.present[slot1] {
+		return
+	}
+	if !tr.present[slot0] {
+		entities.Set[T](w, e, tr.values[slot1])
+		return
+	}
+	entities.Set[T](w, e, tr.lerp(tr.values[slot0], tr.values[slot1], alpha))
+}
+
 type syncedComponent struct {
 	name            string
+	ordinal         int
+	interpIdx       int
 	goType          reflect.Type
 	mode            SyncMode
 	interpolateMode InterpolationMode
@@ -208,18 +291,15 @@ type syncedComponent struct {
 	owner           FieldOwner
 	binary          bool
 
-	has     func(w *entities.World, e entities.Entity) bool
-	encode  func(w *entities.World, e entities.Entity) ([]byte, bool, error)
-	decode  func(w *entities.World, e entities.Entity, data []byte) error
-	remove  func(w *entities.World, e entities.Entity)
-	capture func(w *entities.World, e entities.Entity) (any, bool)
-	restore func(w *entities.World, e entities.Entity, val any, had bool)
-	// decodeValue decodes wire bytes into an arbitrary Go value (used for interpolation buffers).
-	decodeValue func(data []byte) (any, error)
-	// applyValue writes a decoded or interpolated Go value to e in w.
-	applyValue func(w *entities.World, e entities.Entity, val any)
-	// blend interpolates between two decoded values a and b at alpha in [0, 1].
-	blend func(a, b any, alpha float32) any
+	has             func(w *entities.World, e entities.Entity) bool
+	encodeAppend    func(dst []byte, w *entities.World, e entities.Entity) ([]byte, bool, error)
+	decode          func(w *entities.World, e entities.Entity, data []byte) error
+	remove          func(w *entities.World, e entities.Entity)
+	capture         func(w *entities.World, e entities.Entity) (any, bool)
+	restore         func(w *entities.World, e entities.Entity, val any, had bool)
+	sameAsCached    func(w *entities.World, e entities.Entity, cc *compCache) (present bool, unchanged bool)
+	updateCachedVal func(w *entities.World, e entities.Entity, cc *compCache)
+	newInterpTrack  func() interpTrack
 }
 
 type syncOptions[T any] struct {
@@ -405,6 +485,8 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 	}
 
 	var codec LayoutCodec[T]
+	var fastCodec layoutFastCodec[T]
+	hasFastCodec := false
 	useBinary := false
 	if cfg.hasCodec {
 		if !cfg.codec.valid() {
@@ -413,8 +495,9 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 		codec = cfg.codec
 		useBinary = true
 	} else if layoutField != nil {
-		if lc, ok := layoutCodecFromField[T](*layoutField); ok {
-			codec = lc
+		if fc, ok := layoutFastCodecFromField[T](*layoutField); ok {
+			fastCodec = fc
+			hasFastCodec = true
 			useBinary = true
 		}
 	}
@@ -430,6 +513,7 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 
 	spec := &syncedComponent{
 		name:            name,
+		interpIdx:       -1,
 		goType:          t,
 		mode:            mode,
 		interpolateMode: cfg.interpolateMode,
@@ -456,13 +540,35 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 			}
 			entities.Set[T](w, e, val.(T))
 		},
-		applyValue: func(w *entities.World, e entities.Entity, val any) {
-			entities.Set[T](w, e, val.(T))
-		},
 	}
 
-	if useBinary {
-		spec.encode = func(w *entities.World, e entities.Entity) ([]byte, bool, error) {
+	var decodeTyped func(data []byte) (T, error)
+	if hasFastCodec {
+		encAppend := fastCodec.encodeAppend
+		dec := fastCodec.decode
+		decodeTyped = dec
+		spec.encodeAppend = func(dst []byte, w *entities.World, e entities.Entity) ([]byte, bool, error) {
+			v, ok := entities.Get[T](w, e)
+			if !ok {
+				return nil, false, nil
+			}
+			data, err := encAppend(dst, *v)
+			if err != nil {
+				return nil, false, err
+			}
+			return data, true, nil
+		}
+		spec.decode = func(w *entities.World, e entities.Entity, data []byte) error {
+			v, err := dec(data)
+			if err != nil {
+				return err
+			}
+			entities.Set[T](w, e, v)
+			return nil
+		}
+	} else if useBinary {
+		decodeTyped = codec.Decode
+		spec.encodeAppend = func(_ []byte, w *entities.World, e entities.Entity) ([]byte, bool, error) {
 			v, ok := entities.Get[T](w, e)
 			if !ok {
 				return nil, false, nil
@@ -481,12 +587,9 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 			entities.Set[T](w, e, v)
 			return nil
 		}
-		spec.decodeValue = func(data []byte) (any, error) {
-			return codec.Decode(data)
-		}
 	} else {
 		ecsName := codecName
-		spec.encode = func(w *entities.World, e entities.Entity) ([]byte, bool, error) {
+		spec.encodeAppend = func(_ []byte, w *entities.World, e entities.Entity) ([]byte, bool, error) {
 			raw, ok, err := w.EncodeComponent(e, ecsName)
 			if err != nil || !ok {
 				return nil, ok, err
@@ -496,11 +599,44 @@ func Sync[T any](target SyncTarget, mode SyncMode, opts ...SyncOption[T]) error 
 		spec.decode = func(w *entities.World, e entities.Entity, data []byte) error {
 			return w.DecodeComponent(e, ecsName, json.RawMessage(data))
 		}
+		if eqFn := buildNoFloatEqual[T](t); eqFn != nil {
+			spec.sameAsCached = func(w *entities.World, e entities.Entity, cc *compCache) (bool, bool) {
+				v, ok := entities.Get[T](w, e)
+				if !ok {
+					return false, cc.initialized && !cc.present
+				}
+				if cc.hasLastVal && cc.present {
+					if ptr, valid := cc.lastVal.(*T); valid && eqFn(v, ptr) {
+						return true, true
+					}
+				}
+				return true, false
+			}
+			spec.updateCachedVal = func(w *entities.World, e entities.Entity, cc *compCache) {
+				v, ok := entities.Get[T](w, e)
+				if !ok {
+					cc.hasLastVal = false
+					return
+				}
+				if ptr, valid := cc.lastVal.(*T); valid {
+					*ptr = *v
+				} else {
+					cp := *v
+					cc.lastVal = &cp
+				}
+				cc.hasLastVal = true
+			}
+		}
 	}
 
 	if lerpFn != nil {
-		spec.blend = func(a, b any, alpha float32) any {
-			return lerpFn(a.(T), b.(T), alpha)
+		decECS := spec.decode
+		spec.newInterpTrack = func() interpTrack {
+			return &typedInterpTrack[T]{
+				decode:    decodeTyped,
+				decodeECS: decECS,
+				lerp:      lerpFn,
+			}
 		}
 	}
 
@@ -542,6 +678,7 @@ func SyncFromDocument(target SyncTarget) error {
 		compName := entry.Name
 		spec := &syncedComponent{
 			name:            compName,
+			interpIdx:       -1,
 			mode:            mode,
 			interpolateMode: entry.Interpolate,
 			every:           entry.Every,
@@ -549,7 +686,7 @@ func SyncFromDocument(target SyncTarget) error {
 			has: func(w *entities.World, e entities.Entity) bool {
 				return w.HasCodec(e, compName)
 			},
-			encode: func(w *entities.World, e entities.Entity) ([]byte, bool, error) {
+			encodeAppend: func(_ []byte, w *entities.World, e entities.Entity) ([]byte, bool, error) {
 				raw, ok, err := w.EncodeComponent(e, compName)
 				if err != nil || !ok {
 					return nil, ok, err
@@ -633,10 +770,13 @@ func WithSetup(fn func(w *entities.World, e entities.Entity)) SpawnOption {
 }
 
 type compCache struct {
+	initialized  bool
 	present      bool
 	data         []byte
 	hasLastTick  bool
 	lastSentTick uint32
+	hasLastVal   bool
+	lastVal      any
 }
 
 type serverRecord struct {
@@ -645,7 +785,7 @@ type serverRecord struct {
 	kind          uint16
 	hasSpawnData  bool
 	spawnData     []byte
-	compState     map[string]*compCache
+	compState     []compCache
 	clientSeq     uint32
 	hasClientSeq  bool
 	correctionSeq uint32
@@ -666,8 +806,16 @@ type WorldReplicator struct {
 	specsByName map[string]*syncedComponent
 	specsByType map[reflect.Type]*syncedComponent
 
-	byNet map[netplay.EntityID]*serverRecord
-	byECS map[entities.Entity]netplay.EntityID
+	byNet      map[netplay.EntityID]*serverRecord
+	byECS      map[entities.Entity]netplay.EntityID
+	sortedRecs []*serverRecord
+	recsDirty  bool
+
+	compScratch  []byte
+	propsScratch []byte
+	frameScratch wireFrame
+	seenEpoch    []uint32
+	curEpoch     uint32
 
 	unhookDestroy func()
 	despawning    bool
@@ -694,6 +842,8 @@ func NewWorldReplicator(server *netplay.ServerWorld, world *entities.World, cfg 
 		specsByType:      make(map[reflect.Type]*syncedComponent),
 		byNet:            make(map[netplay.EntityID]*serverRecord),
 		byECS:            make(map[entities.Entity]netplay.EntityID),
+		compScratch:      make([]byte, 0, 64),
+		propsScratch:     make([]byte, 0, 128),
 	}
 	r.unhookDestroy = world.OnDestroy(func(e entities.Entity) {
 		if r.despawning {
@@ -702,6 +852,7 @@ func NewWorldReplicator(server *netplay.ServerWorld, world *entities.World, cfg 
 		if id, ok := r.byECS[e]; ok {
 			delete(r.byECS, e)
 			delete(r.byNet, id)
+			r.recsDirty = true
 			r.server.Despawn(id)
 		}
 	})
@@ -728,10 +879,26 @@ func (r *WorldReplicator) registerSpec(spec *syncedComponent) error {
 		r.specsByType[spec.goType] = spec
 	}
 	r.specsByName[spec.name] = spec
-	r.specs = append(r.specs, spec)
-	slices.SortFunc(r.specs, func(a, b *syncedComponent) int {
-		return cmp.Compare(a.name, b.name)
-	})
+
+	oldLen := len(r.specs)
+	idx := 0
+	for idx < oldLen && r.specs[idx].name < spec.name {
+		idx++
+	}
+	r.specs = slices.Insert(r.specs, idx, spec)
+	for i, s := range r.specs {
+		s.ordinal = i
+	}
+	if len(r.byNet) > 0 {
+		for _, rec := range r.byNet {
+			next := make([]compCache, len(r.specs))
+			copy(next[:idx], rec.compState[:min(idx, len(rec.compState))])
+			if idx < len(rec.compState) {
+				copy(next[idx+1:], rec.compState[idx:])
+			}
+			rec.compState = next
+		}
+	}
 	return nil
 }
 
@@ -802,25 +969,30 @@ func (r *WorldReplicator) Spawn(kind uint16, spawnData []byte, opts ...SpawnOpti
 		kind:         kind,
 		hasSpawnData: len(spawnData) > 0,
 		spawnData:    slices.Clone(spawnData),
-		compState:    make(map[string]*compCache, len(r.specs)),
+		compState:    make([]compCache, len(r.specs)),
 	}
-	for _, spec := range r.specs {
+	for i, spec := range r.specs {
 		if spec.mode == Never {
 			continue
 		}
-		data, present, err := spec.encode(r.world, e)
+		data, present, err := spec.encodeAppend(r.compScratch[:0], r.world, e)
 		if err != nil {
 			r.world.Destroy(e)
 			return entities.Zero, 0, fmt.Errorf("worldsync: encode initial %q on kind %d: %w", spec.name, kind, err)
 		}
-		rec.compState[spec.name] = &compCache{
-			present: present,
-			data:    slices.Clone(data),
+		cc := &rec.compState[i]
+		cc.initialized = true
+		cc.present = present
+		if present && len(data) > 0 {
+			cc.data = append(cc.data[:0], data...)
+		}
+		if present && spec.updateCachedVal != nil {
+			spec.updateCachedVal(r.world, e, cc)
 		}
 	}
 
-	props := r.buildProps(rec)
-	rec.lastProps = props
+	props := r.buildPropsInto(r.propsScratch[:0], rec)
+	rec.lastProps = append(rec.lastProps[:0], props...)
 
 	var netOpts []netplay.SpawnOption
 	if params.owner != 0 {
@@ -829,12 +1001,13 @@ func (r *WorldReplicator) Spawn(kind uint16, spawnData []byte, opts ...SpawnOpti
 	netID := r.server.Spawn(netplay.EntityState{
 		ComponentState: netplay.ComponentState{
 			Kind:  kind,
-			Props: props,
+			Props: rec.lastProps,
 		},
 	}, netOpts...)
 	rec.netID = netID
 	r.byNet[netID] = rec
 	r.byECS[e] = netID
+	r.recsDirty = true
 	return e, netID, nil
 }
 
@@ -855,6 +1028,7 @@ func (r *WorldReplicator) DespawnID(netID netplay.EntityID) bool {
 	}
 	delete(r.byNet, netID)
 	delete(r.byECS, rec.entity)
+	r.recsDirty = true
 	r.server.Despawn(netID)
 	if r.world.Alive(rec.entity) {
 		r.despawning = true
@@ -881,59 +1055,104 @@ func (r *WorldReplicator) SetEntityOwner(e entities.Entity, owner netplay.PeerID
 	return r.SetOwner(id, owner)
 }
 
-func (r *WorldReplicator) buildProps(rec *serverRecord) []byte {
-	f := wireFrame{
-		tableHash:        r.cfg.tableHash,
-		hasSpawnData:     rec.hasSpawnData,
-		spawnData:        rec.spawnData,
-		hasClientSeq:     rec.hasClientSeq,
-		clientSeq:        rec.clientSeq,
-		hasCorrectionSeq: rec.correctionSeq > 0,
-		correctionSeq:    rec.correctionSeq,
+func (r *WorldReplicator) buildPropsInto(buf []byte, rec *serverRecord) []byte {
+	compCount := 0
+	for i, spec := range r.specs {
+		if spec.mode != Never && i < len(rec.compState) && rec.compState[i].initialized {
+			compCount++
+		}
 	}
-	for _, spec := range r.specs {
-		if spec.mode == Never {
-			continue
-		}
-		cc := rec.compState[spec.name]
-		if cc == nil {
-			continue
-		}
-		if !cc.present {
-			f.components = append(f.components, wireComponent{
-				name:        spec.name,
-				removed:     true,
-				binary:      spec.binary,
-				clientOwned: spec.owner == OwnerClient,
-			})
-			continue
-		}
-		f.components = append(f.components, wireComponent{
-			name:        spec.name,
-			removed:     false,
-			binary:      spec.binary,
-			clientOwned: spec.owner == OwnerClient,
-			data:        cc.data,
-		})
+
+	var flags byte
+	if rec.hasSpawnData {
+		flags |= frameHasSpawnData
 	}
-	return encodeWireFrame(f)
+	if compCount > 0 {
+		flags |= frameHasComponents
+	}
+	if rec.hasClientSeq {
+		flags |= frameHasClientSeq
+	}
+	if rec.correctionSeq > 0 {
+		flags |= frameHasCorrectionSeq
+	}
+
+	buf = append(buf, frameMagic0, frameMagic1)
+	buf = binary.LittleEndian.AppendUint64(buf, r.cfg.tableHash)
+	buf = append(buf, flags)
+
+	if rec.hasClientSeq {
+		buf = binary.AppendUvarint(buf, uint64(rec.clientSeq))
+	}
+	if rec.correctionSeq > 0 {
+		buf = binary.AppendUvarint(buf, uint64(rec.correctionSeq))
+	}
+	if rec.hasSpawnData {
+		buf = binary.AppendUvarint(buf, uint64(len(rec.spawnData)))
+		buf = append(buf, rec.spawnData...)
+	}
+	if compCount > 0 {
+		buf = binary.AppendUvarint(buf, uint64(compCount))
+		for i, spec := range r.specs {
+			if spec.mode == Never || i >= len(rec.compState) || !rec.compState[i].initialized {
+				continue
+			}
+			cc := &rec.compState[i]
+			var cf byte
+			if !cc.present {
+				cf |= compFlagRemoved
+			}
+			if spec.binary {
+				cf |= compFlagBinary
+			}
+			if spec.owner == OwnerClient {
+				cf |= compFlagClientOwned
+			}
+			buf = append(buf, cf)
+			buf = binary.AppendUvarint(buf, uint64(len(spec.name)))
+			buf = append(buf, spec.name...)
+			if cc.present {
+				buf = binary.AppendUvarint(buf, uint64(len(cc.data)))
+				buf = append(buf, cc.data...)
+			}
+		}
+	}
+	return buf
+}
+
+func (r *WorldReplicator) ensureSortedRecs() []*serverRecord {
+	if !r.recsDirty {
+		return r.sortedRecs
+	}
+	r.sortedRecs = r.sortedRecs[:0]
+	for _, rec := range r.byNet {
+		r.sortedRecs = append(r.sortedRecs, rec)
+	}
+	slices.SortFunc(r.sortedRecs, func(a, b *serverRecord) int {
+		if a.netID < b.netID {
+			return -1
+		}
+		if a.netID > b.netID {
+			return 1
+		}
+		return 0
+	})
+	r.recsDirty = false
+	return r.sortedRecs
 }
 
 // Sync reads dirty or due synced components from the server's entities.World and updates
 // ServerWorld. Dead entities are automatically despawned. Call Step to run Sync followed
 // by ServerWorld.Step.
 func (r *WorldReplicator) Sync(tick uint32) error {
-	ids := make([]netplay.EntityID, 0, len(r.byNet))
-	for id := range r.byNet {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
+	recs := r.ensureSortedRecs()
 
-	for _, id := range ids {
-		rec := r.byNet[id]
+	for _, rec := range recs {
+		id := rec.netID
 		if !r.world.Alive(rec.entity) {
 			delete(r.byNet, id)
 			delete(r.byECS, rec.entity)
+			r.recsDirty = true
 			r.server.Despawn(id)
 			continue
 		}
@@ -941,37 +1160,73 @@ func (r *WorldReplicator) Sync(tick uint32) error {
 		if !exists {
 			delete(r.byNet, id)
 			delete(r.byECS, rec.entity)
+			r.recsDirty = true
 			continue
 		}
 
 		changed := false
 		ownerCompServerOverride := false
-		for _, spec := range r.specs {
+		for i, spec := range r.specs {
 			if spec.mode == Never || spec.mode == OnSpawn {
 				continue
 			}
-			cc := rec.compState[spec.name]
-			if cc == nil {
-				cc = &compCache{}
-				rec.compState[spec.name] = cc
-			}
+			cc := &rec.compState[i]
 			if spec.every > 1 && cc.hasLastTick && tick-cc.lastSentTick < spec.every {
 				continue
 			}
-			data, present, err := spec.encode(r.world, rec.entity)
+			if spec.sameAsCached != nil {
+				present, unchanged := spec.sameAsCached(r.world, rec.entity, cc)
+				if unchanged {
+					if spec.mode == Always {
+						cc.hasLastTick = true
+						cc.lastSentTick = tick
+					}
+					continue
+				}
+				if !present {
+					// Component was removed; no need to call encodeAppend.
+					if spec.owner == OwnerClient && curState.Owner != 0 {
+						ownerCompServerOverride = true
+					}
+					cc.initialized = true
+					cc.present = false
+					cc.data = cc.data[:0]
+					cc.hasLastVal = false
+					cc.hasLastTick = true
+					cc.lastSentTick = tick
+					changed = true
+					continue
+				}
+			}
+			data, present, err := spec.encodeAppend(r.compScratch[:0], r.world, rec.entity)
 			if err != nil {
 				return fmt.Errorf("worldsync: encode %q on entity %d: %w", spec.name, id, err)
 			}
-			differs := present != cc.present || (present && !bytes.Equal(data, cc.data))
+			if cap(data) > cap(r.compScratch) {
+				r.compScratch = data[:0]
+			}
+			differs := !cc.initialized || present != cc.present || (present && !bytes.Equal(data, cc.data))
 			if spec.mode == OnChange && !differs {
+				if present && spec.updateCachedVal != nil {
+					spec.updateCachedVal(r.world, rec.entity, cc)
+				}
 				continue
 			}
 			if differs || spec.mode == Always {
 				if differs && spec.owner == OwnerClient && curState.Owner != 0 {
 					ownerCompServerOverride = true
 				}
+				cc.initialized = true
 				cc.present = present
-				cc.data = slices.Clone(data)
+				if present {
+					cc.data = append(cc.data[:0], data...)
+					if spec.updateCachedVal != nil {
+						spec.updateCachedVal(r.world, rec.entity, cc)
+					}
+				} else {
+					cc.data = cc.data[:0]
+					cc.hasLastVal = false
+				}
 				cc.hasLastTick = true
 				cc.lastSentTick = tick
 				if differs {
@@ -987,12 +1242,12 @@ func (r *WorldReplicator) Sync(tick uint32) error {
 		if !changed {
 			continue
 		}
-		props := r.buildProps(rec)
-		if bytes.Equal(props, rec.lastProps) {
+		r.propsScratch = r.buildPropsInto(r.propsScratch[:0], rec)
+		if bytes.Equal(r.propsScratch, rec.lastProps) {
 			continue
 		}
-		rec.lastProps = props
-		curState.Props = props
+		rec.lastProps = append(rec.lastProps[:0], r.propsScratch...)
+		curState.Props = rec.lastProps
 		r.server.Update(id, curState)
 	}
 	return nil
@@ -1024,22 +1279,23 @@ func (r *WorldReplicator) handleOwnerUpdate(peer netplay.PeerID, id netplay.Enti
 
 	rejectWithCorrection := func() bool {
 		rec.correctionSeq++
-		props := r.buildProps(rec)
-		rec.lastProps = props
+		r.propsScratch = r.buildPropsInto(r.propsScratch[:0], rec)
+		rec.lastProps = append(rec.lastProps[:0], r.propsScratch...)
 		next.ComponentState = base
-		next.Props = props
+		next.Props = slices.Clone(rec.lastProps)
 		return true
 	}
 
-	frame, err := decodeWireFrame(next.Props)
-	if err != nil || frame.tableHash != r.cfg.tableHash || len(frame.components) == 0 {
+	err := decodeWireFrameInto(next.Props, &r.frameScratch, r.specsByName, &r.seenEpoch, &r.curEpoch, false)
+	if err != nil || r.frameScratch.tableHash != r.cfg.tableHash || len(r.frameScratch.components) == 0 {
 		return rejectWithCorrection()
 	}
 
 	// Reject any attempt by a client to write an unknown, server-owned, or wire-format-mismatched component.
-	for _, wc := range frame.components {
-		spec, exists := r.specsByName[wc.name]
-		if !exists || spec.owner != OwnerClient || spec.mode == Never || spec.mode == OnSpawn {
+	for i := range r.frameScratch.components {
+		wc := &r.frameScratch.components[i]
+		spec := wc.spec
+		if spec == nil || spec.owner != OwnerClient || spec.mode == Never || spec.mode == OnSpawn {
 			return rejectWithCorrection()
 		}
 		if !wc.removed && wc.binary != spec.binary {
@@ -1048,8 +1304,9 @@ func (r *WorldReplicator) handleOwnerUpdate(peer netplay.PeerID, id netplay.Enti
 	}
 
 	anyCorrected := false
-	for _, wc := range frame.components {
-		spec := r.specsByName[wc.name]
+	for i := range r.frameScratch.components {
+		wc := &r.frameScratch.components[i]
+		spec := wc.spec
 		prevVal, prevHad := spec.capture(r.world, rec.entity)
 		if wc.removed {
 			spec.remove(r.world, rec.entity)
@@ -1067,7 +1324,7 @@ func (r *WorldReplicator) handleOwnerUpdate(peer netplay.PeerID, id netplay.Enti
 			continue
 		}
 
-		encoded, present, err := spec.encode(r.world, rec.entity)
+		encoded, present, err := spec.encodeAppend(r.compScratch[:0], r.world, rec.entity)
 		if err != nil {
 			spec.restore(r.world, rec.entity, prevVal, prevHad)
 			anyCorrected = true
@@ -1079,26 +1336,31 @@ func (r *WorldReplicator) handleOwnerUpdate(peer netplay.PeerID, id netplay.Enti
 			anyCorrected = true
 		}
 
-		cc := rec.compState[spec.name]
-		if cc == nil {
-			cc = &compCache{}
-			rec.compState[spec.name] = cc
-		}
+		cc := &rec.compState[spec.ordinal]
+		cc.initialized = true
 		cc.present = present
-		cc.data = slices.Clone(encoded)
+		if present {
+			cc.data = append(cc.data[:0], encoded...)
+			if spec.updateCachedVal != nil {
+				spec.updateCachedVal(r.world, rec.entity, cc)
+			}
+		} else {
+			cc.data = cc.data[:0]
+			cc.hasLastVal = false
+		}
 	}
 
-	if frame.hasClientSeq {
+	if r.frameScratch.hasClientSeq {
 		rec.hasClientSeq = true
-		rec.clientSeq = frame.clientSeq
+		rec.clientSeq = r.frameScratch.clientSeq
 	}
 	if anyCorrected {
 		rec.correctionSeq++
 	}
-	props := r.buildProps(rec)
-	rec.lastProps = props
+	r.propsScratch = r.buildPropsInto(r.propsScratch[:0], rec)
+	rec.lastProps = append(rec.lastProps[:0], r.propsScratch...)
 	next.ComponentState = base
-	next.Props = props
+	next.Props = slices.Clone(rec.lastProps)
 	return true
 }
 
@@ -1118,10 +1380,16 @@ func (r *WorldReplicator) Close() {
 
 const maxInterpSnapshots = 32
 
-type interpSample struct {
-	tick   uint32
-	ext    int64
-	values map[string]any
+type interpSampleMeta struct {
+	tick uint32
+	ext  int64
+	slot uint8
+}
+
+type mirrorCompCache struct {
+	valid   bool
+	present bool
+	data    []byte
 }
 
 type mirrorRecord struct {
@@ -1131,7 +1399,11 @@ type mirrorRecord struct {
 	lastOwner         netplay.PeerID
 	lastCorrectionSeq uint32
 	clientSeq         uint32
-	samples           []interpSample
+	compState         []mirrorCompCache
+	interpTracks      []interpTrack
+	samples           []interpSampleMeta
+	freeSlot          uint8
+	nextUnused        uint8
 }
 
 // WorldMirror mirrors a netplay.ClientWorld into a client entities.World, spawning
@@ -1145,16 +1417,30 @@ type WorldMirror struct {
 
 	onSpawnData func(kind uint16, entity entities.Entity, id netplay.EntityID, data []byte) error
 
-	specs       []*syncedComponent
-	specsByName map[string]*syncedComponent
-	specsByType map[reflect.Type]*syncedComponent
+	specs                []*syncedComponent
+	interpSpecs          []*syncedComponent
+	hasClientOwnedSpec   bool
+	hasClientOwnedInterp bool
+	specsByName          map[string]*syncedComponent
+	specsByType          map[reflect.Type]*syncedComponent
 
-	byNet map[netplay.EntityID]*mirrorRecord
-	byECS map[entities.Entity]netplay.EntityID
+	byNet      map[netplay.EntityID]*mirrorRecord
+	byECS      map[entities.Entity]netplay.EntityID
+	sortedRecs []*mirrorRecord
+	recsDirty  bool
 
 	pendingSpawns      map[netplay.EntityID]netplay.EntityState
 	pendingDespawns    []netplay.EntityID
 	pendingOwnerChange map[netplay.EntityID]bool
+
+	idsScratch        []netplay.EntityID
+	frameScratch      wireFrame
+	seenEpoch         []uint32
+	curEpoch          uint32
+	publishComps      []wireComponent
+	publishBuf        []byte
+	compScratch       []byte
+	singleCompScratch []byte
 
 	applied   int
 	lastErr   error
@@ -1195,6 +1481,7 @@ func NewWorldMirror(client *netplay.ClientWorld, world *entities.World, cfg Repl
 		if id, ok := m.byECS[e]; ok {
 			delete(m.byECS, e)
 			delete(m.byNet, id)
+			m.recsDirty = true
 		}
 	})
 	client.OnSpawn = func(st netplay.EntityState) {
@@ -1229,11 +1516,62 @@ func (m *WorldMirror) registerSpec(spec *syncedComponent) error {
 		m.specsByType[spec.goType] = spec
 	}
 	m.specsByName[spec.name] = spec
-	m.specs = append(m.specs, spec)
-	slices.SortFunc(m.specs, func(a, b *syncedComponent) int {
-		return cmp.Compare(a.name, b.name)
-	})
+
+	idx := 0
+	for idx < len(m.specs) && m.specs[idx].name < spec.name {
+		idx++
+	}
+	m.specs = slices.Insert(m.specs, idx, spec)
+	for i, s := range m.specs {
+		s.ordinal = i
+	}
+	addedInterp := false
+	if spec.owner == OwnerClient {
+		m.hasClientOwnedSpec = true
+	}
+	if spec.newInterpTrack != nil {
+		spec.interpIdx = len(m.interpSpecs)
+		m.interpSpecs = append(m.interpSpecs, spec)
+		if spec.owner == OwnerClient {
+			m.hasClientOwnedInterp = true
+		}
+		addedInterp = true
+	}
+	if len(m.byNet) > 0 {
+		for _, rec := range m.byNet {
+			next := make([]mirrorCompCache, len(m.specs))
+			copy(next[:idx], rec.compState[:min(idx, len(rec.compState))])
+			if idx < len(rec.compState) {
+				copy(next[idx+1:], rec.compState[idx:])
+			}
+			rec.compState = next
+			if addedInterp {
+				rec.interpTracks = append(rec.interpTracks, spec.newInterpTrack())
+			}
+		}
+	}
 	return nil
+}
+
+func (m *WorldMirror) newMirrorRecord(id netplay.EntityID, e entities.Entity, st netplay.EntityState, correctionSeq uint32) *mirrorRecord {
+	var tracks []interpTrack
+	if len(m.interpSpecs) > 0 {
+		tracks = make([]interpTrack, len(m.interpSpecs))
+		for i, spec := range m.interpSpecs {
+			tracks[i] = spec.newInterpTrack()
+		}
+	}
+	return &mirrorRecord{
+		netID:             id,
+		entity:            e,
+		kind:              st.Kind,
+		lastOwner:         st.Owner,
+		lastCorrectionSeq: correctionSeq,
+		compState:         make([]mirrorCompCache, len(m.specs)),
+		interpTracks:      tracks,
+		freeSlot:          0,
+		nextUnused:        1,
+	}
 }
 
 // TableHash returns the deterministic 64-bit fingerprint of the client's registered prefab table.
@@ -1295,6 +1633,7 @@ func (m *WorldMirror) Poll() error {
 		if rec, ok := m.byNet[id]; ok {
 			delete(m.byNet, id)
 			delete(m.byECS, rec.entity)
+			m.recsDirty = true
 			if m.world.Alive(rec.entity) {
 				m.world.Destroy(rec.entity)
 			}
@@ -1333,22 +1672,63 @@ func (m *WorldMirror) Poll() error {
 	m.lastTick = tick
 	m.lastExt = ext
 
-	// Collect all live entity IDs to process in deterministic EntityID order:
-	// newly spawned IDs plus currently mirrored IDs.
-	idSet := make(map[netplay.EntityID]struct{}, len(m.byNet)+len(m.pendingSpawns))
-	for id := range m.pendingSpawns {
-		idSet[id] = struct{}{}
+	// Fast steady-state path when there are no pending spawns: iterate cached sorted records directly.
+	if len(m.pendingSpawns) == 0 {
+		recs := m.ensureSortedRecs()
+		for _, rec := range recs {
+			id := rec.netID
+			st, exists := m.client.Entity(id)
+			if !exists {
+				delete(m.pendingOwnerChange, id)
+				continue
+			}
+			if err := decodeWireFrameInto(st.Props, &m.frameScratch, m.specsByName, &m.seenEpoch, &m.curEpoch, false); err != nil {
+				recordErr(fmt.Errorf("entity %d: %w", id, err))
+				continue
+			}
+			if m.frameScratch.tableHash != m.cfg.tableHash {
+				recordErr(fmt.Errorf("%w: server table hash 0x%016x != client table hash 0x%016x (entity %d)", ErrPrefabTableMismatch, m.frameScratch.tableHash, m.cfg.tableHash, id))
+				continue
+			}
+			ownerChanged := rec.lastOwner != st.Owner
+			if len(m.pendingOwnerChange) > 0 {
+				if m.pendingOwnerChange[id] {
+					ownerChanged = true
+					delete(m.pendingOwnerChange, id)
+				}
+			}
+			if !m.world.Alive(rec.entity) {
+				delete(m.byNet, id)
+				delete(m.byECS, rec.entity)
+				m.recsDirty = true
+				continue
+			}
+			if err := m.applyComponents(rec, st, &m.frameScratch, false, ownerChanged, tick, ext); err != nil {
+				recordErr(err)
+			}
+			rec.lastOwner = st.Owner
+			if int32(m.frameScratch.correctionSeq-rec.lastCorrectionSeq) > 0 {
+				rec.lastCorrectionSeq = m.frameScratch.correctionSeq
+			}
+		}
+		m.lastErr = firstErr
+		return firstErr
 	}
-	for id := range m.byNet {
-		idSet[id] = struct{}{}
-	}
-	ids := make([]netplay.EntityID, 0, len(idSet))
-	for id := range idSet {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
 
-	for _, id := range ids {
+	// Collect all live entity IDs to process in deterministic EntityID order:
+	// newly spawned IDs plus currently mirrored IDs, reusing m.idsScratch.
+	m.idsScratch = m.idsScratch[:0]
+	for id := range m.byNet {
+		m.idsScratch = append(m.idsScratch, id)
+	}
+	for id := range m.pendingSpawns {
+		if _, exists := m.byNet[id]; !exists {
+			m.idsScratch = append(m.idsScratch, id)
+		}
+	}
+	slices.Sort(m.idsScratch)
+
+	for _, id := range m.idsScratch {
 		st, exists := m.client.Entity(id)
 		if !exists {
 			delete(m.pendingSpawns, id)
@@ -1356,15 +1736,14 @@ func (m *WorldMirror) Poll() error {
 			continue
 		}
 
-		frame, err := decodeWireFrame(st.Props)
-		if err != nil {
+		if err := decodeWireFrameInto(st.Props, &m.frameScratch, m.specsByName, &m.seenEpoch, &m.curEpoch, false); err != nil {
 			delete(m.pendingSpawns, id)
 			recordErr(fmt.Errorf("entity %d: %w", id, err))
 			continue
 		}
-		if frame.tableHash != m.cfg.tableHash {
+		if m.frameScratch.tableHash != m.cfg.tableHash {
 			delete(m.pendingSpawns, id)
-			recordErr(fmt.Errorf("%w: server table hash 0x%016x != client table hash 0x%016x (entity %d)", ErrPrefabTableMismatch, frame.tableHash, m.cfg.tableHash, id))
+			recordErr(fmt.Errorf("%w: server table hash 0x%016x != client table hash 0x%016x (entity %d)", ErrPrefabTableMismatch, m.frameScratch.tableHash, m.cfg.tableHash, id))
 			continue
 		}
 
@@ -1383,14 +1762,8 @@ func (m *WorldMirror) Poll() error {
 				recordErr(fmt.Errorf("%w: prefab %q returned zero entity", ErrInvalidConfig, prefab.Name()))
 				continue
 			}
-			rec = &mirrorRecord{
-				netID:             id,
-				entity:            e,
-				kind:              st.Kind,
-				lastOwner:         st.Owner,
-				lastCorrectionSeq: frame.correctionSeq,
-			}
-			if err := m.applyComponents(rec, st, frame, true, false, tick, ext); err != nil {
+			rec = m.newMirrorRecord(id, e, st, m.frameScratch.correctionSeq)
+			if err := m.applyComponents(rec, st, &m.frameScratch, true, false, tick, ext); err != nil {
 				if m.world.Alive(e) {
 					m.world.Destroy(e)
 				}
@@ -1398,8 +1771,8 @@ func (m *WorldMirror) Poll() error {
 				recordErr(err)
 				continue
 			}
-			if frame.hasSpawnData && m.onSpawnData != nil {
-				if err := m.onSpawnData(st.Kind, e, id, slices.Clone(frame.spawnData)); err != nil {
+			if m.frameScratch.hasSpawnData && m.onSpawnData != nil {
+				if err := m.onSpawnData(st.Kind, e, id, slices.Clone(m.frameScratch.spawnData)); err != nil {
 					if m.world.Alive(e) {
 						m.world.Destroy(e)
 					}
@@ -1415,6 +1788,7 @@ func (m *WorldMirror) Poll() error {
 			}
 			m.byNet[id] = rec
 			m.byECS[e] = id
+			m.recsDirty = true
 			continue
 		}
 
@@ -1425,14 +1799,15 @@ func (m *WorldMirror) Poll() error {
 		if !m.world.Alive(rec.entity) {
 			delete(m.byNet, id)
 			delete(m.byECS, rec.entity)
+			m.recsDirty = true
 			continue
 		}
-		if err := m.applyComponents(rec, st, frame, false, ownerChanged, tick, ext); err != nil {
+		if err := m.applyComponents(rec, st, &m.frameScratch, false, ownerChanged, tick, ext); err != nil {
 			recordErr(err)
 		}
 		rec.lastOwner = st.Owner
-		if int32(frame.correctionSeq-rec.lastCorrectionSeq) > 0 {
-			rec.lastCorrectionSeq = frame.correctionSeq
+		if int32(m.frameScratch.correctionSeq-rec.lastCorrectionSeq) > 0 {
+			rec.lastCorrectionSeq = m.frameScratch.correctionSeq
 		}
 	}
 
@@ -1440,14 +1815,35 @@ func (m *WorldMirror) Poll() error {
 	return firstErr
 }
 
+func (m *WorldMirror) ensureSortedRecs() []*mirrorRecord {
+	if !m.recsDirty {
+		return m.sortedRecs
+	}
+	m.sortedRecs = m.sortedRecs[:0]
+	for _, rec := range m.byNet {
+		m.sortedRecs = append(m.sortedRecs, rec)
+	}
+	slices.SortFunc(m.sortedRecs, func(a, b *mirrorRecord) int {
+		if a.netID < b.netID {
+			return -1
+		}
+		if a.netID > b.netID {
+			return 1
+		}
+		return 0
+	})
+	m.recsDirty = false
+	return m.sortedRecs
+}
+
 func (m *WorldMirror) resetEpochState() {
 	if len(m.byNet) > 0 {
-		ids := make([]netplay.EntityID, 0, len(m.byNet))
+		m.idsScratch = m.idsScratch[:0]
 		for id := range m.byNet {
-			ids = append(ids, id)
+			m.idsScratch = append(m.idsScratch, id)
 		}
-		slices.Sort(ids)
-		for _, id := range ids {
+		slices.Sort(m.idsScratch)
+		for _, id := range m.idsScratch {
 			rec := m.byNet[id]
 			delete(m.byNet, id)
 			delete(m.byECS, rec.entity)
@@ -1456,6 +1852,8 @@ func (m *WorldMirror) resetEpochState() {
 			}
 		}
 	}
+	m.sortedRecs = m.sortedRecs[:0]
+	m.recsDirty = false
 	clear(m.pendingOwnerChange)
 	m.hasEpoch = false
 	m.lastEpoch = 0
@@ -1464,14 +1862,41 @@ func (m *WorldMirror) resetEpochState() {
 	m.lastExt = 0
 }
 
-func (m *WorldMirror) applyComponents(rec *mirrorRecord, st netplay.EntityState, frame wireFrame, isNew, ownerChanged bool, tick uint32, ext int64) error {
-	locallyOwned := m.client.Owns(rec.netID)
+func (m *WorldMirror) applyRaw(rec *mirrorRecord, st netplay.EntityState, isNew, ownerChanged bool, tick uint32, ext int64) error {
+	if err := decodeWireFrameInto(st.Props, &m.frameScratch, m.specsByName, &m.seenEpoch, &m.curEpoch, false); err != nil {
+		return err
+	}
+	return m.applyComponents(rec, st, &m.frameScratch, isNew, ownerChanged, tick, ext)
+}
+
+func (m *WorldMirror) applyComponents(rec *mirrorRecord, st netplay.EntityState, frame *wireFrame, isNew, ownerChanged bool, tick uint32, ext int64) error {
+	locallyOwned := m.hasClientOwnedSpec && m.client.Owns(rec.netID)
 	serverCorrected := int32(frame.correctionSeq-rec.lastCorrectionSeq) > 0
 
-	var interpVals map[string]any
-	for _, wc := range frame.components {
-		spec, registered := m.specsByName[wc.name]
-		if !registered || spec.mode == Never {
+	n := len(rec.samples)
+	staleSample := n > 0 && ext < rec.samples[n-1].ext
+	sameExt := n > 0 && rec.samples[n-1].ext == ext
+	recordSample := !staleSample && len(rec.interpTracks) > 0
+	prevHasSlot := n > 0
+	var prevSlot uint8
+	if prevHasSlot {
+		prevSlot = rec.samples[n-1].slot
+	}
+	targetSlot := rec.freeSlot
+	if recordSample {
+		for _, tr := range rec.interpTracks {
+			tr.clearSlot(targetSlot)
+		}
+	}
+
+	anyInterpWritten := false
+	for i := range frame.components {
+		wc := &frame.components[i]
+		spec := wc.spec
+		if spec == nil {
+			spec = m.specsByName[wc.name]
+		}
+		if spec == nil || spec.mode == Never {
 			// Non-synced components stay local.
 			continue
 		}
@@ -1480,67 +1905,78 @@ func (m *WorldMirror) applyComponents(rec *mirrorRecord, st netplay.EntityState,
 		if spec.owner == OwnerClient && locallyOwned && !isNew && !ownerChanged && !serverCorrected {
 			continue
 		}
+		mc := &rec.compState[spec.ordinal]
 		if wc.removed {
 			spec.remove(m.world, rec.entity)
-			if spec.blend != nil {
-				for i := range rec.samples {
-					delete(rec.samples[i].values, spec.name)
-				}
+			if spec.interpIdx >= 0 {
+				rec.interpTracks[spec.interpIdx].clearAll()
 			}
+			mc.valid = true
+			mc.present = false
+			mc.data = mc.data[:0]
 			continue
 		}
 		if wc.binary != spec.binary {
 			return fmt.Errorf("%w: component %q wire format mismatch (entity %d)", ErrMalformedPayload, spec.name, rec.netID)
 		}
-		if spec.blend != nil && spec.applyValue != nil {
-			var val any
-			if spec.decodeValue != nil {
-				var err error
-				val, err = spec.decodeValue(wc.data)
-				if err != nil {
-					return fmt.Errorf("worldsync: decode %q on entity %d: %w", spec.name, rec.netID, err)
+
+		sameBytes := !isNew && !ownerChanged && !serverCorrected && mc.valid && mc.present && bytes.Equal(mc.data, wc.data)
+		if spec.interpIdx >= 0 {
+			tr := rec.interpTracks[spec.interpIdx]
+			if sameBytes && prevHasSlot && tr.has(prevSlot) {
+				if recordSample {
+					tr.copyAndApply(targetSlot, prevSlot, m.world, rec.entity)
+					anyInterpWritten = true
+				} else {
+					tr.apply(m.world, rec.entity, prevSlot)
 				}
-				spec.applyValue(m.world, rec.entity, val)
-			} else {
-				if err := spec.decode(m.world, rec.entity, wc.data); err != nil {
-					return fmt.Errorf("worldsync: decode %q on entity %d: %w", spec.name, rec.netID, err)
-				}
-				var ok bool
-				val, ok = spec.capture(m.world, rec.entity)
-				if !ok {
-					continue
-				}
+				continue
 			}
-			if interpVals == nil {
-				interpVals = make(map[string]any)
+			if err := tr.decodeAndApply(targetSlot, recordSample, wc.data, m.world, rec.entity); err != nil {
+				return fmt.Errorf("worldsync: decode %q on entity %d: %w", spec.name, rec.netID, err)
 			}
-			interpVals[spec.name] = val
+			mc.valid = true
+			mc.present = true
+			mc.data = append(mc.data[:0], wc.data...)
+			if recordSample && tr.has(targetSlot) {
+				anyInterpWritten = true
+			}
+			continue
+		}
+		if sameBytes {
 			continue
 		}
 		if err := spec.decode(m.world, rec.entity, wc.data); err != nil {
 			return fmt.Errorf("worldsync: decode %q on entity %d: %w", spec.name, rec.netID, err)
 		}
+		mc.valid = true
+		mc.present = true
+		mc.data = append(mc.data[:0], wc.data...)
 	}
 
-	if len(interpVals) > 0 {
-		n := len(rec.samples)
+	if anyInterpWritten {
 		switch {
-		case n > 0 && rec.samples[n-1].ext == ext:
-			rec.samples[n-1].values = interpVals
-		case n > 0 && ext < rec.samples[n-1].ext:
-			// Ignore out-of-order stale sample so samples remain strictly monotonic by ext.
-		default:
-			rec.samples = append(rec.samples, interpSample{
-				tick:   tick,
-				ext:    ext,
-				values: interpVals,
+		case sameExt:
+			old := rec.samples[n-1].slot
+			rec.samples[n-1].slot = targetSlot
+			rec.freeSlot = old
+		case n < maxInterpSnapshots:
+			rec.samples = append(rec.samples, interpSampleMeta{
+				tick: tick,
+				ext:  ext,
+				slot: targetSlot,
 			})
-			if len(rec.samples) > maxInterpSnapshots {
-				drop := len(rec.samples) - maxInterpSnapshots
-				copy(rec.samples, rec.samples[drop:])
-				clear(rec.samples[maxInterpSnapshots:])
-				rec.samples = rec.samples[:maxInterpSnapshots]
+			rec.freeSlot = rec.nextUnused
+			rec.nextUnused++
+		default:
+			evicted := rec.samples[0].slot
+			copy(rec.samples, rec.samples[1:])
+			rec.samples[maxInterpSnapshots-1] = interpSampleMeta{
+				tick: tick,
+				ext:  ext,
+				slot: targetSlot,
 			}
+			rec.freeSlot = evicted
 		}
 	}
 	return nil
@@ -1550,7 +1986,7 @@ func (m *WorldMirror) applyComponents(rec *mirrorRecord, st netplay.EntityState,
 // across buffered authoritative snapshots and writes the blended values into the client's
 // entities.World. Client-owned components currently owned by this client are not overwritten.
 func (m *WorldMirror) Interpolate(renderTick float64) {
-	if !m.hasTick || math.IsNaN(renderTick) || math.IsInf(renderTick, 0) {
+	if !m.hasTick || len(m.interpSpecs) == 0 || math.IsNaN(renderTick) || math.IsInf(renderTick, 0) {
 		return
 	}
 	delta := math.Remainder(renderTick-float64(m.lastTick), 1<<32)
@@ -1559,35 +1995,31 @@ func (m *WorldMirror) Interpolate(renderTick float64) {
 	}
 	at := float64(m.lastExt) + delta
 
-	ids := make([]netplay.EntityID, 0, len(m.byNet))
-	for id := range m.byNet {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-
-	for _, id := range ids {
-		rec := m.byNet[id]
+	recs := m.ensureSortedRecs()
+	checkOwner := m.hasClientOwnedInterp
+	for _, rec := range recs {
 		if !m.world.Alive(rec.entity) || len(rec.samples) == 0 {
 			continue
 		}
-		locallyOwned := m.client.Owns(id)
+		locallyOwned := checkOwner && m.client.Owns(rec.netID)
 		samples := rec.samples
 		n := len(samples)
 
-		var s0, s1 interpSample
+		var slot0, slot1 uint8
 		var alpha float32
 		switch {
 		case n == 1 || at <= float64(samples[0].ext):
-			s0, s1, alpha = samples[0], samples[0], 0
+			slot0, slot1, alpha = samples[0].slot, samples[0].slot, 0
 		case at >= float64(samples[n-1].ext):
-			s0, s1, alpha = samples[n-1], samples[n-1], 1
+			slot0, slot1, alpha = samples[n-1].slot, samples[n-1].slot, 1
 		default:
 			idx := 0
 			for idx+1 < n && float64(samples[idx+1].ext) < at {
 				idx++
 			}
-			s0 = samples[idx]
-			s1 = samples[idx+1]
+			s0 := samples[idx]
+			s1 := samples[idx+1]
+			slot0, slot1 = s0.slot, s1.slot
 			if s1.ext <= s0.ext {
 				alpha = 1
 			} else {
@@ -1595,23 +2027,11 @@ func (m *WorldMirror) Interpolate(renderTick float64) {
 			}
 		}
 
-		for _, spec := range m.specs {
-			if spec.blend == nil || spec.applyValue == nil {
-				continue
-			}
+		for _, spec := range m.interpSpecs {
 			if spec.owner == OwnerClient && locallyOwned {
 				continue
 			}
-			v1, ok1 := s1.values[spec.name]
-			if !ok1 {
-				continue
-			}
-			v0, ok0 := s0.values[spec.name]
-			if !ok0 {
-				spec.applyValue(m.world, rec.entity, v1)
-				continue
-			}
-			spec.applyValue(m.world, rec.entity, spec.blend(v0, v1, alpha))
+			rec.interpTracks[spec.interpIdx].blendApply(m.world, rec.entity, slot0, slot1, alpha)
 		}
 	}
 }
@@ -1619,15 +2039,15 @@ func (m *WorldMirror) Interpolate(renderTick float64) {
 // Publish encodes and sends all OwnerClient components for every mirrored entity currently
 // owned by this client through ClientWorld.Publish. Returns how many entities were published.
 func (m *WorldMirror) Publish() (int, error) {
-	ids := make([]netplay.EntityID, 0, len(m.byNet))
+	m.idsScratch = m.idsScratch[:0]
 	for id := range m.byNet {
 		if m.client.Owns(id) {
-			ids = append(ids, id)
+			m.idsScratch = append(m.idsScratch, id)
 		}
 	}
-	slices.Sort(ids)
+	slices.Sort(m.idsScratch)
 	sent := 0
-	for _, id := range ids {
+	for _, id := range m.idsScratch {
 		if err := m.PublishEntity(id); err != nil {
 			return sent, err
 		}
@@ -1644,17 +2064,18 @@ func (m *WorldMirror) PublishEntity(netID netplay.EntityID) error {
 	if !ok || !m.world.Alive(rec.entity) || !m.client.Owns(netID) {
 		return fmt.Errorf("%w: entity %d", ErrNotOwner, netID)
 	}
-	var comps []wireComponent
+	m.publishComps = m.publishComps[:0]
+	m.compScratch = m.compScratch[:0]
 	for _, spec := range m.specs {
 		if spec.owner != OwnerClient || spec.mode == Never || spec.mode == OnSpawn {
 			continue
 		}
-		data, present, err := spec.encode(m.world, rec.entity)
+		data, present, err := spec.encodeAppend(m.singleCompScratch[:0], m.world, rec.entity)
 		if err != nil {
 			return fmt.Errorf("worldsync: encode owner component %q on entity %d: %w", spec.name, netID, err)
 		}
 		if !present {
-			comps = append(comps, wireComponent{
+			m.publishComps = append(m.publishComps, wireComponent{
 				name:        spec.name,
 				removed:     true,
 				binary:      spec.binary,
@@ -1662,28 +2083,30 @@ func (m *WorldMirror) PublishEntity(netID netplay.EntityID) error {
 			})
 			continue
 		}
-		comps = append(comps, wireComponent{
+		start := len(m.compScratch)
+		m.compScratch = append(m.compScratch, data...)
+		m.publishComps = append(m.publishComps, wireComponent{
 			name:        spec.name,
 			binary:      spec.binary,
 			clientOwned: true,
-			data:        data,
+			data:        m.compScratch[start:len(m.compScratch)],
 		})
 	}
-	if len(comps) == 0 {
+	if len(m.publishComps) == 0 {
 		return nil
 	}
 	rec.clientSeq++
-	payload := encodeWireFrame(wireFrame{
+	m.publishBuf = encodeWireFrameInto(m.publishBuf[:0], wireFrame{
 		tableHash:    m.cfg.tableHash,
 		hasClientSeq: true,
 		clientSeq:    rec.clientSeq,
-		components:   comps,
+		components:   m.publishComps,
 	})
 	st, ok := m.client.Entity(netID)
 	if !ok {
 		return fmt.Errorf("%w: entity %d", ErrNotOwner, netID)
 	}
-	st.Props = payload
+	st.Props = m.publishBuf
 	if !m.client.Publish(netID, st) {
 		return fmt.Errorf("%w: publish refused for entity %d", ErrNotOwner, netID)
 	}

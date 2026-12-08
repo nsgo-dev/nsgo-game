@@ -476,7 +476,7 @@ func (m *match) enqueue(to PeerID, payload []byte) error {
 		m.backlog = append(m.backlog, to)
 		return nil
 	}
-	m.outbox[to] = append(m.outbox[to], payload)
+	m.outbox[to] = append(m.outbox[to], slices.Clone(payload))
 	return nil
 }
 
