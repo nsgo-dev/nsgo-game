@@ -288,6 +288,8 @@ tracks:
 - `<objectID>/<nodeName>` — `model:` 对象 `<objectID>` 内已构建且名称唯一的 glTF 节点（例如 `hero/Thigh`、`hero/Shin`、`hero/Foot`，或实例场景对象的 `squad_1/hero/Thigh`）。
 - `<objectID>/#<nodeIndex>` — 模型内零基索引为 `<nodeIndex>` 的已构建 glTF 节点（例如 `hero/#3`）；当节点未命名或与模型内其他已构建节点重名时必须使用此形式。
 
+名称只有能解析回原节点时才能用于路径，因此 `scenemodel.Built.NodePath` 和 `Model.NodeID` 仅在节点去除首尾空白后的名称非空、不以 `#` 开头（名为 `#3` 的节点并不是 3 号节点）、不含 `/` 且模型内没有其他已构建节点同名时，才写成 `<objectID>/<nodeName>`；其余节点一律写成 `<objectID>/#<nodeIndex>`。
+
 `TimelinePlayer` 默认通过 `scenemodel.Built.Node` 解析节点路径（若调用方提供了 `Scene3DTarget.Node`，仍以其优先）。使用 `ik`、`aim`、`copy`、`parent`、`splineik`、`spring`、`stretch`、`driver` 或 `animation` 轨道驱动蒙皮 glTF 模型内部的关节节点时，会直接更新其 `scene3d.Node.Local` 变换，蒙皮网格在下一次绘制时自动跟随变形。作用于节点路径的资源 `animation:` 轨道会驱动该节点的局部变换通道（`x`、`y`、`posZ`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY`、`scaleZ`）；`gltfClip:` 仍作用于模型对象本身。`Parse` 会拒绝首尾带 `/` 或含空白段的非法路径，`game check` 会根据模型校验节点路径、父子链、环以及均匀缩放规则，并在节点不存在时报告路径与最相近的现有节点名（节点重名时提示对应的 `#<index>` 路径）。
 
 ### 两段骨骼 IK 轨道（3D）

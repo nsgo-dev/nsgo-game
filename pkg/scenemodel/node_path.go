@@ -64,22 +64,14 @@ func (m *Model) NodeIndex(ref string) (int, bool) {
 	return matched, true
 }
 
-// NodeID returns the canonical node-path ID of built glTF node ni under objectID: "<objectID>/<name>" when ni has a non-empty trimmed name unique among m's built nodes, and "<objectID>/#<ni>" otherwise. It returns "" when m is nil, objectID is empty, or ni is not a built node of m.
+// NodeID returns the canonical node-path ID of built glTF node ni under objectID: "<objectID>/<name>" when ni's trimmed name reads back as ni, and "<objectID>/#<ni>" otherwise. A name reads back when it is not empty, does not start with '#' (which [Model.NodeIndex] reads as an index selector), contains no '/' (which separates an object ID from its node in [Built.Node]), and is unique among m's built nodes, so m.NodeIndex of the part after "<objectID>/" is always ni. It returns "" when m is nil, objectID is empty, or ni is not a built node of m.
 func (m *Model) NodeID(objectID string, ni int) string {
 	if m == nil || m.Doc == nil || objectID == "" || ni < 0 || ni >= len(m.Nodes) || ni >= len(m.Doc.Nodes) || m.Nodes[ni] == nil {
 		return ""
 	}
 	name := strings.TrimSpace(m.Doc.Nodes[ni].Name)
-	if name != "" {
-		limit := min(len(m.Nodes), len(m.Doc.Nodes))
-		duplicate := false
-		for oi := range limit {
-			if oi != ni && m.Nodes[oi] != nil && strings.TrimSpace(m.Doc.Nodes[oi].Name) == name {
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
+	if name != "" && name[0] != '#' && !strings.Contains(name, "/") {
+		if got, ok := m.NodeIndex(name); ok && got == ni {
 			return objectID + "/" + name
 		}
 	}

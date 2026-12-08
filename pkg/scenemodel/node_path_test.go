@@ -1,6 +1,9 @@
 package scenemodel_test
 
 import (
+	"fmt"
+	"math/rand/v2"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
@@ -128,4 +131,80 @@ func TestBuiltNodePathLookup(t *testing.T) {
 	if got := built.NodePath(heroModel.Nodes[3]); got != "hero/#3" {
 		t.Fatalf("NodePath(Dup #3) = %q, want hero/#3", got)
 	}
+}
+
+// TestNodeIDReadsBackAsItsNode checks, over models whose node names are drawn from names a node path could misread (an index selector such as "#3", a leading '#', a '/', an empty or blank name, a duplicate) and with some nodes left unbuilt, that every built node's NodeID resolves back to that node: through Model.NodeIndex, Built.Node and Built.NodePath.
+func TestNodeIDReadsBackAsItsNode(t *testing.T) {
+	names := []string{
+		"#0", "#1", "#3", "#7", " #2 ", "#", "#01", "#-1", "#x", "##1",
+		"a/b", "/", "Arm/Upper", "#1/2", "", "   ",
+		"Thigh", "Thigh", " Thigh", "Shin", "x", "y", "Ünï",
+	}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for trial := range 500 {
+		n := 1 + rng.IntN(10)
+		doc := &gltf.Document{Nodes: make([]gltf.Node, n)}
+		nodes := make([]*scene3d.Node, n)
+		for i := range n {
+			doc.Nodes[i].Name = names[rng.IntN(len(names))]
+			if rng.IntN(5) > 0 {
+				nodes[i] = scene3d.NewNode(fmt.Sprint(i))
+			}
+		}
+		m := &scenemodel.Model{Doc: doc, Nodes: nodes}
+		const obj = "squad_1/hero"
+		built := &scenemodel.Built{Models: map[string]*scenemodel.Model{obj: m}}
+		for ni, node := range m.Nodes {
+			id := m.NodeID(obj, ni)
+			if node == nil {
+				if id != "" {
+					t.Fatalf("trial %d: NodeID(%d) of an unbuilt node = %q, want empty", trial, ni, id)
+				}
+				continue
+			}
+			ref, ok := strings.CutPrefix(id, obj+"/")
+			if !ok {
+				t.Fatalf("trial %d: NodeID(%d) = %q, want prefix %q", trial, ni, id, obj+"/")
+			}
+			if got, ok := m.NodeIndex(ref); !ok || got != ni {
+				t.Fatalf("trial %d: names %q: NodeIndex(%q) = %d, %v for NodeID(%d) = %q", trial, modelNodeNames(doc), ref, got, ok, ni, id)
+			}
+			if got := built.Node(id); got != node {
+				t.Fatalf("trial %d: names %q: Built.Node(%q) = %v, want node %d", trial, modelNodeNames(doc), id, got, ni)
+			}
+			if got := built.NodePath(node); got != id {
+				t.Fatalf("trial %d: names %q: Built.NodePath(node %d) = %q, want %q", trial, modelNodeNames(doc), ni, got, id)
+			}
+			name := strings.TrimSpace(doc.Nodes[ni].Name)
+			if ref != name && ref != fmt.Sprintf("#%d", ni) {
+				t.Fatalf("trial %d: NodeID(%d) = %q, want the node's name or its index", trial, ni, id)
+			}
+		}
+	}
+}
+
+// TestNodeIDNamesTheNodeWhenItCan pins the cases NodeID writes by name and those it writes by index.
+func TestNodeIDNamesTheNodeWhenItCan(t *testing.T) {
+	names := []string{"Thigh", "#3", "Arm/Upper", "", "Dup", "Dup", " Shin ", "#", "#x"}
+	doc := &gltf.Document{Nodes: make([]gltf.Node, len(names))}
+	nodes := make([]*scene3d.Node, len(names))
+	for i, name := range names {
+		doc.Nodes[i].Name = name
+		nodes[i] = scene3d.NewNode(name)
+	}
+	m := &scenemodel.Model{Doc: doc, Nodes: nodes}
+	want := []string{"hero/Thigh", "hero/#1", "hero/#2", "hero/#3", "hero/#4", "hero/#5", "hero/Shin", "hero/#7", "hero/#8"}
+	for ni, w := range want {
+		if got := m.NodeID("hero", ni); got != w {
+			t.Errorf("NodeID(%d) for name %q = %q, want %q", ni, names[ni], got, w)
+		}
+	}
+}
+
+func modelNodeNames(doc *gltf.Document) []string {
+	out := make([]string, len(doc.Nodes))
+	for i, n := range doc.Nodes {
+		out[i] = n.Name
+	}
+	return out
 }
