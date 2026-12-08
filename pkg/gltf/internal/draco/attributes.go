@@ -560,12 +560,8 @@ func (sd *sequentialDecoder) decodeIntegerValues(pointIDs []int32) error {
 		return errAttribute
 	}
 	if compressed > 0 {
-		symbols := make([]uint32, numValues)
-		if !decodeSymbols(numValues, nc, b, symbols) {
+		if !decodeSymbolsInt32(numValues, nc, b, port.values) {
 			return errAttribute
-		}
-		for i, s := range symbols {
-			port.values[i] = int32(s)
 		}
 	} else {
 		numBytes, ok := b.u8()

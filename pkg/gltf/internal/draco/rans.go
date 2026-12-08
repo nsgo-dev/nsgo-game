@@ -1,5 +1,7 @@
 package draco
 
+import "sync"
+
 // This file ports Draco's entropy coders: the rANS symbol decoder used by DecodeSymbols and the binary rABS decoder (RAnsBitDecoder).
 
 const (
@@ -27,19 +29,47 @@ type ransSym struct {
 // ransSymbolDecoder is RAnsSymbolDecoder<N>: a probability table followed by a rANS stream read from its end.
 type ransSymbolDecoder struct {
 	precision  uint32
+	precBits   uint
+	precMask   uint32
 	lBase      uint32
 	numSymbols uint32
 	lut        []uint32
 	syms       []ransSym
+	probs      []uint32
 
 	buf    []byte
 	offset int
 	state  uint32
 }
 
-func newRansSymbolDecoder(symbolBits int) *ransSymbolDecoder {
-	precision := uint32(1) << ransPrecisionBits(symbolBits)
-	return &ransSymbolDecoder{precision: precision, lBase: precision * 4}
+var ransDecoderPool = sync.Pool{
+	New: func() any {
+		return &ransSymbolDecoder{}
+	},
+}
+
+const maxPooledRansPrecision = 1 << 18
+
+func acquireRansSymbolDecoder(symbolBits int) *ransSymbolDecoder {
+	precBits := ransPrecisionBits(symbolBits)
+	precision := uint32(1) << precBits
+	d := ransDecoderPool.Get().(*ransSymbolDecoder)
+	d.precision = precision
+	d.precBits = precBits
+	d.precMask = precision - 1
+	d.lBase = precision * 4
+	d.numSymbols = 0
+	d.buf = nil
+	d.offset = 0
+	d.state = 0
+	return d
+}
+
+func (d *ransSymbolDecoder) release() {
+	d.buf = nil
+	if cap(d.lut) <= maxPooledRansPrecision && cap(d.syms) <= maxPooledRansPrecision && cap(d.probs) <= maxPooledRansPrecision {
+		ransDecoderPool.Put(d)
+	}
 }
 
 // create reads the probability table.
@@ -55,7 +85,13 @@ func (d *ransSymbolDecoder) create(b *buffer) bool {
 	if n == 0 {
 		return true
 	}
-	probs := make([]uint32, n)
+	if cap(d.probs) < int(n) {
+		d.probs = make([]uint32, n)
+	} else {
+		d.probs = d.probs[:n]
+		clear(d.probs)
+	}
+	probs := d.probs
 	for i := uint32(0); i < n; i++ {
 		data, ok := b.u8()
 		if !ok {
@@ -85,18 +121,29 @@ func (d *ransSymbolDecoder) create(b *buffer) bool {
 }
 
 func (d *ransSymbolDecoder) buildLUT(probs []uint32) bool {
-	d.lut = make([]uint32, d.precision)
-	d.syms = make([]ransSym, len(probs))
+	if cap(d.lut) < int(d.precision) {
+		d.lut = make([]uint32, d.precision)
+	} else {
+		d.lut = d.lut[:d.precision]
+	}
+	if cap(d.syms) < len(probs) {
+		d.syms = make([]ransSym, len(probs))
+	} else {
+		d.syms = d.syms[:len(probs)]
+	}
+	lut := d.lut
+	syms := d.syms
 	var cum uint64
 	act := uint64(0)
 	for i, p := range probs {
-		d.syms[i] = ransSym{prob: p, cum: uint32(cum)}
+		syms[i] = ransSym{prob: p, cum: uint32(cum)}
 		cum += uint64(p)
 		if cum > uint64(d.precision) {
 			return false
 		}
+		ui := uint32(i)
 		for j := act; j < cum; j++ {
-			d.lut[j] = uint32(i)
+			lut[j] = ui
 		}
 		act = cum
 	}
@@ -147,8 +194,8 @@ func (d *ransSymbolDecoder) decode() uint32 {
 		d.offset--
 		d.state = d.state*ansIOBase + uint32(d.buf[d.offset])
 	}
-	quo := d.state / d.precision
-	rem := d.state % d.precision
+	quo := d.state >> d.precBits
+	rem := d.state & d.precMask
 	sym := d.lut[rem]
 	s := d.syms[sym]
 	d.state = quo*s.prob + rem - s.cum
@@ -246,7 +293,8 @@ func decodeSymbols(numValues, numComponents int, b *buffer, out []uint32) bool {
 }
 
 func decodeTaggedSymbols(numValues, numComponents int, b *buffer, out []uint32) bool {
-	tags := newRansSymbolDecoder(5)
+	tags := acquireRansSymbolDecoder(5)
+	defer tags.release()
 	if !tags.create(b) || !tags.startDecoding(b) {
 		return false
 	}
@@ -276,7 +324,8 @@ func decodeRawSymbols(numValues int, b *buffer, out []uint32) bool {
 	if !ok || maxBitLength < 1 || maxBitLength > maxSymbolBits {
 		return false
 	}
-	dec := newRansSymbolDecoder(int(maxBitLength))
+	dec := acquireRansSymbolDecoder(int(maxBitLength))
+	defer dec.release()
 	if !dec.create(b) {
 		return false
 	}
@@ -290,4 +339,58 @@ func decodeRawSymbols(numValues int, b *buffer, out []uint32) bool {
 		out[i] = dec.decode()
 	}
 	return true
+}
+
+// decodeSymbolsInt32 decodes rANS coded symbols directly into an int32 slice
+// without allocating a separate []uint32 staging copy.
+func decodeSymbolsInt32(numValues, numComponents int, b *buffer, out []int32) bool {
+	if numValues == 0 {
+		return true
+	}
+	if numValues < 0 || numValues > len(out) || numComponents <= 0 {
+		return false
+	}
+	scheme, ok := b.u8()
+	if !ok {
+		return false
+	}
+	switch scheme {
+	case 0:
+		tags := acquireRansSymbolDecoder(5)
+		defer tags.release()
+		if !tags.create(b) || !tags.startDecoding(b) || tags.numSymbols == 0 {
+			return false
+		}
+		b.startBitDecoding(false)
+		valueID := 0
+		for i := 0; i < numValues; i += numComponents {
+			bitLength := tags.decode()
+			for j := 0; j < numComponents; j++ {
+				v, ok := b.bits(bitLength)
+				if !ok || valueID >= len(out) {
+					b.endBitDecoding()
+					return false
+				}
+				out[valueID] = int32(v)
+				valueID++
+			}
+		}
+		b.endBitDecoding()
+		return true
+	case 1:
+		maxBitLength, ok := b.u8()
+		if !ok || maxBitLength < 1 || maxBitLength > maxSymbolBits {
+			return false
+		}
+		dec := acquireRansSymbolDecoder(int(maxBitLength))
+		defer dec.release()
+		if !dec.create(b) || dec.numSymbols == 0 || !dec.startDecoding(b) {
+			return false
+		}
+		for i := 0; i < numValues; i++ {
+			out[i] = int32(dec.decode())
+		}
+		return true
+	}
+	return false
 }
