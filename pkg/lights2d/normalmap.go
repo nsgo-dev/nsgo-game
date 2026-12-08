@@ -68,24 +68,43 @@ func (s *Scene) ShadeNormalMapMask(diffuse, normalMap *image.NRGBA, spriteX, spr
 }
 
 type activeNormalLight struct {
-	light   *Light
-	lr, lg  float64
-	lb      float64
-	scale   float64
-	lz      float64
-	occSegs []seg64
+	lx, ly        float64
+	r, invR, rSq  float64
+	falloff       float64
+	isSpot        bool
+	coneAngle     float64
+	halfSpread    float64
+	invHalfSpread float64
+	lr, lg, lb    float64
+	scale         float64
+	lz            float64
+	blend         BlendMode
+	occStart      int
+	occEnd        int
+	softSamples   int
+	invSamples    float64
+	softOrigins   [7]core.Point
 }
 
 type activeNormalDirLight struct {
-	dl         *DirectionalLight
-	lr, lg, lb float64
-	scale      float64
-	lx, ly, lz float64
-	dx, dy     float64
-	occSegs    []seg64
+	lr, lg, lb   float64
+	scale        float64
+	lx, ly, lz   float64
+	blend        BlendMode
+	maxDist      float64
+	occStart     int
+	occEnd       int
+	softCount    int
+	invSoftCount float64
+	softCos      [5]float64
+	softSin      [5]float64
 }
 
 func shadeNormalMapInto(dst, diffuse, normalMap *image.NRGBA, spriteX, spriteY float32, ambient core.Color, lights []*Light, dirLights []*DirectionalLight, lightZ float32, occluders []Occluder, itemMask uint32) {
+	shadeNormalMapWithNormals(dst, diffuse, normalMap, nil, spriteX, spriteY, ambient, lights, dirLights, lightZ, occluders, itemMask)
+}
+
+func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNormals []float64, spriteX, spriteY float32, ambient core.Color, lights []*Light, dirLights []*DirectionalLight, lightZ float32, occluders []Occluder, itemMask uint32) {
 	rect := diffuse.Bounds()
 	w, h := rect.Dx(), rect.Dy()
 	if w <= 0 || h <= 0 {
@@ -118,7 +137,11 @@ func shadeNormalMapInto(dst, diffuse, normalMap *image.NRGBA, spriteX, spriteY f
 	sx0, sy0 := float64(spriteX), float64(spriteY)
 	sx1, sy1 := sx0+float64(w), sy0+float64(h)
 
-	active := make([]activeNormalLight, 0, len(lights))
+	var activeBuf [16]activeNormalLight
+	active := activeBuf[:0]
+	var occPoolBuf [64]seg64
+	occPool := occPoolBuf[:0]
+
 	for _, l := range lights {
 		if l == nil || !l.Enabled || !isFinite32(l.X) || !isFinite32(l.Y) ||
 			!isFinite32(l.Radius) || !isFinite32(l.Intensity) || l.Radius <= 0 || l.Intensity <= 0 {
@@ -139,37 +162,54 @@ func shadeNormalMapInto(dst, diffuse, normalMap *image.NRGBA, spriteX, spriteY f
 		if isFinite32(l.Height) && l.Height > 0 {
 			lz = float64(l.Height)
 		}
+		isSpot := l.isSpotlight()
+		var halfSpread, invHalfSpread float64
+		if isSpot {
+			halfSpread = float64(l.ConeSpread) * 0.5
+			invHalfSpread = 1.0 / halfSpread
+		}
 		al := activeNormalLight{
-			light: l,
-			lr:    lr,
-			lg:    lg,
-			lb:    lb,
-			scale: la * float64(l.Intensity),
-			lz:    lz,
+			lx:            lx,
+			ly:            ly,
+			r:             r,
+			invR:          1.0 / r,
+			rSq:           r * r,
+			falloff:       l.effectiveFalloff(),
+			isSpot:        isSpot,
+			coneAngle:     float64(l.ConeAngle),
+			halfSpread:    halfSpread,
+			invHalfSpread: invHalfSpread,
+			lr:            lr,
+			lg:            lg,
+			lb:            lb,
+			scale:         la * float64(l.Intensity),
+			lz:            lz,
+			blend:         l.Blend,
 		}
 		if l.CastShadows && len(occluders) > 0 {
-			maskSegs := appendOccluderSegmentsForMask(nil, occluders, l.ShadowMask)
-			if len(maskSegs) > 0 {
-				var pad float64
-				if isFinite32(l.ShadowSoftness) && l.ShadowSoftness > 0 {
-					pad = float64(l.ShadowSoftness)
-				}
-				bMinX := math.Min(lx-pad, sx0)
-				bMaxX := math.Max(lx+pad, sx1)
-				bMinY := math.Min(ly-pad, sy0)
-				bMaxY := math.Max(ly+pad, sy1)
-				for _, seg := range maskSegs {
-					if seg.maxX < bMinX || seg.minX > bMaxX || seg.maxY < bMinY || seg.minY > bMaxY {
-						continue
-					}
-					al.occSegs = append(al.occSegs, seg)
-				}
+			var pad float64
+			if isFinite32(l.ShadowSoftness) && l.ShadowSoftness > 0 {
+				pad = float64(l.ShadowSoftness)
+			}
+			bMinX := math.Min(lx-pad, sx0)
+			bMaxX := math.Max(lx+pad, sx1)
+			bMinY := math.Min(ly-pad, sy0)
+			bMaxY := math.Max(ly+pad, sy1)
+			occStart := len(occPool)
+			occPool = appendOccluderSegmentsForMaskInBox(occPool, occluders, l.ShadowMask, bMinX, bMinY, bMaxX, bMaxY)
+			if len(occPool) > occStart {
+				al.occStart = occStart
+				al.occEnd = len(occPool)
+				al.softSamples = softPointSampleCount(l.ShadowSoftness)
+				al.invSamples = 1.0 / float64(al.softSamples)
+				al.softOrigins = softPointOffsets(l.X, l.Y, l.ShadowSoftness)
 			}
 		}
 		active = append(active, al)
 	}
 
-	activeDirs := make([]activeNormalDirLight, 0, len(dirLights))
+	var activeDirBuf [4]activeNormalDirLight
+	activeDirs := activeDirBuf[:0]
 	for _, dl := range dirLights {
 		if dl == nil || dl.Disabled || !isFinite32(dl.Energy) || dl.Energy <= 0 || !isFinite32(dl.Angle) {
 			continue
@@ -194,55 +234,100 @@ func shadeNormalMapInto(dst, diffuse, normalMap *image.NRGBA, spriteX, spriteY f
 			ly *= inv
 			lz *= inv
 		}
+		maxDist := float64(dl.MaxDistance)
+		if !isFinite64(maxDist) {
+			maxDist = 0
+		}
 		ad := activeNormalDirLight{
-			dl:    dl,
-			lr:    lr,
-			lg:    lg,
-			lb:    lb,
-			scale: la * float64(dl.Energy),
-			lx:    lx,
-			ly:    ly,
-			lz:    lz,
-			dx:    cosA,
-			dy:    sinA,
+			lr:      lr,
+			lg:      lg,
+			lb:      lb,
+			scale:   la * float64(dl.Energy),
+			lx:      lx,
+			ly:      ly,
+			lz:      lz,
+			blend:   dl.Blend,
+			maxDist: maxDist,
 		}
 		if dl.CastShadows && len(occluders) > 0 {
-			ad.occSegs = appendOccluderSegmentsForMask(nil, occluders, dl.ShadowMask)
+			angles, count := softDirectionalAngles(dl.Angle, dl.ShadowSoftness)
+			ad.softCount = count
+			ad.invSoftCount = 1.0 / float64(count)
+			for i := range count {
+				s, c := math.Sincos(angles[i])
+				ad.softSin[i] = s
+				ad.softCos[i] = c
+			}
+			occStart := len(occPool)
+			if count == 1 {
+				// Exact corridor cull along reverse ray (rx, ry) = (-cosA, -sinA).
+				rx, ry := -ad.softCos[0], -ad.softSin[0]
+				occPool = appendOccluderSegmentsForDirCorridor(occPool, occluders, dl.ShadowMask, sx0, sy0, sx1, sy1, rx, ry, maxDist)
+			} else {
+				occPool = appendOccluderSegmentsForMask(occPool, occluders, dl.ShadowMask)
+			}
+			if len(occPool) > occStart {
+				ad.occStart = occStart
+				ad.occEnd = len(occPool)
+			}
 		}
 		activeDirs = append(activeDirs, ad)
 	}
 
 	var nmRect image.Rectangle
-	if normalMap != nil {
+	var nmPix []uint8
+	var nmStride int
+	useDecoded := len(decodedNormals) == w*h*3
+	if !useDecoded && normalMap != nil {
 		nmRect = normalMap.Bounds()
+		nmPix = normalMap.Pix
+		nmStride = normalMap.Stride
 	}
 
-	for y := rect.Min.Y; y < rect.Max.Y; y++ {
-		py := spriteY + float32(y-rect.Min.Y) + 0.5
+	diffPix := diffuse.Pix
+	dstPix := dst.Pix
+	diffMinX, diffMinY := rect.Min.X, rect.Min.Y
+	dstMinX, dstMinY := dst.Rect.Min.X, dst.Rect.Min.Y
+
+	for y := diffMinY; y < rect.Max.Y; y++ {
+		relY := y - diffMinY
+		py := spriteY + float32(relY) + 0.5
 		py64 := float64(py)
-		dRow := (y - rect.Min.Y) * diffuse.Stride
-		oRow := (y - dst.Rect.Min.Y) * dst.Stride
+		dRow := relY * diffuse.Stride
+		oRow := (y - dstMinY) * dst.Stride
+		decRow := relY * w * 3
+		nmYValid := !useDecoded && normalMap != nil && y >= nmRect.Min.Y && y < nmRect.Max.Y
+		var nmRow int
+		if nmYValid {
+			nmRow = (y - nmRect.Min.Y) * nmStride
+		}
 
-		for x := rect.Min.X; x < rect.Max.X; x++ {
-			di := dRow + (x-rect.Min.X)*4
-			oi := oRow + (x-dst.Rect.Min.X)*4
+		for x := diffMinX; x < rect.Max.X; x++ {
+			relX := x - diffMinX
+			di := dRow + relX*4
+			oi := oRow + (x-dstMinX)*4
 
-			da := diffuse.Pix[di+3]
+			da := diffPix[di+3]
 			if da == 0 {
-				dst.Pix[oi+0] = 0
-				dst.Pix[oi+1] = 0
-				dst.Pix[oi+2] = 0
-				dst.Pix[oi+3] = 0
+				dstPix[oi+0] = 0
+				dstPix[oi+1] = 0
+				dstPix[oi+2] = 0
+				dstPix[oi+3] = 0
 				continue
 			}
 
 			// Decode tangent-space normal (2*C - 1), defaulting to (0, 0, 1).
 			nx, ny, nz := 0.0, 0.0, 1.0
-			if normalMap != nil && x >= nmRect.Min.X && x < nmRect.Max.X && y >= nmRect.Min.Y && y < nmRect.Max.Y {
-				ni := normalMap.PixOffset(x, y)
-				nx = float64(normalMap.Pix[ni+0])*(2.0/255.0) - 1.0
-				ny = float64(normalMap.Pix[ni+1])*(2.0/255.0) - 1.0
-				nz = float64(normalMap.Pix[ni+2])*(2.0/255.0) - 1.0
+			if useDecoded {
+				k := decRow + relX*3
+				nx = decodedNormals[k+0]
+				ny = decodedNormals[k+1]
+				nz = decodedNormals[k+2]
+			} else if nmYValid && x >= nmRect.Min.X && x < nmRect.Max.X {
+				ni := nmRow + (x-nmRect.Min.X)*4
+				nx = float64(nmPix[ni+0])*(2.0/255.0) - 1.0
+				ny = float64(nmPix[ni+1])*(2.0/255.0) - 1.0
+				nz = float64(nmPix[ni+2])*(2.0/255.0) - 1.0
 				nLen := math.Sqrt(nx*nx + ny*ny + nz*nz)
 				if nLen > 1e-6 {
 					inv := 1.0 / nLen
@@ -254,44 +339,76 @@ func shadeNormalMapInto(dst, diffuse, normalMap *image.NRGBA, spriteX, spriteY f
 				}
 			}
 
-			px := spriteX + float32(x-rect.Min.X) + 0.5
+			px := spriteX + float32(relX) + 0.5
 			px64 := float64(px)
 
 			tr, tg, tb := ambR, ambG, ambB
-			for _, al := range active {
-				atten := float64(al.light.AttenuationAt(px, py))
+			for i := range active {
+				al := &active[i]
+				dx := float64(px - float32(al.lx))
+				dy := float64(py - float32(al.ly))
+				distSq := dx*dx + dy*dy
+				if distSq >= al.rSq {
+					continue
+				}
+				dist := math.Sqrt(distSq)
+				u := 1.0 - dist*al.invR
+				var atten64 float64
+				switch al.falloff {
+				case 2.0:
+					atten64 = u * u
+				case 1.0:
+					atten64 = u
+				default:
+					atten64 = math.Pow(u, al.falloff)
+				}
+				if al.isSpot && dist > 1e-6 {
+					angle := math.Atan2(dy, dx)
+					diff := math.Abs(wrapAngle64(angle - al.coneAngle))
+					if diff >= al.halfSpread {
+						continue
+					}
+					atten64 *= smoothstepCone(diff * al.invHalfSpread)
+				}
+				atten := float64(float32(atten64))
 				if atten <= 0 {
 					continue
 				}
-				vis := 1.0
-				if len(al.occSegs) > 0 {
-					samples := softPointSampleCount(al.light.ShadowSoftness)
-					origins := softPointOffsets(al.light.X, al.light.Y, al.light.ShadowSoftness)
-					hits := 0
-					for i := range samples {
-						if visibleSegments(float64(origins[i].X), float64(origins[i].Y), px64, py64, al.occSegs) {
-							hits++
-						}
-					}
-					vis = float64(hits) / float64(samples)
-					if vis <= 0 {
-						continue
-					}
+
+				lx := al.lx - px64
+				ly := al.ly - py64
+				dot := nx*lx + ny*ly + nz*al.lz
+				if dot <= 0 {
+					continue
 				}
-				lx := float64(al.light.X) - px64
-				ly := float64(al.light.Y) - py64
 				lLen := math.Sqrt(lx*lx + ly*ly + al.lz*al.lz)
 				var ndotl float64
 				if lLen > 1e-6 {
-					ndotl = (nx*lx + ny*ly + nz*al.lz) / lLen
+					ndotl = dot / lLen
 				} else {
 					ndotl = nz
 				}
 				if ndotl <= 0 {
 					continue
 				}
+
+				vis := 1.0
+				if al.occEnd > al.occStart {
+					segs := occPool[al.occStart:al.occEnd]
+					hits := 0
+					for s := range al.softSamples {
+						if visibleSegments(float64(al.softOrigins[s].X), float64(al.softOrigins[s].Y), px64, py64, segs) {
+							hits++
+						}
+					}
+					if hits == 0 {
+						continue
+					}
+					vis = float64(hits) * al.invSamples
+				}
+
 				contrib := al.scale * atten * ndotl * vis
-				switch al.light.Blend {
+				switch al.blend {
 				case BlendSubtract:
 					tr = max(0, tr-al.lr*contrib)
 					tg = max(0, tg-al.lg*contrib)
@@ -308,32 +425,28 @@ func shadeNormalMapInto(dst, diffuse, normalMap *image.NRGBA, spriteX, spriteY f
 				}
 			}
 
-			for _, ad := range activeDirs {
+			for i := range activeDirs {
+				ad := &activeDirs[i]
 				ndotl := nx*ad.lx + ny*ad.ly + nz*ad.lz
 				if ndotl <= 0 {
 					continue
 				}
 				vis := 1.0
-				if len(ad.occSegs) > 0 {
-					maxDist := float64(ad.dl.MaxDistance)
-					if !isFinite64(maxDist) {
-						maxDist = 0
-					}
-					angles, count := softDirectionalAngles(ad.dl.Angle, ad.dl.ShadowSoftness)
+				if ad.occEnd > ad.occStart {
+					segs := occPool[ad.occStart:ad.occEnd]
 					hits := 0
-					for i := range count {
-						sinA, cosA := math.Sincos(angles[i])
-						if directionalVisible(px64, py64, cosA, sinA, maxDist, ad.occSegs) {
+					for s := range ad.softCount {
+						if directionalVisible(px64, py64, ad.softCos[s], ad.softSin[s], ad.maxDist, segs) {
 							hits++
 						}
 					}
-					vis = float64(hits) / float64(count)
-					if vis <= 0 {
+					if hits == 0 {
 						continue
 					}
+					vis = float64(hits) * ad.invSoftCount
 				}
 				contrib := ad.scale * ndotl * vis
-				switch ad.dl.Blend {
+				switch ad.blend {
 				case BlendSubtract:
 					tr = max(0, tr-ad.lr*contrib)
 					tg = max(0, tg-ad.lg*contrib)
@@ -350,10 +463,10 @@ func shadeNormalMapInto(dst, diffuse, normalMap *image.NRGBA, spriteX, spriteY f
 				}
 			}
 
-			dst.Pix[oi+0] = clampByte(float64(diffuse.Pix[di+0]) * tr)
-			dst.Pix[oi+1] = clampByte(float64(diffuse.Pix[di+1]) * tg)
-			dst.Pix[oi+2] = clampByte(float64(diffuse.Pix[di+2]) * tb)
-			dst.Pix[oi+3] = da
+			dstPix[oi+0] = clampByte(float64(diffPix[di+0]) * tr)
+			dstPix[oi+1] = clampByte(float64(diffPix[di+1]) * tg)
+			dstPix[oi+2] = clampByte(float64(diffPix[di+2]) * tb)
+			dstPix[oi+3] = da
 		}
 	}
 }
@@ -365,7 +478,7 @@ func clampByte(v float64) uint8 {
 	if v >= 255 {
 		return 255
 	}
-	return uint8(math.Round(v))
+	return uint8(v + 0.5)
 }
 
 func nrgbaToPremultipliedRGBA(dst *image.RGBA, src *image.NRGBA) {
@@ -443,6 +556,12 @@ type NormalSprite struct {
 	valid    bool
 	gpuCache gpuNormalSpriteCache
 	gpuBufs  normalShaderUniformBufs
+
+	decodedNormalSrc   *image.NRGBA
+	decodedNormalRect  image.Rectangle
+	decodedDiffRect    image.Rectangle
+	decodedNormals     []float64
+	decodedNormalsOk   bool
 }
 
 // NewNormalSprite returns a NormalSprite with a default LightZ of 32.
@@ -468,7 +587,61 @@ func (ns *NormalSprite) Invalidate() {
 	if ns != nil {
 		ns.valid = false
 		ns.gpuCache.dirty = true
+		ns.decodedNormalsOk = false
 	}
+}
+
+func (ns *NormalSprite) ensureDecodedNormals(rect image.Rectangle) []float64 {
+	if ns.NormalMap == nil {
+		return nil
+	}
+	nmRect := ns.NormalMap.Bounds()
+	w, h := rect.Dx(), rect.Dy()
+	need := w * h * 3
+	if ns.decodedNormalsOk && ns.decodedNormalSrc == ns.NormalMap && ns.decodedNormalRect == nmRect && ns.decodedDiffRect == rect && len(ns.decodedNormals) == need {
+		return ns.decodedNormals
+	}
+	if cap(ns.decodedNormals) < need {
+		ns.decodedNormals = make([]float64, need)
+	} else {
+		ns.decodedNormals = ns.decodedNormals[:need]
+	}
+	nmPix := ns.NormalMap.Pix
+	nmStride := ns.NormalMap.Stride
+	out := ns.decodedNormals
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		relY := y - rect.Min.Y
+		rowOff := relY * w * 3
+		nmYValid := y >= nmRect.Min.Y && y < nmRect.Max.Y
+		nmRow := (y - nmRect.Min.Y) * nmStride
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			k := rowOff + (x-rect.Min.X)*3
+			nx, ny, nz := 0.0, 0.0, 1.0
+			if nmYValid && x >= nmRect.Min.X && x < nmRect.Max.X {
+				ni := nmRow + (x-nmRect.Min.X)*4
+				nx = float64(nmPix[ni+0])*(2.0/255.0) - 1.0
+				ny = float64(nmPix[ni+1])*(2.0/255.0) - 1.0
+				nz = float64(nmPix[ni+2])*(2.0/255.0) - 1.0
+				nLen := math.Sqrt(nx*nx + ny*ny + nz*nz)
+				if nLen > 1e-6 {
+					inv := 1.0 / nLen
+					nx *= inv
+					ny *= inv
+					nz *= inv
+				} else {
+					nx, ny, nz = 0, 0, 1
+				}
+			}
+			out[k+0] = nx
+			out[k+1] = ny
+			out[k+2] = nz
+		}
+	}
+	ns.decodedNormalSrc = ns.NormalMap
+	ns.decodedNormalRect = nmRect
+	ns.decodedDiffRect = rect
+	ns.decodedNormalsOk = true
+	return ns.decodedNormals
 }
 
 // Shaded returns the most recently computed straight-alpha CPU shaded image, or
@@ -512,7 +685,7 @@ func (ns *NormalSprite) ImageSource(scene *Scene) core.ImageSource {
 			dirLights = scene.DirectionalLights
 			occluders = scene.shadowOccluders()
 		}
-		shadeNormalMapInto(ns.shaded, ns.Diffuse, ns.NormalMap, ns.X, ns.Y, ambient, lights, dirLights, ns.LightZ, occluders, ns.effectiveItemMask())
+		shadeNormalMapWithNormals(ns.shaded, ns.Diffuse, ns.NormalMap, ns.ensureDecodedNormals(rect), ns.X, ns.Y, ambient, lights, dirLights, ns.LightZ, occluders, ns.effectiveItemMask())
 		nrgbaToPremultipliedRGBA(ns.pixels, ns.shaded)
 		ns.version++
 		ns.lastKey = key
@@ -606,64 +779,129 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 		lightMask: ns.LightMask,
 	}
 	if scene != nil {
+		itemMask := ns.effectiveItemMask()
+		sx0, sy0 := float64(ns.X), float64(ns.Y)
+		sx1, sy1 := sx0+float64(r.Dx()), sy0+float64(r.Dy())
+		finiteSprite := isFinite32(ns.X) && isFinite32(ns.Y)
+
 		key.ambient = scene.Ambient
-		key.lightCount = len(scene.Lights)
-		key.dirLightCount = len(scene.DirectionalLights)
-		key.occluderCount = len(scene.shadowOccluders())
 		mix32(uint32(scene.Ambient))
-		for _, l := range scene.Lights {
-			if l == nil {
-				mix32(0)
-				continue
+
+		var anyLightShadow, anyDirShadow bool
+		var allShadowMasksZero bool
+		var shadowMaskUnion uint32
+		sMinX, sMinY := sx0, sy0
+		sMaxX, sMaxY := sx1, sy1
+
+		if finiteSprite {
+			for _, l := range scene.Lights {
+				if l == nil || !l.Enabled || !isFinite32(l.X) || !isFinite32(l.Y) ||
+					!isFinite32(l.Radius) || !isFinite32(l.Intensity) || l.Radius <= 0 || l.Intensity <= 0 {
+					continue
+				}
+				if !itemMatchesMask(itemMask, l.ItemMask) {
+					continue
+				}
+				if uint32(l.Color)&0xff == 0 {
+					continue
+				}
+				lx, ly, rad := float64(l.X), float64(l.Y), float64(l.Radius)
+				if lx+rad < sx0 || lx-rad > sx1 || ly+rad < sy0 || ly-rad > sy1 {
+					continue
+				}
+				key.lightCount++
+				mixF32(l.X)
+				mixF32(l.Y)
+				mixF32(l.Radius)
+				mix32(uint32(l.Color))
+				mixF32(l.Intensity)
+				mixF32(l.Falloff)
+				mixF32(l.ConeAngle)
+				mixF32(l.ConeSpread)
+				mixBool(l.CastShadows)
+				mix32(uint32(l.Blend))
+				mixF32(l.ShadowSoftness)
+				mixF32(l.Height)
+				mix32(l.ShadowMask)
+				if l.CastShadows {
+					anyLightShadow = true
+					if l.ShadowMask == 0 {
+						allShadowMasksZero = true
+					} else {
+						shadowMaskUnion |= l.ShadowMask
+					}
+					var pad float64
+					if isFinite32(l.ShadowSoftness) && l.ShadowSoftness > 0 {
+						pad = float64(l.ShadowSoftness)
+					}
+					if lx-pad < sMinX {
+						sMinX = lx - pad
+					}
+					if lx+pad > sMaxX {
+						sMaxX = lx + pad
+					}
+					if ly-pad < sMinY {
+						sMinY = ly - pad
+					}
+					if ly+pad > sMaxY {
+						sMaxY = ly + pad
+					}
+				}
 			}
-			mix32(1)
-			mixF32(l.X)
-			mixF32(l.Y)
-			mixF32(l.Radius)
-			mix32(uint32(l.Color))
-			mixF32(l.Intensity)
-			mixF32(l.Falloff)
-			mixF32(l.ConeAngle)
-			mixF32(l.ConeSpread)
-			mixBool(l.CastShadows)
-			mixBool(l.Enabled)
-			mix32(uint32(l.Blend))
-			mixF32(l.ShadowSoftness)
-			mixF32(l.Height)
-			mix32(l.ItemMask)
-			mix32(l.ShadowMask)
-		}
-		for _, dl := range scene.DirectionalLights {
-			if dl == nil {
-				mix32(0)
-				continue
+			for _, dl := range scene.DirectionalLights {
+				if dl == nil || dl.Disabled || !isFinite32(dl.Energy) || dl.Energy <= 0 || !isFinite32(dl.Angle) {
+					continue
+				}
+				if !itemMatchesMask(itemMask, dl.ItemMask) {
+					continue
+				}
+				if uint32(dl.Color)&0xff == 0 {
+					continue
+				}
+				key.dirLightCount++
+				mixF32(dl.Angle)
+				mix32(uint32(dl.Color))
+				mixF32(dl.Energy)
+				mixF32(dl.MaxDistance)
+				mix32(uint32(dl.Blend))
+				mixBool(dl.CastShadows)
+				mixF32(dl.ShadowSoftness)
+				mixF32(dl.Height)
+				mix32(dl.ShadowMask)
+				if dl.CastShadows {
+					anyDirShadow = true
+					if dl.ShadowMask == 0 {
+						allShadowMasksZero = true
+					} else {
+						shadowMaskUnion |= dl.ShadowMask
+					}
+				}
 			}
-			mix32(1)
-			mixF32(dl.Angle)
-			mix32(uint32(dl.Color))
-			mixF32(dl.Energy)
-			mixF32(dl.MaxDistance)
-			mix32(uint32(dl.Blend))
-			mixBool(dl.CastShadows)
-			mixF32(dl.ShadowSoftness)
-			mixF32(dl.Height)
-			mix32(dl.ItemMask)
-			mix32(dl.ShadowMask)
-			mixBool(dl.Disabled)
-		}
-		for _, occ := range scene.shadowOccluders() {
-			mix32(occ.LightMask)
-			mix32(uint32(len(occ.Vertices)))
-			for _, pt := range occ.Vertices {
-				mixF32(float32(pt.X))
-				mixF32(float32(pt.Y))
-			}
-			mix32(uint32(len(occ.Segments)))
-			for _, seg := range occ.Segments {
-				mixF32(float32(seg.A.X))
-				mixF32(float32(seg.A.Y))
-				mixF32(float32(seg.B.X))
-				mixF32(float32(seg.B.Y))
+			if anyLightShadow || anyDirShadow {
+				for _, occ := range scene.shadowOccluders() {
+					if !allShadowMasksZero && !occluderMatchesMask(occ.LightMask, shadowMaskUnion) {
+						continue
+					}
+					if !anyDirShadow {
+						if !occluderOverlapsBox(occ, sMinX, sMinY, sMaxX, sMaxY) {
+							continue
+						}
+					}
+					key.occluderCount++
+					mix32(occ.LightMask)
+					mix32(uint32(len(occ.Vertices)))
+					for _, pt := range occ.Vertices {
+						mixF32(float32(pt.X))
+						mixF32(float32(pt.Y))
+					}
+					mix32(uint32(len(occ.Segments)))
+					for _, seg := range occ.Segments {
+						mixF32(float32(seg.A.X))
+						mixF32(float32(seg.A.Y))
+						mixF32(float32(seg.B.X))
+						mixF32(float32(seg.B.Y))
+					}
+				}
 			}
 		}
 	}

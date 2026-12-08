@@ -164,6 +164,148 @@ func appendOccluderSegmentsForMask(dst []seg64, occluders []Occluder, shadowMask
 	return dst
 }
 
+func appendOccluderSegmentsForMaskInBox(dst []seg64, occluders []Occluder, shadowMask uint32, minX, minY, maxX, maxY float64) []seg64 {
+	for _, occ := range occluders {
+		if !occluderMatchesMask(occ.LightMask, shadowMask) {
+			continue
+		}
+		n := len(occ.Vertices)
+		if n == 2 {
+			a, b := occ.Vertices[0], occ.Vertices[1]
+			if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok &&
+				!(s.maxX < minX || s.minX > maxX || s.maxY < minY || s.minY > maxY) {
+				dst = append(dst, s)
+			}
+		} else if n >= 3 {
+			for i := range n {
+				a := occ.Vertices[i]
+				b := occ.Vertices[(i+1)%n]
+				if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok &&
+					!(s.maxX < minX || s.minX > maxX || s.maxY < minY || s.minY > maxY) {
+					dst = append(dst, s)
+				}
+			}
+		}
+		for _, seg := range occ.Segments {
+			if s, ok := makeSeg64(float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y)); ok &&
+				!(s.maxX < minX || s.minX > maxX || s.maxY < minY || s.minY > maxY) {
+				dst = append(dst, s)
+			}
+		}
+	}
+	return dst
+}
+
+func appendOccluderSegmentsForDirCorridor(dst []seg64, occluders []Occluder, shadowMask uint32, sx0, sy0, sx1, sy1, rx, ry, maxDist float64) []seg64 {
+	// Project sprite AABB onto forward ray axis (rx, ry) and perpendicular axis (-ry, rx).
+	// A segment can only intersect a ray from inside [sx0,sx1]x[sy0,sy1] along (rx, ry)
+	// if its perpendicular interval overlaps the sprite's and its max forward projection
+	// reaches at least the sprite's min forward projection (and min forward <= maxF + maxDist).
+	px, py := -ry, rx
+	c0f := sx0*rx + sy0*ry
+	c1f := sx1*rx + sy0*ry
+	c2f := sx0*rx + sy1*ry
+	c3f := sx1*rx + sy1*ry
+	minF := min(min(c0f, c1f), min(c2f, c3f)) - 1e-6
+	maxF := max(max(c0f, c1f), max(c2f, c3f)) + 1e-6
+
+	c0p := sx0*px + sy0*py
+	c1p := sx1*px + sy0*py
+	c2p := sx0*px + sy1*py
+	c3p := sx1*px + sy1*py
+	minP := min(min(c0p, c1p), min(c2p, c3p)) - 1e-6
+	maxP := max(max(c0p, c1p), max(c2p, c3p)) + 1e-6
+
+	hasMaxDist := maxDist > 0
+	maxFReach := maxF + maxDist
+
+	inCorridor := func(s seg64) bool {
+		af := s.ax*rx + s.ay*ry
+		bf := s.bx*rx + s.by*ry
+		if max(af, bf) < minF {
+			return false
+		}
+		if hasMaxDist && min(af, bf) > maxFReach {
+			return false
+		}
+		ap := s.ax*px + s.ay*py
+		bp := s.bx*px + s.by*py
+		if max(ap, bp) < minP || min(ap, bp) > maxP {
+			return false
+		}
+		return true
+	}
+
+	for _, occ := range occluders {
+		if !occluderMatchesMask(occ.LightMask, shadowMask) {
+			continue
+		}
+		n := len(occ.Vertices)
+		if n == 2 {
+			a, b := occ.Vertices[0], occ.Vertices[1]
+			if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok && inCorridor(s) {
+				dst = append(dst, s)
+			}
+		} else if n >= 3 {
+			for i := range n {
+				a := occ.Vertices[i]
+				b := occ.Vertices[(i+1)%n]
+				if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok && inCorridor(s) {
+					dst = append(dst, s)
+				}
+			}
+		}
+		for _, seg := range occ.Segments {
+			if s, ok := makeSeg64(float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y)); ok && inCorridor(s) {
+				dst = append(dst, s)
+			}
+		}
+	}
+	return dst
+}
+
+func occluderOverlapsBox(occ Occluder, minX, minY, maxX, maxY float64) bool {
+	n := len(occ.Vertices)
+	if n >= 2 {
+		vMinX, vMaxX := math.Inf(1), math.Inf(-1)
+		vMinY, vMaxY := math.Inf(1), math.Inf(-1)
+		for _, pt := range occ.Vertices {
+			px, py := float64(pt.X), float64(pt.Y)
+			if px < vMinX {
+				vMinX = px
+			}
+			if px > vMaxX {
+				vMaxX = px
+			}
+			if py < vMinY {
+				vMinY = py
+			}
+			if py > vMaxY {
+				vMaxY = py
+			}
+		}
+		if !(vMaxX < minX || vMinX > maxX || vMaxY < minY || vMinY > maxY) {
+			return true
+		}
+	}
+	for _, seg := range occ.Segments {
+		ax, ay := float64(seg.A.X), float64(seg.A.Y)
+		bx, by := float64(seg.B.X), float64(seg.B.Y)
+		sMinX, sMaxX := ax, bx
+		if sMinX > sMaxX {
+			sMinX, sMaxX = sMaxX, sMinX
+		}
+		sMinY, sMaxY := ay, by
+		if sMinY > sMaxY {
+			sMinY, sMaxY = sMaxY, sMinY
+		}
+		if !(sMaxX < minX || sMinX > maxX || sMaxY < minY || sMinY > maxY) {
+			return true
+		}
+	}
+	return false
+}
+
 func filterOccludersByMask(occluders []Occluder, shadowMask uint32) []Occluder {
 	if shadowMask == 0 || len(occluders) == 0 {
 		return occluders
@@ -202,7 +344,8 @@ func VisibilityPolygon(origin core.Point, radius float32, occluders []Occluder) 
 	minY, maxY := oy-r, oy+r
 
 	// Start with the four bounding-box boundary edges around origin ± radius.
-	var segs []seg64
+	var segBuf [32]seg64
+	segs := segBuf[:0]
 	bboxSegs := [4][4]float64{
 		{minX, minY, maxX, minY},
 		{maxX, minY, maxX, maxY},
@@ -215,20 +358,15 @@ func VisibilityPolygon(origin core.Point, radius float32, occluders []Occluder) 
 		}
 	}
 
-	// Collect occluder segments that overlap the light's bounding box.
-	allOcc := appendOccluderSegments(nil, occluders)
+	// Collect occluder segments that overlap the light's bounding box directly without intermediate slice.
 	occStart := len(segs)
-	for _, s := range allOcc {
-		if s.maxX < minX || s.minX > maxX || s.maxY < minY || s.minY > maxY {
-			continue
-		}
-		segs = append(segs, s)
-	}
+	segs = appendOccluderSegmentsForMaskInBox(segs, occluders, 0, minX, minY, maxX, maxY)
 
 	// Gather critical ray angles to bounding-box corners, occluder endpoints
 	// inside the bounding box, and segment intersections.
 	const rayEps = 1e-5
-	angles := make([]float64, 0, len(segs)*6+12)
+	var angleBuf [128]float64
+	angles := angleBuf[:0]
 	addPoint := func(px, py float64) {
 		dx, dy := px-ox, py-oy
 		if dx*dx+dy*dy < 1e-18 {
@@ -278,7 +416,8 @@ func VisibilityPolygon(origin core.Point, radius float32, occluders []Occluder) 
 	}
 
 	type pt64 struct{ x, y float64 }
-	hits := make([]pt64, 0, len(uniqueAngles))
+	var hitBuf [128]pt64
+	hits := hitBuf[:0]
 	for _, a := range uniqueAngles {
 		dy, dx := math.Sincos(a)
 		bestT := math.Inf(1)
@@ -298,26 +437,39 @@ func VisibilityPolygon(origin core.Point, radius float32, occluders []Occluder) 
 
 	scale := math.Max(1.0, r)
 	dupEps := scale * 1e-8
+	dupEpsSq := dupEps * dupEps
 	colEps := scale * 1e-5
 
-	// Step 1: Drop exact/near-identical consecutive points.
-	dedup := make([]pt64, 0, len(hits))
+	// Step 1: Drop exact/near-identical consecutive points in place.
+	dedup := hits[:0]
 	for _, p := range hits {
-		if len(dedup) == 0 || math.Hypot(p.x-dedup[len(dedup)-1].x, p.y-dedup[len(dedup)-1].y) > dupEps {
+		if len(dedup) == 0 {
+			dedup = append(dedup, p)
+			continue
+		}
+		dx := p.x - dedup[len(dedup)-1].x
+		dy := p.y - dedup[len(dedup)-1].y
+		if dx*dx+dy*dy > dupEpsSq {
 			dedup = append(dedup, p)
 		}
 	}
-	for len(dedup) > 1 && math.Hypot(dedup[0].x-dedup[len(dedup)-1].x, dedup[0].y-dedup[len(dedup)-1].y) <= dupEps {
+	for len(dedup) > 1 {
+		dx := dedup[0].x - dedup[len(dedup)-1].x
+		dy := dedup[0].y - dedup[len(dedup)-1].y
+		if dx*dx+dy*dy > dupEpsSq {
+			break
+		}
 		dedup = dedup[:len(dedup)-1]
 	}
 
-	// Step 2: Prune collinear intermediate vertices cyclically so exact corner
-	// vertices are preserved and grazing rays along flat walls collapse cleanly.
+	// Step 2: Prune collinear intermediate vertices cyclically using ping-pong buffers.
 	pruned := dedup
+	var altBuf [128]pt64
+	next := altBuf[:0]
 	changed := true
 	for changed && len(pruned) > 3 {
 		changed = false
-		next := make([]pt64, 0, len(pruned))
+		next = next[:0]
 		n := len(pruned)
 		for i := range n {
 			var prev pt64
@@ -342,17 +494,20 @@ func VisibilityPolygon(origin core.Point, radius float32, occluders []Occluder) 
 		if len(next) < 3 {
 			break
 		}
-		pruned = next
+		pruned, next = next, pruned
 	}
 
 	// Step 3: Drop any remaining tightly coincident vertices.
 	mergeEps := scale * 1e-6
+	mergeEpsSq := mergeEps * mergeEps
 	out := make([]core.Point, 0, len(pruned))
 	for _, p := range pruned {
 		pt := core.Point{X: core.Points(p.x), Y: core.Points(p.y)}
 		if len(out) > 0 {
 			last := out[len(out)-1]
-			if math.Hypot(float64(pt.X-last.X), float64(pt.Y-last.Y)) <= mergeEps {
+			dx := float64(pt.X - last.X)
+			dy := float64(pt.Y - last.Y)
+			if dx*dx+dy*dy <= mergeEpsSq {
 				continue
 			}
 		}
@@ -360,7 +515,9 @@ func VisibilityPolygon(origin core.Point, radius float32, occluders []Occluder) 
 	}
 	if len(out) > 1 {
 		first, last := out[0], out[len(out)-1]
-		if math.Hypot(float64(first.X-last.X), float64(first.Y-last.Y)) <= mergeEps {
+		dx := float64(first.X - last.X)
+		dy := float64(first.Y - last.Y)
+		if dx*dx+dy*dy <= mergeEpsSq {
 			out = out[:len(out)-1]
 		}
 	}
@@ -405,9 +562,13 @@ func visibleSegments(ox, oy, tx, ty float64, segs []seg64) bool {
 		if math.Abs(denom) <= 1e-12 {
 			continue
 		}
-		t := (vx*sy - vy*sx) / denom
-		u := (vx*dy - vy*dx) / denom
-		if t > 1e-6 && t < 1-1e-6 && u >= -1e-6 && u <= 1+1e-6 {
+		invDenom := 1.0 / denom
+		t := (vx*sy - vy*sx) * invDenom
+		if t <= 1e-6 || t >= 1-1e-6 {
+			continue
+		}
+		u := (vx*dy - vy*dx) * invDenom
+		if u >= -1e-6 && u <= 1+1e-6 {
 			return false
 		}
 	}
@@ -509,9 +670,13 @@ func raySegmentIntersect(ox, oy, dx, dy float64, s seg64) (float64, bool) {
 	vx, vy := s.ax-ox, s.ay-oy
 	denom := dx*sy - dy*sx
 	if math.Abs(denom) > 1e-12 {
-		t := (vx*sy - vy*sx) / denom
-		u := (vx*dy - vy*dx) / denom
-		if t >= -1e-9 && u >= -1e-11 && u <= 1+1e-11 {
+		invDenom := 1.0 / denom
+		t := (vx*sy - vy*sx) * invDenom
+		if t < -1e-9 {
+			return 0, false
+		}
+		u := (vx*dy - vy*dx) * invDenom
+		if u >= -1e-11 && u <= 1+1e-11 {
 			if t < 0 {
 				t = 0
 			}
@@ -540,10 +705,14 @@ func segmentIntersection(a, b seg64) (float64, float64, bool) {
 	if math.Abs(denom) <= 1e-12 {
 		return 0, 0, false
 	}
+	invDenom := 1.0 / denom
 	vx, vy := b.ax-a.ax, b.ay-a.ay
-	t := (vx*dby - vy*dbx) / denom
-	u := (vx*day - vy*dax) / denom
-	if t >= -1e-9 && t <= 1+1e-9 && u >= -1e-9 && u <= 1+1e-9 {
+	t := (vx*dby - vy*dbx) * invDenom
+	if t < -1e-9 || t > 1+1e-9 {
+		return 0, 0, false
+	}
+	u := (vx*day - vy*dax) * invDenom
+	if u >= -1e-9 && u <= 1+1e-9 {
 		return a.ax + t*dax, a.ay + t*day, true
 	}
 	return 0, 0, false
@@ -551,13 +720,13 @@ func segmentIntersection(a, b seg64) (float64, float64, bool) {
 
 func isCollinearBetween(ax, ay, bx, by, cx, cy, eps float64) bool {
 	acx, acy := cx-ax, cy-ay
-	acLen := math.Hypot(acx, acy)
+	acLen := math.Sqrt(acx*acx + acy*acy)
 	if acLen <= eps {
 		return true
 	}
 	// Perpendicular distance from B to line AC.
 	cross := math.Abs((bx-ax)*acy - (by-ay)*acx)
-	if cross/acLen > eps {
+	if cross > eps*acLen {
 		return false
 	}
 	// Ensure B lies between A and C (not a reversal/spike).

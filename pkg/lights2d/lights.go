@@ -1354,19 +1354,35 @@ func lightGradientScaled(l *Light, scale float64) *core.CanvasGradient {
 // Stop alphas are quantized cumulatively to 8-bit steps so summing any prefix of
 // wedges stays within 0.5/255 of the target smoothstep intensity without losing
 // dim tails or prematurely clamping intensities above 1.
-func spotlightDeltaGradient(l *Light, wPrev, wNext, scale float64) *core.CanvasGradient {
-	_, _, _, la := l.Color.Components()
-	if la <= 0 || scale <= 0 || wNext <= wPrev {
+func spotlightRadialValues(la, intensity, scale, falloff float64) [len(spotlightRadialOffsets)]float64 {
+	var rad [len(spotlightRadialOffsets)]float64
+	base := la * intensity * scale
+	for i, off := range spotlightRadialOffsets {
+		if off < 1.0 {
+			u := 1.0 - float64(off)
+			switch falloff {
+			case 2.0:
+				rad[i] = base * u * u
+			case 1.0:
+				rad[i] = base * u
+			default:
+				rad[i] = base * math.Pow(u, falloff)
+			}
+		}
+	}
+	return rad
+}
+
+func spotlightDeltaGradient(l *Light, rad *[len(spotlightRadialOffsets)]float64, rgb uint32, wPrev, wNext float64) *core.CanvasGradient {
+	if wNext <= wPrev {
 		return nil
 	}
-	rgb := uint32(l.Color) >> 8
-	falloff := l.effectiveFalloff()
-	stops := make([]core.GradientStop, len(spotlightRadialOffsets))
+	var stopsArr [len(spotlightRadialOffsets)]core.GradientStop
 	anyNonZero := false
 	for i, off := range spotlightRadialOffsets {
 		var qDelta uint32
 		if off < 1.0 {
-			radial := la * float64(l.Intensity) * scale * math.Pow(1-float64(off), falloff)
+			radial := rad[i]
 			qPrev := uint32(clamp01(radial*wPrev)*255 + 0.5)
 			qNext := uint32(clamp01(radial*wNext)*255 + 0.5)
 			if qNext > qPrev {
@@ -1374,7 +1390,7 @@ func spotlightDeltaGradient(l *Light, wPrev, wNext, scale float64) *core.CanvasG
 				anyNonZero = true
 			}
 		}
-		stops[i] = core.GradientStop{
+		stopsArr[i] = core.GradientStop{
 			Offset: off,
 			Color:  core.Color(rgb<<8 | qDelta),
 		}
@@ -1382,25 +1398,22 @@ func spotlightDeltaGradient(l *Light, wPrev, wNext, scale float64) *core.CanvasG
 	if !anyNonZero {
 		return nil
 	}
-	return core.CanvasRadial(l.X, l.Y, 0, l.X, l.Y, l.Radius, stops...)
+	return core.CanvasRadial(l.X, l.Y, 0, l.X, l.Y, l.Radius, stopsArr[:]...)
 }
 
 // spotlightOverGradient builds one concentric wedge gradient whose telescoping
 // source-over composition transitions cumulative alpha from T(wPrev) to T(wNext):
 // a = (T_next - T_prev) / (1 - T_prev).
-func spotlightOverGradient(l *Light, wPrev, wNext, scale float64) *core.CanvasGradient {
-	_, _, _, la := l.Color.Components()
-	if la <= 0 || scale <= 0 || wNext <= wPrev {
+func spotlightOverGradient(l *Light, rad *[len(spotlightRadialOffsets)]float64, rgb uint32, wPrev, wNext float64) *core.CanvasGradient {
+	if wNext <= wPrev {
 		return nil
 	}
-	rgb := uint32(l.Color) >> 8
-	falloff := l.effectiveFalloff()
-	stops := make([]core.GradientStop, len(spotlightRadialOffsets))
+	var stopsArr [len(spotlightRadialOffsets)]core.GradientStop
 	anyNonZero := false
 	for i, off := range spotlightRadialOffsets {
 		var alpha float64
 		if off < 1.0 {
-			radial := la * float64(l.Intensity) * scale * math.Pow(1-float64(off), falloff)
+			radial := rad[i]
 			tPrev := clamp01(radial * wPrev)
 			tNext := clamp01(radial * wNext)
 			if tNext > tPrev && tPrev < 1.0 {
@@ -1411,7 +1424,7 @@ func spotlightOverGradient(l *Light, wPrev, wNext, scale float64) *core.CanvasGr
 		if c&0xff != 0 {
 			anyNonZero = true
 		}
-		stops[i] = core.GradientStop{
+		stopsArr[i] = core.GradientStop{
 			Offset: off,
 			Color:  c,
 		}
@@ -1419,24 +1432,23 @@ func spotlightOverGradient(l *Light, wPrev, wNext, scale float64) *core.CanvasGr
 	if !anyNonZero {
 		return nil
 	}
-	return core.CanvasRadial(l.X, l.Y, 0, l.X, l.Y, l.Radius, stops...)
+	return core.CanvasRadial(l.X, l.Y, 0, l.X, l.Y, l.Radius, stopsArr[:]...)
 }
 
 // spotlightScreenGradient builds one concentric wedge gradient whose telescoping
 // screen composition transitions each channel from L_c*T(wPrev) to L_c*T(wNext):
 // src_c = L_c*(T_next - T_prev) / (1 - L_c*T_prev).
-func spotlightScreenGradient(l *Light, wPrev, wNext, scale float64) *core.CanvasGradient {
-	lr, lg, lb, la := l.Color.Components()
-	if la <= 0 || scale <= 0 || wNext <= wPrev {
+func spotlightScreenGradient(l *Light, rad *[len(spotlightRadialOffsets)]float64, lr, lg, lb float64, wPrev, wNext float64) *core.CanvasGradient {
+	if wNext <= wPrev {
 		return nil
 	}
-	falloff := l.effectiveFalloff()
-	stops := make([]core.GradientStop, len(spotlightRadialOffsets))
+	var stopsArr [len(spotlightRadialOffsets)]core.GradientStop
 	anyNonZero := false
+	baseColor := core.Color(uint32(l.Color) &^ 0xff)
 	for i, off := range spotlightRadialOffsets {
-		c := core.Color(uint32(l.Color) &^ 0xff)
+		c := baseColor
 		if off < 1.0 {
-			radial := la * float64(l.Intensity) * scale * math.Pow(1-float64(off), falloff)
+			radial := rad[i]
 			tPrev := clamp01(radial * wPrev)
 			tNext := clamp01(radial * wNext)
 			if tNext > tPrev {
@@ -1462,7 +1474,7 @@ func spotlightScreenGradient(l *Light, wPrev, wNext, scale float64) *core.Canvas
 				}
 			}
 		}
-		stops[i] = core.GradientStop{
+		stopsArr[i] = core.GradientStop{
 			Offset: off,
 			Color:  c,
 		}
@@ -1470,7 +1482,7 @@ func spotlightScreenGradient(l *Light, wPrev, wNext, scale float64) *core.Canvas
 	if !anyNonZero {
 		return nil
 	}
-	return core.CanvasRadial(l.X, l.Y, 0, l.X, l.Y, l.Radius, stops...)
+	return core.CanvasRadial(l.X, l.Y, 0, l.X, l.Y, l.Radius, stopsArr[:]...)
 }
 
 // drawSpotlightScaled renders a directional spotlight as spotlightBands concentric
@@ -1479,6 +1491,12 @@ func spotlightScreenGradient(l *Light, wPrev, wNext, scale float64) *core.Canvas
 // mode uses its telescoping per-wedge gradient so the combined result matches
 // a single smoothstep-modulated light pass.
 func drawSpotlightScaled(d *core.Drawing, l *Light, comp core.CompositeOp, scale float64) {
+	lr, lg, lb, la := l.Color.Components()
+	if la <= 0 || scale <= 0 {
+		return
+	}
+	rgb := uint32(l.Color) >> 8
+	rad := spotlightRadialValues(la, float64(l.Intensity), scale, l.effectiveFalloff())
 	half := l.ConeSpread * 0.5
 	invN := 1.0 / float64(spotlightBands)
 	for i := range spotlightBands {
@@ -1487,11 +1505,11 @@ func drawSpotlightScaled(d *core.Drawing, l *Light, comp core.CompositeOp, scale
 		var grad *core.CanvasGradient
 		switch comp {
 		case core.CompositeLighter:
-			grad = spotlightDeltaGradient(l, wPrev, wNext, scale)
+			grad = spotlightDeltaGradient(l, &rad, rgb, wPrev, wNext)
 		case core.CompositeScreen:
-			grad = spotlightScreenGradient(l, wPrev, wNext, scale)
+			grad = spotlightScreenGradient(l, &rad, lr, lg, lb, wPrev, wNext)
 		default:
-			grad = spotlightOverGradient(l, wPrev, wNext, scale)
+			grad = spotlightOverGradient(l, &rad, rgb, wPrev, wNext)
 		}
 		if grad == nil {
 			continue
