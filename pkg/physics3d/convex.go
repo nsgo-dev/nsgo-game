@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 )
@@ -344,121 +345,242 @@ func buildHull(pts []dv, maxV int) (*hullGeom, error) {
 		return nil, fmt.Errorf("%w: the points are coplanar", ErrDegenerateHull)
 	}
 
-	q := &quickhull{pts: pts, tol: tol, edge: make(map[[2]int]int)}
+	qh := acquireQuickhull(pts, tol)
+	defer releaseQuickhull(qh)
 	if pn.dot(pts[i3].sub(pts[i0])) > 0 {
 		i1, i2 = i2, i1
 	}
-	q.addFace(i0, i1, i2)
-	q.addFace(i0, i3, i1)
-	q.addFace(i1, i3, i2)
-	q.addFace(i2, i3, i0)
+	qh.addFace(i0, i1, i2)
+	qh.addFace(i0, i3, i1)
+	qh.addFace(i1, i3, i2)
+	qh.addFace(i2, i3, i0)
 	nverts := 4
-	isVert := map[int]bool{i0: true, i1: true, i2: true, i3: true}
-	var free []int
+	isVert := qh.isVert
+	isVert[i0] = true
+	isVert[i1] = true
+	isVert[i2] = true
+	isVert[i3] = true
+	free := qh.orphans[:0]
 	for i := range pts {
 		if !isVert[i] {
 			free = append(free, i)
 		}
 	}
-	q.assign(free, 0)
+	qh.orphans = free
+	qh.assign(free, 0)
 
 	// A point within the tolerance of every plane can still lie past a knife-thin edge of a flat hull, and such a point was dropped as inside. Once no outside point is left, every point is checked against the finished faces again, and any found outside goes back in, until none is.
 	for range 8 {
 		for nverts < maxV {
-			fi, eye := q.furthest()
+			fi, eye := qh.furthest()
 			if eye < 0 {
 				break
 			}
-			q.addPoint(fi, eye)
+			qh.addPoint(fi, eye)
 			isVert[eye] = true
 			nverts++
 		}
 		if nverts >= maxV {
 			break
 		}
-		var missed []int
+		missed := qh.orphans[:0]
 		for i := range pts {
 			if !isVert[i] {
 				missed = append(missed, i)
 			}
 		}
-		before := q.outsideCount()
-		q.assign(missed, 0)
-		if q.outsideCount() == before {
+		qh.orphans = missed
+		before := qh.outsideCount
+		qh.assign(missed, 0)
+		if qh.outsideCount == before {
 			break
 		}
 	}
-	return q.finish()
+	return qh.finish()
 }
 
-// quickhull is the working state of buildHull: triangles with their outside sets and a map from directed edge to the face that owns it (looked up, never iterated).
+// quickhull is the working state of buildHull: triangles with intrusive outside
+// point lists, cached furthest point per face, and a directed-edge map.
 type quickhull struct {
-	pts   []dv
-	tol   float64
-	faces []qhFace
-	edge  map[[2]int]int
+	pts          []dv
+	tol          float64
+	faces        []qhFace
+	aliveFaces   []int
+	edge         map[[2]int]int
+	isVert       []bool
+	ptNext       []int
+	outsideCount int
+
+	visible  []int
+	faceSeen []uint32
+	seenGen  uint32
+	horizon  [][2]int
+	orphans  []int
 }
 
 type qhFace struct {
 	v       [3]int
 	n       dv
 	d       float64
-	outside []int
+	head    int // intrusive linked list head into quickhull.ptNext (-1 if empty)
+	tail    int
+	maxPt   int
+	maxDist float64
 	alive   bool
+}
+
+var quickhullPool = sync.Pool{
+	New: func() any {
+		return &quickhull{
+			faces:      make([]qhFace, 0, 256),
+			aliveFaces: make([]int, 0, 128),
+			edge:       make(map[[2]int]int, 512),
+			visible:    make([]int, 0, 64),
+			horizon:    make([][2]int, 0, 64),
+			orphans:    make([]int, 0, 256),
+		}
+	},
+}
+
+func acquireQuickhull(pts []dv, tol float64) *quickhull {
+	q := quickhullPool.Get().(*quickhull)
+	q.pts = pts
+	q.tol = tol
+	q.faces = q.faces[:0]
+	q.aliveFaces = q.aliveFaces[:0]
+	clear(q.edge)
+	q.outsideCount = 0
+	if cap(q.isVert) < len(pts) {
+		q.isVert = make([]bool, len(pts))
+	} else {
+		q.isVert = q.isVert[:len(pts)]
+		clear(q.isVert)
+	}
+	if cap(q.ptNext) < len(pts) {
+		q.ptNext = make([]int, len(pts))
+	} else {
+		q.ptNext = q.ptNext[:len(pts)]
+	}
+	return q
+}
+
+func releaseQuickhull(q *quickhull) {
+	q.pts = nil
+	quickhullPool.Put(q)
 }
 
 func (q *quickhull) addFace(a, b, c int) int {
 	n := q.pts[b].sub(q.pts[a]).cross(q.pts[c].sub(q.pts[a])).norm()
 	fi := len(q.faces)
-	q.faces = append(q.faces, qhFace{v: [3]int{a, b, c}, n: n, d: n.dot(q.pts[a]), alive: true})
+	q.faces = append(q.faces, qhFace{
+		v:     [3]int{a, b, c},
+		n:     n,
+		d:     n.dot(q.pts[a]),
+		head:  -1,
+		tail:  -1,
+		maxPt: -1,
+		alive: true,
+	})
+	q.aliveFaces = append(q.aliveFaces, fi)
 	q.edge[[2]int{a, b}] = fi
 	q.edge[[2]int{b, c}] = fi
 	q.edge[[2]int{c, a}] = fi
 	return fi
 }
 
-func (q *quickhull) dist(fi, p int) float64 {
-	f := &q.faces[fi]
-	return f.n.dot(q.pts[p]) - f.d
-}
-
 // assign gives each point to the first live face it lies outside of, trying the faces from index from on first (the ones just made) and then the older ones; points outside none are inside the hull and dropped. An orphan of a removed face can lie outside only a face that stayed, so the older faces are tried too.
 func (q *quickhull) assign(points []int, from int) {
+	faces := q.faces
+	pts := q.pts
+	tol := q.tol
+	ptNext := q.ptNext
+	// Compact dead entries out of aliveFaces while finding the split point for >= from.
+	write := 0
+	split := -1
+	for _, fi := range q.aliveFaces {
+		if !faces[fi].alive {
+			continue
+		}
+		if split < 0 && fi >= from {
+			split = write
+		}
+		q.aliveFaces[write] = fi
+		write++
+	}
+	q.aliveFaces = q.aliveFaces[:write]
+	if write == 0 {
+		return
+	}
+	if split < 0 {
+		split = 0
+	}
+	alive := q.aliveFaces
+
 	for _, p := range points {
-		for k := range q.faces {
-			fi := (from + k) % len(q.faces)
-			if q.faces[fi].alive && q.dist(fi, p) > q.tol {
-				q.faces[fi].outside = append(q.faces[fi].outside, p)
+		pt := pts[p]
+		assigned := false
+		for k := split; k < write; k++ {
+			fi := alive[k]
+			f := &faces[fi]
+			d := f.n.x*pt.x + f.n.y*pt.y + f.n.z*pt.z - f.d
+			if d > tol {
+				ptNext[p] = -1
+				if f.head < 0 {
+					f.head = p
+					f.tail = p
+				} else {
+					ptNext[f.tail] = p
+					f.tail = p
+				}
+				if d > f.maxDist || (d == f.maxDist && (f.maxPt < 0 || p < f.maxPt)) {
+					f.maxDist = d
+					f.maxPt = p
+				}
+				q.outsideCount++
+				assigned = true
+				break
+			}
+		}
+		if assigned {
+			continue
+		}
+		for k := 0; k < split; k++ {
+			fi := alive[k]
+			f := &faces[fi]
+			d := f.n.x*pt.x + f.n.y*pt.y + f.n.z*pt.z - f.d
+			if d > tol {
+				ptNext[p] = -1
+				if f.head < 0 {
+					f.head = p
+					f.tail = p
+				} else {
+					ptNext[f.tail] = p
+					f.tail = p
+				}
+				if d > f.maxDist || (d == f.maxDist && (f.maxPt < 0 || p < f.maxPt)) {
+					f.maxDist = d
+					f.maxPt = p
+				}
+				q.outsideCount++
 				break
 			}
 		}
 	}
 }
 
-// outsideCount returns how many points are waiting outside a live face.
-func (q *quickhull) outsideCount() int {
-	n := 0
-	for fi := range q.faces {
-		if q.faces[fi].alive {
-			n += len(q.faces[fi].outside)
-		}
-	}
-	return n
-}
-
 // furthest returns the face and point with the largest distance outside the hull, the lowest point index on ties, or -1 when every point is inside.
 func (q *quickhull) furthest() (int, int) {
 	bf, bp, bd := -1, -1, 0.0
-	for fi := range q.faces {
-		f := &q.faces[fi]
-		if !f.alive {
+	faces := q.faces
+	for _, fi := range q.aliveFaces {
+		f := &faces[fi]
+		if !f.alive || f.maxPt < 0 {
 			continue
 		}
-		for _, p := range f.outside {
-			d := q.dist(fi, p)
-			if d > bd || (d == bd && bp >= 0 && p < bp) {
-				bf, bp, bd = fi, p, d
-			}
+		d := f.maxDist
+		p := f.maxPt
+		if d > bd || (d == bd && bp >= 0 && p < bp) {
+			bf, bp, bd = fi, p, d
 		}
 	}
 	return bf, bp
@@ -466,36 +588,62 @@ func (q *quickhull) furthest() (int, int) {
 
 // addPoint adds eye, which lies outside face fi, to the hull: it removes the faces eye sees or lies on, connected to fi, and fans new faces from the horizon to eye.
 func (q *quickhull) addPoint(fi, eye int) {
-	visible := []int{fi}
-	seen := map[int]bool{fi: true}
-	var horizon [][2]int
+	if cap(q.faceSeen) < len(q.faces) {
+		q.faceSeen = make([]uint32, max(len(q.faces)*2, 64))
+		q.seenGen = 0
+	} else if len(q.faceSeen) < len(q.faces) {
+		q.faceSeen = q.faceSeen[:len(q.faces)]
+	}
+	q.seenGen++
+	if q.seenGen == 0 {
+		clear(q.faceSeen)
+		q.seenGen = 1
+	}
+	gen := q.seenGen
+	faceSeen := q.faceSeen
+
+	visible := append(q.visible[:0], fi)
+	faceSeen[fi] = gen
+	horizon := q.horizon[:0]
+	eyePt := q.pts[eye]
+	negEps := -q.tol * 1e-6
+
 	for i := 0; i < len(visible); i++ {
 		f := q.faces[visible[i]]
 		for e := range 3 {
 			a, b := f.v[e], f.v[(e+1)%3]
 			nb := q.edge[[2]int{b, a}]
-			if seen[nb] {
+			if faceSeen[nb] == gen {
 				continue
 			}
+			nf := &q.faces[nb]
 			// A neighbour goes when eye is outside it at all, not only by the tolerance: kept, a face eye is slightly outside of would fold the hull inward at the horizon, which a thin new face can magnify into a large dent. A face whose plane eye lies on, to rounding, goes too, or eye in line with one of its edges would make a face of zero area.
-			if q.dist(nb, eye) > -q.tol*1e-6 {
-				seen[nb] = true
+			if nf.n.x*eyePt.x+nf.n.y*eyePt.y+nf.n.z*eyePt.z-nf.d > negEps {
+				faceSeen[nb] = gen
 				visible = append(visible, nb)
 				continue
 			}
 			horizon = append(horizon, [2]int{a, b})
 		}
 	}
-	var orphans []int
+	q.visible = visible
+	q.horizon = horizon
+
+	orphans := q.orphans[:0]
+	ptNext := q.ptNext
 	for _, vi := range visible {
 		f := &q.faces[vi]
 		f.alive = false
-		for _, p := range f.outside {
+		for p := f.head; p >= 0; p = ptNext[p] {
+			q.outsideCount--
 			if p != eye {
 				orphans = append(orphans, p)
 			}
 		}
-		f.outside = nil
+		f.head = -1
+		f.tail = -1
+		f.maxPt = -1
+		f.maxDist = 0
 		for e := range 3 {
 			k := [2]int{f.v[e], f.v[(e+1)%3]}
 			if q.edge[k] == vi {
@@ -503,6 +651,8 @@ func (q *quickhull) addPoint(fi, eye int) {
 			}
 		}
 	}
+	q.orphans = orphans
+
 	first := len(q.faces)
 	// Fan in horizon order so the new faces are created deterministically.
 	for _, e := range horizon {

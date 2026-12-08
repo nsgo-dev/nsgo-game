@@ -1,8 +1,119 @@
 package voxel
 
 import (
+	"bytes"
+	"sync"
+
 	"github.com/nsgo-dev/game/pkg/math3d"
 )
+
+type lightEditSnap struct {
+	cc         ChunkCoord
+	ch         *Chunk
+	allDefault bool
+	orig       []uint8
+}
+
+var lightSnapPool = sync.Pool{}
+
+func acquireLightSnap(n int) []uint8 {
+	if v := lightSnapPool.Get(); v != nil {
+		if b := v.([]uint8); cap(b) >= n {
+			return b[:n]
+		}
+	}
+	return make([]uint8, n)
+}
+
+func releaseLightSnap(b []uint8) {
+	if b != nil {
+		lightSnapPool.Put(b)
+	}
+}
+
+func (w *World) resetEditSnaps() {
+	for i := range w.editSnaps {
+		releaseLightSnap(w.editSnaps[i].orig)
+		w.editSnaps[i] = lightEditSnap{}
+	}
+	w.editSnaps = w.editSnaps[:0]
+	if len(w.editSnapIdx) > 0 {
+		clear(w.editSnapIdx)
+	}
+}
+
+func (w *World) invalidateLightCache() {
+	w.lightCacheOK = false
+	w.lightCacheCh = nil
+	w.lightCacheAl = nil
+}
+
+func (w *World) lookupLightChunk(cc ChunkCoord) (*Chunk, *airLightChunk) {
+	if w.lightCacheOK && w.lightCacheCC == cc {
+		return w.lightCacheCh, w.lightCacheAl
+	}
+	ch := w.chunks[cc]
+	var al *airLightChunk
+	if ch == nil {
+		al = w.airLight[cc]
+	}
+	w.lightCacheOK = true
+	w.lightCacheCC = cc
+	w.lightCacheCh = ch
+	w.lightCacheAl = al
+	return ch, al
+}
+
+func (w *World) recordChunkSnap(cc ChunkCoord, ch *Chunk, al *airLightChunk) {
+	// Fast check against the most recently touched chunk (almost always a hit during BFS).
+	snaps := w.editSnaps
+	if n := len(snaps); n > 0 {
+		if snaps[n-1].cc == cc {
+			return
+		}
+		if n <= 8 {
+			for i := 0; i < n-1; i++ {
+				if snaps[i].cc == cc {
+					return
+				}
+			}
+		} else {
+			if _, ok := w.editSnapIdx[cc]; ok {
+				return
+			}
+		}
+	}
+	var snap lightEditSnap
+	snap.cc = cc
+	snap.ch = ch
+	var src []uint8
+	if ch != nil {
+		src = ch.light
+	} else if al != nil {
+		src = al.light
+	}
+	if src == nil {
+		snap.allDefault = true
+	} else {
+		buf := acquireLightSnap(len(src))
+		copy(buf, src)
+		snap.orig = buf
+	}
+	idx := len(w.editSnaps)
+	w.editSnaps = append(w.editSnaps, snap)
+	if len(w.editSnaps) > 8 {
+		if w.editSnapIdx == nil {
+			w.editSnapIdx = make(map[ChunkCoord]int, 16)
+		}
+		if len(w.editSnapIdx) == 0 {
+			for i, s := range w.editSnaps {
+				w.editSnapIdx[s.cc] = i
+			}
+		} else {
+			w.editSnapIdx[cc] = idx
+		}
+	}
+}
 
 const (
 	// defaultLightByte encodes unobstructed sky light (15) and zero block light (0).
@@ -24,7 +135,7 @@ type chunkColumn struct {
 }
 
 func newLightSlice(n int) []uint8 {
-	s := make([]uint8, n*n*n)
+	s := acquireLightSnap(n * n * n)
 	for i := range s {
 		s[i] = defaultLightByte
 	}
@@ -161,10 +272,11 @@ func (w *World) lightByteAt(pos BlockCoord) uint8 {
 func (w *World) lightByteRaw(pos BlockCoord) uint8 {
 	cc, lx, ly, lz := w.BlockToChunk(pos)
 	idx := (ly*w.chunkSize+lz)*w.chunkSize + lx
-	if ch := w.chunks[cc]; ch != nil {
+	ch, al := w.lookupLightChunk(cc)
+	if ch != nil {
 		return ch.light[idx]
 	}
-	if al := w.airLight[cc]; al != nil {
+	if al != nil {
 		return al.light[idx]
 	}
 	return defaultLightByte
@@ -181,11 +293,11 @@ func (w *World) blockLightRaw(pos BlockCoord) uint8 {
 func (w *World) setLightByteRaw(pos BlockCoord, val uint8) {
 	cc, lx, ly, lz := w.BlockToChunk(pos)
 	idx := (ly*w.chunkSize+lz)*w.chunkSize + lx
-	if ch := w.chunks[cc]; ch != nil {
+	ch, al := w.lookupLightChunk(cc)
+	if ch != nil {
 		ch.light[idx] = val
 		return
 	}
-	al := w.airLight[cc]
 	if al == nil {
 		if val == defaultLightByte {
 			return
@@ -194,6 +306,9 @@ func (w *World) setLightByteRaw(pos BlockCoord, val uint8) {
 			light: newLightSlice(w.chunkSize),
 		}
 		w.airLight[cc] = al
+		if w.lightCacheOK && w.lightCacheCC == cc {
+			w.lightCacheAl = al
+		}
 	}
 	old := al.light[idx]
 	if old == val {
@@ -207,41 +322,78 @@ func (w *World) setLightByteRaw(pos BlockCoord, val uint8) {
 	al.light[idx] = val
 	if al.nonDefault == 0 {
 		delete(w.airLight, cc)
+		releaseLightSnap(al.light)
+		al.light = nil
+		if w.lightCacheOK && w.lightCacheCC == cc {
+			w.lightCacheAl = nil
+		}
 	}
 }
 
 func (w *World) setSkyTracked(pos BlockCoord, sky uint8) {
-	old := w.lightByteRaw(pos)
+	cc, lx, ly, lz := w.BlockToChunk(pos)
+	idx := (ly*w.chunkSize+lz)*w.chunkSize + lx
+	ch, al := w.lookupLightChunk(cc)
+	var old uint8
+	if ch != nil {
+		old = ch.light[idx]
+	} else if al != nil {
+		old = al.light[idx]
+	} else {
+		old = defaultLightByte
+	}
 	nw := (sky << 4) | (old & 0x0F)
 	if old == nw {
 		return
 	}
-	if _, seen := w.origLight[pos]; !seen {
-		w.origLight[pos] = old
+	w.recordChunkSnap(cc, ch, al)
+	if ch != nil {
+		ch.light[idx] = nw
+		return
 	}
 	w.setLightByteRaw(pos, nw)
 }
 
 func (w *World) setBlockLightTracked(pos BlockCoord, blk uint8) {
-	old := w.lightByteRaw(pos)
+	cc, lx, ly, lz := w.BlockToChunk(pos)
+	idx := (ly*w.chunkSize+lz)*w.chunkSize + lx
+	ch, al := w.lookupLightChunk(cc)
+	var old uint8
+	if ch != nil {
+		old = ch.light[idx]
+	} else if al != nil {
+		old = al.light[idx]
+	} else {
+		old = defaultLightByte
+	}
 	nw := (old & 0xF0) | (blk & 0x0F)
 	if old == nw {
 		return
 	}
-	if _, seen := w.origLight[pos]; !seen {
-		w.origLight[pos] = old
+	w.recordChunkSnap(cc, ch, al)
+	if ch != nil {
+		ch.light[idx] = nw
+		return
 	}
 	w.setLightByteRaw(pos, nw)
 }
 
 func (w *World) blockOpacityAt(pos BlockCoord) uint8 {
-	id := w.Block(pos)
-	return w.registry.LightOpacity(id)
+	cc, lx, ly, lz := w.BlockToChunk(pos)
+	ch, _ := w.lookupLightChunk(cc)
+	if ch == nil {
+		return 0
+	}
+	return w.registry.LightOpacity(ch.blocks[(ly*w.chunkSize+lz)*w.chunkSize+lx])
 }
 
 func (w *World) blockEmissiveAt(pos BlockCoord) uint8 {
-	id := w.Block(pos)
-	return w.registry.Emissive(id)
+	cc, lx, ly, lz := w.BlockToChunk(pos)
+	ch, _ := w.lookupLightChunk(cc)
+	if ch == nil {
+		return 0
+	}
+	return w.registry.Emissive(ch.blocks[(ly*w.chunkSize+lz)*w.chunkSize+lx])
 }
 
 // RecomputeLight recomputes sky light and block light across the entire world
@@ -549,9 +701,8 @@ func (w *World) updateLightOnEdit(pos BlockCoord, oldID, newID BlockID, skyMinCh
 		return
 	}
 
-	if w.origLight == nil {
-		w.origLight = make(map[BlockCoord]uint8, 64)
-	}
+	w.invalidateLightCache()
+	w.resetEditSnaps()
 
 	// 1. Incremental block light update.
 	if oldOp != newOp || oldEm != newEm {
@@ -588,15 +739,148 @@ func (w *World) updateLightOnEdit(pos BlockCoord, oldID, newID BlockID, skyMinCh
 }
 
 func (w *World) flushTrackedLightDirty() {
-	if len(w.origLight) == 0 {
+	if len(w.editSnaps) == 0 {
 		return
 	}
-	for pos, orig := range w.origLight {
-		if w.lightByteRaw(pos) != orig {
-			w.markLightAffectedChunks(pos)
+	n := w.chunkSize
+	n2 := n * n
+	for i := range w.editSnaps {
+		snap := &w.editSnaps[i]
+		var cur []uint8
+		if snap.ch != nil {
+			cur = snap.ch.light
+		} else if al := w.airLight[snap.cc]; al != nil {
+			cur = al.light
+		}
+
+		changed := false
+		if snap.allDefault {
+			if cur != nil {
+				for _, v := range cur {
+					if v != defaultLightByte {
+						changed = true
+						break
+					}
+				}
+			}
+		} else if cur == nil {
+			for _, v := range snap.orig {
+				if v != defaultLightByte {
+					changed = true
+					break
+				}
+			}
+		} else {
+			changed = !bytes.Equal(snap.orig, cur)
+		}
+		if !changed {
+			continue
+		}
+
+		if snap.ch != nil && snap.ch.nonAir > 0 {
+			w.markDirtyChunk(snap.ch)
+		}
+
+		// Collect the 26 possible neighbor chunk offsets affected by changed border voxels.
+		var nbMask uint32
+		checkVoxel := func(lx, ly, lz int) {
+			idx := ly*n2 + lz*n + lx
+			var origVal, curVal uint8
+			if snap.allDefault {
+				origVal = defaultLightByte
+			} else {
+				origVal = snap.orig[idx]
+			}
+			if cur == nil {
+				curVal = defaultLightByte
+			} else {
+				curVal = cur[idx]
+			}
+			if origVal == curVal {
+				return
+			}
+			var dx, dy, dz int
+			if lx == 0 {
+				dx = -1
+			} else if lx == n-1 {
+				dx = 1
+			}
+			if ly == 0 {
+				dy = -1
+			} else if ly == n-1 {
+				dy = 1
+			}
+			if lz == 0 {
+				dz = -1
+			} else if lz == n-1 {
+				dz = 1
+			}
+			oxs := [2]int{0, dx}
+			oys := [2]int{0, dy}
+			ozs := [2]int{0, dz}
+			nx, ny, nz := 1, 1, 1
+			if dx != 0 {
+				nx = 2
+			}
+			if dy != 0 {
+				ny = 2
+			}
+			if dz != 0 {
+				nz = 2
+			}
+			for ix := range nx {
+				for iy := range ny {
+					for iz := range nz {
+						if ix == 0 && iy == 0 && iz == 0 {
+							continue
+						}
+						bit := (oxs[ix]+1)*9 + (oys[iy]+1)*3 + (ozs[iz] + 1)
+						nbMask |= 1 << uint(bit)
+					}
+				}
+			}
+		}
+
+		// Scan only the 6 boundary faces (instead of all n^3 voxels).
+		for a := range n {
+			for b := range n {
+				checkVoxel(0, a, b)
+				checkVoxel(n-1, a, b)
+			}
+		}
+		for a := 1; a < n-1; a++ {
+			for b := range n {
+				checkVoxel(a, 0, b)
+				checkVoxel(a, n-1, b)
+			}
+		}
+		for a := 1; a < n-1; a++ {
+			for b := 1; b < n-1; b++ {
+				checkVoxel(a, b, 0)
+				checkVoxel(a, b, n-1)
+			}
+		}
+
+		if nbMask != 0 {
+			for dx := -1; dx <= 1; dx++ {
+				for dy := -1; dy <= 1; dy++ {
+					for dz := -1; dz <= 1; dz++ {
+						if dx == 0 && dy == 0 && dz == 0 {
+							continue
+						}
+						bit := (dx+1)*9 + (dy+1)*3 + (dz + 1)
+						if nbMask&(1<<uint(bit)) != 0 {
+							ncc := ChunkCoord{X: snap.cc.X + dx, Y: snap.cc.Y + dy, Z: snap.cc.Z + dz}
+							if nch := w.chunks[ncc]; nch != nil && nch.nonAir > 0 {
+								w.markDirtyChunk(nch)
+							}
+						}
+					}
+				}
+			}
 		}
 	}
-	clear(w.origLight)
+	w.resetEditSnaps()
 }
 
 func (w *World) updateBlockLightOnEdit(pos BlockCoord, oldOp, newOp, oldEm, newEm uint8) {

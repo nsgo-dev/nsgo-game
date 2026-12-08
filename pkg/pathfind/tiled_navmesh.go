@@ -3152,6 +3152,39 @@ func (tm *TiledNavMesh) FindPathWithFilterAndOptions(start, goal core.Point, fil
 	return res
 }
 
+type visitedPortal2D struct {
+	slotID    int32
+	portalIdx int32
+	parent    int
+	gScore    float64
+	fScore    float64
+	entryPt   vec2
+	apex      vec2
+	apexG     float64
+	fLeft     vec2
+	fRight    vec2
+	areaCost  float64
+	closed    bool
+}
+
+type tiledSearchScratch2D struct {
+	nodes       []visitedPortal2D
+	heapPos     []int
+	portalToIdx map[uint64]int
+	open        []tiledAStarNode2D
+}
+
+var tiledSearchPool2D = sync.Pool{
+	New: func() any {
+		return &tiledSearchScratch2D{
+			nodes:       make([]visitedPortal2D, 0, 128),
+			heapPos:     make([]int, 0, 128),
+			portalToIdx: make(map[uint64]int, 128),
+			open:        make([]tiledAStarNode2D, 0, 128),
+		}
+	},
+}
+
 func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, opts PathOptions, needFinalPath bool) (TiledNavPathResult, []tiledPortal2D, vec2) {
 	var res TiledNavPathResult
 	if tm == nil || len(tm.tiles) == 0 {
@@ -3173,9 +3206,23 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 		return res, nil, vec2{}
 	}
 
-	goalSet := make(map[polyLoc2D]bool, len(goalLocs))
-	for _, gl := range goalLocs {
-		goalSet[gl] = true
+	var goalSet map[polyLoc2D]bool
+	if len(goalLocs) > 4 {
+		goalSet = make(map[polyLoc2D]bool, len(goalLocs))
+		for _, gl := range goalLocs {
+			goalSet[gl] = true
+		}
+	}
+	isGoalLoc := func(loc polyLoc2D) bool {
+		if goalSet != nil {
+			return goalSet[loc]
+		}
+		for _, gl := range goalLocs {
+			if gl == loc {
+				return true
+			}
+		}
+		return false
 	}
 
 	minCost := minFilterCost(filter)
@@ -3186,7 +3233,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 	directCost := math.Inf(1)
 	var directLoc polyLoc2D
 	for _, sl := range startLocs {
-		if goalSet[sl] {
+		if isGoalLoc(sl) {
 			if vequal(sVec, gVec) {
 				slot := tm.slots[sl.slot]
 				ref := NavPolyRef{Tile: slot.coord, Poly: sl.poly, Salt: slot.salt}
@@ -3219,24 +3266,19 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 
 	// Sparse portal-graph A* state (index 0 is the virtual goal node) with
 	// per-node funnel tracking so subdivided tile borders never distort path costs.
-	type visitedPortal struct {
-		slotID    int32
-		portalIdx int32
-		parent    int
-		gScore    float64
-		fScore    float64
-		entryPt   vec2
-		apex      vec2
-		apexG     float64
-		fLeft     vec2
-		fRight    vec2
-		areaCost  float64
-		closed    bool
-	}
-	nodes := []visitedPortal{{slotID: -1, portalIdx: -1, parent: -1, gScore: math.Inf(1), fScore: math.Inf(1)}}
-	heapPos := []int{-1}
-	portalToIdx := make(map[uint64]int, 64)
-	open := make([]tiledAStarNode2D, 0, 64)
+	sc := tiledSearchPool2D.Get().(*tiledSearchScratch2D)
+	nodes := append(sc.nodes[:0], visitedPortal2D{slotID: -1, portalIdx: -1, parent: -1, gScore: math.Inf(1), fScore: math.Inf(1)})
+	heapPos := append(sc.heapPos[:0], -1)
+	portalToIdx := sc.portalToIdx
+	clear(portalToIdx)
+	open := sc.open[:0]
+	defer func() {
+		sc.nodes = nodes[:0]
+		sc.heapPos = heapPos[:0]
+		clear(portalToIdx)
+		sc.open = open[:0]
+		tiledSearchPool2D.Put(sc)
+	}()
 
 	portalKey := func(slotID, pid int32) uint64 {
 		return (uint64(uint32(slotID)) << 32) | uint64(uint32(pid))
@@ -3254,7 +3296,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 			if !exists {
 				idx = len(nodes)
 				portalToIdx[key] = idx
-				nodes = append(nodes, visitedPortal{
+				nodes = append(nodes, visitedPortal2D{
 					slotID:    slotID,
 					portalIdx: pid,
 					parent:    parent,
@@ -3415,7 +3457,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal core.Point, filter NavFilter, op
 		}
 
 		toLoc := polyLoc2D{slot: tp.toSlot, poly: tp.toPoly}
-		if goalSet[toLoc] {
+		if isGoalLoc(toLoc) {
 			var ng float64
 			if math.Abs(toCost-vp.areaCost) <= 1e-12 {
 				ng = funnelPointDist2D(vp.apex, vp.fLeft, vp.fRight, gVec, vp.apexG, toCost)

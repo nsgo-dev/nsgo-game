@@ -193,7 +193,12 @@ type World struct {
 	lightAddQ     []BlockCoord
 	lightRemQ     []lightRemNode
 	lightSeed     []BlockCoord
-	origLight     map[BlockCoord]uint8
+	editSnaps     []lightEditSnap
+	editSnapIdx   map[ChunkCoord]int
+	lightCacheOK  bool
+	lightCacheCC  ChunkCoord
+	lightCacheCh  *Chunk
+	lightCacheAl  *airLightChunk
 	nextWatcherID uint64
 	solidWatchers []solidWatcher
 }
@@ -374,6 +379,7 @@ func (w *World) SetBlock(pos BlockCoord, id BlockID) bool {
 			delete(w.airLight, cc)
 		}
 		w.chunks[cc] = ch
+		w.invalidateLightCache()
 	}
 	idx := ch.index(lx, ly, lz)
 	oldID := ch.blocks[idx]
@@ -714,6 +720,7 @@ func (w *World) PruneEmptyChunks() int {
 				}
 			}
 			delete(w.chunks, cc)
+			w.invalidateLightCache()
 			pruned++
 		}
 	}
@@ -744,7 +751,10 @@ func (w *World) Clear() {
 	clear(w.chunks)
 	clear(w.airLight)
 	clear(w.dirty)
-	clear(w.origLight)
+	w.resetEditSnaps()
+	w.lightCacheOK = false
+	w.lightCacheCh = nil
+	w.lightCacheAl = nil
 	w.hasMinChunkY = false
 	w.minChunkY = 0
 	for _, sw := range w.solidWatchers {

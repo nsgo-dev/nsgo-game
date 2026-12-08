@@ -2749,6 +2749,40 @@ func (tm *TiledNavMesh) FindPathWithFilterAndOptions(start, goal math3d.Vec3, fi
 	return res
 }
 
+type visitedLink3D struct {
+	slotID   int32
+	linkIdx  int32
+	parent   int
+	gScore   float64
+	fScore   float64
+	entryPt  math3d.Vec3
+	apex     math3d.Vec3
+	apexG    float64
+	fLeft    math3d.Vec3
+	fRight   math3d.Vec3
+	areaCost float64
+	plane    plane3D
+	closed   bool
+}
+
+type tiledSearchScratch3D struct {
+	nodes     []visitedLink3D
+	heapPos   []int
+	linkToIdx map[uint64]int
+	open      []tiledAStarNode3D
+}
+
+var tiledSearchPool3D = sync.Pool{
+	New: func() any {
+		return &tiledSearchScratch3D{
+			nodes:     make([]visitedLink3D, 0, 128),
+			heapPos:   make([]int, 0, 128),
+			linkToIdx: make(map[uint64]int, 128),
+			open:      make([]tiledAStarNode3D, 0, 128),
+		}
+	},
+}
+
 func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, opts pathfind.PathOptions, needFinalPath bool) (TiledNavPathResult, []tiledLink3D, math3d.Vec3) {
 	var res TiledNavPathResult
 	if tm == nil || len(tm.tiles) == 0 || !isFiniteVec3(start) || !isFiniteVec3(goal) {
@@ -2769,9 +2803,23 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 		return res, nil, math3d.Vec3{}
 	}
 
-	goalSet := make(map[polyLoc3D]bool, len(goalLocs))
-	for _, gl := range goalLocs {
-		goalSet[gl] = true
+	var goalSet map[polyLoc3D]bool
+	if len(goalLocs) > 4 {
+		goalSet = make(map[polyLoc3D]bool, len(goalLocs))
+		for _, gl := range goalLocs {
+			goalSet[gl] = true
+		}
+	}
+	isGoalLoc := func(loc polyLoc3D) bool {
+		if goalSet != nil {
+			return goalSet[loc]
+		}
+		for _, gl := range goalLocs {
+			if gl == loc {
+				return true
+			}
+		}
+		return false
 	}
 
 	minCost := minFilterCost3D(filter)
@@ -2781,7 +2829,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 	var directLoc polyLoc3D
 	if hasGoal {
 		for _, sl := range startLocs {
-			if goalSet[sl] {
+			if isGoalLoc(sl) {
 				if start.ApproxEqual(goal, 1e-5) {
 					slot := tm.slots[sl.slot]
 					ref := NavPolyRef{Tile: slot.coord, Poly: sl.poly, Salt: slot.salt}
@@ -2813,25 +2861,19 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 		}
 	}
 
-	type visitedLink struct {
-		slotID   int32
-		linkIdx  int32
-		parent   int
-		gScore   float64
-		fScore   float64
-		entryPt  math3d.Vec3
-		apex     math3d.Vec3
-		apexG    float64
-		fLeft    math3d.Vec3
-		fRight   math3d.Vec3
-		areaCost float64
-		plane    plane3D
-		closed   bool
-	}
-	nodes := []visitedLink{{slotID: -1, linkIdx: -1, parent: -1, gScore: math.Inf(1), fScore: math.Inf(1)}}
-	heapPos := []int{-1}
-	linkToIdx := make(map[uint64]int, 64)
-	open := make([]tiledAStarNode3D, 0, 64)
+	sc := tiledSearchPool3D.Get().(*tiledSearchScratch3D)
+	nodes := append(sc.nodes[:0], visitedLink3D{slotID: -1, linkIdx: -1, parent: -1, gScore: math.Inf(1), fScore: math.Inf(1)})
+	heapPos := append(sc.heapPos[:0], -1)
+	linkToIdx := sc.linkToIdx
+	clear(linkToIdx)
+	open := sc.open[:0]
+	defer func() {
+		sc.nodes = nodes[:0]
+		sc.heapPos = heapPos[:0]
+		clear(linkToIdx)
+		sc.open = open[:0]
+		tiledSearchPool3D.Put(sc)
+	}()
 
 	linkKey := func(slotID, lid int32) uint64 {
 		return (uint64(uint32(slotID)) << 32) | uint64(uint32(lid))
@@ -2850,7 +2892,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 			if !exists {
 				idx = len(nodes)
 				linkToIdx[key] = idx
-				nodes = append(nodes, visitedLink{
+				nodes = append(nodes, visitedLink3D{
 					slotID:   slotID,
 					linkIdx:  lid,
 					parent:   parent,
@@ -2995,7 +3037,7 @@ func (tm *TiledNavMesh) findPathRaw(start, goal math3d.Vec3, filter NavFilter, o
 		}
 
 		toLoc := polyLoc3D{slot: tl.toSlot, poly: tl.toPoly}
-		if goalSet[toLoc] {
+		if isGoalLoc(toLoc) {
 			var ng float64
 			if sameFunnel {
 				ng = funnelPointDist3D(vl.apex, vl.fLeft, vl.fRight, goal, vl.apexG, toCost)

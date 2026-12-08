@@ -391,6 +391,7 @@ func FromDoc(doc *WorldDoc) (*World, error) {
 		}
 		if ch.nonAir > 0 {
 			w.chunks[cc] = ch
+			w.invalidateLightCache()
 			w.markDirtyChunk(ch)
 		}
 	}
