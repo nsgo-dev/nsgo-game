@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/bits"
 	"slices"
+	"sync"
 )
 
 // Pure-Go RFC 8878 Zstandard frame decoder and ZLIB supercompression helper for KTX2 level payloads (SupercompressionZstandard = 2, SupercompressionZLIB = 3).
@@ -91,22 +92,25 @@ type zstdHuffTable struct {
 }
 
 var (
+	zstdPredefOnce    sync.Once
 	zstdPredefLLTable zstdFSETable
 	zstdPredefOFTable zstdFSETable
 	zstdPredefMLTable zstdFSETable
 )
 
-func init() {
-	var err error
-	if zstdPredefLLTable, err = buildFSETable(zstdPredefLL, 6); err != nil {
-		panic(err)
-	}
-	if zstdPredefOFTable, err = buildFSETable(zstdPredefOF, 5); err != nil {
-		panic(err)
-	}
-	if zstdPredefMLTable, err = buildFSETable(zstdPredefML, 6); err != nil {
-		panic(err)
-	}
+func ensureZstdPredefTables() {
+	zstdPredefOnce.Do(func() {
+		var err error
+		if zstdPredefLLTable, err = buildFSETable(zstdPredefLL, 6); err != nil {
+			panic(err)
+		}
+		if zstdPredefOFTable, err = buildFSETable(zstdPredefOF, 5); err != nil {
+			panic(err)
+		}
+		if zstdPredefMLTable, err = buildFSETable(zstdPredefML, 6); err != nil {
+			panic(err)
+		}
+	})
 }
 
 func buildFSETable(norm []int16, accLog uint8) (zstdFSETable, error) {
@@ -745,6 +749,7 @@ func (st *zstdFrameState) decodeBlock(block []byte, out []byte, maxOut uint64) (
 		return nil
 	}
 
+	ensureZstdPredefTables()
 	if err := loadTable(llMode, zstdPredefLLTable, 35, 9, &st.llTable, &st.hasLL); err != nil {
 		return nil, err
 	}

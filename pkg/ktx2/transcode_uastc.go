@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"math/bits"
+	"sync"
 )
 
 // Direct block-to-block transcoders from Khronos UASTC 4x4 to ASTC 4x4, BC7,
@@ -216,7 +217,13 @@ var (
 	}
 )
 
-func init() {
+var uastcTablesOnce sync.Once
+
+func ensureUASTCTables() {
+	uastcTablesOnce.Do(initUASTCTables)
+}
+
+func initUASTCTables() {
 	// Invert astcUnpackTrits using the smallest canonical 8-bit code for each 5-trit tuple
 	// so trailing zero trits always leave upper bits zero (required for partial BISE groups).
 	var seenT [243]bool
@@ -293,22 +300,29 @@ func init() {
 		}
 	}
 
-	// Build exact 0-error BC7 Mode 5 solid color table (index=1 -> weight 21/64).
-	for c := range 256 {
-		found := false
-		for e0 := range uint32(128) {
-			d0 := int(bc7Dequant(e0, 7))
-			for e1 := range uint32(128) {
-				d1 := int(bc7Dequant(e1, 7))
-				if ((43*d0 + 21*d1 + 32) >> 6) == c {
-					bc7Mode5Solid[c] = [2]uint8{uint8(e0), uint8(e1)}
-					found = true
+	// Build exact 0-error BC7 Mode 5 solid color table (index=1 -> weight 21/64)
+	// in a single O(128*128) pass, keeping the lexicographically first (e0, e1) per channel value.
+	var seenSolid [256]bool
+	var deq7 [128]int
+	for e := range uint32(128) {
+		deq7[e] = int(bc7Dequant(e, 7))
+	}
+	foundSolid := 0
+	for e0 := range 128 {
+		base := 43*deq7[e0] + 32
+		for e1 := range 128 {
+			c := (base + 21*deq7[e1]) >> 6
+			if !seenSolid[c] {
+				seenSolid[c] = true
+				bc7Mode5Solid[c] = [2]uint8{uint8(e0), uint8(e1)}
+				foundSolid++
+				if foundSolid == 256 {
 					break
 				}
 			}
-			if found {
-				break
-			}
+		}
+		if foundSolid == 256 {
+			break
 		}
 	}
 
@@ -386,6 +400,7 @@ func init() {
 
 // astcEncodeISE128 encodes vals into out starting at bitOffset using ASTC BISE.
 func astcEncodeISE128(out *bits128, bitOffset int, quant uint8, vals []uint8) {
+	ensureUASTCTables()
 	q := astcQuantTable[quant]
 	nbits := uint(q.bits)
 	pos := uint(bitOffset)
@@ -742,6 +757,7 @@ func writeASTCVoidExtent(dst []byte, r, g, b, a uint8) {
 }
 
 func transcodeUASTCBlockToASTC(src, dst []byte) {
+	ensureUASTCTables()
 	var p uastcParsed
 	if !parseUASTCBlock(src, &p) {
 		writeASTCVoidExtent(dst, 255, 0, 255, 255)
@@ -860,6 +876,7 @@ func transcodeUASTCBlockToASTC(src, dst []byte) {
 // --- UASTC -> BC7 (Direct multi-mode transcode: BC7 modes 1, 2, 3, 5, 6, 7) ---
 
 func writeBC7Mode5Solid(dst []byte, c [4]uint8) {
+	ensureUASTCTables()
 	rPair := bc7Mode5Solid[c[0]]
 	gPair := bc7Mode5Solid[c[1]]
 	bPair := bc7Mode5Solid[c[2]]
@@ -1190,6 +1207,7 @@ func writeBC7Mode7Direct(dst []byte, part uint16, ep [2][2][4]uint8, w [16]uint8
 }
 
 func transcodeUASTCBlockToBC7(src, dst []byte) {
+	ensureUASTCTables()
 	var p uastcParsed
 	if !parseUASTCBlock(src, &p) {
 		writeBC7Mode5Solid(dst, [4]uint8{255, 0, 255, 255})
@@ -2102,6 +2120,7 @@ func transcodeUASTCBlockToETC2RGBA(src, dst []byte, srgb bool) {
 // transcodeUASTCBlocksRange transcodes blocks [startBlock, endBlock) of a UASTC level
 // directly into dst (allocated for the full level in target format).
 func transcodeUASTCBlocksRange(src, dst []byte, target Format, startBlock, endBlock int, srgb, hasAlpha bool) {
+	ensureUASTCTables()
 	switch target {
 	case FormatASTC4x4:
 		for blk := startBlock; blk < endBlock; blk++ {

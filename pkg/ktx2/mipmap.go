@@ -4,19 +4,25 @@ import (
 	"image"
 	"image/draw"
 	"math"
+	"sync"
 )
 
-var srgbToLinearLUT [256]float64
+var (
+	srgbToLinearOnce sync.Once
+	srgbToLinearLUT  [256]float64
+)
 
-func init() {
-	for i := range 256 {
-		s := float64(i) / 255.0
-		if s <= 0.04045 {
-			srgbToLinearLUT[i] = s / 12.92
-		} else {
-			srgbToLinearLUT[i] = math.Pow((s+0.055)/1.055, 2.4)
+func ensureSRGBToLinearLUT() {
+	srgbToLinearOnce.Do(func() {
+		for i := range 256 {
+			s := float64(i) / 255.0
+			if s <= 0.04045 {
+				srgbToLinearLUT[i] = s / 12.92
+			} else {
+				srgbToLinearLUT[i] = math.Pow((s+0.055)/1.055, 2.4)
+			}
 		}
-	}
+	})
 }
 
 func linearToSRGBByte(v float64) uint8 {
@@ -101,6 +107,9 @@ func GenerateMipmaps(src image.Image, srgb bool) []*image.NRGBA {
 // downsampleBox downsamples src into dstW x dstH using an exact area-weighted box filter,
 // which reduces to a 2x2 average for even dimensions and preserves edge energy for odd sizes.
 func downsampleBox(src *image.NRGBA, dstW, dstH int, srgb bool) *image.NRGBA {
+	if srgb {
+		ensureSRGBToLinearLUT()
+	}
 	srcW := src.Bounds().Dx()
 	srcH := src.Bounds().Dy()
 	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))

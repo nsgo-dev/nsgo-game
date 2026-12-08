@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"sync"
 )
 
 // Direct block-to-block transcoders from BasisLZ/ETC1S to ETC2 RGB8, ETC2 RGBA8,
@@ -23,7 +24,16 @@ type etc1sEACEntry struct {
 
 var etc1sAlphaToEAC [32][8]etc1sEACEntry
 
-func init() {
+var etc1sTablesOnce sync.Once
+
+func ensureETC1STables() {
+	etc1sTablesOnce.Do(func() {
+		ensureUASTCTables()
+		initETC1STables()
+	})
+}
+
+func initETC1STables() {
 	// Basis selector -> Khronos ETC1 (msb<<1 | lsb):
 	// 0 (-large) -> 3 (msb=1, lsb=1)
 	// 1 (-small) -> 2 (msb=1, lsb=0)
@@ -130,6 +140,7 @@ type etc1sLevelBlocks struct {
 }
 
 func (t *Texture) decodeETC1SLevelBlocks(level int) (*etc1sLevelBlocks, error) {
+	ensureETC1STables()
 	gd := t.etc1s
 	if gd == nil {
 		var err error
@@ -671,6 +682,7 @@ func writeETC1SBlockToASTC(dst []byte, ep etc1sEndpoint, sel etc1sSelector, meta
 // transcodeETC1SBlocksRange transcodes blocks [startBlock, endBlock) of an ETC1S level
 // directly into dst (allocated for the full level in target format).
 func transcodeETC1SBlocksRange(lb *etc1sLevelBlocks, dst []byte, target Format, startBlock, endBlock int) {
+	ensureETC1STables()
 	gd := lb.gd
 	rgbBlocks := lb.rgbBlocks
 	alphaBlocks := lb.alphaBlocks
