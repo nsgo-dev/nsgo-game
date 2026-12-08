@@ -23,7 +23,7 @@ go run github.com/nsgo-dev/game/cmd/game@latest launcher
 
 ## 视图与工作流
 
-- **工作台（`home`）与项目详情（`project`）**：管理本地项目，检查 `game.yaml`、`nsgo.yaml`、`go.mod` 与 `go.work`，从 27 个模板创建新项目或导入已有目录，触发多平台构建、切换锁定引擎版本、发布版本，并直接打开场景编辑器。
+- **工作台（`home`）与项目 / 应用详情（`project`）**：统一管理 **NSGo Game 游戏项目**（`game.yaml` + `nsgo.yaml`）与独立 **NSGo App 应用**（仅含 `nsgo.yaml`）。支持按「全部 / 游戏 / NSGo App」筛选，自动解析 `game.yaml`、`nsgo.yaml`、`go.mod` 与 `go.work`，可从 27 个游戏模板或 7 个官方 `nsgo init` 应用模板（`go`、`desktop`、`notes`、`tabs`、`fetch`、`server-todolist`、`tsx`）新建项目，支持对 NSGo App 直接运行 `nsgo dev` / `nsgo check`、切换 `dev.target`（`native`/`web`/`ios_simulator`/`android`）、触发全平台构建、切换锁定引擎版本、发布游戏或打开场景编辑器。
 - **引擎（`engine`）**：跨已安装版本检查项目兼容性，为新项目设置默认引擎，添加本地构建，二次确认卸载未使用版本，管理目标平台模块，以及浏览 Stable、RC、Beta 与 Nightly 渠道。
 - **建模（`kiln`）**：在 21 节点大纲中浏览 Kiln `.scene.yaml` 结构并孤立查看对象，切换渲染 / 白模 / 法线 / 线框着色、场景相机 / 环绕视角与骨骼网格叠加，拖动 24 帧时间轴，一键修复 `kiln check` 阴影提示，查看 PBR 材质并运行输出管线（`gif`、`views`、`turntable`、`sheet`、`bake`、`gltf`）。
 - **示例（`demos`）**：按分类筛选内置示例（`Cave Run`、`CryptQuest`、`Starburst`、`SlideGem`、`Lantern 3D`、`Fountain`），运行交互预览并逐步阅读与离线文档联动的源码导读。

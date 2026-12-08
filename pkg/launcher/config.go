@@ -98,16 +98,22 @@ type SavedPlugin struct {
 type SavedProject struct {
 	// ID is the stable project identifier.
 	ID string `yaml:"id"`
+	// Kind distinguishes a game project ("game") from a standalone NSGo app ("app").
+	Kind ProjectKind `yaml:"kind,omitempty"`
+	// AppID is the reverse-DNS bundle identifier from nsgo.yaml (for example "dev.nsgo.notes").
+	AppID string `yaml:"appId,omitempty"`
 	// Name is the human-readable project name.
 	Name string `yaml:"name"`
 	// Path is the project directory path.
 	Path string `yaml:"path"`
 	// Engine is the locked NSGo engine version string.
 	Engine string `yaml:"engine"`
-	// SDK is the NSGo Game SDK version label.
+	// SDK is the NSGo Game SDK version label (empty for pure NSGo apps).
 	SDK string `yaml:"sdk,omitempty"`
-	// Version is the game's semantic version.
+	// Version is the project or app semantic version.
 	Version string `yaml:"version,omitempty"`
+	// DevTarget is the preferred `nsgo dev -target` value for NSGo apps.
+	DevTarget string `yaml:"devTarget,omitempty"`
 	// Repo is the repository slug or template origin.
 	Repo string `yaml:"repo,omitempty"`
 	// Targets lists the configured build targets for the project.
@@ -284,6 +290,12 @@ func ValidateConfig(cfg *Config) error {
 		if err := validatePlainText("engine", p.Engine); err != nil {
 			return loaderr.Errorf(prefix+".engine", "set the project's locked NSGo engine version", "launcher: config: %s: %w", prefix, err)
 		}
+		if p.Kind != "" && !p.Kind.Valid() {
+			return loaderr.Errorf(prefix+".kind", "set kind to game or app", "launcher: config: %s: unsupported kind %q", prefix, p.Kind)
+		}
+		if p.DevTarget != "" && !validDevTarget(p.DevTarget) {
+			return loaderr.Errorf(prefix+".devTarget", "set devTarget to native, web, ios, ios_simulator, or android", "launcher: config: %s: unsupported devTarget %q", prefix, p.DevTarget)
+		}
 		for j, tgt := range p.Targets {
 			if !validTarget(tgt) {
 				return loaderr.Errorf(fmt.Sprintf("%s.targets[%d]", prefix, j), "use one of mac, win, linux, web, android, or ios", "launcher: config: %s: unknown target %q", prefix, tgt)
@@ -376,6 +388,10 @@ func validTarget(t TargetPlatform) bool {
 	return slices.Contains([]TargetPlatform{
 		TargetMacOS, TargetWindows, TargetLinux, TargetWeb, TargetAndroid, TargetIOS,
 	}, t)
+}
+
+func validDevTarget(t string) bool {
+	return slices.Contains([]string{"native", "web", "ios", "ios_simulator", "android"}, t)
 }
 
 func validatePlainText(field, s string) error {

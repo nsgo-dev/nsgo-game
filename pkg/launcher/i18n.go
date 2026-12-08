@@ -10,6 +10,14 @@ func (l *Launcher) tr(zh, en string) string {
 	return zh
 }
 
+// trLocked returns the localized string when the caller already holds l.mu.
+func (l *Launcher) trLocked(zh, en string) string {
+	if l.cfg != nil && l.cfg.Language == LanguageEN {
+		return en
+	}
+	return zh
+}
+
 func (l *Launcher) viewTitle(v View) string {
 	switch v {
 	case ViewHome:

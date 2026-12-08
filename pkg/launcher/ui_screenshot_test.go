@@ -29,6 +29,8 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 			OpenURL:       func(string) error { return nil },
 			CopyClipboard: func(string) error { return nil },
 			OpenEditor:    func(string) error { return nil },
+			RunAppDev:     func(string, string, func(launcher.LogLevel, string)) error { return nil },
+			RunAppCheck:   func(string, func(launcher.LogLevel, string)) error { return nil },
 			LaunchGame:    func(launcher.LibraryGame) error { return nil },
 			RunDoctor: func(logf func(launcher.LogLevel, string)) error {
 				logf(launcher.LogInfo, "go1.27.4 ok")
@@ -46,11 +48,26 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	}))
 	app.Settle()
 
-	// 1. Home (Workspace)
+	// 1. Home (Workspace: All + NSGo App filter + NSGo App Detail)
 	if !app.Exists("id:view-home") || !app.Exists("id:launcher-sidebar") || !app.Exists("id:launcher-status-bar") {
 		t.Fatal("expected home workspace, sidebar, and status bar on initial launch")
 	}
 	saveShot(t, app, "01-home")
+	app.Press("id:home-filter-app")
+	app.Settle()
+	if !app.Exists("id:home-project-row-nsgo-notes") || app.Exists("id:home-project-row-orbit") {
+		t.Fatal("expected NSGo App filter to isolate NSGo App rows")
+	}
+	app.Press("id:home-project-detail-nsgo-notes")
+	app.Settle()
+	if !app.Exists("id:proj-app-dev") || !app.Exists("id:proj-app-check") {
+		t.Fatal("expected NSGo App detail actions (nsgo dev / nsgo check)")
+	}
+	saveShot(t, app, "19-nsgo-app-detail")
+	app.Press("id:proj-back-home")
+	app.Settle()
+	app.Press("id:home-filter-all")
+	app.Settle()
 
 	// 2. Project Detail via pinned sidebar project
 	app.Press("id:nav-pin-orbit")
@@ -207,6 +224,12 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 		t.Fatal("expected new project modal")
 	}
 	saveShot(t, app, "14-new-project")
+	app.Press("id:np-kind-app")
+	app.Settle()
+	if !app.Exists("id:np-appid-input") {
+		t.Fatal("expected Bundle ID input when switching New modal to NSGo App")
+	}
+	saveShot(t, app, "20-new-nsgo-app")
 	app.Press("id:np-cancel-btn")
 	app.Settle()
 

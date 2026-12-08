@@ -203,15 +203,43 @@ type BuildRecord struct {
 	Message   string
 }
 
-// Project describes a game project managed by the launcher.
+// ProjectKind distinguishes an NSGo Game project (game.yaml + nsgo.yaml)
+// from a standalone NSGo App project (nsgo.yaml without game.yaml).
+type ProjectKind string
+
+const (
+	// ProjectKindGame is an NSGo Game project with game.yaml and the Scene Editor workflow.
+	ProjectKindGame ProjectKind = "game"
+	// ProjectKindApp is a standalone NSGo application configured by nsgo.yaml.
+	ProjectKindApp ProjectKind = "app"
+)
+
+// Valid reports whether k is a known ProjectKind.
+func (k ProjectKind) Valid() bool {
+	return k == ProjectKindGame || k == ProjectKindApp
+}
+
+// Effective returns k when valid, or ProjectKindGame when empty.
+func (k ProjectKind) Effective() ProjectKind {
+	if k == ProjectKindApp {
+		return ProjectKindApp
+	}
+	return ProjectKindGame
+}
+
+// Project describes a game project or standalone NSGo application managed by the launcher.
 type Project struct {
 	ID            string
+	Kind          ProjectKind
+	AppID         string // reverse-DNS bundle ID from nsgo.yaml (for example "dev.nsgo.notes")
 	Name          string
 	Repo          string
 	Path          string
 	Engine        string
 	SDK           string
 	Version       string
+	DevTarget     string // nsgo dev target: "native", "web", "ios_simulator", "android"
+	DevRunning    bool
 	TemplateName  string
 	UpgradeKind   string // "ok", "risk", "nightly", "none"
 	UpgradeNote   string
@@ -257,18 +285,20 @@ type Demo struct {
 	AccentColor uint32
 }
 
-// Template describes one project template from nsgo-game/template.
+// Template describes one project template (either an NSGo Game template or an NSGo App template).
 type Template struct {
-	ID          string
-	Name        string
-	TitleEN     string
-	Tags        string
-	Category    string // "starter", "2d", "3d", "net", "mobile"
-	Description string
-	SummaryEN   string
-	Reference   string
-	DemoID      string
-	Default     bool
+	ID           string
+	Kind         ProjectKind // ProjectKindGame (default) or ProjectKindApp
+	InitTemplate string      // optional `nsgo init -template` argument for NSGo App templates
+	Name         string
+	TitleEN      string
+	Tags         string
+	Category     string // "starter", "2d", "3d", "net", "mobile", "app"
+	Description  string
+	SummaryEN    string
+	Reference    string
+	DemoID       string
+	Default      bool
 }
 
 // DocArticle represents one documentation page in the offline docs reader.
@@ -420,8 +450,11 @@ type ProjectPluginSummary struct {
 // ProjectInspection describes a local directory checked during project import.
 type ProjectInspection struct {
 	Dir         string
+	Kind        ProjectKind
+	AppID       string
 	Name        string
 	Version     string
+	DevTarget   string
 	HasGameYAML bool
 	HasNSGoYAML bool
 	EngineVer   string
@@ -431,9 +464,11 @@ type ProjectInspection struct {
 	Plugins     []ProjectPluginSummary
 }
 
-// CreateProjectRequest carries the parameters for creating a new game project.
+// CreateProjectRequest carries the parameters for creating a new game project or NSGo App.
 type CreateProjectRequest struct {
+	Kind       ProjectKind
 	Name       string
+	AppID      string
 	ParentDir  string
 	TemplateID string
 	Engine     string
@@ -468,6 +503,10 @@ type Hooks struct {
 	CreateProject func(req CreateProjectRequest) (string, error)
 	// OpenEditor launches the scene editor for a project directory.
 	OpenEditor func(projectDir string) error
+	// RunAppDev launches `go tool nsgo dev` for a standalone NSGo App project.
+	RunAppDev func(projectDir, target string, logf func(LogLevel, string)) error
+	// RunAppCheck runs `go tool nsgo check` for an NSGo App project.
+	RunAppCheck func(projectDir string, logf func(LogLevel, string)) error
 	// BuildProject runs a build for a project target and writes progress lines to logf.
 	BuildProject func(req BuildRequest, logf func(LogLevel, string)) error
 	// RunDoctor runs `go tool nsgo doctor` and writes output lines to logf.

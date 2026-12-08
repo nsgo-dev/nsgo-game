@@ -82,8 +82,46 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 		}
 	}
 
-	if _, err := os.Stat(filepath.Join(expanded, project.NSGoFileName)); err == nil {
+	var nsgoTargets []TargetPlatform
+	if data, err := os.ReadFile(filepath.Join(expanded, project.NSGoFileName)); err == nil {
 		res.HasNSGoYAML = true
+		var nsgoDoc struct {
+			Name    string `yaml:"name"`
+			ID      string `yaml:"id"`
+			Version string `yaml:"version"`
+			Dev     struct {
+				Target string `yaml:"target"`
+			} `yaml:"dev"`
+			Build struct {
+				Targets []string `yaml:"targets"`
+			} `yaml:"build"`
+		}
+		if yaml.Unmarshal(data, &nsgoDoc) == nil {
+			if !res.HasGameYAML && strings.TrimSpace(nsgoDoc.Name) != "" {
+				res.Name = nsgoDoc.Name
+			}
+			if strings.TrimSpace(nsgoDoc.ID) != "" {
+				res.AppID = nsgoDoc.ID
+			}
+			if !res.HasGameYAML && strings.TrimSpace(nsgoDoc.Version) != "" {
+				res.Version = nsgoDoc.Version
+			}
+			if validDevTarget(nsgoDoc.Dev.Target) {
+				res.DevTarget = nsgoDoc.Dev.Target
+			}
+			nsgoTargets = mapNSGoBuildTargets(nsgoDoc.Build.Targets)
+		}
+	}
+
+	if res.HasGameYAML {
+		res.Kind = ProjectKindGame
+	} else if res.HasNSGoYAML {
+		res.Kind = ProjectKindApp
+	} else {
+		res.Kind = ProjectKindGame
+	}
+	if res.DevTarget == "" {
+		res.DevTarget = "native"
 	}
 
 	// Read locked NSGo and Game versions from go.mod, walking up to a workspace go.mod if needed.
@@ -104,7 +142,7 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 				break
 			}
 		}
-		if _, err := os.Stat(filepath.Join(cur, "go.work")); err == nil && res.SDKVer == "" {
+		if _, err := os.Stat(filepath.Join(cur, "go.work")); err == nil && res.SDKVer == "" && res.Kind == ProjectKindGame {
 			res.SDKVer = "Game (workspace)"
 		}
 		parent := filepath.Dir(cur)
@@ -115,11 +153,46 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 	if res.EngineVer == "" {
 		res.EngineVer = "v0.5.0"
 	}
-	if res.SDKVer == "" {
+	if res.Kind == ProjectKindApp {
+		res.SDKVer = "NSGo App"
+	} else if res.SDKVer == "" {
 		res.SDKVer = "Game v0.3.0"
 	}
-	res.Targets = []TargetPlatform{TargetMacOS, TargetWindows, TargetLinux, TargetWeb, TargetAndroid, TargetIOS}
+	if len(nsgoTargets) > 0 {
+		res.Targets = nsgoTargets
+	} else {
+		res.Targets = []TargetPlatform{TargetMacOS, TargetWindows, TargetLinux, TargetWeb, TargetAndroid, TargetIOS}
+	}
 	return res, nil
+}
+
+func mapNSGoBuildTargets(raw []string) []TargetPlatform {
+	seen := map[TargetPlatform]bool{}
+	var out []TargetPlatform
+	add := func(t TargetPlatform) {
+		if !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	for _, r := range raw {
+		s := strings.ToLower(strings.TrimSpace(r))
+		switch {
+		case strings.HasPrefix(s, "macos") || strings.HasPrefix(s, "darwin"):
+			add(TargetMacOS)
+		case strings.HasPrefix(s, "windows"):
+			add(TargetWindows)
+		case strings.HasPrefix(s, "linux"):
+			add(TargetLinux)
+		case s == "web":
+			add(TargetWeb)
+		case strings.HasPrefix(s, "android"):
+			add(TargetAndroid)
+		case strings.HasPrefix(s, "ios"):
+			add(TargetIOS)
+		}
+	}
+	return out
 }
 
 func expandHome(p string) string {

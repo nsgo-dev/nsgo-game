@@ -273,9 +273,19 @@ func TestEnginesKilnDemosTemplatesDocsLibraryProfileSettings(t *testing.T) {
 		t.Fatalf("unexpected demo detail state: ok=%v id=%s seg=%d paused=%v full=%v", ok, demo.ID, seg, paused, full)
 	}
 
-	// Templates
-	if len(l.AllTemplates()) != 27 {
-		t.Fatalf("AllTemplates = %d, want 27", len(l.AllTemplates()))
+	// Templates (27 game templates + 7 NSGo App templates)
+	if len(l.GameTemplates()) != 27 {
+		t.Fatalf("GameTemplates = %d, want 27", len(l.GameTemplates()))
+	}
+	if len(l.AppTemplates()) != 7 {
+		t.Fatalf("AppTemplates = %d, want 7", len(l.AppTemplates()))
+	}
+	if len(l.AllTemplates()) != 34 {
+		t.Fatalf("AllTemplates = %d, want 34", len(l.AllTemplates()))
+	}
+	l.SetTemplateCategory("app")
+	if got := l.FilteredTemplates(); len(got) != 7 {
+		t.Fatalf("NSGo App templates = %d, want 7", len(got))
 	}
 	l.SetTemplateCategory("3d")
 	if got := l.FilteredTemplates(); len(got) != 3 {
@@ -337,5 +347,121 @@ func TestEnginesKilnDemosTemplatesDocsLibraryProfileSettings(t *testing.T) {
 	l.SetSignEmail("dev@nsgo.dev")
 	if err := l.SignInWithEmail(); err != nil || !l.SignedIn() {
 		t.Fatalf("expected valid email sign-in to succeed: %v", err)
+	}
+}
+
+func TestNSGoAppInspectionWorkspaceAndLifecycle(t *testing.T) {
+	// 1. Inspect a real standalone NSGo App directory (nsgo.yaml without game.yaml).
+	appDir := t.TempDir()
+	nsgoYAML := "name: Pocket Desk\nid: dev.nsgo.pocketdesk\nversion: 0.2.3\ndev:\n  target: web\nbuild:\n  targets: [macos_arm64, web, ios_simulator]\n"
+	goMod := "module example.com/pocketdesk\n\ngo 1.27\n\nrequire github.com/nsgo-dev/nsgo v0.5.0\n"
+	if err := os.WriteFile(filepath.Join(appDir, "nsgo.yaml"), []byte(nsgoYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	insp, err := launcher.InspectProjectDir(appDir)
+	if err != nil {
+		t.Fatalf("InspectProjectDir(app): %v", err)
+	}
+	if insp.Kind != launcher.ProjectKindApp || !insp.HasNSGoYAML || insp.HasGameYAML {
+		t.Fatalf("expected ProjectKindApp, got %+v", insp)
+	}
+	if insp.Name != "Pocket Desk" || insp.AppID != "dev.nsgo.pocketdesk" || insp.Version != "0.2.3" || insp.DevTarget != "web" {
+		t.Fatalf("unexpected nsgo.yaml metadata: %+v", insp)
+	}
+	if len(insp.Targets) != 3 {
+		t.Fatalf("expected 3 mapped targets (mac/web/ios), got %v", insp.Targets)
+	}
+
+	// 2. Workspace filtering, dev preview, check, dev target, and creating/importing NSGo Apps.
+	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
+	var devCalls, checkCalls int
+	var createdReq launcher.CreateProjectRequest
+	l := launcher.New(launcher.Options{
+		ConfigPath: cfgPath,
+		Hooks: launcher.Hooks{
+			Now: func() time.Time { return time.Date(2026, 12, 8, 23, 0, 0, 0, time.UTC) },
+			CreateProject: func(req launcher.CreateProjectRequest) (string, error) {
+				createdReq = req
+				return filepath.Join(t.TempDir(), req.Name), nil
+			},
+			RunAppDev: func(dir, target string, logf func(launcher.LogLevel, string)) error {
+				devCalls++
+				logf(launcher.LogInfo, "nsgo dev started on "+target)
+				return nil
+			},
+			RunAppCheck: func(dir string, logf func(launcher.LogLevel, string)) error {
+				checkCalls++
+				logf(launcher.LogSuccess, "vetted ok")
+				return nil
+			},
+		},
+	})
+
+	l.SetWorkspaceFilter("app")
+	apps := l.FilteredProjects()
+	if len(apps) < 2 {
+		t.Fatalf("expected seeded NSGo Apps, got %d", len(apps))
+	}
+	for _, a := range apps {
+		if a.Kind != launcher.ProjectKindApp {
+			t.Fatalf("filter=app returned non-app %+v", a)
+		}
+	}
+
+	// Dev target switcher, dev toggle, and check.
+	l.SetProjectDevTarget("nsgo-notes", "web")
+	l.ToggleAppDev("nsgo-notes")
+	l.RunAppCheck("nsgo-notes")
+	if devCalls != 1 || checkCalls != 1 {
+		t.Fatalf("expected devCalls=1 checkCalls=1, got %d %d", devCalls, checkCalls)
+	}
+	l.ToggleAppDev("nsgo-notes") // stop
+
+	// Import the real NSGo App directory.
+	l.SetImportPath(appDir)
+	l.ConfirmImport()
+	foundImported := false
+	for _, p := range l.Projects() {
+		if p.Name == "Pocket Desk" && p.Kind == launcher.ProjectKindApp && p.AppID == "dev.nsgo.pocketdesk" {
+			foundImported = true
+		}
+	}
+	if !foundImported {
+		t.Fatal("expected imported NSGo App Pocket Desk in workspace")
+	}
+
+	// Create a new NSGo App via the New App modal.
+	l.OpenNewApp("nsgo-desktop")
+	if l.NewProjectKind() != launcher.ProjectKindApp {
+		t.Fatalf("expected NewProjectKind=app, got %q", l.NewProjectKind())
+	}
+	l.SetNewProjectName("studio-console")
+	l.SetNewProjectAppID("dev.nsgo.studioconsole")
+	if cmd := l.NewProjectCommand(); cmd != "go run github.com/nsgo-dev/nsgo/cmd/nsgo@latest init -template desktop studio-console" {
+		t.Fatalf("unexpected NewProjectCommand: %q", cmd)
+	}
+	if err := l.CreateProject(); err != nil {
+		t.Fatalf("CreateProject(app): %v", err)
+	}
+	if createdReq.Kind != launcher.ProjectKindApp || createdReq.AppID != "dev.nsgo.studioconsole" {
+		t.Fatalf("unexpected CreateProjectRequest: %+v", createdReq)
+	}
+
+	// Verify persisted launcher.yaml cleanly reloads the NSGo App entry.
+	loaded, err := launcher.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	foundSavedApp := false
+	for _, sp := range loaded.Projects {
+		if sp.Name == "studio-console" && sp.Kind == launcher.ProjectKindApp && sp.AppID == "dev.nsgo.studioconsole" {
+			foundSavedApp = true
+		}
+	}
+	if !foundSavedApp {
+		t.Fatalf("expected studio-console persisted as ProjectKindApp in launcher.yaml: %+v", loaded.Projects)
 	}
 }

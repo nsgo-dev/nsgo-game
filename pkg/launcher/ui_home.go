@@ -5,11 +5,42 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 func homeView(l *Launcher) core.Node {
-	projects := l.Projects()
+	allProjects := l.Projects()
+	projects := l.FilteredProjects()
+	activeFilter := l.WorkspaceFilter()
+
+	gameCount, appCount := 0, 0
+	for _, p := range allProjects {
+		if p.Kind.Effective() == ProjectKindApp {
+			appCount++
+		} else {
+			gameCount++
+		}
+	}
+
+	filterSpecs := []struct {
+		id  string
+		lbl string
+	}{
+		{"all", fmt.Sprintf("%s (%d)", l.tr("全部", "All"), len(allProjects))},
+		{"game", fmt.Sprintf("%s (%d)", l.tr("游戏", "Games"), gameCount)},
+		{"app", fmt.Sprintf("NSGo App (%d)", appCount)},
+	}
+	filterNodes := make([]core.Node, 0, len(filterSpecs))
+	for _, fs := range filterSpecs {
+		f := fs
+		on := activeFilter == f.id
+		bg, fg := colClear, colSecondary
+		if on {
+			bg, fg = colTabActive, colWhite
+		}
+		filterNodes = append(filterNodes, studioBtn("home-filter-"+f.id, f.lbl, nil, bg, fg, colClear, 28, 12, 12, 500, func() {
+			l.SetWorkspaceFilter(f.id)
+		}))
+	}
 
 	rows := make([]core.Node, 0, len(projects)+1)
 	// Table header row
@@ -25,15 +56,16 @@ func homeView(l *Launcher) core.Node {
 			BorderColor: colCardBorder,
 		},
 		Children: []core.Node{
-			core.Text{Content: l.tr("项目", "Project"), Style: core.Style{FlexGrow: 2, FlexBasis: core.Pt(0), FontSize: 12, Color: colMuted}},
+			core.Text{Content: l.tr("项目 / 应用", "Project / App"), Style: core.Style{FlexGrow: 2, FlexBasis: core.Pt(0), FontSize: 12, Color: colMuted}},
 			core.Text{Content: l.tr("引擎", "Engine"), Style: core.Style{FlexGrow: 1.2, FlexBasis: core.Pt(0), FontSize: 12, Color: colMuted}},
 			core.Text{Content: l.tr("上次构建", "Last Build"), Style: core.Style{FlexGrow: 1.2, FlexBasis: core.Pt(0), FontSize: 12, Color: colMuted}},
-			core.View{Style: core.Style{Width: core.Pt(200)}},
+			core.View{Style: core.Style{Width: core.Pt(210)}},
 		},
 	})
 
 	for _, p := range projects {
 		proj := p
+		isApp := proj.Kind.Effective() == ProjectKindApp
 		upText, upCol := projectUpgradeDisplay(proj)
 		dotCol := buildStatusColor(proj.BuildStatus)
 		openLabel := l.tr("打开", "Open")
@@ -43,6 +75,53 @@ func homeView(l *Launcher) core.Node {
 		firstTarget := TargetWeb
 		if len(proj.Targets) > 0 {
 			firstTarget = proj.Targets[0].Target
+		}
+
+		titleKids := []core.Node{
+			core.Text{
+				Content: proj.Name,
+				Style:   core.Style{FontSize: 14, FontWeight: 500, Color: colText},
+			},
+		}
+		if isApp {
+			titleKids = append(titleKids, badgePill("App", core.RGBA(0x3DDC84, 0.14), colLive, true))
+		}
+		subPath := proj.Path
+		if isApp && proj.AppID != "" {
+			subPath = proj.AppID + " · " + proj.Path
+		}
+
+		var rowActions []core.Node
+		if isApp {
+			devLbl := l.tr("运行", "Run")
+			devBg, devFg, devRim := colBtn, colText, colBtnRim
+			if proj.DevRunning {
+				devLbl = l.tr("停止", "Stop")
+				devBg, devFg, devRim = core.RGBA(0x3DDC84, 0.16), colLive, core.RGBA(0x3DDC84, 0.50)
+			}
+			rowActions = []core.Node{
+				ghostBtn("home-check-"+proj.ID, l.tr("检查", "Check"), colBody, 32, func() {
+					l.RunAppCheck(proj.ID)
+				}),
+				ghostBtn("home-build-"+proj.ID, l.tr("构建", "Build"), colBody, 32, func() {
+					l.StartBuild(proj.ID, firstTarget)
+				}),
+				studioBtn("home-dev-"+proj.ID, devLbl, nil, devBg, devFg, devRim, 32, 14, 13, 500, func() {
+					l.ToggleAppDev(proj.ID)
+				}),
+			}
+		} else {
+			rowActions = []core.Node{
+				ghostBtn("home-build-"+proj.ID, l.tr("构建", "Build"), colBody, 32, func() {
+					l.StartBuild(proj.ID, firstTarget)
+				}),
+				ghostBtn("home-publish-"+proj.ID, l.tr("发布", "Publish"), colBody, 32, func() {
+					l.OpenPublish(proj.ID)
+				}),
+				secondaryBtn("home-open-"+proj.ID, openLabel, nil, 32, func() {
+					l.OpenProjectInEditor(proj.ID)
+				}),
+			}
 		}
 
 		rows = append(rows, core.View{
@@ -66,17 +145,13 @@ func homeView(l *Launcher) core.Node {
 							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
 							Children: []core.Node{
 								core.View{
-									TestID:  "home-project-detail-" + proj.ID,
-									OnPress: func(core.PressEvent) { l.OpenProjectDetail(proj.ID) },
-									Children: []core.Node{
-										core.Text{
-											Content: proj.Name,
-											Style:   core.Style{FontSize: 14, FontWeight: 500, Color: colText},
-										},
-									},
+									TestID:   "home-project-detail-" + proj.ID,
+									Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+									OnPress:  func(core.PressEvent) { l.OpenProjectDetail(proj.ID) },
+									Children: titleKids,
 								},
 								core.Text{
-									Content: proj.Path,
+									Content: subPath,
 									Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted, TextOverflow: core.EllipsizeTail},
 								},
 							},
@@ -105,20 +180,10 @@ func homeView(l *Launcher) core.Node {
 						core.Text{Content: proj.BuildWhen, Style: core.Style{FontSize: 12, Color: colMuted}},
 					},
 				},
-				// Row action buttons: Build / Publish / Open
+				// Row action buttons
 				core.View{
-					Style: core.Style{Width: core.Pt(200), Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 4, FlexShrink: core.Shrink(0)},
-					Children: []core.Node{
-						ghostBtn("home-build-"+proj.ID, l.tr("构建", "Build"), colBody, 32, func() {
-							l.StartBuild(proj.ID, firstTarget)
-						}),
-						ghostBtn("home-publish-"+proj.ID, l.tr("发布", "Publish"), colBody, 32, func() {
-							l.OpenPublish(proj.ID)
-						}),
-						secondaryBtn("home-open-"+proj.ID, openLabel, nil, 32, func() {
-							l.OpenProjectInEditor(proj.ID)
-						}),
-					},
+					Style:    core.Style{Width: core.Pt(210), Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 4, FlexShrink: core.Shrink(0)},
+					Children: rowActions,
 				},
 			},
 		})
@@ -133,23 +198,25 @@ func homeView(l *Launcher) core.Node {
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
 				Children: []core.Node{
 					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 10},
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 14},
 						Children: []core.Node{
 							core.Text{Content: l.tr("工作台", "Workspace"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
-							core.Text{
-								TestID:  "home-project-count",
-								Content: fmt.Sprintf("%d %s", len(projects), l.tr("个项目", "projects")),
-								Style:   core.Style{FontSize: 13, Color: colMuted},
+							core.View{
+								Style:    core.Style{Direction: core.Row, Gap: 2, Padding: core.All(3), Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 6},
+								Children: filterNodes,
 							},
 						},
 					},
 					core.View{
 						Style: core.Style{Direction: core.Row, Gap: 8},
 						Children: []core.Node{
-							outlineBtn("home-import-btn", l.tr("导入", "Import"), colBody, colFieldRim, 36, func() {
+							outlineBtn("home-import-btn", l.tr("导入", "Import"), colBody, colFieldRim, 34, func() {
 								l.OpenImport()
 							}),
-							primaryBtn("home-new-btn", l.tr("新建项目", "New Project"), nil, 36, func() {
+							secondaryBtn("home-new-app-btn", l.tr("新建 App", "New App"), nil, 34, func() {
+								l.OpenNewApp("nsgo-go")
+							}),
+							primaryBtn("home-new-btn", l.tr("新建项目", "New Project"), nil, 34, func() {
 								l.OpenNewProject("starter")
 							}),
 						},
@@ -368,45 +435,87 @@ func projectDetailView(l *Launcher) core.Node {
 		sourceLabel = proj.TemplateName + l.tr(" 模板", " template")
 	}
 
+	isApp := proj.Kind.Effective() == ProjectKindApp
+	metaRows := []core.Node{
+		kvRow(l.tr("类型", "Type"), func() string {
+			if isApp {
+				return "NSGo App (nsgo.yaml)"
+			}
+			return "NSGo Game (game.yaml)"
+		}(), true),
+		kvRow(l.tr("版本", "Version"), "v"+proj.Version, true),
+	}
+	if isApp {
+		if proj.AppID != "" {
+			metaRows = append(metaRows, kvRow("Bundle ID", proj.AppID, true))
+		}
+		devTgt := proj.DevTarget
+		if devTgt == "" {
+			devTgt = "native"
+		}
+		devOpts := []string{"native", "web", "ios_simulator", "android"}
+		devChips := make([]core.Node, 0, len(devOpts))
+		for _, dt := range devOpts {
+			t := dt
+			sel := devTgt == t
+			bg, fg, rim := colField, colSecondary, colFieldRim
+			if sel {
+				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colWhite, colAccent
+			}
+			devChips = append(devChips, studioBtn("proj-dev-tgt-"+t, t, nil, bg, fg, rim, 26, 8, 11, 500, func() {
+				l.SetProjectDevTarget(proj.ID, t)
+			}))
+		}
+		metaRows = append(metaRows, core.View{
+			Style: core.Style{Gap: 6},
+			Children: []core.Node{
+				core.Text{Content: l.tr("开发目标 (nsgo dev -target)", "Dev Target (nsgo dev -target)"), Style: core.Style{FontSize: 12, Color: colMuted}},
+				core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6}, Children: devChips},
+			},
+		})
+	} else {
+		metaRows = append(metaRows,
+			kvRow("SDK", proj.SDK, true),
+			kvRow(l.tr("来源", "Source"), sourceLabel, false),
+		)
+	}
+
+	metaTitle := l.tr("项目", "Project")
+	if isApp {
+		metaTitle = l.tr("应用信息", "App Metadata")
+	}
 	metaCard := cardBox(
 		core.View{
 			Style: core.Style{Padding: core.Symmetric(14, 20), Borders: core.Edges{Bottom: 1}, BorderColor: colCardBorder},
 			Children: []core.Node{
-				core.Text{Content: l.tr("项目", "Project"), Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
+				core.Text{Content: metaTitle, Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
 			},
 		},
 		core.View{
-			Style: core.Style{Padding: core.Symmetric(12, 20), Gap: 10},
-			Children: []core.Node{
-				kvRow(l.tr("版本", "Version"), "v"+proj.Version, true),
-				kvRow("SDK", proj.SDK, true),
-				kvRow(l.tr("来源", "Source"), sourceLabel, false),
-			},
+			Style:    core.Style{Padding: core.Symmetric(12, 20), Gap: 10},
+			Children: metaRows,
 		},
 	)
+
+	detailTitleKids := []core.Node{
+		core.Text{TestID: "proj-detail-title", Content: proj.Name, Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
+	}
+	if isApp {
+		detailTitleKids = append(detailTitleKids, badgePill("NSGo App", core.RGBA(0x3DDC84, 0.14), colLive, true))
+	}
 
 	return core.View{
 		TestID: "view-project",
 		Style:  core.Style{Gap: 24},
 		Children: []core.Node{
 			// Back button
-			ui.Button{
-				TestID:  "proj-back-home",
-				Text:    l.tr("工作台", "Workspace"),
-				Icon:    lucide.ChevronLeft,
-				Variant: ui.ButtonGhost,
-				Tint:    func() core.Color { return colSecondary },
-				TextStyle: core.Style{
-					FontSize: 13,
-					Color:    colSecondary,
+			core.View{
+				Style: core.Style{Direction: core.Row},
+				Children: []core.Node{
+					studioBtn("proj-back-home", l.tr("工作台", "Workspace"), lucide.ChevronLeft, colClear, colSecondary, colClear, 32, 6, 13, 500, func() {
+						l.Navigate(ViewHome)
+					}),
 				},
-				Style: core.Style{
-					AlignSelf:    core.AlignStart,
-					Height:       core.Pt(32),
-					Padding:      core.Symmetric(0, 8),
-					CornerRadius: 6,
-				},
-				OnPress: func() { l.Navigate(ViewHome) },
 			},
 			// Project header
 			core.View{
@@ -416,7 +525,7 @@ func projectDetailView(l *Launcher) core.Node {
 					core.View{
 						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 4},
 						Children: []core.Node{
-							core.Text{TestID: "proj-detail-title", Content: proj.Name, Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
+							core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10}, Children: detailTitleKids},
 							core.View{
 								TestID:  "proj-copy-path",
 								OnPress: func(core.PressEvent) { l.CopySnippet("path", proj.Path) },
@@ -457,6 +566,26 @@ func projectDetailHeaderActions(l *Launcher, proj Project, openLabel string) []c
 		acts = append(acts, outlineBtn("proj-plugin-act-"+a.ID, a.Label, colBody, colFieldRim, 36, func() {
 			a.Run(l, proj)
 		}))
+	}
+	if proj.Kind.Effective() == ProjectKindApp {
+		devLbl := l.tr("运行开发 (nsgo dev)", "Run Dev (nsgo dev)")
+		devBg, devFg := colAccent, colWhite
+		if proj.DevRunning {
+			devLbl = l.tr("停止运行", "Stop Dev")
+			devBg, devFg = colDangerFill, colWhite
+		}
+		acts = append(acts,
+			secondaryBtn("proj-reveal", l.tr("在访达中显示", "Reveal"), nil, 36, func() {
+				l.RevealPath(proj.Path)
+			}),
+			secondaryBtn("proj-app-check", l.tr("检查 (nsgo check)", "Check"), nil, 36, func() {
+				l.RunAppCheck(proj.ID)
+			}),
+			studioBtn("proj-app-dev", devLbl, lucide.Play, devBg, devFg, colClear, 36, 14, 13, 600, func() {
+				l.ToggleAppDev(proj.ID)
+			}),
+		)
+		return acts
 	}
 	acts = append(acts,
 		secondaryBtn("proj-reveal", l.tr("在访达中显示", "Reveal"), nil, 36, func() {

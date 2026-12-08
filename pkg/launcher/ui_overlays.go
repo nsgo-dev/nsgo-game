@@ -434,9 +434,9 @@ func importProjectModal(l *Launcher) core.Node {
 
 	var preview core.Node
 	if insp != nil {
-		foundTxt := l.tr("找到 game.yaml", "Found game.yaml")
+		foundTxt := l.tr("找到 game.yaml（NSGo Game 项目）", "Found game.yaml (NSGo Game project)")
 		if !insp.HasGameYAML && insp.HasNSGoYAML {
-			foundTxt = l.tr("找到 nsgo.yaml", "Found nsgo.yaml")
+			foundTxt = l.tr("找到 nsgo.yaml（NSGo App 应用）", "Found nsgo.yaml (NSGo App)")
 		} else if !insp.HasGameYAML {
 			foundTxt = l.tr("目录存在（将作为新项目导入）", "Directory exists")
 		}
@@ -444,12 +444,20 @@ func importProjectModal(l *Launcher) core.Node {
 		if origin == "" {
 			origin = "go.mod"
 		}
+		var tgtNames []string
+		for _, t := range insp.Targets {
+			tgtNames = append(tgtNames, PlatformName(t))
+		}
+		metaLine := fmt.Sprintf("%s %s · %s %s：NSGo %s", l.tr("名称", "Name"), insp.Name, l.tr("引擎由", "Engine from"), origin, insp.EngineVer)
+		if insp.Kind == ProjectKindApp && insp.AppID != "" {
+			metaLine = fmt.Sprintf("%s %s (%s) · %s %s：NSGo %s", l.tr("应用", "App"), insp.Name, insp.AppID, l.tr("引擎由", "Engine from"), origin, insp.EngineVer)
+		}
 		preview = core.View{
 			Style: core.Style{Padding: core.Symmetric(12, 14), Gap: 6, Background: colBg, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 6},
 			Children: []core.Node{
 				core.Text{Content: foundTxt, Style: core.Style{FontSize: 13, Color: colLive}},
-				core.Text{Content: fmt.Sprintf("%s %s · %s %s：NSGo %s", l.tr("名称", "Name"), insp.Name, l.tr("引擎由", "Engine from"), origin, insp.EngineVer), Style: core.Style{FontSize: 13, Color: colBody}},
-				core.Text{Content: l.tr("构建目标 macOS、Windows、Linux、Android、iOS、Web", "Targets: macOS, Windows, Linux, Android, iOS, Web"), Style: core.Style{FontSize: 13, Color: colMuted}},
+				core.Text{Content: metaLine, Style: core.Style{FontSize: 13, Color: colBody}},
+				core.Text{Content: l.tr("构建目标：", "Targets: ") + strings.Join(tgtNames, "、"), Style: core.Style{FontSize: 13, Color: colMuted}},
 			},
 		}
 	} else {
@@ -692,11 +700,18 @@ func artifactRow(name, status string, statusCol core.Color, borderBottom bool) c
 
 func newProjectModal(l *Launcher) core.Node {
 	tplID, npName, npPath, npEng, npTargets, npGit := l.NewProjectState()
+	npKind := l.NewProjectKind()
+	npAppID := l.NewProjectAppID()
 	allTemplates := l.AllTemplates()
 	engines := l.Engines()
 	defID := l.DefaultEngineID()
 
-	shortIDs := []string{"starter", "platformer2d", "roguelike2d", "survivors2d", "match3", "action3d"}
+	var shortIDs []string
+	if npKind == ProjectKindApp {
+		shortIDs = []string{"nsgo-go", "nsgo-desktop", "nsgo-notes", "nsgo-tabs", "nsgo-fetch", "nsgo-server-todolist", "nsgo-tsx"}
+	} else {
+		shortIDs = []string{"starter", "platformer2d", "roguelike2d", "survivors2d", "match3", "action3d"}
+	}
 	if !slices.Contains(shortIDs, tplID) {
 		shortIDs = append(shortIDs, tplID)
 	}
@@ -723,7 +738,9 @@ func newProjectModal(l *Launcher) core.Node {
 			bg, rim = colBtn, colAccent
 		}
 		tag := "2D"
-		if strings.HasPrefix(cur.Tags, "3D") || cur.Category == "3d" {
+		if cur.Kind == ProjectKindApp {
+			tag = "App"
+		} else if strings.HasPrefix(cur.Tags, "3D") || cur.Category == "3d" {
 			tag = "3D"
 		} else if cur.Default {
 			tag = "—"
@@ -822,7 +839,82 @@ func newProjectModal(l *Launcher) core.Node {
 		})
 	}
 
-	cmdPreview := fmt.Sprintf("go run github.com/nsgo-dev/game/cmd/game@latest new %s -template %s", npName, tplID)
+	cmdPreview := l.NewProjectCommand()
+
+	kindGameBg, kindGameFg := colClear, colSecondary
+	kindAppBg, kindAppFg := colClear, colSecondary
+	if npKind == ProjectKindApp {
+		kindAppBg, kindAppFg = colTabActive, colWhite
+	} else {
+		kindGameBg, kindGameFg = colTabActive, colWhite
+	}
+
+	formFields := []core.Node{
+		core.View{
+			Style: core.Style{Gap: 6},
+			Children: []core.Node{
+				core.Text{Content: func() string {
+					if npKind == ProjectKindApp {
+						return l.tr("应用名称", "App Name")
+					}
+					return l.tr("项目名称", "Project Name")
+				}(), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+				textInputField("np-name-input", func() string { return npName }, "mygame", false, func(v string) { l.SetNewProjectName(v) }),
+			},
+		},
+	}
+	if npKind == ProjectKindApp {
+		formFields = append(formFields, core.View{
+			Style: core.Style{Gap: 6},
+			Children: []core.Node{
+				core.Text{Content: l.tr("应用 ID（nsgo.yaml id）", "Bundle ID (nsgo.yaml id)"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+				textInputField("np-appid-input", func() string { return npAppID }, "dev.example.myapp", true, func(v string) { l.SetNewProjectAppID(v) }),
+			},
+		})
+	}
+	formFields = append(formFields,
+		core.View{
+			Style: core.Style{Gap: 6},
+			Children: []core.Node{
+				core.Text{Content: l.tr("保存位置", "Location"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+				core.View{
+					Style: core.Style{Direction: core.Row, Gap: 8},
+					Children: []core.Node{
+						core.View{
+							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+							Children: []core.Node{
+								textInputField("np-path-input", func() string { return npPath }, "~/code", true, func(v string) { l.SetNewProjectPath(v) }),
+							},
+						},
+						secondaryBtn("np-browse-btn", l.tr("浏览", "Browse"), nil, 36, func() { l.Flash("选择保存位置…") }),
+					},
+				},
+			},
+		},
+		core.View{
+			Style: core.Style{Gap: 6},
+			Children: []core.Node{
+				core.Text{Content: l.tr("锁定引擎版本", "Lock Engine Version"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+				core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8}, Children: engOpts},
+			},
+		},
+		core.View{
+			Style: core.Style{Gap: 8},
+			Children: []core.Node{
+				core.Text{Content: l.tr("构建目标", "Build Targets"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+				core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8}, Children: tgtChips},
+			},
+		},
+		core.View{
+			TestID:  "np-git-toggle",
+			Style:   core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+			OnPress: func(core.PressEvent) { l.ToggleNewProjectGit() },
+			Children: []core.Node{
+				ui.Checkbox{Checked: func() bool { return npGit }, OnChange: func(bool) { l.ToggleNewProjectGit() }},
+				core.Text{Content: l.tr("初始化 Git 仓库", "Initialize Git repository"), Style: core.Style{FontSize: 14, Color: colText}},
+			},
+		},
+	)
 
 	return modalBackdrop("modal-new-project", 60, core.View{
 		Style: core.Style{
@@ -846,7 +938,23 @@ func newProjectModal(l *Launcher) core.Node {
 					BorderColor:    colCardBorder,
 				},
 				Children: []core.Node{
-					core.Text{Content: l.tr("新建项目", "New Project"), Style: core.Style{FontSize: 18, FontWeight: 600, Color: colText}},
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 16},
+						Children: []core.Node{
+							core.Text{Content: l.tr("新建", "Create New"), Style: core.Style{FontSize: 18, FontWeight: 600, Color: colText}},
+							core.View{
+								Style: core.Style{Direction: core.Row, Gap: 2, Padding: core.All(3), Background: colBg, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 6},
+								Children: []core.Node{
+									studioBtn("np-kind-game", l.tr("游戏项目", "Game"), nil, kindGameBg, kindGameFg, colClear, 28, 12, 12, 500, func() {
+										l.SetNewProjectKind(ProjectKindGame)
+									}),
+									studioBtn("np-kind-app", "NSGo App", nil, kindAppBg, kindAppFg, colClear, 28, 12, 12, 500, func() {
+										l.SetNewProjectKind(ProjectKindApp)
+									}),
+								},
+							},
+						},
+					},
 					ui.Button{
 						TestID:   "np-close-btn",
 						Icon:     lucide.X,
@@ -868,57 +976,8 @@ func newProjectModal(l *Launcher) core.Node {
 						Children: tplItems,
 					},
 					core.View{
-						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Padding: core.All(24), Gap: 18},
-						Children: []core.Node{
-							core.View{
-								Style: core.Style{Gap: 6},
-								Children: []core.Node{
-									core.Text{Content: l.tr("项目名称", "Project Name"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
-									textInputField("np-name-input", func() string { return npName }, "mygame", false, func(v string) { l.SetNewProjectName(v) }),
-								},
-							},
-							core.View{
-								Style: core.Style{Gap: 6},
-								Children: []core.Node{
-									core.Text{Content: l.tr("保存位置", "Location"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
-									core.View{
-										Style: core.Style{Direction: core.Row, Gap: 8},
-										Children: []core.Node{
-											core.View{
-												Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
-												Children: []core.Node{
-													textInputField("np-path-input", func() string { return npPath }, "~/code", true, func(v string) { l.SetNewProjectPath(v) }),
-												},
-											},
-											secondaryBtn("np-browse-btn", l.tr("浏览", "Browse"), nil, 36, func() { l.Flash("选择保存位置…") }),
-										},
-									},
-								},
-							},
-							core.View{
-								Style: core.Style{Gap: 6},
-								Children: []core.Node{
-									core.Text{Content: l.tr("锁定引擎版本", "Lock Engine Version"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
-									core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8}, Children: engOpts},
-								},
-							},
-							core.View{
-								Style: core.Style{Gap: 8},
-								Children: []core.Node{
-									core.Text{Content: l.tr("构建目标", "Build Targets"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
-									core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8}, Children: tgtChips},
-								},
-							},
-							core.View{
-								TestID:  "np-git-toggle",
-								Style:   core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
-								OnPress: func(core.PressEvent) { l.ToggleNewProjectGit() },
-								Children: []core.Node{
-									ui.Checkbox{Checked: func() bool { return npGit }, OnChange: func(bool) { l.ToggleNewProjectGit() }},
-									core.Text{Content: l.tr("初始化 Git 仓库", "Initialize Git repository"), Style: core.Style{FontSize: 14, Color: colText}},
-								},
-							},
-						},
+						Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Padding: core.All(24), Gap: 16},
+						Children: formFields,
 					},
 				},
 			},

@@ -21,6 +21,8 @@ func defaultHooks() Hooks {
 		RunDoctor:     runDoctorDesktop,
 		BuildProject:  buildProjectDesktop,
 		OpenEditor:    openEditorDesktop,
+		RunAppDev:     runAppDevDesktop,
+		RunAppCheck:   runAppCheckDesktop,
 		RunKiln:       runKilnDesktop,
 	}
 }
@@ -108,6 +110,30 @@ func openEditorDesktop(projectDir string) error {
 	cmd := exec.Command("go", "tool", "game", "editor", dir)
 	cmd.Dir = dir
 	return cmd.Start()
+}
+
+func runAppDevDesktop(projectDir, target string, logf func(LogLevel, string)) error {
+	dir := expandHome(projectDir)
+	if _, err := os.Stat(dir); err != nil {
+		return err
+	}
+	args := []string{"tool", "nsgo", "dev"}
+	if target != "" && target != "native" {
+		args = append(args, "-target", target)
+	}
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	return cmd.Start()
+}
+
+func runAppCheckDesktop(projectDir string, logf func(LogLevel, string)) error {
+	dir := expandHome(projectDir)
+	if _, err := os.Stat(dir); err != nil {
+		return err
+	}
+	cmd := exec.Command("go", "tool", "nsgo", "check")
+	cmd.Dir = dir
+	return streamCommand(cmd, logf)
 }
 
 func runKilnDesktop(args []string, logf func(LogLevel, string)) error {

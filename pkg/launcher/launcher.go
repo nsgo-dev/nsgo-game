@@ -48,12 +48,13 @@ type Launcher struct {
 	signEmail string
 
 	// Projects
-	projects     []Project
-	openProjID   string
-	buildingProj string
-	buildingTgt  TargetPlatform
-	buildPct     int
-	buildHistory []BuildRecord
+	projects        []Project
+	workspaceFilter string // "all", "game", "app"
+	openProjID      string
+	buildingProj    string
+	buildingTgt     TargetPlatform
+	buildPct        int
+	buildHistory    []BuildRecord
 
 	// Import project dialog
 	importPath       string
@@ -61,8 +62,10 @@ type Launcher struct {
 	importErr        string
 
 	// New project dialog
+	npKind     ProjectKind
 	npTemplate string
 	npName     string
+	npAppID    string
 	npPath     string
 	npEngine   string
 	npTargets  map[TargetPlatform]bool
@@ -112,8 +115,9 @@ type Launcher struct {
 	demoFull   bool
 
 	// Templates
-	templates []Template
-	tplCat    string // "all", "2d", "3d", "net", "mobile"
+	templates    []Template
+	appTemplates []Template
+	tplCat       string // "all", "app", "2d", "3d", "net", "mobile"
 
 	// Docs
 	docs         []DocArticle
@@ -174,6 +178,12 @@ func New(opts Options) *Launcher {
 	if opts.Hooks.OpenEditor != nil {
 		hooks.OpenEditor = opts.Hooks.OpenEditor
 	}
+	if opts.Hooks.RunAppDev != nil {
+		hooks.RunAppDev = opts.Hooks.RunAppDev
+	}
+	if opts.Hooks.RunAppCheck != nil {
+		hooks.RunAppCheck = opts.Hooks.RunAppCheck
+	}
 	if opts.Hooks.BuildProject != nil {
 		hooks.BuildProject = opts.Hooks.BuildProject
 	}
@@ -219,27 +229,30 @@ func New(opts Options) *Launcher {
 	}
 
 	l := &Launcher{
-		configPath:    opts.ConfigPath,
-		docsDir:       opts.DocsDir,
-		hooks:         hooks,
-		cfg:           cfg,
-		view:          startView,
-		prevView:      ViewHome,
-		signedIn:      true,
-		projects:      defaultProjects(),
-		openProjID:    "orbit",
-		importPath:    "~/code/nsgo-game/examples/caverun",
-		npTemplate:    templates[0].ID,
-		npName:        "mygame",
-		npPath:        "~/code",
-		npTargets:     targetsToMap(cfg.DefaultTargets),
-		npGit:         true,
-		pubProjID:     "orbit",
-		pubVer:        "0.6.0",
-		engines:       defaultInstalledEngines(),
-		available:     defaultAvailableReleases(),
-		engChannel:    ChannelStable,
-		engInstalling: map[string]bool{},
+		configPath:      opts.ConfigPath,
+		docsDir:         opts.DocsDir,
+		hooks:           hooks,
+		cfg:             cfg,
+		view:            startView,
+		prevView:        ViewHome,
+		signedIn:        true,
+		projects:        defaultProjects(),
+		workspaceFilter: "all",
+		openProjID:      "orbit",
+		importPath:      "~/code/nsgo-game/examples/caverun",
+		npKind:          ProjectKindGame,
+		npTemplate:      templates[0].ID,
+		npName:          "mygame",
+		npAppID:         "dev.example.myapp",
+		npPath:          "~/code",
+		npTargets:       targetsToMap(cfg.DefaultTargets),
+		npGit:           true,
+		pubProjID:       "orbit",
+		pubVer:          "0.6.0",
+		engines:         defaultInstalledEngines(),
+		available:       defaultAvailableReleases(),
+		engChannel:      ChannelStable,
+		engInstalling:   map[string]bool{},
 		engTargets: map[TargetPlatform]bool{
 			TargetWindows: true,
 			TargetMacOS:   true,
@@ -262,6 +275,7 @@ func New(opts Options) *Launcher {
 		demos:         defaultDemos(),
 		demoCat:       "全部",
 		templates:     templates,
+		appTemplates:  DefaultAppTemplates(),
 		tplCat:        "all",
 		docs:          defaultDocArticles(),
 		docVer:        "NSGo v0.5.0（默认引擎）",
@@ -303,12 +317,15 @@ func New(opts Options) *Launcher {
 				}
 				l.projects = append(l.projects, Project{
 					ID:          sp.ID,
+					Kind:        sp.Kind.Effective(),
+					AppID:       sp.AppID,
 					Name:        sp.Name,
 					Repo:        sp.Repo,
 					Path:        sp.Path,
 					Engine:      sp.Engine,
 					SDK:         sp.SDK,
 					Version:     sp.Version,
+					DevTarget:   sp.DevTarget,
 					UpgradeKind: "none",
 					BuildStatus: BuildNone,
 					BuildText:   "尚未构建",
@@ -487,14 +504,17 @@ func (l *Launcher) persistLocked() {
 			tgts = append(tgts, t.Target)
 		}
 		saved = append(saved, SavedProject{
-			ID:      p.ID,
-			Name:    p.Name,
-			Path:    p.Path,
-			Engine:  p.Engine,
-			SDK:     p.SDK,
-			Version: p.Version,
-			Repo:    p.Repo,
-			Targets: tgts,
+			ID:        p.ID,
+			Kind:      p.Kind,
+			AppID:     p.AppID,
+			Name:      p.Name,
+			Path:      p.Path,
+			Engine:    p.Engine,
+			SDK:       p.SDK,
+			Version:   p.Version,
+			DevTarget: p.DevTarget,
+			Repo:      p.Repo,
+			Targets:   tgts,
 		})
 	}
 	cfg.Projects = saved
@@ -749,6 +769,138 @@ func (l *Launcher) OpenProjectInEditor(id string) {
 	if !was && openFn != nil {
 		_ = openFn(dir)
 	}
+}
+
+// WorkspaceFilter returns the active Workspace filter ("all", "game", or "app").
+func (l *Launcher) WorkspaceFilter() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.workspaceFilter == "" {
+		return "all"
+	}
+	return l.workspaceFilter
+}
+
+// SetWorkspaceFilter filters the Workspace list by project kind ("all", "game", or "app").
+func (l *Launcher) SetWorkspaceFilter(f string) {
+	switch f {
+	case "all", "game", "app":
+	default:
+		f = "all"
+	}
+	l.mu.Lock()
+	l.workspaceFilter = f
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// FilteredProjects returns workspace projects matching the active WorkspaceFilter.
+func (l *Launcher) FilteredProjects() []Project {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f := l.workspaceFilter
+	if f == "" || f == "all" {
+		out := make([]Project, len(l.projects))
+		copy(out, l.projects)
+		return out
+	}
+	var out []Project
+	for _, p := range l.projects {
+		k := p.Kind.Effective()
+		if (f == "game" && k == ProjectKindGame) || (f == "app" && k == ProjectKindApp) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ToggleAppDev starts or stops `go tool nsgo dev` for a standalone NSGo App project.
+func (l *Launcher) ToggleAppDev(id string) {
+	l.mu.Lock()
+	p := l.findProjectLocked(id)
+	if p == nil {
+		l.mu.Unlock()
+		return
+	}
+	target := p.DevTarget
+	if target == "" {
+		target = "native"
+	}
+	name := p.Name
+	dir := p.Path
+	wasRunning := p.DevRunning
+	p.DevRunning = !wasRunning
+	devFn := l.hooks.RunAppDev
+	if wasRunning {
+		l.toast = name + l.trLocked(" 开发预览已停止", " dev preview stopped")
+		l.logs = append(l.logs, LogEntry{
+			Text:  fmt.Sprintf("%s  [nsgo dev] stopped %s", l.nowHM(), name),
+			Level: LogInfo,
+		})
+	} else {
+		l.toast = fmt.Sprintf("%s %s (%s)", l.trLocked("正在运行", "Running"), name, target)
+		l.logs = append(l.logs, LogEntry{
+			Text:  fmt.Sprintf("%s  $ go tool nsgo dev -target %s   (%s)", l.nowHM(), target, p.Repo),
+			Level: LogSuccess,
+		})
+	}
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+	if !wasRunning && devFn != nil {
+		_ = devFn(dir, target, l.AppendLog)
+	}
+}
+
+// RunAppCheck runs `go tool nsgo check` for an NSGo App project and streams output to the log drawer.
+func (l *Launcher) RunAppCheck(id string) {
+	l.mu.Lock()
+	p := l.findProjectLocked(id)
+	if p == nil {
+		l.mu.Unlock()
+		return
+	}
+	name := p.Name
+	dir := p.Path
+	repo := p.Repo
+	checkFn := l.hooks.RunAppCheck
+	l.showLog = true
+	l.logs = append(l.logs, LogEntry{
+		Text:  fmt.Sprintf("%s  $ go tool nsgo check   (%s)", l.nowHM(), repo),
+		Level: LogInfo,
+	})
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+	if checkFn != nil {
+		if err := checkFn(dir, l.AppendLog); err != nil {
+			l.AppendLog(LogError, fmt.Sprintf("%s: nsgo check failed: %v", name, err))
+			l.Flash(name + l.tr("：nsgo check 发现问题，请查看日志", ": nsgo check failed; see logs"))
+			return
+		}
+	}
+	l.AppendLog(LogSuccess, fmt.Sprintf("%s: nsgo check ok", name))
+	l.Flash(name + l.tr("：nsgo check 通过", ": nsgo check passed"))
+}
+
+// SetProjectDevTarget updates the preferred `nsgo dev -target` for an NSGo App project.
+func (l *Launcher) SetProjectDevTarget(id, target string) {
+	if !validDevTarget(target) {
+		return
+	}
+	l.mu.Lock()
+	p := l.findProjectLocked(id)
+	if p == nil {
+		l.mu.Unlock()
+		return
+	}
+	p.DevTarget = target
+	l.toast = fmt.Sprintf("%s %s %s", p.Name, l.trLocked("开发目标已设为", "dev target set to"), target)
+	l.persistLocked()
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
 }
 
 // SwitchProjectEngine locks project id to engineVersion when compatible.
@@ -1019,16 +1171,33 @@ func (l *Launcher) RunDoctor() {
 // --- New Project Modal ---
 
 // OpenNewProject opens the New Project dialog pre-selecting tplID (or the default template).
+// If tplID names an NSGo App template, the dialog automatically switches to NSGo App mode.
 func (l *Launcher) OpenNewProject(tplID string) {
 	l.mu.Lock()
+	kind := ProjectKindGame
 	if tplID != "" {
+		for _, at := range l.appTemplates {
+			if at.ID == tplID {
+				kind = ProjectKindApp
+				break
+			}
+		}
 		l.npTemplate = tplID
 	} else if len(l.templates) > 0 {
 		l.npTemplate = l.templates[0].ID
 	}
+	l.npKind = kind
+	if kind == ProjectKindApp {
+		if l.npName == "" || l.npName == "mygame" {
+			l.npName = "myapp"
+		}
+	} else if l.npName == "" || l.npName == "myapp" {
+		l.npName = "mygame"
+	}
 	l.showNew = true
 	l.showCmd = false
 	l.showImport = false
+	l.showInstallPlugin = false
 	l.showPublish = false
 	l.showUserMenu = false
 	l.showNotif = false
@@ -1036,6 +1205,93 @@ func (l *Launcher) OpenNewProject(tplID string) {
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+}
+
+// OpenNewApp opens the New Project dialog pre-selected for creating a standalone NSGo App.
+func (l *Launcher) OpenNewApp(tplID string) {
+	if tplID == "" {
+		tplID = "nsgo-go"
+	}
+	l.OpenNewProject(tplID)
+}
+
+// NewProjectKind returns whether the New Project dialog is creating a game or an NSGo App.
+func (l *Launcher) NewProjectKind() ProjectKind {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.npKind.Effective()
+}
+
+// SetNewProjectKind switches the New Project dialog between ProjectKindGame and ProjectKindApp.
+func (l *Launcher) SetNewProjectKind(k ProjectKind) {
+	if !k.Valid() {
+		return
+	}
+	l.mu.Lock()
+	l.npKind = k
+	if k == ProjectKindApp {
+		if len(l.appTemplates) > 0 {
+			l.npTemplate = l.appTemplates[0].ID
+		}
+		if l.npName == "" || l.npName == "mygame" {
+			l.npName = "myapp"
+		}
+	} else {
+		if len(l.templates) > 0 {
+			l.npTemplate = l.templates[0].ID
+		}
+		if l.npName == "" || l.npName == "myapp" {
+			l.npName = "mygame"
+		}
+	}
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// NewProjectAppID returns the bundle ID input in the New Project dialog (for NSGo Apps).
+func (l *Launcher) NewProjectAppID() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.npAppID
+}
+
+// SetNewProjectAppID updates the bundle ID input in the New Project dialog.
+func (l *Launcher) SetNewProjectAppID(id string) {
+	l.mu.Lock()
+	l.npAppID = id
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// NewProjectCommand returns the preview CLI command shown at the bottom of the New Project modal.
+func (l *Launcher) NewProjectCommand() string {
+	l.mu.Lock()
+	kind := l.npKind.Effective()
+	name := strings.TrimSpace(l.npName)
+	tplID := l.npTemplate
+	initTpl := "go"
+	for _, at := range l.appTemplates {
+		if at.ID == tplID {
+			if at.InitTemplate != "" {
+				initTpl = at.InitTemplate
+			}
+			break
+		}
+	}
+	l.mu.Unlock()
+	if name == "" {
+		if kind == ProjectKindApp {
+			name = "myapp"
+		} else {
+			name = "mygame"
+		}
+	}
+	if kind == ProjectKindApp {
+		return fmt.Sprintf("go run github.com/nsgo-dev/nsgo/cmd/nsgo@latest init -template %s %s", initTpl, name)
+	}
+	return fmt.Sprintf("go run github.com/nsgo-dev/game/cmd/game@latest new %s -template %s", name, tplID)
 }
 
 // CloseNewProject closes the New Project modal.
@@ -1151,10 +1407,22 @@ func (l *Launcher) CreateProject() error {
 			return fmt.Errorf("project %q already exists", name)
 		}
 	}
+	kind := l.npKind.Effective()
 	tpl := l.templates[0]
-	for _, t := range l.templates {
+	allTpls := make([]Template, 0, len(l.templates)+len(l.appTemplates))
+	allTpls = append(allTpls, l.templates...)
+	allTpls = append(allTpls, l.appTemplates...)
+	for _, id := range l.pluginOrder {
+		if slot := l.pluginsByID[id]; slot != nil && slot.enabled {
+			allTpls = append(allTpls, slot.plugin.Templates...)
+		}
+	}
+	for _, t := range allTpls {
 		if t.ID == l.npTemplate {
 			tpl = t
+			if t.Kind == ProjectKindApp {
+				kind = ProjectKindApp
+			}
 			break
 		}
 	}
@@ -1178,9 +1446,16 @@ func (l *Launcher) CreateProject() error {
 	if parentDir == "" {
 		parentDir = "~/code"
 	}
+	appID := strings.TrimSpace(l.npAppID)
+	if kind == ProjectKindApp && appID == "" {
+		slug := strings.ToLower(strings.ReplaceAll(name, " ", ""))
+		appID = "dev.example." + slug
+	}
 	projPath := parentDir + "/" + name
 	req := CreateProjectRequest{
+		Kind:       kind,
 		Name:       name,
+		AppID:      appID,
 		ParentDir:  parentDir,
 		TemplateID: tpl.ID,
 		Engine:     eng,
@@ -1204,19 +1479,28 @@ func (l *Launcher) CreateProject() error {
 	l.mu.Lock()
 	id := fmt.Sprintf("np-%d", l.now().UnixNano())
 	accent := uint32(0x2563EB)
-	if tpl.Category == "3d" {
+	sdkLabel := "Game v0.3.0"
+	devTarget := ""
+	if kind == ProjectKindApp {
+		accent = 0x10B981
+		sdkLabel = "NSGo App"
+		devTarget = "native"
+	} else if tpl.Category == "3d" {
 		accent = 0xF59E0B
 	} else if tpl.Category == "net" {
 		accent = 0x10B981
 	}
 	np := Project{
 		ID:           id,
+		Kind:         kind,
+		AppID:        appID,
 		Name:         name,
 		Repo:         name,
 		Path:         projPath,
 		Engine:       eng,
-		SDK:          "Game v0.3.0",
+		SDK:          sdkLabel,
 		Version:      "0.1.0",
+		DevTarget:    devTarget,
 		TemplateName: tpl.Name,
 		UpgradeKind:  "none",
 		BuildStatus:  BuildNone,
@@ -1229,7 +1513,11 @@ func (l *Launcher) CreateProject() error {
 	l.showNew = false
 	l.view = ViewProject
 	l.openProjID = id
-	l.npName = "mygame"
+	if kind == ProjectKindApp {
+		l.npName = "myapp"
+	} else {
+		l.npName = "mygame"
+	}
 	l.npEngine = ""
 	if req.InitGit {
 		l.toast = "已创建 " + name + "，并初始化了 Git 仓库"
@@ -1338,19 +1626,26 @@ func (l *Launcher) ConfirmImport() {
 	for _, t := range insp.Targets {
 		tgts = append(tgts, TargetBuildState{Target: t, Status: BuildNone, Detail: "还没有构建过"})
 	}
+	accent := uint32(0xE67E22)
+	if insp.Kind == ProjectKindApp {
+		accent = 0x10B981
+	}
 	l.projects = append(l.projects, Project{
 		ID:          id,
+		Kind:        insp.Kind.Effective(),
+		AppID:       insp.AppID,
 		Name:        insp.Name,
 		Repo:        filepath.Base(insp.Dir),
 		Path:        shortenHome(insp.Dir),
 		Engine:      insp.EngineVer,
 		SDK:         insp.SDKVer,
 		Version:     insp.Version,
-		UpgradeKind: "nightly",
+		DevTarget:   insp.DevTarget,
+		UpgradeKind: "none",
 		BuildStatus: BuildNone,
 		BuildText:   "尚未构建",
 		BuildWhen:   "刚刚导入",
-		AccentColor: 0xE67E22,
+		AccentColor: accent,
 		Targets:     tgts,
 	})
 	l.showImport = false
@@ -2205,12 +2500,49 @@ func (l *Launcher) SetTemplateCategory(cat string) {
 	l.notify(subs)
 }
 
-// AllTemplates returns all registered templates, including any contributed by enabled plugins.
-func (l *Launcher) AllTemplates() []Template {
+// GameTemplates returns all game starter templates (including plugin-contributed game templates).
+func (l *Launcher) GameTemplates() []Template {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := make([]Template, len(l.templates))
 	copy(out, l.templates)
+	for _, id := range l.pluginOrder {
+		if slot := l.pluginsByID[id]; slot != nil && slot.enabled {
+			for _, t := range slot.plugin.Templates {
+				if t.Kind.Effective() == ProjectKindGame {
+					out = append(out, t)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// AppTemplates returns all standalone NSGo App starter templates (including plugin-contributed app templates).
+func (l *Launcher) AppTemplates() []Template {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]Template, len(l.appTemplates))
+	copy(out, l.appTemplates)
+	for _, id := range l.pluginOrder {
+		if slot := l.pluginsByID[id]; slot != nil && slot.enabled {
+			for _, t := range slot.plugin.Templates {
+				if t.Kind == ProjectKindApp {
+					out = append(out, t)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// AllTemplates returns all registered templates (Game + NSGo App + enabled plugin templates).
+func (l *Launcher) AllTemplates() []Template {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]Template, 0, len(l.templates)+len(l.appTemplates))
+	out = append(out, l.templates...)
+	out = append(out, l.appTemplates...)
 	for _, id := range l.pluginOrder {
 		if slot := l.pluginsByID[id]; slot != nil && slot.enabled {
 			out = append(out, slot.plugin.Templates...)
@@ -2230,6 +2562,10 @@ func (l *Launcher) FilteredTemplates() []Template {
 		switch cat {
 		case "all":
 			out = append(out, t)
+		case "app":
+			if t.Kind == ProjectKindApp || t.Category == "app" {
+				out = append(out, t)
+			}
 		case "2d":
 			if strings.HasPrefix(t.Tags, "2D") || t.Category == "2d" {
 				out = append(out, t)
@@ -2931,6 +3267,7 @@ func (l *Launcher) CommandItems() []CommandItem {
 
 	all := []CommandItem{
 		{Group: "操作", Label: "新建项目", Hint: "Ctrl N", Run: func() { l.OpenNewProject("starter") }},
+		{Group: "操作", Label: "新建 NSGo App", Hint: "nsgo init", Run: func() { l.OpenNewApp("nsgo-go") }},
 		{Group: "操作", Label: "切换默认引擎", Hint: "引擎", Run: func() { l.Navigate(ViewEngine) }},
 		{Group: "操作", Label: "检查项目兼容性", Hint: "引擎", Run: func() { l.Navigate(ViewEngine) }},
 		{Group: "操作", Label: "管理插件", Hint: "插件", Run: func() { l.Navigate(ViewPlugins) }},
@@ -2951,7 +3288,15 @@ func (l *Launcher) CommandItems() []CommandItem {
 	}
 	for _, p := range projs {
 		pid := p.ID
-		all = append(all, CommandItem{Group: "项目", Label: p.Name, Hint: p.Repo, Run: func() { l.OpenProjectDetail(pid) }})
+		grp := "项目"
+		hint := p.Repo
+		if p.Kind == ProjectKindApp {
+			grp = "NSGo App"
+			if p.AppID != "" {
+				hint = p.AppID
+			}
+		}
+		all = append(all, CommandItem{Group: grp, Label: p.Name, Hint: hint, Run: func() { l.OpenProjectDetail(pid) }})
 	}
 	all = append(all,
 		CommandItem{Group: "Demo", Label: "CryptQuest", Hint: "A* 寻路", Run: func() { l.OpenDemo("cryptquest", 0) }},

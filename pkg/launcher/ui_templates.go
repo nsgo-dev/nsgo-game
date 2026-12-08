@@ -13,6 +13,7 @@ func templatesView(l *Launcher) core.Node {
 
 	tabs := [][2]string{
 		{"all", l.tr("全部", "All")},
+		{"app", "NSGo App"},
 		{"2d", "2D"},
 		{"3d", "3D"},
 		{"net", l.tr("联网", "Online")},
@@ -78,7 +79,12 @@ func templatesView(l *Launcher) core.Node {
 						core.Text{Content: tpl.Tags, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
 					},
 				},
-				core.Text{Content: tpl.ID, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colAccentText}},
+				core.Text{Content: tpl.ID, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: func() core.Color {
+					if tpl.Kind == ProjectKindApp {
+						return colLive
+					}
+					return colAccentText
+				}()}},
 				core.Text{Content: desc, Style: core.Style{FlexGrow: 1, FontSize: 13, LineHeight: 20, Color: colSecondary}},
 				core.View{
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Padding: core.Edges{Top: 6}, Gap: 8},
@@ -109,7 +115,7 @@ func templatesView(l *Launcher) core.Node {
 							core.Text{Content: l.tr("模板", "Templates"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
 							core.Text{
 								TestID:  "templates-count",
-								Content: fmt.Sprintf("%d %s · nsgo-game/template", allCount, l.tr("个", "templates")),
+								Content: fmt.Sprintf("%d %s · nsgo-game/template · nsgo init", allCount, l.tr("个", "templates")),
 								Style:   core.Style{FontSize: 13, Color: colMuted},
 							},
 						},

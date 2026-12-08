@@ -101,6 +101,69 @@ func defaultProjects() []Project {
 				"main@93838ce":            CompatRisk4,
 			},
 		},
+		{
+			ID:          "nsgo-notes",
+			Kind:        ProjectKindApp,
+			AppID:       "dev.nsgo.notes",
+			Name:        "NSGo Notes",
+			Repo:        "nsgo-notes",
+			Path:        "~/code/nsgo-notes",
+			Engine:      "v0.5.0",
+			SDK:         "NSGo App",
+			Version:     "0.4.0",
+			DevTarget:   "native",
+			UpgradeKind: "none",
+			BuildStatus: BuildOK,
+			BuildText:   "macOS · 构建成功",
+			BuildWhen:   "昨天 · NSGo App",
+			AccentColor: 0x10B981,
+			Targets: []TargetBuildState{
+				{Target: TargetMacOS, Status: BuildOK, Detail: "昨天 16:10 · dist/macos_arm64/NSGo Notes.app"},
+				{Target: TargetWeb, Status: BuildOK, Detail: "3 天前 · dist/web/"},
+				{Target: TargetIOS, Status: BuildNone, Detail: "还没有构建过"},
+				{Target: TargetAndroid, Status: BuildNone, Detail: "还没有构建过"},
+			},
+			History: []BuildRecord{
+				{ProjectID: "nsgo-notes", Project: "NSGo Notes", Repo: "nsgo-notes", Target: TargetMacOS, OK: true, At: "昨天 16:10", Message: "nsgo.yaml · dev.nsgo.notes"},
+			},
+			Compatibility: map[string]CompatLevel{
+				"v0.5.0":                  CompatCurrent,
+				"v0.5.1-nightly.20261207": CompatOK,
+				"v0.4.0":                  CompatOK,
+				"v0.3.4":                  CompatTooOld,
+			},
+		},
+		{
+			ID:          "termdesk",
+			Kind:        ProjectKindApp,
+			AppID:       "dev.nsgo.termdesk",
+			Name:        "TermDesk",
+			Repo:        "termdesk",
+			Path:        "~/code/termdesk",
+			Engine:      "v0.5.1-nightly.20261207",
+			SDK:         "NSGo App",
+			Version:     "0.2.1",
+			DevTarget:   "native",
+			UpgradeKind: "nightly",
+			BuildStatus: BuildOK,
+			BuildText:   "Linux · 构建成功",
+			BuildWhen:   "2 天前 · NSGo App",
+			AccentColor: 0x06B6D4,
+			Targets: []TargetBuildState{
+				{Target: TargetMacOS, Status: BuildOK, Detail: "2 天前 · dist/macos_arm64/TermDesk.app"},
+				{Target: TargetWindows, Status: BuildNone, Detail: "还没有构建过"},
+				{Target: TargetLinux, Status: BuildOK, Detail: "2 天前 · dist/linux_x64/termdesk"},
+			},
+			History: []BuildRecord{
+				{ProjectID: "termdesk", Project: "TermDesk", Repo: "termdesk", Target: TargetLinux, OK: true, At: "2 天前 11:30", Message: "nsgo.yaml · dev.nsgo.termdesk"},
+			},
+			Compatibility: map[string]CompatLevel{
+				"v0.5.0":                  CompatOK,
+				"v0.5.1-nightly.20261207": CompatCurrent,
+				"v0.4.0":                  CompatTooOld,
+				"v0.3.4":                  CompatTooOld,
+			},
+		},
 	}
 }
 
@@ -299,6 +362,19 @@ func DefaultTemplates() []Template {
 		{ID: "action3d", Name: "3D 动作冒险", TitleEN: "Action 3D", Tags: "3D", Category: "3d", Description: "骑士穿过庭院打倒守卫，跳上高台拿钥匙，打开通往神殿的门。", SummaryEN: "3D knight courtyard action adventure with glTF models.", DemoID: "lantern3d"},
 		{ID: "fps3d", Name: "第一人称射击", TitleEN: "FPS 3D", Tags: "3D", Category: "3d", Description: "用步枪和发射器守住场地，扛过三波无人机和守卫。", SummaryEN: "First-person arena defense against three waves.", Reference: "Relay Yard"},
 		{ID: "racing3d", Name: "3D 赛车", TitleEN: "Racing 3D", Tags: "3D", Category: "3d", Description: "封闭赛道两圈，从最后发车对抗两名电脑车手，带最佳圈幽灵车。", SummaryEN: "Two-lap circuit race with AI rivals and lap ghosts."},
+	}
+}
+
+// DefaultAppTemplates returns the official NSGo App starter templates used by `nsgo init`.
+func DefaultAppTemplates() []Template {
+	return []Template{
+		{ID: "nsgo-go", Kind: ProjectKindApp, InitTemplate: "go", Name: "空白 NSGo 应用", TitleEN: "Blank NSGo App", Tags: "App · 默认", Category: "app", Description: "最小原生 NSGo 桌面/移动/Web 应用骨架：nsgo.yaml、main.go 与 nsgotest 测试。", SummaryEN: "Minimal native NSGo app scaffold with nsgo.yaml, main.go, and nsgotest.", Default: true},
+		{ID: "nsgo-desktop", Kind: ProjectKindApp, InitTemplate: "desktop", Name: "桌面工作台应用", TitleEN: "Desktop Workspace App", Tags: "App · 桌面", Category: "app", Description: "带原生菜单栏、可折叠侧栏、工具栏与快捷键的跨平台桌面应用模板。", SummaryEN: "Cross-platform desktop shell with native menu bar, sidebar, toolbar, and shortcuts."},
+		{ID: "nsgo-notes", Kind: ProjectKindApp, InitTemplate: "notes", Name: "笔记与文档应用", TitleEN: "Notes App", Tags: "App · 跨平台", Category: "app", Description: "双栏笔记列表、富文本/Markdown 编辑区与本地持久化存储。", SummaryEN: "Split-pane notes list, editor, search, and local persistence."},
+		{ID: "nsgo-tabs", Kind: ProjectKindApp, InitTemplate: "tabs", Name: "多标签移动与桌面应用", TitleEN: "Tabbed Navigation App", Tags: "App · 移动", Category: "app", Description: "桌面侧栏与移动端底部标签栏自适应导航结构。", SummaryEN: "Adaptive navigation shell with desktop sidebar and mobile tab bar."},
+		{ID: "nsgo-fetch", Kind: ProjectKindApp, InitTemplate: "fetch", Name: "网络请求与数据看板", TitleEN: "HTTP Fetch & Data App", Tags: "App · 网络", Category: "app", Description: "演示异步 HTTP 拉取、加载/错误态与响应式 Signal 列表刷新。", SummaryEN: "Async HTTP fetching, loading/error states, and reactive Signal updates."},
+		{ID: "nsgo-server-todolist", Kind: ProjectKindApp, InitTemplate: "server-todolist", Name: "全栈待办应用", TitleEN: "Full-Stack Todo App", Tags: "App · 全栈", Category: "app", Description: "同一 Go 仓库内包含服务端 API 与 NSGo 多端原生客户端的待办应用。", SummaryEN: "Go backend API paired with a native NSGo client in one module."},
+		{ID: "nsgo-tsx", Kind: ProjectKindApp, InitTemplate: "github.com/nsgo-dev/nsgo-tsx#tsx", Name: "TSX 声明式应用", TitleEN: "NSGo TSX App", Tags: "App · TSX", Category: "app", Description: "使用 TypeScript + JSX 编写界面并在 NSGo 原生运行时中渲染的应用模板。", SummaryEN: "Write NSGo UI in TypeScript/TSX powered by nsgo-tsx."},
 	}
 }
 
