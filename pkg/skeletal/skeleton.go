@@ -3,12 +3,23 @@ package skeletal
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
+
+type frameUVKey struct {
+	x, y, w, h, offsetX, offsetY, width, height float32
+}
+
+type slotUVCache struct {
+	mesh  *MeshAttachment
+	frame frameUVKey
+	uvs   []core.Point
+}
 
 // BoneTransform is a bone's position, rotation and scale in a drawing's coordinates.
 type BoneTransform struct {
@@ -50,7 +61,12 @@ type Skeleton struct {
 
 	localBones       []BoneTransform
 	worldBones       []BoneTransform
+	worldAffines     []affine2D
+	worldSin         []float32
+	worldCos         []float32
 	skinMatrices     []affine2D
+	lastRoot         BoneTransform
+	worldValid       bool
 	slotAlpha        []float32
 	slotAnimFrame    []string
 	slotAnimHasFrame []bool
@@ -58,6 +74,7 @@ type Skeleton struct {
 	slotHasOverride  []bool
 	slotDeform       [][]float32
 	slotHasDeform    []bool
+	slotUVs          []slotUVCache
 
 	// Reusable scratch buffers for animation sampling and crossfading.
 	fromBones     []BoneTransform
@@ -114,7 +131,13 @@ func NewSkeleton(data *SkeletonData, atlas *sprite.Atlas) *Skeleton {
 	ns := len(data.Slots)
 	s.localBones = make([]BoneTransform, nb)
 	s.worldBones = make([]BoneTransform, nb)
-	s.skinMatrices = make([]affine2D, nb)
+	s.worldAffines = make([]affine2D, nb)
+	s.worldSin = make([]float32, nb)
+	s.worldCos = make([]float32, nb)
+	if data.maxMeshVertFloats > 0 {
+		s.skinMatrices = make([]affine2D, nb)
+		s.slotUVs = make([]slotUVCache, ns)
+	}
 	s.slotAlpha = make([]float32, ns)
 	s.slotAnimFrame = make([]string, ns)
 	s.slotAnimHasFrame = make([]bool, ns)
@@ -141,6 +164,7 @@ func NewSkeleton(data *SkeletonData, atlas *sprite.Atlas) *Skeleton {
 			s.slotDeform[i] = make([]float32, n)
 			s.fromDeform[i] = make([]float32, n)
 			s.toDeform[i] = make([]float32, n)
+			s.slotUVs[i].uvs = make([]core.Point, 0, n/2)
 		}
 	}
 
@@ -260,15 +284,84 @@ func (s *Skeleton) UpdateWorldTransforms() {
 		return
 	}
 	root := s.rootTransform()
+	var rootSin, rootCos float32
+	if root.Rotation == 0 {
+		rootSin, rootCos = 0, 1
+	} else {
+		sn, cs := math.Sincos(float64(root.Rotation))
+		rootSin, rootCos = float32(sn), float32(cs)
+	}
+	rootAff := affine2D{
+		a:  rootCos * root.ScaleX,
+		b:  rootSin * root.ScaleX,
+		c:  -rootSin * root.ScaleY,
+		d:  rootCos * root.ScaleY,
+		tx: root.X,
+		ty: root.Y,
+	}
+	hasSkin := len(s.skinMatrices) > 0
 	for _, bi := range s.data.boneOrder {
 		lb := s.localBones[bi]
-		parent := root
+		var parent BoneTransform
+		var pAff affine2D
+		var pSin, pCos float32
 		if pi := s.data.boneParent[bi]; pi >= 0 {
 			parent = s.worldBones[pi]
+			pAff = s.worldAffines[pi]
+			pSin = s.worldSin[pi]
+			pCos = s.worldCos[pi]
+		} else {
+			parent = root
+			pAff = rootAff
+			pSin = rootSin
+			pCos = rootCos
 		}
-		wb := composeTransform(parent, lb.X, lb.Y, lb.Rotation, lb.ScaleX, lb.ScaleY)
-		s.worldBones[bi] = wb
-		s.skinMatrices[bi] = mulAffine(affineFromBone(wb), s.data.bindBoneInv[bi])
+		wx := pAff.tx + pAff.a*lb.X + pAff.c*lb.Y
+		wy := pAff.ty + pAff.b*lb.X + pAff.d*lb.Y
+		rot := parent.Rotation + lb.Rotation
+		if parent.ScaleX*parent.ScaleY < 0 {
+			rot = parent.Rotation - lb.Rotation
+		}
+		wsx := parent.ScaleX * lb.ScaleX
+		wsy := parent.ScaleY * lb.ScaleY
+		s.worldBones[bi] = BoneTransform{
+			X:        wx,
+			Y:        wy,
+			Rotation: rot,
+			ScaleX:   wsx,
+			ScaleY:   wsy,
+		}
+		var sin, cos float32
+		if rot == parent.Rotation {
+			sin, cos = pSin, pCos
+		} else if rot == 0 {
+			sin, cos = 0, 1
+		} else {
+			sn, cs := math.Sincos(float64(rot))
+			sin, cos = float32(sn), float32(cs)
+		}
+		s.worldSin[bi] = sin
+		s.worldCos[bi] = cos
+		wAff := affine2D{
+			a:  cos * wsx,
+			b:  sin * wsx,
+			c:  -sin * wsy,
+			d:  cos * wsy,
+			tx: wx,
+			ty: wy,
+		}
+		s.worldAffines[bi] = wAff
+		if hasSkin {
+			s.skinMatrices[bi] = mulAffine(wAff, s.data.bindBoneInv[bi])
+		}
+	}
+	s.lastRoot = root
+	s.worldValid = true
+}
+
+func (s *Skeleton) ensureWorldTransforms() {
+	if !s.worldValid || s.rootTransform() != s.lastRoot {
+		s.UpdateWorldTransforms()
 	}
 }
 
@@ -330,18 +423,45 @@ func (s *Skeleton) deformSlot(i int, cm *compiledMesh, dst []float32) []float32 
 	return deformCompiledMesh(dst, cm, s.skinMatrices, offsets)
 }
 
-func remapMeshUV(f sprite.Frame, u, v float32) (float32, float32) {
-	fullW := f.Width
+func (s *Skeleton) remappedMeshUVs(slotIdx int, mesh *MeshAttachment, frame sprite.Frame) []core.Point {
+	cache := &s.slotUVs[slotIdx]
+	nVerts := len(mesh.UVs) / 2
+	key := frameUVKey{
+		x:       frame.X,
+		y:       frame.Y,
+		w:       frame.W,
+		h:       frame.H,
+		offsetX: frame.OffsetX,
+		offsetY: frame.OffsetY,
+		width:   frame.Width,
+		height:  frame.Height,
+	}
+	if cache.mesh == mesh && cache.frame == key && len(cache.uvs) == nVerts {
+		return cache.uvs
+	}
+	if cap(cache.uvs) < nVerts {
+		cache.uvs = make([]core.Point, nVerts)
+	} else {
+		cache.uvs = cache.uvs[:nVerts]
+	}
+	fullW := frame.Width
 	if fullW <= 0 {
-		fullW = f.W
+		fullW = frame.W
 	}
-	fullH := f.Height
+	fullH := frame.Height
 	if fullH <= 0 {
-		fullH = f.H
+		fullH = frame.H
 	}
-	lx := min(max(u*fullW-f.OffsetX, 0), f.W)
-	ly := min(max(v*fullH-f.OffsetY, 0), f.H)
-	return f.X + lx, f.Y + ly
+	uvs := mesh.UVs
+	out := cache.uvs
+	for v := range nVerts {
+		lx := min(max(uvs[2*v]*fullW-frame.OffsetX, 0), frame.W)
+		ly := min(max(uvs[2*v+1]*fullH-frame.OffsetY, 0), frame.H)
+		out[v] = core.Point{X: core.Points(frame.X + lx), Y: core.Points(frame.Y + ly)}
+	}
+	cache.mesh = mesh
+	cache.frame = key
+	return out
 }
 
 func meshVertexColor(tint core.Color, alpha float32) (core.Color, bool) {
@@ -383,7 +503,7 @@ func (s *Skeleton) Draw(d *core.Drawing) {
 	} else {
 		tint = 0
 	}
-	s.UpdateWorldTransforms()
+	s.ensureWorldTransforms()
 	s.batch.Atlas = s.atlas
 	s.batch.Sprites = s.batch.Sprites[:0]
 	s.meshVertices = s.meshVertices[:0]
@@ -418,7 +538,8 @@ func (s *Skeleton) Draw(d *core.Drawing) {
 		}
 		if cm != nil {
 			mesh := cm.mesh
-			if len(mesh.Triangles) < 3 {
+			tris := mesh.Triangles
+			if len(tris) < 3 {
 				continue
 			}
 			vColor, visible := meshVertexColor(tint, alpha)
@@ -430,20 +551,25 @@ func (s *Skeleton) Draw(d *core.Drawing) {
 				s.meshScratch = make([]float32, len(mesh.Vertices))
 			}
 			deformed := s.deformSlot(i, cm, s.meshScratch)
-			for _, idx := range mesh.Triangles {
+			uvs := s.remappedMeshUVs(i, mesh, frame)
+			base := len(s.meshVertices)
+			s.meshVertices = slices.Grow(s.meshVertices, len(tris))
+			s.meshVertices = s.meshVertices[:base+len(tris)]
+			dst := s.meshVertices[base:]
+			for ti, idx := range tris {
 				p := int(idx)
-				tx, ty := remapMeshUV(frame, mesh.UVs[2*p], mesh.UVs[2*p+1])
-				s.meshVertices = append(s.meshVertices, core.CanvasVertex{
+				dst[ti] = core.CanvasVertex{
 					Position: core.Point{X: core.Points(deformed[2*p]), Y: core.Points(deformed[2*p+1])},
-					TexCoord: core.Point{X: core.Points(tx), Y: core.Points(ty)},
+					TexCoord: uvs[p],
 					Color:    vColor,
-				})
+				}
 			}
 			continue
 		}
 
 		flushMeshes()
-		wt := composeTransform(s.worldBones[s.data.slotBone[i]], att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
+		bi := s.data.slotBone[i]
+		wt := composeTransformWithAffine(s.worldBones[bi], s.worldAffines[bi], att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
 		sp := &s.sprites[i]
 		*sp = sprite.Sprite{
 			Frame:    frame,
@@ -472,7 +598,7 @@ func (s *Skeleton) Bounds() math2d.Rect {
 	if s == nil || s.data == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 {
 		return math2d.Rect{}
 	}
-	s.UpdateWorldTransforms()
+	s.ensureWorldTransforms()
 	var minX, minY, maxX, maxY float32
 	hasAny := false
 	expand := func(x, y float32) {
@@ -561,7 +687,7 @@ func (s *Skeleton) HitTest(x, y float32) (string, bool) {
 	if s == nil || s.data == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 || !finite(x) || !finite(y) {
 		return "", false
 	}
-	s.UpdateWorldTransforms()
+	s.ensureWorldTransforms()
 	for i := len(s.data.Slots) - 1; i >= 0; i-- {
 		if s.slotAlpha[i] <= 0 || s.slotExplicitlyHidden(i) {
 			continue
@@ -657,7 +783,7 @@ func (s *Skeleton) DeformedMesh(slot string, dst []float32) ([]float32, []uint16
 	if cm == nil {
 		return nil, nil, false
 	}
-	s.UpdateWorldTransforms()
+	s.ensureWorldTransforms()
 	need := len(cm.mesh.Vertices)
 	if cap(dst) < need {
 		dst = make([]float32, need)
@@ -679,6 +805,20 @@ func (s *Skeleton) rootTransform() BoneTransform {
 		Rotation: s.Rotation,
 		ScaleX:   sx,
 		ScaleY:   sy,
+	}
+}
+
+func composeTransformWithAffine(p BoneTransform, pAff affine2D, lx, ly, lrot, lsx, lsy float32) BoneTransform {
+	rot := p.Rotation + lrot
+	if p.ScaleX*p.ScaleY < 0 {
+		rot = p.Rotation - lrot
+	}
+	return BoneTransform{
+		X:        pAff.tx + pAff.a*lx + pAff.c*ly,
+		Y:        pAff.ty + pAff.b*lx + pAff.d*ly,
+		Rotation: rot,
+		ScaleX:   p.ScaleX * lsx,
+		ScaleY:   p.ScaleY * lsy,
 	}
 }
 

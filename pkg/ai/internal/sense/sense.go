@@ -52,7 +52,8 @@ func (a Vec) dot(b Vec) float64 { return a.X*b.X + a.Y*b.Y + a.Z*b.Z }
 
 // finite returns a, or the zero vector when any component is NaN or infinite, so a bad velocity never makes a still target look changed on every step.
 func (a Vec) finite() Vec {
-	if math.IsNaN(a.X+a.Y+a.Z) || math.IsInf(a.X+a.Y+a.Z, 0) {
+	s := a.X + a.Y + a.Z
+	if s-s != 0 {
 		return Vec{}
 	}
 	return a
@@ -112,15 +113,17 @@ type State struct {
 
 // Find returns the index of the memory of id, or where it would be inserted.
 func (st *State) Find(id uint64) (int, bool) {
-	return slices.BinarySearchFunc(st.Mems, id, func(m Memory, id uint64) int {
-		switch {
-		case m.ID < id:
-			return -1
-		case m.ID > id:
-			return 1
+	mems := st.Mems
+	lo, hi := 0, len(mems)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if mems[mid].ID < id {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
-		return 0
-	})
+	}
+	return lo, lo < len(mems) && mems[lo].ID == id
 }
 
 // Forget drops the memory of id and reports whether there was one.
@@ -149,13 +152,14 @@ func (st *State) Release() {
 
 // Sight is an agent's resolved vision.
 type Sight struct {
-	rangeSq, periphSq float64
-	coneOn, coneFull  bool
-	cosHalf           float64
-	periphOn          bool
-	periphFull        bool
-	cosPeriph         float64
-	detect            uint8
+	rangeSq, periphSq      float64
+	maxRange, maxRangeSq   float64
+	coneOn, coneFull       bool
+	cosHalf, cosHalfSq     float64
+	periphOn               bool
+	periphFull             bool
+	cosPeriph, cosPeriphSq float64
+	detect                 uint8
 }
 
 // NewSight resolves a sight configuration: a cone of halfAngle radians out to rng, and a peripheral cone of periphHalf radians (zero meaning all around) out to periphRange.
@@ -163,16 +167,24 @@ func NewSight(rng, halfAngle, periphRange, periphHalf float32, detect uint8) Sig
 	p := Sight{detect: detect}
 	if r := float64(rng); r > 0 && halfAngle > 0 {
 		p.rangeSq = r * r
+		p.maxRange = r
+		p.maxRangeSq = p.rangeSq
 		p.coneOn = true
 		p.coneFull = float64(halfAngle) >= math.Pi
 		p.cosHalf = math.Cos(float64(halfAngle))
+		p.cosHalfSq = p.cosHalf * p.cosHalf
 	}
 	if r := float64(periphRange); r > 0 && periphHalf >= 0 {
 		p.periphSq = r * r
+		if r > p.maxRange {
+			p.maxRange = r
+			p.maxRangeSq = p.periphSq
+		}
 		p.periphOn = true
 		h := float64(periphHalf)
 		p.periphFull = h == 0 || h >= math.Pi
 		p.cosPeriph = math.Cos(h)
+		p.cosPeriphSq = p.cosPeriph * p.cosPeriph
 	}
 	return p
 }
@@ -182,19 +194,46 @@ func (p *Sight) enabled() bool { return p.coneOn || p.periphOn }
 // inView reports whether a point at offset d from the eye lies in the cone or the peripheral range around the unit direction fwd.
 func (p *Sight) inView(fwd, d Vec) bool {
 	dsq := d.dot(d)
-	if math.IsNaN(dsq) || math.IsInf(dsq, 0) {
+	if dsq-dsq != 0 || dsq > p.maxRangeSq {
 		return false
 	}
-	in := func(on, full bool, rangeSq, cosH float64) bool {
-		if !on || dsq > rangeSq {
-			return false
-		}
-		if full || dsq == 0 {
+	if dsq == 0 {
+		return true
+	}
+	if p.coneOn && dsq <= p.rangeSq {
+		if p.coneFull {
 			return true
 		}
-		return fwd.dot(d) >= cosH*math.Sqrt(dsq)
+		dot := fwd.dot(d)
+		if p.cosHalf >= 0 {
+			if dot >= 0 && dot*dot >= dsq*p.cosHalfSq {
+				return true
+			}
+		} else if dot >= 0 || dot*dot <= dsq*p.cosHalfSq {
+			return true
+		}
+		if !p.periphOn || dsq > p.periphSq {
+			return false
+		}
+		if p.periphFull {
+			return true
+		}
+		if p.cosPeriph >= 0 {
+			return dot >= 0 && dot*dot >= dsq*p.cosPeriphSq
+		}
+		return dot >= 0 || dot*dot <= dsq*p.cosPeriphSq
 	}
-	return in(p.coneOn, p.coneFull, p.rangeSq, p.cosHalf) || in(p.periphOn, p.periphFull, p.periphSq, p.cosPeriph)
+	if p.periphOn && dsq <= p.periphSq {
+		if p.periphFull {
+			return true
+		}
+		dot := fwd.dot(d)
+		if p.cosPeriph >= 0 {
+			return dot >= 0 && dot*dot >= dsq*p.cosPeriphSq
+		}
+		return dot >= 0 || dot*dot <= dsq*p.cosPeriphSq
+	}
+	return false
 }
 
 // Agent is one agent's input to a step.
@@ -245,6 +284,11 @@ type candidate struct {
 	visible       bool
 }
 
+const (
+	senseSpatialThreshold = 16
+	senseMaxGridCoord     = 5e8
+)
+
 // Engine steps agents against targets and noises and owns the round-robin line-of-sight cursor. Fill Agents and call SetTargets before each Step.
 type Engine struct {
 	Agents []Agent
@@ -257,6 +301,181 @@ type Engine struct {
 	cursor    pairKey
 	hasCursor bool
 	nextSeq   uint64
+
+	// Reusable flat spatial hash over targets for sight queries.
+	gridCellSize    float64
+	gridInvCellSize float64
+	gridMask        uint32
+	gridBuckets     []int32
+	gridNext        []int32
+	gridTouched     []int32
+	gridBucketStamp []uint32
+	gridQueryStamp  uint32
+	gridMinCX       int
+	gridMaxCX       int
+	gridMinCY       int
+	gridMaxCY       int
+	gridMinCZ       int
+	gridMaxCZ       int
+	gridActive      bool
+}
+
+func isFinite64(v float64) bool {
+	return v-v == 0
+}
+
+func nextPow2(n int) int {
+	p := 1
+	for p < n {
+		p <<= 1
+	}
+	return p
+}
+
+func hashCell3D(cx, cy, cz int, mask uint32) int {
+	h := uint64(int64(cx))*0x9e3779b185ebca87 ^
+		uint64(int64(cy))*0xc2b2ae3d27d4eb4f ^
+		uint64(int64(cz))*0x165667b19e3779f9
+	h ^= h >> 33
+	h *= 0xff51afd7ed558ccd
+	h ^= h >> 33
+	return int(uint32(h) & mask)
+}
+
+func (e *Engine) initTargetBuckets(minBuckets int) {
+	size := nextPow2(max(minBuckets, 64))
+	e.gridBuckets = make([]int32, size)
+	for i := range e.gridBuckets {
+		e.gridBuckets[i] = -1
+	}
+	e.gridBucketStamp = make([]uint32, size)
+	e.gridMask = uint32(size - 1)
+	e.gridTouched = e.gridTouched[:0]
+	e.gridQueryStamp = 0
+}
+
+func (e *Engine) buildTargetGrid() {
+	e.gridActive = false
+	nt := len(e.targets)
+	if nt <= senseSpatialThreshold || len(e.Agents) == 0 {
+		return
+	}
+	var sumR float64
+	countR := 0
+	for i := range e.Agents {
+		a := &e.Agents[i]
+		if a.Sight.enabled() && a.Sight.maxRange > 0 && isFinite64(a.Sight.maxRange) {
+			sumR += a.Sight.maxRange
+			countR++
+		}
+	}
+	if countR == 0 {
+		return
+	}
+	cellSize := (sumR / float64(countR)) * 0.5
+	if !(cellSize > 0) || !isFinite64(cellSize) {
+		return
+	}
+	inv := 1.0 / cellSize
+	if !isFinite64(inv) {
+		return
+	}
+
+	e.gridCellSize = cellSize
+	e.gridInvCellSize = inv
+	needBuckets := nt * 2
+	if len(e.gridBuckets) == 0 || needBuckets > len(e.gridBuckets) {
+		e.initTargetBuckets(needBuckets)
+	} else {
+		for _, b := range e.gridTouched {
+			e.gridBuckets[b] = -1
+		}
+		e.gridTouched = e.gridTouched[:0]
+	}
+	if cap(e.gridNext) < nt {
+		e.gridNext = make([]int32, nt)
+	} else {
+		e.gridNext = e.gridNext[:nt]
+	}
+	if cap(e.gridTouched) < nt {
+		e.gridTouched = make([]int32, 0, nt)
+	}
+
+	minCX, maxCX := math.MaxInt, math.MinInt
+	minCY, maxCY := math.MaxInt, math.MinInt
+	minCZ, maxCZ := math.MaxInt, math.MinInt
+
+	for ti := nt - 1; ti >= 0; ti-- {
+		p := e.targets[ti].Pos
+		fx := p.X * inv
+		fy := p.Y * inv
+		fz := p.Z * inv
+		if !isFinite64(fx) || !isFinite64(fy) || !isFinite64(fz) ||
+			math.Abs(fx) > senseMaxGridCoord || math.Abs(fy) > senseMaxGridCoord || math.Abs(fz) > senseMaxGridCoord {
+			return
+		}
+		cx := int(math.Floor(fx))
+		cy := int(math.Floor(fy))
+		cz := int(math.Floor(fz))
+		if cx < minCX {
+			minCX = cx
+		}
+		if cx > maxCX {
+			maxCX = cx
+		}
+		if cy < minCY {
+			minCY = cy
+		}
+		if cy > maxCY {
+			maxCY = cy
+		}
+		if cz < minCZ {
+			minCZ = cz
+		}
+		if cz > maxCZ {
+			maxCZ = cz
+		}
+		b := hashCell3D(cx, cy, cz, e.gridMask)
+		head := e.gridBuckets[b]
+		if head == -1 {
+			e.gridTouched = append(e.gridTouched, int32(b))
+		}
+		e.gridNext[ti] = head
+		e.gridBuckets[b] = int32(ti)
+	}
+
+	e.gridMinCX, e.gridMaxCX = minCX, maxCX
+	e.gridMinCY, e.gridMaxCY = minCY, maxCY
+	e.gridMinCZ, e.gridMaxCZ = minCZ, maxCZ
+	e.gridActive = true
+}
+
+func sortAgentCandidates(cands []candidate) {
+	n := len(cands)
+	if n <= 1 {
+		return
+	}
+	if n <= 32 {
+		for i := 1; i < n; i++ {
+			cur := cands[i]
+			j := i - 1
+			for j >= 0 && cur.target < cands[j].target {
+				cands[j+1] = cands[j]
+				j--
+			}
+			cands[j+1] = cur
+		}
+		return
+	}
+	slices.SortFunc(cands, func(a, b candidate) int {
+		switch {
+		case a.target < b.target:
+			return -1
+		case a.target > b.target:
+			return 1
+		}
+		return 0
+	})
 }
 
 // Register claims st for the system owner and gives it the next place in the agent order. It reports false when owner already has st and panics when another system does. A struct copy of a registered State is a separate agent: Register gives it its own copy of the memories, no events and no owner before claiming it, so the copy and the original never share backing arrays.
@@ -290,8 +509,21 @@ func (e *Engine) PostNoise(n Noise) {
 // SetTargets sets the step's targets from n calls to at, sorted by ID with the first of each ID kept.
 func (e *Engine) SetTargets(n int, at func(i int) Target) {
 	e.targets = e.targets[:0]
+	if cap(e.targets) < n {
+		e.targets = make([]Target, 0, n)
+	}
+	sortedUnique := true
+	var prevID uint64
 	for i := range n {
-		e.targets = append(e.targets, at(i))
+		t := at(i)
+		if i > 0 && t.ID <= prevID {
+			sortedUnique = false
+		}
+		prevID = t.ID
+		e.targets = append(e.targets, t)
+	}
+	if sortedUnique {
+		return
 	}
 	slices.SortStableFunc(e.targets, func(a, b Target) int {
 		switch {
@@ -322,23 +554,141 @@ func (e *Engine) Step(dt time.Duration, budget int, attitude func(observer, othe
 	// Sight: gather the pairs in view, in agent order and then target ID order.
 	e.cands = e.cands[:0]
 	e.ranges = e.ranges[:0]
+	e.buildTargetGrid()
+	nt := len(e.targets)
 	for ai := range e.Agents {
 		a := &e.Agents[ai]
-		e.ranges = append(e.ranges, len(e.cands))
-		if !a.Sight.enabled() {
+		candStart := len(e.cands)
+		e.ranges = append(e.ranges, candStart)
+		if !a.Sight.enabled() || nt == 0 {
 			continue
 		}
-		for ti := range e.targets {
-			t := &e.targets[ti]
-			if a.HasSelf && t.ID == a.Self {
-				continue
+		useGrid := e.gridActive
+		var minCX, maxCX, minCY, maxCY, minCZ, maxCZ int
+		r := a.Sight.maxRange
+		if useGrid {
+			inv := e.gridInvCellSize
+			if !isFinite64(r) || !isFinite64(a.Eye.X) || !isFinite64(a.Eye.Y) || !isFinite64(a.Eye.Z) ||
+				math.Abs(a.Eye.X)*inv > senseMaxGridCoord ||
+				math.Abs(a.Eye.Y)*inv > senseMaxGridCoord ||
+				math.Abs(a.Eye.Z)*inv > senseMaxGridCoord ||
+				r*inv > senseMaxGridCoord {
+				useGrid = false
+			} else {
+				minCX = max(int(math.Floor((a.Eye.X-r)*inv)), e.gridMinCX)
+				maxCX = min(int(math.Floor((a.Eye.X+r)*inv)), e.gridMaxCX)
+				if minCX > maxCX {
+					continue
+				}
+				minCY = max(int(math.Floor((a.Eye.Y-r)*inv)), e.gridMinCY)
+				maxCY = min(int(math.Floor((a.Eye.Y+r)*inv)), e.gridMaxCY)
+				if minCY > maxCY {
+					continue
+				}
+				minCZ = max(int(math.Floor((a.Eye.Z-r)*inv)), e.gridMinCZ)
+				maxCZ = min(int(math.Floor((a.Eye.Z+r)*inv)), e.gridMaxCZ)
+				if minCZ > maxCZ {
+					continue
+				}
+				spanX := maxCX - minCX + 1
+				spanY := maxCY - minCY + 1
+				spanZ := maxCZ - minCZ + 1
+				if spanX > nt || spanY > nt || spanZ > nt || int64(spanX)*int64(spanY)*int64(spanZ) > int64(nt) {
+					useGrid = false
+				}
 			}
-			att := attitude(a.Team, t.Team)
-			if !Detects(a.Sight.detect, att) || !a.Sight.inView(a.Fwd, t.Pos.Sub(a.Eye)) {
-				continue
-			}
-			e.cands = append(e.cands, candidate{agent: ai, target: ti, attitude: att})
 		}
+
+		if !useGrid {
+			for ti := range e.targets {
+				t := &e.targets[ti]
+				if a.HasSelf && t.ID == a.Self {
+					continue
+				}
+				if !a.Sight.inView(a.Fwd, t.Pos.Sub(a.Eye)) {
+					continue
+				}
+				att := attitude(a.Team, t.Team)
+				if !Detects(a.Sight.detect, att) {
+					continue
+				}
+				e.cands = append(e.cands, candidate{agent: ai, target: ti, attitude: att})
+			}
+			continue
+		}
+
+		e.gridQueryStamp++
+		if e.gridQueryStamp == 0 {
+			clear(e.gridBucketStamp)
+			e.gridQueryStamp = 1
+		}
+		stamp := e.gridQueryStamp
+		cellSize := e.gridCellSize
+		rSqTol := a.Sight.maxRangeSq*(1+1e-9) + 1e-18
+		eye := a.Eye
+
+		for cz := minCZ; cz <= maxCZ; cz++ {
+			cellMinZ := float64(cz) * cellSize
+			cellMaxZ := cellMinZ + cellSize
+			var dzCell float64
+			if eye.Z < cellMinZ {
+				dzCell = cellMinZ - eye.Z
+			} else if eye.Z > cellMaxZ {
+				dzCell = eye.Z - cellMaxZ
+			}
+			dzSq := dzCell * dzCell
+			if dzSq > rSqTol {
+				continue
+			}
+			for cy := minCY; cy <= maxCY; cy++ {
+				cellMinY := float64(cy) * cellSize
+				cellMaxY := cellMinY + cellSize
+				var dyCell float64
+				if eye.Y < cellMinY {
+					dyCell = cellMinY - eye.Y
+				} else if eye.Y > cellMaxY {
+					dyCell = eye.Y - cellMaxY
+				}
+				dyzSq := dyCell*dyCell + dzSq
+				if dyzSq > rSqTol {
+					continue
+				}
+				for cx := minCX; cx <= maxCX; cx++ {
+					cellMinX := float64(cx) * cellSize
+					cellMaxX := cellMinX + cellSize
+					var dxCell float64
+					if eye.X < cellMinX {
+						dxCell = cellMinX - eye.X
+					} else if eye.X > cellMaxX {
+						dxCell = eye.X - cellMaxX
+					}
+					if dxCell*dxCell+dyzSq > rSqTol {
+						continue
+					}
+					b := hashCell3D(cx, cy, cz, e.gridMask)
+					if e.gridBucketStamp[b] == stamp {
+						continue
+					}
+					e.gridBucketStamp[b] = stamp
+					for idx := e.gridBuckets[b]; idx != -1; idx = e.gridNext[idx] {
+						ti := int(idx)
+						t := &e.targets[ti]
+						if a.HasSelf && t.ID == a.Self {
+							continue
+						}
+						if !a.Sight.inView(a.Fwd, t.Pos.Sub(eye)) {
+							continue
+						}
+						att := attitude(a.Team, t.Team)
+						if !Detects(a.Sight.detect, att) {
+							continue
+						}
+						e.cands = append(e.cands, candidate{agent: ai, target: ti, attitude: att})
+					}
+				}
+			}
+		}
+		sortAgentCandidates(e.cands[candStart:])
 	}
 	e.ranges = append(e.ranges, len(e.cands))
 	e.checkLineOfSight(budget, los)
@@ -374,13 +724,25 @@ func (e *Engine) Step(dt time.Duration, budget int, attitude func(observer, othe
 	// Forgetting.
 	for ai := range e.Agents {
 		a := &e.Agents[ai]
-		a.State.Mems = slices.DeleteFunc(a.State.Mems, func(m Memory) bool {
-			if m.sensed || m.Visible || m.Age < a.Forget {
-				return false
+		st := a.State
+		mems := st.Mems
+		forget := a.Forget
+		w := 0
+		for r := range mems {
+			m := &mems[r]
+			if !m.sensed && !m.Visible && m.Age >= forget {
+				st.Events = append(st.Events, Event{Forgotten, *m})
+				continue
 			}
-			a.State.Events = append(a.State.Events, Event{Forgotten, m})
-			return true
-		})
+			if w != r {
+				mems[w] = *m
+			}
+			w++
+		}
+		if w != len(mems) {
+			clear(mems[w:])
+			st.Mems = mems[:w]
+		}
 	}
 }
 

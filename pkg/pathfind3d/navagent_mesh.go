@@ -55,7 +55,7 @@ type navAgentMesh interface {
 	nearestPolyRef(p math3d.Vec3, filter NavFilter) (NavPolyRef, math3d.Vec3, bool)
 	nearestPointRef(p, extent math3d.Vec3, filter NavFilter) (NavPolyRef, math3d.Vec3, bool)
 	verticalTol() float32
-	forEachNeighborPortal(ref NavPolyRef, fn func(navAgentPortal) bool)
+	appendNeighborPortals(ref NavPolyRef, dst []navAgentPortal) []navAgentPortal
 	portalBetween(from, to NavPolyRef) (navAgentPortal, bool)
 	raycastSurface(start, target math3d.Vec3, filter NavFilter) (math3d.Vec3, bool)
 	findCorridorRefs(start, goal math3d.Vec3, filter NavFilter, allowPartial bool) (corridor []NavPolyRef, portals []navAgentPortal, endPt math3d.Vec3, partial bool, ok bool)
@@ -184,16 +184,15 @@ func (nm *NavMesh) makeAgentPortal(fromIdx int, link NavLink) navAgentPortal {
 	return ap
 }
 
-func (nm *NavMesh) forEachNeighborPortal(ref NavPolyRef, fn func(navAgentPortal) bool) {
+func (nm *NavMesh) appendNeighborPortals(ref NavPolyRef, dst []navAgentPortal) []navAgentPortal {
 	if !nm.validRef(ref) {
-		return
+		return dst
 	}
 	fromIdx := int(ref.Poly)
 	for _, link := range nm.Polys[fromIdx].Links {
-		if !fn(nm.makeAgentPortal(fromIdx, link)) {
-			return
-		}
+		dst = append(dst, nm.makeAgentPortal(fromIdx, link))
 	}
+	return dst
 }
 
 func (nm *NavMesh) portalBetween(from, to NavPolyRef) (navAgentPortal, bool) {
@@ -601,18 +600,17 @@ func (tm *TiledNavMesh) makeAgentPortal(from NavPolyRef, tl tiledLink3D) (navAge
 	}, true
 }
 
-func (tm *TiledNavMesh) forEachNeighborPortal(ref NavPolyRef, fn func(navAgentPortal) bool) {
+func (tm *TiledNavMesh) appendNeighborPortals(ref NavPolyRef, dst []navAgentPortal) []navAgentPortal {
 	slot, poly := tm.resolveRef(ref)
 	if poly == nil || int(ref.Poly) >= len(slot.polyLinks) {
-		return
+		return dst
 	}
 	for _, lid := range slot.polyLinks[ref.Poly] {
 		if ap, ok := tm.makeAgentPortal(ref, slot.links[lid]); ok {
-			if !fn(ap) {
-				return
-			}
+			dst = append(dst, ap)
 		}
 	}
+	return dst
 }
 
 func (tm *TiledNavMesh) portalBetween(from, to NavPolyRef) (navAgentPortal, bool) {

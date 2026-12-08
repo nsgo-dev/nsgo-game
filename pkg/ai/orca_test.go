@@ -835,3 +835,79 @@ func BenchmarkORCA1000AgentsXZ(b *testing.B) {
 		out = solver.SolveXZ(out, agents, nil, orcaStep)
 	}
 }
+
+func make500Obstacles() []ai.ORCAObstacle {
+	obstacles := make([]ai.ORCAObstacle, 0, 504)
+	// Four long arena boundary walls (tests large-obstacle overflow path).
+	obstacles = append(obstacles,
+		ai.ORCAObstacle{A: math2d.V2(-10, -10), B: math2d.V2(90, -10)},
+		ai.ORCAObstacle{A: math2d.V2(90, -10), B: math2d.V2(90, 50)},
+		ai.ORCAObstacle{A: math2d.V2(90, 50), B: math2d.V2(-10, 50)},
+		ai.ORCAObstacle{A: math2d.V2(-10, 50), B: math2d.V2(-10, -10)},
+	)
+	// 125 scattered pillar boxes (500 short segments).
+	for i := range 125 {
+		x := float32((i%25)*3) + 0.5
+		y := float32((i/25)*8) + 1.0
+		const s = float32(0.4)
+		p0 := math2d.V2(x, y)
+		p1 := math2d.V2(x+s, y)
+		p2 := math2d.V2(x+s, y+s)
+		p3 := math2d.V2(x, y+s)
+		obstacles = append(obstacles,
+			ai.ORCAObstacle{A: p0, B: p1},
+			ai.ORCAObstacle{A: p1, B: p2},
+			ai.ORCAObstacle{A: p2, B: p3},
+			ai.ORCAObstacle{A: p3, B: p0},
+		)
+	}
+	return obstacles
+}
+
+func TestORCAObstacleGridMatchesLinear(t *testing.T) {
+	cfg := ai.ORCAConfig{
+		TimeHorizon:     2.0,
+		TimeHorizonObst: 1.0,
+		NeighborDist:    6.0,
+		MaxNeighbors:    16,
+	}
+	solverBatch := ai.NewORCASolver(cfg)
+	solverSingle := ai.NewORCASolver(cfg)
+
+	agents, goals := make1000Agents()
+	agents = agents[:80]
+	for i := range agents {
+		agents[i].PrefVel = prefToward(agents[i].Pos, goals[i], agents[i].MaxSpeed, 0.5)
+	}
+	obstacles := make500Obstacles()
+
+	batchOut := solverBatch.Solve(nil, agents, obstacles, orcaStep)
+	for i := range agents {
+		single := solverSingle.SolveAgent(agents[i], agents, obstacles, orcaStep)
+		if batchOut[i] != single {
+			t.Fatalf("agent %d: batch=%v single=%v", i, batchOut[i], single)
+		}
+	}
+}
+
+func BenchmarkORCA1000Agents500Obstacles(b *testing.B) {
+	solver := ai.NewORCASolver(ai.ORCAConfig{
+		TimeHorizon:     2.0,
+		TimeHorizonObst: 1.0,
+		NeighborDist:    6.0,
+		MaxNeighbors:    16,
+	})
+	agents, goals := make1000Agents()
+	obstacles := make500Obstacles()
+	for i := range agents {
+		agents[i].PrefVel = prefToward(agents[i].Pos, goals[i], agents[i].MaxSpeed, 0.5)
+	}
+	out := make([]math2d.Vec2, len(agents))
+	out = solver.Solve(out, agents, obstacles, orcaStep)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		out = solver.Solve(out, agents, obstacles, orcaStep)
+	}
+}

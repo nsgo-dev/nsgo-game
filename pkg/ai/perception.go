@@ -161,10 +161,14 @@ func (c SightConfig) resolve() sense.Sight {
 	return sense.NewSight(c.Range, c.HalfAngle, c.PeripheralRange, c.PeripheralHalfAngle, uint8(c.Detect))
 }
 
+func defaultAttitudeCode(observer, other uint8) uint8 {
+	return uint8(DefaultAttitude(Team(observer), Team(other)))
+}
+
 // codes adapts f, or DefaultAttitude when f is nil, to the engine's numeric codes.
 func (f AttitudeFunc) codes() func(observer, other uint8) uint8 {
 	if f == nil {
-		f = DefaultAttitude
+		return defaultAttitudeCode
 	}
 	return func(observer, other uint8) uint8 { return uint8(f(Team(observer), Team(other))) }
 }

@@ -9,11 +9,31 @@ import (
 
 const (
 	defaultSpatialCellSize = 64
-	initialBucketCap       = 8
+	initialCellTableSize   = 64
 )
 
-type cellKey struct {
-	x, y int32
+type cellSlot struct {
+	key   uint64
+	head  int32
+	epoch uint32
+}
+
+type cellNode struct {
+	entry int32
+	next  int32
+}
+
+func packCellKey(cx, cy int32) uint64 {
+	return uint64(uint32(cx)) | (uint64(uint32(cy)) << 32)
+}
+
+func hashCellKey(key uint64) uint64 {
+	h := key ^ (key >> 30)
+	h *= 0xbf58476d1ce4e5b9
+	h ^= h >> 27
+	h *= 0x94d049bb133111eb
+	h ^= h >> 31
+	return h
 }
 
 type spatialEntry[ID comparable] struct {
@@ -31,16 +51,20 @@ type spatialEntry[ID comparable] struct {
 // Hash is a uniform 2D grid broad-phase index for fast area queries,
 // point queries, and collision pair generation.
 //
-// Clear retains all bucket slices and map tables so per-frame rebuilds
+// Clear retains all internal tables and node buffers so per-frame rebuilds
 // (Clear + Insert + Query) run with 0 allocations in steady state. Query and
 // QueryPairs iterate cells in deterministic row-major order without iterating
 // over Go maps, deduplicating multi-cell entries via generation counters.
 type Hash[ID comparable] struct {
-	cellSize     float32
-	cellSize64   float64
-	cellToBucket map[cellKey]int32
-	buckets      [][]int32
-	usedBuckets  int
+	cellSize   float32
+	cellSize64 float64
+	cellTable  []cellSlot
+	cellMask   uint64
+	cellEpoch  uint32
+	cellUsed   int
+	cellActive int
+	nodes      []cellNode
+	freeNode   int32
 
 	idToIndex   map[ID]int32
 	entries     []spatialEntry[ID]
@@ -62,10 +86,11 @@ func NewHash[ID comparable](cellSize float32) *Hash[ID] {
 		cs = defaultSpatialCellSize
 	}
 	return &Hash[ID]{
-		cellSize:     cellSize,
-		cellSize64:   cs,
-		cellToBucket: make(map[cellKey]int32),
-		idToIndex:    make(map[ID]int32),
+		cellSize:   cellSize,
+		cellSize64: cs,
+		cellEpoch:  1,
+		freeNode:   -1,
+		idToIndex:  make(map[ID]int32),
 	}
 }
 
@@ -75,15 +100,20 @@ func (sh *Hash[ID]) CellSize() float32 { return sh.cellSize }
 // Len returns the number of items currently stored in the spatial hash.
 func (sh *Hash[ID]) Len() int { return sh.count }
 
-// Clear removes all items from the spatial hash while keeping all bucket slice
-// capacities and internal map tables for zero-allocation reuse on subsequent
-// frames.
+// Clear removes all items from the spatial hash while keeping all internal
+// table and node capacities for zero-allocation reuse on subsequent frames.
 func (sh *Hash[ID]) Clear() {
-	for i := 0; i < sh.usedBuckets; i++ {
-		sh.buckets[i] = sh.buckets[i][:0]
+	sh.cellEpoch++
+	if sh.cellEpoch == 0 {
+		for i := range sh.cellTable {
+			sh.cellTable[i].epoch = 0
+		}
+		sh.cellEpoch = 1
 	}
-	sh.usedBuckets = 0
-	clear(sh.cellToBucket)
+	sh.cellUsed = 0
+	sh.cellActive = 0
+	sh.nodes = sh.nodes[:0]
+	sh.freeNode = -1
 	clear(sh.idToIndex)
 	clear(sh.entries)
 	sh.entries = sh.entries[:0]
@@ -188,12 +218,8 @@ func (sh *Hash[ID]) Query(area core.Bounds, out []ID) []ID {
 	gen := sh.nextQueryVisit()
 	for cy := minY; cy <= maxY; cy++ {
 		for cx := minX; cx <= maxX; cx++ {
-			bIdx, exists := sh.cellToBucket[cellKey{cx, cy}]
-			if !exists {
-				continue
-			}
-			for _, eIdx := range sh.buckets[bIdx] {
-				e := &sh.entries[eIdx]
+			for nIdx := sh.cellHead(cx, cy); nIdx != -1; nIdx = sh.nodes[nIdx].next {
+				e := &sh.entries[sh.nodes[nIdx].entry]
 				if e.queryVisit == gen {
 					continue
 				}
@@ -215,12 +241,8 @@ func (sh *Hash[ID]) QueryPoint(p core.Point, out []ID) []ID {
 	}
 	cx := clampInt32(math.Floor(float64(p.X) / sh.cellSize64))
 	cy := clampInt32(math.Floor(float64(p.Y) / sh.cellSize64))
-	bIdx, exists := sh.cellToBucket[cellKey{cx, cy}]
-	if !exists {
-		return out
-	}
-	for _, eIdx := range sh.buckets[bIdx] {
-		e := &sh.entries[eIdx]
+	for nIdx := sh.cellHead(cx, cy); nIdx != -1; nIdx = sh.nodes[nIdx].next {
+		e := &sh.entries[sh.nodes[nIdx].entry]
 		if e.bounds.Contains(p) {
 			out = append(out, e.id)
 		}
@@ -243,12 +265,8 @@ func (sh *Hash[ID]) QueryCircle(center core.Point, radius float32, out []ID) []I
 	r2 := float64(radius) * float64(radius)
 	for cy := minY; cy <= maxY; cy++ {
 		for cx := minX; cx <= maxX; cx++ {
-			bIdx, exists := sh.cellToBucket[cellKey{cx, cy}]
-			if !exists {
-				continue
-			}
-			for _, eIdx := range sh.buckets[bIdx] {
-				e := &sh.entries[eIdx]
+			for nIdx := sh.cellHead(cx, cy); nIdx != -1; nIdx = sh.nodes[nIdx].next {
+				e := &sh.entries[sh.nodes[nIdx].entry]
 				if e.queryVisit == gen {
 					continue
 				}
@@ -298,11 +316,8 @@ func (sh *Hash[ID]) QueryPairs(fn func(a, b ID)) {
 		gen := sh.nextPairVisit()
 		for cy := ea.minY; cy <= ea.maxY; cy++ {
 			for cx := ea.minX; cx <= ea.maxX; cx++ {
-				bIdx, exists := sh.cellToBucket[cellKey{cx, cy}]
-				if !exists {
-					continue
-				}
-				for _, j := range sh.buckets[bIdx] {
+				for nIdx := sh.cellHead(cx, cy); nIdx != -1; nIdx = sh.nodes[nIdx].next {
+					j := sh.nodes[nIdx].entry
 					if j <= i {
 						continue
 					}
@@ -320,39 +335,145 @@ func (sh *Hash[ID]) QueryPairs(fn func(a, b ID)) {
 	}
 }
 
+func (sh *Hash[ID]) cellHead(cx, cy int32) int32 {
+	if len(sh.cellTable) == 0 {
+		return -1
+	}
+	key := packCellKey(cx, cy)
+	mask := sh.cellMask
+	epoch := sh.cellEpoch
+	idx := hashCellKey(key) & mask
+	for {
+		s := &sh.cellTable[idx]
+		if s.epoch != epoch {
+			return -1
+		}
+		if s.key == key {
+			return s.head
+		}
+		idx = (idx + 1) & mask
+	}
+}
+
+func (sh *Hash[ID]) rehashCellTable(minSize int) {
+	size := initialCellTableSize
+	for size < minSize {
+		size <<= 1
+	}
+	old := sh.cellTable
+	oldEpoch := sh.cellEpoch
+	table := make([]cellSlot, size)
+	mask := uint64(size - 1)
+	used := 0
+	for i := range old {
+		if old[i].epoch == oldEpoch && old[i].head != -1 {
+			idx := hashCellKey(old[i].key) & mask
+			for table[idx].epoch == 1 {
+				idx = (idx + 1) & mask
+			}
+			table[idx] = cellSlot{
+				key:   old[i].key,
+				head:  old[i].head,
+				epoch: 1,
+			}
+			used++
+		}
+	}
+	sh.cellTable = table
+	sh.cellMask = mask
+	sh.cellEpoch = 1
+	sh.cellUsed = used
+	sh.cellActive = used
+}
+
+func (sh *Hash[ID]) allocNode(eIdx, next int32) int32 {
+	if sh.freeNode != -1 {
+		idx := sh.freeNode
+		sh.freeNode = sh.nodes[idx].next
+		sh.nodes[idx] = cellNode{entry: eIdx, next: next}
+		return idx
+	}
+	idx := int32(len(sh.nodes))
+	sh.nodes = append(sh.nodes, cellNode{entry: eIdx, next: next})
+	return idx
+}
+
 func (sh *Hash[ID]) addToCells(eIdx int32, minX, maxX, minY, maxY int32) {
+	if len(sh.cellTable) == 0 {
+		sh.rehashCellTable(initialCellTableSize)
+	}
 	for cy := minY; cy <= maxY; cy++ {
 		for cx := minX; cx <= maxX; cx++ {
-			key := cellKey{cx, cy}
-			bIdx, exists := sh.cellToBucket[key]
-			if !exists {
-				bIdx = int32(sh.usedBuckets)
-				if sh.usedBuckets == len(sh.buckets) {
-					sh.buckets = append(sh.buckets, make([]int32, 0, initialBucketCap))
+			if (sh.cellUsed+1)*2 > len(sh.cellTable) {
+				targetSize := len(sh.cellTable)
+				if (sh.cellActive+1)*4 >= targetSize {
+					targetSize <<= 1
 				}
-				sh.usedBuckets++
-				sh.cellToBucket[key] = bIdx
+				sh.rehashCellTable(targetSize)
 			}
-			sh.buckets[bIdx] = append(sh.buckets[bIdx], eIdx)
+			key := packCellKey(cx, cy)
+			mask := sh.cellMask
+			epoch := sh.cellEpoch
+			idx := hashCellKey(key) & mask
+			for {
+				s := &sh.cellTable[idx]
+				if s.epoch != epoch {
+					s.key = key
+					s.epoch = epoch
+					s.head = sh.allocNode(eIdx, -1)
+					sh.cellUsed++
+					sh.cellActive++
+					break
+				}
+				if s.key == key {
+					if s.head == -1 {
+						sh.cellActive++
+					}
+					s.head = sh.allocNode(eIdx, s.head)
+					break
+				}
+				idx = (idx + 1) & mask
+			}
 		}
 	}
 }
 
 func (sh *Hash[ID]) removeFromCells(eIdx int32, minX, maxX, minY, maxY int32) {
+	if len(sh.cellTable) == 0 {
+		return
+	}
+	mask := sh.cellMask
+	epoch := sh.cellEpoch
 	for cy := minY; cy <= maxY; cy++ {
 		for cx := minX; cx <= maxX; cx++ {
-			bIdx, exists := sh.cellToBucket[cellKey{cx, cy}]
-			if !exists {
-				continue
-			}
-			bucket := sh.buckets[bIdx]
-			for i, v := range bucket {
-				if v == eIdx {
-					last := len(bucket) - 1
-					bucket[i] = bucket[last]
-					sh.buckets[bIdx] = bucket[:last]
+			key := packCellKey(cx, cy)
+			idx := hashCellKey(key) & mask
+			for {
+				s := &sh.cellTable[idx]
+				if s.epoch != epoch {
 					break
 				}
+				if s.key == key {
+					prev := int32(-1)
+					for cur := s.head; cur != -1; cur = sh.nodes[cur].next {
+						if sh.nodes[cur].entry == eIdx {
+							if prev == -1 {
+								s.head = sh.nodes[cur].next
+								if s.head == -1 {
+									sh.cellActive--
+								}
+							} else {
+								sh.nodes[prev].next = sh.nodes[cur].next
+							}
+							sh.nodes[cur].next = sh.freeNode
+							sh.freeNode = cur
+							break
+						}
+						prev = cur
+					}
+					break
+				}
+				idx = (idx + 1) & mask
 			}
 		}
 	}

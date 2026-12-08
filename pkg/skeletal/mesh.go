@@ -82,47 +82,111 @@ func (m MeshAttachment) ValidateDeformOffsets(offsets []float32) error {
 	return nil
 }
 
-func validateMeshForBones(m MeshAttachment, bones map[string]BoneTransform) error {
+const stackBoneAffines = 32
+
+type namedAffine struct {
+	name string
+	mat  affine2D
+}
+
+func deformMeshValidated(dst []float32, allocOut bool, m MeshAttachment, bones map[string]BoneTransform, offsets []float32) ([]float32, error) {
+	if err := m.ValidateDeformOffsets(offsets); err != nil {
+		return nil, err
+	}
 	if err := m.validateGeometry(); err != nil {
-		return err
+		return nil, err
+	}
+
+	var stackBuf [stackBoneAffines]namedAffine
+	var stackN int
+	var affineMap map[string]affine2D
+	useMap := len(bones) > stackBoneAffines
+	if useMap {
+		affineMap = make(map[string]affine2D, len(bones))
 	}
 	for name, b := range bones {
 		if !finite(b.X) || !finite(b.Y) || !finite(b.Rotation) || !finite(b.ScaleX) || !finite(b.ScaleY) {
-			return fmt.Errorf("skeletal: non-finite bone transform %q", name)
+			return nil, fmt.Errorf("skeletal: non-finite bone transform %q", name)
+		}
+		mat := affineFromBone(b)
+		if useMap {
+			affineMap[name] = mat
+		} else {
+			stackBuf[stackN] = namedAffine{name: name, mat: mat}
+			stackN++
 		}
 	}
-	for i, ws := range m.Weights {
+
+	var out []float32
+	if allocOut {
+		out = make([]float32, len(m.Vertices))
+	} else {
+		out = dst[:len(m.Vertices)]
+	}
+
+	nVerts := len(m.Vertices) / 2
+	hasOff := len(offsets) != 0
+	var cName0, cName1 string
+	var cMat0, cMat1 affine2D
+	var hasC0, hasC1 bool
+
+	for i := range nVerts {
+		ws := m.Weights[i]
 		if len(ws) == 0 || len(ws) > 4 {
-			return fmt.Errorf("skeletal: mesh vertices need one to four weights")
+			return nil, fmt.Errorf("skeletal: mesh vertices need one to four weights")
 		}
-		var sum float32
+		x, y := m.Vertices[2*i], m.Vertices[2*i+1]
+		if hasOff {
+			x += offsets[2*i]
+			y += offsets[2*i+1]
+		}
+		var sum, ox, oy float32
 		for _, w := range ws {
-			if _, ok := bones[w.Bone]; !ok {
-				return fmt.Errorf("skeletal: missing mesh bone %q for vertex %d", w.Bone, i)
+			var mat affine2D
+			if hasC0 && w.Bone == cName0 {
+				mat = cMat0
+			} else if hasC1 && w.Bone == cName1 {
+				mat = cMat1
+			} else {
+				var ok bool
+				if useMap {
+					mat, ok = affineMap[w.Bone]
+				} else {
+					for k := range stackN {
+						if stackBuf[k].name == w.Bone {
+							mat = stackBuf[k].mat
+							ok = true
+							break
+						}
+					}
+				}
+				if !ok {
+					return nil, fmt.Errorf("skeletal: missing mesh bone %q for vertex %d", w.Bone, i)
+				}
+				cName1, cMat1, hasC1 = cName0, cMat0, hasC0
+				cName0, cMat0, hasC0 = w.Bone, mat, true
 			}
 			if !finite(w.Weight) || w.Weight < 0 {
-				return fmt.Errorf("skeletal: invalid mesh weight %q", w.Bone)
+				return nil, fmt.Errorf("skeletal: invalid mesh weight %q", w.Bone)
 			}
 			sum += w.Weight
+			ox += w.Weight * (mat.tx + x*mat.a + y*mat.c)
+			oy += w.Weight * (mat.ty + x*mat.b + y*mat.d)
 		}
 		if sum < .999 || sum > 1.001 {
-			return fmt.Errorf("skeletal: mesh weights must sum to 1")
+			return nil, fmt.Errorf("skeletal: mesh weights must sum to 1")
 		}
+		out[2*i] = ox
+		out[2*i+1] = oy
 	}
-	return nil
+	return out, nil
 }
 
 // DeformMeshChecked applies linear blend skinning from local vertex positions
 // and bone transforms. It validates the attachment, every referenced bone and
-// optional deform offsets before allocating the output.
+// optional deform offsets before returning the output.
 func DeformMeshChecked(m MeshAttachment, bones map[string]BoneTransform, offsets []float32) ([]float32, error) {
-	if err := m.ValidateDeformOffsets(offsets); err != nil {
-		return nil, err
-	}
-	if err := validateMeshForBones(m, bones); err != nil {
-		return nil, err
-	}
-	return deformMesh(m, bones, offsets), nil
+	return deformMeshValidated(nil, true, m, bones, offsets)
 }
 
 // DeformMesh applies linear blend skinning from local vertex positions and
@@ -143,47 +207,7 @@ func DeformMeshInto(dst []float32, m MeshAttachment, bones map[string]BoneTransf
 	if len(dst) < len(m.Vertices) {
 		return nil, fmt.Errorf("skeletal: destination is too small for mesh vertices")
 	}
-	if err := m.ValidateDeformOffsets(offsets); err != nil {
-		return nil, err
-	}
-	if err := validateMeshForBones(m, bones); err != nil {
-		return nil, err
-	}
-	clear(dst[:len(m.Vertices)])
-	for i := 0; i < len(m.Vertices)/2; i++ {
-		x, y := m.Vertices[2*i], m.Vertices[2*i+1]
-		if len(offsets) != 0 {
-			x += offsets[2*i]
-			y += offsets[2*i+1]
-		}
-		for _, w := range m.Weights[i] {
-			b := bones[w.Bone]
-			sn, cs := math.Sincos(float64(b.Rotation))
-			c, s := float32(cs), float32(sn)
-			dst[2*i] += w.Weight * (b.X + x*b.ScaleX*c - y*b.ScaleY*s)
-			dst[2*i+1] += w.Weight * (b.Y + x*b.ScaleX*s + y*b.ScaleY*c)
-		}
-	}
-	return dst[:len(m.Vertices)], nil
-}
-
-func deformMesh(m MeshAttachment, bones map[string]BoneTransform, offsets []float32) []float32 {
-	out := make([]float32, len(m.Vertices))
-	for i := 0; i < len(m.Vertices)/2; i++ {
-		x, y := m.Vertices[2*i], m.Vertices[2*i+1]
-		if len(offsets) != 0 {
-			x += offsets[2*i]
-			y += offsets[2*i+1]
-		}
-		for _, w := range m.Weights[i] {
-			b := bones[w.Bone]
-			sn, cs := math.Sincos(float64(b.Rotation))
-			c, s := float32(cs), float32(sn)
-			out[2*i] += w.Weight * (b.X + x*b.ScaleX*c - y*b.ScaleY*s)
-			out[2*i+1] += w.Weight * (b.Y + x*b.ScaleX*s + y*b.ScaleY*c)
-		}
-	}
-	return out
+	return deformMeshValidated(dst, false, m, bones, offsets)
 }
 
 // affine2D is a 2D affine transform mapping (x, y) to (a*x + c*y + tx, b*x + d*y + ty).
@@ -192,6 +216,14 @@ type affine2D struct {
 }
 
 func affineFromBone(bt BoneTransform) affine2D {
+	if bt.Rotation == 0 {
+		return affine2D{
+			a:  bt.ScaleX,
+			d:  bt.ScaleY,
+			tx: bt.X,
+			ty: bt.Y,
+		}
+	}
 	sn, cs := math.Sincos(float64(bt.Rotation))
 	sin, cos := float32(sn), float32(cs)
 	return affine2D{
@@ -261,8 +293,19 @@ func deformCompiledMesh(dst []float32, cm *compiledMesh, skin []affine2D, offset
 	verts := cm.mesh.Vertices
 	n := len(verts) / 2
 	out := dst[:len(verts)]
+	if n == 0 {
+		return out
+	}
 	bs := cm.bindSlot
 	hasOff := len(offsets) >= len(verts)
+	weights := cm.weights
+	wOffs := cm.weightOffsets
+	_ = verts[2*n-1]
+	_ = out[2*n-1]
+	_ = wOffs[n]
+	if hasOff {
+		_ = offsets[2*n-1]
+	}
 	for i := range n {
 		lx, ly := verts[2*i], verts[2*i+1]
 		if hasOff {
@@ -271,9 +314,16 @@ func deformCompiledMesh(dst []float32, cm *compiledMesh, skin []affine2D, offset
 		}
 		bx := bs.a*lx + bs.c*ly + bs.tx
 		by := bs.b*lx + bs.d*ly + bs.ty
+		start, end := wOffs[i], wOffs[i+1]
+		if end-start == 1 {
+			cw := weights[start]
+			m := skin[cw.boneIdx]
+			out[2*i] = cw.weight * (m.a*bx + m.c*by + m.tx)
+			out[2*i+1] = cw.weight * (m.b*bx + m.d*by + m.ty)
+			continue
+		}
 		var wx, wy float32
-		start, end := cm.weightOffsets[i], cm.weightOffsets[i+1]
-		for _, cw := range cm.weights[start:end] {
+		for _, cw := range weights[start:end] {
 			m := skin[cw.boneIdx]
 			wx += cw.weight * (m.a*bx + m.c*by + m.tx)
 			wy += cw.weight * (m.b*bx + m.d*by + m.ty)

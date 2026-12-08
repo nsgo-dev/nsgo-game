@@ -807,3 +807,34 @@ func BenchmarkNavAgentTiledCorridorStep1000(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkNavAgentCorridorRepairStart(b *testing.B) {
+	// 32x3 grid of 64-unit tiles so the corridor has >24 polygons (exercises probe table)
+	// and lateral displacement onto row 0 triggers local BFS corridor start repair.
+	tm := pathfind.BuildTiledNavMesh([][]core.Point{
+		rectPoly(0, 0, 2048, 192),
+	}, 64)
+	a := pathfind.NewNavAgentTiled(tm, pt(32, 96), pathfind.NavAgentConfig{
+		MaxSpeed:        4,
+		MaxAcceleration: 20,
+		MaxRepairDepth:  2,
+	})
+	defer a.Close()
+	a.SetTarget(pt(2016, 96))
+	if a.ReplanCount() != 1 || len(a.CorridorRefs()) < 25 {
+		b.Fatalf("unexpected initial corridor: replans=%d len=%d", a.ReplanCount(), len(a.CorridorRefs()))
+	}
+	// Warm up scratch buffers.
+	a.SetPosition(pt(32, 32))
+	a.SetPosition(pt(32, 96))
+	if a.ReplanCount() != 1 || a.LocalRepairCount() < 2 {
+		b.Fatalf("expected local repair without replan: replans=%d repairs=%d", a.ReplanCount(), a.LocalRepairCount())
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		a.SetPosition(pt(32, 32))
+		a.SetPosition(pt(32, 96))
+	}
+}

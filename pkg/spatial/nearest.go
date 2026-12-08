@@ -154,13 +154,12 @@ func (sh *Hash[ID]) searchNearest(s *nearestSearch[ID]) {
 }
 
 func (sh *Hash[ID]) searchNearestCell(x, y int64, gen uint64, s *nearestSearch[ID]) {
-	if bucket, ok := sh.cellToBucket[cellKey{int32(x), int32(y)}]; ok {
-		for _, i := range sh.buckets[bucket] {
-			e := &sh.entries[i]
-			if e.queryVisit != gen {
-				e.queryVisit = gen
-				s.consider(i, e.order, e.id, e.bounds)
-			}
+	for nIdx := sh.cellHead(int32(x), int32(y)); nIdx != -1; nIdx = sh.nodes[nIdx].next {
+		i := sh.nodes[nIdx].entry
+		e := &sh.entries[i]
+		if e.queryVisit != gen {
+			e.queryVisit = gen
+			s.consider(i, e.order, e.id, e.bounds)
 		}
 	}
 }

@@ -50,7 +50,7 @@ type navAgentMesh interface {
 	findPolyRef(p vec2, filter NavFilter) (NavPolyRef, bool)
 	nearestPolyRef(p vec2, filter NavFilter) (NavPolyRef, vec2, bool)
 	nearestPointRef(p, extent vec2, filter NavFilter) (NavPolyRef, vec2, bool)
-	forEachNeighborPortal(ref NavPolyRef, fn func(navAgentPortal) bool)
+	appendNeighborPortals(ref NavPolyRef, dst []navAgentPortal) []navAgentPortal
 	portalBetween(from, to NavPolyRef) (navAgentPortal, bool)
 	raycastSurface(start, target vec2, filter NavFilter) (vec2, bool)
 	findCorridorRefs(start, goal vec2, filter NavFilter, allowPartial bool) (corridor []NavPolyRef, portals []navAgentPortal, endPt vec2, partial bool, ok bool)
@@ -153,15 +153,14 @@ func (m *NavMesh) makeAgentPortal(p navPortal) navAgentPortal {
 	return ap
 }
 
-func (m *NavMesh) forEachNeighborPortal(ref NavPolyRef, fn func(navAgentPortal) bool) {
+func (m *NavMesh) appendNeighborPortals(ref NavPolyRef, dst []navAgentPortal) []navAgentPortal {
 	if !m.validRef(ref) {
-		return
+		return dst
 	}
 	for _, pid := range m.polys[ref.Poly].outPortals {
-		if !fn(m.makeAgentPortal(m.portals[pid])) {
-			return
-		}
+		dst = append(dst, m.makeAgentPortal(m.portals[pid]))
 	}
+	return dst
 }
 
 func (m *NavMesh) portalBetween(from, to NavPolyRef) (navAgentPortal, bool) {
@@ -516,18 +515,17 @@ func (tm *TiledNavMesh) makeAgentPortal(from NavPolyRef, tp tiledPortal2D) (navA
 	return ap, true
 }
 
-func (tm *TiledNavMesh) forEachNeighborPortal(ref NavPolyRef, fn func(navAgentPortal) bool) {
+func (tm *TiledNavMesh) appendNeighborPortals(ref NavPolyRef, dst []navAgentPortal) []navAgentPortal {
 	slot, poly := tm.resolveRef(ref)
 	if poly == nil {
-		return
+		return dst
 	}
 	for _, pid := range poly.outPortals {
 		if ap, ok := tm.makeAgentPortal(ref, slot.portals[pid]); ok {
-			if !fn(ap) {
-				return
-			}
+			dst = append(dst, ap)
 		}
 	}
+	return dst
 }
 
 func (tm *TiledNavMesh) portalBetween(from, to NavPolyRef) (navAgentPortal, bool) {

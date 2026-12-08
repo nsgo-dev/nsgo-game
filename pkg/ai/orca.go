@@ -128,9 +128,20 @@ type orcaObstCandidate struct {
 	layer  uint32
 }
 
+const (
+	orcaObstGridThreshold = 16
+	orcaObstMaxCells      = 64
+)
+
 type orcaObstBounds struct {
 	minX, minY, maxX, maxY float64
+	ax, ay, bx, by         float64
 	layer                  uint32
+}
+
+type orcaObstNode struct {
+	obstIdx int32
+	next    int32
 }
 
 // ORCASolver computes collision-free 2D (and 3D XZ-plane) velocities using Optimal Reciprocal
@@ -152,6 +163,23 @@ type ORCASolver struct {
 	touched     []int32
 	bucketStamp []uint32
 	queryStamp  uint32
+
+	// Spatial hash for static obstacle segments in batch Solve/Step.
+	obstCellSize    float64
+	obstInvCellSize float64
+	obstMask        uint32
+	obstBuckets     []int32
+	obstBucketStamp []uint32
+	obstTouched     []int32
+	obstNodes       []orcaObstNode
+	obstVisitStamp  []uint32
+	obstQueryStamp  uint32
+	obstLarge       []int32
+	obstMinCX       int
+	obstMaxCX       int
+	obstMinCY       int
+	obstMaxCY       int
+	obstGridActive  bool
 
 	// Scratch buffers reused across calls.
 	candidates []orcaCandidate
@@ -484,9 +512,10 @@ func (s *ORCASolver) solveBatch(dst []math2d.Vec2, agents []ORCAAgent, obstacles
 	}
 
 	s.prepare2D(agents, keepY)
-	s.buildObstacleBounds(obstacles)
 	maxRadius := s.preparedMaxRadius
 	maxSpeed := s.preparedMaxSpeed
+	maxObstReach := maxRadius + maxSpeed*float64(cfg.TimeHorizonObst)
+	s.buildObstacleBounds(obstacles, maxObstReach)
 
 	for i := range agents {
 		a := agents[i]
@@ -993,8 +1022,24 @@ func (s *ORCASolver) sortCandidates(agents []ORCAAgent) {
 
 // --- Static obstacles ---
 
-func (s *ORCASolver) buildObstacleBounds(obstacles []ORCAObstacle) {
+func (s *ORCASolver) initObstBuckets(minBuckets int) {
+	size := nextPow2(max(minBuckets, 64))
+	s.obstBuckets = make([]int32, size)
+	for i := range s.obstBuckets {
+		s.obstBuckets[i] = -1
+	}
+	s.obstBucketStamp = make([]uint32, size)
+	s.obstMask = uint32(size - 1)
+	s.obstTouched = s.obstTouched[:0]
+	// Force fresh epoch on next query since obstBucketStamp is zeroed.
+	if s.obstQueryStamp == 0 {
+		s.obstQueryStamp = 1
+	}
+}
+
+func (s *ORCASolver) buildObstacleBounds(obstacles []ORCAObstacle, maxReach float64) {
 	n := len(obstacles)
+	s.obstGridActive = false
 	if cap(s.obstBounds) < n {
 		s.obstBounds = make([]orcaObstBounds, n)
 	} else {
@@ -1003,14 +1048,150 @@ func (s *ORCASolver) buildObstacleBounds(obstacles []ORCAObstacle) {
 	for i := range obstacles {
 		a := sanitizeVec2(obstacles[i].A)
 		b := sanitizeVec2(obstacles[i].B)
+		// Canonicalize endpoint order (A <= B) so reversing an obstacle segment gives bit-identical results.
+		if b.x < a.x || (b.x == a.x && b.y < a.y) {
+			a, b = b, a
+		}
 		s.obstBounds[i] = orcaObstBounds{
 			minX:  min(a.x, b.x),
 			minY:  min(a.y, b.y),
 			maxX:  max(a.x, b.x),
 			maxY:  max(a.y, b.y),
+			ax:    a.x,
+			ay:    a.y,
+			bx:    b.x,
+			by:    b.y,
 			layer: effectiveObstacleLayer(obstacles[i].Layer),
 		}
 	}
+	if n <= orcaObstGridThreshold {
+		return
+	}
+
+	cellSize := maxReach
+	if !(cellSize > 0) || !isFinite64(cellSize) {
+		cellSize = s.cellSize
+	}
+	if !(cellSize > 0) || !isFinite64(cellSize) {
+		cellSize = 1.0
+	}
+	inv := 1.0 / cellSize
+	if !isFinite64(inv) {
+		return
+	}
+
+	s.obstCellSize = cellSize
+	s.obstInvCellSize = inv
+
+	needBuckets := n * 2
+	if len(s.obstBuckets) == 0 || needBuckets > len(s.obstBuckets) {
+		s.initObstBuckets(needBuckets)
+	} else {
+		for _, b := range s.obstTouched {
+			s.obstBuckets[b] = -1
+		}
+		s.obstTouched = s.obstTouched[:0]
+	}
+	if cap(s.obstVisitStamp) < n {
+		s.obstVisitStamp = make([]uint32, n)
+	} else {
+		oldLen := len(s.obstVisitStamp)
+		s.obstVisitStamp = s.obstVisitStamp[:n]
+		if n > oldLen {
+			clear(s.obstVisitStamp[oldLen:n])
+		}
+	}
+	s.obstNodes = s.obstNodes[:0]
+	s.obstLarge = s.obstLarge[:0]
+
+	minCX, maxCX := math.MaxInt, math.MinInt
+	minCY, maxCY := math.MaxInt, math.MinInt
+	hasGridObst := false
+
+	for i := range n {
+		ob := &s.obstBounds[i]
+		fMinX := ob.minX * inv
+		fMaxX := ob.maxX * inv
+		fMinY := ob.minY * inv
+		fMaxY := ob.maxY * inv
+		if !isFinite64(fMinX) || !isFinite64(fMaxX) || !isFinite64(fMinY) || !isFinite64(fMaxY) ||
+			math.Abs(fMinX) > orcaMaxGridCoord || math.Abs(fMaxX) > orcaMaxGridCoord ||
+			math.Abs(fMinY) > orcaMaxGridCoord || math.Abs(fMaxY) > orcaMaxGridCoord {
+			s.obstLarge = append(s.obstLarge, int32(i))
+			continue
+		}
+		cMinX := int(math.Floor(fMinX))
+		cMaxX := int(math.Floor(fMaxX))
+		cMinY := int(math.Floor(fMinY))
+		cMaxY := int(math.Floor(fMaxY))
+		spanX := cMaxX - cMinX + 1
+		spanY := cMaxY - cMinY + 1
+		if spanX <= 0 || spanY <= 0 || spanX > orcaObstMaxCells || spanY > orcaObstMaxCells || spanX*spanY > orcaObstMaxCells {
+			s.obstLarge = append(s.obstLarge, int32(i))
+			continue
+		}
+		if cMinX < minCX {
+			minCX = cMinX
+		}
+		if cMaxX > maxCX {
+			maxCX = cMaxX
+		}
+		if cMinY < minCY {
+			minCY = cMinY
+		}
+		if cMaxY > maxCY {
+			maxCY = cMaxY
+		}
+		hasGridObst = true
+		for cy := cMinY; cy <= cMaxY; cy++ {
+			for cx := cMinX; cx <= cMaxX; cx++ {
+				b := hashCell2D(cx, cy, s.obstMask)
+				head := s.obstBuckets[b]
+				if head == -1 {
+					s.obstTouched = append(s.obstTouched, int32(b))
+				}
+				nodeIdx := int32(len(s.obstNodes))
+				s.obstNodes = append(s.obstNodes, orcaObstNode{
+					obstIdx: int32(i),
+					next:    head,
+				})
+				s.obstBuckets[b] = nodeIdx
+			}
+		}
+	}
+
+	if hasGridObst {
+		s.obstMinCX, s.obstMaxCX = minCX, maxCX
+		s.obstMinCY, s.obstMaxCY = minCY, maxCY
+	} else {
+		s.obstMinCX, s.obstMaxCX = 1, 0
+		s.obstMinCY, s.obstMaxCY = 1, 0
+	}
+	s.obstGridActive = true
+}
+
+func (s *ORCASolver) testObstacleBound(pos vec2, reach, reachSq float64, agentMask uint32, b *orcaObstBounds) {
+	if agentMask&b.layer == 0 {
+		return
+	}
+	if pos.x+reach < b.minX || pos.x-reach > b.maxX || pos.y+reach < b.minY || pos.y-reach > b.maxY {
+		return
+	}
+	p1 := vec2{b.ax - pos.x, b.ay - pos.y}
+	p2 := vec2{b.bx - pos.x, b.by - pos.y}
+	closest := closestPointOnSegment(vec2{}, p1, p2)
+	dSq := closest.lenSq()
+	if dSq > reachSq {
+		return
+	}
+	s.obstCands = append(s.obstCands, orcaObstCandidate{
+		distSq: dSq,
+		ax:     b.ax,
+		ay:     b.ay,
+		bx:     b.bx,
+		by:     b.by,
+		layer:  b.layer,
+	})
 }
 
 func (s *ORCASolver) collectObstacles(pos vec2, radius, maxSpeed float64, agentMask uint32, timeHorizonObst float64, obstacles []ORCAObstacle, bounds []orcaObstBounds) {
@@ -1022,45 +1203,102 @@ func (s *ORCASolver) collectObstacles(pos vec2, radius, maxSpeed float64, agentM
 	reachSq := reach * reach
 	useBounds := len(bounds) == len(obstacles)
 
-	for i := range obstacles {
-		var layer uint32
-		if useBounds {
-			b := bounds[i]
-			layer = b.layer
-			if agentMask&layer == 0 {
-				continue
+	if useBounds && s.obstGridActive {
+		inv := s.obstInvCellSize
+		useGrid := isFinite64(pos.x) && isFinite64(pos.y) && isFinite64(reach) &&
+			math.Abs(pos.x)*inv <= orcaMaxGridCoord &&
+			math.Abs(pos.y)*inv <= orcaMaxGridCoord &&
+			reach*inv <= orcaMaxGridCoord
+
+		if useGrid {
+			// Check large/overflow obstacles first (not inserted into grid).
+			for _, oi := range s.obstLarge {
+				s.testObstacleBound(pos, reach, reachSq, agentMask, &bounds[oi])
 			}
-			if pos.x+reach < b.minX || pos.x-reach > b.maxX || pos.y+reach < b.minY || pos.y-reach > b.maxY {
-				continue
+			if s.obstMinCX <= s.obstMaxCX {
+				minCX := max(int(math.Floor((pos.x-reach)*inv)), s.obstMinCX)
+				maxCX := min(int(math.Floor((pos.x+reach)*inv)), s.obstMaxCX)
+				minCY := max(int(math.Floor((pos.y-reach)*inv)), s.obstMinCY)
+				maxCY := min(int(math.Floor((pos.y+reach)*inv)), s.obstMaxCY)
+				if minCX <= maxCX && minCY <= maxCY {
+					spanX := maxCX - minCX + 1
+					spanY := maxCY - minCY + 1
+					if spanX > len(obstacles) || spanY > len(obstacles) || int64(spanX)*int64(spanY) > int64(len(obstacles)) {
+						// Linear fallback is cheaper for this agent's huge reach.
+						s.obstCands = s.obstCands[:0]
+						for i := range bounds {
+							s.testObstacleBound(pos, reach, reachSq, agentMask, &bounds[i])
+						}
+					} else {
+						s.obstQueryStamp++
+						if s.obstQueryStamp == 0 {
+							clear(s.obstVisitStamp)
+							clear(s.obstBucketStamp)
+							s.obstQueryStamp = 1
+						}
+						stamp := s.obstQueryStamp
+						for cy := minCY; cy <= maxCY; cy++ {
+							for cx := minCX; cx <= maxCX; cx++ {
+								b := hashCell2D(cx, cy, s.obstMask)
+								if s.obstBucketStamp[b] == stamp {
+									continue
+								}
+								s.obstBucketStamp[b] = stamp
+								for nodeIdx := s.obstBuckets[b]; nodeIdx != -1; nodeIdx = s.obstNodes[nodeIdx].next {
+									oi := s.obstNodes[nodeIdx].obstIdx
+									if s.obstVisitStamp[oi] == stamp {
+										continue
+									}
+									s.obstVisitStamp[oi] = stamp
+									s.testObstacleBound(pos, reach, reachSq, agentMask, &bounds[oi])
+								}
+							}
+						}
+					}
+				}
 			}
-		} else {
-			layer = effectiveObstacleLayer(obstacles[i].Layer)
-			if agentMask&layer == 0 {
-				continue
-			}
+			s.sortObstacleCandidates()
+			return
 		}
-		a := sanitizeVec2(obstacles[i].A)
-		b := sanitizeVec2(obstacles[i].B)
-		// Canonicalize endpoint order (A <= B) so reversing an obstacle segment gives bit-identical results.
-		if b.x < a.x || (b.x == a.x && b.y < a.y) {
-			a, b = b, a
-		}
-		p1 := a.sub(pos)
-		p2 := b.sub(pos)
-		closest := closestPointOnSegment(vec2{}, p1, p2)
-		dSq := closest.lenSq()
-		if dSq > reachSq {
-			continue
-		}
-		s.obstCands = append(s.obstCands, orcaObstCandidate{
-			distSq: dSq,
-			ax:     a.x,
-			ay:     a.y,
-			bx:     b.x,
-			by:     b.y,
-			layer:  layer,
-		})
 	}
+
+	if useBounds {
+		for i := range bounds {
+			s.testObstacleBound(pos, reach, reachSq, agentMask, &bounds[i])
+		}
+	} else {
+		for i := range obstacles {
+			layer := effectiveObstacleLayer(obstacles[i].Layer)
+			if agentMask&layer == 0 {
+				continue
+			}
+			a := sanitizeVec2(obstacles[i].A)
+			b := sanitizeVec2(obstacles[i].B)
+			// Canonicalize endpoint order (A <= B) so reversing an obstacle segment gives bit-identical results.
+			if b.x < a.x || (b.x == a.x && b.y < a.y) {
+				a, b = b, a
+			}
+			p1 := a.sub(pos)
+			p2 := b.sub(pos)
+			closest := closestPointOnSegment(vec2{}, p1, p2)
+			dSq := closest.lenSq()
+			if dSq > reachSq {
+				continue
+			}
+			s.obstCands = append(s.obstCands, orcaObstCandidate{
+				distSq: dSq,
+				ax:     a.x,
+				ay:     a.y,
+				bx:     b.x,
+				by:     b.y,
+				layer:  layer,
+			})
+		}
+	}
+	s.sortObstacleCandidates()
+}
+
+func (s *ORCASolver) sortObstacleCandidates() {
 	if len(s.obstCands) > 1 {
 		slices.SortFunc(s.obstCands, func(a, b orcaObstCandidate) int {
 			if a.distSq != b.distSq {

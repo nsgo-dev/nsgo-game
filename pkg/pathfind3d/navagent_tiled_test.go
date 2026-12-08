@@ -821,3 +821,32 @@ func BenchmarkNavAgent3DTiledCorridorStep1000(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkNavAgent3DCorridorRepairStart(b *testing.B) {
+	tm := pathfind3d.BuildTiledNavMesh([][]math3d.Vec3{
+		quadXZ(0, 0, 2048, 192, 0),
+	}, math3d.DegToRad(45), 64)
+	a := pathfind3d.NewNavAgentTiled(tm, math3d.Vec3{X: 32, Y: 0, Z: 96}, pathfind3d.NavAgentConfig{
+		MaxSpeed:        4,
+		MaxAcceleration: 20,
+		MaxRepairDepth:  2,
+	})
+	defer a.Close()
+	a.SetTarget(math3d.Vec3{X: 2016, Y: 0, Z: 96})
+	if a.ReplanCount() != 1 || len(a.CorridorRefs()) < 25 {
+		b.Fatalf("unexpected initial 3D corridor: replans=%d len=%d", a.ReplanCount(), len(a.CorridorRefs()))
+	}
+	// Warm up scratch buffers.
+	a.SetPosition(math3d.Vec3{X: 32, Y: 0, Z: 32})
+	a.SetPosition(math3d.Vec3{X: 32, Y: 0, Z: 96})
+	if a.ReplanCount() != 1 || a.LocalRepairCount() < 2 {
+		b.Fatalf("expected local 3D repair without replan: replans=%d repairs=%d", a.ReplanCount(), a.LocalRepairCount())
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		a.SetPosition(math3d.Vec3{X: 32, Y: 0, Z: 32})
+		a.SetPosition(math3d.Vec3{X: 32, Y: 0, Z: 96})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/bits"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -531,24 +532,24 @@ type goapHeuristic struct {
 	maxEffects       float64
 }
 
-var infBoolCosts = func() [MaxBoolFacts][2]float64 {
-	var t [MaxBoolFacts][2]float64
-	inf := math.Inf(1)
-	for i := range t {
-		t[i][0] = inf
-		t[i][1] = inf
-	}
-	return t
-}()
+var (
+	goapInfOnce  sync.Once
+	infBoolCosts [MaxBoolFacts][2]float64
+	infIntCosts  [MaxIntFacts]float64
+)
 
-var infIntCosts = func() [MaxIntFacts]float64 {
-	var t [MaxIntFacts]float64
-	inf := math.Inf(1)
-	for i := range t {
-		t[i] = inf
-	}
-	return t
-}()
+func initGOAPInfCosts() {
+	goapInfOnce.Do(func() {
+		inf := math.Inf(1)
+		for i := range infBoolCosts {
+			infBoolCosts[i][0] = inf
+			infBoolCosts[i][1] = inf
+		}
+		for i := range infIntCosts {
+			infIntCosts[i] = inf
+		}
+	})
+}
 
 // GOAPPlanner performs deterministic regressive A* search from a goal condition back to the current WorldState.
 //
@@ -865,6 +866,7 @@ func (p *GOAPPlanner) planWithExcluded(dst []int, start WorldState, goal GOAPGoa
 }
 
 func (p *GOAPPlanner) prepareUsableAndHeuristic(start WorldState, excluded []bool) bool {
+	initGOAPInfCosts()
 	h := &p.heur
 	h.minBoolCost = infBoolCosts
 	h.hasIntSet = [MaxIntFacts]bool{}

@@ -137,6 +137,103 @@ func isFiniteVec3(v math3d.Vec3) bool {
 	return isFinite32(v.X) && isFinite32(v.Y) && isFinite32(v.Z)
 }
 
+const navRepairLinearThreshold = 24
+
+type navRepairBFSNode struct {
+	poly      NavPolyRef
+	parentIdx int
+	portal    navAgentPortal
+	depth     int
+}
+
+type navRefProbeSlot struct {
+	ref   NavPolyRef
+	val   int32
+	epoch uint32
+}
+
+type navRepairScratch struct {
+	queue         []navRepairBFSNode
+	visited       []NavPolyRef
+	neighbors     []navAgentPortal
+	bridgePolys   []NavPolyRef
+	bridgePortals []navAgentPortal
+	corridorBuf   []NavPolyRef
+	portalsBuf    []navAgentPortal
+
+	probeTable []navRefProbeSlot
+	probeMask  uint64
+	probeEpoch uint32
+}
+
+func hashNavPolyRef(r NavPolyRef) uint64 {
+	h := uint64(r.Tile.X)*0x9e3779b185ebca87 ^
+		uint64(r.Tile.Z)*0xc2b2ae3d27d4eb4f ^
+		(uint64(uint32(r.Poly))|(uint64(r.Salt)<<32))*0x165667b19e3779f9
+	h ^= h >> 30
+	h *= 0xbf58476d1ce4e5b9
+	h ^= h >> 27
+	h *= 0x94d049bb133111eb
+	h ^= h >> 31
+	return h
+}
+
+func (s *navRepairScratch) resetProbe(minItems int) {
+	need := 64
+	for need < minItems*2 {
+		need <<= 1
+	}
+	if len(s.probeTable) < need {
+		s.probeTable = make([]navRefProbeSlot, need)
+		s.probeMask = uint64(need - 1)
+		s.probeEpoch = 1
+		return
+	}
+	s.probeEpoch++
+	if s.probeEpoch == 0 {
+		for i := range s.probeTable {
+			s.probeTable[i].epoch = 0
+		}
+		s.probeEpoch = 1
+	}
+}
+
+func (s *navRepairScratch) probePut(ref NavPolyRef, val int32) {
+	mask := s.probeMask
+	epoch := s.probeEpoch
+	idx := hashNavPolyRef(ref) & mask
+	for {
+		slot := &s.probeTable[idx]
+		if slot.epoch != epoch {
+			slot.ref = ref
+			slot.val = val
+			slot.epoch = epoch
+			return
+		}
+		if slot.ref == ref {
+			slot.val = val
+			return
+		}
+		idx = (idx + 1) & mask
+	}
+}
+
+func (s *navRepairScratch) probeGet(ref NavPolyRef) (int32, bool) {
+	mask := s.probeMask
+	epoch := s.probeEpoch
+	idx := hashNavPolyRef(ref) & mask
+	for {
+		slot := &s.probeTable[idx]
+		if slot.epoch != epoch {
+			return 0, false
+		}
+		if slot.ref == ref {
+			return slot.val, true
+		}
+		idx = (idx + 1) & mask
+	}
+}
+
 type navDetourTile struct {
 	coord   world3d.ChunkCoord
 	version uint64
@@ -161,7 +258,9 @@ type NavAgent struct {
 	state     NavAgentState
 
 	corridor       []NavPolyRef
+	corridorCap    []NavPolyRef
 	portals        []navAgentPortal
+	portalsCap     []navAgentPortal
 	tailExtensions int
 
 	needsReplan    bool
@@ -183,6 +282,7 @@ type NavAgent struct {
 	allowPartialOnFail bool
 	failedRev          uint64
 	boundaryScratch    navBoundaryScratch
+	repairScratch      navRepairScratch
 
 	group *NavAgentGroup
 	id    uint64
@@ -1110,6 +1210,20 @@ func (a *NavAgent) validateTiledCorridor() {
 	a.rewatchTiledCorridor()
 }
 
+func (a *NavAgent) assignCorridor(polys []NavPolyRef, portals []navAgentPortal) {
+	if cap(a.corridorCap) < len(polys) {
+		a.corridorCap = make([]NavPolyRef, len(polys))
+	}
+	a.corridor = a.corridorCap[:len(polys)]
+	copy(a.corridor, polys)
+
+	if cap(a.portalsCap) < len(portals) {
+		a.portalsCap = make([]navAgentPortal, len(portals))
+	}
+	a.portals = a.portalsCap[:len(portals)]
+	copy(a.portals, portals)
+}
+
 func (a *NavAgent) replanNow() bool {
 	a.needsReplan = false
 	a.replanCount++
@@ -1175,8 +1289,7 @@ func (a *NavAgent) replanNow() bool {
 		return false
 	}
 
-	a.corridor = append(a.corridor[:0], polys...)
-	a.portals = append(a.portals[:0], portals...)
+	a.assignCorridor(polys, portals)
 	a.partialCorridor = partial
 	if partial {
 		a.partialGoal = endPt
@@ -1392,20 +1505,22 @@ func (a *NavAgent) advancePosition(nextPos, nextVel math3d.Vec3, dt time.Duratio
 }
 
 func (a *NavAgent) advancePositionOffCorridor(curPoly NavPolyRef, nextPos, nextVel math3d.Vec3) {
+	filter := a.navFilter()
 	// 4. Stepped into an adjacent non-corridor shared-edge neighbor polygon.
 	var enteredRef NavPolyRef
 	entered := false
-	a.mesh.forEachNeighborPortal(curPoly, func(link navAgentPortal) bool {
-		if link.offMesh || !a.allowsRef(link.to) {
-			return true
+	a.repairScratch.neighbors = a.mesh.appendNeighborPortals(curPoly, a.repairScratch.neighbors[:0])
+	for i := range a.repairScratch.neighbors {
+		link := a.repairScratch.neighbors[i]
+		if link.offMesh || !a.mesh.allowsRef(link.to, filter) {
+			continue
 		}
 		if a.mesh.containsRefXZ(link.to, nextPos.X, nextPos.Z) {
 			enteredRef = link.to
 			entered = true
-			return false
+			break
 		}
-		return true
-	})
+	}
 	if entered {
 		nextPos.Y = a.mesh.heightAtRef(enteredRef, nextPos.X, nextPos.Z, nextPos.Y)
 		a.pos = nextPos
@@ -1419,7 +1534,7 @@ func (a *NavAgent) advancePositionOffCorridor(curPoly NavPolyRef, nextPos, nextV
 	}
 
 	// 5. Stepped into another polygon within VerticalTolerance (e.g. across a thin triangle).
-	if fp, ok := a.mesh.findPolyRef(nextPos, a.navFilter()); ok {
+	if fp, ok := a.mesh.findPolyRef(nextPos, filter); ok {
 		nextPos.Y = a.mesh.heightAtRef(fp, nextPos.X, nextPos.Z, nextPos.Y)
 		a.pos = nextPos
 		a.vel = nextVel
@@ -1437,9 +1552,10 @@ func (a *NavAgent) advancePositionOffCorridor(curPoly NavPolyRef, nextPos, nextV
 	bestPt := a.mesh.closestPointOnRef(curPoly, nextPos)
 	bestDistSq := distXZSq(nextPos, bestPt)
 
-	a.mesh.forEachNeighborPortal(curPoly, func(link navAgentPortal) bool {
-		if link.offMesh || !a.allowsRef(link.to) {
-			return true
+	for i := range a.repairScratch.neighbors {
+		link := a.repairScratch.neighbors[i]
+		if link.offMesh || !a.mesh.allowsRef(link.to, filter) {
+			continue
 		}
 		cp := a.mesh.closestPointOnRef(link.to, nextPos)
 		d2 := distXZSq(nextPos, cp)
@@ -1452,8 +1568,7 @@ func (a *NavAgent) advancePositionOffCorridor(curPoly NavPolyRef, nextPos, nextV
 			bestPoly = link.to
 			bestPt = cp
 		}
-		return true
-	})
+	}
 
 	pushX := float64(bestPt.X - nextPos.X)
 	pushZ := float64(bestPt.Z - nextPos.Z)
@@ -1545,19 +1660,20 @@ func (a *NavAgent) syncStartPolygon(countRepair bool) bool {
 	}
 
 	// Check connected shared-edge neighbors of corridor[0] first so multi-level surfaces stay locked to their floor.
+	filter := a.navFilter()
 	var foundPoly NavPolyRef
 	found := false
 	if a.mesh.validRef(cur) {
-		a.mesh.forEachNeighborPortal(cur, func(link navAgentPortal) bool {
-			if !link.offMesh && a.allowsRef(link.to) && a.mesh.containsRef3D(link.to, a.pos) {
+		a.repairScratch.neighbors = a.mesh.appendNeighborPortals(cur, a.repairScratch.neighbors[:0])
+		for i := range a.repairScratch.neighbors {
+			link := a.repairScratch.neighbors[i]
+			if !link.offMesh && a.mesh.allowsRef(link.to, filter) && a.mesh.containsRef3D(link.to, a.pos) {
 				foundPoly = link.to
 				found = true
-				return false
+				break
 			}
-			return true
-		})
+		}
 	}
-	filter := a.navFilter()
 	if !found {
 		foundPoly, found = a.mesh.findPolyRef(a.pos, filter)
 	}
@@ -1609,22 +1725,19 @@ func (a *NavAgent) repairCorridorStart(curPoly NavPolyRef, countRepair bool) boo
 		}
 	}
 
-	corridorIdx := make(map[NavPolyRef]int, len(a.corridor))
-	for i, p := range a.corridor {
-		corridorIdx[p] = i
+	sc := &a.repairScratch
+	useProbe := len(a.corridor) > navRepairLinearThreshold
+	if useProbe {
+		sc.resetProbe(len(a.corridor))
+		for i, p := range a.corridor {
+			sc.probePut(p, int32(i))
+		}
 	}
 
-	type bfsNode struct {
-		poly      NavPolyRef
-		parentIdx int
-		portal    navAgentPortal
-		depth     int
-	}
 	maxDepth := a.cfg.MaxRepairDepth
-	queue := make([]bfsNode, 0, 16)
-	queue = append(queue, bfsNode{poly: curPoly, parentIdx: -1, depth: 0})
-	visited := make([]NavPolyRef, 0, 16)
-	visited = append(visited, curPoly)
+	queue := append(sc.queue[:0], navRepairBFSNode{poly: curPoly, parentIdx: -1, depth: 0})
+	visited := append(sc.visited[:0], curPoly)
+	filter := a.navFilter()
 
 	bestFound := false
 	bestNodeIdx := -1
@@ -1637,12 +1750,27 @@ func (a *NavAgent) repairCorridorStart(curPoly NavPolyRef, countRepair bool) boo
 		if node.depth >= maxDepth {
 			continue
 		}
-		a.mesh.forEachNeighborPortal(node.poly, func(link navAgentPortal) bool {
-			if link.offMesh || !a.allowsRef(link.to) {
-				return true
+		sc.neighbors = a.mesh.appendNeighborPortals(node.poly, sc.neighbors[:0])
+		for ni := range sc.neighbors {
+			link := sc.neighbors[ni]
+			if link.offMesh || !a.mesh.allowsRef(link.to, filter) {
+				continue
 			}
 			nb := link.to
-			if k, ok := corridorIdx[nb]; ok {
+			k := -1
+			if useProbe {
+				if v, ok := sc.probeGet(nb); ok {
+					k = int(v)
+				}
+			} else {
+				for idx := len(a.corridor) - 1; idx >= 0; idx-- {
+					if a.corridor[idx] == nb {
+						k = idx
+						break
+					}
+				}
+			}
+			if k >= 0 {
 				bridgeDepth := node.depth + 1
 				totalLen := bridgeDepth + (len(a.corridor) - 1 - k)
 				if !bestFound ||
@@ -1654,35 +1782,36 @@ func (a *NavAgent) repairCorridorStart(curPoly NavPolyRef, countRepair bool) boo
 					bestBridgeDepth = bridgeDepth
 					bestCorridorK = k
 					bestNodeIdx = len(queue)
-					queue = append(queue, bfsNode{
+					queue = append(queue, navRepairBFSNode{
 						poly:      nb,
 						parentIdx: head,
 						portal:    link,
 						depth:     bridgeDepth,
 					})
 				}
-				return true
+				continue
 			}
 			if slices.Contains(visited, nb) {
-				return true
+				continue
 			}
 			visited = append(visited, nb)
-			queue = append(queue, bfsNode{
+			queue = append(queue, navRepairBFSNode{
 				poly:      nb,
 				parentIdx: head,
 				portal:    link,
 				depth:     node.depth + 1,
 			})
-			return true
-		})
+		}
 	}
+	sc.queue = queue
+	sc.visited = visited
 
 	if !bestFound {
 		return false
 	}
 
-	var bridgePolys []NavPolyRef
-	var bridgeLinks []navAgentPortal
+	bridgePolys := sc.bridgePolys[:0]
+	bridgeLinks := sc.bridgePortals[:0]
 	for idx := bestNodeIdx; idx >= 0; idx = queue[idx].parentIdx {
 		n := queue[idx]
 		if n.parentIdx >= 0 {
@@ -1694,17 +1823,18 @@ func (a *NavAgent) repairCorridorStart(curPoly NavPolyRef, countRepair bool) boo
 	}
 	slices.Reverse(bridgePolys)
 	slices.Reverse(bridgeLinks)
+	sc.bridgePolys = bridgePolys
+	sc.bridgePortals = bridgeLinks
 
-	newCorridor := make([]NavPolyRef, 0, len(bridgePolys)+len(a.corridor)-bestCorridorK)
-	newCorridor = append(newCorridor, bridgePolys...)
-	newCorridor = append(newCorridor, a.corridor[bestCorridorK:]...)
+	corridorBuf := append(sc.corridorBuf[:0], bridgePolys...)
+	corridorBuf = append(corridorBuf, a.corridor[bestCorridorK:]...)
+	sc.corridorBuf = corridorBuf
 
-	newPortals := make([]navAgentPortal, 0, len(bridgeLinks)+len(a.portals)-bestCorridorK)
-	newPortals = append(newPortals, bridgeLinks...)
-	newPortals = append(newPortals, a.portals[bestCorridorK:]...)
+	portalsBuf := append(sc.portalsBuf[:0], bridgeLinks...)
+	portalsBuf = append(portalsBuf, a.portals[bestCorridorK:]...)
+	sc.portalsBuf = portalsBuf
 
-	a.corridor = newCorridor
-	a.portals = newPortals
+	a.assignCorridor(corridorBuf, portalsBuf)
 	if countRepair {
 		a.localRepairs++
 	}
@@ -1721,27 +1851,25 @@ func (a *NavAgent) repairCorridorGap(prefixLen, tailStart int) bool {
 	if !a.mesh.validRef(startRef) {
 		return false
 	}
+	prefix := a.corridor[:prefixLen]
 	tail := a.corridor[tailStart:]
-	tailIdx := make(map[NavPolyRef]int, len(tail))
-	for i, ref := range tail {
-		tailIdx[ref] = i
-	}
-	prefixSet := make(map[NavPolyRef]bool, prefixLen)
-	for _, ref := range a.corridor[:prefixLen] {
-		prefixSet[ref] = true
+
+	sc := &a.repairScratch
+	useProbe := prefixLen+len(tail) > navRepairLinearThreshold
+	if useProbe {
+		sc.resetProbe(prefixLen + len(tail))
+		for _, ref := range prefix {
+			sc.probePut(ref, -1)
+		}
+		for i, ref := range tail {
+			sc.probePut(ref, int32(i))
+		}
 	}
 
-	type bfsNode struct {
-		poly      NavPolyRef
-		parentIdx int
-		portal    navAgentPortal
-		depth     int
-	}
 	maxDepth := a.cfg.MaxRepairDepth
-	queue := make([]bfsNode, 0, 16)
-	queue = append(queue, bfsNode{poly: startRef, parentIdx: -1, depth: 0})
-	visited := make([]NavPolyRef, 0, 16)
-	visited = append(visited, startRef)
+	queue := append(sc.queue[:0], navRepairBFSNode{poly: startRef, parentIdx: -1, depth: 0})
+	visited := append(sc.visited[:0], startRef)
+	filter := a.navFilter()
 
 	bestFound := false
 	bestNodeIdx := -1
@@ -1754,52 +1882,76 @@ func (a *NavAgent) repairCorridorGap(prefixLen, tailStart int) bool {
 		if node.depth >= maxDepth {
 			continue
 		}
-		a.mesh.forEachNeighborPortal(node.poly, func(link navAgentPortal) bool {
-			if link.offMesh || !a.allowsRef(link.to) {
-				return true
+		sc.neighbors = a.mesh.appendNeighborPortals(node.poly, sc.neighbors[:0])
+		for ni := range sc.neighbors {
+			link := sc.neighbors[ni]
+			if link.offMesh || !a.mesh.allowsRef(link.to, filter) {
+				continue
 			}
 			nb := link.to
-			if k, ok := tailIdx[nb]; ok {
+			tailK := -1
+			inPrefix := false
+			if useProbe {
+				if v, ok := sc.probeGet(nb); ok {
+					if v >= 0 {
+						tailK = int(v)
+					} else {
+						inPrefix = true
+					}
+				}
+			} else {
+				for idx := len(tail) - 1; idx >= 0; idx-- {
+					if tail[idx] == nb {
+						tailK = idx
+						break
+					}
+				}
+				if tailK < 0 {
+					inPrefix = slices.Contains(prefix, nb)
+				}
+			}
+			if tailK >= 0 {
 				bridgeDepth := node.depth + 1
-				totalLen := bridgeDepth + (len(tail) - 1 - k)
+				totalLen := bridgeDepth + (len(tail) - 1 - tailK)
 				if !bestFound ||
 					totalLen < bestTotalLen ||
 					(totalLen == bestTotalLen && bridgeDepth < bestBridgeDepth) ||
-					(totalLen == bestTotalLen && bridgeDepth == bestBridgeDepth && k > bestTailK) {
+					(totalLen == bestTotalLen && bridgeDepth == bestBridgeDepth && tailK > bestTailK) {
 					bestFound = true
 					bestTotalLen = totalLen
 					bestBridgeDepth = bridgeDepth
-					bestTailK = k
+					bestTailK = tailK
 					bestNodeIdx = len(queue)
-					queue = append(queue, bfsNode{
+					queue = append(queue, navRepairBFSNode{
 						poly:      nb,
 						parentIdx: head,
 						portal:    link,
 						depth:     bridgeDepth,
 					})
 				}
-				return true
+				continue
 			}
-			if prefixSet[nb] || slices.Contains(visited, nb) {
-				return true
+			if inPrefix || slices.Contains(visited, nb) {
+				continue
 			}
 			visited = append(visited, nb)
-			queue = append(queue, bfsNode{
+			queue = append(queue, navRepairBFSNode{
 				poly:      nb,
 				parentIdx: head,
 				portal:    link,
 				depth:     node.depth + 1,
 			})
-			return true
-		})
+		}
 	}
+	sc.queue = queue
+	sc.visited = visited
 
 	if !bestFound {
 		return false
 	}
 
-	var bridgeInterior []NavPolyRef
-	var bridgeLinks []navAgentPortal
+	bridgeInterior := sc.bridgePolys[:0]
+	bridgeLinks := sc.bridgePortals[:0]
 	for idx := bestNodeIdx; idx > 0; idx = queue[idx].parentIdx {
 		n := queue[idx]
 		bridgeLinks = append(bridgeLinks, n.portal)
@@ -1809,22 +1961,23 @@ func (a *NavAgent) repairCorridorGap(prefixLen, tailStart int) bool {
 	}
 	slices.Reverse(bridgeInterior)
 	slices.Reverse(bridgeLinks)
+	sc.bridgePolys = bridgeInterior
+	sc.bridgePortals = bridgeLinks
 
 	tailRem := tail[bestTailK:]
 	tailPortalsRem := a.portals[tailStart+bestTailK:]
 
-	newCorridor := make([]NavPolyRef, 0, prefixLen+len(bridgeInterior)+len(tailRem))
-	newCorridor = append(newCorridor, a.corridor[:prefixLen]...)
-	newCorridor = append(newCorridor, bridgeInterior...)
-	newCorridor = append(newCorridor, tailRem...)
+	corridorBuf := append(sc.corridorBuf[:0], prefix...)
+	corridorBuf = append(corridorBuf, bridgeInterior...)
+	corridorBuf = append(corridorBuf, tailRem...)
+	sc.corridorBuf = corridorBuf
 
-	newPortals := make([]navAgentPortal, 0, (prefixLen-1)+len(bridgeLinks)+len(tailPortalsRem))
-	newPortals = append(newPortals, a.portals[:prefixLen-1]...)
-	newPortals = append(newPortals, bridgeLinks...)
-	newPortals = append(newPortals, tailPortalsRem...)
+	portalsBuf := append(sc.portalsBuf[:0], a.portals[:prefixLen-1]...)
+	portalsBuf = append(portalsBuf, bridgeLinks...)
+	portalsBuf = append(portalsBuf, tailPortalsRem...)
+	sc.portalsBuf = portalsBuf
 
-	a.corridor = newCorridor
-	a.portals = newPortals
+	a.assignCorridor(corridorBuf, portalsBuf)
 	a.localRepairs++
 	return true
 }
@@ -1850,17 +2003,11 @@ func (a *NavAgent) repairCorridorEnd(goalPoly NavPolyRef) bool {
 		}
 	}
 
-	type bfsNode struct {
-		poly      NavPolyRef
-		parentIdx int
-		portal    navAgentPortal
-		depth     int
-	}
+	sc := &a.repairScratch
 	maxDepth := a.cfg.MaxRepairDepth
-	queue := make([]bfsNode, 0, 16)
-	queue = append(queue, bfsNode{poly: lastPoly, parentIdx: -1, depth: 0})
-	visited := make([]NavPolyRef, 0, 16)
-	visited = append(visited, lastPoly)
+	queue := append(sc.queue[:0], navRepairBFSNode{poly: lastPoly, parentIdx: -1, depth: 0})
+	visited := append(sc.visited[:0], lastPoly)
+	filter := a.navFilter()
 
 	foundIdx := -1
 	for head := 0; head < len(queue) && foundIdx < 0; head++ {
@@ -1868,47 +2015,52 @@ func (a *NavAgent) repairCorridorEnd(goalPoly NavPolyRef) bool {
 		if node.depth >= maxDepth {
 			continue
 		}
-		a.mesh.forEachNeighborPortal(node.poly, func(link navAgentPortal) bool {
-			if link.offMesh || !a.allowsRef(link.to) {
-				return true
+		sc.neighbors = a.mesh.appendNeighborPortals(node.poly, sc.neighbors[:0])
+		for ni := range sc.neighbors {
+			link := sc.neighbors[ni]
+			if link.offMesh || !a.mesh.allowsRef(link.to, filter) {
+				continue
 			}
 			nb := link.to
 			if nb == goalPoly {
 				foundIdx = len(queue)
-				queue = append(queue, bfsNode{
+				queue = append(queue, navRepairBFSNode{
 					poly:      nb,
 					parentIdx: head,
 					portal:    link,
 					depth:     node.depth + 1,
 				})
-				return false
+				break
 			}
 			if slices.Contains(visited, nb) {
-				return true
+				continue
 			}
 			visited = append(visited, nb)
-			queue = append(queue, bfsNode{
+			queue = append(queue, navRepairBFSNode{
 				poly:      nb,
 				parentIdx: head,
 				portal:    link,
 				depth:     node.depth + 1,
 			})
-			return true
-		})
+		}
 	}
+	sc.queue = queue
+	sc.visited = visited
 
 	if foundIdx < 0 {
 		return false
 	}
 
-	var extPolys []NavPolyRef
-	var extLinks []navAgentPortal
+	extPolys := sc.bridgePolys[:0]
+	extLinks := sc.bridgePortals[:0]
 	for idx := foundIdx; idx > 0; idx = queue[idx].parentIdx {
 		extPolys = append(extPolys, queue[idx].poly)
 		extLinks = append(extLinks, queue[idx].portal)
 	}
 	slices.Reverse(extPolys)
 	slices.Reverse(extLinks)
+	sc.bridgePolys = extPolys
+	sc.bridgePortals = extLinks
 
 	for i, ep := range extPolys {
 		loopIdx := slices.Index(a.corridor, ep)
