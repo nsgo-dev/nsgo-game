@@ -139,13 +139,13 @@ The frame rate on each platform comes from NSGo's performance monitor: run the g
 | Target | Device | Display rate | With 1000 sprites |
 | --- | --- | --- | --- |
 | macOS | MacBook Pro, Apple M4 Pro | 120 Hz | 29–30 fps on NSGo v0.3.4, where the 119–120 fps readings needed `Canvas.ResolutionScale` + batched Apple `DrawAtlas` ([nsgo#2525](https://github.com/nsgo-dev/nsgo/pull/2525)); **119–120 fps** (0% dropped, app 4.2 ms, core 0.2 ms, 1012 sprites) on stock NSGo v0.4.0 |
-| Windows | not measured on physical GPU yet | | |
-| Linux | not measured on physical display yet | | |
+| Windows | Windows 11, Intel Core i5-14600KF, NVIDIA GeForce RTX 4070 SUPER (RDP desktop, `DWMFRAMEINTERVAL=15`) | 66 Hz | **64–66 fps** after 1 minute (0% dropped, tick 15.53 ms / p95 16.77 ms, main 1.07 ms, app 0.28 ms, core 0.01 ms, 1012 sprites, CPU 19%, GPU 21%, MEM 117 MB) |
+| Linux | Ubuntu 24.04 LTS, Intel Core i5-14600KF (GTK 4.14.5, Xvfb 1280×720) | 60 Hz | **59–60 fps** after 1 minute (0% dropped, tick 16.66 ms / p95 17.20 ms, main 0.02 ms, app 0.21 ms, core 0.01 ms, 1012 sprites, CPU 151%, MEM 285 MB) |
 | Web | Chrome for Testing, Apple M4 Pro | 125 Hz | **60 commits/s** at 60 Hz on NSGo v0.3.x (0% dropped, app 0.65 ms, core 0.35 ms); **119 fps** (0% dropped, app 0.4 ms, core 0.1 ms, 1012 sprites) on NSGo v0.4.0 |
 | iOS | iPhone XR (`iPhone11,8`, Apple A12, iOS 18.7, physical) | 60 Hz | 22–23 fps before tilemap atlas batching and idle `touch-canvas` skip; **59–60 fps** after 1 minute (0% dropped, tick 16.66 ms / p95 16.73 ms, main 0.06 ms, app 0.44 ms, core 0.04 ms, 1012 sprites, CPU 91%, MEM 83 MB) |
 | Android | Google Pixel 3 XL (Android 12) | 60 Hz | **59–60 fps** (0% dropped, frame 0.24–0.35 ms, 60 commits/s) |
 
-These need real devices with GPU-attached displays, so the remaining cells are filled in as each target is measured ([#64](https://github.com/nsgo-dev/game/issues/64), [#8](https://github.com/nsgo-dev/game/issues/8)).
+Every target holds its display rate (or 60 fps on phones) with the 1000-firefly swarm running for a minute ([#64](https://github.com/nsgo-dev/game/issues/64), [#8](https://github.com/nsgo-dev/game/issues/8)).
 
 ## Tests
 
