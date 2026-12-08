@@ -321,7 +321,8 @@ func TestFeaturePipelineZeroCostAndSelection(t *testing.T) {
 	if strings.Contains(ShaderWGSL, "mat_features") || strings.Contains(ShaderWGSL, "material_tangent_frame") {
 		t.Fatal("default ShaderWGSL must not contain feature shader declarations")
 	}
-	if strings.Contains(fallbackShaderWGSL, "mat_features") || strings.Contains(fallbackShaderWGSL, "material_tangent_frame") {
+	fallbackLit, _, _, _ := sceneShaders(ShadingLit, true, false, false)
+	if strings.Contains(fallbackLit, "mat_features") || strings.Contains(fallbackLit, "material_tangent_frame") {
 		t.Fatal("default fallbackShaderWGSL must not contain feature shader declarations")
 	}
 
@@ -428,26 +429,28 @@ layers:
 		t.Fatalf("featurePipelineBit (%d) collides with toonPipelineBit (%d)", featurePipelineBit, toonPipelineBit)
 	}
 	for _, tc := range []struct {
-		name    string
-		src     string
-		colored bool
+		name     string
+		fallback bool
+		linear   bool
+		colored  bool
 	}{
-		{"storage", featuresShaderWGSL, false},
-		{"storage_linear", featuresLinearShaderWGSL, false},
-		{"fallback", fallbackFeaturesShaderWGSL, false},
-		{"fallback_linear", fallbackFeaturesLinearShaderWGSL, false},
-		{"colored", coloredFeaturesShaderWGSL, true},
-		{"colored_linear", coloredFeaturesLinearShaderWGSL, true},
-		{"fallback_colored", fallbackColoredFeaturesShaderWGSL, true},
-		{"fallback_colored_linear", fallbackColoredFeaturesLinearShaderWGSL, true},
+		{"storage", false, false, false},
+		{"storage_linear", false, true, false},
+		{"fallback", true, false, false},
+		{"fallback_linear", true, true, false},
+		{"colored", false, false, true},
+		{"colored_linear", false, true, true},
+		{"fallback_colored", true, false, true},
+		{"fallback_colored_linear", true, true, true},
 	} {
-		if len(tc.src) >= 65536 {
-			t.Errorf("%s feature shader source is %d bytes, want < 65536", tc.name, len(tc.src))
+		src, _ := featureLitShader(tc.fallback, tc.linear, tc.colored)
+		if len(src) >= 65536 {
+			t.Errorf("%s feature shader source is %d bytes, want < 65536", tc.name, len(src))
 		}
-		if _, err := gpu.CompileWGSL(tc.src); err != nil {
+		if _, err := gpu.CompileWGSL(src); err != nil {
 			t.Errorf("%s feature shader failed to compile: %v", tc.name, err)
 		}
-		nmSrc, err := normalMappedFeaturesWGSL(tc.src, tc.colored)
+		nmSrc, err := normalMappedFeaturesWGSL(src, tc.colored)
 		if err != nil {
 			t.Errorf("%s normalMappedFeaturesWGSL: %v", tc.name, err)
 			continue

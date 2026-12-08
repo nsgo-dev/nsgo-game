@@ -635,10 +635,13 @@ layers:
 	}
 
 	// Verify WebGL 2 / GLES 3.0 shader translation succeeds for all scenemodel fallback shaders with the spot shadow atlas.
+	fallbackLit, _, _, _ := sceneShaders(ShadingLit, true, false, false)
+	fallbackTerrain, _ := terrainShaderWGSLFor(ShadingLit, true, false)
+	fallbackFoliage, _, _, _ := foliageShadersFor(ShadingLit, true, false)
 	for name, wgsl := range map[string]string{
-		"fallbackShaderWGSL":        fallbackShaderWGSL,
-		"fallbackTerrainShaderWGSL": fallbackTerrainShaderWGSL,
-		"fallbackFoliageShaderWGSL": fallbackFoliageShaderWGSL,
+		"fallbackShaderWGSL":        fallbackLit,
+		"fallbackTerrainShaderWGSL": fallbackTerrain,
+		"fallbackFoliageShaderWGSL": fallbackFoliage,
 	} {
 		mod, err := gpu.CompileWGSL(wgsl)
 		if err != nil {

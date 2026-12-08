@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/ktx2"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -556,59 +557,42 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 `
 )
 
+var (
+	shaderPreludeOnce         [4]sync.Once
+	shaderPreludeVal          [4]string
+	featuresShaderPreludeOnce [4]sync.Once
+	featuresShaderPreludeVal  [4]string
+)
+
+func shaderPreludeIndex(fallback, colored bool) int {
+	idx := 0
+	if fallback {
+		idx |= 1
+	}
+	if colored {
+		idx |= 2
+	}
+	return idx
+}
+
+func shaderPreludeWGSL(fallback, colored bool) string {
+	idx := shaderPreludeIndex(fallback, colored)
+	shaderPreludeOnce[idx].Do(func() {
+		shaderPreludeVal[idx] = buildShaderPreludeWGSL(fallback, colored)
+	})
+	return shaderPreludeVal[idx]
+}
+
+func featuresShaderPreludeWGSL(fallback, colored bool) string {
+	idx := shaderPreludeIndex(fallback, colored)
+	featuresShaderPreludeOnce[idx].Do(func() {
+		featuresShaderPreludeVal[idx] = buildFeaturesShaderPreludeWGSL(fallback, colored)
+	})
+	return featuresShaderPreludeVal[idx]
+}
+
 // ShaderWGSL is the clustered-lighting shader module Renderer draws with in ShadingLit on devices with storage buffers: render3d metallic-roughness PBR lighting with directional/point/spot lights, clustered local lights, optional directional/point/spot shadows, per-object reflection probes and light probe SH irradiance (falling back to scene sky IBL), distance and height fog, exposure, tone mapping, and a base color texture.
-var ShaderWGSL = buildShaderPreludeWGSL(false, false) + litFragmentBodyWGSL + litFragmentTailWGSL
-
-// linearShaderWGSL is ShaderWGSL writing unclamped linear HDR radiance without tone mapping or sRGB encoding, used when RendererOptions.LinearOutput is set (for example when baking reflection and light probes into an HDR target).
-var linearShaderWGSL = buildShaderPreludeWGSL(false, false) + litFragmentBodyWGSL + linearFragmentTailWGSL
-
-// materialUnlitShaderWGSL and materialUnlitLinearShaderWGSL draw parts whose Material.Unlit is true in ShadingLit: base color times texture plus emissive without lighting, shadows, IBL or probes, then fog and tone mapping (or unclamped linear output under RendererOptions.LinearOutput).
-var (
-	materialUnlitShaderWGSL       = buildShaderPreludeWGSL(false, false) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
-	materialUnlitLinearShaderWGSL = buildShaderPreludeWGSL(false, false) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
-)
-
-// unlitShaderWGSL is ShaderWGSL with a fragment stage that writes the textured base color plus the emissive color and ignores the lights, which ShadingUnlit draws with.
-var unlitShaderWGSL = buildShaderPreludeWGSL(false, false) + unlitFragmentBodyWGSL
-
-// depthShaderWGSL, normalShaderWGSL and objectIDShaderWGSL are ShaderWGSL with the fragment stage of ShadingDepth, ShadingNormal and ShadingObjectID.
-var (
-	depthShaderWGSL    = buildShaderPreludeWGSL(false, false) + depthFragmentBodyWGSL
-	normalShaderWGSL   = buildShaderPreludeWGSL(false, false) + normalFragmentBodyWGSL
-	objectIDShaderWGSL = buildShaderPreludeWGSL(false, false) + objectIDFragmentBodyWGSL
-)
-
-// fallbackShaderWGSL, fallbackLinearShaderWGSL, fallbackMaterialUnlitShaderWGSL, fallbackMaterialUnlitLinearShaderWGSL, fallbackUnlitShaderWGSL and the fallback auxiliary shaders are the uniform-buffer fallback variants for targets without storage buffers (WebGL 2, OpenGL ES 3.0, Linux GtkGLArea, nsgotest.NoGPUCompute).
-var (
-	fallbackShaderWGSL                    = buildShaderPreludeWGSL(true, false) + litFragmentBodyWGSL + litFragmentTailWGSL
-	fallbackLinearShaderWGSL              = buildShaderPreludeWGSL(true, false) + litFragmentBodyWGSL + linearFragmentTailWGSL
-	fallbackMaterialUnlitShaderWGSL       = buildShaderPreludeWGSL(true, false) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
-	fallbackMaterialUnlitLinearShaderWGSL = buildShaderPreludeWGSL(true, false) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
-	fallbackUnlitShaderWGSL               = buildShaderPreludeWGSL(true, false) + unlitFragmentBodyWGSL
-	fallbackDepthShaderWGSL               = buildShaderPreludeWGSL(true, false) + depthFragmentBodyWGSL
-	fallbackNormalShaderWGSL              = buildShaderPreludeWGSL(true, false) + normalFragmentBodyWGSL
-	fallbackObjectIDShaderWGSL            = buildShaderPreludeWGSL(true, false) + objectIDFragmentBodyWGSL
-)
-
-// Colored shader variants taking render3d.ColoredVertexLayout (@location(3) linear RGBA color for glTF COLOR_0) and multiplying base by in.color in linear space before alpha-mask discard, blend output, and shading.
-var (
-	coloredShaderWGSL                            = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(litFragmentBodyWGSL, true) + litFragmentTailWGSL
-	coloredLinearShaderWGSL                      = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(litFragmentBodyWGSL, true) + linearFragmentTailWGSL
-	coloredMaterialUnlitShaderWGSL               = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(materialUnlitFragmentBodyWGSL, true) + litFragmentTailWGSL
-	coloredMaterialUnlitLinearShaderWGSL         = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(materialUnlitFragmentBodyWGSL, true) + linearFragmentTailWGSL
-	coloredUnlitShaderWGSL                       = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(unlitFragmentBodyWGSL, true)
-	coloredDepthShaderWGSL                       = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(depthFragmentBodyWGSL, true)
-	coloredNormalShaderWGSL                      = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(normalFragmentBodyWGSL, true)
-	coloredObjectIDShaderWGSL                    = buildShaderPreludeWGSL(false, true) + coloredBaseExpr(objectIDFragmentBodyWGSL, true)
-	fallbackColoredShaderWGSL                    = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(litFragmentBodyWGSL, true) + litFragmentTailWGSL
-	fallbackColoredLinearShaderWGSL              = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(litFragmentBodyWGSL, true) + linearFragmentTailWGSL
-	fallbackColoredMaterialUnlitShaderWGSL       = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(materialUnlitFragmentBodyWGSL, true) + litFragmentTailWGSL
-	fallbackColoredMaterialUnlitLinearShaderWGSL = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(materialUnlitFragmentBodyWGSL, true) + linearFragmentTailWGSL
-	fallbackColoredUnlitShaderWGSL               = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(unlitFragmentBodyWGSL, true)
-	fallbackColoredDepthShaderWGSL               = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(depthFragmentBodyWGSL, true)
-	fallbackColoredNormalShaderWGSL              = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(normalFragmentBodyWGSL, true)
-	fallbackColoredObjectIDShaderWGSL            = buildShaderPreludeWGSL(true, true) + coloredBaseExpr(objectIDFragmentBodyWGSL, true)
-)
+var ShaderWGSL = shaderPreludeWGSL(false, false) + litFragmentBodyWGSL + litFragmentTailWGSL
 
 // featureUnusedWGSLFunctions are the remaining clearcoat helpers kept by buildShaderPreludeWGSL that the feature shader does not call; stripping them keeps every feature shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
 var featureUnusedWGSLFunctions = []string{
@@ -620,7 +604,7 @@ var featureUnusedWGSLFunctions = []string{
 }
 
 func buildFeaturesShaderPreludeWGSL(fallback, colored bool) string {
-	return stripWGSLFunctions(buildShaderPreludeWGSL(fallback, colored), featureUnusedWGSLFunctions...) +
+	return stripWGSLFunctions(shaderPreludeWGSL(fallback, colored), featureUnusedWGSLFunctions...) +
 		render3d.MaterialFeaturesWGSL + "\n" +
 		render3d.ClusteredFeaturesWGSL(fallback) + "\n" +
 		`@group(3) @binding(8) var<uniform> mat_features: MaterialFeatureUniform;
@@ -687,17 +671,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 `
 
-// featuresShaderWGSL and its linear, fallback and vertex-colored variants are the lit feature-enabled shaders (rim, backlight, anisotropy) compiled lazily only for parts whose materials enable at least one feature, keeping ShaderWGSL and default parts unchanged.
-var (
-	featuresShaderWGSL                      = buildFeaturesShaderPreludeWGSL(false, false) + litFeaturesFragmentBodyWGSL + litFragmentTailWGSL
-	featuresLinearShaderWGSL                = buildFeaturesShaderPreludeWGSL(false, false) + litFeaturesFragmentBodyWGSL + linearFragmentTailWGSL
-	fallbackFeaturesShaderWGSL              = buildFeaturesShaderPreludeWGSL(true, false) + litFeaturesFragmentBodyWGSL + litFragmentTailWGSL
-	fallbackFeaturesLinearShaderWGSL        = buildFeaturesShaderPreludeWGSL(true, false) + litFeaturesFragmentBodyWGSL + linearFragmentTailWGSL
-	coloredFeaturesShaderWGSL               = buildFeaturesShaderPreludeWGSL(false, true) + coloredBaseExpr(litFeaturesFragmentBodyWGSL, true) + litFragmentTailWGSL
-	coloredFeaturesLinearShaderWGSL         = buildFeaturesShaderPreludeWGSL(false, true) + coloredBaseExpr(litFeaturesFragmentBodyWGSL, true) + linearFragmentTailWGSL
-	fallbackColoredFeaturesShaderWGSL       = buildFeaturesShaderPreludeWGSL(true, true) + coloredBaseExpr(litFeaturesFragmentBodyWGSL, true) + litFragmentTailWGSL
-	fallbackColoredFeaturesLinearShaderWGSL = buildFeaturesShaderPreludeWGSL(true, true) + coloredBaseExpr(litFeaturesFragmentBodyWGSL, true) + linearFragmentTailWGSL
-)
+// Lit feature-enabled shaders (rim, backlight, anisotropy) are assembled lazily in featureLitShader only for parts whose materials enable at least one feature, keeping ShaderWGSL and startup memory unchanged.
 
 // normalMappedFeaturesWGSL turns a lit feature-enabled shader into its normal-mapped variant, moving mat_features to @binding(11) after the normal map bindings (8-10) and deriving anisotropy's tangent from the vertex tangent when valid.
 func normalMappedFeaturesWGSL(src string, colored bool) (string, error) {
@@ -2723,30 +2697,32 @@ func (r *Renderer) ensureFeatureNormalTexLayout() error {
 }
 
 func featureLitShader(fallback, linearOutput, colored bool) (src, suffix string) {
-	if !colored {
-		src, suffix = featuresShaderWGSL, ".features"
-		if fallback {
-			src, suffix = fallbackFeaturesShaderWGSL, ".fallback.features"
-		}
-		if linearOutput {
-			if fallback {
-				src, suffix = fallbackFeaturesLinearShaderWGSL, ".fallback.linear.features"
-			} else {
-				src, suffix = featuresLinearShaderWGSL, ".linear.features"
-			}
-		}
-		return src, suffix
+	body := litFeaturesFragmentBodyWGSL
+	if colored {
+		body = coloredBaseExpr(body, true)
 	}
-	src, suffix = coloredFeaturesShaderWGSL, ".colored.features"
-	if fallback {
-		src, suffix = fallbackColoredFeaturesShaderWGSL, ".fallback.colored.features"
-	}
+	tail := litFragmentTailWGSL
 	if linearOutput {
-		if fallback {
-			src, suffix = fallbackColoredFeaturesLinearShaderWGSL, ".fallback.colored.linear.features"
-		} else {
-			src, suffix = coloredFeaturesLinearShaderWGSL, ".colored.linear.features"
-		}
+		tail = linearFragmentTailWGSL
+	}
+	src = featuresShaderPreludeWGSL(fallback, colored) + body + tail
+	switch {
+	case !colored && !fallback && !linearOutput:
+		suffix = ".features"
+	case !colored && fallback && !linearOutput:
+		suffix = ".fallback.features"
+	case !colored && fallback && linearOutput:
+		suffix = ".fallback.linear.features"
+	case !colored && !fallback && linearOutput:
+		suffix = ".linear.features"
+	case colored && !fallback && !linearOutput:
+		suffix = ".colored.features"
+	case colored && fallback && !linearOutput:
+		suffix = ".fallback.colored.features"
+	case colored && fallback && linearOutput:
+		suffix = ".fallback.colored.linear.features"
+	default:
+		suffix = ".colored.linear.features"
 	}
 	return src, suffix
 }
@@ -2868,78 +2844,70 @@ func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMap
 
 // sceneShaders returns the WGSL sources and debug label suffixes for shading s, fallback mode, linear HDR output, and vertex colors.
 func sceneShaders(s Shading, fallback, linearOutput, colored bool) (litSrc, litSuffix, unlitSrc, unlitSuffix string) {
-	if !colored {
-		litSrc, litSuffix = ShaderWGSL, ""
-		unlitSrc, unlitSuffix = materialUnlitShaderWGSL, ".mat_unlit"
-		if fallback {
-			litSrc, litSuffix = fallbackShaderWGSL, ".fallback"
-			unlitSrc, unlitSuffix = fallbackMaterialUnlitShaderWGSL, ".fallback.mat_unlit"
-		}
-		if linearOutput && s == ShadingLit {
-			if fallback {
-				litSrc, litSuffix = fallbackLinearShaderWGSL, ".fallback.linear"
-				unlitSrc, unlitSuffix = fallbackMaterialUnlitLinearShaderWGSL, ".fallback.linear.mat_unlit"
-			} else {
-				litSrc, litSuffix = linearShaderWGSL, ".linear"
-				unlitSrc, unlitSuffix = materialUnlitLinearShaderWGSL, ".linear.mat_unlit"
-			}
-			return
-		}
-		if s != ShadingLit {
-			var storage, uniform string
-			switch s {
-			case ShadingUnlit:
-				storage, uniform = unlitShaderWGSL, fallbackUnlitShaderWGSL
-			case ShadingDepth:
-				storage, uniform = depthShaderWGSL, fallbackDepthShaderWGSL
-			case ShadingNormal:
-				storage, uniform = normalShaderWGSL, fallbackNormalShaderWGSL
-			case ShadingObjectID:
-				storage, uniform = objectIDShaderWGSL, fallbackObjectIDShaderWGSL
-			}
-			litSrc, litSuffix = storage, "."+s.String()
-			if fallback {
-				litSrc, litSuffix = uniform, ".fallback."+s.String()
-			}
-			unlitSrc, unlitSuffix = litSrc, litSuffix
-		}
-		return
-	}
-	litSrc, litSuffix = coloredShaderWGSL, ".colored"
-	unlitSrc, unlitSuffix = coloredMaterialUnlitShaderWGSL, ".colored.mat_unlit"
-	if fallback {
-		litSrc, litSuffix = fallbackColoredShaderWGSL, ".fallback.colored"
-		unlitSrc, unlitSuffix = fallbackColoredMaterialUnlitShaderWGSL, ".fallback.colored.mat_unlit"
-	}
-	if linearOutput && s == ShadingLit {
-		if fallback {
-			litSrc, litSuffix = fallbackColoredLinearShaderWGSL, ".fallback.colored.linear"
-			unlitSrc, unlitSuffix = fallbackColoredMaterialUnlitLinearShaderWGSL, ".fallback.colored.linear.mat_unlit"
-		} else {
-			litSrc, litSuffix = coloredLinearShaderWGSL, ".colored.linear"
-			unlitSrc, unlitSuffix = coloredMaterialUnlitLinearShaderWGSL, ".colored.linear.mat_unlit"
-		}
-		return
-	}
+	prelude := shaderPreludeWGSL(fallback, colored)
 	if s != ShadingLit {
-		var storage, uniform string
+		var body string
 		switch s {
 		case ShadingUnlit:
-			storage, uniform = coloredUnlitShaderWGSL, fallbackColoredUnlitShaderWGSL
+			body = unlitFragmentBodyWGSL
 		case ShadingDepth:
-			storage, uniform = coloredDepthShaderWGSL, fallbackColoredDepthShaderWGSL
+			body = depthFragmentBodyWGSL
 		case ShadingNormal:
-			storage, uniform = coloredNormalShaderWGSL, fallbackColoredNormalShaderWGSL
+			body = normalFragmentBodyWGSL
 		case ShadingObjectID:
-			storage, uniform = coloredObjectIDShaderWGSL, fallbackColoredObjectIDShaderWGSL
+			body = objectIDFragmentBodyWGSL
 		}
-		litSrc, litSuffix = storage, ".colored."+s.String()
-		if fallback {
-			litSrc, litSuffix = uniform, ".fallback.colored."+s.String()
+		if colored {
+			body = coloredBaseExpr(body, true)
 		}
-		unlitSrc, unlitSuffix = litSrc, litSuffix
+		litSrc = prelude + body
+		switch {
+		case !colored && !fallback:
+			litSuffix = "." + s.String()
+		case !colored && fallback:
+			litSuffix = ".fallback." + s.String()
+		case colored && !fallback:
+			litSuffix = ".colored." + s.String()
+		default:
+			litSuffix = ".fallback.colored." + s.String()
+		}
+		return litSrc, litSuffix, litSrc, litSuffix
 	}
-	return
+	tail := litFragmentTailWGSL
+	if linearOutput {
+		tail = linearFragmentTailWGSL
+	}
+	litBody := litFragmentBodyWGSL
+	unlitBody := materialUnlitFragmentBodyWGSL
+	if colored {
+		litBody = coloredBaseExpr(litBody, true)
+		unlitBody = coloredBaseExpr(unlitBody, true)
+	}
+	if !colored && !fallback && !linearOutput {
+		litSrc = ShaderWGSL
+	} else {
+		litSrc = prelude + litBody + tail
+	}
+	unlitSrc = prelude + unlitBody + tail
+	switch {
+	case !colored && !fallback && !linearOutput:
+		litSuffix, unlitSuffix = "", ".mat_unlit"
+	case !colored && fallback && !linearOutput:
+		litSuffix, unlitSuffix = ".fallback", ".fallback.mat_unlit"
+	case !colored && fallback && linearOutput:
+		litSuffix, unlitSuffix = ".fallback.linear", ".fallback.linear.mat_unlit"
+	case !colored && !fallback && linearOutput:
+		litSuffix, unlitSuffix = ".linear", ".linear.mat_unlit"
+	case colored && !fallback && !linearOutput:
+		litSuffix, unlitSuffix = ".colored", ".colored.mat_unlit"
+	case colored && fallback && !linearOutput:
+		litSuffix, unlitSuffix = ".fallback.colored", ".fallback.colored.mat_unlit"
+	case colored && fallback && linearOutput:
+		litSuffix, unlitSuffix = ".fallback.colored.linear", ".fallback.colored.linear.mat_unlit"
+	default:
+		litSuffix, unlitSuffix = ".colored.linear", ".colored.linear.mat_unlit"
+	}
+	return litSrc, litSuffix, unlitSrc, unlitSuffix
 }
 
 // createPipelines creates the uncolored pipelines of pipeline group g for shading s (and for ShadingLit the group's normal-mapped variants), and with group 0 the terrain pipelines too.

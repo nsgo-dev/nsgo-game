@@ -262,7 +262,7 @@ func toonShaderWGSL(fallback, linear, colored bool) string {
 	if linear {
 		tail = linearFragmentTailWGSL
 	}
-	return buildShaderPreludeWGSL(fallback, colored) + toonLightingWGSL + clustered + coloredBaseExpr(toonFragmentBodyWGSL, colored) + tail
+	return shaderPreludeWGSL(fallback, colored) + toonLightingWGSL + clustered + coloredBaseExpr(toonFragmentBodyWGSL, colored) + tail
 }
 
 // toonPipeIndex returns the index of the colored or uncolored toon pipeline set in r.toonPipes.

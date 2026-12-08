@@ -1,11 +1,14 @@
 package scenemodel
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -475,28 +478,59 @@ var transmissiveUnusedWGSLFunctions = []string{
 	"evaluate_probe_ibl_clearcoat",
 }
 
-// stripWGSLFunctions removes every top-level declaration of each named function from src, from its "fn name(" line through the closing brace at the start of a line. It panics when a name is not declared, so a renamed render3d helper fails at package init instead of silently keeping its bytes. It exists to work around https://github.com/nsgo-dev/nsgo/issues/3308 (NSGo's 64 KiB WGSL source limit); remove it with its callers once that is fixed.
+// stripWGSLFunctions removes every top-level declaration of each named function from src, from its "fn name(" line through the closing brace at the start of a line. It panics when a name is not declared, so a renamed render3d helper fails instead of silently keeping its bytes. It exists to work around https://github.com/nsgo-dev/nsgo/issues/3308 (NSGo's 64 KiB WGSL source limit); remove it with its callers once that is fixed.
 func stripWGSLFunctions(src string, names ...string) string {
+	type byteSpan struct{ lo, hi int }
+	spans := make([]byteSpan, 0, len(names))
 	for _, name := range names {
 		head := "\nfn " + name + "("
 		found := false
+		searchFrom := 0
 		for {
-			start := strings.Index(src, head)
-			if start < 0 {
+			rel := strings.Index(src[searchFrom:], head)
+			if rel < 0 {
 				break
 			}
+			start := searchFrom + rel
 			end := strings.Index(src[start+1:], "\n}\n")
 			if end < 0 {
 				panic("scenemodel: unterminated WGSL function " + name)
 			}
-			src = src[:start+1] + src[start+1+end+len("\n}\n"):]
+			lo := start + 1
+			hi := lo + end + len("\n}\n")
+			spans = append(spans, byteSpan{lo: lo, hi: hi})
+			searchFrom = hi - 1
 			found = true
 		}
 		if !found {
 			panic("scenemodel: WGSL function " + name + " is not declared")
 		}
 	}
-	return src
+	if len(spans) == 0 {
+		return src
+	}
+	slices.SortFunc(spans, func(a, b byteSpan) int {
+		return cmp.Compare(a.lo, b.lo)
+	})
+	removed := 0
+	for _, sp := range spans {
+		removed += sp.hi - sp.lo
+	}
+	var b strings.Builder
+	b.Grow(len(src) - removed)
+	pos := 0
+	for _, sp := range spans {
+		if sp.lo > pos {
+			b.WriteString(src[pos:sp.lo])
+		}
+		if sp.hi > pos {
+			pos = sp.hi
+		}
+	}
+	if pos < len(src) {
+		b.WriteString(src[pos:])
+	}
+	return b.String()
 }
 
 // transmissiveFragmentBodyWGSL shades a transmissive part like litFragmentBodyWGSL (the metallic-roughness, occlusion and emissive maps included) plus the background transmitted through it.
@@ -582,11 +616,28 @@ const (
 )
 
 var (
-	transmissiveShaderWGSL               = buildTransmissiveShaderPreludeWGSL(false) + transmissiveFragmentBodyWGSL + transmissiveDisplayTailWGSL
-	transmissiveLinearShaderWGSL         = buildTransmissiveShaderPreludeWGSL(false) + transmissiveFragmentBodyWGSL + transmissiveLinearTailWGSL
-	fallbackTransmissiveShaderWGSL       = buildTransmissiveShaderPreludeWGSL(true) + transmissiveFragmentBodyWGSL + transmissiveDisplayTailWGSL
-	fallbackTransmissiveLinearShaderWGSL = buildTransmissiveShaderPreludeWGSL(true) + transmissiveFragmentBodyWGSL + transmissiveLinearTailWGSL
+	transmissivePreludeOnce [2]sync.Once
+	transmissivePreludeVal  [2]string
 )
+
+func transmissiveShaderPreludeWGSL(fallback bool) string {
+	idx := 0
+	if fallback {
+		idx = 1
+	}
+	transmissivePreludeOnce[idx].Do(func() {
+		transmissivePreludeVal[idx] = buildTransmissiveShaderPreludeWGSL(fallback)
+	})
+	return transmissivePreludeVal[idx]
+}
+
+func transmissiveShaderWGSLFor(fallback, linearOutput bool) string {
+	tail := transmissiveDisplayTailWGSL
+	if linearOutput {
+		tail = transmissiveLinearTailWGSL
+	}
+	return transmissiveShaderPreludeWGSL(fallback) + transmissiveFragmentBodyWGSL + tail
+}
 
 func (r *Renderer) effectiveColorFormat() gpu.TextureFormat {
 	if r.opts.ColorFormat != gpu.FormatUndefined {
@@ -649,15 +700,7 @@ func (r *Renderer) ensureTransmissionResources() error {
 	}
 	if r.transMod == nil {
 		fallback := r.clustered != nil && r.clustered.IsFallback()
-		src := transmissiveShaderWGSL
-		switch {
-		case fallback && opts.LinearOutput:
-			src = fallbackTransmissiveLinearShaderWGSL
-		case fallback:
-			src = fallbackTransmissiveShaderWGSL
-		case opts.LinearOutput:
-			src = transmissiveLinearShaderWGSL
-		}
+		src := transmissiveShaderWGSLFor(fallback, opts.LinearOutput)
 		if r.transMod, err = gpu.CompileWGSL(src); err != nil {
 			return fmt.Errorf("scenemodel: compile transmissive shader: %w", err)
 		}

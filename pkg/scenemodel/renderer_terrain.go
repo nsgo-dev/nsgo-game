@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
@@ -96,20 +97,55 @@ const (
 const terrainObjectIDGroup = 3
 
 var (
-	terrainShaderWGSL               = buildTerrainShaderPreludeWGSL(false) + render3d.TerrainFragmentBlendWGSL + terrainLitFragmentTailWGSL
-	terrainLinearShaderWGSL         = buildTerrainShaderPreludeWGSL(false) + render3d.TerrainFragmentBlendWGSL + terrainLinearFragmentTailWGSL
-	terrainUnlitShaderWGSL          = buildTerrainShaderPreludeWGSL(false) + render3d.TerrainFragmentBlendWGSL + terrainUnlitFragmentTailWGSL
-	fallbackTerrainShaderWGSL       = buildTerrainShaderPreludeWGSL(true) + render3d.TerrainFragmentBlendWGSL + terrainLitFragmentTailWGSL
-	fallbackTerrainLinearShaderWGSL = buildTerrainShaderPreludeWGSL(true) + render3d.TerrainFragmentBlendWGSL + terrainLinearFragmentTailWGSL
-	fallbackTerrainUnlitShaderWGSL  = buildTerrainShaderPreludeWGSL(true) + render3d.TerrainFragmentBlendWGSL + terrainUnlitFragmentTailWGSL
-
-	terrainDepthShaderWGSL            = buildTerrainShaderPreludeWGSL(false) + auxHelpersWGSL + render3d.TerrainFragmentBlendWGSL + terrainDepthFragmentTailWGSL
-	terrainNormalShaderWGSL           = buildTerrainShaderPreludeWGSL(false) + auxHelpersWGSL + render3d.TerrainFragmentBlendWGSL + terrainNormalFragmentTailWGSL
-	terrainObjectIDShaderWGSL         = buildTerrainShaderPreludeWGSL(false) + auxHelpersWGSL + terrainObjectIDBindingsWGSL + render3d.TerrainFragmentBlendWGSL + terrainObjectIDFragmentTailWGSL
-	fallbackTerrainDepthShaderWGSL    = buildTerrainShaderPreludeWGSL(true) + auxHelpersWGSL + render3d.TerrainFragmentBlendWGSL + terrainDepthFragmentTailWGSL
-	fallbackTerrainNormalShaderWGSL   = buildTerrainShaderPreludeWGSL(true) + auxHelpersWGSL + render3d.TerrainFragmentBlendWGSL + terrainNormalFragmentTailWGSL
-	fallbackTerrainObjectIDShaderWGSL = buildTerrainShaderPreludeWGSL(true) + auxHelpersWGSL + terrainObjectIDBindingsWGSL + render3d.TerrainFragmentBlendWGSL + terrainObjectIDFragmentTailWGSL
+	terrainPreludeOnce [2]sync.Once
+	terrainPreludeVal  [2]string
+	foliagePreludeOnce [2]sync.Once
+	foliagePreludeVal  [2]string
 )
+
+func terrainShaderPreludeWGSL(fallback bool) string {
+	idx := 0
+	if fallback {
+		idx = 1
+	}
+	terrainPreludeOnce[idx].Do(func() {
+		terrainPreludeVal[idx] = buildTerrainShaderPreludeWGSL(fallback)
+	})
+	return terrainPreludeVal[idx]
+}
+
+func terrainShaderWGSLFor(s Shading, fallback, linearOutput bool) (src, suffix string) {
+	prelude := terrainShaderPreludeWGSL(fallback)
+	switch s {
+	case ShadingLit:
+		tail := terrainLitFragmentTailWGSL
+		if linearOutput {
+			tail = terrainLinearFragmentTailWGSL
+		}
+		src = prelude + render3d.TerrainFragmentBlendWGSL + tail
+		switch {
+		case fallback && linearOutput:
+			suffix = ".fallback.linear"
+		case fallback:
+			suffix = ".fallback"
+		case linearOutput:
+			suffix = ".linear"
+		}
+		return src, suffix
+	case ShadingUnlit:
+		src = prelude + render3d.TerrainFragmentBlendWGSL + terrainUnlitFragmentTailWGSL
+	case ShadingDepth:
+		src = prelude + auxHelpersWGSL + render3d.TerrainFragmentBlendWGSL + terrainDepthFragmentTailWGSL
+	case ShadingNormal:
+		src = prelude + auxHelpersWGSL + render3d.TerrainFragmentBlendWGSL + terrainNormalFragmentTailWGSL
+	case ShadingObjectID:
+		src = prelude + auxHelpersWGSL + terrainObjectIDBindingsWGSL + render3d.TerrainFragmentBlendWGSL + terrainObjectIDFragmentTailWGSL
+	}
+	if fallback {
+		return src, ".fallback." + s.String()
+	}
+	return src, "." + s.String()
+}
 
 func buildFoliageShaderPreludeWGSL(fallback bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
@@ -193,25 +229,57 @@ fn vs_main(in: FoliageVertexIn) -> VertexOut {
 `+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL, sceneUnusedWGSLFunctions...)
 }
 
-var (
-	foliageShaderWGSL                            = buildFoliageShaderPreludeWGSL(false) + litFragmentBodyWGSL + litFragmentTailWGSL
-	foliageLinearShaderWGSL                      = buildFoliageShaderPreludeWGSL(false) + litFragmentBodyWGSL + linearFragmentTailWGSL
-	foliageMaterialUnlitShaderWGSL               = buildFoliageShaderPreludeWGSL(false) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
-	foliageMaterialUnlitLinearShaderWGSL         = buildFoliageShaderPreludeWGSL(false) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
-	foliageUnlitShaderWGSL                       = buildFoliageShaderPreludeWGSL(false) + unlitFragmentBodyWGSL
-	fallbackFoliageShaderWGSL                    = buildFoliageShaderPreludeWGSL(true) + litFragmentBodyWGSL + litFragmentTailWGSL
-	fallbackFoliageLinearShaderWGSL              = buildFoliageShaderPreludeWGSL(true) + litFragmentBodyWGSL + linearFragmentTailWGSL
-	fallbackFoliageMaterialUnlitShaderWGSL       = buildFoliageShaderPreludeWGSL(true) + materialUnlitFragmentBodyWGSL + litFragmentTailWGSL
-	fallbackFoliageMaterialUnlitLinearShaderWGSL = buildFoliageShaderPreludeWGSL(true) + materialUnlitFragmentBodyWGSL + linearFragmentTailWGSL
-	fallbackFoliageUnlitShaderWGSL               = buildFoliageShaderPreludeWGSL(true) + unlitFragmentBodyWGSL
+func foliageShaderPreludeWGSL(fallback bool) string {
+	idx := 0
+	if fallback {
+		idx = 1
+	}
+	foliagePreludeOnce[idx].Do(func() {
+		foliagePreludeVal[idx] = buildFoliageShaderPreludeWGSL(fallback)
+	})
+	return foliagePreludeVal[idx]
+}
 
-	foliageDepthShaderWGSL            = buildFoliageShaderPreludeWGSL(false) + depthFragmentBodyWGSL
-	foliageNormalShaderWGSL           = buildFoliageShaderPreludeWGSL(false) + normalFragmentBodyWGSL
-	foliageObjectIDShaderWGSL         = buildFoliageShaderPreludeWGSL(false) + objectIDFragmentBodyWGSL
-	fallbackFoliageDepthShaderWGSL    = buildFoliageShaderPreludeWGSL(true) + depthFragmentBodyWGSL
-	fallbackFoliageNormalShaderWGSL   = buildFoliageShaderPreludeWGSL(true) + normalFragmentBodyWGSL
-	fallbackFoliageObjectIDShaderWGSL = buildFoliageShaderPreludeWGSL(true) + objectIDFragmentBodyWGSL
-)
+func foliageShadersFor(s Shading, fallback, linearOutput bool) (litSrc, litSuffix, unlitSrc, unlitSuffix string) {
+	prelude := foliageShaderPreludeWGSL(fallback)
+	if s != ShadingLit {
+		var body string
+		switch s {
+		case ShadingUnlit:
+			body = unlitFragmentBodyWGSL
+		case ShadingDepth:
+			body = depthFragmentBodyWGSL
+		case ShadingNormal:
+			body = normalFragmentBodyWGSL
+		case ShadingObjectID:
+			body = objectIDFragmentBodyWGSL
+		}
+		litSrc = prelude + body
+		if fallback {
+			litSuffix = ".fallback." + s.String()
+		} else {
+			litSuffix = "." + s.String()
+		}
+		return litSrc, litSuffix, litSrc, litSuffix
+	}
+	tail := litFragmentTailWGSL
+	if linearOutput {
+		tail = linearFragmentTailWGSL
+	}
+	litSrc = prelude + litFragmentBodyWGSL + tail
+	unlitSrc = prelude + materialUnlitFragmentBodyWGSL + tail
+	switch {
+	case fallback && linearOutput:
+		litSuffix, unlitSuffix = ".fallback.linear", ".fallback.linear.mat_unlit"
+	case fallback:
+		litSuffix, unlitSuffix = ".fallback", ".fallback.mat_unlit"
+	case linearOutput:
+		litSuffix, unlitSuffix = ".linear", ".linear.mat_unlit"
+	default:
+		litSuffix, unlitSuffix = "", ".mat_unlit"
+	}
+	return litSrc, litSuffix, unlitSrc, unlitSuffix
+}
 
 type gpuTerrainChunk struct {
 	rev  uint64
@@ -431,33 +499,7 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 	}
 	label, opts := r.label, r.opts
 	fallback := r.clustered != nil && r.clustered.IsFallback()
-	src, suffix := terrainShaderWGSL, ""
-	if fallback {
-		src, suffix = fallbackTerrainShaderWGSL, ".fallback"
-	}
-	if opts.LinearOutput && s == ShadingLit {
-		if fallback {
-			src, suffix = fallbackTerrainLinearShaderWGSL, ".fallback.linear"
-		} else {
-			src, suffix = terrainLinearShaderWGSL, ".linear"
-		}
-	} else if s != ShadingLit {
-		var storage, uniform string
-		switch s {
-		case ShadingUnlit:
-			storage, uniform = terrainUnlitShaderWGSL, fallbackTerrainUnlitShaderWGSL
-		case ShadingDepth:
-			storage, uniform = terrainDepthShaderWGSL, fallbackTerrainDepthShaderWGSL
-		case ShadingNormal:
-			storage, uniform = terrainNormalShaderWGSL, fallbackTerrainNormalShaderWGSL
-		case ShadingObjectID:
-			storage, uniform = terrainObjectIDShaderWGSL, fallbackTerrainObjectIDShaderWGSL
-		}
-		src, suffix = storage, "."+s.String()
-		if fallback {
-			src, suffix = uniform, ".fallback."+s.String()
-		}
-	}
+	src, suffix := terrainShaderWGSLFor(s, fallback, opts.LinearOutput)
 	mod, err := gpu.CompileWGSL(src)
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s terrain shader: %w", s, err)
@@ -499,38 +541,7 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 	if !r.hasFoliage() {
 		return nil
 	}
-	fSrc, fSuffix := foliageShaderWGSL, ""
-	fUnlitSrc, fUnlitSuffix := foliageMaterialUnlitShaderWGSL, ".mat_unlit"
-	if fallback {
-		fSrc, fSuffix = fallbackFoliageShaderWGSL, ".fallback"
-		fUnlitSrc, fUnlitSuffix = fallbackFoliageMaterialUnlitShaderWGSL, ".fallback.mat_unlit"
-	}
-	if opts.LinearOutput && s == ShadingLit {
-		if fallback {
-			fSrc, fSuffix = fallbackFoliageLinearShaderWGSL, ".fallback.linear"
-			fUnlitSrc, fUnlitSuffix = fallbackFoliageMaterialUnlitLinearShaderWGSL, ".fallback.linear.mat_unlit"
-		} else {
-			fSrc, fSuffix = foliageLinearShaderWGSL, ".linear"
-			fUnlitSrc, fUnlitSuffix = foliageMaterialUnlitLinearShaderWGSL, ".linear.mat_unlit"
-		}
-	} else if s != ShadingLit {
-		var storage, uniform string
-		switch s {
-		case ShadingUnlit:
-			storage, uniform = foliageUnlitShaderWGSL, fallbackFoliageUnlitShaderWGSL
-		case ShadingDepth:
-			storage, uniform = foliageDepthShaderWGSL, fallbackFoliageDepthShaderWGSL
-		case ShadingNormal:
-			storage, uniform = foliageNormalShaderWGSL, fallbackFoliageNormalShaderWGSL
-		case ShadingObjectID:
-			storage, uniform = foliageObjectIDShaderWGSL, fallbackFoliageObjectIDShaderWGSL
-		}
-		fSrc, fSuffix = storage, "."+s.String()
-		if fallback {
-			fSrc, fSuffix = uniform, ".fallback."+s.String()
-		}
-		fUnlitSrc, fUnlitSuffix = fSrc, fSuffix
-	}
+	fSrc, fSuffix, fUnlitSrc, fUnlitSuffix := foliageShadersFor(s, fallback, opts.LinearOutput)
 	fMod, err := gpu.CompileWGSL(fSrc)
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s foliage shader: %w", s, err)
