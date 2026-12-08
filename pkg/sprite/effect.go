@@ -295,16 +295,24 @@ func (e *Effect) Apply(src image.Image, frame Frame) (out *image.RGBA, pad int) 
 	}
 	pad = fx.Outline.padding()
 	dst := image.NewRGBA(image.Rect(0, 0, srcW+2*pad, srcH+2*pad))
-	var alphaScratch []uint8
-	applyEffectInto(dst, &alphaScratch, rgba, sx0, sy0, srcW, srcH, pad, 0, fx, fx.ReduceFlashes != nil && fx.ReduceFlashes())
+	var scratch effectScratch
+	applyEffectInto(dst, &scratch, rgba, sx0, sy0, srcW, srcH, pad, 0, fx, fx.ReduceFlashes != nil && fx.ReduceFlashes())
 	return dst, pad
+}
+
+type effectScratch struct {
+	alpha []uint8
+	vert  []uint8
+	edtV  []int
+	edtFV []int
+	edtZ  []int
 }
 
 // effectSlot holds reusable per-sprite pixel scratch storage inside a Batch so
 // changing effect parameters every frame performs zero steady-state allocations.
 type effectSlot struct {
 	pixels  *image.RGBA
-	alpha   []uint8
+	scratch effectScratch
 	entries []PaletteEntry
 	version uint64
 	key     effectCacheKey
@@ -535,7 +543,7 @@ func (s *Sprite) drawEffect(d *core.Drawing, atlas *Atlas, slot *effectSlot, bat
 			slot.pixels.Stride = outW * 4
 			slot.pixels.Rect = wantRect
 		}
-		applyEffectInto(slot.pixels, &slot.alpha, src, sx0, sy0, srcW, srcH, pad, tint, fx, reduceFlashes)
+		applyEffectInto(slot.pixels, &slot.scratch, src, sx0, sy0, srcW, srcH, pad, tint, fx, reduceFlashes)
 		slot.version = nextEffectVersion.Add(1)
 		slot.key = key
 		slot.entries = append(slot.entries[:0], fx.PaletteSwap.Entries...)
@@ -621,14 +629,62 @@ func (s *Sprite) drawEffectFallback(d *core.Drawing, img core.ImageSource, reduc
 	cp.draw(d, img)
 }
 
-func applyEffectInto(dst *image.RGBA, alphaScratch *[]uint8, src *image.RGBA, sx0, sy0, srcW, srcH, pad int, tint core.Color, fx *Effect, reduceFlashes bool) {
+type unpackedPaletteEntry struct {
+	fromR, fromG, fromB int
+	fromRGB             uint32
+	toR, toG, toB, toA  uint8
+}
+
+type dissolveNoiseKind uint8
+
+const (
+	dissolveNoiseHash dissolveNoiseKind = iota
+	dissolveNoiseValue
+	dissolveNoiseRGBA
+	dissolveNoiseNRGBA
+	dissolveNoiseGray
+	dissolveNoiseAlpha
+	dissolveNoiseGeneric
+)
+
+func applyEffectInto(dst *image.RGBA, scratch *effectScratch, src *image.RGBA, sx0, sy0, srcW, srcH, pad int, tint core.Color, fx *Effect, reduceFlashes bool) {
 	outW, outH := srcW+2*pad, srcH+2*pad
 	clear(dst.Pix)
 
 	srcBounds := src.Bounds()
+	// Clip (x, y) in [0, srcW) x [0, srcH) against srcBounds once outside the pixel loop.
+	xStart := max(0, -sx0)
+	xEnd := min(srcW, srcBounds.Dx()-sx0)
+	yStart := max(0, -sy0)
+	yEnd := min(srcH, srcBounds.Dy()-sy0)
+
 	hasSwap := fx.PaletteSwap.active()
 	swapTol := int(fx.PaletteSwap.Tolerance)
-	swapEntries := fx.PaletteSwap.Entries
+	var swapStack [16]unpackedPaletteEntry
+	var swaps []unpackedPaletteEntry
+	if hasSwap {
+		entries := fx.PaletteSwap.Entries
+		if len(entries) <= len(swapStack) {
+			swaps = swapStack[:len(entries)]
+		} else {
+			swaps = make([]unpackedPaletteEntry, len(entries))
+		}
+		for i, entry := range entries {
+			er := uint32(entry.From >> 24 & 0xff)
+			eg := uint32(entry.From >> 16 & 0xff)
+			eb := uint32(entry.From >> 8 & 0xff)
+			swaps[i] = unpackedPaletteEntry{
+				fromR:   int(er),
+				fromG:   int(eg),
+				fromB:   int(eb),
+				fromRGB: er<<16 | eg<<8 | eb,
+				toR:     uint8(entry.To >> 24 & 0xff),
+				toG:     uint8(entry.To >> 16 & 0xff),
+				toB:     uint8(entry.To >> 8 & 0xff),
+				toA:     uint8(entry.To & 0xff),
+			}
+		}
+	}
 
 	hasTint := tint != 0 && tint != untinted
 	var tintR, tintG, tintB, tintA float64
@@ -637,111 +693,268 @@ func applyEffectInto(dst *image.RGBA, alphaScratch *[]uint8, src *image.RGBA, sx
 	}
 
 	hasDissolve := fx.Dissolve.active()
-	dissolveFull := fx.Dissolve.fullyDissolved()
+	dissolveFull := hasDissolve && fx.Dissolve.fullyDissolved()
 	dissolveThresh := fx.Dissolve.threshold()
 	dissolveEdgeW := fx.Dissolve.edgeWidth()
 	dissolveEdgeR, dissolveEdgeG, dissolveEdgeB, dissolveEdgeA := fx.Dissolve.EdgeColor.Components()
+	hasDissolveEdge := dissolveEdgeW > 0 && dissolveEdgeA > 0
+	dissolveEdgeLimit := dissolveThresh + dissolveEdgeW
 	dissolveScale := fx.Dissolve.scale()
 	dissolveSeed := fx.Dissolve.Seed
 	dissolveNoise := fx.Dissolve.Noise
 	var noiseBounds image.Rectangle
-	if dissolveNoise != nil {
-		noiseBounds = dissolveNoise.Bounds()
+	var noiseKind dissolveNoiseKind
+	var noiseRGBA *image.RGBA
+	var noiseNRGBA *image.NRGBA
+	var noiseGray *image.Gray
+	var noiseAlpha *image.Alpha
+	if hasDissolve && !dissolveFull {
+		if dissolveNoise != nil {
+			noiseBounds = dissolveNoise.Bounds()
+		}
+		if dissolveNoise != nil && !noiseBounds.Empty() {
+			switch img := dissolveNoise.(type) {
+			case *image.RGBA:
+				noiseKind, noiseRGBA = dissolveNoiseRGBA, img
+			case *image.NRGBA:
+				noiseKind, noiseNRGBA = dissolveNoiseNRGBA, img
+			case *image.Gray:
+				noiseKind, noiseGray = dissolveNoiseGray, img
+			case *image.Alpha:
+				noiseKind, noiseAlpha = dissolveNoiseAlpha, img
+			default:
+				noiseKind = dissolveNoiseGeneric
+			}
+		} else if dissolveScale <= 1 {
+			noiseKind = dissolveNoiseHash
+		} else {
+			noiseKind = dissolveNoiseValue
+		}
 	}
 
 	hasFlash, flashColor, flashK := effectiveFlash(fx, reduceFlashes)
 	flashR, flashG, flashB, _ := flashColor.Components()
 
-	for y := range srcH {
-		sy := srcBounds.Min.Y + sy0 + y
-		inY := sy >= srcBounds.Min.Y && sy < srcBounds.Max.Y
-		dRow := (y + pad) * dst.Stride
-		for x := range srcW {
-			sx := srcBounds.Min.X + sx0 + x
-			if !inY || sx < srcBounds.Min.X || sx >= srcBounds.Max.X {
-				continue
-			}
-			si := src.PixOffset(sx, sy)
-			pa := src.Pix[si+3]
-			if pa == 0 {
-				continue
-			}
-			pr := src.Pix[si+0]
-			pg := src.Pix[si+1]
-			pb := src.Pix[si+2]
+	if !dissolveFull && xStart < xEnd && yStart < yEnd {
+		srcPix := src.Pix
+		dstPix := dst.Pix
+		srcStride := src.Stride
+		dstStride := dst.Stride
 
-			// Stage 1: PaletteSwap (in straight 8-bit sRGB).
-			if hasSwap {
-				sr, sg, sb := unpremul8(pr, pg, pb, pa)
-				for _, entry := range swapEntries {
-					er := int(entry.From >> 24 & 0xff)
-					eg := int(entry.From >> 16 & 0xff)
-					eb := int(entry.From >> 8 & 0xff)
-					if absInt(int(sr)-er) <= swapTol && absInt(int(sg)-eg) <= swapTol && absInt(int(sb)-eb) <= swapTol {
-						tr := uint8(entry.To >> 24 & 0xff)
-						tg := uint8(entry.To >> 16 & 0xff)
-						tb := uint8(entry.To >> 8 & 0xff)
-						ta := uint8(entry.To & 0xff)
-						pa = uint8((uint16(pa)*uint16(ta) + 127) / 255)
-						pr, pg, pb = premul8(tr, tg, tb, pa)
-						break
+		switch {
+		case !hasSwap && !hasTint && !hasDissolve && !hasFlash:
+			// Copy-only fast path (e.g. Outline-only or Custom-only): skip float64 conversions.
+			sRow := src.PixOffset(srcBounds.Min.X+sx0+xStart, srcBounds.Min.Y+sy0+yStart)
+			dRow := (yStart+pad)*dstStride + (xStart+pad)*4
+			rowBytes := (xEnd - xStart) * 4
+			for y := yStart; y < yEnd; y++ {
+				for i := 0; i < rowBytes; i += 4 {
+					pa := srcPix[sRow+i+3]
+					if pa == 0 {
+						continue
+					}
+					dstPix[dRow+i+0] = srcPix[sRow+i+0]
+					dstPix[dRow+i+1] = srcPix[sRow+i+1]
+					dstPix[dRow+i+2] = srcPix[sRow+i+2]
+					dstPix[dRow+i+3] = pa
+				}
+				sRow += srcStride
+				dRow += dstStride
+			}
+
+		case !hasSwap && !hasTint && !hasDissolve && hasFlash:
+			// Flash-only fast path: operate directly in [0, 255] space without /255 and *255 per channel.
+			oneMinusK := 1 - flashK
+			fRk := flashR * flashK
+			fGk := flashG * flashK
+			fBk := flashB * flashK
+			sRow := src.PixOffset(srcBounds.Min.X+sx0+xStart, srcBounds.Min.Y+sy0+yStart)
+			dRow := (yStart+pad)*dstStride + (xStart+pad)*4
+			rowBytes := (xEnd - xStart) * 4
+			for y := yStart; y < yEnd; y++ {
+				for i := 0; i < rowBytes; i += 4 {
+					pa := srcPix[sRow+i+3]
+					if pa == 0 {
+						continue
+					}
+					af := float64(pa)
+					dstPix[dRow+i+0] = uint8(math.Round(float64(srcPix[sRow+i+0])*oneMinusK + af*fRk))
+					dstPix[dRow+i+1] = uint8(math.Round(float64(srcPix[sRow+i+1])*oneMinusK + af*fGk))
+					dstPix[dRow+i+2] = uint8(math.Round(float64(srcPix[sRow+i+2])*oneMinusK + af*fBk))
+					dstPix[dRow+i+3] = pa
+				}
+				sRow += srcStride
+				dRow += dstStride
+			}
+
+		default:
+			invSrcW := 1.0 / float64(srcW)
+			invSrcH := 1.0 / float64(srcH)
+			nbDx := float64(noiseBounds.Dx())
+			nbDy := float64(noiseBounds.Dy())
+			invScale := 1.0 / dissolveScale
+			tintRA := tintR * tintA
+			tintGA := tintG * tintA
+			tintBA := tintB * tintA
+			sRowBase := src.PixOffset(srcBounds.Min.X+sx0, srcBounds.Min.Y+sy0+yStart)
+
+			for y := yStart; y < yEnd; y++ {
+				sRow := sRowBase
+				sRowBase += srcStride
+				dRow := (y + pad) * dstStride
+
+				var ny, y0 int
+				var uy float64
+				if hasDissolve {
+					switch noiseKind {
+					case dissolveNoiseValue:
+						gy := float64(y) * invScale
+						y0 = int(math.Floor(gy))
+						fy := gy - float64(y0)
+						uy = fy * fy * (3 - 2*fy)
+					case dissolveNoiseRGBA, dissolveNoiseNRGBA, dissolveNoiseGray, dissolveNoiseAlpha, dissolveNoiseGeneric:
+						v := (float64(y) + 0.5) * invSrcH
+						ny = noiseBounds.Min.Y + int(math.Floor(v*nbDy))
+						ny = min(max(ny, noiseBounds.Min.Y), noiseBounds.Max.Y-1)
 					}
 				}
-				if pa == 0 {
-					continue
+
+				for x := xStart; x < xEnd; x++ {
+					si := sRow + x*4
+					pa := srcPix[si+3]
+					if pa == 0 {
+						continue
+					}
+					pr := srcPix[si+0]
+					pg := srcPix[si+1]
+					pb := srcPix[si+2]
+
+					// Stage 1: PaletteSwap (in straight 8-bit sRGB).
+					if hasSwap {
+						sr, sg, sb := unpremul8(pr, pg, pb, pa)
+						if swapTol == 0 {
+							rgb := uint32(sr)<<16 | uint32(sg)<<8 | uint32(sb)
+							for i := range swaps {
+								if swaps[i].fromRGB == rgb {
+									pa = uint8((uint16(pa)*uint16(swaps[i].toA) + 127) / 255)
+									pr, pg, pb = premul8(swaps[i].toR, swaps[i].toG, swaps[i].toB, pa)
+									break
+								}
+							}
+						} else {
+							isr, isg, isb := int(sr), int(sg), int(sb)
+							for i := range swaps {
+								if absInt(isr-swaps[i].fromR) <= swapTol && absInt(isg-swaps[i].fromG) <= swapTol && absInt(isb-swaps[i].fromB) <= swapTol {
+									pa = uint8((uint16(pa)*uint16(swaps[i].toA) + 127) / 255)
+									pr, pg, pb = premul8(swaps[i].toR, swaps[i].toG, swaps[i].toB, pa)
+									break
+								}
+							}
+						}
+						if pa == 0 {
+							continue
+						}
+					}
+
+					r := float64(pr) / 255
+					g := float64(pg) / 255
+					b := float64(pb) / 255
+					a := float64(pa) / 255
+
+					// Stage 2: Sprite.Tint (multiply premultiplied channels).
+					if hasTint {
+						r *= tintRA
+						g *= tintGA
+						b *= tintBA
+						a *= tintA
+						if a <= 0 {
+							continue
+						}
+					}
+
+					// Stage 3: Dissolve.
+					if hasDissolve {
+						var n float64
+						switch noiseKind {
+						case dissolveNoiseHash:
+							n = dissolveHash(x, y, dissolveSeed)
+						case dissolveNoiseValue:
+							gx := float64(x) * invScale
+							x0 := int(math.Floor(gx))
+							fx0 := gx - float64(x0)
+							ux := fx0 * fx0 * (3 - 2*fx0)
+							n00 := dissolveHash(x0, y0, dissolveSeed)
+							n10 := dissolveHash(x0+1, y0, dissolveSeed)
+							n01 := dissolveHash(x0, y0+1, dissolveSeed)
+							n11 := dissolveHash(x0+1, y0+1, dissolveSeed)
+							top := n00 + (n10-n00)*ux
+							bot := n01 + (n11-n01)*ux
+							n = top + (bot-top)*uy
+						case dissolveNoiseRGBA:
+							nx := min(max(noiseBounds.Min.X+int(math.Floor((float64(x)+0.5)*invSrcW*nbDx)), noiseBounds.Min.X), noiseBounds.Max.X-1)
+							ni := noiseRGBA.PixOffset(nx, ny)
+							r16 := uint32(noiseRGBA.Pix[ni+0]) * 0x101
+							g16 := uint32(noiseRGBA.Pix[ni+1]) * 0x101
+							b16 := uint32(noiseRGBA.Pix[ni+2]) * 0x101
+							n = (0.2126*float64(r16) + 0.7152*float64(g16) + 0.0722*float64(b16)) / 65535.0
+						case dissolveNoiseNRGBA:
+							nx := min(max(noiseBounds.Min.X+int(math.Floor((float64(x)+0.5)*invSrcW*nbDx)), noiseBounds.Min.X), noiseBounds.Max.X-1)
+							ni := noiseNRGBA.PixOffset(nx, ny)
+							na := uint32(noiseNRGBA.Pix[ni+3])
+							if na == 255 {
+								r16 := uint32(noiseNRGBA.Pix[ni+0]) * 0x101
+								g16 := uint32(noiseNRGBA.Pix[ni+1]) * 0x101
+								b16 := uint32(noiseNRGBA.Pix[ni+2]) * 0x101
+								n = (0.2126*float64(r16) + 0.7152*float64(g16) + 0.0722*float64(b16)) / 65535.0
+							} else if na != 0 {
+								r16 := (uint32(noiseNRGBA.Pix[ni+0]) * 0x101 * na) / 0xff
+								g16 := (uint32(noiseNRGBA.Pix[ni+1]) * 0x101 * na) / 0xff
+								b16 := (uint32(noiseNRGBA.Pix[ni+2]) * 0x101 * na) / 0xff
+								n = (0.2126*float64(r16) + 0.7152*float64(g16) + 0.0722*float64(b16)) / 65535.0
+							}
+						case dissolveNoiseGray:
+							nx := min(max(noiseBounds.Min.X+int(math.Floor((float64(x)+0.5)*invSrcW*nbDx)), noiseBounds.Min.X), noiseBounds.Max.X-1)
+							y16 := float64(uint32(noiseGray.Pix[noiseGray.PixOffset(nx, ny)]) * 0x101)
+							n = (0.2126*y16 + 0.7152*y16 + 0.0722*y16) / 65535.0
+						case dissolveNoiseAlpha:
+							nx := min(max(noiseBounds.Min.X+int(math.Floor((float64(x)+0.5)*invSrcW*nbDx)), noiseBounds.Min.X), noiseBounds.Max.X-1)
+							a16 := float64(uint32(noiseAlpha.Pix[noiseAlpha.PixOffset(nx, ny)]) * 0x101)
+							n = (0.2126*a16 + 0.7152*a16 + 0.0722*a16) / 65535.0
+						default:
+							nx := min(max(noiseBounds.Min.X+int(math.Floor((float64(x)+0.5)*invSrcW*nbDx)), noiseBounds.Min.X), noiseBounds.Max.X-1)
+							r16, g16, b16, _ := dissolveNoise.At(nx, ny).RGBA()
+							n = (0.2126*float64(r16) + 0.7152*float64(g16) + 0.0722*float64(b16)) / 65535.0
+						}
+						if n < dissolveThresh {
+							continue
+						}
+						if hasDissolveEdge && n < dissolveEdgeLimit {
+							r += (dissolveEdgeR*a - r) * dissolveEdgeA
+							g += (dissolveEdgeG*a - g) * dissolveEdgeA
+							b += (dissolveEdgeB*a - b) * dissolveEdgeA
+						}
+					}
+
+					// Stage 4: Solid-color Flash / Silhouette.
+					if hasFlash {
+						r += (flashR*a - r) * flashK
+						g += (flashG*a - g) * flashK
+						b += (flashB*a - b) * flashK
+					}
+
+					di := dRow + (x+pad)*4
+					dstPix[di+0] = toByte8(r)
+					dstPix[di+1] = toByte8(g)
+					dstPix[di+2] = toByte8(b)
+					dstPix[di+3] = toByte8(a)
 				}
 			}
-
-			r := float64(pr) / 255
-			g := float64(pg) / 255
-			b := float64(pb) / 255
-			a := float64(pa) / 255
-
-			// Stage 2: Sprite.Tint (multiply premultiplied channels).
-			if hasTint {
-				r *= tintR * tintA
-				g *= tintG * tintA
-				b *= tintB * tintA
-				a *= tintA
-				if a <= 0 {
-					continue
-				}
-			}
-
-			// Stage 3: Dissolve.
-			if hasDissolve {
-				if dissolveFull {
-					continue
-				}
-				n := sampleDissolveNoise(x, y, srcW, srcH, dissolveSeed, dissolveScale, dissolveNoise, noiseBounds)
-				if n < dissolveThresh {
-					continue
-				}
-				if dissolveEdgeW > 0 && n < dissolveThresh+dissolveEdgeW && dissolveEdgeA > 0 {
-					r += (dissolveEdgeR*a - r) * dissolveEdgeA
-					g += (dissolveEdgeG*a - g) * dissolveEdgeA
-					b += (dissolveEdgeB*a - b) * dissolveEdgeA
-				}
-			}
-
-			// Stage 4: Solid-color Flash / Silhouette.
-			if hasFlash {
-				r += (flashR*a - r) * flashK
-				g += (flashG*a - g) * flashK
-				b += (flashB*a - b) * flashK
-			}
-
-			di := dRow + (x+pad)*4
-			dst.Pix[di+0] = toByte8(r)
-			dst.Pix[di+1] = toByte8(g)
-			dst.Pix[di+2] = toByte8(b)
-			dst.Pix[di+3] = toByte8(a)
 		}
 	}
 
 	// Stage 5: Alpha Outline.
 	if fx.Outline.active() {
-		applyOutline(dst, alphaScratch, outW, outH, fx.Outline)
+		applyOutline(dst, scratch, outW, outH, fx.Outline)
 	}
 
 	// Stage 6: Custom per-pixel hook.
@@ -765,40 +978,57 @@ func applyEffectInto(dst *image.RGBA, alphaScratch *[]uint8, src *image.RGBA, sx
 	}
 }
 
-type outlineOffset struct {
-	dx, dy int
+// hasOtherSeedInRadius reports whether any pixel (nx, ny) != (x, y) within squared distance rSqInt has mask >= thresh.
+// Used only for translucent pixels whose own alpha is already >= thresh so isolated translucent dots match exact neighbor semantics.
+func hasOtherSeedInRadius(mask []uint8, w, h, x, y, rCeil, rSqInt int, thresh uint8) bool {
+	mRow := y * w
+	if (x > 0 && mask[mRow+x-1] >= thresh) ||
+		(x+1 < w && mask[mRow+x+1] >= thresh) ||
+		(y > 0 && mask[mRow-w+x] >= thresh) ||
+		(y+1 < h && mask[mRow+w+x] >= thresh) {
+		return true
+	}
+	y0 := max(0, y-rCeil)
+	y1 := min(h-1, y+rCeil)
+	x0 := max(0, x-rCeil)
+	x1 := min(w-1, x+rCeil)
+	for ny := y0; ny <= y1; ny++ {
+		dy := ny - y
+		dy2 := dy * dy
+		nRow := ny * w
+		for nx := x0; nx <= x1; nx++ {
+			if nx == x && ny == y {
+				continue
+			}
+			dx := nx - x
+			if dx*dx+dy2 <= rSqInt && mask[nRow+nx] >= thresh {
+				return true
+			}
+		}
+	}
+	return false
 }
 
-func applyOutline(dst *image.RGBA, alphaScratch *[]uint8, w, h int, o Outline) {
+func applyOutline(dst *image.RGBA, scratch *effectScratch, w, h int, o Outline) {
 	n := w * h
-	if cap(*alphaScratch) < n {
-		*alphaScratch = make([]uint8, n)
+	if cap(scratch.alpha) < n {
+		scratch.alpha = make([]uint8, n)
 	}
-	mask := (*alphaScratch)[:n]
+	mask := scratch.alpha[:n]
+	dstPix := dst.Pix
+	dstStride := dst.Stride
 	for y := range h {
-		row := y * dst.Stride
+		row := y * dstStride
 		mRow := y * w
 		for x := range w {
-			mask[mRow+x] = dst.Pix[row+x*4+3]
+			mask[mRow+x] = dstPix[row+x*4+3]
 		}
 	}
 
 	thick := o.thickness()
 	radius := max(thick, 1.0)
 	rCeil := int(math.Ceil(radius))
-	rSq := radius*radius + 1e-6
-	var offsetsBuf [64]outlineOffset
-	offsets := offsetsBuf[:0]
-	for dy := -rCeil; dy <= rCeil; dy++ {
-		for dx := -rCeil; dx <= rCeil; dx++ {
-			if dx == 0 && dy == 0 {
-				continue
-			}
-			if float64(dx*dx+dy*dy) <= rSq {
-				offsets = append(offsets, outlineOffset{dx, dy})
-			}
-		}
-	}
+	rSqInt := int(math.Floor(radius*radius + 1e-6))
 
 	thresh := o.thresholdByte()
 	or, og, ob, oa := o.Color.Components()
@@ -808,76 +1038,178 @@ func applyOutline(dst *image.RGBA, alphaScratch *[]uint8, w, h int, o Outline) {
 	opR, opG, opB, opA := or*oa, og*oa, ob*oa, oa
 	opR8, opG8, opB8, opA8 := toByte8(opR), toByte8(opG), toByte8(opB), toByte8(opA)
 
+	// Fast path for rSqInt == 1 (Thickness <= sqrt(2) - eps, including 1px outlines): 4 cardinal neighbors only.
+	if rSqInt == 1 {
+		for y := range h {
+			mRow := y * w
+			dRow := y * dstStride
+			for x := range w {
+				sa := mask[mRow+x]
+				if sa == 255 {
+					continue
+				}
+				hit := (x > 0 && mask[mRow+x-1] >= thresh) ||
+					(x+1 < w && mask[mRow+x+1] >= thresh) ||
+					(y > 0 && mask[mRow-w+x] >= thresh) ||
+					(y+1 < h && mask[mRow+w+x] >= thresh)
+				if !hit {
+					continue
+				}
+				di := dRow + x*4
+				if sa == 0 {
+					dstPix[di+0] = opR8
+					dstPix[di+1] = opG8
+					dstPix[di+2] = opB8
+					dstPix[di+3] = opA8
+					continue
+				}
+				invA := 1 - float64(sa)/255
+				sr := float64(dstPix[di+0]) / 255
+				sg := float64(dstPix[di+1]) / 255
+				sb := float64(dstPix[di+2]) / 255
+				saF := float64(sa) / 255
+				dstPix[di+0] = toByte8(sr + opR*invA)
+				dstPix[di+1] = toByte8(sg + opG*invA)
+				dstPix[di+2] = toByte8(sb + opB*invA)
+				dstPix[di+3] = toByte8(saF + opA*invA)
+			}
+		}
+		return
+	}
+
+	// Exact 2-pass 1D squared Euclidean Distance Transform in O(W*H).
+	if cap(scratch.vert) < n {
+		scratch.vert = make([]uint8, n)
+	}
+	vert := scratch.vert[:n]
+	capDist := uint8(rCeil + 1)
+
+	// Pass 1a: top-to-bottom vertical distance to nearest seed, capped at rCeil+1.
+	for x := range w {
+		if mask[x] >= thresh {
+			vert[x] = 0
+		} else {
+			vert[x] = capDist
+		}
+	}
+	for y := 1; y < h; y++ {
+		mRow := y * w
+		prevRow := mRow - w
+		for x := range w {
+			if mask[mRow+x] >= thresh {
+				vert[mRow+x] = 0
+			} else {
+				v := vert[prevRow+x] + 1
+				if v > capDist {
+					v = capDist
+				}
+				vert[mRow+x] = v
+			}
+		}
+	}
+	// Pass 1b: bottom-to-top vertical distance refinement.
+	for y := h - 2; y >= 0; y-- {
+		mRow := y * w
+		nextRow := mRow + w
+		for x := range w {
+			v := vert[nextRow+x] + 1
+			if v < vert[mRow+x] {
+				vert[mRow+x] = v
+			}
+		}
+	}
+
+	// Pass 2: exact 1D squared EDT along each row via Felzenszwalb-Huttenlocher parabola lower envelope.
+	if cap(scratch.edtV) < w {
+		scratch.edtV = make([]int, w)
+	}
+	if cap(scratch.edtFV) < w {
+		scratch.edtFV = make([]int, w)
+	}
+	if cap(scratch.edtZ) < w+1 {
+		scratch.edtZ = make([]int, w+1)
+	}
+	edtV := scratch.edtV[:w]
+	edtFV := scratch.edtFV[:w]
+	edtZ := scratch.edtZ[:w+1]
+
 	for y := range h {
 		mRow := y * w
-		dRow := y * dst.Stride
+		k := -1
+		for q := range w {
+			dv := int(vert[mRow+q])
+			if dv > rCeil {
+				continue
+			}
+			fq := dv * dv
+			if k < 0 {
+				k = 0
+				edtV[0] = q
+				edtFV[0] = fq
+				edtZ[0] = math.MinInt
+				continue
+			}
+			for {
+				p := edtV[k]
+				num := (fq + q*q) - (edtFV[k] + p*p)
+				den := 2 * (q - p)
+				var s int
+				if num >= 0 {
+					s = (num + den - 1) / den
+				} else {
+					s = num / den
+				}
+				if s > edtZ[k] {
+					k++
+					edtV[k] = q
+					edtFV[k] = fq
+					edtZ[k] = s
+					break
+				}
+				k--
+			}
+		}
+		if k < 0 {
+			continue
+		}
+		edtZ[k+1] = math.MaxInt
+		dRow := y * dstStride
+		idx := 0
 		for x := range w {
+			for edtZ[idx+1] <= x {
+				idx++
+			}
 			sa := mask[mRow+x]
 			if sa == 255 {
 				continue
 			}
-			hit := false
-			for _, off := range offsets {
-				nx, ny := x+off.dx, y+off.dy
-				if nx >= 0 && nx < w && ny >= 0 && ny < h && mask[ny*w+nx] >= thresh {
-					hit = true
-					break
-				}
+			dx := x - edtV[idx]
+			if dx*dx+edtFV[idx] > rSqInt {
+				continue
 			}
-			if !hit {
+			if sa >= thresh && !hasOtherSeedInRadius(mask, w, h, x, y, rCeil, rSqInt, thresh) {
 				continue
 			}
 			di := dRow + x*4
 			if sa == 0 {
-				dst.Pix[di+0] = opR8
-				dst.Pix[di+1] = opG8
-				dst.Pix[di+2] = opB8
-				dst.Pix[di+3] = opA8
+				dstPix[di+0] = opR8
+				dstPix[di+1] = opG8
+				dstPix[di+2] = opB8
+				dstPix[di+3] = opA8
 				continue
 			}
 			// Composite translucent sprite pixel over the outline color.
 			invA := 1 - float64(sa)/255
-			sr := float64(dst.Pix[di+0]) / 255
-			sg := float64(dst.Pix[di+1]) / 255
-			sb := float64(dst.Pix[di+2]) / 255
+			sr := float64(dstPix[di+0]) / 255
+			sg := float64(dstPix[di+1]) / 255
+			sb := float64(dstPix[di+2]) / 255
 			saF := float64(sa) / 255
-			dst.Pix[di+0] = toByte8(sr + opR*invA)
-			dst.Pix[di+1] = toByte8(sg + opG*invA)
-			dst.Pix[di+2] = toByte8(sb + opB*invA)
-			dst.Pix[di+3] = toByte8(saF + opA*invA)
+			dstPix[di+0] = toByte8(sr + opR*invA)
+			dstPix[di+1] = toByte8(sg + opG*invA)
+			dstPix[di+2] = toByte8(sb + opB*invA)
+			dstPix[di+3] = toByte8(saF + opA*invA)
 		}
 	}
-}
-
-func sampleDissolveNoise(x, y, w, h int, seed uint32, scale float64, noise image.Image, nb image.Rectangle) float64 {
-	if noise != nil && !nb.Empty() {
-		u := (float64(x) + 0.5) / float64(w)
-		v := (float64(y) + 0.5) / float64(h)
-		nx := nb.Min.X + int(math.Floor(u*float64(nb.Dx())))
-		ny := nb.Min.Y + int(math.Floor(v*float64(nb.Dy())))
-		nx = min(max(nx, nb.Min.X), nb.Max.X-1)
-		ny = min(max(ny, nb.Min.Y), nb.Max.Y-1)
-		r16, g16, b16, _ := noise.At(nx, ny).RGBA()
-		return (0.2126*float64(r16) + 0.7152*float64(g16) + 0.0722*float64(b16)) / 65535.0
-	}
-	if scale <= 1 {
-		return dissolveHash(x, y, seed)
-	}
-	gx := float64(x) / scale
-	gy := float64(y) / scale
-	x0 := int(math.Floor(gx))
-	y0 := int(math.Floor(gy))
-	fx := gx - float64(x0)
-	fy := gy - float64(y0)
-	ux := fx * fx * (3 - 2*fx)
-	uy := fy * fy * (3 - 2*fy)
-	n00 := dissolveHash(x0, y0, seed)
-	n10 := dissolveHash(x0+1, y0, seed)
-	n01 := dissolveHash(x0, y0+1, seed)
-	n11 := dissolveHash(x0+1, y0+1, seed)
-	top := n00 + (n10-n00)*ux
-	bot := n01 + (n11-n01)*ux
-	return top + (bot-top)*uy
 }
 
 // dissolveHash returns a deterministic value in [0, 1) for cell (x, y) and seed.

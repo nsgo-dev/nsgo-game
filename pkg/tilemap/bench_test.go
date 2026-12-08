@@ -274,3 +274,151 @@ func BenchmarkChunkedWalker10000CachedDraw(b *testing.B) {
 	}
 	b.ReportMetric(float64(maxChunks), "max_chunks")
 }
+
+type genericTileImage struct{ image.Image }
+
+func TestCacheStaticLayerFastPathParity(t *testing.T) {
+	rgbaSheet := image.NewRGBA(image.Rect(4, 2, 36, 18))
+	nrgbaSheet := image.NewNRGBA(image.Rect(4, 2, 36, 18))
+	for y := 2; y < 18; y++ {
+		for x := 4; x < 36; x++ {
+			a := uint8(255)
+			if (x+y)%3 == 0 {
+				a = 140
+			} else if (x+y)%5 == 0 {
+				a = 0
+			}
+			r := uint8((x * 13) & 0xff)
+			g := uint8((y * 23) & 0xff)
+			b := uint8(((x + y) * 7) & 0xff)
+			nrgbaSheet.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: a})
+			// Set matching premultiplied RGBA from NRGBA.RGBA()
+			r16, g16, b16, a16 := nrgbaSheet.At(x, y).RGBA()
+			rgbaSheet.SetRGBA(x, y, color.RGBA{R: uint8(r16 >> 8), G: uint8(g16 >> 8), B: uint8(b16 >> 8), A: uint8(a16 >> 8)})
+		}
+	}
+
+	// Test all 8 flip combinations + alternative tint + non-zero bounds + overlapping tiles.
+	allFlips := []uint32{
+		0,
+		tilemap.FlipHorizontal,
+		tilemap.FlipVertical,
+		tilemap.FlipDiagonal,
+		tilemap.FlipHorizontal | tilemap.FlipVertical,
+		tilemap.FlipHorizontal | tilemap.FlipDiagonal,
+		tilemap.FlipVertical | tilemap.FlipDiagonal,
+		tilemap.FlipHorizontal | tilemap.FlipVertical | tilemap.FlipDiagonal,
+	}
+	for _, img := range []image.Image{rgbaSheet, nrgbaSheet} {
+		build := func(src image.Image) *image.RGBA {
+			ts := tilemap.NewGridTileset(1, core.ImageSource{URI: "asset:parity.png"}, 16, 16, 2, 2)
+			ts.TileAlternatives = map[uint32]map[int]tilemap.TileAlternative{
+				0: {1: {Alt: 1, Tint: core.Color(0x80c0ffc0), Tinted: true}},
+			}
+			data := make([]uint32, len(allFlips)*2)
+			for i, fl := range allFlips {
+				data[i] = 1 | fl
+				data[len(allFlips)+i] = 2 | fl
+			}
+			m := tilemap.New(len(allFlips), 2, 16, 16, ts)
+			m.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("g", len(allFlips), 2, data)}
+			m.SetTileAlt(0, 1, 0, 1|tilemap.FlipDiagonal, 1)
+			m.SetTileAlt(0, 3, 0, 1|tilemap.FlipHorizontal, 1)
+			out, _, err := m.CacheStaticLayer(0, map[string]image.Image{"asset:parity.png": src})
+			if err != nil {
+				t.Fatalf("CacheStaticLayer(%T): %v", src, err)
+			}
+			return out
+		}
+		got := build(img)
+		want := build(genericTileImage{img})
+		if got.Rect != want.Rect || len(got.Pix) != len(want.Pix) {
+			t.Fatalf("bounds mismatch for %T", img)
+		}
+		for i := range got.Pix {
+			if got.Pix[i] != want.Pix[i] {
+				t.Fatalf("pixel byte %d mismatch for %T: got %d, want %d", i, img, got.Pix[i], want.Pix[i])
+			}
+		}
+	}
+}
+
+func BenchmarkCacheStaticLayer(b *testing.B) {
+	const size = 64
+	rgbaSheet := image.NewRGBA(image.Rect(0, 0, 64, 16))
+	nrgbaSheet := image.NewNRGBA(image.Rect(0, 0, 64, 16))
+	for i := range 4 {
+		c := color.RGBA{R: uint8(40 + i*50), G: uint8(180 - i*30), B: uint8(60 + i*40), A: 255}
+		nc := color.NRGBA{R: uint8(40 + i*50), G: uint8(180 - i*30), B: uint8(60 + i*40), A: 200}
+		if i == 0 {
+			nc.A = 255
+		}
+		for y := range 16 {
+			for x := range 16 {
+				rgbaSheet.SetRGBA(i*16+x, y, c)
+				nrgbaSheet.SetNRGBA(i*16+x, y, nc)
+			}
+		}
+	}
+
+	makeMap := func(img image.Image, flipped bool) *tilemap.Tilemap {
+		ts := tilemap.NewGridTileset(1, core.ImageSource{URI: "asset:cache-bench.png"}, 16, 16, 4, 4)
+		data := make([]uint32, size*size)
+		for row := range size {
+			off := row * size
+			for col := range size {
+				gid := uint32((row+col)&3 + 1)
+				if flipped {
+					switch (row + col) & 3 {
+					case 1:
+						gid |= tilemap.FlipHorizontal
+					case 2:
+						gid |= tilemap.FlipVertical
+					case 3:
+						gid |= tilemap.FlipDiagonal | tilemap.FlipHorizontal
+					}
+				}
+				data[off+col] = gid
+			}
+		}
+		m := tilemap.New(size, size, 16, 16, ts)
+		m.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("ground", size, size, data)}
+		return m
+	}
+
+	b.Run("rgba_opaque_64x64", func(b *testing.B) {
+		m := makeMap(rgbaSheet, false)
+		imgs := map[string]image.Image{"asset:cache-bench.png": rgbaSheet}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			if _, _, err := m.CacheStaticLayer(0, imgs); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("nrgba_mixed_64x64", func(b *testing.B) {
+		m := makeMap(nrgbaSheet, false)
+		imgs := map[string]image.Image{"asset:cache-bench.png": nrgbaSheet}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			if _, _, err := m.CacheStaticLayer(0, imgs); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("rgba_flipped_64x64", func(b *testing.B) {
+		m := makeMap(rgbaSheet, true)
+		imgs := map[string]image.Image{"asset:cache-bench.png": rgbaSheet}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			if _, _, err := m.CacheStaticLayer(0, imgs); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}

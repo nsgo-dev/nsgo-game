@@ -818,6 +818,161 @@ func TestSpriteFlashReduceFlashes(t *testing.T) {
 	}
 }
 
+func TestOutlineEDTExactParity(t *testing.T) {
+	// Build a 24x20 sprite with opaque block, concave notch, edge pixel, isolated opaque dot, and isolated translucent dot.
+	src := image.NewRGBA(image.Rect(0, 0, 24, 20))
+	for y := 4; y <= 14; y++ {
+		for x := 4; x <= 14; x++ {
+			if x >= 8 && x <= 11 && y >= 7 && y <= 10 {
+				continue
+			}
+			src.SetRGBA(x, y, color.RGBA{R: 200, G: 60, B: 40, A: 255})
+		}
+	}
+	src.SetRGBA(0, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255}) // edge opaque
+	src.SetRGBA(20, 3, color.RGBA{R: 0, G: 255, B: 0, A: 255})    // isolated opaque dot
+	src.SetRGBA(20, 15, color.RGBA{R: 64, G: 32, B: 16, A: 128})  // isolated translucent dot
+	src.SetRGBA(15, 10, color.RGBA{R: 60, G: 30, B: 15, A: 120})  // translucent pixel adjacent to opaque block
+
+	frame := sprite.Frame{Name: "s", W: 24, H: 20, Width: 24, Height: 20}
+	refOutline := func(in *image.RGBA, o sprite.Outline) *image.RGBA {
+		pad := max(1, int(math.Ceil(float64(o.Thickness))))
+		w, h := 24+2*pad, 20+2*pad
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := range 20 {
+			for x := range 24 {
+				dst.SetRGBA(x+pad, y+pad, in.RGBAAt(x, y))
+			}
+		}
+		mask := make([]uint8, w*h)
+		for y := range h {
+			for x := range w {
+				mask[y*w+x] = dst.RGBAAt(x, y).A
+			}
+		}
+		thick := float64(o.Thickness)
+		radius := max(thick, 1.0)
+		rCeil := int(math.Ceil(radius))
+		rSq := radius*radius + 1e-6
+		thresh := uint8(1)
+		if o.AlphaThreshold > 0 {
+			thresh = uint8(min(max(int(math.Ceil(float64(o.AlphaThreshold)*255)), 1), 255))
+		}
+		or, og, ob, oa := o.Color.Components()
+		if thick < 1 {
+			oa *= thick
+		}
+		opR, opG, opB, opA := or*oa, og*oa, ob*oa, oa
+		toB := func(v float64) uint8 {
+			if v <= 0 {
+				return 0
+			}
+			if v >= 1 {
+				return 255
+			}
+			return uint8(math.Round(v * 255))
+		}
+		for y := range h {
+			for x := range w {
+				sa := mask[y*w+x]
+				if sa == 255 {
+					continue
+				}
+				hit := false
+				for dy := -rCeil; dy <= rCeil && !hit; dy++ {
+					for dx := -rCeil; dx <= rCeil; dx++ {
+						if dx == 0 && dy == 0 {
+							continue
+						}
+						if float64(dx*dx+dy*dy) <= rSq {
+							nx, ny := x+dx, y+dy
+							if nx >= 0 && nx < w && ny >= 0 && ny < h && mask[ny*w+nx] >= thresh {
+								hit = true
+								break
+							}
+						}
+					}
+				}
+				if !hit {
+					continue
+				}
+				if sa == 0 {
+					dst.SetRGBA(x, y, color.RGBA{R: toB(opR), G: toB(opG), B: toB(opB), A: toB(opA)})
+					continue
+				}
+				px := dst.RGBAAt(x, y)
+				invA := 1 - float64(sa)/255
+				dst.SetRGBA(x, y, color.RGBA{
+					R: toB(float64(px.R)/255 + opR*invA),
+					G: toB(float64(px.G)/255 + opG*invA),
+					B: toB(float64(px.B)/255 + opB*invA),
+					A: toB(float64(sa)/255 + opA*invA),
+				})
+			}
+		}
+		return dst
+	}
+
+	for _, tc := range []sprite.Outline{
+		{Color: core.RGB(0xffdd00), Thickness: 0.5},
+		{Color: core.RGB(0xffdd00), Thickness: 1},
+		{Color: core.RGB(0xffdd00), Thickness: 1.25},
+		{Color: core.RGB(0xffdd00), Thickness: 1.5},
+		{Color: core.RGB(0xffdd00), Thickness: 2},
+		{Color: core.RGB(0xffdd00), Thickness: 2.25},
+		{Color: core.RGB(0x22ccff), Thickness: 3, AlphaThreshold: 0.6},
+		{Color: core.Color(0x00ff8880), Thickness: 5},
+		{Color: core.RGB(0xff00aa), Thickness: 8},
+	} {
+		fx := &sprite.Effect{Outline: tc}
+		got, _ := fx.Apply(src, frame)
+		want := refOutline(src, tc)
+		if got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
+			t.Fatalf("outline EDT mismatch for %+v", tc)
+		}
+	}
+}
+
+type genericNoiseImg struct{ image.Image }
+
+func TestDissolveSpecializedNoiseParity(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := range 16 {
+		for x := range 16 {
+			src.SetRGBA(x, y, color.RGBA{R: 200, G: 100, B: 50, A: 255})
+		}
+	}
+	frame := sprite.Frame{Name: "s", W: 16, H: 16, Width: 16, Height: 16}
+
+	rgbaNoise := image.NewRGBA(image.Rect(2, 3, 10, 11))
+	nrgbaNoise := image.NewNRGBA(image.Rect(2, 3, 10, 11))
+	grayNoise := image.NewGray(image.Rect(2, 3, 10, 11))
+	alphaNoise := image.NewAlpha(image.Rect(2, 3, 10, 11))
+	for y := 3; y < 11; y++ {
+		for x := 2; x < 10; x++ {
+			v := uint8((x*29 + y*43) & 0xff)
+			rgbaNoise.SetRGBA(x, y, color.RGBA{R: v / 2, G: v, B: v / 3, A: 255})
+			nrgbaNoise.SetNRGBA(x, y, color.NRGBA{R: v, G: 255 - v, B: v / 2, A: uint8((x*17 + y*31) & 0xff)})
+			grayNoise.SetGray(x, y, color.Gray{Y: v})
+			alphaNoise.SetAlpha(x, y, color.Alpha{A: v})
+		}
+	}
+
+	for _, img := range []image.Image{rgbaNoise, nrgbaNoise, grayNoise, alphaNoise} {
+		fxFast := &sprite.Effect{
+			Dissolve: sprite.Dissolve{Threshold: 0.45, EdgeWidth: 0.15, EdgeColor: core.RGB(0xff6600), Noise: img},
+		}
+		fxGen := &sprite.Effect{
+			Dissolve: sprite.Dissolve{Threshold: 0.45, EdgeWidth: 0.15, EdgeColor: core.RGB(0xff6600), Noise: genericNoiseImg{img}},
+		}
+		got, _ := fxFast.Apply(src, frame)
+		want, _ := fxGen.Apply(src, frame)
+		if !bytes.Equal(got.Pix, want.Pix) {
+			t.Fatalf("dissolve specialized noise mismatch for %T", img)
+		}
+	}
+}
+
 func BenchmarkSpriteEffects(b *testing.B) {
 	makeAtlas := func(size int) *sprite.Atlas {
 		img := image.NewRGBA(image.Rect(0, 0, size, size))

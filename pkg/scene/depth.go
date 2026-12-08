@@ -48,6 +48,172 @@ type drawEntry struct {
 	drawable   *Drawable
 }
 
+type drawSortKey struct {
+	itemZ   int
+	subZ    int
+	keyBits uint32
+	idx     uint32
+}
+
+type drawRadixKey struct {
+	keyBits uint32
+	idx     uint32
+}
+
+// float32SortBits maps any float32 to a uint32 whose unsigned order matches cmp.Compare[float32]:
+// NaN < -Inf < negatives < -0.0 == +0.0 < positives < +Inf, with all NaNs comparing equal.
+func float32SortBits(f float32) uint32 {
+	if f != f {
+		return 0
+	}
+	if f == 0 {
+		f = 0
+	}
+	b := math.Float32bits(f)
+	if int32(b) < 0 {
+		return ^b
+	}
+	return b ^ 0x80000000
+}
+
+func (l *Layer) sortDrawEntriesY(dst []drawEntry) []drawEntry {
+	n := len(dst)
+	if n <= 1 {
+		return dst
+	}
+
+	// Single linear pass: detect already-sorted input and whether all entries share (itemZ, subZ).
+	sorted := true
+	uniformZ := true
+	z0, sz0 := dst[0].itemZ, dst[0].subZ
+	prevBits := float32SortBits(dst[0].key)
+	prevZ, prevSZ := z0, sz0
+	for i := 1; i < n; i++ {
+		e := &dst[i]
+		ez, esz := e.itemZ, e.subZ
+		eb := float32SortBits(e.key)
+		if ez != z0 || esz != sz0 {
+			uniformZ = false
+		}
+		if sorted {
+			if ez < prevZ || (ez == prevZ && (esz < prevSZ || (esz == prevSZ && eb < prevBits))) {
+				sorted = false
+			}
+		}
+		prevZ, prevSZ, prevBits = ez, esz, eb
+	}
+	if sorted {
+		return dst
+	}
+
+	// Copy entries into scratch so we can scatter back into dst in sorted order without pointer-heavy swap traffic.
+	l.sortEntries = append(l.sortEntries[:0], dst...)
+	src := l.sortEntries
+
+	if uniformZ && n >= 64 {
+		if cap(l.radixA) < n {
+			l.radixA = make([]drawRadixKey, n)
+		}
+		a := l.radixA[:n]
+		if cap(l.radixB) < n {
+			l.radixB = make([]drawRadixKey, n)
+		}
+		b := l.radixB[:n]
+
+		var counts0, counts1, counts2, counts3 [256]int
+		for i := range n {
+			k := float32SortBits(src[i].key)
+			a[i] = drawRadixKey{keyBits: k, idx: uint32(i)}
+			counts0[k&0xff]++
+			counts1[(k>>8)&0xff]++
+			counts2[(k>>16)&0xff]++
+			counts3[k>>24]++
+		}
+
+		cur, nxt := a, b
+		pass := func(counts *[256]int, shift uint) {
+			// Skip pass if every element shares the same byte value.
+			firstByte := (cur[0].keyBits >> shift) & 0xff
+			if counts[firstByte] == n {
+				return
+			}
+			sum := 0
+			for i := range 256 {
+				c := counts[i]
+				counts[i] = sum
+				sum += c
+			}
+			for i := range n {
+				v := cur[i]
+				bucket := (v.keyBits >> shift) & 0xff
+				pos := counts[bucket]
+				counts[bucket] = pos + 1
+				nxt[pos] = v
+			}
+			cur, nxt = nxt, cur
+		}
+		pass(&counts0, 0)
+		pass(&counts1, 8)
+		pass(&counts2, 16)
+		pass(&counts3, 24)
+
+		for i := range n {
+			dst[i] = src[cur[i].idx]
+		}
+		clear(src)
+		l.sortEntries = src[:0]
+		return dst
+	}
+
+	if cap(l.sortKeys) < n {
+		l.sortKeys = make([]drawSortKey, n)
+	}
+	keys := l.sortKeys[:n]
+	for i := range n {
+		e := &src[i]
+		keys[i] = drawSortKey{
+			itemZ:   e.itemZ,
+			subZ:    e.subZ,
+			keyBits: float32SortBits(e.key),
+			idx:     uint32(i),
+		}
+	}
+	slices.SortStableFunc(keys, func(a, b drawSortKey) int {
+		if c := cmp.Compare(a.itemZ, b.itemZ); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.subZ, b.subZ); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.keyBits, b.keyBits)
+	})
+	for i := range n {
+		dst[i] = src[keys[i].idx]
+	}
+	clear(src)
+	l.sortEntries = src[:0]
+	return dst
+}
+
+func spritesSortedByZY(sprites []*sprite.Sprite) bool {
+	for i := 1; i < len(sprites); i++ {
+		a, b := sprites[i-1], sprites[i]
+		if b.Z < a.Z || (b.Z == a.Z && float32SortBits(b.Y) < float32SortBits(a.Y)) {
+			return false
+		}
+	}
+	return true
+}
+
+func itemsSortedByZ(items []Item) bool {
+	for i := 1; i < len(items); i++ {
+		if items[i].z() < items[i-1].z() {
+			return false
+		}
+	}
+	return true
+}
+
 func (l *Layer) hasYSortTilemaps() bool {
 	for _, it := range l.Items {
 		if it.Tilemap == nil {
@@ -79,13 +245,16 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 	case SortY:
 		hasYSort := collectTiles && l.hasYSortTilemaps()
 		if l.SortKey != nil && l.SpriteSortKey == nil && !hasYSort {
-			items := slices.Clone(l.Items)
-			slices.SortStableFunc(items, func(a, b Item) int {
-				if c := cmp.Compare(a.z(), b.z()); c != 0 {
-					return c
-				}
-				return cmp.Compare(l.SortKey(a), l.SortKey(b))
-			})
+			l.itemScratch = append(l.itemScratch[:0], l.Items...)
+			items := l.itemScratch
+			if len(items) > 1 {
+				slices.SortStableFunc(items, func(a, b Item) int {
+					if c := cmp.Compare(a.z(), b.z()); c != 0 {
+						return c
+					}
+					return cmp.Compare(l.SortKey(a), l.SortKey(b))
+				})
+			}
 			for _, it := range items {
 				if it.Tilemap != nil {
 					if it.TileLayer != nil {
@@ -95,26 +264,32 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 					}
 				}
 				if it.Batch != nil && len(it.Batch.Sprites) > 0 {
-					sprites := make([]*sprite.Sprite, 0, len(it.Batch.Sprites))
+					l.spriteScratch = l.spriteScratch[:0]
 					for _, sp := range it.Batch.Sprites {
 						if sp != nil {
-							sprites = append(sprites, sp)
+							l.spriteScratch = append(l.spriteScratch, sp)
 						}
 					}
-					slices.SortStableFunc(sprites, func(a, b *sprite.Sprite) int {
-						if c := cmp.Compare(a.Z, b.Z); c != 0 {
-							return c
-						}
-						return cmp.Compare(a.Y, b.Y)
-					})
-					for _, sp := range sprites {
+					if len(l.spriteScratch) > 1 && !spritesSortedByZY(l.spriteScratch) {
+						slices.SortStableFunc(l.spriteScratch, func(a, b *sprite.Sprite) int {
+							if c := cmp.Compare(a.Z, b.Z); c != 0 {
+								return c
+							}
+							return cmp.Compare(a.Y, b.Y)
+						})
+					}
+					for _, sp := range l.spriteScratch {
 						dst = append(dst, drawEntry{kind: entrySprite, batch: it.Batch, sprite: sp})
 					}
+					clear(l.spriteScratch)
+					l.spriteScratch = l.spriteScratch[:0]
 				}
 				if it.Drawable != nil {
 					dst = append(dst, drawEntry{kind: entryDrawable, drawable: it.Drawable})
 				}
 			}
+			clear(items)
+			l.itemScratch = items[:0]
 			return dst
 		}
 
@@ -252,30 +427,31 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 				})
 			}
 		}
-		slices.SortStableFunc(dst, func(a, b drawEntry) int {
-			if c := cmp.Compare(a.itemZ, b.itemZ); c != 0 {
-				return c
-			}
-			if c := cmp.Compare(a.subZ, b.subZ); c != 0 {
-				return c
-			}
-			return cmp.Compare(a.key, b.key)
-		})
-		return dst
+		return l.sortDrawEntriesY(dst)
 
 	case SortCustom:
-		items := slices.Clone(l.Items)
-		switch {
-		case l.SortFunc != nil:
-			slices.SortStableFunc(items, l.SortFunc)
-		case l.SortKey != nil:
-			slices.SortStableFunc(items, func(a, b Item) int {
-				return cmp.Compare(l.SortKey(a), l.SortKey(b))
-			})
-		default:
-			slices.SortStableFunc(items, func(a, b Item) int {
-				return cmp.Compare(a.z(), b.z())
-			})
+		var items []Item
+		usedScratch := false
+		if l.SortFunc == nil && l.SortKey == nil && itemsSortedByZ(l.Items) {
+			items = l.Items
+		} else {
+			l.itemScratch = append(l.itemScratch[:0], l.Items...)
+			items = l.itemScratch
+			usedScratch = true
+			if len(items) > 1 {
+				switch {
+				case l.SortFunc != nil:
+					slices.SortStableFunc(items, l.SortFunc)
+				case l.SortKey != nil:
+					slices.SortStableFunc(items, func(a, b Item) int {
+						return cmp.Compare(l.SortKey(a), l.SortKey(b))
+					})
+				default:
+					slices.SortStableFunc(items, func(a, b Item) int {
+						return cmp.Compare(a.z(), b.z())
+					})
+				}
+			}
 		}
 		for _, it := range items {
 			if it.Tilemap != nil {
@@ -287,18 +463,22 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 			}
 			if it.Batch != nil {
 				if l.SpriteSortKey != nil {
-					sprites := make([]*sprite.Sprite, 0, len(it.Batch.Sprites))
+					l.spriteScratch = l.spriteScratch[:0]
 					for _, sp := range it.Batch.Sprites {
 						if sp != nil {
-							sprites = append(sprites, sp)
+							l.spriteScratch = append(l.spriteScratch, sp)
 						}
 					}
-					slices.SortStableFunc(sprites, func(a, b *sprite.Sprite) int {
-						return cmp.Compare(l.SpriteSortKey(a), l.SpriteSortKey(b))
-					})
-					for _, sp := range sprites {
+					if len(l.spriteScratch) > 1 {
+						slices.SortStableFunc(l.spriteScratch, func(a, b *sprite.Sprite) int {
+							return cmp.Compare(l.SpriteSortKey(a), l.SpriteSortKey(b))
+						})
+					}
+					for _, sp := range l.spriteScratch {
 						dst = append(dst, drawEntry{kind: entrySprite, batch: it.Batch, sprite: sp})
 					}
+					clear(l.spriteScratch)
+					l.spriteScratch = l.spriteScratch[:0]
 				} else {
 					dst = append(dst, drawEntry{kind: entryBatch, batch: it.Batch})
 				}
@@ -307,13 +487,25 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 				dst = append(dst, drawEntry{kind: entryDrawable, drawable: it.Drawable})
 			}
 		}
+		if usedScratch {
+			clear(items)
+			l.itemScratch = items[:0]
+		}
 		return dst
 
 	default: // SortNone
-		items := slices.Clone(l.Items)
-		slices.SortStableFunc(items, func(a, b Item) int {
-			return cmp.Compare(a.z(), b.z())
-		})
+		var items []Item
+		usedScratch := false
+		if itemsSortedByZ(l.Items) {
+			items = l.Items
+		} else {
+			l.itemScratch = append(l.itemScratch[:0], l.Items...)
+			items = l.itemScratch
+			usedScratch = true
+			slices.SortStableFunc(items, func(a, b Item) int {
+				return cmp.Compare(a.z(), b.z())
+			})
+		}
 		for _, it := range items {
 			if it.Tilemap != nil {
 				if it.TileLayer != nil {
@@ -329,6 +521,10 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 				dst = append(dst, drawEntry{kind: entryDrawable, drawable: it.Drawable})
 			}
 		}
+		if usedScratch {
+			clear(items)
+			l.itemScratch = items[:0]
+		}
 		return dst
 	}
 }
@@ -336,10 +532,77 @@ func (l *Layer) buildDrawEntries(dst []drawEntry, tmCam *tilemap.Camera, collect
 func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap.Camera, stats *sprite.DrawCounter, mod layerModulate) {
 	setYSortDrawerStats(&l.ysortDrawer, stats)
 	defer setYSortDrawerStats(&l.ysortDrawer, nil)
-	for _, e := range entries {
+
+	var runAtlas *sprite.Atlas
+	var runBatchStats *sprite.DrawCounter
+	var runEffStats *sprite.DrawCounter
+	var runPrevZ int
+	l.scratchSprites = l.scratchSprites[:0]
+
+	flushSprites := func() {
+		if len(l.scratchSprites) == 0 {
+			return
+		}
+		if mod.active {
+			l.savedSprites = l.savedSprites[:0]
+			for _, sp := range l.scratchSprites {
+				origAlpha, origTint := mod.applySprite(sp)
+				l.savedSprites = append(l.savedSprites, savedSpriteTint{sp: sp, alpha: origAlpha, tint: origTint})
+			}
+		}
+		l.scratchBatch.Atlas = runAtlas
+		l.scratchBatch.Sprites = l.scratchSprites
+		drawScratchBatchWithStats(&l.scratchBatch, d, runBatchStats, stats)
+		if mod.active {
+			for i := len(l.savedSprites) - 1; i >= 0; i-- {
+				s := l.savedSprites[i]
+				s.sp.Alpha = s.alpha
+				s.sp.Tint = s.tint
+			}
+			clear(l.savedSprites)
+			l.savedSprites = l.savedSprites[:0]
+		}
+		clear(l.scratchSprites)
+		l.scratchSprites = l.scratchSprites[:0]
+		l.scratchBatch.Sprites = nil
+		l.scratchBatch.Atlas = nil
+		runAtlas = nil
+		runBatchStats = nil
+		runEffStats = nil
+	}
+
+	for i := range entries {
+		e := &entries[i]
 		if e.kind == entryYSortTile {
+			if len(l.scratchSprites) > 0 {
+				flushSprites()
+			}
 			pushYSortTileWithStats(&l.ysortDrawer, d, &l.ysortTiles[e.tileIdx], e.tilemap, stats)
 			continue
+		}
+		if e.kind == entrySprite {
+			if e.batch.Atlas == nil || e.sprite == nil {
+				continue
+			}
+			l.ysortDrawer.Flush(d)
+			effStats := e.batch.Stats
+			if effStats == nil {
+				effStats = stats
+			}
+			if len(l.scratchSprites) > 0 && (e.batch.Atlas != runAtlas || effStats != runEffStats || e.sprite.Z < runPrevZ || (mod.active && slices.Contains(l.scratchSprites, e.sprite))) {
+				flushSprites()
+			}
+			if len(l.scratchSprites) == 0 {
+				runAtlas = e.batch.Atlas
+				runBatchStats = e.batch.Stats
+				runEffStats = effStats
+			}
+			runPrevZ = e.sprite.Z
+			l.scratchSprites = append(l.scratchSprites, e.sprite)
+			continue
+		}
+		if len(l.scratchSprites) > 0 {
+			flushSprites()
 		}
 		l.ysortDrawer.Flush(d)
 		switch e.kind {
@@ -353,29 +616,14 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 			if e.batch.Atlas != nil {
 				l.drawBatchModulated(e.batch, d, stats, mod)
 			}
-		case entrySprite:
-			if e.batch.Atlas != nil && e.sprite != nil {
-				var origAlpha float32
-				var origTint core.Color
-				if mod.active {
-					origAlpha, origTint = mod.applySprite(e.sprite)
-				}
-				l.scratchBatch.Atlas = e.batch.Atlas
-				l.scratchOne[0] = e.sprite
-				l.scratchBatch.Sprites = l.scratchOne[:]
-				drawScratchBatchWithStats(&l.scratchBatch, d, e.batch.Stats, stats)
-				if mod.active {
-					e.sprite.Alpha = origAlpha
-					e.sprite.Tint = origTint
-				}
-				l.scratchOne[0] = nil
-				l.scratchBatch.Atlas = nil
-			}
 		case entryDrawable:
 			if e.drawable.Visible && e.drawable.Draw != nil {
 				drawDrawableModulated(d, e.drawable.Draw, mod)
 			}
 		}
+	}
+	if len(l.scratchSprites) > 0 {
+		flushSprites()
 	}
 	l.ysortDrawer.Flush(d)
 }

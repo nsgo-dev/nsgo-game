@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"image/color"
 	"math"
+	"sort"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/resource"
@@ -135,5 +136,96 @@ func TestNoiseTilesAndFollowsTheSeed(t *testing.T) {
 func TestGenerateRefusesAnInvalidSpec(t *testing.T) {
 	if _, err := Generate(resource.ProceduralTexture{Kind: "checker", Size: 100, Colors: []string{"#fff", "#000"}}); err == nil {
 		t.Fatal("Generate accepted size 100")
+	}
+}
+
+func linearToSRGBReference(l float64) uint8 {
+	c := sort.SearchFloat64s(srgbToLinear[:], l)
+	if c == 0 {
+		return 0
+	}
+	if c == len(srgbToLinear) {
+		return 255
+	}
+	if l-srgbToLinear[c-1] <= srgbToLinear[c]-l {
+		return uint8(c - 1)
+	}
+	return uint8(c)
+}
+
+func TestLinearToSRGBLUTExactParity(t *testing.T) {
+	check := func(l float64) {
+		t.Helper()
+		if got, want := linearToSRGB(l), linearToSRGBReference(l); got != want {
+			t.Fatalf("linearToSRGB(%.17g) = %d, want %d", l, got, want)
+		}
+	}
+	for _, edge := range []float64{-1, -1e-12, 0, math.Nextafter(0, 1), math.Nextafter(1, 0), 1, 1 + 1e-12, 2, math.NaN(), math.Inf(-1), math.Inf(1)} {
+		check(edge)
+	}
+	for c := 0; c < 256; c++ {
+		v := srgbToLinear[c]
+		check(v)
+		check(math.Nextafter(v, 0))
+		check(math.Nextafter(v, 1))
+		if c+1 < 256 {
+			mid := (v + srgbToLinear[c+1]) / 2
+			check(mid)
+			check(math.Nextafter(mid, 0))
+			check(math.Nextafter(mid, 1))
+		}
+	}
+	for k := 0; k <= 4096; k++ {
+		v := float64(k) / 4096
+		check(v)
+		check(math.Nextafter(v, 0))
+		check(math.Nextafter(v, 1))
+	}
+	for i := 0; i <= 100000; i++ {
+		check(float64(i) / 100000)
+	}
+}
+
+func BenchmarkGenerateGradientHorizontal(b *testing.B) {
+	spec := resource.ProceduralTexture{Kind: "gradient", Size: 256, Direction: "horizontal", Colors: []string{"#ff0000", "#00ff0080", "#0000ff"}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := Generate(spec); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkGenerateGradientVertical(b *testing.B) {
+	spec := resource.ProceduralTexture{Kind: "gradient", Size: 256, Direction: "vertical", Colors: []string{"#ff0000", "#00ff0080", "#0000ff"}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := Generate(spec); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkGenerateGradientRadial(b *testing.B) {
+	spec := resource.ProceduralTexture{Kind: "gradient", Size: 256, Direction: "radial", Colors: []string{"#ffffff", "#203040"}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := Generate(spec); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkGenerateNoise(b *testing.B) {
+	spec := resource.ProceduralTexture{Kind: "noise", Size: 256, Seed: 42, Colors: []string{"#f2efe9", "#9a9590", "#4a4744"}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := Generate(spec); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

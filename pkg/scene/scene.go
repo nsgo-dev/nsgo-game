@@ -133,11 +133,17 @@ type Layer struct {
 	scaleSet          bool
 	lightMaskSet      bool
 	order             []Item
+	itemScratch       []Item
+	spriteScratch     []*sprite.Sprite
 	entries           []drawEntry
+	sortEntries       []drawEntry
+	sortKeys          []drawSortKey
+	radixA            []drawRadixKey
+	radixB            []drawRadixKey
 	ysortTiles        []tilemap.YSortTile
 	ysortDrawer       tilemap.YSortDrawer
 	scratchBatch      sprite.Batch
-	scratchOne        [1]*sprite.Sprite
+	scratchSprites    []*sprite.Sprite
 	savedSprites      []savedSpriteTint
 	savedTileLayers   []savedTileLayerTint
 	savedImageLayers  []savedImageLayerTint

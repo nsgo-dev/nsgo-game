@@ -58,6 +58,37 @@ func (s Sprite) Scale() math2d.Vec2 { return math2d.Vec2{X: s.ScaleX, Y: s.Scale
 // Transform returns the 2D affine transform taking a point of the untrimmed frame to the drawing:
 // mirrored in the frame's box when flipped, moved so the origin is at (0, 0), scaled, turned and moved to (X, Y).
 func (s Sprite) Transform() math2d.Affine {
+	if s.Rotation == 0 {
+		if !s.FlipX && !s.FlipY {
+			if s.OriginX == 0 && s.OriginY == 0 {
+				return math2d.Affine{A: s.ScaleX, D: s.ScaleY, Tx: s.X, Ty: s.Y}
+			}
+			return math2d.Affine{
+				A:  s.ScaleX,
+				D:  s.ScaleY,
+				Tx: s.ScaleX*(-s.OriginX) + s.X,
+				Ty: s.ScaleY*(-s.OriginY) + s.Y,
+			}
+		}
+		w, h := s.Frame.Width, s.Frame.Height
+		if w == 0 && h == 0 {
+			w, h = s.Frame.W, s.Frame.H
+		}
+		a, tx := s.ScaleX, -s.OriginX
+		if s.FlipX {
+			a, tx = -s.ScaleX, w-s.OriginX
+		}
+		d, ty := s.ScaleY, -s.OriginY
+		if s.FlipY {
+			d, ty = -s.ScaleY, h-s.OriginY
+		}
+		return math2d.Affine{
+			A:  a,
+			D:  d,
+			Tx: s.ScaleX*tx + s.X,
+			Ty: s.ScaleY*ty + s.Y,
+		}
+	}
 	w, h := s.Frame.Width, s.Frame.Height
 	if w == 0 && h == 0 {
 		w, h = s.Frame.W, s.Frame.H
@@ -163,12 +194,23 @@ func (b *Batch) Draw(d *core.Drawing) {
 		return
 	}
 	draw := func(d *core.Drawing) {
-		b.order = append(b.order[:0], b.Sprites...)
-		slices.SortStableFunc(b.order, func(x, y *Sprite) int { return cmp.Compare(x.Z, y.Z) })
+		sprites := b.Sprites
+		sorted := true
+		for i := 1; i < len(sprites); i++ {
+			if sprites[i].Z < sprites[i-1].Z {
+				sorted = false
+				break
+			}
+		}
+		if !sorted {
+			b.order = append(b.order[:0], sprites...)
+			slices.SortStableFunc(b.order, func(x, y *Sprite) int { return cmp.Compare(x.Z, y.Z) })
+			sprites = b.order
+		}
 		img := b.Atlas.imageSource()
 		batchReduceFlashes := b.ReduceFlashes != nil && b.ReduceFlashes()
 		fxIdx := 0
-		for _, s := range b.order {
+		for _, s := range sprites {
 			if s.hidden() {
 				continue
 			}
@@ -179,7 +221,7 @@ func (b *Batch) Draw(d *core.Drawing) {
 				if s.effectActive() {
 					s.drawEffect(d, b.Atlas, b.nextEffectSlot(&fxIdx), batchReduceFlashes)
 				} else {
-					s.draw(d, img)
+					s.drawVisible(d, img)
 				}
 				continue
 			}
@@ -201,7 +243,9 @@ func (b *Batch) Draw(d *core.Drawing) {
 		}
 		b.flush(d, img)
 		b.trimEffectPool(fxIdx)
-		clear(b.order)
+		if !sorted {
+			clear(b.order)
+		}
 	}
 	if b.Mask != nil {
 		DrawMasked(d, *b.Mask, draw)
@@ -218,7 +262,7 @@ func (b *Batch) flush(d *core.Drawing, img core.ImageSource) {
 	switch {
 	case len(b.rects) == 1:
 		b.recordLone()
-		b.lone.draw(d, img)
+		b.lone.drawVisible(d, img)
 	case len(b.rects) > 1 && b.faded:
 		b.recordAtlas(len(b.rects))
 		d.Save().SetAlpha(1).DrawAtlas(img, b.rects, b.xforms, b.alphas).Restore()
@@ -238,18 +282,52 @@ func (s *Sprite) effectActive() bool { return s.Effect != nil && s.Effect.Active
 // hidden reports whether the sprite draws nothing: an empty frame, no opacity, a zero scale, a tint with no alpha, which multiplies every pixel's alpha to 0, a mask with no area, a fully dissolved effect with no custom hook, or a NaN or infinite placement or alpha, which DrawAtlas would drop and DrawImageFrom would draw nowhere.
 func (s *Sprite) hidden() bool {
 	f := s.Frame
-	dissolved := s.Effect != nil && s.Effect.Dissolve.fullyDissolved() && s.Effect.Custom == nil
-	return f.W <= 0 || f.H <= 0 || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 || s.tinted() && s.Tint&0xff == 0 || s.Mask != nil && s.Mask.state() == maskEmpty || dissolved ||
-		!finite(s.X) || !finite(s.Y) || !finite(s.OriginX) || !finite(s.OriginY) || !finite(s.Rotation) || !finite(s.ScaleX) || !finite(s.ScaleY) || !finite(s.Alpha)
+	if !(f.W > 0) || !(f.H > 0) || !(s.Alpha > 0) || s.ScaleX == 0 || s.ScaleY == 0 {
+		return true
+	}
+	if !finite(s.X) || !finite(s.Y) || !finite(s.ScaleX) || !finite(s.ScaleY) || !finite(s.Alpha) {
+		return true
+	}
+	if s.Rotation != 0 && !finite(s.Rotation) {
+		return true
+	}
+	if (s.OriginX != 0 && !finite(s.OriginX)) || (s.OriginY != 0 && !finite(s.OriginY)) {
+		return true
+	}
+	if s.tinted() && s.Tint&0xff == 0 {
+		return true
+	}
+	if s.Mask != nil && s.Mask.state() == maskEmpty {
+		return true
+	}
+	return s.Effect != nil && s.Effect.Dissolve.fullyDissolved() && s.Effect.Custom == nil
 }
 
 // finite reports whether v is neither NaN nor infinite.
-func finite(v float32) bool { return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) }
+func finite(v float32) bool {
+	return (math.Float32bits(v) & 0x7f800000) != 0x7f800000
+}
 
 // atlasForm returns the transform that places the sprite's trimmed rectangle for Drawing.DrawAtlas, and false when the sprite cannot draw there: DrawAtlas only moves, turns and scales evenly, and has no tint, blend, clip or effect of a tile's own.
 func (s *Sprite) atlasForm() (core.RSXform, bool) {
-	if s.tinted() || s.Blend != core.CompositeSourceOver || s.Mask != nil && s.Mask.state() == maskActive || s.effectActive() {
+	if s.tinted() || s.Blend != core.CompositeSourceOver || (s.Mask != nil && s.Mask.state() == maskActive) || s.effectActive() {
 		return core.RSXform{}, false
+	}
+	if s.Rotation == 0 && !s.FlipX && !s.FlipY {
+		if s.ScaleX != s.ScaleY {
+			return core.RSXform{}, false
+		}
+		sc := s.ScaleX
+		f := s.Frame
+		if s.OriginX == 0 && s.OriginY == 0 && f.OffsetX == 0 && f.OffsetY == 0 {
+			return core.RSXform{SCos: sc, SSin: 0, TX: s.X, TY: s.Y}, true
+		}
+		return core.RSXform{
+			SCos: sc,
+			SSin: 0,
+			TX:   (sc*(-s.OriginX) + s.X) + sc*f.OffsetX,
+			TY:   (sc*(-s.OriginY) + s.Y) + sc*f.OffsetY,
+		}, true
 	}
 	m := s.Transform()
 	// An even scale and a turn, unmirrored, is the matrix [c -s; s c].
@@ -264,6 +342,10 @@ func (s *Sprite) draw(d *core.Drawing, img core.ImageSource) {
 	if s.hidden() {
 		return
 	}
+	s.drawVisible(d, img)
+}
+
+func (s *Sprite) drawVisible(d *core.Drawing, img core.ImageSource) {
 	f := s.Frame
 	tinted := s.tinted()
 	masked := s.Mask != nil && s.Mask.state() == maskActive

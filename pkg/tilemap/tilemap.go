@@ -400,6 +400,58 @@ func tileFrameLocalID(ts *Tileset, localID uint32) uint32 {
 	return localID
 }
 
+func (ts *Tileset) tileSourceRect(localID uint32) (frameLocalID uint32, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
+	frameLocalID = tileFrameLocalID(ts, localID)
+	if len(ts.TileImages) > 0 {
+		ti, found := ts.TileImages[frameLocalID]
+		if !found {
+			return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+		}
+		w, h := ti.Width, ti.Height
+		if w <= 0 || h <= 0 {
+			iw, ih := imageSourceSize(ti.Image)
+			if w <= 0 {
+				w = iw
+			}
+			if h <= 0 {
+				h = ih
+			}
+		}
+		if w <= 0 || h <= 0 {
+			return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+		}
+		return frameLocalID, ti.X, ti.Y, w, h, 0, 0, w, h, true
+	}
+	if len(ts.Frames) > 0 {
+		if int(frameLocalID) >= len(ts.Frames) {
+			return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+		}
+		f := ts.Frames[frameLocalID]
+		if f.W <= 0 || f.H <= 0 {
+			return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+		}
+		tw, th = f.Width, f.Height
+		if tw <= 0 {
+			tw = f.W
+		}
+		if th <= 0 {
+			th = f.H
+		}
+		return frameLocalID, f.X, f.Y, f.W, f.H, f.OffsetX, f.OffsetY, tw, th, true
+	}
+	if ts.Columns <= 0 || ts.TileWidth <= 0 || ts.TileHeight <= 0 {
+		return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+	}
+	if ts.TileCount > 0 && int(frameLocalID) >= ts.TileCount {
+		return frameLocalID, 0, 0, 0, 0, 0, 0, 0, 0, false
+	}
+	col := int(frameLocalID) % ts.Columns
+	row := int(frameLocalID) / ts.Columns
+	sx = ts.Margin + float32(col)*(ts.TileWidth+ts.Spacing)
+	sy = ts.Margin + float32(row)*(ts.TileHeight+ts.Spacing)
+	return frameLocalID, sx, sy, ts.TileWidth, ts.TileHeight, 0, 0, ts.TileWidth, ts.TileHeight, true
+}
+
 func (ts *Tileset) tileSource(localID uint32) (img core.ImageSource, sx, sy, sw, sh, ox, oy, tw, th float32, ok bool) {
 	localID = tileFrameLocalID(ts, localID)
 	if len(ts.TileImages) > 0 {
@@ -696,6 +748,10 @@ type Tilemap struct {
 	caches        map[int]*LayerCache
 	edits         *tileEditLog
 	ysortBuf      []YSortTile
+	ysortAux      []YSortTile
+	ysortRadixA   []ysortRadixKey
+	ysortRadixB   []ysortRadixKey
+	ysortSortKeys []ysortSortKey
 	zDrawBuf      []YSortTile
 	ysortDrawer   YSortDrawer
 	atlasBatching bool
@@ -703,6 +759,14 @@ type Tilemap struct {
 	drawnImage    []bool
 	drawnObject   []bool
 	onTileChange  []TileChangeFunc
+	padValid      bool
+	padTilesetLen int
+	padFirstTS    *Tileset
+	padSig        uint64
+	padLeft       float64
+	padRight      float64
+	padTop        float64
+	padBottom     float64
 }
 
 // New constructs an empty Tilemap of width by height tiles sized tileWidth by tileHeight points.
@@ -880,6 +944,20 @@ func (m *Tilemap) nextFirstGID() (uint32, bool) {
 func (m *Tilemap) TilesetForGID(gid uint32) (*Tileset, uint32) {
 	id := gid & TileIDMask
 	if id == 0 {
+		return nil, 0
+	}
+	if len(m.Tilesets) == 1 {
+		ts := m.Tilesets[0]
+		if ts == nil {
+			return nil, 0
+		}
+		fg := ts.FirstGID
+		if fg == 0 {
+			fg = 1
+		}
+		if fg <= id {
+			return ts, id - fg
+		}
 		return nil, 0
 	}
 	var best *Tileset
@@ -1281,7 +1359,63 @@ func (m *Tilemap) DrawImageLayer(d *core.Drawing, layer *ImageLayer, cam *Camera
 	}
 }
 
+func mixPadSig(h, v uint64) uint64 {
+	h ^= v
+	h *= 0x100000001b3
+	return h
+}
+
 func (m *Tilemap) maxTilePadding() (extraLeft, extraRight, extraTop, extraBottom float64) {
+	n := len(m.Tilesets)
+	if n == 0 {
+		m.padValid = false
+		m.padFirstTS = nil
+		return 0, 0, 0, 0
+	}
+	if n == 1 {
+		ts := m.Tilesets[0]
+		if ts == nil {
+			return 0, 0, 0, 0
+		}
+		if len(ts.Frames) == 0 && len(ts.TileImages) == 0 && len(ts.TileAlternatives) == 0 {
+			if el := float64(-ts.TileOffsetX); el > 0 {
+				extraLeft = el
+			}
+			if er := float64(ts.TileWidth + ts.TileOffsetX - m.TileWidth); er > 0 {
+				extraRight = er
+			}
+			if et := float64(ts.TileHeight - m.TileHeight - ts.TileOffsetY); et > 0 {
+				extraTop = et
+			}
+			if eb := float64(ts.TileOffsetY); eb > 0 {
+				extraBottom = eb
+			}
+			return extraLeft, extraRight, extraTop, extraBottom
+		}
+	}
+
+	var sig uint64 = 0xcbf29ce484222325
+	sig = mixPadSig(sig, uint64(math.Float32bits(m.TileWidth)))
+	sig = mixPadSig(sig, uint64(math.Float32bits(m.TileHeight)))
+	sig = mixPadSig(sig, uint64(n))
+	for _, ts := range m.Tilesets {
+		if ts == nil {
+			sig = mixPadSig(sig, 0)
+			continue
+		}
+		sig = mixPadSig(sig, uint64(ts.FirstGID))
+		sig = mixPadSig(sig, uint64(math.Float32bits(ts.TileWidth)))
+		sig = mixPadSig(sig, uint64(math.Float32bits(ts.TileHeight)))
+		sig = mixPadSig(sig, uint64(math.Float32bits(ts.TileOffsetX)))
+		sig = mixPadSig(sig, uint64(math.Float32bits(ts.TileOffsetY)))
+		sig = mixPadSig(sig, uint64(len(ts.Frames)))
+		sig = mixPadSig(sig, uint64(len(ts.TileImages)))
+		sig = mixPadSig(sig, uint64(len(ts.TileAlternatives)))
+	}
+	if m.padValid && m.padSig == sig && m.padTilesetLen == n && m.padFirstTS == m.Tilesets[0] {
+		return m.padLeft, m.padRight, m.padTop, m.padBottom
+	}
+
 	consider := func(tw, th, ox, oy float32) {
 		if el := float64(-ox); el > extraLeft {
 			extraLeft = el
@@ -1333,6 +1467,14 @@ func (m *Tilemap) maxTilePadding() (extraLeft, extraRight, extraTop, extraBottom
 			}
 		}
 	}
+	m.padValid = true
+	m.padTilesetLen = n
+	m.padFirstTS = m.Tilesets[0]
+	m.padSig = sig
+	m.padLeft = extraLeft
+	m.padRight = extraRight
+	m.padTop = extraTop
+	m.padBottom = extraBottom
 	return extraLeft, extraRight, extraTop, extraBottom
 }
 
@@ -1347,7 +1489,7 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 	if layer.YSort {
 		m.syncDrawerStats()
 		m.ysortBuf = m.AppendYSortTiles(m.ysortBuf[:0], layer, cam)
-		SortYSortTiles(m.ysortBuf)
+		m.sortYSortBuf()
 		for i := range m.ysortBuf {
 			m.ysortDrawer.Push(d, &m.ysortBuf[i])
 		}
@@ -1408,6 +1550,67 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 
 	m.syncDrawerStats()
 	savedLayer := false
+	hasAlts := len(layer.alts) > 0
+	if m.atlasBatching && !hasAlts && !isTinted(layer.TintColor, layer.Tinted) && len(m.Tilesets) == 1 {
+		ts := m.Tilesets[0]
+		if ts != nil && len(ts.TileImages) == 0 && len(ts.Frames) == 0 && ts.Animations == nil && ts.Columns > 0 && ts.TileWidth > 0 && ts.TileHeight > 0 {
+			fg := ts.FirstGID
+			if fg == 0 {
+				fg = 1
+			}
+			cols := ts.Columns
+			tileCount := ts.TileCount
+			margin := ts.Margin
+			tw, th := ts.TileWidth, ts.TileHeight
+			stepSX := tw + ts.Spacing
+			stepSY := th + ts.Spacing
+			mapTW, mapTH := m.TileWidth, m.TileHeight
+			tsOffX, tsOffY := ts.TileOffsetX, ts.TileOffsetY
+			data := layer.Data
+			dataLen := len(data)
+			for row := minRow; row <= maxRow; row++ {
+				rowStart := row * lw
+				if rowStart >= dataLen {
+					break
+				}
+				colEnd := min(maxCol, dataLen-rowStart-1)
+				rowData := data[rowStart : rowStart+colEnd+1]
+				dstY := offY + float32(row+1)*mapTH - th + tsOffY
+				for col := minCol; col <= colEnd; col++ {
+					gid := rowData[col]
+					if gid == 0 {
+						continue
+					}
+					id := gid & TileIDMask
+					if id < fg {
+						continue
+					}
+					localID := id - fg
+					if tileCount > 0 && int(localID) >= tileCount {
+						continue
+					}
+					if layer.Opacity < 1 && !savedLayer {
+						d.Save().SetAlpha(layer.Opacity)
+						savedLayer = true
+					}
+					sx := margin + float32(int(localID)%cols)*stepSX
+					sy := margin + float32(int(localID)/cols)*stepSY
+					dstX := offX + float32(col)*mapTW + tsOffX
+					if flags := gid & FlipMask; flags != 0 {
+						m.queueLayerTile(d, layer.TintColor, layer.Tinted, ts, localID, sx, sy, tw, th, 0, 0, dstX, dstY, tw, th, flags)
+						continue
+					}
+					m.ysortDrawer.pushPlain(d, ts, sx, sy, tw, th, dstX, dstY)
+				}
+			}
+			m.ysortDrawer.Flush(d)
+			if savedLayer {
+				d.Restore()
+			}
+			return
+		}
+	}
+
 	for row := minRow; row <= maxRow; row++ {
 		rowStart := row * lw
 		for col := minCol; col <= maxCol; col++ {
@@ -1423,12 +1626,47 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 			if ts == nil {
 				continue
 			}
-			img, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSource(localID)
-			if !ok {
+			var alt int
+			if hasAlts {
+				alt = layer.AltAt(col, row)
+			}
+			flags, tint, tinted, _, texOX, texOY, vis := m.resolveCellRender(layer, ts, localID, gid, alt)
+			if !vis {
 				continue
 			}
-			flags, tint, tinted, _, texOX, texOY, vis := m.resolveCellRender(layer, ts, localID, gid, layer.AltAt(col, row))
-			if !vis {
+			if m.atlasBatching {
+				frameLocalID, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSourceRect(localID)
+				if !ok {
+					continue
+				}
+				if layer.Opacity < 1 && !savedLayer {
+					d.Save().SetAlpha(layer.Opacity)
+					savedLayer = true
+				}
+				dstX := offX + float32(col)*m.TileWidth + ts.TileOffsetX + texOX
+				dstY := offY + float32(row+1)*m.TileHeight - th + ts.TileOffsetY + texOY
+				m.ysortDrawer.Push(d, &YSortTile{
+					ts:           ts,
+					frameLocalID: frameLocalID,
+					sx:           sx,
+					sy:           sy,
+					sw:           sw,
+					sh:           sh,
+					ox:           ox,
+					oy:           oy,
+					dstX:         dstX,
+					dstY:         dstY,
+					tw:           tw,
+					th:           th,
+					opacity:      1,
+					tint:         tint,
+					tinted:       tinted,
+					flags:        flags,
+				})
+				continue
+			}
+			img, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSource(localID)
+			if !ok {
 				continue
 			}
 			if layer.Opacity < 1 && !savedLayer {
@@ -1437,12 +1675,8 @@ func (m *Tilemap) DrawLayer(d *core.Drawing, layer *TileLayer, cam *Camera) {
 			}
 			dstX := offX + float32(col)*m.TileWidth + ts.TileOffsetX + texOX
 			dstY := offY + float32(row+1)*m.TileHeight - th + ts.TileOffsetY + texOY
-			if m.atlasBatching {
-				m.queueLayerTile(d, tint, tinted, ts, localID, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
-			} else {
-				m.recordPlacedTile(tint, tinted, flags)
-				drawPlacedTile(d, img, tint, tinted, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
-			}
+			m.recordPlacedTile(tint, tinted, flags)
+			drawPlacedTile(d, img, tint, tinted, sx, sy, sw, sh, ox, oy, dstX, dstY, tw, th, flags)
 		}
 	}
 	if m.atlasBatching {

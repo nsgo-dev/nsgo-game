@@ -8,7 +8,8 @@ import (
 	"image"
 	"image/color"
 	"math"
-	"sort"
+	"runtime"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/random"
 	"github.com/nsgo-dev/game/pkg/resource"
@@ -29,6 +30,23 @@ var srgbToLinear = func() (t [256]float64) {
 	return t
 }()
 
+// linearToSRGBLUT maps bucket k = floor(l * 4096) to the exact 8-bit sRGB value
+// for l = k / 4096. Because 1/4096 (0.00024414) is strictly smaller than the
+// minimum gap between consecutive srgbToLinear entries (1/(255*12.92) ≈ 0.00030353),
+// every l in [k/4096, (k+1)/4096) maps to either linearToSRGBLUT[k] or
+// linearToSRGBLUT[k]+1, resolved with one exact distance comparison.
+var linearToSRGBLUT = func() (t [4096]uint8) {
+	c := 0
+	for k := range t {
+		l := float64(k) / 4096
+		for c < 255 && l-srgbToLinear[c] > srgbToLinear[c+1]-l {
+			c++
+		}
+		t[k] = uint8(c)
+	}
+	return t
+}()
+
 // fifthRoot returns x to the power 0.2, for x in (0, 1], through Newton's method on y^5 = x; srgbToLinear takes it of v*v, so v*v*fifthRoot(v*v) is v to the power 2.4.
 func fifthRoot(x float64) float64 {
 	y := math.Sqrt(x)
@@ -42,17 +60,17 @@ func fifthRoot(x float64) float64 {
 
 // linearToSRGB returns the 8-bit sRGB value whose linear-light value is nearest l; ties go to the darker value.
 func linearToSRGB(l float64) uint8 {
-	c := sort.SearchFloat64s(srgbToLinear[:], l)
-	if c == 0 {
+	if l <= 0 {
 		return 0
 	}
-	if c == len(srgbToLinear) {
+	if !(l < 1) {
 		return 255
 	}
-	if l-srgbToLinear[c-1] <= srgbToLinear[c]-l {
-		return uint8(c - 1)
+	c := linearToSRGBLUT[int(l*4096)]
+	if c < 255 && l-srgbToLinear[c] > srgbToLinear[c+1]-l {
+		return c + 1
 	}
-	return uint8(c)
+	return c
 }
 
 // mix returns a*(1-f) + b*f with each product rounded on its own.
@@ -71,11 +89,10 @@ func ramp(stops []color.NRGBA, t float64) color.NRGBA {
 	}
 	f := pos - float64(i)
 	a, b := stops[i], stops[i+1]
-	ch := func(x, y uint8) uint8 { return linearToSRGB(mix(srgbToLinear[x], srgbToLinear[y], f)) }
 	return color.NRGBA{
-		R: ch(a.R, b.R),
-		G: ch(a.G, b.G),
-		B: ch(a.B, b.B),
+		R: linearToSRGB(mix(srgbToLinear[a.R], srgbToLinear[b.R], f)),
+		G: linearToSRGB(mix(srgbToLinear[a.G], srgbToLinear[b.G], f)),
+		B: linearToSRGB(mix(srgbToLinear[a.B], srgbToLinear[b.B], f)),
 		A: uint8(mix(float64(a.A), float64(b.A), f) + 0.5),
 	}
 }
@@ -96,43 +113,155 @@ func Generate(p resource.ProceduralTexture) (*image.NRGBA, error) {
 	}
 	size := p.Size
 	out := image.NewNRGBA(image.Rect(0, 0, size, size))
+	stride := out.Stride
 	switch p.Kind {
 	case "checker":
 		cell := size / int(p.Scale)
-		for y := range size {
+		row0 := out.Pix[0:stride]
+		for x := range size {
+			c := stops[(x/cell)%2]
+			off := x * 4
+			row0[off] = c.R
+			row0[off+1] = c.G
+			row0[off+2] = c.B
+			row0[off+3] = c.A
+		}
+		var row1 []byte
+		if cell < size {
+			row1 = out.Pix[cell*stride : (cell+1)*stride]
 			for x := range size {
-				out.SetNRGBA(x, y, stops[(x/cell+y/cell)%2])
+				c := stops[(x/cell+1)%2]
+				off := x * 4
+				row1[off] = c.R
+				row1[off+1] = c.G
+				row1[off+2] = c.B
+				row1[off+3] = c.A
 			}
 		}
+		for y := 1; y < size; y++ {
+			if y == cell {
+				continue
+			}
+			dst := out.Pix[y*stride : (y+1)*stride]
+			if (y/cell)%2 == 0 {
+				copy(dst, row0)
+			} else {
+				copy(dst, row1)
+			}
+		}
+
 	case "gradient":
-		half := float64(size) / 2
-		for y := range size {
+		switch p.Direction {
+		case "horizontal":
+			row0 := out.Pix[0:stride]
+			denom := float64(size - 1)
 			for x := range size {
-				var t float64
-				switch p.Direction {
-				case "horizontal":
-					t = float64(x) / float64(size-1)
-				case "vertical":
-					t = float64(y) / float64(size-1)
-				case "radial":
-					dx, dy := float64(x)+0.5-half, float64(y)+0.5-half
-					t = min(math.Sqrt(float64(dx*dx)+float64(dy*dy))/half, 1)
+				c := ramp(stops, float64(x)/denom)
+				off := x * 4
+				row0[off] = c.R
+				row0[off+1] = c.G
+				row0[off+2] = c.B
+				row0[off+3] = c.A
+			}
+			for y := 1; y < size; y++ {
+				copy(out.Pix[y*stride:(y+1)*stride], row0)
+			}
+
+		case "vertical":
+			denom := float64(size - 1)
+			for y := range size {
+				c := ramp(stops, float64(y)/denom)
+				row := out.Pix[y*stride : (y+1)*stride]
+				row[0], row[1], row[2], row[3] = c.R, c.G, c.B, c.A
+				for filled := 4; filled < stride; filled *= 2 {
+					copy(row[filled:], row[:filled])
 				}
-				out.SetNRGBA(x, y, ramp(stops, t))
+			}
+
+		case "radial":
+			half := float64(size) / 2
+			if size%2 == 0 {
+				halfInt := size / 2
+				for y := range halfInt {
+					dy := float64(y) + 0.5 - half
+					dy2 := float64(dy * dy)
+					rowTop := out.Pix[y*stride : (y+1)*stride]
+					for x := range halfInt {
+						dx := float64(x) + 0.5 - half
+						t := min(math.Sqrt(float64(dx*dx)+dy2)/half, 1)
+						c := ramp(stops, t)
+						offL := x * 4
+						rowTop[offL] = c.R
+						rowTop[offL+1] = c.G
+						rowTop[offL+2] = c.B
+						rowTop[offL+3] = c.A
+						offR := (size - 1 - x) * 4
+						rowTop[offR] = c.R
+						rowTop[offR+1] = c.G
+						rowTop[offR+2] = c.B
+						rowTop[offR+3] = c.A
+					}
+					copy(out.Pix[(size-1-y)*stride:(size-y)*stride], rowTop)
+				}
+			} else {
+				for y := range size {
+					dy := float64(y) + 0.5 - half
+					dy2 := float64(dy * dy)
+					row := out.Pix[y*stride : (y+1)*stride]
+					for x := range size {
+						dx := float64(x) + 0.5 - half
+						t := min(math.Sqrt(float64(dx*dx)+dy2)/half, 1)
+						c := ramp(stops, t)
+						off := x * 4
+						row[off] = c.R
+						row[off+1] = c.G
+						row[off+2] = c.B
+						row[off+3] = c.A
+					}
+				}
 			}
 		}
+
 	case "noise":
 		n := random.NewNoise(p.Seed)
 		cfg := random.FractalConfig{Octaves: p.Octaves}
 		period := p.Scale
-		for y := range size {
-			v := float64(y) / float64(size)
-			sy := float64(v*period) + latticeOffsetY
-			for x := range size {
-				u := float64(x) / float64(size)
-				sx := float64(u*period) + latticeOffsetX
-				out.SetNRGBA(x, y, ramp(stops, tileableFBM(n, cfg, sx, sy, u, v, period)))
+		sizeF := float64(size)
+		renderRows := func(yStart, yEnd int) {
+			for y := yStart; y < yEnd; y++ {
+				v := float64(y) / sizeF
+				sy := float64(v*period) + latticeOffsetY
+				row := out.Pix[y*stride : (y+1)*stride]
+				for x := range size {
+					u := float64(x) / sizeF
+					sx := float64(u*period) + latticeOffsetX
+					c := ramp(stops, tileableFBM(n, cfg, sx, sy, u, v, period))
+					off := x * 4
+					row[off] = c.R
+					row[off+1] = c.G
+					row[off+2] = c.B
+					row[off+3] = c.A
+				}
 			}
+		}
+		workers := runtime.GOMAXPROCS(0)
+		if size >= 128 && workers > 1 {
+			if workers > size {
+				workers = size
+			}
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for w := range workers {
+				yStart := w * size / workers
+				yEnd := (w + 1) * size / workers
+				go func() {
+					defer wg.Done()
+					renderRows(yStart, yEnd)
+				}()
+			}
+			wg.Wait()
+		} else {
+			renderRows(0, size)
 		}
 	}
 	return out, nil

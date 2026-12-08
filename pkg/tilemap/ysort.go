@@ -87,14 +87,162 @@ func (t *YSortTile) imageSource() core.ImageSource {
 	return img
 }
 
+type ysortRadixKey struct {
+	keyBits uint32
+	idx     uint32
+}
+
+type ysortSortKey struct {
+	z       int
+	keyBits uint32
+	idx     uint32
+}
+
+func float32SortBits(f float32) uint32 {
+	if f != f {
+		return 0
+	}
+	if f == 0 {
+		f = 0
+	}
+	b := math.Float32bits(f)
+	if int32(b) < 0 {
+		return ^b
+	}
+	return b ^ 0x80000000
+}
+
 // SortYSortTiles sorts tiles in stable ascending Z then SortY order without allocating.
 func SortYSortTiles(tiles []YSortTile) {
+	n := len(tiles)
+	if n <= 1 {
+		return
+	}
+	sorted := true
+	prevZ := tiles[0].Z
+	prevBits := float32SortBits(tiles[0].SortY)
+	for i := 1; i < n; i++ {
+		z := tiles[i].Z
+		b := float32SortBits(tiles[i].SortY)
+		if z < prevZ || (z == prevZ && b < prevBits) {
+			sorted = false
+			break
+		}
+		prevZ, prevBits = z, b
+	}
+	if sorted {
+		return
+	}
 	slices.SortStableFunc(tiles, func(a, b YSortTile) int {
 		if c := cmp.Compare(a.Z, b.Z); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.SortY, b.SortY)
 	})
+}
+
+func (m *Tilemap) sortYSortBuf() {
+	tiles := m.ysortBuf
+	n := len(tiles)
+	if n <= 1 {
+		return
+	}
+	sorted := true
+	uniformZ := true
+	z0 := tiles[0].Z
+	prevZ := z0
+	prevBits := float32SortBits(tiles[0].SortY)
+	for i := 1; i < n; i++ {
+		z := tiles[i].Z
+		b := float32SortBits(tiles[i].SortY)
+		if z != z0 {
+			uniformZ = false
+		}
+		if sorted && (z < prevZ || (z == prevZ && b < prevBits)) {
+			sorted = false
+		}
+		prevZ, prevBits = z, b
+	}
+	if sorted {
+		return
+	}
+	m.ysortAux = append(m.ysortAux[:0], tiles...)
+	src := m.ysortAux
+
+	if uniformZ && n >= 64 {
+		if cap(m.ysortRadixA) < n {
+			m.ysortRadixA = make([]ysortRadixKey, n)
+		}
+		a := m.ysortRadixA[:n]
+		if cap(m.ysortRadixB) < n {
+			m.ysortRadixB = make([]ysortRadixKey, n)
+		}
+		b := m.ysortRadixB[:n]
+
+		var counts0, counts1, counts2, counts3 [256]int
+		for i := range n {
+			k := float32SortBits(src[i].SortY)
+			a[i] = ysortRadixKey{keyBits: k, idx: uint32(i)}
+			counts0[k&0xff]++
+			counts1[(k>>8)&0xff]++
+			counts2[(k>>16)&0xff]++
+			counts3[k>>24]++
+		}
+		cur, nxt := a, b
+		pass := func(counts *[256]int, shift uint) {
+			if counts[(cur[0].keyBits>>shift)&0xff] == n {
+				return
+			}
+			sum := 0
+			for i := range 256 {
+				c := counts[i]
+				counts[i] = sum
+				sum += c
+			}
+			for i := range n {
+				v := cur[i]
+				bucket := (v.keyBits >> shift) & 0xff
+				pos := counts[bucket]
+				counts[bucket] = pos + 1
+				nxt[pos] = v
+			}
+			cur, nxt = nxt, cur
+		}
+		pass(&counts0, 0)
+		pass(&counts1, 8)
+		pass(&counts2, 16)
+		pass(&counts3, 24)
+
+		for i := range n {
+			tiles[i] = src[cur[i].idx]
+		}
+		clear(src)
+		m.ysortAux = src[:0]
+		return
+	}
+
+	if cap(m.ysortSortKeys) < n {
+		m.ysortSortKeys = make([]ysortSortKey, n)
+	}
+	keys := m.ysortSortKeys[:n]
+	for i := range n {
+		keys[i] = ysortSortKey{
+			z:       src[i].Z,
+			keyBits: float32SortBits(src[i].SortY),
+			idx:     uint32(i),
+		}
+	}
+	slices.SortStableFunc(keys, func(a, b ysortSortKey) int {
+		if c := cmp.Compare(a.z, b.z); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.keyBits, b.keyBits)
+	})
+	for i := range n {
+		tiles[i] = src[keys[i].idx]
+	}
+	clear(src)
+	m.ysortAux = src[:0]
 }
 
 // YSortDrawer batches consecutive unflipped YSortTile values sharing the same tileset and
@@ -108,6 +256,45 @@ type YSortDrawer struct {
 	lone    YSortTile
 	rects   []core.Bounds
 	xforms  []core.RSXform
+}
+
+// pushPlain queues an unflipped, untinted, full-opacity tile from a non-TileImages tileset directly.
+func (dr *YSortDrawer) pushPlain(d *core.Drawing, ts *Tileset, sx, sy, sw, sh, dstX, dstY float32) {
+	if len(dr.rects) > 0 {
+		if dr.ts != ts {
+			dr.recordBreak(sprite.BreakImageChange)
+			dr.Flush(d)
+		} else if dr.opacity != 1 {
+			dr.recordBreak(sprite.BreakAlphaChange)
+			dr.Flush(d)
+		}
+	}
+	if len(dr.rects) == 0 {
+		dr.ts = ts
+		dr.opacity = 1
+		dr.lone = YSortTile{
+			ts:      ts,
+			sx:      sx,
+			sy:      sy,
+			sw:      sw,
+			sh:      sh,
+			dstX:    dstX,
+			dstY:    dstY,
+			tw:      sw,
+			th:      sh,
+			opacity: 1,
+		}
+	}
+	dr.rects = append(dr.rects, core.Bounds{
+		Origin: core.Point{X: core.Points(sx), Y: core.Points(sy)},
+		Size:   core.Size{Width: core.Points(sw), Height: core.Points(sh)},
+	})
+	dr.xforms = append(dr.xforms, core.RSXform{
+		SCos: 1,
+		SSin: 0,
+		TX:   dstX,
+		TY:   dstY,
+	})
 }
 
 // Push queues tile t into d, flushing any incompatible run first.
@@ -418,13 +605,7 @@ func (m *Tilemap) AppendYSortTiles(dst []YSortTile, layer *TileLayer, cam *Camer
 		if ts == nil {
 			return
 		}
-		frameLocalID := localID
-		if ts.Animations != nil {
-			if anim, found := ts.Animations[localID]; found && anim != nil && len(anim.Frames) > 0 {
-				frameLocalID = anim.CurrentTileID()
-			}
-		}
-		_, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSource(localID)
+		frameLocalID, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSourceRect(localID)
 		if !ok {
 			return
 		}

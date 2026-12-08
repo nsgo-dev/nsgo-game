@@ -85,6 +85,54 @@ func TestLayerBuildDrawEntriesYSort100x100ZeroAllocs(t *testing.T) {
 	}
 }
 
+func TestLayerBuildDrawEntriesOtherModesZeroAllocsAndSpriteBatching(t *testing.T) {
+	atlas := &sprite.Atlas{
+		Image: core.ImageSource{URI: "asset:hero.png"},
+		Frames: map[string]sprite.Frame{
+			"hero": {X: 0, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
+		},
+	}
+	sprites := make([]*sprite.Sprite, 16)
+	for i := range sprites {
+		sp := sprite.NewSprite(atlas.Frames["hero"])
+		sp.X = float32(i * 16)
+		sp.Y = float32((15 - i) * 10)
+		sprites[i] = &sp
+	}
+	batch := &sprite.Batch{Atlas: atlas, Sprites: sprites}
+
+	for _, mode := range []SortMode{SortNone, SortY, SortCustom} {
+		layer := NewLayer("l", SpaceScreen, 0)
+		layer.DepthSort = mode
+		layer.AddBatch(batch)
+		if mode == SortY {
+			layer.SortKey = func(it Item) float32 { return float32(it.Z) }
+		}
+		if mode == SortCustom {
+			layer.SpriteSortKey = func(sp *sprite.Sprite) float32 { return sp.Y }
+		}
+		layer.entries = layer.buildDrawEntries(layer.entries, nil, true)
+		clear(layer.entries)
+		allocs := testing.AllocsPerRun(50, func() {
+			layer.entries = layer.buildDrawEntries(layer.entries, nil, true)
+			clear(layer.entries)
+		})
+		if allocs != 0 {
+			t.Fatalf("mode %v buildDrawEntries allocated %v times/frame, want 0", mode, allocs)
+		}
+	}
+
+	// Verify consecutive Y-sorted sprites sharing the same atlas batch into a single DrawAtlas op.
+	layer := NewLayer("ysort-sprites", SpaceScreen, 0)
+	layer.DepthSort = SortY
+	layer.AddBatch(batch)
+	var d core.Drawing
+	layer.draw(&d, nil)
+	if len(d.Ops) != 1 || d.Ops[0].Kind != core.DrawAtlas || len(d.AtlasSprites(&d.Ops[0])) != len(sprites) {
+		t.Fatalf("expected 1 DrawAtlas with %d sprites, got %d ops (first kind=%v)", len(sprites), len(d.Ops), d.Ops[0].Kind)
+	}
+}
+
 func BenchmarkSceneYSortBuild100x100(b *testing.B) {
 	const size = 100
 	ts := tilemap.NewGridTileset(1, core.ImageSource{URI: "asset:t.png"}, 16, 32, 8, 64)

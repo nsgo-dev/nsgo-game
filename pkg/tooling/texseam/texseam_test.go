@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"math"
 	"testing"
 )
 
@@ -166,5 +167,208 @@ func TestScaleKeepsWrapSeamAndIsDeterministic(t *testing.T) {
 	}
 	if got := Scale(tile, 8, 2, Clamp).Bounds(); got != image.Rect(0, 0, 8, 2) {
 		t.Fatalf("clamp scale bounds = %v, want 8x2", got)
+	}
+}
+
+// genericImage wraps an image.Image so type assertions for fast paths miss,
+// letting tests verify bit-for-bit parity between fast paths and the generic path.
+type genericImage struct{ image.Image }
+
+func boxBlurReference(src *image.Gray, radius int, mode SampleMode) *image.Gray {
+	b := src.Bounds()
+	out := image.NewGray(b)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			var sum, n int
+			for yy := y - radius; yy <= y+radius; yy++ {
+				for xx := x - radius; xx <= x+radius; xx++ {
+					cx, cy := samplePoint(b, xx, yy, mode)
+					sum += int(src.GrayAt(cx, cy).Y)
+					n++
+				}
+			}
+			out.SetGray(x, y, color.Gray{Y: uint8(sum / n)})
+		}
+	}
+	return out
+}
+
+func TestBoxBlurExactParity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		rect   image.Rectangle
+		radius int
+	}{
+		{"small_radius_lt_dim", image.Rect(0, 0, 17, 13), 3},
+		{"radius_gt_dim", image.Rect(0, 0, 5, 4), 7},
+		{"1x1", image.Rect(0, 0, 1, 1), 3},
+		{"nonzero_origin", image.Rect(4, 7, 19, 20), 4},
+	} {
+		src := image.NewGray(tc.rect)
+		for y := tc.rect.Min.Y; y < tc.rect.Max.Y; y++ {
+			for x := tc.rect.Min.X; x < tc.rect.Max.X; x++ {
+				src.SetGray(x, y, color.Gray{Y: uint8((x*37 + y*53 + 11) & 0xff)})
+			}
+		}
+		for _, mode := range []SampleMode{Wrap, Clamp} {
+			got := Height(src, tc.radius, mode)
+			want := boxBlurReference(src, tc.radius, mode)
+			if !bytes.Equal(got.Pix, want.Pix) {
+				t.Fatalf("%s mode=%d: boxBlur mismatch", tc.name, mode)
+			}
+		}
+	}
+}
+
+func TestFastPathsMatchGenericImage(t *testing.T) {
+	rgba := image.NewRGBA(image.Rect(3, 5, 20, 19))
+	nrgba := image.NewNRGBA(image.Rect(3, 5, 20, 19))
+	gray := image.NewGray(image.Rect(3, 5, 20, 19))
+	for y := 5; y < 19; y++ {
+		for x := 3; x < 20; x++ {
+			r := uint8((x*17 + y*29) & 0xff)
+			g := uint8((x*31 + y*7) & 0xff)
+			b := uint8((x*13 + y*41) & 0xff)
+			a := uint8(255)
+			if (x+y)%3 == 0 {
+				a = uint8((x*19 + y*23) & 0xff)
+			}
+			nrgba.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: a})
+			rgba.SetRGBA(x, y, color.RGBAModel.Convert(color.NRGBA{R: r, G: g, B: b, A: a}).(color.RGBA))
+			gray.SetGray(x, y, color.Gray{Y: uint8((x*11 + y*37) & 0xff)})
+		}
+	}
+
+	imgs := []struct {
+		name string
+		img  image.Image
+	}{
+		{"RGBA", rgba},
+		{"NRGBA", nrgba},
+		{"Gray", gray},
+	}
+
+	for _, tc := range imgs {
+		t.Run(tc.name, func(t *testing.T) {
+			gen := genericImage{tc.img}
+
+			// CheckWithThreshold
+			rFast := CheckWithThreshold(tc.img, DefaultThreshold)
+			rGen := CheckWithThreshold(gen, DefaultThreshold)
+			if rFast.Pass != rGen.Pass ||
+				math.Abs(rFast.WrapXRatio-rGen.WrapXRatio) > 1e-12 ||
+				math.Abs(rFast.WrapYRatio-rGen.WrapYRatio) > 1e-12 ||
+				math.Abs(rFast.InteriorX-rGen.InteriorX) > 1e-12 ||
+				math.Abs(rFast.InteriorY-rGen.InteriorY) > 1e-12 {
+				t.Fatalf("CheckWithThreshold mismatch: fast=%+v gen=%+v", rFast, rGen)
+			}
+
+			// Height (blur=0 and blur=3)
+			for _, blur := range []int{0, 3} {
+				for _, mode := range []SampleMode{Wrap, Clamp} {
+					if !bytes.Equal(Height(tc.img, blur, mode).Pix, Height(gen, blur, mode).Pix) {
+						t.Fatalf("Height(blur=%d, mode=%d) mismatch", blur, mode)
+					}
+				}
+			}
+
+			// Normal
+			for _, mode := range []SampleMode{Wrap, Clamp} {
+				for _, green := range []GreenAxis{GreenDown, GreenUp} {
+					if !bytes.Equal(Normal(tc.img, 1.7, mode, green).Pix, Normal(gen, 1.7, mode, green).Pix) {
+						t.Fatalf("Normal(mode=%d, green=%d) mismatch", mode, green)
+					}
+				}
+			}
+
+			// Roughness
+			if !bytes.Equal(Roughness(tc.img, 1.3).Pix, Roughness(gen, 1.3).Pix) {
+				t.Fatalf("Roughness mismatch")
+			}
+
+			// Scale (shrink, enlarge, same-size)
+			for _, sz := range [][2]int{{9, 7}, {31, 25}, {17, 14}} {
+				for _, mode := range []SampleMode{Wrap, Clamp} {
+					if !bytes.Equal(Scale(tc.img, sz[0], sz[1], mode).Pix, Scale(gen, sz[0], sz[1], mode).Pix) {
+						t.Fatalf("Scale(%dx%d, mode=%d) mismatch", sz[0], sz[1], mode)
+					}
+				}
+			}
+
+			// cloneRGBA via Fix
+			if !bytes.Equal(Fix(tc.img, FixOptions{Band: 2}).Pix, Fix(gen, FixOptions{Band: 2}).Pix) {
+				t.Fatalf("Fix mismatch")
+			}
+		})
+	}
+}
+
+func benchRGBA(w, h int) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8((x*7 + y*13) & 0xff),
+				G: uint8((x*11 + y*5) & 0xff),
+				B: uint8((x*3 + y*19) & 0xff),
+				A: 255,
+			})
+		}
+	}
+	return img
+}
+
+func benchGray(w, h int) *image.Gray {
+	img := image.NewGray(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetGray(x, y, color.Gray{Y: uint8((x*7 + y*13) & 0xff)})
+		}
+	}
+	return img
+}
+
+func BenchmarkHeightBlur(b *testing.B) {
+	img := benchRGBA(256, 256)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = Height(img, 8, Wrap)
+	}
+}
+
+func BenchmarkNormal(b *testing.B) {
+	img := benchGray(256, 256)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = Normal(img, 1.5, Wrap, GreenDown)
+	}
+}
+
+func BenchmarkRoughness(b *testing.B) {
+	img := benchGray(256, 256)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = Roughness(img, 1.2)
+	}
+}
+
+func BenchmarkScale(b *testing.B) {
+	img := benchRGBA(256, 256)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = Scale(img, 128, 128, Wrap)
+	}
+}
+
+func BenchmarkCheckWithThreshold(b *testing.B) {
+	img := benchRGBA(256, 256)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = CheckWithThreshold(img, DefaultThreshold)
 	}
 }

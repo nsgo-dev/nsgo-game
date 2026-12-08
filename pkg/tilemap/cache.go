@@ -145,7 +145,7 @@ func (m *Tilemap) CacheStaticChunk(layerIndex int, coord ChunkCoord, images map[
 		z          int
 	}
 
-	var tiles []bakedTile
+	tiles := make([]bakedTile, 0, ch.nonEmpty)
 	hasNonZeroZ := false
 	hasBounds := false
 	var minX, minY, maxX, maxY float64
@@ -366,7 +366,7 @@ func (m *Tilemap) CacheStaticLayer(layerIndex int, images map[string]image.Image
 		z          int
 	}
 
-	var tiles []bakedTile
+	tiles := make([]bakedTile, 0, min(lw*lh, len(layer.Data)))
 	hasNonZeroZ := false
 	visitCell := func(col, row int) error {
 		idx := row*lw + col
@@ -563,6 +563,52 @@ func resolveTilesetImage(ts *Tileset, imgSrc core.ImageSource, images map[string
 	return nil
 }
 
+// blendPixelOver blends premultiplied 16-bit source (sr, sg, sb, sa) over dstPix[di:di+4] using Porter-Duff Over.
+func blendPixelOver(dstPix []uint8, di int, sr, sg, sb, sa uint32) {
+	if sa == 0xffff {
+		dstPix[di+0] = uint8(sr >> 8)
+		dstPix[di+1] = uint8(sg >> 8)
+		dstPix[di+2] = uint8(sb >> 8)
+		dstPix[di+3] = 255
+		return
+	}
+	if dstPix[di+3] == 0 && dstPix[di+0] == 0 && dstPix[di+1] == 0 && dstPix[di+2] == 0 {
+		dstPix[di+0] = uint8(min(sr, 0xffff) >> 8)
+		dstPix[di+1] = uint8(min(sg, 0xffff) >> 8)
+		dstPix[di+2] = uint8(min(sb, 0xffff) >> 8)
+		dstPix[di+3] = uint8(min(sa, 0xffff) >> 8)
+		return
+	}
+	invA := 0xffff - sa
+	dr := uint32(dstPix[di+0]) * 0x101
+	dg := uint32(dstPix[di+1]) * 0x101
+	db := uint32(dstPix[di+2]) * 0x101
+	da := uint32(dstPix[di+3]) * 0x101
+
+	or := sr + (dr*invA+0x7fff)/0xffff
+	og := sg + (dg*invA+0x7fff)/0xffff
+	ob := sb + (db*invA+0x7fff)/0xffff
+	oa := sa + (da*invA+0x7fff)/0xffff
+
+	dstPix[di+0] = uint8(min(or, 0xffff) >> 8)
+	dstPix[di+1] = uint8(min(og, 0xffff) >> 8)
+	dstPix[di+2] = uint8(min(ob, 0xffff) >> 8)
+	dstPix[di+3] = uint8(min(oa, 0xffff) >> 8)
+}
+
+func applyHoistedTint16(sr, sg, sb, sa, tr, tg, tb, ta uint32) (uint32, uint32, uint32, uint32) {
+	sr = (sr*tr + 127) / 255
+	sg = (sg*tg + 127) / 255
+	sb = (sb*tb + 127) / 255
+	if ta < 255 {
+		sr = (sr*ta + 127) / 255
+		sg = (sg*ta + 127) / 255
+		sb = (sb*ta + 127) / 255
+		sa = (sa*ta + 127) / 255
+	}
+	return sr, sg, sb, sa
+}
+
 // blitTileRGBA composites one tile (with optional Tiled flip/diagonal bits and alternative tint) onto premultiplied dst using Porter-Duff Over.
 func blitTileRGBA(dst *image.RGBA, src image.Image, sx, sy, sw, sh, ox, oy, dx, dy, tw, th int, flags uint32, tint core.Color, tinted bool) {
 	if sw <= 0 || sh <= 0 {
@@ -574,71 +620,291 @@ func blitTileRGBA(dst *image.RGBA, src image.Image, sx, sy, sw, sh, ox, oy, dx, 
 	if th <= 0 {
 		th = sh
 	}
+
+	hasTint := isTinted(tint, tinted)
+	var tr, tg, tb, ta uint32
+	if hasTint {
+		tr = uint32(tint >> 24 & 0xff)
+		tg = uint32(tint >> 16 & 0xff)
+		tb = uint32(tint >> 8 & 0xff)
+		ta = uint32(tint & 0xff)
+		if ta == 0 {
+			return
+		}
+	}
+
 	srcBounds := src.Bounds()
 	dstBounds := dst.Bounds()
 
-	for py := range sh {
-		srcY := srcBounds.Min.Y + sy + py
-		if srcY < srcBounds.Min.Y || srcY >= srcBounds.Max.Y {
-			continue
+	// Clip local (px, py) in [0, sw) x [0, sh) against srcBounds.
+	px0 := max(0, -sx)
+	px1 := min(sw, srcBounds.Dx()-sx)
+	py0 := max(0, -sy)
+	py1 := min(sh, srcBounds.Dy()-sy)
+	if px0 >= px1 || py0 >= py1 {
+		return
+	}
+
+	// Hoist flip flags and clip (px, py) against dstBounds so inner loops need zero bounds checks.
+	flipD := flags&FlipDiagonal != 0
+	flipH := flags&FlipHorizontal != 0
+	flipV := flags&FlipVertical != 0
+
+	var baseX, stepX, baseY, stepY int
+	if !flipD {
+		if !flipH {
+			baseX, stepX = dx+ox, 1
+			px0 = max(px0, dstBounds.Min.X-baseX)
+			px1 = min(px1, dstBounds.Max.X-baseX)
+		} else {
+			baseX, stepX = dx+tw-1-ox, -1
+			px0 = max(px0, baseX-dstBounds.Max.X+1)
+			px1 = min(px1, baseX-dstBounds.Min.X+1)
 		}
-		for px := range sw {
-			srcX := srcBounds.Min.X + sx + px
-			if srcX < srcBounds.Min.X || srcX >= srcBounds.Max.X {
-				continue
+		if !flipV {
+			baseY, stepY = dy+oy, 1
+			py0 = max(py0, dstBounds.Min.Y-baseY)
+			py1 = min(py1, dstBounds.Max.Y-baseY)
+		} else {
+			baseY, stepY = dy+th-1-oy, -1
+			py0 = max(py0, baseY-dstBounds.Max.Y+1)
+			py1 = min(py1, baseY-dstBounds.Min.Y+1)
+		}
+	} else {
+		if !flipH {
+			baseX, stepX = dx+oy, 1
+			py0 = max(py0, dstBounds.Min.X-baseX)
+			py1 = min(py1, dstBounds.Max.X-baseX)
+		} else {
+			baseX, stepX = dx+th-1-oy, -1
+			py0 = max(py0, baseX-dstBounds.Max.X+1)
+			py1 = min(py1, baseX-dstBounds.Min.X+1)
+		}
+		if !flipV {
+			baseY, stepY = dy+ox, 1
+			px0 = max(px0, dstBounds.Min.Y-baseY)
+			px1 = min(px1, dstBounds.Max.Y-baseY)
+		} else {
+			baseY, stepY = dy+tw-1-ox, -1
+			px0 = max(px0, baseY-dstBounds.Max.Y+1)
+			px1 = min(px1, baseY-dstBounds.Min.Y+1)
+		}
+	}
+	if px0 >= px1 || py0 >= py1 {
+		return
+	}
+
+	var dstRowOff, dstStepX, dstStepY int
+	if !flipD {
+		dstRowOff = dst.PixOffset(baseX+stepX*px0, baseY+stepY*py0)
+		dstStepX = stepX * 4
+		dstStepY = stepY * dst.Stride
+	} else {
+		dstRowOff = dst.PixOffset(baseX+stepX*py0, baseY+stepY*px0)
+		dstStepX = stepY * dst.Stride
+		dstStepY = stepX * 4
+	}
+
+	width := px1 - px0
+	height := py1 - py0
+	dstPix := dst.Pix
+
+	switch s := src.(type) {
+	case *image.RGBA:
+		srcPix := s.Pix
+		srcStride := s.Stride
+		srcRowOff := s.PixOffset(srcBounds.Min.X+sx+px0, srcBounds.Min.Y+sy+py0)
+		if !hasTint {
+			if dstStepX == 4 {
+				rowBytes := width * 4
+				for range height {
+					sRow := srcPix[srcRowOff : srcRowOff+rowBytes]
+					dRow := dstPix[dstRowOff : dstRowOff+rowBytes]
+					for off := 0; off < rowBytes; off += 4 {
+						sa8 := sRow[off+3]
+						if sa8 == 0 {
+							continue
+						}
+						if sa8 == 255 {
+							dRow[off+0] = sRow[off+0]
+							dRow[off+1] = sRow[off+1]
+							dRow[off+2] = sRow[off+2]
+							dRow[off+3] = 255
+							continue
+						}
+						sr := uint32(sRow[off+0]) * 0x101
+						sg := uint32(sRow[off+1]) * 0x101
+						sb := uint32(sRow[off+2]) * 0x101
+						sa := uint32(sa8) * 0x101
+						blendPixelOver(dRow, off, sr, sg, sb, sa)
+					}
+					srcRowOff += srcStride
+					dstRowOff += dstStepY
+				}
+				return
 			}
+			for range height {
+				si := srcRowOff
+				di := dstRowOff
+				for range width {
+					sa8 := srcPix[si+3]
+					if sa8 == 255 {
+						dstPix[di+0] = srcPix[si+0]
+						dstPix[di+1] = srcPix[si+1]
+						dstPix[di+2] = srcPix[si+2]
+						dstPix[di+3] = 255
+					} else if sa8 != 0 {
+						sr := uint32(srcPix[si+0]) * 0x101
+						sg := uint32(srcPix[si+1]) * 0x101
+						sb := uint32(srcPix[si+2]) * 0x101
+						sa := uint32(sa8) * 0x101
+						blendPixelOver(dstPix, di, sr, sg, sb, sa)
+					}
+					si += 4
+					di += dstStepX
+				}
+				srcRowOff += srcStride
+				dstRowOff += dstStepY
+			}
+			return
+		}
+		for range height {
+			si := srcRowOff
+			di := dstRowOff
+			for range width {
+				sa8 := srcPix[si+3]
+				if sa8 != 0 {
+					sr := uint32(srcPix[si+0]) * 0x101
+					sg := uint32(srcPix[si+1]) * 0x101
+					sb := uint32(srcPix[si+2]) * 0x101
+					sa := uint32(sa8) * 0x101
+					sr, sg, sb, sa = applyHoistedTint16(sr, sg, sb, sa, tr, tg, tb, ta)
+					if sa != 0 {
+						blendPixelOver(dstPix, di, sr, sg, sb, sa)
+					}
+				}
+				si += 4
+				di += dstStepX
+			}
+			srcRowOff += srcStride
+			dstRowOff += dstStepY
+		}
+		return
+
+	case *image.NRGBA:
+		srcPix := s.Pix
+		srcStride := s.Stride
+		srcRowOff := s.PixOffset(srcBounds.Min.X+sx+px0, srcBounds.Min.Y+sy+py0)
+		if !hasTint {
+			if dstStepX == 4 {
+				rowBytes := width * 4
+				for range height {
+					sRow := srcPix[srcRowOff : srcRowOff+rowBytes]
+					dRow := dstPix[dstRowOff : dstRowOff+rowBytes]
+					for off := 0; off < rowBytes; off += 4 {
+						sa8 := sRow[off+3]
+						if sa8 == 0 {
+							continue
+						}
+						if sa8 == 255 {
+							dRow[off+0] = sRow[off+0]
+							dRow[off+1] = sRow[off+1]
+							dRow[off+2] = sRow[off+2]
+							dRow[off+3] = 255
+							continue
+						}
+						a32 := uint32(sa8)
+						sr := (uint32(sRow[off+0]) * 0x101 * a32) / 0xff
+						sg := (uint32(sRow[off+1]) * 0x101 * a32) / 0xff
+						sb := (uint32(sRow[off+2]) * 0x101 * a32) / 0xff
+						sa := a32 * 0x101
+						blendPixelOver(dRow, off, sr, sg, sb, sa)
+					}
+					srcRowOff += srcStride
+					dstRowOff += dstStepY
+				}
+				return
+			}
+			for range height {
+				si := srcRowOff
+				di := dstRowOff
+				for range width {
+					sa8 := srcPix[si+3]
+					if sa8 == 255 {
+						dstPix[di+0] = srcPix[si+0]
+						dstPix[di+1] = srcPix[si+1]
+						dstPix[di+2] = srcPix[si+2]
+						dstPix[di+3] = 255
+					} else if sa8 != 0 {
+						a32 := uint32(sa8)
+						sr := (uint32(srcPix[si+0]) * 0x101 * a32) / 0xff
+						sg := (uint32(srcPix[si+1]) * 0x101 * a32) / 0xff
+						sb := (uint32(srcPix[si+2]) * 0x101 * a32) / 0xff
+						sa := a32 * 0x101
+						blendPixelOver(dstPix, di, sr, sg, sb, sa)
+					}
+					si += 4
+					di += dstStepX
+				}
+				srcRowOff += srcStride
+				dstRowOff += dstStepY
+			}
+			return
+		}
+		for range height {
+			si := srcRowOff
+			di := dstRowOff
+			for range width {
+				sa8 := srcPix[si+3]
+				if sa8 != 0 {
+					var sr, sg, sb, sa uint32
+					if sa8 == 255 {
+						sr = uint32(srcPix[si+0]) * 0x101
+						sg = uint32(srcPix[si+1]) * 0x101
+						sb = uint32(srcPix[si+2]) * 0x101
+						sa = 0xffff
+					} else {
+						a32 := uint32(sa8)
+						sr = (uint32(srcPix[si+0]) * 0x101 * a32) / 0xff
+						sg = (uint32(srcPix[si+1]) * 0x101 * a32) / 0xff
+						sb = (uint32(srcPix[si+2]) * 0x101 * a32) / 0xff
+						sa = a32 * 0x101
+					}
+					sr, sg, sb, sa = applyHoistedTint16(sr, sg, sb, sa, tr, tg, tb, ta)
+					if sa != 0 {
+						blendPixelOver(dstPix, di, sr, sg, sb, sa)
+					}
+				}
+				si += 4
+				di += dstStepX
+			}
+			srcRowOff += srcStride
+			dstRowOff += dstStepY
+		}
+		return
+	}
+
+	// Generic image.Image fallback (e.g. *image.Paletted, *image.Gray, custom implementations).
+	srcX0 := srcBounds.Min.X + sx + px0
+	srcY := srcBounds.Min.Y + sy + py0
+	for range height {
+		di := dstRowOff
+		srcX := srcX0
+		for range width {
 			sr, sg, sb, sa := src.At(srcX, srcY).RGBA()
-			if sa == 0 {
-				continue
+			if sa != 0 {
+				if hasTint {
+					sr, sg, sb, sa = applyTintRGBA(sr, sg, sb, sa, tint, tinted)
+				}
+				if sa != 0 {
+					blendPixelOver(dstPix, di, sr, sg, sb, sa)
+				}
 			}
-			sr, sg, sb, sa = applyTintRGBA(sr, sg, sb, sa, tint, tinted)
-			if sa == 0 {
-				continue
-			}
-
-			lx := ox + px
-			ly := oy + py
-			dw, dh := tw, th
-			if flags&FlipDiagonal != 0 {
-				lx, ly = ly, lx
-				dw, dh = dh, dw
-			}
-			if flags&FlipHorizontal != 0 {
-				lx = dw - 1 - lx
-			}
-			if flags&FlipVertical != 0 {
-				ly = dh - 1 - ly
-			}
-			outX := dx + lx
-			outY := dy + ly
-			if outX < dstBounds.Min.X || outX >= dstBounds.Max.X || outY < dstBounds.Min.Y || outY >= dstBounds.Max.Y {
-				continue
-			}
-
-			off := dst.PixOffset(outX, outY)
-			if sa == 0xffff {
-				dst.Pix[off+0] = uint8(sr >> 8)
-				dst.Pix[off+1] = uint8(sg >> 8)
-				dst.Pix[off+2] = uint8(sb >> 8)
-				dst.Pix[off+3] = 255
-				continue
-			}
-			invA := 0xffff - sa
-			dr := uint32(dst.Pix[off+0]) * 0x101
-			dg := uint32(dst.Pix[off+1]) * 0x101
-			db := uint32(dst.Pix[off+2]) * 0x101
-			da := uint32(dst.Pix[off+3]) * 0x101
-
-			or := sr + (dr*invA+0x7fff)/0xffff
-			og := sg + (dg*invA+0x7fff)/0xffff
-			ob := sb + (db*invA+0x7fff)/0xffff
-			oa := sa + (da*invA+0x7fff)/0xffff
-
-			dst.Pix[off+0] = uint8(min(or, 0xffff) >> 8)
-			dst.Pix[off+1] = uint8(min(og, 0xffff) >> 8)
-			dst.Pix[off+2] = uint8(min(ob, 0xffff) >> 8)
-			dst.Pix[off+3] = uint8(min(oa, 0xffff) >> 8)
+			srcX++
+			di += dstStepX
 		}
+		srcY++
+		dstRowOff += dstStepY
 	}
 }
 
