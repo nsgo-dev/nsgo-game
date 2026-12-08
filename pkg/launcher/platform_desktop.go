@@ -352,10 +352,25 @@ func discoverEnginesDesktop(engineDir string, localPaths []string) (EngineDiscov
 		}
 	}
 
-	// Sort newest semver first; local checkouts follow versioned installs.
+	// Sort Stable, RC, Beta, and Local checkouts ahead of daily Nightly pseudo-versions,
+	// with newest semver first inside each tier.
+	channelRank := func(e EngineInstall) int {
+		if e.IsLocal {
+			return 2
+		}
+		switch e.Channel {
+		case "Stable":
+			return 0
+		case "RC", "Beta":
+			return 1
+		default:
+			return 3
+		}
+	}
 	sort.SliceStable(engines, func(i, j int) bool {
-		if engines[i].IsLocal != engines[j].IsLocal {
-			return !engines[i].IsLocal
+		ri, rj := channelRank(engines[i]), channelRank(engines[j])
+		if ri != rj {
+			return ri < rj
 		}
 		vi := canonicalSemver(engines[i].Version)
 		vj := canonicalSemver(engines[j].Version)
@@ -703,7 +718,7 @@ func clearCacheDesktop(logf func(LogLevel, string)) (int64, error) {
 func classifyVersionChannel(ver string) ReleaseChannel {
 	low := strings.ToLower(ver)
 	switch {
-	case strings.Contains(low, "nightly") || strings.Contains(low, "-0.20"):
+	case strings.Contains(low, "nightly") || strings.Contains(low, "-0.20") || strings.HasPrefix(low, "v0.0.0-"):
 		return ChannelNightly
 	case strings.Contains(low, "-rc"):
 		return ChannelRC

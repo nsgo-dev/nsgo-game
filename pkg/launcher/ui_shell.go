@@ -518,7 +518,7 @@ func statusBarView(l *Launcher) core.Node {
 						Children: []core.Node{
 							statusDot(colAccent, 7),
 							core.Text{
-								Content: fmt.Sprintf("NSGo %s", l.DefaultEngineVersion()),
+								Content: fmt.Sprintf("NSGo %s", shortEngineVersion(l.DefaultEngineVersion())),
 								Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary},
 							},
 						},
@@ -597,10 +597,24 @@ func statusRightChildren(l *Launcher, logBtnLabel string) []core.Node {
 			},
 		})
 	}
+	docStatus := l.tr("文档已离线同步", "Docs synced offline")
+	if !l.IsSeeded() {
+		if l.HasLiveDocs() {
+			docStatus = fmt.Sprintf(l.tr("本地文档 · %d 篇", "Local docs · %d"), len(l.DocArticles()))
+		} else {
+			docStatus = l.tr("内置参考文档", "Built-in docs")
+		}
+	}
 	out = append(out,
-		core.Text{
-			Content: l.tr("文档已离线同步", "Docs synced offline"),
-			Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary},
+		core.View{
+			TestID:  "status-docs-btn",
+			OnPress: func(core.PressEvent) { l.Navigate(ViewDocs) },
+			Children: []core.Node{
+				core.Text{
+					Content: docStatus,
+					Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary},
+				},
+			},
 		},
 		studioBtn("status-log-toggle", logBtnLabel, nil, colField, colBody, colFieldRim, 26, 10, 12, 500, func() {
 			l.ToggleLog()

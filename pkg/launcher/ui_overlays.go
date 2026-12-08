@@ -496,9 +496,22 @@ func importProjectModal(l *Launcher) core.Node {
 				Style: core.Style{Padding: core.Symmetric(20, 22), Gap: 14},
 				Children: []core.Node{
 					core.Text{Content: l.tr("项目文件夹", "Project Folder"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
-					textInputField("import-path-input", func() string { return impPath }, "~/code/mygame", true, func(v string) {
-						l.SetImportPath(v)
-					}),
+					core.View{
+						Style: core.Style{Direction: core.Row, Gap: 8},
+						Children: []core.Node{
+							core.View{
+								Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+								Children: []core.Node{
+									textInputField("import-path-input", func() string { return impPath }, "~/code/mygame", true, func(v string) {
+										l.SetImportPath(v)
+									}),
+								},
+							},
+							secondaryBtn("import-browse-btn", l.tr("浏览", "Browse"), nil, 36, func() {
+								l.PickImportPath()
+							}),
+						},
+					},
 					preview,
 				},
 			},
@@ -580,11 +593,38 @@ func publishModal(l *Launcher) core.Node {
 							core.Text{Content: l.tr("构建产物", "Build Artifacts"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
 							core.View{
 								Style: core.Style{Background: colField, BorderWidth: 1, BorderColor: colFieldRim, CornerRadius: 6},
-								Children: []core.Node{
-									artifactRow("Web", l.tr("已构建 · 最新", "Built · Up to date"), colAccentText, true),
-									artifactRow("Windows", l.tr("代码有改动，发布时重新构建", "Changed, will rebuild on publish"), colWarn, true),
-									artifactRow("macOS", l.tr("代码有改动，发布时重新构建", "Changed, will rebuild on publish"), colWarn, false),
-								},
+								Children: func() []core.Node {
+									if l.IsSeeded() {
+										return []core.Node{
+											artifactRow("Web", l.tr("已构建 · 最新", "Built · Up to date"), colAccentText, true),
+											artifactRow("Windows", l.tr("代码有改动，发布时重新构建", "Changed, will rebuild on publish"), colWarn, true),
+											artifactRow("macOS", l.tr("代码有改动，发布时重新构建", "Changed, will rebuild on publish"), colWarn, false),
+										}
+									}
+									if len(proj.Targets) == 0 {
+										return []core.Node{
+											artifactRow("Release", l.tr("发布时执行打包构建", "Will build on publish"), colSecondary, false),
+										}
+									}
+									rows := make([]core.Node, 0, len(proj.Targets))
+									for i, t := range proj.Targets {
+										st := l.tr("未构建 · 发布时构建", "Not built · will build on publish")
+										col := colSecondary
+										switch t.Status {
+										case BuildOK:
+											st = l.tr("上次构建成功", "Last build succeeded")
+											col = colLive
+										case BuildFailed:
+											st = l.tr("上次构建失败 · 发布时重试", "Last build failed · will retry")
+											col = colDangerText
+										case BuildRunning:
+											st = l.tr("构建中…", "Building…")
+											col = colAccentText
+										}
+										rows = append(rows, artifactRow(PlatformName(t.Target), st, col, i < len(proj.Targets)-1))
+									}
+									return rows
+								}(),
 							},
 						},
 					},
@@ -795,8 +835,9 @@ func newProjectModal(l *Launcher) core.Node {
 		l.Navigate(ViewTemplates)
 	}))
 
-	engOpts := make([]core.Node, 0, len(engines))
-	for _, e := range engines {
+	pickerEngines := selectPriorityEngines(engines, defID, 5)
+	engOpts := make([]core.Node, 0, len(pickerEngines))
+	for _, e := range pickerEngines {
 		eng := e
 		on := npEng == eng.Version
 		bg, rim, fg := colField, colFieldRim, colSecondary
@@ -805,7 +846,7 @@ func newProjectModal(l *Launcher) core.Node {
 			rim = core.RGBA(0x2563EB, 0.55)
 			fg = colText
 		}
-		lbl := eng.Version
+		lbl := shortEngineVersion(eng.Version)
 		if eng.ID == defID {
 			lbl += l.tr(" · 默认", " · Default")
 		}
@@ -892,7 +933,7 @@ func newProjectModal(l *Launcher) core.Node {
 								textInputField("np-path-input", func() string { return npPath }, "~/code", true, func(v string) { l.SetNewProjectPath(v) }),
 							},
 						},
-						secondaryBtn("np-browse-btn", l.tr("浏览", "Browse"), nil, 36, func() { l.Flash(l.tr("选择保存位置…", "Choose a save location…")) }),
+						secondaryBtn("np-browse-btn", l.tr("浏览", "Browse"), nil, 36, func() { l.PickNewProjectPath() }),
 					},
 				},
 			},
@@ -1077,12 +1118,25 @@ func addLocalEngineModal(l *Launcher) core.Node {
 			Content: l.tr("选择本地 NSGo 源码仓库路径（包含 module github.com/nsgo-dev/nsgo 的 go.mod）", "Enter a local NSGo source checkout path (containing go.mod with module github.com/nsgo-dev/nsgo)"),
 			Style:   core.Style{FontSize: 13, Color: colSecondary},
 		},
-		textInputField("local-engine-path-input", func() string {
-			_, p, _, _ := l.AddLocalEngineModalState()
-			return p
-		}, "~/Workspace/oss/nsgo-dev/nsgo", true, func(v string) {
-			l.SetLocalEnginePath(v)
-		}),
+		core.View{
+			Style: core.Style{Direction: core.Row, Gap: 8},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+					Children: []core.Node{
+						textInputField("local-engine-path-input", func() string {
+							_, p, _, _ := l.AddLocalEngineModalState()
+							return p
+						}, "~/src/nsgo", true, func(v string) {
+							l.SetLocalEnginePath(v)
+						}),
+					},
+				},
+				secondaryBtn("local-engine-browse-btn", l.tr("浏览", "Browse"), nil, 36, func() {
+					l.PickLocalEnginePath()
+				}),
+			},
+		},
 	}
 	if insp != nil {
 		bodyKids = append(bodyKids, core.View{

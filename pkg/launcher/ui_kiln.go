@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -138,8 +139,12 @@ func kilnView(l *Launcher) core.Node {
 		playIcon = lucide.Pause
 	}
 
+	viewportCanvas := kilnViewportCanvas(ks)
+	if !l.IsSeeded() {
+		viewportCanvas = kilnRealSceneCanvas(ks)
+	}
 	viewportOverlays := []core.Node{
-		kilnViewportCanvas(ks),
+		viewportCanvas,
 		core.View{
 			Style: core.Style{
 				Position:     core.Absolute,
@@ -303,36 +308,58 @@ func kilnView(l *Launcher) core.Node {
 		},
 	}
 
-	checkSummary := l.tr("1 条提示", "1 info")
-	if ks.CheckFixed {
-		checkSummary = l.tr("通过", "Passed")
-	}
+	var checkSummary string
 	var checkBody core.Node
-	if !ks.CheckFixed {
-		checkBody = core.View{
-			Style: core.Style{Gap: 8},
-			Children: []core.Node{
-				core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
-					Children: []core.Node{
-						badgePill("info", core.RGBA(0x2563EB, 0.18), colAccentText, true),
-						core.Text{Content: "coarse-shadow", Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
-					},
-				},
-				core.Text{
-					Content: l.tr("阴影贴图一个像素约 1.27 cm，比后轮辐条 spoke_rear_a（1.2 cm）的四分之一还大，影子会发块或丢失。", "Shadow map texel is ~1.27 cm, larger than a quarter of spoke_rear_a (1.2 cm), causing blocky shadows."),
-					Style:   core.Style{FontSize: 12, LineHeight: 18, Color: colBody},
-				},
-				secondaryBtn("kiln-fix-shadow", l.tr("用 -shadow-res 4096 重新渲染", "Re-render with -shadow-res 4096"), nil, 28, func() {
-					l.FixKilnShadowIssue()
-				}),
-			},
+	if !l.IsSeeded() {
+		if len(ks.CheckIssues) == 0 {
+			checkSummary = l.tr("通过", "Passed")
+			checkBody = core.Text{
+				TestID:  "kiln-check-passed",
+				Content: l.tr("场景结构检查通过（0 个问题）。", "Scene structure check passed (0 issues)."),
+				Style:   core.Style{FontSize: 12, Color: colLive},
+			}
+		} else {
+			checkSummary = fmt.Sprintf(l.tr("%d 条提示", "%d issues"), len(ks.CheckIssues))
+			issueKids := make([]core.Node, 0, len(ks.CheckIssues))
+			for _, iss := range ks.CheckIssues {
+				issueKids = append(issueKids, core.Text{
+					Content: "• " + iss,
+					Style:   core.Style{FontFamily: monoFont, FontSize: 11, LineHeight: 17, Color: colWarn},
+				})
+			}
+			checkBody = core.View{Style: core.Style{Gap: 6}, Children: issueKids}
 		}
 	} else {
-		checkBody = core.Text{
-			TestID:  "kiln-check-passed",
-			Content: l.tr("已改用 4096 阴影贴图，重新检查没有问题。", "Re-rendered with 4096 shadow map; kiln check passed."),
-			Style:   core.Style{FontSize: 12, Color: colLive},
+		checkSummary = l.tr("1 条提示", "1 info")
+		if ks.CheckFixed {
+			checkSummary = l.tr("通过", "Passed")
+		}
+		if !ks.CheckFixed {
+			checkBody = core.View{
+				Style: core.Style{Gap: 8},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+						Children: []core.Node{
+							badgePill("info", core.RGBA(0x2563EB, 0.18), colAccentText, true),
+							core.Text{Content: "coarse-shadow", Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
+						},
+					},
+					core.Text{
+						Content: l.tr("阴影贴图一个像素约 1.27 cm，比后轮辐条 spoke_rear_a（1.2 cm）的四分之一还大，影子会发块或丢失。", "Shadow map texel is ~1.27 cm, larger than a quarter of spoke_rear_a (1.2 cm), causing blocky shadows."),
+						Style:   core.Style{FontSize: 12, LineHeight: 18, Color: colBody},
+					},
+					secondaryBtn("kiln-fix-shadow", l.tr("用 -shadow-res 4096 重新渲染", "Re-render with -shadow-res 4096"), nil, 28, func() {
+						l.FixKilnShadowIssue()
+					}),
+				},
+			}
+		} else {
+			checkBody = core.Text{
+				TestID:  "kiln-check-passed",
+				Content: l.tr("已改用 4096 阴影贴图，重新检查没有问题。", "Re-rendered with 4096 shadow map; kiln check passed."),
+				Style:   core.Style{FontSize: 12, Color: colLive},
+			}
 		}
 	}
 	checkCard := core.View{
@@ -515,74 +542,162 @@ func kilnView(l *Launcher) core.Node {
 		})
 	}
 
-	return core.View{
-		TestID: "view-kiln",
-		Style:  core.Style{Position: core.Relative, Gap: 16},
-		Children: []core.Node{
-			// Header
+	// Real-mode scene picker bar + clean empty state when no scene is loaded.
+	var realSceneBar core.Node
+	if !l.IsSeeded() {
+		localScenes := l.KilnLocalScenes()
+		quickChips := make([]core.Node, 0, len(localScenes))
+		for i, sp := range localScenes {
+			scenePath := sp
+			active := ks.ScenePath == scenePath
+			bg, fg, rim := colField, colBody, colFieldRim
+			if active {
+				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colWhite, colAccent
+			}
+			quickChips = append(quickChips, studioBtn(fmt.Sprintf("kiln-quick-scene-%d", i), filepath.Base(scenePath), nil, bg, fg, rim, 28, 10, 12, 500, func() {
+				_ = l.OpenKilnScene(scenePath)
+			}))
+		}
+		barKids := []core.Node{
 			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 10},
+						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
 						Children: []core.Node{
-							core.Text{Content: l.tr("建模", "Modeling"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
-							core.Text{Content: "Kiln", Style: core.Style{FontSize: 13, Color: colMuted}},
-							core.Text{Content: ks.ScenePath, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary}},
-						},
-					},
-					core.View{
-						Style: core.Style{Direction: core.Row, Gap: 8},
-						Children: []core.Node{
-							outlineBtn("kiln-import-btn", l.tr("导入 glb / obj / stl", "Import glb / obj / stl"), colBody, colFieldRim, 32, func() {
-								l.ImportKilnAsset("")
-							}),
-							primaryBtn("kiln-new-asset-btn", l.tr("新建资产", "New Asset"), nil, 32, func() {
-								l.ToggleKilnInitMenu()
+							textInputField("kiln-scene-input", func() string { return l.KilnSceneInput() }, l.tr("输入本地 .scene.yaml 路径，例如 examples/lantern3d/assets/shrine.scene.yaml", "Enter a local .scene.yaml path…"), true, func(v string) {
+								l.SetKilnSceneInput(v)
 							}),
 						},
 					},
+					primaryBtn("kiln-load-scene-btn", l.tr("打开场景", "Open Scene"), nil, 36, func() {
+						_ = l.OpenKilnScene(l.KilnSceneInput())
+					}),
 				},
 			},
-			// Optional kiln init popover
-			core.Show{
-				When: func() bool { return ks.InitMenuOpen },
-				Then: func(cx *core.Scope) core.Node {
-					return core.View{
-						TestID: "kiln-init-menu",
-						Style: core.Style{
-							Position:     core.Absolute,
-							Top:          core.Pt(40),
-							Right:        core.Pt(0),
-							ZIndex:       15,
-							Width:        core.Pt(280),
-							Padding:      core.All(6),
-							Background:   colField,
-							BorderWidth:  1,
-							BorderColor:  colBtnRim,
-							CornerRadius: 8,
-						},
-						Children: initMenuItems,
-					}
+		}
+		if len(quickChips) > 0 {
+			barKids = append(barKids, core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8},
+				Children: append([]core.Node{
+					core.Text{Content: l.tr("检测到的本地场景：", "Detected scenes:"), Style: core.Style{FontSize: 12, Color: colMuted}},
+				}, quickChips...),
+			})
+		}
+		realSceneBar = core.View{
+			TestID: "kiln-scene-loader",
+			Style: core.Style{
+				Padding:      core.Symmetric(12, 14),
+				Gap:          10,
+				Background:   colSurface,
+				BorderWidth:  1,
+				BorderColor:  colCardBorder,
+				CornerRadius: 8,
+			},
+			Children: barKids,
+		}
+	}
+
+	var workspaceBody core.Node
+	if !ks.HasScene && !l.IsSeeded() {
+		workspaceBody = cardBox(core.View{
+			TestID: "kiln-empty-state",
+			Style: core.Style{
+				Padding:        core.Symmetric(48, 24),
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyCenter,
+				Gap:            10,
+				Background:     colSurface,
+			},
+			Children: []core.Node{
+				core.Text{
+					Content: l.tr("尚未打开场景文件", "No scene file loaded"),
+					Style:   core.Style{FontSize: 16, FontWeight: 600, Color: colText},
+				},
+				core.Text{
+					Content: l.tr("在上方选择检测到的 .scene.yaml，或输入本地场景路径以查看大纲、属性检查和渲染输出。", "Choose a detected .scene.yaml above or enter a local scene path to inspect its outliner, checks, and render outputs."),
+					Style:   core.Style{FontSize: 13, Color: colMuted, TextAlign: core.TextAlignCenter},
 				},
 			},
-			// 3-column studio workspace: Outliner | Viewport | Inspector
-			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 12},
-				Children: []core.Node{
-					core.View{Style: core.Style{Width: core.Pt(210), FlexShrink: core.Shrink(0)}, Children: []core.Node{outliner}},
-					viewportCard,
-					core.View{Style: core.Style{Width: core.Pt(280), FlexShrink: core.Shrink(0), Gap: 12}, Children: []core.Node{selCard, checkCard, matCard}},
-				},
+		})
+	} else {
+		workspaceBody = core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 12},
+			Children: []core.Node{
+				core.View{Style: core.Style{Width: core.Pt(210), FlexShrink: core.Shrink(0)}, Children: []core.Node{outliner}},
+				viewportCard,
+				core.View{Style: core.Style{Width: core.Pt(280), FlexShrink: core.Shrink(0), Gap: 12}, Children: []core.Node{selCard, checkCard, matCard}},
 			},
-			// Outputs grid
-			core.View{
-				Style: core.Style{Gap: 10},
-				Children: []core.Node{
-					core.Text{Content: l.tr("输出", "Outputs"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-					core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 10}, Children: outCards},
+		}
+	}
+
+	pageKids := []core.Node{
+		// Header
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 10, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+					Children: []core.Node{
+						core.Text{Content: l.tr("建模", "Modeling"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText, FlexShrink: core.Shrink(0)}},
+						core.Text{Content: "Kiln", Style: core.Style{FontSize: 13, Color: colMuted, FlexShrink: core.Shrink(0)}},
+						core.Text{Content: ks.ScenePath, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
+					},
+				},
+				core.View{
+					Style: core.Style{Direction: core.Row, Gap: 8, FlexShrink: core.Shrink(0)},
+					Children: []core.Node{
+						outlineBtn("kiln-import-btn", l.tr("导入 glb / obj / stl", "Import glb / obj / stl"), colBody, colFieldRim, 32, func() {
+							l.ImportKilnAsset("")
+						}),
+						primaryBtn("kiln-new-asset-btn", l.tr("新建资产", "New Asset"), nil, 32, func() {
+							l.ToggleKilnInitMenu()
+						}),
+					},
 				},
 			},
 		},
+		// Optional kiln init popover
+		core.Show{
+			When: func() bool { return ks.InitMenuOpen },
+			Then: func(cx *core.Scope) core.Node {
+				return core.View{
+					TestID: "kiln-init-menu",
+					Style: core.Style{
+						Position:     core.Absolute,
+						Top:          core.Pt(40),
+						Right:        core.Pt(0),
+						ZIndex:       15,
+						Width:        core.Pt(280),
+						Padding:      core.All(6),
+						Background:   colField,
+						BorderWidth:  1,
+						BorderColor:  colBtnRim,
+						CornerRadius: 8,
+					},
+					Children: initMenuItems,
+				}
+			},
+		},
+	}
+	if realSceneBar != nil {
+		pageKids = append(pageKids, realSceneBar)
+	}
+	pageKids = append(pageKids,
+		workspaceBody,
+		// Outputs grid
+		core.View{
+			Style: core.Style{Gap: 10},
+			Children: []core.Node{
+				core.Text{Content: l.tr("输出", "Outputs"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+				core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 10}, Children: outCards},
+			},
+		},
+	)
+
+	return core.View{
+		TestID:   "view-kiln",
+		Style:    core.Style{Position: core.Relative, Gap: 16},
+		Children: pageKids,
 	}
 }

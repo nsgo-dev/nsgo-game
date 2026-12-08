@@ -174,14 +174,38 @@ func docsView(l *Launcher) core.Node {
 					ui.Select[string]{
 						TestID: "doc-version-select",
 						Value:  func() string { return docVer },
-						Options: []ui.Option[string]{
-							{Value: "NSGo v0.5.0（默认引擎）", Label: "NSGo v0.5.0（默认引擎）"},
-							{Value: "v0.5.1-nightly.20261207", Label: "v0.5.1-nightly.20261207"},
-							{Value: "v0.3.4", Label: "v0.3.4"},
-						},
+						Options: func() []ui.Option[string] {
+							if l.IsSeeded() {
+								return []ui.Option[string]{
+									{Value: "NSGo v0.5.0（默认引擎）", Label: "NSGo v0.5.0（默认引擎）"},
+									{Value: "v0.5.1-nightly.20261207", Label: "v0.5.1-nightly.20261207"},
+									{Value: "v0.3.4", Label: "v0.3.4"},
+								}
+							}
+							engs := selectPriorityEngines(l.Engines(), l.DefaultEngineID(), 5)
+							opts := make([]ui.Option[string], 0, len(engs)+1)
+							seen := map[string]bool{}
+							for _, e := range engs {
+								val := "NSGo " + e.Version
+								lbl := "NSGo " + shortEngineVersion(e.Version)
+								if e.ID == l.DefaultEngineID() {
+									lbl += "（" + l.tr("默认", "Default") + "）"
+								}
+								seen[val] = true
+								opts = append(opts, ui.Option[string]{Value: val, Label: lbl})
+							}
+							if docVer != "" && !seen[docVer] {
+								opts = append([]ui.Option[string]{{Value: docVer, Label: docVer}}, opts...)
+							}
+							if len(opts) == 0 {
+								dv := "NSGo " + l.DefaultEngineVersion()
+								opts = []ui.Option[string]{{Value: dv, Label: dv}}
+							}
+							return opts
+						}(),
 						OnChange: func(v string) { l.SetDocVersion(v) },
 						Style: core.Style{
-							Width:        core.Pt(230),
+							Width:        core.Pt(250),
 							Height:       core.Pt(34),
 							Background:   colField,
 							BorderColor:  colFieldRim,
@@ -192,7 +216,15 @@ func docsView(l *Launcher) core.Node {
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
 							statusDot(colAccent, 8),
-							core.Text{Content: l.tr("已下载，可离线阅读", "Downloaded for offline reading"), Style: core.Style{FontSize: 12, Color: colSecondary}},
+							core.Text{
+								Content: func() string {
+									if !l.IsSeeded() && !l.HasLiveDocs() {
+										return l.tr("内置离线参考文档", "Built-in offline reference")
+									}
+									return l.tr("已下载，可离线阅读", "Downloaded for offline reading")
+								}(),
+								Style: core.Style{FontSize: 12, Color: colSecondary},
+							},
 						},
 					},
 				},

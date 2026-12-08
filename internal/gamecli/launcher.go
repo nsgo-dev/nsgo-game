@@ -69,6 +69,14 @@ func defineLauncher(a *app, fs *flag.FlagSet) func() error {
 					if err := scaffoldNSGoApp(targetDir, req); err != nil {
 						return "", err
 					}
+					if a.runTool != nil {
+						if err := a.runTool(targetDir, "go", []string{"mod", "tidy"}, &outBuf, &errBuf); err != nil {
+							if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+								return "", fmt.Errorf("go mod tidy: %w: %s", err, msg)
+							}
+							return "", fmt.Errorf("go mod tidy: %w", err)
+						}
+					}
 					if req.InitGit && a.runTool != nil {
 						_ = a.runTool(targetDir, "git", []string{"init"}, &outBuf, &errBuf)
 					}
@@ -179,7 +187,7 @@ func scaffoldNSGoApp(dir string, req launcher.CreateProjectRequest) error {
 		appID = "dev.example." + strings.ReplaceAll(slug, "-", "")
 	}
 	eng := strings.TrimSpace(req.Engine)
-	if eng == "" {
+	if eng == "" || !strings.HasPrefix(eng, "v") {
 		eng = "v0.5.0"
 	}
 	var targetCodes []string

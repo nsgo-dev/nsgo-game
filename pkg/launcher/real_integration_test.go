@@ -491,3 +491,65 @@ func TestRealLocalLibraryGameLaunchAndStop(t *testing.T) {
 		t.Fatalf("expected 1 real discovered local game Mini Runner, got %+v", games)
 	}
 }
+
+func TestRealKilnStartsEmptyAndParsesSceneV1V2Layers(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
+	l := launcher.New(launcher.Options{
+		ConfigPath:   cfgPath,
+		SeedDefaults: false,
+	})
+	defer l.Close()
+
+	// Real mode must NOT leak the seeded Pelican showcase into Kiln.
+	ks := l.Kiln()
+	if ks.HasScene || len(ks.Nodes) != 0 {
+		t.Fatalf("real non-seeded Kiln must start empty without Pelican nodes, got HasScene=%v nodes=%d", ks.HasScene, len(ks.Nodes))
+	}
+
+	// Write a real NSGo scene.v2 file with layers[].objects[] referencing a real .glb file.
+	dir := t.TempDir()
+	assetsDir := filepath.Join(dir, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "shrine.glb"), []byte("glTF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scenePath := filepath.Join(assetsDir, "shrine.scene.yaml")
+	sceneYAML := `version: 2
+name: Lantern Shrine
+layers:
+  - name: courtyard
+    space: world
+    objects:
+      - id: diorama
+        model: assets/shrine.glb
+      - id: ghost
+        model: assets/missing.glb
+`
+	if err := os.WriteFile(scenePath, []byte(sceneYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.OpenKilnScene(scenePath); err != nil {
+		t.Fatalf("OpenKilnScene failed: %v", err)
+	}
+
+	ks = l.Kiln()
+	if !ks.HasScene {
+		t.Fatal("expected HasScene=true after OpenKilnScene")
+	}
+	// Expect scene root + 1 layer + 2 objects = 4 nodes.
+	if len(ks.Nodes) != 4 {
+		t.Fatalf("expected 4 nodes (scene + layer + 2 objects), got %d: %+v", len(ks.Nodes), ks.Nodes)
+	}
+	if ks.Nodes[1].Kind != "layer" || ks.Nodes[1].Label != "courtyard" {
+		t.Fatalf("expected courtyard layer node, got %+v", ks.Nodes[1])
+	}
+	if ks.Nodes[2].ID != "diorama" || ks.Nodes[2].Kind != "mesh" {
+		t.Fatalf("expected diorama mesh node, got %+v", ks.Nodes[2])
+	}
+	// Must report the genuinely missing assets/missing.glb model (and NOT fake Pelican spoke_rear_a!).
+	if len(ks.CheckIssues) != 1 || !strings.Contains(ks.CheckIssues[0], "missing.glb") {
+		t.Fatalf("expected 1 missing-model issue for missing.glb, got %+v", ks.CheckIssues)
+	}
+}

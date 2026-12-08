@@ -644,9 +644,22 @@ func installPluginModal(l *Launcher) core.Node {
 			Style: core.Style{Gap: 8},
 			Children: []core.Node{
 				core.Text{Content: l.tr("本地插件目录（包含 launcher-plugin.yaml 或 plugin.yaml）", "Local plugin directory (containing launcher-plugin.yaml or plugin.yaml)"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
-				textInputField("install-plugin-path", func() string { return dir }, "~/sdk/nsgo/plugins/my-plugin", true, func(v string) {
-					l.SetInstallPluginPath(v)
-				}),
+				core.View{
+					Style: core.Style{Direction: core.Row, Gap: 8},
+					Children: []core.Node{
+						core.View{
+							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+							Children: []core.Node{
+								textInputField("install-plugin-path", func() string { return dir }, "~/sdk/nsgo/plugins/my-plugin", true, func(v string) {
+									l.SetInstallPluginPath(v)
+								}),
+							},
+						},
+						secondaryBtn("install-plugin-browse-btn", l.tr("浏览", "Browse"), nil, 36, func() {
+							l.PickInstallPluginPath()
+						}),
+					},
+				},
 			},
 		},
 	}

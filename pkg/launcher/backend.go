@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/nsgo-dev/game/pkg/project"
@@ -253,27 +254,152 @@ func formatByteSize(n int64) string {
 // LoadKilnScene parses a local `.scene.yaml` / `.yaml` scene file on disk into Kiln outliner
 // nodes and PBR material swatches so the Modeling workspace reflects real project assets.
 func LoadKilnScene(path string) ([]KilnNode, []KilnMaterial, error) {
+	nodes, mats, _, err := loadKilnSceneWithChecks(path)
+	return nodes, mats, err
+}
+
+func loadKilnSceneWithChecks(path string) ([]KilnNode, []KilnMaterial, []string, error) {
 	exp := expandHome(strings.TrimSpace(path))
 	if exp == "" {
-		return nil, nil, fmt.Errorf("launcher: scene path is empty")
+		return nil, nil, nil, fmt.Errorf("launcher: scene path is empty")
 	}
 	data, err := os.ReadFile(exp)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var doc map[string]any
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, nil, fmt.Errorf("launcher: parse scene %s: %w", path, err)
+		return nil, nil, nil, fmt.Errorf("launcher: parse scene %s: %w", path, err)
+	}
+	sceneDir := filepath.Dir(exp)
+	rootProps := [][2]string{{"file", filepath.Base(exp)}}
+	if name := stringField(doc, "name"); name != "" {
+		rootProps = append(rootProps, [2]string{"name", name})
+	}
+	if ver := stringField(doc, "version"); ver != "" {
+		rootProps = append(rootProps, [2]string{"version", "v" + ver})
+	}
+	if vw, vh := stringField(doc, "virtualWidth"), stringField(doc, "virtualHeight"); vw != "" && vh != "" {
+		rootProps = append(rootProps, [2]string{"viewport", vw + "×" + vh})
+	}
+	if bg := stringField(doc, "backgroundColor"); bg != "" {
+		rootProps = append(rootProps, [2]string{"background", bg})
 	}
 	nodes := []KilnNode{{
 		ID:    "scene",
 		Label: filepath.Base(exp),
 		Depth: 0,
 		Kind:  "scene",
-		Props: [][2]string{{"file", filepath.Base(exp)}},
+		Props: rootProps,
 	}}
 	var mats []KilnMaterial
-	// Support both Kiln-style `objects` / `nodes` / `entities` and NSGo `sceneformat` YAML trees.
+	var issues []string
+
+	if stringField(doc, "version") == "" {
+		issues = append(issues, "missing-version: scene YAML does not declare a schema version field")
+	}
+
+	objectCount := 0
+	layerCount := 0
+	// Parse NSGo scene.v1 / scene.v2 `layers[].objects[]` hierarchy.
+	if rawLayers, ok := doc["layers"].([]any); ok {
+		for li, rawLayer := range rawLayers {
+			lm, ok := rawLayer.(map[string]any)
+			if !ok {
+				continue
+			}
+			layerCount++
+			layerName := stringField(lm, "name")
+			if layerName == "" {
+				layerName = fmt.Sprintf("layer-%d", li+1)
+			}
+			layerID := fmt.Sprintf("layer-%d-%s", li+1, layerName)
+			var lProps [][2]string
+			if sp := stringField(lm, "space"); sp != "" {
+				lProps = append(lProps, [2]string{"space", sp})
+			}
+			rawObjs, _ := lm["objects"].([]any)
+			lProps = append(lProps, [2]string{"objects", fmt.Sprintf("%d", len(rawObjs))})
+			nodes = append(nodes, KilnNode{
+				ID:    layerID,
+				Label: layerName,
+				Depth: 1,
+				Kind:  "layer",
+				Group: "ground",
+				Props: lProps,
+			})
+			for oi, rawObj := range rawObjs {
+				om, ok := rawObj.(map[string]any)
+				if !ok {
+					continue
+				}
+				objectCount++
+				id := stringField(om, "id")
+				label := stringField(om, "name")
+				if id == "" {
+					id = label
+				}
+				if id == "" {
+					id = fmt.Sprintf("%s-obj-%d", layerName, oi+1)
+				}
+				if label == "" {
+					label = id
+				}
+				kind := stringField(om, "kind")
+				if kind == "" {
+					kind = stringField(om, "type")
+				}
+				model := stringField(om, "model")
+				if kind == "" {
+					if model != "" {
+						kind = "mesh"
+					} else {
+						kind = "object"
+					}
+				}
+				props := [][2]string{{"layer", layerName}}
+				if model != "" {
+					props = append(props, [2]string{"model", model})
+					// Verify model file exists relative to sceneDir or project parent dir.
+					m1 := filepath.Join(sceneDir, model)
+					m2 := filepath.Join(filepath.Dir(sceneDir), model)
+					if _, err1 := os.Stat(m1); err1 != nil {
+						if _, err2 := os.Stat(m2); err2 != nil {
+							issues = append(issues, fmt.Sprintf("missing-model: %s references %s (not found on disk)", id, model))
+						}
+					}
+				}
+				if x, y := stringField(om, "x"), stringField(om, "y"); x != "" || y != "" {
+					props = append(props, [2]string{"pos", fmt.Sprintf("(%s, %s)", x, y)})
+				}
+				if tag := stringField(om, "tag"); tag != "" {
+					props = append(props, [2]string{"tag", tag})
+				}
+				if mat := stringField(om, "material"); mat != "" {
+					props = append(props, [2]string{"material", mat})
+				}
+				if comps, ok := om["components"].(map[string]any); ok && len(comps) > 0 {
+					var keys []string
+					for ck := range comps {
+						keys = append(keys, ck)
+					}
+					sort.Strings(keys)
+					props = append(props, [2]string{"components", strings.Join(keys, ", ")})
+				}
+				nodes = append(nodes, KilnNode{
+					ID:      id,
+					Label:   label,
+					Depth:   2,
+					Kind:    kind,
+					Group:   "cam",
+					Isolate: id,
+					Props:   props,
+				})
+			}
+		}
+	}
+
+	// Also support Kiln-style top-level `objects` / `nodes` / `entities` / `children`.
 	for _, key := range []string{"objects", "nodes", "entities", "children"} {
 		if rawList, ok := doc[key].([]any); ok {
 			for i, item := range rawList {
@@ -281,6 +407,7 @@ func LoadKilnScene(path string) ([]KilnNode, []KilnMaterial, error) {
 				if !ok {
 					continue
 				}
+				objectCount++
 				id := stringField(m, "id")
 				if id == "" {
 					id = stringField(m, "name")
@@ -307,6 +434,7 @@ func LoadKilnScene(path string) ([]KilnNode, []KilnMaterial, error) {
 					Label:   id,
 					Depth:   1,
 					Kind:    kind,
+					Group:   "cam",
 					Isolate: id,
 					Props:   props,
 				})
@@ -314,7 +442,13 @@ func LoadKilnScene(path string) ([]KilnNode, []KilnMaterial, error) {
 		}
 	}
 	if rawMats, ok := doc["materials"].(map[string]any); ok {
-		for name, raw := range rawMats {
+		matNames := make([]string, 0, len(rawMats))
+		for name := range rawMats {
+			matNames = append(matNames, name)
+		}
+		sort.Strings(matNames)
+		for _, name := range matNames {
+			raw := rawMats[name]
 			m, _ := raw.(map[string]any)
 			bc := stringField(m, "baseColor")
 			if bc == "" {
@@ -341,8 +475,151 @@ func LoadKilnScene(path string) ([]KilnNode, []KilnMaterial, error) {
 	if len(mats) == 0 {
 		mats = []KilnMaterial{{ID: "default", Name: "Default", BaseColor: "#9BA3B0", ColorHex: 0x9BA3B0, Roughness: "0.5", Metallic: "0.0"}}
 	}
-	nodes[0].Props = append(nodes[0].Props, [2]string{"objects", fmt.Sprintf("%d", len(nodes)-1)})
-	return nodes, mats, nil
+	if layerCount > 0 {
+		nodes[0].Props = append(nodes[0].Props, [2]string{"layers", fmt.Sprintf("%d", layerCount)})
+	}
+	nodes[0].Props = append(nodes[0].Props, [2]string{"objects", fmt.Sprintf("%d", objectCount)})
+	if objectCount == 0 {
+		issues = append(issues, "empty-scene: scene contains 0 objects")
+	}
+	return nodes, mats, issues, nil
+}
+
+// shortEngineVersion condenses long Go pseudo-versions (50+ chars) into compact
+// display labels while leaving clean semver tags and local branch@sha strings intact.
+func shortEngineVersion(ver string) string {
+	v := strings.TrimSpace(ver)
+	if len(v) <= 28 {
+		return v
+	}
+	// Example: v0.5.1-nightly.20261208.0.20261208141945-f98798a613eb -> v0.5.1-nightly.20261208 (f98798a)
+	if idx := strings.Index(v, ".0.20"); idx > 0 {
+		prefix := v[:idx]
+		if dash := strings.LastIndex(v, "-"); dash > idx && dash+1 < len(v) {
+			sha := v[dash+1:]
+			if len(sha) > 7 {
+				sha = sha[:7]
+			}
+			return prefix + " (" + sha + ")"
+		}
+		return prefix
+	}
+	// Example: v0.0.0-20261114123456-abcdef123456 -> v0.0.0-20261114 (abcdef1)
+	if dash := strings.LastIndex(v, "-"); dash > 14 && dash+1 < len(v) {
+		sha := v[dash+1:]
+		if len(sha) > 7 {
+			sha = sha[:7]
+		}
+		if len(v) >= 15 {
+			return v[:15] + " (" + sha + ")"
+		}
+	}
+	if len(v) > 30 {
+		return v[:27] + "…"
+	}
+	return v
+}
+
+// selectPriorityEngines picks up to limit engines for compact UI surfaces (compatibility matrix,
+// new-project picker, project detail) ensuring the default engine, stable releases, and local
+// checkouts are never pushed out by numerous nightly pseudo-versions.
+func selectPriorityEngines(engines []EngineInstall, defID string, limit int) []EngineInstall {
+	if len(engines) == 0 || limit <= 0 {
+		return nil
+	}
+	var out []EngineInstall
+	seen := map[string]bool{}
+	add := func(e EngineInstall) {
+		if len(out) >= limit || seen[e.ID] {
+			return
+		}
+		seen[e.ID] = true
+		out = append(out, e)
+	}
+	// 1. Default engine always first.
+	for _, e := range engines {
+		if e.ID == defID || e.Version == defID {
+			add(e)
+			break
+		}
+	}
+	// 2. Stable releases.
+	for _, e := range engines {
+		if !e.IsLocal && e.Channel == "Stable" {
+			add(e)
+		}
+	}
+	// 3. Local source checkouts.
+	for _, e := range engines {
+		if e.IsLocal {
+			add(e)
+		}
+	}
+	// 4. RC and Beta releases.
+	for _, e := range engines {
+		if e.Channel == "RC" || e.Channel == "Beta" {
+			add(e)
+		}
+	}
+	// 5. Latest Nightly (prefer at most 2 nightlies unless space remains).
+	for _, e := range engines {
+		if e.Channel == "Nightly" {
+			add(e)
+		}
+	}
+	// 6. Any remaining installs.
+	for _, e := range engines {
+		add(e)
+	}
+	return out
+}
+
+// DiscoverLocalScenes scans workspace projects and an optional repository checkout for real
+// `.scene.yaml` files so the Kiln modeling view offers instant real scene loading.
+func DiscoverLocalScenes(repoDir string, projects []Project) []string {
+	var roots []string
+	for _, p := range projects {
+		if exp := expandHome(strings.TrimSpace(p.Path)); exp != "" {
+			roots = append(roots, exp)
+		}
+	}
+	if exp := expandHome(strings.TrimSpace(repoDir)); exp != "" {
+		ex := filepath.Join(exp, "examples")
+		if info, err := os.Stat(ex); err == nil && info.IsDir() {
+			roots = append(roots, ex)
+		}
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, root := range roots {
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				name := d.Name()
+				if strings.HasPrefix(name, ".") || name == "node_modules" || name == "dist" || name == "build" || name == "vendor" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.HasSuffix(strings.ToLower(d.Name()), ".scene.yaml") {
+				clean := filepath.Clean(p)
+				if !seen[clean] {
+					seen[clean] = true
+					out = append(out, shortenHome(clean))
+					if len(out) >= 8 {
+						return filepath.SkipAll
+					}
+				}
+			}
+			return nil
+		})
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
 }
 
 func stringField(m map[string]any, key string) string {

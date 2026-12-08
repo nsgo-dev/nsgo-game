@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -102,21 +103,24 @@ type Launcher struct {
 	cachePresent    bool
 
 	// Kiln 3D workspace
-	kilnScenePath string
-	kilnNodes     []KilnNode
-	kilnMaterials []KilnMaterial
-	kilnOutputs   []KilnOutput
-	kilnSel       string
-	kilnIsolate   bool
-	kilnShading   string // "lit", "clay", "normal", "wire"
-	kilnCamera    string // "scene", "orbit"
-	kilnAzimuth   int    // 0..330 in 30-degree steps
-	kilnSkeleton  bool
-	kilnFrame     int // 1..24
-	kilnPlaying   bool
-	kilnMatSel    string
-	kilnFixed     bool
-	kilnFixing    bool
+	kilnScenePath   string
+	kilnSceneInput  string
+	kilnLocalScenes []string
+	kilnCheckIssues []string
+	kilnNodes       []KilnNode
+	kilnMaterials   []KilnMaterial
+	kilnOutputs     []KilnOutput
+	kilnSel         string
+	kilnIsolate     bool
+	kilnShading     string // "lit", "clay", "normal", "wire"
+	kilnCamera      string // "scene", "orbit"
+	kilnAzimuth     int    // 0..330 in 30-degree steps
+	kilnSkeleton    bool
+	kilnFrame       int // 1..24
+	kilnPlaying     bool
+	kilnMatSel      string
+	kilnFixed       bool
+	kilnFixing      bool
 
 	// Demos
 	demos         []Demo
@@ -399,9 +403,14 @@ func New(opts Options) *Launcher {
 		if opts.RepoDir != "" {
 			initImportPath = shortenHome(opts.RepoDir)
 		}
-		initKilnNodes = defaultKilnNodes()
-		initKilnMats = defaultKilnMaterials()
+		initKilnNodes = nil
+		initKilnMats = nil
 		initKilnScenePath = ""
+	}
+
+	initKilnMatSel := ""
+	if len(initKilnMats) > 0 {
+		initKilnMatSel = initKilnMats[0].ID
 	}
 
 	l := &Launcher{
@@ -446,7 +455,7 @@ func New(opts Options) *Launcher {
 		kilnCamera:      "scene",
 		kilnAzimuth:     60,
 		kilnFrame:       7,
-		kilnMatSel:      initKilnMats[0].ID,
+		kilnMatSel:      initKilnMatSel,
 		demos:           defaultDemos(),
 		demoCat:         "全部",
 		templates:       templates,
@@ -595,9 +604,16 @@ func New(opts Options) *Launcher {
 		l.pubVer = l.projects[0].Version
 	}
 
-	// In real (non-seeded) mode, discover locally playable games from cfg.GamesDir and workspace projects.
+	// In real (non-seeded) mode, discover locally playable games and local `.scene.yaml` assets.
 	if !opts.SeedDefaults {
 		l.games, l.gamesUsedBytes = DiscoverLocalGames(cfg.GamesDir, l.projects)
+		l.kilnLocalScenes = DiscoverLocalScenes(opts.RepoDir, l.projects)
+		for i := range l.kilnOutputs {
+			if l.kilnOutputs[i].ID == "export" {
+				l.kilnOutputs[i].Command = "kiln export -o scene.glb"
+				l.kilnOutputs[i].DoneNote = "scene.glb"
+			}
+		}
 	}
 
 	// Apply persisted favorites.
@@ -1984,6 +2000,7 @@ func (l *Launcher) CreateProject() error {
 	l.projects = append(l.projects, np)
 	if !l.seeded {
 		l.games, l.gamesUsedBytes = DiscoverLocalGames(l.cfg.GamesDir, l.projects)
+		l.kilnLocalScenes = DiscoverLocalScenes(l.repoDir, l.projects)
 	}
 	l.recordActivityLocked(id, l.trLocked("创建了项目 ", "Created project ")+name, projPath)
 	l.showNew = false
@@ -2126,6 +2143,7 @@ func (l *Launcher) ConfirmImport() {
 	})
 	if !l.seeded {
 		l.games, l.gamesUsedBytes = DiscoverLocalGames(l.cfg.GamesDir, l.projects)
+		l.kilnLocalScenes = DiscoverLocalScenes(l.repoDir, l.projects)
 	}
 	l.recordActivityLocked(id, l.trLocked("导入了项目 ", "Imported project ")+insp.Name, shortenHome(insp.Dir))
 	l.showImport = false
@@ -2985,6 +3003,7 @@ func (l *Launcher) SetEngineDir(dir string) {
 // KilnState summarizes the active Kiln viewport and inspector state.
 type KilnState struct {
 	ScenePath    string
+	HasScene     bool
 	Nodes        []KilnNode
 	SelectedNode KilnNode
 	IsolateKey   string
@@ -2997,6 +3016,7 @@ type KilnState struct {
 	Materials    []KilnMaterial
 	SelectedMat  KilnMaterial
 	CheckFixed   bool
+	CheckIssues  []string
 	Outputs      []KilnOutput
 	InitMenuOpen bool
 	OverlayText  string
@@ -3008,11 +3028,14 @@ type KilnState struct {
 func (l *Launcher) Kiln() KilnState {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	sel := l.kilnNodes[0]
-	for _, n := range l.kilnNodes {
-		if n.ID == l.kilnSel {
-			sel = n
-			break
+	var sel KilnNode
+	if len(l.kilnNodes) > 0 {
+		sel = l.kilnNodes[0]
+		for _, n := range l.kilnNodes {
+			if n.ID == l.kilnSel {
+				sel = n
+				break
+			}
 		}
 	}
 	isoKey := ""
@@ -3035,18 +3058,26 @@ func (l *Launcher) Kiln() KilnState {
 		overlay = "cam · 线框 · 第 7 帧"
 		cmd = "kiln render -wireframe"
 	default:
-		overlay = fmt.Sprintf("cam · 35° · 第 %d / 24 帧", l.kilnFrame)
-		if l.kilnShading == "lit" {
-			cmd = fmt.Sprintf("kiln render -frame %d", l.kilnFrame)
+		if !l.seeded && l.kilnScenePath != "" {
+			overlay = filepath.Base(l.kilnScenePath)
+			cmd = "game render " + filepath.Base(l.kilnScenePath)
 		} else {
-			cmd = fmt.Sprintf("kiln render -frame %d -shading %s", l.kilnFrame, l.kilnShading)
+			overlay = fmt.Sprintf("cam · 35° · 第 %d / 24 帧", l.kilnFrame)
+			if l.kilnShading == "lit" {
+				cmd = fmt.Sprintf("kiln render -frame %d", l.kilnFrame)
+			} else {
+				cmd = fmt.Sprintf("kiln render -frame %d -shading %s", l.kilnFrame, l.kilnShading)
+			}
 		}
 	}
-	mat := l.kilnMaterials[0]
-	for _, m := range l.kilnMaterials {
-		if m.ID == l.kilnMatSel {
-			mat = m
-			break
+	var mat KilnMaterial
+	if len(l.kilnMaterials) > 0 {
+		mat = l.kilnMaterials[0]
+		for _, m := range l.kilnMaterials {
+			if m.ID == l.kilnMatSel {
+				mat = m
+				break
+			}
 		}
 	}
 	nodes := make([]KilnNode, len(l.kilnNodes))
@@ -3055,8 +3086,11 @@ func (l *Launcher) Kiln() KilnState {
 	copy(mats, l.kilnMaterials)
 	outs := make([]KilnOutput, len(l.kilnOutputs))
 	copy(outs, l.kilnOutputs)
+	issues := make([]string, len(l.kilnCheckIssues))
+	copy(issues, l.kilnCheckIssues)
 	return KilnState{
 		ScenePath:    l.kilnScenePath,
+		HasScene:     len(l.kilnNodes) > 0,
 		Nodes:        nodes,
 		SelectedNode: sel,
 		IsolateKey:   isoKey,
@@ -3069,6 +3103,7 @@ func (l *Launcher) Kiln() KilnState {
 		Materials:    mats,
 		SelectedMat:  mat,
 		CheckFixed:   l.kilnFixed,
+		CheckIssues:  issues,
 		Outputs:      outs,
 		InitMenuOpen: l.kInitOpen,
 		OverlayText:  overlay,
@@ -4430,17 +4465,36 @@ func (l *Launcher) PickGamesDir() {
 
 // OpenKilnScene loads a real local `.scene.yaml` file on disk into the Kiln outliner and material inspector.
 func (l *Launcher) OpenKilnScene(path string) error {
-	nodes, mats, err := LoadKilnScene(path)
+	nodes, mats, issues, err := loadKilnSceneWithChecks(path)
 	if err != nil {
 		l.Flash(l.tr("加载场景失败：", "Failed to load scene: ") + err.Error())
 		return err
 	}
 	l.mu.Lock()
 	l.kilnScenePath = shortenHome(expandHome(path))
+	l.kilnSceneInput = l.kilnScenePath
 	l.kilnNodes = nodes
 	l.kilnMaterials = mats
-	l.kilnSel = nodes[0].ID
-	l.kilnMatSel = mats[0].ID
+	l.kilnCheckIssues = issues
+	l.kilnFixed = len(issues) == 0
+	if !l.seeded {
+		base := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), ".scene.yaml"), ".yaml")
+		if base == "" {
+			base = "scene"
+		}
+		for i := range l.kilnOutputs {
+			if l.kilnOutputs[i].ID == "export" {
+				l.kilnOutputs[i].Command = "kiln export -o " + base + ".glb"
+				l.kilnOutputs[i].DoneNote = base + ".glb"
+			}
+		}
+	}
+	if len(nodes) > 0 {
+		l.kilnSel = nodes[0].ID
+	}
+	if len(mats) > 0 {
+		l.kilnMatSel = mats[0].ID
+	}
 	l.kilnIsolate = false
 	l.toast = l.trLocked("已加载场景：", "Loaded scene: ") + filepath.Base(path)
 	subs := l.bumpLocked()
@@ -4449,42 +4503,188 @@ func (l *Launcher) OpenKilnScene(path string) error {
 	return nil
 }
 
-// ImportKilnAsset runs real `kiln import <path>` via Hooks.RunKiln (or opens a folder/file error honestly).
-func (l *Launcher) ImportKilnAsset(path string) {
-	if strings.TrimSpace(path) == "" {
-		l.mu.Lock()
-		pickFn := l.hooks.PickFolder
-		l.mu.Unlock()
-		if pickFn != nil {
-			if chosen, err := pickFn(l.tr("选择要导入的模型目录", "Select Asset Folder"), ""); err == nil && chosen != "" {
-				path = chosen
-			}
-		}
-	}
-	if strings.TrimSpace(path) == "" {
-		l.Flash(l.tr("请提供本地 .glb / .gltf / .obj / .stl 文件路径", "Provide a local .glb / .gltf / .obj / .stl path"))
-		return
-	}
+// KilnSceneInput returns the current path text entered in the Kiln scene loader input.
+func (l *Launcher) KilnSceneInput() string {
 	l.mu.Lock()
-	kilnFn := l.hooks.RunKiln
-	l.showLog = true
-	l.logs = append(l.logs, LogEntry{Text: fmt.Sprintf("%s  $ kiln import %s", l.nowHM(), path), Level: LogInfo})
+	defer l.mu.Unlock()
+	return l.kilnSceneInput
+}
+
+// SetKilnSceneInput updates the draft path in the Kiln scene loader input.
+func (l *Launcher) SetKilnSceneInput(path string) {
+	l.mu.Lock()
+	l.kilnSceneInput = path
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+}
 
+// KilnLocalScenes returns real `.scene.yaml` files discovered under workspace projects and RepoDir.
+func (l *Launcher) KilnLocalScenes() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]string, len(l.kilnLocalScenes))
+	copy(out, l.kilnLocalScenes)
+	return out
+}
+
+// HasLiveDocs reports whether a real local docs directory is attached and readable on disk.
+func (l *Launcher) HasLiveDocs() bool {
+	l.mu.Lock()
+	dir := l.docsDir
+	l.mu.Unlock()
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	info, err := os.Stat(expandHome(dir))
+	return err == nil && info.IsDir()
+}
+
+// CacheLocationLabel returns a truthful human-readable label for the local cache directory.
+func (l *Launcher) CacheLocationLabel() string {
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		return shortenHome(filepath.Join(cacheDir, "nsgo-game"))
+	}
+	return "GOMODCACHE"
+}
+
+// PickNewProjectPath opens the native OS folder picker to update the New Project parent directory.
+func (l *Launcher) PickNewProjectPath() {
+	l.mu.Lock()
+	pickFn := l.hooks.PickFolder
+	cur := l.npPath
+	l.mu.Unlock()
+	if pickFn == nil {
+		l.Flash(l.tr("当前平台不支持系统目录选择器，请直接输入路径", "Native folder picker unavailable; type the path directly"))
+		return
+	}
 	l.runAsync(func() {
+		chosen, err := pickFn(l.tr("选择项目保存位置", "Select Project Parent Folder"), cur)
+		if err != nil {
+			return
+		}
+		l.SetNewProjectPath(shortenHome(chosen))
+	})
+}
+
+// PickImportPath opens the native OS folder picker for the Import Project modal.
+func (l *Launcher) PickImportPath() {
+	l.mu.Lock()
+	pickFn := l.hooks.PickFolder
+	cur := l.importPath
+	l.mu.Unlock()
+	if pickFn == nil {
+		l.Flash(l.tr("当前平台不支持系统目录选择器，请直接输入路径", "Native folder picker unavailable; type the path directly"))
+		return
+	}
+	l.runAsync(func() {
+		chosen, err := pickFn(l.tr("选择要导入的项目文件夹", "Select Project Folder to Import"), cur)
+		if err != nil {
+			return
+		}
+		l.SetImportPath(shortenHome(chosen))
+	})
+}
+
+// PickLocalEnginePath opens the native OS folder picker for the Add Local Engine modal.
+func (l *Launcher) PickLocalEnginePath() {
+	l.mu.Lock()
+	pickFn := l.hooks.PickFolder
+	cur := l.localEnginePath
+	l.mu.Unlock()
+	if pickFn == nil {
+		l.Flash(l.tr("当前平台不支持系统目录选择器，请直接输入路径", "Native folder picker unavailable; type the path directly"))
+		return
+	}
+	l.runAsync(func() {
+		chosen, err := pickFn(l.tr("选择本地 NSGo 源码仓库目录", "Select Local NSGo Source Checkout"), cur)
+		if err != nil {
+			return
+		}
+		l.SetLocalEnginePath(shortenHome(chosen))
+	})
+}
+
+// PickInstallPluginPath opens the native OS folder picker for the Install Local Plugin modal.
+func (l *Launcher) PickInstallPluginPath() {
+	l.mu.Lock()
+	pickFn := l.hooks.PickFolder
+	cur := l.installPluginPath
+	l.mu.Unlock()
+	if pickFn == nil {
+		l.Flash(l.tr("当前平台不支持系统目录选择器，请直接输入路径", "Native folder picker unavailable; type the path directly"))
+		return
+	}
+	l.runAsync(func() {
+		chosen, err := pickFn(l.tr("选择本地插件目录", "Select Local Plugin Directory"), cur)
+		if err != nil {
+			return
+		}
+		l.SetInstallPluginPath(shortenHome(chosen))
+	})
+}
+
+// OpenReleaseChangelog opens the GitHub release page for rel in real mode, or navigates to Docs in seeded mode.
+func (l *Launcher) OpenReleaseChangelog(rel AvailableRelease) {
+	if l.IsSeeded() {
+		l.Navigate(ViewDocs)
+		return
+	}
+	repo := "nsgo-dev/nsgo"
+	if strings.EqualFold(strings.TrimSpace(rel.Component), "NSGo Game") {
+		repo = "nsgo-dev/nsgo-game"
+	}
+	u := fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, strings.TrimSpace(rel.Version))
+	l.OpenURL(u)
+}
+
+// ImportKilnAsset runs real `kiln import <path>` via Hooks.RunKiln (picking asynchronously when path is empty).
+func (l *Launcher) ImportKilnAsset(path string) {
+	runImport := func(target string) {
+		if strings.TrimSpace(target) == "" {
+			l.Flash(l.tr("请提供本地 .glb / .gltf / .obj / .stl 文件路径", "Provide a local .glb / .gltf / .obj / .stl path"))
+			return
+		}
+		l.mu.Lock()
+		kilnFn := l.hooks.RunKiln
+		l.showLog = true
+		l.logs = append(l.logs, LogEntry{Text: fmt.Sprintf("%s  $ kiln import %s", l.nowHM(), target), Level: LogInfo})
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+
 		if kilnFn == nil {
 			l.Flash(l.tr("当前平台不支持 kiln CLI", "kiln CLI unavailable on this platform"))
 			return
 		}
-		if err := kilnFn([]string{"import", path}, l.AppendLog); err != nil {
+		if err := kilnFn([]string{"import", target}, l.AppendLog); err != nil {
 			l.AppendLog(LogError, "kiln import failed: "+err.Error())
 			l.Flash(l.tr("kiln import 失败：", "kiln import failed: ") + err.Error())
 			return
 		}
-		l.AppendLog(LogSuccess, "kiln import ok: "+path)
-		l.Flash(l.tr("kiln import 完成：", "kiln import finished: ") + filepath.Base(path))
+		l.AppendLog(LogSuccess, "kiln import ok: "+target)
+		l.Flash(l.tr("kiln import 完成：", "kiln import finished: ") + filepath.Base(target))
+	}
+
+	if strings.TrimSpace(path) == "" {
+		l.mu.Lock()
+		pickFn := l.hooks.PickFolder
+		l.mu.Unlock()
+		if pickFn == nil {
+			l.Flash(l.tr("请提供本地 .glb / .gltf / .obj / .stl 文件路径", "Provide a local .glb / .gltf / .obj / .stl path"))
+			return
+		}
+		l.runAsync(func() {
+			chosen, err := pickFn(l.tr("选择要导入的模型目录", "Select Asset Folder"), "")
+			if err != nil || strings.TrimSpace(chosen) == "" {
+				return
+			}
+			runImport(chosen)
+		})
+		return
+	}
+	l.runAsync(func() {
+		runImport(path)
 	})
 }
 

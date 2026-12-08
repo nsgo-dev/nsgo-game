@@ -26,32 +26,32 @@ func engineView(l *Launcher) core.Node {
 		recheckLabel = l.tr("刚刚检查过", "Checked just now")
 	}
 
-	// Compatibility matrix columns derived dynamically from discovered/installed engines (up to 4 columns).
+	// Compatibility matrix columns derived dynamically from prioritized installed engines (up to 4 columns).
 	type matrixCol struct {
-		ver  string
-		sub  string
-		warn bool
+		ver   string
+		label string
+		sub   string
+		warn  bool
 	}
 	var matrixCols []matrixCol
-	for _, e := range engines {
-		if len(matrixCols) >= 4 {
-			break
-		}
+	for _, e := range selectPriorityEngines(engines, defID, 4) {
 		sub := e.Channel
 		if e.ID == defID {
 			sub += " · " + l.tr("默认", "Default")
 		}
 		matrixCols = append(matrixCols, matrixCol{
-			ver:  e.Version,
-			sub:  sub,
-			warn: e.Channel == "Nightly",
+			ver:   e.Version,
+			label: shortEngineVersion(e.Version),
+			sub:   sub,
+			warn:  e.Channel == "Nightly",
 		})
 	}
 	if len(matrixCols) == 0 {
-		matrixCols = []matrixCol{{ver: l.DefaultEngineVersion(), sub: "Stable", warn: false}}
+		dv := l.DefaultEngineVersion()
+		matrixCols = []matrixCol{{ver: dv, label: shortEngineVersion(dv), sub: "Stable", warn: false}}
 	}
 	headerCells := []core.Node{
-		core.Text{Content: l.tr("项目", "Project"), Style: core.Style{Width: core.Pt(170), FontSize: 13, FontWeight: 500, Color: colSecondary}},
+		core.Text{Content: l.tr("项目", "Project"), Style: core.Style{Width: core.Pt(170), FlexShrink: core.Shrink(0), FontSize: 13, FontWeight: 500, Color: colSecondary}},
 	}
 	for _, col := range matrixCols {
 		vc := colText
@@ -59,10 +59,10 @@ func engineView(l *Launcher) core.Node {
 			vc = colWarn
 		}
 		headerCells = append(headerCells, core.View{
-			Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 2},
+			Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
 			Children: []core.Node{
-				core.Text{Content: col.ver, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: vc}},
-				core.Text{Content: col.sub, Style: core.Style{FontSize: 12, Color: colSecondary}},
+				core.Text{Content: col.label, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: vc, TextOverflow: core.EllipsizeTail}},
+				core.Text{Content: col.sub, Style: core.Style{FontSize: 12, Color: colSecondary, TextOverflow: core.EllipsizeTail}},
 			},
 		})
 	}
@@ -102,7 +102,7 @@ func engineView(l *Launcher) core.Node {
 		}
 		for _, col := range matrixCols {
 			compat := l.ProjectCompat(p.ID, col.ver)
-			lbl, bg, fg := compatBadgeSpec(l, compat)
+			lbl, bg, fg := compatBadgeSpec(l, compat, l.IsSeeded())
 			cells = append(cells, core.View{
 				Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), AlignItems: core.AlignStart},
 				Children: []core.Node{
@@ -164,8 +164,8 @@ func engineView(l *Launcher) core.Node {
 		}
 
 		titleKids := []core.Node{
-			core.Text{Content: eng.Channel, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-			core.Text{Content: eng.Version, Style: core.Style{FontFamily: monoFont, FontSize: 13, Color: colBody}},
+			core.Text{Content: eng.Channel, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText, FlexShrink: core.Shrink(0)}},
+			core.Text{Content: shortEngineVersion(eng.Version), Style: core.Style{FontFamily: monoFont, FontSize: 13, Color: colBody, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail}},
 		}
 		if isDef {
 			titleKids = append(titleKids, badgePill(l.tr("默认", "Default"), colAccent, colWhite, false))
@@ -226,14 +226,14 @@ func engineView(l *Launcher) core.Node {
 					},
 				},
 				core.View{
-					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 4},
+					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 4, Overflow: core.Hidden},
 					Children: []core.Node{
-						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: titleKids},
-						core.Text{Content: eng.Path, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinWidth: core.Pt(0)}, Children: titleKids},
+						core.Text{Content: eng.Path, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted, TextOverflow: core.EllipsizeTail}},
 					},
 				},
-				core.Text{Content: usage, Style: core.Style{FontSize: 13, Color: colSecondary}},
-				core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: actions},
+				core.Text{Content: usage, Style: core.Style{FontSize: 13, Color: colSecondary, FlexShrink: core.Shrink(0)}},
+				core.View{Style: core.Style{Direction: core.Row, Gap: 8, FlexShrink: core.Shrink(0)}, Children: actions},
 			},
 		})
 	}
@@ -336,11 +336,11 @@ func engineView(l *Launcher) core.Node {
 					BorderColor: colCardBorder,
 				},
 				Children: []core.Node{
-					core.Text{Content: rel.Component, Style: core.Style{Width: core.Pt(88), FontSize: 13, Color: colSecondary}},
-					core.Text{Content: rel.Version, Style: core.Style{FlexGrow: 1, FontFamily: monoFont, FontSize: 13, Color: colText}},
-					core.Text{Content: note, Style: core.Style{FontSize: 13, Color: colSecondary}},
+					core.Text{Content: rel.Component, Style: core.Style{Width: core.Pt(88), FlexShrink: core.Shrink(0), FontSize: 13, Color: colSecondary}},
+					core.Text{Content: shortEngineVersion(rel.Version), Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontFamily: monoFont, FontSize: 13, Color: colText, TextOverflow: core.EllipsizeTail}},
+					core.Text{Content: note, Style: core.Style{FontSize: 13, Color: colSecondary, FlexShrink: core.Shrink(0)}},
 					ghostBtn("engine-changelog-"+rel.Version, l.tr("更新日志", "Changelog"), colAccentText, 30, func() {
-						l.Navigate(ViewDocs)
+						l.OpenReleaseChangelog(rel)
 					}),
 					secondaryBtn("engine-install-"+rel.Version, btnTxt, nil, 32, func() {
 						l.InstallRelease(rel)

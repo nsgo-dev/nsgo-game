@@ -233,7 +233,7 @@ func profileView(l *Launcher) core.Node {
 									},
 								},
 								core.Text{Content: proj.Path, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary, TextOverflow: core.EllipsizeTail}},
-								core.Text{Content: fmt.Sprintf("%s · NSGo %s", proj.SDK, proj.Engine), Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+								core.Text{Content: fmt.Sprintf("%s · NSGo %s", proj.SDK, shortEngineVersion(proj.Engine)), Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted, TextOverflow: core.EllipsizeTail}},
 							},
 						},
 						core.View{

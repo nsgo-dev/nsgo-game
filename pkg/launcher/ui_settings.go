@@ -43,7 +43,7 @@ func settingsView(l *Launcher) core.Node {
 	case "engine":
 		engOpts := make([]ui.Option[string], 0, len(engines))
 		for _, e := range engines {
-			engOpts = append(engOpts, ui.Option[string]{Value: e.ID, Label: "NSGo " + e.Version + "（" + e.Channel + "）"})
+			engOpts = append(engOpts, ui.Option[string]{Value: e.ID, Label: "NSGo " + shortEngineVersion(e.Version) + "（" + e.Channel + "）"})
 		}
 		subDescs := map[ReleaseChannel]string{
 			ChannelStable:  l.tr("只提醒正式版", "Stable releases only"),
@@ -174,7 +174,7 @@ func settingsView(l *Launcher) core.Node {
 					OnChange: func(v string) { l.SetSettingOption("bandwidthLimit", v) },
 					Style:    core.Style{Width: core.Pt(150), Height: core.Pt(32), Background: colField, BorderColor: colFieldRim, CornerRadius: 6},
 				}),
-			settingsRow(l.tr("下载缓存", "Download cache"), "~/Library/Caches/nsgo · "+l.CacheSizeLabel(),
+			settingsRow(l.tr("下载缓存", "Download cache"), l.CacheLocationLabel()+" · "+l.CacheSizeLabel(),
 				secondaryBtn("settings-clear-cache", cacheBtn, nil, 32, func() { l.ClearCache() })),
 			settingsRow(l.tr("游戏安装位置", "Games install directory"), cfg.GamesDir+" · "+l.tr("已用 ", "Used ")+l.GamesUsedSizeLabel(),
 				secondaryBtn("settings-games-dir", l.tr("选择目录", "Browse"), nil, 32, func() { l.PickGamesDir() })),
@@ -237,8 +237,12 @@ func settingsView(l *Launcher) core.Node {
 			},
 			settingsRow("GitHub", ghDesc,
 				core.Text{Content: ghBadge, Style: core.Style{FontSize: 13, Color: ghBadgeCol}}),
-			settingsRow("Wiz Games", wizDesc,
-				secondaryBtn("settings-wiz-btn", wizBtn, nil, 32, func() { l.ToggleWizConnect() })),
+			settingsRow("Wiz Games", wizDesc, func() core.Node {
+				if !l.IsSeeded() {
+					return badgePill(l.tr("即将推出", "Coming Soon"), colField, colMuted, false)
+				}
+				return secondaryBtn("settings-wiz-btn", wizBtn, nil, 32, func() { l.ToggleWizConnect() })
+			}()),
 		)
 
 	case "plugins":
@@ -268,14 +272,14 @@ func settingsView(l *Launcher) core.Node {
 		case "done":
 			updBtn = l.tr("重新检查", "Recheck")
 		}
-		aboutSub := l.tr("默认引擎 NSGo ", "Default engine NSGo ") + l.DefaultEngineVersion()
+		aboutSub := l.tr("默认引擎 NSGo ", "Default engine NSGo ") + shortEngineVersion(l.DefaultEngineVersion())
 		if latest := l.LatestGameVersion(); latest != "" {
 			aboutSub += " · " + l.tr("最新 NSGo Game ", "Latest NSGo Game ") + latest
 		}
 		pane = settingsSectionCard(l.tr("关于", "About"),
 			settingsRow(l.tr("NSGo Game 启动器", "NSGo Game Launcher"), aboutSub,
 				secondaryBtn("settings-check-upd", updBtn, nil, 32, func() { l.CheckLauncherUpdate() })),
-			settingsRow(l.tr("文档与反馈", "Docs & Feedback"), "github.com/nsgo-dev/game",
+			settingsRow(l.tr("文档与反馈", "Docs & Feedback"), "github.com/nsgo-dev/nsgo-game",
 				secondaryBtn("settings-open-docs", l.tr("打开文档", "Open Docs"), nil, 32, func() { l.Navigate(ViewDocs) })),
 		)
 

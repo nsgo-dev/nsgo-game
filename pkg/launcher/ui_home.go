@@ -184,7 +184,7 @@ func homeView(l *Launcher) core.Node {
 				core.View{
 					Style: core.Style{FlexGrow: 1.2, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
 					Children: []core.Node{
-						core.Text{Content: "NSGo " + proj.Engine, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
+						core.Text{Content: "NSGo " + shortEngineVersion(proj.Engine), Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText, TextOverflow: core.EllipsizeTail}},
 						core.Text{Content: upText, Style: core.Style{FontSize: 12, Color: upCol}},
 					},
 				},
@@ -449,15 +449,15 @@ func projectDetailView(l *Launcher) core.Node {
 			Style:   core.Style{Padding: core.Symmetric(12, 20), FontSize: 13, Color: colWarn, Borders: core.Edges{Bottom: 1}, BorderColor: colRowBorder},
 		})
 	}
-	for _, e := range engines {
+	for _, e := range selectPriorityEngines(engines, proj.Engine, 6) {
 		eng := e
 		compat := l.ProjectCompat(proj.ID, eng.Version)
-		cLabel, cBg, cFg := compatBadgeSpec(l, compat)
+		cLabel, cBg, cFg := compatBadgeSpec(l, compat, l.IsSeeded())
 		rowKids := []core.Node{
 			core.View{
-				Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
+				Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2, Overflow: core.Hidden},
 				Children: []core.Node{
-					core.Text{Content: eng.Version, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
+					core.Text{Content: shortEngineVersion(eng.Version), Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText, TextOverflow: core.EllipsizeTail}},
 					core.Text{Content: eng.Channel, Style: core.Style{FontSize: 12, Color: colMuted}},
 				},
 			},
@@ -487,9 +487,13 @@ func projectDetailView(l *Launcher) core.Node {
 		})
 	}
 
-	sourceLabel := "nsgo-dev/" + proj.Repo
+	sourceLabel := l.tr("本地目录", "Local folder")
 	if proj.TemplateName != "" {
 		sourceLabel = proj.TemplateName + l.tr(" 模板", " template")
+	} else if l.IsSeeded() && proj.Repo != "" {
+		sourceLabel = "nsgo-dev/" + proj.Repo
+	} else if proj.Repo != "" {
+		sourceLabel = proj.Repo
 	}
 
 	isApp := proj.Kind.Effective() == ProjectKindApp
@@ -702,15 +706,21 @@ func buildStatusColor(s BuildStatus) core.Color {
 	}
 }
 
-func compatBadgeSpec(l *Launcher, c CompatLevel) (string, core.Color, core.Color) {
+func compatBadgeSpec(l *Launcher, c CompatLevel, seeded bool) (string, core.Color, core.Color) {
 	switch c {
 	case CompatCurrent:
 		return l.tr("当前锁定", "Pinned"), core.RGBA(0x2563EB, 0.18), colAccentText
 	case CompatOK:
 		return l.tr("可直接切换", "Ready to switch"), core.RGBA(0x3DDC84, 0.12), colLive
 	case CompatRisk2:
+		if !seeded {
+			return l.tr("需检查兼容", "Check compatibility"), core.RGBA(0xFFC14D, 0.14), colWarn
+		}
 		return l.tr("需改 2 处", "2 changes needed"), core.RGBA(0xFFC14D, 0.14), colWarn
 	case CompatRisk4:
+		if !seeded {
+			return l.tr("可能有破坏性变更", "May have breaking changes"), core.RGBA(0xFFC14D, 0.14), colWarn
+		}
 		return l.tr("需改 4 处", "4 changes needed"), core.RGBA(0xFFC14D, 0.14), colWarn
 	default:
 		return l.tr("版本过低", "Too old"), colField, colMuted

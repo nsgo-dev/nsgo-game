@@ -120,7 +120,15 @@ func demoDetailView(l *Launcher, demo Demo, seg int, paused, full bool) core.Nod
 	runTxt := l.tr("运行中 · 60 fps", "Running · 60 fps")
 	runCol := colLive
 	pauseIcon := lucide.Pause
-	if paused {
+	if !l.IsSeeded() {
+		if l.RunningDemoID() == demo.ID {
+			runTxt = l.tr("原生进程运行中 (nsgo dev)", "Native process running (nsgo dev)")
+			runCol = colLive
+		} else {
+			runTxt = l.tr("未启动 · 点击「原生运行」启动示例", "Stopped · click Run Native to launch")
+			runCol = colSecondary
+		}
+	} else if paused {
 		runTxt = l.tr("已暂停", "Paused")
 		runCol = colWarn
 		pauseIcon = lucide.Play

@@ -2,6 +2,7 @@ package gamecli
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,18 +50,37 @@ func TestLauncherCommandFlagsAndRegistry(t *testing.T) {
 		t.Fatalf("expected scaffolded game.yaml: %v", err)
 	}
 
-	// Creating a standalone NSGo App scaffolds nsgo.yaml, go.mod, and main.go on disk.
-	launched.OpenNewApp("nsgo-desktop")
-	launched.SetNewProjectName("hello-nsgo-app")
-	launched.SetNewProjectAppID("dev.example.hellonsgoapp")
-	launched.SetNewProjectPath(parentDir)
-	if err := launched.CreateProject(); err != nil {
+	// Creating a standalone NSGo App scaffolds nsgo.yaml, go.mod, and main.go on disk
+	// and invokes `go mod tidy` when a tool runner is configured.
+	var tidyCalls []string
+	var appLaunched *launcher.Launcher
+	code = run([]string{"launcher", "-config", filepath.Join(t.TempDir(), "app-launcher.yaml")}, &app{
+		stdout: &out,
+		stderr: &errBuf,
+		runTool: func(dir, name string, args []string, _, _ io.Writer) error {
+			tidyCalls = append(tidyCalls, name+" "+strings.Join(args, " "))
+			return nil
+		},
+		launchLauncher: func(l *launcher.Launcher) { appLaunched = l },
+	})
+	if code != 0 || appLaunched == nil {
+		t.Fatalf("second launcher run failed: code=%d err=%s", code, errBuf.String())
+	}
+	appLaunched.OpenNewApp("nsgo-desktop")
+	appLaunched.SetNewProjectName("hello-nsgo-app")
+	appLaunched.SetNewProjectAppID("dev.example.hellonsgoapp")
+	appLaunched.SetNewProjectPath(parentDir)
+	appLaunched.ToggleNewProjectGit() // disable git init in unit test
+	if err := appLaunched.CreateProject(); err != nil {
 		t.Fatalf("CreateProject(app) via gamecli hook: %v", err)
 	}
 	for _, f := range []string{"nsgo.yaml", "go.mod", "main.go"} {
 		if _, err := os.Stat(filepath.Join(parentDir, "hello-nsgo-app", f)); err != nil {
 			t.Fatalf("expected scaffolded NSGo App file %s: %v", f, err)
 		}
+	}
+	if len(tidyCalls) != 1 || tidyCalls[0] != "go mod tidy" {
+		t.Fatalf("expected NSGo App creation to run `go mod tidy`, got %v", tidyCalls)
 	}
 }
 
