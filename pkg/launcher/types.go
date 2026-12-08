@@ -33,6 +33,10 @@ const (
 	ViewLibrary View = "library"
 	// ViewProfile shows the developer profile, stats, works, activity, and favorites.
 	ViewProfile View = "profile"
+	// ViewPlugins shows the launcher plugin manager, marketplace catalog, and project plugins.
+	ViewPlugins View = "plugins"
+	// ViewPluginHost renders a custom view contributed by an enabled plugin.
+	ViewPluginHost View = "plugin-view"
 	// ViewSettings shows the sectioned launcher settings page.
 	ViewSettings View = "settings"
 )
@@ -41,7 +45,7 @@ const (
 func (v View) Valid() bool {
 	switch v {
 	case ViewHome, ViewProject, ViewEngine, ViewKiln, ViewDemos,
-		ViewTemplates, ViewDocs, ViewLibrary, ViewProfile, ViewSettings:
+		ViewTemplates, ViewDocs, ViewLibrary, ViewProfile, ViewPlugins, ViewPluginHost, ViewSettings:
 		return true
 	default:
 		return false
@@ -403,16 +407,28 @@ type CommandItem struct {
 }
 
 // ProjectInspection summarizes metadata discovered by reading a project folder on disk.
+// ProjectPluginSummary summarizes one plugin declared in a project's game.yaml.
+type ProjectPluginSummary struct {
+	// Name is the plugin name declared in game.yaml.
+	Name string
+	// Module is the plugin's Go module path, when set.
+	Module string
+	// Enabled reports whether the plugin is enabled in game.yaml.
+	Enabled bool
+}
+
+// ProjectInspection describes a local directory checked during project import.
 type ProjectInspection struct {
-	Dir        string
-	Name       string
-	Version    string
+	Dir         string
+	Name        string
+	Version     string
 	HasGameYAML bool
 	HasNSGoYAML bool
-	EngineVer  string
-	SDKVer     string
-	EngineFrom string // "go.mod", "go.work", or ""
-	Targets    []TargetPlatform
+	EngineVer   string
+	SDKVer      string
+	EngineFrom  string // "go.mod", "go.work", or ""
+	Targets     []TargetPlatform
+	Plugins     []ProjectPluginSummary
 }
 
 // CreateProjectRequest carries the parameters for creating a new game project.
@@ -478,6 +494,12 @@ type Options struct {
 	DocsDir string
 	// Templates overrides the template catalog when non-empty (for example from gamecli's registry).
 	Templates []Template
+	// PluginsDir optionally overrides the directory scanned for local plugins on startup.
+	PluginsDir string
+	// Plugins registers compiled Go plugins with the launcher on startup.
+	Plugins []Plugin
+	// DisableBuiltinPlugins skips registering the bundled first-party plugins (useful for minimal embeds or tests).
+	DisableBuiltinPlugins bool
 	// Hooks supplies external command/OS callbacks.
 	Hooks Hooks
 	// SeedDefaults populates the sample workspace projects, engines, demos, and library when true or when ConfigPath has no saved projects.

@@ -1,0 +1,159 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nsgo.games/schemas/launcher-plugin.v1.json",
+  "title": "NSGo Game Launcher plugin manifest (version 1)",
+  "description": "PluginManifest describes a declarative local plugin placed inside the launcher's plugins directory. It is strictly validated as versioned plain-text YAML.",
+  "type": "object",
+  "properties": {
+    "manifestVersion": {
+      "description": "ManifestVersion must equal PluginManifestVersion (1).",
+      "type": "integer",
+      "const": 1
+    },
+    "id": {
+      "description": "ID uniquely identifies the plugin (1-64 lowercase ASCII letters, digits, and '-').",
+      "type": "string"
+    },
+    "name": {
+      "description": "Name is the human-readable display title of the plugin.",
+      "type": "string"
+    },
+    "description": {
+      "description": "Description summarizes what the plugin provides.",
+      "type": "string"
+    },
+    "version": {
+      "description": "Version is the semantic version string of the local plugin.",
+      "type": "string"
+    },
+    "author": {
+      "description": "Author names the plugin author or organization.",
+      "type": "string"
+    },
+    "module": {
+      "description": "Module optionally names the backing Go module path.",
+      "type": "string"
+    },
+    "homepage": {
+      "description": "Homepage is an optional http/https documentation or source URL.",
+      "type": "string"
+    },
+    "engine": {
+      "description": "Engine is an optional minimum NSGo engine constraint string.",
+      "type": "string"
+    },
+    "api": {
+      "description": "API is the launcher plugin API version this manifest targets (1).",
+      "type": "integer",
+      "minimum": -9223372036854776000,
+      "maximum": 9223372036854776000
+    },
+    "permissions": {
+      "description": "Permissions lists host capabilities requested by the plugin.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "commands": {
+      "description": "Commands declares entries added to the launcher command palette.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ManifestCommand"
+      }
+    },
+    "projectActions": {
+      "description": "ProjectActions declares custom actions shown in Project Detail.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ManifestProjectAction"
+      }
+    },
+    "settings": {
+      "description": "Settings declares typed per-plugin settings persisted in launcher.yaml.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ManifestSetting"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "ManifestCommand": {
+      "description": "ManifestCommand declares one command palette entry in launcher-plugin.yaml.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "ID uniquely identifies the command within the plugin.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Title is the display label in the command palette.",
+          "type": "string"
+        },
+        "subtitle": {
+          "description": "Subtitle is an optional secondary hint shown on the right.",
+          "type": "string"
+        },
+        "action": {
+          "description": "Action is the built-in launcher action or message template triggered by the command.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ManifestProjectAction": {
+      "description": "ManifestProjectAction declares one per-project button in launcher-plugin.yaml.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "ID uniquely identifies the action within the plugin.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Label is the button text shown in Project Detail.",
+          "type": "string"
+        },
+        "command": {
+          "description": "Command is the informational CLI command logged when triggered.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ManifestSetting": {
+      "description": "ManifestSetting declares one configurable field in launcher-plugin.yaml.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "Key is the setting key stored under plugins[].settings in launcher.yaml.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Label is the human-readable label displayed in the Plugins UI.",
+          "type": "string"
+        },
+        "description": {
+          "description": "Description explains what the setting controls.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Type is \"string\", \"bool\", or \"select\".",
+          "type": "string"
+        },
+        "default": {
+          "description": "Default is the initial value when no user override exists.",
+          "type": "string"
+        },
+        "options": {
+          "description": "Options lists allowed values when Type is \"select\".",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

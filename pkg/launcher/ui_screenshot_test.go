@@ -138,7 +138,34 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	}
 	saveShot(t, app, "10-game-detail")
 
-	// 9. Profile view
+	// 9. Plugins view (Installed + Settings drawer + Catalog + Custom Plugin View + Install modal)
+	app.Press("id:nav-plugins")
+	app.Settle()
+	if !app.Exists("id:view-plugins") {
+		t.Fatal("expected plugins management view")
+	}
+	app.Press("id:plugin-settings-btn-git-workbench")
+	app.Settle()
+	if !app.Exists("id:plugin-settings-panel-git-workbench") {
+		t.Fatal("expected inline settings panel for git-workbench")
+	}
+	saveShot(t, app, "16-plugins-installed")
+
+	app.Press("id:plugins-tab-catalog")
+	app.Settle()
+	if !app.Exists("id:plugins-catalog-grid") {
+		t.Fatal("expected plugins catalog grid")
+	}
+	saveShot(t, app, "17-plugins-catalog")
+
+	app.Press("id:nav-plugin-view-git-workbench.overview")
+	app.Settle()
+	if !app.Exists("id:view-plugin-host") || !app.Exists("id:plugin-view-git-workbench") {
+		t.Fatal("expected custom plugin host view for git-workbench")
+	}
+	saveShot(t, app, "18-plugin-custom-view")
+
+	// 10. Profile view
 	app.Press("id:nav-profile")
 	app.Settle()
 	if !app.Exists("id:view-profile") {

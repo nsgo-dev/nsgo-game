@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -19,6 +20,7 @@ func settingsView(l *Launcher) core.Node {
 		{"engine", l.tr("引擎与 SDK", "Engine & SDK")},
 		{"build", l.tr("构建", "Build")},
 		{"kiln", l.tr("建模", "Modeling")},
+		{"plugins", l.tr("插件", "Plugins")},
 		{"download", l.tr("下载与存储", "Downloads & Storage")},
 		{"account", l.tr("账户", "Account")},
 		{"about", l.tr("关于", "About")},
@@ -227,6 +229,25 @@ func settingsView(l *Launcher) core.Node {
 				core.Text{Content: l.tr("已连接", "Connected"), Style: core.Style{FontSize: 13, Color: colLive}}),
 			settingsRow("Wiz Games", l.tr("wiz.games · 连接后可以在发布时直接上架", "wiz.games · Publish directly when connected"),
 				secondaryBtn("settings-wiz-btn", wizBtn, nil, 32, func() { l.ToggleWizConnect() })),
+		)
+
+	case "plugins":
+		dir := cfg.PluginsDir
+		if dir == "" {
+			dir = "~/sdk/nsgo/plugins"
+		}
+		pane = settingsSectionCard(l.tr("插件", "Plugins"),
+			settingsRow(l.tr("本地插件目录", "Local plugins directory"), l.tr("启动时扫描包含 launcher-plugin.yaml 或 plugin.yaml 的子目录", "Scanned on startup for launcher-plugin.yaml or plugin.yaml subdirectories"),
+				core.View{
+					Style: core.Style{Width: core.Pt(260)},
+					Children: []core.Node{
+						textInputField("settings-plugins-dir", func() string { return dir }, "~/sdk/nsgo/plugins", true, func(v string) {
+							l.SetPluginsDir(v)
+						}),
+					},
+				}),
+			settingsRow(l.tr("插件管理与扩展", "Manage plugins & extensions"), fmt.Sprintf("%s %d %s", l.tr("当前已注册", "Currently registered"), len(l.Plugins()), l.tr("个插件", "plugins")),
+				secondaryBtn("settings-open-plugins", l.tr("打开插件中心", "Open Plugins"), nil, 32, func() { l.Navigate(ViewPlugins) })),
 		)
 
 	case "about":

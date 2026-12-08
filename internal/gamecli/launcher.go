@@ -16,23 +16,25 @@ var launcherCommand = &command{
 	summary: "Open the NSGo Game Launcher desktop hub for projects, engines, Kiln modeling, examples, templates, offline docs, and game library",
 	define:  defineLauncher,
 	complete: map[string]completion{
-		"view":   oneOf("home", "engine", "kiln", "demos", "templates", "docs", "library", "profile", "settings"),
-		"config": filePaths,
-		"docs":   filePaths,
+		"view":        oneOf("home", "engine", "kiln", "demos", "templates", "docs", "library", "profile", "plugins", "settings"),
+		"config":      filePaths,
+		"docs":        filePaths,
+		"plugins-dir": filePaths,
 	},
 }
 
 func defineLauncher(a *app, fs *flag.FlagSet) func() error {
-	viewFlag := fs.String("view", "", "initial launcher view: home, engine, kiln, demos, templates, docs, library, profile, or settings")
+	viewFlag := fs.String("view", "", "initial launcher view: home, engine, kiln, demos, templates, docs, library, profile, plugins, or settings")
 	configFlag := fs.String("config", "", "path to launcher.yaml configuration file (defaults to the OS user config directory)")
 	docsFlag := fs.String("docs", "", "optional docs directory containing en/ and zh/ Markdown pages for live offline reading")
+	pluginsDirFlag := fs.String("plugins-dir", "", "optional directory scanned for local launcher-plugin.yaml or plugin.yaml plugins")
 	return func() error {
 		if fs.NArg() > 0 {
 			return usagef("launcher takes no positional arguments, got %d", fs.NArg())
 		}
 		startView := launcher.View(strings.TrimSpace(*viewFlag))
 		if startView != "" && !startView.Valid() {
-			return usagef("unknown -view %q (expected home, engine, kiln, demos, templates, docs, library, profile, or settings)", *viewFlag)
+			return usagef("unknown -view %q (expected home, engine, kiln, demos, templates, docs, library, profile, plugins, or settings)", *viewFlag)
 		}
 		cfgPath := strings.TrimSpace(*configFlag)
 		if cfgPath == "" {
@@ -78,6 +80,7 @@ func defineLauncher(a *app, fs *flag.FlagSet) func() error {
 			StartView:    startView,
 			ConfigPath:   cfgPath,
 			DocsDir:      docsDir,
+			PluginsDir:   strings.TrimSpace(*pluginsDirFlag),
 			Templates:    launcherTemplatesFromRegistry(),
 			Hooks:        hooks,
 			SeedDefaults: true,

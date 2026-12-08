@@ -16,9 +16,10 @@ go run github.com/nsgo-dev/game/cmd/game@latest launcher
 
 Optional CLI flags:
 
-- `-view`: initial view (`home`, `engine`, `kiln`, `demos`, `templates`, `docs`, `library`, `profile`, or `settings`).
+- `-view`: initial view (`home`, `engine`, `kiln`, `demos`, `templates`, `docs`, `library`, `profile`, `plugins`, or `settings`).
 - `-config`: path to the versioned `launcher.yaml` configuration file (defaults to `launcher.yaml` under `os.UserConfigDir()/nsgo-game`).
 - `-docs`: directory holding offline Markdown documentation (such as `docs/zh` or `docs/en`).
+- `-plugins-dir`: optional directory scanned for local `launcher-plugin.yaml` or `plugin.yaml` plugins.
 
 ## Views and workflows
 
@@ -29,7 +30,8 @@ Optional CLI flags:
 - **Templates (`templates`)**: Filter all 27 starter templates from `template/` by category (`2D`, `3D`, `Online`, `Mobile / Portrait`) and scaffold directly into a local directory.
 - **Docs (`docs`)**: Browse versioned offline documentation with copyable terminal snippets, on-page outlines, and live Markdown excerpts when `-docs` points to a local docs folder.
 - **Game Library (`library`)**: Browse installed, published, and favorited games with download queue controls, update states, and per-game detail pages.
-- **Profile (`profile`) and Settings (`settings`)**: Edit developer profile details, switch languages (`zh-CN`, `zh-TW`, `en`, `ja`), configure default build targets, parallel jobs, Kiln viewport defaults, storage directories, and account connections.
+- **Plugins (`plugins`)**: Manage built-in, compiled Go, catalog, and local directory plugins (`launcher-plugin.yaml` and `plugin.yaml`), approve requested permissions, edit typed per-plugin settings persisted in `launcher.yaml`, install extensions from the catalog, and inspect project-level `game.yaml` plugins. Active plugins can contribute custom sidebar views (`Views`), command palette actions (`Commands`), Project Detail buttons (`ProjectActions`), bottom status bar indicators (`StatusItems`), extra starter templates (`Templates`), and lifecycle/event hooks (`OnEnable`, `OnDisable`, `OnEvent`).
+- **Profile (`profile`) and Settings (`settings`)**: Edit developer profile details, switch languages (`zh-CN`, `zh-TW`, `en`, `ja`), configure default build targets, parallel jobs, Kiln viewport defaults, local plugins directory, storage directories, and account connections.
 
 ## Keyboard shortcuts
 
@@ -59,6 +61,17 @@ func main() {
 		panic(err)
 	}
 	l := launcher.New(launcher.Options{StartView: launcher.ViewHome})
-	fmt.Println(cfg.Version, l.View(), l.DefaultEngineID())
+	if err := l.RegisterPlugin(launcher.Plugin{
+		ID:             "hello-ext",
+		Name:           "Hello Extension",
+		API:            launcher.PluginAPIVersion,
+		DefaultEnabled: true,
+		Commands: []launcher.PluginCommand{
+			{ID: "hello.ping", Title: "Say Hello", Run: func(l *launcher.Launcher) { l.Flash("hello") }},
+		},
+	}); err != nil {
+		panic(err)
+	}
+	fmt.Println(cfg.Version, l.View(), l.DefaultEngineID(), len(l.Plugins()))
 }
 ```

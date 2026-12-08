@@ -6057,6 +6057,51 @@ projects:
       - mac
 ```
 
+<!-- format: launcher#plugin -->
+### 启动器插件清单
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| `launcher-plugin.yaml` | `manifestVersion: 1` | `launcher.ParsePluginManifest`、`launcher.MarshalPluginManifest` | 本地声明式启动器插件的标识、权限申请、命令面板条目、项目详情操作与类型化配置项；schema `https://nsgo.games/schemas/launcher-plugin.v1.json` |
+
+```yaml
+manifestVersion: 1
+id: custom-deploy
+name: Custom Deploy
+description: Deploy game builds to a custom staging server
+version: 1.0.0
+author: Studio Team
+homepage: https://example.com/custom-deploy
+engine: '>=0.4.0'
+api: 1
+permissions:
+  - projects.read
+  - builds.run
+  - ui.commands
+commands:
+  - id: upload
+    title: Upload Staging Build
+    subtitle: custom-deploy
+    action: staging upload
+projectActions:
+  - id: deploy
+    label: Deploy Staging
+    command: nsgo-deploy --staging
+settings:
+  - key: endpoint
+    label: Endpoint URL
+    description: Staging upload endpoint
+    type: string
+    default: https://staging.example.com
+  - key: channel
+    label: Release Channel
+    type: select
+    default: beta
+    options:
+      - beta
+      - stable
+```
+
 ### 环境屏幕效果
 
 `environment.screenEffects` 是按顺序执行的色调映射后效果列表。`vignette` 效果接受数值 `strength`、`radius`、`softness` 和 CSS `color` uniform。

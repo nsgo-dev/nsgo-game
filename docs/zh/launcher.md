@@ -16,9 +16,10 @@ go run github.com/nsgo-dev/game/cmd/game@latest launcher
 
 可选参数：
 
-- `-view`：启动时打开的视图（`home`、`engine`、`kiln`、`demos`、`templates`、`docs`、`library`、`profile` 或 `settings`）。
+- `-view`：启动时打开的视图（`home`、`engine`、`kiln`、`demos`、`templates`、`docs`、`library`、`profile`、`plugins` 或 `settings`）。
 - `-config`：带版本号的 `launcher.yaml` 配置文件路径（默认位于 `os.UserConfigDir()/nsgo-game/launcher.yaml`）。
 - `-docs`：本地离线 Markdown 文档目录（例如 `docs/zh` 或 `docs/en`）。
+- `-plugins-dir`：可选的本地插件扫描目录（识别包含 `launcher-plugin.yaml` 或 `plugin.yaml` 的子目录）。
 
 ## 视图与工作流
 
@@ -29,7 +30,8 @@ go run github.com/nsgo-dev/game/cmd/game@latest launcher
 - **模板（`templates`）**：按分类（`2D`、`3D`、`联网`、`移动 / 竖屏`）浏览 `template/` 下的全部 27 个起始模板并一键新建项目。
 - **文档（`docs`）**：阅读按版本组织的离线文档，支持一键复制终端命令、页内大纲定位，并在配置 `-docs` 时直接读取本地 Markdown 摘录。
 - **游戏库（`library`）**：管理已安装、我发布与收藏的游戏，支持下载队列暂停/继续、更新状态与详情页浏览。
-- **个人中心（`profile`）与设置（`settings`）**：编辑开发者资料，切换界面语言（`zh-CN`、`zh-TW`、`en`、`ja`），配置默认构建目标、并行任务数、Kiln 预览参数、存储路径与账号连接。
+- **插件（`plugins`）**：统一管理内置、编译期 Go、推荐市场与本地目录插件（支持 `launcher-plugin.yaml` 与 `plugin.yaml`），支持权限同意授权、内联类型化配置持久化到 `launcher.yaml`、一键安装推荐插件以及探查工作台项目的 `game.yaml` 插件列表。已启用的插件可扩展自定义侧栏视图（`Views`）、命令面板命令（`Commands`）、项目详情操作（`ProjectActions`）、底部状态栏项（`StatusItems`）、起始模板（`Templates`）与生命周期事件钩子（`OnEnable`、`OnDisable`、`OnEvent`）。
+- **个人中心（`profile`）与设置（`settings`）**：编辑开发者资料，切换界面语言（`zh-CN`、`zh-TW`、`en`、`ja`），配置默认构建目标、并行任务数、Kiln 预览参数、本地插件目录、存储路径与账号连接。
 
 ## 快捷键
 
@@ -59,6 +61,17 @@ func main() {
 		panic(err)
 	}
 	l := launcher.New(launcher.Options{StartView: launcher.ViewHome})
-	fmt.Println(cfg.Version, l.View(), l.DefaultEngineID())
+	if err := l.RegisterPlugin(launcher.Plugin{
+		ID:             "hello-ext",
+		Name:           "Hello Extension",
+		API:            launcher.PluginAPIVersion,
+		DefaultEnabled: true,
+		Commands: []launcher.PluginCommand{
+			{ID: "hello.ping", Title: "Say Hello", Run: func(l *launcher.Launcher) { l.Flash("hello") }},
+		},
+	}); err != nil {
+		panic(err)
+	}
+	fmt.Println(cfg.Version, l.View(), l.DefaultEngineID(), len(l.Plugins()))
 }
 ```

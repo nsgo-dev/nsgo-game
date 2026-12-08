@@ -163,6 +163,41 @@ func sidebarView(l *Launcher) core.Node {
 		profileBg = colNavActive
 	}
 
+	// Plugin-contributed sidebar views
+	pluginViews := l.PluginViews()
+	activePV, hasActivePV := l.ActivePluginView()
+	navChildren := []core.Node{
+		core.Text{Content: l.tr("创作", "Create"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Left: 12, Right: 12, Bottom: 4}}},
+		navButton("nav-home", l.tr("工作台", "Workspace"), lucide.Monitor, ViewHome),
+		navButton("nav-engine", l.tr("引擎", "Engines"), lucide.Box, ViewEngine),
+		navButton("nav-kiln", l.tr("建模", "Modeling"), lucide.Globe, ViewKiln),
+		navButton("nav-demos", l.tr("示例", "Examples"), lucide.LayoutGrid, ViewDemos),
+		navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
+		navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
+		navButton("nav-plugins", l.tr("插件", "Plugins"), lucide.Puzzle, ViewPlugins),
+	}
+	if len(pluginViews) > 0 {
+		navChildren = append(navChildren, core.Text{
+			Content: l.tr("扩展视图", "Extensions"),
+			Style:   core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Top: 10, Left: 12, Right: 12, Bottom: 4}},
+		})
+		for _, pv := range pluginViews {
+			view := pv
+			iconFn := view.Icon
+			if iconFn == nil {
+				iconFn = lucide.Puzzle
+			}
+			active := cur == ViewPluginHost && hasActivePV && activePV.ID == view.ID
+			navChildren = append(navChildren, navItemBtn("nav-plugin-view-"+view.ID, view.Title, iconFn, active, 34, func() {
+				l.OpenPluginView(view.ID)
+			}))
+		}
+	}
+	navChildren = append(navChildren,
+		core.Text{Content: l.tr("游玩", "Play"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Top: 12, Left: 12, Right: 12, Bottom: 4}}},
+		navButton("nav-library", l.tr("游戏库", "Library"), lucide.Gamepad2, ViewLibrary),
+	)
+
 	return core.View{
 		TestID: "launcher-sidebar",
 		Style: core.Style{
@@ -203,18 +238,8 @@ func sidebarView(l *Launcher) core.Node {
 				ContentStyle: core.Style{Gap: 18},
 				Children: []core.Node{
 					core.View{
-						Style: core.Style{Gap: 4},
-						Children: []core.Node{
-							core.Text{Content: l.tr("创作", "Create"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Left: 12, Right: 12, Bottom: 4}}},
-							navButton("nav-home", l.tr("工作台", "Workspace"), lucide.Monitor, ViewHome),
-							navButton("nav-engine", l.tr("引擎", "Engines"), lucide.Box, ViewEngine),
-							navButton("nav-kiln", l.tr("建模", "Modeling"), lucide.Globe, ViewKiln),
-							navButton("nav-demos", l.tr("示例", "Examples"), lucide.LayoutGrid, ViewDemos),
-							navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
-							navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
-							core.Text{Content: l.tr("游玩", "Play"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Top: 12, Left: 12, Right: 12, Bottom: 4}}},
-							navButton("nav-library", l.tr("游戏库", "Library"), lucide.Gamepad2, ViewLibrary),
-						},
+						Style:    core.Style{Gap: 4},
+						Children: navChildren,
 					},
 					outlineBtn("nav-new-project", l.tr("+ 新建项目", "+ New Project"), colAccentText, colAccent, 36, func() {
 						l.OpenNewProject("starter")
@@ -297,6 +322,10 @@ func mainAreaView(cx *core.Scope, l *Launcher) core.Node {
 		page = libraryView(l)
 	case ViewProfile:
 		page = profileView(l)
+	case ViewPlugins:
+		page = pluginsView(l)
+	case ViewPluginHost:
+		page = pluginHostView(cx, l)
 	case ViewSettings:
 		page = settingsView(l)
 	default:
@@ -523,16 +552,8 @@ func statusBarView(l *Launcher) core.Node {
 				},
 			},
 			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 16},
-				Children: []core.Node{
-					core.Text{
-						Content: l.tr("文档已离线同步", "Docs synced offline"),
-						Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary},
-					},
-					studioBtn("status-log-toggle", logBtnLabel, nil, colField, colBody, colFieldRim, 26, 10, 12, 500, func() {
-						l.ToggleLog()
-					}),
-				},
+				Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 16},
+				Children: statusRightChildren(l, logBtnLabel),
 			},
 		},
 	})
@@ -546,4 +567,51 @@ func statusBarView(l *Launcher) core.Node {
 		},
 		Children: children,
 	}
+}
+
+func statusRightChildren(l *Launcher, logBtnLabel string) []core.Node {
+	var out []core.Node
+	for _, si := range l.PluginStatusItems() {
+		item := si
+		txt := ""
+		if item.Text != nil {
+			txt = item.Text(l)
+		}
+		if txt == "" {
+			continue
+		}
+		dot := colMuted
+		switch item.Tone {
+		case "ok":
+			dot = colLive
+		case "accent":
+			dot = colAccentText
+		case "warn":
+			dot = colWarnDot
+		}
+		var press func(core.PressEvent)
+		if item.OnPress != nil {
+			fn := item.OnPress
+			press = func(core.PressEvent) { fn(l) }
+		}
+		out = append(out, core.View{
+			TestID:  "status-plugin-" + item.ID,
+			Style:   core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+			OnPress: press,
+			Children: []core.Node{
+				statusDot(dot, 6),
+				core.Text{Content: txt, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary}},
+			},
+		})
+	}
+	out = append(out,
+		core.Text{
+			Content: l.tr("文档已离线同步", "Docs synced offline"),
+			Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary},
+		},
+		studioBtn("status-log-toggle", logBtnLabel, nil, colField, colBody, colFieldRim, 26, 10, 12, 500, func() {
+			l.ToggleLog()
+		}),
+	)
+	return out
 }

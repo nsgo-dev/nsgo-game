@@ -153,7 +153,8 @@ go tool game launcher [flags]
 | --- | --- | --- |
 | `-config string` |  | path to launcher.yaml configuration file (defaults to the OS user config directory) |
 | `-docs string` |  | optional docs directory containing en/ and zh/ Markdown pages for live offline reading |
-| `-view string` |  | initial launcher view: home, engine, kiln, demos, templates, docs, library, profile, or settings |
+| `-plugins-dir string` |  | optional directory scanned for local launcher-plugin.yaml or plugin.yaml plugins |
+| `-view string` |  | initial launcher view: home, engine, kiln, demos, templates, docs, library, profile, plugins, or settings |
 
 ## game mcp
 

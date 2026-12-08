@@ -144,6 +144,21 @@ type Launcher struct {
 	notifRead bool
 	logs      []LogEntry
 	toast     string
+
+	// Plugin system
+	pluginsByID            map[string]*registeredPlugin
+	pluginOrder            []string
+	catalogPlugins         []CatalogPlugin
+	pluginLoadProblems     []PluginProblem
+	activePluginViewID     string
+	pluginsTab             string // "installed", "catalog", "project"
+	pluginsQuery           string
+	expandedPluginID       string
+	confirmUninstallPlugin string
+	showInstallPlugin      bool
+	installPluginPath      string
+	installPluginInsp      *PluginInspection
+	installPluginErr       string
 }
 
 // New creates a Launcher initialized with opts, loading persisted YAML config when
@@ -266,6 +281,13 @@ func New(opts Options) *Launcher {
 			{Text: "18:42:40  沙晷 › Windows 构建成功  dist/windows_x64/Sandial.exe", Level: LogSuccess},
 			{Text: "昨天 21:15  余烬守望 › macOS 构建失败：go.mod 要求 nsgo v0.3.4，默认引擎是 v0.5.0", Level: LogError},
 		},
+		pluginsByID:    map[string]*registeredPlugin{},
+		catalogPlugins: defaultCatalogPlugins(),
+		pluginsTab:     "installed",
+	}
+
+	if opts.PluginsDir != "" {
+		l.cfg.PluginsDir = opts.PluginsDir
 	}
 
 	// Merge any saved projects from launcher.yaml that are not already in the seeded list.
@@ -306,6 +328,48 @@ func New(opts Options) *Launcher {
 		for i := range l.games {
 			l.games[i].Favorite = favSet[l.games[i].Title]
 		}
+	}
+
+	// Register bundled first-party plugins, caller-supplied Go plugins, persisted catalog/local plugins, and scan pluginsDir.
+	if !opts.DisableBuiltinPlugins {
+		for _, bp := range DefaultBuiltinPlugins() {
+			_ = l.RegisterPlugin(bp)
+		}
+	}
+	for _, gp := range opts.Plugins {
+		_ = l.RegisterPlugin(gp)
+	}
+	// Restore saved catalog and local plugins from launcher.yaml.
+	savedPlugins := slices.Clone(cfg.Plugins)
+	for _, sp := range savedPlugins {
+		if _, exists := l.pluginsByID[sp.ID]; exists {
+			continue
+		}
+		switch sp.Source {
+		case PluginSourceCatalog:
+			for _, cp := range l.catalogPlugins {
+				if cp.ID == sp.ID && cp.build != nil {
+					p := cp.build()
+					p.Source = PluginSourceCatalog
+					p.DefaultEnabled = sp.Enabled
+					_ = l.RegisterPlugin(p)
+					break
+				}
+			}
+		case PluginSourceLocal:
+			if sp.Path != "" {
+				if insp, err := InspectPluginDir(sp.Path); err == nil {
+					p := pluginFromInspection(insp)
+					p.DefaultEnabled = sp.Enabled
+					_ = l.RegisterPlugin(p)
+				}
+			}
+		}
+	}
+	if opts.PluginsDir != "" {
+		_ = l.DiscoverPlugins(opts.PluginsDir)
+	} else if cfg.PluginsDir != "" {
+		_ = l.DiscoverPlugins(cfg.PluginsDir)
 	}
 	return l
 }
@@ -476,6 +540,13 @@ func (l *Launcher) PrevView() View {
 	return l.prevView
 }
 
+func (l *Launcher) closePopoversLocked() {
+	l.showUserMenu = false
+	l.showNotif = false
+	l.showDl = false
+	l.kInitOpen = false
+}
+
 // Navigate switches the active top-level view and dismisses open popovers/modals.
 func (l *Launcher) Navigate(v View) {
 	if !v.Valid() {
@@ -489,21 +560,27 @@ func (l *Launcher) Navigate(v View) {
 	l.showUserMenu = false
 	l.showNew = false
 	l.showImport = false
+	l.showInstallPlugin = false
 	l.showCmd = false
 	l.showPublish = false
 	l.showNotif = false
 	l.showDl = false
 	l.kInitOpen = false
 	l.confirmRemoveID = ""
+	l.confirmUninstallPlugin = ""
 	if v != ViewDemos {
 		l.demoOpenID = ""
 	}
 	if v != ViewLibrary {
 		l.openGameTitle = ""
 	}
+	if v != ViewPluginHost {
+		l.activePluginViewID = ""
+	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+	l.emitEvent(Event{Kind: EventViewChanged, View: v})
 }
 
 // LeaveSettings returns from Settings to the previous view.
@@ -522,10 +599,11 @@ func (l *Launcher) LeaveSettings() {
 // CloseOverlays dismisses any open modal, popover, or command palette (e.g. on Escape).
 func (l *Launcher) CloseOverlays() bool {
 	l.mu.Lock()
-	changed := l.showCmd || l.showNew || l.showImport || l.showPublish || l.showNotif || l.showUserMenu || l.showDl || l.kInitOpen
+	changed := l.showCmd || l.showNew || l.showImport || l.showInstallPlugin || l.showPublish || l.showNotif || l.showUserMenu || l.showDl || l.kInitOpen
 	l.showCmd = false
 	l.showNew = false
 	l.showImport = false
+	l.showInstallPlugin = false
 	l.showPublish = false
 	l.showNotif = false
 	l.showUserMenu = false
@@ -631,6 +709,7 @@ func (l *Launcher) OpenProjectDetail(id string) {
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+	l.emitEvent(Event{Kind: EventProjectOpened, ProjectID: id})
 }
 
 // SelectedProject returns the project currently shown on the Project Detail page.
@@ -709,6 +788,7 @@ func (l *Launcher) SwitchProjectEngine(projectID, engineVersion string) {
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+	l.emitEvent(Event{Kind: EventEngineSwitched, ProjectID: projectID, Engine: engineVersion})
 }
 
 func (l *Launcher) projectCompatLocked(p *Project, engineVersion string) CompatLevel {
@@ -1160,6 +1240,7 @@ func (l *Launcher) CreateProject() error {
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+	l.emitEvent(Event{Kind: EventProjectCreated, ProjectID: id})
 	return nil
 }
 
@@ -2124,22 +2205,29 @@ func (l *Launcher) SetTemplateCategory(cat string) {
 	l.notify(subs)
 }
 
-// AllTemplates returns all registered templates.
+// AllTemplates returns all registered templates, including any contributed by enabled plugins.
 func (l *Launcher) AllTemplates() []Template {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := make([]Template, len(l.templates))
 	copy(out, l.templates)
+	for _, id := range l.pluginOrder {
+		if slot := l.pluginsByID[id]; slot != nil && slot.enabled {
+			out = append(out, slot.plugin.Templates...)
+		}
+	}
 	return out
 }
 
 // FilteredTemplates returns templates matching the active Templates category filter.
 func (l *Launcher) FilteredTemplates() []Template {
+	all := l.AllTemplates()
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	cat := l.tplCat
+	l.mu.Unlock()
 	var out []Template
-	for _, t := range l.templates {
-		switch l.tplCat {
+	for _, t := range all {
+		switch cat {
 		case "all":
 			out = append(out, t)
 		case "2d":
@@ -2845,7 +2933,21 @@ func (l *Launcher) CommandItems() []CommandItem {
 		{Group: "操作", Label: "新建项目", Hint: "Ctrl N", Run: func() { l.OpenNewProject("starter") }},
 		{Group: "操作", Label: "切换默认引擎", Hint: "引擎", Run: func() { l.Navigate(ViewEngine) }},
 		{Group: "操作", Label: "检查项目兼容性", Hint: "引擎", Run: func() { l.Navigate(ViewEngine) }},
+		{Group: "操作", Label: "管理插件", Hint: "插件", Run: func() { l.Navigate(ViewPlugins) }},
 		{Group: "操作", Label: "运行 nsgo doctor", Hint: "检查工具链", Run: func() { l.RunDoctor() }},
+	}
+	for _, pc := range l.PluginCommands() {
+		cmd := pc
+		hint := cmd.Subtitle
+		if hint == "" {
+			hint = cmd.PluginID
+		}
+		all = append(all, CommandItem{
+			Group: "插件",
+			Label: cmd.Title,
+			Hint:  hint,
+			Run:   func() { cmd.Run(l) },
+		})
 	}
 	for _, p := range projs {
 		pid := p.ID

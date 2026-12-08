@@ -6056,6 +6056,51 @@ projects:
       - mac
 ```
 
+<!-- format: launcher#plugin -->
+### Launcher plugin manifest
+
+| File | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| `launcher-plugin.yaml` | `manifestVersion: 1` | `launcher.ParsePluginManifest`, `launcher.MarshalPluginManifest` | Declarative local launcher plugin identity, requested permissions, command palette entries, project actions, and typed settings; schema `https://nsgo.games/schemas/launcher-plugin.v1.json` |
+
+```yaml
+manifestVersion: 1
+id: custom-deploy
+name: Custom Deploy
+description: Deploy game builds to a custom staging server
+version: 1.0.0
+author: Studio Team
+homepage: https://example.com/custom-deploy
+engine: '>=0.4.0'
+api: 1
+permissions:
+  - projects.read
+  - builds.run
+  - ui.commands
+commands:
+  - id: upload
+    title: Upload Staging Build
+    subtitle: custom-deploy
+    action: staging upload
+projectActions:
+  - id: deploy
+    label: Deploy Staging
+    command: nsgo-deploy --staging
+settings:
+  - key: endpoint
+    label: Endpoint URL
+    description: Staging upload endpoint
+    type: string
+    default: https://staging.example.com
+  - key: channel
+    label: Release Channel
+    type: select
+    default: beta
+    options:
+      - beta
+      - stable
+```
+
 ### Environment screen effects
 
 `environment.screenEffects` is an ordered list of post-tone-map effects. The `vignette` effect accepts numeric `strength`, `radius`, `softness` and a CSS `color` uniform.

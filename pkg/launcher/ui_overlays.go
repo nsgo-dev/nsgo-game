@@ -28,6 +28,9 @@ func overlaysView(l *Launcher) []core.Node {
 	if l.ShowImport() {
 		kids = append(kids, importProjectModal(l))
 	}
+	if show, _, _, _ := l.InstallPluginModalState(); show {
+		kids = append(kids, installPluginModal(l))
+	}
 	if l.ShowPublish() {
 		kids = append(kids, publishModal(l))
 	}

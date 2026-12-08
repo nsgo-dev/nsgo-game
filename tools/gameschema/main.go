@@ -36,6 +36,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/jsonschema"
 	"github.com/nsgo-dev/game/pkg/jsonschema/sourcedocs"
 	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/game/pkg/launcher"
 	"github.com/nsgo-dev/game/pkg/loot"
 	"github.com/nsgo-dev/game/pkg/match3"
 	"github.com/nsgo-dev/game/pkg/mergegame"
@@ -781,6 +782,14 @@ var formats = []format{
 		typ:          reflect.TypeFor[pluginmanifest.Manifest](),
 		pkg:          "gameplugin/manifest",
 		version:      pluginmanifest.ManifestVersion,
+		versionField: "manifestVersion",
+	},
+	{
+		url:          launcher.PluginManifestSchemaURL,
+		title:        "NSGo Game Launcher plugin manifest (version 1)",
+		typ:          reflect.TypeFor[launcher.PluginManifest](),
+		pkg:          "launcher",
+		version:      launcher.PluginManifestVersion,
 		versionField: "manifestVersion",
 	},
 	{

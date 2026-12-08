@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"go.yaml.in/yaml/v3"
 )
@@ -71,6 +72,26 @@ type Config struct {
 	FavoriteGames []string `yaml:"favoriteGames,omitempty"`
 	// Projects lists user-registered projects in workspace order.
 	Projects []SavedProject `yaml:"projects,omitempty"`
+	// PluginsDir is the local directory scanned for launcher plugins.
+	PluginsDir string `yaml:"pluginsDir,omitempty"`
+	// Plugins lists persisted enablement, permission consent, and settings for registered plugins.
+	Plugins []SavedPlugin `yaml:"plugins,omitempty"`
+}
+
+// SavedPlugin persists one plugin's state and settings inside launcher.yaml.
+type SavedPlugin struct {
+	// ID uniquely identifies the plugin.
+	ID string `yaml:"id"`
+	// Enabled records whether the plugin is currently active.
+	Enabled bool `yaml:"enabled"`
+	// Source identifies where the plugin came from ("builtin", "go", "local", "catalog").
+	Source PluginSource `yaml:"source,omitempty"`
+	// Path records the local filesystem directory for local plugins.
+	Path string `yaml:"path,omitempty"`
+	// ConsentApproved records whether the user approved the plugin's requested permissions.
+	ConsentApproved bool `yaml:"consentApproved,omitempty"`
+	// Settings holds user-configured setting key/value overrides.
+	Settings map[string]string `yaml:"settings,omitempty"`
 }
 
 // SavedProject is one persisted project entry inside launcher.yaml.
@@ -267,6 +288,20 @@ func ValidateConfig(cfg *Config) error {
 			if !validTarget(tgt) {
 				return loaderr.Errorf(fmt.Sprintf("%s.targets[%d]", prefix, j), "use one of mac, win, linux, web, android, or ios", "launcher: config: %s: unknown target %q", prefix, tgt)
 			}
+		}
+	}
+	seenPlugin := map[string]bool{}
+	for i, pl := range cfg.Plugins {
+		prefix := fmt.Sprintf("plugins[%d]", i)
+		if err := manifest.ValidateName(pl.ID); err != nil {
+			return loaderr.Errorf(prefix+".id", "use 1 to 64 lowercase ASCII letters, digits, and '-'", "launcher: config: %s: invalid plugin id %q", prefix, pl.ID)
+		}
+		if seenPlugin[pl.ID] {
+			return loaderr.Errorf(prefix+".id", "give each plugin entry a unique id", "launcher: config: duplicate plugin id %q", pl.ID)
+		}
+		seenPlugin[pl.ID] = true
+		if pl.Source != "" && !pl.Source.Valid() {
+			return loaderr.Errorf(prefix+".source", "set source to builtin, go, local, or catalog", "launcher: config: %s: unknown plugin source %q", prefix, pl.Source)
 		}
 	}
 	return nil

@@ -427,18 +427,8 @@ func projectDetailView(l *Launcher) core.Node {
 						},
 					},
 					core.View{
-						Style: core.Style{Direction: core.Row, Gap: 8},
-						Children: []core.Node{
-							secondaryBtn("proj-reveal", l.tr("在访达中显示", "Reveal"), nil, 36, func() {
-								l.RevealPath(proj.Path)
-							}),
-							secondaryBtn("proj-publish", l.tr("发布", "Publish"), nil, 36, func() {
-								l.OpenPublish(proj.ID)
-							}),
-							primaryBtn("proj-open-editor", openLabel, nil, 36, func() {
-								l.OpenProjectInEditor(proj.ID)
-							}),
-						},
+						Style:    core.Style{Direction: core.Row, Gap: 8},
+						Children: projectDetailHeaderActions(l, proj, openLabel),
 					},
 				},
 			},
@@ -458,6 +448,28 @@ func projectDetailView(l *Launcher) core.Node {
 			},
 		},
 	}
+}
+
+func projectDetailHeaderActions(l *Launcher, proj Project, openLabel string) []core.Node {
+	var acts []core.Node
+	for _, pa := range l.PluginProjectActions() {
+		a := pa
+		acts = append(acts, outlineBtn("proj-plugin-act-"+a.ID, a.Label, colBody, colFieldRim, 36, func() {
+			a.Run(l, proj)
+		}))
+	}
+	acts = append(acts,
+		secondaryBtn("proj-reveal", l.tr("在访达中显示", "Reveal"), nil, 36, func() {
+			l.RevealPath(proj.Path)
+		}),
+		secondaryBtn("proj-publish", l.tr("发布", "Publish"), nil, 36, func() {
+			l.OpenPublish(proj.ID)
+		}),
+		primaryBtn("proj-open-editor", openLabel, nil, 36, func() {
+			l.OpenProjectInEditor(proj.ID)
+		}),
+	)
+	return acts
 }
 
 func kvRow(k, v string, mono bool) core.Node {

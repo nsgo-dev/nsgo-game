@@ -30,6 +30,13 @@ func (l *Launcher) viewTitle(v View) string {
 		return l.tr("游戏库", "Library")
 	case ViewProfile:
 		return l.tr("个人中心", "Profile")
+	case ViewPlugins:
+		return l.tr("插件", "Plugins")
+	case ViewPluginHost:
+		if pv, ok := l.ActivePluginView(); ok {
+			return pv.Title
+		}
+		return l.tr("插件视图", "Plugin View")
 	case ViewSettings:
 		return l.tr("设置", "Settings")
 	default:

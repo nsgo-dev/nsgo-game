@@ -45,11 +45,22 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 			if strings.TrimSpace(cfg.AppVersion) != "" {
 				res.Version = cfg.AppVersion
 			}
+			for _, pl := range cfg.Plugins {
+				res.Plugins = append(res.Plugins, ProjectPluginSummary{
+					Name:    pl.Name,
+					Module:  pl.Module,
+					Enabled: true,
+				})
+			}
 		} else {
-			// Fall back to reading top-level name/appVersion for partial game.yaml files.
+			// Fall back to reading top-level name/appVersion/plugins for partial game.yaml files.
 			var partial struct {
 				Name       string `yaml:"name"`
 				AppVersion string `yaml:"appVersion"`
+				Plugins    []struct {
+					Name   string `yaml:"name"`
+					Module string `yaml:"module"`
+				} `yaml:"plugins"`
 			}
 			if yaml.Unmarshal(data, &partial) == nil {
 				if strings.TrimSpace(partial.Name) != "" {
@@ -57,6 +68,15 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 				}
 				if strings.TrimSpace(partial.AppVersion) != "" {
 					res.Version = partial.AppVersion
+				}
+				for _, pl := range partial.Plugins {
+					if strings.TrimSpace(pl.Name) != "" {
+						res.Plugins = append(res.Plugins, ProjectPluginSummary{
+							Name:    pl.Name,
+							Module:  pl.Module,
+							Enabled: true,
+						})
+					}
 				}
 			}
 		}
