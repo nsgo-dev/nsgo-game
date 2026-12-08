@@ -3,11 +3,30 @@ package ktx2
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
+	"sync"
 	"time"
 )
 
-const transcodeChunkBlocks = 256
+const (
+	transcodeChunkBlocks     = 256
+	transcodeParallelMinBlks = 4096
+)
+
+func parallelBlockWorkers(totalBlocks int) int {
+	if totalBlocks < transcodeParallelMinBlks {
+		return 1
+	}
+	w := runtime.GOMAXPROCS(0)
+	if w <= 1 {
+		return 1
+	}
+	if maxW := totalBlocks / 2048; maxW < w {
+		w = maxW
+	}
+	return w
+}
 
 func canDirectTranscode(src, target Format) bool {
 	if src != FormatUASTC && src != FormatETC1S {
@@ -49,14 +68,42 @@ func (t *Texture) transcodeLevelDirect(level int, target Format) (Level, error) 
 		if len(lvl.Data) < wantLen {
 			return Level{}, fmt.Errorf("ktx2: transcode level %d: ktx2: level truncated (%d bytes, need %d for %dx%d %s)", level, len(lvl.Data), wantLen, lvl.Width, lvl.Height, FormatUASTC)
 		}
-		transcodeUASTCBlocksRange(lvl.Data, dst, target, 0, totalBlocks, t.SRGB, t.HasAlpha)
+		if workers := parallelBlockWorkers(totalBlocks); workers > 1 {
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for wi := range workers {
+				start := (wi * totalBlocks) / workers
+				end := ((wi + 1) * totalBlocks) / workers
+				go func(s, e int) {
+					defer wg.Done()
+					transcodeUASTCBlocksRange(lvl.Data, dst, target, s, e, t.SRGB, t.HasAlpha)
+				}(start, end)
+			}
+			wg.Wait()
+		} else {
+			transcodeUASTCBlocksRange(lvl.Data, dst, target, 0, totalBlocks, t.SRGB, t.HasAlpha)
+		}
 		return Level{Width: lvl.Width, Height: lvl.Height, Data: dst}, nil
 	case FormatETC1S:
 		lb, err := t.decodeETC1SLevelBlocks(level)
 		if err != nil {
 			return Level{}, fmt.Errorf("ktx2: transcode level %d: %w", level, err)
 		}
-		transcodeETC1SBlocksRange(lb, dst, target, 0, totalBlocks)
+		if workers := parallelBlockWorkers(totalBlocks); workers > 1 {
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for wi := range workers {
+				start := (wi * totalBlocks) / workers
+				end := ((wi + 1) * totalBlocks) / workers
+				go func(s, e int) {
+					defer wg.Done()
+					transcodeETC1SBlocksRange(lb, dst, target, s, e)
+				}(start, end)
+			}
+			wg.Wait()
+		} else {
+			transcodeETC1SBlocksRange(lb, dst, target, 0, totalBlocks)
+		}
 		return Level{Width: lvl.Width, Height: lvl.Height, Data: dst}, nil
 	default:
 		return Level{}, fmt.Errorf("ktx2: no direct transcoder from %s to %s", t.Format, target)

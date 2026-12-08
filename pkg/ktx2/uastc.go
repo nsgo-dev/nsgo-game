@@ -3,6 +3,7 @@ package ktx2
 import (
 	"image"
 	"math"
+	"sync"
 )
 
 // Pure-Go Khronos UASTC LDR 4x4 (19-mode) decoder and encoder, implementing the Khronos Data Format Specification §22 ("Universal ASTC Compressed Texture Images").
@@ -289,38 +290,77 @@ func decodeUASTCBlock(block []byte, srgb bool, out *[16][4]uint8) {
 	p.decodePixels(srgb, out)
 }
 
-func decodeUASTC(raw []byte, width, height int, srgb bool) *image.NRGBA {
-	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
-	bw := (width + 3) / 4
-	bh := (height + 3) / 4
+func decodeUASTCRows(raw []byte, dst *image.NRGBA, width, height, bw, byStart, byEnd int, srgb bool) {
 	var blockPix [16][4]uint8
-	for by := range bh {
+	pix := dst.Pix
+	stride := dst.Stride
+	fullWidthBlocks := width / 4
+	for by := byStart; by < byEnd; by++ {
+		pyBase := by * 4
+		fullRow := pyBase+4 <= height
+		rowBlkOff := by * bw
 		for bx := range bw {
-			off := (by*bw + bx) * 16
+			off := (rowBlkOff + bx) * 16
 			if off+16 > len(raw) {
 				break
 			}
 			decodeUASTCBlock(raw[off:off+16], srgb, &blockPix)
-			for dy := range 4 {
-				py := by*4 + dy
-				if py >= height {
-					continue
+			if fullRow && bx < fullWidthBlocks {
+				pxOff := bx * 16
+				r0 := pyBase*stride + pxOff
+				for dy := range 4 {
+					di := r0 + dy*stride
+					row := pix[di : di+16 : di+16]
+					b := dy * 4
+					c0, c1, c2, c3 := blockPix[b], blockPix[b+1], blockPix[b+2], blockPix[b+3]
+					row[0], row[1], row[2], row[3] = c0[0], c0[1], c0[2], c0[3]
+					row[4], row[5], row[6], row[7] = c1[0], c1[1], c1[2], c1[3]
+					row[8], row[9], row[10], row[11] = c2[0], c2[1], c2[2], c2[3]
+					row[12], row[13], row[14], row[15] = c3[0], c3[1], c3[2], c3[3]
 				}
-				rowOff := py * dst.Stride
+				continue
+			}
+			for dy := range 4 {
+				py := pyBase + dy
+				if py >= height {
+					break
+				}
+				rowOff := py * stride
 				for dx := range 4 {
 					px := bx*4 + dx
 					if px >= width {
-						continue
+						break
 					}
 					c := blockPix[dy*4+dx]
 					di := rowOff + px*4
-					dst.Pix[di+0] = c[0]
-					dst.Pix[di+1] = c[1]
-					dst.Pix[di+2] = c[2]
-					dst.Pix[di+3] = c[3]
+					pix[di+0] = c[0]
+					pix[di+1] = c[1]
+					pix[di+2] = c[2]
+					pix[di+3] = c[3]
 				}
 			}
 		}
+	}
+}
+
+func decodeUASTC(raw []byte, width, height int, srgb bool) *image.NRGBA {
+	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
+	bw := (width + 3) / 4
+	bh := (height + 3) / 4
+	if workers := min(parallelBlockWorkers(bw*bh), bh); workers > 1 {
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for wi := range workers {
+			y0 := (wi * bh) / workers
+			y1 := ((wi + 1) * bh) / workers
+			go func(s, e int) {
+				defer wg.Done()
+				decodeUASTCRows(raw, dst, width, height, bw, s, e, srgb)
+			}(y0, y1)
+		}
+		wg.Wait()
+	} else {
+		decodeUASTCRows(raw, dst, width, height, bw, 0, bh, srgb)
 	}
 	return dst
 }
@@ -331,12 +371,29 @@ func encodeUASTC(img *image.NRGBA, srgb bool) []byte {
 	bw := (w + 3) / 4
 	bh := (h + 3) / 4
 	out := make([]byte, bw*bh*16)
-	for by := range bh {
-		for bx := range bw {
-			pix := gatherBlock4x4(img, bx, by)
-			off := (by*bw + bx) * 16
-			encodeUASTCBlock(out[off:off+16], &pix, srgb)
+	encodeRows := func(y0, y1 int) {
+		for by := y0; by < y1; by++ {
+			for bx := range bw {
+				pix := gatherBlock4x4(img, bx, by)
+				off := (by*bw + bx) * 16
+				encodeUASTCBlock(out[off:off+16], &pix, srgb)
+			}
 		}
+	}
+	if workers := min(parallelBlockWorkers(bw*bh), bh); workers > 1 {
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for wi := range workers {
+			y0 := (wi * bh) / workers
+			y1 := ((wi + 1) * bh) / workers
+			go func(s, e int) {
+				defer wg.Done()
+				encodeRows(s, e)
+			}(y0, y1)
+		}
+		wg.Wait()
+	} else {
+		encodeRows(0, bh)
 	}
 	return out
 }
@@ -502,25 +559,71 @@ func refineEndpointsLinear(pix *[16][4]uint8, weights []uint32, indices *[16]uin
 }
 
 func matchWeightsUASTC(pix *[16][4]uint8, lo, hi [4]uint8, weights []uint32, includeAlpha, srgb bool) (indices [16]uint8, totalErr int) {
-	dims := 3
-	if includeAlpha {
-		dims = 4
+	nw := len(weights)
+	var pal [32][4]int
+	var b0, b1, b2, b3, d0, d1, d2, d3 int32
+	if srgb {
+		cl0, ch0 := int32(lo[0])<<8|0x80, int32(hi[0])<<8|0x80
+		cl1, ch1 := int32(lo[1])<<8|0x80, int32(hi[1])<<8|0x80
+		cl2, ch2 := int32(lo[2])<<8|0x80, int32(hi[2])<<8|0x80
+		cl3, ch3 := int32(lo[3])<<8|0x80, int32(hi[3])<<8|0x80
+		b0, d0 = cl0*64+32, ch0-cl0
+		b1, d1 = cl1*64+32, ch1-cl1
+		b2, d2 = cl2*64+32, ch2-cl2
+		b3, d3 = cl3*64+32, ch3-cl3
+	} else {
+		cl0, ch0 := int32(lo[0])<<8|int32(lo[0]), int32(hi[0])<<8|int32(hi[0])
+		cl1, ch1 := int32(lo[1])<<8|int32(lo[1]), int32(hi[1])<<8|int32(hi[1])
+		cl2, ch2 := int32(lo[2])<<8|int32(lo[2]), int32(hi[2])<<8|int32(hi[2])
+		cl3, ch3 := int32(lo[3])<<8|int32(lo[3]), int32(hi[3])<<8|int32(hi[3])
+		b0, d0 = cl0*64+32, ch0-cl0
+		b1, d1 = cl1*64+32, ch1-cl1
+		b2, d2 = cl2*64+32, ch2-cl2
+		b3, d3 = cl3*64+32, ch3-cl3
 	}
-	var pal [32][4]uint8
-	for k, w := range weights {
-		for c := range dims {
-			pal[k][c] = uastcInterpolate(lo[c], hi[c], w, srgb)
+	if !includeAlpha {
+		for k := range nw {
+			w := int32(weights[k])
+			pal[k][0] = int(uint32(b0+d0*w) >> 14)
+			pal[k][1] = int(uint32(b1+d1*w) >> 14)
+			pal[k][2] = int(uint32(b2+d2*w) >> 14)
 		}
+		for i := range 16 {
+			p0, p1, p2 := int(pix[i][0]), int(pix[i][1]), int(pix[i][2])
+			bestK := uint8(0)
+			bestD := math.MaxInt
+			for k := range nw {
+				dr := p0 - pal[k][0]
+				dg := p1 - pal[k][1]
+				db := p2 - pal[k][2]
+				d := dr*dr + dg*dg + db*db
+				if d < bestD {
+					bestD = d
+					bestK = uint8(k)
+				}
+			}
+			indices[i] = bestK
+			totalErr += bestD
+		}
+		return indices, totalErr
+	}
+	for k := range nw {
+		w := int32(weights[k])
+		pal[k][0] = int(uint32(b0+d0*w) >> 14)
+		pal[k][1] = int(uint32(b1+d1*w) >> 14)
+		pal[k][2] = int(uint32(b2+d2*w) >> 14)
+		pal[k][3] = int(uint32(b3+d3*w) >> 14)
 	}
 	for i := range 16 {
+		p0, p1, p2, p3 := int(pix[i][0]), int(pix[i][1]), int(pix[i][2]), int(pix[i][3])
 		bestK := uint8(0)
 		bestD := math.MaxInt
-		for k := range weights {
-			d := 0
-			for c := range dims {
-				diff := int(pix[i][c]) - int(pal[k][c])
-				d += diff * diff
-			}
+		for k := range nw {
+			dr := p0 - pal[k][0]
+			dg := p1 - pal[k][1]
+			db := p2 - pal[k][2]
+			da := p3 - pal[k][3]
+			d := dr*dr + dg*dg + db*db + da*da
 			if d < bestD {
 				bestD = d
 				bestK = uint8(k)

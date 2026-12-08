@@ -633,25 +633,77 @@ func parseUASTCBlock(block []byte, p *uastcParsed) bool {
 	}
 
 	wbits := uint(info.wbits)
+	// Shift the 128-bit block right to pos once so weight reads are branchless.
+	var curLo, curHi uint64
+	if pos == 0 {
+		curLo, curHi = b.lo, b.hi
+	} else if pos < 64 {
+		curLo = (b.lo >> pos) | (b.hi << (64 - pos))
+		curHi = b.hi >> pos
+	} else {
+		curLo = b.hi >> (pos - 64)
+		curHi = 0
+	}
+	wMask := (uint64(1) << wbits) - 1
+	aBits := wbits - 1
+	aMask := (uint64(1) << aBits) - 1
+	wShiftHi := 64 - wbits
+	aShiftHi := 64 - aBits
+
 	if info.planes == 1 {
-		for i := range uint(16) {
-			wb := wbits
-			if (anchorMask>>i)&1 != 0 {
-				wb--
+		if info.subsets == 1 {
+			// Anchor is always texel 0 for single-subset modes.
+			if aBits > 0 {
+				p.w0[0] = uint8(curLo & aMask)
+				curLo = (curLo >> aBits) | (curHi << aShiftHi)
+				curHi >>= aBits
+			} else {
+				p.w0[0] = 0
 			}
-			p.w0[i] = uint8(b.read(pos, wb))
-			pos += wb
+			for i := 1; i < 16; i++ {
+				p.w0[i] = uint8(curLo & wMask)
+				curLo = (curLo >> wbits) | (curHi << wShiftHi)
+				curHi >>= wbits
+			}
+		} else {
+			for i := range uint(16) {
+				if (anchorMask>>i)&1 != 0 {
+					if aBits > 0 {
+						p.w0[i] = uint8(curLo & aMask)
+						curLo = (curLo >> aBits) | (curHi << aShiftHi)
+						curHi >>= aBits
+					} else {
+						p.w0[i] = 0
+					}
+				} else {
+					p.w0[i] = uint8(curLo & wMask)
+					curLo = (curLo >> wbits) | (curHi << wShiftHi)
+					curHi >>= wbits
+				}
+			}
 		}
 	} else {
 		for i := range uint(16) {
-			wb := wbits
 			if (anchorMask>>i)&1 != 0 {
-				wb--
+				if aBits > 0 {
+					p.w0[i] = uint8(curLo & aMask)
+					curLo = (curLo >> aBits) | (curHi << aShiftHi)
+					curHi >>= aBits
+					p.w1[i] = uint8(curLo & aMask)
+					curLo = (curLo >> aBits) | (curHi << aShiftHi)
+					curHi >>= aBits
+				} else {
+					p.w0[i] = 0
+					p.w1[i] = 0
+				}
+			} else {
+				p.w0[i] = uint8(curLo & wMask)
+				curLo = (curLo >> wbits) | (curHi << wShiftHi)
+				curHi >>= wbits
+				p.w1[i] = uint8(curLo & wMask)
+				curLo = (curLo >> wbits) | (curHi << wShiftHi)
+				curHi >>= wbits
 			}
-			p.w0[i] = uint8(b.read(pos, wb))
-			pos += wb
-			p.w1[i] = uint8(b.read(pos, wb))
-			pos += wb
 		}
 	}
 	return true
@@ -696,35 +748,127 @@ func (p *uastcParsed) subsetMap() *[16]uint8 {
 
 func (p *uastcParsed) decodePixels(srgb bool, out *[16][4]uint8) {
 	if p.mode == 8 {
+		c := p.solidRGBA
 		for i := range 16 {
-			out[i] = p.solidRGBA
+			out[i] = c
 		}
 		return
 	}
+	var wtab []uint32
+	switch p.wbits {
+	case 1:
+		wtab = uastcWeights1[:]
+	case 2:
+		wtab = uastcWeights2[:]
+	case 3:
+		wtab = uastcWeights3[:]
+	case 4:
+		wtab = uastcWeights4[:]
+	case 5:
+		wtab = uastcWeights5[:]
+	default:
+		clear(out[:])
+		return
+	}
+	wMask := uint8(len(wtab) - 1)
 	ep := p.expandEndpoints()
-	subMap := p.subsetMap()
-	for i := range 16 {
-		s := uint8(0)
-		if subMap != nil {
-			s = subMap[i]
-		}
-		lo, hi := ep[s][0], ep[s][1]
-		w0 := uastcUnquantWeight(uint32(p.w0[i]), p.wbits)
-		if p.planes == 1 {
-			out[i][0] = uastcInterpolate(lo[0], hi[0], w0, srgb)
-			out[i][1] = uastcInterpolate(lo[1], hi[1], w0, srgb)
-			out[i][2] = uastcInterpolate(lo[2], hi[2], w0, srgb)
-			out[i][3] = uastcInterpolate(lo[3], hi[3], w0, srgb)
+
+	if p.subsets == 1 && p.planes == 1 {
+		lo, hi := ep[0][0], ep[0][1]
+		var b0, b1, b2, b3, d0, d1, d2, d3 int32
+		if srgb {
+			cl0, ch0 := int32(lo[0])<<8|0x80, int32(hi[0])<<8|0x80
+			cl1, ch1 := int32(lo[1])<<8|0x80, int32(hi[1])<<8|0x80
+			cl2, ch2 := int32(lo[2])<<8|0x80, int32(hi[2])<<8|0x80
+			cl3, ch3 := int32(lo[3])<<8|0x80, int32(hi[3])<<8|0x80
+			b0, d0 = cl0*64+32, ch0-cl0
+			b1, d1 = cl1*64+32, ch1-cl1
+			b2, d2 = cl2*64+32, ch2-cl2
+			b3, d3 = cl3*64+32, ch3-cl3
 		} else {
-			w1 := uastcUnquantWeight(uint32(p.w1[i]), p.wbits)
-			for ch := range uint8(4) {
-				w := w0
-				if ch == p.csel {
-					w = w1
+			cl0, ch0 := int32(lo[0])<<8|int32(lo[0]), int32(hi[0])<<8|int32(hi[0])
+			cl1, ch1 := int32(lo[1])<<8|int32(lo[1]), int32(hi[1])<<8|int32(hi[1])
+			cl2, ch2 := int32(lo[2])<<8|int32(lo[2]), int32(hi[2])<<8|int32(hi[2])
+			cl3, ch3 := int32(lo[3])<<8|int32(lo[3]), int32(hi[3])<<8|int32(hi[3])
+			b0, d0 = cl0*64+32, ch0-cl0
+			b1, d1 = cl1*64+32, ch1-cl1
+			b2, d2 = cl2*64+32, ch2-cl2
+			b3, d3 = cl3*64+32, ch3-cl3
+		}
+		if lo[3] == 255 && hi[3] == 255 {
+			for i := range 16 {
+				w := int32(wtab[p.w0[i]&wMask])
+				out[i] = [4]uint8{
+					uint8(uint32(b0+d0*w) >> 14),
+					uint8(uint32(b1+d1*w) >> 14),
+					uint8(uint32(b2+d2*w) >> 14),
+					255,
 				}
-				out[i][ch] = uastcInterpolate(lo[ch], hi[ch], w, srgb)
+			}
+		} else {
+			for i := range 16 {
+				w := int32(wtab[p.w0[i]&wMask])
+				out[i] = [4]uint8{
+					uint8(uint32(b0+d0*w) >> 14),
+					uint8(uint32(b1+d1*w) >> 14),
+					uint8(uint32(b2+d2*w) >> 14),
+					uint8(uint32(b3+d3*w) >> 14),
+				}
 			}
 		}
+		return
+	}
+
+	// Precompute per-subset endpoint linear interpolation coefficients.
+	var base [3][4]int32
+	var diff [3][4]int32
+	for s := range int(p.subsets) {
+		lo, hi := ep[s][0], ep[s][1]
+		for ch := range 4 {
+			var cl, chv int32
+			if srgb {
+				cl = (int32(lo[ch]) << 8) | 0x80
+				chv = (int32(hi[ch]) << 8) | 0x80
+			} else {
+				cl = (int32(lo[ch]) << 8) | int32(lo[ch])
+				chv = (int32(hi[ch]) << 8) | int32(hi[ch])
+			}
+			base[s][ch] = cl*64 + 32
+			diff[s][ch] = chv - cl
+		}
+	}
+
+	subMap := p.subsetMap()
+	if p.planes == 1 {
+		for i := range 16 {
+			s := subMap[i]
+			w := int32(wtab[p.w0[i]&wMask])
+			b := &base[s]
+			d := &diff[s]
+			out[i] = [4]uint8{
+				uint8(uint32(b[0]+d[0]*w) >> 14),
+				uint8(uint32(b[1]+d[1]*w) >> 14),
+				uint8(uint32(b[2]+d[2]*w) >> 14),
+				uint8(uint32(b[3]+d[3]*w) >> 14),
+			}
+		}
+		return
+	}
+
+	// 2-plane mode (always 1 subset in UASTC).
+	b := &base[0]
+	d := &diff[0]
+	csel := p.csel
+	for i := range 16 {
+		w0 := int32(wtab[p.w0[i]&wMask])
+		w1 := int32(wtab[p.w1[i]&wMask])
+		out[i] = [4]uint8{
+			uint8(uint32(b[0]+d[0]*w0) >> 14),
+			uint8(uint32(b[1]+d[1]*w0) >> 14),
+			uint8(uint32(b[2]+d[2]*w0) >> 14),
+			uint8(uint32(b[3]+d[3]*w0) >> 14),
+		}
+		out[i][csel] = uint8(uint32(b[csel]+d[csel]*w1) >> 14)
 	}
 }
 
