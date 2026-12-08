@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -281,6 +282,12 @@ func (g *GPUMesh) track(cx *core.Scope, label string) {
 	}
 }
 
+var meshStagingPool = sync.Pool{
+	New: func() any {
+		return new([]byte)
+	},
+}
+
 // uploadMesh creates a validated mesh's buffers through create, closing the vertex buffer again when the index buffer cannot be created.
 func uploadMesh(m Mesh, opts MeshUpload, create func(gpu.BufferDesc) (*gpu.Buffer, error)) (*GPUMesh, error) {
 	g := &GPUMesh{
@@ -289,27 +296,42 @@ func uploadMesh(m Mesh, opts MeshUpload, create func(gpu.BufferDesc) (*gpu.Buffe
 		indexFormat: m.IndexFormat(),
 		bounds:      m.Bounds(),
 	}
+	bp := meshStagingPool.Get().(*[]byte)
+	staging := m.AppendVertexData((*bp)[:0])
 	var err error
 	g.vertices, err = create(gpu.BufferDesc{
 		Label:    bufferLabel(opts.Label, "vertices"),
 		Usage:    gpu.UsageVertex | gpu.UsageCopyDst,
-		Data:     m.AppendVertexData(nil),
+		Data:     staging,
 		Retained: opts.Retained,
 	})
 	if err != nil {
+		if cap(staging) <= maxPooledStagingBytes {
+			*bp = staging[:0]
+			meshStagingPool.Put(bp)
+		}
 		return nil, err
 	}
 	if m.Indexed() {
+		staging = m.AppendIndexData(staging[:0])
 		g.indices, err = create(gpu.BufferDesc{
 			Label:    bufferLabel(opts.Label, "indices"),
 			Usage:    gpu.UsageIndex | gpu.UsageCopyDst,
-			Data:     m.AppendIndexData(nil),
+			Data:     staging,
 			Retained: opts.Retained,
 		})
 		if err != nil {
+			if cap(staging) <= maxPooledStagingBytes {
+				*bp = staging[:0]
+				meshStagingPool.Put(bp)
+			}
 			_ = g.vertices.Close()
 			return nil, err
 		}
+	}
+	if cap(staging) <= maxPooledStagingBytes {
+		*bp = staging[:0]
+		meshStagingPool.Put(bp)
 	}
 	return g, nil
 }

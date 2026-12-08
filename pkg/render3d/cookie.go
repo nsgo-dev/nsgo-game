@@ -131,6 +131,9 @@ func (t *GPUTexture) sampleLinearRGB(u, v float32) math3d.Vec3 {
 	y1 = min(max(y1, 0), h-1)
 
 	srgb := t.format.IsSRGB()
+	if srgb && bpp == 4 {
+		ensureSRGBLUTs()
+	}
 	read := func(x, y int) [3]float64 {
 		off := (y*w + x) * bpp
 		if srgb && bpp == 4 {

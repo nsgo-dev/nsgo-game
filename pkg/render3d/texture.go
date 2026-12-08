@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/draw"
 	"math"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -17,16 +18,68 @@ var ErrInvalidTexture = errors.New("render3d: invalid texture")
 // ErrInvalidSampler is wrapped by every error [SamplerOptions.Validate], [NewGPUSampler] and [BindTexture] return for malformed sampler settings or an invalid sampler handle.
 var ErrInvalidSampler = errors.New("render3d: invalid sampler")
 
-var srgbToLinearLUT [256]float64
+var (
+	srgbLUTOnce        sync.Once
+	srgbToLinearLUT    [256]float64
+	linearToSRGBThresh [255]float64
+	linearToSRGBCoarse [512]uint8
+)
 
-func init() {
-	for i := range 256 {
-		s := float64(i) / 255.0
-		if s <= 0.04045 {
-			srgbToLinearLUT[i] = s / 12.92
-		} else {
-			srgbToLinearLUT[i] = math.Pow((s+0.055)/1.055, 2.4)
+func ensureSRGBLUTs() {
+	srgbLUTOnce.Do(func() {
+		for i := range 256 {
+			s := float64(i) / 255.0
+			if s <= 0.04045 {
+				srgbToLinearLUT[i] = s / 12.92
+			} else {
+				srgbToLinearLUT[i] = math.Pow((s+0.055)/1.055, 2.4)
+			}
 		}
+		for k := 1; k <= 255; k++ {
+			s := (float64(k) - 0.5) / 255.0
+			if s <= 0.04045 {
+				linearToSRGBThresh[k-1] = s / 12.92
+			} else {
+				linearToSRGBThresh[k-1] = math.Pow((s+0.055)/1.055, 2.4)
+			}
+		}
+		k := 0
+		for b := range 512 {
+			v := float64(b) / 512.0
+			for k < 255 && v >= linearToSRGBThresh[k] {
+				k++
+			}
+			linearToSRGBCoarse[b] = uint8(k)
+		}
+	})
+}
+
+const maxPooledStagingBytes = 4 << 20
+
+var mipScratchPool = sync.Pool{
+	New: func() any {
+		return new([]byte)
+	},
+}
+
+func getMipScratch(need int) (*[]byte, []byte) {
+	bp := mipScratchPool.Get().(*[]byte)
+	buf := *bp
+	if cap(buf) < need {
+		buf = make([]byte, need)
+	} else {
+		buf = buf[:need]
+	}
+	*bp = buf
+	return bp, buf
+}
+
+func putMipScratch(bp *[]byte) {
+	if bp == nil {
+		return
+	}
+	if cap(*bp) <= maxPooledStagingBytes {
+		mipScratchPool.Put(bp)
 	}
 }
 
@@ -121,12 +174,48 @@ func PixelBufferFromImage(img image.Image) (PixelBuffer, error) {
 	}
 	rowBytes := w * 4
 	pix := make([]byte, rowBytes*h)
-	if src, ok := img.(*image.NRGBA); ok {
-		for y := range h {
-			off := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
-			copy(pix[y*rowBytes:(y+1)*rowBytes], src.Pix[off:off+rowBytes])
+	switch src := img.(type) {
+	case *image.NRGBA:
+		if src.Stride == rowBytes && bounds.Min == src.Rect.Min {
+			copy(pix, src.Pix[:rowBytes*h])
+		} else {
+			for y := range h {
+				off := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+				copy(pix[y*rowBytes:(y+1)*rowBytes], src.Pix[off:off+rowBytes])
+			}
 		}
-	} else {
+	case *image.RGBA:
+		for y := range h {
+			sOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+			dOff := y * rowBytes
+			for range w {
+				sr := src.Pix[sOff+0]
+				sg := src.Pix[sOff+1]
+				sb := src.Pix[sOff+2]
+				sa := src.Pix[sOff+3]
+				switch sa {
+				case 0xff:
+					pix[dOff+0] = sr
+					pix[dOff+1] = sg
+					pix[dOff+2] = sb
+					pix[dOff+3] = 0xff
+				case 0:
+					pix[dOff+0] = 0
+					pix[dOff+1] = 0
+					pix[dOff+2] = 0
+					pix[dOff+3] = 0
+				default:
+					a := uint32(sa)
+					pix[dOff+0] = uint8(min(255, (uint32(sr)*0xffff/a)>>8))
+					pix[dOff+1] = uint8(min(255, (uint32(sg)*0xffff/a)>>8))
+					pix[dOff+2] = uint8(min(255, (uint32(sb)*0xffff/a)>>8))
+					pix[dOff+3] = sa
+				}
+				sOff += 4
+				dOff += 4
+			}
+		}
+	default:
 		dst := &image.NRGBA{
 			Pix:    pix,
 			Stride: rowBytes,
@@ -141,6 +230,35 @@ func PixelBufferFromImage(img image.Image) (PixelBuffer, error) {
 		Format: gpu.FormatRGBA8Unorm,
 		Pixels: pix,
 	}, nil
+}
+
+// pixelBufferViewForUpload returns a read-only PixelBuffer view directly into
+// src.Pix when img is *image.NRGBA, avoiding a full-image copy before upload.
+func pixelBufferViewForUpload(img image.Image) (PixelBuffer, error) {
+	if src, ok := img.(*image.NRGBA); ok {
+		if src == nil {
+			return PixelBuffer{}, fmt.Errorf("%w: nil image", ErrInvalidTexture)
+		}
+		bounds := src.Bounds()
+		w, h := bounds.Dx(), bounds.Dy()
+		if w <= 0 || h <= 0 {
+			return PixelBuffer{}, fmt.Errorf("%w: empty image bounds %v", ErrInvalidTexture, bounds)
+		}
+		if uint64(w) > math.MaxUint32 || uint64(h) > math.MaxUint32 {
+			return PixelBuffer{}, fmt.Errorf("%w: image dimensions %dx%d exceed uint32 range", ErrInvalidTexture, w, h)
+		}
+		off := src.PixOffset(bounds.Min.X, bounds.Min.Y)
+		if off >= 0 && off <= len(src.Pix) && src.Stride >= w*4 {
+			return PixelBuffer{
+				Width:  w,
+				Height: h,
+				Stride: src.Stride,
+				Format: gpu.FormatRGBA8Unorm,
+				Pixels: src.Pix[off:],
+			}, nil
+		}
+	}
+	return PixelBufferFromImage(img)
 }
 
 // TextureUpload configures [UploadTexture] and [UploadTexturePixels].
@@ -173,7 +291,7 @@ type GPUTexture struct {
 
 // UploadTexture converts img to straight-alpha RGBA8 and uploads it to dev, scoped to cx. An invalid image returns an error wrapping [ErrInvalidTexture] before anything is created; a device error (such as [gpu.ErrDeviceLost] or dimensions over [gpu.Limits].MaxTextureDimension2D) is returned as the [gpu.Error] NSGo reports.
 func UploadTexture(cx *core.Scope, dev *gpu.Device, img image.Image, opts TextureUpload) (*GPUTexture, error) {
-	buf, err := PixelBufferFromImage(img)
+	buf, err := pixelBufferViewForUpload(img)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +359,7 @@ func UploadTexturePixels(cx *core.Scope, dev *gpu.Device, buf PixelBuffer, opts 
 
 // UpdateImage replaces t's pixels from img (and regenerates its mip chain when t has more than one mip level). img must have the same dimensions as t, and t must have an RGBA8 format.
 func (t *GPUTexture) UpdateImage(dev *gpu.Device, img image.Image) error {
-	buf, err := PixelBufferFromImage(img)
+	buf, err := pixelBufferViewForUpload(img)
 	if err != nil {
 		return err
 	}
@@ -645,15 +763,48 @@ func uploadTextureLevels(dev *gpu.Device, tex *gpu.Texture, buf PixelBuffer, for
 	}
 
 	// Pack level 0 tightly once so every subsequent mip level downsamples contiguous rows.
-	cur := packPixelRows(buf.Pixels, w, h, bpp, stride)
+	var packedPoolPtr *[]byte
+	var cur []byte
+	if stride == rowBytes {
+		cur = buf.Pixels[:rowBytes*h]
+	} else {
+		packedPoolPtr, cur = getMipScratch(rowBytes * h)
+		for y := range h {
+			copy(cur[y*rowBytes:(y+1)*rowBytes], buf.Pixels[y*stride:y*stride+rowBytes])
+		}
+		defer putMipScratch(packedPoolPtr)
+	}
 	dev.WriteTextureMip(tex, 0, 0, cur, uint32(rowBytes))
 
 	srgb := format.IsSRGB()
+	if srgb && bpp == 4 {
+		ensureSRGBLUTs()
+	}
+
+	// Reuse at most two pooled ping-pong mip buffers across the entire chain.
+	lvl1W, lvl1H := max(1, w>>1), max(1, h>>1)
+	bufAPtr, bufA := getMipScratch(lvl1W * lvl1H * bpp)
+	defer putMipScratch(bufAPtr)
+	var bufBPtr *[]byte
+	var bufB []byte
+	if mipLevels > 2 {
+		lvl2W, lvl2H := max(1, lvl1W>>1), max(1, lvl1H>>1)
+		bufBPtr, bufB = getMipScratch(lvl2W * lvl2H * bpp)
+		defer putMipScratch(bufBPtr)
+	}
+
 	curW, curH := w, h
 	for lvl := uint32(1); lvl < mipLevels; lvl++ {
 		nextW := max(1, curW>>1)
 		nextH := max(1, curH>>1)
-		cur = downsamplePixelsBox(cur, curW, curH, nextW, nextH, bpp, srgb)
+		var dst []byte
+		if lvl&1 == 1 {
+			dst = bufA[:nextW*nextH*bpp]
+		} else {
+			dst = bufB[:nextW*nextH*bpp]
+		}
+		downsamplePixelsBoxInto(dst, cur, curW, curH, nextW, nextH, bpp, srgb)
+		cur = dst
 		curW, curH = nextW, nextH
 		dev.WriteTextureMip(tex, lvl, 0, cur, uint32(curW*bpp))
 	}
@@ -698,11 +849,40 @@ func copyTightPixels(dst []byte, buf PixelBuffer, format gpu.TextureFormat) []by
 // downsamplePixelsBox downsamples tightly packed 8-bit channels (bpp 1, 2 or 4) into dstW x dstH using an area-weighted box filter. When srgb is true (RGBA8), RGB channels are averaged in linear light and re-encoded to sRGB while alpha is averaged linearly.
 func downsamplePixelsBox(src []byte, srcW, srcH, dstW, dstH, bpp int, srgb bool) []byte {
 	dst := make([]byte, dstW*dstH*bpp)
+	downsamplePixelsBoxInto(dst, src, srcW, srcH, dstW, dstH, bpp, srgb)
+	return dst
+}
+
+func downsamplePixelsBoxInto(dst, src []byte, srcW, srcH, dstW, dstH, bpp int, srgb bool) {
+	if srgb && bpp == 4 {
+		ensureSRGBLUTs()
+	}
 	srcRow := srcW * bpp
 	dstRow := dstW * bpp
 
 	// Fast path for even dimensions: exact 2x2 box average.
 	if srcW == dstW*2 && srcH == dstH*2 {
+		if srgb && bpp == 4 {
+			for dy := range dstH {
+				sy0 := dy * 2 * srcRow
+				sy1 := sy0 + srcRow
+				dOff := dy * dstRow
+				for dx := range dstW {
+					sx0 := dx * 8
+					i00 := sy0 + sx0
+					i10 := i00 + 4
+					i01 := sy1 + sx0
+					i11 := i01 + 4
+					out := dOff + dx*4
+					dst[out+0] = linearToSRGBByteFast((srgbToLinearLUT[src[i00+0]] + srgbToLinearLUT[src[i10+0]] + srgbToLinearLUT[src[i01+0]] + srgbToLinearLUT[src[i11+0]]) * 0.25)
+					dst[out+1] = linearToSRGBByteFast((srgbToLinearLUT[src[i00+1]] + srgbToLinearLUT[src[i10+1]] + srgbToLinearLUT[src[i01+1]] + srgbToLinearLUT[src[i11+1]]) * 0.25)
+					dst[out+2] = linearToSRGBByteFast((srgbToLinearLUT[src[i00+2]] + srgbToLinearLUT[src[i10+2]] + srgbToLinearLUT[src[i01+2]] + srgbToLinearLUT[src[i11+2]]) * 0.25)
+					sumA := int(src[i00+3]) + int(src[i10+3]) + int(src[i01+3]) + int(src[i11+3])
+					dst[out+3] = byte((sumA + 2) >> 2)
+				}
+			}
+			return
+		}
 		for dy := range dstH {
 			sy0 := dy * 2 * srcRow
 			sy1 := sy0 + srcRow
@@ -715,22 +895,13 @@ func downsamplePixelsBox(src []byte, srcW, srcH, dstW, dstH, bpp int, srgb bool)
 				i01 := sy1 + sx0
 				i11 := sy1 + sx1
 				out := dOff + dx*bpp
-				if srgb && bpp == 4 {
-					for ch := range 3 {
-						lin := (srgbToLinearLUT[src[i00+ch]] + srgbToLinearLUT[src[i10+ch]] + srgbToLinearLUT[src[i01+ch]] + srgbToLinearLUT[src[i11+ch]]) * 0.25
-						dst[out+ch] = linearToSRGBByte(lin)
-					}
-					sumA := int(src[i00+3]) + int(src[i10+3]) + int(src[i01+3]) + int(src[i11+3])
-					dst[out+3] = byte((sumA + 2) / 4)
-				} else {
-					for ch := range bpp {
-						sum := int(src[i00+ch]) + int(src[i10+ch]) + int(src[i01+ch]) + int(src[i11+ch])
-						dst[out+ch] = byte((sum + 2) / 4)
-					}
+				for ch := range bpp {
+					sum := int(src[i00+ch]) + int(src[i10+ch]) + int(src[i01+ch]) + int(src[i11+ch])
+					dst[out+ch] = byte((sum + 2) >> 2)
 				}
 			}
 		}
-		return dst
+		return
 	}
 
 	// General area-weighted box filter for odd or 1-texel-tall/wide dimensions.
@@ -782,9 +953,9 @@ func downsamplePixelsBox(src []byte, srcW, srcH, dstW, dstH, bpp int, srgb bool)
 			invW := 1.0 / sumW
 			out := dy*dstRow + dx*bpp
 			if srgb && bpp == 4 {
-				dst[out+0] = linearToSRGBByte(sum[0] * invW)
-				dst[out+1] = linearToSRGBByte(sum[1] * invW)
-				dst[out+2] = linearToSRGBByte(sum[2] * invW)
+				dst[out+0] = linearToSRGBByteFast(sum[0] * invW)
+				dst[out+1] = linearToSRGBByteFast(sum[1] * invW)
+				dst[out+2] = linearToSRGBByteFast(sum[2] * invW)
 				dst[out+3] = clampByte(int(math.Round(sum[3] * invW)))
 			} else {
 				for ch := range bpp {
@@ -793,23 +964,29 @@ func downsamplePixelsBox(src []byte, srcW, srcH, dstW, dstH, bpp int, srgb bool)
 			}
 		}
 	}
-	return dst
 }
 
 func linearToSRGBByte(v float64) uint8 {
+	ensureSRGBLUTs()
+	return linearToSRGBByteFast(v)
+}
+
+func linearToSRGBByteFast(v float64) uint8 {
 	if v <= 0 {
 		return 0
 	}
 	if v >= 1 {
 		return 255
 	}
-	var s float64
-	if v <= 0.0031308 {
-		s = v * 12.92
-	} else {
-		s = 1.055*math.Pow(v, 1.0/2.4) - 0.055
+	b := int(v * 512.0)
+	if b > 511 {
+		b = 511
 	}
-	return clampByte(int(math.Round(s * 255.0)))
+	k := int(linearToSRGBCoarse[b])
+	for k < 255 && v >= linearToSRGBThresh[k] {
+		k++
+	}
+	return uint8(k)
 }
 
 func clampByte(v int) uint8 {
