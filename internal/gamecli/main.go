@@ -94,20 +94,20 @@ func Main() {
 // Run runs the game CLI with args (the arguments after the command name) using the standard OS streams and returns the exit code: 0 on success or help, 1 when a command fails, 2 on usage errors.
 func Run(args []string) int {
 	return run(args, &app{
-		stdin:         os.Stdin,
-		stdout:        os.Stdout,
-		stderr:        os.Stderr,
-		audio:         &audioconv.Encoder{},
+		stdin:          os.Stdin,
+		stdout:         os.Stdout,
+		stderr:         os.Stderr,
+		audio:          &audioconv.Encoder{},
 		launch:         editorcmd.Show,
 		launchLauncher: launcher.Show,
-		nsgo:          runGoToolNSGo,
-		nsgoEnv:       runGoToolNSGoEnv,
-		goRun:         runGoIn,
-		goRunEnv:      runGoInEnv,
-		execCmd:       runExecCmd,
-		runTool:       runToolIn,
-		sharedLibrary: library.DefaultIndex,
-		readBuildInfo: debug.ReadBuildInfo,
+		nsgo:           runGoToolNSGo,
+		nsgoEnv:        runGoToolNSGoEnv,
+		goRun:          runGoIn,
+		goRunEnv:       runGoInEnv,
+		execCmd:        runExecCmd,
+		runTool:        runToolIn,
+		sharedLibrary:  library.DefaultIndex,
+		readBuildInfo:  debug.ReadBuildInfo,
 	})
 }
 
