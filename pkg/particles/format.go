@@ -311,6 +311,11 @@ type configDoc struct {
 
 // MarshalConfigYAML encodes cfg as a versioned YAML emitter definition (version: 1) with fixed key order and 2-space indentation, so saving the same Config always yields the same bytes.
 func MarshalConfigYAML(cfg Config) ([]byte, error) {
+	if out, ok, err := tryMarshalConfigYAMLFast(cfg); err != nil {
+		return nil, err
+	} else if ok {
+		return out, nil
+	}
 	doc, err := configToDoc(cfg, true, 0)
 	if err != nil {
 		return nil, err
@@ -337,6 +342,9 @@ func MarshalConfigYAML(cfg Config) ([]byte, error) {
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile, as LoadConfigFile does.
 func UnmarshalConfigYAML(data []byte) (Config, error) {
+	if cfg, ok := tryUnmarshalConfigYAMLFast(data); ok {
+		return cfg, nil
+	}
 	cfg, err := unmarshalConfigYAML(data)
 	if err != nil {
 		return Config{}, loaderr.Locate(err, "", data, fixConfig)
@@ -1188,4 +1196,1785 @@ func (h *HotConfig) Flush() bool {
 	}
 	h.Apply(*p)
 	return true
+}
+
+// --- Direct canonical YAML fast-path encoder and decoder ---
+
+func isSafePlainParticleStr(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	// Reject strings that YAML 1.1/1.2 would quote or parse as bool/null/number/comment/collection.
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/' || (c == ':' && i+1 < len(s))) {
+			return false
+		}
+	}
+	switch s {
+	case "y", "Y", "n", "N",
+		"yes", "Yes", "YES", "no", "No", "NO",
+		"true", "True", "TRUE", "false", "False", "FALSE",
+		"on", "On", "ON", "off", "Off", "OFF",
+		"null", "Null", "NULL":
+		return false
+	}
+	return true
+}
+
+func isSafePlainDurationStr(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	c0 := s[0]
+	if !(c0 >= '0' && c0 <= '9') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || c == '.' || c == 'n' || c == 'u' || c == 'm' || c == 's' || c == 'h') {
+			return false
+		}
+	}
+	return true
+}
+
+func appendYAMLIndent(dst []byte, n int) []byte {
+	const spaces = "                                                                "
+	for n > len(spaces) {
+		dst = append(dst, spaces...)
+		n -= len(spaces)
+	}
+	return append(dst, spaces[:n]...)
+}
+
+func appendYAMLFloat32(dst []byte, v float32) []byte {
+	if v == 0 {
+		return append(dst, '0')
+	}
+	return strconv.AppendFloat(dst, float64(v), 'g', -1, 32)
+}
+
+func appendYAMLColor(dst []byte, c core.Color) []byte {
+	var buf [11]byte
+	buf[0] = '"'
+	buf[1] = '#'
+	v := uint32(c)
+	const digits = "0123456789abcdef"
+	for i := range 8 {
+		buf[2+i] = digits[(v>>uint((7-i)*4))&0xf]
+	}
+	buf[10] = '"'
+	return append(dst, buf[:]...)
+}
+
+func appendYAMLFloatCurve(dst []byte, indent int, key string, curve FloatCurve) []byte {
+	if len(curve) == 0 {
+		return dst
+	}
+	dst = appendYAMLIndent(dst, indent)
+	dst = append(dst, key...)
+	dst = append(dst, ":\n"...)
+	for _, s := range curve {
+		dst = appendYAMLIndent(dst, indent+2)
+		dst = append(dst, "- t: "...)
+		dst = appendYAMLFloat32(dst, s.T)
+		dst = append(dst, '\n')
+		dst = appendYAMLIndent(dst, indent+4)
+		dst = append(dst, "value: "...)
+		dst = appendYAMLFloat32(dst, s.Value)
+		dst = append(dst, '\n')
+	}
+	return dst
+}
+
+func appendYAMLColorCurve(dst []byte, indent int, key string, curve ColorCurve) []byte {
+	if len(curve) == 0 {
+		return dst
+	}
+	dst = appendYAMLIndent(dst, indent)
+	dst = append(dst, key...)
+	dst = append(dst, ":\n"...)
+	for _, s := range curve {
+		dst = appendYAMLIndent(dst, indent+2)
+		dst = append(dst, "- t: "...)
+		dst = appendYAMLFloat32(dst, s.T)
+		dst = append(dst, '\n')
+		dst = appendYAMLIndent(dst, indent+4)
+		dst = append(dst, "color: "...)
+		dst = appendYAMLColor(dst, s.Color)
+		dst = append(dst, '\n')
+	}
+	return dst
+}
+
+func tryMarshalConfigYAMLFast(cfg Config) ([]byte, bool, error) {
+	buf := make([]byte, 0, 1024)
+	var ok bool
+	var err error
+	buf, ok, err = appendConfigYAML(buf, cfg, true, 0, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	return buf, true, nil
+}
+
+func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent int) ([]byte, bool, error) {
+	if depth > maxConfigSubDepth {
+		return nil, false, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxConfigSubDepth)
+	}
+	if err := validateConfigFloats(cfg); err != nil {
+		return nil, false, err
+	}
+	for i, b := range cfg.Bursts {
+		if b.Time < 0 {
+			return nil, false, fmt.Errorf("particles: burst[%d] time %v must be non-negative", i, b.Time)
+		}
+		if b.Count < 0 {
+			return nil, false, fmt.Errorf("particles: burst[%d] count %d must be non-negative", i, b.Count)
+		}
+		if b.Interval < 0 {
+			return nil, false, fmt.Errorf("particles: burst[%d] interval %v must be non-negative", i, b.Interval)
+		}
+	}
+
+	if includeVersion {
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, "version: "...)
+		dst = strconv.AppendInt(dst, FormatVersion, 10)
+		dst = append(dst, '\n')
+	}
+	appendF32 := func(key string, v float32) {
+		if v == 0 {
+			return
+		}
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, key...)
+		dst = append(dst, ": "...)
+		dst = appendYAMLFloat32(dst, v)
+		dst = append(dst, '\n')
+	}
+	appendF32("x", cfg.X)
+	appendF32("y", cfg.Y)
+	appendF32("rotation", cfg.Rotation)
+
+	space := cfg.Space.String()
+	dst = appendYAMLIndent(dst, indent)
+	dst = append(dst, "space: "...)
+	dst = append(dst, space...)
+	dst = append(dst, '\n')
+
+	// Shape is always written (shapeToDoc always returns non-nil with kind).
+	dst = appendYAMLIndent(dst, indent)
+	dst = append(dst, "shape:\n"...)
+	dst = appendYAMLIndent(dst, indent+2)
+	switch cfg.Shape.kind {
+	case shapeCircle:
+		dst = append(dst, "kind: circle\n"...)
+		if cfg.Shape.radius != 0 {
+			dst = appendYAMLIndent(dst, indent+2)
+			dst = append(dst, "radius: "...)
+			dst = appendYAMLFloat32(dst, cfg.Shape.radius)
+			dst = append(dst, '\n')
+		}
+	case shapeRing:
+		dst = append(dst, "kind: ring\n"...)
+		if cfg.Shape.radius != 0 {
+			dst = appendYAMLIndent(dst, indent+2)
+			dst = append(dst, "radius: "...)
+			dst = appendYAMLFloat32(dst, cfg.Shape.radius)
+			dst = append(dst, '\n')
+		}
+	case shapeRect:
+		dst = append(dst, "kind: rect\n"...)
+		if cfg.Shape.width != 0 {
+			dst = appendYAMLIndent(dst, indent+2)
+			dst = append(dst, "width: "...)
+			dst = appendYAMLFloat32(dst, cfg.Shape.width)
+			dst = append(dst, '\n')
+		}
+		if cfg.Shape.height != 0 {
+			dst = appendYAMLIndent(dst, indent+2)
+			dst = append(dst, "height: "...)
+			dst = appendYAMLFloat32(dst, cfg.Shape.height)
+			dst = append(dst, '\n')
+		}
+	default:
+		dst = append(dst, "kind: point\n"...)
+	}
+
+	appendF32("rate", cfg.Rate)
+
+	if len(cfg.Bursts) > 0 {
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, "bursts:\n"...)
+		for _, b := range cfg.Bursts {
+			first := true
+			itemPrefix := func(key string) {
+				if first {
+					dst = appendYAMLIndent(dst, indent+2)
+					dst = append(dst, "- "...)
+					first = false
+				} else {
+					dst = appendYAMLIndent(dst, indent+4)
+				}
+				dst = append(dst, key...)
+				dst = append(dst, ": "...)
+			}
+			if b.Time != 0 {
+				s := b.Time.String()
+				if !isSafePlainDurationStr(s) {
+					return nil, false, nil
+				}
+				itemPrefix("time")
+				dst = append(dst, s...)
+				dst = append(dst, '\n')
+			}
+			if b.Count != 0 {
+				itemPrefix("count")
+				dst = strconv.AppendInt(dst, int64(b.Count), 10)
+				dst = append(dst, '\n')
+			}
+			if b.Cycles != 0 {
+				itemPrefix("cycles")
+				dst = strconv.AppendInt(dst, int64(b.Cycles), 10)
+				dst = append(dst, '\n')
+			}
+			if b.Interval != 0 {
+				s := b.Interval.String()
+				if !isSafePlainDurationStr(s) {
+					return nil, false, nil
+				}
+				itemPrefix("interval")
+				dst = append(dst, s...)
+				dst = append(dst, '\n')
+			}
+			if first {
+				dst = appendYAMLIndent(dst, indent+2)
+				dst = append(dst, "- {}\n"...)
+			}
+		}
+	}
+
+	if cfg.MaxParticles != 0 {
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, "maxParticles: "...)
+		dst = strconv.AppendInt(dst, int64(cfg.MaxParticles), 10)
+		dst = append(dst, '\n')
+	}
+	if cfg.LifetimeMin != 0 {
+		s := cfg.LifetimeMin.String()
+		if !isSafePlainDurationStr(s) {
+			return nil, false, nil
+		}
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, "lifetimeMin: "...)
+		dst = append(dst, s...)
+		dst = append(dst, '\n')
+	}
+	if cfg.LifetimeMax != 0 {
+		s := cfg.LifetimeMax.String()
+		if !isSafePlainDurationStr(s) {
+			return nil, false, nil
+		}
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, "lifetimeMax: "...)
+		dst = append(dst, s...)
+		dst = append(dst, '\n')
+	}
+
+	appendF32("speedMin", cfg.SpeedMin)
+	appendF32("speedMax", cfg.SpeedMax)
+	appendF32("angleMin", cfg.AngleMin)
+	appendF32("angleMax", cfg.AngleMax)
+	appendF32("gravityX", cfg.GravityX)
+	appendF32("gravityY", cfg.GravityY)
+	appendF32("dampingMin", cfg.DampingMin)
+	appendF32("dampingMax", cfg.DampingMax)
+	appendF32("radialAccelMin", cfg.RadialAccelMin)
+	appendF32("radialAccelMax", cfg.RadialAccelMax)
+	appendF32("tangentialAccelMin", cfg.TangentialAccelMin)
+	appendF32("tangentialAccelMax", cfg.TangentialAccelMax)
+	appendF32("initialRotationMin", cfg.InitialRotationMin)
+	appendF32("initialRotationMax", cfg.InitialRotationMax)
+	appendF32("rotationSpeedMin", cfg.RotationSpeedMin)
+	appendF32("rotationSpeedMax", cfg.RotationSpeedMax)
+
+	dst = appendYAMLFloatCurve(dst, indent, "sizeCurve", cfg.SizeCurve)
+	dst = appendYAMLFloatCurve(dst, indent, "alphaCurve", cfg.AlphaCurve)
+	dst = appendYAMLFloatCurve(dst, indent, "rotationCurve", cfg.RotationCurve)
+	dst = appendYAMLColorCurve(dst, indent, "colorCurve", cfg.ColorCurve)
+
+	if cfg.Seed != 0 {
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, "seed: "...)
+		dst = strconv.AppendUint(dst, cfg.Seed, 10)
+		dst = append(dst, '\n')
+	}
+	if cfg.Z != 0 {
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, "z: "...)
+		dst = strconv.AppendInt(dst, int64(cfg.Z), 10)
+		dst = append(dst, '\n')
+	}
+	if len(cfg.FrameNames) > 0 {
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, "frameNames:\n"...)
+		for _, fn := range cfg.FrameNames {
+			if !isSafePlainParticleStr(fn) {
+				return nil, false, nil
+			}
+			dst = appendYAMLIndent(dst, indent+2)
+			dst = append(dst, "- "...)
+			dst = append(dst, fn...)
+			dst = append(dst, '\n')
+		}
+	}
+
+	col := cfg.Collision
+	if col.Enabled || col.Mode != CollideNone || col.Bounce != 0 || col.Friction != 0 || col.Radius != 0 {
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, "collision:\n"...)
+		if col.Enabled {
+			dst = appendYAMLIndent(dst, indent+2)
+			dst = append(dst, "enabled: true\n"...)
+		}
+		dst = appendYAMLIndent(dst, indent+2)
+		dst = append(dst, "mode: "...)
+		dst = append(dst, col.Mode.String()...)
+		dst = append(dst, '\n')
+		if col.Bounce != 0 {
+			dst = appendYAMLIndent(dst, indent+2)
+			dst = append(dst, "bounce: "...)
+			dst = appendYAMLFloat32(dst, col.Bounce)
+			dst = append(dst, '\n')
+		}
+		if col.Friction != 0 {
+			dst = appendYAMLIndent(dst, indent+2)
+			dst = append(dst, "friction: "...)
+			dst = appendYAMLFloat32(dst, col.Friction)
+			dst = append(dst, '\n')
+		}
+		if col.Radius != 0 {
+			dst = appendYAMLIndent(dst, indent+2)
+			dst = append(dst, "radius: "...)
+			dst = appendYAMLFloat32(dst, col.Radius)
+			dst = append(dst, '\n')
+		}
+	}
+
+	if cfg.Trail != nil {
+		tr := cfg.Trail
+		if tr.Texture.URI != "" && !isSafePlainParticleStr(tr.Texture.URI) {
+			return nil, false, nil
+		}
+		allZero := tr.MaxPoints == 0 && tr.Lifetime == 0 && tr.MinDistance == 0 && tr.Width == 0 &&
+			len(tr.WidthCurve) == 0 && len(tr.ColorGradient) == 0 && tr.Color == 0 && tr.Texture.URI == ""
+		if allZero {
+			dst = appendYAMLIndent(dst, indent)
+			dst = append(dst, "trail: {}\n"...)
+		} else {
+			dst = appendYAMLIndent(dst, indent)
+			dst = append(dst, "trail:\n"...)
+			if tr.MaxPoints != 0 {
+				dst = appendYAMLIndent(dst, indent+2)
+				dst = append(dst, "maxPoints: "...)
+				dst = strconv.AppendInt(dst, int64(tr.MaxPoints), 10)
+				dst = append(dst, '\n')
+			}
+			if tr.Lifetime != 0 {
+				dst = appendYAMLIndent(dst, indent+2)
+				dst = append(dst, "lifetime: "...)
+				dst = appendYAMLFloat32(dst, tr.Lifetime)
+				dst = append(dst, '\n')
+			}
+			if tr.MinDistance != 0 {
+				dst = appendYAMLIndent(dst, indent+2)
+				dst = append(dst, "minDistance: "...)
+				dst = appendYAMLFloat32(dst, tr.MinDistance)
+				dst = append(dst, '\n')
+			}
+			if tr.Width != 0 {
+				dst = appendYAMLIndent(dst, indent+2)
+				dst = append(dst, "width: "...)
+				dst = appendYAMLFloat32(dst, tr.Width)
+				dst = append(dst, '\n')
+			}
+			dst = appendYAMLFloatCurve(dst, indent+2, "widthCurve", tr.WidthCurve)
+			dst = appendYAMLColorCurve(dst, indent+2, "colorGradient", tr.ColorGradient)
+			if tr.Color != 0 {
+				dst = appendYAMLIndent(dst, indent+2)
+				dst = append(dst, "color: "...)
+				dst = appendYAMLColor(dst, tr.Color)
+				dst = append(dst, '\n')
+			}
+			if tr.Texture.URI != "" {
+				dst = appendYAMLIndent(dst, indent+2)
+				dst = append(dst, "textureURI: "...)
+				dst = append(dst, tr.Texture.URI...)
+				dst = append(dst, '\n')
+			}
+		}
+	}
+
+	if len(cfg.SubEmitters) > 0 {
+		dst = appendYAMLIndent(dst, indent)
+		dst = append(dst, "subEmitters:\n"...)
+		for _, rule := range cfg.SubEmitters {
+			dst = appendYAMLIndent(dst, indent+2)
+			dst = append(dst, "- trigger: "...)
+			dst = append(dst, rule.Trigger.String()...)
+			dst = append(dst, '\n')
+			if rule.BurstCount != 0 {
+				dst = appendYAMLIndent(dst, indent+4)
+				dst = append(dst, "burstCount: "...)
+				dst = strconv.AppendInt(dst, int64(rule.BurstCount), 10)
+				dst = append(dst, '\n')
+			}
+			if rule.InheritVelocity != 0 {
+				dst = appendYAMLIndent(dst, indent+4)
+				dst = append(dst, "inheritVelocity: "...)
+				dst = appendYAMLFloat32(dst, rule.InheritVelocity)
+				dst = append(dst, '\n')
+			}
+			dst = appendYAMLIndent(dst, indent+4)
+			dst = append(dst, "config:\n"...)
+			var ok bool
+			var err error
+			dst, ok, err = appendConfigYAML(dst, rule.Config, false, depth+1, indent+6)
+			if err != nil {
+				return nil, false, err
+			}
+			if !ok {
+				return nil, false, nil
+			}
+		}
+	}
+	return dst, true, nil
+}
+
+type particleYAMLScanner struct {
+	data []byte
+	pos  int
+}
+
+func (s *particleYAMLScanner) skipIgnorable() bool {
+	for s.pos < len(s.data) {
+		p := s.pos
+		for p < len(s.data) && s.data[p] == ' ' {
+			p++
+		}
+		if p >= len(s.data) {
+			s.pos = p
+			return true
+		}
+		if s.data[p] == '\n' {
+			s.pos = p + 1
+			continue
+		}
+		if s.data[p] == '\r' {
+			if p+1 < len(s.data) && s.data[p+1] == '\n' {
+				s.pos = p + 2
+				continue
+			}
+			return false
+		}
+		if s.data[p] == '#' {
+			for p < len(s.data) && s.data[p] != '\n' {
+				p++
+			}
+			if p < len(s.data) {
+				p++
+			}
+			s.pos = p
+			continue
+		}
+		if s.data[p] == '\t' {
+			return false
+		}
+		break
+	}
+	return true
+}
+
+func (s *particleYAMLScanner) peekLine() (indent int, line []byte, nextPos int, ok bool) {
+	if !s.skipIgnorable() {
+		return 0, nil, 0, false
+	}
+	if s.pos >= len(s.data) {
+		return -1, nil, s.pos, true
+	}
+	p := s.pos
+	for p < len(s.data) && s.data[p] == ' ' {
+		p++
+	}
+	indent = p - s.pos
+	start := p
+	for p < len(s.data) && s.data[p] != '\n' {
+		if s.data[p] == '\r' {
+			if p+1 < len(s.data) && s.data[p+1] == '\n' {
+				break
+			}
+			return 0, nil, 0, false
+		}
+		p++
+	}
+	end := p
+	if p < len(s.data) && s.data[p] == '\r' {
+		p++
+	}
+	if p < len(s.data) && s.data[p] == '\n' {
+		p++
+	}
+	line = s.data[start:end]
+	// Reject document separators, anchors, tags, or trailing inline comments in fast path.
+	if len(line) >= 3 && ((line[0] == '-' && line[1] == '-' && line[2] == '-') || (line[0] == '.' && line[1] == '.' && line[2] == '.')) {
+		return 0, nil, 0, false
+	}
+	// Trim trailing spaces (but bail if inline comment # outside quoted string).
+	for len(line) > 0 && line[len(line)-1] == ' ' {
+		line = line[:len(line)-1]
+	}
+	return indent, line, p, true
+}
+
+func splitYAMLKV(line []byte) (key, val []byte, ok bool) {
+	colon := bytes.IndexByte(line, ':')
+	if colon <= 0 {
+		return nil, nil, false
+	}
+	key = line[:colon]
+	for _, b := range key {
+		if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) {
+			return nil, nil, false
+		}
+	}
+	rest := line[colon+1:]
+	if len(rest) == 0 {
+		return key, nil, true
+	}
+	if rest[0] != ' ' {
+		return nil, nil, false
+	}
+	i := 0
+	for i < len(rest) && rest[i] == ' ' {
+		i++
+	}
+	val = rest[i:]
+	if len(val) == 0 {
+		return key, nil, true
+	}
+	// Bail on anchors/aliases/tags/flow/comments (except quoted color "#...").
+	if val[0] == '&' || val[0] == '*' || val[0] == '!' || val[0] == '[' || val[0] == '{' || val[0] == '|' || val[0] == '>' || val[0] == '\'' || val[0] == '#' {
+		return nil, nil, false
+	}
+	if val[0] != '"' && bytes.IndexByte(val, '#') >= 0 {
+		return nil, nil, false
+	}
+	return key, val, true
+}
+
+func parseFastInt(val []byte) (int, bool) {
+	if len(val) == 0 {
+		return 0, false
+	}
+	neg := false
+	i := 0
+	if val[0] == '-' {
+		neg = true
+		i = 1
+		if i >= len(val) {
+			return 0, false
+		}
+	}
+	var n int64
+	for ; i < len(val); i++ {
+		c := val[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		if n > (math.MaxInt64-9)/10 {
+			return 0, false
+		}
+		n = n*10 + int64(c-'0')
+	}
+	if neg {
+		n = -n
+	}
+	if n < math.MinInt || n > math.MaxInt {
+		return 0, false
+	}
+	return int(n), true
+}
+
+func parseFastUint64(val []byte) (uint64, bool) {
+	if len(val) == 0 {
+		return 0, false
+	}
+	var n uint64
+	for _, c := range val {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		if n > (math.MaxUint64-9)/10 {
+			return 0, false
+		}
+		n = n*10 + uint64(c-'0')
+	}
+	return n, true
+}
+
+func parseFastFloat32(val []byte) (float32, bool) {
+	if len(val) == 0 {
+		return 0, false
+	}
+	// Reject non-numeric keywords or hex/octal so yaml.v3 handles edge forms.
+	c0 := val[0]
+	if !((c0 >= '0' && c0 <= '9') || c0 == '-' || c0 == '+' || c0 == '.') {
+		return 0, false
+	}
+	if len(val) > 1 && val[0] == '0' && (val[1] == 'x' || val[1] == 'X' || val[1] == 'o' || val[1] == 'O') {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(string(val), 32)
+	if err != nil {
+		return 0, false
+	}
+	f32 := float32(f)
+	if isBadFloat(f32) {
+		return 0, false
+	}
+	if f32 == 0 {
+		f32 = 0 // normalize -0 to +0
+	}
+	return f32, true
+}
+
+func parseFastDuration(val []byte) (time.Duration, bool) {
+	if len(val) == 0 {
+		return 0, false
+	}
+	raw := val
+	if raw[0] == '"' {
+		if len(raw) < 3 || raw[len(raw)-1] != '"' {
+			return 0, false
+		}
+		raw = raw[1 : len(raw)-1]
+	} else {
+		// Must not look like a bare number (YAML would tag as !!int/!!float and docDuration refuses bare numbers).
+		hasUnit := false
+		for _, c := range raw {
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+				hasUnit = true
+				break
+			}
+		}
+		if !hasUnit {
+			return 0, false
+		}
+	}
+	d, err := time.ParseDuration(string(raw))
+	if err != nil {
+		return 0, false
+	}
+	return d, true
+}
+
+func parseFastColor(val []byte) (core.Color, bool) {
+	if len(val) < 9 || val[0] != '"' || val[len(val)-1] != '"' {
+		return 0, false
+	}
+	inner := val[1 : len(val)-1]
+	if inner[0] != '#' || (len(inner) != 7 && len(inner) != 9) {
+		return 0, false
+	}
+	var u uint32
+	for _, c := range inner[1:] {
+		var d uint32
+		switch {
+		case c >= '0' && c <= '9':
+			d = uint32(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = uint32(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = uint32(c-'A') + 10
+		default:
+			return 0, false
+		}
+		u = (u << 4) | d
+	}
+	if len(inner) == 7 {
+		u = (u << 8) | 0xff
+	}
+	return core.Color(u), true
+}
+
+func parseFastPlainString(val []byte) (string, bool) {
+	if len(val) == 0 {
+		return "", false
+	}
+	if val[0] == '"' {
+		if len(val) < 2 || val[len(val)-1] != '"' {
+			return "", false
+		}
+		inner := val[1 : len(val)-1]
+		if bytes.IndexByte(inner, '\\') >= 0 || bytes.IndexByte(inner, '"') >= 0 {
+			return "", false
+		}
+		return string(inner), true
+	}
+	s := string(val)
+	if !isSafePlainParticleStr(s) {
+		return "", false
+	}
+	return s, true
+}
+
+func tryUnmarshalConfigYAMLFast(data []byte) (Config, bool) {
+	sc := particleYAMLScanner{data: data}
+	cfg, ok := sc.parseConfig(0, 0, true)
+	if !ok {
+		return Config{}, false
+	}
+	if !sc.skipIgnorable() || sc.pos != len(sc.data) {
+		return Config{}, false
+	}
+	return cfg, true
+}
+
+func (s *particleYAMLScanner) parseFloatCurve(parentIndent int) (FloatCurve, bool) {
+	var out FloatCurve
+	itemIndent := -1
+	for {
+		ind, line, nextPos, ok := s.peekLine()
+		if !ok {
+			return nil, false
+		}
+		if ind < 0 || ind <= parentIndent {
+			break
+		}
+		if itemIndent < 0 {
+			itemIndent = ind
+		} else if ind != itemIndent {
+			return nil, false
+		}
+		if len(line) < 2 || line[0] != '-' || line[1] != ' ' {
+			return nil, false
+		}
+		s.pos = nextPos
+		var stop FloatStop
+		seenT, seenV := false, false
+		k, v, ok := splitYAMLKV(bytes.TrimLeft(line[2:], " "))
+		if !ok || len(v) == 0 {
+			return nil, false
+		}
+		switch string(k) {
+		case "t":
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return nil, false
+			}
+			stop.T = f
+			seenT = true
+		case "value":
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return nil, false
+			}
+			stop.Value = f
+			seenV = true
+		default:
+			return nil, false
+		}
+		// Remaining fields of this stop at indent > itemIndent.
+		for {
+			cind, cline, cnext, cok := s.peekLine()
+			if !cok {
+				return nil, false
+			}
+			if cind < 0 || cind <= itemIndent {
+				break
+			}
+			ck, cv, cok := splitYAMLKV(cline)
+			if !cok || len(cv) == 0 {
+				return nil, false
+			}
+			s.pos = cnext
+			switch string(ck) {
+			case "t":
+				if seenT {
+					return nil, false
+				}
+				f, ok := parseFastFloat32(cv)
+				if !ok {
+					return nil, false
+				}
+				stop.T = f
+				seenT = true
+			case "value":
+				if seenV {
+					return nil, false
+				}
+				f, ok := parseFastFloat32(cv)
+				if !ok {
+					return nil, false
+				}
+				stop.Value = f
+				seenV = true
+			default:
+				return nil, false
+			}
+		}
+		out = append(out, stop)
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func (s *particleYAMLScanner) parseColorCurve(parentIndent int) (ColorCurve, bool) {
+	var out ColorCurve
+	itemIndent := -1
+	for {
+		ind, line, nextPos, ok := s.peekLine()
+		if !ok {
+			return nil, false
+		}
+		if ind < 0 || ind <= parentIndent {
+			break
+		}
+		if itemIndent < 0 {
+			itemIndent = ind
+		} else if ind != itemIndent {
+			return nil, false
+		}
+		if len(line) < 2 || line[0] != '-' || line[1] != ' ' {
+			return nil, false
+		}
+		s.pos = nextPos
+		var stop ColorStop
+		seenT, seenC := false, false
+		k, v, ok := splitYAMLKV(bytes.TrimLeft(line[2:], " "))
+		if !ok || len(v) == 0 {
+			return nil, false
+		}
+		switch string(k) {
+		case "t":
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return nil, false
+			}
+			stop.T = f
+			seenT = true
+		case "color":
+			c, ok := parseFastColor(v)
+			if !ok {
+				return nil, false
+			}
+			stop.Color = c
+			seenC = true
+		default:
+			return nil, false
+		}
+		for {
+			cind, cline, cnext, cok := s.peekLine()
+			if !cok {
+				return nil, false
+			}
+			if cind < 0 || cind <= itemIndent {
+				break
+			}
+			ck, cv, cok := splitYAMLKV(cline)
+			if !cok || len(cv) == 0 {
+				return nil, false
+			}
+			s.pos = cnext
+			switch string(ck) {
+			case "t":
+				if seenT {
+					return nil, false
+				}
+				f, ok := parseFastFloat32(cv)
+				if !ok {
+					return nil, false
+				}
+				stop.T = f
+				seenT = true
+			case "color":
+				if seenC {
+					return nil, false
+				}
+				c, ok := parseFastColor(cv)
+				if !ok {
+					return nil, false
+				}
+				stop.Color = c
+				seenC = true
+			default:
+				return nil, false
+			}
+		}
+		out = append(out, stop)
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func (s *particleYAMLScanner) parseBursts(parentIndent int) ([]Burst, bool) {
+	var out []Burst
+	itemIndent := -1
+	for {
+		ind, line, nextPos, ok := s.peekLine()
+		if !ok {
+			return nil, false
+		}
+		if ind < 0 || ind <= parentIndent {
+			break
+		}
+		if itemIndent < 0 {
+			itemIndent = ind
+		} else if ind != itemIndent {
+			return nil, false
+		}
+		if len(line) < 2 || line[0] != '-' || line[1] != ' ' {
+			return nil, false
+		}
+		s.pos = nextPos
+		var b Burst
+		var seen uint8
+		applyField := func(k, v []byte) bool {
+			switch string(k) {
+			case "time":
+				if seen&1 != 0 {
+					return false
+				}
+				d, ok := parseFastDuration(v)
+				if !ok || d < 0 {
+					return false
+				}
+				b.Time = d
+				seen |= 1
+			case "count":
+				if seen&2 != 0 {
+					return false
+				}
+				n, ok := parseFastInt(v)
+				if !ok || n < 0 {
+					return false
+				}
+				b.Count = n
+				seen |= 2
+			case "cycles":
+				if seen&4 != 0 {
+					return false
+				}
+				n, ok := parseFastInt(v)
+				if !ok {
+					return false
+				}
+				b.Cycles = n
+				seen |= 4
+			case "interval":
+				if seen&8 != 0 {
+					return false
+				}
+				d, ok := parseFastDuration(v)
+				if !ok || d < 0 {
+					return false
+				}
+				b.Interval = d
+				seen |= 8
+			default:
+				return false
+			}
+			return true
+		}
+		k, v, ok := splitYAMLKV(bytes.TrimLeft(line[2:], " "))
+		if !ok || len(v) == 0 || !applyField(k, v) {
+			return nil, false
+		}
+		for {
+			cind, cline, cnext, cok := s.peekLine()
+			if !cok {
+				return nil, false
+			}
+			if cind < 0 || cind <= itemIndent {
+				break
+			}
+			ck, cv, cok := splitYAMLKV(cline)
+			if !cok || len(cv) == 0 || !applyField(ck, cv) {
+				return nil, false
+			}
+			s.pos = cnext
+		}
+		out = append(out, b)
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func (s *particleYAMLScanner) parseConfig(expectedIndent, depth int, requireVersion bool) (Config, bool) {
+	if depth > maxConfigSubDepth {
+		return Config{}, false
+	}
+	var cfg Config
+	var seenVersion bool
+	var seenKeys uint64
+	hasAny := false
+	actualIndent := -1
+
+	for {
+		ind, line, nextPos, ok := s.peekLine()
+		if !ok {
+			return Config{}, false
+		}
+		if ind < 0 {
+			break
+		}
+		if actualIndent < 0 {
+			if ind < expectedIndent {
+				break
+			}
+			actualIndent = ind
+		} else if ind < actualIndent {
+			break
+		} else if ind > actualIndent {
+			return Config{}, false
+		}
+		k, v, ok := splitYAMLKV(line)
+		if !ok {
+			return Config{}, false
+		}
+		s.pos = nextPos
+		hasAny = true
+
+		checkBit := func(bit uint) bool {
+			mask := uint64(1) << bit
+			if seenKeys&mask != 0 {
+				return false
+			}
+			seenKeys |= mask
+			return true
+		}
+
+		switch string(k) {
+		case "version":
+			if !requireVersion || !checkBit(0) || len(v) == 0 {
+				return Config{}, false
+			}
+			ver, ok := parseFastInt(v)
+			if !ok || ver != FormatVersion {
+				return Config{}, false
+			}
+			seenVersion = true
+		case "x":
+			if !checkBit(1) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.X = f
+		case "y":
+			if !checkBit(2) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.Y = f
+		case "rotation":
+			if !checkBit(3) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.Rotation = f
+		case "space":
+			if !checkBit(4) || len(v) == 0 {
+				return Config{}, false
+			}
+			sp, err := parseSimulationSpace(string(v))
+			if err != nil {
+				return Config{}, false
+			}
+			cfg.Space = sp
+		case "shape":
+			if !checkBit(5) || len(v) != 0 {
+				return Config{}, false
+			}
+			var sd shapeDoc
+			var sSeen uint8
+			hasChild := false
+			for {
+				cind, cline, cnext, cok := s.peekLine()
+				if !cok {
+					return Config{}, false
+				}
+				if cind < 0 || cind <= actualIndent {
+					break
+				}
+				ck, cv, cok := splitYAMLKV(cline)
+				if !cok || len(cv) == 0 {
+					return Config{}, false
+				}
+				s.pos = cnext
+				hasChild = true
+				switch string(ck) {
+				case "kind":
+					if sSeen&1 != 0 {
+						return Config{}, false
+					}
+					sd.Kind = string(cv)
+					sSeen |= 1
+				case "radius":
+					if sSeen&2 != 0 {
+						return Config{}, false
+					}
+					f, ok := parseFastFloat32(cv)
+					if !ok {
+						return Config{}, false
+					}
+					sd.Radius = f
+					sSeen |= 2
+				case "width":
+					if sSeen&4 != 0 {
+						return Config{}, false
+					}
+					f, ok := parseFastFloat32(cv)
+					if !ok {
+						return Config{}, false
+					}
+					sd.Width = f
+					sSeen |= 4
+				case "height":
+					if sSeen&8 != 0 {
+						return Config{}, false
+					}
+					f, ok := parseFastFloat32(cv)
+					if !ok {
+						return Config{}, false
+					}
+					sd.Height = f
+					sSeen |= 8
+				default:
+					return Config{}, false
+				}
+			}
+			if !hasChild {
+				return Config{}, false
+			}
+			sh, err := shapeFromDoc(&sd)
+			if err != nil {
+				return Config{}, false
+			}
+			cfg.Shape = sh
+		case "rate":
+			if !checkBit(6) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.Rate = f
+		case "bursts":
+			if !checkBit(7) || len(v) != 0 {
+				return Config{}, false
+			}
+			bs, ok := s.parseBursts(actualIndent)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.Bursts = bs
+		case "maxParticles":
+			if !checkBit(8) || len(v) == 0 {
+				return Config{}, false
+			}
+			n, ok := parseFastInt(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.MaxParticles = n
+		case "lifetimeMin":
+			if !checkBit(9) || len(v) == 0 {
+				return Config{}, false
+			}
+			d, ok := parseFastDuration(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.LifetimeMin = d
+		case "lifetimeMax":
+			if !checkBit(10) || len(v) == 0 {
+				return Config{}, false
+			}
+			d, ok := parseFastDuration(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.LifetimeMax = d
+		case "speedMin":
+			if !checkBit(11) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.SpeedMin = f
+		case "speedMax":
+			if !checkBit(12) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.SpeedMax = f
+		case "angleMin":
+			if !checkBit(13) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.AngleMin = f
+		case "angleMax":
+			if !checkBit(14) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.AngleMax = f
+		case "gravityX":
+			if !checkBit(15) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.GravityX = f
+		case "gravityY":
+			if !checkBit(16) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.GravityY = f
+		case "dampingMin":
+			if !checkBit(17) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.DampingMin = f
+		case "dampingMax":
+			if !checkBit(18) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.DampingMax = f
+		case "radialAccelMin":
+			if !checkBit(19) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.RadialAccelMin = f
+		case "radialAccelMax":
+			if !checkBit(20) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.RadialAccelMax = f
+		case "tangentialAccelMin":
+			if !checkBit(21) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.TangentialAccelMin = f
+		case "tangentialAccelMax":
+			if !checkBit(22) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.TangentialAccelMax = f
+		case "initialRotationMin":
+			if !checkBit(23) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.InitialRotationMin = f
+		case "initialRotationMax":
+			if !checkBit(24) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.InitialRotationMax = f
+		case "rotationSpeedMin":
+			if !checkBit(25) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.RotationSpeedMin = f
+		case "rotationSpeedMax":
+			if !checkBit(26) || len(v) == 0 {
+				return Config{}, false
+			}
+			f, ok := parseFastFloat32(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.RotationSpeedMax = f
+		case "sizeCurve":
+			if !checkBit(27) || len(v) != 0 {
+				return Config{}, false
+			}
+			fc, ok := s.parseFloatCurve(actualIndent)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.SizeCurve = fc
+		case "alphaCurve":
+			if !checkBit(28) || len(v) != 0 {
+				return Config{}, false
+			}
+			fc, ok := s.parseFloatCurve(actualIndent)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.AlphaCurve = fc
+		case "rotationCurve":
+			if !checkBit(29) || len(v) != 0 {
+				return Config{}, false
+			}
+			fc, ok := s.parseFloatCurve(actualIndent)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.RotationCurve = fc
+		case "colorCurve":
+			if !checkBit(30) || len(v) != 0 {
+				return Config{}, false
+			}
+			cc, ok := s.parseColorCurve(actualIndent)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.ColorCurve = cc
+		case "seed":
+			if !checkBit(31) || len(v) == 0 {
+				return Config{}, false
+			}
+			u, ok := parseFastUint64(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.Seed = u
+		case "z":
+			if !checkBit(32) || len(v) == 0 {
+				return Config{}, false
+			}
+			n, ok := parseFastInt(v)
+			if !ok {
+				return Config{}, false
+			}
+			cfg.Z = n
+		case "frameNames":
+			if !checkBit(33) || len(v) != 0 {
+				return Config{}, false
+			}
+			var names []string
+			itemInd := -1
+			for {
+				cind, cline, cnext, cok := s.peekLine()
+				if !cok {
+					return Config{}, false
+				}
+				if cind < 0 || cind <= actualIndent {
+					break
+				}
+				if itemInd < 0 {
+					itemInd = cind
+				} else if cind != itemInd {
+					return Config{}, false
+				}
+				if len(cline) < 2 || cline[0] != '-' || cline[1] != ' ' {
+					return Config{}, false
+				}
+				item := bytes.TrimLeft(cline[2:], " ")
+				str, ok := parseFastPlainString(item)
+				if !ok {
+					return Config{}, false
+				}
+				s.pos = cnext
+				names = append(names, str)
+			}
+			if len(names) == 0 {
+				return Config{}, false
+			}
+			cfg.FrameNames = names
+		case "collision":
+			if !checkBit(34) || len(v) != 0 {
+				return Config{}, false
+			}
+			var col CollisionConfig
+			var cSeen uint8
+			hasChild := false
+			for {
+				cind, cline, cnext, cok := s.peekLine()
+				if !cok {
+					return Config{}, false
+				}
+				if cind < 0 || cind <= actualIndent {
+					break
+				}
+				ck, cv, cok := splitYAMLKV(cline)
+				if !cok || len(cv) == 0 {
+					return Config{}, false
+				}
+				s.pos = cnext
+				hasChild = true
+				switch string(ck) {
+				case "enabled":
+					if cSeen&1 != 0 {
+						return Config{}, false
+					}
+					switch string(cv) {
+					case "true":
+						col.Enabled = true
+					case "false":
+						col.Enabled = false
+					default:
+						return Config{}, false
+					}
+					cSeen |= 1
+				case "mode":
+					if cSeen&2 != 0 {
+						return Config{}, false
+					}
+					m, err := parseCollisionMode(string(cv))
+					if err != nil {
+						return Config{}, false
+					}
+					col.Mode = m
+					cSeen |= 2
+				case "bounce":
+					if cSeen&4 != 0 {
+						return Config{}, false
+					}
+					f, ok := parseFastFloat32(cv)
+					if !ok {
+						return Config{}, false
+					}
+					col.Bounce = f
+					cSeen |= 4
+				case "friction":
+					if cSeen&8 != 0 {
+						return Config{}, false
+					}
+					f, ok := parseFastFloat32(cv)
+					if !ok {
+						return Config{}, false
+					}
+					col.Friction = f
+					cSeen |= 8
+				case "radius":
+					if cSeen&16 != 0 {
+						return Config{}, false
+					}
+					f, ok := parseFastFloat32(cv)
+					if !ok {
+						return Config{}, false
+					}
+					col.Radius = f
+					cSeen |= 16
+				default:
+					return Config{}, false
+				}
+			}
+			if !hasChild {
+				return Config{}, false
+			}
+			cfg.Collision = col
+		case "trail":
+			if !checkBit(35) || len(v) != 0 {
+				return Config{}, false
+			}
+			var tc TrailConfig
+			var tSeen uint16
+			hasChild := false
+			tInd := -1
+			for {
+				cind, cline, cnext, cok := s.peekLine()
+				if !cok {
+					return Config{}, false
+				}
+				if cind < 0 || cind <= actualIndent {
+					break
+				}
+				if tInd < 0 {
+					tInd = cind
+				} else if cind != tInd {
+					return Config{}, false
+				}
+				ck, cv, cok := splitYAMLKV(cline)
+				if !cok {
+					return Config{}, false
+				}
+				s.pos = cnext
+				hasChild = true
+				switch string(ck) {
+				case "maxPoints":
+					if tSeen&1 != 0 || len(cv) == 0 {
+						return Config{}, false
+					}
+					n, ok := parseFastInt(cv)
+					if !ok {
+						return Config{}, false
+					}
+					tc.MaxPoints = n
+					tSeen |= 1
+				case "lifetime":
+					if tSeen&2 != 0 || len(cv) == 0 {
+						return Config{}, false
+					}
+					f, ok := parseFastFloat32(cv)
+					if !ok {
+						return Config{}, false
+					}
+					tc.Lifetime = f
+					tSeen |= 2
+				case "minDistance":
+					if tSeen&4 != 0 || len(cv) == 0 {
+						return Config{}, false
+					}
+					f, ok := parseFastFloat32(cv)
+					if !ok {
+						return Config{}, false
+					}
+					tc.MinDistance = f
+					tSeen |= 4
+				case "width":
+					if tSeen&8 != 0 || len(cv) == 0 {
+						return Config{}, false
+					}
+					f, ok := parseFastFloat32(cv)
+					if !ok {
+						return Config{}, false
+					}
+					tc.Width = f
+					tSeen |= 8
+				case "widthCurve":
+					if tSeen&16 != 0 || len(cv) != 0 {
+						return Config{}, false
+					}
+					fc, ok := s.parseFloatCurve(tInd)
+					if !ok {
+						return Config{}, false
+					}
+					tc.WidthCurve = fc
+					tSeen |= 16
+				case "colorGradient":
+					if tSeen&32 != 0 || len(cv) != 0 {
+						return Config{}, false
+					}
+					cc, ok := s.parseColorCurve(tInd)
+					if !ok {
+						return Config{}, false
+					}
+					tc.ColorGradient = cc
+					tSeen |= 32
+				case "color":
+					if tSeen&64 != 0 || len(cv) == 0 {
+						return Config{}, false
+					}
+					c, ok := parseFastColor(cv)
+					if !ok {
+						return Config{}, false
+					}
+					tc.Color = c
+					tSeen |= 64
+				case "textureURI":
+					if tSeen&128 != 0 || len(cv) == 0 {
+						return Config{}, false
+					}
+					uri, ok := parseFastPlainString(cv)
+					if !ok {
+						return Config{}, false
+					}
+					tc.Texture = core.ImageSource{URI: uri}
+					tSeen |= 128
+				default:
+					return Config{}, false
+				}
+			}
+			if !hasChild {
+				return Config{}, false
+			}
+			cfg.Trail = &tc
+		case "subEmitters":
+			if !checkBit(36) || len(v) != 0 {
+				return Config{}, false
+			}
+			var subs []SubEmitterRule
+			itemInd := -1
+			for {
+				cind, cline, cnext, cok := s.peekLine()
+				if !cok {
+					return Config{}, false
+				}
+				if cind < 0 || cind <= actualIndent {
+					break
+				}
+				if itemInd < 0 {
+					itemInd = cind
+				} else if cind != itemInd {
+					return Config{}, false
+				}
+				if len(cline) < 2 || cline[0] != '-' || cline[1] != ' ' {
+					return Config{}, false
+				}
+				s.pos = cnext
+				var rule SubEmitterRule
+				var rSeen uint8
+				applySub := func(rk, rv []byte, fieldIndent int) bool {
+					switch string(rk) {
+					case "trigger":
+						if rSeen&1 != 0 || len(rv) == 0 {
+							return false
+						}
+						tr, err := parseSubEmitterTrigger(string(rv))
+						if err != nil {
+							return false
+						}
+						rule.Trigger = tr
+						rSeen |= 1
+					case "burstCount":
+						if rSeen&2 != 0 || len(rv) == 0 {
+							return false
+						}
+						n, ok := parseFastInt(rv)
+						if !ok {
+							return false
+						}
+						rule.BurstCount = n
+						rSeen |= 2
+					case "inheritVelocity":
+						if rSeen&4 != 0 || len(rv) == 0 {
+							return false
+						}
+						f, ok := parseFastFloat32(rv)
+						if !ok {
+							return false
+						}
+						rule.InheritVelocity = f
+						rSeen |= 4
+					case "config":
+						if rSeen&8 != 0 || len(rv) != 0 {
+							return false
+						}
+						subCfg, ok := s.parseConfig(fieldIndent+1, depth+1, false)
+						if !ok {
+							return false
+						}
+						rule.Config = subCfg
+						rSeen |= 8
+					default:
+						return false
+					}
+					return true
+				}
+				rest := cline[2:]
+				extra := 0
+				for extra < len(rest) && rest[extra] == ' ' {
+					extra++
+				}
+				rk, rv, rok := splitYAMLKV(rest[extra:])
+				if !rok || !applySub(rk, rv, itemInd+2+extra) {
+					return Config{}, false
+				}
+				for {
+					find, fline, fnext, fok := s.peekLine()
+					if !fok {
+						return Config{}, false
+					}
+					if find < 0 || find <= itemInd {
+						break
+					}
+					fk, fv, fok := splitYAMLKV(fline)
+					if !fok {
+						return Config{}, false
+					}
+					s.pos = fnext
+					if !applySub(fk, fv, find) {
+						return Config{}, false
+					}
+				}
+				subs = append(subs, rule)
+			}
+			if len(subs) == 0 {
+				return Config{}, false
+			}
+			cfg.SubEmitters = subs
+		default:
+			return Config{}, false
+		}
+	}
+
+	if !hasAny {
+		return Config{}, false
+	}
+	if requireVersion && !seenVersion {
+		return Config{}, false
+	}
+	return cfg, true
 }

@@ -620,7 +620,7 @@ func (op syncOp) allSlots(ctx context.Context) ([]string, error) {
 
 func (op syncOp) syncSlot(ctx context.Context, slot string) (SlotResult, error) {
 	res := SlotResult{Slot: slot}
-	st, local, cloud, err := op.readSides(ctx, slot)
+	st, local, cloud, err := op.readSides(ctx, slot, false)
 	if err != nil {
 		return res, err
 	}
@@ -628,10 +628,13 @@ func (op syncOp) syncSlot(ctx context.Context, slot string) (SlotResult, error) 
 	lh, ch := local.Hash, cloud.Hash
 	switch {
 	case lh == ch:
+		if op.app == nil && lh != "" && st.Version == syncStateVersion && st.Revision == cloud.Revision && st.Hash == ch {
+			return res, nil
+		}
 		var writeErr error
 		if err := op.onApp(func() {
 			if op.app != nil {
-				cur, rerr := op.s.readLocal(slot)
+				cur, rerr := op.s.readLocal(slot, false)
 				if rerr != nil {
 					writeErr = rerr
 					return
@@ -645,12 +648,23 @@ func (op syncOp) syncSlot(ctx context.Context, slot string) (SlotResult, error) 
 				op.s.removeState(slot)
 				return
 			}
+			if st.Version == syncStateVersion && st.Revision == cloud.Revision && st.Hash == ch {
+				return
+			}
 			st.Revision, st.Hash = cloud.Revision, ch
 			writeErr = op.s.storeState(slot, st)
 		}); err != nil {
 			return res, err
 		}
 		return res, writeErr
+	}
+	if local.Exists {
+		local.EnvelopeVersion, _ = save.EnvelopeVersion(local.Data)
+	}
+	if cloud.Exists {
+		cloud.EnvelopeVersion, _ = save.EnvelopeVersion(cloud.Data)
+	}
+	switch {
 	case lh == st.Hash:
 		res.Outcome, err = op.applyCloud(slot, cloud, lh)
 		if err == nil && res.Outcome == OutcomeNeedsUpdate {
@@ -691,7 +705,7 @@ func (op syncOp) resolve(ctx context.Context, c Conflict, choice Choice) (SlotRe
 	if choice < ChoiceDefer || choice > ChoiceBoth {
 		return res, fmt.Errorf("liveops: resolve conflict in %q: unknown choice %d", c.Slot, int(choice))
 	}
-	st, local, cloud, err := op.readSides(ctx, c.Slot)
+	st, local, cloud, err := op.readSides(ctx, c.Slot, true)
 	if err != nil {
 		return res, err
 	}
@@ -707,7 +721,7 @@ func (op syncOp) resolve(ctx context.Context, c Conflict, choice Choice) (SlotRe
 }
 
 // readSides validates slot and reads its sync state, local copy and cloud copy.
-func (op syncOp) readSides(ctx context.Context, slot string) (syncState, SaveVersion, SaveVersion, error) {
+func (op syncOp) readSides(ctx context.Context, slot string, needEnvelopeVersion bool) (syncState, SaveVersion, SaveVersion, error) {
 	if err := save.ValidateSlot(slot); err != nil {
 		return syncState{}, SaveVersion{}, SaveVersion{}, fmt.Errorf("liveops: sync: %w", err)
 	}
@@ -719,14 +733,14 @@ func (op syncOp) readSides(ctx context.Context, slot string) (syncState, SaveVer
 		if appErr != nil {
 			return
 		}
-		local, appErr = op.s.readLocal(slot)
+		local, appErr = op.s.readLocal(slot, needEnvelopeVersion)
 	}); err != nil {
 		return syncState{}, SaveVersion{}, SaveVersion{}, err
 	}
 	if appErr != nil {
 		return syncState{}, SaveVersion{}, SaveVersion{}, appErr
 	}
-	cloud, err := op.s.readCloud(ctx, slot)
+	cloud, err := op.s.readCloud(ctx, slot, needEnvelopeVersion)
 	if err != nil {
 		return syncState{}, SaveVersion{}, SaveVersion{}, err
 	}
@@ -861,7 +875,7 @@ func (op syncOp) decide(ctx context.Context, c Conflict) (Choice, error) {
 }
 
 // readLocal returns the local copy, falling back to the backup when the primary is missing, as save.Store.Load does.
-func (s *CloudSyncer) readLocal(slot string) (SaveVersion, error) {
+func (s *CloudSyncer) readLocal(slot string, needEnvelopeVersion bool) (SaveVersion, error) {
 	data, err := s.local.Read(slot)
 	if errors.Is(err, save.ErrNotFound) {
 		data, err = s.local.ReadBackup(slot)
@@ -872,13 +886,26 @@ func (s *CloudSyncer) readLocal(slot string) (SaveVersion, error) {
 	if err != nil {
 		return SaveVersion{}, fmt.Errorf("liveops: read local save %q: %w", slot, err)
 	}
-	ver, _ := save.EnvelopeVersion(data)
+	var ver int
+	if needEnvelopeVersion {
+		ver, _ = save.EnvelopeVersion(data)
+	}
 	return SaveVersion{Exists: true, Hash: hashData(data), EnvelopeVersion: ver, Data: data}, nil
 }
 
-func (s *CloudSyncer) readCloud(ctx context.Context, slot string) (SaveVersion, error) {
-	v, _, err := s.readCloudTagged(ctx, slot)
-	return v, err
+func (s *CloudSyncer) readCloud(ctx context.Context, slot string, needEnvelopeVersion bool) (SaveVersion, error) {
+	raw, err := s.cloud.Load(ctx, slot)
+	if errors.Is(err, ErrSlotNotFound) {
+		return SaveVersion{}, nil
+	}
+	if err != nil {
+		return SaveVersion{}, fmt.Errorf("liveops: load cloud save %q: %w", slot, err)
+	}
+	v, err := decodeCloudSave(raw, needEnvelopeVersion)
+	if err != nil {
+		return SaveVersion{}, fmt.Errorf("liveops: load cloud save %q: %w", slot, err)
+	}
+	return v, nil
 }
 
 // readCloudTagged reads the cloud copy of slot and the PayloadHash of its raw payload, "" when the slot does not exist.
@@ -907,7 +934,7 @@ func (op syncOp) applyCloud(slot string, cloud SaveVersion, expectedLocalHash st
 	var writeErr error
 	if err := op.onApp(func() {
 		if op.app != nil {
-			cur, rerr := s.readLocal(slot)
+			cur, rerr := s.readLocal(slot, false)
 			if rerr != nil {
 				writeErr = rerr
 				return
@@ -958,7 +985,7 @@ func (op syncOp) pushLocal(ctx context.Context, slot string, local, prev SaveVer
 		}
 		if err := op.onApp(func() {
 			if op.app != nil {
-				if curLocal, rerr := s.readLocal(slot); rerr == nil && curLocal.Exists {
+				if curLocal, rerr := s.readLocal(slot, false); rerr == nil && curLocal.Exists {
 					return
 				}
 			}
@@ -1064,7 +1091,7 @@ func (op syncOp) fork(ctx context.Context, slot string, local, cloud SaveVersion
 			return "", 0, forkWriteErr
 		}
 	}
-	cur, err := s.readCloud(ctx, name)
+	cur, err := s.readCloud(ctx, name, false)
 	if err != nil {
 		return name, 0, err
 	}
@@ -1124,7 +1151,7 @@ func (op syncOp) forkName(ctx context.Context, slot, hash string) (string, bool,
 		if err := op.onApp(func() {
 			existsLocal = s.local.Exists(name)
 			if existsLocal {
-				localVer, localErr = s.readLocal(name)
+				localVer, localErr = s.readLocal(name, false)
 				return
 			}
 			if !inCloud {
@@ -1143,7 +1170,7 @@ func (op syncOp) forkName(ctx context.Context, slot, hash string) (string, bool,
 			if !inCloud {
 				return name, true, nil
 			}
-			cv, err := s.readCloud(ctx, name)
+			cv, err := s.readCloud(ctx, name, false)
 			if err != nil {
 				return "", false, err
 			}
@@ -1230,17 +1257,49 @@ func EncodeCloudSave(v SaveVersion) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+var (
+	cloudSaveFormatBytes = []byte(CloudSaveFormat)
+	slotKeyEscaper       = strings.NewReplacer("%", "%25", ".", "%2E")
+	slotKeyUnescaper     = strings.NewReplacer("%2E", ".", "%25", "%")
+)
+
 // DecodeCloudSave reads a cloud payload. A JSON object whose "format" is CloudSaveFormat is decoded strictly (unknown fields, a newer version, a revision below 1 or at math.MaxInt64, a hash that does not match the data or a malformed value return an error wrapping ErrCorruptCloudSave); any other payload is a plain save written without CloudSyncer and is returned as revision 0 with no modified time or device.
 func DecodeCloudSave(raw []byte) (SaveVersion, error) {
-	if !isEnvelope(raw) {
-		ver, _ := save.EnvelopeVersion(raw)
+	return decodeCloudSave(raw, true)
+}
+
+func decodeCloudSave(raw []byte, needEnvelopeVersion bool) (SaveVersion, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !bytes.Contains(trimmed, cloudSaveFormatBytes) {
+		var ver int
+		if needEnvelopeVersion {
+			ver, _ = save.EnvelopeVersion(raw)
+		}
 		return SaveVersion{Exists: true, Hash: hashData(raw), EnvelopeVersion: ver, Data: raw}, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	if v, ok := tryDecodeCloudSaveFast(trimmed, needEnvelopeVersion); ok {
+		return v, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	var env cloudEnvelope
 	if err := dec.Decode(&env); err != nil {
+		// Disambiguate corrupt nsgo-cloud-save envelopes from plain JSON saves with other fields.
+		if !isEnvelope(trimmed) {
+			var ver int
+			if needEnvelopeVersion {
+				ver, _ = save.EnvelopeVersion(raw)
+			}
+			return SaveVersion{Exists: true, Hash: hashData(raw), EnvelopeVersion: ver, Data: raw}, nil
+		}
 		return SaveVersion{}, fmt.Errorf("%w: %v", ErrCorruptCloudSave, err)
+	}
+	if env.Format != CloudSaveFormat {
+		var ver int
+		if needEnvelopeVersion {
+			ver, _ = save.EnvelopeVersion(raw)
+		}
+		return SaveVersion{Exists: true, Hash: hashData(raw), EnvelopeVersion: ver, Data: raw}, nil
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return SaveVersion{}, fmt.Errorf("%w: trailing data", ErrCorruptCloudSave)
@@ -1271,7 +1330,10 @@ func DecodeCloudSave(raw []byte) (SaveVersion, error) {
 	if h := hashData(data); h != env.Hash {
 		return SaveVersion{}, fmt.Errorf("%w: hash %q does not match data (%s)", ErrCorruptCloudSave, env.Hash, h)
 	}
-	ver, _ := save.EnvelopeVersion(data)
+	var ver int
+	if needEnvelopeVersion {
+		ver, _ = save.EnvelopeVersion(data)
+	}
 	v := SaveVersion{Exists: true, Revision: env.Revision, Hash: env.Hash, Device: env.Device, EnvelopeVersion: ver, Data: data}
 	if env.Modified != "" {
 		t, err := parseTime(env.Modified)
@@ -1302,7 +1364,10 @@ func isEnvelope(raw []byte) bool {
 
 func hashData(data []byte) string {
 	sum := sha256.Sum256(data)
-	return "sha256:" + hex.EncodeToString(sum[:])
+	var buf [7 + sha256.Size*2]byte
+	copy(buf[:7], "sha256:")
+	hex.Encode(buf[7:], sum[:])
+	return string(buf[:])
 }
 
 func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
@@ -1346,20 +1411,27 @@ func (st syncState) localTime(hash string) time.Time {
 }
 
 func (s *CloudSyncer) stateKey(slot string) string {
-	return s.prefix + "." + strings.NewReplacer("%", "%25", ".", "%2E").Replace(slot)
+	if !strings.ContainsAny(slot, "%.") {
+		return s.prefix + "." + slot
+	}
+	return s.prefix + "." + slotKeyEscaper.Replace(slot)
 }
 
 func (s *CloudSyncer) stateSlots() []string {
 	pref := s.prefix + "."
-	unescape := strings.NewReplacer("%2E", ".", "%25", "%")
-	var out []string
-	for _, k := range s.state.Keys() {
+	keys := s.state.Keys()
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
 		rest, ok := strings.CutPrefix(k, pref)
 		if !ok || strings.Contains(rest, ".") {
 			continue
 		}
+		slot := rest
+		if strings.IndexByte(rest, '%') >= 0 {
+			slot = slotKeyUnescaper.Replace(rest)
+		}
 		// A name that is not a save slot is not synced; skipping it keeps one stray key from failing every Sync.
-		if slot := unescape.Replace(rest); save.ValidateSlot(slot) == nil {
+		if save.ValidateSlot(slot) == nil {
 			out = append(out, slot)
 		}
 	}
@@ -1370,6 +1442,9 @@ func (s *CloudSyncer) loadState(slot string) (syncState, error) {
 	raw, ok := s.state.GetItem(s.stateKey(slot))
 	if !ok {
 		return syncState{}, nil
+	}
+	if st, ok := tryDecodeSyncStateFast(raw); ok {
+		return st, nil
 	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -1399,3 +1474,425 @@ func (s *CloudSyncer) storeState(slot string, st syncState) error {
 }
 
 func (s *CloudSyncer) removeState(slot string) { s.state.RemoveItem(s.stateKey(slot)) }
+
+// --- Fast canonical JSON scanners for CloudSave envelopes and syncState ---
+
+func skipJSONWS(b []byte, p int) int {
+	for p < len(b) {
+		switch b[p] {
+		case ' ', '\t', '\n', '\r':
+			p++
+		default:
+			return p
+		}
+	}
+	return p
+}
+
+// scanJSONPlainString scans a JSON string with no escape sequences or control bytes.
+func scanJSONPlainString(b []byte, p int) (start, end, next int, ok bool) {
+	if p >= len(b) || b[p] != '"' {
+		return 0, 0, 0, false
+	}
+	p++
+	start = p
+	for p < len(b) {
+		c := b[p]
+		if c == '"' {
+			return start, p, p + 1, true
+		}
+		if c == '\\' || c < 0x20 {
+			return 0, 0, 0, false
+		}
+		p++
+	}
+	return 0, 0, 0, false
+}
+
+// scanJSONBytes unescapes a JSON string directly into a newly sized []byte.
+// Falls back (ok=false) on \uXXXX escapes or invalid UTF-8/control bytes.
+func scanJSONBytes(b []byte, p int) ([]byte, int, bool) {
+	if p >= len(b) || b[p] != '"' {
+		return nil, 0, false
+	}
+	p++
+	start := p
+	hasEscape := false
+	for p < len(b) {
+		c := b[p]
+		if c == '"' {
+			raw := b[start:p]
+			if !hasEscape {
+				out := make([]byte, len(raw))
+				copy(out, raw)
+				return out, p + 1, true
+			}
+			out := make([]byte, 0, len(raw))
+			for i := 0; i < len(raw); i++ {
+				ch := raw[i]
+				if ch != '\\' {
+					out = append(out, ch)
+					continue
+				}
+				i++
+				if i >= len(raw) {
+					return nil, 0, false
+				}
+				switch raw[i] {
+				case '"', '\\', '/':
+					out = append(out, raw[i])
+				case 'b':
+					out = append(out, '\b')
+				case 'f':
+					out = append(out, '\f')
+				case 'n':
+					out = append(out, '\n')
+				case 'r':
+					out = append(out, '\r')
+				case 't':
+					out = append(out, '\t')
+				default:
+					return nil, 0, false
+				}
+			}
+			return out, p + 1, true
+		}
+		if c < 0x20 {
+			return nil, 0, false
+		}
+		if c == '\\' {
+			hasEscape = true
+			p++
+			if p >= len(b) || b[p] == 'u' {
+				return nil, 0, false
+			}
+		}
+		p++
+	}
+	return nil, 0, false
+}
+
+func scanJSONInt64(b []byte, p int) (int64, int, bool) {
+	if p >= len(b) {
+		return 0, 0, false
+	}
+	neg := false
+	if b[p] == '-' {
+		neg = true
+		p++
+		if p >= len(b) {
+			return 0, 0, false
+		}
+	}
+	if b[p] < '0' || b[p] > '9' {
+		return 0, 0, false
+	}
+	if b[p] == '0' && p+1 < len(b) && b[p+1] >= '0' && b[p+1] <= '9' {
+		return 0, 0, false
+	}
+	var n int64
+	for p < len(b) && b[p] >= '0' && b[p] <= '9' {
+		d := int64(b[p] - '0')
+		if n > (math.MaxInt64-d)/10 {
+			return 0, 0, false
+		}
+		n = n*10 + d
+		p++
+	}
+	if p < len(b) && (b[p] == '.' || b[p] == 'e' || b[p] == 'E') {
+		return 0, 0, false
+	}
+	if neg {
+		n = -n
+	}
+	return n, p, true
+}
+
+func tryDecodeCloudSaveFast(b []byte, needEnvelopeVersion bool) (SaveVersion, bool) {
+	p := skipJSONWS(b, 0)
+	if p >= len(b) || b[p] != '{' {
+		return SaveVersion{}, false
+	}
+	p = skipJSONWS(b, p+1)
+	var (
+		format   string
+		version  int64
+		revision int64
+		hashStr  string
+		modified string
+		device   string
+		data     []byte
+		dataB64  string
+		hasData  bool
+		hasB64   bool
+		seen     uint16
+	)
+	first := true
+	for p < len(b) && b[p] != '}' {
+		if !first {
+			if b[p] != ',' {
+				return SaveVersion{}, false
+			}
+			p = skipJSONWS(b, p+1)
+		}
+		first = false
+		ks, ke, next, ok := scanJSONPlainString(b, p)
+		if !ok {
+			return SaveVersion{}, false
+		}
+		key := b[ks:ke]
+		p = skipJSONWS(b, next)
+		if p >= len(b) || b[p] != ':' {
+			return SaveVersion{}, false
+		}
+		p = skipJSONWS(b, p+1)
+
+		switch string(key) {
+		case "format":
+			if seen&1 != 0 {
+				return SaveVersion{}, false
+			}
+			vs, ve, vn, ok := scanJSONPlainString(b, p)
+			if !ok {
+				return SaveVersion{}, false
+			}
+			format = string(b[vs:ve])
+			if format != CloudSaveFormat {
+				return SaveVersion{}, false
+			}
+			p = vn
+			seen |= 1
+		case "version":
+			if seen&2 != 0 {
+				return SaveVersion{}, false
+			}
+			v, vn, ok := scanJSONInt64(b, p)
+			if !ok {
+				return SaveVersion{}, false
+			}
+			version = v
+			p = vn
+			seen |= 2
+		case "revision":
+			if seen&4 != 0 {
+				return SaveVersion{}, false
+			}
+			v, vn, ok := scanJSONInt64(b, p)
+			if !ok {
+				return SaveVersion{}, false
+			}
+			revision = v
+			p = vn
+			seen |= 4
+		case "hash":
+			if seen&8 != 0 {
+				return SaveVersion{}, false
+			}
+			vs, ve, vn, ok := scanJSONPlainString(b, p)
+			if !ok {
+				return SaveVersion{}, false
+			}
+			hashStr = string(b[vs:ve])
+			p = vn
+			seen |= 8
+		case "modified":
+			if seen&16 != 0 {
+				return SaveVersion{}, false
+			}
+			vs, ve, vn, ok := scanJSONPlainString(b, p)
+			if !ok {
+				return SaveVersion{}, false
+			}
+			modified = string(b[vs:ve])
+			p = vn
+			seen |= 16
+		case "device":
+			if seen&32 != 0 {
+				return SaveVersion{}, false
+			}
+			vs, ve, vn, ok := scanJSONPlainString(b, p)
+			if !ok {
+				return SaveVersion{}, false
+			}
+			device = string(b[vs:ve])
+			p = vn
+			seen |= 32
+		case "data":
+			if seen&64 != 0 {
+				return SaveVersion{}, false
+			}
+			d, vn, ok := scanJSONBytes(b, p)
+			if !ok {
+				return SaveVersion{}, false
+			}
+			data = d
+			hasData = true
+			p = vn
+			seen |= 64
+		case "data_base64":
+			if seen&128 != 0 {
+				return SaveVersion{}, false
+			}
+			vs, ve, vn, ok := scanJSONPlainString(b, p)
+			if !ok {
+				return SaveVersion{}, false
+			}
+			dataB64 = string(b[vs:ve])
+			hasB64 = true
+			p = vn
+			seen |= 128
+		default:
+			return SaveVersion{}, false
+		}
+		p = skipJSONWS(b, p)
+	}
+	if p >= len(b) || b[p] != '}' {
+		return SaveVersion{}, false
+	}
+	if skipJSONWS(b, p+1) != len(b) {
+		return SaveVersion{}, false
+	}
+	if format != CloudSaveFormat || version < 1 || version > CloudSaveVersion || revision < 1 || revision == math.MaxInt64 {
+		return SaveVersion{}, false
+	}
+	if device != "" && validateDevice(device) != nil {
+		return SaveVersion{}, false
+	}
+	if hasData == hasB64 {
+		return SaveVersion{}, false
+	}
+	if hasB64 {
+		d, err := base64.StdEncoding.Strict().DecodeString(dataB64)
+		if err != nil {
+			return SaveVersion{}, false
+		}
+		data = d
+	}
+	if hashData(data) != hashStr {
+		return SaveVersion{}, false
+	}
+	var modTime time.Time
+	if modified != "" {
+		t, err := parseTime(modified)
+		if err != nil {
+			return SaveVersion{}, false
+		}
+		modTime = t
+	}
+	var ver int
+	if needEnvelopeVersion {
+		ver, _ = save.EnvelopeVersion(data)
+	}
+	return SaveVersion{
+		Exists:          true,
+		Revision:        revision,
+		Hash:            hashStr,
+		Modified:        modTime,
+		Device:          device,
+		EnvelopeVersion: ver,
+		Data:            data,
+	}, true
+}
+
+func tryDecodeSyncStateFast(raw string) (syncState, bool) {
+	b := []byte(raw)
+	p := skipJSONWS(b, 0)
+	if p >= len(b) || b[p] != '{' {
+		return syncState{}, false
+	}
+	p = skipJSONWS(b, p+1)
+	var st syncState
+	var seen uint8
+	first := true
+	for p < len(b) && b[p] != '}' {
+		if !first {
+			if b[p] != ',' {
+				return syncState{}, false
+			}
+			p = skipJSONWS(b, p+1)
+		}
+		first = false
+		ks, ke, next, ok := scanJSONPlainString(b, p)
+		if !ok {
+			return syncState{}, false
+		}
+		key := b[ks:ke]
+		p = skipJSONWS(b, next)
+		if p >= len(b) || b[p] != ':' {
+			return syncState{}, false
+		}
+		p = skipJSONWS(b, p+1)
+		switch string(key) {
+		case "version":
+			if seen&1 != 0 {
+				return syncState{}, false
+			}
+			v, vn, ok := scanJSONInt64(b, p)
+			if !ok {
+				return syncState{}, false
+			}
+			st.Version = int(v)
+			p = vn
+			seen |= 1
+		case "revision":
+			if seen&2 != 0 {
+				return syncState{}, false
+			}
+			v, vn, ok := scanJSONInt64(b, p)
+			if !ok {
+				return syncState{}, false
+			}
+			st.Revision = v
+			p = vn
+			seen |= 2
+		case "hash":
+			if seen&4 != 0 {
+				return syncState{}, false
+			}
+			vs, ve, vn, ok := scanJSONPlainString(b, p)
+			if !ok {
+				return syncState{}, false
+			}
+			st.Hash = raw[vs:ve]
+			p = vn
+			seen |= 4
+		case "local_modified":
+			if seen&8 != 0 {
+				return syncState{}, false
+			}
+			vs, ve, vn, ok := scanJSONPlainString(b, p)
+			if !ok {
+				return syncState{}, false
+			}
+			st.LocalModified = raw[vs:ve]
+			p = vn
+			seen |= 8
+		case "local_hash":
+			if seen&16 != 0 {
+				return syncState{}, false
+			}
+			vs, ve, vn, ok := scanJSONPlainString(b, p)
+			if !ok {
+				return syncState{}, false
+			}
+			st.LocalHash = raw[vs:ve]
+			p = vn
+			seen |= 16
+		default:
+			return syncState{}, false
+		}
+		p = skipJSONWS(b, p)
+	}
+	if p >= len(b) || b[p] != '}' || skipJSONWS(b, p+1) != len(b) {
+		return syncState{}, false
+	}
+	if st.Version != syncStateVersion || st.Revision < 0 {
+		return syncState{}, false
+	}
+	if st.LocalModified != "" {
+		if _, err := parseTime(st.LocalModified); err != nil {
+			return syncState{}, false
+		}
+	}
+	return st, true
+}

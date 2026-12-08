@@ -87,14 +87,28 @@ func (b *storageBackend) damagedPrefix() string {
 	return b.prefix + ".damaged."
 }
 
+var (
+	slotKeyEscaper   = strings.NewReplacer(".", "%2E", "%", "%25")
+	slotKeyUnescaper = strings.NewReplacer("%2E", ".", "%25", "%")
+)
+
 // escapeSlotKey keeps a slot name from colliding with a prefix boundary or a backup key: a dot, the separator between a prefix and the slot kind, is encoded, so prefix "save" with slot "slot.x" cannot share a key with prefix "save.slot" and slot "x" (#546).
 func escapeSlotKey(slot string) string {
-	return strings.NewReplacer(".", "%2E", "%", "%25").Replace(slot)
+	if !strings.ContainsAny(slot, ".%") {
+		return slot
+	}
+	return slotKeyEscaper.Replace(slot)
 }
 
 // unescapeSlotKey reverses escapeSlotKey, reporting false for a key part escapeSlotKey cannot have produced (such as a raw dot), which belongs to no slot.
 func unescapeSlotKey(key string) (string, bool) {
-	slot := strings.NewReplacer("%2E", ".", "%25", "%").Replace(key)
+	if !strings.ContainsAny(key, ".%") {
+		return key, true
+	}
+	if strings.IndexByte(key, '.') >= 0 {
+		return "", false
+	}
+	slot := slotKeyUnescaper.Replace(key)
 	return slot, escapeSlotKey(slot) == key
 }
 
