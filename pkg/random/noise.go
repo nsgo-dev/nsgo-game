@@ -3,6 +3,8 @@ package random
 import (
 	"math"
 	"math/bits"
+	"runtime"
+	"sync"
 )
 
 const (
@@ -483,6 +485,131 @@ func (n *Noise) FillGrid2D(dst []float64, width, height int, originX, originY, s
 	}
 }
 
+// noiseWorkerPool executes row-sliced 2D noise fills across persistent workers
+// with zero per-call heap allocations. Only one large fill uses the pool at a
+// time (via TryLock); concurrent callers fall back to inline execution so
+// Noise remains lock-free and race-free across goroutines.
+type noiseJobKind uint8
+
+const (
+	noiseJobValue2D noiseJobKind = iota
+	noiseJobSimplex2D
+	noiseJobFBM2D
+)
+
+type noiseJob struct {
+	kind         noiseJobKind
+	n            *Noise
+	dst          []float64
+	width        int
+	height       int
+	originX      float64
+	originY      float64
+	stepX        float64
+	stepY        float64
+	octaves      int
+	freqs        [16]float64
+	amps         [16]float64
+	maxAmp       float64
+	yStart, yEnd int
+}
+
+type noisePool struct {
+	busy    sync.Mutex
+	initMu  sync.Once
+	workers int
+	jobs    []noiseJob
+	startCh []chan struct{}
+	doneCh  []chan struct{}
+}
+
+var globalNoisePool noisePool
+
+func (p *noisePool) init() {
+	w := runtime.GOMAXPROCS(0)
+	if w > 12 {
+		w = 12
+	}
+	if w <= 1 {
+		p.workers = 1
+		return
+	}
+	p.workers = w
+	p.jobs = make([]noiseJob, w)
+	p.startCh = make([]chan struct{}, w-1)
+	p.doneCh = make([]chan struct{}, w-1)
+	for i := range w - 1 {
+		sc := make(chan struct{}, 1)
+		dc := make(chan struct{}, 1)
+		p.startCh[i] = sc
+		p.doneCh[i] = dc
+		idx := i + 1
+		go func() {
+			for range sc {
+				runNoiseJob(&p.jobs[idx])
+				dc <- struct{}{}
+			}
+		}()
+	}
+}
+
+func runNoiseJob(j *noiseJob) {
+	switch j.kind {
+	case noiseJobValue2D:
+		j.n.fillValue2DRange(j.dst, j.width, j.yStart, j.yEnd, j.originX, j.originY, j.stepX, j.stepY)
+	case noiseJobSimplex2D:
+		j.n.fillSimplex2DRange(j.dst, j.width, j.yStart, j.yEnd, j.originX, j.originY, j.stepX, j.stepY)
+	case noiseJobFBM2D:
+		j.n.fillFBM2DRange(j.dst, j.width, j.yStart, j.yEnd, j.originX, j.originY, j.stepX, j.stepY, j.octaves, &j.freqs, &j.amps, j.maxAmp)
+	}
+}
+
+func (p *noisePool) dispatch(base noiseJob) bool {
+	if base.height < 8 || base.width*base.height < 4096 || runtime.GOMAXPROCS(0) <= 1 {
+		return false
+	}
+	if !p.busy.TryLock() {
+		return false
+	}
+	p.initMu.Do(p.init)
+	w := p.workers
+	if w <= 1 {
+		p.busy.Unlock()
+		return false
+	}
+	if w > base.height {
+		w = base.height
+	}
+	rowsPer := base.height / w
+	rem := base.height % w
+	y := 0
+	for i := range w {
+		cnt := rowsPer
+		if i < rem {
+			cnt++
+		}
+		j := base
+		j.yStart = y
+		j.yEnd = y + cnt
+		p.jobs[i] = j
+		y += cnt
+	}
+	for i := range w - 1 {
+		p.startCh[i] <- struct{}{}
+	}
+	runNoiseJob(&p.jobs[0])
+	for i := range w - 1 {
+		<-p.doneCh[i]
+	}
+	// Clear references to avoid retaining caller dst slices between calls.
+	for i := range w {
+		p.jobs[i].dst = nil
+		p.jobs[i].n = nil
+	}
+	p.busy.Unlock()
+	return true
+}
+
 // FillValue2D populates dst in row-major order with 2D value noise samples at
 // (originX+gx*stepX, originY+gy*stepY) without heap allocations.
 func (n *Noise) FillValue2D(dst []float64, width, height int, originX, originY, stepX, stepY float64) {
@@ -491,12 +618,45 @@ func (n *Noise) FillValue2D(dst []float64, width, height int, originX, originY, 
 	}
 	checkGridDst(dst, width, height)
 	dst = dst[:width*height]
-	for gy := range height {
+	if globalNoisePool.dispatch(noiseJob{
+		kind: noiseJobValue2D, n: n, dst: dst,
+		width: width, height: height,
+		originX: originX, originY: originY, stepX: stepX, stepY: stepY,
+	}) {
+		return
+	}
+	n.fillValue2DRange(dst, width, 0, height, originX, originY, stepX, stepY)
+}
+
+func (n *Noise) fillValue2DRange(dst []float64, width, yStart, yEnd int, originX, originY, stepX, stepY float64) {
+	perm := &n.perm
+	vals := &n.values
+	for gy := yStart; gy < yEnd; gy++ {
 		y := originY + float64(float64(gy)*stepY)
+		fy := math.Floor(y)
+		iy := int(int64(fy)) & 255
+		v := fade(y - fy)
 		row := dst[gy*width : (gy+1)*width]
+
+		lastIX := -1
+		var v00, v10, v01, v11 float64
 		for gx := range width {
 			x := originX + float64(float64(gx)*stepX)
-			row[gx] = n.Value2D(x, y)
+			fx := math.Floor(x)
+			ix := int(int64(fx)) & 255
+			if ix != lastIX {
+				lastIX = ix
+				a := int(perm[ix]) + iy
+				b := int(perm[ix+1]) + iy
+				v00 = vals[perm[a]]
+				v10 = vals[perm[b]]
+				v01 = vals[perm[a+1]]
+				v11 = vals[perm[b+1]]
+			}
+			u := fade(x - fx)
+			x0 := v00 + float64(u*(v10-v00))
+			x1 := v01 + float64(u*(v11-v01))
+			row[gx] = x0 + float64(v*(x1-x0))
 		}
 	}
 }
@@ -509,14 +669,76 @@ func (n *Noise) FillSimplex2D(dst []float64, width, height int, originX, originY
 	}
 	checkGridDst(dst, width, height)
 	dst = dst[:width*height]
-	for gy := range height {
+	if globalNoisePool.dispatch(noiseJob{
+		kind: noiseJobSimplex2D, n: n, dst: dst,
+		width: width, height: height,
+		originX: originX, originY: originY, stepX: stepX, stepY: stepY,
+	}) {
+		return
+	}
+	n.fillSimplex2DRange(dst, width, 0, height, originX, originY, stepX, stepY)
+}
+
+func (n *Noise) fillSimplex2DRange(dst []float64, width, yStart, yEnd int, originX, originY, stepX, stepY float64) {
+	perm := &n.perm
+	for gy := yStart; gy < yEnd; gy++ {
 		y := originY + float64(float64(gy)*stepY)
 		row := dst[gy*width : (gy+1)*width]
 		for gx := range width {
 			x := originX + float64(float64(gx)*stepX)
-			row[gx] = n.Simplex2D(x, y)
+			row[gx] = simplex2DKernel(perm, x, y)
 		}
 	}
+}
+
+func simplex2DKernel(perm *[512]uint8, x, y float64) float64 {
+	s := float64((x + y) * simplexF2)
+	fi := math.Floor(x + s)
+	fj := math.Floor(y + s)
+
+	t := float64((fi + fj) * simplexG2)
+	x0 := x - (fi - t)
+	y0 := y - (fj - t)
+
+	var i1, j1 int
+	if x0 > y0 {
+		i1, j1 = 1, 0
+	} else {
+		i1, j1 = 0, 1
+	}
+
+	x1 := x0 - float64(i1) + simplexG2
+	y1 := y0 - float64(j1) + simplexG2
+	x2 := x0 - simplexG22
+	y2 := y0 - simplexG22
+
+	ii := int(int64(fi)) & 255
+	jj := int(int64(fj)) & 255
+
+	var n0, n1, n2 float64
+
+	t0 := 0.5 - float64(x0*x0) - float64(y0*y0)
+	if t0 > 0 {
+		t0 *= t0
+		g := grad2[perm[ii+int(perm[jj])]&15]
+		n0 = t0 * t0 * (float64(g[0]*x0) + float64(g[1]*y0))
+	}
+
+	t1 := 0.5 - float64(x1*x1) - float64(y1*y1)
+	if t1 > 0 {
+		t1 *= t1
+		g := grad2[perm[ii+i1+int(perm[jj+j1])]&15]
+		n1 = t1 * t1 * (float64(g[0]*x1) + float64(g[1]*y1))
+	}
+
+	t2 := 0.5 - float64(x2*x2) - float64(y2*y2)
+	if t2 > 0 {
+		t2 *= t2
+		g := grad2[perm[ii+1+int(perm[jj+1])]&15]
+		n2 = t2 * t2 * (float64(g[0]*x2) + float64(g[1]*y2))
+	}
+
+	return simplex2DScale * (n0 + n1 + n2)
 }
 
 // FillFBM2D populates dst in row-major order with 2D FBM simplex noise samples
@@ -534,6 +756,28 @@ func (n *Noise) FillFBM2D(dst []float64, width, height int, originX, originY, st
 		amp *= persistence
 	}
 	dst = dst[:width*height]
+	if octaves <= 16 {
+		var freqs, amps [16]float64
+		a := 1.0
+		f := baseFreq
+		for o := range octaves {
+			freqs[o] = f
+			amps[o] = a
+			a *= persistence
+			f *= lacunarity
+		}
+		if globalNoisePool.dispatch(noiseJob{
+			kind: noiseJobFBM2D, n: n, dst: dst,
+			width: width, height: height,
+			originX: originX, originY: originY, stepX: stepX, stepY: stepY,
+			octaves: octaves, freqs: freqs, amps: amps, maxAmp: maxAmp,
+		}) {
+			return
+		}
+		n.fillFBM2DRange(dst, width, 0, height, originX, originY, stepX, stepY, octaves, &freqs, &amps, maxAmp)
+		return
+	}
+	perm := &n.perm
 	for gy := range height {
 		y := originY + float64(float64(gy)*stepY)
 		row := dst[gy*width : (gy+1)*width]
@@ -543,9 +787,29 @@ func (n *Noise) FillFBM2D(dst []float64, width, height int, originX, originY, st
 			a := 1.0
 			f := baseFreq
 			for range octaves {
-				sum += float64(n.Simplex2D(x*f, y*f) * a)
+				sum += float64(simplex2DKernel(perm, x*f, y*f) * a)
 				a *= persistence
 				f *= lacunarity
+			}
+			row[gx] = sum / maxAmp
+		}
+	}
+}
+
+func (n *Noise) fillFBM2DRange(dst []float64, width, yStart, yEnd int, originX, originY, stepX, stepY float64, octaves int, freqs, amps *[16]float64, maxAmp float64) {
+	perm := &n.perm
+	var yf [16]float64
+	for gy := yStart; gy < yEnd; gy++ {
+		y := originY + float64(float64(gy)*stepY)
+		for o := range octaves {
+			yf[o] = y * freqs[o]
+		}
+		row := dst[gy*width : (gy+1)*width]
+		for gx := range width {
+			x := originX + float64(float64(gx)*stepX)
+			var sum float64
+			for o := range octaves {
+				sum += float64(simplex2DKernel(perm, x*freqs[o], yf[o]) * amps[o])
 			}
 			row[gx] = sum / maxAmp
 		}

@@ -527,14 +527,23 @@ type stitchPlacement struct {
 	order      []int   // BFS placement order
 	parentNode []int   // spanning parent (-1 for Start)
 	parentEdge []int   // edge index to parent (-1 for Start)
+	eligible   [][]int // precomputed eligible variants per node
 	placed     []bool
 	variantIdx []int
 	bounds     []Rect
 	usedDoor   [][]bool
+	doorBufs   [][]bool // reusable per-node usedDoor scratch slices
 	edgeDoors  [][2]int // for each edge: [doorIdxOnFrom, doorIdxOnTo]
 	wantLoops  bool
 	steps      int
 	maxSteps   int
+	// Per-depth scratch buffers eliminate per-step allocations during backtracking.
+	candBuf    [][]stitchCand
+	orderBuf   [][]stitchCand
+	remBuf     [][]stitchCand
+	weightBuf  [][]float64
+	adjBuf     [][]stitchCand
+	nonAdjBuf  [][]stitchCand
 }
 
 func newStitchPlacement(s *random.Stream, g *LayoutGraph, variants []roomVariant, allTags map[string]bool, wantLoops bool) *stitchPlacement {
@@ -574,6 +583,10 @@ func newStitchPlacement(s *random.Stream, g *LayoutGraph, variants []roomVariant
 	for i := range edgeDoors {
 		edgeDoors[i] = [2]int{-1, -1}
 	}
+	eligible := make([][]int, n)
+	for id := range n {
+		eligible[id] = eligibleVariants(variants, allTags, g.Nodes[id], len(adj[id]))
+	}
 	return &stitchPlacement{
 		s:          s,
 		g:          g,
@@ -583,14 +596,34 @@ func newStitchPlacement(s *random.Stream, g *LayoutGraph, variants []roomVariant
 		order:      order,
 		parentNode: parentNode,
 		parentEdge: parentEdge,
+		eligible:   eligible,
 		placed:     make([]bool, n),
 		variantIdx: make([]int, n),
 		bounds:     make([]Rect, n),
 		usedDoor:   make([][]bool, n),
+		doorBufs:   make([][]bool, n),
 		edgeDoors:  edgeDoors,
 		wantLoops:  wantLoops,
 		maxSteps:   max(n*96, 512),
+		candBuf:    make([][]stitchCand, n),
+		orderBuf:   make([][]stitchCand, n),
+		remBuf:     make([][]stitchCand, n),
+		weightBuf:  make([][]float64, n),
+		adjBuf:     make([][]stitchCand, n),
+		nonAdjBuf:  make([][]stitchCand, n),
 	}
+}
+
+func (sp *stitchPlacement) resetDoorBuf(nodeID, nDoors int) []bool {
+	buf := sp.doorBufs[nodeID]
+	if cap(buf) < nDoors {
+		buf = make([]bool, nDoors)
+		sp.doorBufs[nodeID] = buf
+	} else {
+		buf = buf[:nDoors]
+		clear(buf)
+	}
+	return buf
 }
 
 func (sp *stitchPlacement) solve(idx int) bool {
@@ -604,8 +637,7 @@ func (sp *stitchPlacement) solve(idx int) bool {
 
 	nodeID := sp.order[idx]
 	node := sp.g.Nodes[nodeID]
-	deg := len(sp.adj[nodeID])
-	elig := eligibleVariants(sp.variants, sp.allTags, node, deg)
+	elig := sp.eligible[nodeID]
 	if len(elig) == 0 {
 		return false
 	}
@@ -616,7 +648,7 @@ func (sp *stitchPlacement) solve(idx int) bool {
 			sp.placed[nodeID] = true
 			sp.variantIdx[nodeID] = vi
 			sp.bounds[nodeID] = Rect{X: 0, Y: 0, W: v.w, H: v.h}
-			sp.usedDoor[nodeID] = make([]bool, len(v.doors))
+			sp.usedDoor[nodeID] = sp.resetDoorBuf(nodeID, len(v.doors))
 			if sp.solve(1) {
 				return true
 			}
@@ -631,7 +663,8 @@ func (sp *stitchPlacement) solve(idx int) bool {
 	pBounds := sp.bounds[pID]
 
 	// Collect any already-placed loop neighbors that must ALSO align with nodeID.
-	var extraEdges []int
+	var extraEdgesBuf [8]int
+	extraEdges := extraEdgesBuf[:0]
 	for _, ei := range sp.adj[nodeID] {
 		if ei == pEdge {
 			continue
@@ -646,11 +679,12 @@ func (sp *stitchPlacement) solve(idx int) bool {
 		}
 	}
 
-	var cands []stitchCand
+	cands := sp.candBuf[idx][:0]
+	pUsed := sp.usedDoor[pID]
 	for _, vi := range elig {
 		cv := &sp.variants[vi]
 		for pdIdx, pSock := range pVar.doors {
-			if sp.usedDoor[pID][pdIdx] {
+			if pUsed[pdIdx] {
 				continue
 			}
 			for cdIdx, cSock := range cv.doors {
@@ -678,16 +712,22 @@ func (sp *stitchPlacement) solve(idx int) bool {
 						if sp.g.Nodes[other].Tier != node.Tier {
 							continue
 						}
+						ob := sp.bounds[other]
+						// Fast AABB touch rejection: rooms must share an edge segment to align doors.
+						if ob.X > rb.X+rb.W || rb.X > ob.X+ob.W || ob.Y > rb.Y+rb.H || rb.Y > ob.Y+ob.H {
+							continue
+						}
 						ov := &sp.variants[sp.variantIdx[other]]
+						oUsed := sp.usedDoor[other]
 						for odIdx, oSock := range ov.doors {
-							if sp.usedDoor[other][odIdx] {
+							if oUsed[odIdx] {
 								continue
 							}
 							for cd2, cSock2 := range cv.doors {
 								if cd2 == cdIdx {
 									continue
 								}
-								if socketsAligned(sp.bounds[other], oSock, rb, cSock2) {
+								if socketsAligned(ob, oSock, rb, cSock2) {
 									adjBonus++
 								}
 							}
@@ -705,31 +745,34 @@ func (sp *stitchPlacement) solve(idx int) bool {
 			}
 		}
 	}
+	sp.candBuf[idx] = cands
 	if len(cands) == 0 {
 		return false
 	}
 
 	// Order candidates deterministically by weighted draw, giving loop-touching placements priority when wantLoops is set.
-	ordered := orderStitchCandidates(sp.s, cands, sp.wantLoops)
+	ordered := sp.orderStitchCandidatesAt(idx, cands, sp.wantLoops)
 	// Cap branching factor per node to keep backtracking fast and bounded.
 	const maxBranch = 16
 	if len(ordered) > maxBranch {
 		ordered = ordered[:maxBranch]
 	}
 
+	type extraMatch struct {
+		edgeIdx   int
+		otherID   int
+		otherDoor int
+		childDoor int
+	}
+	var matchedExtrasBuf [8]extraMatch
+
 	for _, c := range ordered {
 		cv := &sp.variants[c.vi]
-		usedChild := make([]bool, len(cv.doors))
+		usedChild := sp.resetDoorBuf(nodeID, len(cv.doors))
 		usedChild[c.cDoor] = true
 
 		// Verify all already-placed loop edges align with unused doors on both rooms.
-		type extraMatch struct {
-			edgeIdx   int
-			otherID   int
-			otherDoor int
-			childDoor int
-		}
-		var matchedExtras []extraMatch
+		matchedExtras := matchedExtrasBuf[:0]
 		okExtras := true
 		for _, ei := range extraEdges {
 			e := sp.g.Edges[ei]
@@ -738,9 +781,10 @@ func (sp *stitchPlacement) solve(idx int) bool {
 				other = e.From
 			}
 			ov := &sp.variants[sp.variantIdx[other]]
+			oUsed := sp.usedDoor[other]
 			found := false
 			for odIdx, oSock := range ov.doors {
-				if sp.usedDoor[other][odIdx] {
+				if oUsed[odIdx] {
 					continue
 				}
 				for cdIdx, cSock := range cv.doors {
@@ -800,6 +844,68 @@ func (sp *stitchPlacement) solve(idx int) bool {
 	return false
 }
 
+func (sp *stitchPlacement) appendWeightedOrder(idx int, src []stitchCand, dst []stitchCand) []stitchCand {
+	if len(src) == 0 {
+		return dst
+	}
+	if len(src) == 1 {
+		return append(dst, src[0])
+	}
+	rem := append(sp.remBuf[idx][:0], src...)
+	weights := sp.weightBuf[idx]
+	if cap(weights) < len(rem) {
+		weights = make([]float64, len(rem))
+	} else {
+		weights = weights[:len(rem)]
+	}
+	for i := range rem {
+		weights[i] = rem[i].weight
+	}
+	for len(rem) > 0 {
+		pick := sp.s.WeightedIndex(weights)
+		if pick < 0 {
+			pick = sp.s.Intn(len(rem))
+		}
+		dst = append(dst, rem[pick])
+		copy(rem[pick:], rem[pick+1:])
+		rem = rem[:len(rem)-1]
+		copy(weights[pick:], weights[pick+1:])
+		weights = weights[:len(weights)-1]
+	}
+	sp.remBuf[idx] = rem[:0]
+	sp.weightBuf[idx] = weights[:0]
+	return dst
+}
+
+func (sp *stitchPlacement) orderStitchCandidatesAt(idx int, cands []stitchCand, preferAdjacent bool) []stitchCand {
+	out := sp.orderBuf[idx][:0]
+	if len(cands) <= 1 {
+		out = append(out, cands...)
+		sp.orderBuf[idx] = out
+		return out
+	}
+	if !preferAdjacent {
+		out = sp.appendWeightedOrder(idx, cands, out)
+		sp.orderBuf[idx] = out
+		return out
+	}
+	withAdj := sp.adjBuf[idx][:0]
+	withoutAdj := sp.nonAdjBuf[idx][:0]
+	for _, c := range cands {
+		if c.adjacent > 0 {
+			withAdj = append(withAdj, c)
+		} else {
+			withoutAdj = append(withoutAdj, c)
+		}
+	}
+	sp.adjBuf[idx] = withAdj
+	sp.nonAdjBuf[idx] = withoutAdj
+	out = sp.appendWeightedOrder(idx, withAdj, out)
+	out = sp.appendWeightedOrder(idx, withoutAdj, out)
+	sp.orderBuf[idx] = out
+	return out
+}
+
 func setEdgeDoors(e GraphEdge, slot *[2]int, aID, aDoor, bID, bDoor int) {
 	if e.From == aID && e.To == bID {
 		*slot = [2]int{aDoor, bDoor}
@@ -815,41 +921,6 @@ type stitchCand struct {
 	bounds   Rect
 	weight   float64
 	adjacent int // bonus count of aligned same-tier placed rooms (helps form loops in GenerateRooms)
-}
-
-func orderStitchCandidates(s *random.Stream, cands []stitchCand, preferAdjacent bool) []stitchCand {
-	if len(cands) <= 1 {
-		return slices.Clone(cands)
-	}
-	if !preferAdjacent {
-		rem := slices.Clone(cands)
-		weights := make([]float64, len(rem))
-		out := make([]stitchCand, 0, len(rem))
-		for len(rem) > 0 {
-			weights = weights[:len(rem)]
-			for i := range rem {
-				weights[i] = rem[i].weight
-			}
-			pick := s.WeightedIndex(weights)
-			if pick < 0 {
-				pick = s.Intn(len(rem))
-			}
-			out = append(out, rem[pick])
-			rem = slices.Delete(rem, pick, pick+1)
-		}
-		return out
-	}
-	// Partition into adjacent (>0) and non-adjacent (0), weighting each group independently.
-	var withAdj, withoutAdj []stitchCand
-	for _, c := range cands {
-		if c.adjacent > 0 {
-			withAdj = append(withAdj, c)
-		} else {
-			withoutAdj = append(withoutAdj, c)
-		}
-	}
-	out := orderStitchCandidates(s, withAdj, false)
-	return append(out, orderStitchCandidates(s, withoutAdj, false)...)
 }
 
 func attemptStitchTreeAndLoops(s *random.Stream, g *LayoutGraph, wantLoops, maxDegree int, variants []roomVariant, allTags map[string]bool, padding int, passable func(uint32) bool) *RoomLevel {

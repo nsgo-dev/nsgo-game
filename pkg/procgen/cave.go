@@ -75,26 +75,36 @@ func Cave(s *random.Stream, cfg CaveConfig) (*Grid, error) {
 		return nil, err
 	}
 	g := NewGrid(cfg.Width, cfg.Height)
-	for y := 1; y < g.Height-1; y++ {
-		for x := 1; x < g.Width-1; x++ {
+	w, h := g.Width, g.Height
+	for y := 1; y < h-1; y++ {
+		rowOff := y * w
+		for x := 1; x < w-1; x++ {
 			if !s.Chance(cfg.WallChance) {
-				g.Cells[y*g.Width+x] = Floor
+				g.Cells[rowOff+x] = Floor
 			}
 		}
 	}
-	next := g.Clone()
+	next := &Grid{Width: w, Height: h, Cells: make([]uint32, len(g.Cells))}
+	wallAt, floorAt := cfg.WallAt, cfg.FloorAt
 	for range cfg.Steps {
-		for y := 1; y < g.Height-1; y++ {
-			for x := 1; x < g.Width-1; x++ {
-				n := wallNeighbours(g, x, y)
-				v := g.Cells[y*g.Width+x]
-				switch {
-				case n >= cfg.WallAt:
+		src := g.Cells
+		dst := next.Cells
+		for y := 1; y < h-1; y++ {
+			pRow := src[(y-1)*w : y*w]
+			cRow := src[y*w : (y+1)*w]
+			nRow := src[(y+1)*w : (y+2)*w]
+			dRow := dst[y*w : (y+1)*w]
+			for x := 1; x < w-1; x++ {
+				// Cells only hold Wall (0) or Floor (1), so 8 - sum(8 neighbors) == wall count.
+				floors := int(pRow[x-1] + pRow[x] + pRow[x+1] + cRow[x-1] + cRow[x+1] + nRow[x-1] + nRow[x] + nRow[x+1])
+				n := 8 - floors
+				v := cRow[x]
+				if n >= wallAt {
 					v = Wall
-				case n <= cfg.FloorAt:
+				} else if n <= floorAt {
 					v = Floor
 				}
-				next.Cells[y*g.Width+x] = v
+				dRow[x] = v
 			}
 		}
 		g, next = next, g
@@ -120,60 +130,82 @@ func Cave(s *random.Stream, cfg CaveConfig) (*Grid, error) {
 	return g, nil
 }
 
-// wallNeighbours counts the Wall cells among the 8 neighbours of (x, y), cells outside g counting as Wall.
-func wallNeighbours(g *Grid, x, y int) int {
-	n := 0
-	for dy := -1; dy <= 1; dy++ {
-		for dx := -1; dx <= 1; dx++ {
-			if (dx != 0 || dy != 0) && g.At(x+dx, y+dy) == Wall {
-				n++
-			}
-		}
-	}
-	return n
-}
-
 // joinRegions tunnels each of regions[1:] into the growing set that starts as regions[0], each time along a shortest 4-connected path through inner cells found by breadth-first search from the region's cells.
 func joinRegions(g *Grid, regions [][]Point) {
-	const (
-		unseen = -1
-		source = -2
-	)
-	main := make([]bool, len(g.Cells))
+	const source = -2
+	w, h := g.Width, g.Height
+	nCells := len(g.Cells)
+	main := make([]bool, nCells)
 	for _, p := range regions[0] {
-		main[p.Y*g.Width+p.X] = true
+		main[p.Y*w+p.X] = true
 	}
-	parent := make([]int, len(g.Cells))
-	var queue []int
+	parent := make([]int32, nCells)
+	seen := make([]uint32, nCells)
+	queue := make([]int32, 0, min(nCells, 1024))
+	var epoch uint32
+
 	for _, r := range regions[1:] {
-		for i := range parent {
-			parent[i] = unseen
-		}
+		epoch++
 		queue = queue[:0]
 		for _, p := range r {
-			i := p.Y*g.Width + p.X
+			i := p.Y*w + p.X
+			seen[i] = epoch
 			parent[i] = source
-			queue = append(queue, i)
+			queue = append(queue, int32(i))
 		}
-		hit := -1
+		hit := int32(-1)
 		for head := 0; head < len(queue) && hit < 0; head++ {
-			i := queue[head]
-			x, y := i%g.Width, i/g.Width
-			for _, d := range [4]Point{{0, -1}, {-1, 0}, {1, 0}, {0, 1}} {
-				nx, ny := x+d.X, y+d.Y
-				if nx < 1 || ny < 1 || nx >= g.Width-1 || ny >= g.Height-1 {
-					continue
+			i := int(queue[head])
+			y := i / w
+			x := i - y*w
+			// Direction order must match {0,-1}, {-1,0}, {1,0}, {0,1} for exact tie-breaking determinism.
+			if y > 1 {
+				n := i - w
+				if seen[n] != epoch {
+					seen[n] = epoch
+					parent[n] = int32(i)
+					if main[n] {
+						hit = int32(n)
+						break
+					}
+					queue = append(queue, int32(n))
 				}
-				n := ny*g.Width + nx
-				if parent[n] != unseen {
-					continue
+			}
+			if x > 1 {
+				n := i - 1
+				if seen[n] != epoch {
+					seen[n] = epoch
+					parent[n] = int32(i)
+					if main[n] {
+						hit = int32(n)
+						break
+					}
+					queue = append(queue, int32(n))
 				}
-				parent[n] = i
-				if main[n] {
-					hit = n
-					break
+			}
+			if x < w-2 {
+				n := i + 1
+				if seen[n] != epoch {
+					seen[n] = epoch
+					parent[n] = int32(i)
+					if main[n] {
+						hit = int32(n)
+						break
+					}
+					queue = append(queue, int32(n))
 				}
-				queue = append(queue, n)
+			}
+			if y < h-2 {
+				n := i + w
+				if seen[n] != epoch {
+					seen[n] = epoch
+					parent[n] = int32(i)
+					if main[n] {
+						hit = int32(n)
+						break
+					}
+					queue = append(queue, int32(n))
+				}
 			}
 		}
 		// Every inner cell is reachable from any other, and main is non-empty, so hit is always found.
@@ -182,7 +214,7 @@ func joinRegions(g *Grid, regions [][]Point) {
 			main[i] = true
 		}
 		for _, p := range r {
-			main[p.Y*g.Width+p.X] = true
+			main[p.Y*w+p.X] = true
 		}
 	}
 }

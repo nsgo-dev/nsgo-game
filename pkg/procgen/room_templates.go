@@ -387,9 +387,34 @@ func (rt *RoomTemplates) Validate() error {
 			// Opening all doors must yield at least one floor cell and a single 4-connected region
 			// (using non-Wall passability when custom tiles exist, or IsFloor for standard rooms).
 			for _, d := range r.Doors {
-				for _, p := range d.Cells(w, h) {
-					if g.At(p.X, p.Y) == Wall {
-						g.Set(p.X, p.Y, Floor)
+				span := d.Span()
+				switch d.Side {
+				case SideNorth:
+					for i := range span {
+						if g.Cells[d.Offset+i] == Wall {
+							g.Cells[d.Offset+i] = Floor
+						}
+					}
+				case SideSouth:
+					rowOff := (h - 1) * w
+					for i := range span {
+						if g.Cells[rowOff+d.Offset+i] == Wall {
+							g.Cells[rowOff+d.Offset+i] = Floor
+						}
+					}
+				case SideWest:
+					for i := range span {
+						idx := (d.Offset + i) * w
+						if g.Cells[idx] == Wall {
+							g.Cells[idx] = Floor
+						}
+					}
+				case SideEast:
+					for i := range span {
+						idx := (d.Offset+i)*w + (w - 1)
+						if g.Cells[idx] == Wall {
+							g.Cells[idx] = Floor
+						}
 					}
 				}
 			}

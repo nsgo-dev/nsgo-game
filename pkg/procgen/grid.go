@@ -118,13 +118,25 @@ func (g *Grid) Regions(passable func(v uint32) bool) [][]Point {
 	if len(sizes) == 0 {
 		return nil
 	}
-	regions := make([][]Point, len(sizes))
-	for i, n := range sizes {
-		regions[i] = make([]Point, 0, n)
+	total := 0
+	for _, n := range sizes {
+		total += n
 	}
-	for i, l := range labels {
-		if l >= 0 {
-			regions[l] = append(regions[l], Point{X: i % g.Width, Y: i / g.Width})
+	slab := make([]Point, total)
+	regions := make([][]Point, len(sizes))
+	off := 0
+	for i, n := range sizes {
+		regions[i] = slab[off : off : off+n]
+		off += n
+	}
+	w, h := g.Width, g.Height
+	for y := range h {
+		row := labels[y*w : (y+1)*w]
+		for x, l := range row {
+			if l > 0 {
+				idx := l - 1
+				regions[idx] = append(regions[idx], Point{X: x, Y: y})
+			}
 		}
 	}
 	sortRegions(regions)
@@ -142,53 +154,117 @@ func sortRegions(regions [][]Point) {
 
 // Connected reports whether the cells that satisfy passable form at most one 4-connected region. A grid with no passable cell is connected.
 func (g *Grid) Connected(passable func(v uint32) bool) bool {
-	_, sizes := g.label(passable)
-	return len(sizes) <= 1
+	cells := g.Cells
+	n := len(cells)
+	if n == 0 {
+		return true
+	}
+	start := -1
+	for i, v := range cells {
+		if passable(v) {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return true
+	}
+	w, h := g.Width, g.Height
+	visited := make([]uint8, n)
+	visited[start] = 1
+	var stackBuf [256]int32
+	stack := append(stackBuf[:0], int32(start))
+	for len(stack) > 0 {
+		i := int(stack[len(stack)-1])
+		stack = stack[:len(stack)-1]
+		y := i / w
+		x := i - y*w
+		if y > 0 {
+			nb := i - w
+			if visited[nb] == 0 && passable(cells[nb]) {
+				visited[nb] = 1
+				stack = append(stack, int32(nb))
+			}
+		}
+		if x > 0 {
+			nb := i - 1
+			if visited[nb] == 0 && passable(cells[nb]) {
+				visited[nb] = 1
+				stack = append(stack, int32(nb))
+			}
+		}
+		if x < w-1 {
+			nb := i + 1
+			if visited[nb] == 0 && passable(cells[nb]) {
+				visited[nb] = 1
+				stack = append(stack, int32(nb))
+			}
+		}
+		if y < h-1 {
+			nb := i + w
+			if visited[nb] == 0 && passable(cells[nb]) {
+				visited[nb] = 1
+				stack = append(stack, int32(nb))
+			}
+		}
+	}
+	for i := start + 1; i < n; i++ {
+		if visited[i] == 0 && passable(cells[i]) {
+			return false
+		}
+	}
+	return true
 }
 
-// label flood-fills g, returning each cell's region index (or -1 for blocked cells) and each region's size, with regions numbered by their first cell in row-major order.
+// label flood-fills g, returning each cell's 1-based region index (or 0 for blocked cells) and each region's size, with regions numbered by their first cell in row-major order.
 func (g *Grid) label(passable func(v uint32) bool) ([]int32, []int) {
-	labels := make([]int32, len(g.Cells))
-	for i := range labels {
-		labels[i] = -1
-	}
+	cells := g.Cells
+	n := len(cells)
+	labels := make([]int32, n)
+	w, h := g.Width, g.Height
 	var sizes []int
-	var stack []int
-	for start, v := range g.Cells {
-		if labels[start] >= 0 || !passable(v) {
+	var stackBuf [256]int32
+	stack := stackBuf[:0]
+	for start, v := range cells {
+		if labels[start] != 0 || !passable(v) {
 			continue
 		}
-		id := int32(len(sizes))
+		id := int32(len(sizes) + 1)
 		size := 0
 		labels[start] = id
-		stack = append(stack[:0], start)
+		stack = append(stack[:0], int32(start))
 		for len(stack) > 0 {
-			i := stack[len(stack)-1]
+			i := int(stack[len(stack)-1])
 			stack = stack[:len(stack)-1]
 			size++
-			var near [4]int
-			k := 0
-			x, y := i%g.Width, i/g.Width
+			y := i / w
+			x := i - y*w
 			if y > 0 {
-				near[k] = i - g.Width
-				k++
+				nb := i - w
+				if labels[nb] == 0 && passable(cells[nb]) {
+					labels[nb] = id
+					stack = append(stack, int32(nb))
+				}
 			}
 			if x > 0 {
-				near[k] = i - 1
-				k++
+				nb := i - 1
+				if labels[nb] == 0 && passable(cells[nb]) {
+					labels[nb] = id
+					stack = append(stack, int32(nb))
+				}
 			}
-			if x < g.Width-1 {
-				near[k] = i + 1
-				k++
+			if x < w-1 {
+				nb := i + 1
+				if labels[nb] == 0 && passable(cells[nb]) {
+					labels[nb] = id
+					stack = append(stack, int32(nb))
+				}
 			}
-			if y < g.Height-1 {
-				near[k] = i + g.Width
-				k++
-			}
-			for _, n := range near[:k] {
-				if labels[n] < 0 && passable(g.Cells[n]) {
-					labels[n] = id
-					stack = append(stack, n)
+			if y < h-1 {
+				nb := i + w
+				if labels[nb] == 0 && passable(cells[nb]) {
+					labels[nb] = id
+					stack = append(stack, int32(nb))
 				}
 			}
 		}

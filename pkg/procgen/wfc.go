@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/random"
 )
@@ -126,12 +127,17 @@ type wfcState struct {
 	connect bool
 	wave    []uint64
 	count   []int
-	rem     []int // uncollapsed cell indices in ascending order
 	stack   []int
 	queued  []bool
 	allowed []uint64
 	weights []float64
-	cands   []int
+
+	// Bucketed bitsets for O(1) deterministic min-count cell selection:
+	// bucketBits[k*bucketWords + wIdx] holds a bit for every cell c with count[c] == k (for k >= 2).
+	bucketWords   int
+	bucketBits    []uint64
+	bucketSummary []uint64
+	bucketPop     []int
 
 	// walk caches each cell's walkFlags for the connectivity constraint, and dirty records that some cell's flags changed since the constraint last ran.
 	walk          []uint8
@@ -155,6 +161,128 @@ type wfcState struct {
 	nodes []tarjanNode
 	dfs   []dfsFrame
 	cuts  []cutCandidate
+}
+
+var wfcStatePool = sync.Pool{
+	New: func() any { return new(wfcState) },
+}
+
+func acquireWFCState(m *wfcModel, w, h int, connect bool) *wfcState {
+	st := wfcStatePool.Get().(*wfcState)
+	cells := w * h
+	bw := (cells + 63) / 64
+
+	st.m = m
+	st.w = w
+	st.h = h
+	st.connect = connect
+	st.bucketWords = bw
+
+	waveLen := cells * m.words
+	if cap(st.wave) < waveLen {
+		st.wave = make([]uint64, waveLen)
+	} else {
+		st.wave = st.wave[:waveLen]
+	}
+	if cap(st.count) < cells {
+		st.count = make([]int, cells)
+	} else {
+		st.count = st.count[:cells]
+	}
+	if cap(st.queued) < cells {
+		st.queued = make([]bool, cells)
+	} else {
+		st.queued = st.queued[:cells]
+	}
+	if cap(st.stack) < cells {
+		st.stack = make([]int, 0, cells)
+	} else {
+		st.stack = st.stack[:0]
+	}
+	if cap(st.allowed) < m.words {
+		st.allowed = make([]uint64, m.words)
+	} else {
+		st.allowed = st.allowed[:m.words]
+	}
+	if cap(st.weights) < m.tiles {
+		st.weights = make([]float64, m.tiles)
+	} else {
+		st.weights = st.weights[:m.tiles]
+	}
+
+	bLen := (m.tiles + 1) * bw
+	if cap(st.bucketBits) < bLen {
+		st.bucketBits = make([]uint64, bLen)
+	} else {
+		st.bucketBits = st.bucketBits[:bLen]
+	}
+	if cap(st.bucketSummary) < m.tiles+1 {
+		st.bucketSummary = make([]uint64, m.tiles+1)
+	} else {
+		st.bucketSummary = st.bucketSummary[:m.tiles+1]
+	}
+	if cap(st.bucketPop) < m.tiles+1 {
+		st.bucketPop = make([]int, m.tiles+1)
+	} else {
+		st.bucketPop = st.bucketPop[:m.tiles+1]
+	}
+
+	if connect {
+		if cap(st.walk) < cells {
+			st.walk = make([]uint8, cells)
+		} else {
+			st.walk = st.walk[:cells]
+		}
+		if cap(st.nodes) < cells {
+			st.nodes = make([]tarjanNode, cells)
+			st.epoch = 0
+		} else {
+			st.nodes = st.nodes[:cells]
+		}
+		if cap(st.artMark) < cells {
+			st.artMark = make([]uint32, cells)
+			st.artEpoch = 0
+		} else {
+			st.artMark = st.artMark[:cells]
+		}
+		if cap(st.orderByDisc) < cells {
+			st.orderByDisc = make([]int32, cells)
+		} else {
+			st.orderByDisc = st.orderByDisc[:cells]
+		}
+		if cap(st.dfs) < cells {
+			st.dfs = make([]dfsFrame, cells)
+		} else {
+			st.dfs = st.dfs[:cells]
+		}
+	}
+	return st
+}
+
+func releaseWFCState(st *wfcState) {
+	st.m = nil
+	wfcStatePool.Put(st)
+}
+
+func (st *wfcState) moveBucket(c, oldCount, newCount int) {
+	bw := st.bucketWords
+	wIdx := c >> 6
+	bit := uint64(1) << uint(c&63)
+	if oldCount >= 2 {
+		off := oldCount*bw + wIdx
+		w := st.bucketBits[off] &^ bit
+		st.bucketBits[off] = w
+		if w == 0 {
+			st.bucketSummary[oldCount] &^= uint64(1) << uint(wIdx)
+		}
+		st.bucketPop[oldCount]--
+	}
+	if newCount >= 2 {
+		off := newCount*bw + wIdx
+		st.bucketBits[off] |= bit
+		st.bucketSummary[newCount] |= uint64(1) << uint(wIdx)
+		st.bucketPop[newCount]++
+	}
 }
 
 type discRange struct {
@@ -227,25 +355,8 @@ func WFC(s *random.Stream, cfg WFCConfig) (*Grid, error) {
 			connect = connect || w != 0
 		}
 	}
-	cells := cfg.Width * cfg.Height
-	st := &wfcState{
-		m:       m,
-		w:       cfg.Width,
-		h:       cfg.Height,
-		connect: connect,
-		wave:    make([]uint64, cells*m.words),
-		count:   make([]int, cells),
-		rem:     make([]int, cells),
-		queued:  make([]bool, cells),
-		allowed: make([]uint64, m.words),
-		weights: make([]float64, m.tiles),
-	}
-	if connect {
-		st.walk = make([]uint8, cells)
-		st.nodes = make([]tarjanNode, cells)
-		st.artMark = make([]uint32, cells)
-		st.orderByDisc = make([]int32, cells)
-	}
+	st := acquireWFCState(m, cfg.Width, cfg.Height, connect)
+	defer releaseWFCState(st)
 	for range cfg.Attempts {
 		if g := st.solve(s); g != nil {
 			return g, nil
@@ -276,9 +387,25 @@ func (st *wfcState) solve(s *random.Stream) *Grid {
 			st.queued[c] = true
 		}
 	}
-	st.rem = st.rem[:cells]
-	for c := range cells {
-		st.rem[c] = c
+	clear(st.bucketBits)
+	clear(st.bucketSummary)
+	clear(st.bucketPop)
+	if m.tiles >= 2 {
+		bw := st.bucketWords
+		base := m.tiles * bw
+		fullWords := cells / 64
+		for i := range fullWords {
+			st.bucketBits[base+i] = ^uint64(0)
+		}
+		if remBits := cells & 63; remBits != 0 {
+			st.bucketBits[base+fullWords] = (uint64(1) << uint(remBits)) - 1
+		}
+		if bw == 64 {
+			st.bucketSummary[m.tiles] = ^uint64(0)
+		} else {
+			st.bucketSummary[m.tiles] = (uint64(1) << uint(bw)) - 1
+		}
+		st.bucketPop[m.tiles] = cells
 	}
 	if st.connect {
 		f := m.walkFlags(m.full)
@@ -312,31 +439,36 @@ func (st *wfcState) solve(s *random.Stream) *Grid {
 	if !st.settle() {
 		return nil
 	}
+	bw := st.bucketWords
 	for {
-		st.cands = st.cands[:0]
-		least := m.tiles + 1
-		writeRem := 0
-		counts := st.count
-		rem := st.rem
-		for _, c := range rem {
-			n := counts[c]
-			if n <= 1 {
-				continue
-			}
-			rem[writeRem] = c
-			writeRem++
-			if n < least {
-				least = n
-				st.cands = append(st.cands[:0], c)
-			} else if n == least {
-				st.cands = append(st.cands, c)
+		least := -1
+		for k := 2; k <= m.tiles; k++ {
+			if st.bucketPop[k] > 0 {
+				least = k
+				break
 			}
 		}
-		st.rem = rem[:writeRem]
-		if len(st.cands) == 0 {
+		if least < 0 {
 			break
 		}
-		c := st.cands[s.Intn(len(st.cands))]
+		pick := s.Intn(st.bucketPop[least])
+		sum := st.bucketSummary[least]
+		base := least * bw
+		c := -1
+		for sum != 0 {
+			wIdx := bits.TrailingZeros64(sum)
+			sum &= sum - 1
+			word := st.bucketBits[base+wIdx]
+			cnt := bits.OnesCount64(word)
+			if pick < cnt {
+				for range pick {
+					word &= word - 1
+				}
+				c = wIdx*64 + bits.TrailingZeros64(word)
+				break
+			}
+			pick -= cnt
+		}
 		if m.words == 1 {
 			word := st.wave[c]
 			for t := range m.tiles {
@@ -359,7 +491,9 @@ func (st *wfcState) solve(s *random.Stream) *Grid {
 			clear(cw)
 			cw[t/64] = 1 << (t % 64)
 		}
+		oldCount := st.count[c]
 		st.count[c] = 1
+		st.moveBucket(c, oldCount, 1)
 		if st.connect {
 			st.setWalk(c)
 		}
@@ -504,7 +638,10 @@ func (st *wfcState) restrict1(c int, keep uint64) (changed, ok bool) {
 		return true, false
 	}
 	st.wave[c] = v
-	st.count[c] = bits.OnesCount64(v)
+	oldCount := st.count[c]
+	newCount := bits.OnesCount64(v)
+	st.count[c] = newCount
+	st.moveBucket(c, oldCount, newCount)
 	if st.connect {
 		st.setWalk1(c, v)
 	}
@@ -536,7 +673,9 @@ func (st *wfcState) restrict(c int, keep []uint64) (changed, ok bool) {
 	if total == 0 {
 		return true, false
 	}
+	oldCount := st.count[c]
 	st.count[c] = total
+	st.moveBucket(c, oldCount, total)
 	if st.connect {
 		st.setWalk(c)
 	}
@@ -777,15 +916,19 @@ func (st *wfcState) enforcePath() (changed, ok bool) {
 	nodes := st.nodes
 	walk := st.walk
 	orderByDisc := st.orderByDisc
+	dfs := st.dfs
 	st.cuts = st.cuts[:0]
 	st.artRanges = st.artRanges[:0]
 	nodes[root] = tarjanNode{disc: clock, low: clock, parent: -1, defs: 1}
 	orderByDisc[0] = int32(root)
-	st.dfs = append(st.dfs[:0], dfsFrame{cell: int32(root), x: int16(root % w), y: int16(root / w)})
+	dfs[0] = dfsFrame{cell: int32(root), x: int16(root % w), y: int16(root / w)}
+	sp := 1
 	visited := int32(1)
+	w16 := int16(w - 1)
+	h16 := int16(h - 1)
 
-	for len(st.dfs) > 0 {
-		top := &st.dfs[len(st.dfs)-1]
+	for sp > 0 {
+		top := &dfs[sp-1]
 		v := int(top.cell)
 		d := top.dir
 		if d < dirCount {
@@ -804,12 +947,12 @@ func (st *wfcState) enforcePath() (changed, ok bool) {
 				}
 				nx, ny, n = top.x-1, top.y, v-1
 			case dirRight:
-				if int(top.x)+1 >= w {
+				if top.x >= w16 {
 					continue
 				}
 				nx, ny, n = top.x+1, top.y, v+1
 			default: // dirDown
-				if int(top.y)+1 >= h {
+				if top.y >= h16 {
 					continue
 				}
 				nx, ny, n = top.x, top.y+1, v+w
@@ -828,7 +971,8 @@ func (st *wfcState) enforcePath() (changed, ok bool) {
 					def = 1
 				}
 				*nd = tarjanNode{disc: clock, low: clock, parent: int32(v), defs: def}
-				st.dfs = append(st.dfs, dfsFrame{cell: int32(n), x: nx, y: ny})
+				dfs[sp] = dfsFrame{cell: int32(n), x: nx, y: ny}
+				sp++
 			} else if int32(n) != nodes[v].parent {
 				if nd.disc < nodes[v].low {
 					nodes[v].low = nd.disc
@@ -836,7 +980,7 @@ func (st *wfcState) enforcePath() (changed, ok bool) {
 			}
 			continue
 		}
-		st.dfs = st.dfs[:len(st.dfs)-1]
+		sp--
 		nv := nodes[v]
 		p := nv.parent
 		if p < 0 {
