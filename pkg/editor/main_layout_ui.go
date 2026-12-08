@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/editor/theme"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -50,18 +51,39 @@ type SceneOpenError struct {
 	openPath string
 }
 
-// Inline Lucide stroke icons (1.8 px stroke at 15 px, currentColor, decorative / aria-hidden in core.Icon).
+// Inline Lucide stroke icons (1.8 px stroke at 15 px, currentColor, decorative / aria-hidden in core.Icon),
+// parsed lazily on first toolbar render so importing pkg/editor pays zero SVG parse cost at startup.
 var (
-	mainIconBrandMark = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 12 5l7 14"/></svg>`))
-	mainIconSelect    = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3l14 8-6 2-2 6z"/></svg>`))
-	mainIconMove      = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>`))
-	mainIconRotate    = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-3-6.2"/><path d="M20 4v5h-5"/></svg>`))
-	mainIconScale     = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="10" height="10" rx="1.5"/><path d="M13 4h7v7M20 4l-8 8"/></svg>`))
-	mainIconPan       = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11.5v-7a1.5 1.5 0 0 1 3 0V12M14 12V6.5a1.5 1.5 0 0 1 3 0V13M8 13l-1.6-1.6a1.6 1.6 0 0 0-2.3 2.3L8 18c1.3 1.6 3 2.5 5 2.5h1a5 5 0 0 0 5-5V9.5a1.5 1.5 0 0 0-3 0"/></svg>`))
-	mainIconHistory   = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg>`))
-	mainIconSearch    = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`))
-	mainIconPlay      = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M6 4l14 8-14 8z"/></svg>`))
-	mainIconStop      = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>`))
+	mainIconBrandMark = sync.OnceValue(func() *core.SVG {
+		return core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 12 5l7 14"/></svg>`))
+	})
+	mainIconSelect = sync.OnceValue(func() *core.SVG {
+		return core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3l14 8-6 2-2 6z"/></svg>`))
+	})
+	mainIconMove = sync.OnceValue(func() *core.SVG {
+		return core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>`))
+	})
+	mainIconRotate = sync.OnceValue(func() *core.SVG {
+		return core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-3-6.2"/><path d="M20 4v5h-5"/></svg>`))
+	})
+	mainIconScale = sync.OnceValue(func() *core.SVG {
+		return core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="10" height="10" rx="1.5"/><path d="M13 4h7v7M20 4l-8 8"/></svg>`))
+	})
+	mainIconPan = sync.OnceValue(func() *core.SVG {
+		return core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11.5v-7a1.5 1.5 0 0 1 3 0V12M14 12V6.5a1.5 1.5 0 0 1 3 0V13M8 13l-1.6-1.6a1.6 1.6 0 0 0-2.3 2.3L8 18c1.3 1.6 3 2.5 5 2.5h1a5 5 0 0 0 5-5V9.5a1.5 1.5 0 0 0-3 0"/></svg>`))
+	})
+	mainIconHistory = sync.OnceValue(func() *core.SVG {
+		return core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg>`))
+	})
+	mainIconSearch = sync.OnceValue(func() *core.SVG {
+		return core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`))
+	})
+	mainIconPlay = sync.OnceValue(func() *core.SVG {
+		return core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M6 4l14 8-14 8z"/></svg>`))
+	})
+	mainIconStop = sync.OnceValue(func() *core.SVG {
+		return core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>`))
+	})
 )
 
 func (e *Editor) recordSceneOpenError(filePath string, err error) {
@@ -618,11 +640,11 @@ func mainHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dirty 
 		ref    *core.Ref
 	}
 	toolDefs := []headerToolDef{
-		{testID: "tool-select", cmdID: CmdToolSelect, label: ed.T("toolbar.select"), tool: ToolSelect, svg: mainIconSelect, ref: selectToolRef},
-		{testID: "tool-move", cmdID: CmdToolMove, label: ed.T("toolbar.move"), tool: ToolMove, svg: mainIconMove},
-		{testID: "tool-rotate", cmdID: CmdToolRotate, label: ed.T("toolbar.rotate"), tool: ToolRotate, svg: mainIconRotate},
-		{testID: "tool-scale", cmdID: CmdToolScale, label: ed.T("toolbar.scale"), tool: ToolScale, svg: mainIconScale},
-		{testID: "tool-pan", cmdID: CmdToolPan, label: ed.T("toolbar.pan"), tool: ToolPan, svg: mainIconPan},
+		{testID: "tool-select", cmdID: CmdToolSelect, label: ed.T("toolbar.select"), tool: ToolSelect, svg: mainIconSelect(), ref: selectToolRef},
+		{testID: "tool-move", cmdID: CmdToolMove, label: ed.T("toolbar.move"), tool: ToolMove, svg: mainIconMove()},
+		{testID: "tool-rotate", cmdID: CmdToolRotate, label: ed.T("toolbar.rotate"), tool: ToolRotate, svg: mainIconRotate()},
+		{testID: "tool-scale", cmdID: CmdToolScale, label: ed.T("toolbar.scale"), tool: ToolScale, svg: mainIconScale()},
+		{testID: "tool-pan", cmdID: CmdToolPan, label: ed.T("toolbar.pan"), tool: ToolPan, svg: mainIconPan()},
 	}
 
 	toolRadios := make([]core.Node, 0, len(toolDefs))
@@ -812,7 +834,7 @@ func mainHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dirty 
 						},
 						Children: []core.Node{
 							core.Icon{
-								SVG: mainIconBrandMark,
+								SVG: mainIconBrandMark(),
 								StyleFunc: func() core.Style {
 									return core.Style{
 										Width:  core.Pt(12),
@@ -1158,7 +1180,7 @@ func mainHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dirty 
 						},
 						Children: []core.Node{
 							core.Icon{
-								SVG: mainIconHistory,
+								SVG: mainIconHistory(),
 								StyleFunc: func() core.Style {
 									_ = rev.Get()
 									cur := ed.Palette(cx)
@@ -1208,7 +1230,7 @@ func mainHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dirty 
 						},
 						Children: []core.Node{
 							core.Icon{
-								SVG: mainIconSearch,
+								SVG: mainIconSearch(),
 								StyleFunc: func() core.Style {
 									return core.Style{
 										Width:  core.Pt(specIconSize),
@@ -1296,7 +1318,7 @@ func mainHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dirty 
 								},
 								Then: func(cx *core.Scope) core.Node {
 									return core.Icon{
-										SVG: mainIconStop,
+										SVG: mainIconStop(),
 										StyleFunc: func() core.Style {
 											return core.Style{
 												Width:  core.Pt(10),
@@ -1308,7 +1330,7 @@ func mainHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dirty 
 								},
 								Else: func(cx *core.Scope) core.Node {
 									return core.Icon{
-										SVG: mainIconPlay,
+										SVG: mainIconPlay(),
 										StyleFunc: func() core.Style {
 											return core.Style{
 												Width:  core.Pt(10),

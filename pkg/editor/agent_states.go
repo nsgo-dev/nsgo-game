@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1465,8 +1464,8 @@ func (e *Editor) continueExistingTurn(turn *AgentTurn, prompt, stepTitle string,
 
 // --- Mismatch verification (summary vs actual diff) ---
 
-var summaryCountClaimRe = regexp.MustCompile(`(?i)\b(zero|no|none|one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:(?:new|added|placed|patrolling)\s+)*([a-z][a-z0-9_-]{1,30})\b`)
-var summaryUntouchedRe = regexp.MustCompile(`(?i)\b(?:left|kept|leave|keep)\s+(?:the\s+)?([a-z][a-z0-9_-]{1,30})\s+untouched\b|\b([a-z][a-z0-9_-]{1,30})\s+(?:is|was|remains|stayed)\s+untouched\b`)
+var summaryCountClaimRe = &lazyRegexp{pattern: `(?i)\b(zero|no|none|one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:(?:new|added|placed|patrolling)\s+)*([a-z][a-z0-9_-]{1,30})\b`}
+var summaryUntouchedRe = &lazyRegexp{pattern: `(?i)\b(?:left|kept|leave|keep)\s+(?:the\s+)?([a-z][a-z0-9_-]{1,30})\s+untouched\b|\b([a-z][a-z0-9_-]{1,30})\s+(?:is|was|remains|stayed)\s+untouched\b`}
 
 var numberWords = map[string]int{
 	"zero":  0,

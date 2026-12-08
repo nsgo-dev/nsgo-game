@@ -57,6 +57,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 	}
 	var openedDoc *sceneformat.SceneDoc
 	var openedSaved []byte
+	var openedRaw []byte
 	var openedPath string
 	opened := false
 	conflictedScene := ""
@@ -88,7 +89,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 				e.recordSceneOpenError(scene, openErr)
 				return openErr
 			}
-			openedDoc, openedSaved, openedPath, opened = doc, enc, scene, true
+			openedDoc, openedSaved, openedRaw, openedPath, opened = doc, enc, raw, scene, true
 		}
 	case a != nil && a.MainScene != "":
 		for _, s := range a.Scenes {
@@ -120,7 +121,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 						e.recordSceneOpenError(sceneFile, openErr)
 						return openErr
 					}
-					openedDoc, openedSaved, openedPath, opened = doc, enc, sceneFile, true
+					openedDoc, openedSaved, openedRaw, openedPath, opened = doc, enc, raw, sceneFile, true
 				}
 				break
 			}
@@ -219,7 +220,9 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 		}
 		e.keepTileInPalette()
 		e.History = e.newTabHistory()
-		if raw, err := os.ReadFile(openedPath); err == nil {
+		if len(openedRaw) > 0 {
+			e.recordSceneDiskSnapshot(openedPath, openedRaw)
+		} else if raw, err := os.ReadFile(openedPath); err == nil {
 			e.recordSceneDiskSnapshot(openedPath, raw)
 		}
 		e.resetTabsToActive(false)

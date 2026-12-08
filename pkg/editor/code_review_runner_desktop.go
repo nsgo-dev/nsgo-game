@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -423,7 +422,7 @@ func runDefaultCodeReviewChecks(ctx context.Context, req CodeReviewCheckRequest,
 	return res, nil
 }
 
-var goTestFailureLineRe = regexp.MustCompile(`^\s*([^\s:]+\.go):(\d+):\s*(.+)$`)
+var goTestFailureLineRe = &lazyRegexp{pattern: `^\s*([^\s:]+\.go):(\d+):\s*(.+)$`}
 
 func parseGoTestFailureOutput(lines []string) (file string, line int, message string) {
 	for _, raw := range lines {

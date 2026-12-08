@@ -6,7 +6,6 @@ import (
 	"maps"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -1181,8 +1180,8 @@ func extractProblemObjectIDFromDoc(doc *sceneformat.SceneDoc, p assetcheck.Probl
 
 // --- Viewport Problem overlay (Spec.dc.html Problem kind) ---
 
-var missingTargetRE = regexp.MustCompile(`has no object "([^"]+)"`)
-var missingFrameRE = regexp.MustCompile(`frame "([^"]+)" is not in atlas`)
+var missingTargetRE = &lazyRegexp{pattern: `has no object "([^"]+)"`}
+var missingFrameRE = &lazyRegexp{pattern: `frame "([^"]+)" is not in atlas`}
 
 // shortProblemLabel condenses a diagnostic message into a crisp viewport pill label
 // (for example `target "door_3" not found` or `frame "ghost" not found`).

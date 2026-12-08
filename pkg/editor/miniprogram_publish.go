@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -177,7 +176,7 @@ func validateMiniProgramUploadKey(key string) error {
 }
 
 // miniProgramInvalidIPPattern finds the address in WeChat's allowlist refusal, such as "invalid ip: 203.0.113.7, reference: …" (error code -10008), or in nsgo publish miniprogram's own wording of it, "WeChat refuses this upload key from 203.0.113.7: …".
-var miniProgramInvalidIPPattern = regexp.MustCompile(`(?i)(?:invalid ip:?|refuses this upload key from)\s*([0-9a-f:.]+)`)
+var miniProgramInvalidIPPattern = &lazyRegexp{pattern: `(?i)(?:invalid ip:?|refuses this upload key from)\s*([0-9a-f:.]+)`}
 
 // ParseMiniProgramRefusedIP returns the address in a developer tool's "invalid ip: X" refusal, the address the vendor saw the upload come from and the one to add to the upload IP allowlist, or false when text holds no such refusal.
 func ParseMiniProgramRefusedIP(text string) (netip.Addr, bool) {
@@ -225,9 +224,9 @@ func IsMiniProgramKeyRejection(text string) bool {
 
 var (
 	// miniProgramPEMPattern matches a PEM block, or the start of one cut off by the end of the text.
-	miniProgramPEMPattern = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|\z)`)
+	miniProgramPEMPattern = &lazyRegexp{pattern: `(?s)-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|\z)`}
 	// miniProgramKeyPathPattern matches a path to a key file, such as WeChat's private.<appid>.key.
-	miniProgramKeyPathPattern = regexp.MustCompile(`(?i)[^\s"'()<>\[\]{},;=|]*\.(?:key|pem|p8)\b`)
+	miniProgramKeyPathPattern = &lazyRegexp{pattern: `(?i)[^\s"'()<>\[\]{},;=|]*\.(?:key|pem|p8)\b`}
 )
 
 // scrubMiniProgramText removes from a developer tool's output or error every copy of the upload key and every line of it, PEM blocks, and paths to key files, so none reaches a snapshot, a log line or an error.

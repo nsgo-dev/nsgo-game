@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1401,10 +1400,10 @@ func problemIsWarning(p assetcheck.Problem) bool {
 // --- Problem-to-object attribution for scene tree badges and viewport Problem overlays ---
 
 var (
-	connProblemRE     = regexp.MustCompile(`connection (\d+) \("([^"]+)" ([^ ]+) -> "([^"]+)" ([^)]+)\)`)
-	connIdxRE         = regexp.MustCompile(`connection (\d+)`)
-	objectProblemRE   = regexp.MustCompile(`object "([^"]+)"`)
-	overrideProblemRE = regexp.MustCompile(`override of object "([^"]+)"`)
+	connProblemRE     = &lazyRegexp{pattern: `connection (\d+) \("([^"]+)" ([^ ]+) -> "([^"]+)" ([^)]+)\)`}
+	connIdxRE         = &lazyRegexp{pattern: `connection (\d+)`}
+	objectProblemRE   = &lazyRegexp{pattern: `object "([^"]+)"`}
+	overrideProblemRE = &lazyRegexp{pattern: `override of object "([^"]+)"`}
 )
 
 // ObjectProblems returns the live visible problems attributed to objectID in

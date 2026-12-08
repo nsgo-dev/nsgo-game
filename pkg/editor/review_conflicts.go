@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1198,9 +1197,9 @@ func computeHandEditedLines(baseObj, newObj *sceneformat.ObjectDoc, startLine in
 // --- Strict YAML parsing & mechanical one-step fix detection ---
 
 var (
-	reReviewYAMLLineErr   = regexp.MustCompile(`line (\d+):`)
-	reReviewMissingColon  = regexp.MustCompile(`^(\s*(?:-\s+)?)([A-Za-z_][A-Za-z0-9_.-]*)(\s+)([^:#\s].*)$`)
-	reReviewLeadingTabErr = regexp.MustCompile(`^\t+`)
+	reReviewYAMLLineErr   = &lazyRegexp{pattern: `line (\d+):`}
+	reReviewMissingColon  = &lazyRegexp{pattern: `^(\s*(?:-\s+)?)([A-Za-z_][A-Za-z0-9_.-]*)(\s+)([^:#\s].*)$`}
+	reReviewLeadingTabErr = &lazyRegexp{pattern: `^\t+`}
 )
 
 func parseReviewObjectYAML(raw string, startLine int, expectedID string, baseObj *sceneformat.ObjectDoc, reg *sceneformat.ComponentRegistry, baseDoc *sceneformat.SceneDoc) (*sceneformat.ObjectDoc, *ReviewYAMLError) {

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,7 +69,7 @@ func (p *PanicReport) RuntimeFrames() []PanicStackFrame {
 	return out
 }
 
-var panicFrameRe = regexp.MustCompile(`(?i)\b(?:frame|step)[\s:=#]+(\d[\d\s,]*)\b`)
+var panicFrameRe = &lazyRegexp{pattern: `(?i)\b(?:frame|step)[\s:=#]+(\d[\d\s,]*)\b`}
 
 // ParsePanicTrace detects a Go panic message and stack trace in lines, normalizing paths relative to projectDir
 // and separating game frames from runtime/engine frames.

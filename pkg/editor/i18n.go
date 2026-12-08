@@ -15,35 +15,55 @@ var embeddedLocalesFS embed.FS
 var (
 	defaultEditorCatalogOnce sync.Once
 	defaultEditorCatalogVal  *l10n.Catalog
+	defaultEditorZhOnce      sync.Once
 )
 
 func getDefaultEditorCatalog() *l10n.Catalog {
 	defaultEditorCatalogOnce.Do(func() {
-		defaultEditorCatalogVal = mustLoadDefaultCatalog()
+		cat, err := loadEmbeddedCatalogLocales("locales/en.yaml")
+		if err != nil {
+			panic("editor: load embedded locales: " + err.Error())
+		}
+		defaultEditorCatalogVal = cat
 	})
 	return defaultEditorCatalogVal
 }
 
-func mustLoadDefaultCatalog() *l10n.Catalog {
-	cat, err := loadEmbeddedCatalog()
-	if err != nil {
-		panic("editor: load embedded locales: " + err.Error())
+func ensureDefaultEditorLocale(loc string) *l10n.Catalog {
+	cat := getDefaultEditorCatalog()
+	if loc == "zh" || strings.HasPrefix(loc, "zh-") {
+		defaultEditorZhOnce.Do(func() {
+			if err := loadEmbeddedLocaleInto(cat, "locales/zh.yaml"); err != nil {
+				panic("editor: load embedded locales: " + err.Error())
+			}
+		})
 	}
 	return cat
 }
 
-func loadEmbeddedCatalog() (*l10n.Catalog, error) {
+func loadEmbeddedLocaleInto(cat *l10n.Catalog, name string) error {
+	data, err := embeddedLocalesFS.ReadFile(name)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", name, err)
+	}
+	if err := cat.LoadYAML(data); err != nil {
+		return fmt.Errorf("parse %s: %w", name, err)
+	}
+	return nil
+}
+
+func loadEmbeddedCatalogLocales(names ...string) (*l10n.Catalog, error) {
 	cat := l10n.NewCatalog("en")
-	for _, name := range []string{"locales/en.yaml", "locales/zh.yaml"} {
-		data, err := embeddedLocalesFS.ReadFile(name)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", name, err)
-		}
-		if err := cat.LoadYAML(data); err != nil {
-			return nil, fmt.Errorf("parse %s: %w", name, err)
+	for _, name := range names {
+		if err := loadEmbeddedLocaleInto(cat, name); err != nil {
+			return nil, err
 		}
 	}
 	return cat, nil
+}
+
+func loadEmbeddedCatalog() (*l10n.Catalog, error) {
+	return loadEmbeddedCatalogLocales("locales/en.yaml", "locales/zh.yaml")
 }
 
 // DefaultCatalog returns a copy of the editor's built-in localization catalog (English and Simplified Chinese).
@@ -58,7 +78,15 @@ func DefaultCatalog() *l10n.Catalog {
 // Catalog returns the editor's active localization catalog.
 func (e *Editor) Catalog() *l10n.Catalog {
 	if e == nil || e.catalog == nil {
-		return getDefaultEditorCatalog()
+		// Ensure both embedded locales are loaded when a caller inspects Catalog() directly.
+		return ensureDefaultEditorLocale("zh")
+	}
+	return e.catalog
+}
+
+func (e *Editor) catalogForLocale(loc string) *l10n.Catalog {
+	if e == nil || e.catalog == nil {
+		return ensureDefaultEditorLocale(loc)
 	}
 	return e.catalog
 }
@@ -105,12 +133,14 @@ func resolveSystemLocale(tag string) string {
 
 // T translates key in the editor's active language using the editor's localization catalog.
 func (e *Editor) T(key string, args ...l10n.Arg) string {
-	return e.Catalog().T(e.ResolvedLanguage(), key, args...)
+	loc := e.ResolvedLanguage()
+	return e.catalogForLocale(loc).T(loc, key, args...)
 }
 
 // Plural translates a pluralized key in the editor's active language using the editor's localization catalog.
 func (e *Editor) Plural(key string, count int, args ...l10n.Arg) string {
-	return e.Catalog().Plural(e.ResolvedLanguage(), key, count, args...)
+	loc := e.ResolvedLanguage()
+	return e.catalogForLocale(loc).Plural(loc, key, count, args...)
 }
 
 // PluginT translates key from the named registered plugin's localization catalog in the editor's active language.

@@ -364,17 +364,31 @@ func Check(dir string, runGit GitRunner) (DriverStatus, error) {
 	status.AttributesPath = attrPath
 	status.DiffAttributesConfigured, status.DiffAttributesPath = detectDiffAttributes(dir, root, run)
 
-	for _, drv := range AllDrivers {
-		if out, err := run(dir, "config", "--get", "merge."+drv.Name+".driver"); err == nil {
-			if cmd := strings.TrimSpace(out); cmd != "" {
-				status.ConfiguredDrivers[drv.Name] = cmd
+	if out, err := run(dir, "config", "--get-regexp", `^(merge\.nsgo-(scene|index|yaml)\.driver|diff\.nsgo-scene\.command)$`); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
 			}
-		}
-	}
-	if out, err := run(dir, "config", "--get", "diff."+DriverName+".command"); err == nil {
-		if cmd := strings.TrimSpace(out); cmd != "" {
-			status.DiffConfigured = true
-			status.DiffCommand = cmd
+			key, val, ok := strings.Cut(line, " ")
+			if !ok {
+				continue
+			}
+			val = strings.TrimSpace(val)
+			if val == "" {
+				continue
+			}
+			if key == "diff."+DriverName+".command" {
+				status.DiffConfigured = true
+				status.DiffCommand = val
+				continue
+			}
+			for _, drv := range AllDrivers {
+				if key == "merge."+drv.Name+".driver" {
+					status.ConfiguredDrivers[drv.Name] = val
+					break
+				}
+			}
 		}
 	}
 	if cmd, ok := status.ConfiguredDrivers[DriverName]; ok {

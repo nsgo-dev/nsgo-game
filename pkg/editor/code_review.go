@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1974,7 +1973,7 @@ func (e *Editor) recomputeCodeReviewDiffs() {
 	}
 }
 
-var lineNumberMentionRe = regexp.MustCompile(`\bline\s+(\d+)\b`)
+var lineNumberMentionRe = &lazyRegexp{pattern: `\bline\s+(\d+)\b`}
 
 func extractMentionedLineNumber(text string) int {
 	m := lineNumberMentionRe.FindStringSubmatch(strings.ToLower(text))

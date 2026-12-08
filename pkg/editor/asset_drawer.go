@@ -888,8 +888,41 @@ func (e *Editor) ensureAssetDrawerCatalog() ([]AssetDrawerItem, []string) {
 	// Index available atlas entries from Resolver so sprite assets know their placeable (Atlas, Frame) and clip frames.
 	atlasEntries := e.Assets()
 	entriesByAtlas := make(map[string][]AssetEntry)
+	entriesByExact := make(map[string][]AssetEntry, len(atlasEntries))
+	entriesByPrefix := make(map[string][]AssetEntry, len(atlasEntries))
 	for _, ae := range atlasEntries {
 		entriesByAtlas[ae.Atlas] = append(entriesByAtlas[ae.Atlas], ae)
+		entriesByExact[ae.Frame] = append(entriesByExact[ae.Frame], ae)
+		// Pre-index prefix stems delimited by '_', '/', or '.' so populateImageAssetItem avoids O(A*E) scans.
+		for i := 0; i < len(ae.Frame); i++ {
+			if c := ae.Frame[i]; c == '_' || c == '/' || c == '.' {
+				if i > 0 {
+					pref := ae.Frame[:i]
+					// Avoid duplicate appends for the same entry if a frame has multiple delimiters.
+					cur := entriesByPrefix[pref]
+					if len(cur) == 0 || cur[len(cur)-1].Atlas != ae.Atlas || cur[len(cur)-1].Frame != ae.Frame {
+						entriesByPrefix[pref] = append(cur, ae)
+					}
+				}
+			}
+		}
+	}
+
+	// Pre-index scan.Refs once so per-asset UsedBy lookup is O(1) instead of O(A*R).
+	var refsByTarget map[string][]refs.Ref
+	var dirRefs []refs.Ref
+	if scan != nil && len(scan.Refs) > 0 {
+		refsByTarget = make(map[string][]refs.Ref, len(scan.Refs))
+		for _, r := range scan.Refs {
+			if r.Output || r.Target == "" {
+				continue
+			}
+			if r.Dir {
+				dirRefs = append(dirRefs, r)
+			} else {
+				refsByTarget[r.Target] = append(refsByTarget[r.Target], r)
+			}
+		}
 	}
 
 	// Also count scene placements per sprite/frame across the open scene for rich usage counts.
@@ -922,7 +955,14 @@ func (e *Editor) ensureAssetDrawerCatalog() ([]AssetDrawerItem, []string) {
 
 		var usedBy []AssetRefEntry
 		if scan != nil {
-			rawRefs := scan.UsedBy(rel)
+			cleanRel := path.Clean(strings.ReplaceAll(rel, "\\", "/"))
+			var rawRefs []refs.Ref
+			if len(dirRefs) == 0 {
+				rawRefs = refsByTarget[cleanRel]
+			} else {
+				// Preserve Scan's original ordering when directory references also exist.
+				rawRefs = scan.UsedBy(rel)
+			}
 			usedBy = summarizeAssetRefs(rawRefs)
 		}
 
@@ -966,7 +1006,7 @@ func (e *Editor) ensureAssetDrawerCatalog() ([]AssetDrawerItem, []string) {
 		} else {
 			switch kind {
 			case AssetKindSprites, AssetKindTiles:
-				e.populateImageAssetItem(&item, root, absPath, info, atlasEntries, entriesByAtlas, placementCounts)
+				e.populateImageAssetItem(&item, root, absPath, info, entriesByExact, entriesByPrefix, entriesByAtlas, placementCounts)
 			case AssetKindAudio:
 				e.populateAudioAssetItem(&item, root, absPath, info)
 			case AssetKindFonts:
@@ -1033,19 +1073,36 @@ func (e *Editor) populateImageAssetItem(
 	root string,
 	absPath string,
 	info os.FileInfo,
-	atlasEntries []AssetEntry,
+	entriesByExact map[string][]AssetEntry,
+	entriesByPrefix map[string][]AssetEntry,
 	entriesByAtlas map[string][]AssetEntry,
 	placementCounts map[string]int,
 ) {
-	// Match against resolved atlas frames if available.
+	// Match against resolved atlas frames if available via pre-indexed exact/prefix maps.
 	stem := strings.TrimSuffix(item.Name, path.Ext(item.Name))
 	var matched []AssetEntry
-	for _, ae := range atlasEntries {
-		if ae.Frame == item.Name || ae.Frame == stem || ae.Frame == item.Path ||
-			strings.HasPrefix(ae.Frame, stem+"_") || strings.HasPrefix(ae.Frame, stem+"/") || strings.HasPrefix(ae.Frame, stem+".") {
-			matched = append(matched, ae)
+	appendUnique := func(src []AssetEntry) {
+		for _, ae := range src {
+			dup := false
+			for _, ex := range matched {
+				if ex.Atlas == ae.Atlas && ex.Frame == ae.Frame {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				matched = append(matched, ae)
+			}
 		}
 	}
+	appendUnique(entriesByExact[item.Name])
+	if stem != item.Name {
+		appendUnique(entriesByExact[stem])
+	}
+	if item.Path != item.Name && item.Path != stem {
+		appendUnique(entriesByExact[item.Path])
+	}
+	appendUnique(entriesByPrefix[stem])
 	if len(matched) == 0 {
 		if byA := entriesByAtlas[stem]; len(byA) > 0 {
 			matched = byA
@@ -1072,7 +1129,8 @@ func (e *Editor) populateImageAssetItem(
 	if !hasImageSource(item.Image) && info != nil {
 		if thumb, ok := e.loadDiskThumb(root, item.Path, absPath, info); ok {
 			item.Image = thumb.img
-			item.Rect = sprite.Frame{W: float32(thumb.w), H: float32(thumb.h)}
+			tb := thumb.img.Pixels.Bounds()
+			item.Rect = sprite.Frame{W: float32(tb.Dx()), H: float32(tb.Dy())}
 			item.ImageWidth = thumb.w
 			item.ImageHeight = thumb.h
 		}
@@ -1085,6 +1143,9 @@ func (e *Editor) populateImageAssetItem(
 				cols := item.ImageWidth / sl.Width
 				rows := item.ImageHeight / sl.Height
 				if total := cols * rows; total > 1 && total <= 64 {
+					pb := item.Image.Pixels.Bounds()
+					scaleX := float32(pb.Dx()) / float32(item.ImageWidth)
+					scaleY := float32(pb.Dy()) / float32(item.ImageHeight)
 					frames := make([]AssetEntry, 0, total)
 					for r := range rows {
 						for c := range cols {
@@ -1093,10 +1154,10 @@ func (e *Editor) populateImageAssetItem(
 								Frame: fmt.Sprintf("%s_%d", stem, len(frames)),
 								Image: item.Image,
 								Rect: sprite.Frame{
-									X: float32(c * sl.Width),
-									Y: float32(r * sl.Height),
-									W: float32(sl.Width),
-									H: float32(sl.Height),
+									X: float32(c*sl.Width) * scaleX,
+									Y: float32(r*sl.Height) * scaleY,
+									W: float32(sl.Width) * scaleX,
+									H: float32(sl.Height) * scaleY,
 								},
 							})
 						}
@@ -1180,20 +1241,132 @@ func (e *Editor) loadDiskThumb(root, rel, absPath string, info os.FileInfo) (dec
 	if b.Dx() <= 0 || b.Dy() <= 0 || int64(b.Dx())*int64(b.Dy()) > maxAssetThumbPixels {
 		return decodedThumb{}, false
 	}
-	rgba, ok := img.(*image.RGBA)
-	if !ok {
-		rgba = image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-		draw.Draw(rgba, rgba.Bounds(), img, b.Min, draw.Src)
+	// Downsample large images to a bounded thumbnail (<= 128x128 = 64 KiB) so projects
+	// with 4K textures do not retain 64 MiB per image in thumbMap while preserving original w/h metadata.
+	const maxThumbDim = 128
+	var thumbRGBA *image.RGBA
+	if b.Dx() > maxThumbDim || b.Dy() > maxThumbDim {
+		thumbRGBA = downsampleThumbRGBA(img, b, maxThumbDim)
+	} else if existing, ok := img.(*image.RGBA); ok {
+		thumbRGBA = existing
+	} else {
+		thumbRGBA = image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+		draw.Draw(thumbRGBA, thumbRGBA.Bounds(), img, b.Min, draw.Src)
 	}
 	th := decodedThumb{
 		modTime: info.ModTime(),
 		size:    info.Size(),
-		img:     core.ImageSource{Pixels: rgba},
+		img:     core.ImageSource{Pixels: thumbRGBA},
 		w:       b.Dx(),
 		h:       b.Dy(),
 	}
 	e.assetDrawer.thumbMap[rel] = th
 	return th, true
+}
+
+// downsampleThumbRGBA scales img down to fit within maxDim x maxDim while preserving aspect ratio,
+// using fast area averaging on direct RGBA/NRGBA pixel slices when available.
+func downsampleThumbRGBA(img image.Image, b image.Rectangle, maxDim int) *image.RGBA {
+	sw, sh := b.Dx(), b.Dy()
+	var dw, dh int
+	if sw >= sh {
+		dw = maxDim
+		dh = max(1, (sh*maxDim+sw/2)/sw)
+	} else {
+		dh = maxDim
+		dw = max(1, (sw*maxDim+sh/2)/sh)
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	switch src := img.(type) {
+	case *image.RGBA:
+		for dy := range dh {
+			sy0 := b.Min.Y + dy*sh/dh
+			sy1 := b.Min.Y + (dy+1)*sh/dh
+			if sy1 <= sy0 {
+				sy1 = sy0 + 1
+			}
+			dstRow := dy * dst.Stride
+			for dx := range dw {
+				sx0 := b.Min.X + dx*sw/dw
+				sx1 := b.Min.X + (dx+1)*sw/dw
+				if sx1 <= sx0 {
+					sx1 = sx0 + 1
+				}
+				var sr, sg, sb, sa, count uint32
+				for sy := sy0; sy < sy1; sy++ {
+					off := (sy-src.Rect.Min.Y)*src.Stride + (sx0-src.Rect.Min.X)*4
+					for sx := sx0; sx < sx1; sx++ {
+						sr += uint32(src.Pix[off])
+						sg += uint32(src.Pix[off+1])
+						sb += uint32(src.Pix[off+2])
+						sa += uint32(src.Pix[off+3])
+						off += 4
+						count++
+					}
+				}
+				doff := dstRow + dx*4
+				dst.Pix[doff] = uint8(sr / count)
+				dst.Pix[doff+1] = uint8(sg / count)
+				dst.Pix[doff+2] = uint8(sb / count)
+				dst.Pix[doff+3] = uint8(sa / count)
+			}
+		}
+	case *image.NRGBA:
+		for dy := range dh {
+			sy0 := b.Min.Y + dy*sh/dh
+			sy1 := b.Min.Y + (dy+1)*sh/dh
+			if sy1 <= sy0 {
+				sy1 = sy0 + 1
+			}
+			dstRow := dy * dst.Stride
+			for dx := range dw {
+				sx0 := b.Min.X + dx*sw/dw
+				sx1 := b.Min.X + (dx+1)*sw/dw
+				if sx1 <= sx0 {
+					sx1 = sx0 + 1
+				}
+				var sr, sg, sb, sa, count uint32
+				for sy := sy0; sy < sy1; sy++ {
+					off := (sy-src.Rect.Min.Y)*src.Stride + (sx0-src.Rect.Min.X)*4
+					for sx := sx0; sx < sx1; sx++ {
+						a := uint32(src.Pix[off+3])
+						sr += (uint32(src.Pix[off])*a + 127) / 255
+						sg += (uint32(src.Pix[off+1])*a + 127) / 255
+						sb += (uint32(src.Pix[off+2])*a + 127) / 255
+						sa += a
+						off += 4
+						count++
+					}
+				}
+				doff := dstRow + dx*4
+				dst.Pix[doff] = uint8(sr / count)
+				dst.Pix[doff+1] = uint8(sg / count)
+				dst.Pix[doff+2] = uint8(sb / count)
+				dst.Pix[doff+3] = uint8(sa / count)
+			}
+		}
+	default:
+		for dy := range dh {
+			sy := b.Min.Y + (dy*sh+sh/2)/dh
+			if sy >= b.Max.Y {
+				sy = b.Max.Y - 1
+			}
+			dstRow := dy * dst.Stride
+			for dx := range dw {
+				sx := b.Min.X + (dx*sw+sw/2)/dw
+				if sx >= b.Max.X {
+					sx = b.Max.X - 1
+				}
+				r, g, bl, a := img.At(sx, sy).RGBA()
+				doff := dstRow + dx*4
+				dst.Pix[doff] = uint8(r >> 8)
+				dst.Pix[doff+1] = uint8(g >> 8)
+				dst.Pix[doff+2] = uint8(bl >> 8)
+				dst.Pix[doff+3] = uint8(a >> 8)
+			}
+		}
+	}
+	return dst
 }
 
 func (e *Editor) populateAudioAssetItem(item *AssetDrawerItem, root, absPath string, info os.FileInfo) {

@@ -3119,9 +3119,60 @@ func (e *Editor) Commands() []EditorCommand {
 
 // Command returns the active command with ID id, or false if no active command has that ID.
 func (e *Editor) Command(id string) (EditorCommand, bool) {
-	for _, c := range e.Commands() {
-		if c.ID == id {
-			return c, true
+	e.initBuiltinCommands()
+	for _, c := range e.commands {
+		if c.ID != id {
+			continue
+		}
+		if keys, ok := builtinCommandKeys[c.ID]; ok {
+			c.Label = e.T(keys[0])
+			c.Description = e.T(keys[1])
+			c.Category = e.T(keys[2])
+		}
+		c.Scope = normalizeCommandScope(c.Scope)
+		if e.settings.Shortcuts != nil {
+			if custom, overridden := e.settings.Shortcuts[c.ID]; overridden {
+				c.Shortcut = custom
+				c.AlternateShortcuts = nil
+			}
+		}
+		return c, true
+	}
+	for _, p := range e.activePlugins() {
+		for _, pc := range p.Commands {
+			fullID := pluginCommandID(p.Name, pc.ID)
+			if fullID != id {
+				continue
+			}
+			cmd := pc
+			cat := e.translatePluginText(p, cmd.CategoryKey, cmd.Category)
+			if cat == "" {
+				cat = p.Name
+			}
+			var enabled func() bool
+			if cmd.Enabled != nil {
+				fn := cmd.Enabled
+				enabled = func() bool { return fn(e) }
+			}
+			runFn := cmd.Run
+			keywords := append([]string{p.Name, cmd.ID}, cmd.Keywords...)
+			sc := cmd.Shortcut
+			if e.settings.Shortcuts != nil {
+				if custom, overridden := e.settings.Shortcuts[fullID]; overridden {
+					sc = custom
+				}
+			}
+			return EditorCommand{
+				ID:          fullID,
+				Label:       e.translatePluginText(p, cmd.LabelKey, cmd.Label),
+				Description: e.translatePluginText(p, cmd.DescriptionKey, cmd.Description),
+				Category:    cat,
+				Keywords:    keywords,
+				Scope:       normalizeCommandScope(cmd.Scope),
+				Shortcut:    sc,
+				Enabled:     enabled,
+				Run:         func() error { return runFn(e) },
+			}, true
 		}
 	}
 	return EditorCommand{}, false
@@ -3403,22 +3454,79 @@ func view3DCommand(e *Editor, id string, v View3D, shortcut string, keywords ...
 // ScopeReview commands are bound separately inside ReviewScreenView (bindReviewShortcuts) so
 // single-key Review shortcuts ('j', 'k', 'x', 'b', 'mod+enter', 'mod+backspace') only intercept
 // keys while Review is open and never steal keys from Viewport/GridMap or other screens.
-func (e *Editor) bindShortcuts(cx *core.Scope, rev *core.Signal[uint64]) {
-	sig := core.NewMemo(cx, func() string {
-		_ = rev.Get()
-		var b strings.Builder
-		for _, cmd := range e.Commands() {
-			if normalizeCommandScope(cmd.Scope) == ScopeReview {
+// shortcutBindingSignature builds the exact shortcut signature for bindShortcuts without
+// allocating the full localized Commands() slice or running ~600 l10n lookups on every revision.
+func (e *Editor) shortcutBindingSignature() string {
+	e.initBuiltinCommands()
+	var b strings.Builder
+	b.Grow(len(e.commands) * 24)
+	overrides := e.settings.Shortcuts
+	for i := range e.commands {
+		c := &e.commands[i]
+		if normalizeCommandScope(c.Scope) == ScopeReview {
+			continue
+		}
+		sc := c.Shortcut
+		alts := c.AlternateShortcuts
+		if overrides != nil {
+			if custom, overridden := overrides[c.ID]; overridden {
+				sc = custom
+				alts = nil
+			}
+		}
+		if sc != "" {
+			b.WriteString(c.ID)
+			b.WriteByte(0)
+			b.WriteString(sc)
+			b.WriteByte(0)
+		}
+		for j, alt := range alts {
+			if alt == "" || alt == sc {
 				continue
 			}
-			for _, sc := range shortcutsForCommand(cmd) {
-				b.WriteString(cmd.ID)
+			dup := false
+			for k := 0; k < j; k++ {
+				if alts[k] == alt {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				b.WriteString(c.ID)
+				b.WriteByte(0)
+				b.WriteString(alt)
+				b.WriteByte(0)
+			}
+		}
+	}
+	for _, p := range e.activePlugins() {
+		for i := range p.Commands {
+			pc := &p.Commands[i]
+			if normalizeCommandScope(pc.Scope) == ScopeReview {
+				continue
+			}
+			fullID := pluginCommandID(p.Name, pc.ID)
+			sc := pc.Shortcut
+			if overrides != nil {
+				if custom, overridden := overrides[fullID]; overridden {
+					sc = custom
+				}
+			}
+			if sc != "" {
+				b.WriteString(fullID)
 				b.WriteByte(0)
 				b.WriteString(sc)
 				b.WriteByte(0)
 			}
 		}
-		return b.String()
+	}
+	return b.String()
+}
+
+func (e *Editor) bindShortcuts(cx *core.Scope, rev *core.Signal[uint64]) {
+	sig := core.NewMemo(cx, func() string {
+		_ = rev.Get()
+		return e.shortcutBindingSignature()
 	})
 	cx.Effect(func() {
 		_ = sig.Get()

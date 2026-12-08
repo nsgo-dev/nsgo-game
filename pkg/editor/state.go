@@ -1213,7 +1213,6 @@ func New(doc *sceneformat.SceneDoc, resolver sceneformat.AssetResolver) (*Editor
 			focusedRule:   -1,
 			activeSection: "permissions",
 		},
-		catalog: getDefaultEditorCatalog(),
 		hud: hudLayoutState{
 			overlays: DefaultHUDOverlays(),
 		},
@@ -1227,7 +1226,11 @@ func New(doc *sceneformat.SceneDoc, resolver sceneformat.AssetResolver) (*Editor
 	}
 	ed.keepTileInPalette()
 	// The scene the editor starts on is clean: an error here leaves it dirty, which only asks before losing it.
-	ed.sceneSaved, _ = sceneformat.Encode(doc)
+	if isPlaceholder {
+		ed.sceneSaved = defaultSceneDocYAML()
+	} else {
+		ed.sceneSaved, _ = sceneformat.Encode(doc)
+	}
 	ed.initBuiltinOverlays()
 	ed.initBuiltinCommands()
 	ed.initAgentComposer()
@@ -1235,6 +1238,11 @@ func New(doc *sceneformat.SceneDoc, resolver sceneformat.AssetResolver) (*Editor
 	ed.resetTabsToActive(isPlaceholder)
 	return ed, nil
 }
+
+var defaultSceneDocYAML = sync.OnceValue(func() []byte {
+	data, _ := sceneformat.Encode(DefaultSceneDoc())
+	return data
+})
 
 // Revision returns a monotonically increasing counter bumped on every state change.
 func (e *Editor) Revision() uint64 {

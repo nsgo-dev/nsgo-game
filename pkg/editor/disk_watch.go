@@ -169,10 +169,17 @@ type diskWatchMirrored struct {
 	notifiedPermHas     bool
 }
 
+type diskStatHash struct {
+	modTime time.Time
+	size    int64
+	hash    [sha256.Size]byte
+}
+
 type diskWatchState struct {
-	mu       sync.Mutex
-	mirrored diskWatchMirrored
-	stopCh   chan struct{}
+	mu        sync.Mutex
+	mirrored  diskWatchMirrored
+	statCache map[string]diskStatHash
+	stopCh    chan struct{}
 	// doneCh is closed when the loop stopCh stops has returned, so stopDiskWatcher can wait for a scan in flight to let go of the project's folders.
 	doneCh  chan struct{}
 	running bool
@@ -522,6 +529,36 @@ func (e *Editor) diskWatchLoop(stopCh <-chan struct{}) {
 	}
 }
 
+func (e *Editor) hashWatchedFile(path string, readFn func(string) ([]byte, error)) ([sha256.Size]byte, error) {
+	info, statErr := os.Stat(path)
+	if statErr == nil && time.Since(info.ModTime()) > 2*time.Second {
+		e.disk.mu.Lock()
+		cached, ok := e.disk.statCache[path]
+		e.disk.mu.Unlock()
+		if ok && cached.size == info.Size() && cached.modTime.Equal(info.ModTime()) {
+			return cached.hash, nil
+		}
+	}
+	data, err := readFn(path)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	sum := sha256.Sum256(data)
+	if statErr == nil {
+		e.disk.mu.Lock()
+		if e.disk.statCache == nil {
+			e.disk.statCache = make(map[string]diskStatHash, 4)
+		}
+		e.disk.statCache[path] = diskStatHash{
+			modTime: info.ModTime(),
+			size:    info.Size(),
+			hash:    sum,
+		}
+		e.disk.mu.Unlock()
+	}
+	return sum, nil
+}
+
 func (e *Editor) diskWatchTick() {
 	e.disk.mu.Lock()
 	m := e.disk.mirrored
@@ -543,8 +580,7 @@ func (e *Editor) diskWatchTick() {
 	// The scan reads the project only while no operation holds it off (holdProjectReads).
 	e.projectReads.RLock()
 	if m.sceneHas && m.scenePath != "" {
-		if data, err := readFileShared(m.scenePath); err == nil {
-			sum := sha256.Sum256(data)
+		if sum, err := e.hashWatchedFile(m.scenePath, readFileShared); err == nil {
 			if e.isInFlightAutoSaveHash(m.scenePath, sum) {
 				// Ignore the editor's own in-flight autosave write until commit updates sceneHash.
 			} else if sum == m.sceneHash {
@@ -560,8 +596,7 @@ func (e *Editor) diskWatchTick() {
 		}
 	}
 	if m.projectHas && m.projectPath != "" {
-		if data, err := readFileShared(m.projectPath); err == nil {
-			sum := sha256.Sum256(data)
+		if sum, err := e.hashWatchedFile(m.projectPath, readFileShared); err == nil {
 			if e.isInFlightAutoSaveHash(m.projectPath, sum) {
 				// Ignore the editor's own in-flight autosave write until commit updates projectHash.
 			} else if sum == m.projectHash {
@@ -577,8 +612,7 @@ func (e *Editor) diskWatchTick() {
 		}
 	}
 	if m.clipHas && m.clipPath != "" {
-		if data, err := readFileShared(m.clipPath); err == nil {
-			sum := sha256.Sum256(data)
+		if sum, err := e.hashWatchedFile(m.clipPath, readFileShared); err == nil {
 			if sum == m.clipHash {
 				if m.notifiedClipHas {
 					changed = true
@@ -592,8 +626,7 @@ func (e *Editor) diskWatchTick() {
 		}
 	}
 	if m.permPath != "" {
-		if data, err := readBoundedPermissionsFile(m.permPath); err == nil {
-			sum := sha256.Sum256(data)
+		if sum, err := e.hashWatchedFile(m.permPath, readBoundedPermissionsFile); err == nil {
 			if m.permHas && sum == m.permHash {
 				if m.notifiedPermHas {
 					changed = true

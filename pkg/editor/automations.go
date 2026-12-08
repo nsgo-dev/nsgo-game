@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1043,8 +1042,8 @@ func (e *Editor) KeepAutomationDraft() error {
 }
 
 var (
-	reClockTime = regexp.MustCompile(`\b([01]?\d|2[0-3]):([0-5]\d)\b`)
-	reGlobToken = regexp.MustCompile(`([a-zA-Z0-9_./*-]+(?:\*|\.yaml|\.yml|\.go)[a-zA-Z0-9_./*-]*)`)
+	reClockTime = &lazyRegexp{pattern: `\b([01]?\d|2[0-3]):([0-5]\d)\b`}
+	reGlobToken = &lazyRegexp{pattern: `([a-zA-Z0-9_./*-]+(?:\*|\.yaml|\.yml|\.go)[a-zA-Z0-9_./*-]*)`}
 )
 
 // defaultDraftAutomationFromWords turns an English or Chinese plain-language request into a valid AutomationRule.
