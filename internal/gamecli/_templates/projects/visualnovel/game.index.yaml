@@ -2,6 +2,6 @@
 version: 1
 files:
   - path: assets/locales/en/title_emblem.png
-    sha256: 3b793b7771b9719296be2fc09f874ec1cabe01d8161aeb5385368c925e3a9318
+    sha256: 3809981529a0faeea115c33a2faf466f3ff2599b88443785b03460ffbc9cdf39
   - path: assets/locales/zh-Hans/title_emblem.png
-    sha256: 4253eb459f9516cd509cf09b6500119d8f6909a3fc4989ae022616cd0909bf33
+    sha256: 52dd05304677d91b1eb6c3fa984ac47a4a040c0ad4a1be603684eb213e5290ce

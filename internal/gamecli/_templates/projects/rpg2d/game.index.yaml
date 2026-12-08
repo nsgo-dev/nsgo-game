@@ -6,6 +6,6 @@ files:
   - path: scenes/town.scene.yaml
     uid: z8hf2h77x4mkx
   - path: tilesets/overworld.png
-    sha256: 551a72708b7c209ef44cda254b272eb35715a190bcfe33950a398192f8f11e16
+    sha256: e392900bcbf8e7333aefed8012913b42d443204126ddee4d00224362b95e9a9b
   - path: tilesets/overworld.tileset.yaml
     sha256: 49aceee5b50a1de08af79d8e1267404d2faf2be7eb93673ca6322d5e7552eb87

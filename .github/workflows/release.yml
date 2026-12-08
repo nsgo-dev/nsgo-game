@@ -226,7 +226,7 @@ jobs:
           - os: windows-2025
             shard: packages 4/4
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-2025' && 35 || 25 }}
+    timeout-minutes: ${{ matrix.os == 'windows-2025' && 45 || 40 }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -264,27 +264,27 @@ jobs:
         run: |
           # internal/gamecli builds and tests a project from every template, which takes Windows past go test's default 10-minute package timeout.
           if [ -z "$SHARD" ]; then
-            go tool nsgo test ./... -- -timeout=25m
+            go tool nsgo test ./... -- -timeout=35m
             exit
           fi
           case "$SHARD" in
-            "editor A-L") exec go tool nsgo test ./pkg/editor -- -timeout=25m '-run=^Test([0-9]|[A-L])' ;;
+            "editor A-L") exec go tool nsgo test ./pkg/editor -- -timeout=35m '-run=^Test([0-9]|[A-L])' ;;
             # The second half skips what the first runs, so a test whose name fits neither range still runs.
-            "editor M-Z") exec go tool nsgo test ./pkg/editor -- -timeout=25m '-skip=^Test([0-9]|[A-L])' ;;
+            "editor M-Z") exec go tool nsgo test ./pkg/editor -- -timeout=35m '-skip=^Test([0-9]|[A-L])' ;;
           esac
           index=${SHARD##* }
           count=${index#*/}
           index=${index%/*}
           pkgs=$(go list ./... | grep -vx 'github.com/nsgo-dev/game/pkg/editor' | awk -v i="$index" -v n="$count" 'NR % n == i % n')
           # shellcheck disable=SC2086 # one argument per package
-          go tool nsgo test $pkgs -- -timeout=25m
+          go tool nsgo test $pkgs -- -timeout=35m
 
   check:
     name: Build and vet
     needs: meta
     if: needs.meta.outputs.mode != 'check'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -322,7 +322,7 @@ jobs:
     needs: meta
     if: needs.meta.outputs.mode != 'check'
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -178,7 +178,7 @@ game/
 
 | `game` | Go | NSGo | Target build |
 | --- | --- | --- | --- |
-| `v0.4.2` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriks fitur](../../docs/en/platforms.md)) |
+| `v0.4.3` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriks fitur](../../docs/en/platforms.md)) |
 
 Dukungan fitur dan cakupan pengujian CI berbeda untuk tiap target; lihat [Dukungan Platform](../../docs/en/platforms.md) ([中文](../../docs/zh/platforms.md)) untuk matriks per fitur, target eksperimental (HarmonyOS, tvOS, watchOS, dan mini program), serta tautan ke kekurangan di upstream. Konsol (Nintendo Switch, PlayStation, dan Xbox) berada di luar cakupan: SDK-nya berada di bawah NDA dan membutuhkan toolchain C, sedangkan NSGo dan repositori ini adalah Go murni tanpa C yang ditulis tangan. Lihat [Membangun dan Merilis](../../docs/en/shipping.md) untuk penandatanganan, notarisasi, pengemasan untuk store, dan `nsgo check` lintas target.
 

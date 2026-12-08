@@ -1,6 +1,6 @@
 name: NSGo Game Editor
 id: dev.nsgo.game.editor
-version: 0.4.2
+version: 0.4.3
 build_number: 1
 copyright: "© 2026 NSGo authors"
 
@@ -21,3 +21,7 @@ build:
 
 release:
   github: nsgo-dev/game
+
+# github.com/segmentio/asm ships MIT No Attribution (MIT-0), which the license classifier does not recognize.
+licenses:
+  allow: [github.com/segmentio/asm]

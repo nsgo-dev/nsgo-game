@@ -4,6 +4,6 @@ files:
   - path: scenes/skirmish.scene.yaml
     uid: ccmb80jz837q0
   - path: tilesets/terrain.png
-    sha256: d751f9c8a5ecc73a2d4a279f8020e671e0b9e9d6bfddcb9a8677d5f9f5116ac1
+    sha256: 7c0591e1f8f1e1431dc595b93aec439c6eed39c37cb29d8d643ce52090e5f519
   - path: tilesets/terrain.tileset.yaml
     sha256: 1900a5dfdf4ac5511d49481e5523d30131c0e797b6b3b2a5bad278aba60d5834

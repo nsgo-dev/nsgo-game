@@ -178,7 +178,7 @@ game/
 
 | `game` | Go | NSGo | Nền tảng build |
 | --- | --- | --- | --- |
-| `v0.4.2` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([ma trận tính năng](../../docs/en/platforms.md)) |
+| `v0.4.3` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([ma trận tính năng](../../docs/en/platforms.md)) |
 
 Mức hỗ trợ tính năng và độ phủ kiểm thử CI khác nhau tùy nền tảng; xem [Hỗ trợ nền tảng](../../docs/en/platforms.md) ([中文](../../docs/zh/platforms.md)) để biết ma trận theo từng tính năng, các nền tảng thử nghiệm (HarmonyOS, tvOS, watchOS và mini program) và liên kết đến những phần upstream còn thiếu. Máy console (Nintendo Switch, PlayStation và Xbox) nằm ngoài phạm vi: SDK của chúng chịu NDA và đòi hỏi toolchain C, trong khi NSGo và repository này là Go thuần, không có C viết tay. Xem [Build và phát hành](../../docs/en/shipping.md) về ký số, notarization, đóng gói cho store và `nsgo check` đa nền tảng.
 

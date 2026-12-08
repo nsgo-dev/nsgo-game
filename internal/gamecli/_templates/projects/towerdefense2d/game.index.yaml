@@ -12,6 +12,6 @@ files:
   - path: scenes/level1.scene.yaml
     uid: z55f8ng40pkh8
   - path: tilesets/ground.png
-    sha256: 0c41fc7d3d56c6b15347c7f5be9c7a335557eac3e3f6126d8514d8cb3e9bac14
+    sha256: 9602ed2af0061f5e1e7a9ffa933d4d38ce59418abb059bbadf89389387e4447f
   - path: tilesets/ground.tileset.yaml
     sha256: b71727464faa1da164bccee3f80b5090453155c03134b05f192b09fe14126913

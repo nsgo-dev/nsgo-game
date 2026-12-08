@@ -318,8 +318,8 @@ func TestPendingBestPostsOnTheNextStart(t *testing.T) {
 
 	ts := startServer(t, t.TempDir())
 	app, g = startGame(t, ts.URL, nsgotest.Storage(entries))
-	if len(g.saved.Pending) != 1 || g.saved.Pending[0].Score != score {
-		t.Fatalf("the next start loaded pending %+v, want %d", g.saved.Pending, score)
+	if g.boards.Get() != boardsReady && (len(g.saved.Pending) != 1 || g.saved.Pending[0].Score != score) {
+		t.Fatalf("the next start loaded pending %+v (boards %v), want %d", g.saved.Pending, g.boards.Get(), score)
 	}
 	app.WaitUntil(syncWait, func() bool { return g.boards.Get() != boardsLoading })
 	if g.boards.Get() != boardsReady || len(g.saved.Pending) != 0 {

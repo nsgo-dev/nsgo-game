@@ -6,6 +6,6 @@ files:
   - path: scenes/hollow.scene.yaml
     uid: k4m7q2xv9p3ha
   - path: tilesets/terrain.png
-    sha256: 2cdb37eb17fcc8bc6b3e580e5e77121eb3259c8341260b12fad16cd292a58b16
+    sha256: aa3d859249bf072dfc6c9518f16563b6794dd5cdfd0543d6f0a947dc914e44ce
   - path: tilesets/terrain.tileset.yaml
     sha256: 1d01bc0a5520287ffe04b1f95fd72484877085248abcfa039dbeea9fd865c2fd
