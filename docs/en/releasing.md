@@ -65,7 +65,7 @@ go tool nsgo check -target macos,windows,linux,android,web
 go tool nsgo test ./...
 ```
 
-On macOS with Xcode, also run `go tool nsgo check -target ios,ios_simulator`. If docs or website files changed, run `bun run test` and `bun run build`.
+On macOS with Xcode, also run `go tool nsgo check -target ios,ios_simulator`. If docs or website files changed, run `bun run --cwd website test` and `bun run --cwd website build`.
 
 ## 5. Merge and push the release tag
 

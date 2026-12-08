@@ -34,7 +34,7 @@ var reviewRegionOrder = []string{
 }
 
 // ReviewScreenView renders the full-window change-by-change agent turn Review screen
-// matching design/editor/Review.dc.html and design/editor/Spec.dc.html
+// matching docs/design/editor/Review.dc.html and docs/design/editor/Spec.dc.html
 // using exclusively theme.Palette tokens (supporting both Dark and Light appearances).
 func ReviewScreenView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	reviewRev := core.NewMemo(cx, func() uint64 {
@@ -3608,7 +3608,7 @@ func reviewYAMLDiffLinesView(ed *Editor, p theme.Palette, lines []ReviewYAMLLine
 
 // agentReviewPanelCards renders the agent turn review card (Review waiting + Resume review,
 // or the Kept / Reverted outcome summary) inside AgentPanelView's thread list
-// (matching design/editor/Review.dc.html).
+// (matching docs/design/editor/Review.dc.html).
 func agentReviewPanelCards(ed *Editor, p theme.Palette, turns []AgentTurn) []core.Node {
 	snap := ed.ReviewStatus()
 	var cards []core.Node

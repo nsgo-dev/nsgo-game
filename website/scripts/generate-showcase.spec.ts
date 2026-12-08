@@ -94,6 +94,6 @@ players:
     const repoRoot = path.resolve(import.meta.dirname, '../..')
     const generatedPath = path.join(repoRoot, 'website/src/content/showcase.templates.generated.ts')
     const [expected, actual] = await Promise.all([generateShowcaseSource(repoRoot), readFile(generatedPath, 'utf8')])
-    assert.equal(actual, expected, 'website/src/content/showcase.templates.generated.ts is stale; run `bun run generate:showcase`')
+    assert.equal(actual, expected, 'website/src/content/showcase.templates.generated.ts is stale; run `bun run --cwd website generate:showcase`')
   })
 })

@@ -592,7 +592,7 @@ function Stage({
         ) : (
           <div className="playground__poster">
             <p>{copy.notBuilt}</p>
-            <CopyCommand command={`bun run playground ${example.id}`} />
+            <CopyCommand command={`bun run --cwd website playground ${example.id}`} />
           </div>
         )}
         {showRotate && (

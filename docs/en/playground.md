@@ -51,9 +51,9 @@ It opens the game in your browser, Chrome and Safari alike, and rebuilds and rel
 
 ## How the builds are made
 
-`bun run playground`, from the repository's root, builds each example with `go tool nsgo build -target web` into the example's `dist/playground/`, then copies the site it writes into `website/public/play/<id>/`, which Git ignores. The website serves that directory at `/play/<id>/` and each example's page shows it in a frame. `bun run playground caverun` builds one example.
+`bun run --cwd website playground`, from the repository's root, builds each example with `go tool nsgo build -target web` into the example's `dist/playground/`, then copies the site it writes into `website/public/play/<id>/`, which Git ignores. The website serves that directory at `/play/<id>/` and each example's page shows it in a frame. `bun run --cwd website playground caverun` builds one example.
 
-The website's workflow sets up Go and runs it before building the site, on every push to `main` and every pull request that touches the site, the examples, `pkg/`, `cmd/`, or root `.go` files. In CI a missing build fails the site's build, so a deploy never publishes a page with no game; a local `bun run build` without the builds warns, and the example's page shows the command that makes its build.
+The website's workflow sets up Go and runs it before building the site, on every push to `main` and every pull request that touches the site, the examples, `pkg/`, `cmd/`, or root `.go` files. In CI a missing build fails the site's build, so a deploy never publishes a page with no game; a local `bun run --cwd website build` without the builds warns, and the example's page shows the command that makes its build.
 
 ## Add an example
 

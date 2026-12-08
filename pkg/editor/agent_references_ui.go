@@ -290,7 +290,7 @@ func agentBriefPreviewPopover(ed *Editor, p theme.Palette) core.Node {
 	}
 }
 
-// agentPinNoticeCardView renders the "Pin to brief" confirmation card matching design/editor/Sketch.dc.html:
+// agentPinNoticeCardView renders the "Pin to brief" confirmation card matching docs/design/editor/Sketch.dc.html:
 // green check, "Pinned <name>", Undo button, monospace YAML diff with added lines highlighted, and caption.
 func agentPinNoticeCardView(ed *Editor, p theme.Palette) core.Node {
 	notice := ed.AgentLastPinNotice()

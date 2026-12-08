@@ -40,7 +40,7 @@ type permissionsOverlayMemoKey struct {
 }
 
 // PermissionsSettingsView renders the standalone full-window Settings › Permissions screen matching
-// design/editor/Settings.dc.html and design/editor/Permissions.dc.html using theme.Palette tokens.
+// docs/design/editor/Settings.dc.html and docs/design/editor/Permissions.dc.html using theme.Palette tokens.
 func PermissionsSettingsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyNotEditing}, func() {
 		if ed.PermissionsSettingsOpen() {

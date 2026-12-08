@@ -17,9 +17,9 @@ node_modules/
 /website/.output/
 /website/.tanstack/
 /website/src/routeTree.gen.ts
-# The playground's web builds of the examples (bun run playground)
+# The playground's web builds of the examples (bun run --cwd website playground)
 /website/public/play/
-# The agent notes board (bun run init-board, bun run bundle-board)
+# The agent notes board (bun .agents/skills/write-notes-like-deepseek/scripts/build-board.ts)
 /board.html
 /demo.html
 # Local worktrees, compiled test binaries, scratch files and HarmonyOS build caches

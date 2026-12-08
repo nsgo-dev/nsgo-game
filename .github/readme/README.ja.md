@@ -167,7 +167,7 @@ game/
 ├─ library/             共有のアセット・プラグイン・テンプレートライブラリのインデックス
 ├─ skills/              Agent Skills パッケージ（bunx skills add nsgo-dev/game）
 ├─ docs/                2 言語のサイトドキュメント（en/ と zh/）
-├─ design/editor/       pkg/editor が実装するエディタのデザインアートボード
+├─ docs/design/editor/       pkg/editor が実装するエディタのデザインアートボード
 ├─ website/             公式サイト https://nsgo.games（TanStack Start + React）
 ├─ benchmarks/          ベンチマークのベースラインとパッケージサイズの上限
 ├─ tools/               コントリビューター向けツールモジュール（changelog、agenteval、gameschema、gameapi、pixelfxref）
@@ -184,6 +184,6 @@ game/
 
 ## コントリビューションとライセンス
 
-コントリビューションを歓迎します。ローカルでのテストコマンド、クロスターゲットのチェック、コーディング規約、プルリクエストのガイドラインは [CONTRIBUTING.md](../../CONTRIBUTING.md) を参照してください。
+コントリビューションを歓迎します。ローカルでのテストコマンド、クロスターゲットのチェック、コーディング規約、プルリクエストのガイドラインは [CONTRIBUTING.md](../CONTRIBUTING.md) を参照してください。
 
 [Apache-2.0 License](../../LICENSE) の下でライセンスされています。

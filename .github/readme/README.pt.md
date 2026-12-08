@@ -167,7 +167,7 @@ game/
 ├─ library/             índice da biblioteca compartilhada de assets, plugins e templates
 ├─ skills/              pacote de Agent Skills (bunx skills add nsgo-dev/game)
 ├─ docs/                documentação bilíngue do site (en/ e zh/)
-├─ design/editor/       artboards de design do editor que o pkg/editor implementa
+├─ docs/design/editor/       artboards de design do editor que o pkg/editor implementa
 ├─ website/             site oficial em https://nsgo.games (TanStack Start + React)
 ├─ benchmarks/          baseline de benchmarks e orçamentos de tamanho dos pacotes
 ├─ tools/               módulo de ferramentas para contribuidores (changelog, agenteval, gameschema, gameapi, pixelfxref)
@@ -184,6 +184,6 @@ O suporte a recursos e a cobertura de testes na CI variam conforme o alvo; veja 
 
 ## Contribuição e licença
 
-Contribuições são bem-vindas; veja [CONTRIBUTING.md](../../CONTRIBUTING.md) para os comandos de teste locais, verificações entre alvos, convenções de código e diretrizes para pull requests.
+Contribuições são bem-vindas; veja [CONTRIBUTING.md](../CONTRIBUTING.md) para os comandos de teste locais, verificações entre alvos, convenções de código e diretrizes para pull requests.
 
 Licenciado sob a [Licença Apache-2.0](../../LICENSE).

@@ -104,7 +104,7 @@ func specDecisionBadgeWithText(p theme.Palette, dec PermissionDecision, text str
 }
 
 // PermissionsDraftCardView renders the You-only permissions draft modal card matching
-// design/editor/Permissions.dc.html ("You only · A draft the agent cannot approve")
+// docs/design/editor/Permissions.dc.html ("You only · A draft the agent cannot approve")
 // inside a real ui.Dialog / core.Modal with Tab/Shift-Tab focus trapping and opener focus restoration,
 // using strictly theme.Palette tokens in both Dark and Light appearances.
 // Nothing is ticked by default; ⌘↵, Keep all, automations, and every profile cannot apply it.

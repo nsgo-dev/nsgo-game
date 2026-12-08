@@ -15,7 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// settingsModelsPageView renders Settings › Models and connections matching design/editor/Settings.dc.html
+// settingsModelsPageView renders Settings › Models and connections matching docs/design/editor/Settings.dc.html
 // using exclusively theme.Palette tokens and real accessible controls. All settings on this page are You only
 // and stored per computer (API keys strictly in the OS keychain, never in any file).
 func settingsModelsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p theme.Palette) core.Node {
@@ -1039,7 +1039,7 @@ func settingsModelsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 	}
 }
 
-// settingsToolsPageView renders Settings › Tools matching design/editor/Settings.dc.html:
+// settingsToolsPageView renders Settings › Tools matching docs/design/editor/Settings.dc.html:
 // every tool registered on the editor's MCP server with its name, description, and role=switch toggle,
 // plus other MCP servers the agent may use (starting with Running game · nsgo dev) and "+ Add a server".
 func settingsToolsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p theme.Palette) core.Node {
@@ -1492,7 +1492,7 @@ func formatFloatInput(v float64) string {
 	return strconv.FormatFloat(roundUSD(v), 'f', -1, 64)
 }
 
-// settingsUsagePageView renders Settings › Usage and privacy matching design/editor/Settings.dc.html:
+// settingsUsagePageView renders Settings › Usage and privacy matching docs/design/editor/Settings.dc.html:
 // weekly requests vs weekly limit, weekly spend vs spend cap with token breakdown, kept review percentage,
 // local playtest runs, person-only spend/call/automation caps, an editable model price table (usage.yaml),
 // and the four WHAT MAY LEAVE THIS COMPUTER switches enforced by the MCP server for every agent.

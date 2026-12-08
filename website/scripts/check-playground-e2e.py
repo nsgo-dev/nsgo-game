@@ -199,7 +199,7 @@ def main() -> int:
 
     dist_dir = pathlib.Path(args.dist)
     if not (dist_dir / "playground" / "slidegem" / "index.html").exists():
-        print(f"error: built site missing at {dist_dir}; run `bun run build` first", file=sys.stderr)
+        print(f"error: built site missing at {dist_dir}; run `bun run --cwd website build` first", file=sys.stderr)
         return 1
 
     server, port = start_static_server(dist_dir)

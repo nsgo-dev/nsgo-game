@@ -44,7 +44,7 @@ jobs:
             - Write the title as a Conventional Commit (such as `fix(input): ...`); a squash merge uses it as the commit message.
             - Run `gofmt -l`, `go tool nsgo test ./...` and `go tool nsgo check` from the repository root, and say in the description what you ran and which platforms you could not cover.
             - A change to `cmd/`, `internal/`, `pkg/`, the root `*.go`, `examples/` or `template/` adds a fragment under `changelog.d/` ([changelog.d/README.md](https://github.com/nsgo-dev/game/blob/main/changelog.d/README.md)), and a documentation change updates both `docs/en` and `docs/zh`.
-            - The layout and conventions are in [CONTRIBUTING.md](https://github.com/nsgo-dev/game/blob/main/CONTRIBUTING.md).
+            - The layout and conventions are in [CONTRIBUTING.md](https://github.com/nsgo-dev/game/blob/main/.github/CONTRIBUTING.md).
         run: |
           set -euo pipefail
           # The issues endpoint returns both issues and pull requests; pull requests carry a pull_request key. Read the author's oldest first and stop at the first earlier one of the same kind: a regular author is settled by the first page, where paging through everything cost about 30 requests per event for a maintainer whose association arrives as CONTRIBUTOR and helped exhaust the repository token's hourly API budget.

@@ -713,7 +713,7 @@ func localizedShading3D(ed *Editor, m Shading3D) string {
 }
 
 // viewport3DOverlay renders the 3D viewport HUD strictly with theme.Palette tokens (Dark & Light),
-// matching design/editor/Viewport3D.dc.html:
+// matching docs/design/editor/Viewport3D.dc.html:
 //   - Top-left: Persp/Ortho segmented control, Shading menu (Lit/Unlit/Wireframe), view name, Reset view, Camera/Env toggles, and the keycap help line below it.
 //   - Top-right: 88×88 circular orientation widget with clickable, keyboard-focusable axis buttons (+X/-X/+Y/-Y/+Z/-Z) and Orbit 15° left/right buttons.
 //   - Bottom-center: Local/Global space segmented control, Snap settings popover, and Focus button.

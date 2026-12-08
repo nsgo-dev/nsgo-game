@@ -20,8 +20,6 @@ on:
       - "tools/go.mod"
       - "tools/go.sum"
       - "go.work"
-      - "package.json"
-      - "bun.lock"
       - ".github/workflows/website.yml"
   # A pull request builds the site only when the site or its pages change. The site also reads the Go packages' doc comments (the API reference), the examples (the playground) and the templates' metadata; a change there is built when it reaches main, which the push trigger above covers (.agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md).
   pull_request:
@@ -29,8 +27,6 @@ on:
       - "website/**"
       - "docs/**"
       - "tools/gameapi/**"
-      - "package.json"
-      - "bun.lock"
       - ".github/workflows/website.yml"
   workflow_dispatch:
 
@@ -62,10 +58,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('website/bun.lock') }}
           restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --cwd website --frozen-lockfile
       # The playground's examples and the API reference's pages and api.json, which tools/gameapi generates, need Go.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -78,11 +74,11 @@ jobs:
             tools/go.sum
       # The playground runs each example's web build, which the site's build requires in CI (docs/en/playground.md).
       - name: Build the playground's examples
-        run: bun run playground
+        run: bun run --cwd website playground
       - name: Check generated template showcase entries
-        run: bun run check:showcase
+        run: bun run --cwd website check:showcase
       - name: Test
-        run: bun run test
+        run: bun run --cwd website test
       # The site's base path and origin: "/" on its custom domain, "/game/" on nsgo-dev.github.io until one is set. A pull request, which deploys nothing, builds for "/" on the domain in public/CNAME.
       - name: Configure Pages
         id: pages
@@ -112,7 +108,7 @@ jobs:
           SITE_UNRELEASED: "0"
         run: |
           set -euo pipefail
-          bun run build
+          bun run --cwd website build
           bun website/scripts/check-doc-imports.ts \
             --markdown website/dist/client/llms-full.txt \
             --module-dir "$SITE_CONTENT_DIR" \
@@ -131,7 +127,7 @@ jobs:
           root_base="${ROOT_BASE:-/}"
           export BASE_PATH="${root_base%/}/next/"
           export SITE_ROOT_BASE="$root_base"
-          bun run build
+          bun run --cwd website build
           bun website/scripts/check-doc-imports.ts \
             --markdown website/dist/client/llms-full.txt \
             --module-dir . \

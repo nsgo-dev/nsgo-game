@@ -13,7 +13,7 @@ import (
 )
 
 func TestNonGoTreesAreNestedModules(t *testing.T) {
-	for _, dir := range []string{"website", "design", "docs/screenshots"} {
+	for _, dir := range []string{"website", "docs/design", "docs/screenshots"} {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
 			t.Fatalf("%s must declare a nested module to stay out of the root module zip: %v", dir, err)
 		}
@@ -46,7 +46,7 @@ func TestRootModuleZipFitsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check the root module tree: %v", err)
 	}
-	for _, tree := range []string{"design", "website", "docs/screenshots"} {
+	for _, tree := range []string{"docs/design", "website", "docs/screenshots"} {
 		for _, name := range checked.Valid {
 			if strings.HasPrefix(name, tree+"/") {
 				t.Fatalf("%s: %s is in the root module zip even though %s declares its own go.mod", budgetPath, name, tree)

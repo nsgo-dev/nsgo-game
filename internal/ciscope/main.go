@@ -39,7 +39,6 @@ var fullPrefixes = []string{
 var lightPrefixes = []string{
 	".agents/notes/",
 	"changelog.d/",
-	"design/",
 	"docs/",
 }
 

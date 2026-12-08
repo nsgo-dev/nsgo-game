@@ -14,7 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// StripView renders the Play-mode "FRAME TIME · LAST 60 S" strip directly below the game view while Play mode is active or a running game is connected to the profiler, matching design/editor/PlayMode.dc.html. Pressing the strip's Profiler button opens the full Profiler panel.
+// StripView renders the Play-mode "FRAME TIME · LAST 60 S" strip directly below the game view while Play mode is active or a running game is connected to the profiler, matching docs/design/editor/PlayMode.dc.html. Pressing the strip's Profiler button opens the full Profiler panel.
 func StripView(cx *core.Scope, st *State, rev *core.Signal[uint64]) core.Node {
 	visible := core.NewMemo(cx, func() bool {
 		_ = rev.Get()

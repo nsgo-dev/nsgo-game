@@ -65,7 +65,7 @@ go tool nsgo check -target macos,windows,linux,android,web
 go tool nsgo test ./...
 ```
 
-在安装 Xcode 的 macOS 上再运行 `go tool nsgo check -target ios,ios_simulator`。若改动了文档或网站，再运行 `bun run test` 与 `bun run build`。
+在安装 Xcode 的 macOS 上再运行 `go tool nsgo check -target ios,ios_simulator`。若改动了文档或网站，再运行 `bun run --cwd website test` 与 `bun run --cwd website build`。
 
 ## 5. 合并并推送发布标签
 

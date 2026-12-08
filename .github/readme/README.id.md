@@ -167,7 +167,7 @@ game/
 ├─ library/             indeks library aset, plugin, dan template bersama
 ├─ skills/              package Agent Skills (bunx skills add nsgo-dev/game)
 ├─ docs/                dokumentasi situs dwibahasa (en/ dan zh/)
-├─ design/editor/       artboard desain editor yang diimplementasikan oleh pkg/editor
+├─ docs/design/editor/       artboard desain editor yang diimplementasikan oleh pkg/editor
 ├─ website/             situs resmi di https://nsgo.games (TanStack Start + React)
 ├─ benchmarks/          baseline benchmark dan anggaran ukuran package
 ├─ tools/               module tooling untuk kontributor (changelog, agenteval, gameschema, gameapi, pixelfxref)
@@ -184,6 +184,6 @@ Dukungan fitur dan cakupan pengujian CI berbeda untuk tiap target; lihat [Dukung
 
 ## Kontribusi & Lisensi
 
-Kontribusi sangat diterima; lihat [CONTRIBUTING.md](../../CONTRIBUTING.md) untuk perintah pengujian lokal, pemeriksaan lintas target, konvensi penulisan kode, dan panduan pull request.
+Kontribusi sangat diterima; lihat [CONTRIBUTING.md](../CONTRIBUTING.md) untuk perintah pengujian lokal, pemeriksaan lintas target, konvensi penulisan kode, dan panduan pull request.
 
 Dilisensikan di bawah [Lisensi Apache-2.0](../../LICENSE).

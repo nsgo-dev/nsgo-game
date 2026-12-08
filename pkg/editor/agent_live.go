@@ -25,7 +25,7 @@ var ErrAgentTouchingObject = errors.New("editor: object is currently being edite
 var ErrNoAgentTurn = errors.New("editor: no pending agent turn")
 
 // OverlayLegendKind identifies one toggleable row of the Spec viewport overlay legend
-// (design/editor/Spec.dc.html): Selection, Agent working, Added, Changed, Removed, Problem.
+// (docs/design/editor/Spec.dc.html): Selection, Agent working, Added, Changed, Removed, Problem.
 type OverlayLegendKind string
 
 const (
@@ -57,7 +57,7 @@ func (k OverlayLegendKind) Valid() bool {
 }
 
 // AgentState describes the agent's live state reflected in the editor header pill
-// (design/editor/Working.dc.html).
+// (docs/design/editor/Working.dc.html).
 type AgentState string
 
 const (

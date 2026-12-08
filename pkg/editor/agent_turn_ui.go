@@ -18,7 +18,7 @@ func RightPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.N
 
 // agentTurnSection renders the active, pending, stopped, kept, or reverted multi-file agent turn
 // (prompt bubble, progress steps + Stop control, completion message, summary card, and post-decision note)
-// matching design/editor/Main.dc.html using exclusively theme.Palette tokens.
+// matching docs/design/editor/Main.dc.html using exclusively theme.Palette tokens.
 func agentTurnSection(cx *core.Scope, ed *Editor, p theme.Palette, snap AgentTurnSnapshot) core.Node {
 	var thread []core.Node
 

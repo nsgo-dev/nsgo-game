@@ -167,7 +167,7 @@ game/
 ├─ library/             共享的资源、插件与模板库索引
 ├─ skills/              Agent Skills 包（bunx skills add nsgo-dev/game）
 ├─ docs/                双语站点文档（en/ 和 zh/）
-├─ design/editor/       pkg/editor 所实现的编辑器设计画板
+├─ docs/design/editor/       pkg/editor 所实现的编辑器设计画板
 ├─ website/             官网 https://nsgo.games（TanStack Start + React）
 ├─ benchmarks/          基准测试基线和包体积预算
 ├─ tools/               贡献者工具模块（changelog、agenteval、gameschema、gameapi、pixelfxref）
@@ -184,6 +184,6 @@ game/
 
 ## 贡献与许可证
 
-欢迎贡献。本地测试命令、跨目标检查、编码规范和 Pull Request 指南见 [CONTRIBUTING.md](../../CONTRIBUTING.md)。
+欢迎贡献。本地测试命令、跨目标检查、编码规范和 Pull Request 指南见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
 
 基于 [Apache-2.0 许可证](../../LICENSE)发布。

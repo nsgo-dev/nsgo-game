@@ -12,7 +12,7 @@ Fixes #
 - [ ] `go tool nsgo test ./...` passes from the repository root
 - [ ] `go tool nsgo check -target macos,windows,linux,android,web` passes from the repository root
 - [ ] `go tool nsgo check -target ios,ios_simulator` passes (if on macOS with Xcode)
-- [ ] `bun run build` passes (for `docs/` or `website/` changes)
+- [ ] `bun run --cwd website build` passes (for `docs/` or `website/` changes)
 - [ ] Both `docs/en/` and `docs/zh/` updated (when applicable)
 
 ## Screenshots
@@ -21,7 +21,7 @@ Fixes #
 
 ## Acceptance for every editor PR
 
-<!-- Complete this checklist for any PR touching `pkg/editor` (from `design/editor/Spec.dc.html`). -->
+<!-- Complete this checklist for any PR touching `pkg/editor` (from `docs/design/editor/Spec.dc.html`). -->
 
 - [ ] Real screenshots from `nsgotest` on macOS, before and after, beside the matching artboard.
 - [ ] Uses only the tokens in `pkg/editor/theme/theme.yaml` (`theme.Palette`), and every text pair is in the WCAG 2.2 contrast table.

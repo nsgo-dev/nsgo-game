@@ -1,6 +1,6 @@
 // Package theme is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package theme holds the NSGo editor's design tokens from design/editor/Spec.dc.html: the embedded YAML theme, the dark and light palettes, type, spacing, shape and motion constants, and the WCAG 2.2 contrast table every palette is measured against.
+// Package theme holds the NSGo editor's design tokens from docs/design/editor/Spec.dc.html: the embedded YAML theme, the dark and light palettes, type, spacing, shape and motion constants, and the WCAG 2.2 contrast table every palette is measured against.
 package theme
 
 import (
@@ -15,7 +15,7 @@ import (
 //go:embed theme.yaml
 var themeYAML []byte
 
-// Typography tokens from design/editor/Spec.dc.html ("Type, space, shape").
+// Typography tokens from docs/design/editor/Spec.dc.html ("Type, space, shape").
 const (
 	FontFamilySans = "Inter"
 	FontFamilyMono = "JetBrains Mono"
@@ -31,7 +31,7 @@ const (
 	FontCodeWeight    core.FontWeight = core.FontWeightNormal // 400
 )
 
-// Spacing scale tokens from design/editor/Spec.dc.html: 4, 8, 12, 16, 24 px only.
+// Spacing scale tokens from docs/design/editor/Spec.dc.html: 4, 8, 12, 16, 24 px only.
 const (
 	Space4  core.Points = 4
 	Space8  core.Points = 8
@@ -40,7 +40,7 @@ const (
 	Space24 core.Points = 24
 )
 
-// Corner radius tokens from design/editor/Spec.dc.html.
+// Corner radius tokens from docs/design/editor/Spec.dc.html.
 const (
 	RadiusControl core.Points = 6  // Controls, inputs, tree rows, pills
 	RadiusButton  core.Points = 8  // Buttons
@@ -48,7 +48,7 @@ const (
 	RadiusDialog  core.Points = 18 // Dialogs
 )
 
-// Height, border, and icon geometry tokens from design/editor/Spec.dc.html.
+// Height, border, and icon geometry tokens from docs/design/editor/Spec.dc.html.
 const (
 	RowHeight        core.Points = 28 // Rows and tool buttons
 	MinHitSize       core.Points = 28 // Minimum interactive hit area (28 x 28)
@@ -60,7 +60,7 @@ const (
 	IconStrokeWidth  float32     = 1.8
 )
 
-// Motion tokens from design/editor/Spec.dc.html ("Motion"). All durations drop to 0 under Env.ReduceMotion (see MotionDuration).
+// Motion tokens from docs/design/editor/Spec.dc.html ("Motion"). All durations drop to 0 under Env.ReduceMotion (see MotionDuration).
 const (
 	MotionHover      = 120 * time.Millisecond  // Hover and press transitions
 	MotionPanel      = 180 * time.Millisecond  // Panels, popovers, and toasts
@@ -119,7 +119,7 @@ type Role struct {
 	OnFill core.Color
 }
 
-// Palette holds every color token defined by design/editor/Spec.dc.html in either the Dark or Light appearance.
+// Palette holds every color token defined by docs/design/editor/Spec.dc.html in either the Dark or Light appearance.
 type Palette struct {
 	// Dark reports whether this palette is the dark appearance.
 	Dark bool
@@ -152,7 +152,7 @@ type Palette struct {
 	Removed Role // Deleted objects and problems/errors; solid.
 	Warning Role // Permission asks, waiting, warning toasts (with dedicated Fill and Edge).
 
-	// Surface interaction overlays and 3D viewport / axis tokens (design/editor/Viewport3D.dc.html).
+	// Surface interaction overlays and 3D viewport / axis tokens (docs/design/editor/Viewport3D.dc.html).
 	HoverOverlay     core.Color // Subtle hover wash over surfaces (`surfaceHover`).
 	ActiveOverlay    core.Color // Subtle pressed wash over surfaces (`surfacePressed`).
 	PrimaryHover     core.Color // Hover fill for solid TextPrimary buttons (`specPrimaryHover`).
@@ -187,7 +187,7 @@ func Core() *core.Theme {
 	return parsed.Clone()
 }
 
-// Dark returns the dark Spec token palette from design/editor/Spec.dc.html.
+// Dark returns the dark Spec token palette from docs/design/editor/Spec.dc.html.
 func Dark() Palette {
 	return darkPalette
 }
@@ -320,7 +320,7 @@ func (p ContrastPair) Ratio() float64 {
 	return ContrastRatio(p.Foreground, p.Background)
 }
 
-// ContrastTable returns every foreground/background and overlay contrast pair required by design/editor/Spec.dc.html for palette p (Dark or Light), with its WCAG 2.2 minimum threshold.
+// ContrastTable returns every foreground/background and overlay contrast pair required by docs/design/editor/Spec.dc.html for palette p (Dark or Light), with its WCAG 2.2 minimum threshold.
 func ContrastTable(p Palette) []ContrastPair {
 	return []ContrastPair{
 		// Core text levels on surfaces (Spec Contrast table).
@@ -383,7 +383,7 @@ func ContrastTable(p Palette) []ContrastPair {
 		{Name: "changed edge on viewport", Foreground: p.Changed.Edge, Background: p.Viewport, MinRatio: 3.0, Usage: "Changed dashed outline on viewport surround"},
 		{Name: "removed edge on viewport", Foreground: p.Removed.Edge, Background: p.Viewport, MinRatio: 3.0, Usage: "Removed/problem outline on viewport surround"},
 
-		// 3D viewport axis tokens from design/editor/Viewport3D.dc.html (WCAG 2.2 3:1).
+		// 3D viewport axis tokens from docs/design/editor/Viewport3D.dc.html (WCAG 2.2 3:1).
 		{Name: "3D axis X on viewport", Foreground: p.AxisX, Background: p.Viewport, MinRatio: 3.0, Usage: "3D X gizmo, axis widget, and transform X label"},
 		{Name: "3D axis Y on viewport", Foreground: p.AxisY, Background: p.Viewport, MinRatio: 3.0, Usage: "3D Y gizmo, axis widget, and transform Y label"},
 		{Name: "3D axis Z on viewport", Foreground: p.AxisZ, Background: p.Viewport, MinRatio: 3.0, Usage: "3D Z gizmo, axis widget, and transform Z label"},

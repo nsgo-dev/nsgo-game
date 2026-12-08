@@ -8,4 +8,4 @@ dependencies:
           - go.work
           - go.work.sum
           - '**/package.json'
-          - bun.lock
+          - '**/bun.lock'

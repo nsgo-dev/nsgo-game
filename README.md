@@ -168,8 +168,7 @@ game/
 ├─ examples/            playable sample games, the dedicated server and visual-novel samples, and the 9-chapter tutorial
 ├─ library/             shared asset, plugin and template library index
 ├─ skills/              Agent Skills package (bunx skills add nsgo-dev/game)
-├─ docs/                bilingual site documentation (en/ and zh/)
-├─ design/editor/       editor design artboards that pkg/editor implements
+├─ docs/                bilingual site documentation (en/ and zh/) and editor design artboards (docs/design/editor/)
 ├─ website/             official site at https://nsgo.games (TanStack Start + React)
 ├─ benchmarks/          bench baseline and package size budgets
 ├─ tools/               contributor tooling module (changelog, agenteval, gameschema, gameapi, pixelfxref)
@@ -186,6 +185,6 @@ Feature support and CI test coverage differ by target—see [Platform Support](d
 
 ## Contributing & License
 
-Contributions are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) for local test commands, cross-target checks, coding conventions and pull request guidelines.
+Contributions are welcome—see [CONTRIBUTING.md](.github/CONTRIBUTING.md) for local test commands, cross-target checks, coding conventions and pull request guidelines.
 
 Licensed under the [Apache-2.0 License](LICENSE).

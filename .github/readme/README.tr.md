@@ -167,7 +167,7 @@ game/
 ├─ library/             paylaşılan varlık, eklenti ve şablon kütüphanesi dizini
 ├─ skills/              Agent Skills paketi (bunx skills add nsgo-dev/game)
 ├─ docs/                iki dilli site belgeleri (en/ ve zh/)
-├─ design/editor/       pkg/editor'ün uyguladığı düzenleyici tasarım çizim tahtaları
+├─ docs/design/editor/       pkg/editor'ün uyguladığı düzenleyici tasarım çizim tahtaları
 ├─ website/             https://nsgo.games adresindeki resmi site (TanStack Start + React)
 ├─ benchmarks/          kıyaslama referans değerleri ve paket boyutu bütçeleri
 ├─ tools/               katkıda bulunanlar için araç modülü (changelog, agenteval, gameschema, gameapi, pixelfxref)
@@ -184,6 +184,6 @@ game/
 
 ## Katkı ve Lisans
 
-Katkılarınızı bekliyoruz; yerel test komutları, hedefler arası denetimler, kodlama kuralları ve pull request yönergeleri için [CONTRIBUTING.md](../../CONTRIBUTING.md) dosyasına bakın.
+Katkılarınızı bekliyoruz; yerel test komutları, hedefler arası denetimler, kodlama kuralları ve pull request yönergeleri için [CONTRIBUTING.md](../CONTRIBUTING.md) dosyasına bakın.
 
 [Apache-2.0 Lisansı](../../LICENSE) ile lisanslanmıştır.

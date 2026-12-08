@@ -10,7 +10,7 @@ export const AWESOME_URL = 'https://awesomensgo.dev/'
 export const TELEGRAM_URL = 'https://t.me/nsgo_dev'
 export const X_URL = 'https://x.com/suzukaze_haduki'
 export const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`
-export const CONTRIBUTING_URL = `${GITHUB_URL}/blob/main/CONTRIBUTING.md`
+export const CONTRIBUTING_URL = `${GITHUB_URL}/blob/main/.github/CONTRIBUTING.md`
 export const CHANGELOG_URL = `${GITHUB_URL}/blob/main/CHANGELOG.md`
 export const SHOWCASE_SUBMIT_URL = `${GITHUB_URL}/issues/new?template=showcase_submission.yml`
 // The build's docs for language models (plugins/llms.ts), below the site's base path: an index of the English pages and every page in full.

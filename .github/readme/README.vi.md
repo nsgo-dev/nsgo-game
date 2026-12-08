@@ -167,7 +167,7 @@ game/
 ├─ library/             chỉ mục thư viện asset, plugin và template dùng chung
 ├─ skills/              package Agent Skills (bunx skills add nsgo-dev/game)
 ├─ docs/                tài liệu trang web song ngữ (en/ và zh/)
-├─ design/editor/       artboard thiết kế editor mà pkg/editor hiện thực
+├─ docs/design/editor/       artboard thiết kế editor mà pkg/editor hiện thực
 ├─ website/             trang chính thức tại https://nsgo.games (TanStack Start + React)
 ├─ benchmarks/          baseline benchmark và ngân sách kích thước package
 ├─ tools/               module công cụ cho người đóng góp (changelog, agenteval, gameschema, gameapi, pixelfxref)
@@ -184,6 +184,6 @@ Mức hỗ trợ tính năng và độ phủ kiểm thử CI khác nhau tùy n�
 
 ## Đóng góp & Giấy phép
 
-Mọi đóng góp đều được hoan nghênh; xem [CONTRIBUTING.md](../../CONTRIBUTING.md) để biết lệnh test cục bộ, kiểm tra đa nền tảng, quy ước viết code và hướng dẫn tạo pull request.
+Mọi đóng góp đều được hoan nghênh; xem [CONTRIBUTING.md](../CONTRIBUTING.md) để biết lệnh test cục bộ, kiểm tra đa nền tảng, quy ước viết code và hướng dẫn tạo pull request.
 
 Phát hành theo [Giấy phép Apache-2.0](../../LICENSE).

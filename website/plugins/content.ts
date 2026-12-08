@@ -539,7 +539,7 @@ async function loadPlaygroundModule(ctx: Context): Promise<string> {
     examples.push({ id, files, built: wasm > 0, wasm })
   }
   if (missing.length) {
-    const reason = `no web build of ${missing.join(', ')} in public/${PLAYGROUND_BUILDS}/; run bun run playground`
+    const reason = `no web build of ${missing.join(', ')} in public/${PLAYGROUND_BUILDS}/; run bun run --cwd website playground`
     if (process.env.CI) throw new Error(`playground: ${reason}`)
     console.warn(`[playground] ${reason}`)
   }

@@ -167,7 +167,7 @@ game/
 ├─ library/             공유 에셋, 플러그인, 템플릿 라이브러리 인덱스
 ├─ skills/              Agent Skills 패키지 (bunx skills add nsgo-dev/game)
 ├─ docs/                이중 언어 사이트 문서 (en/ 및 zh/)
-├─ design/editor/       pkg/editor가 구현하는 에디터 디자인 아트보드
+├─ docs/design/editor/       pkg/editor가 구현하는 에디터 디자인 아트보드
 ├─ website/             공식 사이트 https://nsgo.games (TanStack Start + React)
 ├─ benchmarks/          벤치마크 기준선과 패키지 크기 예산
 ├─ tools/               기여자용 도구 모듈 (changelog, agenteval, gameschema, gameapi, pixelfxref)
@@ -184,6 +184,6 @@ game/
 
 ## 기여 & 라이선스
 
-기여를 환영합니다. 로컬 테스트 명령, 크로스 타깃 검사, 코딩 규칙, 풀 리퀘스트 가이드라인은 [CONTRIBUTING.md](../../CONTRIBUTING.md)를 참고하세요.
+기여를 환영합니다. 로컬 테스트 명령, 크로스 타깃 검사, 코딩 규칙, 풀 리퀘스트 가이드라인은 [CONTRIBUTING.md](../CONTRIBUTING.md)를 참고하세요.
 
 [Apache-2.0 라이선스](../../LICENSE)로 배포됩니다.

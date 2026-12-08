@@ -278,7 +278,9 @@ jobs:
             git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE"
             export AGENT_NOTE_ARCHIVE_BASE_REF="$BASE"
           fi
-          bun run verify-notes
+          bun .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-tree.ts
+          bun .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-format.ts
+          bun .agents/skills/write-notes-like-deepseek/scripts/verify-archived-agent-notes.ts
       # The checkout of a pull request is its merge commit, whose first parent is the base branch, so HEAD^1..HEAD is exactly what the pull request changes.
       - name: Check the changed files for whitespace errors
         if: needs.scope.outputs.full != 'true' && github.event_name == 'pull_request'

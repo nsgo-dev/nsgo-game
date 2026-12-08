@@ -30,7 +30,7 @@ import (
 var errFirstRunPlaytestUnsupported = errors.New("editor: headless playtest requires desktop")
 
 // FirstRunStage identifies the active stage of the Start with AI first-run journey
-// (design/editor/FirstRun.dc.html).
+// (docs/design/editor/FirstRun.dc.html).
 type FirstRunStage int
 
 const (

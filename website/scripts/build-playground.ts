@@ -1,7 +1,7 @@
 // Builds each playground example for NSGo's web target and copies the site it writes into public/play/<id>/, which Vite serves in development and copies into the build. It needs Go and the version of the nsgo tool the examples require, as `go tool nsgo build` does. With example IDs as arguments it builds only those.
 //
-//   bun run playground            # every example
-//   bun run playground caverun    # one
+//   bun run --cwd website playground            # every example
+//   bun run --cwd website playground caverun    # one
 
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
