@@ -1,3 +1,0 @@
-### Added
-
-- `pkg/scenemodel`, `pkg/cutscene`, `pkg/tooling/assetcheck`: 3D cutscene tracks (`ik`, `aim`, `copy`, `parent`, `animation`, `splineik`, `spring`, `stretch`, `driver`, `camera`, `activation`, `actor`, `control` and custom tracks) now resolve glTF model node paths `<objectID>/<nodeName>` and `<objectID>/#<nodeIndex>` by default via `scenemodel.Built.Node` so joints inside skinned glTF models can be posed directly without a custom `Scene3DTarget.Node` callback, and `game check` validates model node paths (including parent chains, cycles and uniform scale) while reporting unknown nodes with their path and nearest existing names (#3598).

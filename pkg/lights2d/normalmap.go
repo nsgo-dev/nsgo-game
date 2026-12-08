@@ -557,11 +557,11 @@ type NormalSprite struct {
 	gpuCache gpuNormalSpriteCache
 	gpuBufs  normalShaderUniformBufs
 
-	decodedNormalSrc   *image.NRGBA
-	decodedNormalRect  image.Rectangle
-	decodedDiffRect    image.Rectangle
-	decodedNormals     []float64
-	decodedNormalsOk   bool
+	decodedNormalSrc  *image.NRGBA
+	decodedNormalRect image.Rectangle
+	decodedDiffRect   image.Rectangle
+	decodedNormals    []float64
+	decodedNormalsOk  bool
 }
 
 // NewNormalSprite returns a NormalSprite with a default LightZ of 32.

@@ -1,5 +1,0 @@
-### Added
-
-- `pkg/scene3d`: `Projection.Region` (a normalized `ProjectionRegion`, top-left origin, zero value the full frame) renders one rectangle of the full frame with the same pixels the full frame has there; `Projection.FullMatrix`, `Camera.FullProjMatrix` and `Camera.FullViewProj` give the matrices without the region, `ProjectionRegion.Validate` rejects non-finite, out-of-range and empty regions, and `Projection.Lerp` blends regions with the zero value as the full frame (#3280).
-- `pkg/scenemodel`: `RenderImageOptions.Region` renders only a pixel rectangle of the `Width x Height` frame into an image of the region's size, matching the same rectangle of the full render, so a detail can be checked at final resolution and a large still can be split into seamless tiles (#3280).
-- `pkg/render3d`: `Queue.BuildWithLODViewProj` culls with one view-projection matrix and picks LOD levels with another; `scenemodel.Renderer` passes the camera's full-frame matrix, and `FitCascadesFromCamera` fits cascades to `Camera.FullProjMatrix`, so a projection region draws the same LOD levels and shadow cascades as the full frame (#3280).

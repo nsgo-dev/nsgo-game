@@ -1,4 +1,0 @@
-### Added
-
-- `pkg/render3d`: `SimplifyMesh` and `SimplifySkinnedMesh` simplify triangle meshes with deterministic Garland-Heckbert quadric error metric edge collapse (`SimplifyOptions.Ratio`, `TargetTriangles`, `MaxError`), preserving UV/normal/tangent seams, open borders, winding orientation, interpolated attributes, regenerated tangents, and surviving skin weights (#3211).
-- `pkg/importsettings` / `pkg/scenemodel`: `model.lods[].ratio` (in `(0, 1)`, disallowed on `lods[0]`, strictly decreasing across generated levels, incompatible with `model`/`node`/`mesh`) and `model.lods[].maxError` in `*.import.yaml` (and `import.v1.json`/`import.v2.json`) generate coarser LOD meshes from LOD 0 at build time, attach them to `DrawItem.LODs` and `occluder: { mode: model }` (using the coarsest generated level), and cache simplified meshes inside `scenemodel.Assets` across repeated builds (#3211).

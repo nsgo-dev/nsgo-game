@@ -646,10 +646,10 @@ func allBaked(baked map[rune]bool, letters string) bool {
 }
 
 type kernPairCandidate struct {
-	aPos, cPos     int32
-	leftIdx        sfnt.GlyphIndex
-	rightIdx       sfnt.GlyphIndex
-	first, second  rune
+	aPos, cPos    int32
+	leftIdx       sfnt.GlyphIndex
+	rightIdx      sfnt.GlyphIndex
+	first, second rune
 }
 
 // extractFormat0KernPairs scans a raw OpenType/TrueType SFNT font's format-0

@@ -178,7 +178,7 @@ game/
 
 | `game` | Go | NSGo | Target di build |
 | --- | --- | --- | --- |
-| `v0.1.0` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matrice delle funzionalità](../../docs/en/platforms.md)) |
+| `v0.4.0` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matrice delle funzionalità](../../docs/en/platforms.md)) |
 
 Il supporto delle funzionalità e la copertura dei test in CI variano a seconda del target: la matrice per funzionalità, i target sperimentali (HarmonyOS, tvOS, watchOS e mini programmi) e i link alle lacune upstream sono in [Supporto delle piattaforme](../../docs/en/platforms.md) ([中文](../../docs/zh/platforms.md)). Le console (Nintendo Switch, PlayStation e Xbox) sono fuori dall'ambito del progetto: i loro SDK sono soggetti a NDA e richiedono toolchain C, mentre NSGo e questo repository sono in Go puro senza C scritto a mano. Per firma, notarizzazione, pacchettizzazione per gli store e `nsgo check` multi-target vedi [Build e pubblicazione](../../docs/en/shipping.md).
 

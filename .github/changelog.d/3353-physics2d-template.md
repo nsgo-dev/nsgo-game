@@ -1,3 +1,0 @@
-### Added
-
-- `game new -template physics2d` and `nsgo init -template github.com/nsgo-dev/game/template/physics2d` create Topple Yard, a 2D physics puzzle on a landscape stage: drag back a slingshot to launch a ball at stacks of wood, stone and glass that break by impact speed, snap ropes and hinges with break forces, and clear every target, with a dotted trajectory preview from the world's gravity, twelve levels in two packs and the materials in versioned YAML, stars by launches, saved progress, a playtest bot that checks every level can be won, and play with touch, the mouse, the keyboard and a game controller (#3353).

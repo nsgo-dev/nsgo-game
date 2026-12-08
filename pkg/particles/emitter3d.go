@@ -1485,333 +1485,333 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 		}
 	} else {
 		for i := 0; i < n; {
-		a := age[i] + dtSec
-		if a >= life[i] {
-			// Detach trail cleanly into fadingTrails.
-			if hasTrails && i < len(e.particleTrails) {
-				if tr := e.particleTrails[i]; tr != nil {
-					tr.update(dtSec, trailLifeSec)
-					if len(tr.points) >= 2 {
-						e.fadingTrails = append(e.fadingTrails, tr)
-					} else {
-						e.releaseTrail3D(tr)
-					}
-					e.particleTrails[i] = nil
-				}
-			}
-			var deadPos, deadVel math3d.Vec3
-			if hasSubs {
-				deadPos = e.particleWorldPosAt(i, localMat, hasLocalRot)
-				deadVel = e.particleWorldVelAt(i, localMat, hasLocalRot)
-			}
-			n--
-			e.swapRemoveAt(i, n, constCount)
-			e.count = n
-			if budget != nil && budget.total > 0 {
-				budget.total--
-			}
-			if hasSubs {
-				e.triggerSubEmitters3D(SubEmitterAtEnd, deadPos, deadVel, budget)
-			}
-			continue
-		}
-		age[i] = a
-
-		t := clamp01(a * invLife[i])
-		v := vel[i]
-		p := pos[i]
-		prevP := p
-
-		if hasGravity {
-			v.X += gx
-			v.Y += gy
-			v.Z += gz
-		}
-
-		if hasRadial || hasTangential {
-			off := p.Sub(curveOrigin)
-			if hasRadial {
-				if rDir, ok := unitVec3(off); ok {
-					ra := e.RadialAccel.At(t)
-					if !isBadFloat(ra) {
-						s := ra * dtSec
-						v.X += rDir.X * s
-						v.Y += rDir.Y * s
-						v.Z += rDir.Z * s
+			a := age[i] + dtSec
+			if a >= life[i] {
+				// Detach trail cleanly into fadingTrails.
+				if hasTrails && i < len(e.particleTrails) {
+					if tr := e.particleTrails[i]; tr != nil {
+						tr.update(dtSec, trailLifeSec)
+						if len(tr.points) >= 2 {
+							e.fadingTrails = append(e.fadingTrails, tr)
+						} else {
+							e.releaseTrail3D(tr)
+						}
+						e.particleTrails[i] = nil
 					}
 				}
-			}
-			if hasTangential {
-				perp := off.Sub(curveAxis.Scale(off.Dot(curveAxis)))
-				if tDir, ok := unitVec3(curveAxis.Cross(perp)); ok {
-					ta := e.TangentialAccel.At(t)
-					if !isBadFloat(ta) {
-						s := ta * dtSec
-						v.X += tDir.X * s
-						v.Y += tDir.Y * s
-						v.Z += tDir.Z * s
-					}
-				}
-			}
-		}
-
-		if hasAttractors || hasTurbulence {
-			wp := p
-			if isLocal {
-				wp = e.particleWorldPosAt(i, localMat, hasLocalRot)
-			}
-			var extAcc math3d.Vec3
-			if hasAttractors {
-				for ai := range e.Attractors {
-					extAcc = extAcc.Add(e.Attractors[ai].accel(wp))
-				}
-			}
-			if hasTurbulence {
-				extAcc = extAcc.Add(e.Turbulence.accel(wp, e.simTime, e.Seed))
-			}
-			if isLocal && hasLocalRot {
-				extAcc = invLocalMat.MulVec3(extAcc)
-			}
-			if extAcc.IsFinite() {
-				v.X += extAcc.X * dtSec
-				v.Y += extAcc.Y * dtSec
-				v.Z += extAcc.Z * dtSec
-			}
-		}
-
-		if hasDrag {
-			v.X *= damp
-			v.Y *= damp
-			v.Z *= damp
-		}
-
-		if hasDamping {
-			dVal := e.Damping.At(t)
-			if dVal > 0 && !isBadFloat(dVal) {
-				spdSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
-				if spdSq > 0 && !isBadFloat(spdSq) {
-					spd := float32(math.Sqrt(float64(spdSq)))
-					newSpd := spd - dVal*dtSec
-					if newSpd <= 0 {
-						v = math3d.Vec3{}
-					} else {
-						scale := newSpd / spd
-						v.X *= scale
-						v.Y *= scale
-						v.Z *= scale
-					}
-				}
-			}
-		}
-
-		p.X += v.X * dtSec
-		p.Y += v.Y * dtSec
-		p.Z += v.Z * dtSec
-
-		if hasOrbit {
-			omega := e.OrbitVelocity.At(t)
-			angle := omega * dtSec
-			if angle != 0 && !isBadFloat(angle) {
-				off := p.Sub(curveOrigin)
-				along := curveAxis.Scale(off.Dot(curveAxis))
-				perp := off.Sub(along)
-				if perp.LenSq() > degenerateVec3LenSq {
-					sn, cs := math.Sincos(float64(angle))
-					axP := curveAxis.Cross(perp)
-					rotPerp := perp.Scale(float32(cs)).Add(axP.Scale(float32(sn)))
-					p = curveOrigin.Add(along).Add(rotPerp)
-				}
-			}
-		}
-
-		vel[i] = v
-		pos[i] = p
-
-		if hasColliders {
-			wPrev := prevP
-			wCur := p
-			if isLocal {
-				wPrev = e.localPointToWorldAt(i, prevP, localMat, hasLocalRot)
-				wCur = e.localPointToWorldAt(i, p, localMat, hasLocalRot)
-			}
-			hitAny := false
-			bestDistSq := float32(math.MaxFloat32)
-			var bestPos, bestNorm math3d.Vec3
-			var bestCol *Collider3D
-			for ci := range e.Colliders {
-				h, hp, hn := e.Colliders[ci].resolve(wPrev, wCur, collRadius)
-				if !h {
-					continue
-				}
-				dSq := hp.Sub(wPrev).LenSq()
-				if !hitAny || dSq < bestDistSq {
-					hitAny = true
-					bestDistSq = dSq
-					bestPos = hp
-					bestNorm = hn
-					bestCol = &e.Colliders[ci]
-				}
-			}
-			if hitAny {
-				var hitWorldVel math3d.Vec3
+				var deadPos, deadVel math3d.Vec3
 				if hasSubs {
-					hitWorldVel = e.particleWorldVelAt(i, localMat, hasLocalRot)
+					deadPos = e.particleWorldPosAt(i, localMat, hasLocalRot)
+					deadVel = e.particleWorldVelAt(i, localMat, hasLocalRot)
 				}
-				if bestCol.Kill {
-					if hasTrails && i < len(e.particleTrails) {
-						if tr := e.particleTrails[i]; tr != nil {
-							tr.update(dtSec, trailLifeSec)
-							if len(tr.points) >= 2 {
-								e.fadingTrails = append(e.fadingTrails, tr)
-							} else {
-								e.releaseTrail3D(tr)
-							}
-							e.particleTrails[i] = nil
+				n--
+				e.swapRemoveAt(i, n, constCount)
+				e.count = n
+				if budget != nil && budget.total > 0 {
+					budget.total--
+				}
+				if hasSubs {
+					e.triggerSubEmitters3D(SubEmitterAtEnd, deadPos, deadVel, budget)
+				}
+				continue
+			}
+			age[i] = a
+
+			t := clamp01(a * invLife[i])
+			v := vel[i]
+			p := pos[i]
+			prevP := p
+
+			if hasGravity {
+				v.X += gx
+				v.Y += gy
+				v.Z += gz
+			}
+
+			if hasRadial || hasTangential {
+				off := p.Sub(curveOrigin)
+				if hasRadial {
+					if rDir, ok := unitVec3(off); ok {
+						ra := e.RadialAccel.At(t)
+						if !isBadFloat(ra) {
+							s := ra * dtSec
+							v.X += rDir.X * s
+							v.Y += rDir.Y * s
+							v.Z += rDir.Z * s
 						}
 					}
-					n--
-					e.swapRemoveAt(i, n, constCount)
-					e.count = n
-					if budget != nil && budget.total > 0 {
-						budget.total--
+				}
+				if hasTangential {
+					perp := off.Sub(curveAxis.Scale(off.Dot(curveAxis)))
+					if tDir, ok := unitVec3(curveAxis.Cross(perp)); ok {
+						ta := e.TangentialAccel.At(t)
+						if !isBadFloat(ta) {
+							s := ta * dtSec
+							v.X += tDir.X * s
+							v.Y += tDir.Y * s
+							v.Z += tDir.Z * s
+						}
+					}
+				}
+			}
+
+			if hasAttractors || hasTurbulence {
+				wp := p
+				if isLocal {
+					wp = e.particleWorldPosAt(i, localMat, hasLocalRot)
+				}
+				var extAcc math3d.Vec3
+				if hasAttractors {
+					for ai := range e.Attractors {
+						extAcc = extAcc.Add(e.Attractors[ai].accel(wp))
+					}
+				}
+				if hasTurbulence {
+					extAcc = extAcc.Add(e.Turbulence.accel(wp, e.simTime, e.Seed))
+				}
+				if isLocal && hasLocalRot {
+					extAcc = invLocalMat.MulVec3(extAcc)
+				}
+				if extAcc.IsFinite() {
+					v.X += extAcc.X * dtSec
+					v.Y += extAcc.Y * dtSec
+					v.Z += extAcc.Z * dtSec
+				}
+			}
+
+			if hasDrag {
+				v.X *= damp
+				v.Y *= damp
+				v.Z *= damp
+			}
+
+			if hasDamping {
+				dVal := e.Damping.At(t)
+				if dVal > 0 && !isBadFloat(dVal) {
+					spdSq := v.X*v.X + v.Y*v.Y + v.Z*v.Z
+					if spdSq > 0 && !isBadFloat(spdSq) {
+						spd := float32(math.Sqrt(float64(spdSq)))
+						newSpd := spd - dVal*dtSec
+						if newSpd <= 0 {
+							v = math3d.Vec3{}
+						} else {
+							scale := newSpd / spd
+							v.X *= scale
+							v.Y *= scale
+							v.Z *= scale
+						}
+					}
+				}
+			}
+
+			p.X += v.X * dtSec
+			p.Y += v.Y * dtSec
+			p.Z += v.Z * dtSec
+
+			if hasOrbit {
+				omega := e.OrbitVelocity.At(t)
+				angle := omega * dtSec
+				if angle != 0 && !isBadFloat(angle) {
+					off := p.Sub(curveOrigin)
+					along := curveAxis.Scale(off.Dot(curveAxis))
+					perp := off.Sub(along)
+					if perp.LenSq() > degenerateVec3LenSq {
+						sn, cs := math.Sincos(float64(angle))
+						axP := curveAxis.Cross(perp)
+						rotPerp := perp.Scale(float32(cs)).Add(axP.Scale(float32(sn)))
+						p = curveOrigin.Add(along).Add(rotPerp)
+					}
+				}
+			}
+
+			vel[i] = v
+			pos[i] = p
+
+			if hasColliders {
+				wPrev := prevP
+				wCur := p
+				if isLocal {
+					wPrev = e.localPointToWorldAt(i, prevP, localMat, hasLocalRot)
+					wCur = e.localPointToWorldAt(i, p, localMat, hasLocalRot)
+				}
+				hitAny := false
+				bestDistSq := float32(math.MaxFloat32)
+				var bestPos, bestNorm math3d.Vec3
+				var bestCol *Collider3D
+				for ci := range e.Colliders {
+					h, hp, hn := e.Colliders[ci].resolve(wPrev, wCur, collRadius)
+					if !h {
+						continue
+					}
+					dSq := hp.Sub(wPrev).LenSq()
+					if !hitAny || dSq < bestDistSq {
+						hitAny = true
+						bestDistSq = dSq
+						bestPos = hp
+						bestNorm = hn
+						bestCol = &e.Colliders[ci]
+					}
+				}
+				if hitAny {
+					var hitWorldVel math3d.Vec3
+					if hasSubs {
+						hitWorldVel = e.particleWorldVelAt(i, localMat, hasLocalRot)
+					}
+					if bestCol.Kill {
+						if hasTrails && i < len(e.particleTrails) {
+							if tr := e.particleTrails[i]; tr != nil {
+								tr.update(dtSec, trailLifeSec)
+								if len(tr.points) >= 2 {
+									e.fadingTrails = append(e.fadingTrails, tr)
+								} else {
+									e.releaseTrail3D(tr)
+								}
+								e.particleTrails[i] = nil
+							}
+						}
+						n--
+						e.swapRemoveAt(i, n, constCount)
+						e.count = n
+						if budget != nil && budget.total > 0 {
+							budget.total--
+						}
+						if hasSubs {
+							e.triggerSubEmitters3D(SubEmitterAtCollision, bestPos, hitWorldVel, budget)
+							e.triggerSubEmitters3D(SubEmitterAtEnd, bestPos, hitWorldVel, budget)
+						}
+						continue
+					}
+
+					// Resolve position and velocity bounce + friction.
+					ln := bestNorm
+					if isLocal {
+						pos[i] = e.worldPointToLocalAt(i, bestPos, invLocalMat, hasLocalRot)
+						if hasLocalRot {
+							ln = invLocalMat.MulVec3(bestNorm)
+						}
+					} else {
+						pos[i] = bestPos
+					}
+					vn := v.Dot(ln)
+					if vn < 0 {
+						rest := bestCol.Bounce
+						if isBadFloat(rest) || rest < 0 {
+							rest = 0
+						}
+						fric := clamp01(bestCol.Friction)
+						if isBadFloat(bestCol.Friction) {
+							fric = 0
+						}
+						vTan := v.Sub(ln.Scale(vn)).Scale(1 - fric)
+						v = vTan.Add(ln.Scale(-vn * rest))
+						vel[i] = v
 					}
 					if hasSubs {
-						e.triggerSubEmitters3D(SubEmitterAtCollision, bestPos, hitWorldVel, budget)
-						e.triggerSubEmitters3D(SubEmitterAtEnd, bestPos, hitWorldVel, budget)
-					}
-					continue
-				}
-
-				// Resolve position and velocity bounce + friction.
-				ln := bestNorm
-				if isLocal {
-					pos[i] = e.worldPointToLocalAt(i, bestPos, invLocalMat, hasLocalRot)
-					if hasLocalRot {
-						ln = invLocalMat.MulVec3(bestNorm)
-					}
-				} else {
-					pos[i] = bestPos
-				}
-				vn := v.Dot(ln)
-				if vn < 0 {
-					rest := bestCol.Bounce
-					if isBadFloat(rest) || rest < 0 {
-						rest = 0
-					}
-					fric := clamp01(bestCol.Friction)
-					if isBadFloat(bestCol.Friction) {
-						fric = 0
-					}
-					vTan := v.Sub(ln.Scale(vn)).Scale(1 - fric)
-					v = vTan.Add(ln.Scale(-vn * rest))
-					vel[i] = v
-				}
-				if hasSubs {
-					wVelAfter := e.particleWorldVelAt(i, localMat, hasLocalRot)
-					e.triggerSubEmitters3D(SubEmitterAtCollision, bestPos, wVelAfter, budget)
-				}
-			}
-		}
-
-		if hasSizeCurve {
-			size[i] = baseSize[i] * e.SizeCurve.At(t)
-		} else {
-			size[i] = baseSize[i]
-		}
-
-		al := float32(1)
-		if hasAlphaCurve {
-			al = e.AlphaCurve.At(t)
-		}
-		c := baseColor
-		if hasColorCurve {
-			c = e.ColorCurve.At(t)
-			al *= float32(c&0xff) / 255
-		} else {
-			al *= baseColorAlpha
-		}
-		if reduceFlashes {
-			c = flashcolor.DesaturateRed(c)
-			al = min(al, ReducedFlashAlpha)
-		}
-		col[i] = c
-		alpha[i] = clamp01(al)
-
-		r := initRot[i] + rotSpeed[i]*a
-		if hasRotCurve {
-			r += e.RotationCurve.At(t)
-		}
-		rot[i] = r
-
-		if hasOrientTrack {
-			if alignVel {
-				if vDir, ok := unitVec3(vel[i]); ok {
-					q := quatFromToUp(vDir)
-					if r != 0 {
-						q = math3d.QuatFromAxisAngle(vDir, r).Mul(q)
-					}
-					orient[i] = q.Norm()
-				}
-			} else if av := angVel[i]; av != (math3d.Vec3{}) {
-				if axis, ok := unitVec3(av); ok {
-					ang := av.Len() * dtSec
-					if !isBadFloat(ang) {
-						orient[i] = math3d.QuatFromAxisAngle(axis, ang).Mul(orient[i]).Norm()
+						wVelAfter := e.particleWorldVelAt(i, localMat, hasLocalRot)
+						e.triggerSubEmitters3D(SubEmitterAtCollision, bestPos, wVelAfter, budget)
 					}
 				}
 			}
-		}
 
-		if hasFlipbook {
-			frameIdx[i] = int32(e.Flipbook.FrameIndex(a, t, int(frameStart[i])))
-		}
-
-		if hasTrails && e.Trail != nil {
-			tr := e.particleTrails[i]
-			wp := e.particleWorldPosAt(i, localMat, hasLocalRot)
-			if tr == nil {
-				tr = e.acquireTrail3D(trailMaxPts)
-				tr.addPoint(e.localPointToWorldAt(i, prevP, localMat, hasLocalRot), trailMaxPts, trailMinDist)
-				e.particleTrails[i] = tr
+			if hasSizeCurve {
+				size[i] = baseSize[i] * e.SizeCurve.At(t)
+			} else {
+				size[i] = baseSize[i]
 			}
-			tr.update(dtSec, trailLifeSec)
-			tr.addPoint(wp, trailMaxPts, trailMinDist)
-		}
 
-		if constCount > 0 {
-			wp := e.particleWorldPosAt(i, localMat, hasLocalRot)
-			wv := e.particleWorldVelAt(i, localMat, hasLocalRot)
-			k := 0
-			base := i * e.constSubStride
-			for ri := range e.SubEmitters {
-				rule := e.SubEmitters[ri]
-				if rule.Mode != SubEmitterConstant {
-					continue
-				}
-				acc := e.subAcc[base+k] + rule.frequency()*dtSec
-				if acc >= 1 {
-					ticks := int(acc)
-					acc -= float32(ticks)
-					// Cap per-step ticks to avoid huge bursts on large dt.
-					if ticks > 16 {
-						ticks = 16
-					}
-					amt := rule.amount()
-					if amt > math.MaxInt/ticks {
-						amt = math.MaxInt
-					} else {
-						amt *= ticks
-					}
-					e.triggerOneSubEmitter3D(ri, rule, amt, wp, wv, budget)
-				}
-				e.subAcc[base+k] = acc
-				k++
+			al := float32(1)
+			if hasAlphaCurve {
+				al = e.AlphaCurve.At(t)
 			}
-		}
+			c := baseColor
+			if hasColorCurve {
+				c = e.ColorCurve.At(t)
+				al *= float32(c&0xff) / 255
+			} else {
+				al *= baseColorAlpha
+			}
+			if reduceFlashes {
+				c = flashcolor.DesaturateRed(c)
+				al = min(al, ReducedFlashAlpha)
+			}
+			col[i] = c
+			alpha[i] = clamp01(al)
 
-		i++
-	}
-	e.count = n
+			r := initRot[i] + rotSpeed[i]*a
+			if hasRotCurve {
+				r += e.RotationCurve.At(t)
+			}
+			rot[i] = r
+
+			if hasOrientTrack {
+				if alignVel {
+					if vDir, ok := unitVec3(vel[i]); ok {
+						q := quatFromToUp(vDir)
+						if r != 0 {
+							q = math3d.QuatFromAxisAngle(vDir, r).Mul(q)
+						}
+						orient[i] = q.Norm()
+					}
+				} else if av := angVel[i]; av != (math3d.Vec3{}) {
+					if axis, ok := unitVec3(av); ok {
+						ang := av.Len() * dtSec
+						if !isBadFloat(ang) {
+							orient[i] = math3d.QuatFromAxisAngle(axis, ang).Mul(orient[i]).Norm()
+						}
+					}
+				}
+			}
+
+			if hasFlipbook {
+				frameIdx[i] = int32(e.Flipbook.FrameIndex(a, t, int(frameStart[i])))
+			}
+
+			if hasTrails && e.Trail != nil {
+				tr := e.particleTrails[i]
+				wp := e.particleWorldPosAt(i, localMat, hasLocalRot)
+				if tr == nil {
+					tr = e.acquireTrail3D(trailMaxPts)
+					tr.addPoint(e.localPointToWorldAt(i, prevP, localMat, hasLocalRot), trailMaxPts, trailMinDist)
+					e.particleTrails[i] = tr
+				}
+				tr.update(dtSec, trailLifeSec)
+				tr.addPoint(wp, trailMaxPts, trailMinDist)
+			}
+
+			if constCount > 0 {
+				wp := e.particleWorldPosAt(i, localMat, hasLocalRot)
+				wv := e.particleWorldVelAt(i, localMat, hasLocalRot)
+				k := 0
+				base := i * e.constSubStride
+				for ri := range e.SubEmitters {
+					rule := e.SubEmitters[ri]
+					if rule.Mode != SubEmitterConstant {
+						continue
+					}
+					acc := e.subAcc[base+k] + rule.frequency()*dtSec
+					if acc >= 1 {
+						ticks := int(acc)
+						acc -= float32(ticks)
+						// Cap per-step ticks to avoid huge bursts on large dt.
+						if ticks > 16 {
+							ticks = 16
+						}
+						amt := rule.amount()
+						if amt > math.MaxInt/ticks {
+							amt = math.MaxInt
+						} else {
+							amt *= ticks
+						}
+						e.triggerOneSubEmitter3D(ri, rule, amt, wp, wv, budget)
+					}
+					e.subAcc[base+k] = acc
+					k++
+				}
+			}
+
+			i++
+		}
+		e.count = n
 	}
 
 	if emit && e.Rate > 0 && !isBadFloat(e.Rate) {

@@ -58,8 +58,8 @@ func releaseFlowBuildScratch(sc *flowBuildScratch) {
 }
 
 type fieldNode struct {
-	id   int32
-	key  uint32 // math.Float32bits(cost), order-preserving for non-negative float32
+	id  int32
+	key uint32 // math.Float32bits(cost), order-preserving for non-negative float32
 }
 
 // fieldRadixHeap is a zero-allocation monotone priority queue for non-negative

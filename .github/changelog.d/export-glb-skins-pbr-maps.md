@@ -1,3 +1,0 @@
-### Added
-
-- `game/pkg/scenemodel`: `ExportGLB` now exports glTF 2.0 `skins` (`joints`, column-major `inverseBindMatrices`, optional common `skeleton` root, `node.skin`, and `JOINTS_0`/`WEIGHTS_0` primitive attributes) for both glTF-skinned models and envelope-skinned scene objects (`ObjectDoc.Skin`), embeds decoded `NormalTexture` (with `scale`), `MetallicRoughnessTexture`, `OcclusionTexture` (with `strength`), and `EmissiveTexture` PNGs with ORM image/texture deduplication and `KHR_texture_transform`, adds `ExportReport.Skins`, and narrows `ExportReport.Skipped` to genuinely unsupported features (#3594).

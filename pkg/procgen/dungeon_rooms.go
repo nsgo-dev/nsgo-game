@@ -538,12 +538,12 @@ type stitchPlacement struct {
 	steps      int
 	maxSteps   int
 	// Per-depth scratch buffers eliminate per-step allocations during backtracking.
-	candBuf    [][]stitchCand
-	orderBuf   [][]stitchCand
-	remBuf     [][]stitchCand
-	weightBuf  [][]float64
-	adjBuf     [][]stitchCand
-	nonAdjBuf  [][]stitchCand
+	candBuf   [][]stitchCand
+	orderBuf  [][]stitchCand
+	remBuf    [][]stitchCand
+	weightBuf [][]float64
+	adjBuf    [][]stitchCand
+	nonAdjBuf [][]stitchCand
 }
 
 func newStitchPlacement(s *random.Stream, g *LayoutGraph, variants []roomVariant, allTags map[string]bool, wantLoops bool) *stitchPlacement {

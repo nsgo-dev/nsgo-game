@@ -1,9 +1,0 @@
-### Added
-
-- `pkg/physics3d`: `World.RaycastFirstLayerFilter` casts a layer-filtered ray with an inline acceptance predicate, returning the closest accepted hit without allocating a slice of all hits.
-
-### Changed
-
-- `pkg/physics3d`, `pkg/physics`, `pkg/vehicle3d`: cached world-space inverse inertia tensors and per-substep manifold Delassus/LCP matrices, added all-sleeping world fast paths, inlined AABB tree traversal, and switched `vehicle3d` wheel rays to `RaycastFirstLayerFilter` (up to 47.6x faster sleeping 3D worlds, 11.4x faster sleeping 2D worlds, and 76.4x fewer allocations in `vehicle3d`).
-- `pkg/render3d`, `pkg/voxel`, `pkg/lights2d`, `pkg/postfx`, `pkg/ktx2`, `pkg/particles`: replaced `container/heap` boxing in `SimplifyMesh` (3.3x faster, 2,076x fewer allocations), spatially culled 2D normal-map cache keys and precomputed light/shadow state (21.0x faster), added uniform-hoisted reference post-FX evaluators and whole-frame bloom (up to 32.5x faster), parallelized UASTC/ETC1S block transcoding and optimized pixel decoding (7.0x–8.8x faster at 2048x2048), reused mesher buffers and material buckets in `voxel`, and split/parallelized `Emitter3D` stepping and instance packing (up to 6.3x faster at 200k particles while keeping 10k workloads at zero allocations).
-- `pkg/procgen`, `pkg/rts`, `pkg/pathfind`, `pkg/fluid3d`, `pkg/sceneformat`, `pkg/online/netplay`: accelerated WFC connectivity checks (5.4x faster), replaced flow-field binary heaps with monotone radix heaps (3.7x faster) and A*/JPS heaps with 4-ary hole-sifting heaps (2.9x faster JPS), replaced per-pass `fluid3d` goroutine spawns with a step-scoped channel worker pool (223x fewer allocations, bit-identical), slab-allocated `sceneformat.Build` outputs (3.5x faster, 999x fewer allocations), and cached shared unfiltered netplay delta packets per baseline tick (44.2x faster, 130x less memory).

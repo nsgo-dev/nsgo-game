@@ -220,10 +220,10 @@ func TestBumpRewritesEveryReleaseFileGroup(t *testing.T) {
 func TestBumpRejectsInvalidAndAlreadyCurrentVersions(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
-		"README.md":                             "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
-		"apps/editor/nsgo.yaml":                  "version: 0.1.0\n",
-		".github/readme/README.fr.md":           "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
-		"template/starter/template/go.mod.tmpl": "require github.com/nsgo-dev/game v0.1.0\n",
+		"README.md":                                                "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
+		"apps/editor/nsgo.yaml":                                    "version: 0.1.0\n",
+		".github/readme/README.fr.md":                              "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
+		"template/starter/template/go.mod.tmpl":                    "require github.com/nsgo-dev/game v0.1.0\n",
 		"internal/gamecli/_templates/projects/starter/go.mod.tmpl": "require github.com/nsgo-dev/game v0.1.0\n",
 	}
 	for name, text := range files {

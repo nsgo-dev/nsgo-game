@@ -444,6 +444,7 @@ func ticketCounts(t *Ticket, roomSize int) (minCount, maxCount, multiple int) {
 	}
 	return
 }
+
 // acceptsRoom reports whether t and every ticket already in room satisfy each other's Must and MustNot terms, so a match holds no pair where one refuses the other. The rating window stays measured from the room's oldest ticket.
 func acceptsRoom(t *Ticket, room []*Ticket) bool {
 	hasTQ := len(t.Query) > 0

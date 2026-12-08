@@ -65,10 +65,10 @@ type Room struct {
 
 // Map holds a map definition and what the player has discovered of it. It is not safe for concurrent use.
 type Map struct {
-	rooms    []Room
-	index    map[string]int
-	areas    map[string]math2d.Rect
-	links    [][2]int // undirected links as room index pairs, a < b, in definition order
+	rooms       []Room
+	index       map[string]int
+	areas       map[string]math2d.Rect
+	links       [][2]int // undirected links as room index pairs, a < b, in definition order
 	fixed       []Marker // sorted by ID
 	fixedIDs    map[string]struct{}
 	status      []Discovery
