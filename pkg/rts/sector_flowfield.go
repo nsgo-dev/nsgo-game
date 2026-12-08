@@ -176,7 +176,7 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 		}
 		f.cost[slot] = 0
 		f.goals = append(f.goals, c)
-		f.radix.push(fieldNode{id: int32(c.Row*cols + c.Col)})
+		f.radix.push(int32(c.Row*cols+c.Col), 0)
 	}
 	if len(f.goals) == 0 {
 		return false
@@ -194,15 +194,14 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 		n = 8
 	}
 	for f.radix.size > 0 {
-		cur := f.radix.pop()
-		id := int(cur.id)
+		curID, curCost := f.radix.pop()
+		id := int(curID)
 		r := id / cols
 		c := id - r*cols
 		sc, sr := c/sSize, r/sSize
 		lc, lr := c-sc*sSize, r-sr*sSize
 		si := f.sectorIndex[sr*f.sectorCols+sc]
 		curSlot := int(si)*area + lr*sSize + lc
-		curCost := cur.cost
 		if curCost > cost[curSlot] {
 			continue
 		}
@@ -214,25 +213,25 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 			okU := enter[uSlot] != unreach
 			if okU && cardNext < cost[uSlot] {
 				cost[uSlot] = cardNext
-				f.radix.push(fieldNode{id: int32(id - cols), cost: cardNext})
+				f.radix.push(int32(id-cols), cardNext)
 			}
 			rSlot := curSlot + 1
 			okR := enter[rSlot] != unreach
 			if okR && cardNext < cost[rSlot] {
 				cost[rSlot] = cardNext
-				f.radix.push(fieldNode{id: int32(id + 1), cost: cardNext})
+				f.radix.push(int32(id+1), cardNext)
 			}
 			dSlot := curSlot + sSize
 			okD := enter[dSlot] != unreach
 			if okD && cardNext < cost[dSlot] {
 				cost[dSlot] = cardNext
-				f.radix.push(fieldNode{id: int32(id + cols), cost: cardNext})
+				f.radix.push(int32(id+cols), cardNext)
 			}
 			lSlot := curSlot - 1
 			okL := enter[lSlot] != unreach
 			if okL && cardNext < cost[lSlot] {
 				cost[lSlot] = cardNext
-				f.radix.push(fieldNode{id: int32(id - 1), cost: cardNext})
+				f.radix.push(int32(id-1), cardNext)
 			}
 			if diag {
 				diagNext := curCost + sqrt2*step
@@ -240,28 +239,28 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 					ns := uSlot + 1
 					if enter[ns] != unreach && diagNext < cost[ns] {
 						cost[ns] = diagNext
-						f.radix.push(fieldNode{id: int32(id - cols + 1), cost: diagNext})
+						f.radix.push(int32(id-cols+1), diagNext)
 					}
 				}
 				if okD && okR {
 					ns := dSlot + 1
 					if enter[ns] != unreach && diagNext < cost[ns] {
 						cost[ns] = diagNext
-						f.radix.push(fieldNode{id: int32(id + cols + 1), cost: diagNext})
+						f.radix.push(int32(id+cols+1), diagNext)
 					}
 				}
 				if okD && okL {
 					ns := dSlot - 1
 					if enter[ns] != unreach && diagNext < cost[ns] {
 						cost[ns] = diagNext
-						f.radix.push(fieldNode{id: int32(id + cols - 1), cost: diagNext})
+						f.radix.push(int32(id+cols-1), diagNext)
 					}
 				}
 				if okU && okL {
 					ns := uSlot - 1
 					if enter[ns] != unreach && diagNext < cost[ns] {
 						cost[ns] = diagNext
-						f.radix.push(fieldNode{id: int32(id - cols - 1), cost: diagNext})
+						f.radix.push(int32(id-cols-1), diagNext)
 					}
 				}
 			}
@@ -275,7 +274,7 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 			}
 			if next := curCost + st.dist*step; next < cost[nslot] {
 				cost[nslot] = next
-				f.radix.push(fieldNode{id: int32((r+st.dr)*cols + (c + st.dc)), cost: next})
+				f.radix.push(int32((r+st.dr)*cols+(c+st.dc)), next)
 			}
 		}
 	}

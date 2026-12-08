@@ -139,6 +139,18 @@ type Crowd struct {
 	orcaSolver *ai.ORCASolver
 	orcaAgents []ai.ORCAAgent
 	orcaVels   []math2d.Vec2
+
+	// Reusable scratch buffers for Crowd.Move so orders avoid per-call slice/map churn.
+	moveIdx      []int
+	movePos      []math2d.Vec2
+	moveSlots    []Slot
+	moveTargets  []math2d.Vec2
+	moveAssigned []int
+	moveGoals    []pathfind.Cell
+	moveSeenUnit []uint32
+	moveSeenGen  uint32
+	moveTaken    []uint32
+	moveTakenGen uint32
 }
 
 // NewCrowd returns an empty crowd moving units over grid.

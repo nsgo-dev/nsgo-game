@@ -25,14 +25,31 @@ type MoveOrder struct {
 //
 // When the units cannot reach o.Target, as when it lies on an island, the formation centers on the nearest cell they can reach instead. When o.Target is outside the grid, or the units stand nowhere they could walk from, Move orders nobody and returns 0.
 func (c *Crowd) Move(ids []UnitID, o MoveOrder) int {
-	idx := make([]int, 0, len(ids))
-	seen := make(map[UnitID]bool, len(ids))
+	if len(c.units) == 0 || len(ids) == 0 {
+		return 0
+	}
+	if cap(c.moveSeenUnit) < len(c.units) {
+		c.moveSeenUnit = make([]uint32, len(c.units))
+		c.moveSeenGen = 0
+	} else {
+		c.moveSeenUnit = c.moveSeenUnit[:len(c.units)]
+	}
+	c.moveSeenGen++
+	if c.moveSeenGen == 0 {
+		clear(c.moveSeenUnit)
+		c.moveSeenGen = 1
+	}
+	seenGen := c.moveSeenGen
+	seenUnit := c.moveSeenUnit
+
+	idx := c.moveIdx[:0]
 	for _, id := range ids {
-		if i, ok := c.index[id]; ok && !seen[id] {
-			seen[id] = true
+		if i, ok := c.index[id]; ok && seenUnit[i] != seenGen {
+			seenUnit[i] = seenGen
 			idx = append(idx, i)
 		}
 	}
+	c.moveIdx = idx
 	n := len(idx)
 	if n == 0 {
 		return 0
@@ -63,7 +80,12 @@ func (c *Crowd) Move(ids []UnitID, o MoveOrder) int {
 		reach, _ = c.fields.Field(targetCell)
 	}
 
-	positions := make([]math2d.Vec2, n)
+	if cap(c.movePos) < n {
+		c.movePos = make([]math2d.Vec2, n)
+	} else {
+		c.movePos = c.movePos[:n]
+	}
+	positions := c.movePos
 	var centroid math2d.Vec2
 	maxRadius := float32(0)
 	slowest := float32(math.Inf(1))
@@ -89,15 +111,32 @@ func (c *Crowd) Move(ids []UnitID, o MoveOrder) int {
 	if facing.LenSq() < 1e-12 || !finite(facing.X) || !finite(facing.Y) {
 		facing = center.Sub(centroid)
 	}
-	slots := f.Layout(nil, n)
-	targets := Place(nil, slots, center, facing)
-	assigned := Assign(nil, positions, slots, facing)
+	slots := f.Layout(c.moveSlots[:0], n)
+	c.moveSlots = slots
+	targets := Place(c.moveTargets[:0], slots, center, facing)
+	c.moveTargets = targets
+	assigned := Assign(c.moveAssigned[:0], positions, slots, facing)
+	c.moveAssigned = assigned
 
 	// Move slots off blocked or unreachable cells, one slot per cell where the map allows.
-	taken := make(map[pathfind.Cell]bool, n)
+	cols, rows := c.gridSize()
+	totalCells := cols * rows
+	if cap(c.moveTaken) < totalCells {
+		c.moveTaken = make([]uint32, totalCells)
+		c.moveTakenGen = 0
+	} else {
+		c.moveTaken = c.moveTaken[:totalCells]
+	}
+	c.moveTakenGen++
+	if c.moveTakenGen == 0 {
+		clear(c.moveTaken)
+		c.moveTakenGen = 1
+	}
+	takenGen := c.moveTakenGen
+	taken := c.moveTaken
 	for _, t := range targets {
 		if cell, in := c.cellAt(t); in && reach.Reachable(cell.Col, cell.Row) {
-			taken[cell] = true
+			taken[cell.Row*cols+cell.Col] = takenGen
 		}
 	}
 	for k, t := range targets {
@@ -105,8 +144,8 @@ func (c *Crowd) Move(ids []UnitID, o MoveOrder) int {
 		if in && reach.Reachable(cell.Col, cell.Row) {
 			continue
 		}
-		if free, found := c.nearestReachable(reach, t, taken); found {
-			taken[free] = true
+		if free, found := c.nearestReachable(reach, t, taken, takenGen); found {
+			taken[free.Row*cols+free.Col] = takenGen
 			targets[k] = reach.CellCenter(free)
 		} else {
 			targets[k] = reach.CellCenter(targetCell)
@@ -118,12 +157,13 @@ func (c *Crowd) Move(ids []UnitID, o MoveOrder) int {
 		targets[k] = c.pushOut(t, maxRadius, nil)
 	}
 
-	goals := make([]pathfind.Cell, 0, n)
+	goals := c.moveGoals[:0]
 	for _, t := range targets {
 		if cell, in := c.cellAt(t); in {
 			goals = append(goals, cell)
 		}
 	}
+	c.moveGoals = goals
 	field, ok := c.fields.Field(goals...)
 	if !ok {
 		field = reach
@@ -165,16 +205,44 @@ func (c *Crowd) nearestToUnits(idx []int, p math2d.Vec2) (pathfind.Cell, bool) {
 	if !f.Build(c.grid, goals...) {
 		return pathfind.Cell{}, false
 	}
-	return c.nearestReachable(f, p, nil)
+	return c.nearestReachable(f, p, nil, 0)
 }
 
 // nearestWalkable returns the walkable cell nearest c, searching outward ring by ring.
 func (c *Crowd) nearestWalkable(cell pathfind.Cell) (pathfind.Cell, bool) {
 	cols, rows := c.gridSize()
-	for r := 1; r < max(cols, rows); r++ {
-		for _, cand := range ring(cell, r) {
-			if cand.Col >= 0 && cand.Row >= 0 && cand.Col < cols && cand.Row < rows && c.walkable(cand.Col, cand.Row) {
-				return cand, true
+	maxR := max(cols, rows)
+	for r := 1; r < maxR; r++ {
+		if row := cell.Row - r; row >= 0 && row < rows {
+			x0, x1 := max(cell.Col-r, 0), min(cell.Col+r, cols-1)
+			for col := x0; col <= x1; col++ {
+				if c.walkable(col, row) {
+					return pathfind.Cell{Col: col, Row: row}, true
+				}
+			}
+		}
+		if col := cell.Col + r; col >= 0 && col < cols {
+			y0, y1 := max(cell.Row-r+1, 0), min(cell.Row+r, rows-1)
+			for row := y0; row <= y1; row++ {
+				if c.walkable(col, row) {
+					return pathfind.Cell{Col: col, Row: row}, true
+				}
+			}
+		}
+		if row := cell.Row + r; row >= 0 && row < rows {
+			x0, x1 := max(cell.Col-r, 0), min(cell.Col+r-1, cols-1)
+			for col := x1; col >= x0; col-- {
+				if c.walkable(col, row) {
+					return pathfind.Cell{Col: col, Row: row}, true
+				}
+			}
+		}
+		if col := cell.Col - r; col >= 0 && col < cols {
+			y0, y1 := max(cell.Row-r+1, 0), min(cell.Row+r-1, rows-1)
+			for row := y1; row >= y0; row-- {
+				if c.walkable(col, row) {
+					return pathfind.Cell{Col: col, Row: row}, true
+				}
 			}
 		}
 	}
@@ -182,53 +250,67 @@ func (c *Crowd) nearestWalkable(cell pathfind.Cell) (pathfind.Cell, bool) {
 }
 
 // nearestReachable returns the cell reachable in f, not in taken, whose center is nearest p, searching outward ring by ring from p's cell; when every reachable cell is taken it returns the nearest reachable one.
-func (c *Crowd) nearestReachable(f *FlowField, p math2d.Vec2, taken map[pathfind.Cell]bool) (pathfind.Cell, bool) {
+func (c *Crowd) nearestReachable(f *FlowField, p math2d.Vec2, taken []uint32, takenGen uint32) (pathfind.Cell, bool) {
 	cols, rows := c.gridSize()
 	start, _ := c.cellAt(p)
 	var fallback pathfind.Cell
 	haveFallback := false
-	for r := 0; r <= max(cols, rows); r++ {
+	inf := float32(math.Inf(1))
+	maxR := max(cols, rows)
+
+	visit := func(col, row int, best *pathfind.Cell, bestDist *float32) {
+		if !f.Reachable(col, row) {
+			return
+		}
+		cand := pathfind.Cell{Col: col, Row: row}
+		d := f.CellCenter(cand).DistSq(p)
+		if !haveFallback {
+			fallback, haveFallback = cand, true
+		}
+		if taken != nil && taken[row*cols+col] == takenGen {
+			return
+		}
+		if d < *bestDist {
+			*best, *bestDist = cand, d
+		}
+	}
+
+	for r := 0; r <= maxR; r++ {
 		best := pathfind.Cell{}
-		bestDist := float32(math.Inf(1))
-		for _, cand := range ring(start, r) {
-			if !f.Reachable(cand.Col, cand.Row) {
-				continue
+		bestDist := inf
+		if r == 0 {
+			if start.Col >= 0 && start.Col < cols && start.Row >= 0 && start.Row < rows {
+				visit(start.Col, start.Row, &best, &bestDist)
 			}
-			d := f.CellCenter(cand).DistSq(p)
-			if !haveFallback {
-				fallback, haveFallback = cand, true
+		} else {
+			if row := start.Row - r; row >= 0 && row < rows {
+				x0, x1 := max(start.Col-r, 0), min(start.Col+r, cols-1)
+				for col := x0; col <= x1; col++ {
+					visit(col, row, &best, &bestDist)
+				}
 			}
-			if taken[cand] {
-				continue
+			if col := start.Col + r; col >= 0 && col < cols {
+				y0, y1 := max(start.Row-r+1, 0), min(start.Row+r, rows-1)
+				for row := y0; row <= y1; row++ {
+					visit(col, row, &best, &bestDist)
+				}
 			}
-			if d < bestDist {
-				best, bestDist = cand, d
+			if row := start.Row + r; row >= 0 && row < rows {
+				x0, x1 := max(start.Col-r, 0), min(start.Col+r-1, cols-1)
+				for col := x1; col >= x0; col-- {
+					visit(col, row, &best, &bestDist)
+				}
+			}
+			if col := start.Col - r; col >= 0 && col < cols {
+				y0, y1 := max(start.Row-r+1, 0), min(start.Row+r-1, rows-1)
+				for row := y1; row >= y0; row-- {
+					visit(col, row, &best, &bestDist)
+				}
 			}
 		}
-		if bestDist != float32(math.Inf(1)) {
+		if bestDist != inf {
 			return best, true
 		}
 	}
 	return fallback, haveFallback
-}
-
-// ring returns the cells at Chebyshev distance r from c, in a fixed clockwise order starting at the top-left corner.
-func ring(c pathfind.Cell, r int) []pathfind.Cell {
-	if r == 0 {
-		return []pathfind.Cell{c}
-	}
-	out := make([]pathfind.Cell, 0, 8*r)
-	for x := -r; x <= r; x++ {
-		out = append(out, pathfind.Cell{Col: c.Col + x, Row: c.Row - r})
-	}
-	for y := -r + 1; y <= r; y++ {
-		out = append(out, pathfind.Cell{Col: c.Col + r, Row: c.Row + y})
-	}
-	for x := r - 1; x >= -r; x-- {
-		out = append(out, pathfind.Cell{Col: c.Col + x, Row: c.Row + r})
-	}
-	for y := r - 1; y > -r; y-- {
-		out = append(out, pathfind.Cell{Col: c.Col - r, Row: c.Row + y})
-	}
-	return out
 }

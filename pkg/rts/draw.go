@@ -31,8 +31,9 @@ func DrawFlowField(d *core.Drawing, f *FlowField, col core.Color, lineWidth floa
 				d.MoveTo(center.X-k, center.Y+k).LineTo(center.X+k, center.Y-k)
 				continue
 			}
-			tip := center.Add(f.vec[row*cols+c].Scale(arm))
-			tail := center.Sub(f.vec[row*cols+c].Scale(arm * 0.5))
+			v := f.dirVecAt(row*cols + c)
+			tip := center.Add(v.Scale(arm))
+			tail := center.Sub(v.Scale(arm * 0.5))
 			d.MoveTo(tail.X, tail.Y).LineTo(tip.X, tip.Y)
 		}
 	}
