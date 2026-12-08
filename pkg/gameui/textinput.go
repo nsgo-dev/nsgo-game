@@ -128,6 +128,8 @@ func NormalizeTextInput(text string, options TextInputOptions) string {
 	return string(out)
 }
 
+var singleLineReplacer = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+
 func filterTextRunes(text string, filter TextFilter, multiline bool, maxLength int) string {
 	if !utf8.ValidString(text) {
 		text = string([]rune(text))
@@ -135,8 +137,8 @@ func filterTextRunes(text string, filter TextFilter, multiline bool, maxLength i
 	if multiline {
 		text = strings.ReplaceAll(text, "\r\n", "\n")
 		text = strings.ReplaceAll(text, "\r", "\n")
-	} else {
-		text = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(text)
+	} else if strings.ContainsAny(text, "\r\n") {
+		text = singleLineReplacer.Replace(text)
 	}
 	out := make([]rune, 0, utf8.RuneCountInString(text))
 	for _, r := range text {

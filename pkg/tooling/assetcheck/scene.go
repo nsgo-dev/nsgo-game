@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"maps"
 	"path"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -2104,9 +2103,6 @@ func yamlConnectionsCount(data []byte) int {
 	return 0
 }
 
-// yamlLineRE finds the "line N: " that yaml's errors carry.
-var yamlLineRE = regexp.MustCompile(`line (\d+): `)
-
 // yamlError records err, from parsing the YAML file at p, at the line and column it is about: the field a sceneformat.FieldError names, each line a yaml.TypeError lists, the line a syntax error states, or the line and column a *loaderr.Error gives.
 func (c *checker) yamlError(p string, data []byte, err error) {
 	if fe, ok := errors.AsType[*sceneformat.FieldError](err); ok {
@@ -2150,15 +2146,27 @@ func yamlLineCount(data []byte) int {
 
 // splitYAMLLine takes the first "line N: " out of a yaml message and returns N and the rest, or 0 and msg when it names no line.
 func splitYAMLLine(msg string) (int, string) {
-	m := yamlLineRE.FindStringSubmatchIndex(msg)
-	if m == nil {
-		return 0, msg
+	const prefix = "line "
+	for off := 0; ; {
+		idx := strings.Index(msg[off:], prefix)
+		if idx < 0 {
+			return 0, msg
+		}
+		start := off + idx
+		digStart := start + len(prefix)
+		p := digStart
+		for p < len(msg) && msg[p] >= '0' && msg[p] <= '9' {
+			p++
+		}
+		if p > digStart && p+1 < len(msg) && msg[p] == ':' && msg[p+1] == ' ' {
+			n, err := strconv.Atoi(msg[digStart:p])
+			if err != nil {
+				return 0, msg
+			}
+			return n, msg[:start] + msg[p+2:]
+		}
+		off = digStart
 	}
-	n, err := strconv.Atoi(msg[m[2]:m[3]])
-	if err != nil {
-		return 0, msg
-	}
-	return n, msg[:m[0]] + msg[m[1]:]
 }
 
 // yamlLine returns the line of the field that steps lead to from root, one mapping key or decimal sequence index per step: the line of a mapping key, or of a sequence item. When a step is not in the document, such as a required field left out, it returns the line of the nearest field above it.

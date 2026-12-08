@@ -806,25 +806,28 @@ func builtinGameHandlerNames() string {
 
 // --- Built-in object property schema for scene.set ---
 
-var objectSettableFields = map[string]Field{
-	"x":        {Name: "x", Kind: FieldFloat},
-	"y":        {Name: "y", Kind: FieldFloat},
-	"posZ":     {Name: "posZ", Kind: FieldFloat},
-	"originX":  {Name: "originX", Kind: FieldFloat},
-	"originY":  {Name: "originY", Kind: FieldFloat},
-	"rotation": {Name: "rotation", Kind: FieldFloat},
-	"rotX":     {Name: "rotX", Kind: FieldFloat},
-	"rotY":     {Name: "rotY", Kind: FieldFloat},
-	"rotZ":     {Name: "rotZ", Kind: FieldFloat},
-	"scaleX":   {Name: "scaleX", Kind: FieldFloat},
-	"scaleY":   {Name: "scaleY", Kind: FieldFloat},
-	"scaleZ":   {Name: "scaleZ", Kind: FieldFloat},
-	"flipX":    {Name: "flipX", Kind: FieldBool},
-	"flipY":    {Name: "flipY", Kind: FieldBool},
-	"alpha":    {Name: "alpha", Kind: FieldFloat, Min: Float64(0), Max: Float64(1)},
-	"z":        {Name: "z", Kind: FieldInt},
-	"name":     {Name: "name", Kind: FieldString},
-	"visible":  {Name: "visible", Kind: FieldBool},
+var (
+	alphaMinZero = float64(0)
+	alphaMaxOne  = float64(1)
+)
+
+const supportedObjectSettableFields = "alpha, flipX, flipY, name, originX, originY, posZ, rotX, rotY, rotZ, rotation, scaleX, scaleY, scaleZ, visible, x, y, z"
+
+func lookupObjectSettableField(prop string) (Field, bool) {
+	switch prop {
+	case "x", "y", "posZ", "originX", "originY", "rotation", "rotX", "rotY", "rotZ", "scaleX", "scaleY", "scaleZ":
+		return Field{Name: prop, Kind: FieldFloat}, true
+	case "flipX", "flipY", "visible":
+		return Field{Name: prop, Kind: FieldBool}, true
+	case "alpha":
+		return Field{Name: "alpha", Kind: FieldFloat, Min: &alphaMinZero, Max: &alphaMaxOne}, true
+	case "z":
+		return Field{Name: "z", Kind: FieldInt}, true
+	case "name":
+		return Field{Name: "name", Kind: FieldString}, true
+	default:
+		return Field{}, false
+	}
 }
 
 func resolveSetPropertyField(target *ObjectDoc, reg *ComponentRegistry, prop string) (Field, bool, string) {
@@ -861,10 +864,9 @@ func resolveSetPropertyField(target *ObjectDoc, reg *ComponentRegistry, prop str
 		}
 		return Field{}, false, ""
 	}
-	f, ok := objectSettableFields[prop]
+	f, ok := lookupObjectSettableField(prop)
 	if !ok {
-		keys := slices.Sorted(maps.Keys(objectSettableFields))
-		return Field{}, false, fmt.Sprintf("unknown object property %q (supported: %s, sprite.frame, or component.field)", prop, strings.Join(keys, ", "))
+		return Field{}, false, fmt.Sprintf("unknown object property %q (supported: %s, sprite.frame, or component.field)", prop, supportedObjectSettableFields)
 	}
 	return f, true, ""
 }

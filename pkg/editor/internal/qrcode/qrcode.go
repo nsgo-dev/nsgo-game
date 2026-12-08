@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 )
 
 // Level selects the ISO/IEC 18004 error correction level.
@@ -323,26 +324,30 @@ func buildDataCodewords(data []byte, version int, totalDataBytes int) []byte {
 
 // GF(256) arithmetic with primitive polynomial 0x11D (x^8 + x^4 + x^3 + x^2 + 1).
 var (
-	gfExp [512]byte
-	gfLog [256]byte
+	gfOnce sync.Once
+	gfExp  [512]byte
+	gfLog  [256]byte
 )
 
-func init() {
-	x := 1
-	for i := range 255 {
-		gfExp[i] = byte(x)
-		gfLog[x] = byte(i)
-		x <<= 1
-		if x&0x100 != 0 {
-			x ^= 0x11D
+func ensureGFTables() {
+	gfOnce.Do(func() {
+		x := 1
+		for i := range 255 {
+			gfExp[i] = byte(x)
+			gfLog[x] = byte(i)
+			x <<= 1
+			if x&0x100 != 0 {
+				x ^= 0x11D
+			}
 		}
-	}
-	for i := 255; i < 512; i++ {
-		gfExp[i] = gfExp[i-255]
-	}
+		for i := 255; i < 512; i++ {
+			gfExp[i] = gfExp[i-255]
+		}
+	})
 }
 
 func gfMul(a, b byte) byte {
+	ensureGFTables()
 	if a == 0 || b == 0 {
 		return 0
 	}
@@ -350,6 +355,7 @@ func gfMul(a, b byte) byte {
 }
 
 func rsGeneratorPoly(degree int) []byte {
+	ensureGFTables()
 	poly := []byte{1}
 	for i := range degree {
 		next := make([]byte, len(poly)+1)

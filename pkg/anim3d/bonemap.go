@@ -153,7 +153,9 @@ func parseBoneName(name string) boneName {
 			break
 		}
 	}
-	n = strings.NewReplacer("_", "", "-", "", " ", "", ".", "").Replace(n)
+	if strings.ContainsAny(n, "_- .") {
+		n = boneNameSepReplacer.Replace(n)
+	}
 	if b.side == "" {
 		for _, side := range []string{"left", "right"} {
 			if strings.HasPrefix(n, side) || strings.HasSuffix(n, side) {
@@ -166,3 +168,5 @@ func parseBoneName(name string) boneName {
 	b.base = n
 	return b
 }
+
+var boneNameSepReplacer = strings.NewReplacer("_", "", "-", "", " ", "", ".", "")

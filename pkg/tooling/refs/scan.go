@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"path"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -632,9 +631,6 @@ func (p *Project) readIndex(name string) {
 	p.indexes[path.Dir(name)] = ix
 }
 
-// yamlLineRE finds the "line N: " that yaml's errors carry.
-var yamlLineRE = regexp.MustCompile(`line (\d+): `)
-
 // problemFromError extracts a 1-based line number and message from a *loaderr.Error when available, falling back to splitYAMLLine.
 func problemFromError(err error) (int, string) {
 	if le, ok := loaderr.As(err); ok {
@@ -649,15 +645,27 @@ func problemFromError(err error) (int, string) {
 
 // splitYAMLLine takes the first "line N: " out of a yaml message and returns N and the rest, or 0 and msg when it names no line.
 func splitYAMLLine(msg string) (int, string) {
-	m := yamlLineRE.FindStringSubmatchIndex(msg)
-	if m == nil {
-		return 0, msg
+	const prefix = "line "
+	for off := 0; ; {
+		idx := strings.Index(msg[off:], prefix)
+		if idx < 0 {
+			return 0, msg
+		}
+		start := off + idx
+		digStart := start + len(prefix)
+		p := digStart
+		for p < len(msg) && msg[p] >= '0' && msg[p] <= '9' {
+			p++
+		}
+		if p > digStart && p+1 < len(msg) && msg[p] == ':' && msg[p+1] == ' ' {
+			n, err := strconv.Atoi(msg[digStart:p])
+			if err != nil {
+				return 0, msg
+			}
+			return n, msg[:start] + msg[p+2:]
+		}
+		off = digStart
 	}
-	n, err := strconv.Atoi(msg[m[2]:m[3]])
-	if err != nil {
-		return 0, msg
-	}
-	return n, msg[:m[0]] + msg[m[1]:]
 }
 
 func unwrapPathError(err error) error {

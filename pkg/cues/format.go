@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"regexp"
 	"strings"
 	"time"
 
@@ -125,7 +124,31 @@ type Offset struct {
 	Z float64 `yaml:"z,omitempty"`
 }
 
-var tagPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z][A-Za-z0-9_-]*)*$`)
+// isValidCueTag reports whether s matches ^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z][A-Za-z0-9_-]*)*$.
+func isValidCueTag(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	segStart := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if segStart {
+			if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+				return false
+			}
+			segStart = false
+			continue
+		}
+		if c == '.' {
+			segStart = true
+			continue
+		}
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return !segStart
+}
 
 // Parse decodes and validates one cue mapping file. Unknown fields, duplicate keys and trailing YAML documents are refused.
 func Parse(data []byte) (*Set, error) {
@@ -199,7 +222,7 @@ func Validate(set *Set) error {
 	for i := range set.Cues {
 		c := &set.Cues[i]
 		base := loaderr.Path("cues", i)
-		if !tagPattern.MatchString(c.Tag) {
+		if !isValidCueTag(c.Tag) {
 			return loaderr.Errorf(loaderr.Join(base, "tag"), "write the tag as dot-separated names of ASCII letters, digits, '_' and '-', each starting with a letter, such as cue.hit.fire", "cues: cues[%d].tag %q is not a dotted tag", i, c.Tag)
 		}
 		if seen[c.Tag] {

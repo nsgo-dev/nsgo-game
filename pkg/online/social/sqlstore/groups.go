@@ -435,10 +435,14 @@ func (s *Store) ListGroups(ctx context.Context, f social.GroupFilter, cursor str
 	return page, nil
 }
 
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 // likePrefix escapes the LIKE wildcards in prefix and appends '%'.
 func likePrefix(prefix string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(prefix) + "%"
+	if !strings.ContainsAny(prefix, `\%_`) {
+		return prefix + "%"
+	}
+	return likeEscaper.Replace(prefix) + "%"
 }
 
 func (s *Store) roleTx(ctx context.Context, tx *sql.Tx, id, account string) (social.Role, error) {

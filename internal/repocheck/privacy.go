@@ -11,6 +11,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -48,36 +49,48 @@ func (f Finding) String() string {
 	return fmt.Sprintf("%s:%d: %s %q", f.Path, f.Line, f.Rule, f.Match)
 }
 
+type secretRule struct {
+	name    string
+	pattern *regexp.Regexp
+}
+
 var (
-	// privateFileName matches the base names of files that hold credentials or machine-local state.
-	privateFileName = regexp.MustCompile(`(?i)^(?:\.env(?:\..+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)|.+\.(?:pem|key|p8|p12|pfx|jks|keystore|mobileprovision)|\.DS_Store)$`)
-
-	// personalPath matches a home directory on macOS, Linux or Windows; group 1 is the path up to and including the separator after the user name, group 2 the user name. It does not match after a letter, digit or dot, so a URL path such as example.com/home/docs/ is not a home directory.
-	personalPath = regexp.MustCompile(`(?m)(?:^|[^A-Za-z0-9_.-])((?:/(?:Users|home)/|[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/))([A-Za-z0-9._-]+)(?:/|\\))`)
-
-	// secretRules match credential formats with a recognisable shape, so a hit is very likely a real key rather than a word in prose.
-	secretRules = []struct {
-		name    string
-		pattern *regexp.Regexp
-	}{
-		{"AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
-		{"GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})`)},
-		{"Anthropic API key", regexp.MustCompile(`\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{80,}`)},
-		{"OpenAI API key", regexp.MustCompile(`\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}`)},
-		{"Slack token", regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`)},
-		{"Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`)},
-		{"Stripe live key", regexp.MustCompile(`\b(?:sk|rk)_live_[0-9A-Za-z]{24,}`)},
-		// A key block counts only with a body that looks like base64, so tests that build "BEGIN PRIVATE KEY" around a short fake body do not fire.
-		{"private key block", regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----(?:\r?\n|\\r?\\n)[A-Za-z0-9+/=]{40,}`)},
-		{"secret assignment", regexp.MustCompile(`(?im)(?:^|[^A-Za-z0-9])(?:api[_-]?key|access[_-]?key|secret|token|password|passwd)["']?\s*[:=]\s*["'][A-Za-z0-9+/_=]{32,}["']`)},
-	}
-
-	// placeholderUsers are user names that docs and tests use for a home directory that belongs to nobody.
-	placeholderUsers = map[string]bool{
-		"you": true, "your-name": true, "yourname": true, "user": true, "username": true, "me": true,
-		"name": true, "test": true, "example": true, "someone": true, "runner": true, "Shared": true,
-	}
+	privacyRulesOnce sync.Once
+	privateFileName  *regexp.Regexp
+	personalPath     *regexp.Regexp
+	secretRules      []secretRule
 )
+
+func initPrivacyRules() {
+	privacyRulesOnce.Do(func() {
+		// privateFileName matches the base names of files that hold credentials or machine-local state.
+		privateFileName = regexp.MustCompile(`(?i)^(?:\.env(?:\..+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)|.+\.(?:pem|key|p8|p12|pfx|jks|keystore|mobileprovision)|\.DS_Store)$`)
+		// personalPath matches a home directory on macOS, Linux or Windows; group 1 is the path up to and including the separator after the user name, group 2 the user name. It does not match after a letter, digit or dot, so a URL path such as example.com/home/docs/ is not a home directory.
+		personalPath = regexp.MustCompile(`(?m)(?:^|[^A-Za-z0-9_.-])((?:/(?:Users|home)/|[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/))([A-Za-z0-9._-]+)(?:/|\\))`)
+		// secretRules match credential formats with a recognisable shape, so a hit is very likely a real key rather than a word in prose.
+		secretRules = []secretRule{
+			{"AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
+			{"GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})`)},
+			{"Anthropic API key", regexp.MustCompile(`\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{80,}`)},
+			{"OpenAI API key", regexp.MustCompile(`\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}`)},
+			{"Slack token", regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`)},
+			{"Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`)},
+			{"Stripe live key", regexp.MustCompile(`\b(?:sk|rk)_live_[0-9A-Za-z]{24,}`)},
+			// A key block counts only with a body that looks like base64, so tests that build "BEGIN PRIVATE KEY" around a short fake body do not fire.
+			{"private key block", regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----(?:\r?\n|\\r?\\n)[A-Za-z0-9+/=]{40,}`)},
+			{"secret assignment", regexp.MustCompile(`(?im)(?:^|[^A-Za-z0-9])(?:api[_-]?key|access[_-]?key|secret|token|password|passwd)["']?\s*[:=]\s*["'][A-Za-z0-9+/_=]{32,}["']`)},
+		}
+	})
+}
+
+func isPlaceholderUser(u string) bool {
+	switch u {
+	case "you", "your-name", "yourname", "user", "username", "me",
+		"name", "test", "example", "someone", "runner", "Shared":
+		return true
+	}
+	return false
+}
 
 // ParsePrivacyExemptions decodes and validates an exemptions document: version 1, unknown fields refused, every entry with a clean relative path and a reason, sorted by path and pattern without duplicates.
 func ParsePrivacyExemptions(data []byte) (Exemptions, error) {
@@ -146,6 +159,7 @@ func ScanShippedFiles(fsys fs.FS, names []string) ([]Finding, Coverage, error) {
 
 // scanPrivacy is ScanPrivacy when shipped is nil and ScanShippedFiles, counting into shipped, otherwise.
 func scanPrivacy(fsys fs.FS, names []string, shipped *Coverage) ([]Finding, error) {
+	initPrivacyRules()
 	var out []Finding
 	for _, name := range names {
 		if base := path.Base(name); privateFileName.MatchString(base) {
@@ -191,10 +205,11 @@ func scanPrivacy(fsys fs.FS, names []string, shipped *Coverage) ([]Finding, erro
 
 // ScanText applies the personal path and secret rules to the text of the file name.
 func ScanText(name string, text []byte) []Finding {
+	initPrivacyRules()
 	var out []Finding
 	lineAt := func(i int) int { return bytes.Count(text[:i], []byte("\n")) + 1 }
 	for _, m := range personalPath.FindAllSubmatchIndex(text, -1) {
-		if placeholderUsers[string(text[m[4]:m[5]])] {
+		if isPlaceholderUser(string(text[m[4]:m[5]])) {
 			continue
 		}
 		out = append(out, Finding{Path: name, Line: lineAt(m[2]), Rule: "personal path", Match: string(text[m[2]:m[3]])})
@@ -209,6 +224,7 @@ func ScanText(name string, text []byte) []Finding {
 
 // ScanBinary applies the secret rules to the printable runs of a binary file, as strings(1) would list them: every byte outside printable ASCII, tab, line feed and carriage return separates runs. The personal path rule is not applied, because a compiled binary can carry build paths that are not private data, and the release builds use -trimpath so their own paths do not appear.
 func ScanBinary(name string, data []byte) []Finding {
+	initPrivacyRules()
 	printable := make([]byte, len(data))
 	for i, c := range data {
 		if (c >= 0x20 && c < 0x7f) || c == '\t' || c == '\n' || c == '\r' {
@@ -228,11 +244,12 @@ func ScanBinary(name string, data []byte) []Finding {
 
 // ScanLinkTarget applies the personal path rule to the target of the symbolic or hard link name, so a link into a build machine's home directory is reported even though the link itself is never followed.
 func ScanLinkTarget(name, target string) []Finding {
+	initPrivacyRules()
 	// The trailing separator lets a link to the home directory itself, such as /home/alice, match.
 	padded := target + "/"
 	var out []Finding
 	for _, m := range personalPath.FindAllStringSubmatchIndex(padded, -1) {
-		if placeholderUsers[padded[m[4]:m[5]]] {
+		if isPlaceholderUser(padded[m[4]:m[5]]) {
 			continue
 		}
 		out = append(out, Finding{Path: name, Rule: "personal path in link target", Match: target})

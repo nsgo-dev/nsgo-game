@@ -676,14 +676,15 @@ type wtClientConn struct {
 }
 
 // wtDatagramProbe is larger than any UDP packet, so QUIC refuses it as a datagram with its current size limit and never queues it.
-var wtDatagramProbe = make([]byte, 1<<16)
+// Backing it with a package-level array keeps it in BSS with zero heap allocation and zero startup cost unless touched.
+var wtDatagramProbe [1 << 16]byte
 
 // checkDatagram reports ErrPayloadTooLarge for a frame of n bytes that QUIC would refuse as one datagram right now. It asks QUIC for its current limit only when n is past the last one it learned, because the limit grows as QUIC discovers the path's MTU and shrinks when the path changes; asking never queues anything, unlike SendDatagram with a frame that fits, which can wait for room in QUIC's queue.
 func (c *wtClientConn) checkDatagram(n int) error {
 	if int64(n) <= c.dgramMax.Load() {
 		return nil
 	}
-	err := c.sess.SendDatagram(wtDatagramProbe)
+	err := c.sess.SendDatagram(wtDatagramProbe[:])
 	tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err)
 	if !ok {
 		return err // the session has ended
