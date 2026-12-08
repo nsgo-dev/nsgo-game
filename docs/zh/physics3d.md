@@ -183,7 +183,7 @@ loop := &game.Loop{
 
 ### 宽相加速
 
-`World` 使用分离的确定性静态与动态 AABB 树来加速刚体配对检测、射线检测（`Raycast`、`RaycastFirst`、`RaycastLayer`、`RaycastFirstLayer`）、重叠查询（`QueryOverlap`、`OverlapLayer`）、CCD 扫掠、`WakeInBox` 以及 `CharacterController` 查询：
+`World` 使用分离的确定性静态与动态 AABB 树来加速刚体配对检测、射线检测（`Raycast`、`RaycastFirst`、`RaycastLayer`、`RaycastFirstLayer`、`RaycastFirstLayerFilter`）、重叠查询（`QueryOverlap`、`OverlapLayer`）、CCD 扫掠、`WakeInBox` 以及 `CharacterController` 查询：
 
 - **静动分离的双树结构**：静态非触发器刚体、`TriMeshCollider` 与 `HeightfieldCollider` 存放在静态树中（每个三角网格和高度场仅占一个宽相条目，内部继续使用自身的 BVH 或网格），通过自顶向下划分构建紧凑的空间结构，使静止关卡几何在没有物体靠近时几乎零开销。动态、运动学与触发器刚体存放在动态树中，采用松弛包围盒（fat AABB）、按位移方向的前瞻扩展以及基于表面积启发式（SAH）的树旋转，使休眠或慢速刚体几乎不触发树更新。未发生变化的休眠刚体会跳过每子步的树查询与窄相检测，并按位一致地沿用已有的实体接触记录。
 - **确定性顺序**：候选碰撞对按刚体插入顺序排序，射线与重叠查询遵循与线性扫描一致的确定性决胜规则，因此模拟轨迹、事件与查询命中结果与暴力遍历按位完全一致。

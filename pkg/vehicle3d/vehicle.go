@@ -407,13 +407,10 @@ func (v *Vehicle) castRay(world *physics3d.World, from, to physics3d.Vec3) (phys
 	if mask == 0 {
 		mask = physics3d.LayerAll
 	}
-	for _, hit := range world.RaycastLayer(from, to, mask) {
-		if hit.Body != nil && (hit.Body == v.Body || hit.Body.IsTrigger) {
-			continue
-		}
-		return hit, true
-	}
-	return physics3d.RaycastHit{}, false
+	chassis := v.Body
+	return world.RaycastFirstLayerFilter(from, to, mask, func(hit physics3d.RaycastHit) bool {
+		return hit.Body == nil || (hit.Body != chassis && !hit.Body.IsTrigger)
+	})
 }
 
 // pointVel returns the velocity of the point p fixed to body b.

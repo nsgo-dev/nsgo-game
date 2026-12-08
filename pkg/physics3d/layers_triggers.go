@@ -240,7 +240,9 @@ func (w *World) RaycastLayer(from, to Vec3, mask LayerMask) []RaycastHit {
 			hits = append(hits, h)
 		}
 	}
-	slices.SortStableFunc(hits, compareRaycastHits)
+	if len(hits) > 1 {
+		slices.SortStableFunc(hits, compareRaycastHits)
+	}
 	return hits
 }
 
@@ -248,6 +250,14 @@ func (w *World) RaycastLayer(from, to Vec3, mask LayerMask) []RaycastHit {
 // meshes, heightfields, and voxel colliders whose Layer matches mask, returning
 // the closest hit. For compound bodies, ChildIndex reports the struck child.
 func (w *World) RaycastFirstLayer(from, to Vec3, mask LayerMask) (RaycastHit, bool) {
+	return w.RaycastFirstLayerFilter(from, to, mask, nil)
+}
+
+// RaycastFirstLayerFilter casts a segment from from to to against all bodies,
+// triangle meshes, heightfields, and voxel colliders whose Layer matches mask,
+// returning the closest hit for which accept returns true (or every hit when
+// accept is nil). For compound bodies, ChildIndex reports the struck child.
+func (w *World) RaycastFirstLayerFilter(from, to Vec3, mask LayerMask, accept func(RaycastHit) bool) (RaycastHit, bool) {
 	delta := to.Sub(from)
 	maxDist := delta.Len()
 	if maxDist <= 0 || mask == 0 {
@@ -262,12 +272,6 @@ func (w *World) RaycastFirstLayer(from, to Vec3, mask LayerMask) (RaycastHit, bo
 
 	var best RaycastHit
 	found := false
-	consider := func(h RaycastHit) {
-		if !found || compareRaycastHits(h, best) < 0 {
-			best = h
-			found = true
-		}
-	}
 
 	limit := maxDist + max(float32(1e-4), float32(maxDist*1e-5))
 	w.bp.raycastOrdered(&slab, limit, func(p *bpProxy, curMax float32) (float32, bool) {
@@ -283,7 +287,13 @@ func (w *World) RaycastFirstLayer(from, to Vec3, mask LayerMask) (RaycastHit, bo
 					if h, hit := RaycastShape(ray, c.LocalShape()); hit {
 						h.Body = b
 						h.ChildIndex = ci
-						consider(h)
+						if accept != nil && !accept(h) {
+							continue
+						}
+						if !found || compareRaycastHits(h, best) < 0 {
+							best = h
+							found = true
+						}
 						next := best.Distance + max(float32(1e-5), float32(best.Distance*1e-6))
 						if next < curMax {
 							curMax = next
@@ -298,7 +308,13 @@ func (w *World) RaycastFirstLayer(from, to Vec3, mask LayerMask) (RaycastHit, bo
 			if h, hit := RaycastShape(ray, p.worldShape); hit {
 				h.Body = b
 				h.ChildIndex = -1
-				consider(h)
+				if accept != nil && !accept(h) {
+					return curMax, true
+				}
+				if !found || compareRaycastHits(h, best) < 0 {
+					best = h
+					found = true
+				}
 				next := best.Distance + max(float32(1e-5), float32(best.Distance*1e-6))
 				if next < curMax {
 					curMax = next
@@ -312,7 +328,13 @@ func (w *World) RaycastFirstLayer(from, to Vec3, mask LayerMask) (RaycastHit, bo
 			if h, hit := tm.Raycast(ray); hit {
 				h.TriMesh = tm
 				h.ChildIndex = -1
-				consider(h)
+				if accept != nil && !accept(h) {
+					return curMax, true
+				}
+				if !found || compareRaycastHits(h, best) < 0 {
+					best = h
+					found = true
+				}
 				next := best.Distance + max(float32(1e-5), float32(best.Distance*1e-6))
 				if next < curMax {
 					curMax = next
@@ -326,7 +348,13 @@ func (w *World) RaycastFirstLayer(from, to Vec3, mask LayerMask) (RaycastHit, bo
 			if h, hit := hf.Raycast(ray); hit {
 				h.Heightfield = hf
 				h.ChildIndex = -1
-				consider(h)
+				if accept != nil && !accept(h) {
+					return curMax, true
+				}
+				if !found || compareRaycastHits(h, best) < 0 {
+					best = h
+					found = true
+				}
 				next := best.Distance + max(float32(1e-5), float32(best.Distance*1e-6))
 				if next < curMax {
 					curMax = next
@@ -342,7 +370,13 @@ func (w *World) RaycastFirstLayer(from, to Vec3, mask LayerMask) (RaycastHit, bo
 		if h, hit := vc.Raycast(ray); hit {
 			h.Voxel = vc
 			h.ChildIndex = -1
-			consider(h)
+			if accept != nil && !accept(h) {
+				continue
+			}
+			if !found || compareRaycastHits(h, best) < 0 {
+				best = h
+				found = true
+			}
 		}
 	}
 	return best, found

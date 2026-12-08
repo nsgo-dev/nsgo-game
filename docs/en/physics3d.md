@@ -183,7 +183,7 @@ A dynamic body whose linear and rotational motion carries any point of its core 
 
 ### Broadphase
 
-`World` accelerates body-pair detection, raycasts (`Raycast`, `RaycastFirst`, `RaycastLayer`, `RaycastFirstLayer`), overlaps (`QueryOverlap`, `OverlapLayer`), CCD sweeps, `WakeInBox`, and `CharacterController` queries with separate deterministic static and dynamic AABB trees:
+`World` accelerates body-pair detection, raycasts (`Raycast`, `RaycastFirst`, `RaycastLayer`, `RaycastFirstLayer`, `RaycastFirstLayerFilter`), overlaps (`QueryOverlap`, `OverlapLayer`), CCD sweeps, `WakeInBox`, and `CharacterController` queries with separate deterministic static and dynamic AABB trees:
 
 - **Separate static and dynamic trees**: static non-trigger bodies, `TriMeshCollider`s, and `HeightfieldCollider`s live in the static tree (each triangle mesh and heightfield stays as a single broadphase entry, backed by its own internal BVH or grid), built top-down for tight spatial partitioning so stationary level geometry costs almost nothing until something moves near it. Dynamic, kinematic, and trigger bodies live in the dynamic tree with fattened AABBs, predictive displacement expansion, and SAH-minimizing rotations so sleeping or slowly moving bodies rarely update the tree. Unchanged resting sleeping bodies skip per-substep tree queries and narrowphase checks while carrying their solid active contact records forward bit-identically.
 - **Deterministic order**: candidate pairs are sorted into body insertion order and raycast/overlap tie-breaking follows the same deterministic rules as a linear scan, so trajectories, events, and query hits remain bit-identical to a brute-force pass.
