@@ -400,6 +400,43 @@ func skinMesh(pos, nrm []math3d.Vec3, m *render3d.Mesh, ps *PartSkin, joints []m
 	return pos, nrm, bounds
 }
 
+// skinWeightPerJoint returns the normalized skin weight ps gives each joint, summed over its vertices and indexed by joint.
+func skinWeightPerJoint(ps *PartSkin) []float32 {
+	var total []float32
+	for i, js := range ps.Joints {
+		w := render3d.NormalizeSkinWeights(ps.Weights[i])
+		for k, wk := range [4]float32{w.X, w.Y, w.Z, w.W} {
+			if wk == 0 {
+				continue
+			}
+			j := int(js[k])
+			if j >= len(total) {
+				total = append(total, make([]float32, j+1-len(total))...)
+			}
+			total[j] += wk
+		}
+	}
+	if total == nil {
+		total = []float32{}
+	}
+	return total
+}
+
+// jointsMirror reports whether the joints carrying more than half of jointWeight (skinWeightPerJoint) have joint matrices with a negative determinant, which reverse the winding of the triangles they move. A joint past joints skins with identity, which does not mirror.
+func jointsMirror(jointWeight []float32, joints []math3d.Mat4) bool {
+	var mirrored, total float32
+	for j, w := range jointWeight {
+		if w == 0 {
+			continue
+		}
+		total += w
+		if j < len(joints) && joints[j].Mat3().Det() < 0 {
+			mirrored += w
+		}
+	}
+	return mirrored*2 > total
+}
+
 // skinTangents skins m's tangents by joints into dst, reusing its storage, for the normals skinMesh returned as nrm: each tangent's xyz goes through the vertex's blended joint matrix (the linear part render3d.SkinVertex moves the normal with), is made orthogonal to the skinned normal and normalized, and keeps its W handedness, negated where that blended matrix mirrors, because cross(N, T) then flips against the transformed bitangent. It returns dst emptied when m has no tangent per position, and copies them verbatim when every joint matrix is exact identity, as skinMesh does.
 func skinTangents(dst []math3d.Vec4, m *render3d.Mesh, nrm []math3d.Vec3, ps *PartSkin, joints []math3d.Mat4) []math3d.Vec4 {
 	n := len(m.Positions)
@@ -444,7 +481,6 @@ func skinTangents(dst []math3d.Vec4, m *render3d.Mesh, nrm []math3d.Vec3, ps *Pa
 	}
 	return dst
 }
-
 func allIdentityMatrices(mats []math3d.Mat4) bool {
 	ident := math3d.Mat4Identity()
 	for i := range mats {

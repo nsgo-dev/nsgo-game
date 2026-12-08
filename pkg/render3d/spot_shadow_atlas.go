@@ -514,6 +514,11 @@ func (a *SpotShadowAtlas) DrawCaster(pass *gpu.RenderPass, mesh *GPUMesh, model 
 
 // DrawCasterWithMode records one shadow caster draw into the active tile honoring mode: [ShadowOff] is skipped, [ShadowDoubleSided] disables face culling, and [ShadowOn] / [ShadowOnly] use the configured cull mode. A model mirrored by a negative scale is drawn with clockwise front faces.
 func (a *SpotShadowAtlas) DrawCasterWithMode(pass *gpu.RenderPass, mesh *GPUMesh, model math3d.Mat4, mode ShadowMode) bool {
+	return a.DrawCasterWithWinding(pass, mesh, model, mode, model.Mat3().Det() < 0)
+}
+
+// DrawCasterWithWinding is [SpotShadowAtlas.DrawCasterWithMode] with the caster's winding given by mirrored (clockwise front faces when true) instead of read from model's determinant, for a caster whose vertices already carry a mirror model does not show, such as a mesh skinned on the CPU with a mirroring joint.
+func (a *SpotShadowAtlas) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUMesh, model math3d.Mat4, mode ShadowMode, mirrored bool) bool {
 	if a == nil || pass == nil || a.passDev == nil || !a.updated || !a.Valid() || !mesh.Valid() || !mode.CastsShadow() {
 		return false
 	}
@@ -524,7 +529,7 @@ func (a *SpotShadowAtlas) DrawCasterWithMode(pass *gpu.RenderPass, mesh *GPUMesh
 	if a.tileSlot[tile] >= a.cfg.MaxCasters {
 		return false
 	}
-	if !a.res.setCasterPipeline(a.passDev, pass, mode, model) {
+	if !a.res.setCasterPipeline(a.passDev, pass, mode, mirrored) {
 		return false
 	}
 	slot := tile*a.cfg.MaxCasters + a.tileSlot[tile]

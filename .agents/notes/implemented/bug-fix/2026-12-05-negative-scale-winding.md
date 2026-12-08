@@ -25,7 +25,7 @@ The winding follows the sign of each draw's world-matrix determinant, computed e
 
 ## Consequences
 
-Mirrored primitives, CSG objects, models and model nodes draw, light, take baked lightmaps and cast directional, spot and point shadows like their unmirrored counterparts, and mirroring on two axes (positive determinant) draws through the ordinary pipelines. The first frame with a mirrored part compiles four more pipelines (and four lightmap ones when lightmaps exist), a small hitch that `RendererOptions.PrecompileUnlit`-style warm-up does not cover. `render3d.CascadedShadowMap`, terrain, foliage instancing and skinned meshes are not covered: terrain is not scaled per object, and the others are drawn outside these paths.
+Mirrored primitives, CSG objects, models and model nodes draw, light, take baked lightmaps and cast directional, spot and point shadows like their unmirrored counterparts, and mirroring on two axes (positive determinant) draws through the ordinary pipelines. The first frame with a mirrored part compiles four more pipelines (and four lightmap ones when lightmaps exist), a small hitch that `RendererOptions.PrecompileUnlit`-style warm-up does not cover. `render3d.CascadedShadowMap`, terrain and foliage instancing are not covered: terrain is not scaled per object, and the others are drawn outside these paths. Skinned parts also count their joints' mirror ([skinned mirror winding](2026-12-08-skinned-mirror-winding.md)).
 
 ## Testing
 

@@ -572,14 +572,14 @@ func newMirroredCasterPipeline(cx *core.Scope, desc gpu.PipelineDesc) *mirroredC
 }
 
 // casterPipeline returns the depth pipeline a caster with model and mode is drawn with: doubleSided for [ShadowDoubleSided] when the map culls, the mirrored pipeline (created on dev on first use) for a model with a negative determinant when the map culls, and depth otherwise. It returns nil when the mirrored pipeline cannot be created.
-func casterPipeline(dev *gpu.Device, depth, doubleSided *gpu.Pipeline, mirror *mirroredCasterPipeline, mode ShadowMode, model math3d.Mat4) *gpu.Pipeline {
+func casterPipeline(dev *gpu.Device, depth, doubleSided *gpu.Pipeline, mirror *mirroredCasterPipeline, mode ShadowMode, mirrored bool) *gpu.Pipeline {
 	if doubleSided == nil || mirror == nil {
 		return depth
 	}
 	if mode.DoubleSided() {
 		return doubleSided
 	}
-	if model.Mat3().Det() >= 0 {
+	if !mirrored {
 		return depth
 	}
 	if mirror.pipe == nil {
@@ -1066,13 +1066,18 @@ func (s *DirectionalShadowMap) DrawCaster(pass *gpu.RenderPass, mesh *GPUMesh, m
 
 // DrawCasterWithMode records one shadow-casting [GPUMesh] honoring mode: [ShadowOff] is skipped (returning false), [ShadowDoubleSided] draws both faces with no face culling, and [ShadowOn] / [ShadowOnly] use the shadow map's configured cull mode (#1370). A model whose 3x3 part has a negative determinant (mirrored by a negative scale) reverses its triangles' winding, so it is drawn with clockwise front faces and culls the same faces an unmirrored caster does (#3202).
 func (s *DirectionalShadowMap) DrawCasterWithMode(pass *gpu.RenderPass, mesh *GPUMesh, model math3d.Mat4, mode ShadowMode) bool {
+	return s.DrawCasterWithWinding(pass, mesh, model, mode, model.Mat3().Det() < 0)
+}
+
+// DrawCasterWithWinding is [DirectionalShadowMap.DrawCasterWithMode] with the caster's winding given by mirrored (clockwise front faces when true) instead of read from model's determinant, for a caster whose vertices already carry a mirror model does not show, such as a mesh skinned on the CPU with a mirroring joint.
+func (s *DirectionalShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUMesh, model math3d.Mat4, mode ShadowMode, mirrored bool) bool {
 	if s == nil || pass == nil || s.passDev == nil || !s.Valid() || !mesh.Valid() || !mode.CastsShadow() {
 		return false
 	}
 	if s.casterSlot >= s.maxCasters {
 		return false
 	}
-	pipe := casterPipeline(s.passDev, s.depthPipe, s.depthPipeDoubleSided, s.mirror, mode, model)
+	pipe := casterPipeline(s.passDev, s.depthPipe, s.depthPipeDoubleSided, s.mirror, mode, mirrored)
 	if pipe == nil {
 		return false
 	}

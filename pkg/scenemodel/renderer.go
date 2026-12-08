@@ -4029,7 +4029,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			}
 			world := drawableWorldMatrix(d)
 			pipeline := partPipeline(p)
-			// A negative scale on an odd number of axes reverses every triangle's winding on screen, so the part is drawn with clockwise front faces (#3202).
+			// A negative scale on an odd number of axes reverses every triangle's winding on screen, so the part is drawn with clockwise front faces (#3202); a skinned part's joints count too (partMirrored), and the shadow passes draw the item with the same winding.
 			if partMirrored(pr, world) {
 				pipeline |= mirroredPipeline
 			}
@@ -4387,7 +4387,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.directional")) {
 					continue
 				}
-				r.dirShadow.DrawCasterWithMode(pass, gm, r.items[i].Transform, r.items[i].Shadow)
+				r.dirShadow.DrawCasterWithWinding(pass, gm, r.items[i].Transform, r.items[i].Shadow, r.items[i].PipelineID&mirroredPipeline != 0)
 			}
 			for ti := range r.terrains {
 				gt := &r.terrains[ti]
@@ -4425,7 +4425,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.spot.tile%d", tile))) {
 						continue
 					}
-					r.spotShadow.DrawCasterWithMode(pass, gm, r.items[i].Transform, r.items[i].Shadow)
+					r.spotShadow.DrawCasterWithWinding(pass, gm, r.items[i].Transform, r.items[i].Shadow, r.items[i].PipelineID&mirroredPipeline != 0)
 				}
 				for ti := range r.terrains {
 					gt := &r.terrains[ti]
@@ -4464,7 +4464,7 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.face%d", face))) {
 						continue
 					}
-					r.pointShadow.DrawCasterWithMode(pass, gm, r.items[i].Transform, r.items[i].Shadow)
+					r.pointShadow.DrawCasterWithWinding(pass, gm, r.items[i].Transform, r.items[i].Shadow, r.items[i].PipelineID&mirroredPipeline != 0)
 				}
 				for ti := range r.terrains {
 					gt := &r.terrains[ti]

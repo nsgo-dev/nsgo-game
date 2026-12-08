@@ -838,9 +838,9 @@ func newLocalShadowResources(cx *core.Scope, dev *gpu.Device, label string, widt
 	return r, nil
 }
 
-// setCasterPipeline binds the depth pipeline casterPipeline picks for a caster with mode and model, and reports false when it cannot be created.
-func (r *localShadowResources) setCasterPipeline(dev *gpu.Device, pass *gpu.RenderPass, mode ShadowMode, model math3d.Mat4) bool {
-	pipe := casterPipeline(dev, r.depthPipe, r.depthPipeDoubleSided, r.mirror, mode, model)
+// setCasterPipeline binds the depth pipeline casterPipeline picks for a caster with mode and winding mirrored, and reports false when it cannot be created.
+func (r *localShadowResources) setCasterPipeline(dev *gpu.Device, pass *gpu.RenderPass, mode ShadowMode, mirrored bool) bool {
+	pipe := casterPipeline(dev, r.depthPipe, r.depthPipeDoubleSided, r.mirror, mode, mirrored)
 	if pipe == nil {
 		return false
 	}
@@ -1082,13 +1082,18 @@ func (s *SpotShadowMap) DrawCaster(pass *gpu.RenderPass, mesh *GPUMesh, model ma
 
 // DrawCasterWithMode records one shadow caster draw honoring mode: [ShadowOff] is skipped, [ShadowDoubleSided] disables face culling, and [ShadowOn] / [ShadowOnly] use the configured cull mode (#1370). A model mirrored by a negative scale is drawn with clockwise front faces, so it culls the same faces an unmirrored caster does (#3202).
 func (s *SpotShadowMap) DrawCasterWithMode(pass *gpu.RenderPass, mesh *GPUMesh, model math3d.Mat4, mode ShadowMode) bool {
+	return s.DrawCasterWithWinding(pass, mesh, model, mode, model.Mat3().Det() < 0)
+}
+
+// DrawCasterWithWinding is [SpotShadowMap.DrawCasterWithMode] with the caster's winding given by mirrored (clockwise front faces when true) instead of read from model's determinant, for a caster whose vertices already carry a mirror model does not show, such as a mesh skinned on the CPU with a mirroring joint.
+func (s *SpotShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUMesh, model math3d.Mat4, mode ShadowMode, mirrored bool) bool {
 	if s == nil || pass == nil || s.passDev == nil || !s.updated || !s.Valid() || !mesh.Valid() || !mode.CastsShadow() {
 		return false
 	}
 	if s.casterSlot >= s.cfg.MaxCasters {
 		return false
 	}
-	if !s.res.setCasterPipeline(s.passDev, pass, mode, model) {
+	if !s.res.setCasterPipeline(s.passDev, pass, mode, mirrored) {
 		return false
 	}
 	s.res.drawCaster(s.passDev, pass, s.casterScratch[:], s.casterSlot, s.uniforms.ViewProj, model, mesh)
@@ -1322,6 +1327,11 @@ func (p *PointShadowMap) DrawCaster(pass *gpu.RenderPass, mesh *GPUMesh, model m
 
 // DrawCasterWithMode records one shadow caster draw into the active cube face honoring mode: [ShadowOff] is skipped, [ShadowDoubleSided] disables face culling, and [ShadowOn] / [ShadowOnly] use the configured cull mode (#1370). A model mirrored by a negative scale is drawn with clockwise front faces, so it culls the same faces an unmirrored caster does (#3202).
 func (p *PointShadowMap) DrawCasterWithMode(pass *gpu.RenderPass, mesh *GPUMesh, model math3d.Mat4, mode ShadowMode) bool {
+	return p.DrawCasterWithWinding(pass, mesh, model, mode, model.Mat3().Det() < 0)
+}
+
+// DrawCasterWithWinding is [PointShadowMap.DrawCasterWithMode] with the caster's winding given by mirrored (clockwise front faces when true) instead of read from model's determinant, for a caster whose vertices already carry a mirror model does not show, such as a mesh skinned on the CPU with a mirroring joint.
+func (p *PointShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUMesh, model math3d.Mat4, mode ShadowMode, mirrored bool) bool {
 	if p == nil || pass == nil || p.passDev == nil || !p.updated || !p.Valid() || !mesh.Valid() || !mode.CastsShadow() {
 		return false
 	}
@@ -1329,7 +1339,7 @@ func (p *PointShadowMap) DrawCasterWithMode(pass *gpu.RenderPass, mesh *GPUMesh,
 	if p.faceSlot[face] >= p.cfg.MaxCasters {
 		return false
 	}
-	if !p.res.setCasterPipeline(p.passDev, pass, mode, model) {
+	if !p.res.setCasterPipeline(p.passDev, pass, mode, mirrored) {
 		return false
 	}
 	slot := uint32(face)*p.cfg.MaxCasters + p.faceSlot[face]

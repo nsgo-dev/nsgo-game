@@ -348,6 +348,43 @@ func TestSkinnedVertexColorPipelineAndBufferBookkeeping(t *testing.T) {
 	}
 }
 
+// TestJointsMirrorFollowsTheSkinWeight checks the winding rule for a part skinned to several joints: the part is mirrored when the joints carrying more than half of its skin weight mirror, whichever joint comes first, and a joint index past the joint matrices counts as unmirrored.
+func TestJointsMirrorFollowsTheSkinWeight(t *testing.T) {
+	ps := &PartSkin{
+		Joints:  [][4]uint16{{0, 1}, {1}, {1, 2}, {3}},
+		Weights: []math3d.Vec4{{X: 3, Y: 1}, {X: 1}, {X: 1, Y: 1}, {X: 1}},
+	}
+	weight := skinWeightPerJoint(ps)
+	want := []float32{0.75, 1.75, 0.5, 1}
+	if len(weight) != len(want) {
+		t.Fatalf("skinWeightPerJoint = %v, want %v", weight, want)
+	}
+	for j := range want {
+		if !math3d.ApproxEqual(weight[j], want[j], 1e-6) {
+			t.Fatalf("skinWeightPerJoint = %v, want %v", weight, want)
+		}
+	}
+	id := math3d.Mat4Identity()
+	mirror := math3d.Scale(math3d.Vec3{X: -1, Y: 1, Z: 1})
+	for _, tc := range []struct {
+		name   string
+		joints []math3d.Mat4
+		want   bool
+	}{
+		{"none", []math3d.Mat4{id, id, id, id}, false},
+		{"all", []math3d.Mat4{mirror, mirror, mirror, mirror}, true},
+		{"first joint only", []math3d.Mat4{mirror, id, id, id}, false},
+		{"all but the first", []math3d.Mat4{id, mirror, mirror, mirror}, true},
+		{"heaviest joint only", []math3d.Mat4{id, mirror, id, id}, false},
+		{"heaviest joint and the joint past the matrices", []math3d.Mat4{id, mirror, id}, false},
+		{"heaviest joint and joint 3", []math3d.Mat4{id, mirror, id, mirror}, true},
+	} {
+		if got := jointsMirror(weight, tc.joints); got != tc.want {
+			t.Errorf("%s: jointsMirror = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestSkinTangentsFollowTheJoints checks skinTangents moves a tangent with its vertex's joint: a quarter turn about Z carries +X to +Y with the handedness kept, a mirroring joint negates the handedness, an exact identity pose copies the rest tangents, and a mesh without tangents gets none.
 func TestSkinTangentsFollowTheJoints(t *testing.T) {
 	mesh := render3d.Mesh{

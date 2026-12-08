@@ -497,7 +497,8 @@ func TestGPUVisibilityLightMaskAndDitherFade(t *testing.T) {
 
 func TestGPUShadowOnlyOffAndDoubleSided(t *testing.T) {
 	const w, h = 64, 64
-	renderMode := func(mode render3d.ShadowMode, backFacingCaster bool) *image.RGBA {
+	// renderMode draws the caster with DrawCasterWithMode, or with DrawCasterWithWinding and the winding *mirrored when mirrored is non-nil.
+	renderMode := func(mode render3d.ShadowMode, backFacingCaster bool, mirrored *bool) *image.RGBA {
 		t.Helper()
 		sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
 		defer sr.Close()
@@ -609,7 +610,11 @@ func TestGPUShadowOnlyOffAndDoubleSided(t *testing.T) {
 
 		enc := dev.BeginEncoder()
 		if sp := sm.BeginShadowPass(dev, enc); sp != nil {
-			sm.DrawCasterWithMode(sp, gpuCaster, casterModel, mode)
+			if mirrored != nil {
+				sm.DrawCasterWithWinding(sp, gpuCaster, casterModel, mode, *mirrored)
+			} else {
+				sm.DrawCasterWithMode(sp, gpuCaster, casterModel, mode)
+			}
 			sp.End()
 		}
 		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
@@ -639,8 +644,8 @@ func TestGPUShadowOnlyOffAndDoubleSided(t *testing.T) {
 	}
 
 	// Center pixel (32, 32) lands on the floor at (0, 0, 0) directly beneath the caster.
-	imgOff := renderMode(render3d.ShadowOff, false)
-	imgOnly := renderMode(render3d.ShadowOnly, false)
+	imgOff := renderMode(render3d.ShadowOff, false, nil)
+	imgOnly := renderMode(render3d.ShadowOnly, false, nil)
 	cLit := imgOff.RGBAAt(32, 32)
 	cShadowOnly := imgOnly.RGBAAt(32, 32)
 	if cLit.R < 150 {
@@ -660,8 +665,8 @@ func TestGPUShadowOnlyOffAndDoubleSided(t *testing.T) {
 	}
 
 	// Back-facing single-sided quad: ShadowOn culls back faces (no shadow), ShadowDoubleSided casts shadow!
-	imgBackOn := renderMode(render3d.ShadowOn, true)
-	imgBackDS := renderMode(render3d.ShadowDoubleSided, true)
+	imgBackOn := renderMode(render3d.ShadowOn, true, nil)
+	imgBackDS := renderMode(render3d.ShadowDoubleSided, true, nil)
 	cBackOn := imgBackOn.RGBAAt(32, 32)
 	cBackDS := imgBackDS.RGBAAt(32, 32)
 	if cBackOn.R < 150 {
@@ -669,5 +674,14 @@ func TestGPUShadowOnlyOffAndDoubleSided(t *testing.T) {
 	}
 	if cBackDS.R >= cBackOn.R-60 {
 		t.Fatalf("back-facing ShadowDoubleSided floor center = %v (vs %v), expected dark shadow", cBackDS, cBackOn)
+	}
+
+	// DrawCasterWithWinding takes the winding from its argument, not from the model: told the quad is mirrored, the shadow map takes its clockwise triangles as front faces, so it casts; told it is not, it is culled as DrawCasterWithMode culls it.
+	yes, no := true, false
+	if c := renderMode(render3d.ShadowOn, true, &yes).RGBAAt(32, 32); c.R >= cBackOn.R-60 {
+		t.Fatalf("back-facing caster drawn mirrored: floor center = %v (vs %v), expected dark shadow", c, cBackOn)
+	}
+	if c := renderMode(render3d.ShadowOn, true, &no).RGBAAt(32, 32); c != cBackOn {
+		t.Fatalf("back-facing caster drawn unmirrored: floor center = %v, want %v as with DrawCasterWithMode", c, cBackOn)
 	}
 }

@@ -20,8 +20,9 @@ type partSkinState struct {
 	bounds   math3d.AABB
 	// tan holds the skinned tangents when the part's mesh has one per position (a normal-mapped part), empty otherwise.
 	tan []math3d.Vec4
-	// mirrored reports that a WorldSpace skin's posed matrices flip triangle handedness.
-	mirrored bool
+	// mirrored reports that the joint matrices pos was skinned with mirror most of the part's skin weight (jointsMirror), and jointWeight holds that weight per joint, summed once from the part's PartSkin.
+	mirrored    bool
+	jointWeight []float32
 	// lastNodeWorld tracks d.Node.WorldMatrix() at the last node-bounds sync for WorldSpace skins.
 	lastNodeWorld  math3d.Mat4
 	nodeWorldValid bool
@@ -82,7 +83,10 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 		s.pos, s.nrm, s.bounds = skinMesh(s.pos, s.nrm, srcMesh, p.Skin, s.joints)
 		s.tan = skinTangents(s.tan, srcMesh, s.nrm, p.Skin, s.joints)
 		s.posed = append(s.posed[:0], s.joints...)
-		s.mirrored = d.Skin.WorldSpace && len(s.joints) > 0 && s.joints[0].Mat3().Det() < 0
+		if s.jointWeight == nil {
+			s.jointWeight = skinWeightPerJoint(p.Skin)
+		}
+		s.mirrored = jointsMirror(s.jointWeight, s.joints)
 		s.valid = true
 		s.dirty = true
 		s.coloredDirty = true
@@ -195,10 +199,11 @@ func (r *Renderer) poseSkinnedParts(writeGPU bool) {
 	}
 }
 
-// partMirrored reports whether pr's triangle winding is inverted on screen.
+// partMirrored reports whether pr's triangle winding is inverted on screen, drawn with the model matrix world. A skinned vertex reaches the screen through world times its joint matrices, so a skinned part is mirrored when exactly one of world and its joints mirrors; for a WorldSpace skin world is identity and the joints decide alone. One draw has one front face, so a part whose skin weight spans mirrored and unmirrored joints takes the winding of the joints carrying most of it (jointsMirror).
 func partMirrored(pr *partRecord, world math3d.Mat4) bool {
-	if pr.skin != nil && pr.drawable != nil && pr.drawable.Skin != nil && pr.drawable.Skin.WorldSpace {
-		return pr.skin.mirrored
+	worldMirrored := world.Mat3().Det() < 0
+	if pr.skin != nil && pr.drawable != nil && pr.drawable.Skin != nil {
+		return pr.skin.mirrored != worldMirrored
 	}
-	return world.Mat3().Det() < 0
+	return worldMirrored
 }
