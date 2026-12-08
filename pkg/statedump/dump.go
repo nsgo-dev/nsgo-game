@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strconv"
 
 	"github.com/nsgo-dev/game/pkg/entities"
 	"github.com/nsgo-dev/game/pkg/loaderr"
@@ -77,6 +78,10 @@ func (d *Dump) Snapshot() entities.WorldSnapshot {
 
 // Validate checks that d uses FormatVersion, has non-negative counts, a finite scene progress that is 0 unless a transition runs, non-empty value names with valid JSON, and entities in strictly ascending slot order with non-zero generations, parents present in the dump, and components with non-empty names in strictly ascending order holding valid JSON.
 func Validate(d *Dump) error {
+	return validate(d, false)
+}
+
+func validate(d *Dump, jsonAlreadyValid bool) error {
 	if d == nil {
 		return loaderr.Errorf("", "pass a non-nil *statedump.Dump to Validate", "statedump: nil dump")
 	}
@@ -111,47 +116,60 @@ func Validate(d *Dump) error {
 			if name == "" {
 				return loaderr.Errorf("values", "use a non-empty string key for every entry in values", "statedump: empty value name")
 			}
-			if !json.Valid(data) {
+			if !jsonAlreadyValid && !json.Valid(data) {
 				return loaderr.Errorf("values."+name, "encode the value as valid JSON", "statedump: value %q is not valid JSON", name)
 			}
 		}
 	}
-	indices := make(map[uint32]struct{}, len(d.Entities))
-	for i, e := range d.Entities {
-		ePath := fmt.Sprintf("entities[%d]", i)
+	hasParents := false
+	for i := range d.Entities {
+		e := &d.Entities[i]
 		if i > 0 && e.Index <= d.Entities[i-1].Index {
-			return loaderr.Errorf(ePath+".index", "order entities in strictly ascending index order without duplicates", "statedump: entity %d is not after entity %d", e.Index, d.Entities[i-1].Index)
+			return loaderr.Errorf(fmt.Sprintf("entities[%d].index", i), "order entities in strictly ascending index order without duplicates", "statedump: entity %d is not after entity %d", e.Index, d.Entities[i-1].Index)
 		}
 		if e.Generation == 0 {
-			return loaderr.Errorf(ePath+".generation", "set generation to a positive integer (at least 1)", "statedump: entity %d has zero generation", e.Index)
+			return loaderr.Errorf(fmt.Sprintf("entities[%d].generation", i), "set generation to a positive integer (at least 1)", "statedump: entity %d has zero generation", e.Index)
 		}
-		indices[e.Index] = struct{}{}
-		for j, c := range e.Components {
-			cPath := fmt.Sprintf("%s.components[%d]", ePath, j)
+		if e.Parent != nil {
+			hasParents = true
+		}
+		for j := range e.Components {
+			c := &e.Components[j]
 			if c.Type == "" {
-				return loaderr.Errorf(cPath+".type", "set type to a non-empty component type name", "statedump: entity %d component %d has an empty type", e.Index, j)
+				return loaderr.Errorf(fmt.Sprintf("entities[%d].components[%d].type", i, j), "set type to a non-empty component type name", "statedump: entity %d component %d has an empty type", e.Index, j)
 			}
 			if j > 0 && c.Type <= e.Components[j-1].Type {
-				return loaderr.Errorf(cPath+".type", "order entity components in strictly ascending type name order without duplicates", "statedump: entity %d component %q is not after %q", e.Index, c.Type, e.Components[j-1].Type)
+				return loaderr.Errorf(fmt.Sprintf("entities[%d].components[%d].type", i, j), "order entity components in strictly ascending type name order without duplicates", "statedump: entity %d component %q is not after %q", e.Index, c.Type, e.Components[j-1].Type)
 			}
 			if len(c.Data) == 0 {
-				return loaderr.Errorf(cPath+".data", "provide component data for this component", "statedump: entity %d component %q has no data", e.Index, c.Type)
+				return loaderr.Errorf(fmt.Sprintf("entities[%d].components[%d].data", i, j), "provide component data for this component", "statedump: entity %d component %q has no data", e.Index, c.Type)
 			}
-			if !json.Valid(c.Data) {
-				return loaderr.Errorf(cPath+".data", "encode component data as valid JSON", "statedump: entity %d component %q is not valid JSON", e.Index, c.Type)
+			if !jsonAlreadyValid && !json.Valid(c.Data) {
+				return loaderr.Errorf(fmt.Sprintf("entities[%d].components[%d].data", i, j), "encode component data as valid JSON", "statedump: entity %d component %q is not valid JSON", e.Index, c.Type)
 			}
 		}
 	}
-	for i, e := range d.Entities {
-		if e.Parent == nil {
-			continue
-		}
-		ePath := fmt.Sprintf("entities[%d].parent", i)
-		if *e.Parent == e.Index {
-			return loaderr.Errorf(ePath, "remove the self-referencing parent or point it to another live entity", "statedump: entity %d is its own parent", e.Index)
-		}
-		if _, ok := indices[*e.Parent]; !ok {
-			return loaderr.Errorf(ePath, "set parent to the index of an entity present in entities or omit it", "statedump: entity %d has unknown parent %d", e.Index, *e.Parent)
+	if hasParents {
+		for i := range d.Entities {
+			e := &d.Entities[i]
+			if e.Parent == nil {
+				continue
+			}
+			parent := *e.Parent
+			if parent == e.Index {
+				return loaderr.Errorf(fmt.Sprintf("entities[%d].parent", i), "remove the self-referencing parent or point it to another live entity", "statedump: entity %d is its own parent", e.Index)
+			}
+			if _, ok := slices.BinarySearchFunc(d.Entities, parent, func(ent entities.EntitySnapshot, target uint32) int {
+				if ent.Index < target {
+					return -1
+				}
+				if ent.Index > target {
+					return 1
+				}
+				return 0
+			}); !ok {
+				return loaderr.Errorf(fmt.Sprintf("entities[%d].parent", i), "set parent to the index of an entity present in entities or omit it", "statedump: entity %d has unknown parent %d", e.Index, parent)
+			}
 		}
 	}
 	return nil
@@ -183,25 +201,25 @@ type fileComponent struct {
 }
 
 // valuesNode returns values as a YAML mapping in ascending byte order of the names.
-func valuesNode(values map[string]json.RawMessage) (yaml.Node, error) {
+func valuesNode(values map[string]json.RawMessage, arena *nodeArena) (yaml.Node, error) {
 	names := make([]string, 0, len(values))
 	for name := range values {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	m := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	m := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, len(names)*2)}
 	for _, name := range names {
-		v, err := jsonToNode(values[name])
+		v, err := jsonToNodeArena(values[name], arena)
 		if err != nil {
 			return yaml.Node{}, fmt.Errorf("statedump: value %q: %w", name, err)
 		}
-		m.Content = append(m.Content, strNode(name), v)
+		m.Content = append(m.Content, strNodeArena(arena, name), v)
 	}
 	return m, nil
 }
 
 // parseValues turns the values mapping back into JSON by name, refusing keys that are not plain strings and duplicate names.
-func parseValues(n *yaml.Node) (map[string]json.RawMessage, error) {
+func parseValues(n *yaml.Node, buf *bytes.Buffer) (map[string]json.RawMessage, error) {
 	switch {
 	case n.Kind == 0, n.Kind == yaml.ScalarNode && n.Tag == tagNull:
 		return nil, nil
@@ -235,14 +253,16 @@ func parseValues(n *yaml.Node) (map[string]json.RawMessage, error) {
 				Fix:     "remove or rename the duplicate key under values",
 			}
 		}
-		data, err := nodeToJSON(n.Content[i+1])
-		if err != nil {
+		buf.Reset()
+		if err := nodeToJSONInto(buf, n.Content[i+1]); err != nil {
 			if le, ok := loaderr.As(err); ok && le.Field == "" {
 				le.Field = "values." + k.Value
 			}
 			return nil, err
 		}
-		values[k.Value] = data
+		raw := make([]byte, buf.Len())
+		copy(raw, buf.Bytes())
+		values[k.Value] = raw
 	}
 	return values, nil
 }
@@ -252,6 +272,107 @@ func Encode(d *Dump) ([]byte, error) {
 	if err := Validate(d); err != nil {
 		return nil, err
 	}
+	totalComps := 0
+	for i := range d.Entities {
+		totalComps += len(d.Entities[i].Components)
+	}
+	var buf bytes.Buffer
+	buf.Grow(256 + len(d.Values)*64 + len(d.Entities)*128 + totalComps*96)
+	var numBuf [32]byte
+
+	buf.WriteString("version: ")
+	buf.Write(strconv.AppendInt(numBuf[:0], int64(d.Version), 10))
+	buf.WriteString("\nseed: ")
+	buf.Write(strconv.AppendUint(numBuf[:0], d.Seed, 10))
+	buf.WriteByte('\n')
+	if d.Rate != 0 {
+		buf.WriteString("rate: ")
+		buf.Write(strconv.AppendInt(numBuf[:0], int64(d.Rate), 10))
+		buf.WriteByte('\n')
+	}
+	buf.WriteString("steps: ")
+	buf.Write(strconv.AppendInt(numBuf[:0], int64(d.Steps), 10))
+	buf.WriteByte('\n')
+
+	if s := d.Scene; s != nil {
+		buf.WriteString("scene:\n  depth: ")
+		buf.Write(strconv.AppendInt(numBuf[:0], int64(s.Depth), 10))
+		buf.WriteByte('\n')
+		if s.Current != "" {
+			buf.WriteString("  current: ")
+			if err := writeYAMLScalarString(&buf, s.Current, 4); err != nil {
+				return nil, fmt.Errorf("statedump: encode: %w", err)
+			}
+		}
+		if s.Transitioning {
+			buf.WriteString("  transitioning: true\n")
+		}
+		if s.Progress != 0 {
+			buf.WriteString("  progress: ")
+			buf.Write(strconv.AppendFloat(numBuf[:0], s.Progress, 'g', -1, 64))
+			buf.WriteByte('\n')
+		}
+	}
+
+	if len(d.Values) > 0 {
+		buf.WriteString("values:\n")
+		names := make([]string, 0, len(d.Values))
+		for name := range d.Values {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			buf.WriteString("  ")
+			ok, err := writeYAMLKey(&buf, name)
+			if err != nil {
+				return nil, fmt.Errorf("statedump: value %q: %w", name, err)
+			}
+			if !ok {
+				return encodeWithYAMLv3(d)
+			}
+			buf.WriteByte(':')
+			if err := writeJSONAsYAML(&buf, d.Values[name], 4); err != nil {
+				return nil, fmt.Errorf("statedump: value %q: %w", name, err)
+			}
+		}
+	}
+
+	if len(d.Entities) == 0 {
+		buf.WriteString("entities: []\n")
+		return buf.Bytes(), nil
+	}
+	buf.WriteString("entities:\n")
+	for i := range d.Entities {
+		e := &d.Entities[i]
+		buf.WriteString("  - index: ")
+		buf.Write(strconv.AppendUint(numBuf[:0], uint64(e.Index), 10))
+		buf.WriteString("\n    generation: ")
+		buf.Write(strconv.AppendUint(numBuf[:0], uint64(e.Generation), 10))
+		buf.WriteByte('\n')
+		if e.Parent != nil {
+			buf.WriteString("    parent: ")
+			buf.Write(strconv.AppendUint(numBuf[:0], uint64(*e.Parent), 10))
+			buf.WriteByte('\n')
+		}
+		if len(e.Components) > 0 {
+			buf.WriteString("    components:\n")
+			for j := range e.Components {
+				c := &e.Components[j]
+				buf.WriteString("      - type: ")
+				if err := writeYAMLScalarString(&buf, c.Type, 10); err != nil {
+					return nil, fmt.Errorf("statedump: entity %d component %q: %w", e.Index, c.Type, err)
+				}
+				buf.WriteString("        data:")
+				if err := writeJSONAsYAML(&buf, c.Data, 10); err != nil {
+					return nil, fmt.Errorf("statedump: entity %d component %q: %w", e.Index, c.Type, err)
+				}
+			}
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+func encodeWithYAMLv3(d *Dump) ([]byte, error) {
 	doc := fileDoc{
 		Version:  d.Version,
 		Seed:     d.Seed,
@@ -263,19 +384,22 @@ func Encode(d *Dump) ([]byte, error) {
 		s := *d.Scene
 		doc.Scene = &s
 	}
+	var arena nodeArena
 	if len(d.Values) > 0 {
-		values, err := valuesNode(d.Values)
+		values, err := valuesNode(d.Values, &arena)
 		if err != nil {
 			return nil, err
 		}
 		doc.Values = values
 	}
-	for i, e := range d.Entities {
+	for i := range d.Entities {
+		e := &d.Entities[i]
 		fe := fileEntity{Index: e.Index, Generation: e.Generation, Parent: e.Parent}
 		if len(e.Components) > 0 {
 			fe.Components = make([]fileComponent, len(e.Components))
-			for j, c := range e.Components {
-				data, err := jsonToNode(c.Data)
+			for j := range e.Components {
+				c := &e.Components[j]
+				data, err := jsonToNodeArena(c.Data, &arena)
 				if err != nil {
 					return nil, fmt.Errorf("statedump: entity %d component %q: %w", e.Index, c.Type, err)
 				}
@@ -322,7 +446,8 @@ func Parse(data []byte) (*Dump, error) {
 		Steps:   doc.Steps,
 		Scene:   doc.Scene,
 	}
-	values, err := parseValues(&doc.Values)
+	var scratch bytes.Buffer
+	values, err := parseValues(&doc.Values, &scratch)
 	if err != nil {
 		return nil, loaderr.Locate(err, "", data, "")
 	}
@@ -331,18 +456,47 @@ func Parse(data []byte) (*Dump, error) {
 	}
 	if len(doc.Entities) > 0 {
 		d.Entities = make([]entities.EntitySnapshot, len(doc.Entities))
-		for i, fe := range doc.Entities {
+		totalComps := 0
+		for i := range doc.Entities {
+			totalComps += len(doc.Entities[i].Components)
+		}
+		var allComps []entities.ComponentSnapshot
+		if totalComps > 0 {
+			allComps = make([]entities.ComponentSnapshot, totalComps)
+		}
+		// Chunked byte slab for component JSON payloads so thousands of small
+		// components do not each incur a separate heap allocation.
+		const jsonSlabSize = 32768
+		var jsonSlab []byte
+		compOff := 0
+		for i := range doc.Entities {
+			fe := &doc.Entities[i]
 			e := entities.EntitySnapshot{Index: fe.Index, Generation: fe.Generation, Parent: fe.Parent}
-			if len(fe.Components) > 0 {
-				e.Components = make([]entities.ComponentSnapshot, len(fe.Components))
-				for j, c := range fe.Components {
+			if n := len(fe.Components); n > 0 {
+				e.Components = allComps[compOff : compOff+n : compOff+n]
+				compOff += n
+				for j := range fe.Components {
+					c := &fe.Components[j]
 					var raw json.RawMessage
 					if c.Data.Kind != 0 {
-						if raw, err = nodeToJSON(&c.Data); err != nil {
+						scratch.Reset()
+						if err = nodeToJSONInto(&scratch, &c.Data); err != nil {
 							if le, ok := loaderr.As(err); ok && le.Field == "" {
 								le.Field = fmt.Sprintf("entities[%d].components[%d].data", i, j)
 							}
 							return nil, loaderr.Locate(err, "", data, "")
+						}
+						b := scratch.Bytes()
+						if len(b) > jsonSlabSize/2 {
+							raw = make([]byte, len(b))
+							copy(raw, b)
+						} else {
+							if len(jsonSlab)+len(b) > cap(jsonSlab) {
+								jsonSlab = make([]byte, 0, jsonSlabSize)
+							}
+							start := len(jsonSlab)
+							jsonSlab = append(jsonSlab, b...)
+							raw = jsonSlab[start:len(jsonSlab):len(jsonSlab)]
 						}
 					}
 					e.Components[j] = entities.ComponentSnapshot{Type: c.Type, Data: raw}
@@ -351,7 +505,7 @@ func Parse(data []byte) (*Dump, error) {
 			d.Entities[i] = e
 		}
 	}
-	if err := Validate(d); err != nil {
+	if err := validate(d, true); err != nil {
 		return nil, loaderr.Locate(err, "", data, "")
 	}
 	return d, nil
