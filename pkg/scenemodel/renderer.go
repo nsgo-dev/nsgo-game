@@ -3655,8 +3655,7 @@ func (r *Renderer) DispatchVisibility(onEnter, onExit func(objectID string)) {
 	}
 }
 
-// ResetVisibility clears tracked on-screen visibility history and distance
-// hysteresis state without releasing backing storage (#1370).
+// ResetVisibility clears the on-screen visibility history (Visible, EnteredObjects, ExitedObjects) and the visibilityRange distance hysteresis without releasing backing storage (#1370). It leaves the LOD hysteresis history alone; call [Renderer.ResetLODHistory] for that.
 func (r *Renderer) ResetVisibility() {
 	if r == nil {
 		return
@@ -3665,6 +3664,14 @@ func (r *Renderer) ResetVisibility() {
 	r.queue.ResetVisibilityHistory()
 	r.enteredNames = r.enteredNames[:0]
 	r.exitedNames = r.exitedNames[:0]
+}
+
+// ResetLODHistory clears the level each object drew at in the previous frame, which LOD hysteresis (RendererOptions.LODHysteresis or Built.LODHysteresis) uses to keep an object at its level inside the deadband. The next Prepare picks every level from the current camera alone, as a new Renderer would, so call it on a camera cut, a seek, or before rendering a frame out of order. It leaves the visibility history alone; call [Renderer.ResetVisibility] for that.
+func (r *Renderer) ResetLODHistory() {
+	if r == nil {
+		return
+	}
+	r.queue.ResetLODHistory()
 }
 
 // VisibilityTracker returns the underlying [render3d.VisibilityTracker] used to

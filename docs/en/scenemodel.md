@@ -241,6 +241,11 @@ Every pass the renderer draws in must have attachments with `RendererOptions.Sam
 
 `Renderer` also honors per-object shadow modes (`castShadow`), render layers (`layers`, filtered in the main pass with `SetLayerMask` and in lighting/shadows via `light.lightMask` and `light.shadowMask`), and `visibilityRange` (culling and Bayer screen-door dithering). Each `Prepare` / `PrepareScene` call diffs per-object on-screen visibility through an internal `render3d.VisibilityTracker`, queryable with `Visible(objectID)`, `EnteredObjects()`, `ExitedObjects()`, `DispatchVisibility(onEnter, onExit)` (re-entrancy safe, zero steady-state allocations), and `ResetVisibility()`.
 
+A `Renderer` carries two kinds of history from one frame to the next, and each has its own reset, so a frame can be rendered as if it were the first, which a camera cut, a seek, or rendering frames out of order or on several renderers needs:
+
+- `ResetVisibility()` clears the on-screen visibility history behind `Visible`, `EnteredObjects` and `ExitedObjects` (so the next `Prepare` reports every visible object as entered) and the `visibilityRange` distance hysteresis.
+- `ResetLODHistory()` clears the level each object drew at in the previous frame, which LOD hysteresis (`RendererOptions.LODHysteresis`, or the sidecars' `lodHysteresis` through `Built.LODHysteresis`) uses to keep an object at its level inside the deadband. After it, the next `Prepare` picks every level from the current camera alone and draws the same pixels as a new `Renderer` would.
+
 ### Automatic envelope skinning
 
 A built-in primitive (`mesh`), a glTF model (`model`, optionally narrowed with `modelMesh` or `modelNode`), or a root CSG object (`csg`) in a version 4 scene can bind its vertices to scene joint objects with `skin`:

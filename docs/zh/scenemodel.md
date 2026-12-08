@@ -241,6 +241,11 @@ pass.End()
 
 `Renderer` 同时遵循逐对象阴影模式（`castShadow`）、渲染图层（`layers`，主通道通过 `SetLayerMask` 过滤，光照与阴影通过 `light.lightMask` 和 `light.shadowMask` 过滤）以及 `visibilityRange`（距离剔除与 Bayer 屏幕门抖动淡出）。每次 `Prepare` / `PrepareScene` 都会通过内置的 `render3d.VisibilityTracker` 跨帧比对逐对象在屏可见性，可通过 `Visible(objectID)`、`EnteredObjects()`、`ExitedObjects()`、防重入且稳态零分配的 `DispatchVisibility(onEnter, onExit)` 以及 `ResetVisibility()` 读取或重置。
 
+`Renderer` 会把两类历史从一帧带到下一帧，各自有对应的重置方法，用于把某一帧当作第一帧来渲染，镜头硬切、跳转进度、乱序渲染帧或在多个渲染器上并行渲染时都需要这样做：
+
+- `ResetVisibility()` 清除 `Visible`、`EnteredObjects` 与 `ExitedObjects` 背后的在屏可见性历史（下一次 `Prepare` 会把所有可见对象报告为进入），以及 `visibilityRange` 的距离滞回状态。
+- `ResetLODHistory()` 清除每个对象上一帧绘制所用的 LOD 级别。LOD 滞回（`RendererOptions.LODHysteresis`，或经由 `Built.LODHysteresis` 的附属文件 `lodHysteresis`）依靠它让处于滞回区间内的对象保持原级别。重置后，下一次 `Prepare` 只根据当前相机选择级别，绘制出的像素与新建的 `Renderer` 相同。
+
 ### 自动包络蒙皮
 
 版本 4 场景中的内置基本体（`mesh`）、glTF 模型（`model`，可选配合 `modelMesh` 或 `modelNode`）或根级 CSG 对象（`csg`）可以通过 `skin` 把顶点绑定到场景中的关节对象：
