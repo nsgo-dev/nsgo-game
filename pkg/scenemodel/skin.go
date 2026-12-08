@@ -112,14 +112,15 @@ func (s *Skin) PartSkinnedMesh(partIndex int) render3d.SkinnedMesh {
 	}
 	p := &s.Drawable.Parts[partIndex]
 	sm := render3d.SkinnedMesh{
-		Positions:  p.Mesh.Positions,
-		Normals:    p.Mesh.Normals,
-		UVs:        p.Mesh.UVs,
-		Indices:    p.Mesh.Indices,
-		JointCount: len(s.Joints),
-		Colors:     p.Mesh.Colors,
-		Tangents:   p.Mesh.Tangents,
-		UV2s:       p.Mesh.UV2s,
+		Positions:    p.Mesh.Positions,
+		Normals:      p.Mesh.Normals,
+		UVs:          p.Mesh.UVs,
+		Indices:      p.Mesh.Indices,
+		JointCount:   len(s.Joints),
+		Colors:       p.Mesh.Colors,
+		LinearColors: p.Mesh.LinearColors,
+		Tangents:     p.Mesh.Tangents,
+		UV2s:         p.Mesh.UV2s,
 	}
 	if p.Skin != nil {
 		sm.Joints = p.Skin.Joints

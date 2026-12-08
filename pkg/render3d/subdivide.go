@@ -59,7 +59,7 @@ func (m Mesh) Subdivide(levels int) (Mesh, error) {
 
 // SubdivideSkinned returns m smoothed by levels rounds of Loop subdivision, from 1 to [MaxSubdivideLevels], carrying joint indices and weights across the subdivided surface; m is left unchanged.
 //
-// Positions, normals, UVs and triangle ordering follow [Mesh.Subdivide] identically: positions are welded on the same grid before building edges, UVs interpolate linearly per triangle corner so UV seams stay in place, smooth normals are averaged over the welded surface, and output triangle i lies in input triangle i / 4^levels.
+// Positions, normals, UVs, UV2s, Colors, LinearColors, Tangents and triangle ordering follow [Mesh.Subdivide] identically: positions are welded on the same grid before building edges, UVs, UV2s, Colors and LinearColors interpolate linearly per triangle corner so their seams stay in place, smooth normals are averaged over the welded surface, tangents are regenerated with [Mesh.GenerateTangents] when m has tangents and UVs, and output triangle i lies in input triangle i / 4^levels.
 //
 // Skin influences are welded and interpolated on the topological (welded) vertices using the same Loop stencils as positions (Loop's beta weights on interior vertices, 3/4-1/8-1/8 on smooth creases, fixed on corners and non-manifold junctions, 3/8-3/8-1/8-1/8 on interior edges, and 1/2-1/2 on boundary edges). Coincident vertices split on UV or normal seams share one welded vertex and therefore receive bit-identical Joints and Weights, keeping deformed seams watertight. At each step duplicate joint indices are merged, the top four influences are kept in descending weight order (breaking ties by ascending joint index), weights are normalized via [NormalizeSkinWeights], and zero-weight slots are assigned joint index 0. JointCount is preserved. The output depends only on m and levels.
 //
@@ -72,10 +72,13 @@ func SubdivideSkinned(m SkinnedMesh, levels int) (SkinnedMesh, error) {
 		return SkinnedMesh{}, err
 	}
 	base := Mesh{
-		Positions: m.Positions,
-		Normals:   m.Normals,
-		UVs:       m.UVs,
-		Indices:   m.Indices,
+		Positions:    m.Positions,
+		Normals:      m.Normals,
+		UVs:          m.UVs,
+		UV2s:         m.UV2s,
+		Colors:       m.Colors,
+		LinearColors: m.LinearColors,
+		Indices:      m.Indices,
 	}
 	tris := triangleCount(base)
 	if tris > MaxSubdivideTriangles>>(2*levels) {
@@ -85,7 +88,15 @@ func SubdivideSkinned(m SkinnedMesh, levels int) (SkinnedMesh, error) {
 	for range levels {
 		s = s.subdivide()
 	}
-	return s.skinnedMesh(m.JointCount), nil
+	out := s.skinnedMesh(m.JointCount)
+	if len(m.Tangents) > 0 && len(out.UVs) > 0 {
+		tm := Mesh{Positions: out.Positions, Normals: out.Normals, UVs: out.UVs, Indices: out.Indices}
+		if err := tm.GenerateTangents(); err != nil {
+			return SkinnedMesh{}, err
+		}
+		out.Tangents = tm.Tangents
+	}
+	return out, nil
 }
 
 // triangleCount returns the number of triangles of m: len(Indices)/3, or len(Positions)/3 when m has no indices.
@@ -531,13 +542,16 @@ func (s loopSurface) mesh() Mesh {
 func (s loopSurface) skinnedMesh(jointCount int) SkinnedMesh {
 	out, joints, weights := s.buildMesh()
 	return SkinnedMesh{
-		Positions:  out.Positions,
-		Normals:    out.Normals,
-		UVs:        out.UVs,
-		Joints:     joints,
-		Weights:    weights,
-		Indices:    out.Indices,
-		JointCount: jointCount,
+		Positions:    out.Positions,
+		Normals:      out.Normals,
+		UVs:          out.UVs,
+		UV2s:         out.UV2s,
+		Colors:       out.Colors,
+		LinearColors: out.LinearColors,
+		Joints:       joints,
+		Weights:      weights,
+		Indices:      out.Indices,
+		JointCount:   jointCount,
 	}
 }
 

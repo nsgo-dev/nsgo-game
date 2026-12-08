@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 func assertValidSkinnedInvariants(t *testing.T, m render3d.SkinnedMesh) {
@@ -510,5 +511,118 @@ func TestSubdivideSkinnedNonManifoldDegenerateAndExtremeWeights(t *testing.T) {
 	assertValidSkinnedInvariants(t, out)
 	if got := len(out.Indices) / 3; got != 4*16 {
 		t.Fatalf("triangles = %d, want %d", got, 4*16)
+	}
+}
+
+// skinnedSplitBoxWithAttrs returns skinnedSplitBox with per-face Colors and LinearColors (seams on every edge of the box), UV2s and generated tangents, plus the same mesh without skinning.
+func skinnedSplitBoxWithAttrs(t *testing.T) (render3d.SkinnedMesh, render3d.Mesh) {
+	t.Helper()
+	sm := skinnedSplitBox()
+	n := len(sm.Positions)
+	sm.Colors = make([]core.Color, n)
+	sm.LinearColors = make([]math3d.Vec4, n)
+	sm.UV2s = make([]math3d.Vec2, n)
+	for i, p := range sm.Positions {
+		face := i / 4
+		sm.Colors[i] = core.Color(uint32(40*face+i%4*7)<<24 | uint32(255-30*face)<<16 | uint32(17*i%256)<<8 | 0xff)
+		// Sub-8-bit and HDR values, so an 8-bit round trip would show.
+		sm.LinearColors[i] = math3d.Vec4{X: 0.001 * float32(i+1), Y: 1.5 + p.Y, Z: float32(face) / 7, W: 0.25 + p.X*0.5}
+		sm.UV2s[i] = math3d.Vec2{X: 0.5 + p.X*0.25, Y: 0.25 + p.Z*0.25}
+	}
+	base := render3d.Mesh{
+		Positions:    sm.Positions,
+		Normals:      sm.Normals,
+		UVs:          sm.UVs,
+		UV2s:         sm.UV2s,
+		Colors:       sm.Colors,
+		LinearColors: sm.LinearColors,
+		Indices:      sm.Indices,
+	}
+	if err := base.GenerateTangents(); err != nil {
+		t.Fatalf("GenerateTangents: %v", err)
+	}
+	sm.Tangents = base.Tangents
+	return sm, base
+}
+
+func TestSubdivideSkinnedCarriesColorsUV2sAndTangentsLikeSubdivide(t *testing.T) {
+	in, base := skinnedSplitBoxWithAttrs(t)
+	inColors := slices.Clone(in.Colors)
+	inLinear := slices.Clone(in.LinearColors)
+	inUV2 := slices.Clone(in.UV2s)
+	inTan := slices.Clone(in.Tangents)
+	for levels := 1; levels <= render3d.MaxSubdivideLevels; levels++ {
+		want, err := base.Subdivide(levels)
+		if err != nil {
+			t.Fatalf("levels %d Mesh.Subdivide: %v", levels, err)
+		}
+		got, err := render3d.SubdivideSkinned(in, levels)
+		if err != nil {
+			t.Fatalf("levels %d SubdivideSkinned: %v", levels, err)
+		}
+		assertValidSkinnedInvariants(t, got)
+		for _, c := range []struct {
+			name      string
+			got, want any
+			n         int
+		}{
+			{"Positions", got.Positions, want.Positions, len(want.Positions)},
+			{"Normals", got.Normals, want.Normals, len(want.Normals)},
+			{"UVs", got.UVs, want.UVs, len(want.UVs)},
+			{"UV2s", got.UV2s, want.UV2s, len(want.UV2s)},
+			{"Colors", got.Colors, want.Colors, len(want.Colors)},
+			{"LinearColors", got.LinearColors, want.LinearColors, len(want.LinearColors)},
+			{"Tangents", got.Tangents, want.Tangents, len(want.Tangents)},
+			{"Indices", got.Indices, want.Indices, len(want.Indices)},
+		} {
+			if c.n == 0 {
+				t.Fatalf("levels %d: Mesh.Subdivide returned no %s", levels, c.name)
+			}
+			if !reflect.DeepEqual(c.got, c.want) {
+				t.Fatalf("levels %d: %s differ from Mesh.Subdivide", levels, c.name)
+			}
+		}
+		for i, tg := range got.Tangents {
+			n := got.Normals[i]
+			if dot := n.Dot(math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}); math.Abs(float64(dot)) > 1e-4 {
+				t.Fatalf("levels %d: tangent %d not orthogonal to its normal (dot %v)", levels, i, dot)
+			}
+			if tg.W != 1 && tg.W != -1 {
+				t.Fatalf("levels %d: tangent %d handedness %v", levels, i, tg.W)
+			}
+		}
+	}
+	if !slices.Equal(in.Colors, inColors) || !slices.Equal(in.LinearColors, inLinear) || !slices.Equal(in.UV2s, inUV2) || !slices.Equal(in.Tangents, inTan) {
+		t.Fatal("SubdivideSkinned mutated input attributes")
+	}
+}
+
+func TestSubdivideSkinnedLinearColorsWithoutUVs(t *testing.T) {
+	c0 := math3d.Vec4{X: 0.0013, Y: 0, Z: 2.5, W: 1}
+	c1 := math3d.Vec4{X: 0.0021, Y: 1, Z: 0, W: 0.5}
+	c2 := math3d.Vec4{X: 0, Y: 0.0007, Z: 1, W: 0}
+	in := render3d.SkinnedMesh{
+		Positions:    []math3d.Vec3{{}, {X: 1}, {Y: 1}},
+		LinearColors: []math3d.Vec4{c0, c1, c2},
+		Joints:       [][4]uint16{{0}, {1}, {0, 1}},
+		Weights:      []math3d.Vec4{{X: 1}, {X: 1}, {X: 0.5, Y: 0.5}},
+		JointCount:   2,
+	}
+	got, err := render3d.SubdivideSkinned(in, 1)
+	if err != nil {
+		t.Fatalf("SubdivideSkinned: %v", err)
+	}
+	assertValidSkinnedInvariants(t, got)
+	if len(got.LinearColors) != len(got.Positions) || len(got.Colors) != 0 || len(got.UVs) != 0 {
+		t.Fatalf("LinearColors=%d Colors=%d UVs=%d for %d positions, want only LinearColors", len(got.LinearColors), len(got.Colors), len(got.UVs), len(got.Positions))
+	}
+	mid := math3d.Vec4{X: float32(0.5 * (float64(c0.X) + float64(c1.X))), Y: 0.5, Z: 1.25, W: 0.75}
+	if !slices.Contains(got.LinearColors, mid) {
+		t.Fatalf("linear midpoint %v of corners 0 and 1 not in %v", mid, got.LinearColors)
+	}
+	for _, c := range []math3d.Vec4{c0, c1, c2} {
+		if !slices.Contains(got.LinearColors, c) {
+			t.Fatalf("corner color %v not kept in %v", c, got.LinearColors)
+		}
 	}
 }

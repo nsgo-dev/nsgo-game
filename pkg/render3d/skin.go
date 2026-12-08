@@ -191,7 +191,7 @@ const materialSkinnedLinearWGSL = materialSkinnedHeadWGSL + `	let srgb_rgb = lin
 
 // SkinnedMesh is indexed or non-indexed triangle-list geometry with up to four joint influences per vertex, ready to upload with [UploadSkinnedMesh].
 //
-// Positions, Joints, and Weights are required and must have equal length. Normals, UVs, Colors, Tangents, and UV2s are optional (empty or one entry per position). Indices is optional (empty for non-indexed triangle lists). JointCount optionally records the skin's joint count; when > 0, [SkinnedMesh.Validate] enforces that every joint index is strictly less than JointCount (and JointCount <= [MaxSkinJoints]). When JointCount == 0, every joint index must be strictly less than [MaxSkinJoints].
+// Positions, Joints, and Weights are required and must have equal length. Normals, UVs, Colors, LinearColors, Tangents, and UV2s are optional (empty or one entry per position). Indices is optional (empty for non-indexed triangle lists). JointCount optionally records the skin's joint count; when > 0, [SkinnedMesh.Validate] enforces that every joint index is strictly less than JointCount (and JointCount <= [MaxSkinJoints]). When JointCount == 0, every joint index must be strictly less than [MaxSkinJoints].
 type SkinnedMesh struct {
 	Positions  []math3d.Vec3
 	Normals    []math3d.Vec3
@@ -200,10 +200,11 @@ type SkinnedMesh struct {
 	Weights    []math3d.Vec4
 	Indices    []uint32
 	JointCount int
-	// Colors, Tangents and UV2s are optional per-vertex data for CPU mesh operations (such as [SimplifySkinnedMesh]) and future extended layouts.
-	Colors   []core.Color
-	Tangents []math3d.Vec4
-	UV2s     []math3d.Vec2
+	// Colors, LinearColors, Tangents and UV2s are optional per-vertex data for CPU mesh operations (such as [SimplifySkinnedMesh] and [SubdivideSkinned]) and future extended layouts. As in [Mesh], Colors holds 8-bit packed sRGB colors and LinearColors linear RGBA float32 colors (glTF COLOR_0).
+	Colors       []core.Color
+	LinearColors []math3d.Vec4
+	Tangents     []math3d.Vec4
+	UV2s         []math3d.Vec2
 }
 
 // NormalizeSkinWeights normalizes non-negative joint weights so their sum equals 1. The weights are divided by their largest component before summing, so large finite weights such as 4 x 3e38 normalize to (0.25, 0.25, 0.25, 0.25) instead of overflowing. If a weight is not finite or the sum is zero or negative, it falls back to (1, 0, 0, 0) so vertices stay rigidly attached to their first joint instead of collapsing to the origin.
@@ -224,7 +225,7 @@ func NormalizeSkinWeights(w math3d.Vec4) math3d.Vec4 {
 	return math3d.Vec4{X: x * inv, Y: y * inv, Z: z * inv, W: ww * inv}
 }
 
-// SkinnedMeshFromGLTF extracts and validates a [SkinnedMesh] from a glTF 2.0 triangle primitive and its associated skin, normalizing vertex weights so their four components sum to 1. Geometry errors wrap [ErrInvalidMesh] and skinning errors wrap [ErrInvalidSkin].
+// SkinnedMeshFromGLTF extracts and validates a [SkinnedMesh] from a glTF 2.0 triangle primitive and its associated skin, normalizing vertex weights so their four components sum to 1. COLOR_0 becomes LinearColors. Geometry errors wrap [ErrInvalidMesh] and skinning errors wrap [ErrInvalidSkin].
 func SkinnedMeshFromGLTF(prim gltf.Primitive, skin gltf.Skin) (SkinnedMesh, error) {
 	if prim.Mode != gltf.ModeTriangles {
 		return SkinnedMesh{}, fmt.Errorf("%w: glTF primitive mode %d is not triangles", ErrInvalidMesh, prim.Mode)
@@ -247,15 +248,16 @@ func SkinnedMeshFromGLTF(prim gltf.Primitive, skin gltf.Skin) (SkinnedMesh, erro
 		normWeights[i] = NormalizeSkinWeights(w)
 	}
 	sm := SkinnedMesh{
-		Positions:  prim.Positions,
-		Normals:    prim.Normals,
-		UVs:        prim.TexCoords0,
-		Joints:     prim.Joints0,
-		Weights:    normWeights,
-		Indices:    prim.Indices,
-		JointCount: len(skin.Joints),
-		Tangents:   prim.Tangents,
-		UV2s:       prim.TexCoords1,
+		Positions:    prim.Positions,
+		Normals:      prim.Normals,
+		UVs:          prim.TexCoords0,
+		Joints:       prim.Joints0,
+		Weights:      normWeights,
+		Indices:      prim.Indices,
+		JointCount:   len(skin.Joints),
+		Tangents:     prim.Tangents,
+		UV2s:         prim.TexCoords1,
+		LinearColors: prim.Colors0,
 	}
 	if err := sm.Validate(); err != nil {
 		return SkinnedMesh{}, err
@@ -297,13 +299,14 @@ func SkinnedMeshesFromGLTFNode(doc *gltf.Document, nodeIndex int) ([]SkinnedMesh
 // Validate checks both the triangle geometry and optional per-vertex attributes (wrapping [ErrInvalidMesh]) and the skinning attributes (wrapping [ErrInvalidSkin]): matching Joints and Weights counts, JointCount in [0, MaxSkinJoints], finite non-negative weights, and every joint index strictly below JointCount (or [MaxSkinJoints] when JointCount == 0).
 func (m SkinnedMesh) Validate() error {
 	base := Mesh{
-		Positions: m.Positions,
-		Normals:   m.Normals,
-		UVs:       m.UVs,
-		Indices:   m.Indices,
-		Colors:    m.Colors,
-		Tangents:  m.Tangents,
-		UV2s:      m.UV2s,
+		Positions:    m.Positions,
+		Normals:      m.Normals,
+		UVs:          m.UVs,
+		Indices:      m.Indices,
+		Colors:       m.Colors,
+		LinearColors: m.LinearColors,
+		Tangents:     m.Tangents,
+		UV2s:         m.UV2s,
 	}
 	if err := base.Validate(); err != nil {
 		return err

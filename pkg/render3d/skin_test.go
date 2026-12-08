@@ -701,6 +701,11 @@ func TestSkinnedMeshValidateAndErrors(t *testing.T) {
 		{"mismatched colors", func(m *render3d.SkinnedMesh) { m.Colors = []core.Color{0xffffffff} }, render3d.ErrInvalidMesh},
 		{"mismatched tangents", func(m *render3d.SkinnedMesh) { m.Tangents = []math3d.Vec4{{X: 1, W: 1}} }, render3d.ErrInvalidMesh},
 		{"mismatched uv2s", func(m *render3d.SkinnedMesh) { m.UV2s = []math3d.Vec2{{X: 1}} }, render3d.ErrInvalidMesh},
+		{"mismatched linear colors", func(m *render3d.SkinnedMesh) { m.LinearColors = []math3d.Vec4{{X: 1}} }, render3d.ErrInvalidMesh},
+		{"nan linear color", func(m *render3d.SkinnedMesh) {
+			m.LinearColors = make([]math3d.Vec4, len(m.Positions))
+			m.LinearColors[0] = math3d.Vec4{Z: nan}
+		}, render3d.ErrInvalidMesh},
 		{"nan tangent", func(m *render3d.SkinnedMesh) {
 			m.Tangents = make([]math3d.Vec4, len(m.Positions))
 			m.Tangents[0] = math3d.Vec4{X: nan, W: 1}
@@ -771,6 +776,13 @@ func TestSkinnedMeshFromGLTFValidation(t *testing.T) {
 	}
 	if sm.JointCount != 2 {
 		t.Errorf("JointCount = %d, want 2", sm.JointCount)
+	}
+	colored := prim
+	colored.Colors0 = []math3d.Vec4{{X: 0.002, W: 1}, {Y: 1.5, W: 1}, {Z: 1, W: 0.5}}
+	if sm, err := render3d.SkinnedMeshFromGLTF(colored, skin); err != nil {
+		t.Fatalf("SkinnedMeshFromGLTF with COLOR_0: %v", err)
+	} else if len(sm.LinearColors) != 3 || sm.LinearColors[0] != colored.Colors0[0] || sm.LinearColors[1] != colored.Colors0[1] || sm.LinearColors[2] != colored.Colors0[2] {
+		t.Errorf("LinearColors = %v, want COLOR_0 %v", sm.LinearColors, colored.Colors0)
 	}
 
 	// Non-triangle primitive rejected as ErrInvalidMesh.

@@ -100,7 +100,7 @@ func SimplifyMesh(m Mesh, opts SimplifyOptions) (Mesh, error) {
 
 // SimplifySkinnedMesh simplifies m using deterministic Garland-Heckbert quadric error metric edge collapse while keeping the surviving vertex's joint indices and weights on each collapse.
 //
-// Like [SimplifyMesh], optional UVs, UV2s, vertex colors, and normals are interpolated along collapsed edges per seam side, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs (or interpolated and renormalized while preserving handedness W when UVs are absent).
+// Like [SimplifyMesh], optional UVs, UV2s, vertex colors, linear vertex colors (in linear floating-point space without 8-bit quantization), and normals are interpolated along collapsed edges per seam side, and tangents are regenerated via [Mesh.GenerateTangents] when the source mesh carries tangents and UVs (or interpolated and renormalized while preserving handedness W when UVs are absent).
 func SimplifySkinnedMesh(m SkinnedMesh, opts SimplifyOptions) (SkinnedMesh, error) {
 	if err := m.Validate(); err != nil {
 		return SkinnedMesh{}, err
@@ -111,29 +111,31 @@ func SimplifySkinnedMesh(m SkinnedMesh, opts SimplifyOptions) (SkinnedMesh, erro
 	hadTangents := len(m.Tangents) > 0
 	hadNormals := len(m.Normals) > 0
 	res, err := simplifyCore(simplifyInput{
-		positions: m.Positions,
-		normals:   m.Normals,
-		uvs:       m.UVs,
-		uv2s:      m.UV2s,
-		colors:    m.Colors,
-		tangents:  m.Tangents,
-		joints:    m.Joints,
-		weights:   m.Weights,
-		indices:   m.Indices,
+		positions:    m.Positions,
+		normals:      m.Normals,
+		uvs:          m.UVs,
+		uv2s:         m.UV2s,
+		colors:       m.Colors,
+		linearColors: m.LinearColors,
+		tangents:     m.Tangents,
+		joints:       m.Joints,
+		weights:      m.Weights,
+		indices:      m.Indices,
 	}, opts)
 	if err != nil {
 		return SkinnedMesh{}, err
 	}
 	out := SkinnedMesh{
-		Positions:  res.positions,
-		Normals:    res.normals,
-		UVs:        res.uvs,
-		UV2s:       res.uv2s,
-		Colors:     res.colors,
-		Joints:     res.joints,
-		Weights:    res.weights,
-		Indices:    res.indices,
-		JointCount: m.JointCount,
+		Positions:    res.positions,
+		Normals:      res.normals,
+		UVs:          res.uvs,
+		UV2s:         res.uv2s,
+		Colors:       res.colors,
+		LinearColors: res.linearColors,
+		Joints:       res.joints,
+		Weights:      res.weights,
+		Indices:      res.indices,
+		JointCount:   m.JointCount,
 	}
 	if hadTangents {
 		if !res.unchanged && len(out.UVs) == len(out.Positions) {

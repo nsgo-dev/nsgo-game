@@ -24,7 +24,7 @@ Status: implemented
 
 ## Consequences
 
-- **Benefits**: Asset pipelines can smooth skinned meshes in one deterministic call while keeping every vertex weighted, every UV/normal seam bit-identically weighted and watertight when posed, and `Positions`/`Normals`/`UVs`/`Indices` identical to `Mesh.Subdivide`. Static `Mesh.Subdivide` pays zero extra allocations when `s.skin` is nil.
+- **Benefits**: Asset pipelines can smooth skinned meshes in one deterministic call while keeping every vertex weighted, every UV/normal seam bit-identically weighted and watertight when posed, and every attribute (`Positions`, `Normals`, `UVs`, `UV2s`, `Colors`, `LinearColors`, `Tangents`, `Indices`) identical to `Mesh.Subdivide`; `UV2s`, `Colors` and `Tangents` were dropped until [skinned mesh colors](../bug-fix/2026-12-09-skinned-mesh-colors.md). Static `Mesh.Subdivide` pays zero extra allocations when `s.skin` is nil.
 - **Costs and known limits**: Coincident vertices within `1e-5` always share averaged weights, so intentionally separate overlapping parts that should move with different bones must be subdivided as separate `SkinnedMesh` values (same limitation as `Mesh.Subdivide` welding). Multi-level subdivision truncates to four influences at each round rather than only after the final round.
 
 ## Verification

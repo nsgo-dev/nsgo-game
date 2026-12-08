@@ -957,3 +957,76 @@ func BenchmarkSimplifyMesh100k(b *testing.B) {
 		}
 	}
 }
+
+// TestSimplifySkinnedMeshCarriesLinearColors checks that SimplifySkinnedMesh interpolates LinearColors exactly as SimplifyMesh does for the same geometry under uniform skinning, keeps sub-8-bit and HDR values, and clones them on a passthrough.
+func TestSimplifySkinnedMeshCarriesLinearColors(t *testing.T) {
+	src := makeUVSphere(32, 24, 1.0)
+	n := len(src.Positions)
+	src.LinearColors = make([]math3d.Vec4, n)
+	for i, p := range src.Positions {
+		src.LinearColors[i] = math3d.Vec4{X: 0.0005 + 0.001*(p.X+1), Y: 2 + p.Y, Z: 0.5 + 0.5*p.Z, W: 1}
+	}
+	joints := make([][4]uint16, n)
+	weights := make([]math3d.Vec4, n)
+	for i := range n {
+		joints[i] = [4]uint16{1, 2, 0, 0}
+		weights[i] = math3d.Vec4{X: 0.6, Y: 0.4}
+	}
+	sm := render3d.SkinnedMesh{
+		Positions:    src.Positions,
+		Normals:      src.Normals,
+		UVs:          src.UVs,
+		LinearColors: src.LinearColors,
+		Indices:      src.Indices,
+		Joints:       joints,
+		Weights:      weights,
+		JointCount:   3,
+	}
+	opts := render3d.SimplifyOptions{Ratio: 0.25}
+	want, err := render3d.SimplifyMesh(src, opts)
+	if err != nil {
+		t.Fatalf("SimplifyMesh: %v", err)
+	}
+	got, err := render3d.SimplifySkinnedMesh(sm, opts)
+	if err != nil {
+		t.Fatalf("SimplifySkinnedMesh: %v", err)
+	}
+	if len(want.LinearColors) == 0 || len(want.LinearColors) != len(want.Positions) {
+		t.Fatalf("SimplifyMesh LinearColors = %d for %d positions", len(want.LinearColors), len(want.Positions))
+	}
+	if !slices.Equal(got.Positions, want.Positions) || !slices.Equal(got.Indices, want.Indices) {
+		t.Fatal("uniform skinned geometry differs from SimplifyMesh")
+	}
+	if !slices.Equal(got.LinearColors, want.LinearColors) {
+		t.Fatal("SimplifySkinnedMesh LinearColors differ from SimplifyMesh")
+	}
+	if len(got.Colors) != 0 {
+		t.Fatalf("Colors = %d, want none when the input had only LinearColors", len(got.Colors))
+	}
+	hdr := false
+	for _, c := range got.LinearColors {
+		if c.Y > 1 {
+			hdr = true
+		}
+	}
+	if !hdr {
+		t.Fatal("HDR linear colors were clamped")
+	}
+
+	same, err := render3d.SimplifySkinnedMesh(sm, render3d.SimplifyOptions{Ratio: 1})
+	if err != nil {
+		t.Fatalf("SimplifySkinnedMesh passthrough: %v", err)
+	}
+	if !slices.Equal(same.LinearColors, sm.LinearColors) {
+		t.Fatal("passthrough changed LinearColors")
+	}
+	if len(same.LinearColors) > 0 && &same.LinearColors[0] == &sm.LinearColors[0] {
+		t.Fatal("passthrough shares the input's LinearColors")
+	}
+
+	bad := sm
+	bad.LinearColors = sm.LinearColors[:1]
+	if _, err := render3d.SimplifySkinnedMesh(bad, opts); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Fatalf("mismatched LinearColors err = %v, want ErrInvalidMesh", err)
+	}
+}
