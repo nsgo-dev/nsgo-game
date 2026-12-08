@@ -84,6 +84,7 @@
 | `game/apps/cloudsaved` | 实验性 | [cloudsave](cloudsave.md) |
 | `game/apps/economyd` | 实验性 | [economy](economy.md) |
 | `game/apps/editor` | 实验性 | [Scene Editor](editor.md) |
+| `game/apps/launcher` | 实验性 | [启动器](launcher.md) |
 | `game/apps/leaderboardd` | 实验性 | [leaderboard/selfhost](leaderboard-selfhost.md) |
 | `game/cmd/game` | 实验性 | [Command Line](cli.md) |
 | `game/cmd/nsgo-game` | 实验性 | [Command Line](cli.md) |
@@ -141,6 +142,7 @@
 | `game/pkg/jsonschema/sourcedocs` | 实验性 | [YAML 文件的 Schema](schemas.md) |
 | `game/pkg/ktx2` | 实验性 | [render3d](render3d.md) |
 | `game/pkg/l10n` | 实验性 | [l10n](l10n.md) |
+| `game/pkg/launcher` | 实验性 | [启动器](launcher.md) |
 | `game/pkg/lfs` | 实验性 | [assets](assets.md) |
 | `game/pkg/lights2d` | 实验性 | [lights2d](lights2d.md) |
 | `game/pkg/loaderr` | 稳定 | [Errors](errors.md) |

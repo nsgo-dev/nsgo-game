@@ -100,7 +100,7 @@ Import only what you need from `github.com/nsgo-dev/game`. Browse the full inter
 | **Gameplay & Genre Kits** | `flow`, `dialogue`, `entities`, `platformer`, `rooms`, `worldmap`, `fog`, `procgen`, `stats`, `tags`, `inventory`, `ability`, `cues`, `quest`, `loot`, `rpgdata`, `battle`, `spawn`, `cards`, `bullets`, `fighting`, `framedata`, `rts`, `rhythm`, `idle`, `vn`, `undo`, `cards/deck`, `farming`, `gametime`, `hostbridge`, `match3`, `mergegame`, `placement`, `progression` |
 | **UI, L10n & Accessibility** | `gameui`, `l10n`, `a11y` |
 | **Multiplayer & Online** | `online/netplay`, `online/gameserver`, `online/accounts`, `online/cloudsave`, `online/leaderboard`, `online/leaderboard/selfhost`, `online/achievements`, `online/presence`, `online/steam`, `online/steamworks`, `online/eos`, `online/liveops`, `online/storeverify`, `online/admin`, `online/audit`, `online/servicehealth`, `online/backend`, `online/wsclient`, `online/economy`, `online/records`, `online/social`, `online/realtime`, `online/lan`, `online/portmap`, `online/antiaddiction`, `modding`, `gameplugin` |
-| **Editor, Tooling & Testing** | `editor`, `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
+| **Editor, Tooling & Testing** | `editor`, `launcher` ([Launcher](docs/en/launcher.md)), `project`, `tooling/refs`, `tooling/gamedebug`, `mcp`, `replay`, `statedump`, `tooling/playtest`, `gametest`, `placeholder`, `datatable`, `jsonschema`, `importsettings`, `tooling/library` |
 
 ## Starter Templates
 
@@ -145,7 +145,7 @@ Try the examples directly in your browser in the [Playground](https://nsgo.games
 | Overview & Architecture | [Overview](docs/en/index.md) | [概览](docs/zh/index.md) |
 | Installation & First Game | [Getting Started](docs/en/getting-started.md) | [快速开始](docs/zh/getting-started.md) |
 | 9-Chapter Walkthrough | [Tutorial: Star Catcher](docs/en/tutorial.md) | [教程：Star Catcher](docs/zh/tutorial.md) |
-| Visual Scene Editor | [Scene Editor](docs/en/editor.md) | [场景编辑器](docs/zh/editor.md) |
+| Visual Scene Editor & Launcher | [Scene Editor](docs/en/editor.md) · [Launcher](docs/en/launcher.md) | [场景编辑器](docs/zh/editor.md) · [启动器](docs/zh/launcher.md) |
 | Plain-Text YAML Formats & Schemas | [File Formats](docs/en/formats.md) · [Schemas](docs/en/schemas.md) | [文件格式](docs/zh/formats.md) · [Schema](docs/zh/schemas.md) |
 | Starter Templates & CLI | [Templates](docs/en/templates.md) · [CLI](docs/en/cli.md) | [模板](docs/zh/templates.md) · [命令行](docs/zh/cli.md) |
 | 3D & Blender Pipeline | [3D Models from Blender](docs/en/3d-models-blender.md) | [从 Blender 导入 3D 模型](docs/zh/3d-models-blender.md) |
@@ -158,7 +158,7 @@ Try the examples directly in your browser in the [Playground](https://nsgo.games
 ```text
 game/
 ├─ go.mod / go.work     Go module github.com/nsgo-dev/game (no Go files at root; library packages live under pkg/)
-├─ apps/                standalone applications and service daemons (editor, website, accountsd, analyticsd, cloudsaved, economyd, leaderboardd)
+├─ apps/                standalone applications and service daemons (editor, launcher, website, accountsd, analyticsd, cloudsaved, economyd, leaderboardd)
 ├─ cmd/                 CLI binaries shipped to users (game, nsgo-game)
 ├─ internal/            helpers shared across subtrees, the CLI implementation, repo-only libraries, repo-wide checks and the sizeprobe CI fixture
 ├─ pkg/                 library packages (github.com/nsgo-dev/game/pkg/<name>)

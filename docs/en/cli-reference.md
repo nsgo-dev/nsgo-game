@@ -141,6 +141,20 @@ go tool game editor [flags] [project-dir | game.yaml | scene.yaml] [clip.animati
 | --- | --- | --- |
 | `-library string` |  | show the library panel, which installs packs into the open project, for this library index: an https URL such as https://raw.githubusercontent.com/nsgo-dev/game/main/library/index.yaml, an index file, or a directory holding index.yaml |
 
+## game launcher
+
+Open the NSGo Game Launcher desktop hub for projects, engines, Kiln modeling, examples, templates, offline docs, and game library.
+
+```sh
+go tool game launcher [flags]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-config string` |  | path to launcher.yaml configuration file (defaults to the OS user config directory) |
+| `-docs string` |  | optional docs directory containing en/ and zh/ Markdown pages for live offline reading |
+| `-view string` |  | initial launcher view: home, engine, kiln, demos, templates, docs, library, profile, or settings |
+
 ## game mcp
 
 Serve the editor's MCP tools on stdio, run \`mcp install\` to configure Claude Code and Codex for this project, print an agent setup prompt with \`mcp prompt\`, or run \`mcp selftest\` with a YAML evidence report.

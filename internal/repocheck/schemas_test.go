@@ -90,6 +90,7 @@ var programWrittenDocs = map[string]string{
 	"editor#layout":                     programWrittenFile,
 	"editor#recent":                     programWrittenFile,
 	"editor#thread":                     programWrittenFile,
+	"launcher":                          programWrittenFile,
 	"online/achievements#progress":      programWrittenFile,
 	"online/admin":                      programWrittenFile,
 	"online/admin/console":              programWrittenFile,

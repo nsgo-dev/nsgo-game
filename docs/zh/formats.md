@@ -6008,6 +6008,55 @@ groups:
     labels: [common, menu]
 ```
 
+<!-- format: launcher -->
+### 启动器配置
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| `launcher.yaml` | `version: 1` | `launcher.ParseConfig`、`launcher.MarshalConfig` | 用户级 NSGo Game 启动器偏好、默认引擎与构建目标、Kiln 预览参数、固定项目、收藏游戏及工作台项目列表 |
+
+```yaml
+version: 1
+language: zh-CN
+startPage: home
+minimizeToTray: true
+defaultEngine: v0.5.0
+updateChannel: stable
+engineDir: ~/sdk/nsgo
+defaultTargets:
+  - mac
+  - win
+  - web
+parallelJobs: auto
+vetBeforeBuild: true
+notifyOnBuild: true
+kilnPreviewSize: 960x540
+kilnAntialias: MSAA 4
+kilnAutoCheck: true
+bandwidthLimit: unlimited
+gamesDir: ~/Games/NSGo
+profileName: Haduki
+profileEmail: suzukaze.haduki@gmail.com
+pinnedProjects:
+  - orbit
+  - sandial
+favoriteGames:
+  - 星环学院
+  - CryptQuest
+projects:
+  - id: orbit
+    name: 星环学院
+    path: ~/code/orbit-academy-game
+    engine: v0.5.1-nightly.20261204
+    sdk: Game v0.4.0-rc.3
+    version: 0.6.0
+    repo: orbit-academy-game
+    targets:
+      - web
+      - win
+      - mac
+```
+
 ### 环境屏幕效果
 
 `environment.screenEffects` 是按顺序执行的色调映射后效果列表。`vignette` 效果接受数值 `strength`、`radius`、`softness` 和 CSS `color` uniform。

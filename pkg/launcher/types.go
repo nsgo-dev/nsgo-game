@@ -1,0 +1,485 @@
+// Package launcher is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
+//
+// Package launcher implements the NSGo Game Launcher desktop application:
+// project workspace and per-project detail views, NSGo engine version management
+// and compatibility matrix, the Kiln 3D modeling workspace, interactive examples
+// with source walkthroughs, the 27-template catalog, offline documentation reader,
+// local game library, user profile, settings, command palette, and live build log.
+package launcher
+
+import (
+	"time"
+)
+
+// View identifies one top-level page in the launcher.
+type View string
+
+const (
+	// ViewHome shows the project workspace table and quick notices.
+	ViewHome View = "home"
+	// ViewProject shows the selected project's build targets, history, locked engine, and metadata.
+	ViewProject View = "project"
+	// ViewEngine shows the compatibility matrix, installed/available engine versions, target modules, and channels.
+	ViewEngine View = "engine"
+	// ViewKiln shows the Kiln 3D asset modeling, inspection, check, material, and output workspace.
+	ViewKiln View = "kiln"
+	// ViewDemos shows the interactive examples gallery and source walkthrough detail.
+	ViewDemos View = "demos"
+	// ViewTemplates shows the filterable project template catalog.
+	ViewTemplates View = "templates"
+	// ViewDocs shows the offline documentation reader.
+	ViewDocs View = "docs"
+	// ViewLibrary shows the playable game library and game detail view.
+	ViewLibrary View = "library"
+	// ViewProfile shows the developer profile, stats, works, activity, and favorites.
+	ViewProfile View = "profile"
+	// ViewSettings shows the sectioned launcher settings page.
+	ViewSettings View = "settings"
+)
+
+// Valid reports whether v is a known launcher view.
+func (v View) Valid() bool {
+	switch v {
+	case ViewHome, ViewProject, ViewEngine, ViewKiln, ViewDemos,
+		ViewTemplates, ViewDocs, ViewLibrary, ViewProfile, ViewSettings:
+		return true
+	default:
+		return false
+	}
+}
+
+// Language identifies a supported UI locale.
+type Language string
+
+const (
+	// LanguageZH is Simplified Chinese (the launcher's default).
+	LanguageZH Language = "zh-CN"
+	// LanguageZHTW is Traditional Chinese.
+	LanguageZHTW Language = "zh-TW"
+	// LanguageEN is English.
+	LanguageEN Language = "en"
+	// LanguageJA is Japanese.
+	LanguageJA Language = "ja"
+)
+
+// Valid reports whether l is a supported language tag.
+func (l Language) Valid() bool {
+	switch l {
+	case LanguageZH, LanguageZHTW, LanguageEN, LanguageJA:
+		return true
+	default:
+		return false
+	}
+}
+
+// ReleaseChannel identifies an NSGo release channel.
+type ReleaseChannel string
+
+const (
+	// ChannelStable is official stable releases.
+	ChannelStable ReleaseChannel = "stable"
+	// ChannelRC is release candidates.
+	ChannelRC ReleaseChannel = "rc"
+	// ChannelBeta is beta builds.
+	ChannelBeta ReleaseChannel = "beta"
+	// ChannelNightly is daily builds from main.
+	ChannelNightly ReleaseChannel = "nightly"
+)
+
+// Valid reports whether c is a supported release channel.
+func (c ReleaseChannel) Valid() bool {
+	switch c {
+	case ChannelStable, ChannelRC, ChannelBeta, ChannelNightly:
+		return true
+	default:
+		return false
+	}
+}
+
+// BuildStatus summarizes the outcome of a project or target build.
+type BuildStatus string
+
+const (
+	// BuildNone means the project or target has not been built yet.
+	BuildNone BuildStatus = "none"
+	// BuildRunning means a build is currently in progress.
+	BuildRunning BuildStatus = "running"
+	// BuildOK means the latest build succeeded.
+	BuildOK BuildStatus = "ok"
+	// BuildFailed means the latest build failed.
+	BuildFailed BuildStatus = "fail"
+)
+
+// CompatLevel classifies whether a project can switch to an engine version.
+type CompatLevel string
+
+const (
+	// CompatCurrent means the project is currently locked to this engine version.
+	CompatCurrent CompatLevel = "cur"
+	// CompatOK means the project can switch directly without code changes.
+	CompatOK CompatLevel = "ok"
+	// CompatRisk2 means switching requires 2 breaking API updates.
+	CompatRisk2 CompatLevel = "r2"
+	// CompatRisk4 means switching requires 4 breaking API updates.
+	CompatRisk4 CompatLevel = "r4"
+	// CompatTooOld means the engine version is too old for the project's SDK.
+	CompatTooOld CompatLevel = "no"
+)
+
+// TargetPlatform identifies one of NSGo's six primary build targets.
+type TargetPlatform string
+
+const (
+	// TargetMacOS targets macOS (darwin_arm64).
+	TargetMacOS TargetPlatform = "mac"
+	// TargetWindows targets Windows (windows_x64).
+	TargetWindows TargetPlatform = "win"
+	// TargetLinux targets Linux (linux_x64).
+	TargetLinux TargetPlatform = "linux"
+	// TargetWeb targets WebAssembly (web).
+	TargetWeb TargetPlatform = "web"
+	// TargetAndroid targets Android (android_arm64).
+	TargetAndroid TargetPlatform = "android"
+	// TargetIOS targets iOS (ios_arm64).
+	TargetIOS TargetPlatform = "ios"
+)
+
+// PlatformInfo describes a build target's display label and nsgo target code.
+type PlatformInfo struct {
+	ID   TargetPlatform
+	Name string
+	Code string
+}
+
+// AllPlatforms lists the six primary NSGo build targets in display order.
+var AllPlatforms = []PlatformInfo{
+	{ID: TargetMacOS, Name: "macOS", Code: "darwin_arm64"},
+	{ID: TargetWindows, Name: "Windows", Code: "windows_x64"},
+	{ID: TargetLinux, Name: "Linux", Code: "linux_x64"},
+	{ID: TargetWeb, Name: "Web", Code: "web"},
+	{ID: TargetAndroid, Name: "Android", Code: "android_arm64"},
+	{ID: TargetIOS, Name: "iOS", Code: "ios_arm64"},
+}
+
+// PlatformName returns the human-readable name for a target ID.
+func PlatformName(id TargetPlatform) string {
+	for _, p := range AllPlatforms {
+		if p.ID == id {
+			return p.Name
+		}
+	}
+	return string(id)
+}
+
+// PlatformCode returns the `nsgo build -target` code for a target ID.
+func PlatformCode(id TargetPlatform) string {
+	for _, p := range AllPlatforms {
+		if p.ID == id {
+			return p.Code
+		}
+	}
+	return string(id)
+}
+
+// TargetBuildState records the last build status for one target of a project.
+type TargetBuildState struct {
+	Target TargetPlatform
+	Status BuildStatus
+	Detail string
+}
+
+// BuildRecord records a single completed build in a project's history.
+type BuildRecord struct {
+	ProjectID string
+	Project   string
+	Repo      string
+	Target    TargetPlatform
+	OK        bool
+	At        string
+	Message   string
+}
+
+// Project describes a game project managed by the launcher.
+type Project struct {
+	ID            string
+	Name          string
+	Repo          string
+	Path          string
+	Engine        string
+	SDK           string
+	Version       string
+	TemplateName  string
+	UpgradeKind   string // "ok", "risk", "nightly", "none"
+	UpgradeNote   string
+	BuildStatus   BuildStatus
+	BuildText     string
+	BuildWhen     string
+	AccentColor   uint32
+	Pinned        bool
+	EditorOpened  bool
+	Targets       []TargetBuildState
+	History       []BuildRecord
+	Compatibility map[string]CompatLevel
+}
+
+// EngineInstall represents one installed NSGo engine toolchain.
+type EngineInstall struct {
+	ID      string
+	Channel string // "Stable", "RC", "Beta", "Nightly", "Local"
+	Version string
+	Path    string
+	IsLocal bool
+}
+
+// AvailableRelease represents one downloadable engine or SDK release.
+type AvailableRelease struct {
+	Component string // "NSGo" or "NSGo Game"
+	Version   string
+	Channel   ReleaseChannel
+	Note      string
+}
+
+// Demo describes an interactive example from nsgo-game/examples.
+type Demo struct {
+	ID          string
+	Title       string
+	Category    string // "2D", "3D", "性能"
+	Description string
+	Packages    string
+	TemplateID  string
+	Segments    []string
+	SourceFile  string
+	SourceCode  string
+	AccentColor uint32
+}
+
+// Template describes one project template from nsgo-game/template.
+type Template struct {
+	ID          string
+	Name        string
+	TitleEN     string
+	Tags        string
+	Category    string // "starter", "2d", "3d", "net", "mobile"
+	Description string
+	SummaryEN   string
+	Reference   string
+	DemoID      string
+	Default     bool
+}
+
+// DocArticle represents one documentation page in the offline docs reader.
+type DocArticle struct {
+	ID        string
+	Group     string
+	Title     string
+	File      string
+	Intro     string
+	CodeLabel string
+	Code      string
+}
+
+// GameState represents the install/run status of a library game.
+type GameState string
+
+const (
+	// GameInstalled means the game is installed locally and ready to launch.
+	GameInstalled GameState = "play"
+	// GameRunning means the game process is currently running.
+	GameRunning GameState = "running"
+	// GameWeb means the game launches in a web browser.
+	GameWeb GameState = "web"
+	// GameUpdate means a newer build is available.
+	GameUpdate GameState = "update"
+	// GameDownloading means the game is actively downloading.
+	GameDownloading GameState = "dl"
+	// GamePaused means a game download is paused.
+	GamePaused GameState = "paused"
+	// GameNotInstalled means the game is available to install.
+	GameNotInstalled GameState = "get"
+)
+
+// LibraryGame represents one game in the launcher's Game Library.
+type LibraryGame struct {
+	ID          string
+	Title       string
+	Description string
+	Developer   string
+	Repo        string
+	Engine      string
+	Platforms   string
+	Version     string
+	Packages    string
+	DemoID      string
+	WebURL      string
+	Mine        bool
+	Favorite    bool
+	State       GameState
+	Progress    int // 0..100 when downloading or paused
+	AccentColor uint32
+}
+
+// LogLevel classifies a line in the build/tool log drawer.
+type LogLevel string
+
+const (
+	// LogInfo is standard informational log output.
+	LogInfo LogLevel = "info"
+	// LogSuccess is green completion output.
+	LogSuccess LogLevel = "ok"
+	// LogAccent is active progress output.
+	LogAccent LogLevel = "accent"
+	// LogError is red error output.
+	LogError LogLevel = "error"
+)
+
+// LogEntry is one line in the launcher's bottom build log drawer.
+type LogEntry struct {
+	Text  string
+	Level LogLevel
+}
+
+// Notification represents one entry in the top-bar notification popover.
+type Notification struct {
+	ID      string
+	Title   string
+	Meta    string
+	Tone    string // "accent", "warn", "fail", "ok"
+	Read    bool
+	Action  func()
+}
+
+// DownloadRecord records a recently completed game or engine download.
+type DownloadRecord struct {
+	Name string
+	At   string
+}
+
+// ActivityItem records a recent event on the Profile activity feed.
+type ActivityItem struct {
+	ProjectID string
+	Text      string
+	Detail    string
+	When      string
+}
+
+// KilnNode represents one node in the Kiln scene outliner.
+type KilnNode struct {
+	ID      string
+	Label   string
+	Depth   int
+	Kind    string
+	Group   string // "cam", "sun", "ground", "bike", "pelican", ""
+	Isolate string
+	Props   [][2]string
+}
+
+// KilnMaterial represents one PBR material swatch in the Kiln inspector.
+type KilnMaterial struct {
+	ID        string
+	Name      string
+	BaseColor string
+	ColorHex  uint32
+	Roughness string
+	Metallic  string
+}
+
+// KilnOutput represents one render/export pipeline card in the Kiln workspace.
+type KilnOutput struct {
+	ID       string
+	Label    string
+	Command  string
+	DoneNote string
+	Progress int  // 0..100
+	Running  bool
+	Done     bool
+}
+
+// CommandItem represents one entry in the Ctrl+K command palette.
+type CommandItem struct {
+	Group string
+	Label string
+	Hint  string
+	Run   func()
+}
+
+// ProjectInspection summarizes metadata discovered by reading a project folder on disk.
+type ProjectInspection struct {
+	Dir        string
+	Name       string
+	Version    string
+	HasGameYAML bool
+	HasNSGoYAML bool
+	EngineVer  string
+	SDKVer     string
+	EngineFrom string // "go.mod", "go.work", or ""
+	Targets    []TargetPlatform
+}
+
+// CreateProjectRequest carries the parameters for creating a new game project.
+type CreateProjectRequest struct {
+	Name       string
+	ParentDir  string
+	TemplateID string
+	Engine     string
+	Targets    []TargetPlatform
+	InitGit    bool
+}
+
+// BuildRequest carries the parameters for building a project target.
+type BuildRequest struct {
+	ProjectID   string
+	ProjectName string
+	ProjectDir  string
+	Target      TargetPlatform
+	RunVet      bool
+	Jobs        string
+}
+
+// PublishRequest carries the parameters for publishing a project.
+type PublishRequest struct {
+	ProjectID   string
+	ProjectName string
+	Version     string
+	Destination string // "local" or "wiz"
+	Notes       string
+}
+
+// Hooks lets callers (such as gamecli or tests) plug in real CLI/OS integrations.
+type Hooks struct {
+	// Now overrides time.Now for deterministic timestamps in tests.
+	Now func() time.Time
+	// CreateProject scaffolds a new project on disk (for example via gamecli's `game new`).
+	CreateProject func(req CreateProjectRequest) (string, error)
+	// OpenEditor launches the scene editor for a project directory.
+	OpenEditor func(projectDir string) error
+	// BuildProject runs a build for a project target and writes progress lines to logf.
+	BuildProject func(req BuildRequest, logf func(LogLevel, string)) error
+	// RunDoctor runs `go tool nsgo doctor` and writes output lines to logf.
+	RunDoctor func(logf func(LogLevel, string)) error
+	// RunKiln runs a `kiln` command and writes output lines to logf.
+	RunKiln func(args []string, logf func(LogLevel, string)) error
+	// LaunchGame runs a library game or opens its web URL.
+	LaunchGame func(game LibraryGame) error
+	// RevealPath opens a directory in the OS file manager (Finder / Explorer / xdg-open).
+	RevealPath func(path string) error
+	// OpenURL opens a URL in the system browser.
+	OpenURL func(url string) error
+	// CopyClipboard copies text to the OS clipboard.
+	CopyClipboard func(text string) error
+}
+
+// Options configures a new Launcher instance.
+type Options struct {
+	// StartView sets the initial view; empty defaults to ViewHome (or config start view).
+	StartView View
+	// ConfigPath is the YAML file path for persisted launcher state; empty disables disk load/save.
+	ConfigPath string
+	// DocsDir optionally points to the repository's docs/ directory for reading live Markdown pages.
+	DocsDir string
+	// Templates overrides the template catalog when non-empty (for example from gamecli's registry).
+	Templates []Template
+	// Hooks supplies external command/OS callbacks.
+	Hooks Hooks
+	// SeedDefaults populates the sample workspace projects, engines, demos, and library when true or when ConfigPath has no saved projects.
+	SeedDefaults bool
+}

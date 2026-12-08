@@ -84,6 +84,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/apps/cloudsaved` | Experimental | [cloudsave](cloudsave.md) |
 | `game/apps/economyd` | Experimental | [economy](economy.md) |
 | `game/apps/editor` | Experimental | [Scene Editor](editor.md) |
+| `game/apps/launcher` | Experimental | [Launcher](launcher.md) |
 | `game/apps/leaderboardd` | Experimental | [leaderboard/selfhost](leaderboard-selfhost.md) |
 | `game/cmd/game` | Experimental | [Command Line](cli.md) |
 | `game/cmd/nsgo-game` | Experimental | [Command Line](cli.md) |
@@ -141,6 +142,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/jsonschema/sourcedocs` | Experimental | [Schemas for YAML files](schemas.md) |
 | `game/pkg/ktx2` | Experimental | [render3d](render3d.md) |
 | `game/pkg/l10n` | Experimental | [l10n](l10n.md) |
+| `game/pkg/launcher` | Experimental | [Launcher](launcher.md) |
 | `game/pkg/lfs` | Experimental | [assets](assets.md) |
 | `game/pkg/lights2d` | Experimental | [lights2d](lights2d.md) |
 | `game/pkg/loaderr` | Stable | [Errors](errors.md) |

@@ -1,0 +1,341 @@
+package launcher_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/game/pkg/launcher"
+)
+
+func newTestLauncher(t *testing.T, cfgPath string) *launcher.Launcher {
+	t.Helper()
+	fixedNow := time.Date(2026, 12, 8, 19, 30, 0, 0, time.UTC)
+	return launcher.New(launcher.Options{
+		ConfigPath: cfgPath,
+		Hooks: launcher.Hooks{
+			Now:           func() time.Time { return fixedNow },
+			RevealPath:    func(string) error { return nil },
+			OpenURL:       func(string) error { return nil },
+			CopyClipboard: func(string) error { return nil },
+			OpenEditor:    func(string) error { return nil },
+			LaunchGame:    func(launcher.LibraryGame) error { return nil },
+			RunDoctor: func(logf func(launcher.LogLevel, string)) error {
+				logf(launcher.LogInfo, "go1.27.4 ok")
+				return nil
+			},
+		},
+	})
+}
+
+func TestConfigSaveLoadRoundTripAndPersistence(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
+	l := newTestLauncher(t, cfgPath)
+	l.SetLanguage(launcher.LanguageEN)
+	l.SetUpdateChannel(launcher.ChannelRC)
+	l.ToggleSettingSwitch("autostart")
+	l.ToggleWizConnect()
+	l.StartEditProfile()
+	l.SetProfileDraft("Aoi")
+	l.SaveProfile()
+
+	loaded, err := launcher.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if loaded.Language != launcher.LanguageEN {
+		t.Errorf("Language = %q, want en", loaded.Language)
+	}
+	if loaded.UpdateChannel != launcher.ChannelRC {
+		t.Errorf("UpdateChannel = %q, want rc", loaded.UpdateChannel)
+	}
+	if !loaded.AutoStart {
+		t.Errorf("AutoStart = false, want true")
+	}
+	if !loaded.WizConnected {
+		t.Errorf("WizConnected = false, want true")
+	}
+	if loaded.ProfileName != "Aoi" {
+		t.Errorf("ProfileName = %q, want Aoi", loaded.ProfileName)
+	}
+
+	// Reloading into a new Launcher restores saved settings.
+	l2 := newTestLauncher(t, cfgPath)
+	if l2.Language() != launcher.LanguageEN || l2.Config().ProfileName != "Aoi" {
+		t.Fatalf("reloaded launcher mismatch: lang=%q profile=%q", l2.Language(), l2.Config().ProfileName)
+	}
+}
+
+func TestInspectProjectDirRealFiles(t *testing.T) {
+	dir := t.TempDir()
+	gameYAML := "version: 2\nname: Sky Forge\nid: dev.nsgo.skyforge\nappVersion: 0.4.2\n"
+	goMod := "module example.com/skyforge\n\ngo 1.27.4\n\nrequire (\n\tgithub.com/nsgo-dev/nsgo v0.5.0\n\tgithub.com/nsgo-dev/game v0.3.2\n)\n"
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte(gameYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	insp, err := launcher.InspectProjectDir(dir)
+	if err != nil {
+		t.Fatalf("InspectProjectDir: %v", err)
+	}
+	if !insp.HasGameYAML || insp.Name != "Sky Forge" || insp.Version != "0.4.2" {
+		t.Fatalf("unexpected game.yaml metadata: %+v", insp)
+	}
+	if insp.EngineVer != "v0.5.0" || insp.SDKVer != "Game v0.3.2" || insp.EngineFrom != "go.mod" {
+		t.Fatalf("unexpected go.mod metadata: %+v", insp)
+	}
+}
+
+func TestProjectCreateImportBuildSwitchAndPublish(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
+	var createdReq launcher.CreateProjectRequest
+	l := launcher.New(launcher.Options{
+		ConfigPath: cfgPath,
+		Hooks: launcher.Hooks{
+			Now: func() time.Time { return time.Date(2026, 12, 8, 20, 15, 0, 0, time.UTC) },
+			CreateProject: func(req launcher.CreateProjectRequest) (string, error) {
+				createdReq = req
+				return filepath.Join(t.TempDir(), req.Name), nil
+			},
+			OpenEditor: func(string) error { return nil },
+		},
+	})
+
+	// Validation rejections
+	l.OpenNewProject("platformer2d")
+	l.SetNewProjectName("")
+	if err := l.CreateProject(); err == nil {
+		t.Fatal("expected empty name to fail")
+	}
+	l.SetNewProjectName("bad/name!")
+	if err := l.CreateProject(); err == nil {
+		t.Fatal("expected invalid chars to fail")
+	}
+	l.SetNewProjectName("星环学院")
+	if err := l.CreateProject(); err == nil {
+		t.Fatal("expected duplicate project name to fail")
+	}
+
+	// Valid project creation
+	l.SetNewProjectName("star-hopper")
+	if err := l.CreateProject(); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if createdReq.TemplateID != "platformer2d" || createdReq.Name != "star-hopper" {
+		t.Fatalf("unexpected CreateProjectRequest: %+v", createdReq)
+	}
+	if l.View() != launcher.ViewProject {
+		t.Fatalf("expected ViewProject after creation, got %q", l.View())
+	}
+	sel := l.SelectedProject()
+	if sel.Name != "star-hopper" {
+		t.Fatalf("selected project = %q, want star-hopper", sel.Name)
+	}
+
+	// Build project target and check log + history
+	l.StartBuild(sel.ID, launcher.TargetWeb)
+	if !l.ShowLog() {
+		t.Fatal("expected build log drawer to open on StartBuild")
+	}
+	selAfter := l.SelectedProject()
+	if len(selAfter.History) == 0 || !selAfter.History[0].OK {
+		t.Fatalf("expected successful build in history, got %+v", selAfter.History)
+	}
+
+	// Switch project engine (compatible & incompatible)
+	l.SwitchProjectEngine("orbit", "v0.3.4")
+	if !strings.Contains(l.Toast(), "不能降到") {
+		t.Fatalf("expected downgrade refusal toast, got %q", l.Toast())
+	}
+	l.SwitchProjectEngine("sandial", "v0.5.0")
+	for _, p := range l.Projects() {
+		if p.ID == "sandial" && p.Engine != "v0.5.0" {
+			t.Fatalf("sandial engine = %q, want v0.5.0", p.Engine)
+		}
+	}
+
+	// Import project
+	l.OpenImport()
+	l.ConfirmImport()
+	foundCave := false
+	for _, p := range l.Projects() {
+		if p.Name == "Cave Run" {
+			foundCave = true
+		}
+	}
+	if !foundCave {
+		t.Fatal("expected Cave Run to be imported into projects")
+	}
+
+	// Publish project to Local Game Library
+	l.OpenPublish(sel.ID)
+	l.SetPublishVersion("0.2.0")
+	l.ConfirmPublish()
+	if l.View() != launcher.ViewLibrary || l.LibraryTab() != "mine" || l.JustPublished() != "star-hopper" {
+		t.Fatalf("unexpected post-publish state: view=%q tab=%q justPub=%q", l.View(), l.LibraryTab(), l.JustPublished())
+	}
+}
+
+func TestEnginesKilnDemosTemplatesDocsLibraryProfileSettings(t *testing.T) {
+	l := newTestLauncher(t, "")
+
+	// Engines: add local, set default, install available, two-step remove, beta watch
+	initialEngCount := len(l.Engines())
+	l.AddLocalEngine()
+	if len(l.Engines()) != initialEngCount+1 {
+		t.Fatalf("expected local engine added")
+	}
+	l.SetEngineChannel(launcher.ChannelStable)
+	avail := l.AvailableReleases(launcher.ChannelStable)
+	for _, r := range avail {
+		if r.Version == "v0.4.0" {
+			l.InstallRelease(r)
+		}
+	}
+	if !l.IsEngineInstalled("v0.4.0") {
+		t.Fatal("expected v0.4.0 to be installed")
+	}
+	l.RemoveEngine("local") // first click asks confirmation
+	if l.ConfirmingRemoveEngineID() != "local" {
+		t.Fatal("expected first remove click to request confirmation")
+	}
+	l.RemoveEngine("local") // second click removes
+	if l.LocalEngineAdded() {
+		t.Fatal("expected local engine removed on second click")
+	}
+	l.RecheckCompatibility()
+	if !l.RecheckedCompatibility() {
+		t.Fatal("expected compatibility recheck state")
+	}
+	l.ToggleBetaWatch()
+	if !l.BetaWatched() {
+		t.Fatal("expected beta watch toggled on")
+	}
+
+	// Kiln: outliner isolation, shading, orbit, skeleton, timeline, material, fix, outputs
+	l.SelectKilnNode("wheel_rear")
+	ks := l.Kiln()
+	if ks.IsolateKey != "wheel_rear" || !strings.Contains(ks.CommandText, "-isolate wheel_rear") {
+		t.Fatalf("unexpected kiln isolate state: %+v", ks)
+	}
+	l.ExitKilnIsolate()
+	l.SetKilnShading("normal")
+	if l.Kiln().Shading != "normal" {
+		t.Fatal("expected normal shading")
+	}
+	l.StepKilnOrbit(30)
+	if l.Kiln().Camera != "orbit" || l.Kiln().Azimuth != 90 {
+		t.Fatalf("unexpected kiln orbit: cam=%s az=%d", l.Kiln().Camera, l.Kiln().Azimuth)
+	}
+	l.ToggleKilnSkeleton()
+	if !l.Kiln().Skeleton {
+		t.Fatal("expected skeleton toggled on")
+	}
+	l.SetKilnFrame(14)
+	if l.Kiln().Frame != 14 {
+		t.Fatalf("expected frame 14, got %d", l.Kiln().Frame)
+	}
+	l.SelectKilnMaterial("steel")
+	if l.Kiln().SelectedMat.ID != "steel" {
+		t.Fatal("expected steel material selected")
+	}
+	l.FixKilnShadowIssue()
+	if !l.Kiln().CheckFixed {
+		t.Fatal("expected shadow check fixed")
+	}
+	l.RunKilnInit("character")
+	l.RunKilnOutput("export")
+	foundExportDone := false
+	for _, o := range l.Kiln().Outputs {
+		if o.ID == "export" && o.Done {
+			foundExportDone = true
+		}
+	}
+	if !foundExportDone {
+		t.Fatal("expected export output marked done")
+	}
+
+	// Demos
+	l.SetDemoCategory("3D")
+	if got := l.FilteredDemos(); len(got) != 1 || got[0].ID != "lantern3d" {
+		t.Fatalf("expected 1 3D demo (lantern3d), got %+v", got)
+	}
+	l.OpenDemo("cryptquest", 1)
+	l.ToggleDemoPause()
+	l.ToggleDemoFullscreen()
+	demo, seg, paused, full, ok := l.OpenDemoDetail()
+	if !ok || demo.ID != "cryptquest" || seg != 1 || !paused || !full {
+		t.Fatalf("unexpected demo detail state: ok=%v id=%s seg=%d paused=%v full=%v", ok, demo.ID, seg, paused, full)
+	}
+
+	// Templates
+	if len(l.AllTemplates()) != 27 {
+		t.Fatalf("AllTemplates = %d, want 27", len(l.AllTemplates()))
+	}
+	l.SetTemplateCategory("3d")
+	if got := l.FilteredTemplates(); len(got) != 3 {
+		t.Fatalf("3D templates = %d, want 3", len(got))
+	}
+
+	// Docs
+	l.SelectDoc("寻路")
+	doc, _, _ := l.CurrentDoc()
+	if doc.File != "pathfind.md" {
+		t.Fatalf("doc.File = %q, want pathfind.md", doc.File)
+	}
+	l.CopySnippet("c1", "go tool nsgo dev")
+	if l.CopiedTarget() != "c1" {
+		t.Fatal("expected c1 copied")
+	}
+
+	// Library & Downloads & Favorites
+	l.TriggerGameAction("Starburst") // dl -> paused
+	l.TriggerGameAction("Starburst") // paused -> dl
+	l.StepDownloads(40)              // 62 + 40 >= 100 -> installed
+	for _, g := range l.AllGames() {
+		if g.Title == "Starburst" && g.State != launcher.GameInstalled {
+			t.Fatalf("expected Starburst installed after StepDownloads, got %q", g.State)
+		}
+	}
+	l.ToggleFavorite("SlideGem")
+	l.SetLibraryTab("fav")
+	foundSlide := false
+	for _, g := range l.FilteredGames() {
+		if g.Title == "SlideGem" {
+			foundSlide = true
+		}
+	}
+	if !foundSlide {
+		t.Fatal("expected SlideGem in favorites tab")
+	}
+
+	// Command palette & doctor & sign-in
+	l.OpenCommandPalette()
+	l.SetCommandQuery("doctor")
+	items := l.CommandItems()
+	if len(items) == 0 {
+		t.Fatal("expected doctor command match")
+	}
+	items[0].Run()
+	if !l.ShowLog() {
+		t.Fatal("expected doctor command to open build log drawer")
+	}
+
+	l.ToggleSignIn()
+	if l.SignedIn() {
+		t.Fatal("expected signed out")
+	}
+	l.SetSignEmail("not-an-email")
+	if err := l.SignInWithEmail(); err == nil {
+		t.Fatal("expected invalid email error")
+	}
+	l.SetSignEmail("dev@nsgo.dev")
+	if err := l.SignInWithEmail(); err != nil || !l.SignedIn() {
+		t.Fatalf("expected valid email sign-in to succeed: %v", err)
+	}
+}

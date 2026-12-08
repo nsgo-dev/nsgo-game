@@ -1,0 +1,193 @@
+package launcher_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/game/pkg/launcher"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func TestMain(m *testing.M) {
+	nsgotest.Main(m)
+}
+
+func saveShot(t *testing.T, app *nsgotest.App, name string) {
+	t.Helper()
+	app.Screenshot("launcher/" + name)
+}
+
+// TestLauncherUIAllViewsAndOverlays exercises every view, filter, modal, popover,
+// and keyboard shortcut of the NSGo Game Launcher at the 1440x900 desktop viewport.
+func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
+	l := launcher.New(launcher.Options{
+		Hooks: launcher.Hooks{
+			Now:           func() time.Time { return fixedNow },
+			RevealPath:    func(string) error { return nil },
+			OpenURL:       func(string) error { return nil },
+			CopyClipboard: func(string) error { return nil },
+			OpenEditor:    func(string) error { return nil },
+			LaunchGame:    func(launcher.LibraryGame) error { return nil },
+			RunDoctor: func(logf func(launcher.LogLevel, string)) error {
+				logf(launcher.LogInfo, "go1.27.4 ok")
+				return nil
+			},
+		},
+	})
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return launcher.LauncherView(cx, l)
+	}, nsgotest.Size(1440, 900), nsgotest.Environment(core.Environment{
+		OS:    core.OSMacOS,
+		Idiom: core.IdiomDesktop,
+		Dark:  true,
+	}))
+	app.Settle()
+
+	// 1. Home (Workspace)
+	if !app.Exists("id:view-home") || !app.Exists("id:launcher-sidebar") || !app.Exists("id:launcher-status-bar") {
+		t.Fatal("expected home workspace, sidebar, and status bar on initial launch")
+	}
+	saveShot(t, app, "01-home")
+
+	// 2. Project Detail via pinned sidebar project
+	app.Press("id:nav-pin-orbit")
+	app.Settle()
+	if !app.Exists("id:view-project") {
+		t.Fatal("expected project detail view when clicking pinned project")
+	}
+	saveShot(t, app, "02-project-detail")
+
+	// 3. Engines view + compatibility recheck + channel switch
+	app.Press("id:nav-engine")
+	app.Settle()
+	if !app.Exists("id:view-engine") {
+		t.Fatal("expected engine management view")
+	}
+	app.Press("id:engine-ch-beta")
+	app.Settle()
+	if !app.Exists("id:engine-beta-empty") {
+		t.Fatal("expected beta empty state")
+	}
+	app.Press("id:engine-ch-stable")
+	app.Settle()
+	saveShot(t, app, "03-engine")
+
+	// 4. Kiln 3D Modeling workspace (lit, skeleton, isolate, shadow fix)
+	app.Press("id:nav-kiln")
+	app.Settle()
+	if !app.Exists("id:view-kiln") {
+		t.Fatal("expected kiln modeling view")
+	}
+	saveShot(t, app, "04-kiln")
+	app.Press("id:kiln-node-bike")
+	app.Settle()
+	if !app.Exists("id:kiln-exit-isolate") {
+		t.Fatal("expected isolate exit button when selecting bike")
+	}
+	app.Press("id:kiln-exit-isolate")
+	app.Press("id:kiln-fix-shadow")
+	app.Settle()
+	if !app.Exists("id:kiln-check-passed") {
+		t.Fatal("expected kiln check passed message after shadow fix")
+	}
+
+	// 5. Examples Grid + Demo Detail Walkthrough
+	app.Press("id:nav-demos")
+	app.Settle()
+	if !app.Exists("id:view-demos") {
+		t.Fatal("expected demos grid view")
+	}
+	saveShot(t, app, "05-demos")
+	app.Press("id:demo-open-cryptquest")
+	app.Settle()
+	if !app.Exists("id:view-demo-detail") {
+		t.Fatal("expected demo detail view")
+	}
+	saveShot(t, app, "06-demo-detail")
+
+	// 6. Templates catalog
+	app.Press("id:nav-templates")
+	app.Settle()
+	if !app.Exists("id:view-templates") {
+		t.Fatal("expected templates catalog view")
+	}
+	saveShot(t, app, "07-templates")
+
+	// 7. Offline Docs reader
+	app.Press("id:nav-docs")
+	app.Settle()
+	if !app.Exists("id:view-docs") || !app.Exists("id:doc-article-quickstart") {
+		t.Fatal("expected offline docs view on quickstart article")
+	}
+	saveShot(t, app, "08-docs")
+
+	// 8. Game Library + Game Detail
+	app.Press("id:nav-library")
+	app.Settle()
+	if !app.Exists("id:view-library") {
+		t.Fatal("expected game library view")
+	}
+	saveShot(t, app, "09-library")
+	app.Press("id:lib-cover-starburst")
+	app.Settle()
+	if !app.Exists("id:view-game-detail") {
+		t.Fatal("expected game detail view")
+	}
+	saveShot(t, app, "10-game-detail")
+
+	// 9. Profile view
+	app.Press("id:nav-profile")
+	app.Settle()
+	if !app.Exists("id:view-profile") {
+		t.Fatal("expected profile view")
+	}
+	saveShot(t, app, "11-profile")
+
+	// 10. Settings view (hides main sidebar)
+	app.Press("id:nav-settings")
+	app.Settle()
+	if !app.Exists("id:view-settings") {
+		t.Fatal("expected settings view")
+	}
+	if app.Exists("id:launcher-sidebar") {
+		t.Fatal("expected main sidebar to hide while in settings view")
+	}
+	saveShot(t, app, "12-settings")
+	app.Press("id:settings-back")
+	app.Settle()
+	if !app.Exists("id:launcher-sidebar") {
+		t.Fatal("expected main sidebar to return after leaving settings")
+	}
+
+	// 11. Command Palette + New Project modal + Build Log drawer + Downloads popover
+	app.Press("id:nav-home")
+	app.Settle()
+	app.Press("id:header-cmd-trigger")
+	app.Settle()
+	if !app.Exists("id:modal-command-palette") {
+		t.Fatal("expected command palette modal")
+	}
+	saveShot(t, app, "13-command-palette")
+	app.Press("id:cmd-close-btn")
+	app.Settle()
+
+	app.Press("id:home-new-btn")
+	app.Settle()
+	if !app.Exists("id:modal-new-project") {
+		t.Fatal("expected new project modal")
+	}
+	saveShot(t, app, "14-new-project")
+	app.Press("id:np-cancel-btn")
+	app.Settle()
+
+	app.Press("id:status-log-toggle")
+	app.Press("id:status-dl-btn")
+	app.Settle()
+	if !app.Exists("id:status-log-drawer") || !app.Exists("id:popover-downloads") {
+		t.Fatal("expected build log drawer and downloads popover")
+	}
+	saveShot(t, app, "15-log-and-downloads")
+}

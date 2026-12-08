@@ -13,6 +13,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/editor"
 	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/game/pkg/launcher"
 	"github.com/nsgo-dev/game/pkg/tooling/audioconv"
 	"github.com/nsgo-dev/game/pkg/tooling/library"
 )
@@ -26,6 +27,8 @@ type app struct {
 	audio *audioconv.Encoder
 	// launch shows the editor and returns once it closes.
 	launch func(ed *editor.Editor)
+	// launchLauncher shows the launcher window and returns once it closes.
+	launchLauncher func(l *launcher.Launcher)
 	// nsgo runs `go tool nsgo` with args, for the replay and bench subcommands.
 	nsgo func(args []string, stdout, stderr io.Writer) error
 	// nsgoEnv runs `go tool nsgo` with extra KEY=VALUE environment entries, for the playtest subcommand.
@@ -65,7 +68,7 @@ type command struct {
 }
 
 // commands are game's subcommands in the order game help lists them, help itself last.
-var commands = []*command{packCommand, dlcCommand, spriteCommand, audioCommand, manifestCommand, texCommand, editorCommand, mcpCommand, releaseCommand, captureCommand, replayCommand, playtestCommand, benchCommand, loadtestCommand, sizeCommand, renderCommand, newCommand, projectCommand, migrateCommand, pluginCommand, devCommand, checkCommand, depsCommand, diffCommand, doctorCommand, assetsCommand, datatableCommand, generateCommand, mvCommand, indexCommand, libraryCommand, creditsCommand, pixelfxCommand, navmeshCommand, partitionCommand, placementCommand, bakeCommand, exportCommand, mergeCommand, schemaCommand, netCommand, wireCommand, l10nCommand, roomstateCommand, adminCommand, modCommand, remoteconfigCommand, steamCommand, versionCommand}
+var commands = []*command{packCommand, dlcCommand, spriteCommand, audioCommand, manifestCommand, texCommand, editorCommand, launcherCommand, mcpCommand, releaseCommand, captureCommand, replayCommand, playtestCommand, benchCommand, loadtestCommand, sizeCommand, renderCommand, newCommand, projectCommand, migrateCommand, pluginCommand, devCommand, checkCommand, depsCommand, diffCommand, doctorCommand, assetsCommand, datatableCommand, generateCommand, mvCommand, indexCommand, libraryCommand, creditsCommand, pixelfxCommand, navmeshCommand, partitionCommand, placementCommand, bakeCommand, exportCommand, mergeCommand, schemaCommand, netCommand, wireCommand, l10nCommand, roomstateCommand, adminCommand, modCommand, remoteconfigCommand, steamCommand, versionCommand}
 
 // helpSummary is the help subcommand's line in the listing.
 const helpSummary = "Show the commands, or one command's flags"
@@ -95,7 +98,8 @@ func Run(args []string) int {
 		stdout:        os.Stdout,
 		stderr:        os.Stderr,
 		audio:         &audioconv.Encoder{},
-		launch:        editorcmd.Show,
+		launch:         editorcmd.Show,
+		launchLauncher: launcher.Show,
 		nsgo:          runGoToolNSGo,
 		nsgoEnv:       runGoToolNSGoEnv,
 		goRun:         runGoIn,

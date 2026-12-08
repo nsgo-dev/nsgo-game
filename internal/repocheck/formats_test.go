@@ -248,6 +248,7 @@ var formatVersions = map[string]string{
 	"inventory.RecipeFormatVersion":                 "inventory#recipes",
 	"l10n.AssetManifestVersion":                     "l10n",
 	"l10n.StringTableVersion":                       "l10n#strings",
+	"launcher.ConfigVersion":                        "launcher",
 	"online/leaderboard.CurrentVersion":             "online/leaderboard",
 	"online/leaderboard.MinVersion":                 "online/leaderboard",
 	"online/leaderboard/selfhost.ConfigVersion":     "online/leaderboard/selfhost",

@@ -1,0 +1,1022 @@
+package launcher
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
+)
+
+func overlaysView(l *Launcher) []core.Node {
+	var kids []core.Node
+
+	if l.ShowDownloads() {
+		kids = append(kids, downloadsPopover(l))
+	}
+	if l.ShowUserMenu() {
+		kids = append(kids, userMenuPopover(l))
+	}
+	if l.ShowNotifications() {
+		kids = append(kids, notificationsPopover(l))
+	}
+	if l.ShowCommandPalette() {
+		kids = append(kids, commandPaletteModal(l))
+	}
+	if l.ShowImport() {
+		kids = append(kids, importProjectModal(l))
+	}
+	if l.ShowPublish() {
+		kids = append(kids, publishModal(l))
+	}
+	if l.ShowNewProject() {
+		kids = append(kids, newProjectModal(l))
+	}
+	if !l.SignedIn() {
+		kids = append(kids, signInOverlay(l))
+	}
+	if msg := l.Toast(); msg != "" {
+		kids = append(kids, toastPill(l, msg))
+	}
+	return kids
+}
+
+func toastPill(l *Launcher, msg string) core.Node {
+	return core.View{
+		TestID: "launcher-toast",
+		Style: core.Style{
+			Position:     core.Absolute,
+			Right:        core.Pt(24),
+			Bottom:       core.Pt(52),
+			ZIndex:       70,
+			MaxWidth:     core.Pt(440),
+			Direction:    core.Row,
+			AlignItems:   core.AlignCenter,
+			Gap:          10,
+			Padding:      core.Symmetric(10, 14),
+			Background:   colBtn,
+			BorderWidth:  1,
+			BorderColor:  colBtnRim,
+			CornerRadius: 8,
+		},
+		OnPress: func(core.PressEvent) { l.ClearToast() },
+		Children: []core.Node{
+			statusDot(colAccentText, 6),
+			core.Text{Content: msg, Style: core.Style{FontSize: 13, Color: colText}},
+		},
+	}
+}
+
+func userMenuPopover(l *Launcher) core.Node {
+	cfg := l.Config()
+	initial := "H"
+	if len(cfg.ProfileName) > 0 {
+		initial = strings.ToUpper(string([]rune(cfg.ProfileName)[0]))
+	}
+	signLbl := l.tr("退出登录", "Sign Out")
+	if !l.SignedIn() {
+		signLbl = l.tr("登录", "Sign In")
+	}
+	return core.View{
+		TestID: "popover-user-menu",
+		Style: core.Style{
+			Position:     core.Absolute,
+			Right:        core.Pt(24),
+			Top:          core.Pt(66),
+			ZIndex:       25,
+			Width:        core.Pt(240),
+			Padding:      core.All(6),
+			Background:   colField,
+			BorderWidth:  1,
+			BorderColor:  colBtnRim,
+			CornerRadius: 8,
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Direction:   core.Row,
+					AlignItems:  core.AlignCenter,
+					Gap:         10,
+					Padding:     core.Edges{Top: 8, Right: 10, Bottom: 10, Left: 10},
+					Borders:     core.Edges{Bottom: 1},
+					BorderColor: colCardBorder,
+					Margin:      core.Edges{Bottom: 4},
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Width: core.Pt(32), Height: core.Pt(32), CornerRadius: 16, Background: colAvatarBg, BorderWidth: 1, BorderColor: colAvatarRim, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+						Children: []core.Node{
+							core.Text{Content: initial, Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText}},
+						},
+					},
+					core.View{
+						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 1},
+						Children: []core.Node{
+							core.Text{Content: cfg.ProfileName, Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
+							core.Text{Content: cfg.ProfileEmail, Style: core.Style{FontSize: 12, Color: colMuted, TextOverflow: core.EllipsizeTail}},
+						},
+					},
+				},
+			},
+			menuActionRow("user-menu-profile", l.tr("个人中心", "Profile"), colText, func() { l.Navigate(ViewProfile) }),
+			menuActionRow("user-menu-account", l.tr("账户设置", "Account Settings"), colText, func() { l.OpenAccountSettings() }),
+			menuActionRow("user-menu-signout", signLbl, colDangerText, func() { l.ToggleSignIn() }),
+		},
+	}
+}
+
+func menuActionRow(testID, label string, fg core.Color, onPress func()) core.Node {
+	return studioBtn(testID, label, nil, colClear, fg, colClear, 32, 10, 13, 500, onPress)
+}
+
+func notificationsPopover(l *Launcher) core.Node {
+	notifs := l.Notifications()
+	rows := []core.Node{
+		core.View{
+			Style: core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				Padding:        core.Symmetric(10, 14),
+				Borders:        core.Edges{Bottom: 1},
+				BorderColor:    colCardBorder,
+			},
+			Children: []core.Node{
+				core.Text{Content: l.tr("通知", "Notifications"), Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
+				ghostBtn("notif-mark-read", l.tr("全部标为已读", "Mark all read"), colAccentText, 26, func() { l.MarkAllNotificationsRead() }),
+			},
+		},
+	}
+	for _, n := range notifs {
+		item := n
+		dot := colAccentText
+		switch item.Tone {
+		case "warn":
+			dot = colWarn
+		case "fail":
+			dot = colDanger
+		case "ok":
+			dot = colLive
+		}
+		if item.Read {
+			dot = colIdleDot
+		}
+		rows = append(rows, core.View{
+			TestID: "notif-item-" + item.ID,
+			Style: core.Style{
+				Direction:   core.Row,
+				AlignItems:  core.AlignStart,
+				Gap:         10,
+				Padding:     core.Symmetric(12, 14),
+				Borders:     core.Edges{Bottom: 1},
+				BorderColor: colRowBorder,
+			},
+			OnPress: func(core.PressEvent) {
+				if item.Action != nil {
+					item.Action()
+				}
+			},
+			Children: []core.Node{
+				core.View{Style: core.Style{Padding: core.Edges{Top: 6}}, Children: []core.Node{statusDot(dot, 6)}},
+				core.View{
+					Style: core.Style{FlexGrow: 1, Gap: 2},
+					Children: []core.Node{
+						core.Text{Content: item.Title, Style: core.Style{FontSize: 13, Color: colText}},
+						core.Text{Content: item.Meta, Style: core.Style{FontSize: 12, Color: colMuted}},
+					},
+				},
+			},
+		})
+	}
+	return core.View{
+		TestID: "popover-notifications",
+		Style: core.Style{
+			Position:     core.Absolute,
+			Right:        core.Pt(64),
+			Top:          core.Pt(66),
+			ZIndex:       25,
+			Width:        core.Pt(380),
+			Background:   colField,
+			BorderWidth:  1,
+			BorderColor:  colBtnRim,
+			CornerRadius: 8,
+			Overflow:     core.Hidden,
+		},
+		Children: rows,
+	}
+}
+
+func downloadsPopover(l *Launcher) core.Node {
+	active, done, _ := l.ActiveDownloads()
+	rows := []core.Node{
+		core.View{
+			Style: core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				Padding:        core.Symmetric(10, 16),
+				Borders:        core.Edges{Bottom: 1},
+				BorderColor:    colCardBorder,
+			},
+			Children: []core.Node{
+				core.Text{Content: l.tr("下载", "Downloads"), Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
+				ui.Button{
+					TestID:   "dl-close-btn",
+					Icon:     lucide.X,
+					Label:    l.tr("关闭", "Close"),
+					Variant:  ui.ButtonGhost,
+					Tint:     func() core.Color { return colSecondary },
+					Side:     28,
+					IconSize: 14,
+					OnPress:  func() { l.ToggleDownloads() },
+				},
+			},
+		},
+	}
+
+	if len(active) == 0 {
+		rows = append(rows, core.Text{
+			Content: l.tr("没有进行中的下载。", "No active downloads."),
+			Style:   core.Style{Padding: core.All(16), FontSize: 13, Color: colMuted},
+		})
+	} else {
+		for _, g := range active {
+			game := g
+			btnTxt := l.tr("暂停", "Pause")
+			stTxt := fmt.Sprintf("%d%%", game.Progress)
+			if game.State == GamePaused {
+				btnTxt = l.tr("继续", "Resume")
+				stTxt = l.tr("已暂停 · ", "Paused · ") + stTxt
+			}
+			pct := float32(game.Progress)
+			rows = append(rows, core.View{
+				Style: core.Style{
+					Direction:   core.Row,
+					AlignItems:  core.AlignCenter,
+					Gap:         12,
+					Padding:     core.Symmetric(12, 16),
+					Borders:     core.Edges{Bottom: 1},
+					BorderColor: colCardBorder,
+				},
+				Children: []core.Node{
+					coverArtCanvas(game.ID, game.AccentColor, core.Style{Width: core.Pt(38), Height: core.Pt(48), CornerRadius: 4, FlexShrink: core.Shrink(0)}),
+					core.View{
+						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 6},
+						Children: []core.Node{
+							core.View{
+								Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, Gap: 8},
+								Children: []core.Node{
+									core.Text{Content: game.Title, Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
+									core.Text{Content: stTxt, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary}},
+								},
+							},
+							ui.Progress{Value: func() float32 { return pct }, Label: game.Title},
+						},
+					},
+					secondaryBtn("dl-toggle-"+game.ID, btnTxt, nil, 30, func() { l.TriggerGameAction(game.Title) }),
+				},
+			})
+		}
+	}
+
+	if len(done) > 0 {
+		rows = append(rows, core.Text{
+			Content: l.tr("最近完成", "Recently Completed"),
+			Style:   core.Style{Padding: core.Edges{Top: 10, Left: 16, Right: 16, Bottom: 4}, FontSize: 12, Color: colMuted},
+		})
+		for _, d := range done {
+			rows = append(rows, core.View{
+				Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, Padding: core.Symmetric(6, 16)},
+				Children: []core.Node{
+					core.Text{Content: d.Name, Style: core.Style{FontSize: 13, Color: colText}},
+					core.Text{Content: d.At, Style: core.Style{FontSize: 12, Color: colMuted}},
+				},
+			})
+		}
+	}
+
+	rows = append(rows, core.View{
+		Style: core.Style{
+			Direction:      core.Row,
+			JustifyContent: core.JustifyEnd,
+			Padding:        core.Symmetric(10, 16),
+			Borders:        core.Edges{Top: 1},
+			BorderColor:    colCardBorder,
+		},
+		Children: []core.Node{
+			ghostBtn("dl-go-library", l.tr("打开游戏库", "Open Library"), colAccentText, 28, func() {
+				l.SetLibraryTab("all")
+				l.Navigate(ViewLibrary)
+			}),
+		},
+	})
+
+	return core.View{
+		TestID: "popover-downloads",
+		Style: core.Style{
+			Position:     core.Absolute,
+			Left:         core.Pt(92),
+			Bottom:       core.Pt(44),
+			ZIndex:       26,
+			Width:        core.Pt(380),
+			Background:   colField,
+			BorderWidth:  1,
+			BorderColor:  colBtnRim,
+			CornerRadius: 8,
+			Overflow:     core.Hidden,
+		},
+		Children: rows,
+	}
+}
+
+func commandPaletteModal(l *Launcher) core.Node {
+	items := l.CommandItems()
+	listNodes := make([]core.Node, 0, len(items)*2)
+	lastGroup := ""
+	for i, it := range items {
+		item := it
+		if item.Group != lastGroup {
+			lastGroup = item.Group
+			listNodes = append(listNodes, core.Text{
+				Content: item.Group,
+				Style:   core.Style{Padding: core.Edges{Top: 8, Right: 10, Bottom: 4, Left: 10}, FontSize: 12, FontWeight: 500, Color: colMuted},
+			})
+		}
+		bg := colClear
+		if i == 0 {
+			bg = colBtn
+		}
+		listNodes = append(listNodes, core.View{
+			TestID: fmt.Sprintf("cmd-item-%d", i),
+			Style: core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				MinHeight:      core.Pt(38),
+				Padding:        core.Symmetric(0, 10),
+				CornerRadius:   6,
+				Background:     bg,
+			},
+			OnPress: func(core.PressEvent) {
+				if item.Run != nil {
+					item.Run()
+				}
+			},
+			Children: []core.Node{
+				core.Text{Content: item.Label, Style: core.Style{FontSize: 14, Color: colText}},
+				core.Text{Content: item.Hint, Style: core.Style{FontSize: 12, Color: colMuted}},
+			},
+		})
+	}
+	if len(items) == 0 {
+		listNodes = append(listNodes, core.Text{
+			TestID:  "cmd-empty",
+			Content: l.tr("没有匹配的结果", "No matching commands"),
+			Style:   core.Style{Padding: core.Symmetric(20, 10), FontSize: 14, Color: colSecondary},
+		})
+	}
+
+	return modalBackdrop("modal-command-palette", 88, core.View{
+		Style: core.Style{
+			Width:        core.Pct(100),
+			MaxWidth:     core.Pt(640),
+			Background:   colSurface,
+			BorderWidth:  1,
+			BorderColor:  colBtnRim,
+			CornerRadius: 8,
+			Overflow:     core.Hidden,
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Direction:   core.Row,
+					AlignItems:  core.AlignCenter,
+					Height:      core.Pt(54),
+					Padding:     core.Symmetric(0, 16),
+					Gap:         10,
+					Borders:     core.Edges{Bottom: 1},
+					BorderColor: colCardBorder,
+				},
+				Children: []core.Node{
+					core.Icon{SVG: lucide.Search(), Style: core.Style{Width: core.Pt(18), Height: core.Pt(18), Color: colMuted}},
+					core.View{
+						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+						Children: []core.Node{
+							ui.Input{
+								TestID:      "cmd-search-input",
+								Value:       func() string { return l.CommandQuery() },
+								Placeholder: l.tr("输入关键词，例如：新建、物理、Demo…", "Type a keyword: new, physics, demo…"),
+								AutoFocus:   true,
+								Style:       core.Style{Height: core.Pt(36), Background: colClear, BorderWidth: 0, Color: colText, FontSize: 15},
+								OnChange:    func(v string) { l.SetCommandQuery(v) },
+							},
+						},
+					},
+					secondaryBtn("cmd-close-btn", "Esc", nil, 28, func() { l.CloseCommandPalette() }),
+				},
+			},
+			ui.ScrollView{
+				Style:        core.Style{MaxHeight: core.Pt(420)},
+				ContentStyle: core.Style{Padding: core.All(8), Gap: 2},
+				Children:     listNodes,
+			},
+		},
+	})
+}
+
+func importProjectModal(l *Launcher) core.Node {
+	impPath, insp, impErr := l.ImportState()
+
+	var preview core.Node
+	if insp != nil {
+		foundTxt := l.tr("找到 game.yaml", "Found game.yaml")
+		if !insp.HasGameYAML && insp.HasNSGoYAML {
+			foundTxt = l.tr("找到 nsgo.yaml", "Found nsgo.yaml")
+		} else if !insp.HasGameYAML {
+			foundTxt = l.tr("目录存在（将作为新项目导入）", "Directory exists")
+		}
+		origin := insp.EngineFrom
+		if origin == "" {
+			origin = "go.mod"
+		}
+		preview = core.View{
+			Style: core.Style{Padding: core.Symmetric(12, 14), Gap: 6, Background: colBg, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 6},
+			Children: []core.Node{
+				core.Text{Content: foundTxt, Style: core.Style{FontSize: 13, Color: colLive}},
+				core.Text{Content: fmt.Sprintf("%s %s · %s %s：NSGo %s", l.tr("名称", "Name"), insp.Name, l.tr("引擎由", "Engine from"), origin, insp.EngineVer), Style: core.Style{FontSize: 13, Color: colBody}},
+				core.Text{Content: l.tr("构建目标 macOS、Windows、Linux、Android、iOS、Web", "Targets: macOS, Windows, Linux, Android, iOS, Web"), Style: core.Style{FontSize: 13, Color: colMuted}},
+			},
+		}
+	} else {
+		preview = core.View{
+			Style: core.Style{Padding: core.Symmetric(12, 14), Background: colBg, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 6},
+			Children: []core.Node{
+				core.Text{Content: impErr, Style: core.Style{FontSize: 13, Color: colDangerText}},
+			},
+		}
+	}
+
+	return modalBackdrop("modal-import-project", 110, core.View{
+		Style: core.Style{
+			Width:        core.Pct(100),
+			MaxWidth:     core.Pt(560),
+			Background:   colSurface,
+			BorderWidth:  1,
+			BorderColor:  colFieldRim,
+			CornerRadius: 10,
+			Overflow:     core.Hidden,
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Padding: core.Symmetric(18, 22), Borders: core.Edges{Bottom: 1}, BorderColor: colCardBorder},
+				Children: []core.Node{
+					core.Text{Content: l.tr("导入项目", "Import Project"), Style: core.Style{FontSize: 18, FontWeight: 600, Color: colText}},
+				},
+			},
+			core.View{
+				Style: core.Style{Padding: core.Symmetric(20, 22), Gap: 14},
+				Children: []core.Node{
+					core.Text{Content: l.tr("项目文件夹", "Project Folder"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+					textInputField("import-path-input", func() string { return impPath }, "~/code/mygame", true, func(v string) {
+						l.SetImportPath(v)
+					}),
+					preview,
+				},
+			},
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					JustifyContent: core.JustifyEnd,
+					Gap:            10,
+					Padding:        core.Symmetric(14, 22),
+					Background:     colSidebar,
+					Borders:        core.Edges{Top: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					outlineBtn("import-cancel-btn", l.tr("取消", "Cancel"), colText, colBtnRim, 36, func() { l.CloseImport() }),
+					primaryBtn("import-confirm-btn", l.tr("导入", "Import"), nil, 36, func() { l.ConfirmImport() }),
+				},
+			},
+		},
+	})
+}
+
+func publishModal(l *Launcher) core.Node {
+	proj, ver, notes := l.PublishState()
+
+	return modalBackdrop("modal-publish", 72, core.View{
+		Style: core.Style{
+			Width:        core.Pct(100),
+			MaxWidth:     core.Pt(640),
+			Background:   colSurface,
+			BorderWidth:  1,
+			BorderColor:  colFieldRim,
+			CornerRadius: 6,
+			Overflow:     core.Hidden,
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Padding:        core.Symmetric(20, 26),
+					Borders:        core.Edges{Bottom: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Gap: 2},
+						Children: []core.Node{
+							core.Text{Content: l.tr("发布", "Publish"), Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
+							core.Text{Content: proj.Name, Style: core.Style{FontSize: 18, FontWeight: 600, Color: colText}},
+						},
+					},
+					ui.Button{
+						TestID:   "publish-close-btn",
+						Icon:     lucide.X,
+						Label:    l.tr("关闭", "Close"),
+						Variant:  ui.ButtonGhost,
+						Tint:     func() core.Color { return colBody },
+						Side:     36,
+						IconSize: 18,
+						OnPress:  func() { l.ClosePublish() },
+					},
+				},
+			},
+			core.View{
+				Style: core.Style{Padding: core.Symmetric(20, 26), Gap: 18},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Gap: 8},
+						Children: []core.Node{
+							core.Text{Content: l.tr("版本号", "Version"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+							textInputField("publish-ver-input", func() string { return ver }, "0.1.0", true, func(v string) { l.SetPublishVersion(v) }),
+						},
+					},
+					core.View{
+						Style: core.Style{Gap: 8},
+						Children: []core.Node{
+							core.Text{Content: l.tr("构建产物", "Build Artifacts"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+							core.View{
+								Style: core.Style{Background: colField, BorderWidth: 1, BorderColor: colFieldRim, CornerRadius: 6},
+								Children: []core.Node{
+									artifactRow("Web", l.tr("已构建 · 最新", "Built · Up to date"), colAccentText, true),
+									artifactRow("Windows", l.tr("代码有改动，发布时重新构建", "Changed, will rebuild on publish"), colWarn, true),
+									artifactRow("macOS", l.tr("代码有改动，发布时重新构建", "Changed, will rebuild on publish"), colWarn, false),
+								},
+							},
+						},
+					},
+					core.View{
+						Style: core.Style{Gap: 8},
+						Children: []core.Node{
+							core.Text{Content: l.tr("发布到", "Publish To"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+							core.View{
+								Style: core.Style{
+									Direction:    core.Row,
+									AlignItems:   core.AlignCenter,
+									Gap:          12,
+									Padding:      core.All(14),
+									Background:   core.RGBA(0x2563EB, 0.06),
+									BorderWidth:  1,
+									BorderColor:  core.RGBA(0x2563EB, 0.50),
+									CornerRadius: 6,
+								},
+								Children: []core.Node{
+									statusDot(colAccentText, 10),
+									core.View{
+										Style: core.Style{Gap: 2},
+										Children: []core.Node{
+											core.Text{Content: l.tr("本地游戏库", "Local Game Library"), Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
+											core.Text{Content: l.tr("出现在「游戏库 › 我发布的」，可以直接玩", "Appears in Library › Published by Me"), Style: core.Style{FontSize: 13, Color: colSecondary}},
+										},
+									},
+								},
+							},
+							core.View{
+								Style: core.Style{
+									Direction:    core.Row,
+									AlignItems:   core.AlignCenter,
+									Gap:          12,
+									Padding:      core.All(14),
+									Background:   colField,
+									BorderWidth:  1,
+									BorderColor:  colFieldRim,
+									CornerRadius: 6,
+								},
+								Children: []core.Node{
+									statusDot(colFaint, 10),
+									core.View{
+										Style: core.Style{Gap: 2},
+										Children: []core.Node{
+											core.Text{Content: "Wiz Games", Style: core.Style{FontSize: 14, FontWeight: 600, Color: colMuted}},
+											core.Text{Content: l.tr("wiz.games · 即将接入", "wiz.games · Coming soon"), Style: core.Style{FontSize: 13, Color: colMuted}},
+										},
+									},
+								},
+							},
+						},
+					},
+					core.View{
+						Style: core.Style{Gap: 8},
+						Children: []core.Node{
+							core.Text{Content: l.tr("更新说明", "Release Notes"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+							ui.Input{
+								TestID:      "publish-notes-input",
+								Value:       func() string { return notes },
+								Placeholder: l.tr("这个版本改了什么", "What changed in this release"),
+								Multiline:   true,
+								Style: core.Style{
+									Height:       core.Pt(78),
+									Background:   colField,
+									Color:        colText,
+									BorderWidth:  1,
+									BorderColor:  colFieldRim,
+									CornerRadius: 6,
+									Padding:      core.Symmetric(10, 12),
+									FontSize:     13,
+								},
+								OnChange: func(v string) { l.SetPublishNotes(v) },
+							},
+						},
+					},
+				},
+			},
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					JustifyContent: core.JustifyEnd,
+					Gap:            10,
+					Padding:        core.Symmetric(16, 26),
+					Background:     colSidebar,
+					Borders:        core.Edges{Top: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					outlineBtn("publish-cancel-btn", l.tr("取消", "Cancel"), colText, colBtnRim, 36, func() { l.ClosePublish() }),
+					primaryBtn("publish-confirm-btn", l.tr("构建并发布", "Build & Publish"), nil, 36, func() { l.ConfirmPublish() }),
+				},
+			},
+		},
+	})
+}
+
+func artifactRow(name, status string, statusCol core.Color, borderBottom bool) core.Node {
+	var borders core.Edges
+	if borderBottom {
+		borders.Bottom = 1
+	}
+	return core.View{
+		Style: core.Style{
+			Direction:      core.Row,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifySpaceBetween,
+			MinHeight:      core.Pt(36),
+			Padding:        core.Symmetric(0, 14),
+			Borders:        borders,
+			BorderColor:    colFieldRim,
+		},
+		Children: []core.Node{
+			core.Text{Content: name, Style: core.Style{FontSize: 14, Color: colText}},
+			core.Text{Content: status, Style: core.Style{FontSize: 12, Color: statusCol}},
+		},
+	}
+}
+
+func newProjectModal(l *Launcher) core.Node {
+	tplID, npName, npPath, npEng, npTargets, npGit := l.NewProjectState()
+	allTemplates := l.AllTemplates()
+	engines := l.Engines()
+	defID := l.DefaultEngineID()
+
+	shortIDs := []string{"starter", "platformer2d", "roguelike2d", "survivors2d", "match3", "action3d"}
+	if !slices.Contains(shortIDs, tplID) {
+		shortIDs = append(shortIDs, tplID)
+	}
+	tplItems := []core.Node{
+		core.Text{Content: l.tr("选择模板", "Choose Template"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted}},
+	}
+	for _, id := range shortIDs {
+		var tpl Template
+		found := false
+		for _, t := range allTemplates {
+			if t.ID == id {
+				tpl = t
+				found = true
+				break
+			}
+		}
+		if !found {
+			continue
+		}
+		cur := tpl
+		on := cur.ID == tplID
+		bg, rim := colClear, colCardBorder
+		if on {
+			bg, rim = colBtn, colAccent
+		}
+		tag := "2D"
+		if strings.HasPrefix(cur.Tags, "3D") || cur.Category == "3d" {
+			tag = "3D"
+		} else if cur.Default {
+			tag = "—"
+		}
+		tplItems = append(tplItems, core.View{
+			TestID: "np-tpl-" + cur.ID,
+			Style: core.Style{
+				Direction:    core.Row,
+				AlignItems:   core.AlignCenter,
+				Gap:          12,
+				Padding:      core.All(10),
+				CornerRadius: 6,
+				Background:   bg,
+				BorderWidth:  1,
+				BorderColor:  rim,
+			},
+			OnPress: func(core.PressEvent) { l.SetNewProjectTemplate(cur.ID) },
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{
+						Width:          core.Pt(34),
+						Height:         core.Pt(34),
+						CornerRadius:   6,
+						Background:     colField,
+						BorderWidth:    1,
+						BorderColor:    colFieldRim,
+						AlignItems:     core.AlignCenter,
+						JustifyContent: core.JustifyCenter,
+						FlexShrink:     core.Shrink(0),
+					},
+					Children: []core.Node{
+						core.Text{Content: tag, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colSecondary}},
+					},
+				},
+				core.View{
+					Style: core.Style{Gap: 2},
+					Children: []core.Node{
+						core.Text{Content: cur.Name, Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
+						core.Text{Content: cur.ID, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
+					},
+				},
+			},
+		})
+	}
+	tplItems = append(tplItems, ghostBtn("np-all-templates", fmt.Sprintf("%s %d %s", l.tr("查看全部", "View all"), len(allTemplates), l.tr("个模板", "templates")), colAccentText, 30, func() {
+		l.Navigate(ViewTemplates)
+	}))
+
+	engOpts := make([]core.Node, 0, len(engines))
+	for _, e := range engines {
+		eng := e
+		on := npEng == eng.Version
+		bg, rim, fg := colField, colFieldRim, colSecondary
+		if on {
+			bg = core.RGBA(0x2563EB, 0.12)
+			rim = core.RGBA(0x2563EB, 0.55)
+			fg = colText
+		}
+		lbl := eng.Version
+		if eng.ID == defID {
+			lbl += " · 默认"
+		}
+		engOpts = append(engOpts, studioBtn("np-eng-"+eng.ID, lbl, nil, bg, fg, rim, 34, 12, 12, 500, func() {
+			l.SetNewProjectEngine(eng.Version)
+		}))
+	}
+
+	tgtChips := make([]core.Node, 0, len(AllPlatforms))
+	for _, p := range AllPlatforms {
+		pl := p
+		on := npTargets[pl.ID]
+		bg, rim, fg := colField, colFieldRim, colSecondary
+		if on {
+			bg = core.RGBA(0x2563EB, 0.12)
+			rim = core.RGBA(0x2563EB, 0.55)
+			fg = colText
+		}
+		tgtChips = append(tgtChips, core.View{
+			TestID: "np-target-" + string(pl.ID),
+			Style: core.Style{
+				Direction:    core.Row,
+				AlignItems:   core.AlignCenter,
+				Height:       core.Pt(36),
+				Padding:      core.Symmetric(0, 12),
+				Gap:          8,
+				Background:   bg,
+				BorderWidth:  1,
+				BorderColor:  rim,
+				CornerRadius: 4,
+			},
+			OnPress: func(core.PressEvent) { l.ToggleNewProjectTarget(pl.ID) },
+			Children: []core.Node{
+				ui.Checkbox{Checked: func() bool { return on }, OnChange: func(bool) { l.ToggleNewProjectTarget(pl.ID) }},
+				core.Text{Content: pl.Name, Style: core.Style{FontSize: 13, Color: fg}},
+			},
+		})
+	}
+
+	cmdPreview := fmt.Sprintf("go run github.com/nsgo-dev/game/cmd/game@latest new %s -template %s", npName, tplID)
+
+	return modalBackdrop("modal-new-project", 60, core.View{
+		Style: core.Style{
+			Width:        core.Pct(100),
+			MaxWidth:     core.Pt(920),
+			Background:   colSurface,
+			BorderWidth:  1,
+			BorderColor:  colFieldRim,
+			CornerRadius: 6,
+			Overflow:     core.Hidden,
+		},
+		Children: []core.Node{
+			// Modal header
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Padding:        core.Symmetric(18, 24),
+					Borders:        core.Edges{Bottom: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					core.Text{Content: l.tr("新建项目", "New Project"), Style: core.Style{FontSize: 18, FontWeight: 600, Color: colText}},
+					ui.Button{
+						TestID:   "np-close-btn",
+						Icon:     lucide.X,
+						Label:    l.tr("关闭", "Close"),
+						Variant:  ui.ButtonGhost,
+						Tint:     func() core.Color { return colBody },
+						Side:     34,
+						IconSize: 18,
+						OnPress:  func() { l.CloseNewProject() },
+					},
+				},
+			},
+			// Modal body: Left template list + Right form
+			core.View{
+				Style: core.Style{Direction: core.Row},
+				Children: []core.Node{
+					core.View{
+						Style:    core.Style{Width: core.Pt(270), FlexShrink: core.Shrink(0), Padding: core.All(20), Gap: 8, Background: colSidebar, Borders: core.Edges{Right: 1}, BorderColor: colCardBorder},
+						Children: tplItems,
+					},
+					core.View{
+						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Padding: core.All(24), Gap: 18},
+						Children: []core.Node{
+							core.View{
+								Style: core.Style{Gap: 6},
+								Children: []core.Node{
+									core.Text{Content: l.tr("项目名称", "Project Name"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+									textInputField("np-name-input", func() string { return npName }, "mygame", false, func(v string) { l.SetNewProjectName(v) }),
+								},
+							},
+							core.View{
+								Style: core.Style{Gap: 6},
+								Children: []core.Node{
+									core.Text{Content: l.tr("保存位置", "Location"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+									core.View{
+										Style: core.Style{Direction: core.Row, Gap: 8},
+										Children: []core.Node{
+											core.View{
+												Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+												Children: []core.Node{
+													textInputField("np-path-input", func() string { return npPath }, "~/code", true, func(v string) { l.SetNewProjectPath(v) }),
+												},
+											},
+											secondaryBtn("np-browse-btn", l.tr("浏览", "Browse"), nil, 36, func() { l.Flash("选择保存位置…") }),
+										},
+									},
+								},
+							},
+							core.View{
+								Style: core.Style{Gap: 6},
+								Children: []core.Node{
+									core.Text{Content: l.tr("锁定引擎版本", "Lock Engine Version"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+									core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8}, Children: engOpts},
+								},
+							},
+							core.View{
+								Style: core.Style{Gap: 8},
+								Children: []core.Node{
+									core.Text{Content: l.tr("构建目标", "Build Targets"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colBody}},
+									core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8}, Children: tgtChips},
+								},
+							},
+							core.View{
+								TestID: "np-git-toggle",
+								Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+								OnPress: func(core.PressEvent) { l.ToggleNewProjectGit() },
+								Children: []core.Node{
+									ui.Checkbox{Checked: func() bool { return npGit }, OnChange: func(bool) { l.ToggleNewProjectGit() }},
+									core.Text{Content: l.tr("初始化 Git 仓库", "Initialize Git repository"), Style: core.Style{FontSize: 14, Color: colText}},
+								},
+							},
+						},
+					},
+				},
+			},
+			// Modal footer
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Gap:            12,
+					Padding:        core.Symmetric(16, 24),
+					Background:     colSidebar,
+					Borders:        core.Edges{Top: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					core.Text{TestID: "np-cmd-preview", Content: cmdPreview, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
+					core.View{
+						Style: core.Style{Direction: core.Row, Gap: 10},
+						Children: []core.Node{
+							outlineBtn("np-cancel-btn", l.tr("取消", "Cancel"), colText, colBtnRim, 36, func() { l.CloseNewProject() }),
+							primaryBtn("np-create-btn", l.tr("创建项目", "Create Project"), nil, 36, func() { _ = l.CreateProject() }),
+						},
+					},
+				},
+			},
+		},
+	})
+}
+
+func signInOverlay(l *Launcher) core.Node {
+	return core.View{
+		TestID: "overlay-signin",
+		Style: core.Style{
+			Position:       core.Absolute,
+			Top:            core.Pt(0),
+			Right:          core.Pt(0),
+			Bottom:         core.Pt(0),
+			Left:           core.Pt(0),
+			ZIndex:         60,
+			Background:     colBg,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyCenter,
+			Padding:        core.All(24),
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(360), Gap: 16},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{AlignItems: core.AlignCenter, Gap: 14, Margin: core.Edges{Bottom: 8}},
+						Children: []core.Node{
+							nsgoBrandLogo(64),
+							core.Text{Content: l.tr("登录 NSGo", "Sign in to NSGo"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
+						},
+					},
+					ui.Button{
+						TestID:    "signin-github-btn",
+						Text:      l.tr("使用 GitHub 登录", "Continue with GitHub"),
+						Variant:   ui.ButtonPrimary,
+						Color:     func() core.Color { return colText },
+						TextStyle: core.Style{FontSize: 15, FontWeight: 600, Color: colBg},
+						Style:     core.Style{Width: core.Pct(100), Height: core.Pt(44), CornerRadius: 8},
+						OnPress:   func() { l.SignInWithGitHub() },
+					},
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
+						Children: []core.Node{
+							core.View{Style: core.Style{FlexGrow: 1, Height: core.Pt(1), Background: colCardBorder}},
+							core.Text{Content: l.tr("或者用邮箱", "or with email"), Style: core.Style{FontSize: 12, Color: colFaint}},
+							core.View{Style: core.Style{FlexGrow: 1, Height: core.Pt(1), Background: colCardBorder}},
+						},
+					},
+					core.Text{Content: l.tr("邮箱", "Email"), Style: core.Style{FontSize: 13, Color: colBody}},
+					textInputField("signin-email-input", func() string { return l.SignEmail() }, "you@example.com", false, func(v string) {
+						l.SetSignEmail(v)
+					}),
+					primaryBtn("signin-email-btn", l.tr("发送登录链接", "Send Sign-in Link"), nil, 40, func() {
+						_ = l.SignInWithEmail()
+					}),
+				},
+			},
+		},
+	}
+}
+
+func modalBackdrop(testID string, topPad core.Points, dialog core.Node) core.Node {
+	return core.View{
+		TestID: testID,
+		Style: core.Style{
+			Position:       core.Absolute,
+			Top:            core.Pt(0),
+			Right:          core.Pt(0),
+			Bottom:         core.Pt(0),
+			Left:           core.Pt(0),
+			ZIndex:         30,
+			Background:     colScrim,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyStart,
+			Padding:        core.Edges{Top: topPad, Right: 24, Bottom: 24, Left: 24},
+		},
+		Children: []core.Node{dialog},
+	}
+}

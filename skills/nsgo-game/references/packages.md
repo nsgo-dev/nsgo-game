@@ -247,6 +247,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/statedump` | Experimental | Headless deterministic YAML state dumps and line diffs between runs |
 | `game/pkg/gametest` | Experimental | Testing helpers and fixtures for game-layer tests |
 | `game/pkg/editor` | Experimental | Visual scene and animation clip editor embedded behind `go tool game editor` |
+| `game/pkg/launcher` | Experimental | Desktop hub UI and versioned `launcher.yaml` persistence behind `apps/launcher` and `go tool game launcher` |
 | `game/pkg/editor/scriptplugin` | Experimental | Sandboxed TSX editor plugins loaded from editor-target mods |
 | `game/pkg/editor/diaglog` | Experimental | The editor's diagnostics logs: size-rotated, redacted JSON-line streams (`diaglog.Writer`, `diaglog.Redactor`) and the diagnostics zip with its versioned `manifest.yaml` (`diaglog.Export`) |
 | `game/pkg/editor/agentdir` | Experimental | Local coding-agent discovery (`Probe`) and the versioned agent cache (`Cache`) without sending prompts |
@@ -266,6 +267,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/gameplugin/devplugin` | Experimental | Development-time plugin wiring (`PrefabSpec` for `mcp.Bridge` and `playtest` bot factories) split out to keep game binaries lean |
 | `game/pkg/gameplugin/manifest` | Experimental | Strict `plugin.yaml` parser, validator and deterministic byte-ordered encoder for Go plugins |
 | `game/apps/editor` | Experimental | Standalone desktop application entrypoint for the NSGo Game Editor |
+| `game/apps/launcher` | Experimental | Standalone desktop application entrypoint for the NSGo Game Launcher |
 | `game/cmd/game` | Experimental | The `game` CLI (`go tool game` / `go run github.com/nsgo-dev/game/cmd/game@latest`) |
 | `game/cmd/nsgo-game` | Experimental | The `nsgo-game` PATH extension binary for NSGo's generic extension mechanism (requires NSGo v0.4.0 or later) |
 | `game/pkg/datatable` | Experimental | Typed YAML/CSV/JSON data tables with cell-level errors and hot reload |

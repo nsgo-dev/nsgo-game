@@ -6007,6 +6007,55 @@ groups:
     labels: [common, menu]
 ```
 
+<!-- format: launcher -->
+### Launcher configuration
+
+| File | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| `launcher.yaml` | `version: 1` | `launcher.ParseConfig`, `launcher.MarshalConfig` | Per-user NSGo Game Launcher preferences, default engine and build targets, Kiln preview settings, pinned projects, favorite games, and workspace project entries |
+
+```yaml
+version: 1
+language: zh-CN
+startPage: home
+minimizeToTray: true
+defaultEngine: v0.5.0
+updateChannel: stable
+engineDir: ~/sdk/nsgo
+defaultTargets:
+  - mac
+  - win
+  - web
+parallelJobs: auto
+vetBeforeBuild: true
+notifyOnBuild: true
+kilnPreviewSize: 960x540
+kilnAntialias: MSAA 4
+kilnAutoCheck: true
+bandwidthLimit: unlimited
+gamesDir: ~/Games/NSGo
+profileName: Haduki
+profileEmail: suzukaze.haduki@gmail.com
+pinnedProjects:
+  - orbit
+  - sandial
+favoriteGames:
+  - 星环学院
+  - CryptQuest
+projects:
+  - id: orbit
+    name: 星环学院
+    path: ~/code/orbit-academy-game
+    engine: v0.5.1-nightly.20261204
+    sdk: Game v0.4.0-rc.3
+    version: 0.6.0
+    repo: orbit-academy-game
+    targets:
+      - web
+      - win
+      - mac
+```
+
 ### Environment screen effects
 
 `environment.screenEffects` is an ordered list of post-tone-map effects. The `vignette` effect accepts numeric `strength`, `radius`, `softness` and a CSS `color` uniform.
