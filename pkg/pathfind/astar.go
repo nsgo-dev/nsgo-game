@@ -2,6 +2,7 @@ package pathfind
 
 import (
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -483,6 +484,222 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 	goal := r.goal
 	g := r.g
 
+	// Fast path for standard square BoolGrid searches (zero interface calls,
+	// zero neighbors struct copies, power-of-2 coordinate shift, inlined heuristic).
+	if bg, ok := g.(*BoolGrid); ok && !r.anyAngle && !r.hasEdgeCost && !r.hasCost &&
+		(r.topology == TopologySquare || r.topology == TopologySquare4 || r.topology == TopologySquare8) {
+		diag := r.diagonal
+		if r.topology == TopologySquare4 {
+			diag = false
+		} else if r.topology == TopologySquare8 {
+			diag = true
+		}
+		noCut := r.noCornerCutting
+		blocked := bg.blocked
+		seen := state.seen
+		closed := state.closed
+		gScore := state.gScore
+		parent := state.parent
+		heapPos := state.heapPos
+		goalCol, goalRow := goal.Col, goal.Row
+		goalReachable, goalID := r.goalReachable, r.goalID
+		allowPartial := r.allowPartial
+		pow2 := cols > 0 && (cols&(cols-1)) == 0
+		colMask := cols - 1
+		colShift := uint(bits.TrailingZeros(uint(cols)))
+		maxC, maxR := cols-1, rows-1
+		const sqrt2 = math.Sqrt2
+		const diagExtra = math.Sqrt2 - 1
+
+		relax := func(curID, nid, nc, nr int, ng float64) {
+			if closed[nid] == gen {
+				return
+			}
+			if seen[nid] != gen {
+				seen[nid] = gen
+				gScore[nid] = ng
+				parent[nid] = curID
+				dx := nc - goalCol
+				if dx < 0 {
+					dx = -dx
+				}
+				dy := nr - goalRow
+				if dy < 0 {
+					dy = -dy
+				}
+				var h float64
+				if diag {
+					if dx > dy {
+						h = float64(dx) + diagExtra*float64(dy)
+					} else {
+						h = float64(dy) + diagExtra*float64(dx)
+					}
+				} else {
+					h = float64(dx + dy)
+				}
+				state.heapPush(astarNode{id: nid, f: ng + h, h: h})
+			} else if ng < gScore[nid] {
+				gScore[nid] = ng
+				parent[nid] = curID
+				dx := nc - goalCol
+				if dx < 0 {
+					dx = -dx
+				}
+				dy := nr - goalRow
+				if dy < 0 {
+					dy = -dy
+				}
+				var h float64
+				if diag {
+					if dx > dy {
+						h = float64(dx) + diagExtra*float64(dy)
+					} else {
+						h = float64(dy) + diagExtra*float64(dx)
+					}
+				} else {
+					h = float64(dx + dy)
+				}
+				if pos := heapPos[nid]; pos >= 0 {
+					state.open[pos].f = ng + h
+					state.open[pos].h = h
+					state.siftUp(pos)
+				} else {
+					state.heapPush(astarNode{id: nid, f: ng + h, h: h})
+				}
+			}
+		}
+
+		for len(state.open) > 0 && (budget < 0 || done < budget) {
+			cur := state.heapPop()
+			curID := cur.id
+			done++
+			r.expansions++
+
+			if goalReachable && curID == goalID {
+				r.status = SearchComplete
+				return r.status, done
+			}
+			closed[curID] = gen
+			curG := gScore[curID]
+			if allowPartial {
+				if cur.h < r.bestH || (cur.h == r.bestH && (curG < r.bestG || (curG == r.bestG && curID < r.bestID))) {
+					r.bestH = cur.h
+					r.bestG = curG
+					r.bestID = curID
+				}
+			}
+
+			var c, row int
+			if pow2 {
+				c = curID & colMask
+				row = curID >> colShift
+			} else {
+				row = curID / cols
+				c = curID - row*cols
+			}
+			cardG := curG + 1.0
+			if c > 0 && c < maxC && row > 0 && row < maxR {
+				uID := curID - cols
+				okU := !blocked[uID]
+				if okU {
+					relax(curID, uID, c, row-1, cardG)
+				}
+				rID := curID + 1
+				okR := !blocked[rID]
+				if okR {
+					relax(curID, rID, c+1, row, cardG)
+				}
+				dID := curID + cols
+				okD := !blocked[dID]
+				if okD {
+					relax(curID, dID, c, row+1, cardG)
+				}
+				lID := curID - 1
+				okL := !blocked[lID]
+				if okL {
+					relax(curID, lID, c-1, row, cardG)
+				}
+				if diag {
+					diagG := curG + sqrt2
+					if !noCut || (okU && okR) {
+						if nid := uID + 1; !blocked[nid] {
+							relax(curID, nid, c+1, row-1, diagG)
+						}
+					}
+					if !noCut || (okD && okR) {
+						if nid := dID + 1; !blocked[nid] {
+							relax(curID, nid, c+1, row+1, diagG)
+						}
+					}
+					if !noCut || (okD && okL) {
+						if nid := dID - 1; !blocked[nid] {
+							relax(curID, nid, c-1, row+1, diagG)
+						}
+					}
+					if !noCut || (okU && okL) {
+						if nid := uID - 1; !blocked[nid] {
+							relax(curID, nid, c-1, row-1, diagG)
+						}
+					}
+				}
+				continue
+			}
+
+			// Border cell fallback (same exact direction order: U, R, D, L, UR, DR, DL, UL).
+			okU := row > 0 && !blocked[curID-cols]
+			if okU {
+				relax(curID, curID-cols, c, row-1, cardG)
+			}
+			okR := c < maxC && !blocked[curID+1]
+			if okR {
+				relax(curID, curID+1, c+1, row, cardG)
+			}
+			okD := row < maxR && !blocked[curID+cols]
+			if okD {
+				relax(curID, curID+cols, c, row+1, cardG)
+			}
+			okL := c > 0 && !blocked[curID-1]
+			if okL {
+				relax(curID, curID-1, c-1, row, cardG)
+			}
+			if diag {
+				diagG := curG + sqrt2
+				if row > 0 && c < maxC && (!noCut || (okU && okR)) {
+					if nid := curID - cols + 1; !blocked[nid] {
+						relax(curID, nid, c+1, row-1, diagG)
+					}
+				}
+				if row < maxR && c < maxC && (!noCut || (okD && okR)) {
+					if nid := curID + cols + 1; !blocked[nid] {
+						relax(curID, nid, c+1, row+1, diagG)
+					}
+				}
+				if row < maxR && c > 0 && (!noCut || (okD && okL)) {
+					if nid := curID + cols - 1; !blocked[nid] {
+						relax(curID, nid, c-1, row+1, diagG)
+					}
+				}
+				if row > 0 && c > 0 && (!noCut || (okU && okL)) {
+					if nid := curID - cols - 1; !blocked[nid] {
+						relax(curID, nid, c-1, row-1, diagG)
+					}
+				}
+			}
+		}
+
+		if len(state.open) == 0 {
+			r.exhausted = false
+			if r.allowPartial && r.hasBest {
+				r.status = SearchPartial
+			} else {
+				r.status = SearchFailed
+			}
+		} else if r.maxExpansions > 0 && r.expansions >= r.maxExpansions {
+			r.finishExhausted()
+		}
+		return r.status, done
+	}
+
 	for len(state.open) > 0 && (budget < 0 || done < budget) {
 		cur := state.heapPop()
 		done++
@@ -706,35 +923,51 @@ func (a *astarState) heapPop() astarNode {
 }
 
 func (a *astarState) siftUp(i int) {
+	open := a.open
+	heapPos := a.heapPos
+	node := open[i]
 	for i > 0 {
-		p := (i - 1) / 2
-		if !astarLess(a.open[i], a.open[p]) {
+		p := (i - 1) >> 2
+		if !astarLess(node, open[p]) {
 			break
 		}
-		a.open[i], a.open[p] = a.open[p], a.open[i]
-		a.heapPos[a.open[i].id] = i
-		a.heapPos[a.open[p].id] = p
+		open[i] = open[p]
+		heapPos[open[i].id] = i
 		i = p
 	}
+	open[i] = node
+	heapPos[node.id] = i
 }
 
 func (a *astarState) siftDown(i int) {
-	n := len(a.open)
+	open := a.open
+	heapPos := a.heapPos
+	n := len(open)
+	node := open[i]
 	for {
-		l := 2*i + 1
-		if l >= n {
+		c := (i << 2) + 1
+		if c >= n {
 			break
 		}
-		best := l
-		if r := l + 1; r < n && astarLess(a.open[r], a.open[l]) {
-			best = r
+		best := c
+		bestNode := open[c]
+		end := c + 4
+		if end > n {
+			end = n
 		}
-		if !astarLess(a.open[best], a.open[i]) {
+		for k := c + 1; k < end; k++ {
+			if astarLess(open[k], bestNode) {
+				best = k
+				bestNode = open[k]
+			}
+		}
+		if !astarLess(bestNode, node) {
 			break
 		}
-		a.open[i], a.open[best] = a.open[best], a.open[i]
-		a.heapPos[a.open[i].id] = i
-		a.heapPos[a.open[best].id] = best
+		open[i] = bestNode
+		heapPos[bestNode.id] = i
 		i = best
 	}
+	open[i] = node
+	heapPos[node.id] = i
 }

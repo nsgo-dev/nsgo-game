@@ -327,6 +327,92 @@ func (v *jpsGridView) jump(x, y, dx, dy int) (int, int, bool) {
 }
 
 func (v *jpsGridView) jumpHoriz(x, y, dx int) (int, int, bool) {
+	if v.fastBool {
+		cols := v.cols
+		blocked := v.blocked
+		rowOff := y * cols
+		rowCur := blocked[rowOff : rowOff+cols]
+		hasAbove := y > 0
+		hasBelow := y+1 < v.rows
+		var rowAbove, rowBelow []bool
+		if hasAbove {
+			rowAbove = blocked[rowOff-cols : rowOff]
+		}
+		if hasBelow {
+			rowBelow = blocked[rowOff+cols : rowOff+2*cols]
+		}
+		goalOnRow := y == v.goalRow
+		goalCol := v.goalCol
+		if v.noCut {
+			prevAboveBlocked := hasAbove && rowAbove[x]
+			prevBelowBlocked := hasBelow && rowBelow[x]
+			if dx > 0 {
+				for nx := x + 1; nx < cols; nx++ {
+					if rowCur[nx] {
+						return 0, 0, false
+					}
+					if goalOnRow && nx == goalCol {
+						return nx, y, true
+					}
+					if hasAbove {
+						curAboveBlocked := rowAbove[nx]
+						if prevAboveBlocked && !curAboveBlocked {
+							return nx, y, true
+						}
+						prevAboveBlocked = curAboveBlocked
+					}
+					if hasBelow {
+						curBelowBlocked := rowBelow[nx]
+						if prevBelowBlocked && !curBelowBlocked {
+							return nx, y, true
+						}
+						prevBelowBlocked = curBelowBlocked
+					}
+				}
+				return 0, 0, false
+			}
+			for nx := x - 1; nx >= 0; nx-- {
+				if rowCur[nx] {
+					return 0, 0, false
+				}
+				if goalOnRow && nx == goalCol {
+					return nx, y, true
+				}
+				if hasAbove {
+					curAboveBlocked := rowAbove[nx]
+					if prevAboveBlocked && !curAboveBlocked {
+						return nx, y, true
+					}
+					prevAboveBlocked = curAboveBlocked
+				}
+				if hasBelow {
+					curBelowBlocked := rowBelow[nx]
+					if prevBelowBlocked && !curBelowBlocked {
+						return nx, y, true
+					}
+					prevBelowBlocked = curBelowBlocked
+				}
+			}
+			return 0, 0, false
+		}
+		for {
+			nx := x + dx
+			if nx < 0 || nx >= cols || rowCur[nx] {
+				return 0, 0, false
+			}
+			if goalOnRow && nx == goalCol {
+				return nx, y, true
+			}
+			nnx := nx + dx
+			if nnx >= 0 && nnx < cols {
+				if (hasAbove && rowAbove[nx] && !rowAbove[nnx]) ||
+					(hasBelow && rowBelow[nx] && !rowBelow[nnx]) {
+					return nx, y, true
+				}
+			}
+			x = nx
+		}
+	}
 	for {
 		nx := x + dx
 		if !v.walkable(nx, y) {
@@ -351,6 +437,92 @@ func (v *jpsGridView) jumpHoriz(x, y, dx int) (int, int, bool) {
 }
 
 func (v *jpsGridView) jumpVert(x, y, dy int) (int, int, bool) {
+	if v.fastBool {
+		cols, rows := v.cols, v.rows
+		blocked := v.blocked
+		hasLeft := x > 0
+		hasRight := x+1 < cols
+		goalOnCol := x == v.goalCol
+		goalRow := v.goalRow
+		idx := y*cols + x
+		if v.noCut {
+			prevLeftBlocked := hasLeft && blocked[idx-1]
+			prevRightBlocked := hasRight && blocked[idx+1]
+			if dy > 0 {
+				for ny := y + 1; ny < rows; ny++ {
+					idx += cols
+					if blocked[idx] {
+						return 0, 0, false
+					}
+					if goalOnCol && ny == goalRow {
+						return x, ny, true
+					}
+					if hasLeft {
+						curLeftBlocked := blocked[idx-1]
+						if prevLeftBlocked && !curLeftBlocked {
+							return x, ny, true
+						}
+						prevLeftBlocked = curLeftBlocked
+					}
+					if hasRight {
+						curRightBlocked := blocked[idx+1]
+						if prevRightBlocked && !curRightBlocked {
+							return x, ny, true
+						}
+						prevRightBlocked = curRightBlocked
+					}
+				}
+				return 0, 0, false
+			}
+			for ny := y - 1; ny >= 0; ny-- {
+				idx -= cols
+				if blocked[idx] {
+					return 0, 0, false
+				}
+				if goalOnCol && ny == goalRow {
+					return x, ny, true
+				}
+				if hasLeft {
+					curLeftBlocked := blocked[idx-1]
+					if prevLeftBlocked && !curLeftBlocked {
+						return x, ny, true
+					}
+					prevLeftBlocked = curLeftBlocked
+				}
+				if hasRight {
+					curRightBlocked := blocked[idx+1]
+					if prevRightBlocked && !curRightBlocked {
+						return x, ny, true
+					}
+					prevRightBlocked = curRightBlocked
+				}
+			}
+			return 0, 0, false
+		}
+		step := dy * cols
+		for {
+			ny := y + dy
+			if ny < 0 || ny >= rows {
+				return 0, 0, false
+			}
+			idx += step
+			if blocked[idx] {
+				return 0, 0, false
+			}
+			if goalOnCol && ny == goalRow {
+				return x, ny, true
+			}
+			nny := ny + dy
+			if nny >= 0 && nny < rows {
+				nidx := idx + step
+				if (hasLeft && blocked[idx-1] && !blocked[nidx-1]) ||
+					(hasRight && blocked[idx+1] && !blocked[nidx+1]) {
+					return x, ny, true
+				}
+			}
+			y = ny
+		}
+	}
 	for {
 		ny := y + dy
 		if !v.walkable(x, ny) {
@@ -474,35 +646,51 @@ func (j *JPS) heapPop() astarNode {
 }
 
 func (j *JPS) siftUp(i int) {
+	open := j.open
+	heapPos := j.heapPos
+	node := open[i]
 	for i > 0 {
-		p := (i - 1) / 2
-		if !astarLess(j.open[i], j.open[p]) {
+		p := (i - 1) >> 2
+		if !astarLess(node, open[p]) {
 			break
 		}
-		j.open[i], j.open[p] = j.open[p], j.open[i]
-		j.heapPos[j.open[i].id] = i
-		j.heapPos[j.open[p].id] = p
+		open[i] = open[p]
+		heapPos[open[i].id] = i
 		i = p
 	}
+	open[i] = node
+	heapPos[node.id] = i
 }
 
 func (j *JPS) siftDown(i int) {
-	n := len(j.open)
+	open := j.open
+	heapPos := j.heapPos
+	n := len(open)
+	node := open[i]
 	for {
-		l := 2*i + 1
-		if l >= n {
+		c := (i << 2) + 1
+		if c >= n {
 			break
 		}
-		best := l
-		if r := l + 1; r < n && astarLess(j.open[r], j.open[l]) {
-			best = r
+		best := c
+		bestNode := open[c]
+		end := c + 4
+		if end > n {
+			end = n
 		}
-		if !astarLess(j.open[best], j.open[i]) {
+		for k := c + 1; k < end; k++ {
+			if astarLess(open[k], bestNode) {
+				best = k
+				bestNode = open[k]
+			}
+		}
+		if !astarLess(bestNode, node) {
 			break
 		}
-		j.open[i], j.open[best] = j.open[best], j.open[i]
-		j.heapPos[j.open[i].id] = i
-		j.heapPos[j.open[best].id] = best
+		open[i] = bestNode
+		heapPos[bestNode.id] = i
 		i = best
 	}
+	open[i] = node
+	heapPos[node.id] = i
 }
