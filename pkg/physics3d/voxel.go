@@ -968,6 +968,7 @@ func (w *World) AddVoxelCollider(vc *VoxelCollider) *VoxelCollider {
 	if vc.Restitution > 1 {
 		vc.Restitution = 1
 	}
+	w.allSleepingStable = false
 	w.voxels = append(w.voxels, vc)
 	vc.attachWorld(w)
 	return vc
@@ -978,6 +979,7 @@ func (w *World) AddVoxelCollider(vc *VoxelCollider) *VoxelCollider {
 func (w *World) RemoveVoxelCollider(id int) bool {
 	for i, vc := range w.voxels {
 		if vc.ID == id {
+			w.allSleepingStable = false
 			w.voxels = append(w.voxels[:i], w.voxels[i+1:]...)
 			vc.detachWorld(w)
 			w.wakeAllDynamic()

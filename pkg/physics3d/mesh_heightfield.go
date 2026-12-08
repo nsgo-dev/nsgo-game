@@ -1195,6 +1195,7 @@ func (w *World) AddTriMesh(tm *TriMeshCollider) *TriMeshCollider {
 	if tm.Restitution > 1 {
 		tm.Restitution = 1
 	}
+	w.allSleepingStable = false
 	w.triMeshes = append(w.triMeshes, tm)
 	w.bp.addTriMesh(w, tm)
 	return tm
@@ -1204,6 +1205,7 @@ func (w *World) AddTriMesh(tm *TriMeshCollider) *TriMeshCollider {
 func (w *World) RemoveTriMesh(id int) bool {
 	for i, tm := range w.triMeshes {
 		if tm.ID == id {
+			w.allSleepingStable = false
 			w.triMeshes = append(w.triMeshes[:i], w.triMeshes[i+1:]...)
 			w.bp.removeTriMesh(w, i)
 			w.wakeAllDynamic()
@@ -1239,6 +1241,7 @@ func (w *World) AddHeightfield(hf *HeightfieldCollider) *HeightfieldCollider {
 	if hf.Restitution > 1 {
 		hf.Restitution = 1
 	}
+	w.allSleepingStable = false
 	w.heightfields = append(w.heightfields, hf)
 	w.bp.addHeightfield(w, hf)
 	return hf
@@ -1248,6 +1251,7 @@ func (w *World) AddHeightfield(hf *HeightfieldCollider) *HeightfieldCollider {
 func (w *World) RemoveHeightfield(id int) bool {
 	for i, hf := range w.heightfields {
 		if hf.ID == id {
+			w.allSleepingStable = false
 			w.heightfields = append(w.heightfields[:i], w.heightfields[i+1:]...)
 			w.bp.removeHeightfield(w, i)
 			w.wakeAllDynamic()

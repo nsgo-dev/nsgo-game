@@ -1465,6 +1465,8 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	w.triMeshes = restoredTriMeshes
 	w.heightfields = restoredHFs
 	w.voxels = restoredVoxels
+	w.allSleepingStable = false
+	w.lastReconcileAllStay = false
 	w.bp.rebuild(w)
 	return nil
 }

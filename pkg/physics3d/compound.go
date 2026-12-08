@@ -739,6 +739,9 @@ func activeWorldInvInertia(b *Body) (SymMat3, bool) {
 	if b == nil || b.Static || b.Kinematic || b.Sleeping || b.LockRotation || b.InvInertiaTensor.IsZero() {
 		return SymMat3{}, false
 	}
+	if b.invICacheValid && b.invICacheRot == b.Rot && b.invICacheLocal == b.InvInertiaTensor {
+		return b.invICacheWorld, true
+	}
 	return b.InvInertiaTensor.Rotated(normalizedQuat(b.Rot)), true
 }
 

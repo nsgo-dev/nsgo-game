@@ -142,6 +142,10 @@ type Body struct {
 	restingOnVoxel bool
 	islandStamp    uint64
 	islandIdx      int
+	invICacheRot   Quat
+	invICacheLocal SymMat3
+	invICacheWorld SymMat3
+	invICacheValid bool
 }
 
 // NewStaticBody returns a static Body placed at pos with default friction.
@@ -394,6 +398,16 @@ type solverContact struct {
 	staticID       int
 }
 
+type contactSortKey struct {
+	pairY  float32
+	aID    int
+	bID    int
+	childA int
+	childB int
+	start  int32
+	end    int32
+}
+
 // World holds static, kinematic, and dynamic bodies, static triangle meshes,
 // heightfields, voxel colliders, and 3D joints, stepping them forward deterministically.
 type World struct {
@@ -455,6 +469,8 @@ type World struct {
 
 	bp                    broadphase3D
 	contactsBuf           []solverContact
+	contactsScratch       []solverContact
+	contactSortKeys       []contactSortKey
 	manifoldBuf           []manifoldPoint
 	shockOrderBuf         []int
 	shockHeightsBuf       []float32
@@ -477,7 +493,11 @@ type World struct {
 	substepFinal          bool
 	substepCount          int
 	// stepStartPos holds each dynamic body's position at the start of a substepped World.Step, in w.bp.dynamicList order, so sleep checks see the whole step's displacement.
-	stepStartPos []Vec3
+	stepStartPos         []Vec3
+	jointIgnoredBuf      map[pairKey]struct{}
+	allSleepingStable    bool
+	lastReconcileAllStay bool
+	sleepSnapGravity     Vec3
 }
 
 // NewWorld returns a World with standard Y-up gravity (0, -9.81, 0), 8
@@ -618,6 +638,7 @@ func (w *World) AddBody(b Body) *Body {
 
 	stored := new(Body)
 	*stored = b
+	w.allSleepingStable = false
 	w.bodies = append(w.bodies, stored)
 	w.bp.addBody(w, stored)
 	if stored.IsTrigger && stored.Area.Active() {
@@ -653,6 +674,7 @@ func (w *World) RemoveBody(id int) bool {
 	if idx < 0 {
 		return false
 	}
+	w.allSleepingStable = false
 	w.bodies = append(w.bodies[:idx], w.bodies[idx+1:]...)
 	w.bp.removeBody(w, idx)
 	w.removeJointsForBody(id)
@@ -694,6 +716,7 @@ func (w *World) SyncBroadphase() {
 	if w == nil {
 		return
 	}
+	w.allSleepingStable = false
 	w.bp.syncAllBodies(w)
 }
 
@@ -720,8 +743,88 @@ func (w *World) QueryOverlap(shape Shape) []OverlapHit {
 // integration, deterministic collision detection, warm-started iterative
 // impulse resolution with Coulomb friction, 3D joint solving, positional
 // correction, and deterministic contact/trigger event dispatch.
+// trySkipSleepingStep checks whether every body in w is still unchanged and
+// asleep from the previous step (no joints, no triggers, no voxels, no
+// pending Enter/Exit events, and no external edits). When true, w.contactEvents
+// already holds the exact sorted ContactStay slice, so all substeps, tree
+// queries, and activeContacts map copies can be skipped cleanly.
+func (w *World) trySkipSleepingStep() bool {
+	if !w.allSleepingStable || w.DisableSleep || len(w.joints) > 0 || len(w.voxels) > 0 ||
+		w.Gravity != w.sleepSnapGravity || !w.bp.initialized || len(w.bp.bodyProxies) != len(w.bodies) {
+		return false
+	}
+	proxies := w.bp.proxies
+	bodyProxies := w.bp.bodyProxies
+	for i, b := range w.bodies {
+		if b == nil {
+			continue
+		}
+		p := &proxies[bodyProxies[i]]
+		if b.Pos != p.cachedPos || b.Rot != p.cachedRot ||
+			b.Vel != (Vec3{}) || b.AngVel != (Vec3{}) ||
+			(!b.Static && !b.Kinematic && (!b.Sleeping || !b.allowsSleep())) ||
+			b.IsTrigger || p.hasTriggerChild ||
+			b.Layer != p.cachedLayer || b.Mask != p.cachedMask ||
+			bodyIsBroadphaseDynamic(b) != p.inDynamic ||
+			!shapesEqual(b.Shape, p.cachedShape) {
+			w.allSleepingStable = false
+			return false
+		}
+	}
+	w.jointBreakEvents = w.jointBreakEvents[:0]
+	if w.OnContact != nil || w.OnTrigger != nil {
+		w.dispatchingContacts = true
+		if len(w.removedDuringDispatch) > 0 {
+			clear(w.removedDuringDispatch)
+		}
+		defer func() {
+			w.dispatchingContacts = false
+			if len(w.removedDuringDispatch) > 0 {
+				clear(w.removedDuringDispatch)
+			}
+		}()
+		for _, ev := range w.contactEvents {
+			if ev.BodyA != nil && ev.BodyB != nil {
+				k, _ := canonicalContactKey(ev.BodyA.ID, ev.ChildIndexA, ev.BodyB.ID, ev.ChildIndexB)
+				if w.bodyRemovedDuringDispatch(k) {
+					continue
+				}
+			}
+			w.emitContactEvent(ev)
+		}
+	}
+	return true
+}
+
+func (w *World) updateAllSleepingStable() {
+	if w.DisableSleep || !w.lastReconcileAllStay || len(w.bodies) == 0 ||
+		len(w.joints) > 0 || len(w.voxels) > 0 || !w.bp.initialized || len(w.bp.bodyProxies) != len(w.bodies) {
+		w.allSleepingStable = false
+		return
+	}
+	proxies := w.bp.proxies
+	bodyProxies := w.bp.bodyProxies
+	for i, b := range w.bodies {
+		if b == nil {
+			continue
+		}
+		p := &proxies[bodyProxies[i]]
+		if b.IsTrigger || p.hasTriggerChild || b.Vel != (Vec3{}) || b.AngVel != (Vec3{}) ||
+			(!b.Static && !b.Kinematic && (!b.Sleeping || !b.allowsSleep())) ||
+			b.Pos != p.cachedPos || b.Rot != p.cachedRot {
+			w.allSleepingStable = false
+			return
+		}
+	}
+	w.sleepSnapGravity = w.Gravity
+	w.allSleepingStable = true
+}
+
 func (w *World) Step(dt time.Duration) {
 	if dt <= 0 {
+		return
+	}
+	if w.trySkipSleepingStep() {
 		return
 	}
 	substeps := w.Substeps
@@ -738,6 +841,7 @@ func (w *World) Step(dt time.Duration) {
 		if w.EnablePositionCleanup {
 			w.cleanupJointPositions(float32(dt.Seconds()))
 		}
+		w.updateAllSleepingStable()
 		return
 	}
 	w.substepBatch = true
@@ -768,6 +872,7 @@ func (w *World) Step(dt time.Duration) {
 			w.OnJointBreak(ev)
 		}
 	}
+	w.updateAllSleepingStable()
 }
 
 func (w *World) cleanupJointPositions(dt float32) {
@@ -1286,32 +1391,70 @@ func (w *World) stepSubstep(dt time.Duration) {
 
 	// Sort contacts bottom-up by pair height (keeping all manifold points of a
 	// pair contiguous) for fast, deterministic convergence on vertical stacks.
-	slices.SortStableFunc(contacts, func(x, y solverContact) int {
-		if c := cmp.Compare(x.pairPoint.Y, y.pairPoint.Y); c != 0 {
-			return c
+	// Sort compact per-manifold span keys instead of swapping 300B+ solverContact
+	// structs during SortStableFunc.
+	if len(contacts) > 1 {
+		keys := w.contactSortKeys[:0]
+		for start := 0; start < len(contacts); {
+			end := manifoldGroupEnd(contacts, start)
+			c0 := &contacts[start]
+			bID := -c0.staticID
+			if c0.b != nil {
+				bID = c0.b.ID
+			}
+			keys = append(keys, contactSortKey{
+				pairY:  c0.pairPoint.Y,
+				aID:    c0.a.ID,
+				bID:    bID,
+				childA: c0.childA,
+				childB: c0.childB,
+				start:  int32(start),
+				end:    int32(end),
+			})
+			start = end
 		}
-		if c := cmp.Compare(x.a.ID, y.a.ID); c != 0 {
-			return c
+		if len(keys) > 1 {
+			slices.SortStableFunc(keys, func(x, y contactSortKey) int {
+				if c := cmp.Compare(x.pairY, y.pairY); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(x.aID, y.aID); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(x.bID, y.bID); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(x.childA, y.childA); c != 0 {
+					return c
+				}
+				return cmp.Compare(x.childB, y.childB)
+			})
+			scratch := w.contactsScratch[:0]
+			if cap(scratch) < len(contacts) {
+				scratch = make([]solverContact, 0, len(contacts))
+			}
+			for _, k := range keys {
+				scratch = append(scratch, contacts[k.start:k.end]...)
+			}
+			clear(contacts)
+			w.contactsScratch = contacts[:0]
+			contacts = scratch
+			w.contactsBuf = contacts
 		}
-		xbID, ybID := 0, 0
-		if x.b != nil {
-			xbID = x.b.ID
-		} else {
-			xbID = -x.staticID
+		w.contactSortKeys = keys[:0]
+	}
+
+	// Refresh cached world-space inverse inertia tensors once before warm-start
+	// and velocity iterations so both sequential and parallel solvers read them
+	// without recomputing R * I_local^-1 * R^T on every iteration.
+	if len(contacts) > 0 || len(w.joints) > 0 {
+		for _, pid := range w.bp.dynamicList {
+			b := w.bp.proxies[pid].body
+			if !b.Static && !b.Kinematic && !b.Sleeping {
+				b.refreshInvICache()
+			}
 		}
-		if y.b != nil {
-			ybID = y.b.ID
-		} else {
-			ybID = -y.staticID
-		}
-		if c := cmp.Compare(xbID, ybID); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(x.childA, y.childA); c != 0 {
-			return c
-		}
-		return cmp.Compare(x.childB, y.childB)
-	})
+	}
 
 	// 3. Apply warm-start impulses.
 	for i := range contacts {
@@ -1330,22 +1473,23 @@ func (w *World) stepSubstep(dt time.Duration) {
 	}
 
 	// 4. Iterative sequential-impulse velocity solver (contacts + 3D joints).
-	// Multi-point manifolds attempt a regularized m x m (m <= 4) Cholesky block
-	// normal solve first so flat resting faces distribute load symmetrically with
-	// zero corner-order tipping torque, falling back to clamped per-point PGS
-	// whenever any point would separate (lambda < 0). Friction runs after the
-	// manifold's normal impulses so balanced faces never trigger spurious lateral
-	// friction impulses.
+	// Precompute manifold spans, Delassus mass matrices, and full-active
+	// Cholesky factors once per substep since poses do not change during the
+	// velocity iterations.
+	spans := w.prepareManifoldBlocks(contacts)
+	blocks := w.parallel.blocks
 	numSolverIslands := w.buildSolverIslands3D(contacts)
 	preBreakJoints := len(w.joints)
 	if numSolverIslands > 1 {
 		w.solveVelocityParallel(numSolverIslands, contacts, iters, dtSec)
 	} else {
 		for iter := 0; iter < iters; iter++ {
-			for start := 0; start < len(contacts); {
-				end := manifoldGroupEnd(contacts, start)
-				solveManifoldGroupVelocity(contacts, start, end, iter)
-				start = end
+			for _, sp := range spans {
+				var entry *manifoldBlockEntry
+				if sp.blockIdx >= 0 {
+					entry = &blocks[sp.blockIdx]
+				}
+				solveManifoldGroupVelocityCached(contacts, sp.start, sp.end, entry, iter)
 			}
 
 			for _, j := range w.joints {
@@ -1382,6 +1526,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 	// currentPairs are reset in place (count = 0) instead of deleted and
 	// re-inserted so Go's indirect map value (>128 B) is reused with zero
 	// steady-state heap allocations.
+	anyZeroed := false
 	for k, cm := range w.cache {
 		ck, _ := canonicalContactKey(k.a, k.childA, k.b, k.childB)
 		rec, still := currentPairs[ck]
@@ -1390,33 +1535,36 @@ func (w *World) stepSubstep(dt time.Duration) {
 		} else if rec.a.awakeDynamic() || rec.b.awakeDynamic() {
 			cm.count = 0
 			w.cache[k] = cm
+			anyZeroed = true
 		}
 	}
-	for i := range contacts {
-		c := &contacts[i]
-		if c.isStaticTri || c.isVoxel || c.b == nil {
+	for _, sp := range spans {
+		c0 := &contacts[sp.start]
+		if c0.isStaticTri || c0.isVoxel || c0.b == nil {
 			continue
 		}
-		k := contactKey{a: c.a.ID, b: c.b.ID, childA: c.childA, childB: c.childB}
-		cm := w.cache[k]
-		if cm.count == 0 {
-			cm.normal = c.normal
-		}
-		if cm.count < maxManifoldPoints {
-			cm.points[cm.count] = cachedPoint{
+		k := contactKey{a: c0.a.ID, b: c0.b.ID, childA: c0.childA, childB: c0.childB}
+		var cm cachedManifold
+		cm.normal = c0.normal
+		n := min(sp.end-sp.start, maxManifoldPoints)
+		for i := 0; i < n; i++ {
+			c := &contacts[sp.start+i]
+			cm.points[i] = cachedPoint{
 				localA:         c.localA,
 				localB:         c.localB,
 				featureID:      c.featureID,
 				normalImpulse:  c.normalImpulse,
 				tangentImpulse: c.tangentImpulse,
 			}
-			cm.count++
-			w.cache[k] = cm
 		}
+		cm.count = n
+		w.cache[k] = cm
 	}
-	for k, cm := range w.cache {
-		if cm.count == 0 {
-			delete(w.cache, k)
+	if anyZeroed {
+		for k, cm := range w.cache {
+			if cm.count == 0 {
+				delete(w.cache, k)
+			}
 		}
 	}
 
@@ -1430,11 +1578,13 @@ func (w *World) stepSubstep(dt time.Duration) {
 			b.Pos = b.Pos.Add(b.Vel.Scale(dtSec))
 			if b.AngVel.LenSq() > 0 {
 				b.Rot = IntegrateQuat(b.Rot, b.AngVel, dtSec)
+				b.refreshInvICache()
 			}
 		} else {
 			comWorld := b.WorldCenterOfMass().Add(b.Vel.Scale(dtSec))
 			if b.AngVel.LenSq() > 0 {
 				b.Rot = IntegrateQuat(b.Rot, b.AngVel, dtSec)
+				b.refreshInvICache()
 			}
 			b.Pos = comWorld.Sub(normalizedQuat(b.Rot).RotateVec(b.CenterOfMass))
 		}
@@ -1448,6 +1598,9 @@ func (w *World) stepSubstep(dt time.Duration) {
 		if b.Static || b.Kinematic || b.Sleeping || b.IsTrigger {
 			continue
 		}
+		if b.Pos == p.prevPos && b.Rot == p.prevRot {
+			continue
+		}
 		w.sweepFastBody(b, p.prevPos, p.prevRot, dtSec, contacts, currentPairs, jointIgnored)
 	}
 
@@ -1459,10 +1612,8 @@ func (w *World) stepSubstep(dt time.Duration) {
 		w.solvePositionParallel(numSolverIslands, contacts, iters, dtSec)
 	} else {
 		for iter := 0; iter < iters; iter++ {
-			for start := 0; start < len(contacts); {
-				end := manifoldGroupEnd(contacts, start)
-				solveManifoldGroupPosition(contacts, start, end)
-				start = end
+			for _, sp := range spans {
+				solveManifoldGroupPosition(contacts, sp.start, sp.end)
 			}
 
 			for _, j := range w.joints {
@@ -2158,7 +2309,22 @@ func (w *World) resolveResidualPenetration(contacts []solverContact, order []int
 			c.b.residualDepth = max(c.b.residualDepth, depth)
 		}
 	}
-	if order != nil {
+	if mask == nil {
+		// Without shock pushes, c.current() depends only on the pair's current
+		// poses, so evaluate once per contiguous manifold span rather than once
+		// per contact point (up to 4x fewer SAT re-tests).
+		for _, sp := range w.parallel.spans {
+			c := &contacts[sp.start]
+			cur := c.current()
+			if !cur.Hit || cur.Depth <= positionSlop {
+				continue
+			}
+			c.a.residualDepth = max(c.a.residualDepth, cur.Depth)
+			if c.b != nil {
+				c.b.residualDepth = max(c.b.residualDepth, cur.Depth)
+			}
+		}
+	} else if order != nil {
 		for _, i := range order {
 			visit(i, &contacts[i])
 		}
@@ -2214,6 +2380,14 @@ func matchCachedPoint(cached *cachedManifold, used *[maxManifoldPoints]bool, fea
 // current poses.
 func (c *solverContact) currentPlane() (normal Vec3, depth float32, point Vec3) {
 	rotA := normalizedQuat(c.a.Rot)
+	var rotB Quat
+	if c.b != nil {
+		rotB = normalizedQuat(c.b.Rot)
+	}
+	return c.currentPlaneWithRots(rotA, rotB)
+}
+
+func (c *solverContact) currentPlaneWithRots(rotA, rotB Quat) (normal Vec3, depth float32, point Vec3) {
 	if c.b == nil {
 		// Static triangle reference plane stored in world space.
 		wRefN := c.localRefNormal
@@ -2223,7 +2397,6 @@ func (c *solverContact) currentPlane() (normal Vec3, depth float32, point Vec3) 
 		point = wIncPt.Sub(wRefN.Scale(c.incRadius - float32(depth*0.5)))
 		return wRefN, depth, point
 	}
-	rotB := normalizedQuat(c.b.Rot)
 	if c.refIsA {
 		wRefN := rotA.RotateVec(c.localRefNormal)
 		wRefPt := c.a.Pos.Add(rotA.RotateVec(c.localRefPoint))

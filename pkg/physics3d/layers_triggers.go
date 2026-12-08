@@ -516,6 +516,7 @@ func (w *World) IgnoreCollision(a, b *Body) {
 	}
 	key, _ := canonicalPairKey(a.ID, b.ID)
 	w.ignoredPairs[key] = struct{}{}
+	w.allSleepingStable = false
 }
 
 // AllowCollision re-enables collision and trigger detection between bodies a and b
@@ -526,6 +527,7 @@ func (w *World) AllowCollision(a, b *Body) {
 	}
 	key, _ := canonicalPairKey(a.ID, b.ID)
 	delete(w.ignoredPairs, key)
+	w.allSleepingStable = false
 	w.bp.markBodyChanged(w, a)
 	w.bp.markBodyChanged(w, b)
 }
@@ -693,19 +695,26 @@ func (w *World) reconcileContactEvents(current map[contactKey]activeContactRecor
 		w.pendingEventsBuf = pending[:0]
 	}()
 
+	allStay := len(exitKeys) == 0
 	for _, item := range pending {
 		if w.bodyRemovedDuringDispatch(item.key) {
+			allStay = false
 			continue
 		}
 		switch item.ev.Kind {
-		case ContactEnter, ContactStay:
+		case ContactEnter:
+			allStay = false
+			w.activeContacts[item.key] = item.rec
+		case ContactStay:
 			w.activeContacts[item.key] = item.rec
 		case ContactExit:
+			allStay = false
 			delete(w.activeContacts, item.key)
 		}
 		w.contactEvents = append(w.contactEvents, item.ev)
 		w.emitContactEvent(item.ev)
 	}
+	w.lastReconcileAllStay = allStay && len(w.removedDuringDispatch) == 0
 }
 
 func (w *World) emitRemovedBodyExits(removedID int) {

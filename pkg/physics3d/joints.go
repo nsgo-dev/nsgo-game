@@ -175,6 +175,7 @@ func (w *World) AddJoint(j Joint3D) Joint3D {
 	if j == nil {
 		return nil
 	}
+	w.allSleepingStable = false
 	w.joints = append(w.joints, j)
 	a, b := j.Bodies()
 	woke := false
@@ -200,6 +201,7 @@ func (w *World) AddJoint(j Joint3D) Joint3D {
 func (w *World) RemoveJoint(j Joint3D) bool {
 	for i, existing := range w.joints {
 		if existing == j {
+			w.allSleepingStable = false
 			w.joints = append(w.joints[:i], w.joints[i+1:]...)
 			w.wakeAllDynamic()
 			return true
@@ -232,7 +234,11 @@ func (w *World) buildJointIgnoredPairs() map[pairKey]struct{} {
 	if len(w.joints) == 0 {
 		return nil
 	}
-	var pairs map[pairKey]struct{}
+	pairs := w.jointIgnoredBuf
+	if pairs != nil {
+		clear(pairs)
+	}
+	any := false
 	for _, j := range w.joints {
 		if cc, ok := j.(collideConnectedJoint); ok && cc.collideConnected() {
 			continue
@@ -243,9 +249,14 @@ func (w *World) buildJointIgnoredPairs() map[pairKey]struct{} {
 		}
 		if pairs == nil {
 			pairs = make(map[pairKey]struct{}, len(w.joints))
+			w.jointIgnoredBuf = pairs
 		}
 		k, _ := canonicalPairKey(a.ID, b.ID)
 		pairs[k] = struct{}{}
+		any = true
+	}
+	if !any {
+		return nil
 	}
 	return pairs
 }
@@ -370,6 +381,48 @@ func applyAngularPositionCorrection(a, b *Body, axis Vec3, angle float32) {
 	}
 }
 
+func applyAnchorImpulseWithMass(a, b *Body, invMA float32, invTA SymMat3, invMB float32, invTB SymMat3, rA, rB, impulse Vec3) {
+	if a != nil {
+		if invMA > 0 {
+			a.Vel = a.Vel.Sub(impulse.Scale(invMA))
+		}
+		if !invTA.IsZero() {
+			a.AngVel = a.AngVel.Sub(invTA.MulVec(rA.Cross(impulse)))
+		}
+	}
+	if b != nil {
+		if invMB > 0 {
+			b.Vel = b.Vel.Add(impulse.Scale(invMB))
+		}
+		if !invTB.IsZero() {
+			b.AngVel = b.AngVel.Add(invTB.MulVec(rB.Cross(impulse)))
+		}
+	}
+}
+
+func applyAnchorPositionCorrectionWithMass(a, b *Body, invMA float32, invTA SymMat3, invMB float32, invTB SymMat3, rA, rB, corr Vec3) {
+	if a != nil {
+		var lin, ang Vec3
+		if invMA > 0 {
+			lin = corr.Scale(-invMA)
+		}
+		if !invTA.IsZero() {
+			ang = invTA.MulVec(rA.Cross(corr)).Neg()
+		}
+		applyBodyPositionCorrection(a, lin, ang)
+	}
+	if b != nil {
+		var lin, ang Vec3
+		if invMB > 0 {
+			lin = corr.Scale(invMB)
+		}
+		if !invTB.IsZero() {
+			ang = invTB.MulVec(rB.Cross(corr))
+		}
+		applyBodyPositionCorrection(b, lin, ang)
+	}
+}
+
 func solvePointAnchorVelocity(a, b *Body, localAnchorA, localAnchorB Vec3) Vec3 {
 	_, rotA, velA, angA, invMA, invTA := bodyKinematics(a)
 	_, rotB, velB, angB, invMB, invTB := bodyKinematics(b)
@@ -383,25 +436,46 @@ func solvePointAnchorVelocity(a, b *Body, localAnchorA, localAnchorB Vec3) Vec3 
 	vRel := vB.Sub(vA)
 	k := pointConstraintMassMatrix(invMA, invTA, rA, invMB, invTB, rB)
 	j := k.Solve(vRel.Neg())
-	applyAnchorImpulse(a, b, rA, rB, j)
+	applyAnchorImpulseWithMass(a, b, invMA, invTA, invMB, invTB, rA, rB, j)
 	return j
 }
 
 func solvePointAnchorPosition(a, b *Body, localAnchorA, localAnchorB Vec3, stiffness float32) {
-	posA, rotA, _, _, invMA, invTA := bodyKinematics(a)
-	posB, rotB, _, _, invMB, invTB := bodyKinematics(b)
-	if invMA+invMB == 0 && invTA.IsZero() && invTB.IsZero() {
-		return
+	var posA, posB Vec3
+	rotA, rotB := QuatIdentity(), QuatIdentity()
+	var invMA, invMB float32
+	if a != nil {
+		posA = a.Pos
+		rotA = normalizedQuat(a.Rot)
+		invMA = activeInvMass(a)
 	}
-	rA := jointAnchorOffset(a, rotA, localAnchorA)
-	rB := jointAnchorOffset(b, rotB, localAnchorB)
-	err := posB.Add(rotB.RotateVec(localAnchorB)).Sub(posA.Add(rotA.RotateVec(localAnchorA)))
+	if b != nil {
+		posB = b.Pos
+		rotB = normalizedQuat(b.Rot)
+		invMB = activeInvMass(b)
+	}
+	worldOffA := rotA.RotateVec(localAnchorA)
+	worldOffB := rotB.RotateVec(localAnchorB)
+	err := posB.Add(worldOffB).Sub(posA.Add(worldOffA))
 	if err.LenSq() <= 1e-10 {
 		return
 	}
+	invTA := activeWorldInvInertiaMatrix(a)
+	invTB := activeWorldInvInertiaMatrix(b)
+	if invMA+invMB == 0 && invTA.IsZero() && invTB.IsZero() {
+		return
+	}
+	rA := worldOffA
+	if a != nil && a.CenterOfMass != (Vec3{}) {
+		rA = rotA.RotateVec(localAnchorA.Sub(a.CenterOfMass))
+	}
+	rB := worldOffB
+	if b != nil && b.CenterOfMass != (Vec3{}) {
+		rB = rotB.RotateVec(localAnchorB.Sub(b.CenterOfMass))
+	}
 	k := pointConstraintMassMatrix(invMA, invTA, rA, invMB, invTB, rB)
 	p := k.Solve(err.Scale(-stiffness))
-	applyAnchorPositionCorrection(a, b, rA, rB, p)
+	applyAnchorPositionCorrectionWithMass(a, b, invMA, invTA, invMB, invTB, rA, rB, p)
 }
 
 func solvePerpAngularLockVelocity(a, b *Body, t1, t2 Vec3) Vec3 {

@@ -2,8 +2,22 @@ package physics3d
 
 import (
 	"cmp"
+	"math"
 	"slices"
 )
+
+func sameVec3Bits(a, b Vec3) bool {
+	return math.Float32bits(a.X) == math.Float32bits(b.X) &&
+		math.Float32bits(a.Y) == math.Float32bits(b.Y) &&
+		math.Float32bits(a.Z) == math.Float32bits(b.Z)
+}
+
+func sameQuatBits(a, b Quat) bool {
+	return math.Float32bits(a.X) == math.Float32bits(b.X) &&
+		math.Float32bits(a.Y) == math.Float32bits(b.Y) &&
+		math.Float32bits(a.Z) == math.Float32bits(b.Z) &&
+		math.Float32bits(a.W) == math.Float32bits(b.W)
+}
 
 const (
 	aabbNullNode int32 = -1
@@ -1290,8 +1304,11 @@ func (bp *broadphase3D) syncDynamicBodies(w *World, prevPos []Vec3) {
 			continue
 		}
 		if b.Pos == p.cachedPos && b.Rot == p.cachedRot && shapesEqual(b.Shape, p.cachedShape) {
-			if hasPrev && !b.Static && !b.Kinematic && !b.Sleeping {
+			if hasPrev && !b.Static && !b.Kinematic && !b.Sleeping &&
+				(!sameVec3Bits(b.Pos, p.cachedPos) || !sameQuatBits(b.Rot, p.cachedRot)) {
 				ws := b.WorldShape()
+				p.cachedPos = b.Pos
+				p.cachedRot = b.Rot
 				p.worldShape = ws
 				p.worldBounds = ws.Bounds()
 			}
@@ -1339,48 +1356,81 @@ func (bp *broadphase3D) findBodyPairs() []bpBodyPair {
 		return bp.pairBuf
 	}
 	bp.ensureStaticTree()
+	dynNodes := bp.dynamicTree.nodes
+	dynRoot := bp.dynamicTree.root
+	statNodes := bp.staticTree.nodes
+	statRoot := bp.staticTree.root
+	proxies := bp.proxies
+	var stackBuf [64]int32
 	for _, pid := range bp.dynamicList {
-		p := &bp.proxies[pid]
+		p := &proxies[pid]
 		if !proxyNeedsQuery(p) {
 			continue
 		}
 		idxA := p.order
 		queryBounds := aabbBoundsFromBox(p.worldBounds, 0)
 
-		bp.dynamicTree.queryAABB(queryBounds, func(otherPID int32) bool {
-			q := &bp.proxies[otherPID]
-			idxB := q.order
-			if idxA == idxB {
-				return true
-			}
-			if proxyNeedsQuery(q) {
-				if idxA < idxB {
-					bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
+		if len(dynNodes) > 0 && dynRoot != aabbNullNode && aabbBoundsOverlap(dynNodes[dynRoot].bounds, queryBounds) {
+			stack := append(stackBuf[:0], dynRoot)
+			for len(stack) > 0 {
+				id := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				n := &dynNodes[id]
+				if n.child1 == aabbNullNode {
+					q := &proxies[n.payload]
+					idxB := q.order
+					if idxA != idxB {
+						if proxyNeedsQuery(q) {
+							if idxA < idxB {
+								bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
+							}
+						} else if idxA < idxB {
+							bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
+						} else {
+							bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxB, j: idxA})
+						}
+					}
+					continue
 				}
-			} else {
-				// q is a skipped sleeping body; emit the pair once from the active side.
-				if idxA < idxB {
-					bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
-				} else {
-					bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxB, j: idxA})
+				c2 := n.child2
+				if aabbBoundsOverlap(dynNodes[c2].bounds, queryBounds) {
+					stack = append(stack, c2)
+				}
+				c1 := n.child1
+				if aabbBoundsOverlap(dynNodes[c1].bounds, queryBounds) {
+					stack = append(stack, c1)
 				}
 			}
-			return true
-		})
+		}
 
-		bp.staticTree.queryAABB(queryBounds, func(staticPID int32) bool {
-			q := &bp.proxies[staticPID]
-			if q.kind != bpKindBody {
-				return true
+		if len(statNodes) > 0 && statRoot != aabbNullNode && aabbBoundsOverlap(statNodes[statRoot].bounds, queryBounds) {
+			stack := append(stackBuf[:0], statRoot)
+			for len(stack) > 0 {
+				id := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				n := &statNodes[id]
+				if n.child1 == aabbNullNode {
+					q := &proxies[n.payload]
+					if q.kind == bpKindBody {
+						idxB := q.order
+						if idxA < idxB {
+							bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
+						} else {
+							bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxB, j: idxA})
+						}
+					}
+					continue
+				}
+				c2 := n.child2
+				if aabbBoundsOverlap(statNodes[c2].bounds, queryBounds) {
+					stack = append(stack, c2)
+				}
+				c1 := n.child1
+				if aabbBoundsOverlap(statNodes[c1].bounds, queryBounds) {
+					stack = append(stack, c1)
+				}
 			}
-			idxB := q.order
-			if idxA < idxB {
-				bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxA, j: idxB})
-			} else {
-				bp.pairBuf = append(bp.pairBuf, bpBodyPair{i: idxB, j: idxA})
-			}
-			return true
-		})
+		}
 	}
 
 	// Moved static bodies can overlap sleeping bodies that did not query this step.

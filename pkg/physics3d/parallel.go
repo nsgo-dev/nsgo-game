@@ -1,12 +1,30 @@
 package physics3d
 
 import (
+	"math"
 	"runtime"
 	"sync"
 )
 
 type manifoldSpan3D struct {
 	start, end int
+	blockIdx   int32
+}
+
+// manifoldBlockEntry caches the pose-dependent Delassus mass matrix A and its
+// full-active Cholesky factor L for a multi-point contact manifold across all
+// velocity solver iterations of one substep (body poses and contact levers do
+// not change during velocity iterations).
+type manifoldBlockEntry struct {
+	invA, invB float32
+	invTA      SymMat3
+	invTB      SymMat3
+	a          [maxManifoldPoints][maxManifoldPoints]float64
+	fullL      [maxManifoldPoints][maxManifoldPoints]float64
+	m          int
+	trivial    bool
+	hasFullL   bool
+	valid      bool
 }
 
 type islandSpan3D struct {
@@ -19,6 +37,7 @@ type islandSpan3D struct {
 // with bit-identical results to single-worker execution.
 type parallelSolverScratch3D struct {
 	spans        []manifoldSpan3D
+	blocks       []manifoldBlockEntry
 	spanRoots    []int
 	jointRoots   []int
 	rootToIsland []int
@@ -33,12 +52,288 @@ type parallelSolverScratch3D struct {
 	dtSec        float32
 }
 
-// solveManifoldGroupVelocity solves one contiguous manifold group
-// contacts[start:end] for velocity iteration iter, matching the sequential
-// solver's exact operation order.
-func solveManifoldGroupVelocity(contacts []solverContact, start, end, iter int) {
-	count := end - start
-	if count >= 2 && count <= maxManifoldPoints && solveManifoldBlockNormal(contacts[start:end]) {
+func (w *World) prepareManifoldBlocks(contacts []solverContact) []manifoldSpan3D {
+	ps := &w.parallel
+	spans := ps.spans[:0]
+	blocks := ps.blocks[:0]
+	for start := 0; start < len(contacts); {
+		end := manifoldGroupEnd(contacts, start)
+		count := end - start
+		blockIdx := int32(-1)
+		if count >= 2 && count <= maxManifoldPoints {
+			blockIdx = int32(len(blocks))
+			blocks = append(blocks, buildManifoldBlockEntry(contacts[start:end]))
+		}
+		spans = append(spans, manifoldSpan3D{start: start, end: end, blockIdx: blockIdx})
+		start = end
+	}
+	ps.spans = spans
+	ps.blocks = blocks
+	return spans
+}
+
+func buildManifoldBlockEntry(group []solverContact) manifoldBlockEntry {
+	m := len(group)
+	first := &group[0]
+	invA := activeInvMass(first.a)
+	invTA := activeWorldInvInertiaMatrix(first.a)
+	var invB float32
+	var invTB SymMat3
+	if first.b != nil {
+		invB = activeInvMass(first.b)
+		invTB = activeWorldInvInertiaMatrix(first.b)
+	}
+	entry := manifoldBlockEntry{
+		invA:  invA,
+		invB:  invB,
+		invTA: invTA,
+		invTB: invTB,
+		m:     m,
+		valid: true,
+	}
+	invM := float64(invA) + float64(invB)
+	if invM == 0 && invTA.IsZero() && invTB.IsZero() {
+		entry.trivial = true
+		return entry
+	}
+	var rAxN, rBxN [maxManifoldPoints]Vec3
+	var iArAxN, iBrBxN [maxManifoldPoints]Vec3
+	hasB := invB > 0 || !invTB.IsZero()
+	for i := range m {
+		c := &group[i]
+		rAxN[i] = c.rA.Cross(c.normal)
+		iArAxN[i] = invTA.MulVec(rAxN[i])
+		if hasB {
+			rBxN[i] = c.rB.Cross(c.normal)
+			iBrBxN[i] = invTB.MulVec(rBxN[i])
+		}
+	}
+	var diagSum float64
+	for i := range m {
+		ni := group[i].normal
+		for j := i; j < m; j++ {
+			linTerm := float64(invM * float64(ni.Dot(group[j].normal)))
+			v := linTerm + float64(rAxN[i].Dot(iArAxN[j])) + float64(rBxN[i].Dot(iBrBxN[j]))
+			entry.a[i][j] = v
+			entry.a[j][i] = v
+		}
+		diagSum += entry.a[i][i]
+	}
+	if diagSum <= 1e-18 {
+		entry.trivial = true
+		return entry
+	}
+	reg := float64(1e-4 * (diagSum / float64(m)))
+	for i := range m {
+		entry.a[i][i] = entry.a[i][i] + reg
+	}
+	// Precompute full-active Cholesky factor L once per substep (exact same
+	// FMA-free float64 loop as choleskySolveSub for activeIdx = [0..m-1]).
+	okL := true
+	for i := range m {
+		for j := 0; j <= i; j++ {
+			s := entry.a[i][j]
+			for p := 0; p < j; p++ {
+				s = s - float64(entry.fullL[i][p]*entry.fullL[j][p])
+			}
+			if i == j {
+				if s <= 1e-18 || math.IsNaN(s) {
+					okL = false
+					break
+				}
+				entry.fullL[i][j] = math.Sqrt(s)
+			} else {
+				entry.fullL[i][j] = s / entry.fullL[j][j]
+			}
+		}
+		if !okL {
+			break
+		}
+	}
+	entry.hasFullL = okL
+	return entry
+}
+
+func choleskyBackSub(l *[maxManifoldPoints][maxManifoldPoints]float64, b *[maxManifoldPoints]float64, k int, xSub []float64) bool {
+	var y [maxManifoldPoints]float64
+	for i := range k {
+		s := b[i]
+		for p := 0; p < i; p++ {
+			s = s - float64(l[i][p]*y[p])
+		}
+		y[i] = s / l[i][i]
+	}
+	for i := k - 1; i >= 0; i-- {
+		s := y[i]
+		for p := i + 1; p < k; p++ {
+			s = s - float64(l[p][i]*xSub[p])
+		}
+		xSub[i] = s / l[i][i]
+		if math.IsNaN(xSub[i]) || math.IsInf(xSub[i], 0) {
+			return false
+		}
+	}
+	return true
+}
+
+func solveBlockLCPCached(entry *manifoldBlockEntry, rhs, oldX, out []float64) bool {
+	m := entry.m
+	if entry.trivial {
+		for i := range m {
+			out[i] = oldX[i]
+		}
+		return true
+	}
+	var b [maxManifoldPoints]float64
+	for i := range m {
+		s := rhs[i]
+		for j := range m {
+			s = s + float64(entry.a[i][j]*oldX[j])
+		}
+		b[i] = s
+	}
+
+	var active [maxManifoldPoints]bool
+	for i := range m {
+		active[i] = true
+	}
+	var x [maxManifoldPoints]float64
+	for iter := 0; iter < 8; iter++ {
+		var idxBuf [maxManifoldPoints]int
+		idx := idxBuf[:0]
+		for i := range m {
+			if active[i] {
+				idx = append(idx, i)
+			}
+		}
+		for i := range m {
+			x[i] = 0
+		}
+		if len(idx) > 0 {
+			var xSub [maxManifoldPoints]float64
+			if len(idx) == m {
+				if !entry.hasFullL || !choleskyBackSub(&entry.fullL, &b, m, xSub[:m]) {
+					return false
+				}
+			} else if !choleskySolveSub(&entry.a, &b, idx, xSub[:len(idx)]) {
+				return false
+			}
+			removed := false
+			for p, i := range idx {
+				if xSub[p] < 0 {
+					active[i] = false
+					removed = true
+				} else {
+					x[i] = xSub[p]
+				}
+			}
+			if removed {
+				continue
+			}
+		}
+		minW := -1e-9
+		var viol [maxManifoldPoints]float64
+		for i := range m {
+			if active[i] {
+				continue
+			}
+			ax := 0.0
+			for j := range m {
+				if active[j] {
+					ax = ax + float64(entry.a[i][j]*x[j])
+				}
+			}
+			w := ax - b[i]
+			viol[i] = w
+			if w < minW {
+				minW = w
+			}
+		}
+		added := false
+		if minW < -1e-9 {
+			tol := minW * 0.999999
+			for i := range m {
+				if !active[i] && viol[i] <= tol {
+					active[i] = true
+					added = true
+				}
+			}
+		}
+		if !added {
+			for i := range m {
+				out[i] = x[i]
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func solveManifoldBlockNormalCached(group []solverContact, entry *manifoldBlockEntry) bool {
+	m := entry.m
+	if entry.trivial {
+		return true
+	}
+	first := &group[0]
+	var rhs, oldJ, newJD [maxManifoldPoints]float64
+	for i := range m {
+		c := &group[i]
+		rv := pointVel(c.a, c.rA).Sub(pointVel(c.b, c.rB))
+		vn := rv.Dot(c.normal)
+		rhs[i] = -float64(vn - c.bias)
+		oldJ[i] = float64(c.normalImpulse)
+	}
+	if !solveBlockLCPCached(entry, rhs[:m], oldJ[:m], newJD[:m]) {
+		return false
+	}
+
+	var newJ [maxManifoldPoints]float32
+	for i := range m {
+		nj := float32(newJD[i])
+		if !isFinite32(nj) || nj < 0 {
+			return false
+		}
+		newJ[i] = nj
+	}
+
+	var totalLin Vec3
+	var totalAngA, totalAngB Vec3
+	for i := range m {
+		c := &group[i]
+		applied := newJ[i] - c.normalImpulse
+		c.normalImpulse = newJ[i]
+		if applied == 0 {
+			continue
+		}
+		imp := c.normal.Scale(applied)
+		totalLin = totalLin.Add(imp)
+		totalAngA = totalAngA.Add(c.rA.Cross(imp))
+		if c.b != nil {
+			totalAngB = totalAngB.Add(c.rB.Cross(imp))
+		}
+	}
+	if entry.invA > 0 {
+		first.a.Vel = first.a.Vel.Add(totalLin.Scale(entry.invA))
+	}
+	if !entry.invTA.IsZero() {
+		first.a.AngVel = first.a.AngVel.Add(entry.invTA.MulVec(totalAngA))
+	}
+	if first.b != nil {
+		if entry.invB > 0 {
+			first.b.Vel = first.b.Vel.Sub(totalLin.Scale(entry.invB))
+		}
+		if !entry.invTB.IsZero() {
+			first.b.AngVel = first.b.AngVel.Sub(entry.invTB.MulVec(totalAngB))
+		}
+	}
+	return true
+}
+
+// solveManifoldGroupVelocityCached solves one contiguous manifold group
+// contacts[start:end] for velocity iteration iter using its precomputed block
+// cache entry when available, matching the sequential solver's exact order.
+func solveManifoldGroupVelocityCached(contacts []solverContact, start, end int, entry *manifoldBlockEntry, iter int) {
+	if entry != nil && solveManifoldBlockNormalCached(contacts[start:end], entry) {
 		if iter%2 == 0 {
 			for i := start; i < end; i++ {
 				solveSingleFriction(&contacts[i])
@@ -48,7 +343,9 @@ func solveManifoldGroupVelocity(contacts []solverContact, start, end, iter int) 
 				solveSingleFriction(&contacts[i])
 			}
 		}
-	} else if iter%2 == 0 {
+		return
+	}
+	if iter%2 == 0 {
 		for i := start; i < end; i++ {
 			solveSingleNormal(&contacts[i])
 		}
@@ -71,14 +368,25 @@ func solveSingleNormal(c *solverContact) {
 	if c.b != nil {
 		invB, invIB = activeInvMass(c.b), activeInvInertia(c.b)
 	}
-	_, hasTA := activeWorldInvInertia(c.a)
-	_, hasTB := activeWorldInvInertia(c.b)
+	invTA, hasTA := activeWorldInvInertia(c.a)
+	invTB, hasTB := activeWorldInvInertia(c.b)
 	if invA+invB+invIA+invIB == 0 && !hasTA && !hasTB {
 		return
 	}
 	var kn float32
 	if hasTA || hasTB {
-		kn = contactEffectiveMassBodies(c.a, c.rA, c.b, c.rB, c.normal)
+		var tA, tB float32
+		if hasTA {
+			tA = invTA.QuadForm(c.rA.Cross(c.normal))
+		} else if invIA > 0 {
+			tA = float32(invIA * c.rA.Cross(c.normal).LenSq())
+		}
+		if hasTB {
+			tB = invTB.QuadForm(c.rB.Cross(c.normal))
+		} else if invIB > 0 {
+			tB = float32(invIB * c.rB.Cross(c.normal).LenSq())
+		}
+		kn = float32(float32(invA+invB)+tA) + tB
 	} else {
 		kn = contactEffectiveMass(invA, invIA, c.rA, invB, invIB, c.rB, c.normal)
 	}
@@ -96,23 +404,30 @@ func solveSingleNormal(c *solverContact) {
 	c.normalImpulse = newJ
 	if appliedJ != 0 {
 		impN := c.normal.Scale(appliedJ)
-		applyContactImpulse(c.a, c.rA, impN)
-		applyContactImpulse(c.b, c.rB, impN.Neg())
+		if invA > 0 {
+			c.a.Vel = c.a.Vel.Add(impN.Scale(invA))
+		}
+		if hasTA {
+			c.a.AngVel = c.a.AngVel.Add(invTA.MulVec(c.rA.Cross(impN)))
+		} else if invIA > 0 {
+			c.a.AngVel = c.a.AngVel.Add(c.rA.Cross(impN).Scale(invIA))
+		}
+		if c.b != nil {
+			negImp := impN.Neg()
+			if invB > 0 {
+				c.b.Vel = c.b.Vel.Add(negImp.Scale(invB))
+			}
+			if hasTB {
+				c.b.AngVel = c.b.AngVel.Add(invTB.MulVec(c.rB.Cross(negImp)))
+			} else if invIB > 0 {
+				c.b.AngVel = c.b.AngVel.Add(c.rB.Cross(negImp).Scale(invIB))
+			}
+		}
 	}
 }
 
 func solveSingleFriction(c *solverContact) {
 	if c.friction <= 0 || c.normalImpulse <= 0 {
-		return
-	}
-	invA, invIA := activeInvMass(c.a), activeInvInertia(c.a)
-	var invB, invIB float32
-	if c.b != nil {
-		invB, invIB = activeInvMass(c.b), activeInvInertia(c.b)
-	}
-	_, hasTA := activeWorldInvInertia(c.a)
-	_, hasTB := activeWorldInvInertia(c.b)
-	if invA+invB+invIA+invIB == 0 && !hasTA && !hasTB {
 		return
 	}
 	rv := pointVel(c.a, c.rA).Sub(pointVel(c.b, c.rB))
@@ -121,10 +436,31 @@ func solveSingleFriction(c *solverContact) {
 	if vtLen <= 1e-9 {
 		return
 	}
+	invA, invIA := activeInvMass(c.a), activeInvInertia(c.a)
+	var invB, invIB float32
+	if c.b != nil {
+		invB, invIB = activeInvMass(c.b), activeInvInertia(c.b)
+	}
+	invTA, hasTA := activeWorldInvInertia(c.a)
+	invTB, hasTB := activeWorldInvInertia(c.b)
+	if invA+invB+invIA+invIB == 0 && !hasTA && !hasTB {
+		return
+	}
 	tdir := vt.Scale(1 / vtLen)
 	var kt float32
 	if hasTA || hasTB {
-		kt = contactEffectiveMassBodies(c.a, c.rA, c.b, c.rB, tdir)
+		var tA, tB float32
+		if hasTA {
+			tA = invTA.QuadForm(c.rA.Cross(tdir))
+		} else if invIA > 0 {
+			tA = float32(invIA * c.rA.Cross(tdir).LenSq())
+		}
+		if hasTB {
+			tB = invTB.QuadForm(c.rB.Cross(tdir))
+		} else if invIB > 0 {
+			tB = float32(invIB * c.rB.Cross(tdir).LenSq())
+		}
+		kt = float32(float32(invA+invB)+tA) + tB
 	} else {
 		kt = contactEffectiveMass(invA, invIA, c.rA, invB, invIB, c.rB, tdir)
 	}
@@ -139,8 +475,25 @@ func solveSingleFriction(c *solverContact) {
 	}
 	appliedT := newT.Sub(c.tangentImpulse)
 	c.tangentImpulse = newT
-	applyContactImpulse(c.a, c.rA, appliedT)
-	applyContactImpulse(c.b, c.rB, appliedT.Neg())
+	if invA > 0 {
+		c.a.Vel = c.a.Vel.Add(appliedT.Scale(invA))
+	}
+	if hasTA {
+		c.a.AngVel = c.a.AngVel.Add(invTA.MulVec(c.rA.Cross(appliedT)))
+	} else if invIA > 0 {
+		c.a.AngVel = c.a.AngVel.Add(c.rA.Cross(appliedT).Scale(invIA))
+	}
+	if c.b != nil {
+		negT := appliedT.Neg()
+		if invB > 0 {
+			c.b.Vel = c.b.Vel.Add(negT.Scale(invB))
+		}
+		if hasTB {
+			c.b.AngVel = c.b.AngVel.Add(invTB.MulVec(c.rB.Cross(negT)))
+		} else if invIB > 0 {
+			c.b.AngVel = c.b.AngVel.Add(c.rB.Cross(negT).Scale(invIB))
+		}
+	}
 }
 
 // solveManifoldGroupPosition applies one non-linear Gauss-Seidel positional
@@ -165,16 +518,19 @@ func solveManifoldGroupPosition(contacts []solverContact, start, end int) {
 		var activeRHS [maxManifoldPoints]float64
 		active := 0
 		comA := first.a.WorldCenterOfMass()
+		rotA := normalizedQuat(first.a.Rot)
 		var comB Vec3
+		var rotB Quat
 		if first.b != nil {
 			comB = first.b.WorldCenterOfMass()
+			rotB = normalizedQuat(first.b.Rot)
 		}
 		for i := start; i < end && active < maxManifoldPoints; i++ {
 			c := &contacts[i]
 			if !c.hasPlane {
 				continue
 			}
-			n, depth, pt := c.currentPlane()
+			n, depth, pt := c.currentPlaneWithRots(rotA, rotB)
 			if depth <= positionSlop {
 				continue
 			}
@@ -270,11 +626,9 @@ func (w *World) buildSolverIslands3D(contacts []solverContact) int {
 	parent := w.resetIslandParent()
 	ps := &w.parallel
 
-	spans := ps.spans[:0]
-	for start := 0; start < len(contacts); {
-		end := manifoldGroupEnd(contacts, start)
-		spans = append(spans, manifoldSpan3D{start: start, end: end})
-		c := &contacts[start]
+	spans := ps.spans
+	for _, sp := range spans {
+		c := &contacts[sp.start]
 		if w.dynamicIslandBody(c.a) && w.dynamicIslandBody(c.b) {
 			ra := islandFindRoot(parent, c.a.islandIdx)
 			rb := islandFindRoot(parent, c.b.islandIdx)
@@ -284,9 +638,7 @@ func (w *World) buildSolverIslands3D(contacts []solverContact) int {
 				parent[ra] = rb
 			}
 		}
-		start = end
 	}
-	ps.spans = spans
 
 	for _, j := range w.joints {
 		if j == nil {
@@ -463,6 +815,7 @@ func (w *World) runVelocityIslandRange(lo, hi int, done bool) {
 	}
 	ps := &w.parallel
 	contacts := ps.contacts
+	blocks := ps.blocks
 	iters := ps.iters
 	dtSec := ps.dtSec
 	for k := lo; k < hi; k++ {
@@ -471,7 +824,11 @@ func (w *World) runVelocityIslandRange(lo, hi int, done bool) {
 		joints := ps.jointPool[isl.jointStart:isl.jointEnd]
 		for iter := range iters {
 			for _, sp := range spans {
-				solveManifoldGroupVelocity(contacts, sp.start, sp.end, iter)
+				var entry *manifoldBlockEntry
+				if sp.blockIdx >= 0 {
+					entry = &blocks[sp.blockIdx]
+				}
+				solveManifoldGroupVelocityCached(contacts, sp.start, sp.end, entry, iter)
 			}
 			for _, ji := range joints {
 				w.joints[ji].SolveVelocity(dtSec)

@@ -262,6 +262,23 @@ func (b *Body) SetInertiaTensor(inertia SymMat3) {
 	}
 }
 
+// refreshInvICache recomputes b's cached world-space inverse inertia tensor
+// when Rot or InvInertiaTensor has changed. Callers must hold exclusive write
+// access to b (e.g. before parallel velocity solve or inside a body's owning
+// island during position correction).
+func (b *Body) refreshInvICache() {
+	if b == nil || b.Static || b.Kinematic || b.LockRotation || b.InvInertiaTensor.IsZero() {
+		return
+	}
+	if b.invICacheValid && b.invICacheRot == b.Rot && b.invICacheLocal == b.InvInertiaTensor {
+		return
+	}
+	b.invICacheWorld = b.InvInertiaTensor.Rotated(normalizedQuat(b.Rot))
+	b.invICacheRot = b.Rot
+	b.invICacheLocal = b.InvInertiaTensor
+	b.invICacheValid = true
+}
+
 // WorldInvInertiaTensor returns b's world-space 3x3 inverse inertia tensor
 // R * InvInertiaTensor * R^T, or the zero matrix when b is nil, static,
 // kinematic, or has LockRotation set. When InvInertiaTensor is zero and scalar
@@ -271,6 +288,9 @@ func (b *Body) WorldInvInertiaTensor() SymMat3 {
 		return SymMat3{}
 	}
 	if !b.InvInertiaTensor.IsZero() {
+		if b.invICacheValid && b.invICacheRot == b.Rot && b.invICacheLocal == b.InvInertiaTensor {
+			return b.invICacheWorld
+		}
 		return b.InvInertiaTensor.Rotated(normalizedQuat(b.Rot))
 	}
 	if b.InvInertia > 0 {
@@ -299,12 +319,14 @@ func applyBodyPositionCorrection(b *Body, linDelta, angDelta Vec3) {
 		b.Pos = b.Pos.Add(linDelta)
 		if angDelta.LenSq() > 0 {
 			b.Rot = IntegrateQuat(b.Rot, angDelta, 1)
+			b.refreshInvICache()
 		}
 		return
 	}
 	comWorld := b.WorldCenterOfMass().Add(linDelta)
 	if angDelta.LenSq() > 0 {
 		b.Rot = IntegrateQuat(b.Rot, angDelta, 1)
+		b.refreshInvICache()
 	}
 	b.Pos = comWorld.Sub(normalizedQuat(b.Rot).RotateVec(b.CenterOfMass))
 }
