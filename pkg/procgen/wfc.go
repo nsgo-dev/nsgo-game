@@ -43,18 +43,22 @@ type wfcModel struct {
 	words   int
 	weights []float64
 	// compat[d][t] is the bitset of tiles allowed in direction d of tile t.
-	compat [dirCount][][]uint64
-	full   []uint64
+	compat  [dirCount][][]uint64
+	compat1 [dirCount][]uint64 // flat fast-path table when words == 1
+	full    []uint64
 	// walk and solid split full into walkable and non-walkable tiles.
 	walk, solid []uint64
+	walk1       uint64
+	solid1      uint64
 }
 
 func compileRules(r *Rules) *wfcModel {
 	n := len(r.Tiles)
-	m := &wfcModel{tiles: n, words: (n + 63) / 64, weights: make([]float64, n)}
-	m.full = make([]uint64, m.words)
-	m.walk = make([]uint64, m.words)
-	m.solid = make([]uint64, m.words)
+	words := (n + 63) / 64
+	m := &wfcModel{tiles: n, words: words, weights: make([]float64, n)}
+	m.full = make([]uint64, words)
+	m.walk = make([]uint64, words)
+	m.solid = make([]uint64, words)
 	for t, tile := range r.Tiles {
 		m.weights[t] = tile.Weight
 		m.full[t/64] |= 1 << (t % 64)
@@ -64,10 +68,33 @@ func compileRules(r *Rules) *wfcModel {
 			m.solid[t/64] |= 1 << (t % 64)
 		}
 	}
+	if words == 1 {
+		m.walk1 = m.walk[0]
+		m.solid1 = m.solid[0]
+		slab := make([]uint64, dirCount*n)
+		for d := range dirCount {
+			m.compat1[d] = slab[d*n : (d+1)*n]
+		}
+		allow1 := func(d, from, to int) { m.compat1[d][from] |= 1 << uint(to) }
+		for _, nb := range r.Neighbors {
+			if nb.Left != "" {
+				a, b := r.Index(nb.Left), r.Index(nb.Right)
+				allow1(dirRight, a, b)
+				allow1(dirLeft, b, a)
+			} else {
+				a, b := r.Index(nb.Up), r.Index(nb.Down)
+				allow1(dirDown, a, b)
+				allow1(dirUp, b, a)
+			}
+		}
+		return m
+	}
+	slab := make([]uint64, dirCount*n*words)
 	for d := range dirCount {
 		m.compat[d] = make([][]uint64, n)
 		for t := range n {
-			m.compat[d][t] = make([]uint64, m.words)
+			off := (d*n + t) * words
+			m.compat[d][t] = slab[off : off+words]
 		}
 	}
 	allow := func(d, from, to int) { m.compat[d][from][to/64] |= 1 << (to % 64) }
@@ -85,6 +112,13 @@ func compileRules(r *Rules) *wfcModel {
 	return m
 }
 
+type tarjanNode struct {
+	disc   int32
+	low    int32
+	parent int32
+	defs   int32
+}
+
 // wfcState is the wave of one attempt, the set of tiles each cell may still take, with the scratch buffers of propagation and the connectivity constraint.
 type wfcState struct {
 	m       *wfcModel
@@ -92,6 +126,7 @@ type wfcState struct {
 	connect bool
 	wave    []uint64
 	count   []int
+	rem     []int // uncollapsed cell indices in ascending order
 	stack   []int
 	queued  []bool
 	allowed []uint64
@@ -99,13 +134,31 @@ type wfcState struct {
 	cands   []int
 
 	// walk caches each cell's walkFlags for the connectivity constraint, and dirty records that some cell's flags changed since the constraint last ran.
-	walk  []uint8
-	dirty bool
+	walk          []uint8
+	dirty         bool
+	mustWalkCount int32
+	mayWalkCount  int32
+	firstMustWalk int
+	pathValid     bool
+	artTriggered  bool
+	mayWalkLost   bool
+	lostOverflow  bool
+	lostBuf       [8]int
+	lostCount     int
+	epoch         int32
+	artEpoch      uint32
+	artMark       []uint32
+	orderByDisc   []int32 // cells in DFS discovery order (index = disc - epoch - 1)
+	artRanges     []discRange
 
 	// Depth-first search state of the connectivity constraint.
-	disc, low, parent, defs []int32
-	dfs                     []dfsFrame
-	cuts                    []cutCandidate
+	nodes []tarjanNode
+	dfs   []dfsFrame
+	cuts  []cutCandidate
+}
+
+type discRange struct {
+	lo, hi int32 // inclusive discovery-time range [disc[v], finish[v]]
 }
 
 // Bits of wfcState.walk.
@@ -136,6 +189,7 @@ func (m *wfcModel) walkFlags(cw []uint64) uint8 {
 
 type dfsFrame struct {
 	cell int32
+	x, y int16
 	dir  int8
 }
 
@@ -181,16 +235,16 @@ func WFC(s *random.Stream, cfg WFCConfig) (*Grid, error) {
 		connect: connect,
 		wave:    make([]uint64, cells*m.words),
 		count:   make([]int, cells),
+		rem:     make([]int, cells),
 		queued:  make([]bool, cells),
 		allowed: make([]uint64, m.words),
 		weights: make([]float64, m.tiles),
 	}
 	if connect {
 		st.walk = make([]uint8, cells)
-		st.disc = make([]int32, cells)
-		st.low = make([]int32, cells)
-		st.parent = make([]int32, cells)
-		st.defs = make([]int32, cells)
+		st.nodes = make([]tarjanNode, cells)
+		st.artMark = make([]uint32, cells)
+		st.orderByDisc = make([]int32, cells)
 	}
 	for range cfg.Attempts {
 		if g := st.solve(s); g != nil {
@@ -208,17 +262,47 @@ func (st *wfcState) cell(c int) []uint64 {
 func (st *wfcState) solve(s *random.Stream) *Grid {
 	m := st.m
 	cells := st.w * st.h
+	if m.words == 1 {
+		full := m.full[0]
+		for c := range cells {
+			st.wave[c] = full
+			st.count[c] = m.tiles
+			st.queued[c] = true
+		}
+	} else {
+		for c := range cells {
+			copy(st.cell(c), m.full)
+			st.count[c] = m.tiles
+			st.queued[c] = true
+		}
+	}
+	st.rem = st.rem[:cells]
 	for c := range cells {
-		copy(st.cell(c), m.full)
-		st.count[c] = m.tiles
-		st.queued[c] = true
+		st.rem[c] = c
 	}
 	if st.connect {
 		f := m.walkFlags(m.full)
 		for c := range st.walk {
 			st.walk[c] = f
 		}
+		if f&mayWalkFlag != 0 {
+			st.mayWalkCount = int32(cells)
+		} else {
+			st.mayWalkCount = 0
+		}
+		if f&mustWalkFlag != 0 {
+			st.mustWalkCount = int32(cells)
+			st.firstMustWalk = 0
+		} else {
+			st.mustWalkCount = 0
+			st.firstMustWalk = -1
+		}
 		st.dirty = true
+		st.pathValid = false
+		st.artTriggered = false
+		st.mayWalkLost = false
+		st.lostOverflow = false
+		st.lostCount = 0
 	}
 	// Seed propagation from every cell so tiles that cannot have a neighbour on some side are removed before the first choice.
 	st.stack = st.stack[:0]
@@ -231,30 +315,50 @@ func (st *wfcState) solve(s *random.Stream) *Grid {
 	for {
 		st.cands = st.cands[:0]
 		least := m.tiles + 1
-		for c, n := range st.count {
-			switch {
-			case n <= 1:
-			case n < least:
+		writeRem := 0
+		counts := st.count
+		rem := st.rem
+		for _, c := range rem {
+			n := counts[c]
+			if n <= 1 {
+				continue
+			}
+			rem[writeRem] = c
+			writeRem++
+			if n < least {
 				least = n
 				st.cands = append(st.cands[:0], c)
-			case n == least:
+			} else if n == least {
 				st.cands = append(st.cands, c)
 			}
 		}
+		st.rem = rem[:writeRem]
 		if len(st.cands) == 0 {
 			break
 		}
 		c := st.cands[s.Intn(len(st.cands))]
-		cw := st.cell(c)
-		for t := range m.tiles {
-			st.weights[t] = 0
-			if cw[t/64]&(1<<(t%64)) != 0 {
-				st.weights[t] = m.weights[t]
+		if m.words == 1 {
+			word := st.wave[c]
+			for t := range m.tiles {
+				st.weights[t] = 0
+				if word&(1<<uint(t)) != 0 {
+					st.weights[t] = m.weights[t]
+				}
 			}
+			t := s.WeightedIndex(st.weights)
+			st.wave[c] = 1 << uint(t)
+		} else {
+			cw := st.cell(c)
+			for t := range m.tiles {
+				st.weights[t] = 0
+				if cw[t/64]&(1<<(t%64)) != 0 {
+					st.weights[t] = m.weights[t]
+				}
+			}
+			t := s.WeightedIndex(st.weights)
+			clear(cw)
+			cw[t/64] = 1 << (t % 64)
 		}
-		t := s.WeightedIndex(st.weights)
-		clear(cw)
-		cw[t/64] = 1 << (t % 64)
 		st.count[c] = 1
 		if st.connect {
 			st.setWalk(c)
@@ -308,28 +412,81 @@ func (st *wfcState) settle() bool {
 // propagate removes, cell by cell from the stack, every neighbour tile no remaining tile of the cell allows, and reports false on a cell left with no tile.
 func (st *wfcState) propagate() bool {
 	m := st.m
+	w, h := st.w, st.h
+	if m.words == 1 {
+		wave := st.wave
+		queued := st.queued
+		for len(st.stack) > 0 {
+			c := st.stack[len(st.stack)-1]
+			st.stack = st.stack[:len(st.stack)-1]
+			queued[c] = false
+			cx, cy := c%w, c/w
+			cw := wave[c]
+			if cy > 0 {
+				var allow uint64
+				tbl := m.compat1[dirUp]
+				for word := cw; word != 0; word &= word - 1 {
+					allow |= tbl[bits.TrailingZeros64(word)]
+				}
+				if _, ok := st.restrict1(c-w, allow); !ok {
+					return false
+				}
+			}
+			if cx > 0 {
+				var allow uint64
+				tbl := m.compat1[dirLeft]
+				for word := cw; word != 0; word &= word - 1 {
+					allow |= tbl[bits.TrailingZeros64(word)]
+				}
+				if _, ok := st.restrict1(c-1, allow); !ok {
+					return false
+				}
+			}
+			if cx+1 < w {
+				var allow uint64
+				tbl := m.compat1[dirRight]
+				for word := cw; word != 0; word &= word - 1 {
+					allow |= tbl[bits.TrailingZeros64(word)]
+				}
+				if _, ok := st.restrict1(c+1, allow); !ok {
+					return false
+				}
+			}
+			if cy+1 < h {
+				var allow uint64
+				tbl := m.compat1[dirDown]
+				for word := cw; word != 0; word &= word - 1 {
+					allow |= tbl[bits.TrailingZeros64(word)]
+				}
+				if _, ok := st.restrict1(c+w, allow); !ok {
+					return false
+				}
+			}
+		}
+		return true
+	}
 	for len(st.stack) > 0 {
 		c := st.stack[len(st.stack)-1]
 		st.stack = st.stack[:len(st.stack)-1]
 		st.queued[c] = false
-		cx, cy := c%st.w, c/st.w
+		cx, cy := c%w, c/w
 		cw := st.cell(c)
 		for d := range dirCount {
 			nx, ny := cx+dirOffset[d].X, cy+dirOffset[d].Y
-			if nx < 0 || ny < 0 || nx >= st.w || ny >= st.h {
+			if nx < 0 || ny < 0 || nx >= w || ny >= h {
 				continue
 			}
 			clear(st.allowed)
-			for w, word := range cw {
+			for wi, word := range cw {
 				for word != 0 {
-					t := w*64 + bits.TrailingZeros64(word)
+					t := wi*64 + bits.TrailingZeros64(word)
 					word &= word - 1
 					for i, a := range m.compat[d][t] {
 						st.allowed[i] |= a
 					}
 				}
 			}
-			if _, ok := st.restrict(ny*st.w+nx, st.allowed); !ok {
+			if _, ok := st.restrict(ny*w+nx, st.allowed); !ok {
 				return false
 			}
 		}
@@ -337,8 +494,32 @@ func (st *wfcState) propagate() bool {
 	return true
 }
 
+func (st *wfcState) restrict1(c int, keep uint64) (changed, ok bool) {
+	old := st.wave[c]
+	v := old & keep
+	if v == old {
+		return false, true
+	}
+	if v == 0 {
+		return true, false
+	}
+	st.wave[c] = v
+	st.count[c] = bits.OnesCount64(v)
+	if st.connect {
+		st.setWalk1(c, v)
+	}
+	if !st.queued[c] {
+		st.queued[c] = true
+		st.stack = append(st.stack, c)
+	}
+	return true, true
+}
+
 // restrict keeps only the tiles of cell c that are in keep, queueing c for propagation when it loses a tile, and reports whether it changed and whether it still has a tile.
 func (st *wfcState) restrict(c int, keep []uint64) (changed, ok bool) {
+	if st.m.words == 1 {
+		return st.restrict1(c, keep[0])
+	}
 	cw := st.cell(c)
 	total := 0
 	for i := range cw {
@@ -366,12 +547,52 @@ func (st *wfcState) restrict(c int, keep []uint64) (changed, ok bool) {
 	return true, true
 }
 
+func (st *wfcState) applyWalkFlags(c int, f uint8) {
+	old := st.walk[c]
+	if f == old {
+		return
+	}
+	st.walk[c] = f
+	st.dirty = true
+	if old&mayWalkFlag != 0 && f&mayWalkFlag == 0 {
+		st.mayWalkCount--
+		st.mayWalkLost = true
+		if st.lostCount < len(st.lostBuf) {
+			st.lostBuf[st.lostCount] = c
+			st.lostCount++
+		} else {
+			st.lostOverflow = true
+		}
+	}
+	if old&mustWalkFlag == 0 && f&mustWalkFlag != 0 {
+		st.mustWalkCount++
+		if st.firstMustWalk < 0 || c < st.firstMustWalk {
+			st.firstMustWalk = c
+		}
+		if st.pathValid && st.artMark[c] == st.artEpoch {
+			st.artTriggered = true
+		}
+	}
+}
+
+func (st *wfcState) setWalk1(c int, word uint64) {
+	var f uint8
+	if word&st.m.walk1 != 0 {
+		f |= mayWalkFlag
+	}
+	if word&st.m.solid1 == 0 {
+		f |= mustWalkFlag
+	}
+	st.applyWalkFlags(c, f)
+}
+
 // setWalk recomputes the cached walk flags of cell c after its tiles changed, marking the constraint dirty when they differ.
 func (st *wfcState) setWalk(c int) {
-	if f := st.m.walkFlags(st.cell(c)); f != st.walk[c] {
-		st.walk[c] = f
-		st.dirty = true
+	if st.m.words == 1 {
+		st.setWalk1(c, st.wave[c])
+		return
 	}
+	st.applyWalkFlags(c, st.m.walkFlags(st.cell(c)))
 }
 
 // mayWalk reports whether cell c still has a walkable tile.
@@ -384,86 +605,301 @@ func (st *wfcState) mustWalk(c int) bool {
 	return st.walk[c]&mustWalkFlag != 0
 }
 
+// localMayWalkTopology classifies cell c's 3x3 mayWalk neighborhood:
+// deg4 is the number of remaining 4-neighbors with mayWalkFlag,
+// ring8 is true iff all 8 neighbors in the 3x3 block have mayWalkFlag (forming
+// a 2-connected 8-cycle around c so removing c cannot disconnect mayWalk or
+// create any articulation point anywhere), and conn3x3 is true iff all mayWalk
+// 4-neighbors of c are mutually reachable within the 3x3 ring.
+func (st *wfcState) localMayWalkTopology(c int) (deg4 int, ring8, conn3x3 bool) {
+	w, h := st.w, st.h
+	cx, cy := c%w, c/w
+	walk := st.walk
+	// Build a 3x3 bitmask of mayWalk cells around (cx, cy), excluding center (bit 4).
+	// Bits: 0=NW 1=N 2=NE / 3=W (4=C) 5=E / 6=SW 7=S 8=SE
+	var mask uint16
+	if cy > 0 {
+		r := c - w
+		if cx > 0 && walk[r-1]&mayWalkFlag != 0 {
+			mask |= 1 << 0
+		}
+		if walk[r]&mayWalkFlag != 0 {
+			mask |= 1 << 1
+			deg4++
+		}
+		if cx+1 < w && walk[r+1]&mayWalkFlag != 0 {
+			mask |= 1 << 2
+		}
+	}
+	if cx > 0 && walk[c-1]&mayWalkFlag != 0 {
+		mask |= 1 << 3
+		deg4++
+	}
+	if cx+1 < w && walk[c+1]&mayWalkFlag != 0 {
+		mask |= 1 << 5
+		deg4++
+	}
+	if cy+1 < h {
+		r := c + w
+		if cx > 0 && walk[r-1]&mayWalkFlag != 0 {
+			mask |= 1 << 6
+		}
+		if walk[r]&mayWalkFlag != 0 {
+			mask |= 1 << 7
+			deg4++
+		}
+		if cx+1 < w && walk[r+1]&mayWalkFlag != 0 {
+			mask |= 1 << 8
+		}
+	}
+	const fullRing8 uint16 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8)
+	if mask == fullRing8 {
+		return 4, true, true
+	}
+	if deg4 <= 1 {
+		return deg4, false, true
+	}
+	card := mask & ((1 << 1) | (1 << 3) | (1 << 5) | (1 << 7))
+	vis := card & -card
+	for {
+		next := vis
+		if vis&(1<<0) != 0 {
+			next |= mask & ((1 << 1) | (1 << 3))
+		}
+		if vis&(1<<1) != 0 {
+			next |= mask & ((1 << 0) | (1 << 2))
+		}
+		if vis&(1<<2) != 0 {
+			next |= mask & ((1 << 1) | (1 << 5))
+		}
+		if vis&(1<<3) != 0 {
+			next |= mask & ((1 << 0) | (1 << 6))
+		}
+		if vis&(1<<5) != 0 {
+			next |= mask & ((1 << 2) | (1 << 8))
+		}
+		if vis&(1<<6) != 0 {
+			next |= mask & ((1 << 3) | (1 << 7))
+		}
+		if vis&(1<<7) != 0 {
+			next |= mask & ((1 << 6) | (1 << 8))
+		}
+		if vis&(1<<8) != 0 {
+			next |= mask & ((1 << 5) | (1 << 7))
+		}
+		if next == vis {
+			break
+		}
+		vis = next
+	}
+	return deg4, false, (vis & card) == card
+}
+
 // enforcePath applies the connectivity constraint once. Cells that must be walkable all have to lie in one component of the graph of cells that may be walkable; cells outside that component lose their walkable tiles, and articulation points of the component that separate cells that must be walkable lose their non-walkable tiles. It reports whether any tile was removed, and false for ok on a contradiction.
 func (st *wfcState) enforcePath() (changed, ok bool) {
-	cells := st.w * st.h
-	root, required := -1, int32(0)
-	for c := range cells {
-		if st.mustWalk(c) {
-			if root < 0 {
-				root = c
-			}
-			required++
+	required := st.mustWalkCount
+	if required == 0 {
+		return false, true
+	}
+	if st.pathValid && !st.artTriggered {
+		if !st.mayWalkLost {
+			// The mayWalk graph is unchanged and no newly-mustWalk cell landed
+			// inside a detached subtree of a non-mustWalk articulation point.
+			return false, true
 		}
+		if !st.lostOverflow {
+			if st.lostCount == 1 {
+				deg4, ring8, conn3 := st.localMayWalkTopology(st.lostBuf[0])
+				if ring8 || deg4 <= 1 {
+					// Removing either the center of an 8-cycle of mayWalk cells or
+					// a degree-<=1 leaf cannot disconnect mayWalk, create any new
+					// articulation point, or alter existing detached subtrees.
+					st.mayWalkLost = false
+					st.lostCount = 0
+					return false, true
+				}
+				if required == 1 && conn3 {
+					// With only 1 required cell, no cut can trigger (cut.defs < 1
+					// is false), and local 3x3 connectivity preserves the component.
+					st.pathValid = false
+					st.mayWalkLost = false
+					st.lostCount = 0
+					return false, true
+				}
+			} else {
+				allRing8 := true
+				for i := range st.lostCount {
+					if _, ring8, _ := st.localMayWalkTopology(st.lostBuf[i]); !ring8 {
+						allRing8 = false
+						break
+					}
+				}
+				if allRing8 {
+					st.mayWalkLost = false
+					st.lostCount = 0
+					return false, true
+				}
+			}
+		}
+	}
+
+	st.mayWalkLost = false
+	st.lostOverflow = false
+	st.lostCount = 0
+	st.artTriggered = false
+
+	w, h := st.w, st.h
+	cells := w * h
+	root := st.firstMustWalk
+	if root < 0 || !st.mustWalk(root) {
+		root = -1
+		for c := range cells {
+			if st.mustWalk(c) {
+				root = c
+				break
+			}
+		}
+		st.firstMustWalk = root
 	}
 	if root < 0 {
 		return false, true
 	}
-	clear(st.disc)
+
+	// Generation-stamped discovery clock avoids O(cells) clear(nodes) per pass.
+	if st.epoch > (1<<30)-int32(cells)-2 {
+		clear(st.nodes)
+		st.epoch = 0
+	}
+	epoch := st.epoch
+	clock := epoch + 1
+	st.epoch = epoch + int32(cells) + 1
+
+	nodes := st.nodes
+	walk := st.walk
+	orderByDisc := st.orderByDisc
 	st.cuts = st.cuts[:0]
-	clock := int32(1)
-	st.disc[root], st.low[root], st.parent[root], st.defs[root] = clock, clock, -1, 1
-	st.dfs = append(st.dfs[:0], dfsFrame{cell: int32(root)})
+	st.artRanges = st.artRanges[:0]
+	nodes[root] = tarjanNode{disc: clock, low: clock, parent: -1, defs: 1}
+	orderByDisc[0] = int32(root)
+	st.dfs = append(st.dfs[:0], dfsFrame{cell: int32(root), x: int16(root % w), y: int16(root / w)})
+	visited := int32(1)
+
 	for len(st.dfs) > 0 {
 		top := &st.dfs[len(st.dfs)-1]
 		v := int(top.cell)
-		if top.dir < dirCount {
-			d := top.dir
-			top.dir++
-			nx, ny := v%st.w+dirOffset[d].X, v/st.w+dirOffset[d].Y
-			if nx < 0 || ny < 0 || nx >= st.w || ny >= st.h {
-				continue
-			}
-			n := ny*st.w + nx
-			if !st.mayWalk(n) {
-				continue
-			}
-			if st.disc[n] == 0 {
-				clock++
-				st.disc[n], st.low[n], st.parent[n] = clock, clock, int32(v)
-				st.defs[n] = 0
-				if st.mustWalk(n) {
-					st.defs[n] = 1
+		d := top.dir
+		if d < dirCount {
+			top.dir = d + 1
+			var n int
+			var nx, ny int16
+			switch d {
+			case dirUp:
+				if top.y == 0 {
+					continue
 				}
-				st.dfs = append(st.dfs, dfsFrame{cell: int32(n)})
-			} else if int32(n) != st.parent[v] {
-				st.low[v] = min(st.low[v], st.disc[n])
+				nx, ny, n = top.x, top.y-1, v-w
+			case dirLeft:
+				if top.x == 0 {
+					continue
+				}
+				nx, ny, n = top.x-1, top.y, v-1
+			case dirRight:
+				if int(top.x)+1 >= w {
+					continue
+				}
+				nx, ny, n = top.x+1, top.y, v+1
+			default: // dirDown
+				if int(top.y)+1 >= h {
+					continue
+				}
+				nx, ny, n = top.x, top.y+1, v+w
+			}
+			wf := walk[n]
+			if wf&mayWalkFlag == 0 {
+				continue
+			}
+			nd := &nodes[n]
+			if nd.disc <= epoch {
+				clock++
+				orderByDisc[visited] = int32(n)
+				visited++
+				var def int32
+				if wf&mustWalkFlag != 0 {
+					def = 1
+				}
+				*nd = tarjanNode{disc: clock, low: clock, parent: int32(v), defs: def}
+				st.dfs = append(st.dfs, dfsFrame{cell: int32(n), x: nx, y: ny})
+			} else if int32(n) != nodes[v].parent {
+				if nd.disc < nodes[v].low {
+					nodes[v].low = nd.disc
+				}
 			}
 			continue
 		}
 		st.dfs = st.dfs[:len(st.dfs)-1]
-		p := st.parent[v]
+		nv := nodes[v]
+		p := nv.parent
 		if p < 0 {
 			continue
 		}
-		st.low[p] = min(st.low[p], st.low[v])
-		st.defs[p] += st.defs[v]
-		if st.low[v] >= st.disc[p] && st.defs[v] > 0 {
-			st.cuts = append(st.cuts, cutCandidate{cell: p, defs: st.defs[v]})
+		np := &nodes[p]
+		if nv.low < np.low {
+			np.low = nv.low
+		}
+		np.defs += nv.defs
+		if nv.low >= np.disc {
+			if nv.defs > 0 {
+				st.cuts = append(st.cuts, cutCandidate{cell: p, defs: nv.defs})
+			} else if walk[p]&mustWalkFlag == 0 {
+				// Subtree of v has disc indices in [nv.disc-epoch-1, clock-epoch-1].
+				st.artRanges = append(st.artRanges, discRange{lo: nv.disc - epoch - 1, hi: clock - epoch - 1})
+			}
 		}
 	}
-	if st.defs[root] != required {
+	if nodes[root].defs != required {
 		// Some cell that must be walkable cannot reach the others.
+		st.pathValid = false
 		return false, false
 	}
-	for c := range cells {
-		if st.disc[c] == 0 && st.mayWalk(c) {
-			ch, ok := st.restrict(c, st.m.solid)
-			if !ok {
-				return true, false
+	if visited < st.mayWalkCount {
+		for c := range cells {
+			if nodes[c].disc <= epoch && walk[c]&mayWalkFlag != 0 {
+				ch, ok := st.restrict(c, st.m.solid)
+				if !ok {
+					st.pathValid = false
+					return true, false
+				}
+				changed = changed || ch
 			}
-			changed = changed || ch
 		}
 	}
 	for _, cut := range st.cuts {
 		// Removing the cell would split off cut.defs required cells from the rest, which always includes the root.
-		if cut.defs < required && !st.mustWalk(int(cut.cell)) {
+		if cut.defs < required && walk[cut.cell]&mustWalkFlag == 0 {
 			ch, ok := st.restrict(int(cut.cell), st.m.walk)
 			if !ok {
+				st.pathValid = false
 				return true, false
 			}
 			changed = changed || ch
 		}
+	}
+	if changed {
+		st.pathValid = false
+	} else {
+		st.artEpoch++
+		if st.artEpoch == 0 {
+			clear(st.artMark)
+			st.artEpoch = 1
+		}
+		ae := st.artEpoch
+		artMark := st.artMark
+		for _, r := range st.artRanges {
+			for idx := r.lo; idx <= r.hi; idx++ {
+				artMark[orderByDisc[idx]] = ae
+			}
+		}
+		st.pathValid = true
 	}
 	return changed, true
 }
