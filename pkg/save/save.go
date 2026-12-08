@@ -15,7 +15,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -330,10 +332,27 @@ func (s *Store) encodePayload(slot string, header json.RawMessage, value any) ([
 			return nil, fmt.Errorf("save: seal %q: %w", slot, err)
 		}
 	}
-	payload, err := json.Marshal(env)
-	if err != nil {
-		return nil, fmt.Errorf("save: encode %q: %w", slot, err)
+	// Assemble the compact JSON envelope directly around raw and header,
+	// avoiding json.Marshal(env) re-scanning and copying multi-megabyte Data.
+	extra := 32 + len(env.Seal) + 16
+	if len(env.Header) > 0 {
+		extra += 12 + len(env.Header)
 	}
+	payload := make([]byte, 0, len(raw)+extra)
+	payload = append(payload, `{"version":`...)
+	payload = strconv.AppendInt(payload, int64(env.Version), 10)
+	if len(env.Header) > 0 {
+		payload = append(payload, `,"header":`...)
+		payload = append(payload, env.Header...)
+	}
+	payload = append(payload, `,"data":`...)
+	payload = append(payload, raw...)
+	if env.Seal != "" {
+		payload = append(payload, `,"seal":"`...)
+		payload = append(payload, env.Seal...)
+		payload = append(payload, '"')
+	}
+	payload = append(payload, '}')
 	return payload, nil
 }
 
@@ -727,13 +746,16 @@ type envelope struct {
 	Seal    string          `json:"seal,omitempty"`
 }
 
-func sealMessage(e envelope, bind string) []byte {
-	var b bytes.Buffer
-	b.WriteString(fmt.Sprintf("%d\n", e.Version))
-	b.Write(e.Data)
-	b.WriteByte('\n')
-	b.WriteString(bind)
-	return b.Bytes()
+func writeSealMessage(h hash.Hash, e envelope, bind string) {
+	var numBuf [24]byte
+	ver := strconv.AppendInt(numBuf[:0], int64(e.Version), 10)
+	ver = append(ver, '\n')
+	_, _ = h.Write(ver)
+	_, _ = h.Write(e.Data)
+	_, _ = h.Write([]byte{'\n'})
+	if bind != "" {
+		_, _ = h.Write([]byte(bind))
+	}
 }
 func (s *Store) applySeal(e *envelope) error {
 	key, err := s.seal.Key()
@@ -744,7 +766,7 @@ func (s *Store) applySeal(e *envelope) error {
 		return errors.New("empty seal key")
 	}
 	mac := hmac.New(sha256.New, key)
-	mac.Write(sealMessage(*e, s.seal.Bind))
+	writeSealMessage(mac, *e, s.seal.Bind)
 	e.Seal = "hmac-sha256:" + hex.EncodeToString(mac.Sum(nil))
 	return nil
 }
@@ -761,7 +783,7 @@ func verifySeal(e envelope, opts SealOptions) error {
 		return errors.Join(ErrTampered, ErrCorrupt)
 	}
 	mac := hmac.New(sha256.New, key)
-	mac.Write(sealMessage(e, opts.Bind))
+	writeSealMessage(mac, e, opts.Bind)
 	if !hmac.Equal(got, mac.Sum(nil)) {
 		return errors.Join(ErrTampered, ErrCorrupt)
 	}
@@ -772,13 +794,17 @@ func parseEnvelope(payload []byte) (envelope, error) {
 	if len(payload) == 0 {
 		return envelope{}, loaderr.Errorf("", fixCorrupt, "empty save: %w", ErrCorrupt)
 	}
-	if err := checkEnvelopeKeys(payload); err != nil {
+	env, handled, err := parseEnvelopeFast(payload)
+	if !handled {
+		if err := checkEnvelopeKeys(payload); err != nil {
+			return envelope{}, err
+		}
+		if err := json.Unmarshal(payload, &env); err != nil {
+			// Join keeps the decode error, which loaderr.Locate reads for its line, beside ErrCorrupt.
+			return envelope{}, errors.Join(ErrCorrupt, err)
+		}
+	} else if err != nil {
 		return envelope{}, err
-	}
-	var env envelope
-	if err := json.Unmarshal(payload, &env); err != nil {
-		// Join keeps the decode error, which loaderr.Locate reads for its line, beside ErrCorrupt.
-		return envelope{}, errors.Join(ErrCorrupt, err)
 	}
 	if env.Version < 1 {
 		return envelope{}, loaderr.Errorf("version", fixCorrupt, "save version %d is not 1 or more: %w", env.Version, ErrCorrupt)
@@ -795,6 +821,190 @@ func parseEnvelope(payload []byte) (envelope, error) {
 		}
 	}
 	return env, nil
+}
+
+// parseEnvelopeFast scans the top-level JSON object in one zero-copy pass,
+// checking for unknown or duplicate keys and slicing env.Data directly into
+// payload without decoding multi-megabyte data twice. Any syntactic error
+// returns handled=false so the fallback path produces encoding/json's exact
+// error and byte offset for loaderr.Locate.
+func parseEnvelopeFast(payload []byte) (envelope, bool, error) {
+	pos := skipJSONWS(payload, 0)
+	if pos >= len(payload) || payload[pos] != '{' {
+		return envelope{}, false, nil
+	}
+	pos = skipJSONWS(payload, pos+1)
+	var env envelope
+	if pos < len(payload) && payload[pos] == '}' {
+		pos = skipJSONWS(payload, pos+1)
+		if pos != len(payload) {
+			return envelope{}, false, nil
+		}
+		return env, true, nil
+	}
+	var seenVersion, seenHeader, seenData, seenSeal bool
+	for {
+		if pos >= len(payload) || payload[pos] != '"' {
+			return envelope{}, false, nil
+		}
+		keyStart := pos
+		pos = skipJSONString(payload, pos)
+		if pos < 0 {
+			return envelope{}, false, nil
+		}
+		rawKey := payload[keyStart+1 : pos-1]
+		var key string
+		if bytes.IndexByte(rawKey, '\\') >= 0 {
+			if err := json.Unmarshal(payload[keyStart:pos], &key); err != nil {
+				return envelope{}, false, nil
+			}
+		} else {
+			key = string(rawKey)
+		}
+		switch {
+		case key == "version" && !seenVersion:
+			seenVersion = true
+		case key == "header" && !seenHeader:
+			seenHeader = true
+		case key == "data" && !seenData:
+			seenData = true
+		case key == "seal" && !seenSeal:
+			seenSeal = true
+		case key == "version" || key == "header" || key == "data" || key == "seal":
+			return envelope{}, true, loaderr.Errorf(key, fixCorrupt, "%w: duplicate envelope field %q", ErrCorrupt, key)
+		default:
+			return envelope{}, true, loaderr.Errorf(key, fixCorrupt, "%w: unknown envelope field %q", ErrCorrupt, key)
+		}
+		pos = skipJSONWS(payload, pos)
+		if pos >= len(payload) || payload[pos] != ':' {
+			return envelope{}, false, nil
+		}
+		valStart := skipJSONWS(payload, pos+1)
+		valEnd := skipJSONValue(payload, valStart)
+		if valEnd < 0 {
+			return envelope{}, false, nil
+		}
+		val := payload[valStart:valEnd:valEnd]
+		switch key {
+		case "version":
+			if !json.Valid(val) {
+				return envelope{}, false, nil
+			}
+			if err := json.Unmarshal(val, &env.Version); err != nil {
+				return envelope{}, false, nil
+			}
+		case "seal":
+			if !json.Valid(val) {
+				return envelope{}, false, nil
+			}
+			if err := json.Unmarshal(val, &env.Seal); err != nil {
+				return envelope{}, false, nil
+			}
+		case "header":
+			if !json.Valid(val) {
+				return envelope{}, false, nil
+			}
+			// Clone small header bytes so callers of Headers() never retain the full payload slice.
+			env.Header = bytes.Clone(val)
+		case "data":
+			if !json.Valid(val) {
+				return envelope{}, false, nil
+			}
+			env.Data = val
+		}
+		pos = skipJSONWS(payload, valEnd)
+		if pos >= len(payload) {
+			return envelope{}, false, nil
+		}
+		if payload[pos] == ',' {
+			pos = skipJSONWS(payload, pos+1)
+			continue
+		}
+		if payload[pos] == '}' {
+			pos = skipJSONWS(payload, pos+1)
+			if pos != len(payload) {
+				return envelope{}, false, nil
+			}
+			return env, true, nil
+		}
+		return envelope{}, false, nil
+	}
+}
+
+func skipJSONWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func skipJSONString(b []byte, i int) int {
+	i++ // opening '"'
+	for i < len(b) {
+		c := b[i]
+		if c == '"' {
+			return i + 1
+		}
+		if c == '\\' {
+			i += 2
+			continue
+		}
+		if c < 0x20 {
+			return -1
+		}
+		i++
+	}
+	return -1
+}
+
+// skipJSONValue finds the end offset of one syntactically balanced JSON value
+// starting at i; callers still validate the slice with json.Valid.
+func skipJSONValue(b []byte, i int) int {
+	if i >= len(b) {
+		return -1
+	}
+	switch b[i] {
+	case '"':
+		return skipJSONString(b, i)
+	case '{', '[':
+		depth := 0
+		for i < len(b) {
+			switch b[i] {
+			case '"':
+				i = skipJSONString(b, i)
+				if i < 0 {
+					return -1
+				}
+			case '{', '[':
+				depth++
+				i++
+			case '}', ']':
+				depth--
+				i++
+				if depth == 0 {
+					return i
+				}
+			default:
+				i++
+			}
+		}
+		return -1
+	default:
+		for i < len(b) {
+			switch b[i] {
+			case ' ', '\t', '\r', '\n', ',', '}', ']':
+				return i
+			default:
+				i++
+			}
+		}
+		return i
+	}
 }
 
 // checkEnvelopeKeys refuses an envelope with a key other than "version", "header", "data" and "seal" or with a key given twice, which encoding/json would silently ignore or resolve to the last value (#546). A payload that is not a JSON object is left to json.Unmarshal, whose error gives the line.
@@ -852,11 +1062,13 @@ func unmarshalClean(data []byte, dst any) error {
 		return json.Unmarshal(data, dst)
 	}
 	tmp := reflect.New(rv.Elem().Type())
-	// Deep-copy the base value first: a shallow copy shares maps, slices and
-	// pointers, which encoding/json mutates in place on the way to a failure.
-	if base, err := json.Marshal(rv.Elem().Interface()); err == nil {
-		if err := json.Unmarshal(base, tmp.Interface()); err == nil {
-			rv.Elem().Set(tmp.Elem())
+	// Deep-copy the base value first when non-zero: a shallow copy shares maps,
+	// slices and pointers, which encoding/json mutates in place on the way to a failure.
+	if !rv.Elem().IsZero() {
+		if base, err := json.Marshal(rv.Elem().Interface()); err == nil {
+			if err := json.Unmarshal(base, tmp.Interface()); err == nil {
+				rv.Elem().Set(tmp.Elem())
+			}
 		}
 	}
 	if err := json.Unmarshal(data, tmp.Interface()); err != nil {
