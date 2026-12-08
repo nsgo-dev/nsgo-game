@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/pathfind3d"
@@ -180,6 +181,31 @@ func bakeMesh(g *Geometry, s Settings, a AgentType) (*Mesh, error) {
 	return bakeMeshInBounds(g, s, a, b, nil)
 }
 
+type bakeWorkspace struct {
+	hf        heightfield
+	chf       compactHeightfield
+	buf       *rasterBuffers
+	erodeDist []int32
+}
+
+const maxPooledBakeCells = 262144
+
+var bakeWorkspacePool = sync.Pool{
+	New: func() any {
+		return &bakeWorkspace{buf: newRasterBuffers()}
+	},
+}
+
+func acquireBakeWorkspace() *bakeWorkspace {
+	return bakeWorkspacePool.Get().(*bakeWorkspace)
+}
+
+func releaseBakeWorkspace(ws *bakeWorkspace) {
+	if cap(ws.hf.heads) <= maxPooledBakeCells && cap(ws.hf.pool) <= maxPooledBakeCells && cap(ws.chf.spans) <= maxPooledBakeCells {
+		bakeWorkspacePool.Put(ws)
+	}
+}
+
 // bakeMeshInBounds runs the pipeline in the bounds b, from the candidate triangles when candidates is non-nil and from the index otherwise.
 func bakeMeshInBounds(g *Geometry, s Settings, a AgentType, b math3d.AABB, candidates []int) (*Mesh, error) {
 	cs, ch := s.CellSize, s.CellHeight
@@ -211,8 +237,10 @@ func bakeMeshInBounds(g *Geometry, s Settings, a AgentType, b math3d.AABB, candi
 	walkRadius := int32(cells(a.Radius, cs))
 	minNormalY := float32(math.Cos(float64(a.MaxSlope) * math.Pi / 180))
 
-	hf := newHeightfield(width, depth, b.Min, b.Max, cs, ch)
-	buf := newRasterBuffers()
+	ws := acquireBakeWorkspace()
+	defer releaseBakeWorkspace(ws)
+	hf := initHeightfield(&ws.hf, width, depth, b.Min, b.Max, cs, ch)
+	buf := ws.buf
 	areaOf := func(t int) uint8 {
 		v0, v1, v2 := g.verts[t*3], g.verts[t*3+1], g.verts[t*3+2]
 		if norm(cross(v1.Sub(v0), v2.Sub(v0))).Y > minNormalY {
@@ -250,8 +278,8 @@ func bakeMeshInBounds(g *Geometry, s Settings, a AgentType, b math3d.AABB, candi
 	hf.filterLedges(walkHeight, walkClimb)
 	hf.filterLowCeilings(walkHeight)
 
-	chf := buildCompact(hf, walkHeight, walkClimb)
-	chf.erode(walkRadius)
+	chf := buildCompactInto(&ws.chf, hf, walkHeight, walkClimb)
+	chf.erodeWithScratch(walkRadius, &ws.erodeDist)
 	// An island needs at most every cell of the grid and an edge spans at most its diagonal, so larger settings are clamped there: every island is dropped, or no edge is split.
 	minArea := int(min(math.Ceil(float64(s.MinRegionArea/float32(cs*cs))), MaxCells+1))
 	chf.buildRegions(minArea)

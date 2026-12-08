@@ -41,10 +41,30 @@ type heightfield struct {
 }
 
 func newHeightfield(width, depth int, bmin, bmax math3d.Vec3, cs, ch float32) *heightfield {
-	hf := &heightfield{width: width, depth: depth, bmin: bmin, bmax: bmax, cs: cs, ch: ch, free: -1}
-	hf.heads = make([]int32, width*depth)
+	return initHeightfield(&heightfield{}, width, depth, bmin, bmax, cs, ch)
+}
+
+func initHeightfield(hf *heightfield, width, depth int, bmin, bmax math3d.Vec3, cs, ch float32) *heightfield {
+	hf.width = width
+	hf.depth = depth
+	hf.bmin = bmin
+	hf.bmax = bmax
+	hf.cs = cs
+	hf.ch = ch
+	hf.free = -1
+	n := width * depth
+	if cap(hf.heads) < n {
+		hf.heads = make([]int32, n)
+	} else {
+		hf.heads = hf.heads[:n]
+	}
 	for i := range hf.heads {
 		hf.heads[i] = -1
+	}
+	if cap(hf.pool) < n {
+		hf.pool = make([]span, 0, n)
+	} else {
+		hf.pool = hf.pool[:0]
 	}
 	return hf
 }
@@ -241,15 +261,28 @@ type solidColumn struct {
 
 // rasterizeSolid adds a closed convex solid, given by its surface triangles and their areas: each column it touches is filled from the lowest to the highest point of its surface there, so the inside of a box is solid rather than a floor under a roof, and the span's area is that of the triangle at its top.
 func (hf *heightfield) rasterizeSolid(verts []math3d.Vec3, areas []uint8, mergeThr int32, buf *rasterBuffers) {
-	cols := make(map[int]int)
-	var acc []solidColumn
+	gridN := hf.width * hf.depth
+	if len(buf.solidColIdx) < gridN {
+		oldLen := len(buf.solidColIdx)
+		if cap(buf.solidColIdx) < gridN {
+			buf.solidColIdx = make([]int32, gridN)
+			oldLen = 0
+		} else {
+			buf.solidColIdx = buf.solidColIdx[:gridN]
+		}
+		for i := oldLen; i < gridN; i++ {
+			buf.solidColIdx[i] = -1
+		}
+	}
+	colIdx := buf.solidColIdx
+	acc := buf.solidAcc[:0]
 	for t := range areas {
 		area := areas[t]
 		hf.rasterizeTriangle(verts[t*3], verts[t*3+1], verts[t*3+2], buf, func(x, z int, smin, smax int32) {
 			col := x + z*hf.width
-			i, ok := cols[col]
-			if !ok {
-				cols[col] = len(acc)
+			i := colIdx[col]
+			if i < 0 {
+				colIdx[col] = int32(len(acc))
 				acc = append(acc, solidColumn{col: col, smin: smin, smax: smax, area: area})
 				return
 			}
@@ -264,13 +297,17 @@ func (hf *heightfield) rasterizeSolid(verts []math3d.Vec3, areas []uint8, mergeT
 		})
 	}
 	for _, c := range acc {
+		colIdx[c.col] = -1
 		hf.addSpan(c.col%hf.width, c.col/hf.width, c.smin, c.smax, c.area, mergeThr)
 	}
+	buf.solidAcc = acc[:0]
 }
 
-// rasterBuffers are the scratch polygons rasterizeTriangle clips into, reused across triangles.
+// rasterBuffers are the scratch polygons and per-solid column map reused across triangles.
 type rasterBuffers struct {
 	in, row, rest, cell, cellRest []math3d.Vec3
+	solidColIdx                   []int32
+	solidAcc                      []solidColumn
 }
 
 func newRasterBuffers() *rasterBuffers {

@@ -26,15 +26,50 @@ type compactHeightfield struct {
 
 // buildCompact keeps hf's walkable spans and links each to the neighbours an agent of height cells fits between and climb cells steps to.
 func buildCompact(hf *heightfield, height, climb int32) *compactHeightfield {
-	chf := &compactHeightfield{
-		width: hf.width, depth: hf.depth,
-		bmin: [3]float32{hf.bmin.X, hf.bmin.Y, hf.bmin.Z},
-		cs:   hf.cs, ch: hf.ch,
-		cellIndex: make([]int32, hf.width*hf.depth),
-		cellCount: make([]int32, hf.width*hf.depth),
+	return buildCompactInto(&compactHeightfield{}, hf, height, climb)
+}
+
+func buildCompactInto(chf *compactHeightfield, hf *heightfield, height, climb int32) *compactHeightfield {
+	gridN := hf.width * hf.depth
+	chf.width = hf.width
+	chf.depth = hf.depth
+	chf.bmin = [3]float32{hf.bmin.X, hf.bmin.Y, hf.bmin.Z}
+	chf.cs = hf.cs
+	chf.ch = hf.ch
+	chf.maxRegions = 0
+	if cap(chf.cellIndex) < gridN {
+		chf.cellIndex = make([]int32, gridN)
+	} else {
+		chf.cellIndex = chf.cellIndex[:gridN]
+	}
+	if cap(chf.cellCount) < gridN {
+		chf.cellCount = make([]int32, gridN)
+	} else {
+		chf.cellCount = chf.cellCount[:gridN]
+		clear(chf.cellCount)
+	}
+	// Count walkable spans in a quick pass so spans/areas allocate once without doubling.
+	walkableCount := 0
+	for _, head := range hf.heads {
+		for i := head; i >= 0; i = hf.pool[i].next {
+			if hf.pool[i].area != areaNull {
+				walkableCount++
+			}
+		}
+	}
+	if cap(chf.spans) < walkableCount {
+		chf.spans = make([]cspan, 0, walkableCount)
+	} else {
+		chf.spans = chf.spans[:0]
+	}
+	if cap(chf.areas) < walkableCount {
+		chf.areas = make([]uint8, 0, walkableCount)
+	} else {
+		chf.areas = chf.areas[:0]
 	}
 	for col, head := range hf.heads {
 		chf.cellIndex[col] = int32(len(chf.spans))
+		var cnt int32
 		for i := head; i >= 0; i = hf.pool[i].next {
 			s := hf.pool[i]
 			if s.area == areaNull {
@@ -46,8 +81,9 @@ func buildCompact(hf *heightfield, height, climb int32) *compactHeightfield {
 			}
 			chf.spans = append(chf.spans, cspan{y: s.smax, h: top - s.smax, con: [4]int32{notConnected, notConnected, notConnected, notConnected}})
 			chf.areas = append(chf.areas, s.area)
-			chf.cellCount[col]++
+			cnt++
 		}
+		chf.cellCount[col] = cnt
 	}
 	for z := 0; z < chf.depth; z++ {
 		for x := 0; x < chf.width; x++ {
@@ -79,8 +115,20 @@ func buildCompact(hf *heightfield, height, climb int32) *compactHeightfield {
 
 // erode removes the walkable spans within radius cells of a wall, a ledge or the edge of the walkable area, using a chamfer distance field (2 per straight step, 3 per diagonal one).
 func (chf *compactHeightfield) erode(radius int32) {
+	chf.erodeWithScratch(radius, nil)
+}
+
+func (chf *compactHeightfield) erodeWithScratch(radius int32, distBuf *[]int32) {
 	n := len(chf.spans)
-	dist := make([]int32, n)
+	var dist []int32
+	if distBuf != nil && cap(*distBuf) >= n {
+		dist = (*distBuf)[:n]
+	} else {
+		dist = make([]int32, n)
+		if distBuf != nil {
+			*distBuf = dist
+		}
+	}
 	for i := range dist {
 		dist[i] = math.MaxInt32 / 2
 	}
