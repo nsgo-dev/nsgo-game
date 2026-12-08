@@ -16,7 +16,7 @@ require (
 	github.com/huin/goupnp v1.3.1
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
-	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261207.0.20261207135028-00d727866701
+	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261208141945-f98798a613eb
 	github.com/nsgo-dev/nsgo-tsx v0.0.0-20261205090129-81e17f4b736d
 	github.com/pb33f/libopenapi v0.44.0
 	github.com/pb33f/libopenapi-validator v0.16.5

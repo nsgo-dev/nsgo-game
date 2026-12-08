@@ -16,7 +16,7 @@ require (
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/licenseclassifier/v2 v2.0.0 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.9.0 // indirect
-	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261207.0.20261207135028-00d727866701 // indirect
+	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261208141945-f98798a613eb // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect
 	github.com/quic-go/webtransport-go v0.13.0 // indirect

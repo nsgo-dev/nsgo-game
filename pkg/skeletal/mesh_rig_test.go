@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,10 +100,10 @@ func TestMeshBindPoseRendersAtBindPositions(t *testing.T) {
 	skel.X, skel.Y = 100, 50
 	d := core.NewDrawing(nil)
 	skel.Draw(d)
-	if len(d.Ops) != 1 || d.Ops[0].Kind != core.DrawVertices || d.Ops[0].Mesh == nil {
+	if len(d.Ops) != 1 || d.Ops[0].Kind != core.DrawVertices || len(d.MeshVertices(&d.Ops[0])) == 0 {
 		t.Fatalf("ops = %+v", d.Ops)
 	}
-	verts := d.Ops[0].Mesh.Vertices
+	verts := d.MeshVertices(&d.Ops[0])
 	if len(verts) != 12 {
 		t.Fatalf("len(verts) = %d, want 12", len(verts))
 	}
@@ -295,7 +296,7 @@ animations:
 		t.Fatalf("draw order broken: rigid=%v mesh=%d ops=%+v", rigidIndices, meshOpIdx, d.Ops)
 	}
 
-	verts := d.Ops[meshOpIdx].Mesh.Vertices
+	verts := d.MeshVertices(&d.Ops[meshOpIdx])
 	if len(verts) != 6 {
 		t.Fatalf("len(verts) = %d, want 6", len(verts))
 	}
@@ -644,7 +645,8 @@ func TestSkeletonMeshZeroAllocs(t *testing.T) {
 	if len(d1.Ops) != 1 || d1.Ops[0].Kind != core.DrawVertices {
 		t.Fatalf("expected 1 batched DrawVertices op for 3 consecutive meshes, got %d ops", len(d1.Ops))
 	}
-	sampleVerts := d1.Ops[0].Mesh.Vertices
+	// Cloned: d1.Reset reuses the drawing's vertex buffer that MeshVertices points into.
+	sampleVerts := slices.Clone(d1.MeshVertices(&d1.Ops[0]))
 	bareAllocs := testing.AllocsPerRun(50, func() {
 		d1.Reset()
 		for range rigs {

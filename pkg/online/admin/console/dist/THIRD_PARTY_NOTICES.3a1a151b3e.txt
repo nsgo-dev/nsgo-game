@@ -257,7 +257,7 @@ github.com/nsgo-dev/game
 
 LICENSE
 
-Copyright 2026 ONEO <https://oneo.me>
+Copyright 2026 NSGo
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -448,7 +448,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-github.com/nsgo-dev/nsgo v0.5.1-nightly.20261207.0.20261207135028-00d727866701
+github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261208141945-f98798a613eb
 ------------------------------------------------------------------------------
 
 LICENSE

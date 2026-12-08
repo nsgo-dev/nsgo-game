@@ -136,10 +136,10 @@ func TestSkeletonDrawsWeightedMeshAttachment(t *testing.T) {
 	skel := skeletal.NewSkeleton(data, atlas)
 	d := core.NewDrawing(nil)
 	skel.Draw(d)
-	if len(d.Ops) != 1 || d.Ops[0].Kind != core.DrawVertices || d.Ops[0].Mesh == nil {
+	if len(d.Ops) != 1 || d.Ops[0].Kind != core.DrawVertices || len(d.MeshVertices(&d.Ops[0])) == 0 {
 		t.Fatalf("ops = %+v", d.Ops)
 	}
-	verts := d.Ops[0].Mesh.Vertices
+	verts := d.MeshVertices(&d.Ops[0])
 	if len(verts) != 3 || verts[0].Position.X != 2 || verts[1].Position.X != 6 {
 		t.Fatalf("vertices = %+v", verts)
 	}

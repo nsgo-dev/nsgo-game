@@ -443,7 +443,8 @@ func renderOps(width, height int, d *core.Drawing, opt RenderOptions, initScale 
 				drawTransformedImage(dst, m, img, float64(s.Rect.Origin.X)*srcScale, float64(s.Rect.Origin.Y)*srcScale, sw*srcScale, sh*srcScale, 0, 0, sw, sh, alpha, false, 0, cur.composite)
 			}
 		case core.DrawVertices:
-			if cur.alpha <= 0 || op.Mesh == nil || len(op.Mesh.Vertices) < 3 {
+			vertices := d.MeshVertices(&op)
+			if cur.alpha <= 0 || len(vertices) < 3 {
 				continue
 			}
 			src := d.Image(&op)
@@ -468,7 +469,7 @@ func renderOps(width, height int, d *core.Drawing, opt RenderOptions, initScale 
 			if !(ptsW > 0) || !(ptsH > 0) || math.IsInf(ptsW, 0) || math.IsInf(ptsH, 0) {
 				continue
 			}
-			drawVerticesMesh(dst, cur.m, img, ptsW, ptsH, op.Mesh.Vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, cur.composite)
+			drawVerticesMesh(dst, cur.m, img, ptsW, ptsH, vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, cur.composite)
 		}
 	}
 
