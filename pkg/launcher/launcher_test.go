@@ -14,14 +14,30 @@ func newTestLauncher(t *testing.T, cfgPath string) *launcher.Launcher {
 	t.Helper()
 	fixedNow := time.Date(2026, 12, 8, 19, 30, 0, 0, time.UTC)
 	return launcher.New(launcher.Options{
-		ConfigPath: cfgPath,
+		ConfigPath:   cfgPath,
+		SeedDefaults: true,
 		Hooks: launcher.Hooks{
-			Now:           func() time.Time { return fixedNow },
-			RevealPath:    func(string) error { return nil },
-			OpenURL:       func(string) error { return nil },
-			CopyClipboard: func(string) error { return nil },
-			OpenEditor:    func(string) error { return nil },
-			LaunchGame:    func(launcher.LibraryGame) error { return nil },
+			Now:            func() time.Time { return fixedNow },
+			RevealPath:     func(string) error { return nil },
+			OpenURL:        func(string) error { return nil },
+			CopyClipboard:  func(string) error { return nil },
+			OpenEditor:     func(string, string, func(launcher.LogLevel, string), func(error)) error { return nil },
+			RunAppDev:      func(string, string, string, func(launcher.LogLevel, string), func(error)) error { return nil },
+			StopProcess:    func(string) error { return nil },
+			RunAppCheck:    func(string, func(launcher.LogLevel, string)) error { return nil },
+			BuildProject:   func(launcher.BuildRequest, func(launcher.LogLevel, string)) error { return nil },
+			PublishProject: func(launcher.PublishRequest, func(launcher.LogLevel, string)) error { return nil },
+			InstallEngine: func(rel launcher.AvailableRelease, engineDir string, _ func(launcher.LogLevel, string)) (launcher.EngineInstall, error) {
+				return launcher.EngineInstall{ID: rel.Version, Channel: "Stable", Version: rel.Version, Path: engineDir + "/" + rel.Version}, nil
+			},
+			RemoveEngine: func(launcher.EngineInstall) error { return nil },
+			SwitchEngine: func(string, launcher.EngineInstall, func(launcher.LogLevel, string)) error { return nil },
+			CheckCompatibility: func(string, string, func(launcher.LogLevel, string)) (launcher.CompatLevel, string, error) {
+				return launcher.CompatOK, "ok", nil
+			},
+			RunKiln:    func([]string, func(launcher.LogLevel, string)) error { return nil },
+			ClearCache: func(func(launcher.LogLevel, string)) (int64, error) { return 610 * 1024 * 1024, nil },
+			LaunchGame: func(launcher.LibraryGame) error { return nil },
 			RunDoctor: func(logf func(launcher.LogLevel, string)) error {
 				logf(launcher.LogInfo, "go1.27.4 ok")
 				return nil
@@ -95,14 +111,18 @@ func TestProjectCreateImportBuildSwitchAndPublish(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
 	var createdReq launcher.CreateProjectRequest
 	l := launcher.New(launcher.Options{
-		ConfigPath: cfgPath,
+		ConfigPath:   cfgPath,
+		SeedDefaults: true,
 		Hooks: launcher.Hooks{
 			Now: func() time.Time { return time.Date(2026, 12, 8, 20, 15, 0, 0, time.UTC) },
 			CreateProject: func(req launcher.CreateProjectRequest) (string, error) {
 				createdReq = req
 				return filepath.Join(t.TempDir(), req.Name), nil
 			},
-			OpenEditor: func(string) error { return nil },
+			OpenEditor:     func(string, string, func(launcher.LogLevel, string), func(error)) error { return nil },
+			BuildProject:   func(launcher.BuildRequest, func(launcher.LogLevel, string)) error { return nil },
+			PublishProject: func(launcher.PublishRequest, func(launcher.LogLevel, string)) error { return nil },
+			SwitchEngine:   func(string, launcher.EngineInstall, func(launcher.LogLevel, string)) error { return nil },
 		},
 	})
 
@@ -380,18 +400,20 @@ func TestNSGoAppInspectionWorkspaceAndLifecycle(t *testing.T) {
 	var devCalls, checkCalls int
 	var createdReq launcher.CreateProjectRequest
 	l := launcher.New(launcher.Options{
-		ConfigPath: cfgPath,
+		ConfigPath:   cfgPath,
+		SeedDefaults: true,
 		Hooks: launcher.Hooks{
 			Now: func() time.Time { return time.Date(2026, 12, 8, 23, 0, 0, 0, time.UTC) },
 			CreateProject: func(req launcher.CreateProjectRequest) (string, error) {
 				createdReq = req
 				return filepath.Join(t.TempDir(), req.Name), nil
 			},
-			RunAppDev: func(dir, target string, logf func(launcher.LogLevel, string)) error {
+			RunAppDev: func(id, dir, target string, logf func(launcher.LogLevel, string), _ func(error)) error {
 				devCalls++
 				logf(launcher.LogInfo, "nsgo dev started on "+target)
 				return nil
 			},
+			StopProcess: func(string) error { return nil },
 			RunAppCheck: func(dir string, logf func(launcher.LogLevel, string)) error {
 				checkCalls++
 				logf(launcher.LogSuccess, "vetted ok")

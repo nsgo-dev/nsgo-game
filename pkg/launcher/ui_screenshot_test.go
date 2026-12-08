@@ -23,15 +23,20 @@ func saveShot(t *testing.T, app *nsgotest.App, name string) {
 func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
 	l := launcher.New(launcher.Options{
+		SeedDefaults: true,
 		Hooks: launcher.Hooks{
-			Now:           func() time.Time { return fixedNow },
-			RevealPath:    func(string) error { return nil },
-			OpenURL:       func(string) error { return nil },
-			CopyClipboard: func(string) error { return nil },
-			OpenEditor:    func(string) error { return nil },
-			RunAppDev:     func(string, string, func(launcher.LogLevel, string)) error { return nil },
-			RunAppCheck:   func(string, func(launcher.LogLevel, string)) error { return nil },
-			LaunchGame:    func(launcher.LibraryGame) error { return nil },
+			Now:            func() time.Time { return fixedNow },
+			RevealPath:     func(string) error { return nil },
+			OpenURL:        func(string) error { return nil },
+			CopyClipboard:  func(string) error { return nil },
+			OpenEditor:     func(string, string, func(launcher.LogLevel, string), func(error)) error { return nil },
+			RunAppDev:      func(string, string, string, func(launcher.LogLevel, string), func(error)) error { return nil },
+			StopProcess:    func(string) error { return nil },
+			RunAppCheck:    func(string, func(launcher.LogLevel, string)) error { return nil },
+			BuildProject:   func(launcher.BuildRequest, func(launcher.LogLevel, string)) error { return nil },
+			PublishProject: func(launcher.PublishRequest, func(launcher.LogLevel, string)) error { return nil },
+			RunKiln:        func([]string, func(launcher.LogLevel, string)) error { return nil },
+			LaunchGame:     func(launcher.LibraryGame) error { return nil },
 			RunDoctor: func(logf func(launcher.LogLevel, string)) error {
 				logf(launcher.LogInfo, "go1.27.4 ok")
 				return nil
@@ -109,6 +114,11 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	app.Settle()
 	if !app.Exists("id:kiln-check-passed") {
 		t.Fatal("expected kiln check passed message after shadow fix")
+	}
+	// Close build log drawer opened by the Kiln run before proceeding to other screenshots.
+	if app.Exists("id:status-log-drawer") {
+		app.Press("id:status-log-toggle")
+		app.Settle()
 	}
 
 	// 5. Examples Grid + Demo Detail Walkthrough
@@ -233,7 +243,9 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	app.Press("id:np-cancel-btn")
 	app.Settle()
 
-	app.Press("id:status-log-toggle")
+	if !app.Exists("id:status-log-drawer") {
+		app.Press("id:status-log-toggle")
+	}
 	app.Press("id:status-dl-btn")
 	app.Settle()
 	if !app.Exists("id:status-log-drawer") || !app.Exists("id:popover-downloads") {

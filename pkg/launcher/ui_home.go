@@ -63,6 +63,28 @@ func homeView(l *Launcher) core.Node {
 		},
 	})
 
+	if len(projects) == 0 {
+		rows = append(rows, core.View{
+			TestID: "home-empty-state",
+			Style: core.Style{
+				Padding:        core.Symmetric(36, 20),
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyCenter,
+				Gap:            12,
+				Background:     colSurface,
+			},
+			Children: []core.Node{
+				core.Text{
+					Content: l.tr("工作台还没有项目", "No projects in workspace yet"),
+					Style:   core.Style{FontSize: 15, FontWeight: 500, Color: colText},
+				},
+				core.Text{
+					Content: l.tr("新建一个 NSGo 游戏或 NSGo App，或导入已有项目文件夹（game.yaml / nsgo.yaml）。", "Create a new NSGo Game or NSGo App, or import an existing folder containing game.yaml or nsgo.yaml."),
+					Style:   core.Style{FontSize: 13, Color: colMuted},
+				},
+			},
+		})
+	}
 	for _, p := range projects {
 		proj := p
 		isApp := proj.Kind.Effective() == ProjectKindApp

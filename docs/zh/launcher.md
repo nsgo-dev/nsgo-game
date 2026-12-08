@@ -23,10 +23,10 @@ go run github.com/nsgo-dev/game/cmd/game@latest launcher
 
 ## 视图与工作流
 
-- **工作台（`home`）与项目 / 应用详情（`project`）**：统一管理 **NSGo Game 游戏项目**（`game.yaml` + `nsgo.yaml`）与独立 **NSGo App 应用**（仅含 `nsgo.yaml`）。支持按「全部 / 游戏 / NSGo App」筛选，自动解析 `game.yaml`、`nsgo.yaml`、`go.mod` 与 `go.work`，可从 27 个游戏模板或 7 个官方 `nsgo init` 应用模板（`go`、`desktop`、`notes`、`tabs`、`fetch`、`server-todolist`、`tsx`）新建项目，支持对 NSGo App 直接运行 `nsgo dev` / `nsgo check`、切换 `dev.target`（`native`/`web`/`ios_simulator`/`android`）、触发全平台构建、切换锁定引擎版本、发布游戏或打开场景编辑器。
-- **引擎（`engine`）**：跨已安装版本检查项目兼容性，为新项目设置默认引擎，添加本地构建，二次确认卸载未使用版本，管理目标平台模块，以及浏览 Stable、RC、Beta 与 Nightly 渠道。
-- **建模（`kiln`）**：在 21 节点大纲中浏览 Kiln `.scene.yaml` 结构并孤立查看对象，切换渲染 / 白模 / 法线 / 线框着色、场景相机 / 环绕视角与骨骼网格叠加，拖动 24 帧时间轴，一键修复 `kiln check` 阴影提示，查看 PBR 材质并运行输出管线（`gif`、`views`、`turntable`、`sheet`、`bake`、`gltf`）。
-- **示例（`demos`）**：按分类筛选内置示例（`Cave Run`、`CryptQuest`、`Starburst`、`SlideGem`、`Lantern 3D`、`Fountain`），运行交互预览并逐步阅读与离线文档联动的源码导读。
+- **工作台（`home`）与项目 / 应用详情（`project`）**：统一管理 **NSGo Game 游戏项目**（`game.yaml` + `nsgo.yaml`）与独立 **NSGo App 应用**（仅含 `nsgo.yaml`）。支持按「全部 / 游戏 / NSGo App」筛选，自动解析 `game.yaml`、`nsgo.yaml`、`go.mod` 与 `go.work`，可从 27 个游戏模板或 7 个官方 `nsgo init` 应用模板（`go`、`desktop`、`notes`、`tabs`、`fetch`、`server-todolist`、`tsx`）新建项目，支持对 NSGo App 真实启动/终止进程组 `nsgo dev`、运行 `nsgo check`、切换 `dev.target`（`native`/`web`/`ios_simulator`/`android`），触发真实 `nsgo build -target` 构建（`macos_arm64`/`windows_x64`/`linux_x64`/`web`/`android_arm64`/`ios`）、通过 `go get` / `go mod edit -replace` + `go mod tidy` 切换项目锁定的引擎版本、运行 `game release` / `nsgo build` 发布构建，以及拉起独立进程的真实场景编辑器（`game editor <dir>`，自动探测项目自定义 `cmd/editor` 或 `-tags gameeditor`）。
+- **引擎（`engine`）**：真实扫描本机 `GOMODCACHE`、`engineDir` 与 `launcher.yaml` 中持久化的本地源码仓库（`localEngines`），探测本机真实可用的构建目标工具链（`go`、`clang`/`xcode-select`、`xcrun --sdk iphoneos`、`ANDROID_HOME`/`adb`），通过 `go list -m -versions` 拉取 Stable / RC / Beta / Nightly 线上版本，通过 `go mod download` 真实下载安装，校验并添加本地 NSGo Git 源码构建，安全卸载缓存版本，并用 `go tool nsgo check` 复查项目兼容性。
+- **建模（`kiln`）**：在 21 节点大纲中浏览 Kiln `.scene.yaml` 结构并孤立查看对象，切换渲染 / 白模 / 法线 / 线框着色、场景相机 / 环绕视角与骨骼网格叠加，拖动 24 帧时间轴，调用真实 `kiln` CLI（或在存在本地 `.scene.yaml` 时回退到 `game render`）并将实时日志输出到底部抽屉。
+- **示例（`demos`）**：按分类筛选内置示例（`Cave Run`、`CryptQuest`、`Starburst`、`SlideGem`、`Lantern 3D`、`Fountain`），支持在本地通过 `go tool nsgo dev` 原生运行示例，并逐步阅读与离线文档联动的源码导读。
 - **模板（`templates`）**：按分类（`2D`、`3D`、`联网`、`移动 / 竖屏`）浏览 `template/` 下的全部 27 个起始模板并一键新建项目。
 - **文档（`docs`）**：阅读按版本组织的离线文档，支持一键复制终端命令、页内大纲定位，并在配置 `-docs` 时直接读取本地 Markdown 摘录。
 - **游戏库（`library`）**：管理已安装、我发布与收藏的游戏，支持下载队列暂停/继续、更新状态与详情页浏览。

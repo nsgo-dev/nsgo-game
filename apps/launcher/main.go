@@ -17,15 +17,24 @@ func main() {
 	os.Exit(gamecli.Run(launcherArgs(os.Args[1:])))
 }
 
-// launcherArgs prefixes the launcher subcommand and drops macOS Finder's -psn_* process serial flag.
+// launcherArgs prefixes the launcher subcommand unless invoked with a forwarded game
+// subcommand (editor, release, render, dev, check, new), and drops macOS Finder's -psn_* flag.
 func launcherArgs(args []string) []string {
-	out := make([]string, 0, len(args)+1)
-	out = append(out, "launcher")
+	filtered := make([]string, 0, len(args))
 	for _, a := range args {
 		if strings.HasPrefix(a, "-psn_") {
 			continue
 		}
-		out = append(out, a)
+		filtered = append(filtered, a)
 	}
+	if len(filtered) > 0 {
+		switch filtered[0] {
+		case "editor", "release", "render", "dev", "check", "new", "launcher":
+			return filtered
+		}
+	}
+	out := make([]string, 0, len(filtered)+1)
+	out = append(out, "launcher")
+	out = append(out, filtered...)
 	return out
 }

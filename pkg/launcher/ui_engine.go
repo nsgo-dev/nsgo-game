@@ -19,24 +19,36 @@ func engineView(l *Launcher) core.Node {
 	cfg := l.Config()
 
 	addLocalLabel := l.tr("添加本地构建", "Add Local Build")
-	if l.LocalEngineAdded() {
-		addLocalLabel = l.tr("已添加本地构建", "Local Build Added")
-	}
 	recheckLabel := l.tr("重新检查", "Recheck")
-	if l.RecheckedCompatibility() {
+	if l.RecheckingCompatibility() {
+		recheckLabel = l.tr("检查中...", "Checking...")
+	} else if l.RecheckedCompatibility() {
 		recheckLabel = l.tr("刚刚检查过", "Checked just now")
 	}
 
-	// Compatibility matrix table
-	matrixCols := []struct {
+	// Compatibility matrix columns derived dynamically from discovered/installed engines (up to 4 columns).
+	type matrixCol struct {
 		ver  string
 		sub  string
 		warn bool
-	}{
-		{"v0.5.0", "Stable · 默认", false},
-		{"v0.5.1-nightly.20261207", "Nightly", true},
-		{"v0.4.0", "Stable", false},
-		{"v0.3.4", "Stable", false},
+	}
+	var matrixCols []matrixCol
+	for _, e := range engines {
+		if len(matrixCols) >= 4 {
+			break
+		}
+		sub := e.Channel
+		if e.ID == defID {
+			sub += " · " + l.tr("默认", "Default")
+		}
+		matrixCols = append(matrixCols, matrixCol{
+			ver:  e.Version,
+			sub:  sub,
+			warn: e.Channel == "Nightly",
+		})
+	}
+	if len(matrixCols) == 0 {
+		matrixCols = []matrixCol{{ver: l.DefaultEngineVersion(), sub: "Stable", warn: false}}
 	}
 	headerCells := []core.Node{
 		core.Text{Content: l.tr("项目", "Project"), Style: core.Style{Width: core.Pt(170), FontSize: 13, FontWeight: 500, Color: colSecondary}},
@@ -66,6 +78,17 @@ func engineView(l *Launcher) core.Node {
 			},
 			Children: headerCells,
 		},
+	}
+	if len(projects) == 0 {
+		matrixRows = append(matrixRows, core.View{
+			Style: core.Style{Padding: core.Symmetric(18, 20)},
+			Children: []core.Node{
+				core.Text{
+					Content: l.tr("工作台暂无项目，新建或导入项目后可检查各引擎版本兼容性。", "No projects in workspace yet. Create or import a project to inspect engine compatibility."),
+					Style:   core.Style{FontSize: 13, Color: colMuted},
+				},
+			},
+		})
 	}
 	for _, p := range projects {
 		cells := []core.Node{
@@ -101,7 +124,18 @@ func engineView(l *Launcher) core.Node {
 	}
 
 	// Installed engines list
-	instRows := make([]core.Node, 0, len(engines))
+	instRows := make([]core.Node, 0, len(engines)+1)
+	if len(engines) == 0 {
+		instRows = append(instRows, core.View{
+			Style: core.Style{Padding: core.Symmetric(18, 20)},
+			Children: []core.Node{
+				core.Text{
+					Content: l.tr("未在 GOMODCACHE 或引擎目录中检测到已安装的 NSGo 版本，可在下方安装或添加本地源码。", "No installed NSGo versions found in GOMODCACHE or engine directory. Install one below or add a local checkout."),
+					Style:   core.Style{FontSize: 13, Color: colMuted},
+				},
+			},
+		})
+	}
 	for _, e := range engines {
 		eng := e
 		isDef := eng.ID == defID
@@ -230,7 +264,30 @@ func engineView(l *Launcher) core.Node {
 	}
 
 	availRows := make([]core.Node, 0, len(avail)+1)
-	if len(avail) == 0 {
+	if l.ReleasesLoading() && len(avail) == 0 {
+		availRows = append(availRows, core.View{
+			Style: core.Style{Padding: core.Symmetric(18, 20)},
+			Children: []core.Node{
+				core.Text{
+					Content: l.tr("正在从 Go 模块代理查询最新 NSGo 与 NSGo Game 版本...", "Fetching available NSGo and NSGo Game releases via Go module proxy..."),
+					Style:   core.Style{FontSize: 13, Color: colSecondary},
+				},
+			},
+		})
+	} else if relErr := l.ReleasesError(); relErr != "" && len(avail) == 0 {
+		availRows = append(availRows, core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Padding: core.Symmetric(18, 20), Gap: 12},
+			Children: []core.Node{
+				core.Text{
+					Content: l.tr("无法获取线上版本：", "Failed to fetch releases: ") + relErr,
+					Style:   core.Style{FlexGrow: 1, FontSize: 13, Color: colDangerText},
+				},
+				outlineBtn("engine-retry-releases", l.tr("重试", "Retry"), colBody, colBtnRim, 32, func() {
+					l.RefreshReleases()
+				}),
+			},
+		})
+	} else if len(avail) == 0 {
 		betaBtn := l.tr("有新版本时通知我", "Notify me on release")
 		if l.BetaWatched() {
 			betaBtn = l.tr("已订阅", "Subscribed")
@@ -258,12 +315,15 @@ func engineView(l *Launcher) core.Node {
 		for _, r := range avail {
 			rel := r
 			done := l.IsEngineInstalled(rel.Version)
+			busy := l.EngineInstalling(rel.Version)
 			note := rel.Note
 			if done && note == "" {
 				note = l.tr("已安装", "Installed")
 			}
 			btnTxt := l.tr("安装", "Install")
-			if done {
+			if busy {
+				btnTxt = l.tr("安装中...", "Installing...")
+			} else if done {
 				btnTxt = l.tr("已安装", "Installed")
 			}
 			availRows = append(availRows, core.View{
@@ -430,7 +490,7 @@ func engineView(l *Launcher) core.Node {
 						},
 					},
 					core.Text{
-						Content: fmt.Sprintf("%s 3.4 GB · %s %s", l.tr("已用", "Used"), l.tr("下载缓存", "Download cache"), l.CacheSizeLabel()),
+						Content: fmt.Sprintf("%s %s · %s %s", l.tr("已用", "Used"), l.EngineUsedSizeLabel(), l.tr("下载缓存", "Download cache"), l.CacheSizeLabel()),
 						Style:   core.Style{FontSize: 13, Color: colSecondary},
 					},
 				},
@@ -450,11 +510,16 @@ func engineView(l *Launcher) core.Node {
 					core.View{
 						Style: core.Style{Direction: core.Row, Gap: 10},
 						Children: []core.Node{
+							secondaryBtn("engine-refresh", l.tr("刷新", "Refresh"), lucide.RefreshCw, 36, func() {
+								l.RefreshEngines()
+								l.RefreshReleases()
+							}),
 							secondaryBtn("engine-add-local", addLocalLabel, lucide.Code, 36, func() {
 								l.AddLocalEngine()
 							}),
 							primaryBtn("engine-install-new", l.tr("安装新版本", "Install Version"), lucide.Plus, 36, func() {
-								l.Flash("选择要安装的版本和渠道")
+								l.RefreshReleases()
+								l.Flash(l.tr("已在下方列出可安装版本", "Select a release below to install"))
 							}),
 						},
 					},

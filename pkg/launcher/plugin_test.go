@@ -78,7 +78,8 @@ func TestParsePluginManifestLoadErrors(t *testing.T) {
 func TestPluginRegistrationLifecycleConsentAndPersistence(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
 	l := launcher.New(launcher.Options{
-		ConfigPath: cfgPath,
+		ConfigPath:   cfgPath,
+		SeedDefaults: true,
 		Hooks: launcher.Hooks{
 			Now: func() time.Time { return time.Date(2026, 12, 8, 22, 0, 0, 0, time.UTC) },
 		},
@@ -249,7 +250,8 @@ func TestPluginLocalDiscoveryCatalogAndProjectPlugins(t *testing.T) {
 	}
 
 	l := launcher.New(launcher.Options{
-		PluginsDir: pluginsRoot,
+		PluginsDir:   pluginsRoot,
+		SeedDefaults: true,
 	})
 
 	// Both local plugins should be discovered.

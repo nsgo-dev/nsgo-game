@@ -134,7 +134,7 @@ const (
 type TargetPlatform string
 
 const (
-	// TargetMacOS targets macOS (darwin_arm64).
+	// TargetMacOS targets macOS (macos_arm64).
 	TargetMacOS TargetPlatform = "mac"
 	// TargetWindows targets Windows (windows_x64).
 	TargetWindows TargetPlatform = "win"
@@ -144,7 +144,7 @@ const (
 	TargetWeb TargetPlatform = "web"
 	// TargetAndroid targets Android (android_arm64).
 	TargetAndroid TargetPlatform = "android"
-	// TargetIOS targets iOS (ios_arm64).
+	// TargetIOS targets iOS (ios).
 	TargetIOS TargetPlatform = "ios"
 )
 
@@ -157,12 +157,12 @@ type PlatformInfo struct {
 
 // AllPlatforms lists the six primary NSGo build targets in display order.
 var AllPlatforms = []PlatformInfo{
-	{ID: TargetMacOS, Name: "macOS", Code: "darwin_arm64"},
+	{ID: TargetMacOS, Name: "macOS", Code: "macos_arm64"},
 	{ID: TargetWindows, Name: "Windows", Code: "windows_x64"},
 	{ID: TargetLinux, Name: "Linux", Code: "linux_x64"},
 	{ID: TargetWeb, Name: "Web", Code: "web"},
 	{ID: TargetAndroid, Name: "Android", Code: "android_arm64"},
-	{ID: TargetIOS, Name: "iOS", Code: "ios_arm64"},
+	{ID: TargetIOS, Name: "iOS", Code: "ios"},
 }
 
 // PlatformName returns the human-readable name for a target ID.
@@ -490,9 +490,23 @@ type BuildRequest struct {
 type PublishRequest struct {
 	ProjectID   string
 	ProjectName string
+	ProjectDir  string
+	Kind        ProjectKind
 	Version     string
 	Destination string // "local" or "wiz"
 	Notes       string
+}
+
+// EngineDiscovery summarizes locally discovered NSGo engine installs, target toolchains, and disk usage.
+type EngineDiscovery struct {
+	// Engines lists discovered installed NSGo versions (GOMODCACHE, engineDir, and local checkouts).
+	Engines []EngineInstall
+	// Targets reports which host build target toolchains are available on this machine.
+	Targets map[TargetPlatform]bool
+	// UsedBytes is the total disk size of discovered installed NSGo versions.
+	UsedBytes int64
+	// CacheBytes is the size of downloadable Go/NSGo module caches on disk.
+	CacheBytes int64
 }
 
 // Hooks lets callers (such as gamecli or tests) plug in real CLI/OS integrations.
@@ -501,20 +515,42 @@ type Hooks struct {
 	Now func() time.Time
 	// CreateProject scaffolds a new project on disk (for example via gamecli's `game new`).
 	CreateProject func(req CreateProjectRequest) (string, error)
-	// OpenEditor launches the scene editor for a project directory.
-	OpenEditor func(projectDir string) error
-	// RunAppDev launches `go tool nsgo dev` for a standalone NSGo App project.
-	RunAppDev func(projectDir, target string, logf func(LogLevel, string)) error
+	// OpenEditor launches the scene editor for a project directory and invokes onExit when it closes.
+	OpenEditor func(id, projectDir string, logf func(LogLevel, string), onExit func(error)) error
+	// RunAppDev launches `go tool nsgo dev` for a standalone NSGo App project and invokes onExit when it terminates.
+	RunAppDev func(id, projectDir, target string, logf func(LogLevel, string), onExit func(error)) error
+	// StopProcess stops a managed background process (editor, nsgo dev, demo, or game) by key.
+	StopProcess func(id string) error
 	// RunAppCheck runs `go tool nsgo check` for an NSGo App project.
 	RunAppCheck func(projectDir string, logf func(LogLevel, string)) error
 	// BuildProject runs a build for a project target and writes progress lines to logf.
 	BuildProject func(req BuildRequest, logf func(LogLevel, string)) error
+	// PublishProject builds release packages for a project (`game release` or `nsgo build`).
+	PublishProject func(req PublishRequest, logf func(LogLevel, string)) error
+	// DiscoverEngines scans local Go module caches, engineDir, and localPaths for installed NSGo versions and host targets.
+	DiscoverEngines func(engineDir string, localPaths []string) (EngineDiscovery, error)
+	// FetchReleases queries available NSGo and NSGo Game versions from the Go module proxy.
+	FetchReleases func() (map[ReleaseChannel][]AvailableRelease, error)
+	// InstallEngine downloads and installs a specific engine or SDK release version.
+	InstallEngine func(rel AvailableRelease, engineDir string, logf func(LogLevel, string)) (EngineInstall, error)
+	// RemoveEngine uninstalls a cached engine directory from disk (local checkouts are only unregistered).
+	RemoveEngine func(eng EngineInstall) error
+	// InspectLocalEngine validates a local NSGo source repository directory and reads its git revision.
+	InspectLocalEngine func(dir string) (EngineInstall, error)
+	// SwitchEngine updates a project's go.mod to lock it to target (version or local replace) and tidies modules.
+	SwitchEngine func(projectDir string, target EngineInstall, logf func(LogLevel, string)) error
+	// CheckCompatibility inspects a project directory and verifies compatibility against installed engines.
+	CheckCompatibility func(projectDir, engineVersion string, logf func(LogLevel, string)) (CompatLevel, string, error)
 	// RunDoctor runs `go tool nsgo doctor` and writes output lines to logf.
 	RunDoctor func(logf func(LogLevel, string)) error
-	// RunKiln runs a `kiln` command and writes output lines to logf.
+	// RunKiln runs a `kiln` command (or `game render` fallback) and writes output lines to logf.
 	RunKiln func(args []string, logf func(LogLevel, string)) error
+	// LaunchDemo launches an example project directory via `go tool nsgo dev`.
+	LaunchDemo func(id, demoDir string, logf func(LogLevel, string), onExit func(error)) error
 	// LaunchGame runs a library game or opens its web URL.
 	LaunchGame func(game LibraryGame) error
+	// ClearCache cleans downloaded build/module caches and returns freed bytes.
+	ClearCache func(logf func(LogLevel, string)) (int64, error)
 	// RevealPath opens a directory in the OS file manager (Finder / Explorer / xdg-open).
 	RevealPath func(path string) error
 	// OpenURL opens a URL in the system browser.
@@ -531,6 +567,10 @@ type Options struct {
 	ConfigPath string
 	// DocsDir optionally points to the repository's docs/ directory for reading live Markdown pages.
 	DocsDir string
+	// RepoDir optionally points to a local nsgo-game checkout for running examples and discovering workspace projects.
+	RepoDir string
+	// GameBinary optionally names the `game` (or `launcher`) executable used to spawn `editor`, `release`, and `render` subprocesses.
+	GameBinary string
 	// Templates overrides the template catalog when non-empty (for example from gamecli's registry).
 	Templates []Template
 	// PluginsDir optionally overrides the directory scanned for local plugins on startup.
@@ -541,6 +581,10 @@ type Options struct {
 	DisableBuiltinPlugins bool
 	// Hooks supplies external command/OS callbacks.
 	Hooks Hooks
-	// SeedDefaults populates the sample workspace projects, engines, demos, and library when true or when ConfigPath has no saved projects.
+	// AsyncHooks runs long-running CLI hooks (builds, installs, checks, release fetches) on background goroutines.
+	// Desktop entrypoints set this true; unit tests leave it false for deterministic synchronous execution.
+	AsyncHooks bool
+	// SeedDefaults populates sample showcase projects, engines, demos, and library fixtures for offline tests and demos.
+	// Real desktop launches leave this false to discover actual local engines and persisted/local projects.
 	SeedDefaults bool
 }

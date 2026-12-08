@@ -24,6 +24,10 @@ type Launcher struct {
 
 	configPath string
 	docsDir    string
+	repoDir    string
+	asyncHooks bool
+	seeded     bool
+	procs      *processManager
 	hooks      Hooks
 	cfg        *Config
 
@@ -32,15 +36,16 @@ type Launcher struct {
 	prevView View
 
 	// Overlays and popovers
-	showNew      bool
-	showImport   bool
-	showCmd      bool
-	showPublish  bool
-	showLog      bool
-	showNotif    bool
-	showUserMenu bool
-	showDl       bool
-	kInitOpen    bool
+	showNew            bool
+	showImport         bool
+	showAddLocalEngine bool
+	showCmd            bool
+	showPublish        bool
+	showLog            bool
+	showNotif          bool
+	showUserMenu       bool
+	showDl             bool
+	kInitOpen          bool
 
 	// Auth state
 	signedIn  bool
@@ -82,6 +87,13 @@ type Launcher struct {
 	engChannel      ReleaseChannel
 	engInstalling   map[string]bool
 	engTargets      map[TargetPlatform]bool
+	engineUsedBytes int64
+	cacheBytes      int64
+	releasesLoading bool
+	releasesErr     string
+	localEnginePath string
+	localEngineInsp *EngineInstall
+	localEngineErr  string
 	confirmRemoveID string
 	localAdded      bool
 	rechecking      bool
@@ -107,12 +119,13 @@ type Launcher struct {
 	kilnFixing    bool
 
 	// Demos
-	demos      []Demo
-	demoCat    string // "全部", "2D", "3D", "性能"
-	demoOpenID string
-	demoSeg    int
-	demoPaused bool
-	demoFull   bool
+	demos         []Demo
+	demoCat       string // "全部", "2D", "3D", "性能"
+	demoOpenID    string
+	demoRunningID string
+	demoSeg       int
+	demoPaused    bool
+	demoFull      bool
 
 	// Templates
 	templates    []Template
@@ -166,9 +179,11 @@ type Launcher struct {
 }
 
 // New creates a Launcher initialized with opts, loading persisted YAML config when
-// ConfigPath exists and seeding default catalogs.
+// ConfigPath exists and discovering real local engines/projects (or seeding sample
+// fixtures when opts.SeedDefaults is true).
 func New(opts Options) *Launcher {
-	hooks := defaultHooks()
+	pm := newProcessManager()
+	hooks := defaultHooks(pm, opts.GameBinary)
 	if opts.Hooks.Now != nil {
 		hooks.Now = opts.Hooks.Now
 	}
@@ -181,11 +196,38 @@ func New(opts Options) *Launcher {
 	if opts.Hooks.RunAppDev != nil {
 		hooks.RunAppDev = opts.Hooks.RunAppDev
 	}
+	if opts.Hooks.StopProcess != nil {
+		hooks.StopProcess = opts.Hooks.StopProcess
+	}
 	if opts.Hooks.RunAppCheck != nil {
 		hooks.RunAppCheck = opts.Hooks.RunAppCheck
 	}
 	if opts.Hooks.BuildProject != nil {
 		hooks.BuildProject = opts.Hooks.BuildProject
+	}
+	if opts.Hooks.PublishProject != nil {
+		hooks.PublishProject = opts.Hooks.PublishProject
+	}
+	if opts.Hooks.DiscoverEngines != nil {
+		hooks.DiscoverEngines = opts.Hooks.DiscoverEngines
+	}
+	if opts.Hooks.FetchReleases != nil {
+		hooks.FetchReleases = opts.Hooks.FetchReleases
+	}
+	if opts.Hooks.InstallEngine != nil {
+		hooks.InstallEngine = opts.Hooks.InstallEngine
+	}
+	if opts.Hooks.RemoveEngine != nil {
+		hooks.RemoveEngine = opts.Hooks.RemoveEngine
+	}
+	if opts.Hooks.InspectLocalEngine != nil {
+		hooks.InspectLocalEngine = opts.Hooks.InspectLocalEngine
+	}
+	if opts.Hooks.SwitchEngine != nil {
+		hooks.SwitchEngine = opts.Hooks.SwitchEngine
+	}
+	if opts.Hooks.CheckCompatibility != nil {
+		hooks.CheckCompatibility = opts.Hooks.CheckCompatibility
 	}
 	if opts.Hooks.RunDoctor != nil {
 		hooks.RunDoctor = opts.Hooks.RunDoctor
@@ -193,8 +235,14 @@ func New(opts Options) *Launcher {
 	if opts.Hooks.RunKiln != nil {
 		hooks.RunKiln = opts.Hooks.RunKiln
 	}
+	if opts.Hooks.LaunchDemo != nil {
+		hooks.LaunchDemo = opts.Hooks.LaunchDemo
+	}
 	if opts.Hooks.LaunchGame != nil {
 		hooks.LaunchGame = opts.Hooks.LaunchGame
+	}
+	if opts.Hooks.ClearCache != nil {
+		hooks.ClearCache = opts.Hooks.ClearCache
 	}
 	if opts.Hooks.RevealPath != nil {
 		hooks.RevealPath = opts.Hooks.RevealPath
@@ -207,6 +255,10 @@ func New(opts Options) *Launcher {
 	}
 
 	cfg := DefaultConfig()
+	if !opts.SeedDefaults {
+		cfg.PinnedProjects = nil
+		cfg.FavoriteGames = nil
+	}
 	if opts.ConfigPath != "" {
 		if loaded, err := LoadConfig(opts.ConfigPath); err == nil {
 			cfg = mergeDefaultConfig(loaded)
@@ -228,18 +280,92 @@ func New(opts Options) *Launcher {
 		templates = DefaultTemplates()
 	}
 
+	var initProjects []Project
+	var initEngines []EngineInstall
+	var initAvail map[ReleaseChannel][]AvailableRelease
+	var initTargets map[TargetPlatform]bool
+	var initLogs []LogEntry
+	var initUsedBytes, initCacheBytes int64
+	var initCachePresent bool
+	var initOpenProj, initPubProj, initImportPath string
+
+	if opts.SeedDefaults {
+		initProjects = defaultProjects()
+		initEngines = defaultInstalledEngines()
+		initAvail = defaultAvailableReleases()
+		initTargets = map[TargetPlatform]bool{
+			TargetWindows: true,
+			TargetMacOS:   true,
+			TargetLinux:   false,
+			TargetWeb:     true,
+			TargetAndroid: true,
+			TargetIOS:     false,
+		}
+		initLogs = []LogEntry{
+			{Text: "18:41:52  $ go tool nsgo build -target windows_x64   (game-sandial)", Level: LogInfo},
+			{Text: "18:42:31  打包 resources/ 共 214 个文件", Level: LogInfo},
+			{Text: "18:42:40  沙晷 › Windows 构建成功  dist/windows_x64/Sandial.exe", Level: LogSuccess},
+			{Text: "昨天 21:15  余烬守望 › macOS 构建失败：go.mod 要求 nsgo v0.3.4，默认引擎是 v0.5.0", Level: LogError},
+		}
+		initUsedBytes = 3400 * 1024 * 1024
+		initCacheBytes = 610 * 1024 * 1024
+		initCachePresent = true
+		initOpenProj = "orbit"
+		initPubProj = "orbit"
+		initImportPath = "~/code/nsgo-game/examples/caverun"
+	} else {
+		initAvail = map[ReleaseChannel][]AvailableRelease{
+			ChannelStable:  nil,
+			ChannelRC:      nil,
+			ChannelBeta:    nil,
+			ChannelNightly: nil,
+		}
+		initTargets = map[TargetPlatform]bool{}
+		if hooks.DiscoverEngines != nil {
+			if disc, err := hooks.DiscoverEngines(cfg.EngineDir, cfg.LocalEngines); err == nil {
+				initEngines = disc.Engines
+				if len(disc.Targets) > 0 {
+					initTargets = disc.Targets
+				}
+				initUsedBytes = disc.UsedBytes
+				initCacheBytes = disc.CacheBytes
+				initCachePresent = disc.CacheBytes > 0
+			}
+		}
+		if len(initEngines) > 0 {
+			hasDef := false
+			for _, e := range initEngines {
+				if e.ID == cfg.DefaultEngine || e.Version == cfg.DefaultEngine {
+					cfg.DefaultEngine = e.ID
+					hasDef = true
+					break
+				}
+			}
+			if !hasDef {
+				cfg.DefaultEngine = initEngines[0].ID
+			}
+		}
+		if opts.RepoDir != "" {
+			initImportPath = shortenHome(opts.RepoDir)
+		}
+	}
+
 	l := &Launcher{
 		configPath:      opts.ConfigPath,
 		docsDir:         opts.DocsDir,
+		repoDir:         opts.RepoDir,
+		asyncHooks:      opts.AsyncHooks,
+		seeded:          opts.SeedDefaults,
+		procs:           pm,
 		hooks:           hooks,
 		cfg:             cfg,
 		view:            startView,
 		prevView:        ViewHome,
 		signedIn:        true,
-		projects:        defaultProjects(),
+		projects:        initProjects,
 		workspaceFilter: "all",
-		openProjID:      "orbit",
-		importPath:      "~/code/nsgo-game/examples/caverun",
+		openProjID:      initOpenProj,
+		importPath:      initImportPath,
 		npKind:          ProjectKindGame,
 		npTemplate:      templates[0].ID,
 		npName:          "mygame",
@@ -247,95 +373,171 @@ func New(opts Options) *Launcher {
 		npPath:          "~/code",
 		npTargets:       targetsToMap(cfg.DefaultTargets),
 		npGit:           true,
-		pubProjID:       "orbit",
-		pubVer:          "0.6.0",
-		engines:         defaultInstalledEngines(),
-		available:       defaultAvailableReleases(),
+		pubProjID:       initPubProj,
+		pubVer:          "0.1.0",
+		engines:         initEngines,
+		available:       initAvail,
 		engChannel:      ChannelStable,
 		engInstalling:   map[string]bool{},
-		engTargets: map[TargetPlatform]bool{
-			TargetWindows: true,
-			TargetMacOS:   true,
-			TargetLinux:   false,
-			TargetWeb:     true,
-			TargetAndroid: true,
-			TargetIOS:     false,
-		},
-		cachePresent:  true,
-		kilnScenePath: "examples/pelican/pelican.scene.yaml",
-		kilnNodes:     defaultKilnNodes(),
-		kilnMaterials: defaultKilnMaterials(),
-		kilnOutputs:   defaultKilnOutputs(),
-		kilnSel:       "scene",
-		kilnShading:   "lit",
-		kilnCamera:    "scene",
-		kilnAzimuth:   60,
-		kilnFrame:     7,
-		kilnMatSel:    "feather",
-		demos:         defaultDemos(),
-		demoCat:       "全部",
-		templates:     templates,
-		appTemplates:  DefaultAppTemplates(),
-		tplCat:        "all",
-		docs:          defaultDocArticles(),
-		docVer:        "NSGo v0.5.0（默认引擎）",
-		curDocID:      "快速开始",
-		docTOCSec:     "s1",
-		games:         defaultLibraryGames(),
-		libTab:        "all",
-		openGameTitle: "Starburst",
-		profileTab:    "works",
-		profileDraft:  cfg.ProfileName,
-		activity:      defaultActivity(),
-		setSection:    "general",
-		updStatus:     "idle",
-		logs: []LogEntry{
-			{Text: "18:41:52  $ go tool nsgo build -target windows_x64   (game-sandial)", Level: LogInfo},
-			{Text: "18:42:31  打包 resources/ 共 214 个文件", Level: LogInfo},
-			{Text: "18:42:40  沙晷 › Windows 构建成功  dist/windows_x64/Sandial.exe", Level: LogSuccess},
-			{Text: "昨天 21:15  余烬守望 › macOS 构建失败：go.mod 要求 nsgo v0.3.4，默认引擎是 v0.5.0", Level: LogError},
-		},
-		pluginsByID:    map[string]*registeredPlugin{},
-		catalogPlugins: defaultCatalogPlugins(),
-		pluginsTab:     "installed",
+		engTargets:      initTargets,
+		engineUsedBytes: initUsedBytes,
+		cacheBytes:      initCacheBytes,
+		cachePresent:    initCachePresent,
+		kilnScenePath:   "examples/pelican/pelican.scene.yaml",
+		kilnNodes:       defaultKilnNodes(),
+		kilnMaterials:   defaultKilnMaterials(),
+		kilnOutputs:     defaultKilnOutputs(),
+		kilnSel:         "scene",
+		kilnShading:     "lit",
+		kilnCamera:      "scene",
+		kilnAzimuth:     60,
+		kilnFrame:       7,
+		kilnMatSel:      "feather",
+		demos:           defaultDemos(),
+		demoCat:         "全部",
+		templates:       templates,
+		appTemplates:    DefaultAppTemplates(),
+		tplCat:          "all",
+		docs:            defaultDocArticles(),
+		docVer:          "NSGo " + cfg.DefaultEngine,
+		curDocID:        "快速开始",
+		docTOCSec:       "s1",
+		games:           defaultLibraryGames(),
+		libTab:          "all",
+		openGameTitle:   "Starburst",
+		profileTab:      "works",
+		profileDraft:    cfg.ProfileName,
+		activity:        defaultActivity(),
+		setSection:      "general",
+		updStatus:       "idle",
+		logs:            initLogs,
+		pluginsByID:     map[string]*registeredPlugin{},
+		catalogPlugins:  defaultCatalogPlugins(),
+		pluginsTab:      "installed",
+	}
+
+	for _, e := range l.engines {
+		if e.IsLocal {
+			l.localAdded = true
+			break
+		}
 	}
 
 	if opts.PluginsDir != "" {
 		l.cfg.PluginsDir = opts.PluginsDir
 	}
 
-	// Merge any saved projects from launcher.yaml that are not already in the seeded list.
+	// Merge saved projects from launcher.yaml, refreshing live metadata when the folder exists on disk.
 	if len(cfg.Projects) > 0 {
+		pinnedSet := map[string]bool{}
+		for _, pid := range cfg.PinnedProjects {
+			pinnedSet[pid] = true
+		}
 		for _, sp := range cfg.Projects {
-			if l.findProjectLocked(sp.ID) == nil {
-				tgts := make([]TargetBuildState, 0, len(sp.Targets))
-				for _, t := range sp.Targets {
+			if l.findProjectLocked(sp.ID) != nil {
+				continue
+			}
+			kind := sp.Kind.Effective()
+			appID := sp.AppID
+			eng := sp.Engine
+			sdk := sp.SDK
+			ver := sp.Version
+			devTgt := sp.DevTarget
+			if insp, err := InspectProjectDir(sp.Path); err == nil {
+				kind = insp.Kind.Effective()
+				if insp.AppID != "" {
+					appID = insp.AppID
+				}
+				if insp.EngineVer != "" {
+					eng = insp.EngineVer
+				}
+				if insp.SDKVer != "" {
+					sdk = insp.SDKVer
+				}
+				if insp.Version != "" {
+					ver = insp.Version
+				}
+				if devTgt == "" {
+					devTgt = insp.DevTarget
+				}
+			}
+			tgts := make([]TargetBuildState, 0, len(sp.Targets))
+			for _, t := range sp.Targets {
+				tgts = append(tgts, TargetBuildState{Target: t, Status: BuildNone, Detail: "还没有构建过"})
+			}
+			if len(tgts) == 0 {
+				tgts = []TargetBuildState{{Target: TargetMacOS, Status: BuildNone, Detail: "还没有构建过"}, {Target: TargetWeb, Status: BuildNone, Detail: "还没有构建过"}}
+			}
+			l.projects = append(l.projects, Project{
+				ID:          sp.ID,
+				Kind:        kind,
+				AppID:       appID,
+				Name:        sp.Name,
+				Repo:        sp.Repo,
+				Path:        sp.Path,
+				Engine:      eng,
+				SDK:         sdk,
+				Version:     ver,
+				DevTarget:   devTgt,
+				Pinned:      pinnedSet[sp.ID],
+				UpgradeKind: "none",
+				BuildStatus: BuildNone,
+				BuildText:   "尚未构建",
+				BuildWhen:   "已保存",
+				AccentColor: 0x3B82F6,
+				Targets:     tgts,
+			})
+		}
+	}
+
+	// In real (non-seeded) mode, if RepoDir itself is an NSGo game or app project, register it automatically.
+	if !opts.SeedDefaults && opts.RepoDir != "" {
+		if insp, err := InspectProjectDir(opts.RepoDir); err == nil && (insp.HasGameYAML || insp.HasNSGoYAML) {
+			short := shortenHome(insp.Dir)
+			exists := false
+			for _, p := range l.projects {
+				if p.Path == short || expandHome(p.Path) == insp.Dir {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				tgts := make([]TargetBuildState, 0, len(insp.Targets))
+				for _, t := range insp.Targets {
 					tgts = append(tgts, TargetBuildState{Target: t, Status: BuildNone, Detail: "还没有构建过"})
 				}
-				if len(tgts) == 0 {
-					tgts = []TargetBuildState{{Target: TargetWeb, Status: BuildNone, Detail: "还没有构建过"}}
+				id := strings.ToLower(strings.ReplaceAll(insp.Name, " ", "-"))
+				if id == "" {
+					id = filepath.Base(insp.Dir)
 				}
 				l.projects = append(l.projects, Project{
-					ID:          sp.ID,
-					Kind:        sp.Kind.Effective(),
-					AppID:       sp.AppID,
-					Name:        sp.Name,
-					Repo:        sp.Repo,
-					Path:        sp.Path,
-					Engine:      sp.Engine,
-					SDK:         sp.SDK,
-					Version:     sp.Version,
-					DevTarget:   sp.DevTarget,
+					ID:          id,
+					Kind:        insp.Kind.Effective(),
+					AppID:       insp.AppID,
+					Name:        insp.Name,
+					Repo:        filepath.Base(insp.Dir),
+					Path:        short,
+					Engine:      insp.EngineVer,
+					SDK:         insp.SDKVer,
+					Version:     insp.Version,
+					DevTarget:   insp.DevTarget,
 					UpgradeKind: "none",
 					BuildStatus: BuildNone,
 					BuildText:   "尚未构建",
-					BuildWhen:   "已保存",
+					BuildWhen:   "当前目录",
 					AccentColor: 0x3B82F6,
 					Targets:     tgts,
 				})
 			}
 		}
 	}
+
+	if l.openProjID == "" && len(l.projects) > 0 {
+		l.openProjID = l.projects[0].ID
+		l.pubProjID = l.projects[0].ID
+		l.pubVer = l.projects[0].Version
+	}
+
 	// Apply persisted favorites.
 	if len(cfg.FavoriteGames) > 0 {
 		favSet := map[string]bool{}
@@ -388,7 +590,37 @@ func New(opts Options) *Launcher {
 	} else if cfg.PluginsDir != "" {
 		_ = l.DiscoverPlugins(cfg.PluginsDir)
 	}
+
+	// In real async desktop mode, fetch upstream available releases in the background without blocking startup.
+	if !opts.SeedDefaults && opts.AsyncHooks && l.hooks.FetchReleases != nil {
+		l.RefreshReleases()
+	}
 	return l
+}
+
+// Close terminates any background child processes (editors, nsgo dev, demos) started by this launcher.
+func (l *Launcher) Close() {
+	if l.procs != nil {
+		l.procs.StopAll()
+	}
+}
+
+// SetAsyncHooks toggles whether long-running CLI hooks execute on background goroutines.
+func (l *Launcher) SetAsyncHooks(async bool) {
+	l.mu.Lock()
+	l.asyncHooks = async
+	l.mu.Unlock()
+}
+
+func (l *Launcher) runAsync(fn func()) {
+	l.mu.Lock()
+	async := l.asyncHooks
+	l.mu.Unlock()
+	if async {
+		go fn()
+		return
+	}
+	fn()
 }
 
 func mergeDefaultConfig(in *Config) *Config {
@@ -580,6 +812,7 @@ func (l *Launcher) Navigate(v View) {
 	l.showUserMenu = false
 	l.showNew = false
 	l.showImport = false
+	l.showAddLocalEngine = false
 	l.showInstallPlugin = false
 	l.showCmd = false
 	l.showPublish = false
@@ -619,10 +852,11 @@ func (l *Launcher) LeaveSettings() {
 // CloseOverlays dismisses any open modal, popover, or command palette (e.g. on Escape).
 func (l *Launcher) CloseOverlays() bool {
 	l.mu.Lock()
-	changed := l.showCmd || l.showNew || l.showImport || l.showInstallPlugin || l.showPublish || l.showNotif || l.showUserMenu || l.showDl || l.kInitOpen
+	changed := l.showCmd || l.showNew || l.showImport || l.showAddLocalEngine || l.showInstallPlugin || l.showPublish || l.showNotif || l.showUserMenu || l.showDl || l.kInitOpen
 	l.showCmd = false
 	l.showNew = false
 	l.showImport = false
+	l.showAddLocalEngine = false
 	l.showInstallPlugin = false
 	l.showPublish = false
 	l.showNotif = false
@@ -745,7 +979,8 @@ func (l *Launcher) SelectedProject() Project {
 	return Project{}
 }
 
-// OpenProjectInEditor opens the project in the NSGo Game Editor.
+// OpenProjectInEditor opens the project in the NSGo Game Scene Editor.
+// When the editor process exits, EditorOpened automatically resets to false.
 func (l *Launcher) OpenProjectInEditor(id string) {
 	l.mu.Lock()
 	p := l.findProjectLocked(id)
@@ -754,21 +989,84 @@ func (l *Launcher) OpenProjectInEditor(id string) {
 		return
 	}
 	was := p.EditorOpened
-	p.EditorOpened = true
 	name := p.Name
 	dir := p.Path
 	openFn := l.hooks.OpenEditor
 	if was {
-		l.toast = name + " 的编辑器窗口已在前台"
-	} else {
-		l.toast = "已用 NSGo Game 编辑器打开 " + name
+		l.toast = name + l.trLocked(" 的编辑器窗口已在运行", " editor is already running")
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
 	}
+	l.logs = append(l.logs, LogEntry{
+		Text:  fmt.Sprintf("%s  $ game editor %s", l.nowHM(), dir),
+		Level: LogInfo,
+	})
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
-	if !was && openFn != nil {
-		_ = openFn(dir)
+
+	if openFn != nil {
+		onExit := func(exitErr error) {
+			l.mu.Lock()
+			if pr := l.findProjectLocked(id); pr != nil {
+				pr.EditorOpened = false
+			}
+			if exitErr != nil {
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s  [editor] %s exited: %v", l.nowHM(), name, exitErr),
+					Level: LogError,
+				})
+				l.toast = fmt.Sprintf("%s %s: %v", name, l.trLocked("编辑器异常退出", "editor exited"), exitErr)
+			} else {
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s  [editor] %s closed", l.nowHM(), name),
+					Level: LogInfo,
+				})
+			}
+			s := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(s)
+		}
+		if err := openFn(id, dir, l.AppendLog, onExit); err != nil {
+			l.mu.Lock()
+			l.showLog = true
+			l.logs = append(l.logs, LogEntry{
+				Text:  fmt.Sprintf("%s  [editor] failed to launch %s: %v", l.nowHM(), name, err),
+				Level: LogError,
+			})
+			l.toast = fmt.Sprintf("%s %s：%v", l.trLocked("打开编辑器失败", "Failed to open editor"), name, err)
+			s := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(s)
+			return
+		}
 	}
+
+	l.mu.Lock()
+	if pr := l.findProjectLocked(id); pr != nil {
+		pr.EditorOpened = true
+	}
+	l.toast = l.trLocked("已用 NSGo Game 编辑器打开 ", "Opened in NSGo Game Editor: ") + name
+	subs = l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// StopProjectEditor terminates a running editor subprocess started by this launcher.
+func (l *Launcher) StopProjectEditor(id string) {
+	l.mu.Lock()
+	stopFn := l.hooks.StopProcess
+	if pr := l.findProjectLocked(id); pr != nil {
+		pr.EditorOpened = false
+	}
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	if stopFn != nil {
+		_ = stopFn("editor:" + id)
+	}
+	l.notify(subs)
 }
 
 // WorkspaceFilter returns the active Workspace filter ("all", "game", or "app").
@@ -829,28 +1127,73 @@ func (l *Launcher) ToggleAppDev(id string) {
 	}
 	name := p.Name
 	dir := p.Path
+	repo := p.Repo
 	wasRunning := p.DevRunning
-	p.DevRunning = !wasRunning
 	devFn := l.hooks.RunAppDev
+	stopFn := l.hooks.StopProcess
 	if wasRunning {
+		p.DevRunning = false
 		l.toast = name + l.trLocked(" 开发预览已停止", " dev preview stopped")
 		l.logs = append(l.logs, LogEntry{
 			Text:  fmt.Sprintf("%s  [nsgo dev] stopped %s", l.nowHM(), name),
 			Level: LogInfo,
 		})
-	} else {
-		l.toast = fmt.Sprintf("%s %s (%s)", l.trLocked("正在运行", "Running"), name, target)
-		l.logs = append(l.logs, LogEntry{
-			Text:  fmt.Sprintf("%s  $ go tool nsgo dev -target %s   (%s)", l.nowHM(), target, p.Repo),
-			Level: LogSuccess,
-		})
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		if stopFn != nil {
+			_ = stopFn("dev:" + id)
+		}
+		l.notify(subs)
+		return
 	}
+	l.logs = append(l.logs, LogEntry{
+		Text:  fmt.Sprintf("%s  $ go tool nsgo dev -target %s   (%s)", l.nowHM(), target, repo),
+		Level: LogInfo,
+	})
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
-	if !wasRunning && devFn != nil {
-		_ = devFn(dir, target, l.AppendLog)
+
+	if devFn != nil {
+		onExit := func(exitErr error) {
+			l.mu.Lock()
+			if pr := l.findProjectLocked(id); pr != nil {
+				pr.DevRunning = false
+			}
+			if exitErr != nil {
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s  [nsgo dev] %s exited: %v", l.nowHM(), name, exitErr),
+					Level: LogError,
+				})
+				l.toast = fmt.Sprintf("%s %s: %v", name, l.trLocked("运行退出", "dev exited"), exitErr)
+			}
+			s := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(s)
+		}
+		if err := devFn(id, dir, target, l.AppendLog, onExit); err != nil {
+			l.mu.Lock()
+			l.showLog = true
+			l.logs = append(l.logs, LogEntry{
+				Text:  fmt.Sprintf("%s  [nsgo dev] failed to start %s: %v", l.nowHM(), name, err),
+				Level: LogError,
+			})
+			l.toast = fmt.Sprintf("%s %s：%v", l.trLocked("启动失败", "Failed to start"), name, err)
+			s := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(s)
+			return
+		}
 	}
+
+	l.mu.Lock()
+	if pr := l.findProjectLocked(id); pr != nil {
+		pr.DevRunning = true
+	}
+	l.toast = fmt.Sprintf("%s %s (%s)", l.trLocked("正在运行", "Running"), name, target)
+	subs = l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
 }
 
 // RunAppCheck runs `go tool nsgo check` for an NSGo App project and streams output to the log drawer.
@@ -873,15 +1216,18 @@ func (l *Launcher) RunAppCheck(id string) {
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
-	if checkFn != nil {
-		if err := checkFn(dir, l.AppendLog); err != nil {
-			l.AppendLog(LogError, fmt.Sprintf("%s: nsgo check failed: %v", name, err))
-			l.Flash(name + l.tr("：nsgo check 发现问题，请查看日志", ": nsgo check failed; see logs"))
-			return
+
+	l.runAsync(func() {
+		if checkFn != nil {
+			if err := checkFn(dir, l.AppendLog); err != nil {
+				l.AppendLog(LogError, fmt.Sprintf("%s: nsgo check failed: %v", name, err))
+				l.Flash(name + l.tr("：nsgo check 发现问题，请查看日志", ": nsgo check failed; see logs"))
+				return
+			}
 		}
-	}
-	l.AppendLog(LogSuccess, fmt.Sprintf("%s: nsgo check ok", name))
-	l.Flash(name + l.tr("：nsgo check 通过", ": nsgo check passed"))
+		l.AppendLog(LogSuccess, fmt.Sprintf("%s: nsgo check ok", name))
+		l.Flash(name + l.tr("：nsgo check 通过", ": nsgo check passed"))
+	})
 }
 
 // SetProjectDevTarget updates the preferred `nsgo dev -target` for an NSGo App project.
@@ -903,7 +1249,7 @@ func (l *Launcher) SetProjectDevTarget(id, target string) {
 	l.notify(subs)
 }
 
-// SwitchProjectEngine locks project id to engineVersion when compatible.
+// SwitchProjectEngine locks project id to engineVersion when compatible, updating go.mod via Hooks.SwitchEngine.
 func (l *Launcher) SwitchProjectEngine(projectID, engineVersion string) {
 	l.mu.Lock()
 	p := l.findProjectLocked(projectID)
@@ -919,28 +1265,75 @@ func (l *Launcher) SwitchProjectEngine(projectID, engineVersion string) {
 		l.notify(subs)
 		return
 	}
-	oldVer := p.Engine
-	p.Engine = engineVersion
-	p.UpgradeKind = "switched"
-	p.UpgradeNote = "刚从 " + oldVer + " 切换"
-	if compat == CompatRisk2 || compat == CompatRisk4 {
-		n := "4"
-		if compat == CompatRisk2 {
-			n = "2"
+	targetEng := EngineInstall{Version: engineVersion}
+	for _, e := range l.engines {
+		if e.Version == engineVersion || e.ID == engineVersion {
+			targetEng = e
+			break
 		}
-		l.toast = fmt.Sprintf("%s 已锁定 NSGo %s，有 %s 处 API 需要改，已写进构建日志", p.Name, engineVersion, n)
-		l.logs = append(l.logs, LogEntry{
-			Text:  fmt.Sprintf("%s     %s 切换到 NSGo %s：检测到 %s 处需要迁移的 API", l.nowHM(), p.Name, engineVersion, n),
-			Level: LogAccent,
-		})
-	} else {
-		l.toast = fmt.Sprintf("%s 已锁定 NSGo %s", p.Name, engineVersion)
 	}
-	l.persistLocked()
+	oldVer := p.Engine
+	dir := p.Path
+	name := p.Name
+	switchFn := l.hooks.SwitchEngine
+	if switchFn != nil {
+		l.showLog = true
+		l.logs = append(l.logs, LogEntry{
+			Text:  fmt.Sprintf("%s  %s -> NSGo %s", l.nowHM(), name, targetEng.Version),
+			Level: LogInfo,
+		})
+	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
-	l.emitEvent(Event{Kind: EventEngineSwitched, ProjectID: projectID, Engine: engineVersion})
+
+	l.runAsync(func() {
+		if switchFn != nil {
+			if err := switchFn(dir, targetEng, l.AppendLog); err != nil {
+				l.mu.Lock()
+				l.showLog = true
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s  %s 切换引擎失败：%v", l.nowHM(), name, err),
+					Level: LogError,
+				})
+				l.toast = fmt.Sprintf("%s 切换 NSGo %s 失败：%v", name, targetEng.Version, err)
+				s := l.bumpLocked()
+				l.mu.Unlock()
+				l.notify(s)
+				return
+			}
+		}
+
+		l.mu.Lock()
+		pr := l.findProjectLocked(projectID)
+		if pr != nil {
+			pr.Engine = targetEng.Version
+			pr.UpgradeKind = "switched"
+			pr.UpgradeNote = "刚从 " + oldVer + " 切换"
+			if compat == CompatRisk2 || compat == CompatRisk4 {
+				n := "4"
+				if compat == CompatRisk2 {
+					n = "2"
+				}
+				l.toast = fmt.Sprintf("%s 已锁定 NSGo %s，有 %s 处 API 需要改，已写进构建日志", pr.Name, targetEng.Version, n)
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s     %s 切换到 NSGo %s：检测到 %s 处需要迁移的 API", l.nowHM(), pr.Name, targetEng.Version, n),
+					Level: LogAccent,
+				})
+			} else {
+				l.toast = fmt.Sprintf("%s 已锁定 NSGo %s", pr.Name, targetEng.Version)
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s     %s 已切换到 NSGo %s", l.nowHM(), pr.Name, targetEng.Version),
+					Level: LogSuccess,
+				})
+			}
+		}
+		l.persistLocked()
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+		l.emitEvent(Event{Kind: EventEngineSwitched, ProjectID: projectID, Engine: targetEng.Version})
+	})
 }
 
 func (l *Launcher) projectCompatLocked(p *Project, engineVersion string) CompatLevel {
@@ -966,9 +1359,7 @@ func (l *Launcher) ProjectCompat(projectID, engineVersion string) CompatLevel {
 	return l.projectCompatLocked(p, engineVersion)
 }
 
-// StartBuild builds target of projectID, streaming output into the build log drawer.
-// When Hooks.BuildProject is configured and the project directory exists on disk,
-// it runs the real command; otherwise it completes a deterministic simulated build.
+// StartBuild builds target of projectID via Hooks.BuildProject, streaming output into the build log drawer.
 func (l *Launcher) StartBuild(projectID string, target TargetPlatform) {
 	l.mu.Lock()
 	if l.buildingProj != "" {
@@ -1017,80 +1408,79 @@ func (l *Launcher) StartBuild(projectID string, target TargetPlatform) {
 	l.mu.Unlock()
 	l.notify(subs)
 
-	// Try real build if directory exists on disk; otherwise record immediate completion for seeded demo entries.
-	ok := true
-	errMsg := ""
-	if buildFn != nil {
-		if _, err := InspectProjectDir(req.ProjectDir); err == nil {
+	l.runAsync(func() {
+		ok := true
+		errMsg := ""
+		if buildFn != nil {
 			if err := buildFn(req, l.AppendLog); err != nil {
 				ok = false
 				errMsg = err.Error()
 			}
 		}
-	}
 
-	l.mu.Lock()
-	finishAt := l.nowHM()
-	l.buildingProj = ""
-	l.buildingTgt = ""
-	l.buildPct = 0
-	p = l.findProjectLocked(projectID)
-	if p != nil {
-		rec := BuildRecord{
-			ProjectID: p.ID,
-			Project:   p.Name,
-			Repo:      p.Repo,
-			Target:    target,
-			OK:        ok,
-			At:        "今天 " + finishAt,
-			Message:   errMsg,
-		}
-		p.History = append([]BuildRecord{rec}, p.History...)
-		l.buildHistory = append([]BuildRecord{rec}, l.buildHistory...)
-		if ok {
-			p.BuildStatus = BuildOK
-			p.BuildText = PlatformName(target) + " · 构建成功"
-			p.BuildWhen = "刚刚 · " + finishAt
-			l.logs = append(l.logs, LogEntry{
-				Text:  fmt.Sprintf("%s     %s › %s 构建成功", finishAt, p.Name, PlatformName(target)),
-				Level: LogSuccess,
-			})
-			l.toast = p.Name + " › " + PlatformName(target) + " 构建成功"
-		} else {
-			p.BuildStatus = BuildFailed
-			p.BuildText = PlatformName(target) + " · 构建失败"
-			p.BuildWhen = "刚刚 · 查看日志"
-			l.logs = append(l.logs, LogEntry{
-				Text:  fmt.Sprintf("%s     %s › %s 构建失败：%s", finishAt, p.Name, PlatformName(target), errMsg),
-				Level: LogError,
-			})
-			l.toast = p.Name + " › " + PlatformName(target) + " 构建失败"
-		}
-		foundTgt := false
-		for i := range p.Targets {
-			if p.Targets[i].Target == target {
-				if ok {
-					p.Targets[i].Status = BuildOK
-					p.Targets[i].Detail = "今天 " + finishAt
-				} else {
-					p.Targets[i].Status = BuildFailed
-					p.Targets[i].Detail = "今天 " + finishAt + " · " + errMsg
+		l.mu.Lock()
+		finishAt := l.nowHM()
+		l.buildingProj = ""
+		l.buildingTgt = ""
+		l.buildPct = 0
+		pr := l.findProjectLocked(projectID)
+		if pr != nil {
+			rec := BuildRecord{
+				ProjectID: pr.ID,
+				Project:   pr.Name,
+				Repo:      pr.Repo,
+				Target:    target,
+				OK:        ok,
+				At:        "今天 " + finishAt,
+				Message:   errMsg,
+			}
+			pr.History = append([]BuildRecord{rec}, pr.History...)
+			l.buildHistory = append([]BuildRecord{rec}, l.buildHistory...)
+			if ok {
+				pr.BuildStatus = BuildOK
+				pr.BuildText = PlatformName(target) + " · 构建成功"
+				pr.BuildWhen = "刚刚 · " + finishAt
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s     %s › %s 构建成功", finishAt, pr.Name, PlatformName(target)),
+					Level: LogSuccess,
+				})
+				l.toast = pr.Name + " › " + PlatformName(target) + " 构建成功"
+			} else {
+				pr.BuildStatus = BuildFailed
+				pr.BuildText = PlatformName(target) + " · 构建失败"
+				pr.BuildWhen = "刚刚 · 查看日志"
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s     %s › %s 构建失败：%s", finishAt, pr.Name, PlatformName(target), errMsg),
+					Level: LogError,
+				})
+				l.toast = pr.Name + " › " + PlatformName(target) + " 构建失败"
+			}
+			foundTgt := false
+			for i := range pr.Targets {
+				if pr.Targets[i].Target == target {
+					if ok {
+						pr.Targets[i].Status = BuildOK
+						pr.Targets[i].Detail = "今天 " + finishAt
+					} else {
+						pr.Targets[i].Status = BuildFailed
+						pr.Targets[i].Detail = "今天 " + finishAt + " · " + errMsg
+					}
+					foundTgt = true
+					break
 				}
-				foundTgt = true
-				break
+			}
+			if !foundTgt {
+				st := BuildOK
+				if !ok {
+					st = BuildFailed
+				}
+				pr.Targets = append(pr.Targets, TargetBuildState{Target: target, Status: st, Detail: "今天 " + finishAt})
 			}
 		}
-		if !foundTgt {
-			st := BuildOK
-			if !ok {
-				st = BuildFailed
-			}
-			p.Targets = append(p.Targets, TargetBuildState{Target: target, Status: st, Detail: "今天 " + finishAt})
-		}
-	}
-	subs = l.bumpLocked()
-	l.mu.Unlock()
-	l.notify(subs)
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+	})
 }
 
 // AppendLog appends one line to the build log drawer.
@@ -1145,7 +1535,10 @@ func (l *Launcher) LastBuildSummary() (string, LogLevel) {
 		}
 		return fmt.Sprintf("上次构建：%s · %s 失败 · %s", h.Project, PlatformName(h.Target), h.At), LogError
 	}
-	return "上次构建：沙晷 · Windows 成功", LogInfo
+	if l.seeded {
+		return "上次构建：沙晷 · Windows 成功", LogInfo
+	}
+	return l.trLocked("暂无构建记录", "No builds yet"), LogInfo
 }
 
 // RunDoctor executes `go tool nsgo doctor` and opens the build log drawer.
@@ -1159,13 +1552,15 @@ func (l *Launcher) RunDoctor() {
 	l.mu.Unlock()
 	l.notify(subs)
 
-	if docFn != nil {
-		if err := docFn(l.AppendLog); err != nil {
-			l.AppendLog(LogError, "doctor: "+err.Error())
-		} else {
-			l.AppendLog(LogSuccess, "nsgo doctor 检查完成")
+	l.runAsync(func() {
+		if docFn != nil {
+			if err := docFn(l.AppendLog); err != nil {
+				l.AppendLog(LogError, "doctor: "+err.Error())
+			} else {
+				l.AppendLog(LogSuccess, "nsgo doctor 检查完成")
+			}
 		}
-	}
+	})
 }
 
 // --- New Project Modal ---
@@ -1577,8 +1972,8 @@ func (l *Launcher) SetImportPath(path string) {
 	if err == nil {
 		l.importInspection = insp
 		l.importErr = ""
-	} else if strings.Contains(path, "examples/caverun") {
-		// Prototype default preview when the sample path isn't checked out at ~/code.
+	} else if l.seeded && strings.Contains(path, "examples/caverun") {
+		// Seeded test preview when the sample path isn't checked out at ~/code.
 		l.importInspection = &ProjectInspection{
 			Dir:         path,
 			Name:        "Cave Run",
@@ -1722,7 +2117,7 @@ func (l *Launcher) SetPublishNotes(notes string) {
 	l.notify(subs)
 }
 
-// ConfirmPublish publishes the project to the local Game Library and navigates there.
+// ConfirmPublish builds release artifacts via Hooks.PublishProject and registers the build in the local Game Library.
 func (l *Launcher) ConfirmPublish() {
 	l.mu.Lock()
 	p := l.findProjectLocked(l.pubProjID)
@@ -1733,44 +2128,99 @@ func (l *Launcher) ConfirmPublish() {
 		l.mu.Unlock()
 		return
 	}
+	ver := p.Version
 	if strings.TrimSpace(l.pubVer) != "" {
-		p.Version = strings.TrimSpace(l.pubVer)
+		ver = strings.TrimSpace(l.pubVer)
 	}
-	found := false
-	for i := range l.games {
-		if l.games[i].Title == p.Name {
-			l.games[i].State = GameInstalled
-			l.games[i].Version = p.Version
-			l.games[i].Mine = true
-			found = true
-			break
-		}
+	req := PublishRequest{
+		ProjectID:   p.ID,
+		ProjectName: p.Name,
+		ProjectDir:  p.Path,
+		Kind:        p.Kind.Effective(),
+		Version:     ver,
+		Destination: "local",
+		Notes:       l.pubNotes,
 	}
-	if !found {
-		l.games = append([]LibraryGame{{
-			ID:          p.ID,
-			Title:       p.Name,
-			Description: "已发布到本地游戏库的项目。",
-			Developer:   l.cfg.ProfileName,
-			Repo:        p.Repo,
-			Engine:      "NSGo " + p.Engine,
-			Platforms:   "Web · Windows · macOS",
-			Version:     p.Version,
-			Mine:        true,
-			State:       GameInstalled,
-			AccentColor: p.AccentColor,
-		}}, l.games...)
-	}
+	pubFn := l.hooks.PublishProject
 	l.showPublish = false
-	l.view = ViewLibrary
-	l.libTab = "mine"
-	l.openGameTitle = ""
-	l.justPublished = p.Name
-	l.toast = p.Name + " 已发布到本地游戏库"
-	l.persistLocked()
+	if pubFn != nil {
+		l.showLog = true
+		cmdTxt := "game release " + p.Path
+		if req.Kind == ProjectKindApp {
+			cmdTxt = "go tool nsgo build"
+		}
+		l.logs = append(l.logs, LogEntry{
+			Text:  fmt.Sprintf("%s  $ %s   (%s v%s)", l.nowHM(), cmdTxt, p.Name, ver),
+			Level: LogInfo,
+		})
+	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+
+	l.runAsync(func() {
+		if pubFn != nil {
+			if err := pubFn(req, l.AppendLog); err != nil {
+				l.mu.Lock()
+				l.showLog = true
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s  %s 发布构建失败：%v", l.nowHM(), req.ProjectName, err),
+					Level: LogError,
+				})
+				l.toast = fmt.Sprintf("%s 发布失败：%v", req.ProjectName, err)
+				s := l.bumpLocked()
+				l.mu.Unlock()
+				l.notify(s)
+				return
+			}
+		}
+
+		l.mu.Lock()
+		pr := l.findProjectLocked(req.ProjectID)
+		if pr == nil {
+			l.mu.Unlock()
+			return
+		}
+		pr.Version = req.Version
+		found := false
+		for i := range l.games {
+			if l.games[i].Title == pr.Name {
+				l.games[i].State = GameInstalled
+				l.games[i].Version = pr.Version
+				l.games[i].Mine = true
+				found = true
+				break
+			}
+		}
+		if !found {
+			l.games = append([]LibraryGame{{
+				ID:          pr.ID,
+				Title:       pr.Name,
+				Description: "已发布到本地游戏库的项目。",
+				Developer:   l.cfg.ProfileName,
+				Repo:        pr.Repo,
+				Engine:      "NSGo " + pr.Engine,
+				Platforms:   "Web · Windows · macOS",
+				Version:     pr.Version,
+				Mine:        true,
+				State:       GameInstalled,
+				AccentColor: pr.AccentColor,
+			}}, l.games...)
+		}
+		l.view = ViewLibrary
+		l.libTab = "mine"
+		l.openGameTitle = ""
+		l.justPublished = pr.Name
+		l.logs = append(l.logs, LogEntry{
+			Text:  fmt.Sprintf("%s  %s v%s 发布完成", l.nowHM(), pr.Name, pr.Version),
+			Level: LogSuccess,
+		})
+		l.toast = pr.Name + " 已发布到本地游戏库"
+		l.persistLocked()
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+	})
 }
 
 // --- Engines View ---
@@ -1876,10 +2326,46 @@ func (l *Launcher) RemoveEngine(engineID string) {
 		return
 	}
 	l.confirmRemoveID = ""
-	l.engines = slices.Delete(l.engines, idx, idx+1)
+	removeFn := l.hooks.RemoveEngine
+	l.mu.Unlock()
+
+	if removeFn != nil {
+		if err := removeFn(eng); err != nil {
+			l.mu.Lock()
+			l.showLog = true
+			l.logs = append(l.logs, LogEntry{
+				Text:  fmt.Sprintf("%s  卸载 NSGo %s 失败：%v", l.nowHM(), eng.Version, err),
+				Level: LogError,
+			})
+			l.toast = fmt.Sprintf("卸载 NSGo %s 失败：%v", eng.Version, err)
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return
+		}
+	}
+
+	l.mu.Lock()
+	for i, e := range l.engines {
+		if e.ID == engineID {
+			l.engines = slices.Delete(l.engines, i, i+1)
+			break
+		}
+	}
 	if eng.IsLocal {
-		l.localAdded = false
+		l.cfg.LocalEngines = slices.DeleteFunc(l.cfg.LocalEngines, func(p string) bool {
+			return p == eng.Path || expandHome(p) == expandHome(eng.Path)
+		})
+		hasLocal := false
+		for _, e := range l.engines {
+			if e.IsLocal {
+				hasLocal = true
+				break
+			}
+		}
+		l.localAdded = hasLocal
 		l.toast = "已移除本地源码引擎 " + eng.Version
+		l.persistLocked()
 	} else {
 		l.toast = "已卸载 NSGo " + eng.Version
 	}
@@ -1895,28 +2381,244 @@ func (l *Launcher) ConfirmingRemoveEngineID() string {
 	return l.confirmRemoveID
 }
 
-// AddLocalEngine registers a local NSGo source checkout build.
+// RefreshEngines rescans local Go module caches, engineDir, local source checkouts, and host build targets.
+func (l *Launcher) RefreshEngines() {
+	l.mu.Lock()
+	discFn := l.hooks.DiscoverEngines
+	engDir := l.cfg.EngineDir
+	locals := slices.Clone(l.cfg.LocalEngines)
+	l.mu.Unlock()
+	if discFn == nil {
+		return
+	}
+	l.runAsync(func() {
+		disc, err := discFn(engDir, locals)
+		l.mu.Lock()
+		if err != nil {
+			l.toast = l.trLocked("扫描本机引擎失败：", "Failed to scan local engines: ") + err.Error()
+		} else {
+			l.engines = disc.Engines
+			if len(disc.Targets) > 0 {
+				l.engTargets = disc.Targets
+			}
+			l.engineUsedBytes = disc.UsedBytes
+			l.cacheBytes = disc.CacheBytes
+			l.cachePresent = disc.CacheBytes > 0
+			hasLocal := false
+			for _, e := range l.engines {
+				if e.IsLocal {
+					hasLocal = true
+					break
+				}
+			}
+			l.localAdded = hasLocal
+			l.toast = fmt.Sprintf(l.trLocked("已扫描到 %d 个本机 NSGo 版本", "Discovered %d local NSGo versions"), len(l.engines))
+		}
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+	})
+}
+
+// RefreshReleases queries available NSGo and NSGo Game versions from the Go module proxy via Hooks.FetchReleases.
+func (l *Launcher) RefreshReleases() {
+	l.mu.Lock()
+	fetchFn := l.hooks.FetchReleases
+	if fetchFn == nil || l.releasesLoading {
+		l.mu.Unlock()
+		return
+	}
+	l.releasesLoading = true
+	l.releasesErr = ""
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	l.runAsync(func() {
+		avail, err := fetchFn()
+		l.mu.Lock()
+		l.releasesLoading = false
+		if err != nil {
+			l.releasesErr = err.Error()
+		} else {
+			l.releasesErr = ""
+			l.available = avail
+		}
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+	})
+}
+
+// ReleasesLoading reports whether upstream releases are currently being fetched.
+func (l *Launcher) ReleasesLoading() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.releasesLoading
+}
+
+// ReleasesError returns the last error from fetching upstream releases, if any.
+func (l *Launcher) ReleasesError() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.releasesErr
+}
+
+// EngineUsedSizeLabel returns the formatted disk usage of discovered installed NSGo engines.
+func (l *Launcher) EngineUsedSizeLabel() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return formatByteSize(l.engineUsedBytes)
+}
+
+// EngineInstalling reports whether a given release version is currently downloading/installing.
+func (l *Launcher) EngineInstalling(version string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.engInstalling[version]
+}
+
+// OpenAddLocalEngine opens the Add Local Engine modal for choosing a local NSGo source checkout.
+func (l *Launcher) OpenAddLocalEngine() {
+	l.mu.Lock()
+	l.showAddLocalEngine = true
+	l.showNew = false
+	l.showImport = false
+	l.showInstallPlugin = false
+	l.showCmd = false
+	l.showPublish = false
+	path := l.localEnginePath
+	l.mu.Unlock()
+	if path != "" {
+		l.SetLocalEnginePath(path)
+	} else {
+		l.mu.Lock()
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+	}
+}
+
+// CloseAddLocalEngine closes the Add Local Engine modal.
+func (l *Launcher) CloseAddLocalEngine() {
+	l.mu.Lock()
+	l.showAddLocalEngine = false
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// AddLocalEngineModalState returns whether the Add Local Engine modal is open, its path input, inspected engine, and error.
+func (l *Launcher) AddLocalEngineModalState() (bool, string, *EngineInstall, string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.showAddLocalEngine, l.localEnginePath, l.localEngineInsp, l.localEngineErr
+}
+
+// SetLocalEnginePath updates the path in the Add Local Engine modal and inspects go.mod/git metadata live.
+func (l *Launcher) SetLocalEnginePath(path string) {
+	l.mu.Lock()
+	inspectFn := l.hooks.InspectLocalEngine
+	l.localEnginePath = path
+	l.mu.Unlock()
+
+	var insp *EngineInstall
+	errMsg := ""
+	if strings.TrimSpace(path) != "" {
+		if inspectFn != nil {
+			eng, err := inspectFn(path)
+			if err != nil {
+				errMsg = err.Error()
+			} else {
+				insp = &eng
+			}
+		} else {
+			errMsg = "local engine inspection unavailable on this platform"
+		}
+	}
+
+	l.mu.Lock()
+	l.localEngineInsp = insp
+	l.localEngineErr = errMsg
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// ConfirmAddLocalEngine registers the inspected local NSGo checkout and persists it in launcher.yaml.
+func (l *Launcher) ConfirmAddLocalEngine() error {
+	l.mu.Lock()
+	insp := l.localEngineInsp
+	if insp == nil {
+		msg := l.localEngineErr
+		if msg == "" {
+			msg = l.trLocked("请选择有效的 NSGo 本地源码目录（包含 module github.com/nsgo-dev/nsgo 的 go.mod）", "Select a valid local NSGo checkout (go.mod with module github.com/nsgo-dev/nsgo)")
+		}
+		l.toast = msg
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return fmt.Errorf("%s", msg)
+	}
+	eng := *insp
+	for _, existing := range l.engines {
+		if existing.Path == eng.Path {
+			l.showAddLocalEngine = false
+			l.toast = l.trLocked("该本地构建已经添加", "Local build already registered")
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return nil
+		}
+	}
+	l.engines = append(l.engines, eng)
+	l.localAdded = true
+	if !slices.Contains(l.cfg.LocalEngines, eng.Path) {
+		l.cfg.LocalEngines = append(l.cfg.LocalEngines, eng.Path)
+	}
+	l.showAddLocalEngine = false
+	l.toast = fmt.Sprintf("已添加本地构建 %s（%s）", eng.Path, eng.Version)
+	l.persistLocked()
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+	return nil
+}
+
+// AddLocalEnginePath inspects dir via Hooks.InspectLocalEngine and registers it directly.
+func (l *Launcher) AddLocalEnginePath(dir string) error {
+	l.SetLocalEnginePath(dir)
+	return l.ConfirmAddLocalEngine()
+}
+
+// AddLocalEngine registers a local NSGo source checkout build (in seeded mode) or opens the Add Local Engine modal.
 func (l *Launcher) AddLocalEngine() {
 	l.mu.Lock()
-	if l.localAdded {
-		l.toast = "本地构建已经添加"
+	seeded := l.seeded
+	if seeded {
+		if l.localAdded {
+			l.toast = "本地构建已经添加"
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return
+		}
+		l.localAdded = true
+		l.engines = append(l.engines, EngineInstall{
+			ID:      "local",
+			Channel: "Local",
+			Version: "main@93838ce",
+			Path:    "~/code/nsgo",
+			IsLocal: true,
+		})
+		l.toast = "已添加本地构建 ~/code/nsgo（main@93838ce）"
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
 		return
 	}
-	l.localAdded = true
-	l.engines = append(l.engines, EngineInstall{
-		ID:      "local",
-		Channel: "Local",
-		Version: "main@93838ce",
-		Path:    "~/code/nsgo",
-		IsLocal: true,
-	})
-	l.toast = "已添加本地构建 ~/code/nsgo（main@93838ce）"
-	subs := l.bumpLocked()
 	l.mu.Unlock()
-	l.notify(subs)
+	l.OpenAddLocalEngine()
 }
 
 // LocalEngineAdded reports whether a local NSGo source checkout has been added.
@@ -1967,7 +2669,7 @@ func (l *Launcher) IsEngineInstalled(version string) bool {
 	return false
 }
 
-// InstallRelease installs a release from the Available Releases list.
+// InstallRelease downloads and installs a release from the Available Releases list via Hooks.InstallEngine.
 func (l *Launcher) InstallRelease(r AvailableRelease) {
 	l.mu.Lock()
 	key := r.Component + " " + r.Version
@@ -1980,34 +2682,149 @@ func (l *Launcher) InstallRelease(r AvailableRelease) {
 			return
 		}
 	}
-	chName := map[ReleaseChannel]string{
-		ChannelStable:  "Stable",
-		ChannelRC:      "RC",
-		ChannelBeta:    "Beta",
-		ChannelNightly: "Nightly",
-	}[r.Channel]
-	l.engines = append(l.engines, EngineInstall{
-		ID:      key,
-		Channel: chName,
-		Version: r.Version,
-		Path:    strings.TrimRight(l.cfg.EngineDir, "/") + "/" + r.Version,
-	})
-	l.dlDone = append([]DownloadRecord{{Name: key, At: l.nowHM()}}, l.dlDone...)
-	l.toast = key + " 安装完成"
+	if l.engInstalling[r.Version] {
+		l.toast = key + l.trLocked(" 正在安装中", " is already installing")
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	installFn := l.hooks.InstallEngine
+	engDir := l.cfg.EngineDir
+	l.engInstalling[r.Version] = true
+	if installFn != nil {
+		l.showLog = true
+	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+
+	l.runAsync(func() {
+		chName := map[ReleaseChannel]string{
+			ChannelStable:  "Stable",
+			ChannelRC:      "RC",
+			ChannelBeta:    "Beta",
+			ChannelNightly: "Nightly",
+		}[r.Channel]
+		installed := EngineInstall{
+			ID:      key,
+			Channel: chName,
+			Version: r.Version,
+			Path:    strings.TrimRight(engDir, "/") + "/" + r.Version,
+		}
+		if installFn != nil {
+			res, err := installFn(r, engDir, l.AppendLog)
+			if err != nil {
+				l.mu.Lock()
+				delete(l.engInstalling, r.Version)
+				l.showLog = true
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s  安装 %s 失败：%v", l.nowHM(), key, err),
+					Level: LogError,
+				})
+				l.toast = fmt.Sprintf("安装 %s 失败：%v", key, err)
+				s := l.bumpLocked()
+				l.mu.Unlock()
+				l.notify(s)
+				return
+			}
+			installed = res
+		}
+
+		l.mu.Lock()
+		delete(l.engInstalling, r.Version)
+		exists := false
+		for _, e := range l.engines {
+			if e.Version == installed.Version {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			l.engines = append(l.engines, installed)
+		}
+		l.dlDone = append([]DownloadRecord{{Name: key, At: l.nowHM()}}, l.dlDone...)
+		l.toast = key + " 安装完成"
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+	})
 }
 
-// RecheckCompatibility re-evaluates the project compatibility matrix.
+// RecheckCompatibility re-evaluates the project compatibility matrix via Hooks.CheckCompatibility.
 func (l *Launcher) RecheckCompatibility() {
 	l.mu.Lock()
-	l.rechecking = false
-	l.rechecked = true
-	l.toast = fmt.Sprintf("兼容性已重新检查：%d 个项目，结果没有变化", len(l.projects))
+	if l.rechecking {
+		l.mu.Unlock()
+		return
+	}
+	checkFn := l.hooks.CheckCompatibility
+	projs := make([]Project, len(l.projects))
+	copy(projs, l.projects)
+	engs := make([]EngineInstall, len(l.engines))
+	copy(engs, l.engines)
+	l.rechecking = true
+	if checkFn != nil && len(projs) > 0 {
+		l.showLog = true
+	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+
+	l.runAsync(func() {
+		updated := map[string]map[string]CompatLevel{}
+		errCount := 0
+		if checkFn != nil {
+			for _, p := range projs {
+				m := map[string]CompatLevel{}
+				for _, e := range engs {
+					lvl, detail, err := checkFn(p.Path, e.Version, l.AppendLog)
+					if err != nil {
+						errCount++
+						l.AppendLog(LogError, fmt.Sprintf("[compat] %s (%s): %v", p.Name, e.Version, err))
+						continue
+					}
+					m[e.Version] = lvl
+					if detail != "" && detail != "ok" {
+						errCount++
+						l.AppendLog(LogError, fmt.Sprintf("[compat] %s (%s): %s", p.Name, e.Version, detail))
+					}
+				}
+				if len(m) > 0 {
+					updated[p.ID] = m
+				}
+			}
+		}
+
+		l.mu.Lock()
+		l.rechecking = false
+		l.rechecked = true
+		for i := range l.projects {
+			if m, ok := updated[l.projects[i].ID]; ok {
+				if l.projects[i].Compatibility == nil {
+					l.projects[i].Compatibility = map[string]CompatLevel{}
+				}
+				for ver, lvl := range m {
+					l.projects[i].Compatibility[ver] = lvl
+				}
+			}
+		}
+		if errCount > 0 {
+			l.toast = fmt.Sprintf("兼容性已检查：%d 个项目，发现 %d 处问题（见日志）", len(l.projects), errCount)
+		} else {
+			l.toast = fmt.Sprintf("兼容性已重新检查：%d 个项目", len(l.projects))
+		}
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+	})
+}
+
+// RecheckingCompatibility reports whether a compatibility check is currently running.
+func (l *Launcher) RecheckingCompatibility() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.rechecking
 }
 
 // RecheckedCompatibility reports whether compatibility was recently rechecked.
@@ -2291,19 +3108,48 @@ func (l *Launcher) SelectKilnMaterial(id string) {
 	l.notify(subs)
 }
 
-// FixKilnShadowIssue resolves the coarse-shadow diagnostic with -shadow-res 4096.
+// FixKilnShadowIssue resolves the coarse-shadow diagnostic with -shadow-res 4096 via Hooks.RunKiln.
 func (l *Launcher) FixKilnShadowIssue() {
 	l.mu.Lock()
-	l.kilnFixed = true
-	l.kilnFixing = false
+	kilnFn := l.hooks.RunKiln
+	scenePath := l.kilnScenePath
+	l.showLog = true
 	l.logs = append(l.logs, LogEntry{
-		Text:  l.nowHM() + "     $ kiln render -shadow-res 4096 → 检查通过（0 个问题）",
-		Level: LogSuccess,
+		Text:  fmt.Sprintf("%s     $ kiln render -shadow-res 4096 %s", l.nowHM(), scenePath),
+		Level: LogInfo,
 	})
-	l.toast = "已改用 4096 阴影贴图，重新检查没有问题"
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+
+	l.runAsync(func() {
+		if kilnFn != nil {
+			if err := kilnFn([]string{"render", "-shadow-res", "4096", scenePath}, l.AppendLog); err != nil {
+				l.mu.Lock()
+				l.kilnFixing = false
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s     kiln render 失败：%v", l.nowHM(), err),
+					Level: LogError,
+				})
+				l.toast = "Kiln 阴影重渲失败：" + err.Error()
+				s := l.bumpLocked()
+				l.mu.Unlock()
+				l.notify(s)
+				return
+			}
+		}
+		l.mu.Lock()
+		l.kilnFixed = true
+		l.kilnFixing = false
+		l.logs = append(l.logs, LogEntry{
+			Text:  l.nowHM() + "     $ kiln render -shadow-res 4096 → 检查通过（0 个问题）",
+			Level: LogSuccess,
+		})
+		l.toast = "已改用 4096 阴影贴图，重新检查没有问题"
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+	})
 }
 
 // ToggleKilnInitMenu toggles the `kiln init` template dropdown menu.
@@ -2315,22 +3161,48 @@ func (l *Launcher) ToggleKilnInitMenu() {
 	l.notify(subs)
 }
 
-// RunKilnInit runs `kiln init <kind>` and logs the created asset path.
+// RunKilnInit runs `kiln init <kind>` via Hooks.RunKiln and logs the result.
 func (l *Launcher) RunKilnInit(kind string) {
 	l.mu.Lock()
 	l.kInitOpen = false
 	l.showLog = true
+	kilnFn := l.hooks.RunKiln
 	l.logs = append(l.logs, LogEntry{
-		Text:  fmt.Sprintf("%s     $ kiln init %s → assets/%s/", l.nowHM(), kind, kind),
-		Level: LogSuccess,
+		Text:  fmt.Sprintf("%s     $ kiln init %s", l.nowHM(), kind),
+		Level: LogInfo,
 	})
-	l.toast = fmt.Sprintf("kiln init %s：已创建 assets/%s/", kind, kind)
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+
+	l.runAsync(func() {
+		if kilnFn != nil {
+			if err := kilnFn([]string{"init", kind}, l.AppendLog); err != nil {
+				l.mu.Lock()
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s     kiln init %s 失败：%v", l.nowHM(), kind, err),
+					Level: LogError,
+				})
+				l.toast = fmt.Sprintf("kiln init %s 失败：%v", kind, err)
+				s := l.bumpLocked()
+				l.mu.Unlock()
+				l.notify(s)
+				return
+			}
+		}
+		l.mu.Lock()
+		l.logs = append(l.logs, LogEntry{
+			Text:  fmt.Sprintf("%s     $ kiln init %s → assets/%s/", l.nowHM(), kind, kind),
+			Level: LogSuccess,
+		})
+		l.toast = fmt.Sprintf("kiln init %s：已创建 assets/%s/", kind, kind)
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+	})
 }
 
-// RunKilnOutput runs one of the six Kiln output pipelines and logs the result.
+// RunKilnOutput runs one of the six Kiln output pipelines via Hooks.RunKiln and logs the result.
 func (l *Launcher) RunKilnOutput(id string) {
 	l.mu.Lock()
 	idx := -1
@@ -2345,18 +3217,73 @@ func (l *Launcher) RunKilnOutput(id string) {
 		return
 	}
 	out := &l.kilnOutputs[idx]
-	out.Running = false
-	out.Done = true
-	out.Progress = 100
+	out.Running = true
+	out.Done = false
+	out.Progress = 25
+	cmdStr := out.Command
+	label := out.Label
+	doneNote := out.DoneNote
+	scenePath := l.kilnScenePath
+	kilnFn := l.hooks.RunKiln
 	l.showLog = true
 	l.logs = append(l.logs, LogEntry{
-		Text:  fmt.Sprintf("%s     $ %s → %s", l.nowHM(), out.Command, out.DoneNote),
-		Level: LogSuccess,
+		Text:  fmt.Sprintf("%s     $ %s", l.nowHM(), cmdStr),
+		Level: LogInfo,
 	})
-	l.toast = out.Label + " 完成：" + out.DoneNote
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+
+	l.runAsync(func() {
+		if kilnFn != nil {
+			fields := strings.Fields(cmdStr)
+			args := fields
+			if len(args) > 0 && args[0] == "kiln" {
+				args = args[1:]
+			}
+			if scenePath != "" && !slices.Contains(args, scenePath) {
+				args = append(args, scenePath)
+			}
+			if err := kilnFn(args, l.AppendLog); err != nil {
+				l.mu.Lock()
+				for i := range l.kilnOutputs {
+					if l.kilnOutputs[i].ID == id {
+						l.kilnOutputs[i].Running = false
+						l.kilnOutputs[i].Done = false
+						l.kilnOutputs[i].Progress = 0
+						break
+					}
+				}
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s     %s 失败：%v", l.nowHM(), label, err),
+					Level: LogError,
+				})
+				l.toast = fmt.Sprintf("%s 失败：%v", label, err)
+				s := l.bumpLocked()
+				l.mu.Unlock()
+				l.notify(s)
+				return
+			}
+		}
+
+		l.mu.Lock()
+		for i := range l.kilnOutputs {
+			if l.kilnOutputs[i].ID == id {
+				l.kilnOutputs[i].Running = false
+				l.kilnOutputs[i].Done = true
+				l.kilnOutputs[i].Progress = 100
+				break
+			}
+		}
+		l.logs = append(l.logs, LogEntry{
+			Text:  fmt.Sprintf("%s     $ %s → %s", l.nowHM(), cmdStr, doneNote),
+			Level: LogSuccess,
+		})
+		l.toast = label + " 完成：" + doneNote
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+	})
 }
 
 // --- Demos View ---
@@ -2478,6 +3405,83 @@ func (l *Launcher) ToggleDemoFullscreen() {
 	l.mu.Lock()
 	l.demoFull = !l.demoFull
 	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// RunningDemoID returns the ID of the example currently running natively via `nsgo dev`, or "".
+func (l *Launcher) RunningDemoID() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.demoRunningID
+}
+
+// ToggleDemoProcess starts or stops a real native `go tool nsgo dev` run of the example under <repoDir>/examples/<id>.
+func (l *Launcher) ToggleDemoProcess(id string) {
+	l.mu.Lock()
+	launchFn := l.hooks.LaunchDemo
+	stopFn := l.hooks.StopProcess
+	repoDir := l.repoDir
+	if l.demoRunningID == id {
+		l.demoRunningID = ""
+		l.toast = l.trLocked("已停止示例 ", "Stopped example ") + id
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		if stopFn != nil {
+			_ = stopFn("demo:" + id)
+		}
+		l.notify(subs)
+		return
+	}
+	demoDir := ""
+	if repoDir != "" {
+		demoDir = filepath.Join(repoDir, "examples", id)
+	} else {
+		demoDir = filepath.Join("examples", id)
+	}
+	l.showLog = true
+	l.logs = append(l.logs, LogEntry{
+		Text:  fmt.Sprintf("%s  $ go tool nsgo dev .   (%s)", l.nowHM(), demoDir),
+		Level: LogInfo,
+	})
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	if launchFn != nil {
+		onExit := func(exitErr error) {
+			l.mu.Lock()
+			if l.demoRunningID == id {
+				l.demoRunningID = ""
+			}
+			if exitErr != nil {
+				l.logs = append(l.logs, LogEntry{
+					Text:  fmt.Sprintf("%s  [demo] %s exited: %v", l.nowHM(), id, exitErr),
+					Level: LogError,
+				})
+			}
+			s := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(s)
+		}
+		if err := launchFn(id, demoDir, l.AppendLog, onExit); err != nil {
+			l.mu.Lock()
+			l.logs = append(l.logs, LogEntry{
+				Text:  fmt.Sprintf("%s  [demo] failed to run %s: %v", l.nowHM(), id, err),
+				Level: LogError,
+			})
+			l.toast = fmt.Sprintf("%s %s：%v", l.trLocked("运行示例失败", "Failed to run example"), id, err)
+			s := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(s)
+			return
+		}
+	}
+
+	l.mu.Lock()
+	l.demoRunningID = id
+	l.toast = l.trLocked("已原生启动示例 ", "Launched example natively: ") + id
+	subs = l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
 }
@@ -3063,14 +4067,46 @@ func (l *Launcher) SetSettingOption(key, value string) {
 	l.notify(subs)
 }
 
-// ClearCache clears the simulated download cache.
+// ClearCache clears the launcher and NSGo module download cache via Hooks.ClearCache.
 func (l *Launcher) ClearCache() {
 	l.mu.Lock()
-	if !l.cachePresent {
+	if !l.cachePresent && l.cacheBytes == 0 {
 		l.toast = "缓存已经是空的"
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	clearFn := l.hooks.ClearCache
+	prevBytes := l.cacheBytes
+	l.mu.Unlock()
+
+	freed := prevBytes
+	if clearFn != nil {
+		n, err := clearFn(l.AppendLog)
+		if err != nil {
+			l.mu.Lock()
+			l.showLog = true
+			l.logs = append(l.logs, LogEntry{
+				Text:  fmt.Sprintf("%s  清理缓存失败：%v", l.nowHM(), err),
+				Level: LogError,
+			})
+			l.toast = "清理缓存失败：" + err.Error()
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return
+		}
+		freed = n
+	}
+
+	l.mu.Lock()
+	l.cachePresent = false
+	l.cacheBytes = 0
+	if freed > 0 {
+		l.toast = "已清理下载缓存，释放 " + formatByteSize(freed)
 	} else {
-		l.cachePresent = false
-		l.toast = "已清理下载缓存，释放 610 MB"
+		l.toast = "已清理下载缓存"
 	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -3081,6 +4117,9 @@ func (l *Launcher) ClearCache() {
 func (l *Launcher) CacheSizeLabel() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.cacheBytes > 0 {
+		return formatByteSize(l.cacheBytes)
+	}
 	if l.cachePresent {
 		return "610 MB"
 	}
@@ -3460,16 +4499,22 @@ func (l *Launcher) ActiveDownloads() ([]LibraryGame, []DownloadRecord, string) {
 
 // RevealPath opens path in the OS file manager and shows a status toast.
 func (l *Launcher) RevealPath(path string) {
-	l.Flash("已在访达中打开 " + path)
 	if l.hooks.RevealPath != nil {
-		_ = l.hooks.RevealPath(path)
+		if err := l.hooks.RevealPath(path); err != nil {
+			l.Flash(l.tr("打开目录失败：", "Failed to open folder: ") + err.Error())
+			return
+		}
 	}
+	l.Flash("已在访达中打开 " + path)
 }
 
 // OpenURL opens url in the system browser and shows a status toast.
 func (l *Launcher) OpenURL(u string) {
-	l.Flash("已在浏览器中打开 " + u)
 	if l.hooks.OpenURL != nil {
-		_ = l.hooks.OpenURL(u)
+		if err := l.hooks.OpenURL(u); err != nil {
+			l.Flash(l.tr("打开链接失败：", "Failed to open URL: ") + err.Error())
+			return
+		}
 	}
+	l.Flash("已在浏览器中打开 " + u)
 }

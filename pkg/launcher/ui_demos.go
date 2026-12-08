@@ -199,6 +199,18 @@ func demoDetailView(l *Launcher, demo Demo, seg int, paused, full bool) core.Nod
 								Style:    core.Style{CornerRadius: 8, BorderWidth: 1, BorderColor: colBtnRim},
 								OnPress:  func() { l.ToggleDemoFullscreen() },
 							},
+							func() core.Node {
+								running := l.RunningDemoID() == demo.ID
+								lbl := l.tr("原生运行", "Run Native")
+								bg, fg, rim := colAccent, colWhite, colClear
+								if running {
+									lbl = l.tr("停止运行", "Stop")
+									bg, fg, rim = colDangerFill, colWhite, colClear
+								}
+								return studioBtn("demo-run-native-btn", lbl, lucide.Play, bg, fg, rim, 38, 12, 12, 600, func() {
+									l.ToggleDemoProcess(demo.ID)
+								})
+							}(),
 						},
 					},
 					core.Text{Content: l.tr("高亮代码改动后热重载", "Hot reloads on edit"), Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary}},

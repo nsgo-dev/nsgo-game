@@ -42,6 +42,8 @@ type Config struct {
 	AutoUpdateEngine bool `yaml:"autoUpdateEngine,omitempty"`
 	// EngineDir is the filesystem directory holding installed NSGo engines.
 	EngineDir string `yaml:"engineDir,omitempty"`
+	// LocalEngines lists local NSGo source checkout directories registered by the user.
+	LocalEngines []string `yaml:"localEngines,omitempty"`
 	// DefaultTargets lists the build target IDs preselected when creating a project.
 	DefaultTargets []TargetPlatform `yaml:"defaultTargets,omitempty"`
 	// ParallelJobs configures parallel build concurrency ("auto", "8", "4", "2").
@@ -269,6 +271,11 @@ func ValidateConfig(cfg *Config) error {
 		case "unlimited", "10 MB/s", "5 MB/s", "1 MB/s":
 		default:
 			return loaderr.Errorf("bandwidthLimit", "set bandwidthLimit to unlimited, 10 MB/s, 5 MB/s, or 1 MB/s", "launcher: config: unsupported bandwidthLimit %q", cfg.BandwidthLimit)
+		}
+	}
+	for i, le := range cfg.LocalEngines {
+		if err := validatePlainText("localEngines", le); err != nil {
+			return loaderr.Errorf(fmt.Sprintf("localEngines[%d]", i), "set a non-empty local NSGo engine path", "launcher: config: localEngines[%d]: %w", i, err)
 		}
 	}
 	seenID := make(map[string]bool, len(cfg.Projects))

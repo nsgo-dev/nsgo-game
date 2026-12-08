@@ -28,6 +28,9 @@ func overlaysView(l *Launcher) []core.Node {
 	if l.ShowImport() {
 		kids = append(kids, importProjectModal(l))
 	}
+	if show, _, _, _ := l.AddLocalEngineModalState(); show {
+		kids = append(kids, addLocalEngineModal(l))
+	}
 	if show, _, _, _ := l.InstallPluginModalState(); show {
 		kids = append(kids, installPluginModal(l))
 	}
@@ -1062,6 +1065,101 @@ func signInOverlay(l *Launcher) core.Node {
 			},
 		},
 	}
+}
+
+func addLocalEngineModal(l *Launcher) core.Node {
+	_, _, insp, errMsg := l.AddLocalEngineModalState()
+	bodyKids := []core.Node{
+		core.Text{
+			Content: l.tr("选择本地 NSGo 源码仓库路径（包含 module github.com/nsgo-dev/nsgo 的 go.mod）", "Enter a local NSGo source checkout path (containing go.mod with module github.com/nsgo-dev/nsgo)"),
+			Style:   core.Style{FontSize: 13, Color: colSecondary},
+		},
+		textInputField("local-engine-path-input", func() string {
+			_, p, _, _ := l.AddLocalEngineModalState()
+			return p
+		}, "~/Workspace/oss/nsgo-dev/nsgo", true, func(v string) {
+			l.SetLocalEnginePath(v)
+		}),
+	}
+	if insp != nil {
+		bodyKids = append(bodyKids, core.View{
+			TestID: "local-engine-preview",
+			Style:  core.Style{Padding: core.All(14), Gap: 6, Background: colField, BorderWidth: 1, BorderColor: colFieldRim, CornerRadius: 6},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+					Children: []core.Node{
+						badgePill("Local", core.RGBA(0x3DDC84, 0.14), colLive, true),
+						core.Text{Content: "github.com/nsgo-dev/nsgo", Style: core.Style{FontFamily: monoFont, FontSize: 13, FontWeight: 600, Color: colText}},
+					},
+				},
+				core.Text{Content: l.tr("版本修订：", "Revision: ") + insp.Version, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colBody}},
+				core.Text{Content: insp.Path, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
+			},
+		})
+	} else if errMsg != "" {
+		bodyKids = append(bodyKids, core.Text{
+			TestID:  "local-engine-err",
+			Content: errMsg,
+			Style:   core.Style{FontSize: 12, Color: colDangerText},
+		})
+	}
+
+	return modalBackdrop("modal-add-local-engine", 100, core.View{
+		Style: core.Style{
+			Width:        core.Pct(100),
+			MaxWidth:     core.Pt(520),
+			Background:   colSurface,
+			BorderWidth:  1,
+			BorderColor:  colBtnRim,
+			CornerRadius: 10,
+			Overflow:     core.Hidden,
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Padding:        core.Symmetric(16, 20),
+					Borders:        core.Edges{Bottom: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					core.Text{Content: l.tr("添加本地 NSGo 引擎构建", "Add Local NSGo Engine Checkout"), Style: core.Style{FontSize: 16, FontWeight: 600, Color: colText}},
+					ui.Button{
+						TestID:   "local-engine-close-btn",
+						Icon:     lucide.X,
+						Label:    l.tr("关闭", "Close"),
+						Variant:  ui.ButtonGhost,
+						Tint:     func() core.Color { return colSecondary },
+						Side:     28,
+						IconSize: 14,
+						OnPress:  func() { l.CloseAddLocalEngine() },
+					},
+				},
+			},
+			core.View{
+				Style:    core.Style{Padding: core.All(20), Gap: 12},
+				Children: bodyKids,
+			},
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					JustifyContent: core.JustifyEnd,
+					Gap:            10,
+					Padding:        core.Symmetric(14, 20),
+					Background:     colSidebar,
+					Borders:        core.Edges{Top: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					outlineBtn("local-engine-cancel-btn", l.tr("取消", "Cancel"), colText, colBtnRim, 34, func() { l.CloseAddLocalEngine() }),
+					primaryBtn("local-engine-confirm-btn", l.tr("添加到引擎列表", "Add Engine"), nil, 34, func() { _ = l.ConfirmAddLocalEngine() }),
+				},
+			},
+		},
+	})
 }
 
 func modalBackdrop(testID string, topPad core.Points, dialog core.Node) core.Node {

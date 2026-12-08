@@ -48,6 +48,12 @@ func defineLauncher(a *app, fs *flag.FlagSet) func() error {
 				docsDir = "docs"
 			}
 		}
+		repoDir, _ := os.Getwd()
+		gameBin, _ := os.Executable()
+		// Avoid forwarding `go test` test binaries as the `game` subprocess binary.
+		if strings.HasSuffix(filepath.Base(gameBin), ".test") || strings.Contains(filepath.Base(gameBin), ".test.") {
+			gameBin = ""
+		}
 
 		hooks := launcher.Hooks{
 			CreateProject: func(req launcher.CreateProjectRequest) (string, error) {
@@ -89,10 +95,12 @@ func defineLauncher(a *app, fs *flag.FlagSet) func() error {
 			StartView:    startView,
 			ConfigPath:   cfgPath,
 			DocsDir:      docsDir,
+			RepoDir:      repoDir,
+			GameBinary:   gameBin,
 			PluginsDir:   strings.TrimSpace(*pluginsDirFlag),
 			Templates:    launcherTemplatesFromRegistry(),
 			Hooks:        hooks,
-			SeedDefaults: true,
+			SeedDefaults: false,
 		})
 		if a.launchLauncher != nil {
 			a.launchLauncher(l)

@@ -4,26 +4,54 @@ package launcher
 
 import (
 	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"time"
+
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/semver"
 )
 
-func defaultHooks() Hooks {
+func defaultHooks(pm *processManager, gameBin string) Hooks {
 	return Hooks{
 		RevealPath:    revealPathDesktop,
 		OpenURL:       openURLDesktop,
 		CopyClipboard: copyClipboardDesktop,
 		RunDoctor:     runDoctorDesktop,
 		BuildProject:  buildProjectDesktop,
-		OpenEditor:    openEditorDesktop,
-		RunAppDev:     runAppDevDesktop,
-		RunAppCheck:   runAppCheckDesktop,
-		RunKiln:       runKilnDesktop,
+		PublishProject: func(req PublishRequest, logf func(LogLevel, string)) error {
+			return publishProjectDesktop(gameBin, req, logf)
+		},
+		OpenEditor: func(id, projectDir string, logf func(LogLevel, string), onExit func(error)) error {
+			return openEditorDesktop(pm, gameBin, id, projectDir, logf, onExit)
+		},
+		RunAppDev: func(id, projectDir, target string, logf func(LogLevel, string), onExit func(error)) error {
+			return runAppDevDesktop(pm, id, projectDir, target, logf, onExit)
+		},
+		StopProcess:        func(id string) error { return pm.Stop(id) },
+		RunAppCheck:        runAppCheckDesktop,
+		DiscoverEngines:    discoverEnginesDesktop,
+		FetchReleases:      fetchReleasesDesktop,
+		InstallEngine:      installEngineDesktop,
+		RemoveEngine:       removeEngineDesktop,
+		InspectLocalEngine: inspectLocalEngineDesktop,
+		SwitchEngine:       switchEngineDesktop,
+		CheckCompatibility: checkCompatibilityDesktop,
+		RunKiln:            func(args []string, logf func(LogLevel, string)) error { return runKilnDesktop(gameBin, args, logf) },
+		LaunchDemo: func(id, demoDir string, logf func(LogLevel, string), onExit func(error)) error {
+			return launchDemoDesktop(pm, id, demoDir, logf, onExit)
+		},
+		ClearCache: clearCacheDesktop,
 	}
 }
 
@@ -88,7 +116,7 @@ func runDoctorDesktop(logf func(LogLevel, string)) error {
 func buildProjectDesktop(req BuildRequest, logf func(LogLevel, string)) error {
 	dir := expandHome(req.ProjectDir)
 	if _, err := os.Stat(dir); err != nil {
-		return err
+		return fmt.Errorf("project directory not found (%s): %w", req.ProjectDir, err)
 	}
 	if req.RunVet {
 		vet := exec.Command("go", "tool", "nsgo", "check")
@@ -102,20 +130,77 @@ func buildProjectDesktop(req BuildRequest, logf func(LogLevel, string)) error {
 	return streamCommand(cmd, logf)
 }
 
-func openEditorDesktop(projectDir string) error {
-	dir := expandHome(projectDir)
+func publishProjectDesktop(gameBin string, req PublishRequest, logf func(LogLevel, string)) error {
+	dir := expandHome(req.ProjectDir)
 	if _, err := os.Stat(dir); err != nil {
-		return err
+		return fmt.Errorf("project directory not found (%s): %w", req.ProjectDir, err)
 	}
-	cmd := exec.Command("go", "tool", "game", "editor", dir)
-	cmd.Dir = dir
-	return cmd.Start()
+	var cmd *exec.Cmd
+	if req.Kind.Effective() == ProjectKindApp {
+		cmd = exec.Command("go", "tool", "nsgo", "build")
+		cmd.Dir = dir
+	} else {
+		cmd = resolveGameSubcommand(gameBin, dir, "release", dir)
+		cmd.Dir = dir
+	}
+	return streamCommand(cmd, logf)
 }
 
-func runAppDevDesktop(projectDir, target string, logf func(LogLevel, string)) error {
+func openEditorDesktop(pm *processManager, gameBin, id, projectDir string, logf func(LogLevel, string), onExit func(error)) error {
 	dir := expandHome(projectDir)
 	if _, err := os.Stat(dir); err != nil {
-		return err
+		return fmt.Errorf("project directory not found (%s): %w", projectDir, err)
+	}
+	cmd := resolveGameSubcommand(gameBin, dir, "editor", dir)
+	cmd.Dir = dir
+	return pm.Start("editor:"+id, cmd, logf, onExit)
+}
+
+// resolveGameSubcommand picks the most reliable real `game` CLI invocation:
+// 1. the running `game`/`launcher` executable itself (when gameBin is provided),
+// 2. `go tool game` when the project's go.mod declares the game tool,
+// 3. `game` or `nsgo game` from PATH,
+// 4. fallback `go run github.com/nsgo-dev/game/cmd/game@latest`.
+func resolveGameSubcommand(gameBin, projectDir string, subArgs ...string) *exec.Cmd {
+	if gameBin != "" {
+		if info, err := os.Stat(gameBin); err == nil && !info.IsDir() {
+			return exec.Command(gameBin, subArgs...)
+		}
+	}
+	if hasGameToolInGoMod(projectDir) {
+		args := append([]string{"tool", "game"}, subArgs...)
+		return exec.Command("go", args...)
+	}
+	if bin, err := exec.LookPath("game"); err == nil {
+		return exec.Command(bin, subArgs...)
+	}
+	if bin, err := exec.LookPath("nsgo"); err == nil {
+		args := append([]string{"game"}, subArgs...)
+		return exec.Command(bin, args...)
+	}
+	args := append([]string{"run", "github.com/nsgo-dev/game/cmd/game@latest"}, subArgs...)
+	return exec.Command("go", args...)
+}
+
+func hasGameToolInGoMod(dir string) bool {
+	for cur := dir; ; cur = filepath.Dir(cur) {
+		if data, err := os.ReadFile(filepath.Join(cur, "go.mod")); err == nil {
+			if strings.Contains(string(data), "github.com/nsgo-dev/game/cmd/game") {
+				return true
+			}
+			return false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+	}
+}
+
+func runAppDevDesktop(pm *processManager, id, projectDir, target string, logf func(LogLevel, string), onExit func(error)) error {
+	dir := expandHome(projectDir)
+	if _, err := os.Stat(dir); err != nil {
+		return fmt.Errorf("app directory not found (%s): %w", projectDir, err)
 	}
 	args := []string{"tool", "nsgo", "dev"}
 	if target != "" && target != "native" {
@@ -123,26 +208,567 @@ func runAppDevDesktop(projectDir, target string, logf func(LogLevel, string)) er
 	}
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
-	return cmd.Start()
+	return pm.Start("dev:"+id, cmd, logf, onExit)
 }
 
 func runAppCheckDesktop(projectDir string, logf func(LogLevel, string)) error {
 	dir := expandHome(projectDir)
 	if _, err := os.Stat(dir); err != nil {
-		return err
+		return fmt.Errorf("project directory not found (%s): %w", projectDir, err)
 	}
 	cmd := exec.Command("go", "tool", "nsgo", "check")
 	cmd.Dir = dir
 	return streamCommand(cmd, logf)
 }
 
-func runKilnDesktop(args []string, logf func(LogLevel, string)) error {
-	bin, err := exec.LookPath("kiln")
-	if err != nil {
-		return err
+func launchDemoDesktop(pm *processManager, id, demoDir string, logf func(LogLevel, string), onExit func(error)) error {
+	dir := expandHome(demoDir)
+	if _, err := os.Stat(dir); err != nil {
+		return fmt.Errorf("example directory not found (%s): %w", demoDir, err)
 	}
-	cmd := exec.Command(bin, args...)
-	return streamCommand(cmd, logf)
+	cmd := exec.Command("go", "tool", "nsgo", "dev", ".")
+	cmd.Dir = dir
+	return pm.Start("demo:"+id, cmd, logf, onExit)
+}
+
+func runKilnDesktop(gameBin string, args []string, logf func(LogLevel, string)) error {
+	if bin, err := exec.LookPath("kiln"); err == nil {
+		cmd := exec.Command(bin, args...)
+		return streamCommand(cmd, logf)
+	}
+	// If `kiln` is not installed, fall back to `game render` when a real scene YAML file is present on disk.
+	if len(args) >= 2 && args[0] == "render" {
+		scenePath := ""
+		for _, a := range args[1:] {
+			if strings.HasSuffix(a, ".yaml") || strings.HasSuffix(a, ".yml") {
+				if _, err := os.Stat(expandHome(a)); err == nil {
+					scenePath = expandHome(a)
+					break
+				}
+			}
+		}
+		if scenePath != "" {
+			if logf != nil {
+				logf(LogInfo, "kiln not found in PATH; running game render "+scenePath)
+			}
+			cmd := resolveGameSubcommand(gameBin, filepath.Dir(scenePath), "render", scenePath)
+			return streamCommand(cmd, logf)
+		}
+	}
+	return fmt.Errorf("kiln CLI not found in PATH (install kiln or open a local .scene.yaml file)")
+}
+
+// --- Real Engine Discovery, Releases, Install, Remove, Switch & Compatibility ---
+
+func goModCacheDir() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "go", "env", "GOMODCACHE").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func discoverEnginesDesktop(engineDir string, localPaths []string) (EngineDiscovery, error) {
+	disc := EngineDiscovery{
+		Targets: probeHostTargets(),
+	}
+	seen := map[string]bool{}
+	var engines []EngineInstall
+
+	// 1. Scan GOMODCACHE/github.com/nsgo-dev/nsgo@*
+	if modCache, err := goModCacheDir(); err == nil && modCache != "" {
+		nsgoParent := filepath.Join(modCache, "github.com", "nsgo-dev")
+		if entries, err := os.ReadDir(nsgoParent); err == nil {
+			for _, ent := range entries {
+				if !ent.IsDir() || !strings.HasPrefix(ent.Name(), "nsgo@") {
+					continue
+				}
+				ver := strings.TrimPrefix(ent.Name(), "nsgo@")
+				fullPath := filepath.Join(nsgoParent, ent.Name())
+				key := ver + "|" + fullPath
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				engines = append(engines, EngineInstall{
+					ID:      ver,
+					Channel: channelDisplayName(classifyVersionChannel(ver)),
+					Version: ver,
+					Path:    shortenHome(fullPath),
+				})
+				disc.UsedBytes += dirSizeBytes(fullPath)
+			}
+		}
+		dlCache := filepath.Join(modCache, "cache", "download", "github.com", "nsgo-dev")
+		disc.CacheBytes += dirSizeBytes(dlCache)
+	}
+
+	// 2. Scan custom engineDir for local NSGo directories
+	if exp := expandHome(strings.TrimSpace(engineDir)); exp != "" {
+		if entries, err := os.ReadDir(exp); err == nil {
+			for _, ent := range entries {
+				if !ent.IsDir() {
+					continue
+				}
+				sub := filepath.Join(exp, ent.Name())
+				if eng, err := inspectLocalEngineDesktop(sub); err == nil {
+					key := eng.Version + "|" + sub
+					if !seen[key] {
+						seen[key] = true
+						engines = append(engines, eng)
+						disc.UsedBytes += dirSizeBytes(sub)
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Inspect persisted user local source checkouts
+	for _, lp := range localPaths {
+		exp := expandHome(strings.TrimSpace(lp))
+		if exp == "" {
+			continue
+		}
+		if eng, err := inspectLocalEngineDesktop(exp); err == nil {
+			key := eng.Version + "|" + exp
+			if !seen[key] {
+				seen[key] = true
+				engines = append(engines, eng)
+			}
+		}
+	}
+
+	// Sort newest semver first; local checkouts follow versioned installs.
+	sort.SliceStable(engines, func(i, j int) bool {
+		if engines[i].IsLocal != engines[j].IsLocal {
+			return !engines[i].IsLocal
+		}
+		vi := canonicalSemver(engines[i].Version)
+		vj := canonicalSemver(engines[j].Version)
+		if vi != "" && vj != "" {
+			if cmp := semver.Compare(vi, vj); cmp != 0 {
+				return cmp > 0
+			}
+		}
+		return engines[i].Version > engines[j].Version
+	})
+	disc.Engines = engines
+	return disc, nil
+}
+
+func probeHostTargets() map[TargetPlatform]bool {
+	_, goErr := exec.LookPath("go")
+	hasGo := goErr == nil
+	targets := map[TargetPlatform]bool{
+		TargetMacOS:   false,
+		TargetWindows: hasGo,
+		TargetLinux:   hasGo,
+		TargetWeb:     hasGo,
+		TargetAndroid: false,
+		TargetIOS:     false,
+	}
+	if !hasGo {
+		return targets
+	}
+	if runtime.GOOS == "darwin" {
+		if _, err := exec.LookPath("clang"); err == nil {
+			targets[TargetMacOS] = true
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if err := exec.CommandContext(ctx, "xcode-select", "-p").Run(); err == nil {
+				targets[TargetMacOS] = true
+			}
+			cancel()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := exec.CommandContext(ctx, "xcrun", "--sdk", "iphoneos", "--show-sdk-path").Run(); err == nil {
+			targets[TargetIOS] = true
+		}
+		cancel()
+	}
+	if os.Getenv("ANDROID_HOME") != "" || os.Getenv("ANDROID_SDK_ROOT") != "" {
+		targets[TargetAndroid] = true
+	} else if _, err := exec.LookPath("adb"); err == nil {
+		targets[TargetAndroid] = true
+	}
+	return targets
+}
+
+func fetchReleasesDesktop() (map[ReleaseChannel][]AvailableRelease, error) {
+	out := map[ReleaseChannel][]AvailableRelease{
+		ChannelStable:  nil,
+		ChannelRC:      nil,
+		ChannelBeta:    nil,
+		ChannelNightly: nil,
+	}
+	specs := []struct {
+		component string
+		modPath   string
+	}{
+		{"NSGo", "github.com/nsgo-dev/nsgo"},
+		{"NSGo Game", "github.com/nsgo-dev/game"},
+	}
+	var firstErr error
+	gotAny := false
+	for _, sp := range specs {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		cmd := exec.CommandContext(ctx, "go", "list", "-m", "-versions", sp.modPath)
+		raw, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("go list -m -versions %s: %w (%s)", sp.modPath, err, strings.TrimSpace(string(raw)))
+			}
+			continue
+		}
+		fields := strings.Fields(string(raw))
+		if len(fields) <= 1 {
+			continue
+		}
+		gotAny = true
+		vers := fields[1:]
+		sort.Slice(vers, func(i, j int) bool {
+			vi, vj := canonicalSemver(vers[i]), canonicalSemver(vers[j])
+			if vi != "" && vj != "" {
+				return semver.Compare(vi, vj) > 0
+			}
+			return vers[i] > vers[j]
+		})
+		perCh := map[ReleaseChannel]int{}
+		for _, v := range vers {
+			ch := classifyVersionChannel(v)
+			if perCh[ch] >= 6 {
+				continue
+			}
+			perCh[ch]++
+			note := ""
+			if ch == ChannelStable && perCh[ch] == 1 {
+				note = "最新稳定版"
+			} else if ch == ChannelRC && perCh[ch] == 1 {
+				note = "最新候选版"
+			} else if ch == ChannelNightly && perCh[ch] == 1 {
+				note = "最新夜间构建"
+			}
+			out[ch] = append(out[ch], AvailableRelease{
+				Component: sp.component,
+				Version:   v,
+				Channel:   ch,
+				Note:      note,
+			})
+		}
+	}
+	if !gotAny && firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
+}
+
+func installEngineDesktop(rel AvailableRelease, _ string, logf func(LogLevel, string)) (EngineInstall, error) {
+	modPath := "github.com/nsgo-dev/nsgo"
+	if strings.EqualFold(strings.TrimSpace(rel.Component), "NSGo Game") {
+		modPath = "github.com/nsgo-dev/game"
+	}
+	target := modPath + "@" + strings.TrimSpace(rel.Version)
+	if logf != nil {
+		logf(LogInfo, "$ go mod download -json "+target)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "mod", "download", "-json", target)
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		if logf != nil && len(bytes.TrimSpace(raw)) > 0 {
+			logf(LogError, strings.TrimSpace(string(raw)))
+		}
+		return EngineInstall{}, fmt.Errorf("go mod download %s: %w", target, err)
+	}
+	var dl struct {
+		Path    string `json:"Path"`
+		Version string `json:"Version"`
+		Dir     string `json:"Dir"`
+		Error   string `json:"Error"`
+	}
+	if jerr := json.Unmarshal(raw, &dl); jerr != nil {
+		return EngineInstall{}, fmt.Errorf("parse go mod download output: %w", jerr)
+	}
+	if dl.Error != "" {
+		return EngineInstall{}, fmt.Errorf("go mod download %s: %s", target, dl.Error)
+	}
+	ver := dl.Version
+	if ver == "" {
+		ver = rel.Version
+	}
+	if logf != nil {
+		logf(LogSuccess, fmt.Sprintf("downloaded %s@%s -> %s", modPath, ver, shortenHome(dl.Dir)))
+	}
+	return EngineInstall{
+		ID:      ver,
+		Channel: channelDisplayName(rel.Channel),
+		Version: ver,
+		Path:    shortenHome(dl.Dir),
+	}, nil
+}
+
+func removeEngineDesktop(eng EngineInstall) error {
+	// Never delete a user's local source checkout on disk; only unregister it.
+	if eng.IsLocal {
+		return nil
+	}
+	target := filepath.Clean(expandHome(eng.Path))
+	if target == "" || target == "." || target == "/" {
+		return fmt.Errorf("refusing to remove invalid engine path %q", eng.Path)
+	}
+	modCache, err := goModCacheDir()
+	if err != nil || modCache == "" {
+		return fmt.Errorf("cannot verify GOMODCACHE before removing %s: %w", target, err)
+	}
+	allowedRoot := filepath.Clean(filepath.Join(modCache, "github.com", "nsgo-dev"))
+	if !strings.HasPrefix(target, allowedRoot+string(filepath.Separator)) {
+		return fmt.Errorf("refusing to delete directory outside NSGo module cache: %s", target)
+	}
+	if _, err := os.Stat(target); os.IsNotExist(err) {
+		return nil
+	}
+	// Go module cache files are read-only (0444/0555); make writable before removal.
+	_ = filepath.WalkDir(target, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o755)
+		} else {
+			_ = os.Chmod(p, 0o644)
+		}
+		return nil
+	})
+	return os.RemoveAll(target)
+}
+
+func inspectLocalEngineDesktop(dir string) (EngineInstall, error) {
+	exp := expandHome(strings.TrimSpace(dir))
+	if exp == "" {
+		return EngineInstall{}, fmt.Errorf("local engine directory is empty")
+	}
+	abs, err := filepath.Abs(exp)
+	if err != nil {
+		return EngineInstall{}, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return EngineInstall{}, err
+	}
+	if !info.IsDir() {
+		return EngineInstall{}, fmt.Errorf("%s is not a directory", abs)
+	}
+	goModPath := filepath.Join(abs, "go.mod")
+	data, err := os.ReadFile(goModPath)
+	if err != nil {
+		return EngineInstall{}, fmt.Errorf("go.mod not found in %s", abs)
+	}
+	mf, err := modfile.ParseLax(goModPath, data, nil)
+	if err != nil {
+		return EngineInstall{}, fmt.Errorf("parse %s: %w", goModPath, err)
+	}
+	if mf.Module == nil || mf.Module.Mod.Path != "github.com/nsgo-dev/nsgo" {
+		got := ""
+		if mf.Module != nil {
+			got = mf.Module.Mod.Path
+		}
+		return EngineInstall{}, fmt.Errorf("expected module github.com/nsgo-dev/nsgo in go.mod, got %q", got)
+	}
+	ver := "local"
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	branchOut, bErr := exec.CommandContext(ctx, "git", "-C", abs, "rev-parse", "--abbrev-ref", "HEAD").Output()
+	shaOut, sErr := exec.CommandContext(ctx, "git", "-C", abs, "rev-parse", "--short", "HEAD").Output()
+	cancel()
+	if bErr == nil && sErr == nil {
+		br := strings.TrimSpace(string(branchOut))
+		sha := strings.TrimSpace(string(shaOut))
+		if br != "" && sha != "" {
+			ver = br + "@" + sha
+		}
+	}
+	id := "local-" + strings.ToLower(strings.ReplaceAll(filepath.Base(abs), " ", "-"))
+	return EngineInstall{
+		ID:      id,
+		Channel: "Local",
+		Version: ver,
+		Path:    shortenHome(abs),
+		IsLocal: true,
+	}, nil
+}
+
+func switchEngineDesktop(projectDir string, target EngineInstall, logf func(LogLevel, string)) error {
+	dir := expandHome(projectDir)
+	goModPath := filepath.Join(dir, "go.mod")
+	if _, err := os.Stat(goModPath); err != nil {
+		return fmt.Errorf("project go.mod not found in %s: %w", projectDir, err)
+	}
+	if target.IsLocal {
+		localAbs, err := filepath.Abs(expandHome(target.Path))
+		if err != nil {
+			return err
+		}
+		if logf != nil {
+			logf(LogInfo, fmt.Sprintf("$ go mod edit -replace github.com/nsgo-dev/nsgo=%s", localAbs))
+		}
+		cmd := exec.Command("go", "mod", "edit", "-replace", "github.com/nsgo-dev/nsgo="+localAbs)
+		cmd.Dir = dir
+		if err := streamCommand(cmd, logf); err != nil {
+			return fmt.Errorf("go mod edit -replace: %w", err)
+		}
+	} else {
+		// Remove any previous local replace directive before switching to a tagged version.
+		drop := exec.Command("go", "mod", "edit", "-dropreplace", "github.com/nsgo-dev/nsgo")
+		drop.Dir = dir
+		_ = drop.Run()
+
+		if logf != nil {
+			logf(LogInfo, "$ go get github.com/nsgo-dev/nsgo@"+target.Version)
+		}
+		getCmd := exec.Command("go", "get", "github.com/nsgo-dev/nsgo@"+target.Version)
+		getCmd.Dir = dir
+		if err := streamCommand(getCmd, logf); err != nil {
+			return fmt.Errorf("go get nsgo@%s: %w", target.Version, err)
+		}
+	}
+	if logf != nil {
+		logf(LogInfo, "$ go mod tidy")
+	}
+	tidy := exec.Command("go", "mod", "tidy")
+	tidy.Dir = dir
+	if err := streamCommand(tidy, logf); err != nil {
+		return fmt.Errorf("go mod tidy: %w", err)
+	}
+	return nil
+}
+
+func checkCompatibilityDesktop(projectDir, engineVersion string, logf func(LogLevel, string)) (CompatLevel, string, error) {
+	insp, err := InspectProjectDir(projectDir)
+	if err != nil {
+		return CompatOK, "", err
+	}
+	if insp.EngineVer == engineVersion {
+		if err := runAppCheckDesktop(projectDir, logf); err != nil {
+			return CompatCurrent, err.Error(), nil
+		}
+		return CompatCurrent, "ok", nil
+	}
+	return estimateVersionCompat(insp.EngineVer, engineVersion), "", nil
+}
+
+func clearCacheDesktop(logf func(LogLevel, string)) (int64, error) {
+	var freed int64
+	if modCache, err := goModCacheDir(); err == nil && modCache != "" {
+		dlCache := filepath.Join(modCache, "cache", "download", "github.com", "nsgo-dev")
+		if _, err := os.Stat(dlCache); err == nil {
+			freed += dirSizeBytes(dlCache)
+			if err := os.RemoveAll(dlCache); err != nil {
+				return 0, err
+			}
+			if logf != nil {
+				logf(LogInfo, "removed "+shortenHome(dlCache))
+			}
+		}
+	}
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		appCache := filepath.Join(cacheDir, "nsgo-game")
+		if _, err := os.Stat(appCache); err == nil {
+			freed += dirSizeBytes(appCache)
+			if err := os.RemoveAll(appCache); err != nil {
+				return freed, err
+			}
+			if logf != nil {
+				logf(LogInfo, "removed "+shortenHome(appCache))
+			}
+		}
+	}
+	return freed, nil
+}
+
+func classifyVersionChannel(ver string) ReleaseChannel {
+	low := strings.ToLower(ver)
+	switch {
+	case strings.Contains(low, "nightly") || strings.Contains(low, "-0.20"):
+		return ChannelNightly
+	case strings.Contains(low, "-rc"):
+		return ChannelRC
+	case strings.Contains(low, "-beta") || strings.Contains(low, "-alpha"):
+		return ChannelBeta
+	default:
+		return ChannelStable
+	}
+}
+
+func channelDisplayName(ch ReleaseChannel) string {
+	switch ch {
+	case ChannelStable:
+		return "Stable"
+	case ChannelRC:
+		return "RC"
+	case ChannelBeta:
+		return "Beta"
+	case ChannelNightly:
+		return "Nightly"
+	default:
+		return "Stable"
+	}
+}
+
+func canonicalSemver(ver string) string {
+	v := strings.TrimSpace(ver)
+	if v == "" {
+		return ""
+	}
+	if !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	if semver.IsValid(v) {
+		return v
+	}
+	return ""
+}
+
+func estimateVersionCompat(currentVer, targetVer string) CompatLevel {
+	if currentVer == targetVer {
+		return CompatCurrent
+	}
+	cur := canonicalSemver(currentVer)
+	tgt := canonicalSemver(targetVer)
+	if cur == "" || tgt == "" {
+		return CompatOK
+	}
+	curMM := semver.MajorMinor(cur)
+	tgtMM := semver.MajorMinor(tgt)
+	cmp := semver.Compare(curMM, tgtMM)
+	if cmp == 0 {
+		return CompatOK
+	}
+	if cmp > 0 {
+		// Downgrading across a minor version is usually incompatible in 0.x.
+		return CompatTooOld
+	}
+	// Upgrading across a minor version in 0.x may require API migrations.
+	if strings.Contains(strings.ToLower(targetVer), "nightly") {
+		return CompatRisk2
+	}
+	return CompatOK
+}
+
+func dirSizeBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, ierr := d.Info(); ierr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }
 
 func streamCommand(cmd *exec.Cmd, logf func(LogLevel, string)) error {
@@ -159,6 +785,7 @@ func streamCommand(cmd *exec.Cmd, logf func(LogLevel, string)) error {
 	}
 	scan := func(r io.Reader, lvl LogLevel) {
 		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for sc.Scan() {
 			if logf != nil {
 				logf(lvl, sc.Text())

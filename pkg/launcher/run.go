@@ -25,6 +25,11 @@ func ShowSize(l *Launcher, width, height core.Points) {
 	if height <= 0 {
 		height = DefaultWindowHeight
 	}
+	if l != nil {
+		l.SetAsyncHooks(true)
+		l.RefreshReleases()
+		defer l.Close()
+	}
 	nsgo.Run(func(cx *core.Scope) core.Node {
 		return LauncherView(cx, l)
 	}, nsgo.WindowSize(width, height))
