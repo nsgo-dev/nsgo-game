@@ -155,6 +155,44 @@ func (t *jointTree2D) build(w *RigidWorld, joints []Joint, subH float64) {
 	}
 }
 
+func (t *jointTree2D) addAdj(u, v, ei int) {
+	idx := len(t.adjTo)
+	t.adjTo = append(t.adjTo, v)
+	t.adjEdge = append(t.adjEdge, ei)
+	t.adjNext = append(t.adjNext, t.adjHead[u])
+	t.adjHead[u] = idx
+}
+
+func (t *jointTree2D) bfsComponent(root int, out []jointTreeOrder2D) []jointTreeOrder2D {
+	start := len(out)
+	t.visited[root] = true
+	t.bfsQueue = append(t.bfsQueue[:0], root)
+	for head := 0; head < len(t.bfsQueue); head++ {
+		u := t.bfsQueue[head]
+		for ai := t.adjHead[u]; ai >= 0; ai = t.adjNext[ai] {
+			v := t.adjTo[ai]
+			if t.visited[v] {
+				continue
+			}
+			t.visited[v] = true
+			t.bfsQueue = append(t.bfsQueue, v)
+			ei := t.adjEdge[ai]
+			e := &t.edges[ei]
+			out = append(out, jointTreeOrder2D{
+				edgeIdx:    ei,
+				parentNode: u,
+				childNode:  v,
+				flipped:    e.nodeA == v,
+			})
+		}
+	}
+	// Reverse this component's BFS edges so leaves come first and root comes last.
+	for lo, hi := start, len(out)-1; lo < hi; lo, hi = lo+1, hi-1 {
+		out[lo], out[hi] = out[hi], out[lo]
+	}
+	return out
+}
+
 func (t *jointTree2D) buildOrder(nNodes int, skipSoft, markInTree bool, out []jointTreeOrder2D) []jointTreeOrder2D {
 	if cap(t.ufParent) < nNodes {
 		t.ufParent = make([]int, nNodes)
@@ -176,14 +214,6 @@ func (t *jointTree2D) buildOrder(nNodes int, skipSoft, markInTree bool, out []jo
 	t.adjTo = t.adjTo[:0]
 	t.adjEdge = t.adjEdge[:0]
 
-	addAdj := func(u, v, ei int) {
-		idx := len(t.adjTo)
-		t.adjTo = append(t.adjTo, v)
-		t.adjEdge = append(t.adjEdge, ei)
-		t.adjNext = append(t.adjNext, t.adjHead[u])
-		t.adjHead[u] = idx
-	}
-
 	// Spanning forest via union-find over nodes 0..nBodies (0 = all fixed bodies).
 	// Because all fixed bodies map to node 0, every component has at most one fixed
 	// root and zero cycles, guaranteeing every eliminated K matrix is strictly SPD.
@@ -203,8 +233,8 @@ func (t *jointTree2D) buildOrder(nNodes int, skipSoft, markInTree bool, out []jo
 		} else {
 			t.ufParent[ra] = rb
 		}
-		addAdj(e.nodeA, e.nodeB, ei)
-		addAdj(e.nodeB, e.nodeA, ei)
+		t.addAdj(e.nodeA, e.nodeB, ei)
+		t.addAdj(e.nodeB, e.nodeA, ei)
 		if markInTree {
 			t.inTree[e.jointIdx] = true
 		}
@@ -224,41 +254,12 @@ func (t *jointTree2D) buildOrder(nNodes int, skipSoft, markInTree bool, out []jo
 
 	// BFS from node 0 first (rooted at static/kinematic anchors), then any
 	// remaining free-floating trees rooted at their lowest body index.
-	bfsFrom := func(root int) {
-		start := len(out)
-		t.visited[root] = true
-		t.bfsQueue = append(t.bfsQueue[:0], root)
-		for head := 0; head < len(t.bfsQueue); head++ {
-			u := t.bfsQueue[head]
-			for ai := t.adjHead[u]; ai >= 0; ai = t.adjNext[ai] {
-				v := t.adjTo[ai]
-				if t.visited[v] {
-					continue
-				}
-				t.visited[v] = true
-				t.bfsQueue = append(t.bfsQueue, v)
-				ei := t.adjEdge[ai]
-				e := &t.edges[ei]
-				out = append(out, jointTreeOrder2D{
-					edgeIdx:    ei,
-					parentNode: u,
-					childNode:  v,
-					flipped:    e.nodeA == v,
-				})
-			}
-		}
-		// Reverse this component's BFS edges so leaves come first and root comes last.
-		for lo, hi := start, len(out)-1; lo < hi; lo, hi = lo+1, hi-1 {
-			out[lo], out[hi] = out[hi], out[lo]
-		}
-	}
-
 	if t.adjHead[0] >= 0 {
-		bfsFrom(0)
+		out = t.bfsComponent(0, out)
 	}
 	for u := 1; u < nNodes; u++ {
 		if t.adjHead[u] >= 0 && !t.visited[u] {
-			bfsFrom(u)
+			out = t.bfsComponent(u, out)
 		}
 	}
 	return out

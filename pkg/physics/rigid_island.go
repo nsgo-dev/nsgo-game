@@ -24,6 +24,7 @@ type rigidBodyDelta struct {
 	dx, dy        float64
 	sinDA, cosDA  float64
 	pvx, pvy, pav float64
+	rev           uint32
 }
 
 // rigidPairKey names one contact manifold across steps: the pair of bodies, in the order the broadphase reports them, and the manifold's index within the pair.

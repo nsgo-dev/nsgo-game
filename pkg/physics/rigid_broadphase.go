@@ -817,6 +817,86 @@ func (bp *rigidBroadphase2D) ensureStaticTree() {
 	bp.staticEdits = 0
 }
 
+func (t *aabbTree2D) appendPairsGreater(bounds aabb2D, i int, stackBuf *[]int32, dst []uint64) []uint64 {
+	if len(t.nodes) == 0 || t.root == aabbNullNode2D {
+		return dst
+	}
+	nodes := t.nodes
+	bMinX, bMinY, bMaxX, bMaxY := bounds.minX, bounds.minY, bounds.maxX, bounds.maxY
+	rb := &nodes[t.root].bounds
+	if rb.minX > bMaxX || rb.maxX < bMinX || rb.minY > bMaxY || rb.maxY < bMinY {
+		return dst
+	}
+	iHi := uint64(i) << 32
+	stack := append((*stackBuf)[:0], t.root)
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		n := &nodes[id]
+		if n.child1 == aabbNullNode2D {
+			j := int(n.payload)
+			if i < j {
+				dst = append(dst, iHi|uint64(j))
+			}
+			continue
+		}
+		c2 := n.child2
+		b2 := &nodes[c2].bounds
+		if b2.minX <= bMaxX && b2.maxX >= bMinX && b2.minY <= bMaxY && b2.maxY >= bMinY {
+			stack = append(stack, c2)
+		}
+		c1 := n.child1
+		b1 := &nodes[c1].bounds
+		if b1.minX <= bMaxX && b1.maxX >= bMinX && b1.minY <= bMaxY && b1.maxY >= bMinY {
+			stack = append(stack, c1)
+		}
+	}
+	*stackBuf = stack
+	return dst
+}
+
+func (t *aabbTree2D) appendPairsAll(bounds aabb2D, i int, skipSelf bool, stackBuf *[]int32, dst []uint64) []uint64 {
+	if len(t.nodes) == 0 || t.root == aabbNullNode2D {
+		return dst
+	}
+	nodes := t.nodes
+	bMinX, bMinY, bMaxX, bMaxY := bounds.minX, bounds.minY, bounds.maxX, bounds.maxY
+	rb := &nodes[t.root].bounds
+	if rb.minX > bMaxX || rb.maxX < bMinX || rb.minY > bMaxY || rb.maxY < bMinY {
+		return dst
+	}
+	stack := append((*stackBuf)[:0], t.root)
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		n := &nodes[id]
+		if n.child1 == aabbNullNode2D {
+			j := int(n.payload)
+			if skipSelf && j == i {
+				continue
+			}
+			if i < j {
+				dst = append(dst, uint64(i)<<32|uint64(j))
+			} else {
+				dst = append(dst, uint64(j)<<32|uint64(i))
+			}
+			continue
+		}
+		c2 := n.child2
+		b2 := &nodes[c2].bounds
+		if b2.minX <= bMaxX && b2.maxX >= bMinX && b2.minY <= bMaxY && b2.maxY >= bMinY {
+			stack = append(stack, c2)
+		}
+		c1 := n.child1
+		b1 := &nodes[c1].bounds
+		if b1.minX <= bMaxX && b1.maxX >= bMinX && b1.minY <= bMaxY && b1.maxY >= bMinY {
+			stack = append(stack, c1)
+		}
+	}
+	*stackBuf = stack
+	return dst
+}
+
 func (bp *rigidBroadphase2D) updateFatPairs() {
 	if len(bp.activeList) == 0 {
 		bp.fatPairs = bp.fatPairs[:0]
@@ -836,21 +916,9 @@ func (bp *rigidBroadphase2D) updateFatPairs() {
 		for _, i := range bp.activeList {
 			ei := &bp.entries[i]
 			fb := bp.activeTree.nodes[ei.nodeID].bounds
-			bp.activeTree.query(fb, &bp.queryStack, func(other int32) {
-				j := int(other)
-				if i < j {
-					fat = append(fat, uint64(i)<<32|uint64(j))
-				}
-			})
+			fat = bp.activeTree.appendPairsGreater(fb, i, &bp.queryStack, fat)
 			if bp.staticCount > 0 {
-				bp.staticTree.query(fb, &bp.queryStack, func(other int32) {
-					j := int(other)
-					if i < j {
-						fat = append(fat, uint64(i)<<32|uint64(j))
-					} else {
-						fat = append(fat, uint64(j)<<32|uint64(i))
-					}
-				})
+				fat = bp.staticTree.appendPairsAll(fb, i, false, &bp.queryStack, fat)
 			}
 		}
 		slices.Sort(fat)
@@ -886,37 +954,13 @@ func (bp *rigidBroadphase2D) updateFatPairs() {
 		ei := &bp.entries[i]
 		if ei.tree == bpTreeActive {
 			fb := bp.activeTree.nodes[ei.nodeID].bounds
-			bp.activeTree.query(fb, &bp.queryStack, func(other int32) {
-				j := int(other)
-				if j == i {
-					return
-				}
-				if i < j {
-					added = append(added, uint64(i)<<32|uint64(j))
-				} else {
-					added = append(added, uint64(j)<<32|uint64(i))
-				}
-			})
+			added = bp.activeTree.appendPairsAll(fb, i, true, &bp.queryStack, added)
 			if bp.staticCount > 0 {
-				bp.staticTree.query(fb, &bp.queryStack, func(other int32) {
-					j := int(other)
-					if i < j {
-						added = append(added, uint64(i)<<32|uint64(j))
-					} else {
-						added = append(added, uint64(j)<<32|uint64(i))
-					}
-				})
+				added = bp.staticTree.appendPairsAll(fb, i, false, &bp.queryStack, added)
 			}
 		} else if ei.tree == bpTreeStatic {
 			// A static or newly moved static/sleeping proxy only pairs with activeTree.
-			bp.activeTree.query(ei.tight, &bp.queryStack, func(other int32) {
-				j := int(other)
-				if i < j {
-					added = append(added, uint64(i)<<32|uint64(j))
-				} else {
-					added = append(added, uint64(j)<<32|uint64(i))
-				}
-			})
+			added = bp.activeTree.appendPairsAll(ei.tight, i, false, &bp.queryStack, added)
 		}
 	}
 

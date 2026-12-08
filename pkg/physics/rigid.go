@@ -548,6 +548,11 @@ type RigidWorld struct {
 	nextBodyID    uint64
 	nextTriggerID uint64
 	nextJointID   uint64
+
+	allSleepingStable bool
+	sleepStableCount  int
+	sleepStableGX     float32
+	sleepStableGY     float32
 }
 
 func (w *RigidWorld) ensureBodyID(b *RigidBody) {
@@ -696,6 +701,90 @@ type rigidManifold struct {
 	impulseScale float64
 	count        int
 	points       [2]rigidContactPoint
+
+	// Per-substep geometry and 2x2 block matrix cache keyed on (dA.rev, dB.rev).
+	cacheRevA   uint32
+	cacheRevB   uint32
+	curRAx      [2]float64
+	curRAy      [2]float64
+	curRBx      [2]float64
+	curRBy      [2]float64
+	specBias    [2]float64
+	pushBias    [2]float64
+	pushAnyPen  bool
+	velK11      float64
+	velK12      float64
+	velK22      float64
+	velDet      float64
+	velBlockOK  bool
+	pushA11     float64
+	pushA22     float64
+	pushDet     float64
+	pushBlockOK bool
+}
+
+func (w *RigidWorld) trySkipSleepingStep() bool {
+	if !w.allSleepingStable {
+		return false
+	}
+	if len(w.Bodies) != w.sleepStableCount ||
+		len(w.bp.entries) != len(w.Bodies) ||
+		len(w.Joints) != 0 ||
+		len(w.Triggers) != 0 ||
+		w.Tiles != nil ||
+		len(w.TileLayers) != 0 ||
+		len(w.bp.activeList) != 0 ||
+		len(w.bp.wildList) != 0 ||
+		len(w.bp.sensorList) != 0 ||
+		len(w.contactEvents) != 0 ||
+		len(w.sensorEvents) != 0 ||
+		len(w.jointBreakEvents) != 0 ||
+		w.GravityX != w.sleepStableGX ||
+		w.GravityY != w.sleepStableGY {
+		w.allSleepingStable = false
+		return false
+	}
+	entries := w.bp.entries
+	disableSleep := w.DisableSleep
+	gx, gy := w.GravityX, w.GravityY
+	for i, b := range w.Bodies {
+		e := &entries[i]
+		if b == nil {
+			if e.body != nil {
+				w.allSleepingStable = false
+				return false
+			}
+			continue
+		}
+		if b != e.body || !b.restValid || b.X != b.restX || b.Y != b.restY || b.Angle != b.restAngle ||
+			b.Sensor || b.targetPending {
+			w.allSleepingStable = false
+			return false
+		}
+		if b.Static {
+			if b.sleeping || b.InvMass != 0 || rigidHasSurfaceVel(b) {
+				w.allSleepingStable = false
+				return false
+			}
+		} else {
+			scale := b.GravityScale
+			if !b.gravityScaleSet && scale == 0 {
+				scale = 1
+			}
+			if !b.sleeping || b.Kinematic || disableSleep ||
+				b.VX != 0 || b.VY != 0 || b.AngularVel != 0 ||
+				b.forceX != 0 || b.forceY != 0 || b.torque != 0 ||
+				b.sleepEnv != (AreaEffect{GravityX: gx * scale, GravityY: gy * scale}) {
+				w.allSleepingStable = false
+				return false
+			}
+		}
+		if !bpEntryUnchanged(e, b) {
+			w.allSleepingStable = false
+			return false
+		}
+	}
+	return true
 }
 
 // Step advances all bodies and joints in w by dt using substepped symplectic Euler integration, deterministic warm-started soft-constraint sequential impulse solving with relaxation against other bodies and Tiles, restitution applied once after the last substep, and continuous collision for fast bodies, then puts resting islands to sleep and reports the contacts and sensor overlaps that began or ended (ContactEvents, SensorEvents).
@@ -705,6 +794,9 @@ func (w *RigidWorld) Step(dt time.Duration) {
 	}
 	h := dt.Seconds()
 	if math.IsNaN(h) || math.IsInf(h, 0) || h <= 0 {
+		return
+	}
+	if w.trySkipSleepingStep() {
 		return
 	}
 
@@ -770,7 +862,7 @@ func (w *RigidWorld) Step(dt time.Duration) {
 		deltas = deltas[:nBodies]
 	}
 	for _, bi := range w.bp.movableList {
-		deltas[bi] = rigidBodyDelta{cosDA: 1}
+		deltas[bi] = rigidBodyDelta{cosDA: 1, rev: 1}
 	}
 	w.scratch.deltas = deltas
 
@@ -1026,6 +1118,23 @@ func (w *RigidWorld) Step(dt time.Duration) {
 			w.OnSensor(ev)
 		}
 	}
+
+	w.allSleepingStable = len(w.bp.activeList) == 0 &&
+		len(w.bp.wildList) == 0 &&
+		len(w.bp.sensorList) == 0 &&
+		len(w.Joints) == 0 &&
+		len(w.Triggers) == 0 &&
+		w.Tiles == nil &&
+		len(w.TileLayers) == 0 &&
+		len(w.contactEvents) == 0 &&
+		len(w.sensorEvents) == 0 &&
+		len(w.jointBreakEvents) == 0 &&
+		len(w.bp.entries) == len(w.Bodies)
+	if w.allSleepingStable {
+		w.sleepStableCount = len(w.Bodies)
+		w.sleepStableGX = w.GravityX
+		w.sleepStableGY = w.GravityY
+	}
 }
 
 func updateBodyDelta(d *rigidBodyDelta, b *RigidBody, start rigidPose) {
@@ -1038,6 +1147,7 @@ func updateBodyDelta(d *rigidBodyDelta, b *RigidBody, start rigidPose) {
 	} else {
 		d.sinDA, d.cosDA = detmath.Sincos(da)
 	}
+	d.rev++
 }
 
 func (w *RigidWorld) integrateSubstepVelocities(activeAreas []activeAreaEntry, gx, gy, subH float64) {
@@ -1148,6 +1258,8 @@ func makeContactSoftness(hertz, zeta, subH float64) (biasRate, massScale, impuls
 }
 
 func prepareManifold(m *rigidManifold, h, subH float64) {
+	m.cacheRevA = ^uint32(0)
+	m.cacheRevB = ^uint32(0)
 	a, b := m.a, m.b
 	bFriction := float64(b.Friction)
 	if m.hasTileFriction {
@@ -1302,26 +1414,43 @@ func (w *RigidWorld) findPinchPairs(manifolds []rigidManifold) [][3]int {
 		return pairs
 	}
 	n := len(w.Bodies)
-	best := w.scratch.pinchBest[:0]
-	second := w.scratch.pinchSecond[:0]
-	for range n {
-		best = append(best, -1)
-		second = append(second, -1)
+	best := w.scratch.pinchBest
+	if cap(best) < n {
+		best = make([]int, n)
+	} else {
+		best = best[:n]
 	}
-	otherInvM := func(m *rigidManifold, body *RigidBody) float64 {
-		if m.a == body {
-			return float64(m.b.InvMass)
-		}
-		return float64(m.a.InvMass)
+	second := w.scratch.pinchSecond
+	if cap(second) < n {
+		second = make([]int, n)
+	} else {
+		second = second[:n]
 	}
-	considerBest := func(body *RigidBody, mi int, invMO float64) {
-		if body.fixed() || body.sleeping {
-			return
+	for i := range n {
+		best[i] = -1
+		second[i] = -1
+	}
+	for mi := range manifolds {
+		m := &manifolds[mi]
+		if m.count == 0 {
+			continue
 		}
-		bi := body.index
-		prev := best[bi]
-		if prev < 0 || invMO < otherInvM(&manifolds[prev], body) {
-			best[bi] = mi
+		a, b := m.a, m.b
+		if !a.Static && !a.Kinematic && !a.sleeping {
+			bi := a.index
+			invMO := float64(b.InvMass)
+			prev := best[bi]
+			if prev < 0 || invMO < pinchOtherInvM(&manifolds[prev], a) {
+				best[bi] = mi
+			}
+		}
+		if !b.Static && !b.Kinematic && !b.sleeping {
+			bi := b.index
+			invMO := float64(a.InvMass)
+			prev := best[bi]
+			if prev < 0 || invMO < pinchOtherInvM(&manifolds[prev], b) {
+				best[bi] = mi
+			}
 		}
 	}
 	for mi := range manifolds {
@@ -1329,52 +1458,46 @@ func (w *RigidWorld) findPinchPairs(manifolds []rigidManifold) [][3]int {
 		if m.count == 0 {
 			continue
 		}
-		considerBest(m.a, mi, float64(m.b.InvMass))
-		considerBest(m.b, mi, float64(m.a.InvMass))
-	}
-	normalOn := func(m *rigidManifold, body *RigidBody) (float64, float64) {
-		if m.b == body {
-			return m.nx, m.ny
+		a, b := m.a, m.b
+		if !a.Static && !a.Kinematic && !a.sleeping {
+			bi := a.index
+			b0 := best[bi]
+			if b0 >= 0 && b0 != mi {
+				n0x, n0y := pinchNormalOn(&manifolds[b0], a)
+				if float64(n0x*(-m.nx))+float64(n0y*(-m.ny)) <= -0.5 {
+					invMO := float64(b.InvMass)
+					prev := second[bi]
+					if prev < 0 || invMO < pinchOtherInvM(&manifolds[prev], a) {
+						second[bi] = mi
+					}
+				}
+			}
 		}
-		return -m.nx, -m.ny
-	}
-	considerSecond := func(body *RigidBody, mi int, invMO float64) {
-		if body.fixed() || body.sleeping {
-			return
+		if !b.Static && !b.Kinematic && !b.sleeping {
+			bi := b.index
+			b0 := best[bi]
+			if b0 >= 0 && b0 != mi {
+				n0x, n0y := pinchNormalOn(&manifolds[b0], b)
+				if float64(n0x*m.nx)+float64(n0y*m.ny) <= -0.5 {
+					invMO := float64(a.InvMass)
+					prev := second[bi]
+					if prev < 0 || invMO < pinchOtherInvM(&manifolds[prev], b) {
+						second[bi] = mi
+					}
+				}
+			}
 		}
-		bi := body.index
-		b0 := best[bi]
-		if b0 < 0 || b0 == mi {
-			return
-		}
-		n0x, n0y := normalOn(&manifolds[b0], body)
-		n1x, n1y := normalOn(&manifolds[mi], body)
-		if float64(n0x*n1x)+float64(n0y*n1y) > -0.5 {
-			return
-		}
-		prev := second[bi]
-		if prev < 0 || invMO < otherInvM(&manifolds[prev], body) {
-			second[bi] = mi
-		}
-	}
-	for mi := range manifolds {
-		m := &manifolds[mi]
-		if m.count == 0 {
-			continue
-		}
-		considerSecond(m.a, mi, float64(m.b.InvMass))
-		considerSecond(m.b, mi, float64(m.a.InvMass))
 	}
 	for bi, b := range w.Bodies {
-		if b == nil || b.fixed() || b.sleeping {
+		if b == nil || b.Static || b.Kinematic || b.sleeping {
 			continue
 		}
 		m0, m1 := best[bi], second[bi]
 		if m0 < 0 || m1 < 0 {
 			continue
 		}
-		invM0 := otherInvM(&manifolds[m0], b)
-		invM1 := otherInvM(&manifolds[m1], b)
+		invM0 := pinchOtherInvM(&manifolds[m0], b)
+		invM1 := pinchOtherInvM(&manifolds[m1], b)
 		if invM0+invM1 > 0 && invM0+invM1 < float64(0.5*float64(b.InvMass)) {
 			pairs = append(pairs, [3]int{m0, m1, bi})
 		}
@@ -1383,6 +1506,20 @@ func (w *RigidWorld) findPinchPairs(manifolds []rigidManifold) [][3]int {
 	w.scratch.pinchSecond = second
 	w.scratch.pinchPairs = pairs
 	return pairs
+}
+
+func pinchOtherInvM(m *rigidManifold, body *RigidBody) float64 {
+	if m.a == body {
+		return float64(m.b.InvMass)
+	}
+	return float64(m.a.InvMass)
+}
+
+func pinchNormalOn(m *rigidManifold, body *RigidBody) (float64, float64) {
+	if m.b == body {
+		return m.nx, m.ny
+	}
+	return -m.nx, -m.ny
 }
 
 func bodyDeltaFor(b *RigidBody, deltas []rigidBodyDelta) *rigidBodyDelta {
@@ -1678,6 +1815,79 @@ func solvePinchPairPushOut(m0, m1 *rigidManifold, shared *RigidBody, deltas []ri
 	distributeManifoldPushImpulse(m1, deltas, x1)
 }
 
+func refreshManifoldSubstepCache(m *rigidManifold, dA, dB *rigidBodyDelta, invSubH float64) {
+	a, b := m.a, m.b
+	nx, ny := m.nx, m.ny
+	rotA := dA.sinDA != 0 || dA.cosDA != 1
+	rotB := dB.sinDA != 0 || dB.cosDA != 1
+
+	anyPen := false
+	for i := range m.count {
+		cp := &m.points[i]
+		rAx, rAy := cp.rAx, cp.rAy
+		if rotA {
+			rAx = float64(cp.rAx*dA.cosDA) - float64(cp.rAy*dA.sinDA)
+			rAy = float64(cp.rAx*dA.sinDA) + float64(cp.rAy*dA.cosDA)
+		}
+		rBx, rBy := cp.rBx, cp.rBy
+		if rotB {
+			rBx = float64(cp.rBx*dB.cosDA) - float64(cp.rBy*dB.sinDA)
+			rBy = float64(cp.rBx*dB.sinDA) + float64(cp.rBy*dB.cosDA)
+		}
+		m.curRAx[i], m.curRAy[i] = rAx, rAy
+		m.curRBx[i], m.curRBy[i] = rBx, rBy
+
+		dpX := (dB.dx + (rBx - cp.rBx)) - (dA.dx + (rAx - cp.rAx))
+		dpY := (dB.dy + (rBy - cp.rBy)) - (dA.dy + (rAy - cp.rAy))
+		sep := -cp.depth + float64(dpX*nx) + float64(dpY*ny)
+		if sep > 0 {
+			m.specBias[i] = sep * invSubH
+		} else {
+			m.specBias[i] = 0
+		}
+		pen := sep + contactSlop
+		if pen < 0 {
+			m.pushBias[i] = max(float64(m.biasRate*pen), -contactMaxPushSpeed)
+			anyPen = true
+		} else {
+			m.pushBias[i] = 0
+		}
+	}
+	m.pushAnyPen = anyPen
+
+	m.velBlockOK = false
+	m.pushBlockOK = false
+	if m.count == 2 {
+		invMA, invIA := float64(a.InvMass), float64(a.InvInertia)
+		invMB, invIB := float64(b.InvMass), float64(b.InvInertia)
+		invM := invMA + invMB
+		rnA0 := float64(m.curRAx[0]*ny) - float64(m.curRAy[0]*nx)
+		rnB0 := float64(m.curRBx[0]*ny) - float64(m.curRBy[0]*nx)
+		rnA1 := float64(m.curRAx[1]*ny) - float64(m.curRAy[1]*nx)
+		rnB1 := float64(m.curRBx[1]*ny) - float64(m.curRBy[1]*nx)
+
+		k11 := invM + float64(float64(invIA*rnA0)*rnA0) + float64(float64(invIB*rnB0)*rnB0)
+		k22 := invM + float64(float64(invIA*rnA1)*rnA1) + float64(float64(invIB*rnB1)*rnB1)
+		k12 := invM + float64(float64(invIA*rnA0)*rnA1) + float64(float64(invIB*rnB0)*rnB1)
+		m.velK11, m.velK12, m.velK22 = k11, k12, k22
+
+		det := float64(k11*k22) - float64(k12*k12)
+		if det > 1e-12 && float64(k11*k11) < float64(1000.0*det) {
+			m.velDet = det
+			m.velBlockOK = true
+		}
+		a11 := k11 / m.massScale
+		a22 := k22 / m.massScale
+		pDet := float64(a11*a22) - float64(k12*k12)
+		if pDet > 1e-12 && float64(a11*a11) < float64(1000.0*pDet) {
+			m.pushA11, m.pushA22, m.pushDet = a11, a22, pDet
+			m.pushBlockOK = true
+		}
+	}
+	m.cacheRevA = dA.rev
+	m.cacheRevB = dB.rev
+}
+
 // solveManifoldVelocitySubstep solves the non-penetration and Coulomb friction velocity constraints for m without injecting position push-out bias.
 func solveManifoldVelocitySubstep(m *rigidManifold, deltas []rigidBodyDelta, invSubH float64) {
 	if m.count == 0 {
@@ -1700,95 +1910,102 @@ func solveManifoldVelocitySubstep(m *rigidManifold, deltas []rigidBodyDelta, inv
 	} else {
 		dB = &deltas[b.index]
 	}
-	rotA := dA.sinDA != 0 || dA.cosDA != 1
-	rotB := dB.sinDA != 0 || dB.cosDA != 1
-
-	var rAx, rAy, rBx, rBy [2]float64
-	var specBias [2]float64
-	for i := range m.count {
-		cp := &m.points[i]
-		rAx[i], rAy[i] = cp.rAx, cp.rAy
-		if rotA {
-			rAx[i] = float64(cp.rAx*dA.cosDA) - float64(cp.rAy*dA.sinDA)
-			rAy[i] = float64(cp.rAx*dA.sinDA) + float64(cp.rAy*dA.cosDA)
-		}
-		rBx[i], rBy[i] = cp.rBx, cp.rBy
-		if rotB {
-			rBx[i] = float64(cp.rBx*dB.cosDA) - float64(cp.rBy*dB.sinDA)
-			rBy[i] = float64(cp.rBx*dB.sinDA) + float64(cp.rBy*dB.cosDA)
-		}
-		dpX := (dB.dx + (rBx[i] - cp.rBx)) - (dA.dx + (rAx[i] - cp.rAx))
-		dpY := (dB.dy + (rBy[i] - cp.rBy)) - (dA.dy + (rAy[i] - cp.rAy))
-		sep := -cp.depth + float64(dpX*nx) + float64(dpY*ny)
-		if sep > 0 {
-			specBias[i] = sep * invSubH
-		}
+	if m.cacheRevA != dA.rev || m.cacheRevB != dB.rev {
+		refreshManifoldSubstepCache(m, dA, dB, invSubH)
 	}
+
+	aDyn := !a.Static && !a.Kinematic
+	bDyn := !b.Static && !b.Kinematic
+	invMA, invIA := float64(a.InvMass), float64(a.InvInertia)
+	invMB, invIB := float64(b.InvMass), float64(b.InvInertia)
 
 	// Normal impulses: solve 2-point contacts simultaneously with a 2x2 block LCP so flat stacks stay symmetric without tipping from sequential point order.
 	solvedBlock := false
-	if m.count == 2 {
-		invMA, invIA := float64(a.InvMass), float64(a.InvInertia)
-		invMB, invIB := float64(b.InvMass), float64(b.InvInertia)
-		invM := invMA + invMB
-		rnA0 := float64(rAx[0]*ny) - float64(rAy[0]*nx)
-		rnB0 := float64(rBx[0]*ny) - float64(rBy[0]*nx)
-		rnA1 := float64(rAx[1]*ny) - float64(rAy[1]*nx)
-		rnB1 := float64(rBx[1]*ny) - float64(rBy[1]*nx)
+	if m.velBlockOK {
+		rAx0, rAy0 := m.curRAx[0], m.curRAy[0]
+		rBx0, rBy0 := m.curRBx[0], m.curRBy[0]
+		rAx1, rAy1 := m.curRAx[1], m.curRAy[1]
+		rBx1, rBy1 := m.curRBx[1], m.curRBy[1]
 
-		k11 := invM + float64(float64(invIA*rnA0)*rnA0) + float64(float64(invIB*rnB0)*rnB0)
-		k22 := invM + float64(float64(invIA*rnA1)*rnA1) + float64(float64(invIB*rnB1)*rnB1)
-		k12 := invM + float64(float64(invIA*rnA0)*rnA1) + float64(float64(invIB*rnB0)*rnB1)
-		det := float64(k11*k22) - float64(k12*k12)
-		if det > 1e-12 && float64(k11*k11) < float64(1000.0*det) {
-			cp0, cp1 := &m.points[0], &m.points[1]
-			vAx0 := float64(a.VX) - float64(float64(a.AngularVel)*rAy[0])
-			vAy0 := float64(a.VY) + float64(float64(a.AngularVel)*rAx[0])
-			vBx0 := float64(b.VX) - float64(float64(b.AngularVel)*rBy[0])
-			vBy0 := float64(b.VY) + float64(float64(b.AngularVel)*rBx[0])
-			vn0 := float64((vBx0-vAx0)*nx) + float64((vBy0-vAy0)*ny)
+		cp0, cp1 := &m.points[0], &m.points[1]
+		aVX, aVY, aW := float64(a.VX), float64(a.VY), float64(a.AngularVel)
+		bVX, bVY, bW := float64(b.VX), float64(b.VY), float64(b.AngularVel)
 
-			vAx1 := float64(a.VX) - float64(float64(a.AngularVel)*rAy[1])
-			vAy1 := float64(a.VY) + float64(float64(a.AngularVel)*rAx[1])
-			vBx1 := float64(b.VX) - float64(float64(b.AngularVel)*rBy[1])
-			vBy1 := float64(b.VY) + float64(float64(b.AngularVel)*rBx[1])
-			vn1 := float64((vBx1-vAx1)*nx) + float64((vBy1-vAy1)*ny)
+		vAx0 := aVX - float64(aW*rAy0)
+		vAy0 := aVY + float64(aW*rAx0)
+		vBx0 := bVX - float64(bW*rBy0)
+		vBy0 := bVY + float64(bW*rBx0)
+		vn0 := float64((vBx0-vAx0)*nx) + float64((vBy0-vAy0)*ny)
 
-			p0, p1 := cp0.pn, cp1.pn
-			b0 := (vn0 + specBias[0]) - (float64(k11*p0) + float64(k12*p1))
-			b1 := (vn1 + specBias[1]) - (float64(k12*p0) + float64(k22*p1))
+		vAx1 := aVX - float64(aW*rAy1)
+		vAy1 := aVY + float64(aW*rAx1)
+		vBx1 := bVX - float64(bW*rBy1)
+		vBy1 := bVY + float64(bW*rBx1)
+		vn1 := float64((vBx1-vAx1)*nx) + float64((vBy1-vAy1)*ny)
 
-			x0, x1, ok := solve2x2LCP(k11, k12, k22, det, b0, b1)
-			if ok {
-				solvedBlock = true
-				dP0 := x0 - p0
-				dP1 := x1 - p1
-				cp0.pn = x0
-				cp1.pn = x1
-				px0, py0 := dP0*nx, dP0*ny
-				px1, py1 := dP1*nx, dP1*ny
-				a.applyImpulsePairRaw(-px0, -py0, rAx[0], rAy[0], -px1, -py1, rAx[1], rAy[1])
-				b.applyImpulsePairRaw(px0, py0, rBx[0], rBy[0], px1, py1, rBx[1], rBy[1])
+		k11, k12, k22 := m.velK11, m.velK12, m.velK22
+		p0, p1 := cp0.pn, cp1.pn
+		b0 := (vn0 + m.specBias[0]) - (float64(k11*p0) + float64(k12*p1))
+		b1 := (vn1 + m.specBias[1]) - (float64(k12*p0) + float64(k22*p1))
+
+		x0, x1, ok := solve2x2LCP(k11, k12, k22, m.velDet, b0, b1)
+		if ok {
+			solvedBlock = true
+			dP0 := x0 - p0
+			dP1 := x1 - p1
+			cp0.pn = x0
+			cp1.pn = x1
+			px0, py0 := float64(dP0*nx), float64(dP0*ny)
+			px1, py1 := float64(dP1*nx), float64(dP1*ny)
+			if aDyn {
+				ix := (-px0) + (-px1)
+				iy := (-py0) + (-py1)
+				a.VX = float32(float64(a.VX) + float64(ix*invMA))
+				a.VY = float32(float64(a.VY) + float64(iy*invMA))
+				cross0 := float64(rAx0*(-py0)) - float64(rAy0*(-px0))
+				cross1 := float64(rAx1*(-py1)) - float64(rAy1*(-px1))
+				a.AngularVel = float32(float64(a.AngularVel) + float64((cross0+cross1)*invIA))
+			}
+			if bDyn {
+				ix := px0 + px1
+				iy := py0 + py1
+				b.VX = float32(float64(b.VX) + float64(ix*invMB))
+				b.VY = float32(float64(b.VY) + float64(iy*invMB))
+				cross0 := float64(rBx0*py0) - float64(rBy0*px0)
+				cross1 := float64(rBx1*py1) - float64(rBy1*px1)
+				b.AngularVel = float32(float64(b.AngularVel) + float64((cross0+cross1)*invIB))
 			}
 		}
 	}
 	if !solvedBlock {
 		for i := range m.count {
 			cp := &m.points[i]
-			vAx := float64(a.VX) - float64(float64(a.AngularVel)*rAy[i])
-			vAy := float64(a.VY) + float64(float64(a.AngularVel)*rAx[i])
-			vBx := float64(b.VX) - float64(float64(b.AngularVel)*rBy[i])
-			vBy := float64(b.VY) + float64(float64(b.AngularVel)*rBx[i])
+			rAx, rAy := m.curRAx[i], m.curRAy[i]
+			rBx, rBy := m.curRBx[i], m.curRBy[i]
+			vAx := float64(a.VX) - float64(float64(a.AngularVel)*rAy)
+			vAy := float64(a.VY) + float64(float64(a.AngularVel)*rAx)
+			vBx := float64(b.VX) - float64(float64(b.AngularVel)*rBy)
+			vBy := float64(b.VY) + float64(float64(b.AngularVel)*rBx)
 			vn := float64((vBx-vAx)*nx) + float64((vBy-vAy)*ny)
 
-			dPn := float64(cp.massNormal * (-(vn + specBias[i])))
+			dPn := float64(cp.massNormal * (-(vn + m.specBias[i])))
 			oldPn := cp.pn
 			cp.pn = max(oldPn+dPn, 0)
 			dPn = cp.pn - oldPn
 
 			px, py := dPn*nx, dPn*ny
-			a.applyImpulseRaw(-px, -py, rAx[i], rAy[i])
-			b.applyImpulseRaw(px, py, rBx[i], rBy[i])
+			if aDyn {
+				a.VX = float32(float64(a.VX) + float64((-px)*invMA))
+				a.VY = float32(float64(a.VY) + float64((-py)*invMA))
+				cross := float64(rAx*(-py)) - float64(rAy*(-px))
+				a.AngularVel = float32(float64(a.AngularVel) + float64(cross*invIA))
+			}
+			if bDyn {
+				b.VX = float32(float64(b.VX) + float64(px*invMB))
+				b.VY = float32(float64(b.VY) + float64(py*invMB))
+				cross := float64(rBx*py) - float64(rBy*px)
+				b.AngularVel = float32(float64(b.AngularVel) + float64(cross*invIB))
+			}
 		}
 	}
 
@@ -1796,10 +2013,12 @@ func solveManifoldVelocitySubstep(m *rigidManifold, deltas []rigidBodyDelta, inv
 	if m.friction > 0 {
 		for i := range m.count {
 			cp := &m.points[i]
-			vAx := float64(a.VX) - float64(float64(a.AngularVel)*rAy[i])
-			vAy := float64(a.VY) + float64(float64(a.AngularVel)*rAx[i])
-			vBx := float64(b.VX) - float64(float64(b.AngularVel)*rBy[i])
-			vBy := float64(b.VY) + float64(float64(b.AngularVel)*rBx[i])
+			rAx, rAy := m.curRAx[i], m.curRAy[i]
+			rBx, rBy := m.curRBx[i], m.curRBy[i]
+			vAx := float64(a.VX) - float64(float64(a.AngularVel)*rAy)
+			vAy := float64(a.VY) + float64(float64(a.AngularVel)*rAx)
+			vBx := float64(b.VX) - float64(float64(b.AngularVel)*rBy)
+			vBy := float64(b.VY) + float64(float64(b.AngularVel)*rBx)
 			if m.hasSurfaceVel {
 				vBx += cp.surfVX
 				vBy += cp.surfVY
@@ -1813,8 +2032,18 @@ func solveManifoldVelocitySubstep(m *rigidManifold, deltas []rigidBodyDelta, inv
 			dPt = cp.pt - oldPt
 
 			ftx, fty := dPt*tx, dPt*ty
-			a.applyImpulseRaw(-ftx, -fty, rAx[i], rAy[i])
-			b.applyImpulseRaw(ftx, fty, rBx[i], rBy[i])
+			if aDyn {
+				a.VX = float32(float64(a.VX) + float64((-ftx)*invMA))
+				a.VY = float32(float64(a.VY) + float64((-fty)*invMA))
+				cross := float64(rAx*(-fty)) - float64(rAy*(-ftx))
+				a.AngularVel = float32(float64(a.AngularVel) + float64(cross*invIA))
+			}
+			if bDyn {
+				b.VX = float32(float64(b.VX) + float64(ftx*invMB))
+				b.VY = float32(float64(b.VY) + float64(fty*invMB))
+				cross := float64(rBx*fty) - float64(rBy*ftx)
+				b.AngularVel = float32(float64(b.AngularVel) + float64(cross*invIB))
+			}
 		}
 	}
 }
@@ -1840,116 +2069,97 @@ func solveManifoldPushOut(m *rigidManifold, deltas []rigidBodyDelta) {
 	} else {
 		dB = &deltas[b.index]
 	}
-	rotA := dA.sinDA != 0 || dA.cosDA != 1
-	rotB := dB.sinDA != 0 || dB.cosDA != 1
-
-	var rAx, rAy, rBx, rBy [2]float64
-	var bias [2]float64
-	anyPen := false
-	for i := range m.count {
-		cp := &m.points[i]
-		rAx[i], rAy[i] = cp.rAx, cp.rAy
-		if rotA {
-			rAx[i] = float64(cp.rAx*dA.cosDA) - float64(cp.rAy*dA.sinDA)
-			rAy[i] = float64(cp.rAx*dA.sinDA) + float64(cp.rAy*dA.cosDA)
-		}
-		rBx[i], rBy[i] = cp.rBx, cp.rBy
-		if rotB {
-			rBx[i] = float64(cp.rBx*dB.cosDA) - float64(cp.rBy*dB.sinDA)
-			rBy[i] = float64(cp.rBx*dB.sinDA) + float64(cp.rBy*dB.cosDA)
-		}
-		dpX := (dB.dx + (rBx[i] - cp.rBx)) - (dA.dx + (rAx[i] - cp.rAx))
-		dpY := (dB.dy + (rBy[i] - cp.rBy)) - (dA.dy + (rAy[i] - cp.rAy))
-		sep := -cp.depth + float64(dpX*nx) + float64(dpY*ny)
-		pen := sep + contactSlop
-		if pen < 0 {
-			bias[i] = max(float64(m.biasRate*pen), -contactMaxPushSpeed)
-			anyPen = true
-		}
+	if m.cacheRevA != dA.rev || m.cacheRevB != dB.rev {
+		refreshManifoldSubstepCache(m, dA, dB, 0)
 	}
-	if !anyPen && m.points[0].pushPn == 0 && (m.count < 2 || m.points[1].pushPn == 0) {
+	if !m.pushAnyPen && m.points[0].pushPn == 0 && (m.count < 2 || m.points[1].pushPn == 0) {
 		return
 	}
 
-	applyPush := func(body *RigidBody, d *rigidBodyDelta, ix, iy, rx, ry float64) {
-		if body.fixed() {
-			return
-		}
-		invM := float64(body.InvMass)
-		invI := float64(body.InvInertia)
-		d.pvx += float64(ix * invM)
-		d.pvy += float64(iy * invM)
-		cross := float64(rx*iy) - float64(ry*ix)
-		d.pav += float64(cross * invI)
-	}
+	aDyn := !a.Static && !a.Kinematic
+	bDyn := !b.Static && !b.Kinematic
+	invMA, invIA := float64(a.InvMass), float64(a.InvInertia)
+	invMB, invIB := float64(b.InvMass), float64(b.InvInertia)
 
 	solvedBlock := false
-	if m.count == 2 {
-		invMA, invIA := float64(a.InvMass), float64(a.InvInertia)
-		invMB, invIB := float64(b.InvMass), float64(b.InvInertia)
-		invM := invMA + invMB
-		rnA0 := float64(rAx[0]*ny) - float64(rAy[0]*nx)
-		rnB0 := float64(rBx[0]*ny) - float64(rBy[0]*nx)
-		rnA1 := float64(rAx[1]*ny) - float64(rAy[1]*nx)
-		rnB1 := float64(rBx[1]*ny) - float64(rBy[1]*nx)
+	if m.pushBlockOK {
+		rAx0, rAy0 := m.curRAx[0], m.curRAy[0]
+		rBx0, rBy0 := m.curRBx[0], m.curRBy[0]
+		rAx1, rAy1 := m.curRAx[1], m.curRAy[1]
+		rBx1, rBy1 := m.curRBx[1], m.curRBy[1]
 
-		k11 := invM + float64(float64(invIA*rnA0)*rnA0) + float64(float64(invIB*rnB0)*rnB0)
-		k22 := invM + float64(float64(invIA*rnA1)*rnA1) + float64(float64(invIB*rnB1)*rnB1)
-		k12 := invM + float64(float64(invIA*rnA0)*rnA1) + float64(float64(invIB*rnB0)*rnB1)
-		a11 := k11 / m.massScale
-		a22 := k22 / m.massScale
-		det := float64(a11*a22) - float64(k12*k12)
-		if det > 1e-12 && float64(a11*a11) < float64(1000.0*det) {
-			cp0, cp1 := &m.points[0], &m.points[1]
-			vAx0 := dA.pvx - float64(dA.pav*rAy[0])
-			vAy0 := dA.pvy + float64(dA.pav*rAx[0])
-			vBx0 := dB.pvx - float64(dB.pav*rBy[0])
-			vBy0 := dB.pvy + float64(dB.pav*rBx[0])
-			vn0 := float64((vBx0-vAx0)*nx) + float64((vBy0-vAy0)*ny)
+		cp0, cp1 := &m.points[0], &m.points[1]
+		vAx0 := dA.pvx - float64(dA.pav*rAy0)
+		vAy0 := dA.pvy + float64(dA.pav*rAx0)
+		vBx0 := dB.pvx - float64(dB.pav*rBy0)
+		vBy0 := dB.pvy + float64(dB.pav*rBx0)
+		vn0 := float64((vBx0-vAx0)*nx) + float64((vBy0-vAy0)*ny)
 
-			vAx1 := dA.pvx - float64(dA.pav*rAy[1])
-			vAy1 := dA.pvy + float64(dA.pav*rAx[1])
-			vBx1 := dB.pvx - float64(dB.pav*rBy[1])
-			vBy1 := dB.pvy + float64(dB.pav*rBx[1])
-			vn1 := float64((vBx1-vAx1)*nx) + float64((vBy1-vAy1)*ny)
+		vAx1 := dA.pvx - float64(dA.pav*rAy1)
+		vAy1 := dA.pvy + float64(dA.pav*rAx1)
+		vBx1 := dB.pvx - float64(dB.pav*rBy1)
+		vBy1 := dB.pvy + float64(dB.pav*rBx1)
+		vn1 := float64((vBx1-vAx1)*nx) + float64((vBy1-vAy1)*ny)
 
-			p0, p1 := cp0.pushPn, cp1.pushPn
-			b0 := (vn0 + bias[0]) - (float64(k11*p0) + float64(k12*p1))
-			b1 := (vn1 + bias[1]) - (float64(k12*p0) + float64(k22*p1))
+		k11, k12, k22 := m.velK11, m.velK12, m.velK22
+		p0, p1 := cp0.pushPn, cp1.pushPn
+		b0 := (vn0 + m.pushBias[0]) - (float64(k11*p0) + float64(k12*p1))
+		b1 := (vn1 + m.pushBias[1]) - (float64(k12*p0) + float64(k22*p1))
 
-			x0, x1, ok := solve2x2LCP(a11, k12, a22, det, b0, b1)
-			if ok {
-				solvedBlock = true
-				dP0 := x0 - p0
-				dP1 := x1 - p1
-				cp0.pushPn = x0
-				cp1.pushPn = x1
-				px0, py0 := dP0*nx, dP0*ny
-				px1, py1 := dP1*nx, dP1*ny
-				applyPush(a, dA, -px0, -py0, rAx[0], rAy[0])
-				applyPush(b, dB, px0, py0, rBx[0], rBy[0])
-				applyPush(a, dA, -px1, -py1, rAx[1], rAy[1])
-				applyPush(b, dB, px1, py1, rBx[1], rBy[1])
+		x0, x1, ok := solve2x2LCP(m.pushA11, k12, m.pushA22, m.pushDet, b0, b1)
+		if ok {
+			solvedBlock = true
+			dP0 := x0 - p0
+			dP1 := x1 - p1
+			cp0.pushPn = x0
+			cp1.pushPn = x1
+			px0, py0 := float64(dP0*nx), float64(dP0*ny)
+			px1, py1 := float64(dP1*nx), float64(dP1*ny)
+			if aDyn {
+				dA.pvx += float64((-px0) * invMA)
+				dA.pvy += float64((-py0) * invMA)
+				dA.pav += float64((float64(rAx0*(-py0)) - float64(rAy0*(-px0))) * invIA)
+				dA.pvx += float64((-px1) * invMA)
+				dA.pvy += float64((-py1) * invMA)
+				dA.pav += float64((float64(rAx1*(-py1)) - float64(rAy1*(-px1))) * invIA)
+			}
+			if bDyn {
+				dB.pvx += float64(px0 * invMB)
+				dB.pvy += float64(py0 * invMB)
+				dB.pav += float64((float64(rBx0*py0) - float64(rBy0*px0)) * invIB)
+				dB.pvx += float64(px1 * invMB)
+				dB.pvy += float64(py1 * invMB)
+				dB.pav += float64((float64(rBx1*py1) - float64(rBy1*px1)) * invIB)
 			}
 		}
 	}
 	if !solvedBlock {
 		for i := range m.count {
 			cp := &m.points[i]
-			vAx := dA.pvx - float64(dA.pav*rAy[i])
-			vAy := dA.pvy + float64(dA.pav*rAx[i])
-			vBx := dB.pvx - float64(dB.pav*rBy[i])
-			vBy := dB.pvy + float64(dB.pav*rBx[i])
+			rAx, rAy := m.curRAx[i], m.curRAy[i]
+			rBx, rBy := m.curRBx[i], m.curRBy[i]
+			vAx := dA.pvx - float64(dA.pav*rAy)
+			vAy := dA.pvy + float64(dA.pav*rAx)
+			vBx := dB.pvx - float64(dB.pav*rBy)
+			vBy := dB.pvy + float64(dB.pav*rBx)
 			vn := float64((vBx-vAx)*nx) + float64((vBy-vAy)*ny)
 
-			dPn := float64(float64(-m.massScale*cp.massNormal)*(vn+bias[i])) - float64(m.impulseScale*cp.pushPn)
+			dPn := float64(float64(-m.massScale*cp.massNormal)*(vn+m.pushBias[i])) - float64(m.impulseScale*cp.pushPn)
 			oldPn := cp.pushPn
 			cp.pushPn = max(oldPn+dPn, 0)
 			dPn = cp.pushPn - oldPn
 
 			px, py := dPn*nx, dPn*ny
-			applyPush(a, dA, -px, -py, rAx[i], rAy[i])
-			applyPush(b, dB, px, py, rBx[i], rBy[i])
+			if aDyn {
+				dA.pvx += float64((-px) * invMA)
+				dA.pvy += float64((-py) * invMA)
+				dA.pav += float64((float64(rAx*(-py)) - float64(rAy*(-px))) * invIA)
+			}
+			if bDyn {
+				dB.pvx += float64(px * invMB)
+				dB.pvy += float64(py * invMB)
+				dB.pav += float64((float64(rBx*py) - float64(rBy*px)) * invIB)
+			}
 		}
 	}
 }
