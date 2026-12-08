@@ -191,14 +191,19 @@ func TestInstallPackRefusesWhatItCannotSave(t *testing.T) {
 	}
 }
 
-// remoteLibrary serves the shared library over http from a test server whose pack files wait for release, or for their request to be cancelled, which they then report on cancelled. A pack file named in missing is not found.
-func remoteLibrary(t *testing.T, missing string) (lib *library.Library, release func(), cancelled <-chan struct{}) {
+// remoteLibrary serves the shared library over http from a test server whose pack files report on inFlight once received and then wait for release, or for their request to be cancelled, which they then report on cancelled. A pack file named in missing is not found.
+func remoteLibrary(t *testing.T, missing string) (lib *library.Library, release func(), inFlight, cancelled <-chan struct{}) {
 	t.Helper()
 	gate := make(chan struct{})
+	arrived := make(chan struct{}, 8)
 	gone := make(chan struct{}, 8)
 	files := http.FileServer(http.Dir(repoLibrary))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/packs/") {
+			select {
+			case arrived <- struct{}{}:
+			default:
+			}
 			select {
 			case <-gate:
 			case <-r.Context().Done():
@@ -217,7 +222,7 @@ func remoteLibrary(t *testing.T, missing string) (lib *library.Library, release 
 	release = func() { once.Do(func() { close(gate) }) }
 	// Cleanup runs last registered first, so the gate opens before Close waits for the handlers.
 	t.Cleanup(release)
-	return openLibrary(t, srv.URL+"/index.yaml"), release, gone
+	return openLibrary(t, srv.URL+"/index.yaml"), release, arrived, gone
 }
 
 // TestLibraryPanelFetchesARemotePack installs a pack from a library over http: while it is fetched the panel says so and its buttons are disabled, and once it arrives it is installed on the event loop.
@@ -227,7 +232,7 @@ func TestLibraryPanelFetchesARemotePack(t *testing.T) {
 	if err := ed.OpenProject(dir); err != nil {
 		t.Fatal(err)
 	}
-	lib, release, _ := remoteLibrary(t, "")
+	lib, release, _, _ := remoteLibrary(t, "")
 	if !lib.Remote() {
 		t.Fatal("a library over http is not remote")
 	}
@@ -269,7 +274,7 @@ func TestLibraryPanelReportsAFailedFetch(t *testing.T) {
 	if err := ed.OpenProject(dir); err != nil {
 		t.Fatal(err)
 	}
-	lib, release, _ := remoteLibrary(t, "tiles.png")
+	lib, release, _, _ := remoteLibrary(t, "tiles.png")
 	release()
 	ed.Library = lib
 	ed.SetLibraryPanelOpen(true)
@@ -298,7 +303,7 @@ func TestOpeningAProjectCancelsAFetch(t *testing.T) {
 	if err := ed.OpenProject(first); err != nil {
 		t.Fatal(err)
 	}
-	lib, release, cancelled := remoteLibrary(t, "")
+	lib, release, inFlight, cancelled := remoteLibrary(t, "")
 	ed.Library = lib
 	ed.SetLibraryPanelOpen(true)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -309,6 +314,12 @@ func TestOpeningAProjectCancelsAFetch(t *testing.T) {
 	app.Settle()
 	if ed.FetchingPack() != "dungeon-tiles" {
 		t.Fatalf("FetchingPack = %q", ed.FetchingPack())
+	}
+	// Wait until the pack request has reached the test server before cancelling; otherwise slow scheduling can cancel the context before the HTTP handler runs.
+	select {
+	case <-inFlight:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the fetch request did not reach the test server")
 	}
 	if err := ed.OpenProject(second); err != nil {
 		t.Fatal(err)

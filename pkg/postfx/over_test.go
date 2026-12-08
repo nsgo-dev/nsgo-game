@@ -5,8 +5,10 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -237,6 +239,50 @@ func renderCanvasFixture(t *testing.T, drawing *core.Drawing, size core.Size) (*
 	return gametest.RenderOps(int(size.Width), int(size.Height), drawing, gametest.RenderOptions{}), false
 }
 
+var (
+	windowlessCanvasShaderOnce sync.Once
+	windowlessCanvasShaderOK   bool
+	windowlessCanvasShaderErr  error
+)
+
+// supportsWindowlessCanvasShaders probes whether nsgotest.Render executes Kage DrawShader ops on this OS.
+// Workaround for https://github.com/nsgo-dev/nsgo/issues/3447: nsgotest.Render enables canvas shaders on macOS (#3376),
+// while Linux and Windows leave shadeCanvas unset in windowless rendering and produce transparent black for DrawShader.
+func supportsWindowlessCanvasShaders(t *testing.T) bool {
+	t.Helper()
+	windowlessCanvasShaderOnce.Do(func() {
+		prog, err := core.CompileShader(`//kage:unit pixels
+package main
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	return vec4(1, 0, 0, 1)
+}
+`)
+		if err != nil {
+			windowlessCanvasShaderErr = err
+			return
+		}
+		d := &core.Drawing{}
+		d.DrawShader(prog.Paint(nil), 0, 0, 4, 4)
+		img, err := nsgotest.Render(d, core.Size{Width: 4, Height: 4}, 1)
+		if err != nil {
+			if !errors.Is(err, nsgotest.ErrNoPlayer) {
+				windowlessCanvasShaderErr = err
+			}
+			return
+		}
+		c := img.RGBAAt(2, 2)
+		windowlessCanvasShaderOK = c.R > 200 && c.A > 200
+	})
+	if windowlessCanvasShaderErr != nil {
+		t.Fatalf("probe windowless canvas shader support: %v", windowlessCanvasShaderErr)
+	}
+	if !windowlessCanvasShaderOK && runtime.GOOS == "darwin" {
+		t.Fatal("nsgotest.Render failed to execute DrawShader on macOS (expected supported since nsgo-dev/nsgo#3376)")
+	}
+	return windowlessCanvasShaderOK
+}
+
 func TestOverSpriteBatchCanvasMatchesReferenceAndPreservesTouches(t *testing.T) {
 	batch, size := makeSpriteBatchFixture()
 	w, h := int(size.Width), int(size.Height)
@@ -463,7 +509,7 @@ func TestOverSpriteBatchCanvasMatchesReferenceAndPreservesTouches(t *testing.T) 
 				t.Fatal("Chain.ReferenceWithTextures changed 0 pixels; test fixture did not exercise the effect")
 			}
 
-			if hasGPU {
+			if hasGPU && supportsWindowlessCanvasShaders(t) {
 				se := overNode.Render(nil).(core.ShaderEffect)
 				imgs := make([]core.ImageSource, 1+len(se.Images))
 				imgs[0] = core.ImageSource{Pixels: capturedFrame, Size: size, Version: 1}
@@ -715,7 +761,7 @@ func TestOverScreenMountsKageAuxTexturesAndUniformsFunc(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OverScreen Chain.ReferenceWithTextures failed: %v", err)
 	}
-	if hasGPU {
+	if hasGPU && supportsWindowlessCanvasShaders(t) {
 		imgs := make([]core.ImageSource, 1+len(scr.Images))
 		imgs[0] = core.ImageSource{Pixels: capturedFrame, Size: size, Version: 1}
 		copy(imgs[1:], scr.Images)

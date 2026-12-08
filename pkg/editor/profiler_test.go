@@ -244,8 +244,12 @@ func TestProfilerConnectsToFixtureGameOverMCPChartsFramesAndZones(t *testing.T) 
 		t.Fatal("expected profiler-strip-chart and profiler-chart canvases mounted")
 	}
 
-	// Pressing Reset calls game_perf_reset on the fixture game and clears local frames and zones.
+	// Pressing Reset calls game_perf_reset on the fixture game off the UI goroutine and clears local frames and zones.
 	app.Press("id:profiler-reset")
+	app.WaitUntil(5*time.Second, func() bool {
+		snap := ed.ProfilerSnapshot()
+		return len(snap.Frames) == 0 && len(snap.Zones) == 0
+	})
 	app.Settle()
 
 	afterReset := ed.ProfilerSnapshot()
@@ -1154,8 +1158,12 @@ func TestProfilerCPUAndHeapSamplingTableSortAndActions(t *testing.T) {
 		t.Fatalf("Open in pprof path = %q, want %q", openedPprof, fakeCPUPath)
 	}
 
-	// Click Heap snapshot button -> switches to heap profile summary.
+	// Click Heap snapshot button -> runs off the UI goroutine for remote clients and switches to heap profile summary.
 	app.Press("id:profiler-heap-snapshot")
+	app.WaitUntil(5*time.Second, func() bool {
+		snap := ed.ProfilerSnapshot()
+		return snap.Profile != nil && snap.Profile.Kind == "heap"
+	})
 	app.Settle()
 	snap = ed.ProfilerSnapshot()
 	if snap.Profile == nil || snap.Profile.Kind != "heap" || snap.Profile.Total != 4<<20 {
