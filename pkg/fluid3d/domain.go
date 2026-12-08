@@ -4,6 +4,7 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/game/internal/detmath"
 )
@@ -13,9 +14,43 @@ const (
 	pressureSOROmega float32 = 1.4
 	// parallelCellThreshold is the minimum total cell count before slab workers are spawned.
 	parallelCellThreshold = 16384
+	// minCellsPerWorker caps parallelism on medium grids so synchronization never dominates math.
+	minCellsPerWorker = 32768
 	// minScalarThreshold zeros subnormal / negligible scalar tails after decay for bit-clean grids.
 	minScalarThreshold float32 = 1e-7
 )
+
+type fluidJobKind uint8
+
+const (
+	jobNone fluidJobKind = iota
+	jobAdvectVelX
+	jobAdvectVelY
+	jobAdvectVelZ
+	jobBuoyancy
+	jobVortPass1
+	jobVortPass2
+	jobVortApply
+	jobDivInit
+	jobPressureRBGS
+	jobGradXY
+	jobGradZ
+	jobAdvectScalars
+	jobDecay
+)
+
+type fluidStepPool struct {
+	workers   int
+	active    int
+	kind      fluidJobKind
+	zCount    int
+	dt        float32
+	wakeCh    []chan bool
+	doneCh    chan struct{}
+	rbCh      []chan struct{}
+	rbArrived atomic.Int32
+	wg        sync.WaitGroup
+}
 
 // Snapshot is an immutable deep copy of a Domain's simulation state at a specific step,
 // used for deterministic checkpointing and timeline seeking.
@@ -65,6 +100,8 @@ type Domain struct {
 	vortZ    []float32
 	vortMag  []float32
 	lightTau []float32
+
+	pool fluidStepPool
 }
 
 // NewDomain validates cfg and allocates a zero-initialized simulation Domain.
@@ -244,6 +281,9 @@ func (d *Domain) Hash() uint64 {
 // Step advances the fluid simulation by one fixed step (1 / StepRate seconds),
 // injecting any active sources during each substep.
 func (d *Domain) Step(sources ...Source) {
+	d.beginStepWorkers()
+	defer d.endStepWorkers()
+
 	for sub := 0; sub < d.cfg.Substeps; sub++ {
 		subIndex := uint64(d.stepCount*d.cfg.Substeps + sub)
 		d.advectVelocity(d.subDt)
@@ -271,35 +311,148 @@ func (d *Domain) uIdx(i, j, k int) int    { return i + (d.nx+1)*(j+d.ny*k) }
 func (d *Domain) vIdx(i, j, k int) int    { return i + d.nx*(j+(d.ny+1)*k) }
 func (d *Domain) wIdx(i, j, k int) int    { return i + d.nx*(j+d.ny*k) }
 
-// parallelZ executes fn(kStart, kEnd) across deterministic Z-slab partitions.
-// Callers must ensure writes in [kStart, kEnd) never alias another slab.
-func (d *Domain) parallelZ(zCount int, fn func(k0, k1 int)) {
+func (d *Domain) beginStepWorkers() {
 	workers := runtime.GOMAXPROCS(0)
-	if d.n < parallelCellThreshold || workers <= 1 || zCount < 2 {
-		fn(0, zCount)
+	if d.n < parallelCellThreshold || workers <= 1 || d.nz < 2 {
+		d.pool.workers = 1
 		return
 	}
-	if workers > zCount {
-		workers = zCount
+	if maxW := d.n / minCellsPerWorker; maxW < workers {
+		workers = maxW
 	}
-	var wg sync.WaitGroup
-	wg.Add(workers)
+	if workers > d.nz {
+		workers = d.nz
+	}
+	if workers <= 1 {
+		d.pool.workers = 1
+		return
+	}
+	if len(d.pool.wakeCh) < workers {
+		d.pool.wakeCh = make([]chan bool, workers)
+		d.pool.rbCh = make([]chan struct{}, workers)
+		for i := range workers {
+			d.pool.wakeCh[i] = make(chan bool, 1)
+			d.pool.rbCh[i] = make(chan struct{}, 1)
+		}
+		d.pool.doneCh = make(chan struct{}, workers)
+	}
+	d.pool.workers = workers
+	d.pool.wg.Add(workers - 1)
+	for id := 1; id < workers; id++ {
+		go stepWorkerLoop(d, id)
+	}
+}
+
+func (d *Domain) endStepWorkers() {
+	workers := d.pool.workers
+	if workers <= 1 {
+		return
+	}
+	for id := 1; id < workers; id++ {
+		d.pool.wakeCh[id] <- false
+	}
+	d.pool.wg.Wait()
+	d.pool.workers = 1
+}
+
+func stepWorkerLoop(d *Domain, id int) {
+	defer d.pool.wg.Done()
+	wake := d.pool.wakeCh[id]
+	for <-wake {
+		if id < d.pool.active {
+			k0, k1 := slabRange(d.pool.zCount, d.pool.active, id)
+			d.execJob(d.pool.kind, k0, k1, d.pool.active, id)
+		}
+		d.pool.doneCh <- struct{}{}
+	}
+}
+
+func slabRange(zCount, workers, id int) (int, int) {
 	base := zCount / workers
 	rem := zCount % workers
-	k := 0
-	for w := 0; w < workers; w++ {
-		span := base
-		if w < rem {
-			span++
-		}
-		k0, k1 := k, k+span
-		k = k1
-		go func(a, b int) {
-			defer wg.Done()
-			fn(a, b)
-		}(k0, k1)
+	if id < rem {
+		k0 := id * (base + 1)
+		return k0, k0 + base + 1
 	}
-	wg.Wait()
+	k0 := rem*(base+1) + (id-rem)*base
+	return k0, k0 + base
+}
+
+func (d *Domain) dispatchZ(zCount int, kind fluidJobKind, dt float32) {
+	workers := d.pool.workers
+	if workers <= 1 || zCount < 2 {
+		d.pool.dt = dt
+		d.execJob(kind, 0, zCount, 1, 0)
+		return
+	}
+	active := workers
+	if active > zCount {
+		active = zCount
+	}
+	d.pool.kind = kind
+	d.pool.zCount = zCount
+	d.pool.dt = dt
+	d.pool.active = active
+	if kind == jobPressureRBGS {
+		d.pool.rbArrived.Store(0)
+	}
+	for id := 1; id < workers; id++ {
+		d.pool.wakeCh[id] <- true
+	}
+
+	k0, k1 := slabRange(zCount, active, 0)
+	d.execJob(kind, k0, k1, active, 0)
+
+	for id := 1; id < workers; id++ {
+		<-d.pool.doneCh
+	}
+}
+
+func (d *Domain) rbBarrier(active, id int) {
+	if active <= 1 {
+		return
+	}
+	if int(d.pool.rbArrived.Add(1)) == active {
+		d.pool.rbArrived.Store(0)
+		for w := 0; w < active; w++ {
+			if w != id {
+				d.pool.rbCh[w] <- struct{}{}
+			}
+		}
+		return
+	}
+	<-d.pool.rbCh[id]
+}
+
+func (d *Domain) execJob(kind fluidJobKind, k0, k1, active, id int) {
+	switch kind {
+	case jobAdvectVelX:
+		d.execAdvectVelX(k0, k1, d.pool.dt)
+	case jobAdvectVelY:
+		d.execAdvectVelY(k0, k1, d.pool.dt)
+	case jobAdvectVelZ:
+		d.execAdvectVelZ(k0, k1, d.pool.dt)
+	case jobBuoyancy:
+		d.execBuoyancy(k0, k1, d.pool.dt)
+	case jobVortPass1:
+		d.execVortPass1(k0, k1)
+	case jobVortPass2:
+		d.execVortPass2(k0, k1, d.pool.dt)
+	case jobVortApply:
+		d.execVortApply(k0, k1)
+	case jobDivInit:
+		d.execDivInit(k0, k1)
+	case jobPressureRBGS:
+		d.execPressureRBGS(k0, k1, active, id)
+	case jobGradXY:
+		d.execGradXY(k0, k1)
+	case jobGradZ:
+		d.execGradZ(k0, k1)
+	case jobAdvectScalars:
+		d.execAdvectScalars(k0, k1, d.pool.dt)
+	case jobDecay:
+		d.execDecay(k0, k1, d.pool.dt)
+	}
 }
 
 func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
@@ -507,150 +660,225 @@ func splitMix64(x uint64) uint64 {
 }
 
 func (d *Domain) applyBuoyancy(dt float32) {
-	nx, ny, nz := d.nx, d.ny, d.nz
+	d.dispatchZ(d.nz, jobBuoyancy, dt)
+}
+
+func (d *Domain) execBuoyancy(k0, k1 int, dt float32) {
+	nx, ny := d.nx, d.ny
 	bDens := float32(d.cfg.Buoyancy * float32(0.5*dt))
 	bTemp := float32(d.cfg.HeatBuoyancy * float32(0.5*dt))
-	d.parallelZ(nz, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			for j := 1; j < ny; j++ {
-				cRow0 := nx * ((j - 1) + ny*k)
-				cRow1 := nx * (j + ny*k)
-				vRow := nx * (j + (ny+1)*k)
-				for i := 0; i < nx; i++ {
-					densSum := d.density[cRow0+i] + d.density[cRow1+i]
-					tempSum := d.temp[cRow0+i] + d.temp[cRow1+i]
-					acc := float32(bDens*densSum) + float32(bTemp*tempSum)
-					d.velY[vRow+i] = d.velY[vRow+i] + acc
-				}
+	dens := d.density
+	temp := d.temp
+	velY := d.velY
+	for k := k0; k < k1; k++ {
+		for j := 1; j < ny; j++ {
+			cRow0 := nx * ((j - 1) + ny*k)
+			cRow1 := cRow0 + nx
+			vRow := nx * (j + (ny+1)*k)
+			d0 := dens[cRow0 : cRow0+nx]
+			d1 := dens[cRow1 : cRow1+nx]
+			t0 := temp[cRow0 : cRow0+nx]
+			t1 := temp[cRow1 : cRow1+nx]
+			vy := velY[vRow : vRow+nx]
+			for i := 0; i < nx; i++ {
+				densSum := d0[i] + d1[i]
+				tempSum := t0[i] + t1[i]
+				acc := float32(bDens*densSum) + float32(bTemp*tempSum)
+				vy[i] = vy[i] + acc
 			}
 		}
-	})
+	}
 }
 
 func (d *Domain) applyVorticityConfinement(dt float32) {
-	nx, ny, nz := d.nx, d.ny, d.nz
-	if nx < 3 || ny < 3 || nz < 3 {
+	if d.nx < 3 || d.ny < 3 || d.nz < 3 {
 		return
 	}
+	d.dispatchZ(d.nz, jobVortPass1, dt)
+	d.dispatchZ(d.nz, jobVortPass2, dt)
+	d.dispatchZ(d.nz, jobVortApply, dt)
+}
+
+func (d *Domain) execVortPass1(k0, k1 int) {
+	nx, ny, nz := d.nx, d.ny, d.nz
+	plane := nx * ny
+	nx1 := nx + 1
+	ny1 := ny + 1
 	inv2Dx := float32(0.5 * d.invDx)
 	inv2Dy := float32(0.5 * d.invDy)
 	inv2Dz := float32(0.5 * d.invDz)
+	velX, velY, velZ := d.velX, d.velY, d.velZ
+	vortX, vortY, vortZ, vortMag := d.vortX, d.vortY, d.vortZ, d.vortMag
 
-	// Pass 1: compute vorticity omega = curl(u_cell) and |omega|.
-	d.parallelZ(nz, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			for j := 0; j < ny; j++ {
-				row := nx * (j + ny*k)
-				if k == 0 || k == nz-1 || j == 0 || j == ny-1 {
-					for i := 0; i < nx; i++ {
-						idx := row + i
-						d.vortX[idx] = 0
-						d.vortY[idx] = 0
-						d.vortZ[idx] = 0
-						d.vortMag[idx] = 0
-					}
-					continue
-				}
-				d.vortX[row] = 0
-				d.vortY[row] = 0
-				d.vortZ[row] = 0
-				d.vortMag[row] = 0
-				d.vortX[row+nx-1] = 0
-				d.vortY[row+nx-1] = 0
-				d.vortZ[row+nx-1] = 0
-				d.vortMag[row+nx-1] = 0
+	for k := k0; k < k1; k++ {
+		if k == 0 || k == nz-1 {
+			base := k * plane
+			clear(vortX[base : base+plane])
+			clear(vortY[base : base+plane])
+			clear(vortZ[base : base+plane])
+			clear(vortMag[base : base+plane])
+			continue
+		}
+		// j == 0 and j == ny-1 rows
+		base0 := k * plane
+		clear(vortX[base0 : base0+nx])
+		clear(vortY[base0 : base0+nx])
+		clear(vortZ[base0 : base0+nx])
+		clear(vortMag[base0 : base0+nx])
+		baseLast := base0 + (ny-1)*nx
+		clear(vortX[baseLast : baseLast+nx])
+		clear(vortY[baseLast : baseLast+nx])
+		clear(vortZ[baseLast : baseLast+nx])
+		clear(vortMag[baseLast : baseLast+nx])
 
-				for i := 1; i < nx-1; i++ {
-					// Cell-centered velocity components at neighbor cells.
-					dwDy := float32((d.cellW(i, j+1, k) - d.cellW(i, j-1, k)) * inv2Dy)
-					dvDz := float32((d.cellV(i, j, k+1) - d.cellV(i, j, k-1)) * inv2Dz)
-					duDz := float32((d.cellU(i, j, k+1) - d.cellU(i, j, k-1)) * inv2Dz)
-					dwDx := float32((d.cellW(i+1, j, k) - d.cellW(i-1, j, k)) * inv2Dx)
-					dvDx := float32((d.cellV(i+1, j, k) - d.cellV(i-1, j, k)) * inv2Dx)
-					duDy := float32((d.cellU(i, j+1, k) - d.cellU(i, j-1, k)) * inv2Dy)
+		for j := 1; j < ny-1; j++ {
+			row := base0 + j*nx
+			vortX[row], vortY[row], vortZ[row], vortMag[row] = 0, 0, 0, 0
+			vortX[row+nx-1], vortY[row+nx-1], vortZ[row+nx-1], vortMag[row+nx-1] = 0, 0, 0, 0
 
-					wx := dwDy - dvDz
-					wy := duDz - dwDx
-					wz := dvDx - duDy
-					idx := row + i
-					d.vortX[idx] = wx
-					d.vortY[idx] = wy
-					d.vortZ[idx] = wz
+			// Precompute neighbor row bases for cellU, cellV, cellW.
+			uRowJm := nx1 * ((j - 1) + ny*k)
+			uRowJp := nx1 * ((j + 1) + ny*k)
+			uRowKm := nx1 * (j + ny*(k-1))
+			uRowKp := nx1 * (j + ny*(k+1))
+
+			vRowK := nx * (j + ny1*k)
+			vRowKm := nx * (j + ny1*(k-1))
+			vRowKp := nx * (j + ny1*(k+1))
+
+			wRowK := row
+			wRowJm := row - nx
+			wRowJp := row + nx
+
+			for i := 1; i < nx-1; i++ {
+				wJp := float32((velZ[wRowJp+i] + velZ[wRowJp+i+plane]) * 0.5)
+				wJm := float32((velZ[wRowJm+i] + velZ[wRowJm+i+plane]) * 0.5)
+				dwDy := float32((wJp - wJm) * inv2Dy)
+
+				vKp := float32((velY[vRowKp+i] + velY[vRowKp+i+nx]) * 0.5)
+				vKm := float32((velY[vRowKm+i] + velY[vRowKm+i+nx]) * 0.5)
+				dvDz := float32((vKp - vKm) * inv2Dz)
+
+				uKp := float32((velX[uRowKp+i] + velX[uRowKp+i+1]) * 0.5)
+				uKm := float32((velX[uRowKm+i] + velX[uRowKm+i+1]) * 0.5)
+				duDz := float32((uKp - uKm) * inv2Dz)
+
+				wIp := float32((velZ[wRowK+i+1] + velZ[wRowK+i+1+plane]) * 0.5)
+				wIm := float32((velZ[wRowK+i-1] + velZ[wRowK+i-1+plane]) * 0.5)
+				dwDx := float32((wIp - wIm) * inv2Dx)
+
+				vIp := float32((velY[vRowK+i+1] + velY[vRowK+i+1+nx]) * 0.5)
+				vIm := float32((velY[vRowK+i-1] + velY[vRowK+i-1+nx]) * 0.5)
+				dvDx := float32((vIp - vIm) * inv2Dx)
+
+				uJp := float32((velX[uRowJp+i] + velX[uRowJp+i+1]) * 0.5)
+				uJm := float32((velX[uRowJm+i] + velX[uRowJm+i+1]) * 0.5)
+				duDy := float32((uJp - uJm) * inv2Dy)
+
+				wx := dwDy - dvDz
+				wy := duDz - dwDx
+				wz := dvDx - duDy
+				idx := row + i
+				vortX[idx] = wx
+				vortY[idx] = wy
+				vortZ[idx] = wz
+				if wx == 0 && wy == 0 && wz == 0 {
+					vortMag[idx] = 0
+				} else {
 					magSq := float32(float32(wx*wx)+float32(wy*wy)) + float32(wz*wz)
-					d.vortMag[idx] = sqrt32(magSq)
+					vortMag[idx] = sqrt32(magSq)
 				}
 			}
 		}
-	})
+	}
+}
 
-	// Pass 2: compute confinement force per cell into (div, pressure, lightTau) scratch and apply to MAC faces.
-	// Using existing scratch slices (div = fx, pressure = fy, lightTau = fz) keeps zero extra allocations.
-	// Scale user-facing vorticity (typically 0..1) by 10 to match Fedkiw's confinement strength scale.
+func (d *Domain) execVortPass2(k0, k1 int, dt float32) {
+	nx, ny, nz := d.nx, d.ny, d.nz
+	plane := nx * ny
+	inv2Dx := float32(0.5 * d.invDx)
+	inv2Dy := float32(0.5 * d.invDy)
+	inv2Dz := float32(0.5 * d.invDz)
 	coeff := float32(float32(float32(d.cfg.Vorticity*10.0)*d.cellH) * dt)
-	d.parallelZ(nz, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			for j := 0; j < ny; j++ {
-				row := nx * (j + ny*k)
-				if k == 0 || k == nz-1 || j == 0 || j == ny-1 {
-					for i := 0; i < nx; i++ {
-						idx := row + i
-						d.div[idx] = 0
-						d.pressure[idx] = 0
-						d.lightTau[idx] = 0
-					}
+	vortX, vortY, vortZ, vortMag := d.vortX, d.vortY, d.vortZ, d.vortMag
+	div, pressure, lightTau := d.div, d.pressure, d.lightTau
+
+	for k := k0; k < k1; k++ {
+		base := k * plane
+		if k == 0 || k == nz-1 {
+			clear(div[base : base+plane])
+			clear(pressure[base : base+plane])
+			clear(lightTau[base : base+plane])
+			continue
+		}
+		clear(div[base : base+nx])
+		clear(pressure[base : base+nx])
+		clear(lightTau[base : base+nx])
+		baseLast := base + (ny-1)*nx
+		clear(div[baseLast : baseLast+nx])
+		clear(pressure[baseLast : baseLast+nx])
+		clear(lightTau[baseLast : baseLast+nx])
+
+		for j := 1; j < ny-1; j++ {
+			row := base + j*nx
+			div[row], pressure[row], lightTau[row] = 0, 0, 0
+			div[row+nx-1], pressure[row+nx-1], lightTau[row+nx-1] = 0, 0, 0
+			for i := 1; i < nx-1; i++ {
+				idx := row + i
+				gx := float32((vortMag[idx+1] - vortMag[idx-1]) * inv2Dx)
+				gy := float32((vortMag[idx+nx] - vortMag[idx-nx]) * inv2Dy)
+				gz := float32((vortMag[idx+plane] - vortMag[idx-plane]) * inv2Dz)
+				if gx == 0 && gy == 0 && gz == 0 {
+					div[idx] = 0
+					pressure[idx] = 0
+					lightTau[idx] = 0
 					continue
 				}
-				d.div[row], d.pressure[row], d.lightTau[row] = 0, 0, 0
-				d.div[row+nx-1], d.pressure[row+nx-1], d.lightTau[row+nx-1] = 0, 0, 0
-				for i := 1; i < nx-1; i++ {
-					idx := row + i
-					gx := float32((d.vortMag[idx+1] - d.vortMag[idx-1]) * inv2Dx)
-					gy := float32((d.vortMag[idx+nx] - d.vortMag[idx-nx]) * inv2Dy)
-					gz := float32((d.vortMag[idx+nx*ny] - d.vortMag[idx-nx*ny]) * inv2Dz)
-					gLen := sqrt32(float32(float32(gx*gx)+float32(gy*gy))+float32(gz*gz)) + 1e-5
-					invLen := 1 / gLen
-					nxv := float32(gx * invLen)
-					nyv := float32(gy * invLen)
-					nzv := float32(gz * invLen)
+				gLen := sqrt32(float32(float32(gx*gx)+float32(gy*gy))+float32(gz*gz)) + 1e-5
+				invLen := 1 / gLen
+				nxv := float32(gx * invLen)
+				nyv := float32(gy * invLen)
+				nzv := float32(gz * invLen)
 
-					wx, wy, wz := d.vortX[idx], d.vortY[idx], d.vortZ[idx]
-					fx := float32(nyv*wz) - float32(nzv*wy)
-					fy := float32(nzv*wx) - float32(nxv*wz)
-					fz := float32(nxv*wy) - float32(nyv*wx)
-					d.div[idx] = float32(fx * coeff)
-					d.pressure[idx] = float32(fy * coeff)
-					d.lightTau[idx] = float32(fz * coeff)
+				wx, wy, wz := vortX[idx], vortY[idx], vortZ[idx]
+				fx := float32(nyv*wz) - float32(nzv*wy)
+				fy := float32(nzv*wx) - float32(nxv*wz)
+				fz := float32(nxv*wy) - float32(nyv*wx)
+				div[idx] = float32(fx * coeff)
+				pressure[idx] = float32(fy * coeff)
+				lightTau[idx] = float32(fz * coeff)
+			}
+		}
+	}
+}
+
+func (d *Domain) execVortApply(k0, k1 int) {
+	nx, ny := d.nx, d.ny
+	velX, velY, velZ := d.velX, d.velY, d.velZ
+	div, pressure, lightTau := d.div, d.pressure, d.lightTau
+	for k := k0; k < k1; k++ {
+		for j := 0; j < ny; j++ {
+			cRow := nx * (j + ny*k)
+			uRow := (nx + 1) * (j + ny*k)
+			for i := 1; i < nx; i++ {
+				velX[uRow+i] = velX[uRow+i] + float32((div[cRow+i-1]+div[cRow+i])*0.5)
+			}
+			if j > 0 {
+				cRowPrev := cRow - nx
+				vRow := nx * (j + (ny+1)*k)
+				for i := 0; i < nx; i++ {
+					velY[vRow+i] = velY[vRow+i] + float32((pressure[cRowPrev+i]+pressure[cRow+i])*0.5)
+				}
+			}
+			if k > 0 {
+				cRowPrev := nx * (j + ny*(k-1))
+				wRow := cRow
+				for i := 0; i < nx; i++ {
+					velZ[wRow+i] = velZ[wRow+i] + float32((lightTau[cRowPrev+i]+lightTau[cRow+i])*0.5)
 				}
 			}
 		}
-	})
-
-	// Apply cell forces symmetrically to interior MAC faces (parallelized by Z).
-	d.parallelZ(nz, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			for j := 0; j < ny; j++ {
-				cRow := nx * (j + ny*k)
-				uRow := (nx + 1) * (j + ny*k)
-				for i := 1; i < nx; i++ {
-					d.velX[uRow+i] = d.velX[uRow+i] + float32((d.div[cRow+i-1]+d.div[cRow+i])*0.5)
-				}
-				if j > 0 {
-					cRowPrev := nx * ((j - 1) + ny*k)
-					vRow := nx * (j + (ny+1)*k)
-					for i := 0; i < nx; i++ {
-						d.velY[vRow+i] = d.velY[vRow+i] + float32((d.pressure[cRowPrev+i]+d.pressure[cRow+i])*0.5)
-					}
-				}
-				if k > 0 {
-					cRowPrev := nx * (j + ny*(k-1))
-					wRow := nx * (j + ny*k)
-					for i := 0; i < nx; i++ {
-						d.velZ[wRow+i] = d.velZ[wRow+i] + float32((d.lightTau[cRowPrev+i]+d.lightTau[cRow+i])*0.5)
-					}
-				}
-			}
-		}
-	})
+	}
 }
 
 func (d *Domain) enforceVelocityBoundaries() {
@@ -685,338 +913,546 @@ func (d *Domain) enforceVelocityBoundaries() {
 }
 
 func (d *Domain) projectPressure() {
-	nx, ny, nz := d.nx, d.ny, d.nz
+	d.dispatchZ(d.nz, jobDivInit, 0)
+	if d.cfg.PressureIterations > 0 {
+		d.dispatchZ(d.nz, jobPressureRBGS, 0)
+	}
+	d.dispatchZ(d.nz, jobGradXY, 0)
+	d.dispatchZ(d.nz+1, jobGradZ, 0)
+	d.enforceVelocityBoundaries()
+}
+
+func (d *Domain) execDivInit(k0, k1 int) {
+	nx, ny := d.nx, d.ny
 	plane := nx * ny
 	invDx, invDy, invDz := d.invDx, d.invDy, d.invDz
-
-	// Compute velocity divergence per cell and zero initial pressure guess.
-	d.parallelZ(nz, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			for j := 0; j < ny; j++ {
-				cRow := nx * (j + ny*k)
-				uRow := (nx + 1) * (j + ny*k)
-				vRow0 := nx * (j + (ny+1)*k)
-				vRow1 := vRow0 + nx
-				wRow0 := cRow
-				wRow1 := wRow0 + plane
-				for i := 0; i < nx; i++ {
-					du := float32((d.velX[uRow+i+1] - d.velX[uRow+i]) * invDx)
-					dv := float32((d.velY[vRow1+i] - d.velY[vRow0+i]) * invDy)
-					dw := float32((d.velZ[wRow1+i] - d.velZ[wRow0+i]) * invDz)
-					idx := cRow + i
-					d.div[idx] = (du + dv) + dw
-					d.pressure[idx] = 0
-				}
+	velX, velY, velZ := d.velX, d.velY, d.velZ
+	div, pressure := d.div, d.pressure
+	for k := k0; k < k1; k++ {
+		for j := 0; j < ny; j++ {
+			cRow := nx * (j + ny*k)
+			uRow := (nx + 1) * (j + ny*k)
+			vRow0 := nx * (j + (ny+1)*k)
+			vRow1 := vRow0 + nx
+			wRow0 := cRow
+			wRow1 := wRow0 + plane
+			for i := 0; i < nx; i++ {
+				du := float32((velX[uRow+i+1] - velX[uRow+i]) * invDx)
+				dv := float32((velY[vRow1+i] - velY[vRow0+i]) * invDy)
+				dw := float32((velZ[wRow1+i] - velZ[wRow0+i]) * invDz)
+				idx := cRow + i
+				div[idx] = (du + dv) + dw
+				pressure[idx] = 0
 			}
 		}
-	})
+	}
+}
 
+func rbgsBoundaryCell(p, div []float32, idx, i, j, k, nx, ny, nz, plane int, ax, ay, az, omega float32, open bool) {
+	var sum, diag float32
+	if i > 0 {
+		sum = sum + float32(ax*p[idx-1])
+		diag = diag + ax
+	} else if open {
+		diag = diag + ax
+	}
+	if i+1 < nx {
+		sum = sum + float32(ax*p[idx+1])
+		diag = diag + ax
+	} else if open {
+		diag = diag + ax
+	}
+	if j > 0 {
+		sum = sum + float32(ay*p[idx-nx])
+		diag = diag + ay
+	} else if open {
+		diag = diag + ay
+	}
+	if j+1 < ny {
+		sum = sum + float32(ay*p[idx+nx])
+		diag = diag + ay
+	} else if open {
+		diag = diag + ay
+	}
+	if k > 0 {
+		sum = sum + float32(az*p[idx-plane])
+		diag = diag + az
+	} else if open {
+		diag = diag + az
+	}
+	if k+1 < nz {
+		sum = sum + float32(az*p[idx+plane])
+		diag = diag + az
+	} else if open {
+		diag = diag + az
+	}
+	if diag > 0 {
+		pNew := (sum - div[idx]) / diag
+		old := p[idx]
+		p[idx] = old + float32(omega*(pNew-old))
+	}
+}
+
+func (d *Domain) execPressureRBGS(k0, k1, active, id int) {
+	nx, ny, nz := d.nx, d.ny, d.nz
+	plane := nx * ny
 	ax, ay, az := d.ax, d.ay, d.az
 	open := d.cfg.Boundary == BoundaryOpen
 	omega := pressureSOROmega
+	p := d.pressure
+	div := d.div
+	iters := d.cfg.PressureIterations
 
-	// Red-black Gauss-Seidel iterations: color 0 = (i+j+k)%2==0, color 1 = (i+j+k)%2==1.
-	// Opposite colors have no read/write overlap, so Z-slab parallelism is bit-identical to sequential.
-	for iter := 0; iter < d.cfg.PressureIterations; iter++ {
+	// Precompute interior diagonal using the exact left-to-right float32 addition order
+	// of the boundary loop so results are bit-identical.
+	diagInterior := ((((ax + ax) + ay) + ay) + az) + az
+	nxLast := nx - 1
+
+	for iter := 0; iter < iters; iter++ {
 		for color := 0; color < 2; color++ {
-			d.parallelZ(nz, func(k0, k1 int) {
-				for k := k0; k < k1; k++ {
+			for k := k0; k < k1; k++ {
+				if k == 0 || k == nz-1 {
 					for j := 0; j < ny; j++ {
 						row := nx * (j + ny*k)
 						startI := (j + k + color) & 1
 						for i := startI; i < nx; i += 2 {
-							idx := row + i
-							var sum, diag float32
-							if i > 0 {
-								sum = sum + float32(ax*d.pressure[idx-1])
-								diag = diag + ax
-							} else if open {
-								diag = diag + ax
-							}
-							if i+1 < nx {
-								sum = sum + float32(ax*d.pressure[idx+1])
-								diag = diag + ax
-							} else if open {
-								diag = diag + ax
-							}
-							if j > 0 {
-								sum = sum + float32(ay*d.pressure[idx-nx])
-								diag = diag + ay
-							} else if open {
-								diag = diag + ay
-							}
-							if j+1 < ny {
-								sum = sum + float32(ay*d.pressure[idx+nx])
-								diag = diag + ay
-							} else if open {
-								diag = diag + ay
-							}
-							if k > 0 {
-								sum = sum + float32(az*d.pressure[idx-plane])
-								diag = diag + az
-							} else if open {
-								diag = diag + az
-							}
-							if k+1 < nz {
-								sum = sum + float32(az*d.pressure[idx+plane])
-								diag = diag + az
-							} else if open {
-								diag = diag + az
-							}
-							if diag > 0 {
-								pNew := (sum - d.div[idx]) / diag
-								old := d.pressure[idx]
-								d.pressure[idx] = old + float32(omega*(pNew-old))
-							}
+							rbgsBoundaryCell(p, div, row+i, i, j, k, nx, ny, nz, plane, ax, ay, az, omega, open)
 						}
 					}
+					continue
 				}
-			})
+				// j == 0 boundary row
+				{
+					row := nx * (ny * k)
+					startI := (k + color) & 1
+					for i := startI; i < nx; i += 2 {
+						rbgsBoundaryCell(p, div, row+i, i, 0, k, nx, ny, nz, plane, ax, ay, az, omega, open)
+					}
+				}
+				// Interior j rows: 1 <= j < ny-1
+				for j := 1; j < ny-1; j++ {
+					row := nx * (j + ny*k)
+					i := (j + k + color) & 1
+					if i == 0 {
+						rbgsBoundaryCell(p, div, row, 0, j, k, nx, ny, nz, plane, ax, ay, az, omega, open)
+						i = 2
+					}
+					if i < nxLast {
+						pCur := p[row : row+nx]
+						pYm := p[row-nx : row]
+						pYp := p[row+nx : row+2*nx]
+						pZm := p[row-plane : row-plane+nx]
+						pZp := p[row+plane : row+plane+nx]
+						dCur := div[row : row+nx]
+						nxLast2 := nxLast - 2
+						for ; i < nxLast2; i += 4 {
+							pMid := pCur[i+1]
+							sum0 := float32(ax * pCur[i-1])
+							sum0 = sum0 + float32(ax*pMid)
+							sum0 = sum0 + float32(ay*pYm[i])
+							sum0 = sum0 + float32(ay*pYp[i])
+							sum0 = sum0 + float32(az*pZm[i])
+							sum0 = sum0 + float32(az*pZp[i])
+
+							i2 := i + 2
+							sum1 := float32(ax * pMid)
+							sum1 = sum1 + float32(ax*pCur[i2+1])
+							sum1 = sum1 + float32(ay*pYm[i2])
+							sum1 = sum1 + float32(ay*pYp[i2])
+							sum1 = sum1 + float32(az*pZm[i2])
+							sum1 = sum1 + float32(az*pZp[i2])
+
+							pNew0 := (sum0 - dCur[i]) / diagInterior
+							pNew1 := (sum1 - dCur[i2]) / diagInterior
+							old0 := pCur[i]
+							old1 := pCur[i2]
+							pCur[i] = old0 + float32(omega*(pNew0-old0))
+							pCur[i2] = old1 + float32(omega*(pNew1-old1))
+						}
+						for ; i < nxLast; i += 2 {
+							sum := float32(ax * pCur[i-1])
+							sum = sum + float32(ax*pCur[i+1])
+							sum = sum + float32(ay*pYm[i])
+							sum = sum + float32(ay*pYp[i])
+							sum = sum + float32(az*pZm[i])
+							sum = sum + float32(az*pZp[i])
+							pNew := (sum - dCur[i]) / diagInterior
+							old := pCur[i]
+							pCur[i] = old + float32(omega*(pNew-old))
+						}
+					}
+					if i == nxLast {
+						rbgsBoundaryCell(p, div, row+nxLast, nxLast, j, k, nx, ny, nz, plane, ax, ay, az, omega, open)
+					}
+				}
+				// j == ny-1 boundary row
+				if ny > 1 {
+					j := ny - 1
+					row := nx * (j + ny*k)
+					startI := (j + k + color) & 1
+					for i := startI; i < nx; i += 2 {
+						rbgsBoundaryCell(p, div, row+i, i, j, k, nx, ny, nz, plane, ax, ay, az, omega, open)
+					}
+				}
+			}
+			d.rbBarrier(active, id)
 		}
 	}
+}
 
-	// Subtract pressure gradient from MAC velocity faces.
-	d.parallelZ(nz, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			for j := 0; j < ny; j++ {
-				cRow := nx * (j + ny*k)
-				uRow := (nx + 1) * (j + ny*k)
-				for i := 1; i < nx; i++ {
-					d.velX[uRow+i] = d.velX[uRow+i] - float32((d.pressure[cRow+i]-d.pressure[cRow+i-1])*invDx)
-				}
-				if open {
-					d.velX[uRow] = d.velX[uRow] - float32(d.pressure[cRow]*invDx)
-					d.velX[uRow+nx] = d.velX[uRow+nx] - float32(-d.pressure[cRow+nx-1]*invDx)
-				}
-				if j > 0 {
-					cRowPrev := cRow - nx
-					vRow := nx * (j + (ny+1)*k)
-					for i := 0; i < nx; i++ {
-						d.velY[vRow+i] = d.velY[vRow+i] - float32((d.pressure[cRow+i]-d.pressure[cRowPrev+i])*invDy)
-					}
-				}
+func (d *Domain) execGradXY(k0, k1 int) {
+	nx, ny := d.nx, d.ny
+	invDx, invDy := d.invDx, d.invDy
+	open := d.cfg.Boundary == BoundaryOpen
+	p := d.pressure
+	velX, velY := d.velX, d.velY
+	for k := k0; k < k1; k++ {
+		for j := 0; j < ny; j++ {
+			cRow := nx * (j + ny*k)
+			uRow := (nx + 1) * (j + ny*k)
+			for i := 1; i < nx; i++ {
+				velX[uRow+i] = velX[uRow+i] - float32((p[cRow+i]-p[cRow+i-1])*invDx)
 			}
 			if open {
-				cBottom := nx * (0 + ny*k)
-				vBottom := nx * (0 + (ny+1)*k)
-				cTop := nx * ((ny - 1) + ny*k)
-				vTop := nx * (ny + (ny+1)*k)
+				velX[uRow] = velX[uRow] - float32(p[cRow]*invDx)
+				velX[uRow+nx] = velX[uRow+nx] - float32(-p[cRow+nx-1]*invDx)
+			}
+			if j > 0 {
+				cRowPrev := cRow - nx
+				vRow := nx * (j + (ny+1)*k)
 				for i := 0; i < nx; i++ {
-					d.velY[vBottom+i] = d.velY[vBottom+i] - float32(d.pressure[cBottom+i]*invDy)
-					d.velY[vTop+i] = d.velY[vTop+i] - float32(-d.pressure[cTop+i]*invDy)
+					velY[vRow+i] = velY[vRow+i] - float32((p[cRow+i]-p[cRowPrev+i])*invDy)
 				}
 			}
 		}
-	})
+		if open {
+			cBottom := nx * (ny * k)
+			vBottom := nx * ((ny + 1) * k)
+			cTop := nx * ((ny - 1) + ny*k)
+			vTop := nx * (ny + (ny+1)*k)
+			for i := 0; i < nx; i++ {
+				velY[vBottom+i] = velY[vBottom+i] - float32(p[cBottom+i]*invDy)
+				velY[vTop+i] = velY[vTop+i] - float32(-p[cTop+i]*invDy)
+			}
+		}
+	}
+}
 
-	d.parallelZ(nz+1, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			wPlane := k * plane
-			if k > 0 && k < nz {
-				cCur := k * plane
-				cPrev := (k - 1) * plane
+func (d *Domain) execGradZ(k0, k1 int) {
+	nx, ny, nz := d.nx, d.ny, d.nz
+	plane := nx * ny
+	invDz := d.invDz
+	open := d.cfg.Boundary == BoundaryOpen
+	p := d.pressure
+	velZ := d.velZ
+	for k := k0; k < k1; k++ {
+		wPlane := k * plane
+		if k > 0 && k < nz {
+			cCur := k * plane
+			cPrev := (k - 1) * plane
+			for idx := 0; idx < plane; idx++ {
+				velZ[wPlane+idx] = velZ[wPlane+idx] - float32((p[cCur+idx]-p[cPrev+idx])*invDz)
+			}
+		} else if open {
+			if k == 0 {
 				for idx := 0; idx < plane; idx++ {
-					d.velZ[wPlane+idx] = d.velZ[wPlane+idx] - float32((d.pressure[cCur+idx]-d.pressure[cPrev+idx])*invDz)
+					velZ[idx] = velZ[idx] - float32(p[idx]*invDz)
 				}
-			} else if open {
-				if k == 0 {
-					for idx := 0; idx < plane; idx++ {
-						d.velZ[idx] = d.velZ[idx] - float32(d.pressure[idx]*invDz)
-					}
-				} else {
-					cLast := (nz - 1) * plane
-					for idx := 0; idx < plane; idx++ {
-						d.velZ[wPlane+idx] = d.velZ[wPlane+idx] - float32(-d.pressure[cLast+idx]*invDz)
-					}
+			} else {
+				cLast := (nz - 1) * plane
+				for idx := 0; idx < plane; idx++ {
+					velZ[wPlane+idx] = velZ[wPlane+idx] - float32(-p[cLast+idx]*invDz)
 				}
 			}
 		}
-	})
-	d.enforceVelocityBoundaries()
+	}
 }
 
 func (d *Domain) advectVelocity(dt float32) {
-	nx, ny, nz := d.nx, d.ny, d.nz
-	dtInvDx := float32(dt * d.invDx)
-	dtInvDy := float32(dt * d.invDy)
-	dtInvDz := float32(dt * d.invDz)
-	open := d.cfg.Boundary == BoundaryOpen
-
-	// Advect velX on (nx+1) x ny x nz.
-	d.parallelZ(nz, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			for j := 0; j < ny; j++ {
-				uRow := (nx + 1) * (j + ny*k)
-				for i := 0; i <= nx; i++ {
-					vx := d.velX[uRow+i]
-					il := i - 1
-					if il < 0 {
-						il = 0
-					}
-					ir := i
-					if ir >= nx {
-						ir = nx - 1
-					}
-					v00 := d.velY[d.vIdx(il, j, k)]
-					v10 := d.velY[d.vIdx(ir, j, k)]
-					v01 := d.velY[d.vIdx(il, j+1, k)]
-					v11 := d.velY[d.vIdx(ir, j+1, k)]
-					vy := float32(((v00 + v10) + (v01 + v11)) * 0.25)
-
-					w00 := d.velZ[d.wIdx(il, j, k)]
-					w10 := d.velZ[d.wIdx(ir, j, k)]
-					w01 := d.velZ[d.wIdx(il, j, k+1)]
-					w11 := d.velZ[d.wIdx(ir, j, k+1)]
-					vz := float32(((w00 + w10) + (w01 + w11)) * 0.25)
-
-					sx := float32(i) - float32(vx*dtInvDx)
-					sy := float32(j) - float32(vy*dtInvDy)
-					sz := float32(k) - float32(vz*dtInvDz)
-					d.velX2[uRow+i] = sampleGrid3D(d.velX, nx+1, ny, nz, sx, sy, sz, open)
-				}
-			}
-		}
-	})
-
-	// Advect velY on nx x (ny+1) x nz.
-	d.parallelZ(nz, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			for j := 0; j <= ny; j++ {
-				vRow := nx * (j + (ny+1)*k)
-				jl := j - 1
-				if jl < 0 {
-					jl = 0
-				}
-				jr := j
-				if jr >= ny {
-					jr = ny - 1
-				}
-				for i := 0; i < nx; i++ {
-					vy := d.velY[vRow+i]
-					u00 := d.velX[d.uIdx(i, jl, k)]
-					u10 := d.velX[d.uIdx(i+1, jl, k)]
-					u01 := d.velX[d.uIdx(i, jr, k)]
-					u11 := d.velX[d.uIdx(i+1, jr, k)]
-					vx := float32(((u00 + u10) + (u01 + u11)) * 0.25)
-
-					w00 := d.velZ[d.wIdx(i, jl, k)]
-					w10 := d.velZ[d.wIdx(i, jr, k)]
-					w01 := d.velZ[d.wIdx(i, jl, k+1)]
-					w11 := d.velZ[d.wIdx(i, jr, k+1)]
-					vz := float32(((w00 + w10) + (w01 + w11)) * 0.25)
-
-					sx := float32(i) - float32(vx*dtInvDx)
-					sy := float32(j) - float32(vy*dtInvDy)
-					sz := float32(k) - float32(vz*dtInvDz)
-					d.velY2[vRow+i] = sampleGrid3D(d.velY, nx, ny+1, nz, sx, sy, sz, open)
-				}
-			}
-		}
-	})
-
-	// Advect velZ on nx x ny x (nz+1).
-	d.parallelZ(nz+1, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			kl := k - 1
-			if kl < 0 {
-				kl = 0
-			}
-			kr := k
-			if kr >= nz {
-				kr = nz - 1
-			}
-			for j := 0; j < ny; j++ {
-				wRow := nx * (j + ny*k)
-				for i := 0; i < nx; i++ {
-					vz := d.velZ[wRow+i]
-					u00 := d.velX[d.uIdx(i, j, kl)]
-					u10 := d.velX[d.uIdx(i+1, j, kl)]
-					u01 := d.velX[d.uIdx(i, j, kr)]
-					u11 := d.velX[d.uIdx(i+1, j, kr)]
-					vx := float32(((u00 + u10) + (u01 + u11)) * 0.25)
-
-					v00 := d.velY[d.vIdx(i, j, kl)]
-					v10 := d.velY[d.vIdx(i, j+1, kl)]
-					v01 := d.velY[d.vIdx(i, j, kr)]
-					v11 := d.velY[d.vIdx(i, j+1, kr)]
-					vy := float32(((v00 + v10) + (v01 + v11)) * 0.25)
-
-					sx := float32(i) - float32(vx*dtInvDx)
-					sy := float32(j) - float32(vy*dtInvDy)
-					sz := float32(k) - float32(vz*dtInvDz)
-					d.velZ2[wRow+i] = sampleGrid3D(d.velZ, nx, ny, nz+1, sx, sy, sz, open)
-				}
-			}
-		}
-	})
+	d.dispatchZ(d.nz, jobAdvectVelX, dt)
+	d.dispatchZ(d.nz, jobAdvectVelY, dt)
+	d.dispatchZ(d.nz+1, jobAdvectVelZ, dt)
 
 	d.velX, d.velX2 = d.velX2, d.velX
 	d.velY, d.velY2 = d.velY2, d.velY
 	d.velZ, d.velZ2 = d.velZ2, d.velZ
 }
 
-func (d *Domain) advectScalars(dt float32) {
+func (d *Domain) execAdvectVelX(k0, k1 int, dt float32) {
 	nx, ny, nz := d.nx, d.ny, d.nz
+	nx1 := nx + 1
+	ny1 := ny + 1
 	plane := nx * ny
 	dtInvDx := float32(dt * d.invDx)
 	dtInvDy := float32(dt * d.invDy)
 	dtInvDz := float32(dt * d.invDz)
 	open := d.cfg.Boundary == BoundaryOpen
+	velX, velY, velZ, velX2 := d.velX, d.velY, d.velZ, d.velX2
 
-	d.parallelZ(nz, func(k0, k1 int) {
-		for k := k0; k < k1; k++ {
-			for j := 0; j < ny; j++ {
-				cRow := nx * (j + ny*k)
-				uRow := (nx + 1) * (j + ny*k)
-				vRow0 := nx * (j + (ny+1)*k)
-				vRow1 := vRow0 + nx
-				wRow0 := cRow
-				wRow1 := wRow0 + plane
-				for i := 0; i < nx; i++ {
-					vx := float32((d.velX[uRow+i] + d.velX[uRow+i+1]) * 0.5)
-					vy := float32((d.velY[vRow0+i] + d.velY[vRow1+i]) * 0.5)
-					vz := float32((d.velZ[wRow0+i] + d.velZ[wRow1+i]) * 0.5)
+	for k := k0; k < k1; k++ {
+		for j := 0; j < ny; j++ {
+			uRow := nx1 * (j + ny*k)
+			vRow0 := nx * (j + ny1*k)
+			vRow1 := vRow0 + nx
+			wRow0 := nx * (j + ny*k)
+			wRow1 := wRow0 + plane
 
-					sx := float32(i) - float32(vx*dtInvDx)
-					sy := float32(j) - float32(vy*dtInvDy)
-					sz := float32(k) - float32(vz*dtInvDz)
-
-					idx := cRow + i
-					d.density2[idx] = sampleGrid3D(d.density, nx, ny, nz, sx, sy, sz, open)
-					d.temp2[idx] = sampleGrid3D(d.temp, nx, ny, nz, sx, sy, sz, open)
+			// i == 0 boundary
+			{
+				vx := velX[uRow]
+				vy := float32(((velY[vRow0] + velY[vRow0]) + (velY[vRow1] + velY[vRow1])) * 0.25)
+				vz := float32(((velZ[wRow0] + velZ[wRow0]) + (velZ[wRow1] + velZ[wRow1])) * 0.25)
+				sx := -float32(vx * dtInvDx)
+				sy := float32(j) - float32(vy*dtInvDy)
+				sz := float32(k) - float32(vz*dtInvDz)
+				velX2[uRow] = sampleGrid3D(velX, nx1, ny, nz, sx, sy, sz, open)
+			}
+			// Interior 1 <= i < nx
+			for i := 1; i < nx; i++ {
+				vx := velX[uRow+i]
+				vy := float32(((velY[vRow0+i-1] + velY[vRow0+i]) + (velY[vRow1+i-1] + velY[vRow1+i])) * 0.25)
+				vz := float32(((velZ[wRow0+i-1] + velZ[wRow0+i]) + (velZ[wRow1+i-1] + velZ[wRow1+i])) * 0.25)
+				if vx == 0 && vy == 0 && vz == 0 {
+					velX2[uRow+i] = 0
+					continue
 				}
+				sx := float32(i) - float32(vx*dtInvDx)
+				sy := float32(j) - float32(vy*dtInvDy)
+				sz := float32(k) - float32(vz*dtInvDz)
+				velX2[uRow+i] = sampleGrid3D(velX, nx1, ny, nz, sx, sy, sz, open)
+			}
+			// i == nx boundary
+			{
+				last := nx - 1
+				vx := velX[uRow+nx]
+				vy := float32(((velY[vRow0+last] + velY[vRow0+last]) + (velY[vRow1+last] + velY[vRow1+last])) * 0.25)
+				vz := float32(((velZ[wRow0+last] + velZ[wRow0+last]) + (velZ[wRow1+last] + velZ[wRow1+last])) * 0.25)
+				sx := float32(nx) - float32(vx*dtInvDx)
+				sy := float32(j) - float32(vy*dtInvDy)
+				sz := float32(k) - float32(vz*dtInvDz)
+				velX2[uRow+nx] = sampleGrid3D(velX, nx1, ny, nz, sx, sy, sz, open)
 			}
 		}
-	})
+	}
+}
 
+func (d *Domain) execAdvectVelY(k0, k1 int, dt float32) {
+	nx, ny, nz := d.nx, d.ny, d.nz
+	nx1 := nx + 1
+	ny1 := ny + 1
+	plane := nx * ny
+	dtInvDx := float32(dt * d.invDx)
+	dtInvDy := float32(dt * d.invDy)
+	dtInvDz := float32(dt * d.invDz)
+	open := d.cfg.Boundary == BoundaryOpen
+	velX, velY, velZ, velY2 := d.velX, d.velY, d.velZ, d.velY2
+
+	for k := k0; k < k1; k++ {
+		for j := 0; j <= ny; j++ {
+			vRow := nx * (j + ny1*k)
+			jl := j - 1
+			if jl < 0 {
+				jl = 0
+			}
+			jr := j
+			if jr >= ny {
+				jr = ny - 1
+			}
+			uRowL := nx1 * (jl + ny*k)
+			uRowR := nx1 * (jr + ny*k)
+			wRowL := nx * (jl + ny*k)
+			wRowR := nx * (jr + ny*k)
+			for i := 0; i < nx; i++ {
+				vy := velY[vRow+i]
+				vx := float32(((velX[uRowL+i] + velX[uRowL+i+1]) + (velX[uRowR+i] + velX[uRowR+i+1])) * 0.25)
+				vz := float32(((velZ[wRowL+i] + velZ[wRowR+i]) + (velZ[wRowL+i+plane] + velZ[wRowR+i+plane])) * 0.25)
+				sx := float32(i) - float32(vx*dtInvDx)
+				sy := float32(j) - float32(vy*dtInvDy)
+				sz := float32(k) - float32(vz*dtInvDz)
+				velY2[vRow+i] = sampleGrid3D(velY, nx, ny1, nz, sx, sy, sz, open)
+			}
+		}
+	}
+}
+
+func (d *Domain) execAdvectVelZ(k0, k1 int, dt float32) {
+	nx, ny, nz := d.nx, d.ny, d.nz
+	nx1 := nx + 1
+	ny1 := ny + 1
+	nz1 := nz + 1
+	dtInvDx := float32(dt * d.invDx)
+	dtInvDy := float32(dt * d.invDy)
+	dtInvDz := float32(dt * d.invDz)
+	open := d.cfg.Boundary == BoundaryOpen
+	velX, velY, velZ, velZ2 := d.velX, d.velY, d.velZ, d.velZ2
+
+	for k := k0; k < k1; k++ {
+		kl := k - 1
+		if kl < 0 {
+			kl = 0
+		}
+		kr := k
+		if kr >= nz {
+			kr = nz - 1
+		}
+		for j := 0; j < ny; j++ {
+			wRow := nx * (j + ny*k)
+			uRowL := nx1 * (j + ny*kl)
+			uRowR := nx1 * (j + ny*kr)
+			vRowL := nx * (j + ny1*kl)
+			vRowR := nx * (j + ny1*kr)
+			for i := 0; i < nx; i++ {
+				vz := velZ[wRow+i]
+				vx := float32(((velX[uRowL+i] + velX[uRowL+i+1]) + (velX[uRowR+i] + velX[uRowR+i+1])) * 0.25)
+				vy := float32(((velY[vRowL+i] + velY[vRowL+i+nx]) + (velY[vRowR+i] + velY[vRowR+i+nx])) * 0.25)
+				sx := float32(i) - float32(vx*dtInvDx)
+				sy := float32(j) - float32(vy*dtInvDy)
+				sz := float32(k) - float32(vz*dtInvDz)
+				velZ2[wRow+i] = sampleGrid3D(velZ, nx, ny, nz1, sx, sy, sz, open)
+			}
+		}
+	}
+}
+
+func (d *Domain) advectScalars(dt float32) {
+	d.dispatchZ(d.nz, jobAdvectScalars, dt)
 	d.density, d.density2 = d.density2, d.density
 	d.temp, d.temp2 = d.temp2, d.temp
 }
 
-func (d *Domain) applyDecay(dt float32) {
-	densFactor := 1 / (1 + float32(d.cfg.Dissipation*dt))
-	tempFactor := 1 / (1 + float32(d.cfg.Cooling*dt))
+func (d *Domain) execAdvectScalars(k0, k1 int, dt float32) {
 	nx, ny, nz := d.nx, d.ny, d.nz
-	d.parallelZ(nz, func(k0, k1 int) {
-		start := k0 * nx * ny
-		end := k1 * nx * ny
-		for idx := start; idx < end; idx++ {
-			if d.cfg.Dissipation > 0 {
-				v := float32(d.density[idx] * densFactor)
-				if v < minScalarThreshold {
-					v = 0
+	plane := nx * ny
+	nx1 := nx + 1
+	ny1 := ny + 1
+	dtInvDx := float32(dt * d.invDx)
+	dtInvDy := float32(dt * d.invDy)
+	dtInvDz := float32(dt * d.invDz)
+	open := d.cfg.Boundary == BoundaryOpen
+	maxX := float32(nx - 1)
+	maxY := float32(ny - 1)
+	maxZ := float32(nz - 1)
+	velX, velY, velZ := d.velX, d.velY, d.velZ
+	dens, dens2 := d.density, d.density2
+	temp, temp2 := d.temp, d.temp2
+
+	for k := k0; k < k1; k++ {
+		for j := 0; j < ny; j++ {
+			cRow := nx * (j + ny*k)
+			uRow := nx1 * (j + ny*k)
+			vRow0 := nx * (j + ny1*k)
+			vRow1 := vRow0 + nx
+			wRow0 := cRow
+			wRow1 := wRow0 + plane
+			for i := 0; i < nx; i++ {
+				vx := float32((velX[uRow+i] + velX[uRow+i+1]) * 0.5)
+				vy := float32((velY[vRow0+i] + velY[vRow1+i]) * 0.5)
+				vz := float32((velZ[wRow0+i] + velZ[wRow1+i]) * 0.5)
+
+				idx := cRow + i
+				if vx == 0 && vy == 0 && vz == 0 {
+					dv := dens[idx]
+					if dv == 0 {
+						dv = 0
+					}
+					tv := temp[idx]
+					if tv == 0 {
+						tv = 0
+					}
+					dens2[idx] = dv
+					temp2[idx] = tv
+					continue
 				}
-				d.density[idx] = v
-			}
-			if d.cfg.Cooling > 0 {
-				v := float32(d.temp[idx] * tempFactor)
-				if v < minScalarThreshold {
-					v = 0
+				sx := float32(i) - float32(vx*dtInvDx)
+				sy := float32(j) - float32(vy*dtInvDy)
+				sz := float32(k) - float32(vz*dtInvDz)
+				if open && !(sx >= -0.5 && sx <= maxX+0.5 && sy >= -0.5 && sy <= maxY+0.5 && sz >= -0.5 && sz <= maxZ+0.5) {
+					dens2[idx] = 0
+					temp2[idx] = 0
+					continue
 				}
-				d.temp[idx] = v
+				x := clamp32(sx, 0, maxX)
+				y := clamp32(sy, 0, maxY)
+				z := clamp32(sz, 0, maxZ)
+
+				i0 := int(x)
+				j0 := int(y)
+				k0s := int(z)
+				i1 := i0 + 1
+				if i1 >= nx {
+					i1 = nx - 1
+				}
+				j1 := j0 + 1
+				if j1 >= ny {
+					j1 = ny - 1
+				}
+				k1s := k0s + 1
+				if k1s >= nz {
+					k1s = nz - 1
+				}
+				tx := x - float32(i0)
+				ty := y - float32(j0)
+				tz := z - float32(k0s)
+
+				z0 := k0s * plane
+				z1 := k1s * plane
+				y0 := j0 * nx
+				y1 := j1 * nx
+				o000 := z0 + y0 + i0
+				o100 := z0 + y0 + i1
+				o010 := z0 + y1 + i0
+				o110 := z0 + y1 + i1
+				o001 := z1 + y0 + i0
+				o101 := z1 + y0 + i1
+				o011 := z1 + y1 + i0
+				o111 := z1 + y1 + i1
+
+				dc00 := lerp32(dens[o000], dens[o100], tx)
+				dc10 := lerp32(dens[o010], dens[o110], tx)
+				dc01 := lerp32(dens[o001], dens[o101], tx)
+				dc11 := lerp32(dens[o011], dens[o111], tx)
+				dens2[idx] = lerp32(lerp32(dc00, dc10, ty), lerp32(dc01, dc11, ty), tz)
+
+				tc00 := lerp32(temp[o000], temp[o100], tx)
+				tc10 := lerp32(temp[o010], temp[o110], tx)
+				tc01 := lerp32(temp[o001], temp[o101], tx)
+				tc11 := lerp32(temp[o011], temp[o111], tx)
+				temp2[idx] = lerp32(lerp32(tc00, tc10, ty), lerp32(tc01, tc11, ty), tz)
 			}
 		}
-	})
+	}
+}
+
+func (d *Domain) applyDecay(dt float32) {
+	d.dispatchZ(d.nz, jobDecay, dt)
+}
+
+func (d *Domain) execDecay(k0, k1 int, dt float32) {
+	plane := d.nx * d.ny
+	start := k0 * plane
+	end := k1 * plane
+	if d.cfg.Dissipation > 0 {
+		densFactor := 1 / (1 + float32(d.cfg.Dissipation*dt))
+		dens := d.density[start:end]
+		for i, cur := range dens {
+			v := float32(cur * densFactor)
+			if v < minScalarThreshold {
+				v = 0
+			}
+			dens[i] = v
+		}
+	}
+	if d.cfg.Cooling > 0 {
+		tempFactor := 1 / (1 + float32(d.cfg.Cooling*dt))
+		temp := d.temp[start:end]
+		for i, cur := range temp {
+			v := float32(cur * tempFactor)
+			if v < minScalarThreshold {
+				v = 0
+			}
+			temp[i] = v
+		}
+	}
 }
 
 func (d *Domain) cellU(i, j, k int) float32 {
