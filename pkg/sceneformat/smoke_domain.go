@@ -387,9 +387,14 @@ func validateSmokeDomainRefs(doc *SceneDoc, ids map[string]struct{}) error {
 	if doc == nil || doc.RefersToScenes() {
 		return nil
 	}
+	var pathBuf [16]string
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
-		if err := validateSmokeDomainRefsInList(l.Objects, []string{"layers", strconv.Itoa(li), "objects"}, l.Name, ids); err != nil {
+		if len(l.Objects) == 0 {
+			continue
+		}
+		path := append(pathBuf[:0], "layers", smallItoa(li), "objects")
+		if err := validateSmokeDomainRefsInList(l.Objects, path, l.Name, ids); err != nil {
 			return err
 		}
 	}
@@ -399,7 +404,10 @@ func validateSmokeDomainRefs(doc *SceneDoc, ids map[string]struct{}) error {
 func validateSmokeDomainRefsInList(objs []ObjectDoc, listPath []string, layer string, ids map[string]struct{}) error {
 	for i := range objs {
 		o := &objs[i]
-		op := at(listPath, strconv.Itoa(i))
+		if o.SmokeDomain == nil && len(o.Children) == 0 {
+			continue
+		}
+		op := append(listPath, smallItoa(i))
 		if o.SmokeDomain != nil {
 			where := fmt.Sprintf("layer %q object %q", layer, o.ID)
 			for si := range o.SmokeDomain.Sources {
@@ -410,8 +418,10 @@ func validateSmokeDomainRefsInList(objs []ObjectDoc, listPath []string, layer st
 				}
 			}
 		}
-		if err := validateSmokeDomainRefsInList(o.Children, at(op, "children"), layer, ids); err != nil {
-			return err
+		if len(o.Children) > 0 {
+			if err := validateSmokeDomainRefsInList(o.Children, append(op, "children"), layer, ids); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

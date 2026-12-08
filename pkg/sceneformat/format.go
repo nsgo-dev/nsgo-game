@@ -1970,9 +1970,52 @@ func (e *FieldError) Error() string { return e.Err.Error() }
 // Unwrap returns Err.
 func (e *FieldError) Unwrap() error { return e.Err }
 
+var smallItoaTable = func() [1024]string {
+	var t [1024]string
+	for i := range t {
+		t[i] = strconv.Itoa(i)
+	}
+	return t
+}()
+
+func smallItoa(i int) string {
+	if uint(i) < uint(len(smallItoaTable)) {
+		return smallItoaTable[i]
+	}
+	return strconv.Itoa(i)
+}
+
+func countObjectsRec(objs []ObjectDoc) (total, sprites, childRefs int) {
+	total = len(objs)
+	for i := range objs {
+		o := &objs[i]
+		if o.Sprite != nil {
+			sprites++
+		}
+		if len(o.Children) > 0 {
+			childRefs += len(o.Children)
+			ct, cs, cc := countObjectsRec(o.Children)
+			total += ct
+			sprites += cs
+			childRefs += cc
+		}
+	}
+	return total, sprites, childRefs
+}
+
+func countDocObjects(doc *SceneDoc) (total, sprites, childRefs int) {
+	for i := range doc.Layers {
+		ct, cs, cc := countObjectsRec(doc.Layers[i].Objects)
+		total += ct
+		sprites += cs
+		childRefs += cc
+	}
+	return total, sprites, childRefs
+}
+
 // fieldErr returns a FieldError at path with a formatted message.
 func fieldErr(path []string, format string, args ...any) error {
-	return &FieldError{Path: path, Err: fmt.Errorf(format, args...)}
+	return &FieldError{Path: slices.Clone(path), Err: fmt.Errorf(format, args...)}
 }
 
 // at returns base followed by steps, in a slice of its own so that paths built from one base never share storage.
@@ -2047,12 +2090,14 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateEnvironment(doc.Version, doc.Environment); err != nil {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(doc.Tilemaps)) {
-		if name == "" {
-			return fieldErr([]string{"tilemaps"}, "sceneformat: tilemaps contains an empty key")
-		}
-		if err := validateTilemap(doc.Version, []string{"tilemaps", name}, fmt.Sprintf("tilemap %q", name), doc.Tilemaps[name], false, nil, false); err != nil {
-			return err
+	if len(doc.Tilemaps) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(doc.Tilemaps)) {
+			if name == "" {
+				return fieldErr([]string{"tilemaps"}, "sceneformat: tilemaps contains an empty key")
+			}
+			if err := validateTilemap(doc.Version, []string{"tilemaps", name}, fmt.Sprintf("tilemap %q", name), doc.Tilemaps[name], false, nil, false); err != nil {
+				return err
+			}
 		}
 	}
 	if err := validatePartitionDoc(doc.Partition); err != nil {
@@ -2064,12 +2109,14 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	}
 	gridNames := partitionGridNames(doc.Partition)
 
+	totalObjs, _, _ := countDocObjects(doc)
 	layerNames := make(map[string]struct{}, len(doc.Layers))
-	objectIDs := make(map[string]struct{})
+	objectIDs := make(map[string]struct{}, totalObjs)
 	currentCameraID := ""
+	var pathBuf [32]string
 	for i := range doc.Layers {
 		l := &doc.Layers[i]
-		lp := []string{"layers", strconv.Itoa(i)}
+		lp := append(pathBuf[:0], "layers", smallItoa(i))
 		if l.Name == "" {
 			return fieldErr(at(lp, "name"), "sceneformat: layer %d has an empty name", i)
 		}
@@ -2098,8 +2145,10 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 				return err
 			}
 		}
-		if err := validateObjects(doc.Version, at(lp, "objects"), l.Name, "", nil, false, l.Objects, 1, objectIDs, &currentCameraID, doc.Inherits == "", doc.Partition != nil, gridNames, dataLayerNames); err != nil {
-			return err
+		if len(l.Objects) > 0 {
+			if err := validateObjects(doc.Version, append(lp, "objects"), l.Name, "", math2d.Affine{}, false, false, l.Objects, 1, objectIDs, &currentCameraID, doc.Inherits == "", doc.Partition != nil, gridNames, dataLayerNames); err != nil {
+				return err
+			}
 		}
 	}
 	if err := validateSmokeDomainRefs(doc, objectIDs); err != nil {
@@ -2114,14 +2163,95 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	return validateConnections(doc, objectIDs)
 }
 
+// isSimpleValidObject checks the common plain/sprite object case with zero
+// string formatting or slice allocations. Returning false falls back to the
+// full validator to emit exact error diagnostics or validate complex fields.
+func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
+	if inCSGCombiner ||
+		len(o.Groups) > 0 ||
+		len(o.Limits) > 0 ||
+		o.Alpha != nil ||
+		o.Modulate != "" ||
+		o.SelfModulate != "" ||
+		len(o.VisibilityLayers) > 0 ||
+		o.Material != "" ||
+		o.LocalMaterial ||
+		o.Particles != nil ||
+		o.Mesh != "" ||
+		o.Model != "" ||
+		o.ModelNode != "" ||
+		o.ModelMesh != "" ||
+		o.ModelLights ||
+		o.ModelLightIntensity != nil ||
+		o.GridMap != "" ||
+		o.Terrain != "" ||
+		o.Array != nil ||
+		o.Subdivide != nil ||
+		o.Occluder != nil ||
+		o.CastShadow != "" ||
+		o.Layers != 0 ||
+		o.VisibilityRange != nil ||
+		o.SkipOcclusion ||
+		len(o.Deform) > 0 ||
+		o.ExtraCullMargin != 0 ||
+		o.Fur != nil ||
+		o.Light != nil ||
+		o.Camera != nil ||
+		o.ReflectionProbe != nil ||
+		o.LightProbeGrid != nil ||
+		o.FogVolume != nil ||
+		o.SmokeDomain != nil ||
+		o.CSG != nil ||
+		o.Skin != nil ||
+		o.Sound != nil ||
+		o.SoundZone != nil ||
+		o.Lightmap != nil ||
+		o.Decal != nil ||
+		o.Particles3D != nil ||
+		o.Label3D != nil ||
+		o.Sprite3D != nil ||
+		o.Path3D != nil ||
+		o.Tint != "" ||
+		len(o.MorphWeights) > 0 ||
+		o.LightMask != nil ||
+		o.AlwaysLoaded ||
+		o.Grid != "" ||
+		len(o.DataLayers) > 0 ||
+		o.Scene != "" ||
+		len(o.Overrides) > 0 ||
+		len(o.Parameters) > 0 ||
+		len(o.Components) > 0 {
+		return false
+	}
+	if !isFinite(o.X) || !isFinite(o.Y) || !isFinite(o.PosZ) ||
+		!isFinite(o.OriginX) || !isFinite(o.OriginY) ||
+		!isFinite(o.Rotation) || !isFinite(o.RotX) || !isFinite(o.RotY) || !isFinite(o.RotZ) ||
+		!isFinite(o.Depth) || o.Depth < 0 {
+		return false
+	}
+	if o.ScaleX != nil && !isFinite(*o.ScaleX) {
+		return false
+	}
+	if o.ScaleY != nil && !isFinite(*o.ScaleY) {
+		return false
+	}
+	if o.ScaleZ != nil && !isFinite(*o.ScaleZ) {
+		return false
+	}
+	if o.Sprite != nil && (o.Sprite.Atlas == "" || o.Sprite.Frame == "") {
+		return false
+	}
+	return version >= 1
+}
+
 // validateObjects checks objs, found at path in the document (the top-level objects of layer when parent is empty, or the children of the object parent, whose world transform is parentWorld), at nesting depth and their descendants, recording every ID in ids and tracking any camera marked current. inCSGCombiner is true when parent is a CSG combiner.
-func validateObjects(version int, path []string, layer, parent string, parentWorld *math2d.Affine, inCSGCombiner bool, objs []ObjectDoc, depth int, ids map[string]struct{}, currentCameraID *string, checkRefs, hasPartition bool, gridNames, dataLayerNames map[string]struct{}) error {
+func validateObjects(version int, path []string, layer, parent string, parentWorld math2d.Affine, hasParentWorld, inCSGCombiner bool, objs []ObjectDoc, depth int, ids map[string]struct{}, currentCameraID *string, checkRefs, hasPartition bool, gridNames, dataLayerNames map[string]struct{}) error {
 	if len(objs) > 0 && depth > MaxObjectDepth {
 		return fieldErr(path, "sceneformat: layer %q object %q nests children deeper than %d levels", layer, parent, MaxObjectDepth)
 	}
 	for j := range objs {
 		o := &objs[j]
-		op := at(path, strconv.Itoa(j))
+		op := append(path, smallItoa(j))
 		if o.ID == "" {
 			if parent == "" {
 				return fieldErr(at(op, "id"), "sceneformat: layer %q object %d has an empty id", layer, j)
@@ -2132,78 +2262,89 @@ func validateObjects(version int, path []string, layer, parent string, parentWor
 			return fieldErr(at(op, "id"), "sceneformat: duplicate object id %q", o.ID)
 		}
 		ids[o.ID] = struct{}{}
-		where := fmt.Sprintf("layer %q object %q", layer, o.ID)
-		if version < 2 {
-			if o.Particles != nil {
-				return fieldErr(at(op, "particles"), "sceneformat: %s: particles needs version 2, not %d", where, version)
-			}
-			if o.Model != "" || o.ModelNode != "" || o.ModelMesh != "" {
-				field := "model"
-				if o.Model == "" {
-					field = "modelNode"
-					if o.ModelNode == "" {
-						field = "modelMesh"
-					}
+
+		if !isSimpleValidObject(version, o, inCSGCombiner) {
+			where := fmt.Sprintf("layer %q object %q", layer, o.ID)
+			if version < 2 {
+				if o.Particles != nil {
+					return fieldErr(at(op, "particles"), "sceneformat: %s: particles needs version 2, not %d", where, version)
 				}
-				return fieldErr(at(op, field), "sceneformat: %s: model, modelNode and modelMesh need version 2, not %d", where, version)
+				if o.Model != "" || o.ModelNode != "" || o.ModelMesh != "" {
+					field := "model"
+					if o.Model == "" {
+						field = "modelNode"
+						if o.ModelNode == "" {
+							field = "modelMesh"
+						}
+					}
+					return fieldErr(at(op, field), "sceneformat: %s: model, modelNode and modelMesh need version 2, not %d", where, version)
+				}
+				if o.GridMap != "" {
+					return fieldErr(at(op, "gridMap"), "sceneformat: %s: gridMap needs version 2, not %d", where, version)
+				}
+				if o.Mesh != "" && !slices.Contains(meshPrimitives, o.Mesh) {
+					// validateModel's hint names model, which version 1 refuses.
+					return fieldErr(at(op, "mesh"), "sceneformat: %s mesh %q is not a built-in primitive (want one of %s); to draw a glTF file, move the scene to version 2 and name the file in model", where, o.Mesh, strings.Join(meshPrimitives, ", "))
+				}
+				if o.Occluder != nil {
+					return fieldErr(at(op, "occluder"), "sceneformat: %s: occluder needs version 2, not %d", where, version)
+				}
+				if o.Fur != nil {
+					return fieldErr(at(op, "fur"), "sceneformat: %s: fur needs version 2, not %d", where, version)
+				}
 			}
-			if o.GridMap != "" {
-				return fieldErr(at(op, "gridMap"), "sceneformat: %s: gridMap needs version 2, not %d", where, version)
+			if version < 4 && (o.ModelLights || o.ModelLightIntensity != nil) {
+				field := "modelLights"
+				if o.ModelLightIntensity != nil {
+					field = "modelLightIntensity"
+				}
+				return fieldErr(at(op, field), "sceneformat: %s: model lights need version 4, not %d", where, version)
 			}
-			if o.Mesh != "" && !slices.Contains(meshPrimitives, o.Mesh) {
-				// validateModel's hint names model, which version 1 refuses.
-				return fieldErr(at(op, "mesh"), "sceneformat: %s mesh %q is not a built-in primitive (want one of %s); to draw a glTF file, move the scene to version 2 and name the file in model", where, o.Mesh, strings.Join(meshPrimitives, ", "))
+			if err := validateObject(version, op, where, o); err != nil {
+				return err
 			}
-			if o.Occluder != nil {
-				return fieldErr(at(op, "occluder"), "sceneformat: %s: occluder needs version 2, not %d", where, version)
+			if checkRefs {
+				if err := validateObjectPartitionRefs(op, where, o, hasPartition, gridNames, dataLayerNames); err != nil {
+					return err
+				}
 			}
-			if o.Fur != nil {
-				return fieldErr(at(op, "fur"), "sceneformat: %s: fur needs version 2, not %d", where, version)
+			if err := validateCSGChildren(op, where, o, inCSGCombiner); err != nil {
+				return err
 			}
-		}
-		if version < 4 && (o.ModelLights || o.ModelLightIntensity != nil) {
-			field := "modelLights"
-			if o.ModelLightIntensity != nil {
-				field = "modelLightIntensity"
+			if err := validateDeformSource(op, where, o); err != nil {
+				return err
 			}
-			return fieldErr(at(op, field), "sceneformat: %s: model lights need version 4, not %d", where, version)
-		}
-		if err := validateObject(version, op, where, o); err != nil {
-			return err
-		}
-		if checkRefs {
-			if err := validateObjectPartitionRefs(op, where, o, hasPartition, gridNames, dataLayerNames); err != nil {
+			if o.Camera != nil && o.Camera.Current {
+				if *currentCameraID != "" {
+					return fieldErr(at(op, "camera", "current"), "sceneformat: %s marks a second current 3D camera (%q is already current)", where, *currentCameraID)
+				}
+				*currentCameraID = o.ID
+			}
+			if err := checkModelRefs(op, where, o); err != nil {
+				return err
+			}
+			if o.LocalMaterial && o.Material == "" {
+				return fieldErr(at(op, "localMaterial"), "sceneformat: %s localMaterial requires material", where)
+			}
+			if err := validateInstance(version, op, layer, o); err != nil {
 				return err
 			}
 		}
-		if err := validateCSGChildren(op, where, o, inCSGCombiner); err != nil {
-			return err
+		var world math2d.Affine
+		var ok bool
+		if hasParentWorld {
+			world, ok = composeObjectWorld(&parentWorld, o)
+		} else {
+			world, ok = composeObjectWorld(nil, o)
 		}
-		if err := validateDeformSource(op, where, o); err != nil {
-			return err
-		}
-		if o.Camera != nil && o.Camera.Current {
-			if *currentCameraID != "" {
-				return fieldErr(at(op, "camera", "current"), "sceneformat: %s marks a second current 3D camera (%q is already current)", where, *currentCameraID)
-			}
-			*currentCameraID = o.ID
-		}
-		if err := checkModelRefs(op, where, o); err != nil {
-			return err
-		}
-		if o.LocalMaterial && o.Material == "" {
-			return fieldErr(at(op, "localMaterial"), "sceneformat: %s localMaterial requires material", where)
-		}
-		if err := validateInstance(version, op, layer, o); err != nil {
-			return err
-		}
-		world, ok := composeObjectWorld(parentWorld, o)
 		if !ok {
 			return fieldErr(op, "sceneformat: layer %q object %q: %w", layer, o.ID, errShearedSprite)
 		}
-		childInCombiner := o.CSG != nil && o.CSG.Shape == ""
-		if err := validateObjects(version, at(op, "children"), layer, o.ID, &world, childInCombiner, o.Children, depth+1, ids, currentCameraID, checkRefs, hasPartition, gridNames, dataLayerNames); err != nil {
-			return err
+		if len(o.Children) > 0 {
+			childInCombiner := o.CSG != nil && o.CSG.Shape == ""
+			if err := validateObjects(version, append(op, "children"), layer, o.ID, world, true, childInCombiner, o.Children, depth+1, ids, currentCameraID, checkRefs, hasPartition, gridNames, dataLayerNames); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -3039,7 +3180,10 @@ func validateSkins(doc *SceneDoc, ids map[string]struct{}) error {
 	walk = func(layer string, base []string, objs []ObjectDoc, inCSGCombiner bool) error {
 		for i := range objs {
 			o := &objs[i]
-			op := at(base, strconv.Itoa(i))
+			if o.Skin == nil && len(o.Children) == 0 {
+				continue
+			}
+			op := append(base, smallItoa(i))
 			if o.Skin != nil {
 				where := fmt.Sprintf("layer %q object %q", layer, o.ID)
 				if inCSGCombiner && o.CSG != nil {
@@ -3070,16 +3214,23 @@ func validateSkins(doc *SceneDoc, ids map[string]struct{}) error {
 					}
 				}
 			}
-			childInCombiner := o.CSG != nil && o.CSG.Shape == ""
-			if err := walk(layer, at(op, "children"), o.Children, childInCombiner); err != nil {
-				return err
+			if len(o.Children) > 0 {
+				childInCombiner := o.CSG != nil && o.CSG.Shape == ""
+				if err := walk(layer, append(op, "children"), o.Children, childInCombiner); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	}
+	var pathBuf [16]string
 	for li := range doc.Layers {
 		l := &doc.Layers[li]
-		if err := walk(l.Name, []string{"layers", strconv.Itoa(li), "objects"}, l.Objects, false); err != nil {
+		if len(l.Objects) == 0 {
+			continue
+		}
+		path := append(pathBuf[:0], "layers", smallItoa(li), "objects")
+		if err := walk(l.Name, path, l.Objects, false); err != nil {
 			return err
 		}
 	}

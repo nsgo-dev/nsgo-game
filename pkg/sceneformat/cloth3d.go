@@ -186,35 +186,75 @@ func validateCloth3D(doc *SceneDoc) error {
 	if doc == nil {
 		return nil
 	}
-	ct := getBuiltinPhysicsReg().lookup(Cloth3DComponentName)
-	for _, id := range slices.Sorted(maps.Keys(doc.Overrides)) {
-		if err := validateCloth3DMap(doc.Overrides[id].Components, []string{"overrides", id, "components"}, fmt.Sprintf("override %q", id), ct); err != nil {
-			return err
+	var ct *ComponentType
+	getCT := func() *ComponentType {
+		if ct == nil {
+			ct = getBuiltinPhysicsReg().lookup(Cloth3DComponentName)
+		}
+		return ct
+	}
+	if len(doc.Overrides) > 0 {
+		for _, id := range slices.Sorted(maps.Keys(doc.Overrides)) {
+			comps := doc.Overrides[id].Components
+			if _, has := comps[Cloth3DComponentName]; !has {
+				continue
+			}
+			if err := validateCloth3DMap(comps, []string{"overrides", id, "components"}, fmt.Sprintf("override %q", id), getCT()); err != nil {
+				return err
+			}
 		}
 	}
+	var pathBuf [16]string
 	for li := range doc.Layers {
-		if err := validateCloth3DObjects(doc.Layers[li].Objects, []string{"layers", strconv.Itoa(li), "objects"}, ct); err != nil {
+		objs := doc.Layers[li].Objects
+		if len(objs) == 0 {
+			continue
+		}
+		path := append(pathBuf[:0], "layers", smallItoa(li), "objects")
+		if err := validateCloth3DObjects(objs, path, &ct); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateCloth3DObjects(objs []ObjectDoc, base []string, ct *ComponentType) error {
+func validateCloth3DObjects(objs []ObjectDoc, base []string, ctPtr **ComponentType) error {
 	for oi := range objs {
 		o := &objs[oi]
-		op := at(base, strconv.Itoa(oi))
-		where := fmt.Sprintf("object %q", o.ID)
-		if err := validateCloth3DMap(o.Components, at(op, "components"), where, ct); err != nil {
-			return err
+		hasComp := false
+		if len(o.Components) > 0 {
+			_, hasComp = o.Components[Cloth3DComponentName]
 		}
-		for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
-			if err := validateCloth3DMap(o.Overrides[id].Components, at(op, "overrides", id, "components"), fmt.Sprintf("object %q override %q", o.ID, id), ct); err != nil {
-				return err
+		if hasComp || len(o.Overrides) > 0 || len(o.Children) > 0 {
+			op := append(base, smallItoa(oi))
+			if hasComp {
+				if *ctPtr == nil {
+					*ctPtr = getBuiltinPhysicsReg().lookup(Cloth3DComponentName)
+				}
+				where := fmt.Sprintf("object %q", o.ID)
+				if err := validateCloth3DMap(o.Components, append(op, "components"), where, *ctPtr); err != nil {
+					return err
+				}
 			}
-		}
-		if err := validateCloth3DObjects(o.Children, at(op, "children"), ct); err != nil {
-			return err
+			if len(o.Overrides) > 0 {
+				for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
+					comps := o.Overrides[id].Components
+					if _, has := comps[Cloth3DComponentName]; !has {
+						continue
+					}
+					if *ctPtr == nil {
+						*ctPtr = getBuiltinPhysicsReg().lookup(Cloth3DComponentName)
+					}
+					if err := validateCloth3DMap(comps, at(op, "overrides", id, "components"), fmt.Sprintf("object %q override %q", o.ID, id), *ctPtr); err != nil {
+						return err
+					}
+				}
+			}
+			if len(o.Children) > 0 {
+				if err := validateCloth3DObjects(o.Children, append(op, "children"), ctPtr); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

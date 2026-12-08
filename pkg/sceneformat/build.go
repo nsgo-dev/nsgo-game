@@ -416,13 +416,24 @@ func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
 		visTable = vr.VisibilityLayers()
 	}
 
+	totalObjs, totalSprites, totalChildRefs := countDocObjects(doc)
 	built := &BuiltScene{
 		Doc:               doc,
 		Modulate:          opaqueWhite,
-		Objects:           make(map[string]*BuiltObject),
+		Objects:           make(map[string]*BuiltObject, totalObjs),
 		visTable:          visTable,
 		resolver:          resolver,
 		sceneTileResolver: resolver,
+	}
+	var objAlloc buildSlab
+	if totalObjs > 0 {
+		objAlloc.objs = make([]BuiltObject, totalObjs)
+	}
+	if totalSprites > 0 {
+		objAlloc.sprites = make([]sprite.Sprite, totalSprites)
+	}
+	if totalChildRefs > 0 {
+		objAlloc.childRefs = make([]*BuiltObject, totalChildRefs)
 	}
 	if doc.Modulate != "" {
 		c, err := parseHexColor(doc.Modulate)
@@ -644,9 +655,10 @@ func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
 			bl.RepeatHeight = doc.VirtualHeight
 		}
 
-		var drawables []layerDrawable
+		layerObjs, _, _ := countObjectsRec(ld.Objects)
+		drawables := make([]layerDrawable, 0, layerObjs)
 		for j := range ld.Objects {
-			bo, err := buildObject(built, bl, nil, &ld.Objects[j], resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, &drawables)
+			bo, err := buildObject(built, bl, nil, &ld.Objects[j], &objAlloc, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, &drawables)
 			if err != nil {
 				return nil, err
 			}
@@ -745,9 +757,46 @@ type layerDrawable struct {
 	poly    *BuiltObject
 }
 
+type buildSlab struct {
+	objs      []BuiltObject
+	objIdx    int
+	sprites   []sprite.Sprite
+	sprIdx    int
+	childRefs []*BuiltObject
+	childIdx  int
+}
+
+func (s *buildSlab) newObject() *BuiltObject {
+	if s != nil && s.objIdx < len(s.objs) {
+		bo := &s.objs[s.objIdx]
+		s.objIdx++
+		return bo
+	}
+	return &BuiltObject{}
+}
+
+func (s *buildSlab) allocSprite() *sprite.Sprite {
+	if s != nil && s.sprIdx < len(s.sprites) {
+		p := &s.sprites[s.sprIdx]
+		s.sprIdx++
+		return p
+	}
+	return &sprite.Sprite{}
+}
+
+func (s *buildSlab) allocChildren(n int) []*BuiltObject {
+	if s != nil && s.childIdx+n <= len(s.childRefs) {
+		res := s.childRefs[s.childIdx : s.childIdx+n : s.childIdx+n]
+		s.childIdx += n
+		return res
+	}
+	return make([]*BuiltObject, n)
+}
+
 // buildObject builds od under parent (nil for a top-level object), composing its world transform, then builds its children. It records every built object in built.Objects and appends the ones with a sprite, particle emitter, or skeletal rig to drawables in depth-first order, each parent before its children.
-func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *ObjectDoc, resolver AssetResolver, getAtlas func(string) (*sprite.Atlas, error), getMaterial func(string) (*resource.Material, error), getParticles func(string) (particles.Config, error), getParticles3D func(string) (particles.Emitter3DConfig, error), getEffect func(string) (*particles.Effect, error), getSkeleton func(string) (*skeletal.SkeletonData, error), drawables *[]layerDrawable) (*BuiltObject, error) {
-	bo := &BuiltObject{
+func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *ObjectDoc, slab *buildSlab, resolver AssetResolver, getAtlas func(string) (*sprite.Atlas, error), getMaterial func(string) (*resource.Material, error), getParticles func(string) (particles.Config, error), getParticles3D func(string) (particles.Emitter3DConfig, error), getEffect func(string) (*particles.Effect, error), getSkeleton func(string) (*skeletal.SkeletonData, error), drawables *[]layerDrawable) (*BuiltObject, error) {
+	bo := slab.newObject()
+	*bo = BuiltObject{
 		Doc:       od,
 		ID:        od.ID,
 		Layer:     bl.Name,
@@ -787,7 +836,8 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		if !ok {
 			return nil, fmt.Errorf("sceneformat: layer %q object %q: atlas %q has no frame %q", bl.Name, od.ID, od.Sprite.Atlas, od.Sprite.Frame)
 		}
-		sp := sprite.NewSprite(frame)
+		sp := slab.allocSprite()
+		*sp = sprite.NewSprite(frame)
 		if parent == nil {
 			// A top-level object draws with its own fields (clamped to limits) without a round trip through a matrix.
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = od.clampedTransform2D()
@@ -804,7 +854,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		sp.FlipY = od.FlipY
 		sp.Z = od.Z
 		bo.Atlas = atlas
-		bo.Sprite = &sp
+		bo.Sprite = sp
 		bo.syncSpriteAppearance()
 		if bo.Material != nil {
 			bo.syncMaterial()
@@ -894,12 +944,15 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	}
 	built.Objects[od.ID] = bo
 	built.addObjectGroups(bo)
-	for i := range od.Children {
-		child, err := buildObject(built, bl, bo, &od.Children[i], resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, drawables)
-		if err != nil {
-			return nil, err
+	if len(od.Children) > 0 {
+		bo.Children = slab.allocChildren(len(od.Children))
+		for i := range od.Children {
+			child, err := buildObject(built, bl, bo, &od.Children[i], slab, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, drawables)
+			if err != nil {
+				return nil, err
+			}
+			bo.Children[i] = child
 		}
-		bo.Children = append(bo.Children, child)
 	}
 	return bo, nil
 }
