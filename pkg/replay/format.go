@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"slices"
+	"strconv"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"go.yaml.in/yaml/v3"
@@ -119,6 +122,9 @@ func (r *Recording) Encode() ([]byte, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
+	if out, ok := tryEncodeReplayFast(r); ok {
+		return out, nil
+	}
 	seed, totalSteps := r.Seed, r.TotalSteps
 	doc := recordingDoc{
 		Version:    r.Version,
@@ -169,6 +175,177 @@ func (r *Recording) Encode() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// isSafeReplayIdent reports whether s is unambiguously a plain YAML string scalar
+// (never interpreted by YAML 1.1/1.2 as bool, null, int, float, or syntax).
+func isSafeReplayIdent(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z')) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	switch s {
+	case "y", "Y", "n", "N",
+		"yes", "Yes", "YES", "no", "No", "NO",
+		"true", "True", "TRUE", "false", "False", "FALSE",
+		"on", "On", "ON", "off", "Off", "OFF",
+		"null", "Null", "NULL":
+		return false
+	}
+	return true
+}
+
+func tryEncodeReplayFast(r *Recording) ([]byte, bool) {
+	if r.Build != "" && !isSafeReplayIdent(r.Build) {
+		return nil, false
+	}
+	if r.Ticket != "" && !isSafeReplayIdent(r.Ticket) {
+		return nil, false
+	}
+	for _, a := range r.Actions {
+		if !isSafeReplayIdent(a) {
+			return nil, false
+		}
+	}
+	for _, a := range r.Axes {
+		if !isSafeReplayIdent(a) {
+			return nil, false
+		}
+	}
+	var resultKeys []string
+	if len(r.Result) > 0 {
+		resultKeys = make([]string, 0, len(r.Result))
+		for k, v := range r.Result {
+			if !isSafeReplayIdent(k) || !isSafeReplayIdent(v) {
+				return nil, false
+			}
+			resultKeys = append(resultKeys, k)
+		}
+		slices.Sort(resultKeys)
+	}
+
+	est := 128 + len(r.Actions)*10 + len(r.Axes)*10 + len(r.Events)*48 + len(resultKeys)*24
+	buf := make([]byte, 0, est)
+
+	buf = append(buf, "version: "...)
+	buf = strconv.AppendInt(buf, int64(r.Version), 10)
+	buf = append(buf, "\nseed: "...)
+	buf = strconv.AppendUint(buf, r.Seed, 10)
+	buf = append(buf, "\nrate: "...)
+	buf = strconv.AppendInt(buf, int64(r.Rate), 10)
+	buf = append(buf, '\n')
+
+	if len(r.Actions) > 0 {
+		lineStart := len(buf)
+		buf = append(buf, "actions: ["...)
+		for i, a := range r.Actions {
+			if i > 0 {
+				buf = append(buf, ", "...)
+			}
+			buf = append(buf, a...)
+		}
+		buf = append(buf, "]\n"...)
+		if len(buf)-lineStart > 78 {
+			return nil, false
+		}
+	}
+	if len(r.Axes) > 0 {
+		lineStart := len(buf)
+		buf = append(buf, "axes: ["...)
+		for i, a := range r.Axes {
+			if i > 0 {
+				buf = append(buf, ", "...)
+			}
+			buf = append(buf, a...)
+		}
+		buf = append(buf, "]\n"...)
+		if len(buf)-lineStart > 78 {
+			return nil, false
+		}
+	}
+	buf = append(buf, "total_steps: "...)
+	buf = strconv.AppendInt(buf, int64(r.TotalSteps), 10)
+	buf = append(buf, '\n')
+	if r.Build != "" {
+		buf = append(buf, "build: "...)
+		buf = append(buf, r.Build...)
+		buf = append(buf, '\n')
+	}
+	if r.Ticket != "" {
+		buf = append(buf, "ticket: "...)
+		buf = append(buf, r.Ticket...)
+		buf = append(buf, '\n')
+	}
+	if len(resultKeys) > 0 {
+		buf = append(buf, "result:\n"...)
+		for _, k := range resultKeys {
+			buf = append(buf, "  "...)
+			buf = append(buf, k...)
+			buf = append(buf, ": "...)
+			buf = append(buf, r.Result[k]...)
+			buf = append(buf, '\n')
+		}
+	}
+	if len(r.Events) > 0 {
+		buf = append(buf, "steps:\n"...)
+		for i := range r.Events {
+			ev := &r.Events[i]
+			lineStart := len(buf)
+			buf = append(buf, "  - {step: "...)
+			buf = strconv.AppendInt(buf, int64(ev.Step), 10)
+			if len(ev.Press) > 0 {
+				buf = append(buf, ", press: ["...)
+				for j, idx := range ev.Press {
+					if j > 0 {
+						buf = append(buf, ", "...)
+					}
+					buf = append(buf, r.Actions[idx]...)
+				}
+				buf = append(buf, ']')
+			}
+			if len(ev.Release) > 0 {
+				buf = append(buf, ", release: ["...)
+				for j, idx := range ev.Release {
+					if j > 0 {
+						buf = append(buf, ", "...)
+					}
+					buf = append(buf, r.Actions[idx]...)
+				}
+				buf = append(buf, ']')
+			}
+			if len(ev.Axes) > 0 {
+				buf = append(buf, ", axes: {"...)
+				for j, ch := range ev.Axes {
+					if j > 0 {
+						buf = append(buf, ", "...)
+					}
+					buf = append(buf, r.Axes[ch.Index]...)
+					buf = append(buf, ": "...)
+					v := ch.Value
+					if v == 0 {
+						v = 0
+					}
+					buf = strconv.AppendFloat(buf, v, 'g', -1, 64)
+				}
+				buf = append(buf, '}')
+			}
+			buf = append(buf, "}\n"...)
+			// yaml.v3 wraps flow lines near 80 columns; fall back if close to wrap limit.
+			if len(buf)-lineStart > 78 {
+				return nil, false
+			}
+		}
+	}
+	return buf, true
+}
+
 // Decode reads a Recording from the YAML text Encode writes, including text a person has edited, and validates it.
 //
 // Unknown keys, a missing seed, total_steps or step number, names that are not in the header's actions or axes, and trailing YAML documents are refused. Steps must be listed in increasing order. A recording with another version, such as the compact JSON of version 1, is refused with an error naming that version.
@@ -185,6 +362,9 @@ func decode(data []byte) (*Recording, error) {
 	}
 	if len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b {
 		return nil, loaderr.Errorf("", "decompress the file first; recordings are plain YAML text", "data is gzip-compressed")
+	}
+	if rec, ok := tryDecodeReplayFast(data); ok {
+		return rec, nil
 	}
 
 	// Check the version before the strict decode so a recording in another version's layout reports its version instead of its first unknown key.
@@ -299,6 +479,631 @@ func lookupActions(idx map[string]int, field string, step int, verb string, name
 		out[i] = j
 	}
 	return out, nil
+}
+
+// tryDecodeReplayFast parses canonical replay YAML (as written by Encode) in a
+// single zero-reflection pass. Any non-canonical YAML (comments, quotes, block
+// steps, anchors/aliases, result maps, trailing documents, or invalid fields)
+// returns (nil, false) so decode falls back to yaml.v3 for full YAML support
+// and exact loaderr diagnostics.
+func tryDecodeReplayFast(data []byte) (*Recording, bool) {
+	if len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
+		return nil, false
+	}
+	const (
+		seenVersion = 1 << iota
+		seenSeed
+		seenRate
+		seenActions
+		seenAxes
+		seenTotalSteps
+		seenBuild
+		seenTicket
+		seenSteps
+	)
+
+	rec := &Recording{}
+	var seen uint16
+	inSteps := false
+	stepIndent := -1
+
+	// Lazy lookup helpers: small headers avoid map allocation entirely.
+	var actionMap map[string]int
+	var axisMap map[string]int
+	lookupAction := func(b []byte) (int, bool) {
+		if actionMap != nil {
+			idx, ok := actionMap[string(b)]
+			return idx, ok
+		}
+		for i, name := range rec.Actions {
+			if len(name) == len(b) && name == string(b) {
+				return i, true
+			}
+		}
+		return 0, false
+	}
+	lookupAxis := func(b []byte) (int, bool) {
+		if axisMap != nil {
+			idx, ok := axisMap[string(b)]
+			return idx, ok
+		}
+		for i, name := range rec.Axes {
+			if len(name) == len(b) && name == string(b) {
+				return i, true
+			}
+		}
+		return 0, false
+	}
+
+	var intSlab []int
+	var axisSlab []AxisChange
+
+	pos := 0
+	n := len(data)
+	for pos < n {
+		lineStart := pos
+		nl := bytes.IndexByte(data[pos:], '\n')
+		var line []byte
+		if nl < 0 {
+			line = data[pos:]
+			pos = n
+		} else {
+			line = data[pos : pos+nl]
+			pos += nl + 1
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		indent := 0
+		for indent < len(line) && line[indent] == ' ' {
+			indent++
+		}
+		if indent < len(line) && line[indent] == '\t' {
+			return nil, false
+		}
+		rest := trimReplayRight(line[indent:])
+		if len(rest) == 0 {
+			continue
+		}
+		if rest[0] == '#' || rest[0] == '&' || rest[0] == '*' || rest[0] == '!' || rest[0] == '%' {
+			return nil, false
+		}
+		if indent == 0 {
+			if bytes.HasPrefix(rest, []byte("---")) || bytes.HasPrefix(rest, []byte("...")) {
+				return nil, false
+			}
+			inSteps = false
+			colon := bytes.IndexByte(rest, ':')
+			if colon <= 0 {
+				return nil, false
+			}
+			key := rest[:colon]
+			val := trimReplaySpace(rest[colon+1:])
+			switch string(key) {
+			case "version":
+				if seen&seenVersion != 0 {
+					return nil, false
+				}
+				seen |= seenVersion
+				v, ok := parseReplayInt(val)
+				if !ok || v != FormatVersion {
+					return nil, false
+				}
+				rec.Version = v
+			case "seed":
+				if seen&seenSeed != 0 {
+					return nil, false
+				}
+				seen |= seenSeed
+				v, ok := parseReplayUint64(val)
+				if !ok {
+					return nil, false
+				}
+				rec.Seed = v
+			case "rate":
+				if seen&seenRate != 0 {
+					return nil, false
+				}
+				seen |= seenRate
+				v, ok := parseReplayInt(val)
+				if !ok {
+					return nil, false
+				}
+				rec.Rate = v
+			case "actions":
+				if seen&seenActions != 0 {
+					return nil, false
+				}
+				seen |= seenActions
+				names, ok := parseReplayFlowList(val)
+				if !ok {
+					return nil, false
+				}
+				rec.Actions = names
+			case "axes":
+				if seen&seenAxes != 0 {
+					return nil, false
+				}
+				seen |= seenAxes
+				names, ok := parseReplayFlowList(val)
+				if !ok {
+					return nil, false
+				}
+				rec.Axes = names
+			case "total_steps":
+				if seen&seenTotalSteps != 0 {
+					return nil, false
+				}
+				seen |= seenTotalSteps
+				v, ok := parseReplayInt(val)
+				if !ok {
+					return nil, false
+				}
+				rec.TotalSteps = v
+			case "build":
+				if seen&seenBuild != 0 || !isSafeReplayIdentBytes(val) {
+					return nil, false
+				}
+				seen |= seenBuild
+				rec.Build = string(val)
+			case "ticket":
+				if seen&seenTicket != 0 || !isSafeReplayIdentBytes(val) {
+					return nil, false
+				}
+				seen |= seenTicket
+				rec.Ticket = string(val)
+			case "steps":
+				if seen&seenSteps != 0 || len(val) != 0 {
+					return nil, false
+				}
+				seen |= seenSteps
+				inSteps = true
+				if len(rec.Actions) > 16 {
+					actionMap = indexNames(rec.Actions)
+				}
+				if len(rec.Axes) > 16 {
+					axisMap = indexNames(rec.Axes)
+				}
+				est := bytes.Count(data[lineStart:], []byte("\n"))
+				if est > 0 {
+					rec.Events = make([]StepEvent, 0, est)
+					intSlab = make([]int, 0, est*2)
+					axisSlab = make([]AxisChange, 0, est)
+				}
+			default:
+				return nil, false
+			}
+			continue
+		}
+
+		// Indented line: must be a flow-style step mapping under steps:.
+		if !inSteps || len(rest) < 4 || rest[0] != '-' || rest[1] != ' ' {
+			return nil, false
+		}
+		if stepIndent < 0 {
+			stepIndent = indent
+		} else if indent != stepIndent {
+			return nil, false
+		}
+		body := trimReplaySpace(rest[2:])
+		if len(body) < 2 || body[0] != '{' || body[len(body)-1] != '}' {
+			return nil, false
+		}
+		ev, nextIntSlab, nextAxisSlab, ok := parseReplayFlowStep(body[1:len(body)-1], lookupAction, lookupAxis, intSlab, axisSlab)
+		if !ok {
+			return nil, false
+		}
+		intSlab = nextIntSlab
+		axisSlab = nextAxisSlab
+		rec.Events = append(rec.Events, ev)
+	}
+
+	if seen&(seenVersion|seenSeed|seenTotalSteps) != (seenVersion | seenSeed | seenTotalSteps) {
+		return nil, false
+	}
+	if err := validateNames("actions", "action", rec.Actions); err != nil {
+		return nil, false
+	}
+	if err := validateNames("axes", "axis", rec.Axes); err != nil {
+		return nil, false
+	}
+	if err := rec.Validate(); err != nil {
+		return nil, false
+	}
+	return rec, true
+}
+
+func parseReplayFlowStep(
+	inner []byte,
+	lookupAction func([]byte) (int, bool),
+	lookupAxis func([]byte) (int, bool),
+	intSlab []int,
+	axisSlab []AxisChange,
+) (StepEvent, []int, []AxisChange, bool) {
+	const (
+		fStep = 1 << iota
+		fPress
+		fRelease
+		fAxes
+	)
+	var ev StepEvent
+	var seen uint8
+	i := 0
+	n := len(inner)
+	for i < n {
+		for i < n && inner[i] == ' ' {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		keyStart := i
+		for i < n && inner[i] != ':' && inner[i] != ',' && inner[i] != '{' && inner[i] != '[' {
+			i++
+		}
+		if i >= n || inner[i] != ':' {
+			return ev, intSlab, axisSlab, false
+		}
+		key := trimReplayRight(inner[keyStart:i])
+		i++ // skip ':'
+		for i < n && inner[i] == ' ' {
+			i++
+		}
+		switch string(key) {
+		case "step":
+			if seen&fStep != 0 {
+				return ev, intSlab, axisSlab, false
+			}
+			seen |= fStep
+			valStart := i
+			for i < n && inner[i] != ',' {
+				i++
+			}
+			v, ok := parseReplayInt(trimReplayRight(inner[valStart:i]))
+			if !ok {
+				return ev, intSlab, axisSlab, false
+			}
+			ev.Step = v
+		case "press":
+			if seen&fPress != 0 || i >= n || inner[i] != '[' {
+				return ev, intSlab, axisSlab, false
+			}
+			seen |= fPress
+			closeIdx := bytes.IndexByte(inner[i:], ']')
+			if closeIdx < 0 {
+				return ev, intSlab, axisSlab, false
+			}
+			listInner := inner[i+1 : i+closeIdx]
+			i += closeIdx + 1
+			for i < n && inner[i] == ' ' {
+				i++
+			}
+			startLen := len(intSlab)
+			var ok bool
+			intSlab, ok = parseReplayActionIndices(listInner, lookupAction, intSlab)
+			if !ok {
+				return ev, intSlab, axisSlab, false
+			}
+			if len(intSlab) > startLen {
+				ev.Press = intSlab[startLen:len(intSlab):len(intSlab)]
+			}
+		case "release":
+			if seen&fRelease != 0 || i >= n || inner[i] != '[' {
+				return ev, intSlab, axisSlab, false
+			}
+			seen |= fRelease
+			closeIdx := bytes.IndexByte(inner[i:], ']')
+			if closeIdx < 0 {
+				return ev, intSlab, axisSlab, false
+			}
+			listInner := inner[i+1 : i+closeIdx]
+			i += closeIdx + 1
+			for i < n && inner[i] == ' ' {
+				i++
+			}
+			startLen := len(intSlab)
+			var ok bool
+			intSlab, ok = parseReplayActionIndices(listInner, lookupAction, intSlab)
+			if !ok {
+				return ev, intSlab, axisSlab, false
+			}
+			if len(intSlab) > startLen {
+				ev.Release = intSlab[startLen:len(intSlab):len(intSlab)]
+			}
+		case "axes":
+			if seen&fAxes != 0 || i >= n || inner[i] != '{' {
+				return ev, intSlab, axisSlab, false
+			}
+			seen |= fAxes
+			closeIdx := bytes.IndexByte(inner[i:], '}')
+			if closeIdx < 0 {
+				return ev, intSlab, axisSlab, false
+			}
+			mapInner := inner[i+1 : i+closeIdx]
+			i += closeIdx + 1
+			for i < n && inner[i] == ' ' {
+				i++
+			}
+			startLen := len(axisSlab)
+			var ok bool
+			axisSlab, ok = parseReplayAxesMap(mapInner, lookupAxis, axisSlab)
+			if !ok {
+				return ev, intSlab, axisSlab, false
+			}
+			if len(axisSlab) > startLen {
+				ev.Axes = axisSlab[startLen:len(axisSlab):len(axisSlab)]
+			}
+		default:
+			return ev, intSlab, axisSlab, false
+		}
+		if i < n {
+			if inner[i] != ',' {
+				return ev, intSlab, axisSlab, false
+			}
+			i++
+		}
+	}
+	if seen&fStep == 0 {
+		return ev, intSlab, axisSlab, false
+	}
+	return ev, intSlab, axisSlab, true
+}
+
+func parseReplayActionIndices(inner []byte, lookup func([]byte) (int, bool), dst []int) ([]int, bool) {
+	inner = trimReplaySpace(inner)
+	if len(inner) == 0 {
+		return dst, true
+	}
+	i := 0
+	for i < len(inner) {
+		start := i
+		for i < len(inner) && inner[i] != ',' {
+			i++
+		}
+		tok := trimReplaySpace(inner[start:i])
+		if !isSafeReplayIdentBytes(tok) {
+			return dst, false
+		}
+		idx, ok := lookup(tok)
+		if !ok {
+			return dst, false
+		}
+		dst = append(dst, idx)
+		if i < len(inner) {
+			i++ // skip ','
+		}
+	}
+	return dst, true
+}
+
+func parseReplayAxesMap(inner []byte, lookup func([]byte) (int, bool), dst []AxisChange) ([]AxisChange, bool) {
+	inner = trimReplaySpace(inner)
+	if len(inner) == 0 {
+		return dst, true
+	}
+	startLen := len(dst)
+	i := 0
+	for i < len(inner) {
+		kStart := i
+		for i < len(inner) && inner[i] != ':' && inner[i] != ',' {
+			i++
+		}
+		if i >= len(inner) || inner[i] != ':' {
+			return dst, false
+		}
+		kTok := trimReplaySpace(inner[kStart:i])
+		if !isSafeReplayIdentBytes(kTok) {
+			return dst, false
+		}
+		idx, ok := lookup(kTok)
+		if !ok {
+			return dst, false
+		}
+		// Reject duplicate axis in same step.
+		for prev := startLen; prev < len(dst); prev++ {
+			if dst[prev].Index == idx {
+				return dst, false
+			}
+		}
+		i++ // skip ':'
+		vStart := i
+		for i < len(inner) && inner[i] != ',' {
+			i++
+		}
+		v, ok := parseReplayFloat(trimReplaySpace(inner[vStart:i]))
+		if !ok {
+			return dst, false
+		}
+		if v == 0 {
+			v = 0
+		}
+		dst = append(dst, AxisChange{Index: idx, Value: v})
+		if i < len(inner) {
+			i++ // skip ','
+		}
+	}
+	return dst, true
+}
+
+func parseReplayFlowList(val []byte) ([]string, bool) {
+	if len(val) < 2 || val[0] != '[' || val[len(val)-1] != ']' {
+		return nil, false
+	}
+	inner := trimReplaySpace(val[1 : len(val)-1])
+	if len(inner) == 0 {
+		return nil, true
+	}
+	count := bytes.Count(inner, []byte(",")) + 1
+	out := make([]string, 0, count)
+	i := 0
+	for i < len(inner) {
+		start := i
+		for i < len(inner) && inner[i] != ',' {
+			i++
+		}
+		tok := trimReplaySpace(inner[start:i])
+		if !isSafeReplayIdentBytes(tok) {
+			return nil, false
+		}
+		out = append(out, string(tok))
+		if i < len(inner) {
+			i++
+		}
+	}
+	return out, true
+}
+
+func isSafeReplayIdentBytes(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	c0 := b[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z')) {
+		return false
+	}
+	for i := 1; i < len(b); i++ {
+		c := b[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	switch string(b) {
+	case "y", "Y", "n", "N",
+		"yes", "Yes", "YES", "no", "No", "NO",
+		"true", "True", "TRUE", "false", "False", "FALSE",
+		"on", "On", "ON", "off", "Off", "OFF",
+		"null", "Null", "NULL":
+		return false
+	}
+	return true
+}
+
+func trimReplayRight(b []byte) []byte {
+	for len(b) > 0 && b[len(b)-1] == ' ' {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+func trimReplaySpace(b []byte) []byte {
+	for len(b) > 0 && b[0] == ' ' {
+		b = b[1:]
+	}
+	return trimReplayRight(b)
+}
+
+func parseReplayInt(b []byte) (int, bool) {
+	if len(b) == 0 || len(b) > 18 {
+		return 0, false
+	}
+	neg := false
+	i := 0
+	if b[0] == '-' {
+		neg = true
+		i = 1
+		if i == len(b) {
+			return 0, false
+		}
+	}
+	if len(b)-i > 1 && b[i] == '0' {
+		return 0, false
+	}
+	var v int64
+	for ; i < len(b); i++ {
+		c := b[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		v = v*10 + int64(c-'0')
+	}
+	if neg {
+		v = -v
+	}
+	return int(v), true
+}
+
+func parseReplayUint64(b []byte) (uint64, bool) {
+	if len(b) == 0 || len(b) > 20 {
+		return 0, false
+	}
+	if len(b) > 1 && b[0] == '0' {
+		return 0, false
+	}
+	var v uint64
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := uint64(c - '0')
+		if v > (math.MaxUint64-d)/10 {
+			return 0, false
+		}
+		v = v*10 + d
+	}
+	return v, true
+}
+
+func parseReplayFloat(b []byte) (float64, bool) {
+	if len(b) == 0 || len(b) > 32 {
+		return 0, false
+	}
+	hasDot := false
+	hasExp := false
+	start := 0
+	if b[0] == '-' {
+		start = 1
+		if start == len(b) {
+			return 0, false
+		}
+	}
+	digits := 0
+	var intPart uint64
+	intFit := true
+	for i := start; i < len(b); i++ {
+		c := b[i]
+		if c >= '0' && c <= '9' {
+			digits++
+			if !hasDot && !hasExp && intFit {
+				if intPart < 1_000_000_000_000_000 {
+					intPart = intPart*10 + uint64(c-'0')
+				} else {
+					intFit = false
+				}
+			}
+			continue
+		}
+		if c == '.' && !hasDot && !hasExp {
+			hasDot = true
+			continue
+		}
+		if (c == 'e' || c == 'E') && !hasExp && digits > 0 {
+			hasExp = true
+			if i+1 < len(b) && (b[i+1] == '+' || b[i+1] == '-') {
+				i++
+			}
+			continue
+		}
+		return 0, false
+	}
+	if digits == 0 {
+		return 0, false
+	}
+	if !hasDot && !hasExp && len(b)-start > 1 && b[start] == '0' {
+		return 0, false
+	}
+	if !hasDot && !hasExp && intFit {
+		v := float64(intPart)
+		if start == 1 {
+			v = -v
+		}
+		return v, true
+	}
+	v, err := strconv.ParseFloat(string(b), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
 }
 
 // SaveFile writes rec to path as the YAML text Encode produces. The conventional extension is ".replay.yaml".

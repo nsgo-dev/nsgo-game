@@ -421,6 +421,23 @@ func ParseRich(src string) RichText {
 	if src == "" {
 		return RichText{}
 	}
+	if strings.IndexByte(src, '[') < 0 {
+		// Fast path: plain text with no markup tags avoids building an intermediate parse tree.
+		n := utf8.RuneCountInString(src)
+		tokens := make([]RichToken, n)
+		if n == len(src) {
+			for i := 0; i < len(src); i++ {
+				tokens[i] = RichToken{Kind: TokenGlyph, Rune: rune(src[i])}
+			}
+		} else {
+			idx := 0
+			for _, r := range src {
+				tokens[idx] = RichToken{Kind: TokenGlyph, Rune: r}
+				idx++
+			}
+		}
+		return RichText{Tokens: tokens}
+	}
 
 	root := &richParseNode{kind: parseNodeTag, closed: true}
 	stack := []*richParseNode{root}

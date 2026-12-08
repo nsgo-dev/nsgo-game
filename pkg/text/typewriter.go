@@ -154,7 +154,7 @@ func (tw *Typewriter) Reset(rt RichText) {
 		return
 	}
 	tw.rt = rt
-	tw.units = buildTypewriterUnits(rt)
+	tw.units = buildTypewriterUnitsInto(tw.units[:0], rt)
 	tw.visible = 0
 	tw.elapsed = 0
 	tw.budget = 0
@@ -166,11 +166,15 @@ func (tw *Typewriter) Reset(rt RichText) {
 	}
 }
 
-func buildTypewriterUnits(rt RichText) []typewriterUnit {
+func buildTypewriterUnitsInto(dst []typewriterUnit, rt RichText) []typewriterUnit {
 	if len(rt.Tokens) == 0 {
-		return nil
+		return dst[:0]
 	}
-	units := make([]typewriterUnit, 0, len(rt.Tokens))
+	if cap(dst) < len(rt.Tokens) {
+		dst = make([]typewriterUnit, 0, len(rt.Tokens))
+	} else {
+		dst = dst[:0]
+	}
 	var pendingPause float32
 	for i := 0; i < len(rt.Tokens); i++ {
 		tok := rt.Tokens[i]
@@ -183,27 +187,43 @@ func buildTypewriterUnits(rt RichText) []typewriterUnit {
 			if tok.Rune == '\r' || tok.Rune == '\n' {
 				continue
 			}
-			var b strings.Builder
+			// Fast path: scan contiguous non-newline glyph run; if pure ASCII,
+			// every byte is its own grapheme cluster (no Builder or UAX#29 pass).
 			j := i
+			allASCII := true
 			for j < len(rt.Tokens) && rt.Tokens[j].Kind == TokenGlyph && rt.Tokens[j].Rune != '\r' && rt.Tokens[j].Rune != '\n' {
-				b.WriteRune(rt.Tokens[j].Rune)
+				if rt.Tokens[j].Rune >= utf8.RuneSelf {
+					allASCII = false
+				}
 				j++
 			}
-			for _, cluster := range GraphemeClusters(b.String()) {
-				r, _ := utf8.DecodeRuneInString(cluster)
-				units = append(units, typewriterUnit{runeVal: r, pauseBefore: pendingPause})
-				pendingPause = 0
+			if allASCII {
+				for k := i; k < j; k++ {
+					dst = append(dst, typewriterUnit{runeVal: rt.Tokens[k].Rune, pauseBefore: pendingPause})
+					pendingPause = 0
+				}
+			} else {
+				var b strings.Builder
+				b.Grow(j - i)
+				for k := i; k < j; k++ {
+					b.WriteRune(rt.Tokens[k].Rune)
+				}
+				for _, cluster := range GraphemeClusters(b.String()) {
+					r, _ := utf8.DecodeRuneInString(cluster)
+					dst = append(dst, typewriterUnit{runeVal: r, pauseBefore: pendingPause})
+					pendingPause = 0
+				}
 			}
 			i = j - 1
 		case TokenIcon:
-			units = append(units, typewriterUnit{
+			dst = append(dst, typewriterUnit{
 				isIcon:      true,
 				pauseBefore: pendingPause,
 			})
 			pendingPause = 0
 		}
 	}
-	return units
+	return dst
 }
 
 // Update advances the typewriter deterministically by dt seconds.

@@ -110,55 +110,110 @@ func (r *Recording) Validate() error {
 	}
 
 	prevStep := -1
-	for i, ev := range r.Events {
-		at := loaderr.Path("steps", i)
+	var seenActionMap map[int]struct{}
+	var seenAxisMap map[int]struct{}
+	useActionMask := len(r.Actions) <= 64
+	useAxisMask := len(r.Axes) <= 64
+
+	for i := range r.Events {
+		ev := &r.Events[i]
 		if ev.Step < 0 || ev.Step >= r.TotalSteps {
+			at := loaderr.Path("steps", i)
 			return loaderr.Errorf(loaderr.Join(at, "step"), "keep each step below total_steps, or raise total_steps", "event %d step %d out of range [0, %d)", i, ev.Step, r.TotalSteps)
 		}
 		if ev.Step <= prevStep {
+			at := loaderr.Path("steps", i)
 			return loaderr.Errorf(loaderr.Join(at, "step"), "list steps in increasing order and merge two entries for the same step into one", "event %d step %d is not after previous step %d", i, ev.Step, prevStep)
 		}
 		prevStep = ev.Step
 
-		var seenAction map[int]struct{}
-		if len(ev.Press)+len(ev.Release) > 1 {
-			seenAction = make(map[int]struct{}, len(ev.Press)+len(ev.Release))
+		needActionDup := len(ev.Press)+len(ev.Release) > 1
+		var actionMask uint64
+		if needActionDup && !useActionMask {
+			if seenActionMap == nil {
+				seenActionMap = make(map[int]struct{}, len(ev.Press)+len(ev.Release))
+			} else {
+				clear(seenActionMap)
+			}
 		}
-		for _, list := range []struct {
-			key, verb string
-			idx       []int
-		}{{"press", "press", ev.Press}, {"release", "release", ev.Release}} {
-			for j, idx := range list.idx {
-				field := loaderr.Join(at, list.key, j)
-				if idx < 0 || idx >= len(r.Actions) {
-					return loaderr.Errorf(field, "use the index of a name in actions", "step %d %s index %d out of range [0, %d)", ev.Step, list.verb, idx, len(r.Actions))
-				}
-				if seenAction != nil {
-					if _, dup := seenAction[idx]; dup {
-						return loaderr.Errorf(field, "list each action once per step, in press or in release", "step %d lists action %q more than once", ev.Step, r.Actions[idx])
+		for j, idx := range ev.Press {
+			if idx < 0 || idx >= len(r.Actions) {
+				at := loaderr.Path("steps", i)
+				return loaderr.Errorf(loaderr.Join(at, "press", j), "use the index of a name in actions", "step %d press index %d out of range [0, %d)", ev.Step, idx, len(r.Actions))
+			}
+			if needActionDup {
+				if useActionMask {
+					bit := uint64(1) << uint(idx)
+					if actionMask&bit != 0 {
+						at := loaderr.Path("steps", i)
+						return loaderr.Errorf(loaderr.Join(at, "press", j), "list each action once per step, in press or in release", "step %d lists action %q more than once", ev.Step, r.Actions[idx])
 					}
-					seenAction[idx] = struct{}{}
+					actionMask |= bit
+				} else {
+					if _, dup := seenActionMap[idx]; dup {
+						at := loaderr.Path("steps", i)
+						return loaderr.Errorf(loaderr.Join(at, "press", j), "list each action once per step, in press or in release", "step %d lists action %q more than once", ev.Step, r.Actions[idx])
+					}
+					seenActionMap[idx] = struct{}{}
+				}
+			}
+		}
+		for j, idx := range ev.Release {
+			if idx < 0 || idx >= len(r.Actions) {
+				at := loaderr.Path("steps", i)
+				return loaderr.Errorf(loaderr.Join(at, "release", j), "use the index of a name in actions", "step %d release index %d out of range [0, %d)", ev.Step, idx, len(r.Actions))
+			}
+			if needActionDup {
+				if useActionMask {
+					bit := uint64(1) << uint(idx)
+					if actionMask&bit != 0 {
+						at := loaderr.Path("steps", i)
+						return loaderr.Errorf(loaderr.Join(at, "release", j), "list each action once per step, in press or in release", "step %d lists action %q more than once", ev.Step, r.Actions[idx])
+					}
+					actionMask |= bit
+				} else {
+					if _, dup := seenActionMap[idx]; dup {
+						at := loaderr.Path("steps", i)
+						return loaderr.Errorf(loaderr.Join(at, "release", j), "list each action once per step, in press or in release", "step %d lists action %q more than once", ev.Step, r.Actions[idx])
+					}
+					seenActionMap[idx] = struct{}{}
 				}
 			}
 		}
 
-		var seenAxis map[int]struct{}
-		if len(ev.Axes) > 1 {
-			seenAxis = make(map[int]struct{}, len(ev.Axes))
+		needAxisDup := len(ev.Axes) > 1
+		var axisMask uint64
+		if needAxisDup && !useAxisMask {
+			if seenAxisMap == nil {
+				seenAxisMap = make(map[int]struct{}, len(ev.Axes))
+			} else {
+				clear(seenAxisMap)
+			}
 		}
 		for _, ch := range ev.Axes {
 			if ch.Index < 0 || ch.Index >= len(r.Axes) {
+				at := loaderr.Path("steps", i)
 				return loaderr.Errorf(loaderr.Join(at, "axes"), "use the index of a name in axes", "step %d axis index %d out of range [0, %d)", ev.Step, ch.Index, len(r.Axes))
 			}
-			field := loaderr.Join(at, "axes", r.Axes[ch.Index])
 			if math.IsNaN(ch.Value) || math.IsInf(ch.Value, 0) {
-				return loaderr.Errorf(field, "use a finite axis value", "step %d axis %q has a non-finite value", ev.Step, r.Axes[ch.Index])
+				at := loaderr.Path("steps", i)
+				return loaderr.Errorf(loaderr.Join(at, "axes", r.Axes[ch.Index]), "use a finite axis value", "step %d axis %q has a non-finite value", ev.Step, r.Axes[ch.Index])
 			}
-			if seenAxis != nil {
-				if _, dup := seenAxis[ch.Index]; dup {
-					return loaderr.Errorf(field, "set each axis once per step", "step %d lists axis %q more than once", ev.Step, r.Axes[ch.Index])
+			if needAxisDup {
+				if useAxisMask {
+					bit := uint64(1) << uint(ch.Index)
+					if axisMask&bit != 0 {
+						at := loaderr.Path("steps", i)
+						return loaderr.Errorf(loaderr.Join(at, "axes", r.Axes[ch.Index]), "set each axis once per step", "step %d lists axis %q more than once", ev.Step, r.Axes[ch.Index])
+					}
+					axisMask |= bit
+				} else {
+					if _, dup := seenAxisMap[ch.Index]; dup {
+						at := loaderr.Path("steps", i)
+						return loaderr.Errorf(loaderr.Join(at, "axes", r.Axes[ch.Index]), "set each axis once per step", "step %d lists axis %q more than once", ev.Step, r.Axes[ch.Index])
+					}
+					seenAxisMap[ch.Index] = struct{}{}
 				}
-				seenAxis[ch.Index] = struct{}{}
 			}
 		}
 	}
@@ -170,6 +225,19 @@ const fixRecordAgain = "record the replay again with this build, or correct the 
 
 func validateNames(field, kind string, names []string) error {
 	if len(names) == 0 {
+		return nil
+	}
+	if len(names) <= 16 {
+		for i, name := range names {
+			if name == "" {
+				return loaderr.Errorf(loaderr.Path(field, i), "give the "+kind+" a non-empty name", "%s %d has an empty name", kind, i)
+			}
+			for j := 0; j < i; j++ {
+				if names[j] == name {
+					return loaderr.Errorf(loaderr.Path(field, i), "list each "+kind+" name once", "duplicate %s name %q", kind, name)
+				}
+			}
+		}
 		return nil
 	}
 	seen := make(map[string]struct{}, len(names))

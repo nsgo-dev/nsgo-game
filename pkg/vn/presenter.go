@@ -442,7 +442,13 @@ func (p *Presenter) showLine(dl dialogue.Line) error {
 	if cps == 0 {
 		cps = DefaultCharsPerSecond
 	}
-	p.tw = text.NewTypewriterString(dl.Text, max(cps, 0))
+	rate := max(cps, 0)
+	if p.tw == nil {
+		p.tw = text.NewTypewriterString(dl.Text, rate)
+	} else {
+		p.tw.CharsPerSecond = rate
+		p.tw.Reset(text.ParseRich(dl.Text))
+	}
 	if cps < 0 || fast {
 		p.tw.Skip()
 	}
