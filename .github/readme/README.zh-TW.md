@@ -178,7 +178,7 @@ game/
 
 | `game` | Go | NSGo | 建置目標 |
 | --- | --- | --- | --- |
-| `v0.4.0` | `1.27+` | `v0.4.0+` | macOS、iOS、Windows、Linux、Android、Web（[功能矩陣](../../docs/zh/platforms.md)） |
+| `v0.4.2` | `1.27+` | `v0.4.0+` | macOS、iOS、Windows、Linux、Android、Web（[功能矩陣](../../docs/zh/platforms.md)） |
 
 各目標的功能支援和 CI 測試涵蓋範圍不同，逐項功能矩陣、實驗性目標（HarmonyOS、tvOS、watchOS 和小程式）以及上游缺口連結請見[平台支援](../../docs/zh/platforms.md)。遊戲主機（Nintendo Switch、PlayStation 和 Xbox）不在支援範圍內：它們的 SDK 受 NDA 約束且需要 C 工具鏈，而 NSGo 和本儲存庫是不含手寫 C 的純 Go 專案。簽署、公證、商店打包和跨目標 `nsgo check` 請見[建置與發佈](../../docs/zh/shipping.md)。
 

@@ -415,10 +415,6 @@ func packageDir(root, packagePath string) string {
 }
 
 func packagePresent(root, packagePath string) bool {
-	if packagePath == "game" {
-		_, err := os.Stat(filepath.Join(root, "go.mod"))
-		return err == nil
-	}
 	entries, err := os.ReadDir(packageDir(root, packagePath))
 	if err != nil {
 		return false

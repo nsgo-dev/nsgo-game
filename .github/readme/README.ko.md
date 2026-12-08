@@ -178,7 +178,7 @@ game/
 
 | `game` | Go | NSGo | 빌드 타깃 |
 | --- | --- | --- | --- |
-| `v0.4.0` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([기능 매트릭스](../../docs/en/platforms.md)) |
+| `v0.4.2` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([기능 매트릭스](../../docs/en/platforms.md)) |
 
 기능 지원 범위와 CI 테스트 커버리지는 타깃마다 다릅니다. 기능별 매트릭스, 실험적 타깃(HarmonyOS, tvOS, watchOS, 미니 프로그램), 업스트림의 미지원 항목 링크는 [플랫폼 지원](../../docs/en/platforms.md) ([中文](../../docs/zh/platforms.md))을 참고하세요. 콘솔(Nintendo Switch, PlayStation, Xbox)은 범위 밖입니다. 콘솔 SDK는 NDA 대상이고 C 툴체인을 요구하지만, NSGo와 이 저장소는 직접 작성한 C가 없는 순수 Go입니다. 서명, 공증, 스토어 패키징, 크로스 타깃 `nsgo check`는 [빌드 및 배포](../../docs/en/shipping.md)를 참고하세요.
 

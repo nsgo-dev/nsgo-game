@@ -669,6 +669,39 @@ func TestWriteGithubOutput(t *testing.T) {
 	}
 }
 
+func TestPackagePresentRootlessModuleFollowsMove(t *testing.T) {
+	tool := fakeApidiffTool(t)
+	base := t.TempDir()
+	head := t.TempDir()
+	mustWrite(t, filepath.Join(base, "go.mod"), "module github.com/nsgo-dev/game\n")
+	mustWrite(t, filepath.Join(base, "loop.go"), "package game\n")
+	mustWrite(t, filepath.Join(head, "go.mod"), "module github.com/nsgo-dev/game\n")
+	mustWrite(t, filepath.Join(head, "pkg", "gameloop", "loop.go"), "package gameloop\n")
+
+	if !packagePresent(base, "game") {
+		t.Fatal("packagePresent(base, \"game\") = false, want true when root has .go files")
+	}
+	if packagePresent(head, "game") {
+		t.Fatal("packagePresent(head, \"game\") = true, want false when root only has go.mod")
+	}
+
+	res, err := compare(
+		[]packageStatus{{path: "game", status: "stable"}},
+		[]packageStatus{{path: "game/pkg/gameloop", status: "stable"}},
+		map[string]string{"game": "game/pkg/gameloop"},
+		base,
+		head,
+		"",
+		tool,
+	)
+	if err != nil {
+		t.Fatalf("compare failed for moved root package: %v", err)
+	}
+	if !res.breaking || len(res.entries) != 1 || res.entries[0].movedTo != "game/pkg/gameloop" {
+		t.Fatalf("unexpected result for moved root package: %+v", res)
+	}
+}
+
 func mustWrite(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

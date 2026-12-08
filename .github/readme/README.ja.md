@@ -178,7 +178,7 @@ game/
 
 | `game` | Go | NSGo | ビルドターゲット |
 | --- | --- | --- | --- |
-| `v0.4.0` | `1.27+` | `v0.4.0+` | macOS、iOS、Windows、Linux、Android、Web（[機能マトリクス](../../docs/en/platforms.md)） |
+| `v0.4.2` | `1.27+` | `v0.4.0+` | macOS、iOS、Windows、Linux、Android、Web（[機能マトリクス](../../docs/en/platforms.md)） |
 
 機能のサポート状況と CI のテスト範囲はターゲットごとに異なります。機能ごとのマトリクス、実験的ターゲット（HarmonyOS、tvOS、watchOS、ミニプログラム）、上流の未対応事項へのリンクは [プラットフォームサポート](../../docs/en/platforms.md)（[中文](../../docs/zh/platforms.md)）を参照してください。家庭用ゲーム機（Nintendo Switch、PlayStation、Xbox）は対象外です。それらの SDK は NDA の対象で C のツールチェーンを必要としますが、NSGo とこのリポジトリは手書きの C を含まない純粋な Go だからです。署名、公証、ストア向けパッケージング、クロスターゲットの `nsgo check` については [ビルドと出荷](../../docs/en/shipping.md) を参照してください。
 
