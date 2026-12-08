@@ -142,6 +142,8 @@ func AOFactor(level uint8) float32 {
 	}
 }
 
+const fastMatBucketCount = 64
+
 // Mesher builds chunk meshes using reusable scratch buffers so incremental
 // per-frame remeshing avoids temporary working-set allocations.
 // A Mesher is not safe for concurrent use by multiple goroutines; give each
@@ -152,15 +154,26 @@ type Mesher struct {
 	opaque      []bool
 	paddedLight []uint8
 	mask        []uint64
-	matIndices  map[uint32][]uint32
-	matOrder    []uint32
+	yMin, yMax  int
+
+	// Reusable per-material index buckets (fast direct slice for materialID < 64).
+	matFast    [fastMatBucketCount][]uint32
+	matIndices map[uint32][]uint32
+	matOrder   []uint32
+
+	// Reusable vertex attribute scratch slices to avoid slice-growth reallocations per chunk.
+	posBuf  []math3d.Vec3
+	normBuf []math3d.Vec3
+	uvBuf   []math3d.Vec2
+	aoBuf   []uint8
+	skyBuf  []uint8
+	blkBuf  []uint8
+	colBuf  []math3d.Vec4
 }
 
 // NewMesher returns a reusable Mesher.
 func NewMesher() *Mesher {
-	return &Mesher{
-		matIndices: make(map[uint32][]uint32),
-	}
+	return &Mesher{}
 }
 
 func (m *Mesher) ensureScratch(chunkSize int, needLight bool) {
@@ -175,9 +188,27 @@ func (m *Mesher) ensureScratch(chunkSize int, needLight bool) {
 	if needLight && len(m.paddedLight) != p*p*p {
 		m.paddedLight = make([]uint8, p*p*p)
 	}
+}
+
+func (m *Mesher) getMatBucket(matID uint32) []uint32 {
+	if matID < fastMatBucketCount {
+		return m.matFast[matID]
+	}
+	if m.matIndices == nil {
+		return nil
+	}
+	return m.matIndices[matID]
+}
+
+func (m *Mesher) setMatBucket(matID uint32, b []uint32) {
+	if matID < fastMatBucketCount {
+		m.matFast[matID] = b
+		return
+	}
 	if m.matIndices == nil {
 		m.matIndices = make(map[uint32][]uint32)
 	}
+	m.matIndices[matID] = b
 }
 
 // MeshChunk builds a [ChunkMesh] for the chunk at cc in w.
@@ -208,40 +239,70 @@ func (m *Mesher) MeshChunk(w *World, cc ChunkCoord, opts MeshOptions) ChunkMesh 
 		baseOffset = origin
 	}
 
-	// Clear reusable per-material index buckets without freeing backing arrays.
-	for k, s := range m.matIndices {
-		m.matIndices[k] = s[:0]
+	// Clear only previously used per-material buckets without freeing backing arrays.
+	for _, matID := range m.matOrder {
+		if matID < fastMatBucketCount {
+			m.matFast[matID] = m.matFast[matID][:0]
+		} else if m.matIndices != nil {
+			m.matIndices[matID] = m.matIndices[matID][:0]
+		}
 	}
 	m.matOrder = m.matOrder[:0]
 
-	var positions []math3d.Vec3
-	var normals []math3d.Vec3
-	var uvs []math3d.Vec2
-	var aos []uint8
-	var skyLights []uint8
-	var blockLights []uint8
-	var colors []math3d.Vec4
+	m.posBuf = m.posBuf[:0]
+	m.normBuf = m.normBuf[:0]
+	m.uvBuf = m.uvBuf[:0]
+	m.aoBuf = m.aoBuf[:0]
+	m.skyBuf = m.skyBuf[:0]
+	m.blkBuf = m.blkBuf[:0]
+	m.colBuf = m.colBuf[:0]
 
 	// Sweep each of the 6 face directions.
 	for face := range Face(FaceCount) {
-		m.meshFaceDir(w, face, n, vs, baseOffset, opts, &positions, &normals, &uvs, &aos, &skyLights, &blockLights, &colors)
+		m.meshFaceDir(w, face, n, vs, baseOffset, opts)
 	}
 
-	if len(positions) == 0 {
+	nv := len(m.posBuf)
+	if nv == 0 {
 		return out
+	}
+
+	// Copy vertex attributes into exact-sized output slices (1 alloc per slice instead of repeated doubling).
+	positions := make([]math3d.Vec3, nv)
+	copy(positions, m.posBuf)
+	normals := make([]math3d.Vec3, nv)
+	copy(normals, m.normBuf)
+	uvs := make([]math3d.Vec2, nv)
+	copy(uvs, m.uvBuf)
+
+	var aos, skyLights, blockLights []uint8
+	var colors []math3d.Vec4
+	if len(m.aoBuf) > 0 {
+		aos = make([]uint8, len(m.aoBuf))
+		copy(aos, m.aoBuf)
+	}
+	if len(m.skyBuf) > 0 {
+		skyLights = make([]uint8, len(m.skyBuf))
+		copy(skyLights, m.skyBuf)
+		blockLights = make([]uint8, len(m.blkBuf))
+		copy(blockLights, m.blkBuf)
+		colors = make([]math3d.Vec4, len(m.colBuf))
+		copy(colors, m.colBuf)
 	}
 
 	// Build contiguous Mesh.Indices ordered by ascending MaterialID.
 	totalIndices := 0
 	for _, matID := range m.matOrder {
-		totalIndices += len(m.matIndices[matID])
+		totalIndices += len(m.getMatBucket(matID))
 	}
-	slices.Sort(m.matOrder)
+	if len(m.matOrder) > 1 {
+		slices.Sort(m.matOrder)
+	}
 
 	indices := make([]uint32, 0, totalIndices)
 	subMeshes := make([]SubMesh, 0, len(m.matOrder))
 	for _, matID := range m.matOrder {
-		bucket := m.matIndices[matID]
+		bucket := m.getMatBucket(matID)
 		if len(bucket) == 0 {
 			continue
 		}
@@ -317,25 +378,53 @@ func (m *Mesher) fillPadded(w *World, ch *Chunk, opts MeshOptions) {
 		}
 	}
 
-	// Copy interior N x N x N block (and optionally light) data row by row.
+	// Copy interior N x N x N block (and optionally light) data row by row,
+	// tracking the tight [yMin, yMax] non-air layer range for early slice skipping.
+	var fast []blockEntry
+	if reg != nil {
+		fast = reg.fast
+	}
+	fastLen := len(fast)
+	padded := m.padded
+	opaque := m.opaque
+	blocks := ch.blocks
+	yMin, yMax := n, -1
+
 	for ly := range n {
 		py := ly + 1
+		rowHasNonAir := false
 		for lz := range n {
 			pz := lz + 1
 			srcOff := (ly*n + lz) * n
 			dstOff := (py*p+pz)*p + 1
-			copy(m.padded[dstOff:dstOff+n], ch.blocks[srcOff:srcOff+n])
+			srcRow := blocks[srcOff : srcOff+n]
+			dstRow := padded[dstOff : dstOff+n]
+			copy(dstRow, srcRow)
 			if opts.Lighting {
 				copy(m.paddedLight[dstOff:dstOff+n], ch.light[srcOff:srcOff+n])
 			}
-			for lx := range n {
-				id := ch.blocks[srcOff+lx]
-				if id != Air && reg.IsOpaque(id) {
-					m.opaque[dstOff+lx] = true
+			opRow := opaque[dstOff : dstOff+n]
+			for lx, id := range srcRow {
+				if id != Air {
+					rowHasNonAir = true
+					if int(id) >= fastLen {
+						opRow[lx] = true
+					} else {
+						e := fast[id]
+						opRow[lx] = e.flags&flagRegistered == 0 || e.flags&flagTransparent == 0
+					}
 				}
 			}
 		}
+		if rowHasNonAir {
+			if ly < yMin {
+				yMin = ly
+			}
+			yMax = ly
+		}
 	}
+	m.yMin = yMin
+	m.yMax = yMax
 
 	if opts.IgnoreNeighbors {
 		return
@@ -623,14 +712,10 @@ func (m *Mesher) meshFaceDir(
 	vs float32,
 	baseOffset math3d.Vec3,
 	opts MeshOptions,
-	positions *[]math3d.Vec3,
-	normals *[]math3d.Vec3,
-	uvs *[]math3d.Vec2,
-	aos *[]uint8,
-	skyLights *[]uint8,
-	blockLights *[]uint8,
-	colors *[]math3d.Vec4,
 ) {
+	if m.yMax < m.yMin {
+		return
+	}
 	spec := faceSpecs[face]
 	normal := faceNormals[face]
 	p := m.padSize
@@ -650,58 +735,118 @@ func (m *Mesher) meshFaceDir(
 	// Base index in padded array for local (0, 0, 0) is (1, 1, 1).
 	originPad := dStride + uStride + vStride
 
-	for s := range n {
+	sStart, sEnd := 0, n
+	vStart, vEnd := 0, n
+	if spec.d == 1 {
+		sStart, sEnd = m.yMin, m.yMax+1
+	} else if spec.v == 1 {
+		vStart, vEnd = m.yMin, m.yMax+1
+	}
+
+	simpleMode := !opts.AmbientOcclusion && !opts.Lighting
+
+	for s := sStart; s < sEnd; s++ {
 		sliceBase := originPad + s*dStride
 		anyVisible := false
-		clear(mask)
+		// Note: mask is already zeroed at the start of every slice because the
+		// greedy pass clears every non-zero cell it consumes.
 
-		for v := range n {
-			rowBase := sliceBase + v*vStride
-			maskRow := v * n
-			for u := range n {
-				curIdx := rowBase + u*uStride
-				block := padded[curIdx]
-				if block == Air {
-					continue
-				}
-				nbIdx := curIdx + nStep
-				nb := padded[nbIdx]
-				if nb != Air {
-					if opaque[nbIdx] {
+		if simpleMode && uStride == 1 {
+			for v := vStart; v < vEnd; v++ {
+				rowBase := sliceBase + v*vStride
+				pRow := padded[rowBase : rowBase+n]
+				nbRow := padded[rowBase+nStep : rowBase+nStep+n]
+				opNb := opaque[rowBase+nStep : rowBase+nStep+n]
+				opCur := opaque[rowBase : rowBase+n]
+				mRow := mask[v*n : v*n+n]
+				for u, block := range pRow {
+					if block == Air {
 						continue
 					}
-					if !opaque[curIdx] && nb == block {
-						continue
-					}
-				}
-				key := uint64(block)
-				if opts.AmbientOcclusion {
-					a0 := vertexAO(opaque[nbIdx-uStride], opaque[nbIdx-vStride], opaque[nbIdx-uStride-vStride])
-					a1 := vertexAO(opaque[nbIdx+uStride], opaque[nbIdx-vStride], opaque[nbIdx+uStride-vStride])
-					a2 := vertexAO(opaque[nbIdx+uStride], opaque[nbIdx+vStride], opaque[nbIdx+uStride+vStride])
-					a3 := vertexAO(opaque[nbIdx-uStride], opaque[nbIdx+vStride], opaque[nbIdx-uStride+vStride])
-					aoPacked := uint64(a0) | uint64(a1)<<2 | uint64(a2)<<4 | uint64(a3)<<6
-					key |= aoPacked << 16
-				}
-				if opts.Lighting {
-					selfEm := reg.Emissive(block)
-					var l0, l1, l2, l3 uint8
-					if opts.SmoothLighting {
-						l0 = smoothVertexLight(opaque, paddedLight, nbIdx, -uStride, -vStride, selfEm)
-						l1 = smoothVertexLight(opaque, paddedLight, nbIdx, uStride, -vStride, selfEm)
-						l2 = smoothVertexLight(opaque, paddedLight, nbIdx, uStride, vStride, selfEm)
-						l3 = smoothVertexLight(opaque, paddedLight, nbIdx, -uStride, vStride, selfEm)
-					} else {
-						lb := paddedLight[nbIdx]
-						if selfEm > unpackBlock(lb) {
-							lb = packLight(unpackSky(lb), selfEm)
+					nb := nbRow[u]
+					if nb != Air {
+						if opNb[u] {
+							continue
 						}
-						l0, l1, l2, l3 = lb, lb, lb, lb
+						if !opCur[u] && nb == block {
+							continue
+						}
 					}
-					key |= uint64(l0)<<24 | uint64(l1)<<32 | uint64(l2)<<40 | uint64(l3)<<48
+					mRow[u] = uint64(block)
+					anyVisible = true
 				}
-				mask[maskRow+u] = key
-				anyVisible = true
+			}
+		} else if simpleMode {
+			for v := vStart; v < vEnd; v++ {
+				rowBase := sliceBase + v*vStride
+				mRow := mask[v*n : v*n+n]
+				curIdx := rowBase
+				for u := range n {
+					block := padded[curIdx]
+					if block != Air {
+						nbIdx := curIdx + nStep
+						nb := padded[nbIdx]
+						if nb == Air || (!opaque[nbIdx] && (opaque[curIdx] || nb != block)) {
+							mRow[u] = uint64(block)
+							anyVisible = true
+						}
+					}
+					curIdx += uStride
+				}
+			}
+		} else {
+			for v := vStart; v < vEnd; v++ {
+				rowBase := sliceBase + v*vStride
+				maskRow := v * n
+				curIdx := rowBase
+				for u := range n {
+					block := padded[curIdx]
+					if block == Air {
+						curIdx += uStride
+						continue
+					}
+					nbIdx := curIdx + nStep
+					nb := padded[nbIdx]
+					if nb != Air {
+						if opaque[nbIdx] {
+							curIdx += uStride
+							continue
+						}
+						if !opaque[curIdx] && nb == block {
+							curIdx += uStride
+							continue
+						}
+					}
+					key := uint64(block)
+					if opts.AmbientOcclusion {
+						a0 := vertexAO(opaque[nbIdx-uStride], opaque[nbIdx-vStride], opaque[nbIdx-uStride-vStride])
+						a1 := vertexAO(opaque[nbIdx+uStride], opaque[nbIdx-vStride], opaque[nbIdx+uStride-vStride])
+						a2 := vertexAO(opaque[nbIdx+uStride], opaque[nbIdx+vStride], opaque[nbIdx+uStride+vStride])
+						a3 := vertexAO(opaque[nbIdx-uStride], opaque[nbIdx+vStride], opaque[nbIdx-uStride+vStride])
+						aoPacked := uint64(a0) | uint64(a1)<<2 | uint64(a2)<<4 | uint64(a3)<<6
+						key |= aoPacked << 16
+					}
+					if opts.Lighting {
+						selfEm := reg.Emissive(block)
+						var l0, l1, l2, l3 uint8
+						if opts.SmoothLighting {
+							l0 = smoothVertexLight(opaque, paddedLight, nbIdx, -uStride, -vStride, selfEm)
+							l1 = smoothVertexLight(opaque, paddedLight, nbIdx, uStride, -vStride, selfEm)
+							l2 = smoothVertexLight(opaque, paddedLight, nbIdx, uStride, vStride, selfEm)
+							l3 = smoothVertexLight(opaque, paddedLight, nbIdx, -uStride, vStride, selfEm)
+						} else {
+							lb := paddedLight[nbIdx]
+							if selfEm > unpackBlock(lb) {
+								lb = packLight(unpackSky(lb), selfEm)
+							}
+							l0, l1, l2, l3 = lb, lb, lb, lb
+						}
+						key |= uint64(l0)<<24 | uint64(l1)<<32 | uint64(l2)<<40 | uint64(l3)<<48
+					}
+					mask[maskRow+u] = key
+					anyVisible = true
+					curIdx += uStride
+				}
 			}
 		}
 
@@ -711,9 +856,10 @@ func (m *Mesher) meshFaceDir(
 
 		planePos := float32(s+spec.planeOffset) * vs
 
-		for v := 0; v < n; v++ {
+		for v := vStart; v < vEnd; v++ {
+			vRow := v * n
 			for u := 0; u < n; {
-				cell := mask[v*n+u]
+				cell := mask[vRow+u]
 				if cell == 0 {
 					u++
 					continue
@@ -722,11 +868,11 @@ func (m *Mesher) meshFaceDir(
 				qw := 1
 				qh := 1
 				if !opts.DisableGreedy {
-					for u+qw < n && mask[v*n+u+qw] == cell {
+					for u+qw < n && mask[vRow+u+qw] == cell {
 						qw++
 					}
 					done := false
-					for v+qh < n && !done {
+					for v+qh < vEnd && !done {
 						row := (v + qh) * n
 						for k := 0; k < qw; k++ {
 							if mask[row+u+k] != cell {
@@ -743,13 +889,11 @@ func (m *Mesher) meshFaceDir(
 				// Clear consumed cells from the mask.
 				for dv := 0; dv < qh; dv++ {
 					row := (v + dv) * n
-					for du := 0; du < qw; du++ {
-						mask[row+u+du] = 0
-					}
+					clear(mask[row+u : row+u+qw])
 				}
 
 				// Emit one quad.
-				baseVert := uint32(len(*positions))
+				baseVert := uint32(len(m.posBuf))
 				u0 := float32(u) * vs
 				u1 := float32(u+qw) * vs
 				v0 := float32(v) * vs
@@ -761,19 +905,19 @@ func (m *Mesher) meshFaceDir(
 				p2[spec.d], p2[spec.u], p2[spec.v] = planePos, u1, v1
 				p3[spec.d], p3[spec.u], p3[spec.v] = planePos, u0, v1
 
-				*positions = append(*positions,
+				m.posBuf = append(m.posBuf,
 					math3d.Vec3{X: p0[0] + baseOffset.X, Y: p0[1] + baseOffset.Y, Z: p0[2] + baseOffset.Z},
 					math3d.Vec3{X: p1[0] + baseOffset.X, Y: p1[1] + baseOffset.Y, Z: p1[2] + baseOffset.Z},
 					math3d.Vec3{X: p2[0] + baseOffset.X, Y: p2[1] + baseOffset.Y, Z: p2[2] + baseOffset.Z},
 					math3d.Vec3{X: p3[0] + baseOffset.X, Y: p3[1] + baseOffset.Y, Z: p3[2] + baseOffset.Z},
 				)
-				*normals = append(*normals, normal, normal, normal, normal)
+				m.normBuf = append(m.normBuf, normal, normal, normal, normal)
 
 				uvW, uvH := float32(qw), float32(qh)
 				if opts.UVMode == UVUnit {
 					uvW, uvH = 1, 1
 				}
-				*uvs = append(*uvs,
+				m.uvBuf = append(m.uvBuf,
 					math3d.Vec2{X: 0, Y: 0},
 					math3d.Vec2{X: uvW, Y: 0},
 					math3d.Vec2{X: uvW, Y: uvH},
@@ -789,7 +933,7 @@ func (m *Mesher) meshFaceDir(
 					a1 = uint8((aoPacked >> 2) & 3)
 					a2 = uint8((aoPacked >> 4) & 3)
 					a3 = uint8((aoPacked >> 6) & 3)
-					*aos = append(*aos, a0, a1, a2, a3)
+					m.aoBuf = append(m.aoBuf, a0, a1, a2, a3)
 					aoScale0 = AOFactor(a0)
 					aoScale1 = AOFactor(a1)
 					aoScale2 = AOFactor(a2)
@@ -808,13 +952,13 @@ func (m *Mesher) meshFaceDir(
 					s1, b1 := unpackSky(l1), unpackBlock(l1)
 					s2, b2 := unpackSky(l2), unpackBlock(l2)
 					s3, b3 := unpackSky(l3), unpackBlock(l3)
-					*skyLights = append(*skyLights, s0, s1, s2, s3)
-					*blockLights = append(*blockLights, b0, b1, b2, b3)
+					m.skyBuf = append(m.skyBuf, s0, s1, s2, s3)
+					m.blkBuf = append(m.blkBuf, b0, b1, b2, b3)
 					c0 := CombineLightColor(s0, b0, aoScale0, style)
 					c1 := CombineLightColor(s1, b1, aoScale1, style)
 					c2 := CombineLightColor(s2, b2, aoScale2, style)
 					c3 := CombineLightColor(s3, b3, aoScale3, style)
-					*colors = append(*colors, c0, c1, c2, c3)
+					m.colBuf = append(m.colBuf, c0, c1, c2, c3)
 					// Flip diagonal across the brighter lighting/AO pair when smooth shading varies.
 					lum02 := (c0.X + c0.Y + c0.Z) + (c2.X + c2.Y + c2.Z)
 					lum13 := (c1.X + c1.Y + c1.Z) + (c3.X + c3.Y + c3.Z)
@@ -825,7 +969,7 @@ func (m *Mesher) meshFaceDir(
 
 				blockID := BlockID(cell & 0xFFFF)
 				matID := reg.MaterialID(blockID)
-				bucket := m.matIndices[matID]
+				bucket := m.getMatBucket(matID)
 				if len(bucket) == 0 {
 					m.matOrder = append(m.matOrder, matID)
 				}
@@ -854,7 +998,7 @@ func (m *Mesher) meshFaceDir(
 						)
 					}
 				}
-				m.matIndices[matID] = bucket
+				m.setMatBucket(matID, bucket)
 
 				u += qw
 			}
