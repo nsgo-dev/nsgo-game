@@ -1,6 +1,6 @@
 ### Fixed
 
-- `render3d`: `SubdivideSkinned` keeps a skinned mesh's `Colors`, `LinearColors` and `UV2s`, interpolated per corner as `Mesh.Subdivide` does, and regenerates its `Tangents`, instead of dropping them.
+- `render3d`: `SubdivideSkinned` keeps a skinned mesh's `Colors`, `LinearColors` and `UV2s`, interpolated per corner as `Mesh.Subdivide` does, and regenerates its `Tangents`, instead of dropping them (#3648).
 
 ### Added
 
