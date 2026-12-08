@@ -233,6 +233,43 @@ func (h *LoopbackHub) sampleDelayLocked() time.Duration {
 	return delay
 }
 
+func (h *LoopbackHub) enqueueOneLocked(from *LoopbackTransport, dstID PeerID, ch Channel, payload []byte, seq uint32, txEnd time.Duration) {
+	delay := h.sampleDelayLocked()
+	deliverAt := txEnd + delay
+	if ch.isReliable() && !h.cfg.ImpairReliable {
+		lk := linkKey{from: from.localID, to: dstID, ch: ch}
+		if prev, ok := h.lastRelDeliv[lk]; ok && deliverAt < prev {
+			deliverAt = prev
+		}
+		h.lastRelDeliv[lk] = deliverAt
+	}
+
+	var cp []byte
+	if len(payload) > 0 {
+		cp = make([]byte, len(payload))
+		copy(cp, payload)
+	}
+	pkt := Packet{
+		From:    from.localID,
+		Channel: ch,
+		Payload: cp,
+		Seq:     seq,
+	}
+	h.nextOrder++
+	if deliverAt <= h.now {
+		if dst, ok := h.peers[dstID]; ok && !dst.closed {
+			dst.deliverLocked(pkt)
+		}
+		return
+	}
+	h.inFlight = append(h.inFlight, inFlightPacket{
+		to:        dstID,
+		pkt:       pkt,
+		deliverAt: deliverAt,
+		order:     h.nextOrder,
+	})
+}
+
 func (h *LoopbackHub) sendLocked(from *LoopbackTransport, to PeerID, ch Channel, payload []byte) error {
 	if from.closed {
 		return ErrClosed
@@ -240,6 +277,7 @@ func (h *LoopbackHub) sendLocked(from *LoopbackTransport, to PeerID, ch Channel,
 	if !h.cfg.Channels.allowsChannel(ch) {
 		return ErrInvalidPacket
 	}
+	var singleTarget [1]PeerID
 	var targets []PeerID
 	if to == PeerBroadcast {
 		targets = make([]PeerID, 0, len(h.peers))
@@ -253,41 +291,8 @@ func (h *LoopbackHub) sendLocked(from *LoopbackTransport, to PeerID, ch Channel,
 		if _, ok := h.peers[to]; !ok {
 			return ErrUnknownPeer
 		}
-		targets = []PeerID{to}
-	}
-
-	enqueueOne := func(dstID PeerID, seq uint32, txEnd time.Duration) {
-		delay := h.sampleDelayLocked()
-		deliverAt := txEnd + delay
-		if ch.isReliable() && !h.cfg.ImpairReliable {
-			lk := linkKey{from: from.localID, to: dstID, ch: ch}
-			if prev, ok := h.lastRelDeliv[lk]; ok && deliverAt < prev {
-				deliverAt = prev
-			}
-			h.lastRelDeliv[lk] = deliverAt
-		}
-
-		cp := make([]byte, len(payload))
-		copy(cp, payload)
-		pkt := Packet{
-			From:    from.localID,
-			Channel: ch,
-			Payload: cp,
-			Seq:     seq,
-		}
-		h.nextOrder++
-		if deliverAt <= h.now {
-			if dst, ok := h.peers[dstID]; ok && !dst.closed {
-				dst.deliverLocked(pkt)
-			}
-			return
-		}
-		h.inFlight = append(h.inFlight, inFlightPacket{
-			to:        dstID,
-			pkt:       pkt,
-			deliverAt: deliverAt,
-			order:     h.nextOrder,
-		})
+		singleTarget[0] = to
+		targets = singleTarget[:]
 	}
 
 	impair := ch.isUnreliable() || h.cfg.ImpairReliable
@@ -356,10 +361,10 @@ func (h *LoopbackHub) sendLocked(from *LoopbackTransport, to PeerID, ch Channel,
 		if dstStats != nil {
 			dstStats.inLoss.record(false)
 		}
-		enqueueOne(dstID, seq, txEnd)
+		h.enqueueOneLocked(from, dstID, ch, payload, seq, txEnd)
 		if impair && h.cfg.DuplicateRate > 0 {
 			if h.cfg.DuplicateRate >= 1 || h.rng.Float64() < h.cfg.DuplicateRate {
-				enqueueOne(dstID, seq, txEnd)
+				h.enqueueOneLocked(from, dstID, ch, payload, seq, txEnd)
 			}
 		}
 	}
