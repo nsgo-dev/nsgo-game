@@ -247,6 +247,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/tooling/playtest` | Experimental | `playtest.yaml` parser/encoder, headless seeded bot runner with replays, metrics collector, `platformer-runner` profile and YAML report |
 | `game/pkg/statedump` | Experimental | Headless deterministic YAML state dumps and line diffs between runs |
 | `game/pkg/gametest` | Experimental | Testing helpers and fixtures for game-layer tests |
+| `game/pkg/softraster` | Experimental | Deterministic CPU rasterizers for `core.Drawing` behind `mcp.RenderRGBA` and `gametest.RenderOps`, without `testing` or the MCP server |
 | `game/pkg/editor` | Experimental | Visual scene and animation clip editor embedded behind `go tool game editor` |
 | `game/pkg/launcher` | Experimental | Desktop hub UI and versioned `launcher.yaml` persistence behind `apps/launcher` and `go tool game launcher` |
 | `game/pkg/editor/scriptplugin` | Experimental | Sandboxed TSX editor plugins loaded from editor-target mods |

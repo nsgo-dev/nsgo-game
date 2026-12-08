@@ -8,7 +8,7 @@ import "github.com/nsgo-dev/game/pkg/gametest"
 
 ## 软件渲染与黄金图比对
 
-`RenderOps(width, height, ops, opts...)` 会按确定性规则回放录制的 `core.DrawOp`——包括变换、透明度、填充、描边、圆角矩形、圆弧、椭圆、虚线、多边形路径、点阵文字、清除、贴图与 `DrawAtlas`——输出预乘的 `*image.RGBA`。当前支持 source-over 与加法混合 `CompositeLighter`。其他混合模式在软件光栅器实现前按 source-over 处理。点阵 `FillText` 与 `StrokeText` 会使用录制的对齐方式和基线偏移。
+`RenderOps(width, height, ops, opts...)` 会按确定性规则回放录制的 `core.DrawOp`——包括变换、透明度、填充、描边、圆角矩形、圆弧、椭圆、虚线、多边形路径、点阵文字、清除、贴图与 `DrawAtlas`——输出预乘的 `*image.RGBA`。当前支持 source-over 与加法混合 `CompositeLighter`。其他混合模式在软件光栅器实现前按 source-over 处理。点阵 `FillText` 与 `StrokeText` 会使用录制的对齐方式和基线偏移。光栅化本身由 [`softraster.RenderOps`](softraster.md) 完成，测试以外的程序可以直接调用它而不链接 `testing` 包；`RenderOps` 在其上再加色觉滤镜。
 
 `AssertGolden(t, name, got)` 将 `got` 与 `testdata/golden/<name>.png` 比对（`AssertOpsGolden` 将 `RenderOps` 与 `AssertGolden` 合二为一）。`AssertGoldenAt(t, goldenPath, got)` 支持任意黄金图路径，`CompareGolden(got, goldenPath, update)` 则直接返回差异图和失配像素数。
 

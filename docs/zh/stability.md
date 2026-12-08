@@ -291,6 +291,7 @@
 | `game/pkg/screen` | 稳定 | [screen](screen.md) |
 | `game/pkg/sessionstats` | 实验性 | [sessionstats](sessionstats.md) |
 | `game/pkg/skeletal` | 实验性 | [skeletal](skeletal.md) |
+| `game/pkg/softraster` | 实验性 | [softraster](softraster.md) |
 | `game/pkg/sound` | 稳定 | [sound](sound.md) |
 | `game/pkg/spatial` | 稳定 | [spatial](spatial.md) |
 | `game/pkg/spatial/index` | 实验性 | [spatial](spatial.md) |

@@ -1,0 +1,32 @@
+# softraster
+
+`game/softraster` 在 CPU 上把录制的 `core.Drawing` 绘制成 `*image.RGBA`，不需要窗口或 GPU，并在所有平台上得到相同的像素。它只依赖标准库和 `nsgo/core`，因此渲染 2D 画面的正式命令行程序既不会链接 `testing` 包（[`gametest`](gametest.md) 会），也不会链接 MCP 服务器（[`mcp`](mcp.md) 会）。这两个包都调用它。
+
+```go
+import "github.com/nsgo-dev/game/pkg/softraster"
+```
+
+## 两个光栅化器
+
+本包包含 NSGo Game 使用的两个软件光栅化器。它们支持的操作不同，同一份绘制可能得到不同的结果；两者都保持调用方黄金图录制时的精确输出。
+
+| | `Rasterize` / `RenderRGBA` | `RenderOps` |
+| --- | --- | --- |
+| 调用方 | `mcp.RenderRGBA`、`mcp.RenderPNG`、`game_screenshot`、商店截图、`sceneformat.RenderBuilt` | `gametest.RenderOps` 及其黄金图 |
+| 绘制 | 矩形、由直线、圆弧和贝塞尔曲线组成的路径、`Clear`、`Clip`、图像与图集精灵 | 矩形、圆角矩形、圆弧、椭圆、直线路径、位图文字、`Clear`、图像、图集精灵、顶点网格与离屏绘制 |
+| 效果 | 全局透明度；仅源覆盖（source-over） | 全局透明度、虚线、阴影、源覆盖与叠加 `CompositeLighter` |
+| 不支持 | 圆角矩形、椭圆、文字、渐变、顶点网格、其他合成模式、虚线与阴影，计入 `Skipped.Ops`；URI、`asset:` 与离屏图像，计入 `Skipped.Images` | `Clip`、曲线与渐变 |
+| 背景 | `core.Color`；零值或透明时图像保持透明 | `Options.Background`，类型为 `color.RGBA` |
+| 图像 | 内存中的图像源（`Pixels` 或 `Data`）以及绘制自身的缓冲区 | 同左，另可通过 `Options.Images` 解析 URI 图像源 |
+
+`RenderRGBA(d, width, height, background)` 拒绝非正尺寸、宽或高超过 `MaxSide`（8192）或总像素超过 `MaxPixels`（4096 × 4096）的尺寸；`Rasterize` 与 `RenderOps` 对非正尺寸返回空图像，不做其他检查。
+
+```go
+var d core.Drawing
+d.SetFillColor(core.RGB(0xf0b428)).FillRect(8, 8, 48, 32)
+img, err := softraster.RenderRGBA(&d, 64, 48, core.RGB(0x10141f))
+```
+
+## 渲染 2D 场景文件
+
+`sceneformat.RenderBuilt(built, width, height)` 通过 `RenderRGBA` 绘制已构建的 2D 场景：按比例缩放以适应尺寸并在背景色上居中，与商店截图渲染镜头的方式相同；`SceneDoc.Has3D()` 用于区分需要 3D 渲染器的场景与不需要的场景（[无窗口渲染场景文件](scene.md#无窗口渲染场景文件)）。

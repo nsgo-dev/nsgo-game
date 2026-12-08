@@ -259,6 +259,28 @@ return mgr.View(scene.HostOptions{
 
 如需查看完整的可运行示例（通过 `Manager.View` 在 2D 庭院大地图与 3D glTF 神龛之间淡入淡出切换、在 3D 视图上压入透明 2D 暂停叠层，并跨切换共享同一个 `*input.Actions` 与 `*sound.Mixer`），请参阅 [`examples/lantern3d`](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d)。
 
+## 无窗口渲染场景文件
+
+`SceneDoc.Has3D()` 判断场景是否需要走 3D 路径：版本 4 及以上、带有 `environment`，或任一对象设置了相机、灯光、网格、模型、网格地图、地形、CSG 形状、3D 路径、`posZ`、旋转或 `scaleZ` 的场景。`sceneformat` 的虚拟相机导演也用它判断，因此调用它的工具会随新增的 3D 字段保持一致。
+
+`sceneformat.RenderBuilt(built, width, height)` 在没有窗口和 GPU 的情况下把已构建的 2D 场景渲染为 `*image.RGBA`，与商店截图的做法相同：带虚拟尺寸的场景按比例缩放以适应尺寸并居中，在其 `backgroundColor`（未设置时为 `#10141f`）上加黑边，再由 [`softraster`](softraster.md) 光栅化；`softraster` 既不链接 `testing`，也不链接 MCP 服务器。
+
+```go
+src, err := os.ReadFile("scenes/title.scene.yaml")
+if err != nil {
+	return err
+}
+doc, err := sceneformat.Parse(src)
+if err != nil || doc.Has3D() {
+	return err // 3D 场景通过 scenemodel 渲染
+}
+built, err := sceneformat.Build(doc, assets)
+if err != nil {
+	return err
+}
+img, err := sceneformat.RenderBuilt(built, 1280, 720)
+```
+
 ## 场景文件中的物理
 
 使用 [`game/sceneformat`](editor.md#内置物理组件817) 编写的 YAML 场景可以直接在对象上声明 2D（`body2d`、`collider2d`、`trigger2d`）和 3D（`body3d`、`collider3d`、`trigger3d`）物理组件，并复用 [`game.yaml`](project.md) 中的具名碰撞层。将构建好的场景传给 `sceneformat.BuildPhysics`，即可实例化对应的 `physics.World`、`physics.RigidWorld` 与 `physics3d.World` 并在每个固定时间步与场景一起推进。

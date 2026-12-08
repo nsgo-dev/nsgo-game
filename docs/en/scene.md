@@ -259,6 +259,28 @@ return mgr.View(scene.HostOptions{
 
 For a complete runnable game that switches between a 2D courtyard overworld (`scene.Scene` + `sprite.Batch`) and a 3D glTF shrine (`gpu.View`), pushes a transparent 2D pause overlay over the 3D view, and shares one `*input.Actions` and `*sound.Mixer` across transitions, see [`examples/lantern3d`](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d).
 
+## Rendering a scene file headless
+
+`SceneDoc.Has3D()` reports whether a scene needs the 3D path: a version 4 or later scene with an `environment`, or with any object that sets a camera, light, mesh, model, grid map, terrain, CSG shape, 3D path, `posZ`, a rotation or `scaleZ`. `sceneformat`'s virtual camera director decides with it too, so a tool that asks it stays in step when a 3D field is added.
+
+`sceneformat.RenderBuilt(built, width, height)` renders a built 2D scene into an `*image.RGBA` without a window or GPU, as store captures do: a scene with a virtual size is scaled uniformly to fit and centered, letterboxed over its `backgroundColor` (`#10141f` when it sets none), and rasterized by [`softraster`](softraster.md), which links neither `testing` nor the MCP server.
+
+```go
+src, err := os.ReadFile("scenes/title.scene.yaml")
+if err != nil {
+	return err
+}
+doc, err := sceneformat.Parse(src)
+if err != nil || doc.Has3D() {
+	return err // 3D scenes render through scenemodel
+}
+built, err := sceneformat.Build(doc, assets)
+if err != nil {
+	return err
+}
+img, err := sceneformat.RenderBuilt(built, 1280, 720)
+```
+
 ## Physics in scene files
 
 Scenes authored in YAML with [`game/sceneformat`](editor.md#built-in-physics-components-817) can declare 2D (`body2d`, `collider2d`, `trigger2d`) and 3D (`body3d`, `collider3d`, `trigger3d`) physics components directly on objects, using named collision layers from [`game.yaml`](project.md). Pass a built scene to `sceneformat.BuildPhysics` to instantiate its `physics.World`, `physics.RigidWorld`, and `physics3d.World` and step them each fixed tick alongside your scene.

@@ -291,6 +291,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/screen` | Stable | [screen](screen.md) |
 | `game/pkg/sessionstats` | Experimental | [sessionstats](sessionstats.md) |
 | `game/pkg/skeletal` | Experimental | [skeletal](skeletal.md) |
+| `game/pkg/softraster` | Experimental | [softraster](softraster.md) |
 | `game/pkg/sound` | Stable | [sound](sound.md) |
 | `game/pkg/spatial` | Stable | [spatial](spatial.md) |
 | `game/pkg/spatial/index` | Experimental | [spatial](spatial.md) |

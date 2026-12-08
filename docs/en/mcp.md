@@ -348,7 +348,7 @@ The serialization behind these tools is exported and compiled in every build, in
 
 ## Rendering a drawing to PNG
 
-`mcp.RenderPNG(ops, width, height, background)` plays a recorded `core.Drawing`'s operations into a PNG with the software rasterizer `game_screenshot` uses when it draws a frame itself, and reports in `SkippedOps` and `SkippedImages` what it left out (text, and images that are not in memory as `Pixels` or `Data`). The editor's `viewport_image` uses it, so its picture is the same on every platform and headless.
+`mcp.RenderPNG(ops, width, height, background)` plays a recorded `core.Drawing`'s operations into a PNG with the software rasterizer `game_screenshot` uses when it draws a frame itself, and reports in `SkippedOps` and `SkippedImages` what it left out (text, and images that are not in memory as `Pixels` or `Data`). The editor's `viewport_image` uses it, so its picture is the same on every platform and headless. The rasterizer is [`softraster.Rasterize`](softraster.md); a program that only needs it calls `softraster.RenderRGBA` and does not link the MCP server.
 
 ## Editor tools
 

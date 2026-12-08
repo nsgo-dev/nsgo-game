@@ -565,7 +565,7 @@ func BuildVCamDirector(opts VCamBuildOptions) (*VCamSystem, error) {
 		vcamIDByPtr:  make(map[*camera.VirtualCamera]string),
 	}
 
-	sceneIs3D := doc.Version >= 4 && sceneDocHas3D(doc)
+	sceneIs3D := doc.Version >= 4 && doc.Has3D()
 	for li := range doc.Layers {
 		WalkObjects(doc.Layers[li].Objects, func(o, parent *ObjectDoc) bool {
 			sys.docObjects[o.ID] = o
@@ -728,7 +728,8 @@ func (s *BuiltScene) BuildVCamDirector(viewWidth, viewHeight float32, opts VCamB
 	return BuildVCamDirector(opts)
 }
 
-func sceneDocHas3D(doc *SceneDoc) bool {
+// Has3D reports whether the scene needs the 3D path: a version 4 or later scene with an environment, or with an object anywhere in its layers that sets a camera, light, mesh, model, grid map, terrain, CSG shape, 3D path, Z position, rotation, or Z scale. A nil scene, an earlier version, or a scene of only 2D objects reports false.
+func (doc *SceneDoc) Has3D() bool {
 	if doc == nil || doc.Version < 4 {
 		return false
 	}

@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 
+	"github.com/nsgo-dev/game/pkg/softraster"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -19,16 +20,15 @@ func RenderPNG(d *core.Drawing, width, height int, background core.Color) (Rende
 	if width <= 0 || height <= 0 {
 		return RenderedPNG{}, fmt.Errorf("mcp: render size %dx%d must be positive", width, height)
 	}
-	img, skipped := rasterizeOps(width, height, d, background)
+	img, skipped := softraster.Rasterize(d, width, height, background)
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		return RenderedPNG{}, fmt.Errorf("mcp: encode png: %w", err)
 	}
-	return RenderedPNG{PNG: buf.Bytes(), Width: width, Height: height, SkippedOps: skipped.ops, SkippedImages: skipped.images}, nil
+	return RenderedPNG{PNG: buf.Bytes(), Width: width, Height: height, SkippedOps: skipped.Ops, SkippedImages: skipped.Images}, nil
 }
 
-// RenderRGBA plays a recorded core.Drawing into a width by height RGBA pixel
-// image over background using the same software rasterizer as RenderPNG.
+// RenderRGBA plays a recorded core.Drawing into a width by height RGBA pixel image over background using the same software rasterizer as RenderPNG, softraster.Rasterize. A program that needs only the rasterizer can call softraster.RenderRGBA without linking the MCP server.
 func RenderRGBA(d *core.Drawing, width, height int, background core.Color) (*image.RGBA, error) {
 	if err := checkScreenshotDims(width, height); err != nil {
 		return nil, err
@@ -36,6 +36,6 @@ func RenderRGBA(d *core.Drawing, width, height int, background core.Color) (*ima
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("mcp: render size %dx%d must be positive", width, height)
 	}
-	img, _ := rasterizeOps(width, height, d, background)
+	img, _ := softraster.Rasterize(d, width, height, background)
 	return img, nil
 }

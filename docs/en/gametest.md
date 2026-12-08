@@ -8,7 +8,7 @@ import "github.com/nsgo-dev/game/pkg/gametest"
 
 ## Software rendering and golden checks
 
-`RenderOps(width, height, ops, opts...)` replays recorded `core.DrawOp` operations—transforms, alpha, fills, strokes, rounded rects, arcs, ellipses, dashed lines, polygon paths, bitmap text, clears, images and `DrawAtlas`—into a deterministic premultiplied `*image.RGBA`. Source-over and additive `CompositeLighter` blending are supported. Other composite modes use source-over until the software rasterizer implements them. Bitmap `FillText` and `StrokeText` use the recorded alignment and baseline offsets.
+`RenderOps(width, height, ops, opts...)` replays recorded `core.DrawOp` operations—transforms, alpha, fills, strokes, rounded rects, arcs, ellipses, dashed lines, polygon paths, bitmap text, clears, images and `DrawAtlas`—into a deterministic premultiplied `*image.RGBA`. Source-over and additive `CompositeLighter` blending are supported. Other composite modes use source-over until the software rasterizer implements them. Bitmap `FillText` and `StrokeText` use the recorded alignment and baseline offsets. The rasterizer itself is [`softraster.RenderOps`](softraster.md), which a program outside tests can call without linking the `testing` package; `RenderOps` adds the color-vision filter on top.
 
 `AssertGolden(t, name, got)` compares `got` against `testdata/golden/<name>.png` (and `AssertOpsGolden` combines `RenderOps` with `AssertGolden`). `AssertGoldenAt(t, goldenPath, got)` compares against any path, and `CompareGolden(got, goldenPath, update)` returns the diff image and mismatch count directly.
 

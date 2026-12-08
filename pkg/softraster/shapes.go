@@ -1,4 +1,4 @@
-package gametest
+package softraster
 
 import (
 	"image"

@@ -348,7 +348,7 @@ if err := mcpui.Attach(bridge, mcpui.Config{
 
 ## 把绘制渲染为 PNG
 
-`mcp.RenderPNG(ops, width, height, background)` 用 `game_screenshot` 自行绘制画面时所用的软件光栅化器，把录制好的 `core.Drawing` 的绘制操作渲染成 PNG，并在 `SkippedOps` 和 `SkippedImages` 中报告它略去的内容（文字，以及不是以 `Pixels` 或 `Data` 形式驻留内存的图片）。编辑器的 `viewport_image` 用的就是它，因此在每个平台和无头模式下得到的画面都一样。
+`mcp.RenderPNG(ops, width, height, background)` 用 `game_screenshot` 自行绘制画面时所用的软件光栅化器，把录制好的 `core.Drawing` 的绘制操作渲染成 PNG，并在 `SkippedOps` 和 `SkippedImages` 中报告它略去的内容（文字，以及不是以 `Pixels` 或 `Data` 形式驻留内存的图片）。编辑器的 `viewport_image` 用的就是它，因此在每个平台和无头模式下得到的画面都一样。光栅化器本身是 [`softraster.Rasterize`](softraster.md)；只需要光栅化的程序可以调用 `softraster.RenderRGBA`，不会链接 MCP 服务器。
 
 ## 编辑器工具
 

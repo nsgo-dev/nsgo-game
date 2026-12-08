@@ -1,10 +1,12 @@
 package storecapture
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"image"
+	"image/png"
 	"io/fs"
 	"math"
 	"os"
@@ -14,7 +16,6 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/gameloop"
-	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/replay"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
@@ -598,37 +599,17 @@ func renderSequenceShot(ctx context.Context, shot Shot, cfg renderConfig, built 
 	return nil
 }
 
-// renderBuiltScenePNG draws built into a core.Drawing scaled uniformly into size over the scene's
-// background color and rasterizes it deterministically via mcp.RenderPNG.
+// renderBuiltScenePNG renders built into size with sceneformat.RenderBuilt and encodes it as PNG.
 func renderBuiltScenePNG(built *sceneformat.BuiltScene, size Size) ([]byte, error) {
-	bg := core.RGB(0x10141f)
-	if built != nil && built.HasBackground {
-		bg = built.BackgroundColor
-	}
-	var d core.Drawing
-	if built != nil {
-		var vw, vh float32
-		if built.Doc != nil {
-			vw, vh = built.Doc.VirtualWidth, built.Doc.VirtualHeight
-		}
-		if vw > 0 && vh > 0 {
-			sx := float64(size.Width) / float64(vw)
-			sy := float64(size.Height) / float64(vh)
-			scale := math.Min(sx, sy)
-			ox := (float64(size.Width) - float64(vw)*scale) * 0.5
-			oy := (float64(size.Height) - float64(vh)*scale) * 0.5
-			d.Save().Translate(float32(ox), float32(oy)).Scale(float32(scale), float32(scale))
-			built.Draw(&d)
-			d.Restore()
-		} else {
-			built.Draw(&d)
-		}
-	}
-	res, err := mcp.RenderPNG(&d, size.Width, size.Height, bg)
+	img, err := sceneformat.RenderBuilt(built, size.Width, size.Height)
 	if err != nil {
 		return nil, err
 	}
-	return res.PNG, nil
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, fmt.Errorf("storecapture: encode png: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 // projectAssetResolver extends sceneformat.FSAssets with ImageResolver so on-disk PNG/JPEG files

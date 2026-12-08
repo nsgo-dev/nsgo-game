@@ -146,7 +146,7 @@ func main() {
 		"github.com/nsgo-dev/game/pkg/mcp.(*Bridge).inspectTools",
 		"github.com/nsgo-dev/game/pkg/mcp.(*Bridge).assetTools",
 		"github.com/nsgo-dev/game/pkg/mcp.(*Bridge).screenshotTools",
-		"github.com/nsgo-dev/game/pkg/mcp.rasterizeOps",
+		"github.com/nsgo-dev/game/pkg/softraster.Rasterize",
 		"github.com/nsgo-dev/game/pkg/mcp.sanitizeValue",
 		"github.com/nsgo-dev/game/pkg/tooling/hotreload.(*ShaderReloader)",
 		"github.com/nsgo-dev/game/pkg/tooling/hotreload.(*MaterialReloader)",
