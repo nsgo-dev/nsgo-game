@@ -1,6 +1,6 @@
 name: Changelog
 
-# Ensures pull requests that touch user-visible paths add a fragment under changelog.d (changelog.d/README.md), unless labeled skip-changelog, that no pull request but a release adds lines to CHANGELOG.md's Unreleased section, and that every fragment is valid.
+# Ensures pull requests that touch user-visible paths add a fragment under .github/changelog.d (.github/changelog.d/README.md), unless labeled skip-changelog, that no pull request but a release adds lines to CHANGELOG.md's Unreleased section, and that every fragment is valid.
 on:
   pull_request:
     types:
@@ -51,7 +51,7 @@ jobs:
           fi
 
           # A release folds the fragments into CHANGELOG.md and deletes them, so only a pull request that deletes fragments may add lines to Unreleased.
-          deleted=$(git diff --name-only --diff-filter=D "$base" HEAD -- 'changelog.d/*.md' ':!changelog.d/README.md')
+          deleted=$(git diff --name-only --diff-filter=D "$base" HEAD -- '.github/changelog.d/*.md' ':!.github/changelog.d/README.md')
           if [ -z "$deleted" ] && git diff -U999999 "$base" HEAD -- CHANGELOG.md | awk '
             /^@@ / { in_hunk = 1; next }
             !in_hunk { next }
@@ -70,7 +70,7 @@ jobs:
             }
             END { exit (found ? 0 : 1) }
           '; then
-            echo "Error: this pull request adds lines under '## Unreleased' in CHANGELOG.md. Put them in a fragment under changelog.d/ instead (changelog.d/README.md)." >&2
+            echo "Error: this pull request adds lines under '## Unreleased' in CHANGELOG.md. Put them in a fragment under .github/changelog.d/ instead (.github/changelog.d/README.md)." >&2
             exit 1
           fi
 
@@ -82,7 +82,7 @@ jobs:
           user_visible=()
           while IFS= read -r file; do
             case "$file" in
-              *.go|go.mod|cmd/*|internal/*|pkg/*|examples/*|template/*)
+              *.go|go.mod|apps/*|cmd/*|internal/*|pkg/*|examples/*|template/*)
                 user_visible+=("$file")
                 ;;
             esac
@@ -93,16 +93,16 @@ jobs:
             exit 0
           fi
 
-          fragments=$(git diff --name-only --diff-filter=AM "$base" HEAD -- 'changelog.d/*.md' ':!changelog.d/README.md')
+          fragments=$(git diff --name-only --diff-filter=AM "$base" HEAD -- '.github/changelog.d/*.md' ':!.github/changelog.d/README.md')
           if [ -n "$fragments" ]; then
             printf 'Found changelog fragments:\n%s\n' "$fragments"
             exit 0
           fi
 
-          echo "Error: this pull request modifies user-visible paths without adding a fragment under changelog.d/." >&2
+          echo "Error: this pull request modifies user-visible paths without adding a fragment under .github/changelog.d/." >&2
           echo "" >&2
           echo "Changed user-visible files:" >&2
           printf '  - %s\n' "${user_visible[@]}" >&2
           echo "" >&2
-          echo "Add a fragment as changelog.d/README.md describes, or apply the 'skip-changelog' label if this change is internal." >&2
+          echo "Add a fragment as .github/changelog.d/README.md describes, or apply the 'skip-changelog' label if this change is internal." >&2
           exit 1

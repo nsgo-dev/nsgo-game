@@ -165,7 +165,7 @@ func TestCompareReportsPackageRemovedFromBaseStability(t *testing.T) {
 	}
 
 	// Adding a Removed fragment excuses the experimental removal while still flagging breaking.
-	mustWrite(t, filepath.Join(head, "changelog.d", "drop-old.md"), "### Removed\n\n- `game/old`: retired (#1).\n")
+	mustWrite(t, filepath.Join(head, ".github", "changelog.d", "drop-old.md"), "### Removed\n\n- `game/old`: retired (#1).\n")
 	res, err = compare(
 		[]packageStatus{{path: "game/pkg/old", status: "experimental"}},
 		[]packageStatus{},
@@ -243,7 +243,7 @@ func TestHasChangelogNeedsAChangedOrRemovedFragmentBullet(t *testing.T) {
 	root := t.TempDir()
 	write := func(name, body string) {
 		t.Helper()
-		mustWrite(t, filepath.Join(root, "changelog.d", name), body)
+		mustWrite(t, filepath.Join(root, ".github", "changelog.d", name), body)
 	}
 	// A released CHANGELOG.md names packages under Changed, which must not excuse a new break.
 	mustWrite(t, filepath.Join(root, "CHANGELOG.md"), "## 0.1.0\n\n### Changed\n\n- `editor`: moved (#1).\n")
@@ -458,7 +458,7 @@ func TestComparePoliciesAndMoves(t *testing.T) {
 			t.Fatalf("without fragment: want breaking=true disallowed=true, got %+v", res)
 		}
 
-		mustWrite(t, filepath.Join(head, "changelog.d", "editor-open.md"), "### Changed\n\n- `editor`: `Open` now takes a path (#10).\n")
+		mustWrite(t, filepath.Join(head, ".github", "changelog.d", "editor-open.md"), "### Changed\n\n- `editor`: `Open` now takes a path (#10).\n")
 		res, err = compare(pkgs, pkgs, nil, base, head, lastRel, tool)
 		if err != nil {
 			t.Fatal(err)
@@ -493,7 +493,7 @@ func TestComparePoliciesAndMoves(t *testing.T) {
 			t.Fatalf("move not reported as move:\n%s", res.report)
 		}
 
-		mustWrite(t, filepath.Join(head, "changelog.d", "move-old.md"), "### Changed\n\n- `game/old`: moved to `game/new` (#11).\n")
+		mustWrite(t, filepath.Join(head, ".github", "changelog.d", "move-old.md"), "### Changed\n\n- `game/old`: moved to `game/new` (#11).\n")
 		res, err = compare(
 			[]packageStatus{{path: "game/pkg/old", status: "experimental"}},
 			[]packageStatus{{path: "game/pkg/new", status: "experimental"}},
@@ -561,7 +561,7 @@ func Keep(x int) int { return x }
 
 func Run(steps int) {}
 `,
-		"changelog.d/exp-run.md": "### Changed\n\n- `exp`: `Run` takes a step count (#99).\n",
+		".github/changelog.d/exp-run.md": "### Changed\n\n- `exp`: `Run` takes a step count (#99).\n",
 	})
 
 	pkgs := []packageStatus{

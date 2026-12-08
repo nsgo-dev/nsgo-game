@@ -13,7 +13,7 @@
 | `accounts/sqlstore` | 两种存储共用的 SQL 表结构与查询 |
 | `accounts/storetest` | `Store` 契约测试，用于自己实现的存储 |
 | `accounts/identity` | OIDC 与 Sign in with Apple JWT 校验，以及对 Steam 和小程序提供方的脱敏兑换适配器 |
-| `cmd/accountsd` | 支持游客与邮箱账号的独立 HTTP 服务器 |
+| `apps/accountsd` | 支持游客与邮箱账号的独立 HTTP 服务器 |
 | `liveops` | 游戏端客户端 `Account`，在 `cx.Secrets()` 中保存会话、刷新令牌并绑定平台登录 |
 
 生产环境请使用 Postgres（`accounts/pgstore`）。`accounts/sqlitestore` 用于本地开发、测试或自行备份的单节点，`MemoryStore` 仅用于测试；详见[部署后端服务](backend-deploy.md)。
@@ -224,7 +224,7 @@ func TestContract(t *testing.T) {
 
 ## accountsd
 
-`cmd/accountsd` 为游客和邮箱账号运行该服务：
+`apps/accountsd` 为游客和邮箱账号运行该服务：
 
 ```sh
 accountsd init   -config accounts.yaml -issuer https://accounts.example.com -audience my-game

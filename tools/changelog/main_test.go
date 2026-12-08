@@ -67,9 +67,9 @@ func TestFoldWithoutFragmentsKeepsTheFile(t *testing.T) {
 func TestCollectAppendsToSubsections(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, changelogFile, sample)
-	write(t, root, "changelog.d/README.md", "Not a fragment.\n")
-	write(t, root, "changelog.d/b-change.md", "### Fixed\n\n- four (#4).\n\n### Changed\n\n- five (#5).\n")
-	write(t, root, "changelog.d/a-change.md", "### Fixed\n\n- six (#6).\n")
+	write(t, root, ".github/changelog.d/README.md", "Not a fragment.\n")
+	write(t, root, ".github/changelog.d/b-change.md", "### Fixed\n\n- four (#4).\n\n### Changed\n\n- five (#5).\n")
+	write(t, root, ".github/changelog.d/a-change.md", "### Fixed\n\n- six (#6).\n")
 	if err := run(root, []string{"collect"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestCollectAppendsToSubsections(t *testing.T) {
 func TestReleaseCutsTheVersion(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, changelogFile, sample)
-	write(t, root, "changelog.d/new.md", "### Added\n\n- seven (#7).\n")
+	write(t, root, ".github/changelog.d/new.md", "### Added\n\n- seven (#7).\n")
 	if err := run(root, []string{"release", "-date", "2026-11-23", "0.2.0"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -136,9 +136,9 @@ func TestVerifyRelease(t *testing.T) {
 	} {
 		root := t.TempDir()
 		write(t, root, changelogFile, c.changelog)
-		write(t, root, "changelog.d/README.md", "Not a fragment.\n")
+		write(t, root, ".github/changelog.d/README.md", "Not a fragment.\n")
 		if c.fragment != "" {
-			write(t, root, "changelog.d/late.md", c.fragment)
+			write(t, root, ".github/changelog.d/late.md", c.fragment)
 		}
 		err := run(root, []string{"verify-release", c.version}, time.Now())
 		if c.ok && err != nil {

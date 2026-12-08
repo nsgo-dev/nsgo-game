@@ -6,7 +6,7 @@
 // consented game analytics.
 //
 // Client games queue events through liveops.BatchProvider and deliver gzipped
-// JSON Lines batches to Service.Handler (run standalone by cmd/analyticsd or
+// JSON Lines batches to Service.Handler (run standalone by apps/analyticsd or
 // mounted inside pkg/online/backend). Game servers emit authoritative events
 // (such as match results or granted purchases) through Service.Emit and update
 // per-account custom properties through Service.UpdateProperties.

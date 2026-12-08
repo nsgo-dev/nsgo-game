@@ -443,7 +443,7 @@ func hasChangelog(root, pkg string) bool {
 	} else if short, ok := strings.CutPrefix(pkg, "game/"); ok {
 		names = append(names, short)
 	}
-	entries, err := os.ReadDir(filepath.Join(root, "changelog.d"))
+	entries, err := os.ReadDir(filepath.Join(root, ".github", "changelog.d"))
 	if err != nil {
 		return false
 	}
@@ -451,7 +451,7 @@ func hasChangelog(root, pkg string) bool {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") || entry.Name() == "README.md" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(root, "changelog.d", entry.Name()))
+		data, err := os.ReadFile(filepath.Join(root, ".github", "changelog.d", entry.Name()))
 		if err != nil {
 			continue
 		}

@@ -171,7 +171,7 @@ game/
 ├─ apps/website/             官网 https://nsgo.games（TanStack Start + React）
 ├─ tools/benchmarks/          基准测试基线和包体积预算
 ├─ tools/               贡献者工具模块（changelog、agenteval、gameschema、gameapi、pixelfxref）
-└─ changelog.d/         发布变更日志片段
+└─ .github/changelog.d/         发布变更日志片段
 ```
 
 ## 目标平台与兼容性

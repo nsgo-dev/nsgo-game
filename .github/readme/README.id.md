@@ -171,7 +171,7 @@ game/
 ├─ apps/website/             situs resmi di https://nsgo.games (TanStack Start + React)
 ├─ tools/benchmarks/          baseline benchmark dan anggaran ukuran package
 ├─ tools/               module tooling untuk kontributor (changelog, agenteval, gameschema, gameapi, pixelfxref)
-└─ changelog.d/         fragmen changelog rilis
+└─ .github/changelog.d/         fragmen changelog rilis
 ```
 
 ## Target & Kompatibilitas

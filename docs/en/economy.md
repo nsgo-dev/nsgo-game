@@ -9,7 +9,7 @@
 | `economy/pgstore` | A `RecordStore` in Postgres, shared by several service processes (production) |
 | `economy/sqlstore` | The SQL schema (`economy_records`, `economy_schema`) and transactional queries both stores share |
 | `economy/storetest` | The `RecordStore` and `Service` contract tests |
-| `cmd/economyd` | Standalone HTTP daemon (`init`, `genkey`, `codes generate`, `serve`) |
+| `apps/economyd` | Standalone HTTP daemon (`init`, `genkey`, `codes generate`, `serve`) |
 | `liveops` | `EconomyClient` and `PurchasesOptions.Economy`, the game client side |
 
 Production: Postgres (`economy/pgstore`). Use `economy/sqlitestore` for local development, tests or a single node you back up yourself, and `MemoryStore` for tests only; see [Deploying backend services](backend-deploy.md).
@@ -97,7 +97,7 @@ Mounted on the admin listener via `Service.AdminRoutes()` and audited through `p
 
 ## economyd
 
-`cmd/economyd` runs the service as a standalone daemon:
+`apps/economyd` runs the service as a standalone daemon:
 
 ```sh
 economyd init   -config economy.yaml

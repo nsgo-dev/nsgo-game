@@ -9,7 +9,7 @@
 | `economy/pgstore` | 基于 Postgres 的 `RecordStore`，可供多进程共享（生产环境） |
 | `economy/sqlstore` | SQLite 与 Postgres 共用的表结构（`economy_records`、`economy_schema`）和事务查询 |
 | `economy/storetest` | `RecordStore` 与 `Service` 契约测试套件 |
-| `cmd/economyd` | 独立 HTTP 守护进程（`init`、`genkey`、`codes generate`、`serve`） |
+| `apps/economyd` | 独立 HTTP 守护进程（`init`、`genkey`、`codes generate`、`serve`） |
 | `liveops` | 游戏客户端侧的 `EconomyClient` 与 `PurchasesOptions.Economy` |
 
 生产环境请使用 Postgres（`economy/pgstore`）；`economy/sqlitestore` 适合本地开发、测试或自行备份的单节点；`MemoryStore` 仅用于测试；详见[部署后端服务](backend-deploy.md)。
@@ -97,7 +97,7 @@ metrics: 127.0.0.1:9104
 
 ## economyd
 
-`cmd/economyd` 以独立守护进程运行经济服务：
+`apps/economyd` 以独立守护进程运行经济服务：
 
 ```sh
 economyd init   -config economy.yaml

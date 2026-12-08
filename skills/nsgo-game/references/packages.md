@@ -164,14 +164,14 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/online/liveops/analytics` | Experimental | NSGo-free analytics wire contract, YAML event catalog, daily JSON Lines sink, HTTP collector and server-side event emission |
 | `game/pkg/online/liveops/analytics/pgstore` | Experimental | PostgreSQL JSONB sink for `game/pkg/online/liveops/analytics` |
 | `game/pkg/online/liveops/consent` | Experimental | Network-free per-purpose player privacy consent manager (`Consent`, `Purpose`, `Regime`, `ConsentRecord`) shared by `liveops` and `gameui` |
-| `game/cmd/analyticsd` | Experimental | Self-hosted analytics collector daemon |
+| `game/apps/analyticsd` | Experimental | Self-hosted analytics collector daemon |
 | `game/pkg/online/liveops/crashreport` | Experimental | NSGo-free crash report JSON schema (`CrashReport`, `StepRecord`) shared by `liveops` and `server` |
 | `game/pkg/online/liveops/inbox` | Experimental | NSGo-free server-side news (`news.yaml`), lazy broadcast and per-account player inbox with atomic economy claims, rate-limited redeemable codes (`codes.yaml`), and admin commands |
 | `game/pkg/online/liveops/inbox/storetest` | Experimental | Conformance test suite for `economy.RecordStore` implementations backing `game/pkg/online/liveops/inbox` |
 | `game/pkg/online/liveops/remoteconfig` | Experimental | NSGo-free signed `remoteconfig.yaml`, Ed25519 verification, deterministic A/B experiment bucketing evaluator, diffing, and hot-reloading `GET /v1/config` HTTP service |
 | `game/pkg/online/liveops/schedule` | Experimental | NSGo-free wall-clock daily/weekly/monthly resets and event windows from `schedule.yaml` with embedded `time/tzdata` |
 | `game/pkg/online/economy` | Experimental | Self-hosted server-owned wallet and inventory service (`Service`, `Wallet`, `Config`, HTTP `Handler`, `AdminRoutes`) over `records.Tx`, with idempotent grants/spends/exchanges, catalog exchanges, App Store purchase credits/revocations and append-only ledger |
-| `game/cmd/economyd` | Experimental | Self-hosted economy daemon |
+| `game/apps/economyd` | Experimental | Self-hosted economy daemon |
 | `game/pkg/online/economy/pgstore` | Experimental | PostgreSQL record store backend for `game/online/economy` |
 | `game/pkg/online/economy/sqlitestore` | Experimental | SQLite record store backend for `game/online/economy` |
 | `game/pkg/online/economy/sqlstore` | Experimental | Shared SQL record store for `game/online/economy` |
@@ -199,7 +199,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/online/storeverify/wechatpay/sqlstore` | Experimental | Shared SQL helpers for `game/pkg/online/storeverify/wechatpay` delivery stores |
 | `game/pkg/online/storeverify/wechatpay/storetest` | Experimental | Conformance test suite for `game/pkg/online/storeverify/wechatpay` delivery stores |
 | `game/pkg/online/accounts` | Experimental | Self-hosted player accounts, guest upgrades, OAuth/email, argon2id passwords |
-| `game/cmd/accountsd` | Experimental | Self-hosted accounts daemon |
+| `game/apps/accountsd` | Experimental | Self-hosted accounts daemon |
 | `game/pkg/online/accounts/authtoken` | Experimental | Ed25519 account tokens verified offline by game servers |
 | `game/pkg/online/accounts/identity` | Experimental | OIDC and Sign in with Apple JWT verification (`OIDC`) and redacted exchange adapters for Steam and mini-program providers |
 | `game/pkg/online/accounts/pgstore` | Experimental | PostgreSQL store backend for `game/online/accounts` |
@@ -208,7 +208,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/online/accounts/storetest` | Experimental | Conformance test suite for `game/online/accounts` stores |
 | `game/pkg/online/backend` | Experimental | Embeddable mux: mounted online services plus authenticated compiled game RPCs at `POST /v1/rpc/{name}`, optional RPC CORS (`AllowedOrigins`), and bounded per-client rate limiting with separate guest-creation limits |
 | `game/pkg/online/cloudsave` | Experimental | Self-hosted HTTPS cloud save service behind `liveops.CloudSync` |
-| `game/cmd/cloudsaved` | Experimental | Self-hosted cloud save daemon |
+| `game/apps/cloudsaved` | Experimental | Self-hosted cloud save daemon |
 | `game/pkg/online/cloudsave/pgstore` | Experimental | PostgreSQL store backend for `game/online/cloudsave` |
 | `game/pkg/online/cloudsave/sqlitestore` | Experimental | SQLite store backend for `game/online/cloudsave` |
 | `game/pkg/online/cloudsave/sqlstore` | Experimental | Shared SQL helpers for `game/online/cloudsave` stores |
@@ -225,7 +225,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/online/leaderboard/selfhost/sqlitestore` | Experimental | SQLite store backend for `game/online/leaderboard/selfhost` |
 | `game/pkg/online/leaderboard/selfhost/sqlstore` | Experimental | Shared SQL store and `Ranker` (`Store`, `Dialect`) for `game/online/leaderboard/selfhost` |
 | `game/pkg/online/leaderboard/selfhost/storetest` | Experimental | Conformance test suite for `game/online/leaderboard/selfhost` `Ranker` implementations |
-| `game/cmd/leaderboardd` | Experimental | Self-hosted leaderboard daemon |
+| `game/apps/leaderboardd` | Experimental | Self-hosted leaderboard daemon |
 | `game/pkg/online/eos` | Experimental | Epic Online Services purego desktop client (`Open`, `Platform`, `Driver`, `FakeDriver`): exchange-code and dev-auth login, achievements, stats, leaderboards and rich presence |
 | `game/pkg/online/presence` | Experimental | Provider-neutral rich presence (`Activity`, `Manager`) on Steam, Epic Online Services and Discord |
 | `game/pkg/online/steam` | Experimental | Injectable Steamworks `Driver` boundary for achievements, stats, leaderboards and rich presence |

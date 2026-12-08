@@ -78,7 +78,7 @@ export function firstSentence(markdown: string): string {
 const CORE = new Set('game gameloop sprite sound input tilemap scene physics screen project assets resource text placeholder math2d save random entities sceneformat loaderr datatable mempool spatial'.split(' '))
 const UI = new Set('gameui lights2d postfx worldmap fog quality a11y l10n pixelfx'.split(' '))
 const TOOLS = new Set('apps cmd tooling mcp replay statedump modding editor gametest importsettings jsonschema skills'.split(' '))
-const ONLINE_CMDS = new Set(['accountsd', 'analyticsd', 'cloudsaved', 'leaderboardd'])
+const ONLINE_APPS = new Set(['accountsd', 'analyticsd', 'cloudsaved', 'economyd', 'leaderboardd'])
 const THREE_D = new Set('math3d scene3d anim3d world3d voxel render3d physics3d gltf scenemodel ktx2'.split(' '))
 
 // category sorts a package into the catalog's groups by its path: 3D, tooling, online services, graphics and UI, the core, and gameplay for the rest.
@@ -86,7 +86,7 @@ export function category(pkgPath: string): PackageCategory {
   const rest = pkgPath === 'game' ? 'game' : pkgPath.replace(/^game\/(?:pkg\/)?/, '')
   const top = rest.split('/')[0]!
   if (rest.endsWith('3d') || THREE_D.has(top)) return '3d'
-  if (top === 'cmd' && ONLINE_CMDS.has(rest.split('/')[1] ?? '')) return 'online'
+  if (top === 'apps' && ONLINE_APPS.has(rest.split('/')[1] ?? '')) return 'online'
   if (TOOLS.has(top)) return 'tools'
   if (top === 'online') return 'online'
   if (UI.has(top)) return 'ui'

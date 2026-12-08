@@ -99,21 +99,21 @@ NSGo Game 现已内置完整的服务端与客户端合规构件，无需引入�
 
 | 包 | 无 Google 服务状态 | 无 Google 服务 Android 上的行为与替代方案 |
 | --- | --- | --- |
-| `pkg/online/accounts` | 可用 | 自部署 HTTPS 账号服务（`cmd/accountsd`，含 `accounts/authtoken`、`sqlitestore`、`pgstore`、`sqlstore`、`storetest`）。支持游客、邮箱密码，以及通过自定义 `IdentityVerifier` 对接微信、华为、TapTap、Apple 或小程序身份，不依赖 Play 游戏服务，并内置中国大陆实名认证（`VerifyRealName`）、`Refresh` 时段拦截、按分消费限额与登录/登出行为上报钩子。 |
+| `pkg/online/accounts` | 可用 | 自部署 HTTPS 账号服务（`apps/accountsd`，含 `accounts/authtoken`、`sqlitestore`、`pgstore`、`sqlstore`、`storetest`）。支持游客、邮箱密码，以及通过自定义 `IdentityVerifier` 对接微信、华为、TapTap、Apple 或小程序身份，不依赖 Play 游戏服务，并内置中国大陆实名认证（`VerifyRealName`）、`Refresh` 时段拦截、按分消费限额与登录/登出行为上报钩子。 |
 | `pkg/online/achievements` | 部分可用 | 本地 `Tracker` 与 `Persist`（`core.Storage`）在所有平台均无 Google 依赖。`ServiceFor(core.OSAndroid)` 会选择 `PlayGames`，在无 Google Play 服务的 Android 设备（以及当前 NSGo `v0.3.4` 的 Android 整体；见[平台支持](platforms.md)）上 `SignIn` 会返回 `gameservices.ErrUnsupported`。可自行绘制游戏内成就界面，或通过 `Tracker.Connect` 挂载自定义 `Reporter`。 |
 | `pkg/online/admin` | 可用 | 纯服务端的运维人员登录、角色与带审计的管理路由，供自部署守护进程使用（`pkg/online/admin`），无客户端或 Google 依赖。 |
 | `pkg/online/admin/console` | 可用 | 运维控制台，由守护进程的管理监听地址从自身的源提供的 Web 应用；不从第三方主机或 CDN 加载任何内容，也不需要 Google 服务。 |
 | `pkg/online/antiaddiction` | 可用 | 纯服务端的中国大陆未成年人游戏时段、带版本的 YAML 节假日/调休日历、18 位身份证校验、游客试玩策略、按分消费上限与并发安全的 `SpendTracker`，以及 `pkg/online/antiaddiction/nppa` 纯 Go 标准库 NPPA 实名认证与批量登录/登出上报客户端，无客户端或 Google 依赖。 |
 | `pkg/online/audit` | 可用 | 纯服务端只追加 JSON Lines 审计日志（`pkg/online/audit`），无客户端或 Google 依赖。 |
 | `pkg/online/backend` | 可用 | 纯服务端 HTTP 路由，组合自部署服务与游戏 RPC（`pkg/online/backend`），无客户端或 Google 依赖。 |
-| `pkg/online/cloudsave` | 可用 | 自部署 HTTPS 云存档服务（`cmd/cloudsaved`，含 `sqlitestore`、`pgstore`、`sqlstore`、`storetest`），由 `accounts/authtoken` 鉴权。推荐作为无 Google 服务 Android 与鸿蒙的云存档替代方案。 |
-| `pkg/online/economy` | 可用 | 自托管服务端权威钱包与物品栏服务（`cmd/economyd` 及 `sqlitestore`、`pgstore`、`sqlstore`、`storetest`），基于 `records.Tx` 与 `accounts/authtoken`，无 Google 依赖。 |
+| `pkg/online/cloudsave` | 可用 | 自部署 HTTPS 云存档服务（`apps/cloudsaved`，含 `sqlitestore`、`pgstore`、`sqlstore`、`storetest`），由 `accounts/authtoken` 鉴权。推荐作为无 Google 服务 Android 与鸿蒙的云存档替代方案。 |
+| `pkg/online/economy` | 可用 | 自托管服务端权威钱包与物品栏服务（`apps/economyd` 及 `sqlitestore`、`pgstore`、`sqlstore`、`storetest`），基于 `records.Tx` 与 `accounts/authtoken`，无 Google 依赖。 |
 | `pkg/online/eos` | 不可用 | 面向桌面端 Epic Games Store 的 Epic Online Services purego 客户端；在 Android 及其他非桌面目标上 `Open` 返回 `ErrUnavailable`。Android 上不使用；无 Google 依赖。 |
 | `pkg/online/gameserver` | 可用 | 纯服务端无头固定步长对局运行器、房间、匹配、健康检查与指标，无 Google 依赖。 |
 | `pkg/online/lan` | 可用 | 基于 NSGo 原生 DNS-SD（Bonjour/NsdManager/Avahi）的局域网游戏发布与发现（`pkg/online/lan`），附带确定性 RFC 6763 TXT 元数据，无 Google 依赖。 |
 | `pkg/online/leaderboard` | 不可用 | `ProviderFor(core.OSAndroid)` 选择 `ProviderPlayGames`；缺少 Google Play 服务时 `Available()` 返回 `false`，`SignIn`/`Submit`/`Show`/`Scores` 返回 `ErrUnsupported`（iOS/macOS 上的 Game Center 仍正常）。请改用 [`pkg/online/leaderboard/selfhost`](leaderboard-selfhost.md)。 |
-| `pkg/online/leaderboard/selfhost` | 可用 | 自部署跨平台 HTTPS 排行榜服务（`cmd/leaderboardd`），由 `accounts/authtoken` 鉴权。推荐用于无 Google 服务 Android、鸿蒙、桌面端与 Web。 |
-| `pkg/online/liveops` | 部分可用 | `CrashReporter`（及 `liveops/crashreport`）、`liveops/schedule`、`liveops/remoteconfig`（及客户端 `RemoteConfig`）、显式同意门控的 `Analytics`（`BatchProvider` 及自部署 `liveops/analytics` / `pgstore` / `cmd/analyticsd`）、`CloudClient`（对接 `cloudsave`）、`DirCloud`、`Reminders`（系统原生本地通知）以及 `MiniGame` 模式下的 `Purchases`（通过 `miniprogram.RequestPayment` 调起微信小游戏虚拟支付并将 `-15009` 映射为 `antiaddiction.ErrSpendCapExceeded`）均不依赖 Google 服务。`PlatformCloud` 在 Android 上选择 `CloudProviderPlayGames` 并返回 `ErrCloudUnavailable`，请改用 `CloudClient`。商店模式下的 `Purchases` 在 Android 上不可用（返回 `core.PurchasesUnavailable`；[nsgo#1369](https://github.com/nsgo-dev/nsgo/issues/1369)、[nsgo#1370](https://github.com/nsgo-dev/nsgo/issues/1370)；中国大陆 iOS 上 Apple StoreKit 可用）。`ReviewPrompt` 在 `CanRequestReview()` 为 `false` 时安全空操作。远程推送目前在所有平台均不可用（[nsgo#59](https://github.com/nsgo-dev/nsgo/issues/59)、[nsgo#1323](https://github.com/nsgo-dev/nsgo/issues/1323)）。 |
+| `pkg/online/leaderboard/selfhost` | 可用 | 自部署跨平台 HTTPS 排行榜服务（`apps/leaderboardd`），由 `accounts/authtoken` 鉴权。推荐用于无 Google 服务 Android、鸿蒙、桌面端与 Web。 |
+| `pkg/online/liveops` | 部分可用 | `CrashReporter`（及 `liveops/crashreport`）、`liveops/schedule`、`liveops/remoteconfig`（及客户端 `RemoteConfig`）、显式同意门控的 `Analytics`（`BatchProvider` 及自部署 `liveops/analytics` / `pgstore` / `apps/analyticsd`）、`CloudClient`（对接 `cloudsave`）、`DirCloud`、`Reminders`（系统原生本地通知）以及 `MiniGame` 模式下的 `Purchases`（通过 `miniprogram.RequestPayment` 调起微信小游戏虚拟支付并将 `-15009` 映射为 `antiaddiction.ErrSpendCapExceeded`）均不依赖 Google 服务。`PlatformCloud` 在 Android 上选择 `CloudProviderPlayGames` 并返回 `ErrCloudUnavailable`，请改用 `CloudClient`。商店模式下的 `Purchases` 在 Android 上不可用（返回 `core.PurchasesUnavailable`；[nsgo#1369](https://github.com/nsgo-dev/nsgo/issues/1369)、[nsgo#1370](https://github.com/nsgo-dev/nsgo/issues/1370)；中国大陆 iOS 上 Apple StoreKit 可用）。`ReviewPrompt` 在 `CanRequestReview()` 为 `false` 时安全空操作。远程推送目前在所有平台均不可用（[nsgo#59](https://github.com/nsgo-dev/nsgo/issues/59)、[nsgo#1323](https://github.com/nsgo-dev/nsgo/issues/1323)）。 |
 | `pkg/online/netplay` | 可用 | 纯 Go 实现的 UDP、WebSocket、WebTransport 与回环传输（含 `netplay/wire`、`netplay/roomstate` 以及基于物理的 `netplay/lagcomp` 查询），无 Google 依赖。建议部署在已完成 ICP 备案的中国大陆服务器与域名上以保证连通性与延迟。 |
 | `pkg/online/netplay/lagcomp` | 可用 | 基于物理的服务端延迟补偿查询，使用最近的 2D 与 3D 命中体并限制回溯范围，无 Google 依赖。 |
 | `pkg/online/portmap` | 可用 | 纯 Go 原生路由器端口映射（`pkg/online/portmap`），依次尝试 PCP、NAT-PMP 与 UPnP IGD v2/v1，内置双层 NAT/CGNAT 检测与后台续租；无 Google 依赖（Web 端返回 `ErrUnsupported`，位于运营商级 NAT 后应回退到 `netplay.RelayTransport`）。 |
@@ -132,9 +132,9 @@ NSGo Game 现已内置完整的服务端与客户端合规构件，无需引入�
 
 如需在 iOS、无 Google 服务 Android、桌面端与 Web 上提供一致的账号、云存档与排行榜体验：
 
-1. 部署 [`pkg/online/accounts`](accounts.md)（`cmd/accountsd` 或集成自定义 `IdentityVerifier` 的自有服务）签发短期 Ed25519 令牌。
-2. 部署 [`pkg/online/cloudsave`](cloudsave.md)（`cmd/cloudsaved`），客户端使用 `liveops.CloudClient` + `liveops.CloudSyncer`（`SyncAsync`）替代 `liveops.PlatformCloud`。
-3. 部署 [`pkg/online/leaderboard/selfhost`](leaderboard-selfhost.md)（`cmd/leaderboardd`）替代 `pkg/online/leaderboard`。
+1. 部署 [`pkg/online/accounts`](accounts.md)（`apps/accountsd` 或集成自定义 `IdentityVerifier` 的自有服务）签发短期 Ed25519 令牌。
+2. 部署 [`pkg/online/cloudsave`](cloudsave.md)（`apps/cloudsaved`），客户端使用 `liveops.CloudClient` + `liveops.CloudSyncer`（`SyncAsync`）替代 `liveops.PlatformCloud`。
+3. 部署 [`pkg/online/leaderboard/selfhost`](leaderboard-selfhost.md)（`apps/leaderboardd`）替代 `pkg/online/leaderboard`。
 4. 成就进度通过 `achievements.Tracker` 与 `Persist(cx.Storage(), ...)` 留在本地，必要时通过自定义 `achievements.Reporter` 同步到自有后端。
 5. 所有接口通过已完成 ICP 备案的中国大陆域名和 HTTPS 证书对外提供，以满足网络稳定性与商店合规要求。
 

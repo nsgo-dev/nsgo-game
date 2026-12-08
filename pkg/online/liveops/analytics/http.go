@@ -33,7 +33,7 @@ type propertiesRequest struct {
 // is true). An invalid or expired token always returns 401 invalid_token.
 // POST /v1/properties always requires a valid account bearer token.
 //
-// The handler can be served directly by cmd/analyticsd or mounted into
+// The handler can be served directly by apps/analyticsd or mounted into
 // pkg/online/backend via backend.Mount("/analytics", svc.Handler()).
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()

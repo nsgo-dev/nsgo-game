@@ -27,7 +27,7 @@ import (
 
 const (
 	changelogFile = "CHANGELOG.md"
-	fragmentDir   = "changelog.d"
+	fragmentDir   = ".github/changelog.d"
 	// readme explains the directory to contributors; it is not a fragment and keeps the directory in Git when no fragment is left.
 	readme            = "README.md"
 	unreleasedHeading = "## Unreleased"

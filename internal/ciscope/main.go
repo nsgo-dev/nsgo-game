@@ -37,7 +37,7 @@ var fullPrefixes = []string{
 // lightPrefixes are documentation trees; Markdown anywhere else outside fullPrefixes is light too.
 var lightPrefixes = []string{
 	".agents/notes/",
-	"changelog.d/",
+	".github/changelog.d/",
 	"docs/",
 }
 
@@ -76,14 +76,14 @@ func isDoc(p string) bool {
 	if slices.Contains(fullDocs, p) {
 		return false
 	}
-	for _, prefix := range fullPrefixes {
-		if strings.HasPrefix(p, prefix) {
-			return false
-		}
-	}
 	for _, prefix := range lightPrefixes {
 		if strings.HasPrefix(p, prefix) {
 			return true
+		}
+	}
+	for _, prefix := range fullPrefixes {
+		if strings.HasPrefix(p, prefix) {
+			return false
 		}
 	}
 	return strings.EqualFold(path.Ext(p), ".md")

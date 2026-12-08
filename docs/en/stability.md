@@ -46,7 +46,7 @@ Every experimental package starts its package doc comment with a sentence statin
 
 ## Deprecation
 
-The `check` workflow compares deterministic `apidiff` export artifacts from the pull request base and head. Stable incompatible changes fail CI unless every affected identifier (or the removed forwarding package) carried a `Deprecated:` paragraph in the last release tag. Experimental incompatible changes, and removed or moved packages, require a bullet under `### Changed` or `### Removed` in a `changelog.d` fragment that names the package in backticks, such as `` `editor` `` or `` `game/editor` ``, and label the pull request `breaking`. Release checks run the same comparison against the previous release tag, print the full report in the workflow summary, and insert its summary under `### Changed` in the release notes. Package moves are recorded in `internal/repocheck/api-moves.yaml`.
+The `check` workflow compares deterministic `apidiff` export artifacts from the pull request base and head. Stable incompatible changes fail CI unless every affected identifier (or the removed forwarding package) carried a `Deprecated:` paragraph in the last release tag. Experimental incompatible changes, and removed or moved packages, require a bullet under `### Changed` or `### Removed` in a `.github/changelog.d` fragment that names the package in backticks, such as `` `editor` `` or `` `game/editor` ``, and label the pull request `breaking`. Release checks run the same comparison against the previous release tag, print the full report in the workflow summary, and insert its summary under `### Changed` in the release notes. Package moves are recorded in `internal/repocheck/api-moves.yaml`.
 
 When a stable package replaces or removes part of its API:
 
@@ -79,13 +79,13 @@ Every package starts experimental. An experimental row means its exported API, d
 
 | Package | Status | Guide |
 | --- | --- | --- |
+| `game/apps/accountsd` | Experimental | [accounts](accounts.md) |
+| `game/apps/analyticsd` | Experimental | [liveops](liveops.md) |
+| `game/apps/cloudsaved` | Experimental | [cloudsave](cloudsave.md) |
+| `game/apps/economyd` | Experimental | [economy](economy.md) |
 | `game/apps/editor` | Experimental | [Scene Editor](editor.md) |
-| `game/cmd/accountsd` | Experimental | [accounts](accounts.md) |
-| `game/cmd/analyticsd` | Experimental | [liveops](liveops.md) |
-| `game/cmd/cloudsaved` | Experimental | [cloudsave](cloudsave.md) |
-| `game/cmd/economyd` | Experimental | [economy](economy.md) |
+| `game/apps/leaderboardd` | Experimental | [leaderboard/selfhost](leaderboard-selfhost.md) |
 | `game/cmd/game` | Experimental | [Command Line](cli.md) |
-| `game/cmd/leaderboardd` | Experimental | [leaderboard/selfhost](leaderboard-selfhost.md) |
 | `game/cmd/nsgo-game` | Experimental | [Command Line](cli.md) |
 | `game/pkg/a11y` | Experimental | [a11y](a11y.md) |
 | `game/pkg/ability` | Experimental | [ability](ability.md) |

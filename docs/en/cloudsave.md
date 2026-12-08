@@ -11,7 +11,7 @@ The service is server-side code in its own packages; a game client imports only 
 | `cloudsave/pgstore` | A `Store` in Postgres, shared by several service processes (production) |
 | `cloudsave/sqlstore` | The SQL schema and queries both stores share |
 | `cloudsave/storetest` | The `Store` contract tests, for a store of your own |
-| `cmd/cloudsaved` | A standalone HTTP server |
+| `apps/cloudsaved` | A standalone HTTP server |
 | `liveops` | `CloudClient`, the game's side |
 
 Production: Postgres (`cloudsave/pgstore`). Use `cloudsave/sqlitestore` for local development, tests, or a single node you back up yourself, and `MemoryStore` for tests only; see [Deploying backend services](backend-deploy.md).
@@ -159,7 +159,7 @@ Errors are `{"error": code}`: `bad_request` 400 (an invalid slot name, version n
 
 ## cloudsaved
 
-`cmd/cloudsaved` runs the service:
+`apps/cloudsaved` runs the service:
 
 ```sh
 cloudsaved init  -config cloudsave.yaml

@@ -159,7 +159,7 @@ func TestSelectExamples(t *testing.T) {
 		graph bool // whether the selection needs the package graph
 	}{
 		{"docs only", []string{"docs/en/editor.md", "docs/zh/editor.md", ".agents/notes/x.md"}, []string{}, false},
-		{"release", []string{"CHANGELOG.md", "changelog.d/a.md", "changelog.d/b.md"}, []string{}, false},
+		{"release", []string{"CHANGELOG.md", ".github/changelog.d/a.md", ".github/changelog.d/b.md"}, []string{}, false},
 		{"format reference", []string{"docs/en/formats.md"}, []string{}, false},
 		{"docs command", []string{"README.md"}, []string{}, false},
 		{"example code", []string{"examples/netarena/server.go"}, []string{"netarena"}, false},

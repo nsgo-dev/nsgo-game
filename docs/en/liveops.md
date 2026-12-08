@@ -151,7 +151,7 @@ For minimal synchronous queues without background workers, `liveops.NewBatchProv
 
 ### Self-hosted collector, sinks and event catalog (`pkg/online/liveops/analytics`)
 
-Games that avoid third-party SDKs can run `cmd/analyticsd` or mount `analytics.Service.Handler()` inside `pkg/online/backend` (`backend.Mount("/analytics", svc.Handler())`). `pkg/online/liveops/analytics` has no NSGo or SQL driver dependencies:
+Games that avoid third-party SDKs can run `apps/analyticsd` or mount `analytics.Service.Handler()` inside `pkg/online/backend` (`backend.Mount("/analytics", svc.Handler())`). `pkg/online/liveops/analytics` has no NSGo or SQL driver dependencies:
 
 - **HTTP sink contract**:
   - `POST /v1/events` accepts `Content-Encoding: gzip` (default for `analytics.NewHTTPSink` and `BatchOptions.Endpoint`) or plain JSON Lines batches up to `MaxBatchBytes` uncompressed. `Authorization: Bearer <token>` is optional unless `RequireAuth` is true; any token that is sent is strictly verified with `authtoken.Verifier` (401 on invalid/expired/wrong-audience tokens). Retried batches are idempotently deduplicated by `(install, seq)`.
@@ -176,7 +176,7 @@ ANALYTICS_POSTGRES_DSN=postgres://... analyticsd serve -config analytics.yaml -c
 - **Canonical stages (deterministic order)**: `LoadStagePageOpen` (`"page_open"`), `LoadStageDownloadStart` (`"download_start"`), `LoadStageDownloadEnd` (`"download_end"`), `LoadStageCompileEnd` (`"compile_end"`), `LoadStageGoStart` (`"go_start"`), `LoadStageFirstUpdate` (`"first_update"`), `LoadStageFirstFrame` (`"first_frame"`), `LoadStageFirstAssetGroup` (`"first_asset_group"`), and `LoadStagePlayable` (`"playable"`).
 - **Loader stages and host bridge**: until NSGo forwards loader timings directly ([nsgo#2688](https://github.com/nsgo-dev/nsgo/issues/2688)), pass loader timestamps in milliseconds from navigation start through `MarkLoader(stage, elapsedMs)` or wire `AttachHost(cx)` to ingest `HostEventLoadStage` (`"loadStage"`) events sent by a web host module via `player.hostEvent` ([#1486](https://github.com/nsgo-dev/game/issues/1486)). `AttachHost(cx)` also watches `cx.Env().Lifecycle()` so moving to the background during loading latches `page_hidden` to `true`.
 - **Startup marks and metadata**: import Go startup milestones ([#1625](https://github.com/nsgo-dev/game/issues/1625)) via `RecordStartup(LoadStartup{...})` (works in both development and release builds) or `SyncStartup()` (reads the development startup recorder; no-op in `-tags release`), and record environment details with `SetBytes`, `SetGPUBackend`, `SetPageHidden` (latched once `true` before `Finish`), and `SetFirstAssetGroupDuration`.
-- **Non-negative monotonic timings**: non-finite (`NaN`/`Inf`) or overflowing loader timestamps are ignored, negative values clamp to `0`, canonical stages are clamped monotonically non-decreasing, and repeated marks keep the first valid timestamp. All properties are flat JSON scalars validated for `BatchProvider` ([#1646](https://github.com/nsgo-dev/game/issues/1646)) and `cmd/analyticsd`.
+- **Non-negative monotonic timings**: non-finite (`NaN`/`Inf`) or overflowing loader timestamps are ignored, negative values clamp to `0`, canonical stages are clamped monotonically non-decreasing, and repeated marks keep the first valid timestamp. All properties are flat JSON scalars validated for `BatchProvider` ([#1646](https://github.com/nsgo-dev/game/issues/1646)) and `apps/analyticsd`.
 - **Strict consent boundary**: **nothing is sent from Go before consent allows analytics.** Calling `Finish()` while consent is `ConsentUnknown` freezes the load timings in memory and sends nothing; once consent is granted, `LoadFunnel` flushes the single `load` event automatically (or when `Flush()` is called after an external storage change). If consent is refused or revoked (including GPC or `AgeGate` child mode), the pending payload is dropped cleanly and never replayed.
 
 | Property | Type | Meaning |
@@ -598,7 +598,7 @@ _ = offer
 
 ### Server wallet purchases
 
-When a game runs the self-hosted [economy](economy.md) service (`pkg/online/economy` / `cmd/economyd`), pass an `EconomyClient` in `PurchasesOptions.Economy` so consumables are verified on the server and credited directly into the player's server-owned wallet instead of the client save:
+When a game runs the self-hosted [economy](economy.md) service (`pkg/online/economy` / `apps/economyd`), pass an `EconomyClient` in `PurchasesOptions.Economy` so consumables are verified on the server and credited directly into the player's server-owned wallet instead of the client save:
 
 ```go
 econ, err := liveops.NewEconomyClient(liveops.EconomyClientOptions{

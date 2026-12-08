@@ -171,7 +171,7 @@ game/
 ├─ apps/website/             официальный сайт https://nsgo.games (TanStack Start + React)
 ├─ tools/benchmarks/          базовые результаты бенчмарков и бюджеты размера пакетов
 ├─ tools/               модуль инструментов для контрибьюторов (changelog, agenteval, gameschema, gameapi, pixelfxref)
-└─ changelog.d/         фрагменты журнала изменений для релизов
+└─ .github/changelog.d/         фрагменты журнала изменений для релизов
 ```
 
 ## Платформы и совместимость

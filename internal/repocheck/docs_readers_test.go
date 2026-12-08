@@ -64,8 +64,8 @@ var docsNonReaders = map[string]string{
 	"tools/changelog/main_test.go":                 "reads CHANGELOG.md, which internal/ciscope classifies as full, and writes changelog.d fragments in a temporary directory",
 }
 
-// docsPathLiteral matches a string literal that names a path internal/ciscope classifies as documentation, relative to the repository root or to a package directory: a documentation tree (docs/, changelog.d/, .agents/notes/), or a Markdown file at the repository root reached from a package directory.
-var docsPathLiteral = regexp.MustCompile(`^(\.\./)*(docs|changelog\.d|\.agents/notes)(/|$)|^(\.\./)+[^/]+\.md$`)
+// docsPathLiteral matches a string literal that names a path internal/ciscope classifies as documentation, relative to the repository root or to a package directory: a documentation tree (docs/, .github/changelog.d/, .agents/notes/), or a Markdown file at the repository root reached from a package directory.
+var docsPathLiteral = regexp.MustCompile(`^(\.\./)*(docs|\.github/changelog\.d|\.agents/notes)(/|$)|^(\.\./)+[^/]+\.md$`)
 
 // testFilesNamingDocs returns every _test.go file outside internal/repocheck with a string literal docsPathLiteral matches, and the top-level functions each declares.
 func testFilesNamingDocs(t *testing.T) map[string][]string {

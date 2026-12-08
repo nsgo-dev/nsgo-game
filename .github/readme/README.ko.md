@@ -171,7 +171,7 @@ game/
 ├─ apps/website/             공식 사이트 https://nsgo.games (TanStack Start + React)
 ├─ tools/benchmarks/          벤치마크 기준선과 패키지 크기 예산
 ├─ tools/               기여자용 도구 모듈 (changelog, agenteval, gameschema, gameapi, pixelfxref)
-└─ changelog.d/         릴리스 변경 로그 조각
+└─ .github/changelog.d/         릴리스 변경 로그 조각
 ```
 
 ## 타깃 & 호환성

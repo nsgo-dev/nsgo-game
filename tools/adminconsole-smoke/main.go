@@ -296,7 +296,7 @@ func ensureBinaries(ctx context.Context, workDir, binDir string) (map[string]str
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", outDir+string(filepath.Separator),
-		"./cmd/accountsd", "./cmd/cloudsaved", "./cmd/leaderboardd")
+		"./apps/accountsd", "./apps/cloudsaved", "./apps/leaderboardd")
 	cmd.Dir = repoRoot
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
@@ -316,12 +316,12 @@ func findRepoRoot() (string, error) {
 		return "", err
 	}
 	for {
-		if _, err := os.Stat(filepath.Join(dir, "cmd", "accountsd", "main.go")); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, "apps", "accountsd", "main.go")); err == nil {
 			return dir, nil
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", errors.New("could not find repository root containing cmd/accountsd/main.go")
+			return "", errors.New("could not find repository root containing apps/accountsd/main.go")
 		}
 		dir = parent
 	}

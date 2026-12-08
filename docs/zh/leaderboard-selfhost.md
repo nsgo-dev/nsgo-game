@@ -16,7 +16,7 @@ import "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
 | `leaderboard/selfhost/pgstore` | 存于 Postgres 的 `Store` 与 `Ranker`（生产环境，支持多进程共享） |
 | `leaderboard/selfhost/sqlstore` | 两种 SQL 存储共用的表结构、迁移与排名查询 |
 | `leaderboard/selfhost/storetest` | `Ranker` 契约测试套件，适用于任意自定义 `Ranker` 实现 |
-| `cmd/leaderboardd` | 支持 Postgres、SQLite 或目录持久化的独立 HTTP 服务器 |
+| `apps/leaderboardd` | 支持 Postgres、SQLite 或目录持久化的独立 HTTP 服务器 |
 
 生产环境请使用 Postgres（`leaderboard/selfhost/pgstore`），排名直接在 SQL 中完成，多个 `leaderboardd` 进程可在负载均衡器之后共同服务同一张榜。`sqlitestore` 或 `FileStore` 用于本地开发、测试或自行备份的单节点，`MemoryStore` 仅用于测试；详见[部署后端服务](backend-deploy.md)。
 

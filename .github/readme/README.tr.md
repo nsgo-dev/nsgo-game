@@ -171,7 +171,7 @@ game/
 ├─ apps/website/             https://nsgo.games adresindeki resmi site (TanStack Start + React)
 ├─ tools/benchmarks/          kıyaslama referans değerleri ve paket boyutu bütçeleri
 ├─ tools/               katkıda bulunanlar için araç modülü (changelog, agenteval, gameschema, gameapi, pixelfxref)
-└─ changelog.d/         sürüm değişiklik günlüğü parçaları
+└─ .github/changelog.d/         sürüm değişiklik günlüğü parçaları
 ```
 
 ## Hedefler ve Uyumluluk

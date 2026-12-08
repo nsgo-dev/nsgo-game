@@ -16,7 +16,7 @@ It is server-side code. It needs only the standard library, the YAML package, `a
 | `leaderboard/selfhost/pgstore` | A `Store` and `Ranker` in Postgres (production, multi-process) |
 | `leaderboard/selfhost/sqlstore` | The SQL schema, migrations and ranking queries both SQL stores share |
 | `leaderboard/selfhost/storetest` | The `Ranker` contract test suite, for any `Ranker` implementation |
-| `cmd/leaderboardd` | A standalone HTTP server with Postgres, SQLite or directory persistence |
+| `apps/leaderboardd` | A standalone HTTP server with Postgres, SQLite or directory persistence |
 
 Production: Postgres (`leaderboard/selfhost/pgstore`), where ranking runs in SQL so several `leaderboardd` processes can serve the same board behind a load balancer. Use `sqlitestore` or `FileStore` for local development, tests, or a single node you back up yourself, and `MemoryStore` for tests only; see [Deploying backend services](backend-deploy.md).
 

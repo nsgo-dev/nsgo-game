@@ -151,7 +151,7 @@ an := liveops.NewAnalyticsWithConsent(consent, liveops.AnalyticsPurpose, provide
 
 ### 自部署收集器、Sink 与事件目录（`pkg/online/liveops/analytics`）
 
-不希望引入第三方 SDK 的游戏可独立运行 `cmd/analyticsd`，或将 `analytics.Service.Handler()` 挂载到 `pkg/online/backend`（`backend.Mount("/analytics", svc.Handler())`）。`pkg/online/liveops/analytics` 不依赖 NSGo 或任何 SQL 驱动：
+不希望引入第三方 SDK 的游戏可独立运行 `apps/analyticsd`，或将 `analytics.Service.Handler()` 挂载到 `pkg/online/backend`（`backend.Mount("/analytics", svc.Handler())`）。`pkg/online/liveops/analytics` 不依赖 NSGo 或任何 SQL 驱动：
 
 - **HTTP 上报契约**：
   - `POST /v1/events` 接受 `Content-Encoding: gzip`（`analytics.NewHTTPSink` 与 `BatchOptions.Endpoint` 的默认编码）或纯文本 JSON Lines 批次，并限制解压后的最大字节数 `MaxBatchBytes`。除非配置 `RequireAuth: true`，否则 `Authorization: Bearer <token>` 为可选项；一旦携带 token，则严格通过 `authtoken.Verifier` 校验（非法、过期或 audience 不符返回 401）。重试批次按 `(install, seq)` 幂等去重。
@@ -176,7 +176,7 @@ ANALYTICS_POSTGRES_DSN=postgres://... analyticsd serve -config analytics.yaml -c
 - **规范阶段（确定性顺序）**：`LoadStagePageOpen`（`"page_open"`）、`LoadStageDownloadStart`（`"download_start"`）、`LoadStageDownloadEnd`（`"download_end"`）、`LoadStageCompileEnd`（`"compile_end"`）、`LoadStageGoStart`（`"go_start"`）、`LoadStageFirstUpdate`（`"first_update"`）、`LoadStageFirstFrame`（`"first_frame"`）、`LoadStageFirstAssetGroup`（`"first_asset_group"`）与 `LoadStagePlayable`（`"playable"`）。
 - **加载器阶段与宿主桥接**：在 NSGo 直接向 Go 上报加载器计时（[nsgo#2688](https://github.com/nsgo-dev/nsgo/issues/2688)）之前，可通过 `MarkLoader(stage, elapsedMs)` 传入相对于导航起点的毫秒时间戳，或调用 `AttachHost(cx)` 监听 Web 宿主模块通过 `player.hostEvent` 发送的 `HostEventLoadStage`（`"loadStage"`）事件（[#1486](https://github.com/nsgo-dev/game/issues/1486)）。`AttachHost(cx)` 还会监听 `cx.Env().Lifecycle()`，若加载期间应用切到后台则自动将 `page_hidden` 锁存为 `true`。
 - **启动里程碑与环境元数据**：可通过 `RecordStartup(LoadStartup{...})`（开发与发布构建均可用）或 `SyncStartup()`（读取开发态启动计时器，`-tags release` 下为空操作）导入 Go 侧启动里程碑（[#1625](https://github.com/nsgo-dev/game/issues/1625)），并用 `SetBytes`、`SetGPUBackend`、`SetPageHidden`（`Finish` 前一旦为 `true` 即锁存）及 `SetFirstAssetGroupDuration` 记录环境信息。
-- **非负单调计时与格式校验**：忽略非有限（`NaN`/`Inf`）或溢出的加载器时间戳，负值钳制为 `0`，规范阶段按单调非递减钳制，重复标记保留首次有效值。所有属性均为扁平 JSON 标量，直接通过 `BatchProvider`（[#1646](https://github.com/nsgo-dev/game/issues/1646)）与 `cmd/analyticsd` 校验。
+- **非负单调计时与格式校验**：忽略非有限（`NaN`/`Inf`）或溢出的加载器时间戳，负值钳制为 `0`，规范阶段按单调非递减钳制，重复标记保留首次有效值。所有属性均为扁平 JSON 标量，直接通过 `BatchProvider`（[#1646](https://github.com/nsgo-dev/game/issues/1646)）与 `apps/analyticsd` 校验。
 - **严格的同意边界**：**在获得分析同意前，Go 侧绝不发送任何数据。**若在 `ConsentUnknown` 状态下调用 `Finish()`，漏斗会冻结阶段数据并仅暂存于内存；玩家同意后自动刷新发送该条 `load` 事件（若同意状态由外部写入存储，可调用 `Flush()`）；若玩家拒绝或撤回同意（含 GPC 与 `AgeGate` 儿童模式），暂存数据会立即丢弃，绝不补发。
 
 | 属性 | 类型 | 含义 |
@@ -596,7 +596,7 @@ _ = offer
 
 ### 服务端钱包内购
 
-当游戏部署了自托管[经济服务](economy.md)（`pkg/online/economy` / `cmd/economyd`）时，在 `PurchasesOptions.Economy` 中传入 `EconomyClient`，即可让消耗品交易在服务端验签后直接入账到服务端权威钱包，而无需写入客户端存档：
+当游戏部署了自托管[经济服务](economy.md)（`pkg/online/economy` / `apps/economyd`）时，在 `PurchasesOptions.Economy` 中传入 `EconomyClient`，即可让消耗品交易在服务端验签后直接入账到服务端权威钱包，而无需写入客户端存档：
 
 ```go
 econ, err := liveops.NewEconomyClient(liveops.EconomyClientOptions{

@@ -171,7 +171,7 @@ game/
 ├─ apps/website/             trang chính thức tại https://nsgo.games (TanStack Start + React)
 ├─ tools/benchmarks/          baseline benchmark và ngân sách kích thước package
 ├─ tools/               module công cụ cho người đóng góp (changelog, agenteval, gameschema, gameapi, pixelfxref)
-└─ changelog.d/         các mảnh changelog của bản phát hành
+└─ .github/changelog.d/         các mảnh changelog của bản phát hành
 ```
 
 ## Nền tảng & Tương thích

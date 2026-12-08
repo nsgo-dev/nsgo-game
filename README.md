@@ -158,8 +158,8 @@ Try the examples directly in your browser in the [Playground](https://nsgo.games
 ```text
 game/
 ├─ go.mod / go.work     Go module github.com/nsgo-dev/game (no Go files at root; library packages live under pkg/)
-├─ apps/                standalone applications (apps/editor, apps/website)
-├─ cmd/                 CLI and service daemon binaries shipped to users (game, nsgo-game, accountsd, cloudsaved, leaderboardd, ...)
+├─ apps/                standalone applications and service daemons (editor, website, accountsd, analyticsd, cloudsaved, economyd, leaderboardd)
+├─ cmd/                 CLI binaries shipped to users (game, nsgo-game)
 ├─ internal/            helpers shared across subtrees, the CLI implementation, repo-only libraries, repo-wide checks and the sizeprobe CI fixture
 ├─ pkg/                 library packages (github.com/nsgo-dev/game/pkg/<name>)
 │  ├─ online/           online services and netplay
@@ -171,7 +171,7 @@ game/
 ├─ skills/              Agent Skills package (bunx skills add nsgo-dev/game)
 ├─ docs/                bilingual site documentation (en/ and zh/) and editor design artboards (docs/design/editor/)
 ├─ tools/               contributor tooling module (changelog, agenteval, gameschema, gameapi, pixelfxref) and benchmarks/size budgets (tools/benchmarks/)
-└─ changelog.d/         release changelog fragments
+└─ .github/changelog.d/ release changelog fragments
 ```
 
 ## Targets & Compatibility

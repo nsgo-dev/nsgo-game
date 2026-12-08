@@ -46,7 +46,7 @@
 
 ## 弃用
 
-`check` 工作流比较拉取请求基线与头部的确定性 `apidiff` API 导出文件。稳定包的不兼容改动会使 CI 失败，除非受影响的每个标识符（或被删除的转发包）在上一个发布标签中已带有 `Deprecated:` 段落。实验性包的不兼容改动以及包的删除或移动，必须在 `changelog.d` 片段的 `### Changed` 或 `### Removed` 下有一条用反引号写明包名的条目，例如 `` `editor` `` 或 `` `game/editor` ``，并会为拉取请求加上 `breaking` 标签。发布检查用同样的方式与上一个发布标签比较，在工作流摘要中打印完整报告，并把摘要插入发布说明的 `### Changed` 下。包移动记录在 `internal/repocheck/api-moves.yaml` 中。
+`check` 工作流比较拉取请求基线与头部的确定性 `apidiff` API 导出文件。稳定包的不兼容改动会使 CI 失败，除非受影响的每个标识符（或被删除的转发包）在上一个发布标签中已带有 `Deprecated:` 段落。实验性包的不兼容改动以及包的删除或移动，必须在 `.github/changelog.d` 片段的 `### Changed` 或 `### Removed` 下有一条用反引号写明包名的条目，例如 `` `editor` `` 或 `` `game/editor` ``，并会为拉取请求加上 `breaking` 标签。发布检查用同样的方式与上一个发布标签比较，在工作流摘要中打印完整报告，并把摘要插入发布说明的 `### Changed` 下。包移动记录在 `internal/repocheck/api-moves.yaml` 中。
 
 稳定包替换或删除 API 的某一部分时：
 
@@ -79,13 +79,13 @@
 
 | 包 | 状态 | 指南 |
 | --- | --- | --- |
+| `game/apps/accountsd` | 实验性 | [accounts](accounts.md) |
+| `game/apps/analyticsd` | 实验性 | [liveops](liveops.md) |
+| `game/apps/cloudsaved` | 实验性 | [cloudsave](cloudsave.md) |
+| `game/apps/economyd` | 实验性 | [economy](economy.md) |
 | `game/apps/editor` | 实验性 | [Scene Editor](editor.md) |
-| `game/cmd/accountsd` | 实验性 | [accounts](accounts.md) |
-| `game/cmd/analyticsd` | 实验性 | [liveops](liveops.md) |
-| `game/cmd/cloudsaved` | 实验性 | [cloudsave](cloudsave.md) |
-| `game/cmd/economyd` | 实验性 | [economy](economy.md) |
+| `game/apps/leaderboardd` | 实验性 | [leaderboard/selfhost](leaderboard-selfhost.md) |
 | `game/cmd/game` | 实验性 | [Command Line](cli.md) |
-| `game/cmd/leaderboardd` | 实验性 | [leaderboard/selfhost](leaderboard-selfhost.md) |
 | `game/cmd/nsgo-game` | 实验性 | [Command Line](cli.md) |
 | `game/pkg/a11y` | 实验性 | [a11y](a11y.md) |
 | `game/pkg/ability` | 实验性 | [ability](ability.md) |

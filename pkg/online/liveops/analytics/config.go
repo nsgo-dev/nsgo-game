@@ -21,7 +21,7 @@ const (
 	fixConfigVersion = "set version: 1"
 )
 
-// Config is the versioned YAML configuration of a self-hosted analytics collector (cmd/analyticsd).
+// Config is the versioned YAML configuration of a self-hosted analytics collector (apps/analyticsd).
 type Config struct {
 	// Version must equal ConfigVersion (1).
 	Version int `yaml:"version"`

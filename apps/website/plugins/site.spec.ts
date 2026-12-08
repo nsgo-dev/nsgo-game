@@ -45,7 +45,7 @@ describe('parsing', () => {
     assert.equal(category('game/pkg/datatable'), 'core')
     assert.equal(category('game/pkg/online/leaderboard/selfhost'), 'online')
     assert.equal(category('game/pkg/online/netplay'), 'online')
-    assert.equal(category('game/cmd/accountsd'), 'online')
+    assert.equal(category('game/apps/accountsd'), 'online')
     assert.equal(category('game/cmd/game'), 'tools')
     assert.equal(category('game/pkg/pixelfx/fire'), 'ui')
     assert.equal(category('game/pkg/rts'), 'play')

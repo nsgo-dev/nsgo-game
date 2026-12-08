@@ -171,7 +171,7 @@ game/
 ├─ apps/website/             公式サイト https://nsgo.games（TanStack Start + React）
 ├─ tools/benchmarks/          ベンチマークのベースラインとパッケージサイズの上限
 ├─ tools/               コントリビューター向けツールモジュール（changelog、agenteval、gameschema、gameapi、pixelfxref）
-└─ changelog.d/         リリース時の変更履歴フラグメント
+└─ .github/changelog.d/         リリース時の変更履歴フラグメント
 ```
 
 ## ターゲットと互換性

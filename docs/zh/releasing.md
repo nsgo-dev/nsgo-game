@@ -6,7 +6,7 @@
 
 在更新版本号之前，先确认本次发布中的所有变更都符合[API 稳定性](stability.md)政策：
 
-- **晋升为稳定包**：更新 `docs/en/stability.md` 和 `docs/zh/stability.md` 中对应行的状态，移除包文档注释开头的 `is experimental:` 说明（`TestStabilityTable` 会同时检查这两项），确认该包已有指南且仅依赖稳定包，并在 `changelog.d/` 片段中记录此次晋升。
+- **晋升为稳定包**：更新 `docs/en/stability.md` 和 `docs/zh/stability.md` 中对应行的状态，移除包文档注释开头的 `is experimental:` 说明（`TestStabilityTable` 会同时检查这两项），确认该包已有指南且仅依赖稳定包，并在 `.github/changelog.d/` 片段中记录此次晋升。
 - **包路径移动**：实验性包移动必须在 `### Changed` 下写明旧路径和新路径，并在 `internal/repocheck/api-moves.yaml` 中记录；稳定包移动必须将旧导入路径作为以 `Deprecated:` 开头的转发包至少保留一个次版本。
 - **NSGo 升级**：如果提高最低 NSGo 版本导致稳定包签名发生变化，在 Go 允许时通过弃用的类型别名或包装器保持兼容，并在 `### Changed` 下列出每一个受影响的包和标识符。同步保持 `README.md`、`.github/readme/README.*.md` 与模板 `go.mod.tmpl` 中的最低 Go 和 NSGo 版本一致。
 
@@ -34,7 +34,7 @@ go run ./tools/changelog bump X.Y.Z
 
 ## 3. 合并变更日志片段并校验
 
-1. 确认每项用户可见变更在 `changelog.d/` 下都有合法片段：
+1. 确认每项用户可见变更在 `.github/changelog.d/` 下都有合法片段：
 
    ```sh
    go run ./tools/changelog check
@@ -49,7 +49,7 @@ go run ./tools/changelog bump X.Y.Z
    （`go run ./tools/changelog collect` 仅把片段合并进 `## Unreleased`，不切分版本。）
 
 3. 审阅 `CHANGELOG.md` 中新生成的章节（核对 `### Changed`、`### Deprecated`、`### Removed`、移动过的实验性包路径，以及受 NSGo 升级影响的稳定包标识符）。
-4. 验证发布日志状态完整（`changelog.d/` 中无残留片段、`## Unreleased` 为空，且 `X.Y.Z` 章节非空）：
+4. 验证发布日志状态完整（`.github/changelog.d/` 中无残留片段、`## Unreleased` 为空，且 `X.Y.Z` 章节非空）：
 
    ```sh
    go run ./tools/changelog verify-release X.Y.Z
@@ -69,7 +69,7 @@ go tool nsgo test ./...
 
 ## 5. 合并并推送发布标签
 
-将发布拉取请求合并到 `main`，确认合并后没有新片段进入 `changelog.d/`，然后打标签并推送 `vX.Y.Z`：
+将发布拉取请求合并到 `main`，确认合并后没有新片段进入 `.github/changelog.d/`，然后打标签并推送 `vX.Y.Z`：
 
 ```sh
 git tag vX.Y.Z

@@ -11,7 +11,7 @@
 | `cloudsave/pgstore` | 存于 Postgres 的 `Store`，可由多个服务进程共享（生产环境） |
 | `cloudsave/sqlstore` | 两种存储共用的 SQL 模式和查询 |
 | `cloudsave/storetest` | `Store` 契约测试，供自定义存储使用 |
-| `cmd/cloudsaved` | 独立运行的 HTTP 服务器 |
+| `apps/cloudsaved` | 独立运行的 HTTP 服务器 |
 | `liveops` | `CloudClient`，游戏这一侧 |
 
 生产环境请使用 Postgres（`cloudsave/pgstore`）。`cloudsave/sqlitestore` 用于本地开发、测试或自行备份的单节点，`MemoryStore` 仅用于测试；详见[部署后端服务](backend-deploy.md)。
@@ -159,7 +159,7 @@ SQL 存储有两张表：`cloudsave_slots`（每个槽位的最新版本）和 `
 
 ## cloudsaved
 
-`cmd/cloudsaved` 运行该服务：
+`apps/cloudsaved` 运行该服务：
 
 ```sh
 cloudsaved init  -config cloudsave.yaml

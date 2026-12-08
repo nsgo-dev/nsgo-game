@@ -13,7 +13,7 @@ The service is server-side code in its own packages. A game client or game serve
 | `accounts/sqlstore` | The SQL schema and queries both stores share |
 | `accounts/storetest` | The `Store` contract tests, for a store of your own |
 | `accounts/identity` | OIDC and Sign in with Apple JWT verification, plus redacted exchange adapters for Steam and mini-program providers |
-| `cmd/accountsd` | A standalone HTTP server for guests and email accounts |
+| `apps/accountsd` | A standalone HTTP server for guests and email accounts |
 | `liveops` | `Account`, the game-side client that keeps the session in `cx.Secrets()`, refreshes tokens and links platform sign-ins |
 
 Production: Postgres (`accounts/pgstore`). Use `accounts/sqlitestore` for local development, tests, or a single node you back up yourself, and `MemoryStore` for tests only; see [Deploying backend services](backend-deploy.md).
@@ -224,7 +224,7 @@ Credentials are `{"account", "session", "token", "expires", "created"}`, with st
 
 ## accountsd
 
-`cmd/accountsd` runs the service for guests and email accounts:
+`apps/accountsd` runs the service for guests and email accounts:
 
 ```sh
 accountsd init   -config accounts.yaml -issuer https://accounts.example.com -audience my-game
