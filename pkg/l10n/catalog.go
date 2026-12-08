@@ -44,14 +44,20 @@ type PluralForms struct {
 	Other string `yaml:"other,omitempty"`
 }
 
+// pluralEntry holds the plural forms and pre-parsed ASTs for plural catalog keys.
+// Stored behind a pointer so scalar entries (which make up >99% of typical catalogs)
+// avoid reserving 144 bytes of empty plural strings and pointers.
+type pluralEntry struct {
+	forms  PluralForms
+	parsed parsedPluralForms
+}
+
 // entry stores either a plain string or plural forms for a catalog key,
 // along with its pre-parsed message AST(s).
 type entry struct {
-	isPlural     bool
-	text         string
-	plural       PluralForms
-	parsed       *parsedMessage
-	parsedPlural parsedPluralForms
+	text   string
+	parsed *parsedMessage
+	plural *pluralEntry
 }
 
 // Catalog stores localized string tables keyed by BCP-47 locale tag and message
@@ -132,7 +138,7 @@ func (c *Catalog) SetPlural(locale, key string, forms PluralForms) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	tbl := c.tableLocked(loc)
-	tbl[key] = entry{isPlural: true, plural: forms, parsedPlural: pp}
+	tbl[key] = entry{plural: &pluralEntry{forms: forms, parsed: pp}}
 }
 
 // Has reports whether key resolves in locale or anywhere along its fallback chain.
@@ -276,21 +282,21 @@ func (c *Catalog) formatLocked(locale, key string, explicitCount *int, args []Ar
 }
 
 func selectEntryTemplate(matchedLoc string, e entry, explicitCount *int, args []Arg) (*parsedMessage, string) {
-	if !e.isPlural {
+	if e.plural == nil {
 		return e.parsed, e.text
 	}
 	if explicitCount != nil {
-		return selectPluralTemplate(matchedLoc, *explicitCount, e.plural, e.parsedPlural)
+		return selectPluralTemplate(matchedLoc, *explicitCount, e.plural.forms, e.plural.parsed)
 	}
 	if val, ok := findArg(args, "count"); ok {
 		if iv, isInt := asInt64(val); isInt {
-			return selectPluralTemplateInt64(matchedLoc, iv, e.plural, e.parsedPlural)
+			return selectPluralTemplateInt64(matchedLoc, iv, e.plural.forms, e.plural.parsed)
 		}
 	}
-	if e.plural.Other != "" {
-		return e.parsedPlural.other, e.plural.Other
+	if e.plural.forms.Other != "" {
+		return e.plural.parsed.other, e.plural.forms.Other
 	}
-	return e.parsedPlural.one, e.plural.One
+	return e.plural.parsed.one, e.plural.forms.One
 }
 
 func selectPluralTemplate(locale string, count int, forms PluralForms, parsed parsedPluralForms) (*parsedMessage, string) {
@@ -605,7 +611,7 @@ func flattenJSON(path []string, obj map[string]any, out map[string]entry, paths 
 				if parseErr != nil {
 					return parseErr
 				}
-				out[fullKey] = entry{isPlural: true, plural: forms, parsedPlural: pp}
+				out[fullKey] = entry{plural: &pluralEntry{forms: forms, parsed: pp}}
 				paths[fullKey] = jsonPath(at)
 			} else {
 				if err := flattenJSON(at, val, out, paths); err != nil {

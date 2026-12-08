@@ -2,6 +2,7 @@ package releaseplan
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"image/png"
 	"io/fs"
@@ -271,5 +272,31 @@ app_store:
 	media := itemByID(t, items, ReadinessIDStoreMedia)
 	if media.Status != ReadinessWarn || !strings.Contains(media.Detail, "escapes the project directory") || !strings.Contains(media.Detail, "must be a relative slash-separated path") {
 		t.Fatalf("traversal listing = %+v, want escape and relative-path warnings", media)
+	}
+}
+
+func TestPlaceholderPNGDigestsMatchPack(t *testing.T) {
+	want := make(map[[32]byte]string)
+	err := fs.WalkDir(placeholder.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".png") {
+			return err
+		}
+		data, err := fs.ReadFile(placeholder.FS(), name)
+		if err != nil {
+			return err
+		}
+		want[sha256.Sum256(data)] = name
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk placeholder.FS(): %v", err)
+	}
+	if len(want) != len(placeholderPNGDigests) {
+		t.Fatalf("placeholderPNGDigests has %d entries, placeholder.FS() has %d PNGs", len(placeholderPNGDigests), len(want))
+	}
+	for sum, name := range want {
+		if !isPlaceholderDigest(sum) {
+			t.Errorf("placeholder PNG %s digest %x missing from placeholderPNGDigests", name, sum)
+		}
 	}
 }

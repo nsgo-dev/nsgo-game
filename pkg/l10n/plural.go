@@ -200,13 +200,13 @@ func (c *Catalog) CheckPlurals(locales ...string) []UnusedPluralForm {
 		}
 		keys := make([]string, 0, len(tbl))
 		for k, e := range tbl {
-			if e.isPlural {
+			if e.plural != nil {
 				keys = append(keys, k)
 			}
 		}
 		slices.Sort(keys)
 		for _, k := range keys {
-			for _, cat := range UnusedPluralForms(loc, tbl[k].plural) {
+			for _, cat := range UnusedPluralForms(loc, tbl[k].plural.forms) {
 				out = append(out, UnusedPluralForm{
 					Locale:   loc,
 					Key:      k,

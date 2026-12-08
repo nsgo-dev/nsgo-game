@@ -430,7 +430,7 @@ func (c *Catalog) applyStringTable(t *StringTable, validated bool) error {
 		if err != nil {
 			return loaderr.Errorf(loaderr.Path("plurals", k), fixMessageTemplate, "l10n: string table plural %q: %w", k, err)
 		}
-		incoming[k] = entry{isPlural: true, plural: forms, parsedPlural: pp}
+		incoming[k] = entry{plural: &pluralEntry{forms: forms, parsed: pp}}
 	}
 
 	c.mu.Lock()
@@ -467,11 +467,11 @@ func (c *Catalog) StringTable(locale string) (*StringTable, bool) {
 		Locale:  loc,
 	}
 	for k, e := range tbl {
-		if e.isPlural {
+		if e.plural != nil {
 			if out.Plurals == nil {
 				out.Plurals = make(map[string]PluralForms)
 			}
-			out.Plurals[k] = e.plural
+			out.Plurals[k] = e.plural.forms
 		} else {
 			if out.Strings == nil {
 				out.Strings = make(map[string]string)

@@ -914,14 +914,14 @@ func collectMessageRefs(parts []msgPart, out *[]string) {
 
 func collectEntryRefs(e entry) []string {
 	var refs []string
-	if e.isPlural {
+	if e.plural != nil {
 		for _, pm := range []*parsedMessage{
-			e.parsedPlural.zero,
-			e.parsedPlural.one,
-			e.parsedPlural.two,
-			e.parsedPlural.few,
-			e.parsedPlural.many,
-			e.parsedPlural.other,
+			e.plural.parsed.zero,
+			e.plural.parsed.one,
+			e.plural.parsed.two,
+			e.plural.parsed.few,
+			e.plural.parsed.many,
+			e.plural.parsed.other,
 		} {
 			if pm != nil {
 				collectMessageRefs(pm.parts, &refs)
@@ -1212,7 +1212,7 @@ func checkMergedEntriesRefCycles(existing, incoming map[string]entry, fieldForKe
 			refsByKey = make(map[string][]string)
 		}
 		refsByKey[k] = refs
-		if e.isPlural {
+		if e.plural != nil {
 			if isPluralKey == nil {
 				isPluralKey = make(map[string]bool)
 			}
@@ -1228,7 +1228,7 @@ func checkMergedEntriesRefCycles(existing, incoming map[string]entry, fieldForKe
 			refsByKey = make(map[string][]string)
 		}
 		refsByKey[k] = refs
-		if e.isPlural {
+		if e.plural != nil {
 			if isPluralKey == nil {
 				isPluralKey = make(map[string]bool)
 			}
