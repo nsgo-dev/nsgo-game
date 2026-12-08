@@ -236,7 +236,7 @@ jobs:
               echo "::endgroup::"
             done
           done
-      # Online peers stay in sync only while every architecture computes versus2d's simulation bit for bit, so its determinism tests and golden checksum trace also run under WebAssembly here and on arm64 in Test (macOS). nsgo test builds its own tool with the environment's GOOS, so the wasm run goes through go test and Node, which the runner provides.
+      # Online peers stay in sync only while every architecture computes versus2d's simulation bit for bit, so its determinism tests and golden checksum trace also run under WebAssembly here and on arm64 in Test (macOS). nsgo test builds its own tool with the environment's GOOS, so the wasm run goes through go test and Node, which the runner provides. It runs go mod tidy first, as game new and nsgo test do, because changelog bump repins go.mod.tmpl to a release before its tag exists, so the committed go.sum lags the pin until it is refreshed.
       - name: Check versus2d's simulation under WebAssembly
         if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
         env:
@@ -249,6 +249,7 @@ jobs:
           sed "s|{{.Module}}|example.com/versus2dgame|" "$dir/go.mod.tmpl" > "$dir/go.mod"
           rm "$dir/go.mod.tmpl"
           cd "$dir"
+          go mod tidy
           GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -run "$TESTS" .
 
       # The light lane, when the change is documentation only: the repocheck suite (the README, catalogs, formats, skills, docs parity, issue links and the privacy scan) and every other test that reads a page under docs/, which internal/repocheck's TestDocsReadersRunInTheLightLane keeps listed here.
