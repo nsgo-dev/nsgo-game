@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"strings"
+	"sync"
 	"text/tabwriter"
 
 	"github.com/nsgo-dev/game/internal/gotoolchain"
@@ -44,9 +45,25 @@ type projectTemplate struct {
 	manifestErr error
 }
 
-// newProjectTemplate returns the template called name, whose files game new embeds under _templates/projects/<name>.
+// newProjectTemplate registers the template called name, whose files game new embeds under _templates/projects/<name>. Its manifest and gallery cover are loaded lazily on first listing via ensureProjectTemplatesLoaded so CLI commands that never list templates avoid parsing 27 manifests and decoding 27 cover PNGs at package init time.
 func newProjectTemplate(name, module string) projectTemplate {
-	return loadProjectTemplate(name, module, mustSub(projectsFS, "_templates/projects/"+name))
+	return projectTemplate{
+		name:   name,
+		module: module,
+		files:  mustSub(projectsFS, "_templates/projects/"+name),
+	}
+}
+
+var projectTemplatesLoadOnce sync.Once
+
+// ensureProjectTemplatesLoaded populates manifest, summary, cover, and manifestErr for every registered entry of projectTemplates once on first demand.
+func ensureProjectTemplatesLoaded() {
+	projectTemplatesLoadOnce.Do(func() {
+		for i := range projectTemplates {
+			t := projectTemplates[i]
+			projectTemplates[i] = loadProjectTemplate(t.name, t.module, t.files)
+		}
+	})
 }
 
 // loadProjectTemplate returns the template called name with its files in files, reading its summary and the rest of its description from the template.yaml there, and the gallery cover that manifest declares.
@@ -73,6 +90,9 @@ func loadProjectTemplate(name, module string, files fs.FS) projectTemplate {
 
 // listedTemplates returns the templates of tmpls whose manifests load, and an error for each one whose manifest does not.
 func listedTemplates(tmpls []projectTemplate) ([]projectTemplate, []error) {
+	if len(tmpls) > 0 && len(projectTemplates) > 0 && &tmpls[0] == &projectTemplates[0] {
+		ensureProjectTemplatesLoaded()
+	}
 	var ok []projectTemplate
 	var problems []error
 	for _, t := range tmpls {

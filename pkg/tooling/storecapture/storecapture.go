@@ -565,6 +565,57 @@ func checkNotBlank(img image.Image, name string) error {
 	if b.Empty() {
 		return fmt.Errorf("%s is empty", name)
 	}
+	switch src := img.(type) {
+	case *image.NRGBA:
+		o0 := src.PixOffset(b.Min.X, b.Min.Y)
+		r0, g0, b0, a0 := src.Pix[o0], src.Pix[o0+1], src.Pix[o0+2], src.Pix[o0+3]
+		w := b.Dx()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := src.PixOffset(b.Min.X, y)
+			row := src.Pix[off : off+w*4]
+			for i := 0; i < len(row); i += 4 {
+				if row[i] != r0 || row[i+1] != g0 || row[i+2] != b0 || row[i+3] != a0 {
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("%s is blank: every pixel is #%02x%02x%02x%02x", name, r0, g0, b0, a0)
+	case *image.RGBA:
+		o0 := src.PixOffset(b.Min.X, b.Min.Y)
+		r0, g0, b0, a0 := src.Pix[o0], src.Pix[o0+1], src.Pix[o0+2], src.Pix[o0+3]
+		w := b.Dx()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := src.PixOffset(b.Min.X, y)
+			row := src.Pix[off : off+w*4]
+			for i := 0; i < len(row); i += 4 {
+				if row[i] != r0 || row[i+1] != g0 || row[i+2] != b0 || row[i+3] != a0 {
+					// Different premultiplied RGBA bytes can still map to the same NRGBA64 when both have alpha 0; confirm via NRGBA64Model.
+					first := color.NRGBA64Model.Convert(src.RGBAAt(b.Min.X, b.Min.Y))
+					if color.NRGBA64Model.Convert(color.RGBA{R: row[i], G: row[i+1], B: row[i+2], A: row[i+3]}) != first {
+						return nil
+					}
+				}
+			}
+		}
+		c := color.NRGBAModel.Convert(color.RGBA{R: r0, G: g0, B: b0, A: a0}).(color.NRGBA)
+		return fmt.Errorf("%s is blank: every pixel is #%02x%02x%02x%02x", name, c.R, c.G, c.B, c.A)
+	case *image.Paletted:
+		o0 := src.PixOffset(b.Min.X, b.Min.Y)
+		idx0 := src.Pix[o0]
+		first := color.NRGBA64Model.Convert(src.Palette[idx0])
+		w := b.Dx()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := src.PixOffset(b.Min.X, y)
+			row := src.Pix[off : off+w]
+			for _, idx := range row {
+				if idx != idx0 && color.NRGBA64Model.Convert(src.Palette[idx]) != first {
+					return nil
+				}
+			}
+		}
+		c := color.NRGBAModel.Convert(first).(color.NRGBA)
+		return fmt.Errorf("%s is blank: every pixel is #%02x%02x%02x%02x", name, c.R, c.G, c.B, c.A)
+	}
 	first := color.NRGBA64Model.Convert(img.At(b.Min.X, b.Min.Y))
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {

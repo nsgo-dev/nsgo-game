@@ -72,6 +72,7 @@ func regularFiles(fsys fs.FS) (map[string][]byte, error) {
 
 // TestTemplateRegistry checks each entry of projectTemplates: a usable unique name, a summary, the module its name implies, and the files every template needs.
 func TestTemplateRegistry(t *testing.T) {
+	ensureProjectTemplatesLoaded()
 	if len(projectTemplates) == 0 || projectTemplates[0].name != "starter" || projectTemplates[0].module != templateModuleRoot {
 		t.Fatalf("the first template, the default, is not starter from %s", templateModuleRoot)
 	}
@@ -133,6 +134,7 @@ func TestTemplateRegistry(t *testing.T) {
 
 // TestTemplateManifests checks that every template's template.yaml loads, names the template, is what templatemeta.Encode writes for it, and gives the summary game new -list prints.
 func TestTemplateManifests(t *testing.T) {
+	ensureProjectTemplatesLoaded()
 	for _, tmpl := range projectTemplates {
 		if tmpl.manifestErr != nil {
 			t.Errorf("template %s: %v", tmpl.name, tmpl.manifestErr)
@@ -157,6 +159,7 @@ func TestTemplateManifests(t *testing.T) {
 
 // TestTemplateCoversComeFromTheirCapturePlans checks that every template declares a cover matching its store/capture.yaml's gallery shot, declares a preview frame-range shot matching its orientation, and ships the gallery-tagged TestGalleryCover that reproduces the cover, which the templates CI job runs.
 func TestTemplateCoversComeFromTheirCapturePlans(t *testing.T) {
+	ensureProjectTemplatesLoaded()
 	for _, tmpl := range projectTemplates {
 		if tmpl.manifest.Cover == "" {
 			t.Errorf("template %s: template.yaml has no cover; every template must ship a deterministic gallery cover", tmpl.name)
