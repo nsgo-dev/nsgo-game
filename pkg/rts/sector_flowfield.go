@@ -35,7 +35,7 @@ type SectorFlowField struct {
 	cost            []float32
 	enter           []float32
 	vec             []math2d.Vec2
-	open            []fieldNode
+	radix           fieldRadixHeap
 	clusterScratch  []pathfind.ClusterID
 	expandedScratch []pathfind.ClusterID
 }
@@ -168,7 +168,7 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 		}
 	}
 
-	f.open = f.open[:0]
+	f.radix.reset()
 	for _, c := range goals {
 		slot, ok := f.cellSlot(c.Col, c.Row)
 		if !ok || f.enter[slot] == Unreachable || f.cost[slot] == 0 {
@@ -176,33 +176,106 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 		}
 		f.cost[slot] = 0
 		f.goals = append(f.goals, c)
-		f.push(fieldNode{id: int32(c.Row*cols + c.Col)})
+		f.radix.push(fieldNode{id: int32(c.Row*cols + c.Col)})
 	}
 	if len(f.goals) == 0 {
 		return false
 	}
 
+	const sqrt2 = float32(math.Sqrt2)
+	diag := f.Diagonal
+	cost := f.cost
+	enter := f.enter
+	unreach := Unreachable
+	sSize := f.sectorSize
+	sMax := sSize - 1
 	n := 4
-	if f.Diagonal {
+	if diag {
 		n = 8
 	}
-	for len(f.open) > 0 {
-		cur := f.pop()
-		c, r := int(cur.id)%cols, int(cur.id)/cols
-		curSlot, _ := f.cellSlot(c, r)
-		if cur.cost > f.cost[curSlot] {
+	for f.radix.size > 0 {
+		cur := f.radix.pop()
+		id := int(cur.id)
+		r := id / cols
+		c := id - r*cols
+		sc, sr := c/sSize, r/sSize
+		lc, lr := c-sc*sSize, r-sr*sSize
+		si := f.sectorIndex[sr*f.sectorCols+sc]
+		curSlot := int(si)*area + lr*sSize + lc
+		curCost := cur.cost
+		if curCost > cost[curSlot] {
 			continue
 		}
-		step := f.enter[curSlot]
+		step := enter[curSlot]
+		if lc > 0 && lc < sMax && lr > 0 && lr < sMax && c+1 < cols && r+1 < rows {
+			// Fast path: all 8 neighbors lie inside the exact same active sector.
+			cardNext := curCost + step
+			uSlot := curSlot - sSize
+			okU := enter[uSlot] != unreach
+			if okU && cardNext < cost[uSlot] {
+				cost[uSlot] = cardNext
+				f.radix.push(fieldNode{id: int32(id - cols), cost: cardNext})
+			}
+			rSlot := curSlot + 1
+			okR := enter[rSlot] != unreach
+			if okR && cardNext < cost[rSlot] {
+				cost[rSlot] = cardNext
+				f.radix.push(fieldNode{id: int32(id + 1), cost: cardNext})
+			}
+			dSlot := curSlot + sSize
+			okD := enter[dSlot] != unreach
+			if okD && cardNext < cost[dSlot] {
+				cost[dSlot] = cardNext
+				f.radix.push(fieldNode{id: int32(id + cols), cost: cardNext})
+			}
+			lSlot := curSlot - 1
+			okL := enter[lSlot] != unreach
+			if okL && cardNext < cost[lSlot] {
+				cost[lSlot] = cardNext
+				f.radix.push(fieldNode{id: int32(id - 1), cost: cardNext})
+			}
+			if diag {
+				diagNext := curCost + sqrt2*step
+				if okU && okR {
+					ns := uSlot + 1
+					if enter[ns] != unreach && diagNext < cost[ns] {
+						cost[ns] = diagNext
+						f.radix.push(fieldNode{id: int32(id - cols + 1), cost: diagNext})
+					}
+				}
+				if okD && okR {
+					ns := dSlot + 1
+					if enter[ns] != unreach && diagNext < cost[ns] {
+						cost[ns] = diagNext
+						f.radix.push(fieldNode{id: int32(id + cols + 1), cost: diagNext})
+					}
+				}
+				if okD && okL {
+					ns := dSlot - 1
+					if enter[ns] != unreach && diagNext < cost[ns] {
+						cost[ns] = diagNext
+						f.radix.push(fieldNode{id: int32(id + cols - 1), cost: diagNext})
+					}
+				}
+				if okU && okL {
+					ns := uSlot - 1
+					if enter[ns] != unreach && diagNext < cost[ns] {
+						cost[ns] = diagNext
+						f.radix.push(fieldNode{id: int32(id - cols - 1), cost: diagNext})
+					}
+				}
+			}
+			continue
+		}
 		for i := range n {
 			st := fieldSteps[i]
 			nslot, ok := f.canStepSlot(c, r, st)
 			if !ok {
 				continue
 			}
-			if next := cur.cost + st.dist*step; next < f.cost[nslot] {
-				f.cost[nslot] = next
-				f.push(fieldNode{id: int32((r+st.dr)*cols + (c + st.dc)), cost: next})
+			if next := curCost + st.dist*step; next < cost[nslot] {
+				cost[nslot] = next
+				f.radix.push(fieldNode{id: int32((r+st.dr)*cols + (c + st.dc)), cost: next})
 			}
 		}
 	}
@@ -270,7 +343,14 @@ func (f *SectorFlowField) canStepSlot(c, r int, st fieldStep) (int, bool) {
 
 func (f *SectorFlowField) buildDirections(n int) {
 	sSize := f.sectorSize
+	sMax := sSize - 1
 	area := sSize * sSize
+	cost := f.cost
+	enter := f.enter
+	vec := f.vec
+	unreach := Unreachable
+	const sqrt2 = float32(math.Sqrt2)
+	diag := n == 8
 	for si, s := range f.activeSectors {
 		base := si * area
 		minC := s.Col * sSize
@@ -278,33 +358,120 @@ func (f *SectorFlowField) buildDirections(n int) {
 		minR := s.Row * sSize
 		maxR := min(minR+sSize, f.rows)
 		for r := minR; r < maxR; r++ {
-			rowOff := base + (r-minR)*sSize
+			lr := r - minR
+			rowOff := base + lr*sSize
+			interiorRow := lr > 0 && lr < sMax && r+1 < maxR
 			for c := minC; c < maxC; c++ {
-				slot := rowOff + (c - minC)
-				curCost := f.cost[slot]
-				if curCost == 0 || curCost == Unreachable {
+				lc := c - minC
+				slot := rowOff + lc
+				curCost := cost[slot]
+				if curCost == 0 || curCost == unreach {
 					continue
 				}
-				best := float32(math.Inf(1))
+				best := unreach
 				bestStep := -1
-				for i := range n {
-					st := fieldSteps[i]
-					nslot, ok := f.canStepSlot(c, r, st)
-					if !ok {
-						continue
+				if interiorRow && lc > 0 && lc < sMax && c+1 < maxC {
+					uS := slot - sSize
+					uE := enter[uS]
+					okU := uE != unreach
+					if okU {
+						if v := cost[uS]; v < curCost {
+							if tv := v + uE; tv < best {
+								best, bestStep = tv, 0
+							}
+						}
 					}
-					v := f.cost[nslot]
-					if v == Unreachable || v >= curCost {
-						continue
+					rS := slot + 1
+					rE := enter[rS]
+					okR := rE != unreach
+					if okR {
+						if v := cost[rS]; v < curCost {
+							if tv := v + rE; tv < best {
+								best, bestStep = tv, 1
+							}
+						}
 					}
-					if v += st.dist * f.enter[nslot]; v < best {
-						best = v
-						bestStep = i
+					dS := slot + sSize
+					dE := enter[dS]
+					okD := dE != unreach
+					if okD {
+						if v := cost[dS]; v < curCost {
+							if tv := v + dE; tv < best {
+								best, bestStep = tv, 2
+							}
+						}
+					}
+					lS := slot - 1
+					lE := enter[lS]
+					okL := lE != unreach
+					if okL {
+						if v := cost[lS]; v < curCost {
+							if tv := v + lE; tv < best {
+								best, bestStep = tv, 3
+							}
+						}
+					}
+					if diag {
+						if okU && okR {
+							ns := uS + 1
+							if ne := enter[ns]; ne != unreach {
+								if v := cost[ns]; v < curCost {
+									if tv := v + sqrt2*ne; tv < best {
+										best, bestStep = tv, 4
+									}
+								}
+							}
+						}
+						if okD && okR {
+							ns := dS + 1
+							if ne := enter[ns]; ne != unreach {
+								if v := cost[ns]; v < curCost {
+									if tv := v + sqrt2*ne; tv < best {
+										best, bestStep = tv, 5
+									}
+								}
+							}
+						}
+						if okD && okL {
+							ns := dS - 1
+							if ne := enter[ns]; ne != unreach {
+								if v := cost[ns]; v < curCost {
+									if tv := v + sqrt2*ne; tv < best {
+										best, bestStep = tv, 6
+									}
+								}
+							}
+						}
+						if okU && okL {
+							ns := uS - 1
+							if ne := enter[ns]; ne != unreach {
+								if v := cost[ns]; v < curCost {
+									if tv := v + sqrt2*ne; tv < best {
+										best, bestStep = tv, 7
+									}
+								}
+							}
+						}
+					}
+				} else {
+					for i := range n {
+						st := fieldSteps[i]
+						nslot, ok := f.canStepSlot(c, r, st)
+						if !ok {
+							continue
+						}
+						v := cost[nslot]
+						if v == unreach || v >= curCost {
+							continue
+						}
+						if v += st.dist * enter[nslot]; v < best {
+							best = v
+							bestStep = i
+						}
 					}
 				}
 				if bestStep >= 0 {
-					st := fieldSteps[bestStep]
-					f.vec[slot] = math2d.Vec2{X: float32(st.dc), Y: float32(st.dr)}.Normalize()
+					vec[slot] = fieldDirs[bestStep]
 				}
 			}
 		}
@@ -404,41 +571,4 @@ func (f *SectorFlowField) Sample(p math2d.Vec2) (dir math2d.Vec2, ok bool) {
 		return f.vec[curSlot], true
 	}
 	return sum.Normalize(), true
-}
-
-func (f *SectorFlowField) push(n fieldNode) {
-	f.open = append(f.open, n)
-	i := len(f.open) - 1
-	for i > 0 {
-		p := (i - 1) / 2
-		if !fieldLess(f.open[i], f.open[p]) {
-			break
-		}
-		f.open[i], f.open[p] = f.open[p], f.open[i]
-		i = p
-	}
-}
-
-func (f *SectorFlowField) pop() fieldNode {
-	top := f.open[0]
-	last := len(f.open) - 1
-	f.open[0] = f.open[last]
-	f.open = f.open[:last]
-	i := 0
-	for {
-		l := 2*i + 1
-		if l >= last {
-			break
-		}
-		best := l
-		if r := l + 1; r < last && fieldLess(f.open[r], f.open[l]) {
-			best = r
-		}
-		if !fieldLess(f.open[best], f.open[i]) {
-			break
-		}
-		f.open[i], f.open[best] = f.open[best], f.open[i]
-		i = best
-	}
-	return top
 }

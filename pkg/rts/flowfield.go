@@ -2,6 +2,7 @@ package rts
 
 import (
 	"math"
+	"math/bits"
 
 	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/pathfind"
@@ -26,12 +27,71 @@ type FlowField struct {
 	cost       []float32
 	enter      []float32
 	vec        []math2d.Vec2
-	open       []fieldNode
+	radix      fieldRadixHeap
 }
 
 type fieldNode struct {
 	id   int32
 	cost float32
+}
+
+// fieldRadixHeap is a zero-allocation monotone priority queue for non-negative
+// float32 Dijkstra keys (whose IEEE-754 bit patterns preserve order as uint32).
+type fieldRadixHeap struct {
+	lastKey  uint32
+	size     int
+	nonEmpty uint64
+	buckets  [33][]fieldNode
+}
+
+func (h *fieldRadixHeap) reset() {
+	h.lastKey = 0
+	h.size = 0
+	m := h.nonEmpty
+	for m != 0 {
+		b := bits.TrailingZeros64(m)
+		h.buckets[b] = h.buckets[b][:0]
+		m &= m - 1
+	}
+	h.nonEmpty = 0
+}
+
+func (h *fieldRadixHeap) push(n fieldNode) {
+	key := math.Float32bits(n.cost)
+	b := 32 - bits.LeadingZeros32(key^h.lastKey)
+	h.buckets[b] = append(h.buckets[b], n)
+	h.nonEmpty |= 1 << uint(b)
+	h.size++
+}
+
+func (h *fieldRadixHeap) pop() fieldNode {
+	if len(h.buckets[0]) == 0 {
+		b := bits.TrailingZeros64(h.nonEmpty)
+		src := h.buckets[b]
+		minKey := math.Float32bits(src[0].cost)
+		for i := 1; i < len(src); i++ {
+			if k := math.Float32bits(src[i].cost); k < minKey {
+				minKey = k
+			}
+		}
+		h.lastKey = minKey
+		h.buckets[b] = src[:0]
+		h.nonEmpty &^= 1 << uint(b)
+		for _, item := range src {
+			nb := 32 - bits.LeadingZeros32(math.Float32bits(item.cost)^minKey)
+			h.buckets[nb] = append(h.buckets[nb], item)
+			h.nonEmpty |= 1 << uint(nb)
+		}
+	}
+	b0 := h.buckets[0]
+	last := len(b0) - 1
+	item := b0[last]
+	h.buckets[0] = b0[:last]
+	if last == 0 {
+		h.nonEmpty &^= 1
+	}
+	h.size--
+	return item
 }
 
 // Unreachable is the integration cost of a cell no goal can be reached from, and of every cell outside the grid.
@@ -75,7 +135,7 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 			}
 		}
 	}
-	f.open = f.open[:0]
+	f.radix.reset()
 	for _, c := range goals {
 		if !f.inBounds(c.Col, c.Row) {
 			continue
@@ -86,34 +146,114 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 		}
 		f.cost[id] = 0
 		f.goals = append(f.goals, c)
-		f.push(fieldNode{id: id})
+		f.radix.push(fieldNode{id: id})
 	}
 	if len(f.goals) == 0 {
 		return false
 	}
 
+	const sqrt2 = float32(math.Sqrt2)
+	diag := f.Diagonal
+	cost := f.cost
+	enter := f.enter
+	unreach := Unreachable
+	pow2 := cols > 0 && (cols&(cols-1)) == 0
+	colMask := cols - 1
+	colShift := uint(bits.TrailingZeros(uint(cols)))
+	maxC := cols - 1
+	maxR := rows - 1
 	n := 4
-	if f.Diagonal {
+	if diag {
 		n = 8
 	}
-	for len(f.open) > 0 {
-		cur := f.pop()
-		if cur.cost > f.cost[cur.id] {
-			continue // stale heap entry
+
+	for f.radix.size > 0 {
+		cur := f.radix.pop()
+		id := int(cur.id)
+		curCost := cur.cost
+		if curCost > cost[id] {
+			continue // stale entry
 		}
-		c, r := int(cur.id)%cols, int(cur.id)/cols
+		var c, r int
+		if pow2 {
+			c = id & colMask
+			r = id >> colShift
+		} else {
+			r = id / cols
+			c = id - r*cols
+		}
 		// A unit steps from the neighbor into this cell, so this cell's cost prices the step.
-		step := f.enter[cur.id]
+		step := enter[id]
+		cardNext := curCost + step
+		if c > 0 && c < maxC && r > 0 && r < maxR {
+			// Fast interior path: zero bounds checks and single enter[] check per cardinal.
+			uID := id - cols
+			okU := enter[uID] != unreach
+			if okU && cardNext < cost[uID] {
+				cost[uID] = cardNext
+				f.radix.push(fieldNode{id: int32(uID), cost: cardNext})
+			}
+			rID := id + 1
+			okR := enter[rID] != unreach
+			if okR && cardNext < cost[rID] {
+				cost[rID] = cardNext
+				f.radix.push(fieldNode{id: int32(rID), cost: cardNext})
+			}
+			dID := id + cols
+			okD := enter[dID] != unreach
+			if okD && cardNext < cost[dID] {
+				cost[dID] = cardNext
+				f.radix.push(fieldNode{id: int32(dID), cost: cardNext})
+			}
+			lID := id - 1
+			okL := enter[lID] != unreach
+			if okL && cardNext < cost[lID] {
+				cost[lID] = cardNext
+				f.radix.push(fieldNode{id: int32(lID), cost: cardNext})
+			}
+			if diag {
+				diagNext := curCost + sqrt2*step
+				if okU && okR {
+					nid := uID + 1
+					if enter[nid] != unreach && diagNext < cost[nid] {
+						cost[nid] = diagNext
+						f.radix.push(fieldNode{id: int32(nid), cost: diagNext})
+					}
+				}
+				if okD && okR {
+					nid := dID + 1
+					if enter[nid] != unreach && diagNext < cost[nid] {
+						cost[nid] = diagNext
+						f.radix.push(fieldNode{id: int32(nid), cost: diagNext})
+					}
+				}
+				if okD && okL {
+					nid := dID - 1
+					if enter[nid] != unreach && diagNext < cost[nid] {
+						cost[nid] = diagNext
+						f.radix.push(fieldNode{id: int32(nid), cost: diagNext})
+					}
+				}
+				if okU && okL {
+					nid := uID - 1
+					if enter[nid] != unreach && diagNext < cost[nid] {
+						cost[nid] = diagNext
+						f.radix.push(fieldNode{id: int32(nid), cost: diagNext})
+					}
+				}
+			}
+			continue
+		}
 		for i := range n {
 			st := fieldSteps[i]
 			nc, nr := c+st.dc, r+st.dr
 			if !f.canStep(c, r, st) {
 				continue
 			}
-			nid := int32(nr*cols + nc)
-			if next := cur.cost + st.dist*step; next < f.cost[nid] {
-				f.cost[nid] = next
-				f.push(fieldNode{id: nid, cost: next})
+			nid := nr*cols + nc
+			if next := curCost + st.dist*step; next < cost[nid] {
+				cost[nid] = next
+				f.radix.push(fieldNode{id: int32(nid), cost: next})
 			}
 		}
 	}
@@ -132,34 +272,142 @@ func (f *FlowField) canStep(c, r int, st fieldStep) bool {
 
 // buildDirections points every reachable non-goal cell at the neighbor its cheapest path steps into, as a unit vector in world space.
 func (f *FlowField) buildDirections(n int) {
-	cols := f.cols
-	for id, c := range f.cost {
-		if c == 0 || c == Unreachable {
-			continue
-		}
-		col, row := id%cols, id/cols
-		best := float32(math.Inf(1))
-		bestStep := -1
-		for i := range n {
-			st := fieldSteps[i]
-			if !f.canStep(col, row, st) {
+	cols, rows := f.cols, f.rows
+	cost := f.cost
+	enter := f.enter
+	vec := f.vec
+	unreach := Unreachable
+	const sqrt2 = float32(math.Sqrt2)
+	diag := n == 8
+	for row := range rows {
+		rowOff := row * cols
+		interiorRow := row > 0 && row+1 < rows
+		for col := range cols {
+			id := rowOff + col
+			c := cost[id]
+			if c == 0 || c == unreach {
 				continue
 			}
-			nid := (row+st.dr)*cols + col + st.dc
-			v := f.cost[nid]
-			if v == Unreachable || v >= c {
-				continue
+			best := unreach
+			bestStep := -1
+			if interiorRow && col > 0 && col+1 < cols {
+				uID := id - cols
+				uE := enter[uID]
+				okU := uE != unreach
+				if okU {
+					if v := cost[uID]; v < c {
+						if tv := v + uE; tv < best {
+							best, bestStep = tv, 0
+						}
+					}
+				}
+				rID := id + 1
+				rE := enter[rID]
+				okR := rE != unreach
+				if okR {
+					if v := cost[rID]; v < c {
+						if tv := v + rE; tv < best {
+							best, bestStep = tv, 1
+						}
+					}
+				}
+				dID := id + cols
+				dE := enter[dID]
+				okD := dE != unreach
+				if okD {
+					if v := cost[dID]; v < c {
+						if tv := v + dE; tv < best {
+							best, bestStep = tv, 2
+						}
+					}
+				}
+				lID := id - 1
+				lE := enter[lID]
+				okL := lE != unreach
+				if okL {
+					if v := cost[lID]; v < c {
+						if tv := v + lE; tv < best {
+							best, bestStep = tv, 3
+						}
+					}
+				}
+				if diag {
+					if okU && okR {
+						nid := uID + 1
+						if ne := enter[nid]; ne != unreach {
+							if v := cost[nid]; v < c {
+								if tv := v + sqrt2*ne; tv < best {
+									best, bestStep = tv, 4
+								}
+							}
+						}
+					}
+					if okD && okR {
+						nid := dID + 1
+						if ne := enter[nid]; ne != unreach {
+							if v := cost[nid]; v < c {
+								if tv := v + sqrt2*ne; tv < best {
+									best, bestStep = tv, 5
+								}
+							}
+						}
+					}
+					if okD && okL {
+						nid := dID - 1
+						if ne := enter[nid]; ne != unreach {
+							if v := cost[nid]; v < c {
+								if tv := v + sqrt2*ne; tv < best {
+									best, bestStep = tv, 6
+								}
+							}
+						}
+					}
+					if okU && okL {
+						nid := uID - 1
+						if ne := enter[nid]; ne != unreach {
+							if v := cost[nid]; v < c {
+								if tv := v + sqrt2*ne; tv < best {
+									best, bestStep = tv, 7
+								}
+							}
+						}
+					}
+				}
+			} else {
+				for i := range n {
+					st := fieldSteps[i]
+					if !f.canStep(col, row, st) {
+						continue
+					}
+					nid := (row+st.dr)*cols + col + st.dc
+					v := cost[nid]
+					if v == unreach || v >= c {
+						continue
+					}
+					if v += st.dist * enter[nid]; v < best {
+						best = v
+						bestStep = i
+					}
+				}
 			}
-			if v += st.dist * f.enter[nid]; v < best {
-				best = v
-				bestStep = i
+			if bestStep >= 0 {
+				vec[id] = fieldDirs[bestStep]
 			}
-		}
-		if bestStep >= 0 {
-			st := fieldSteps[bestStep]
-			f.vec[id] = math2d.Vec2{X: float32(st.dc), Y: float32(st.dr)}.Normalize()
 		}
 	}
+}
+
+const invSqrt2 = float32(1 / math.Sqrt2)
+
+var fieldDirs = [8]math2d.Vec2{
+	{X: 0, Y: -1},
+	{X: 1, Y: 0},
+	{X: 0, Y: 1},
+	{X: -1, Y: 0},
+	{X: invSqrt2, Y: -invSqrt2},
+	{X: invSqrt2, Y: invSqrt2},
+	{X: -invSqrt2, Y: invSqrt2},
+	{X: -invSqrt2, Y: -invSqrt2},
 }
 
 type fieldStep struct {
@@ -310,49 +558,4 @@ func (f *FlowField) Sample(p math2d.Vec2) (dir math2d.Vec2, ok bool) {
 		return f.vec[c.Row*f.cols+c.Col], true
 	}
 	return sum.Normalize(), true
-}
-
-func (f *FlowField) push(n fieldNode) {
-	f.open = append(f.open, n)
-	i := len(f.open) - 1
-	for i > 0 {
-		p := (i - 1) / 2
-		if !fieldLess(f.open[i], f.open[p]) {
-			break
-		}
-		f.open[i], f.open[p] = f.open[p], f.open[i]
-		i = p
-	}
-}
-
-func (f *FlowField) pop() fieldNode {
-	top := f.open[0]
-	last := len(f.open) - 1
-	f.open[0] = f.open[last]
-	f.open = f.open[:last]
-	i := 0
-	for {
-		l := 2*i + 1
-		if l >= last {
-			break
-		}
-		best := l
-		if r := l + 1; r < last && fieldLess(f.open[r], f.open[l]) {
-			best = r
-		}
-		if !fieldLess(f.open[best], f.open[i]) {
-			break
-		}
-		f.open[i], f.open[best] = f.open[best], f.open[i]
-		i = best
-	}
-	return top
-}
-
-// fieldLess orders the open set by cost, then by cell index, so equal-cost cells always settle in the same order.
-func fieldLess(a, b fieldNode) bool {
-	if a.cost != b.cost {
-		return a.cost < b.cost
-	}
-	return a.id < b.id
 }
