@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/game/pkg/gameui"
@@ -243,98 +244,218 @@ func Collect(root string, a *project.Assets) ([]Entry, error) {
 
 // Markdown writes entries as the credits file, sorted by asset: a table of each asset's author, license and source, a table of how many assets each license covers, linking each single SPDX identifier to its page in the SPDX license list, and each asset's notice word for word in a fenced block. The output depends only on entries, so the same credits always give the same bytes.
 func Markdown(entries []Entry) []byte {
-	entries = slices.Clone(entries)
-	slices.SortStableFunc(entries, func(a, b Entry) int { return strings.Compare(a.Asset, b.Asset) })
-	var b bytes.Buffer
-	b.WriteString("# Credits\n\n<!-- Generated from the credit section of each asset's import settings sidecar (*.import.yaml). DO NOT EDIT. -->\n\n")
+	const header = "# Credits\n\n<!-- Generated from the credit section of each asset's import settings sidecar (*.import.yaml). DO NOT EDIT. -->\n\n"
 	if len(entries) == 0 {
-		b.WriteString("The game uses no assets that need crediting.\n")
-		return b.Bytes()
+		out := make([]byte, 0, len(header)+48)
+		out = append(out, header...)
+		out = append(out, "The game uses no assets that need crediting.\n"...)
+		return out
 	}
-	b.WriteString("| Asset | Author | License | Source |\n| --- | --- | --- | --- |\n")
-	counts := map[string]int{}
+	// Avoid cloning entries when already sorted by Asset.
+	sorted := true
+	for i := 1; i < len(entries); i++ {
+		if entries[i-1].Asset > entries[i].Asset {
+			sorted = false
+			break
+		}
+	}
+	if !sorted {
+		entries = slices.Clone(entries)
+		slices.SortStableFunc(entries, func(a, b Entry) int { return strings.Compare(a.Asset, b.Asset) })
+	}
+
+	est := len(header) + 128 + len(entries)*96
+	for i := range entries {
+		if len(entries[i].Credit.Notice) > 0 {
+			est += len(entries[i].Credit.Notice) + len(entries[i].Asset) + 32
+		}
+	}
+	buf := make([]byte, 0, est)
+	buf = append(buf, header...)
+	buf = append(buf, "| Asset | Author | License | Source |\n| --- | --- | --- | --- |\n"...)
+	counts := make(map[string]int, 16)
 	var licenses []string
-	for _, e := range entries {
-		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", codeSpan(e.Asset, true), escape(e.Credit.Author), escape(e.Credit.License), source(e.Credit.Source))
+	editedCount := 0
+	for i := range entries {
+		e := &entries[i]
+		buf = append(buf, "| "...)
+		buf = appendCodeSpan(buf, e.Asset, true)
+		buf = append(buf, " | "...)
+		buf = appendEscaped(buf, e.Credit.Author)
+		buf = append(buf, " | "...)
+		buf = appendEscaped(buf, e.Credit.License)
+		buf = append(buf, " | "...)
+		buf = appendSource(buf, e.Credit.Source)
+		buf = append(buf, " |\n"...)
 		if counts[e.Credit.License] == 0 {
 			licenses = append(licenses, e.Credit.License)
 		}
 		counts[e.Credit.License]++
-	}
-	slices.Sort(licenses)
-	b.WriteString("\n## Licenses\n\n| License | Assets |\n| --- | --- |\n")
-	for _, l := range licenses {
-		fmt.Fprintf(&b, "| %s | %d |\n", licenseLink(l), counts[l])
-	}
-	var edited []string
-	for _, e := range entries {
 		if e.EditedAfterGeneration {
-			edited = append(edited, e.Asset)
+			editedCount++
 		}
 	}
-	if len(edited) > 0 {
-		slices.Sort(edited)
-		b.WriteString("\n## Generated asset integrity\n\n")
-		b.WriteString("The following generated assets differ from the SHA-256 recorded when they were picked:\n\n")
-		for _, asset := range edited {
-			fmt.Fprintf(&b, "- %s — edited after generation\n", codeSpan(asset, false))
+	slices.Sort(licenses)
+	buf = append(buf, "\n## Licenses\n\n| License | Assets |\n| --- | --- |\n"...)
+	for _, l := range licenses {
+		buf = append(buf, "| "...)
+		buf = appendLicenseLink(buf, l)
+		buf = append(buf, " | "...)
+		buf = strconv.AppendInt(buf, int64(counts[l]), 10)
+		buf = append(buf, " |\n"...)
+	}
+	if editedCount > 0 {
+		buf = append(buf, "\n## Generated asset integrity\n\n"...)
+		buf = append(buf, "The following generated assets differ from the SHA-256 recorded when they were picked:\n\n"...)
+		// entries is already sorted by Asset.
+		for i := range entries {
+			if !entries[i].EditedAfterGeneration {
+				continue
+			}
+			buf = append(buf, "- "...)
+			buf = appendCodeSpan(buf, entries[i].Asset, false)
+			buf = append(buf, " — edited after generation\n"...)
 		}
 	}
 	first := true
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		if e.Credit.Notice == "" {
 			continue
 		}
 		if first {
-			b.WriteString("\n## Notices\n")
+			buf = append(buf, "\n## Notices\n"...)
 			first = false
 		}
-		fence := strings.Repeat("`", max(3, longestRun(e.Credit.Notice, '`')+1))
-		fmt.Fprintf(&b, "\n### %s\n\n%stext\n%s\n%s\n", codeSpan(e.Asset, false), fence, e.Credit.Notice, fence)
+		fenceLen := max(3, longestRun(e.Credit.Notice, '`')+1)
+		buf = append(buf, "\n### "...)
+		buf = appendCodeSpan(buf, e.Asset, false)
+		buf = append(buf, "\n\n"...)
+		for range fenceLen {
+			buf = append(buf, '`')
+		}
+		buf = append(buf, "text\n"...)
+		buf = append(buf, e.Credit.Notice...)
+		buf = append(buf, '\n')
+		for range fenceLen {
+			buf = append(buf, '`')
+		}
+		buf = append(buf, '\n')
 	}
-	return b.Bytes()
+	return buf
 }
 
-// licenseLink returns the license expression l as table text, linked to its page in the SPDX license list when it is one listed identifier rather than an expression or a LicenseRef.
+// mdEscapeTable is an ASCII lookup table for the punctuation characters
+// escaped by appendEscaped: \ ` * _ [ ] < > | ~ & # !
+var mdEscapeTable = [128]bool{
+	'\\': true,
+	'`':  true,
+	'*':  true,
+	'_':  true,
+	'[':  true,
+	']':  true,
+	'<':  true,
+	'>':  true,
+	'|':  true,
+	'~':  true,
+	'&':  true,
+	'#':  true,
+	'!':  true,
+}
+
 func licenseLink(l string) string {
+	return string(appendLicenseLink(make([]byte, 0, len(l)+40), l))
+}
+
+func escape(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 128 && mdEscapeTable[s[i]] {
+			return string(appendEscaped(make([]byte, 0, len(s)+8), s))
+		}
+	}
+	return s
+}
+
+func codeSpan(s string, inTable bool) string {
+	return string(appendCodeSpan(make([]byte, 0, len(s)+4), s, inTable))
+}
+
+func appendLicenseLink(dst []byte, l string) []byte {
 	id := strings.TrimSuffix(l, "+")
 	if strings.ContainsAny(id, " ():+") || strings.HasPrefix(id, "LicenseRef-") {
-		return escape(l)
+		return appendEscaped(dst, l)
 	}
-	return "[" + escape(l) + "](https://spdx.org/licenses/" + id + ".html)"
+	dst = append(dst, '[')
+	dst = appendEscaped(dst, l)
+	dst = append(dst, "](https://spdx.org/licenses/"...)
+	dst = append(dst, id...)
+	dst = append(dst, ".html)"...)
+	return dst
 }
 
-// source returns a credit's source as table text: an autolink for a URL, its pipes percent-encoded since a table cell ends at one even inside an autolink, else the text escaped.
-func source(s string) string {
+func appendSource(dst []byte, s string) []byte {
 	if (strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")) && !strings.ContainsAny(s, " <>") {
-		return "<" + strings.ReplaceAll(s, "|", "%7C") + ">"
-	}
-	return escape(s)
-}
-
-// escape backslash-escapes the ASCII punctuation that Markdown or a table cell would read as markup, so the text shows as written.
-func escape(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if strings.ContainsRune("\\`*_[]<>|~&#!", r) {
-			b.WriteByte('\\')
+		dst = append(dst, '<')
+		if strings.IndexByte(s, '|') < 0 {
+			dst = append(dst, s...)
+		} else {
+			start := 0
+			for i := 0; i < len(s); i++ {
+				if s[i] == '|' {
+					dst = append(dst, s[start:i]...)
+					dst = append(dst, "%7C"...)
+					start = i + 1
+				}
+			}
+			dst = append(dst, s[start:]...)
 		}
-		b.WriteRune(r)
+		return append(dst, '>')
 	}
-	return b.String()
+	return appendEscaped(dst, s)
 }
 
-// codeSpan returns s as a Markdown code span, delimited by more backticks than any run in it and, when inTable, with its pipes escaped, since a table cell ends at an unescaped pipe even in a code span, while elsewhere the backslash would show.
-func codeSpan(s string, inTable bool) string {
-	ticks := strings.Repeat("`", longestRun(s, '`')+1)
-	pad := ""
-	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
-		pad = " "
+func appendEscaped(dst []byte, s string) []byte {
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 128 && mdEscapeTable[c] {
+			dst = append(dst, s[start:i]...)
+			dst = append(dst, '\\', c)
+			start = i + 1
+		}
 	}
-	if inTable {
-		s = strings.ReplaceAll(s, "|", `\|`)
+	return append(dst, s[start:]...)
+}
+
+func appendCodeSpan(dst []byte, s string, inTable bool) []byte {
+	ticks := longestRun(s, '`') + 1
+	pad := len(s) > 0 && (s[0] == '`' || s[len(s)-1] == '`')
+	for range ticks {
+		dst = append(dst, '`')
 	}
-	return ticks + pad + s + pad + ticks
+	if pad {
+		dst = append(dst, ' ')
+	}
+	if inTable && strings.IndexByte(s, '|') >= 0 {
+		start := 0
+		for i := 0; i < len(s); i++ {
+			if s[i] == '|' {
+				dst = append(dst, s[start:i]...)
+				dst = append(dst, '\\', '|')
+				start = i + 1
+			}
+		}
+		dst = append(dst, s[start:]...)
+	} else {
+		dst = append(dst, s...)
+	}
+	if pad {
+		dst = append(dst, ' ')
+	}
+	for range ticks {
+		dst = append(dst, '`')
+	}
+	return dst
 }
 
 // longestRun returns the length of the longest run of c in s.

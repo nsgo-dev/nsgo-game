@@ -114,24 +114,30 @@ func Encode(doc *Doc) ([]byte, error) {
 
 // Validate checks doc against the version 1 schema: a supported version, at least one room, unique non-empty IDs, finite coordinates, positive sizes that survive float32 rounding at the room's position, areas whose combined bounds fit in float32, links to other existing rooms with no pair listed twice, no overlapping rooms within an area, and fixed markers inside existing rooms.
 func Validate(doc *Doc) error {
+	_, err := validateWithIndex(doc)
+	return err
+}
+
+func validateWithIndex(doc *Doc) (map[string]int, error) {
 	if doc == nil {
-		return loaderr.Errorf("", fixWorldMap, "worldmap: nil map document")
+		return nil, loaderr.Errorf("", fixWorldMap, "worldmap: nil map document")
 	}
 	if doc.Version != Version {
-		return loaderr.Errorf("version", fmt.Sprintf("set version to %d", Version), "worldmap: unsupported version %d (want %d)", doc.Version, Version)
+		return nil, loaderr.Errorf("version", fmt.Sprintf("set version to %d", Version), "worldmap: unsupported version %d (want %d)", doc.Version, Version)
 	}
 	if len(doc.Rooms) == 0 {
-		return loaderr.Errorf("rooms", "add at least one room under rooms", "worldmap: map has no rooms")
+		return nil, loaderr.Errorf("rooms", "add at least one room under rooms", "worldmap: map has no rooms")
 	}
 	index := make(map[string]int, len(doc.Rooms))
+	totalLinks := 0
 	for i := range doc.Rooms {
 		r := &doc.Rooms[i]
-		rPath := loaderr.Path("rooms", i)
+		totalLinks += len(r.Links)
 		if err := validateID("room", r.ID); err != nil {
-			return loaderr.Errorf(loaderr.Join(rPath, "id"), "give the room a non-empty id without leading or trailing spaces", "%v", err)
+			return nil, loaderr.Errorf(loaderr.Join(loaderr.Path("rooms", i), "id"), "give the room a non-empty id without leading or trailing spaces", "%v", err)
 		}
 		if _, dup := index[r.ID]; dup {
-			return loaderr.Errorf(loaderr.Join(rPath, "id"), "give each room a unique id", "worldmap: duplicate room ID %q", r.ID)
+			return nil, loaderr.Errorf(loaderr.Join(loaderr.Path("rooms", i), "id"), "give each room a unique id", "worldmap: duplicate room ID %q", r.ID)
 		}
 		index[r.ID] = i
 		if !finite(r.X) || !finite(r.Y) || !finite(r.Width) || !finite(r.Height) {
@@ -146,71 +152,77 @@ func Validate(doc *Doc) error {
 			default:
 				field = "height"
 			}
-			return loaderr.Errorf(loaderr.Join(rPath, field), fmt.Sprintf("set %s to a finite number", field), "worldmap: room %q has a non-finite position or size", r.ID)
+			return nil, loaderr.Errorf(loaderr.Join(loaderr.Path("rooms", i), field), fmt.Sprintf("set %s to a finite number", field), "worldmap: room %q has a non-finite position or size", r.ID)
 		}
 		if r.Width <= 0 || r.Height <= 0 {
 			field := "width"
 			if r.Width > 0 {
 				field = "height"
 			}
-			return loaderr.Errorf(loaderr.Join(rPath, field), "set width and height to positive numbers", "worldmap: room %q needs a positive width and height", r.ID)
+			return nil, loaderr.Errorf(loaderr.Join(loaderr.Path("rooms", i), field), "set width and height to positive numbers", "worldmap: room %q needs a positive width and height", r.ID)
 		}
 		right, bottom := float32(r.X+r.Width), float32(r.Y+r.Height)
 		if !finite(right) || !finite(bottom) {
-			return loaderr.Errorf(rPath, "keep x + width and y + height within float32 range", "worldmap: room %q extends past the float32 range", r.ID)
+			return nil, loaderr.Errorf(loaderr.Path("rooms", i), "keep x + width and y + height within float32 range", "worldmap: room %q extends past the float32 range", r.ID)
 		}
 		// A size far below the position's float32 precision rounds away, leaving a room no point is inside.
 		if right <= r.X || bottom <= r.Y {
-			return loaderr.Errorf(rPath, "increase width/height or move the room closer to the origin", "worldmap: room %q is too small for float32 precision at its position", r.ID)
+			return nil, loaderr.Errorf(loaderr.Path("rooms", i), "increase width/height or move the room closer to the origin", "worldmap: room %q is too small for float32 precision at its position", r.ID)
 		}
 	}
 	if err := checkAreaSpans(doc.Rooms); err != nil {
-		return err
+		return nil, err
 	}
-	type pair struct{ a, b string }
-	links := make(map[pair]struct{})
+	links := make(map[uint64]struct{}, totalLinks)
 	for i := range doc.Rooms {
 		r := &doc.Rooms[i]
 		for li, to := range r.Links {
-			lPath := loaderr.Path("rooms", i, "links", li)
 			if to == r.ID {
-				return loaderr.Errorf(lPath, "remove the self-link from links", "worldmap: room %q links to itself", r.ID)
+				return nil, loaderr.Errorf(loaderr.Path("rooms", i, "links", li), "remove the self-link from links", "worldmap: room %q links to itself", r.ID)
 			}
-			if _, ok := index[to]; !ok {
-				return loaderr.Errorf(lPath, "name a room id declared under rooms", "worldmap: room %q links to unknown room %q", r.ID, to)
+			j, ok := index[to]
+			if !ok {
+				return nil, loaderr.Errorf(loaderr.Path("rooms", i, "links", li), "name a room id declared under rooms", "worldmap: room %q links to unknown room %q", r.ID, to)
 			}
-			p := pair{r.ID, to}
-			if p.b < p.a {
-				p.a, p.b = p.b, p.a
+			a, b := i, j
+			if b < a {
+				a, b = b, a
 			}
-			if _, dup := links[p]; dup {
-				return loaderr.Errorf(lPath, "list each undirected room link only once", "worldmap: link between rooms %q and %q is listed twice", p.a, p.b)
+			key := (uint64(uint32(a)) << 32) | uint64(uint32(b))
+			if _, dup := links[key]; dup {
+				pA, pB := r.ID, to
+				if pB < pA {
+					pA, pB = pB, pA
+				}
+				return nil, loaderr.Errorf(loaderr.Path("rooms", i, "links", li), "list each undirected room link only once", "worldmap: link between rooms %q and %q is listed twice", pA, pB)
 			}
-			links[p] = struct{}{}
+			links[key] = struct{}{}
 		}
 	}
 	if err := checkOverlaps(doc.Rooms); err != nil {
-		return err
+		return nil, err
 	}
-	ids := make(map[string]struct{}, len(doc.Markers))
-	for i := range doc.Markers {
-		mk := &doc.Markers[i]
-		mPath := loaderr.Path("markers", i)
-		if _, dup := ids[mk.ID]; dup {
-			return loaderr.Errorf(loaderr.Join(mPath, "id"), "give each marker a unique id", "worldmap: duplicate marker ID %q", mk.ID)
-		}
-		if err := validateMarkerAt(mPath, mk, func(id string) (*RoomDoc, bool) {
-			ri, ok := index[id]
-			if !ok {
-				return nil, false
+	if len(doc.Markers) > 0 {
+		ids := make(map[string]struct{}, len(doc.Markers))
+		for i := range doc.Markers {
+			mk := &doc.Markers[i]
+			if _, dup := ids[mk.ID]; dup {
+				return nil, loaderr.Errorf(loaderr.Join(loaderr.Path("markers", i), "id"), "give each marker a unique id", "worldmap: duplicate marker ID %q", mk.ID)
 			}
-			return &doc.Rooms[ri], true
-		}); err != nil {
-			return err
+			mPath := loaderr.Path("markers", i)
+			if err := validateMarkerAt(mPath, mk, func(id string) (*RoomDoc, bool) {
+				ri, ok := index[id]
+				if !ok {
+					return nil, false
+				}
+				return &doc.Rooms[ri], true
+			}); err != nil {
+				return nil, err
+			}
+			ids[mk.ID] = struct{}{}
 		}
-		ids[mk.ID] = struct{}{}
 	}
-	return nil
+	return index, nil
 }
 
 // checkAreaSpans refuses an area whose rooms together span more than float32 can hold, which would leave the area's bounds infinite and its world map undrawable.

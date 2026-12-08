@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strconv"
 	"unicode"
 	"unicode/utf8"
 
@@ -489,9 +490,94 @@ func EncodeProgress(p *Progress) ([]byte, error) {
 	if err := ValidateProgress(p); err != nil {
 		return nil, err
 	}
-	sorted := Progress{Version: p.Version, Achievements: slices.Clone(p.Achievements)}
-	sortRecords(sorted.Achievements)
-	return encode(&sorted)
+	sorted := p.Achievements
+	isSorted := true
+	for i := 1; i < len(sorted); i++ {
+		if sorted[i-1].ID > sorted[i].ID {
+			isSorted = false
+			break
+		}
+	}
+	if !isSorted {
+		sorted = slices.Clone(p.Achievements)
+		sortRecords(sorted)
+	}
+	if out, ok := tryEncodeProgressFast(p.Version, sorted); ok {
+		return out, nil
+	}
+	doc := Progress{Version: p.Version, Achievements: sorted}
+	return encode(&doc)
+}
+
+func isSafeYAMLPlainID(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z')) {
+		return false
+	}
+	switch s {
+	case "y", "Y", "n", "N",
+		"yes", "Yes", "YES", "no", "No", "NO",
+		"true", "True", "TRUE", "false", "False", "FALSE",
+		"on", "On", "ON", "off", "Off", "OFF",
+		"null", "Null", "NULL":
+		return false
+	}
+	return true
+}
+
+// knownServicesSorted matches the exact alphabetical order yaml.v3 writes map[Service]int keys.
+var knownServicesSorted = [5]Service{
+	Epic,
+	GameCenter,
+	Newgrounds,
+	PlayGames,
+	Steam,
+}
+
+func tryEncodeProgressFast(version int, records []Record) ([]byte, bool) {
+	est := 32 + len(records)*48
+	for i := range records {
+		if !isSafeYAMLPlainID(records[i].ID) {
+			return nil, false
+		}
+		if len(records[i].Reported) > 0 {
+			est += 16 + len(records[i].Reported)*20
+		}
+	}
+	buf := make([]byte, 0, est)
+	buf = append(buf, "version: "...)
+	buf = strconv.AppendInt(buf, int64(version), 10)
+	buf = append(buf, '\n')
+	if len(records) > 0 {
+		buf = append(buf, "achievements:\n"...)
+		for i := range records {
+			r := &records[i]
+			buf = append(buf, "  - id: "...)
+			buf = append(buf, r.ID...)
+			buf = append(buf, '\n')
+			if r.Steps != 0 {
+				buf = append(buf, "    steps: "...)
+				buf = strconv.AppendInt(buf, int64(r.Steps), 10)
+				buf = append(buf, '\n')
+			}
+			if len(r.Reported) > 0 {
+				buf = append(buf, "    reported:\n"...)
+				for _, svc := range knownServicesSorted {
+					if v, ok := r.Reported[svc]; ok {
+						buf = append(buf, "      "...)
+						buf = append(buf, string(svc)...)
+						buf = append(buf, ": "...)
+						buf = strconv.AppendInt(buf, int64(v), 10)
+						buf = append(buf, '\n')
+					}
+				}
+			}
+		}
+	}
+	return buf, true
 }
 
 // ValidateProgress checks that p follows the version 1 schema: known version, valid unique IDs, non-negative steps, and acknowledged steps for known services between 0 and the record's steps.
@@ -503,31 +589,44 @@ func ValidateProgress(p *Progress) error {
 		return loaderr.Errorf("version", fmt.Sprintf("set version: %d at the top of the progress document", ProgressVersion), "achievements: unsupported progress version %d (want %d)", p.Version, ProgressVersion)
 	}
 	ids := make(map[string]struct{}, len(p.Achievements))
-	for i, r := range p.Achievements {
-		rPath := fmt.Sprintf("achievements[%d]", i)
+	for i := range p.Achievements {
+		r := &p.Achievements[i]
 		if err := validateID(r.ID); err != nil {
+			rPath := fmt.Sprintf("achievements[%d]", i)
 			return loaderr.Errorf(rPath+".id", "set id to 1..128 ASCII letters, digits, '.', '_' or '-'", "achievements: progress record %d: %w", i, err)
 		}
 		if _, dup := ids[r.ID]; dup {
+			rPath := fmt.Sprintf("achievements[%d]", i)
 			return loaderr.Errorf(rPath+".id", "merge duplicate progress records so each achievement id appears once", "achievements: progress for %q is recorded more than once", r.ID)
 		}
 		ids[r.ID] = struct{}{}
 		if r.Steps < 0 || r.Steps > MaxSteps {
+			rPath := fmt.Sprintf("achievements[%d]", i)
 			return loaderr.Errorf(rPath+".steps", fmt.Sprintf("set steps to an integer between 0 and %d", MaxSteps), "achievements: progress for %q: steps %d must be between 0 and %d", r.ID, r.Steps, MaxSteps)
 		}
 		if len(r.Reported) > 0 {
-			svcs := make([]Service, 0, len(r.Reported))
-			for s := range r.Reported {
-				svcs = append(svcs, s)
-			}
-			slices.Sort(svcs)
-			for _, s := range svcs {
-				n := r.Reported[s]
-				if !s.Valid() {
-					return loaderr.Errorf(rPath+".reported."+string(s), "use gameCenter, playGames, steam, newgrounds or epic as keys under reported", "achievements: progress for %q: unknown service %q", r.ID, s)
+			bad := false
+			for s, n := range r.Reported {
+				if !s.Valid() || n < 0 || n > r.Steps {
+					bad = true
+					break
 				}
-				if n < 0 || n > r.Steps {
-					return loaderr.Errorf(rPath+".reported."+string(s), fmt.Sprintf("set reported.%s to an integer in [0, %d]", s, r.Steps), "achievements: progress for %q: %s acknowledged %d steps, want 0 to %d", r.ID, s, n, r.Steps)
+			}
+			if bad {
+				rPath := fmt.Sprintf("achievements[%d]", i)
+				svcs := make([]Service, 0, len(r.Reported))
+				for s := range r.Reported {
+					svcs = append(svcs, s)
+				}
+				slices.Sort(svcs)
+				for _, s := range svcs {
+					n := r.Reported[s]
+					if !s.Valid() {
+						return loaderr.Errorf(rPath+".reported."+string(s), "use gameCenter, playGames, steam, newgrounds or epic as keys under reported", "achievements: progress for %q: unknown service %q", r.ID, s)
+					}
+					if n < 0 || n > r.Steps {
+						return loaderr.Errorf(rPath+".reported."+string(s), fmt.Sprintf("set reported.%s to an integer in [0, %d]", s, r.Steps), "achievements: progress for %q: %s acknowledged %d steps, want 0 to %d", r.ID, s, n, r.Steps)
+					}
 				}
 			}
 		}

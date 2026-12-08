@@ -69,12 +69,13 @@ type Map struct {
 	index    map[string]int
 	areas    map[string]math2d.Rect
 	links    [][2]int // undirected links as room index pairs, a < b, in definition order
-	fixed    []Marker // sorted by ID
-	fixedIDs map[string]struct{}
-	status   []Discovery
-	current  int      // -1 when the player is in no known room
-	pins     []Marker // sorted by ID
-	pinIDs   map[string]struct{}
+	fixed       []Marker // sorted by ID
+	fixedIDs    map[string]struct{}
+	status      []Discovery
+	current     int      // -1 when the player is in no known room
+	pins        []Marker // sorted by ID
+	pinIDs      map[string]struct{}
+	sortedRooms []int // lazily populated room indices sorted by ID
 }
 
 // Load parses a YAML map definition and builds a Map from it.
@@ -88,47 +89,71 @@ func Load(data []byte) (*Map, error) {
 
 // New validates doc and builds a Map with nothing discovered. The Map keeps its own copy of the definition, so later changes to doc do not affect it.
 func New(doc *Doc) (*Map, error) {
-	if err := Validate(doc); err != nil {
+	index, err := validateWithIndex(doc)
+	if err != nil {
 		return nil, err
 	}
 	m := &Map{
 		rooms:    make([]Room, len(doc.Rooms)),
-		index:    make(map[string]int, len(doc.Rooms)),
+		index:    index,
 		areas:    make(map[string]math2d.Rect),
 		fixedIDs: make(map[string]struct{}, len(doc.Markers)),
 		status:   make([]Discovery, len(doc.Rooms)),
 		current:  -1,
 		pinIDs:   make(map[string]struct{}),
 	}
-	for i, r := range doc.Rooms {
+	deg := make([]int, len(doc.Rooms))
+	totalLinks := 0
+	for i := range doc.Rooms {
+		r := &doc.Rooms[i]
 		b := math2d.Rect{X: r.X, Y: r.Y, W: r.Width, H: r.Height}
 		m.rooms[i] = Room{ID: r.ID, Name: r.Name, Area: r.Area, Bounds: b}
-		m.index[r.ID] = i
 		if ab, ok := m.areas[r.Area]; ok {
 			m.areas[r.Area] = ab.Union(b)
 		} else {
 			m.areas[r.Area] = b
 		}
-	}
-	for i, r := range doc.Rooms {
+		deg[i] += len(r.Links)
+		totalLinks += len(r.Links)
 		for _, to := range r.Links {
-			j := m.index[to]
-			m.rooms[i].Links = append(m.rooms[i].Links, to)
-			m.rooms[j].Links = append(m.rooms[j].Links, r.ID)
-			a, b := i, j
-			if b < a {
-				a, b = b, a
-			}
-			m.links = append(m.links, [2]int{a, b})
+			deg[index[to]]++
 		}
 	}
-	for i := range m.rooms {
-		slices.Sort(m.rooms[i].Links)
+	if totalLinks > 0 {
+		linkSlab := make([]string, totalLinks*2)
+		off := 0
+		for i, d := range deg {
+			if d > 0 {
+				m.rooms[i].Links = linkSlab[off : off : off+d]
+				off += d
+			}
+		}
+		m.links = make([][2]int, 0, totalLinks)
+		for i := range doc.Rooms {
+			r := &doc.Rooms[i]
+			for _, to := range r.Links {
+				j := index[to]
+				m.rooms[i].Links = append(m.rooms[i].Links, to)
+				m.rooms[j].Links = append(m.rooms[j].Links, r.ID)
+				a, b := i, j
+				if b < a {
+					a, b = b, a
+				}
+				m.links = append(m.links, [2]int{a, b})
+			}
+		}
+		for i := range m.rooms {
+			if len(m.rooms[i].Links) > 1 {
+				slices.Sort(m.rooms[i].Links)
+			}
+		}
 	}
-	m.fixed = slices.Clone(doc.Markers)
-	sortMarkers(m.fixed)
-	for _, mk := range m.fixed {
-		m.fixedIDs[mk.ID] = struct{}{}
+	if len(doc.Markers) > 0 {
+		m.fixed = slices.Clone(doc.Markers)
+		sortMarkers(m.fixed)
+		for _, mk := range m.fixed {
+			m.fixedIDs[mk.ID] = struct{}{}
+		}
 	}
 	return m, nil
 }
@@ -287,14 +312,36 @@ func (m *Map) Visited() []string { return m.withStatus(Visited) }
 // Revealed returns the IDs of the rooms that are revealed but not visited, sorted.
 func (m *Map) Revealed() []string { return m.withStatus(Revealed) }
 
+func (m *Map) sortedOrder() []int {
+	if m.sortedRooms == nil && len(m.rooms) > 0 {
+		order := make([]int, len(m.rooms))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortFunc(order, func(a, b int) int {
+			return strings.Compare(m.rooms[a].ID, m.rooms[b].ID)
+		})
+		m.sortedRooms = order
+	}
+	return m.sortedRooms
+}
+
 func (m *Map) withStatus(s Discovery) []string {
-	out := []string{}
-	for i, st := range m.status {
+	n := 0
+	for _, st := range m.status {
 		if st == s {
+			n++
+		}
+	}
+	if n == 0 {
+		return []string{}
+	}
+	out := make([]string, 0, n)
+	for _, i := range m.sortedOrder() {
+		if m.status[i] == s {
 			out = append(out, m.rooms[i].ID)
 		}
 	}
-	slices.Sort(out)
 	return out
 }
 
@@ -436,15 +483,40 @@ func (s *State) UnmarshalYAML(n *yaml.Node) error {
 
 // State returns what the map has discovered and the player's markers.
 func (m *Map) State() State {
+	nVis, nRev := 0, 0
+	for _, st := range m.status {
+		switch st {
+		case Visited:
+			nVis++
+		case Revealed:
+			nRev++
+		}
+	}
+	visited := []string{}
+	var revealed []string
+	if nVis > 0 {
+		visited = make([]string, 0, nVis)
+	}
+	if nRev > 0 {
+		revealed = make([]string, 0, nRev)
+	}
+	if nVis > 0 || nRev > 0 {
+		for _, i := range m.sortedOrder() {
+			switch m.status[i] {
+			case Visited:
+				visited = append(visited, m.rooms[i].ID)
+			case Revealed:
+				revealed = append(revealed, m.rooms[i].ID)
+			}
+		}
+	}
 	s := State{
-		Version: StateVersion,
-		Visited: m.Visited(),
+		Version:  StateVersion,
+		Visited:  visited,
+		Revealed: revealed,
 	}
 	if id, ok := m.Current(); ok {
 		s.Current = id
-	}
-	if r := m.Revealed(); len(r) > 0 {
-		s.Revealed = r
 	}
 	if len(m.pins) > 0 {
 		s.Markers = slices.Clone(m.pins)
@@ -477,19 +549,27 @@ func (m *Map) Restore(s State) error {
 		}
 		current = i
 	}
-	pinIDs := make(map[string]struct{}, len(s.Markers))
-	for _, mk := range s.Markers {
-		if err := m.checkPin(mk, pinIDs); err != nil {
-			return fmt.Errorf("%w: %w", ErrInvalidState, err)
+	var pinIDs map[string]struct{}
+	var pins []Marker
+	if len(s.Markers) > 0 {
+		pinIDs = make(map[string]struct{}, len(s.Markers))
+		for _, mk := range s.Markers {
+			if err := m.checkPin(mk, pinIDs); err != nil {
+				return fmt.Errorf("%w: %w", ErrInvalidState, err)
+			}
+			pinIDs[mk.ID] = struct{}{}
 		}
-		pinIDs[mk.ID] = struct{}{}
+		pins = slices.Clone(s.Markers)
+		sortMarkers(pins)
 	}
-	pins := slices.Clone(s.Markers)
-	sortMarkers(pins)
 	m.status = status
 	m.current = current
 	m.pins = pins
-	m.pinIDs = pinIDs
+	if pinIDs != nil {
+		m.pinIDs = pinIDs
+	} else {
+		clear(m.pinIDs)
+	}
 	return nil
 }
 

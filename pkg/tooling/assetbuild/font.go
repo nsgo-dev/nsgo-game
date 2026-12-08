@@ -3,6 +3,7 @@ package assetbuild
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -13,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -351,11 +353,28 @@ func bakeFont(data []byte, name string, runes []rune, s fontSettings) (*bakedFon
 		g := fontGlyph{r: r, index: gi, xoffset: dr.Min.X, yoffset: dr.Min.Y, xadvance: adv.Round()}
 		if !dr.Empty() {
 			// The mask is valid only until the next Glyph call, so copy it now, as white ink with the mask as alpha.
-			img := image.NewNRGBA(image.Rect(0, 0, dr.Dx(), dr.Dy()))
-			for y := range dr.Dy() {
-				for x := range dr.Dx() {
-					_, _, _, a := mask.At(maskp.X+x, maskp.Y+y).RGBA()
-					img.SetNRGBA(x, y, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: uint8(a >> 8)})
+			w, h := dr.Dx(), dr.Dy()
+			img := image.NewNRGBA(image.Rect(0, 0, w, h))
+			if alpha, ok := mask.(*image.Alpha); ok {
+				for y := range h {
+					srcOff := alpha.PixOffset(maskp.X, maskp.Y+y)
+					dstOff := y * img.Stride
+					srcRow := alpha.Pix[srcOff : srcOff+w]
+					dstRow := img.Pix[dstOff : dstOff+w*4]
+					for x, a := range srcRow {
+						p := x * 4
+						dstRow[p] = 0xff
+						dstRow[p+1] = 0xff
+						dstRow[p+2] = 0xff
+						dstRow[p+3] = a
+					}
+				}
+			} else {
+				for y := range h {
+					for x := range w {
+						_, _, _, a := mask.At(maskp.X+x, maskp.Y+y).RGBA()
+						img.SetNRGBA(x, y, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: uint8(a >> 8)})
+					}
 				}
 			}
 			g.img = img
@@ -453,30 +472,59 @@ func bakeFont(data []byte, name string, runes []rune, s fontSettings) (*bakedFon
 		amount        int
 	}
 	var kernings []kerning
-	// opentype's Face.Kern scales by the font's units per em rather than the face's size (golang.org/x/image v0.48.0 font/opentype/opentype.go:145), so the font is asked directly, at the baked size, with each glyph's index looked up once; every ordered pair is still asked, so a chars list of n characters costs n*n lookups (BenchmarkBakeFontKerning).
+	// opentype's Face.Kern scales by the font's units per em rather than the face's size (golang.org/x/image v0.48.0 font/opentype/opentype.go:145), so the font is asked directly, at the baked size, with each glyph's index looked up once.
+	// Fast path: inspect the raw OpenType 'kern' table so we only query f.Kern for pairs that exist in the table (O(K) instead of O(N^2)), falling back to the full N*N loop when the font uses a non-format-0 kern subtable.
 	ppem := fixed.I(s.Size)
-	for _, a := range glyphs {
-		for _, c := range glyphs {
-			if a.index == 0 || c.index == 0 {
-				continue // a presentation form drawn from several glyphs
+	if fastPairs, handled := extractFormat0KernPairs(data, glyphs); handled {
+		if len(fastPairs) > 0 {
+			kernings = make([]kerning, 0, len(fastPairs))
+			for _, p := range fastPairs {
+				k, err := f.Kern(&buf, p.leftIdx, p.rightIdx, ppem, font.HintingFull)
+				if errors.Is(err, sfnt.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return nil, fmt.Errorf("kerning of %q and %q: %w", p.first, p.second, err)
+				}
+				if k := k.Round(); k != 0 {
+					kernings = append(kernings, kerning{p.first, p.second, k})
+				}
 			}
-			k, err := f.Kern(&buf, a.index, c.index, ppem, font.HintingFull)
-			if errors.Is(err, sfnt.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return nil, fmt.Errorf("kerning of %q and %q: %w", a.r, c.r, err)
-			}
-			if k := k.Round(); k != 0 {
-				kernings = append(kernings, kerning{a.r, c.r, k})
+		}
+	} else {
+		for _, a := range glyphs {
+			for _, c := range glyphs {
+				if a.index == 0 || c.index == 0 {
+					continue // a presentation form drawn from several glyphs
+				}
+				k, err := f.Kern(&buf, a.index, c.index, ppem, font.HintingFull)
+				if errors.Is(err, sfnt.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return nil, fmt.Errorf("kerning of %q and %q: %w", a.r, c.r, err)
+				}
+				if k := k.Round(); k != 0 {
+					kernings = append(kernings, kerning{a.r, c.r, k})
+				}
 			}
 		}
 	}
 	if len(kernings) > 0 {
-		fmt.Fprintf(&out, "kernings count=%d\n", len(kernings))
+		kbuf := make([]byte, 0, 32+len(kernings)*40)
+		kbuf = append(kbuf, "kernings count="...)
+		kbuf = strconv.AppendInt(kbuf, int64(len(kernings)), 10)
+		kbuf = append(kbuf, '\n')
 		for _, k := range kernings {
-			fmt.Fprintf(&out, "kerning first=%d second=%d amount=%d\n", k.first, k.second, k.amount)
+			kbuf = append(kbuf, "kerning first="...)
+			kbuf = strconv.AppendInt(kbuf, int64(k.first), 10)
+			kbuf = append(kbuf, " second="...)
+			kbuf = strconv.AppendInt(kbuf, int64(k.second), 10)
+			kbuf = append(kbuf, " amount="...)
+			kbuf = strconv.AppendInt(kbuf, int64(k.amount), 10)
+			kbuf = append(kbuf, '\n')
 		}
+		out.Write(kbuf)
 	}
 
 	result := &bakedFont{fnt: out.Bytes(), pageNames: pageNames, missing: missing, unjoined: unjoined}
@@ -595,4 +643,174 @@ func allBaked(baked map[rune]bool, letters string) bool {
 		}
 	}
 	return true
+}
+
+type kernPairCandidate struct {
+	aPos, cPos     int32
+	leftIdx        sfnt.GlyphIndex
+	rightIdx       sfnt.GlyphIndex
+	first, second  rune
+}
+
+// extractFormat0KernPairs scans a raw OpenType/TrueType SFNT font's format-0
+// horizontal 'kern' subtable (matching golang.org/x/image/font/sfnt's parseKern
+// rules) to enumerate only the kerning pairs whose glyphs are in glyphs, in
+// exact (aPos, cPos) order. It returns handled=false whenever the font carries
+// a GPOS table or a kern layout sfnt might handle differently, so callers fall
+// back to the full N*N f.Kern scan.
+func extractFormat0KernPairs(data []byte, glyphs []fontGlyph) ([]kernPairCandidate, bool) {
+	if len(data) < 12 {
+		return nil, false
+	}
+	// SFNT offset table: 4-byte sfntVersion, 2-byte numTables. Reject TTC collections.
+	if data[0] == 't' && data[1] == 't' && data[2] == 'c' && data[3] == 'f' {
+		return nil, false
+	}
+	numTables := int(binary.BigEndian.Uint16(data[4:6]))
+	if len(data) < 12+numTables*16 {
+		return nil, false
+	}
+	var kernOff, kernLen uint32
+	hasKern := false
+	for i := range numTables {
+		rec := data[12+i*16 : 12+(i+1)*16]
+		tag := binary.BigEndian.Uint32(rec[0:4])
+		switch tag {
+		case 0x47504F53: // "GPOS" — sfnt prefers GPOS kerning when present
+			return nil, false
+		case 0x6B65726E: // "kern"
+			kernOff = binary.BigEndian.Uint32(rec[8:12])
+			kernLen = binary.BigEndian.Uint32(rec[12:16])
+			hasKern = true
+		}
+	}
+	if !hasKern || kernLen == 0 {
+		return nil, true
+	}
+	if uint64(kernOff)+uint64(kernLen) > uint64(len(data)) {
+		return nil, false
+	}
+	kern := data[kernOff : kernOff+kernLen]
+	if len(kern) < 4 {
+		return nil, false
+	}
+	version := binary.BigEndian.Uint16(kern[0:2])
+	switch version {
+	case 0:
+		if binary.BigEndian.Uint16(kern[2:4]) == 0 {
+			return nil, true
+		}
+	case 1:
+		// Matches sfnt.parseKern: Apple version 1 kern tables with 0,0 are ignored.
+		if kern[2] == 0 && kern[3] == 0 {
+			return nil, true
+		}
+		return nil, false
+	default:
+		return nil, false
+	}
+	// OpenType kern version 0 subtable header (6 bytes) + format 0 header (8 bytes).
+	// sfnt uses only the first subtable and requires subtable version==0, format==0, coverage==0x01.
+	if len(kern) < 4+6+8 {
+		return nil, false
+	}
+	sub := kern[4:]
+	if binary.BigEndian.Uint16(sub[0:2]) != 0 {
+		return nil, false
+	}
+	subLenU16 := binary.BigEndian.Uint16(sub[2:4])
+	if int(subLenU16) < 6 || len(sub) < int(subLenU16) {
+		return nil, false
+	}
+	if sub[4] != 0 || sub[5] != 0x01 {
+		return nil, false
+	}
+	fmt0 := sub[6:]
+	nPairs := int(binary.BigEndian.Uint16(fmt0[0:2]))
+	need := 8 + 6*nPairs
+	if len(fmt0) < need || subLenU16-6 != uint16(need) {
+		return nil, false
+	}
+	if nPairs == 0 {
+		return nil, true
+	}
+
+	// Build a compact glyph-index -> glyph-positions lookup table.
+	// Using a flat intrusive list handles the rare case where multiple runes
+	// map to the same glyph index without allocating per-entry slices.
+	var maxGI sfnt.GlyphIndex
+	for _, g := range glyphs {
+		if g.index > maxGI {
+			maxGI = g.index
+		}
+	}
+	if maxGI == 0 {
+		return nil, true
+	}
+	// Guard against pathological glyph index values (e.g. > 65535 is impossible for uint16).
+	firstPos := make([]int32, int(maxGI)+1)
+	for i := range firstPos {
+		firstPos[i] = -1
+	}
+	nextPos := make([]int32, len(glyphs))
+	// Walk backwards so linked lists are naturally ordered in ascending glyph index.
+	for i := len(glyphs) - 1; i >= 0; i-- {
+		gi := glyphs[i].index
+		if gi == 0 {
+			continue
+		}
+		nextPos[i] = firstPos[gi]
+		firstPos[gi] = int32(i)
+	}
+
+	entries := fmt0[8 : 8+6*nPairs]
+	var pairs []kernPairCandidate
+	var prevKey uint32
+	hasPrev := false
+	for i := range nPairs {
+		off := i * 6
+		left := sfnt.GlyphIndex(binary.BigEndian.Uint16(entries[off : off+2]))
+		right := sfnt.GlyphIndex(binary.BigEndian.Uint16(entries[off+2 : off+4]))
+		val := int16(binary.BigEndian.Uint16(entries[off+4 : off+6]))
+		if val == 0 || left == 0 || right == 0 || left > maxGI || right > maxGI {
+			continue
+		}
+		aHead := firstPos[left]
+		if aHead < 0 {
+			continue
+		}
+		cHead := firstPos[right]
+		if cHead < 0 {
+			continue
+		}
+		key := uint32(left)<<16 | uint32(right)
+		if hasPrev && key == prevKey {
+			continue
+		}
+		prevKey = key
+		hasPrev = true
+		for a := aHead; a >= 0; a = nextPos[a] {
+			ga := glyphs[a]
+			for c := cHead; c >= 0; c = nextPos[c] {
+				gc := glyphs[c]
+				pairs = append(pairs, kernPairCandidate{
+					aPos:     a,
+					cPos:     c,
+					leftIdx:  left,
+					rightIdx: right,
+					first:    ga.r,
+					second:   gc.r,
+				})
+			}
+		}
+	}
+	if len(pairs) > 1 {
+		slices.SortFunc(pairs, func(x, y kernPairCandidate) int {
+			if x.aPos != y.aPos {
+				return cmp.Compare(x.aPos, y.aPos)
+			}
+			return cmp.Compare(x.cPos, y.cPos)
+		})
+	}
+	return pairs, true
 }
