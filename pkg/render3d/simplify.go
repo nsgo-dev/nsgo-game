@@ -2,7 +2,6 @@ package render3d
 
 import (
 	"cmp"
-	"container/heap"
 	"errors"
 	"fmt"
 	"math"
@@ -353,6 +352,7 @@ type simpWedge struct {
 
 type simpTri struct {
 	w    [3]int32
+	p    [3]int32
 	dead bool
 }
 
@@ -361,29 +361,88 @@ type collapseCandidate struct {
 	u, v int32
 	verU uint32
 	verV uint32
-	pos  vec3d
 }
 
+// candidateHeap is a zero-boxing 4-ary min-heap of compact 24-byte collapseCandidate values.
 type candidateHeap []collapseCandidate
 
-func (h candidateHeap) Len() int { return len(h) }
-func (h candidateHeap) Less(i, j int) bool {
-	if h[i].cost != h[j].cost {
-		return h[i].cost < h[j].cost
+func candidateLess(a, b collapseCandidate) bool {
+	if a.cost != b.cost {
+		return a.cost < b.cost
 	}
-	if h[i].u != h[j].u {
-		return h[i].u < h[j].u
+	if a.u != b.u {
+		return a.u < b.u
 	}
-	return h[i].v < h[j].v
+	return a.v < b.v
 }
-func (h candidateHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-func (h *candidateHeap) Push(x any)   { *h = append(*h, x.(collapseCandidate)) }
-func (h *candidateHeap) Pop() any {
-	old := *h
-	n := len(old)
-	item := old[n-1]
-	*h = old[:n-1]
+
+func (h *candidateHeap) init() {
+	s := *h
+	n := len(s)
+	for i := (n - 2) / 4; i >= 0; i-- {
+		h.down(i, n)
+	}
+}
+
+func (h *candidateHeap) push(x collapseCandidate) {
+	*h = append(*h, x)
+	h.up(len(*h) - 1)
+}
+
+func (h *candidateHeap) pop() collapseCandidate {
+	s := *h
+	n := len(s) - 1
+	item := s[0]
+	s[0] = s[n]
+	*h = s[:n]
+	if n > 0 {
+		h.down(0, n)
+	}
 	return item
+}
+
+func (h *candidateHeap) up(j int) {
+	s := *h
+	item := s[j]
+	for j > 0 {
+		i := (j - 1) >> 2
+		if !candidateLess(item, s[i]) {
+			break
+		}
+		s[j] = s[i]
+		j = i
+	}
+	s[j] = item
+}
+
+func (h *candidateHeap) down(i0, n int) {
+	s := *h
+	item := s[i0]
+	i := i0
+	for {
+		c := (i << 2) + 1
+		if c >= n {
+			break
+		}
+		best := c
+		bestItem := s[c]
+		end := c + 4
+		if end > n {
+			end = n
+		}
+		for k := c + 1; k < end; k++ {
+			if candidateLess(s[k], bestItem) {
+				best = k
+				bestItem = s[k]
+			}
+		}
+		if !candidateLess(bestItem, item) {
+			break
+		}
+		s[i] = bestItem
+		i = best
+	}
+	s[i] = item
 }
 
 type wedgePair struct {
@@ -633,7 +692,10 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 	srcToWedge := make([]int32, len(in.positions))
 	wedges := make([]simpWedge, 0, len(in.positions))
 	positions := make([]vec3d, 0, len(in.positions))
-	var posWedges [][]int32
+	positions32 := make([]math3d.Vec3, 0, len(in.positions))
+	posWedgeHead := make([]int32, 0, len(in.positions))
+	posWedgeCount := make([]int32, 0, len(in.positions))
+	wedgeNext := make([]int32, 0, len(in.positions))
 
 	minB := vec3d{math.Inf(1), math.Inf(1), math.Inf(1)}
 	maxB := vec3d{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
@@ -646,7 +708,9 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			posMap[pk] = pid
 			pd := vec3ToD(p)
 			positions = append(positions, pd)
-			posWedges = append(posWedges, nil)
+			positions32 = append(positions32, pd.toVec3())
+			posWedgeHead = append(posWedgeHead, -1)
+			posWedgeCount = append(posWedgeCount, 0)
 			minB.x, minB.y, minB.z = min(minB.x, pd.x), min(minB.y, pd.y), min(minB.z, pd.z)
 			maxB.x, maxB.y, maxB.z = max(maxB.x, pd.x), max(maxB.y, pd.y), max(maxB.z, pd.z)
 		}
@@ -710,7 +774,9 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 				sw.weights = in.weights[i]
 			}
 			wedges = append(wedges, sw)
-			posWedges[pid] = append(posWedges[pid], wid)
+			wedgeNext = append(wedgeNext, posWedgeHead[pid])
+			posWedgeHead[pid] = wid
+			posWedgeCount[pid]++
 		}
 		srcToWedge[i] = wid
 	}
@@ -737,11 +803,11 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 		if b.sub(a).cross(c.sub(a)).lenSq() <= 1e-24 {
 			continue
 		}
-		a32, b32, c32 := a.toVec3(), b.toVec3(), c.toVec3()
+		a32, b32, c32 := positions32[p0], positions32[p1], positions32[p2]
 		if b32.Sub(a32).Cross(c32.Sub(a32)).LenSq() == 0 {
 			continue
 		}
-		tris = append(tris, simpTri{w: [3]int32{w0, w1, w2}})
+		tris = append(tris, simpTri{w: [3]int32{w0, w1, w2}, p: [3]int32{p0, p1, p2}})
 		if opts.MaxError > 0 {
 			bvhTris = append(bvhTris, bvhTri{
 				a: a, b: b, c: c,
@@ -773,27 +839,62 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 		diagSq = 1
 	}
 
-	// Build compact spatial vertex -> incident triangle adjacency using one backing slab.
+	// Build compact spatial vertex -> incident triangle adjacency using one backing slab
+	// with headroom plus an arena slice so vertex collapses avoid per-vertex heap reallocations.
 	deg := make([]int32, numPos)
 	for i := range tris {
-		for k := range 3 {
-			deg[wedges[tris[i].w[k]].posID]++
-		}
+		tp := tris[i].p
+		deg[tp[0]]++
+		deg[tp[1]]++
+		deg[tp[2]]++
 	}
-	slab := make([]int32, len(tris)*3)
+	totalCap := 0
+	for p := range numPos {
+		d := int(deg[p])
+		c := d + 4
+		if d*2 > c {
+			c = d * 2
+		}
+		totalCap += c
+	}
+	slab := make([]int32, totalCap)
 	posTris := make([][]int32, numPos)
 	off := 0
 	for p := range numPos {
 		d := int(deg[p])
-		posTris[p] = slab[off : off : off+d]
-		off += d
+		c := d + 4
+		if d*2 > c {
+			c = d * 2
+		}
+		posTris[p] = slab[off : off : off+c]
+		off += c
 	}
 	for ti := range tris {
-		t := &tris[ti]
-		for k := range 3 {
-			pid := wedges[t.w[k]].posID
-			posTris[pid] = append(posTris[pid], int32(ti))
+		tp := tris[ti].p
+		posTris[tp[0]] = append(posTris[tp[0]], int32(ti))
+		posTris[tp[1]] = append(posTris[tp[1]], int32(ti))
+		posTris[tp[2]] = append(posTris[tp[2]], int32(ti))
+	}
+	var triArena []int32
+	appendPosTri := func(v, ti int32) {
+		s := posTris[v]
+		if len(s) < cap(s) {
+			posTris[v] = append(s, ti)
+			return
 		}
+		newCap := cap(s) * 2
+		if newCap < 8 {
+			newCap = 8
+		}
+		if len(triArena)+newCap > cap(triArena) {
+			chunk := max(newCap*4, len(tris)/2)
+			triArena = make([]int32, 0, chunk)
+		}
+		start := len(triArena)
+		triArena = triArena[:start+newCap]
+		ns := triArena[start : start+len(s) : start+newCap]
+		copy(ns, s)
+		posTris[v] = append(ns, ti)
 	}
 
 	// Step 3: Accumulate area-weighted face quadrics and classify vertices & boundary/seam planes.
@@ -805,8 +906,8 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 	ver := make([]uint32, numPos)
 
 	for ti := range tris {
-		t := &tris[ti]
-		p0, p1, p2 := wedges[t.w[0]].posID, wedges[t.w[1]].posID, wedges[t.w[2]].posID
+		tp := tris[ti].p
+		p0, p1, p2 := tp[0], tp[1], tp[2]
 		a, b, c := positions[p0], positions[p1], positions[p2]
 		cr := b.sub(a).cross(c.sub(a))
 		area2 := math.Sqrt(cr.lenSq())
@@ -846,20 +947,17 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			if t.dead {
 				continue
 			}
+			tp := t.p
 			var wp int32
 			var otherP [2]int32
-			oi := 0
-			for k := range 3 {
-				wk := t.w[k]
-				pk := wedges[wk].posID
-				if pk == p {
-					wp = wk
-				} else {
-					otherP[oi] = pk
-					oi++
-				}
-			}
-			if oi != 2 {
+			switch {
+			case tp[0] == p:
+				wp, otherP[0], otherP[1] = t.w[0], tp[1], tp[2]
+			case tp[1] == p:
+				wp, otherP[0], otherP[1] = t.w[1], tp[0], tp[2]
+			case tp[2] == p:
+				wp, otherP[0], otherP[1] = t.w[2], tp[0], tp[1]
+			default:
 				continue
 			}
 			for k := range 2 {
@@ -898,8 +996,8 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 				}
 				borderCount++
 				if addBorderQuadrics && p < info.nb {
-					t := &tris[info.firstT]
-					pa, pb, pc := positions[wedges[t.w[0]].posID], positions[wedges[t.w[1]].posID], positions[wedges[t.w[2]].posID]
+					tp := tris[info.firstT].p
+					pa, pb, pc := positions[tp[0]], positions[tp[1]], positions[tp[2]]
 					fn := pb.sub(pa).cross(pc.sub(pa))
 					fnLen := math.Sqrt(fn.lenSq())
 					edge := positions[info.nb].sub(positions[p])
@@ -919,8 +1017,8 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			} else if info.isSeam {
 				seamCount++
 				if addBorderQuadrics && p < info.nb {
-					t := &tris[info.firstT]
-					pa, pb, pc := positions[wedges[t.w[0]].posID], positions[wedges[t.w[1]].posID], positions[wedges[t.w[2]].posID]
+					tp := tris[info.firstT].p
+					pa, pb, pc := positions[tp[0]], positions[tp[1]], positions[tp[2]]
 					fn := pb.sub(pa).cross(pc.sub(pa))
 					fnLen := math.Sqrt(fn.lenSq())
 					edge := positions[info.nb].sub(positions[p])
@@ -941,10 +1039,10 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 		}
 		// Count live wedges at p.
 		liveWedgeCount := 0
-		if len(posWedges[p]) <= 1 {
-			liveWedgeCount = len(posWedges[p])
+		if posWedgeCount[p] <= 1 {
+			liveWedgeCount = int(posWedgeCount[p])
 		} else {
-			for _, wid := range posWedges[p] {
+			for wid := posWedgeHead[p]; wid >= 0; wid = wedgeNext[wid] {
 				used := false
 				for _, ti := range posTris[p] {
 					t := &tris[ti]
@@ -995,17 +1093,25 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 		bvh = buildSourceTriBVH(bvhTris)
 	}
 
-	// Reusable scratch buffers for edge evaluation (zero allocations in inner loop).
+	// Reusable scratch buffers and generation-stamped mark array for O(1) link-condition checks.
+	mark := make([]uint32, numPos)
+	var markGen uint32
+	nextMarks := func(stride uint32) uint32 {
+		if markGen+stride+4 < markGen {
+			clear(mark)
+			markGen = 0
+		}
+		g := markGen + 1
+		markGen += stride
+		return g
+	}
 	var (
-		nbU       []int32
-		nbV       []int32
-		sharedW   []int32
 		sharedTri []int32
 		mapPairs  []wedgePair
 		liveWU    []int32
 	)
 
-	// evaluateDirection checks collapsing u -> v and returns (ok, cost, newPos, wedgePairs).
+	// evaluateDirection checks collapsing u -> v and returns (ok, cost, newPos).
 	evaluateDirection := func(u, v int32) (bool, float64, vec3d) {
 		ku, kv := kinds[u], kinds[v]
 		if ku == vtxLocked {
@@ -1018,19 +1124,24 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			return false, 0, vec3d{}
 		}
 
-		// Collect live triangles containing u, neighbors of u, shared triangles (u, v, *), and live wedges of u.
-		nbU = nbU[:0]
-		sharedW = sharedW[:0]
+		// Collect live triangles containing u, mark N(u) with gNb, S(u,v) with gShared, and live wedges of u.
+		gNb := nextMarks(3)
+		gShared := gNb + 1
+		gSeen := gNb + 2
+		sharedWCount := 0
 		sharedTri = sharedTri[:0]
 		liveWU = liveWU[:0]
-		for _, ti := range posTris[u] {
+		trisU := posTris[u]
+		writeU := 0
+		for _, ti := range trisU {
 			t := &tris[ti]
 			if t.dead {
 				continue
 			}
-			p0, p1, p2 := wedges[t.w[0]].posID, wedges[t.w[1]].posID, wedges[t.w[2]].posID
-			var wu int32
-			var o1, o2 int32
+			trisU[writeU] = ti
+			writeU++
+			p0, p1, p2 := t.p[0], t.p[1], t.p[2]
+			var wu, o1, o2 int32
 			switch {
 			case p0 == u:
 				wu, o1, o2 = t.w[0], p1, p2
@@ -1039,27 +1150,31 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			default:
 				wu, o1, o2 = t.w[2], p0, p1
 			}
-			if !slices.Contains(liveWU, wu) {
+			if len(liveWU) == 0 || (liveWU[0] != wu && !slices.Contains(liveWU, wu)) {
 				liveWU = append(liveWU, wu)
 			}
-			if !slices.Contains(nbU, o1) {
-				nbU = append(nbU, o1)
+			if mark[o1] < gNb {
+				mark[o1] = gNb
 			}
-			if !slices.Contains(nbU, o2) {
-				nbU = append(nbU, o2)
+			if mark[o2] < gNb {
+				mark[o2] = gNb
 			}
 			if o1 == v {
 				sharedTri = append(sharedTri, ti)
-				if !slices.Contains(sharedW, o2) {
-					sharedW = append(sharedW, o2)
+				if mark[o2] != gShared {
+					mark[o2] = gShared
+					sharedWCount++
 				}
 			} else if o2 == v {
 				sharedTri = append(sharedTri, ti)
-				if !slices.Contains(sharedW, o1) {
-					sharedW = append(sharedW, o1)
+				if mark[o1] != gShared {
+					mark[o1] = gShared
+					sharedWCount++
 				}
 			}
 		}
+		trisU = trisU[:writeU]
+		posTris[u] = trisU
 		if len(sharedTri) == 0 {
 			return false, 0, vec3d{}
 		}
@@ -1072,45 +1187,51 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			return false, 0, vec3d{}
 		}
 
-		// Link condition: N(u) ∩ N(v) == S(u, v).
-		nbV = nbV[:0]
-		for _, ti := range posTris[v] {
+		// Link condition: N(u) ∩ N(v) == S(u, v) in O(deg(v)) via generation marks.
+		mark[u] = 0
+		mark[v] = 0
+		common := 0
+		trisV := posTris[v]
+		writeV := 0
+		rejected := false
+		for _, ti := range trisV {
 			t := &tris[ti]
 			if t.dead {
 				continue
 			}
-			for k := range 3 {
-				pk := wedges[t.w[k]].posID
-				if pk != v && !slices.Contains(nbV, pk) {
-					nbV = append(nbV, pk)
-				}
-			}
-		}
-		common := 0
-		for _, n := range nbU {
-			if n == v {
+			trisV[writeV] = ti
+			writeV++
+			if rejected {
 				continue
 			}
-			if slices.Contains(nbV, n) {
-				if !slices.Contains(sharedW, n) {
-					return false, 0, vec3d{}
+			for k := range 3 {
+				pk := t.p[k]
+				mk := mark[pk]
+				if mk == gNb {
+					rejected = true
+					break
 				}
-				common++
+				if mk == gShared {
+					mark[pk] = gSeen
+					common++
+				}
 			}
 		}
-		if common != len(sharedW) {
+		trisV = trisV[:writeV]
+		posTris[v] = trisV
+		if rejected || common != sharedWCount {
 			return false, 0, vec3d{}
 		}
 
 		// Prevent tetrahedron-style collapse where a surviving triangle (u, a, b) would duplicate an existing (v, a, b).
-		// This can only occur when both a and b are in sharedW (so len(sharedW) >= 2).
-		if len(sharedW) >= 2 {
-			for _, ti := range posTris[u] {
+		// Every sharedW vertex now carries mark == gSeen.
+		if sharedWCount >= 2 {
+			for _, ti := range trisU {
 				t := &tris[ti]
 				if t.dead {
 					continue
 				}
-				p0, p1, p2 := wedges[t.w[0]].posID, wedges[t.w[1]].posID, wedges[t.w[2]].posID
+				p0, p1, p2 := t.p[0], t.p[1], t.p[2]
 				if p0 == v || p1 == v || p2 == v {
 					continue
 				}
@@ -1123,18 +1244,18 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 				default:
 					a, b = p0, p1
 				}
-				if !slices.Contains(sharedW, a) || !slices.Contains(sharedW, b) {
+				if mark[a] != gSeen || mark[b] != gSeen {
 					continue
 				}
 				if a > b {
 					a, b = b, a
 				}
-				for _, tj := range posTris[v] {
+				for _, tj := range trisV {
 					tv := &tris[tj]
 					if tv.dead {
 						continue
 					}
-					q0, q1, q2 := wedges[tv.w[0]].posID, wedges[tv.w[1]].posID, wedges[tv.w[2]].posID
+					q0, q1, q2 := tv.p[0], tv.p[1], tv.p[2]
 					var c, d int32
 					switch {
 					case q0 == v:
@@ -1160,12 +1281,11 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			t := &tris[ti]
 			var wu, wv int32
 			for k := range 3 {
-				wk := t.w[k]
-				pk := wedges[wk].posID
+				pk := t.p[k]
 				if pk == u {
-					wu = wk
+					wu = t.w[k]
 				} else if pk == v {
-					wv = wk
+					wv = t.w[k]
 				}
 			}
 			mapped := false
@@ -1195,40 +1315,67 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 		qOrder := qFace.add(borderQ[u]).add(borderQ[v])
 		areaSum := faceArea[u] + faceArea[v]
 		edgeLenSq := pv.sub(pu).lenSq()
+		regTerm := 1e-12 * edgeLenSq / diagSq * max(areaSum, 1e-12)
 
-		var candPositions [3]vec3d
-		candCount := 0
-		switch {
-		case kv == vtxLocked || (ku == vtxInterior && kv != vtxInterior) || ku == vtxBorder:
-			// Never move a locked/border/seam target off its geometry when collapsing into it.
-			candPositions[0] = pv
-			candCount = 1
-		case ku == vtxSeam && kv == vtxSeam:
-			// Keep seam collapses strictly along the seam segment u..v.
-			segP, _ := qOrder.optimizeSegment(pu, pv)
-			candPositions[0] = segP
-			candPositions[1] = pv
-			candPositions[2] = pu
-			candCount = 3
-		default:
-			// Interior -> interior: try 3x3 QEM solve bounded near the edge, else segment optimum.
-			if solved, ok := qOrder.solve(); ok {
-				mid := pu.add(pv).scale(0.5)
-				if solved.sub(mid).lenSq() <= 4.0*edgeLenSq+1e-18 {
-					candPositions[candCount] = solved
-					candCount++
+		checkRing := func(center int32, newPos vec3d, newPos32 math3d.Vec3) bool {
+			for _, ti := range posTris[center] {
+				t := &tris[ti]
+				if t.dead {
+					continue
+				}
+				p0, p1, p2 := t.p[0], t.p[1], t.p[2]
+				if (p0 == u || p1 == u || p2 == u) && (p0 == v || p1 == v || p2 == v) {
+					continue // deleted by this collapse
+				}
+				a, b, c := positions[p0], positions[p1], positions[p2]
+				na, nb, nc := a, b, c
+				if p0 == u || p0 == v {
+					na = newPos
+				}
+				if p1 == u || p1 == v {
+					nb = newPos
+				}
+				if p2 == u || p2 == v {
+					nc = newPos
+				}
+				oldN := b.sub(a).cross(c.sub(a))
+				newN := nb.sub(na).cross(nc.sub(na))
+				newAreaSq := newN.lenSq()
+				if newAreaSq <= 1e-24 {
+					return false
+				}
+				oldAreaSq := oldN.lenSq()
+				if oldAreaSq > 1e-24 {
+					dot := oldN.dot(newN)
+					if dot <= 0 || dot*dot <= 0.04*oldAreaSq*newAreaSq {
+						return false
+					}
+				}
+				// Also verify in float32 output precision so compacted triangles never become degenerate or inverted.
+				a32, b32, c32 := positions32[p0], positions32[p1], positions32[p2]
+				na32, nb32, nc32 := a32, b32, c32
+				if p0 == u || p0 == v {
+					na32 = newPos32
+				}
+				if p1 == u || p1 == v {
+					nb32 = newPos32
+				}
+				if p2 == u || p2 == v {
+					nc32 = newPos32
+				}
+				newN32 := nb32.Sub(na32).Cross(nc32.Sub(na32))
+				if newN32.LenSq() == 0 {
+					return false
+				}
+				oldN32 := b32.Sub(a32).Cross(c32.Sub(a32))
+				if oldN32.LenSq() > 0 && oldN32.Dot(newN32) <= 0 {
+					return false
 				}
 			}
-			segP, _ := qOrder.optimizeSegment(pu, pv)
-			candPositions[candCount] = segP
-			candCount++
-			if candCount < 3 {
-				candPositions[candCount] = pv
-				candCount++
-			}
+			return true
 		}
 
-		checkGeometry := func(newPos vec3d) (bool, float64) {
+		checkGeometry := func(newPos vec3d, qVal float64) (bool, float64) {
 			newPos32 := newPos.toVec3()
 			// MaxError bound: check area-normalized QEM RMS error and exact BVH distance of the quantized float32 vertex to the source surface.
 			if opts.MaxError > 0 {
@@ -1239,89 +1386,79 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 					return false, 0
 				}
 			}
-			// Check every surviving triangle incident to u or v for winding inversion or zero-area degeneracy.
-			checkRing := func(center int32) bool {
-				for _, ti := range posTris[center] {
-					t := &tris[ti]
-					if t.dead {
-						continue
-					}
-					p0, p1, p2 := wedges[t.w[0]].posID, wedges[t.w[1]].posID, wedges[t.w[2]].posID
-					if (p0 == u || p1 == u || p2 == u) && (p0 == v || p1 == v || p2 == v) {
-						continue // deleted by this collapse
-					}
-					a, b, c := positions[p0], positions[p1], positions[p2]
-					na, nb, nc := a, b, c
-					if p0 == u || p0 == v {
-						na = newPos
-					}
-					if p1 == u || p1 == v {
-						nb = newPos
-					}
-					if p2 == u || p2 == v {
-						nc = newPos
-					}
-					oldN := b.sub(a).cross(c.sub(a))
-					newN := nb.sub(na).cross(nc.sub(na))
-					newAreaSq := newN.lenSq()
-					if newAreaSq <= 1e-24 {
-						return false
-					}
-					oldAreaSq := oldN.lenSq()
-					if oldAreaSq > 1e-24 {
-						if oldN.dot(newN) <= 0.2*math.Sqrt(oldAreaSq*newAreaSq) {
-							return false
-						}
-					}
-					// Also verify in float32 output precision so compacted triangles never become degenerate or inverted.
-					a32, b32, c32 := a.toVec3(), b.toVec3(), c.toVec3()
-					na32, nb32, nc32 := a32, b32, c32
-					if p0 == u || p0 == v {
-						na32 = newPos32
-					}
-					if p1 == u || p1 == v {
-						nb32 = newPos32
-					}
-					if p2 == u || p2 == v {
-						nc32 = newPos32
-					}
-					newN32 := nb32.Sub(na32).Cross(nc32.Sub(na32))
-					if newN32.LenSq() == 0 {
-						return false
-					}
-					oldN32 := b32.Sub(a32).Cross(c32.Sub(a32))
-					if oldN32.LenSq() > 0 && oldN32.Dot(newN32) <= 0 {
-						return false
-					}
-				}
-				return true
-			}
-			if !checkRing(u) {
+			if !checkRing(u, newPos, newPos32) {
 				return false, 0
 			}
 			if newPos != pv {
-				if !checkRing(v) {
+				if !checkRing(v, newPos, newPos32) {
 					return false, 0
 				}
 			}
-			// Heap priority: quadric error plus tiny length regularization to keep flat regions well-triangulated.
-			cost := qOrder.eval(newPos) + 1e-12*edgeLenSq/diagSq*max(areaSum, 1e-12)
-			return true, cost
+			return true, qVal + regTerm
 		}
 
-		bestOK := false
-		bestCost := math.Inf(1)
-		var bestPos vec3d
-		for i := range candCount {
-			if ok, cost := checkGeometry(candPositions[i]); ok {
-				if !bestOK || cost < bestCost {
-					bestOK = true
-					bestCost = cost
-					bestPos = candPositions[i]
+		// Evaluate candidates in ascending quadric-error order and short-circuit
+		// whenever a candidate's quadric error cannot beat the best valid one.
+		switch {
+		case kv == vtxLocked || (ku == vtxInterior && kv != vtxInterior) || ku == vtxBorder:
+			if ok, cost := checkGeometry(pv, qOrder.eval(pv)); ok {
+				return true, cost, pv
+			}
+			return false, 0, vec3d{}
+		case ku == vtxSeam && kv == vtxSeam:
+			// optimizeSegment already returns the minimum over [pu, pv] (including endpoints),
+			// so if segP passes checkGeometry neither pv nor pu can have a strictly lower cost.
+			segP, segE := qOrder.optimizeSegment(pu, pv)
+			if ok, cost := checkGeometry(segP, segE); ok {
+				return true, cost, segP
+			}
+			bestOK := false
+			bestCost := math.Inf(1)
+			var bestPos vec3d
+			if pv != segP {
+				if ok, cost := checkGeometry(pv, qOrder.eval(pv)); ok {
+					bestOK, bestCost, bestPos = true, cost, pv
 				}
 			}
+			if pu != segP && pu != pv {
+				eU := qOrder.eval(pu)
+				if !bestOK || eU+regTerm < bestCost {
+					if ok, cost := checkGeometry(pu, eU); ok && (!bestOK || cost < bestCost) {
+						bestOK, bestCost, bestPos = true, cost, pu
+					}
+				}
+			}
+			return bestOK, bestCost, bestPos
+		default:
+			// Interior -> interior: unconstrained 3x3 QEM optimum is the global minimizer of
+			// positive-semidefinite qOrder, so if it passes checkGeometry no segment point can beat it.
+			bestOK := false
+			bestCost := math.Inf(1)
+			bestQ := math.Inf(1)
+			var bestPos vec3d
+			if solved, ok := qOrder.solve(); ok {
+				mid := pu.add(pv).scale(0.5)
+				if solved.sub(mid).lenSq() <= 4.0*edgeLenSq+1e-18 {
+					eS := qOrder.eval(solved)
+					if okG, cost := checkGeometry(solved, eS); okG {
+						return true, cost, solved
+					}
+				}
+			}
+			segP, segE := qOrder.optimizeSegment(pu, pv)
+			if okG, cost := checkGeometry(segP, segE); okG {
+				return true, cost, segP
+			}
+			if pv != segP {
+				eV := qOrder.eval(pv)
+				if !bestOK || eV < bestQ {
+					if okG, cost := checkGeometry(pv, eV); okG && (!bestOK || cost < bestCost) {
+						bestOK, bestCost, bestPos = true, cost, pv
+					}
+				}
+			}
+			return bestOK, bestCost, bestPos
 		}
-		return bestOK, bestCost, bestPos
 	}
 
 	evaluateEdge := func(a, b int32) (collapseCandidate, bool) {
@@ -1330,48 +1467,44 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 		}
 		// When both endpoints are interior without skinning, collapsing a -> b and b -> a are geometrically symmetric.
 		if kinds[a] == vtxInterior && kinds[b] == vtxInterior && !hasSkin {
-			if ok, cost, pos := evaluateDirection(a, b); ok {
-				return collapseCandidate{cost: cost, u: a, v: b, verU: ver[a], verV: ver[b], pos: pos}, true
+			if ok, cost, _ := evaluateDirection(a, b); ok {
+				return collapseCandidate{cost: cost, u: a, v: b, verU: ver[a], verV: ver[b]}, true
 			}
 			return collapseCandidate{}, false
 		}
-		okAB, costAB, posAB := evaluateDirection(a, b)
-		okBA, costBA, posBA := evaluateDirection(b, a)
+		okAB, costAB, _ := evaluateDirection(a, b)
+		okBA, costBA, _ := evaluateDirection(b, a)
 		if !okAB && !okBA {
 			return collapseCandidate{}, false
 		}
 		if okAB && (!okBA || costAB <= costBA) {
-			return collapseCandidate{cost: costAB, u: a, v: b, verU: ver[a], verV: ver[b], pos: posAB}, true
+			return collapseCandidate{cost: costAB, u: a, v: b, verU: ver[a], verV: ver[b]}, true
 		}
-		return collapseCandidate{cost: costBA, u: b, v: a, verU: ver[b], verV: ver[a], pos: posBA}, true
+		return collapseCandidate{cost: costBA, u: b, v: a, verU: ver[b], verV: ver[a]}, true
 	}
 
-	// Step 4: Populate initial collapse heap in deterministic triangle order.
-	type edgeKey uint64
-	makeEdgeKey := func(a, b int32) edgeKey {
-		if a > b {
-			a, b = b, a
-		}
-		return edgeKey(uint64(uint32(a))<<32 | uint64(uint32(b)))
-	}
-	seenEdges := make(map[edgeKey]struct{}, len(tris)*3/2)
-	h := make(candidateHeap, 0, len(tris)*3/2)
-	for ti := range tris {
-		t := &tris[ti]
-		p := [3]int32{wedges[t.w[0]].posID, wedges[t.w[1]].posID, wedges[t.w[2]].posID}
-		for k := range 3 {
-			a, b := p[k], p[(k+1)%3]
-			ek := makeEdgeKey(a, b)
-			if _, dup := seenEdges[ek]; dup {
-				continue
+	// Step 4: Populate initial collapse heap without allocating an edge hash map.
+	// Heap tie-breaking compares (cost, u, v), so pop order is independent of insertion order.
+	h := make(candidateHeap, 0, len(tris)*3)
+	var initNbs []int32
+	for a := int32(0); a < int32(numPos); a++ {
+		initNbs = initNbs[:0]
+		for _, ti := range posTris[a] {
+			tp := tris[ti].p
+			for k := range 3 {
+				b := tp[k]
+				if b > a && !slices.Contains(initNbs, b) {
+					initNbs = append(initNbs, b)
+				}
 			}
-			seenEdges[ek] = struct{}{}
+		}
+		for _, b := range initNbs {
 			if cand, ok := evaluateEdge(a, b); ok {
 				h = append(h, cand)
 			}
 		}
 	}
-	heap.Init(&h)
+	h.init()
 
 	// Step 5: Execute lowest-cost edge collapses until target triangle count or MaxError limit is reached.
 	var neighborIDs []int32
@@ -1396,36 +1529,8 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			}
 		}
 
-		// Rebuild exact wedge mapping wu -> wv from shared triangles before modifying triangles.
-		execMap = execMap[:0]
-		for _, ti := range posTris[u] {
-			tr := &tris[ti]
-			if tr.dead {
-				continue
-			}
-			var wu, wv int32 = -1, -1
-			for k := range 3 {
-				wk := tr.w[k]
-				pk := wedges[wk].posID
-				if pk == u {
-					wu = wk
-				} else if pk == v {
-					wv = wk
-				}
-			}
-			if wu >= 0 && wv >= 0 {
-				exists := false
-				for _, mp := range execMap {
-					if mp.wu == wu {
-						exists = true
-						break
-					}
-				}
-				if !exists {
-					execMap = append(execMap, wedgePair{wu: wu, wv: wv})
-				}
-			}
-		}
+		// Copy exact wedge mapping wu -> wv already computed by evaluateDirection(u, v).
+		execMap = append(execMap[:0], mapPairs...)
 
 		// Interpolate attributes per seam side onto surviving wedges of v (skin data stays with surviving wedge wv).
 		if t < 1.0 {
@@ -1472,6 +1577,7 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 
 		// Update spatial vertex v state.
 		positions[v] = newPos
+		positions32[v] = newPos.toVec3()
 		faceQ[v] = faceQ[v].add(faceQ[u])
 		faceArea[v] += faceArea[u]
 		borderQ[v] = borderQ[v].add(borderQ[u])
@@ -1494,20 +1600,14 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			if tr.dead {
 				continue
 			}
-			hasV := false
-			for k := range 3 {
-				if wedges[tr.w[k]].posID == v {
-					hasV = true
-					break
-				}
-			}
-			if hasV {
+			if tr.p[0] == v || tr.p[1] == v || tr.p[2] == v {
 				tr.dead = true
 				liveTris--
 				continue
 			}
 			for k := range 3 {
-				if wedges[tr.w[k]].posID == u {
+				if tr.p[k] == u {
+					tr.p[k] = v
 					for _, mp := range execMap {
 						if mp.wu == tr.w[k] {
 							tr.w[k] = mp.wv
@@ -1516,7 +1616,7 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 					}
 				}
 			}
-			posTris[v] = append(posTris[v], ti)
+			appendPosTri(v, ti)
 		}
 		posTris[u] = nil
 
@@ -1544,7 +1644,7 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 				continue
 			}
 			for k := range 3 {
-				pk := wedges[tr.w[k]].posID
+				pk := tr.p[k]
 				if pk != v && !deadPos[pk] {
 					neighborIDs = append(neighborIDs, pk)
 				}
@@ -1561,14 +1661,14 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 		}
 		for _, nb := range neighborIDs {
 			if cand, ok := evaluateEdge(v, nb); ok {
-				heap.Push(&h, cand)
+				h.push(cand)
 			}
 		}
 	}
 
 	drainHeap := func() {
-		for h.Len() > 0 && liveTris > targetTris {
-			cand := heap.Pop(&h).(collapseCandidate)
+		for len(h) > 0 && liveTris > targetTris {
+			cand := h.pop()
 			if deadPos[cand.u] || deadPos[cand.v] || ver[cand.u] != cand.verU || ver[cand.v] != cand.verV {
 				continue
 			}
@@ -1576,12 +1676,12 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 			ok, cost, pos := evaluateDirection(cand.u, cand.v)
 			if !ok {
 				if fresh, okAlt := evaluateEdge(cand.u, cand.v); okAlt {
-					heap.Push(&h, fresh)
+					h.push(fresh)
 				}
 				continue
 			}
 			if cost > cand.cost*1.0001+1e-15 {
-				heap.Push(&h, collapseCandidate{cost: cost, u: cand.u, v: cand.v, verU: ver[cand.u], verV: ver[cand.v], pos: pos})
+				h.push(collapseCandidate{cost: cost, u: cand.u, v: cand.v, verU: ver[cand.u], verV: ver[cand.v]})
 				continue
 			}
 			executeCollapse(cand.u, cand.v, pos)
@@ -1592,23 +1692,27 @@ func simplifyCore(in simplifyInput, opts SimplifyOptions) (simplifyOutput, error
 
 	// If the heap emptied before reaching targetTris, perform up to 2 recovery passes for edges that became valid after neighbor collapses.
 	for pass := 0; pass < 2 && liveTris > targetTris; pass++ {
-		clear(seenEdges)
 		pushed := 0
-		for ti := range tris {
-			tr := &tris[ti]
-			if tr.dead {
+		for a := int32(0); a < int32(numPos); a++ {
+			if deadPos[a] {
 				continue
 			}
-			p := [3]int32{wedges[tr.w[0]].posID, wedges[tr.w[1]].posID, wedges[tr.w[2]].posID}
-			for k := range 3 {
-				a, b := p[k], p[(k+1)%3]
-				ek := makeEdgeKey(a, b)
-				if _, dup := seenEdges[ek]; dup {
+			initNbs = initNbs[:0]
+			for _, ti := range posTris[a] {
+				tr := &tris[ti]
+				if tr.dead {
 					continue
 				}
-				seenEdges[ek] = struct{}{}
+				for k := range 3 {
+					b := tr.p[k]
+					if b > a && !deadPos[b] && !slices.Contains(initNbs, b) {
+						initNbs = append(initNbs, b)
+					}
+				}
+			}
+			for _, b := range initNbs {
 				if cand, ok := evaluateEdge(a, b); ok {
-					heap.Push(&h, cand)
+					h.push(cand)
 					pushed++
 				}
 			}
