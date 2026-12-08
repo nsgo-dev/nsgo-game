@@ -5,3 +5,5 @@ version: 1
 moves:
   - from: game
     to: game/pkg/gameloop
+  - from: game/cmd/editor
+    to: game/apps/editor

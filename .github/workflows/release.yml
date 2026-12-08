@@ -8,7 +8,7 @@ name: Release
 # then publishes them on the GitHub Release with a platform downloads table and notes
 # extracted from CHANGELOG.md.
 #
-# Pull requests touching cmd/editor or this workflow build and sign (when org secrets are
+# Pull requests touching apps/editor or this workflow build and sign (when org secrets are
 # available) without publishing. workflow_dispatch with an existing tag (for example v0.1.0)
 # builds and uploads the release assets onto that release without moving the tag.
 on:
@@ -20,7 +20,7 @@ on:
       - ".github/workflows/release.yml"
       - ".github/actions/nsgo-downloads/**"
       - ".github/actions/macos-signing/**"
-      - "cmd/editor/**"
+      - "apps/editor/**"
   workflow_dispatch:
     inputs:
       tag:
@@ -85,14 +85,14 @@ jobs:
             gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null
             ref="refs/tags/$tag"
             sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
-            if ! gh api "repos/$GITHUB_REPOSITORY/contents/cmd/editor/nsgo.yaml?ref=$sha" --silent 2>/dev/null; then
-              echo "::error::Tag '$tag' ($sha) has no cmd/editor, so the editor cannot be built from it. Release the editor with a later tag instead of building another commit under $tag's version."
+            if ! gh api "repos/$GITHUB_REPOSITORY/contents/apps/editor/nsgo.yaml?ref=$sha" --silent 2>/dev/null; then
+              echo "::error::Tag '$tag' ($sha) has no apps/editor, so the editor cannot be built from it. Release the editor with a later tag instead of building another commit under $tag's version."
               exit 1
             fi
             version="${tag#v}"
           else
             mode="check"
-            version=$(sed -nE 's/^version: *"?([0-9.]+)"? *$/\1/p' cmd/editor/nsgo.yaml)
+            version=$(sed -nE 's/^version: *"?([0-9.]+)"? *$/\1/p' apps/editor/nsgo.yaml)
             tag="v$version"
           fi
           # The editor's updater compares the appcast's sparkle:version, the build number, with the running copy's CFBundleVersion, so every release needs a larger one than the last; nsgo.yaml's build_number is fixed, so derive it from the version: X.Y.Z is X*1000000+Y*10000+Z*100+99, and a prerelease X.Y.Z-<name>.N (N 1-98) is X*1000000+Y*10000+Z*100+N, below its release.
@@ -521,7 +521,7 @@ jobs:
             -output "$RUNNER_TEMP/packages" \
             -release-notes "$RUNNER_TEMP/release-notes.md" \
             "${sign[@]}" \
-            ./cmd/editor
+            ./apps/editor
       - name: Verify macOS signatures and notarization
         if: steps.signing.outputs.keychain != ''
         env:

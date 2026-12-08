@@ -22,13 +22,13 @@ go run ./tools/changelog bump X.Y.Z
 
 - `README.md` (the compatibility table row)
 - `.github/readme/README.*.md` (every localized compatibility table row)
-- `cmd/editor/nsgo.yaml` (`version:`)
+- `apps/editor/nsgo.yaml` (`version:`)
 - Every `template/**/go.mod.tmpl` and `internal/gamecli/_templates/projects/*/go.mod.tmpl` (`github.com/nsgo-dev/game` pin, replacing any development pseudo-version with `vX.Y.Z`)
 
 Two places intentionally hold no hardcoded release version and are not edited by `bump`:
 
 - `docs/en/index.md` and `docs/zh/index.md` track `main` without a release number.
-- `website/` derives `__RELEASE_VERSION__` from the repository's highest `vX.Y.Z` Git tag at build time (`website/plugins/release.ts`), and `release.yml` redeploys the site after publishing a non-prerelease release.
+- `apps/website/` derives `__RELEASE_VERSION__` from the repository's highest `vX.Y.Z` Git tag at build time (`apps/website/plugins/release.ts`), and `release.yml` redeploys the site after publishing a non-prerelease release.
 
 Review `git diff` after running `bump`, and update template `go.sum` files if the module pins changed.
 
@@ -65,7 +65,7 @@ go tool nsgo check -target macos,windows,linux,android,web
 go tool nsgo test ./...
 ```
 
-On macOS with Xcode, also run `go tool nsgo check -target ios,ios_simulator`. If docs or website files changed, run `bun run --cwd website test` and `bun run --cwd website build`.
+On macOS with Xcode, also run `go tool nsgo check -target ios,ios_simulator`. If docs or website files changed, run `bun run --cwd apps/website test` and `bun run --cwd apps/website build`.
 
 ## 5. Merge and push the release tag
 

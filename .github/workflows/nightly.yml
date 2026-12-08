@@ -156,14 +156,14 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/base" "$base"
           git -C "$RUNNER_TEMP/base" log -1 --format='%H %s'
       - name: Run benchmarks and check baselines
-        run: go tool game bench -baseline benchmarks/baseline.yaml -against "$RUNNER_TEMP/base" ./pkg/sprite ./pkg/tilemap ./pkg/bullets ./pkg/rts ./pkg/pathfind3d/navbake3d ./pkg/physics ./pkg/entities
+        run: go tool game bench -baseline tools/benchmarks/baseline.yaml -against "$RUNNER_TEMP/base" ./pkg/sprite ./pkg/tilemap ./pkg/bullets ./pkg/rts ./pkg/pathfind3d/navbake3d ./pkg/physics ./pkg/entities
       # A 1024x1024 A* search takes about 32 ms, so the default 200ms benchtime runs it only 7 times and a single stray runtime allocation of about 40 bytes during the timed loop reads as 6 B/op against a baseline of 0. A fixed 100 iterations keeps such a one-off allocation below 1 B/op while a real per-search allocation still shows.
       - name: Check A* and HPA* search baselines
-        run: go tool game bench -baseline benchmarks/hpa-baseline.yaml -against "$RUNNER_TEMP/base" -benchtime=100x -bench 'Benchmark(AStar|HPA)1024$' ./pkg/pathfind
+        run: go tool game bench -baseline tools/benchmarks/hpa-baseline.yaml -against "$RUNNER_TEMP/base" -benchtime=100x -bench 'Benchmark(AStar|HPA)1024$' ./pkg/pathfind
       - name: Check 3D physics broadphase and solver baselines
-        run: go tool game bench -baseline benchmarks/physics3d-baseline.yaml -against "$RUNNER_TEMP/base" -bench 'BenchmarkWorld(2000Boxes|10000Boxes|10000Sparse|Sleeping)$' ./pkg/physics3d
+        run: go tool game bench -baseline tools/benchmarks/physics3d-baseline.yaml -against "$RUNNER_TEMP/base" -bench 'BenchmarkWorld(2000Boxes|10000Boxes|10000Sparse|Sleeping)$' ./pkg/physics3d
       - name: Check 2D and 3D 1000-agent NavCrowd baselines
-        run: go tool game bench -baseline benchmarks/navcrowd-baseline.yaml -against "$RUNNER_TEMP/base" -bench 'BenchmarkNavCrowd(2D|3D)Step1000$' ./pkg/ai ./pkg/pathfind3d
+        run: go tool game bench -baseline tools/benchmarks/navcrowd-baseline.yaml -against "$RUNNER_TEMP/base" -bench 'BenchmarkNavCrowd(2D|3D)Step1000$' ./pkg/ai ./pkg/pathfind3d
       - name: Check the self-hosted leaderboard's 50 ms query budget on a million entries
         run: go test -run='^$' -bench='Top|Around|Friends' -benchtime=50x ./pkg/online/leaderboard/selfhost
       - name: Check KTX2 UASTC 1024x1024 transcoding budget (native and js/wasm)
@@ -216,16 +216,16 @@ jobs:
             base_dir="$base_root/worktree"
             candidate="$base_root/base.json"
             if git worktree add --detach "$base_dir" "$BASE_SHA" >/dev/null 2>&1; then
-              (cd "$base_dir" && go tool game size -kind wasm -budget benchmarks/web-budget.json -json > "$candidate" 2>/dev/null) || true
+              (cd "$base_dir" && go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -json > "$candidate" 2>/dev/null) || true
               if [ -s "$candidate" ] && grep -q '"raw_bytes"' "$candidate"; then
                 base_json="$candidate"
               fi
             fi
           fi
           if [ -n "$base_json" ]; then
-            go tool game size -kind wasm -budget benchmarks/web-budget.json -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+            go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            go tool game size -kind wasm -budget benchmarks/web-budget.json -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+            go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -markdown | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
   caverun-web-size-budget:
@@ -275,7 +275,7 @@ jobs:
                 go run ./cmd/game release -target web -output "$base_root/base-web" examples/caverun >/dev/null 2>&1
                 base_wasm=$(find "$base_root/base-web" -type f -name '*.wasm' -print -quit)
                 [ -n "$base_wasm" ]
-                go tool game size -kind wasm -budget benchmarks/caverun-web-budget.json -wasm "$base_wasm" -json > "$candidate" 2>/dev/null
+                go tool game size -kind wasm -budget tools/benchmarks/caverun-web-budget.json -wasm "$base_wasm" -json > "$candidate" 2>/dev/null
               ) || true
               if [ -s "$candidate" ] && grep -q '"raw_bytes"' "$candidate"; then
                 base_json="$candidate"
@@ -289,9 +289,9 @@ jobs:
             exit 1
           fi
           if [ -n "$base_json" ]; then
-            go tool game size -kind wasm -budget benchmarks/caverun-web-budget.json -wasm "$wasm" -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+            go tool game size -kind wasm -budget tools/benchmarks/caverun-web-budget.json -wasm "$wasm" -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            go tool game size -kind wasm -budget benchmarks/caverun-web-budget.json -wasm "$wasm" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+            go tool game size -kind wasm -budget tools/benchmarks/caverun-web-budget.json -wasm "$wasm" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
   tap2d-web-size-budget:
@@ -341,7 +341,7 @@ jobs:
                 go run ./cmd/game release -target web -output "$base_root/base-web" template/tap2d/template >/dev/null 2>&1
                 base_wasm=$(find "$base_root/base-web" -type f -name '*.wasm' -print -quit)
                 [ -n "$base_wasm" ]
-                go tool game size -kind wasm -budget benchmarks/tap2d-web-budget.json -wasm "$base_wasm" -json > "$candidate" 2>/dev/null
+                go tool game size -kind wasm -budget tools/benchmarks/tap2d-web-budget.json -wasm "$base_wasm" -json > "$candidate" 2>/dev/null
               ) || true
               if [ -s "$candidate" ] && grep -q '"raw_bytes"' "$candidate"; then
                 base_json="$candidate"
@@ -355,9 +355,9 @@ jobs:
             exit 1
           fi
           if [ -n "$base_json" ]; then
-            go tool game size -kind wasm -budget benchmarks/tap2d-web-budget.json -wasm "$wasm" -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+            go tool game size -kind wasm -budget tools/benchmarks/tap2d-web-budget.json -wasm "$wasm" -baseline "$base_json" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            go tool game size -kind wasm -budget benchmarks/tap2d-web-budget.json -wasm "$wasm" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+            go tool game size -kind wasm -budget tools/benchmarks/tap2d-web-budget.json -wasm "$wasm" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
   caverun-android-size-budget:
@@ -408,7 +408,7 @@ jobs:
                 GOFLAGS=-tags=release go tool nsgo build -target android -channel store -output "$base_root/base-android" . >/dev/null 2>&1
                 base_aab=$(find "$base_root/base-android/releases" -maxdepth 1 -name '*.aab' -print -quit)
                 [ -n "$base_aab" ]
-                go run ../../cmd/game size -kind aab -budget ../../benchmarks/caverun-android-aab-budget.json -json "$base_aab" > "$candidate" 2>/dev/null
+                go run ../../cmd/game size -kind aab -budget ../../tools/benchmarks/caverun-android-aab-budget.json -json "$base_aab" > "$candidate" 2>/dev/null
               ) || true
               if [ -s "$candidate" ] && grep -q '"archive_bytes"' "$candidate"; then
                 base_json="$candidate"
@@ -419,9 +419,9 @@ jobs:
           aab=$(find .sizecheck-android/releases -maxdepth 1 -name '*.aab' -print -quit)
           test -n "$aab"
           if [ -n "$base_json" ]; then
-            go run ../../cmd/game size -kind aab -budget ../../benchmarks/caverun-android-aab-budget.json -baseline "$base_json" -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
+            go run ../../cmd/game size -kind aab -budget ../../tools/benchmarks/caverun-android-aab-budget.json -baseline "$base_json" -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            go run ../../cmd/game size -kind aab -budget ../../benchmarks/caverun-android-aab-budget.json -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
+            go run ../../cmd/game size -kind aab -budget ../../tools/benchmarks/caverun-android-aab-budget.json -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
   android-size-budget:
@@ -469,7 +469,7 @@ jobs:
                 GOFLAGS=-tags=release go tool nsgo build -target android -channel store -output "$base_root/base-android" ./internal/sizeprobe >/dev/null 2>&1
                 base_aab=$(find "$base_root/base-android/releases" -maxdepth 1 -name '*.aab' | head -n 1)
                 [ -n "$base_aab" ]
-                go tool game size -kind aab -budget benchmarks/android-aab-budget.json -json "$base_aab" > "$candidate" 2>/dev/null
+                go tool game size -kind aab -budget tools/benchmarks/android-aab-budget.json -json "$base_aab" > "$candidate" 2>/dev/null
               ) || true
               if [ -s "$candidate" ] && grep -q '"archive_bytes"' "$candidate"; then
                 base_json="$candidate"
@@ -483,9 +483,9 @@ jobs:
             exit 1
           fi
           if [ -n "$base_json" ]; then
-            go tool game size -kind aab -budget benchmarks/android-aab-budget.json -baseline "$base_json" -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
+            go tool game size -kind aab -budget tools/benchmarks/android-aab-budget.json -baseline "$base_json" -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            go tool game size -kind aab -budget benchmarks/android-aab-budget.json -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
+            go tool game size -kind aab -budget tools/benchmarks/android-aab-budget.json -markdown "$aab" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
   starburst-web-startup-budget:
@@ -533,8 +533,8 @@ jobs:
             exit 1
           fi
           measured="$out_dir/measured.json"
-          bunx --bun --package=playwright@1.65.1 node tools/startupcheck/measure-web.mjs "$web_dir" benchmarks/startup-budget.json > "$measured"
-          go run ./tools/startupcheck -budget benchmarks/startup-budget.json -measured "$measured" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          bunx --bun --package=playwright@1.65.1 node tools/startupcheck/measure-web.mjs "$web_dir" tools/benchmarks/startup-budget.json > "$measured"
+          go run ./tools/startupcheck -budget tools/benchmarks/startup-budget.json -measured "$measured" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
   tap2d-web-startup-budget:
     name: Tap2D web startup budget
@@ -580,8 +580,8 @@ jobs:
             exit 1
           fi
           measured="$out_dir/measured.json"
-          bunx --bun --package=playwright@1.65.1 node tools/startupcheck/measure-web.mjs "$web_dir" benchmarks/tap2d-startup-budget.json > "$measured"
-          go run ./tools/startupcheck -budget benchmarks/tap2d-startup-budget.json -measured "$measured" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          bunx --bun --package=playwright@1.65.1 node tools/startupcheck/measure-web.mjs "$web_dir" tools/benchmarks/tap2d-startup-budget.json > "$measured"
+          go run ./tools/startupcheck -budget tools/benchmarks/tap2d-startup-budget.json -measured "$measured" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
   # One Mac for the whole suite and the tools module on macOS, the iOS IPA size budget and Cave Run's Steam depots; ci.yml's Test (macOS) vets iOS and tests the examples on every change.
   macos:
@@ -648,7 +648,7 @@ jobs:
                 GOFLAGS=-tags=release go tool nsgo build -target ios -output "$base_root/base-ios" ./internal/sizeprobe >/dev/null 2>&1
                 base_ipa=$(find "$base_root/base-ios/releases" -maxdepth 1 -name '*.ipa' | head -n 1)
                 [ -n "$base_ipa" ]
-                go tool game size -kind ipa -budget benchmarks/ios-ipa-budget.json -json "$base_ipa" > "$candidate" 2>/dev/null
+                go tool game size -kind ipa -budget tools/benchmarks/ios-ipa-budget.json -json "$base_ipa" > "$candidate" 2>/dev/null
               ) || true
               if [ -s "$candidate" ] && grep -q '"archive_bytes"' "$candidate"; then
                 base_json="$candidate"
@@ -662,9 +662,9 @@ jobs:
             exit 1
           fi
           if [ -n "$base_json" ]; then
-            go tool game size -kind ipa -budget benchmarks/ios-ipa-budget.json -baseline "$base_json" -markdown "$ipa" | tee -a "$GITHUB_STEP_SUMMARY"
+            go tool game size -kind ipa -budget tools/benchmarks/ios-ipa-budget.json -baseline "$base_json" -markdown "$ipa" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            go tool game size -kind ipa -budget benchmarks/ios-ipa-budget.json -markdown "$ipa" | tee -a "$GITHUB_STEP_SUMMARY"
+            go tool game size -kind ipa -budget tools/benchmarks/ios-ipa-budget.json -markdown "$ipa" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
       # Exercises the Steam depot build command documented in docs/en/steam.md without uploading to SteamPipe.
       - name: Build Cave Run's Steam desktop depots with game release

@@ -24,4 +24,4 @@ Tap2D 是面向手机、网页门户和小游戏容器的竖屏一触式无尽�
 
 Tap2D 保持 gameplay 资源组很小，并使用程序化矩形，因此重试不会重新加载场景或再次下载资源。在模板模块中运行 `go tool nsgo test -run '^$' -bench '^BenchmarkRunStep$' ./...` 执行固定步基准。无头回归测试 `TestRetryIsPlayableOnTheNextFixedFrame` 会在游戏结束后推进一个 60 Hz 固定步，并验证再次点击立即得到一分。
 
-每晚 CI 会通过 `go tool game size` 强制检查发布版 WebAssembly 体积预算（[`benchmarks/tap2d-web-budget.json`](../../benchmarks/tap2d-web-budget.json)），并通过 `tools/startupcheck` 强制检查慢速 4G 下的 Web 首帧与首次可玩时间预算（[`benchmarks/tap2d-startup-budget.json`](../../benchmarks/tap2d-startup-budget.json)）。具体任务与命令见[包体积预算](package-size-budgets.md)。
+每晚 CI 会通过 `go tool game size` 强制检查发布版 WebAssembly 体积预算（[`tools/benchmarks/tap2d-web-budget.json`](../../tools/benchmarks/tap2d-web-budget.json)），并通过 `tools/startupcheck` 强制检查慢速 4G 下的 Web 首帧与首次可玩时间预算（[`tools/benchmarks/tap2d-startup-budget.json`](../../tools/benchmarks/tap2d-startup-budget.json)）。具体任务与命令见[包体积预算](package-size-budgets.md)。

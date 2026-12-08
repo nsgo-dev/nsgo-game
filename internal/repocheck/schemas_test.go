@@ -238,7 +238,7 @@ func TestEveryFormattestFormatHasASchemaOrAReason(t *testing.T) {
 func checkPublishedSchema(t *testing.T, url string) {
 	t.Helper()
 	name := filepath.Base(url)
-	path := filepath.Join("website", "public", "schemas", name)
+	path := filepath.Join("apps", "website", "public", "schemas", name)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Errorf("schemaDocs names %s, but %s: %v", url, path, err)

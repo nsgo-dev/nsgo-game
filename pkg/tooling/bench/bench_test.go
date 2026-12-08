@@ -679,7 +679,7 @@ func BenchmarkParseOutput(b *testing.B) {
 }
 
 func TestRepositoryBaselineRoundTrips(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "benchmarks", "baseline.yaml")
+	path := filepath.Join("..", "..", "..", "tools", "benchmarks", "baseline.yaml")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

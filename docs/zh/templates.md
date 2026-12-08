@@ -114,7 +114,7 @@ internal/gamecli/
 1. 创建模块：`template/<name>/go.mod` 声明 `module github.com/nsgo-dev/game/template/<name>`，`go` 行与 `template/go.mod` 相同，项目放在 `template/<name>/template/`。名称只能用小写字母、数字和 `-`，以字母开头，且不能是 `template`。
 2. 把 `./template/<name>` 加入 `go.work` 的 `use` 列表。
 3. 在 `internal/gamecli` 中把项目复制进 `game` 命令包：`cp -R ../../template/<name>/template _templates/projects/<name>`。
-4. 编写模板的 [`template.yaml`](#模板清单)，其中 `id: <name>`，`summary.en` 用一行英文说明这是什么游戏；再在 `internal/gamecli/templates.go` 的 `projectTemplates` 中加一条：`newProjectTemplate("<name>", templateModuleRoot+"/<name>")`，并运行 `bun run --cwd website generate:showcase` 保持 `website/src/content/showcase.templates.generated.ts` 同步。
+4. 编写模板的 [`template.yaml`](#模板清单)，其中 `id: <name>`，`summary.en` 用一行英文说明这是什么游戏；再在 `internal/gamecli/templates.go` 的 `projectTemplates` 中加一条：`newProjectTemplate("<name>", templateModuleRoot+"/<name>")`，并运行 `bun run --cwd apps/website generate:showcase` 保持 `apps/website/src/content/showcase.templates.generated.ts` 同步。
 5. 在 `docs/en/templates.md` 和 `docs/zh/templates.md` 上面的表格中为模板各加一行，并在 `changelog.d/` 下加一个片段。
 
 `template/<name>/template/` 中的项目遵循以下规则，测试会尽可能检查它们：
@@ -131,7 +131,7 @@ internal/gamecli/
 
 ## 模板清单
 
-每个模板都在 `game.yaml` 旁边带有一份 `template.yaml`，向提供模板的工具描述它：`game new -list` 打印其中的 `summary`，`game new -list -json` 打印整份清单，编辑器开始界面从中取卡片的本地化标题、简介、维度、类型、方向与输入方式（并提供对应的筛选标签），网站作品展示页的模板条目由 `bun run --cwd website generate:showcase` 从它生成到 `website/src/content/showcase.templates.generated.ts`（CI 通过 `bun run --cwd website check:showcase` 校验是否过期），编辑器 MCP 工具 `templates_list` 则按类型、维度、方向、输入方式和玩家数筛选后返回它。该格式由 `pkg/tooling/templatemeta`（`Parse`、`Validate`、`Encode`）读写，其 JSON Schema 发布在 `https://nsgo.games/schemas/template.v1.json`。
+每个模板都在 `game.yaml` 旁边带有一份 `template.yaml`，向提供模板的工具描述它：`game new -list` 打印其中的 `summary`，`game new -list -json` 打印整份清单，编辑器开始界面从中取卡片的本地化标题、简介、维度、类型、方向与输入方式（并提供对应的筛选标签），网站作品展示页的模板条目由 `bun run --cwd apps/website generate:showcase` 从它生成到 `apps/website/src/content/showcase.templates.generated.ts`（CI 通过 `bun run --cwd apps/website check:showcase` 校验是否过期），编辑器 MCP 工具 `templates_list` 则按类型、维度、方向、输入方式和玩家数筛选后返回它。该格式由 `pkg/tooling/templatemeta`（`Parse`、`Validate`、`Encode`）读写，其 JSON Schema 发布在 `https://nsgo.games/schemas/template.v1.json`。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -154,7 +154,7 @@ internal/gamecli/
 
 当 `game.yaml` 记录 `origin.kind: template` 时，`game check`、编辑器的问题面板以及编辑器 MCP 的 `game_check` 工具会对字节相同的规则和数据文件、项目名称与窗口标题，以及字节相同的 `README.md` 和 `CREDITS.md` 给出建议性的残留警告。`origin.keep` 可以有意关闭 `rules`、`data`、`name`、`readme` 或 `credits`。来源按 `path` 解析，省略 `path` 时按模块 `source` 解析。若同时填写了两个字段且 `source` 指向内置模板，`path` 必须指向同一个模板。其他来源类型、未知模板和相互冲突的模板标识不会产生残留警告。
 
-模板卡片显示封面图。模板在 `template.yaml` 中用 `cover` 声明它，即模板目录内的一个 PNG，由 `templatemeta.ReadCover` 检查：尺寸为 1280x720（竖屏模板为 720x1280），且不能是空白图。声明的封面缺失、空白或尺寸不对的模板，会像清单损坏的模板一样被 `game new -list` 和开始界面略去并报告。模板还可以在 `template.yaml` 中用 `preview` 声明仓库外编码的静音 `.mp4` 悬停预览片段（HTTPS `source`、64 位小写 `sha256` 摘要、字节数 `size` 以及可选的 `width`/`height`，横屏不超过 864x486、竖屏不超过 486x864），使 Go 模块保持小巧。在编辑器的开始界面上，`editor.ProjectTemplate.Cover` 存放封面的 PNG，绘制在卡片色块上；没有封面的模板仍显示色块。在网站的作品展示页上，`website/src/content/showcase.ts` 中的 `ShowcaseEntry` 可以带一个可选的 `cover` 图片和一个可选的 `preview` 片段，`bun run --cwd website generate:showcase` 为每个模板条目填入其 `template.yaml` 声明的封面和可选 `preview.source`，并以导入的方式让网站构建一并发布 PNG：封面延迟加载，片段静音并声明为 `preload="none"`，只有在指针停在卡片上或焦点位于卡片内时才会下载和播放，离开后暂停。
+模板卡片显示封面图。模板在 `template.yaml` 中用 `cover` 声明它，即模板目录内的一个 PNG，由 `templatemeta.ReadCover` 检查：尺寸为 1280x720（竖屏模板为 720x1280），且不能是空白图。声明的封面缺失、空白或尺寸不对的模板，会像清单损坏的模板一样被 `game new -list` 和开始界面略去并报告。模板还可以在 `template.yaml` 中用 `preview` 声明仓库外编码的静音 `.mp4` 悬停预览片段（HTTPS `source`、64 位小写 `sha256` 摘要、字节数 `size` 以及可选的 `width`/`height`，横屏不超过 864x486、竖屏不超过 486x864），使 Go 模块保持小巧。在编辑器的开始界面上，`editor.ProjectTemplate.Cover` 存放封面的 PNG，绘制在卡片色块上；没有封面的模板仍显示色块。在网站的作品展示页上，`apps/website/src/content/showcase.ts` 中的 `ShowcaseEntry` 可以带一个可选的 `cover` 图片和一个可选的 `preview` 片段，`bun run --cwd apps/website generate:showcase` 为每个模板条目填入其 `template.yaml` 声明的封面和可选 `preview.source`，并以导入的方式让网站构建一并发布 PNG：封面延迟加载，片段静音并声明为 `preload="none"`，只有在指针停在卡片上或焦点位于卡片内时才会下载和播放，离开后暂停。
 
 封面来自模板自身的确定性运行，而不是手工截图。每个模板的[商店截图计划](shipping.md#商店截图计划) `store/capture.yaml` 都包含一个名为 `gallery`、不带 `scene` 的镜头（模板通过自己的 Go 代码绘制）并给出要截取的帧，以及一个名为 `preview` 的镜头，声明 `frames` 帧范围（`start`、`end` 和可选 `fps`）及不超过 864x486（竖屏 486x864）的尺寸，用于渲染图片序列（`frame-000001.png` 和 `movie.yaml`）以供外部编码预览片段；`template.yaml` 声明 `gallery` 镜头写出的封面图（`store/media/gallery-1280x720.png` 或 `store/media/gallery-720x1280.png`），并在 `CREDITS.md` 中署名。模板的 `gallery_test.go` 只在 `gallery` 构建标签下编译，因此由模板创建的游戏永远不会运行它；它以封面尺寸启动游戏，把固定步推进和 2D 游戏画布（`GalleryGame.Draw`）或通过 `nsgotest.App.GPUReadPixels` 读出的 3D GPU 画面（`GalleryGame.Image`）交给 `capturetest.AssertGalleryCover`，后者通过 `storecapture.Render` 渲染该镜头，并与提交的封面比较。这些镜头遵循图库规则：`gallery` 恰好一个尺寸，1280x720 或 720x1280，只显示游戏本身，不带 HUD、调试叠加层或编辑器界面；`preview` 恰好一个尺寸，横屏不超过 864x486 或竖屏不超过 486x864，从可见游玩画面开始并在开头、中间和结尾校验非空白帧；所有像素同色的空白帧会被拒绝；`frame`、`time` 或 `frames.end` 晚于其输入录像的结束，或晚于本局结束（推进函数返回 `storecapture.ErrRunEnded`，例如游戏结束时），会被拒绝并给出结束时的步数。修改模板外观后，在仓库根目录重新截取封面：
 

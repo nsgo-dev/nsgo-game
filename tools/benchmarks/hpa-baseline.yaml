@@ -1,0 +1,7 @@
+version: 1
+note: Performance baselines for A* and HPA* search. Update with go tool game bench -baseline tools/benchmarks/hpa-baseline.yaml -update -bench 'Benchmark(AStar|HPA)1024$' ./pkg/pathfind
+cpu: AMD EPYC 9R45 96-Core Processor
+max_regression_pct: {ns_per_op: 15, bytes_per_op: 25, allocs_per_op: 25}
+benchmarks:
+  BenchmarkAStar1024: {ns_per_op: 52446940, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkHPA1024: {ns_per_op: 1168906, bytes_per_op: 0, allocs_per_op: 0}

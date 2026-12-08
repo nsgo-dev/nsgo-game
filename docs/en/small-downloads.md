@@ -114,7 +114,7 @@ Keep package growth visible from the start instead of discovering it before stor
 - Run `go tool game size` (or `go run github.com/nsgo-dev/game/cmd/game size` from a game's own module) on `.wasm`, `.aab`, `.apk` and `.ipa` artifacts in local builds and CI:
 
 ```sh
-go tool game size -kind wasm -budget benchmarks/web-budget.json -markdown
+go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -markdown
 go tool game size -kind aab -budget-mb 20 -abi-budget-mb 12 path/to/MyGame.aab
 go tool game size -kind ipa -budget-mb 25 path/to/MyGame.ipa
 ```

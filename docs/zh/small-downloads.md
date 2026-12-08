@@ -114,7 +114,7 @@ assets:
 - 在本地构建与 CI 中对 `.wasm`、`.aab`、`.apk` 与 `.ipa` 运行 `go tool game size`（或在游戏自己的模块中运行 `go run github.com/nsgo-dev/game/cmd/game size`）：
 
 ```sh
-go tool game size -kind wasm -budget benchmarks/web-budget.json -markdown
+go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -markdown
 go tool game size -kind aab -budget-mb 20 -abi-budget-mb 12 path/to/MyGame.aab
 go tool game size -kind ipa -budget-mb 25 path/to/MyGame.ipa
 ```

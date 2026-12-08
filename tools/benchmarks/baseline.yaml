@@ -1,0 +1,37 @@
+version: 1
+note: Performance baselines for game benchmarks. Update with go tool game bench -baseline tools/benchmarks/baseline.yaml -update ./pkg/sprite ./pkg/tilemap ./pkg/bullets ./pkg/rts ./pkg/pathfind3d/navbake3d ./pkg/physics ./pkg/entities
+cpu: AMD EPYC 9R45 96-Core Processor
+max_regression_pct: {ns_per_op: 15, bytes_per_op: 25, allocs_per_op: 25}
+benchmarks:
+  BenchmarkBakeReferenceLevel: {ns_per_op: 10000000, bytes_per_op: 3100000, allocs_per_op: 860}
+  BenchmarkBakeTileIndexed/alone: {ns_per_op: 2000000, bytes_per_op: 760000, allocs_per_op: 400}
+  BenchmarkBakeTileIndexed/million-after-tile: {ns_per_op: 2000000, bytes_per_op: 760000, allocs_per_op: 400}
+  BenchmarkBakeTileIndexed/million-before-tile: {ns_per_op: 2000000, bytes_per_op: 760000, allocs_per_op: 400}
+  BenchmarkBakeTileIndexed/solids-after-tile: {ns_per_op: 2000000, bytes_per_op: 760000, allocs_per_op: 400}
+  BenchmarkBakeTileIndexed/solids-before-tile: {ns_per_op: 2000000, bytes_per_op: 760000, allocs_per_op: 400}
+  BenchmarkBatchDraw1000: {ns_per_op: 155412, bytes_per_op: 161000, allocs_per_op: 0}
+  BenchmarkBatchRecord/atlas/n=1000: {ns_per_op: 66682, bytes_per_op: 219000, allocs_per_op: 0}
+  BenchmarkBatchRecord/atlas/n=5000: {ns_per_op: 327437, bytes_per_op: 922000, allocs_per_op: 0}
+  BenchmarkBatchRecord/per-sprite/n=1000: {ns_per_op: 112396, bytes_per_op: 96003, allocs_per_op: 1000}
+  BenchmarkBatchRecord/per-sprite/n=5000: {ns_per_op: 567923, bytes_per_op: 480000, allocs_per_op: 5000}
+  BenchmarkCrowdStep1000: {ns_per_op: 4000000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkCrowdThousandUnits/60,100: {ns_per_op: 9000000000, bytes_per_op: 3000000, allocs_per_op: 6900}
+  BenchmarkCrowdThousandUnits/100,20: {ns_per_op: 10000000000, bytes_per_op: 2000000, allocs_per_op: 4500}
+  BenchmarkCrowdThousandUnits/140,64: {ns_per_op: 14000000000, bytes_per_op: 3000000, allocs_per_op: 6600}
+  BenchmarkEach2Crowd: {ns_per_op: 500000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkFrame5000: {ns_per_op: 5000000, bytes_per_op: 1171000, allocs_per_op: 0}
+  BenchmarkLoadAtlas: {ns_per_op: 22147, bytes_per_op: 10336, allocs_per_op: 98}
+  BenchmarkLoadTiled: {ns_per_op: 73627, bytes_per_op: 26437, allocs_per_op: 375}
+  BenchmarkMoveAndSlide: {ns_per_op: 800, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkNavMeshFromBake: {ns_per_op: 100000, bytes_per_op: 33000, allocs_per_op: 270}
+  BenchmarkParEach2Crowd/workers=0: {ns_per_op: 250000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkParEach2Crowd/workers=1: {ns_per_op: 500000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkParReduce2Crowd/workers=0: {ns_per_op: 250000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkParReduce2Crowd/workers=1: {ns_per_op: 500000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkRaycast: {ns_per_op: 827.3, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkRigidWorld2000Boxes: {ns_per_op: 2500000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkRigidWorld10000Boxes: {ns_per_op: 15000000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkRigidWorld10000Sparse: {ns_per_op: 1000000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkRigidWorld10000Static: {ns_per_op: 400000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkRigidWorldSleeping: {ns_per_op: 400000, bytes_per_op: 0, allocs_per_op: 0}
+  BenchmarkTilemapDrawVisible1000x1000: {ns_per_op: 37382, bytes_per_op: 204915, allocs_per_op: 0}

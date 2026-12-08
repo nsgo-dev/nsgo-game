@@ -173,7 +173,7 @@ func TestRepositoryStartupBudgetFileIsValid(t *testing.T) {
 		{"tap2d-startup-budget.json", "template/tap2d/template"},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
-			budgetPath := filepath.Join("..", "..", "benchmarks", tc.file)
+			budgetPath := filepath.Join("..", "benchmarks", tc.file)
 			b, err := LoadBudget(budgetPath)
 			if err != nil {
 				t.Fatalf("LoadBudget(%s): %v", budgetPath, err)

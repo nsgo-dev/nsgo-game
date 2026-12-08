@@ -257,9 +257,9 @@ func TestAdminListenerServesTheConsole(t *testing.T) {
 	}
 }
 
-// TestBuildWithinBudget holds the console's WebAssembly module, the bulk of what a browser downloads, to benchmarks/admin-console-budget.json, and logs what a first load transfers.
+// TestBuildWithinBudget holds the console's WebAssembly module, the bulk of what a browser downloads, to tools/benchmarks/admin-console-budget.json, and logs what a first load transfers.
 func TestBuildWithinBudget(t *testing.T) {
-	budget, err := sizecheck.LoadBudget(filepath.Join("..", "..", "..", "..", "benchmarks", "admin-console-budget.json"))
+	budget, err := sizecheck.LoadBudget(filepath.Join("..", "..", "..", "..", "tools", "benchmarks", "admin-console-budget.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

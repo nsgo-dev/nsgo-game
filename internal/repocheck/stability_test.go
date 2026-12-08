@@ -94,7 +94,7 @@ func checkPackageDocStability(pkgPath, pkgName, status, doc string) string {
 		return ""
 	}
 	prefix := "Package " + pkgName + " is experimental:"
-	if strings.HasPrefix(pkgPath, "game/cmd/") {
+	if strings.HasPrefix(pkgPath, "game/cmd/") || strings.HasPrefix(pkgPath, "game/apps/") {
 		prefix = "Command " + path.Base(pkgPath) + " is experimental:"
 	}
 	if trimmed == "" {

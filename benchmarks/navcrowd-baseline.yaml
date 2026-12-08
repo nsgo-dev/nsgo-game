@@ -1,7 +1,0 @@
-version: 1
-note: Performance baselines for 2D and 3D 1000-agent NavCrowd steps. Update with go tool game bench -baseline benchmarks/navcrowd-baseline.yaml -update -bench 'BenchmarkNavCrowd(2D|3D)Step1000$' ./pkg/ai ./pkg/pathfind3d
-cpu: AMD EPYC 9R45 96-Core Processor
-max_regression_pct: {ns_per_op: 15, bytes_per_op: 25, allocs_per_op: 25}
-benchmarks:
-  BenchmarkNavCrowd2DStep1000: {ns_per_op: 2000000, bytes_per_op: 0, allocs_per_op: 0}
-  BenchmarkNavCrowd3DStep1000: {ns_per_op: 2500000, bytes_per_op: 0, allocs_per_op: 0}

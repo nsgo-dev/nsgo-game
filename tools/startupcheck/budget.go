@@ -22,7 +22,7 @@ type NetworkProfile struct {
 	LatencyMs   float64 `json:"latency_ms"`
 }
 
-// Budget is the JSON schema stored in benchmarks/startup-budget.json.
+// Budget is the JSON schema stored in tools/benchmarks/startup-budget.json.
 type Budget struct {
 	Version            int             `json:"version"`
 	Target             string          `json:"target"`

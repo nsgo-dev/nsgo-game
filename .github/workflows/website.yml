@@ -1,12 +1,12 @@
 name: Website
 
-# Builds the site in website/, every page prerendered to static HTML, with the playground's web builds of the examples and the API reference generated from the root Go module's doc comments, and deploys it to GitHub Pages: the latest release tag at the site's root and unreleased main under /next/. The release workflow dispatches it on main after publishing a release, since the root site tracks the latest tag.
+# Builds the site in apps/website/, every page prerendered to static HTML, with the playground's web builds of the examples and the API reference generated from the root Go module's doc comments, and deploys it to GitHub Pages: the latest release tag at the site's root and unreleased main under /next/. The release workflow dispatches it on main after publishing a release, since the root site tracks the latest tag.
 on:
   push:
     branches:
       - main
     paths:
-      - "website/**"
+      - "apps/website/**"
       - "docs/**"
       - "examples/**"
       - "template/**/template.yaml"
@@ -24,7 +24,7 @@ on:
   # A pull request builds the site only when the site or its pages change. The site also reads the Go packages' doc comments (the API reference), the examples (the playground) and the templates' metadata; a change there is built when it reaches main, which the push trigger above covers (.agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md).
   pull_request:
     paths:
-      - "website/**"
+      - "apps/website/**"
       - "docs/**"
       - "tools/gameapi/**"
       - ".github/workflows/website.yml"
@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      # The home page names the latest release from the tags (website/plugins/release.ts), and the build fails without one, so the checkout fetches them.
+      # The home page names the latest release from the tags (apps/website/plugins/release.ts), and the build fails without one, so the checkout fetches them.
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,10 +58,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('website/bun.lock') }}
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/website/bun.lock') }}
           restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies
-        run: bun install --cwd website --frozen-lockfile
+        run: bun install --cwd apps/website --frozen-lockfile
       # The playground's examples and the API reference's pages and api.json, which tools/gameapi generates, need Go.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -74,11 +74,11 @@ jobs:
             tools/go.sum
       # The playground runs each example's web build, which the site's build requires in CI (docs/en/playground.md).
       - name: Build the playground's examples
-        run: bun run --cwd website playground
+        run: bun run --cwd apps/website playground
       - name: Check generated template showcase entries
-        run: bun run --cwd website check:showcase
+        run: bun run --cwd apps/website check:showcase
       - name: Test
-        run: bun run --cwd website test
+        run: bun run --cwd apps/website test
       # The site's base path and origin: "/" on its custom domain, "/game/" on nsgo-dev.github.io until one is set. A pull request, which deploys nothing, builds for "/" on the domain in public/CNAME.
       - name: Configure Pages
         id: pages
@@ -89,7 +89,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG=$(bun -e "import { gitTags, releaseVersion } from './website/plugins/release.ts'; console.log(releaseVersion(gitTags('.'), true))")
+          TAG=$(bun -e "import { gitTags, releaseVersion } from './apps/website/plugins/release.ts'; console.log(releaseVersion(gitTags('.'), true))")
           if ! git cat-file -e "${TAG}^{tree}" 2>/dev/null; then
             git fetch --depth=1 origin "refs/tags/${TAG}:refs/tags/${TAG}"
           fi
@@ -108,13 +108,13 @@ jobs:
           SITE_UNRELEASED: "0"
         run: |
           set -euo pipefail
-          bun run --cwd website build
-          bun website/scripts/check-doc-imports.ts \
-            --markdown website/dist/client/llms-full.txt \
+          bun run --cwd apps/website build
+          bun apps/website/scripts/check-doc-imports.ts \
+            --markdown apps/website/dist/client/llms-full.txt \
             --module-dir "$SITE_CONTENT_DIR" \
             --version "$SITE_VERSION"
-          rm -rf website/dist/site
-          cp -R website/dist/client website/dist/site
+          rm -rf apps/website/dist/site
+          cp -R apps/website/dist/client apps/website/dist/site
       - name: Build, check and prerender /next/ site (main)
         shell: bash
         env:
@@ -127,14 +127,14 @@ jobs:
           root_base="${ROOT_BASE:-/}"
           export BASE_PATH="${root_base%/}/next/"
           export SITE_ROOT_BASE="$root_base"
-          bun run --cwd website build
-          bun website/scripts/check-doc-imports.ts \
-            --markdown website/dist/client/llms-full.txt \
+          bun run --cwd apps/website build
+          bun apps/website/scripts/check-doc-imports.ts \
+            --markdown apps/website/dist/client/llms-full.txt \
             --module-dir . \
             --version main
-          rm -rf website/dist/site/next
-          cp -R website/dist/client website/dist/site/next
-          rm -f website/dist/site/next/CNAME
+          rm -rf apps/website/dist/site/next
+          cp -R apps/website/dist/client apps/website/dist/site/next
+          rm -f apps/website/dist/site/next/CNAME
       - name: Clean up release worktree
         if: always() && steps.release.outputs.dir != ''
         shell: bash
@@ -148,7 +148,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: website/dist/site
+          path: apps/website/dist/site
 
   deploy:
     name: Deploy

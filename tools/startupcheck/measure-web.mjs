@@ -5,7 +5,7 @@ import { launchChromium, loadPlaywright, serveBundle } from "./browser.mjs"
 
 const { chromium } = await loadPlaywright()
 
-const [webDir, budgetPath = "benchmarks/startup-budget.json"] = process.argv.slice(2)
+const [webDir, budgetPath = "tools/benchmarks/startup-budget.json"] = process.argv.slice(2)
 if (!webDir) {
   console.error("usage: node tools/startupcheck/measure-web.mjs <web-bundle-dir> [budget-json]")
   process.exit(2)

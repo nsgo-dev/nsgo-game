@@ -1,9 +1,0 @@
-version: 1
-note: Performance baselines for 3D physics broadphase and solver scale scenarios. Update with go tool game bench -baseline benchmarks/physics3d-baseline.yaml -update -bench 'BenchmarkWorld(2000Boxes|10000Boxes|10000Sparse|Sleeping)$' ./pkg/physics3d
-cpu: AMD EPYC 9R45 96-Core Processor
-max_regression_pct: {ns_per_op: 15, bytes_per_op: 25, allocs_per_op: 25}
-benchmarks:
-  BenchmarkWorld2000Boxes: {ns_per_op: 45000000, bytes_per_op: 0, allocs_per_op: 0}
-  BenchmarkWorld10000Boxes: {ns_per_op: 500000000, bytes_per_op: 0, allocs_per_op: 0}
-  BenchmarkWorld10000Sparse: {ns_per_op: 25000000, bytes_per_op: 0, allocs_per_op: 0}
-  BenchmarkWorldSleeping: {ns_per_op: 6000000, bytes_per_op: 0, allocs_per_op: 0}

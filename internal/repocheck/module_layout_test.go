@@ -13,23 +13,23 @@ import (
 )
 
 func TestNonGoTreesAreNestedModules(t *testing.T) {
-	for _, dir := range []string{"website", "docs/design", "docs/screenshots"} {
+	for _, dir := range []string{"apps/website", "docs/design", "docs/screenshots"} {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
 			t.Fatalf("%s must declare a nested module to stay out of the root module zip: %v", dir, err)
 		}
 	}
 }
 
-// moduleZipBudget is the JSON schema stored in benchmarks/module-zip-budget.json.
+// moduleZipBudget is the JSON schema stored in tools/benchmarks/module-zip-budget.json.
 type moduleZipBudget struct {
 	MaxZipBytes int64  `json:"max_zip_bytes"`
 	MaxFiles    int    `json:"max_files"`
 	Note        string `json:"note,omitempty"`
 }
 
-// TestRootModuleZipFitsBudget builds the zip the module proxy serves for github.com/nsgo-dev/game with the rules the Go tool applies, so directory trees that declare their own go.mod stay out of every download, and fails when the zip grows past the budget benchmarks/module-zip-budget.json records.
+// TestRootModuleZipFitsBudget builds the zip the module proxy serves for github.com/nsgo-dev/game with the rules the Go tool applies, so directory trees that declare their own go.mod stay out of every download, and fails when the zip grows past the budget tools/benchmarks/module-zip-budget.json records.
 func TestRootModuleZipFitsBudget(t *testing.T) {
-	const budgetPath = "benchmarks/module-zip-budget.json"
+	const budgetPath = "tools/benchmarks/module-zip-budget.json"
 	data, err := os.ReadFile(budgetPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", budgetPath, err)
@@ -46,7 +46,7 @@ func TestRootModuleZipFitsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check the root module tree: %v", err)
 	}
-	for _, tree := range []string{"docs/design", "website", "docs/screenshots"} {
+	for _, tree := range []string{"docs/design", "apps/website", "docs/screenshots"} {
 		for _, name := range checked.Valid {
 			if strings.HasPrefix(name, tree+"/") {
 				t.Fatalf("%s: %s is in the root module zip even though %s declares its own go.mod", budgetPath, name, tree)

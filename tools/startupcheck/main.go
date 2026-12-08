@@ -20,7 +20,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	serveDir := fs.String("serve", "", "serve a built web bundle directory over HTTP with .br/.gz negotiation and print its URL as JSON")
-	budgetPath := fs.String("budget", "benchmarks/startup-budget.json", "path to the startup budget JSON file")
+	budgetPath := fs.String("budget", "tools/benchmarks/startup-budget.json", "path to the startup budget JSON file")
 	measuredPath := fs.String("measured", "-", "path to the measurement JSON file, or - to read from stdin")
 	asJSON := fs.Bool("json", false, "output the report as JSON")
 	asMarkdown := fs.Bool("markdown", false, "output the report as GitHub-flavored Markdown")

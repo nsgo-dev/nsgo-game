@@ -6,7 +6,7 @@
 //
 // When the services' admin listeners are on several origins, console.yaml (Config) gives the origin of each, named by the console field of the admin: block of the listener that serves the console; each other listener lists the console's origin in its allowedOrigins.
 //
-// The embedded build is regenerated with go generate ./pkg/online/admin/console, which runs internal/consolebuild, which also records the build's inputs in dist.inputs; CI fails when the sources' inputs differ from them. Files lists what it embeds, and the console's test holds its WebAssembly module to benchmarks/admin-console-budget.json.
+// The embedded build is regenerated with go generate ./pkg/online/admin/console, which runs internal/consolebuild, which also records the build's inputs in dist.inputs; CI fails when the sources' inputs differ from them. Files lists what it embeds, and the console's test holds its WebAssembly module to tools/benchmarks/admin-console-budget.json.
 package console
 
 //go:generate go run ./internal/consolebuild

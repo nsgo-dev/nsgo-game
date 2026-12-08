@@ -42,7 +42,7 @@ func TestClassify(t *testing.T) {
 		{"command", []string{"README.md"}, map[string]DocDelta{"README.md": {Before: "Run go tool game new old.", After: "Run go tool game new new."}}, true, true},
 		{"rename", []string{"docs/en/old.md", "docs/en/new.md"}, nil, false, true},
 		{"rename out of code", []string{"pkg/game/README.md", "docs/en/game.md"}, nil, true, true},
-		{"size budget", []string{"benchmarks/ios-ipa-budget.json"}, nil, true, false},
+		{"size budget", []string{"tools/benchmarks/ios-ipa-budget.json"}, nil, true, false},
 		{"unknown", []string{"some/new.file"}, nil, true, false},
 		{"empty", nil, nil, true, false},
 	}
@@ -145,7 +145,7 @@ func TestSelectExamples(t *testing.T) {
 	names := []string{"caverun", "netarena", "tutorial"}
 	l := layout{
 		goDirs:  map[string]bool{".": true, "pkg/audio": true, "pkg/online/netplay": true, "pkg/render3d": true, "pkg/render3d/testdata/helmet": true, "tools/changelog": true, "template/rpg2d": true, "cmd/game": true},
-		modDirs: map[string]bool{".": true, "tools": true, "template": true, "website": true, "pkg/render3d/testdata/helmet": true},
+		modDirs: map[string]bool{".": true, "tools": true, "template": true, "apps/website": true, "pkg/render3d/testdata/helmet": true},
 		deps: map[string]map[string]bool{
 			"caverun":  {".": true, "pkg/audio": true, "pkg/render3d": true, "cmd/game": true},
 			"netarena": {".": true, "pkg/online/netplay": true},
@@ -182,7 +182,7 @@ func TestSelectExamples(t *testing.T) {
 		{"root package file", []string{"loop.go"}, names, true},
 		{"root dotfile", []string{".gitattributes"}, names, true},
 		{"game command", []string{"cmd/game/main.go"}, []string{"caverun"}, true},
-		{"unused module", []string{"tools/changelog/main.go", "tools/go.mod", "website/src/app.ts"}, []string{}, true},
+		{"unused module", []string{"tools/changelog/main.go", "tools/go.mod", "apps/website/src/app.ts"}, []string{}, true},
 		{"used module", []string{"template/go.sum"}, []string{"tutorial"}, true},
 		{"docs and code", []string{"CHANGELOG.md", "pkg/online/netplay/conn.go"}, []string{"netarena"}, true},
 	}

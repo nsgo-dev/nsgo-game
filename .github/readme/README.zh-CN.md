@@ -168,8 +168,8 @@ game/
 ├─ skills/              Agent Skills 包（bunx skills add nsgo-dev/game）
 ├─ docs/                双语站点文档（en/ 和 zh/）
 ├─ docs/design/editor/       pkg/editor 所实现的编辑器设计画板
-├─ website/             官网 https://nsgo.games（TanStack Start + React）
-├─ benchmarks/          基准测试基线和包体积预算
+├─ apps/website/             官网 https://nsgo.games（TanStack Start + React）
+├─ tools/benchmarks/          基准测试基线和包体积预算
 ├─ tools/               贡献者工具模块（changelog、agenteval、gameschema、gameapi、pixelfxref）
 └─ changelog.d/         发布变更日志片段
 ```

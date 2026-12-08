@@ -79,11 +79,11 @@ Every package starts experimental. An experimental row means its exported API, d
 
 | Package | Status | Guide |
 | --- | --- | --- |
+| `game/apps/editor` | Experimental | [Scene Editor](editor.md) |
 | `game/cmd/accountsd` | Experimental | [accounts](accounts.md) |
 | `game/cmd/analyticsd` | Experimental | [liveops](liveops.md) |
 | `game/cmd/cloudsaved` | Experimental | [cloudsave](cloudsave.md) |
 | `game/cmd/economyd` | Experimental | [economy](economy.md) |
-| `game/cmd/editor` | Experimental | [Scene Editor](editor.md) |
 | `game/cmd/game` | Experimental | [Command Line](cli.md) |
 | `game/cmd/leaderboardd` | Experimental | [leaderboard/selfhost](leaderboard-selfhost.md) |
 | `game/cmd/nsgo-game` | Experimental | [Command Line](cli.md) |

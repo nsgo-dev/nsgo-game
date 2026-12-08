@@ -420,7 +420,7 @@ func TestDefaultBudgetsIsolationAndLoadMobileBudget(t *testing.T) {
 
 	// Verify checked-in CI mobile budget files load cleanly.
 	for _, name := range []string{"android-aab-budget.json", "caverun-android-aab-budget.json", "ios-ipa-budget.json"} {
-		p := filepath.Join("..", "..", "..", "benchmarks", name)
+		p := filepath.Join("..", "..", "..", "tools", "benchmarks", name)
 		b, err := LoadMobileBudget(p)
 		if err != nil {
 			t.Fatalf("LoadMobileBudget(%s): %v", p, err)

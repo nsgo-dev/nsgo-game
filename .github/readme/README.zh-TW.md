@@ -168,8 +168,8 @@ game/
 ├─ skills/              Agent Skills 套件（bunx skills add nsgo-dev/game）
 ├─ docs/                雙語網站文件（en/ 和 zh/）
 ├─ docs/design/editor/       pkg/editor 所實作的編輯器設計畫板
-├─ website/             官網 https://nsgo.games（TanStack Start + React）
-├─ benchmarks/          效能基準基線和套件大小預算
+├─ apps/website/             官網 https://nsgo.games（TanStack Start + React）
+├─ tools/benchmarks/          效能基準基線和套件大小預算
 ├─ tools/               貢獻者工具模組（changelog、agenteval、gameschema、gameapi、pixelfxref）
 └─ changelog.d/         發佈變更記錄片段
 ```

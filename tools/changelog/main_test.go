@@ -171,7 +171,7 @@ func TestBumpRewritesEveryReleaseFileGroup(t *testing.T) {
 			before: "| `game` | Go | NSGo |\n| --- | --- | --- |\n| `v0.1.0` | `1.27+` | `v0.4.0` |\n",
 			want:   "| `game` | Go | NSGo |\n| --- | --- | --- |\n| `v0.2.0` | `1.27+` | `v0.4.0` |\n",
 		},
-		"cmd/editor/nsgo.yaml": {
+		"apps/editor/nsgo.yaml": {
 			before: "name: NSGo Game Editor\nversion: 0.1.0\nbuild_number: 1\n",
 			want:   "name: NSGo Game Editor\nversion: 0.2.0\nbuild_number: 1\n",
 		},
@@ -221,7 +221,7 @@ func TestBumpRejectsInvalidAndAlreadyCurrentVersions(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
 		"README.md":                             "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
-		"cmd/editor/nsgo.yaml":                  "version: 0.1.0\n",
+		"apps/editor/nsgo.yaml":                  "version: 0.1.0\n",
 		".github/readme/README.fr.md":           "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
 		"template/starter/template/go.mod.tmpl": "require github.com/nsgo-dev/game v0.1.0\n",
 		"internal/gamecli/_templates/projects/starter/go.mod.tmpl": "require github.com/nsgo-dev/game v0.1.0\n",
@@ -246,7 +246,7 @@ func TestBumpLeavesFilesUntouchedOnError(t *testing.T) {
 	root := t.TempDir()
 	readmeBefore := "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n"
 	write(t, root, "README.md", readmeBefore)
-	write(t, root, "cmd/editor/nsgo.yaml", "version: 0.1.0\n")
+	write(t, root, "apps/editor/nsgo.yaml", "version: 0.1.0\n")
 	write(t, root, ".github/readme/README.fr.md", "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n")
 	write(t, root, "template/starter/template/go.mod.tmpl", "require github.com/nsgo-dev/game v0.1.0\n")
 	write(t, root, "internal/gamecli/_templates/projects/starter/go.mod.tmpl", "module {{.Module}}\n") // missing game pin

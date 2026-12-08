@@ -168,8 +168,8 @@ game/
 ├─ skills/              Agent Skills paketi (bunx skills add nsgo-dev/game)
 ├─ docs/                iki dilli site belgeleri (en/ ve zh/)
 ├─ docs/design/editor/       pkg/editor'ün uyguladığı düzenleyici tasarım çizim tahtaları
-├─ website/             https://nsgo.games adresindeki resmi site (TanStack Start + React)
-├─ benchmarks/          kıyaslama referans değerleri ve paket boyutu bütçeleri
+├─ apps/website/             https://nsgo.games adresindeki resmi site (TanStack Start + React)
+├─ tools/benchmarks/          kıyaslama referans değerleri ve paket boyutu bütçeleri
 ├─ tools/               katkıda bulunanlar için araç modülü (changelog, agenteval, gameschema, gameapi, pixelfxref)
 └─ changelog.d/         sürüm değişiklik günlüğü parçaları
 ```

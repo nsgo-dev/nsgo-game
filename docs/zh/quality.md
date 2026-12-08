@@ -189,7 +189,7 @@ go tool nsgo test -bench BenchmarkArenaPresets ./...
 
 ## 性能回归检查
 
-单元测试断言确定性的正确性，绝不只凭墙钟耗时判定快慢。不要因为 `time.Since` 超过帧预算、平均延迟或加速比阈值而让测试失败；保留 HPA* 路径代价上界等正确性断言，把性能声明放进受跟踪的 benchmark，或者使用扩展节点数等确定性代理。例如，`BenchmarkAStar1024` 与 `BenchmarkHPA1024` 分别测量两种搜索，单元测试不再受 runner 负载影响，Performance baselines 任务会将它们与 `benchmarks/hpa-baseline.yaml` 比较：
+单元测试断言确定性的正确性，绝不只凭墙钟耗时判定快慢。不要因为 `time.Since` 超过帧预算、平均延迟或加速比阈值而让测试失败；保留 HPA* 路径代价上界等正确性断言，把性能声明放进受跟踪的 benchmark，或者使用扩展节点数等确定性代理。例如，`BenchmarkAStar1024` 与 `BenchmarkHPA1024` 分别测量两种搜索，单元测试不再受 runner 负载影响，Performance baselines 任务会将它们与 `tools/benchmarks/hpa-baseline.yaml` 比较：
 
 ```sh
 go tool nsgo test -run '^$' -bench 'Benchmark(AStar|HPA)1024$' ./pkg/pathfind
@@ -197,4 +197,4 @@ go tool nsgo test -run '^$' -bench 'Benchmark(AStar|HPA)1024$' ./pkg/pathfind
 
 `game bench` 默认将每个 benchmark 运行三次，并取中位数与基线比较。如果只有 ns/op 中位数发生回归，B/op 和 allocs/op 都在限度以内，会重试一次完整测量。第一次失败但没有复现时只报告警告；复现的回归仍然失败。benchmark 缺失或分配指标回归会立即失败。`-in` 只评估提供的结果，无法重试。
 
-这个 runner 标签分到的机器运行同样代码的速度各不相同：在一些处理器上要慢 35% 到 85%，而在记录基线的处理器 `AMD EPYC 9R45 96-Core Processor` 上，不同机器之间也会慢多达 28%（`BenchmarkLoadAtlas` 在 161 个作业中测得 22076 到 28163 ns/op）。任何存储的耗时都无法在这些机器上把 ns/op 约束在 25% 以内。因此每晚工作流的 Performance baselines 作业会检出 `main` 一天前所在的提交（手动运行时可指定提交），用它运行 `game bench -against`：两个提交的基准测试在同一台机器上轮流运行，ns/op 在任何处理器上都与基础提交的耗时比较，B/op 和 allocs/op 仍与存储的基线比较。在同一台机器上，同样代码的两边中位数在 1254 次比较中有 99% 慢不到 6.5%，最多慢 16.5%，而人为加入的 25% 变慢在 16 个作业中测得 +17.7% 到 +33.2%，因此两个基线把 ns/op 限度设为 15%：25% 的变慢在每种机器上都会失败，偶尔一次噪声较大的首次测量会得到重试。有意让某个基准测试变慢的改动在基线文件中记录新的 ns/op，基础提交的耗时会按同样的比例缩放。`benchmarks/baseline.yaml` 和 `benchmarks/hpa-baseline.yaml` 仍在 `cpu` 中写明处理器，供不带 `-against` 的 `game bench` 使用：在其他处理器上它只打印 ns/op，不因它失败。
+这个 runner 标签分到的机器运行同样代码的速度各不相同：在一些处理器上要慢 35% 到 85%，而在记录基线的处理器 `AMD EPYC 9R45 96-Core Processor` 上，不同机器之间也会慢多达 28%（`BenchmarkLoadAtlas` 在 161 个作业中测得 22076 到 28163 ns/op）。任何存储的耗时都无法在这些机器上把 ns/op 约束在 25% 以内。因此每晚工作流的 Performance baselines 作业会检出 `main` 一天前所在的提交（手动运行时可指定提交），用它运行 `game bench -against`：两个提交的基准测试在同一台机器上轮流运行，ns/op 在任何处理器上都与基础提交的耗时比较，B/op 和 allocs/op 仍与存储的基线比较。在同一台机器上，同样代码的两边中位数在 1254 次比较中有 99% 慢不到 6.5%，最多慢 16.5%，而人为加入的 25% 变慢在 16 个作业中测得 +17.7% 到 +33.2%，因此两个基线把 ns/op 限度设为 15%：25% 的变慢在每种机器上都会失败，偶尔一次噪声较大的首次测量会得到重试。有意让某个基准测试变慢的改动在基线文件中记录新的 ns/op，基础提交的耗时会按同样的比例缩放。`tools/benchmarks/baseline.yaml` 和 `tools/benchmarks/hpa-baseline.yaml` 仍在 `cpu` 中写明处理器，供不带 `-against` 的 `game bench` 使用：在其他处理器上它只打印 ns/op，不因它失败。

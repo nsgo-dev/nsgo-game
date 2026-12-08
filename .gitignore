@@ -13,12 +13,12 @@ desktop.ini
 
 # The website's dependencies and build output
 node_modules/
-/website/dist/
-/website/.output/
-/website/.tanstack/
-/website/src/routeTree.gen.ts
-# The playground's web builds of the examples (bun run --cwd website playground)
-/website/public/play/
+/apps/website/dist/
+/apps/website/.output/
+/apps/website/.tanstack/
+/apps/website/src/routeTree.gen.ts
+# The playground's web builds of the examples (bun run --cwd apps/website playground)
+/apps/website/public/play/
 # The agent notes board (bun .agents/skills/write-notes-like-deepseek/scripts/build-board.ts)
 /board.html
 /demo.html

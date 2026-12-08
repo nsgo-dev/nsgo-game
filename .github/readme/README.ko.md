@@ -168,8 +168,8 @@ game/
 ├─ skills/              Agent Skills 패키지 (bunx skills add nsgo-dev/game)
 ├─ docs/                이중 언어 사이트 문서 (en/ 및 zh/)
 ├─ docs/design/editor/       pkg/editor가 구현하는 에디터 디자인 아트보드
-├─ website/             공식 사이트 https://nsgo.games (TanStack Start + React)
-├─ benchmarks/          벤치마크 기준선과 패키지 크기 예산
+├─ apps/website/             공식 사이트 https://nsgo.games (TanStack Start + React)
+├─ tools/benchmarks/          벤치마크 기준선과 패키지 크기 예산
 ├─ tools/               기여자용 도구 모듈 (changelog, agenteval, gameschema, gameapi, pixelfxref)
 └─ changelog.d/         릴리스 변경 로그 조각
 ```

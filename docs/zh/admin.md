@@ -143,7 +143,7 @@ services:
 
 每当改动涉及 `pkg/online/admin/**`、在线服务包或 `accountsd`、`cloudsaved`、`leaderboardd` 守护进程时，CI 会在 GitHub 托管的 runner 上用 Chromium 运行 `tools/adminconsole-smoke/browser-smoke.mjs`。该 smoke test 会构建并启动这三个守护进程，让它们的管理监听地址位于同一站点下的不同 `*.admin.localhost` 源（`accounts.admin.localhost`、`cloudsave.admin.localhost` 和 `leaderboard.admin.localhost`），加载嵌入的控制台，在出现意外 CSP 违规时失败，使用 `SameSite=Strict` Cookie 和 `credentials: include` 跨源登录，用非 Latin-1 原因封禁预置账户，通过带预检的 `X-CSRF-Token` 和百分号编码的 `X-Admin-Reason` 请求头跨源恢复存档版本，读回账户和云存档两条审计记录，并在退出前关闭所有浏览器与守护进程。
 
-控制台的 WebAssembly 模块为 23.2 MiB，gzip 后 5.5 MiB；浏览器首次加载下载的整个构建为 5.8 MiB（模块以 gzip 形式发送）。[`benchmarks/admin-console-budget.json`](../../benchmarks/admin-console-budget.json) 为它设定预算，超出时该包的测试失败。带哈希的文件缓存一年，所以之后的加载只获取页面及其配置。`go generate ./pkg/online/admin/console` 会重新构建它，并在 `dist.inputs` 中记录构建所用的输入；控制台的源码或依赖改变而未重新构建时，CI 失败。
+控制台的 WebAssembly 模块为 23.2 MiB，gzip 后 5.5 MiB；浏览器首次加载下载的整个构建为 5.8 MiB（模块以 gzip 形式发送）。[`tools/benchmarks/admin-console-budget.json`](../../tools/benchmarks/admin-console-budget.json) 为它设定预算，超出时该包的测试失败。带哈希的文件缓存一年，所以之后的加载只获取页面及其配置。`go generate ./pkg/online/admin/console` 会重新构建它，并在 `dist.inputs` 中记录构建所用的输入；控制台的源码或依赖改变而未重新构建时，CI 失败。
 
 ## 审计日志
 

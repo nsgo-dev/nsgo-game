@@ -7,7 +7,8 @@ Contributions are welcome: bug fixes, new packages, examples, documentation, and
 ```
 game/
 ├─ go.mod / go.work  Go module github.com/nsgo-dev/game (library packages live under pkg/)
-├─ cmd/              binaries shipped to users: game, nsgo-game, editor, and the service daemons accountsd, cloudsaved, leaderboardd; a front end over one library is a game subcommand instead
+├─ apps/             standalone applications: editor/ (signed desktop bundle) and website/ (https://nsgo.games)
+├─ cmd/              CLI and service daemon binaries shipped to users: game, nsgo-game, accountsd, cloudsaved, leaderboardd, ...; a front end over one library is a game subcommand instead
 ├─ internal/         helpers imported from two or more subtrees, the CLI implementation (gamecli/), repo-only libraries the tools module imports (apiref/), repocheck/ (repo-wide checks) and sizeprobe/ (the CI size fixture); a helper one subtree uses lives in that subtree's internal/
 ├─ pkg/              every other library package (github.com/nsgo-dev/game/pkg/<name>)
 │  ├─ online/        service and netcode packages (accounts, cloudsave, gameserver, leaderboard, liveops, netplay, ...)
@@ -19,9 +20,8 @@ game/
 │  ├─ en/            site documentation in English
 │  ├─ zh/            the same pages in Simplified Chinese
 │  └─ design/editor/ the editor's design artboards (Spec.dc.html and the per-panel .dc.html files) that pkg/editor implements
-├─ website/          the site at https://nsgo.games
 ├─ changelog.d/      changelog fragments, folded into CHANGELOG.md at release
-└─ tools/            one Go module of contributor tooling: changelog/ checks and folds the fragments, agenteval/ is the agent evaluation suite (its README is the contributor guide), gameschema/ writes and checks the published JSON Schemas, gameapi/ generates the API reference; pixelfxref/ is a Node script that renders the pixelfx reference images
+└─ tools/            one Go module of contributor tooling (changelog/, agenteval/, gameschema/, gameapi/, startupcheck/, pixelfxref/) and benchmark/size budgets (benchmarks/)
 ```
 
 The root `go.work` links the root module, starter templates, examples and the tools module together. The `nsgo` CLI is declared as a `tool` dependency in the root `go.mod`, so run `go tool nsgo ...` directly from the repository root (just as CI does).
@@ -29,7 +29,7 @@ The root `go.work` links the root module, starter templates, examples and the to
 ## Development setup
 
 - **Go 1.27 or later** (see `go.mod` for the version used in CI).
-- **Bun 1.4.4** if you are working on `website/` or `docs/`.
+- **Bun 1.4.4** if you are working on `apps/website/` or `docs/`.
 - **Xcode** on macOS if you want to vet the iOS targets locally.
 
 ### Running Go checks and tests
@@ -67,17 +67,17 @@ CI runs `gofmt -l`, `go tool nsgo test ./...` on Linux and Windows, `go tool nsg
 
 ### Running the website
 
-From `website/` (or pass `--cwd website` from the repository root):
+From `apps/website/` (or pass `--cwd apps/website` from the repository root):
 
 ```sh
-bun install --cwd website --frozen-lockfile
-bun run --cwd website dev        # local dev server
-bun run --cwd website typecheck  # TypeScript check
-bun run --cwd website test       # the build plugins' and the copy's tests
-bun run --cwd website build      # Vite build, prerender, tsc --noEmit and the API reference's anchor check
+bun install --cwd apps/website --frozen-lockfile
+bun run --cwd apps/website dev        # local dev server
+bun run --cwd apps/website typecheck  # TypeScript check
+bun run --cwd apps/website test       # the build plugins' and the copy's tests
+bun run --cwd apps/website build      # Vite build, prerender, tsc --noEmit and the API reference's anchor check
 ```
 
-The site is [TanStack Start](https://tanstack.com/start) and React, every page prerendered: `website/plugins/content.ts` and `plugins/site.ts` read the docs, the examples and the Go packages at build time, `src/pages/` holds the pages, `src/copy/` their words in ten languages and `src/styles.css` the look. `bun run --cwd website playground` builds the playground's examples for the web, which a build in CI requires.
+The site is [TanStack Start](https://tanstack.com/start) and React, every page prerendered: `apps/website/plugins/content.ts` and `plugins/site.ts` read the docs, the examples and the Go packages at build time, `src/pages/` holds the pages, `src/copy/` their words in ten languages and `src/styles.css` the look. `bun run --cwd apps/website playground` builds the playground's examples for the web, which a build in CI requires.
 
 ## Coding conventions
 
@@ -97,7 +97,7 @@ The site is [TanStack Start](https://tanstack.com/start) and React, every page p
 The CI workflow (`.github/workflows/ci.yml`) runs one job per system: `Test (Linux)`, `Check and examples (Linux)`, `Test (Windows)` and `Test (macOS)`, after a `Classify change scope` job that classifies the change with `internal/ciscope`, a pull request against its base and a push to `main` against the commit `main` was at before it. Code, workflows, dependencies, templates, examples, commands, tools, benchmarks, skills, the website, the asset library (`library/`) and any path it does not know run every job, and so do `CHANGELOG.md` and the format reference pages (`docs/en/formats.md`, `docs/zh/formats.md`), which tests across the module read. A change that touches only other files under `docs/`, `changelog.d/`, `.agents/notes/` or Markdown outside those code trees runs only `Test (Linux)`, in its light lane, unless it edits a fenced `sh`, `bash`, `shell` or `console` block or a line naming `go tool game`, `go tool nsgo`, `game new` or `go run`, which runs every job. The light lane runs `internal/repocheck` (the privacy scan included) with the online issue-link check, every other test that reads a page under `docs/` (`TestDocsReadersRunInTheLightLane` in `internal/repocheck` fails when a test that reads one is missing from that list), the agent notes' checks, and `git diff --check` over the pull request. The scope job also selects the example modules the change can affect (`go run ./internal/ciscope -examples`), which the Linux, Windows and macOS jobs test and check: an example runs when a file under `examples/<name>/` changes, or when a package its steps load changes, which `go list -deps -test` finds for every platform CI targets, with and without the `release` tag, counting a non-Go file as an input of the nearest package directory above it; `go.mod`, `go.sum`, `go.work`, `ci.yml` itself, `internal/ciscope`, `.github/` outside `.github/workflows/` and any path it cannot place run every example, and documentation, `CHANGELOG.md` included, runs none. A new commit cancels the pull request's older CI run. Besides CI, a pull request runs the Changelog check, the Go analysis of CodeQL when it changes Go code or module files, and the website's build when it changes `website/`, `docs/`, `tools/gameapi/` or the site's packages; the site's other inputs, the workflows' CodeQL analysis and the admin console's browser smoke run once a change reaches `main`. The `Nightly` workflow (`.github/workflows/nightly.yml`, also runnable by hand on any branch) runs every example and the checks too slow for each pull request: the race detector, the macOS suite, fuzzing, benchmarks and size and startup budgets against the commit `main` was at a day before, the iOS simulator, Android emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots. No check is required by branch protection.
 
 1. **Keep PRs focused.** One issue or cohesive change per pull request. Before starting a large feature, open an issue to align on the API.
-2. **Verify locally before opening.** Ensure `gofmt -l` outputs nothing, `go tool nsgo test ./...` passes, and `go tool nsgo check` passes for your targets. For `docs/` or `website/` changes, ensure `bun run --cwd website build` exits `0`.
+2. **Verify locally before opening.** Ensure `gofmt -l` outputs nothing, `go tool nsgo test ./...` passes, and `go tool nsgo check` passes for your targets. For `docs/` or `apps/website/` changes, ensure `bun run --cwd apps/website build` exits `0`.
 3. **Link the issue.** Include `Fixes #<number>` (or `Refs #<number>` for partial work) in the pull request description.
 4. **Add a changelog fragment.** A change to the root Go module (`*.go`, `cmd/`, `internal/`, `pkg/`), `examples/` or `template/` adds a file to `changelog.d/` instead of editing `CHANGELOG.md`, as [changelog.d/README.md](../changelog.d/README.md) describes. An internal change takes the `skip-changelog` label instead.
 5. **Show visual changes.** Attach screenshots or a short recording for website, example, or rendering changes.

@@ -188,10 +188,10 @@ func rewriteReadmeVersion(version string) func(string) (string, int) {
 
 func replaceVersionFiles(root, version string) (int, error) {
 	// docs/en/index.md and docs/zh/index.md follow main without a hardcoded release number (#1557),
-	// and the website names the latest release from the repository's Git tags (website/plugins/release.ts).
+	// and the website names the latest release from the repository's Git tags (apps/website/plugins/release.ts).
 	entries := []versionRewrite{
 		{path: "README.md", fn: rewriteReadmeVersion(version)},
-		{path: "cmd/editor/nsgo.yaml", fn: func(s string) (string, int) {
+		{path: "apps/editor/nsgo.yaml", fn: func(s string) (string, int) {
 			return replaceMatches(s, manifestVersionRE, func(m string) string {
 				return manifestVersionRE.ReplaceAllString(m, "${1}"+version+"${2}")
 			})

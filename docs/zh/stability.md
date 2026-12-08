@@ -79,11 +79,11 @@
 
 | 包 | 状态 | 指南 |
 | --- | --- | --- |
+| `game/apps/editor` | 实验性 | [Scene Editor](editor.md) |
 | `game/cmd/accountsd` | 实验性 | [accounts](accounts.md) |
 | `game/cmd/analyticsd` | 实验性 | [liveops](liveops.md) |
 | `game/cmd/cloudsaved` | 实验性 | [cloudsave](cloudsave.md) |
 | `game/cmd/economyd` | 实验性 | [economy](economy.md) |
-| `game/cmd/editor` | 实验性 | [Scene Editor](editor.md) |
 | `game/cmd/game` | 实验性 | [Command Line](cli.md) |
 | `game/cmd/leaderboardd` | 实验性 | [leaderboard/selfhost](leaderboard-selfhost.md) |
 | `game/cmd/nsgo-game` | 实验性 | [Command Line](cli.md) |

@@ -27,7 +27,7 @@
 
 - **全屏与全视口覆盖层**：按下 **全屏游玩** 会优先对舞台调用原生元素全屏（Android Chrome 等支持的浏览器），并在允许时将屏幕锁定到示例期望的方向。在不支持元素全屏的浏览器（例如 iPhone Safari）上，舞台会以固定全视口（`100dvh`）覆盖层打开，并附带 **退出** 按钮。
 - **防止误滚动**：在移动游玩模式下，页面滚动会被锁定（`overflow: hidden` 与 `overscroll-behavior: none`），舞台也会启用 `touch-action: none`，确保在虚拟按键或棋盘上拖动拇指时既不会滚动页面，也不会取消触控。
-- **旋转提示**：每个试玩示例都在 `website/src/content/playground.ts` 中声明期望的屏幕方向（`landscape`、`portrait` 或 `any`）。当屏幕方向不匹配且无法锁定方向时，界面会提示旋转手机（也提供继续游玩的选项）。
+- **旋转提示**：每个试玩示例都在 `apps/website/src/content/playground.ts` 中声明期望的屏幕方向（`landscape`、`portrait` 或 `any`）。当屏幕方向不匹配且无法锁定方向时，界面会提示旋转手机（也提供继续游玩的选项）。
 
 ## 覆盖层契约
 
@@ -51,12 +51,12 @@ go tool nsgo dev -target web
 
 ## 构建是怎样生成的
 
-在仓库根目录运行 `bun run --cwd website playground`，它会用 `go tool nsgo build -target web` 把每个示例构建到示例自己的 `dist/playground/` 中，再把生成的站点复制到 `website/public/play/<id>/`（该目录被 Git 忽略）。网站在 `/play/<id>/` 提供这个目录，每个示例的页面在框架中显示它。`bun run --cwd website playground caverun` 只构建一个示例。
+在仓库根目录运行 `bun run --cwd apps/website playground`，它会用 `go tool nsgo build -target web` 把每个示例构建到示例自己的 `dist/playground/` 中，再把生成的站点复制到 `apps/website/public/play/<id>/`（该目录被 Git 忽略）。网站在 `/play/<id>/` 提供这个目录，每个示例的页面在框架中显示它。`bun run --cwd apps/website playground caverun` 只构建一个示例。
 
-网站的工作流会先安装 Go 并运行它，再构建站点；推送到 `main`，以及修改站点、示例或引擎包的拉取请求都会触发。在 CI 中缺少构建会让站点构建失败，因此部署不会发布没有游戏的页面；在本地没有构建时运行 `bun run --cwd website build` 只会给出警告，示例页面会显示生成其构建的命令。
+网站的工作流会先安装 Go 并运行它，再构建站点；推送到 `main`，以及修改站点、示例或引擎包的拉取请求都会触发。在 CI 中缺少构建会让站点构建失败，因此部署不会发布没有游戏的页面；在本地没有构建时运行 `bun run --cwd apps/website build` 只会给出警告，示例页面会显示生成其构建的命令。
 
 ## 添加示例
 
 1. 把示例放在 `examples/<id>/` 下，包含 `nsgo.yaml`、`game.yaml`、可编辑的 `vars.yaml` 以及通过 `assets.WebOverlay("<id>")` 读取 YAML 且能为 Web 目标构建的 main 包，并在 `go.work` 中加入它。
-2. 在 `website/src/content/playground.ts` 的 `PLAYGROUND_IDS` 中加入 `<id>`，并在 `PLAYGROUND_ENTRIES` 中声明它期望的手机方向 `orientation`。
-3. 在 `website/src/content/showcase.ts` 中为它添加一个条目，在线试玩页面会显示其中的中英文标题和描述。
+2. 在 `apps/website/src/content/playground.ts` 的 `PLAYGROUND_IDS` 中加入 `<id>`，并在 `PLAYGROUND_ENTRIES` 中声明它期望的手机方向 `orientation`。
+3. 在 `apps/website/src/content/showcase.ts` 中为它添加一个条目，在线试玩页面会显示其中的中英文标题和描述。

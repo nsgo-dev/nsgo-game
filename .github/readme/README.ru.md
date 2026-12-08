@@ -168,8 +168,8 @@ game/
 ├─ skills/              пакет Agent Skills (bunx skills add nsgo-dev/game)
 ├─ docs/                двуязычная документация сайта (en/ и zh/)
 ├─ docs/design/editor/       дизайн-макеты редактора, которые реализует pkg/editor
-├─ website/             официальный сайт https://nsgo.games (TanStack Start + React)
-├─ benchmarks/          базовые результаты бенчмарков и бюджеты размера пакетов
+├─ apps/website/             официальный сайт https://nsgo.games (TanStack Start + React)
+├─ tools/benchmarks/          базовые результаты бенчмарков и бюджеты размера пакетов
 ├─ tools/               модуль инструментов для контрибьюторов (changelog, agenteval, gameschema, gameapi, pixelfxref)
 └─ changelog.d/         фрагменты журнала изменений для релизов
 ```

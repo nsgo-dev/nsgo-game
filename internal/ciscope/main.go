@@ -23,7 +23,7 @@ type DocDelta struct{ Before, After string }
 var fullPrefixes = []string{
 	".github/",
 	".agents/skills/",
-	"benchmarks/",
+	"apps/",
 	"cmd/",
 	"examples/",
 	"internal/",
@@ -32,7 +32,6 @@ var fullPrefixes = []string{
 	"skills/",
 	"template/",
 	"tools/",
-	"website/",
 }
 
 // lightPrefixes are documentation trees; Markdown anywhere else outside fullPrefixes is light too.

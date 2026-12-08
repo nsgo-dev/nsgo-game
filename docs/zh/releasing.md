@@ -22,13 +22,13 @@ go run ./tools/changelog bump X.Y.Z
 
 - `README.md`（兼容性表格行）
 - `.github/readme/README.*.md`（所有本地化 README 的兼容性表格行）
-- `cmd/editor/nsgo.yaml`（`version:` 字段）
+- `apps/editor/nsgo.yaml`（`version:` 字段）
 - 所有 `template/**/go.mod.tmpl` 与 `internal/gamecli/_templates/projects/*/go.mod.tmpl`（`github.com/nsgo-dev/game` 固定版本，将开发期的伪版本替换为 `vX.Y.Z`）
 
 以下两处刻意不写死发布版本号，不由 `bump` 修改：
 
 - `docs/en/index.md` 与 `docs/zh/index.md` 跟随 `main`，不写版本号。
-- `website/` 在构建时从仓库最高的 `vX.Y.Z` Git 标签推导 `__RELEASE_VERSION__`（`website/plugins/release.ts`），并在正式版发布后由 `release.yml` 自动重新部署网站。
+- `apps/website/` 在构建时从仓库最高的 `vX.Y.Z` Git 标签推导 `__RELEASE_VERSION__`（`apps/website/plugins/release.ts`），并在正式版发布后由 `release.yml` 自动重新部署网站。
 
 运行 `bump` 后审查 `git diff`；如果模块版本有变化，按需同步模板的 `go.sum`。
 
@@ -65,7 +65,7 @@ go tool nsgo check -target macos,windows,linux,android,web
 go tool nsgo test ./...
 ```
 
-在安装 Xcode 的 macOS 上再运行 `go tool nsgo check -target ios,ios_simulator`。若改动了文档或网站，再运行 `bun run --cwd website test` 与 `bun run --cwd website build`。
+在安装 Xcode 的 macOS 上再运行 `go tool nsgo check -target ios,ios_simulator`。若改动了文档或网站，再运行 `bun run --cwd apps/website test` 与 `bun run --cwd apps/website build`。
 
 ## 5. 合并并推送发布标签
 
