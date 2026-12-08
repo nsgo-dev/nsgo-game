@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/replay"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -295,7 +295,7 @@ func renderShot(ctx context.Context, shot Shot, cfg renderConfig, resolver scene
 
 	var stepErr error
 	stepIndex := 0
-	loop := &game.Loop{Rate: rate}
+	loop := &gameloop.Loop{Rate: rate}
 
 	fps := rate
 	frames := 1
@@ -492,7 +492,7 @@ func renderSequenceShot(ctx context.Context, shot Shot, cfg renderConfig, built 
 	movers := collectEightDirectionMovers(built)
 	var stepErr error
 	stepIndex := 0
-	loop := &game.Loop{Rate: rate}
+	loop := &gameloop.Loop{Rate: rate}
 	loop.Update = func(dt time.Duration) {
 		if stepErr != nil {
 			return

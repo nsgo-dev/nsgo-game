@@ -8,7 +8,7 @@ It shows:
 - Hitboxes, hurtboxes, hitstun, blockstun, cancels and knockback resolved once per step from frame data in YAML (`framedata`), which is also what the fighters are drawn from.
 - Two players on one keyboard, on two game controllers, or on one touch screen (`input.TouchControls`), from one input map in `game.yaml`.
 - A CPU opponent that plays through the same input pipeline as a person.
-- Sound effects from the CC0 placeholder pack (`placeholder`, `sound`), a fixed-step `game.Loop`, a virtual resolution (`screen`) and a native HUD.
+- Sound effects from the CC0 placeholder pack (`placeholder`, `sound`), a fixed-step `gameloop.Loop`, a virtual resolution (`screen`) and a native HUD.
 - A `gameui.SettingsMenu` for volume, display, rebinding both players' actions and accessibility, opened from the title and pause screens and saved as it changes, a first-launch accessibility prompt before the first sound, and captions of the sounds that matter, all reading one settings file through `a11y.Assist`.
 - Headless `nsgotest` playthroughs that win and lose a match.
 

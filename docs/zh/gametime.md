@@ -46,14 +46,14 @@ clk, err := gametime.NewClock(cal)
 if err != nil {
 	panic(err)
 }
-loop := &game.Loop{Rate: 60}
+loop := &gameloop.Loop{Rate: 60}
 detach := clk.AttachLoop(loop)
 defer detach()
 
 // 默认仅在未暂停时运行：
 clk.SetProcessMode(entities.ProcessPausable)
 
-// 也可配置为仅暂停时运行，或无视 game.Loop.Paused 始终运行：
+// 也可配置为仅暂停时运行，或无视 gameloop.Loop.Paused 始终运行：
 // clk.SetProcessMode(entities.ProcessWhenPaused)
 // clk.SetProcessMode(entities.ProcessAlways)
 

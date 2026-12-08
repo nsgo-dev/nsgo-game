@@ -9,7 +9,7 @@ It shows:
 - `idle.Meter` for bellows flare charges that refill on the wall clock while the app is open or closed, accept over-cap prestige rewards, and survive save/reload cycles.
 - `save.Store` for a versioned JSON save in the app's storage, with a backup copy and a check that refuses a save the game cannot use.
 - `gameui` for the shop drawn on the canvas, with spatial focus navigation for the keyboard and controllers, and touch and mouse presses on the same widgets.
-- `game.yaml`'s input map binding keys and controller buttons to actions, and a fixed-step `game.Loop`.
+- `game.yaml`'s input map binding keys and controller buttons to actions, and a fixed-step `gameloop.Loop`.
 - Headless `nsgotest` tests that play the game to a win and to a loss with touch, mouse, keyboard and a controller.
 
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:

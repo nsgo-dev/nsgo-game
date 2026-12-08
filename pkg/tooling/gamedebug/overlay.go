@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -61,7 +61,7 @@ type Overlay struct {
 	pendingCause  string
 	pendingGPU    time.Duration
 	hasPendingGPU bool
-	loop          *game.Loop
+	loop          *gameloop.Loop
 	keysBound     bool
 
 	attached  *core.Scope
@@ -369,7 +369,7 @@ func (o *Overlay) Monitors() *Monitors {
 }
 
 // WrapLoop wraps l.Update and l.Draw so every frame automatically times Update and Draw and calls RecordFrame. It also gives the console attached through Options the loop, so its pause, step and timescale commands drive it.
-func (o *Overlay) WrapLoop(l *game.Loop) {
+func (o *Overlay) WrapLoop(l *gameloop.Loop) {
 	if o == nil || l == nil {
 		return
 	}

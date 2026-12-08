@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -23,7 +23,7 @@ import (
 // firstFrameBackground is the color behind the battlefield, which nsgo.yaml's launch screen matches so a cold start does not flash a different color.
 const firstFrameBackground = 0x0b1120
 
-// Root is the game's root NSGo component: a HUD bar, the battlefield drawn on a Canvas and driven by a fixed-step game.Loop, and the command bar, with the pause and result screens over them.
+// Root is the game's root NSGo component: a HUD bar, the battlefield drawn on a Canvas and driven by a fixed-step gameloop.Loop, and the command bar, with the pause and result screens over them.
 func Root(cx *core.Scope) core.Node { return rootWith(cx, nil) }
 
 // rootWith is Root, handing the skirmish it starts to started when that is set, as the tests do.
@@ -44,7 +44,7 @@ func rootWith(cx *core.Scope, started func(*rootSkirmish)) core.Node {
 // rootSkirmish is the skirmish Root shows, with the signals its HUD reads.
 type rootSkirmish struct {
 	*skirmish
-	loop           *game.Loop
+	loop           *gameloop.Loop
 	quality        *quality.Selector
 	frame          *core.Signal[uint64]
 	version        *core.Signal[uint64]
@@ -97,7 +97,7 @@ func newRootSkirmish(cx *core.Scope) *rootSkirmish {
 		g.version.Update(func(n uint64) uint64 { return n + 1 })
 	}
 	// The world is drawn as of its last step: units move a fraction of a point a step, so Draw's alpha is not needed to look smooth.
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:   stepRate,
 		Update: g.stepLoop,
 		FrameTime: func(dt time.Duration) {

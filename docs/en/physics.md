@@ -59,7 +59,7 @@ A chain reports its deepest segment contact. At an interior vertex it only uses 
 
 ## MoveAndSlide and TileGrid
 
-`MoveAndSlide` and `MoveAndSlideInto` advance a `*Body` by `(VX*dt, VY*dt)` against any `TileGrid` on each fixed `game.Loop` step, resolving X before Y, zeroing velocity along blocked axes, and subdividing large displacements so fast bodies cannot tunnel through single-tile walls or platforms. In per-frame update loops, prefer `MoveAndSlideInto` with a reused `MoveResult` so `Contacts` and `Collisions` keep their backing arrays and steady-state steps allocate nothing (`MoveAndSlide` is a convenience wrapper that allocates a new `Contacts` slice whenever a tile is hit; passing `nil` as `res` moves the body and updates its flags without recording contacts):
+`MoveAndSlide` and `MoveAndSlideInto` advance a `*Body` by `(VX*dt, VY*dt)` against any `TileGrid` on each fixed `gameloop.Loop` step, resolving X before Y, zeroing velocity along blocked axes, and subdividing large displacements so fast bodies cannot tunnel through single-tile walls or platforms. In per-frame update loops, prefer `MoveAndSlideInto` with a reused `MoveResult` so `Contacts` and `Collisions` keep their backing arrays and steady-state steps allocate nothing (`MoveAndSlide` is a convenience wrapper that allocates a new `Contacts` slice whenever a tile is hit; passing `nil` as `res` moves the body and updates its flags without recording contacts):
 
 ```go
 grid := physics.NewGrid(40, 20, 16, 16)
@@ -70,7 +70,7 @@ player := physics.NewBoxBody(32, 200, 12, 16)
 player.Tag = "player"
 var moveRes physics.MoveResult // keep on your game or entity struct and reuse every step
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 player.VY += 900 * float32(dt.Seconds()) // gravity
 player.OneWayDrop = actions.Pressed("down") && actions.JustPressed("jump")
 
@@ -213,7 +213,7 @@ rope := sw.AddRope(physics.RopeConfig{
 })
 sw.AttachRigidBody(rope[len(rope)-1], crate, core.Point{Y: -12}, 0)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 rw.Step(dt)
 sw.Step(dt)
 ```

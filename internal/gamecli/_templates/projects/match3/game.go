@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/match3"
@@ -167,7 +167,7 @@ type gemGame struct {
 	canvasScale     *core.Signal[float32]
 	canvasSampling  *core.Signal[core.ImageSampling]
 	creditsView     *core.Signal[gameui.CreditsOverlayView]
-	loop            *game.Loop
+	loop            *gameloop.Loop
 	settingsStore   *save.DefaultSettingsStore
 	settingsMenu    *gameui.SettingsMenu
 	firstLaunch     *gameui.FirstLaunchSettings
@@ -188,7 +188,7 @@ func (g *gemGame) appCredits() gameui.Credits {
 	}
 }
 
-// Root is the game's root NSGo component: the level map, or a level on a full-screen Canvas driven by a fixed-step game.Loop with native controls above it.
+// Root is the game's root NSGo component: the level map, or a level on a full-screen Canvas driven by a fixed-step gameloop.Loop with native controls above it.
 func Root(cx *core.Scope) core.Node {
 	if _, err := mcp.Attach(cx, mcp.Config{}); err != nil {
 		panic(err)
@@ -251,7 +251,7 @@ func newGemGame(cx *core.Scope) *gemGame {
 	g.actions.WatchGamepads(cx)
 	g.actions.WatchLifecycle(cx)
 
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:    stepRate,
 		OnLeave: func(bool) { g.save() },
 		Update:  g.update,

@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/automation"
 )
 
@@ -62,7 +62,7 @@ var (
 
 // SetLoop replaces the static Loop configured on b.
 // If Config.LoopFunc is set and returns a non-nil loop, LoopFunc continues to take precedence.
-func (b *Bridge) SetLoop(l *game.Loop) {
+func (b *Bridge) SetLoop(l *gameloop.Loop) {
 	if b == nil {
 		return
 	}
@@ -110,7 +110,7 @@ func (b *Bridge) loopTools() []automation.Tool {
 	}
 }
 
-func (b *Bridge) activeLoop() *game.Loop {
+func (b *Bridge) activeLoop() *gameloop.Loop {
 	if b == nil {
 		return nil
 	}
@@ -122,7 +122,7 @@ func (b *Bridge) activeLoop() *game.Loop {
 	return b.cfg.Loop
 }
 
-func (b *Bridge) requireLoop() (*game.Loop, error) {
+func (b *Bridge) requireLoop() (*gameloop.Loop, error) {
 	l := b.activeLoop()
 	if l == nil {
 		return nil, errors.New("mcp: no game loop configured")
@@ -137,7 +137,7 @@ func (b *Bridge) seedConfigured() bool {
 	return b.cfg.Random != nil || b.cfg.RandomStreams != nil || b.cfg.SetSeed != nil
 }
 
-func (b *Bridge) loopStatus(l *game.Loop) LoopStatusResult {
+func (b *Bridge) loopStatus(l *gameloop.Loop) LoopStatusResult {
 	hz := l.StepRate()
 	return LoopStatusResult{
 		Paused:          l.Paused,

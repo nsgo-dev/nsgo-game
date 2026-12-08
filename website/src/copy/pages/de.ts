@@ -56,7 +56,7 @@ export const dePages: PagesCopy = {
       }
     ],
     "codeTitle": "Eine Komponente ist ein Spiel.",
-    "codeLead": "Ein Spiel ist eine NSGo-Komponente: Es bindet seine Aktionen einmal, startet einen game.Loop auf seinem Scope, schaltet die Aktionen in jedem festen Schritt weiter und zeichnet in Draw ein Canvas neu. Das ist das Gerüst von Cave Run, reduziert auf ein Sprite.",
+    "codeLead": "Ein Spiel ist eine NSGo-Komponente: Es bindet seine Aktionen einmal, startet einen gameloop.Loop auf seinem Scope, schaltet die Aktionen in jedem festen Schritt weiter und zeichnet in Draw ein Canvas neu. Das ist das Gerüst von Cave Run, reduziert auf ein Sprite.",
     "codePoints": [
       "Fixed-Step-Updates, interpolierte Frames",
       "Tastatur und Gamepad auf derselben Aktion",

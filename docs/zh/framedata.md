@@ -84,7 +84,7 @@ p1 := &framedata.Fighter{Moves: doc, Neutral: "idle", X: 100}
 p2 := &framedata.Fighter{Moves: doc, Neutral: "idle", X: 160, FacingLeft: true}
 world := &framedata.World{Fighters: []*framedata.Fighter{p1, p2}}
 
-loop := &game.Loop{Rate: 60, Update: func(time.Duration) {
+loop := &gameloop.Loop{Rate: 60, Update: func(time.Duration) {
 	if actions.JustPressed("punch") {
 		p1.Start("jab")
 	}

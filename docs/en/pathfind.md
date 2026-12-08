@@ -1,6 +1,6 @@
 # pathfind
 
-`game/pathfind` provides deterministic 2D pathfinding stepped cleanly on `game.Loop`: grid `AStar` pathfinding with line-of-sight smoothing and hexagonal or staggered topologies, `HPA` hierarchical pathfinding, `JPS` Jump Point Search, generic `GraphSearch` (A*, Dijkstra, and budgeted movement ranges with paths over hex tilemaps, waypoint graphs, or custom graphs), 2D `NavMesh` navigation with funnel smoothing, off-mesh links, polygon areas and filters, tiled meshes with dynamic obstacles, `NavAgent` path corridors, and bounded, partial, and incremental searches scheduled by a `PathQueue`. [navbake](navbake.md) bakes its navigation meshes from level geometry, and [ai](ai.md) steers agents along its paths and scores tactical positions by path distance.
+`game/pathfind` provides deterministic 2D pathfinding stepped cleanly on `gameloop.Loop`: grid `AStar` pathfinding with line-of-sight smoothing and hexagonal or staggered topologies, `HPA` hierarchical pathfinding, `JPS` Jump Point Search, generic `GraphSearch` (A*, Dijkstra, and budgeted movement ranges with paths over hex tilemaps, waypoint graphs, or custom graphs), 2D `NavMesh` navigation with funnel smoothing, off-mesh links, polygon areas and filters, tiled meshes with dynamic obstacles, `NavAgent` path corridors, and bounded, partial, and incremental searches scheduled by a `PathQueue`. [navbake](navbake.md) bakes its navigation meshes from level geometry, and [ai](ai.md) steers agents along its paths and scores tactical positions by path distance.
 
 ```go
 import "github.com/nsgo-dev/game/pkg/pathfind"
@@ -260,7 +260,7 @@ tiledAgent := pathfind.NewNavAgentTiled(tm, startPos, pathfind.NavAgentConfig{Ma
 defer tiledAgent.Close()
 tiledAgent.SetTarget(playerPos)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 agent.SetTarget(playerPos)
 agent.Step(dt)
 ```
@@ -405,7 +405,7 @@ reqID, search := queue.SubmitGrid(astar, grid, start, goal, pathfind.PathOptions
 	assignUnitPath(res.Path, res.Partial)
 })
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 _ = queue.StepDefault() // never exceeds DefaultBudget expansions
 _ = search.Status()     // poll directly, or cancel with queue.Cancel(reqID)
 _ = reqID

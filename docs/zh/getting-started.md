@@ -88,7 +88,7 @@ go tool nsgo dev -target android
 
 ## 用 Loop 和 sprite.Batch 绘制精灵
 
-游戏就是一个 NSGo 组件。它在自己的作用域上启动 `game.Loop`，在 `Update` 中以固定频率（默认每秒 60 次）推进状态，在 `Draw` 中更新 `core.Signal`，让 `core.Canvas` 重绘而不必重新提交整个视图树。
+游戏就是一个 NSGo 组件。它在自己的作用域上启动 `gameloop.Loop`，在 `Update` 中以固定频率（默认每秒 60 次）推进状态，在 `Draw` 中更新 `core.Signal`，让 `core.Canvas` 重绘而不必重新提交整个视图树。
 
 用 TexturePacker 或 Aseprite 导出图集（关闭旋转），把 PNG 放到 `resources/hero.png`，用 `//go:embed` 嵌入 JSON。如果还没有导出图集，也可以按 [sprite 指南](sprite.md)中的方式手写 `*sprite.Atlas` 字面量。
 
@@ -100,7 +100,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -131,7 +131,7 @@ func Game(cx *core.Scope) core.Node {
 	targetX, targetY := x, y
 	alpha := core.NewSignal(cx, 0.0)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			lastX, lastY = x, y

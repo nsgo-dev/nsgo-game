@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -58,7 +58,7 @@ func TestGroupAddSteppedSpreadsWorkAndReportsProgress(t *testing.T) {
 	)
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		l := &game.Loop{Update: func(time.Duration) {}, Draw: func(float64) {}}
+		l := &gameloop.Loop{Update: func(time.Duration) {}, Draw: func(float64) {}}
 		l.Run(cx)
 
 		mgr = assets.NewManager(cx,

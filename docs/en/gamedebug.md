@@ -16,7 +16,7 @@ For recovered in-game panics, use [`gamedebug.Recover`](https://pkg.go.dev/githu
 
 ## Wiring the overlay and frame-time graph
 
-Create an `*Overlay` with `gamedebug.New`, wrap your `game.Loop` with `WrapLoop`, and mount `overlay.View(cx)` alongside your game canvas:
+Create an `*Overlay` with `gamedebug.New`, wrap your `gameloop.Loop` with `WrapLoop`, and mount `overlay.View(cx)` alongside your game canvas:
 
 ```go
 overlay := gamedebug.New(gamedebug.Options{
@@ -93,7 +93,7 @@ set god_mode !god_mode
 
 ## Startup timing
 
-In development builds, `game.Loop` records when its first update and draw callbacks complete, and `assets.Group` records the load duration of the first group that finishes loading. Call `gamedebug.MarkPlayable()` when the player's inputs can first change the game. Each milestone is recorded once per process:
+In development builds, `gameloop.Loop` records when its first update and draw callbacks complete, and `assets.Group` records the load duration of the first group that finishes loading. Call `gamedebug.MarkPlayable()` when the player's inputs can first change the game. Each milestone is recorded once per process:
 
 - On native targets, milestones are measured from Go package initialization.
 - On the web, when the browser exposes `performance.timeOrigin` and `performance.now()`, milestones are measured from navigation start so `.wasm` download and compilation are included; `GoInit` records when Go package initialization ran, and each milestone also emits a `nsgo:*` browser performance mark (`nsgo:go-init`, `nsgo:first-update`, `nsgo:first-draw`, `nsgo:first-group`, `nsgo:playable`).

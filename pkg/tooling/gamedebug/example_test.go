@@ -75,7 +75,7 @@ func ExampleMemoryTracker() {
 	// 0
 }
 
-// An Overlay's FrameStats keeps recent frame timings for its graph; RecordFrame adds one, as WrapLoop does for each frame of a game.Loop.
+// An Overlay's FrameStats keeps recent frame timings for its graph; RecordFrame adds one, as WrapLoop does for each frame of a gameloop.Loop.
 func ExampleOverlay() {
 	o := gamedebug.New(gamedebug.Options{ToggleKey: "F3"})
 	for _, ms := range []time.Duration{16, 17, 18} {

@@ -6,5 +6,5 @@
 //
 // A video cutscene names a video source, mixer group, skip rules, picture fit and transparency; Player plays it in NSGo's own video view (core.Video) over the game's view while pausing the game's loop and suspending its mixer.
 //
-// A timeline cutscene names a length and ordered camera, actor, dialogue (localization line IDs only), sound and music tracks, with clips carrying start, duration and easing. TimelinePlayer runs one deterministically on game.Loop's fixed steps against a sceneformat.BuiltScene or sceneformat.SceneDoc (with Seek for scrubbing), and Player.PlayTimeline wires the same skip input, lifecycle and between-scene transitions as video cutscenes.
+// A timeline cutscene names a length and ordered camera, actor, dialogue (localization line IDs only), sound and music tracks, with clips carrying start, duration and easing. TimelinePlayer runs one deterministically on gameloop.Loop's fixed steps against a sceneformat.BuiltScene or sceneformat.SceneDoc (with Seek for scrubbing), and Player.PlayTimeline wires the same skip input, lifecycle and between-scene transitions as video cutscenes.
 package cutscene

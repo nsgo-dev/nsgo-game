@@ -1,6 +1,6 @@
 # anim3d
 
-`game/anim3d` provides 3D skeletal animation driven on `game.Loop`'s fixed steps: glTF 2.0 node and skin playback (`Player`, `ClipFromGLTF`), pose state machines with cross-fade transitions, 1D/2D blend spaces with foot-phase synchronization, bone-masked override and additive layers, timed clip events, two-bone and FABRIK inverse kinematics, and root motion extraction.
+`game/anim3d` provides 3D skeletal animation driven on `gameloop.Loop`'s fixed steps: glTF 2.0 node and skin playback (`Player`, `ClipFromGLTF`), pose state machines with cross-fade transitions, 1D/2D blend spaces with foot-phase synchronization, bone-masked override and additive layers, timed clip events, two-bone and FABRIK inverse kinematics, and root motion extraction.
 
 ```go
 import "github.com/nsgo-dev/game/pkg/anim3d"
@@ -10,7 +10,7 @@ All joint transforms follow [math3d](math3d.md) conventions (right-handed Y-up).
 
 ## Playing glTF animations
 
-Create a `Player` from any loaded `*gltf.Document` to advance translation, rotation, scale, and morph-target weight channels on `game.Loop.Update` fixed steps without mutating the shared document. Multiple players can animate the same `*gltf.Document` independently at different clips or timestamps:
+Create a `Player` from any loaded `*gltf.Document` to advance translation, rotation, scale, and morph-target weight channels on `gameloop.Loop.Update` fixed steps without mutating the shared document. Multiple players can animate the same `*gltf.Document` independently at different clips or timestamps:
 
 ```go
 player, err := anim3d.NewPlayer(doc)
@@ -21,7 +21,7 @@ if err := player.PlayByName("Walk"); err != nil {
 	return err
 }
 
-// In game.Loop.Update:
+// In gameloop.Loop.Update:
 player.Step(dt)
 player.ApplyToScene(scene)            // optional: sync named nodes in scene3d.Scene
 joints, err := player.SkinMatrices(0) // joint matrices for skinned rendering
@@ -59,7 +59,7 @@ sm.AddTransition(anim3d.Transition{
 	When:          func() bool { return sm.Param("airborne") > 0.5 },
 })
 
-// In game.Loop.Update:
+// In gameloop.Loop.Update:
 sm.SetParam("speed", moveSpeed)
 pose := sm.Update(dt)
 _ = pose

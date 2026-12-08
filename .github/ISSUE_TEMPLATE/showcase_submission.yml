@@ -22,7 +22,7 @@ body:
     attributes:
       label: Short description
       description: 1–2 sentences describing the game and which `game` packages it uses.
-      placeholder: A 2D arcade racer built with game.Loop, sprite batches, and sound.Mixer.
+      placeholder: A 2D arcade racer built with gameloop.Loop, sprite batches, and sound.Mixer.
     validations:
       required: true
 

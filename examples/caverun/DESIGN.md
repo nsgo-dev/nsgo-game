@@ -1,6 +1,6 @@
 # Cave Run — Game Design Document
 
-**Cave Run** is the playable 2D sample game for `github.com/nsgo-dev/game` ([#8](https://github.com/nsgo-dev/game/issues/8)). It demonstrates the full 2D package stack — `game.Loop`, `input`, `sprite`, `tilemap`, `scene`, `text`, and `sound` — inside a compact, responsive retro platformer whose HUD and menus are ordinary native NSGo views layered over the game `Canvas`.
+**Cave Run** is the playable 2D sample game for `github.com/nsgo-dev/game` ([#8](https://github.com/nsgo-dev/game/issues/8)). It demonstrates the full 2D package stack — `gameloop.Loop`, `input`, `sprite`, `tilemap`, `scene`, `text`, and `sound` — inside a compact, responsive retro platformer whose HUD and menus are ordinary native NSGo views layered over the game `Canvas`.
 
 ## 1. Core Loop
 
@@ -15,7 +15,7 @@
 - **Scaling**: `game.yaml` configures `320×180` `fit` with `integerScale: true` and `pixelSnap: true`, so desktop windows (`960×540` by default) use whole-integer multiples (`3×` at `960×540`). On touch-first devices (phones and coarse pointers) or whenever whole-integer scaling would drop below `2×` (such as a landscape phone browser whose height is under `360` points), `effectiveViewport` relaxes `IntegerScale` to fractional `ModeFit` so the playfield fills the full view height rather than dropping to `1×`. `drawCanvas` disables image smoothing (`SetImageSmoothing(false)`) inside the viewport transform so pixel-art tiles, sprites, and bitmap text remain crisp with nearest-neighbor sampling across macOS, iOS, Windows, Linux, Android, and Web, while the native HUD (`hud-layer`) is positioned absolutely over the full-size `Canvas` inside the safe area rather than reserving a row above it. The game canvas draws two canvas pixels per side for each virtual pixel (`canvasResolution` sets its `ResolutionScaleFunc`, following the window's size and the screen's density) and stretches them to the screen with `ImageSamplingNearest`, so a Retina or phone screen fills a fraction of its pixels for the same picture.
 - **Orientation**: the root scope requests landscape (`cx.RequestOrientation(core.OrientationLandscape)`), so an iPhone or Android phone turns sideways and stays there while the game runs. `build.targets` in `nsgo.yaml` and the export presets in `game.yaml` list iOS, so a plain `nsgo build` on a Mac with Xcode makes an iPhone package too; use `-target ios_simulator` for the simulator (CI checks both targets on its macOS runner).
 - **World & Camera**: `level1.tmj` is `40×14` tiles (`640×224` virtual pixels). The tilemap camera smoothly tracks the explorer with horizontal look-ahead and clamps cleanly to the world bounds.
-- **Fixed Timestep**: `game.Loop` runs physics, collision, enemy patrols, and `sprite.Animation` updates at `60 Hz`, interpolating render positions by `alpha`.
+- **Fixed Timestep**: `gameloop.Loop` runs physics, collision, enemy patrols, and `sprite.Animation` updates at `60 Hz`, interpolating render positions by `alpha`.
 
 ## 3. Controls
 
@@ -98,7 +98,7 @@ All audio assets are uncompressed 16-bit mono PCM WAV files at `22050 Hz`, route
 Keeping with NSGo's architecture, gameplay renders into a single `core.Canvas` while UI chrome stays native NSGo views overlaid on top:
 
 - **In-Game HUD**: Top-left hearts + collected gem counter (`3/8`), top-center score, top-right Pause button. The touch controls are not native views: `input.TouchControls` draws them into a canvas of their own over the game canvas (`touch-canvas`), at the screen's density rather than the game canvas's reduced one, and names them as canvas nodes for screen readers; the canvas takes no pointer events, so touches reach the game view's handlers as before, and subscribes only to visual touch state so idle frames do not re-rasterize the full-density overlay.
-- **Pause Menu**: Semi-transparent native modal pausing `game.Loop` and ducking/pausing music, with **Resume**, **Restart**, **Fireflies** (the stress swarm), and **Music / SFX Volume** controls persisted by `sound.Mixer`. While the swarm is on, the score pill also shows the frame's sprite count (`SPRITES 1012`).
+- **Pause Menu**: Semi-transparent native modal pausing `gameloop.Loop` and ducking/pausing music, with **Resume**, **Restart**, **Fireflies** (the stress swarm), and **Music / SFX Volume** controls persisted by `sound.Mixer`. While the swarm is on, the score pill also shows the frame's sprite count (`SPRITES 1012`).
 - **End Overlays**: **Cave Cleared** (score breakdown, gems collected, replay) and **Try Again** (instant restart on 0 hearts).
 
 ## 8. Performance Targets & Headless `nsgotest` Plan

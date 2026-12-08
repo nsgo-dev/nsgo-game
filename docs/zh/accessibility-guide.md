@@ -49,7 +49,7 @@ shake := postfx.NewShake(cx, postfx.ShakeConfig{
 	ReduceMotion: assist.ReduceMotion,
 })
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 sim.Step(assist.ScaleDT(dt))
 captions.Update(dt)
 
@@ -113,7 +113,7 @@ if assist.HoldToToggle() {
 | 准则（GAG / XAG） | 等级 | 引擎支持与 SettingsMenu 设置行 | 缺口与游戏自身职责 |
 | --- | --- | --- | --- |
 | **保存并记住全部设置**（GAG / XAG 117） | 基础 | [`save.DefaultSettingsStore`](save.md#玩家设置settingsstore-与-accessibilitysettings) 独立于存档槽持久化音频、视频、键位、语言与无障碍设置，并提供原子备份恢复；每个模板都已内置首次启动发声前的 `gameui.FirstLaunchSettings` 以及带无障碍标签页的 `gameui.SettingsMenu`。 | **游戏职责**：将自定义游戏设置也存入同一个设置存储，并确保新增音效与视觉特效遵守 `a11y.Assist`。 |
-| **随时暂停与撤销误操作**（GAG / XAG 115） | 基础 | [`game.Loop.SetPaused`](loop.md#暂停与同步子系统)（`Loop.OnPause = mixer.SetPaused`）、进入 `core.LifecycleBackground` 时自动暂停，以及面向解谜/回合制游戏的 [`undo.History`](undo.md)（`Undo`/`Redo`/`Seek`，可用 `undo.EncodeLog` 持久化）。 | **游戏职责**：允许在玩法与过场中随时暂停；单人模式避免无法暂停的实时倒计时提示。 |
+| **随时暂停与撤销误操作**（GAG / XAG 115） | 基础 | [`gameloop.Loop.SetPaused`](loop.md#暂停与同步子系统)（`Loop.OnPause = mixer.SetPaused`）、进入 `core.LifecycleBackground` 时自动暂停，以及面向解谜/回合制游戏的 [`undo.History`](undo.md)（`Undo`/`Redo`/`Seek`，可用 `undo.EncodeLog` 持久化）。 | **游戏职责**：允许在玩法与过场中随时暂停；单人模式避免无法暂停的实时倒计时提示。 |
 | **自主控制阅读节奏、对话回看与可跳过过场**（GAG / XAG 112） | 基础 / 进阶 | [`vn.Presenter`](vn.md#presenter)（`CharsPerSecond` 设为负值可整句立即显示、`Advance`、`SetAuto`、`SetSkip`、`Backlog` 与 `ReplayVoice`）；[`cutscene.Cutscene`](cutscene.md#跳过)（`skippable: true`、`skipAfter`）。 | **游戏职责**：默认由玩家手动推进对话，避免剧情文本在短计时后自动消失。 |
 | **可调速度与无敌辅助**（GAG / XAG 115） | 基础 / 进阶 | `Assist.GameSpeed()` / `ScaleDT`（`SettingsMenu` **无障碍 → 游戏速度**）与 `Assist.Invincibility()`（**无障碍 → 无敌模式**）。 | **游戏职责**：提供可选难度档位（如剧情 / 轻松 / 标准）、跳过卡关战斗的选项与充足的检查点。 |
 | **清晰目标提示与匹配设备的按键指引**（GAG / XAG 113、114） | 基础 / 进阶 | [`quest.Log`](quest.md#运行任务) 追踪进行中的任务与目标以驱动日志或 HUD；`input.PromptTable` + `DeviceTracker` 显示与当前设备一致的按键提示；[`l10n.Catalog`](l10n.md) 负责本地化文本。 | **游戏职责**：允许随时查看当前目标与重玩教学，使用简明无黑话的文案，并允许关闭非必要倒计时。 |

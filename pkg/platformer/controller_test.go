@@ -508,7 +508,7 @@ func TestJumpCutZeroStopsTheRise(t *testing.T) {
 	}
 }
 
-// TestWindowsAtSixtyHertz steps at game.Loop's default dt, time.Second/60 truncated to 16666666ns, where a whole number of nominal steps must not gain a step.
+// TestWindowsAtSixtyHertz steps at gameloop.Loop's default dt, time.Second/60 truncated to 16666666ns, where a whole number of nominal steps must not gain a step.
 func TestWindowsAtSixtyHertz(t *testing.T) {
 	dt := time.Second / 60
 	free := func(c *platformer.Controller, in platformer.Input) platformer.StepResult {

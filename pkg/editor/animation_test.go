@@ -123,7 +123,7 @@ func TestClipKeyedInEditorPlaysTheSameInGame(t *testing.T) {
 		}
 	}
 
-	// The game loads the saved scene and clip and plays them on game.Loop's fixed steps.
+	// The game loads the saved scene and clip and plays them on gameloop.Loop's fixed steps.
 	reg := physicsComponents(t)
 	doc, err := sceneformat.ParseWith(sceneYAML, sceneformat.ParseOptions{Components: reg})
 	if err != nil {

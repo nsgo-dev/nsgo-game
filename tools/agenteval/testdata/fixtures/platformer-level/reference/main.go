@@ -4,8 +4,8 @@ import (
 	_ "embed"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/physics"
@@ -102,7 +102,7 @@ func Root(cx *core.Scope) core.Node {
 	actions.Bind("jump", input.Key("Space"))
 	actions.BindAxis("move", "left", "right")
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			actions.Step()

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/math2d"
 	gamemcp "github.com/nsgo-dev/game/pkg/mcp"
@@ -263,7 +263,7 @@ func (e *Editor) initPlayBridge(playOverlay *gamedebug.Overlay, playProf *gamede
 		SceneFunc: func() *scene.Scene {
 			return e.playSceneMirror
 		},
-		LoopFunc: func() *game.Loop {
+		LoopFunc: func() *gameloop.Loop {
 			return e.playLoop
 		},
 		ActionsFunc: func() *input.Actions {

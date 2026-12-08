@@ -3,18 +3,18 @@ package main
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// Controller connects a Ward to NSGo's view tree through a fixed-step game.Loop.
+// Controller connects a Ward to NSGo's view tree through a fixed-step gameloop.Loop.
 type Controller struct {
 	// Ward is the game's state, which the loop steps and the canvas draws.
 	Ward *Ward
 	// Loop steps Ward at StepRate and redraws the canvas every display frame.
-	Loop *game.Loop
+	Loop *gameloop.Loop
 
 	frame *core.Signal[uint64]
 	size  core.Size
@@ -39,7 +39,7 @@ func Root(cx *core.Scope) core.Node {
 // NewView starts w's loop on cx and returns the controller with the view that shows it. Pressing a patient heals it; R, or Restart once every patient is lost, starts the ward again.
 func NewView(cx *core.Scope, w *Ward) (*Controller, core.Node) {
 	c := &Controller{Ward: w, frame: core.NewSignal(cx, uint64(0))}
-	c.Loop = &game.Loop{
+	c.Loop = &gameloop.Loop{
 		Rate:   StepRate,
 		Update: w.Step,
 		Draw:   func(float64) { c.frame.Set(c.frame.GetUntracked() + 1) },

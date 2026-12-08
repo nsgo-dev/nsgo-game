@@ -711,7 +711,7 @@ type Reservation struct {
 // CoverID or positions closer than MinSeparation. Step(dt) deterministically expires timed
 // reservations with zero heap allocations.
 //
-// PointReservations is not safe for concurrent use; drive it on game.Loop's fixed steps.
+// PointReservations is not safe for concurrent use; drive it on gameloop.Loop's fixed steps.
 type PointReservations struct {
 	cfg     ReservationConfig
 	entries []Reservation

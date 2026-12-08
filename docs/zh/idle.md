@@ -13,7 +13,7 @@ import "github.com/nsgo-dev/game/pkg/idle"
 ```go
 gold := idle.New(250)
 rate := idle.NewExp(1.5, 400)               // 每秒 1.5e400
-gold = gold.Add(rate.Mul(idle.Seconds(dt))) // 在 game.Loop 的 Update 中
+gold = gold.Add(rate.Mul(idle.Seconds(dt))) // 在 gameloop.Loop 的 Update 中
 
 cost := idle.New(10).Mul(idle.New(1.15).Pow(owned)) // 基础价 × 增长率^已拥有数
 if gold.Cmp(cost) >= 0 {

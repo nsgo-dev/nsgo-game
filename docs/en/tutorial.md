@@ -9,7 +9,7 @@ In Star Catcher, stars and rocks fall down five lanes. The player moves a basket
 | Chapter | You add | Packages | Code |
 | --- | --- | --- | --- |
 | [1. An empty project](tutorial-01-empty-project.md) | A module, `nsgo.yaml`, a `Canvas` and a first test | `core`, `nsgotest` | [`ch01-empty-project`](../../examples/tutorial/ch01-empty-project/) |
-| [2. The game loop](tutorial-02-game-loop.md) | A fixed-step loop, a virtual resolution and a world that tests can step | `game`, `screen` | [`ch02-game-loop`](../../examples/tutorial/ch02-game-loop/) |
+| [2. The game loop](tutorial-02-game-loop.md) | A fixed-step loop, a virtual resolution and a world that tests can step | `gameloop`, `screen` | [`ch02-game-loop`](../../examples/tutorial/ch02-game-loop/) |
 | [3. Input](tutorial-03-input.md) | Touch, mouse and keyboard moving the basket through named actions | `input` | [`ch03-input`](../../examples/tutorial/ch03-input/) |
 | [4. Sprites](tutorial-04-sprites.md) | A sprite atlas painted in code, sprites, a batch and an animation | `sprite` | [`ch04-sprites`](../../examples/tutorial/ch04-sprites/) |
 | [5. Rules](tutorial-05-rules.md) | Random spawns, collisions, score, lives and the end of a game | `random`, `physics` | [`ch05-rules`](../../examples/tutorial/ch05-rules/) |
@@ -48,7 +48,7 @@ go tool nsgo test ./...
 Every chapter keeps the same split, which is worth knowing before you start:
 
 - **`world.go`** holds the game's state and rules, and only its `step` method changes them. It knows nothing about windows, so tests step it directly, and the same seed and moves always play the same game.
-- **`game.go`** ties the world to the screen. A `game.Loop` calls `step` sixty times a second with the player's input, and a `Canvas` draws the world in between.
+- **`game.go`** ties the world to the screen. A `gameloop.Loop` calls `step` sixty times a second with the player's input, and a `Canvas` draws the world in between.
 - **`screens.go`**, from chapter 6, builds the native NSGo views over the canvas: the score, the menus and their buttons.
 - **`*_test.go`** tests both: the rules through `world`, and the whole app through `nsgotest`, which runs it without a window and lets a test press buttons, type keys, touch the screen and advance time.
 

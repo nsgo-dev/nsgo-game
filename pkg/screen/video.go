@@ -1,7 +1,7 @@
 package screen
 
 import (
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -23,7 +23,7 @@ var setFullScreen = func(cx *core.Scope, on bool, displayID string) {
 // Video asks the window to change full screen, display, or windowed size only when the settings change them, or on the first Apply/ApplyResolution when they differ from the window, so applying other settings does not undo a player leaving full screen or resizing the window with the system's own controls. On the web, a saved full-screen setting applied at start is deferred until the next user press (via Attach or ApplyPending) so the browser does not reject it outside a user gesture. While Run is active, Video also watches Env.FullScreen and updates its held settings (and calls OnWindowChanged) when the window enters or leaves full screen outside a Video request. save.DisplaySettings.VSync is currently ignored because NSGo v0.3.4 exposes no swap-interval control.
 type Video struct {
 	// Loop receives the frame cap in effect as its DrawRate; nil caps nothing.
-	Loop *game.Loop
+	Loop *gameloop.Loop
 	// LowPowerCap is the frame cap while the system is constrained and AutoDropLowPower is on, DefaultLowPowerCap when 0 or less. A lower FrameCap stays in effect.
 	LowPowerCap int
 	// NativeWindowSize is the windowed content size restored when ApplyResolution is called with a zero width or height ("native"), such as the project's window size from game.yaml. When zero, Video falls back to the window's initial size captured on Run.

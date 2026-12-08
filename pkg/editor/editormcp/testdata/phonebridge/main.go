@@ -3,8 +3,8 @@ package main
 import (
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/nsgo"
@@ -43,7 +43,7 @@ func Root(cx *core.Scope) core.Node {
 	scenes := scene.NewManager(cx)
 	scenes.Push(ctrl)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Paused: true,
 		Update: func(time.Duration) {},

@@ -241,13 +241,13 @@ func (p *Player) ReleaseToggles() {
 	p.actions.ReleaseToggles()
 }
 
-// Players coordinates local multiplayer input across several player slots, routing each connected game controller to at most one player and sharing keyboard or pointer events among the players assigned to them, sampled once per fixed game.Loop step.
+// Players coordinates local multiplayer input across several player slots, routing each connected game controller to at most one player and sharing keyboard or pointer events among the players assigned to them, sampled once per fixed gameloop.Loop step.
 //
 // Each player owns its own Actions (accessed via Player.Actions), so several players can share the same gamepad bindings on separate controllers, use disjoint key sets on one keyboard, or combine keyboard, pointer, and game controllers.
 //
-// Call WatchGamepads, WatchKeys, and/or Attach on Players rather than on individual players' Actions, assign devices with AssignGamepad, AssignKeyboard, AssignPointer, or AssignUnassignedGamepads, and call Step once at the start of each game.Loop.Update step.
+// Call WatchGamepads, WatchKeys, and/or Attach on Players rather than on individual players' Actions, assign devices with AssignGamepad, AssignKeyboard, AssignPointer, or AssignUnassignedGamepads, and call Step once at the start of each gameloop.Loop.Update step.
 //
-// The zero value is ready to use with no players; call NewPlayers or Add to create slots. Players' methods are called on the engine's goroutine, as core.View's callbacks and game.Loop.Update are.
+// The zero value is ready to use with no players; call NewPlayers or Add to create slots. Players' methods are called on the engine's goroutine, as core.View's callbacks and gameloop.Loop.Update are.
 type Players struct {
 	players []*Player
 
@@ -272,7 +272,7 @@ type Players struct {
 }
 
 // Haptics returns the root Haptics for m, creating one bound to m's WatchGamepads scope if
-// none has been attached with SetHaptics. Call Haptics().Update(dt) from game.Loop.Update to
+// none has been attached with SetHaptics. Call Haptics().Update(dt) from gameloop.Loop.Update to
 // advance per-player rumble patterns, and configure shared Enabled, VibrationScale, or
 // SetPaused settings on it (or via Players.SetPaused). Returns nil if m is nil.
 func (m *Players) Haptics() *Haptics {
@@ -646,7 +646,7 @@ func (m *Players) WatchKeys(cx *core.Scope) (stop func()) {
 	return cleanup
 }
 
-// Step polls live controllers once (when WatchGamepads is attached), reconciles any mid-game controller disconnects, reconnects, or press-to-reassign transitions, routes controllers to their assigned players, steps every player's Actions, and delivers any DisconnectPolicy callbacks. Call it once at the start of each game.Loop.Update step.
+// Step polls live controllers once (when WatchGamepads is attached), reconciles any mid-game controller disconnects, reconnects, or press-to-reassign transitions, routes controllers to their assigned players, steps every player's Actions, and delivers any DisconnectPolicy callbacks. Call it once at the start of each gameloop.Loop.Update step.
 func (m *Players) Step() {
 	if m.readLiveGamepads() {
 		m.reconcileGamepads(false)

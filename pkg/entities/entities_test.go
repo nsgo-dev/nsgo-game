@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -563,7 +563,7 @@ func TestSchedulerDrivenByGameLoop(t *testing.T) {
 		})
 	})
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			if err := sched.Step(w, dt); err != nil {

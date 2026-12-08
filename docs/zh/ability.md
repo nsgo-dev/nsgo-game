@@ -1,6 +1,6 @@
 # ability
 
-`github.com/nsgo-dev/game/pkg/ability` 运行玩法技能：消耗、冷却、充能、施法与引导时间、标签查询（`requires`、`blockedBy`、`cancels`）以及对自身或目标施加的玩法效果，由 [input](input.md) 动作触发，并按 [`game.Loop`](loop.md) 的固定步长逐步推进。
+`github.com/nsgo-dev/game/pkg/ability` 运行玩法技能：消耗、冷却、充能、施法与引导时间、标签查询（`requires`、`blockedBy`、`cancels`）以及对自身或目标施加的玩法效果，由 [input](input.md) 动作触发，并按 [`gameloop.Loop`](loop.md) 的固定步长逐步推进。
 
 ```go
 import "github.com/nsgo-dev/game/pkg/ability"
@@ -97,7 +97,7 @@ heroSheet, err := statsFile.NewSheet()
 if err != nil {
 	return err
 }
-hero, err := ability.NewCaster(set, 60) // 与 game.Loop 的 Rate 相同
+hero, err := ability.NewCaster(set, 60) // 与 gameloop.Loop 的 Rate 相同
 if err != nil {
 	return err
 }
@@ -108,7 +108,7 @@ hero.Source = "hero-1" // 用于 by: source 叠层
 
 hero.TryActivateOn("fireball", enemySheet)
 
-loop := &game.Loop{Rate: 60, Update: func(dt time.Duration) {
+loop := &gameloop.Loop{Rate: 60, Update: func(dt time.Duration) {
 	actions.Step()
 	hero.Update(actions)
 	heroSheet.Step()
@@ -137,7 +137,7 @@ loop := &game.Loop{Rate: 60, Update: func(dt time.Duration) {
 
 ## 确定性
 
-`NewCaster` 按其速率把每个时长换算为整数步（向上取整），所有计时器都按整数步计数。60 Hz 时 `game.Loop` 的 `dt` 是 16,666,666 ns，累加它要 121 步才达到 2 s；而 `Caster` 中 2 s 的冷却恰好是 120 步。在一步之内，`Update` 先按技能集顺序推进所有冷却和充能，再推进当前的施法或引导，最后读取输入，因此冷却在某一步结束的技能在同一步就能再次使用。多个技能共用一个动作时，按技能集顺序尝试，第一个成功触发的生效，这样可以用条件或标签查询在它们之间选择。
+`NewCaster` 按其速率把每个时长换算为整数步（向上取整），所有计时器都按整数步计数。60 Hz 时 `gameloop.Loop` 的 `dt` 是 16,666,666 ns，累加它要 121 步才达到 2 s；而 `Caster` 中 2 s 的冷却恰好是 120 步。在一步之内，`Update` 先按技能集顺序推进所有冷却和充能，再推进当前的施法或引导，最后读取输入，因此冷却在某一步结束的技能在同一步就能再次使用。多个技能共用一个动作时，按技能集顺序尝试，第一个成功触发的生效，这样可以用条件或标签查询在它们之间选择。
 
 因此相同步上的相同输入在任何机器上都会在相同步产生相同事件。`Snapshot` 返回一个 `State`（以步数记录，带 JSON 和 YAML 标签），用于存档、回滚和回放，`Restore` 将其恢复，并拒绝来自其他技能集或速率的状态（施法中途恢复时可调用 `SetTarget` 重新绑定目标属性表）。`Update` 不分配内存。
 

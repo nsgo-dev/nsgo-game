@@ -32,7 +32,7 @@ car, err := vehicle3d.New(world, vehicle3d.ReferenceConfig(), physics3d.Vec3{Y: 
 if err != nil { ... }
 
 controls := vehicle3d.DefaultControls()
-loop := &game.Loop{Update: func(dt time.Duration) {
+loop := &gameloop.Loop{Update: func(dt time.Duration) {
 	actions.Step()
 	car.SetInput(controls.Read(actions))
 	car.Step(world, dt)
@@ -153,7 +153,7 @@ race.OnLap = func(ev vehicle3d.LapEvent) {
 // 每次 World.Step 之后：
 rec.Record(car.Body.Pos, car.Body.Rot)
 
-// 绘制幽灵，配合 game.Loop 的绘制插值系数：
+// 绘制幽灵，配合 gameloop.Loop 的绘制插值系数：
 pos, rot := best.Pose(float64(step) + alpha)
 ```
 

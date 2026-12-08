@@ -1332,7 +1332,7 @@ func (p *GOAPPlanner) siftDown(i int) {
 
 // PlanRunner plans toward prioritized GOAPGoals and executes the resulting action sequence step by step.
 //
-// PlanRunner implements Node directly, so it can be ticked on game.Loop or embedded inside a behavior tree.
+// PlanRunner implements Node directly, so it can be ticked on gameloop.Loop or embedded inside a behavior tree.
 // When an action returns StatusFailure, or when the current WorldState invalidates the remaining plan or activates a higher-priority achievable goal, PlanRunner resets the running action node and replans automatically.
 type PlanRunner struct {
 	planner *GOAPPlanner

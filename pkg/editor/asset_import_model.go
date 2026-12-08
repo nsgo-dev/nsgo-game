@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/anim3d"
 	"github.com/nsgo-dev/game/pkg/editor/theme"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
@@ -713,7 +713,7 @@ func (e *Editor) PlayModelPreviewAnimation(relPath string, index int) error {
 	p.playing = true
 	p.syncPoseToScene()
 	if cx := e.scope; cx != nil && p.stopLoop == nil {
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate:   e.PlayRate,
 			Update: e.StepModelPreviewAnimation,
 		}

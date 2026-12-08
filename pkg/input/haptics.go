@@ -81,7 +81,7 @@ func (p RumblePreset) Steps() []RumbleStep {
 // rumble stops automatically when disabled, paused, muted, backgrounded, or when the owning
 // scope is disposed.
 //
-// Haptics' methods are called on the engine's goroutine, as core.Scope and game.Loop.Update are.
+// Haptics' methods are called on the engine's goroutine, as core.Scope and gameloop.Loop.Update are.
 type Haptics struct {
 	// Enabled controls whether any haptic or rumble feedback is emitted (true by default).
 	// Set to false for accessibility or player preferences.
@@ -509,7 +509,7 @@ func (h *Haptics) Error() { h.Play(core.HapticError) }
 
 // Rumble starts a timed rumble with lowFreq and highFreq motor strengths in [0, 1] for duration.
 // Calling Rumble with duration <= 0 or both strengths <= 0 stops any active rumble.
-// Step the rumble scheduler by calling Update(dt) from game.Loop.Update.
+// Step the rumble scheduler by calling Update(dt) from gameloop.Loop.Update.
 func (h *Haptics) Rumble(lowFreq, highFreq float32, duration time.Duration) {
 	if h == nil {
 		return
@@ -524,7 +524,7 @@ func (h *Haptics) Rumble(lowFreq, highFreq float32, duration time.Duration) {
 }
 
 // PlayPattern runs a sequence of timed RumbleSteps, replacing any active rumble.
-// Call Update(dt) on each game.Loop step to advance the pattern.
+// Call Update(dt) on each gameloop.Loop step to advance the pattern.
 func (h *Haptics) PlayPattern(steps ...RumbleStep) {
 	if h == nil {
 		return
@@ -627,7 +627,7 @@ func (h *Haptics) Rumbling() bool {
 
 // Update advances any active rumble or pattern on h (and any per-player children created with
 // For) by dt, emitting periodic mobile haptic pulses when playing on a phone and ending or
-// advancing steps as their durations expire. Call it from game.Loop.Update.
+// advancing steps as their durations expire. Call it from gameloop.Loop.Update.
 func (h *Haptics) Update(dt time.Duration) {
 	if h == nil {
 		return

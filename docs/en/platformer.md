@@ -15,7 +15,7 @@ body := physics.NewCharacterBody(physics.NewBoxBody(32, 200, 12, 16))
 ctl, err := platformer.NewController(body, platformer.DefaultConfig())
 if err != nil { ... }
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		r := ctl.Step(platformer.Input{
 			Move:        float32(actions.Axis("move")),
@@ -39,7 +39,7 @@ For a tilemap, pass a [`tileshape.View`](tileshape.md) as `grid` and its `Slopes
 
 ## Timing
 
-Every timing is measured in step time. An event opens a window on the step it happens, and the window stays open on later steps while less than its duration has passed since that step. At a fixed `dt`, a duration `D` covers `ceil(D/dt)` steps counting the event's own step, and a zero duration covers only that step. With `coyote_time: 50ms` at 100 Hz, a jump pressed 1 to 4 steps after the last grounded step still leaves from the ground, and one pressed 5 steps after does not. `game.Loop` passes `dt` as `time.Second/Rate` truncated to whole nanoseconds, so each step is allowed 1ns of slack: at the default 60 Hz, `coyote_time: 100ms` covers 6 steps, not 7.
+Every timing is measured in step time. An event opens a window on the step it happens, and the window stays open on later steps while less than its duration has passed since that step. At a fixed `dt`, a duration `D` covers `ceil(D/dt)` steps counting the event's own step, and a zero duration covers only that step. With `coyote_time: 50ms` at 100 Hz, a jump pressed 1 to 4 steps after the last grounded step still leaves from the ground, and one pressed 5 steps after does not. `gameloop.Loop` passes `dt` as `time.Second/Rate` truncated to whole nanoseconds, so each step is allowed 1ns of slack: at the default 60 Hz, `coyote_time: 100ms` covers 6 steps, not 7.
 
 | Helper | Window starts when | Config |
 | --- | --- | --- |

@@ -4,15 +4,15 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Controller connects Scene to NSGo's view tree through game.Loop with Update,
+// Controller connects Scene to NSGo's view tree through gameloop.Loop with Update,
 // PausedUpdate, and RealUpdate wired to Scheduler and dual-clock Timers.
 type Controller struct {
 	Scene *Scene
-	Loop  *game.Loop
+	Loop  *gameloop.Loop
 
 	alpha  *core.Signal[float64]
 	frame  *core.Signal[uint64]
@@ -35,7 +35,7 @@ func NewView(cx *core.Scope) (*Controller, core.Node) {
 	}
 	c.Scene.World.Attach(cx)
 
-	c.Loop = &game.Loop{
+	c.Loop = &gameloop.Loop{
 		Rate:    StepRate,
 		OnPause: c.Scene.Timers.SetPaused,
 		Update: func(dt time.Duration) {

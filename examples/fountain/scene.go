@@ -28,7 +28,7 @@ const (
 // DefaultSeed seeds the scene's emitters when the app starts.
 const DefaultSeed uint64 = 37
 
-// StepRate is the fixed update rate of the scene's game.Loop.
+// StepRate is the fixed update rate of the scene's gameloop.Loop.
 const StepRate = 60
 
 const (

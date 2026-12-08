@@ -9,10 +9,10 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
 	"github.com/nsgo-dev/game/pkg/entities"
 	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -63,7 +63,7 @@ func TestReleaseBridgeIsNoOp(t *testing.T) {
 	b.SetViewport(&screen.Viewport{})
 	b.SetConsole(gamedebug.NewConsole())
 	b.SetVars(&flow.Vars{})
-	b.SetLoop(&game.Loop{})
+	b.SetLoop(&gameloop.Loop{})
 	b.SetAssets(&assets.Manager{})
 	b.SetPhysics(&physics.World{})
 	b.SetRigidPhysics(&physics.RigidWorld{})

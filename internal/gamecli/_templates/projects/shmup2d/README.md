@@ -4,7 +4,7 @@ A vertical scrolling shooter built with [NSGo](https://github.com/nsgo-dev/nsgo)
 
 It shows:
 
-- A fixed-step `game.Loop` with interpolated drawing into a full-screen `core.Canvas`, through the 270×480 `screen.Viewport` that `game.yaml` sets.
+- A fixed-step `gameloop.Loop` with interpolated drawing into a full-screen `core.Canvas`, through the 270×480 `screen.Viewport` that `game.yaml` sets.
 - Bullet patterns from YAML with `bullets`: the ship's four weapon levels, the enemies' aimed shots and rings, and the boss's fans, spirals and blooms.
 - A stage in YAML of its own: the ship, the enemy kinds and their paths, the waves and their drops, and the boss's phases.
 - Explosions from a `particles` definition in YAML, sprites painted in code into one `sprite.Atlas`, and sounds and music from the `placeholder` pack through a `sound.Mixer` whose buses `game.yaml` sets.

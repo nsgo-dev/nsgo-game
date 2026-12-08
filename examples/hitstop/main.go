@@ -1,4 +1,4 @@
-// Command hitstop demonstrates game.Loop process modes (PausedUpdate and RealUpdate), entities.Scheduler modes and SetEnabled, and dual-clock flow.Timers with a hit-stop freeze and an animated pause overlay drawn over the live scene.
+// Command hitstop demonstrates gameloop.Loop process modes (PausedUpdate and RealUpdate), entities.Scheduler modes and SetEnabled, and dual-clock flow.Timers with a hit-stop freeze and an animated pause overlay drawn over the live scene.
 package main
 
 import (

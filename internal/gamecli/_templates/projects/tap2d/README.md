@@ -21,7 +21,7 @@ If a write fails, choose **Retry save** to write the current best score. Free up
 - `resources/data/difficulty.yaml` is versioned, strict YAML for the starting speed, score ramp, obstacle gap and obstacle width, loaded asynchronously at startup through `assets.Manager` and `assets.LoadingScreen`.
 - `difficulty.go` loads and validates that data with unknown fields, non-finite numbers and trailing documents refused.
 - `run.go` contains deterministic, clock-driven run rules (including one-shot continue danger clearing) that can be tested without a window.
-- `game.go` binds the run to a fixed-step `game.Loop`, a full-screen touch and mouse arena, `input.Actions`, `input.Haptics`, a localized game-over screen with retry and optional `liveops.Ads` rewarded continue and frequency-capped interstitial hooks, a native score HUD and `save.Store`.
+- `game.go` binds the run to a fixed-step `gameloop.Loop`, a full-screen touch and mouse arena, `input.Actions`, `input.Haptics`, a localized game-over screen with retry and optional `liveops.Ads` rewarded continue and frequency-capped interstitial hooks, a native score HUD and `save.Store`.
 - `notice.go` and `strings/` show English or Chinese game-over copy, save guidance and copyable details.
 - `game_test.go` tests touch, mouse and Space playthroughs to game over and retry, haptics, rewarded continue and capped interstitial ad hooks, difficulty validation, obstacle motion and canvas output.
 

@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// StepRate is the fixed update rate of the ward's game.Loop.
+// StepRate is the fixed update rate of the ward's gameloop.Loop.
 const StepRate = 60
 
 const (

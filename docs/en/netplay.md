@@ -627,7 +627,7 @@ session := netplay.NewRollbackSession(netplay.RollbackConfig{
 	},
 })
 
-// Each fixed step in game.Loop.Update:
+// Each fixed step in gameloop.Loop.Update:
 if err := session.Poll(); err != nil {
 	return err
 }

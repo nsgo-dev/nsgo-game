@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
@@ -25,12 +25,12 @@ type pauseHarness struct {
 	uiFX    *sound.Effect
 	music   *sound.Music
 	uiMusic *sound.Music
-	loop    *game.Loop
+	loop    *gameloop.Loop
 	updates int
 	draws   int
 }
 
-func startPauseHarness(t *testing.T, loop *game.Loop, opts ...nsgotest.Option) *pauseHarness {
+func startPauseHarness(t *testing.T, loop *gameloop.Loop, opts ...nsgotest.Option) *pauseHarness {
 	t.Helper()
 	h := &pauseHarness{loop: loop}
 	opts = append([]nsgotest.Option{
@@ -344,7 +344,7 @@ func TestPauseExemptGroupsKeepPlayingWhilePaused(t *testing.T) {
 }
 
 func TestBackgroundPausesAndResumesInSyncWithLoop(t *testing.T) {
-	loop := &game.Loop{Rate: 60}
+	loop := &gameloop.Loop{Rate: 60}
 	h := startPauseHarness(t, loop)
 	h.mixer.SetPauseExempt("ui", true)
 	h.mixer.SetVolume("effects", 0.8)
@@ -509,7 +509,7 @@ func TestBackgroundPausesAndResumesInSyncWithLoop(t *testing.T) {
 }
 
 func TestLoopStartingPausedInBackgroundSyncsMixerOnForeground(t *testing.T) {
-	loop := &game.Loop{Rate: 60, Paused: true}
+	loop := &gameloop.Loop{Rate: 60, Paused: true}
 	h := startPauseHarness(t, loop, nsgotest.Environment(background))
 	h.mixer.SetPauseExempt("ui", true)
 

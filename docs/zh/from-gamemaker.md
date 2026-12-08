@@ -8,8 +8,8 @@
 
 | GameMaker | 这里 | 指南 |
 | --- | --- | --- |
-| Step 事件、游戏速度 | 固定 `dt` 的 `game.Loop.Update(dt)`、`Loop.Rate` | [Loop](loop.md) |
-| Draw 事件 | `game.Loop.Draw(alpha)` 及它触发重绘的 `core.Canvas` | [Loop](loop.md) |
+| Step 事件、游戏速度 | 固定 `dt` 的 `gameloop.Loop.Update(dt)`、`Loop.Rate` | [Loop](loop.md) |
+| Draw 事件 | `gameloop.Loop.Draw(alpha)` 及它触发重绘的 `core.Canvas` | [Loop](loop.md) |
 | Draw GUI 事件 | `scene.Scene` 中位于 `SpaceScreen` 的图层，或 [gameui](gameui.md) 控件 | [scene](scene.md) |
 | 房间、房间图层 | 带有序图层的 YAML 场景文档（`sceneformat`），由 `sceneformat.Build` 构建 | [编辑器与场景格式](editor.md) |
 | `room_goto`、房间过渡 | 带过渡效果的 `scene.Manager.Switch`；相连且各有相机边界的房间用 [rooms](rooms.md) | [scene](scene.md) |

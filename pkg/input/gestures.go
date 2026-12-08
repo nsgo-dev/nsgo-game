@@ -142,9 +142,9 @@ type gestureTouch struct {
 	usedInPinch bool
 }
 
-// GestureRecognizer deterministically recognizes taps, double-taps, long-presses, four-direction swipes, two-finger pinches, and two-finger panning from core.TouchEvent streams stepped by game.Loop's Update(dt).
+// GestureRecognizer deterministically recognizes taps, double-taps, long-presses, four-direction swipes, two-finger pinches, and two-finger panning from core.TouchEvent streams stepped by gameloop.Loop's Update(dt).
 //
-// Call OnTouch from the view (or Attach to wire it) and call Update(dt) once per game.Loop.Update step before Actions.Step so gesture-bound actions trigger on that exact step.
+// Call OnTouch from the view (or Attach to wire it) and call Update(dt) once per gameloop.Loop.Update step before Actions.Step so gesture-bound actions trigger on that exact step.
 //
 // A touch that starts inside a touch region bound to the Actions g triggers, or inside a TouchControls control bound to it, belongs to that on-screen control and is ignored by g until it lifts, so a gesture and a region action never fire for the same touch. Set Ignore to claim touches for other on-screen controls.
 //
@@ -158,7 +158,7 @@ type GestureRecognizer struct {
 	OnGesture func(GestureEvent)
 	// Ignore, when set, reports whether a touch that starts at a view point belongs to an on-screen control, so g ignores it until it lifts. It receives view coordinates before MapPoint. A bound Actions claims touches on its bound TouchRegions and on its TouchControls on its own; set Ignore for controls outside those.
 	Ignore func(core.Point) bool
-	// Wake, when set (for example to loop.MarkDirty on an OnDemand game.Loop), is called when touch input arrives on g so an idle loop wakes to run Update. When Wake is nil and g is bound to an Actions with Wake set, g wakes through Actions.
+	// Wake, when set (for example to loop.MarkDirty on an OnDemand gameloop.Loop), is called when touch input arrives on g so an idle loop wakes to run Update. When Wake is nil and g is bound to an Actions with Wake set, g wakes through Actions.
 	Wake func()
 
 	actions  *Actions

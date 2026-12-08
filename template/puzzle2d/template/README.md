@@ -8,7 +8,7 @@ It demonstrates:
 
 - Levels defined in a versioned YAML file, `levels.yaml`, read strictly (unknown fields refused) and kept in the canonical form its encoder writes.
 - Undo and redo of every move through `undo.History`, with each move a `Move` that records what it changed.
-- A fixed-step `game.Loop` that reads `input.Actions`, bound from the input map in `game.yaml`, and animates moves with `tween`.
+- A fixed-step `gameloop.Loop` that reads `input.Actions`, bound from the input map in `game.yaml`, and animates moves with `tween`.
 - Progress saved with `save.Store` in the app's storage on every platform.
 - Native NSGo controls (`core.Text` and `base.Button`) for the level select, the counters, the buttons and the result, over a board drawn on a `core.Canvas` with no image files.
 - Headless tests that play the levels through `nsgotest` to a win and to a loss with the keyboard, a game controller, touch and the mouse.

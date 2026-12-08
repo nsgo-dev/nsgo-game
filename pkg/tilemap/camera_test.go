@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -164,7 +164,7 @@ func TestCameraFollowConvergesDeterministicallyOnLoop(t *testing.T) {
 		}
 		target := core.Point{X: 300, Y: -150}
 		var trail []core.Point
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				cam.Follow(target, 8, dt)
@@ -297,7 +297,7 @@ func TestCameraShakeOffsetsAndReturnsToExactZero(t *testing.T) {
 		cam.Shake(16, 200*time.Millisecond)
 		offsets := []core.Point{cam.ShakeOffset()}
 
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Rate: 100, // 10ms per step
 			Update: func(dt time.Duration) {
 				cam.Update(dt)

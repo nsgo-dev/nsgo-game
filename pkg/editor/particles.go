@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -797,7 +797,7 @@ func (e *Editor) startParticlePreviewLoop() {
 	if e == nil || e.particles == nil || !e.particles.previewPlaying || e.scope == nil || e.particles.previewStop != nil {
 		return
 	}
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: e.PlayRate,
 		Update: func(dt time.Duration) {
 			if e.particles == nil || !e.particles.previewPlaying {
@@ -1843,7 +1843,7 @@ func (e *Editor) syncSceneEmitterLoop() {
 	if e.sceneEmitterStop != nil {
 		return
 	}
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: e.PlayRate,
 		Update: func(dt time.Duration) {
 			if e.playing || !e.sceneHasBuiltEmitters() {

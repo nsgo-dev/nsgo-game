@@ -627,7 +627,7 @@ session := netplay.NewRollbackSession(netplay.RollbackConfig{
 	},
 })
 
-// 在 game.Loop.Update 的每个固定步长中：
+// 在 gameloop.Loop.Update 的每个固定步长中：
 if err := session.Poll(); err != nil {
 	return err
 }

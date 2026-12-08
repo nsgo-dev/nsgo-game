@@ -10,8 +10,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/nsgo/core"
@@ -74,7 +74,7 @@ func TestGroupAddResourceProgressSharingAndRelease(t *testing.T) {
 	)
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		l := &game.Loop{Update: func(time.Duration) { loopTicks++ }}
+		l := &gameloop.Loop{Update: func(time.Duration) { loopTicks++ }}
 		l.Run(cx)
 
 		mgr = assets.NewManager(cx,

@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/fighting"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/online/netplay"
@@ -48,11 +48,11 @@ type hudState struct {
 	wins    [2]int32
 }
 
-// versusGame is the game: the title screen, a local match on one device or an online room through the relay, driven by a fixed-step game.Loop and drawn into a Canvas under native menus.
+// versusGame is the game: the title screen, a local match on one device or an online room through the relay, driven by a fixed-step gameloop.Loop and drawn into a Canvas under native menus.
 type versusGame struct {
 	cx       *core.Scope
 	launch   Launch
-	loop     *game.Loop
+	loop     *gameloop.Loop
 	viewport screen.Viewport
 	players  *input.Players
 	touch    [2]*input.TouchControls
@@ -157,7 +157,7 @@ func newVersusGame(cx *core.Scope, l Launch) *versusGame {
 		}
 		return g.online.Stats()
 	})
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:   Rules.cfg.TickRate,
 		Update: g.update,
 		Draw:   func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) },

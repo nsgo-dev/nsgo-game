@@ -16,8 +16,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/expr"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/online/admin"
 	"github.com/nsgo-dev/nsgo/core"
@@ -279,7 +279,7 @@ type Console struct {
 	history  []string
 	histIdx  int
 	entries  []ConsoleEntry
-	loop     *game.Loop
+	loop     *gameloop.Loop
 
 	rev      uint64
 	watchers map[int]func(uint64)
@@ -354,7 +354,7 @@ func (c *Console) RegisterCommand(name, help string, fn func(args []string) (str
 }
 
 // AttachLoop makes the console's pause, step and timescale built-in commands drive l, replacing the loop attached before. Attaching the same loop again does nothing; before any loop is attached, Exec reports those commands as unknown.
-func (c *Console) AttachLoop(l *game.Loop) {
+func (c *Console) AttachLoop(l *gameloop.Loop) {
 	if c == nil || l == nil {
 		return
 	}

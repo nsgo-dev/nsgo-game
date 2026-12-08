@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -45,7 +45,7 @@ func TestWatchMotionDrivesAxesWithDeadZoneCalibrationAndScopeDisposal(t *testing
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		shown = core.NewSignal(cx, false)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(time.Duration) {
 				actions.Step()
@@ -675,7 +675,7 @@ func TestMotionSetPausedStopsAndResumesStreamPreservingCalibration(t *testing.T)
 
 	var (
 		shown  *core.Signal[bool]
-		loop   *game.Loop
+		loop   *gameloop.Loop
 		motion *input.MotionInput
 		steps  int
 		steer  float64
@@ -685,7 +685,7 @@ func TestMotionSetPausedStopsAndResumesStreamPreservingCalibration(t *testing.T)
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		shown = core.NewSignal(cx, true)
-		loop = &game.Loop{
+		loop = &gameloop.Loop{
 			Rate: 60,
 			Update: func(time.Duration) {
 				actions.Step()

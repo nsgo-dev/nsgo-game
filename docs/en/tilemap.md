@@ -22,7 +22,7 @@ cam := &tilemap.Camera{
 
 ### Following, clamping, and shaking
 
-Advance camera follow and shake inside `game.Loop.Update`:
+Advance camera follow and shake inside `gameloop.Loop.Update`:
 
 ```go
 // Exponentially smooth toward player (smoothing <= 0 snaps immediately)
@@ -61,7 +61,7 @@ rig := &tilemap.CameraRig{
 // On spawn or room cut:
 rig.Snap(playerPos, 0)
 
-// Each fixed step in game.Loop.Update (zero heap allocations):
+// Each fixed step in gameloop.Loop.Update (zero heap allocations):
 rig.Step(playerPos, playerVel, playerRot, dt)
 cam.Update(dt)
 ```
@@ -275,7 +275,7 @@ Each terrain becomes a `Terrain` in `Tileset.Terrains` (also buildable directly 
 
 ## Animated tiles
 
-Tiled tile animations load into `Tileset.Animations`, keyed by 0-based local tile ID. Call `m.Update(dt)` on every `game.Loop.Update` step to advance all animated tiles cleanly across cycles:
+Tiled tile animations load into `Tileset.Animations`, keyed by 0-based local tile ID. Call `m.Update(dt)` on every `gameloop.Loop.Update` step to advance all animated tiles cleanly across cycles:
 
 ```go
 m.Update(dt)

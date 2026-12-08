@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/tilemap"
 	"github.com/nsgo-dev/game/pkg/tween"
 	"github.com/nsgo-dev/nsgo/core"
@@ -524,7 +524,7 @@ func TestPathFollowerOrientDurationEaseLoopsAndCallbacks(t *testing.T) {
 		}
 	})
 
-	t.Run("Timeline Group and game.Loop integration", func(t *testing.T) {
+	t.Run("Timeline Group and gameloop.Loop integration", func(t *testing.T) {
 		curve := tween.Polyline([]core.Point{{X: 0, Y: 0}, {X: 100, Y: 0}, {X: 100, Y: 100}}, false)
 
 		var followPos core.Point
@@ -546,7 +546,7 @@ func TestPathFollowerOrientDurationEaseLoopsAndCallbacks(t *testing.T) {
 			t.Fatalf("timeline Follow angle at 150ms = %g, want pi/2", followAngle)
 		}
 
-		// PathFollower.Tween() runs on a Timeline and game.Loop deterministically.
+		// PathFollower.Tween() runs on a Timeline and gameloop.Loop deterministically.
 		completed := 0
 		pf := tween.NewPathFollower(curve, tween.FollowerOptions{
 			Speed:           1000, // 200 units / 1000 = 200ms
@@ -557,7 +557,7 @@ func TestPathFollowerOrientDurationEaseLoopsAndCallbacks(t *testing.T) {
 		tl2.Append(pf.Tween())
 		tl2.Play()
 
-		l := &game.Loop{Rate: 50, Update: tl2.Update}
+		l := &gameloop.Loop{Rate: 50, Update: tl2.Update}
 		app := startLoop(t, l)
 		app.Advance(200 * ms)
 

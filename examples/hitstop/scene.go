@@ -4,9 +4,9 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
 	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -170,7 +170,7 @@ func (s *Scene) StepReal(dt time.Duration) {
 
 // TriggerHitStop pauses gameplay for HitStopDuration on ClockReal and starts camera shake.
 // If the pause overlay is opened before the hit-stop ends, the loop stays paused until resumed.
-func (s *Scene) TriggerHitStop(loop *game.Loop) {
+func (s *Scene) TriggerHitStop(loop *gameloop.Loop) {
 	s.Hits++
 	s.HitStopActive = true
 	s.ShakeAmplitude = 12
@@ -191,7 +191,7 @@ func (s *Scene) TriggerHitStop(loop *game.Loop) {
 }
 
 // TogglePause switches the pause overlay drawn over the live scene.
-func (s *Scene) TogglePause(loop *game.Loop) {
+func (s *Scene) TogglePause(loop *gameloop.Loop) {
 	s.MenuPaused = !s.MenuPaused
 	if loop != nil {
 		loop.SetPaused(s.MenuPaused || s.HitStopActive)
@@ -199,7 +199,7 @@ func (s *Scene) TogglePause(loop *game.Loop) {
 }
 
 // ToggleSlowMo switches between 0.25x slow-motion and 1.0x normal speed.
-func (s *Scene) ToggleSlowMo(loop *game.Loop) {
+func (s *Scene) ToggleSlowMo(loop *gameloop.Loop) {
 	s.SlowMo = !s.SlowMo
 	if loop != nil {
 		if s.SlowMo {

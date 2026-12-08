@@ -10,7 +10,7 @@ It demonstrates:
 - Breaking by impact through `ContactEvent.ApproachSpeed` against each material's break speed, and snapped joints through `JointBreakEvents`.
 - A dotted trajectory preview computed with the world's own gravity and substeps.
 - The world's materials and tuning in `physics.yaml` and twelve levels in two packs in `levels.yaml`, both read strictly (unknown fields refused) and kept in the canonical form their encoders write.
-- A fixed-step `game.Loop` that reads `input.Actions`, bound from the input map in `game.yaml`, with `tween` effects for the score and the stars. It runs `OnDemand` and idles while the stage rests and no input comes, so a phone's screen may sleep.
+- A fixed-step `gameloop.Loop` that reads `input.Actions`, bound from the input map in `game.yaml`, with `tween` effects for the score and the stars. It runs `OnDemand` and idles while the stage rests and no input comes, so a phone's screen may sleep.
 - Progress saved with `save.Store` in the app's storage on every platform.
 - Native NSGo controls (`core.Text` and `base.Button`) for the level select, the counters, the buttons and the result, over a stage drawn on a `core.Canvas` with no image files.
 - Headless tests that play levels through `nsgotest` to a win and to a loss with touch, the mouse, a game controller and the keyboard, a replay that steps to the same world checksum twice, and a playtest bot that checks every level can be won within its launches.

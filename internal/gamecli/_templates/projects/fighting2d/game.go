@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -60,13 +60,13 @@ type hudState struct {
 	combo [2]string
 }
 
-// fightingGame is the game: the roster, the input devices, the match being played and the CPU opponent, driven by a fixed-step game.Loop and drawn into a Canvas under a native HUD.
+// fightingGame is the game: the roster, the input devices, the match being played and the CPU opponent, driven by a fixed-step gameloop.Loop and drawn into a Canvas under a native HUD.
 type fightingGame struct {
 	cx       *core.Scope
 	roster   *roster
 	controls *controls
 	viewport screen.Viewport
-	loop     *game.Loop
+	loop     *gameloop.Loop
 	mixer    *sound.Mixer
 	sounds   map[eventKind]*sound.Effect
 
@@ -171,7 +171,7 @@ func newFightingGame(cx *core.Scope) *fightingGame {
 			}
 		})
 	}
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:   stepRate,
 		Update: g.update,
 		FrameTime: func(dt time.Duration) {

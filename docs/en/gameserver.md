@@ -2,7 +2,7 @@
 
 `github.com/nsgo-dev/game/pkg/online/gameserver` runs a game's fixed-step updates in a plain Go process, without an NSGo app, window, [`core.Scope`](loop.md) or cgo.
 
-The `Update` function a game hands to [`game.Loop`](loop.md) runs unchanged on the server: both step it with the same fixed `1/Rate` duration, so a dedicated server and the client share one simulation.
+The `Update` function a game hands to [`gameloop.Loop`](loop.md) runs unchanged on the server: both step it with the same fixed `1/Rate` duration, so a dedicated server and the client share one simulation.
 
 ## server.yaml
 

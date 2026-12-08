@@ -3,8 +3,8 @@ package hostbridge_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/hostbridge"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/core"
@@ -14,7 +14,7 @@ import (
 func ExampleAttach() {
 	var (
 		cx    *core.Scope
-		loop  *game.Loop
+		loop  *gameloop.Loop
 		mixer *sound.Mixer
 		first *assets.Group
 	)

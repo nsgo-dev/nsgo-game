@@ -24,9 +24,9 @@ type Snapshot struct {
 	// GoInit is the elapsed time from navigation start to Go package
 	// initialization. Recorded is false when no navigation origin is available.
 	GoInit Mark
-	// FirstUpdate is the elapsed time to the first completed game.Loop.Update callback.
+	// FirstUpdate is the elapsed time to the first completed gameloop.Loop.Update callback.
 	FirstUpdate Mark
-	// FirstDraw is the elapsed time to the first completed game.Loop.Draw callback.
+	// FirstDraw is the elapsed time to the first completed gameloop.Loop.Draw callback.
 	FirstDraw Mark
 	// Playable is the elapsed time to the first gamedebug.MarkPlayable call.
 	Playable Mark

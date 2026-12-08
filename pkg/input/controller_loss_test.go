@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
@@ -120,7 +120,7 @@ func TestActionsControllerLossWakesForIdleControllerConnectionChanges(t *testing
 	draws := 0
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		a.WatchGamepads(cx)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate:     60,
 			OnDemand: true,
 			Idle:     func() bool { return true },

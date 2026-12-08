@@ -8,8 +8,8 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/editor/internal/profiler"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/replay"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
@@ -238,14 +238,14 @@ func (e *Editor) PlayReplayIn(cx *core.Scope, rec *replay.Recording, recordingPa
 	return nil
 }
 
-// Play snapshots the current SceneDoc and starts a live game.Loop on the editor's attached core.Scope.
+// Play snapshots the current SceneDoc and starts a live gameloop.Loop on the editor's attached core.Scope.
 // Call EditorView(cx, ed) or AttachScope(cx) beforehand, or call PlayIn(cx) with an explicit scope.
 func (e *Editor) Play() error {
 	return e.PlayIn(e.scope)
 }
 
 // PlayIn snapshots the current SceneDoc (as deterministic YAML), builds an isolated runtime copy,
-// and starts a live game.Loop on cx calling OnPlayUpdate and OnPlayDraw.
+// and starts a live gameloop.Loop on cx calling OnPlayUpdate and OnPlayDraw.
 // Calling Stop stops the loop, dispatches any unsent Play marks as one thread, and restores the exact pre-play SceneDoc snapshot.
 func (e *Editor) PlayIn(cx *core.Scope) error {
 	if e == nil {
@@ -486,7 +486,7 @@ func (e *Editor) startPlaySession(cx *core.Scope, playback *replay.Recording, st
 		loopRate = e.playReplayPlayer.Rate()
 	}
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:      loopRate,
 		Paused:    startPaused,
 		TimeScale: e.playTimeScale,

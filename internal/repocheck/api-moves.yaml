@@ -2,4 +2,6 @@
 # Keep this list empty until a move is reviewed. The format is intentionally
 # text-only and deterministic so CI can read it from either checkout.
 version: 1
-moves: []
+moves:
+  - from: game
+    to: game/pkg/gameloop

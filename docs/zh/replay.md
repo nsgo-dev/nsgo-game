@@ -36,7 +36,7 @@ rec := replay.NewRecorder(
 )
 
 // 用 rec 代替 actions 传入模拟循环：
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		sim.Step(rec, dt) // 在开头调用一次 rec.Step()

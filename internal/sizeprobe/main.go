@@ -4,7 +4,7 @@ package main
 import (
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/game/pkg/tilemap"
@@ -33,7 +33,7 @@ func main() {
 	_ = (*sound.Mixer).SetMaster
 	_ = sound.NewMixer
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: func(time.Duration) {},
 		Draw:   func(float64) {},

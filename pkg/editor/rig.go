@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/skeletal"
 	"github.com/nsgo-dev/game/pkg/sprite"
@@ -1857,7 +1857,7 @@ func (e *Editor) SeekRig(at time.Duration) {
 }
 
 // PlayRig starts playing the active rig animation through the runtime skeletal.Skeleton.
-// With a core.Scope attached (EditorView or AttachScope), a game.Loop advances it; otherwise call StepRig.
+// With a core.Scope attached (EditorView or AttachScope), a gameloop.Loop advances it; otherwise call StepRig.
 func (e *Editor) PlayRig() error {
 	if e == nil {
 		return errors.New("editor: nil editor")
@@ -1985,7 +1985,7 @@ func (e *Editor) startRigLoop() {
 		return
 	}
 	cx := e.scope
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: e.PlayRate,
 		Update: func(dt time.Duration) {
 			if !e.RigPlaying() {

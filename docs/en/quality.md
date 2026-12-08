@@ -93,7 +93,7 @@ if err != nil {
 sel.OnChange = func(_ quality.Level, p quality.Preset) { arena.ApplyQuality(p) }
 arena.ApplyQuality(sel.Preset())
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	FrameTime: func(dt time.Duration) {
 		if !arena.Paused {
 			sel.Observe(dt)

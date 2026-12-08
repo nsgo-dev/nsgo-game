@@ -26,7 +26,7 @@ go tool nsgo dev
 ## Files
 
 - `round.go` holds the round's rules, deterministic from a seed and without a window; `data/round.yaml` holds its length and difficulty curve, read by `roundconfig.go`.
-- `game.go` binds a round to a fixed-step `game.Loop`, the canvas, `save.Store` and the server; `ui.go` draws the HUD and the results.
+- `game.go` binds a round to a fixed-step `gameloop.Loop`, the canvas, `save.Store` and the server; `ui.go` draws the HUD and the results.
 - `league.go` is the client: a `liveops.Account` with `AutoGuest`, whose tokens for the leaderboard's audience the `leaderboard/selfhost/client` sends.
 - `server.go` and `serve.go` are the server, built for every target but the web (`serve_js.go` refuses there). `server/accounts.yaml` configures the account service and `server/leaderboard.yaml` the `global` all-time board and the `weekly` board.
 - `strings/` holds the English and Chinese words.

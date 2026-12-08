@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/hostbridge"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/online/liveops"
@@ -111,7 +111,7 @@ func TestPortalWithHostBridgeActionsAndCrazyGamesMuteAudio(t *testing.T) {
 
 	var (
 		rootCX  *core.Scope
-		loop    *game.Loop
+		loop    *gameloop.Loop
 		mixer   *sound.Mixer
 		actions *input.Actions
 		bridge  *hostbridge.Bridge
@@ -120,7 +120,7 @@ func TestPortalWithHostBridgeActionsAndCrazyGamesMuteAudio(t *testing.T) {
 	)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		rootCX = cx
-		loop = &game.Loop{}
+		loop = &gameloop.Loop{}
 		mixer = sound.NewMixer(cx, "liveops.portal.test")
 		actions = input.NewActions()
 		actions.Bind("jump", input.Key("Space"))
@@ -291,7 +291,7 @@ func TestAdsOverPortalWithHostBridgeAndActions(t *testing.T) {
 	}
 
 	var (
-		loop    *game.Loop
+		loop    *gameloop.Loop
 		mixer   *sound.Mixer
 		actions *input.Actions
 		ads     *liveops.Ads
@@ -299,7 +299,7 @@ func TestAdsOverPortalWithHostBridgeAndActions(t *testing.T) {
 		initErr error
 	)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		loop = &game.Loop{}
+		loop = &gameloop.Loop{}
 		mixer = sound.NewMixer(cx, "liveops.ads.test")
 		actions = input.NewActions()
 		actions.Bind("jump", input.Key("Space"))

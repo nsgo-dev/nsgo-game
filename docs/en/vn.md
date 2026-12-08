@@ -2,7 +2,7 @@
 
 `github.com/nsgo-dev/game/pkg/vn` plays a dialogue script as a visual novel: character portraits with expressions, a text box with name plates and a typewriter, choices, a backlog, auto and skip modes, and voice lines.
 
-A `Presenter` runs a Yarn Spinner script with [`dialogue`](dialogue.md)'s `Runner` and a cast read from a YAML cast file. `Update` moves it on by [`game.Loop`](loop.md)'s fixed step and `Draw` draws it into a `Canvas`, so a scene plays alike every time and under `nsgotest`.
+A `Presenter` runs a Yarn Spinner script with [`dialogue`](dialogue.md)'s `Runner` and a cast read from a YAML cast file. `Update` moves it on by [`gameloop.Loop`](loop.md)'s fixed step and `Draw` draws it into a `Canvas`, so a scene plays alike every time and under `nsgotest`.
 
 ## Cast file
 
@@ -87,7 +87,7 @@ p := vn.New(script, cast, vn.Options{
 })
 if err := p.Start("Start"); err != nil { ... }
 
-loop := &game.Loop{Update: func(dt time.Duration) {
+loop := &gameloop.Loop{Update: func(dt time.Duration) {
 	if err := p.Update(dt); err != nil { ... }
 }}
 ```

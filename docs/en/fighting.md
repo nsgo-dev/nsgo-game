@@ -105,7 +105,7 @@ if err != nil {
 	return err
 }
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		actions.Step()

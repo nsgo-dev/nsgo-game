@@ -1,6 +1,6 @@
 # flow
 
-`game/flow` holds gameplay control-flow primitives driven exclusively by `game.Loop`'s fixed `dt`: game-clock `Timers`, typed finite state machines (`Machine[S]`), hierarchical state machines (`HSM[S]`), composable step sequences (`Seq`, `Parallel`, `Race`), and a zero-global-state typed event `Bus`.
+`game/flow` holds gameplay control-flow primitives driven exclusively by `gameloop.Loop`'s fixed `dt`: game-clock `Timers`, typed finite state machines (`Machine[S]`), hierarchical state machines (`HSM[S]`), composable step sequences (`Seq`, `Parallel`, `Race`), and a zero-global-state typed event `Bus`.
 
 ```go
 import "github.com/nsgo-dev/game/pkg/flow"
@@ -35,7 +35,7 @@ timers.UpdateReal(dt)
 ```
 
 - **`ClockGame` (default)**: `After` and `Every` (or `AfterOn`/`EveryOn` with `ClockGame`) advance only when `timers.Update(dt)` runs, pause while `timers.Paused` is `true` (`timers.SetPaused(true)`), and follow `Loop.TimeScale`.
-- **`ClockReal`**: `AfterOn(flow.ClockReal, ...)` and `EveryOn(flow.ClockReal, ...)` advance only when `timers.UpdateReal(dt)` runs (typically from `game.Loop.RealUpdate`), ignoring `timers.Paused` and `Loop.TimeScale`.
+- **`ClockReal`**: `AfterOn(flow.ClockReal, ...)` and `EveryOn(flow.ClockReal, ...)` advance only when `timers.UpdateReal(dt)` runs (typically from `gameloop.Loop.RealUpdate`), ignoring `timers.Paused` and `Loop.TimeScale`.
 - Inspect a handle with `invuln.Remaining()`, `invuln.Active()`, and `hitStop.Clock()`; cancel one timer with `spawner.Cancel()` or cancel timers on both clocks with `timers.Clear()`.
 
 ## Finite state machines (`Machine[S]`)

@@ -191,7 +191,7 @@ func ClipsFromGLTF(doc *gltf.Document) ([]*Clip, error) {
 }
 
 // Player drives glTF 2.0 node animation playback on fixed time.Duration steps
-// matching game.Loop.Update.
+// matching gameloop.Loop.Update.
 //
 // Player evaluates translation, rotation (shortest-path quaternion Slerp for
 // LINEAR and Hermite spline normalization for CUBICSPLINE), scale, and morph
@@ -483,7 +483,7 @@ func (p *Player) Seek(t time.Duration) {
 }
 
 // Step advances playback and any active crossfade by dt (matching
-// game.Loop.Update) and recomputes local node transforms and world matrices.
+// gameloop.Loop.Update) and recomputes local node transforms and world matrices.
 //
 // When paused, stopped, or given dt <= 0, Step is a no-op.
 func (p *Player) Step(dt time.Duration) {

@@ -203,10 +203,10 @@ type motionAxisBinding struct {
 
 // MotionInput watches device accelerometer and gyroscope sensors via core.Scope.WatchMotion,
 // calibrates tilt against a neutral hold angle, applies low-pass smoothing, dead zone and sensitivity,
-// and exposes [-1, 1] axis values sampled once per fixed game.Loop step.
+// and exposes [-1, 1] axis values sampled once per fixed gameloop.Loop step.
 //
 // MotionInput's methods are called on the engine's goroutine, as core.Scope.WatchMotion callbacks
-// and game.Loop.Update are.
+// and gameloop.Loop.Update are.
 type MotionInput struct {
 	opts       MotionOptions
 	cx         *core.Scope
@@ -246,7 +246,7 @@ func NewMotionInput(opts MotionOptions) *MotionInput {
 
 // WatchMotion creates a MotionInput with opts and immediately subscribes to device motion sensors
 // on cx via cx.WatchMotion. The sensor stream stops automatically when cx is disposed (or when Stop
-// is called), pauses while the app is in background, and can be paused with SetPaused (e.g. from game.Loop.OnPause).
+// is called), pauses while the app is in background, and can be paused with SetPaused (e.g. from gameloop.Loop.OnPause).
 func WatchMotion(cx *core.Scope, opts MotionOptions) (*MotionInput, error) {
 	m := NewMotionInput(opts)
 	if err := m.Start(cx); err != nil {
@@ -332,7 +332,7 @@ func (m *MotionInput) Stop() {
 // preserving calibration and options. While paused, live and snapped readings are cleared and
 // incoming samples are ignored so no stale tilt or gyro values persist across a pause menu.
 //
-// Pair with game.Loop.OnPause (loop.OnPause = motion.SetPaused) so sensors stop while the game
+// Pair with gameloop.Loop.OnPause (loop.OnPause = motion.SetPaused) so sensors stop while the game
 // is paused as well as when the app enters the background.
 func (m *MotionInput) SetPaused(paused bool) {
 	if m.paused == paused {
@@ -437,7 +437,7 @@ func (m *MotionInput) invalidateSmoothing() {
 // OnMotion ingests one core.MotionSample (from WatchMotion, a unit test, or a replay).
 // Samples are rotated from the natural device frame into screen axes according to Orientation
 // before smoothing and calibration. Updated values are held until the next Step call so reads
-// stay stable within a fixed game.Loop step. Calls while paused are ignored.
+// stay stable within a fixed gameloop.Loop step. Calls while paused are ignored.
 func (m *MotionInput) OnMotion(sample core.MotionSample) {
 	if m.paused {
 		return
@@ -488,7 +488,7 @@ func (m *MotionInput) ingestGyro(raw core.SensorVector, smoothing float64) {
 	m.hasGyro = true
 }
 
-// Step snapshots the latest smoothed sensor readings for the current game.Loop step.
+// Step snapshots the latest smoothed sensor readings for the current gameloop.Loop step.
 // Calling Step multiple times with no new samples in between is idempotent.
 func (m *MotionInput) Step() {
 	m.snapTilt = m.tilt

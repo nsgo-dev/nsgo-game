@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/project"
 	"github.com/nsgo-dev/game/pkg/random"
@@ -164,7 +164,7 @@ func TestAgentSkillCLIScaffoldGenerateCheckAndMCP(t *testing.T) {
 		cx = s
 		mgr := scene.NewManager(s)
 		mgr.Push(&scene.Controller{Scene: sc})
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				if tr, ok := entities.Get[entities.Transform2D](world, player); ok {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/online/liveops"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -44,7 +44,7 @@ func TestPanicInLoopUpdateProducesCrashReport(t *testing.T) {
 			},
 			Now: cx.Now,
 		})
-		l := cr.WrapLoop(&game.Loop{
+		l := cr.WrapLoop(&gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				ticks++
@@ -121,7 +121,7 @@ func TestGuardLoopCatchesDrawAndAutoRecordedUpdatePanics(t *testing.T) {
 				CaptureState: func() any { return map[string]any{"draws": draws} },
 				Now:          cx.Now,
 			})
-			l := &game.Loop{
+			l := &gameloop.Loop{
 				Rate:   60,
 				Update: func(time.Duration) {},
 				Draw: func(float64) {
@@ -172,7 +172,7 @@ func TestGuardLoopCatchesDrawAndAutoRecordedUpdatePanics(t *testing.T) {
 					}
 				},
 			})
-			l := &game.Loop{
+			l := &gameloop.Loop{
 				Rate: 60,
 				Update: func(time.Duration) {
 					updates++
@@ -332,7 +332,7 @@ func TestCrashReporterRethrow(t *testing.T) {
 	}
 
 	// Verify Rethrow also works through WrapLoop.
-	wrapped := cr.WrapLoop(&game.Loop{
+	wrapped := cr.WrapLoop(&gameloop.Loop{
 		Update: func(time.Duration) { panic("loop fatal") },
 	})
 	recovered = nil

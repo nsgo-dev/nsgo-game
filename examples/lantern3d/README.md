@@ -1,6 +1,6 @@
 # Lantern 3D
 
-**Lantern 3D** is an interactive 2D ↔ 3D game example built with NSGo and the Stage 2 3D game layer (`gltf`, `math3d`, `scene3d`, `sceneformat`, `scenemodel`, `render3d`, `scene.Manager.View`, `scene.HUD3D`, `input.Actions`, `sound.Mixer`, `game.Loop`).
+**Lantern 3D** is an interactive 2D ↔ 3D game example built with NSGo and the Stage 2 3D game layer (`gltf`, `math3d`, `scene3d`, `sceneformat`, `scenemodel`, `render3d`, `scene.Manager.View`, `scene.HUD3D`, `input.Actions`, `sound.Mixer`, `gameloop.Loop`).
 
 It pairs two managed scenes through `scene.Manager.View`:
 

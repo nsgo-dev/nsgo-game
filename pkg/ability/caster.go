@@ -17,7 +17,7 @@ import (
 // MaxRate is the highest step rate NewCaster accepts, in steps a second.
 const MaxRate = 1_000_000
 
-// Actions is the input a Caster reads each step: the named actions an input.Actions samples once per fixed game.Loop step. *input.Actions satisfies it, and so can a replay or network input source.
+// Actions is the input a Caster reads each step: the named actions an input.Actions samples once per fixed gameloop.Loop step. *input.Actions satisfies it, and so can a replay or network input source.
 type Actions interface {
 	// Pressed reports whether the action is held on this step.
 	Pressed(name string) bool
@@ -184,7 +184,7 @@ type slot struct {
 
 // Caster runs one character's abilities, one fixed step at a time.
 //
-// Every duration in its Set becomes a whole number of steps at its rate, rounded up, and every timer counts whole steps, so the same inputs on the same steps produce the same events on the same steps on any machine. Call Update once per game.Loop step, after stepping the input.Actions it reads.
+// Every duration in its Set becomes a whole number of steps at its rate, rounded up, and every timer counts whole steps, so the same inputs on the same steps produce the same events on the same steps on any machine. Call Update once per gameloop.Loop step, after stepping the input.Actions it reads.
 //
 // At most one ability casts or channels at a time. Its methods, and OnEvent, run on the goroutine that calls Update, as Loop.Update does.
 type Caster struct {
@@ -221,7 +221,7 @@ type Caster struct {
 	flushing  bool
 }
 
-// NewCaster returns a Caster for set at rate steps a second, with every ability idle, charged and off cooldown. A rate of 0 or less means 60, as game.Loop's Rate does. The Caster keeps its own copy of set.
+// NewCaster returns a Caster for set at rate steps a second, with every ability idle, charged and off cooldown. A rate of 0 or less means 60, as gameloop.Loop's Rate does. The Caster keeps its own copy of set.
 func NewCaster(set *Set, rate int) (*Caster, error) {
 	if err := Validate(set); err != nil {
 		return nil, err

@@ -77,7 +77,7 @@ type Result struct {
 	BestLap int
 }
 
-// Race is one race on a Track: the physics world, the cars, the lap counting, the countdown and the best-lap ghost. It is pure simulation with no drawing, so the tests drive it directly and the game drives it from game.Loop.
+// Race is one race on a Track: the physics world, the cars, the lap counting, the countdown and the best-lap ghost. It is pure simulation with no drawing, so the tests drive it directly and the game drives it from gameloop.Loop.
 type Race struct {
 	track  *Track
 	course *course

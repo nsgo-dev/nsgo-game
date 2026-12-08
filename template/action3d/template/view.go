@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	gamelib "github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -55,7 +55,7 @@ type play struct {
 	actions *input.Actions
 	touch   *input.TouchControls
 	render  renderer
-	loop    *gamelib.Loop
+	loop    *gameloop.Loop
 	alpha   float32
 
 	hud         *core.Signal[hudState]
@@ -124,7 +124,7 @@ func newPlay(cx *core.Scope) (*play, core.Node) {
 	p.wasTouchVisible = p.touch.Visible()
 	p.lastTouchAlpha = p.touch.Alpha()
 
-	p.loop = &gamelib.Loop{
+	p.loop = &gameloop.Loop{
 		Rate:   stepRate,
 		Update: p.update,
 		// Losing the window or sending the app to the background opens the same pause menu, and the run stays stopped until Resume.

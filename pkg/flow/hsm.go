@@ -27,7 +27,7 @@ type hsmFrame[S comparable] struct {
 	id S
 }
 
-// HSM is a hierarchical finite state machine keyed by states of type S and stepped by Update on a game.Loop.
+// HSM is a hierarchical finite state machine keyed by states of type S and stepped by Update on a gameloop.Loop.
 //
 // Any state may own a nested child *HSM[S] attached via AddChild, with its own initial state and optional shallow history (SetHistory).
 // Enter callbacks run outside-in (parent before child), Exit callbacks run inside-out (child before parent), and transitions between branches exit up to the lowest common ancestor before entering down to the target leaf.

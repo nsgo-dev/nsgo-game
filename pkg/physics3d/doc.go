@@ -14,5 +14,5 @@
 //
 // # Determinism
 //
-// Stepping a World with fixed durations (such as from game.Loop.Update) runs collision detection, impulse solving, and positional correction in a fixed body and contact order with no map-order iteration or wall-clock input, so identical initial states produce bit-identical trajectories across runs.
+// Stepping a World with fixed durations (such as from gameloop.Loop.Update) runs collision detection, impulse solving, and positional correction in a fixed body and contact order with no map-order iteration or wall-clock input, so identical initial states produce bit-identical trajectories across runs.
 package physics3d

@@ -6,8 +6,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -26,7 +26,7 @@ type session struct {
 	match             *match
 	actions           *input.Actions
 	touch             *input.TouchControls
-	loop              *game.Loop
+	loop              *gameloop.Loop
 	renderer          renderer
 	viewRef           core.Ref
 	alpha             float64
@@ -98,7 +98,7 @@ func newSession(cx *core.Scope) *session {
 	s.actions.SetControllerLossPolicy(input.ControllerLossPolicy{Pause: true, AcceptOtherController: true, AcceptKeyboard: true})
 	s.publish()
 	// Immersive hides a phone's system bars while the game plays.
-	s.loop = &game.Loop{
+	s.loop = &gameloop.Loop{
 		Rate:      60,
 		Immersive: true,
 		Update:    s.update,

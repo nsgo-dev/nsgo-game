@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/random"
 	"github.com/nsgo-dev/nsgo/core"
@@ -37,7 +37,7 @@ func TestLoopStep60AdvancesExactlyOneSecond(t *testing.T) {
 	player := world.Spawn()
 	entities.Set(world, player, posComp{X: 0, Y: 10})
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			updates++
@@ -149,7 +149,7 @@ func TestLoopPauseResumeAndTimeScale(t *testing.T) {
 		pauseEvents []bool
 	)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:    60,
 		Update:  func(time.Duration) { updates++ },
 		OnPause: func(p bool) { pauseEvents = append(pauseEvents, p) },
@@ -242,7 +242,7 @@ func TestLoopSeedDeterminism(t *testing.T) {
 		samples []uint64
 		loots   []int
 	)
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Paused: true,
 		Update: func(time.Duration) {
@@ -310,7 +310,7 @@ func TestLoopSeedDeterminism(t *testing.T) {
 func TestLoopDynamicResolverAndStopMidStep(t *testing.T) {
 	var stop1 func()
 	updates1 := 0
-	l1 := &game.Loop{
+	l1 := &gameloop.Loop{
 		Rate:   120,
 		Paused: true,
 		Update: func(time.Duration) {
@@ -321,7 +321,7 @@ func TestLoopDynamicResolverAndStopMidStep(t *testing.T) {
 		},
 	}
 	updates2 := 0
-	l2 := &game.Loop{
+	l2 := &gameloop.Loop{
 		Rate:   120,
 		Paused: true,
 		Update: func(time.Duration) { updates2++ },
@@ -338,7 +338,7 @@ func TestLoopDynamicResolverAndStopMidStep(t *testing.T) {
 		l2.Run(cx)
 		var err error
 		bridge, err = mcp.Attach(cx, mcp.Config{
-			LoopFunc: func() *game.Loop { return cur },
+			LoopFunc: func() *gameloop.Loop { return cur },
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -361,7 +361,7 @@ func TestLoopDynamicResolverAndStopMidStep(t *testing.T) {
 
 	// SetLoop works when LoopFunc returns nil.
 	cur = nil
-	l3 := &game.Loop{Rate: 60, Paused: true}
+	l3 := &gameloop.Loop{Rate: 60, Paused: true}
 	bridge.SetLoop(l3)
 	st3 := callTool[mcp.LoopStatusResult](t, app, cx, mcp.ToolLoopStatus, nil)
 	if st3.StepHz != 60 || st3.Steps != 0 {
@@ -406,7 +406,7 @@ func TestLoopControlErrorsAndValidation(t *testing.T) {
 	}
 
 	// Attach a loop and verify argument validation and unknown-field rejection.
-	l := &game.Loop{Rate: 60, Paused: true}
+	l := &gameloop.Loop{Rate: 60, Paused: true}
 	bridge.SetLoop(l)
 
 	// Unknown JSON fields rejected across all loop tools.

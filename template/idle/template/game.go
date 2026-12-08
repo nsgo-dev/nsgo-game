@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/idle"
 	"github.com/nsgo-dev/game/pkg/input"
@@ -88,7 +88,7 @@ type hearthGame struct {
 	locale          *core.Signal[string]
 	creditsView     *core.Signal[gameui.CreditsOverlayView]
 	paused          *core.Signal[bool]
-	loop            *game.Loop
+	loop            *gameloop.Loop
 	settingsStore   *save.DefaultSettingsStore
 	settingsMenu    *gameui.SettingsMenu
 	firstLaunch     *gameui.FirstLaunchSettings
@@ -100,7 +100,7 @@ type hearthGame struct {
 	settingsTick    *core.Signal[uint64]
 }
 
-// Root is the game's root NSGo component: a native HUD over a canvas that draws the hearth and its shop, driven by a fixed-step game.Loop.
+// Root is the game's root NSGo component: a native HUD over a canvas that draws the hearth and its shop, driven by a fixed-step gameloop.Loop.
 func Root(cx *core.Scope) core.Node { return rootWith(cx, nil) }
 
 // rootWith is Root, handing the game to onReady when it is not nil, as the tests do to look inside it.
@@ -154,7 +154,7 @@ func newHearthGame(cx *core.Scope, data *hearthData) *hearthGame {
 	g.actions.WatchGamepads(cx)
 	g.actions.WatchLifecycle(cx)
 
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:      60,
 		OnLeave:   func(bool) { g.save() },
 		Update:    g.update,

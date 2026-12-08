@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/physics3d"
 	"github.com/nsgo-dev/game/pkg/vehicle3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -414,11 +414,11 @@ func TestSpinAngleWraps(t *testing.T) {
 	}
 }
 
-// TestVehicleInGameLoop drives the car from a real game.Loop for one second of display time.
+// TestVehicleInGameLoop drives the car from a real gameloop.Loop for one second of display time.
 func TestVehicleInGameLoop(t *testing.T) {
 	w, car := flatWorld(t)
 	steps := 0
-	l := &game.Loop{Rate: rate, Update: func(d time.Duration) {
+	l := &gameloop.Loop{Rate: rate, Update: func(d time.Duration) {
 		car.SetInput(vehicle3d.Input{Throttle: 1})
 		car.Step(w, d)
 		w.Step(d)

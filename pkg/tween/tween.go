@@ -1,4 +1,4 @@
-// Package tween animates values, timelines, and tilemap cameras deterministically on fixed game.Loop steps using NSGo easing curves.
+// Package tween animates values, timelines, and tilemap cameras deterministically on fixed gameloop.Loop steps using NSGo easing curves.
 package tween
 
 import (
@@ -11,7 +11,7 @@ import (
 // RepeatForever repeats a tween indefinitely when passed to Tween.Repeat.
 const RepeatForever = -1
 
-// Tween interpolates a value over a fixed duration using an easing function, advancing deterministically via Update(dt) on game.Loop steps.
+// Tween interpolates a value over a fixed duration using an easing function, advancing deterministically via Update(dt) on gameloop.Loop steps.
 type Tween struct {
 	dur        time.Duration
 	delay      time.Duration

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -35,7 +35,7 @@ func ExampleParse() {
 func ExamplePlayer() {
 	root := core.NewRoot(core.RootOptions{})
 	defer root.Dispose()
-	loop := &game.Loop{Update: func(time.Duration) {}}
+	loop := &gameloop.Loop{Update: func(time.Duration) {}}
 	defer loop.Run(root)()
 	player := cutscene.NewPlayer(root, cutscene.Options{Loop: loop})
 

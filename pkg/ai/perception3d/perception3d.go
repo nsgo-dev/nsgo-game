@@ -85,7 +85,7 @@ type Event struct {
 	Memory Memory
 }
 
-// Perception is one 3D agent's senses and memory. Set its exported fields, add it to a System, and step the system on game.Loop's fixed steps; the system reads the fields at the start of every Step.
+// Perception is one 3D agent's senses and memory. Set its exported fields, add it to a System, and step the system on gameloop.Loop's fixed steps; the system reads the fields at the start of every Step.
 type Perception struct {
 	// Self is the agent's own StimulusID, so the agent never senses itself; zero means the agent is not a stimulus, so an agent that is one needs a non-zero ID.
 	Self ai.StimulusID

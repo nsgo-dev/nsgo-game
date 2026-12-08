@@ -116,7 +116,7 @@ nav.WrapAround = true
 nav.OnBack = closeMenu
 nav.SetOverrides(resumeBtn, gameui.NavOverrides{Up: muteToggle})
 
-// 在 game.Loop.Update 中桥接 game/input 动作：
+// 在 gameloop.Loop.Update 中桥接 game/input 动作：
 nav.StepActions(func(a gameui.NavAction) bool {
 	switch a {
 	case gameui.NavUp:
@@ -467,7 +467,7 @@ screen, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
 	},
 })
 screen.Play("reward_in")
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 screen.Update(dt)
 ```
 

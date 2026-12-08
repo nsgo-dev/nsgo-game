@@ -64,12 +64,12 @@ hero.Clear()                     // all of them
 
 ## Timed modifiers on the fixed step
 
-`AddTimed` adds a modifier that lasts a number of calls of `Step`. Call `Step` once from each `game.Loop` update; the modifier is removed by exactly the n-th `Step` after it was added, and the stat is recomputed in that same step:
+`AddTimed` adds a modifier that lasts a number of calls of `Step`. Call `Step` once from each `gameloop.Loop` update; the modifier is removed by exactly the n-th `Step` after it was added, and the stat is recomputed in that same step:
 
 ```go
 hero.AddTimed("buff:haste", stats.Modifier{Stat: "speed", Op: stats.OpMul, Value: 2}, 180)
 
-loop := &game.Loop{Rate: 60, Update: func(dt time.Duration) {
+loop := &gameloop.Loop{Rate: 60, Update: func(dt time.Duration) {
 	hero.Step() // haste ends on the 180th update: 3 seconds at 60 Hz
 }}
 ```

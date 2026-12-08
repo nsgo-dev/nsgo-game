@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/stats"
 	"github.com/nsgo-dev/game/pkg/tags"
 	"github.com/nsgo-dev/nsgo/core"
@@ -154,7 +154,7 @@ func TestTimedModifierExpiresOnLoopStep(t *testing.T) {
 	}
 	mustAddTimed(t, s, "buff:shield", stats.Modifier{Stat: "armor", Op: stats.OpAdd, Value: 5}, 4)
 
-	l := &game.Loop{Rate: 50, Update: func(time.Duration) {
+	l := &gameloop.Loop{Rate: 50, Update: func(time.Duration) {
 		step++
 		s.Step()
 	}}

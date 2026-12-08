@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/cues"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/random"
 	"github.com/nsgo-dev/game/pkg/stats"
 	"github.com/nsgo-dev/game/pkg/tags"
@@ -240,7 +240,7 @@ func TestPeriodicTickOnApplyAndAcrossLoopPause(t *testing.T) {
 		t.Fatalf("after TickOnApply: ticks=%d health=%v, want 1 and 95", ticks, s.Value("health"))
 	}
 
-	l := &game.Loop{Rate: 50, Update: func(time.Duration) { s.Step() }}
+	l := &gameloop.Loop{Rate: 50, Update: func(time.Duration) { s.Step() }}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
 		return core.View{}

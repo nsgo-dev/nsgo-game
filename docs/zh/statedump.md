@@ -20,7 +20,7 @@ if err != nil {
 dump, err := statedump.Run(rec, func(seed uint64, src replay.ActionSource) (statedump.Sim, error) {
 	g := newGame(seed)
 	return statedump.Sim{
-		Step: func(dt time.Duration) { g.Update(src, dt) }, // calls src.Step() once, as game.Loop's Update does
+		Step: func(dt time.Duration) { g.Update(src, dt) }, // calls src.Step() once, as gameloop.Loop's Update does
 		Source: statedump.Source{
 			World:     g.World,
 			Scenes:    g.Scenes,

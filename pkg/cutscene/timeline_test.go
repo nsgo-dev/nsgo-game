@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -239,14 +239,14 @@ func TestPlayerPlayTimelineOnFixedLoopAndSkip(t *testing.T) {
 
 	var (
 		player  *cutscene.Player
-		loop    *game.Loop
+		loop    *gameloop.Loop
 		mixer   *sound.Mixer
 		results []cutscene.Result
 	)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		mixer = sound.NewMixer(cx, "sound")
 		player = cutscene.NewPlayer(cx, cutscene.Options{Mixer: mixer})
-		loop = &game.Loop{
+		loop = &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				player.Step(dt)
@@ -327,7 +327,7 @@ func TestPlayerTimelineScene(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		player = cutscene.NewPlayer(cx, cutscene.Options{})
 		scenes = scene.NewManager(cx)
-		loop := &game.Loop{Rate: 60, Update: player.Step}
+		loop := &gameloop.Loop{Rate: 60, Update: player.Step}
 		loop.Run(cx)
 		return core.View{Class: "flex-1", Children: []core.Node{player.View()}}
 	}, nsgotest.Environment(foreground))

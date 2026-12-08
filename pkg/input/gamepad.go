@@ -40,7 +40,7 @@ type gamepadAxisBinding struct {
 
 // WatchGamepads makes a read the game controllers connected to cx's app on every Step with gamepad.Pads, so GamepadButton inputs and BindGamepadAxis axes follow the physical controllers on every target that supports them.
 //
-// Step reads the controllers' state as of the current display frame, so call Step from game.Loop.Update as usual. When Wake is set and at least one controller is connected in the foreground, a also watches connected controllers on display frames and calls Wake when a button press/release or bound stick axis changes so an idle OnDemand loop wakes to step. Reading stops once cx is disposed, and while cx's core.Access refuses core.AccessGamepad no controller is read. Passing nil stops reading and releases every controller input.
+// Step reads the controllers' state as of the current display frame, so call Step from gameloop.Loop.Update as usual. When Wake is set and at least one controller is connected in the foreground, a also watches connected controllers on display frames and calls Wake when a button press/release or bound stick axis changes so an idle OnDemand loop wakes to step. Reading stops once cx is disposed, and while cx's core.Access refuses core.AccessGamepad no controller is read. Passing nil stops reading and releases every controller input.
 func (a *Actions) WatchGamepads(cx *core.Scope) {
 	wasPaused := a.controllerLoss.lost
 	a.controllerLoss.reset()

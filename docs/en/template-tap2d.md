@@ -6,7 +6,7 @@ Tap2D is a portrait-first one-touch endless game for phones, web portals and min
 
 - The full-screen arena takes touch and mouse presses without double-firing, and `input.Actions` binds the same tap to Space, Enter and a gamepad south button.
 - `input.Haptics` plays a light impact on every tap, an error haptic on game over and a success haptic after a rewarded continue.
-- `game.Loop` advances deterministic run rules at a fixed rate.
+- `gameloop.Loop` advances deterministic run rules at a fixed rate.
 - `resources/data/difficulty.yaml` keeps speed, score ramp, obstacle spacing and width in strict versioned YAML (unknown fields, non-finite numbers and trailing documents are refused).
 - A localized game-over screen (`strings/`) offers instant retry and a continue hook backed by `liveops.Ads` when an ad host is attached (and a safe no-op otherwise), granting a continue only on `liveops.AdRewarded` and enforcing interstitial frequency caps on retry.
 - `save.Store` persists the best score between sessions.

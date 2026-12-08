@@ -117,7 +117,7 @@ core.View{
 }
 ```
 
-Redraw the canvas every frame while the screen shows, as a `game.Loop` does. A tap is taken on the edge it goes down: `OnPressDown` off the buttons, or a key going down. A completed press (`OnPress`) only comes as the finger lifts, so measuring from it would add how long each tap is held, tens of milliseconds that vary from tap to tap. Judge gameplay input on the same edge, from `OnPressDown` or a key going down, or the offset calibration measured will not match it.
+Redraw the canvas every frame while the screen shows, as a `gameloop.Loop` does. A tap is taken on the edge it goes down: `OnPressDown` off the buttons, or a key going down. A completed press (`OnPress`) only comes as the finger lifts, so measuring from it would add how long each tap is held, tens of milliseconds that vary from tap to tap. Judge gameplay input on the same edge, from `OnPressDown` or a key going down, or the offset calibration measured will not match it.
 
 A press on Retry or Save presses the button. Tab and the arrow keys move the focus between them and Return or Space presses the focused one; once the calibration is done the focus moves to Save, or to Retry for an unsteady result, so a player on a keyboard or a switch can save. Save is enabled once the result is steady. Call `Stop` when the screen goes away mid-run, which stops the clicks booked ahead; the clicks also stop as the last tap counts. Set `Text` to translate the words.
 

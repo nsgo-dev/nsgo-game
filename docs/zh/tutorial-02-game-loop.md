@@ -1,6 +1,6 @@
 # 教程 2：游戏循环
 
-给游戏一个按固定步长前进的世界，用 `game.Loop` 驱动它，以 `screen.Viewport` 缩放到任意窗口的虚拟分辨率绘制它，并在没有窗口的情况下测试这个世界。
+给游戏一个按固定步长前进的世界，用 `gameloop.Loop` 驱动它，以 `screen.Viewport` 缩放到任意窗口的虚拟分辨率绘制它，并在没有窗口的情况下测试这个世界。
 
 完成后的代码在 [`examples/tutorial/ch02-game-loop`](../../examples/tutorial/ch02-game-loop/)。
 
@@ -36,14 +36,14 @@ func (w *world) step(dt time.Duration) {
 func (w *world) starAt(alpha float32) float32 { return w.prevY + (w.starY-w.prevY)*alpha }
 ```
 
-## 用 game.Loop 驱动
+## 用 gameloop.Loop 驱动
 
-`game.Loop` 在显示帧上以固定频率运行 `Update`，并在两次之间每帧运行一次 `Draw`：
+`gameloop.Loop` 在显示帧上以固定频率运行 `Update`，并在两次之间每帧运行一次 `Draw`：
 
 ```go
 func newStarCatcher(cx *core.Scope) *starCatcher {
 	s := &starCatcher{world: newWorld(), frame: core.NewSignal(cx, uint64(0))}
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: s.update,
 		Draw: func(alpha float64) {

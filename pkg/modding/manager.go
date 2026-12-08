@@ -139,7 +139,7 @@ type managedMod struct {
 }
 
 // Manager discovers, validates, loads, isolates, and steps TSX/JS game mods under a [*core.Scope].
-// All methods should be called on the engine's goroutine, as NSGo scopes and game.Loop are.
+// All methods should be called on the engine's goroutine, as NSGo scopes and gameloop.Loop are.
 type Manager struct {
 	cx               *core.Scope
 	opts             ManagerOptions

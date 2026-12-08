@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/nsgo"
@@ -60,7 +60,7 @@ func RenderGame(cx *core.Scope, g *Game) core.Node {
 	}
 
 	// Fixed-step 60 Hz simulation loop.
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			g.Update(dt)

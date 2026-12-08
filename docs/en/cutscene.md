@@ -1,6 +1,6 @@
 # cutscene
 
-`game/cutscene` plays both pre-rendered video cutscenes and in-engine timeline cutscenes in a game, in a scene or between scenes. Video cutscenes play in NSGo's own video view (`core.Video`) over the game's view while pausing `Loop` and `Mixer`. Timeline cutscenes run deterministically on `game.Loop` fixed steps against a 2D `sceneformat.BuiltScene` / `sceneformat.SceneDoc` or a 3D `scenemodel.Built` / `scene3d.Node` scene (`TimelineTarget.Scene3D`), driving camera, actor, skeletal animation state (`anim3d`), localized dialogue, sound effect, music, signal marker, activation, animation-clip, control (nested cutscenes and particles), and game-registered custom tracks. Both kinds are skippable and call the game back when they end.
+`game/cutscene` plays both pre-rendered video cutscenes and in-engine timeline cutscenes in a game, in a scene or between scenes. Video cutscenes play in NSGo's own video view (`core.Video`) over the game's view while pausing `Loop` and `Mixer`. Timeline cutscenes run deterministically on `gameloop.Loop` fixed steps against a 2D `sceneformat.BuiltScene` / `sceneformat.SceneDoc` or a 3D `scenemodel.Built` / `scene3d.Node` scene (`TimelineTarget.Scene3D`), driving camera, actor, skeletal animation state (`anim3d`), localized dialogue, sound effect, music, signal marker, activation, animation-clip, control (nested cutscenes and particles), and game-registered custom tracks. Both kinds are skippable and call the game back when they end.
 
 ```go
 import "github.com/nsgo-dev/game/pkg/cutscene"
@@ -589,7 +589,7 @@ err := cutscene.RegisterTrackKind(cutscene.TrackKindSpec{
 
 ## Playing a timeline cutscene
 
-`NewTimelinePlayer(c, target)` runs a timeline cutscene deterministically on `game.Loop`'s fixed steps against a 2D `*sceneformat.BuiltScene` / `*sceneformat.SceneDoc` or a 3D `*cutscene.Scene3DTarget` (`scenemodel.Built`, `scenemodel.Renderer`, custom `scene3d.Node` lookup, `anim3d.StateMachine` / `anim3d.Graph`, and `GameplayCamera` for `blendOut`), resolving dialogue line IDs through an `*l10n.Catalog` and triggering sound/music cues:
+`NewTimelinePlayer(c, target)` runs a timeline cutscene deterministically on `gameloop.Loop`'s fixed steps against a 2D `*sceneformat.BuiltScene` / `*sceneformat.SceneDoc` or a 3D `*cutscene.Scene3DTarget` (`scenemodel.Built`, `scenemodel.Renderer`, custom `scene3d.Node` lookup, `anim3d.StateMachine` / `anim3d.Graph`, and `GameplayCamera` for `blendOut`), resolving dialogue line IDs through an `*l10n.Catalog` and triggering sound/music cues:
 
 Every refusal from `NewTimelinePlayer` carries the path of the field at fault, such as `tracks[i].target`, `tracks[i].clips[j].cutscene` for a nested cutscene, `tracks[i].kind`, `tracks[i].upper` for an ik chain or `tracks[i].clips[j].custom.<field>` for a custom track's factory. Use `errors.As` with `*cutscene.TimelineFieldError` or `*loaderr.Error` to recover the path without parsing the message; `errors.Is` still sees the underlying cause, such as `fs.ErrNotExist` for a missing nested file.
 
@@ -608,7 +608,7 @@ if err != nil {
 }
 tl.Play()
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 tl.Update(dt)
 ```
 
@@ -643,7 +643,7 @@ To wire the same skip keys, press-to-skip, back handling, `CanSkip()`, reactive 
 _, err := player.PlayTimeline(c, cutscene.TimelineTarget{Scene: builtScene, Catalog: catalog}, func(r cutscene.Result) {
 	resumeGameplay()
 })
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 player.Step(dt)
 ```
 
@@ -674,7 +674,7 @@ Unlike video cutscenes, `PlayTimeline` leaves `Options.Loop` and `Options.Mixer`
 Make one `Player` for the game and mount its `View` over the game's view, as the last child of the view that holds the canvas:
 
 ```go
-loop := &game.Loop{Update: update, Draw: draw}
+loop := &gameloop.Loop{Update: update, Draw: draw}
 loop.Run(cx)
 mixer := sound.NewMixer(cx, "sound")
 player := cutscene.NewPlayer(cx, cutscene.Options{Loop: loop, Mixer: mixer})

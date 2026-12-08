@@ -15,7 +15,7 @@ body := physics.NewCharacterBody(physics.NewBoxBody(32, 200, 12, 16))
 ctl, err := platformer.NewController(body, platformer.DefaultConfig())
 if err != nil { ... }
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		r := ctl.Step(platformer.Input{
 			Move:        float32(actions.Axis("move")),
@@ -39,7 +39,7 @@ loop := &game.Loop{
 
 ## 计时
 
-所有时长都按步长时间计量。事件在发生的那一步打开一个窗口，之后的步只要距离那一步不足窗口时长，窗口就保持打开。在固定 `dt` 下，时长 `D` 覆盖 `ceil(D/dt)` 步（含事件所在的那一步），时长为 0 时只覆盖那一步。例如 100 Hz 下 `coyote_time: 50ms`：在最后一次着地之后第 1 到第 4 步按下跳跃仍然算地面起跳，第 5 步按下则不算。`game.Loop` 传入的 `dt` 是截断到整纳秒的 `time.Second/Rate`，所以每一步留有 1ns 的余量：在默认的 60 Hz 下，`coyote_time: 100ms` 覆盖 6 步而不是 7 步。
+所有时长都按步长时间计量。事件在发生的那一步打开一个窗口，之后的步只要距离那一步不足窗口时长，窗口就保持打开。在固定 `dt` 下，时长 `D` 覆盖 `ceil(D/dt)` 步（含事件所在的那一步），时长为 0 时只覆盖那一步。例如 100 Hz 下 `coyote_time: 50ms`：在最后一次着地之后第 1 到第 4 步按下跳跃仍然算地面起跳，第 5 步按下则不算。`gameloop.Loop` 传入的 `dt` 是截断到整纳秒的 `time.Second/Rate`，所以每一步留有 1ns 的余量：在默认的 60 Hz 下，`coyote_time: 100ms` 覆盖 6 步而不是 7 步。
 
 | 辅助功能 | 窗口何时开始 | 配置项 |
 | --- | --- | --- |

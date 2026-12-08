@@ -303,11 +303,11 @@ core.Show{
 
 - **Gameplay groups** (any group not marked exempt): playing `Effect`s are silenced through their `audio.Playback` without stopping, new `Effect.Play` calls return `false`, and `Music` pauses at its current position. On resume, effects still playing return to their volume and music continues from where it paused. Because NSGo v0.3.0's `audio.Playback` provides volume, rate and stop controls without a playhead pause command, short one-shot effects finish silently if the pause lasts longer than their remaining duration, while looping effects and `Music` (`audio.Player`) resume right where they left off.
 - **Exempt groups**: call `mixer.SetPauseExempt("ui", true)` so pause-menu clicks or menu music keep playing while `mixer.Paused()` is `true`. `mixer.PauseExempt(group)` reports whether a group is exempt, and toggling exemption while paused applies immediately.
-- **Loop sync**: pair `mixer.SetPaused` with [`game.Loop.OnPause`](loop.md#pausing-and-syncing-subsystems) so gameplay sounds pause and resume automatically whenever `loop.SetPaused` or `loop.Paused` changes:
+- **Loop sync**: pair `mixer.SetPaused` with [`gameloop.Loop.OnPause`](loop.md#pausing-and-syncing-subsystems) so gameplay sounds pause and resume automatically whenever `loop.SetPaused` or `loop.Paused` changes:
 
 ```go
 mixer.SetPauseExempt("ui", true)
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:    60,
 	OnPause: mixer.SetPaused,
 	Update:  stepWorld,
@@ -318,7 +318,7 @@ loop.Run(cx)
 
 ## Background muting
 
-`NewMixer` watches `cx.Env().Lifecycle()` on the same condition as `game.Loop.Run`, so backgrounding pauses and resumes audio in sync with the loop:
+`NewMixer` watches `cx.Env().Lifecycle()` on the same condition as `gameloop.Loop.Run`, so backgrounding pauses and resumes audio in sync with the loop:
 
 - When the app enters **`core.LifecycleBackground`** (minimized, hidden or covered on desktop; backgrounded on iOS or Android), the mixer silences every playing effect (including pause-exempt groups such as `"ui"`), drops new `Effect.Play` calls, and pauses all music.
 - When the window returns to **`core.LifecycleActive`** or **`core.LifecycleInactive`** (visible, even unfocused on desktop), pause-exempt groups resume at once, while gameplay groups resume only if `mixer.Paused()` is `false` — returning from the background while the pause menu is still open keeps gameplay sounds silenced and gameplay music paused at its position until the menu closes.

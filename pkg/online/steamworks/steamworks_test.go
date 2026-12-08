@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -371,7 +371,7 @@ func TestPauseOnOverlayKeepsAnExistingPause(t *testing.T) {
 	r := newTestRoot(t)
 	drv := NewFakeDriver()
 	c := openFake(t, r.root, drv)
-	loop := &game.Loop{}
+	loop := &gameloop.Loop{}
 	stop := c.PauseOnOverlay(loop)
 
 	drv.EmitOverlay(true, true, 480)

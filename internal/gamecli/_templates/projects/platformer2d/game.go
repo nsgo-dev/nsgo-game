@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -41,7 +41,7 @@ type platformerGame struct {
 	viewport screen.Viewport
 	env      *core.Env
 	quality  *quality.Selector
-	loop     *game.Loop
+	loop     *gameloop.Loop
 
 	sparks            *core.Signal[int]
 	lives             *core.Signal[int]
@@ -63,7 +63,7 @@ type platformerGame struct {
 	settingsTick      *core.Signal[uint64]
 }
 
-// Root is the game's root NSGo component: the level drawn on a full-window Canvas by a fixed-step game.Loop, with a native HUD on top.
+// Root is the game's root NSGo component: the level drawn on a full-window Canvas by a fixed-step gameloop.Loop, with a native HUD on top.
 func Root(cx *core.Scope) core.Node {
 	return newRoot(cx, nil)
 }
@@ -118,7 +118,7 @@ func newRoot(cx *core.Scope, hook func(*platformerGame)) core.Node {
 	g.actions.SetControllerLossPolicy(input.ControllerLossPolicy{Pause: true, AcceptOtherController: true, AcceptKeyboard: true})
 	g.restart()
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: g.update,
 		// Losing the window or sending the app to the background opens the same pause menu, and the run stays stopped until Resume.

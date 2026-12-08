@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -66,7 +66,7 @@ type roguelikeGame struct {
 	canvasScale     *core.Signal[float32]
 	canvasSampling  *core.Signal[core.ImageSampling]
 	creditsView     *core.Signal[gameui.CreditsOverlayView]
-	loop            *game.Loop
+	loop            *gameloop.Loop
 	settingsStore   *save.DefaultSettingsStore
 	settingsMenu    *gameui.SettingsMenu
 	firstLaunch     *gameui.FirstLaunchSettings
@@ -86,7 +86,7 @@ type options struct {
 	hook func(*roguelikeGame)
 }
 
-// Root is the game's root NSGo component: the run drawn on a full-window Canvas by a fixed-step game.Loop, with a native HUD on top.
+// Root is the game's root NSGo component: the run drawn on a full-window Canvas by a fixed-step gameloop.Loop, with a native HUD on top.
 func Root(cx *core.Scope) core.Node {
 	return newRoot(cx, options{})
 }
@@ -145,7 +145,7 @@ func newRoot(cx *core.Scope, opts options) core.Node {
 
 	g.start(storage)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: g.update,
 		FrameTime: func(dt time.Duration) {

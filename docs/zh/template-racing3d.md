@@ -49,7 +49,7 @@ go tool nsgo dev
 | `race.go` | 不含绘制的比赛本身：物理世界、车辆、倒计时、圈数、名次、结算和幽灵车。 |
 | `driver.go` | 对手使用的赛车线驾驶员。 |
 | `scene.go`、`meshes.go`、`renderer.go` | 网格、灯光和 GPU 绘制。 |
-| `game.go` | 根组件：GPU 视图、带 Pause 按钮的 HUD、暂停和结算画面、触屏控件、追尾相机和 `game.Loop`。 |
+| `game.go` | 根组件：GPU 视图、带 Pause 按钮的 HUD、暂停和结算画面、触屏控件、追尾相机和 `gameloop.Loop`。 |
 | `game_test.go`、`race_test.go`、`track_test.go` | 通过应用分别用手柄、键盘和触屏进行的比赛；只在模拟上运行的比赛；赛道格式。 |
 
 比赛是基于 `physics3d` 和 `vehicle3d` 的纯 Go 代码，不涉及绘制，因此 `race_test.go` 几毫秒就能跑完整场比赛。应用层的测试用 `nsgotest.NoGPU` 启动，因为 `nsgotest` 用软件光栅器绘制 GPU 视图，跑几分钟的比赛太慢；`TestRaceViewDraws` 单独以小尺寸检查绘制结果。

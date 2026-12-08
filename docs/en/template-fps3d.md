@@ -41,7 +41,7 @@ If the active controller disconnects and no other controller is connected, the m
 | `enemy.go` | An enemy's body, behavior tree, sight and path following. |
 | `controls.go` | The actions and how a step's input becomes `controls`. |
 | `render.go` | The renderer: the baked level meshes, the unit cube, the materials, the lights and the per-frame draws. |
-| `game.go` | The root component, the 60 Hz `game.Loop`, pause and play again, the HUD, the overlay and the end panel. |
+| `game.go` | The root component, the 60 Hz `gameloop.Loop`, pause and play again, the HUD, the overlay and the end panel. |
 | `*_test.go` | The arena file's round trip, refusals and fuzz test; the rules of the match; a bot that aims, fires, strafes and heals; playthroughs that win with the keyboard and mouse and with a controller and lose by standing still; the touch controls; and a frame rendered on the headless GPU. |
 
 The arena file is the place to start reading: everything `match.go` does is tuned by it, and the layout is readable as a map.

@@ -8,8 +8,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -50,7 +50,7 @@ const (
 )
 
 // Root is the game's root NSGo component: a full-screen Canvas driven by a
-// fixed-step game.Loop, with a native HUD layered on top.
+// fixed-step gameloop.Loop, with a native HUD layered on top.
 func Root(cx *core.Scope) core.Node { return root(cx, nil) }
 
 func root(cx *core.Scope, ready func(*starterGame)) core.Node {
@@ -86,7 +86,7 @@ func root(cx *core.Scope, ready func(*starterGame)) core.Node {
 		canvasSampling.Set(sampling)
 	}
 
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:      60,
 		Update:    g.stepLoop,
 		FrameTime: func(dt time.Duration) { qual.Observe(dt) },
@@ -340,7 +340,7 @@ type starterGame struct {
 
 	cx              *core.Scope
 	actions         *input.Actions
-	loop            *game.Loop
+	loop            *gameloop.Loop
 	quality         *quality.Selector
 	frame           *core.Signal[uint64]
 	paused          *core.Signal[bool]

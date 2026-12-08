@@ -65,7 +65,7 @@ type Event struct {
 	Memory Memory
 }
 
-// Perception is one agent's senses and memory. Set its exported fields, add it to a PerceptionSystem, and step the system on game.Loop's fixed steps; the system reads the fields at the start of every Step, so a game moves and turns the agent by changing Pos and Facing.
+// Perception is one agent's senses and memory. Set its exported fields, add it to a PerceptionSystem, and step the system on gameloop.Loop's fixed steps; the system reads the fields at the start of every Step, so a game moves and turns the agent by changing Pos and Facing.
 type Perception struct {
 	// Self is the agent's own StimulusID, so the agent never senses itself; zero means the agent is not a stimulus, so an agent that is one needs a non-zero ID.
 	Self StimulusID
@@ -157,7 +157,7 @@ func (p *Perception) input() sense.Agent {
 
 // PerceptionSystem steps the Perceptions of many agents together, so the line-of-sight checks of all of them share one per-step Budget. The zero PerceptionSystem is ready to use, with every line of sight clear.
 //
-// Step it once per fixed step of game.Loop. Agents are served in the order they were added and targets in ID order, so a run is identical every time given the same inputs.
+// Step it once per fixed step of gameloop.Loop. Agents are served in the order they were added and targets in ID order, so a run is identical every time given the same inputs.
 type PerceptionSystem struct {
 	// LineOfSight decides whether a target in view is seen; nil means nothing blocks sight.
 	LineOfSight LineOfSight

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/replay"
 	"github.com/nsgo-dev/nsgo/core"
@@ -228,7 +228,7 @@ func bindMiniLevelActions(a *input.Actions) {
 	a.BindAxis("move_x", "left", "right")
 }
 
-// recordLiveMiniLevel drives a multi-second live run on game.Loop + *input.Actions under nsgotest and returns the recording and every intermediate state.
+// recordLiveMiniLevel drives a multi-second live run on gameloop.Loop + *input.Actions under nsgotest and returns the recording and every intermediate state.
 func recordLiveMiniLevel(t *testing.T, seed uint64) (*replay.Recording, []levelState) {
 	t.Helper()
 	actions := input.NewActions()
@@ -243,7 +243,7 @@ func recordLiveMiniLevel(t *testing.T, seed uint64) (*replay.Recording, []levelS
 			Style:  core.Style{Width: core.Pt(400), Height: core.Pt(300)},
 		}
 		actions.Attach(&v)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				lvl.Update(dt)
@@ -808,13 +808,13 @@ func TestLiveMiniLevelMatchesPlaybackBitForBit(t *testing.T) {
 		t.Fatalf("player not done after %d steps (at %d)", len(liveHistory), player.StepIndex())
 	}
 
-	// 2. Playback inside a fresh game.Loop under nsgotest matches bit-for-bit.
+	// 2. Playback inside a fresh gameloop.Loop under nsgotest matches bit-for-bit.
 	loopPlayer := replay.NewPlayer(decodedFile)
 	loopSim := newMiniLevel(loopPlayer.Seed(), loopPlayer)
 	var stop func()
 	loopSteps := 0
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: decodedFile.Rate,
 			Update: func(dt time.Duration) {
 				loopSim.Update(dt)
@@ -831,7 +831,7 @@ func TestLiveMiniLevelMatchesPlaybackBitForBit(t *testing.T) {
 		app.Advance(frameStep)
 	}
 	if got := loopSim.State(); got != liveEnd {
-		t.Fatalf("game.Loop playback end state mismatch:\n got: %+v\nwant: %+v", got, liveEnd)
+		t.Fatalf("gameloop.Loop playback end state mismatch:\n got: %+v\nwant: %+v", got, liveEnd)
 	}
 
 	// 3. replay.Run and replay.AssertEndState reproduce the exact end state.

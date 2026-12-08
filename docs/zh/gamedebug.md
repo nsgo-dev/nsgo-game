@@ -16,7 +16,7 @@ import "github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 
 ## 接入调试浮层与帧耗时图
 
-通过 `gamedebug.New` 创建 `*Overlay`，用 `WrapLoop` 包装 `game.Loop`，并把 `overlay.View(cx)` 叠放在游戏画布上方：
+通过 `gamedebug.New` 创建 `*Overlay`，用 `WrapLoop` 包装 `gameloop.Loop`，并把 `overlay.View(cx)` 叠放在游戏画布上方：
 
 ```go
 overlay := gamedebug.New(gamedebug.Options{
@@ -93,7 +93,7 @@ set god_mode !god_mode
 
 ## 启动计时
 
-在开发构建中，`game.Loop` 会记录首次更新和首次绘制回调完成的时间，`assets.Group` 会记录首个完成加载的资源组耗时。当玩家输入首次可以影响游戏状态时，调用 `gamedebug.MarkPlayable()`。每个里程碑在每个进程中只记录一次：
+在开发构建中，`gameloop.Loop` 会记录首次更新和首次绘制回调完成的时间，`assets.Group` 会记录首个完成加载的资源组耗时。当玩家输入首次可以影响游戏状态时，调用 `gamedebug.MarkPlayable()`。每个里程碑在每个进程中只记录一次：
 
 - 在原生平台上，各里程碑从 Go 包初始化开始计时。
 - 在 Web 端，当浏览器提供 `performance.timeOrigin` 与 `performance.now()` 时，各里程碑从页面导航起点开始计时，从而包含 `.wasm` 下载与编译耗时；`GoInit` 记录 Go 包初始化的时刻，同时每个里程碑还会发出对应的浏览器 `nsgo:*` 性能标记（`nsgo:go-init`、`nsgo:first-update`、`nsgo:first-draw`、`nsgo:first-group`、`nsgo:playable`）。

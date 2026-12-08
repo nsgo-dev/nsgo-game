@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/particles"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -82,10 +82,10 @@ func TestDeterminismUnderLoop(t *testing.T) {
 	eDiff := newConfiguredEmitter(43)
 
 	var tick *core.Signal[int]
-	var loop *game.Loop
+	var loop *gameloop.Loop
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		tick = core.NewSignal(cx, 0)
-		loop = &game.Loop{
+		loop = &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				e1.Update(dt)

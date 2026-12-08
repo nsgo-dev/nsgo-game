@@ -1,6 +1,6 @@
 # tween
 
-`game/tween` 使用 NSGo 的 `core.Curve` 缓动曲线与具名缓动函数，在 `game.Loop` 固定步长上确定性地驱动数值、坐标、颜色、自定义类型、时间轴以及 `tilemap.Camera` 运镜补间。
+`game/tween` 使用 NSGo 的 `core.Curve` 缓动曲线与具名缓动函数，在 `gameloop.Loop` 固定步长上确定性地驱动数值、坐标、颜色、自定义类型、时间轴以及 `tilemap.Camera` 运镜补间。
 
 ```go
 import "github.com/nsgo-dev/game/pkg/tween"
@@ -24,7 +24,7 @@ bob := tween.Float32(0, -6, 600*time.Millisecond, core.EaseInOut, func(y float32
 
 group.Add(popup, bob)
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 group.Update(dt) // 完成的补间会自动移除
 ```
 
@@ -71,7 +71,7 @@ group.AddTimeline(seq.Build())
 group.SetSpeed(0.25) // 慢动作
 group.SetPaused(true)
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 group.Update(dt)
 ```
 
@@ -91,7 +91,7 @@ tl := tween.NewTimeline().
 
 tl.Play()
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 tl.Update(dt)
 ```
 

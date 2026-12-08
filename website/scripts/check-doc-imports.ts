@@ -12,10 +12,11 @@ import { RELEASE_TAG } from '../plugins/release.ts'
 const MODULE = 'github.com/nsgo-dev/game'
 
 // NON_PACKAGE_PATHS are prose mentions of github.com/nsgo-dev/game/... that are intentionally not Go packages of the root module:
+// - module root (github.com/nsgo-dev/game): module path referenced in `go get github.com/nsgo-dev/game@main` and prose; the fixed-step Loop lives in pkg/gameloop.
 // - packages/game: legacy pre-migration module path mentioned in docs/en/cli.md when explaining NSGo v0.3.4's built-in command.
 // - examples: parent directory prefix of the separate example Go modules mentioned in docs/en/templates.md.
 // - examples/fieldmedic: the separate Field Medic example module, named as a plugin's `module:` in docs/en/editor.md's game.yaml snippet.
-const NON_PACKAGE_PATHS = new Set<string>([`${MODULE}/packages/game`, `${MODULE}/examples`, `${MODULE}/examples/fieldmedic`])
+const NON_PACKAGE_PATHS = new Set<string>([MODULE, `${MODULE}/packages/game`, `${MODULE}/examples`, `${MODULE}/examples/fieldmedic`])
 
 // KNOWN_TAG_TYPOS holds broken import paths already baked into immutable historical release tags before this check existed.
 // v0.3.0:docs/en/vehicle3d.md wrote pkg/vehicle instead of pkg/vehicle3d (fixed on main; newer tags have zero exemptions).

@@ -3,7 +3,7 @@ package main
 import (
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
@@ -34,7 +34,7 @@ var (
 	rightHalf = core.Bounds{Origin: core.Point{X: virtualWidth / 2}, Size: core.Size{Width: virtualWidth / 2, Height: virtualHeight}}
 )
 
-// starCatcher ties a world to the screen: a game.Loop steps it with the player's input, a Canvas draws it with sprites, and native views show the score.
+// starCatcher ties a world to the screen: a gameloop.Loop steps it with the player's input, a Canvas draws it with sprites, and native views show the score.
 type starCatcher struct {
 	world   *world
 	actions *input.Actions
@@ -57,7 +57,7 @@ type starCatcher struct {
 	mixer   *sound.Mixer
 	effects map[event]*sound.Effect
 
-	loop *game.Loop
+	loop *gameloop.Loop
 	// store keeps records, the player's best score and games played.
 	store   *save.Store
 	records records
@@ -134,9 +134,9 @@ func newStarCatcher(cx *core.Scope, seed uint64) *starCatcher {
 		cx.OnKey(key, s.togglePause)
 	}
 
-	s.loop = &game.Loop{
+	s.loop = &gameloop.Loop{
 		Rate:         60,
-		PauseOnLeave: game.LeaveInactive,
+		PauseOnLeave: gameloop.LeaveInactive,
 		OnLeave: func(bool) {
 			if s.phase.GetUntracked() == phasePlaying {
 				s.setPhase(phasePaused)

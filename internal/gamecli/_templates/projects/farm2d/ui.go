@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -66,7 +66,7 @@ type app struct {
 	touch    *input.TouchControls
 	viewport screen.Viewport
 	env      *core.Env
-	loop     *game.Loop
+	loop     *gameloop.Loop
 	// size is the stage's size in the window.
 	size core.Size
 	// prev is the direction read last step; tap is a tile tapped on the stage waiting for the next step.
@@ -139,7 +139,7 @@ func newApp(cx *core.Scope, g *Game) *app {
 	a.actions.WatchKeys(cx)
 	a.actions.WatchGamepads(cx)
 	a.actions.WatchLifecycle(cx)
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60, Update: a.update, Draw: a.draw,
 		FrameTime: func(dt time.Duration) {
 			if !a.paused.GetUntracked() && !a.firstLaunchOpen.GetUntracked() && !a.settingsOpen.GetUntracked() {

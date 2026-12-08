@@ -1,6 +1,6 @@
 # flow
 
-`game/flow` 提供完全由 `game.Loop` 固定步长 `dt` 驱动的玩法流程原语：游戏时钟计时器 `Timers`、泛型有限状态机 `Machine[S]`、层次状态机 `HSM[S]`、可组合步进序列（`Seq`、`Parallel`、`Race`）以及零全局状态的类型化事件总线 `Bus`。
+`game/flow` 提供完全由 `gameloop.Loop` 固定步长 `dt` 驱动的玩法流程原语：游戏时钟计时器 `Timers`、泛型有限状态机 `Machine[S]`、层次状态机 `HSM[S]`、可组合步进序列（`Seq`、`Parallel`、`Race`）以及零全局状态的类型化事件总线 `Bus`。
 
 ```go
 import "github.com/nsgo-dev/game/pkg/flow"
@@ -35,7 +35,7 @@ timers.UpdateReal(dt)
 ```
 
 - **`ClockGame`（默认）**：`After` 与 `Every`（或传入 `ClockGame` 的 `AfterOn`/`EveryOn`）仅由 `timers.Update(dt)` 推进，受 `timers.Paused`（`timers.SetPaused(true)`）与 `Loop.TimeScale` 控制。
-- **`ClockReal`**：`AfterOn(flow.ClockReal, ...)` 与 `EveryOn(flow.ClockReal, ...)` 仅由 `timers.UpdateReal(dt)` 推进（通常从 `game.Loop.RealUpdate` 调用），不受 `timers.Paused` 与 `Loop.TimeScale` 影响。
+- **`ClockReal`**：`AfterOn(flow.ClockReal, ...)` 与 `EveryOn(flow.ClockReal, ...)` 仅由 `timers.UpdateReal(dt)` 推进（通常从 `gameloop.Loop.RealUpdate` 调用），不受 `timers.Paused` 与 `Loop.TimeScale` 影响。
 - 通过 `invuln.Remaining()`、`invuln.Active()` 与 `hitStop.Clock()` 查询状态，通过 `spawner.Cancel()` 取消单个计时器，或用 `timers.Clear()` 取消两个时钟上的全部计时器。
 
 ## 有限状态机（`Machine[S]`）

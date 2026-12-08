@@ -1,6 +1,6 @@
 // Command caverun is the playable 2D side-scrolling platformer sample for
 // github.com/nsgo-dev/game. It demonstrates the full 2D SDK stack — fixed-step
-// game.Loop, screen.Viewport, sprite.Atlas/Batch/Animation, tilemap.LoadTiled
+// gameloop.Loop, screen.Viewport, sprite.Atlas/Batch/Animation, tilemap.LoadTiled
 // and Camera, physics.MoveAndSlide, particles.Emitter, bitmap text.Font,
 // scene.Manager transitions, input.Actions, and sound.Mixer — layered beneath
 // native NSGo HUD and menu views.

@@ -36,7 +36,7 @@ rec := replay.NewRecorder(
 )
 
 // Pass rec to your simulation instead of actions directly:
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		sim.Step(rec, dt) // calls rec.Step() once at the start

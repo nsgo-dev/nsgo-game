@@ -2,7 +2,7 @@
 
 `Actions` can report controller lifecycle changes through `OnControllerLost` and `OnControllerRestored`. The callbacks receive the stable controller ID and run when the next gamepad snapshot is applied. These callbacks report raw connection changes for every controller seen by `Actions`.
 
-`game/input` turns touch regions, mouse buttons, relative mouse motion under a pointer lock, keyboard keys and game controllers into named actions and axes, sampled once per `game.Loop` step and persisted across launches in `core.Storage`.
+`game/input` turns touch regions, mouse buttons, relative mouse motion under a pointer lock, keyboard keys and game controllers into named actions and axes, sampled once per `gameloop.Loop` step and persisted across launches in `core.Storage`.
 
 `GestureRecognizer` recognizes taps, double taps, long presses, directional swipes, two-finger pinches and two-finger panning from touches and can trigger actions bound to them (see [Touch gestures](#touch-gestures)), and `tilemap.Camera.ApplyPinchPan` drives a camera with the recognizer's two-finger state.
 
@@ -10,7 +10,7 @@
 import "github.com/nsgo-dev/game/pkg/input"
 ```
 
-All `Actions` methods run on the engine's goroutine, alongside `core.View` callbacks and `game.Loop.Update`.
+All `Actions` methods run on the engine's goroutine, alongside `core.View` callbacks and `gameloop.Loop.Update`.
 
 ## Defining actions and axes
 
@@ -384,17 +384,17 @@ players.SetDisconnectPolicy(input.DisconnectPolicy{
 })
 ```
 
-- **Clean release and pause**: When a player's previously connected controller disappears from the snapshot, `Players` releases that player's held buttons and stick axes immediately on the step, remembers the lost controller ID, emits `OnDisconnect` (`DisconnectEvent`), and calls `OnPause(true)` when `PauseOnDisconnect` is set (and fallback is not active). While `WatchGamepads` has a live scope and any player is awaiting reconnect, `Players` polls controllers on display frames even while `game.Loop` is paused, so reconnecting or pressing a button on another pad resumes the loop automatically. Call `PollGamepads()` directly if you drive polling outside `game.Loop`.
+- **Clean release and pause**: When a player's previously connected controller disappears from the snapshot, `Players` releases that player's held buttons and stick axes immediately on the step, remembers the lost controller ID, emits `OnDisconnect` (`DisconnectEvent`), and calls `OnPause(true)` when `PauseOnDisconnect` is set (and fallback is not active). While `WatchGamepads` has a live scope and any player is awaiting reconnect, `Players` polls controllers on display frames even while `gameloop.Loop` is paused, so reconnecting or pressing a button on another pad resumes the loop automatically. Call `PollGamepads()` directly if you drive polling outside `gameloop.Loop`.
 - **Reconnect and press-to-reassign**: Reconnecting the same controller automatically reclaims the player's slot and emits `OnReconnect` (`Reassigned: false`). When `AllowReassignOnPress` is enabled, newly pressing any button on an unassigned connected controller assigns it to the lowest-index disconnected player slot and emits `OnReconnect` (`Reassigned: true`). Once every disconnected required player has recovered (or been manually reassigned/unassigned), `Players` calls `OnPause(false)`.
 - **Single-player keyboard/touch fallback**: Set `FallbackToKeyboardTouch: true` so a controller disconnect continues without pausing (`DisconnectEvent.FallbackActive == true`, `ShouldPause == false`). `Players` temporarily enables keyboard and pointer/touch routing on that player (preserving any pre-existing keyboard or pointer assignments) and switches back cleanly when the original controller reconnects or another controller claims the slot.
 - **State queries**: Inspect `p.GamepadDisconnected()`, `p.FallbackActive()`, `players.DisconnectedPlayers()`, and `players.PausedByDisconnect()` to drive HUD prompts or pause overlays.
 
 ## Sampling once per fixed step
 
-Call `actions.Step()` once at the start of `game.Loop.Update`, then query `Pressed`, `JustPressed`, `JustReleased`, and `Axis` for that step's snapshot:
+Call `actions.Step()` once at the start of `gameloop.Loop.Update`, then query `Pressed`, `JustPressed`, `JustReleased`, and `Axis` for that step's snapshot:
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		actions.Step()
@@ -430,7 +430,7 @@ g.BindGesture("zoom_out", input.GesturePinchIn)
 g.BindGesture("pan", input.GesturePan)
 g.Attach(&view)
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		g.Update(dt) // before Actions.Step, so a gesture-bound action presses on this step
@@ -491,7 +491,7 @@ loop.OnPause = actions.SetPaused
 
 ### Waking an idle `OnDemand` loop
 
-When driving a menu-heavy, turn-based or narrative game with an idle [`game.Loop`](loop.md#on-demand-drawing-and-idling-ondemand-idle-markdirty) (`OnDemand: true` and `Idle`), set `actions.Wake = loop.MarkDirty` so touches, mouse presses, keys, connected game controller changes and injected triggers wake the loop for a `Step` and redraw without waking on idle pointer hovers or stick jitter inside the dead zone. `TouchControls` and `GestureRecognizer` wake through a bound `Actions` automatically, or through `TouchControls.OnWake` and `GestureRecognizer.Wake` when used standalone.
+When driving a menu-heavy, turn-based or narrative game with an idle [`gameloop.Loop`](loop.md#on-demand-drawing-and-idling-ondemand-idle-markdirty) (`OnDemand: true` and `Idle`), set `actions.Wake = loop.MarkDirty` so touches, mouse presses, keys, connected game controller changes and injected triggers wake the loop for a `Step` and redraw without waking on idle pointer hovers or stick jitter inside the dead zone. `TouchControls` and `GestureRecognizer` wake through a bound `Actions` automatically, or through `TouchControls.OnWake` and `GestureRecognizer.Wake` when used standalone.
 
 ## Mouselook through pointer lock
 

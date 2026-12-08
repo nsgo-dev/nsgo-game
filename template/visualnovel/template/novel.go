@@ -10,9 +10,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/dialogue"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -134,7 +134,7 @@ type run struct {
 // novel is the game: the title screen, the story with its menus, and the endings.
 type novel struct {
 	cx      *core.Scope
-	loop    *game.Loop
+	loop    *gameloop.Loop
 	story   *story
 	actions *input.Actions
 	saves   *save.Store
@@ -282,7 +282,7 @@ func newNovel(cx *core.Scope) *novel {
 	n.actions.WatchGamepads(cx)
 	n.actions.WatchLifecycle(cx)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:     60,
 		OnDemand: true,
 		// The lines read since the last choice reach the settings only when they are saved: save them when the app leaves the front, where a phone may stop it without warning, and when it quits.

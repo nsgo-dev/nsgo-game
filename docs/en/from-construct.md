@@ -13,8 +13,8 @@ The biggest change is that there are no event sheets. In Construct you add condi
 | Object type, instances | A component type registered for scene files and a prefab; data in an `entities.World` | [Editor & Scene Format](editor.md#component-types), [Entities](entities.md) |
 | Instance variables | A scene object's `properties` and its component fields | [Editor & Scene Format](editor.md) |
 | Families | Systems that query every entity with the components they share | [Entities](entities.md) |
-| Event sheet, conditions and actions | Go systems on `game.Loop`; a scene's `connections` from an object's event to a handler | [Loop](loop.md), [Editor & Scene Format](editor.md#connections-490) |
-| Every tick | `game.Loop.Update(dt)` with a fixed `dt` | [Loop](loop.md) |
+| Event sheet, conditions and actions | Go systems on `gameloop.Loop`; a scene's `connections` from an object's event to a handler | [Loop](loop.md), [Editor & Scene Format](editor.md#connections-490) |
+| Every tick | `gameloop.Loop.Update(dt)` with a fixed `dt` | [Loop](loop.md) |
 | Global variables | Plain Go values made once in the root component and passed to the scenes that need them | [Coming from Godot](from-godot.md#scenes) |
 | Functions, custom actions | Go functions and methods | — |
 | Keyboard, Mouse, Touch and Gamepad objects | `input.Actions` with named actions and axes | [input](input.md) |

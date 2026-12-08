@@ -111,7 +111,7 @@ Pass a `*Transition` to `mgr.Switch(next, tr)`:
 
 Set `tr.Curve` to any `core.Curve` easing function. While a transition runs (`mgr.Transitioning()`), the incoming scene enters immediately while the outgoing scene stays alive to render until completion, then exits and disposes its child scope.
 
-Drive the manager from your `game.Loop` and `core.Canvas`:
+Drive the manager from your `gameloop.Loop` and `core.Canvas`:
 
 ```go
 // In Loop.Update:

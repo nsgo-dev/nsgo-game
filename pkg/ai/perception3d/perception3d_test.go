@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/ai"
 	"github.com/nsgo-dev/game/pkg/ai/perception3d"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -161,7 +161,7 @@ func TestLoopDeterminism(t *testing.T) {
 		sys.Add(g)
 		target := perception3d.Target{ID: 9, Team: teamGuards, Pos: math3d.Vec3{X: -15, Y: 1.5, Z: -20}, Vel: math3d.Vec3{X: 6}}
 		frame := 0
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				frame++

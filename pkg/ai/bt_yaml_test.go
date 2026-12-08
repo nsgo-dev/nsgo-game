@@ -11,9 +11,9 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/internal/formattest"
 	"github.com/nsgo-dev/game/pkg/ai"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/random"
@@ -823,7 +823,7 @@ root:
 }
 
 func TestBehaviorTreeYAMLMatchesGoPatrolChaseAttack(t *testing.T) {
-	// Run the exact same patrol/chase/attack scenario across 12 fixed 50ms game.Loop steps:
+	// Run the exact same patrol/chase/attack scenario across 12 fixed 50ms gameloop.Loop steps:
 	//   1) Built from testdata/bt/guard.bt.yaml + patrol.bt.yaml
 	//   2) Built directly in Go with ai.Selector / ai.BlackboardCondition / ai.Cooldown / ai.Sequence / ai.Wait
 	// Both must produce the exact same leaf & reset sequence!
@@ -834,7 +834,7 @@ func TestBehaviorTreeYAMLMatchesGoPatrolChaseAttack(t *testing.T) {
 		tree := build(bb, &log)
 
 		step := 0
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 20, // 50ms per tick
 			Update: func(dt time.Duration) {
 				step++

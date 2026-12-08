@@ -67,14 +67,14 @@ func TestIconIsUpToDate(t *testing.T) {
 
 ## 失去焦点时暂停
 
-应用在后台时，`game.Loop` 本来就不运行更新；但应用只是处于非活动状态时，循环会继续前进：来电响铃时、打开应用切换器时，或者桌面上另一个窗口拿到焦点时。离开一下的玩家回来时应该看到暂停菜单，而不是发现星星在他离开时已经落下。在循环上设置 `PauseOnLeave: game.LeaveInactive` 与 `OnLeave`，并在输入上调用 `WatchLifecycle`，每次离开前台时释放仍按着的输入：
+应用在后台时，`gameloop.Loop` 本来就不运行更新；但应用只是处于非活动状态时，循环会继续前进：来电响铃时、打开应用切换器时，或者桌面上另一个窗口拿到焦点时。离开一下的玩家回来时应该看到暂停菜单，而不是发现星星在他离开时已经落下。在循环上设置 `PauseOnLeave: gameloop.LeaveInactive` 与 `OnLeave`，并在输入上调用 `WatchLifecycle`，每次离开前台时释放仍按着的输入：
 
 ```go
 s.actions.WatchLifecycle(cx)
 
-s.loop = &game.Loop{
+s.loop = &gameloop.Loop{
 	Rate:         60,
-	PauseOnLeave: game.LeaveInactive,
+	PauseOnLeave: gameloop.LeaveInactive,
 	OnLeave: func(bool) {
 		if s.phase.GetUntracked() == phasePlaying {
 			s.setPhase(phasePaused)

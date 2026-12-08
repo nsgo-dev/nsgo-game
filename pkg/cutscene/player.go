@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sound"
@@ -53,8 +53,8 @@ type Result struct {
 
 // Options are what a Player pauses while a video cutscene plays and how cutscenes are skipped.
 type Options struct {
-	// Loop is the game's loop, paused while a video cutscene plays (game.Loop.SetPaused) and set back as it was when it ends; nil for none. Draw goes on running under the video, as for any paused loop. Timeline cutscenes leave the loop running so the game steps them with Player.Step on fixed updates.
-	Loop *game.Loop
+	// Loop is the game's loop, paused while a video cutscene plays (gameloop.Loop.SetPaused) and set back as it was when it ends; nil for none. Draw goes on running under the video, as for any paused loop. Timeline cutscenes leave the loop running so the game steps them with Player.Step on fixed updates.
+	Loop *gameloop.Loop
 	// Mixer is the game's mixer, suspended while a video cutscene plays (sound.Mixer.Suspend) and resumed when it ends. Its master volume, times the cutscene's group's, sets how loud the video plays. For timeline cutscenes, Mixer is used as the default TimelineTarget.Mixer when the target leaves it nil. Nil leaves the game's sound alone and plays video at full volume.
 	Mixer *sound.Mixer
 	// SkipKeys are the keys that skip a skippable cutscene, as core.Scope.OnKey names them; nil for "enter" and "space", and an empty slice for none. A press on the cutscene view and back (Escape, the back button or gesture, the browser's back) skip it too.
@@ -135,7 +135,7 @@ func (p *Player) Play(c Cutscene, done func(Result)) error {
 	return err
 }
 
-// PlayTimeline starts a timeline cutscene c against target, wiring skip keys, press-to-skip, back handling, CanSkip and Dialogue through p. Call Step(dt) on game.Loop's fixed Update to advance it; the game's loop and mixer keep running so the scene draws and plays cutscene audio.
+// PlayTimeline starts a timeline cutscene c against target, wiring skip keys, press-to-skip, back handling, CanSkip and Dialogue through p. Call Step(dt) on gameloop.Loop's fixed Update to advance it; the game's loop and mixer keep running so the scene draws and plays cutscene audio.
 //
 // A cutscene playing already stops first, its done callback told Stopped. Returns ErrReplaced if that done callback started another cutscene.
 func (p *Player) PlayTimeline(c Cutscene, target TimelineTarget, done func(Result)) (*TimelinePlayer, error) {
@@ -238,7 +238,7 @@ func (p *Player) playTimeline(c Cutscene, target TimelineTarget, done func(Resul
 	return pb, nil
 }
 
-// Step advances an active timeline cutscene by dt on game.Loop's fixed Update step. Does nothing when no timeline cutscene is playing.
+// Step advances an active timeline cutscene by dt on gameloop.Loop's fixed Update step. Does nothing when no timeline cutscene is playing.
 func (p *Player) Step(dt time.Duration) {
 	pb := p.cur.GetUntracked()
 	if pb == nil || pb.tl == nil {

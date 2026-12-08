@@ -12,9 +12,9 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/editor"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	gamemcp "github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -40,7 +40,7 @@ type fixtureRemoteGame struct {
 	scene       *scene.Scene
 	altScene    *scene.Scene
 	world       *entities.World
-	loop        *game.Loop
+	loop        *gameloop.Loop
 	console     *gamedebug.Console
 	bridge      *gamemcp.Bridge
 	knight      entities.Entity
@@ -157,7 +157,7 @@ layers:
 		return fmt.Sprintf("healed +%d (total %d)", n, g.healed), nil
 	})
 
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			g.updateCount++

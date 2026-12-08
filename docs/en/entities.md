@@ -66,7 +66,7 @@ entities.Each2[Position, Velocity](world, func(e entities.Entity, p *Position, v
 
 ## Systems and update order
 
-`Scheduler` runs named systems in a deterministic topological order on each `game.Loop` fixed step.
+`Scheduler` runs named systems in a deterministic topological order on each `gameloop.Loop` fixed step.
 
 - `AddSystem(name, fn, opts...)` registers a system with optional `Before(other)`, `After(other)`, `RunIf(cond)`, `FlushAfter()` and `Mode(m)` options. Targets may be registered in any order.
 - `HasSystem(name)` reports whether a system with `name` is already registered on the scheduler.
@@ -86,7 +86,7 @@ _ = sched.AddSystem("shake", stepShake, entities.Mode(entities.ProcessAlways), e
 _ = sched.AddSystem("pause_ui", stepPauseUI, entities.Mode(entities.ProcessWhenPaused), entities.After("shake"))
 _ = sched.AddSystem("render", syncSprites, entities.After("physics"))
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		_ = sched.Step(world, dt)

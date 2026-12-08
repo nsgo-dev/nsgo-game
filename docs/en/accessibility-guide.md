@@ -49,7 +49,7 @@ shake := postfx.NewShake(cx, postfx.ShakeConfig{
 	ReduceMotion: assist.ReduceMotion,
 })
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 sim.Step(assist.ScaleDT(dt))
 captions.Update(dt)
 
@@ -113,7 +113,7 @@ Covers GAG Cognitive (Basic & Intermediate) and XAG 112 (Reading/Timing), 113–
 | Guideline (GAG / XAG) | Level | Engine support & SettingsMenu row | Gaps & game's responsibility |
 | --- | --- | --- | --- |
 | **Save and remember all settings** (GAG / XAG 117) | Basic | [`save.DefaultSettingsStore`](save.md#player-settings-settingsstore--accessibilitysettings) persists audio, video, bindings, language, and accessibility settings outside save slots with atomic backup recovery; every template ships `gameui.FirstLaunchSettings` (before any sound) and `gameui.SettingsMenu` with the Accessibility tab. | **Game's responsibility**: keep custom game settings in the same store and ensure newly added audio cues and visual effects respect `a11y.Assist`. |
-| **Pause at any time & undo mistakes** (GAG / XAG 115) | Basic | [`game.Loop.SetPaused`](loop.md#pausing-and-syncing-subsystems) (`Loop.OnPause = mixer.SetPaused`), automatic pause on `core.LifecycleBackground`, and [`undo.History`](undo.md) (`Undo`/`Redo`/`Seek`, saved via `undo.EncodeLog`) for puzzle and turn-based games. | **Game's responsibility**: allow pausing during gameplay and cutscenes; avoid unpausable real-time prompts in single-player modes. |
+| **Pause at any time & undo mistakes** (GAG / XAG 115) | Basic | [`gameloop.Loop.SetPaused`](loop.md#pausing-and-syncing-subsystems) (`Loop.OnPause = mixer.SetPaused`), automatic pause on `core.LifecycleBackground`, and [`undo.History`](undo.md) (`Undo`/`Redo`/`Seek`, saved via `undo.EncodeLog`) for puzzle and turn-based games. | **Game's responsibility**: allow pausing during gameplay and cutscenes; avoid unpausable real-time prompts in single-player modes. |
 | **Self-paced text, backlog & skippable cutscenes** (GAG / XAG 112) | Basic / Interm. | [`vn.Presenter`](vn.md#presenter) (`CharsPerSecond` with negative values for instant reveal, `Advance`, `SetAuto`, `SetSkip`, `Backlog` and `ReplayVoice`); [`cutscene.Cutscene`](cutscene.md#skipping) (`skippable: true`, `skipAfter`). | **Game's responsibility**: require manual confirmation to advance dialogue by default instead of auto-dismissing story text on a short timer. |
 | **Adjustable speed & invincibility assists** (GAG / XAG 115) | Basic / Interm. | `Assist.GameSpeed()` / `ScaleDT` (`SettingsMenu` **Accessibility → Game Speed**) and `Assist.Invincibility()` (**Accessibility → Invincibility**). | **Game's responsibility**: provide selectable difficulty levels (such as Story / Relaxed / Standard), skip-encounter options, and generous checkpoints. |
 | **Clear objectives, reminders & device-accurate prompts** (GAG / XAG 113, 114) | Basic / Interm. | [`quest.Log`](quest.md#running-quests) tracks active quests and objectives for a HUD/journal; `input.PromptTable` + `DeviceTracker` display prompts matching the player's current device; [`l10n.Catalog`](l10n.md) localizes all text. | **Game's responsibility**: surface the current objective on demand, allow replaying tutorials, keep UI copy concise and jargon-free, and allow disabling optional timers. |

@@ -16,7 +16,7 @@ import "github.com/nsgo-dev/game/pkg/physics3d"
 
 - **全平台开箱即用**：macOS、Windows、Linux、iOS、Android 和 WebAssembly 都可以用普通的 `go build` / `go tool nsgo check` 直接编译，不需要 C/C++ 工具链、各平台静态库或 Wasm/FFI 胶水代码。
 - **零 FFI 开销**：重叠查询、射线检测、刚体步进和角色移动直接在 Go 值上运行，没有 cgo 调用边界成本。
-- **按位一致的确定性**：配合 `game.Loop` 的固定步长推进 `World`，宽相、窄相、冲量求解和位置修正都按固定的刚体与接触顺序执行，不依赖 map 遍历顺序或墙钟时间，相同的初始状态在多次运行中产生完全一致的轨迹。
+- **按位一致的确定性**：配合 `gameloop.Loop` 的固定步长推进 `World`，宽相、窄相、冲量求解和位置修正都按固定的刚体与接触顺序执行，不依赖 map 遍历顺序或墙钟时间，相同的初始状态在多次运行中产生完全一致的轨迹。
 
 包的能力范围保持克制和清晰：盒体（轴对齐或带朝向的 Box）、球体（Sphere）、胶囊体（Capsule）、凸包（ConvexHull）、圆柱体（Cylinder）以及由多个子碰撞体组装而成的复合形状（CompoundShape），可以与物体和角色控制器碰撞的静态三角网格（`TriMeshCollider`，用 `World.AddTriMesh` 加入）、高度场（`HeightfieldCollider`，用 `World.AddHeightfield` 加入）与体素网格（`VoxelCollider`，用 `World.AddVoxelCollider` 加入），精确的重叠、射线与体素扫掠查询，带线性与角动力学的刚体、关节、布娃娃，以及胶囊角色控制器。单一基本形状的刚体使用标量（各向同性）惯量，而复合刚体会按平行轴定理从所有实体子形状计算合并的 `CenterOfMass` 与 3×3 对称 `InvInertiaTensor`（`SymMat3`）。盒体、球体与胶囊体之间每对碰撞体的接触只用一个代表点；涉及凸包或圆柱体的一对碰撞体最多得到四个分布在接触区域上的点。
 
@@ -122,7 +122,7 @@ crate := world.AddBody(physics3d.NewDynamicBody(
 	1.0,
 ))
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		world.Step(dt)
 		_ = crate.Pos
@@ -286,7 +286,7 @@ world.AddBody(water)
 ```go
 cc := physics3d.NewCharacterController(physics3d.Vec3{Y: 0}, 0.3, 1.8)
 cc.PlatformOnLeave = physics3d.PlatformLeaveAddUpwardVelocity
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		res := cc.Move(world, physics3d.Vec3{X: 3.5}, dt)
 		_, _, _ = res.Pos, res.GroundBody, res.Crushed
@@ -336,7 +336,7 @@ sw.AddCloth(physics3d.ClothConfig{
 	PinTopRight: true,
 })
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 world.Step(dt)
 sw.Step(dt)
 ```

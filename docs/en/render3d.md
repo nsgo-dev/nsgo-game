@@ -81,13 +81,13 @@ camBuf, err := render3d.NewCameraBuffer(cx, dev)
 layouts := []*gpu.BindGroupLayout{render3d.CameraGroup: camBuf.Layout()}
 pipe, err := dev.CreatePipeline(cx, gpu.PipelineDesc{Layouts: layouts /* shaders, vertex buffers, depth */})
 
-// Each frame, in game.Loop.Draw:
+// Each frame, in gameloop.Loop.Draw:
 camBuf.WriteCamera(&drawn)
 pass.SetPipeline(pipe)
 pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
 ```
 
-The reference tests render the same scene headless through `gpu.NewSoftwareRenderer` with a perspective and an orthographic camera orbiting on `game.Loop`, and compare each frame with `render3d/testdata/golden/camera_perspective.png` and `camera_orthographic.png`; `UPDATE_GOLDEN=1` rewrites them.
+The reference tests render the same scene headless through `gpu.NewSoftwareRenderer` with a perspective and an orthographic camera orbiting on `gameloop.Loop`, and compare each frame with `render3d/testdata/golden/camera_perspective.png` and `camera_orthographic.png`; `UPDATE_GOLDEN=1` rewrites them.
 
 ## Directional, point and spot lights in PBR shading (`LightRig`, `GPULightBuffer`)
 

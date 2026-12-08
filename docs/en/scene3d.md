@@ -74,7 +74,7 @@ cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 3, Z: 8}, math3d.DegToR
 tp := scene3d.NewThirdPersonController()
 tp.ObstructionCheck = scene3d.SceneObstructionCheck(sc, scene3d.LayerDefault, hero)
 
-// In game.Loop.Update:
+// In gameloop.Loop.Update:
 tp.Update(cam, heroPos, heroForward, dt)
 ```
 
@@ -90,11 +90,11 @@ A camera's `Projection` is either perspective (`FOVY`, in radians) or orthograph
 
 `ProjMatrix`, `ViewProj` and `Frustum` follow both `Jitter` and `Region`, so culling removes only what lies outside the rendered frame, and `ScreenRay` and `WorldToScreen` stay consistent with the rendered pixels (of the region image when `Region` is set). `FullProjMatrix` and `FullViewProj` ignore both `Region` and `Jitter`, and every decision that depends on the whole frame uses them: `render3d.Queue.BuildWithLODViewProj`, which `scenemodel.Renderer` calls with `FullViewProj`, picks LOD levels by coverage of the full frame, and `render3d.FitCascadesFromCamera` fits shadow cascades to `FullProjMatrix`, so neither a region crop nor per-sample AA jitter shifts LOD levels or shadow maps. Screen-space post effects (SSAO, SSR, bloom, depth of field, motion blur) read neighboring pixels that may lie outside the region, so near its edges they can differ from the full frame.
 
-Step the camera in `game.Loop.Update` and draw it interpolated in `Draw`: keep the camera from the previous update and draw `prev.Lerp(cam, alpha)`. `Lerp` blends `Pos` linearly, `Rot` by shortest-path slerp and the projection's fields linearly between the values `Matrix` uses, so a field left at zero blends from its default rather than from zero, and `Region` blends with the zero value standing for the full frame; projections of different kinds do not blend, so the first holds until `t` reaches 1.
+Step the camera in `gameloop.Loop.Update` and draw it interpolated in `Draw`: keep the camera from the previous update and draw `prev.Lerp(cam, alpha)`. `Lerp` blends `Pos` linearly, `Rot` by shortest-path slerp and the projection's fields linearly between the values `Matrix` uses, so a field left at zero blends from its default rather than from zero, and `Region` blends with the zero value standing for the full frame; projections of different kinds do not blend, so the first holds until `t` reaches 1.
 
 ```go
 prev := *cam
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		prev = *cam
 		orbit.Update(cam, dt)

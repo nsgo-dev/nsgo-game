@@ -11,8 +11,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -110,7 +110,7 @@ func TestGroupAddSceneProgressAndBuild(t *testing.T) {
 	)
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		l := &game.Loop{Update: func(time.Duration) { loopTicks++ }}
+		l := &gameloop.Loop{Update: func(time.Duration) { loopTicks++ }}
 		l.Run(cx)
 
 		mgr = assets.NewManager(cx, assets.WithReadAsset(func(ctx context.Context, uri string) ([]byte, error) {

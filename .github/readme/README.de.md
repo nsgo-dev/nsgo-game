@@ -49,7 +49,7 @@ Dein Spiel zeichnet in eine einzige NSGo-View (`Canvas`, Pixelpuffer, Shader ode
 
 - **Reines Go, sechs Build-Ziele**: Eine Go-Codebasis für **macOS, iOS, Windows, Linux, Android und Web** – ohne handgeschriebenes C oder `cgo` ([Plattformunterstützung](../../docs/en/platforms.md)).
 - **Gezeichnetes Spiel, native UI**: Rendere deine Spielwelt mit 60 fps oder der Bildwiederholrate des Displays in einer einzigen View, während Punktestand, Menüs und Dialoge native NSGo-Views bleiben.
-- **2D und 3D auf einer gemeinsamen Grundlage**: Der Fixed-Step-`game.Loop`, Eingabeaktionen, Sound-Mixer, Assets, Spielstände und Szenenübergänge sind für 2D und 3D dieselben – beides lässt sich in einem Spiel frei kombinieren.
+- **2D und 3D auf einer gemeinsamen Grundlage**: Der Fixed-Step-`gameloop.Loop`, Eingabeaktionen, Sound-Mixer, Assets, Spielstände und Szenenübergänge sind für 2D und 3D dieselben – beides lässt sich in einem Spiel frei kombinieren.
 - **3D über Spiele hinaus**: 3D-Szenen in Textdateien mit Grundkörpern, glTF-Modellen und CSG-Körpern beschreiben, auf spulbaren Cutscene-Zeitleisten abspielen und auf der GPU oder headless ohne Fenster rendern – dieselben Pakete treiben Werkzeuge wie [Kiln](https://github.com/nsgo-dev/kiln-app) an ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Visueller 2D- und 3D-Szeneneditor**: `go tool game editor` startet einen Editor mit Live-Viewport, Szenenhierarchie, Inspektor, Transform-Gizmos, Asset-Browser und Go-Plugin-API ([Editor-Leitfaden](../../docs/en/editor.md)).
 - **Alles in YAML als Klartext**: Szenen, Prefabs, Materialien, Animationen, Datentabellen, Bullet-Patterns, Quests, Input-Maps und Projekteinstellungen sind versioniertes, per Schema validiertes YAML – übersichtlich im Git-Review und leicht zu bearbeiten, für Menschen wie für KI-Agenten ([Dateiformate](../../docs/en/formats.md)).
@@ -93,7 +93,7 @@ Importiere aus `github.com/nsgo-dev/game` nur, was du brauchst. Den vollständig
 
 | Bereich | Wichtige Pakete |
 | --- | --- |
-| **2D-Kern** | `game` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Fehler](../../docs/en/errors.md)) |
+| **2D-Kern** | `gameloop` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Fehler](../../docs/en/errors.md)) |
 | **Physik und Navigation** | `physics` ([2D-Starrkörper](../../docs/en/physics2d-rigid.md)), `physics3d`, `ai`, `ai/cover3d`, `ai/perception3d`, `pathfind`, `pathfind/navbake`, `pathfind3d`, `pathfind3d/navbake3d`, `vehicle3d` |
 | **3D und Rendering** | `math3d`, `scene3d`, `render3d`, `gltf`, `ktx2`, `scenemodel`, `anim3d`, `world3d`, `voxel` ([Blender-Leitfaden](../../docs/en/3d-models-blender.md)) |
 | **Animation und visuelle Effekte** | `tween`, `motion`, `animclip`, `skeletal`, `particles`, `pixelfx`, `lights2d`, `postfx`, `cutscene`, `quality`, `sessionstats` |
@@ -155,7 +155,7 @@ Probiere die Beispiele direkt im Browser im [Playground](https://nsgo.games/play
 
 ```text
 game/
-├─ go.mod / go.work     Go-Modul github.com/nsgo-dev/game (Root-Paket game im Wurzelverzeichnis)
+├─ go.mod / go.work     Go-Modul github.com/nsgo-dev/game (keine Go-Dateien im Wurzelverzeichnis; Bibliotheken unter pkg/)
 ├─ cmd/                 an Nutzer ausgelieferte Binaries (game, nsgo-game, editor und die Dienst-Daemons)
 ├─ internal/            von mehreren Teilbäumen genutzte Hilfen, die CLI-Implementierung, repo-interne Bibliotheken, repo-weite Prüfungen und die sizeprobe-CI-Fixture
 ├─ pkg/                 Bibliothekspakete (github.com/nsgo-dev/game/pkg/<name>)

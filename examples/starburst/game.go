@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/online/leaderboard"
 	"github.com/nsgo-dev/game/pkg/postfx"
@@ -24,13 +24,13 @@ var arenaPostFX = sync.OnceValue(func() *postfx.Chain {
 })
 
 // GameController connects the deterministic Arena simulation to NSGo's reactive view tree,
-// fixed-step game.Loop, input.Actions, and on-screen input.TouchControls.
+// fixed-step gameloop.Loop, input.Actions, and on-screen input.TouchControls.
 type GameController struct {
 	Arena   *Arena
 	Actions *input.Actions
 	// Touch is the on-screen twin-stick and Nova overlay loaded from controls.touch.yaml.
 	Touch *input.TouchControls
-	Loop  *game.Loop
+	Loop  *gameloop.Loop
 	// Shake and Flash animate the postfx.Over chain over the arena canvas on the platform's frame clock.
 	Shake *postfx.Shake
 	Flash *postfx.Flash
@@ -157,7 +157,7 @@ func NewGameView(cx *core.Scope, seed uint64) (*GameController, core.Node) {
 
 	gc.bindKeys(cx)
 
-	gc.Loop = &game.Loop{
+	gc.Loop = &gameloop.Loop{
 		Rate: StepRate,
 		FrameTime: func(dt time.Duration) {
 			if !gc.Arena.Paused && !gc.Arena.GameOver {

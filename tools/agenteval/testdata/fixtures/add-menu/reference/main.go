@@ -4,8 +4,8 @@ import (
 	_ "embed"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -87,7 +87,7 @@ func Root(cx *core.Scope) core.Node {
 	world := entities.NewWorld()
 	world.Attach(cx)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: func(dt time.Duration) { mgr.Update(dt) },
 		Draw:   func(float64) {},

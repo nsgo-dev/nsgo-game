@@ -7,7 +7,7 @@ import (
 	"errors"
 	"image"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -84,12 +84,12 @@ type MovieSession struct{}
 var errMovieReleaseUnavailable = errors.New("gamedebug: movie capture is unavailable in release builds")
 
 // RecordMovie reports that movie capture is unavailable in release builds.
-func RecordMovie(*core.Scope, *game.Loop, MovieOptions) (func() error, error) {
+func RecordMovie(*core.Scope, *gameloop.Loop, MovieOptions) (func() error, error) {
 	return nil, errMovieReleaseUnavailable
 }
 
 // StartMovie reports that movie capture is unavailable in release builds.
-func StartMovie(*core.Scope, *game.Loop, MovieOptions) (*MovieSession, error) {
+func StartMovie(*core.Scope, *gameloop.Loop, MovieOptions) (*MovieSession, error) {
 	return nil, errMovieReleaseUnavailable
 }
 

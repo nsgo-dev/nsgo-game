@@ -87,7 +87,7 @@ dir := rooms.NewDirector(m, cam)
 dir.Smoothing = 10 // Camera.Follow smoothing between transitions; 0 locks on the player
 dir.Start(player.Pos)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 if !dir.Transitioning() {
 	player.Update(dt) // freeze the player while the camera moves, as most metroidvanias do
 }
@@ -96,7 +96,7 @@ if dir.Update(player.Pos, dt) {
 }
 cam.Update(dt) // screen shake still runs
 
-// Inside game.Loop.Draw:
+// Inside gameloop.Loop.Draw:
 d.Save()
 cam.Apply(d)
 drawWorld(d)

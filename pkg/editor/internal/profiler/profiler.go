@@ -745,7 +745,7 @@ func (s *State) Attach(client Client, inEditorPlay bool, label string) {
 		_ = prev.Close()
 	}
 
-	// Play-in-editor drives Poll on the UI goroutine inside game.Loop.Draw so local
+	// Play-in-editor drives Poll on the UI goroutine inside gameloop.Loop.Draw so local
 	// gamedebug.Overlay and gamedebug.GCMonitor are never accessed concurrently from a background goroutine.
 	if hasScope && !inEditorPlay {
 		s.StartPoller()

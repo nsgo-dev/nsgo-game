@@ -8,7 +8,7 @@ import (
 
 // Run plays rec from start to finish against the simulation returned by makeSim and returns its end state.
 //
-// makeSim receives rec.Seed and a *Player as its ActionSource, and returns the per-step update function and a function returning the current state. Run calls step rec.TotalSteps times with rec.StepDuration(), matching game.Loop's fixed dt; step is expected to call src.Step() once per update, just as a live game.Loop.Update does with *input.Actions.
+// makeSim receives rec.Seed and a *Player as its ActionSource, and returns the per-step update function and a function returning the current state. Run calls step rec.TotalSteps times with rec.StepDuration(), matching gameloop.Loop's fixed dt; step is expected to call src.Step() once per update, just as a live gameloop.Loop.Update does with *input.Actions.
 func Run[S any](t testing.TB, rec *Recording, makeSim func(seed uint64, src ActionSource) (step func(dt time.Duration), state func() S)) S {
 	t.Helper()
 	if rec == nil {

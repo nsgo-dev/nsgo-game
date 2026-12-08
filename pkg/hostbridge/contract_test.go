@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/hostbridge"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/core"
@@ -89,9 +89,9 @@ func listen(cx *core.Scope, log *eventLog, names ...string) {
 func TestHostPauseResumeRestoresGamePause(t *testing.T) {
 	host := core.NewHost()
 	log := &eventLog{}
-	var loop *game.Loop
+	var loop *gameloop.Loop
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		loop = &game.Loop{OnPause: log.paused}
+		loop = &gameloop.Loop{OnPause: log.paused}
 		hostbridge.Attach(cx, loop, nil)
 		listen(cx, log, hostbridge.EventPause, hostbridge.EventResume)
 		return core.View{}
@@ -198,7 +198,7 @@ func TestPostsArriveInOrder(t *testing.T) {
 			return []byte("level"), nil
 		}))
 		group = manager.Group("first").AddBytes("level", "asset:first.level")
-		bridge = hostbridge.Attach(cx, &game.Loop{}, sound.NewMixer(cx, "hostbridge.test"))
+		bridge = hostbridge.Attach(cx, &gameloop.Loop{}, sound.NewMixer(cx, "hostbridge.test"))
 		bridge.WatchGroup(group)
 		return core.View{}
 	}, nsgotest.Host(host))
@@ -239,12 +239,12 @@ func TestPostsArriveInOrder(t *testing.T) {
 func TestBridgeWithoutHostIsInert(t *testing.T) {
 	log := &eventLog{}
 	var (
-		loop   *game.Loop
+		loop   *gameloop.Loop
 		group  *assets.Group
 		bridge *hostbridge.Bridge
 	)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		loop = &game.Loop{OnPause: log.paused}
+		loop = &gameloop.Loop{OnPause: log.paused}
 		bridge = hostbridge.Attach(cx, loop, nil)
 		manager := assets.NewManager(cx, assets.WithReadAsset(func(context.Context, string) ([]byte, error) {
 			return []byte("level"), nil
@@ -285,14 +285,14 @@ func TestBridgeWithoutHostIsInert(t *testing.T) {
 func TestBridgeComposableHoldsAndEventObserver(t *testing.T) {
 	host := core.NewHost()
 	var (
-		loop   *game.Loop
+		loop   *gameloop.Loop
 		mixer  *sound.Mixer
 		bridge *hostbridge.Bridge
 		heard  []string
 		mu     sync.Mutex
 	)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		loop = &game.Loop{}
+		loop = &gameloop.Loop{}
 		mixer = sound.NewMixer(cx, "hostbridge.holds")
 		bridge = hostbridge.Attach(cx, loop, mixer)
 		return core.View{}
@@ -375,12 +375,12 @@ func TestBridgeHostInterleavingAndSelfUnsubscribe(t *testing.T) {
 	host := core.NewHost()
 	log := &eventLog{}
 	var (
-		loop   *game.Loop
+		loop   *gameloop.Loop
 		mixer  *sound.Mixer
 		bridge *hostbridge.Bridge
 	)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		loop = &game.Loop{}
+		loop = &gameloop.Loop{}
 		mixer = sound.NewMixer(cx, "hostbridge.interleave")
 		bridge = hostbridge.Attach(cx, loop, mixer)
 		listen(cx, log, hostbridge.EventPause, hostbridge.EventResume, hostbridge.EventMute, hostbridge.EventUnmute)

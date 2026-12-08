@@ -4,14 +4,14 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Controller binds WorldScene to NSGo's view tree and fixed-step game.Loop.
+// Controller binds WorldScene to NSGo's view tree and fixed-step gameloop.Loop.
 type Controller struct {
 	World  *WorldScene
-	Loop   *game.Loop
+	Loop   *gameloop.Loop
 	frame  *core.Signal[uint64]
 	status *core.Signal[string]
 }
@@ -35,7 +35,7 @@ func NewView(cx *core.Scope) (*Controller, core.Node) {
 		frame:  core.NewSignal(cx, uint64(0)),
 		status: core.NewSignal(cx, ""),
 	}
-	c.Loop = &game.Loop{
+	c.Loop = &gameloop.Loop{
 		Rate: StepHz,
 		Update: func(dt time.Duration) {
 			c.World.Step(dt)

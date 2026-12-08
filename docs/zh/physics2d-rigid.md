@@ -9,7 +9,7 @@
 ## 原因
 
 1. **零 cgo、零第三方依赖**：NSGo 游戏需要同时面向 macOS、iOS、Windows、Linux、Android 和 Web（WASM）。通过 cgo 封装 Box2D 或 Chipmunk 会带来复杂的 C/C++ 交叉编译工具链、各平台静态库及 WASM 桥接成本。纯 Go 求解器可以用标准的 `go tool nsgo` 在所有目标平台上一致构建。
-2. **固定步长下的确定性**：`game.Loop` 以固定步长 `dt` 推进游戏逻辑。求解器不依赖 map 遍历、后台协程或平台相关的 C 数学库，保证相同输入在每次运行和不同目标上都能复现一致的模拟轨迹。
+2. **固定步长下的确定性**：`gameloop.Loop` 以固定步长 `dt` 推进游戏逻辑。求解器不依赖 map 遍历、后台协程或平台相关的 C 数学库，保证相同输入在每次运行和不同目标上都能复现一致的模拟轨迹。
 3. **统一的坐标系与类型**：`RigidBody` 直接复用 `Shape`（`Box`、`Circle`、`Polygon`、`Capsule`、`Segment` 和 `Chain`）、`LayerMask` 以及 NSGo 的屏幕坐标系（X 向右、Y 向下、角度为顺时针弧度），避免运动学碰撞、空间查询、精灵绘制和刚体之间反复做坐标或类型转换。
 4. **贴合 2D 游戏规模**：绝大多数 2D NSGo 游戏需要的是玩法级动力学——箱子堆叠、掉落物、摆锤、弹簧悬挂、布娃娃和机关谜题——而不是工业级 CAD 求解器。
 
@@ -122,7 +122,7 @@ rw.OnJointBreak = func(ev physics.JointBreakEvent) {
 	_ = ev
 }
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		rw.Step(dt)

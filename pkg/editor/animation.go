@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/animclip"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/sound"
@@ -1009,7 +1009,7 @@ func (e *Editor) SeekClip(at time.Duration) {
 // ClipPlaying reports whether the animation editor is playing the clip.
 func (e *Editor) ClipPlaying() bool { return e.clipPlaying }
 
-// PlayClip plays the open clip on the scene from the playhead (from the start when a clip that does not loop is at its end). With a scope attached (EditorView or AttachScope) a game.Loop at PlayRate advances it; otherwise call StepClip.
+// PlayClip plays the open clip on the scene from the playhead (from the start when a clip that does not loop is at its end). With a scope attached (EditorView or AttachScope) a gameloop.Loop at PlayRate advances it; otherwise call StepClip.
 func (e *Editor) PlayClip() error {
 	if e.playing {
 		return ErrPlaying
@@ -1033,7 +1033,7 @@ func (e *Editor) PlayClip() error {
 	e.clipPlaying = true
 	e.clipPlayer.Play()
 	if e.scope != nil {
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate:   e.PlayRate,
 			Update: e.StepClip,
 		}

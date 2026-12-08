@@ -17,7 +17,7 @@ import (
 // Sim is one seeded headless simulation driven by Run.
 type Sim struct {
 	// Step advances the simulation by one fixed step of dt.
-	// Like game.Loop.Update and statedump.Sim.Step, Step must call the provided replay.ActionSource's Step method once per step, or Run returns an error.
+	// Like gameloop.Loop.Update and statedump.Sim.Step, Step must call the provided replay.ActionSource's Step method once per step, or Run returns an error.
 	Step func(dt time.Duration)
 	// Observe returns the current state observation for the Bot before each step (such as a PlatformerObservation).
 	Observe func() any

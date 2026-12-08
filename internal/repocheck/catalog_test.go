@@ -194,7 +194,7 @@ func TestPackageCatalogsComplete(t *testing.T) {
 		}
 	}
 	for name := range readme {
-		if dir := path.Join("pkg", name); name != "game" && (!isDir(dir) || !hasGoFiles(t, dir)) {
+		if dir := path.Join("pkg", name); !isDir(dir) || !hasGoFiles(t, dir) {
 			t.Errorf("README.md's package table lists `%s`, which is not a package of the module", name)
 		}
 	}

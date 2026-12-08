@@ -8,7 +8,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/hostbridge"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/match3"
@@ -91,7 +91,7 @@ type slideGemGame struct {
 	store    *save.Store
 	trophies *achievements.Tracker
 	mixer    *sound.Mixer
-	loop     *game.Loop
+	loop     *gameloop.Loop
 	host     *hostbridge.Bridge
 	portal   *liveops.Portal
 	chimeSFX *sound.Effect
@@ -225,7 +225,7 @@ func newSlideGemWithPortal(cx *core.Scope, seed uint64, portalOpts liveops.Porta
 	g.syncGridVisImmediate()
 
 	// Fixed-step 60 Hz game loop stepping input, tweens, timelines, and particles.
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			g.update(dt)

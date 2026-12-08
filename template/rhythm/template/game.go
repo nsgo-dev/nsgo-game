@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -159,7 +159,7 @@ type rhythmGame struct {
 	canvasScale     *core.Signal[float32]
 	canvasSampling  *core.Signal[core.ImageSampling]
 	creditsView     *core.Signal[gameui.CreditsOverlayView]
-	loop            *game.Loop
+	loop            *gameloop.Loop
 	settingsStore   *save.DefaultSettingsStore
 	settingsMenu    *gameui.SettingsMenu
 	firstLaunch     *gameui.FirstLaunchSettings
@@ -189,7 +189,7 @@ type resultState struct {
 	NewBest  bool
 }
 
-// Root is the game's root NSGo component: the menu, a chart being played on a full-screen Canvas driven by a fixed-step game.Loop with native views above it, the result, or a calibration.
+// Root is the game's root NSGo component: the menu, a chart being played on a full-screen Canvas driven by a fixed-step gameloop.Loop with native views above it, the result, or a calibration.
 func Root(cx *core.Scope) core.Node {
 	if _, err := mcp.Attach(cx, mcp.Config{}); err != nil {
 		panic(err)
@@ -266,7 +266,7 @@ func newRhythmGame(cx *core.Scope) *rhythmGame {
 		})
 	}
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: stepRate,
 		// A chart pauses as the window loses the focus or goes to the background, so no note falls while the player is away. The chart's own pause, not the loop's PauseOnLeave, stops it: the pause menu's Resume restarts the music clock, and a sticky loop pause would never be lifted.
 		OnLeave: func(bool) { g.pause() },

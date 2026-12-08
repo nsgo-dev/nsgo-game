@@ -397,7 +397,7 @@ func validViewportSize(v float32) bool {
 
 // Lerp returns the camera between c (t=0) and b (t=1): Pos blends linearly, Rot by shortest-path spherical interpolation, and the projection by [Projection.Lerp].
 //
-// A game driven by game.Loop keeps the camera from the previous update and draws prev.Lerp(cam, alpha) in Draw, so the view moves smoothly between fixed steps at any display rate.
+// A game driven by gameloop.Loop keeps the camera from the previous update and draws prev.Lerp(cam, alpha) in Draw, so the view moves smoothly between fixed steps at any display rate.
 func (c *Camera) Lerp(b *Camera, t float32) Camera {
 	return Camera{
 		Pos:        c.Pos.Lerp(b.Pos, t),
@@ -640,7 +640,7 @@ func (c *OrbitController) Snap() {
 	c.Distance = c.desiredDistance
 }
 
-// Step advances orbit damping by dt. Call this inside game.Loop.Update.
+// Step advances orbit damping by dt. Call this inside gameloop.Loop.Update.
 func (c *OrbitController) Step(dt time.Duration) {
 	c.ensureInit()
 	minP, maxP := pitchBounds(c.MinPitch, c.MaxPitch)

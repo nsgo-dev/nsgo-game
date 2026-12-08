@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/nsgo/core"
@@ -46,7 +46,7 @@ func srgbDistance(a, b core.Color) float64 {
 
 func TestCaptionsAppearExpireOnGameLoopAndRenderWithLiveRegion(t *testing.T) {
 	var track *a11y.CaptionTrack
-	loop := &game.Loop{Rate: 60}
+	loop := &gameloop.Loop{Rate: 60}
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		track = a11y.NewCaptionTrack(cx)
@@ -98,7 +98,7 @@ func TestCaptionsAppearExpireOnGameLoopAndRenderWithLiveRegion(t *testing.T) {
 	}
 	app.Find("text:! Boss incoming")
 
-	// Advance 600ms on the 60 Hz game.Loop: 500ms dialogue expires, others remain.
+	// Advance 600ms on the 60 Hz gameloop.Loop: 500ms dialogue expires, others remain.
 	app.Advance(600 * time.Millisecond)
 	if got := track.Active(); len(got) != 2 {
 		t.Fatalf("after 600ms: active captions = %d, want 2 (%+v)", len(got), got)
@@ -384,7 +384,7 @@ func TestAssistPersistsAcrossRestartRespectsReduceMotionAndScalesDT(t *testing.T
 		t.Fatalf("lower-clamped TextScale = %v, want %v", a1.TextScale(), a11y.MinTextScale)
 	}
 
-	// Set every option to a distinct non-default value and verify ScaleDT on a real game.Loop.
+	// Set every option to a distinct non-default value and verify ScaleDT on a real gameloop.Loop.
 	want := a11y.AssistOptions{
 		GameSpeed:          0.5,
 		ReduceMotion:       true,
@@ -417,7 +417,7 @@ func TestAssistPersistsAcrossRestartRespectsReduceMotionAndScalesDT(t *testing.T
 	}
 
 	var a2 *a11y.Assist
-	loop := &game.Loop{Rate: 60}
+	loop := &gameloop.Loop{Rate: 60}
 	app2 := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		a2 = a11y.NewAssist(cx, "game.a11y")
 		loop.Update = func(dt time.Duration) {

@@ -80,7 +80,7 @@
 
 ## 应用中的游戏
 
-当游戏只是一个更大应用（例如品牌、学习或工具类应用）中的一页时，从 [shell2d](template-shell2d.md) 开始。NSGo 的 `base.Nav` 和 `ui` 控件构成应用的页面，游戏在其中一个路由上用 [`game.Loop`](loop.md) 运行，被推入的页面覆盖时暂停。[`save`](save.md) 只保留一个设置存储，由应用的设置页写入，游戏的 [`sound`](sound.md) 混音器、[`input`](input.md) 动作和 [`a11y`](a11y.md) 辅助功能读取。
+当游戏只是一个更大应用（例如品牌、学习或工具类应用）中的一页时，从 [shell2d](template-shell2d.md) 开始。NSGo 的 `base.Nav` 和 `ui` 控件构成应用的页面，游戏在其中一个路由上用 [`gameloop.Loop`](loop.md) 运行，被推入的页面覆盖时暂停。[`save`](save.md) 只保留一个设置存储，由应用的设置页写入，游戏的 [`sound`](sound.md) 混音器、[`input`](input.md) 动作和 [`a11y`](a11y.md) 辅助功能读取。
 
 ## 下一步
 

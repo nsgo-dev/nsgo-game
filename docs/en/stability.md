@@ -79,7 +79,6 @@ Every package starts experimental. An experimental row means its exported API, d
 
 | Package | Status | Guide |
 | --- | --- | --- |
-| `game` | Stable | [Loop](loop.md) |
 | `game/cmd/accountsd` | Experimental | [accounts](accounts.md) |
 | `game/cmd/analyticsd` | Experimental | [liveops](liveops.md) |
 | `game/cmd/cloudsaved` | Experimental | [cloudsave](cloudsave.md) |
@@ -125,6 +124,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/fluid3d` | Experimental | [render3d](render3d.md) |
 | `game/pkg/fog` | Experimental | [fog](fog.md) |
 | `game/pkg/framedata` | Experimental | [framedata](framedata.md) |
+| `game/pkg/gameloop` | Stable | [Loop](loop.md) |
 | `game/pkg/gameplugin` | Experimental | [Plugins](plugins.md) |
 | `game/pkg/gameplugin/devplugin` | Experimental | [Plugins](plugins.md) |
 | `game/pkg/gameplugin/manifest` | Experimental | [Plugins](plugins.md) |

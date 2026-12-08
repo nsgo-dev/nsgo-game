@@ -8,7 +8,7 @@ go run github.com/nsgo-dev/game/cmd/game@latest new -template shell2d mygame
 
 ## What it demonstrates
 
-- The game as one route of a `base.Nav`: its page mounts the game component and runs its `game.Loop` on the page's scope.
+- The game as one route of a `base.Nav`: its page mounts the game component and runs its `gameloop.Loop` on the page's scope.
 - Pausing under a pushed page, resuming on top, and stopping when the page leaves.
 - A run left in progress kept in a save slot and offered as Continue on Home.
 - One settings store, `save.DefaultSettingsStore`, written by NSGo's `ui.Tabs`, `ui.Slider` and `ui.Switch` and applied through `save.SettingsTargets` to the game's `sound.Mixer`, `input.Actions`, language and `a11y.Assist`.
@@ -45,7 +45,7 @@ To add the game to an app of your own, copy `play.go`, `run.go`, `draw.go` and `
 3. A `save.Store` for the run slot and the stats, and `gamepad.EnableFocusNavigation` on the root if your app supports controllers.
 4. The game's strings in your `l10n.Catalog`.
 
-Keep the app's own code (pages, settings controls, navigation) in NSGo and the game's (`game.Loop`, `input.Actions`, `sound.Mixer`, the run) behind the page: the page is the boundary.
+Keep the app's own code (pages, settings controls, navigation) in NSGo and the game's (`gameloop.Loop`, `input.Actions`, `sound.Mixer`, the run) behind the page: the page is the boundary.
 
 ## Testing
 

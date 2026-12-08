@@ -90,7 +90,7 @@ To also reload atlases, images and data files in the running game when you save 
 
 ## Draw a sprite on a fixed-step loop
 
-A game is an NSGo component. It starts a `game.Loop` on its scope, updates state in `Update` at a fixed rate (60 updates a second by default), and triggers a `core.Canvas` redraw from `Draw` through a `core.Signal` without re-committing the view tree.
+A game is an NSGo component. It starts a `gameloop.Loop` on its scope, updates state in `Update` at a fixed rate (60 updates a second by default), and triggers a `core.Canvas` redraw from `Draw` through a `core.Signal` without re-committing the view tree.
 
 Pack a sprite sheet with TexturePacker or Aseprite (with rotation off), put the PNG in `resources/hero.png`, and embed its JSON with `//go:embed`. If you do not have a sheet yet, you can construct a `*sprite.Atlas` literal directly as shown in the [sprite guide](sprite.md).
 
@@ -102,7 +102,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -133,7 +133,7 @@ func Game(cx *core.Scope) core.Node {
 	targetX, targetY := x, y
 	alpha := core.NewSignal(cx, 0.0)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			lastX, lastY = x, y

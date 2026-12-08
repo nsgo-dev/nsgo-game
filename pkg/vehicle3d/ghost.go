@@ -50,7 +50,7 @@ func (g *Ghost) Steps() int {
 	return (len(g.Frames) - 1) * g.Interval
 }
 
-// Pose returns the ghost's pose at step, which may be fractional to interpolate between fixed steps (pass the step plus game.Loop's draw alpha). Positions are interpolated linearly and orientations spherically; steps outside the recording clamp to its first or last frame. An empty ghost returns the origin and identity.
+// Pose returns the ghost's pose at step, which may be fractional to interpolate between fixed steps (pass the step plus gameloop.Loop's draw alpha). Positions are interpolated linearly and orientations spherically; steps outside the recording clamp to its first or last frame. An empty ghost returns the origin and identity.
 func (g *Ghost) Pose(step float64) (physics3d.Vec3, physics3d.Quat) {
 	if len(g.Frames) == 0 {
 		return physics3d.Vec3{}, physics3d.QuatIdentity()

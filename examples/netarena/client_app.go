@@ -6,8 +6,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/examples/netarena/arena"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/online/netplay"
 	"github.com/nsgo-dev/nsgo/core"
@@ -99,7 +99,7 @@ func newClientApp(cx *core.Scope, opts clientOptions) (*clientApp, core.Node) {
 		}
 	})
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: arena.DefaultTickRate,
 		Update: func(time.Duration) {
 			app.step()

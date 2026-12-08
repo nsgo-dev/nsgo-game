@@ -49,7 +49,7 @@ Game Anda digambar ke dalam satu view NSGo (`Canvas`, pixel buffer, shader, atau
 
 - **Go murni, enam target build**: Rilis satu codebase Go ke **macOS, iOS, Windows, Linux, Android, dan Web**, tanpa C yang ditulis tangan maupun `cgo` ([Dukungan Platform](../../docs/en/platforms.md)).
 - **Game digambar sendiri, UI native**: Render dunia game pada 60 fps atau sesuai refresh rate layar dalam satu view, sementara skor, menu, dan dialog tetap berupa view NSGo native.
-- **2D & 3D di atas satu fondasi bersama**: `game.Loop` dengan langkah tetap, input action, sound mixer, aset, penyimpanan, dan transisi scene dipakai bersama oleh 2D dan 3D, sehingga keduanya bisa dicampur bebas dalam satu game.
+- **2D & 3D di atas satu fondasi bersama**: `gameloop.Loop` dengan langkah tetap, input action, sound mixer, aset, penyimpanan, dan transisi scene dipakai bersama oleh 2D dan 3D, sehingga keduanya bisa dicampur bebas dalam satu game.
 - **3D di luar game**: Tulis scene 3D dalam file teks dengan primitive, model glTF, dan solid CSG, putar di timeline cutscene yang bisa di-seek, lalu render di GPU atau secara headless tanpa jendela—paket yang sama menggerakkan alat seperti [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Editor scene 2D & 3D visual**: Jalankan `go tool game editor` untuk mendapatkan viewport langsung, hierarki scene, inspector, gizmo transformasi, browser aset, dan API plugin Go ([Panduan Editor](../../docs/en/editor.md)).
 - **Semuanya YAML teks biasa**: Scene, prefab, material, animasi, tabel data, pola peluru, quest, input map, dan pengaturan proyek berupa YAML yang berversi dan divalidasi dengan schema, rapi untuk direview di Git dan mudah diedit oleh manusia maupun AI agent ([Format File](../../docs/en/formats.md)).
@@ -93,7 +93,7 @@ Import hanya yang Anda butuhkan dari `github.com/nsgo-dev/game`. Jelajahi katalo
 
 | Area | Package Utama |
 | --- | --- |
-| **Inti 2D** | `game` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Error](../../docs/en/errors.md)) |
+| **Inti 2D** | `gameloop` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Error](../../docs/en/errors.md)) |
 | **Fisika & Navigasi** | `physics` ([Rigid Body 2D](../../docs/en/physics2d-rigid.md)), `physics3d`, `ai`, `ai/cover3d`, `ai/perception3d`, `pathfind`, `pathfind/navbake`, `pathfind3d`, `pathfind3d/navbake3d`, `vehicle3d` |
 | **3D & Rendering** | `math3d`, `scene3d`, `render3d`, `gltf`, `ktx2`, `scenemodel`, `anim3d`, `world3d`, `voxel` ([Panduan Blender](../../docs/en/3d-models-blender.md)) |
 | **Animasi & Efek Visual** | `tween`, `motion`, `animclip`, `skeletal`, `particles`, `pixelfx`, `lights2d`, `postfx`, `cutscene`, `quality`, `sessionstats` |
@@ -155,7 +155,7 @@ Coba contoh-contohnya langsung di browser melalui [Playground](https://nsgo.game
 
 ```text
 game/
-├─ go.mod / go.work     Go module github.com/nsgo-dev/game (package root game ada di root)
+├─ go.mod / go.work     Go module github.com/nsgo-dev/game (tanpa file Go di root; paket pustaka di bawah pkg/)
 ├─ cmd/                 binary yang dirilis ke pengguna (game, nsgo-game, editor, dan daemon layanan)
 ├─ internal/            helper yang dipakai bersama antar-subtree, implementasi CLI, library khusus repo, pemeriksaan seluruh repo, dan fixture CI sizeprobe
 ├─ pkg/                 package library (github.com/nsgo-dev/game/pkg/<name>)

@@ -85,7 +85,7 @@ type loadedSound struct {
 	closed bool
 }
 
-// Player plays one animation clip on a tween.Timeline: Play, Pause and Update run it on game.Loop's fixed steps, Seek scrubs it, and the clip's Loop wraps it. It writes nothing until the first Seek or Update.
+// Player plays one animation clip on a tween.Timeline: Play, Pause and Update run it on gameloop.Loop's fixed steps, Seek scrubs it, and the clip's Loop wraps it. It writes nothing until the first Seek or Update.
 //
 // The player reads the clip once in NewPlayer; to play an edited or reloaded clip, make a new Player.
 type Player struct {

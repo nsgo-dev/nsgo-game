@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/internal/loaderrtest"
 	"github.com/nsgo-dev/game/pkg/dialogue"
 	"github.com/nsgo-dev/game/pkg/expr"
 	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -22,7 +22,7 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func startLoop(t *testing.T, rate int, update func(dt time.Duration)) *nsgotest.App {
 	t.Helper()
-	l := &game.Loop{Rate: rate, Update: update}
+	l := &gameloop.Loop{Rate: rate, Update: update}
 	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
 		return core.View{}
@@ -121,7 +121,7 @@ func TestDialogueMerchantQuestBranchesAndBusEvents(t *testing.T) {
 	runner.SetVar("hero", "Aria")
 	runner.SetVar("$gold", 25) // leading '$' and Go int normalized cleanly
 
-	// Drive steps inside a game.Loop under nsgotest to verify seamless loop + bus integration.
+	// Drive steps inside a gameloop.Loop under nsgotest to verify seamless loop + bus integration.
 	var steps []dialogue.Step
 	var loopErr error
 	tick := 0

@@ -24,7 +24,7 @@ v := tileshape.New(m, tileshape.Options{LayerNames: []string{"ground"}})
 player := physics.NewCharacterBody(physics.NewBoxBody(32, 200, 12, 16))
 ctl, _ := platformer.NewController(player, platformer.DefaultConfig())
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 near := player.Body.Bounds()
 slopes = v.AppendSlopesIn(slopes[:0], core.Bounds{
 	Origin: core.Point{X: core.Points(near.X - 64), Y: core.Points(near.Y - 64)},

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/internal/loaderrtest"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/skeletal"
@@ -580,7 +580,7 @@ func TestAnimationPlaybackOnGameLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	l := &game.Loop{Rate: 100, Update: func(dt time.Duration) {
+	l := &gameloop.Loop{Rate: 100, Update: func(dt time.Duration) {
 		walker.Update(dt)
 		jumper.Update(dt)
 	}}
@@ -695,7 +695,7 @@ animations:
 		t.Fatal(err)
 	}
 
-	l := &game.Loop{Rate: 100, Update: func(dt time.Duration) { skel.Update(dt) }}
+	l := &gameloop.Loop{Rate: 100, Update: func(dt time.Duration) { skel.Update(dt) }}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
 		return core.View{}
@@ -746,7 +746,7 @@ func TestWalkToRunCrossfadeBlend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	l := &game.Loop{Rate: 100, Update: func(dt time.Duration) { skel.Update(dt) }}
+	l := &gameloop.Loop{Rate: 100, Update: func(dt time.Duration) { skel.Update(dt) }}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
 		return core.View{}

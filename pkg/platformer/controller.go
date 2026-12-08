@@ -81,7 +81,7 @@ func (w *window) start() { *w = window{on: true} }
 
 // advance moves the window on by one step of dt and closes it once d has passed. A window opened on a step is always open on that step, so a zero duration lasts exactly that step.
 //
-// game.Loop's dt is time.Second/Rate truncated to whole nanoseconds, so each step can be up to 1ns shorter than its nominal length (16666666ns at 60 Hz). The window allows 1ns per step for that, so 100ms at 60 Hz lasts 6 steps, as it would with exact steps, rather than 7.
+// gameloop.Loop's dt is time.Second/Rate truncated to whole nanoseconds, so each step can be up to 1ns shorter than its nominal length (16666666ns at 60 Hz). The window allows 1ns per step for that, so 100ms at 60 Hz lasts 6 steps, as it would with exact steps, rather than 7.
 func (w *window) advance(dt, d time.Duration) {
 	if !w.on {
 		return
@@ -93,9 +93,9 @@ func (w *window) advance(dt, d time.Duration) {
 	}
 }
 
-// Controller drives a physics.CharacterBody as a platformer character with coyote time, jump buffering, variable jump height, wall slides, wall jumps, air jumps and a dash. Call Step once per fixed game.Loop step; it reads the contacts the body's previous Move left on its Body, sets the velocity from the input and the Config, and then moves the body.
+// Controller drives a physics.CharacterBody as a platformer character with coyote time, jump buffering, variable jump height, wall slides, wall jumps, air jumps and a dash. Call Step once per fixed gameloop.Loop step; it reads the contacts the body's previous Move left on its Body, sets the velocity from the input and the Config, and then moves the body.
 //
-// Every timing is measured in step time: an event on a step opens a window that stays open on later steps while less than its duration has passed since that step, so at a fixed dt a duration D covers ceil(D/dt) steps counting the event's own step, and a zero duration covers only that step. Each step is allowed 1ns of slack for game.Loop's dt being truncated to whole nanoseconds, so at 60 Hz a 100ms window covers 6 steps.
+// Every timing is measured in step time: an event on a step opens a window that stays open on later steps while less than its duration has passed since that step, so at a fixed dt a duration D covers ceil(D/dt) steps counting the event's own step, and a zero duration covers only that step. Each step is allowed 1ns of slack for gameloop.Loop's dt being truncated to whole nanoseconds, so at 60 Hz a 100ms window covers 6 steps.
 //
 // A rising controller jump is cut only while the body's VY is the one the previous Step left; a VY the game sets in between, such as a spring, ends the jump and is never cut. A body that is rising in the air cannot use coyote time either, so a jump press does not replace such a launch with a ground jump.
 type Controller struct {

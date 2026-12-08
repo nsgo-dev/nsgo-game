@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -51,7 +51,7 @@ func renderDeterministicSceneRGBA(step int, w, h int) *image.RGBA {
 func TestRecordMovie120FramesAt30FPSByteIdentical(t *testing.T) {
 	recordOnce := func(dir string) MovieManifest {
 		t.Helper()
-		loop := &game.Loop{Rate: 60}
+		loop := &gameloop.Loop{Rate: 60}
 		steps := 0
 		draws := 0
 		loop.Update = func(dt time.Duration) {
@@ -162,7 +162,7 @@ func TestRecordMovie120FramesAt30FPSByteIdentical(t *testing.T) {
 
 func TestRecordMovieSlowCaptureNeverDropsFrames(t *testing.T) {
 	dir := t.TempDir()
-	loop := &game.Loop{Rate: 60}
+	loop := &gameloop.Loop{Rate: 60}
 	var steps int
 	var inFlight atomic.Int32
 	var capturedSteps []int
@@ -224,7 +224,7 @@ func TestRecordMovieSlowCaptureNeverDropsFrames(t *testing.T) {
 
 func TestRecordMovieUntilStopAndRestorePaused(t *testing.T) {
 	dir := t.TempDir()
-	loop := &game.Loop{Rate: 60, Paused: false}
+	loop := &gameloop.Loop{Rate: 60, Paused: false}
 	steps := 0
 	loop.Update = func(_ time.Duration) { steps++ }
 
@@ -276,7 +276,7 @@ func TestRecordMovieUntilStopAndRestorePaused(t *testing.T) {
 }
 
 func TestRecordMovieRefusesNonDividingRates(t *testing.T) {
-	loop := &game.Loop{Rate: 60}
+	loop := &gameloop.Loop{Rate: 60}
 	capFn := func(_ context.Context) (*image.RGBA, error) {
 		return renderDeterministicSceneRGBA(0, 8, 8), nil
 	}
@@ -295,7 +295,7 @@ func TestRecordMovieRefusesNonDividingRates(t *testing.T) {
 func TestRecordMovieOfflineAudioWAV(t *testing.T) {
 	recordWithAudio := func(dir string) ([]byte, MovieManifest) {
 		t.Helper()
-		loop := &game.Loop{Rate: 60}
+		loop := &gameloop.Loop{Rate: 60}
 		steps := 0
 		loop.Update = func(_ time.Duration) { steps++ }
 
@@ -361,7 +361,7 @@ func TestRecordMovieOfflineAudioWAV(t *testing.T) {
 
 func TestRecordMovieOnLiveScopeStopFromEngineGoroutine(t *testing.T) {
 	dir := t.TempDir()
-	loop := &game.Loop{Rate: 60}
+	loop := &gameloop.Loop{Rate: 60}
 	steps := 0
 	loop.Update = func(_ time.Duration) { steps++ }
 

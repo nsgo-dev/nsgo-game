@@ -1,6 +1,6 @@
 # ai
 
-`game/ai` provides deterministic game AI building blocks stepped cleanly on `game.Loop`: steering behaviors, velocity-based local avoidance (ORCA) in 2D and 3D XZ, behavior trees, utility AI scoring, goal-oriented action planning (GOAP), attack tokens and squads, spatial influence maps, EQS-style tactical position queries with cover points and reservations, perception with sight, hearing and memory, and smart objects with claimable interaction slots. Grids, A*, graphs, waypoints and 2D navigation meshes are in [pathfind](pathfind.md).
+`game/ai` provides deterministic game AI building blocks stepped cleanly on `gameloop.Loop`: steering behaviors, velocity-based local avoidance (ORCA) in 2D and 3D XZ, behavior trees, utility AI scoring, goal-oriented action planning (GOAP), attack tokens and squads, spatial influence maps, EQS-style tactical position queries with cover points and reservations, perception with sight, hearing and memory, and smart objects with claimable interaction slots. Grids, A*, graphs, waypoints and 2D navigation meshes are in [pathfind](pathfind.md).
 
 ```go
 import "github.com/nsgo-dev/game/pkg/ai"
@@ -21,7 +21,7 @@ agent := ai.Agent{
 }
 var followState ai.PathFollowState
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 force := ai.Combine(agent.MaxForce,
 	ai.WeightedForce{Force: ai.FollowPath(agent, waypoints, &followState, 8, false), Weight: 1.0},
 	ai.WeightedForce{Force: ai.Separation(agent, nearbyAgents, 24), Weight: 1.5},
@@ -58,7 +58,7 @@ For large flocks, index agents once per step in a `NeighborGrid` so `Rebuild`, `
 ```go
 grid := ai.NewNeighborGrid(48)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 grid.Rebuild(agents)
 for i := range agents {
 	neighbors := grid.Query(agents[i].Pos, 48)
@@ -109,7 +109,7 @@ walls := []ai.ORCAObstacle{
 	{A: math2d.V2(1.5, 0), B: math2d.V2(12, 0)},
 }
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 for i := range agents {
 	agents[i].PrefVel = desiredVelocity(agents[i], goals[i])
 }
@@ -143,7 +143,7 @@ b := crowd.AddTiledWithOptions(tiledMesh, startB, pathfind.NavAgentConfig{MaxSpe
 a.SetTarget(goalA)
 b.SetTarget(goalB)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 crowd.Step(dt)
 ```
 
@@ -167,7 +167,7 @@ tree := ai.Selector(
 	),
 )
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 tree.Tick(dt)
 ```
 
@@ -293,7 +293,7 @@ inspector := ai.NewBTInspector(tree)
 traceBuf := make([]ai.BTNodeTrace, 0, inspector.Len())
 pathBuf := make([]ai.BTNodeTrace, 0, inspector.Len())
 
-// Inside game.Loop.Update (zero heap allocations once warmed up):
+// Inside gameloop.Loop.Update (zero heap allocations once warmed up):
 tree.Tick(dt)
 traceBuf = inspector.WalkInto(traceBuf)
 pathBuf = ai.RunningPathInto(pathBuf, traceBuf)
@@ -543,7 +543,7 @@ _, _, _ = plan, cost, err
 
 - When an action returns `StatusFailure`, `PlanRunner` resets it, temporarily excludes the failed action, and replans to reach the goal by another route (returning `StatusFailure` if no route exists).
 - When `worldFn()` invalidates a remaining precondition or procedural check, or when a higher-priority goal becomes unsatisfied and achievable, `PlanRunner` resets the running action and replans automatically.
-- `*PlanRunner` implements `ai.Node` directly, so it can run standalone on `game.Loop` or sit inside any behavior tree:
+- `*PlanRunner` implements `ai.Node` directly, so it can run standalone on `gameloop.Loop` or sit inside any behavior tree:
 
 ```go
 runner := ai.NewPlanRunner(planner, camp.WorldState, goals, map[string]ai.Node{
@@ -622,7 +622,7 @@ assigner := ai.NewSlotAssigner(
 assigner.StayBias = 10 // world-unit hysteresis suppressing boundary oscillation
 
 var slots []ai.SlotAssignment
-// Inside game.Loop.Update as targetPos moves:
+// Inside gameloop.Loop.Update as targetPos moves:
 slots = assigner.Assign(slots, targetPos, []ai.SlotAgent{
 	{ID: 1, Pos: enemy1.Pos},
 	{ID: 2, Pos: enemy2.Pos},
@@ -761,7 +761,7 @@ query := ai.NewTacticalQuery(
 	&ai.PathDistanceTest{Grid: navGrid, CellSize: 16, Weight: 2.0, Invert: true},
 )
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 budget.Reset()
 reservations.Step(dt)
 
@@ -807,7 +807,7 @@ Each `CoverPoint` records a world standing position (`Pos`), a unit `Facing` vec
 
 ## Perception
 
-A `Perception` gives one agent sight, hearing and a memory of what it sensed, so a guard can see the player right now, go to where it last heard a noise, and give up after a while. A `PerceptionSystem` steps the perceptions of many agents together on `game.Loop`'s fixed steps:
+A `Perception` gives one agent sight, hearing and a memory of what it sensed, so a guard can see the player right now, go to where it last heard a noise, and give up after a while. A `PerceptionSystem` steps the perceptions of many agents together on `gameloop.Loop`'s fixed steps:
 
 ```go
 walls := []lights2d.Occluder{lights2d.RectOccluder(wallBounds)}
@@ -831,7 +831,7 @@ senses := ai.PerceptionSystem{
 }
 senses.Add(guard)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 guard.Pos = guardAgent.Pos
 if guardAgent.Vel != (core.Point{}) {
 	guard.Facing = guardAgent.Vel
@@ -907,7 +907,7 @@ guard := &perception3d.Perception{
 senses := perception3d.System{LineOfSight: perception3d.PhysicsLineOfSight(world, layerWalls), Budget: 64}
 senses.Add(guard)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 senses.Step(dt, []perception3d.Target{{ID: playerID, Team: teamPlayer, Pos: playerPos}})
 ```
 

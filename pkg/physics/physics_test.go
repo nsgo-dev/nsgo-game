@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/physics"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -256,7 +256,7 @@ func TestLoopDrivenGravityLandsDeterministicallyOnSolidAndOneWay(t *testing.T) {
 		body := physics.NewBoxBody(startX, startY, 12, 16)
 		body.OneWayDrop = oneWayDrop
 
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				body.VY += gravity * float32(dt.Seconds())

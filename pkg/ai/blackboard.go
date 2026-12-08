@@ -200,7 +200,7 @@ type bbWatcher struct {
 // Reads check local entries first and fall back to Parent when unset locally.
 // Writes via Set* target the local blackboard; SetShared* writes to Parent when
 // present (or locally if Parent is nil). Blackboard is designed for deterministic
-// single-threaded stepping on game.Loop and is not safe for concurrent use.
+// single-threaded stepping on gameloop.Loop and is not safe for concurrent use.
 type Blackboard struct {
 	parent      *Blackboard
 	entries     map[string]BlackboardValue

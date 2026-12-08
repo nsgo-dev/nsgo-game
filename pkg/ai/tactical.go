@@ -109,7 +109,7 @@ type LOSFunc func(from, to math2d.Vec2) bool
 // QueryBudget caps expensive spatial tests (line-of-sight raycasts and pathfinding searches)
 // performed across one or more TacticalQuery runs within a single simulation step.
 //
-// Call Reset at the start of each game.Loop step. Non-positive limits mean unlimited for that resource.
+// Call Reset at the start of each gameloop.Loop step. Non-positive limits mean unlimited for that resource.
 type QueryBudget struct {
 	// MaxRaycasts is the maximum number of LOS raycast callbacks allowed per step (<= 0 means unlimited).
 	MaxRaycasts int

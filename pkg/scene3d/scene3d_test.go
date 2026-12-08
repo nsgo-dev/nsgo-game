@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -23,7 +23,7 @@ func unitBox() math3d.AABB {
 	}
 }
 
-func startLoop(t *testing.T, l *game.Loop) *nsgotest.App {
+func startLoop(t *testing.T, l *gameloop.Loop) *nsgotest.App {
 	t.Helper()
 	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
@@ -407,7 +407,7 @@ func TestOrbitControllerOnGameLoop(t *testing.T) {
 		t.Fatalf("panned target at yaw=90° = %v, want (0, 2, -3)", orbit.Target)
 	}
 
-	// Damped orbit convergence stepped deterministically on game.Loop.
+	// Damped orbit convergence stepped deterministically on gameloop.Loop.
 	orbit.SetTarget(math3d.Vec3Zero())
 	orbit.SetAngles(0, 0)
 	orbit.SetDistance(10)
@@ -417,7 +417,7 @@ func TestOrbitControllerOnGameLoop(t *testing.T) {
 	orbit.Orbit(math3d.DegToRad(90), math3d.DegToRad(30))
 	orbit.Zoom(-4) // desired distance = 6
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			orbit.Update(cam, dt)
@@ -469,7 +469,7 @@ func TestFPSControllerOnGameLoop(t *testing.T) {
 	fps.Pitch = 0
 	fps.Pos = math3d.Vec3Zero()
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			fps.Move(1, 0.5, 0.25, dt)
@@ -544,11 +544,11 @@ func TestThirdPersonControllerSmoothingAndWallObstruction(t *testing.T) {
 		t.Fatalf("snapped LookTarget = %v, want (0, 1, -3)", tp.LookTarget)
 	}
 
-	// Move player to (10, 0, 0) and step on game.Loop: verify smooth convergence.
+	// Move player to (10, 0, 0) and step on gameloop.Loop: verify smooth convergence.
 	targetPos = math3d.Vec3{X: 10, Y: 0, Z: 0}
 	player.SetPosition(targetPos)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			tp.Update(cam, targetPos, targetFwd, dt)

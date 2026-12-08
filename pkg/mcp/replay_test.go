@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/replay"
@@ -466,7 +466,7 @@ func TestReplayStepChunkLoopFallbackAndEarlyStop(t *testing.T) {
 		stopCalled int
 	)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 30,
 		Update: func(time.Duration) {
 			ctrl.Step()

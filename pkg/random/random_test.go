@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/random"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -789,14 +789,14 @@ func TestDeterministicGameLoopSimulationPasses(t *testing.T) {
 		LootID int
 	}
 
-	// Run a real fixed-step game.Loop under nsgotest multiple times and assert identical final state.
+	// Run a real fixed-step gameloop.Loop under nsgotest multiple times and assert identical final state.
 	runLoop := func() simState {
 		streams := random.NewStreams(1337)
 		ai := streams.Stream("ai")
 		loot := streams.Stream("loot")
 
 		var st simState
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				st.Step++

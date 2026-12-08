@@ -44,7 +44,7 @@ player.OnEvent = func(name string) {
 }
 player.Play()
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 player.Update(dt)
 ```
 
@@ -103,7 +103,7 @@ components:
     startClip: idle
 ```
 
-Play it on `game.Loop`'s fixed steps with `animclip.NewAnimator` (or `animclip.NewStateMachine` with a custom `Binder`):
+Play it on `gameloop.Loop`'s fixed steps with `animclip.NewAnimator` (or `animclip.NewStateMachine` with a custom `Binder`):
 
 ```go
 lib := resource.NewLibrary(os.DirFS("."))
@@ -114,7 +114,7 @@ if err != nil {
 sm.OnTransition = func(from, to string) { /* ... */ }
 sm.OnEvent = func(state, event string) { /* ... */ }
 
-// Inside game.Loop.Update(dt):
+// Inside gameloop.Loop.Update(dt):
 sm.SetFloat("move.x", vx)
 sm.SetFloat("velocity.y", vy)
 sm.SetBool("on_floor", onFloor)

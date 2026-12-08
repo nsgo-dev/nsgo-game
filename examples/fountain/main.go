@@ -1,4 +1,4 @@
-// Command fountain is a particle stress scene: four seeded particles.Emitter fountains hold 5000 live particles, drawn through sprite.Batch on a fixed-step game.Loop, for measuring frame rate with --nsgo-fps.
+// Command fountain is a particle stress scene: four seeded particles.Emitter fountains hold 5000 live particles, drawn through sprite.Batch on a fixed-step gameloop.Loop, for measuring frame rate with --nsgo-fps.
 package main
 
 import (

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
@@ -19,10 +19,10 @@ func TestOnDemandIdleLoopWakesOnTapAndConsecutiveKeys(t *testing.T) {
 	)
 
 	updates, draws, presses := 0, 0, 0
-	var loop *game.Loop
+	var loop *gameloop.Loop
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		a.WatchKeys(cx)
-		loop = &game.Loop{
+		loop = &gameloop.Loop{
 			Rate:     60,
 			OnDemand: true,
 			Idle:     func() bool { return true },
@@ -97,10 +97,10 @@ func TestOnDemandIdleLoopWakesOnGamepadInput(t *testing.T) {
 
 	updates, draws, confirms := 0, 0, 0
 	var lastMove float64
-	var loop *game.Loop
+	var loop *gameloop.Loop
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		a.WatchGamepads(cx)
-		loop = &game.Loop{
+		loop = &gameloop.Loop{
 			Rate:     60,
 			OnDemand: true,
 			Idle:     func() bool { return true },
@@ -188,7 +188,7 @@ controls:
 			tc.Resize(core.Size{Width: 400, Height: 300}, core.Edges{})
 			tc.BindActions(a)
 
-			loop := &game.Loop{
+			loop := &gameloop.Loop{
 				Rate:     60,
 				OnDemand: true,
 				Idle:     func() bool { return true },
@@ -238,7 +238,7 @@ controls:
 		g := input.NewGestureRecognizer(nil)
 		updates, draws, taps := 0, 0, 0
 		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-			loop := &game.Loop{
+			loop := &gameloop.Loop{
 				Rate:     60,
 				OnDemand: true,
 				Idle:     func() bool { return true },

@@ -51,7 +51,7 @@ stop := client.PauseOnOverlay(loop)
 defer stop()
 ```
 
-`PauseOnOverlay` pauses a `game.Loop` while the Steam Overlay is open and resumes it when the overlay closes. A pause that was already set when the overlay opened, such as an open pause menu, stays set; `stop` unregisters the handler and resumes the loop only if the helper paused it.
+`PauseOnOverlay` pauses a `gameloop.Loop` while the Steam Overlay is open and resumes it when the overlay closes. A pause that was already set when the overlay opened, such as an open pause menu, stays set; `stop` unregisters the handler and resumes the loop only if the helper paused it.
 
 ## Identity, overlay and auth tickets
 

@@ -8,11 +8,11 @@ import (
 )
 
 const (
-	// PriorityLoop is the fallback registration priority used by game.Loop.Run
+	// PriorityLoop is the fallback registration priority used by gameloop.Loop.Run
 	// when a game does not attach a full pkg/mcp.Bridge.
 	PriorityLoop = 1
 	// PriorityBridge is the full pkg/mcp.Bridge registration priority,
-	// superseding any game.Loop fallback while attached.
+	// superseding any gameloop.Loop fallback while attached.
 	PriorityBridge = 2
 )
 
@@ -24,7 +24,7 @@ type ToolInfo struct {
 
 // Config registers a runtime's MCP tool dispatcher on window.__nsgoMCP in js/wasm web builds.
 type Config struct {
-	// Source identifies who registered the runtime (for example "mcp.Bridge" or "game.Loop").
+	// Source identifies who registered the runtime (for example "mcp.Bridge" or "gameloop.Loop").
 	Source string
 	// Priority selects which active registration wins when more than one is attached.
 	Priority int

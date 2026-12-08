@@ -75,7 +75,7 @@ export function firstSentence(markdown: string): string {
   return ''
 }
 
-const CORE = new Set('game sprite sound input tilemap scene physics screen project assets resource text placeholder math2d save random entities sceneformat loaderr datatable mempool spatial'.split(' '))
+const CORE = new Set('game gameloop sprite sound input tilemap scene physics screen project assets resource text placeholder math2d save random entities sceneformat loaderr datatable mempool spatial'.split(' '))
 const UI = new Set('gameui lights2d postfx worldmap fog quality a11y l10n pixelfx'.split(' '))
 const TOOLS = new Set('cmd tooling mcp replay statedump modding editor gametest importsettings jsonschema skills'.split(' '))
 const ONLINE_CMDS = new Set(['accountsd', 'analyticsd', 'cloudsaved', 'leaderboardd'])

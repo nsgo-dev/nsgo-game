@@ -36,7 +36,7 @@ const CODE: { id: Snippet['id']; file: string }[] = [
 ]
 
 const STAGE_PACKAGES = [
-  ['game.Loop', 'sprite', 'tilemap', 'scene', 'physics', 'particles'],
+  ['gameloop.Loop', 'sprite', 'tilemap', 'scene', 'physics', 'particles'],
   ['scene3d', 'render3d', 'gltf', 'anim3d', 'physics3d', 'math3d'],
 ]
 

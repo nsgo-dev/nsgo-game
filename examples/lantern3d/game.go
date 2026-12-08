@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/mcp/mcp3d"
@@ -37,7 +37,7 @@ const (
 	Mode2D
 )
 
-// Controller connects the 3D glTF Scene, the 2D Courtyard Map2D, the GPU Renderer, scene.Manager (with shared input.Actions and shared sound.Mixer), fixed-step game.Loop, and native scene.HUD3D overlay.
+// Controller connects the 3D glTF Scene, the 2D Courtyard Map2D, the GPU Renderer, scene.Manager (with shared input.Actions and shared sound.Mixer), fixed-step gameloop.Loop, and native scene.HUD3D overlay.
 type Controller struct {
 	Manager  *scene.Manager
 	Actions  *input.Actions
@@ -45,7 +45,7 @@ type Controller struct {
 	Scene    *Scene
 	Map      *Map2D
 	Renderer *Renderer
-	Loop     *game.Loop
+	Loop     *gameloop.Loop
 	HUD      *scene.HUD3D
 	MCP      *mcp.Bridge
 
@@ -169,7 +169,7 @@ func newView(cx *core.Scope, initialMode SceneMode) (*Controller, core.Node) {
 		c.Manager.Switch(c.shrine3D, nil)
 	}
 
-	c.Loop = &game.Loop{
+	c.Loop = &gameloop.Loop{
 		Rate: stepRate,
 		Update: func(dt time.Duration) {
 			c.Actions.Step()

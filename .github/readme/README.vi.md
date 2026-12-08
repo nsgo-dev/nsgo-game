@@ -49,7 +49,7 @@ Game của bạn vẽ vào một view NSGo (`Canvas`, pixel buffer, shader hoặ
 
 - **Go thuần, sáu nền tảng build**: Phát hành một codebase Go cho **macOS, iOS, Windows, Linux, Android và Web**, không có C viết tay hay `cgo` ([Hỗ trợ nền tảng](../../docs/en/platforms.md)).
 - **Game tự vẽ, UI native**: Render thế giới game ở 60 fps hoặc theo tần số quét của màn hình trong một view duy nhất, trong khi điểm số, menu và hộp thoại vẫn là view NSGo native.
-- **2D & 3D trên cùng một nền tảng chung**: `game.Loop` bước cố định, input action, bộ trộn âm thanh, asset, save và chuyển cảnh được dùng chung giữa 2D và 3D, nên có thể kết hợp tự do cả hai trong một game.
+- **2D & 3D trên cùng một nền tảng chung**: `gameloop.Loop` bước cố định, input action, bộ trộn âm thanh, asset, save và chuyển cảnh được dùng chung giữa 2D và 3D, nên có thể kết hợp tự do cả hai trong một game.
 - **3D không chỉ cho game**: Mô tả scene 3D trong file văn bản bằng primitive, mô hình glTF và khối CSG, phát chúng trên timeline cutscene có thể tua, rồi render trên GPU hoặc headless không cần cửa sổ—chính các gói này cũng chạy các công cụ như [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Trình chỉnh sửa scene 2D & 3D trực quan**: Chạy `go tool game editor` để có viewport trực tiếp, cây phân cấp scene, inspector, gizmo biến đổi, trình duyệt asset và API plugin bằng Go ([Hướng dẫn Editor](../../docs/en/editor.md)).
 - **Mọi thứ đều là YAML văn bản thuần**: Scene, prefab, material, animation, bảng dữ liệu, mẫu đạn, nhiệm vụ, input map và cài đặt dự án đều là YAML có phiên bản và được kiểm tra theo schema, dễ review trên Git và dễ chỉnh sửa cho cả con người lẫn AI agent ([Định dạng tệp](../../docs/en/formats.md)).
@@ -93,7 +93,7 @@ Chỉ import những gì bạn cần từ `github.com/nsgo-dev/game`. Xem danh m
 
 | Lĩnh vực | Package chính |
 | --- | --- |
-| **Lõi 2D** | `game` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Lỗi](../../docs/en/errors.md)) |
+| **Lõi 2D** | `gameloop` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Lỗi](../../docs/en/errors.md)) |
 | **Vật lý & Điều hướng** | `physics` ([Vật rắn 2D](../../docs/en/physics2d-rigid.md)), `physics3d`, `ai`, `ai/cover3d`, `ai/perception3d`, `pathfind`, `pathfind/navbake`, `pathfind3d`, `pathfind3d/navbake3d`, `vehicle3d` |
 | **3D & Render** | `math3d`, `scene3d`, `render3d`, `gltf`, `ktx2`, `scenemodel`, `anim3d`, `world3d`, `voxel` ([Hướng dẫn Blender](../../docs/en/3d-models-blender.md)) |
 | **Animation & Hiệu ứng hình ảnh** | `tween`, `motion`, `animclip`, `skeletal`, `particles`, `pixelfx`, `lights2d`, `postfx`, `cutscene`, `quality`, `sessionstats` |
@@ -155,7 +155,7 @@ Chơi thử các ví dụ ngay trong trình duyệt tại [Playground](https://n
 
 ```text
 game/
-├─ go.mod / go.work     Go module github.com/nsgo-dev/game (package gốc game nằm ở thư mục gốc)
+├─ go.mod / go.work     Go module github.com/nsgo-dev/game (không có tệp Go ở thư mục gốc; thư viện nằm trong pkg/)
 ├─ cmd/                 các binary phát hành cho người dùng (game, nsgo-game, editor và các service daemon)
 ├─ internal/            helper dùng chung giữa các cây con, phần cài đặt CLI, thư viện chỉ dùng trong repo, kiểm tra toàn repo và fixture CI sizeprobe
 ├─ pkg/                 các package thư viện (github.com/nsgo-dev/game/pkg/<name>)

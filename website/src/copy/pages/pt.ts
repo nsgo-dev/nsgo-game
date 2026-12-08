@@ -56,7 +56,7 @@ export const ptPages: PagesCopy = {
       }
     ],
     "codeTitle": "Um componente é um jogo.",
-    "codeLead": "Um jogo é um componente do NSGo: vincula suas ações uma vez, roda um game.Loop no seu escopo, avança as ações a cada passo fixo e redesenha um Canvas no Draw. Este é o esqueleto do Cave Run, reduzido a um sprite.",
+    "codeLead": "Um jogo é um componente do NSGo: vincula suas ações uma vez, roda um gameloop.Loop no seu escopo, avança as ações a cada passo fixo e redesenha um Canvas no Draw. Este é o esqueleto do Cave Run, reduzido a um sprite.",
     "codePoints": [
       "Atualizações de passo fixo, quadros interpolados",
       "Teclado e controle na mesma ação",

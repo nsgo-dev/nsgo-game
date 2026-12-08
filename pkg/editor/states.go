@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/animclip"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
@@ -230,7 +230,7 @@ func formatTransitionDetail(tr animclip.TransitionDoc, fromAny bool) string {
 	return strings.Join(parts, ", ")
 }
 
-// StatesPlaying reports whether the state machine preview is running on game.Loop.
+// StatesPlaying reports whether the state machine preview is running on gameloop.Loop.
 func (e *Editor) StatesPlaying() bool { return e != nil && e.states.playing }
 
 // StatesDriveWithKeys reports whether Drive with keys is enabled in the state machine preview.
@@ -594,7 +594,7 @@ func (e *Editor) StatesClipResolver() animclip.ClipResolver {
 	return nil
 }
 
-// PlayStates starts fixed-step preview playback of the open state machine on game.Loop.
+// PlayStates starts fixed-step preview playback of the open state machine on gameloop.Loop.
 func (e *Editor) PlayStates() error {
 	if e.playing {
 		return ErrPlaying
@@ -615,7 +615,7 @@ func (e *Editor) PlayStates() error {
 	e.states.playing = true
 	e.states.machine.Play()
 	if e.scope != nil {
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate:   e.PlayRate,
 			Update: e.StepStates,
 		}

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -66,7 +66,7 @@ type racingGame struct {
 	wasTouchVisible bool
 	lastTouchAlpha  float32
 
-	loop            *game.Loop
+	loop            *gameloop.Loop
 	frame           *core.Signal[uint64]
 	settingsStore   *save.DefaultSettingsStore
 	settingsMenu    *gameui.SettingsMenu
@@ -82,7 +82,7 @@ type racingGame struct {
 	lastPhase       phase
 }
 
-// Root is the game's root NSGo component: the race on a GPU view, the HUD, the results screen and the touch controls over it, run by a fixed-step game.Loop.
+// Root is the game's root NSGo component: the race on a GPU view, the HUD, the results screen and the touch controls over it, run by a fixed-step gameloop.Loop.
 func Root(cx *core.Scope) core.Node { return root(cx, nil) }
 
 // root builds Root, handing the game to started first when it is set, as the tests do to watch the race.
@@ -96,7 +96,7 @@ func root(cx *core.Scope, started func(*racingGame)) core.Node {
 	if err != nil {
 		return core.Text{Content: fmt.Sprintf("Could not start the race: %v", err), Style: core.Style{Color: core.RGB(0xffffff), Padding: core.All(24)}}
 	}
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:      stepRate,
 		Immersive: true,
 		// Losing the window or sending the app to the background opens the same pause menu, and the race stays stopped until Resume.

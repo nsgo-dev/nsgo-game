@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/mcp/mcp3d"
 	"github.com/nsgo-dev/game/pkg/mcp/mcpui"
@@ -334,7 +334,7 @@ func callSkillMCPTool[T any](t *testing.T, app *nsgotest.App, cx *core.Scope, na
 	return out
 }
 
-// TestAgentSkillWorkflowBuildAndVerifyThroughMCP simulates an agent following skills/nsgo-game: authoring plain-text YAML project & scene files, validating them, loading the scene into an ECS world with a fixed-step game.Loop, attaching mcp.Bridge, and verifying deterministic gameplay over MCP.
+// TestAgentSkillWorkflowBuildAndVerifyThroughMCP simulates an agent following skills/nsgo-game: authoring plain-text YAML project & scene files, validating them, loading the scene into an ECS world with a fixed-step gameloop.Loop, attaching mcp.Bridge, and verifying deterministic gameplay over MCP.
 func TestAgentSkillWorkflowBuildAndVerifyThroughMCP(t *testing.T) {
 	dir := t.TempDir()
 	gameYAML := strings.Join([]string{
@@ -435,7 +435,7 @@ func TestAgentSkillWorkflowBuildAndVerifyThroughMCP(t *testing.T) {
 	rng := random.NewStreams(1)
 	var (
 		cx     *core.Scope
-		loop   *game.Loop
+		loop   *gameloop.Loop
 		bridge *mcp.Bridge
 	)
 
@@ -445,7 +445,7 @@ func TestAgentSkillWorkflowBuildAndVerifyThroughMCP(t *testing.T) {
 		mgr := scene.NewManager(s)
 		mgr.Push(&scene.Controller{Scene: sc})
 		frame := core.NewSignal(s, uint64(0))
-		loop = &game.Loop{
+		loop = &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				secs := float32(dt.Seconds())

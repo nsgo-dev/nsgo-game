@@ -56,7 +56,7 @@ export const koPages: PagesCopy = {
       }
     ],
     "codeTitle": "컴포넌트 하나가 게임 하나.",
-    "codeLead": "게임은 NSGo 컴포넌트입니다. 액션을 한 번 바인딩하고, 스코프에서 game.Loop를 실행하고, 고정 스텝마다 액션을 진행하며, Draw에서 Canvas를 다시 그립니다. 오른쪽은 Cave Run의 뼈대를 스프라이트 하나로 줄인 것입니다.",
+    "codeLead": "게임은 NSGo 컴포넌트입니다. 액션을 한 번 바인딩하고, 스코프에서 gameloop.Loop를 실행하고, 고정 스텝마다 액션을 진행하며, Draw에서 Canvas를 다시 그립니다. 오른쪽은 Cave Run의 뼈대를 스프라이트 하나로 줄인 것입니다.",
     "codePoints": [
       "고정 스텝 업데이트, 그리기 프레임 보간",
       "키보드와 게임패드를 같은 액션에",

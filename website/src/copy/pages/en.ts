@@ -56,7 +56,7 @@ export const enPages = {
       }
     ],
     "codeTitle": "One component is one game.",
-    "codeLead": "A game is an NSGo component. It binds its actions once, runs a game.Loop on its scope, steps the actions each fixed update and redraws a Canvas from Draw. This is Cave Run’s skeleton, cut down to one sprite.",
+    "codeLead": "A game is an NSGo component. It binds its actions once, runs a gameloop.Loop on its scope, steps the actions each fixed update and redraws a Canvas from Draw. This is Cave Run’s skeleton, cut down to one sprite.",
     "codePoints": [
       "Fixed-step updates, interpolated draw frames",
       "Keys and gamepads bound to the same action",

@@ -148,7 +148,7 @@ type navDetourTile struct {
 // pushed, when the target shifts, or when watched tiles change, and invoking callbacks for
 // off-mesh or flagged links.
 //
-// NavAgent is deterministic on fixed game.Loop steps and is not safe for concurrent use.
+// NavAgent is deterministic on fixed gameloop.Loop steps and is not safe for concurrent use.
 type NavAgent struct {
 	mesh         navAgentMesh
 	meshRevision uint64

@@ -15,7 +15,7 @@ const hitchLimit = 500 * time.Millisecond
 
 // Selector chooses the quality level a game runs at: the level its Config gives the Device to start, moved by measured frame times while the setting is auto, or the level the player sets.
 //
-// Feed it each frame's length with Observe, for example from game.Loop.FrameTime. While auto, it judges frames a window at a time. When more than a quarter run slower than the target it tries a configured intermediate canvas scale before stepping down a level. After Adapt.UpgradeWindows windows in a row with nine in ten frames inside 60% of the target frame time it can step up one level. It holds reduced canvas scales and avoids levels it stepped down from until the player resets auto.
+// Feed it each frame's length with Observe, for example from gameloop.Loop.FrameTime. While auto, it judges frames a window at a time. When more than a quarter run slower than the target it tries a configured intermediate canvas scale before stepping down a level. After Adapt.UpgradeWindows windows in a row with nine in ten frames inside 60% of the target frame time it can step up one level. It holds reduced canvas scales and avoids levels it stepped down from until the player resets auto.
 //
 // A Selector is not safe for concurrent use; use it from the scope that runs the loop.
 type Selector struct {

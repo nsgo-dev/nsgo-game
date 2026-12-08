@@ -160,7 +160,7 @@ mgr := modding.NewManager(cx, modding.ManagerOptions{
 
 ## Managing mod lifecycle in Go (`Manager`)
 
-Create a `Manager` on your NSGo scope with a `GameBridge` connecting mod actions to your game engine, discover mods from disk or `io/fs.FS`, and step them from `game.Loop`:
+Create a `Manager` on your NSGo scope with a `GameBridge` connecting mod actions to your game engine, discover mods from disk or `io/fs.FS`, and step them from `gameloop.Loop`:
 
 ```go
 mgr := modding.NewManager(cx, modding.ManagerOptions{
@@ -182,7 +182,7 @@ if _, err := mgr.Discover("mods"); err != nil {
 }
 _ = mgr.LoadAll() // validates manifests, resolves topological dependency order, isolates faults
 
-// In game.Loop.Update:
+// In gameloop.Loop.Update:
 mgr.Step(dt)
 
 // Render mod-mounted HUD panels in your NSGo view tree:

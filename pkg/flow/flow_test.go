@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -15,7 +15,7 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func startLoop(t *testing.T, rate int, update func(dt time.Duration)) *nsgotest.App {
 	t.Helper()
-	l := &game.Loop{Rate: rate, Update: update}
+	l := &gameloop.Loop{Rate: rate, Update: update}
 	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
 		return core.View{}
@@ -76,7 +76,7 @@ func TestTimersFireOnExactLoopStepAndPause(t *testing.T) {
 		t.Fatalf("everySteps after resume = %v, want [3 16]", everySteps)
 	}
 
-	// Background lifecycle pauses game.Loop itself, so timers pause automatically too.
+	// Background lifecycle pauses gameloop.Loop itself, so timers pause automatically too.
 	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleBackground})
 	app.Advance(time.Second)
 	if !slices.Equal(everySteps, []int{3, 16}) {

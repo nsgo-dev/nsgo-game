@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -278,7 +278,7 @@ func TestLoadTiledAnimatedTileAdvancesOnLoop(t *testing.T) {
 
 	var tick *core.Signal[int]
 	var wantIdx *core.Signal[int]
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate: 100,
 		Update: func(dt time.Duration) {
 			m.Update(dt)

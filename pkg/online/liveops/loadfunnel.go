@@ -35,9 +35,9 @@ const (
 	LoadStageCompileEnd = "compile_end"
 	// LoadStageGoStart marks when Go package initialization starts running.
 	LoadStageGoStart = "go_start"
-	// LoadStageFirstUpdate marks the first completed game.Loop.Update callback.
+	// LoadStageFirstUpdate marks the first completed gameloop.Loop.Update callback.
 	LoadStageFirstUpdate = "first_update"
-	// LoadStageFirstFrame marks the first completed rendered frame (game.Loop.Draw).
+	// LoadStageFirstFrame marks the first completed rendered frame (gameloop.Loop.Draw).
 	LoadStageFirstFrame = "first_frame"
 	// LoadStageFirstAssetGroup marks when the first assets.Group finishes loading.
 	LoadStageFirstAssetGroup = "first_asset_group"

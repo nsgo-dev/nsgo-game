@@ -46,7 +46,7 @@ const (
 	focusSteps = 45
 )
 
-// skirmish is a running game: the world and the computer player, and the player's selection, control groups and input. Root builds one and drives it from a game.Loop; tests drive it through Root or directly.
+// skirmish is a running game: the world and the computer player, and the player's selection, control groups and input. Root builds one and drives it from a gameloop.Loop; tests drive it through Root or directly.
 type skirmish struct {
 	data     *gameData
 	w        *world

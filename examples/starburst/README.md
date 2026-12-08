@@ -8,7 +8,7 @@ It demonstrates high-throughput 2D rendering (**1,000+ active moving sprites, bu
 
 - **Zero external assets**: Builds a premultiplied procedural pixel-art RGBA atlas (`ship`, `drone`, `swarm`, `bullet`, `orb`, `spark`, `ring`) in memory at startup.
 - **Single-batch 1000+ sprite pipeline**: Preallocated object pools (`enemies`, `bullets`, `orbs`), a zero-allocation intrusive spatial hash grid for `physics.TestCircleCircle` collisions, and three deterministic `particles.Emitter` instances (thruster trails, hit sparks, and explosions) rendered through one reusable `sprite.Batch`.
-- **1000-Sprite Stress Mode**: Toggle **STRESS 1000** from the HUD (or press `T`) to spawn and maintain 1,000+ active moving swarmers, drones, plasma bolts, XP orbs, and particle bursts on the fixed 60 Hz `game.Loop`.
+- **1000-Sprite Stress Mode**: Toggle **STRESS 1000** from the HUD (or press `T`) to spawn and maintain 1,000+ active moving swarmers, drones, plasma bolts, XP orbs, and particle bursts on the fixed 60 Hz `gameloop.Loop`.
 - **Camera & Visual Effects**: `tilemap.Camera` smooth follow with world bounds clamping, `postfx.Over` wrapping the arena canvas (HUD excluded) with `ShakeEffect` and `FlashEffect` animated on the platform's frame clock, expanding Nova shockwave rings, and a letterboxed 480×270 `screen.Viewport`.
 - **Quality presets (`quality`)**: Starts Android phones on Low at half canvas resolution with a quarter of the particles and without parallax, floor grid or screen flashes. Auto reduces canvas resolution before dropping a preset. The HUD stores the player's choice of Auto, Low, Medium or High. `BenchmarkArenaPresets` measures the simulation and draw recording at each level.
 - **Cross-Platform Input & Gamepad Readiness**:

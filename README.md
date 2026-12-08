@@ -49,7 +49,7 @@ Your game draws into one NSGo view (`Canvas`, pixel buffer, shader, or GPU view)
 
 - **Pure Go, six build targets**: Ship one Go codebase to **macOS, iOS, Windows, Linux, Android and Web**—zero hand-written C or `cgo` ([Platform Support](docs/en/platforms.md)).
 - **Drawn game, native UI**: Render your world at 60 fps or display refresh rate in a single view while keeping scores, menus and dialogs native NSGo views.
-- **2D & 3D on one shared foundation**: Fixed-step `game.Loop`, input actions, sound mixer, assets, saves and scene transitions are shared between 2D and 3D—mix both freely in one game.
+- **2D & 3D on one shared foundation**: Fixed-step `gameloop.Loop`, input actions, sound mixer, assets, saves and scene transitions are shared between 2D and 3D—mix both freely in one game.
 - **3D beyond games**: Describe 3D scenes in text files with primitives, glTF models and CSG solids, play them on seekable cutscene timelines, and render them on the GPU or headless without a window—the same packages drive tools such as [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](docs/en/scenemodel.md), [render3d](docs/en/render3d.md), [cutscene](docs/en/cutscene.md)).
 - **Visual 2D & 3D scene editor**: Run `go tool game editor` for a live viewport, scene hierarchy, inspector, transform gizmos, asset browser and Go plugin API ([Editor Guide](docs/en/editor.md)).
 - **Plain-text YAML everything**: Scenes, prefabs, materials, animations, data tables, bullet patterns, quests, input maps and project settings are versioned, schema-validated YAML—clean to review in Git and easy for both humans and AI agents to edit ([File Formats](docs/en/formats.md)).
@@ -93,7 +93,7 @@ Import only what you need from `github.com/nsgo-dev/game`. Browse the full inter
 
 | Area | Key Packages |
 | --- | --- |
-| **Core 2D** | `game` ([Loop](docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Errors](docs/en/errors.md)), `lfs` ([Git LFS pointers](docs/en/assets.md#git-lfs-pointers)), `expr` ([Expressions](docs/en/expr.md)) |
+| **Core 2D** | `gameloop` ([Loop](docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Errors](docs/en/errors.md)), `lfs` ([Git LFS pointers](docs/en/assets.md#git-lfs-pointers)), `expr` ([Expressions](docs/en/expr.md)) |
 | **Physics & Navigation** | `physics` ([2D Rigid](docs/en/physics2d-rigid.md)), `physics3d`, `ai`, `ai/cover3d`, `ai/perception3d`, `ai/smart3d`, `pathfind`, `pathfind/navbake`, `pathfind3d`, `pathfind3d/navbake3d`, `vehicle3d` |
 | **3D & Rendering** | `math3d`, `scene3d`, `render3d`, `fluid3d`, `gltf`, `ktx2`, `scenemodel`, `proctex`, `anim3d`, `world3d`, `voxel` ([Blender Guide](docs/en/3d-models-blender.md)) |
 | **Animation & Visual FX** | `tween`, `motion`, `animclip`, `skeletal`, `particles`, `pixelfx`, `lights2d`, `postfx`, `cutscene`, `camera`, `quality`, `sessionstats` |
@@ -157,7 +157,7 @@ Try the examples directly in your browser in the [Playground](https://nsgo.games
 
 ```text
 game/
-├─ go.mod / go.work     Go module github.com/nsgo-dev/game (root package game at root)
+├─ go.mod / go.work     Go module github.com/nsgo-dev/game (no Go files at root; library packages live under pkg/)
 ├─ cmd/                 binaries shipped to users (game, nsgo-game, editor, and the service daemons)
 ├─ internal/            helpers shared across subtrees, the CLI implementation, repo-only libraries, repo-wide checks and the sizeprobe CI fixture
 ├─ pkg/                 library packages (github.com/nsgo-dev/game/pkg/<name>)

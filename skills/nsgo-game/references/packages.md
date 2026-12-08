@@ -6,7 +6,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 
 | Package | Status | Purpose |
 | --- | --- | --- |
-| `game` | Stable | Fixed-step `Loop` (`Rate`, `Update`, `Draw`, `Paused`, `TimeScale`, `Step`, `StepNow`, `Steps`, `ElapsedSeconds`) |
+| `game/pkg/gameloop` | Stable | Fixed-step `Loop` (`Rate`, `Update`, `Draw`, `Paused`, `TimeScale`, `Step`, `StepNow`, `Steps`, `ElapsedSeconds`) |
 | `game/pkg/math2d` | Stable | Shared 2D `Vec2`, `Rect`, `Circle`, `Affine` types with lossless `core` conversions |
 | `game/pkg/random` | Stable | Seeded deterministic `Stream` and named `Streams` with `SetSeed` |
 | `game/pkg/mempool` | Experimental | Zero-alloc object pools: `Pool`, `Arena` with generational `Handle`s and `SlicePool` |

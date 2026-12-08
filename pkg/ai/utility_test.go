@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/internal/formattest"
 	"github.com/nsgo-dev/game/pkg/ai"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/random"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/nsgo/core"
@@ -451,7 +451,7 @@ func TestUtilitySelectorBehaviorTreeNode(t *testing.T) {
 	})
 
 	step := 0
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 20,
 		Update: func(dt time.Duration) {
 			step++

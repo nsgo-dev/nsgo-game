@@ -20,7 +20,7 @@ const FormatVersion = 2
 
 const defaultRate = 60
 
-// ActionSource supplies named actions and axes sampled once per game.Loop step.
+// ActionSource supplies named actions and axes sampled once per gameloop.Loop step.
 //
 // *input.Actions satisfies ActionSource for live play, *Recorder wraps an ActionSource to record it, and *Player satisfies ActionSource for playback, so a game reading input through ActionSource behaves identically in all three modes.
 type ActionSource interface {

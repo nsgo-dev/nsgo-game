@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/tilemap"
 	"github.com/nsgo-dev/game/pkg/tween"
 	"github.com/nsgo-dev/nsgo/core"
@@ -15,7 +15,7 @@ import (
 
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
-func startLoop(t *testing.T, l *game.Loop) *nsgotest.App {
+func startLoop(t *testing.T, l *gameloop.Loop) *nsgotest.App {
 	t.Helper()
 	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
@@ -342,7 +342,7 @@ func TestGroupStepsMultipleTweensOnGameLoop(t *testing.T) {
 		t.Fatalf("initial Len = %d, want 2", g.Len())
 	}
 
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate: 50, // exact 20ms steps
 		Update: func(dt time.Duration) {
 			g.Update(dt)
@@ -467,7 +467,7 @@ func TestTimelinePlaybackForwardReverseCuesAndLoopOnGameLoop(t *testing.T) {
 		t.Fatalf("Duration = %v, want 400ms", tl.Duration())
 	}
 
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate: 50, // exact 20ms steps
 		Update: func(dt time.Duration) {
 			tl.Update(dt)
@@ -585,7 +585,7 @@ func TestCameraMovesExactTargetsAndBoundsOnGameLoop(t *testing.T) {
 		rot := tween.CameraRotate(cam, math.Pi/2, 200*ms, core.EaseIn)
 		g.Add(pan, zoom, rot)
 
-		l := &game.Loop{Rate: 50, Update: g.Update}
+		l := &gameloop.Loop{Rate: 50, Update: g.Update}
 		app := startLoop(t, l)
 
 		// Midpoint check: Zoom started from effective 1 (not 0).
@@ -615,7 +615,7 @@ func TestCameraMovesExactTargetsAndBoundsOnGameLoop(t *testing.T) {
 		// Move to (980, 580) at zoom 1, rotation 0: valid clamped center is [100..900] x [50..550].
 		mv := tween.CameraMove(cam, 980, 580, 1, 0, 200*ms, core.Linear)
 
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Rate: 50,
 			Update: func(dt time.Duration) {
 				mv.Update(dt)
@@ -650,7 +650,7 @@ func TestCameraMovesExactTargetsAndBoundsOnGameLoop(t *testing.T) {
 
 		ft := tween.CameraFollowTransition(cam, func() core.Point { return player }, 200*ms, core.EaseInOut)
 
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Rate: 50, // 10 steps of 20ms
 			Update: func(dt time.Duration) {
 				// Player moves every step during the transition.
@@ -702,9 +702,9 @@ func TestCameraMovesExactTargetsAndBoundsOnGameLoop(t *testing.T) {
 			t.Fatalf("Seek(100ms): cam=(%g, %g, zoom=%g), want (100, 50, 1)", cam.X, cam.Y, cam.Zoom)
 		}
 
-		// Restart replays the entire choreography on game.Loop.
+		// Restart replays the entire choreography on gameloop.Loop.
 		tl.Restart()
-		l := &game.Loop{Rate: 50, Update: tl.Update}
+		l := &gameloop.Loop{Rate: 50, Update: tl.Update}
 		app := startLoop(t, l)
 		app.Advance(400 * ms)
 		if !tl.Done() || cam.X != 400 || cam.Y != 300 || cam.Zoom != 2 {

@@ -104,10 +104,10 @@ The request does nothing on desktops. Android may disregard it in multi-window o
 
 ## Video settings
 
-`Video` applies the display part of the player's settings (`save.DisplaySettings`) and windowed resolution to the window and a `game.Loop`: windowed or full screen on a chosen display, desktop windowed resolution centered on the current display, a cap on how many frames the loop draws a second, and, with `AutoDropLowPower`, a lower cap while the system is in low-power mode or under serious or critical thermal pressure. It ships no UI: a settings screen edits `save.Settings`, saves it and applies it again, and the game applies the saved settings at start:
+`Video` applies the display part of the player's settings (`save.DisplaySettings`) and windowed resolution to the window and a `gameloop.Loop`: windowed or full screen on a chosen display, desktop windowed resolution centered on the current display, a cap on how many frames the loop draws a second, and, with `AutoDropLowPower`, a lower cap while the system is in low-power mode or under serious or critical thermal pressure. It ships no UI: a settings screen edits `save.Settings`, saves it and applies it again, and the game applies the saved settings at start:
 
 ```go
-loop := &game.Loop{Update: update, Draw: draw}
+loop := &gameloop.Loop{Update: update, Draw: draw}
 video := &screen.Video{
 	Loop:             loop,
 	NativeWindowSize: core.Size{Width: 960, Height: 540},

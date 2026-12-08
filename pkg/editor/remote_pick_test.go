@@ -9,9 +9,9 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/editor"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	gamemcp "github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/physics"
@@ -31,7 +31,7 @@ type pickFixtureGame struct {
 	scene        *scene.Scene
 	world        *entities.World
 	physics      *physics.World
-	loop         *game.Loop
+	loop         *gameloop.Loop
 	bridge       *gamemcp.Bridge
 	spriteEntity func(*sprite.Sprite) entities.Entity
 	knight       entities.Entity
@@ -106,7 +106,7 @@ layers:
 	crateBody.UserData = crate
 	pw.Add(crateBody)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			cam.X += 1.5

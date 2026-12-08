@@ -3,7 +3,7 @@ package main
 import (
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -25,7 +25,7 @@ var viewport = screen.Viewport{
 	BarColor: barColor,
 }
 
-// starCatcher ties a world to the screen: a game.Loop steps it, and a Canvas draws it.
+// starCatcher ties a world to the screen: a gameloop.Loop steps it, and a Canvas draws it.
 type starCatcher struct {
 	world *world
 	// alpha is how far the current display frame falls between the last two steps.
@@ -39,7 +39,7 @@ func Root(cx *core.Scope) core.Node { return newStarCatcher(cx).view() }
 
 func newStarCatcher(cx *core.Scope) *starCatcher {
 	s := &starCatcher{world: newWorld(), frame: core.NewSignal(cx, uint64(0))}
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: s.update,
 		Draw: func(alpha float64) {

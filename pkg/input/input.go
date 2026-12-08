@@ -1,4 +1,4 @@
-// Package input turns touch regions, mouse buttons, relative mouse motion under a pointer lock, keyboard keys, game controller buttons and sticks, and device motion sensors into named actions and axes sampled once per game.Loop step, saves bindings in core.Storage across launches, and plays haptic and rumble feedback.
+// Package input turns touch regions, mouse buttons, relative mouse motion under a pointer lock, keyboard keys, game controller buttons and sticks, and device motion sensors into named actions and axes sampled once per gameloop.Loop step, saves bindings in core.Storage across launches, and plays haptic and rumble feedback.
 package input
 
 import (
@@ -65,7 +65,7 @@ type axisBinding struct {
 	positive string
 }
 
-// Actions maps touch regions, mouse buttons, relative mouse motion under a pointer lock, keyboard keys and game controllers to named actions and axes, sampled once per fixed game.Loop step.
+// Actions maps touch regions, mouse buttons, relative mouse motion under a pointer lock, keyboard keys and game controllers to named actions and axes, sampled once per fixed gameloop.Loop step.
 //
 // Call Attach on the game's view (or forward events to OnTouch, OnPressDown, OnPressUp, OnMouseMove, OnMouseLeave, OnContextMenu, OnPointerDelta, OnKeyDown and OnKeyUp), call WatchKeys to hear the keys held anywhere on the window, call WatchGamepads to read game controllers, and call Step at the start of each Loop.Update. Between steps, Pressed, JustPressed, JustReleased and Axis report that step's snapshot. A quick tap that starts and ends between two steps is latched so it still registers for one step.
 //
@@ -73,7 +73,7 @@ type axisBinding struct {
 type Actions struct {
 	// MapPoint, when set, transforms a touch or mouse position from the view's coordinates before testing TouchRegion and MouseRegion bounds, such as mapping a view to a letterboxed virtual canvas. Returning false ignores the point for region tests.
 	MapPoint func(core.Point) (core.Point, bool)
-	// Wake, when set (for example to loop.MarkDirty on an OnDemand game.Loop), is called whenever input arrives so an idle loop wakes to run a Step and draw the result.
+	// Wake, when set (for example to loop.MarkDirty on an OnDemand gameloop.Loop), is called whenever input arrives so an idle loop wakes to run a Step and draw the result.
 	Wake func()
 	// Mixer, when set, has its Unblock called on a press, touch or key press a sees, retrying any music tracks blocked by browser autoplay policies (audio.NotAllowed) until NSGo signals audio unlock directly (nsgo-dev/nsgo#2675).
 	Mixer *sound.Mixer
@@ -533,7 +533,7 @@ func (a *Actions) claimsTouch(p core.Point) bool {
 	return false
 }
 
-// Step samples the current input state into the step snapshot. Call it once at the start of each game.Loop.Update step.
+// Step samples the current input state into the step snapshot. Call it once at the start of each gameloop.Loop.Update step.
 func (a *Actions) Step() {
 	a.pollGamepads()
 	a.prev, a.curr = a.curr, a.prev

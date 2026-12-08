@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
@@ -36,7 +36,7 @@ var twoDisplays = core.Environment{Displays: []core.DisplayInfo{
 }}
 
 // startVideo runs v and l in an app's root view with two displays.
-func startVideo(t *testing.T, v *screen.Video, l *game.Loop) *nsgotest.App {
+func startVideo(t *testing.T, v *screen.Video, l *gameloop.Loop) *nsgotest.App {
 	t.Helper()
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		if l != nil {
@@ -142,7 +142,7 @@ func TestVideoSettingsAreRestoredOnTheNextLaunch(t *testing.T) {
 	}
 
 	got := recordFullScreen(t)
-	l := &game.Loop{}
+	l := &gameloop.Loop{}
 	v := &screen.Video{Loop: l}
 	var loadErr error
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -165,7 +165,7 @@ func TestVideoSettingsAreRestoredOnTheNextLaunch(t *testing.T) {
 
 func TestVideoSettingsAppliedBeforeRunTakeEffectWhenItStarts(t *testing.T) {
 	got := recordFullScreen(t)
-	l := &game.Loop{}
+	l := &gameloop.Loop{}
 	v := &screen.Video{Loop: l}
 	s := save.DefaultSettings().Display
 	s.Fullscreen, s.DisplayIndex, s.FrameCap = true, 1, 20
@@ -216,7 +216,7 @@ func drawsPerSecond(app *nsgotest.App, draws *int) int {
 
 func TestFrameCapChangesTheDrawingRate(t *testing.T) {
 	draws := 0
-	l := &game.Loop{Draw: func(float64) { draws++ }}
+	l := &gameloop.Loop{Draw: func(float64) { draws++ }}
 	v := &screen.Video{Loop: l}
 	app := startVideo(t, v, l)
 	s := save.DefaultSettings().Display
@@ -244,7 +244,7 @@ func TestAutoDropLowersTheCapWhileConstrainedAndRestoresIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// frames counts the display frames the loop receives: the cap lowers the display rate it asks for (core.Scope.SetPreferredFrameRate), not only how many of those frames draw.
 			draws, frames := 0, 0
-			l := &game.Loop{Draw: func(float64) { draws++ }, FrameTime: func(time.Duration) { frames++ }}
+			l := &gameloop.Loop{Draw: func(float64) { draws++ }, FrameTime: func(time.Duration) { frames++ }}
 			v := &screen.Video{Loop: l}
 			app := startVideo(t, v, l)
 			apply(app, v, save.DefaultSettings().Display)
@@ -285,7 +285,7 @@ func TestAutoDropLowersTheCapWhileConstrainedAndRestoresIt(t *testing.T) {
 }
 
 func TestAutoDropKeepsALowerCapAndHonorsTheSetting(t *testing.T) {
-	l := &game.Loop{}
+	l := &gameloop.Loop{}
 	v := &screen.Video{Loop: l, LowPowerCap: 24}
 	app := startVideo(t, v, l)
 	s := save.DefaultSettings().Display
@@ -325,7 +325,7 @@ func TestConstrained(t *testing.T) {
 }
 
 func TestStopReleasesTheDrop(t *testing.T) {
-	l := &game.Loop{}
+	l := &gameloop.Loop{}
 	v := &screen.Video{Loop: l}
 	var stop func()
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -345,7 +345,7 @@ func TestStopReleasesTheDrop(t *testing.T) {
 
 func TestDisposingTheOwnerReleasesTheDropAndTheWindow(t *testing.T) {
 	got := recordFullScreen(t)
-	l := &game.Loop{}
+	l := &gameloop.Loop{}
 	v := &screen.Video{Loop: l}
 	var root *core.Scope
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -398,7 +398,7 @@ func TestDroppedUpdatesTheComputationsReadingIt(t *testing.T) {
 }
 
 func ExampleVideo() {
-	l := &game.Loop{}
+	l := &gameloop.Loop{}
 	v := &screen.Video{Loop: l}
 	s := save.DefaultSettings().Display
 	s.FrameCap = 30

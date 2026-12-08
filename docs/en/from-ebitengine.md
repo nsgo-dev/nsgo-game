@@ -8,7 +8,7 @@ Both are Go, so most of your game logic moves over unchanged. What changes is th
 
 | Ebitengine | Here | Guide |
 | --- | --- | --- |
-| `ebiten.Game.Update` at `ebiten.TPS()` | `game.Loop.Update(dt)` at `Loop.Rate` | [Loop](loop.md) |
+| `ebiten.Game.Update` at `ebiten.TPS()` | `gameloop.Loop.Update(dt)` at `Loop.Rate` | [Loop](loop.md) |
 | `ebiten.Game.Draw(screen)` | `core.Canvas.Draw(d, size)`, redrawn from `Loop.Draw(alpha)` | [Loop](loop.md) |
 | `Layout(outsideWidth, outsideHeight)` | `screen.Viewport` with `ModeFit`, `ModeFill`, `ModeStretch` or `ModeExpand` | [screen](screen.md) |
 | `*ebiten.Image`, `SubImage` | `sprite.Atlas` and its `Frame` values | [sprite](sprite.md) |
@@ -18,7 +18,7 @@ Both are Go, so most of your game logic moves over unchanged. What changes is th
 | `ebiten.SetFullscreen`, `SetWindowSize` | `screen.Video.Apply` and `ApplyResolution` | [screen](screen.md) |
 | `ebiten.SetTPS` | `Loop.Rate` for updates and `Loop.DrawRate` for the draw cap | [Loop](loop.md) |
 | `ebiten.SetCursorMode(ebiten.CursorModeCaptured)` | `input.Actions.LockPointer` | [input](input.md#mouselook-through-pointer-lock) |
-| `ebiten.SetRunnableOnUnfocused(false)` | Set `Loop.PauseOnLeave` to `game.LeaveInactive` for a pause that stays in effect on return | [Loop](loop.md) |
+| `ebiten.SetRunnableOnUnfocused(false)` | Set `Loop.PauseOnLeave` to `gameloop.LeaveInactive` for a pause that stays in effect on return | [Loop](loop.md) |
 | A hand-written scene switcher | `scene.Manager` with transitions | [scene](scene.md) |
 | A slice of structs you update yourself | `entities.World`, components and systems | [Entities](entities.md) |
 | `//go:embed` plus `ebitenutil.NewImageFromFile` | `"asset:"` URIs in `resources/` loaded via `assets.Manager` (optional `assets.WithFS` for `//go:embed`) | [assets](assets.md) |
@@ -33,7 +33,7 @@ Both are Go, so most of your game logic moves over unchanged. What changes is th
 
 ## The loop
 
-Ebitengine calls `Update` 60 times a second by default and `Draw` once per display frame. `game.Loop` keeps the same split: `Update` gets a fixed `dt` of `1/Rate` seconds (60 updates a second by default), and `Draw` runs once per display frame with `alpha`, how far the frame falls into the next update. Pass `alpha` to the canvas through a `core.Signal` and interpolate between the last two states, so motion stays smooth on 120 Hz displays without changing the update rate. `Loop` also pauses while the app is in the background and caps the updates one frame may run after a hitch. See [Loop](loop.md).
+Ebitengine calls `Update` 60 times a second by default and `Draw` once per display frame. `gameloop.Loop` keeps the same split: `Update` gets a fixed `dt` of `1/Rate` seconds (60 updates a second by default), and `Draw` runs once per display frame with `alpha`, how far the frame falls into the next update. Pass `alpha` to the canvas through a `core.Signal` and interpolate between the last two states, so motion stays smooth on 120 Hz displays without changing the update rate. `Loop` also pauses while the app is in the background and caps the updates one frame may run after a hitch. See [Loop](loop.md).
 
 `ebiten.ActualFPS` becomes `FPS` on the [gamedebug](gamedebug.md) overlay's `Stats()`, the average frame rate over the frames it recorded (0 under `-tags release`); the overlay also draws a frame-time graph, and `nsgo dev -fps` shows NSGo's monitor. In place of `ebiten.ActualTPS`, `Loop.Steps()` counts the fixed updates run so far and `Loop.Elapsed()` is the simulated time they advanced. Use these values for diagnostics rather than changing the simulation rate.
 
@@ -47,7 +47,7 @@ Use `screen.Video.Apply` for fullscreen settings and `Video.ApplyResolution` for
 
 ## Lifecycle and audio
 
-`Loop` suspends updates while the app is backgrounded and normally continues when it returns. Set `PauseOnLeave` to `game.LeaveInactive` to pause on focus loss until the game explicitly resumes. Use `Loop.OnLeave` to save progress and `actions.WatchLifecycle(cx)` to release held input. `sound.Mixer` mutes in the background on its own. Wire `Loop.OnPause` to `Mixer.SetPaused` to keep gameplay audio paused with the game. See [Loop](loop.md), [input](input.md) and [sound](sound.md#background-muting).
+`Loop` suspends updates while the app is backgrounded and normally continues when it returns. Set `PauseOnLeave` to `gameloop.LeaveInactive` to pause on focus loss until the game explicitly resumes. Use `Loop.OnLeave` to save progress and `actions.WatchLifecycle(cx)` to release held input. `sound.Mixer` mutes in the background on its own. Wire `Loop.OnPause` to `Mixer.SetPaused` to keep gameplay audio paused with the game. See [Loop](loop.md), [input](input.md) and [sound](sound.md#background-muting).
 
 `sound.Effect` plays short decoded sounds. `sound.Music.Play` streams an `audio.Source`, such as a track identified by an asset URI. Use `PlayWithIntro` or `PlaySections` for music with a separate intro and loop. See [sound](sound.md#music-and-crossfades).
 

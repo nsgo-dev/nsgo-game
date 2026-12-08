@@ -1,9 +1,9 @@
 # Loop
 
-`game.Loop` drives fixed-step updates and interpolated frame draws on an NSGo scope's display frames, pausing automatically while the app is in the background.
+`gameloop.Loop` drives fixed-step updates and interpolated frame draws on an NSGo scope's display frames, pausing automatically while the app is in the background.
 
 ```go
-import "github.com/nsgo-dev/game"
+import "github.com/nsgo-dev/game/pkg/gameloop"
 ```
 
 ## How the fixed step works
@@ -64,7 +64,7 @@ func Ball(cx *core.Scope) core.Node {
 	var x, last float32
 	alpha := core.NewSignal(cx, 0.0)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			last = x
@@ -100,7 +100,7 @@ If a single frame takes much longer than usual (a debugger pause, a slow frame, 
 Set `MaxSteps` explicitly when you need a tighter bound (for example, `MaxSteps: 3` for heavy physics):
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:     60,
 	MaxSteps: 3,
 	Update:   stepWorld,
@@ -115,7 +115,7 @@ Each frame adds the time between its timestamp and the previous frame's, exactly
 Set `FrameTime` to read each frame's length, the time it adds, ahead of the frame's updates; a frame that adds nothing passes 0. Frame-time statistics, such as [quality](quality.md)'s `Selector`, read it. The first frame back from the background measures from the time the window showed again, not the time away, and `FrameTime` may call the `stop` function `Run` returned, which ends the frame before any update. It also fires while `Paused` is set, so a caller that should only measure frames that simulate skips them itself.
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	FrameTime: func(dt time.Duration) { selector.Observe(dt) },
 	Update:    stepWorld,
 	Draw:      renderWorld,
@@ -128,7 +128,7 @@ loop := &game.Loop{
 
 ```go
 mixer.SetPauseExempt("ui", true)
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:    60,
 	OnPause: mixer.SetPaused,
 	Update:  stepWorld,
@@ -152,7 +152,7 @@ Gameplay freezes and slow-motion often need part of the scene to keep stepping o
 - **Examples**: see [`examples/hitstop`](https://github.com/nsgo-dev/game/tree/main/examples/hitstop) for a live arena combining hit-stop, camera shake, slow-motion and a pause overlay.
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:    60,
 	OnPause: timers.SetPaused,
 	Update: func(dt time.Duration) {
@@ -210,7 +210,7 @@ Menu-heavy, turn-based and narrative games often sit waiting for the player to t
 - **Wiring input**: assign `actions.Wake = loop.MarkDirty` on [`input.Actions`](input.md#waking-an-idle-ondemand-loop) (and `TouchControls.OnWake` or `GestureRecognizer.Wake` when used without a bound `Actions`), and call `loop.MarkDirty()` from view callbacks (such as button `OnPress`) that mutate state outside `Update`.
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:     60,
 	OnDemand: true,
 	Idle: func() bool {
@@ -248,7 +248,7 @@ Calling `stop()` is safe to repeat and safe from inside `Update`: if `Update` st
 
 ```go
 var stop func()
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		if gameOver {
 			stop()
@@ -272,7 +272,7 @@ While the loop runs in the foreground and is active (not `Paused`, and not idle 
 - **Cutscenes**: [`cutscene.Player`](cutscene.md) takes its own display hold while a cutscene plays, so pausing the game loop underneath a cutscene does not let the screen sleep.
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:        60,
 	PausedAwake: 30 * time.Second, // optional grace period on pause menus
 	Update:      stepWorld,
@@ -286,7 +286,7 @@ loop.Run(cx)
 Set `Immersive` to hide a phone's system bars while the game plays and bring them back in menus. The loop calls NSGo's `mobile.Immersive`: Android hides its status and navigation bars and shows them briefly on an edge swipe, iOS hides the status bar and lets the home indicator fade, and HarmonyOS hides its status bar, navigation bar and navigation indicator. Desktop and web targets ignore it.
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Immersive: true,
 	Update:    stepWorld,
 	Draw:      renderWorld,
@@ -314,7 +314,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -323,7 +323,7 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func TestLoopSimulation(t *testing.T) {
 	updates := 0
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:     60,
 		MaxSteps: 4,
 		Update: func(dt time.Duration) {

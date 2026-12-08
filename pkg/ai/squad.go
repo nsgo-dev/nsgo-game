@@ -575,7 +575,7 @@ type SquadRoleSpec struct {
 // Squad coordinates a group of AI agents with a deterministic member roster, shared SquadState,
 // score-driven tactical role assignments, and squad-level orders readable by behavior trees.
 //
-// Squad is not safe for concurrent use; drive it on game.Loop's fixed steps.
+// Squad is not safe for concurrent use; drive it on gameloop.Loop's fixed steps.
 type Squad struct {
 	id       uint64
 	members  []uint64 // kept sorted ascending by AgentID

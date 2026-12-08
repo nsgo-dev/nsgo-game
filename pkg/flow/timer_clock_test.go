@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -88,7 +88,7 @@ func TestTimersClockRealWithLoopTimeScaleAndHitStop(t *testing.T) {
 	ts.AfterOn(flow.ClockReal, 200*time.Millisecond, func() { realFired++ })
 
 	// 50 Hz = exact 20ms per fixed step, avoiding 60 Hz nanosecond truncation.
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:      50,
 		TimeScale: 0.25,
 		OnPause:   ts.SetPaused,

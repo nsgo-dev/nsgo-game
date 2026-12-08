@@ -6,8 +6,8 @@ package hostbridge
 import (
 	"sync"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -40,7 +40,7 @@ type eventSubscriber struct {
 // Bridge exposes the host embedding contract.
 type Bridge struct {
 	cx    *core.Scope
-	loop  *game.Loop
+	loop  *gameloop.Loop
 	mixer *sound.Mixer
 
 	mu          sync.Mutex
@@ -53,7 +53,7 @@ type Bridge struct {
 }
 
 // Attach listens for the stable pause and mute events sent by an embedding host.
-func Attach(cx *core.Scope, loop *game.Loop, mixer *sound.Mixer) *Bridge {
+func Attach(cx *core.Scope, loop *gameloop.Loop, mixer *sound.Mixer) *Bridge {
 	b := &Bridge{cx: cx, loop: loop, mixer: mixer}
 	if cx == nil {
 		return b

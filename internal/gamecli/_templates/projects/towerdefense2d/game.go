@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -51,7 +51,7 @@ const (
 	messageSteps = 2 * StepRate
 )
 
-// Game connects a World to NSGo: it runs the world on a fixed-step game.Loop, reads the keyboard, gamepads and touches through input.Actions, and keeps the HUD in step with the world.
+// Game connects a World to NSGo: it runs the world on a fixed-step gameloop.Loop, reads the keyboard, gamepads and touches through input.Actions, and keeps the HUD in step with the world.
 type Game struct {
 	// World is the game being played.
 	World *World
@@ -60,7 +60,7 @@ type Game struct {
 	// Viewport maps the map, in game points, onto the canvas.
 	Viewport screen.Viewport
 	// Loop runs the game.
-	Loop *game.Loop
+	Loop *gameloop.Loop
 
 	// Cursor is the cell the player builds on and picks towers with.
 	Cursor pathfind.Cell
@@ -158,7 +158,7 @@ func NewGameView(cx *core.Scope) (*Game, core.Node) {
 	g.Actions.WatchGamepads(cx)
 	g.Actions.WatchLifecycle(cx)
 
-	g.Loop = &game.Loop{
+	g.Loop = &gameloop.Loop{
 		Rate:   StepRate,
 		Update: func(dt time.Duration) { g.updateWith(dt) },
 		FrameTime: func(dt time.Duration) {

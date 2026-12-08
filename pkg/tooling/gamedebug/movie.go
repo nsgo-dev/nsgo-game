@@ -16,7 +16,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/core"
@@ -137,7 +137,7 @@ const (
 // MovieSession controls an active fixed-rate movie recording started by StartMovie.
 type MovieSession struct {
 	cx            *core.Scope
-	loop          *game.Loop
+	loop          *gameloop.Loop
 	opts          MovieOptions
 	rate          int
 	stepsPerFrame int
@@ -176,7 +176,7 @@ type MovieSession struct {
 // encoding and disk writes run off-thread so slow captures never drop frames or
 // freeze the UI. When cx is nil, opts.Capture is required and frames run in a
 // dedicated goroutine.
-func RecordMovie(cx *core.Scope, l *game.Loop, opts MovieOptions) (stop func() error, err error) {
+func RecordMovie(cx *core.Scope, l *gameloop.Loop, opts MovieOptions) (stop func() error, err error) {
 	sess, err := StartMovie(cx, l, opts)
 	if err != nil {
 		return nil, err
@@ -190,7 +190,7 @@ func RecordMovie(cx *core.Scope, l *game.Loop, opts MovieOptions) (stop func() e
 // StartMovie starts a fixed-rate deterministic movie recording session and
 // returns a MovieSession for inspecting progress, waiting for completion, or
 // stopping early.
-func StartMovie(cx *core.Scope, l *game.Loop, opts MovieOptions) (*MovieSession, error) {
+func StartMovie(cx *core.Scope, l *gameloop.Loop, opts MovieOptions) (*MovieSession, error) {
 	if l == nil {
 		return nil, errors.New("gamedebug: nil loop")
 	}

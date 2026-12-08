@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
@@ -27,14 +27,14 @@ type padHarness struct {
 	last    padStep
 }
 
-// startPadHarness runs a game.Loop that steps actions and reads the controllers through WatchGamepads, called in a child scope that is mounted while shown is true.
+// startPadHarness runs a gameloop.Loop that steps actions and reads the controllers through WatchGamepads, called in a child scope that is mounted while shown is true.
 func startPadHarness(t *testing.T, setup func(a *input.Actions)) *padHarness {
 	t.Helper()
 	h := &padHarness{actions: input.NewActions()}
 	setup(h.actions)
 	h.app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		h.shown = core.NewSignal(cx, true)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(time.Duration) {
 				a := h.actions
@@ -274,7 +274,7 @@ func TestWatchGamepadsReadsNothingWhenAccessIsRefused(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.ProvideAccess(denyGamepads{})
 		a.WatchGamepads(cx)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(time.Duration) {
 				a.Step()

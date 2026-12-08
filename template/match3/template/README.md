@@ -12,7 +12,7 @@ It demonstrates:
 - The rules from `pkg/match3`: matches of every shape, special gems and their combinations, jelly, crates and ice, cascades, hints and reshuffles of a board with no moves, all deterministic for a seed.
 - Lives on an `idle.Meter` that refills on the wall clock while the app is closed, and best results and unlocks from `progression.Progress`, saved with `save.Store`.
 - The coins, boosters and the out-of-moves offer in `economy.yaml`.
-- A fixed-step `game.Loop` that reads `input.Actions`, bound from the input map in `game.yaml`, and animates swaps, clears and falls with `tween`.
+- A fixed-step `gameloop.Loop` that reads `input.Actions`, bound from the input map in `game.yaml`, and animates swaps, clears and falls with `tween`.
 - Native NSGo controls for the map, the counters and the dialogs, over a board drawn on a `core.Canvas` with no image files.
 - Headless tests that play level 1 to a win and to a loss through `nsgotest` by touch, the mouse, the keyboard and a game controller, and a bot that wins every level within its moves.
 

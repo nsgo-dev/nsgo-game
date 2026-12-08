@@ -18,7 +18,7 @@ game 是用纯 Go 编写的 [NSGo](https://nsgo.dev/zh/) 应用 2D 与 3D 游戏
 
 | 包 | 导入路径 | 指南 | 内容 |
 | --- | --- | --- | --- |
-| `game` | `github.com/nsgo-dev/game` | [Loop](loop.md) | `Loop`，所有包共用的固定步长循环 |
+| `gameloop` | `github.com/nsgo-dev/game/pkg/gameloop` | [Loop](loop.md) | `Loop`，所有包共用的固定步长循环 |
 | `sprite` | `github.com/nsgo-dev/game/pkg/sprite` | [sprite](sprite.md) | 图集、帧、动画、精灵，以及绘制到 `Canvas` 中的批次 |
 | `sound` | `github.com/nsgo-dev/game/pkg/sound` | [sound](sound.md) | `Mixer` 及其音效和音乐 |
 | `input` | `github.com/nsgo-dev/game/pkg/input` | [input](input.md) | 基于触摸区域、鼠标按键、键盘按键、指针锁定鼠标视角和游戏手柄的命名动作与轴，支持 `core.Storage` 持久化 |
@@ -183,7 +183,7 @@ go get github.com/nsgo-dev/game
 
 ## 一帧如何运行
 
-游戏就是一个 NSGo 组件。它在自己的作用域上启动一个 `game.Loop`，循环运行在 NSGo 的 `RequestAnimationFrame` 上：
+游戏就是一个 NSGo 组件。它在自己的作用域上启动一个 `gameloop.Loop`，循环运行在 NSGo 的 `RequestAnimationFrame` 上：
 
 1. 每个显示帧累加距上一帧的时间，其中包含几个完整的固定步长，就运行几次 `Update`，可能是零次，也可能是多次。
 2. `Update` 按固定的 `dt` 推进游戏状态，让动画和计时器向前走。

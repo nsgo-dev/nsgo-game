@@ -88,7 +88,7 @@ if muzzle, ok := hero.PointWorld("muzzle"); ok {
 
 ## Animation
 
-`Animation` 依次播放一组 `AnimationFrame`，每帧都有自己的 `Duration`，在 `game.Loop.Update` 中通过 `Update(dt)` 推进：
+`Animation` 依次播放一组 `AnimationFrame`，每帧都有自己的 `Duration`，在 `gameloop.Loop.Update` 中通过 `Update(dt)` 推进：
 
 ```go
 type Animation struct {

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/internal/loaderrtest"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
@@ -228,10 +228,10 @@ func TestHapticsPlayerMethodAndLoopOnPause(t *testing.T) {
 	// Calling Player.Haptics() before WatchGamepads must still bind once WatchGamepads runs.
 	p0Haptics := players.Player(0).Haptics()
 
-	var loop *game.Loop
+	var loop *gameloop.Loop
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		players.WatchGamepads(cx)
-		loop = &game.Loop{
+		loop = &gameloop.Loop{
 			Rate:    60,
 			OnPause: players.SetPaused,
 		}

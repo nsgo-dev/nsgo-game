@@ -81,13 +81,13 @@ camBuf, err := render3d.NewCameraBuffer(cx, dev)
 layouts := []*gpu.BindGroupLayout{render3d.CameraGroup: camBuf.Layout()}
 pipe, err := dev.CreatePipeline(cx, gpu.PipelineDesc{Layouts: layouts /* 着色器、顶点缓冲区、深度 */})
 
-// 每帧，在 game.Loop.Draw 中：
+// 每帧，在 gameloop.Loop.Draw 中：
 camBuf.WriteCamera(&drawn)
 pass.SetPipeline(pipe)
 pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
 ```
 
-参考测试通过 `gpu.NewSoftwareRenderer` 无头渲染同一个场景，分别使用在 `game.Loop` 上环绕的透视相机和正交相机，并把每一帧与 `render3d/testdata/golden/camera_perspective.png` 和 `camera_orthographic.png` 比较；设置 `UPDATE_GOLDEN=1` 会重写这两张图。
+参考测试通过 `gpu.NewSoftwareRenderer` 无头渲染同一个场景，分别使用在 `gameloop.Loop` 上环绕的透视相机和正交相机，并把每一帧与 `render3d/testdata/golden/camera_perspective.png` 和 `camera_orthographic.png` 比较；设置 `UPDATE_GOLDEN=1` 会重写这两张图。
 
 ## PBR 着色中的方向光、点光源与聚光灯（`LightRig`、`GPULightBuffer`）
 

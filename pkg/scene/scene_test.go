@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/game/pkg/tilemap"
@@ -479,7 +479,7 @@ func TestManagerSwitchPushPopLifecycleAndDisposal(t *testing.T) {
 			aScope = cx
 			events = append(events, "A:enter")
 			cx.Cleanup(func() { events = append(events, "A:cleanup") })
-			l := &game.Loop{Rate: 60, Update: func(time.Duration) { aTicks++ }}
+			l := &gameloop.Loop{Rate: 60, Update: func(time.Duration) { aTicks++ }}
 			l.Run(cx)
 		},
 		Pause:  func() { events = append(events, "A:pause") },
@@ -497,7 +497,7 @@ func TestManagerSwitchPushPopLifecycleAndDisposal(t *testing.T) {
 			overlayScope = cx
 			events = append(events, "O:enter")
 			cx.Cleanup(func() { events = append(events, "O:cleanup") })
-			l := &game.Loop{Rate: 60, Update: func(time.Duration) { overlayTicks++ }}
+			l := &gameloop.Loop{Rate: 60, Update: func(time.Duration) { overlayTicks++ }}
 			l.Run(cx)
 		},
 		Exit: func() { events = append(events, "O:exit") },
@@ -515,7 +515,7 @@ func TestManagerSwitchPushPopLifecycleAndDisposal(t *testing.T) {
 			bScope = cx
 			events = append(events, "B:enter")
 			cx.Cleanup(func() { events = append(events, "B:cleanup") })
-			l := &game.Loop{Rate: 60, Update: func(time.Duration) { bTicks++ }}
+			l := &gameloop.Loop{Rate: 60, Update: func(time.Duration) { bTicks++ }}
 			l.Run(cx)
 		},
 		Exit: func() { events = append(events, "B:exit") },
@@ -635,7 +635,7 @@ func TestFadeCrossfadeDrawsExpectedAlphaAndDisposesOldScene(t *testing.T) {
 		Enter: func(cx *core.Scope) {
 			oldScope = cx
 			cx.Cleanup(func() { oldCleaned = true })
-			l := &game.Loop{Rate: 60, Update: func(time.Duration) { oldTicks++ }}
+			l := &gameloop.Loop{Rate: 60, Update: func(time.Duration) { oldTicks++ }}
 			l.Run(cx)
 		},
 		Exit: func() { oldExited = true },
@@ -941,14 +941,14 @@ func TestDisposingManagerParentScopeExitsStackedScenes(t *testing.T) {
 				mgr := scene.NewManager(cx)
 				mgr.Switch(&scene.Controller{
 					Enter: func(cx *core.Scope) {
-						l := &game.Loop{Rate: 60, Update: func(time.Duration) { aTicks++ }}
+						l := &gameloop.Loop{Rate: 60, Update: func(time.Duration) { aTicks++ }}
 						l.Run(cx)
 					},
 					Exit: func() { exited = append(exited, "A") },
 				}, nil)
 				mgr.Push(&scene.Controller{
 					Enter: func(cx *core.Scope) {
-						l := &game.Loop{Rate: 60, Update: func(time.Duration) { bTicks++ }}
+						l := &gameloop.Loop{Rate: 60, Update: func(time.Duration) { bTicks++ }}
 						l.Run(cx)
 					},
 					Exit: func() { exited = append(exited, "B") },

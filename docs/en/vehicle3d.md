@@ -32,7 +32,7 @@ car, err := vehicle3d.New(world, vehicle3d.ReferenceConfig(), physics3d.Vec3{Y: 
 if err != nil { ... }
 
 controls := vehicle3d.DefaultControls()
-loop := &game.Loop{Update: func(dt time.Duration) {
+loop := &gameloop.Loop{Update: func(dt time.Duration) {
 	actions.Step()
 	car.SetInput(controls.Read(actions))
 	car.Step(world, dt)
@@ -153,7 +153,7 @@ race.OnLap = func(ev vehicle3d.LapEvent) {
 // After each World.Step:
 rec.Record(car.Body.Pos, car.Body.Rot)
 
-// Drawing the ghost, with game.Loop's draw alpha:
+// Drawing the ghost, with gameloop.Loop's draw alpha:
 pos, rot := best.Pose(float64(step) + alpha)
 ```
 

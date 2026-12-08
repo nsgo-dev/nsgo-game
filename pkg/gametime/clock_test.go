@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gametime"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -106,7 +106,7 @@ func TestClock30HzAnd60HzParityAndEvents(t *testing.T) {
 			log = append(log, "end:"+d.String())
 		})
 
-		loop := &game.Loop{Rate: rate}
+		loop := &gameloop.Loop{Rate: rate}
 		detach := clk.AttachLoop(loop)
 		defer detach()
 
@@ -327,8 +327,8 @@ func TestClockProcessModesWithLoopAndScheduler(t *testing.T) {
 	always, _ := gametime.NewClock(cal)
 	always.SetProcessMode(entities.ProcessAlways)
 
-	// Test with game.Loop driven by nsgotest frames across unpaused and paused phases.
-	loop := &game.Loop{Rate: 60}
+	// Test with gameloop.Loop driven by nsgotest frames across unpaused and paused phases.
+	loop := &gameloop.Loop{Rate: 60}
 	d1 := pausable.AttachLoop(loop)
 	d2 := whenPaused.AttachLoop(loop)
 	d3 := always.AttachLoop(loop)

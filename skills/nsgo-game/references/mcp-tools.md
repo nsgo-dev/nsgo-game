@@ -29,7 +29,7 @@ bridge, err := mcp.Attach(cx, mcp.Config{
 	EntityLayer: func(e entities.Entity) string { return g.layers[e] },
 
 	// Fixed-step loop & seeding (#462)
-	Loop:          g.loop, // or LoopFunc: func() *game.Loop
+	Loop:          g.loop, // or LoopFunc: func() *gameloop.Loop
 	Random:        g.rng,  // *random.Stream
 	RandomStreams: g.rngs, // *random.Streams
 	SetSeed:       g.resetSeed,

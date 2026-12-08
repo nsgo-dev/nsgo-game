@@ -13,7 +13,7 @@ A `Number` is a plain float64 for magnitudes from 1e-300 to 1e300 and a float64 
 ```go
 gold := idle.New(250)
 rate := idle.NewExp(1.5, 400)               // 1.5e400 a second
-gold = gold.Add(rate.Mul(idle.Seconds(dt))) // in game.Loop's Update
+gold = gold.Add(rate.Mul(idle.Seconds(dt))) // in gameloop.Loop's Update
 
 cost := idle.New(10).Mul(idle.New(1.15).Pow(owned)) // base × growth^owned
 if gold.Cmp(cost) >= 0 {

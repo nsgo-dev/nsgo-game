@@ -1,14 +1,14 @@
 import (
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 func Ball(cx *core.Scope) core.Node {
 	var x, last float32
 	alpha := core.NewSignal(cx, 0.0)
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			last = x

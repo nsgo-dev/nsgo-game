@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
@@ -15,13 +15,13 @@ import (
 type disconnectHarness struct {
 	app     *nsgotest.App
 	players *input.Players
-	loop    *game.Loop
+	loop    *gameloop.Loop
 	shown   *core.Signal[bool]
 	steps   int
 	last    []padStep
 }
 
-func startDisconnectHarness(t *testing.T, count int, setup func(cx *core.Scope, m *input.Players, loop *game.Loop, v *core.View), opts ...nsgotest.Option) *disconnectHarness {
+func startDisconnectHarness(t *testing.T, count int, setup func(cx *core.Scope, m *input.Players, loop *gameloop.Loop, v *core.View), opts ...nsgotest.Option) *disconnectHarness {
 	t.Helper()
 	h := &disconnectHarness{
 		players: input.NewPlayers(count),
@@ -33,7 +33,7 @@ func startDisconnectHarness(t *testing.T, count int, setup func(cx *core.Scope, 
 			TestID: "game",
 			Style:  core.Style{Width: core.Pt(400), Height: core.Pt(300)},
 		}
-		h.loop = &game.Loop{
+		h.loop = &gameloop.Loop{
 			Rate: 60,
 			Update: func(time.Duration) {
 				h.players.Step()
@@ -90,7 +90,7 @@ func TestPlayersDisconnectEmitsEventPausesAndReconnectRestoresBindings(t *testin
 	var reconnects []input.ReconnectEvent
 	var pauseLog []bool
 
-	h := startDisconnectHarness(t, 1, func(_ *core.Scope, m *input.Players, loop *game.Loop, _ *core.View) {
+	h := startDisconnectHarness(t, 1, func(_ *core.Scope, m *input.Players, loop *gameloop.Loop, _ *core.View) {
 		bindPadDefaults(m.Player(0).Actions())
 		m.AssignGamepad(0, 1)
 		m.SetDisconnectPolicy(input.DisconnectPolicy{
@@ -156,7 +156,7 @@ func TestPlayersDisconnectEmitsEventPausesAndReconnectRestoresBindings(t *testin
 		t.Fatalf("DisconnectedPlayers = %+v, want [P0]", dp)
 	}
 
-	// While paused, advancing frames must not run game.Loop.Update.
+	// While paused, advancing frames must not run gameloop.Loop.Update.
 	pausedSteps := h.steps
 	for range 5 {
 		h.app.Advance(frameStep)
@@ -198,7 +198,7 @@ func TestPlayersReassignOnAnotherPadPressRestoresBindings(t *testing.T) {
 	var disconnects []input.DisconnectEvent
 	var reconnects []input.ReconnectEvent
 
-	h := startDisconnectHarness(t, 1, func(_ *core.Scope, m *input.Players, loop *game.Loop, _ *core.View) {
+	h := startDisconnectHarness(t, 1, func(_ *core.Scope, m *input.Players, loop *gameloop.Loop, _ *core.View) {
 		bindPadDefaults(m.Player(0).Actions())
 		m.AssignGamepad(0, 1)
 		m.SetDisconnectPolicy(input.DisconnectPolicy{
@@ -288,7 +288,7 @@ func TestPlayersFallbackToKeyboardAndTouchContinuesWithoutPausing(t *testing.T) 
 	var reconnects []input.ReconnectEvent
 	pauseCalls := 0
 
-	h := startDisconnectHarness(t, 1, func(cx *core.Scope, m *input.Players, loop *game.Loop, _ *core.View) {
+	h := startDisconnectHarness(t, 1, func(cx *core.Scope, m *input.Players, loop *gameloop.Loop, _ *core.View) {
 		a := m.Player(0).Actions()
 		a.Bind("jump",
 			input.GamepadButton(gamepad.ButtonSouth),
@@ -423,7 +423,7 @@ func TestPlayersMultiplayerSimultaneousDisconnectsAndOrderedRecovery(t *testing.
 	var reconnects []input.ReconnectEvent
 	var pauseLog []bool
 
-	h := startDisconnectHarness(t, 2, func(_ *core.Scope, m *input.Players, loop *game.Loop, _ *core.View) {
+	h := startDisconnectHarness(t, 2, func(_ *core.Scope, m *input.Players, loop *gameloop.Loop, _ *core.View) {
 		bindPadDefaults(m.Player(0).Actions())
 		bindPadDefaults(m.Player(1).Actions())
 		m.AssignGamepad(0, 1)
@@ -594,7 +594,7 @@ func TestPlayersDisconnectDeterministicOnGamepadsManualRecoveryAndPolicyUpdates(
 
 func TestPlayersWatchDisposalDoesNotEmitFalseDisconnect(t *testing.T) {
 	var disconnects []input.DisconnectEvent
-	h := startDisconnectHarness(t, 1, func(_ *core.Scope, m *input.Players, loop *game.Loop, _ *core.View) {
+	h := startDisconnectHarness(t, 1, func(_ *core.Scope, m *input.Players, loop *gameloop.Loop, _ *core.View) {
 		bindPadDefaults(m.Player(0).Actions())
 		m.AssignGamepad(0, 1)
 		m.SetDisconnectPolicy(input.DisconnectPolicy{

@@ -2,5 +2,5 @@ package {{.Package}}
 
 import "github.com/nsgo-dev/game/pkg/entities"
 
-// Systems runs the game's systems over an entities.World in their declared order: call Systems.Step(world, dt) from the game.Loop's Update. Each system game generate writes adds itself here, and entities.After and entities.Before where it is added order it against the others.
+// Systems runs the game's systems over an entities.World in their declared order: call Systems.Step(world, dt) from the gameloop.Loop's Update. Each system game generate writes adds itself here, and entities.After and entities.Before where it is added order it against the others.
 var Systems = entities.NewScheduler()

@@ -8,7 +8,7 @@ prompt: |
   Requirements:
   1. Keep `game.yaml` valid (version 1) and ensure `scenes/level1.scene.yaml` parses with `sceneformat.Parse` and passes `assetcheck.Check`.
   2. Place at least 3 reachable world-space platform objects bridging `player_spawn` to `goal` with no horizontal gap wider than 64 points and no vertical step larger than 32 points.
-  3. Wire `physics.CharacterBody` and `platformer.Controller` on a 60 Hz `game.Loop`, driven by an `input.Actions` map whose `move` axis is bound to the `left` and `right` actions, so the player only moves when input says so.
+  3. Wire `physics.CharacterBody` and `platformer.Controller` on a 60 Hz `gameloop.Loop`, driven by an `input.Actions` map whose `move` axis is bound to the `left` and `right` actions, so the player only moves when input says so.
   4. Attach `mcp.Bridge` to the root `core.Scope` exposing the scene, world, entities (`player` and `goal`), `position` component, the input actions, and loop controls.
 min_score: 100
 context_docs:

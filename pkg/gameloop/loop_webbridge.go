@@ -1,6 +1,6 @@
 //go:build !release
 
-package game
+package gameloop
 
 import (
 	"github.com/nsgo-dev/game/internal/webmcpbridge"

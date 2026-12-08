@@ -1,6 +1,6 @@
 # pathfind
 
-`game/pathfind` 提供可直接运行在 `game.Loop` 固定步长上的确定性 2D 寻路：带视线平滑、支持六边形与交错等距拓扑的网格 `AStar` 寻路、分层寻路 `HPA`、跳点搜索 `JPS`、通用图搜索 `GraphSearch`（支持六边形瓦片地图适配器、航点图与自定义图上的 A*、Dijkstra 和带路径的移动范围查询）、带漏斗平滑、离网连接、多边形区域与过滤器的 2D 导航网格 `NavMesh`、带动态障碍物的分块导航网格、`NavAgent` 路径走廊，以及由 `PathQueue` 调度的有界、部分路径与增量寻路。[navbake](navbake.md) 从关卡几何体烘焙它的导航网格，[ai](ai.md) 让智能体沿它的路径转向，并按路径距离为战术位置打分。
+`game/pathfind` 提供可直接运行在 `gameloop.Loop` 固定步长上的确定性 2D 寻路：带视线平滑、支持六边形与交错等距拓扑的网格 `AStar` 寻路、分层寻路 `HPA`、跳点搜索 `JPS`、通用图搜索 `GraphSearch`（支持六边形瓦片地图适配器、航点图与自定义图上的 A*、Dijkstra 和带路径的移动范围查询）、带漏斗平滑、离网连接、多边形区域与过滤器的 2D 导航网格 `NavMesh`、带动态障碍物的分块导航网格、`NavAgent` 路径走廊，以及由 `PathQueue` 调度的有界、部分路径与增量寻路。[navbake](navbake.md) 从关卡几何体烘焙它的导航网格，[ai](ai.md) 让智能体沿它的路径转向，并按路径距离为战术位置打分。
 
 ```go
 import "github.com/nsgo-dev/game/pkg/pathfind"
@@ -260,7 +260,7 @@ tiledAgent := pathfind.NewNavAgentTiled(tm, startPos, pathfind.NavAgentConfig{Ma
 defer tiledAgent.Close()
 tiledAgent.SetTarget(playerPos)
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 agent.SetTarget(playerPos)
 agent.Step(dt)
 ```
@@ -405,7 +405,7 @@ reqID, search := queue.SubmitGrid(astar, grid, start, goal, pathfind.PathOptions
 	assignUnitPath(res.Path, res.Partial)
 })
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 _ = queue.StepDefault() // 绝不超过 DefaultBudget 次展开
 _ = search.Status()     // 可直接轮询状态，或通过 queue.Cancel(reqID) 取消请求
 _ = reqID

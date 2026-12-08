@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/ai"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/lights2d"
 	"github.com/nsgo-dev/game/pkg/physics"
 	"github.com/nsgo-dev/nsgo/core"
@@ -595,7 +595,7 @@ func TestPerceptionLoopDeterminism(t *testing.T) {
 		}
 		intruder := ai.Target{ID: 100, Team: teamIntrude, Pos: pt(200, 0), Vel: pt(-60, 15)}
 		frame := 0
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				frame++
@@ -627,7 +627,7 @@ func TestPerceptionLoopDeterminism(t *testing.T) {
 		t.Fatal("no perception events across the run")
 	}
 	if !reflect.DeepEqual(a, b) {
-		t.Fatalf("perception across game.Loop steps is not deterministic:\n%v\n%v", a, b)
+		t.Fatalf("perception across gameloop.Loop steps is not deterministic:\n%v\n%v", a, b)
 	}
 	kinds := map[string]bool{}
 	for _, line := range a {

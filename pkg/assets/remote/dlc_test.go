@@ -25,9 +25,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
 	"github.com/nsgo-dev/game/pkg/assets/remote"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -170,7 +170,7 @@ func TestDLCFetchVerifyMountAndLoadGroup(t *testing.T) {
 		loopTicks atomic.Int32
 	)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Update: func(time.Duration) { loopTicks.Add(1) },
 		}
 		l.Run(cx)

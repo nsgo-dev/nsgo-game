@@ -11,7 +11,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/project"
 	"github.com/nsgo-dev/game/pkg/screen"
@@ -632,7 +632,7 @@ func TestKeyAndGamepadBindingsRoundTripAndFireInGame(t *testing.T) {
 		t.Fatalf("lx = %v, %+v, %v", ax, opts, ok)
 	}
 
-	// Live game test: bind game.yaml into input.Actions in a running game.Loop,
+	// Live game test: bind game.yaml into input.Actions in a running gameloop.Loop,
 	// press the bound key, keyCode, gamepad button and stick, and see the actions and axes fire.
 	actions := input.NewActions()
 	f.BindInput(actions)
@@ -649,7 +649,7 @@ func TestKeyAndGamepadBindingsRoundTripAndFireInGame(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		actions.WatchKeys(cx)
 		actions.WatchGamepads(cx)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(time.Duration) {
 				actions.Step()

@@ -11,7 +11,7 @@ It demonstrates:
 - The merge chains, generators and orders in the versioned YAML formats of [`mergegame`](https://nsgo.games/docs/mergegame/), `data/chains.yaml`, `data/generators.yaml` and `data/orders.yaml`, and the board, energy and level curve in `data/levels.yaml`; all are read strictly, checked against each other, and kept in the canonical form their encoders write.
 - The rules from `pkg/mergegame`: moves, merges and swaps, generator taps that pick an output by weight from a seeded stream, orders, and the sell and its undo.
 - Energy and each generator's charges on `idle.Meter`s that refill on the wall clock while the app is closed, and the whole board saved with `save.Store` after every move, tap, sale and order.
-- A fixed-step `game.Loop` that reads `input.Actions`, bound from the input map in `game.yaml`.
+- A fixed-step `gameloop.Loop` that reads `input.Actions`, bound from the input map in `game.yaml`.
 - Native NSGo controls for the counters, the orders and the buttons, around a board drawn on a `core.Canvas` with no image files.
 - Headless tests that merge, fill orders, run out of energy and refill it across a simulated absence, and close the app mid-drag, through `nsgotest` by touch, the mouse, the keyboard and a game controller.
 

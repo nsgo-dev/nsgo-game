@@ -6,7 +6,7 @@ Home, Settings, Stats and Credits are ordinary NSGo pages on a `base.Nav` stack,
 
 It demonstrates:
 
-- The game as one route of an app: its page mounts the game and runs its `game.Loop`, and leaving the page with Back disposes its scope, which stops the loop.
+- The game as one route of an app: its page mounts the game and runs its `gameloop.Loop`, and leaving the page with Back disposes its scope, which stops the loop.
 - Pausing under a pushed page: a page below the top of a `base.Nav` stays mounted, so the game pauses its loop with `Loop.SetPaused` while Settings covers it, pauses the `sound.Mixer` with it through `Loop.OnPause`, and resumes both when it is on top again.
 - A run left in progress kept in a save slot when its page goes and offered as Continue on Home.
 - Settings on NSGo's controls: `ui.Tabs` for Audio, Language, Controls and Accessibility, with `ui.Slider`s and `ui.Switch`es, written to `save.DefaultSettingsStore` and applied through `save.SettingsTargets` to the game's mixer, input actions, language and `a11y.Assist`, so a change made while the game is paused under Settings holds when it resumes and after a relaunch.

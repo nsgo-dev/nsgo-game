@@ -4,12 +4,12 @@
 
 本指南说明在 NSGo 游戏中保持确定性的核心规则，以及如何使用 `pkg/random` 编写自动化校验。
 
-## 1. 只用 `game.Loop` 的固定步长 `dt` 推进时间
+## 1. 只用 `gameloop.Loop` 的固定步长 `dt` 推进时间
 
-所有模拟状态的推进都应放在 `game.Loop.Update(dt)` 中，并只使用固定的 `dt`（或整数 tick 计数器）。不要在模拟逻辑中读取 `time.Now()`、`time.Since` 或显示帧之间的真实时间差。
+所有模拟状态的推进都应放在 `gameloop.Loop.Update(dt)` 中，并只使用固定的 `dt`（或整数 tick 计数器）。不要在模拟逻辑中读取 `time.Now()`、`time.Since` 或显示帧之间的真实时间差。
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		sim.Tick++
@@ -138,7 +138,7 @@ func (s *MatchSim) Checksum() uint64 { return s.world.Checksum() }
 
 `random` 包内置了确定性校验辅助函数，会从头多次运行模拟，并在任意一次运行出现分叉时报错。
 
-用 `AssertDeterministic` 检查完整运行，包括在 `nsgotest` 下驱动真实的 `game.Loop`：
+用 `AssertDeterministic` 检查完整运行，包括在 `nsgotest` 下驱动真实的 `gameloop.Loop`：
 
 ```go
 func TestMain(m *testing.M) { nsgotest.Main(m) }
@@ -147,7 +147,7 @@ func TestSimulationIsDeterministic(t *testing.T) {
 	random.AssertDeterministic(t, 4, func() WorldSnapshot {
 		streams := random.NewStreams(42)
 		world := NewWorld(streams)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate:   60,
 			Update: func(dt time.Duration) { world.Step(dt) },
 		}

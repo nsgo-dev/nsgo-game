@@ -6,7 +6,7 @@ For a shared project, read the [team workflow guide](https://nsgo.games/docs/tea
 
 It demonstrates:
 
-- A fixed-step `game.Loop` (60 Hz updates, interpolated `Draw` via `alpha`, automatic background pause).
+- A fixed-step `gameloop.Loop` (60 Hz updates, interpolated `Draw` via `alpha`, automatic background pause).
 - `sprite.Atlas`, `sprite.Animation`, `sprite.Sprite`, and `sprite.Batch` drawn into a full-screen `core.Canvas`.
 - A native NSGo HUD (`core.Text` and `base.Button`) layered above the canvas with safe-area padding and pass-through pointer events.
 - A first-launch accessibility prompt (`gameui.FirstLaunchSettings`), a persisted `gameui.SettingsMenu` (keyboard `O`, controller `Back`, or the Settings button from the HUD and pause menu), and live captions (`a11y.CaptionsView`).
@@ -77,7 +77,7 @@ GOFLAGS=-tags=release go tool nsgo build -target ios,android_arm64
 - `game.yaml` — the project file: the game's name, id and version, its window and its export presets per platform, with a virtual resolution, an input map, audio buses and autoloaded scenes and resources to add as the game grows.
 - `project.go` — embeds `game.yaml` as `Project`.
 - `main.go` — entry point (`nsgo.Run(Root, ...)` with the window from `Project`).
-- `game.go` — fixed-step `game.Loop`, procedural two-frame `sprite.Atlas`, `core.Canvas`, and native HUD overlay.
+- `game.go` — fixed-step `gameloop.Loop`, procedural two-frame `sprite.Atlas`, `core.Canvas`, and native HUD overlay.
 - `game_test.go`, `project_test.go` — headless `nsgotest` and unit tests, and a check that `game.yaml` is canonical, `nsgo.yaml` agrees with it and the files it autoloads load.
 - `nsgo.yaml` — NSGo app metadata and dev settings; its name, id, version, appearance and build output and targets follow `game.yaml`.
 

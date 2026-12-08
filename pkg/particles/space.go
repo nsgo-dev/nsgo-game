@@ -384,7 +384,7 @@ func (e *Emitter) triggerSubEmitters(trigger SubEmitterTrigger, wx, wy, wvx, wvy
 	}
 }
 
-// System manages multiple Emitters (and their sub-emitters and trails) as a single unit stepped by game.Loop.
+// System manages multiple Emitters (and their sub-emitters and trails) as a single unit stepped by gameloop.Loop.
 type System struct {
 	emitters []*Emitter
 }

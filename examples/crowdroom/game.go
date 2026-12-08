@@ -4,14 +4,14 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Controller wires the Crowd Room scene to game.Loop and NSGo's view tree.
+// Controller wires the Crowd Room scene to gameloop.Loop and NSGo's view tree.
 type Controller struct {
 	Scene  *Scene
-	Loop   *game.Loop
+	Loop   *gameloop.Loop
 	frame  *core.Signal[uint64]
 	status *core.Signal[string]
 }
@@ -35,7 +35,7 @@ func NewView(cx *core.Scope) (*Controller, core.Node) {
 		}
 	})
 
-	c.Loop = &game.Loop{
+	c.Loop = &gameloop.Loop{
 		Rate: StepRate,
 		Update: func(dt time.Duration) {
 			c.Scene.Step(dt)

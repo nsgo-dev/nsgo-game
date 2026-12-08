@@ -5,8 +5,8 @@ package gamedebug
 import (
 	"errors"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/expr"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -25,7 +25,7 @@ func (*Console) RegisterCommand(string, string, func([]string) (string, error)) 
 func (*Console) RegisterFunc(string, expr.Func) {}
 
 // AttachLoop is a no-op in release builds.
-func (*Console) AttachLoop(*game.Loop) {}
+func (*Console) AttachLoop(*gameloop.Loop) {}
 
 // RegisterFloat is a no-op in release builds.
 func (*Console) RegisterFloat(string, float64, float64, *float64) {}

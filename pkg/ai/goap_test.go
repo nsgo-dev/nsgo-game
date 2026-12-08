@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/internal/formattest"
 	"github.com/nsgo-dev/game/pkg/ai"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -468,7 +468,7 @@ func TestPlanRunnerActionFailureReplanToAlternateRoute(t *testing.T) {
 	runner := ai.NewPlanRunner(d.planner, func() ai.WorldState { return ws }, []ai.GOAPGoal{d.goalFire}, executors)
 
 	var finalStatus ai.Status = ai.StatusRunning
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 20,
 		Update: func(dt time.Duration) {
 			if finalStatus == ai.StatusRunning {

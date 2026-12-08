@@ -86,10 +86,10 @@ func TestReleaseBuildCompilesOnlyNoOpBridge(t *testing.T) {
 				t.Errorf("release pkg/mcp transitively depends on internal/webmcpbridge")
 			}
 
-			// Root game.Loop must also drop internal/webmcpbridge under -tags release.
-			rootPkg := goListJSON(t, tc.env, "-tags", "release", "github.com/nsgo-dev/game")
-			if slices.Contains(rootPkg.Deps, "github.com/nsgo-dev/game/internal/webmcpbridge") {
-				t.Errorf("release github.com/nsgo-dev/game transitively depends on internal/webmcpbridge")
+			// gameloop.Loop must also drop internal/webmcpbridge under -tags release.
+			loopPkg := goListJSON(t, tc.env, "-tags", "release", "github.com/nsgo-dev/game/pkg/gameloop")
+			if slices.Contains(loopPkg.Deps, "github.com/nsgo-dev/game/internal/webmcpbridge") {
+				t.Errorf("release github.com/nsgo-dev/game/pkg/gameloop transitively depends on internal/webmcpbridge")
 			}
 		})
 	}

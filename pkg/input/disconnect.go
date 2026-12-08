@@ -16,7 +16,7 @@ type DisconnectPolicy struct {
 	AllowReassignOnPress bool
 	// FallbackToKeyboardTouch lets a player whose assigned controller disconnects continue playing via keyboard and pointer/touch without pausing. Players temporarily enables keyboard and pointer routing on that player until a controller reconnects or claims the slot, then restores the player's prior keyboard and pointer assignments.
 	FallbackToKeyboardTouch bool
-	// OnPause, when set, is called with true when PauseOnDisconnect pauses gameplay and with false once every disconnected required player has recovered or been unassigned. Pass game.Loop.SetPaused directly to pause and resume a Loop.
+	// OnPause, when set, is called with true when PauseOnDisconnect pauses gameplay and with false once every disconnected required player has recovered or been unassigned. Pass gameloop.Loop.SetPaused directly to pause and resume a Loop.
 	OnPause func(paused bool)
 	// OnDisconnect, when set, is called when a player's previously connected assigned controller disappears from the controller snapshot.
 	OnDisconnect func(DisconnectEvent)
@@ -119,7 +119,7 @@ func (m *Players) PausedByDisconnect() bool {
 
 // PollGamepads reads the live controllers once from the scope passed to WatchGamepads, processes any controller disconnect, reconnect, or press-to-reassign transitions, and updates each player's controller state without stepping Actions.
 //
-// When WatchGamepads has a live scope and a DisconnectPolicy is configured, Players automatically polls on display frames while any player is awaiting reconnect so a paused game.Loop resumes once a controller reconnects or presses a button. Call PollGamepads directly if you drive polling outside game.Loop.
+// When WatchGamepads has a live scope and a DisconnectPolicy is configured, Players automatically polls on display frames while any player is awaiting reconnect so a paused gameloop.Loop resumes once a controller reconnects or presses a button. Call PollGamepads directly if you drive polling outside gameloop.Loop.
 func (m *Players) PollGamepads() {
 	if !m.readLiveGamepads() {
 		return

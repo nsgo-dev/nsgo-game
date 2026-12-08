@@ -46,7 +46,7 @@ go tool nsgo dev
 | `game.go` | 模拟：物理世界、主角和敌人的规则、钥匙、门、胜负。它不了解输入设备和 GPU，测试可以直接推进它。 |
 | `rig.go` | 把骨架和片段转换为 anim3d 片段，为每个角色构建状态机并摆放它的方块。 |
 | `render.go` | 相机、灯光和 GPU 渲染器。 |
-| `view.go` | 根组件：固定步长的 [`game.Loop`](loop.md)、输入、带 Pause 按钮的 HUD、暂停菜单和触控按钮。 |
+| `view.go` | 根组件：固定步长的 [`gameloop.Loop`](loop.md)、输入、带 Pause 按钮的 HUD、暂停菜单和触控按钮。 |
 | `*_test.go` | 通关测试，以及输入、渲染和文件格式测试。 |
 
 ## 在哪里修改

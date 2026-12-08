@@ -1,6 +1,6 @@
 # Fountain
 
-**Fountain** is a particle stress scene built with NSGo and the 2D game layer (`game`, `particles`, `sprite`). Four seeded `particles.Emitter` fountains are topped up to 5000 live particles after every fixed step of a `game.Loop`, each particle rotating, scaling and fading, all drawn through the emitters' `sprite.Batch` from a procedural atlas built in memory.
+**Fountain** is a particle stress scene built with NSGo and the 2D game layer (`game`, `particles`, `sprite`). Four seeded `particles.Emitter` fountains are topped up to 5000 live particles after every fixed step of a `gameloop.Loop`, each particle rotating, scaling and fading, all drawn through the emitters' `sprite.Batch` from a procedural atlas built in memory.
 
 It exists to measure how many particles a device draws at its display rate with NSGo's performance monitor.
 

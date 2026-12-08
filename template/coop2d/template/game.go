@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/online/netplay"
@@ -65,7 +65,7 @@ type roomClient struct {
 	cx      *core.Scope
 	env     *core.Env
 	launch  Launch
-	loop    *game.Loop
+	loop    *gameloop.Loop
 	session *Session
 	actions *input.Actions
 	touch   *input.TouchControls
@@ -133,7 +133,7 @@ func roomScreenWithHook(cx *core.Scope, l Launch, hook func(*roomClient)) core.N
 	if room != "" {
 		c.open(room)
 	}
-	c.loop = &game.Loop{Rate: Coop.TickRate, Update: c.step}
+	c.loop = &gameloop.Loop{Rate: Coop.TickRate, Update: c.step}
 	c.initSettings(cx)
 	c.loop.Run(cx)
 	cx.Cleanup(c.dispose)

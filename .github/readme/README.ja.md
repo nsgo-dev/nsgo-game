@@ -49,7 +49,7 @@
 
 - **純粋な Go、6 つのビルドターゲット**：ひとつの Go コードベースを **macOS、iOS、Windows、Linux、Android、Web** に出荷できます。手書きの C も `cgo` も不要です（[プラットフォームサポート](../../docs/en/platforms.md)）。
 - **ゲームは描画、UI はネイティブ**：ゲーム世界はひとつのビューに 60 fps またはディスプレイのリフレッシュレートで描画し、スコア、メニュー、ダイアログはネイティブの NSGo ビューのまま保てます。
-- **2D と 3D で共通の基盤**：固定ステップの `game.Loop`、入力アクション、サウンドミキサー、アセット、セーブ、シーン遷移は 2D と 3D で共通なので、ひとつのゲームの中で自由に組み合わせられます。
+- **2D と 3D で共通の基盤**：固定ステップの `gameloop.Loop`、入力アクション、サウンドミキサー、アセット、セーブ、シーン遷移は 2D と 3D で共通なので、ひとつのゲームの中で自由に組み合わせられます。
 - **ゲーム以外の 3D にも**：プリミティブ、glTF モデル、CSG ソリッドで 3D シーンをテキストファイルに記述し、シーク可能なカットシーンのタイムラインで再生し、GPU でもウィンドウなしのヘッドレスでもレンダリングできます。[Kiln](https://github.com/nsgo-dev/kiln-app) のようなツールも同じパッケージで動いています（[scenemodel](../../docs/en/scenemodel.md)、[render3d](../../docs/en/render3d.md)、[cutscene](../../docs/en/cutscene.md)）。
 - **ビジュアルな 2D・3D シーンエディタ**：`go tool game editor` を実行すると、ライブビューポート、シーン階層、インスペクタ、トランスフォームギズモ、アセットブラウザ、Go プラグイン API が使えます（[エディタガイド](../../docs/en/editor.md)）。
 - **すべてがプレーンテキストの YAML**：シーン、プレハブ、マテリアル、アニメーション、データテーブル、弾幕パターン、クエスト、入力マップ、プロジェクト設定は、バージョン付きでスキーマ検証される YAML です。Git でのレビューがしやすく、人間にも AI エージェントにも編集しやすい形式です（[ファイル形式](../../docs/en/formats.md)）。
@@ -155,7 +155,7 @@ bunx skills add nsgo-dev/game
 
 ```text
 game/
-├─ go.mod / go.work     Go モジュール github.com/nsgo-dev/game（ルートパッケージ game はルートに配置）
+├─ go.mod / go.work     Go モジュール github.com/nsgo-dev/game（ルートに Go ファイルなし、ライブラリは pkg/ 配下）
 ├─ cmd/                 ユーザーに配布するバイナリ（game、nsgo-game、editor、各サービスのデーモン）
 ├─ internal/            サブツリー間で共有するヘルパー、CLI の実装、リポジトリ内専用ライブラリ、リポジトリ全体のチェック、sizeprobe の CI フィクスチャ
 ├─ pkg/                 ライブラリパッケージ（github.com/nsgo-dev/game/pkg/<name>）

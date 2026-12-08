@@ -1185,7 +1185,7 @@ func (e *Emitter3D) ReloadConfig(cfg Emitter3DConfig) {
 }
 
 // Update advances live particles by dt, expires dead ones, and emits new particles at Rate.
-// It is equivalent to [Emitter3D.Step] and matches 2D [Emitter.Update] for use in game.Loop.
+// It is equivalent to [Emitter3D.Step] and matches 2D [Emitter.Update] for use in gameloop.Loop.
 func (e *Emitter3D) Update(dt time.Duration) {
 	e.Step(dt)
 }

@@ -49,7 +49,7 @@ El juego dibuja en una vista de NSGo (`Canvas`, búfer de píxeles, shader o vis
 
 - **Go puro, seis plataformas de destino**: distribuye una sola base de código Go a **macOS, iOS, Windows, Linux, Android y Web**, sin C escrito a mano ni `cgo` ([Plataformas compatibles](../../docs/en/platforms.md)).
 - **Juego dibujado, interfaz nativa**: renderiza el mundo a 60 fps o a la frecuencia de refresco de la pantalla en una sola vista, mientras puntuaciones, menús y diálogos siguen siendo vistas nativas de NSGo.
-- **2D y 3D sobre una base común**: el `game.Loop` de paso fijo, las acciones de entrada, el mezclador de sonido, los recursos, las partidas guardadas y las transiciones de escena son comunes a 2D y 3D; puedes combinar ambos libremente en un mismo juego.
+- **2D y 3D sobre una base común**: el `gameloop.Loop` de paso fijo, las acciones de entrada, el mezclador de sonido, los recursos, las partidas guardadas y las transiciones de escena son comunes a 2D y 3D; puedes combinar ambos libremente en un mismo juego.
 - **3D más allá de los juegos**: describe escenas 3D en archivos de texto con primitivas, modelos glTF y sólidos CSG, reprodúcelas en líneas de tiempo de cinemáticas que admiten saltos y renderízalas en la GPU o sin ventana (headless); los mismos paquetes impulsan herramientas como [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Editor visual de escenas 2D y 3D**: ejecuta `go tool game editor` para tener viewport en vivo, jerarquía de escena, inspector, gizmos de transformación, explorador de recursos y una API de plugins en Go ([Guía del editor](../../docs/en/editor.md)).
 - **Todo en YAML de texto plano**: escenas, prefabs, materiales, animaciones, tablas de datos, patrones de balas, misiones, mapas de entrada y ajustes del proyecto son YAML versionado y validado contra un esquema, fácil de revisar en Git y de editar tanto por personas como por agentes de IA ([Formatos de archivo](../../docs/en/formats.md)).
@@ -93,7 +93,7 @@ Importa de `github.com/nsgo-dev/game` solo lo que necesites. Explora el catálog
 
 | Área | Paquetes principales |
 | --- | --- |
-| **Núcleo 2D** | `game` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Errores](../../docs/en/errors.md)) |
+| **Núcleo 2D** | `gameloop` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Errores](../../docs/en/errors.md)) |
 | **Física y navegación** | `physics` ([Cuerpos rígidos 2D](../../docs/en/physics2d-rigid.md)), `physics3d`, `ai`, `ai/cover3d`, `ai/perception3d`, `pathfind`, `pathfind/navbake`, `pathfind3d`, `pathfind3d/navbake3d`, `vehicle3d` |
 | **3D y renderizado** | `math3d`, `scene3d`, `render3d`, `gltf`, `ktx2`, `scenemodel`, `anim3d`, `world3d`, `voxel` ([Guía de Blender](../../docs/en/3d-models-blender.md)) |
 | **Animación y efectos visuales** | `tween`, `motion`, `animclip`, `skeletal`, `particles`, `pixelfx`, `lights2d`, `postfx`, `cutscene`, `quality`, `sessionstats` |
@@ -155,7 +155,7 @@ Prueba los ejemplos directamente en el navegador en el [Playground](https://nsgo
 
 ```text
 game/
-├─ go.mod / go.work     módulo Go github.com/nsgo-dev/game (paquete raíz game en la raíz)
+├─ go.mod / go.work     módulo Go github.com/nsgo-dev/game (sin archivos Go en la raíz; bibliotecas en pkg/)
 ├─ cmd/                 binarios que se distribuyen a los usuarios (game, nsgo-game, editor y los daemons de servicio)
 ├─ internal/            utilidades compartidas entre subárboles, la implementación de la CLI, bibliotecas internas del repositorio, comprobaciones de todo el repositorio y el fixture de CI sizeprobe
 ├─ pkg/                 paquetes de biblioteca (github.com/nsgo-dev/game/pkg/<name>)

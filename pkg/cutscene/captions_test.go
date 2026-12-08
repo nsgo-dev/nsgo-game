@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -24,7 +24,7 @@ func TestCaptionBridgeShowsDialogueUntilTheClipEnds(t *testing.T) {
 		player = cutscene.NewPlayer(cx, cutscene.Options{})
 		track = a11y.NewCaptionTrack(cx)
 		bridge := cutscene.NewCaptionBridge(player, track)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				player.Step(dt)

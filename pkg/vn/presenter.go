@@ -116,7 +116,7 @@ type BacklogEntry struct {
 
 // Presenter plays a dialogue script as a visual novel: it runs the script with a dialogue.Runner and keeps the portraits on the stage, the line in the text box with its name plate, the typewriter revealing it, the choices, the backlog and the lines read, and plays voice lines. Auto mode goes on by itself after each line, and skip mode runs through lines quickly.
 //
-// It reads no clock: Update moves it on by the fixed step a game.Loop passes, so a scene plays alike every time and under nsgotest. Its methods are called on one goroutine.
+// It reads no clock: Update moves it on by the fixed step a gameloop.Loop passes, so a scene plays alike every time and under nsgotest. Its methods are called on one goroutine.
 type Presenter struct {
 	cast   *Cast
 	script *dialogue.Script

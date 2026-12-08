@@ -11,8 +11,8 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	gamemcp "github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
@@ -122,7 +122,7 @@ func gatedMovieCapture(frames, w, h int, c color.RGBA) func(context.Context) (*i
 
 func TestRemotePlayBarMovieActionCallsMCP(t *testing.T) {
 	movieRoot := t.TempDir()
-	loop := &game.Loop{Rate: 60}
+	loop := &gameloop.Loop{Rate: 60}
 	steps := 0
 	loop.Update = func(_ time.Duration) { steps++ }
 

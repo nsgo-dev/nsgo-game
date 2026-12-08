@@ -1,6 +1,6 @@
 # anim3d
 
-`game/anim3d` 提供运行在 `game.Loop` 固定步长上的 3D 骨骼动画系统：glTF 2.0 节点与蒙皮动画播放（`Player`、`ClipFromGLTF`）、带平滑交叉淡化的姿态状态机、支持脚步相位同步的 1D/2D 混合空间、骨骼遮罩分层与叠加片段、动画帧事件、双骨骼/FABRIK 反向动力学（IK），以及根骨骼运动（root motion）提取。
+`game/anim3d` 提供运行在 `gameloop.Loop` 固定步长上的 3D 骨骼动画系统：glTF 2.0 节点与蒙皮动画播放（`Player`、`ClipFromGLTF`）、带平滑交叉淡化的姿态状态机、支持脚步相位同步的 1D/2D 混合空间、骨骼遮罩分层与叠加片段、动画帧事件、双骨骼/FABRIK 反向动力学（IK），以及根骨骼运动（root motion）提取。
 
 ```go
 import "github.com/nsgo-dev/game/pkg/anim3d"
@@ -10,7 +10,7 @@ import "github.com/nsgo-dev/game/pkg/anim3d"
 
 ## 播放 glTF 动画
 
-从已加载的 `*gltf.Document` 创建 `Player`，在 `game.Loop.Update` 固定步长中推进平移、旋转、缩放与变形目标（morph target）权重轨道，且不会修改共享的文档对象；多个 `Player` 实例可各自以不同片段或时间独立播放同一份 `*gltf.Document`：
+从已加载的 `*gltf.Document` 创建 `Player`，在 `gameloop.Loop.Update` 固定步长中推进平移、旋转、缩放与变形目标（morph target）权重轨道，且不会修改共享的文档对象；多个 `Player` 实例可各自以不同片段或时间独立播放同一份 `*gltf.Document`：
 
 ```go
 player, err := anim3d.NewPlayer(doc)
@@ -21,7 +21,7 @@ if err := player.PlayByName("Walk"); err != nil {
 	return err
 }
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 player.Step(dt)
 player.ApplyToScene(scene)            // 可选：按名称同步到 scene3d.Scene 节点
 joints, err := player.SkinMatrices(0) // 计算蒙皮渲染用的关节矩阵
@@ -59,7 +59,7 @@ sm.AddTransition(anim3d.Transition{
 	When:          func() bool { return sm.Param("airborne") > 0.5 },
 })
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 sm.SetParam("speed", moveSpeed)
 pose := sm.Update(dt)
 _ = pose

@@ -27,7 +27,7 @@ Published English docs for agents live at <https://nsgo.games/llms.txt> (index) 
 - **Keep third-party exports native.** Read Tiled `.tmj`, LDtk `.ldtk`, Aseprite/TexturePacker JSON, BMFont/MSDF fonts, glTF `.gltf`/`.glb`, and Yarn `.yarn` directly without binary conversion steps.
 - **Vet and test with `go tool nsgo`.** Always run `go tool nsgo check` and `go tool nsgo test`, never `go vet` or `go test` directly. Pass all touched targets in one check: `go tool nsgo check -target macos,windows,linux,android,web`.
 - **Respect stability tiers.** The core packages (`game`, `math2d`, `math3d`, `random`, `screen`, `flow`, `dialogue`, `expr`, `tween`, `sprite`, `tilemap`, `scene`, `spatial`, `input`, `physics`, `pathfind`, `sound`, `save`, `ai`, `loaderr`) are **Stable**; newer packages (including `mcp`, `entities`, `sceneformat`, `scene3d`, `render3d`, and genre kits) are **Experimental** — pin versions and check the source.
-- **Engine goroutine ownership.** Start `game.Loop`, `mcp.Attach`, and signal writes on the engine goroutine (`*core.Scope`). Use `cx.Post` from background goroutines and `app.Post` + `app.Settle` in `nsgotest`.
+- **Engine goroutine ownership.** Start `gameloop.Loop`, `mcp.Attach`, and signal writes on the engine goroutine (`*core.Scope`). Use `cx.Post` from background goroutines and `app.Post` + `app.Settle` in `nsgotest`.
 
 ## Quick-start workflow
 
@@ -74,9 +74,9 @@ Published English docs for agents live at <https://nsgo.games/llms.txt> (index) 
    go tool game release                              # builds export presets from game.yaml via nsgo build
    ```
 
-## Minimal game with `game.Loop` and `game/mcp`
+## Minimal game with `gameloop.Loop` and `game/mcp`
 
-A game component owns a fixed-step `game.Loop` and triggers `core.Canvas` redraws via a frame signal so the native view tree does not re-commit every frame. Attach `mcp.Bridge` on the same `*core.Scope` so agents can inspect and drive the running game over `nsgo mcp` (in normal and release builds `automation.Register` is a no-op):
+A game component owns a fixed-step `gameloop.Loop` and triggers `core.Canvas` redraws via a frame signal so the native view tree does not re-commit every frame. Attach `mcp.Bridge` on the same `*core.Scope` so agents can inspect and drive the running game over `nsgo mcp` (in normal and release builds `automation.Register` is a no-op):
 
 ```go
 func Root(cx *core.Scope) core.Node {
@@ -85,7 +85,7 @@ func Root(cx *core.Scope) core.Node {
 	world := entities.NewWorld()
 	sc := scene.NewScene(&tilemap.Camera{Width: 320, Height: 180})
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			stepWorld(world, rng, dt)

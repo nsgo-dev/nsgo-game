@@ -1,11 +1,11 @@
-package game_test
+package gameloop_test
 
 import (
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -15,7 +15,7 @@ func TestLoopPausedAndRealUpdateIgnoreTimeScaleAndKeepStepCounts(t *testing.T) {
 	wantStep := time.Second / rate
 
 	var updates, pausedUpdates, realUpdates int
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:      rate,
 		TimeScale: 0.25,
 		Update: func(dt time.Duration) {
@@ -80,7 +80,7 @@ func TestLoopPausedAndRealUpdateIgnoreTimeScaleAndKeepStepCounts(t *testing.T) {
 
 func TestLoopPausedUpdateOnlyHasNoBacklogAcrossPauseTransitions(t *testing.T) {
 	var updates, pausedUpdates int
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate: 60,
 		Update: func(time.Duration) {
 			updates++
@@ -127,8 +127,8 @@ func TestLoopHitStopPauseAndResumeFromRealUpdate(t *testing.T) {
 	var updates, pausedUpdates, realUpdates int
 	hitStopLeft := 0
 
-	var l *game.Loop
-	l = &game.Loop{
+	var l *gameloop.Loop
+	l = &gameloop.Loop{
 		Rate:    60,
 		OnPause: func(p bool) { pauseEvents = append(pauseEvents, p) },
 		Update: func(time.Duration) {
@@ -180,8 +180,8 @@ func TestLoopRealUpdatePauseStopsSameFrameUpdate(t *testing.T) {
 	const step = time.Second / 60
 
 	var updates, realUpdates int
-	var l *game.Loop
-	l = &game.Loop{
+	var l *gameloop.Loop
+	l = &gameloop.Loop{
 		Rate:   60,
 		Update: func(time.Duration) { updates++ },
 		RealUpdate: func(time.Duration) {
@@ -203,7 +203,7 @@ func TestLoopStopFromPausedAndRealUpdate(t *testing.T) {
 	t.Run("stop_from_paused_update", func(t *testing.T) {
 		var stop func()
 		pausedUpdates, realUpdates, draws := 0, 0, 0
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Rate:   60,
 			Paused: true,
 			PausedUpdate: func(time.Duration) {
@@ -226,7 +226,7 @@ func TestLoopStopFromPausedAndRealUpdate(t *testing.T) {
 	t.Run("stop_from_real_update", func(t *testing.T) {
 		var stop func()
 		updates, realUpdates, draws := 0, 0, 0
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Rate:   60,
 			Update: func(time.Duration) { updates++ },
 			RealUpdate: func(time.Duration) {
@@ -248,7 +248,7 @@ func TestLoopStopFromPausedAndRealUpdate(t *testing.T) {
 
 func TestLoopRealAndPausedUpdateRespectMaxStepsAndBackground(t *testing.T) {
 	var pausedUpdates, realUpdates int
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:         60,
 		MaxSteps:     4,
 		Paused:       true,
@@ -281,7 +281,7 @@ func TestLoopRealAndPausedUpdateRespectMaxStepsAndBackground(t *testing.T) {
 
 func TestLoopPausedUpdateOnDemandDrawsWhileReleasingAwake(t *testing.T) {
 	var pausedUpdates, draws int
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:         60,
 		Paused:       true,
 		OnDemand:     true,
@@ -310,7 +310,7 @@ func TestLoopPausedUpdateOnDemandDrawsWhileReleasingAwake(t *testing.T) {
 
 func TestLoopStepNowRunsUpdateOnly(t *testing.T) {
 	var updates, pausedUpdates, realUpdates, draws int
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:         60,
 		Paused:       true,
 		Update:       func(time.Duration) { updates++ },

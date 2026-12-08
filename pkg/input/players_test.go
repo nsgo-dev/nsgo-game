@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
@@ -36,7 +36,7 @@ func startMPHarness(t *testing.T, count int, setup func(cx *core.Scope, m *input
 			setup(cx, h.players, &v)
 		}
 		h.players.Attach(&v)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(time.Duration) {
 				h.players.Step()
@@ -599,7 +599,7 @@ func TestPlayersResetWatchDisposalAccessDeniedAndEdgeCases(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.ProvideAccess(denyGamepads{})
 		denied.WatchGamepads(cx)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(time.Duration) {
 				denied.Step()

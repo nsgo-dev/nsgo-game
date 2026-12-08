@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 )
@@ -188,7 +188,7 @@ func TestCameraInterpolatedOnGameLoop(t *testing.T) {
 		lastX   float32
 		updates int
 	)
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 30,
 		Update: func(dt time.Duration) {
 			prev = *cam

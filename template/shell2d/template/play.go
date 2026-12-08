@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/placeholder"
 	"github.com/nsgo-dev/game/pkg/screen"
@@ -30,14 +30,14 @@ var cues = map[event]struct{ sound, caption string }{
 	eventCrash: {"hit", "caption.crash"},
 }
 
-// play is the game's page: a run on a fixed-step game.Loop, drawn on a canvas under a native HUD.
+// play is the game's page: a run on a fixed-step gameloop.Loop, drawn on a canvas under a native HUD.
 //
 // The page lives as long as its route is in the stack. A page pushed over it, such as Settings, leaves it mounted, so it pauses its loop and the mixer itself while it is covered and resumes when it is on top again; leaving it with Back disposes its scope, which stops the loop, and keeps a run in progress in the save slot for Home's Continue.
 type play struct {
 	s        *shell
 	cx       *core.Scope
 	run      *run
-	loop     *game.Loop
+	loop     *gameloop.Loop
 	viewport screen.Viewport
 	painter  *painter
 
@@ -93,7 +93,7 @@ func (s *shell) playPage(cx *core.Scope, resume bool, depth func() int) base.Nav
 	s.actions.WatchKeys(cx)
 	s.actions.WatchGamepads(cx)
 	s.actions.Reset()
-	p.loop = &game.Loop{
+	p.loop = &gameloop.Loop{
 		Rate:   stepRate,
 		Update: p.update,
 		// The arena is drawn at the step rate, as Draw shows the last step rather than placing things between steps, and not at all while the page is covered.

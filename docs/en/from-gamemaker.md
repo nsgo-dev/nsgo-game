@@ -8,8 +8,8 @@ The biggest change is where the game logic lives. In GameMaker you write GML in 
 
 | GameMaker | Here | Guide |
 | --- | --- | --- |
-| Step event, game speed | `game.Loop.Update(dt)` with a fixed `dt`, `Loop.Rate` | [Loop](loop.md) |
-| Draw event | `game.Loop.Draw(alpha)` and the `core.Canvas` it redraws | [Loop](loop.md) |
+| Step event, game speed | `gameloop.Loop.Update(dt)` with a fixed `dt`, `Loop.Rate` | [Loop](loop.md) |
+| Draw event | `gameloop.Loop.Draw(alpha)` and the `core.Canvas` it redraws | [Loop](loop.md) |
 | Draw GUI event | A `scene.Scene` layer in `SpaceScreen`, or [gameui](gameui.md) widgets | [scene](scene.md) |
 | Room, room layers | YAML scene document (`sceneformat`) with ordered layers, built by `sceneformat.Build` | [Editor & Scene Format](editor.md) |
 | `room_goto`, room transitions | `scene.Manager.Switch` with a transition; [rooms](rooms.md) for connected rooms with camera bounds | [scene](scene.md) |

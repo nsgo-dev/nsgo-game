@@ -21,7 +21,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/internal/releaseplan"
 	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/animclip"
@@ -31,6 +30,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/editor/keychain"
 	"github.com/nsgo-dev/game/pkg/editor/theme"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/loaderr"
@@ -691,7 +691,7 @@ type Editor struct {
 	playPaused         bool
 	playAgentPlaying   bool
 	playTimeScale      float64
-	playLoop           *game.Loop
+	playLoop           *gameloop.Loop
 	playSnapshot       []byte
 	playStop           func()
 	playScene          *sceneformat.BuiltScene
@@ -1288,7 +1288,7 @@ func (e *Editor) Subscribe(fn func()) func() {
 	}
 }
 
-// AttachScope binds a core.Scope to the editor so Play() can launch game.Loop from UI controls and background checks or game runs can post updates to the UI goroutine.
+// AttachScope binds a core.Scope to the editor so Play() can launch gameloop.Loop from UI controls and background checks or game runs can post updates to the UI goroutine.
 // When attaching a non-nil scope, AttachScope first publishes cx and drains any in-flight headless work (forwarding queued headless callbacks to cx.Post in FIFO order) before touching UI-owned state.
 func (e *Editor) AttachScope(cx *core.Scope) {
 	if e == nil {

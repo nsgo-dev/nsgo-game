@@ -51,17 +51,17 @@ for (const lang of LANGS) {
   try {
     if (apiPackages > 0) {
       const [method] = await search('EffectiveTimeScale', 1)
-      assert.equal(method?.sub_results[0]?.url, `${prefix}/docs/api/game/#Loop.EffectiveTimeScale`, `${lang}: first method hit should link to its declaration`)
+      assert.equal(method?.sub_results[0]?.url, `${prefix}/docs/api/pkg/gameloop/#Loop.EffectiveTimeScale`, `${lang}: first method hit should link to its declaration`)
 
       const [qualifiedMethod] = await search(pagefindSearchTerm('Loop.EffectiveTimeScale'), 1)
-      assert.equal(qualifiedMethod?.sub_results[0]?.url, `${prefix}/docs/api/game/#Loop.EffectiveTimeScale`, `${lang}: qualified methods should link to their declarations`)
+      assert.equal(qualifiedMethod?.sub_results[0]?.url, `${prefix}/docs/api/pkg/gameloop/#Loop.EffectiveTimeScale`, `${lang}: qualified methods should link to their declarations`)
 
       const apiLabel = copies[lang].api.title
       const filters = await pagefind.filters()
       assert.equal(filters.kind?.[apiLabel], apiPackages + 1, `${lang}: API filter should include every package and the reference overview`)
 
       const fieldQuery = pagefindSearchTerm('Loop.Update')
-      const fieldAnchor = `${prefix}/docs/api/game/#Loop.Update`
+      const fieldAnchor = `${prefix}/docs/api/pkg/gameloop/#Loop.Update`
       const [field] = await search(fieldQuery, 1, { filters: { kind: apiLabel } })
       assert.equal(field?.sub_results[0]?.url, fieldAnchor, `${lang}: the first API field hit should link to its declaration`)
 

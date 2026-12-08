@@ -8,8 +8,8 @@ A game here is Go code inside an NSGo component rather than C# scripts attached 
 
 | Unity | Here | Guide |
 | --- | --- | --- |
-| `FixedUpdate`, `Time.fixedDeltaTime` | `game.Loop.Update(dt)` with a fixed `dt`, `Loop.Rate` | [Loop](loop.md) |
-| `Update`, `LateUpdate`, rendering | `game.Loop.Draw(alpha)` and the `core.Canvas` it redraws | [Loop](loop.md) |
+| `FixedUpdate`, `Time.fixedDeltaTime` | `gameloop.Loop.Update(dt)` with a fixed `dt`, `Loop.Rate` | [Loop](loop.md) |
+| `Update`, `LateUpdate`, rendering | `gameloop.Loop.Draw(alpha)` and the `core.Canvas` it redraws | [Loop](loop.md) |
 | `.unity` scene | YAML scene document (`sceneformat`) | [Editor & Scene Format](editor.md) |
 | `SceneManager.LoadScene`, additive loading | `scene.Manager.Switch`, `Push` and `Pop` | [scene](scene.md) |
 | GameObject with components, `MonoBehaviour` | `entities.World` entities, components and systems | [Entities](entities.md) |

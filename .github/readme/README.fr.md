@@ -49,7 +49,7 @@ Le jeu dessine dans une seule vue NSGo (`Canvas`, tampon de pixels, shader ou vu
 
 - **Go pur, six cibles de build** : livrez une seule base de code Go sur **macOS, iOS, Windows, Linux, Android et le Web**, sans C écrit à la main ni `cgo` ([Plateformes prises en charge](../../docs/en/platforms.md)).
 - **Jeu dessiné, interface native** : affichez votre monde à 60 fps ou à la fréquence de rafraîchissement de l'écran dans une seule vue, tandis que scores, menus et dialogues restent des vues NSGo natives.
-- **2D et 3D sur un socle commun** : la `game.Loop` à pas fixe, les actions d'entrée, le mixeur audio, les ressources, les sauvegardes et les transitions de scène sont partagés entre 2D et 3D ; mélangez librement les deux dans un même jeu.
+- **2D et 3D sur un socle commun** : la `gameloop.Loop` à pas fixe, les actions d'entrée, le mixeur audio, les ressources, les sauvegardes et les transitions de scène sont partagés entre 2D et 3D ; mélangez librement les deux dans un même jeu.
 - **La 3D au-delà du jeu** : décrivez des scènes 3D dans des fichiers texte avec des primitives, des modèles glTF et des solides CSG, jouez-les sur des timelines de cinématiques navigables et rendez-les sur le GPU ou sans fenêtre (headless) ; les mêmes paquets font tourner des outils comme [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Éditeur visuel de scènes 2D et 3D** : lancez `go tool game editor` pour disposer d'un viewport en direct, de la hiérarchie de scène, d'un inspecteur, de gizmos de transformation, d'un navigateur de ressources et d'une API de plugins en Go ([Guide de l'éditeur](../../docs/en/editor.md)).
 - **Tout en YAML texte brut** : scènes, prefabs, matériaux, animations, tables de données, motifs de projectiles, quêtes, mappages d'entrée et paramètres du projet sont du YAML versionné et validé par schéma, facile à relire dans Git et à modifier, aussi bien par des humains que par des agents IA ([Formats de fichiers](../../docs/en/formats.md)).
@@ -93,7 +93,7 @@ N'importez de `github.com/nsgo-dev/game` que ce dont vous avez besoin. Parcourez
 
 | Domaine | Paquets principaux |
 | --- | --- |
-| **Cœur 2D** | `game` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Erreurs](../../docs/en/errors.md)) |
+| **Cœur 2D** | `gameloop` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Erreurs](../../docs/en/errors.md)) |
 | **Physique et navigation** | `physics` ([Corps rigides 2D](../../docs/en/physics2d-rigid.md)), `physics3d`, `ai`, `ai/cover3d`, `ai/perception3d`, `pathfind`, `pathfind/navbake`, `pathfind3d`, `pathfind3d/navbake3d`, `vehicle3d` |
 | **3D et rendu** | `math3d`, `scene3d`, `render3d`, `gltf`, `ktx2`, `scenemodel`, `anim3d`, `world3d`, `voxel` ([Guide Blender](../../docs/en/3d-models-blender.md)) |
 | **Animation et effets visuels** | `tween`, `motion`, `animclip`, `skeletal`, `particles`, `pixelfx`, `lights2d`, `postfx`, `cutscene`, `quality`, `sessionstats` |
@@ -155,7 +155,7 @@ Essayez les exemples directement dans votre navigateur dans le [Playground](http
 
 ```text
 game/
-├─ go.mod / go.work     module Go github.com/nsgo-dev/game (paquet racine game à la racine)
+├─ go.mod / go.work     module Go github.com/nsgo-dev/game (aucun fichier Go à la racine ; bibliothèques sous pkg/)
 ├─ cmd/                 binaires livrés aux utilisateurs (game, nsgo-game, editor et les démons de service)
 ├─ internal/            utilitaires partagés entre sous-arbres, implémentation de la CLI, bibliothèques internes au dépôt, vérifications globales du dépôt et fixture CI sizeprobe
 ├─ pkg/                 paquets de bibliothèque (github.com/nsgo-dev/game/pkg/<name>)

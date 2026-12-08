@@ -49,7 +49,7 @@ Oyununuz tek bir NSGo görünümüne (`Canvas`, piksel arabelleği, shader veya 
 
 - **Saf Go, altı derleme hedefi**: Tek bir Go kod tabanını **macOS, iOS, Windows, Linux, Android ve Web** için yayınlayın; elle yazılmış C veya `cgo` yok ([Platform Desteği](../../docs/en/platforms.md)).
 - **Çizilen oyun, yerel arayüz**: Oyun dünyanızı tek bir görünümde 60 fps'de veya ekranın yenileme hızında işlerken skorlar, menüler ve diyaloglar yerel NSGo görünümleri olarak kalır.
-- **2D ve 3D ortak bir temelde**: Sabit adımlı `game.Loop`, giriş eylemleri, ses mikseri, varlıklar, kayıtlar ve sahne geçişleri 2D ile 3D arasında ortaktır; ikisini tek bir oyunda serbestçe birleştirebilirsiniz.
+- **2D ve 3D ortak bir temelde**: Sabit adımlı `gameloop.Loop`, giriş eylemleri, ses mikseri, varlıklar, kayıtlar ve sahne geçişleri 2D ile 3D arasında ortaktır; ikisini tek bir oyunda serbestçe birleştirebilirsiniz.
 - **Oyunların ötesinde 3D**: 3D sahneleri temel şekiller, glTF modelleri ve CSG katılarıyla metin dosyalarında tanımlayın, ileri geri sarılabilen ara sahne zaman çizelgelerinde oynatın ve GPU'da ya da pencere olmadan headless olarak render edin; [Kiln](https://github.com/nsgo-dev/kiln-app) gibi araçlar da aynı paketlerle çalışır ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Görsel 2D ve 3D sahne düzenleyicisi**: `go tool game editor` canlı görüntü alanı, sahne hiyerarşisi, denetçi, dönüşüm gizmoları, varlık tarayıcısı ve Go eklenti API'si sunan düzenleyiciyi açar ([Düzenleyici Kılavuzu](../../docs/en/editor.md)).
 - **Her şey düz metin YAML**: Sahneler, prefab'lar, malzemeler, animasyonlar, veri tabloları, mermi desenleri, görevler, giriş eşlemeleri ve proje ayarları sürümlü, şemayla doğrulanan YAML dosyalarıdır; Git'te incelemesi kolay, hem insanların hem de yapay zekâ ajanlarının düzenlemesi rahattır ([Dosya Biçimleri](../../docs/en/formats.md)).
@@ -93,7 +93,7 @@ Adım adım anlatımın tamamı için [Başlarken](../../docs/en/getting-started
 
 | Alan | Temel Paketler |
 | --- | --- |
-| **2D Çekirdek** | `game` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Hatalar](../../docs/en/errors.md)) |
+| **2D Çekirdek** | `gameloop` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Hatalar](../../docs/en/errors.md)) |
 | **Fizik ve Navigasyon** | `physics` ([2D Katı Cisim](../../docs/en/physics2d-rigid.md)), `physics3d`, `ai`, `ai/cover3d`, `ai/perception3d`, `pathfind`, `pathfind/navbake`, `pathfind3d`, `pathfind3d/navbake3d`, `vehicle3d` |
 | **3D ve İşleme** | `math3d`, `scene3d`, `render3d`, `gltf`, `ktx2`, `scenemodel`, `anim3d`, `world3d`, `voxel` ([Blender Kılavuzu](../../docs/en/3d-models-blender.md)) |
 | **Animasyon ve Görsel Efektler** | `tween`, `motion`, `animclip`, `skeletal`, `particles`, `pixelfx`, `lights2d`, `postfx`, `cutscene`, `quality`, `sessionstats` |
@@ -155,7 +155,7 @@ Adım adım anlatımın tamamı için [Başlarken](../../docs/en/getting-started
 
 ```text
 game/
-├─ go.mod / go.work     Go modülü github.com/nsgo-dev/game (kök paket game, kök dizinde)
+├─ go.mod / go.work     Go modülü github.com/nsgo-dev/game (kök dizinde Go dosyası yok; kütüphane paketleri pkg/ altında)
 ├─ cmd/                 kullanıcılara dağıtılan ikili dosyalar (game, nsgo-game, editor ve servis daemon'ları)
 ├─ internal/            alt ağaçlar arasında paylaşılan yardımcılar, CLI uygulaması, yalnızca depoya özel kütüphaneler, depo genelindeki denetimler ve sizeprobe CI fikstürü
 ├─ pkg/                 kütüphane paketleri (github.com/nsgo-dev/game/pkg/<name>)

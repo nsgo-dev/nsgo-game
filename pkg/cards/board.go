@@ -217,7 +217,7 @@ type drag struct {
 	active bool        // past the slop: the card follows the pointer
 }
 
-// Board holds slots of cards and drags cards between them with pointers, tweening every move. Step it with Update on each game.Loop step.
+// Board holds slots of cards and drags cards between them with pointers, tweening every move. Step it with Update on each gameloop.Loop step.
 //
 // The zero value is ready to use; zero tuning fields use the Default constants.
 type Board struct {
@@ -387,7 +387,7 @@ func (b *Board) Settle() {
 	b.compactLift()
 }
 
-// Update advances every card's tween by dt. Call it once per game.Loop.Update step.
+// Update advances every card's tween by dt. Call it once per gameloop.Loop.Update step.
 func (b *Board) Update(dt time.Duration) {
 	if dt <= 0 {
 		return

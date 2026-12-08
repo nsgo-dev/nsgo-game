@@ -95,7 +95,7 @@ type compiledTransition struct {
 
 var _ sceneformat.AnimatorController = (*StateMachine)(nil)
 
-// StateMachine plays a *.states.yaml sprite animation graph on deterministic game.Loop fixed steps.
+// StateMachine plays a *.states.yaml sprite animation graph on deterministic gameloop.Loop fixed steps.
 // The game (or editor preview) sets named float, bool and trigger parameters and calls Update(dt).
 type StateMachine struct {
 	// OnTransition, when set, is called synchronously whenever the machine switches states.

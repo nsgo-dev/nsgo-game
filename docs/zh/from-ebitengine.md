@@ -8,7 +8,7 @@
 
 | Ebitengine | 这里 | 指南 |
 | --- | --- | --- |
-| 以 `ebiten.TPS()` 调用的 `ebiten.Game.Update` | 以 `Loop.Rate` 调用的 `game.Loop.Update(dt)` | [Loop](loop.md) |
+| 以 `ebiten.TPS()` 调用的 `ebiten.Game.Update` | 以 `Loop.Rate` 调用的 `gameloop.Loop.Update(dt)` | [Loop](loop.md) |
 | `ebiten.Game.Draw(screen)` | `core.Canvas.Draw(d, size)`，由 `Loop.Draw(alpha)` 触发重绘 | [Loop](loop.md) |
 | `Layout(outsideWidth, outsideHeight)` | 使用 `ModeFit`、`ModeFill`、`ModeStretch` 或 `ModeExpand` 的 `screen.Viewport` | [screen](screen.md) |
 | `*ebiten.Image`、`SubImage` | `sprite.Atlas` 及其 `Frame` | [sprite](sprite.md) |
@@ -18,7 +18,7 @@
 | `ebiten.SetFullscreen`、`SetWindowSize` | `screen.Video.Apply` 和 `ApplyResolution` | [screen](screen.md) |
 | `ebiten.SetTPS` | `Loop.Rate` 设置更新频率，`Loop.DrawRate` 限制绘制频率 | [Loop](loop.md) |
 | `ebiten.SetCursorMode(ebiten.CursorModeCaptured)` | `input.Actions.LockPointer` | [input](input.md#通过指针锁定实现鼠标视角) |
-| `ebiten.SetRunnableOnUnfocused(false)` | 将 `Loop.PauseOnLeave` 设为 `game.LeaveInactive`，返回时保持暂停 | [Loop](loop.md) |
+| `ebiten.SetRunnableOnUnfocused(false)` | 将 `Loop.PauseOnLeave` 设为 `gameloop.LeaveInactive`，返回时保持暂停 | [Loop](loop.md) |
 | 自己写的场景切换器 | 带过渡效果的 `scene.Manager` | [scene](scene.md) |
 | 自己逐个更新的结构体切片 | `entities.World`、组件与系统 | [实体](entities.md) |
 | `//go:embed` 加 `ebitenutil.NewImageFromFile` | 放在 `resources/` 下、由 `assets.Manager` 加载的 `"asset:"` URI（可选 `assets.WithFS` 用于 `//go:embed`） | [assets](assets.md) |
@@ -33,7 +33,7 @@
 
 ## 循环
 
-Ebitengine 默认每秒调用 60 次 `Update`，每个显示帧调用一次 `Draw`。`game.Loop` 保持同样的分工：`Update` 得到固定的 `dt`，即 `1/Rate` 秒（默认每秒 60 次更新），`Draw` 每个显示帧运行一次，并带上 `alpha`，表示这一帧落在下一次更新之前的多远处。通过 `core.Signal` 把 `alpha` 传给画布，在最近两个状态之间插值，这样在 120 Hz 显示器上运动依然平滑，而更新频率不变。`Loop` 还会在应用进入后台时暂停，并在卡顿后限制单帧补跑的更新次数。见 [Loop](loop.md)。
+Ebitengine 默认每秒调用 60 次 `Update`，每个显示帧调用一次 `Draw`。`gameloop.Loop` 保持同样的分工：`Update` 得到固定的 `dt`，即 `1/Rate` 秒（默认每秒 60 次更新），`Draw` 每个显示帧运行一次，并带上 `alpha`，表示这一帧落在下一次更新之前的多远处。通过 `core.Signal` 把 `alpha` 传给画布，在最近两个状态之间插值，这样在 120 Hz 显示器上运动依然平滑，而更新频率不变。`Loop` 还会在应用进入后台时暂停，并在卡顿后限制单帧补跑的更新次数。见 [Loop](loop.md)。
 
 `ebiten.ActualFPS` 对应 [gamedebug](gamedebug.md) 叠加层 `Stats()` 上的 `FPS`，即它记录的各帧的平均帧率（`-tags release` 下为 0）；叠加层还会绘制帧时间曲线，`nsgo dev -fps` 会显示 NSGo 的性能监视器。代替 `ebiten.ActualTPS` 的是 `Loop.Steps()`，它统计已运行的固定更新次数，`Loop.Elapsed()` 则是这些更新推进的模拟时间。诊断时使用这些值，不要用它们改变模拟频率。
 
@@ -47,7 +47,7 @@ Ebitengine 默认每秒调用 60 次 `Update`，每个显示帧调用一次 `Dra
 
 ## 生命周期和音频
 
-应用进入后台时，`Loop` 会暂停更新，通常会在应用返回时继续运行。将 `PauseOnLeave` 设为 `game.LeaveInactive` 可在失去焦点时暂停，直到游戏显式恢复。用 `Loop.OnLeave` 保存进度，用 `actions.WatchLifecycle(cx)` 释放仍按着的输入。`sound.Mixer` 会在后台自动静音。把 `Loop.OnPause` 连接到 `Mixer.SetPaused`，可使游戏音频随游戏一起暂停。见 [Loop](loop.md)、[input](input.md) 和 [sound](sound.md#后台静音)。
+应用进入后台时，`Loop` 会暂停更新，通常会在应用返回时继续运行。将 `PauseOnLeave` 设为 `gameloop.LeaveInactive` 可在失去焦点时暂停，直到游戏显式恢复。用 `Loop.OnLeave` 保存进度，用 `actions.WatchLifecycle(cx)` 释放仍按着的输入。`sound.Mixer` 会在后台自动静音。把 `Loop.OnPause` 连接到 `Mixer.SetPaused`，可使游戏音频随游戏一起暂停。见 [Loop](loop.md)、[input](input.md) 和 [sound](sound.md#后台静音)。
 
 `sound.Effect` 播放已解码的短音效。`sound.Music.Play` 流式播放 `audio.Source`，例如用资源 URI 指定的音轨。带独立前奏和循环段的音乐使用 `PlayWithIntro` 或 `PlaySections`。见 [sound](sound.md#music-与交叉淡化)。
 

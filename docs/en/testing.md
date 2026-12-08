@@ -17,7 +17,7 @@ NSGo keeps game tests in the same fixed-step and headless paths used by the game
 
 ## Test world logic with fixed steps
 
-Construct the world directly and call the system with the same fixed `dt` as `game.Loop`. Seed every random stream and assert the state you care about. This keeps the test independent of a window and makes a failure small to diagnose.
+Construct the world directly and call the system with the same fixed `dt` as `gameloop.Loop`. Seed every random stream and assert the state you care about. This keeps the test independent of a window and makes a failure small to diagnose.
 
 ```go
 func TestDamageSystem(t *testing.T) {

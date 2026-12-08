@@ -105,7 +105,7 @@ type activeMusic struct {
 	music *sound.Music
 }
 
-// TimelinePlayer runs a version 2 timeline cutscene deterministically on game.Loop's fixed steps against a scene.
+// TimelinePlayer runs a version 2 timeline cutscene deterministically on gameloop.Loop's fixed steps against a scene.
 //
 // Call Play to begin, Update(dt) on each fixed loop step, Seek(at) to scrub to any timestamp without firing audio or completion callbacks, and Skip or Stop to end early.
 type TimelinePlayer struct {
@@ -530,7 +530,7 @@ func (p *TimelinePlayer) Reset() {
 	p.notifyHook()
 }
 
-// Update advances a playing timeline cutscene by dt on a fixed game.Loop step.
+// Update advances a playing timeline cutscene by dt on a fixed gameloop.Loop step.
 func (p *TimelinePlayer) Update(dt time.Duration) {
 	if !p.playing || p.done || dt <= 0 {
 		return

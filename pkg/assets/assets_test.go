@@ -12,8 +12,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
@@ -78,7 +78,7 @@ func TestAsyncGroupLoadsMixedAssetsWithoutBlockingFrames(t *testing.T) {
 	)
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Update: func(time.Duration) { loopTicks++ },
 			Draw:   func(float64) { loopDraws++ },
 		}

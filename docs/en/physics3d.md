@@ -16,7 +16,7 @@ Why pure Go instead of wrapping a C/C++ physics engine (such as Jolt, Bullet, or
 
 - **Every NSGo target compiles out of the box**: macOS, Windows, Linux, iOS, Android, and WebAssembly build with a plain `go build` / `go tool nsgo check` — no C/C++ toolchains, per-platform static libraries, or Emscripten/Wasm glue.
 - **No FFI overhead**: Queries, raycasts, rigid-body steps, and character moves operate directly on Go values with zero cgo boundary crossings.
-- **Bit-for-bit determinism**: Stepping a `World` with fixed durations from `game.Loop` runs broadphase, narrowphase, impulse solving, and positional correction in a fixed body and contact order with no map-order iteration or wall-clock input.
+- **Bit-for-bit determinism**: Stepping a `World` with fixed durations from `gameloop.Loop` runs broadphase, narrowphase, impulse solving, and positional correction in a fixed body and contact order with no map-order iteration or wall-clock input.
 
 The scope is intentionally focused: boxes (axis-aligned or oriented), spheres, capsules, convex hulls, cylinders, and compound shapes assembled from child colliders, static triangle meshes (`TriMeshCollider`, added with `World.AddTriMesh`), heightfields (`HeightfieldCollider`, added with `World.AddHeightfield`), and voxel grids (`VoxelCollider`, added with `World.AddVoxelCollider`) that collide with bodies and the character controller, exact overlap, raycast, and voxel sweep queries, rigid bodies with linear and angular dynamics, joints, ragdolls, and a capsule character controller. Single-primitive bodies use a scalar (isotropic) inertia, while compound bodies compute a combined `CenterOfMass` and 3×3 symmetric `InvInertiaTensor` (`SymMat3`) from their solid children via the parallel-axis theorem. Contacts between boxes, spheres and capsules use one representative point per collider pair; a pair that involves a convex hull or a cylinder gets up to four points spread over the touching area.
 
@@ -122,7 +122,7 @@ crate := world.AddBody(physics3d.NewDynamicBody(
 	1.0,
 ))
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		world.Step(dt)
 		_ = crate.Pos
@@ -286,7 +286,7 @@ world.AddBody(water)
 ```go
 cc := physics3d.NewCharacterController(physics3d.Vec3{Y: 0}, 0.3, 1.8)
 cc.PlatformOnLeave = physics3d.PlatformLeaveAddUpwardVelocity
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		res := cc.Move(world, physics3d.Vec3{X: 3.5}, dt)
 		_, _, _ = res.Pos, res.GroundBody, res.Crushed
@@ -336,7 +336,7 @@ sw.AddCloth(physics3d.ClothConfig{
 	PinTopRight: true,
 })
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 world.Step(dt)
 sw.Step(dt)
 ```

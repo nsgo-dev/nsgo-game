@@ -407,7 +407,7 @@ func SpeakerColor(speaker string, mode ColorVision, overrides map[string]core.Co
 }
 
 // CaptionTrack manages timed captions stepped deterministically by Update(dt)
-// inside game.Loop.Update, exposing a reactive signal revision for CaptionsView.
+// inside gameloop.Loop.Update, exposing a reactive signal revision for CaptionsView.
 type CaptionTrack struct {
 	// MaxVisible caps how many captions remain active at once; 4 when <= 0.
 	MaxVisible int
@@ -618,7 +618,7 @@ func (t *CaptionTrack) ShowImportant(text string, duration time.Duration) uint64
 
 // Update advances the track's logical clock and all active captions by dt,
 // expiring any whose Remaining time reaches zero. Intended to be called on each
-// game.Loop.Update step.
+// gameloop.Loop.Update step.
 func (t *CaptionTrack) Update(dt time.Duration) {
 	if dt <= 0 {
 		return

@@ -88,7 +88,7 @@ When a sprite is mirrored (`FlipX`, `FlipY`, or negative scale), `ShapesWorld()`
 
 ## Animation
 
-`Animation` advances through a slice of `AnimationFrame` values, each with its own `Duration`, driven by `Update(dt)` inside `game.Loop.Update`:
+`Animation` advances through a slice of `AnimationFrame` values, each with its own `Duration`, driven by `Update(dt)` inside `gameloop.Loop.Update`:
 
 ```go
 type Animation struct {

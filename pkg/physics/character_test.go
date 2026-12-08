@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/physics"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -97,8 +97,8 @@ func TestCharacterBodyWalkUpAndDown30DegreeSlope(t *testing.T) {
 	ch := physics.NewCharacterBody(physics.NewBoxBody(20, 184, 16, 16))
 	ch.SnapDist = 8
 
-	// Walk UP the 30° slope using game.Loop + nsgotest for determinism.
-	loop := &game.Loop{
+	// Walk UP the 30° slope using gameloop.Loop + nsgotest for determinism.
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(step time.Duration) {
 			ch.Body.VX = 120

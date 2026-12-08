@@ -87,7 +87,7 @@ dir := rooms.NewDirector(m, cam)
 dir.Smoothing = 10 // 过渡之外的 Camera.Follow 平滑系数；0 表示锁定玩家
 dir.Start(player.Pos)
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 if !dir.Transitioning() {
 	player.Update(dt) // 相机移动时冻结玩家，大多数银河恶魔城都是这样
 }
@@ -96,7 +96,7 @@ if dir.Update(player.Pos, dt) {
 }
 cam.Update(dt) // 屏幕震动照常运行
 
-// 在 game.Loop.Draw 中：
+// 在 gameloop.Loop.Draw 中：
 d.Save()
 cam.Apply(d)
 drawWorld(d)

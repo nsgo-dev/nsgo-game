@@ -4,8 +4,8 @@ import (
 	_ "embed"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/physics"
@@ -149,7 +149,7 @@ func Root(cx *core.Scope) core.Node {
 		panic(err)
 	}
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: stepSim,
 		Draw:   func(float64) {},

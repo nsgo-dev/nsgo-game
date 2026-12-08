@@ -18,7 +18,7 @@ The loop, input actions, sound, assets and scene switching are shared by both 2D
 
 | Package | Import path | Guide | What it holds |
 | --- | --- | --- | --- |
-| `game` | `github.com/nsgo-dev/game` | [Loop](loop.md) | `Loop`, the fixed-step loop every package shares |
+| `gameloop` | `github.com/nsgo-dev/game/pkg/gameloop` | [Loop](loop.md) | `Loop`, the fixed-step loop every package shares |
 | `sprite` | `github.com/nsgo-dev/game/pkg/sprite` | [sprite](sprite.md) | Atlases, frames, animations, sprites and batches drawn into a `Canvas` |
 | `sound` | `github.com/nsgo-dev/game/pkg/sound` | [sound](sound.md) | The `Mixer`, its effects and music |
 | `input` | `github.com/nsgo-dev/game/pkg/input` | [input](input.md) | Named actions and axes from touch regions, mouse buttons, keyboard keys, pointer-lock mouselook and game controllers, persisted in `core.Storage` |
@@ -183,7 +183,7 @@ go get github.com/nsgo-dev/game
 
 ## How a frame runs
 
-A game is an NSGo component. It starts a `game.Loop` on its scope, which runs on NSGo's `RequestAnimationFrame`:
+A game is an NSGo component. It starts a `gameloop.Loop` on its scope, which runs on NSGo's `RequestAnimationFrame`:
 
 1. Each display frame adds the time since the last one and runs `Update` once for each whole fixed step it holds, zero or more times.
 2. `Update` moves the game's state by the fixed `dt`, advancing animations and timers.

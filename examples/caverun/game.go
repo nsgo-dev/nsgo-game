@@ -3,8 +3,8 @@ package main
 import (
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/hostbridge"
 	"github.com/nsgo-dev/game/pkg/input"
@@ -71,7 +71,7 @@ type caveRun struct {
 	viewSize *core.Signal[core.Size]
 	gameRef  core.Ref
 
-	loop game.Loop
+	loop gameloop.Loop
 	// host is the embedding page's pause, mute, loading and gameplay bridge; it does nothing on targets without a host.
 	host *hostbridge.Bridge
 	// debug is the development overlay and console, F3 toggles it and release builds compile it out.
@@ -192,7 +192,7 @@ func newCaveRun(cx *core.Scope) (*caveRun, error) {
 	g.actions.WatchGamepads(cx)
 
 	// Fixed-step 60 Hz game loop driving updates and triggering Canvas redraws.
-	g.loop = game.Loop{
+	g.loop = gameloop.Loop{
 		Rate: 60,
 		FrameTime: func(dt time.Duration) {
 			if !g.paused.Get() {

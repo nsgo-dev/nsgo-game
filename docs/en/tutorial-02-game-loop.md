@@ -1,6 +1,6 @@
 # Tutorial 2: The Game Loop
 
-Give the game a world that moves in fixed steps, drive it with a `game.Loop`, draw it at a virtual resolution that `screen.Viewport` scales to any window, and test the world without one.
+Give the game a world that moves in fixed steps, drive it with a `gameloop.Loop`, draw it at a virtual resolution that `screen.Viewport` scales to any window, and test the world without one.
 
 The finished code is in [`examples/tutorial/ch02-game-loop`](../../examples/tutorial/ch02-game-loop/).
 
@@ -36,14 +36,14 @@ The world knows nothing about windows or frames, which pays off three ways: a te
 func (w *world) starAt(alpha float32) float32 { return w.prevY + (w.starY-w.prevY)*alpha }
 ```
 
-## Drive it with game.Loop
+## Drive it with gameloop.Loop
 
-`game.Loop` runs `Update` at a fixed rate on the display's frames, and `Draw` once a frame in between:
+`gameloop.Loop` runs `Update` at a fixed rate on the display's frames, and `Draw` once a frame in between:
 
 ```go
 func newStarCatcher(cx *core.Scope) *starCatcher {
 	s := &starCatcher{world: newWorld(), frame: core.NewSignal(cx, uint64(0))}
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: s.update,
 		Draw: func(alpha float64) {

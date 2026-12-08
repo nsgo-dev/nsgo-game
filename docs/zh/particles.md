@@ -42,7 +42,7 @@ fire := &particles.Emitter{
 }
 ```
 
-在 `game.Loop.Update` 中更新，在 `core.Canvas.Draw` 中绘制：
+在 `gameloop.Loop.Update` 中更新，在 `core.Canvas.Draw` 中绘制：
 
 ```go
 // 在 Loop.Update 中：
@@ -303,7 +303,7 @@ emitters:
 
 每个存活粒子都是发射器 `sprite.Batch` 中的一个精灵。未着色的粒子（没有 `ColorCurve` 或 `ColorCurve` 为白色）按连续的一段合并为一次 `DrawAtlas` 调用绘制（[nsgo-dev/game#28](https://github.com/nsgo-dev/game/issues/28)）。被非白色 `ColorCurve` 着色的粒子仍各自单独绘制一次图像，并在 NSGo 的 `Drawing` 内部分配一次内存，因此给数千个粒子着色比用 `AlphaCurve` 淡出它们开销更大。
 
-`examples/fountain` 是对应的压力测试场景：四个按种子生成的喷泉在每个固定步之后补足到 5000 个存活粒子，全部带旋转和淡出。用 NSGo 的性能监视器运行它，并在窗口可见时读取右上角的 FPS 一行（窗口被遮挡时 `game.Loop` 会暂停）：
+`examples/fountain` 是对应的压力测试场景：四个按种子生成的喷泉在每个固定步之后补足到 5000 个存活粒子，全部带旋转和淡出。用 NSGo 的性能监视器运行它，并在窗口可见时读取右上角的 FPS 一行（窗口被遮挡时 `gameloop.Loop` 会暂停）：
 
 ```sh
 cd examples/fountain

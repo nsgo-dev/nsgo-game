@@ -5,7 +5,7 @@
 // # Scope (#194)
 //
 // In scope for the core game module:
-//   - Crash reports (#195): panic recovery around game.Loop and arbitrary callbacks, with a fixed-size step ring buffer, stack trace, metadata and an optional state snapshot handed to the app's reporter.
+//   - Crash reports (#195): panic recovery around gameloop.Loop and arbitrary callbacks, with a fixed-size step ring buffer, stack trace, metadata and an optional state snapshot handed to the app's reporter.
 //   - Analytics (#198): a provider-agnostic, strictly opt-in event API whose consent state persists in core.Storage, durable offline-queued BatchProvider (#1646), and consent-gated LoadFunnel (#1487) recording page-open through first-playable stages. Zero events are sent or buffered before explicit ConsentGranted.
 //   - Privacy, age gate and parental gate (#1647, #1648): shared per-purpose Consent records, fail-closed AgeGate with regional digital-consent ages, ForceChildMode, platform age-signal hook, ChildMode gating across Consent/BatchProvider/CrashReporter/Account, and ParentalGate enforcement for Purchases.Buy/BuyOffer and OpenURL.
 //   - Accounts (#1653): Account over core.Secrets (platform keychain / Android Keystore) and accounts.Service, with optional AutoGuest on first Token call, single-flight token refresh with RefreshMargin, Sign in with Apple and mini-program sign-in and linking, Apple credential revocation watching (AppleCredentialRevoked), typed AccountConflict resolution (KeepCurrent / SwitchToExisting), reactive ProfileSignal/CurrentProfile/SignedIn signals for UI, and OnSignedOut callbacks.

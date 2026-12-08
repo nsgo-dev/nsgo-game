@@ -7,7 +7,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/audio"
@@ -28,7 +28,7 @@ type Controller struct {
 	Mixer      *sound.Mixer
 	Music      *sound.InteractiveMusic
 	Piece      *resource.Music
-	Loop       *game.Loop
+	Loop       *gameloop.Loop
 	LeadActive bool
 
 	beatCount int
@@ -89,7 +89,7 @@ func newViewWithOptions(cx *core.Scope, opts sound.InteractiveOptions) (*Control
 
 	_ = im.Play("explore")
 
-	c.Loop = &game.Loop{
+	c.Loop = &gameloop.Loop{
 		Rate:    60,
 		OnPause: mixer.SetPaused,
 		Update: func(dt time.Duration) {

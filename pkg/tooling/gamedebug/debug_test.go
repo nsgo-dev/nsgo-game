@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo/core"
@@ -160,7 +160,7 @@ func TestWrapLoopMeasuresUpdateAndDrawCosts(t *testing.T) {
 	})
 
 	var updates, draws int
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			updates++
@@ -205,7 +205,7 @@ func TestWrapLoopMeasuresUpdateAndDrawCosts(t *testing.T) {
 func TestOverlayLoopControls(t *testing.T) {
 	dbg := gamedebug.New(gamedebug.Options{})
 	updates := 0
-	loop := &game.Loop{Rate: 60, Paused: true, Update: func(time.Duration) { updates++ }}
+	loop := &gameloop.Loop{Rate: 60, Paused: true, Update: func(time.Duration) { updates++ }}
 	dbg.WrapLoop(loop)
 	dbg.SetTimeScale(0.5)
 	if loop.TimeScale != 0.5 {
@@ -231,7 +231,7 @@ func TestOverlayLoopControls(t *testing.T) {
 func TestStepKeyRunsExactlyOneUpdateWhilePaused(t *testing.T) {
 	dbg := gamedebug.New(gamedebug.Options{})
 	updates := 0
-	loop := &game.Loop{Rate: 60, Paused: true, Update: func(time.Duration) { updates++ }}
+	loop := &gameloop.Loop{Rate: 60, Paused: true, Update: func(time.Duration) { updates++ }}
 	dbg.WrapLoop(loop)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		loop.Run(cx)
@@ -261,7 +261,7 @@ func TestStepKeyRunsExactlyOneUpdateWhilePaused(t *testing.T) {
 // TestLoopControlKeysDrivePauseAndTimeScale checks the default pause, slower and faster keys: F8 and the Pause/Break key toggle the wrapped loop, and the scale keys halve and double it within [1/8, 4].
 func TestLoopControlKeysDrivePauseAndTimeScale(t *testing.T) {
 	dbg := gamedebug.New(gamedebug.Options{})
-	loop := &game.Loop{Rate: 60, Update: func(time.Duration) {}}
+	loop := &gameloop.Loop{Rate: 60, Update: func(time.Duration) {}}
 	dbg.WrapLoop(loop)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		loop.Run(cx)
@@ -312,7 +312,7 @@ func TestLoopControlKeysDrivePauseAndTimeScale(t *testing.T) {
 // TestReboundLoopKeysReplaceDefaults checks that a key passed through Options replaces the defaults instead of adding to them.
 func TestReboundLoopKeysReplaceDefaults(t *testing.T) {
 	dbg := gamedebug.New(gamedebug.Options{PauseKey: "f9", FasterKey: "ctrl+="})
-	loop := &game.Loop{Rate: 60, Update: func(time.Duration) {}}
+	loop := &gameloop.Loop{Rate: 60, Update: func(time.Duration) {}}
 	dbg.WrapLoop(loop)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		loop.Run(cx)
@@ -350,7 +350,7 @@ func TestReboundLoopKeysReplaceDefaults(t *testing.T) {
 func TestLoopControlsPanelShowsStateAndDrivesTheLoop(t *testing.T) {
 	dbg := gamedebug.New(gamedebug.Options{Visible: true})
 	updates := 0
-	loop := &game.Loop{Rate: 60, Update: func(time.Duration) { updates++ }}
+	loop := &gameloop.Loop{Rate: 60, Update: func(time.Duration) { updates++ }}
 	dbg.WrapLoop(loop)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		loop.Run(cx)
@@ -414,7 +414,7 @@ func TestLoopControlsPanelShowsStateAndDrivesTheLoop(t *testing.T) {
 // TestLoopControlsRefreshWithoutDisplayFrame checks that toggling pause or time scale updates the panel readout immediately even on an OnDemand loop where Draw does not run while paused.
 func TestLoopControlsRefreshWithoutDisplayFrame(t *testing.T) {
 	dbg := gamedebug.New(gamedebug.Options{Visible: true})
-	loop := &game.Loop{Rate: 60, OnDemand: true, Update: func(time.Duration) {}}
+	loop := &gameloop.Loop{Rate: 60, OnDemand: true, Update: func(time.Duration) {}}
 	dbg.WrapLoop(loop)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		loop.Run(cx)

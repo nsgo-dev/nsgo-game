@@ -9,8 +9,8 @@ import (
 	"math/bits"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 )
 
 // Date is a snapshot value of the current in-game calendar date and time.
@@ -72,7 +72,7 @@ type Clock struct {
 	Partial time.Duration
 	// Paused stops Step, StepAtRate, and loop/scheduler hooks from advancing the clock when true.
 	Paused bool
-	// ProcessMode controls how the clock responds to game.Loop and entities.Scheduler pause states (ProcessPausable by default, ProcessWhenPaused, or ProcessAlways).
+	// ProcessMode controls how the clock responds to gameloop.Loop and entities.Scheduler pause states (ProcessPausable by default, ProcessWhenPaused, or ProcessAlways).
 	ProcessMode entities.ProcessMode
 
 	calendar  *Calendar
@@ -121,7 +121,7 @@ func (c *Clock) SetPaused(paused bool) {
 	c.Paused = paused
 }
 
-// SetProcessMode configures how the clock interacts with [game.Loop] and [entities.Scheduler] pause states. Unrecognized mode values are ignored.
+// SetProcessMode configures how the clock interacts with [gameloop.Loop] and [entities.Scheduler] pause states. Unrecognized mode values are ignored.
 func (c *Clock) SetProcessMode(mode entities.ProcessMode) {
 	if c == nil {
 		return
@@ -276,7 +276,7 @@ func (c *Clock) StepForPauseState(paused bool, dt time.Duration) {
 	c.Step(dt)
 }
 
-// StepPaused advances the clock by dt for a paused simulation step (matching [entities.Scheduler.StepPaused] and [game.Loop.PausedUpdate]): it advances only when ProcessMode is ProcessWhenPaused or ProcessAlways.
+// StepPaused advances the clock by dt for a paused simulation step (matching [entities.Scheduler.StepPaused] and [gameloop.Loop.PausedUpdate]): it advances only when ProcessMode is ProcessWhenPaused or ProcessAlways.
 func (c *Clock) StepPaused(dt time.Duration) {
 	c.StepForPauseState(true, dt)
 }
@@ -320,7 +320,7 @@ func (c *Clock) StepAtRate(rate int) {
 }
 
 // AttachLoop connects c to l's fixed update streams using exact rational step accounting (1/l.StepRate() seconds per step), honoring c.Paused and c.ProcessMode across l.Update, l.PausedUpdate, and l.RealUpdate. Calling the returned detach function restores l's prior callbacks.
-func (c *Clock) AttachLoop(l *game.Loop) (detach func()) {
+func (c *Clock) AttachLoop(l *gameloop.Loop) (detach func()) {
 	if c == nil || l == nil {
 		return func() {}
 	}

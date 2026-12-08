@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -23,7 +23,7 @@ func approxVec(a, b physics3d.Vec3, tol float32) bool {
 
 func runLoop(t *testing.T, rate int, d time.Duration, update func(dt time.Duration)) {
 	t.Helper()
-	l := &game.Loop{Rate: rate, Update: update}
+	l := &gameloop.Loop{Rate: rate, Update: update}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
 		return core.View{}

@@ -141,7 +141,7 @@ type Packet struct {
 
 // Transport is the cross-target messaging interface consumed by replication and lockstep/rollback sessions.
 //
-// Recv is strictly non-blocking so games can drain incoming packets directly inside a fixed-step game.Loop Update callback without stalling a frame.
+// Recv is strictly non-blocking so games can drain incoming packets directly inside a fixed-step gameloop.Loop Update callback without stalling a frame.
 //
 // A transport has a single consumer. Recv hands each packet to exactly one caller, and the consumers in this package (ServerWorld, ClientWorld, LockstepSession, RollbackSession, Relay and RelayTransport) drain every packet waiting on the transport and discard the ones that are not theirs. Two of them reading the same transport therefore steal each other's packets. To share one transport across multiple consumers and application messages, wrap it in NewRouter and pass r.Sub(KindReplication), r.Sub(KindRollback), and so on to each consumer.
 //

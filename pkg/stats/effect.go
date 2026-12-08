@@ -711,7 +711,7 @@ func (s *Sheet) applyValidatedNoFlush(targets []*stat, source string, e Effect) 
 }
 
 // Step advances timed modifiers and active gameplay effects by one fixed step.
-// Call it once from each game.Loop Update.
+// Call it once from each gameloop.Loop Update.
 //
 // Each step runs in one deterministic order:
 //  1. Expire: decrement remaining steps; a periodic tick due on the expiry step fires before

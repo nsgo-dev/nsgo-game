@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/scene"
@@ -42,7 +42,7 @@ func TestStateDumpToolAndDirectCallTool(t *testing.T) {
 	gameplay.AddLayer(scene.NewLayer("world", scene.SpaceWorld, 0))
 	ctrl := &scene.Controller{Scene: gameplay}
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: func(time.Duration) {},
 	}
@@ -174,7 +174,7 @@ func TestStateCaptureStepWithInputDiffShowsOnlyMovedEntity(t *testing.T) {
 	actions.Bind("move_right")
 
 	score := 100
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			actions.Step()

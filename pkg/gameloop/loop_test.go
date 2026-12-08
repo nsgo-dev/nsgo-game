@@ -1,4 +1,4 @@
-package game_test
+package gameloop_test
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -17,11 +17,11 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 // counted is a loop that counts its updates and draws.
 type counted struct {
-	game.Loop
+	gameloop.Loop
 	updates, draws int
 }
 
-func count(l game.Loop) *counted {
+func count(l gameloop.Loop) *counted {
 	c := &counted{Loop: l}
 	c.Update = func(time.Duration) { c.updates++ }
 	c.Draw = func(float64) { c.draws++ }
@@ -29,7 +29,7 @@ func count(l game.Loop) *counted {
 }
 
 // start runs l in an app's root view.
-func start(t *testing.T, l *game.Loop) *nsgotest.App {
+func start(t *testing.T, l *gameloop.Loop) *nsgotest.App {
 	t.Helper()
 	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
@@ -52,7 +52,7 @@ func TestASecondRunsRateUpdatesAtTheFixedStep(t *testing.T) {
 				want = 60
 			}
 			var updates, draws int
-			l := &game.Loop{
+			l := &gameloop.Loop{
 				Rate: rate,
 				Update: func(dt time.Duration) {
 					updates++
@@ -88,8 +88,8 @@ func TestPauseOnLeavePausesOnceAndStaysPausedOnReturn(t *testing.T) {
 	updates := 0
 	leaves := 0
 	background := false
-	l := &game.Loop{
-		PauseOnLeave: game.LeaveInactive,
+	l := &gameloop.Loop{
+		PauseOnLeave: gameloop.LeaveInactive,
 		Update:       func(time.Duration) { updates++ },
 		OnLeave: func(bg bool) {
 			leaves++
@@ -120,8 +120,8 @@ func TestPauseOnLeaveFiresOnPauseOnceAcrossInactiveAndBackground(t *testing.T) {
 	updates := 0
 	var pauses []bool
 	var leaves []bool
-	l := &game.Loop{
-		PauseOnLeave: game.LeaveInactive,
+	l := &gameloop.Loop{
+		PauseOnLeave: gameloop.LeaveInactive,
 		Update:       func(time.Duration) { updates++ },
 		OnPause:      func(paused bool) { pauses = append(pauses, paused) },
 		OnLeave:      func(bg bool) { leaves = append(leaves, bg) },
@@ -164,7 +164,7 @@ func TestPauseOnLeaveFiresOnPauseOnceAcrossInactiveAndBackground(t *testing.T) {
 
 func TestOnLeaveRunsForBackground(t *testing.T) {
 	leaves := 0
-	l := &game.Loop{OnLeave: func(bool) { leaves++ }}
+	l := &gameloop.Loop{OnLeave: func(bool) { leaves++ }}
 	app := start(t, l)
 	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleBackground})
 	app.Advance(time.Second / 60)
@@ -175,7 +175,7 @@ func TestOnLeaveRunsForBackground(t *testing.T) {
 
 func TestOnLeaveRunsOnceOnLeavingAndOnceOnBackgroundingButNotOnReturn(t *testing.T) {
 	var leaves []bool
-	l := &game.Loop{PauseOnLeave: game.LeaveBackground, OnLeave: func(bg bool) { leaves = append(leaves, bg) }}
+	l := &gameloop.Loop{PauseOnLeave: gameloop.LeaveBackground, OnLeave: func(bg bool) { leaves = append(leaves, bg) }}
 	app := start(t, l)
 	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleInactive})
 	app.Advance(time.Second / 60)
@@ -210,8 +210,8 @@ func TestOnLeaveAtQuitOnlyRunsForLiveLoop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var events []string
 			var root *core.Scope
-			stopped := &game.Loop{OnLeave: func(bool) { events = append(events, "stopped loop") }}
-			live := &game.Loop{OnLeave: func(background bool) {
+			stopped := &gameloop.Loop{OnLeave: func(bool) { events = append(events, "stopped loop") }}
+			live := &gameloop.Loop{OnLeave: func(background bool) {
 				events = append(events, fmt.Sprintf("leave %t", background))
 			}}
 			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -239,7 +239,7 @@ func TestOnLeaveAtQuitOnlyRunsForLiveLoop(t *testing.T) {
 func TestOnLeaveReadsDoNotSubscribeTheLoop(t *testing.T) {
 	leaves := 0
 	var saved *core.Signal[int]
-	l := &game.Loop{PauseOnLeave: game.LeaveInactive}
+	l := &gameloop.Loop{PauseOnLeave: gameloop.LeaveInactive}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		saved = core.NewSignal(cx, 0)
 		l.OnLeave = func(bool) {
@@ -260,7 +260,7 @@ func TestOnLeaveReadsDoNotSubscribeTheLoop(t *testing.T) {
 
 func TestDrawGetsHowFarTheFrameFallsIntoTheNextStep(t *testing.T) {
 	var alphas []float64
-	l := &game.Loop{Rate: 40, Draw: func(alpha float64) { alphas = append(alphas, alpha) }}
+	l := &gameloop.Loop{Rate: 40, Draw: func(alpha float64) { alphas = append(alphas, alpha) }}
 	app := start(t, l)
 	app.Advance(6 * 16667 * time.Microsecond)
 	// 25 ms steps on 16.667 ms frames: two thirds of a step left, then a third, then none.
@@ -278,7 +278,7 @@ func TestDrawGetsHowFarTheFrameFallsIntoTheNextStep(t *testing.T) {
 func TestAFrameAddsTheTimeSinceTheLastFrameUnsmoothed(t *testing.T) {
 	var updates int
 	var alphas []float64
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:   100,
 		Update: func(time.Duration) { updates++ },
 		Draw:   func(alpha float64) { alphas = append(alphas, alpha) },
@@ -307,7 +307,7 @@ func TestAFrameAddsTheTimeSinceTheLastFrameUnsmoothed(t *testing.T) {
 func TestAFrameAddsTheGapBetweenTheDisplaysStamps(t *testing.T) {
 	var updates int
 	var alphas []float64
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:   100,
 		Update: func(time.Duration) { updates++ },
 		Draw:   func(alpha float64) { alphas = append(alphas, alpha) },
@@ -350,12 +350,12 @@ func TestAFrameAddsTheGapBetweenTheDisplaysStamps(t *testing.T) {
 func TestALongFrameRunsAtMostMaxStepsAndDropsTheRest(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		loop     game.Loop
+		loop     gameloop.Loop
 		rate, at int
 	}{
-		{"default", game.Loop{}, 60, 6},
-		{"default at 120", game.Loop{Rate: 120}, 120, 12},
-		{"set", game.Loop{MaxSteps: 3}, 60, 3},
+		{"default", gameloop.Loop{}, 60, 6},
+		{"default at 120", gameloop.Loop{Rate: 120}, 120, 12},
+		{"set", gameloop.Loop{MaxSteps: 3}, 60, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := count(tc.loop)
@@ -379,7 +379,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 		initMaxSteps   int
 		hitch          time.Duration
 		changeAtStep   int
-		mutate         func(l *game.Loop)
+		mutate         func(l *gameloop.Loop)
 		wantHitchSteps int
 		wantNextSec    int
 	}{
@@ -389,7 +389,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   10,
 			hitch:          500 * time.Millisecond,
 			changeAtStep:   5,
-			mutate:         func(l *game.Loop) { l.MaxSteps = 3 },
+			mutate:         func(l *gameloop.Loop) { l.MaxSteps = 3 },
 			wantHitchSteps: 5,
 			wantNextSec:    60,
 		},
@@ -399,7 +399,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   10,
 			hitch:          500 * time.Millisecond,
 			changeAtStep:   4,
-			mutate:         func(l *game.Loop) { l.MaxSteps = 4 },
+			mutate:         func(l *gameloop.Loop) { l.MaxSteps = 4 },
 			wantHitchSteps: 4,
 			wantNextSec:    60,
 		},
@@ -409,7 +409,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   10,
 			hitch:          500 * time.Millisecond,
 			changeAtStep:   2,
-			mutate:         func(l *game.Loop) { l.MaxSteps = 5 },
+			mutate:         func(l *gameloop.Loop) { l.MaxSteps = 5 },
 			wantHitchSteps: 5,
 			wantNextSec:    60,
 		},
@@ -419,7 +419,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   20,
 			hitch:          2 * time.Second,
 			changeAtStep:   8,
-			mutate:         func(l *game.Loop) { l.MaxSteps = 0 },
+			mutate:         func(l *gameloop.Loop) { l.MaxSteps = 0 },
 			wantHitchSteps: 8,
 			wantNextSec:    60,
 		},
@@ -429,7 +429,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   20,
 			hitch:          2 * time.Second,
 			changeAtStep:   8,
-			mutate:         func(l *game.Loop) { l.MaxSteps = -3 },
+			mutate:         func(l *gameloop.Loop) { l.MaxSteps = -3 },
 			wantHitchSteps: 8,
 			wantNextSec:    60,
 		},
@@ -439,7 +439,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   0,
 			hitch:          2 * time.Second,
 			changeAtStep:   7,
-			mutate:         func(l *game.Loop) { l.Rate = 60 },
+			mutate:         func(l *gameloop.Loop) { l.Rate = 60 },
 			wantHitchSteps: 7,
 			wantNextSec:    60,
 		},
@@ -449,7 +449,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   0,
 			hitch:          2 * time.Second,
 			changeAtStep:   3,
-			mutate:         func(l *game.Loop) { l.Rate = 5 },
+			mutate:         func(l *gameloop.Loop) { l.Rate = 5 },
 			wantHitchSteps: 3,
 			wantNextSec:    5,
 		},
@@ -459,7 +459,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   0,
 			hitch:          2 * time.Second,
 			changeAtStep:   7,
-			mutate:         func(l *game.Loop) { l.Rate = 0 },
+			mutate:         func(l *gameloop.Loop) { l.Rate = 0 },
 			wantHitchSteps: 7,
 			wantNextSec:    60,
 		},
@@ -469,7 +469,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   0,
 			hitch:          2 * time.Second,
 			changeAtStep:   7,
-			mutate:         func(l *game.Loop) { l.Rate = -10 },
+			mutate:         func(l *gameloop.Loop) { l.Rate = -10 },
 			wantHitchSteps: 7,
 			wantNextSec:    60,
 		},
@@ -479,7 +479,7 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   3,
 			hitch:          500 * time.Millisecond,
 			changeAtStep:   2,
-			mutate:         func(l *game.Loop) { l.MaxSteps = 6 },
+			mutate:         func(l *gameloop.Loop) { l.MaxSteps = 6 },
 			wantHitchSteps: 6,
 			wantNextSec:    60,
 		},
@@ -489,15 +489,15 @@ func TestChangingRateOrMaxStepsInUpdateEnforcesCapMidFrame(t *testing.T) {
 			initMaxSteps:   0,
 			hitch:          500 * time.Millisecond,
 			changeAtStep:   3,
-			mutate:         func(l *game.Loop) { l.Rate = 120 },
+			mutate:         func(l *gameloop.Loop) { l.Rate = 120 },
 			wantHitchSteps: 12,
 			wantNextSec:    120,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var updates, draws int
-			var l *game.Loop
-			l = &game.Loop{
+			var l *gameloop.Loop
+			l = &gameloop.Loop{
 				Rate:     tc.initRate,
 				MaxSteps: tc.initMaxSteps,
 				Update: func(time.Duration) {
@@ -531,8 +531,8 @@ func TestMidFrameCapDropKeepsSubStepRemainder(t *testing.T) {
 	var updates int
 	var alphas []float64
 	var dts []time.Duration
-	var l *game.Loop
-	l = &game.Loop{
+	var l *gameloop.Loop
+	l = &gameloop.Loop{
 		Rate: 100, // 10 ms step, default MaxSteps 10
 		Update: func(dt time.Duration) {
 			updates++
@@ -568,7 +568,7 @@ func TestMidFrameCapDropKeepsSubStepRemainder(t *testing.T) {
 }
 
 func TestTheBackgroundPausesTheLoopWithoutACatchUp(t *testing.T) {
-	c := count(game.Loop{})
+	c := count(gameloop.Loop{})
 	app := start(t, &c.Loop)
 	app.Advance(time.Second)
 	c.expect(t, 60, 60)
@@ -588,7 +588,7 @@ func TestTheBackgroundPausesTheLoopWithoutACatchUp(t *testing.T) {
 }
 
 func TestStopEndsTheLoop(t *testing.T) {
-	c := count(game.Loop{})
+	c := count(gameloop.Loop{})
 	var stop func()
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		stop = c.Run(cx)
@@ -610,7 +610,7 @@ func TestStopEndsTheLoop(t *testing.T) {
 func TestStopFromUpdateEndsTheFrame(t *testing.T) {
 	var stop func()
 	updates, draws := 0, 0
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Update: func(time.Duration) {
 			updates++
 			if updates == 2 {
@@ -632,7 +632,7 @@ func TestStopFromUpdateEndsTheFrame(t *testing.T) {
 }
 
 func TestDisposingTheScopeEndsTheLoop(t *testing.T) {
-	c := count(game.Loop{})
+	c := count(gameloop.Loop{})
 	var shown *core.Signal[bool]
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		shown = core.NewSignal(cx, true)
@@ -651,7 +651,7 @@ func TestDisposingTheScopeEndsTheLoop(t *testing.T) {
 
 func TestLoopKeepsDisplayAwakeInForegroundAndSleepsWhenPaused(t *testing.T) {
 	var stop func()
-	l := &game.Loop{}
+	l := &gameloop.Loop{}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		stop = l.Run(cx)
 		return core.View{}
@@ -692,7 +692,7 @@ func TestLoopKeepsDisplayAwakeInForegroundAndSleepsWhenPaused(t *testing.T) {
 }
 
 func TestLoopStartingInBackgroundDoesNotKeepAwakeUntilForeground(t *testing.T) {
-	l := &game.Loop{}
+	l := &gameloop.Loop{}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		l.Run(cx)
 		return core.View{}
@@ -709,7 +709,7 @@ func TestLoopStartingInBackgroundDoesNotKeepAwakeUntilForeground(t *testing.T) {
 func TestDisposingScopeOrStoppingInUpdateReleasesKeepAwake(t *testing.T) {
 	t.Run("dispose", func(t *testing.T) {
 		var shown *core.Signal[bool]
-		l := &game.Loop{}
+		l := &gameloop.Loop{}
 		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 			shown = core.NewSignal(cx, true)
 			return core.Show{When: shown.Get, Then: func(cx *core.Scope) core.Node {
@@ -728,7 +728,7 @@ func TestDisposingScopeOrStoppingInUpdateReleasesKeepAwake(t *testing.T) {
 	})
 	t.Run("stop_in_update", func(t *testing.T) {
 		var stop func()
-		l := &game.Loop{Update: func(time.Duration) { stop() }}
+		l := &gameloop.Loop{Update: func(time.Duration) { stop() }}
 		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 			stop = l.Run(cx)
 			return core.View{}
@@ -744,7 +744,7 @@ func TestDisposingScopeOrStoppingInUpdateReleasesKeepAwake(t *testing.T) {
 }
 
 func TestPausedSkipsUpdatesWithoutACatchUp(t *testing.T) {
-	c := count(game.Loop{Paused: true})
+	c := count(gameloop.Loop{Paused: true})
 	app := start(t, &c.Loop)
 
 	app.Advance(time.Second)
@@ -769,8 +769,8 @@ func TestPausedSkipsUpdatesWithoutACatchUp(t *testing.T) {
 
 func TestPauseFromUpdateEndsTheFramesUpdates(t *testing.T) {
 	updates, draws := 0, 0
-	var l *game.Loop
-	l = &game.Loop{
+	var l *gameloop.Loop
+	l = &gameloop.Loop{
 		Update: func(time.Duration) {
 			updates++
 			if updates == 2 {
@@ -812,7 +812,7 @@ func TestTimeScaleScalesSimulationWithTheFixedStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var updates, draws int
 			wantStep := time.Second / 60
-			l := &game.Loop{
+			l := &gameloop.Loop{
 				Rate:      60,
 				TimeScale: tc.scale,
 				Update: func(dt time.Duration) {
@@ -842,7 +842,7 @@ func TestTimeScaleScalesSimulationWithTheFixedStep(t *testing.T) {
 }
 
 func TestSetTimeScaleChangesSpeedWhileRunning(t *testing.T) {
-	c := count(game.Loop{Rate: 60})
+	c := count(gameloop.Loop{Rate: 60})
 	app := start(t, &c.Loop)
 
 	app.Advance(time.Second)
@@ -863,7 +863,7 @@ func TestStepRunsFixedUpdatesWhilePaused(t *testing.T) {
 	wantStep := time.Second / 60
 	var updates, draws int
 	var lastAlpha float64
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:     60,
 		Paused:   true,
 		OnDemand: true,
@@ -920,7 +920,7 @@ func TestStepRunsFixedUpdatesWhilePaused(t *testing.T) {
 func TestStopFromUpdateEndsAStep(t *testing.T) {
 	var stop func()
 	updates, draws := 0, 0
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Paused: true,
 		Update: func(time.Duration) {
 			updates++
@@ -959,7 +959,7 @@ func TestDrawRateCapsDrawsWhileUpdatesKeepToRate(t *testing.T) {
 		{"uncapped negative", 60, -10, 60, 60, 600, 600},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := count(game.Loop{Rate: tc.rate, DrawRate: tc.drawRate})
+			c := count(gameloop.Loop{Rate: tc.rate, DrawRate: tc.drawRate})
 			app := start(t, &c.Loop)
 			app.Advance(time.Second)
 			c.expect(t, tc.wantUpd, tc.wantDraws)
@@ -970,7 +970,7 @@ func TestDrawRateCapsDrawsWhileUpdatesKeepToRate(t *testing.T) {
 }
 
 func TestOnDemandDrawsOnlyOnUpdatesOrMarkDirty(t *testing.T) {
-	c := count(game.Loop{Paused: true, OnDemand: true})
+	c := count(gameloop.Loop{Paused: true, OnDemand: true})
 	app := start(t, &c.Loop)
 
 	app.Advance(time.Second)
@@ -992,14 +992,14 @@ func TestOnDemandDrawsOnlyOnUpdatesOrMarkDirty(t *testing.T) {
 
 func TestOnDemandSkipsFramesWithoutUpdates(t *testing.T) {
 	// 30 updates/s on 60 Hz display frames: half the frames run no update and skip Draw.
-	c := count(game.Loop{Rate: 30, OnDemand: true})
+	c := count(gameloop.Loop{Rate: 30, OnDemand: true})
 	app := start(t, &c.Loop)
 	app.Advance(time.Second)
 	c.expect(t, 30, 30)
 }
 
 func TestOnDemandPreservesDirtyAcrossDrawRateCap(t *testing.T) {
-	c := count(game.Loop{Paused: true, OnDemand: true, DrawRate: 30})
+	c := count(gameloop.Loop{Paused: true, OnDemand: true, DrawRate: 30})
 	app := start(t, &c.Loop)
 
 	app.Advance(time.Second)
@@ -1022,8 +1022,8 @@ func TestOnDemandPreservesDirtyAcrossDrawRateCap(t *testing.T) {
 
 func TestMarkDirtyFromDrawRequestsTheNextFrame(t *testing.T) {
 	draws := 0
-	var l *game.Loop
-	l = &game.Loop{
+	var l *gameloop.Loop
+	l = &gameloop.Loop{
 		Paused:   true,
 		OnDemand: true,
 		Draw: func(float64) {
@@ -1043,7 +1043,7 @@ func TestMarkDirtyFromDrawRequestsTheNextFrame(t *testing.T) {
 
 func TestFrameTimeReportsEachFramesLengthWithoutTheTimeAway(t *testing.T) {
 	var frames []time.Duration
-	c := count(game.Loop{})
+	c := count(gameloop.Loop{})
 	c.FrameTime = func(dt time.Duration) { frames = append(frames, dt) }
 	app := start(t, &c.Loop)
 	app.Advance(time.Second)
@@ -1079,7 +1079,7 @@ func TestFrameTimeReportsEachFramesLengthWithoutTheTimeAway(t *testing.T) {
 
 func TestStopFromFrameTimeEndsTheFrame(t *testing.T) {
 	var stop func()
-	c := count(game.Loop{})
+	c := count(gameloop.Loop{})
 	frames := 0
 	c.FrameTime = func(time.Duration) {
 		frames++
@@ -1100,7 +1100,7 @@ func TestStopFromFrameTimeEndsTheFrame(t *testing.T) {
 
 func TestOnPauseFollowsSetPausedDirectEditsAndInitialPaused(t *testing.T) {
 	var events []bool
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:    60,
 		Paused:  true,
 		OnPause: func(paused bool) { events = append(events, paused) },
@@ -1154,8 +1154,8 @@ func TestOnPauseFromUpdateAndStopInsideOnPause(t *testing.T) {
 	t.Run("direct_pause_in_update", func(t *testing.T) {
 		var events []bool
 		updates := 0
-		var l *game.Loop
-		l = &game.Loop{
+		var l *gameloop.Loop
+		l = &gameloop.Loop{
 			Rate: 60,
 			Update: func(time.Duration) {
 				updates++
@@ -1175,7 +1175,7 @@ func TestOnPauseFromUpdateAndStopInsideOnPause(t *testing.T) {
 	t.Run("stop_in_on_pause", func(t *testing.T) {
 		var stop func()
 		draws := 0
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Rate: 60,
 			Draw: func(float64) { draws++ },
 			OnPause: func(paused bool) {
@@ -1199,7 +1199,7 @@ func TestOnPauseFromUpdateAndStopInsideOnPause(t *testing.T) {
 
 func TestLoopStepsElapsedAndStepNow(t *testing.T) {
 	var updates, draws int
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:   60,
 		Paused: true,
 		Update: func(time.Duration) { updates++ },
@@ -1231,7 +1231,7 @@ func TestLoopStepsElapsedAndStepNow(t *testing.T) {
 	}
 
 	// Nil receiver helpers are safe.
-	var nilLoop *game.Loop
+	var nilLoop *gameloop.Loop
 	if nilLoop.Steps() != 0 || nilLoop.Elapsed() != 0 || nilLoop.ElapsedSeconds() != 0 || nilLoop.StepRate() != 60 || nilLoop.StepDuration() != time.Second/60 || nilLoop.EffectiveTimeScale() != 1 || nilLoop.StepNow(5) != 0 {
 		t.Fatal("nil Loop helpers returned unexpected values")
 	}
@@ -1239,8 +1239,8 @@ func TestLoopStepsElapsedAndStepNow(t *testing.T) {
 
 	// Stop inside Update halts StepNow immediately without running remaining steps or Draw.
 	var stopUpdates, stopDraws int
-	var stopLoop *game.Loop
-	stopLoop = &game.Loop{
+	var stopLoop *gameloop.Loop
+	stopLoop = &gameloop.Loop{
 		Rate:   60,
 		Paused: true,
 		Update: func(time.Duration) {
@@ -1259,7 +1259,7 @@ func TestLoopStepsElapsedAndStepNow(t *testing.T) {
 
 func TestPausedReleasesDisplayKeepAwakeAndUnpauseReacquires(t *testing.T) {
 	t.Run("set_paused_and_direct_mutation", func(t *testing.T) {
-		l := &game.Loop{}
+		l := &gameloop.Loop{}
 		app := start(t, l)
 		if len(app.Awake) != 1 || !app.Awake[0].Display {
 			t.Fatalf("initial awake holds = %+v, want 1 display hold", app.Awake)
@@ -1311,7 +1311,7 @@ func TestPausedReleasesDisplayKeepAwakeAndUnpauseReacquires(t *testing.T) {
 	})
 
 	t.Run("start_paused_and_background_return_paused", func(t *testing.T) {
-		l := &game.Loop{Paused: true}
+		l := &gameloop.Loop{Paused: true}
 		app := start(t, l)
 		if len(app.Awake) != 0 || len(app.AwakeHolds) != 0 {
 			t.Fatalf("start paused: awake=%+v holds=%+v, want none", app.Awake, app.AwakeHolds)
@@ -1342,8 +1342,8 @@ func TestPausedReleasesDisplayKeepAwakeAndUnpauseReacquires(t *testing.T) {
 	})
 
 	t.Run("pause_in_update_releases_same_frame", func(t *testing.T) {
-		var l *game.Loop
-		l = &game.Loop{
+		var l *gameloop.Loop
+		l = &gameloop.Loop{
 			Update: func(time.Duration) { l.Paused = true },
 		}
 		app := start(t, l)
@@ -1358,7 +1358,7 @@ func TestPausedReleasesDisplayKeepAwakeAndUnpauseReacquires(t *testing.T) {
 
 	t.Run("stop_and_dispose_while_paused_ignore_later_unpause", func(t *testing.T) {
 		var stop func()
-		l := &game.Loop{Paused: true}
+		l := &gameloop.Loop{Paused: true}
 		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 			stop = l.Run(cx)
 			return core.View{}
@@ -1376,7 +1376,7 @@ func TestPausedReleasesDisplayKeepAwakeAndUnpauseReacquires(t *testing.T) {
 
 func TestPausedAwakeGracePeriodAndDynamicChanges(t *testing.T) {
 	t.Run("grace_period_release_and_unpause", func(t *testing.T) {
-		l := &game.Loop{PausedAwake: 30 * time.Second}
+		l := &gameloop.Loop{PausedAwake: 30 * time.Second}
 		app := start(t, l)
 		if len(app.Awake) != 1 {
 			t.Fatalf("initial awake holds = %+v, want 1", app.Awake)
@@ -1418,7 +1418,7 @@ func TestPausedAwakeGracePeriodAndDynamicChanges(t *testing.T) {
 	})
 
 	t.Run("negative_and_dynamic_paused_awake", func(t *testing.T) {
-		l := &game.Loop{PausedAwake: -5 * time.Second}
+		l := &gameloop.Loop{PausedAwake: -5 * time.Second}
 		app := start(t, l)
 		app.Post(func() { l.SetPaused(true) })
 		app.Settle()
@@ -1443,7 +1443,7 @@ func TestPausedAwakeGracePeriodAndDynamicChanges(t *testing.T) {
 
 	t.Run("background_and_stop_release_immediately_during_grace", func(t *testing.T) {
 		var stop func()
-		l := &game.Loop{PausedAwake: 30 * time.Second}
+		l := &gameloop.Loop{PausedAwake: 30 * time.Second}
 		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 			stop = l.Run(cx)
 			return core.View{}
@@ -1477,7 +1477,7 @@ func TestPendingStepsKeepDisplayAwakeWhileStepping(t *testing.T) {
 	t.Run("immediate_release_mode", func(t *testing.T) {
 		var awakeInUpdate, awakeInDraw []int
 		var app *nsgotest.App
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Paused: true,
 			Update: func(time.Duration) { awakeInUpdate = append(awakeInUpdate, len(app.Awake)) },
 			Draw:   func(float64) { awakeInDraw = append(awakeInDraw, len(app.Awake)) },
@@ -1529,7 +1529,7 @@ func TestPendingStepsKeepDisplayAwakeWhileStepping(t *testing.T) {
 	})
 
 	t.Run("step_resets_grace_period", func(t *testing.T) {
-		l := &game.Loop{Paused: true, PausedAwake: 5 * time.Second}
+		l := &gameloop.Loop{Paused: true, PausedAwake: 5 * time.Second}
 		app := start(t, l)
 		app.Advance(6 * time.Second)
 		if len(app.Awake) != 0 {
@@ -1555,7 +1555,7 @@ func TestOnDemandIdleReleasesDisplayKeepAwake(t *testing.T) {
 	t.Run("idle_immediate_and_mark_dirty", func(t *testing.T) {
 		var awakeInDraw []int
 		var app *nsgotest.App
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Paused:   true,
 			OnDemand: true,
 			DrawRate: 30,
@@ -1598,7 +1598,7 @@ func TestOnDemandIdleReleasesDisplayKeepAwake(t *testing.T) {
 	})
 
 	t.Run("idle_with_grace_period_and_mark_dirty_reset", func(t *testing.T) {
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Paused:      true,
 			OnDemand:    true,
 			PausedAwake: 5 * time.Second,
@@ -1632,7 +1632,7 @@ func TestOnDemandIdleReleasesDisplayKeepAwake(t *testing.T) {
 
 	t.Run("running_on_demand_keeps_continuous_hold_without_churn", func(t *testing.T) {
 		// 30 Hz updates on 60 Hz display: half the frames skip Draw, but the loop is unpaused and active.
-		c := count(game.Loop{Rate: 30, OnDemand: true})
+		c := count(gameloop.Loop{Rate: 30, OnDemand: true})
 		app := start(t, &c.Loop)
 		app.Advance(time.Second)
 		c.expect(t, 30, 30)
@@ -1647,8 +1647,8 @@ func TestOnDemandIdleSkipsUpdatesAndDrawsAndWakesOnMarkDirty(t *testing.T) {
 		idle := true
 		updates, draws := 0, 0
 		var lastAlpha float64
-		var l *game.Loop
-		l = &game.Loop{
+		var l *gameloop.Loop
+		l = &gameloop.Loop{
 			Rate:     60,
 			OnDemand: true,
 			Idle:     func() bool { return idle },
@@ -1713,7 +1713,7 @@ func TestOnDemandIdleSkipsUpdatesAndDrawsAndWakesOnMarkDirty(t *testing.T) {
 	t.Run("active_work_resumes_and_returns_to_idle_mid_frame", func(t *testing.T) {
 		remaining := 0
 		updates, draws := 0, 0
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Rate:     60,
 			OnDemand: true,
 			Idle:     func() bool { return remaining <= 0 },
@@ -1768,7 +1768,7 @@ func TestOnDemandIdleSkipsUpdatesAndDrawsAndWakesOnMarkDirty(t *testing.T) {
 
 	t.Run("draw_rate_defers_draw_without_rerunning_wake_update", func(t *testing.T) {
 		updates, draws := 0, 0
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Rate:     60,
 			DrawRate: 30,
 			OnDemand: true,
@@ -1798,7 +1798,7 @@ func TestOnDemandIdleSkipsUpdatesAndDrawsAndWakesOnMarkDirty(t *testing.T) {
 	})
 
 	t.Run("idle_grace_period_respects_paused_awake", func(t *testing.T) {
-		l := &game.Loop{
+		l := &gameloop.Loop{
 			Rate:        60,
 			OnDemand:    true,
 			PausedAwake: 5 * time.Second,

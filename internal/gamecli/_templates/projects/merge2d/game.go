@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -109,7 +109,7 @@ type marketGame struct {
 	paused      *core.Signal[bool]
 	creditsView *core.Signal[gameui.CreditsOverlayView]
 
-	loop            *game.Loop
+	loop            *gameloop.Loop
 	settingsStore   *save.DefaultSettingsStore
 	settingsMenu    *gameui.SettingsMenu
 	firstLaunch     *gameui.FirstLaunchSettings
@@ -130,7 +130,7 @@ func (g *marketGame) appCredits() gameui.Credits {
 	}
 }
 
-// Root is the game's root NSGo component: the counters, the order bar and the board on a Canvas driven by a fixed-step game.Loop.
+// Root is the game's root NSGo component: the counters, the order bar and the board on a Canvas driven by a fixed-step gameloop.Loop.
 func Root(cx *core.Scope) core.Node {
 	if _, err := mcp.Attach(cx, mcp.Config{}); err != nil {
 		panic(err)
@@ -169,7 +169,7 @@ func newMarketGame(cx *core.Scope) *marketGame {
 	g.actions.WatchGamepads(cx)
 	g.actions.WatchLifecycle(cx)
 
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:    stepRate,
 		OnLeave: func(bool) { g.leave() },
 		Update:  g.update,

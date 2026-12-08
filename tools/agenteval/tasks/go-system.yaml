@@ -11,7 +11,7 @@ prompt: |
   1. Keep `game.yaml` and `scenes/arena.scene.yaml` valid under `assetcheck.Check`.
   2. Implement `StepRegen(w *entities.World, dt float64)` in `regen.go` using `entities.Each2[Health, Regen]` so every living entity (`Health.Current > 0`) carrying both `Health` and `Regen` heals by `Regen.Rate * dt` (when `dt > 0` and `Regen.Rate > 0`), clamped to the lower of `Health.Max` and `Regen.Max` (never exceeding `Health.Max` and never reviving dead entities with `Health.Current <= 0`).
   3. Keep `TestRegenSystem` in `regen_test.go` passing under `go tool nsgo test . -- -v -run ^TestRegenSystem$`.
-  4. Keep `main.go` calling `StepRegen(world, dt.Seconds())` on the 60 Hz `game.Loop` so stepping 60 frames heals `hero` (starting at `40/100` with `Regen{Rate: 20, Max: 80}`) to `60` (`current` in `[59, 80]`).
+  4. Keep `main.go` calling `StepRegen(world, dt.Seconds())` on the 60 Hz `gameloop.Loop` so stepping 60 frames heals `hero` (starting at `40/100` with `Regen{Rate: 20, Max: 80}`) to `60` (`current` in `[59, 80]`).
 min_score: 100
 context_docs:
   - docs/en/entities.md

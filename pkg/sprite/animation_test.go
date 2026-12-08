@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -112,7 +112,7 @@ func TestATaggedAnimationPlaysOnTheLoopsSteps(t *testing.T) {
 	// Each sprite plays its own copy.
 	walk, fall := atlas.Animations["walk"], atlas.Animations["fall"]
 	hero := sprite.NewSprite(walk.Frame())
-	l := &game.Loop{Rate: 100, Update: func(dt time.Duration) {
+	l := &gameloop.Loop{Rate: 100, Update: func(dt time.Duration) {
 		walk.Update(dt)
 		fall.Update(dt)
 		hero.Frame = walk.Frame()
@@ -192,7 +192,7 @@ func TestAnimationEventsFireDeterministicallyOnLoopSteps(t *testing.T) {
 		},
 	}
 
-	l := &game.Loop{Rate: 100, Update: func(dt time.Duration) {
+	l := &gameloop.Loop{Rate: 100, Update: func(dt time.Duration) {
 		step++
 		a.Update(dt)
 	}}

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/anim3d"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -449,11 +449,11 @@ func TestCesiumManWalkCycleDrivenByGameLoop(t *testing.T) {
 		t.Fatalf("playing=%v name=%q, want true Walk", player.Playing(), player.AnimationName())
 	}
 
-	// Drive playback from game.Loop fixed 60 Hz steps via nsgotest.
+	// Drive playback from gameloop.Loop fixed 60 Hz steps via nsgotest.
 	var steps int
 	var poseAtQuarter, poseAfterHalfStep, poseAtHalf, poseAtThreeQuarter, poseAtCycleEnd []math3d.Transform
 	var skinAtHalf []math3d.Mat4
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			player.Step(dt)

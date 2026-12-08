@@ -52,7 +52,7 @@ Attach from VS Code with the `Attach to game` configuration in `.vscode/launch.j
 - `game.go` — the simulation: the physics world, hero and enemy rules, the key, the door and winning and losing. It knows nothing of devices or the GPU.
 - `rig.go` — turns the rig and clips into `anim3d` clips and a state machine per actor, and poses the boxes.
 - `render.go` — the camera, the lights and the GPU renderer.
-- `view.go` — the root component: the fixed-step `game.Loop`, input, the HUD with the Pause button, the pause menu and the touch controls.
+- `view.go` — the root component: the fixed-step `gameloop.Loop`, input, the HUD with the Pause button, the pause menu and the touch controls.
 - `project.go`, `main.go` — embed the project and its files and start the app.
 - `*_test.go` — the playthroughs, input, rendering and file-format tests.
 

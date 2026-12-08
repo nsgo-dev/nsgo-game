@@ -1,10 +1,10 @@
-package game_test
+package gameloop_test
 
 import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -16,7 +16,7 @@ func ExampleLoop() {
 	defer root.Dispose()
 
 	updates, draws := 0, 0
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   30,
 		Update: func(dt time.Duration) { updates++ },
 		Draw:   func(alpha float64) { draws++ },
@@ -44,7 +44,7 @@ func ExampleLoop_Step() {
 	defer root.Dispose()
 
 	updates := 0
-	loop := &game.Loop{Update: func(time.Duration) { updates++ }, Draw: func(float64) {}}
+	loop := &gameloop.Loop{Update: func(time.Duration) { updates++ }, Draw: func(float64) {}}
 	defer loop.Run(root)()
 	frame := func() {
 		clock.Advance(time.Second / 60)
@@ -75,7 +75,7 @@ func ExampleLoop_processModes() {
 	defer root.Dispose()
 
 	var gameSteps, pausedSteps, realSteps int
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:         60,
 		TimeScale:    0.5,
 		Update:       func(time.Duration) { gameSteps++ },

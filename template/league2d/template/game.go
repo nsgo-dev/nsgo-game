@@ -9,8 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -85,7 +85,7 @@ type leagueGame struct {
 	actions *input.Actions
 	league  *league
 	locale  *core.Signal[string]
-	loop    *game.Loop
+	loop    *gameloop.Loop
 
 	store       *save.Store
 	saved       savedScores
@@ -171,7 +171,7 @@ func root(cx *core.Scope, l Launch, started func(*leagueGame)) core.Node {
 	Project.BindInput(g.actions)
 	g.actions.WatchKeys(cx)
 	g.actions.WatchGamepads(cx)
-	g.loop = &game.Loop{Rate: 60, Update: g.update, Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) }}
+	g.loop = &gameloop.Loop{Rate: 60, Update: g.update, Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) }}
 	g.initSettings(cx)
 	g.loop.Run(cx)
 	// Scores made while the server could not be reached go up on the next start that reaches it.

@@ -8,10 +8,10 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
 	"github.com/nsgo-dev/game/pkg/entities"
 	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/physics"
 	"github.com/nsgo-dev/game/pkg/random"
@@ -91,10 +91,10 @@ type Config struct {
 	// EntityLayer returns the scene layer name an entity belongs to. When nil or returning "", inspection falls back to sceneformat.ObjectRef.Layer if attached.
 	EntityLayer func(entities.Entity) string
 	// Loop is the game's fixed-step loop for pause, resume, synchronous stepping and time-scale tools.
-	Loop *game.Loop
+	Loop *gameloop.Loop
 
 	// LoopFunc dynamically resolves the active game loop on each tool call. When non-nil and returning a non-nil loop, it overrides Loop.
-	LoopFunc func() *game.Loop
+	LoopFunc func() *gameloop.Loop
 
 	// Random is a deterministic random stream re-seeded by game_loop_seed.
 	Random *random.Stream

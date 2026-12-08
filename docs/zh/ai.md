@@ -1,6 +1,6 @@
 # ai
 
-`game/ai` 提供可直接运行在 `game.Loop` 固定步长上的确定性游戏 AI 组件：转向行为（steering）、2D 与 3D XZ 平面基于速度障碍的局部避障（ORCA）、行为树、效用 AI（Utility AI）评分、目标导向行动规划（GOAP）、攻击令牌与小队协作、空间影响图（Influence Maps）、EQS 风格的战术位置查询、掩体点与占位预订系统，带视觉、听觉与记忆的感知，以及带可占用交互槽位的智能对象。网格、A*、图搜索、航点与 2D 导航网格见 [pathfind](pathfind.md)。
+`game/ai` 提供可直接运行在 `gameloop.Loop` 固定步长上的确定性游戏 AI 组件：转向行为（steering）、2D 与 3D XZ 平面基于速度障碍的局部避障（ORCA）、行为树、效用 AI（Utility AI）评分、目标导向行动规划（GOAP）、攻击令牌与小队协作、空间影响图（Influence Maps）、EQS 风格的战术位置查询、掩体点与占位预订系统，带视觉、听觉与记忆的感知，以及带可占用交互槽位的智能对象。网格、A*、图搜索、航点与 2D 导航网格见 [pathfind](pathfind.md)。
 
 ```go
 import "github.com/nsgo-dev/game/pkg/ai"
@@ -21,7 +21,7 @@ agent := ai.Agent{
 }
 var followState ai.PathFollowState
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 force := ai.Combine(agent.MaxForce,
 	ai.WeightedForce{Force: ai.FollowPath(agent, waypoints, &followState, 8, false), Weight: 1.0},
 	ai.WeightedForce{Force: ai.Separation(agent, nearbyAgents, 24), Weight: 1.5},
@@ -58,7 +58,7 @@ agent.Step(force, dt)
 ```go
 grid := ai.NewNeighborGrid(48)
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 grid.Rebuild(agents)
 for i := range agents {
 	neighbors := grid.Query(agents[i].Pos, 48)
@@ -109,7 +109,7 @@ walls := []ai.ORCAObstacle{
 	{A: math2d.V2(1.5, 0), B: math2d.V2(12, 0)},
 }
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 for i := range agents {
 	agents[i].PrefVel = desiredVelocity(agents[i], goals[i])
 }
@@ -143,7 +143,7 @@ b := crowd.AddTiledWithOptions(tiledMesh, startB, pathfind.NavAgentConfig{MaxSpe
 a.SetTarget(goalA)
 b.SetTarget(goalB)
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 crowd.Step(dt)
 ```
 
@@ -167,7 +167,7 @@ tree := ai.Selector(
 	),
 )
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 tree.Tick(dt)
 ```
 
@@ -293,7 +293,7 @@ inspector := ai.NewBTInspector(tree)
 traceBuf := make([]ai.BTNodeTrace, 0, inspector.Len())
 pathBuf := make([]ai.BTNodeTrace, 0, inspector.Len())
 
-// 在 game.Loop.Update 中（预热后每步零堆分配）：
+// 在 gameloop.Loop.Update 中（预热后每步零堆分配）：
 tree.Tick(dt)
 traceBuf = inspector.WalkInto(traceBuf)
 pathBuf = ai.RunningPathInto(pathBuf, traceBuf)
@@ -543,7 +543,7 @@ _, _, _ = plan, cost, err
 
 - 当某个动作返回 `StatusFailure` 时，`PlanRunner` 会重置该动作节点、临时排除失败动作并自动重规划以寻找替代路线（若无可用路线则返回 `StatusFailure`）。
 - 当 `worldFn()` 返回的世界状态使剩余计划的前置条件或过程化检查失效，或更高优先级目标变为未满足且可达时，`PlanRunner` 会重置正在运行的动作并自动重规划。
-- `*PlanRunner` 直接实现 `ai.Node` 接口，既可在 `game.Loop` 中独立步进，也可直接嵌入任意行为树：
+- `*PlanRunner` 直接实现 `ai.Node` 接口，既可在 `gameloop.Loop` 中独立步进，也可直接嵌入任意行为树：
 
 ```go
 runner := ai.NewPlanRunner(planner, camp.WorldState, goals, map[string]ai.Node{
@@ -622,7 +622,7 @@ assigner := ai.NewSlotAssigner(
 assigner.StayBias = 10 // 世界单位迟滞偏置，抑制边界抖动换位
 
 var slots []ai.SlotAssignment
-// 在 game.Loop.Update 中随 targetPos 移动持续更新：
+// 在 gameloop.Loop.Update 中随 targetPos 移动持续更新：
 slots = assigner.Assign(slots, targetPos, []ai.SlotAgent{
 	{ID: 1, Pos: enemy1.Pos},
 	{ID: 2, Pos: enemy2.Pos},
@@ -761,7 +761,7 @@ query := ai.NewTacticalQuery(
 	&ai.PathDistanceTest{Grid: navGrid, CellSize: 16, Weight: 2.0, Invert: true},
 )
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 budget.Reset()
 reservations.Step(dt)
 
@@ -807,7 +807,7 @@ reservations.Release(agentID)
 
 ## 感知
 
-`Perception` 为一个智能体提供视觉、听觉以及对所感知事物的记忆：守卫能看到眼前的玩家，能走到最后听见声响的地方，也会在一段时间后放弃搜寻。`PerceptionSystem` 在 `game.Loop` 的固定步长上统一推进多个智能体的感知：
+`Perception` 为一个智能体提供视觉、听觉以及对所感知事物的记忆：守卫能看到眼前的玩家，能走到最后听见声响的地方，也会在一段时间后放弃搜寻。`PerceptionSystem` 在 `gameloop.Loop` 的固定步长上统一推进多个智能体的感知：
 
 ```go
 walls := []lights2d.Occluder{lights2d.RectOccluder(wallBounds)}
@@ -831,7 +831,7 @@ senses := ai.PerceptionSystem{
 }
 senses.Add(guard)
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 guard.Pos = guardAgent.Pos
 if guardAgent.Vel != (core.Point{}) {
 	guard.Facing = guardAgent.Vel
@@ -907,7 +907,7 @@ guard := &perception3d.Perception{
 senses := perception3d.System{LineOfSight: perception3d.PhysicsLineOfSight(world, layerWalls), Budget: 64}
 senses.Add(guard)
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 senses.Step(dt, []perception3d.Target{{ID: playerID, Team: teamPlayer, Pos: playerPos}})
 ```
 

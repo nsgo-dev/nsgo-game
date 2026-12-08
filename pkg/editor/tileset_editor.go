@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/particles"
@@ -1743,7 +1743,7 @@ func (e *Editor) syncTileAnimLoop() {
 	if rate <= 0 {
 		rate = 60
 	}
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   rate,
 		Update: e.StepTileAnimations,
 	}

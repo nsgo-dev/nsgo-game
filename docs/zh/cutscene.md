@@ -1,6 +1,6 @@
 # cutscene
 
-`game/cutscene` 在游戏里播放预渲染的视频过场动画与引擎内时间轴过场动画，既可以放在场景之中，也可以放在两个场景之间。视频过场动画在 NSGo 自带的视频视图（`core.Video`）中覆盖播放，播放期间暂停 `Loop` 和 `Mixer`。时间轴过场动画在 `game.Loop` 固定步长上针对 2D `sceneformat.BuiltScene` / `sceneformat.SceneDoc` 或 3D `scenemodel.Built` / `scene3d.Node` 场景（`TimelineTarget.Scene3D`）确定性地运行，驱动相机、角色、骨骼动画状态（`anim3d`）、本地化对白、音效、音乐、信号标记、激活开关、动画片段、控制轨道（嵌套过场动画与粒子）以及游戏注册的自定义轨道。两种过场动画均可跳过，并在结束时回调游戏。
+`game/cutscene` 在游戏里播放预渲染的视频过场动画与引擎内时间轴过场动画，既可以放在场景之中，也可以放在两个场景之间。视频过场动画在 NSGo 自带的视频视图（`core.Video`）中覆盖播放，播放期间暂停 `Loop` 和 `Mixer`。时间轴过场动画在 `gameloop.Loop` 固定步长上针对 2D `sceneformat.BuiltScene` / `sceneformat.SceneDoc` 或 3D `scenemodel.Built` / `scene3d.Node` 场景（`TimelineTarget.Scene3D`）确定性地运行，驱动相机、角色、骨骼动画状态（`anim3d`）、本地化对白、音效、音乐、信号标记、激活开关、动画片段、控制轨道（嵌套过场动画与粒子）以及游戏注册的自定义轨道。两种过场动画均可跳过，并在结束时回调游戏。
 
 ```go
 import "github.com/nsgo-dev/game/pkg/cutscene"
@@ -589,7 +589,7 @@ err := cutscene.RegisterTrackKind(cutscene.TrackKindSpec{
 
 ## 播放时间轴过场动画
 
-`NewTimelinePlayer(c, target)` 在 `game.Loop` 的固定步长上针对 2D `*sceneformat.BuiltScene` / `*sceneformat.SceneDoc` 或 3D `*cutscene.Scene3DTarget`（`scenemodel.Built`、`scenemodel.Renderer`、自定义 `scene3d.Node` 查找、`anim3d.StateMachine` / `anim3d.Graph` 以及用于 `blendOut` 的 `GameplayCamera`）确定性地运行时间轴过场动画，通过 `*l10n.Catalog` 解析对白行 ID，并触发音效与音乐提示：
+`NewTimelinePlayer(c, target)` 在 `gameloop.Loop` 的固定步长上针对 2D `*sceneformat.BuiltScene` / `*sceneformat.SceneDoc` 或 3D `*cutscene.Scene3DTarget`（`scenemodel.Built`、`scenemodel.Renderer`、自定义 `scene3d.Node` 查找、`anim3d.StateMachine` / `anim3d.Graph` 以及用于 `blendOut` 的 `GameplayCamera`）确定性地运行时间轴过场动画，通过 `*l10n.Catalog` 解析对白行 ID，并触发音效与音乐提示：
 
 `NewTimelinePlayer` 的每一种拒绝都带有出错字段的路径，例如 `tracks[i].target`、嵌套过场动画的 `tracks[i].clips[j].cutscene`、`tracks[i].kind`、ik 链的 `tracks[i].upper`，或自定义轨道工厂的 `tracks[i].clips[j].custom.<field>`。可使用 `errors.As` 配合 `*cutscene.TimelineFieldError` 或 `*loaderr.Error` 获取路径，无需解析错误消息；`errors.Is` 仍能识别底层原因，例如嵌套文件缺失时的 `fs.ErrNotExist`。
 
@@ -608,7 +608,7 @@ if err != nil {
 }
 tl.Play()
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 tl.Update(dt)
 ```
 
@@ -643,7 +643,7 @@ if cam, ok := tl.Camera3D(); ok {
 _, err := player.PlayTimeline(c, cutscene.TimelineTarget{Scene: builtScene, Catalog: catalog}, func(r cutscene.Result) {
 	resumeGameplay()
 })
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 player.Step(dt)
 ```
 
@@ -674,7 +674,7 @@ player.Step(dt)
 为游戏创建一个 `Player`，把它的 `View` 挂在游戏视图之上，作为承载画布的那个视图的最后一个子节点：
 
 ```go
-loop := &game.Loop{Update: update, Draw: draw}
+loop := &gameloop.Loop{Update: update, Draw: draw}
 loop.Run(cx)
 mixer := sound.NewMixer(cx, "sound")
 player := cutscene.NewPlayer(cx, cutscene.Options{Loop: loop, Mixer: mixer})

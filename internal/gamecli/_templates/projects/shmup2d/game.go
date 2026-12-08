@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -33,7 +33,7 @@ const firstFrameBackground = 0x02040c
 // fadeTime is how long a screen takes to fade into the next.
 const fadeTime = 250 * time.Millisecond
 
-// Root is the game's root NSGo component: a full-screen Canvas drawing the playfield through the viewport game.yaml sets, driven by a fixed-step game.Loop, with native HUD and menus over it.
+// Root is the game's root NSGo component: a full-screen Canvas drawing the playfield through the viewport game.yaml sets, driven by a fixed-step gameloop.Loop, with native HUD and menus over it.
 func Root(cx *core.Scope) core.Node { return root(cx, nil) }
 
 // root builds the game under cx and hands it to ready, when not nil, as the tests take it.
@@ -66,7 +66,7 @@ type shooter struct {
 	actions *input.Actions
 	drag    drag
 	sounds  *sounds
-	loop    game.Loop
+	loop    gameloop.Loop
 	alpha   float64
 	// sawTouch is whether a finger has touched the game, after which the touch bomb button shows.
 	sawTouch bool
@@ -157,7 +157,7 @@ func newShooter(cx *core.Scope) (*shooter, error) {
 	g.bombSpr.Alpha = 0.7
 	g.bombIcon = sprite.Batch{Atlas: data.atlas, Sprites: []*sprite.Sprite{&g.bombSpr}}
 
-	g.loop = game.Loop{
+	g.loop = gameloop.Loop{
 		Rate:      60,
 		Immersive: true,
 		// The run's pause stops gameplay on focus loss or backgrounding. Resume in the pause menu lifts it when the player returns.

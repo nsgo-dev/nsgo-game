@@ -78,7 +78,7 @@ type transition[S comparable] struct {
 	label string
 }
 
-// Machine is a finite state machine keyed by states of type S and stepped by Update on a game.Loop.
+// Machine is a finite state machine keyed by states of type S and stepped by Update on a gameloop.Loop.
 type Machine[S comparable] struct {
 	states      map[S]State
 	transitions []transition[S]

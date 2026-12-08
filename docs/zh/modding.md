@@ -160,7 +160,7 @@ mgr := modding.NewManager(cx, modding.ManagerOptions{
 
 ## 在 Go 中管理模组生命周期（`Manager`）
 
-在 NSGo 作用域上创建 `Manager`，通过 `GameBridge` 将模组请求接入你的游戏引擎，从目录或 `io/fs.FS` 发现模组，并在 `game.Loop` 中步进：
+在 NSGo 作用域上创建 `Manager`，通过 `GameBridge` 将模组请求接入你的游戏引擎，从目录或 `io/fs.FS` 发现模组，并在 `gameloop.Loop` 中步进：
 
 ```go
 mgr := modding.NewManager(cx, modding.ManagerOptions{
@@ -182,7 +182,7 @@ if _, err := mgr.Discover("mods"); err != nil {
 }
 _ = mgr.LoadAll() // 校验清单、按依赖拓扑顺序加载、隔离单个模组故障
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 mgr.Step(dt)
 
 // 在 NSGo 视图树中渲染模组挂载的 HUD 面板：

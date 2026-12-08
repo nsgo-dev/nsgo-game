@@ -4,12 +4,12 @@ A deterministic simulation produces the exact same state from the same starting 
 
 This guide describes the rules that keep an NSGo game deterministic and how to verify them with `pkg/random`.
 
-## 1. Advance time only with `game.Loop`'s fixed `dt`
+## 1. Advance time only with `gameloop.Loop`'s fixed `dt`
 
-Move simulation state exclusively inside `game.Loop.Update(dt)` using the fixed step `dt` (or an integer tick counter). Never read `time.Now()`, `time.Since`, or frame-to-frame display intervals inside simulation logic.
+Move simulation state exclusively inside `gameloop.Loop.Update(dt)` using the fixed step `dt` (or an integer tick counter). Never read `time.Now()`, `time.Since`, or frame-to-frame display intervals inside simulation logic.
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		sim.Tick++
@@ -138,7 +138,7 @@ func (s *MatchSim) Checksum() uint64 { return s.world.Checksum() }
 
 The `random` package includes test helpers that execute a simulation multiple times from scratch and fail if any run diverges.
 
-Use `AssertDeterministic` to check a full run, including a real `game.Loop` driven by `nsgotest`:
+Use `AssertDeterministic` to check a full run, including a real `gameloop.Loop` driven by `nsgotest`:
 
 ```go
 func TestMain(m *testing.M) { nsgotest.Main(m) }
@@ -147,7 +147,7 @@ func TestSimulationIsDeterministic(t *testing.T) {
 	random.AssertDeterministic(t, 4, func() WorldSnapshot {
 		streams := random.NewStreams(42)
 		world := NewWorld(streams)
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate:   60,
 			Update: func(dt time.Duration) { world.Step(dt) },
 		}

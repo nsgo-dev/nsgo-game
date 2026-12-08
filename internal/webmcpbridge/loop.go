@@ -10,7 +10,7 @@ import (
 	"math"
 )
 
-// LoopControl is the part of game.Loop the fallback Play-mode tools read and drive. game.Loop fills it with its own methods; it lives here so the tools build and test on every target, while Register stays a no-op outside js/wasm.
+// LoopControl is the part of gameloop.Loop the fallback Play-mode tools read and drive. gameloop.Loop fills it with its own methods; it lives here so the tools build and test on every target, while Register stays a no-op outside js/wasm.
 type LoopControl struct {
 	Paused         func() bool
 	SetPaused      func(bool)
@@ -38,7 +38,7 @@ func LoopTools() []ToolInfo {
 // RegisterLoop registers the fallback loop tools at PriorityLoop, running each call through post on the loop's goroutine. It returns the unregister function, a no-op outside js/wasm.
 func RegisterLoop(post func(func()), c LoopControl) (unregister func()) {
 	return Register(Config{
-		Source:    "game.Loop",
+		Source:    "gameloop.Loop",
 		Priority:  PriorityLoop,
 		Post:      post,
 		ListTools: LoopTools,

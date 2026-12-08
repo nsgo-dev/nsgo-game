@@ -61,10 +61,10 @@ import "github.com/nsgo-dev/game/pkg/online/liveops"
 
 ## 崩溃报告
 
-`CrashReporter` 用预分配的环形缓冲区保存最近若干次模拟步长（`DefaultHistorySize` = 120，稳态零堆分配），并为 `game.Loop` 回调或任意函数提供 panic 防护。
+`CrashReporter` 用预分配的环形缓冲区保存最近若干次模拟步长（`DefaultHistorySize` = 120，稳态零堆分配），并为 `gameloop.Loop` 回调或任意函数提供 panic 防护。
 
 - `RecordStep(dt, summary)` 与 `RecordStepData(dt, summary, data)` 向环形缓冲区追加一条 `StepRecord` 并返回单调递增的步数。
-- `WrapLoop(l)` 返回带防护的 `*game.Loop`；`GuardLoop(l)` 原地包装 `l.Update` 和 `l.Draw`。如果 `Update` 在单步内未自行调用 `RecordStep`，防护层会自动记录一条 `"update"` 步长（包含触发 panic 的那一步）。
+- `WrapLoop(l)` 返回带防护的 `*gameloop.Loop`；`GuardLoop(l)` 原地包装 `l.Update` 和 `l.Draw`。如果 `Update` 在单步内未自行调用 `RecordStep`，防护层会自动记录一条 `"update"` 步长（包含触发 panic 的那一步）。
 - `RunSafe(fn)` 防护任意回调并报告是否发生 panic。
 - 发生 panic 时，报告器构造可 JSON 序列化的 `CrashReport`（包含 `Timestamp`、`Panic`、`Message`、`Stack`、`Step`、按时间从旧到新排列的 `LastSteps`、来自 `CaptureState` 的可选 `State` 以及 `Metadata` 副本），并交给 `Reporter`。
 - 需要上报后继续抛出 panic 时，可设置 `Rethrow: true`。
@@ -82,7 +82,7 @@ reporter := liveops.NewCrashReporter(liveops.CrashOptions{
 	Now:          cx.Now,
 })
 
-loop := reporter.WrapLoop(&game.Loop{
+loop := reporter.WrapLoop(&gameloop.Loop{
 	Update: func(dt time.Duration) {
 		reporter.RecordStep(dt, "world.step")
 		world.Step(dt)

@@ -10,7 +10,7 @@ go run github.com/nsgo-dev/game/cmd/game@latest new -template physics2d mygame
 
 ## 它展示了什么
 
-- **基于 [`physics`](physics2d-rigid.md) 的刚体世界。** 每一关都是一个 `physics.RigidWorld`，由静态地面上的方块、楔形和球组成，由固定步长的 `game.Loop` 按世界的子步数推进；舞台静止且没有输入时循环会空闲，手机屏幕可以熄灭。弹丸是用 `ApplyImpulse` 发射的 `NewRigidCircle`，飞行时作为 `Bullet` 做连续碰撞检测，满力发射也会停在薄木块前，而不会穿过去。
+- **基于 [`physics`](physics2d-rigid.md) 的刚体世界。** 每一关都是一个 `physics.RigidWorld`，由静态地面上的方块、楔形和球组成，由固定步长的 `gameloop.Loop` 按世界的子步数推进；舞台静止且没有输入时循环会空闲，手机屏幕可以熄灭。弹丸是用 `ApplyImpulse` 发射的 `NewRigidCircle`，飞行时作为 `Bullet` 做连续碰撞检测，满力发射也会停在薄木块前，而不会穿过去。
 - **按冲击和受力破坏。** 接触开始时的速度（`ContactEvent.ApproachSpeed`）超过材质的破坏速度，方块就会碎裂；距离关节（绳索）或转动关节（铰链）的反作用力超过 `BreakForce` 时会断开，通过 `JointBreakEvents` 读取。目标被打碎或被撞出场地即算清除。
 - **弹道预览。** 从弹兜出发的点状弧线用世界自身的重力和子步数推演，在击中物体之前与球的实际轨迹重合。
 - **带版本号的 YAML 数据。** `physics.yaml` 定义场地、弹弓、弹丸和四种材质的密度、摩擦、弹性、破坏速度与分值；`levels.yaml` 定义两组共十二关，每关有发射次数、星级标准、物体和关节。两个文件都拒绝未知字段，并保持编码器写出的规范形式。

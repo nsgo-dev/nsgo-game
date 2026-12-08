@@ -56,7 +56,7 @@ export const zhPages: PagesCopy = {
       }
     ],
     "codeTitle": "一个组件，就是一个游戏",
-    "codeLead": "游戏是一个 NSGo 组件：绑定一次输入动作，在作用域上运行 game.Loop，每个固定步推进动作，并在 Draw 中重绘 Canvas。右边是 Cave Run 的骨架，精简到一个精灵。",
+    "codeLead": "游戏是一个 NSGo 组件：绑定一次输入动作，在作用域上运行 gameloop.Loop，每个固定步推进动作，并在 Draw 中重绘 Canvas。右边是 Cave Run 的骨架，精简到一个精灵。",
     "codePoints": [
       "固定步长更新，绘制帧之间插值",
       "键盘与手柄绑定到同一个动作",

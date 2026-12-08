@@ -80,7 +80,7 @@ Start with [starter](templates.md) or [Slide Gem](https://github.com/nsgo-dev/ga
 
 ## A game inside an app
 
-Start with [shell2d](template-shell2d.md) when the game is one page of a bigger app, such as a brand, learning or utility app. NSGo's `base.Nav` and `ui` controls make the app's pages, and the game runs on one route with [`game.Loop`](loop.md), pausing under pushed pages. [`save`](save.md) keeps one settings store that the app's Settings page writes and the game's [`sound`](sound.md) mixer, [`input`](input.md) actions and [`a11y`](a11y.md) assists read.
+Start with [shell2d](template-shell2d.md) when the game is one page of a bigger app, such as a brand, learning or utility app. NSGo's `base.Nav` and `ui` controls make the app's pages, and the game runs on one route with [`gameloop.Loop`](loop.md), pausing under pushed pages. [`save`](save.md) keeps one settings store that the app's Settings page writes and the game's [`sound`](sound.md) mixer, [`input`](input.md) actions and [`a11y`](a11y.md) assists read.
 
 ## Next steps
 

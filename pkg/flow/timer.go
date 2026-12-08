@@ -31,7 +31,7 @@ func normalizeClock(c Clock) Clock {
 
 // Timers schedules one-shot and repeating callbacks driven by explicit fixed-step updates rather than the wall clock.
 //
-// Call Update from game.Loop.Update to advance ClockGame timers (paused while the loop or Paused is true and scaled by TimeScale). Call UpdateReal from game.Loop.RealUpdate to advance ClockReal timers on unscaled display time regardless of pause. The zero value is ready to use.
+// Call Update from gameloop.Loop.Update to advance ClockGame timers (paused while the loop or Paused is true and scaled by TimeScale). Call UpdateReal from gameloop.Loop.RealUpdate to advance ClockReal timers on unscaled display time regardless of pause. The zero value is ready to use.
 type Timers struct {
 	// Paused stops Update from advancing ClockGame timers when true; UpdateReal ignores it.
 	Paused bool

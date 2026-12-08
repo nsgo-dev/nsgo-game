@@ -49,7 +49,7 @@
 
 - **Чистый Go, шесть целевых платформ**: одна кодовая база на Go для **macOS, iOS, Windows, Linux, Android и Web** — без рукописного C и `cgo` ([Поддержка платформ](../../docs/en/platforms.md)).
 - **Игра рисуется, интерфейс нативный**: мир игры рендерится в одном представлении с частотой 60 fps или частотой обновления дисплея, а счёт, меню и диалоги остаются нативными представлениями NSGo.
-- **2D и 3D на общей основе**: `game.Loop` с фиксированным шагом, действия ввода, звуковой микшер, ассеты, сохранения и переходы между сценами общие для 2D и 3D — их можно свободно сочетать в одной игре.
+- **2D и 3D на общей основе**: `gameloop.Loop` с фиксированным шагом, действия ввода, звуковой микшер, ассеты, сохранения и переходы между сценами общие для 2D и 3D — их можно свободно сочетать в одной игре.
 - **3D не только для игр**: описывайте 3D-сцены в текстовых файлах из примитивов, glTF-моделей и CSG-тел, проигрывайте их на перематываемых таймлайнах катсцен и рендерьте на GPU или без окна (headless) — на тех же пакетах работают инструменты вроде [Kiln](https://github.com/nsgo-dev/kiln-app) ([scenemodel](../../docs/en/scenemodel.md), [render3d](../../docs/en/render3d.md), [cutscene](../../docs/en/cutscene.md)).
 - **Визуальный редактор 2D- и 3D-сцен**: `go tool game editor` открывает редактор с живым вьюпортом, иерархией сцены, инспектором, гизмо трансформаций, браузером ассетов и API плагинов на Go ([Руководство по редактору](../../docs/en/editor.md)).
 - **Всё в текстовом YAML**: сцены, префабы, материалы, анимации, таблицы данных, паттерны пуль, квесты, раскладки ввода и настройки проекта хранятся в версионированном YAML с проверкой по схеме — их удобно ревьюить в Git и легко править как людям, так и ИИ-агентам ([Форматы файлов](../../docs/en/formats.md)).
@@ -93,7 +93,7 @@ bunx skills add nsgo-dev/game
 
 | Область | Основные пакеты |
 | --- | --- |
-| **Ядро 2D** | `game` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Ошибки](../../docs/en/errors.md)) |
+| **Ядро 2D** | `gameloop` ([Loop](../../docs/en/loop.md)), `sprite`, `tilemap`, `tilemap/tileshape`, `scene`, `sceneformat`, `screen`, `input`, `sound`, `text`, `assets`, `resource`, `save`, `math2d`, `random`, `mempool`, `spatial`, `loaderr` ([Ошибки](../../docs/en/errors.md)) |
 | **Физика и навигация** | `physics` ([2D-твёрдые тела](../../docs/en/physics2d-rigid.md)), `physics3d`, `ai`, `ai/cover3d`, `ai/perception3d`, `pathfind`, `pathfind/navbake`, `pathfind3d`, `pathfind3d/navbake3d`, `vehicle3d` |
 | **3D и рендеринг** | `math3d`, `scene3d`, `render3d`, `gltf`, `ktx2`, `scenemodel`, `anim3d`, `world3d`, `voxel` ([Руководство по Blender](../../docs/en/3d-models-blender.md)) |
 | **Анимация и визуальные эффекты** | `tween`, `motion`, `animclip`, `skeletal`, `particles`, `pixelfx`, `lights2d`, `postfx`, `cutscene`, `quality`, `sessionstats` |
@@ -155,7 +155,7 @@ bunx skills add nsgo-dev/game
 
 ```text
 game/
-├─ go.mod / go.work     Go-модуль github.com/nsgo-dev/game (корневой пакет game в корне)
+├─ go.mod / go.work     Go-модуль github.com/nsgo-dev/game (в корне нет Go-файлов; библиотеки в pkg/)
 ├─ cmd/                 бинарники, поставляемые пользователям (game, nsgo-game, editor и демоны сервисов)
 ├─ internal/            общие для поддеревьев вспомогательные пакеты, реализация CLI, библиотеки только для репозитория, проверки по всему репозиторию и CI-фикстура sizeprobe
 ├─ pkg/                 библиотечные пакеты (github.com/nsgo-dev/game/pkg/<name>)

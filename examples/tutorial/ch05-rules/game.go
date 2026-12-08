@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/sprite"
@@ -35,7 +35,7 @@ var (
 	rightHalf = core.Bounds{Origin: core.Point{X: virtualWidth / 2}, Size: core.Size{Width: virtualWidth / 2, Height: virtualHeight}}
 )
 
-// starCatcher ties a world to the screen: a game.Loop steps it with the player's input, a Canvas draws it with sprites, and native views show the score.
+// starCatcher ties a world to the screen: a gameloop.Loop steps it with the player's input, a Canvas draws it with sprites, and native views show the score.
 type starCatcher struct {
 	world   *world
 	actions *input.Actions
@@ -98,7 +98,7 @@ func newStarCatcher(cx *core.Scope, seed uint64) *starCatcher {
 		cx.OnKey(key, func() { s.actions.Trigger("restart") })
 	}
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: s.update,
 		Draw: func(alpha float64) {

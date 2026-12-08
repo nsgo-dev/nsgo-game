@@ -8,8 +8,8 @@
 
 | Godot | 这里 | 指南 |
 | --- | --- | --- |
-| `_physics_process(delta)`、每秒物理帧数 | 固定 `dt` 的 `game.Loop.Update(dt)`、`Loop.Rate` | [Loop](loop.md) |
-| `_process(delta)` | `game.Loop.Draw(alpha)` 及它触发重绘的 `core.Canvas` | [Loop](loop.md) |
+| `_physics_process(delta)`、每秒物理帧数 | 固定 `dt` 的 `gameloop.Loop.Update(dt)`、`Loop.Rate` | [Loop](loop.md) |
+| `_process(delta)` | `gameloop.Loop.Draw(alpha)` 及它触发重绘的 `core.Canvas` | [Loop](loop.md) |
 | `Node.process_mode`（`PAUSABLE`、`WHEN_PAUSED`、`ALWAYS`、`DISABLED`）、`Engine.time_scale`、`create_timer(..., process_always, ignore_time_scale)` | `Loop.PausedUpdate` / `Loop.RealUpdate`、`Loop.TimeScale`、`entities.Mode`（`ProcessPausable`、`ProcessWhenPaused`、`ProcessAlways`）、`Scheduler.StepPaused`、`Scheduler.SetEnabled`，以及带 `UpdateReal` 的 `flow.Timers.AfterOn(flow.ClockReal, ...)` | [Loop](loop.md#暂停时或忽略时间缩放的更新pausedupdaterealupdate)、[实体](entities.md#系统与更新顺序)、[flow](flow.md#游戏时钟与真实时钟-timers) |
 | `.tscn` 场景、`PackedScene` | YAML 场景文档（`sceneformat`），构建为图层 | [编辑器与场景格式](editor.md) |
 | `@export var target: Node`、`@export var scene: PackedScene`、`@export var res: Resource`、`@export var tint: Color` | 类型化 `sceneformat.Field` 种类（`FieldObject`、`FieldScene`、带 `ResourceKind` 的 `FieldResource`、`FieldColor`）：由 `game check` 校验，由 `refs` 与编辑器在重命名/移动时自动重写，并在运行时解析为 `ObjectRef`（生成时附带 `entities.Entity`）与 CSS 颜色字符串 | [编辑器与场景格式](editor.md#组件类型) |

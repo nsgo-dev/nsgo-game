@@ -79,7 +79,6 @@
 
 | 包 | 状态 | 指南 |
 | --- | --- | --- |
-| `game` | 稳定 | [Loop](loop.md) |
 | `game/cmd/accountsd` | 实验性 | [accounts](accounts.md) |
 | `game/cmd/analyticsd` | 实验性 | [liveops](liveops.md) |
 | `game/cmd/cloudsaved` | 实验性 | [cloudsave](cloudsave.md) |
@@ -125,6 +124,7 @@
 | `game/pkg/fluid3d` | 实验性 | [render3d](render3d.md) |
 | `game/pkg/fog` | 实验性 | [fog](fog.md) |
 | `game/pkg/framedata` | 实验性 | [framedata](framedata.md) |
+| `game/pkg/gameloop` | 稳定 | [Loop](loop.md) |
 | `game/pkg/gameplugin` | 实验性 | [插件](plugins.md) |
 | `game/pkg/gameplugin/devplugin` | 实验性 | [插件](plugins.md) |
 | `game/pkg/gameplugin/manifest` | 实验性 | [插件](plugins.md) |

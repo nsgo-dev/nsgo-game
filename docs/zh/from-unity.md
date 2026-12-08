@@ -8,8 +8,8 @@
 
 | Unity | 这里 | 指南 |
 | --- | --- | --- |
-| `FixedUpdate`、`Time.fixedDeltaTime` | 固定 `dt` 的 `game.Loop.Update(dt)`、`Loop.Rate` | [Loop](loop.md) |
-| `Update`、`LateUpdate`、渲染 | `game.Loop.Draw(alpha)` 及它触发重绘的 `core.Canvas` | [Loop](loop.md) |
+| `FixedUpdate`、`Time.fixedDeltaTime` | 固定 `dt` 的 `gameloop.Loop.Update(dt)`、`Loop.Rate` | [Loop](loop.md) |
+| `Update`、`LateUpdate`、渲染 | `gameloop.Loop.Draw(alpha)` 及它触发重绘的 `core.Canvas` | [Loop](loop.md) |
 | `.unity` 场景 | YAML 场景文档（`sceneformat`） | [编辑器与场景格式](editor.md) |
 | `SceneManager.LoadScene`、叠加加载 | `scene.Manager.Switch`、`Push` 与 `Pop` | [scene](scene.md) |
 | 带组件的 GameObject、`MonoBehaviour` | `entities.World` 的实体、组件与系统 | [实体](entities.md) |

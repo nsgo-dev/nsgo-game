@@ -24,7 +24,7 @@ const (
 	ArenaWidth  = 960
 	ArenaHeight = 540
 
-	// StepRate and FixedDT match the 60 Hz fixed-step game.Loop.
+	// StepRate and FixedDT match the 60 Hz fixed-step gameloop.Loop.
 	StepRate = 60
 	FixedDT  = time.Second / StepRate
 

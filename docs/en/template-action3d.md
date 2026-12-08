@@ -46,7 +46,7 @@ or, without the `game` tool, `nsgo init -template github.com/nsgo-dev/game/templ
 | `game.go` | The simulation: the physics world, the hero's and the enemies' rules, the key, the door, winning and losing. It knows nothing of devices or the GPU, so tests step it directly. |
 | `rig.go` | Turns the rig and clips into anim3d clips, builds each actor's state machine and poses its boxes. |
 | `render.go` | The camera, the lights and the GPU renderer. |
-| `view.go` | The root component: the fixed-step [`game.Loop`](loop.md), input, the HUD with the Pause button, the pause menu and the touch controls. |
+| `view.go` | The root component: the fixed-step [`gameloop.Loop`](loop.md), input, the HUD with the Pause button, the pause menu and the touch controls. |
 | `*_test.go` | The playthroughs and the input, rendering and file-format tests. |
 
 ## Where to change it

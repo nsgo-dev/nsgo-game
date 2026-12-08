@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -48,7 +48,7 @@ type metroidvaniaGame struct {
 	env      *core.Env
 	quality  *quality.Selector
 	strings  *l10n.Localizer
-	loop     *game.Loop
+	loop     *gameloop.Loop
 
 	// lastSave is the progress of the last rest, which a death goes back to; nil before the first rest.
 	lastSave *progress
@@ -76,7 +76,7 @@ type metroidvaniaGame struct {
 	settingsTick      *core.Signal[uint64]
 }
 
-// Root is the game's root NSGo component: the world drawn on a full-window Canvas by a fixed-step game.Loop, with a native HUD on top.
+// Root is the game's root NSGo component: the world drawn on a full-window Canvas by a fixed-step gameloop.Loop, with a native HUD on top.
 func Root(cx *core.Scope) core.Node {
 	return newRoot(cx, nil)
 }
@@ -134,7 +134,7 @@ func newRoot(cx *core.Scope, hook func(*metroidvaniaGame)) core.Node {
 	g.actions.SetControllerLossPolicy(input.ControllerLossPolicy{Pause: true, AcceptOtherController: true, AcceptKeyboard: true})
 	g.continueOrStart()
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: g.update,
 		// Losing the window or sending the app to the background opens the same pause screen, and the run stays stopped until Resume.

@@ -49,7 +49,7 @@
 
 - **純 Go，六個建置目標**：一套 Go 程式碼發佈到 **macOS、iOS、Windows、Linux、Android 和 Web**，不含手寫 C，也不用 `cgo`（[平台支援](../../docs/zh/platforms.md)）。
 - **繪製的遊戲畫面，原生的介面**：在單一視圖中以 60 fps 或螢幕更新率算繪遊戲世界，分數、選單和對話框仍是原生 NSGo 視圖。
-- **2D 與 3D 共用同一套基礎**：固定步長的 `game.Loop`、輸入動作、混音器、資源、存檔和場景切換在 2D 與 3D 之間共用，同一款遊戲裡可以自由混用兩者。
+- **2D 與 3D 共用同一套基礎**：固定步長的 `gameloop.Loop`、輸入動作、混音器、資源、存檔和場景切換在 2D 與 3D 之間共用，同一款遊戲裡可以自由混用兩者。
 - **不只用於遊戲的 3D**：用基本體、glTF 模型和 CSG 實體在文字檔裡描述 3D 場景，在可跳轉的過場時間軸上播放，再用 GPU 或無視窗的 headless 方式算繪；[Kiln](https://github.com/nsgo-dev/kiln-app) 這類工具用的也是同一套套件（[scenemodel](../../docs/zh/scenemodel.md)、[render3d](../../docs/zh/render3d.md)、[cutscene](../../docs/zh/cutscene.md)）。
 - **視覺化 2D 與 3D 場景編輯器**：執行 `go tool game editor`，即可使用即時視埠、場景階層、屬性檢視器、變換操作器、資源瀏覽器和 Go 外掛 API（[編輯器指南](../../docs/zh/editor.md)）。
 - **一切皆為純文字 YAML**：場景、預製物件、材質、動畫、資料表、彈幕模式、任務、輸入對應和專案設定都是帶有版本號、經過 schema 驗證的 YAML，在 Git 中審查清楚，人和 AI 代理都容易編輯（[檔案格式](../../docs/zh/formats.md)）。
@@ -155,7 +155,7 @@ bunx skills add nsgo-dev/game
 
 ```text
 game/
-├─ go.mod / go.work     Go 模組 github.com/nsgo-dev/game（根套件 game 位於根目錄）
+├─ go.mod / go.work     Go 模組 github.com/nsgo-dev/game（根目錄無 Go 檔案，函式庫套件位於 pkg/）
 ├─ cmd/                 交付給使用者的執行檔（game、nsgo-game、editor 以及各服務常駐程式）
 ├─ internal/            跨子目錄共用的輔助程式碼、CLI 實作、僅供本儲存庫使用的函式庫、全儲存庫檢查和 sizeprobe CI 測試夾具
 ├─ pkg/                 函式庫套件（github.com/nsgo-dev/game/pkg/<name>）

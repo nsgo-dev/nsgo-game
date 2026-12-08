@@ -1,6 +1,6 @@
 // Package particles is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package particles provides a deterministic 2D particle emitter stepped by game.Loop and drawn through sprite.Batch.
+// Package particles provides a deterministic 2D particle emitter stepped by gameloop.Loop and drawn through sprite.Batch.
 package particles
 
 import (
@@ -63,7 +63,7 @@ type Burst struct {
 
 // Emitter spawns, updates and draws 2D particles deterministically from a seeded PRNG.
 //
-// Call Update from a game.Loop's fixed step and Draw from a Canvas's Draw callback. Continuous emission runs whenever Rate > 0; call Burst to emit particles on demand regardless of Rate.
+// Call Update from a gameloop.Loop's fixed step and Draw from a Canvas's Draw callback. Continuous emission runs whenever Rate > 0; call Burst to emit particles on demand regardless of Rate.
 //
 // Two emitters configured with the same fields and Seed and stepped identically produce bit-for-bit identical particles and draw operations.
 type Emitter struct {

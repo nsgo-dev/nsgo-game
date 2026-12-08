@@ -10,7 +10,7 @@
 // Collision filtering uses 32-bit LayerMask values (Layer and Mask) on Body, Trigger and
 // RigidBody. Zero values default to LayerAll so unfiltered code stays backwards-compatible.
 //
-// MoveAndSlide and MoveAndSlideInto advance a Body over a fixed game.Loop step against any TileGrid (or the
+// MoveAndSlide and MoveAndSlideInto advance a Body over a fixed gameloop.Loop step against any TileGrid (or the
 // concrete Grid), resolving solid walls, floors, ceilings and one-way platforms without
 // tunneling at high speeds; MoveAndSlideInto reuses a caller-supplied MoveResult so steady-state
 // steps allocate nothing. World.MoveAndSlide, World.MoveAndSlideWith, and their Into variants sweep the body's
@@ -32,7 +32,7 @@
 // this package rather than binding a C/C++ library such as Box2D or Chipmunk. Keeping the
 // solver pure Go eliminates cgo and external dependencies, guarantees uniform builds across
 // macOS, iOS, Windows, Linux, Android and Web/WASM, shares Shape and LayerMask directly with
-// kinematic physics, and produces deterministic results under game.Loop fixed steps.
+// kinematic physics, and produces deterministic results under gameloop.Loop fixed steps.
 //
 // RigidBody.Kinematic bodies move by their velocity or RigidBody.SetTargetPose and push and carry dynamic bodies without being moved by them, RigidBody.Sensor bodies report SensorEvents instead of colliding, and RigidWorld.Tiles collides dynamic bodies with a TileGrid's solid tiles and, from above, its one-way tiles. After each Step, RigidWorld.ContactEvents reports the contacts that began, with point, normal and approach speed, and ended, in deterministic order; RigidWorld.Raycast, RaycastFirst and QueryOverlap query the bodies at their true poses and the tiles, and QueryPoint the bodies only, selected by QueryMask, with LayerMask filtering the bodies.
 //

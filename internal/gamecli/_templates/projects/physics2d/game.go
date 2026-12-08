@@ -5,8 +5,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -94,7 +94,7 @@ type toppleGame struct {
 	store    *progressStore
 	progress Progress
 	text     func(key string, args ...l10n.Arg) string
-	loop     *game.Loop
+	loop     *gameloop.Loop
 	// awake counts down the steps left before the loop may idle after the last input.
 	awake int
 
@@ -152,7 +152,7 @@ func (g *toppleGame) appCredits() gameui.Credits {
 	}
 }
 
-// Root is the game's root NSGo component: the level select, or a level on a full-screen Canvas driven by a fixed-step game.Loop with native controls above it.
+// Root is the game's root NSGo component: the level select, or a level on a full-screen Canvas driven by a fixed-step gameloop.Loop with native controls above it.
 func Root(cx *core.Scope) core.Node {
 	if _, err := mcp.Attach(cx, mcp.Config{}); err != nil {
 		panic(err)
@@ -192,7 +192,7 @@ func newToppleGame(cx *core.Scope) *toppleGame {
 	g.cursor.Set(g.firstUnwon())
 
 	// The loop steps only while something moves or a key is held, and input wakes it, so a resting stage, the result and the level select neither redraw nor keep a phone's screen awake.
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:     g.tuning.World.StepRate,
 		OnDemand: true,
 		Idle:     g.idle,

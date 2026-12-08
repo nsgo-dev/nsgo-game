@@ -111,7 +111,7 @@ mgr.Pop()
 
 可将 `tr.Curve` 设为任意 `core.Curve` 缓动曲线。过渡进行期间（`mgr.Transitioning()` 为 `true`），新场景会立即进入，旧场景保留至过渡结束再退出并销毁其子作用域。
 
-在 `game.Loop` 和 `core.Canvas` 中驱动管理器：
+在 `gameloop.Loop` 和 `core.Canvas` 中驱动管理器：
 
 ```go
 // 在 Loop.Update 中：

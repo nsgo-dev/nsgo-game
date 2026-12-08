@@ -10,7 +10,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/modding"
 	"github.com/nsgo-dev/nsgo-tsx"
 	"github.com/nsgo-dev/nsgo/core"
@@ -375,7 +375,7 @@ export function currentWave(): number {
 		if err := mgr.LoadAll(); err != nil {
 			t.Fatalf("LoadAll: %v", err)
 		}
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate:   60,
 			Update: mgr.Step,
 		}

@@ -50,7 +50,7 @@ describe('checkDocImports', () => {
   test('verifies every import path and install command in docs/en against the current module', { timeout: 60_000 }, async () => {
     const result = await checkDocImports({ markdownPath: DOCS_EN, moduleDir: REPO, version: 'main' })
     assert.deepEqual(result.problems, [])
-    assert.ok(result.checkedPackages.includes('github.com/nsgo-dev/game'))
+    assert.ok(result.checkedPackages.includes('github.com/nsgo-dev/game/pkg/gameloop'))
     assert.ok(result.checkedPackages.includes('github.com/nsgo-dev/game/cmd/game'))
     assert.ok(result.checkedPackages.includes('github.com/nsgo-dev/game/pkg/vehicle3d'))
     assert.ok(result.checkedTemplates.includes('github.com/nsgo-dev/game/template'))

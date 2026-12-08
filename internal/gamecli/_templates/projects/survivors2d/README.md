@@ -4,7 +4,7 @@ A survivors-like built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`githu
 
 It shows:
 
-- A fixed-step `game.Loop` with interpolated drawing into a full-screen `core.Canvas`, through the `screen.Viewport` that `game.yaml` sets: 360 points on the short side, more on the long one.
+- A fixed-step `gameloop.Loop` with interpolated drawing into a full-screen `core.Canvas`, through the `screen.Viewport` that `game.yaml` sets: 360 points on the short side, more on the long one.
 - A spawn schedule in YAML with `spawn`: a horde whose rate and mix follow keyframes over the ten minutes, timed waves of elites, and the boss, all placed on a ring just off the screen.
 - A draft pool in YAML with `loot`: each level-up offers three distinct upgrades the player can still take, an evolution appears only once its weapon reaches its last rank, and a chest takes the evolution, or else one upgrade, without asking.
 - 1500 enemies at once without a single allocation per step: a `mempool.Pool` of enemies, a `spatial.Hash` broad phase rebuilt each step and grown before the run starts, enemies off the screen stepped less often through `entities.LOD`, and one `sprite.Batch` per sheet.

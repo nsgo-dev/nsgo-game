@@ -88,7 +88,7 @@ field.Bounds = math2d.Rect{W: 480, H: 640}
 volley, _ := file.Pattern("volley")
 boss, err := bullets.NewEmitter(field, volley, seed)
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		boss.X, boss.Y = bossX, bossY
 		boss.TargetX, boss.TargetY = playerX, playerY

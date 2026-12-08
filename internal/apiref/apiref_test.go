@@ -561,8 +561,8 @@ func TestModuleReference(t *testing.T) {
 			t.Errorf("package %s has status %q, want stable or experimental from docs/en/stability.md", p.ImportPath, p.Status)
 		}
 	}
-	if got := findPackage(t, ref, "github.com/nsgo-dev/game").Status; got != apiref.StatusStable {
-		t.Errorf("root package status = %q, want stable", got)
+	if got := findPackage(t, ref, "github.com/nsgo-dev/game/pkg/gameloop").Status; got != apiref.StatusStable {
+		t.Errorf("gameloop package status = %q, want stable", got)
 	}
 	data, err := apiref.Marshal(ref)
 	if err != nil {

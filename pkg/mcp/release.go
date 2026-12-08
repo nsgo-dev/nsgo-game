@@ -9,10 +9,10 @@ import (
 	"image"
 	"log/slog"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/assets"
 	"github.com/nsgo-dev/game/pkg/entities"
 	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/physics"
 	"github.com/nsgo-dev/game/pkg/replay"
@@ -116,7 +116,7 @@ func (b *Bridge) SetConsole(*gamedebug.Console) {}
 func (b *Bridge) SetVars(*flow.Vars) {}
 
 // SetLoop is a no-op in release builds.
-func (b *Bridge) SetLoop(*game.Loop) {}
+func (b *Bridge) SetLoop(*gameloop.Loop) {}
 
 // SetAssets is a no-op in release builds.
 func (b *Bridge) SetAssets(*assets.Manager) {}

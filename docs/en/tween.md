@@ -1,6 +1,6 @@
 # tween
 
-`game/tween` animates numbers, points, colors, custom types, timelines, and `tilemap.Camera` moves deterministically on `game.Loop`'s fixed steps using NSGo's `core.Curve` easing functions and named eases.
+`game/tween` animates numbers, points, colors, custom types, timelines, and `tilemap.Camera` moves deterministically on `gameloop.Loop`'s fixed steps using NSGo's `core.Curve` easing functions and named eases.
 
 ```go
 import "github.com/nsgo-dev/game/pkg/tween"
@@ -24,7 +24,7 @@ bob := tween.Float32(0, -6, 600*time.Millisecond, core.EaseInOut, func(y float32
 
 group.Add(popup, bob)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 group.Update(dt) // finished tweens are removed automatically
 ```
 
@@ -71,7 +71,7 @@ group.AddTimeline(seq.Build())
 group.SetSpeed(0.25) // slow motion
 group.SetPaused(true)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 group.Update(dt)
 ```
 
@@ -91,7 +91,7 @@ tl := tween.NewTimeline().
 
 tl.Play()
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 tl.Update(dt)
 ```
 

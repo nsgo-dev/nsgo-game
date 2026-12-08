@@ -9,7 +9,7 @@ It shows:
 - `game/fog`: each side sees from its units and buildings; rocks block sight, the opponent is hidden until scouted, and explored ground stays dimmed. An enemy building out of sight shows as it was when last seen.
 - `game/ai`: the opponent scores its choices with a utility reasoner built from `data/opponent.yaml`, and gives its orders through the same functions as the player. It sees through its own fog of war, and knows the map, so it knows where your headquarters stands.
 - `game/input` and `game.yaml`'s input map: keys and gamepad buttons are named actions, so a player or a settings screen can rebind them.
-- A fixed-step `game.Loop`, a `core.Canvas` drawn through the `screen.Viewport` from `game.yaml`'s `display`, and native NSGo buttons for the HUD and the command bar.
+- A fixed-step `gameloop.Loop`, a `core.Canvas` drawn through the `screen.Viewport` from `game.yaml`'s `display`, and native NSGo buttons for the HUD and the command bar.
 - Headless tests that play whole skirmishes to a win and a loss through the mouse and keyboard, and check the gamepad and touch controls.
 
 ## Playing

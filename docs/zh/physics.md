@@ -59,7 +59,7 @@ if c := physics.TestShapes(hero, physics.PolygonShape(ramp)); c.Hit {
 
 ## MoveAndSlide 与 TileGrid
 
-`MoveAndSlide` 与 `MoveAndSlideInto` 在每个 `game.Loop` 固定步长中按 `(VX*dt, VY*dt)` 推进 `*Body`，先解算 X 轴再解算 Y 轴，清零被阻挡方向的速度，并自动细分大位移，避免高速物体穿透单格墙壁或平台。在每帧更新循环中，推荐复用 `MoveResult` 并调用 `MoveAndSlideInto`，复用 `Contacts` 与 `Collisions` 底层数组以实现稳态零分配（`MoveAndSlide` 是便捷包装函数，每次碰到瓦片都会分配新的 `Contacts` 切片；向 `MoveAndSlideInto` 传入 `nil` 可只更新位置与接触标志而不记录接触列表）：
+`MoveAndSlide` 与 `MoveAndSlideInto` 在每个 `gameloop.Loop` 固定步长中按 `(VX*dt, VY*dt)` 推进 `*Body`，先解算 X 轴再解算 Y 轴，清零被阻挡方向的速度，并自动细分大位移，避免高速物体穿透单格墙壁或平台。在每帧更新循环中，推荐复用 `MoveResult` 并调用 `MoveAndSlideInto`，复用 `Contacts` 与 `Collisions` 底层数组以实现稳态零分配（`MoveAndSlide` 是便捷包装函数，每次碰到瓦片都会分配新的 `Contacts` 切片；向 `MoveAndSlideInto` 传入 `nil` 可只更新位置与接触标志而不记录接触列表）：
 
 ```go
 grid := physics.NewGrid(40, 20, 16, 16)
@@ -70,7 +70,7 @@ player := physics.NewBoxBody(32, 200, 12, 16)
 player.Tag = "player"
 var moveRes physics.MoveResult // 保存在游戏或实体结构体上，每步复用
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 player.VY += 900 * float32(dt.Seconds()) // 重力
 player.OneWayDrop = actions.Pressed("down") && actions.JustPressed("jump")
 
@@ -213,7 +213,7 @@ rope := sw.AddRope(physics.RopeConfig{
 })
 sw.AttachRigidBody(rope[len(rope)-1], crate, core.Point{Y: -12}, 0)
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 rw.Step(dt)
 sw.Step(dt)
 ```

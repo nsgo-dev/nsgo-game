@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -33,7 +33,7 @@ const firstFrameBackground = groundColor
 // fadeTime is how long a screen takes to fade into the next.
 const fadeTime = 250 * time.Millisecond
 
-// Root is the game's root NSGo component: a full-screen Canvas drawing the arena through the viewport game.yaml sets, driven by a fixed-step game.Loop, with the native HUD, level-up screen and menus over it.
+// Root is the game's root NSGo component: a full-screen Canvas drawing the arena through the viewport game.yaml sets, driven by a fixed-step gameloop.Loop, with the native HUD, level-up screen and menus over it.
 func Root(cx *core.Scope) core.Node { return root(cx, nil) }
 
 // root builds the game under cx and hands it to ready, when not nil, as the tests take it.
@@ -65,7 +65,7 @@ type survivors struct {
 	actions *input.Actions
 	touch   *input.TouchControls
 	sounds  *sounds
-	loop    game.Loop
+	loop    gameloop.Loop
 	alpha   float64
 	// viewBounds is the game view's laid-out size, which the canvas draws the arena into.
 	viewBounds core.Size
@@ -148,7 +148,7 @@ func newSurvivors(cx *core.Scope) (*survivors, error) {
 	g.actions.WatchGamepads(cx)
 	g.actions.WatchLifecycle(cx)
 
-	g.loop = game.Loop{
+	g.loop = gameloop.Loop{
 		Rate:      60,
 		Immersive: true,
 		// Leaving the app pauses the run, and Resume in the pause menu lifts it when the player returns.

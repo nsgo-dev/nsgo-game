@@ -44,7 +44,7 @@ player.OnEvent = func(name string) {
 }
 player.Play()
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 player.Update(dt)
 ```
 
@@ -103,7 +103,7 @@ components:
     startClip: idle
 ```
 
-使用 `animclip.NewAnimator`（或配合自定义 `Binder` 的 `animclip.NewStateMachine`）在 `game.Loop` 的固定步长中播放：
+使用 `animclip.NewAnimator`（或配合自定义 `Binder` 的 `animclip.NewStateMachine`）在 `gameloop.Loop` 的固定步长中播放：
 
 ```go
 lib := resource.NewLibrary(os.DirFS("."))
@@ -114,7 +114,7 @@ if err != nil {
 sm.OnTransition = func(from, to string) { /* ... */ }
 sm.OnEvent = func(state, event string) { /* ... */ }
 
-// 在 game.Loop.Update(dt) 中：
+// 在 gameloop.Loop.Update(dt) 中：
 sm.SetFloat("move.x", vx)
 sm.SetFloat("velocity.y", vy)
 sm.SetBool("on_floor", onFloor)

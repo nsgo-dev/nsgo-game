@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
@@ -219,7 +219,7 @@ func (r *refRenderer) render(t *testing.T, cam *scene3d.Camera, pipe *gpu.Pipeli
 	return r.sr.Image()
 }
 
-// renderOnLoop orbits cam around the scene on a game.Loop: Update steps an OrbitController by the fixed dt and Draw renders the camera interpolated between the last two updates. It returns the last frame drawn and the camera it was drawn with.
+// renderOnLoop orbits cam around the scene on a gameloop.Loop: Update steps an OrbitController by the fixed dt and Draw renders the camera interpolated between the last two updates. It returns the last frame drawn and the camera it was drawn with.
 func renderOnLoop(t *testing.T, r *refRenderer, cam *scene3d.Camera) (*image.RGBA, scene3d.Camera) {
 	t.Helper()
 	cam.SetViewport(refWidth, refHeight)
@@ -234,7 +234,7 @@ func renderOnLoop(t *testing.T, r *refRenderer, cam *scene3d.Camera) (*image.RGB
 		drawn scene3d.Camera
 		draws int
 	)
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			prev = *cam
@@ -253,7 +253,7 @@ func renderOnLoop(t *testing.T, r *refRenderer, cam *scene3d.Camera) (*image.RGB
 	})
 	app.Advance(500 * time.Millisecond)
 	if draws == 0 || frame == nil {
-		t.Fatal("game.Loop drew no frame")
+		t.Fatal("gameloop.Loop drew no frame")
 	}
 	if drawn.Pos.ApproxEqual(cam.Pos, 1e-6) && drawn.Pos.ApproxEqual(prev.Pos, 1e-6) {
 		t.Fatal("camera did not move on the loop")

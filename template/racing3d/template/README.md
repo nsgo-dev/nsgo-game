@@ -62,7 +62,7 @@ go run github.com/nsgo-dev/game/cmd/game project check
 - `race.go`: the race itself, with no drawing: the physics world, the cars, the countdown, the laps, the standings, the results and the ghost.
 - `driver.go`: the racing-line driver the rivals use.
 - `scene.go`, `meshes.go` and `renderer.go`: the meshes, the lights, and the GPU drawing.
-- `game.go`: the root component: the GPU view, the HUD with the Pause button, the pause and results screens, the touch controls, the chase camera and the `game.Loop`.
+- `game.go`: the root component: the GPU view, the HUD with the Pause button, the pause and results screens, the touch controls, the chase camera and the `gameloop.Loop`.
 - `CREDITS.md`: where every asset comes from and its license.
 - `*_test.go`: the tests: `game_test.go` plays races through the app, `race_test.go` through the simulation alone, and `track_test.go` checks the track format.
 

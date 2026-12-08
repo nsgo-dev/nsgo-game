@@ -63,7 +63,7 @@ type tokenRequest struct {
 // requesters can preempt lower-priority holders when no free tokens remain. Returned tokens
 // wait for Cooldown before becoming available again.
 //
-// TokenPool is not safe for concurrent use; drive it on game.Loop's fixed steps.
+// TokenPool is not safe for concurrent use; drive it on gameloop.Loop's fixed steps.
 type TokenPool struct {
 	cfg       TokenPoolConfig
 	available int

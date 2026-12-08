@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/scene"
@@ -49,7 +49,7 @@ func TestCameraOverride2DRestoresExactStateAndStepsUnaffected(t *testing.T) {
 	layer.AddBatch(&sprite.Batch{Sprites: []*sprite.Sprite{&sp}})
 	sc.AddLayer(layer)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			gameCam.BeginStep()
@@ -178,7 +178,7 @@ func TestCameraOverride3DRestoresExactStateAndPicksThroughOverride(t *testing.T)
 		t.Fatal(err)
 	}
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			gameCam3D.Pos.Z -= 0.5

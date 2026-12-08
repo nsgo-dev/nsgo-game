@@ -171,7 +171,7 @@ hero := skeletal.NewSkeleton(data, atlas)
 hero.X, hero.Y = 200, 300
 _ = hero.Play("walk", true)
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		if sprinting && hero.Animation() != "run" {
 			_ = hero.Crossfade("run", 200*time.Millisecond, true)

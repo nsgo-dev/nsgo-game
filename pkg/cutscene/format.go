@@ -57,7 +57,7 @@ type Kind string
 const (
 	// KindVideo plays a pre-rendered video over the game view through core.Video.
 	KindVideo Kind = "video"
-	// KindTimeline runs camera, actor, dialogue, sound and music tracks against a scene on game.Loop's fixed steps.
+	// KindTimeline runs camera, actor, dialogue, sound and music tracks against a scene on gameloop.Loop's fixed steps.
 	KindTimeline Kind = "timeline"
 )
 

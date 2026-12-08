@@ -5,9 +5,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/cards"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/math2d"
@@ -32,7 +32,7 @@ const (
 	captionTime    = 2 * time.Second
 )
 
-// Root is the game's root NSGo component: the table on a Canvas stepped by a fixed-step game.Loop, the pointer dragging its cards, the keyboard and gamepads playing through the input map, and native views for the counts and buttons.
+// Root is the game's root NSGo component: the table on a Canvas stepped by a fixed-step gameloop.Loop, the pointer dragging its cards, the keyboard and gamepads playing through the input map, and native views for the counts and buttons.
 func Root(cx *core.Scope) core.Node { return root(cx, nil) }
 
 // root builds the game for Root, handing it to started when that is set, as the tests do to look at the table.
@@ -50,7 +50,7 @@ func root(cx *core.Scope, started func(*cardGame)) core.Node {
 	}
 	g.actions.WatchKeys(cx)
 	g.actions.WatchGamepads(cx)
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:      60,
 		Update:    g.update,
 		FrameTime: func(dt time.Duration) { g.quality.Observe(dt) },
@@ -78,7 +78,7 @@ type cardGame struct {
 	cx       *core.Scope
 	table    *table
 	actions  *input.Actions
-	loop     *game.Loop
+	loop     *gameloop.Loop
 	viewport screen.Viewport
 	// colors are the suits' colors, in the order of the rules' suits.
 	colors []core.Color

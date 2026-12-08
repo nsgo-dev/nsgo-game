@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/expr"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -443,7 +443,7 @@ func TestConsoleLoopBuiltinsPauseStepAndTimescale(t *testing.T) {
 	}
 
 	updates := 0
-	loop := &game.Loop{Rate: 60, Update: func(time.Duration) { updates++ }}
+	loop := &gameloop.Loop{Rate: 60, Update: func(time.Duration) { updates++ }}
 	c.AttachLoop(loop)
 
 	for _, name := range []string{"pause", "step", "timescale"} {
@@ -511,7 +511,7 @@ func TestConsoleLoopBuiltinsPauseStepAndTimescale(t *testing.T) {
 func TestConsoleTimeScaleHalvesUpdatesPerSecond(t *testing.T) {
 	c := gamedebug.NewConsole()
 	updates := 0
-	loop := &game.Loop{Rate: 60, Update: func(time.Duration) { updates++ }}
+	loop := &gameloop.Loop{Rate: 60, Update: func(time.Duration) { updates++ }}
 	c.AttachLoop(loop)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		loop.Run(cx)

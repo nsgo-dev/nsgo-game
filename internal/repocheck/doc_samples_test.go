@@ -555,7 +555,7 @@ func newDocExportLoader() (*docExportLoader, error) {
 	// current as packages are added. Subpackages under pkg/pixelfx/ are skipped
 	// from global auto-import because their short names (status, fire, ui, ...)
 	// collide with common game variables; pages that use them import them explicitly.
-	out, err := runGoList("-json", ".", "./pkg/...")
+	out, err := runGoList("-json", "./pkg/...")
 	if err != nil {
 		return nil, fmt.Errorf("list module packages: %w", err)
 	}

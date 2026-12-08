@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
@@ -560,7 +560,7 @@ func (e *Editor) saveCutsceneFromPanel() error {
 	return e.SaveCutsceneFile(e.cutscene.meta.path)
 }
 
-// PlayCutscene starts fixed-step preview playback of the open timeline cutscene on game.Loop.
+// PlayCutscene starts fixed-step preview playback of the open timeline cutscene on gameloop.Loop.
 func (e *Editor) PlayCutscene() error {
 	if e == nil {
 		return errors.New("editor: nil editor")
@@ -592,7 +592,7 @@ func (e *Editor) PlayCutscene() error {
 	e.cutscene.playing = true
 	e.cutscene.player.Play()
 	if e.scope != nil {
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate:   e.PlayRate,
 			Update: e.StepCutscene,
 		}

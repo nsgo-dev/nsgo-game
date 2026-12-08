@@ -49,7 +49,7 @@ The race also pauses when the window loses focus or the app goes to the backgrou
 | `race.go` | The race, with no drawing: the physics world, the cars, the countdown, the laps, the standings, the results and the ghost. |
 | `driver.go` | The racing-line driver the rivals use. |
 | `scene.go`, `meshes.go`, `renderer.go` | The meshes, the lights and the GPU drawing. |
-| `game.go` | The root component: the GPU view, the HUD with the Pause button, the pause and results screens, the touch controls, the chase camera and the `game.Loop`. |
+| `game.go` | The root component: the GPU view, the HUD with the Pause button, the pause and results screens, the touch controls, the chase camera and the `gameloop.Loop`. |
 | `game_test.go`, `race_test.go`, `track_test.go` | Races played through the app with a gamepad, the keyboard and touch; races run on the simulation alone; the track format. |
 
 The race is plain Go over `physics3d` and `vehicle3d` with no drawing, so `race_test.go` runs whole races in milliseconds. The app's tests start it with `nsgotest.NoGPU`, as `nsgotest` draws a GPU view with a software rasterizer far too slow for minutes of racing; `TestRaceViewDraws` checks the drawing on its own at a small size.

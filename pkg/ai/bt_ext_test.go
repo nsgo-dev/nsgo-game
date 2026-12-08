@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/ai"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/random"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -1021,7 +1021,7 @@ func TestBehaviorTreeExtNestedCompositionAndReplay(t *testing.T) {
 		)
 
 		step := 0
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 20, // 50ms fixed steps
 			Update: func(dt time.Duration) {
 				step++

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
@@ -179,7 +179,7 @@ func TestAnimatedTilesAdvanceOnGameLoopAndDrawActiveFrame(t *testing.T) {
 
 	var tick *core.Signal[int]
 	var wantFrame *core.Signal[int]
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate: 100, // 10ms fixed steps
 		Update: func(dt time.Duration) {
 			m.Update(dt)

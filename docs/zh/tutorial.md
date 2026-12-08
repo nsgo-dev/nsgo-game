@@ -9,7 +9,7 @@ Star Catcher 里，星星和石头沿五条通道落下。玩家把篮子在通�
 | 章节 | 新增内容 | 用到的包 | 代码 |
 | --- | --- | --- | --- |
 | [1. 空项目](tutorial-01-empty-project.md) | 模块、`nsgo.yaml`、`Canvas` 和第一个测试 | `core`、`nsgotest` | [`ch01-empty-project`](../../examples/tutorial/ch01-empty-project/) |
-| [2. 游戏循环](tutorial-02-game-loop.md) | 固定步长循环、虚拟分辨率，以及测试可以逐步推进的世界 | `game`、`screen` | [`ch02-game-loop`](../../examples/tutorial/ch02-game-loop/) |
+| [2. 游戏循环](tutorial-02-game-loop.md) | 固定步长循环、虚拟分辨率，以及测试可以逐步推进的世界 | `gameloop`、`screen` | [`ch02-game-loop`](../../examples/tutorial/ch02-game-loop/) |
 | [3. 输入](tutorial-03-input.md) | 通过命名动作，用触控、鼠标和键盘移动篮子 | `input` | [`ch03-input`](../../examples/tutorial/ch03-input/) |
 | [4. 精灵](tutorial-04-sprites.md) | 用代码绘制的精灵图集、精灵、批次和动画 | `sprite` | [`ch04-sprites`](../../examples/tutorial/ch04-sprites/) |
 | [5. 规则](tutorial-05-rules.md) | 随机生成、碰撞、分数、生命和游戏结束 | `random`、`physics` | [`ch05-rules`](../../examples/tutorial/ch05-rules/) |
@@ -48,7 +48,7 @@ go tool nsgo test ./...
 每一章都保持同样的拆分，开始前值得先了解：
 
 - **`world.go`** 保存游戏的状态和规则，只有它的 `step` 方法会改变它们。它对窗口一无所知，所以测试可以直接推进它，同样的种子和操作总是玩出同样的一局。
-- **`game.go`** 把世界和屏幕连起来。`game.Loop` 每秒带着玩家的输入调用 `step` 六十次，`Canvas` 在两次之间绘制世界。
+- **`game.go`** 把世界和屏幕连起来。`gameloop.Loop` 每秒带着玩家的输入调用 `step` 六十次，`Canvas` 在两次之间绘制世界。
 - **`screens.go`** 从第 6 章开始出现，在画布上方构建原生 NSGo 视图：分数、菜单和按钮。
 - **`*_test.go`** 两边都测：通过 `world` 测规则，通过 `nsgotest` 测整个应用。`nsgotest` 不开窗口就能运行应用，测试可以点按钮、按键、触摸屏幕和推进时间。
 

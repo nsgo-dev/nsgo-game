@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -1279,7 +1279,7 @@ func (c *Client) OnCallback(callbackID int32, fn func(data []byte)) (stop func()
 // the overlay opened (such as an open pause menu). Calling the returned stop
 // function unregisters the listener and restores the loop if this helper had
 // paused it.
-func (c *Client) PauseOnOverlay(loop *game.Loop) (stop func()) {
+func (c *Client) PauseOnOverlay(loop *gameloop.Loop) (stop func()) {
 	if c == nil || loop == nil {
 		return func() {}
 	}

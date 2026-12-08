@@ -3,8 +3,8 @@ package main
 import (
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/nsgo"
@@ -33,7 +33,7 @@ func Root(cx *core.Scope) core.Node {
 	entities.Set(world, player, Pos{X: 40, Y: 100})
 	names := map[entities.Entity]string{player: "player"}
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Update: func(time.Duration) {},
 		Draw:   func(float64) {},

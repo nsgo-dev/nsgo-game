@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/online/liveops/crashreport"
 )
 
@@ -51,7 +51,7 @@ type CrashOptions struct {
 	AgeGate *AgeGate
 }
 
-// CrashReporter records recent simulation steps in a fixed-size ring buffer and catches panics in guarded callbacks or game.Loop runs, building a CrashReport for the app's Reporter.
+// CrashReporter records recent simulation steps in a fixed-size ring buffer and catches panics in guarded callbacks or gameloop.Loop runs, building a CrashReport for the app's Reporter.
 type CrashReporter struct {
 	mu             sync.Mutex
 	ring           []StepRecord
@@ -243,14 +243,14 @@ func (c *CrashReporter) RunSafe(fn func()) (panicked bool) {
 	return panicked
 }
 
-// WrapLoop returns a new *game.Loop that delegates to l.Update and l.Draw with panic recovery and step recording.
+// WrapLoop returns a new *gameloop.Loop that delegates to l.Update and l.Draw with panic recovery and step recording.
 // If l.Update does not call RecordStep itself during a step, the wrapper records an "update" step automatically (including for a step that panics).
 // Returns nil when l is nil.
-func (c *CrashReporter) WrapLoop(l *game.Loop) *game.Loop {
+func (c *CrashReporter) WrapLoop(l *gameloop.Loop) *gameloop.Loop {
 	if l == nil {
 		return nil
 	}
-	return &game.Loop{
+	return &gameloop.Loop{
 		Rate:     l.Rate,
 		MaxSteps: l.MaxSteps,
 		Update: func(dt time.Duration) {
@@ -270,7 +270,7 @@ func (c *CrashReporter) WrapLoop(l *game.Loop) *game.Loop {
 
 // GuardLoop wraps l.Update and l.Draw in place with panic recovery and step recording.
 // If l.Update does not call RecordStep itself during a step, the guard records an "update" step automatically (including for a step that panics).
-func (c *CrashReporter) GuardLoop(l *game.Loop) {
+func (c *CrashReporter) GuardLoop(l *gameloop.Loop) {
 	if l == nil {
 		return
 	}

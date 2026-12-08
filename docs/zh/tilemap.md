@@ -22,7 +22,7 @@ cam := &tilemap.Camera{
 
 ### 跟随、边界限制与震动
 
-在 `game.Loop.Update` 中推进相机跟随与震动：
+在 `gameloop.Loop.Update` 中推进相机跟随与震动：
 
 ```go
 // 按指数平滑跟随玩家（smoothing <= 0 表示直接对齐）
@@ -61,7 +61,7 @@ rig := &tilemap.CameraRig{
 // 出生或切镜时立即对齐：
 rig.Snap(playerPos, 0)
 
-// 在 game.Loop.Update 中每固定步推进（零堆分配）：
+// 在 gameloop.Loop.Update 中每固定步推进（零堆分配）：
 rig.Step(playerPos, playerVel, playerRot, dt)
 cam.Update(dt)
 ```
@@ -275,7 +275,7 @@ m.SetTerrainTile(0, 4, 3, "rock", true)
 
 ## 动画瓦片
 
-Tiled 瓦片动画会加载到 `Tileset.Animations`（以 0 起始的本地瓦片 ID 为键）。在每个 `game.Loop.Update` 步长调用 `m.Update(dt)` 即可推进全部动画瓦片：
+Tiled 瓦片动画会加载到 `Tileset.Animations`（以 0 起始的本地瓦片 ID 为键）。在每个 `gameloop.Loop.Update` 步长调用 `m.Update(dt)` 即可推进全部动画瓦片：
 
 ```go
 m.Update(dt)

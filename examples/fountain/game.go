@@ -3,16 +3,16 @@ package main
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Controller connects a Scene to NSGo's view tree through a fixed-step game.Loop.
+// Controller connects a Scene to NSGo's view tree through a fixed-step gameloop.Loop.
 type Controller struct {
 	// Scene is the particle scene the loop steps and the canvas draws.
 	Scene *Scene
 	// Loop steps Scene at StepRate and redraws the canvas every display frame.
-	Loop *game.Loop
+	Loop *gameloop.Loop
 
 	frame *core.Signal[uint64]
 	count *core.Signal[int]
@@ -31,7 +31,7 @@ func NewView(cx *core.Scope, seed uint64) (*Controller, core.Node) {
 		frame: core.NewSignal(cx, uint64(0)),
 		count: core.NewSignal(cx, 0),
 	}
-	c.Loop = &game.Loop{
+	c.Loop = &gameloop.Loop{
 		Rate:   StepRate,
 		Update: c.Scene.Step,
 		Draw: func(float64) {

@@ -74,7 +74,7 @@ cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 3, Z: 8}, math3d.DegToR
 tp := scene3d.NewThirdPersonController()
 tp.ObstructionCheck = scene3d.SceneObstructionCheck(sc, scene3d.LayerDefault, hero)
 
-// 在 game.Loop.Update 中：
+// 在 gameloop.Loop.Update 中：
 tp.Update(cam, heroPos, heroForward, dt)
 ```
 
@@ -90,11 +90,11 @@ tp.Update(cam, heroPos, heroForward, dt)
 
 `ProjMatrix`、`ViewProj` 和 `Frustum` 同时跟随 `Jitter` 与 `Region`，因此剔除只去掉渲染区域之外的物体，`ScreenRay` 和 `WorldToScreen` 与渲染像素保持一致（设置 `Region` 时为区域图像的像素）。`FullProjMatrix` 和 `FullViewProj` 同时忽略 `Region` 与 `Jitter`，所有依赖完整画面的决策都用它们：`render3d.Queue.BuildWithLODViewProj`（`scenemodel.Renderer` 传入 `FullViewProj`）按完整画面中的占比选择 LOD 级别，`render3d.FitCascadesFromCamera` 按 `FullProjMatrix` 拟合阴影级联，因此区域裁剪和逐采样抗锯齿抖动都不会改变 LOD 级别和阴影贴图。屏幕空间后处理（SSAO、SSR、泛光、景深、运动模糊）会读取相邻像素，这些像素可能在区域之外，所以在区域边缘附近，这些效果可能与完整画面不同。
 
-在 `game.Loop.Update` 中推进相机，在 `Draw` 中绘制插值后的相机：保留上一次更新时的相机，绘制 `prev.Lerp(cam, alpha)`。`Lerp` 对 `Pos` 线性插值，对 `Rot` 做最短路径球面插值，对投影的各字段在 `Matrix` 实际使用的值之间线性插值，因此留为零的字段从其默认值开始插值，而不是从零开始，`Region` 插值时把零值当作完整画面；类型不同的投影不混合，`t` 到达 1 之前保持第一个。
+在 `gameloop.Loop.Update` 中推进相机，在 `Draw` 中绘制插值后的相机：保留上一次更新时的相机，绘制 `prev.Lerp(cam, alpha)`。`Lerp` 对 `Pos` 线性插值，对 `Rot` 做最短路径球面插值，对投影的各字段在 `Matrix` 实际使用的值之间线性插值，因此留为零的字段从其默认值开始插值，而不是从零开始，`Region` 插值时把零值当作完整画面；类型不同的投影不混合，`t` 到达 1 之前保持第一个。
 
 ```go
 prev := *cam
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		prev = *cam
 		orbit.Update(cam, dt)

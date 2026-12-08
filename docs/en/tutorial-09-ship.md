@@ -67,14 +67,14 @@ A game with drawn art keeps its icon in `assets/` and skips the generator.
 
 ## Pause when the app loses the focus
 
-`game.Loop` already runs no updates while the app is in the background, but it keeps stepping while the app is only inactive: while a call rings, while the app switcher is open, or while another window has the focus on a desktop. A player who looks away should come back to the pause menu, not to stars that fell while they were gone. Set `PauseOnLeave: game.LeaveInactive` and `OnLeave` on the loop, and call `WatchLifecycle` on the actions so held input is released on every leave:
+`gameloop.Loop` already runs no updates while the app is in the background, but it keeps stepping while the app is only inactive: while a call rings, while the app switcher is open, or while another window has the focus on a desktop. A player who looks away should come back to the pause menu, not to stars that fell while they were gone. Set `PauseOnLeave: gameloop.LeaveInactive` and `OnLeave` on the loop, and call `WatchLifecycle` on the actions so held input is released on every leave:
 
 ```go
 s.actions.WatchLifecycle(cx)
 
-s.loop = &game.Loop{
+s.loop = &gameloop.Loop{
 	Rate:         60,
-	PauseOnLeave: game.LeaveInactive,
+	PauseOnLeave: gameloop.LeaveInactive,
 	OnLeave: func(bool) {
 		if s.phase.GetUntracked() == phasePlaying {
 			s.setPhase(phasePaused)

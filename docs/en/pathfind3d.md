@@ -159,7 +159,7 @@ tiledAgent := group.AddTiled(tm, startPos, pathfind3d.NavAgentConfig{MaxSpeed: 6
 defer tiledAgent.Close()
 tiledAgent.SetTarget(goalPos)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 agent.SetTarget(movingTargetPos)
 group.Step(dt)
 ```
@@ -188,7 +188,7 @@ b := crowd.AddTiledWithOptions(tm, startB, pathfind3d.NavAgentConfig{MaxSpeed: 4
 a.SetTarget(goalA)
 b.SetTarget(goalB)
 
-// Inside game.Loop.Update:
+// Inside gameloop.Loop.Update:
 crowd.Step(dt)
 ```
 

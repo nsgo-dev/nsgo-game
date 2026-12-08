@@ -6,7 +6,7 @@ Contributions are welcome: bug fixes, new packages, examples, documentation, and
 
 ```
 game/
-├─ go.mod / go.work  Go module github.com/nsgo-dev/game (root package game: loop.go and its tests)
+├─ go.mod / go.work  Go module github.com/nsgo-dev/game (library packages live under pkg/)
 ├─ cmd/              binaries shipped to users: game, nsgo-game, editor, and the service daemons accountsd, cloudsaved, leaderboardd; a front end over one library is a game subcommand instead
 ├─ internal/         helpers imported from two or more subtrees, the CLI implementation (gamecli/), repo-only libraries the tools module imports (apiref/), repocheck/ (repo-wide checks) and sizeprobe/ (the CI size fixture); a helper one subtree uses lives in that subtree's internal/
 ├─ pkg/              every other library package (github.com/nsgo-dev/game/pkg/<name>)
@@ -83,7 +83,7 @@ The site is [TanStack Start](https://tanstack.com/start) and React, every page p
 
 - **Standard library first.** Add no third-party Go dependencies where the standard library suffices. Packages should depend only on Go's standard library and NSGo's public API (`core`, `audio`, `gamepad`, etc.), so an app that does not import `game` links none of it.
 - **No hand-written C or `cgo`.** Keep all packages pure Go. Platform bindings belong in [nsgo-dev/nsgo](https://github.com/nsgo-dev/nsgo), not here.
-- **Deterministic tests.** Drive tests through `game.Loop` and `nsgotest.Main(m)` (`nsgotest.Start`, `app.Advance`, `app.FastForward`). Do not rely on `time.Sleep` or wall-clock timing.
+- **Deterministic tests.** Drive tests through `gameloop.Loop` and `nsgotest.Main(m)` (`nsgotest.Start`, `app.Advance`, `app.FastForward`). Do not rely on `time.Sleep` or wall-clock timing.
 - **Runnable examples.** Every library package (not commands, which are `package main`, or internal packages) keeps an `example_test.go` with `Example` functions that end in an `// Output:` comment, so `go tool nsgo test` runs and checks them; an example that needs an outside service or a running test leaves out `// Output:` and is only compiled. Cover the main use of each exported type, keep the output deterministic (fixed seeds, manual clocks, sorted results, floats rounded with negative zero printed as 0), avoid printing lines indented by four or more spaces, and update the examples with the API they show.
 - **Concise doc comments.** Document every exported package, type, function, and method directly—state its contract and edge cases without repeating the signature.
 - **A status for every package.** A new package starts experimental: add its row to the table in both `docs/en/stability.md` and `docs/zh/stability.md`, and start its package doc comment with `Package <name> is experimental: ... https://nsgo.games/docs/stability/.` (or `Command <name> is experimental:` for `cmd/`), which `TestStabilityTable` in `internal/repocheck` checks. Deprecate and remove parts of a stable package as the [API stability policy](docs/en/stability.md#deprecation) describes.

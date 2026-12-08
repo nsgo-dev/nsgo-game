@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/audio"
@@ -31,7 +31,7 @@ var (
 // rig is a game with a loop that counts its updates, a mixer playing music in "music", and a cutscene player over its view.
 type rig struct {
 	app     *nsgotest.App
-	loop    *game.Loop
+	loop    *gameloop.Loop
 	mixer   *sound.Mixer
 	music   *sound.Music
 	player  *cutscene.Player
@@ -44,7 +44,7 @@ func start(t *testing.T, opts cutscene.Options) *rig {
 	t.Helper()
 	r := &rig{}
 	r.app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		r.loop = &game.Loop{Update: func(time.Duration) { r.updates++ }}
+		r.loop = &gameloop.Loop{Update: func(time.Duration) { r.updates++ }}
 		r.loop.Run(cx)
 		r.mixer = sound.NewMixer(cx, "sound")
 		r.music = r.mixer.Music("music")
@@ -505,11 +505,11 @@ func TestCrossfadingBetweenCutsceneScenesStopsTheFirstQuietly(t *testing.T) {
 func TestDisposingThePlayerStopsItsCutsceneQuietly(t *testing.T) {
 	var results []cutscene.Result
 	var player *cutscene.Player
-	var loop *game.Loop
+	var loop *gameloop.Loop
 	var show *core.Signal[bool]
 	built := false
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		loop = &game.Loop{}
+		loop = &gameloop.Loop{}
 		loop.Run(cx)
 		show = core.NewSignal(cx, true)
 		return core.View{Children: []core.Node{

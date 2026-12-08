@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo/core"
@@ -20,7 +20,7 @@ import (
 
 func TestMovieStartAndStopTools(t *testing.T) {
 	movieRoot := t.TempDir()
-	loop := &game.Loop{Rate: 60}
+	loop := &gameloop.Loop{Rate: 60}
 	steps := 0
 	loop.Update = func(_ time.Duration) { steps++ }
 
@@ -87,7 +87,7 @@ func TestMovieStartAndStopTools(t *testing.T) {
 
 func TestMovieToolsSoftwareRasterizerAndValidation(t *testing.T) {
 	movieRoot := t.TempDir()
-	loop := &game.Loop{Rate: 60}
+	loop := &gameloop.Loop{Rate: 60}
 	steps := 0
 	loop.Update = func(_ time.Duration) { steps++ }
 

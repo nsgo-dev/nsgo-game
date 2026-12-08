@@ -104,7 +104,7 @@ func (s *Skeleton) Crossfade(anim string, duration time.Duration, loop bool) err
 }
 
 // Update advances the active animation (and any ongoing crossfade) by dt and
-// updates every bone's world transform. Call it from a game.Loop's fixed-step
+// updates every bone's world transform. Call it from a gameloop.Loop's fixed-step
 // Update callback for deterministic playback.
 func (s *Skeleton) Update(dt time.Duration) {
 	if s.data == nil {

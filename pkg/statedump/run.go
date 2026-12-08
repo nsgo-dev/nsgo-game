@@ -25,7 +25,7 @@ type Source struct {
 // Sim is a headless simulation that Run steps: Step advances it by one fixed step and Source says what to dump afterwards.
 type Sim struct {
 	Source
-	// Step advances the simulation by dt; like a game.Loop's Update, it must call the ActionSource's Step once, or Run returns an error.
+	// Step advances the simulation by dt; like a gameloop.Loop's Update, it must call the ActionSource's Step once, or Run returns an error.
 	Step func(dt time.Duration)
 }
 
@@ -69,7 +69,7 @@ func Capture(src Source) (*Dump, error) {
 
 // Run plays rec headless against the simulation makeSim builds and returns the state after rec.TotalSteps steps. It returns an error when the steps did not advance the ActionSource once each, because a sim that never reads the recording would otherwise dump the same state for any input.
 //
-// makeSim receives rec.Seed and a *replay.Player as its ActionSource, as with replay.Run, but Run needs no testing.TB, so a command or an agent's tool can call it. Each step passes rec.StepDuration(), the fixed dt of a game.Loop at rec.Rate.
+// makeSim receives rec.Seed and a *replay.Player as its ActionSource, as with replay.Run, but Run needs no testing.TB, so a command or an agent's tool can call it. Each step passes rec.StepDuration(), the fixed dt of a gameloop.Loop at rec.Rate.
 func Run(rec *replay.Recording, makeSim func(seed uint64, src replay.ActionSource) (Sim, error)) (*Dump, error) {
 	if err := rec.Validate(); err != nil {
 		return nil, fmt.Errorf("statedump: %w", err)

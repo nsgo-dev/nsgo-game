@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/ability"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -139,7 +139,7 @@ func TestStepsRoundUpAndMatchLoopRate(t *testing.T) {
 }
 
 func TestCooldownLastsExactlyItsStepsAtSixtyHertz(t *testing.T) {
-	// game.Loop's 60 Hz dt is 16_666_666ns, so summing dt would need 121 steps to reach 2s; counting whole steps takes exactly 120.
+	// gameloop.Loop's 60 Hz dt is 16_666_666ns, so summing dt would need 121 steps to reach 2s; counting whole steps takes exactly 120.
 	c, rec := newCaster(t, "  - id: bolt\n    action: fire\n    cooldown: 2s\n", 60)
 	k := newKeys()
 	k.step(c, "fire")
@@ -601,7 +601,7 @@ func TestDrivenByInputActionsInGameLoop(t *testing.T) {
 	c, rec := newCaster(t, "  - id: bolt\n    action: fire\n    cooldown: 60ms\n    castTime: 40ms\n", 50)
 	actions := input.NewActions()
 	step := 0
-	l := &game.Loop{Rate: 50, Update: func(time.Duration) {
+	l := &gameloop.Loop{Rate: 50, Update: func(time.Duration) {
 		step++
 		actions.Step()
 		c.Update(actions)

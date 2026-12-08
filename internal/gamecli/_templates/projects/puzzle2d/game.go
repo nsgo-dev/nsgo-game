@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
@@ -110,7 +110,7 @@ type sparkGame struct {
 	canvasScale     *core.Signal[float32]
 	canvasSampling  *core.Signal[core.ImageSampling]
 	creditsView     *core.Signal[gameui.CreditsOverlayView]
-	loop            *game.Loop
+	loop            *gameloop.Loop
 	settingsStore   *save.DefaultSettingsStore
 	settingsMenu    *gameui.SettingsMenu
 	firstLaunch     *gameui.FirstLaunchSettings
@@ -131,7 +131,7 @@ func (g *sparkGame) appCredits() gameui.Credits {
 	}
 }
 
-// Root is the game's root NSGo component: the level select, or a level on a full-screen Canvas driven by a fixed-step game.Loop with native controls above it.
+// Root is the game's root NSGo component: the level select, or a level on a full-screen Canvas driven by a fixed-step gameloop.Loop with native controls above it.
 func Root(cx *core.Scope) core.Node {
 	if _, err := mcp.Attach(cx, mcp.Config{}); err != nil {
 		panic(err)
@@ -185,7 +185,7 @@ func newSparkGame(cx *core.Scope) *sparkGame {
 	g.actions.WatchKeys(cx)
 	g.actions.WatchGamepads(cx)
 
-	g.loop = &game.Loop{
+	g.loop = &gameloop.Loop{
 		Rate:   stepRate,
 		Update: g.update,
 		FrameTime: func(dt time.Duration) {

@@ -13,8 +13,8 @@
 | 对象类型、实例 | 为场景文件注册的组件类型与预制体；数据放在 `entities.World` 中 | [编辑器与场景格式](editor.md#组件类型)、[实体](entities.md) |
 | 实例变量 | 场景对象的 `properties` 及其组件字段 | [编辑器与场景格式](editor.md) |
 | 家族（Families） | 查询所有带有共同组件的实体的系统 | [实体](entities.md) |
-| 事件表、条件与动作 | `game.Loop` 上的 Go 系统；场景的 `connections` 把对象的事件连到处理函数 | [Loop](loop.md)、[编辑器与场景格式](editor.md#连接490) |
-| Every tick | 固定 `dt` 的 `game.Loop.Update(dt)` | [Loop](loop.md) |
+| 事件表、条件与动作 | `gameloop.Loop` 上的 Go 系统；场景的 `connections` 把对象的事件连到处理函数 | [Loop](loop.md)、[编辑器与场景格式](editor.md#连接490) |
+| Every tick | 固定 `dt` 的 `gameloop.Loop.Update(dt)` | [Loop](loop.md) |
 | 全局变量 | 在根组件中创建一次、再传给需要它的场景的普通 Go 值 | [从 Godot 迁移](from-godot.md#场景) |
 | 函数、自定义动作 | Go 函数与方法 | — |
 | Keyboard、Mouse、Touch 与 Gamepad 对象 | 带命名 action 和轴的 `input.Actions` | [input](input.md) |

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo/core"
@@ -25,7 +25,7 @@ type jumpComp struct {
 	Apex float32 `json:"apex"`
 }
 
-// TestTunablesChangeAffectsLiveSimulation is the acceptance flow of #466: an agent lists tunables, starts a jump with game_console_exec, steps the running game.Loop with game_loop_step and reads the apex with game_component_get, then raises jump_speed and lowers gravity with game_tunable_set and sees the next jump reach a far higher apex.
+// TestTunablesChangeAffectsLiveSimulation is the acceptance flow of #466: an agent lists tunables, starts a jump with game_console_exec, steps the running gameloop.Loop with game_loop_step and reads the apex with game_component_get, then raises jump_speed and lowers gravity with game_tunable_set and sees the next jump reach a far higher apex.
 func TestTunablesChangeAffectsLiveSimulation(t *testing.T) {
 	gravity := 800.0
 	jumpSpeed := 300.0
@@ -58,7 +58,7 @@ func TestTunablesChangeAffectsLiveSimulation(t *testing.T) {
 		y, vy, apex = 0, jumpSpeed, 0
 		return "jump", nil
 	})
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate:   60,
 		Paused: true,
 		Update: func(dt time.Duration) {

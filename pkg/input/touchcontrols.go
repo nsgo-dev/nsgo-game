@@ -256,15 +256,15 @@ type touchEntry struct {
 
 // TouchControls is a layer of on-screen controls built from a TouchLayout: it places them in the safe area at a size that follows the screen, drives the same named actions and axes as the keyboard and game controllers through Actions, shows itself when the player touches the screen and hides when they type or use a controller, fades when idle, mirrors for left-handed play, and saves a player's edited layout.
 //
-// Call BindActions with the game's Actions, which routes the view's touches to the controls, Attach on the game's view after Actions.Attach, Resize whenever the view's size or safe area changes, Update once per game.Loop step after Actions.Step, and Draw from the game's Canvas. Controls work in the view's points, so they ignore Actions.MapPoint.
+// Call BindActions with the game's Actions, which routes the view's touches to the controls, Attach on the game's view after Actions.Attach, Resize whenever the view's size or safe area changes, Update once per gameloop.Loop step after Actions.Step, and Draw from the game's Canvas. Controls work in the view's points, so they ignore Actions.MapPoint.
 //
-// Its methods are called on the engine's goroutine, as core.View's callbacks and game.Loop.Update are.
+// Its methods are called on the engine's goroutine, as core.View's callbacks and gameloop.Loop.Update are.
 type TouchControls struct {
 	// Style is how the controls draw; its zero value draws DefaultVirtualStyle.
 	Style VirtualStyle
 	// Haptics, when set, plays a selection tick each time a finger presses a control.
 	Haptics *Haptics
-	// OnWake, when set (for example to loop.MarkDirty on an OnDemand game.Loop), is called when touch controls receive input or change visibility or layout so an idle loop wakes to step and redraw. When OnWake is nil and t is bound to an Actions with Wake set, t wakes through Actions.
+	// OnWake, when set (for example to loop.MarkDirty on an OnDemand gameloop.Loop), is called when touch controls receive input or change visibility or layout so an idle loop wakes to step and redraw. When OnWake is nil and t is bound to an Actions with Wake set, t wakes through Actions.
 	OnWake func()
 
 	layout   TouchLayout
@@ -587,7 +587,7 @@ func (t *TouchControls) Alpha() float32 {
 	return t.alpha
 }
 
-// Update advances the idle fade by dt and hides the controls when a key or a game controller the bound Actions reads starts being used. Call it once per game.Loop step, after Actions.Step.
+// Update advances the idle fade by dt and hides the controls when a key or a game controller the bound Actions reads starts being used. Call it once per gameloop.Loop step, after Actions.Step.
 func (t *TouchControls) Update(dt time.Duration) {
 	if a := t.actions; a != nil {
 		keys := len(a.keysDown) > 0 || len(a.watchedKeys) > 0 || len(a.watchedCodes) > 0

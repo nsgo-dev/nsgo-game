@@ -1,9 +1,9 @@
 # Loop
 
-`game.Loop` 在 NSGo 作用域的显示帧上驱动固定步长更新与插值绘制，并在应用进入后台时自动暂停。
+`gameloop.Loop` 在 NSGo 作用域的显示帧上驱动固定步长更新与插值绘制，并在应用进入后台时自动暂停。
 
 ```go
-import "github.com/nsgo-dev/game"
+import "github.com/nsgo-dev/game/pkg/gameloop"
 ```
 
 ## 固定步长如何工作
@@ -64,7 +64,7 @@ func Ball(cx *core.Scope) core.Node {
 	var x, last float32
 	alpha := core.NewSignal(cx, 0.0)
 
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			last = x
@@ -100,7 +100,7 @@ func Ball(cx *core.Scope) core.Node {
 如果物理计算较重，可以显式设一个更小的上限（例如 `MaxSteps: 3`）：
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:     60,
 	MaxSteps: 3,
 	Update:   stepWorld,
@@ -115,7 +115,7 @@ loop := &game.Loop{
 设置 `FrameTime` 可以在本帧的更新之前读取每帧的帧长，即它累加的时间，不累加时间的帧传入 0；[quality](quality.md) 的 `Selector` 这类帧时间统计就读取它。从后台回来的第一帧从窗口重新显示时开始计时，不包含离开的时间；`FrameTime` 中也可以调用 `Run` 返回的 `stop`，这会在任何更新之前结束本帧。设置了 `Paused` 时它同样会被调用，只想统计实际模拟的帧的调用方需要自己跳过这些帧。
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	FrameTime: func(dt time.Duration) { selector.Observe(dt) },
 	Update:    stepWorld,
 	Draw:      renderWorld,
@@ -128,7 +128,7 @@ loop := &game.Loop{
 
 ```go
 mixer.SetPauseExempt("ui", true)
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:    60,
 	OnPause: mixer.SetPaused,
 	Update:  stepWorld,
@@ -152,7 +152,7 @@ loop.Run(cx)
 - **示例**：参见 [`examples/hitstop`](https://github.com/nsgo-dev/game/tree/main/examples/hitstop)，展示顿帧、相机震动、慢动作与覆盖在实时场景上的暂停界面的完整组合。
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:    60,
 	OnPause: timers.SetPaused,
 	Update: func(dt time.Duration) {
@@ -210,7 +210,7 @@ loop.SetTimeScale(0.25) // 子弹时间慢动作；Update 仍接收固定 dt == 
 - **接入输入**：将 [`input.Actions`](input.md#唤醒空闲的-ondemand-循环) 的 `actions.Wake` 设为 `loop.MarkDirty`（未绑定 `Actions` 时则设置 `TouchControls.OnWake` 或 `GestureRecognizer.Wake`），并在 `Update` 之外修改状态的视图回调（如按钮 `OnPress`）中调用 `loop.MarkDirty()`。
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:     60,
 	OnDemand: true,
 	Idle: func() bool {
@@ -248,7 +248,7 @@ loop.Run(cx)
 
 ```go
 var stop func()
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Update: func(dt time.Duration) {
 		if gameOver {
 			stop()
@@ -272,7 +272,7 @@ stop = loop.Run(cx)
 - **过场动画**：[`cutscene.Player`](cutscene.md) 在播放期间持有自己的显示常亮锁，因此播放过场时暂停底层游戏循环不会导致熄屏。
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate:        60,
 	PausedAwake: 30 * time.Second, // 可选：暂停菜单下的亮屏宽限期
 	Update:      stepWorld,
@@ -286,7 +286,7 @@ loop.Run(cx)
 设置 `Immersive` 后，游戏进行时会隐藏手机的系统栏，进入菜单时再恢复。循环调用 NSGo 的 `mobile.Immersive`：Android 隐藏状态栏和导航栏，从屏幕边缘滑动时会短暂显示；iOS 隐藏状态栏并让主屏幕指示条自动淡出；HarmonyOS 隐藏状态栏、导航栏和导航条。桌面端和 Web 目标会忽略此设置。
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Immersive: true,
 	Update:    stepWorld,
 	Draw:      renderWorld,
@@ -314,7 +314,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -323,7 +323,7 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func TestLoopSimulation(t *testing.T) {
 	updates := 0
-	l := &game.Loop{
+	l := &gameloop.Loop{
 		Rate:     60,
 		MaxSteps: 4,
 		Update: func(dt time.Duration) {

@@ -51,7 +51,7 @@ stop := client.PauseOnOverlay(loop)
 defer stop()
 ```
 
-`PauseOnOverlay` 在 Steam Overlay 打开时暂停 `game.Loop`，关闭时恢复。Overlay 打开前已经设置的暂停（例如打开的暂停菜单）保持不变；`stop` 注销处理函数，并且只在暂停是它设置的情况下恢复循环。
+`PauseOnOverlay` 在 Steam Overlay 打开时暂停 `gameloop.Loop`，关闭时恢复。Overlay 打开前已经设置的暂停（例如打开的暂停菜单）保持不变；`stop` 注销处理函数，并且只在暂停是它设置的情况下恢复循环。
 
 ## 身份、Overlay 与身份票据
 

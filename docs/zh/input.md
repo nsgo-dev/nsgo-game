@@ -2,7 +2,7 @@
 
 `Actions` 可通过 `OnControllerLost` 与 `OnControllerRestored` 报告手柄生命周期变化。回调接收稳定的手柄 ID，并在下一次手柄快照应用时运行。这些回调报告 `Actions` 读到的每只手柄的原始连接变化。
 
-`game/input` 将触摸区域、鼠标按键、指针锁定下的鼠标相对移动、键盘按键与游戏手柄映射为命名动作（action）和轴（axis），在每个 `game.Loop` 固定步长采样一次，并支持通过 `core.Storage` 跨启动持久化。
+`game/input` 将触摸区域、鼠标按键、指针锁定下的鼠标相对移动、键盘按键与游戏手柄映射为命名动作（action）和轴（axis），在每个 `gameloop.Loop` 固定步长采样一次，并支持通过 `core.Storage` 跨启动持久化。
 
 `GestureRecognizer` 从触摸中识别轻点、双击、长按、四方向滑动、双指捏合与双指平移，并可触发绑定到这些手势的动作（见[触摸手势](#触摸手势)）；`tilemap.Camera.ApplyPinchPan` 可用识别器的双指状态驱动相机。
 
@@ -10,7 +10,7 @@
 import "github.com/nsgo-dev/game/pkg/input"
 ```
 
-与 `core.View` 回调和 `game.Loop.Update` 一样，`Actions` 的所有方法都运行在引擎 goroutine 上。
+与 `core.View` 回调和 `gameloop.Loop.Update` 一样，`Actions` 的所有方法都运行在引擎 goroutine 上。
 
 ## 定义动作与轴
 
@@ -384,17 +384,17 @@ players.SetDisconnectPolicy(input.DisconnectPolicy{
 })
 ```
 
-- **立即释放输入并自动暂停**：当某位玩家此前已连接的手柄从快照中消失时，`Players` 会在该步立即释放其按住的按键与摇杆轴、记住丢失的手柄 ID、触发 `OnDisconnect`（`DisconnectEvent`），并在开启 `PauseOnDisconnect`（且未启用回退模式）时调用 `OnPause(true)`。只要 `WatchGamepads` 持有存活的作用域且仍有玩家等待重连，即使 `game.Loop` 已暂停，`Players` 也会在显示帧上自动轮询手柄，以便手柄重连或其他手柄按键时自动恢复循环；若在 `game.Loop` 之外自行驱动轮询，可直接调用 `PollGamepads()`。
+- **立即释放输入并自动暂停**：当某位玩家此前已连接的手柄从快照中消失时，`Players` 会在该步立即释放其按住的按键与摇杆轴、记住丢失的手柄 ID、触发 `OnDisconnect`（`DisconnectEvent`），并在开启 `PauseOnDisconnect`（且未启用回退模式）时调用 `OnPause(true)`。只要 `WatchGamepads` 持有存活的作用域且仍有玩家等待重连，即使 `gameloop.Loop` 已暂停，`Players` 也会在显示帧上自动轮询手柄，以便手柄重连或其他手柄按键时自动恢复循环；若在 `gameloop.Loop` 之外自行驱动轮询，可直接调用 `PollGamepads()`。
 - **原手柄重连与按键接管**：原手柄重新连接后会自动恢复该玩家的槽位并触发 `OnReconnect`（`Reassigned: false`）。启用 `AllowReassignOnPress` 时，任意未分配的已连接手柄新按下任一按键即可接管编号最小的断开玩家槽位，并触发 `OnReconnect`（`Reassigned: true`）。待所有需要暂停的断开玩家均已恢复（或手动重新分配/解除分配）后，`Players` 调用 `OnPause(false)` 恢复游戏。
 - **单人键盘/触摸回退**：设置 `FallbackToKeyboardTouch: true` 后，手柄断开不会暂停游戏（`DisconnectEvent.FallbackActive == true`、`ShouldPause == false`）。`Players` 会临时为该玩家开启键盘与指针/触摸路由（并保留原有的键盘或指针分配），待原手柄重连或新手柄接管后平滑切回手柄并清理临时回退状态。
 - **状态查询**：可通过 `p.GamepadDisconnected()`、`p.FallbackActive()`、`players.DisconnectedPlayers()` 与 `players.PausedByDisconnect()` 驱动提示文案或暂停遮罩。
 
 ## 在固定步长中采样
 
-在每次 `game.Loop.Update` 开头调用一次 `actions.Step()`，随后使用 `Pressed`、`JustPressed`、`JustReleased` 和 `Axis` 读取当前步长的输入快照：
+在每次 `gameloop.Loop.Update` 开头调用一次 `actions.Step()`，随后使用 `Pressed`、`JustPressed`、`JustReleased` 和 `Axis` 读取当前步长的输入快照：
 
 ```go
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		actions.Step()
@@ -430,7 +430,7 @@ g.BindGesture("zoom_out", input.GesturePinchIn)
 g.BindGesture("pan", input.GesturePan)
 g.Attach(&view)
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		g.Update(dt) // 在 Actions.Step 之前，手势绑定的动作才能在当前步按下
@@ -491,7 +491,7 @@ loop.OnPause = actions.SetPaused
 
 ### 唤醒空闲的 `OnDemand` 循环
 
-使用带空闲检测的 [`game.Loop`](loop.md#按需绘制与空闲休眠ondemandidlemarkdirty)（设置 `OnDemand: true` 与 `Idle`）驱动菜单密集型、回合制或叙事类游戏时，将 `actions.Wake` 设为 `loop.MarkDirty`，即可在触摸、鼠标按键、键盘按键、已连接手柄状态变化及程序注入触发到来时唤醒循环执行一次 `Step` 并重绘，同时忽略空闲时的鼠标悬停和死区内的摇杆抖动。`TouchControls` 与 `GestureRecognizer` 在绑定了 `Actions` 时会自动通过其唤醒，单独使用时则可设置 `TouchControls.OnWake` 或 `GestureRecognizer.Wake`。
+使用带空闲检测的 [`gameloop.Loop`](loop.md#按需绘制与空闲休眠ondemandidlemarkdirty)（设置 `OnDemand: true` 与 `Idle`）驱动菜单密集型、回合制或叙事类游戏时，将 `actions.Wake` 设为 `loop.MarkDirty`，即可在触摸、鼠标按键、键盘按键、已连接手柄状态变化及程序注入触发到来时唤醒循环执行一次 `Step` 并重绘，同时忽略空闲时的鼠标悬停和死区内的摇杆抖动。`TouchControls` 与 `GestureRecognizer` 在绑定了 `Actions` 时会自动通过其唤醒，单独使用时则可设置 `TouchControls.OnWake` 或 `GestureRecognizer.Wake`。
 
 ## 通过指针锁定实现鼠标视角
 

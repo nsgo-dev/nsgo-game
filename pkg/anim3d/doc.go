@@ -7,5 +7,5 @@
 //
 // All transforms, vectors, and quaternions follow package math3d's right-handed
 // Y-up conventions (+X right, +Y up, -Z forward). Time advances in fixed
-// time.Duration steps matching game.Loop.Update.
+// time.Duration steps matching gameloop.Loop.Update.
 package anim3d

@@ -8,7 +8,7 @@ It shows:
 - The road found with `pathfind.AStar` over the scene's road tiles, the map drawn by `tilemap` from `tilesets/ground.png`, and tower occupancy and buildability checked through `placement.Grid`, `placement.Ghost` and `placement/tileterrain`.
 - Tower and enemy stats on `stats.Sheet`s: upgrades are permanent stat effects, and a frost tower's slow is a timed modifier on the enemy's speed.
 - Towers firing `bullets` patterns that lead their target, with splash damage and slows read from the tower's stats.
-- A fixed-step `game.Loop`, a `screen.Viewport` that fits the map to any window, and a native HUD of NSGo text and buttons.
+- A fixed-step `gameloop.Loop`, a `screen.Viewport` that fits the map to any window, and a native HUD of NSGo text and buttons.
 - Keyboard, gamepad and touch controls from `game.yaml`'s input map, and headless `nsgotest` playthroughs that win and lose the game with each of them.
 
 Edit the name and identifier in `game.yaml` before shipping it, then write them into `nsgo.yaml` and check the project:

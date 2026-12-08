@@ -22,7 +22,7 @@ NSGo 原生编辑器直接读写 `sceneformat.SceneDoc` 文件，聚焦于可视
 2. **瓦片绘制**：直接绘制内联瓦片网格，以及分层网格的各个瓦片图层（含翻转的瓦片），或预览引用的 Tiled `.tmj` 与 LDtk `.ldtk` 地图。
 3. **带类型的属性与组件编辑**：查看并编辑 `components` 与 `properties`，并按场景规范实时校验。
 4. **撤销 / 重做**：基于命令栈的场景文档编辑历史。
-5. **编辑器内运行（Play-in-Editor）**：不离开工具，直接在编辑器的 `Canvas` 中运行真实的 `game.Loop` 与 `BuiltScene`。
+5. **编辑器内运行（Play-in-Editor）**：不离开工具，直接在编辑器的 `Canvas` 中运行真实的 `gameloop.Loop` 与 `BuiltScene`。
 6. **资源浏览**：浏览项目中的图集、帧、动画与瓦片地图，并拖放到图层中。
 
 不在初期编辑器范围内：自定义脚本语言、专用着色器/材质连线图，以及私有二进制工程格式。
@@ -484,7 +484,7 @@ scenes/room.scene.yaml:11:13: sceneformat: object "hero" component "body" field 
 | --- | --- |
 | `timer` | `seconds`（`1`，`>= 0`）、`oneShot`（`false`）、`autostart`（`false`）；声明事件 `timeout` 和处理函数 `start`、`stop` |
 
-- **随游戏时钟运行**：`Signals.Update(dt)` 每个更新步推进已连接场景的所有计时器一次——在 `game.Loop` 的 `Update` 中、`Flush` 之前调用——并把每个 `timeout` 按文档顺序入队，留给这次 `Flush` 分发，于是场景不用写任何 Go 代码就能把计时器接到任意处理函数上，计时器顺序也是确定的。单次计时器触发一次后停止；重复计时器把超出部分带进下一个周期，不会漂移；`seconds: 0` 每个更新步触发一次。实体被销毁（`SpawnConnected`）的对象的计时器会停止。
+- **随游戏时钟运行**：`Signals.Update(dt)` 每个更新步推进已连接场景的所有计时器一次——在 `gameloop.Loop` 的 `Update` 中、`Flush` 之前调用——并把每个 `timeout` 按文档顺序入队，留给这次 `Flush` 分发，于是场景不用写任何 Go 代码就能把计时器接到任意处理函数上，计时器顺序也是确定的。单次计时器触发一次后停止；重复计时器把超出部分带进下一个周期，不会漂移；`seconds: 0` 每个更新步触发一次。实体被销毁（`SpawnConnected`）的对象的计时器会停止。
 - **`start` 和 `stop` 处理函数**：把任意事件连接到计时器的 `start` 会从完整 `seconds` 重新启动它，连接到 `stop` 则在不重置的情况下停住它，于是文件里就能让一个按钮启动一扇门的计时器。
 
 ### 内置 2D 运动行为组件（#1751）
@@ -638,7 +638,7 @@ scenes/hall.scene.yaml:16:14: sceneformat: connection 0 ("button" pressed -> "do
 
 #### 排队的事件
 
-`Emit` 在返回前就运行处理函数，所以发出事件的处理函数会在自身内部运行下一批处理函数。要让一步之内的顺序简单明了，改用 `Signals.Enqueue(from, event, payload)` 发出事件，并在每一步调用一次 `Signals.Flush()`，例如在 `game.Loop` 的 `Update` 末尾：
+`Emit` 在返回前就运行处理函数，所以发出事件的处理函数会在自身内部运行下一批处理函数。要让一步之内的顺序简单明了，改用 `Signals.Enqueue(from, event, payload)` 发出事件，并在每一步调用一次 `Signals.Flush()`，例如在 `gameloop.Loop` 的 `Update` 末尾：
 
 ```go
 loop.Update = func(dt time.Duration) {
@@ -1039,7 +1039,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 - **打关键帧**：选择一个属性（对象字段，如 `x`、`alpha` 或 `sprite.frame`，或已注册的组件字段，如 `body.speed`），按 Key 在播放头处以该属性在场景中的当前值打关键帧；`KeyProperty(target, property, at)` 作用相同。选择 `sprite.frame` 时会出现帧选择器，列出目标对象图集中的帧（`ClipTargetFrames`），可直接为任意帧打关键帧（`KeySpriteFrame(target, frame, at)`）。选中的是其他对象时，关键帧会进入以该对象为目标的轨道。显式指定片段所属对象的轨道与目标为空的轨道视为同一条轨道，两条轨道驱动同一对象同一属性的片段会被拒绝。布尔关键帧保持其值直到下一个关键帧，`sprite.frame` 始终离散步进且不做插值。
 - **编辑关键帧**：每条轨道是一行显示其关键帧的通道；`sprite.frame` 轨道以跨越各自持续时间的帧缩略图格显示每个关键帧（`ClipFrameEntry`）。按下关键帧即选中它并把播放头移到该处，然后可以编辑数值轨道的时间、值和插值方式（`linear`、`smooth` 或 `step`），或编辑 `sprite.frame` 轨道的图集帧（`SetKeyFrame`）和帧时长（`-10ms` / `+10ms`，`FrameDuration`、`SetFrameDuration`），或删除它；在 Go 中对应 `SetKeyValue`、`MoveKey`、`SetKeyInterp`、`DeleteKey` 和 `RemoveClipTrack`。值会按属性检查：布尔为 0 或 1，整数为整数值，并且在字段范围内；`sprite.frame` 帧名必须存在于目标对象的图集中。
 - **片段设置与事件**：面板可编辑片段的名称、长度和循环（`SetClipName`、`SetClipLength`、`SetClipLoop`），并在播放头处添加具名事件（`AddClipEvent`、`DeleteClipEvent`）。
-- **拖动与预览**：拖动条移动播放头（`SeekClip`；在循环片段的末尾显示最后的关键帧），Play 在 `game.Loop` 上播放片段（`PlayClip`、`PauseClip`，或用 `StepClip` 手动步进）。此时视口（2D 与 3D 均如此）显示按片段摆好姿态的场景副本，使用的 `animclip.Player` 和 `BindScene` 与游戏相同，因此正在编辑的场景不会被写入动画值，片段在游戏中的播放效果也与预览一致。场景无法播放的片段（例如轨道目标对象已被删除）仍保持打开，`ClipError` 会说明原因。异步片段加载流程可通过 `ClipLoading` / `SetClipLoading` 切换面板加载状态卡片。
+- **拖动与预览**：拖动条移动播放头（`SeekClip`；在循环片段的末尾显示最后的关键帧），Play 在 `gameloop.Loop` 上播放片段（`PlayClip`、`PauseClip`，或用 `StepClip` 手动步进）。此时视口（2D 与 3D 均如此）显示按片段摆好姿态的场景副本，使用的 `animclip.Player` 和 `BindScene` 与游戏相同，因此正在编辑的场景不会被写入动画值，片段在游戏中的播放效果也与预览一致。场景无法播放的片段（例如轨道目标对象已被删除）仍保持打开，`ClipError` 会说明原因。异步片段加载流程可通过 `ClipLoading` / `SetClipLoading` 切换面板加载状态卡片。
 - **撤销**：每一次片段编辑，包括打开和关闭，都与场景编辑共用同一个撤销/重做历史。
 
 `SaveClipYAML` 和 `SaveClipFile` 输出确定性的 YAML，因此打开后再次保存的片段不会改变。
@@ -1049,7 +1049,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 打开 `*.states.yaml` 文件（通过文件浏览器、命令面板或 `OpenStatesFile` / `OpenStatesYAML` / `OpenStatesProjectFile`）会在视口下方打开**状态机**图面板：
 
 - **状态图与当前状态**：每个状态以节点卡片展示名称、片段元信息（帧数、帧时长、循环/单次）与精灵缩略图，配有带标签的有向过渡箭头以及 `Any state` 通配徽章。预览期间当前状态节点实时高亮，预览卡片显示当前播放帧。
-- **按键驱动（Drive with keys）**：开启 **Drive with keys** 后，预览通过与游戏相同的 `animclip.InputDriver` 和 `animclip.StateMachine` 绑定到项目的输入动作（如 `move_left`、`move_right`、`jump`、`attack`、`hurt`），在 `game.Loop` 的固定步长上推进，使交互预览与运行时播放逐帧一致。
+- **按键驱动（Drive with keys）**：开启 **Drive with keys** 后，预览通过与游戏相同的 `animclip.InputDriver` 和 `animclip.StateMachine` 绑定到项目的输入动作（如 `move_left`、`move_right`、`jump`、`attack`、`hurt`），在 `gameloop.Loop` 的固定步长上推进，使交互预览与运行时播放逐帧一致。
 - **出边列表（`LEAVING <STATE>`）**：选中任意状态即可查看其所有出边过渡（含 `Any state` 中断）及条件表达式；所有图编辑操作（`AddStatesState`、`RemoveStatesState`、`AddStatesTransition`、`RemoveStatesTransition`、`SetStatesEntry`、`SetStatesNodePos`、`SetStatesDoc`）均进入编辑器的撤销/重做历史，并以确定性规范 YAML 写回（`SaveStatesYAML` / `SaveStatesFile`）。
 
 ## 模组、插件与包（#1268）
@@ -1340,7 +1340,7 @@ registerContextAction("object", "home", "Move home", (ref) => moveObject(ref.obj
 在构建与发布界面完成 Web 或 Android 构建后，开发者可以直接在本机浏览器、同一 Wi-Fi 下的手机或 USB 连接的 Android 设备上试玩：
 
 - **仅限局域网的 HTTP 服务与纯 Go 二维码**：非演练 Web 构建完成后会自动启动仅限局域网的 HTTP 服务（`StartWebBuildServer` / `StopWebBuildServer` / `WebBuildServerState`），严格绑定在 RFC 1918 私有局域网 IPv4 地址（离线时回退到 `127.0.0.1`，可通过 `Editor.LANAddressResolver` 与 `Editor.WebBuildServePort` 自定义）。公网绑定地址会被拒绝（`ErrNonLANAddress`），非局域网客户端请求返回 `403 Forbidden`，越界符号链接会被拦截；点击 **Stop serving**、关闭编辑器（`Close()`）、切换项目或卸载 `EditorView` 时会立即关闭监听并释放端口。Web 结果卡片使用纯 Go 确定性 ISO/IEC 18004 二维码编码器（`pkg/editor/internal/qrcode`、`EncodeBuildQR`）与 Spec 令牌在高对比度浅色静区卡片上渲染可扫描二维码，并提供局域网地址、**Copy URL**（`CopyWebBuildURL`）以及 **Stop serving** / **Start serving** 按钮。
-- **局域网 Play 模式 MCP 桥接**：托管的 Web 构建保持 `index.html` 与资源文件字节完全不变，同时在响应头暴露 `X-NSGo-MCP-Bridge: /__nsgo_mcp/info` 与 `X-NSGo-Play-Mode: debug`。在 `js/wasm` Web 构建中，挂载 `game/mcp`（`mcp.Attach`）或运行 `game.Loop.Run` 会注册由运行中游戏 MCP 工具（`game_state_dump`、`game_scenes_list`、`game_entities_list`、`game_entity_inspect`、`game_loop_*`、`game_input_*`、`game_console_*`、`game_screenshot` 等）驱动的 `window.__nsgoMCP.callTool`（及 `listTools`），并对当前页面发起一次 `HEAD` 探测：检测到 `X-NSGo-Play-Mode: debug` 后自动拉取 `/__nsgo_mcp/info` 并加载 `/__nsgo_mcp/bridge.js`，向 `POST /__nsgo_mcp/session` 握手注册，通过 `/__nsgo_mcp/poll` 与 `/__nsgo_mcp/reply` 长轮询收发调用（并在 `pagehide` 时主动断开）。在编辑器 MCP 服务器（`pkg/editor/editormcp`）侧，代理可通过 `phone_sessions_list` 列出已连接的手机会话，并通过 `phone_call_tool` 经由 `Editor.CallWebBridgeTool` 向手机转发工具调用（遵循 `permissions.yaml` 中 `playtests: phone/<tool>` 运行规则与隐私策略，并将 `game_screenshot` 的 PNG 直接解码为 MCP 图像返回），底层对应 `Editor.WebBridgeSessions`、`Editor.CallWebBridgeTool` 与 `Editor.WebBridgeHandler`。
+- **局域网 Play 模式 MCP 桥接**：托管的 Web 构建保持 `index.html` 与资源文件字节完全不变，同时在响应头暴露 `X-NSGo-MCP-Bridge: /__nsgo_mcp/info` 与 `X-NSGo-Play-Mode: debug`。在 `js/wasm` Web 构建中，挂载 `game/mcp`（`mcp.Attach`）或运行 `gameloop.Loop.Run` 会注册由运行中游戏 MCP 工具（`game_state_dump`、`game_scenes_list`、`game_entities_list`、`game_entity_inspect`、`game_loop_*`、`game_input_*`、`game_console_*`、`game_screenshot` 等）驱动的 `window.__nsgoMCP.callTool`（及 `listTools`），并对当前页面发起一次 `HEAD` 探测：检测到 `X-NSGo-Play-Mode: debug` 后自动拉取 `/__nsgo_mcp/info` 并加载 `/__nsgo_mcp/bridge.js`，向 `POST /__nsgo_mcp/session` 握手注册，通过 `/__nsgo_mcp/poll` 与 `/__nsgo_mcp/reply` 长轮询收发调用（并在 `pagehide` 时主动断开）。在编辑器 MCP 服务器（`pkg/editor/editormcp`）侧，代理可通过 `phone_sessions_list` 列出已连接的手机会话，并通过 `phone_call_tool` 经由 `Editor.CallWebBridgeTool` 向手机转发工具调用（遵循 `permissions.yaml` 中 `playtests: phone/<tool>` 运行规则与隐私策略，并将 `game_screenshot` 的 PNG 直接解码为 MCP 图像返回），底层对应 `Editor.WebBridgeSessions`、`Editor.CallWebBridgeTool` 与 `Editor.WebBridgeHandler`。
 - **RUN ON DEVICE 设备目标**：在构建结果右侧展示实时设备列表与状态（`BuildDeviceState`）：
   - **本机浏览器**（`LaunchBuildOnDevice("browser")`，可注入 `Editor.OpenBrowserURL`）：在本地浏览器打开局域网测试链接（`ready` -> `running`）。
   - **局域网二维码手机**（`LaunchBuildOnDevice("phone-wifi")`）：实时展示 `serving`、`connected`（接入 MCP 桥接后显示已连接的手机名称）与 `stopped` 状态。

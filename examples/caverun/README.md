@@ -10,7 +10,7 @@ It uses the packages a 2D game is made of:
 
 | Package | Where |
 | --- | --- |
-| `game.Loop` | the fixed 60 Hz step and the interpolated draw (`game.go`) |
+| `gameloop.Loop` | the fixed 60 Hz step and the interpolated draw (`game.go`) |
 | `input` | one set of actions for the keyboard, game controllers and touch (`bindControls` in `game.go`), and the on-screen d-pad and jump button `TouchControls` builds from `controls.touch.yaml` |
 | `sprite` | the Aseprite atlas, animations and one `Batch` for every sprite (`level.go`, `swarm.go`) |
 | `tilemap` | the Tiled map `assets/level1.tmj`, its hidden polyline collision layer, and its following, shaking camera |
@@ -45,7 +45,7 @@ On phones the system bars hide while a run is active and come back for the pause
 
 ## Start a game with the package
 
-A game is an NSGo component. It binds its actions once, runs a `game.Loop` on its scope, steps the actions at the start of each fixed update, and redraws a `Canvas` from the loop's `Draw`. This is Cave Run's skeleton, cut down to one sprite:
+A game is an NSGo component. It binds its actions once, runs a `gameloop.Loop` on its scope, steps the actions at the start of each fixed update, and redraws a `Canvas` from the loop's `Draw`. This is Cave Run's skeleton, cut down to one sprite:
 
 ```go
 package main
@@ -54,7 +54,7 @@ import (
 	_ "embed"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo"
@@ -86,7 +86,7 @@ func Game(cx *core.Scope) core.Node {
 	alpha := 0.0
 	// A signal skips a Set of an equal value, so a counter that changes every frame, not alpha, redraws the Canvas.
 	frame := core.NewSignal(cx, 0)
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(dt time.Duration) {
 			actions.Step()

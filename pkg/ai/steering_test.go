@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/ai"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -211,13 +211,13 @@ func TestSteeringCombineAndLoopDeterminism(t *testing.T) {
 		t.Fatalf("Combine magnitude = %v, want 10", ptLen(combined))
 	}
 
-	// Run two independent game.Loop sessions via nsgotest and confirm bit-exact determinism.
+	// Run two independent gameloop.Loop sessions via nsgotest and confirm bit-exact determinism.
 	runLoop := func() ai.Agent {
 		rng := rand.New(rand.NewPCG(7, 13))
 		agent := ai.Agent{Pos: pt(0, 0), MaxSpeed: 80, MaxForce: 200, Radius: 8}
 		var wst ai.WanderState
 		neighbor := ai.Agent{Pos: pt(25, 10), Radius: 8}
-		loop := &game.Loop{
+		loop := &gameloop.Loop{
 			Rate: 60,
 			Update: func(dt time.Duration) {
 				f := ai.Combine(agent.MaxForce,
@@ -239,7 +239,7 @@ func TestSteeringCombineAndLoopDeterminism(t *testing.T) {
 	a1 := runLoop()
 	a2 := runLoop()
 	if a1 != a2 {
-		t.Fatalf("steering across game.Loop steps is not deterministic: %+v != %+v", a1, a2)
+		t.Fatalf("steering across gameloop.Loop steps is not deterministic: %+v != %+v", a1, a2)
 	}
 	if a1.Pos.X <= 50 {
 		t.Fatalf("agent did not progress during loop run: pos = %v", a1.Pos)

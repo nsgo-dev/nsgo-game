@@ -5,8 +5,8 @@ package gamedebug
 import (
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/framedata"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/sound"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -48,7 +48,7 @@ func (*Overlay) NoteFrameCause(string) {}
 func (*Overlay) NoteFrameGPU(time.Duration) {}
 
 // WrapLoop is a no-op in release builds.
-func (*Overlay) WrapLoop(*game.Loop) {}
+func (*Overlay) WrapLoop(*gameloop.Loop) {}
 
 // Paused always reports false in release builds, where no loop is wrapped.
 func (*Overlay) Paused() bool { return false }

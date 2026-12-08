@@ -334,7 +334,7 @@ func TestLoadRefusesASlotThatNoLongerMatches(t *testing.T) {
 	if n.phase.Get() != phaseTitle || n.run.p != nil || app.Find("status").Text != "Slot 2 could not be loaded" {
 		t.Fatalf("phase %v, status %q after loading a slot that does not match", n.phase.Get(), n.status.Get())
 	}
-	// Advance in chunks under game.Loop's MaxSteps per-frame cap (100ms at 60 Hz) so a single display frame on a live target does not drop the rest of statusDuration.
+	// Advance in chunks under gameloop.Loop's MaxSteps per-frame cap (100ms at 60 Hz) so a single display frame on a live target does not drop the rest of statusDuration.
 	for i := 0; i < 40 && app.Exists("status"); i++ {
 		app.Advance(5 * frame)
 	}

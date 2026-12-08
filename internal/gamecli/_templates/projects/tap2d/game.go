@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/a11y"
 	"github.com/nsgo-dev/game/pkg/assets"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -55,7 +55,7 @@ type tapGame struct {
 	store             *save.Store
 	quality           *quality.Selector
 	ads               *liveops.Ads
-	loop              *game.Loop
+	loop              *gameloop.Loop
 	adShowing         bool
 	touching          bool
 	suppressNextPress bool
@@ -155,7 +155,7 @@ func newTapRoot(cx *core.Scope, opts tapOptions) core.Node {
 	}
 	g.loadBest()
 	Project.BindInput(g.actions)
-	g.loop = &game.Loop{Rate: 60, Update: g.update, FrameTime: func(dt time.Duration) { g.quality.Observe(dt) }, Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) }}
+	g.loop = &gameloop.Loop{Rate: 60, Update: g.update, FrameTime: func(dt time.Duration) { g.quality.Observe(dt) }, Draw: func(float64) { g.frame.Update(func(n uint64) uint64 { return n + 1 }) }}
 	g.initSettings(cx)
 	if opts.onReady != nil {
 		opts.onReady(g)

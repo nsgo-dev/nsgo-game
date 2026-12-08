@@ -61,7 +61,7 @@ go run github.com/nsgo-dev/game/cmd/game project check
 - `enemy.go`: an enemy's body, its behavior tree and its path following.
 - `controls.go`: the actions and how a step's input becomes `controls`.
 - `render.go`: the `render3d` renderer.
-- `game.go`: the root component, the 60 Hz `game.Loop`, the HUD, the overlay and the end panel.
+- `game.go`: the root component, the 60 Hz `gameloop.Loop`, the HUD, the overlay and the end panel.
 - `project.go`, `main.go`: the embedded project and arena files and the entry point.
 - `*_test.go`: the arena file's round trip and validation, the match's rules, the bot that plays the playthroughs, the playthroughs on each device and a rendered frame.
 

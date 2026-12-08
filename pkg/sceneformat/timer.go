@@ -157,7 +157,7 @@ func (s *Signals) stopTimer(id string) {
 	}
 }
 
-// Update advances the scene's built-in timer components (RegisterTimerComponent) by dt of game time and enqueues the timeout event of each that reaches zero, in document order, for the next Flush to dispatch: a one-shot timer fires once and stops, a repeating one carries the overshoot into the next period so it does not drift, and one with seconds 0 fires once per Update. The timer of an object whose entity has been destroyed (SpawnConnected) stops. Call it once per update step, before Flush, such as in game.Loop's Update; the queued timeouts run at that Flush, so timer events stay in step with the events the step raised.
+// Update advances the scene's built-in timer components (RegisterTimerComponent) by dt of game time and enqueues the timeout event of each that reaches zero, in document order, for the next Flush to dispatch: a one-shot timer fires once and stops, a repeating one carries the overshoot into the next period so it does not drift, and one with seconds 0 fires once per Update. The timer of an object whose entity has been destroyed (SpawnConnected) stops. Call it once per update step, before Flush, such as in gameloop.Loop's Update; the queued timeouts run at that Flush, so timer events stay in step with the events the step raised.
 //
 // Update returns an error, and advances nothing, when a handler or listener calls it: timers then advance only from the game's update, never inside an event's handlers.
 func (s *Signals) Update(dt time.Duration) error {

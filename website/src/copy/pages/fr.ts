@@ -56,7 +56,7 @@ export const frPages: PagesCopy = {
       }
     ],
     "codeTitle": "Un composant, un jeu.",
-    "codeLead": "Un jeu est un composant NSGo : il lie ses actions une fois, lance un game.Loop sur sa portée, fait avancer les actions à chaque pas fixe et redessine un Canvas dans Draw. Voici le squelette de Cave Run, réduit à un sprite.",
+    "codeLead": "Un jeu est un composant NSGo : il lie ses actions une fois, lance un gameloop.Loop sur sa portée, fait avancer les actions à chaque pas fixe et redessine un Canvas dans Draw. Voici le squelette de Cave Run, réduit à un sprite.",
     "codePoints": [
       "Mises à jour à pas fixe, images interpolées",
       "Clavier et manette liés à la même action",

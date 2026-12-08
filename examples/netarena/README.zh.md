@@ -9,7 +9,7 @@ NetArena 是一个端到端联机示例，完整串联了 [`gameserver.Host`](..
 - **`arena/`** — 纯 Go 的固定步长模拟（`World`）、二进制线协议（`MsgJoin`、`MsgInput`、`MsgWelcome`、`MsgSnapshot`）、传输无关的 `Client`、`LoopbackServerTransport`，以及基于 `gameserver.Host`、`gameserver.Rooms`、`gameserver.Runner` 和 `gameserver.Guard` 的 `Server`。不依赖 NSGo。
 - **`cmd/server/`** — 独立专用服务器命令，支持监听 WebSocket（`netplay.ListenWebSocket`）和/或 UDP（`netplay.ListenUDPServer`），每个传输各自运行一个 `gameserver.Host`，并支持可选的 `-metrics`（`/healthz`、`/readyz`、`/metrics`）与 `-token-prefix` 标志。
 - **`cmd/loadtest/`** — 基于 [`pkg/online/gameserver/loadtest`](../../docs/zh/gameserver.md#网络负载测试) 的无头网络负载测试机器人入口，附带 `loadtest.yaml`、`loadtest-udp.yaml` 以及位于 `reports/` 下的 16 客户端 WebSocket 与 UDP 实测报告。
-- **根包（`.` / `main.go`）** — 可运行的 NSGo 客户端（`game.Loop`、`input.Actions`、`core.Canvas` 与原生 HUD）：传入 `-ws` 连接专用服务器，留空时在进程内启动基于 loopback 传输的 `gameserver.Host` 以便直接试玩。
+- **根包（`.` / `main.go`）** — 可运行的 NSGo 客户端（`gameloop.Loop`、`input.Actions`、`core.Canvas` 与原生 HUD）：传入 `-ws` 连接专用服务器，留空时在进程内启动基于 loopback 传输的 `gameserver.Host` 以便直接试玩。
 
 ## 本地运行
 

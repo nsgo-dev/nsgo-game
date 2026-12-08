@@ -61,10 +61,10 @@ import "github.com/nsgo-dev/game/pkg/online/liveops"
 
 ## Crash reports
 
-`CrashReporter` keeps the most recent simulation steps in a pre-allocated ring buffer (`DefaultHistorySize` = 120, zero allocations in steady state) and guards `game.Loop` callbacks or arbitrary functions against panics.
+`CrashReporter` keeps the most recent simulation steps in a pre-allocated ring buffer (`DefaultHistorySize` = 120, zero allocations in steady state) and guards `gameloop.Loop` callbacks or arbitrary functions against panics.
 
 - `RecordStep(dt, summary)` and `RecordStepData(dt, summary, data)` append a `StepRecord` to the ring buffer and return its monotonic step number.
-- `WrapLoop(l)` returns a guarded `*game.Loop`; `GuardLoop(l)` wraps `l.Update` and `l.Draw` in place. When `Update` does not call `RecordStep` itself during a step, the guard records an `"update"` step automatically, including for the step that panicked.
+- `WrapLoop(l)` returns a guarded `*gameloop.Loop`; `GuardLoop(l)` wraps `l.Update` and `l.Draw` in place. When `Update` does not call `RecordStep` itself during a step, the guard records an `"update"` step automatically, including for the step that panicked.
 - `RunSafe(fn)` guards any callback and reports whether it panicked.
 - On panic, the reporter builds a JSON-marshalable `CrashReport` holding `Timestamp`, `Panic`, `Message`, `Stack` (`runtime/debug.Stack`), `Step`, chronological `LastSteps` (oldest to newest), optional `State` from `CaptureState`, and a copy of `Metadata`, then passes it to `Reporter`.
 - Set `Rethrow: true` when the process should still panic after `Reporter` finishes persisting or shipping the report.
@@ -82,7 +82,7 @@ reporter := liveops.NewCrashReporter(liveops.CrashOptions{
 	Now:          cx.Now,
 })
 
-loop := reporter.WrapLoop(&game.Loop{
+loop := reporter.WrapLoop(&gameloop.Loop{
 	Update: func(dt time.Duration) {
 		reporter.RecordStep(dt, "world.step")
 		world.Step(dt)

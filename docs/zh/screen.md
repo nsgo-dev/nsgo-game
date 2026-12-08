@@ -104,10 +104,10 @@ func Root(cx *core.Scope) core.Node {
 
 ## 视频设置
 
-`Video` 把玩家设置中的显示部分（`save.DisplaySettings`）与窗口分辨率应用到窗口和 `game.Loop`：窗口模式或在所选显示器上全屏，桌面端窗口模式按所选分辨率居中调整窗口，限制循环每秒绘制的帧数，并在开启 `AutoDropLowPower` 时，于系统处于低电量模式或严重、危急热压力期间改用更低的上限。它不附带 UI：设置界面编辑 `save.Settings`、保存并再次应用，游戏在启动时应用已保存的设置：
+`Video` 把玩家设置中的显示部分（`save.DisplaySettings`）与窗口分辨率应用到窗口和 `gameloop.Loop`：窗口模式或在所选显示器上全屏，桌面端窗口模式按所选分辨率居中调整窗口，限制循环每秒绘制的帧数，并在开启 `AutoDropLowPower` 时，于系统处于低电量模式或严重、危急热压力期间改用更低的上限。它不附带 UI：设置界面编辑 `save.Settings`、保存并再次应用，游戏在启动时应用已保存的设置：
 
 ```go
-loop := &game.Loop{Update: update, Draw: draw}
+loop := &gameloop.Loop{Update: update, Draw: draw}
 video := &screen.Video{
 	Loop:             loop,
 	NativeWindowSize: core.Size{Width: 960, Height: 540},

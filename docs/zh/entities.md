@@ -66,7 +66,7 @@ entities.Each2[Position, Velocity](world, func(e entities.Entity, p *Position, v
 
 ## 系统与更新顺序
 
-`Scheduler` 在每个 `game.Loop` 固定步长上按确定的拓扑顺序执行具名系统。
+`Scheduler` 在每个 `gameloop.Loop` 固定步长上按确定的拓扑顺序执行具名系统。
 
 - `AddSystem(name, fn, opts...)` 注册系统并附带可选的 `Before(other)`、`After(other)`、`RunIf(cond)`、`FlushAfter()` 与 `Mode(m)` 选项，目标系统可以先引用后注册。
 - `HasSystem(name)` 报告调度器中是否已注册名为 `name` 的系统。
@@ -86,7 +86,7 @@ _ = sched.AddSystem("shake", stepShake, entities.Mode(entities.ProcessAlways), e
 _ = sched.AddSystem("pause_ui", stepPauseUI, entities.Mode(entities.ProcessWhenPaused), entities.After("shake"))
 _ = sched.AddSystem("render", syncSprites, entities.After("physics"))
 
-loop := &game.Loop{
+loop := &gameloop.Loop{
 	Rate: 60,
 	Update: func(dt time.Duration) {
 		_ = sched.Step(world, dt)

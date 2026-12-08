@@ -169,7 +169,7 @@ connections:
 	_ = signals.EnqueueEntity(spawned["button"], "pressed", 1)
 	_ = signals.EnqueueEntity(spawned["button"], "pressed", 2)
 	fmt.Println("pending:", signals.Pending())
-	// At the end of the step, such as at the end of game.Loop's Update, the queue runs.
+	// At the end of the step, such as at the end of gameloop.Loop's Update, the queue runs.
 	fmt.Println(signals.Flush())
 	// Output:
 	// pending: 2

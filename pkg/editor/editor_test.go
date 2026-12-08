@@ -465,7 +465,7 @@ func TestUndoRedoRestoresExactYAMLForEveryEditType(t *testing.T) {
 	}
 }
 
-// #165: Enter Play mode, advance game.Loop mutating object positions, press Stop -> verify scene restored identically to pre-play state!
+// #165: Enter Play mode, advance gameloop.Loop mutating object positions, press Stop -> verify scene restored identically to pre-play state!
 func TestPlayModeRunsLoopAndRestoresPrePlaySnapshotOnStop(t *testing.T) {
 	ed := newTestEditor(t)
 	// Make a pre-play edit so we also verify undo history survives Play/Stop intact.
@@ -497,7 +497,7 @@ func TestPlayModeRunsLoopAndRestoresPrePlaySnapshotOnStop(t *testing.T) {
 		t.Fatal("expected editor to be playing after pressing Play")
 	}
 
-	// Advance the game.Loop by 1 second (60 fixed steps -> hero moves +60 points).
+	// Advance the gameloop.Loop by 1 second (60 fixed steps -> hero moves +60 points).
 	app.Advance(time.Second)
 
 	if ed.PlaySteps() != 60 {

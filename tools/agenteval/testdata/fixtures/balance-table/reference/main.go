@@ -5,9 +5,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/datatable"
 	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -72,7 +72,7 @@ func Root(cx *core.Scope) core.Node {
 	layers := map[entities.Entity]string{boss: "actors"}
 
 	step := 0
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 60,
 		Update: func(time.Duration) {
 			step++

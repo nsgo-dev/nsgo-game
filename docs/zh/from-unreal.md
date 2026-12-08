@@ -8,7 +8,7 @@
 
 | Unreal Engine | 这里 | 指南 |
 | --- | --- | --- |
-| `Tick`、固定步长物理子步 | 固定 `Loop.Rate` 的 `game.Loop.Update(dt)` 与带插值的 `game.Loop.Draw(alpha)` | [Loop](loop.md) |
+| `Tick`、固定步长物理子步 | 固定 `Loop.Rate` 的 `gameloop.Loop.Update(dt)` 与带插值的 `gameloop.Loop.Draw(alpha)` | [Loop](loop.md) |
 | 关卡（`.umap`）、子关卡、World Partition 与 Data Layers | YAML 场景文件（`sceneformat`）、`scene.Manager` 场景栈、`world3d.ChunkStreamer` 与 `FloatingOrigin`（场景分格流式加载与数据层：[#1728](https://github.com/nsgo-dev/game/issues/1728)） | [编辑器与场景格式](editor.md)、[scene](scene.md)、[world3d](world3d.md) |
 | Actor、`SceneComponent`、`ActorComponent`、蓝图类默认值 | 场景对象、带命名插槽的 `scene3d.Node`、`entities.World` 实体/组件/系统与 `entities.Prefab` | [实体](entities.md)、[scene3d](scene3d.md) |
 | 蓝图（Blueprints）、关卡蓝图、蓝图模组 | 纯 Go 与 YAML（`sceneformat` 连接；玩家模组用 `pkg/modding` TSX 沙箱；没有可视化脚本；声明式场景规则：[#1753](https://github.com/nsgo-dev/game/issues/1753)） | [编辑器与场景格式](editor.md)、[flow](flow.md)、[modding](modding.md) |
@@ -66,7 +66,7 @@ Unreal 围绕拥有 `USceneComponent` 变换和 `UActorComponent` 逻辑的 `AAc
 
 ## Enhanced Input
 
-`input.Actions` 把命名动作和轴绑定到键盘按键、鼠标按键与指针锁定鼠标视角、手柄按键与摇杆、触控区域、屏幕触控层 `TouchControls`（`*.touch.yaml`）以及设备体感传感器。默认输入映射可以声明在 `game.yaml` 的 `input` 节（`project.File.BindInput(actions)`）或在 Go 代码中绑定，在每次 `game.Loop.Update` 开头调用一次 `actions.Step()` 并读取这一步的快照：
+`input.Actions` 把命名动作和轴绑定到键盘按键、鼠标按键与指针锁定鼠标视角、手柄按键与摇杆、触控区域、屏幕触控层 `TouchControls`（`*.touch.yaml`）以及设备体感传感器。默认输入映射可以声明在 `game.yaml` 的 `input` 节（`project.File.BindInput(actions)`）或在 Go 代码中绑定，在每次 `gameloop.Loop.Update` 开头调用一次 `actions.Step()` 并读取这一步的快照：
 
 | Unreal Enhanced Input | 这里 |
 | --- | --- |
@@ -116,7 +116,7 @@ Unreal 围绕拥有 `USceneComponent` 变换和 `UActorComponent` 逻辑的 `AAc
 
 ## 物理与材质
 
-- **Chaos 物理 → `physics`、`physics3d` 与 `vehicle3d`**：纯 Go 确定性解算器，在 `game.Loop` 固定步长上运行，所有目标平台零 cgo。3D 方面，`physics3d.World` 支持静态与动态刚体（`Box`、`Sphere`、`Capsule`、`ConvexHull`、`Cylinder`、`CompoundShape`）、静态 `TriMeshCollider`、`HeightfieldCollider` 与 `VoxelCollider`、射线检测与 `ShapeCast` 扫描（例如第三人称相机弹簧臂）、关节、布娃娃和胶囊 `CharacterController`；[vehicle3d](vehicle3d.md) 在此之上提供带悬挂和轮胎摩擦的射线车辆。2D 方面，[physics](physics.md) 和 [2D 刚体](physics2d-rigid.md) 提供重叠测试、`MoveAndSlide`、触发器、射线和带关节的刚体。这里没有 Chaos 破碎或布料模拟；连续碰撞检测改进在 [#1712](https://github.com/nsgo-dev/game/issues/1712) 中跟踪，场景文件中的 3D 关节与碰撞形状在 [#1379](https://github.com/nsgo-dev/game/issues/1379) 中跟踪。
+- **Chaos 物理 → `physics`、`physics3d` 与 `vehicle3d`**：纯 Go 确定性解算器，在 `gameloop.Loop` 固定步长上运行，所有目标平台零 cgo。3D 方面，`physics3d.World` 支持静态与动态刚体（`Box`、`Sphere`、`Capsule`、`ConvexHull`、`Cylinder`、`CompoundShape`）、静态 `TriMeshCollider`、`HeightfieldCollider` 与 `VoxelCollider`、射线检测与 `ShapeCast` 扫描（例如第三人称相机弹簧臂）、关节、布娃娃和胶囊 `CharacterController`；[vehicle3d](vehicle3d.md) 在此之上提供带悬挂和轮胎摩擦的射线车辆。2D 方面，[physics](physics.md) 和 [2D 刚体](physics2d-rigid.md) 提供重叠测试、`MoveAndSlide`、触发器、射线和带关节的刚体。这里没有 Chaos 破碎或布料模拟；连续碰撞检测改进在 [#1712](https://github.com/nsgo-dev/game/issues/1712) 中跟踪，场景文件中的 3D 关节与碰撞形状在 [#1379](https://github.com/nsgo-dev/game/issues/1379) 中跟踪。
 - **材质与 Lumen → `resource.Material` 与 `render3d`**：`render3d` 提供金属度-粗糙度 PBR 材质（`Material`、`GPUMaterial`、`UploadGLTFMaterials` 及清漆/透射扩展）、卡通与无光照材质、支持热重载的自定义 WGSL `CustomMaterial`、`LightRig` 与 `ClusteredLightSystem`、方向光/级联/聚光/点光源阴影贴图、`OcclusionBuffer`、`HDRTarget` + `ToneMapPass`、`PostStack3D`（泛光、SSAO、景深）以及 `LightmapRenderer` / PBR 光照贴图。这里没有实时全局光照（Lumen）、虚拟微多边形几何（Nanite）或可视化材质节点图编辑器——材质是带版本的 YAML（`resource.Material`）或 WGSL 着色器。见 [render3d](render3d.md)。已跟踪的缺口：光照贴图烘焙器（[#1396](https://github.com/nsgo-dev/game/issues/1396)）以及更丰富的场景材质与着色器文件（[#1384](https://github.com/nsgo-dev/game/issues/1384)、[#1386](https://github.com/nsgo-dev/game/issues/1386)）。
 
 ## 网络与存档

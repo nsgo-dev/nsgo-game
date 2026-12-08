@@ -136,7 +136,7 @@ func (d *driver) JustPressed(string) bool  { return false }
 func (d *driver) JustReleased(string) bool { return false }
 func (d *driver) Axis(name string) float64 { return d.axes[name] }
 
-// step runs one fixed step in the order a game.Loop Update would: read input, tick the race, step the car, then the world.
+// step runs one fixed step in the order a gameloop.Loop Update would: read input, tick the race, step the car, then the world.
 func (tt *testTrack) step(src replay.ActionSource) {
 	src.Step()
 	tt.car.SetInput(vehicle3d.DefaultControls().Read(src))

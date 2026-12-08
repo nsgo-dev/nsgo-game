@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/importsettings"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/math2d"
@@ -1624,7 +1624,7 @@ func (e *Editor) startAssetPreviewLoop() {
 		return
 	}
 	e.assetDrawer.previewAccum = 0
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: e.PlayRate,
 		Update: func(dt time.Duration) {
 			if !e.assetDrawer.previewPlaying || e.assetDrawer.mode != LeftRailAssets {

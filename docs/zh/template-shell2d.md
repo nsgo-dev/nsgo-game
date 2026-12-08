@@ -8,7 +8,7 @@ go run github.com/nsgo-dev/game/cmd/game@latest new -template shell2d mygame
 
 ## 演示内容
 
-- 游戏作为 `base.Nav` 的一个路由：它的页面挂载游戏组件，并在页面的作用域上运行 `game.Loop`。
+- 游戏作为 `base.Nav` 的一个路由：它的页面挂载游戏组件，并在页面的作用域上运行 `gameloop.Loop`。
 - 被推入的页面覆盖时暂停，回到栈顶时继续，页面离开时停止。
 - 未完成的一局保存在存档槽中，在主页以“继续”提供。
 - 只有一个设置存储 `save.DefaultSettingsStore`：由 NSGo 的 `ui.Tabs`、`ui.Slider` 和 `ui.Switch` 写入，并通过 `save.SettingsTargets` 应用到游戏的 `sound.Mixer`、`input.Actions`、语言和 `a11y.Assist`。
@@ -45,7 +45,7 @@ go run github.com/nsgo-dev/game/cmd/game@latest new -template shell2d mygame
 3. 一个用于对局存档槽和统计的 `save.Store`；如果你的应用支持手柄，在根部调用 `gamepad.EnableFocusNavigation`。
 4. 把游戏的文字加入你的 `l10n.Catalog`。
 
-应用自己的代码（页面、设置控件、导航）用 NSGo 写，游戏的代码（`game.Loop`、`input.Actions`、`sound.Mixer`、对局）放在页面之后：页面就是两者的边界。
+应用自己的代码（页面、设置控件、导航）用 NSGo 写，游戏的代码（`gameloop.Loop`、`input.Actions`、`sound.Mixer`、对局）放在页面之后：页面就是两者的边界。
 
 ## 测试
 

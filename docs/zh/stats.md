@@ -64,12 +64,12 @@ hero.Clear()                     // 移除全部修饰符与效果
 
 ## 按固定步长计时的修饰符
 
-`AddTimed` 添加一个持续若干次 `Step` 调用的修饰符。在每次 `game.Loop` 更新中调用一次 `Step`；修饰符恰好在添加后的第 n 次 `Step` 中被移除，属性也在同一步内重新计算：
+`AddTimed` 添加一个持续若干次 `Step` 调用的修饰符。在每次 `gameloop.Loop` 更新中调用一次 `Step`；修饰符恰好在添加后的第 n 次 `Step` 中被移除，属性也在同一步内重新计算：
 
 ```go
 hero.AddTimed("buff:haste", stats.Modifier{Stat: "speed", Op: stats.OpMul, Value: 2}, 180)
 
-loop := &game.Loop{Rate: 60, Update: func(dt time.Duration) {
+loop := &gameloop.Loop{Rate: 60, Update: func(dt time.Duration) {
 	hero.Step() // 加速在第 180 次更新时结束：60 Hz 下为 3 秒
 }}
 ```

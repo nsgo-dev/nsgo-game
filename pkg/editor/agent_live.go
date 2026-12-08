@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game"
 	"github.com/nsgo-dev/game/pkg/editor/theme"
+	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 )
@@ -694,7 +694,7 @@ func (e *Editor) startAgentPulseLoop() {
 	}
 	e.agentLive.pulseStart = nowFn()
 	e.agentLive.pulsePhase = 0
-	loop := &game.Loop{
+	loop := &gameloop.Loop{
 		Rate: 30,
 		Update: func(dt time.Duration) {
 			if e.playing || e.agentLive.pulseStop == nil || len(e.agentLive.workingIDs) == 0 || e.prefersReducedMotion() {

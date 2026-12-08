@@ -42,7 +42,7 @@ fire := &particles.Emitter{
 }
 ```
 
-Step the emitter in `game.Loop.Update` and draw it in `core.Canvas.Draw`:
+Step the emitter in `gameloop.Loop.Update` and draw it in `core.Canvas.Draw`:
 
 ```go
 // In Loop.Update:
@@ -303,7 +303,7 @@ A scene object can play a whole effect and set its parameters per object:
 
 Each live particle is one sprite in the emitter's `sprite.Batch`. Untinted particles, those without a `ColorCurve` or with a white one, draw in runs of one `DrawAtlas` call each ([nsgo-dev/game#28](https://github.com/nsgo-dev/game/issues/28)). A particle tinted by a non-white `ColorCurve` keeps its own image draw, which also allocates once inside NSGo's `Drawing`, so tinting thousands of particles costs more than fading them with `AlphaCurve`.
 
-`examples/fountain` is the stress scene for this: four seeded fountains topped up to 5000 live particles after every fixed step, all rotating and fading. Run it with NSGo's performance monitor and read the FPS line at the top right, with the window visible (a covered window pauses `game.Loop`):
+`examples/fountain` is the stress scene for this: four seeded fountains topped up to 5000 live particles after every fixed step, all rotating and fading. Run it with NSGo's performance monitor and read the FPS line at the top right, with the window visible (a covered window pauses `gameloop.Loop`):
 
 ```sh
 cd examples/fountain
