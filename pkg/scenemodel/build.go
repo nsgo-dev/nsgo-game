@@ -403,7 +403,7 @@ type Built struct {
 	Terrains map[string]*Terrain
 	// TerrainList holds the built *Terrain objects in depth-first document order.
 	TerrainList []*Terrain
-	// CSGColliders maps each CSG object ID that set collision: true to its world-space static *physics3d.TriMeshCollider.
+	// CSGColliders maps each CSG object ID that set collision: true to its world-space static *physics3d.TriMeshCollider, baked at the pose its node had when Build finished. After a CSG node or one of its ancestors moves, RefreshCSGColliders rebakes the moved entries at the current pose; BuildPhysics, AddCSGCollidersToWorld and the cutscene ragdoll track call it themselves.
 	CSGColliders map[string]*physics3d.TriMeshCollider
 	// Cloths maps each object ID carrying the built-in cloth3d component to its built *Cloth simulation. Nil when the scene has no cloth3d objects.
 	Cloths map[string]*Cloth
@@ -440,6 +440,8 @@ type Built struct {
 
 	// objectOrder records object IDs in depth-first document order for deterministic physics construction.
 	objectOrder []string
+	// csgColliders keeps each CSGColliders entry's node and local-space mesh, in document order, for RefreshCSGColliders.
+	csgColliders []csgColliderSource
 	// models retains the ModelResolver passed to Build/BuildObject so BuildPhysics can share loaded models, terrains, and physics materials when no separate resolver is passed.
 	models ModelResolver
 }

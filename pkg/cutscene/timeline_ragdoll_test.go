@@ -830,6 +830,99 @@ tracks:
 	})
 }
 
+// ragdollMovedFloorScene is the repro skeleton over a floor that starts 50 m to the side; floorYAML is the floor object's shape lines.
+func ragdollMovedFloorScene(floorYAML string) string {
+	return `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        x: 50
+        y: -0.25
+` + floorYAML + `      - id: hips
+        y: 1.0
+        mesh: sphere
+        components:
+          ragdoll3d: { swingLimit: 0.8, twistLimit: 0.4 }
+        children:
+          - id: spine
+            y: 0.35
+            mesh: capsule
+            children:
+              - id: head
+                y: 0.4
+                mesh: sphere
+          - id: thigh_l
+            x: -0.12
+            y: -0.45
+            mesh: capsule
+            children:
+              - id: shin_l
+                y: -0.45
+                mesh: capsule
+          - id: thigh_r
+            x: 0.12
+            y: -0.45
+            mesh: capsule
+            children:
+              - id: shin_r
+                y: -0.45
+                mesh: capsule
+`
+}
+
+func TestRagdollLandsOnCSGFloorMovedByEarlierTrack(t *testing.T) {
+	// The floor slides under the skeleton during the first half second, and the ragdoll clip starts at 1 s.
+	cut := `version: 2
+kind: timeline
+length: 4s
+tracks:
+  - kind: actor
+    target: floor
+    clips:
+      - {start: 0s, duration: 500ms, action: move3d, fromPos: [50, -0.25, 0], toPos: [0, -0.25, 0]}
+  - kind: ragdoll
+    target: hips
+    clips:
+      - {start: 1s, duration: 3s, easeIn: 150ms, hold: true}
+`
+	floors := map[string]string{
+		"csg": `        csg:
+          shape: box
+          size: [10, 0.5, 10]
+          collision: true
+`,
+		"collider3d": `        mesh: box
+        scaleX: 10
+        scaleY: 0.5
+        scaleZ: 10
+        components:
+          body3d: { kind: static }
+          collider3d: { shape: box }
+`,
+	}
+	hipsY := map[string]float32{}
+	for name, floor := range floors {
+		tl, built, _ := newRagdollPlayer(t, ragdollMovedFloorScene(floor), cut, nil)
+		tl.Seek(4 * time.Second)
+		if x := built.Objects["floor"].WorldTransform().Pos.X; x != 0 {
+			t.Fatalf("%s: floor x = %v at 4 s, want 0 after the actor track", name, x)
+		}
+		for _, id := range reproBoneIDs {
+			if y := built.Objects[id].WorldTransform().Pos.Y; y < -0.05 {
+				t.Fatalf("%s: bone %q fell through the moved floor: y = %v", name, id, y)
+			}
+		}
+		hipsY[name] = built.Objects["hips"].WorldTransform().Pos.Y
+		if hipsY[name] > 0.7 {
+			t.Fatalf("%s: hips did not fall onto the floor: y = %v", name, hipsY[name])
+		}
+	}
+	if d := math.Abs(float64(hipsY["csg"] - hipsY["collider3d"])); d > 0.1 {
+		t.Fatalf("hips rest at y = %v on the CSG floor and %v on the collider3d floor, want within 0.1", hipsY["csg"], hipsY["collider3d"])
+	}
+}
+
 func TestRagdollCameraTargetAndIKSeeSimulatedPoseSameFrame(t *testing.T) {
 	// Add a goal object for an IK chain attached to the ragdoll (hips -> thigh_l -> shin_l -> foot_l)
 	// plus a camera clip targeting head.

@@ -321,7 +321,7 @@ pass.End()
 | `wind` | `[0, 0, 0]` | 世界空间常风加速度 `[x, y, z]`（m/s²）。 |
 | `rate` | `60` | 固定模拟步进频率，单位 Hz（`> 0`）。 |
 
-`Build` / `BuildWith` 会将每块布料记录在 `Built.Cloths[objectID]` 以及按深度优先文档顺序排列的 `Built.ClothList` 中（不含 `cloth3d` 的场景中两者均为 `nil`，零额外分配与开销）。每块布料拥有独立的 `physics3d.SoftWorld`，其 `World` 包含场景中所有静态非触发器 `collider3d`（未挂 `body3d` 或 `body3d.kind: static` 的对象）在其构建时变换处的碰撞形状，以及 `Built.CSGColliders`；不包含动态与运动学刚体。
+`Build` / `BuildWith` 会将每块布料记录在 `Built.Cloths[objectID]` 以及按深度优先文档顺序排列的 `Built.ClothList` 中（不含 `cloth3d` 的场景中两者均为 `nil`，零额外分配与开销）。每块布料拥有独立的 `physics3d.SoftWorld`，其 `World` 包含场景中所有静态非触发器 `collider3d`（未挂 `body3d` 或 `body3d.kind: static` 的对象）在其构建时变换处的碰撞形状，以及 `Built.CSGColliders`（通过 `Built.AddCSGCollidersToWorld` 加入，它会把碰撞体放在其节点的当前姿态，因此调用方在移动 CSG 对象之后自行创建的 `physics3d.SoftWorld` 会在其新位置上垂落）；不包含动态与运动学刚体。
 
 **确定性时间 API**：调用 `(*Cloth).SimulateTo(t time.Duration)` 或 `(*Built).SimulateTo(t)` 将布料确定性地模拟到任意时刻 `t`。求解器从初始静止态以固定步长 `1/rate` 推进到 `floor(t × rate)` 步：请求早于当前步数的时刻时会自动重置回静止态并从第 0 步重新模拟，请求相同步数时为空操作，单调递增的调用则直接复用当前状态。最终粒子位置和渲染像素只取决于场景本身和 `t`，与调用历史无关。
 
@@ -617,6 +617,8 @@ if err := phys.SeekTo(frameTime); err != nil {
 - **实时位姿同步**：`Step` 与 `SeekTo` 会将每个动态和运动学刚体的世界位姿转换回父节点局部空间（保留局部缩放）写回 `Built.Objects[id].Local` 与对应的 `ObjectDoc` 字段，因此 `Renderer` 在下一次 `PrepareScene` 时无需重建场景即可直接绘制新位姿。
 - **动画驱动的运动学刚体（`BeforeStep`）**：设置 `BeforeStep` 后，每个固定步进（包括 `SeekTo` 重放的步进）开始前都会以该步目标仿真时间调用它，随后从每个运动学刚体对应的 `scene3d.Node` 读取位姿并计算速度，因此动画门或推板推动动态刚体的结果与帧渲染顺序无关。
 - **确定性时间定位（`SeekTo`）**：`SeekTo(t)` 从构建时捕获的初始状态起，按 `PhysicsSettings.FixedStep`（默认 1/60 秒）以固定步长推进，并在 `t = 0` 与每隔 60 步处缓存 `physics3d.World.Save` 检查点；向后定位时恢复最近的前置检查点并重放。按顺序、逆序或随机顺序渲染各帧得到的节点变换比特完全一致，并与使用 `Step` 顺序步进的结果完全吻合。
+
+`Built.CSGColliders` 保存每个 `csg: {collision: true}` 对象的世界空间碰撞体，按 `Build` 结束时其节点的姿态烘焙；`Build` 同时保留节点局部空间的碰撞网格。CSG 节点或其祖先移动后（时间轴轨道、`SeekTime`、用户代码或父节点），调用 `Built.RefreshCSGColliders()` 会重新烘焙世界变换发生变化的条目并返回它们的 ID；节点未移动的条目保持原指针不变，重新烘焙的条目是一个新的碰撞体，沿用旧碰撞体的标签、图层、掩码、摩擦与弹性，因此已持有旧碰撞体的物理世界不会被暗中修改。`BuildPhysics`、`Built.AddCSGCollidersToWorld` 与过场动画的布娃娃轨道在读取该映射前都会先调用它，所以它们创建的物理世界会在每个 CSG 对象当时所在的位置与之碰撞，与放置静态 `collider3d` 的方式一致。这些碰撞体是静态三角网格：物理世界运行期间移动的 CSG 对象（例如位于运动学刚体或动画父节点之下）仍在该世界创建时的位置参与碰撞，此时应重新创建物理世界，或给移动的部分加上带运动学 `body3d` 的 `collider3d`。
 
 ### 相机镜头字段
 

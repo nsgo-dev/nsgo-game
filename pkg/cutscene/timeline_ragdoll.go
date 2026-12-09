@@ -421,8 +421,9 @@ func (p *TimelinePlayer) rebuildRagdollClip(rt *ragdollTrackRuntime, clipIdx int
 		}
 	}
 
-	// Add static CSG colliders from Built.CSGColliders in sorted key order without mutating Built.
+	// Add static CSG colliders at their nodes' live pose, like the collider3d statics above, in sorted key order. RefreshCSGColliders replaces moved Built.CSGColliders entries and never mutates a collider another world holds.
 	if p.target.Scene3D != nil && p.target.Scene3D.Built != nil {
+		p.target.Scene3D.Built.RefreshCSGColliders()
 		csgMap := p.target.Scene3D.Built.CSGColliders
 		for _, id := range slices.Sorted(maps.Keys(csgMap)) {
 			tm := csgMap[id]
