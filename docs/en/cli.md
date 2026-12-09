@@ -777,7 +777,7 @@ go tool game bake -res 512 -samples 64 -bounces 2 -format rgbm lightmaps scenes/
 
 Bakes offline 3D scene assets in pure Go:
 
-- `bake csg <scene.yaml> <object>` evaluates a scene's CSG subtree into a static `.glb` mesh (defaulting to `<object>.glb` beside the scene, or `-out`) and replaces the CSG subtree in the scene file with a `model:` reference.
+- `bake csg <scene.yaml> <object>` evaluates a scene's CSG subtree into a static `.glb` mesh (defaulting to `<object>.glb` beside the scene, or `-out`), writing vertex colors as `COLOR_0` on the faces whose material sets `vertexColors: true`, and replaces the CSG subtree in the scene file with a `model:` reference.
 - `bake lightmaps <scene.yaml>` runs `pkg/render3d/lightbake` over all static objects (`lightmap.static: true`) and static lights (`bake: static`), unwrapping missing UV2 channels into a glTF-style `.uv2.bin` buffer, path-tracing direct and indirect lighting, emissives, sky, ambient occlusion, and optional L1 SH directional maps (`-directional`), writing RGBM PNG (`-format rgbm`) or Radiance `.hdr` (`-format hdr`) atlases, a `LightProbeGrid` (`*.probes.yaml`, unless `-no-probes`), and a versioned `<scene>.lightmaps.yaml` sidecar beside the scene (or at `-out`). Output is deterministic for a fixed `-seed`, and `game check` reports a stale sidecar whenever the scene's `sceneHash` no longer matches.
 
 ### export

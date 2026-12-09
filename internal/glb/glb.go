@@ -197,6 +197,26 @@ func (b *BufferBuilder) AddVec3(vals []math3d.Vec3, target int, withMinMax bool)
 	return idx
 }
 
+// AddVec4 writes a FLOAT VEC4 accessor, such as COLOR_0 linear RGBA colors, and returns its accessor index.
+func (b *BufferBuilder) AddVec4(vals []math3d.Vec4, target int) int {
+	buf := make([]byte, len(vals)*16)
+	for i, v := range vals {
+		binary.LittleEndian.PutUint32(buf[i*16+0:], math.Float32bits(canonFloat32(v.X)))
+		binary.LittleEndian.PutUint32(buf[i*16+4:], math.Float32bits(canonFloat32(v.Y)))
+		binary.LittleEndian.PutUint32(buf[i*16+8:], math.Float32bits(canonFloat32(v.Z)))
+		binary.LittleEndian.PutUint32(buf[i*16+12:], math.Float32bits(canonFloat32(v.W)))
+	}
+	bv := b.AddBufferView(buf, target)
+	idx := len(b.accessors)
+	b.accessors = append(b.accessors, Accessor{
+		BufferView:    bv,
+		ComponentType: ComponentFloat,
+		Count:         len(vals),
+		Type:          "VEC4",
+	})
+	return idx
+}
+
 // AddQuats writes a FLOAT VEC4 accessor in glTF [x, y, z, w] order and returns its accessor index.
 func (b *BufferBuilder) AddQuats(vals []math3d.Quat, target int) int {
 	buf := make([]byte, len(vals)*16)

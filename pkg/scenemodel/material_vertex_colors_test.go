@@ -7,9 +7,11 @@ import (
 	"testing/fstest"
 
 	"github.com/nsgo-dev/game/pkg/gametest"
+	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -223,5 +225,46 @@ layers:
 	}
 	if plain := renderVertexColorScene(t, scene, false, ""); bytes.Equal(plain.Pix, without.Pix) {
 		t.Error("the model's COLOR_0 does not draw without vertexColors")
+	}
+}
+
+// TestBakeCSGWritesVertexColors checks that BakeCSG writes a colored csg.mesh operand's colors as COLOR_0 when the material sets vertexColors, as the scene draws them, and writes none without it (#3715).
+func TestBakeCSGWritesVertexColors(t *testing.T) {
+	for _, tc := range []struct {
+		paint      string
+		wantColors bool
+	}{
+		{"vertexColors: true\n", true},
+		{"", false},
+	} {
+		doc, err := sceneformat.Parse([]byte(csgVertexColorScene))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _, err := scenemodel.BakeCSG(doc, "carved", scenemodel.NewAssets(csgVertexColorAssets(t, true, tc.paint)))
+		if err != nil {
+			t.Fatalf("BakeCSG: %v", err)
+		}
+		model, err := gltf.Load(data, nil)
+		if err != nil {
+			t.Fatalf("gltf.Load: %v", err)
+		}
+		var red, blue int
+		for _, prim := range model.Meshes[0].Primitives {
+			if !tc.wantColors && prim.Colors0 != nil {
+				t.Fatalf("paint %q: baked primitive has %d COLOR_0 values, want none", tc.paint, len(prim.Colors0))
+			}
+			for _, c := range prim.Colors0 {
+				if c.X > 0.9 && c.Z < 0.1 {
+					red++
+				}
+				if c.Z > 0.9 && c.X < 0.1 {
+					blue++
+				}
+			}
+		}
+		if tc.wantColors && (red == 0 || blue == 0) {
+			t.Fatalf("baked COLOR_0 holds %d red and %d blue vertices, want the box's red and blue ends", red, blue)
+		}
 	}
 }

@@ -925,12 +925,13 @@ func BakeCSG(doc *sceneformat.SceneDoc, objectID string, models ModelResolver) (
 			name = fmt.Sprintf("csg_mat_%d", i)
 		}
 		mats[i] = csg.GLBMaterial{
-			Name:        name,
-			BaseColor:   m.BaseColor,
-			Metallic:    m.Metallic,
-			Roughness:   m.Roughness,
-			Emissive:    m.Emissive,
-			DoubleSided: m.DoubleSided,
+			Name:         name,
+			BaseColor:    m.BaseColor,
+			Metallic:     m.Metallic,
+			Roughness:    m.Roughness,
+			Emissive:     m.Emissive,
+			DoubleSided:  m.DoubleSided,
+			VertexColors: m.VertexColors,
 		}
 	}
 
