@@ -424,6 +424,30 @@ fn vs_shadow(in: ShadowVertexIn) -> @builtin(position) vec4<f32> {
 }
 `
 
+// directionalCutoutCasterSize is the byte size of a cutout caster's uniform slot in [DirectionalShadowMap]: its light-space MVP matrix and the [ShadowCutout] block.
+const directionalCutoutCasterSize = ShadowCasterUniformSize + shadowCutoutDataSize
+
+// directionalCutoutCasterWGSL declares [DirectionalShadowMap]'s cutout caster uniform and vertex entries.
+const directionalCutoutCasterWGSL = `
+struct ShadowCutoutCaster {
+	light_mvp: mat4x4<f32>,
+	params: vec4<f32>,
+	uv_transform: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> cutout_caster: ShadowCutoutCaster;
+
+@vertex
+fn vs_shadow_cutout(in: ShadowCutoutVertexIn) -> ShadowCutoutVertexOut {
+	return shadow_cutout_vertex(cutout_caster.light_mvp * vec4<f32>(in.pos, 1.0), in.pos, in.normal, in.uv, 1.0, cutout_caster.params, cutout_caster.uv_transform);
+}
+
+@vertex
+fn vs_shadow_cutout_colored(in: ShadowCutoutColoredVertexIn) -> ShadowCutoutVertexOut {
+	return shadow_cutout_vertex(cutout_caster.light_mvp * vec4<f32>(in.pos, 1.0), in.pos, in.normal, in.uv, in.color.a, cutout_caster.params, cutout_caster.uv_transform);
+}
+`
+
 // shadowStructWGSL declares the uniform block shared by [ShadowWGSL] and [ShadowWGSLForGroup].
 const shadowStructWGSL = `struct ShadowUniforms {
 	light_view_proj: mat4x4<f32>,
@@ -610,6 +634,7 @@ type DirectionalShadowMap struct {
 	depthPipe            *gpu.Pipeline
 	depthPipeDoubleSided *gpu.Pipeline
 	mirror               *mirroredCasterPipeline
+	cutout               *shadowCutoutCasters
 	casterBuf            *gpu.Buffer
 	casterLayout         *gpu.BindGroupLayout
 	casterBG             *gpu.BindGroup
@@ -626,6 +651,7 @@ type DirectionalShadowMap struct {
 	curPipe              *gpu.Pipeline
 	uniformBytes         [ShadowUniformSize]byte
 	casterScratch        [ShadowCasterUniformSize]byte
+	cutoutScratch        [directionalCutoutCasterSize]byte
 	tracked              trackedResourceSet
 }
 
@@ -647,7 +673,7 @@ func NewDirectionalShadowMap(cx *core.Scope, dev *gpu.Device, opts ShadowMapOpti
 	}
 	maxCasters := opts.effectiveMaxCasters()
 	align := uint64(dev.Limits().MinUniformBufferAlignment)
-	if align < ShadowCasterUniformSize {
+	if align < directionalCutoutCasterSize {
 		align = 256
 	}
 	casterBufSize := uint64(maxCasters) * align
@@ -763,6 +789,7 @@ func NewDirectionalShadowMap(cx *core.Scope, dev *gpu.Device, opts ShadowMapOpti
 		}
 		sm.mirror = newMirroredCasterPipeline(cx, depthPipeDesc)
 	}
+	sm.cutout = newShadowCutoutCasters(cx, label, directionalCutoutCasterWGSL, sm.casterBuf, directionalCutoutCasterSize, depthPipeDesc)
 
 	sm.uniformBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label:    label + " uniforms",
@@ -1096,6 +1123,27 @@ func (s *DirectionalShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh 
 	return true
 }
 
+// DrawCutoutCaster is [DirectionalShadowMap.DrawCasterWithWinding] for an alpha-masked or alpha-hashed caster: the fragments cut's alpha leaves out write no depth, so light passes through the caster's holes as the main pass shows them (#3800). It draws with a depth pipeline that samples cut.Texture, which the map creates on its first cutout caster; [DirectionalShadowMap.DrawCaster] keeps the vertex-only pipeline for opaque casters. It returns false and draws nothing for the same reasons as DrawCasterWithWinding, or when the cutout pipeline or cut's texture cannot be bound.
+func (s *DirectionalShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCutoutMesh, model math3d.Mat4, mode ShadowMode, mirrored bool, cut ShadowCutout) bool {
+	if s == nil || pass == nil || s.passDev == nil || !s.Valid() || mesh == nil || !mesh.Valid() || !mode.CastsShadow() {
+		return false
+	}
+	if s.casterSlot >= s.maxCasters {
+		return false
+	}
+	offset := uint64(s.casterSlot) * s.casterAlign
+	if !s.cutout.bind(s.passDev, pass, &s.curPipe, mesh, cut, mode, mirrored, uint32(offset)) {
+		return false
+	}
+	s.casterSlot++
+	mvp := s.uniforms.LightViewProj.Mul(model)
+	putMat4(s.cutoutScratch[:], &mvp)
+	encodeShadowCutout(s.cutoutScratch[ShadowCasterUniformSize:], cut)
+	s.passDev.WriteBuffer(s.casterBuf, offset, s.cutoutScratch[:])
+	mesh.Draw(pass)
+	return true
+}
+
 // Close releases all GPU resources owned by s now rather than waiting for its scope to be disposed. Safe to call on a nil receiver or more than once.
 func (s *DirectionalShadowMap) Close() error {
 	if s == nil {
@@ -1131,6 +1179,7 @@ func (s *DirectionalShadowMap) Close() error {
 		closeOne(s.mirror.pipe)
 		s.mirror.pipe = nil
 	}
+	err = errors.Join(err, s.cutout.close())
 	if s.depthPipeDoubleSided != nil {
 		closeOne(s.depthPipeDoubleSided)
 	}

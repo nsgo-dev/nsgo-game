@@ -97,6 +97,33 @@ fn vs_local_shadow_depth(in: VertexIn) -> @builtin(position) vec4<f32> {
 }
 `
 
+// localCutoutCasterSize is the byte size of a cutout caster's uniform data in a spot or point shadow map's caster slot: its light and model matrices and the [ShadowCutout] block.
+const localCutoutCasterSize = localShadowCasterDataSize + shadowCutoutDataSize
+
+// localCutoutCasterWGSL declares the cutout caster uniform and vertex entries of the spot and point shadow maps.
+const localCutoutCasterWGSL = `
+struct ShadowCutoutCaster {
+	light_view_proj: mat4x4<f32>,
+	model: mat4x4<f32>,
+	params: vec4<f32>,
+	uv_transform: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> cutout_caster: ShadowCutoutCaster;
+
+@vertex
+fn vs_shadow_cutout(in: ShadowCutoutVertexIn) -> ShadowCutoutVertexOut {
+	let clip = cutout_caster.light_view_proj * (cutout_caster.model * vec4<f32>(in.pos, 1.0));
+	return shadow_cutout_vertex(clip, in.pos, in.normal, in.uv, 1.0, cutout_caster.params, cutout_caster.uv_transform);
+}
+
+@vertex
+fn vs_shadow_cutout_colored(in: ShadowCutoutColoredVertexIn) -> ShadowCutoutVertexOut {
+	let clip = cutout_caster.light_view_proj * (cutout_caster.model * vec4<f32>(in.pos, 1.0));
+	return shadow_cutout_vertex(clip, in.pos, in.normal, in.uv, in.color.a, cutout_caster.params, cutout_caster.uv_transform);
+}
+`
+
 // spotShadowStructWGSL declares the uniform block shared by [SpotShadowWGSL] and [SpotShadowWGSLForGroup].
 const spotShadowStructWGSL = `struct SpotShadow {
 	view_proj: mat4x4<f32>,
@@ -704,8 +731,10 @@ type localShadowResources struct {
 	depthPipe            *gpu.Pipeline
 	depthPipeDoubleSided *gpu.Pipeline
 	mirror               *mirroredCasterPipeline
+	cutout               *shadowCutoutCasters
 	curPipe              *gpu.Pipeline
 	tracked              trackedResourceSet
+	cutoutScratch        [localCutoutCasterSize]byte
 }
 
 // newLocalShadowResources creates a width x height Depth32Float target, its comparison sampler and sampling bind group, a uniformSize uniform buffer, a casterSlots-slot dynamic-offset caster buffer and the depth-only caster pipeline.
@@ -835,6 +864,7 @@ func newLocalShadowResources(cx *core.Scope, dev *gpu.Device, label string, widt
 		}
 		r.mirror = newMirroredCasterPipeline(cx, pipeDesc)
 	}
+	r.cutout = newShadowCutoutCasters(cx, label, localCutoutCasterWGSL, r.casterBuf, localCutoutCasterSize, pipeDesc)
 	return r, nil
 }
 
@@ -873,6 +903,7 @@ func (r *localShadowResources) close() error {
 		closeOne(r.mirror.pipe)
 		r.mirror.pipe = nil
 	}
+	err = errors.Join(err, r.cutout.close())
 	if r.depthPipeDoubleSided != nil {
 		closeOne(r.depthPipeDoubleSided)
 	}
@@ -913,6 +944,19 @@ func (r *localShadowResources) drawCaster(dev *gpu.Device, pass *gpu.RenderPass,
 	dev.WriteBuffer(r.casterBuf, offset, scratch)
 	pass.SetBindGroup(0, r.casterGroup, uint32(offset))
 	mesh.Draw(pass)
+}
+
+// drawCutoutCaster is drawCaster for a [ShadowCutout] caster drawn with mode and winding mirrored, and reports false, drawing nothing, when its pipeline or texture cannot be bound.
+func (r *localShadowResources) drawCutoutCaster(dev *gpu.Device, pass *gpu.RenderPass, slot uint32, lightVP, model math3d.Mat4, mesh ShadowCutoutMesh, cut ShadowCutout, mode ShadowMode, mirrored bool) bool {
+	offset := uint64(slot) * localShadowCasterSlotStride
+	if !r.cutout.bind(dev, pass, &r.curPipe, mesh, cut, mode, mirrored, uint32(offset)) {
+		return false
+	}
+	encodeLocalShadowCaster(r.cutoutScratch[:], lightVP, model)
+	encodeShadowCutout(r.cutoutScratch[localShadowCasterDataSize:], cut)
+	dev.WriteBuffer(r.casterBuf, offset, r.cutoutScratch[:])
+	mesh.Draw(pass)
+	return true
 }
 
 // SpotShadowMap manages a depth-only perspective 2D shadow map, its depth caster pipeline and its sampling bind group for the first spot light of a [LightRig].
@@ -1097,6 +1141,21 @@ func (s *SpotShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUMes
 		return false
 	}
 	s.res.drawCaster(s.passDev, pass, s.casterScratch[:], s.casterSlot, s.uniforms.ViewProj, model, mesh)
+	s.casterSlot++
+	return true
+}
+
+// DrawCutoutCaster is [SpotShadowMap.DrawCasterWithWinding] for an alpha-masked or alpha-hashed caster: the fragments cut's alpha leaves out write no depth, so light passes through the caster's holes as the main pass shows them (#3800). It draws with a depth pipeline that samples cut.Texture, which the map creates on its first cutout caster; [SpotShadowMap.DrawCaster] keeps the vertex-only pipeline for opaque casters. It returns false and draws nothing for the same reasons as DrawCasterWithWinding, or when the cutout pipeline or cut's texture cannot be bound.
+func (s *SpotShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCutoutMesh, model math3d.Mat4, mode ShadowMode, mirrored bool, cut ShadowCutout) bool {
+	if s == nil || pass == nil || s.passDev == nil || !s.updated || !s.Valid() || mesh == nil || !mesh.Valid() || !mode.CastsShadow() {
+		return false
+	}
+	if s.casterSlot >= s.cfg.MaxCasters {
+		return false
+	}
+	if !s.res.drawCutoutCaster(s.passDev, pass, s.casterSlot, s.uniforms.ViewProj, model, mesh, cut, mode, mirrored) {
+		return false
+	}
 	s.casterSlot++
 	return true
 }
@@ -1344,6 +1403,23 @@ func (p *PointShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUMe
 	}
 	slot := uint32(face)*p.cfg.MaxCasters + p.faceSlot[face]
 	p.res.drawCaster(p.passDev, pass, p.casterScratch[:], slot, p.faceViewProj[face], model, mesh)
+	p.faceSlot[face]++
+	return true
+}
+
+// DrawCutoutCaster is [PointShadowMap.DrawCasterWithWinding] for an alpha-masked or alpha-hashed caster: the fragments cut's alpha leaves out write no depth, so light passes through the caster's holes as the main pass shows them (#3800). It draws with a depth pipeline that samples cut.Texture, which the map creates on its first cutout caster; [PointShadowMap.DrawCaster] keeps the vertex-only pipeline for opaque casters. It returns false and draws nothing for the same reasons as DrawCasterWithWinding, or when the cutout pipeline or cut's texture cannot be bound.
+func (p *PointShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCutoutMesh, model math3d.Mat4, mode ShadowMode, mirrored bool, cut ShadowCutout) bool {
+	if p == nil || pass == nil || p.passDev == nil || !p.updated || !p.Valid() || mesh == nil || !mesh.Valid() || !mode.CastsShadow() {
+		return false
+	}
+	face := p.activeFace
+	if p.faceSlot[face] >= p.cfg.MaxCasters {
+		return false
+	}
+	slot := uint32(face)*p.cfg.MaxCasters + p.faceSlot[face]
+	if !p.res.drawCutoutCaster(p.passDev, pass, slot, p.faceViewProj[face], model, mesh, cut, mode, mirrored) {
+		return false
+	}
 	p.faceSlot[face]++
 	return true
 }

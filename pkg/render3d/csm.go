@@ -682,6 +682,37 @@ fn vs_csm_depth(in: CSMDepthIn) -> @builtin(position) vec4<f32> {
 }
 `
 
+// csmCutoutCasterSize is the byte size of a cutout caster's slot data in [CascadedShadowMap]'s caster buffer: its model matrix and the [ShadowCutout] block.
+const csmCutoutCasterSize = 64 + shadowCutoutDataSize
+
+// csmCutoutCasterWGSL declares [CascadedShadowMap]'s cascade and cutout caster uniforms and cutout vertex entries.
+const csmCutoutCasterWGSL = `
+struct CSMCascadeUniform {
+	light_view_proj: mat4x4<f32>,
+}
+
+struct ShadowCutoutCaster {
+	world: mat4x4<f32>,
+	params: vec4<f32>,
+	uv_transform: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> csm_cascade: CSMCascadeUniform;
+@group(1) @binding(0) var<uniform> cutout_caster: ShadowCutoutCaster;
+
+@vertex
+fn vs_shadow_cutout(in: ShadowCutoutVertexIn) -> ShadowCutoutVertexOut {
+	let clip = csm_cascade.light_view_proj * (cutout_caster.world * vec4<f32>(in.pos, 1.0));
+	return shadow_cutout_vertex(clip, in.pos, in.normal, in.uv, 1.0, cutout_caster.params, cutout_caster.uv_transform);
+}
+
+@vertex
+fn vs_shadow_cutout_colored(in: ShadowCutoutColoredVertexIn) -> ShadowCutoutVertexOut {
+	let clip = csm_cascade.light_view_proj * (cutout_caster.world * vec4<f32>(in.pos, 1.0));
+	return shadow_cutout_vertex(clip, in.pos, in.normal, in.uv, in.color.a, cutout_caster.params, cutout_caster.uv_transform);
+}
+`
+
 // csmStructWGSL declares the CSMUniforms block shared by [CSMWGSL] and [CSMWGSLForGroup].
 const csmStructWGSL = `struct CSMUniforms {
 	light_vp0: mat4x4<f32>,
@@ -1122,15 +1153,28 @@ type CascadedShadowMap struct {
 	maxCasters   int
 	casterSlot   int
 	casterSlots  map[math3d.Mat4]uint32
+	// cutoutSlots are the caster slots [CascadedShadowMap.DrawCutoutCaster] took since the last Update, by model and encoded [ShadowCutout].
+	cutoutSlots map[csmCutoutSlotKey]uint32
 
 	depthPipe *gpu.Pipeline
+	cutout    *shadowCutoutCasters
+	// curPipe is the pipeline the open cascade pass has set and activeCascade its cascade, whose group the pass binds again after switching pipelines.
+	curPipe       *gpu.Pipeline
+	activeCascade int
 
 	frame        CSMFrame
 	atlasCleared bool
 
 	uniformScratch [CSMUniformSize]byte
 	matScratch     [64]byte
+	cutoutScratch  [csmCutoutCasterSize]byte
 	tracked        trackedResourceSet
+}
+
+// csmCutoutSlotKey identifies a cutout caster's slot: its model matrix and its encoded [ShadowCutout] block.
+type csmCutoutSlotKey struct {
+	model  math3d.Mat4
+	cutout [shadowCutoutDataSize]byte
 }
 
 // NewCascadedShadowMap validates cfg and allocates the 2D depth atlas, comparison sampler, uniform buffers, bind groups, and depth-only caster pipeline on dev, scoped to cx.
@@ -1276,7 +1320,7 @@ func NewCascadedShadowMap(cx *core.Scope, dev *gpu.Device, cfg CSMConfig) (*Casc
 	if align < 64 {
 		align = 256
 	}
-	c.casterStride = ((64 + align - 1) / align) * align
+	c.casterStride = ((csmCutoutCasterSize + align - 1) / align) * align
 	casterBytes := make([]byte, c.casterStride*uint64(c.maxCasters))
 	// Slot 0 is permanently Identity so world-space casters need zero writes.
 	encodeMat4Into(casterBytes[:64], math3d.Mat4Identity())
@@ -1335,7 +1379,7 @@ func NewCascadedShadowMap(cx *core.Scope, dev *gpu.Device, cfg CSMConfig) (*Casc
 		cleanup()
 		return nil, err
 	}
-	c.depthPipe, err = dev.CreatePipeline(cx, gpu.PipelineDesc{
+	depthDesc := gpu.PipelineDesc{
 		Label:         label + " depth pipeline",
 		Layouts:       []*gpu.BindGroupLayout{c.cascadeLayout, c.casterLayout},
 		Vertex:        gpu.ShaderStage{Module: depthMod, EntryPoint: "vs_csm_depth"},
@@ -1351,11 +1395,13 @@ func NewCascadedShadowMap(cx *core.Scope, dev *gpu.Device, cfg CSMConfig) (*Casc
 			DepthCompare: gpu.CompareLess,
 		},
 		Retained: nCfg.Retained,
-	})
+	}
+	c.depthPipe, err = dev.CreatePipeline(cx, depthDesc)
 	if err != nil {
 		cleanup()
 		return nil, err
 	}
+	c.cutout = newShadowCutoutCasters(cx, label, csmCutoutCasterWGSL, c.casterBuf, csmCutoutCasterSize, depthDesc, c.cascadeLayout)
 
 	// Populate a valid initial frame so the uniform buffer starts well-defined.
 	c.frame = FitCascades(math3d.Mat4Identity(), math3d.Perspective(math3d.DegToRad(60), 1, 0.1, 100), 0.1, 100, math3d.Vec3{Y: -1}, nCfg)
@@ -1386,6 +1432,7 @@ func (c *CascadedShadowMap) Update(dev *gpu.Device, frame CSMFrame) error {
 	c.frame = frame
 	c.casterSlot = 1
 	clear(c.casterSlots)
+	clear(c.cutoutSlots)
 	c.atlasCleared = false
 
 	dev.WriteBuffer(c.uniformBuf, 0, c.frame.EncodeUniforms(c.uniformScratch[:]))
@@ -1423,7 +1470,19 @@ func (c *CascadedShadowMap) BeginCascadePass(enc RenderPassStarter, cascadeIdx i
 	pass.SetScissor(int32(vp[0]), int32(vp[1]), int32(vp[2]), int32(vp[3]))
 	pass.SetPipeline(c.depthPipe)
 	pass.SetBindGroup(0, c.cascadeGroups[cascadeIdx])
+	c.curPipe = c.depthPipe
+	c.activeCascade = cascadeIdx
 	return pass
+}
+
+// setDepthPipeline sets the vertex-only depth pipeline again after a cutout caster switched pass to its own, binding the active cascade's group with it.
+func (c *CascadedShadowMap) setDepthPipeline(pass *gpu.RenderPass) {
+	if c.curPipe == c.depthPipe {
+		return
+	}
+	pass.SetPipeline(c.depthPipe)
+	pass.SetBindGroup(0, c.cascadeGroups[c.activeCascade])
+	c.curPipe = c.depthPipe
 }
 
 // DrawCaster renders mesh as a shadow caster inside a pass opened by [CascadedShadowMap.BeginCascadePass], transforming its vertices by model, and reports whether it drew.
@@ -1451,7 +1510,48 @@ func (c *CascadedShadowMap) DrawCaster(pass *gpu.RenderPass, mesh *GPUMesh, mode
 		}
 		dynOffset = off
 	}
+	c.setDepthPipeline(pass)
 	pass.SetBindGroup(1, c.casterGroup, dynOffset)
+	mesh.Draw(pass)
+	return true
+}
+
+// DrawCutoutCaster is [CascadedShadowMap.DrawCaster] for an alpha-masked or alpha-hashed caster: the fragments cut's alpha leaves out write no depth, so light passes through the caster's holes as the main pass shows them (#3800). It draws with a depth pipeline that samples cut.Texture, which the map creates on its first cutout caster; DrawCaster keeps the vertex-only pipeline for opaque casters.
+//
+// Every distinct model and cut takes one slot of the caster transform buffer the first time it is drawn after [CascadedShadowMap.Update], shared with DrawCaster's [CSMConfig.MaxCasters] slots; drawing it into the next cascade reuses the slot. It returns false and draws nothing when an argument is invalid, every slot is taken, or the cutout pipeline or cut's texture cannot be bound.
+func (c *CascadedShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCutoutMesh, model math3d.Mat4, cut ShadowCutout) bool {
+	if c == nil || pass == nil || c.dev == nil || !c.Valid() || mesh == nil || !mesh.Valid() {
+		return false
+	}
+	key := csmCutoutSlotKey{model: model}
+	encodeShadowCutout(key.cutout[:], cut)
+	off, ok := c.cutoutSlots[key]
+	if !ok && c.casterSlot >= c.maxCasters {
+		return false
+	}
+	prev := c.curPipe
+	byteOff := uint64(c.casterSlot) * c.casterStride
+	if ok {
+		byteOff = uint64(off)
+	}
+	if !c.cutout.bind(c.dev, pass, &c.curPipe, mesh, cut, ShadowOn, false, uint32(byteOff)) {
+		return false
+	}
+	if c.curPipe != prev {
+		pass.SetBindGroup(0, c.cascadeGroups[c.activeCascade])
+	}
+	if !ok {
+		encodeMat4Into(c.cutoutScratch[:64], model)
+		copy(c.cutoutScratch[64:], key.cutout[:])
+		c.dev.WriteBuffer(c.casterBuf, byteOff, c.cutoutScratch[:])
+		c.casterSlot++
+		if finiteMat4(model) {
+			if c.cutoutSlots == nil {
+				c.cutoutSlots = make(map[csmCutoutSlotKey]uint32)
+			}
+			c.cutoutSlots[key] = uint32(byteOff)
+		}
+	}
 	mesh.Draw(pass)
 	return true
 }
@@ -1461,6 +1561,7 @@ func (c *CascadedShadowMap) DrawCasterGroup(pass *gpu.RenderPass, mesh *GPUMesh,
 	if c == nil || pass == nil || !c.Valid() || !mesh.Valid() || modelGroup == nil || !modelGroup.Valid() {
 		return
 	}
+	c.setDepthPipeline(pass)
 	pass.SetBindGroup(1, modelGroup, dynamicOffsets...)
 	mesh.Draw(pass)
 }
@@ -1629,6 +1730,9 @@ func (c *CascadedShadowMap) Close() error {
 		if err := cl.Close(); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := c.cutout.close(); err != nil {
+		errs = append(errs, err)
 	}
 	closeIf(c.depthPipe)
 	closeIf(c.casterGroup)

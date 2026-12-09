@@ -4617,30 +4617,38 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		passTarget = &r.shadowTarget
 	}
 	fc := r.activeCapture()
-	casterMesh := func(it *render3d.DrawItem) *render3d.GPUMesh {
+	// caster returns the mesh item i casts its shadow with, or nil when it casts none. For an alpha-masked or alpha-hashed part it also returns the mesh and alpha it is drawn with as a cutout caster, so its shadow has the holes the main pass discards (#3800).
+	caster := func(i int) (gm *render3d.GPUMesh, cutMesh render3d.ShadowCutoutMesh, cut render3d.ShadowCutout) {
+		it := &r.items[i]
 		if it.PipelineID == fogVolumePipelineID {
-			return nil
+			return nil, nil, cut
 		}
 		hSlot, pIdx := splitDrawItemID(it.ID)
 		if hSlot < 0 || hSlot >= len(r.handles) {
-			return nil
+			return nil, nil, cut
 		}
 		he := &r.handles[hSlot]
 		if !he.alive || !he.ready || he.preparedSeq != r.planSeq || pIdx >= len(he.parts) {
-			return nil
+			return nil, nil, cut
 		}
 		// Prepare draws a transmissive part with BlendAlphaBlend only to sort it into the transparent list, so its own material's blend decides whether it casts a shadow, as it did before it was transmissive.
+		pr := &he.parts[pIdx]
 		blend := it.Blend
-		if pr := &he.parts[pIdx]; pr.trans && pr.part != nil {
+		if pr.trans && pr.part != nil {
 			blend = drawBlendMode(pr.part.Material)
 		}
 		if blend == render3d.BlendAlphaBlend {
-			return nil
+			return nil, nil, cut
 		}
 		if int(it.MeshID) >= len(r.meshes) || r.meshes[it.MeshID] == nil {
-			return nil
+			return nil, nil, cut
 		}
-		return r.meshes[it.MeshID].gpu
+		sm := r.meshes[it.MeshID]
+		if blend != render3d.BlendAlphaMask || pr.part == nil {
+			return sm.gpu, nil, cut
+		}
+		cutMesh, cut = r.shadowCutout(pr, sm)
+		return sm.gpu, cutMesh, cut
 	}
 	if r.dirShadowActive && r.dirShadow != nil {
 		pushDebugGroup(target, "render3d.shadow.directional")
@@ -4657,14 +4665,20 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}, r.dirShadow.DepthTexture(), true)
 			}
 			for i := range r.items {
-				gm := casterMesh(&r.items[i])
-				if gm == nil || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
+				gm, cutMesh, cut := caster(i)
+				if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 					continue
 				}
-				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.directional")) {
+				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], "shadow.directional", cutMesh != nil)) {
 					continue
 				}
-				r.dirShadow.DrawCasterWithWinding(pass, gm, r.items[i].Transform, r.items[i].Shadow, r.items[i].PipelineID&mirroredPipeline != 0)
+				it := &r.items[i]
+				mirrored := it.PipelineID&mirroredPipeline != 0
+				if cutMesh != nil {
+					r.dirShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
+					continue
+				}
+				r.dirShadow.DrawCasterWithWinding(pass, gm, it.Transform, it.Shadow, mirrored)
 			}
 			for ti := range r.terrains {
 				gt := &r.terrains[ti]
@@ -4702,11 +4716,17 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}, r.csm.DepthTexture(), true)
 			}
 			for i := range r.items {
-				gm := casterMesh(&r.items[i])
-				if gm == nil || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
+				gm, cutMesh, cut := caster(i)
+				if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
 					continue
 				}
-				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.cascade%d", cascade))) {
+				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.cascade%d", cascade), cutMesh != nil)) {
+					continue
+				}
+				if cutMesh != nil {
+					if r.items[i].Shadow.CastsShadow() {
+						r.csm.DrawCutoutCaster(pass, cutMesh, r.items[i].Transform, cut)
+					}
 					continue
 				}
 				drawCaster(pass, gm, r.items[i].Transform, r.items[i].Shadow)
@@ -4740,14 +4760,20 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					}, r.spotShadow.DepthTexture(), true)
 				}
 				for i := range r.items {
-					gm := casterMesh(&r.items[i])
-					if gm == nil || !render3d.ShouldCastShadow(r.items[i], r.spotShadowMasks[tile]) {
+					gm, cutMesh, cut := caster(i)
+					if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.spotShadowMasks[tile]) {
 						continue
 					}
-					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.spot.tile%d", tile))) {
+					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.spot.tile%d", tile), cutMesh != nil)) {
 						continue
 					}
-					r.spotShadow.DrawCasterWithWinding(pass, gm, r.items[i].Transform, r.items[i].Shadow, r.items[i].PipelineID&mirroredPipeline != 0)
+					it := &r.items[i]
+					mirrored := it.PipelineID&mirroredPipeline != 0
+					if cutMesh != nil {
+						r.spotShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
+						continue
+					}
+					r.spotShadow.DrawCasterWithWinding(pass, gm, it.Transform, it.Shadow, mirrored)
 				}
 				for ti := range r.terrains {
 					gt := &r.terrains[ti]
@@ -4779,14 +4805,20 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					}, r.pointShadow.DepthTexture(), true)
 				}
 				for i := range r.items {
-					gm := casterMesh(&r.items[i])
-					if gm == nil || !render3d.ShouldCastShadow(r.items[i], r.ptShadowMask) {
+					gm, cutMesh, cut := caster(i)
+					if (gm == nil && cutMesh == nil) || !render3d.ShouldCastShadow(r.items[i], r.ptShadowMask) {
 						continue
 					}
-					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.face%d", face))) {
+					if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.point.face%d", face), cutMesh != nil)) {
 						continue
 					}
-					r.pointShadow.DrawCasterWithWinding(pass, gm, r.items[i].Transform, r.items[i].Shadow, r.items[i].PipelineID&mirroredPipeline != 0)
+					it := &r.items[i]
+					mirrored := it.PipelineID&mirroredPipeline != 0
+					if cutMesh != nil {
+						r.pointShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
+						continue
+					}
+					r.pointShadow.DrawCasterWithWinding(pass, gm, it.Transform, it.Shadow, mirrored)
 				}
 				for ti := range r.terrains {
 					gt := &r.terrains[ti]
@@ -4805,6 +4837,39 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 	}
 }
 
+// shadowCutout returns the mesh and alpha the alpha-masked or alpha-hashed part pr, drawn with mesh slot sm, is drawn with as a shadow cutout caster: its colored mesh when it draws vertex colors, and the base color texture, sampler, alpha, cutoff, hash and UV mapping its main pass discards fragments by.
+func (r *Renderer) shadowCutout(pr *partRecord, sm *sharedMesh) (render3d.ShadowCutoutMesh, render3d.ShadowCutout) {
+	m := &pr.part.Material
+	cut := render3d.ShadowCutout{
+		Texture:     r.white,
+		Sampler:     r.defaultSampler,
+		Alpha:       min(max(m.BaseColor.W, 0), 1),
+		Hash:        m.AlphaHash && m.AlphaMode != render3d.AlphaBlend,
+		UVTransform: sanitizeUVTransform(m.UVTransform),
+		Triplanar:   m.Triplanar,
+	}
+	if m.AlphaMode == render3d.AlphaMask {
+		cut.Cutoff = sanitizeAlphaCutoff(m.AlphaCutoff)
+	}
+	if int(pr.matSlot) < len(r.materials) {
+		if mat := r.materials[pr.matSlot]; mat != nil {
+			if mat.tex != nil && mat.tex.gpu != nil {
+				cut.Texture = mat.tex.gpu
+			}
+			if mat.sampler != nil && mat.sampler.gpu != nil {
+				cut.Sampler = mat.sampler.gpu
+			}
+		}
+	}
+	if sm.colored != nil && drawsVertexColors(pr.part) {
+		return sm.colored, cut
+	}
+	if sm.gpu == nil {
+		return nil, cut
+	}
+	return sm.gpu, cut
+}
+
 func (r *Renderer) activeCapture() *render3d.FrameCapture {
 	if r != nil && r.frameCapture != nil && r.frameCapture.Active() {
 		return r.frameCapture
@@ -4819,19 +4884,25 @@ func loadOpName(clear bool) string {
 	return "load"
 }
 
-func (r *Renderer) capturedShadowDraw(item render3d.DrawItem, pipelineKey string) render3d.CapturedDraw {
+// capturedShadowDraw describes item's draw into the shadow pass pipelineKey for a frame capture; cutout reports that it is drawn as a render3d.ShadowCutout caster, with the depth pipeline that has a fragment stage.
+func (r *Renderer) capturedShadowDraw(item render3d.DrawItem, pipelineKey string, cutout bool) render3d.CapturedDraw {
 	objName := fmt.Sprintf("object_%d", item.ID)
 	if pr := r.partRecordFor(item.ID); pr != nil && pr.drawable.Object != "" {
 		objName = pr.drawable.Object
+	}
+	shader, blend := "shadow_depth", "opaque"
+	if cutout {
+		shader, blend = "shadow_cutout", "alpha_mask"
+		pipelineKey += ".cutout"
 	}
 	return render3d.CapturedDraw{
 		ObjectID:      item.ID,
 		ObjectName:    objName,
 		Mesh:          fmt.Sprintf("mesh#%d", item.MeshID),
 		Material:      "shadow_caster",
-		Shader:        "shadow_depth",
+		Shader:        shader,
 		PipelineKey:   pipelineKey,
-		BlendState:    "opaque",
+		BlendState:    blend,
 		DepthState:    "less/write",
 		InstanceCount: 1,
 		Triangles:     uint64(item.Triangles),
