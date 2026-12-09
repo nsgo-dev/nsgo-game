@@ -307,6 +307,8 @@ type Part struct {
 	materialKey   materialKey
 	morph         *render3d.MorphMesh
 	morphRawNames []string
+	// materialName is the source glTF material's name, which ExportGLB writes; it is empty for unnamed and default glTF materials and for material files.
+	materialName string
 	// cloth links a deforming cloth3d part back to its *Cloth so Renderer.Prepare detects revision changes.
 	cloth *Cloth
 }
@@ -1934,6 +1936,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		var mat Material
 		var matID uint32
 		var matKey materialKey
+		var matName string
 		var err error
 		if g.override != "" {
 			if g.overrideLocal {
@@ -1949,6 +1952,9 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 			}
 		} else {
 			mat, matID, matKey, err = g.gltfMaterial(prim.Material)
+			if prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
+				matName = g.doc.Materials[prim.Material].Name
+			}
 		}
 		if err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
@@ -1987,6 +1993,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				MaterialID:    matID,
 				Lightmap:      plm,
 				materialKey:   matKey,
+				materialName:  matName,
 				morph:         mm,
 				morphRawNames: rawNames,
 			}
@@ -2014,7 +2021,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if mesh, key.tangents, err = withNormalMapTangents(mesh, &mat, written); err != nil {
 			return nil, fmt.Errorf("mesh %d (%q) primitive %d tangents: %w", mi, gm.Name, pi, err)
 		}
-		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey}
+		part := Part{Mesh: mesh, VertexColors: colors, MeshID: g.meshID(key), Material: mat, MaterialID: matID, Lightmap: plm, meshKey: key, materialKey: matKey, materialName: matName}
 		if skin != nil {
 			if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
 				return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)

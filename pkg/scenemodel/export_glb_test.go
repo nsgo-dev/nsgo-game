@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -1793,5 +1794,105 @@ func TestExportGLBSkinEdgeCases(t *testing.T) {
 		if err := scenemodel.ExportGLB(tc.b, &bytes.Buffer{}, scenemodel.ExportOptions{}); err == nil {
 			t.Errorf("ExportGLB(%s) succeeded, want error", tc.name)
 		}
+	}
+}
+
+// TestExportGLBKeepsGLTFMaterialNames exports path-loaded glTF models and requires each source material's name back after gltf.Load, unnamed and default materials named material_<ID>, material files named by path, and duplicate names made unique with a ".001" suffix (#3764).
+func TestExportGLBKeepsGLTFMaterialNames(t *testing.T) {
+	quad := texturedQuadGLTF(t)
+	unnamed := strings.Replace(quad, `"name":"checker",`, "", 1)
+	noMaterial := strings.Replace(quad, `,"material":0`, "", 1)
+	if unnamed == quad || noMaterial == quad {
+		t.Fatal("texturedQuadGLTF changed; update the replacements")
+	}
+	fsys := fstest.MapFS{
+		"models/crate.glb":              {Data: crateGLB(t)},
+		"models/crate_copy.glb":         {Data: crateGLB(t)},
+		"models/unnamed.gltf":           {Data: []byte(unnamed)},
+		"models/default.gltf":           {Data: []byte(noMaterial)},
+		"materials/red.material.yaml":   {Data: []byte("type: material\nversion: 1\nname: Red\nbaseColor: '#ff0000'\n")},
+		"materials/plain.material.yaml": {Data: []byte("type: material\nversion: 1\nname: Plain\n")},
+	}
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: crate
+        model: models/crate.glb
+      - id: crate_copy
+        x: 3
+        model: models/crate_copy.glb
+      - id: unnamed
+        x: 6
+        model: models/unnamed.gltf
+      - id: default
+        x: 9
+        model: models/default.gltf
+      - id: box
+        x: 12
+        mesh: box
+        material: materials/red.material.yaml
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := exportBytes(t, built, scenemodel.ExportOptions{})
+	if again := exportBytes(t, built, scenemodel.ExportOptions{}); !bytes.Equal(data, again) {
+		t.Fatal("ExportGLB is not deterministic")
+	}
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	materialOf := func(nodeName string) string {
+		t.Helper()
+		for _, n := range loaded.Nodes {
+			if n.Name == nodeName && n.Mesh >= 0 {
+				return loaded.Materials[loaded.Meshes[n.Mesh].Primitives[0].Material].Name
+			}
+		}
+		t.Fatalf("no exported mesh node %q", nodeName)
+		return ""
+	}
+	var names []string
+	for _, m := range loaded.Materials {
+		names = append(names, m.Name)
+	}
+	want := []string{"Wood", "Brass", "Wood.001", "Brass.001", "materials/red.material.yaml"}
+	for _, w := range want {
+		if !slices.Contains(names, w) {
+			t.Fatalf("material names = %q, want %q among them", names, w)
+		}
+	}
+	if len(names) != 7 {
+		t.Fatalf("material names = %q, want 7 materials", names)
+	}
+	seen := make(map[string]bool)
+	for _, n := range names {
+		if seen[n] {
+			t.Fatalf("material names = %q, want unique names", names)
+		}
+		seen[n] = true
+	}
+	// The unnamed and the default glTF material each fall back to material_<MaterialID>.
+	var fallback int
+	for _, n := range names {
+		if strings.HasPrefix(n, "material_") {
+			fallback++
+		}
+	}
+	if fallback != 2 {
+		t.Fatalf("material names = %q, want 2 material_<ID> fallbacks", names)
+	}
+	if got := materialOf("box"); got != "materials/red.material.yaml" {
+		t.Fatalf("box material = %q, want its material file path", got)
+	}
+	if got := materialOf("Crate"); got != "Wood" {
+		t.Fatalf("Crate material = %q, want Wood", got)
 	}
 }

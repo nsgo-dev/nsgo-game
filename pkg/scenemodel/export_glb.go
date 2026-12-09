@@ -67,7 +67,7 @@ type ExportSkipped struct {
 //
 // Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera or animation channels stay on a transform-only node named after it with a "_transform" suffix. Only LOD level 0 is written.
 //
-// Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, and KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, and TransmissionTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, and KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, and TransmissionTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
 // opts.Animations adds sampled clips as glTF animations and opts.Cameras adds the scene's cameras; with both unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
@@ -326,6 +326,8 @@ type glbExporter struct {
 	texCache     map[exportTexKey]int
 	skinCache    map[*Skin]int
 	roughMRCache map[*Texture]*Texture
+	// materialNames holds the names given to exported materials so far.
+	materialNames map[string]bool
 
 	exportedSkins     []*Skin
 	requiredJoints    map[*scene3d.Node]bool
@@ -359,6 +361,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		geomCache:           make(map[exportGeomKey]exportGeomAccessors),
 		meshCache:           make(map[string]int),
 		matCache:            make(map[uint32]int),
+		materialNames:       make(map[string]bool),
 		imgPtrCache:         make(map[*Texture]int),
 		imgHashCache:        make(map[[32]byte]int),
 		samplerCache:        make(map[exportSamplerKey]int),
@@ -1717,7 +1720,7 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 		return idx, nil
 	}
 	m := p.Material
-	name := materialExportName(p)
+	name := e.uniqueMaterialName(materialExportName(p))
 	if err := validateExportMaterial(m, name); err != nil {
 		return -1, err
 	}
@@ -1951,16 +1954,25 @@ func (e *glbExporter) roughnessAsMetallicRoughness(rt *Texture) *Texture {
 	return t
 }
 
+// materialExportName returns the name p's material is exported under: its material file's path, else its source glTF material's name, else "material_<MaterialID>" for unnamed and default materials.
 func materialExportName(p *Part) string {
 	if p.materialKey.file != "" {
 		return p.materialKey.file
 	}
-	if p.materialKey.doc != nil && p.materialKey.index >= 0 && p.materialKey.index < len(p.materialKey.doc.Materials) {
-		if n := p.materialKey.doc.Materials[p.materialKey.index].Name; n != "" {
-			return n
-		}
+	if p.materialName != "" {
+		return p.materialName
 	}
 	return fmt.Sprintf("material_%d", p.MaterialID)
+}
+
+// uniqueMaterialName returns name, or when an earlier exported material already took it, name with the first free ".001", ".002", ... suffix, as Blender names duplicates, so every exported material name is unique.
+func (e *glbExporter) uniqueMaterialName(name string) string {
+	unique := name
+	for i := 1; e.materialNames[unique]; i++ {
+		unique = fmt.Sprintf("%s.%03d", name, i)
+	}
+	e.materialNames[unique] = true
+	return unique
 }
 
 func textureDetail(t *Texture, fallback string) string {

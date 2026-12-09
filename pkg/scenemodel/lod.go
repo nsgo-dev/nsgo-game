@@ -243,6 +243,7 @@ func (g *gltfObject) simplifyParts(srcParts []Part, ratio, maxError float32) ([]
 			Lightmap:     p.Lightmap,
 			meshKey:      key,
 			materialKey:  p.materialKey,
+			materialName: p.materialName,
 		}
 	}
 	return out, nil
