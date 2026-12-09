@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -227,6 +229,8 @@ func TestCommunityPCReleaseSelectDownloadAndInstall(t *testing.T) {
 		{Name: "ember-vigil-0.1.0-macos-arm64.dmg", Size: 19_000_000, DownloadURL: "https://example.invalid/mac-arm64.dmg"},
 		{Name: "ember-vigil-0.1.0-macos-x64.dmg", Size: 19_100_000, DownloadURL: "https://example.invalid/mac-x64.dmg"},
 		{Name: "ember-vigil-0.1.0-windows-x64-setup.exe", Size: 18_500_000, DownloadURL: "https://example.invalid/win-x64.exe"},
+		{Name: "ember-vigil-0.1.0-windows-x64.zip", Size: 18_400_000, DownloadURL: "https://example.invalid/win-x64.zip"},
+		{Name: "ember-vigil-0.1.0-windows-x64.msi", Size: 18_600_000, DownloadURL: "https://example.invalid/win-x64.msi"},
 		{Name: "ember-vigil-0.1.0-windows-arm64-setup.exe", Size: 18_200_000, DownloadURL: "https://example.invalid/win-arm64.exe"},
 		{Name: "ember-vigil-0.1.0-linux-x64.AppImage", Size: 18_900_000, DownloadURL: "https://example.invalid/linux-x64.AppImage"},
 		{Name: "ember-vigil-0.1.0-linux-arm64.AppImage", Size: 18_100_000, DownloadURL: "https://example.invalid/linux-arm64.AppImage"},
@@ -238,13 +242,20 @@ func TestCommunityPCReleaseSelectDownloadAndInstall(t *testing.T) {
 	}{
 		{"darwin", "arm64", "ember-vigil-0.1.0-macos-arm64.dmg"},
 		{"darwin", "amd64", "ember-vigil-0.1.0-macos-x64.dmg"},
-		{"windows", "amd64", "ember-vigil-0.1.0-windows-x64-setup.exe"},
-		{"windows", "arm64", "ember-vigil-0.1.0-windows-arm64-setup.exe"},
+		// Installers (.msi, setup .exe) are never picked: the launcher would record the installer as the game.
+		{"windows", "amd64", "ember-vigil-0.1.0-windows-x64.zip"},
+		{"windows", "arm64", ""},
 		{"linux", "amd64", "ember-vigil-0.1.0-linux-x64.AppImage"},
 		{"linux", "arm64", "ember-vigil-0.1.0-linux-arm64.AppImage"},
 	}
 	for _, tc := range cases {
 		got, ok := selectPCReleaseAsset(assets, tc.goos, tc.goarch)
+		if tc.want == "" {
+			if ok {
+				t.Fatalf("selectPCReleaseAsset(%s/%s) = %q, want no asset", tc.goos, tc.goarch, got.Name)
+			}
+			continue
+		}
 		if !ok || got.Name != tc.want {
 			t.Fatalf("selectPCReleaseAsset(%s/%s) = (%q, %v), want %q", tc.goos, tc.goarch, got.Name, ok, tc.want)
 		}
@@ -306,6 +317,10 @@ func TestCommunityPCReleaseSelectDownloadAndInstall(t *testing.T) {
 			]
 		}`))
 	})
+	zipSum := sha256.Sum256(zipBytes)
+	mux.HandleFunc("/dl/sha", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(hex.EncodeToString(zipSum[:]) + "  " + assetName + "\n"))
+	})
 	mux.HandleFunc("/dl/pkg.zip", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/zip")
 		_, _ = w.Write(zipBytes)
@@ -330,6 +345,9 @@ func TestCommunityPCReleaseSelectDownloadAndInstall(t *testing.T) {
 	rel, err := fetchGitHubRelease(context.Background(), srv.URL, "nsgo-dev/game-ember-vigil", runtime.GOOS, runtime.GOARCH)
 	if err != nil || rel.HostAsset == nil || rel.Tag != "v0.1.0" {
 		t.Fatalf("fetchGitHubRelease failed: rel=%+v err=%v", rel, err)
+	}
+	if rel.HostAsset.SHA256URL != srv.URL+"/dl/sha" {
+		t.Fatalf("expected the .sha256 sidecar to be attached to the host asset, got %q", rel.HostAsset.SHA256URL)
 	}
 
 	// End-to-end Launcher.DownloadCommunityProject -> installs into gamesDir -> visible in Game Library & Community InstalledBySlug.
@@ -391,6 +409,33 @@ func TestCommunityPCReleaseSelectDownloadAndInstall(t *testing.T) {
 	if len(discovered) != 1 {
 		t.Fatalf("expected exactly 1 deduplicated game from DiscoverLocalGames, got %d: %+v", len(discovered), discovered)
 	}
+
+	// A later community install rescans the library; another game that is running must stay running so its Stop action remains reachable.
+	otherExe := filepath.Join(gamesDir, "other-game", "other-game")
+	if err := os.MkdirAll(filepath.Dir(otherExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherExe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeInstalledLibraryManifest(gamesDir, installedLibraryManifest{Slug: "other-game", Title: "Other Game", Path: otherExe}); err != nil {
+		t.Fatal(err)
+	}
+	l.mu.Lock()
+	l.games = append(l.games, LibraryGame{ID: "other-game", Title: "Other Game", Path: otherExe, State: GameRunning})
+	l.mu.Unlock()
+	l.DownloadCommunityProject("ember-vigil")
+	var other LibraryGame
+	l.mu.Lock()
+	for _, g := range l.games {
+		if g.ID == "other-game" {
+			other = g
+		}
+	}
+	l.mu.Unlock()
+	if other.State != GameRunning {
+		t.Fatalf("expected running state to survive the library rescan, got %+v toast=%q", other, l.Toast())
+	}
 }
 
 func TestCommunityDownloadDoesNotRemountCardsOrImages(t *testing.T) {
@@ -417,7 +462,7 @@ func TestCommunityDownloadDoesNotRemountCardsOrImages(t *testing.T) {
 					},
 				}, nil
 			},
-			DownloadCommunityProject: func(project CommunityProject, release CommunityRelease, gamesDir string, onProgress func(CommunityDownloadProgress), logf func(LogLevel, string)) (CommunityInstallResult, error) {
+			DownloadCommunityProject: func(project CommunityProject, release CommunityRelease, gamesDir string, lang Language, onProgress func(CommunityDownloadProgress), logf func(LogLevel, string)) (CommunityInstallResult, error) {
 				dlTriggered = project.Slug
 				return CommunityInstallResult{}, os.ErrPermission
 			},
@@ -475,8 +520,7 @@ func TestCommunityDownloadDoesNotRemountCardsOrImages(t *testing.T) {
 	}
 	buildsBefore := communityGridBuilds.Load()
 
-	// Verify pressing the Download PC button inside the memoized action slot actually triggers download
-	// without opening the detail view!
+	// Verify pressing the Download PC button inside the memoized action slot actually triggers download without opening the detail view!
 	app.Press("id:community-download-govault")
 	app.Settle()
 	if dlTriggered != "govault" {
@@ -564,8 +608,7 @@ func TestInstallDownloadedTarGzArtifactAndMonorepoGuard(t *testing.T) {
 		t.Fatalf("expected extracted native binary mytool, got %q", installedBin)
 	}
 
-	// 4. When /releases/latest has no PC assets (e.g. Kando v0.78.x tag-only release),
-	// fetchGitHubRelease falls back to /releases?per_page=15 and selects the newest release with a desktop asset.
+	// 4. When /releases/latest has no PC assets (e.g. Kando v0.78.x tag-only release), fetchGitHubRelease falls back to /releases?per_page=15 and selects the newest release with a desktop asset.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/yldm-tech/Kando/releases/latest":

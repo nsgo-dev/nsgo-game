@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -21,8 +23,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 )
 
 func communityCachePath() string {
@@ -42,6 +42,8 @@ func readCommunityCache(cacheFile string) (CommunityCatalog, error) {
 	if err := json.Unmarshal(raw, &cat); err != nil {
 		return CommunityCatalog{}, err
 	}
+	// The cache is a copy of third-party catalog data, so it gets the same slug check as a fresh fetch.
+	cat.Projects = slices.DeleteFunc(cat.Projects, func(p CommunityProject) bool { return !validCommunitySlug(p.Slug) })
 	if len(cat.Projects) == 0 {
 		return CommunityCatalog{}, fmt.Errorf("empty cache")
 	}
@@ -82,8 +84,7 @@ func fetchCommunityProjectsDesktop(cachedOnly bool) (CommunityCatalog, error) {
 	return cat, nil
 }
 
-// fetchAwesomeNSGoCatalog fetches scores.json and every app entry from the yldm-tech/awesome-nsgo
-// repository concurrently over HTTP/2 keep-alive without depending on rate-limited GitHub API calls.
+// fetchAwesomeNSGoCatalog fetches scores.json and every app entry from the yldm-tech/awesome-nsgo repository concurrently over HTTP/2 keep-alive without depending on rate-limited GitHub API calls.
 func fetchAwesomeNSGoCatalog(ctx context.Context, rawBase, apiBase, siteBase string) (CommunityCatalog, error) {
 	client := &http.Client{
 		Timeout: 15 * time.Second,
@@ -130,8 +131,7 @@ func fetchAwesomeNSGoCatalog(ctx context.Context, rawBase, apiBase, siteBase str
 		}
 	}
 
-	// Best-effort listing from GitHub Contents API to pick up newly submitted apps not yet scored;
-	// gracefully ignored if rate-limited or unreachable.
+	// Best-effort listing from GitHub Contents API to pick up newly submitted apps not yet scored; gracefully ignored if rate-limited or unreachable.
 	if apiBase != "" {
 		apiCtx, apiCancel := context.WithTimeout(ctx, 3*time.Second)
 		if apiRaw, aerr := getBytes(apiCtx, apiBase); aerr == nil {
@@ -218,8 +218,7 @@ func normalizeAppLookupKey(s string) string {
 	return b.String()
 }
 
-// discoverInstalledCommunityAppsDesktop scans standard macOS application directories
-// (/Applications and ~/Applications) to recognize community apps already installed on disk.
+// discoverInstalledCommunityAppsDesktop scans standard macOS application directories (/Applications and ~/Applications) to recognize community apps already installed on disk.
 func discoverInstalledCommunityAppsDesktop(projects []CommunityProject) map[string]string {
 	if runtime.GOOS != "darwin" || len(projects) == 0 {
 		return nil
@@ -365,6 +364,12 @@ func fetchGitHubRelease(ctx context.Context, apiBase, repo, goos, goarch string)
 			CheckedAt:   time.Now().UTC(),
 		}
 		if host, ok := selectPCReleaseAsset(assets, goos, goarch); ok {
+			for _, a := range parsed.Assets {
+				if strings.EqualFold(a.Name, host.Name+".sha256") && strings.TrimSpace(a.BrowserDownloadURL) != "" {
+					host.SHA256URL = a.BrowserDownloadURL
+					break
+				}
+			}
 			rel.HostAsset = &host
 		}
 		return rel
@@ -390,8 +395,7 @@ func fetchGitHubRelease(ctx context.Context, apiBase, repo, goos, goarch string)
 		return CommunityRelease{}, fmt.Errorf("GitHub releases HTTP %d for %s", code, repo)
 	}
 
-	// Fall back to recent releases when /releases/latest is 404 (prerelease-only) or has no
-	// desktop asset for this OS/arch (e.g. a tag-only or mobile-only release like Kando's v0.78.x).
+	// Fall back to recent releases when /releases/latest is 404 (prerelease-only) or has no desktop asset for this OS/arch (e.g. a tag-only or mobile-only release like Kando's v0.78.x).
 	listRaw, listCode, listErr := doGet(base + "/repos/" + repo + "/releases?per_page=15")
 	if listErr != nil {
 		if hasLatest {
@@ -433,13 +437,49 @@ func fetchGitHubRelease(ctx context.Context, apiBase, repo, goos, goarch string)
 	return buildRelease(list[0]), nil
 }
 
+// maxCommunityDownloadBytes caps one community release download; a larger asset is refused rather than truncated.
+const maxCommunityDownloadBytes int64 = 2 << 30
+
+// fetchReleaseSHA256 downloads a release's "<name>.sha256" sidecar and returns the lowercase hex digest it lists. The sidecar is either the bare digest or sha256sum output ("<digest>  <name>").
+func fetchReleaseSHA256(ctx context.Context, client *http.Client, url string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "NSGo-Launcher/0.1")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) == 0 {
+		return "", fmt.Errorf("empty checksum file")
+	}
+	digest := strings.ToLower(fields[0])
+	if b, err := hex.DecodeString(digest); err != nil || len(b) != sha256.Size {
+		return "", fmt.Errorf("malformed sha256 %q", fields[0])
+	}
+	return digest, nil
+}
+
 func writeInstalledLibraryManifest(gamesDir string, m installedLibraryManifest) error {
-	m.Version = 1
+	if !validCommunitySlug(m.Slug) {
+		return fmt.Errorf("invalid library slug %q", m.Slug)
+	}
+	m.Version = libraryManifestVersion
 	metaDir := filepath.Join(gamesDir, ".nsgo-library")
 	if err := os.MkdirAll(metaDir, 0o755); err != nil {
 		return err
 	}
-	raw, err := yaml.Marshal(&m)
+	raw, err := marshalInstalledLibraryManifest(m)
 	if err != nil {
 		return err
 	}
@@ -455,11 +495,15 @@ func downloadCommunityProjectDesktop(
 	project CommunityProject,
 	release CommunityRelease,
 	gamesDir string,
+	lang Language,
 	onProgress func(CommunityDownloadProgress),
 	logf func(LogLevel, string),
 ) (CommunityInstallResult, error) {
 	if release.HostAsset == nil || strings.TrimSpace(release.HostAsset.DownloadURL) == "" {
 		return CommunityInstallResult{}, fmt.Errorf("no downloadable %s asset found for %s", hostPlatformDisplayName(), project.Name)
+	}
+	if !validCommunitySlug(project.Slug) {
+		return CommunityInstallResult{}, fmt.Errorf("invalid community project slug %q", project.Slug)
 	}
 	asset := *release.HostAsset
 	root := expandHome(strings.TrimSpace(gamesDir))
@@ -515,20 +559,28 @@ func downloadCommunityProjectDesktop(
 	if err != nil {
 		return CommunityInstallResult{}, err
 	}
-	const maxDownloadBytes = 2 << 30 // 2 GiB safety cap
+	failPart := func(err error) (CommunityInstallResult, error) {
+		_ = outFile.Close()
+		_ = os.Remove(partPath)
+		return CommunityInstallResult{}, err
+	}
 	buf := make([]byte, 64*1024)
 	var written int64
 	lastPct := -1
 	lastReport := time.Now()
-	limited := io.LimitReader(resp.Body, maxDownloadBytes)
+	hasher := sha256.New()
+	// Read one byte past the cap so an oversized body fails instead of ending in a silent EOF at the limit.
+	limited := io.LimitReader(resp.Body, maxCommunityDownloadBytes+1)
 	for {
 		n, rerr := limited.Read(buf)
 		if n > 0 {
-			if _, werr := outFile.Write(buf[:n]); werr != nil {
-				_ = outFile.Close()
-				_ = os.Remove(partPath)
-				return CommunityInstallResult{}, werr
+			if written+int64(n) > maxCommunityDownloadBytes {
+				return failPart(fmt.Errorf("%s is larger than the %s download limit", safeName, formatByteSize(maxCommunityDownloadBytes)))
 			}
+			if _, werr := outFile.Write(buf[:n]); werr != nil {
+				return failPart(werr)
+			}
+			_, _ = hasher.Write(buf[:n])
 			written += int64(n)
 			pct := 0
 			if total > 0 {
@@ -555,9 +607,23 @@ func downloadCommunityProjectDesktop(
 			break
 		}
 		if rerr != nil {
-			_ = outFile.Close()
-			_ = os.Remove(partPath)
-			return CommunityInstallResult{}, rerr
+			return failPart(rerr)
+		}
+	}
+	// A body whose length differs from what the server or the release announced is truncated or substituted; never install it.
+	if want := resp.ContentLength; want > 0 && written != want {
+		return failPart(fmt.Errorf("incomplete download of %s: got %d of %d bytes", safeName, written, want))
+	}
+	if resp.ContentLength <= 0 && asset.Size > 0 && written != asset.Size {
+		return failPart(fmt.Errorf("incomplete download of %s: got %d of %d bytes", safeName, written, asset.Size))
+	}
+	if asset.SHA256URL != "" {
+		want, err := fetchReleaseSHA256(ctx, client, asset.SHA256URL)
+		if err != nil {
+			return failPart(fmt.Errorf("fetch checksum for %s: %w", safeName, err))
+		}
+		if got := hex.EncodeToString(hasher.Sum(nil)); got != want {
+			return failPart(fmt.Errorf("checksum mismatch for %s: got sha256 %s, release lists %s", safeName, got, want))
 		}
 	}
 	if err := outFile.Close(); err != nil {
@@ -589,10 +655,10 @@ func downloadCommunityProjectDesktop(
 	}
 
 	manifest := installedLibraryManifest{
-		Version:     1,
+		Version:     libraryManifestVersion,
 		Slug:        project.Slug,
 		Title:       project.Name,
-		Description: pickAwesomeText(project.Summary, LanguageZH),
+		Description: project.localizedSummary(lang),
 		Developer:   "@" + project.Author,
 		Repo:        project.Repo,
 		VersionTag:  release.Tag,
@@ -615,7 +681,16 @@ func downloadCommunityProjectDesktop(
 }
 
 func installDownloadedPCArtifact(artifactPath, gamesDir, slug, goos string) (string, error) {
+	// slug becomes a directory under gamesDir that is removed before extraction, so it must be one plain path component.
+	if !validCommunitySlug(slug) {
+		_ = os.Remove(artifactPath)
+		return "", fmt.Errorf("invalid community project slug %q", slug)
+	}
 	low := strings.ToLower(artifactPath)
+	if isInstallerReleaseAsset(filepath.Base(artifactPath)) {
+		_ = os.Remove(artifactPath)
+		return "", fmt.Errorf("%s is an installer, not a game the launcher can run directly", filepath.Base(artifactPath))
+	}
 	switch {
 	case goos == "darwin" && strings.HasSuffix(low, ".dmg"):
 		appPath, err := installMacOSDMG(artifactPath, gamesDir)
@@ -854,6 +929,55 @@ func looksLikeNativeBinary(path, goos string) bool {
 	}
 }
 
+// archiveEntryName turns an archive entry name into a cleaned path relative to the extraction root, or reports that the entry must be refused because it is absolute or climbs out of the root.
+func archiveEntryName(raw string) (name string, skip bool, err error) {
+	name = filepath.Clean(filepath.FromSlash(raw))
+	if name == "." {
+		return "", true, nil
+	}
+	if !filepath.IsLocal(name) {
+		return "", false, fmt.Errorf("unsafe archive entry path %q", raw)
+	}
+	return name, false, nil
+}
+
+// extractArchiveSymlink creates a relative symlink from an archive inside root. Links that are absolute or whose target lexically leaves the root are skipped, as before; the root itself refuses any later write that would follow a link out of the tree, which the lexical check alone cannot see when earlier links change where a path really lands.
+func extractArchiveSymlink(root *os.Root, name, linkTarget string) error {
+	if linkTarget == "" || filepath.IsAbs(linkTarget) {
+		return nil
+	}
+	resolved := filepath.Clean(filepath.Join(filepath.Dir(name), filepath.FromSlash(linkTarget)))
+	if resolved != "." && !filepath.IsLocal(resolved) {
+		return nil
+	}
+	if dir := filepath.Dir(name); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	_ = root.Remove(name)
+	return root.Symlink(linkTarget, name)
+}
+
+// extractArchiveFile writes one regular archive entry through root, which refuses to follow a symlink that points outside the extraction directory.
+func extractArchiveFile(root *os.Root, name string, mode os.FileMode, src io.Reader) error {
+	if dir := filepath.Dir(name); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	out, err := root.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, io.LimitReader(src, 1<<30))
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}
+
 func extractTarGzSafe(tarGzPath, destDir string) error {
 	f, err := os.Open(tarGzPath)
 	if err != nil {
@@ -868,7 +992,11 @@ func extractTarGzSafe(tarGzPath, destDir string) error {
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return err
 	}
-	cleanDest := filepath.Clean(destDir) + string(os.PathSeparator)
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
@@ -878,55 +1006,29 @@ func extractTarGzSafe(tarGzPath, destDir string) error {
 		if err != nil {
 			return fmt.Errorf("read tar %s: %w", filepath.Base(tarGzPath), err)
 		}
-		name := strings.TrimPrefix(filepath.Clean(hdr.Name), "./")
-		if name == "" || name == "." {
-			continue
+		name, skip, err := archiveEntryName(hdr.Name)
+		if err != nil {
+			return err
 		}
-		target := filepath.Join(destDir, name)
-		cleanTarget := filepath.Clean(target)
-		if !strings.HasPrefix(cleanTarget+string(os.PathSeparator), cleanDest) && cleanTarget != filepath.Clean(destDir) {
-			return fmt.Errorf("unsafe tar entry path %q", hdr.Name)
+		if skip {
+			continue
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(cleanTarget, 0o755); err != nil {
+			if err := root.MkdirAll(name, 0o755); err != nil {
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if err := os.MkdirAll(filepath.Dir(cleanTarget), 0o755); err != nil {
-				return err
-			}
 			mode := os.FileMode(hdr.Mode) & 0o777
 			if mode == 0 {
 				mode = 0o644
 			}
-			out, err := os.OpenFile(cleanTarget, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
-			if err != nil {
+			if err := extractArchiveFile(root, name, mode, tr); err != nil {
 				return err
-			}
-			_, copyErr := io.Copy(out, io.LimitReader(tr, 1<<30))
-			closeErr := out.Close()
-			if copyErr != nil {
-				return copyErr
-			}
-			if closeErr != nil {
-				return closeErr
 			}
 		case tar.TypeSymlink:
-			// Allow relative symlinks only if they stay inside destDir (needed by macOS .app frameworks).
-			linkTarget := hdr.Linkname
-			if filepath.IsAbs(linkTarget) {
-				continue
-			}
-			resolved := filepath.Clean(filepath.Join(filepath.Dir(cleanTarget), linkTarget))
-			if !strings.HasPrefix(resolved+string(os.PathSeparator), cleanDest) && resolved != filepath.Clean(destDir) {
-				continue
-			}
-			if err := os.MkdirAll(filepath.Dir(cleanTarget), 0o755); err != nil {
-				return err
-			}
-			_ = os.Remove(cleanTarget)
-			if err := os.Symlink(linkTarget, cleanTarget); err != nil {
+			// Relative symlinks that stay inside destDir are kept: macOS .app frameworks need them.
+			if err := extractArchiveSymlink(root, name, hdr.Linkname); err != nil {
 				return err
 			}
 		}
@@ -943,38 +1045,52 @@ func extractZipSafe(zipPath, destDir string) error {
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return err
 	}
-	cleanDest := filepath.Clean(destDir) + string(os.PathSeparator)
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for _, f := range zr.File {
-		target := filepath.Join(destDir, f.Name)
-		if !strings.HasPrefix(filepath.Clean(target)+string(os.PathSeparator), cleanDest) && filepath.Clean(target) != filepath.Clean(destDir) {
-			return fmt.Errorf("unsafe zip entry path %q", f.Name)
+		name, skip, err := archiveEntryName(f.Name)
+		if err != nil {
+			return err
 		}
-		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
+		if skip {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, f.Mode())
-		if err != nil {
+		switch {
+		case f.FileInfo().IsDir():
+			if err := root.MkdirAll(name, 0o755); err != nil {
+				return err
+			}
+		case f.Mode()&os.ModeSymlink != 0:
+			// A zip stores a symlink's target as the entry's content; zipped macOS .app bundles rely on these links (Versions/Current, the framework binary links).
+			rc, err := f.Open()
+			if err != nil {
+				return err
+			}
+			target, rerr := io.ReadAll(io.LimitReader(rc, 4096))
 			_ = rc.Close()
-			return err
-		}
-		_, copyErr := io.Copy(out, io.LimitReader(rc, 1<<30))
-		closeErr := out.Close()
-		_ = rc.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
+			if rerr != nil {
+				return rerr
+			}
+			if err := extractArchiveSymlink(root, name, string(target)); err != nil {
+				return err
+			}
+		default:
+			rc, err := f.Open()
+			if err != nil {
+				return err
+			}
+			mode := f.Mode().Perm()
+			if mode == 0 {
+				mode = 0o644
+			}
+			err = extractArchiveFile(root, name, mode, rc)
+			_ = rc.Close()
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return nil

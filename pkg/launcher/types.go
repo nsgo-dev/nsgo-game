@@ -110,8 +110,7 @@ func (m ThemeMode) Effective() ThemeMode {
 	return ThemeDark
 }
 
-// WorkspaceMode isolates the unified NSGo Launcher between standalone NSGo App
-// development and NSGo Game studio workflows.
+// WorkspaceMode isolates the unified NSGo Launcher between standalone NSGo App development and NSGo Game studio workflows.
 type WorkspaceMode string
 
 const (
@@ -691,18 +690,15 @@ type Hooks struct {
 	LaunchDemo func(id, demoDir string, logf func(LogLevel, string), onExit func(error)) error
 	// LaunchGame runs a library game (local executable, `nsgo dev`, or web URL) and invokes onExit when a local process exits.
 	LaunchGame func(game LibraryGame, logf func(LogLevel, string), onExit func(error)) error
-	// FetchCommunityProjects fetches community NSGo projects from the awesome-nsgo catalog.
-	// When cachedOnly is true, returns cached entries on disk if present without network I/O.
+	// FetchCommunityProjects fetches community NSGo projects from the awesome-nsgo catalog. When cachedOnly is true, returns cached entries on disk if present without network I/O.
 	FetchCommunityProjects func(cachedOnly bool) (CommunityCatalog, error)
 	// FetchCommunityRelease resolves the latest GitHub Release and matching PC binary for repo ("owner/name").
 	FetchCommunityRelease func(repo string) (CommunityRelease, error)
-	// DownloadCommunityProject downloads and installs the matched PC release of a community project into gamesDir.
-	DownloadCommunityProject func(project CommunityProject, release CommunityRelease, gamesDir string, onProgress func(CommunityDownloadProgress), logf func(LogLevel, string)) (CommunityInstallResult, error)
-	// DiscoverInstalledApps scans standard OS application directories (e.g. /Applications on macOS)
-	// and returns a map of community project slug -> installed app bundle path.
+	// DownloadCommunityProject downloads and installs the matched PC release of a community project into gamesDir. lang is the UI language the library description is recorded in.
+	DownloadCommunityProject func(project CommunityProject, release CommunityRelease, gamesDir string, lang Language, onProgress func(CommunityDownloadProgress), logf func(LogLevel, string)) (CommunityInstallResult, error)
+	// DiscoverInstalledApps scans standard OS application directories (e.g. /Applications on macOS) and returns a map of community project slug -> installed app bundle path.
 	DiscoverInstalledApps func(projects []CommunityProject) map[string]string
-	// FetchNSGoComponents fetches official `nsgo add` components, UI/icon kits, and ecosystem modules.
-	// When cachedOnly is true, returns cached entries on disk if present without network I/O.
+	// FetchNSGoComponents fetches official `nsgo add` components, UI/icon kits, and ecosystem modules. When cachedOnly is true, returns cached entries on disk if present without network I/O.
 	FetchNSGoComponents func(cachedOnly bool) (ComponentsCatalog, error)
 	// InspectProjectComponents scans a local project directory for `nsgo-copy.yaml` copied components and `go.mod` module requires.
 	InspectProjectComponents func(projectDir string) map[string]InstalledComponentInfo

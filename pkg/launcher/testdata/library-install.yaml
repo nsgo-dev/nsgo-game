@@ -1,0 +1,11 @@
+version: 1
+slug: ember-vigil
+title: Ember Vigil
+description: A small survival game about keeping the last fire alive.
+developer: '@nsgo-dev'
+repo: nsgo-dev/game-ember-vigil
+versionTag: v0.1.0
+path: ~/Games/NSGo/Ember Vigil.app
+platforms: macOS
+coverURL: https://awesomensgo.dev/shots/ember-vigil.webp
+webURL: https://nsgo-dev.github.io/game-ember-vigil/

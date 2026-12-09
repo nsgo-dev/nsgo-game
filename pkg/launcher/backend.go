@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/project"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/module"
@@ -218,8 +219,7 @@ func resolveIconCandidate(projectDir, rel string) string {
 	return ""
 }
 
-// resolveManifestIconPath extracts a raster/SVG icon path from an nsgo.yaml `icon` node
-// (supporting both scalar string and structured {png, android.foreground, apple} forms).
+// resolveManifestIconPath extracts a raster/SVG icon path from an nsgo.yaml `icon` node (supporting both scalar string and structured {png, android.foreground, apple} forms).
 func resolveManifestIconPath(projectDir string, node *yaml.Node) string {
 	if node == nil || node.Kind == 0 {
 		return ""
@@ -274,9 +274,7 @@ func hasManifestFile(dir string) bool {
 	return false
 }
 
-// resolveWorkspaceProjectDir locates the runnable NSGo Game or NSGo App subdirectory when a user
-// points the launcher at a monorepo / go.work root (for example ~/Workspace/yldm/kaji whose
-// nsgo.yaml lives in ./apps/kaji).
+// resolveWorkspaceProjectDir locates the runnable NSGo Game or NSGo App subdirectory when a user points the launcher at a monorepo / go.work root (for example ~/src/mygame whose nsgo.yaml lives in ./apps/mygame).
 func resolveWorkspaceProjectDir(root string) string {
 	parentBase := strings.ToLower(filepath.Base(root))
 	var candidates []string
@@ -322,7 +320,7 @@ func resolveWorkspaceProjectDir(root string) string {
 	if len(candidates) == 0 {
 		return ""
 	}
-	// Prefer a candidate whose directory name matches the repo root name (e.g. apps/kaji in kaji).
+	// Prefer a candidate whose directory name matches the repo root name (e.g. apps/mygame in mygame).
 	for _, c := range candidates {
 		if strings.ToLower(filepath.Base(c)) == parentBase {
 			return c
@@ -944,8 +942,7 @@ func engineAllowedByChannel(e EngineInstall, maxCh ReleaseChannel) bool {
 	return engineInstallChannelRank(e) <= releaseChannelRank(maxCh)
 }
 
-// filterEnginesByChannel filters installed engines to those allowed by maxCh.
-// When no installed engine matches maxCh, it falls back to engines so selectors are never empty.
+// filterEnginesByChannel filters installed engines to those allowed by maxCh. When no installed engine matches maxCh, it falls back to engines so selectors are never empty.
 func filterEnginesByChannel(engines []EngineInstall, maxCh ReleaseChannel) []EngineInstall {
 	if len(engines) == 0 {
 		return nil
@@ -1033,8 +1030,10 @@ func parseHexColorOrDefault(s string, fallback uint32) uint32 {
 	return out
 }
 
-// installedLibraryManifest is the plain-text YAML metadata written to <gamesDir>/.nsgo-library/<slug>.yaml
-// when a community PC release is downloaded and installed.
+// libraryManifestVersion is the schema version of <gamesDir>/.nsgo-library/<slug>.yaml.
+const libraryManifestVersion = 1
+
+// installedLibraryManifest is the plain-text YAML record written to <gamesDir>/.nsgo-library/<slug>.yaml when a community PC release is downloaded and installed; docs/en/formats.md documents it as launcher#library-install.
 type installedLibraryManifest struct {
 	Version     int    `yaml:"version"`
 	Slug        string `yaml:"slug"`
@@ -1050,16 +1049,48 @@ type installedLibraryManifest struct {
 }
 
 func parseInstalledLibraryManifest(raw []byte) (installedLibraryManifest, error) {
+	fixVersion := fmt.Sprintf("add version: %d at the top of the library manifest", libraryManifestVersion)
+	var root yaml.Node
+	if err := yaml.Unmarshal(raw, &root); err != nil {
+		return installedLibraryManifest{}, loaderr.Locate(fmt.Errorf("launcher: library manifest: parse: %w", err), "", raw, "check the YAML syntax of the library manifest")
+	}
+	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 || root.Content[0].Kind != yaml.MappingNode {
+		return installedLibraryManifest{}, loaderr.Locate(loaderr.Errorf("", fixVersion, "launcher: library manifest: document must be a YAML mapping with version"), "", raw, "")
+	}
+	hasVersion := false
+	for i := 0; i+1 < len(root.Content[0].Content); i += 2 {
+		if root.Content[0].Content[i].Value == "version" {
+			hasVersion = true
+			break
+		}
+	}
+	if !hasVersion {
+		return installedLibraryManifest{}, loaderr.Locate(loaderr.Errorf("version", fixVersion, "launcher: library manifest: missing required field version"), "", raw, "")
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	var m installedLibraryManifest
 	if err := dec.Decode(&m); err != nil {
-		return installedLibraryManifest{}, err
+		return installedLibraryManifest{}, loaderr.Locate(fmt.Errorf("launcher: library manifest: decode: %w", err), "", raw, "check the YAML syntax and field names of the library manifest")
 	}
-	if m.Version != 1 || strings.TrimSpace(m.Slug) == "" || strings.TrimSpace(m.Path) == "" {
-		return installedLibraryManifest{}, fmt.Errorf("invalid installed library manifest")
+	var err error
+	switch {
+	case m.Version != libraryManifestVersion:
+		err = loaderr.Errorf("version", fmt.Sprintf("set version: %d", libraryManifestVersion), "launcher: library manifest: unsupported version %d (want %d)", m.Version, libraryManifestVersion)
+	case !validCommunitySlug(m.Slug):
+		err = loaderr.Errorf("slug", "set slug to the lowercase community project slug the file is named after", "launcher: library manifest: invalid slug %q", m.Slug)
+	case strings.TrimSpace(m.Path) == "":
+		err = loaderr.Errorf("path", "set path to the installed game's executable or .app bundle", "launcher: library manifest: missing required field path")
+	}
+	if err != nil {
+		return installedLibraryManifest{}, loaderr.Locate(err, "", raw, "")
 	}
 	return m, nil
+}
+
+// marshalInstalledLibraryManifest writes m in its canonical form.
+func marshalInstalledLibraryManifest(m installedLibraryManifest) ([]byte, error) {
+	return yaml.Marshal(&m)
 }
 
 // DiscoverLocalGames scans gamesDir (and optional workspace projects) for locally playable games.

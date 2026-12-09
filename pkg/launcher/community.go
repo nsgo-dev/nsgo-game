@@ -56,6 +56,8 @@ type CommunityReleaseAsset struct {
 	ContentType string `json:"contentType,omitempty"`
 	Platform    string `json:"platform,omitempty"` // "mac", "win", "linux"
 	Arch        string `json:"arch,omitempty"`     // "arm64", "amd64", "universal"
+	// SHA256URL is the download URL of the release's "<name>.sha256" sidecar, when the release publishes one; the downloader then refuses a file whose digest does not match.
+	SHA256URL string `json:"sha256URL,omitempty"`
 }
 
 // CommunityRelease summarizes the latest GitHub Release of a community project.
@@ -164,6 +166,9 @@ func parseAwesomeAppJSON(raw []byte, score *awesomeScoreEntry, siteBase string) 
 	if doc.Slug == "" || doc.Name == "" {
 		return CommunityProject{}, fmt.Errorf("missing slug or name")
 	}
+	if !validCommunitySlug(doc.Slug) {
+		return CommunityProject{}, fmt.Errorf("invalid slug %q", doc.Slug)
+	}
 	grp := strings.TrimSpace(doc.Group)
 	if grp == "" {
 		switch doc.Category {
@@ -215,6 +220,23 @@ func parseAwesomeAppJSON(raw []byte, score *awesomeScoreEntry, siteBase string) 
 		}
 	}
 	return p, nil
+}
+
+// validCommunitySlug reports whether slug is safe to use as a single path component: the launcher joins it onto gamesDir, the library metadata directory and the clone directory, and removes the joined directory before extracting a release. The catalog is third-party data, so a slug must start with a lowercase letter or digit and contain only lowercase letters, digits, '.', '_' and '-', which rules out "", ".", ".." and any separator.
+func validCommunitySlug(slug string) bool {
+	if slug == "" || len(slug) > 128 {
+		return false
+	}
+	for i := 0; i < len(slug); i++ {
+		c := slug[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case i > 0 && (c == '.' || c == '_' || c == '-'):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // localizedText picks the best localized copy from an awesome-nsgo multilingual text map.
@@ -367,8 +389,7 @@ func (p CommunityProject) supportsHostPC() bool {
 	if hp == "" || repo == "" {
 		return false
 	}
-	// The NSGo SDK monorepo releases ship the `nsgo` CLI binary tarball, not standalone GUI
-	// bundles for sub-apps like Gallery.
+	// The NSGo SDK monorepo releases ship the `nsgo` CLI binary tarball, not standalone GUI bundles for sub-apps like Gallery.
 	if strings.EqualFold(repo, "nsgo-dev/nsgo") {
 		return false
 	}
@@ -388,8 +409,20 @@ func isIgnorableReleaseAsset(name string) bool {
 	return false
 }
 
-// classifyReleaseAsset infers desktop platform ("mac", "win", "linux") and arch ("arm64", "amd64", "universal")
-// from a GitHub Release filename.
+// isInstallerReleaseAsset reports whether a Windows release asset is an installer (an .msi package or a setup/installer .exe) rather than the game itself. The launcher records the downloaded file as the game's executable, so an installer would either fail to start (.msi is not a PE image) or run the installer again on every Play; such assets are never picked for direct installation.
+func isInstallerReleaseAsset(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasSuffix(low, ".msi") {
+		return true
+	}
+	if !strings.HasSuffix(low, ".exe") {
+		return false
+	}
+	base := strings.TrimSuffix(low, ".exe")
+	return strings.Contains(base, "setup") || strings.Contains(base, "installer")
+}
+
+// classifyReleaseAsset infers desktop platform ("mac", "win", "linux") and arch ("arm64", "amd64", "universal") from a GitHub Release filename.
 func classifyReleaseAsset(name string) (platform, arch string) {
 	low := strings.ToLower(name)
 	switch {
@@ -428,7 +461,7 @@ func selectPCReleaseAsset(assets []CommunityReleaseAsset, goos, goarch string) (
 	bestScore := -1
 	var best CommunityReleaseAsset
 	for _, a := range assets {
-		if isIgnorableReleaseAsset(a.Name) || strings.TrimSpace(a.DownloadURL) == "" {
+		if isIgnorableReleaseAsset(a.Name) || isInstallerReleaseAsset(a.Name) || strings.TrimSpace(a.DownloadURL) == "" {
 			continue
 		}
 		plat, arch := a.Platform, a.Arch
@@ -480,8 +513,6 @@ func selectPCReleaseAsset(assets []CommunityReleaseAsset, goos, goarch string) (
 				score += 50
 			case strings.HasSuffix(low, ".exe"):
 				score += 45
-			case strings.HasSuffix(low, ".msi"):
-				score += 35
 			}
 		case "linux":
 			switch {
@@ -510,8 +541,7 @@ func selectPCReleaseAsset(assets []CommunityReleaseAsset, goos, goarch string) (
 	return best, true
 }
 
-// Community returns the current mode-isolated, filtered/sorted snapshot of the awesome-nsgo showcase.
-// App mode includes non-game applications (`group != "game"`); Game mode includes games (`group == "game"`).
+// Community returns the current mode-isolated, filtered/sorted snapshot of the awesome-nsgo showcase. App mode includes non-game applications (`group != "game"`); Game mode includes games (`group == "game"`).
 func (l *Launcher) Community() CommunityState {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -679,9 +709,7 @@ func (l *Launcher) Community() CommunityState {
 	}
 }
 
-// RefreshCommunityProjects loads community NSGo projects from the awesome-nsgo data source.
-// When force is false and fresh cached data is already in memory, it is a no-op; if a disk cache
-// exists it hydrates immediately and refreshes stale data in the background.
+// RefreshCommunityProjects loads community NSGo projects from the awesome-nsgo data source. When force is false and fresh cached data is already in memory, it is a no-op; if a disk cache exists it hydrates immediately and refreshes stale data in the background.
 func (l *Launcher) RefreshCommunityProjects(force bool) {
 	l.mu.Lock()
 	fetchFn := l.hooks.FetchCommunityProjects
@@ -862,8 +890,7 @@ func (l *Launcher) OpenCommunityDetail(slug string) {
 	l.ProbeCommunityRelease(slug)
 }
 
-// ProbeVisibleCommunityGames probes GitHub Releases for PC-capable community games so
-// direct PC download buttons display real release versions and sizes right on the cards.
+// ProbeVisibleCommunityGames probes GitHub Releases for PC-capable community games so direct PC download buttons display real release versions and sizes right on the cards.
 func (l *Launcher) ProbeVisibleCommunityGames() {
 	l.mu.Lock()
 	if l.hooks.FetchCommunityRelease == nil {
@@ -936,8 +963,7 @@ func (l *Launcher) ProbeCommunityRelease(slug string) {
 	})
 }
 
-// DownloadCommunityProject downloads and installs the matching PC release for a community game or app
-// into the configured gamesDir, updating both the Community UI and Local Game Library in real time.
+// DownloadCommunityProject downloads and installs the matching PC release for a community game or app into the configured gamesDir, updating both the Community UI and Local Game Library in real time.
 func (l *Launcher) DownloadCommunityProject(slug string) {
 	l.mu.Lock()
 	if l.communityDlSlug != "" {
@@ -974,6 +1000,7 @@ func (l *Launcher) DownloadCommunityProject(slug string) {
 	if strings.TrimSpace(gamesDir) == "" {
 		gamesDir = "~/Games/NSGo"
 	}
+	lang := l.cfg.Language
 
 	l.communityDlSlug = slug
 	l.communityDlPct = 0
@@ -1013,7 +1040,7 @@ func (l *Launcher) DownloadCommunityProject(slug string) {
 			return
 		}
 
-		res, err := dlFn(target, rel, gamesDir, func(prog CommunityDownloadProgress) {
+		res, err := dlFn(target, rel, gamesDir, lang, func(prog CommunityDownloadProgress) {
 			l.mu.Lock()
 			if l.communityDlSlug != slug {
 				l.mu.Unlock()
@@ -1041,6 +1068,13 @@ func (l *Launcher) DownloadCommunityProject(slug string) {
 		l.communityDlTotal = res.Size
 		l.dlDone = append([]DownloadRecord{{Name: target.Name, At: l.nowHM()}}, l.dlDone...)
 		if !l.seeded {
+			// The rescan reports every game as installed; keep the runtime state of games whose process is still running so their Stop action stays reachable.
+			running := map[string]bool{}
+			for _, g := range l.games {
+				if g.State == GameRunning {
+					running[g.ID] = true
+				}
+			}
 			l.games, l.gamesUsedBytes = DiscoverLocalGames(gamesDir, l.projects)
 			favSet := map[string]bool{}
 			for _, f := range l.cfg.FavoriteGames {
@@ -1048,6 +1082,9 @@ func (l *Launcher) DownloadCommunityProject(slug string) {
 			}
 			for i := range l.games {
 				l.games[i].Favorite = favSet[l.games[i].Title]
+				if running[l.games[i].ID] {
+					l.games[i].State = GameRunning
+				}
 			}
 		} else {
 			l.upsertInstalledGameLocked(target, res)
@@ -1150,8 +1187,7 @@ func (l *Launcher) CloseCommunityDetail() {
 	l.notify(subs)
 }
 
-// CloneCommunityProject clones an open-source community project from GitHub into the default
-// projects directory and imports it into the launcher workspace.
+// CloneCommunityProject clones an open-source community project from GitHub into the default projects directory and imports it into the launcher workspace.
 func (l *Launcher) CloneCommunityProject(slug string) {
 	l.mu.Lock()
 	if l.communityCloning != "" {
@@ -1167,7 +1203,7 @@ func (l *Launcher) CloneCommunityProject(slug string) {
 			break
 		}
 	}
-	if !found || strings.TrimSpace(target.Repo) == "" {
+	if !found || strings.TrimSpace(target.Repo) == "" || !validCommunitySlug(target.Slug) {
 		l.toast = l.trLocked("该项目未公开 GitHub 仓库地址", "No public GitHub repository for this project")
 		subs := l.bumpLocked()
 		l.mu.Unlock()
