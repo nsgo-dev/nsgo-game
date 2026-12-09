@@ -661,14 +661,53 @@ func sceneInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 			},
 		},
 		roomsSceneSection(cx, ed, rev, disabled, sectionHeader, fieldRow),
-		ui.Button{
-			TestID:   "inspector-scene-open-env",
-			Text:     ed.T("envPanel.title"),
-			Size:     ui.SizeSmall,
-			Variant:  ui.ButtonOutline,
-			Disabled: disabled,
-			OnPress: func() {
-				ed.SetEnvironmentPanelOpen(true)
+		fieldRow(ed.T("inspector.sceneLightmaps"), ui.Input{
+			TestID:      "inspector-scene-lightmaps",
+			Label:       ed.T("inspector.sceneLightmaps"),
+			Placeholder: ed.T("inspector.sceneLightmapsPlaceholder"),
+			Disabled:    disabled,
+			Value: func() string {
+				_ = rev.Get()
+				if ed.Doc == nil {
+					return ""
+				}
+				return ed.Doc.Lightmaps
+			},
+			OnSubmit: func(v string) {
+				if ed.Doc == nil || ed.Playing() {
+					return
+				}
+				next := strings.TrimSpace(v)
+				if next == ed.Doc.Lightmaps {
+					return
+				}
+				ed.History.Execute(&setSceneLightmapsCmd{ed: ed, before: ed.Doc.Lightmaps, after: next})
+				ed.notify()
+			},
+		}),
+		ui.HStack{
+			Gap: 6,
+			Children: []core.Node{
+				ui.Button{
+					TestID:   "inspector-scene-open-env",
+					Text:     ed.T("envPanel.title"),
+					Size:     ui.SizeSmall,
+					Variant:  ui.ButtonOutline,
+					Disabled: disabled,
+					OnPress: func() {
+						ed.SetEnvironmentPanelOpen(true)
+					},
+				},
+				ui.Button{
+					TestID:   "inspector-scene-open-bake3d",
+					Text:     ed.T("panel.bakeExport3d"),
+					Size:     ui.SizeSmall,
+					Variant:  ui.ButtonOutline,
+					Disabled: disabled,
+					OnPress: func() {
+						ed.SetBakeExport3DOpen(true)
+					},
+				},
 			},
 		},
 	}

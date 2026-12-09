@@ -699,6 +699,20 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					editMat("Set material toon bands", func(m *resource.Material) { m.Toon.Bands = float32(v) })
 				},
 			}),
+			fieldRow(ed.T("material.field.toonRim"), ui.NumberInput{
+				TestID:   "material-toon-rim",
+				Label:    ed.T("material.field.toonRim"),
+				Min:      0,
+				Max:      1,
+				Step:     0.05,
+				Format:   formatNum,
+				Disabled: disabled,
+				Value:    func() float64 { return float64(currentMat().Toon.Rim) },
+				OnChange: func(v float64) {
+					v = max(0, min(1, v))
+					editMat("Set material toon rim", func(m *resource.Material) { m.Toon.Rim = float32(v) })
+				},
+			}),
 			fieldRow(ed.T("material.field.outlineWidth"), ui.NumberInput{
 				TestID:   "material-outline-width",
 				Label:    ed.T("material.field.outlineWidth"),
@@ -725,6 +739,49 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					})
 				},
 			}),
+			fieldRow(ed.T("material.field.outlineColor"), ui.Input{
+				TestID:      "material-outline-color",
+				Label:       ed.T("material.field.outlineColor"),
+				Placeholder: "#000000",
+				Disabled:    disabled,
+				Value: func() string {
+					if o := currentMat().Outline; o != nil {
+						return o.Color
+					}
+					return ""
+				},
+				OnSubmit: func(v string) {
+					v = strings.TrimSpace(v)
+					editMat("Set material outline color", func(m *resource.Material) {
+						if m.Outline != nil {
+							m.Outline.Color = v
+						}
+					})
+				},
+			}),
+			fieldRow(ed.T("material.field.outlineSpace"), ui.Select[string]{
+				TestID:   "material-outline-space",
+				Label:    ed.T("material.field.outlineSpace"),
+				Disabled: disabled,
+				Style:    core.Style{Width: core.Pct(100)},
+				Options: []ui.Option[string]{
+					{Value: "screen", Label: "screen"},
+					{Value: "world", Label: "world"},
+				},
+				Value: func() string {
+					if o := currentMat().Outline; o != nil && o.Space != "" {
+						return o.Space
+					}
+					return "screen"
+				},
+				OnChange: func(v string) {
+					editMat("Set material outline space", func(m *resource.Material) {
+						if m.Outline != nil {
+							m.Outline.Space = v
+						}
+					})
+				},
+			}),
 			fieldRow(ed.T("material.field.rimAmount"), ui.NumberInput{
 				TestID:   "material-rim-amount",
 				Label:    ed.T("material.field.rimAmount"),
@@ -740,12 +797,7 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					return 0
 				},
 				OnChange: func(v float64) {
-					if v < 0 {
-						v = 0
-					}
-					if v > 1 {
-						v = 1
-					}
+					v = max(0, min(1, v))
 					editMat("Set material rim", func(m *resource.Material) {
 						if v == 0 {
 							m.Rim = nil
@@ -755,6 +807,29 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 							m.Rim = &resource.RimSettings{}
 						}
 						m.Rim.Amount = float32(v)
+					})
+				},
+			}),
+			fieldRow(ed.T("material.field.rimTint"), ui.NumberInput{
+				TestID:   "material-rim-tint",
+				Label:    ed.T("material.field.rimTint"),
+				Min:      0,
+				Max:      1,
+				Step:     0.05,
+				Format:   formatNum,
+				Disabled: disabled,
+				Value: func() float64 {
+					if r := currentMat().Rim; r != nil {
+						return float64(r.Tint)
+					}
+					return 0
+				},
+				OnChange: func(v float64) {
+					v = max(0, min(1, v))
+					editMat("Set material rim tint", func(m *resource.Material) {
+						if m.Rim != nil {
+							m.Rim.Tint = float32(v)
+						}
 					})
 				},
 			}),
@@ -783,6 +858,29 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					})
 				},
 			}),
+			fieldRow(ed.T("material.field.backlightStrength"), ui.NumberInput{
+				TestID:   "material-backlight-strength",
+				Label:    ed.T("material.field.backlightStrength"),
+				Min:      0,
+				Max:      8,
+				Step:     0.1,
+				Format:   formatNum,
+				Disabled: disabled,
+				Value: func() float64 {
+					if bl := currentMat().Backlight; bl != nil {
+						return float64(bl.EffectiveStrength())
+					}
+					return 1
+				},
+				OnChange: func(v float64) {
+					f := float32(max(0, v))
+					editMat("Set material backlight strength", func(m *resource.Material) {
+						if m.Backlight != nil {
+							m.Backlight.Strength = &f
+						}
+					})
+				},
+			}),
 		},
 	}
 
@@ -805,6 +903,25 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 				Value: func() string { return currentMat().Alpha.Mode },
 				OnChange: func(v string) {
 					editMat("Set material alpha mode", func(m *resource.Material) { m.Alpha.Mode = v })
+				},
+			}),
+			fieldRow(ed.T("material.field.alphaCutoff"), ui.NumberInput{
+				TestID:   "material-alpha-cutoff",
+				Label:    ed.T("material.field.alphaCutoff"),
+				Min:      0,
+				Max:      1,
+				Step:     0.05,
+				Format:   formatNum,
+				Disabled: disabled,
+				Value: func() float64 {
+					if c := currentMat().Alpha.Cutoff; c != nil {
+						return float64(*c)
+					}
+					return 0.5
+				},
+				OnChange: func(v float64) {
+					f := float32(max(0, min(1, v)))
+					editMat("Set material alpha cutoff", func(m *resource.Material) { m.Alpha.Cutoff = &f })
 				},
 			}),
 			fieldRow(ed.T("material.field.cull"), ui.Select[string]{
@@ -836,6 +953,73 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 				Value: func() string { return currentMat().Depth.Write },
 				OnChange: func(v string) {
 					editMat("Set material depth write", func(m *resource.Material) { m.Depth.Write = v })
+				},
+			}),
+			fieldRow(ed.T("material.field.depthTest"), ui.Checkbox{
+				TestID:   "material-depth-test",
+				Text:     ed.T("material.field.depthTest"),
+				Label:    ed.T("material.field.depthTest"),
+				Disabled: disabled,
+				Checked: func() bool {
+					t := currentMat().Depth.Test
+					return t == nil || *t
+				},
+				OnChange: func(on bool) {
+					editMat("Set material depth test", func(m *resource.Material) {
+						if on {
+							m.Depth.Test = nil
+						} else {
+							off := false
+							m.Depth.Test = &off
+						}
+					})
+				},
+			}),
+			fieldRow(ed.T("material.field.uvScale"), ui.HStack{
+				Gap: 6,
+				Children: []core.Node{
+					ui.NumberInput{
+						TestID:   "material-uv-scale-x",
+						Label:    ed.T("material.field.uvScaleX"),
+						Step:     0.25,
+						Format:   formatNum,
+						Disabled: disabled,
+						Value: func() float64 {
+							if s := currentMat().UV.Scale[0]; s != 0 {
+								return float64(s)
+							}
+							return 1
+						},
+						OnChange: func(v float64) {
+							editMat("Set material UV scale", func(m *resource.Material) {
+								if m.UV.Scale[1] == 0 {
+									m.UV.Scale[1] = 1
+								}
+								m.UV.Scale[0] = float32(v)
+							})
+						},
+					},
+					ui.NumberInput{
+						TestID:   "material-uv-scale-y",
+						Label:    ed.T("material.field.uvScaleY"),
+						Step:     0.25,
+						Format:   formatNum,
+						Disabled: disabled,
+						Value: func() float64 {
+							if s := currentMat().UV.Scale[1]; s != 0 {
+								return float64(s)
+							}
+							return 1
+						},
+						OnChange: func(v float64) {
+							editMat("Set material UV scale", func(m *resource.Material) {
+								if m.UV.Scale[0] == 0 {
+									m.UV.Scale[0] = 1
+								}
+								m.UV.Scale[1] = float32(v)
+							})
+						},
+					},
 				},
 			}),
 			fieldRow(ed.T("material.field.filter"), ui.Select[string]{

@@ -2831,6 +2831,8 @@ strings:
   inspector.scaleX: 缩放 X
   inspector.scaleY: 缩放 Y
   inspector.scaleZ: 缩放 Z
+  inspector.sceneLightmaps: 光照贴图文件
+  inspector.sceneLightmapsPlaceholder: levels/level.lightmaps.yaml
   inspector.sceneName: 场景名称
   inspector.scenePrefix: 场景 · {label}
   inspector.scrubHint3D: 拖拽标签微调 · 按住 Shift 以 0.01 步进
@@ -2900,6 +2902,9 @@ strings:
   inspectorExt.anisotropy: 各向异性
   inspectorExt.arrayCount: 阵列数量
   inspectorExt.arrayOffsetX: 阵列 X 偏移
+  inspectorExt.arrayOffsetY: 阵列 Y 偏移
+  inspectorExt.arrayOffsetZ: 阵列 Z 偏移
+  inspectorExt.autoplay: 自动播放
   inspectorExt.autostart: 自动播放
   inspectorExt.billboard: 朝向相机
   inspectorExt.buoyancy: 浮力
@@ -2913,12 +2918,16 @@ strings:
   inspectorExt.csgShape: 布尔形状
   inspectorExt.density: 密度
   inspectorExt.dissipation: 消散率
+  inspectorExt.extraCullMargin: 额外裁剪边距
   inspectorExt.file: 资源路径
   inspectorExt.length: 毛发长度
   inspectorExt.lightmapStatic: 静态光照贴图
+  inspectorExt.lightmapTexelScale: 纹素缩放
   inspectorExt.loop: 循环
   inspectorExt.modelLights: 启用模型灯光
   inspectorExt.modulate: 整体染色
+  inspectorExt.removePoint: 删除末点
+  inspectorExt.renderLayers: 3D 渲染层掩码
   inspectorExt.resolution: 网格分辨率
   inspectorExt.reverbSend: 混响发送量
   inspectorExt.section.csg: 布尔几何实体
@@ -2927,6 +2936,7 @@ strings:
   inspectorExt.section.fur: 毛发层
   inspectorExt.section.label3d: 3D 文本
   inspectorExt.section.modifiers: 3D 修改器
+  inspectorExt.section.morphWeights: 形变目标权重
   inspectorExt.section.particles3d: 3D 粒子
   inspectorExt.section.path3d: 3D 路径
   inspectorExt.section.rendering: 渲染与可见性
@@ -2938,6 +2948,9 @@ strings:
   inspectorExt.shape: 形状
   inspectorExt.size: 尺寸
   inspectorExt.skipOcclusion: 跳过遮挡剔除
+  inspectorExt.soundFar: 最远距离
+  inspectorExt.soundNear: 最近距离
+  inspectorExt.soundRange: 衰减距离（近 / 远）
   inspectorExt.soundZoneBusPlaceholder: sfx
   inspectorExt.subdivide: 细分级别
   inspectorExt.terrainPath: 地形文件
@@ -3201,6 +3214,8 @@ strings:
   material.field.unlit: 无光照
   material.field.uvOffset: UV 偏移
   material.field.uvScale: UV 缩放
+  material.field.uvScaleX: 纹理 X 缩放
+  material.field.uvScaleY: 纹理 Y 缩放
   material.field.vertexColors: 顶点色
   material.save: 保存材质
   material.section.custom: 程序化与着色器
@@ -4579,6 +4594,9 @@ strings:
   sceneTree.ungroup: 取消编组
   sceneTree.unlock: 解锁
   sceneTree.unlockNamed: 解锁 {id}
+  sceneTreeExtra.addMeshCapsule: 添加 3D 胶囊体
+  sceneTreeExtra.addMeshCylinder: 添加 3D 圆柱体
+  sceneTreeExtra.addMeshPlane: 添加 3D 平面
   sceneTreeExtra.badgeNew: 新增
   sceneTreeExtra.defaultLightName: 光源
   sceneTreeExtra.defaultObjectName: 对象
@@ -4587,13 +4605,22 @@ strings:
   sceneTreeExtra.layerKind.screen: 屏幕
   sceneTreeExtra.layerKind.tiles: 瓦片
   sceneTreeExtra.objKind.camera: 相机
+  sceneTreeExtra.objKind.csg: 布尔体
+  sceneTreeExtra.objKind.decal: 贴花
   sceneTreeExtra.objKind.group: 编组
+  sceneTreeExtra.objKind.label3d: 标签
   sceneTreeExtra.objKind.light: 光源
   sceneTreeExtra.objKind.mesh: 网格
   sceneTreeExtra.objKind.node: 节点
+  sceneTreeExtra.objKind.particles: 粒子
+  sceneTreeExtra.objKind.path3d: 路径
   sceneTreeExtra.objKind.prefab: 预制体
+  sceneTreeExtra.objKind.probe: 探针
+  sceneTreeExtra.objKind.sound: 音频
   sceneTreeExtra.objKind.sprite: 精灵
+  sceneTreeExtra.objKind.terrain: 地形
   sceneTreeExtra.objKind.trigger: 触发器
+  sceneTreeExtra.objKind.volume: 体积
   sceneTreeExtra.taskEditing: '{num} · 编辑中'
   sceneTreeExtra.taskHolding: '{num} · 保持中'
   scope.agent: 智能体

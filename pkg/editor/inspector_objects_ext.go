@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -335,6 +336,75 @@ func inspectorExtendedObjectSections(
 						}))
 					},
 				}),
+				fieldRow(ed.T("inspectorExt.lightmapTexelScale"), ui.NumberInput{
+					TestID:   "inspector-obj-lightmap-texel-scale",
+					Label:    ed.T("inspectorExt.lightmapTexelScale"),
+					Min:      0.1,
+					Max:      16,
+					Step:     0.25,
+					Format:   fmtF,
+					Disabled: editDisabled,
+					Value: func() float64 {
+						_ = rev.Get()
+						if o, _ := ed.FindResolvedObject(objID); o != nil && o.Lightmap != nil {
+							return float64(o.Lightmap.EffectiveTexelScale())
+						}
+						return 1
+					},
+					OnChange: func(v float64) {
+						if v <= 0 {
+							v = 1
+						}
+						ed.report(ed.EditObjectDoc(objID, "Set lightmap texel scale", func(o *sceneformat.ObjectDoc) {
+							if o.Lightmap == nil {
+								o.Lightmap = &sceneformat.LightmapDoc{Static: true, TexelScale: float32(v)}
+							} else {
+								o.Lightmap.TexelScale = float32(v)
+							}
+						}))
+					},
+				}),
+				fieldRow(ed.T("inspectorExt.extraCullMargin"), ui.NumberInput{
+					TestID:   "inspector-obj-extra-cull-margin",
+					Label:    ed.T("inspectorExt.extraCullMargin"),
+					Min:      0,
+					Step:     0.5,
+					Format:   fmtF,
+					Disabled: editDisabled,
+					Value: func() float64 {
+						_ = rev.Get()
+						if o, _ := ed.FindResolvedObject(objID); o != nil {
+							return float64(o.ExtraCullMargin)
+						}
+						return 0
+					},
+					OnChange: func(v float64) {
+						ed.report(ed.EditObjectDoc(objID, "Set extra cull margin", func(o *sceneformat.ObjectDoc) {
+							o.ExtraCullMargin = float32(max(0, v))
+						}))
+					},
+				}),
+				fieldRow(ed.T("inspectorExt.renderLayers"), ui.NumberInput{
+					TestID:   "inspector-obj-render-layers",
+					Label:    ed.T("inspectorExt.renderLayers"),
+					Min:      0,
+					Max:      1048575,
+					Step:     1,
+					Format:   fmtI,
+					Disabled: editDisabled,
+					Value: func() float64 {
+						_ = rev.Get()
+						if o, _ := ed.FindResolvedObject(objID); o != nil {
+							return float64(o.Layers)
+						}
+						return 0
+					},
+					OnChange: func(v float64) {
+						ed.report(ed.EditObjectDoc(objID, "Set 3D render layers", func(o *sceneformat.ObjectDoc) {
+							o.Layers = uint32(max(0, int(math.Round(v))))
+						}))
+					},
+				}),
 				fieldRow(ed.T("inspectorExt.terrainPath"), ui.Input{
 					TestID:      "inspector-obj-terrain",
 					Label:       ed.T("inspectorExt.terrainPath"),
@@ -477,11 +547,92 @@ func inspectorExtendedObjectSections(
 							}
 						}))
 					},
+				}), fieldRow(ed.T("inspectorExt.arrayOffsetY"), ui.NumberInput{
+					TestID:   "inspector-array-offset-y",
+					Label:    ed.T("inspectorExt.arrayOffsetY"),
+					Step:     0.25,
+					Format:   fmtF,
+					Disabled: editDisabled,
+					Value: func() float64 {
+						_ = rev.Get()
+						if o, _ := ed.FindResolvedObject(objID); o != nil && o.Array != nil {
+							return float64(o.Array.Offset[1])
+						}
+						return 0
+					},
+					OnChange: func(v float64) {
+						ed.report(ed.EditObjectDoc(objID, "Set array offset Y", func(o *sceneformat.ObjectDoc) {
+							if o.Array != nil {
+								o.Array.Offset[1] = float32(v)
+							}
+						}))
+					},
+				}), fieldRow(ed.T("inspectorExt.arrayOffsetZ"), ui.NumberInput{
+					TestID:   "inspector-array-offset-z",
+					Label:    ed.T("inspectorExt.arrayOffsetZ"),
+					Step:     0.25,
+					Format:   fmtF,
+					Disabled: editDisabled,
+					Value: func() float64 {
+						_ = rev.Get()
+						if o, _ := ed.FindResolvedObject(objID); o != nil && o.Array != nil {
+							return float64(o.Array.Offset[2])
+						}
+						return 0
+					},
+					OnChange: func(v float64) {
+						ed.report(ed.EditObjectDoc(objID, "Set array offset Z", func(o *sceneformat.ObjectDoc) {
+							if o.Array != nil {
+								o.Array.Offset[2] = float32(v)
+							}
+						}))
+					},
 				}))
 			}
 			sections = append(sections, inspectorTitledSection(
 				cx, ed, rev, "modifiers3d", "", modTitle, "", len(modRows), nil, nil, nil, filtering, modRows,
 			))
+		}
+	}
+
+	// 2b. Morph Target Weights section (when the object carries morphWeights).
+	if len(obj.MorphWeights) > 0 {
+		mtTitle := ed.T("inspectorExt.section.morphWeights")
+		if !filtering || matchesInspectorFilter(q, mtTitle, "", "morph", "blendshape", "weight") {
+			keys := make([]string, 0, len(obj.MorphWeights))
+			for k := range obj.MorphWeights {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			mtRows := make([]core.Node, 0, len(keys))
+			for _, k := range keys {
+				keyCopy := k
+				mtRows = append(mtRows, fieldRow(keyCopy, ui.NumberInput{
+					TestID:   "inspector-morph-" + keyCopy,
+					Label:    keyCopy,
+					Min:      0,
+					Max:      1,
+					Step:     0.05,
+					Format:   fmtF,
+					Disabled: editDisabled,
+					Value: func() float64 {
+						_ = rev.Get()
+						if o, _ := ed.FindResolvedObject(objID); o != nil && o.MorphWeights != nil {
+							return float64(o.MorphWeights[keyCopy])
+						}
+						return 0
+					},
+					OnChange: func(v float64) {
+						ed.report(ed.EditObjectDoc(objID, "Set morph weight "+keyCopy, func(o *sceneformat.ObjectDoc) {
+							if o.MorphWeights == nil {
+								o.MorphWeights = map[string]float32{}
+							}
+							o.MorphWeights[keyCopy] = float32(max(0, min(1, v)))
+						}))
+					},
+				}))
+			}
+			sections = append(sections, inspectorTitledSection(cx, ed, rev, "morphWeights", "", mtTitle, "", len(mtRows), nil, nil, nil, filtering, mtRows))
 		}
 	}
 
@@ -527,6 +678,10 @@ func inspectorExtendedObjectSections(
 						{Value: "capsule", Label: "capsule"},
 						{Value: "plane", Label: "plane"},
 						{Value: "torus", Label: "torus"},
+						{Value: "polygon", Label: "polygon"},
+						{Value: "tube", Label: "tube"},
+						{Value: "mesh", Label: "mesh"},
+						{Value: "text", Label: "text"},
 					},
 					Value: func() string {
 						_ = rev.Get()
@@ -1109,6 +1264,24 @@ func inspectorExtendedObjectSections(
 								}))
 							},
 						},
+						ui.Button{
+							TestID:  "inspector-path3d-remove-pt",
+							Text:    ed.T("inspectorExt.removePoint"),
+							Size:    ui.SizeSmall,
+							Variant: ui.ButtonGhost,
+							Disabled: func() bool {
+								_ = rev.Get()
+								o, _ := ed.FindResolvedObject(objID)
+								return editDisabled() || o == nil || o.Path3D == nil || len(o.Path3D.Points) <= 2
+							},
+							OnPress: func() {
+								ed.report(ed.EditObjectDoc(objID, "Remove path3d point", func(o *sceneformat.ObjectDoc) {
+									if o.Path3D != nil && len(o.Path3D.Points) > 2 {
+										o.Path3D.Points = o.Path3D.Points[:len(o.Path3D.Points)-1]
+									}
+								}))
+							},
+						},
 					},
 				},
 			}
@@ -1185,6 +1358,72 @@ func inspectorExtendedObjectSections(
 								o.Sound.Loop = on
 							}
 						}))
+					},
+				}),
+				fieldRow(ed.T("inspectorExt.autoplay"), SpecSwitch{
+					TestID:   "inspector-sound-autoplay",
+					Label:    ed.T("inspectorExt.autoplay"),
+					Disabled: editDisabled,
+					Checked: func() bool {
+						_ = rev.Get()
+						o, _ := ed.FindResolvedObject(objID)
+						return o != nil && o.Sound != nil && o.Sound.Autoplay
+					},
+					OnChange: func(on bool) {
+						ed.report(ed.EditObjectDoc(objID, "Set sound autoplay", func(o *sceneformat.ObjectDoc) {
+							if o.Sound != nil {
+								o.Sound.Autoplay = on
+							}
+						}))
+					},
+				}),
+				fieldRow(ed.T("inspectorExt.soundRange"), ui.HStack{
+					Gap: 6,
+					Children: []core.Node{
+						ui.NumberInput{
+							TestID:   "inspector-sound-near",
+							Label:    ed.T("inspectorExt.soundNear"),
+							Min:      0,
+							Step:     0.5,
+							Format:   fmtF,
+							Disabled: editDisabled,
+							Value: func() float64 {
+								_ = rev.Get()
+								if o, _ := ed.FindResolvedObject(objID); o != nil && o.Sound != nil {
+									return float64(o.Sound.Near)
+								}
+								return 0
+							},
+							OnChange: func(v float64) {
+								ed.report(ed.EditObjectDoc(objID, "Set sound near", func(o *sceneformat.ObjectDoc) {
+									if o.Sound != nil {
+										o.Sound.Near = float32(max(0, v))
+									}
+								}))
+							},
+						},
+						ui.NumberInput{
+							TestID:   "inspector-sound-far",
+							Label:    ed.T("inspectorExt.soundFar"),
+							Min:      0,
+							Step:     1,
+							Format:   fmtF,
+							Disabled: editDisabled,
+							Value: func() float64 {
+								_ = rev.Get()
+								if o, _ := ed.FindResolvedObject(objID); o != nil && o.Sound != nil {
+									return float64(o.Sound.Far)
+								}
+								return 0
+							},
+							OnChange: func(v float64) {
+								ed.report(ed.EditObjectDoc(objID, "Set sound far", func(o *sceneformat.ObjectDoc) {
+									if o.Sound != nil {
+										o.Sound.Far = float32(max(0, v))
+									}
+								}))
+							},
+						},
 					},
 				}),
 			}

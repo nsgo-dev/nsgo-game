@@ -167,6 +167,24 @@ func localizedObjectKind(e *Editor, kind string) string {
 		return e.T("sceneTreeExtra.objKind.light")
 	case "mesh":
 		return e.T("sceneTreeExtra.objKind.mesh")
+	case "probe":
+		return e.T("sceneTreeExtra.objKind.probe")
+	case "csg":
+		return e.T("sceneTreeExtra.objKind.csg")
+	case "terrain":
+		return e.T("sceneTreeExtra.objKind.terrain")
+	case "volume":
+		return e.T("sceneTreeExtra.objKind.volume")
+	case "decal":
+		return e.T("sceneTreeExtra.objKind.decal")
+	case "particles":
+		return e.T("sceneTreeExtra.objKind.particles")
+	case "label3d":
+		return e.T("sceneTreeExtra.objKind.label3d")
+	case "path3d":
+		return e.T("sceneTreeExtra.objKind.path3d")
+	case "sound":
+		return e.T("sceneTreeExtra.objKind.sound")
 	case "group":
 		return e.T("sceneTreeExtra.objKind.group")
 	case "trigger":

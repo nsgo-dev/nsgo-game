@@ -478,7 +478,34 @@ func (e *Editor) SceneRailObjectKind(id string) string {
 	if obj.Light != nil {
 		return "light"
 	}
-	if obj.Model != "" || obj.Mesh != "" {
+	if obj.ReflectionProbe != nil || obj.LightProbeGrid != nil {
+		return "probe"
+	}
+	if obj.CSG != nil {
+		return "csg"
+	}
+	if obj.Terrain != "" || obj.GridMap != "" {
+		return "terrain"
+	}
+	if obj.FogVolume != nil || obj.SmokeDomain != nil {
+		return "volume"
+	}
+	if obj.Decal != nil {
+		return "decal"
+	}
+	if obj.Particles != nil || obj.Particles3D != nil {
+		return "particles"
+	}
+	if obj.Label3D != nil {
+		return "label3d"
+	}
+	if obj.Path3D != nil {
+		return "path3d"
+	}
+	if obj.Sound != nil || obj.SoundZone != nil {
+		return "sound"
+	}
+	if obj.Model != "" || obj.Mesh != "" || obj.Fur != nil {
 		return "mesh"
 	}
 	if len(obj.Children) > 0 && obj.Sprite == nil {
@@ -1664,6 +1691,46 @@ func leftRailSceneView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 														Text:   ed.T("cmd.addMeshSphere.label"),
 														OnSelect: func() {
 															_, err := ed.AddMesh3D(sceneformat.MeshSphere)
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-plane3d",
+														Text:   ed.T("sceneTreeExtra.addMeshPlane"),
+														OnSelect: func() {
+															_, err := ed.AddMesh3D(sceneformat.MeshPlane)
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-cylinder3d",
+														Text:   ed.T("sceneTreeExtra.addMeshCylinder"),
+														OnSelect: func() {
+															_, err := ed.AddMesh3D(sceneformat.MeshCylinder)
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-capsule3d",
+														Text:   ed.T("sceneTreeExtra.addMeshCapsule"),
+														OnSelect: func() {
+															_, err := ed.AddMesh3D(sceneformat.MeshCapsule)
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-rprobe",
+														Text:   ed.T("cmd.addReflectionProbe.label"),
+														OnSelect: func() {
+															_, err := ed.AddReflectionProbe3D()
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-lprobe",
+														Text:   ed.T("cmd.addLightProbeGrid.label"),
+														OnSelect: func() {
+															_, err := ed.AddLightProbeGrid3D()
 															ed.report(err)
 														},
 													},

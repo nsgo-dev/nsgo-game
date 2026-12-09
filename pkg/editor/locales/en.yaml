@@ -2831,6 +2831,8 @@ strings:
   inspector.scaleX: Scale X
   inspector.scaleY: Scale Y
   inspector.scaleZ: Scale Z
+  inspector.sceneLightmaps: Lightmaps
+  inspector.sceneLightmapsPlaceholder: levels/level.lightmaps.yaml
   inspector.sceneName: Scene Name
   inspector.scenePrefix: Scene · {label}
   inspector.scrubHint3D: Drag a label to scrub · Shift for 0.01 steps
@@ -2900,6 +2902,9 @@ strings:
   inspectorExt.anisotropy: Anisotropy
   inspectorExt.arrayCount: Array Count
   inspectorExt.arrayOffsetX: Array Offset X
+  inspectorExt.arrayOffsetY: Array Offset Y
+  inspectorExt.arrayOffsetZ: Array Offset Z
+  inspectorExt.autoplay: Autoplay
   inspectorExt.autostart: Autostart
   inspectorExt.billboard: Billboard
   inspectorExt.buoyancy: Buoyancy
@@ -2913,12 +2918,16 @@ strings:
   inspectorExt.csgShape: CSG Shape
   inspectorExt.density: Density
   inspectorExt.dissipation: Dissipation
+  inspectorExt.extraCullMargin: Extra Cull Margin
   inspectorExt.file: Resource File
   inspectorExt.length: Strand Length
   inspectorExt.lightmapStatic: Bake Lightmap
+  inspectorExt.lightmapTexelScale: Texel Scale
   inspectorExt.loop: Loop
   inspectorExt.modelLights: Model Lights
   inspectorExt.modulate: Modulate
+  inspectorExt.removePoint: Remove Point
+  inspectorExt.renderLayers: 3D Layer Mask
   inspectorExt.resolution: Resolution
   inspectorExt.reverbSend: Reverb Send
   inspectorExt.section.csg: CSG SOLID
@@ -2927,6 +2936,7 @@ strings:
   inspectorExt.section.fur: FUR STRANDS
   inspectorExt.section.label3d: 3D LABEL
   inspectorExt.section.modifiers: 3D MODIFIERS
+  inspectorExt.section.morphWeights: MORPH TARGET WEIGHTS
   inspectorExt.section.particles3d: 3D PARTICLES
   inspectorExt.section.path3d: 3D PATH
   inspectorExt.section.rendering: RENDERING & VISIBILITY
@@ -2938,6 +2948,9 @@ strings:
   inspectorExt.shape: Shape
   inspectorExt.size: Size
   inspectorExt.skipOcclusion: Skip Occlusion
+  inspectorExt.soundFar: Far Distance
+  inspectorExt.soundNear: Near Distance
+  inspectorExt.soundRange: Distance (Near / Far)
   inspectorExt.soundZoneBusPlaceholder: sfx
   inspectorExt.subdivide: Subdivide Levels
   inspectorExt.terrainPath: Terrain File
@@ -3201,6 +3214,8 @@ strings:
   material.field.unlit: Unlit
   material.field.uvOffset: UV Offset
   material.field.uvScale: UV Scale
+  material.field.uvScaleX: UV Scale X
+  material.field.uvScaleY: UV Scale Y
   material.field.vertexColors: Vertex Colors
   material.save: Save Material
   material.section.custom: PROCEDURAL & SHADER
@@ -4579,6 +4594,9 @@ strings:
   sceneTree.ungroup: Ungroup
   sceneTree.unlock: Unlock
   sceneTree.unlockNamed: Unlock {id}
+  sceneTreeExtra.addMeshCapsule: Add 3D Capsule
+  sceneTreeExtra.addMeshCylinder: Add 3D Cylinder
+  sceneTreeExtra.addMeshPlane: Add 3D Plane
   sceneTreeExtra.badgeNew: NEW
   sceneTreeExtra.defaultLightName: Light
   sceneTreeExtra.defaultObjectName: Object
@@ -4587,13 +4605,22 @@ strings:
   sceneTreeExtra.layerKind.screen: screen
   sceneTreeExtra.layerKind.tiles: tiles
   sceneTreeExtra.objKind.camera: camera
+  sceneTreeExtra.objKind.csg: csg
+  sceneTreeExtra.objKind.decal: decal
   sceneTreeExtra.objKind.group: group
+  sceneTreeExtra.objKind.label3d: label
   sceneTreeExtra.objKind.light: light
   sceneTreeExtra.objKind.mesh: mesh
   sceneTreeExtra.objKind.node: node
+  sceneTreeExtra.objKind.particles: particles
+  sceneTreeExtra.objKind.path3d: path
   sceneTreeExtra.objKind.prefab: prefab
+  sceneTreeExtra.objKind.probe: probe
+  sceneTreeExtra.objKind.sound: sound
   sceneTreeExtra.objKind.sprite: sprite
+  sceneTreeExtra.objKind.terrain: terrain
   sceneTreeExtra.objKind.trigger: trigger
+  sceneTreeExtra.objKind.volume: volume
   sceneTreeExtra.taskEditing: '{num} · editing'
   sceneTreeExtra.taskHolding: '{num} · holding'
   scope.agent: Agent
