@@ -33,8 +33,6 @@ func vcRedToBlue(p math3d.Vec3) math3d.Vec4 {
 // csgVertexColorAssets holds models/box.gltf, a unit box with COLOR_0 when colored, and materials/paint.material.yaml, white with the extra lines.
 func csgVertexColorAssets(t *testing.T, colored bool, paint string) fstest.MapFS {
 	t.Helper()
-	// The CSG cache keys a csg.mesh operand by its path, and these assets give one path different contents.
-	scenemodel.ClearCSGCache()
 	spec := vcBoxSpec(t, vcRedToBlue)
 	if !colored {
 		spec.colors = nil
@@ -113,6 +111,31 @@ func TestBuildCSGVertexColors(t *testing.T) {
 				t.Errorf("vertex colors hold %d red, %d blue and %d white vertices, want the box's red and blue ends and the white cap", red, blue, white)
 			}
 		})
+	}
+}
+
+// TestCSGRebuildsWhenMeshColorsChange checks that rebuilding a scene after only the COLOR_0 values of its csg.mesh file change draws the new colors instead of the cached result's (#3714).
+func TestCSGRebuildsWhenMeshColorsChange(t *testing.T) {
+	scenemodel.ClearCSGCache()
+	fsys := csgVertexColorAssets(t, true, "vertexColors: true\n")
+	before := buildUVScene(t, csgVertexColorScene, fsys)
+	green := math3d.Vec4{Y: 1, W: 1}
+	fsys["models/box.gltf"] = &fstest.MapFile{Data: buildVCGLTF(t, vcBoxSpec(t, func(math3d.Vec3) math3d.Vec4 { return green }))}
+	after := buildUVScene(t, csgVertexColorScene, fsys)
+	count := func(b *scenemodel.Built, want math3d.Vec4) int {
+		n := 0
+		for _, c := range b.Drawables[0].Parts[0].VertexColors {
+			if c == want {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(before, green); n != 0 {
+		t.Fatalf("the red-to-blue mesh draws %d green vertices", n)
+	}
+	if n := count(after, green); n == 0 {
+		t.Fatal("after repainting the mesh green, the CSG part still draws the old colors")
 	}
 }
 

@@ -535,6 +535,17 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 		for _, idx := range m.Indices {
 			writeUint32Hash(h, idx)
 		}
+		// COLOR_0 travels through the booleans, so repainting the file must rebuild; a mesh without colors writes nothing here and keeps the key it had before colors were hashed.
+		if len(m.LinearColors) > 0 {
+			writeStringHash(h, "colors")
+			writeUint32Hash(h, uint32(len(m.LinearColors)))
+			for _, c := range m.LinearColors {
+				writeFloat32Hash(h, c.X)
+				writeFloat32Hash(h, c.Y)
+				writeFloat32Hash(h, c.Z)
+				writeFloat32Hash(h, c.W)
+			}
+		}
 	}
 
 	// Load and hash a text shape's font file, so editing the file rebuilds the text; the built-in font is fixed and its path, empty, is already in the hash.
