@@ -1,6 +1,7 @@
 package tilemap_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/nsgo-dev/game/internal/loaderrtest"
@@ -78,6 +79,37 @@ func TestLoadLDtkErrorsNameFileLineAndFix(t *testing.T) {
 				if tc.name != "no levels" {
 					loaderrtest.ExpectField(t, loaderr.WithFile(err, "world.ldtk"), "world.ldtk", data, tc.field)
 				}
+			}
+		})
+	}
+}
+
+func TestLoadLDtkMissingLevelIsErrLevelNotFound(t *testing.T) {
+	level := `"identifier": "L0", "pxWid": 32, "pxHei": 16`
+	cases := []struct {
+		name, json, level, msg string
+		want                   bool
+	}{
+		{"levels", `{"defaultGridSize": 16, "levels": [{` + level + `}]}`, "L9", `<input>:1:25: levels: level "L9" not found; fix: pass the identifier of a level in the project, or an empty one for the first level`, true},
+		{"worlds", `{"defaultGridSize": 16, "worlds": [{"identifier": "W", "levels": [{` + level + `}]}]}`, "L9", `<input>:1:25: worlds: level "L9" not found; fix: pass the identifier of a level in the project, or an empty one for the first level`, true},
+		{"no levels", `{"defaultGridSize": 16, "levels": []}`, "L9", "", false},
+		{"bad level", `{"levels": [{` + level + `}]}`, "L0", "", false},
+		{"syntax", `{"levels": [`, "L0", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tilemap.LoadLDtkWith([]byte(tc.json), tc.level, tilemap.LDtkOptions{})
+			if err == nil {
+				t.Fatal("LoadLDtkWith error = nil")
+			}
+			if got := errors.Is(err, tilemap.ErrLevelNotFound); got != tc.want {
+				t.Fatalf("errors.Is(%v, ErrLevelNotFound) = %v, want %v", err, got, tc.want)
+			}
+			if tc.msg != "" && err.Error() != tc.msg {
+				t.Fatalf("error text = %q, want %q", err.Error(), tc.msg)
+			}
+			if _, err := tilemap.LoadLDtk([]byte(tc.json), tc.level, nil); errors.Is(err, tilemap.ErrLevelNotFound) != tc.want {
+				t.Fatalf("LoadLDtk: errors.Is(%v, ErrLevelNotFound) != %v", err, tc.want)
 			}
 		})
 	}

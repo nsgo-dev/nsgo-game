@@ -305,7 +305,7 @@ func (r *Renderer) createNormalMapPipeline(desc gpu.PipelineDesc, mod *gpu.Shade
 	desc.Vertex.Module = mod
 	desc.Fragment.Module = mod
 	desc.VertexBuffers = []gpu.VertexBufferLayout{render3d.MeshVertexLayout(), normalMapTangentLayout()}
-	pipe, err := r.dev.CreatePipeline(nil, desc)
+	pipe, err := r.createPartPipeline(desc)
 	if err != nil {
 		return fmt.Errorf("scenemodel: normal-mapped pipeline %d: %w", id, err)
 	}
@@ -320,7 +320,7 @@ func (r *Renderer) createColoredNormalMapPipeline(desc gpu.PipelineDesc, mod *gp
 	desc.Vertex.Module = mod
 	desc.Fragment.Module = mod
 	desc.VertexBuffers = []gpu.VertexBufferLayout{render3d.ColoredVertexLayout(), normalMapTangentLayoutAt(coloredNormalMapTangentLocation)}
-	pipe, err := r.dev.CreatePipeline(nil, desc)
+	pipe, err := r.createPartPipeline(desc)
 	if err != nil {
 		return fmt.Errorf("scenemodel: colored normal-mapped pipeline %d: %w", id, err)
 	}

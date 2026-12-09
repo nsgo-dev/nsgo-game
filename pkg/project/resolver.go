@@ -2,6 +2,7 @@ package project
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -88,7 +89,21 @@ func (r *Resolver) Refresh() {
 	f.materials = resource.NewLibrary(f.fsys)
 }
 
-// Atlas returns the atlas name names, found as Resolver describes. It fails when no atlas matches, when several match at the same distance (name it by its path from the project root instead), and when the matching file or its image does not load.
+// ErrAtlasNotFound reports an atlas name that matches no atlas JSON in the project. The error Resolver.Atlas returns then matches it with errors.Is, as does sceneformat.Build's error for the object whose sprite.atlas names it; it also matches fs.ErrNotExist. An ambiguous name and an atlas whose file or image does not load do not match it.
+var ErrAtlasNotFound = errors.New("project: atlas not found")
+
+// atlasNotFoundError reports that no atlas JSON in the project matches name; it matches ErrAtlasNotFound and fs.ErrNotExist.
+type atlasNotFoundError struct{ name string }
+
+func (e *atlasNotFoundError) Error() string {
+	return fmt.Sprintf("project: atlas %q not found: no atlas JSON named %s.json in the project", e.name, path.Base(e.name))
+}
+
+func (e *atlasNotFoundError) Is(target error) bool {
+	return target == ErrAtlasNotFound || target == fs.ErrNotExist
+}
+
+// Atlas returns the atlas name names, found as Resolver describes. It fails when no atlas matches, when several match at the same distance (name it by its path from the project root instead), and when the matching file or its image does not load. Only the first of these errors matches ErrAtlasNotFound (and fs.ErrNotExist) with errors.Is, also through the *sceneformat.ObjectError and *sceneformat.FieldError that sceneformat.Build wraps it in.
 func (r *Resolver) Atlas(name string) (*sprite.Atlas, error) {
 	f := r.files
 	f.mu.Lock()
@@ -99,7 +114,7 @@ func (r *Resolver) Atlas(name string) (*sprite.Atlas, error) {
 	}
 	switch matches := NearestAtlases(paths, r.dir, name); len(matches) {
 	case 0:
-		return nil, fmt.Errorf("project: atlas %q not found: no atlas JSON named %s.json in the project", name, path.Base(name))
+		return nil, &atlasNotFoundError{name: name}
 	case 1:
 		return f.atlas(matches[0])
 	default:

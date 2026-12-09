@@ -151,6 +151,8 @@ decalRenderer.DrawWithCamera(pass, camBuf.BindGroup())
 
 `GPUDecalOptions.ColorFormat` 与 `SampleCount` 使管线与其绘制的通道一致（零值为表面格式与单重采样），`LinearOutput` 则将 sRGB 贴图与着色解码为线性颜色，用于之后再做色调映射的浮点 HDR 目标。场景文件中的 `decal` 对象由 `scenemodel.Renderer` 绘制（[场景贴花](scenemodel.md#场景贴花)）。
 
+`UploadNormalMapRGBA` 将切线空间法线贴图（glTF 约定，不做 sRGB 解码）绑定到某个 `TextureID`，使用它的贴花随即带有凹凸：每个批次绘制完反照率后，凹凸管线在 `DecalVertex.Tangent`（贴花局部 +X）与顶点法线构成的切线空间中，比较 `WriteLights` 给出的光源（一个环境光辐射度与最多 `MaxDecalLights` 个平行光或局部 `DecalLight`）照在贴图法线与接收者法线上的漫反射光，并按贴花的 alpha 将两者之比乘到目标中已有的颜色上。请在 `Upload` 之前绑定法线贴图：只有存在已绑定的法线贴图时，`Upload` 才会上传切线。没有法线贴图时一切照旧，未写入任何光源时凹凸不改变目标。
+
 ## 各目标平台场景光源上限
 
 通过 [`scenemodel.Renderer`](scenemodel.md#各目标平台光源上限) 构建并渲染 3D 场景文件时，可见方向光（最多 4 个）与首个投射阴影的点光和聚光保留在 `render3d.LightRig` uniform 块中，其余所有可见点光与聚光均经由 `render3d.ClusteredLightSystem` 着色：
@@ -207,7 +209,7 @@ layers:
 
 ## 场景中的 3D 对象
 
-场景对象可包含 `decal`、`particles3d`、`label3d`、`sprite3d` 与 `path3d` 记录。校验会检查项目相对资源路径、有限且非负的尺寸与范围、正数精灵帧网格、支持的广告牌模式以及至少两个有限的路径点。路径使用带进出控制柄和倾斜的显式点，标签与精灵在文本中保存纹理/字体路径及广告牌设置，便于确定性工具处理。`scenemodel` 会构建并绘制 `decal` 记录（[场景贴花](scenemodel.md#场景贴花)）和 `particles3d` 发射器；`label3d`、`sprite3d` 与 `path3d` 的运行时构建和渲染仍留待后续实现。要画出 `path3d` 曲线，可沿它扫掠 CSG 的 `shape: tube`，或 `mode: path` 的 `shape: polygon`（见 [CSG](world3d.md)）。
+场景对象可包含 `decal`、`particles3d`、`label3d`、`sprite3d` 与 `path3d` 记录。校验会检查项目相对资源路径、有限且非负的尺寸与范围、正数精灵帧网格、支持的广告牌模式以及至少两个有限的路径点。路径使用带进出控制柄和倾斜的显式点，标签与精灵在文本中保存纹理/字体路径及广告牌设置，便于确定性工具处理。`scenemodel` 会构建并绘制 `decal` 记录（[场景贴花](scenemodel.md#场景贴花)）、`particles3d` 发射器，以及 `label3d` 与 `sprite3d` 记录（[场景标签与精灵](scenemodel.md#场景标签与精灵)）；`path3d` 曲线本身不会被绘制。要画出 `path3d` 曲线，可沿它扫掠 CSG 的 `shape: tube`，或 `mode: path` 的 `shape: polygon`（见 [CSG](world3d.md)）。
 
 `particles3d` 对象会在运行时构建并绘制。`scenemodel.Build` 通过 `scenemodel.Assets` 等 `Particles3DResolver` 加载 `particles3d.file`（并可选从对象的 `material` 或四边形绘制通道的 `material` 解析纹理），按文档顺序在 `Built.Emitters3D` 中为每个对象暴露一个 CPU 发射器，并提供 `Built.Emitter3D` 按对象 ID 查找。`autostart` 控制是否立即发射。游戏循环可调用 `Built.StepParticles`、`StartEmitter` 和 `StopEmitter`，离线渲染可用固定步长调用 `SeekParticles` 来获得确定性的时间点状态：跳转会把每个发射器恢复为它的 `autostart` 状态。每次推进和绘制都跟随对象的世界变换，使配置中的 `position` 偏移保持相对于节点，并将节点旋转与文件中的 `rotation` 组合。`scenemodel.Renderer` 在透明阶段（半透明网格部件和植被之后）绘制可见的活跃广告牌发射器：对不透明几何体执行深度测试但不写入深度，支持 `alpha`（每个发射器内按相机深度从后向前排序，并在不同发射器间按相机深度从远到近排序、同深度保持文档顺序）、`additive` 和 `premultiplied` 混合模式以及翻页图集帧（flipbook），并将粒子计数计入 `RenderStats`。即使 `RendererOptions.LinearOutput` 将场景渲染到线性 HDR 目标，材质基础色纹理仍保持 sRGB 解码。网格绘制通道（`drawPasses` 中的 `kind: mesh`）与 `trail` 拖尾带目前由 `scenemodel.Renderer` 跳过。
 

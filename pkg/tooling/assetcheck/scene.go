@@ -1622,7 +1622,12 @@ func (s *sceneCheck) tilemap(tm *sceneformat.TilemapDoc, steps ...string) {
 			if tm.Level != "" && !s.broken[p] {
 				if data, ok := s.readFile(p); ok {
 					if _, err := tilemap.LoadLDtk(data, tm.Level, func(rel string) core.ImageSource { return core.ImageSource{URI: rel} }); err != nil {
-						s.problem(s.path, s.line(append(steps, "level")...), "tilemap level %q: %v", tm.Level, err)
+						// Only a level the project lacks is the level field's fault; any other failure is in the project the source names.
+						field := "source"
+						if errors.Is(err, tilemap.ErrLevelNotFound) {
+							field = "level"
+						}
+						s.problem(s.path, s.line(append(steps, field)...), "tilemap level %q: %v", tm.Level, err)
 					}
 				}
 			}

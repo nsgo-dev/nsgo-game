@@ -208,7 +208,7 @@ collider := room.Collider() // *physics3d.TriMeshCollider
 _, _, _ = err, res, collider
 ```
 
-内置形状生成器包含 `Box`、`RoundedBox`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh`）、`Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`）、`Tube`（以同样方式沿 `Path` 扫掠由 `Radius` 与 `Segments` 决定的圆形截面，并使用平滑的径向法线），以及 `Text`（把任意 TrueType 或 OpenType 字体的字形轮廓挤出为实体，`DefaultFont` 返回 Go Regular）。
+内置形状生成器包含 `Box`、`RoundedBox`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh` 会在所有布尔运算中保留网格的 `LinearColors`，面被切分处插值，因此只要输入了不透明白色以外的颜色，`ToMesh` 就会返回 `LinearColors`，来自无颜色实体的面为不透明白色）、`Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`）、`Tube`（以同样方式沿 `Path` 扫掠由 `Radius` 与 `Segments` 决定的圆形截面，并使用平滑的径向法线），以及 `Text`（把任意 TrueType 或 OpenType 字体的字形轮廓挤出为实体，`DefaultFont` 返回 Go Regular）。
 
 在场景文件中，组合节点设置 `csg: {collision: true, collisionLayer, collisionMask}` 且不设 `shape`，并按顺序组合其 CSG 子对象（`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh|text`，或嵌套的组合节点，可各自指定变换和 `material`）：第一个 CSG 子对象作为结果的起点，之后的每个子对象按自身的 `op`（`union`、`intersection` 或 `subtract`，默认 `union`）作用到结果上。因此 `op` 对组合节点的第一个 CSG 子对象、以及不在其他组合节点之内的组合节点都不起作用，`game check` 会按文件和行号报告这两处取值不是 `union` 的 `op`：
 
@@ -250,7 +250,7 @@ _, _, _ = err, res, collider
 
 设置了 `csg` 的对象只以 CSG 作为几何：CSG 组合节点或形状不能同时设置 `mesh`、`model`、`gridMap` 或 `terrain`，否则场景加载失败，错误指向该对象的 `csg` 字段并写出两者（保留其一，或把另一份几何移到子对象上）。
 
-`scenemodel.Build` 会按文档子树的 SHA-256 哈希缓存 CSG 结果，避免重复构建未改动的灰盒。设置 `collision: true` 会在 `Built.CSGColliders` 中生成世界空间 `*physics3d.TriMeshCollider`，按 `Build` 结束时节点的姿态烘焙（节点此后移动过的，可用 `Built.RefreshCSGColliders` 重新烘焙；`Built.AddCSGCollidersToWorld` 会按当前姿态批量注册到物理世界）。放在组合节点之外的 CSG 形状是合法的，会作为独立的根 CSG 对象单独求值（忽略其 `op`），因此单个灰盒方块无需再包一层只有一个子对象的 `union`；`game check`、`sceneformat.Validate` 与 `scenemodel.Build` 对此结论一致。`game check` 会校验 `csg.mesh` 模型路径与 `csg.path` 指向的 `Path3D` 对象；`go tool game bake csg <scene.yaml> <object>` 将组合结果烘焙为 `.glb`（保留材质与 `extras.collider` 碰撞元数据），并把场景中的 CSG 子树替换为 `model:` 对象。
+`scenemodel.Build` 会按文档子树（包括每个 `csg.mesh` 文件的顶点位置、三角形、法线、纹理坐标和 `COLOR_0` 顶点颜色）的 SHA-256 哈希缓存 CSG 结果，避免重复构建未改动的灰盒。`csg.mesh` 文件中带 `TEXCOORD_0` 的三角形图元保留各自的纹理坐标，不带 `TEXCOORD_0` 的图元的各个面按盒式投影取纹理坐标（每个面取其顶点在与法线最接近的坐标轴平面上的位置），使纹理铺满整个面，而不是只采样一个纹素；这些面的纹理坐标与不带 `TEXCOORD_0` 的文件中完全相同。`csg.FromMeshPartialUVs` 对只有部分顶点带纹理坐标的 `render3d.Mesh` 做同样的处理。设置 `collision: true` 会在 `Built.CSGColliders` 中生成世界空间 `*physics3d.TriMeshCollider`，按 `Build` 结束时节点的姿态烘焙（节点此后移动过的，可用 `Built.RefreshCSGColliders` 重新烘焙；`Built.AddCSGCollidersToWorld` 会按当前姿态批量注册到物理世界）。放在组合节点之外的 CSG 形状是合法的，会作为独立的根 CSG 对象单独求值（忽略其 `op`），因此单个灰盒方块无需再包一层只有一个子对象的 `union`；`game check`、`sceneformat.Validate` 与 `scenemodel.Build` 对此结论一致。`game check` 会校验 `csg.mesh` 模型路径与 `csg.path` 指向的 `Path3D` 对象；`go tool game bake csg <scene.yaml> <object>` 将组合结果烘焙为 `.glb`（保留材质、`extras.collider` 碰撞元数据，以及设置了 `vertexColors: true` 的材质上由 `csg.mesh` 操作数带入的顶点颜色，写为 `COLOR_0`），并把场景中的 CSG 子树替换为 `model:` 对象。
 
 CSG 根对象（不在组合节点内的组合节点或形状）可以设置 `subdivide: {levels: 1..3}`，用 Loop 细分平滑组合后的网格，于是一个方块减去另一个方块会变成边缘柔和的碗。绘制的网格和烘焙出的 `.glb` 都是细分后的（`.glb` 的 `extras.collider` 仍标在这唯一的网格上），而 `Built.CSGColliders` 中的碰撞体保留未细分的结果。设置了 `subdivide` 的 CSG 子对象会在它的 `subdivide` 字段处被拒绝。
 

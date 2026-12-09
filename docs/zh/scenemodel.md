@@ -48,7 +48,7 @@ layers:
 | `modelLightIntensity` | 版本 4，需要 `model`。模型光源强度的有限非负乘数，未设置时为 1。glTF 光源强度是光度学单位（点光和聚光为坎德拉，方向光为勒克斯），而场景光源的 `intensity` 是无单位的缩放，各导出器也不同（Blender 提供 Standard、Unitless 和 Raw 三种光照模式），因此用它让模型光源适配场景。 |
 | `gridMap` | 版本 2。模块化 3D [`*.gridmap.yaml` 文件](world3d.md#模块化-3d-gridmap)，用从项目根目录起、以斜杠分隔的路径指定。`Build` 加载网格地图及其 glTF `meshLibrary`，调用 `world3d.GridMap.BuildInstances`，为每个瓦片实例创建共用 `MeshID` 和 `MaterialID` 的子节点，并按 `GridMap.Bounds()` 设置对象节点的 `LocalBounds`。不能与 `mesh` 或 `model` 同时使用。 |
 | `array` | 版本 4，需要 `mesh` 或 `model`，不能与 `gridMap`、`terrain` 或 `csg` 同时使用。重复对象的网格或模型：`{ count: N, offset: [x, y, z], rotate: [rx, ry, rz], pivot: [x, y, z] }`。`count`（1 到 4096）是副本数，包括原对象；`offset` 是每一步的平移，以对象局部单位计；`rotate` 是每一步的旋转，以弧度计，组合方式与 `rotX`、`rotY`、`rotZ` 相同；`pivot` 是这个旋转绕着转的对象局部点；三者默认都是零。第 `i` 个副本（从 0 开始）的局部变换是 `T(pivot) · R(i·rotate) · T(-pivot) · T(i·offset)`，因此各步不会累积，第 0 个副本就是对象自身。`count` 大于 1 时，`Build` 把每个副本画在对象节点的子节点 `<id>_array_<i>` 上；这些副本共用 `MeshID` 和 `MaterialID`，因此会合批，保留对象的 ID、`castShadow`、`layers`、`visibilityRange`、`skipOcclusion` 和 `extraCullMargin`，并随对象一起移动。对象的 `children` 不会被重复。`count` 为 1 时构建出的节点与不写 `array` 时相同。 |
-| `material` | 一个[材质文件](resources.md)。用在基本形体上时它就是表面，没有时为白色、非金属、完全粗糙；用在模型或网格地图上时它替换模型或瓦片库的所有材质（但模型自带的 glTF `COLOR_0` 顶点颜色仍会乘到覆盖材质的基础色和 alpha 上）。它的基础色、自发光颜色、背光色和 `outline.color` 都是 sRGB，会转换为线性光；不透明度乘到基础色的 alpha 上；`metallic`、`roughness`、`clearcoat`、`clearcoatRoughness`、`transmission`（对应 Blender Principled BSDF 的 *Transmission Weight*）、`ior`（对应 Principled BSDF 的 *IOR*，`0` 表示 `1.5`）、`doubleSided`、`filter`、`repeat`、`outline`、`rim`（`amount`、`tint`）、`backlight`（`color`、`strength`）、`anisotropy`（`strength`、`rotation`）与贴图（`texture`、`normalMap`、`ormMap`、`emissiveMap`，支持 PNG、JPEG 或 `.ktx2`）按原样使用（`normalMap` 在光照着色中按其 `scale` 生效，见下文）。对于未指定 `material` 覆盖的 glTF 模型，`KHR_materials_clearcoat` 的标量因子（`clearcoatFactor` 与 `clearcoatRoughnessFactor`）也会传递到 `scenemodel.Material`；清漆层会在受光部件上针对方向光、分簇局部光与环境/探针光着色，在光照贴图和透射部件上会被忽略（清漆贴图尚不采样）。`procedural` 规格会用 `proctex.Generate` 生成为基础色纹理，以同样的 `filter` 与 `repeat` 采样，并按规格缓存在 `Assets` 中，因此规格相同的材质共享同一张纹理。`ormMap` 同时作为金属度-粗糙度贴图和遮蔽贴图；`metallicMap` 与 `roughnessMap`（同尺寸的 PNG 或 JPEG，读取红色通道）在构建时合成为一张金属度-粗糙度贴图，缺少其中一张时对应通道取 1。贴图的值会乘以 `metallic` 与 `roughness`，因此只有设置了 `metallic`（通常为 `1`）时 `metallicMap` 或 `ormMap` 才会改变表面；未设置的 `roughness` 本身就是 `1`。`alpha` 控制 3D 透明模式：省略 `alpha.mode` 时默认不透明，仅在 `baseColor` 的 alpha 乘以 `opacity` 小于 1 时启用混合；`opaque` 即使在 `opacity < 1` 时也保持不透明；`cutout` 在不透明写深管线上丢弃 alpha 低于 `alpha.cutoff`（默认 `0.5`）的像素；`hash` 在不透明写深管线上按确定性的屏幕空间哈希阈值抖动丢弃像素；`blend` 即使在 `opacity: 1` 时也与背景透明混合，使纹理 alpha 生效（`alpha.cutoff` 在非 `cutout` 模式下会被忽略）。`uv.scale` 与 `uv.offset` 会平铺和平移它采样的每张纹理（`uv * scale + offset`，未设置的 scale 视为 `[1, 1]`），按每次绘制叠加在网格自身的 UV 上，因此 `scale: [10, 10]` 的 10 米平面或 CSG 地面会在两个方向上各重复十次纹理；设置 `uv.triplanar: true` 会将纹理从网格 UV 采样切换为对象空间沿 YZ、XZ、XY 三个平面的盒式投影，按对象空间法线归一化后的 `pow(abs(n), 4)` 权重混合（`normalMap` 在对象空间中采用 Whiteout 混合），`uv.scale` 为每米对象空间的重复次数，`uv.offset` 在缩放后相加（不适用于带烘焙光照贴图的部件）。`cull: front` 剔除正面而非背面，并从观察者一侧照亮此时看到的背面，适用于从内部观看的部件，例如穹顶或房间；`cull: none` 与 `doubleSided` 一样绘制两面；显式 `cull: back` 剔除背面。`depth.write` 将深度写入设为 `on` 或 `off`，`auto`（默认值）对不透明、cutout 和 hash 表面写入深度、对混合表面不写入；`depth.test: false` 不做深度测试，把部件绘制在已绘制的所有内容之上，渲染器会在其所在的不透明或混合通道中最后绘制这类部件，因此 X 光标记可以透过墙壁保持可见。设置 `unlit: true` 或 `shading: unlit` 会设置 `Material.Unlit`，让表面以带纹理的基础色加自发光色绘制，不受光照、阴影、IBL 或探针影响，同时仍应用场景雾效、曝光与色调映射（且仍按 `castShadow` 投射阴影）；`shading: toon` 会把 `Material.Shading` 设为 `MaterialToon`，并在 `ShadingLit` 下以卡通着色绘制：每个方向光、点光、聚光和集群局部光的漫反射项乘以其阴影可见度后，量化为 `toon.bands` 级色阶（2 到 8；0 表示 3，其他值会让 `Build` 返回指向对象 `material` 的 `*sceneformat.FieldError`），环境光与光照探针辐照度不经量化直接叠加（启用 `environment.ssao` 时受其变暗）且不含镜面反射，`toon.rim`（0 到 1）在轮廓处叠加菲涅耳边缘光，自发光、雾效、曝光与色调映射与 PBR 表面相同。卡通表面绘制时不使用法线贴图；透射的卡通表面、带烘焙光照贴图的部件和地形植被仍按 PBR 着色；`unlit` 和自定义 `shader` 优先于 `shading: toon`，`outline` 可与之叠加。2D 混合模式在 3D 中不适用。当材质文件指定了 `.wgsl` 或 `.kage` `shader` 及可选 `params` 时，`Build` 通过 `ShaderResolver` 加载并编译检查该着色器，`Renderer` 通过 `render3d.CustomMaterial` 绘制它（见[自定义着色器材质](#自定义着色器材质)）。 |
+| `material` | 一个[材质文件](resources.md)。用在基本形体上时它就是表面，没有时为白色、非金属、完全粗糙；用在模型或网格地图上时它替换模型或瓦片库的所有材质（但模型自带的 glTF `COLOR_0` 顶点颜色仍会乘到覆盖材质的基础色和 alpha 上）。它的基础色、自发光颜色、背光色和 `outline.color` 都是 sRGB，会转换为线性光；不透明度乘到基础色的 alpha 上；`metallic`、`roughness`、`clearcoat`、`clearcoatRoughness`、`transmission`（对应 Blender Principled BSDF 的 *Transmission Weight*）、`ior`（对应 Principled BSDF 的 *IOR*，`0` 表示 `1.5`）、`doubleSided`、`filter`、`repeat`、`outline`、`rim`（`amount`、`tint`）、`backlight`（`color`、`strength`）、`anisotropy`（`strength`、`rotation`）与贴图（`texture`、`normalMap`、`ormMap`、`emissiveMap`，支持 PNG、JPEG 或 `.ktx2`）按原样使用（`normalMap` 在光照着色中按其 `scale` 生效，见下文）。对于未指定 `material` 覆盖的 glTF 模型，`KHR_materials_clearcoat` 的标量因子（`clearcoatFactor` 与 `clearcoatRoughnessFactor`）也会传递到 `scenemodel.Material`；清漆层会在受光部件上针对方向光、分簇局部光与环境/探针光着色，在光照贴图和透射部件上会被忽略（清漆贴图尚不采样）。`procedural` 规格会用 `proctex.Generate` 生成为基础色纹理，以同样的 `filter` 与 `repeat` 采样，并按规格缓存在 `Assets` 中，因此规格相同的材质共享同一张纹理。`ormMap` 同时作为金属度-粗糙度贴图和遮蔽贴图；`metallicMap` 与 `roughnessMap`（同尺寸的 PNG 或 JPEG，读取红色通道）在构建时合成为一张金属度-粗糙度贴图，缺少其中一张时对应通道取 1。贴图的值会乘以 `metallic` 与 `roughness`，因此只有设置了 `metallic`（通常为 `1`）时 `metallicMap` 或 `ormMap` 才会改变表面；未设置的 `roughness` 本身就是 `1`。`alpha` 控制 3D 透明模式：省略 `alpha.mode` 时默认不透明，仅在 `baseColor` 的 alpha 乘以 `opacity` 小于 1 时启用混合；`opaque` 即使在 `opacity < 1` 时也保持不透明；`cutout` 在不透明写深管线上丢弃 alpha 低于 `alpha.cutoff`（默认 `0.5`）的像素；`hash` 在不透明写深管线上按确定性的屏幕空间哈希阈值抖动丢弃像素；`blend` 即使在 `opacity: 1` 时也与背景透明混合，使纹理 alpha 生效（`alpha.cutoff` 在非 `cutout` 模式下会被忽略）。`uv.scale` 与 `uv.offset` 会平铺和平移它采样的每张纹理（`uv * scale + offset`，未设置的 scale 视为 `[1, 1]`），按每次绘制叠加在网格自身的 UV 上，因此 `scale: [10, 10]` 的 10 米平面或 CSG 地面会在两个方向上各重复十次纹理；设置 `uv.triplanar: true` 会将纹理从网格 UV 采样切换为对象空间沿 YZ、XZ、XY 三个平面的盒式投影，按对象空间法线归一化后的 `pow(abs(n), 4)` 权重混合（`normalMap` 在对象空间中采用 Whiteout 混合），`uv.scale` 为每米对象空间的重复次数，`uv.offset` 在缩放后相加（不适用于带烘焙光照贴图的部件）。`cull: front` 剔除正面而非背面，并从观察者一侧照亮此时看到的背面，适用于从内部观看的部件，例如穹顶或房间；`cull: none` 与 `doubleSided` 一样绘制两面；显式 `cull: back` 剔除背面。`depth.write` 将深度写入设为 `on` 或 `off`，`auto`（默认值）对不透明、cutout 和 hash 表面写入深度、对混合表面不写入；`depth.test: false` 不做深度测试，把部件绘制在已绘制的所有内容之上，渲染器会在其所在的不透明或混合通道中最后绘制这类部件，因此 X 光标记可以透过墙壁保持可见。设置 `unlit: true` 或 `shading: unlit` 会设置 `Material.Unlit`，让表面以带纹理的基础色加自发光色绘制，不受光照、阴影、IBL 或探针影响，同时仍应用场景雾效、曝光与色调映射（且仍按 `castShadow` 投射阴影）；`shading: toon` 会把 `Material.Shading` 设为 `MaterialToon`，并在 `ShadingLit` 下以卡通着色绘制：每个方向光、点光、聚光和集群局部光的漫反射项乘以其阴影可见度后，量化为 `toon.bands` 级色阶（2 到 8；0 表示 3，其他值会让 `Build` 返回指向对象 `material` 的 `*sceneformat.FieldError`），环境光与光照探针辐照度不经量化直接叠加（启用 `environment.ssao` 时受其变暗）且不含镜面反射，`toon.rim`（0 到 1）在轮廓处叠加菲涅耳边缘光，自发光、雾效、曝光与色调映射与 PBR 表面相同。卡通表面绘制时不使用法线贴图；透射的卡通表面、带烘焙光照贴图的部件和地形植被仍按 PBR 着色；`unlit` 和自定义 `shader` 优先于 `shading: toon`，`outline` 可与之叠加。`vertexColors: true` 会设置 `Material.VertexColors`，让 CSG 部件绘制顶点颜色：`csg.mesh` 操作数的 glTF `COLOR_0` 会在布尔运算中保留（面被切分处插值，来自其他操作数和 `shell` 的面为不透明白色），并像模型的 `COLOR_0` 一样乘到基础色和 alpha 上；不设置时 CSG 部件按原样绘制，glTF 模型的 `COLOR_0` 与基本形体（没有顶点颜色）在两种情况下绘制结果相同。`blend` 在 3D 中绘制其中三种模式：`lighter` 把表面颜色乘以其 alpha 后加到下方内容上；`multiply` 用表面颜色乘下方内容；`screen` 按 `1 - (1 - src)(1 - dst)` 提亮下方内容；`multiply` 与 `screen` 以表面颜色的完整强度作用，alpha 不会减弱它们。这三种模式会设置 `Material.Blend`，并且无论 `alpha.mode` 如何都按 `alpha.mode: blend` 绘制该部件：在透明通道中与其他混合部件一起从后向前绘制，除非 `depth.write: on`，否则不写入深度。混合发生在场景管线写出的显示编码颜色上，与透明混合相同。其他 2D 混合模式按透明混合绘制；透射部件和带烘焙光照贴图的部件忽略 `blend`。每种混合模式的管线变体在第一个使用它的部件绘制时才编译，因此没有使用它们的场景不会编译任何变体；自定义 `shader` 材质使用同样的混合状态。当材质文件指定了 `.wgsl` 或 `.kage` `shader` 及可选 `params` 时，`Build` 通过 `ShaderResolver` 加载并编译检查该着色器，`Renderer` 通过 `render3d.CustomMaterial` 绘制它（见[自定义着色器材质](#自定义着色器材质)）。 |
 | `occluder` | 版本 2。将对象标记为 `render3d.OcclusionBuffer` 的 3D 遮挡体：`{ mode: model }` 使用对象自身的 `mesh` 或 `model` 几何体（存在多级 LOD 时取最粗糙的一级）；`{ mode: box, center: [x, y, z], size: [w, h, d] }` 使用对象局部空间中的显式包围盒（默认居中 `[1, 1, 1]`）。可选的 `doubleSided: true` 表示正反两面均光栅化。 |
 | `castShadow` | 版本 4。逐对象阴影投射模式：`on`（省略时的默认值）、`off`（主通道绘制、不投射阴影）、`doubleSided`（阴影通道禁用背面剔除）或 `only`（仅投射阴影、主通道不绘制）。 |
 | `layers` | 版本 4。写入对象 `scene3d.Node.Layer` 及其可绘制节点的 32 位渲染图层位掩码（0 默认为图层 0 / `scene3d.LayerDefault`），用于与 `Renderer.SetLayerMask`、`light.lightMask` 和 `light.shadowMask` 匹配。 |
@@ -242,6 +242,13 @@ pass.End()
 - `ResetVisibility()` 清除 `Visible`、`EnteredObjects` 与 `ExitedObjects` 背后的在屏可见性历史（下一次 `Prepare` 会把所有可见对象报告为进入），以及 `visibilityRange` 的距离滞回状态。
 - `ResetLODHistory()` 清除每个对象上一帧绘制所用的 LOD 级别。LOD 滞回（`RendererOptions.LODHysteresis`，或经由 `Built.LODHysteresis` 的附属文件 `lodHysteresis`）依靠它让处于滞回区间内的对象保持原级别。重置后，下一次 `Prepare` 只根据当前相机选择级别，绘制出的像素与新建的 `Renderer` 相同。
 
+### 场景标签与精灵
+
+`Build` 把对象的 `label3d` 记录构建为 `Built.Labels3D` 上的 `*Label3D`，把 `sprite3d` 记录构建为 `Built.Sprites3D` 上的 `*Sprite3D`，均按文档顺序排列并跟随对象的节点。`Renderer` 在透明阶段（`DrawTransparent`、`Draw`、`RecordScene`、`CaptureFrame` 以及无头的 `RenderImage` / `ImageRenderer`）用 `render3d.Label3D` 与 `render3d.Sprite3D` 绘制它们，不受光照且双面可见：每个都对场景做深度测试但不写入深度，并按节点位置的裁剪空间深度，与 alpha 混合部件一起按从远到近的顺序 alpha 混合，因此前方的几何体会遮住它，前方的透明表面会给它染色。节点被隐藏、禁用，或所在层不在 `Renderer.LayerMask()` 内时不绘制；颜色取对象的 `modulate`（连同祖先的）、`selfModulate`、`tint`（仅 RGB）与 `alpha`，每次 `Prepare` 都从实时文档读取，所以过场动画移动、显示、隐藏或染色该对象时，下一帧的标签或精灵随之改变。深度、法线与对象 ID 着色模式都不绘制它们；每个在 `RenderStats` 中计一次透明绘制调用，每个四边形计两个三角形。
+
+- **标签**：文字以节点为中心，em 高度为 `size`（为 0 时取 0.25）乘以节点的世界 Y 缩放。`billboard: true` 时朝向摄像机；否则位于节点的 XY 平面内，从 +Z 一侧阅读。`outline` 以该颜色绘制 0.1 em 宽的描边。`font` 指向经 `BytesResolver` 读取的 `.ttf` 或 `.otf` 文件（为空时用 Go Regular），以每 em 64 像素光栅化为只含该标签字符的单通道有符号距离场，并带上这些字符之间的字距；`.json`（msdf-atlas-gen）或 `.fnt`（带 `distanceField` 记录的 BMFont）有符号距离场字体按原样加载，其页面图像经 `ImageResolver` 从同一目录读取。字体加载失败时，`Build` 在对象的 `label3d.font` 字段处报错。字体缺少的字符不绘制。文字与字体在 `Build` 运行时读取：修改后需重新构建。
+- **精灵**：纹理按材质文件纹理的方式读取，以 sRGB 解码、线性夹取采样绘制，以节点为中心，每个纹理像素为 `pixelSize`（为 0 时取 0.01）个世界单位乘以节点的世界 X、Y 缩放，并按对象的 `flipX` 与 `flipY` 镜像。`billboard` 为 `enabled`（默认）时朝向摄像机，`axial` 绕节点的 Y 轴旋转，`fixed` 保持节点的旋转、朝向 +Z。`frames: [列, 行]` 把纹理切成网格；`fps` 大于 0 时，`Sprite3D.Frame()` 按 `Sprite3D.Time` 从左到右、从上到下循环播放各格，`Built.SeekTime` 会设置该时间（`RenderImageOptions.Time` 亦然）。
+
 ### 自动包络蒙皮
 
 版本 4 场景中的内置基本体（`mesh`）、glTF 模型（`model`，可选配合 `modelMesh` 或 `modelNode`）或根级 CSG 对象（`csg`）可以通过 `skin` 把顶点绑定到场景中的关节对象：
@@ -287,15 +294,17 @@ pass.End()
 
 对于未自行声明 `@group(1)` 绑定的 `.wgsl` 着色器，`render3d` 会自动在前面生成 `MaterialParams` 与纹理/采样器声明；若 `.wgsl` 源码显式声明了 `@group(1)`，则会被识别为手动绑定（`CustomShader.ManualBindings = true`），源码中的声明顺序应与上述参数顺序一致。
 
-`Renderer` 通过 `render3d.NewCustomMaterial`（经过渲染器的 `PipelineCache`）为每个不同的着色器材质编译管线，将渲染器的相机布局作为 `@group(0)`（`CameraLayout`）、逐绘制布局作为 `@group(2)`（`DrawLayout`，即 `render3d.PBRDrawGroup`）传入，因此 Kage `Surface` 着色器会收到世界空间的 `worldPos` 与 `normal`，WGSL 着色器也可以在 `@group(2) @binding(0)` 声明 `PBRDrawUniform`。渲染状态将 `doubleSided` / `cull` 映射到 `Cull`，将 `opacity < 1` 或 `alpha.mode: blend` 映射到透明混合（`gpu.BlendAlpha()` 且关闭深度写入），将 `depth.write` / `depth.test` 映射到深度状态，并匹配渲染器的颜色格式（包括 `LinearOutput`）、深度格式与 `SampleCount`。使用自定义材质的部件仍会参与现有的阴影深度通道。场景光源、曝光与色调映射不会作用于自定义着色器的输出：着色器返回的颜色会原样写入渲染目标。例外是设置了 `environment.glow` 的场景：它的受光照部件绘制到渲染器的线性 HDR 目标中，因此在 `ShadingLit` 下自定义着色器的输出会像其他受光照部件一样经过泛光、曝光与色调映射。`ShadingUnlit` 用各自的着色器把自定义部件绘制到调用方的目标（当它与受光照目标不同时，例如泛光场景，会为它编译一个变体），`ShadingDepth`、`ShadingNormal` 与 `ShadingObjectID` 则像内置部件一样绘制它们，写入深度、法线或 `ObjectIDColor`，而不是着色器的颜色。屏幕空间反射不作用于自定义部件。
+`Renderer` 通过 `render3d.NewCustomMaterial`（经过渲染器的 `PipelineCache`）为每个不同的着色器材质编译管线，将渲染器的相机布局作为 `@group(0)`（`CameraLayout`）、逐绘制布局作为 `@group(2)`（`DrawLayout`，即 `render3d.PBRDrawGroup`）传入，因此 Kage `Surface` 着色器会收到世界空间的 `worldPos` 与 `normal`，WGSL 着色器也可以在 `@group(2) @binding(0)` 声明 `PBRDrawUniform`。渲染状态将 `doubleSided` / `cull` 映射到 `Cull`，将 `opacity < 1` 或 `alpha.mode: blend` 映射到透明混合（`gpu.BlendAlpha()` 且关闭深度写入），将 `blend: lighter`、`multiply` 或 `screen` 映射到对应混合模式的状态（`gpu.BlendAdditive()`、`gpu.BlendMultiply()` 或滤色，且关闭深度写入），将 `depth.write` / `depth.test` 映射到深度状态，并匹配渲染器的颜色格式（包括 `LinearOutput`）、深度格式与 `SampleCount`。使用自定义材质的部件仍会参与现有的阴影深度通道。场景光源、曝光与色调映射不会作用于自定义着色器的输出：着色器返回的颜色会原样写入渲染目标。例外是设置了 `environment.glow` 的场景：它的受光照部件绘制到渲染器的线性 HDR 目标中，因此在 `ShadingLit` 下自定义着色器的输出会像其他受光照部件一样经过泛光、曝光与色调映射。`ShadingUnlit` 用各自的着色器把自定义部件绘制到调用方的目标（当它与受光照目标不同时，例如泛光场景，会为它编译一个变体），`ShadingDepth`、`ShadingNormal` 与 `ShadingObjectID` 则像内置部件一样绘制它们，写入深度、法线或 `ObjectIDColor`，而不是着色器的颜色。屏幕空间反射不作用于自定义部件。
 
 引用同一着色器材质文件的两个对象共用同一个 `MaterialID` 和同一个 `render3d.CustomMaterial`；设置了 `localMaterial: true` 或参数不同的对象会获得各自的 `CustomMaterial` 实例。自定义管线、绑定组、uniform 缓冲区与纹理绑定和其他材质一样采用引用计数生命周期，通过 `Renderer.Remove` 移除最后一个使用该着色器材质的句柄时会立即释放它们。
 
 ### 场景贴花
 
-对象的 `decal` 记录会成为 `Built.Decals` 中的 `scenemodel.Decal`：`Build` 通过 `ImageResolver` 解析 `decal.texture` 与 `decal.normal`（找不到图像时返回指明 `decal.texture` 或 `decal.normal` 的字段错误），并构建一个 `scene3d.Decal`，其投影盒为按对象缩放的 `decal.size`（分量为零时视为 1），以对象为中心，沿其局部 `-Z` 投射。`near` 与 `far` 从投影盒前表面起算，裁剪其深度（`far: 0` 保留完整深度，`near` 使深度不剩任何部分时报错）；`layers` 成为 `LayerMask`，0 表示所有图层。法线贴图会被解析，但目前尚不采样。
+对象的 `decal` 记录会成为 `Built.Decals` 中的 `scenemodel.Decal`：`Build` 通过 `ImageResolver` 解析 `decal.texture` 与 `decal.normal`（找不到图像时返回指明 `decal.texture` 或 `decal.normal` 的字段错误），并构建一个 `scene3d.Decal`，其投影盒为按对象缩放的 `decal.size`（分量为零时视为 1），以对象为中心，沿其局部 `-Z` 投射。`near` 与 `far` 从投影盒前表面起算，裁剪其深度（`far: 0` 保留完整深度，`near` 使深度不剩任何部分时报错）；`layers` 成为 `LayerMask`，0 表示所有图层。
 
 `Renderer` 对每张贴花贴图只上传一次，并在 `DrawOpaque` 末尾绘制贴花，因此所有绘制不透明几何体的路径（`Draw`、带或不带 GPU 计时器或帧捕获的 `RecordScene`、雾体积、`CaptureFrame`）都会绘制贴花，并使用渲染器的颜色格式、采样数与 `LinearOutput`。`PrepareScene` 与 `Prepare` 会把每个贴花投射到所有已注册 `Built`（基础 `Built` 及通过 `Add` 添加的）中满足以下条件的部件上：节点可见且启用，图层同时匹配贴花的 `LayerMask` 与 `SetLayerMask`，且世界包围盒与投影盒重叠；贴花跟随其节点的世界变换，游戏代码可通过 `Value.Opacity` 或 `Value.Albedo` 使其淡出。仅当贴花、接收者的变换、图层或可见性，或图层掩码发生变化时才重新投射，并复用几何体容量。只有基础 `Built` 的贴花会被绘制：通过 `Add` 传入的 `Built` 中的贴花以及地形块不会参与投射。
+
+带 `normal` 法线贴图的贴花在 `ShadingLit` 下还会加上凹凸。`Renderer` 以贴花的纹理 ID 上传该贴图，并在绘制完贴花纹理后立即通过 `scene3d.GPUDecalRenderer` 的凹凸管线再绘制一次：在贴花的投影切线空间中（贴图的 +X 沿投影盒局部 +X，+Y 沿其局部 +Y，即 glTF 约定），比较本帧环境光、平行光、点光源与聚光灯照在贴图法线与接收者法线上的漫反射光，并按贴花的 alpha（纹理 alpha 乘以不透明度和各种淡出）将两者之比混合进已绘制的颜色。该估算不考虑阴影、光照掩码、聚光灯锥角、高光与基于图像的光照，最多使用 `scene3d.MaxDecalLights` 盏灯。`ShadingUnlit` 忽略法线贴图，没有法线贴图的贴花与以前完全一样。
 
 ### 布料模拟（`cloth3d`）
 
@@ -344,7 +353,7 @@ pass.End()
 
 在 `LinearOutput` 下，`ClearColor` 返回 `sky: color` 的线性颜色，`DrawSky` 再以完整浮点精度重绘它，因此背景和几何体经过同一套调色。场景通道会保存深度，后续通道可以采样 `DepthTexture()`（`SampleCount` 大于 1 时为多重采样纹理）。`RenderPassDesc` 和 `Resolve` 在稳态下不分配内存，`Resize` 随视图尺寸调整。没有调整时，对每种算子、天空和雾效，结果与着色器内色调映射的差异每通道不超过 2/255。编辑器视口和直接使用的 `Renderer` 保留着色器内色调映射。
 
-`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整、LUT 或泛光；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments` 或 `environment.glow` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。自动曝光尚未接入场景文件；`environment.glow`、`environment.ssao`、`environment.ssr` 与相机的景深已经接入（见下文），`environment.lens` 则解析到 `Environment.Lens`，通过 `Environment.LensChain(frame)` 返回 `*postfx.Chain` 与 uniform，供调用方经 `postfx.View`、`postfx.Over`/`postfx.OverScreen` 或 `Chain.Reference` 应用（[scene3d](scene3d.md#场景环境镜头效果)）。
+`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整、LUT、泛光或自动曝光；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments`、`environment.glow` 或启用的 `environment.autoExposure` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。`environment.glow`、`environment.autoExposure`、`environment.ssao`、`environment.ssr` 与相机的景深也已接入（见下文），`environment.lens` 则解析到 `Environment.Lens`，通过 `Environment.LensChain(frame)` 返回 `*postfx.Chain` 与 uniform，供调用方经 `postfx.View`、`postfx.Over`/`postfx.OverScreen` 或 `Chain.Reference` 应用（[scene3d](scene3d.md#场景环境镜头效果)）。
 
 ### 泛光与辉光
 
@@ -353,6 +362,19 @@ pass.End()
 当 `Built.Environment.HasBloom` 为真且 `RendererOptions.LinearOutput` 为 false 时，`NewRenderer` 会编译线性 HDR 场景和天空管线，并分配内部 `PostTarget`（`render3d.HDRTarget`、带第二张 HDR 纹理的 `render3d.BloomPass` 与 `render3d.ToneMapPass`）。`RecordScene` 将天空、不透明几何体、透明几何体与局部雾体积绘制到 HDR 目标（按线性 `SkyColor` 清屏），在解析后的 HDR 颜色上运行 `BloomPass`，最后用 `Environment.ToneMap` 做一次色调映射写入调用方的颜色附件（多重采样时写入其 `ResolveTarget`）。使用 `RecordScene` 的调用方无需改动 API；视口尺寸变化时可调用 `Renderer.Resize(width, height)`，`Renderer.Close()` 会释放 HDR、泛光与色调映射资源。自行驱动 `PostTarget` 的调用方在 `ResolveTexture(pass, src)` 之前调用 `PostTarget.ApplyBloom(enc, src)`。`RenderImage` 会在其 HDR 路径上、可选 SSR 与景深之后且色调映射之前运行泛光（也在 `environment.screenEffects` 与 `environment.lens` 之前）；辅助着色模式（`ShadingDepth`、`ShadingNormal`、`ShadingObjectID`）和 `ShadingUnlit` 会跳过泛光与色调映射。未设置 `glow` 的场景保持原有单通道着色器内路径不变。
 
 材质文件的 `emissive` 颜色是 sRGB，在线性光下每通道最大为 1.0，因此普通 `emissive` 表面仅在 `threshold <= 1` 时产生泛光。高于 1.0 的 HDR 自发光来自 `emissiveMap.strength > 1` 或 glTF `KHR_materials_emissive_strength`，从而可以用较高的 `threshold`（例如 `1.5`）只让 HDR 发光体泛光而不影响 LDR 表面。
+
+### 自动曝光
+
+`Build` 会把 `environment.autoExposure` 解析到 `Environment.AutoExposure`（`render3d.AutoExposure`：`MinEV`、`MaxEV`、`Speed`、`Scale`）与 `Environment.HasAutoExposure`；当 `preset.AllowAutoExposure()` 为 false（`quality.Low` 默认如此）时，`Environment.ForQuality(preset)` 会将其关闭。启用后 `RequiresToneMapPass` 返回 true，`NewPostTarget` 随之创建 `render3d.AutoExposurePass`。它测量进入色调映射的线性 HDR 颜色（SSR、景深与泛光之后）的对数平均亮度，求出把它带到中灰乘以 `scale` 的目标曝光并限制在 `[minEV, maxEV]` 内，`Resolve` / `ResolveTexture` 在色调映射和调色之前把环境曝光乘以自适应后的值。
+
+自行驱动 `PostTarget` 的调用方在 `ApplyBloom` 之后、显示通道之前，对要解析的颜色录制以下两个调用之一：
+
+- `PostTarget.ApplyAutoExposure(enc, src, dt)` 让自适应曝光在 `dt` 秒内向该帧的目标移动剩余距离的 `1 - exp(-dt * speed)`，与 `render3d.AutoExposure.AdaptEV` 的计算一致。首次调用直接跳到目标。
+- `PostTarget.ConvergeAutoExposure(enc, src)` 是收敛的单帧模式：丢弃历史，把曝光设为该帧完全适应后的目标，因此单帧就能得到稳定的结果。之后的 `ApplyAutoExposure` 从这里继续适应。
+
+`HasAutoExposure` 为 false 时两者都不做任何事。`PostTarget.AutoExposure()` 返回该通道，可用 `ReadStateAsync` 读取自适应后的 EV，或在镜头切换时用 `ResetToEV` 设定起点。
+
+`RenderImage` 与 `ImageRenderer` 的每一帧都使用收敛模式，因此一帧的像素不取决于之前渲染过哪些帧。`Region` 渲染沿用整帧的曝光，为此每帧额外渲染一次整帧来测光，因此分块拼接与未启用自动曝光时一样无缝。`LinearOutput` 为 false 的 `Renderer` 会像处理 `glow` 一样，通过内部 `PostTarget` 渲染启用自动曝光的场景：帧循环每帧用经过的时间调用一次 `Renderer.AdvanceAutoExposure(dt)`，未推进时间的 `RecordScene` 则直接收敛。`RenderLinear` 返回应用曝光之前的颜色。未设置 `autoExposure` 或设置了 `enabled: false` 的场景，渲染结果与之前完全相同。
 
 ### 屏幕空间环境光遮蔽（SSAO）
 
@@ -513,9 +535,9 @@ world.Root().RemoveChild(projNode)
 
 ## 导出为 GLB
 
-`pkg/scenemodel` 提供两个确定性的二进制 glTF 2.0（`.glb`）导出器：`ExportGLB` 用于导出带内嵌 PBR 纹理、glTF 蒙皮、可选扁平化与未导出项报告的静态或定格绘制场景；`EncodeGLB` 用于导出完整节点层级、相机与采样 `LINEAR` 动画（例如时间轴过场动画）。
+`pkg/scenemodel` 提供两个确定性的二进制 glTF 2.0（`.glb`）导出器：`ExportGLB` 写出带内嵌 PBR 纹理、glTF 蒙皮、相机与采样 `LINEAR` 动画（例如时间轴过场动画）的资源，支持可选扁平化与未导出项报告；`EncodeGLB` 写出场景层级中的每个节点以及相机与采样动画，但不含纹理与蒙皮。
 
-### 静态与定格场景（`ExportGLB`）
+### 蒙皮、贴图与动画资源（`ExportGLB`）
 
 `scenemodel.ExportGLB(built, w, opts)` 将已构建的场景按各 `scene3d.Node` 当前的实时变换写入 `w`，生成确定性的二进制 glTF 2.0（`.glb`）资源；因此在 `cutscene.TimelinePlayer.Seek` 之后导出会写入定格后的姿势，而不是文件里编写的初始变换：
 
@@ -528,14 +550,29 @@ if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{Report: &re
 ```
 
 - **节点与层级**：按文档顺序为每个可见且启用的绘制节点（以及承载其变换或蒙皮所需的祖先节点与关节节点）写出当前的局部 `translation`、`rotation` 与 `scale`。默认跳过隐藏或禁用的节点（包括隐藏图层），与 `Built.AppendDrawItems` 一致（被已导出蒙皮对象引用的关节节点仍会保留以保证蒙皮有效）；设置 `ExportOptions.IncludeHidden` 可一并导出隐藏的绘制对象。设置 `ExportOptions.Flatten` 可将每个绘制节点与关节节点的世界矩阵烘焙到单层根节点列表中（若节点存在无法表示为 glTF TRS 的切变，则返回包装 `scene3d.ErrNotDecomposable` 的错误）。
-- **几何体、蒙皮与实例化**：基本体（`mesh`）、CSG 结果、glTF 模型（包含带实时关节姿势的蒙皮模型及默认变形权重）、包络蒙皮场景对象（`ObjectDoc.Skin`）和网格地图实例都会导出为三角形网格，包含 `POSITION`、`NORMAL`、`TEXCOORD_0`、索引，以及存在时的 `TANGENT`、`COLOR_0`、`JOINTS_0`（关节数不超过 256 时使用 `UNSIGNED_BYTE`，超过时使用 `UNSIGNED_SHORT`）与 `WEIGHTS_0`。每个导出的蒙皮会写出一条 glTF `skins` 记录（包含 `joints`、`inverseBindMatrices` 及可选的公共 `skeleton` 根节点），并在对应网格节点上关联 `skin`。共用同一 `MeshID`（及蒙皮/顶点色属性）的部件共用二进制顶点与索引访问器，部件和材质完全相同的绘制对象共用一个 glTF 网格。仅导出 LOD 0。
-- **材质与纹理**：每个 `MaterialID` 输出一个 glTF 材质，携带 `baseColorFactor`、`metallicFactor`、`roughnessFactor`、`emissiveFactor`（任一通道大于 1 时附带 `KHR_materials_emissive_strength`）、`alphaMode`、`alphaCutoff`（用于 `render3d.AlphaMask`）与 `doubleSided`。带有已解码 `Image`（PNG 或 JPEG）的 `BaseColorTexture`、`MetallicRoughnessTexture`、`NormalTexture`（含 `scale`）、`OcclusionTexture`（含 `strength`）与 `EmissiveTexture` 会无损编码为去重后的 PNG 内嵌（共享的 ORM 贴图仅嵌入一次并由 `metallicRoughnessTexture` 与 `occlusionTexture` 共用），保留其采样器（过滤、多级渐远与寻址模式），并在 `Material.UVTransform` 非单位变换时附带 `KHR_texture_transform`。
-- **确定性**：对同一 `Built` 重复导出得到逐字节一致的输出，遵循 4 字节对齐的 GLB 块格式与稳定排序。
-- **未导出项报告（`ExportReport.Skipped`）**：当 `ExportOptions.Report` 非 nil 时，`ExportGLB` 会记录导出的节点、网格、材质、纹理与蒙皮数量，并在 `Skipped` 中列出所有有意未导出的项：仅 KTX2 纹理（`ktx2_texture`）、未合成到金属粗糙度贴图中的独立 `RoughnessTexture`（`roughness_texture`）、自定义着色器材质（`shader_material`）、缺少已导出纹理时的材质 UV 变换（`uv_transform`）、更粗糙的 LOD 级别（`lod`）、烘焙光照贴图（`lightmap`）以及超出范围的场景对象（`camera`、`light`、`terrain`、`decal`、`fog_volume`、`particles3d`、`reflection_probe`、`light_probe_grid`）。
+- **几何体、蒙皮与实例化**：基本体（`mesh`）、CSG 结果、glTF 模型（包含带实时关节姿势的蒙皮模型及默认变形权重）、包络蒙皮场景对象（`ObjectDoc.Skin`）和网格地图实例都会导出为三角形网格，包含 `POSITION`、`NORMAL`、`TEXCOORD_0`、索引，以及存在时的 `TANGENT`、`COLOR_0`、`JOINTS_0`（关节数不超过 256 时使用 `UNSIGNED_BYTE`，超过时使用 `UNSIGNED_SHORT`）与 `WEIGHTS_0`。每个导出的蒙皮会写出一条 glTF `skins` 记录（包含 `joints`、`inverseBindMatrices` 及可选的公共 `skeleton` 根节点），并在对应网格节点上关联 `skin`。包络蒙皮对象的顶点已处于世界空间，因此它的网格节点不能再移动这些顶点：对象是导出根节点且没有导出的子节点、相机或动画通道时，它的节点直接携带网格与蒙皮，不写 `translation`、`rotation` 或 `scale`；否则它的节点保留自身变换、子节点、相机与动画通道，但不携带网格，网格与蒙皮放在一个名为 `<对象>_mesh`、没有变换的额外根节点上，紧跟在该对象所属的根节点之后列出。glTF 2.0 本来就忽略蒙皮网格节点的变换，这种布局让会应用该变换的查看器也能把网格放在正确位置，并通过 Khronos 校验器的 `NODE_SKINNED_MESH_NON_ROOT` 与 `NODE_SKINNED_MESH_LOCAL_TRANSFORMS` 检查。glTF 模型的蒙皮网格节点以源节点名写成没有变换的根节点，因此按该名称查找和重新导入仍能找到网格；它有导出的子节点或动画通道时，这些子节点和通道保留在原层级位置上一个名为 `<节点>_transform`、只携带变换的节点上，按源节点名指定的动画通道也指向这个节点。共用同一 `MeshID`（及蒙皮/顶点色属性）的部件共用二进制顶点与索引访问器，部件和材质完全相同的绘制对象共用一个 glTF 网格。仅导出 LOD 0。
+- **材质与纹理**：每个 `MaterialID` 输出一个 glTF 材质，携带 `baseColorFactor`、`metallicFactor`、`roughnessFactor`、`emissiveFactor`（任一通道大于 1 时附带 `KHR_materials_emissive_strength`）、`alphaMode`、`alphaCutoff`（用于 `render3d.AlphaMask`）、`doubleSided`，无光照材质附带 `KHR_materials_unlit`，`Material.Transmission` 大于 0 或设置了 `TransmissionTexture` 时附带 `KHR_materials_transmission`（始终写出 `transmissionFactor`，以及 `transmissionTexture`）。带有已解码 `Image`（PNG 或 JPEG）的 `BaseColorTexture`、`MetallicRoughnessTexture`、`NormalTexture`（含 `scale`）、`OcclusionTexture`（含 `strength`）、`EmissiveTexture` 与 `TransmissionTexture` 会无损编码为去重后的 PNG 内嵌（共享的 ORM 贴图仅嵌入一次并由 `metallicRoughnessTexture` 与 `occlusionTexture` 共用），保留其采样器（过滤、多级渐远与寻址模式），并在 `Material.UVTransform` 非单位变换时附带 `KHR_texture_transform`。没有 `MetallicRoughnessTexture` 的 `RoughnessTexture` 会合成为一张金属粗糙度 PNG：其红色通道作为粗糙度写入绿色通道，蓝色通道为 255，金属度完全由 `metallicFactor` 表示。
+- **动画（`ExportOptions.Animations`）**：采样剪辑（例如 `cutscene.SampleGLTFAnimation` 的返回值）写为 glTF 动画，共用一条时间输入，在导出的节点上写出 `LINEAR` 的 `translation`、`rotation` 与 `scale` 通道；驱动蒙皮关节的剪辑可直接在导出的蒙皮上播放。被动画驱动的节点即使不绘制任何内容，也会连同其祖先节点一起导出；目标为隐藏或禁用节点（且不是蒙皮关节）的通道不会写出，并记录为 `animation_channel`。剪辑的 `CameraNode`（如 `cutscene_camera`）按名称只写出一次，作为带 glTF 相机的额外根节点；没有 `Node` 的通道依次按这些相机节点、`Built.Objects` 的 ID、已导出节点的名称解析其 `NodeName`。无效剪辑（缺少时间或时间未递增、采样数不匹配、重复通道、未知名称）会返回错误，与 `EncodeGLB` 一致。动画通道记录的是局部变换，因此不能与 `Flatten` 同时使用。
+- **相机（`ExportOptions.Cameras`）**：`Built.Cameras` 中每个可见且启用的相机会作为透视或正交 glTF 相机写到其节点上，该节点连同祖先节点一起导出（使用 `Flatten` 时作为带世界变换的根节点）。不设置此选项时，相机记录为未导出。
+- **确定性**：对同一 `Built` 以相同选项重复导出得到逐字节一致的输出，遵循 4 字节对齐的 GLB 块格式与稳定排序。未设置 `Animations` 与 `Cameras` 时，输出与没有这两个选项时相同。
+- **未导出项报告（`ExportReport.Skipped`）**：当 `ExportOptions.Report` 非 nil 时，`ExportGLB` 会记录导出的节点、网格、材质、纹理、蒙皮、相机与动画数量，并在 `Skipped` 中列出所有有意未导出的项：仅 KTX2 纹理（`ktx2_texture`）、自定义着色器材质（`shader_material`）、缺少已导出纹理时的材质 UV 变换（`uv_transform`）、更粗糙的 LOD 级别（`lod`）、烘焙光照贴图（`lightmap`）、目标为隐藏节点的动画通道（`animation_channel`）以及超出范围的场景对象（未设置 `ExportOptions.Cameras` 时的 `camera`、`light`、`terrain`、`decal`、`fog_volume`、`particles3d`、`reflection_probe`、`light_probe_grid`）。
 
-### 动画场景与相机（`EncodeGLB`）
+一次调用即可导出带蒙皮与法线贴图的角色、其相机以及一段过场动画剪辑：
 
-`scenemodel.EncodeGLB(built, opts)` 将已构建的 3D 场景连同相机与可选采样动画编码为确定性的二进制 glTF 2.0（`.glb`）资源：
+```go
+anim, err := cutscene.SampleGLTFAnimation(player, built, 30)
+if err != nil {
+	return err
+}
+err = scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{
+	Animations: []scenemodel.GLBAnimation{anim},
+	Cameras:    true,
+})
+```
+
+### 不含纹理的完整场景层级（`EncodeGLB`）
+
+`scenemodel.EncodeGLB(built, opts)` 将已构建 3D 场景的每个节点连同相机与可选采样动画编码为确定性的二进制 glTF 2.0（`.glb`）资源，但不含纹理与蒙皮；需要它们的资源请使用 `ExportGLB`：
 
 ```go
 glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{
@@ -552,9 +589,10 @@ glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{
 如需在命令行中导出场景（以及可选的时间轴过场动画），可运行 `go tool game export glb <scene.yaml> [--cutscene <file.cutscene.yaml>] [--fps 30] -o <out.glb>`（见[命令行](cli.md#export)）。
 ## 检查与移动
 
-- `game check` 会在指定模型、网格地图、3D 粒子或天空的场景文件和行号处，报告缺失或无法加载的模型、网格地图或 `particles3d.file`、模型中没有的 `modelNode` 或 `modelMesh`，以及缺失或无法解码的 `environment.sky.hdr` 图像，覆盖项对被实例化或被继承的场景做的改动则报告在该覆盖项处；模型的加载错误、`.gltf` 文件引用的缓冲区或图片缺失，以及 `.gridmap.yaml` 中无效的 `meshLibrary` 或未知瓦片，则报告在对应资源文件上（[CLI](cli.md)）。
+- `game check` 会在指定模型、网格地图、3D 粒子、标签字体、精灵纹理或天空的场景文件和行号处，报告缺失或无法加载的模型、网格地图或 `particles3d.file`、缺失的 `label3d.font` 或 `sprite3d.texture`、模型中没有的 `modelNode` 或 `modelMesh`，以及缺失或无法解码的 `environment.sky.hdr` 图像，覆盖项对被实例化或被继承的场景做的改动则报告在该覆盖项处；模型的加载错误、`.gltf` 文件引用的缓冲区或图片缺失，以及 `.gridmap.yaml` 中无效的 `meshLibrary` 或未知瓦片，则报告在对应资源文件上（[CLI](cli.md)）。
 - 当场景中的无阴影局部光源（点光、聚光与面光）超过无存储缓冲目标的 16 光源回退上限，或方向光超过 4 个时，`game check`（以及编辑器的问题面板）会以文件与行号发出警告，并说明被舍弃的光源数量。
-- `game mv`、`game index` 和编辑器的 `MoveFile` 把 `model`、`gridMap`、`particles3d.file`、网格地图的 `meshLibrary` 和 `environment.sky.hdr` 当作引用：移动模型、网格地图、3D 粒子文件或 HDR 天空会改写所有指定它的场景、覆盖项、预制体和 `.gridmap.yaml` 文件，移动 `.gltf` 文件的缓冲区或图片会改写该 `.gltf` 文件，并按 glTF 的要求对新名字做百分号编码（[项目文件](project.md)）。
+- `game mv`、`game index` 和编辑器的 `MoveFile` 把 `model`、`gridMap`、`particles3d.file`、`label3d.font`、`sprite3d.texture`、网格地图的 `meshLibrary` 和 `environment.sky.hdr` 当作引用：移动模型、网格地图、3D 粒子文件、标签字体、精灵纹理或 HDR 天空会改写所有指定它的场景、覆盖项、预制体和 `.gridmap.yaml` 文件，移动 `.gltf` 文件的缓冲区或图片会改写该 `.gltf` 文件，并按 glTF 的要求对新名字做百分号编码（[项目文件](project.md)）。
+- `label3d.font` æå®ç `.fnt` æ `.json` æç¬¦å·è·ç¦»åºå­ä½ä¼è¢«è¯»åå¶é¡µé¢å¾åãBMFont æ¯ä¸ªé¡µé¢ç `file`ï¼ææ¬ãXML æ JSON å½¢å¼ï¼é½æ¯ç¸å¯¹å­ä½æä»¶çå¼ç¨ï¼`game check` ä¼å¨å­ä½ä¸­æå®è¯¥é¡µé¢çè¡æ¥åç¼ºå¤±çé¡µé¢ï¼`game mv` ç§»å¨å­ä½æé¡µé¢æ¶ä¼æ¹åå­ä½ä¸­çè·¯å¾ãmsdf-atlas-gen å­ä½ä¸åé¡µé¢åï¼èæ¯è¯»åä¸å­ä½ååãæ©å±åä¸º `.png` çå¾åï¼å æ­¤ `game check` ä¼éå¯¹å­ä½æä»¶æ¥åè¯¥é¡µé¢ç¼ºå¤±ï¼`game mv` ä¼æç»åªç§»å¨å­ä½æé¡µé¢ä¸­çä¸ä¸ªï¼è¯·æ¹ä¸ºç§»å¨å®ä»¬æå¨çæä»¶å¤¹ã
 
 ## 示例
 

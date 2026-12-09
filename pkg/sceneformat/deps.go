@@ -137,7 +137,7 @@ func resolveWithDependencies(doc *SceneDoc, scenes SceneResolver) (*SceneDoc, []
 		var objErr error
 		WalkObjects(ld.Objects, func(o, _ *ObjectDoc) bool {
 			if err := collectObjectDeps(o, fr, hasFiles, readMaterials, add); err != nil {
-				objErr = fmt.Errorf("sceneformat: layer %q object %q: %w", ld.Name, o.ID, err)
+				objErr = objectErr(ld.Name, o.ID, err)
 				return false
 			}
 			return true

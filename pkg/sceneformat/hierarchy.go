@@ -97,7 +97,7 @@ func SpawnEntitiesWith(doc *SceneDoc, w *entities.World, opts SpawnOptions) (map
 		WalkObjects(l.Objects, func(o, parent *ObjectDoc) bool {
 			e := w.Spawn()
 			if e == entities.Zero {
-				spawnErr = fmt.Errorf("sceneformat: layer %q object %q: %w", l.Name, o.ID, entities.ErrWorldDisposed)
+				spawnErr = objectErr(l.Name, o.ID, entities.ErrWorldDisposed)
 				return false
 			}
 			spawned[o.ID] = e
@@ -117,7 +117,7 @@ func SpawnEntitiesWith(doc *SceneDoc, w *entities.World, opts SpawnOptions) (map
 			}
 			if parent != nil {
 				if err := h.SetParent(e, spawned[parent.ID], false); err != nil {
-					spawnErr = fmt.Errorf("sceneformat: layer %q object %q: parent %q: %w", l.Name, o.ID, parent.ID, err)
+					spawnErr = objectErr(l.Name, o.ID, fmt.Errorf("parent %q: %w", parent.ID, err))
 					return false
 				}
 			}
@@ -299,7 +299,7 @@ func BuildNodes3D(doc *SceneDoc, parent *scene3d.Node) (*Nodes3D, error) {
 				under = out.Objects[po.ID]
 			}
 			if err := under.AddChild(n); err != nil {
-				linkErr = fmt.Errorf("sceneformat: layer %q object %q: %w", l.Name, o.ID, err)
+				linkErr = objectErr(l.Name, o.ID, err)
 				return false
 			}
 			return true
