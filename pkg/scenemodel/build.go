@@ -403,8 +403,10 @@ type Built struct {
 	Terrains map[string]*Terrain
 	// TerrainList holds the built *Terrain objects in depth-first document order.
 	TerrainList []*Terrain
-	// CSGColliders maps each CSG object ID that set collision: true to its world-space static *physics3d.TriMeshCollider.
+	// CSGColliders maps each CSG object ID that set collision: true to its world-space static *physics3d.TriMeshCollider, baked at the object's pose when Build ran or when RefreshCSGColliders last saw it move. Call RefreshCSGColliders after moving a CSG object (or an ancestor) to rebake it at the new pose.
 	CSGColliders map[string]*physics3d.TriMeshCollider
+	// csgSources keeps each CSG collider's local-space mesh and the world matrix it was baked at, for RefreshCSGColliders.
+	csgSources []csgColliderSource
 	// Cloths maps each object ID carrying the built-in cloth3d component to its built *Cloth simulation. Nil when the scene has no cloth3d objects.
 	Cloths map[string]*Cloth
 	// ClothList holds the built *Cloth simulations in depth-first document order. Nil when the scene has no cloth3d objects.

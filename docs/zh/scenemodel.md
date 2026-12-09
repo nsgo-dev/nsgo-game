@@ -321,7 +321,7 @@ pass.End()
 | `wind` | `[0, 0, 0]` | 世界空间常风加速度 `[x, y, z]`（m/s²）。 |
 | `rate` | `60` | 固定模拟步进频率，单位 Hz（`> 0`）。 |
 
-`Build` / `BuildWith` 会将每块布料记录在 `Built.Cloths[objectID]` 以及按深度优先文档顺序排列的 `Built.ClothList` 中（不含 `cloth3d` 的场景中两者均为 `nil`，零额外分配与开销）。每块布料拥有独立的 `physics3d.SoftWorld`，其 `World` 包含场景中所有静态非触发器 `collider3d`（未挂 `body3d` 或 `body3d.kind: static` 的对象）在其构建时变换处的碰撞形状，以及 `Built.CSGColliders`；不包含动态与运动学刚体。
+`Build` / `BuildWith` 会将每块布料记录在 `Built.Cloths[objectID]` 以及按深度优先文档顺序排列的 `Built.ClothList` 中（不含 `cloth3d` 的场景中两者均为 `nil`，零额外分配与开销）。每块布料拥有独立的 `physics3d.SoftWorld`，其 `World` 包含场景中所有静态非触发器 `collider3d`（未挂 `body3d` 或 `body3d.kind: static` 的对象）在其构建时变换处的碰撞形状，以及 `Built.CSGColliders`；不包含动态与运动学刚体。`Built.SimulateTo` 会先调用 `Built.RefreshCSGColliders`，它还会在每块布料的物理世界中替换已移动 CSG 对象的碰撞体，因此在 CSG 对象移动后再模拟的布料会垂落在它的新位置上。
 
 **确定性时间 API**：调用 `(*Cloth).SimulateTo(t time.Duration)` 或 `(*Built).SimulateTo(t)` 将布料确定性地模拟到任意时刻 `t`。求解器从初始静止态以固定步长 `1/rate` 推进到 `floor(t × rate)` 步：请求早于当前步数的时刻时会自动重置回静止态并从第 0 步重新模拟，请求相同步数时为空操作，单调递增的调用则直接复用当前状态。最终粒子位置和渲染像素只取决于场景本身和 `t`，与调用历史无关。
 
@@ -594,7 +594,7 @@ if r.HasSSR() {
 
 ## 3D 物理
 
-`BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver sceneformat.AssetResolver) (*Physics, error)` 会直接基于已构建的 3D 场景 `*Built` 中的 `body3d`、`collider3d`、`trigger3d` 与 `joint3d` 组件，连同全部 `Built.CSGColliders`（保留各自的图层与掩码）和地形 `heightfield` 碰撞体，构建可运行的 [`physics3d.World`](physics3d.md)，无需再走 2D 的 `sceneformat.BuiltScene`。3D 关节会按文档顺序确定性地创建并通过 `Physics.Joints` 暴露（关节断裂时自动移出，`SeekTo` 回溯检查点时与物理世界一并恢复）。传入 `gameProject.PhysicsSettings()` 即可应用 `game.yaml` 中的 3D 重力、求解器迭代次数、具名碰撞层以及可选的 `FixedStep`（默认为 `DefaultPhysicsStep`，即 1/60 秒）。当 `resolver` 为 nil 时，`BuildPhysics` 会复用 `b` 中已构建的地形以及 `Build` 保留的 `ModelResolver`（`Assets` 可解析 glTF 模型、`*.terrain.yaml` 高度图与 `*.physics.yaml` 物理材质）。
+`BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver sceneformat.AssetResolver) (*Physics, error)` 会直接基于已构建的 3D 场景 `*Built` 中的 `body3d`、`collider3d`、`trigger3d` 与 `joint3d` 组件，连同全部 `Built.CSGColliders`（保留各自的图层与掩码，并由 `Built.RefreshCSGColliders` 按节点当前姿态重新烘焙；CSG 碰撞体在物理世界中是静态的，即使位于运动学刚体之下，移动后也需要重新调用 `BuildPhysics`）和地形 `heightfield` 碰撞体，构建可运行的 [`physics3d.World`](physics3d.md)，无需再走 2D 的 `sceneformat.BuiltScene`。3D 关节会按文档顺序确定性地创建并通过 `Physics.Joints` 暴露（关节断裂时自动移出，`SeekTo` 回溯检查点时与物理世界一并恢复）。传入 `gameProject.PhysicsSettings()` 即可应用 `game.yaml` 中的 3D 重力、求解器迭代次数、具名碰撞层以及可选的 `FixedStep`（默认为 `DefaultPhysicsStep`，即 1/60 秒）。当 `resolver` 为 nil 时，`BuildPhysics` 会复用 `b` 中已构建的地形以及 `Build` 保留的 `ModelResolver`（`Assets` 可解析 glTF 模型、`*.terrain.yaml` 高度图与 `*.physics.yaml` 物理材质）。
 
 ```go
 phys, err := scenemodel.BuildPhysics(built, gameProject.PhysicsSettings(), nil)

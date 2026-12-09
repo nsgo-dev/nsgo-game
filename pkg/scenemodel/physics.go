@@ -85,6 +85,8 @@ type physicsCheckpoint struct {
 
 // BuildPhysics builds the body3d/collider3d/trigger3d/joint3d components of the scene b was built from, plus b.CSGColliders and terrain heightfields, into a physics3d world whose dynamic and kinematic bodies drive b.Objects nodes.
 //
+// The CSG colliders are rebaked at their nodes' current pose first (Built.RefreshCSGColliders) and added as static triangle meshes: they do not follow a CSG object that moves while the world runs, even under a kinematic body, so call BuildPhysics again after moving one.
+//
 // settings may be nil (using physics3d defaults, 1/60 s fixed step, and no named layers).
 // resolver may be nil; when non-nil it takes precedence for .physics.yaml materials, glTF models, and *.terrain.yaml heightfields, falling back to any terrains and ModelResolver (such as *Assets) retained on b.
 func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver sceneformat.AssetResolver) (*Physics, error) {
@@ -126,7 +128,8 @@ func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver scen
 		return nil, err
 	}
 
-	// Register all CSG TriMeshColliders in deterministic object-ID order without mutating b.CSGColliders entries.
+	// Register all CSG TriMeshColliders, rebaked at their nodes' current pose, in deterministic object-ID order without mutating b.CSGColliders entries.
+	b.RefreshCSGColliders()
 	if len(b.CSGColliders) > 0 {
 		for _, id := range slices.Sorted(maps.Keys(b.CSGColliders)) {
 			tm := b.CSGColliders[id]

@@ -2,6 +2,7 @@ package scenemodel
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -33,8 +34,10 @@ type Cloth struct {
 
 	restParticles []physics3d.Particle
 	worldToLocal  math3d.Mat4
-	stepCount     int64
-	revision      uint64
+	// csgColliders maps each CSG object ID to the copy of its collider in SoftWorld.World, so RefreshCSGColliders can swap it.
+	csgColliders map[string]*physics3d.TriMeshCollider
+	stepCount    int64
+	revision     uint64
 }
 
 // Revision returns the monotonically increasing mesh revision counter incremented whenever SimulateTo changes the cloth's pose.
@@ -94,14 +97,35 @@ func (c *Cloth) SimulateTo(t time.Duration) {
 }
 
 // SimulateTo advances or rewinds every cloth in b deterministically to time t.
+// It first calls RefreshCSGColliders, so cloths collide with CSG objects where they are now.
 // It is a no-op when b is nil or has no cloths.
 func (b *Built) SimulateTo(t time.Duration) {
 	if b == nil {
 		return
 	}
+	if len(b.ClothList) > 0 {
+		b.RefreshCSGColliders()
+	}
 	for _, c := range b.ClothList {
 		c.SimulateTo(t)
 	}
+}
+
+// replaceCSGCollider swaps the copy of CSG object id's collider in c's collision world for a copy of tm.
+func (c *Cloth) replaceCSGCollider(id string, tm *physics3d.TriMeshCollider) {
+	if c == nil || c.SoftWorld == nil || c.SoftWorld.World == nil {
+		return
+	}
+	w := c.SoftWorld.World
+	if old, ok := c.csgColliders[id]; ok {
+		w.RemoveTriMesh(old.ID)
+	}
+	cp := *tm
+	cp.ID = 0
+	if c.csgColliders == nil {
+		c.csgColliders = make(map[string]*physics3d.TriMeshCollider)
+	}
+	c.csgColliders[id] = w.AddTriMesh(&cp)
 }
 
 func clothStepDuration(rate float64) time.Duration {
@@ -325,7 +349,15 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 
 		w := physics3d.NewWorld()
 		staticCols.AddToWorld(w)
-		b.built.AddCSGCollidersToWorld(w)
+		// Each cloth world gets copies of the CSG colliders, so worlds never share a collider (and its world-assigned ID) and RefreshCSGColliders can swap one world's copy.
+		c.csgColliders = make(map[string]*physics3d.TriMeshCollider, len(b.built.CSGColliders))
+		for _, id := range slices.Sorted(maps.Keys(b.built.CSGColliders)) {
+			if tm := b.built.CSGColliders[id]; tm != nil {
+				cp := *tm
+				cp.ID = 0
+				c.csgColliders[id] = w.AddTriMesh(&cp)
+			}
+		}
 
 		sw := physics3d.NewSoftWorld()
 		sw.World = w

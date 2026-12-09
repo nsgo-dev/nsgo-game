@@ -106,12 +106,53 @@ type pendingCSGCollider struct {
 	mask  uint32
 }
 
-// AddCSGCollidersToWorld registers every CSG TriMeshCollider built in b with w
+// csgColliderSource is a CSG collision mesh in its node's local space together with the world matrix its collider in Built.CSGColliders was baked at.
+type csgColliderSource struct {
+	pendingCSGCollider
+	world math3d.Mat4
+}
+
+// bake returns s's collision mesh baked into world space by world, tagged and layered like the original.
+func (s *csgColliderSource) bake(world math3d.Mat4) *physics3d.TriMeshCollider {
+	tm := csg.ColliderFromMesh(s.mesh, world)
+	tm.Tag = s.id
+	tm.Layer = physics3d.LayerMask(s.layer)
+	tm.Mask = physics3d.LayerMask(s.mask)
+	return tm
+}
+
+// RefreshCSGColliders rebakes the world-space collider in b.CSGColliders of every CSG object whose node's world transform changed since its collider was baked (at Build or by the last refresh), for example because a timeline track, SeekTime, user code or a moved parent moved it, and returns how many it rebaked. An unchanged object keeps its collider.
+//
+// A rebaked collider is a new *physics3d.TriMeshCollider in b.CSGColliders; the old one is left as it was, so a physics3d.World that holds it is not changed under it. The collision worlds of b's cloths swap the old collider for the new one. BuildPhysics, AddCSGCollidersToWorld and the cutscene ragdoll track call RefreshCSGColliders before they read b.CSGColliders, so worlds they create collide where the CSG objects are at that moment.
+func (b *Built) RefreshCSGColliders() int {
+	if b == nil {
+		return 0
+	}
+	n := 0
+	for i := range b.csgSources {
+		s := &b.csgSources[i]
+		world := s.node.WorldTransform().ToMat4()
+		if world == s.world {
+			continue
+		}
+		tm := s.bake(world)
+		s.world = world
+		b.CSGColliders[s.id] = tm
+		for _, c := range b.ClothList {
+			c.replaceCSGCollider(s.id, tm)
+		}
+		n++
+	}
+	return n
+}
+
+// AddCSGCollidersToWorld refreshes b's CSG colliders to their nodes' current pose (RefreshCSGColliders), then registers every CSG TriMeshCollider built in b with w
 // in deterministic object-ID order and returns the added colliders.
 func (b *Built) AddCSGCollidersToWorld(w *physics3d.World) []*physics3d.TriMeshCollider {
 	if b == nil || w == nil || len(b.CSGColliders) == 0 {
 		return nil
 	}
+	b.RefreshCSGColliders()
 	ids := slices.Sorted(maps.Keys(b.CSGColliders))
 	added := make([]*physics3d.TriMeshCollider, 0, len(ids))
 	for _, id := range ids {
@@ -140,7 +181,7 @@ func (b *builder) initCSGIndex(doc *sceneformat.SceneDoc) {
 }
 
 // finalizeCSGColliders builds world-space physics3d.TriMeshCollider entries
-// once all scene nodes have been attached under the caller's parent node.
+// once all scene nodes have been attached under the caller's parent node, and keeps each local-space mesh so RefreshCSGColliders can rebake it.
 func (b *builder) finalizeCSGColliders() {
 	if len(b.pendingCSGColliders) == 0 {
 		return
@@ -149,11 +190,9 @@ func (b *builder) finalizeCSGColliders() {
 		b.built.CSGColliders = make(map[string]*physics3d.TriMeshCollider, len(b.pendingCSGColliders))
 	}
 	for _, p := range b.pendingCSGColliders {
-		tm := csg.ColliderFromMesh(p.mesh, p.node.WorldTransform().ToMat4())
-		tm.Tag = p.id
-		tm.Layer = physics3d.LayerMask(p.layer)
-		tm.Mask = physics3d.LayerMask(p.mask)
-		b.built.CSGColliders[p.id] = tm
+		s := csgColliderSource{pendingCSGCollider: p, world: p.node.WorldTransform().ToMat4()}
+		b.built.CSGColliders[p.id] = s.bake(s.world)
+		b.built.csgSources = append(b.built.csgSources, s)
 	}
 }
 

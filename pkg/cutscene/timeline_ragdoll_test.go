@@ -1064,3 +1064,71 @@ tracks:
 	}
 	assertBoneBitsEqual(t, "Reset inside OnRagdollError leaves the scene-file pose", ids, snapshotBoneBits(built, ids), initBits)
 }
+
+// TestRagdollLandsOnMovedCSGFloor checks that a ragdoll clip collides with a CSG floor where it is when the clip starts, after code (or an earlier track) moved it from where Build baked it, as it does with a collider3d floor moved the same way (#3674).
+func TestRagdollLandsOnMovedCSGFloor(t *testing.T) {
+	const skeleton = `
+      - id: hips
+        y: 1.0
+        mesh: sphere
+        components:
+          ragdoll3d: { swingLimit: 0.8, twistLimit: 0.4 }
+        children:
+          - id: spine
+            y: 0.35
+            mesh: capsule
+            children:
+              - id: head
+                y: 0.4
+                mesh: sphere
+          - id: thigh_l
+            x: -0.12
+            y: -0.45
+            mesh: capsule
+            children:
+              - id: shin_l
+                y: -0.45
+                mesh: capsule
+          - id: thigh_r
+            x: 0.12
+            y: -0.45
+            mesh: capsule
+            children:
+              - id: shin_r
+                y: -0.45
+                mesh: capsule
+`
+	floors := map[string]string{
+		"csg": `
+      - id: floor
+        y: -5.25
+        csg:
+          shape: box
+          size: [10, 0.5, 10]
+          collision: true`,
+		"collider3d": `
+      - id: floor
+        y: -5.25
+        components:
+          collider3d: { shape: box, width: 10, height: 0.5, depth: 10 }`,
+	}
+	hips := map[string]float32{}
+	for name, floor := range floors {
+		tl, built, _ := newRagdollPlayer(t, "version: 4\nlayers:\n  - name: world\n    objects:"+floor+skeleton, ragdollReproCutsceneYAML, nil)
+		// Raise the floor from y = -5.25 to -0.25 before the clip starts, as an earlier track would.
+		built.Objects["floor"].SetPosition(math3d.Vec3{Y: -0.25})
+		tl.Seek(4 * time.Second)
+		for _, id := range reproBoneIDs {
+			if y := built.Objects[id].WorldTransform().Pos.Y; y < -0.05 {
+				t.Fatalf("%s floor: bone %q fell through the moved floor: y=%v", name, id, y)
+			}
+		}
+		hips[name] = built.Objects["hips"].WorldTransform().Pos.Y
+		if hips[name] > 0.7 {
+			t.Fatalf("%s floor: hips did not fall onto the moved floor: y=%v", name, hips[name])
+		}
+	}
+	if d := math.Abs(float64(hips["csg"] - hips["collider3d"])); d > 0.1 {
+		t.Fatalf("hips rest at y=%v on the moved CSG floor and y=%v on the moved collider3d floor, want them to match", hips["csg"], hips["collider3d"])
+	}
+}
