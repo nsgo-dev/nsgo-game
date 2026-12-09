@@ -324,7 +324,7 @@ func homeView(l *Launcher) core.Node {
 							core.View{
 								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 								Children: []core.Node{
-									core.Text{Content: fmt.Sprintf("%s %d %s。", l.tr("本机检测到", "Detected"), len(l.Engines()), sdkWord), Style: core.Style{FontSize: 13, Color: colSecondary}},
+									core.Text{Content: fmt.Sprintf("%s %d %s%s", l.tr("本机检测到", "Detected"), len(l.Engines()), sdkWord, l.tr("。", ".")), Style: core.Style{FontSize: 13, Color: colSecondary}},
 									core.View{
 										TestID:  "home-hint-compat",
 										Style:   linkInteractiveStyle(),
@@ -341,7 +341,7 @@ func homeView(l *Launcher) core.Node {
 							kids = append(kids, core.View{
 								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 								Children: []core.Node{
-									core.Text{Content: l.tr("默认编辑器：", "Default Editor: ") + ed.DisplayName(l.Language()) + "。", Style: core.Style{FontSize: 13, Color: colSecondary}},
+									core.Text{Content: l.tr("默认编辑器：", "Default Editor: ") + ed.DisplayName(l.Language()) + l.tr("。", "."), Style: core.Style{FontSize: 13, Color: colSecondary}},
 									core.View{
 										TestID:  "home-hint-editor",
 										Style:   linkInteractiveStyle(),

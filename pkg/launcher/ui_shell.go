@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -10,9 +11,6 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// LauncherView renders the complete interactive NSGo Game Launcher UI.
-// It subscribes to l's state revisions and installs desktop keyboard shortcuts
-// (Ctrl+K / Cmd+K for the command palette, Ctrl+N / Cmd+N for New Project, and Escape to dismiss overlays).
 func pageRouteKey(l *Launcher) string {
 	prefix := string(l.Mode()) + ":"
 	switch l.View() {
@@ -48,6 +46,7 @@ func pageRouteKey(l *Launcher) string {
 	}
 }
 
+// LauncherView renders the complete interactive NSGo Game Launcher UI. It subscribes to l's state revisions and installs desktop keyboard shortcuts (Ctrl+K / Cmd+K for the command palette, Ctrl+N / Cmd+N for New Project, and Escape to dismiss overlays).
 func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 	rev := core.NewSignal(cx, l.Revision())
 	routeKeySig := core.NewSignal(cx, pageRouteKey(l))

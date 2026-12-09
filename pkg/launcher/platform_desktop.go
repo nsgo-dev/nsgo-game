@@ -377,52 +377,52 @@ func installKilnDesktop(repoDir string, logf func(LogLevel, string)) (string, er
 }
 
 func runKilnDesktop(gameBin string, args []string, logf func(LogLevel, string)) error {
-	expandedArgs := make([]string, len(args))
+	return runKilnWith(findKilnBinary(), gameBin, args, logf)
+}
+
+// runKilnWith runs a kiln command through the kiln binary bin, or through the built-in `game` fallbacks when bin is empty. Every `~/` argument is expanded, and the scene argument (the first existing `.scene.yaml`, else the first existing YAML file that is not a `.cutscene.yaml`) is replaced by its absolute path, because the command runs in another directory and exec does no `~` expansion.
+func runKilnWith(bin, gameBin string, args []string, logf func(LogLevel, string)) error {
+	args = slices.Clone(args)
 	for i, a := range args {
 		if strings.HasPrefix(a, "~/") {
-			expandedArgs[i] = expandHome(a)
-		} else {
-			expandedArgs[i] = a
+			args[i] = expandHome(a)
 		}
 	}
-	scenePath := ""
-	for _, a := range expandedArgs {
+	sceneIdx := -1
+	for i, a := range args {
 		if strings.HasSuffix(a, ".scene.yaml") || strings.HasSuffix(a, ".scene.yml") {
 			if _, err := os.Stat(a); err == nil {
-				scenePath = a
+				sceneIdx = i
 				break
 			}
 		}
-		exp := expandHome(a)
-		if _, err := os.Stat(exp); err != nil {
-			continue
-		}
-		if abs, err := filepath.Abs(exp); err == nil {
-			exp = abs
-		}
-		scenePath = exp
-		args[i] = exp
-		break
 	}
-	if scenePath == "" {
-		for _, a := range expandedArgs {
+	if sceneIdx < 0 {
+		for i, a := range args {
 			if (strings.HasSuffix(a, ".yaml") || strings.HasSuffix(a, ".yml")) &&
 				!strings.HasSuffix(a, ".cutscene.yaml") && !strings.HasSuffix(a, ".cutscene.yml") {
 				if _, err := os.Stat(a); err == nil {
-					scenePath = a
+					sceneIdx = i
 					break
 				}
 			}
 		}
 	}
-	if bin := findKilnBinary(); bin != "" {
-		cmd := exec.Command(bin, expandedArgs...)
+	scenePath := ""
+	if sceneIdx >= 0 {
+		scenePath = args[sceneIdx]
+		if abs, err := filepath.Abs(scenePath); err == nil {
+			scenePath = abs
+		}
+		args[sceneIdx] = scenePath
+	}
+	if bin != "" {
+		cmd := exec.Command(bin, args...)
 		if scenePath != "" {
 			cmd.Dir = filepath.Dir(scenePath)
 		}
 		return streamCommand(cmd, logf)
 	}
-	args = expandedArgs
 	if len(args) == 0 {
 		return fmt.Errorf("未安装 kiln CLI，请点击上方「安装 Kiln CLI」")
 	}
@@ -470,31 +470,8 @@ func runKilnDesktop(gameBin string, args []string, logf func(LogLevel, string)) 
 			return streamCommand(cmd, logf)
 		}
 	case "init":
-		kind := "scene"
-		targetDir := ""
-		for i := 1; i < len(args); i++ {
-			a := strings.TrimSpace(args[i])
-			if a == "" {
-				continue
-			}
-			if (a == "-template" || a == "--template") && i+1 < len(args) {
-				kind = strings.TrimSpace(args[i+1])
-				i++
-				continue
-			}
-			if strings.HasPrefix(a, "-") {
-				continue
-			}
-			if kind == "scene" && i == 1 && len(args) >= 3 && !strings.HasPrefix(args[1], "-") {
-				kind = a
-				continue
-			}
-			targetDir = expandHome(a)
-		}
-		if targetDir == "" {
-			targetDir = filepath.Join("assets", kind)
-		}
-		created, err := scaffoldKilnSceneAsset(targetDir, kind)
+		kind, targetDir := parseKilnInitArgs(args[1:])
+		created, err := scaffoldKilnSceneAsset(expandHome(targetDir), kind)
 		if err != nil {
 			return err
 		}

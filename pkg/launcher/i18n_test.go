@@ -180,11 +180,13 @@ func TestEnglishUIHasNoChinese(t *testing.T) {
 	l.ClearCache()
 	checkToast("clear cache")
 
-	// Built-in plugins: the sidebar view, the project actions, the command palette, the plugin list and the plugin settings.
-	if err := l.SetPluginEnabled("steam-packager", true); err != nil {
-		t.Fatalf("SetPluginEnabled(steam-packager): %v", err)
+	// Built-in plugins: the sidebar view, the project actions, the command palette, the plugin list and the plugin settings. Built-in plugins are opt-in, so the test enables the ones whose contributions it checks.
+	for _, id := range []string{"git-workbench", "steam-packager"} {
+		if err := l.SetPluginEnabled(id, true); err != nil {
+			t.Fatalf("SetPluginEnabled(%s): %v", id, err)
+		}
+		checkToast("enable built-in plugin " + id)
 	}
-	checkToast("enable a built-in plugin")
 	for _, cp := range l.CatalogPlugins() {
 		if _, err := l.InstallCatalogPlugin(cp.ID); err != nil {
 			t.Fatalf("InstallCatalogPlugin(%s): %v", cp.ID, err)

@@ -98,7 +98,7 @@ func templatesView(l *Launcher) core.Node {
 								Background:   core.RGBA(0x0B0D12, 0.78),
 							},
 							Children: []core.Node{
-								core.Text{Content: tpl.Tags, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colWhite}},
+								core.Text{Content: tags, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colWhite}},
 							},
 						},
 					},

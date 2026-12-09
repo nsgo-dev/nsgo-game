@@ -742,7 +742,7 @@ func engineCompatibilityPane(l *Launcher, projects []Project, engines []EngineIn
 		}
 		for _, col := range matrixCols {
 			compat := l.ProjectCompat(p.ID, col.ver)
-			lbl, bg, fg := compatBadgeSpec(compat, l.IsSeeded())
+			lbl, bg, fg := compatBadgeSpec(l, compat, l.IsSeeded())
 			cells = append(cells, core.View{
 				Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), AlignItems: core.AlignStart},
 				Children: []core.Node{

@@ -582,15 +582,15 @@ func loadKilnSceneWithChecks(path string) ([]KilnNode, []KilnMaterial, []string,
 				model := stringField(om, "model")
 				if kind == "" {
 					switch {
+					case om["camera"] != nil:
+						kind = "camera"
+					case om["light"] != nil:
+						kind = "light"
 					case model != "":
 						kind = "mesh"
 					case om["csg"] != nil:
 						kind = "csg"
-					case om["light"] != nil:
-						kind = "light"
-					case om["camera"] != nil:
-						kind = "camera"
-					case stringField(om, "mesh") != "":
+					case om["mesh"] != nil:
 						kind = "mesh"
 					default:
 						kind = "object"
