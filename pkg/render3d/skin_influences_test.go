@@ -52,9 +52,10 @@ func TestGLTFSkinInfluencesKeepsLargestAcrossSets(t *testing.T) {
 		{
 			name:        "one joint in both sets adds up",
 			joints:      [][4]uint16{{0, 1, 2, 3}, {0, 0, 0, 0}},
-			weights:     []math3d.Vec4{{X: 0.1, Y: 0.2, Z: 0.3, W: 0.2}, {X: 0.2}},
+			// Binary-exact weights, so joint 0's sum ties joint 2 exactly and the tie keeps set order.
+			weights:     []math3d.Vec4{{X: 0.25, Y: 0.125, Z: 0.5, W: 0.125}, {X: 0.25}},
 			wantJoints:  [4]uint16{0, 2, 1, 3},
-			wantWeights: math3d.Vec4{X: 0.3, Y: 0.3, Z: 0.2, W: 0.2},
+			wantWeights: math3d.Vec4{X: 0.4, Y: 0.4, Z: 0.1, W: 0.1},
 		},
 		{
 			// Without a positive weight past set 0, set 0 is used exactly as before, unsorted.
