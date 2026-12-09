@@ -589,9 +589,9 @@ glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{
 如需在命令行中导出场景（以及可选的时间轴过场动画），可运行 `go tool game export glb <scene.yaml> [--cutscene <file.cutscene.yaml>] [--fps 30] -o <out.glb>`（见[命令行](cli.md#export)）。
 ## 检查与移动
 
-- `game check` 会在指定模型、网格地图、3D 粒子或天空的场景文件和行号处，报告缺失或无法加载的模型、网格地图或 `particles3d.file`、模型中没有的 `modelNode` 或 `modelMesh`，以及缺失或无法解码的 `environment.sky.hdr` 图像，覆盖项对被实例化或被继承的场景做的改动则报告在该覆盖项处；模型的加载错误、`.gltf` 文件引用的缓冲区或图片缺失，以及 `.gridmap.yaml` 中无效的 `meshLibrary` 或未知瓦片，则报告在对应资源文件上（[CLI](cli.md)）。
+- `game check` 会在指定模型、网格地图、3D 粒子、标签字体、精灵纹理或天空的场景文件和行号处，报告缺失或无法加载的模型、网格地图或 `particles3d.file`、缺失的 `label3d.font` 或 `sprite3d.texture`、模型中没有的 `modelNode` 或 `modelMesh`，以及缺失或无法解码的 `environment.sky.hdr` 图像，覆盖项对被实例化或被继承的场景做的改动则报告在该覆盖项处；模型的加载错误、`.gltf` 文件引用的缓冲区或图片缺失，以及 `.gridmap.yaml` 中无效的 `meshLibrary` 或未知瓦片，则报告在对应资源文件上（[CLI](cli.md)）。
 - 当场景中的无阴影局部光源（点光、聚光与面光）超过无存储缓冲目标的 16 光源回退上限，或方向光超过 4 个时，`game check`（以及编辑器的问题面板）会以文件与行号发出警告，并说明被舍弃的光源数量。
-- `game mv`、`game index` 和编辑器的 `MoveFile` 把 `model`、`gridMap`、`particles3d.file`、网格地图的 `meshLibrary` 和 `environment.sky.hdr` 当作引用：移动模型、网格地图、3D 粒子文件或 HDR 天空会改写所有指定它的场景、覆盖项、预制体和 `.gridmap.yaml` 文件，移动 `.gltf` 文件的缓冲区或图片会改写该 `.gltf` 文件，并按 glTF 的要求对新名字做百分号编码（[项目文件](project.md)）。
+- `game mv`、`game index` 和编辑器的 `MoveFile` 把 `model`、`gridMap`、`particles3d.file`、`label3d.font`、`sprite3d.texture`、网格地图的 `meshLibrary` 和 `environment.sky.hdr` 当作引用：移动模型、网格地图、3D 粒子文件、标签字体、精灵纹理或 HDR 天空会改写所有指定它的场景、覆盖项、预制体和 `.gridmap.yaml` 文件，移动 `.gltf` 文件的缓冲区或图片会改写该 `.gltf` 文件，并按 glTF 的要求对新名字做百分号编码（[项目文件](project.md)）。
 
 ## 示例
 
