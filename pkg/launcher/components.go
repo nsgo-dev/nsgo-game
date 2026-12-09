@@ -646,10 +646,39 @@ func (l *Launcher) Components() ComponentsState {
 		filtered = append(filtered, c)
 	}
 
-	// Deterministic display order: official copyable components -> UI kits (by stars) -> modules (official first, then name).
+	// Deterministic curated showcase order:
+	// - UI kits: by stars descending
+	// - Copyable components: flagship order
+	// - Modules: visual UI/platform showcase modules first, developer/code utilities after
+	moduleShowcaseOrder := map[string]int{
+		"datatable":   1,
+		"plot":        2,
+		"dock":        3,
+		"lucide":      4,
+		"widget":      5,
+		"mobile":      6,
+		"desktop":     7,
+		"nsgo-media":  8,
+		"textview":    9,
+		"flow":        10,
+		"diagram":     11,
+		"richeditor":  12,
+		"microphone":  13,
+		"toast":       14,
+		"updater":     15,
+		"i18n":        16,
+		"formula":     17,
+		"tsx":         18,
+		"editor":      19,
+		"diff":        20,
+		"commitgraph": 21,
+		"terminal":    22,
+		"highlight":   23,
+		"nsgotest":    24,
+	}
 	kindRank := func(k ComponentKind) int {
 		switch k {
-		case ComponentKindCopyable:
+		case ComponentKindModule:
 			return 0
 		case ComponentKindUI:
 			return 1
@@ -663,6 +692,19 @@ func (l *Launcher) Components() ComponentsState {
 		}
 		if a.Kind == ComponentKindUI && a.Stars != b.Stars {
 			return b.Stars - a.Stars
+		}
+		if a.Kind == ComponentKindModule {
+			oa, oka := moduleShowcaseOrder[a.Slug]
+			ob, okb := moduleShowcaseOrder[b.Slug]
+			if !oka {
+				oa = 100
+			}
+			if !okb {
+				ob = 100
+			}
+			if oa != ob {
+				return oa - ob
+			}
 		}
 		if a.Official != b.Official {
 			if a.Official {
