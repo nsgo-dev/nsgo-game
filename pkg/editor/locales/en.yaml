@@ -1265,6 +1265,85 @@ strings:
   cmd.addLightProbeGrid.label: Add Light Probe Grid
   cmd.addReflectionProbe.desc: Place a 3D reflection probe on the active world layer
   cmd.addReflectionProbe.label: Add Reflection Probe
+  cmd.addDirectionalLight.desc: Place a directional sun light on the active world layer
+  cmd.addDirectionalLight.label: Add Directional Light
+  cmd.addPointLight.desc: Place a 3D point light on the active world layer
+  cmd.addPointLight.label: Add Point Light
+  cmd.addSpotLight.desc: Place a 3D spot light on the active world layer
+  cmd.addSpotLight.label: Add Spot Light
+  cmd.addAreaLight.desc: Place a 3D rectangular area light on the active world layer
+  cmd.addAreaLight.label: Add Area Light
+  cmd.addCamera3D.desc: Place a 3D perspective camera on the active world layer
+  cmd.addCamera3D.label: Add 3D Camera
+  cmd.addMeshBox.desc: Place a 3D box mesh on the active world layer
+  cmd.addMeshBox.label: Add 3D Box
+  cmd.addMeshSphere.desc: Place a 3D sphere mesh on the active world layer
+  cmd.addMeshSphere.label: Add 3D Sphere
+  cmd.addCSGBox.desc: Place a CSG box primitive on the active world layer
+  cmd.addCSGBox.label: Add CSG Box
+  cmd.addFogVolume.desc: Place a local volumetric fog box on the active world layer
+  cmd.addFogVolume.label: Add Fog Volume
+  cmd.addSmokeDomain.desc: Place a 3D smoke/fire simulation domain on the active world layer
+  cmd.addSmokeDomain.label: Add Smoke Domain
+  cmd.addDecal.desc: Place a projected 3D decal on the active world layer
+  cmd.addDecal.label: Add 3D Decal
+  cmd.addLabel3D.desc: Place a world-space 3D text label on the active world layer
+  cmd.addLabel3D.label: Add 3D Label
+  cmd.addPath3D.desc: Place a 3D spline path on the active world layer
+  cmd.addPath3D.label: Add 3D Path
+  cmd.addSoundEmitter.desc: Place a spatial sound emitter on the active world layer
+  cmd.addSoundEmitter.label: Add Sound Emitter
+  cmd.addSoundZone.desc: Place an audio bus zone volume on the active world layer
+  cmd.addSoundZone.label: Add Sound Zone
+  cmd.view3dIsometric.desc: Orbit the 3D camera to a 3/4 isometric angle
+  cmd.view3dIsometric.label: '3D View: Isometric'
+  inspectorExt.section.rendering: RENDERING & VISIBILITY
+  inspectorExt.section.modifiers: 3D MODIFIERS
+  inspectorExt.section.csg: CSG SOLID
+  inspectorExt.section.fogVolume: FOG VOLUME
+  inspectorExt.section.smokeDomain: SMOKE DOMAIN
+  inspectorExt.section.decal: 3D DECAL
+  inspectorExt.section.label3d: 3D LABEL
+  inspectorExt.section.sprite3d: 3D SPRITE
+  inspectorExt.section.particles3d: 3D PARTICLES
+  inspectorExt.section.fur: FUR STRANDS
+  inspectorExt.section.path3d: 3D PATH
+  inspectorExt.section.sound: SOUND EMITTER
+  inspectorExt.section.soundZone: SOUND ZONE
+  inspectorExt.visible: Visible
+  inspectorExt.modulate: Modulate
+  inspectorExt.selfModulate: Self-Modulate
+  inspectorExt.castShadow: Cast Shadow
+  inspectorExt.skipOcclusion: Skip Occlusion
+  inspectorExt.lightmapStatic: Bake Lightmap
+  inspectorExt.terrainPath: Terrain File
+  inspectorExt.modelLights: Model Lights
+  inspectorExt.subdivide: Subdivide Levels
+  inspectorExt.arrayCount: Array Count
+  inspectorExt.arrayOffsetX: Array Offset X
+  inspectorExt.csgOp: Boolean Op
+  inspectorExt.csgShape: CSG Shape
+  inspectorExt.csgBevel: Bevel Radius
+  inspectorExt.shape: Shape
+  inspectorExt.density: Density
+  inspectorExt.color: Color
+  inspectorExt.anisotropy: Anisotropy
+  inspectorExt.resolution: Resolution
+  inspectorExt.buoyancy: Buoyancy
+  inspectorExt.dissipation: Dissipation
+  inspectorExt.text: Text
+  inspectorExt.size: Size
+  inspectorExt.billboard: Billboard
+  inspectorExt.file: Resource File
+  inspectorExt.autostart: Autostart
+  inspectorExt.count: Strand Count
+  inspectorExt.length: Strand Length
+  inspectorExt.closed: Closed Loop
+  inspectorExt.addPoint: Add Waypoint
+  inspectorExt.volume: Volume
+  inspectorExt.loop: Loop
+  inspectorExt.bus: Audio Bus
+  inspectorExt.reverbSend: Reverb Send
   cmd.agentPanel.desc: Toggle the right sidebar between the Agent panel and the Inspector
   cmd.agentPanel.label: Agent Panel
   cmd.agentTab.desc: Switch the right panel to the Agent thread

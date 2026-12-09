@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/updater"
 )
@@ -156,6 +157,22 @@ const (
 	CmdEnvironmentPanel   = "scene.environment"
 	CmdAddReflectionProbe = "scene.addReflectionProbe"
 	CmdAddLightProbeGrid  = "scene.addLightProbeGrid"
+	CmdAddDirectionalLight = "scene.addDirectionalLight"
+	CmdAddPointLight       = "scene.addPointLight"
+	CmdAddSpotLight        = "scene.addSpotLight"
+	CmdAddAreaLight        = "scene.addAreaLight"
+	CmdAddCamera3D         = "scene.addCamera3D"
+	CmdAddMeshBox          = "scene.addMeshBox"
+	CmdAddMeshSphere       = "scene.addMeshSphere"
+	CmdAddCSGBox           = "scene.addCSGBox"
+	CmdAddFogVolume        = "scene.addFogVolume"
+	CmdAddSmokeDomain      = "scene.addSmokeDomain"
+	CmdAddDecal            = "scene.addDecal"
+	CmdAddLabel3D          = "scene.addLabel3D"
+	CmdAddPath3D           = "scene.addPath3D"
+	CmdAddSoundEmitter     = "scene.addSoundEmitter"
+	CmdAddSoundZone        = "scene.addSoundZone"
+	CmdView3DIsometric     = "view.3d.isometric"
 	CmdBakeProbes3D       = "project.bakeProbes3D"
 	CmdReplayTips         = "help.replayTips"
 	CmdCheckForUpdates    = "help.checkForUpdates"
@@ -1551,6 +1568,166 @@ func (e *Editor) initBuiltinCommands() {
 				_, err := e.AddLightProbeGrid3D()
 				return err
 			},
+		},
+		{
+			ID:          CmdAddDirectionalLight,
+			Label:       "Add Directional Light",
+			Description: "Place a directional sun light on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"light", "directional", "sun", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddLight3D(sceneformat.LightDirectional); return err },
+		},
+		{
+			ID:          CmdAddPointLight,
+			Label:       "Add Point Light",
+			Description: "Place a 3D point light on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"light", "point", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddLight3D(sceneformat.LightPoint); return err },
+		},
+		{
+			ID:          CmdAddSpotLight,
+			Label:       "Add Spot Light",
+			Description: "Place a 3D spot light on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"light", "spot", "cone", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddLight3D(sceneformat.LightSpot); return err },
+		},
+		{
+			ID:          CmdAddAreaLight,
+			Label:       "Add Area Light",
+			Description: "Place a 3D rectangular area light on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"light", "area", "rect", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddLight3D(sceneformat.LightArea); return err },
+		},
+		{
+			ID:          CmdAddCamera3D,
+			Label:       "Add 3D Camera",
+			Description: "Place a 3D perspective camera on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"camera", "3d", "perspective", "lens"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddCamera3D(sceneformat.ProjectionPerspective); return err },
+		},
+		{
+			ID:          CmdAddMeshBox,
+			Label:       "Add 3D Box",
+			Description: "Place a 3D box mesh on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"mesh", "box", "cube", "primitive", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddMesh3D(sceneformat.MeshBox); return err },
+		},
+		{
+			ID:          CmdAddMeshSphere,
+			Label:       "Add 3D Sphere",
+			Description: "Place a 3D sphere mesh on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"mesh", "sphere", "primitive", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddMesh3D(sceneformat.MeshSphere); return err },
+		},
+		{
+			ID:          CmdAddCSGBox,
+			Label:       "Add CSG Box",
+			Description: "Place a CSG box primitive on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"csg", "box", "solid", "boolean", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddCSG3D("box"); return err },
+		},
+		{
+			ID:          CmdAddFogVolume,
+			Label:       "Add Fog Volume",
+			Description: "Place a local volumetric fog box on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"fog", "volume", "atmosphere", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddFogVolume3D(); return err },
+		},
+		{
+			ID:          CmdAddSmokeDomain,
+			Label:       "Add Smoke Domain",
+			Description: "Place a 3D smoke/fire simulation domain on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"smoke", "fire", "fluid", "domain", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddSmokeDomain3D(); return err },
+		},
+		{
+			ID:          CmdAddDecal,
+			Label:       "Add 3D Decal",
+			Description: "Place a projected 3D decal on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"decal", "projection", "texture", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddDecal3D(); return err },
+		},
+		{
+			ID:          CmdAddLabel3D,
+			Label:       "Add 3D Label",
+			Description: "Place a world-space 3D text label on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"label", "text", "sdf", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddLabel3D(); return err },
+		},
+		{
+			ID:          CmdAddPath3D,
+			Label:       "Add 3D Path",
+			Description: "Place a 3D spline path on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"path", "spline", "curve", "3d"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddPath3D(); return err },
+		},
+		{
+			ID:          CmdAddSoundEmitter,
+			Label:       "Add Sound Emitter",
+			Description: "Place a spatial sound emitter on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"sound", "audio", "emitter", "sfx"},
+			Scope:       ScopeGlobal,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddSoundEmitter(); return err },
+		},
+		{
+			ID:          CmdAddSoundZone,
+			Label:       "Add Sound Zone",
+			Description: "Place an audio bus zone volume on the active world layer",
+			Category:    "Edit",
+			Keywords:    []string{"sound", "audio", "zone", "reverb"},
+			Scope:       ScopeGlobal,
+			Enabled:     func() bool { return notPlaying() && e.Doc != nil },
+			Run:         func() error { _, err := e.AddSoundZone(); return err },
+		},
+		{
+			ID:          CmdView3DIsometric,
+			Label:       "3D View: Isometric",
+			Description: "Orbit the 3D camera to a 3/4 isometric angle",
+			Category:    "View",
+			Keywords:    []string{"view", "isometric", "iso", "3d", "camera"},
+			Scope:       ScopeViewport3D,
+			Enabled:     func() bool { return e.ViewMode == ViewMode3D },
+			Run:         func() error { e.SetView3D(View3DIsometric); return nil },
 		},
 		{
 			ID:          CmdBakeProbes3D,
@@ -3041,6 +3218,22 @@ var builtinCommandKeys = map[string][3]string{
 	CmdViewportOverlays:          {"cmd.viewportOverlays.label", "cmd.viewportOverlays.desc", "cmd.category.view"},
 	CmdAddReflectionProbe:        {"cmd.addReflectionProbe.label", "cmd.addReflectionProbe.desc", "cmd.category.edit"},
 	CmdAddLightProbeGrid:         {"cmd.addLightProbeGrid.label", "cmd.addLightProbeGrid.desc", "cmd.category.edit"},
+	CmdAddDirectionalLight:       {"cmd.addDirectionalLight.label", "cmd.addDirectionalLight.desc", "cmd.category.edit"},
+	CmdAddPointLight:             {"cmd.addPointLight.label", "cmd.addPointLight.desc", "cmd.category.edit"},
+	CmdAddSpotLight:              {"cmd.addSpotLight.label", "cmd.addSpotLight.desc", "cmd.category.edit"},
+	CmdAddAreaLight:              {"cmd.addAreaLight.label", "cmd.addAreaLight.desc", "cmd.category.edit"},
+	CmdAddCamera3D:               {"cmd.addCamera3D.label", "cmd.addCamera3D.desc", "cmd.category.edit"},
+	CmdAddMeshBox:                {"cmd.addMeshBox.label", "cmd.addMeshBox.desc", "cmd.category.edit"},
+	CmdAddMeshSphere:             {"cmd.addMeshSphere.label", "cmd.addMeshSphere.desc", "cmd.category.edit"},
+	CmdAddCSGBox:                 {"cmd.addCSGBox.label", "cmd.addCSGBox.desc", "cmd.category.edit"},
+	CmdAddFogVolume:              {"cmd.addFogVolume.label", "cmd.addFogVolume.desc", "cmd.category.edit"},
+	CmdAddSmokeDomain:            {"cmd.addSmokeDomain.label", "cmd.addSmokeDomain.desc", "cmd.category.edit"},
+	CmdAddDecal:                  {"cmd.addDecal.label", "cmd.addDecal.desc", "cmd.category.edit"},
+	CmdAddLabel3D:                {"cmd.addLabel3D.label", "cmd.addLabel3D.desc", "cmd.category.edit"},
+	CmdAddPath3D:                 {"cmd.addPath3D.label", "cmd.addPath3D.desc", "cmd.category.edit"},
+	CmdAddSoundEmitter:           {"cmd.addSoundEmitter.label", "cmd.addSoundEmitter.desc", "cmd.category.edit"},
+	CmdAddSoundZone:              {"cmd.addSoundZone.label", "cmd.addSoundZone.desc", "cmd.category.edit"},
+	CmdView3DIsometric:           {"cmd.view3dIsometric.label", "cmd.view3dIsometric.desc", "cmd.category.view"},
 	CmdBakeProbes3D:              {"cmd.bakeProbes3d.label", "cmd.bakeProbes3d.desc", "cmd.category.project"},
 	CmdInputMap:                  {"cmd.inputMap.label", "cmd.inputMap.desc", "cmd.category.project"},
 	CmdOutputPanel:               {"cmd.outputPanel.label", "cmd.outputPanel.desc", "cmd.category.view"},

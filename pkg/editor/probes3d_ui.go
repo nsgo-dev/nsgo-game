@@ -181,6 +181,8 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 				{Value: "64", Label: "64"},
 				{Value: "128", Label: "128"},
 				{Value: "256", Label: "256"},
+				{Value: "512", Label: "512"},
+				{Value: "1024", Label: "1024"},
 			},
 			Value: func() string {
 				_ = rev.Get()

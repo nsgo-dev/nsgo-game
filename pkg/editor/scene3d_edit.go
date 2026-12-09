@@ -416,6 +416,193 @@ func (e *Editor) AddCamera3D(proj sceneformat.ProjectionKind) (string, error) {
 	return e.PlaceObject(e.worldLayerName(), obj)
 }
 
+// AddMesh3D places a built-in 3D primitive mesh ("box", "sphere", "cylinder", "plane", or "capsule") on the active world layer.
+func (e *Editor) AddMesh3D(meshKind string) (string, error) {
+	if e == nil {
+		return "", errors.New("editor: nil editor")
+	}
+	if e.playing {
+		return "", ErrPlaying
+	}
+	if meshKind == "" {
+		meshKind = sceneformat.MeshBox
+	}
+	name := "3D " + strings.ToUpper(meshKind[:1]) + meshKind[1:]
+	obj := sceneformat.ObjectDoc{
+		Name: name,
+		Mesh: meshKind,
+	}
+	return e.PlaceObject(e.worldLayerName(), obj)
+}
+
+// AddCSG3D places a new CSG primitive ("box", "sphere", "cylinder", etc.) on the active world layer.
+func (e *Editor) AddCSG3D(shape string) (string, error) {
+	if e == nil {
+		return "", errors.New("editor: nil editor")
+	}
+	if e.playing {
+		return "", ErrPlaying
+	}
+	csg := &sceneformat.CSGDoc{Op: "union", Shape: shape}
+	switch shape {
+	case "", "box":
+		csg.Shape = "box"
+		csg.Size = [3]float32{2, 2, 2}
+	case "sphere":
+		csg.Radius = 1
+	case "cylinder":
+		csg.Radius = 0.75
+		csg.Height = 2
+	default:
+		csg.Size = [3]float32{2, 2, 2}
+	}
+	return e.PlaceObject(e.worldLayerName(), sceneformat.ObjectDoc{
+		Name: "CSG " + strings.ToUpper(csg.Shape[:1]) + csg.Shape[1:],
+		CSG:  csg,
+	})
+}
+
+// AddFogVolume3D places a local 3D volumetric fog box on the active world layer.
+func (e *Editor) AddFogVolume3D() (string, error) {
+	if e == nil {
+		return "", errors.New("editor: nil editor")
+	}
+	if e.playing {
+		return "", ErrPlaying
+	}
+	return e.PlaceObject(e.worldLayerName(), sceneformat.ObjectDoc{
+		Name:   "Fog Volume",
+		Y:      1,
+		ScaleX: sceneformat.Float32(4),
+		ScaleY: sceneformat.Float32(2),
+		ScaleZ: sceneformat.Float32(4),
+		FogVolume: &sceneformat.FogVolumeDoc{
+			Shape:   sceneformat.FogVolumeBox,
+			Density: sceneformat.Float32(0.25),
+			Color:   "#b8cde0",
+		},
+	})
+}
+
+// AddSmokeDomain3D places a deterministic 3D smoke/fire simulation domain on the active world layer.
+func (e *Editor) AddSmokeDomain3D() (string, error) {
+	if e == nil {
+		return "", errors.New("editor: nil editor")
+	}
+	if e.playing {
+		return "", ErrPlaying
+	}
+	return e.PlaceObject(e.worldLayerName(), sceneformat.ObjectDoc{
+		Name:   "Smoke Domain",
+		Y:      1.5,
+		ScaleX: sceneformat.Float32(2),
+		ScaleY: sceneformat.Float32(3),
+		ScaleZ: sceneformat.Float32(2),
+		SmokeDomain: &sceneformat.SmokeDomainDoc{
+			Resolution:  24,
+			StepRate:    24,
+			Boundary:    sceneformat.SmokeBoundaryOpen,
+			Buoyancy:    1.2,
+			Vorticity:   0.8,
+			Dissipation: 0.4,
+		},
+	})
+}
+
+// AddDecal3D places a 3D projected decal box on the active world layer.
+func (e *Editor) AddDecal3D() (string, error) {
+	if e == nil {
+		return "", errors.New("editor: nil editor")
+	}
+	if e.playing {
+		return "", ErrPlaying
+	}
+	return e.PlaceObject(e.worldLayerName(), sceneformat.ObjectDoc{
+		Name: "Decal 3D",
+		Y:    0.5,
+		Decal: &sceneformat.DecalDoc{
+			Texture: "textures/decal.png",
+			Size:    [3]float32{2, 2, 1},
+		},
+	})
+}
+
+// AddLabel3D places a world-space 3D SDF text label on the active world layer.
+func (e *Editor) AddLabel3D() (string, error) {
+	if e == nil {
+		return "", errors.New("editor: nil editor")
+	}
+	if e.playing {
+		return "", ErrPlaying
+	}
+	return e.PlaceObject(e.worldLayerName(), sceneformat.ObjectDoc{
+		Name: "Label 3D",
+		Y:    1.5,
+		Label3D: &sceneformat.Label3DDoc{
+			Text:      "Label",
+			Size:      0.5,
+			Billboard: true,
+		},
+	})
+}
+
+// AddPath3D places a 3D Bezier curve path on the active world layer.
+func (e *Editor) AddPath3D() (string, error) {
+	if e == nil {
+		return "", errors.New("editor: nil editor")
+	}
+	if e.playing {
+		return "", ErrPlaying
+	}
+	return e.PlaceObject(e.worldLayerName(), sceneformat.ObjectDoc{
+		Name: "Path 3D",
+		Path3D: &sceneformat.Path3DDoc{
+			Points: []sceneformat.Path3DPoint{
+				{P: [3]float32{-3, 0, 0}},
+				{P: [3]float32{0, 1, -2}},
+				{P: [3]float32{3, 0, 0}},
+			},
+		},
+	})
+}
+
+// AddSoundEmitter places a spatial sound emitter object on the active world layer.
+func (e *Editor) AddSoundEmitter() (string, error) {
+	if e == nil {
+		return "", errors.New("editor: nil editor")
+	}
+	if e.playing {
+		return "", ErrPlaying
+	}
+	return e.PlaceObject(e.worldLayerName(), sceneformat.ObjectDoc{
+		Name: "Sound Emitter",
+		Sound: &sceneformat.SoundEmitterDoc{
+			Sound:  "audio/sfx.sound.yaml",
+			Near:   2,
+			Far:    24,
+			Volume: 1,
+		},
+	})
+}
+
+// AddSoundZone places an audio bus zone volume on the active world layer.
+func (e *Editor) AddSoundZone() (string, error) {
+	if e == nil {
+		return "", errors.New("editor: nil editor")
+	}
+	if e.playing {
+		return "", ErrPlaying
+	}
+	return e.PlaceObject(e.worldLayerName(), sceneformat.ObjectDoc{
+		Name: "Sound Zone",
+		SoundZone: &sceneformat.SoundZoneDoc{
+			Bus:        "sfx",
+			ReverbSend: 0.35,
+			Size:       [3]float32{6, 4, 6},
+		},
+	})
+}
+
 // worldLayerName returns ActiveLayer when it is a world-space layer, otherwise the first world-space layer in Doc.
 func (e *Editor) worldLayerName() string {
 	if e == nil || e.Doc == nil {

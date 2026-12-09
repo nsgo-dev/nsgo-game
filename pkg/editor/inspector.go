@@ -551,6 +551,42 @@ func inspectorSchemaKey(ed *Editor) string {
 	} else {
 		b.WriteString("|LP:0")
 	}
+	if obj.CSG != nil {
+		b.WriteString("|CSG")
+	}
+	if obj.FogVolume != nil {
+		b.WriteString("|FV")
+	}
+	if obj.SmokeDomain != nil {
+		b.WriteString("|SM")
+	}
+	if obj.Decal != nil {
+		b.WriteString("|DC")
+	}
+	if obj.Fur != nil {
+		b.WriteString("|FR")
+	}
+	if obj.Particles3D != nil {
+		b.WriteString("|P3")
+	}
+	if obj.Label3D != nil {
+		b.WriteString("|LB")
+	}
+	if obj.Sprite3D != nil {
+		b.WriteString("|S3")
+	}
+	if obj.Path3D != nil {
+		b.WriteString("|PT")
+	}
+	if obj.Sound != nil {
+		b.WriteString("|SD")
+	}
+	if obj.SoundZone != nil {
+		b.WriteString("|SZ")
+	}
+	if obj.Array != nil {
+		b.WriteString("|AR")
+	}
 	if obj.Scene != "" {
 		b.WriteString("|S:")
 		b.WriteString(obj.Scene)
@@ -2638,6 +2674,9 @@ func inspectorFieldsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], o
 				cx, ed, rev, "particles", "", particlesTitle, "", len(pRows), nil, nil, nil, filtering, pRows,
 			))
 		}
+
+		// Extended v4 rendering, modifiers, volumes, decals, fur, 3D FX, and spatial audio sections.
+		nodes = append(nodes, inspectorExtendedObjectSections(cx, ed, rev, objID, q, filtering, disabled, fieldRow)...)
 
 		obj, _ := ed.FindResolvedObject(objID)
 

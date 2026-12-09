@@ -661,6 +661,16 @@ func sceneInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 			},
 		},
 		roomsSceneSection(cx, ed, rev, disabled, sectionHeader, fieldRow),
+		ui.Button{
+			TestID:   "inspector-scene-open-env",
+			Text:     ed.T("envPanel.title"),
+			Size:     ui.SizeSmall,
+			Variant:  ui.ButtonOutline,
+			Disabled: disabled,
+			OnPress: func() {
+				ed.SetEnvironmentPanelOpen(true)
+			},
+		},
 	}
 	nodes = append(nodes, sceneDeclaredParametersSection(cx, ed, rev, disabled)...)
 

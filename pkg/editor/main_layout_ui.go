@@ -1619,6 +1619,112 @@ func leftRailSceneView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 													},
 													ui.MenuSeparator{},
 													ui.MenuItem{
+														TestID: "scene-rail-add-dirlight",
+														Text:   ed.T("cmd.addDirectionalLight.label"),
+														OnSelect: func() {
+															_, err := ed.AddLight3D(sceneformat.LightDirectional)
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-spotlight",
+														Text:   ed.T("cmd.addSpotLight.label"),
+														OnSelect: func() {
+															_, err := ed.AddLight3D(sceneformat.LightSpot)
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-arealight",
+														Text:   ed.T("cmd.addAreaLight.label"),
+														OnSelect: func() {
+															_, err := ed.AddLight3D(sceneformat.LightArea)
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-camera3d",
+														Text:   ed.T("cmd.addCamera3D.label"),
+														OnSelect: func() {
+															_, err := ed.AddCamera3D(sceneformat.ProjectionPerspective)
+															ed.report(err)
+														},
+													},
+													ui.MenuSeparator{},
+													ui.MenuItem{
+														TestID: "scene-rail-add-box3d",
+														Text:   ed.T("cmd.addMeshBox.label"),
+														OnSelect: func() {
+															_, err := ed.AddMesh3D(sceneformat.MeshBox)
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-sphere3d",
+														Text:   ed.T("cmd.addMeshSphere.label"),
+														OnSelect: func() {
+															_, err := ed.AddMesh3D(sceneformat.MeshSphere)
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-csgbox",
+														Text:   ed.T("cmd.addCSGBox.label"),
+														OnSelect: func() {
+															_, err := ed.AddCSG3D("box")
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-decal",
+														Text:   ed.T("cmd.addDecal.label"),
+														OnSelect: func() {
+															_, err := ed.AddDecal3D()
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-fogvol",
+														Text:   ed.T("cmd.addFogVolume.label"),
+														OnSelect: func() {
+															_, err := ed.AddFogVolume3D()
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-smoke",
+														Text:   ed.T("cmd.addSmokeDomain.label"),
+														OnSelect: func() {
+															_, err := ed.AddSmokeDomain3D()
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-label3d",
+														Text:   ed.T("cmd.addLabel3D.label"),
+														OnSelect: func() {
+															_, err := ed.AddLabel3D()
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-path3d",
+														Text:   ed.T("cmd.addPath3D.label"),
+														OnSelect: func() {
+															_, err := ed.AddPath3D()
+															ed.report(err)
+														},
+													},
+													ui.MenuItem{
+														TestID: "scene-rail-add-sound",
+														Text:   ed.T("cmd.addSoundEmitter.label"),
+														OnSelect: func() {
+															_, err := ed.AddSoundEmitter()
+															ed.report(err)
+														},
+													},
+													ui.MenuSeparator{},
+													ui.MenuItem{
 														TestID: "scene-rail-add-layer",
 														Text:   ed.T("sceneTree.addLayer"),
 														OnSelect: func() {

@@ -1265,6 +1265,85 @@ strings:
   cmd.addLightProbeGrid.label: 添加光照探针网格
   cmd.addReflectionProbe.desc: 在当前世界图层上放置一个 3D 反射探针
   cmd.addReflectionProbe.label: 添加反射探针
+  cmd.addDirectionalLight.desc: 在当前世界图层放置一个平行方向光
+  cmd.addDirectionalLight.label: 添加方向光
+  cmd.addPointLight.desc: 在当前世界图层放置一个 3D 点光源
+  cmd.addPointLight.label: 添加点光源
+  cmd.addSpotLight.desc: 在当前世界图层放置一个 3D 聚光灯
+  cmd.addSpotLight.label: 添加聚光灯
+  cmd.addAreaLight.desc: 在当前世界图层放置一个 3D 矩形面光源
+  cmd.addAreaLight.label: 添加面光源
+  cmd.addCamera3D.desc: 在当前世界图层放置一个 3D 透视相机
+  cmd.addCamera3D.label: 添加 3D 相机
+  cmd.addMeshBox.desc: 在当前世界图层放置一个 3D 立方体网格
+  cmd.addMeshBox.label: 添加 3D 立方体
+  cmd.addMeshSphere.desc: 在当前世界图层放置一个 3D 球体网格
+  cmd.addMeshSphere.label: 添加 3D 球体
+  cmd.addCSGBox.desc: 在当前世界图层放置一个 CSG 立方体实体
+  cmd.addCSGBox.label: 添加 CSG 立方体
+  cmd.addFogVolume.desc: 在当前世界图层放置一个局部体积雾
+  cmd.addFogVolume.label: 添加体积雾
+  cmd.addSmokeDomain.desc: 在当前世界图层放置一个 3D 烟火流体域
+  cmd.addSmokeDomain.label: 添加烟雾模拟域
+  cmd.addDecal.desc: 在当前世界图层放置一个 3D 投射贴花
+  cmd.addDecal.label: 添加 3D 贴花
+  cmd.addLabel3D.desc: 在当前世界图层放置一个 3D 空间文本标签
+  cmd.addLabel3D.label: 添加 3D 文本
+  cmd.addPath3D.desc: 在当前世界图层放置一条 3D 样条路径
+  cmd.addPath3D.label: 添加 3D 路径
+  cmd.addSoundEmitter.desc: 在当前世界图层放置一个空间音频发射器
+  cmd.addSoundEmitter.label: 添加空间音源
+  cmd.addSoundZone.desc: 在当前世界图层放置一个音频混响区域
+  cmd.addSoundZone.label: 添加音频区域
+  cmd.view3dIsometric.desc: 将 3D 相机旋转到 3/4 等轴测视角
+  cmd.view3dIsometric.label: 3D 视图：等轴测
+  inspectorExt.section.rendering: 渲染与可见性
+  inspectorExt.section.modifiers: 3D 修改器
+  inspectorExt.section.csg: CSG 实体
+  inspectorExt.section.fogVolume: 局部体积雾
+  inspectorExt.section.smokeDomain: 烟雾模拟域
+  inspectorExt.section.decal: 3D 贴花
+  inspectorExt.section.label3d: 3D 文本
+  inspectorExt.section.sprite3d: 3D 精灵
+  inspectorExt.section.particles3d: 3D 粒子
+  inspectorExt.section.fur: 毛发层
+  inspectorExt.section.path3d: 3D 路径
+  inspectorExt.section.sound: 空间音源
+  inspectorExt.section.soundZone: 音频区域
+  inspectorExt.visible: 可见
+  inspectorExt.modulate: 整体染色
+  inspectorExt.selfModulate: 自身染色
+  inspectorExt.castShadow: 投射阴影
+  inspectorExt.skipOcclusion: 跳过遮挡剔除
+  inspectorExt.lightmapStatic: 静态光照贴图
+  inspectorExt.terrainPath: 地形文件
+  inspectorExt.modelLights: 启用模型灯光
+  inspectorExt.subdivide: 细分级别
+  inspectorExt.arrayCount: 阵列数量
+  inspectorExt.arrayOffsetX: 阵列 X 偏移
+  inspectorExt.csgOp: 布尔运算
+  inspectorExt.csgShape: CSG 形状
+  inspectorExt.csgBevel: 倒角半径
+  inspectorExt.shape: 形状
+  inspectorExt.density: 密度
+  inspectorExt.color: 颜色
+  inspectorExt.anisotropy: 各向异性
+  inspectorExt.resolution: 网格分辨率
+  inspectorExt.buoyancy: 浮力
+  inspectorExt.dissipation: 消散率
+  inspectorExt.text: 文本内容
+  inspectorExt.size: 尺寸
+  inspectorExt.billboard: 朝向相机
+  inspectorExt.file: 资源路径
+  inspectorExt.autostart: 自动播放
+  inspectorExt.count: 毛发数量
+  inspectorExt.length: 毛发长度
+  inspectorExt.closed: 闭合循环
+  inspectorExt.addPoint: 添加路径点
+  inspectorExt.volume: 音量
+  inspectorExt.loop: 循环
+  inspectorExt.bus: 音频总线
+  inspectorExt.reverbSend: 混响发送量
   cmd.agentPanel.desc: 在右侧栏的“智能体”与“检视器”面板之间切换
   cmd.agentPanel.label: 智能体面板
   cmd.agentTab.desc: 将右侧面板切换为智能体对话线程
