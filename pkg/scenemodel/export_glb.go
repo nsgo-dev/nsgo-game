@@ -33,7 +33,7 @@ type ExportOptions struct {
 	Flatten bool
 	// Report, when non-nil, is populated with counts of exported entities and a deterministic list of textures, material maps, and scene features that ExportGLB intentionally did not export.
 	Report *ExportReport
-	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with LINEAR translation, rotation and scale channels on the exported nodes, so a clip that moves skin joints plays on the exported skin. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. Animations cannot be combined with Flatten, because their channels hold local transforms.
+	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with LINEAR translation, rotation and scale channels on the exported nodes, so a clip that moves skin joints plays on the exported skin. Each clip's GLBAnimation.Skipped entries are copied into Report.Skipped. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. Animations cannot be combined with Flatten, because their channels hold local transforms.
 	Animations []GLBAnimation
 	// Cameras writes each visible, enabled scene camera (Built.Cameras) as a glTF camera on its node, exporting the node and its ancestors, instead of recording it as skipped.
 	Cameras bool
@@ -859,6 +859,7 @@ func (e *glbExporter) exportAnimations() error {
 	cameraNodes := make(map[string]int)
 	for ai := range e.opts.Animations {
 		anim := &e.opts.Animations[ai]
+		e.report.Skipped = append(e.report.Skipped, anim.Skipped...)
 		if anim.CameraNode != nil {
 			if err := e.exportAnimationCameraNode(ai, anim.CameraNode, cameraNodes); err != nil {
 				return err

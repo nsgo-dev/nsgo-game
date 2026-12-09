@@ -66,6 +66,10 @@ type GLBAnimation struct {
 	// CameraNode optionally adds a root camera node to the exported glTF scene so camera
 	// animation channels can target it by name.
 	CameraNode *GLBCameraNode
+	// Skipped lists the source animation's tracks that the channels do not carry, such as
+	// those cutscene.SampleGLTFAnimation cannot represent, in deterministic order. ExportGLB
+	// appends them to ExportOptions.Report.Skipped; they do not change the exported bytes.
+	Skipped []ExportSkipped
 }
 
 // GLBExportOptions configures EncodeGLB.

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/animclip"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
@@ -37,9 +38,14 @@ const (
 // After sampling, p.Reset() is called and all sampled Built node transforms are restored
 // to their values before sampling.
 //
-// Track properties that core glTF 2.0 does not represent are not exported: activation/
-// visibility, animated FOV, dialogue, sound, music, signals, and anim3d skeletal state
-// playback.
+// Only node translation, rotation and scale and the cutscene camera's pose are exported.
+// Timeline properties that core glTF 2.0 node channels do not represent are dropped:
+// material.*, alpha, light.*, morph.*, camera.* lens keys and other component properties
+// on animation and driver tracks, activation (visibility) tracks, animated FOV or
+// projection, actor anim3d states, dialogue, sound, music, signals, particles and custom
+// clips. GLBAnimation.Skipped lists each dropped track of the cutscene and of its nested
+// cutscenes, once per object and property or track kind, in track order, and ExportGLB
+// copies it into ExportOptions.Report.Skipped.
 func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scenemodel.GLBAnimation, error) {
 	if p == nil {
 		return scenemodel.GLBAnimation{}, errors.New("cutscene: SampleGLTFAnimation requires a non-nil TimelinePlayer")
@@ -96,6 +102,7 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 	var camRot []math3d.Quat
 	var firstCamProj scene3d.Projection
 	gotCam := false
+	camProjChanged := false
 	if hasCamClips {
 		camPos = make([]math3d.Vec3, numSamples)
 		camRot = make([]math3d.Quat, numSamples)
@@ -142,6 +149,8 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 				if !gotCam {
 					firstCamProj = cam.Projection
 					gotCam = true
+				} else if cam.Projection != firstCamProj {
+					camProjChanged = true
 				}
 				q := normalizeQuat(cam.Rot)
 				if s > 0 && camRot[s-1].Dot(q) < 0 {
@@ -155,8 +164,12 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 
 	animName := cutsceneAnimName(p.target.CutscenePath)
 	anim := scenemodel.GLBAnimation{
-		Name:  animName,
-		Times: times,
+		Name:    animName,
+		Times:   times,
+		Skipped: p.unexportedGLTFTracks(""),
+	}
+	if camProjChanged {
+		anim.Skipped = append(anim.Skipped, scenemodel.ExportSkipped{Kind: "animation_channel", Target: CutsceneCameraNodeName, Detail: "camera field of view or projection changes; only the first sample's projection is exported"})
 	}
 
 	for i, n := range nodes {
@@ -205,6 +218,109 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 	}
 
 	return anim, nil
+}
+
+// unexportedGLTFTracks lists the tracks of p that SampleGLTFAnimation cannot represent as glTF node channels, in track order, once per object and property or track kind; prefix starts each Detail and names the nested cutscene the tracks come from.
+func (p *TimelinePlayer) unexportedGLTFTracks(prefix string) []scenemodel.ExportSkipped {
+	var out []scenemodel.ExportSkipped
+	seen := make(map[[2]string]bool)
+	add := func(target, key, detail string) {
+		if seen[[2]string{target, key}] {
+			return
+		}
+		seen[[2]string{target, key}] = true
+		out = append(out, scenemodel.ExportSkipped{Kind: "animation_channel", Target: target, Detail: prefix + detail})
+	}
+	trackTarget := func(ti int, tr *Track) string {
+		switch {
+		case tr.Target != "":
+			return tr.Target
+		case tr.ID != "":
+			return tr.ID
+		}
+		return fmt.Sprintf("track %d", ti)
+	}
+	for ti := range p.c.Tracks {
+		tr := &p.c.Tracks[ti]
+		switch tr.Kind {
+		case TrackAnimation:
+			for _, ac := range p.animClips {
+				if ac.trackIdx != ti {
+					continue
+				}
+				for ai := range ac.anim.Tracks {
+					atr := &ac.anim.Tracks[ai]
+					if animNodeChannel(atr.Property) != 0 {
+						continue
+					}
+					objID := atr.Target
+					if objID == "" {
+						objID = ac.target
+					}
+					add(objID, atr.Property, fmt.Sprintf("track %d %s: %s", ti, atr.Property, unexportedPropertyReason(atr.Property)))
+				}
+			}
+		case TrackDriver:
+			if animNodeChannel(tr.Property) == 0 {
+				add(tr.Target, tr.Property, fmt.Sprintf("track %d driver %s: %s", ti, tr.Property, unexportedPropertyReason(tr.Property)))
+			}
+		case TrackActivation:
+			add(tr.Target, string(tr.Kind), fmt.Sprintf("track %d activation: visibility changes are not exported", ti))
+		case TrackActor:
+			for ci := range tr.Clips {
+				if tr.Clips[ci].State != "" {
+					add(tr.Target, "state", fmt.Sprintf("track %d actor states: anim3d state playback is not exported", ti))
+					break
+				}
+			}
+		case TrackDialogue, TrackSound, TrackMusic, TrackSignal:
+			add(trackTarget(ti, tr), string(tr.Kind), fmt.Sprintf("track %d %s: not representable in glTF", ti, tr.Kind))
+		case TrackControl:
+			for ci := range tr.Clips {
+				cl := &tr.Clips[ci]
+				switch {
+				case cl.Cutscene != "":
+					for _, nc := range p.nestedCutscenes {
+						if nc.trackIdx == ti && nc.clipIdx == ci {
+							for _, sk := range nc.player.unexportedGLTFTracks(fmt.Sprintf("%snested cutscene %q ", prefix, cl.Cutscene)) {
+								add(sk.Target, sk.Detail, strings.TrimPrefix(sk.Detail, prefix))
+							}
+						}
+					}
+				case cl.Particles != "" || cl.Particles3D != "":
+					target := cl.Target
+					if target == "" {
+						target = trackTarget(ti, tr)
+					}
+					add(target, "particles", fmt.Sprintf("track %d control: particles are not exported", ti))
+				default:
+					add(trackTarget(ti, tr), "control", fmt.Sprintf("track %d control: custom clips are not exported", ti))
+				}
+			}
+		case TrackCamera, TrackIK, TrackAim, TrackSplineIK, TrackRagdoll, TrackCopy, TrackParent, TrackSpring, TrackSimulation, TrackStretch:
+			// These tracks move node transforms or the camera pose, which are sampled.
+		default:
+			add(trackTarget(ti, tr), string(tr.Kind), fmt.Sprintf("track %d %s: custom track kinds are not exported", ti, tr.Kind))
+		}
+	}
+	return out
+}
+
+// unexportedPropertyReason says why an animation or driver property that does not drive a node transform channel is not exported.
+func unexportedPropertyReason(property string) string {
+	switch {
+	case strings.HasPrefix(property, "material."):
+		return "material animation is not exported"
+	case property == "alpha":
+		return "alpha fades are not exported"
+	case strings.HasPrefix(property, "light."):
+		return "light animation is not exported"
+	case strings.HasPrefix(property, animclip.PropertyMorphPrefix):
+		return "morph target weights are not exported"
+	case strings.HasPrefix(property, "camera."):
+		return "camera lens animation is not exported"
+	}
+	return "only node translation, rotation and scale are exported"
 }
 
 // buildSampleSchedule returns strictly increasing float32 timestamps and matching Seek

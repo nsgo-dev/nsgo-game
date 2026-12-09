@@ -2,13 +2,18 @@ package cutscene_test
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
@@ -322,6 +327,26 @@ tracks:
 	if err != nil {
 		t.Fatalf("SampleGLTFAnimation: %v", err)
 	}
+	if len(anim.Skipped) != 0 {
+		t.Fatalf("Skipped = %+v for a camera clip with a constant FOV, want none", anim.Skipped)
+	}
+	zoom, err := cutscene.Parse([]byte(strings.Replace(csYAML, "        fov: 45\n", "        fov: 70\n", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zoomPlayer, err := cutscene.NewTimelinePlayer(zoom, cutscene.TimelineTarget{
+		Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc, Aspect: 16.0 / 9.0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zoomAnim, err := cutscene.SampleGLTFAnimation(zoomPlayer, built, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zoomAnim.Skipped) != 1 || zoomAnim.Skipped[0].Target != cutscene.CutsceneCameraNodeName {
+		t.Fatalf("Skipped = %+v for a camera clip zooming from 45 to 70 degrees, want one entry on %s", zoomAnim.Skipped, cutscene.CutsceneCameraNodeName)
+	}
 	glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{anim}})
 	if err != nil {
 		t.Fatalf("EncodeGLB: %v", err)
@@ -546,5 +571,118 @@ func assertQuatNearExport(t *testing.T, label string, got, want math3d.Quat, tol
 	}
 	if math.Abs(float64(ga.X-wb.X)) > tol || math.Abs(float64(ga.Y-wb.Y)) > tol || math.Abs(float64(ga.Z-wb.Z)) > tol || math.Abs(float64(ga.W-wb.W)) > tol {
 		t.Fatalf("%s = %+v, want %+v (tol %g)", label, ga, wb, tol)
+	}
+}
+
+// TestSampleGLTFAnimationReportsDroppedTracks samples the #3765 repro, a box keyed on scaleY and material.baseColor and hidden by an activation track at 1 s, and requires GLBAnimation.Skipped and the ExportGLB report to name the material and activation tracks on the box and nothing for scaleY, while a TRS-only cutscene reports nothing and exports the same bytes as a clip without Skipped.
+func TestSampleGLTFAnimationReportsDroppedTracks(t *testing.T) {
+	const sceneYAML = `version: 4
+layers:
+  - name: main
+    objects:
+      - id: box
+        mesh: box
+`
+	anims := map[string]string{
+		"grow.animation.yaml": "type: animation\nversion: 1\nlength: 2\ntracks:\n  - property: scaleY\n    keys: [{time: 0, value: 1}, {time: 2, value: 2}]\n",
+		"tint.animation.yaml": "type: animation\nversion: 1\nlength: 2\ntracks:\n  - property: material.baseColor\n    colors: [{time: 0, color: '#ff0000'}, {time: 2, color: '#0000ff'}]\n",
+	}
+	sample := func(t *testing.T, cutsceneYAML string) (*scenemodel.Built, scenemodel.GLBAnimation) {
+		t.Helper()
+		doc, err := sceneformat.Parse([]byte(sceneYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		player, err := cutscene.NewTimelinePlayer(parseCutscene(t, cutsceneYAML), cutscene.TimelineTarget{
+			Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc},
+			LoadAnimation: func(p string) (*resource.Animation, error) {
+				src, ok := anims[p]
+				if !ok {
+					return nil, fmt.Errorf("no animation %q", p)
+				}
+				return parseAnimYAML(t, src), nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		anim, err := cutscene.SampleGLTFAnimation(player, built, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return built, anim
+	}
+
+	built, anim := sample(t, `version: 2
+kind: timeline
+length: 2s
+tracks:
+  - kind: animation
+    target: box
+    clips:
+      - {start: 0s, duration: 2s, animation: grow.animation.yaml}
+  - kind: animation
+    target: box
+    clips:
+      - {start: 0s, duration: 2s, animation: tint.animation.yaml}
+  - kind: activation
+    target: box
+    clips:
+      - {start: 0s, duration: 1s}
+`)
+	want := []scenemodel.ExportSkipped{
+		{Kind: "animation_channel", Target: "box", Detail: "track 1 material.baseColor: material animation is not exported"},
+		{Kind: "animation_channel", Target: "box", Detail: "track 2 activation: visibility changes are not exported"},
+	}
+	if !slices.Equal(anim.Skipped, want) {
+		t.Fatalf("Skipped = %+v, want %+v", anim.Skipped, want)
+	}
+	if len(anim.Channels) != 1 || anim.Channels[0].Path != scenemodel.GLBPathScale {
+		t.Fatalf("channels = %+v, want one scale channel", anim.Channels)
+	}
+	var report scenemodel.ExportReport
+	if err := scenemodel.ExportGLB(built, io.Discard, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{anim}, Report: &report}); err != nil {
+		t.Fatal(err)
+	}
+	var got []scenemodel.ExportSkipped
+	for _, s := range report.Skipped {
+		if s.Kind == "animation_channel" {
+			got = append(got, s)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("report animation_channel entries = %+v, want %+v", got, want)
+	}
+
+	trsBuilt, trsAnim := sample(t, `version: 2
+kind: timeline
+length: 2s
+tracks:
+  - kind: animation
+    target: box
+    clips:
+      - {start: 0s, duration: 2s, animation: grow.animation.yaml}
+`)
+	if len(trsAnim.Skipped) != 0 {
+		t.Fatalf("TRS-only Skipped = %+v, want none", trsAnim.Skipped)
+	}
+	export := func(a scenemodel.GLBAnimation) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := scenemodel.ExportGLB(trsBuilt, &buf, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{a}}); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	bare := trsAnim
+	bare.Skipped = nil
+	withSkips := trsAnim
+	withSkips.Skipped = want
+	if !bytes.Equal(export(trsAnim), export(bare)) || !bytes.Equal(export(bare), export(withSkips)) {
+		t.Fatal("GLBAnimation.Skipped changes the exported bytes")
 	}
 }
