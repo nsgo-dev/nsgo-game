@@ -289,6 +289,8 @@ type File struct {
 	UID string
 	// Root is the project root the file's root-relative paths start from, "." for the scanned directory itself.
 	Root string
+	// SceneShaped reports, for a KindPrefab file, that it is shaped like a scene document (sceneShaped), so Scan recorded its references as a scene's and game check checks it as a scene.
+	SceneShaped bool
 
 	data   []byte
 	starts []int
@@ -760,7 +762,12 @@ func (p *Project) readYAML(name string, asScene bool) bool {
 	case isPrefabName(name):
 		f.Kind = KindPrefab
 		p.add(f)
-		p.prefabRefs(f, doc)
+		// A prefab file shaped like a scene loads as one when an object instances it with scene:, so its scene-level fields are references too.
+		if f.SceneShaped = sceneShaped(doc); f.SceneShaped {
+			p.sceneRefs(f, doc)
+		} else {
+			p.prefabRefs(f, doc)
+		}
 		return true
 	case asScene || isSceneName(name):
 		f.Kind = KindScene
@@ -965,6 +972,22 @@ func (p *Project) isPrefabFileRef(root string, n *yaml.Node) bool {
 		return true
 	}
 	return p.exists[path.Join(root, n.Value)]
+}
+
+// sceneOnlyFields are the top-level fields of a sceneformat.SceneDoc that a scene object (sceneformat.ObjectDoc) does not have.
+var sceneOnlyFields = []string{"navMesh", "lightmaps", "virtualWidth", "virtualHeight", "backgroundColor", "ambientColor", "environment", "tilemaps", "layerOverrides", "parameterValues", "partition", "connections"}
+
+// sceneShaped reports whether the prefab document doc is shaped like a scene: its layers are a sequence (an object's layers is a bit mask), or it sets a field only a scene has.
+func sceneShaped(doc *yaml.Node) bool {
+	if l := field(doc, "layers"); l != nil && l.Kind == yaml.SequenceNode {
+		return true
+	}
+	for _, k := range sceneOnlyFields {
+		if field(doc, k) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // prefabRefs records the references of a *.prefab.yaml document: the prefab it inherits, any scene/prefab/material/model/gridMap/particle/animator/skeletal references, and nested layers if the prefab is scene-shaped.
