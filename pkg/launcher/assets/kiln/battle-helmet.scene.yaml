@@ -17,9 +17,9 @@ layers:
     objects:
       - id: main_camera
         name: Studio Camera
-        x: 1.18
-        "y": 1.68
-        posZ: 3.22
+        x: 1.38
+        "y": 1.74
+        posZ: 3.75
         rotX: -0.20
         rotY: 0.35
         camera:

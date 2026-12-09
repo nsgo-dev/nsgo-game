@@ -14,6 +14,7 @@ import (
 // live at 60fps without tearing down or recreating the underlying Metal/WebGPU surface.
 func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
 	hasSceneSig := core.NewSignal(cx, false)
+	showPathLoaderSig := core.NewSignal(cx, false)
 	syncHasScene := func() {
 		ks := l.Kiln()
 		v := ks.HasScene || ks.Loading || l.IsSeeded()
@@ -25,14 +26,17 @@ func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.N
 
 	return core.View{
 		TestID: "view-kiln",
-		Style:  core.Style{Position: core.Relative, Gap: 16},
+		Style:  core.Style{Position: core.Relative, Gap: 14},
 		Children: []core.Node{
-			// Top header + init menu + CLI banner + scene bar
+			// Top header + init menu + CLI banner + compact scene bar
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				_ = rev.Get()
+				showPath := showPathLoaderSig.Get()
 				applyPalette(cx.Env().Dark())
 				syncHasScene()
-				return kilnTopChrome(l)
+				return kilnTopChrome(l, showPath, func() {
+					showPathLoaderSig.Set(!showPathLoaderSig.Get())
+				})
 			}),
 			// Gallery when no scene is loaded (real mode)
 			core.Show{
@@ -45,7 +49,7 @@ func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.N
 					})
 				},
 			},
-			// Active 3D Workspace (Outliner | Persistent GPU Viewport | Inspector)
+			// Active 3D Workspace (flush 508pt 3-column dock: Outliner | Persistent GPU Viewport | Inspector)
 			core.Show{
 				When: hasSceneSig.Get,
 				Then: func(cx *core.Scope) core.Node {
@@ -60,10 +64,10 @@ func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.N
 						viewportBody = kilnGPUViewport(cx, rev, l)
 					}
 					return core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 12},
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignStretch, Height: core.Pt(508), Gap: 12},
 						Children: []core.Node{
 							core.View{
-								Style: core.Style{Width: core.Pt(232), FlexShrink: core.Shrink(0)},
+								Style: core.Style{Width: core.Pt(236), Height: core.Pt(508), FlexShrink: core.Shrink(0)},
 								Children: []core.Node{
 									core.Dynamic(func(cx *core.Scope) core.Node {
 										_ = rev.Get()
@@ -76,7 +80,8 @@ func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.N
 								Style: core.Style{
 									FlexGrow:     1,
 									MinWidth:     core.Pt(0),
-									Background:   colSidebar,
+									Height:       core.Pt(508),
+									Background:   colSurface,
 									BorderWidth:  1,
 									BorderColor:  colCardBorder,
 									CornerRadius: 8,
@@ -97,7 +102,7 @@ func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.N
 								},
 							},
 							core.View{
-								Style: core.Style{Width: core.Pt(280), FlexShrink: core.Shrink(0), Gap: 12},
+								Style: core.Style{Width: core.Pt(276), Height: core.Pt(508), FlexShrink: core.Shrink(0)},
 								Children: []core.Node{
 									core.Dynamic(func(cx *core.Scope) core.Node {
 										_ = rev.Get()
@@ -122,19 +127,20 @@ func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.N
 
 func kilnView(l *Launcher) core.Node {
 	ks := l.Kiln()
-	pageKids := []core.Node{kilnTopChrome(l)}
+	pageKids := []core.Node{kilnTopChrome(l, false, nil)}
 	if !ks.HasScene && !l.IsSeeded() {
 		pageKids = append(pageKids, kilnExampleGallery(l))
 	} else {
 		pageKids = append(pageKids, core.View{
-			Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 12},
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignStretch, Height: core.Pt(508), Gap: 12},
 			Children: []core.Node{
-				core.View{Style: core.Style{Width: core.Pt(210), FlexShrink: core.Shrink(0)}, Children: []core.Node{kilnOutlinerCard(l)}},
+				core.View{Style: core.Style{Width: core.Pt(236), Height: core.Pt(508), FlexShrink: core.Shrink(0)}, Children: []core.Node{kilnOutlinerCard(l)}},
 				core.View{
 					Style: core.Style{
 						FlexGrow:     1,
 						MinWidth:     core.Pt(0),
-						Background:   colSidebar,
+						Height:       core.Pt(508),
+						Background:   colSurface,
 						BorderWidth:  1,
 						BorderColor:  colCardBorder,
 						CornerRadius: 8,
@@ -146,14 +152,14 @@ func kilnView(l *Launcher) core.Node {
 						kilnTimelineBar(l),
 					},
 				},
-				core.View{Style: core.Style{Width: core.Pt(280), FlexShrink: core.Shrink(0), Gap: 12}, Children: []core.Node{kilnInspectorColumn(l)}},
+				core.View{Style: core.Style{Width: core.Pt(276), Height: core.Pt(508), FlexShrink: core.Shrink(0)}, Children: []core.Node{kilnInspectorColumn(l)}},
 			},
 		})
 	}
 	pageKids = append(pageKids, kilnOutputsSection(l))
 	return core.View{
 		TestID:   "view-kiln",
-		Style:    core.Style{Position: core.Relative, Gap: 16},
+		Style:    core.Style{Position: core.Relative, Gap: 14},
 		Children: pageKids,
 	}
 }
@@ -161,8 +167,18 @@ func kilnView(l *Launcher) core.Node {
 func kilnOutlinerCard(l *Launcher) core.Node {
 	ks := l.Kiln()
 
-	groupDot := func(grp string) core.Color {
-		switch grp {
+	nodeDot := func(n KilnNode) core.Color {
+		switch n.Kind {
+		case "camera":
+			return colAccentText
+		case "light":
+			return colWarn
+		case "layer":
+			return colIdleDot
+		case "csg", "mesh", "object":
+			return colLive
+		}
+		switch n.Group {
 		case "cam":
 			return colAccentText
 		case "sun":
@@ -185,12 +201,20 @@ func kilnOutlinerCard(l *Launcher) core.Node {
 		sel := node.ID == ks.SelectedNode.ID
 		bg := colClear
 		fg := colBody
+		fontFamily := ""
+		weight := core.FontWeight(400)
 		if node.Depth == 0 {
 			fg = colText
+			fontFamily = monoFont
+			weight = 500
+		} else if node.Kind == "layer" {
+			fg = colSecondary
+			weight = 500
 		}
 		if sel {
 			bg = colTabActive
 			fg = colActiveText
+			weight = 500
 		}
 		treeNodes = append(treeNodes, core.View{
 			TestID: "kiln-node-" + node.ID,
@@ -198,9 +222,9 @@ func kilnOutlinerCard(l *Launcher) core.Node {
 				Direction:    core.Row,
 				AlignItems:   core.AlignCenter,
 				Height:       core.Pt(28),
-				Padding:      core.Edges{Left: core.Points(8 + node.Depth*14), Right: 8},
-				Gap:          8,
-				CornerRadius: 4,
+				Padding:      core.Edges{Left: core.Points(10 + node.Depth*12), Right: 10},
+				Gap:          7,
+				CornerRadius: 5,
 				Background:   bg,
 				Cursor:       core.CursorPointer,
 				Transition:   trFast,
@@ -210,35 +234,47 @@ func kilnOutlinerCard(l *Launcher) core.Node {
 			OnPress: func(core.PressEvent) { l.SelectKilnNode(node.ID) },
 			Children: []core.Node{
 				core.View{
-					Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 2, Background: groupDot(node.Group), FlexShrink: core.Shrink(0)},
+					Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: nodeDot(node), FlexShrink: core.Shrink(0)},
 				},
-				core.Text{Content: node.Label, MaxLines: 1, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), FontFamily: monoFont, FontSize: 12, Color: fg, TextOverflow: core.EllipsizeTail}},
-				core.Text{Content: node.Kind, Style: core.Style{FontSize: 11, Color: colMuted, FlexShrink: core.Shrink(0)}},
+				core.Text{Content: node.Label, MaxLines: 1, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), FontFamily: fontFamily, FontSize: 12, FontWeight: weight, Color: fg, TextOverflow: core.EllipsizeTail}},
+				core.Text{Content: node.Kind, Style: core.Style{FontSize: 10, Color: colMuted, FlexShrink: core.Shrink(0)}},
 			},
 		})
 	}
-	outliner := cardBox(
-		core.View{
-			Style: core.Style{
-				Direction:      core.Row,
-				AlignItems:     core.AlignCenter,
-				JustifyContent: core.JustifySpaceBetween,
-				Padding:        core.Symmetric(10, 12),
-				Borders:        core.Edges{Bottom: 1},
-				BorderColor:    colCardBorder,
+	return core.View{
+		Style: core.Style{
+			Width:        core.Pct(100),
+			Height:       core.Pt(508),
+			Background:   colSurface,
+			BorderWidth:  1,
+			BorderColor:  colCardBorder,
+			CornerRadius: 8,
+			Overflow:     core.Hidden,
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Height:         core.Pt(40),
+					Padding:        core.Symmetric(0, 12),
+					Borders:        core.Edges{Bottom: 1},
+					BorderColor:    colCardBorder,
+					FlexShrink:     core.Shrink(0),
+				},
+				Children: []core.Node{
+					core.Text{Content: l.tr("大纲", "Outliner"), Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText}},
+					core.Text{Content: fmt.Sprintf("%d", len(ks.Nodes)), Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+				},
 			},
-			Children: []core.Node{
-				core.Text{Content: l.tr("大纲", "Outliner"), Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText}},
-				core.Text{Content: fmt.Sprintf(l.tr("%d 个节点", "%d nodes"), len(ks.Nodes)), Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+			ui.ScrollView{
+				Style:        core.Style{FlexGrow: 1, MinHeight: core.Pt(0)},
+				ContentStyle: core.Style{Padding: core.All(6), Gap: 2},
+				Children:     treeNodes,
 			},
 		},
-		ui.ScrollView{
-			Style:        core.Style{MaxHeight: core.Pt(520)},
-			ContentStyle: core.Style{Padding: core.All(4), Gap: 1},
-			Children:     treeNodes,
-		},
-	)
-	return outliner
+	}
 }
 
 func kilnViewportToolbar(l *Launcher) core.Node {
@@ -260,13 +296,13 @@ func kilnViewportToolbar(l *Launcher) core.Node {
 		if on {
 			bg, fg = colTabActive, colActiveText
 		}
-		shadingTabs = append(shadingTabs, studioBtn("kiln-shade-"+mode, lbl, nil, bg, fg, colClear, 26, 10, 12, 500, func() {
+		shadingTabs = append(shadingTabs, studioBtn("kiln-shade-"+mode, lbl, nil, bg, fg, colClear, 24, 9, 12, 500, func() {
 			l.SetKilnShading(mode)
 		}))
 	}
 
 	camSpecs := [][2]string{
-		{"scene", l.tr("场景相机", "Scene Cam")},
+		{"scene", l.tr("场景相机", "Scene")},
 		{"orbit", l.tr("环绕", "Orbit")},
 	}
 	camTabs := make([]core.Node, 0, len(camSpecs))
@@ -280,7 +316,7 @@ func kilnViewportToolbar(l *Launcher) core.Node {
 		if on {
 			bg, fg = colTabActive, colActiveText
 		}
-		camTabs = append(camTabs, studioBtn("kiln-cam-"+mode, lbl, nil, bg, fg, colClear, 26, 10, 12, 500, func() {
+		camTabs = append(camTabs, studioBtn("kiln-cam-"+mode, lbl, nil, bg, fg, colClear, 24, 9, 12, 500, func() {
 			l.SetKilnCamera(mode)
 		}))
 	}
@@ -288,10 +324,10 @@ func kilnViewportToolbar(l *Launcher) core.Node {
 	skelBg, skelFg, skelRim := colClear, colSecondary, colFieldRim
 	if ks.Skeleton {
 		skelBg = core.RGBA(0x2563EB, 0.16)
-		skelFg = colText
-		skelRim = core.RGBA(0x2563EB, 0.60)
+		skelFg = colActiveText
+		skelRim = core.RGBA(0x2563EB, 0.55)
 	}
-	gridLabel := l.tr("网格 + 包围盒", "Grid + Bounds")
+	gridLabel := l.tr("网格", "Grid")
 	if l.IsSeeded() {
 		gridLabel = l.tr("骨骼 + 网格", "Skeleton + Grid")
 	}
@@ -299,32 +335,32 @@ func kilnViewportToolbar(l *Launcher) core.Node {
 	return core.View{
 		Style: core.Style{
 			Direction:      core.Row,
-			Wrap:           core.Wrap,
 			AlignItems:     core.AlignCenter,
 			JustifyContent: core.JustifySpaceBetween,
-			Padding:        core.Symmetric(6, 8),
+			Height:         core.Pt(40),
+			Padding:        core.Symmetric(0, 10),
 			Gap:            8,
 			Borders:        core.Edges{Bottom: 1},
 			BorderColor:    colCardBorder,
+			FlexShrink:     core.Shrink(0),
 		},
 		Children: []core.Node{
+			core.View{
+				Style:    core.Style{Direction: core.Row, Gap: 2, Padding: core.All(2), Background: colBg, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 6},
+				Children: shadingTabs,
+			},
 			core.View{
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
 					core.View{
 						Style:    core.Style{Direction: core.Row, Gap: 2, Padding: core.All(2), Background: colBg, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 6},
-						Children: shadingTabs,
-					},
-					core.View{
-						Style:    core.Style{Direction: core.Row, Gap: 2, Padding: core.All(2), Background: colBg, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 6},
 						Children: camTabs,
 					},
-					studioBtn("kiln-toggle-skel", gridLabel, nil, skelBg, skelFg, skelRim, 30, 10, 12, 500, func() {
+					studioBtn("kiln-toggle-skel", gridLabel, nil, skelBg, skelFg, skelRim, 28, 10, 12, 500, func() {
 						l.ToggleKilnSkeleton()
 					}),
 				},
 			},
-			core.Text{TestID: "kiln-cmd-text", Content: ks.CommandText, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
 		},
 	}
 }
@@ -398,7 +434,16 @@ func kilnTimelineBar(l *Launcher) core.Node {
 		playIcon = lucide.Pause
 	}
 	return core.View{
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(8, 10), Gap: 10},
+		Style: core.Style{
+			Direction:   core.Row,
+			AlignItems:  core.AlignCenter,
+			Height:      core.Pt(44),
+			Padding:     core.Symmetric(0, 10),
+			Gap:         10,
+			Borders:     core.Edges{Top: 1},
+			BorderColor: colCardBorder,
+			FlexShrink:  core.Shrink(0),
+		},
 		Children: []core.Node{
 			ui.Button{
 				TestID:   "kiln-play-btn",
@@ -438,100 +483,81 @@ func kilnTimelineBar(l *Launcher) core.Node {
 
 func kilnInspectorColumn(l *Launcher) core.Node {
 	ks := l.Kiln()
-	selTitle := ks.SelectedNode.ID
-	if selTitle == "scene" {
-		selTitle = l.tr("场景", "Scene")
+	selTitle := ks.SelectedNode.Label
+	if selTitle == "" || ks.SelectedNode.ID == "scene" {
+		selTitle = l.tr("场景属性", "Scene")
 	}
 	propRows := make([]core.Node, 0, len(ks.SelectedNode.Props))
 	for _, kv := range ks.SelectedNode.Props {
 		propRows = append(propRows, core.View{
-			Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, Gap: 10},
+			Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignBaseline, Gap: 10},
 			Children: []core.Node{
-				core.Text{Content: kv[0], Style: core.Style{FontSize: 12, Color: colMuted}},
-				core.Text{Content: kv[1], Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
+				core.Text{Content: kv[0], Style: core.Style{FontSize: 12, Color: colMuted, FlexShrink: core.Shrink(0)}},
+				core.Text{Content: kv[1], MaxLines: 1, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
 			},
 		})
 	}
-	selCard := core.View{
-		Style: core.Style{Padding: core.Symmetric(12, 14), Gap: 8, Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 8},
-		Children: []core.Node{
-			core.View{
-				Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignBaseline},
-				Children: []core.Node{
-					core.Text{TestID: "kiln-inspector-title", Content: selTitle, Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText}},
-					core.Text{Content: ks.SelectedNode.Kind, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
-				},
-			},
-			core.View{Style: core.Style{Gap: 5}, Children: propRows},
-		},
-	}
 
-	var checkSummary string
-	var checkBody core.Node
+	var checkSection core.Node
 	if !l.IsSeeded() {
 		if len(ks.CheckIssues) == 0 {
-			checkSummary = l.tr("通过", "Passed")
-			checkBody = core.Text{
-				TestID:  "kiln-check-passed",
-				Content: l.tr("场景结构检查通过（0 个问题）。", "Scene structure check passed (0 issues)."),
-				Style:   core.Style{FontSize: 12, Color: colLive},
+			checkSection = core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 7},
+				Children: []core.Node{
+					statusDot(colLive, 7),
+					core.Text{
+						TestID:  "kiln-check-passed",
+						Content: l.tr("结构检查通过 · 0 个问题", "Structure check passed · 0 issues"),
+						Style:   core.Style{FontSize: 12, FontWeight: 500, Color: colLive},
+					},
+				},
 			}
 		} else {
-			checkSummary = fmt.Sprintf(l.tr("%d 条提示", "%d issues"), len(ks.CheckIssues))
-			issueKids := make([]core.Node, 0, len(ks.CheckIssues))
+			issueKids := make([]core.Node, 0, len(ks.CheckIssues)+1)
+			issueKids = append(issueKids, core.Text{
+				Content: fmt.Sprintf(l.tr("结构检查 · %d 条提示", "Check · %d issues"), len(ks.CheckIssues)),
+				Style:   core.Style{FontSize: 12, FontWeight: 600, Color: colWarn},
+			})
 			for _, iss := range ks.CheckIssues {
 				issueKids = append(issueKids, core.Text{
 					Content: "• " + iss,
 					Style:   core.Style{FontFamily: monoFont, FontSize: 11, LineHeight: 17, Color: colWarn},
 				})
 			}
-			checkBody = core.View{Style: core.Style{Gap: 6}, Children: issueKids}
+			checkSection = core.View{Style: core.Style{Gap: 5}, Children: issueKids}
+		}
+	} else if !ks.CheckFixed {
+		checkSection = core.View{
+			Style: core.Style{Gap: 8},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+					Children: []core.Node{
+						badgePill("info", core.RGBA(0x2563EB, 0.18), colAccentText, true),
+						core.Text{Content: "coarse-shadow", Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
+					},
+				},
+				core.Text{
+					Content: l.tr("阴影贴图一个像素约 1.27 cm，比后轮辐条 spoke_rear_a（1.2 cm）的四分之一还大，影子会发块或丢失。", "Shadow map texel is ~1.27 cm, larger than a quarter of spoke_rear_a (1.2 cm), causing blocky shadows."),
+					Style:   core.Style{FontSize: 12, LineHeight: 18, Color: colBody},
+				},
+				secondaryBtn("kiln-fix-shadow", l.tr("用 -shadow-res 4096 重新渲染", "Re-render with -shadow-res 4096"), nil, 28, func() {
+					l.FixKilnShadowIssue()
+				}),
+			},
 		}
 	} else {
-		checkSummary = l.tr("1 条提示", "1 info")
-		if ks.CheckFixed {
-			checkSummary = l.tr("通过", "Passed")
-		}
-		if !ks.CheckFixed {
-			checkBody = core.View{
-				Style: core.Style{Gap: 8},
-				Children: []core.Node{
-					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
-						Children: []core.Node{
-							badgePill("info", core.RGBA(0x2563EB, 0.18), colAccentText, true),
-							core.Text{Content: "coarse-shadow", Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
-						},
-					},
-					core.Text{
-						Content: l.tr("阴影贴图一个像素约 1.27 cm，比后轮辐条 spoke_rear_a（1.2 cm）的四分之一还大，影子会发块或丢失。", "Shadow map texel is ~1.27 cm, larger than a quarter of spoke_rear_a (1.2 cm), causing blocky shadows."),
-						Style:   core.Style{FontSize: 12, LineHeight: 18, Color: colBody},
-					},
-					secondaryBtn("kiln-fix-shadow", l.tr("用 -shadow-res 4096 重新渲染", "Re-render with -shadow-res 4096"), nil, 28, func() {
-						l.FixKilnShadowIssue()
-					}),
-				},
-			}
-		} else {
-			checkBody = core.Text{
-				TestID:  "kiln-check-passed",
-				Content: l.tr("已改用 4096 阴影贴图，重新检查没有问题。", "Re-rendered with 4096 shadow map; kiln check passed."),
-				Style:   core.Style{FontSize: 12, Color: colLive},
-			}
-		}
-	}
-	checkCard := core.View{
-		Style: core.Style{Padding: core.Symmetric(12, 14), Gap: 8, Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 8},
-		Children: []core.Node{
-			core.View{
-				Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignBaseline},
-				Children: []core.Node{
-					core.Text{Content: fmt.Sprintf("%s · %s", l.tr("检查", "Check"), checkSummary), Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText}},
-					core.Text{Content: "kiln check", Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+		checkSection = core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 7},
+			Children: []core.Node{
+				statusDot(colLive, 7),
+				core.Text{
+					TestID:  "kiln-check-passed",
+					Content: l.tr("已改用 4096 阴影贴图，检查通过", "Re-rendered with 4096 shadow map; passed"),
+					Style:   core.Style{FontSize: 12, FontWeight: 500, Color: colLive},
 				},
 			},
-			checkBody,
-		},
+		}
 	}
 
 	// Materials swatch grid + selected material properties
@@ -545,74 +571,131 @@ func kilnInspectorColumn(l *Launcher) core.Node {
 		swatches = append(swatches, core.View{
 			TestID: "kiln-mat-" + mat.ID,
 			Style: core.Style{
-				Width:        core.Pt(36),
-				Height:       core.Pt(36),
-				CornerRadius: 4,
+				Width:        core.Pt(34),
+				Height:       core.Pt(34),
+				CornerRadius: 6,
 				BorderWidth:  2,
 				BorderColor:  rim,
 				Overflow:     core.Hidden,
 				Cursor:       core.CursorPointer,
 				Transform:    core.Transform{Scale: 1},
 				Transition:   trFast,
-				Hover:        &core.Style{BorderColor: colHoverCardRim, Transform: core.Transform{Scale: 1.10}},
+				Hover:        &core.Style{BorderColor: colHoverCardRim, Transform: core.Transform{Scale: 1.08}},
 				Active:       &core.Style{Transform: core.Transform{Scale: 0.94}},
 			},
 			OnPress: func(core.PressEvent) { l.SelectKilnMaterial(mat.ID) },
 			Children: []core.Node{
-				materialSphereCanvas(mat.ColorHex, mat.Metallic, 32),
+				materialSphereCanvas(mat.ColorHex, mat.Metallic, 30),
 			},
 		})
 	}
-	matCard := core.View{
-		Style: core.Style{Padding: core.Symmetric(12, 14), Gap: 10, Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 8},
+
+	return core.View{
+		Style: core.Style{
+			Width:        core.Pct(100),
+			Height:       core.Pt(508),
+			Background:   colSurface,
+			BorderWidth:  1,
+			BorderColor:  colCardBorder,
+			CornerRadius: 8,
+			Overflow:     core.Hidden,
+		},
 		Children: []core.Node{
+			// Flush 40pt Inspector Header matching Outliner & Viewport Toolbar
 			core.View{
-				Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignBaseline},
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Height:         core.Pt(40),
+					Padding:        core.Symmetric(0, 14),
+					Gap:            8,
+					Borders:        core.Edges{Bottom: 1},
+					BorderColor:    colCardBorder,
+					FlexShrink:     core.Shrink(0),
+				},
 				Children: []core.Node{
-					core.Text{Content: fmt.Sprintf("%s · %d", l.tr("材质", "Materials"), len(ks.Materials)), Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText}},
-					core.Text{Content: "kiln material", Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+					core.Text{TestID: "kiln-inspector-title", Content: selTitle, MaxLines: 1, Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
+					core.Text{Content: ks.SelectedNode.Kind, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted, FlexShrink: core.Shrink(0)}},
 				},
 			},
-			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 4}, Children: swatches},
-			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+			ui.ScrollView{
+				Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0)},
 				Children: []core.Node{
-					materialSphereCanvas(ks.SelectedMat.ColorHex, ks.SelectedMat.Metallic, 56),
+					// Section 1: Selected Node Properties
 					core.View{
-						Style: core.Style{FlexGrow: 1, Gap: 4},
+						Style: core.Style{
+							Padding:     core.Symmetric(12, 14),
+							Gap:         6,
+							Borders:     core.Edges{Bottom: 1},
+							BorderColor: colCardBorder,
+						},
+						Children: propRows,
+					},
+					// Section 2: Compact Structure Check Strip
+					core.View{
+						Style: core.Style{
+							Padding:     core.Symmetric(10, 14),
+							Borders:     core.Edges{Bottom: 1},
+							BorderColor: colCardBorder,
+						},
+						Children: []core.Node{checkSection},
+					},
+					// Section 3: PBR Materials Inspector
+					core.View{
+						Style: core.Style{Padding: core.Symmetric(12, 14), Gap: 10},
 						Children: []core.Node{
 							core.View{
-								Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween},
+								Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignBaseline},
 								Children: []core.Node{
-									core.Text{Content: l.tr("名称", "Name"), Style: core.Style{FontSize: 12, Color: colMuted}},
-									core.Text{TestID: "kiln-mat-name", Content: ks.SelectedMat.Name, Style: core.Style{FontSize: 12, Color: colText}},
+									core.Text{Content: l.tr("材质", "Materials"), Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText}},
+									core.Text{Content: fmt.Sprintf("%d", len(ks.Materials)), Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
 								},
 							},
+							core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 5}, Children: swatches},
 							core.View{
-								Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter},
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Padding: core.Edges{Top: 2}},
 								Children: []core.Node{
-									core.Text{Content: "baseColor", Style: core.Style{FontSize: 12, Color: colMuted}},
+									materialSphereCanvas(ks.SelectedMat.ColorHex, ks.SelectedMat.Metallic, 52),
 									core.View{
-										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+										Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 5},
 										Children: []core.Node{
-											core.View{Style: core.Style{Width: core.Pt(10), Height: core.Pt(10), CornerRadius: 2, Background: core.RGB(ks.SelectedMat.ColorHex)}},
-											core.Text{Content: ks.SelectedMat.BaseColor, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
+											core.View{
+												Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, Gap: 8},
+												Children: []core.Node{
+													core.Text{Content: l.tr("名称", "Name"), Style: core.Style{FontSize: 12, Color: colMuted, FlexShrink: core.Shrink(0)}},
+													core.Text{TestID: "kiln-mat-name", Content: ks.SelectedMat.Name, MaxLines: 1, Style: core.Style{FontSize: 12, Color: colText, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
+												},
+											},
+											core.View{
+												Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter, Gap: 8},
+												Children: []core.Node{
+													core.Text{Content: l.tr("基础色", "Color"), Style: core.Style{FontSize: 12, Color: colMuted}},
+													core.View{
+														Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+														Children: []core.Node{
+															core.View{Style: core.Style{Width: core.Pt(10), Height: core.Pt(10), CornerRadius: 2, Background: core.RGB(ks.SelectedMat.ColorHex)}},
+															core.Text{Content: ks.SelectedMat.BaseColor, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
+														},
+													},
+												},
+											},
+											core.View{
+												Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, Gap: 8},
+												Children: []core.Node{
+													core.Text{Content: l.tr("粗糙度", "Roughness"), Style: core.Style{FontSize: 12, Color: colMuted}},
+													core.Text{Content: ks.SelectedMat.Roughness, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
+												},
+											},
+											core.View{
+												Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, Gap: 8},
+												Children: []core.Node{
+													core.Text{Content: l.tr("金属度", "Metallic"), Style: core.Style{FontSize: 12, Color: colMuted}},
+													core.Text{Content: ks.SelectedMat.Metallic, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
+												},
+											},
 										},
 									},
-								},
-							},
-							core.View{
-								Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween},
-								Children: []core.Node{
-									core.Text{Content: "roughness", Style: core.Style{FontSize: 12, Color: colMuted}},
-									core.Text{Content: ks.SelectedMat.Roughness, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
-								},
-							},
-							core.View{
-								Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween},
-								Children: []core.Node{
-									core.Text{Content: "metallic", Style: core.Style{FontSize: 12, Color: colMuted}},
-									core.Text{Content: ks.SelectedMat.Metallic, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
 								},
 							},
 						},
@@ -620,11 +703,6 @@ func kilnInspectorColumn(l *Launcher) core.Node {
 				},
 			},
 		},
-	}
-
-	return core.View{
-		Style:    core.Style{Gap: 12},
-		Children: []core.Node{selCard, checkCard, matCard},
 	}
 }
 
@@ -637,13 +715,22 @@ func kilnOutputsSection(l *Launcher) core.Node {
 		out := o
 		builtinFallback := out.ID == "bake" || out.ID == "export"
 		needsKiln := !hasKilnCLI && !builtinFallback
-		cmdLabel := out.Command
-		if !hasKilnCLI {
-			switch out.ID {
+		outputDesc := func(id string) string {
+			switch id {
+			case "frames":
+				return l.tr("24 帧 · 640×360 动画 GIF", "24 frames · 640×360 animated GIF")
+			case "views":
+				return l.tr("6 角度正交 / 透视总览图", "6-angle turnaround sheet")
+			case "turntable":
+				return l.tr("360° 12 帧环绕 GIF", "360° 12-frame orbit GIF")
+			case "sprite":
+				return l.tr("8 方向 · 128×128 透明图集", "8 directions · 128×128 sprite atlas")
 			case "bake":
-				cmdLabel = "game bake lightmaps"
+				return l.tr("静态全局光照贴图", "Static global illumination lightmaps")
 			case "export":
-				cmdLabel = "game export glb -o " + out.DoneNote
+				return l.tr("导出标准 .glb 3D 模型", "Export standard .glb 3D model")
+			default:
+				return out.Command
 			}
 		}
 		var statusBadge core.Node
@@ -651,8 +738,9 @@ func kilnOutputsSection(l *Launcher) core.Node {
 		btnBg := colAccent
 		btnFg := colWhite
 		btnRim := colBtnRim
-		subtitle := cmdLabel
-		subtitleCol := colMuted
+		subtitle := outputDesc(out.ID)
+		subtitleFont := ""
+		subtitleCol := colSecondary
 		if needsKiln {
 			statusBadge = badgePill(l.tr("需安装 kiln", "Needs kiln"), core.RGBA(0xFFC14D, 0.14), colWarn, false)
 			btnTxt = l.tr("安装 kiln", "Install")
@@ -673,6 +761,7 @@ func kilnOutputsSection(l *Launcher) core.Node {
 		} else if out.Done {
 			statusBadge = badgePill(l.tr("已完成", "Done"), core.RGBA(0x3DDC84, 0.16), colLive, true)
 			subtitle = out.DoneNote
+			subtitleFont = monoFont
 			subtitleCol = colLive
 			btnTxt = l.tr("重跑", "Re-run")
 			btnBg = colBtn
@@ -717,7 +806,7 @@ func kilnOutputsSection(l *Launcher) core.Node {
 								Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 								Children: titleRowKids,
 							},
-							core.Text{Content: subtitle, MaxLines: 1, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: subtitleCol, TextOverflow: core.EllipsizeTail}},
+							core.Text{Content: subtitle, MaxLines: 1, Style: core.Style{FontFamily: subtitleFont, FontSize: 12, Color: subtitleCol, TextOverflow: core.EllipsizeTail}},
 						},
 					},
 					core.View{
@@ -807,7 +896,7 @@ func kilnOutputsSection(l *Launcher) core.Node {
 	}
 }
 
-func kilnTopChrome(l *Launcher) core.Node {
+func kilnTopChrome(l *Launcher, showPathLoader bool, togglePathLoader func()) core.Node {
 	ks := l.Kiln()
 	// Optional kiln init dropdown menu
 	initSpecs := [][3]string{
@@ -844,28 +933,10 @@ func kilnTopChrome(l *Launcher) core.Node {
 		})
 	}
 
-	// Real-mode scene picker bar + curated example gallery when no scene is loaded.
+	// Real-mode compact scene switcher strip (active workspace) or local file bar (gallery).
 	kilnExamples := l.KilnExamples()
 	var realSceneBar core.Node
 	if !l.IsSeeded() {
-		exampleChips := make([]core.Node, 0, len(kilnExamples)+1)
-		for _, ex := range kilnExamples {
-			example := ex
-			active := ks.ExampleID == example.ID
-			bg, fg, rim := colField, colBody, colFieldRim
-			if active {
-				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colActiveText, colAccent
-			}
-			exampleChips = append(exampleChips, studioBtn("kiln-example-chip-"+example.ID, l.tr(example.NameZH, example.NameEN), nil, bg, fg, rim, 28, 10, 12, 500, func() {
-				l.OpenKilnExampleAsync(example.ID)
-			}))
-		}
-		if ks.HasScene || ks.Loading {
-			exampleChips = append(exampleChips, outlineBtn("kiln-back-gallery-btn", l.tr("示例画廊", "Example Gallery"), colSecondary, colFieldRim, 28, func() {
-				l.CloseKilnScene()
-			}))
-		}
-
 		localScenes := l.KilnLocalScenes()
 		quickChips := make([]core.Node, 0, len(localScenes))
 		for i, sp := range localScenes {
@@ -875,53 +946,114 @@ func kilnTopChrome(l *Launcher) core.Node {
 			if active {
 				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colActiveText, colAccent
 			}
-			quickChips = append(quickChips, studioBtn(fmt.Sprintf("kiln-quick-scene-%d", i), filepath.Base(scenePath), nil, bg, fg, rim, 28, 10, 12, 500, func() {
+			quickChips = append(quickChips, studioBtn(fmt.Sprintf("kiln-quick-scene-%d", i), filepath.Base(scenePath), nil, bg, fg, rim, 26, 10, 12, 500, func() {
 				l.OpenKilnSceneAsync(scenePath)
 			}))
 		}
-		barKids := []core.Node{
-			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-				Children: []core.Node{
-					core.View{
-						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
-						Children: []core.Node{
-							textInputField("kiln-scene-input", func() string { return l.KilnSceneInput() }, l.tr("输入本地 .scene.yaml 路径，例如 examples/lantern3d/assets/shrine.scene.yaml", "Enter a local .scene.yaml path…"), true, func(v string) {
-								l.SetKilnSceneInput(v)
-							}),
-						},
+
+		pathLoaderRow := core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
+					Children: []core.Node{
+						textInputField("kiln-scene-input", func() string { return l.KilnSceneInput() }, l.tr("输入本地 .scene.yaml 路径，例如 examples/lantern3d/assets/shrine.scene.yaml", "Enter a local .scene.yaml path…"), true, func(v string) {
+							l.SetKilnSceneInput(v)
+						}),
 					},
-					primaryBtn("kiln-load-scene-btn", l.tr("打开场景", "Open Scene"), nil, 36, func() {
-						l.OpenKilnSceneAsync(l.KilnSceneInput())
-					}),
 				},
-			},
-			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8},
-				Children: append([]core.Node{
-					core.Text{Content: l.tr("示例场景：", "Examples:"), Style: core.Style{FontSize: 12, Color: colMuted}},
-				}, exampleChips...),
+				primaryBtn("kiln-load-scene-btn", l.tr("打开场景", "Open Scene"), nil, 34, func() {
+					l.OpenKilnSceneAsync(l.KilnSceneInput())
+				}),
 			},
 		}
-		if len(quickChips) > 0 {
-			barKids = append(barKids, core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8},
-				Children: append([]core.Node{
-					core.Text{Content: l.tr("检测到的本地场景：", "Detected scenes:"), Style: core.Style{FontSize: 12, Color: colMuted}},
-				}, quickChips...),
-			})
-		}
-		realSceneBar = core.View{
-			TestID: "kiln-scene-loader",
-			Style: core.Style{
-				Padding:      core.Symmetric(12, 14),
-				Gap:          10,
-				Background:   colSurface,
-				BorderWidth:  1,
-				BorderColor:  colCardBorder,
-				CornerRadius: 8,
-			},
-			Children: barKids,
+
+		if ks.HasScene || ks.Loading {
+			exampleChips := make([]core.Node, 0, len(kilnExamples))
+			for _, ex := range kilnExamples {
+				example := ex
+				active := ks.ExampleID == example.ID
+				bg, fg, rim := colClear, colSecondary, colClear
+				if active {
+					bg, fg, rim = colTabActive, colActiveText, core.RGBA(0x2563EB, 0.35)
+				}
+				exampleChips = append(exampleChips, studioBtn("kiln-example-chip-"+example.ID, l.tr(example.NameZH, example.NameEN), nil, bg, fg, rim, 28, 10, 12, 500, func() {
+					l.OpenKilnExampleAsync(example.ID)
+				}))
+			}
+			barKids := []core.Node{
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 10},
+					Children: []core.Node{
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 6, FlexGrow: 1, MinWidth: core.Pt(0)},
+							Children: append([]core.Node{
+								studioBtn("kiln-back-gallery-btn", l.tr("示例画廊", "Gallery"), lucide.ArrowLeft, colField, colBody, colFieldRim, 28, 10, 12, 500, func() {
+									l.CloseKilnScene()
+								}),
+								core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(16), Background: colBorder, Margin: core.Symmetric(0, 4)}},
+							}, exampleChips...),
+						},
+						func() core.Node {
+							bg, fg, rim := colField, colSecondary, colFieldRim
+							if showPathLoader {
+								bg, fg, rim = colTabActive, colActiveText, colAccent
+							}
+							return studioBtn("kiln-toggle-local-btn", l.tr("打开本地文件", "Open Local"), lucide.FolderOpen, bg, fg, rim, 28, 10, 12, 500, func() {
+								if togglePathLoader != nil {
+									togglePathLoader()
+								}
+							})
+						}(),
+					},
+				},
+			}
+			if showPathLoader {
+				barKids = append(barKids, pathLoaderRow)
+				if len(quickChips) > 0 {
+					barKids = append(barKids, core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8},
+						Children: append([]core.Node{
+							core.Text{Content: l.tr("本地场景：", "Local:"), Style: core.Style{FontSize: 12, Color: colMuted}},
+						}, quickChips...),
+					})
+				}
+			}
+			realSceneBar = core.View{
+				TestID: "kiln-scene-loader",
+				Style: core.Style{
+					Padding:      core.Symmetric(8, 12),
+					Gap:          10,
+					Background:   colSurface,
+					BorderWidth:  1,
+					BorderColor:  colCardBorder,
+					CornerRadius: 8,
+				},
+				Children: barKids,
+			}
+		} else {
+			// Gallery view: only show compact local-scene loader (no duplicate example chip bar above gallery cards).
+			barKids := []core.Node{pathLoaderRow}
+			if len(quickChips) > 0 {
+				barKids = append(barKids, core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8},
+					Children: append([]core.Node{
+						core.Text{Content: l.tr("检测到的本地场景：", "Detected scenes:"), Style: core.Style{FontSize: 12, Color: colMuted}},
+					}, quickChips...),
+				})
+			}
+			realSceneBar = core.View{
+				TestID: "kiln-scene-loader",
+				Style: core.Style{
+					Padding:      core.Symmetric(10, 12),
+					Gap:          8,
+					Background:   colSurface,
+					BorderWidth:  1,
+					BorderColor:  colCardBorder,
+					CornerRadius: 8,
+				},
+				Children: barKids,
+			}
 		}
 	}
 
@@ -973,8 +1105,8 @@ func kilnTopChrome(l *Launcher) core.Node {
 	if !l.IsSeeded() && ks.KilnCLIPath != "" {
 		headerTitleKids = append(headerTitleKids, badgePill(l.tr("kiln 已就绪", "kiln ready"), core.RGBA(0x3DDC84, 0.14), colLive, true))
 	}
-	if ks.ScenePath != "" {
-		headerTitleKids = append(headerTitleKids, core.Text{Content: ks.ScenePath, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}})
+	if ks.ScenePath != "" && ks.ExampleID == "" {
+		headerTitleKids = append(headerTitleKids, core.Text{Content: filepath.Base(ks.ScenePath), Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}})
 	}
 
 	chromeKids := []core.Node{

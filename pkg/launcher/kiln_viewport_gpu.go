@@ -949,7 +949,7 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 		TestID: "kiln-viewport-overlay",
 		Style: core.Style{
 			Width:  core.Pct(100),
-			Height: core.Pt(420),
+			Height: core.Pt(424),
 		},
 		Draw: func(d *core.Drawing, s core.Size) {
 			_ = rev.Get()
@@ -1059,7 +1059,7 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 		TestID: "kiln-viewport-interact",
 		Style: core.Style{
 			Width:  core.Pct(100),
-			Height: core.Pt(420),
+			Height: core.Pt(424),
 			Cursor: core.CursorGrab,
 		},
 		OnMouseDown: func(ev core.MouseButtonEvent) {
@@ -1103,7 +1103,8 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 				ks := l.Kiln()
 				s3d := l.KilnScene3D()
 				hudKids := []core.Node{}
-				if ks.OverlayText != "" {
+				showOverlayBadge := ks.OverlayText != "" && (l.IsSeeded() || ks.Camera == "orbit" || ks.IsolateKey != "" || ks.Shading == "wire" || ks.Skeleton)
+				if showOverlayBadge {
 					hudKids = append(hudKids, core.View{
 						Style: core.Style{
 							Position:     core.Absolute,
@@ -1211,7 +1212,7 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 		DepthFormat: kilnViewportDepthFormat,
 		Style: core.Style{
 			Width:  core.Pct(100),
-			Height: core.Pt(420),
+			Height: core.Pt(424),
 		},
 		Children: []core.Node{interactiveOverlay},
 		OnReady: func(dev *gpu.Device) {
