@@ -95,24 +95,6 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 		Version   string `json:"version"`
 		Generator string `json:"generator"`
 	}
-	type gltfPerspective struct {
-		AspectRatio float32 `json:"aspectRatio,omitempty"`
-		YFOV        float32 `json:"yfov"`
-		ZFar        float32 `json:"zfar,omitempty"`
-		ZNear       float32 `json:"znear"`
-	}
-	type gltfOrthographic struct {
-		XMag  float32 `json:"xmag"`
-		YMag  float32 `json:"ymag"`
-		ZFar  float32 `json:"zfar"`
-		ZNear float32 `json:"znear"`
-	}
-	type gltfCamera struct {
-		Name         string            `json:"name,omitempty"`
-		Type         string            `json:"type"`
-		Perspective  *gltfPerspective  `json:"perspective,omitempty"`
-		Orthographic *gltfOrthographic `json:"orthographic,omitempty"`
-	}
 	type gltfPBR struct {
 		BaseColorFactor [4]float32 `json:"baseColorFactor"`
 		MetallicFactor  float32    `json:"metallicFactor"`
@@ -179,7 +161,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 		Scene          int              `json:"scene"`
 		Scenes         []gltfScene      `json:"scenes"`
 		Nodes          []gltfNode       `json:"nodes,omitempty"`
-		Cameras        []gltfCamera     `json:"cameras,omitempty"`
+		Cameras        []glbCamera      `json:"cameras,omitempty"`
 		Meshes         []gltfMesh       `json:"meshes,omitempty"`
 		Materials      []gltfMaterial   `json:"materials,omitempty"`
 		Animations     []gltfAnimation  `json:"animations,omitempty"`
@@ -195,7 +177,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 
 	var bb glb.BufferBuilder
 	var nodes []gltfNode
-	var cameras []gltfCamera
+	var cameras []glbCamera
 	var meshes []gltfMesh
 	var materials []gltfMaterial
 	var animations []gltfAnimation
@@ -411,138 +393,21 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 	}
 
 	addSceneCamera := func(cam *Camera, fallbackName string) (int, error) {
-		name := cam.Object
-		if name == "" {
-			name = fallbackName
-		}
-		near := cam.Doc.EffectiveNear()
-		far := cam.Doc.EffectiveFar()
-		if err := encodeFiniteFloat32("camera near", near); err != nil {
+		gc, err := sceneGLBCamera(cam, fallbackName)
+		if err != nil {
 			return 0, err
 		}
-		if err := encodeFiniteFloat32("camera far", far); err != nil {
-			return 0, err
-		}
-		gc := gltfCamera{Name: name}
-		if cam.Doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
-			orthoH := cam.Doc.EffectiveOrthoHeight()
-			if err := encodeFiniteFloat32("camera orthoHeight", orthoH); err != nil {
-				return 0, err
-			}
-			halfH := orthoH * 0.5
-			if halfH <= 0 {
-				halfH = 1
-			}
-			if near < 0 {
-				near = 0
-			}
-			if far <= near {
-				far = near + 1000
-			}
-			gc.Type = "orthographic"
-			gc.Orthographic = &gltfOrthographic{
-				XMag:  canonFloat32(halfH),
-				YMag:  canonFloat32(halfH),
-				ZNear: canonFloat32(near),
-				ZFar:  canonFloat32(far),
-			}
-		} else {
-			fov := math3d.DegToRad(cam.Doc.EffectiveFOV())
-			if err := encodeFiniteFloat32("camera fov", fov); err != nil {
-				return 0, err
-			}
-			if fov <= 0 {
-				fov = math3d.DegToRad(60)
-			}
-			if near <= 0 {
-				near = 0.1
-			}
-			if far <= near {
-				far = near + 1000
-			}
-			gc.Type = "perspective"
-			gc.Perspective = &gltfPerspective{
-				YFOV:  canonFloat32(fov),
-				ZNear: canonFloat32(near),
-				ZFar:  canonFloat32(far),
-			}
-		}
-		idx := len(cameras)
 		cameras = append(cameras, gc)
-		return idx, nil
+		return len(cameras) - 1, nil
 	}
 
 	addProjectionCamera := func(name string, proj scene3d.Projection) (int, error) {
-		gc := gltfCamera{Name: name}
-		aspect := proj.Aspect
-		if err := encodeFiniteFloat32("camera aspect", aspect); err != nil {
+		gc, err := projectionGLBCamera(name, proj)
+		if err != nil {
 			return 0, err
 		}
-		near := proj.Near
-		far := proj.Far
-		if err := encodeFiniteFloat32("camera near", near); err != nil {
-			return 0, err
-		}
-		if err := encodeFiniteFloat32("camera far", far); err != nil {
-			return 0, err
-		}
-		if proj.Kind == scene3d.ProjectionOrthographic {
-			orthoH := proj.OrthoHeight
-			if err := encodeFiniteFloat32("camera orthoHeight", orthoH); err != nil {
-				return 0, err
-			}
-			if orthoH <= 0 {
-				orthoH = 2
-			}
-			if aspect <= 0 {
-				aspect = 1
-			}
-			if near == 0 && far == 0 {
-				near, far = 0.1, 1000
-			} else {
-				if near < 0 {
-					near = 0
-				}
-				if far <= near {
-					far = near + 1000
-				}
-			}
-			halfH := orthoH * 0.5
-			gc.Type = "orthographic"
-			gc.Orthographic = &gltfOrthographic{
-				XMag:  canonFloat32(halfH * aspect),
-				YMag:  canonFloat32(halfH),
-				ZNear: canonFloat32(near),
-				ZFar:  canonFloat32(far),
-			}
-		} else {
-			fovY := proj.FOVY
-			if err := encodeFiniteFloat32("camera fovY", fovY); err != nil {
-				return 0, err
-			}
-			if fovY <= 0 {
-				fovY = math3d.DegToRad(60)
-			}
-			if near <= 0 {
-				near = 0.1
-			}
-			if far <= near {
-				far = near + 1000
-			}
-			gc.Type = "perspective"
-			p := &gltfPerspective{
-				YFOV:  canonFloat32(fovY),
-				ZNear: canonFloat32(near),
-				ZFar:  canonFloat32(far),
-			}
-			if aspect > 0 {
-				p.AspectRatio = canonFloat32(aspect)
-			}
-			gc.Perspective = p
-		}
-		idx := len(cameras)
 		cameras = append(cameras, gc)
-		return idx, nil
+		return len(cameras) - 1, nil
 	}
 
 	nodeIndex := make(map[*scene3d.Node]int)
@@ -703,16 +568,8 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 		if len(anim.Times) == 0 {
 			return nil, fmt.Errorf("scenemodel: animation %d (%q) has channels but no sample times", ai, anim.Name)
 		}
-		for k, ts := range anim.Times {
-			if err := encodeFiniteFloat32("animation time", ts); err != nil {
-				return nil, fmt.Errorf("scenemodel: animation %d (%q) time %d: %w", ai, anim.Name, k, err)
-			}
-			if ts < 0 {
-				return nil, fmt.Errorf("scenemodel: animation %d (%q) time %d (%g) must be non-negative", ai, anim.Name, k, ts)
-			}
-			if k > 0 && ts <= anim.Times[k-1] {
-				return nil, fmt.Errorf("scenemodel: animation %d (%q) times must be strictly increasing at index %d (%g <= %g)", ai, anim.Name, k, ts, anim.Times[k-1])
-			}
+		if err := validateGLBAnimationTimes(ai, anim); err != nil {
+			return nil, err
 		}
 
 		inAcc := bb.AddScalars(anim.Times, 0, true)
@@ -751,45 +608,15 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 			}
 			seenTargets[ck] = true
 
+			vec3s, quats, err := glbChannelSamples(ai, anim, ci, ch)
+			if err != nil {
+				return nil, err
+			}
 			var outAcc int
-			switch ch.Path {
-			case GLBPathTranslation:
-				if len(ch.Translations) != len(anim.Times) {
-					return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d translation count %d != %d times", ai, anim.Name, ci, len(ch.Translations), len(anim.Times))
-				}
-				for k, v := range ch.Translations {
-					if err := encodeFiniteVec3("translation", v); err != nil {
-						return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: %w", ai, anim.Name, ci, k, err)
-					}
-				}
-				outAcc = bb.AddVec3(ch.Translations, 0, false)
-			case GLBPathRotation:
-				if len(ch.Rotations) != len(anim.Times) {
-					return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d rotation count %d != %d times", ai, anim.Name, ci, len(ch.Rotations), len(anim.Times))
-				}
-				normed := make([]math3d.Quat, len(ch.Rotations))
-				for k, q := range ch.Rotations {
-					if err := encodeFiniteQuat("rotation", q); err != nil {
-						return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: %w", ai, anim.Name, ci, k, err)
-					}
-					if q.LenSq() < 1e-12 {
-						return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: zero-length rotation quaternion", ai, anim.Name, ci, k)
-					}
-					normed[k] = unitQuatPreserveSign(q)
-				}
-				outAcc = bb.AddQuats(normed, 0)
-			case GLBPathScale:
-				if len(ch.Scales) != len(anim.Times) {
-					return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d scale count %d != %d times", ai, anim.Name, ci, len(ch.Scales), len(anim.Times))
-				}
-				for k, v := range ch.Scales {
-					if err := encodeFiniteVec3("scale", v); err != nil {
-						return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: %w", ai, anim.Name, ci, k, err)
-					}
-				}
-				outAcc = bb.AddVec3(ch.Scales, 0, false)
-			default:
-				return nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d has unsupported path %q", ai, anim.Name, ci, ch.Path)
+			if ch.Path == GLBPathRotation {
+				outAcc = bb.AddQuats(quats, 0)
+			} else {
+				outAcc = bb.AddVec3(vec3s, 0, false)
 			}
 
 			samplerIdx := len(gSamplers)
@@ -1008,4 +835,215 @@ func encodeFiniteTransform(name string, tr math3d.Transform) error {
 		return fmt.Errorf("scenemodel: node %q: %w", name, err)
 	}
 	return nil
+}
+
+// glbCamera and its projections are the glTF camera objects EncodeGLB and ExportGLB write.
+type glbPerspective struct {
+	AspectRatio float32 `json:"aspectRatio,omitempty"`
+	YFOV        float32 `json:"yfov"`
+	ZFar        float32 `json:"zfar,omitempty"`
+	ZNear       float32 `json:"znear"`
+}
+type glbOrthographic struct {
+	XMag  float32 `json:"xmag"`
+	YMag  float32 `json:"ymag"`
+	ZFar  float32 `json:"zfar"`
+	ZNear float32 `json:"znear"`
+}
+type glbCamera struct {
+	Name         string           `json:"name,omitempty"`
+	Type         string           `json:"type"`
+	Perspective  *glbPerspective  `json:"perspective,omitempty"`
+	Orthographic *glbOrthographic `json:"orthographic,omitempty"`
+}
+
+// sceneGLBCamera returns the glTF camera of a scene camera, named after its object or fallbackName.
+func sceneGLBCamera(cam *Camera, fallbackName string) (glbCamera, error) {
+	name := cam.Object
+	if name == "" {
+		name = fallbackName
+	}
+	near := cam.Doc.EffectiveNear()
+	far := cam.Doc.EffectiveFar()
+	if err := encodeFiniteFloat32("camera near", near); err != nil {
+		return glbCamera{}, err
+	}
+	if err := encodeFiniteFloat32("camera far", far); err != nil {
+		return glbCamera{}, err
+	}
+	gc := glbCamera{Name: name}
+	if cam.Doc.EffectiveProjection() == sceneformat.ProjectionOrthographic {
+		orthoH := cam.Doc.EffectiveOrthoHeight()
+		if err := encodeFiniteFloat32("camera orthoHeight", orthoH); err != nil {
+			return glbCamera{}, err
+		}
+		halfH := orthoH * 0.5
+		if halfH <= 0 {
+			halfH = 1
+		}
+		if near < 0 {
+			near = 0
+		}
+		if far <= near {
+			far = near + 1000
+		}
+		gc.Type = "orthographic"
+		gc.Orthographic = &glbOrthographic{
+			XMag:  canonFloat32(halfH),
+			YMag:  canonFloat32(halfH),
+			ZNear: canonFloat32(near),
+			ZFar:  canonFloat32(far),
+		}
+	} else {
+		fov := math3d.DegToRad(cam.Doc.EffectiveFOV())
+		if err := encodeFiniteFloat32("camera fov", fov); err != nil {
+			return glbCamera{}, err
+		}
+		if fov <= 0 {
+			fov = math3d.DegToRad(60)
+		}
+		if near <= 0 {
+			near = 0.1
+		}
+		if far <= near {
+			far = near + 1000
+		}
+		gc.Type = "perspective"
+		gc.Perspective = &glbPerspective{
+			YFOV:  canonFloat32(fov),
+			ZNear: canonFloat32(near),
+			ZFar:  canonFloat32(far),
+		}
+	}
+	return gc, nil
+}
+
+// projectionGLBCamera returns the glTF camera of a sampled projection, such as a cutscene camera.
+func projectionGLBCamera(name string, proj scene3d.Projection) (glbCamera, error) {
+	gc := glbCamera{Name: name}
+	aspect := proj.Aspect
+	if err := encodeFiniteFloat32("camera aspect", aspect); err != nil {
+		return glbCamera{}, err
+	}
+	near := proj.Near
+	far := proj.Far
+	if err := encodeFiniteFloat32("camera near", near); err != nil {
+		return glbCamera{}, err
+	}
+	if err := encodeFiniteFloat32("camera far", far); err != nil {
+		return glbCamera{}, err
+	}
+	if proj.Kind == scene3d.ProjectionOrthographic {
+		orthoH := proj.OrthoHeight
+		if err := encodeFiniteFloat32("camera orthoHeight", orthoH); err != nil {
+			return glbCamera{}, err
+		}
+		if orthoH <= 0 {
+			orthoH = 2
+		}
+		if aspect <= 0 {
+			aspect = 1
+		}
+		if near == 0 && far == 0 {
+			near, far = 0.1, 1000
+		} else {
+			if near < 0 {
+				near = 0
+			}
+			if far <= near {
+				far = near + 1000
+			}
+		}
+		halfH := orthoH * 0.5
+		gc.Type = "orthographic"
+		gc.Orthographic = &glbOrthographic{
+			XMag:  canonFloat32(halfH * aspect),
+			YMag:  canonFloat32(halfH),
+			ZNear: canonFloat32(near),
+			ZFar:  canonFloat32(far),
+		}
+	} else {
+		fovY := proj.FOVY
+		if err := encodeFiniteFloat32("camera fovY", fovY); err != nil {
+			return glbCamera{}, err
+		}
+		if fovY <= 0 {
+			fovY = math3d.DegToRad(60)
+		}
+		if near <= 0 {
+			near = 0.1
+		}
+		if far <= near {
+			far = near + 1000
+		}
+		gc.Type = "perspective"
+		p := &glbPerspective{
+			YFOV:  canonFloat32(fovY),
+			ZNear: canonFloat32(near),
+			ZFar:  canonFloat32(far),
+		}
+		if aspect > 0 {
+			p.AspectRatio = canonFloat32(aspect)
+		}
+		gc.Perspective = p
+	}
+	return gc, nil
+}
+
+// validateGLBAnimationTimes checks that anim's sample times are finite, non-negative and strictly increasing.
+func validateGLBAnimationTimes(ai int, anim GLBAnimation) error {
+	for k, ts := range anim.Times {
+		if err := encodeFiniteFloat32("animation time", ts); err != nil {
+			return fmt.Errorf("scenemodel: animation %d (%q) time %d: %w", ai, anim.Name, k, err)
+		}
+		if ts < 0 {
+			return fmt.Errorf("scenemodel: animation %d (%q) time %d (%g) must be non-negative", ai, anim.Name, k, ts)
+		}
+		if k > 0 && ts <= anim.Times[k-1] {
+			return fmt.Errorf("scenemodel: animation %d (%q) times must be strictly increasing at index %d (%g <= %g)", ai, anim.Name, k, ts, anim.Times[k-1])
+		}
+	}
+	return nil
+}
+
+// glbChannelSamples validates channel ci of animation ai and returns its output samples: the translations or scales for those paths, or the rotations normalized with their sign kept.
+func glbChannelSamples(ai int, anim GLBAnimation, ci int, ch GLBChannel) ([]math3d.Vec3, []math3d.Quat, error) {
+	switch ch.Path {
+	case GLBPathTranslation:
+		if len(ch.Translations) != len(anim.Times) {
+			return nil, nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d translation count %d != %d times", ai, anim.Name, ci, len(ch.Translations), len(anim.Times))
+		}
+		for k, v := range ch.Translations {
+			if err := encodeFiniteVec3("translation", v); err != nil {
+				return nil, nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: %w", ai, anim.Name, ci, k, err)
+			}
+		}
+		return ch.Translations, nil, nil
+	case GLBPathRotation:
+		if len(ch.Rotations) != len(anim.Times) {
+			return nil, nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d rotation count %d != %d times", ai, anim.Name, ci, len(ch.Rotations), len(anim.Times))
+		}
+		normed := make([]math3d.Quat, len(ch.Rotations))
+		for k, q := range ch.Rotations {
+			if err := encodeFiniteQuat("rotation", q); err != nil {
+				return nil, nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: %w", ai, anim.Name, ci, k, err)
+			}
+			if q.LenSq() < 1e-12 {
+				return nil, nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: zero-length rotation quaternion", ai, anim.Name, ci, k)
+			}
+			normed[k] = unitQuatPreserveSign(q)
+		}
+		return nil, normed, nil
+	case GLBPathScale:
+		if len(ch.Scales) != len(anim.Times) {
+			return nil, nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d scale count %d != %d times", ai, anim.Name, ci, len(ch.Scales), len(anim.Times))
+		}
+		for k, v := range ch.Scales {
+			if err := encodeFiniteVec3("scale", v); err != nil {
+				return nil, nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: %w", ai, anim.Name, ci, k, err)
+			}
+		}
+		return ch.Scales, nil, nil
+	}
+	return nil, nil, fmt.Errorf("scenemodel: animation %d (%q) channel %d has unsupported path %q", ai, anim.Name, ci, ch.Path)
 }
