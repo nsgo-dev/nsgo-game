@@ -10,7 +10,7 @@ An envelope skin (`ObjectDoc.Skin`, `Skin.WorldSpace`) bakes its rest vertices i
 
 - A WorldSpace-skinned node that is an export root and has no exported children, camera, animation channel (by `Node`, by an `Objects` ID or by node name) or joint role is written in place with an identity transform, as before, so such exports stay byte-identical.
 - Any other one is split: the object's node keeps its name, local transform, children, camera and channels but no mesh, and a new node `<name>_mesh` with no transform carries the mesh and skin. It is listed among the scene roots right after the export root it came from and is appended to the node list after that object's subtree, so channels and joints keep targeting the object's node and `channelNameIndex` resolves the object's name to it first.
-- glTF-sourced skins are unchanged: their mesh node keeps its place in the hierarchy as in the source asset.
+- glTF-sourced skins were left to their own change: [glTF-sourced skinned meshes on identity roots](2026-12-09-glb-gltf-skinned-mesh-identity-root-3733.md) moves them with the source name kept on the mesh node.
 
 ## Alternatives considered
 
@@ -21,7 +21,7 @@ An envelope skin (`ObjectDoc.Skin`, `Skin.WorldSpace`) bakes its rest vertices i
 ## Consequences
 
 - **Benefits**: the exported skinned mesh lands where the engine draws it in compliant and non-compliant viewers alike, and the split node passes the validator's skinned-mesh checks.
-- **Costs and known limits**: a split object exports one more node and its mesh node is named `<name>_mesh`, so a reimported asset's drawable carries that name. A glTF-sourced skinned mesh under a transformed model object still has a non-root, transformed mesh node, which spec-compliant viewers handle and non-compliant ones misplace, as they do for the source asset. `Flatten` already writes every skinned mesh as an identity root and is unchanged.
+- **Costs and known limits**: a split object exports one more node and its mesh node is named `<name>_mesh`, so a reimported asset's drawable carries that name. `Flatten` already writes every skinned mesh as an identity root and is unchanged.
 
 ## Verification
 

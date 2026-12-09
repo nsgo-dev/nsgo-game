@@ -247,3 +247,149 @@ func TestExportGLBEnvelopeSkinMeshOnIdentityRoot(t *testing.T) {
 		})
 	}
 }
+
+// TestExportGLBGLTFSkinMeshOnIdentityRoot exports RiggedSimple placed by a transformed scene object, with its skinned Cylinder node as a leaf, animated, and with a child, and checks that the mesh sits on an identity scene root named Cylinder that no channel targets, while a Cylinder node with children or channels keeps them on Cylinder_transform (#3733).
+func TestExportGLBGLTFSkinMeshOnIdentityRoot(t *testing.T) {
+	for _, tc := range []string{"placed model", "animated mesh node", "mesh node with child"} {
+		t.Run(tc, func(t *testing.T) {
+			built := buildSkinned(t)
+			bendElbow(t, built)
+			d := skinnedDrawable(t, built, "man", "Cylinder")
+			cyl, elbow := d.Node, joint(t, built, "man", "Bone.001")
+			runtime := func() []math3d.Mat4 {
+				mats := d.Skin.JointMatrices(nil, cyl)
+				for i := range mats {
+					mats[i] = cyl.WorldMatrix().Mul(mats[i])
+				}
+				return mats
+			}
+			wantRest := runtime()
+			cylRest, elbowRest := cyl.Local, elbow.Local
+
+			var opts scenemodel.ExportOptions
+			var wantPosed []math3d.Mat4
+			wantTransformNode := tc != "placed model"
+			var wantChildren []string
+			switch tc {
+			case "animated mesh node":
+				cylPosed, elbowPosed := cylRest, elbowRest
+				cylPosed.Pos = cylPosed.Pos.Add(math3d.Vec3{X: 0.4, Y: -0.2})
+				cylPosed.Rot = math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.5)
+				elbowPosed.Rot = elbowPosed.Rot.Mul(math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, -0.6))
+				opts.Animations = []scenemodel.GLBAnimation{{
+					Name:  "wiggle",
+					Times: []float32{0, 1, 2},
+					Channels: []scenemodel.GLBChannel{
+						{NodeName: "Cylinder", Path: scenemodel.GLBPathTranslation, Translations: []math3d.Vec3{cylRest.Pos, cylPosed.Pos, cylRest.Pos}},
+						{Node: cyl, Path: scenemodel.GLBPathRotation, Rotations: []math3d.Quat{cylRest.Rot, cylPosed.Rot, cylRest.Rot}},
+						{Node: elbow, Path: scenemodel.GLBPathRotation, Rotations: []math3d.Quat{elbowRest.Rot, elbowPosed.Rot, elbowRest.Rot}},
+					},
+				}}
+				cyl.SetLocal(cylPosed)
+				elbow.SetLocal(elbowPosed)
+				wantPosed = runtime()
+				cyl.SetLocal(cylRest)
+				elbow.SetLocal(elbowRest)
+			case "mesh node with child":
+				tag := scene3d.NewNode("tag")
+				tag.SetPosition(math3d.Vec3{Y: 1})
+				if err := cyl.AddChild(tag); err != nil {
+					t.Fatal(err)
+				}
+				floor := built.Drawables[slices.IndexFunc(built.Drawables, func(d *scenemodel.Drawable) bool { return d.Object == "floor" })]
+				built.Drawables = append(built.Drawables, &scenemodel.Drawable{Node: tag, Object: "tag", Parts: floor.Parts})
+				wantChildren = []string{"tag"}
+			}
+
+			data := exportBytes(t, built, opts)
+			loaded, err := gltf.Load(data, nil)
+			if err != nil {
+				t.Fatalf("gltf.Load: %v", err)
+			}
+			roots := loaded.Scenes[loaded.Scene].Roots
+			rawNodes := parseExportedGLBJSON(t, data)["nodes"].([]any)
+			meshNode, transformNode := -1, -1
+			for i, n := range loaded.Nodes {
+				switch n.Name {
+				case "Cylinder":
+					if meshNode >= 0 {
+						t.Fatalf("nodes %d and %d are both named Cylinder", meshNode, i)
+					}
+					meshNode = i
+				case "Cylinder_transform":
+					transformNode = i
+				}
+			}
+			if meshNode < 0 {
+				t.Fatal("no node named Cylinder")
+			}
+			mn := loaded.Nodes[meshNode]
+			if mn.Skin < 0 || mn.Mesh < 0 || mn.Parent != -1 || len(mn.Children) != 0 || !slices.Contains(roots, meshNode) {
+				t.Fatalf("Cylinder node %+v (roots %v), want the skinned mesh as a childless scene root", mn, roots)
+			}
+			for _, key := range []string{"translation", "rotation", "scale", "matrix"} {
+				if _, ok := rawNodes[meshNode].(map[string]any)[key]; ok {
+					t.Fatalf("skinned node writes %s: %+v", key, rawNodes[meshNode])
+				}
+			}
+			for i, n := range loaded.Nodes {
+				if n.Skin >= 0 && i != meshNode {
+					t.Fatalf("node %q also carries a skin", n.Name)
+				}
+			}
+			for _, a := range loaded.Animations {
+				for _, ch := range a.Channels {
+					if ch.TargetNode == meshNode {
+						t.Fatalf("animation %q targets the skinned node", a.Name)
+					}
+				}
+			}
+			if (transformNode >= 0) != wantTransformNode {
+				t.Fatalf("Cylinder_transform node = %d, want one: %v", transformNode, wantTransformNode)
+			}
+			if wantTransformNode {
+				tn := loaded.Nodes[transformNode]
+				if tn.Mesh >= 0 || tn.Skin >= 0 || tn.Parent < 0 || loaded.Nodes[tn.Parent].Name != "Armature" {
+					t.Fatalf("Cylinder_transform = %+v, want a meshless node under Armature", tn)
+				}
+				assertExportTransformNear(t, "Cylinder_transform", math3d.Transform{Pos: tn.Translation, Rot: tn.Rotation, Scale: tn.Scale}, cylRest, 1e-6)
+				var childNames []string
+				for _, c := range tn.Children {
+					childNames = append(childNames, loaded.Nodes[c].Name)
+				}
+				if !slices.Equal(childNames, wantChildren) {
+					t.Fatalf("Cylinder_transform children = %v, want %v", childNames, wantChildren)
+				}
+			}
+
+			assertSkinnedNodeEvaluations(t, "rest", loaded, nil, meshNode, wantRest)
+			if wantPosed == nil {
+				return
+			}
+			targets := 0
+			for _, ch := range loaded.Animations[0].Channels {
+				if ch.TargetNode == transformNode {
+					targets++
+				}
+			}
+			if targets != 2 {
+				t.Fatalf("Cylinder_transform has %d animation channels, want 2", targets)
+			}
+			player, err := anim3d.NewPlayer(loaded)
+			if err != nil {
+				t.Fatalf("anim3d.NewPlayer: %v", err)
+			}
+			if err := player.PlayByName("wiggle"); err != nil {
+				t.Fatalf("PlayByName: %v", err)
+			}
+			for _, at := range []struct {
+				time time.Duration
+				want []math3d.Mat4
+			}{{0, wantRest}, {time.Second, wantPosed}} {
+				player.Seek(at.time)
+				pose := player.Pose()
+				assertSkinnedNodeEvaluations(t, fmt.Sprintf("clip at %v", at.time), loaded, &pose, meshNode, at.want)
+			}
+		})
+	}
+}
