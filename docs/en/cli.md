@@ -789,8 +789,9 @@ go tool game export glb scenes/spin.scene.yaml --cutscene cutscenes/spin.cutscen
 
 Exports a built 3D scene (and optional `kind: timeline` cutscene) to a deterministic binary glTF 2.0 (`.glb`) file:
 
-- `export glb <scene.yaml> -o <out.glb>` resolves and builds `<scene.yaml>` and encodes its layer/object/model node hierarchy, meshes, PBR material factors and cameras through `scenemodel.EncodeGLB`.
-- Passing `--cutscene <file.cutscene.yaml>` (with `--fps` in `1..240`, default `30`) samples the timeline cutscene via `cutscene.SampleGLTFAnimation` into `LINEAR` per-node TRS channels (plus a `cutscene_camera` node with `translation`/`rotation` channels when camera clips are present). Refuses `--fps` outside `1..240`, non-timeline cutscenes, and cutscenes whose `scene:` does not match `<scene.yaml>`.
+- `export glb <scene.yaml> -o <out.glb>` resolves and builds `<scene.yaml>` and writes it through `scenemodel.ExportGLB` with cameras, so the asset carries the visible node hierarchy, meshes, PBR materials with embedded textures, skins, morph targets and cameras.
+- Passing `--cutscene <file.cutscene.yaml>` (with `--fps` in `1..240`, default `30`) samples the timeline cutscene via `cutscene.SampleGLTFAnimation` into `LINEAR` per-node TRS and morph `weights` channels (plus a `cutscene_camera` node with `translation`/`rotation` channels when camera clips are present).
+- Each item the export leaves out (`ExportReport.Skipped`), such as a `material.*` track or a light, is printed to stderr as `export glb: skipped <kind> <target>: <detail>`; the command still exits 0, because the partial asset is valid. Refuses `--fps` outside `1..240`, non-timeline cutscenes, and cutscenes whose `scene:` does not match `<scene.yaml>`.
 
 ### merge
 

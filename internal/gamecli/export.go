@@ -1,6 +1,7 @@
 package gamecli
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -18,7 +19,7 @@ import (
 
 var exportVerbs = []string{"glb"}
 
-// exportCommand exports a built 3D scene (and optional sampled timeline cutscene) to a binary glTF 2.0 (.glb) asset.
+// exportCommand exports a built 3D scene (and optional sampled timeline cutscene) to a binary glTF 2.0 (.glb) asset through scenemodel.ExportGLB.
 var exportCommand = &command{
 	name:        "export",
 	args:        "<glb> <scene.yaml>",
@@ -127,7 +128,8 @@ func runExportGLB(a *app, inDir, outArg, scenePath, cutscenePath string, fps int
 		return fmt.Errorf("%s: %w", relScene, err)
 	}
 
-	var exportOpts scenemodel.GLBExportOptions
+	var report scenemodel.ExportReport
+	exportOpts := scenemodel.ExportOptions{Cameras: true, Report: &report}
 	if cutscenePath != "" {
 		relCutscene, err := exportProjectPath(dir, inDir, cutscenePath)
 		if err != nil {
@@ -176,10 +178,11 @@ func runExportGLB(a *app, inDir, outArg, scenePath, cutscenePath string, fps int
 		exportOpts.Animations = []scenemodel.GLBAnimation{anim}
 	}
 
-	glbBytes, err := scenemodel.EncodeGLB(built, exportOpts)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := scenemodel.ExportGLB(built, &buf, exportOpts); err != nil {
 		return fmt.Errorf("%s: %w", relScene, err)
 	}
+	glbBytes := buf.Bytes()
 
 	out := outArg
 	if !filepath.IsAbs(out) {
@@ -192,6 +195,14 @@ func runExportGLB(a *app, inDir, outArg, scenePath, cutscenePath string, fps int
 		return err
 	}
 
+	// A partial export is still a valid asset, so skipped items are warnings and the command succeeds.
+	for _, sk := range report.Skipped {
+		fmt.Fprintf(a.stderr, "export glb: skipped %s %s", sk.Kind, sk.Target)
+		if sk.Detail != "" {
+			fmt.Fprintf(a.stderr, ": %s", sk.Detail)
+		}
+		fmt.Fprintln(a.stderr)
+	}
 	fmt.Fprintf(a.stdout, "%s: %d bytes\n", out, len(glbBytes))
 	return nil
 }

@@ -789,8 +789,9 @@ go tool game export glb scenes/spin.scene.yaml --cutscene cutscenes/spin.cutscen
 
 将构建后的 3D 场景（以及可选的 `kind: timeline` 过场动画）导出为确定性的二进制 glTF 2.0（`.glb`）文件：
 
-- `export glb <scene.yaml> -o <out.glb>` 解析并构建 `<scene.yaml>`，通过 `scenemodel.EncodeGLB` 写出图层、对象与模型子节点层级、网格、PBR 材质因子与相机。
-- 传入 `--cutscene <file.cutscene.yaml>`（配合 `1..240` 范围内的 `--fps`，默认 `30`）时，通过 `cutscene.SampleGLTFAnimation` 将时间轴过场动画采样为逐节点 `LINEAR` TRS 通道（存在相机片段时额外写出带 `translation`/`rotation` 通道的 `cutscene_camera` 节点）。若 `--fps` 超出 `1..240`、过场动画不是 `timeline` 类型或其 `scene:` 与 `<scene.yaml>` 不匹配，则拒绝执行。
+- `export glb <scene.yaml> -o <out.glb>` 解析并构建 `<scene.yaml>`，通过开启相机导出的 `scenemodel.ExportGLB` 写出，资源包含可见节点层级、网格、内嵌纹理的 PBR 材质、蒙皮、变形目标与相机。
+- 传入 `--cutscene <file.cutscene.yaml>`（配合 `1..240` 范围内的 `--fps`，默认 `30`）时，通过 `cutscene.SampleGLTFAnimation` 将时间轴过场动画采样为逐节点 `LINEAR` TRS 与变形 `weights` 通道（存在相机片段时额外写出带 `translation`/`rotation` 通道的 `cutscene_camera` 节点）。
+- 导出未写入的每一项（`ExportReport.Skipped`），例如 `material.*` 轨道或灯光，会以 `export glb: skipped <kind> <target>: <detail>` 的形式打印到 stderr；命令仍以 0 退出，因为部分导出的资源依然有效。若 `--fps` 超出 `1..240`、过场动画不是 `timeline` 类型或其 `scene:` 与 `<scene.yaml>` 不匹配，则拒绝执行。
 
 ### merge
 

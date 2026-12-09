@@ -1,12 +1,17 @@
 package gamecli
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
 const exportSpinSceneYAML = `version: 4
@@ -230,5 +235,185 @@ func TestExportGLBUsageErrors(t *testing.T) {
 	a, _, _ = newTestApp(t)
 	if code := run([]string{"export", "obj", "scenes/spin.scene.yaml", "-o", "out.glb", "-in", dir}, a); code != 2 {
 		t.Errorf("unknown verb: exit code = %d, want 2", code)
+	}
+}
+
+const exportMorphSceneYAML = `version: 4
+name: Morph
+layers:
+  - name: main
+    objects:
+      - id: cube
+        model: models/AnimatedMorphCube.gltf
+        morphWeights:
+          thin: 0
+          angle: 1
+      - id: box
+        mesh: box
+        x: 3
+`
+
+const exportMorphCutsceneYAML = `version: 2
+kind: timeline
+scene: scenes/morph.scene.yaml
+length: 2s
+tracks:
+  - id: cube_morph
+    kind: animation
+    target: cube
+    clips:
+      - {start: 0s, duration: 2s, animation: anims/thin.animation.yaml}
+  - id: box_fade
+    kind: animation
+    target: box
+    clips:
+      - {start: 0s, duration: 2s, animation: anims/fade.animation.yaml}
+`
+
+const exportThinAnimationYAML = `type: animation
+version: 1
+name: thin
+length: 2
+tracks:
+  - target: cube
+    property: morph.thin
+    keys:
+      - {time: 0, value: 0}
+      - {time: 2, value: 1}
+`
+
+const exportFadeAnimationYAML = `type: animation
+version: 1
+name: fade
+length: 2
+tracks:
+  - target: box
+    property: material.opacity
+    keys:
+      - {time: 0, value: 1}
+      - {time: 2, value: 0.25}
+`
+
+// writeExportMorphProject writes a project whose cutscene animates the morph weights of Khronos AnimatedMorphCube and the material opacity of a box.
+func writeExportMorphProject(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join("..", "..", "pkg", "gltf", "testdata", "khronos", "AnimatedMorphCube", "glTF")
+	files := map[string][]byte{
+		"go.mod":                        []byte("module example.com/test\n\ngo 1.24\n"),
+		"scenes/morph.scene.yaml":       []byte(exportMorphSceneYAML),
+		"cutscenes/morph.cutscene.yaml": []byte(exportMorphCutsceneYAML),
+		"anims/thin.animation.yaml":     []byte(exportThinAnimationYAML),
+		"anims/fade.animation.yaml":     []byte(exportFadeAnimationYAML),
+	}
+	for _, name := range []string{"AnimatedMorphCube.gltf", "AnimatedMorphCube.bin"} {
+		data, err := os.ReadFile(filepath.Join(src, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["models/"+name] = data
+	}
+	for name, data := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestExportGLBMorphWeightsAndSkippedTracks(t *testing.T) {
+	dir := writeExportMorphProject(t)
+	a, _, stderr := newTestApp(t)
+	code := run([]string{"export", "glb", "scenes/morph.scene.yaml", "--cutscene", "cutscenes/morph.cutscene.yaml", "-o", "morph.glb", "-in", dir}, a)
+	if code != 0 {
+		t.Fatalf("export glb exit %d (stderr: %s)", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "export glb: skipped animation_channel box: track 1 material.opacity: ") {
+		t.Errorf("stderr = %q, want the box material.opacity track listed as skipped", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "morph.thin") {
+		t.Errorf("stderr = %q, want the exported morph.thin track not listed as skipped", stderr.String())
+	}
+
+	glbBytes, err := os.ReadFile(filepath.Join(dir, "morph.glb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := gltf.Load(glbBytes, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	if len(doc.Animations) != 1 {
+		t.Fatalf("animations = %d, want 1", len(doc.Animations))
+	}
+	var weights *gltf.AnimationChannel
+	for i := range doc.Animations[0].Channels {
+		if ch := &doc.Animations[0].Channels[i]; ch.Path == gltf.PathWeights {
+			weights = ch
+		}
+	}
+	if weights == nil {
+		t.Fatalf("exported animation has no weights channel: %+v", doc.Animations[0].Channels)
+	}
+	mesh := doc.Nodes[weights.TargetNode].Mesh
+	if mesh < 0 || len(doc.Meshes[mesh].Primitives) == 0 || len(doc.Meshes[mesh].Primitives[0].Targets) != 2 {
+		t.Fatalf("weights channel targets node %d without a two-target morph mesh", weights.TargetNode)
+	}
+	if weights.Stride != 2 || len(weights.Values) != 2*len(weights.Times) {
+		t.Fatalf("weights channel stride %d with %d values for %d keys, want 2 per key", weights.Stride, len(weights.Values), len(weights.Times))
+	}
+	first, last := weights.Values[:2], weights.Values[len(weights.Values)-2:]
+	if first[0] != 0 || first[1] != 1 || last[0] != 1 || last[1] != 1 {
+		t.Errorf("sampled weights start %v and end %v, want [0 1] and [1 1]", first, last)
+	}
+}
+
+func TestExportGLBMatchesExportGLB(t *testing.T) {
+	dir := writeExportFixtureProject(t)
+	a, _, stderr := newTestApp(t)
+	code := run([]string{"export", "glb", "scenes/spin.scene.yaml", "--cutscene", "cutscenes/spin.cutscene.yaml", "--fps", "24", "-o", "spin.glb", "-in", dir}, a)
+	if code != 0 {
+		t.Fatalf("export glb exit %d (stderr: %s)", code, stderr.String())
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "spin.glb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fsys := os.DirFS(dir)
+	doc, err := sceneformat.Parse([]byte(exportSpinSceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode(""), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := cutscene.Parse([]byte(exportSpinCutsceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	player, err := cutscene.NewTimelinePlayer(cs, cutscene.TimelineTarget{
+		Scene3D:      &cutscene.Scene3DTarget{Built: built, Doc: doc},
+		FS:           fsys,
+		CutscenePath: "cutscenes/spin.cutscene.yaml",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anim, err := cutscene.SampleGLTFAnimation(player, built, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want bytes.Buffer
+	if err := scenemodel.ExportGLB(built, &want, scenemodel.ExportOptions{Cameras: true, Animations: []scenemodel.GLBAnimation{anim}}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want.Bytes()) {
+		t.Fatalf("export glb wrote %d bytes that differ from scenemodel.ExportGLB's %d", len(got), want.Len())
 	}
 }

@@ -586,7 +586,7 @@ glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{
 - **动画**：`GLBExportOptions.Animations` 嵌入按节点采样的 `LINEAR` TRS 动画（例如由 `cutscene.SampleGLTFAnimation` 生成）以及其附带的合成相机节点（如 `cutscene_camera`）。
 - **确定性**：对同一 `Built` 和选项重复编码总是得到逐字节一致的输出，遵循 4 字节对齐的 GLB 块格式与固定顺序。
 
-如需在命令行中导出场景（以及可选的时间轴过场动画），可运行 `go tool game export glb <scene.yaml> [--cutscene <file.cutscene.yaml>] [--fps 30] -o <out.glb>`（见[命令行](cli.md#export)）。
+如需在命令行中导出场景（以及可选的时间轴过场动画），可运行 `go tool game export glb <scene.yaml> [--cutscene <file.cutscene.yaml>] [--fps 30] -o <out.glb>`，它通过开启相机导出的 `ExportGLB` 写出并打印未导出项（见[命令行](cli.md#export)）。
 ## 检查与移动
 
 - `game check` 会在指定模型、网格地图、3D 粒子、标签字体、精灵纹理或天空的场景文件和行号处，报告缺失或无法加载的模型、网格地图或 `particles3d.file`、缺失的 `label3d.font` 或 `sprite3d.texture`、模型中没有的 `modelNode` 或 `modelMesh`，以及缺失或无法解码的 `environment.sky.hdr` 图像，覆盖项对被实例化或被继承的场景做的改动则报告在该覆盖项处；模型的加载错误、`.gltf` 文件引用的缓冲区或图片缺失，以及 `.gridmap.yaml` 中无效的 `meshLibrary` 或未知瓦片，则报告在对应资源文件上（[CLI](cli.md)）。

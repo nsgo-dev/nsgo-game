@@ -586,7 +586,7 @@ glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{
 - **Animations**: `GLBExportOptions.Animations` embeds sampled `LINEAR` per-node TRS animations (for example from `cutscene.SampleGLTFAnimation`) alongside any synthetic camera node such as `cutscene_camera`.
 - **Determinism**: encoding the same `Built` and options twice produces byte-identical output with 4-byte-aligned GLB chunks and fixed ordering.
 
-For command-line export of a scene (and optional timeline cutscene), run `go tool game export glb <scene.yaml> [--cutscene <file.cutscene.yaml>] [--fps 30] -o <out.glb>` ([CLI](cli.md#export)).
+For command-line export of a scene (and optional timeline cutscene), run `go tool game export glb <scene.yaml> [--cutscene <file.cutscene.yaml>] [--fps 30] -o <out.glb>`, which writes through `ExportGLB` with cameras and prints the skipped items ([CLI](cli.md#export)).
 ## Checking and moving
 
 - `game check` reports a model, grid map or `particles3d.file` that is missing or does not load, a missing `label3d.font` or `sprite3d.texture`, a `modelNode` or `modelMesh` the model does not have, and a missing or undecodable `environment.sky.hdr` image, at the scene file and line that names it, including what an override of an instanced or inherited scene changes, at the override; a model's load error, a buffer or image a `.gltf` file names that is missing, or an invalid `meshLibrary` / unknown tile in a `.gridmap.yaml` file is reported against that asset file ([CLI](cli.md)).
