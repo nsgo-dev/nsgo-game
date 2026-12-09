@@ -259,7 +259,7 @@ func homeView(l *Launcher) core.Node {
 									core.Text{Content: l.tr("NSGo v0.5.0 是最新稳定版，沙晷和余烬守望可以升级。", "NSGo v0.5.0 is the latest stable release; Sandial and Ember Vigil can upgrade."), Style: core.Style{FontSize: 13, Color: colSecondary}},
 									core.View{
 										TestID:  "home-hint-compat",
-										OnPress: func(core.PressEvent) { l.Navigate(ViewEngine) },
+										OnPress: func(core.PressEvent) { l.SetEngineTab("compat"); l.Navigate(ViewEngine) },
 										Children: []core.Node{
 											core.Text{Content: l.tr("查看兼容性", "Check compatibility"), Style: core.Style{FontSize: 13, Color: colAccentText}},
 										},

@@ -85,6 +85,7 @@ type Launcher struct {
 	// Engines
 	engines         []EngineInstall
 	available       map[ReleaseChannel][]AvailableRelease
+	engTab          string // "versions", "compat"
 	engChannel      ReleaseChannel
 	engInstalling   map[string]bool
 	engTargets      map[TargetPlatform]bool
@@ -2527,7 +2528,7 @@ func (l *Launcher) RemoveEngine(engineID string) {
 				Text:  fmt.Sprintf(l.trLocked("%s  卸载 NSGo %s 失败：%v", "%s  Failed to remove NSGo %s: %v"), l.nowHM(), eng.Version, err),
 				Level: LogError,
 			})
-			l.toast = fmt.Sprintf(l.trLocked("卸载 NSGo %s 失败：%v", "Failed to remove NSGo %s: %v"), eng.Version, err)
+			l.toast = fmt.Sprintf("卸载 NSGo %s 失败：%v", shortEngineVersion(eng.Version), err)
 			subs := l.bumpLocked()
 			l.mu.Unlock()
 			l.notify(subs)
@@ -2554,10 +2555,10 @@ func (l *Launcher) RemoveEngine(engineID string) {
 			}
 		}
 		l.localAdded = hasLocal
-		l.toast = l.trLocked("已移除本地源码引擎 ", "Removed local source engine ") + eng.Version
+		l.toast = "已移除本地源码引擎 " + shortEngineVersion(eng.Version)
 		l.persistLocked()
 	} else {
-		l.toast = l.trLocked("已卸载 NSGo ", "Removed NSGo ") + eng.Version
+		l.toast = "已卸载 NSGo " + shortEngineVersion(eng.Version)
 	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -2768,7 +2769,7 @@ func (l *Launcher) ConfirmAddLocalEngine() error {
 		l.cfg.LocalEngines = append(l.cfg.LocalEngines, eng.Path)
 	}
 	l.showAddLocalEngine = false
-	l.toast = fmt.Sprintf(l.trLocked("已添加本地构建 %s（%s）", "Added local build %s (%s)"), eng.Path, eng.Version)
+	l.toast = fmt.Sprintf("已添加本地构建 %s（%s）", eng.Path, shortEngineVersion(eng.Version))
 	l.persistLocked()
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -2817,6 +2818,28 @@ func (l *Launcher) LocalEngineAdded() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.localAdded
+}
+
+// EngineTab returns the active top-level tab on the Engines page ("versions" or "compat").
+func (l *Launcher) EngineTab() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.engTab == "" {
+		return "versions"
+	}
+	return l.engTab
+}
+
+// SetEngineTab selects the active top-level tab on the Engines page.
+func (l *Launcher) SetEngineTab(tab string) {
+	if tab != "versions" && tab != "compat" {
+		return
+	}
+	l.mu.Lock()
+	l.engTab = tab
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
 }
 
 // EngineChannel returns the active tab in the Available Releases list.

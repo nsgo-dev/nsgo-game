@@ -6,128 +6,162 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 func engineView(l *Launcher) core.Node {
 	projects := l.Projects()
 	engines := l.Engines()
 	defID := l.DefaultEngineID()
+	activeTab := l.EngineTab()
+
+	defVer := shortEngineVersion(l.DefaultEngineVersion())
+	summary := l.tr(
+		fmt.Sprintf("已安装 %d 个 · 默认 %s", len(engines), defVer),
+		fmt.Sprintf("%d installed · Default %s", len(engines), defVer),
+	)
+
+	// Top-level tabs matching Plugins/Templates visual language.
+	tabSpecs := [][2]string{
+		{"versions", l.tr("版本管理", "Versions")},
+		{"compat", l.tr("项目兼容性", "Compatibility")},
+	}
+	if len(projects) > 0 {
+		tabSpecs[1][1] = fmt.Sprintf("%s (%d)", tabSpecs[1][1], len(projects))
+	}
+	tabNodes := make([]core.Node, 0, len(tabSpecs))
+	for _, ts := range tabSpecs {
+		id, lbl := ts[0], ts[1]
+		on := activeTab == id
+		bg, fg := colClear, colSecondary
+		if on {
+			bg, fg = colTabActive, colWhite
+		}
+		tabNodes = append(tabNodes, studioBtn("engine-tab-"+id, lbl, nil, bg, fg, colClear, 30, 14, 13, 500, func() {
+			l.SetEngineTab(id)
+		}))
+	}
+
+	var body core.Node
+	if activeTab == "compat" {
+		body = engineCompatibilityPane(l, projects, engines, defID)
+	} else {
+		body = engineVersionsPane(l, engines, defID)
+	}
+
+	return core.View{
+		TestID: "view-engine",
+		Style:  core.Style{Gap: 20},
+		Children: []core.Node{
+			// Header
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 16},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 10},
+						Children: []core.Node{
+							core.Text{Content: l.tr("引擎", "Engines"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
+							core.Text{Content: summary, Style: core.Style{FontSize: 13, Color: colMuted}},
+						},
+					},
+					core.View{
+						Style: core.Style{Direction: core.Row, Gap: 8},
+						Children: []core.Node{
+							secondaryBtn("engine-refresh", l.tr("刷新", "Refresh"), lucide.RefreshCw, 34, func() {
+								l.RefreshEngines()
+								l.RefreshReleases()
+							}),
+							secondaryBtn("engine-add-local", l.tr("添加本地构建", "Add Local Build"), lucide.Code, 34, func() {
+								l.AddLocalEngine()
+							}),
+							secondaryBtn("engine-settings-btn", l.tr("引擎设置", "Engine Settings"), lucide.Settings, 34, func() {
+								l.SetSettingsSection("engine")
+								l.Navigate(ViewSettings)
+							}),
+						},
+					},
+				},
+			},
+			// Compact toolbar: section tabs on left, build target toolchains + doctor on right.
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Wrap: core.Wrap, Gap: 12},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{
+							Direction:    core.Row,
+							Gap:          4,
+							Padding:      core.All(4),
+							Background:   colSurface,
+							BorderWidth:  1,
+							BorderColor:  colCardBorder,
+							CornerRadius: 6,
+						},
+						Children: tabNodes,
+					},
+					engineToolchainStrip(l),
+				},
+			},
+			body,
+		},
+	}
+}
+
+func engineToolchainStrip(l *Launcher) core.Node {
+	seeded := l.IsSeeded()
+	chips := make([]core.Node, 0, len(AllPlatforms)+2)
+	chips = append(chips, core.Text{
+		Content: l.tr("工具链", "Toolchains"),
+		Style:   core.Style{FontSize: 12, Color: colMuted},
+	})
+	for _, p := range AllPlatforms {
+		pl := p
+		on := l.EngineTargetInstalled(pl.ID)
+		dotCol := colIdleDot
+		txtCol := colMuted
+		if on {
+			dotCol = colLive
+			txtCol = colBody
+		}
+		var press func(core.PressEvent)
+		if seeded {
+			press = func(core.PressEvent) { l.ToggleEngineTarget(pl.ID) }
+		}
+		chips = append(chips, core.View{
+			TestID: "engine-target-" + string(pl.ID),
+			Style: core.Style{
+				Direction:    core.Row,
+				AlignItems:   core.AlignCenter,
+				Gap:          6,
+				Padding:      core.Symmetric(4, 9),
+				Background:   colField,
+				BorderWidth:  1,
+				BorderColor:  colFieldRim,
+				CornerRadius: 5,
+			},
+			OnPress: press,
+			Children: []core.Node{
+				statusDot(dotCol, 6),
+				core.Text{Content: pl.Name, Style: core.Style{FontSize: 12, Color: txtCol}},
+			},
+		})
+	}
+	chips = append(chips, ghostBtn("engine-doctor-btn", "nsgo doctor", colAccentText, 26, func() { l.RunDoctor() }))
+	return core.View{
+		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8},
+		Children: chips,
+	}
+}
+
+func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core.Node {
 	confirmID := l.ConfirmingRemoveEngineID()
 	activeCh := l.EngineChannel()
 	avail := l.AvailableReleases(activeCh)
 	cfg := l.Config()
 
-	addLocalLabel := l.tr("添加本地构建", "Add Local Build")
-	recheckLabel := l.tr("重新检查", "Recheck")
-	if l.RecheckingCompatibility() {
-		recheckLabel = l.tr("检查中...", "Checking...")
-	} else if l.RecheckedCompatibility() {
-		recheckLabel = l.tr("刚刚检查过", "Checked just now")
-	}
-
-	// Compatibility matrix columns derived dynamically from prioritized installed engines (up to 4 columns).
-	type matrixCol struct {
-		ver   string
-		label string
-		sub   string
-		warn  bool
-	}
-	var matrixCols []matrixCol
-	for _, e := range selectPriorityEngines(engines, defID, 4) {
-		sub := e.Channel
-		if e.ID == defID {
-			sub += " · " + l.tr("默认", "Default")
-		}
-		matrixCols = append(matrixCols, matrixCol{
-			ver:   e.Version,
-			label: shortEngineVersion(e.Version),
-			sub:   sub,
-			warn:  e.Channel == "Nightly",
-		})
-	}
-	if len(matrixCols) == 0 {
-		dv := l.DefaultEngineVersion()
-		matrixCols = []matrixCol{{ver: dv, label: shortEngineVersion(dv), sub: "Stable", warn: false}}
-	}
-	headerCells := []core.Node{
-		core.Text{Content: l.tr("项目", "Project"), Style: core.Style{Width: core.Pt(170), FlexShrink: core.Shrink(0), FontSize: 13, FontWeight: 500, Color: colSecondary}},
-	}
-	for _, col := range matrixCols {
-		vc := colText
-		if col.warn {
-			vc = colWarn
-		}
-		headerCells = append(headerCells, core.View{
-			Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
-			Children: []core.Node{
-				core.Text{Content: col.label, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: vc, TextOverflow: core.EllipsizeTail}},
-				core.Text{Content: col.sub, Style: core.Style{FontSize: 12, Color: colSecondary, TextOverflow: core.EllipsizeTail}},
-			},
-		})
-	}
-	matrixRows := []core.Node{
-		core.View{
-			Style: core.Style{
-				Direction:   core.Row,
-				AlignItems:  core.AlignCenter,
-				Padding:     core.Symmetric(14, 20),
-				Gap:         12,
-				Borders:     core.Edges{Bottom: 1},
-				BorderColor: colCardBorder,
-			},
-			Children: headerCells,
-		},
-	}
-	if len(projects) == 0 {
-		matrixRows = append(matrixRows, core.View{
-			Style: core.Style{Padding: core.Symmetric(18, 20)},
-			Children: []core.Node{
-				core.Text{
-					Content: l.tr("工作台暂无项目，新建或导入项目后可检查各引擎版本兼容性。", "No projects in workspace yet. Create or import a project to inspect engine compatibility."),
-					Style:   core.Style{FontSize: 13, Color: colMuted},
-				},
-			},
-		})
-	}
-	for _, p := range projects {
-		cells := []core.Node{
-			core.View{
-				Style: core.Style{Width: core.Pt(170), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
-				Children: []core.Node{
-					projectIcon(p.ID, p.Name, p.AccentColor, 20, 5),
-					core.Text{Content: p.Name, Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
-				},
-			},
-		}
-		for _, col := range matrixCols {
-			compat := l.ProjectCompat(p.ID, col.ver)
-			lbl, bg, fg := compatBadgeSpec(l, compat, l.IsSeeded())
-			cells = append(cells, core.View{
-				Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), AlignItems: core.AlignStart},
-				Children: []core.Node{
-					badgePill(lbl, bg, fg, false),
-				},
-			})
-		}
-		matrixRows = append(matrixRows, core.View{
-			Style: core.Style{
-				Direction:   core.Row,
-				AlignItems:  core.AlignCenter,
-				Padding:     core.Symmetric(14, 20),
-				Gap:         12,
-				Borders:     core.Edges{Bottom: 1},
-				BorderColor: colCardBorder,
-			},
-			Children: cells,
-		})
-	}
-
 	// Installed engines list
 	instRows := make([]core.Node, 0, len(engines)+1)
 	if len(engines) == 0 {
 		instRows = append(instRows, core.View{
-			Style: core.Style{Padding: core.Symmetric(18, 20)},
+			Style: core.Style{Padding: core.Symmetric(20, 20)},
 			Children: []core.Node{
 				core.Text{
 					Content: l.tr("未在 GOMODCACHE 或引擎目录中检测到已安装的 NSGo 版本，可在下方安装或添加本地源码。", "No installed NSGo versions found in GOMODCACHE or engine directory. Install one below or add a local checkout."),
@@ -136,8 +170,9 @@ func engineView(l *Launcher) core.Node {
 			},
 		})
 	}
-	for _, e := range engines {
+	for i, e := range engines {
 		eng := e
+		isLast := i == len(engines)-1
 		isDef := eng.ID == defID
 		confirming := confirmID == eng.ID
 		users := l.EngineUsers(eng.Version)
@@ -164,7 +199,7 @@ func engineView(l *Launcher) core.Node {
 		}
 
 		titleKids := []core.Node{
-			core.Text{Content: eng.Channel, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText, FlexShrink: core.Shrink(0)}},
+			core.Text{Content: eng.Channel, Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText, FlexShrink: core.Shrink(0)}},
 			core.Text{Content: shortEngineVersion(eng.Version), Style: core.Style{FontFamily: monoFont, FontSize: 13, Color: colBody, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail}},
 		}
 		if isDef {
@@ -186,35 +221,39 @@ func engineView(l *Launcher) core.Node {
 				rmFg = colWhite
 				rmRim = colDangerFill
 			}
-			actions = append(actions, studioBtn("engine-remove-"+eng.ID, rmWord, nil, rmBg, rmFg, rmRim, 34, 14, 13, 500, func() {
+			actions = append(actions, studioBtn("engine-remove-"+eng.ID, rmWord, nil, rmBg, rmFg, rmRim, 32, 12, 12, 500, func() {
 				l.RemoveEngine(eng.ID)
 			}))
 		}
 		if isDef {
-			actions = append(actions, secondaryBtn("engine-open-"+eng.ID, l.tr("打开目录", "Open Folder"), nil, 34, func() {
+			actions = append(actions, secondaryBtn("engine-open-"+eng.ID, l.tr("打开目录", "Open Folder"), nil, 32, func() {
 				l.RevealPath(eng.Path)
 			}))
 		} else {
-			actions = append(actions, secondaryBtn("engine-default-"+eng.ID, l.tr("设为默认", "Set Default"), nil, 34, func() {
+			actions = append(actions, secondaryBtn("engine-default-"+eng.ID, l.tr("设为默认", "Set Default"), nil, 32, func() {
 				l.SetDefaultEngine(eng.ID)
 			}))
 		}
 
+		rowStyle := core.Style{
+			Direction:  core.Row,
+			AlignItems: core.AlignCenter,
+			Padding:    core.Symmetric(14, 18),
+			Gap:        14,
+		}
+		if !isLast {
+			rowStyle.Borders = core.Edges{Bottom: 1}
+			rowStyle.BorderColor = colCardBorder
+		}
+
 		instRows = append(instRows, core.View{
 			TestID: "engine-installed-" + eng.ID,
-			Style: core.Style{
-				Direction:   core.Row,
-				AlignItems:  core.AlignCenter,
-				Padding:     core.Symmetric(16, 20),
-				Gap:         16,
-				Borders:     core.Edges{Bottom: 1},
-				BorderColor: colCardBorder,
-			},
+			Style:  rowStyle,
 			Children: []core.Node{
 				core.View{
 					Style: core.Style{
-						Width:          core.Pt(40),
-						Height:         core.Pt(40),
+						Width:          core.Pt(36),
+						Height:         core.Pt(36),
 						CornerRadius:   6,
 						Background:     chipBg,
 						AlignItems:     core.AlignCenter,
@@ -222,17 +261,17 @@ func engineView(l *Launcher) core.Node {
 						FlexShrink:     core.Shrink(0),
 					},
 					Children: []core.Node{
-						core.Icon{SVG: lucide.Box(), Style: core.Style{Width: core.Pt(20), Height: core.Pt(20), Color: chipFg}},
+						core.Icon{SVG: lucide.Box(), Style: core.Style{Width: core.Pt(18), Height: core.Pt(18), Color: chipFg}},
 					},
 				},
 				core.View{
-					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 4, Overflow: core.Hidden},
+					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 3, Overflow: core.Hidden},
 					Children: []core.Node{
 						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinWidth: core.Pt(0)}, Children: titleKids},
 						core.Text{Content: eng.Path, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted, TextOverflow: core.EllipsizeTail}},
 					},
 				},
-				core.Text{Content: usage, Style: core.Style{FontSize: 13, Color: colSecondary, FlexShrink: core.Shrink(0)}},
+				core.Text{Content: usage, Style: core.Style{FontSize: 12, Color: colSecondary, FlexShrink: core.Shrink(0)}},
 				core.View{Style: core.Style{Direction: core.Row, Gap: 8, FlexShrink: core.Shrink(0)}, Children: actions},
 			},
 		})
@@ -252,13 +291,11 @@ func engineView(l *Launcher) core.Node {
 	for _, ch := range chSpecs {
 		c := ch
 		on := activeCh == c.id
-		bg := colClear
-		fg := colSecondary
+		bg, fg := colClear, colSecondary
 		if on {
-			bg = colTabActive
-			fg = colWhite
+			bg, fg = colTabActive, colWhite
 		}
-		chTabNodes = append(chTabNodes, studioBtn("engine-ch-"+string(c.id), c.label, nil, bg, fg, colClear, 32, 14, 13, 500, func() {
+		chTabNodes = append(chTabNodes, studioBtn("engine-ch-"+string(c.id), c.label, nil, bg, fg, colClear, 28, 12, 12, 500, func() {
 			l.SetEngineChannel(c.id)
 		}))
 	}
@@ -312,39 +349,57 @@ func engineView(l *Launcher) core.Node {
 			},
 		})
 	} else {
-		for _, r := range avail {
+		for i, r := range avail {
 			rel := r
+			isLast := i == len(avail)-1
 			done := l.IsEngineInstalled(rel.Version)
 			busy := l.EngineInstalling(rel.Version)
 			note := rel.Note
-			if done && note == "" {
-				note = l.tr("已安装", "Installed")
-			}
 			btnTxt := l.tr("安装", "Install")
 			if busy {
 				btnTxt = l.tr("安装中...", "Installing...")
 			} else if done {
 				btnTxt = l.tr("已安装", "Installed")
 			}
+
+			leftKids := []core.Node{
+				core.Text{Content: shortEngineVersion(rel.Version), Style: core.Style{FontFamily: monoFont, FontSize: 13, FontWeight: 500, Color: colText}},
+				badgePill(rel.Component, colField, colSecondary, true),
+			}
+			if note != "" {
+				leftKids = append(leftKids, badgePill(note, core.RGBA(0x2563EB, 0.14), colAccentText, false))
+			}
+
+			rowStyle := core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				Padding:        core.Symmetric(12, 18),
+				Gap:            12,
+			}
+			if !isLast {
+				rowStyle.Borders = core.Edges{Bottom: 1}
+				rowStyle.BorderColor = colCardBorder
+			}
+
 			availRows = append(availRows, core.View{
-				Style: core.Style{
-					Direction:   core.Row,
-					AlignItems:  core.AlignCenter,
-					Padding:     core.Symmetric(14, 20),
-					Gap:         16,
-					Borders:     core.Edges{Bottom: 1},
-					BorderColor: colCardBorder,
-				},
+				Style: rowStyle,
 				Children: []core.Node{
-					core.Text{Content: rel.Component, Style: core.Style{Width: core.Pt(88), FlexShrink: core.Shrink(0), FontSize: 13, Color: colSecondary}},
-					core.Text{Content: shortEngineVersion(rel.Version), Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontFamily: monoFont, FontSize: 13, Color: colText, TextOverflow: core.EllipsizeTail}},
-					core.Text{Content: note, Style: core.Style{FontSize: 13, Color: colSecondary, FlexShrink: core.Shrink(0)}},
-					ghostBtn("engine-changelog-"+rel.Version, l.tr("更新日志", "Changelog"), colAccentText, 30, func() {
-						l.OpenReleaseChangelog(rel)
-					}),
-					secondaryBtn("engine-install-"+rel.Version, btnTxt, nil, 32, func() {
-						l.InstallRelease(rel)
-					}),
+					core.View{
+						Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexGrow: 1, MinWidth: core.Pt(0)},
+						Children: leftKids,
+					},
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexShrink: core.Shrink(0)},
+						Children: []core.Node{
+							ghostBtn("engine-changelog-"+rel.Version, l.tr("更新日志", "Changelog"), colAccentText, 28, func() {
+								l.OpenReleaseChangelog(rel)
+							}),
+							secondaryBtn("engine-install-"+rel.Version, btnTxt, nil, 30, func() {
+								l.InstallRelease(rel)
+							}),
+						},
+					},
 				},
 			})
 		}
@@ -357,219 +412,175 @@ func engineView(l *Launcher) core.Node {
 		ChannelNightly: l.tr("Nightly：每天从 main 自动构建，可能有破坏性变更。", "Nightly: daily builds from main; may contain breaking changes."),
 	}
 
-	// Right aside: Build Target Modules + Update Channel + Install Path
-	seeded := l.IsSeeded()
-	targetMods := make([]core.Node, 0, len(AllPlatforms)+2)
-	targetMods = append(targetMods, core.View{
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween},
-		Children: []core.Node{
-			core.Text{Content: l.tr("构建目标工具链", "Build Target Toolchains"), Style: core.Style{FontSize: 16, FontWeight: 600, Color: colText}},
-			ghostBtn("engine-doctor-btn", "nsgo doctor", colAccentText, 26, func() { l.RunDoctor() }),
-		},
-	})
-	for _, p := range AllPlatforms {
-		pl := p
-		on := l.EngineTargetInstalled(pl.ID)
-		stTxt := l.tr("未检测到", "Not detected")
-		stCol := colMuted
-		dotCol := colIdleDot
-		if on {
-			stTxt = l.tr("可用", "Available")
-			stCol = colLive
-			dotCol = colLive
-		}
-		if seeded {
-			targetMods = append(targetMods, core.View{
-				TestID: "engine-target-" + string(pl.ID),
-				Style: core.Style{
-					Direction:    core.Row,
-					AlignItems:   core.AlignCenter,
-					MinHeight:    core.Pt(36),
-					Padding:      core.Symmetric(0, 12),
-					Gap:          10,
-					Background:   colField,
-					BorderWidth:  1,
-					BorderColor:  colFieldRim,
-					CornerRadius: 6,
-				},
-				OnPress: func(core.PressEvent) { l.ToggleEngineTarget(pl.ID) },
-				Children: []core.Node{
-					ui.Checkbox{
-						Checked:  func() bool { return on },
-						OnChange: func(bool) { l.ToggleEngineTarget(pl.ID) },
-					},
-					core.Text{Content: pl.Name, Style: core.Style{FlexGrow: 1, FontSize: 14, Color: colText}},
-					core.Text{Content: stTxt, Style: core.Style{FontSize: 12, Color: stCol}},
-				},
-			})
-		} else {
-			targetMods = append(targetMods, core.View{
-				TestID: "engine-target-" + string(pl.ID),
-				Style: core.Style{
-					Direction:    core.Row,
-					AlignItems:   core.AlignCenter,
-					MinHeight:    core.Pt(36),
-					Padding:      core.Symmetric(0, 12),
-					Gap:          10,
-					Background:   colField,
-					BorderWidth:  1,
-					BorderColor:  colFieldRim,
-					CornerRadius: 6,
-				},
-				Children: []core.Node{
-					statusDot(dotCol, 7),
-					core.Text{Content: pl.Name, Style: core.Style{FlexGrow: 1, FontSize: 14, Color: colText}},
-					core.Text{Content: stTxt, Style: core.Style{FontSize: 12, Color: stCol}},
-				},
-			})
-		}
-	}
+	storageInfo := fmt.Sprintf("%s · %s %s", cfg.EngineDir, l.tr("已用", "Used"), l.EngineUsedSizeLabel())
 
-	subChSpecs := []struct {
-		id    ReleaseChannel
-		label string
-		desc  string
-	}{
-		{ChannelStable, "Stable", l.tr("只提醒正式版", "Stable releases only")},
-		{ChannelRC, "RC", l.tr("正式版和发布候选", "Stable and release candidates")},
-		{ChannelBeta, "Beta", l.tr("再加上测试版", "Plus beta builds")},
-		{ChannelNightly, "Nightly", l.tr("每天的夜间构建都提醒", "Every daily nightly build")},
-	}
-	subChNodes := []core.Node{
-		core.Text{Content: l.tr("更新渠道", "Update Channel"), Style: core.Style{FontSize: 16, FontWeight: 600, Color: colText}},
-		core.Text{Content: l.tr("有新版本时提醒我，至少是：", "Notify me for releases at or above:"), Style: core.Style{FontSize: 13, Color: colSecondary}},
-	}
-	for _, sc := range subChSpecs {
-		item := sc
-		on := cfg.UpdateChannel == item.id
-		bg := colClear
-		dot := colFieldRim
-		if on {
-			bg = colField
-			dot = colAccent
-		}
-		subChNodes = append(subChNodes, core.View{
-			TestID: "engine-sub-" + string(item.id),
-			Style: core.Style{
-				Direction:    core.Row,
-				AlignItems:   core.AlignCenter,
-				MinHeight:    core.Pt(38),
-				Padding:      core.Symmetric(6, 10),
-				Gap:          10,
-				CornerRadius: 6,
-				Background:   bg,
-			},
-			OnPress: func(core.PressEvent) { l.SetUpdateChannel(item.id) },
-			Children: []core.Node{
-				core.View{
-					Style: core.Style{
-						Width:          core.Pt(16),
-						Height:         core.Pt(16),
-						CornerRadius:   8,
-						BorderWidth:    2,
-						BorderColor:    dot,
-						AlignItems:     core.AlignCenter,
-						JustifyContent: core.JustifyCenter,
-					},
-					Children: []core.Node{
-						core.Show{
-							When: func() bool { return on },
-							Then: func(cx *core.Scope) core.Node { return statusDot(colAccent, 8) },
+	return core.View{
+		Style: core.Style{Gap: 24},
+		Children: []core.Node{
+			// Installed section
+			core.View{
+				Style: core.Style{Gap: 10},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, JustifyContent: core.JustifySpaceBetween, Gap: 12},
+						Children: []core.Node{
+							core.Text{Content: l.tr("已安装", "Installed"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+							core.Text{Content: storageInfo, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
 						},
 					},
+					cardBox(instRows...),
 				},
-				core.View{
-					Style: core.Style{FlexGrow: 1, Gap: 1},
-					Children: []core.Node{
-						core.Text{Content: item.label, Style: core.Style{FontSize: 14, Color: colText}},
-						core.Text{Content: item.desc, Style: core.Style{FontSize: 12, Color: colMuted}},
+			},
+			// Available releases section
+			core.View{
+				Style: core.Style{Gap: 10},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
+						Children: []core.Node{
+							core.Text{Content: l.tr("可安装版本", "Available Versions"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+							core.View{
+								Style: core.Style{
+									Direction:    core.Row,
+									Gap:          4,
+									Padding:      core.All(3),
+									Background:   colSurface,
+									BorderWidth:  1,
+									BorderColor:  colCardBorder,
+									CornerRadius: 6,
+								},
+								Children: chTabNodes,
+							},
+						},
 					},
+					cardBox(availRows...),
+					core.Text{Content: channelNotes[activeCh], Style: core.Style{FontSize: 12, Color: colMuted}},
+				},
+			},
+		},
+	}
+}
+
+func engineCompatibilityPane(l *Launcher, projects []Project, engines []EngineInstall, defID string) core.Node {
+	recheckLabel := l.tr("重新检查", "Recheck")
+	if l.RecheckingCompatibility() {
+		recheckLabel = l.tr("检查中...", "Checking...")
+	} else if l.RecheckedCompatibility() {
+		recheckLabel = l.tr("刚刚检查过", "Checked just now")
+	}
+
+	if len(projects) == 0 {
+		return cardBox(core.View{
+			Style: core.Style{Padding: core.Symmetric(32, 24), AlignItems: core.AlignCenter, Gap: 8},
+			Children: []core.Node{
+				core.Text{
+					Content: l.tr("工作台暂无项目", "No projects in workspace"),
+					Style:   core.Style{FontSize: 14, FontWeight: 500, Color: colText},
+				},
+				core.Text{
+					Content: l.tr("新建或导入项目后，可在此对比各已安装引擎版本的兼容性。", "Create or import a project to compare compatibility across installed engine versions."),
+					Style:   core.Style{FontSize: 13, Color: colMuted},
 				},
 			},
 		})
 	}
 
-	aside := core.View{
-		Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(300), MinWidth: core.Pt(260), Gap: 20},
-		Children: []core.Node{
-			core.View{
-				Style:    core.Style{Padding: core.All(20), Gap: 10, Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 8},
-				Children: targetMods,
+	type matrixCol struct {
+		ver   string
+		label string
+		sub   string
+		warn  bool
+	}
+	var matrixCols []matrixCol
+	for _, e := range selectPriorityEngines(engines, defID, 4) {
+		sub := e.Channel
+		if e.ID == defID {
+			sub += " · " + l.tr("默认", "Default")
+		}
+		matrixCols = append(matrixCols, matrixCol{
+			ver:   e.Version,
+			label: shortEngineVersion(e.Version),
+			sub:   sub,
+			warn:  e.Channel == "Nightly",
+		})
+	}
+	if len(matrixCols) == 0 {
+		dv := l.DefaultEngineVersion()
+		matrixCols = []matrixCol{{ver: dv, label: shortEngineVersion(dv), sub: "Stable", warn: false}}
+	}
+
+	headerCells := []core.Node{
+		core.Text{Content: l.tr("项目", "Project"), Style: core.Style{Width: core.Pt(180), FlexShrink: core.Shrink(0), FontSize: 13, FontWeight: 500, Color: colSecondary}},
+	}
+	for _, col := range matrixCols {
+		vc := colText
+		if col.warn {
+			vc = colWarn
+		}
+		headerCells = append(headerCells, core.View{
+			Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
+			Children: []core.Node{
+				core.Text{Content: col.label, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: vc, TextOverflow: core.EllipsizeTail}},
+				core.Text{Content: col.sub, Style: core.Style{FontSize: 12, Color: colSecondary, TextOverflow: core.EllipsizeTail}},
 			},
-			core.View{
-				Style:    core.Style{Padding: core.All(20), Gap: 8, Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 8},
-				Children: subChNodes,
+		})
+	}
+	matrixRows := []core.Node{
+		core.View{
+			Style: core.Style{
+				Direction:   core.Row,
+				AlignItems:  core.AlignCenter,
+				Padding:     core.Symmetric(12, 18),
+				Gap:         12,
+				Borders:     core.Edges{Bottom: 1},
+				BorderColor: colCardBorder,
 			},
+			Children: headerCells,
+		},
+	}
+	for i, p := range projects {
+		isLast := i == len(projects)-1
+		cells := []core.Node{
 			core.View{
-				Style: core.Style{Padding: core.All(20), Gap: 12, Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 8},
+				Style: core.Style{Width: core.Pt(180), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 				Children: []core.Node{
-					core.Text{Content: l.tr("安装位置", "Install Location"), Style: core.Style{FontSize: 16, FontWeight: 600, Color: colText}},
-					core.View{
-						Style: core.Style{Direction: core.Row, Gap: 8},
-						Children: []core.Node{
-							core.View{
-								Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
-								Children: []core.Node{
-									textInputField("engine-dir-input", func() string { return l.Config().EngineDir }, "~/sdk/nsgo", true, func(v string) {
-										l.SetEngineDir(v)
-									}),
-								},
-							},
-							secondaryBtn("engine-dir-change", l.tr("选择目录", "Browse"), nil, 36, func() {
-								l.PickEngineDir()
-							}),
-						},
-					},
-					core.Text{
-						Content: fmt.Sprintf("%s %s · %s %s", l.tr("已用", "Used"), l.EngineUsedSizeLabel(), l.tr("下载缓存", "Download cache"), l.CacheSizeLabel()),
-						Style:   core.Style{FontSize: 13, Color: colSecondary},
-					},
+					projectIcon(p.ID, p.Name, p.AccentColor, 20, 5),
+					core.Text{Content: p.Name, Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
 				},
 			},
-		},
+		}
+		for _, col := range matrixCols {
+			compat := l.ProjectCompat(p.ID, col.ver)
+			lbl, bg, fg := compatBadgeSpec(compat, l.IsSeeded())
+			cells = append(cells, core.View{
+				Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), AlignItems: core.AlignStart},
+				Children: []core.Node{
+					badgePill(lbl, bg, fg, false),
+				},
+			})
+		}
+		rowStyle := core.Style{
+			Direction:  core.Row,
+			AlignItems: core.AlignCenter,
+			Padding:    core.Symmetric(12, 18),
+			Gap:        12,
+		}
+		if !isLast {
+			rowStyle.Borders = core.Edges{Bottom: 1}
+			rowStyle.BorderColor = colCardBorder
+		}
+		matrixRows = append(matrixRows, core.View{
+			Style:    rowStyle,
+			Children: cells,
+		})
 	}
 
 	return core.View{
-		TestID: "view-engine",
-		Style:  core.Style{Gap: 28},
+		Style: core.Style{Gap: 12},
 		Children: []core.Node{
-			// Header
 			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 16},
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
 				Children: []core.Node{
-					core.Text{Content: l.tr("引擎", "Engines"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
-					core.View{
-						Style: core.Style{Direction: core.Row, Gap: 10},
-						Children: []core.Node{
-							secondaryBtn("engine-refresh", l.tr("刷新", "Refresh"), lucide.RefreshCw, 36, func() {
-								l.RefreshEngines()
-								l.RefreshReleases()
-							}),
-							secondaryBtn("engine-add-local", addLocalLabel, lucide.Code, 36, func() {
-								l.AddLocalEngine()
-							}),
-							primaryBtn("engine-install-new", l.tr("安装新版本", "Install Version"), lucide.Plus, 36, func() {
-								l.RefreshReleases()
-								l.Flash(l.tr("已在下方列出可安装版本", "Select a release below to install"))
-							}),
-						},
-					},
-				},
-			},
-			// Compatibility Matrix Section
-			core.View{
-				Style: core.Style{Gap: 14},
-				Children: []core.Node{
-					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween},
-						Children: []core.Node{
-							core.Text{Content: l.tr("项目兼容性", "Project Compatibility"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-							secondaryBtn("engine-recheck", recheckLabel, nil, 34, func() {
-								l.RecheckCompatibility()
-							}),
-						},
-					},
-					cardBox(matrixRows...),
 					core.View{
 						Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 16},
 						Children: []core.Node{
@@ -578,52 +589,12 @@ func engineView(l *Launcher) core.Node {
 							legendDot(colWarnDot, l.tr("有破坏性变更，需要改代码", "Breaking changes, code edits required")),
 						},
 					},
+					secondaryBtn("engine-recheck", recheckLabel, nil, 32, func() {
+						l.RecheckCompatibility()
+					}),
 				},
 			},
-			// Lower two-column split: Installed + Available on left, Aside on right
-			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 28},
-				Children: []core.Node{
-					core.View{
-						Style: core.Style{FlexGrow: 2, FlexBasis: core.Pt(520), MinWidth: core.Pt(0), Gap: 28},
-						Children: []core.Node{
-							core.View{
-								Style: core.Style{Gap: 14},
-								Children: []core.Node{
-									core.Text{Content: l.tr("已安装", "Installed"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-									cardBox(instRows...),
-								},
-							},
-							core.View{
-								Style: core.Style{Gap: 14},
-								Children: []core.Node{
-									core.View{
-										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
-										Children: []core.Node{
-											core.Text{Content: l.tr("可安装版本", "Available Versions"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-											core.View{
-												Style: core.Style{
-													Direction:    core.Row,
-													Gap:          4,
-													Padding:      core.All(4),
-													Background:   colSurface,
-													BorderWidth:  1,
-													BorderColor:  colCardBorder,
-													CornerRadius: 6,
-												},
-												Children: chTabNodes,
-											},
-										},
-									},
-									cardBox(availRows...),
-									core.Text{Content: channelNotes[activeCh], Style: core.Style{FontSize: 13, Color: colMuted}},
-								},
-							},
-						},
-					},
-					aside,
-				},
-			},
+			cardBox(matrixRows...),
 		},
 	}
 }
@@ -632,7 +603,7 @@ func legendDot(c core.Color, label string) core.Node {
 	return core.View{
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 		Children: []core.Node{
-			statusDot(c, 9),
+			statusDot(c, 8),
 			core.Text{Content: label, Style: core.Style{FontSize: 12, Color: colSecondary}},
 		},
 	}
