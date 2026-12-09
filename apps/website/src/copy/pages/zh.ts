@@ -119,7 +119,8 @@ export const zhPages: PagesCopy = {
     "starburst": "竞技场射击",
     "fountain": "粒子压力测试",
     "slidegem": "滑动三消",
-    "lantern3d": "2D ↔ 3D 场景切换"
+    "lantern3d": "2D ↔ 3D 场景切换",
+    "showcase3d": "黄昏小镇 3D"
   },
   "blurbs": {
     "caverun": "横版平台跳跃：探险者穿越三个洞穴，收集宝石、跳过史莱姆与岩浆，抵达出口传送门。游戏画在一个 Canvas 里，标题、暂停与结算界面都是原生视图。",
@@ -127,7 +128,8 @@ export const zhPages: PagesCopy = {
     "starburst": "俯视角双摇杆竞技场射击，粒子、物理与输入齐上阵。",
     "fountain": "粒子压力测试：四座喷泉维持 5000 个存活粒子。",
     "slidegem": "触屏优先的 6×6 滑动消除，没有一个外部素材文件。",
-    "lantern3d": "在 3D 灯笼神殿与 2D 庭院地图之间淡入淡出切换：glTF 场景、PBR 光照和原生 HUD，两个场景共用同一套输入与声音。"
+    "lantern3d": "在 3D 灯笼神殿与 2D 庭院地图之间淡入淡出切换：glTF 场景、PBR 光照和原生 HUD，两个场景共用同一套输入与声音。",
+    "showcase3d": "用 Kenney 的 CC0 模型搭出的小镇广场，太阳落下、灯笼亮起：带蒙皮动画的 glTF 角色、随时间变化的物理天空、阴影、雾、泛光和 GPU 萤火虫，还有可录制的脚本演示模式。"
   },
   "packages": {
     "title": "{n} 个包，按需导入",

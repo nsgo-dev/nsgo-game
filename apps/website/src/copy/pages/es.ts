@@ -119,7 +119,8 @@ export const esPages: PagesCopy = {
     "starburst": "Shooter de arena",
     "fountain": "Prueba de partículas",
     "slidegem": "Puzle match-3",
-    "lantern3d": "Escenas 2D ↔ 3D"
+    "lantern3d": "Escenas 2D ↔ 3D",
+    "showcase3d": "Pueblo 3D al atardecer"
   },
   "blurbs": {
     "caverun": "Un plataformas de desplazamiento lateral: un explorador cruza tres cavernas, recoge gemas, salta babosas y lava y llega al portal de salida. Se dibuja en un Canvas; sus pantallas de título, pausa y final son vistas nativas.",
@@ -127,7 +128,8 @@ export const esPages: PagesCopy = {
     "starburst": "Un shooter de arena cenital de doble stick con partículas, física y entrada.",
     "fountain": "Prueba de estrés de partículas: cuatro fuentes mantienen 5000 partículas vivas.",
     "slidegem": "Un match-3 deslizante de 6×6 pensado para táctil, sin un solo archivo de recursos externo.",
-    "lantern3d": "Pasa con un fundido entre un santuario de farolillos en 3D y un mapa del patio en 2D: un diorama glTF, iluminación PBR y un HUD nativo, con ambas escenas compartiendo entrada y sonido."
+    "lantern3d": "Pasa con un fundido entre un santuario de farolillos en 3D y un mapa del patio en 2D: un diorama glTF, iluminación PBR y un HUD nativo, con ambas escenas compartiendo entrada y sonido.",
+    "showcase3d": "Una plaza hecha con arte CC0 de Kenney donde se pone el sol y se encienden los farolillos: personajes glTF animados con skinning, cielo físico con hora del día, sombras, niebla, bloom y luciérnagas en la GPU, con un modo demo guionizado para grabar."
   },
   "packages": {
     "title": "{n} paquetes. Importa solo lo que necesites.",

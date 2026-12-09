@@ -119,7 +119,8 @@ export const frPages: PagesCopy = {
     "starburst": "Shooter d’arène",
     "fountain": "Test de particules",
     "slidegem": "Puzzle match-3",
-    "lantern3d": "Scènes 2D ↔ 3D"
+    "lantern3d": "Scènes 2D ↔ 3D",
+    "showcase3d": "Village 3D au coucher du soleil"
   },
   "blurbs": {
     "caverun": "Un jeu de plateforme à défilement horizontal : un explorateur traverse trois cavernes, ramasse des gemmes, saute par-dessus slimes et lave et atteint le portail de sortie. Il se dessine dans un Canvas ; ses écrans de titre, de pause et de fin sont des vues natives.",
@@ -127,7 +128,8 @@ export const frPages: PagesCopy = {
     "starburst": "Un shooter d’arène vu de dessus à deux sticks, avec particules, physique et entrées.",
     "fountain": "Test de charge : quatre fontaines maintiennent 5000 particules en vie.",
     "slidegem": "Un match-3 coulissant 6×6 pensé pour le tactile, sans aucun fichier de ressources externe.",
-    "lantern3d": "Passe en fondu d’un sanctuaire de lanternes en 3D à une carte de la cour en 2D : un diorama glTF, un éclairage PBR et un HUD natif, les deux scènes partageant entrées et son."
+    "lantern3d": "Passe en fondu d’un sanctuaire de lanternes en 3D à une carte de la cour en 2D : un diorama glTF, un éclairage PBR et un HUD natif, les deux scènes partageant entrées et son.",
+    "showcase3d": "Une place de village faite d’assets CC0 de Kenney où le soleil se couche et les lanternes s’allument : personnages glTF animés par skinning, ciel physique qui suit l’heure, ombres, brouillard, bloom et lucioles sur le GPU, avec un mode démo scripté pour l’enregistrement."
   },
   "packages": {
     "title": "{n} paquets. N’importez que l’essentiel.",

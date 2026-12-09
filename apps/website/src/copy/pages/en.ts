@@ -119,7 +119,8 @@ export const enPages = {
     "starburst": "Arena shooter",
     "fountain": "Particle stress test",
     "slidegem": "Match-3 puzzle",
-    "lantern3d": "2D ↔ 3D scenes"
+    "lantern3d": "2D ↔ 3D scenes",
+    "showcase3d": "3D town at sunset"
   },
   "blurbs": {
     "caverun": "A side-scrolling platformer: an explorer crosses three cave chambers, collects gems, hops over slimes and lava and reaches the exit portal. It draws into one Canvas; its title, pause and end screens are native views.",
@@ -127,7 +128,8 @@ export const enPages = {
     "starburst": "A top-down twin-stick arena shooter with particles, physics and input.",
     "fountain": "A particle stress scene: four fountains keep 5000 live particles.",
     "slidegem": "A touch-first 6×6 sliding match-3 with zero external asset files.",
-    "lantern3d": "Fades between a 3D lantern shrine and a 2D courtyard map: a glTF diorama, PBR lighting and a native HUD, with both scenes sharing one set of input and sound."
+    "lantern3d": "Fades between a 3D lantern shrine and a 2D courtyard map: a glTF diorama, PBR lighting and a native HUD, with both scenes sharing one set of input and sound.",
+    "showcase3d": "A Kenney CC0 town square where the sun sets and the lanterns come on: skinned glTF characters, a physical sky with a time of day, shadows, fog, bloom and GPU fireflies, with a scripted attract mode for recording."
   },
   "packages": {
     "title": "{n} packages. Import only what you need.",

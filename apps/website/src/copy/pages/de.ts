@@ -119,7 +119,8 @@ export const dePages: PagesCopy = {
     "starburst": "Arena-Shooter",
     "fountain": "Partikel-Stresstest",
     "slidegem": "Match-3-Puzzle",
-    "lantern3d": "2D ↔ 3D-Szenen"
+    "lantern3d": "2D ↔ 3D-Szenen",
+    "showcase3d": "3D-Dorf bei Sonnenuntergang"
   },
   "blurbs": {
     "caverun": "Ein Side-Scrolling-Plattformer: Ein Entdecker durchquert drei Höhlen, sammelt Edelsteine, springt über Schleime und Lava und erreicht das Ausgangsportal. Er zeichnet in ein Canvas; Titel-, Pause- und Endbildschirme sind native Views.",
@@ -127,7 +128,8 @@ export const dePages: PagesCopy = {
     "starburst": "Ein Twin-Stick-Arena-Shooter von oben, mit Partikeln, Physik und Eingabe.",
     "fountain": "Ein Partikel-Stresstest: Vier Fontänen halten 5000 lebende Partikel.",
     "slidegem": "Ein Touch-first-Match-3 auf 6×6 Feldern, ganz ohne externe Asset-Dateien.",
-    "lantern3d": "Blendet zwischen einem 3D-Laternenschrein und einer 2D-Hofkarte über: ein glTF-Diorama, PBR-Beleuchtung und ein natives HUD, beide Szenen mit gemeinsamer Eingabe und gemeinsamem Sound."
+    "lantern3d": "Blendet zwischen einem 3D-Laternenschrein und einer 2D-Hofkarte über: ein glTF-Diorama, PBR-Beleuchtung und ein natives HUD, beide Szenen mit gemeinsamer Eingabe und gemeinsamem Sound.",
+    "showcase3d": "Ein Dorfplatz aus CC0-Assets von Kenney, auf dem die Sonne untergeht und die Laternen angehen: geskinnte, animierte glTF-Figuren, ein physikalischer Himmel mit Tageszeit, Schatten, Nebel, Bloom und GPU-Glühwürmchen, dazu ein geskripteter Attract-Modus zum Aufnehmen."
   },
   "packages": {
     "title": "{n} Pakete. Importiere nur, was du brauchst.",

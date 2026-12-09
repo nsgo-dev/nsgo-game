@@ -119,7 +119,8 @@ export const ptPages: PagesCopy = {
     "starburst": "Shooter de arena",
     "fountain": "Teste de partículas",
     "slidegem": "Quebra-cabeça match-3",
-    "lantern3d": "Cenas 2D ↔ 3D"
+    "lantern3d": "Cenas 2D ↔ 3D",
+    "showcase3d": "Vila 3D ao pôr do sol"
   },
   "blurbs": {
     "caverun": "Um jogo de plataforma com rolagem lateral: um explorador atravessa três cavernas, coleta gemas, pula slimes e lava e chega ao portal de saída. É desenhado em um Canvas; as telas de título, pausa e fim são views nativas.",
@@ -127,7 +128,8 @@ export const ptPages: PagesCopy = {
     "starburst": "Um shooter de arena visto de cima, com dois analógicos, partículas, física e entrada.",
     "fountain": "Teste de estresse: quatro fontes mantêm 5000 partículas vivas.",
     "slidegem": "Um match-3 deslizante 6×6 feito para toque, sem nenhum arquivo de asset externo.",
-    "lantern3d": "Alterna com um fade entre um santuário de lanternas em 3D e um mapa do pátio em 2D: um diorama glTF, iluminação PBR e um HUD nativo, com as duas cenas compartilhando entrada e som."
+    "lantern3d": "Alterna com um fade entre um santuário de lanternas em 3D e um mapa do pátio em 2D: um diorama glTF, iluminação PBR e um HUD nativo, com as duas cenas compartilhando entrada e som.",
+    "showcase3d": "Uma praça feita com arte CC0 da Kenney onde o sol se põe e as lanternas se acendem: personagens glTF animados com skinning, céu físico com hora do dia, sombras, névoa, bloom e vaga-lumes na GPU, com um modo de demonstração roteirizado para gravação."
   },
   "packages": {
     "title": "{n} pacotes. Importe só o que precisar.",

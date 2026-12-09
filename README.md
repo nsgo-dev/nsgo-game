@@ -133,6 +133,7 @@ Try the examples directly in your browser in the [Playground](https://nsgo.games
 | **Fountain** | Particle stress test maintaining 5,000 live particles | [`examples/fountain`](examples/fountain/) |
 | **Slide Gem** | Touch-first 6×6 sliding match-3 with zero external assets | [`examples/slidegem`](examples/slidegem/) |
 | **Lantern 3D** | 2D ↔ 3D scene switching with glTF diorama, PBR lighting & shared input/audio | [`examples/lantern3d`](examples/lantern3d/) |
+| **Showcase 3D** | Town square at sunset in Kenney CC0 art: skinned characters, physical sky with a time of day, shadows, fog, GPU particles and a recordable attract mode | [`examples/showcase3d`](examples/showcase3d/) |
 | **Field Medic** | Small game shipping its own scene editor and editor plugin | [`examples/fieldmedic`](examples/fieldmedic/) |
 | **Star Catcher** | Complete 9-chapter step-by-step tutorial game | [`examples/tutorial`](examples/tutorial/) |
 | **Observatory** | Two-character visual novel scene with choices, backlog, auto and skip | [`examples/observatory`](examples/observatory/) |

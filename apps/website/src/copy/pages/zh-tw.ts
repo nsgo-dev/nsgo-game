@@ -119,7 +119,8 @@ export const zhTwPages: PagesCopy = {
     "starburst": "競技場射擊",
     "fountain": "粒子壓力測試",
     "slidegem": "滑動三消",
-    "lantern3d": "2D ↔ 3D 場景切換"
+    "lantern3d": "2D ↔ 3D 場景切換",
+    "showcase3d": "黃昏小鎮 3D"
   },
   "blurbs": {
     "caverun": "橫向捲軸平台跳躍：探險者穿越三個洞穴，收集寶石、跳過史萊姆與岩漿，抵達出口傳送門。遊戲畫在一個 Canvas 裡，標題、暫停與結算畫面都是原生視圖。",
@@ -127,7 +128,8 @@ export const zhTwPages: PagesCopy = {
     "starburst": "俯視角雙搖桿競技場射擊，粒子、物理與輸入全員到齊。",
     "fountain": "粒子壓力測試：四座噴泉維持 5000 個存活粒子。",
     "slidegem": "觸控優先的 6×6 滑動消除，沒有任何外部素材檔。",
-    "lantern3d": "在 3D 燈籠神殿與 2D 庭院地圖之間淡入淡出切換：glTF 場景、PBR 光照和原生 HUD，兩個場景共用同一套輸入與聲音。"
+    "lantern3d": "在 3D 燈籠神殿與 2D 庭院地圖之間淡入淡出切換：glTF 場景、PBR 光照和原生 HUD，兩個場景共用同一套輸入與聲音。",
+    "showcase3d": "用 Kenney 的 CC0 模型搭出的小鎮廣場，太陽落下、燈籠亮起：帶蒙皮動畫的 glTF 角色、隨時間變化的物理天空、陰影、霧、泛光和 GPU 螢火蟲，還有可錄製的腳本示範模式。"
   },
   "packages": {
     "title": "{n} 個套件，按需匯入",

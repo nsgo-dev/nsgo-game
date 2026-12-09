@@ -9,7 +9,7 @@ game 是用纯 Go 编写的 [NSGo](https://nsgo.dev/zh/) 应用 2D 与 3D 游戏
 ## 2D 与 3D
 
 1. **2D**：固定步长循环、输入动作、精灵、瓦片地图、场景、物理、光照、粒子、UI 和声音，以 60 fps 或显示器的刷新率绘制。
-2. **3D**：在 NSGo GPU 视图上带深度地绘制网格、相机、PBR 光照、骨骼动画、3D 物理、地形、体素和 glTF 模型。坐标系约定、Blender 4.x 导出清单、FBX/OBJ 转换与示例 glTF 资产见[从 Blender 导入 3D 模型](3d-models-blender.md)；包含轨道相机、动态光照、原生 HUD 以及共享输入与音频的 2D ↔ 3D 场景切换示例见 [Lantern 3D](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d)。
+2. **3D**：在 NSGo GPU 视图上带深度地绘制网格、相机、PBR 光照、骨骼动画、3D 物理、地形、体素和 glTF 模型。坐标系约定、Blender 4.x 导出清单、FBX/OBJ 转换与示例 glTF 资产见[从 Blender 导入 3D 模型](3d-models-blender.md)；包含轨道相机、动态光照、原生 HUD 以及共享输入与音频的 2D ↔ 3D 场景切换示例见 [Lantern 3D](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d)；用真实 CC0 美术资源搭建、带角色动画、昼夜变化、阴影、雾与 GPU 粒子的小镇广场见 [Showcase 3D](https://github.com/nsgo-dev/game/tree/main/examples/showcase3d)。
 3. **不做游戏也能用的 3D**：3D 相关的包同样服务于不是游戏的应用和工具。[场景文件](scenemodel.md)用基本体、glTF/OBJ/STL 模型和 [CSG](world3d.md) 实体以文本描述 3D 场景，[`cutscene`](cutscene.md) 在可以跳转到任意时间点的时间轴上播放它，[`render3d`](render3d.md) 在 GPU 视图上绘制它，也可以通过 NSGo 的软件渲染器无窗口（headless）渲染。这样的应用只导入这些包及其依赖，不会带上各类玩法包、编辑器或在线服务；[Kiln](https://github.com/nsgo-dev/kiln-app) 就是一例，它是给智能体用的无头 3D 建模与渲染工具。
 
 循环、输入动作、声音、资源和场景切换由 2D 与 3D 共用，可以在同一款游戏里自由混用 2D 与 3D 场景而无需重写架构。每个面向作者的文件——场景、预制体、材质、动画、数据表与项目配置——都是带版本的纯文本 YAML（[文件格式](formats.md)），既适合手工与编程智能体直接读写，也可以在可视化[场景编辑器](editor.md)中编辑。
