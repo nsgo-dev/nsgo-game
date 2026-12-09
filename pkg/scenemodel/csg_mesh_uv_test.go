@@ -69,7 +69,7 @@ func boxProjected(p, n math3d.Vec3, uv math3d.Vec2) bool {
 	return abs32(uv.X-want.X) < 1e-5 && abs32(uv.Y-want.Y) < 1e-5
 }
 
-// TestCSGMeshUVs checks that a csg.mesh file without TEXCOORD_0 on every primitive gets the box-projected UVs csg.FromMesh documents instead of UV (0, 0) on every vertex, and that a file with TEXCOORD_0 keeps its own (#3725).
+// TestCSGMeshUVs checks that a csg.mesh file without TEXCOORD_0 gets the box-projected UVs csg.FromMesh documents instead of UV (0, 0) on every vertex, and that a file with TEXCOORD_0 keeps its own (#3725).
 func TestCSGMeshUVs(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -77,7 +77,7 @@ func TestCSGMeshUVs(t *testing.T) {
 		wantProjected bool
 	}{
 		{"without TEXCOORD_0", false, false, true},
-		{"TEXCOORD_0 on one of two primitives", true, true, true},
+		{"without TEXCOORD_0 on two primitives", false, true, true},
 		{"with TEXCOORD_0", true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,6 +113,49 @@ func TestCSGMeshUVs(t *testing.T) {
 				t.Fatalf("%d of %d triangle corners carry the file's UVs, want all", own, total)
 			}
 		})
+	}
+}
+
+// csgMeshCornerUVs builds csgMeshUVScene with models/box.gltf holding gltf and returns the UV of every triangle corner of its mesh, in index order.
+func csgMeshCornerUVs(t *testing.T, gltf []byte) []math3d.Vec2 {
+	t.Helper()
+	scenemodel.ClearCSGCache()
+	built := buildUVScene(t, csgMeshUVScene, fstest.MapFS{"models/box.gltf": {Data: gltf}})
+	if len(built.Drawables) != 1 || len(built.Drawables[0].Parts) != 1 {
+		t.Fatalf("got %d drawables, want one with one part", len(built.Drawables))
+	}
+	m := built.Drawables[0].Parts[0].Mesh
+	if len(m.UVs) != len(m.Positions) || len(m.Indices) == 0 {
+		t.Fatalf("%d UVs and %d indices for %d positions", len(m.UVs), len(m.Indices), len(m.Positions))
+	}
+	uvs := make([]math3d.Vec2, len(m.Indices))
+	for k, idx := range m.Indices {
+		uvs[k] = m.UVs[idx]
+	}
+	return uvs
+}
+
+// TestCSGMeshPartialUVs checks that in a csg.mesh file where one primitive has TEXCOORD_0 and another does not, the first keeps its UVs and the second is box-projected exactly as in a file without TEXCOORD_0 (#3738).
+func TestCSGMeshPartialUVs(t *testing.T) {
+	mixed := csgMeshCornerUVs(t, unitBoxGLTF(t, true, true))
+	bare := csgMeshCornerUVs(t, unitBoxGLTF(t, false, true))
+	if len(mixed) != len(bare) {
+		t.Fatalf("%d corners with TEXCOORD_0 on one primitive, %d without it", len(mixed), len(bare))
+	}
+	own, projected := 0, 0
+	for k, uv := range mixed {
+		switch {
+		// The unit box's own UVs run from 0 to 1 across each face; its positions, and so its projected UVs, are at -0.5 and 0.5.
+		case (uv.X == 0 || uv.X == 1) && (uv.Y == 0 || uv.Y == 1):
+			own++
+		case uv == bare[k]:
+			projected++
+		default:
+			t.Fatalf("corner %d has UV %v, neither the file's nor the projected %v", k, uv, bare[k])
+		}
+	}
+	if own != len(mixed)/2 || projected != len(mixed)/2 {
+		t.Fatalf("%d corners keep the file's UVs and %d are projected, want %d of each", own, projected, len(mixed)/2)
 	}
 }
 

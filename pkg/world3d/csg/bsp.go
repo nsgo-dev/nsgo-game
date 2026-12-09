@@ -931,11 +931,19 @@ func (s *Solid) Intersect(other *Solid) (*Solid, error) {
 // kept as vertex colors and interpolated where faces are split; ToMesh
 // returns them, with opaque white on faces from solids without colors.
 func FromMesh(m render3d.Mesh, matID int) (*Solid, error) {
+	return FromMeshPartialUVs(m, nil, matID)
+}
+
+// FromMeshPartialUVs is FromMesh for a mesh whose UVs only some vertices have. hasUV holds one entry per position: a vertex whose entry is true keeps its UV from m.UVs, and every other vertex gets the planar projection FromMesh gives a mesh without UVs, so its triangle corners match those of the same mesh without UVs exactly. m must then have one UV per position; the UVs of vertices without one are ignored. A nil hasUV makes it FromMesh.
+func FromMeshPartialUVs(m render3d.Mesh, hasUV []bool, matID int) (*Solid, error) {
 	if len(m.Positions) == 0 {
 		return Empty(), nil
 	}
 	if err := m.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	if hasUV != nil && (len(hasUV) != len(m.Positions) || len(m.UVs) != len(m.Positions)) {
+		return nil, fmt.Errorf("%w: %d UV flags and %d UVs for %d positions", ErrInvalidInput, len(hasUV), len(m.UVs), len(m.Positions))
 	}
 	hasNormals := len(m.Normals) == len(m.Positions)
 	hasUVs := len(m.UVs) == len(m.Positions)
@@ -950,7 +958,7 @@ func FromMesh(m render3d.Mesh, matID int) (*Solid, error) {
 			}
 		}
 		var uv v2
-		if hasUVs {
+		if hasUVs && (hasUV == nil || hasUV[idx]) {
 			uv = v2From32(m.UVs[idx])
 		} else {
 			uv = boxProjectUV(pos, faceN)

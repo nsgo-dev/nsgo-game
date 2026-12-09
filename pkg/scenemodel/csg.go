@@ -301,8 +301,14 @@ type csgEvalPrep struct {
 	matIDs    map[string]int
 	materials []string
 	curves    map[*sceneformat.ObjectDoc]*bezierPath3D
-	meshes    map[*sceneformat.ObjectDoc]render3d.Mesh
+	meshes    map[*sceneformat.ObjectDoc]csgMesh
 	fonts     map[*sceneformat.ObjectDoc]*sfnt.Font
+}
+
+// csgMesh is a csg.mesh file as loadCSGMesh reads it: its triangles in one mesh, and, when only some of its primitives have TEXCOORD_0, which vertices have UVs (nil when all or none do).
+type csgMesh struct {
+	mesh  render3d.Mesh
+	hasUV []bool
 }
 
 func (p *csgEvalPrep) materialID(path string) int {
@@ -319,7 +325,7 @@ func (b *builder) evaluateCSG(o *sceneformat.ObjectDoc, n *scene3d.Node) ([32]by
 	prep := &csgEvalPrep{
 		matIDs: make(map[string]int),
 		curves: make(map[*sceneformat.ObjectDoc]*bezierPath3D),
-		meshes: make(map[*sceneformat.ObjectDoc]render3d.Mesh),
+		meshes: make(map[*sceneformat.ObjectDoc]csgMesh),
 		fonts:  make(map[*sceneformat.ObjectDoc]*sfnt.Font),
 	}
 	h := sha256.New()
@@ -520,11 +526,12 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 
 	// Resolve and hash external glTF mesh geometry.
 	if c.Shape == "mesh" {
-		m, err := b.loadCSGMesh(c.Mesh)
+		cm, err := b.loadCSGMesh(c.Mesh)
 		if err != nil {
 			return &csgError{rel: csgAt(rel, "csg", "mesh"), err: err}
 		}
-		prep.meshes[o] = m
+		prep.meshes[o] = cm
+		m := cm.mesh
 		writeUint32Hash(h, uint32(len(m.Positions)))
 		for _, p := range m.Positions {
 			writeFloat32Hash(h, p.X)
@@ -563,6 +570,18 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 			for _, uv := range m.UVs {
 				writeFloat32Hash(h, uv.X)
 				writeFloat32Hash(h, uv.Y)
+			}
+		}
+		// A file with TEXCOORD_0 on only some primitives box-projects the vertices of the others, whose UVs are zero placeholders, so which vertices have UVs decides the result; a file with UVs on all primitives or none writes nothing here and keeps its key.
+		if cm.hasUV != nil {
+			writeStringHash(h, "uvmask")
+			writeUint32Hash(h, uint32(len(cm.hasUV)))
+			for _, has := range cm.hasUV {
+				if has {
+					_, _ = h.Write([]byte{1})
+				} else {
+					_, _ = h.Write([]byte{0})
+				}
 			}
 		}
 	}
@@ -736,7 +755,8 @@ func (b *builder) evalCSGShape(o *sceneformat.ObjectDoc, prep *csgEvalPrep) (*cs
 		}
 		return csg.Text{Text: c.Text, Font: prep.fonts[o], Size: c.FontSize, Depth: c.Depth, Segments: c.Segments, Align: align, LineSpacing: c.LineSpacing}.Build()
 	case "mesh":
-		return csg.FromMesh(prep.meshes[o], 0)
+		cm := prep.meshes[o]
+		return csg.FromMeshPartialUVs(cm.mesh, cm.hasUV, 0)
 	default:
 		return nil, fmt.Errorf("unsupported CSG shape %q", c.Shape)
 	}
@@ -779,14 +799,16 @@ func (b *builder) loadCSGFont(path string) (*sfnt.Font, []byte, error) {
 	return f, data, nil
 }
 
-func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {
+// loadCSGMesh reads the glTF file at path into one mesh of its triangle primitives, in world space. Vertices of a primitive without TEXCOORD_0 get a zero UV, which hasUV marks when other primitives have TEXCOORD_0, and the mesh has no UVs when no primitive has it, so csg.FromMeshPartialUVs box-projects exactly those vertices.
+func (b *builder) loadCSGMesh(path string) (csgMesh, error) {
 	doc, err := b.loadModel(path)
 	if err != nil {
-		return render3d.Mesh{}, err
+		return csgMesh{}, err
 	}
 	var out render3d.Mesh
+	var hasUV []bool
 	colored := false
-	textured := true
+	textured, untextured := false, false
 	visiting := make([]bool, len(doc.Nodes))
 	var visitNode func(idx int, parentMat math3d.Mat4)
 	visitNode = func(idx int, parentMat math3d.Mat4) {
@@ -809,9 +831,6 @@ func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {
 					continue
 				}
 				base := uint32(len(out.Positions))
-				if len(prim.TexCoords0) == 0 {
-					textured = false
-				}
 				for i, p := range prim.Positions {
 					out.Positions = append(out.Positions, world.TransformPoint(p))
 					var nrm math3d.Vec3
@@ -823,10 +842,15 @@ func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {
 					}
 					out.Normals = append(out.Normals, nrm)
 					var uv math3d.Vec2
-					if i < len(prim.TexCoords0) {
+					has := i < len(prim.TexCoords0)
+					if has {
 						uv = prim.TexCoords0[i]
+						textured = true
+					} else {
+						untextured = true
 					}
 					out.UVs = append(out.UVs, uv)
+					hasUV = append(hasUV, has)
 					c := math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
 					if len(prim.Colors0) == len(prim.Positions) {
 						c, colored = prim.Colors0[i], true
@@ -861,16 +885,20 @@ func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {
 		visitNode(r, math3d.Mat4Identity())
 	}
 	if len(out.Indices) == 0 {
-		return render3d.Mesh{}, fmt.Errorf("csg mesh %q contains no triangles", path)
+		return csgMesh{}, fmt.Errorf("csg mesh %q contains no triangles", path)
 	}
 	if !colored {
 		out.LinearColors = nil
 	}
-	// A file without TEXCOORD_0 on every primitive gets no UVs, so csg.FromMesh box-projects the whole mesh as it does other operands instead of sampling UV (0, 0); keeping some primitives' UVs would leave the rest at zero.
-	if !textured {
+	// A file without TEXCOORD_0 gets no UVs, so csg.FromMesh box-projects the whole mesh as it does other operands instead of sampling UV (0, 0). One with TEXCOORD_0 on only some primitives keeps hasUV, so only the vertices of the others are box-projected.
+	switch {
+	case !textured:
 		out.UVs = nil
+		hasUV = nil
+	case !untextured:
+		hasUV = nil
 	}
-	return out, nil
+	return csgMesh{mesh: out, hasUV: hasUV}, nil
 }
 
 func modelRootNodes(doc *gltf.Document) []int {
