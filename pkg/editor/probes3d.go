@@ -38,6 +38,28 @@ func (e *Editor) SetObjectReflectionProbe(id string, probe *sceneformat.Reflecti
 	}
 	obj, _, _ := e.FindObject(id)
 	if obj == nil {
+		if info := e.ObjectOverrideInfo(id); info.Origin != ObjectLocal {
+			next := probe.Clone()
+			return e.editObjectOverride(id, "Edit Reflection Probe on "+id, sceneformat.CurrentVersion, func(ov *sceneformat.ObjectOverride, resolved, base *sceneformat.ObjectDoc) error {
+				if reflect.DeepEqual(resolved.ReflectionProbe, next) {
+					return nil
+				}
+				if next == nil {
+					if base != nil && base.ReflectionProbe != nil {
+						return fmt.Errorf("editor: cannot clear inherited reflection probe on %q; revert override or edit the source scene", id)
+					}
+					ov.ReflectionProbe = nil
+					return nil
+				}
+				check := resolved.Clone()
+				check.ReflectionProbe = next.Clone()
+				if err := sceneformat.CheckObjectReflectionProbe(&check); err != nil {
+					return err
+				}
+				ov.ReflectionProbe = next.Clone()
+				return nil
+			})
+		}
 		return fmt.Errorf("editor: object %q not found", id)
 	}
 	next := probe.Clone()
@@ -116,6 +138,28 @@ func (e *Editor) SetObjectLightProbeGrid(id string, grid *sceneformat.LightProbe
 	}
 	obj, _, _ := e.FindObject(id)
 	if obj == nil {
+		if info := e.ObjectOverrideInfo(id); info.Origin != ObjectLocal {
+			next := grid.Clone()
+			return e.editObjectOverride(id, "Edit Light Probe Grid on "+id, sceneformat.CurrentVersion, func(ov *sceneformat.ObjectOverride, resolved, base *sceneformat.ObjectDoc) error {
+				if reflect.DeepEqual(resolved.LightProbeGrid, next) {
+					return nil
+				}
+				if next == nil {
+					if base != nil && base.LightProbeGrid != nil {
+						return fmt.Errorf("editor: cannot clear inherited light probe grid on %q; revert override or edit the source scene", id)
+					}
+					ov.LightProbeGrid = nil
+					return nil
+				}
+				check := resolved.Clone()
+				check.LightProbeGrid = next.Clone()
+				if err := sceneformat.CheckObjectLightProbeGrid(&check); err != nil {
+					return err
+				}
+				ov.LightProbeGrid = next.Clone()
+				return nil
+			})
+		}
 		return fmt.Errorf("editor: object %q not found", id)
 	}
 	next := grid.Clone()
@@ -228,9 +272,13 @@ func (e *Editor) HasProbes3D() bool {
 	if e == nil || e.Doc == nil {
 		return false
 	}
+	doc := e.resolvedDoc()
+	if doc == nil {
+		doc = e.Doc
+	}
 	found := false
-	for li := range e.Doc.Layers {
-		sceneformat.WalkObjects(e.Doc.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
+	for li := range doc.Layers {
+		sceneformat.WalkObjects(doc.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
 			if o.ReflectionProbe != nil || o.LightProbeGrid != nil {
 				found = true
 				return false

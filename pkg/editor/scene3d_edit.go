@@ -697,9 +697,9 @@ func (e *Editor) ToggleLookThroughCamera3D() bool {
 }
 
 // EffectiveCamera3D returns the scene3d.Camera the 3D viewport currently draws through: the scene's
-// active 3D camera when LookThroughCamera3D is true, and Camera3D.SceneCamera otherwise.
+// active 3D camera when LookThroughCamera3D is true or during Play mode, and Camera3D.SceneCamera otherwise.
 func (e *Editor) EffectiveCamera3D(w, h float32) *scene3d.Camera {
-	if e != nil && e.lookThroughCamera3D {
+	if e != nil && (e.lookThroughCamera3D || e.playing) {
 		if cam, _, ok := e.ActiveSceneCamera3D(w, h); ok {
 			return cam
 		}

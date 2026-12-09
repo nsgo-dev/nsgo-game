@@ -1987,17 +1987,12 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 			TestID:   "inspector-light-bake",
 			Label:    ed.T("envPanel.light.bake"),
 			Disabled: disabled,
-			Options: func() []ui.Option[string] {
-				opts := []ui.Option[string]{
-					{Value: "", Label: "auto"},
-					{Value: "dynamic", Label: "dynamic"},
-					{Value: "off", Label: "off"},
-				}
-				if obj.Light.Kind != sceneformat.LightArea {
-					opts = append([]ui.Option[string]{{Value: "", Label: "auto"}, {Value: "static", Label: "static"}}, opts[1:]...)
-				}
-				return opts
-			}(),
+			Options: []ui.Option[string]{
+				{Value: "", Label: "auto"},
+				{Value: "static", Label: "static"},
+				{Value: "dynamic", Label: "dynamic"},
+				{Value: "off", Label: "off"},
+			},
 			Value: func() string {
 				_ = rev.Get()
 				if o, _ := ed.FindResolvedObject(objID); o != nil && o.Light != nil {

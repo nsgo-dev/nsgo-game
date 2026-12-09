@@ -601,6 +601,18 @@ func (e *Editor) runPlayStep(dt time.Duration, playProf *gamedebug.Profiler) {
 	e.playScene.Step(dt)
 	// Animated tiles of the scene's tilemaps advance as they do in the game.
 	e.playScene.Update(dt)
+	// Step 3D particle emitters and smoke/fire fluid domains in 3D play mode.
+	if e.ViewMode == ViewMode3D {
+		e.playElapsed3D += dt
+		if s3 := e.scene3D(); s3 != nil && s3.built != nil {
+			s3.built.StepParticles(dt)
+			for _, sd := range s3.built.SmokeDomains {
+				if sd != nil {
+					sd.SeekTime(e.playElapsed3D)
+				}
+			}
+		}
+	}
 	if e.playSignals != nil {
 		_ = e.playSignals.Flush()
 	}
@@ -632,6 +644,17 @@ func (e *Editor) stopInternal(sendMarks bool) error {
 	}
 	if e.PlayMovieRecording() {
 		_, _ = e.StopPlayMovie()
+	}
+	if e.playElapsed3D > 0 {
+		e.playElapsed3D = 0
+		if s3 := e.scene3D(); s3 != nil && s3.built != nil {
+			s3.built.SeekParticles(0, time.Second/60)
+			for _, sd := range s3.built.SmokeDomains {
+				if sd != nil {
+					sd.Reset()
+				}
+			}
+		}
 	}
 	if sendMarks {
 		e.SendPlayMarks()

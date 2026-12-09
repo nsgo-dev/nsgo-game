@@ -52,6 +52,10 @@ func (e *Editor) AddComponent(objectID, component string) error {
 				for _, f := range t.Fields {
 					value[f.Name] = f.Default
 				}
+			} else if t, ok := builtinEditorComponents.Lookup(component); ok {
+				for _, f := range t.Fields {
+					value[f.Name] = f.Default
+				}
 			}
 			return e.editObjectOverride(objectID, "Add component "+component, 2, func(ov *sceneformat.ObjectOverride, _, _ *sceneformat.ObjectDoc) error {
 				if ov.Components == nil {
@@ -83,6 +87,10 @@ func (e *Editor) AddComponent(objectID, component string) error {
 		}
 		if err := e.checkConnectionsWith(obj, component, value); err != nil {
 			return err
+		}
+	} else if t, ok := builtinEditorComponents.Lookup(component); ok {
+		for _, f := range t.Fields {
+			value[f.Name] = f.Default
 		}
 	}
 	e.History.Execute(&addComponentCmd{
@@ -515,7 +523,7 @@ func (e *Editor) addableComponents(objectID, query string) []string {
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	var out []string
-	for _, n := range e.components.Names() {
+	for _, n := range e.playComponentRegistry().Names() {
 		if _, has := obj.Components[n]; has {
 			continue
 		}

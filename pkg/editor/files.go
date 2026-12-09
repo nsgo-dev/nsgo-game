@@ -136,6 +136,10 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 							ed.report(ed.OpenRigProjectFile(p, ""))
 						case isGridMapFile(p):
 							ed.report(ed.OpenGridMapProjectFile(p))
+						case isDataTableFile(p):
+							ed.report(ed.OpenDataTableProjectFile(p))
+						case isAnimationFile(p):
+							ed.report(ed.OpenClipProjectFile(p))
 						case isScreenFile(p):
 							ed.report(ed.OpenHUDScreen(p))
 						case isPlaytestReportFile(p):

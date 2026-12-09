@@ -12,7 +12,7 @@ import (
 
 // reflectionProbeInspectorFields returns the inspector rows for objID's 3D reflection probe.
 func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, disabled func() bool, fieldRow func(string, core.Node) core.Node) []core.Node {
-	obj, _, _ := ed.FindObject(objID)
+	obj, _ := ed.FindResolvedObject(objID)
 	if obj == nil || obj.ReflectionProbe == nil {
 		return []core.Node{
 			ui.Button{
@@ -37,7 +37,7 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 
 	formatFloat := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 	mutate := func(fn func(p *sceneformat.ReflectionProbeDoc)) {
-		o, _, _ := ed.FindObject(objID)
+		o, _ := ed.FindResolvedObject(objID)
 		if o == nil || o.ReflectionProbe == nil {
 			return
 		}
@@ -57,7 +57,7 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 				Disabled: disabled,
 				Value: func() float64 {
 					_ = rev.Get()
-					if o, _, _ := ed.FindObject(objID); o != nil && o.ReflectionProbe != nil {
+					if o, _ := ed.FindResolvedObject(objID); o != nil && o.ReflectionProbe != nil {
 						return float64(read(o.ReflectionProbe)[idx])
 					}
 					return 0
@@ -108,7 +108,7 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 			Disabled: disabled,
 			Value: func() float64 {
 				_ = rev.Get()
-				if o, _, _ := ed.FindObject(objID); o != nil && o.ReflectionProbe != nil {
+				if o, _ := ed.FindResolvedObject(objID); o != nil && o.ReflectionProbe != nil {
 					return float64(o.ReflectionProbe.BlendDistance)
 				}
 				return 0
@@ -129,7 +129,7 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 			Disabled: disabled,
 			Value: func() float64 {
 				_ = rev.Get()
-				if o, _, _ := ed.FindObject(objID); o != nil && o.ReflectionProbe != nil {
+				if o, _ := ed.FindResolvedObject(objID); o != nil && o.ReflectionProbe != nil {
 					return float64(o.ReflectionProbe.EffectiveIntensity())
 				}
 				return 1
@@ -149,7 +149,7 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 			Disabled: disabled,
 			Value: func() float64 {
 				_ = rev.Get()
-				if o, _, _ := ed.FindObject(objID); o != nil && o.ReflectionProbe != nil {
+				if o, _ := ed.FindResolvedObject(objID); o != nil && o.ReflectionProbe != nil {
 					return float64(o.ReflectionProbe.Priority)
 				}
 				return 0
@@ -164,7 +164,7 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 			Disabled: disabled,
 			Checked: func() bool {
 				_ = rev.Get()
-				o, _, _ := ed.FindObject(objID)
+				o, _ := ed.FindResolvedObject(objID)
 				return o != nil && o.ReflectionProbe != nil && o.ReflectionProbe.EffectiveBoxProjection()
 			},
 			OnChange: func(on bool) {
@@ -186,7 +186,7 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 			},
 			Value: func() string {
 				_ = rev.Get()
-				if o, _, _ := ed.FindObject(objID); o != nil && o.ReflectionProbe != nil {
+				if o, _ := ed.FindResolvedObject(objID); o != nil && o.ReflectionProbe != nil {
 					return strconv.Itoa(o.ReflectionProbe.EffectiveResolution())
 				}
 				return "64"
@@ -204,7 +204,7 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 			Disabled:    disabled,
 			Value: func() string {
 				_ = rev.Get()
-				if o, _, _ := ed.FindObject(objID); o != nil && o.ReflectionProbe != nil {
+				if o, _ := ed.FindResolvedObject(objID); o != nil && o.ReflectionProbe != nil {
 					return o.ReflectionProbe.Cubemap
 				}
 				return ""
@@ -244,7 +244,7 @@ func reflectionProbeInspectorFields(ed *Editor, rev *core.Signal[uint64], objID 
 
 // lightProbeGridInspectorFields returns the inspector rows for objID's 3D light probe grid.
 func lightProbeGridInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, disabled func() bool, fieldRow func(string, core.Node) core.Node) []core.Node {
-	obj, _, _ := ed.FindObject(objID)
+	obj, _ := ed.FindResolvedObject(objID)
 	if obj == nil || obj.LightProbeGrid == nil {
 		return []core.Node{
 			ui.Button{
@@ -269,7 +269,7 @@ func lightProbeGridInspectorFields(ed *Editor, rev *core.Signal[uint64], objID s
 	formatFloat := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 	formatInt := func(v float64) string { return strconv.Itoa(int(math.Round(v))) }
 	mutate := func(fn func(g *sceneformat.LightProbeGridDoc)) {
-		o, _, _ := ed.FindObject(objID)
+		o, _ := ed.FindResolvedObject(objID)
 		if o == nil || o.LightProbeGrid == nil {
 			return
 		}
@@ -289,7 +289,7 @@ func lightProbeGridInspectorFields(ed *Editor, rev *core.Signal[uint64], objID s
 				Disabled: disabled,
 				Value: func() float64 {
 					_ = rev.Get()
-					if o, _, _ := ed.FindObject(objID); o != nil && o.LightProbeGrid != nil {
+					if o, _ := ed.FindResolvedObject(objID); o != nil && o.LightProbeGrid != nil {
 						return float64(read(o.LightProbeGrid)[idx])
 					}
 					return 0
@@ -327,7 +327,7 @@ func lightProbeGridInspectorFields(ed *Editor, rev *core.Signal[uint64], objID s
 			Disabled: disabled,
 			Value: func() float64 {
 				_ = rev.Get()
-				if o, _, _ := ed.FindObject(objID); o != nil && o.LightProbeGrid != nil {
+				if o, _ := ed.FindResolvedObject(objID); o != nil && o.LightProbeGrid != nil {
 					return float64(o.LightProbeGrid.EffectiveCounts()[idx])
 				}
 				return 2
@@ -381,7 +381,7 @@ func lightProbeGridInspectorFields(ed *Editor, rev *core.Signal[uint64], objID s
 			Disabled: disabled,
 			Value: func() float64 {
 				_ = rev.Get()
-				if o, _, _ := ed.FindObject(objID); o != nil && o.LightProbeGrid != nil {
+				if o, _ := ed.FindResolvedObject(objID); o != nil && o.LightProbeGrid != nil {
 					return float64(o.LightProbeGrid.EffectiveIntensity())
 				}
 				return 1
@@ -400,7 +400,7 @@ func lightProbeGridInspectorFields(ed *Editor, rev *core.Signal[uint64], objID s
 			Disabled:    disabled,
 			Value: func() string {
 				_ = rev.Get()
-				if o, _, _ := ed.FindObject(objID); o != nil && o.LightProbeGrid != nil {
+				if o, _ := ed.FindResolvedObject(objID); o != nil && o.LightProbeGrid != nil {
 					return o.LightProbeGrid.Data
 				}
 				return ""

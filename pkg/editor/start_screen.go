@@ -506,32 +506,39 @@ func (e *Editor) OpenStartExample(target string) error {
 		return e.RequestOpenProject(clean)
 	}
 	// Scene file: find enclosing game.yaml so assets/models/materials resolve against the project root.
-	dir := filepath.Dir(clean)
-	for cur := dir; ; {
-		if _, err := os.Stat(filepath.Join(cur, "game.yaml")); err == nil {
-			if err := e.OpenProject(cur); err != nil {
-				return err
-			}
-			rel, relErr := filepath.Rel(cur, clean)
-			if relErr == nil {
-				if err := e.OpenScene(filepath.ToSlash(rel)); err != nil {
+	openSceneTarget := func() error {
+		dir := filepath.Dir(clean)
+		for cur := dir; ; {
+			if _, err := os.Stat(filepath.Join(cur, "game.yaml")); err == nil {
+				if err := e.OpenProject(cur); err != nil {
 					return err
 				}
+				rel, relErr := filepath.Rel(cur, clean)
+				if relErr == nil {
+					if err := e.OpenScene(filepath.ToSlash(rel)); err != nil {
+						return err
+					}
+				}
+				e.SetStartScreenOpen(false)
+				return nil
 			}
-			e.SetStartScreenOpen(false)
-			return nil
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
+		if err := e.OpenFile(clean); err != nil {
+			return err
 		}
-		cur = parent
+		e.SetStartScreenOpen(false)
+		return nil
 	}
-	if err := e.OpenFile(clean); err != nil {
-		return err
-	}
-	e.SetStartScreenOpen(false)
-	return nil
+	return e.requestSwitch(PendingProjectAction{
+		Kind:    "open",
+		Target:  clean,
+		Summary: "Open " + filepath.Base(clean),
+	}, openSceneTarget)
 }
 
 // residueTemplates converts the configured project templates into the form internal/templateresidue expects.

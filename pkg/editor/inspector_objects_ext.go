@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -12,9 +13,10 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// EditObjectDoc applies fn to a clone of object id's SceneDoc entry as a single undoable
-// History command, auto-upgrading Doc.Version to sceneformat.CurrentVersion when the updated
-// object introduces version 4 features.
+// EditObjectDoc applies fn to a clone of object id's SceneDoc entry (or records a typed
+// sceneformat.ObjectOverride when id is inherited/instanced) as a single undoable History
+// command, auto-upgrading Doc.Version to sceneformat.CurrentVersion when the updated object
+// introduces version 4 features.
 func (e *Editor) EditObjectDoc(id, label string, fn func(*sceneformat.ObjectDoc)) error {
 	if e == nil || e.Doc == nil {
 		return errors.New("editor: no scene open")
@@ -22,16 +24,31 @@ func (e *Editor) EditObjectDoc(id, label string, fn func(*sceneformat.ObjectDoc)
 	if e.playing {
 		return ErrPlaying
 	}
+	if err := e.checkAgentTouchLock(id); err != nil {
+		return err
+	}
 	if fn == nil {
 		return nil
 	}
 	obj, _, _ := e.FindObject(id)
 	if obj == nil {
+		if info := e.ObjectOverrideInfo(id); info.Origin != ObjectLocal {
+			return e.editObjectOverride(id, label, sceneformat.CurrentVersion, func(ov *sceneformat.ObjectOverride, resolved, _ *sceneformat.ObjectDoc) error {
+				before := resolved.Clone()
+				after := resolved.Clone()
+				fn(&after)
+				applyObjectDocDiffToOverride(ov, &before, &after)
+				return nil
+			})
+		}
 		return fmt.Errorf("editor: object %q not found in scene", id)
 	}
 	before := obj.Clone()
 	after := obj.Clone()
 	fn(&after)
+	if reflect.DeepEqual(before, after) {
+		return nil
+	}
 	prevVersion := e.Doc.Version
 	nextVersion := prevVersion
 	if nextVersion < sceneformat.CurrentVersion && (usesScene3DFeatures(&after) || hasFur(&after) || hasParticles(&after) || drawsModel(&after) || hasOccluder(&after)) {
@@ -48,6 +65,99 @@ func (e *Editor) EditObjectDoc(id, label string, fn func(*sceneformat.ObjectDoc)
 	}
 	e.History.Execute(cmd)
 	return nil
+}
+
+func applyObjectDocDiffToOverride(ov *sceneformat.ObjectOverride, before, after *sceneformat.ObjectDoc) {
+	cloned := after.Clone()
+	if !reflect.DeepEqual(before.Visible, after.Visible) {
+		v := cloned.Visible == nil || *cloned.Visible
+		ov.Visible = sceneformat.Bool(v)
+	}
+	if before.Modulate != after.Modulate {
+		s := cloned.Modulate
+		ov.Modulate = &s
+	}
+	if before.SelfModulate != after.SelfModulate {
+		s := cloned.SelfModulate
+		ov.SelfModulate = &s
+	}
+	if before.CastShadow != after.CastShadow {
+		m := cloned.CastShadow
+		ov.CastShadow = &m
+	}
+	if before.SkipOcclusion != after.SkipOcclusion {
+		ov.SkipOcclusion = sceneformat.Bool(cloned.SkipOcclusion)
+	}
+	if before.ModelLights != after.ModelLights {
+		ov.ModelLights = sceneformat.Bool(cloned.ModelLights)
+	}
+	if before.Terrain != after.Terrain {
+		s := cloned.Terrain
+		ov.Terrain = &s
+	}
+	if before.Layers != after.Layers {
+		v := cloned.Layers
+		ov.Layers = &v
+	}
+	if before.ExtraCullMargin != after.ExtraCullMargin {
+		ov.ExtraCullMargin = sceneformat.Float32(cloned.ExtraCullMargin)
+	}
+	if !reflect.DeepEqual(before.VisibilityRange, after.VisibilityRange) {
+		ov.VisibilityRange = cloned.VisibilityRange
+	}
+	if !reflect.DeepEqual(before.MorphWeights, after.MorphWeights) {
+		cp := make(map[string]float32, len(cloned.MorphWeights))
+		for k, v := range cloned.MorphWeights {
+			cp[k] = v
+		}
+		ov.MorphWeights = &cp
+	}
+	if !reflect.DeepEqual(before.Lightmap, after.Lightmap) {
+		ov.Lightmap = cloned.Lightmap
+	}
+	if !reflect.DeepEqual(before.Subdivide, after.Subdivide) {
+		if cloned.Subdivide == nil {
+			ov.Subdivide = &sceneformat.SubdivideOverride{Levels: 0}
+		} else {
+			ov.Subdivide = &sceneformat.SubdivideOverride{Levels: cloned.Subdivide.Levels}
+		}
+	}
+	if !reflect.DeepEqual(before.Array, after.Array) {
+		ov.Array = cloned.Array
+	}
+	if !reflect.DeepEqual(before.CSG, after.CSG) {
+		ov.CSG = cloned.CSG
+	}
+	if !reflect.DeepEqual(before.FogVolume, after.FogVolume) {
+		ov.FogVolume = cloned.FogVolume
+	}
+	if !reflect.DeepEqual(before.SmokeDomain, after.SmokeDomain) {
+		ov.SmokeDomain = cloned.SmokeDomain
+	}
+	if !reflect.DeepEqual(before.Decal, after.Decal) {
+		ov.Decal = cloned.Decal
+	}
+	if !reflect.DeepEqual(before.Label3D, after.Label3D) {
+		ov.Label3D = cloned.Label3D
+	}
+	if !reflect.DeepEqual(before.Sprite3D, after.Sprite3D) {
+		ov.Sprite3D = cloned.Sprite3D
+	}
+	if !reflect.DeepEqual(before.Particles3D, after.Particles3D) {
+		ov.Particles3D = cloned.Particles3D
+	}
+	if !reflect.DeepEqual(before.Fur, after.Fur) {
+		ov.Fur = cloned.Fur
+	}
+	if !reflect.DeepEqual(before.Path3D, after.Path3D) {
+		ov.Path3D = cloned.Path3D
+	}
+	if !reflect.DeepEqual(before.Sound, after.Sound) {
+		ov.Sound = cloned.Sound
+	}
+	if !reflect.DeepEqual(before.SoundZone, after.SoundZone) {
+		ov.SoundZone = cloned.SoundZone
+	}
 }
 
 type editObjectDocCmd struct {
@@ -95,11 +205,7 @@ func inspectorExtendedObjectSections(
 	if obj == nil {
 		return nil
 	}
-	// Editing directly targets local scene objects; disable edits if object only exists via instance/inheritance without local entry.
-	localObj, _, _ := ed.FindObject(objID)
-	editDisabled := func() bool {
-		return disabled() || localObj == nil
-	}
+	editDisabled := disabled
 	fmtF := func(v float64) string { return strconv.FormatFloat(v, 'g', 6, 32) }
 	fmtI := func(v float64) string { return strconv.Itoa(int(math.Round(v))) }
 

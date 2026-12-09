@@ -1041,6 +1041,8 @@ type Editor struct {
 	colorVisionPreview a11y.ColorVision
 	// lookThroughCamera3D makes the 3D viewport render and project through the scene's active 3D camera (LookThroughCamera3D) instead of Camera3D.
 	lookThroughCamera3D bool
+	// playElapsed3D accumulates elapsed Play-in-Editor time for stepping 3D particles and smoke domains.
+	playElapsed3D time.Duration
 	// envPanelOpen controls whether the Scene Environment panel is shown.
 	envPanelOpen bool
 	// bakeExport3D holds state for the in-editor 3D Bake, Path-Trace Render & GLB Export panel.

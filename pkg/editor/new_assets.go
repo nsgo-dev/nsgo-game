@@ -208,7 +208,7 @@ func (e *Editor) ProjectImageFiles() []string {
 	return slices.Compact(out)
 }
 
-// ProjectModelFiles returns the slash-separated project paths of glTF files (.gltf, .glb) in the open project, sorted.
+// ProjectModelFiles returns the slash-separated project paths of 3D model files (.gltf, .glb, .obj, .stl) in the open project, sorted.
 func (e *Editor) ProjectModelFiles() []string {
 	if e == nil || e.ProjectPath == "" {
 		return nil
@@ -223,7 +223,7 @@ func (e *Editor) ProjectModelFiles() []string {
 			continue
 		}
 		switch strings.ToLower(path.Ext(f.Path)) {
-		case ".gltf", ".glb":
+		case ".gltf", ".glb", ".obj", ".stl":
 			out = append(out, f.Path)
 		}
 	}
