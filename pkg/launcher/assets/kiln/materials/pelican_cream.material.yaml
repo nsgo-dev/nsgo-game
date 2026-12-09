@@ -1,0 +1,6 @@
+type: material
+version: 1
+name: Pelican Plumage
+baseColor: '#f2ede2'
+metallic: 0.0
+roughness: 0.72

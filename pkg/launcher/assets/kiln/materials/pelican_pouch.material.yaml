@@ -1,0 +1,6 @@
+type: material
+version: 1
+name: Warm Pouch
+baseColor: '#e3812e'
+metallic: 0.0
+roughness: 0.55

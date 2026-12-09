@@ -1,109 +1,272 @@
-# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
-version: 2
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
 name: Pelican on Bicycle
+environment:
+  sky:
+    kind: gradient
+    zenith: '#4a7ec7'
+    horizon: '#dbe8f5'
+    ground: '#5d6b58'
+  ambientColor: '#9eb6d4'
+  ambientIntensity: 0.55
+  iblIntensity: 0.45
+  tonemapping: aces
+  exposure: 1.12
 layers:
-  - name: stage
-    space: world
+  - name: lighting
     objects:
-      - id: cam
+      - id: main_camera
         name: Main Camera
-        kind: camera
-        tag: camera
-        x: "1.35"
-        y: "1.20"
-      - id: sun
-        name: Key Sun Light
-        kind: light
-        tag: directional
-        x: "3.50"
-        y: "5.00"
-      - id: ground
-        name: Studio Ground
-        kind: mesh
-        material: ground
+        x: 2.65
+        "y": 2.45
+        posZ: 4.95
+        rotX: -0.22
+        rotY: 0.48
+        camera:
+          projection: perspective
+          fov: 40
+          near: 0.1
+          far: 80
+          current: true
+      - id: sun_light
+        name: Morning Sun
+        rotX: -0.78
+        rotY: 0.55
+        light:
+          kind: directional
+          color: '#fff4de'
+          intensity: 3.1
+          shadows: true
+  - name: ground
+    objects:
+      - id: plaza_base
+        name: Courtyard Base
+        children:
+          - id: plaza_disc
+            csg: {shape: cylinder, radius: 3.2, topRadius: 3.15, height: 0.24, segments: 36}
+            material: materials/plaza_tile.material.yaml
+            "y": -0.12
+          - id: plaza_rim
+            csg: {shape: torus, radius: 3.15, tubeRadius: 0.06, segments: 40, rings: 10}
+            material: materials/stone_warm.material.yaml
+            "y": 0.0
   - name: bicycle
-    space: world
     objects:
-      - id: bike_frame
-        name: Bicycle Frame
-        kind: mesh
-        material: frame
-        tag: csg-union
-      - id: wheel_front
-        name: Front Wheel
-        kind: mesh
-        material: tire
-        x: "0.52"
-        y: "0.34"
-      - id: wheel_rear
+      - id: rear_wheel
         name: Rear Wheel
-        kind: mesh
-        material: tire
-        x: "-0.52"
-        y: "0.34"
-      - id: crank_set
-        name: Crank & Pedals
-        kind: group
-        material: steel
-        x: "-0.06"
-        y: "0.30"
-  - name: rig_pelican
-    space: world
+        x: -1.05
+        "y": 0.68
+        children:
+          - id: rear_tire
+            csg: {shape: torus, radius: 0.62, tubeRadius: 0.085, segments: 32, rings: 14}
+            material: materials/rubber_tire.material.yaml
+            rotX: 1.5708
+          - id: rear_rim
+            csg: {shape: torus, radius: 0.53, tubeRadius: 0.032, segments: 32, rings: 10}
+            material: materials/chrome_steel.material.yaml
+            rotX: 1.5708
+          - id: rear_hub
+            csg: {shape: cylinder, radius: 0.09, height: 0.18, segments: 16}
+            material: materials/chrome_steel.material.yaml
+            rotX: 1.5708
+          - id: rear_spoke_1
+            csg: {shape: cylinder, radius: 0.014, height: 1.04, segments: 8}
+            material: materials/chrome_steel.material.yaml
+          - id: rear_spoke_2
+            csg: {shape: cylinder, radius: 0.014, height: 1.04, segments: 8}
+            material: materials/chrome_steel.material.yaml
+            rotZ: 1.0472
+          - id: rear_spoke_3
+            csg: {shape: cylinder, radius: 0.014, height: 1.04, segments: 8}
+            material: materials/chrome_steel.material.yaml
+            rotZ: 2.0944
+      - id: front_wheel
+        name: Front Wheel
+        x: 1.08
+        "y": 0.68
+        children:
+          - id: front_tire
+            csg: {shape: torus, radius: 0.62, tubeRadius: 0.085, segments: 32, rings: 14}
+            material: materials/rubber_tire.material.yaml
+            rotX: 1.5708
+          - id: front_rim
+            csg: {shape: torus, radius: 0.53, tubeRadius: 0.032, segments: 32, rings: 10}
+            material: materials/chrome_steel.material.yaml
+            rotX: 1.5708
+          - id: front_hub
+            csg: {shape: cylinder, radius: 0.09, height: 0.18, segments: 16}
+            material: materials/chrome_steel.material.yaml
+            rotX: 1.5708
+          - id: front_spoke_1
+            csg: {shape: cylinder, radius: 0.014, height: 1.04, segments: 8}
+            material: materials/chrome_steel.material.yaml
+          - id: front_spoke_2
+            csg: {shape: cylinder, radius: 0.014, height: 1.04, segments: 8}
+            material: materials/chrome_steel.material.yaml
+            rotZ: 1.0472
+          - id: front_spoke_3
+            csg: {shape: cylinder, radius: 0.014, height: 1.04, segments: 8}
+            material: materials/chrome_steel.material.yaml
+            rotZ: 2.0944
+      - id: bike_frame
+        name: Crimson Bike Frame
+        children:
+          - id: seat_tube
+            csg: {shape: cylinder, radius: 0.048, height: 0.92, segments: 14}
+            material: materials/bike_crimson.material.yaml
+            x: -0.35
+            "y": 1.06
+            rotZ: 0.24
+          - id: top_tube
+            csg: {shape: cylinder, radius: 0.046, height: 1.18, segments: 14}
+            material: materials/bike_crimson.material.yaml
+            x: 0.15
+            "y": 1.38
+            rotZ: 1.50
+          - id: down_tube
+            csg: {shape: cylinder, radius: 0.05, height: 1.15, segments: 14}
+            material: materials/bike_crimson.material.yaml
+            x: 0.28
+            "y": 1.00
+            rotZ: -0.78
+          - id: chain_stay
+            csg: {shape: cylinder, radius: 0.036, height: 0.95, segments: 12}
+            material: materials/bike_crimson.material.yaml
+            x: -0.60
+            "y": 0.66
+            rotZ: 1.5708
+          - id: seat_stay
+            csg: {shape: cylinder, radius: 0.034, height: 0.98, segments: 12}
+            material: materials/bike_crimson.material.yaml
+            x: -0.72
+            "y": 1.04
+            rotZ: -0.72
+          - id: front_fork
+            csg: {shape: cylinder, radius: 0.048, height: 1.12, segments: 14}
+            material: materials/bike_crimson.material.yaml
+            x: 0.88
+            "y": 1.14
+            rotZ: 0.34
+          - id: handlebar
+            csg: {shape: cylinder, radius: 0.034, height: 0.78, segments: 12}
+            material: materials/chrome_steel.material.yaml
+            x: 0.68
+            "y": 1.66
+            rotX: 1.5708
+          - id: grip_l
+            csg: {shape: cylinder, radius: 0.044, height: 0.20, segments: 12}
+            material: materials/rubber_tire.material.yaml
+            x: 0.68
+            "y": 1.66
+            posZ: 0.34
+            rotX: 1.5708
+          - id: grip_r
+            csg: {shape: cylinder, radius: 0.044, height: 0.20, segments: 12}
+            material: materials/rubber_tire.material.yaml
+            x: 0.68
+            "y": 1.66
+            posZ: -0.34
+            rotX: 1.5708
+          - id: saddle
+            csg: {shape: box, size: [0.46, 0.12, 0.24], bevel: 0.05, bevelSegments: 3}
+            material: materials/leather_saddle.material.yaml
+            x: -0.44
+            "y": 1.52
+          - id: crank_gear
+            csg: {shape: cylinder, radius: 0.18, height: 0.05, segments: 20}
+            material: materials/chrome_steel.material.yaml
+            x: -0.14
+            "y": 0.66
+            rotX: 1.5708
+  - name: character
     objects:
-      - id: pelican_body
-        name: Pelican Torso
-        kind: mesh
-        material: feather
-        x: "-0.24"
-        y: "0.90"
-      - id: pelican_head
-        name: Head & Beak
-        kind: bone
-        material: beak
-        x: "0.02"
-        y: "1.52"
-      - id: pelican_pouch
-        name: Throat Pouch
-        kind: mesh
-        material: pouch
-        x: "0.08"
-        y: "1.42"
-      - id: pelican_legs
-        name: IK Pedal Legs
-        kind: bone
-        material: leg
-        x: "-0.10"
-        y: "0.62"
-materials:
-  feather:
-    baseColor: "#F4F1EA"
-    roughness: "0.75"
-    metallic: "0.0"
-  beak:
-    baseColor: "#F2A93A"
-    roughness: "0.45"
-    metallic: "0.0"
-  pouch:
-    baseColor: "#EE8A4A"
-    roughness: "0.55"
-    metallic: "0.0"
-  leg:
-    baseColor: "#E07A3A"
-    roughness: "0.60"
-    metallic: "0.0"
-  frame:
-    baseColor: "#C8323C"
-    roughness: "0.35"
-    metallic: "0.2"
-  steel:
-    baseColor: "#C4C8CF"
-    roughness: "0.28"
-    metallic: "0.85"
-  tire:
-    baseColor: "#23252C"
-    roughness: "0.88"
-    metallic: "0.0"
-  ground:
-    baseColor: "#93A37A"
-    roughness: "0.95"
-    metallic: "0.0"
+      - id: pelican_character
+        name: Stylized Pelican
+        children:
+          - id: body_core
+            csg: {shape: capsule, radius: 0.40, height: 0.42, segments: 24, rings: 12}
+            material: materials/pelican_cream.material.yaml
+            x: -0.36
+            "y": 1.88
+            rotZ: 0.85
+          - id: tail_cone
+            csg: {shape: cone, radius: 0.22, height: 0.46, segments: 16}
+            material: materials/pelican_wing.material.yaml
+            x: -0.86
+            "y": 1.72
+            rotZ: 1.25
+          - id: wing_left
+            csg: {shape: capsule, radius: 0.18, height: 0.56, segments: 18, rings: 10}
+            material: materials/pelican_wing.material.yaml
+            x: -0.38
+            "y": 1.90
+            posZ: 0.34
+            rotZ: 1.15
+          - id: wing_right
+            csg: {shape: capsule, radius: 0.18, height: 0.56, segments: 18, rings: 10}
+            material: materials/pelican_wing.material.yaml
+            x: -0.38
+            "y": 1.90
+            posZ: -0.34
+            rotZ: 1.15
+          - id: neck_lower
+            csg: {shape: capsule, radius: 0.17, height: 0.46, segments: 18, rings: 10}
+            material: materials/pelican_cream.material.yaml
+            x: -0.02
+            "y": 2.34
+            rotZ: -0.18
+          - id: head_sphere
+            csg: {shape: sphere, radius: 0.27, segments: 24, rings: 16}
+            material: materials/pelican_cream.material.yaml
+            x: 0.10
+            "y": 2.68
+          - id: beak_upper
+            csg: {shape: box, size: [0.82, 0.13, 0.19], bevel: 0.05, bevelSegments: 3}
+            material: materials/pelican_beak.material.yaml
+            x: 0.62
+            "y": 2.68
+            rotZ: -0.06
+          - id: beak_pouch
+            csg: {shape: capsule, radius: 0.16, height: 0.48, segments: 18, rings: 10}
+            material: materials/pelican_pouch.material.yaml
+            x: 0.56
+            "y": 2.52
+            rotZ: 1.50
+          - id: eye_left
+            csg: {shape: sphere, radius: 0.055, segments: 14, rings: 10}
+            material: materials/rubber_tire.material.yaml
+            x: 0.24
+            "y": 2.75
+            posZ: 0.21
+          - id: eye_right
+            csg: {shape: sphere, radius: 0.055, segments: 14, rings: 10}
+            material: materials/rubber_tire.material.yaml
+            x: 0.24
+            "y": 2.75
+            posZ: -0.21
+          - id: leg_left
+            csg: {shape: cylinder, radius: 0.055, height: 0.82, segments: 12}
+            material: materials/pelican_beak.material.yaml
+            x: -0.22
+            "y": 1.18
+            posZ: 0.18
+            rotZ: -0.22
+          - id: leg_right
+            csg: {shape: cylinder, radius: 0.055, height: 0.82, segments: 12}
+            material: materials/pelican_beak.material.yaml
+            x: -0.26
+            "y": 1.12
+            posZ: -0.18
+            rotZ: 0.18
+          - id: foot_left
+            csg: {shape: box, size: [0.28, 0.06, 0.18], bevel: 0.02}
+            material: materials/pelican_pouch.material.yaml
+            x: -0.08
+            "y": 0.78
+            posZ: 0.18
+          - id: foot_right
+            csg: {shape: box, size: [0.28, 0.06, 0.18], bevel: 0.02}
+            material: materials/pelican_pouch.material.yaml
+            x: -0.28
+            "y": 0.68
+            posZ: -0.18

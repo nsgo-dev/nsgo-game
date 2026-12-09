@@ -1,0 +1,6 @@
+type: material
+version: 1
+name: Warm Limestone
+baseColor: '#9c9487'
+metallic: 0.0
+roughness: 0.86

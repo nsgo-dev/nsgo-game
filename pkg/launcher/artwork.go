@@ -535,7 +535,12 @@ func kilnRealSceneCanvas(ks KilnState) core.Node {
 			Height: core.Pt(312),
 		},
 		Draw: func(d *core.Drawing, s core.Size) {
-			w, h := float32(s.Width), float32(s.Height)
+			drawKilnRealSceneSchematic(d, ks, float32(s.Width), float32(s.Height))
+		},
+	}
+}
+
+func drawKilnRealSceneSchematic(d *core.Drawing, ks KilnState, w, h float32) {
 			bg := core.RGB(0x0D111A)
 			switch ks.Shading {
 			case "clay":
@@ -637,8 +642,6 @@ func kilnRealSceneCanvas(ks KilnState) core.Node {
 				d.SetFillColor(core.RGB(0xF59E0B))
 				fillCircle(d, px, py, 3.2)
 			}
-		},
-	}
 }
 
 func materialSphereCanvas(colorHex uint32, metallic string, size core.Points) core.Node {

@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -108,6 +109,12 @@ type Launcher struct {
 	kilnScenePath   string
 	kilnExampleID   string
 	kilnSceneInput  string
+	kiln3D          *kilnScene3D
+	kiln3DGen       uint64
+	kilnOrbitYaw    float32
+	kilnOrbitPitch  float32
+	kilnOrbitDist   float32
+	kilnOrbitCustom bool
 	kilnLocalScenes []string
 	kilnCheckIssues []string
 	kilnBinPath     string
@@ -3401,6 +3408,10 @@ type KilnState struct {
 	Shading        string
 	Camera         string
 	Azimuth        int
+	OrbitYaw       float32
+	OrbitPitch     float32
+	OrbitDist      float32
+	OrbitCustom    bool
 	Skeleton       bool
 	Frame          int
 	Playing        bool
@@ -3434,6 +3445,9 @@ func (l *Launcher) Kiln() KilnState {
 		isoKey = sel.Isolate
 	}
 	staticMode := isoKey != "" || l.kilnCamera == "orbit" || l.kilnShading == "wire" || l.kilnSkeleton
+	if l.kiln3D != nil {
+		staticMode = false
+	}
 	var overlay, cmd string
 	switch {
 	case isoKey != "":
@@ -3491,6 +3505,10 @@ func (l *Launcher) Kiln() KilnState {
 		Shading:        l.kilnShading,
 		Camera:         l.kilnCamera,
 		Azimuth:        l.kilnAzimuth,
+		OrbitYaw:       l.kilnOrbitYaw,
+		OrbitPitch:     l.kilnOrbitPitch,
+		OrbitDist:      l.kilnOrbitDist,
+		OrbitCustom:    l.kilnOrbitCustom,
 		Skeleton:       l.kilnSkeleton,
 		Frame:          l.kilnFrame,
 		Playing:        l.kilnPlaying,
@@ -3536,9 +3554,11 @@ func (l *Launcher) ExitKilnIsolate() {
 func (l *Launcher) SetKilnShading(mode string) {
 	l.mu.Lock()
 	l.kilnShading = mode
-	l.kilnIsolate = false
-	l.kilnSkeleton = false
-	l.kilnCamera = "scene"
+	if l.kiln3D == nil {
+		l.kilnIsolate = false
+		l.kilnSkeleton = false
+		l.kilnCamera = "scene"
+	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
@@ -3548,8 +3568,14 @@ func (l *Launcher) SetKilnShading(mode string) {
 func (l *Launcher) SetKilnCamera(mode string) {
 	l.mu.Lock()
 	l.kilnCamera = mode
+	if mode == "scene" {
+		l.kilnOrbitCustom = false
+	} else if !l.kilnOrbitCustom && l.kiln3D != nil {
+		l.kilnOrbitYaw = l.kiln3D.defaultYaw
+		l.kilnOrbitPitch = l.kiln3D.defaultPitch
+		l.kilnOrbitDist = l.kiln3D.defaultDist
+	}
 	l.kilnIsolate = false
-	l.kilnSkeleton = false
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
@@ -3561,18 +3587,98 @@ func (l *Launcher) StepKilnOrbit(deltaDeg int) {
 	az := ((l.kilnAzimuth+deltaDeg)%360 + 360) % 360
 	l.kilnAzimuth = (az / 30) * 30
 	l.kilnCamera = "orbit"
+	l.kilnOrbitCustom = false
 	l.kilnIsolate = false
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
 }
 
+// OrbitKilnDrag interactively orbits the 3D Kiln viewport camera by pointer delta (dx, dy) in points.
+func (l *Launcher) OrbitKilnDrag(dx, dy float32) {
+	l.mu.Lock()
+	if l.kiln3D == nil {
+		l.mu.Unlock()
+		return
+	}
+	if !l.kilnOrbitCustom {
+		l.kilnOrbitYaw = l.kiln3D.defaultYaw
+		if l.kilnCamera == "orbit" {
+			l.kilnOrbitYaw += float32(l.kilnAzimuth) * math.Pi / 180.0
+		}
+		l.kilnOrbitPitch = l.kiln3D.defaultPitch
+		l.kilnOrbitDist = l.kiln3D.defaultDist
+		l.kilnOrbitCustom = true
+	}
+	l.kilnOrbitYaw -= dx * 0.0085
+	l.kilnOrbitPitch += dy * 0.0075
+	if l.kilnOrbitPitch < -1.30 {
+		l.kilnOrbitPitch = -1.30
+	}
+	if l.kilnOrbitPitch > 1.35 {
+		l.kilnOrbitPitch = 1.35
+	}
+	deg := int(math.Round(float64((l.kilnOrbitYaw-l.kiln3D.defaultYaw)*180.0/math.Pi))) % 360
+	if deg < 0 {
+		deg += 360
+	}
+	l.kilnAzimuth = deg
+	l.kilnCamera = "orbit"
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// ZoomKiln adjusts the 3D Kiln viewport orbit distance from scroll wheel input.
+func (l *Launcher) ZoomKiln(deltaY float32) {
+	l.mu.Lock()
+	if l.kiln3D == nil {
+		l.mu.Unlock()
+		return
+	}
+	if !l.kilnOrbitCustom {
+		l.kilnOrbitYaw = l.kiln3D.defaultYaw
+		l.kilnOrbitPitch = l.kiln3D.defaultPitch
+		l.kilnOrbitDist = l.kiln3D.defaultDist
+		l.kilnOrbitCustom = true
+	}
+	factor := float32(math.Exp(float64(deltaY) * 0.0025))
+	dist := l.kilnOrbitDist * factor
+	minD := l.kiln3D.sceneRadius * 0.65
+	if minD < 1.2 {
+		minD = 1.2
+	}
+	maxD := l.kiln3D.sceneRadius * 4.5
+	if maxD < 12 {
+		maxD = 12
+	}
+	if dist < minD {
+		dist = minD
+	}
+	if dist > maxD {
+		dist = maxD
+	}
+	l.kilnOrbitDist = dist
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// KilnScene3D returns the compiled 3D scene currently loaded in Kiln, or nil when none is loaded.
+func (l *Launcher) KilnScene3D() *kilnScene3D {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.kiln3D
+}
+
 // ToggleKilnSkeleton toggles the skeleton + grid overlay in the Kiln viewport.
 func (l *Launcher) ToggleKilnSkeleton() {
 	l.mu.Lock()
 	l.kilnSkeleton = !l.kilnSkeleton
-	l.kilnIsolate = false
-	l.kilnCamera = "scene"
+	if l.kiln3D == nil {
+		l.kilnIsolate = false
+		l.kilnCamera = "scene"
+	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
@@ -5183,9 +5289,31 @@ func (l *Launcher) OpenKilnScene(path string) error {
 		return err
 	}
 	l.mu.Lock()
+	nextGen := l.kiln3DGen + 1
+	l.mu.Unlock()
+	s3d, _ := loadKilnScene3D(path, nextGen)
+	if s3d != nil && s3d.built != nil && len(mats) == 1 && mats[0].ID == "default" {
+		if extracted := extractKilnMaterialsFromBuilt(s3d.built); len(extracted) > 0 {
+			mats = extracted
+		}
+	}
+	l.mu.Lock()
 	l.kilnExampleID = ""
 	l.kilnScenePath = shortenHome(expandHome(path))
 	l.kilnSceneInput = l.kilnScenePath
+	l.kiln3D = s3d
+	l.kiln3DGen = nextGen
+	l.kilnOrbitCustom = false
+	l.kilnAzimuth = 0
+	l.kilnFrame = 1
+	l.kilnPlaying = false
+	l.kilnCamera = "scene"
+	l.kilnShading = "lit"
+	if s3d != nil {
+		l.kilnOrbitYaw = s3d.defaultYaw
+		l.kilnOrbitPitch = s3d.defaultPitch
+		l.kilnOrbitDist = s3d.defaultDist
+	}
 	l.kilnNodes = nodes
 	l.kilnMaterials = mats
 	l.kilnCheckIssues = issues
@@ -5245,6 +5373,9 @@ func (l *Launcher) CloseKilnScene() {
 	l.kilnExampleID = ""
 	l.kilnScenePath = ""
 	l.kilnSceneInput = ""
+	l.kiln3D = nil
+	l.kiln3DGen++
+	l.kilnOrbitCustom = false
 	l.kilnNodes = nil
 	l.kilnMaterials = nil
 	l.kilnCheckIssues = nil

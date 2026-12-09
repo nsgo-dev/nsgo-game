@@ -1,92 +1,258 @@
-# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
-version: 2
-name: Knight Keep Props
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
+name: Knight Keep Tower
+environment:
+  sky:
+    kind: gradient
+    zenith: '#2c4c7e'
+    horizon: '#c9b39c'
+    ground: '#2b2c32'
+  ambientColor: '#7a8ba8'
+  ambientIntensity: 0.42
+  iblIntensity: 0.35
+  tonemapping: aces
+  exposure: 1.1
 layers:
-  - name: hero
-    space: world
+  - name: lighting
     objects:
-      - id: knight_armor
-        name: Miniature Knight
-        kind: group
-        material: steel_armor
-        x: "0.00"
-        y: "0.95"
-      - id: cobalt_cape
-        name: Flowing Cape
-        kind: mesh
-        material: cobalt_cloth
-        x: "-0.22"
-        y: "1.10"
-      - id: rune_sword
-        name: Glowing Rune Blade
-        kind: mesh
-        material: ember_glow
-        x: "0.48"
-        y: "0.85"
-      - id: oak_shield
-        name: Heraldic Shield
-        kind: mesh
-        material: oak_wood
-        x: "-0.36"
-        y: "0.82"
+      - id: main_camera
+        name: Main Camera
+        x: 4.95
+        "y": 4.35
+        posZ: 6.85
+        rotX: -0.35
+        rotY: 0.62
+        camera:
+          projection: perspective
+          fov: 42
+          near: 0.1
+          far: 100
+          current: true
+      - id: sun_key
+        name: Golden Hour Sun
+        rotX: -0.75
+        rotY: 0.68
+        light:
+          kind: directional
+          color: '#ffe4bc'
+          intensity: 3.2
+          shadows: true
+      - id: brazier_light_l
+        name: Left Brazier Glow
+        x: -1.55
+        "y": 1.35
+        posZ: 1.75
+        light:
+          kind: point
+          color: '#ff8a2b'
+          intensity: 5.0
+          range: 6.5
+      - id: brazier_light_r
+        name: Right Brazier Glow
+        x: 1.55
+        "y": 1.35
+        posZ: 1.75
+        light:
+          kind: point
+          color: '#ff8a2b'
+          intensity: 5.0
+          range: 6.5
   - name: architecture
-    space: world
     objects:
-      - id: gate_arch
-        name: Carved Keep Arch
-        kind: mesh
-        material: carved_stone
-        x: "-1.40"
-        y: "1.90"
-      - id: key_pedestal
-        name: Mossy Key Pedestal
-        kind: mesh
-        material: carved_stone
-        x: "1.55"
-        y: "0.65"
-      - id: golden_key
-        name: Temple Key
-        kind: mesh
-        material: gold_key
-        x: "1.55"
-        y: "1.28"
+      - id: courtyard_plinth
+        name: Courtyard Plinth
+        csg:
+          op: union
+        children:
+          - id: plinth_base
+            csg: {shape: box, size: [6.4, 0.36, 6.4], bevel: 0.06, bevelSegments: 3}
+            material: materials/stone_dark.material.yaml
+            "y": -0.18
+          - id: plinth_step
+            csg: {shape: box, size: [5.4, 0.22, 5.4], bevel: 0.04, bevelSegments: 2}
+            material: materials/moss_stone.material.yaml
+            "y": 0.11
+      - id: keep_tower
+        name: Keep Fortress Tower
+        "y": 0.22
+        posZ: -0.45
+        csg:
+          op: union
+        children:
+          - id: tower_body
+            csg: {shape: box, size: [2.7, 3.0, 2.5], bevel: 0.08, bevelSegments: 3}
+            material: materials/stone_warm.material.yaml
+            "y": 1.5
+          - id: tower_hollow
+            csg: {shape: box, size: [2.1, 2.5, 1.9], op: subtract}
+            material: materials/stone_dark.material.yaml
+            "y": 1.3
+          - id: gate_cutout
+            csg: {shape: box, size: [1.05, 1.35, 1.0], op: subtract}
+            material: materials/stone_dark.material.yaml
+            "y": 0.68
+            posZ: 1.15
+          - id: gate_arch_cut
+            csg: {shape: cylinder, radius: 0.525, height: 1.0, segments: 20, op: subtract}
+            material: materials/stone_dark.material.yaml
+            "y": 1.35
+            posZ: 1.15
+            rotX: 1.5708
+          - id: window_front
+            csg: {shape: box, size: [0.36, 0.72, 0.8], op: subtract}
+            material: materials/stone_dark.material.yaml
+            "y": 2.35
+            posZ: 1.15
+          - id: window_side
+            csg: {shape: box, size: [0.8, 0.72, 0.36], op: subtract}
+            material: materials/stone_dark.material.yaml
+            x: 1.25
+            "y": 2.15
+          - id: parapet_ledge
+            csg: {shape: box, size: [3.05, 0.22, 2.85], bevel: 0.04, bevelSegments: 2}
+            material: materials/stone_dark.material.yaml
+            "y": 3.05
+          - id: merlon_fl
+            csg: {shape: box, size: [0.62, 0.45, 0.56], bevel: 0.03}
+            material: materials/stone_warm.material.yaml
+            x: -1.12
+            "y": 3.36
+            posZ: 1.05
+          - id: merlon_fr
+            csg: {shape: box, size: [0.62, 0.45, 0.56], bevel: 0.03}
+            material: materials/stone_warm.material.yaml
+            x: 1.12
+            "y": 3.36
+            posZ: 1.05
+          - id: merlon_bl
+            csg: {shape: box, size: [0.62, 0.45, 0.56], bevel: 0.03}
+            material: materials/stone_warm.material.yaml
+            x: -1.12
+            "y": 3.36
+            posZ: -1.05
+          - id: merlon_br
+            csg: {shape: box, size: [0.62, 0.45, 0.56], bevel: 0.03}
+            material: materials/stone_warm.material.yaml
+            x: 1.12
+            "y": 3.36
+            posZ: -1.05
+          - id: merlon_fm
+            csg: {shape: box, size: [0.58, 0.45, 0.50], bevel: 0.03}
+            material: materials/stone_warm.material.yaml
+            "y": 3.36
+            posZ: 1.05
+      - id: altar_pedestal
+        name: Key Altar Pedestal
+        "y": 0.22
+        posZ: 1.85
+        csg:
+          op: union
+        children:
+          - id: altar_step
+            csg: {shape: cylinder, radius: 0.72, topRadius: 0.62, height: 0.24, segments: 8}
+            material: materials/stone_dark.material.yaml
+            "y": 0.12
+          - id: altar_column
+            csg: {shape: cylinder, radius: 0.36, topRadius: 0.32, height: 0.58, segments: 8}
+            material: materials/stone_warm.material.yaml
+            "y": 0.52
+          - id: altar_cap
+            csg: {shape: box, size: [0.82, 0.12, 0.82], bevel: 0.03}
+            material: materials/stone_dark.material.yaml
+            "y": 0.85
   - name: props
-    space: world
     objects:
-      - id: iron_brazier
-        name: Courtyard Brazier
-        kind: light
-        material: ember_glow
-        x: "-0.95"
-        y: "0.75"
-      - id: wooden_crate
-        name: Supply Crates
-        kind: mesh
-        material: oak_wood
-        x: "0.85"
-        y: "0.40"
-materials:
-  steel_armor:
-    baseColor: "#B7C1CE"
-    roughness: "0.30"
-    metallic: "0.88"
-  cobalt_cloth:
-    baseColor: "#2563EB"
-    roughness: "0.80"
-    metallic: "0.0"
-  gold_key:
-    baseColor: "#F5B82E"
-    roughness: "0.22"
-    metallic: "0.95"
-  carved_stone:
-    baseColor: "#8E877A"
-    roughness: "0.90"
-    metallic: "0.0"
-  oak_wood:
-    baseColor: "#8C5A36"
-    roughness: "0.76"
-    metallic: "0.0"
-  ember_glow:
-    baseColor: "#38BDF8"
-    roughness: "0.20"
-    metallic: "0.10"
+      - id: temple_key
+        name: Golden Temple Key
+        "y": 1.38
+        posZ: 1.85
+        rotZ: 0.35
+        rotY: 0.45
+        csg:
+          op: union
+        children:
+          - id: key_ring
+            csg: {shape: torus, radius: 0.22, tubeRadius: 0.055, segments: 24, rings: 12}
+            material: materials/gold_temple.material.yaml
+            "y": 0.22
+            rotX: 1.5708
+          - id: key_shaft
+            csg: {shape: cylinder, radius: 0.045, height: 0.52, segments: 12}
+            material: materials/gold_temple.material.yaml
+            "y": -0.18
+          - id: key_tooth_1
+            csg: {shape: box, size: [0.18, 0.06, 0.05], bevel: 0.01}
+            material: materials/gold_temple.material.yaml
+            x: 0.11
+            "y": -0.32
+          - id: key_tooth_2
+            csg: {shape: box, size: [0.14, 0.06, 0.05], bevel: 0.01}
+            material: materials/gold_temple.material.yaml
+            x: 0.09
+            "y": -0.42
+      - id: brazier_left
+        name: Iron Brazier Left
+        x: -1.55
+        "y": 0.22
+        posZ: 1.75
+        csg:
+          op: union
+        children:
+          - id: brazier_l_stand
+            csg: {shape: cylinder, radius: 0.22, topRadius: 0.12, height: 0.72, segments: 12}
+            material: materials/iron_forged.material.yaml
+            "y": 0.36
+          - id: brazier_l_bowl
+            csg: {shape: cylinder, radius: 0.18, topRadius: 0.34, height: 0.26, segments: 12}
+            material: materials/iron_forged.material.yaml
+            "y": 0.80
+          - id: brazier_l_flame
+            csg: {shape: sphere, radius: 0.20, segments: 16, rings: 12}
+            material: materials/ember_glow.material.yaml
+            "y": 0.96
+      - id: brazier_right
+        name: Iron Brazier Right
+        x: 1.55
+        "y": 0.22
+        posZ: 1.75
+        csg:
+          op: union
+        children:
+          - id: brazier_r_stand
+            csg: {shape: cylinder, radius: 0.22, topRadius: 0.12, height: 0.72, segments: 12}
+            material: materials/iron_forged.material.yaml
+            "y": 0.36
+          - id: brazier_r_bowl
+            csg: {shape: cylinder, radius: 0.18, topRadius: 0.34, height: 0.26, segments: 12}
+            material: materials/iron_forged.material.yaml
+            "y": 0.80
+          - id: brazier_r_flame
+            csg: {shape: sphere, radius: 0.20, segments: 16, rings: 12}
+            material: materials/ember_glow.material.yaml
+            "y": 0.96
+      - id: herald_banner
+        name: Heraldic Banner
+        x: 1.75
+        "y": 0.22
+        posZ: 0.25
+        csg:
+          op: union
+        children:
+          - id: banner_pole
+            csg: {shape: cylinder, radius: 0.045, height: 2.8, segments: 12}
+            material: materials/wood_oak.material.yaml
+            "y": 1.4
+          - id: banner_finial
+            csg: {shape: cone, radius: 0.09, height: 0.26, segments: 12}
+            material: materials/gold_temple.material.yaml
+            "y": 2.9
+          - id: banner_bar
+            csg: {shape: cylinder, radius: 0.035, height: 0.85, segments: 10}
+            material: materials/iron_forged.material.yaml
+            "y": 2.55
+            rotZ: 1.5708
+          - id: banner_cloth
+            csg: {shape: box, size: [0.72, 1.35, 0.04], bevel: 0.01}
+            material: materials/crimson_banner.material.yaml
+            "y": 1.85
+            posZ: 0.05

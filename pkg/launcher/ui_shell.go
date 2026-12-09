@@ -201,11 +201,16 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 											Animated: m.Style(),
 										},
 										Children: []core.Node{
-											core.Dynamic(func(cx *core.Scope) core.Node {
-												_ = rev.Get()
-												applyPalette(cx.Env().Dark())
-												return pageView(cx, l)
-											}),
+											func() core.Node {
+												if strings.HasSuffix(route, ":"+string(ViewKiln)) {
+													return kilnPageShell(cx, rev, l)
+												}
+												return core.Dynamic(func(cx *core.Scope) core.Node {
+													_ = rev.Get()
+													applyPalette(cx.Env().Dark())
+													return pageView(cx, l)
+												})
+											}(),
 										},
 									}
 								},

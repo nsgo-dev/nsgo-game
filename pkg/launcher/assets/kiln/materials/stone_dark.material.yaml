@@ -1,0 +1,6 @@
+type: material
+version: 1
+name: Dark Slate
+baseColor: '#4b5059'
+metallic: 0.05
+roughness: 0.78

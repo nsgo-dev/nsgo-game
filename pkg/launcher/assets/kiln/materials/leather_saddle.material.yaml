@@ -1,0 +1,6 @@
+type: material
+version: 1
+name: Saddle Leather
+baseColor: '#5e3b24'
+metallic: 0.0
+roughness: 0.64

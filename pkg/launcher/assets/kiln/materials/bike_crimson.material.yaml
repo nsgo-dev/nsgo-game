@@ -1,0 +1,8 @@
+type: material
+version: 1
+name: Bike Frame Red
+baseColor: '#c92b37'
+metallic: 0.62
+roughness: 0.26
+clearcoat: 0.85
+clearcoatRoughness: 0.12

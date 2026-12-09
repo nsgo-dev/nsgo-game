@@ -1,0 +1,7 @@
+type: material
+version: 1
+name: Brazier Flame
+baseColor: '#ff8c24'
+metallic: 0.0
+roughness: 0.3
+emissive: '#ff7a18'

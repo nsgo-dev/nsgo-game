@@ -1,0 +1,7 @@
+type: material
+version: 1
+name: Ion Thruster
+baseColor: '#482610'
+metallic: 0.1
+roughness: 0.2
+emissive: '#ff9d2e'

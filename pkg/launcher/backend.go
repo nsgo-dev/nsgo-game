@@ -509,7 +509,30 @@ func loadKilnSceneWithChecks(path string) ([]KilnNode, []KilnMaterial, []string,
 
 	objectCount := 0
 	layerCount := 0
-	// Parse NSGo scene.v1 / scene.v2 `layers[].objects[]` hierarchy.
+	assetRoot := resolveKilnAssetRoot(exp)
+	seenMatPaths := map[string]bool{}
+	var refMatPaths []string
+	collectMatRef := func(matPath string) {
+		if matPath == "" || seenMatPaths[matPath] {
+			return
+		}
+		seenMatPaths[matPath] = true
+		refMatPaths = append(refMatPaths, matPath)
+	}
+	var walkChildren func(rawChildren []any)
+	walkChildren = func(rawChildren []any) {
+		for _, rc := range rawChildren {
+			cm, ok := rc.(map[string]any)
+			if !ok {
+				continue
+			}
+			collectMatRef(stringField(cm, "material"))
+			if sub, ok := cm["children"].([]any); ok {
+				walkChildren(sub)
+			}
+		}
+	}
+	// Parse NSGo scene.v1 / scene.v2 / scene.v4 `layers[].objects[]` hierarchy.
 	if rawLayers, ok := doc["layers"].([]any); ok {
 		for li, rawLayer := range rawLayers {
 			lm, ok := rawLayer.(map[string]any)
@@ -560,11 +583,15 @@ func loadKilnSceneWithChecks(path string) ([]KilnNode, []KilnMaterial, []string,
 				model := stringField(om, "model")
 				if kind == "" {
 					switch {
-					case om["camera"] != nil:
-						kind = "camera"
+					case model != "":
+						kind = "mesh"
+					case om["csg"] != nil:
+						kind = "csg"
 					case om["light"] != nil:
 						kind = "light"
-					case model != "" || om["mesh"] != nil:
+					case om["camera"] != nil:
+						kind = "camera"
+					case stringField(om, "mesh") != "":
 						kind = "mesh"
 					default:
 						kind = "object"
@@ -590,13 +617,22 @@ func loadKilnSceneWithChecks(path string) ([]KilnNode, []KilnMaterial, []string,
 					}
 				}
 				if x, y := stringField(om, "x"), stringField(om, "y"); x != "" || y != "" {
-					props = append(props, [2]string{"pos", fmt.Sprintf("(%s, %s)", x, y)})
+					if z := stringField(om, "posZ"); z != "" {
+						props = append(props, [2]string{"pos", fmt.Sprintf("(%s, %s, %s)", x, y, z)})
+					} else {
+						props = append(props, [2]string{"pos", fmt.Sprintf("(%s, %s)", x, y)})
+					}
 				}
 				if tag := stringField(om, "tag"); tag != "" {
 					props = append(props, [2]string{"tag", tag})
 				}
 				if mat := stringField(om, "material"); mat != "" {
 					props = append(props, [2]string{"material", mat})
+					collectMatRef(mat)
+				}
+				if sub, ok := om["children"].([]any); ok && len(sub) > 0 {
+					props = append(props, [2]string{"parts", fmt.Sprintf("%d", len(sub))})
+					walkChildren(sub)
 				}
 				if comps, ok := om["components"].(map[string]any); ok && len(comps) > 0 {
 					var keys []string
@@ -684,6 +720,44 @@ func loadKilnSceneWithChecks(path string) ([]KilnNode, []KilnMaterial, []string,
 			}
 			mats = append(mats, KilnMaterial{
 				ID:        strings.ToLower(name),
+				Name:      name,
+				BaseColor: bc,
+				ColorHex:  parseHexColorOrDefault(bc, 0x8B95A5),
+				Roughness: rough,
+				Metallic:  metal,
+			})
+		}
+	}
+	if len(mats) == 0 && len(refMatPaths) > 0 {
+		sort.Strings(refMatPaths)
+		for _, rel := range refMatPaths {
+			full := filepath.Join(assetRoot, filepath.FromSlash(rel))
+			mRaw, rerr := os.ReadFile(full)
+			if rerr != nil {
+				continue
+			}
+			var mDoc map[string]any
+			if yerr := yaml.Unmarshal(mRaw, &mDoc); yerr != nil {
+				continue
+			}
+			name := stringField(mDoc, "name")
+			if name == "" {
+				name = strings.TrimSuffix(filepath.Base(rel), ".material.yaml")
+			}
+			bc := stringField(mDoc, "baseColor")
+			if bc == "" {
+				bc = "#8B95A5"
+			}
+			rough := stringField(mDoc, "roughness")
+			if rough == "" {
+				rough = "0.5"
+			}
+			metal := stringField(mDoc, "metallic")
+			if metal == "" {
+				metal = "0.0"
+			}
+			mats = append(mats, KilnMaterial{
+				ID:        strings.TrimSuffix(filepath.Base(rel), ".material.yaml"),
 				Name:      name,
 				BaseColor: bc,
 				ColorHex:  parseHexColorOrDefault(bc, 0x8B95A5),

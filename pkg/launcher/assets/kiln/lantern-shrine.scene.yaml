@@ -1,98 +1,64 @@
-# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
-version: 2
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
 name: Lantern Shrine
+environment:
+  sky:
+    kind: gradient
+    zenith: '#162447'
+    horizon: '#3c5478'
+    ground: '#121824'
+  ambientColor: '#506485'
+  ambientIntensity: 0.45
+  iblIntensity: 0.45
+  tonemapping: aces
+  exposure: 1.15
 layers:
   - name: lighting
-    space: world
     objects:
-      - id: cam_main
-        name: Diorama Camera
-        kind: camera
-        tag: isometric
-        x: "4.20"
-        y: "3.60"
-      - id: sun_golden
-        name: Golden Hour Sun
-        kind: light
-        tag: directional
-        x: "6.00"
-        y: "7.50"
-      - id: lantern_glow
-        name: Lantern Point Light
-        kind: light
-        tag: point-warm
-        x: "0.00"
-        y: "1.80"
+      - id: main_camera
+        name: Main Camera
+        x: 3.15
+        "y": 3.25
+        posZ: 4.95
+        rotX: -0.36
+        rotY: 0.56
+        camera:
+          projection: perspective
+          fov: 44
+          near: 0.1
+          far: 80
+          current: true
+      - id: moonlight
+        name: Moonlight Key
+        rotX: -0.78
+        rotY: 0.52
+        light:
+          kind: directional
+          color: '#cfe0ff'
+          intensity: 2.8
+          shadows: true
+      - id: shrine_glow
+        name: Shrine Crystal Glow
+        x: 0
+        "y": 1.65
+        posZ: 0
+        light:
+          kind: point
+          color: '#ffaa48'
+          intensity: 9.0
+          range: 9.0
+      - id: wisp_light
+        name: Spirit Wisp Light
+        x: 1.5
+        "y": 2.1
+        posZ: 1.3
+        light:
+          kind: point
+          color: '#5be2ff'
+          intensity: 5.5
+          range: 7.5
   - name: courtyard
-    space: world
     objects:
-      - id: shrine_gate
-        name: Vermilion Torii Gate
-        kind: mesh
-        material: vermilion
-        x: "0.00"
-        y: "2.40"
-      - id: stone_steps
-        name: Mossy Stone Steps
-        kind: mesh
-        material: moss_stone
-        x: "0.00"
-        y: "0.35"
-      - id: lantern_left
-        name: Stone Lantern Left
-        kind: mesh
-        material: lantern_paper
-        x: "-1.65"
-        y: "1.10"
-      - id: lantern_right
-        name: Stone Lantern Right
-        kind: mesh
-        material: lantern_paper
-        x: "1.65"
-        y: "1.10"
-      - id: offering_altar
-        name: Cedar Offering Box
-        kind: mesh
-        material: cedar_wood
-        x: "0.00"
-        y: "1.45"
-  - name: foliage
-    space: world
-    objects:
-      - id: maple_tree
-        name: Autumn Maple Tree
-        kind: group
-        material: maple_leaf
-        x: "2.30"
-        y: "2.80"
-      - id: moss_boulders
-        name: Garden Boulders
-        kind: mesh
-        material: moss_stone
-        x: "-2.10"
-        y: "0.55"
-materials:
-  vermilion:
-    baseColor: "#D63A2F"
-    roughness: "0.42"
-    metallic: "0.05"
-  cedar_wood:
-    baseColor: "#7C4F32"
-    roughness: "0.78"
-    metallic: "0.0"
-  moss_stone:
-    baseColor: "#6B7B6E"
-    roughness: "0.92"
-    metallic: "0.0"
-  lantern_paper:
-    baseColor: "#FFD98A"
-    roughness: "0.65"
-    metallic: "0.0"
-  gold_trim:
-    baseColor: "#E5B44B"
-    roughness: "0.25"
-    metallic: "0.90"
-  maple_leaf:
-    baseColor: "#E0523C"
-    roughness: "0.72"
-    metallic: "0.0"
+      - id: shrine_diorama
+        name: Lantern Shrine Diorama
+        model: models/lantern_shrine.glb

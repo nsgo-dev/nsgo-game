@@ -2,14 +2,38 @@ package launcher
 
 import (
 	"bytes"
+	"image/jpeg"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 	examples := DefaultKilnExamples()
 	if len(examples) != 4 {
 		t.Fatalf("expected 4 built-in Kiln examples, got %d", len(examples))
+	}
+
+	if os.Getenv("UPDATE_KILN_THUMBS") == "1" {
+		for _, ex := range examples {
+			img, err := renderKilnExampleImage(ex.ID, 640, 360)
+			if err != nil {
+				t.Fatalf("renderKilnExampleImage(%q) failed: %v", ex.ID, err)
+			}
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+				t.Fatalf("encode %s jpeg: %v", ex.ID, err)
+			}
+			dst := filepath.Join("assets", "kiln", ex.ID+".jpg")
+			if err := os.WriteFile(dst, buf.Bytes(), 0o644); err != nil {
+				t.Fatalf("write %s: %v", dst, err)
+			}
+			t.Logf("rendered real 3D thumbnail %s (%d bytes)", dst, buf.Len())
+		}
 	}
 
 	l := New(Options{
@@ -49,6 +73,27 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 		if len(ks.CheckIssues) != 0 {
 			t.Fatalf("example %q has unexpected check issues: %v", ex.ID, ks.CheckIssues)
 		}
+		s3d := l.KilnScene3D()
+		if s3d == nil || s3d.built == nil || s3d.triCount == 0 {
+			t.Fatalf("example %q did not compile into a real 3D scenemodel.Built (s3d=%v)", ex.ID, s3d)
+		}
+		if s3d.clayBuilt == nil {
+			t.Fatalf("example %q missing clay clone for Clay shading", ex.ID)
+		}
+		if ex.ID == "lantern-shrine" {
+			for _, dr := range s3d.built.Drawables {
+				for _, p := range dr.Parts {
+					if tx := p.Material.BaseColorTexture; tx != nil {
+						if tx.KTX2 != nil {
+							t.Fatalf("lantern-shrine texture %q still has KTX2 != nil after decode", tx.Name)
+						}
+						if tx.Image == nil {
+							t.Fatalf("lantern-shrine texture %q has nil Image", tx.Name)
+						}
+					}
+				}
+			}
+		}
 		if _, err := os.Stat(expandHome(ks.ScenePath)); err != nil {
 			t.Fatalf("materialized scene file %q missing on disk: %v", ks.ScenePath, err)
 		}
@@ -59,4 +104,53 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 	if after.HasScene || after.ExampleID != "" || after.ScenePath != "" {
 		t.Fatalf("CloseKilnScene did not clear active scene: %+v", after)
 	}
+}
+
+func TestKilnReal3DViewportVisualAcceptance(t *testing.T) {
+	outDir := os.Getenv("KILN_VISUAL_OUT")
+	if outDir == "" {
+		t.Skip("set KILN_VISUAL_OUT to capture macOS Metal 3D viewport screenshots")
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l := New(Options{
+		ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+		SeedDefaults: false,
+	})
+	defer l.Close()
+	l.Navigate(ViewKiln)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return LauncherView(cx, l)
+	}, nsgotest.Size(1440, 900))
+	app.Settle()
+
+	capture := func(name string) {
+		app.Settle()
+		time.Sleep(350 * time.Millisecond)
+		app.Screenshot(filepath.Join(outDir, name))
+	}
+
+	capture("01-gallery")
+	if err := l.OpenKilnExample("lantern-shrine"); err != nil {
+		t.Fatal(err)
+	}
+	capture("02-lantern-shrine-lit")
+
+	if err := l.OpenKilnExample("mech-drone"); err != nil {
+		t.Fatal(err)
+	}
+	capture("03-mech-drone-lit")
+
+	l.SetKilnShading("clay")
+	capture("04-mech-drone-clay")
+
+	l.SetKilnShading("normal")
+	capture("05-mech-drone-normal")
+
+	if err := l.OpenKilnExample("pelican"); err != nil {
+		t.Fatal(err)
+	}
+	capture("06-pelican-lit")
 }
