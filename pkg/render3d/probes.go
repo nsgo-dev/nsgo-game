@@ -1841,5 +1841,5 @@ func NewLitPBRProbeIBLPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLa
 	layouts[LightGroup] = lightLayout
 	layouts[PBRDrawGroup] = drawLayout
 	layouts[IBLGroup] = probeIBLLayout
-	return newLitPBRPipeline(cx, dev, label, src, layouts, MeshVertexLayout(), colorFmt, opts.DepthFormat)
+	return newLitPBRPipeline(cx, dev, label, src, layouts, MeshVertexLayout(), colorFmt, opts.DepthFormat, 1)
 }

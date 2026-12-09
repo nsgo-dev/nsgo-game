@@ -15,6 +15,9 @@ import (
 // MaterialGroup is the bind group index reserved for metallic-roughness materials alongside [CameraGroup] (group 0). [GPUMaterial.Bind] binds at this slot, and [MaterialBindingsWGSL] / [MaterialWGSL] declare every material binding there.
 const MaterialGroup = 1
 
+// MaterialShadowGroup is the bind group index of the directional shadow map ([DirectionalShadowMap.BindGroup]) in a [NewMaterialPipeline] built with [MaterialPipelineOptions].ShadowLayout, after [CameraGroup] and [MaterialGroup]. It is the slot [MaterialFogGroup] and [MaterialSkinGroup] use, so a shadowed material draw has neither fog nor skinning (#3687).
+const MaterialShadowGroup = 2
+
 // MaterialUniformSize is the byte size of the 16-byte-aligned uniform block [MaterialUniforms.AppendUniformData] and [MaterialUniforms.Encode] write, matching struct MaterialUniforms in [MaterialBindingsWGSL].
 const MaterialUniformSize = 80
 
@@ -843,6 +846,10 @@ type MaterialPipelineOptions struct {
 	VertexColors bool
 	// LinearOutput skips the shader's built-in Reinhard tone mapping and gamma encoding and writes the unclamped linear radiance ([MaterialEvalResult].Linear), for drawing into an [HDRTarget] that a [ToneMapPass] then resolves to the display. Set ColorFormat to [HDRTarget.Format] with it.
 	LinearOutput bool
+	// ShadowLayout, when set, adds this layout ([DirectionalShadowMap.Layout]) at [MaterialShadowGroup] and attenuates the material shader's directional key light by sample_directional_shadow, so a textured [GPUMaterial] receives the shadow map's shadow. The key light then comes from the shadow map's light direction (the reverse of [DirectionalShadowConfig].Direction) instead of [DefaultMaterialLight]'s, so the lit side and the shadow agree; its color and the hemisphere ambient stay [DefaultMaterialLight]'s. A shadow strength of 0 leaves the light unshadowed. It uses bind group 2 like fog and skinning, so it cannot be combined with FogLayout or SkinLayout; it can be combined with VertexColors and LinearOutput (#3687).
+	ShadowLayout *gpu.BindGroupLayout
+	// SampleCount is the MSAA sample count of the render pass the pipeline draws into, such as an [HDRTarget] or [MSAATarget] created with SampleCount 4; it is resolved with [ClampSampleCount], so 0 and 1 draw single-sampled and 2 or more draw 4x on a device with [gpu.Features].MSAA4x (#3687).
+	SampleCount int
 }
 
 // NewMaterialPipeline compiles [MaterialWGSL] and builds a render pipeline using [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (group 0), and matLayout at [MaterialGroup] (group 1). With [MaterialPipelineOptions].VertexColors set it compiles [MaterialColoredWGSL] and takes [ColoredVertexLayout] vertices; with [MaterialPipelineOptions].FogLayout set it compiles [MaterialFogWGSL] (or its colored variant when VertexColors is also set) and adds the fog layout at [MaterialFogGroup] (group 2); with [MaterialPipelineOptions].SkinLayout set it compiles [MaterialSkinnedWGSL], takes [SkinnedVertexLayout] vertices and adds the skin layout at [MaterialSkinGroup] (group 2).
@@ -892,6 +899,15 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 		}
 		layouts = append(layouts, opts.FogLayout)
 	}
+	if opts.ShadowLayout != nil {
+		if opts.FogLayout != nil || opts.SkinLayout != nil {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: the material shadow map shares bind group 2 with fog and skinning; set ShadowLayout without FogLayout or SkinLayout"}
+		}
+		if !opts.ShadowLayout.Valid() {
+			return nil, gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid shadow bind group layout"}
+		}
+		layouts = append(layouts, opts.ShadowLayout)
+	}
 	if opts.VertexColors {
 		if opts.FogLayout != nil {
 			src = strings.Replace(src, materialStagesHeadWGSL, materialColoredStagesHeadWGSL, 1)
@@ -901,6 +917,9 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 			src = MaterialColoredWGSL
 		}
 		vertexLayout = ColoredVertexLayout()
+	}
+	if opts.ShadowLayout != nil {
+		src = materialWithShadow(src)
 	}
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
@@ -930,6 +949,9 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 		if opts.SkinLayout != nil {
 			label += ".skinned"
 		}
+		if opts.ShadowLayout != nil {
+			label += ".shadow"
+		}
 		if opts.LinearOutput {
 			label += ".linear"
 		}
@@ -942,6 +964,7 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 		VertexBuffers: []gpu.VertexBufferLayout{vertexLayout},
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 		Targets:       []gpu.ColorTargetState{target},
+		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
 	}
 	if opts.DepthFormat != gpu.FormatUndefined {
 		desc.DepthStencil = &gpu.DepthStencilState{
@@ -1270,6 +1293,23 @@ const materialFragmentShadeWGSL = `	if (material.flags.x > 0.5 && material.flags
 	let ambient = pbr_metallic_roughness_ambient(n, v, sky_color, ground_color, base_color.rgb, metallic, roughness, occlusion);
 	let linear_rgb = direct + ambient + emissive;
 `
+
+// materialKeyLightWGSL is the built-in key light direction line of [materialFragmentShadeWGSL], and materialDirectWGSL its direct lighting line; [materialWithShadow] rewrites both.
+const (
+	materialKeyLightWGSL = "\tlet l = normalize(vec3<f32>(0.45, 0.72, 0.53));\n"
+	materialDirectWGSL   = "\tlet direct = pbr_metallic_roughness_direct(n, v, l, light_color, base_color.rgb, metallic, roughness);\n"
+)
+
+// materialWithShadow returns src, a material shader built on [materialFragmentShadeWGSL], with the directional shadow bindings at [MaterialShadowGroup], the key light taken from the shadow's light direction, and the direct light multiplied by sample_directional_shadow at the surface's geometric normal.
+func materialWithShadow(src string) string {
+	src = strings.Replace(src, MaterialBindingsWGSL, MaterialBindingsWGSL+ShadowWGSLForGroup(MaterialShadowGroup), 1)
+	src = strings.Replace(src, materialKeyLightWGSL, `	var l = normalize(vec3<f32>(0.45, 0.72, 0.53));
+	if (dot(shadow.to_light.xyz, shadow.to_light.xyz) > 1e-12) {
+		l = normalize(shadow.to_light.xyz);
+	}
+`, 1)
+	return strings.Replace(src, materialDirectWGSL, "\tlet direct = pbr_metallic_roughness_direct(n, v, l, light_color, base_color.rgb, metallic, roughness) * sample_directional_shadow(in.world_pos, geom_n);\n", 1)
+}
 
 // materialStagesTailWGSL closes the fs_main that [materialStagesHeadWGSL] opens, writing srgb_rgb with the material's alpha.
 const materialStagesTailWGSL = `

@@ -1570,7 +1570,7 @@ func NewLitPBRPipeline(cx *core.Scope, dev *gpu.Device, camLayout, lightLayout, 
 	layouts[CameraGroup] = camLayout
 	layouts[LightGroup] = lightLayout
 	layouts[PBRDrawGroup] = drawLayout
-	return newLitPBRPipeline(cx, dev, "render3d.lit_pbr", LitPBRWGSL, layouts, MeshVertexLayout(), dev.SurfaceFormat(), depthFormat)
+	return newLitPBRPipeline(cx, dev, "render3d.lit_pbr", LitPBRWGSL, layouts, MeshVertexLayout(), dev.SurfaceFormat(), depthFormat, 1)
 }
 
 // litPBRLinearWGSL is [LitPBRWGSL] writing the lit linear color without sRGB encoding, compiled by [NewLitPBRPipelineWithOptions] when [LitPBRPipelineOptions].LinearOutput is set.
@@ -1606,6 +1606,8 @@ type LitPBRPipelineOptions struct {
 	VertexColors bool
 	// LinearOutput skips the final linear-to-sRGB encoding and its clamp to [0, 1] and writes the lit linear radiance ([ShadePoint], plus [EvaluateIBL] or [Fog.Apply] when enabled), for drawing into an [HDRTarget] that a [ToneMapPass] then resolves to the display.
 	LinearOutput bool
+	// SampleCount is the MSAA sample count of the render pass the pipeline draws into, such as an [HDRTarget] or [MSAATarget] created with SampleCount 4; it is resolved with [ClampSampleCount], so 0 and 1 draw single-sampled and 2 or more draw 4x on a device with [gpu.Features].MSAA4x (#3687).
+	SampleCount int
 }
 
 // NewLitPBRPipelineWithOptions creates a lit PBR pipeline like [NewLitPBRPipeline], [NewLitPBRFogPipeline], [NewLitPBRIBLPipeline], [NewLitPBRShadowPipeline], [NewLitPBRSpotShadowPipeline], [NewLitPBRPointShadowPipeline] or [NewLitPBRCSMPipeline], with a configurable color format, with [LitPBRPipelineOptions].VertexColors linear vertex colors, with [LitPBRPipelineOptions].LinearOutput linear HDR output for an [HDRTarget], and with [LitPBRPipelineOptions].SkinLayout GPU skinning.
@@ -1696,11 +1698,11 @@ func NewLitPBRPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLayout, li
 	if colorFmt == gpu.FormatUndefined {
 		colorFmt = dev.SurfaceFormat()
 	}
-	return newLitPBRPipeline(cx, dev, label, src, layouts, vertexLayout, colorFmt, opts.DepthFormat)
+	return newLitPBRPipeline(cx, dev, label, src, layouts, vertexLayout, colorFmt, opts.DepthFormat, ClampSampleCount(dev, opts.SampleCount))
 }
 
 // newLitPBRPipeline compiles src and creates the back-face-culled triangle-list pipeline [NewLitPBRPipeline] and [NewLitPBRFogPipeline] share.
-func newLitPBRPipeline(cx *core.Scope, dev *gpu.Device, label, src string, layouts []*gpu.BindGroupLayout, vertexLayout gpu.VertexBufferLayout, colorFormat, depthFormat gpu.TextureFormat) (*gpu.Pipeline, error) {
+func newLitPBRPipeline(cx *core.Scope, dev *gpu.Device, label, src string, layouts []*gpu.BindGroupLayout, vertexLayout gpu.VertexBufferLayout, colorFormat, depthFormat gpu.TextureFormat, sampleCount int) (*gpu.Pipeline, error) {
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
@@ -1716,7 +1718,8 @@ func newLitPBRPipeline(cx *core.Scope, dev *gpu.Device, label, src string, layou
 			FrontFace: gpu.FrontCCW,
 			CullMode:  gpu.CullBack,
 		},
-		Targets: []gpu.ColorTargetState{{Format: colorFormat, WriteMask: gpu.ColorWriteAll}},
+		Targets:     []gpu.ColorTargetState{{Format: colorFormat, WriteMask: gpu.ColorWriteAll}},
+		SampleCount: sampleCount,
 	}
 	if depthFormat != gpu.FormatUndefined {
 		desc.DepthStencil = &gpu.DepthStencilState{

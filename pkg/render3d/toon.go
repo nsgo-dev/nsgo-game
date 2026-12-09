@@ -1067,6 +1067,8 @@ type ToonPipelineOptions struct {
 	DoubleSided bool
 	// Blend sets an optional color blend state on the main cel-shaded pass (nil means opaque).
 	Blend *gpu.BlendState
+	// SampleCount is the MSAA sample count of the render pass the pipeline draws into, such as an [HDRTarget] or [MSAATarget] created with SampleCount 4; it is resolved with [ClampSampleCount], so 0 and 1 draw single-sampled and 2 or more draw 4x on a device with [gpu.Features].MSAA4x (#3687).
+	SampleCount int
 	// Retained opts the pipeline into automatic recreation after a GPU device loss.
 	Retained bool
 }
@@ -1100,6 +1102,7 @@ func NewToonPipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOptions) 
 		VertexBuffers: []gpu.VertexBufferLayout{MeshVertexLayout()},
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 		Targets:       []gpu.ColorTargetState{{Format: colorFmt, Blend: opts.Blend, WriteMask: gpu.ColorWriteAll}},
+		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
 		Retained:      opts.Retained,
 	}
 	if opts.DepthFormat != gpu.FormatUndefined {
@@ -1137,6 +1140,7 @@ func NewToonOutlinePipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOp
 		VertexBuffers: []gpu.VertexBufferLayout{MeshVertexLayout()},
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullFront},
 		Targets:       []gpu.ColorTargetState{{Format: colorFmt, Blend: opts.Blend, WriteMask: gpu.ColorWriteAll}},
+		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
 		Retained:      opts.Retained,
 	}
 	if opts.DepthFormat != gpu.FormatUndefined {

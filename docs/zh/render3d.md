@@ -156,6 +156,7 @@ factor = clamp(1 - (1 - f_dist) * (1 - f_height), 0, MaxOpacity)
 
 - **光源**：`NewLitPBRFogPipeline` 编译 `LitPBRFogWGSL`，即上文 `LitPBRWGSL` 的光照，并在相机、光源与逐绘制组之后的 `FogGroup`（第 3 组）绑定雾缓冲。`GPUFogBuffer.Bind` 绑定到该组。
 - **材质**：设置 `MaterialPipelineOptions.FogLayout` 后，`NewMaterialPipeline` 编译 `MaterialFogWGSL`，在相机与材质组之后的 `MaterialFogGroup`（第 2 组）绑定雾缓冲。雾在材质着色器色调映射之前混合线性辐射度，因此雾的颜色会随场景一起被色调映射。
+- **材质阴影**（#3687）：把 `MaterialPipelineOptions.ShadowLayout` 设为 `DirectionalShadowMap.Layout()`，并在 `MaterialShadowGroup`（第 2 组）绑定 `DirectionalShadowMap.BindGroup()`，带纹理的 `GPUMaterial` 即可接收阴影贴图的阴影：着色器的主光改用阴影的光线方向（`DirectionalShadowConfig.Direction` 的反方向），保留 `DefaultMaterialLight` 的颜色与半球环境光，其直接光照项乘以 `sample_directional_shadow`。阴影强度为 0 时与无阴影管线绘制结果相同。雾、蒙皮与阴影共用第 2 组，因此 `ShadowLayout` 不能与 `FogLayout` 或 `SkinLayout` 同时使用；可以与 `VertexColors`、`LinearOutput` 和 `SampleCount` 同时使用。材质着色器没有模型矩阵，因此向阴影贴图绘制投射体时，请使用与材质通道绘制位置一致的模型矩阵。
 
 ```go
 fog := render3d.Fog{
@@ -872,6 +873,7 @@ resolved := target.OutputTexture()
 多重采样时，`ColorAttachment` 会自动把 `ResolveTarget` 指向解析纹理，并将 `StoreOp` 设为 `gpu.StoreDiscard`，避免移动端/图块 GPU 写回临时多重采样缓冲；回退到 `1x` 时则使用 `gpu.StoreStore` 直接写入颜色纹理。目标已关闭或设备已丢失时，`ColorAttachment` 与 `RenderPassDesc` 返回错误，而不是返回纹理为 nil 的附件（NSGo 会把这样的附件画到视图的交换链上）。
 
 - **深度**：深度附件默认是临时的：在通道开始时清除、结束时丢弃（深度模板格式的模板分量同样如此）。在 `MSAATargetDesc` 上设置 `KeepDepth: true` 可保存它，供后续通道读取 `DepthTexture()`；`4x` 目标的深度纹理是多重采样纹理。
+- **内置管线绘入 MSAA 目标**（#3687）：`LitPBRPipelineOptions`、`MaterialPipelineOptions`、`ExtendedMaterialPipelineOptions` 与 `ToonPipelineOptions` 接受 `SampleCount`，经 `ClampSampleCount` 解析（0 与 1 仍为单采样），因此内置的光照 PBR、材质、扩展材质与卡通管线可以绘入 4x 的 `MSAATarget` 或 `HDRTarget`（`UnlitPipelineOptions` 原本已有该字段）。请传入目标的 `SampleCount()`；采样数与通道附件不一致的管线，其绘制会被跳过并报错。
 - **跨设备的采样数**：目标会记住请求的采样数，`Resize` 按当前设备重新裁剪；裁剪结果变化时，即使尺寸不变也会重新分配。通过 `SetDevice` 换到 MSAA 支持不同的设备后，请调用 `Resize`，将 `SampleCount()` 与之前的值比较，并重建用旧采样数创建的管线。
 
 需要后处理抗锯齿时，`FXAAPass` 会编译 `FXAAWGSL`（无顶点缓冲的全屏三角形 FXAA 3.11 Quality 着色器，仅使用 `textureSampleLevel(..., 0.0)`，无需计算着色器，可在完整能力与 `NoGPUCompute` / WebGL 2 / OpenGL ES 3.0 档位下运行），并为每个源纹理各缓存一个绑定组，稳态绘制不分配内存。着色器通过 `textureDimensions` 从源纹理读取纹素尺寸，因此同一个 pass 可以在一帧内处理尺寸不同的多个源：
