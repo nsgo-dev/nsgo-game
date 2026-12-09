@@ -161,6 +161,17 @@ func (s *Sky) eval(dir math3d.Vec3) math3d.Vec3 {
 	return s.Ambient.Add(s.background(dir))
 }
 
+// lightsSurfaces reports whether eval can return anything but black: an ambient term, or a sky that lights.
+func (s *Sky) lightsSurfaces() bool {
+	if s == nil {
+		return false
+	}
+	if s.Ambient != (math3d.Vec3{}) {
+		return true
+	}
+	return s.Enabled && (s.Lighting == nil || *s.Lighting != 0)
+}
+
 // background returns the sky radiance seen along dir without the Ambient term, which models irradiance rather than a visible background.
 func (s *Sky) background(dir math3d.Vec3) math3d.Vec3 {
 	if s == nil || !s.Enabled {

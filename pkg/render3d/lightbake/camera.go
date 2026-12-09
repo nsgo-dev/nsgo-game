@@ -34,7 +34,7 @@ type CameraRenderOptions struct {
 	Samples int
 	// Bounces is the number of directions sampled after the first hit (default 3, at most MaxCameraBounces); seeing through a glass sphere takes two. Set DirectOnly to trace no indirect light.
 	Bounces int
-	// DirectOnly skips indirect bounces: each hit is lit by lights and emissive surfaces only.
+	// DirectOnly skips interreflection: each hit is lit by lights, emissive surfaces and the environment (its ambient term and image-based lighting), the environment through one direction sampled from the surface that counts only if it escapes the scene.
 	DirectOnly bool
 	// Seed is the deterministic RNG seed (default 1); a different seed changes the noise.
 	Seed uint64
@@ -109,7 +109,7 @@ func unorm8(v float32) uint8 {
 
 // RenderCamera path-traces cam's view of built and returns the linear HDR radiance per pixel. It is experimental.
 //
-// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whatever its `bake` mode, which only selects lightmap-baking treatment, area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive, occlusion and transmission textures are sampled at UV0 through the material's UV transform, or by its triplanar projection, each with its sampler's wrapping and magnification filter and with straight alpha, KTX2 textures decoded from their base level (one that cannot be decoded fails the render), the base color and alpha are multiplied by the vertex colors the rasterizer draws, a normal-mapped normal that would reflect the view below the surface is bent toward the geometric normal until the reflection clears it (Cycles' ensure_valid_reflection), and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. An unlit surface shows its textured, vertex-colored base color plus emission to the rays that see it directly or by specular reflection or refraction, and lights nothing. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. A part mirrored by a negative scale or by its skin's joints (see [scenemodel.Drawable.PartMirrored]) keeps its outside as the front face, as the rasterizer draws it. Anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur and denoising are not modeled.
+// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whatever its `bake` mode, which only selects lightmap-baking treatment, area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes (DirectOnly samples one, which gathers only the environment if it escapes) or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive, occlusion and transmission textures are sampled at UV0 through the material's UV transform, or by its triplanar projection, each with its sampler's wrapping and magnification filter and with straight alpha, KTX2 textures decoded from their base level (one that cannot be decoded fails the render), the base color and alpha are multiplied by the vertex colors the rasterizer draws, a normal-mapped normal that would reflect the view below the surface is bent toward the geometric normal until the reflection clears it (Cycles' ensure_valid_reflection), and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. An unlit surface shows its textured, vertex-colored base color plus emission to the rays that see it directly or by specular reflection or refraction, and lights nothing. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. A part mirrored by a negative scale or by its skin's joints (see [scenemodel.Drawable.PartMirrored]) keeps its outside as the front face, as the rasterizer draws it. Anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur and denoising are not modeled.
 //
 // cam comes from [scenemodel.Camera.SceneCamera] or [scenemodel.Built.ActiveCamera]; perspective and orthographic projections both work. The output is identical for any opts.Workers.
 func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRenderOptions) (*CameraImage, error) {
@@ -283,13 +283,13 @@ func (rt *rayTracer) renderPixel(invVP math3d.Mat4, x, y int, opts CameraRenderO
 		if !(l > 0) || !isFinite32(l) {
 			continue
 		}
-		sum = sum.Add(rt.cameraRadiance(Ray{Origin: nearPt, Dir: dir.Scale(1 / l)}, opts.Bounces, &rng))
+		sum = sum.Add(rt.cameraRadiance(Ray{Origin: nearPt, Dir: dir.Scale(1 / l)}, opts.Bounces, opts.DirectOnly, &rng))
 	}
 	return sum.Scale(1 / float32(opts.Samples))
 }
 
-// cameraRadiance returns the radiance arriving at the camera along primary ray r. At each of up to bounces+1 surface hits it adds the surface's emission and next-event estimates of the lights and emissive surfaces through the reflection lobes render3d.EvaluatePBR shades, then samples the next direction from those lobes or, on a transmissive surface, refracts. Emitters a sampled direction reaches are weighted against light sampling by the power heuristic, the sky ends the path, and contributions after a diffuse bounce are clamped like bakes.
-func (rt *rayTracer) cameraRadiance(r Ray, bounces int, rng *texelRNG) math3d.Vec3 {
+// cameraRadiance returns the radiance arriving at the camera along primary ray r. At each of up to bounces+1 surface hits it adds the surface's emission and next-event estimates of the lights and emissive surfaces through the reflection lobes render3d.EvaluatePBR shades, then samples the next direction from those lobes or, on a transmissive surface, refracts. Emitters a sampled direction reaches are weighted against light sampling by the power heuristic, the sky ends the path, and contributions after a diffuse bounce are clamped like bakes. With environment set (DirectOnly, bounces 0), the first hit also gathers the environment along one sampled direction that escapes the scene.
+func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *texelRNG) math3d.Vec3 {
 	var radiance math3d.Vec3
 	throughput := math3d.Vec3One()
 	// bsdfPdf is the solid-angle density of the direction r was sampled in, for weighting emitters it reaches; 0 means light sampling could not have produced it (a camera ray or a refraction), so they count in full.
@@ -390,6 +390,16 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, rng *texelRNG) math3d.Ve
 		// The last vertex samples no further direction, so light sampling there carries the whole estimate.
 		add(rt.directLight(hit.Pos, n, fn, v, &s, depth < bounces, rng))
 		if depth >= bounces {
+			if environment && rt.sky.lightsSurfaces() {
+				// DirectOnly still counts the environment as direct light: one direction sampled from the lobes gathers the ambient term and the sky's image-based lighting if it escapes, and nothing if it hits geometry. Lights and emissive surfaces are never reached this way, so nothing is weighted against light sampling.
+				if next, w, diffuse, ok := rt.scatter(&s, &hit, mat, n, fn, v, sp.occlusion, rng); ok {
+					if _, blocked := rt.bvh.Intersect(next, shadowTMin, float32(math.Inf(1))); !blocked {
+						throughput = mulVec3(throughput, w)
+						diffused = diffused || diffuse
+						add(rt.sky.eval(next.Dir))
+					}
+				}
+			}
 			break
 		}
 		u := rng.float32()
@@ -425,6 +435,32 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, rng *texelRNG) math3d.Ve
 		}
 	}
 	return radiance
+}
+
+// scatter samples the direction a path leaves a front-face hit in, from s's lobes, as cameraRadiance's bounce does inline (moving that copy here changes how the compiler fuses its arithmetic, and so the bits of every render): refracted through a GGX microfacet normal with probability pTrans, otherwise reflected. It returns the ray, the throughput weight (occlusion scales reflected light) and whether the lobe was diffuse; it reports false when the direction does not leave the surface on the sampled side.
+func (rt *rayTracer) scatter(s *surface, hit *Hit, mat *Material, n, fn, v math3d.Vec3, occlusion float32, rng *texelRNG) (Ray, math3d.Vec3, bool, bool) {
+	u := rng.float32()
+	u1, u2 := rng.float32(), rng.float32()
+	if u < s.pTrans {
+		// Refract into the surface through a GGX microfacet normal seen from v.
+		h := sampleGGXVisibleNormal(n, v, s.alpha, u1, u2)
+		t, ok := refractDir(v, h, 1/effectiveIOR(mat.IOR))
+		if !ok || t.Dot(fn) >= 0 {
+			return Ray{}, math3d.Vec3{}, false, false
+		}
+		w := s.transmissionWeight(v, h).Scale(smithG1(-n.Dot(t), s.alpha) / s.pTrans)
+		return Ray{Origin: hit.Pos.Sub(fn.Scale(rayNormalBias)), Dir: t}, w, false, true
+	}
+	l, diffuse := s.sampleReflect(n, v, u-s.pTrans, u1, u2)
+	ndotl := n.Dot(l)
+	if ndotl <= 0 || l.Dot(fn) <= 0 {
+		return Ray{}, math3d.Vec3{}, false, false
+	}
+	pdf := s.pdfReflect(n, v, l)
+	if !(pdf > 0) {
+		return Ray{}, math3d.Vec3{}, false, false
+	}
+	return Ray{Origin: hit.Pos.Add(fn.Scale(rayNormalBias)), Dir: l}, s.evalReflect(n, v, l).Scale(ndotl / pdf * occlusion), diffuse, true
 }
 
 // directLight returns the radiance toward v that the lights and emissive surfaces reflect at pos through s's reflection lobes: punctual lights exactly, and one sample of each area light and of the emissive surfaces, weighted against BSDF sampling by the power heuristic when mis is set (the path goes on from pos).
