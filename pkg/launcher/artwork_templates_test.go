@@ -14,3 +14,16 @@ func TestAllOfficialTemplatesHaveEmbeddedArtwork(t *testing.T) {
 		}
 	}
 }
+
+func TestAllDefaultDemosHaveEmbeddedArtwork(t *testing.T) {
+	demos := defaultDemos()
+	if len(demos) == 0 {
+		t.Fatal("defaultDemos returned empty slice")
+	}
+	for _, d := range demos {
+		data, ok := loadDemoArtwork(d.ID)
+		if !ok || len(data) < 1024 {
+			t.Errorf("demo %q missing embedded artwork (ok=%v bytes=%d)", d.ID, ok, len(data))
+		}
+	}
+}

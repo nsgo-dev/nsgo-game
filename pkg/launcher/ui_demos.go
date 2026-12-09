@@ -51,7 +51,15 @@ func demosGridView(l *Launcher) core.Node {
 			},
 			Children: []core.Node{
 				core.View{
-					Style: core.Style{Position: core.Relative, Width: core.Pct(100), Height: core.Pt(170), Background: colBg},
+					Style: core.Style{
+						Position:    core.Relative,
+						Width:       core.Pct(100),
+						Height:      core.Pt(176),
+						Background:  colBg,
+						Borders:     core.Edges{Bottom: 1},
+						BorderColor: colCardBorder,
+						Overflow:    core.Hidden,
+					},
 					Children: []core.Node{
 						coverArtCanvas(demo.ID, demo.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pct(100)}),
 						core.View{
@@ -150,7 +158,15 @@ func demoDetailView(l *Launcher, demo Demo, seg int, paused, full bool) core.Nod
 		},
 		Children: []core.Node{
 			core.View{
-				Style: core.Style{Position: core.Relative, Width: core.Pct(100), Height: core.Pt(380), Background: colBg},
+				Style: core.Style{
+					Position:    core.Relative,
+					Width:       core.Pct(100),
+					Height:      core.Pt(380),
+					Background:  colBg,
+					Borders:     core.Edges{Bottom: 1},
+					BorderColor: colCardBorder,
+					Overflow:    core.Hidden,
+				},
 				Children: []core.Node{
 					coverArtCanvas(demo.ID, demo.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pct(100)}),
 					core.View{

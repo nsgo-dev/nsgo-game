@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"embed"
 	"math"
 	"os"
 	"path/filepath"
@@ -10,6 +11,39 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 )
+
+//go:embed assets/demos/*.jpg
+var demoArtworkFS embed.FS
+
+var (
+	demoArtOnce sync.Once
+	demoArtMap  map[string][]byte
+)
+
+func loadDemoArtwork(id string) ([]byte, bool) {
+	demoArtOnce.Do(func() {
+		demoArtMap = make(map[string][]byte, 8)
+		entries, err := demoArtworkFS.ReadDir("assets/demos")
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if len(name) <= 4 || name[len(name)-4:] != ".jpg" {
+				continue
+			}
+			data, rerr := demoArtworkFS.ReadFile("assets/demos/" + name)
+			if rerr == nil && len(data) > 0 {
+				demoArtMap[name[:len(name)-4]] = data
+			}
+		}
+	})
+	data, ok := demoArtMap[id]
+	return data, ok
+}
 
 var (
 	nsgoLogoDarkSVG  = core.MustParseSVG([]byte(`<svg viewBox="-16.51 -2.63 129.26 129.26" xmlns="http://www.w3.org/2000/svg"><g transform="skewX(-10)" fill="#7cc0ff"><rect x="12.5" y="40.5" width="26" height="11" rx="5.5"/><rect x="2.5" y="56.5" width="36" height="11" rx="5.5"/><rect x="16.5" y="72.5" width="22" height="11" rx="5.5"/></g><g transform="skewX(-10)"><path d="M68 23H88A25 25 0 0 1 113 48V76A25 25 0 0 1 88 101H68A25 25 0 0 1 43 76V48A25 25 0 0 1 68 23ZM68 37A11 11 0 0 0 57 48V76A11 11 0 0 0 68 87H88A11 11 0 0 0 99 76V48A11 11 0 0 0 88 37Z" fill="#60AEFF"/></g></svg>`))
@@ -224,8 +258,16 @@ func projectIcon(id string, initial string, accent uint32, size core.Points, rad
 	}
 }
 
-// coverArtCanvas draws procedural atmospheric artwork for game covers and demo previews.
+// coverArtCanvas renders embedded 16:9 key art for official demos when present,
+// falling back to procedural atmospheric artwork for dynamic game covers.
 func coverArtCanvas(id string, accent uint32, style core.Style) core.Node {
+	if data, ok := loadDemoArtwork(id); ok {
+		return core.Image{
+			Source:     core.ImageSource{Data: data},
+			ResizeMode: core.Cover,
+			Style:      style,
+		}
+	}
 	if accent == 0 {
 		accent = 0x2563EB
 	}
