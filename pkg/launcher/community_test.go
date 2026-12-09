@@ -137,10 +137,26 @@ func TestFetchAwesomeNSGoCatalogAndCache(t *testing.T) {
 	defer l.Close()
 	l.SetGamesDir(projectsDir)
 
+	l.SetMode(ModeGame)
 	l.Navigate(ViewCommunity)
+	csGame := l.Community()
+	if csGame.AllCount != 1 || len(csGame.Projects) != 1 || csGame.Projects[0].Slug != "ember-vigil" {
+		t.Fatalf("Game mode should strictly filter to community games (expected ember-vigil only), got %+v", csGame)
+	}
+	l.SetCommunityPlatform("ios")
+	if len(l.Community().Projects) != 0 {
+		t.Fatalf("expected 0 games for platform=ios")
+	}
+	l.SetCommunityPlatform("web")
+	if got := l.Community().Projects; len(got) != 1 || got[0].Slug != "ember-vigil" {
+		t.Fatalf("platform=web filter mismatch: %+v", got)
+	}
+
+	// Switch to App mode: must exclude games and reset selection/filters.
+	l.SetMode(ModeApp)
 	cs := l.Community()
-	if cs.AllCount != 3 || len(cs.Projects) != 3 {
-		t.Fatalf("expected 3 community projects loaded on Navigate(ViewCommunity), got %+v", cs)
+	if cs.AllCount != 2 || len(cs.Projects) != 2 {
+		t.Fatalf("App mode should strictly exclude games (expected 2 apps: spruce & kaji), got %+v", cs)
 	}
 	// Default sort is "stars" (hot), so Spruce (128 stars) must come first.
 	if cs.Projects[0].Slug != "spruce" {
@@ -150,9 +166,9 @@ func TestFetchAwesomeNSGoCatalogAndCache(t *testing.T) {
 		t.Fatalf("unexpected screenshot URL: %q", cs.Projects[0].ScreenshotURL)
 	}
 
-	l.SetCommunityGroup("game")
-	if got := l.Community().Projects; len(got) != 1 || got[0].Slug != "ember-vigil" {
-		t.Fatalf("group=game filter mismatch: %+v", got)
+	l.SetCommunityGroup("agents")
+	if got := l.Community().Projects; len(got) != 1 || got[0].Slug != "kaji" {
+		t.Fatalf("group=agents filter mismatch: %+v", got)
 	}
 	l.SetCommunityGroup("all")
 	l.SetCommunityKind("tsx")
@@ -161,7 +177,7 @@ func TestFetchAwesomeNSGoCatalogAndCache(t *testing.T) {
 	}
 	l.SetCommunityKind("all")
 	l.SetCommunitySort("newest")
-	if got := l.Community().Projects; len(got) != 3 || got[0].Slug != "kaji" {
+	if got := l.Community().Projects; len(got) != 2 || got[0].Slug != "kaji" {
 		t.Fatalf("sort=newest expected kaji first, got %+v", got)
 	}
 	l.SetCommunityQuery("磁盘")
@@ -218,8 +234,8 @@ func TestCommunityLiveMacOSVisualAcceptance(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if l.Community().AllCount < 10 {
-		t.Fatalf("expected live awesome-nsgo catalog > 10 projects, got %d (err=%q)", l.Community().AllCount, l.Community().Error)
+	if l.Community().AllCount < 1 {
+		t.Fatalf("expected live awesome-nsgo catalog >= 1 game, got %d (err=%q)", l.Community().AllCount, l.Community().Error)
 	}
 	t.Logf("live awesome-nsgo loaded %d projects (asOf=%s)", l.Community().AllCount, l.Community().AsOf)
 	app.Settle()

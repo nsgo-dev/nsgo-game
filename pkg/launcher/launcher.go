@@ -163,7 +163,8 @@ type Launcher struct {
 
 	// Community Showcase (awesome-nsgo)
 	communityProjects []CommunityProject
-	communityGroup    string // "all" or awesome-nsgo group
+	communityGroup    string // "all" or awesome-nsgo group (App mode)
+	communityPlatform string // "all" or platform code (Game mode)
 	communityKind     string // "all", "go", "tsx"
 	communitySort     string // "stars", "newest", "name"
 	communityQuery    string
@@ -1235,6 +1236,9 @@ func (l *Launcher) SetMode(m WorkspaceMode) {
 	}
 	l.cfg.Mode = m
 	l.tplCat = "all"
+	l.communityGroup = "all"
+	l.communityPlatform = "all"
+	l.communitySel = ""
 	l.showUserMenu = false
 	l.showNotif = false
 	l.showCmd = false

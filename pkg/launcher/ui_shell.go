@@ -342,7 +342,7 @@ func sidebarView(l *Launcher) core.Node {
 			navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
 			navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
 			navButton("nav-plugins", l.tr("插件", "Plugins"), lucide.Puzzle, ViewPlugins),
-			navButton("nav-community", l.tr("社区项目", "Community"), lucide.Compass, ViewCommunity),
+			navButton("nav-community", l.tr("社区应用", "Community"), lucide.Compass, ViewCommunity),
 		}
 	} else {
 		navChildren = []core.Node{
@@ -354,7 +354,7 @@ func sidebarView(l *Launcher) core.Node {
 			navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
 			navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
 			navButton("nav-plugins", l.tr("插件", "Plugins"), lucide.Puzzle, ViewPlugins),
-			navButton("nav-community", l.tr("社区项目", "Community"), lucide.Compass, ViewCommunity),
+			navButton("nav-community", l.tr("社区游戏", "Community"), lucide.Compass, ViewCommunity),
 		}
 	}
 	if len(pluginViews) > 0 {

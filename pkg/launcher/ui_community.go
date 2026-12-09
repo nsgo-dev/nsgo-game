@@ -16,13 +16,25 @@ func communityView(l *Launcher) core.Node {
 	}
 	zh := l.Language() != LanguageEN
 	lang := l.Language()
+	isGameMode := l.Mode() == ModeGame
+
+	pageTitle := l.tr("社区应用", "Community Apps")
+	countFmtZH, countFmtEN := "%d 个应用", "%d apps"
+	submitLbl := l.tr("提交应用", "Submit App")
+	searchPlaceholder := l.tr("搜索社区应用名称、作者、仓库或描述...", "Search community apps, authors, repos...")
+	if isGameMode {
+		pageTitle = l.tr("社区游戏", "Community Games")
+		countFmtZH, countFmtEN = "%d 款游戏", "%d games"
+		submitLbl = l.tr("提交游戏", "Submit Game")
+		searchPlaceholder = l.tr("搜索社区游戏名称、作者、仓库或描述...", "Search community games, authors, repos...")
+	}
 
 	// Header
 	titleKids := []core.Node{
-		core.Text{Content: l.tr("社区项目", "Community Projects"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
+		core.Text{Content: pageTitle, Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
 	}
 	if cs.AllCount > 0 {
-		titleKids = append(titleKids, badgePill(fmt.Sprintf(l.tr("%d 个项目", "%d projects"), cs.AllCount), colField, colSecondary, false))
+		titleKids = append(titleKids, badgePill(fmt.Sprintf(l.tr(countFmtZH, countFmtEN), cs.AllCount), colField, colSecondary, false))
 	}
 	sourceLabel := "awesomensgo.dev"
 	if cs.AsOf != "" {
@@ -46,7 +58,7 @@ func communityView(l *Launcher) core.Node {
 					outlineBtn("community-refresh-btn", refreshLbl, colBody, colFieldRim, 32, func() {
 						l.RefreshCommunityProjects(true)
 					}),
-					primaryBtn("community-submit-btn", l.tr("提交项目", "Submit App"), lucide.ExternalLink, 32, func() {
+					primaryBtn("community-submit-btn", submitLbl, lucide.ExternalLink, 32, func() {
 						l.OpenURL(awesomeNSGoSubmitURL)
 					}),
 				},
@@ -78,7 +90,7 @@ func communityView(l *Launcher) core.Node {
 			core.View{
 				Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
 				Children: []core.Node{
-					textInputField("community-search-input", func() string { return l.Community().Query }, l.tr("搜索社区项目名称、作者、仓库或描述...", "Search community projects, authors, repos..."), false, func(v string) {
+					textInputField("community-search-input", func() string { return l.Community().Query }, searchPlaceholder, false, func(v string) {
 						l.SetCommunityQuery(v)
 					}),
 				},
@@ -111,38 +123,67 @@ func communityView(l *Launcher) core.Node {
 		},
 	}
 
-	// Category filter chips
-	groupOrder := []string{"all", "game", "dev", "agents", "ai", "system", "notes", "media", "network", "chat", "devices", "other"}
+	// Mode-specific filter chips: Platform chips in Game mode, App category chips in App mode.
 	totalInKind := 0
 	for _, n := range cs.GroupCounts {
 		totalInKind += n
 	}
-	groupChips := make([]core.Node, 0, len(groupOrder))
-	for _, g := range groupOrder {
-		grp := g
-		cnt := totalInKind
-		if grp != "all" {
-			cnt = cs.GroupCounts[grp]
-			if cnt == 0 && cs.Group != grp {
-				continue
+	var chipNodes []core.Node
+	if isGameMode {
+		platOrder := []string{"all", "mac", "win", "linux", "web", "ios", "android", "miniprogram"}
+		chipNodes = make([]core.Node, 0, len(platOrder))
+		for _, pl := range platOrder {
+			plat := pl
+			cnt := totalInKind
+			lbl := l.tr("全部平台", "All Platforms")
+			if plat != "all" {
+				cnt = cs.PlatformCounts[plat]
+				if cnt == 0 && cs.Platform != plat {
+					continue
+				}
+				lbl = communityPlatformLabel(plat)
 			}
+			active := cs.Platform == plat
+			bg, fg, rim := colSurface, colSecondary, colCardBorder
+			if active {
+				bg, fg, rim = colTabActive, colActiveText, core.RGBA(0x2563EB, 0.40)
+			}
+			if cnt > 0 {
+				lbl = fmt.Sprintf("%s %d", lbl, cnt)
+			}
+			chipNodes = append(chipNodes, studioBtn("community-platform-"+plat, lbl, nil, bg, fg, rim, 28, 10, 12, 500, func() {
+				l.SetCommunityPlatform(plat)
+			}))
 		}
-		active := cs.Group == grp
-		bg, fg, rim := colSurface, colSecondary, colCardBorder
-		if active {
-			bg, fg, rim = colTabActive, colActiveText, core.RGBA(0x2563EB, 0.40)
+	} else {
+		groupOrder := []string{"all", "dev", "agents", "ai", "system", "notes", "media", "network", "chat", "devices", "other"}
+		chipNodes = make([]core.Node, 0, len(groupOrder))
+		for _, g := range groupOrder {
+			grp := g
+			cnt := totalInKind
+			if grp != "all" {
+				cnt = cs.GroupCounts[grp]
+				if cnt == 0 && cs.Group != grp {
+					continue
+				}
+			}
+			active := cs.Group == grp
+			bg, fg, rim := colSurface, colSecondary, colCardBorder
+			if active {
+				bg, fg, rim = colTabActive, colActiveText, core.RGBA(0x2563EB, 0.40)
+			}
+			lbl := communityGroupLabel(grp, zh)
+			if cnt > 0 {
+				lbl = fmt.Sprintf("%s %d", lbl, cnt)
+			}
+			chipNodes = append(chipNodes, studioBtn("community-group-"+grp, lbl, nil, bg, fg, rim, 28, 10, 12, 500, func() {
+				l.SetCommunityGroup(grp)
+			}))
 		}
-		lbl := communityGroupLabel(grp, zh)
-		if cnt > 0 {
-			lbl = fmt.Sprintf("%s %d", lbl, cnt)
-		}
-		groupChips = append(groupChips, studioBtn("community-group-"+grp, lbl, nil, bg, fg, rim, 28, 10, 12, 500, func() {
-			l.SetCommunityGroup(grp)
-		}))
 	}
 	groupBar := core.View{
 		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 6},
-		Children: groupChips,
+		Children: chipNodes,
 	}
 
 	// Body: Loading / Error / Empty / 3-column Showcase Grid
@@ -207,6 +248,7 @@ func communityView(l *Launcher) core.Node {
 				core.Text{Content: l.tr("没有匹配的社区项目", "No matching community projects"), Style: core.Style{FontSize: 14, FontWeight: 500, Color: colText}},
 				outlineBtn("community-reset-filter-btn", l.tr("重置筛选", "Reset Filters"), colBody, colFieldRim, 30, func() {
 					l.SetCommunityGroup("all")
+					l.SetCommunityPlatform("all")
 					l.SetCommunityKind("all")
 					l.SetCommunityQuery("")
 				}),

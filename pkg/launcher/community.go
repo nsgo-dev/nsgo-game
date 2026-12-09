@@ -49,22 +49,24 @@ type CommunityCatalog struct {
 
 // CommunityState summarizes the current community showcase filters, loading status, and items.
 type CommunityState struct {
-	Projects      []CommunityProject
-	AllCount      int
-	GroupCounts   map[string]int
-	Group         string // "all" or awesome-nsgo group
-	Kind          string // "all", "go", "tsx"
-	Sort          string // "stars", "newest", "name"
-	Query         string
-	SelectedSlug  string
-	Selected      CommunityProject
-	HasSelected   bool
-	Loading       bool
-	Loaded        bool
-	Error         string
-	AsOf          string
-	Source        string
-	CloningSlug   string
+	Projects       []CommunityProject
+	AllCount       int
+	GroupCounts    map[string]int
+	PlatformCounts map[string]int
+	Group          string // "all" or awesome-nsgo group (App mode)
+	Platform       string // "all" or platform code (Game mode)
+	Kind           string // "all", "go", "tsx"
+	Sort           string // "stars", "newest", "name"
+	Query          string
+	SelectedSlug   string
+	Selected       CommunityProject
+	HasSelected    bool
+	Loading        bool
+	Loaded         bool
+	Error          string
+	AsOf           string
+	Source         string
+	CloningSlug    string
 }
 
 type awesomeScoresFile struct {
@@ -286,14 +288,20 @@ func communityPlatformLabel(p string) string {
 	}
 }
 
-// Community returns the current filtered/sorted snapshot of the awesome-nsgo community showcase.
+// Community returns the current mode-isolated, filtered/sorted snapshot of the awesome-nsgo showcase.
+// App mode includes non-game applications (`group != "game"`); Game mode includes games (`group == "game"`).
 func (l *Launcher) Community() CommunityState {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	isGameMode := l.cfg.Mode.Effective() == ModeGame
 	grp := l.communityGroup
 	if grp == "" {
 		grp = "all"
+	}
+	plat := l.communityPlatform
+	if plat == "" {
+		plat = "all"
 	}
 	kind := l.communityKind
 	if kind == "" {
@@ -306,11 +314,20 @@ func (l *Launcher) Community() CommunityState {
 	q := strings.ToLower(strings.TrimSpace(l.communityQuery))
 
 	groupCounts := make(map[string]int, 12)
+	platCounts := make(map[string]int, 8)
 	var filtered []CommunityProject
 	var sel CommunityProject
 	hasSel := false
+	modeTotal := 0
 
 	for _, p := range l.communityProjects {
+		if isGameMode && p.Group != "game" {
+			continue
+		}
+		if !isGameMode && p.Group == "game" {
+			continue
+		}
+		modeTotal++
 		if p.Slug == l.communitySel && l.communitySel != "" {
 			sel = p
 			hasSel = true
@@ -326,8 +343,17 @@ func (l *Launcher) Community() CommunityState {
 			}
 		}
 		groupCounts[p.Group]++
-		if grp != "all" && p.Group != grp {
-			continue
+		for _, pl := range p.Platforms {
+			platCounts[pl]++
+		}
+		if isGameMode {
+			if plat != "all" && !slices.Contains(p.Platforms, plat) {
+				continue
+			}
+		} else {
+			if grp != "all" && p.Group != grp {
+				continue
+			}
 		}
 		filtered = append(filtered, p)
 	}
@@ -369,22 +395,24 @@ func (l *Launcher) Community() CommunityState {
 	})
 
 	return CommunityState{
-		Projects:     filtered,
-		AllCount:     len(l.communityProjects),
-		GroupCounts:  groupCounts,
-		Group:        grp,
-		Kind:         kind,
-		Sort:         sortMode,
-		Query:        l.communityQuery,
-		SelectedSlug: l.communitySel,
-		Selected:     sel,
-		HasSelected:  hasSel,
-		Loading:      l.communityLoading,
-		Loaded:       l.communityLoaded,
-		Error:        l.communityErr,
-		AsOf:         l.communityAsOf,
-		Source:       l.communitySource,
-		CloningSlug:  l.communityCloning,
+		Projects:       filtered,
+		AllCount:       modeTotal,
+		GroupCounts:    groupCounts,
+		PlatformCounts: platCounts,
+		Group:          grp,
+		Platform:       plat,
+		Kind:           kind,
+		Sort:           sortMode,
+		Query:          l.communityQuery,
+		SelectedSlug:   l.communitySel,
+		Selected:       sel,
+		HasSelected:    hasSel,
+		Loading:        l.communityLoading,
+		Loaded:         l.communityLoaded,
+		Error:          l.communityErr,
+		AsOf:           l.communityAsOf,
+		Source:         l.communitySource,
+		CloningSlug:    l.communityCloning,
 	}
 }
 
@@ -464,10 +492,19 @@ func (l *Launcher) RefreshCommunityProjects(force bool) {
 	})
 }
 
-// SetCommunityGroup selects the active category filter in ViewCommunity.
+// SetCommunityGroup selects the active category filter in ViewCommunity (App mode).
 func (l *Launcher) SetCommunityGroup(group string) {
 	l.mu.Lock()
 	l.communityGroup = group
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// SetCommunityPlatform selects the active platform filter in ViewCommunity (Game mode).
+func (l *Launcher) SetCommunityPlatform(plat string) {
+	l.mu.Lock()
+	l.communityPlatform = plat
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
