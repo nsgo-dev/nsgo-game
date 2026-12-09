@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -240,18 +241,38 @@ func SkinnedMeshFromGLTF(prim gltf.Primitive, skin gltf.Skin) (SkinnedMesh, erro
 	if len(prim.Weights0) != n {
 		return SkinnedMesh{}, fmt.Errorf("%w: %d WEIGHTS_0 entries for %d positions", ErrInvalidSkin, len(prim.Weights0), n)
 	}
+	for set := 1; set < len(prim.WeightSets); set++ {
+		for i, w := range prim.WeightSets[set] {
+			if err := validateWeights(i, w); err != nil {
+				return SkinnedMesh{}, err
+			}
+		}
+	}
+	// Each vertex keeps its four strongest influences across every JOINTS_n/WEIGHTS_n set; joints is copied only when one differs from JOINTS_0.
+	joints, copied := prim.Joints0, false
 	normWeights := make([]math3d.Vec4, n)
 	for i, w := range prim.Weights0 {
 		if err := validateWeights(i, w); err != nil {
 			return SkinnedMesh{}, err
 		}
-		normWeights[i] = NormalizeSkinWeights(w)
+		top := w
+		if len(prim.WeightSets) > 1 && i < len(prim.Joints0) {
+			var js [4]uint16
+			js, top, _ = prim.Influences(i)
+			if js != joints[i] {
+				if !copied {
+					joints, copied = slices.Clone(joints), true
+				}
+				joints[i] = js
+			}
+		}
+		normWeights[i] = NormalizeSkinWeights(top)
 	}
 	sm := SkinnedMesh{
 		Positions:    prim.Positions,
 		Normals:      prim.Normals,
 		UVs:          prim.TexCoords0,
-		Joints:       prim.Joints0,
+		Joints:       joints,
 		Weights:      normWeights,
 		Indices:      prim.Indices,
 		JointCount:   len(skin.Joints),

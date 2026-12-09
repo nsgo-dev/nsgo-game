@@ -1290,6 +1290,9 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 				}
 				prim.Weights0 = weights
 			}
+			if err := d.decodeExtraSkinSets(&prim, rp.Attributes, mi, pi, decodedBytes); err != nil {
+				return err
+			}
 
 			if rp.Indices != nil {
 				idxAcc := *rp.Indices
@@ -1468,6 +1471,11 @@ func (d *Document) validatePrimitive(rp rawPrimitive, prim *Primitive) error {
 	if err := finite4("WEIGHTS_0", prim.Weights0); err != nil {
 		return err
 	}
+	for n := 1; n < len(prim.WeightSets); n++ {
+		if err := finite4(fmt.Sprintf("WEIGHTS_%d", n), prim.WeightSets[n]); err != nil {
+			return err
+		}
+	}
 	if err := finite4("COLOR_0", prim.Colors0); err != nil {
 		return err
 	}
@@ -1492,7 +1500,7 @@ func finite32(f float32) bool {
 	return !math.IsNaN(float64(f)) && !math.IsInf(float64(f), 0)
 }
 
-// validateSkinnedJoints checks that every JOINTS_0 value of a mesh drawn with a skin indexes that skin's joint list, so skinning never reads past it (#546).
+// validateSkinnedJoints checks that every JOINTS_n value of a mesh drawn with a skin indexes that skin's joint list, so skinning never reads past it (#546).
 func (d *Document) validateSkinnedJoints() error {
 	for ni, n := range d.Nodes {
 		if n.Mesh < 0 || n.Skin < 0 || n.Mesh >= len(d.Meshes) || n.Skin >= len(d.Skins) {
@@ -1500,10 +1508,16 @@ func (d *Document) validateSkinnedJoints() error {
 		}
 		joints := len(d.Skins[n.Skin].Joints)
 		for pi, prim := range d.Meshes[n.Mesh].Primitives {
-			for vi, j := range prim.Joints0 {
-				for _, idx := range j {
-					if int(idx) >= joints {
-						return fmt.Errorf("gltf: node %d mesh %d primitive %d vertex %d joint %d is past skin %d's %d joints", ni, n.Mesh, pi, vi, idx, n.Skin, joints)
+			sets := prim.JointSets
+			if len(sets) == 0 {
+				sets = [][][4]uint16{prim.Joints0}
+			}
+			for set, js := range sets {
+				for vi, j := range js {
+					for _, idx := range j {
+						if int(idx) >= joints {
+							return fmt.Errorf("gltf: node %d mesh %d primitive %d vertex %d JOINTS_%d joint %d is past skin %d's %d joints", ni, n.Mesh, pi, vi, set, idx, n.Skin, joints)
+						}
 					}
 				}
 			}

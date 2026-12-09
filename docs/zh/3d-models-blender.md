@@ -17,7 +17,7 @@ NSGo 在所有 3D 模块中统一采用标准 glTF 2.0 坐标系与物理单位�
 | 纹理 UV | 左上角为原点 `(0, 0)` | 标准 glTF 2.0 UV 布局；Blender 的 glTF 导出器会自动翻转 V 轴 |
 | PBR 材质 | Metallic-Roughness | 使用 `Principled BSDF` 的基础色、金属度、粗糙度、法线、AO 与自发光 |
 | 运行时格式 | 二进制 glTF 2.0（`.glb`） | 单文件自包含且缓冲区按 4 字节对齐；排查 JSON 结构时可使用 `.gltf` |
-| 蒙皮权重上限 | 每顶点最多 4 根骨骼影响 | 每个顶点一组 `JOINTS_0` / `WEIGHTS_0` `VEC4` 属性，权重之和归一化为 `1.0` |
+| 蒙皮权重上限 | 每顶点最多 4 根骨骼影响 | 每个顶点一组 `JOINTS_0` / `WEIGHTS_0` `VEC4` 属性，权重之和归一化为 `1.0`。额外的 `JOINTS_1`/`WEIGHTS_1` 组可以加载，但每个顶点只保留最强的四个影响，`Model.InfluenceLoss` 会报告丢弃的权重 |
 
 ### 3D 资产的目录组织
 
@@ -370,7 +370,7 @@ go tool nsgo test ./pkg/placeholder/internal/samplegltf -update
 | 材质发黑、纯白或丢失贴图 | 使用了 Blender 专属程序化节点，或贴图未打包 | 将程序化材质烘焙为 PBR 贴图接入 `Principled BSDF`，并导出为 `.glb` |
 | 走路循环播完后角色瞬移回原点 | 原地循环动画里残留了根运动位移 | 原地循环清零 `Root`/`Hips` 水平位移；若使用根运动则在游戏逻辑中消费根骨骼增量 |
 | 导出的 glTF 中没有 `extras.events` | 导出时未勾选自定义属性，或属性挂在了 Object 而非 Action 上 | 将事件写入每个 Action 的 `action["events"]`，并在导出时勾选 `Include → Custom Properties` |
-| `gltf.Load` 拒绝加载文件 | 导出器写出了规范禁止的数据：索引超出顶点数、属性或变形目标的元素数不一致、顶点数据含 NaN/Inf、`JOINTS_0` 超出蒙皮关节列表、稀疏索引未递增、GLB 含第二个 JSON 块，或 `asset.minVersion` 高于 2.0 | 修正源网格（或重新导出），并用 Khronos `gltf_validator` 检查；错误信息会指出网格、图元和元素 |
+| `gltf.Load` 拒绝加载文件 | 导出器写出了规范禁止的数据：索引超出顶点数、属性或变形目标的元素数不一致、顶点数据含 NaN/Inf、`JOINTS_n` 超出蒙皮关节列表、`JOINTS_n` 缺少对应的 `WEIGHTS_n`、稀疏索引未递增、GLB 含第二个 JSON 块，或 `asset.minVersion` 高于 2.0 | 修正源网格（或重新导出），并用 Khronos `gltf_validator` 检查；错误信息会指出网格、图元和元素 |
 | 节点的 `Translation`/`Rotation`/`Scale` 与 `LocalMatrix` 不一致 | 节点的 `matrix` 带有切变，TRS 无法表达，此时 `Node.MatrixNotTRS` 为 true | 使用 `LocalMatrix`，或在 Blender 中应用变换，让节点以普通 TRS 导出 |
 
 ### Basis Universal 纹理

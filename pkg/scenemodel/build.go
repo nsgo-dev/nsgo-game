@@ -385,6 +385,8 @@ type Model struct {
 	Doc *gltf.Document
 	// Nodes maps each glTF node index in Doc.Nodes to the scene3d.Node built for it, or nil for nodes Build did not create (such as consumed LOD siblings, nodes outside a ModelNode selection, or nodes outside the active glTF scene) and for a ModelNode selection drawn on the object's own node.
 	Nodes []*scene3d.Node
+	// InfluenceLoss reports the skin weight Build dropped from the model's skinned meshes: a skinned vertex keeps its four strongest joint influences across every JOINTS_n/WEIGHTS_n set, renormalized, so influences past those four are lost. It is zero when every skinned vertex has at most four influences.
+	InfluenceLoss gltf.InfluenceLoss
 }
 
 // Built is a scene's 3D node tree with the geometry, lights, cameras and environment each scene declares, from Build.
@@ -1690,7 +1692,27 @@ func (g *gltfObject) recordModel(objNode *scene3d.Node) {
 	if g.built.Models == nil {
 		g.built.Models = make(map[string]*Model)
 	}
-	g.built.Models[g.object] = &Model{Doc: g.doc, Nodes: nodes}
+	g.built.Models[g.object] = &Model{Doc: g.doc, Nodes: nodes, InfluenceLoss: skinnedInfluenceLoss(g.doc, g.nodes)}
+}
+
+// skinnedInfluenceLoss sums the influence loss of the primitives of every built glTF node in nodes that has a mesh and a skin, counting each mesh once.
+func skinnedInfluenceLoss(doc *gltf.Document, nodes map[int]*scene3d.Node) gltf.InfluenceLoss {
+	var loss gltf.InfluenceLoss
+	seen := make(map[int]bool)
+	for ni := range nodes {
+		if ni < 0 || ni >= len(doc.Nodes) {
+			continue
+		}
+		gn := &doc.Nodes[ni]
+		if gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) || gn.Skin < 0 || seen[gn.Mesh] {
+			continue
+		}
+		seen[gn.Mesh] = true
+		for pi := range doc.Meshes[gn.Mesh].Primitives {
+			loss.Add(doc.Meshes[gn.Mesh].Primitives[pi].InfluenceLoss())
+		}
+	}
+	return loss
 }
 
 // modelCameraID returns the object ID of the camera on glTF node ni: "<object>/<name>" when ni's trimmed name is not empty, does not start with '#', contains no '/' and is unique among the model's camera nodes, and "<object>/#<ni>" otherwise. A kept name never has the index form and two camera nodes never share a name, so no two camera nodes of one model share an ID, and no ID reads as a child path.

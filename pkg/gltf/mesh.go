@@ -30,16 +30,19 @@ type MorphTarget struct {
 // morph targets, and KHR_materials_variants mappings for a single draw primitive.
 // Material is -1 when no default material is assigned.
 type Primitive struct {
-	Mode            PrimitiveMode
-	Material        int
-	Positions       []math3d.Vec3
-	Normals         []math3d.Vec3
-	Tangents        []math3d.Vec4
-	TexCoords0      []math3d.Vec2
-	TexCoords1      []math3d.Vec2
-	Colors0         []math3d.Vec4
-	Joints0         [][4]uint16
-	Weights0        []math3d.Vec4
+	Mode       PrimitiveMode
+	Material   int
+	Positions  []math3d.Vec3
+	Normals    []math3d.Vec3
+	Tangents   []math3d.Vec4
+	TexCoords0 []math3d.Vec2
+	TexCoords1 []math3d.Vec2
+	Colors0    []math3d.Vec4
+	Joints0    [][4]uint16
+	Weights0   []math3d.Vec4
+	// JointSets and WeightSets hold every JOINTS_n and WEIGHTS_n set in order, n = 0, 1, ...; JointSets[0] and WeightSets[0] are Joints0 and Weights0. They are nil when the primitive has no JOINTS_0 and WEIGHTS_0 pair. Use Influences to read a vertex's four strongest influences across all sets.
+	JointSets       [][][4]uint16
+	WeightSets      [][]math3d.Vec4
 	Indices         []uint32
 	Bounds          math3d.AABB
 	Targets         []MorphTarget

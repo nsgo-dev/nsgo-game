@@ -514,16 +514,22 @@ func resizeVec3(s []math3d.Vec3, n int) []math3d.Vec3 {
 	return s[:n]
 }
 
-// primitiveSkin returns the joint influences of a triangle primitive's vertices for a mesh of count vertices built from it: one per primitive vertex, or one per triangle corner when primitiveMesh flat-shaded a primitive without normals. It returns nil when the primitive has no JOINTS_0 and WEIGHTS_0, which leaves the part rigid.
+// primitiveSkin returns the joint influences of a triangle primitive's vertices for a mesh of count vertices built from it: one per primitive vertex, or one per triangle corner when primitiveMesh flat-shaded a primitive without normals. It returns nil when the primitive has no JOINTS_0 and WEIGHTS_0, which leaves the part rigid. Each vertex keeps its four strongest influences across every JOINTS_n/WEIGHTS_n set (gltf.Primitive.Influences), renormalized; Model.InfluenceLoss reports what that drops.
 func primitiveSkin(prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin, error) {
 	n := len(prim.Positions)
 	if len(prim.Joints0) != n || len(prim.Weights0) != n || n == 0 {
 		return nil, nil
 	}
-	for vi, js := range prim.Joints0 {
-		for _, j := range js {
-			if int(j) >= len(skin.Joints) {
-				return nil, fmt.Errorf("vertex %d joint %d is past skin %q's %d joints", vi, j, skin.Name, len(skin.Joints))
+	sets := prim.JointSets
+	if len(sets) == 0 {
+		sets = [][][4]uint16{prim.Joints0}
+	}
+	for _, set := range sets {
+		for vi, js := range set {
+			for _, j := range js {
+				if int(j) >= len(skin.Joints) {
+					return nil, fmt.Errorf("vertex %d joint %d is past skin %q's %d joints", vi, j, skin.Name, len(skin.Joints))
+				}
 			}
 		}
 	}
@@ -550,8 +556,9 @@ func primitiveSkin(prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin,
 	ps := &PartSkin{Joints: make([][4]uint16, count), Weights: make([]math3d.Vec4, count)}
 	for v := range count {
 		s := src(v)
-		ps.Joints[v] = prim.Joints0[s]
-		ps.Weights[v] = render3d.NormalizeSkinWeights(prim.Weights0[s])
+		js, ws, _ := prim.Influences(s)
+		ps.Joints[v] = js
+		ps.Weights[v] = render3d.NormalizeSkinWeights(ws)
 	}
 	return ps, nil
 }
