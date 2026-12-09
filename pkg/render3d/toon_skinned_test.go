@@ -123,8 +123,60 @@ func TestSkinnedToonMatchesCPUSkinnedToon(t *testing.T) {
 			if d := countDifferingPixels(bind, want, 3); d < w*h/20 {
 				t.Fatalf("bind pose differs from the posed reference in only %d pixels; the palette did not deform the mesh", d)
 			}
+
+			// Draw and DrawSkinned share the frame's scene uniform slots and can be mixed in one pass: a static draw followed by a skinned draw (with an explicit OutlineMesh) and no Begin between them must look like each drawn on its own.
+			if err := palette.Update(dev, worldJoints); err != nil {
+				t.Fatalf("palette.Update: %v", err)
+			}
+			left, right := mixedToonTransforms(bounds)
+			staticDraw := render3d.ToonDraw{Mesh: cpuGPU, Material: gmat, Transform: left}
+			skinnedDraw := render3d.ToonSkinnedDraw{Mesh: skinned, OutlineMesh: skinned, Palette: palette, Material: gmat, Transform: right}
+			staticAlone := draw(func(pass *gpu.RenderPass) error {
+				return toon.Draw(dev, pass, r.camBuf.BindGroup(), light, staticDraw)
+			})
+			skinnedAlone := draw(func(pass *gpu.RenderPass) error {
+				return toon.DrawSkinned(dev, pass, r.camBuf.BindGroup(), light, skinnedDraw)
+			})
+			mixed := draw(func(pass *gpu.RenderPass) error {
+				if err := toon.Draw(dev, pass, r.camBuf.BindGroup(), light, staticDraw); err != nil {
+					return err
+				}
+				return toon.DrawSkinned(dev, pass, r.camBuf.BindGroup(), light, skinnedDraw)
+			})
+			for name, img := range map[string]*image.RGBA{"static": staticAlone, "skinned": skinnedAlone} {
+				if cov := countNonClearPixels(img, skinClear); cov < 150 {
+					t.Fatalf("%s draw alone covered only %d pixels", name, cov)
+				}
+			}
+			composite := image.NewRGBA(staticAlone.Bounds())
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					s, k := staticAlone.RGBAAt(x, y), skinnedAlone.RGBAAt(x, y)
+					if s != skinClear && k != skinClear {
+						t.Fatalf("static and skinned draws overlap at (%d, %d); the mixed-frame check needs disjoint silhouettes", x, y)
+					}
+					if s != skinClear {
+						composite.SetRGBA(x, y, s)
+					} else {
+						composite.SetRGBA(x, y, k)
+					}
+				}
+			}
+			if d := countDifferingPixels(mixed, composite, 3); d > w*h/200 {
+				t.Errorf("Draw then DrawSkinned in one pass differs from each drawn on its own in %d pixels (limit %d)", d, w*h/200)
+			}
 		})
 	}
+}
+
+// mixedToonTransforms returns two model matrices that halve the posed mesh about its bounds' centre and move one copy left and the other right, so the two silhouettes stay inside the framed view without overlapping.
+func mixedToonTransforms(bounds math3d.AABB) (left, right math3d.Mat4) {
+	center := bounds.Center()
+	shift := bounds.Size().Len() * 0.2
+	half := math3d.Scale(math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}).Mul(math3d.Translate(center.Scale(-1)))
+	left = math3d.Translate(center.Add(math3d.Vec3{X: -shift})).Mul(half)
+	right = math3d.Translate(center.Add(math3d.Vec3{X: shift})).Mul(half)
+	return left, right
 }
 
 // countNear counts the pixels of img within tol of c on every channel.
