@@ -208,7 +208,7 @@ collider := room.Collider() // *physics3d.TriMeshCollider
 _, _, _ = err, res, collider
 ```
 
-内置形状生成器包含 `Box`、`RoundedBox`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh`）、`Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`）、`Tube`（以同样方式沿 `Path` 扫掠由 `Radius` 与 `Segments` 决定的圆形截面，并使用平滑的径向法线），以及 `Text`（把任意 TrueType 或 OpenType 字体的字形轮廓挤出为实体，`DefaultFont` 返回 Go Regular）。
+内置形状生成器包含 `Box`、`RoundedBox`、`Sphere`、`Cylinder`、`Cone`、`CylinderCone`、`Capsule`、`Torus`、任意网格（`FromMesh` 会在所有布尔运算中保留网格的 `LinearColors`，面被切分处插值，因此只要输入了不透明白色以外的颜色，`ToMesh` 就会返回 `LinearColors`，来自无颜色实体的面为不透明白色）、`Polygon` 挤出（沿 Z 轴的 `PolygonDepth`、绕 Y 轴旋转的 `PolygonSpin` 及其 `SpinDegrees`/`SpinSides`、沿任意 `math3d.Curve3D` 扫掠的 `PolygonPath` 及其 `Interval`、`PathRotationPath`/`PathRotationPathFollow`/`PathRotationPolygon` 与封闭首尾的 `Joined`）、`Tube`（以同样方式沿 `Path` 扫掠由 `Radius` 与 `Segments` 决定的圆形截面，并使用平滑的径向法线），以及 `Text`（把任意 TrueType 或 OpenType 字体的字形轮廓挤出为实体，`DefaultFont` 返回 Go Regular）。
 
 在场景文件中，组合节点设置 `csg: {collision: true, collisionLayer, collisionMask}` 且不设 `shape`，并按顺序组合其 CSG 子对象（`shape: box|sphere|cylinder|cone|capsule|plane|torus|polygon|tube|mesh|text`，或嵌套的组合节点，可各自指定变换和 `material`）：第一个 CSG 子对象作为结果的起点，之后的每个子对象按自身的 `op`（`union`、`intersection` 或 `subtract`，默认 `union`）作用到结果上。因此 `op` 对组合节点的第一个 CSG 子对象、以及不在其他组合节点之内的组合节点都不起作用，`game check` 会按文件和行号报告这两处取值不是 `union` 的 `op`：
 

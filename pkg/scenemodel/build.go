@@ -172,6 +172,8 @@ type Material struct {
 	CullFront bool
 	// DepthWrite says whether the part writes depth; the zero value, DepthWriteAuto, writes it unless AlphaMode is render3d.AlphaBlend.
 	DepthWrite DepthWriteMode
+	// VertexColors draws a CSG part's vertex colors, which it carries where a csg.mesh operand's glTF COLOR_0 reaches its surface (opaque white elsewhere), multiplied into the base color and alpha as a glTF model's COLOR_0 is. A material file's vertexColors sets it. Build keeps a glTF model's COLOR_0 on Part.VertexColors whether it is set or not, and primitive shapes carry no vertex colors.
+	VertexColors bool
 	// Blend selects how a blended part mixes with what is beneath it; Renderer applies it only when AlphaMode is render3d.AlphaBlend, drawing the part in the transparent pass, back to front with the other blended parts. Transmissive parts and baked-lightmap parts draw with MaterialBlendNormal whatever it says.
 	Blend MaterialBlend
 	// NoDepthTest draws the part without testing depth, over whatever is already drawn; Renderer draws such parts after the other parts of their pass.
@@ -762,6 +764,8 @@ type meshKey struct {
 	csgHash [32]byte
 	// tangents marks the geometry with the tangents a normal-mapped material needs (#3213).
 	tangents bool
+	// colors marks a CSG submesh that keeps its vertex colors because its material sets VertexColors (#3705).
+	colors bool
 	// cloth uniquely identifies one deforming cloth3d mesh so Renderer never shares its GPU buffer across cloths.
 	cloth *Cloth
 	valid bool
@@ -2566,7 +2570,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands) and toon.rim as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands) and toon.rim as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -2612,6 +2616,7 @@ func MaterialFromFile(rm *resource.Material) Material {
 		m.Blend, m.AlphaMode = MaterialBlendScreen, render3d.AlphaBlend
 	}
 	m.Triplanar = rm.UV.Triplanar
+	m.VertexColors = rm.VertexColors
 	switch rm.Cull {
 	case "back":
 		m.DoubleSided = false

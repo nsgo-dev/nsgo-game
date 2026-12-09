@@ -138,10 +138,34 @@ type vertex struct {
 	pos v3
 	nrm v3
 	uv  v2
+	// tint is one minus the vertex's linear RGBA color, so the zero value is opaque white and geometry made without colors carries none.
+	tint tint
+}
+
+// tint is one minus a linear RGBA vertex color.
+type tint [4]float32
+
+func tintFromColor(c math3d.Vec4) tint {
+	return tint{1 - c.X, 1 - c.Y, 1 - c.Z, 1 - c.W}
+}
+
+func (t tint) color() math3d.Vec4 {
+	return math3d.Vec4{X: 1 - t[0], Y: 1 - t[1], Z: 1 - t[2], W: 1 - t[3]}
+}
+
+func (t tint) lerp(o tint, f float64) tint {
+	if t == o {
+		return t
+	}
+	var out tint
+	for i := range t {
+		out[i] = float32(float64(t[i]) + (float64(o[i])-float64(t[i]))*f)
+	}
+	return out
 }
 
 func (v vertex) flip() vertex {
-	return vertex{pos: v.pos, nrm: v.nrm.neg(), uv: v.uv}
+	return vertex{pos: v.pos, nrm: v.nrm.neg(), uv: v.uv, tint: v.tint}
 }
 
 func (v vertex) interpolate(other vertex, t float64) vertex {
@@ -152,9 +176,10 @@ func (v vertex) interpolate(other vertex, t float64) vertex {
 		n = v.nrm
 	}
 	return vertex{
-		pos: v.pos.lerp(other.pos, t),
-		nrm: n,
-		uv:  v.uv.lerp(other.uv, t),
+		pos:  v.pos.lerp(other.pos, t),
+		nrm:  n,
+		uv:   v.uv.lerp(other.uv, t),
+		tint: v.tint.lerp(other.tint, t),
 	}
 }
 
@@ -708,7 +733,7 @@ func (s *Solid) Transform(m math3d.Mat4) *Solid {
 			ny := sign * (c10*v.nrm.x + c11*v.nrm.y + c12*v.nrm.z)
 			nz := sign * (c20*v.nrm.x + c21*v.nrm.y + c22*v.nrm.z)
 			nrm, _ := (v3{nx, ny, nz}).norm()
-			verts[i] = vertex{pos: v3{px, py, pz}, nrm: nrm, uv: v.uv}
+			verts[i] = vertex{pos: v3{px, py, pz}, nrm: nrm, uv: v.uv, tint: v.tint}
 		}
 		if negDet {
 			slices.Reverse(verts)
@@ -902,7 +927,9 @@ func (s *Solid) Intersect(other *Solid) (*Solid, error) {
 // FromMesh builds a Solid from an arbitrary render3d.Mesh, assigning matID to
 // all triangles. Degenerate zero-area triangles are skipped; missing normals
 // are computed from triangle winding and missing UVs default to planar
-// projections.
+// projections. The mesh's LinearColors, when it has one per position, are
+// kept as vertex colors and interpolated where faces are split; ToMesh
+// returns them, with opaque white on faces from solids without colors.
 func FromMesh(m render3d.Mesh, matID int) (*Solid, error) {
 	if len(m.Positions) == 0 {
 		return Empty(), nil
@@ -912,6 +939,7 @@ func FromMesh(m render3d.Mesh, matID int) (*Solid, error) {
 	}
 	hasNormals := len(m.Normals) == len(m.Positions)
 	hasUVs := len(m.UVs) == len(m.Positions)
+	hasColors := len(m.LinearColors) == len(m.Positions)
 
 	vertexAt := func(idx uint32, faceN v3) vertex {
 		pos := v3From32(m.Positions[idx])
@@ -927,7 +955,11 @@ func FromMesh(m render3d.Mesh, matID int) (*Solid, error) {
 		} else {
 			uv = boxProjectUV(pos, faceN)
 		}
-		return vertex{pos: pos, nrm: nrm, uv: uv}
+		v := vertex{pos: pos, nrm: nrm, uv: uv}
+		if hasColors {
+			v.tint = tintFromColor(m.LinearColors[idx])
+		}
+		return v
 	}
 
 	var polys []*poly
@@ -983,7 +1015,7 @@ func boxProjectUV(pos, n v3) v2 {
 // Result holds the triangulated mesh and per-triangle material IDs produced by
 // Solid.ToMesh.
 type Result struct {
-	// Mesh is the combined indexed render3d.Mesh with Positions, Normals, UVs, and Indices.
+	// Mesh is the combined indexed render3d.Mesh with Positions, Normals, UVs, and Indices, plus LinearColors when a mesh passed to FromMesh had colors that are not all opaque white.
 	Mesh render3d.Mesh
 	// MaterialIDs holds one material ID per triangle in Mesh (len(MaterialIDs) == len(Mesh.Indices)/3).
 	MaterialIDs []int
@@ -1034,6 +1066,9 @@ func (r Result) SubMeshes() []SubMesh {
 					if len(r.Mesh.UVs) == len(r.Mesh.Positions) {
 						sm.UVs = append(sm.UVs, r.Mesh.UVs[oldIdx])
 					}
+					if len(r.Mesh.LinearColors) == len(r.Mesh.Positions) {
+						sm.LinearColors = append(sm.LinearColors, r.Mesh.LinearColors[oldIdx])
+					}
 				}
 				sm.Indices = append(sm.Indices, newIdx)
 			}
@@ -1052,7 +1087,8 @@ type tri64 struct {
 
 // ToMesh triangulates s, heals T-junctions for watertight boundaries, and
 // returns a deterministic Result with valid finite Positions, Normals, UVs,
-// Indices, and per-triangle MaterialIDs.
+// Indices, and per-triangle MaterialIDs, plus LinearColors when any vertex
+// carries a color other than opaque white.
 func (s *Solid) ToMesh() Result {
 	if s.IsEmpty() {
 		return Result{}
@@ -1077,11 +1113,20 @@ func (s *Solid) ToMesh() Result {
 	}
 	tris = healTJunctions(tris)
 
-	// Deduplicate identical (position, normal, uv) vertices deterministically.
+	colored := false
+	for _, t := range tris {
+		if t.v[0].tint != (tint{}) || t.v[1].tint != (tint{}) || t.v[2].tint != (tint{}) {
+			colored = true
+			break
+		}
+	}
+
+	// Deduplicate identical (position, normal, uv, color) vertices deterministically.
 	type vertKey struct {
 		px, py, pz uint32
 		nx, ny, nz uint32
 		u, v       uint32
+		tint       [4]uint32
 	}
 	cleanZero := func(f float32) float32 {
 		if f == 0 {
@@ -1095,11 +1140,12 @@ func (s *Solid) ToMesh() Result {
 	cleanVec2 := func(v math3d.Vec2) math3d.Vec2 {
 		return math3d.Vec2{X: cleanZero(v.X), Y: cleanZero(v.Y)}
 	}
-	makeKey := func(p, n math3d.Vec3, uv math3d.Vec2) vertKey {
+	makeKey := func(p, n math3d.Vec3, uv math3d.Vec2, t tint) vertKey {
 		return vertKey{
 			px: math.Float32bits(p.X), py: math.Float32bits(p.Y), pz: math.Float32bits(p.Z),
 			nx: math.Float32bits(n.X), ny: math.Float32bits(n.Y), nz: math.Float32bits(n.Z),
 			u: math.Float32bits(uv.X), v: math.Float32bits(uv.Y),
+			tint: [4]uint32{math.Float32bits(t[0]), math.Float32bits(t[1]), math.Float32bits(t[2]), math.Float32bits(t[3])},
 		}
 	}
 
@@ -1107,6 +1153,9 @@ func (s *Solid) ToMesh() Result {
 	res.Mesh.Positions = make([]math3d.Vec3, 0, len(tris)*2)
 	res.Mesh.Normals = make([]math3d.Vec3, 0, len(tris)*2)
 	res.Mesh.UVs = make([]math3d.Vec2, 0, len(tris)*2)
+	if colored {
+		res.Mesh.LinearColors = make([]math3d.Vec4, 0, len(tris)*2)
+	}
 	res.Mesh.Indices = make([]uint32, 0, len(tris)*3)
 	res.MaterialIDs = make([]int, 0, len(tris))
 	vertMap := make(map[vertKey]uint32, len(tris)*2)
@@ -1142,7 +1191,14 @@ func (s *Solid) ToMesh() Result {
 			pos = cleanVec3(pos)
 			nrm = cleanVec3(nrm)
 			uv = cleanVec2(uv)
-			key := makeKey(pos, nrm, uv)
+			vt := t.v[k].tint
+			for i := range vt {
+				if !isFinite32(vt[i]) {
+					vt[i] = 0
+				}
+				vt[i] = cleanZero(vt[i])
+			}
+			key := makeKey(pos, nrm, uv, vt)
 			id, ok := vertMap[key]
 			if !ok {
 				id = uint32(len(res.Mesh.Positions))
@@ -1150,6 +1206,9 @@ func (s *Solid) ToMesh() Result {
 				res.Mesh.Positions = append(res.Mesh.Positions, pos)
 				res.Mesh.Normals = append(res.Mesh.Normals, nrm)
 				res.Mesh.UVs = append(res.Mesh.UVs, uv)
+				if colored {
+					res.Mesh.LinearColors = append(res.Mesh.LinearColors, vt.color())
+				}
 			}
 			idx[k] = id
 		}

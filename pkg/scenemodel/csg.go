@@ -232,18 +232,27 @@ func (b *builder) csgObject(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 				return err
 			}
 			mk := meshKey{csgHash: key, prim: sm.MaterialID, uvFrom: -1, valid: true}
-			mesh, tangents, err := withNormalMapTangents(sm.Mesh, &mat, nil)
+			subMesh := sm.Mesh
+			var colors []math3d.Vec4
+			if mat.VertexColors && len(subMesh.LinearColors) == len(subMesh.Positions) {
+				colors, mk.colors = subMesh.LinearColors, true
+			} else {
+				// Colors a csg.mesh operand brought in draw only when the material asks for them.
+				subMesh.LinearColors = nil
+			}
+			mesh, tangents, err := withNormalMapTangents(subMesh, &mat, nil)
 			if err != nil {
 				return err
 			}
 			mk.tangents = tangents
 			parts = append(parts, Part{
-				Mesh:        mesh,
-				MeshID:      b.meshID(mk),
-				Material:    mat,
-				MaterialID:  matID,
-				meshKey:     mk,
-				materialKey: matKey,
+				Mesh:         mesh,
+				VertexColors: colors,
+				MeshID:       b.meshID(mk),
+				Material:     mat,
+				MaterialID:   matID,
+				meshKey:      mk,
+				materialKey:  matKey,
 			})
 		}
 		b.attach(o.ID, n, parts)
@@ -746,6 +755,7 @@ func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {
 		return render3d.Mesh{}, err
 	}
 	var out render3d.Mesh
+	colored := false
 	visiting := make([]bool, len(doc.Nodes))
 	var visitNode func(idx int, parentMat math3d.Mat4)
 	visitNode = func(idx int, parentMat math3d.Mat4) {
@@ -783,6 +793,11 @@ func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {
 						uv = prim.TexCoords0[i]
 					}
 					out.UVs = append(out.UVs, uv)
+					c := math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
+					if len(prim.Colors0) == len(prim.Positions) {
+						c, colored = prim.Colors0[i], true
+					}
+					out.LinearColors = append(out.LinearColors, c)
 				}
 				if len(prim.Indices) > 0 {
 					for i := 0; i+2 < len(prim.Indices); i += 3 {
@@ -813,6 +828,9 @@ func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {
 	}
 	if len(out.Indices) == 0 {
 		return render3d.Mesh{}, fmt.Errorf("csg mesh %q contains no triangles", path)
+	}
+	if !colored {
+		out.LinearColors = nil
 	}
 	return out, nil
 }
