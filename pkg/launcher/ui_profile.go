@@ -270,7 +270,7 @@ func profileView(l *Launcher) core.Node {
 
 	return core.View{
 		TestID: "view-profile",
-		Style:  core.Style{MaxWidth: core.Pt(1080), Gap: 24},
+		Style:  core.Style{Gap: 24},
 		Children: []core.Node{
 			// Profile header card
 			core.View{

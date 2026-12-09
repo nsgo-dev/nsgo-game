@@ -330,7 +330,7 @@ func settingsView(l *Launcher) core.Node {
 		Style:  core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 32},
 		Children: []core.Node{
 			core.View{Style: core.Style{Width: core.Pt(170), FlexShrink: core.Shrink(0), Gap: 2}, Children: navItems},
-			core.View{Style: core.Style{FlexGrow: 1, MaxWidth: core.Pt(820), MinWidth: core.Pt(0), Gap: 24}, Children: []core.Node{pane}},
+			core.View{Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 24}, Children: []core.Node{pane}},
 		},
 	}
 }
