@@ -7,17 +7,27 @@ import (
 )
 
 func templatesView(l *Launcher) core.Node {
+	isAppMode := l.Mode() == ModeApp
 	activeCat := l.TemplateCategory()
-	allCount := len(l.AllTemplates())
-	cardsData := l.FilteredTemplates()
+	allCount := len(l.ModeTemplates())
+	cardsData := l.FilteredModeTemplates()
 
-	tabs := [][2]string{
-		{"all", l.tr("全部", "All")},
-		{"app", "NSGo App"},
-		{"2d", "2D"},
-		{"3d", "3D"},
-		{"net", l.tr("联网", "Online")},
-		{"mobile", l.tr("移动 / 竖屏", "Mobile / Portrait")},
+	var tabs [][2]string
+	if isAppMode {
+		tabs = [][2]string{
+			{"all", l.tr("全部", "All")},
+			{"go", l.tr("Go 原生", "Go Native")},
+			{"desktop", l.tr("桌面", "Desktop")},
+			{"fullstack", l.tr("全栈 / TSX", "Full-stack / TSX")},
+		}
+	} else {
+		tabs = [][2]string{
+			{"all", l.tr("全部", "All")},
+			{"2d", "2D"},
+			{"3d", "3D"},
+			{"net", l.tr("联网", "Online")},
+			{"mobile", l.tr("移动 / 竖屏", "Mobile / Portrait")},
+		}
 	}
 	tabNodes := make([]core.Node, 0, len(tabs))
 	for _, t := range tabs {
@@ -131,6 +141,13 @@ func templatesView(l *Launcher) core.Node {
 		})
 	}
 
+	pageTitle := l.tr("游戏模板", "Game Templates")
+	pageMeta := fmt.Sprintf("%d %s · nsgo-game/template", allCount, l.tr("个", "templates"))
+	if isAppMode {
+		pageTitle = l.tr("应用模板", "App Templates")
+		pageMeta = fmt.Sprintf("%d %s · nsgo init", allCount, l.tr("个", "templates"))
+	}
+
 	return core.View{
 		TestID: "view-templates",
 		Style:  core.Style{Gap: 20},
@@ -141,10 +158,10 @@ func templatesView(l *Launcher) core.Node {
 					core.View{
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 10},
 						Children: []core.Node{
-							core.Text{Content: l.tr("模板", "Templates"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
+							core.Text{Content: pageTitle, Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
 							core.Text{
 								TestID:  "templates-count",
-								Content: fmt.Sprintf("%d %s · nsgo-game/template · nsgo init", allCount, l.tr("个", "templates")),
+								Content: pageMeta,
 								Style:   core.Style{FontSize: 13, Color: colMuted},
 							},
 						},

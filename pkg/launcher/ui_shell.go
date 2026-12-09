@@ -14,26 +14,27 @@ import (
 // It subscribes to l's state revisions and installs desktop keyboard shortcuts
 // (Ctrl+K / Cmd+K for the command palette, Ctrl+N / Cmd+N for New Project, and Escape to dismiss overlays).
 func pageRouteKey(l *Launcher) string {
+	prefix := string(l.Mode()) + ":"
 	switch l.View() {
 	case ViewProject:
-		return "project:" + l.SelectedProject().ID
+		return prefix + "project:" + l.SelectedProject().ID
 	case ViewDemos:
 		if demo, _, _, _, ok := l.OpenDemoDetail(); ok {
-			return "demo:" + demo.ID
+			return prefix + "demo:" + demo.ID
 		}
-		return "demos"
+		return prefix + "demos"
 	case ViewLibrary:
 		if game, ok := l.SelectedGame(); ok {
-			return "game:" + game.ID
+			return prefix + "game:" + game.ID
 		}
-		return "library"
+		return prefix + "library"
 	case ViewPluginHost:
 		if pv, ok := l.ActivePluginView(); ok {
-			return "plugin-host:" + pv.ID
+			return prefix + "plugin-host:" + pv.ID
 		}
-		return "plugin-host"
+		return prefix + "plugin-host"
 	default:
-		return string(l.View())
+		return prefix + string(l.View())
 	}
 }
 
@@ -46,25 +47,29 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 	modalKeySig := core.NewSignal(cx, activeModalKey(l))
 	toastSig := core.NewSignal(cx, l.Toast() != "")
 
+	lastMode := l.Mode()
 	lastExpandedPlugin := l.ExpandedPluginID()
 	lastSourcesOpen := l.Marketplace().SourcesOpen
 	_, _, _, lastDemoFull, _ := l.OpenDemoDetail()
 
 	unsub := l.Subscribe(func() {
 		cx.Post(func() {
+			nextMode := l.Mode()
 			nextShowNav := l.View() != ViewSettings
 			nextShowLog := l.ShowLog()
 			nextExpandedPlugin := l.ExpandedPluginID()
 			nextSourcesOpen := l.Marketplace().SourcesOpen
 			_, _, _, nextDemoFull, _ := l.OpenDemoDetail()
 
-			if nextShowNav != showNavSig.GetUntracked() ||
+			if nextMode != lastMode ||
+				nextShowNav != showNavSig.GetUntracked() ||
 				nextShowLog != showLogSig.GetUntracked() ||
 				nextExpandedPlugin != lastExpandedPlugin ||
 				nextSourcesOpen != lastSourcesOpen ||
 				nextDemoFull != lastDemoFull {
 				cx.AnimateLayout(layoutSpring)
 			}
+			lastMode = nextMode
 			lastExpandedPlugin = nextExpandedPlugin
 			lastSourcesOpen = nextSourcesOpen
 			lastDemoFull = nextDemoFull
@@ -225,12 +230,15 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 }
 
 func sidebarView(l *Launcher) core.Node {
+	mode := l.Mode()
+	isAppMode := mode == ModeApp
 	cur := l.View()
 	openProj := l.SelectedProject().ID
+	pinned := l.ModePinnedProjects()
 	isNavActive := func(v View) bool {
 		if cur == ViewProject {
 			// Highlight sidebar nav only if the open project isn't pinned in the sidebar.
-			for _, p := range l.PinnedProjects() {
+			for _, p := range pinned {
 				if p.ID == openProj {
 					return false
 				}
@@ -243,10 +251,13 @@ func sidebarView(l *Launcher) core.Node {
 		return navItemBtn(testID, label, icon, isNavActive(v), 36, func() { l.Navigate(v) })
 	}
 
-	pinned := l.PinnedProjects()
+	pinnedHeader := l.tr("固定的项目", "Pinned Projects")
+	if isAppMode {
+		pinnedHeader = l.tr("固定的应用", "Pinned Apps")
+	}
 	pinnedNodes := make([]core.Node, 0, len(pinned)+1)
 	pinnedNodes = append(pinnedNodes, core.Text{
-		Content: l.tr("固定的项目", "Pinned Projects"),
+		Content: pinnedHeader,
 		Style:   core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Left: 12, Right: 12, Bottom: 4}},
 	})
 	for _, p := range pinned {
@@ -300,15 +311,27 @@ func sidebarView(l *Launcher) core.Node {
 	// Plugin-contributed sidebar views
 	pluginViews := l.PluginViews()
 	activePV, hasActivePV := l.ActivePluginView()
-	navChildren := []core.Node{
-		core.Text{Content: l.tr("创作", "Create"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Left: 12, Right: 12, Bottom: 4}}},
-		navButton("nav-home", l.tr("工作台", "Workspace"), lucide.Monitor, ViewHome),
-		navButton("nav-engine", l.tr("引擎", "Engines"), lucide.Box, ViewEngine),
-		navButton("nav-kiln", l.tr("建模", "Modeling"), lucide.Globe, ViewKiln),
-		navButton("nav-demos", l.tr("示例", "Examples"), lucide.LayoutGrid, ViewDemos),
-		navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
-		navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
-		navButton("nav-plugins", l.tr("插件", "Plugins"), lucide.Puzzle, ViewPlugins),
+	var navChildren []core.Node
+	if isAppMode {
+		navChildren = []core.Node{
+			core.Text{Content: l.tr("应用开发", "App Studio"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Left: 12, Right: 12, Bottom: 4}}},
+			navButton("nav-home", l.tr("应用", "Apps"), lucide.AppWindow, ViewHome),
+			navButton("nav-engine", "SDK", lucide.Box, ViewEngine),
+			navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
+			navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
+			navButton("nav-plugins", l.tr("插件", "Plugins"), lucide.Puzzle, ViewPlugins),
+		}
+	} else {
+		navChildren = []core.Node{
+			core.Text{Content: l.tr("游戏创作", "Game Studio"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Left: 12, Right: 12, Bottom: 4}}},
+			navButton("nav-home", l.tr("工作台", "Workspace"), lucide.Monitor, ViewHome),
+			navButton("nav-engine", l.tr("引擎", "Engines"), lucide.Box, ViewEngine),
+			navButton("nav-kiln", l.tr("建模", "Modeling"), lucide.Globe, ViewKiln),
+			navButton("nav-demos", l.tr("示例", "Examples"), lucide.LayoutGrid, ViewDemos),
+			navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
+			navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
+			navButton("nav-plugins", l.tr("插件", "Plugins"), lucide.Puzzle, ViewPlugins),
+		}
 	}
 	if len(pluginViews) > 0 {
 		navChildren = append(navChildren, core.Text{
@@ -327,10 +350,52 @@ func sidebarView(l *Launcher) core.Node {
 			}))
 		}
 	}
-	navChildren = append(navChildren,
-		core.Text{Content: l.tr("游玩", "Play"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Top: 12, Left: 12, Right: 12, Bottom: 4}}},
-		navButton("nav-library", l.tr("游戏库", "Library"), lucide.Gamepad2, ViewLibrary),
-	)
+	if !isAppMode {
+		navChildren = append(navChildren,
+			core.Text{Content: l.tr("游玩", "Play"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Top: 12, Left: 12, Right: 12, Bottom: 4}}},
+			navButton("nav-library", l.tr("游戏库", "Library"), lucide.Gamepad2, ViewLibrary),
+		)
+	}
+
+	modeBtn := func(testID, lbl string, icon func() *core.SVG, target WorkspaceMode) core.Node {
+		on := mode == target
+		bg, fg := colClear, colMuted
+		if on {
+			bg, fg = colTabActive, colActiveText
+		}
+		return core.View{
+			Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
+			Children: []core.Node{
+				studioBtn(testID, lbl, icon, bg, fg, colClear, 28, 6, 12, 600, func() {
+					l.SetMode(target)
+				}),
+			},
+		}
+	}
+	modeSwitcher := core.View{
+		TestID: "sidebar-mode-switcher",
+		Style: core.Style{
+			Direction:    core.Row,
+			Gap:          2,
+			Padding:      core.All(3),
+			Background:   colBg,
+			BorderWidth:  1,
+			BorderColor:  colBorder,
+			CornerRadius: 7,
+			Transition:   trTheme,
+		},
+		Children: []core.Node{
+			modeBtn("mode-switch-app", l.tr("应用", "App"), lucide.AppWindow, ModeApp),
+			modeBtn("mode-switch-game", l.tr("游戏", "Game"), lucide.Gamepad2, ModeGame),
+		},
+	}
+
+	newBtnLabel := l.tr("+ 新建游戏", "+ New Game")
+	newBtnAction := func() { l.OpenNewProject("starter") }
+	if isAppMode {
+		newBtnLabel = l.tr("+ 新建 App", "+ New App")
+		newBtnAction = func() { l.OpenNewApp("nsgo-go") }
+	}
 
 	return core.View{
 		TestID: "launcher-sidebar",
@@ -374,6 +439,8 @@ func sidebarView(l *Launcher) core.Node {
 					},
 				},
 			},
+			// Workspace mode switcher: pure NSGo App vs NSGo Game Studio
+			modeSwitcher,
 			// Scrollable navigation body
 			ui.ScrollView{
 				Style:        core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
@@ -383,9 +450,7 @@ func sidebarView(l *Launcher) core.Node {
 						Style:    core.Style{Gap: 4},
 						Children: navChildren,
 					},
-					outlineBtn("nav-new-project", l.tr("+ 新建项目", "+ New Project"), colAccentText, colAccent, 36, func() {
-						l.OpenNewProject("starter")
-					}),
+					outlineBtn("nav-new-project", newBtnLabel, colAccentText, colAccent, 36, newBtnAction),
 					core.View{
 						Style:    core.Style{Gap: 4},
 						Children: pinnedNodes,
@@ -522,8 +587,13 @@ func topHeaderBar(cx *core.Scope, l *Launcher) core.Node {
 				Children: []core.Node{
 					core.Icon{SVG: lucide.Search(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), Color: colMuted}},
 					core.Text{
-						Content: l.tr("搜索或输入命令：项目、Demo、文档、API…", "Search or run a command: projects, demos, docs, API…"),
-						Style:   core.Style{FlexGrow: 1, FontSize: 13, Color: colMuted},
+						Content: func() string {
+							if l.Mode() == ModeApp {
+								return l.tr("搜索或输入命令：应用、模板、SDK、文档…", "Search or run a command: apps, templates, SDK, docs…")
+							}
+							return l.tr("搜索或输入命令：项目、Demo、文档、API…", "Search or run a command: projects, demos, docs, API…")
+						}(),
+						Style: core.Style{FlexGrow: 1, FontSize: 13, Color: colMuted},
 					},
 					core.View{
 						Style: core.Style{
@@ -772,6 +842,40 @@ func statusBarStrip(l *Launcher) core.Node {
 		}
 	}
 
+	leftStatus := []core.Node{
+		core.View{
+			TestID: "status-engine-btn",
+			Style:  statusBtnStyle,
+			OnPress: func(core.PressEvent) {
+				l.Navigate(ViewEngine)
+			},
+			Children: []core.Node{
+				statusDot(colAccent, 7),
+				core.Text{
+					Content: fmt.Sprintf("NSGo %s", shortEngineVersion(l.DefaultEngineVersion())),
+					Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary},
+				},
+			},
+		},
+	}
+	if l.Mode() != ModeApp {
+		leftStatus = append(leftStatus, core.View{
+			TestID: "status-dl-btn",
+			Style:  statusBtnStyle,
+			OnPress: func(core.PressEvent) {
+				l.ToggleDownloads()
+			},
+			Children: []core.Node{
+				dlIndicator,
+				core.Text{
+					Content: dlStatus,
+					Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary},
+				},
+			},
+		})
+	}
+	leftStatus = append(leftStatus, lastBuildNode)
+
 	return core.View{
 		TestID: "launcher-status-bar",
 		Style: core.Style{
@@ -784,38 +888,8 @@ func statusBarStrip(l *Launcher) core.Node {
 		},
 		Children: []core.Node{
 			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
-				Children: []core.Node{
-					core.View{
-						TestID: "status-engine-btn",
-						Style:  statusBtnStyle,
-						OnPress: func(core.PressEvent) {
-							l.Navigate(ViewEngine)
-						},
-						Children: []core.Node{
-							statusDot(colAccent, 7),
-							core.Text{
-								Content: fmt.Sprintf("NSGo %s", shortEngineVersion(l.DefaultEngineVersion())),
-								Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary},
-							},
-						},
-					},
-					core.View{
-						TestID: "status-dl-btn",
-						Style:  statusBtnStyle,
-						OnPress: func(core.PressEvent) {
-							l.ToggleDownloads()
-						},
-						Children: []core.Node{
-							dlIndicator,
-							core.Text{
-								Content: dlStatus,
-								Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary},
-							},
-						},
-					},
-					lastBuildNode,
-				},
+				Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+				Children: leftStatus,
 			},
 			core.View{
 				Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
@@ -874,7 +948,9 @@ func statusRightChildren(l *Launcher, logBtnLabel string) []core.Node {
 		})
 	}
 	docStatus := l.tr("文档已离线同步", "Docs synced offline")
-	if !l.IsSeeded() {
+	if l.Mode() == ModeApp {
+		docStatus = fmt.Sprintf(l.tr("NSGo 文档 · %d 篇", "NSGo Docs · %d"), len(l.ModeDocArticles()))
+	} else if !l.IsSeeded() {
 		if l.HasLiveDocs() {
 			docStatus = fmt.Sprintf(l.tr("本地文档 · %d 篇", "Local docs · %d"), len(l.DocArticles()))
 		} else {

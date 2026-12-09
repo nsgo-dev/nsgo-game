@@ -991,7 +991,18 @@ func newProjectModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 			},
 		})
 	}
-	tplItems = append(tplItems, ghostBtn("np-all-templates", fmt.Sprintf("%s %d %s", l.tr("查看全部", "View all"), len(allTemplates), l.tr("个模板", "templates")), colAccentText, 30, func() {
+	tplKindCount := 0
+	for _, t := range allTemplates {
+		if (npKind == ProjectKindApp && t.Kind == ProjectKindApp) || (npKind != ProjectKindApp && t.Kind != ProjectKindApp) {
+			tplKindCount++
+		}
+	}
+	tplItems = append(tplItems, ghostBtn("np-all-templates", fmt.Sprintf("%s %d %s", l.tr("查看全部", "View all"), tplKindCount, l.tr("个模板", "templates")), colAccentText, 30, func() {
+		if npKind == ProjectKindApp {
+			l.SetMode(ModeApp)
+		} else {
+			l.SetMode(ModeGame)
+		}
 		l.Navigate(ViewTemplates)
 	}))
 

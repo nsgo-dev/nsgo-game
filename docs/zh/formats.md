@@ -6013,7 +6013,7 @@ groups:
 
 | 文件 | 版本 | 读写函数 | 字段 |
 | --- | --- | --- | --- |
-| `launcher.yaml` | `version: 1` | `launcher.ParseConfig`、`launcher.MarshalConfig` | 用户级 NSGo Game 启动器偏好（`language`、`theme`）、默认引擎与构建目标、Kiln 预览参数、固定项目、收藏游戏、自定义 `librarySources` 插件市场索引源及工作台项目列表 |
+| `launcher.yaml` | `version: 1` | `launcher.ParseConfig`、`launcher.MarshalConfig` | 用户级 NSGo 启动器偏好（`language`、`theme`、`mode`）、默认引擎与构建目标、Kiln 预览参数、固定项目、收藏游戏、自定义 `librarySources` 插件市场索引源及工作台项目列表 |
 
 ```yaml
 version: 1

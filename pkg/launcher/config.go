@@ -30,6 +30,8 @@ type Config struct {
 	Language Language `yaml:"language,omitempty"`
 	// Theme is the active color appearance ("system", "dark", "light"; defaults to "dark").
 	Theme ThemeMode `yaml:"theme,omitempty"`
+	// Mode isolates the launcher between standalone NSGo App ("app") and NSGo Game ("game") workflows.
+	Mode WorkspaceMode `yaml:"mode,omitempty"`
 	// StartPage controls which view opens on startup ("home", "last", "library").
 	StartPage string `yaml:"startPage,omitempty"`
 	// AutoStart launches the launcher in the background on login.
@@ -234,6 +236,9 @@ func ValidateConfig(cfg *Config) error {
 	}
 	if cfg.Theme != "" && !cfg.Theme.Valid() {
 		return loaderr.Errorf("theme", "set theme to system, dark, or light", "launcher: config: unsupported theme %q", cfg.Theme)
+	}
+	if cfg.Mode != "" && !cfg.Mode.Valid() {
+		return loaderr.Errorf("mode", "set mode to app or game", "launcher: config: unsupported mode %q", cfg.Mode)
 	}
 	if cfg.StartPage != "" {
 		switch cfg.StartPage {

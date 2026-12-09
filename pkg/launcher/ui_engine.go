@@ -10,7 +10,8 @@ import (
 )
 
 func engineView(l *Launcher) core.Node {
-	projects := l.Projects()
+	isAppMode := l.Mode() == ModeApp
+	projects := l.ModeProjects()
 	engines := l.Engines()
 	defID := l.DefaultEngineID()
 	activeTab := l.EngineTab()
@@ -21,10 +22,19 @@ func engineView(l *Launcher) core.Node {
 		fmt.Sprintf("%d installed · Default %s", len(engines), defVer),
 	)
 
+	pageTitle := l.tr("引擎与 SDK", "Engines & SDK")
+	settingsBtnLbl := l.tr("引擎设置", "Engine Settings")
+	compatLbl := l.tr("项目兼容性", "Compatibility")
+	if isAppMode {
+		pageTitle = "NSGo SDK"
+		settingsBtnLbl = l.tr("SDK 设置", "SDK Settings")
+		compatLbl = l.tr("应用兼容性", "App Compatibility")
+	}
+
 	// Top-level tabs matching Plugins/Templates visual language.
 	tabSpecs := [][2]string{
 		{"versions", l.tr("版本管理", "Versions")},
-		{"compat", l.tr("项目兼容性", "Compatibility")},
+		{"compat", compatLbl},
 	}
 	if len(projects) > 0 {
 		tabSpecs[1][1] = fmt.Sprintf("%s (%d)", tabSpecs[1][1], len(projects))
@@ -60,7 +70,7 @@ func engineView(l *Launcher) core.Node {
 					core.View{
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 10},
 						Children: []core.Node{
-							core.Text{Content: l.tr("引擎", "Engines"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
+							core.Text{Content: pageTitle, Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
 							core.Text{Content: summary, Style: core.Style{FontSize: 13, Color: colMuted}},
 						},
 					},
@@ -74,7 +84,7 @@ func engineView(l *Launcher) core.Node {
 							secondaryBtn("engine-add-local", l.tr("添加本地构建", "Add Local Build"), lucide.Code, 34, func() {
 								l.AddLocalEngine()
 							}),
-							secondaryBtn("engine-settings-btn", l.tr("引擎设置", "Engine Settings"), lucide.Settings, 34, func() {
+							secondaryBtn("engine-settings-btn", settingsBtnLbl, lucide.Settings, 34, func() {
 								l.SetSettingsSection("engine")
 								l.Navigate(ViewSettings)
 							}),
@@ -161,8 +171,16 @@ func engineToolchainStrip(l *Launcher) core.Node {
 }
 
 func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core.Node {
+	isAppMode := l.Mode() == ModeApp
 	activeCh := l.EngineChannel()
-	avail := l.AvailableReleases(activeCh)
+	nsgoAvail := l.AvailableReleasesFor(activeCh, "NSGo")
+	gameAvail := l.AvailableReleasesFor(activeCh, "NSGo Game")
+	var avail []AvailableRelease
+	if isAppMode {
+		avail = nsgoAvail
+	} else {
+		avail = l.AvailableReleases(activeCh)
+	}
 	cfg := l.Config()
 
 	// Installed engines list
@@ -285,13 +303,72 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 		{Value: ChannelNightly, Label: l.tr("Nightly · 每日构建", "Nightly")},
 	}
 
-	availRows := make([]core.Node, 0, len(avail)+1)
+	buildReleaseRow := func(rel AvailableRelease, isLast bool) core.Node {
+		done := l.IsEngineInstalled(rel.Version)
+		busy := l.EngineInstalling(rel.Version)
+		note := rel.Note
+		btnTxt := l.tr("安装", "Install")
+		if busy {
+			btnTxt = l.tr("安装中...", "Installing...")
+		} else if done {
+			btnTxt = l.tr("已安装", "Installed")
+		}
+
+		leftKids := []core.Node{
+			core.Text{Content: shortEngineVersion(rel.Version), Style: core.Style{FontFamily: monoFont, FontSize: 13, FontWeight: 500, Color: colText}},
+			badgePill(rel.Component, colField, colSecondary, true),
+		}
+		if note != "" {
+			leftKids = append(leftKids, badgePill(note, core.RGBA(0x2563EB, 0.14), colAccentText, false))
+		}
+
+		rowStyle := core.Style{
+			Direction:      core.Row,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifySpaceBetween,
+			Padding:        core.Symmetric(12, 18),
+			Gap:            12,
+			Transition:     trRow,
+			Hover:          rowHoverStyle(),
+		}
+		if !isLast {
+			rowStyle.Borders = core.Edges{Bottom: 1}
+			rowStyle.BorderColor = colCardBorder
+		}
+
+		return core.View{
+			Style: rowStyle,
+			Children: []core.Node{
+				core.View{
+					Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexGrow: 1, MinWidth: core.Pt(0)},
+					Children: leftKids,
+				},
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexShrink: core.Shrink(0)},
+					Children: []core.Node{
+						ghostBtn("engine-changelog-"+rel.Version, l.tr("更新日志", "Changelog"), colAccentText, 28, func() {
+							l.OpenReleaseChangelog(rel)
+						}),
+						secondaryBtn("engine-install-"+rel.Version, btnTxt, nil, 30, func() {
+							l.InstallRelease(rel)
+						}),
+					},
+				},
+			},
+		}
+	}
+
+	availRows := make([]core.Node, 0, len(avail)+3)
 	if l.ReleasesLoading() && len(avail) == 0 {
+		loadingMsg := l.tr("正在从 Go 模块代理查询最新 NSGo 与 NSGo Game 版本...", "Fetching available NSGo and NSGo Game releases via Go module proxy...")
+		if isAppMode {
+			loadingMsg = l.tr("正在从 Go 模块代理查询最新 NSGo SDK 版本...", "Fetching available NSGo SDK releases via Go module proxy...")
+		}
 		availRows = append(availRows, core.View{
 			Style: core.Style{Padding: core.Symmetric(18, 20)},
 			Children: []core.Node{
 				core.Text{
-					Content: l.tr("正在从 Go 模块代理查询最新 NSGo 与 NSGo Game 版本...", "Fetching available NSGo and NSGo Game releases via Go module proxy..."),
+					Content: loadingMsg,
 					Style:   core.Style{FontSize: 13, Color: colSecondary},
 				},
 			},
@@ -314,6 +391,10 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 		if l.BetaWatched() {
 			betaBtn = l.tr("已订阅", "Subscribed")
 		}
+		emptyDesc := l.tr("当前渠道暂无可安装版本。NSGo 目前只发 Stable 和 Nightly，NSGo Game 另有 RC。", "No releases on this channel yet. NSGo publishes Stable and Nightly; NSGo Game also publishes RC.")
+		if isAppMode {
+			emptyDesc = l.tr("当前渠道暂无可安装的 NSGo SDK 版本。NSGo SDK 目前提供 Stable 与 Nightly 渠道。", "No NSGo SDK releases on this channel yet. NSGo SDK publishes on Stable and Nightly.")
+		}
 		availRows = append(availRows, core.View{
 			TestID: "engine-beta-empty",
 			Style: core.Style{
@@ -325,7 +406,7 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 			},
 			Children: []core.Node{
 				core.Text{
-					Content: l.tr("Beta 渠道还没有发布过版本。NSGo 目前只发 Stable 和 Nightly，NSGo Game 另有 RC。", "No Beta releases yet. NSGo publishes Stable and Nightly; NSGo Game also publishes RC."),
+					Content: emptyDesc,
 					Style:   core.Style{FlexGrow: 1, FontSize: 13, Color: colSecondary},
 				},
 				outlineBtn("engine-beta-watch", betaBtn, colBody, colBtnRim, 32, func() {
@@ -333,62 +414,40 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 				}),
 			},
 		})
+	} else if isAppMode {
+		for i, rel := range nsgoAvail {
+			availRows = append(availRows, buildReleaseRow(rel, i == len(nsgoAvail)-1))
+		}
 	} else {
-		for i, r := range avail {
-			rel := r
-			isLast := i == len(avail)-1
-			done := l.IsEngineInstalled(rel.Version)
-			busy := l.EngineInstalling(rel.Version)
-			note := rel.Note
-			btnTxt := l.tr("安装", "Install")
-			if busy {
-				btnTxt = l.tr("安装中...", "Installing...")
-			} else if done {
-				btnTxt = l.tr("已安装", "Installed")
-			}
-
-			leftKids := []core.Node{
-				core.Text{Content: shortEngineVersion(rel.Version), Style: core.Style{FontFamily: monoFont, FontSize: 13, FontWeight: 500, Color: colText}},
-				badgePill(rel.Component, colField, colSecondary, true),
-			}
-			if note != "" {
-				leftKids = append(leftKids, badgePill(note, core.RGBA(0x2563EB, 0.14), colAccentText, false))
-			}
-
-			rowStyle := core.Style{
-				Direction:      core.Row,
-				AlignItems:     core.AlignCenter,
-				JustifyContent: core.JustifySpaceBetween,
-				Padding:        core.Symmetric(12, 18),
-				Gap:            12,
-				Transition:     trRow,
-				Hover:          rowHoverStyle(),
-			}
-			if !isLast {
-				rowStyle.Borders = core.Edges{Bottom: 1}
-				rowStyle.BorderColor = colCardBorder
-			}
-
-			availRows = append(availRows, core.View{
-				Style: rowStyle,
-				Children: []core.Node{
-					core.View{
-						Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexGrow: 1, MinWidth: core.Pt(0)},
-						Children: leftKids,
-					},
-					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexShrink: core.Shrink(0)},
-						Children: []core.Node{
-							ghostBtn("engine-changelog-"+rel.Version, l.tr("更新日志", "Changelog"), colAccentText, 28, func() {
-								l.OpenReleaseChangelog(rel)
-							}),
-							secondaryBtn("engine-install-"+rel.Version, btnTxt, nil, 30, func() {
-								l.InstallRelease(rel)
-							}),
-						},
-					},
+		// In Game mode, keep NSGo SDK (foundation) and NSGo Game (engine layer) clearly grouped.
+		groupHeader := func(title, sub string) core.Node {
+			return core.View{
+				Style: core.Style{
+					Direction:   core.Row,
+					AlignItems:  core.AlignCenter,
+					Gap:         8,
+					Padding:     core.Symmetric(8, 18),
+					Background:  colSidebar,
+					Borders:     core.Edges{Bottom: 1},
+					BorderColor: colCardBorder,
 				},
-			})
+				Children: []core.Node{
+					core.Text{Content: title, Style: core.Style{FontSize: 12, FontWeight: 600, Color: colBody}},
+					core.Text{Content: sub, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+				},
+			}
+		}
+		if len(gameAvail) > 0 {
+			availRows = append(availRows, groupHeader(l.tr("NSGo Game（游戏引擎层）", "NSGo Game (Game Layer)"), "github.com/nsgo-dev/game"))
+			for i, rel := range gameAvail {
+				availRows = append(availRows, buildReleaseRow(rel, i == len(gameAvail)-1 && len(nsgoAvail) == 0))
+			}
+		}
+		if len(nsgoAvail) > 0 {
+			availRows = append(availRows, groupHeader(l.tr("NSGo SDK（底层框架）", "NSGo SDK (Core Framework)"), "github.com/nsgo-dev/nsgo"))
+			for i, rel := range nsgoAvail {
+				availRows = append(availRows, buildReleaseRow(rel, i == len(nsgoAvail)-1))
+			}
 		}
 	}
 

@@ -7,12 +7,16 @@ import (
 )
 
 func profileView(l *Launcher) core.Node {
+	isAppMode := l.Mode() == ModeApp
 	cfg := l.Config()
 	editing, draft := l.ProfileEditing()
-	projects := l.Projects()
+	projects := l.ModeProjects()
 	games := l.AllGames()
 	engines := l.Engines()
 	activeTab := l.ProfileTab()
+	if isAppMode && activeTab == "fav" {
+		activeTab = "works"
+	}
 
 	initial := profileInitial(cfg.ProfileName)
 	wizTxt := l.tr("Wiz Games 未连接", "Wiz Games not connected")
@@ -56,16 +60,32 @@ func profileView(l *Launcher) core.Node {
 		}
 	}
 
-	stats := []struct {
+	type statItem struct {
 		id  string
 		k   string
 		v   string
 		run func()
-	}{
-		{"projects", l.tr("项目", "Projects"), fmt.Sprintf("%d", len(projects)), func() { l.Navigate(ViewHome) }},
-		{"published", l.tr("已发布游戏", "Published Games"), fmt.Sprintf("%d", mineCount), func() { l.Navigate(ViewLibrary) }},
-		{"engines", l.tr("已安装引擎", "Installed Engines"), fmt.Sprintf("%d", len(engines)), func() { l.Navigate(ViewEngine) }},
-		{"favs", l.tr("收藏", "Favorites"), fmt.Sprintf("%d", len(favGames)), func() { l.SetProfileTab("fav") }},
+	}
+	var stats []statItem
+	if isAppMode {
+		enabledPlugins := 0
+		for _, pl := range l.Plugins() {
+			if pl.Enabled {
+				enabledPlugins++
+			}
+		}
+		stats = []statItem{
+			{"projects", "NSGo App", fmt.Sprintf("%d", len(projects)), func() { l.Navigate(ViewHome) }},
+			{"engines", l.tr("已安装 SDK", "Installed SDKs"), fmt.Sprintf("%d", len(engines)), func() { l.Navigate(ViewEngine) }},
+			{"plugins", l.tr("已启用插件", "Enabled Plugins"), fmt.Sprintf("%d", enabledPlugins), func() { l.Navigate(ViewPlugins) }},
+		}
+	} else {
+		stats = []statItem{
+			{"projects", l.tr("游戏项目", "Game Projects"), fmt.Sprintf("%d", len(projects)), func() { l.Navigate(ViewHome) }},
+			{"published", l.tr("已发布游戏", "Published Games"), fmt.Sprintf("%d", mineCount), func() { l.Navigate(ViewLibrary) }},
+			{"engines", l.tr("已安装引擎", "Installed Engines"), fmt.Sprintf("%d", len(engines)), func() { l.Navigate(ViewEngine) }},
+			{"favs", l.tr("收藏", "Favorites"), fmt.Sprintf("%d", len(favGames)), func() { l.SetProfileTab("fav") }},
+		}
 	}
 	statCards := make([]core.Node, 0, len(stats))
 	for _, st := range stats {
@@ -95,10 +115,18 @@ func profileView(l *Launcher) core.Node {
 		})
 	}
 
-	tabSpecs := [][2]string{
-		{"works", l.tr("我的作品", "My Works")},
-		{"activity", l.tr("动态", "Activity")},
-		{"fav", l.tr("收藏", "Favorites")},
+	var tabSpecs [][2]string
+	if isAppMode {
+		tabSpecs = [][2]string{
+			{"works", l.tr("我的应用", "My Apps")},
+			{"activity", l.tr("动态", "Activity")},
+		}
+	} else {
+		tabSpecs = [][2]string{
+			{"works", l.tr("我的作品", "My Works")},
+			{"activity", l.tr("动态", "Activity")},
+			{"fav", l.tr("收藏", "Favorites")},
+		}
 	}
 	tabNodes := make([]core.Node, 0, len(tabSpecs))
 	for _, t := range tabSpecs {
@@ -337,6 +365,12 @@ func profileView(l *Launcher) core.Node {
 							core.Text{Content: cfg.ProfileEmail, Style: core.Style{FontSize: 13, Color: colSecondary}},
 							core.Text{
 								Content: func() string {
+									if isAppMode {
+										if gh := l.GitHubUser(); gh != "" {
+											return "GitHub @" + gh
+										}
+										return l.tr("未关联 GitHub CLI", "GitHub CLI not linked")
+									}
 									if gh := l.GitHubUser(); gh != "" {
 										return "GitHub @" + gh + " · " + wizTxt
 									}

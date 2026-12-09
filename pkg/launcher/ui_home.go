@@ -8,38 +8,16 @@ import (
 )
 
 func homeView(l *Launcher) core.Node {
-	allProjects := l.Projects()
-	projects := l.FilteredProjects()
-	activeFilter := l.WorkspaceFilter()
+	isAppMode := l.Mode() == ModeApp
+	projects := l.ModeProjects()
 
-	gameCount, appCount := 0, 0
-	for _, p := range allProjects {
-		if p.Kind.Effective() == ProjectKindApp {
-			appCount++
-		} else {
-			gameCount++
-		}
-	}
-
-	filterSpecs := []struct {
-		id  string
-		lbl string
-	}{
-		{"all", fmt.Sprintf("%s (%d)", l.tr("全部", "All"), len(allProjects))},
-		{"game", fmt.Sprintf("%s (%d)", l.tr("游戏", "Games"), gameCount)},
-		{"app", fmt.Sprintf("NSGo App (%d)", appCount)},
-	}
-	filterNodes := make([]core.Node, 0, len(filterSpecs))
-	for _, fs := range filterSpecs {
-		f := fs
-		on := activeFilter == f.id
-		bg, fg := colClear, colSecondary
-		if on {
-			bg, fg = colTabActive, colActiveText
-		}
-		filterNodes = append(filterNodes, studioBtn("home-filter-"+f.id, f.lbl, nil, bg, fg, colClear, 28, 12, 12, 500, func() {
-			l.SetWorkspaceFilter(f.id)
-		}))
+	colNameHdr := l.tr("游戏项目", "Project")
+	colEngineHdr := l.tr("引擎", "Engine")
+	colBuildHdr := l.tr("上次构建", "Last Build")
+	if isAppMode {
+		colNameHdr = l.tr("应用", "App")
+		colEngineHdr = "NSGo SDK"
+		colBuildHdr = l.tr("状态", "Status")
 	}
 
 	rows := make([]core.Node, 0, len(projects)+1)
@@ -56,14 +34,20 @@ func homeView(l *Launcher) core.Node {
 			BorderColor: colCardBorder,
 		},
 		Children: []core.Node{
-			core.Text{Content: l.tr("项目 / 应用", "Project / App"), Style: core.Style{FlexGrow: 2, FlexBasis: core.Pt(0), FontSize: 12, Color: colMuted}},
-			core.Text{Content: l.tr("引擎", "Engine"), Style: core.Style{FlexGrow: 1.2, FlexBasis: core.Pt(0), FontSize: 12, Color: colMuted}},
-			core.Text{Content: l.tr("上次构建", "Last Build"), Style: core.Style{FlexGrow: 1.2, FlexBasis: core.Pt(0), FontSize: 12, Color: colMuted}},
+			core.Text{Content: colNameHdr, Style: core.Style{FlexGrow: 2, FlexBasis: core.Pt(0), FontSize: 12, Color: colMuted}},
+			core.Text{Content: colEngineHdr, Style: core.Style{FlexGrow: 1.2, FlexBasis: core.Pt(0), FontSize: 12, Color: colMuted}},
+			core.Text{Content: colBuildHdr, Style: core.Style{FlexGrow: 1.2, FlexBasis: core.Pt(0), FontSize: 12, Color: colMuted}},
 			core.View{Style: core.Style{Width: core.Pt(210)}},
 		},
 	})
 
 	if len(projects) == 0 {
+		emptyTitle := l.tr("还没有游戏项目", "No game projects yet")
+		emptyDesc := l.tr("新建一个 NSGo Game 项目，或导入包含 game.yaml 的已有项目目录。", "Create a new NSGo Game project or import an existing folder containing game.yaml.")
+		if isAppMode {
+			emptyTitle = l.tr("还没有 NSGo App", "No NSGo Apps yet")
+			emptyDesc = l.tr("新建一个跨平台 NSGo App，或导入包含 nsgo.yaml 的已有应用目录。", "Create a new cross-platform NSGo App or import an existing folder containing nsgo.yaml.")
+		}
 		rows = append(rows, core.View{
 			TestID: "home-empty-state",
 			Style: core.Style{
@@ -75,11 +59,11 @@ func homeView(l *Launcher) core.Node {
 			},
 			Children: []core.Node{
 				core.Text{
-					Content: l.tr("工作台还没有项目", "No projects in workspace yet"),
+					Content: emptyTitle,
 					Style:   core.Style{FontSize: 15, FontWeight: 500, Color: colText},
 				},
 				core.Text{
-					Content: l.tr("新建一个 NSGo 游戏或 NSGo App，或导入已有项目文件夹（game.yaml / nsgo.yaml）。", "Create a new NSGo Game or NSGo App, or import an existing folder containing game.yaml or nsgo.yaml."),
+					Content: emptyDesc,
 					Style:   core.Style{FontSize: 13, Color: colMuted},
 				},
 			},
@@ -249,6 +233,19 @@ func homeView(l *Launcher) core.Node {
 		})
 	}
 
+	pageTitle := l.tr("工作台", "Workspace")
+	pageSub := fmt.Sprintf("%d %s", len(projects), l.tr("个游戏项目", "game projects"))
+	newBtnID := "home-new-btn"
+	newBtnLbl := l.tr("新建游戏", "New Game")
+	newBtnPress := func() { l.OpenNewProject("starter") }
+	if isAppMode {
+		pageTitle = l.tr("应用", "Apps")
+		pageSub = fmt.Sprintf("%d %s", len(projects), l.tr("个 NSGo App", "NSGo Apps"))
+		newBtnID = "home-new-app-btn"
+		newBtnLbl = l.tr("新建 App", "New App")
+		newBtnPress = func() { l.OpenNewApp("nsgo-go") }
+	}
+
 	return core.View{
 		TestID: "view-home",
 		Style:  core.Style{Gap: 20},
@@ -258,13 +255,10 @@ func homeView(l *Launcher) core.Node {
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
 				Children: []core.Node{
 					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 14},
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 10},
 						Children: []core.Node{
-							core.Text{Content: l.tr("工作台", "Workspace"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
-							core.View{
-								Style:    core.Style{Direction: core.Row, Gap: 2, Padding: core.All(3), Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 6},
-								Children: filterNodes,
-							},
+							core.Text{Content: pageTitle, Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
+							core.Text{Content: pageSub, Style: core.Style{FontSize: 13, Color: colMuted}},
 						},
 					},
 					core.View{
@@ -273,12 +267,7 @@ func homeView(l *Launcher) core.Node {
 							outlineBtn("home-import-btn", l.tr("导入", "Import"), colBody, colFieldRim, 34, func() {
 								l.OpenImport()
 							}),
-							secondaryBtn("home-new-app-btn", l.tr("新建 App", "New App"), nil, 34, func() {
-								l.OpenNewApp("nsgo-go")
-							}),
-							primaryBtn("home-new-btn", l.tr("新建项目", "New Project"), nil, 34, func() {
-								l.OpenNewProject("starter")
-							}),
+							primaryBtn(newBtnID, newBtnLbl, nil, 34, newBtnPress),
 						},
 					},
 				},
@@ -287,7 +276,7 @@ func homeView(l *Launcher) core.Node {
 			cardBox(rows...),
 			// Bottom contextual hints
 			func() core.Node {
-				if l.IsSeeded() {
+				if l.IsSeeded() && !isAppMode {
 					return core.View{
 						Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 24},
 						Children: []core.Node{
@@ -322,19 +311,25 @@ func homeView(l *Launcher) core.Node {
 						},
 					}
 				}
+				sdkWord := l.tr("NSGo 引擎版本", "NSGo engine versions")
+				sdkAction := l.tr("管理引擎", "Manage engines")
+				if isAppMode {
+					sdkWord = l.tr("NSGo SDK 版本", "NSGo SDK versions")
+					sdkAction = l.tr("管理 SDK", "Manage SDK")
+				}
 				return core.View{
 					Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 24},
 					Children: []core.Node{
 						core.View{
 							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 							Children: []core.Node{
-								core.Text{Content: fmt.Sprintf(l.tr("本机检测到 %d 个 NSGo 引擎版本。", "Detected %d local NSGo engine versions."), len(l.Engines())), Style: core.Style{FontSize: 13, Color: colSecondary}},
+								core.Text{Content: fmt.Sprintf("%s %d %s。", l.tr("本机检测到", "Detected"), len(l.Engines()), sdkWord), Style: core.Style{FontSize: 13, Color: colSecondary}},
 								core.View{
 									TestID:  "home-hint-compat",
 									Style:   linkInteractiveStyle(),
 									OnPress: func(core.PressEvent) { l.Navigate(ViewEngine) },
 									Children: []core.Node{
-										core.Text{Content: l.tr("管理引擎", "Manage engines"), Style: core.Style{FontSize: 13, Color: colAccentText}},
+										core.Text{Content: sdkAction, Style: core.Style{FontSize: 13, Color: colAccentText}},
 									},
 								},
 							},

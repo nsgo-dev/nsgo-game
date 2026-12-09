@@ -565,6 +565,67 @@ func TestThemeModePersistenceAndValidation(t *testing.T) {
 	}
 }
 
+func TestWorkspaceModeIsolationAndPersistence(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), launcher.ConfigFileName)
+	l := launcher.New(launcher.Options{ConfigPath: cfgPath, SeedDefaults: true})
+	if got := l.Mode(); got != launcher.ModeGame {
+		t.Fatalf("default seeded mode = %q, want %q", got, launcher.ModeGame)
+	}
+	for _, p := range l.ModeProjects() {
+		if p.Kind.Effective() != launcher.ProjectKindGame {
+			t.Fatalf("Game mode leaked non-game project: %+v", p)
+		}
+	}
+	if got := len(l.ModeTemplates()); got != 27 {
+		t.Fatalf("Game mode templates = %d, want 27", got)
+	}
+
+	// Switch to App mode from a game-only view and verify clean redirect & isolation.
+	l.Navigate(launcher.ViewKiln)
+	l.SetPluginsTab("marketplace")
+	l.SetMode(launcher.ModeApp)
+	if got := l.Mode(); got != launcher.ModeApp {
+		t.Fatalf("after SetMode(app) = %q, want app", got)
+	}
+	if got := l.View(); got != launcher.ViewHome {
+		t.Fatalf("expected redirect from Kiln to home in App mode, got %q", got)
+	}
+	if got := l.PluginsTab(); got != "installed" {
+		t.Fatalf("expected pluginsTab reset to installed in App mode, got %q", got)
+	}
+	appProjs := l.ModeProjects()
+	if len(appProjs) == 0 {
+		t.Fatal("expected seeded NSGo App projects in App mode")
+	}
+	for _, p := range appProjs {
+		if p.Kind.Effective() != launcher.ProjectKindApp {
+			t.Fatalf("App mode leaked non-app project: %+v", p)
+		}
+	}
+	if got := len(l.ModeTemplates()); got != 7 {
+		t.Fatalf("App mode templates = %d, want 7", got)
+	}
+	if got := len(l.ModeDocArticles()); got == 0 {
+		t.Fatal("expected built-in NSGo App docs in App mode")
+	}
+	for _, rel := range l.AvailableReleasesFor(launcher.ChannelRC, "NSGo") {
+		if rel.Component != "NSGo" {
+			t.Fatalf("AvailableReleasesFor(NSGo) leaked %+v", rel)
+		}
+	}
+
+	reloaded, err := launcher.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if reloaded.Mode != launcher.ModeApp {
+		t.Fatalf("persisted mode = %q, want app", reloaded.Mode)
+	}
+	if _, err := launcher.ParseConfig([]byte("version: 1\nmode: hybrid\n")); err == nil {
+		t.Fatal("expected ParseConfig to reject unsupported mode")
+	}
+}
+
 func TestInspectMonorepoGoWorkResolvesNSGoAppSubdir(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kaji")
 	appDir := filepath.Join(root, "apps", "kaji")

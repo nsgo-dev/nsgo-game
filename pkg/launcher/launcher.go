@@ -141,8 +141,10 @@ type Launcher struct {
 
 	// Docs
 	docs         []DocArticle
+	appDocs      []DocArticle
 	docVer       string
 	curDocID     string
+	curAppDocID  string
 	docTOCSec    string
 	copiedTarget string
 
@@ -666,6 +668,30 @@ func New(opts Options) *Launcher {
 		}
 	}
 
+	l.appDocs = defaultAppDocs()
+	if len(l.appDocs) > 0 {
+		l.curAppDocID = l.appDocs[0].ID
+	}
+
+	if !opts.SeedDefaults && cfg.Mode == "" && len(l.projects) > 0 {
+		allApps := true
+		for _, p := range l.projects {
+			if p.Kind.Effective() != ProjectKindApp {
+				allApps = false
+				break
+			}
+		}
+		if allApps {
+			cfg.Mode = ModeApp
+		}
+	}
+	if cfg.Mode.Effective() == ModeApp {
+		switch l.view {
+		case ViewKiln, ViewDemos, ViewLibrary:
+			l.view = ViewHome
+		}
+	}
+
 	if l.openProjID == "" && len(l.projects) > 0 {
 		l.openProjID = l.projects[0].ID
 		l.pubProjID = l.projects[0].ID
@@ -1147,11 +1173,111 @@ func (l *Launcher) findProjectLocked(id string) *Project {
 	return nil
 }
 
-// OpenProjectDetail navigates to the Project Detail page for id.
+// Mode returns the active launcher workspace mode (ModeApp or ModeGame).
+func (l *Launcher) Mode() WorkspaceMode {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cfg.Mode.Effective()
+}
+
+// SetMode switches between pure NSGo App mode and NSGo Game studio mode,
+// redirecting away from views or tabs that do not belong to the target mode.
+func (l *Launcher) SetMode(m WorkspaceMode) {
+	if !m.Valid() {
+		return
+	}
+	l.mu.Lock()
+	if l.cfg.Mode.Effective() == m && l.cfg.Mode == m {
+		l.mu.Unlock()
+		return
+	}
+	l.cfg.Mode = m
+	l.tplCat = "all"
+	l.showUserMenu = false
+	l.showNotif = false
+	l.showCmd = false
+	if m == ModeApp {
+		switch l.view {
+		case ViewKiln, ViewDemos, ViewLibrary:
+			l.view = ViewHome
+		case ViewProject:
+			if p := l.findProjectLocked(l.openProjID); p == nil || p.Kind.Effective() != ProjectKindApp {
+				l.view = ViewHome
+			}
+		}
+		if l.prevView == ViewKiln || l.prevView == ViewDemos || l.prevView == ViewLibrary {
+			l.prevView = ViewHome
+		}
+		if l.pluginsTab == "marketplace" || l.pluginsTab == "project" {
+			l.pluginsTab = "installed"
+		}
+		if l.setSection == "kiln" || l.setSection == "download" {
+			l.setSection = "general"
+		}
+		if l.profileTab == "fav" {
+			l.profileTab = "works"
+		}
+		l.showPublish = false
+		l.showDl = false
+		l.kInitOpen = false
+	} else {
+		if l.view == ViewProject {
+			if p := l.findProjectLocked(l.openProjID); p == nil || p.Kind.Effective() != ProjectKindGame {
+				l.view = ViewHome
+			}
+		}
+	}
+	l.persistLocked()
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// ModeProjects returns workspace projects belonging strictly to the active WorkspaceMode.
+func (l *Launcher) ModeProjects() []Project {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	want := ProjectKindGame
+	if l.cfg.Mode.Effective() == ModeApp {
+		want = ProjectKindApp
+	}
+	var out []Project
+	for _, p := range l.projects {
+		if p.Kind.Effective() == want {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ModePinnedProjects returns pinned sidebar projects belonging strictly to the active WorkspaceMode.
+func (l *Launcher) ModePinnedProjects() []Project {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	want := ProjectKindGame
+	if l.cfg.Mode.Effective() == ModeApp {
+		want = ProjectKindApp
+	}
+	var out []Project
+	for _, p := range l.projects {
+		if p.Pinned && p.Kind.Effective() == want {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// OpenProjectDetail navigates to the Project Detail page for id, aligning the
+// active WorkspaceMode with the opened project's kind.
 func (l *Launcher) OpenProjectDetail(id string) {
 	l.mu.Lock()
-	if l.findProjectLocked(id) != nil {
+	if p := l.findProjectLocked(id); p != nil {
 		l.openProjID = id
+		if p.Kind.Effective() == ProjectKindApp {
+			l.cfg.Mode = ModeApp
+		} else {
+			l.cfg.Mode = ModeGame
+		}
 	}
 	l.view = ViewProject
 	l.showUserMenu = false
@@ -1816,11 +1942,15 @@ func (l *Launcher) RunDoctor() {
 
 // --- New Project Modal ---
 
-// OpenNewProject opens the New Project dialog pre-selecting tplID (or the default template).
+// OpenNewProject opens the New Project dialog pre-selecting tplID (or the default template
+// for the active workspace mode when tplID is empty).
 // If tplID names an NSGo App template, the dialog automatically switches to NSGo App mode.
 func (l *Launcher) OpenNewProject(tplID string) {
 	l.mu.Lock()
 	kind := ProjectKindGame
+	if tplID == "" && l.cfg.Mode.Effective() == ModeApp {
+		kind = ProjectKindApp
+	}
 	if tplID != "" {
 		for _, at := range l.appTemplates {
 			if at.ID == tplID {
@@ -1829,6 +1959,8 @@ func (l *Launcher) OpenNewProject(tplID string) {
 			}
 		}
 		l.npTemplate = tplID
+	} else if kind == ProjectKindApp && len(l.appTemplates) > 0 {
+		l.npTemplate = l.appTemplates[0].ID
 	} else if len(l.templates) > 0 {
 		l.npTemplate = l.templates[0].ID
 	}
@@ -2176,6 +2308,11 @@ func (l *Launcher) CreateProject() error {
 	l.view = ViewProject
 	l.openProjID = id
 	if kind == ProjectKindApp {
+		l.cfg.Mode = ModeApp
+	} else {
+		l.cfg.Mode = ModeGame
+	}
+	if kind == ProjectKindApp {
 		l.npName = "myapp"
 	} else {
 		l.npName = "mygame"
@@ -2324,7 +2461,12 @@ func (l *Launcher) ConfirmImport() {
 		l.games, l.gamesUsedBytes = DiscoverLocalGames(l.cfg.GamesDir, l.projects)
 		l.kilnLocalScenes = DiscoverLocalScenes(l.repoDir, l.projects)
 	}
-	l.recordActivityLocked(id, l.trLocked("导入了项目 ", "Imported project ")+insp.Name, shortenHome(insp.Dir))
+	if insp.Kind.Effective() == ProjectKindApp {
+		l.cfg.Mode = ModeApp
+	} else {
+		l.cfg.Mode = ModeGame
+	}
+	l.recordActivityLocked(id, "导入了项目 "+insp.Name, shortenHome(insp.Dir))
 	l.showImport = false
 	l.toast = l.trLocked("已导入 ", "Imported ") + insp.Name
 	l.persistLocked()
@@ -4026,6 +4168,18 @@ func (l *Launcher) AppTemplates() []Template {
 	return out
 }
 
+// AvailableReleasesFor returns releases on ch matching component ("NSGo" or "NSGo Game").
+func (l *Launcher) AvailableReleasesFor(ch ReleaseChannel, component string) []AvailableRelease {
+	all := l.AvailableReleases(ch)
+	var out []AvailableRelease
+	for _, r := range all {
+		if strings.EqualFold(r.Component, component) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // AllTemplates returns all registered templates (Game + NSGo App + enabled plugin templates).
 func (l *Launcher) AllTemplates() []Template {
 	l.mu.Lock()
@@ -4077,7 +4231,182 @@ func (l *Launcher) FilteredTemplates() []Template {
 	return out
 }
 
+// ModeTemplates returns templates belonging strictly to the active WorkspaceMode.
+func (l *Launcher) ModeTemplates() []Template {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cfg.Mode.Effective() == ModeApp {
+		out := make([]Template, len(l.appTemplates))
+		copy(out, l.appTemplates)
+		return out
+	}
+	out := make([]Template, 0, len(l.templates))
+	out = append(out, l.templates...)
+	for _, id := range l.pluginOrder {
+		if slot := l.pluginsByID[id]; slot != nil && slot.enabled {
+			for _, pt := range slot.plugin.Templates {
+				if pt.Kind != ProjectKindApp {
+					out = append(out, pt)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// FilteredModeTemplates returns ModeTemplates filtered by the active template category.
+func (l *Launcher) FilteredModeTemplates() []Template {
+	all := l.ModeTemplates()
+	l.mu.Lock()
+	cat := l.tplCat
+	mode := l.cfg.Mode.Effective()
+	l.mu.Unlock()
+	if cat == "" || cat == "all" {
+		return all
+	}
+	var out []Template
+	for _, t := range all {
+		if mode == ModeApp {
+			switch cat {
+			case "go":
+				if t.ID == "nsgo-go" || t.ID == "nsgo-tabs" || t.ID == "nsgo-fetch" {
+					out = append(out, t)
+				}
+			case "desktop":
+				if t.ID == "nsgo-desktop" || t.ID == "nsgo-notes" {
+					out = append(out, t)
+				}
+			case "fullstack":
+				if t.ID == "nsgo-server-todolist" || t.ID == "nsgo-tsx" {
+					out = append(out, t)
+				}
+			}
+			continue
+		}
+		switch cat {
+		case "2d":
+			if strings.HasPrefix(t.Tags, "2D") || t.Category == "2d" {
+				out = append(out, t)
+			}
+		case "3d":
+			if strings.HasPrefix(t.Tags, "3D") || t.Category == "3d" {
+				out = append(out, t)
+			}
+		case "net":
+			if strings.Contains(t.Tags, "联网") || t.Category == "net" {
+				out = append(out, t)
+			}
+		case "mobile":
+			if strings.Contains(t.Tags, "移动") || strings.Contains(t.Tags, "竖屏") || strings.Contains(t.Tags, "小游戏") || t.Category == "mobile" {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
 // --- Docs View ---
+
+func defaultAppDocs() []DocArticle {
+	return []DocArticle{
+		{
+			ID:        "app-quickstart",
+			Group:     "入门",
+			Title:     "NSGo App 快速开始",
+			File:      "nsgo-quickstart.md",
+			Intro:     "使用 `nsgo init` 创建一个跨平台原生应用，无需手写 Swift / Kotlin / C 胶水代码。同一套 Go 界面代码可编译运行在 macOS、Windows、Linux、Web、iOS 与 Android。",
+			CodeLabel: "终端",
+			Code:      "go run github.com/nsgo-dev/nsgo/cmd/nsgo@latest init -template go myapp\ncd myapp\ngo tool nsgo dev",
+		},
+		{
+			ID:        "app-manifest",
+			Group:     "入门",
+			Title:     "nsgo.yaml 应用清单",
+			File:      "nsgo-manifest.md",
+			Intro:     "`nsgo.yaml` 描述应用的显示名称、Bundle ID、版本号、图标资源、权限声明与多平台打包配置。所有字段均为严格校验的纯文本 YAML，便于代码审查。",
+			CodeLabel: "nsgo.yaml",
+			Code:      "name: MyApp\nid: dev.example.myapp\nversion: 0.1.0\nicon:\n  path: assets/icon.png",
+		},
+		{
+			ID:        "app-core-ui",
+			Group:     "界面与状态",
+			Title:     "core 与 ui 组件模型",
+			File:      "nsgo-ui.md",
+			Intro:     "`core` 提供响应式信号（`Signal` / `Memo` / `Dynamic` / `Presence`）、Flexbox 与 Grid 布局和 GPU 动画原语；`ui` 在其上提供按钮、选择器、开关、输入框和滚动容器等原生控件。",
+			CodeLabel: "Go",
+			Code:      "count := core.NewSignal(cx, 0)\nreturn ui.Button{\n\tText:    \"+1\",\n\tOnPress: func() { count.Set(count.GetUntracked() + 1) },\n}",
+		},
+		{
+			ID:        "app-check-test",
+			Group:     "工程质量",
+			Title:     "检查与无头测试",
+			File:      "nsgo-testing.md",
+			Intro:     "使用 `go tool nsgo check` 校验资源清单与多端编译兼容性，使用 `go tool nsgo test` 与 `nsgotest` 进行无头 UI 交互测试与跨平台回归验证。",
+			CodeLabel: "终端",
+			Code:      "go tool nsgo check ./...\ngo tool nsgo test ./...",
+		},
+		{
+			ID:        "app-build",
+			Group:     "打包发布",
+			Title:     "多端构建与打包",
+			File:      "nsgo-build.md",
+			Intro:     "使用 `go tool nsgo build -target <platform>` 一键生成 macOS `.app`、Windows `.exe`、Linux 二进制、WebAssembly 站点或移动安装包。",
+			CodeLabel: "终端",
+			Code:      "go tool nsgo build -target macos_arm64 .\ngo tool nsgo build -target web .",
+		},
+	}
+}
+
+// ModeDocArticles returns documentation articles for the active WorkspaceMode.
+func (l *Launcher) ModeDocArticles() []DocArticle {
+	l.mu.Lock()
+	mode := l.cfg.Mode.Effective()
+	if mode == ModeApp {
+		out := make([]DocArticle, len(l.appDocs))
+		copy(out, l.appDocs)
+		l.mu.Unlock()
+		return out
+	}
+	l.mu.Unlock()
+	return l.DocArticles()
+}
+
+// CurrentModeDoc returns the active documentation article for the current WorkspaceMode.
+func (l *Launcher) CurrentModeDoc() (DocArticle, string, string) {
+	l.mu.Lock()
+	if l.cfg.Mode.Effective() == ModeApp {
+		doc := l.appDocs[0]
+		for _, d := range l.appDocs {
+			if d.ID == l.curAppDocID {
+				doc = d
+				break
+			}
+		}
+		ver := l.docVer
+		toc := l.docTOCSec
+		l.mu.Unlock()
+		return doc, ver, toc
+	}
+	l.mu.Unlock()
+	return l.CurrentDoc()
+}
+
+// SelectModeDoc switches the active documentation article for the current WorkspaceMode.
+func (l *Launcher) SelectModeDoc(id string) {
+	l.mu.Lock()
+	if l.cfg.Mode.Effective() == ModeApp {
+		l.curAppDocID = id
+		l.docTOCSec = "s1"
+		l.view = ViewDocs
+		l.showCmd = false
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	l.mu.Unlock()
+	l.SelectDoc(id)
+}
 
 // DocArticles returns all offline documentation articles.
 func (l *Launcher) DocArticles() []DocArticle {
@@ -5407,22 +5736,36 @@ func (l *Launcher) SetCommandQuery(q string) {
 	l.notify(subs)
 }
 
-// CommandItems returns all command palette entries matching the current query.
+// CommandItems returns all command palette entries matching the current query,
+// scoped to the active WorkspaceMode with quick mode-switching commands.
 func (l *Launcher) CommandItems() []CommandItem {
 	l.mu.Lock()
 	q := strings.ToLower(strings.TrimSpace(l.cmdQuery))
+	mode := l.cfg.Mode.Effective()
 	projs := make([]Project, len(l.projects))
 	copy(projs, l.projects)
+	appDocs := make([]DocArticle, len(l.appDocs))
+	copy(appDocs, l.appDocs)
 	l.mu.Unlock()
 
-	actions, plugins, templates, modeling, docs := l.tr("操作", "Actions"), l.tr("插件", "Plugins"), l.tr("模板", "Templates"), l.tr("建模", "Modeling"), l.tr("文档", "Docs")
-	all := []CommandItem{
-		{Group: actions, Label: l.tr("新建项目", "New Project"), Hint: "Ctrl N", Run: func() { l.OpenNewProject("starter") }},
-		{Group: actions, Label: l.tr("新建 NSGo App", "New NSGo App"), Hint: "nsgo init", Run: func() { l.OpenNewApp("nsgo-go") }},
-		{Group: actions, Label: l.tr("切换默认引擎", "Switch Default Engine"), Hint: l.tr("引擎", "Engines"), Run: func() { l.Navigate(ViewEngine) }},
-		{Group: actions, Label: l.tr("检查项目兼容性", "Check Project Compatibility"), Hint: l.tr("引擎", "Engines"), Run: func() { l.Navigate(ViewEngine) }},
-		{Group: actions, Label: l.tr("管理插件", "Manage Plugins"), Hint: plugins, Run: func() { l.Navigate(ViewPlugins) }},
-		{Group: actions, Label: l.tr("运行 nsgo doctor", "Run nsgo doctor"), Hint: l.tr("检查工具链", "Check toolchain"), Run: func() { l.RunDoctor() }},
+	var all []CommandItem
+	if mode == ModeApp {
+		all = append(all,
+			CommandItem{Group: "操作", Label: "新建 NSGo App", Hint: "Ctrl N · nsgo init", Run: func() { l.OpenNewApp("nsgo-go") }},
+			CommandItem{Group: "操作", Label: "切换到 NSGo Game 模式", Hint: "游戏工作区", Run: func() { l.SetMode(ModeGame) }},
+			CommandItem{Group: "操作", Label: "管理 NSGo SDK", Hint: "SDK", Run: func() { l.Navigate(ViewEngine) }},
+			CommandItem{Group: "操作", Label: "管理插件", Hint: "插件", Run: func() { l.Navigate(ViewPlugins) }},
+			CommandItem{Group: "操作", Label: "运行 nsgo doctor", Hint: "检查工具链", Run: func() { l.RunDoctor() }},
+		)
+	} else {
+		all = append(all,
+			CommandItem{Group: "操作", Label: "新建游戏项目", Hint: "Ctrl N", Run: func() { l.OpenNewProject("starter") }},
+			CommandItem{Group: "操作", Label: "切换到 NSGo App 模式", Hint: "应用工作区", Run: func() { l.SetMode(ModeApp) }},
+			CommandItem{Group: "操作", Label: "切换默认引擎", Hint: "引擎", Run: func() { l.Navigate(ViewEngine) }},
+			CommandItem{Group: "操作", Label: "检查项目兼容性", Hint: "引擎", Run: func() { l.SetEngineTab("compat"); l.Navigate(ViewEngine) }},
+			CommandItem{Group: "操作", Label: "管理插件", Hint: "插件", Run: func() { l.Navigate(ViewPlugins) }},
+			CommandItem{Group: "操作", Label: "运行 nsgo doctor", Hint: "检查工具链", Run: func() { l.RunDoctor() }},
+		)
 	}
 	for _, pc := range l.PluginCommands() {
 		cmd := pc
@@ -5439,9 +5782,9 @@ func (l *Launcher) CommandItems() []CommandItem {
 	}
 	for _, p := range projs {
 		pid := p.ID
-		grp := l.tr("项目", "Projects")
+		grp := "游戏项目"
 		hint := p.Repo
-		if p.Kind == ProjectKindApp {
+		if p.Kind.Effective() == ProjectKindApp {
 			grp = "NSGo App"
 			if p.AppID != "" {
 				hint = p.AppID
@@ -5449,20 +5792,32 @@ func (l *Launcher) CommandItems() []CommandItem {
 		}
 		all = append(all, CommandItem{Group: grp, Label: p.Name, Hint: hint, Run: func() { l.OpenProjectDetail(pid) }})
 	}
-	all = append(all,
-		CommandItem{Group: "Demo", Label: "CryptQuest", Hint: l.tr("A* 寻路", "A* pathfinding"), Run: func() { l.OpenDemo("cryptquest", 0) }},
-		CommandItem{Group: "Demo", Label: "Starburst", Hint: "sprite.Batch", Run: func() { l.OpenDemo("starburst", 0) }},
-		CommandItem{Group: templates, Label: l.tr("platformer2d 平台跳跃", "platformer2d Platformer"), Hint: l.tr("新建", "New"), Run: func() { l.OpenNewProject("platformer2d") }},
-		CommandItem{Group: templates, Label: l.tr("survivors2d 类幸存者", "survivors2d Survivors-like"), Hint: l.tr("新建", "New"), Run: func() { l.OpenNewProject("survivors2d") }},
-		CommandItem{Group: modeling, Label: l.tr("kiln render 渲染当前帧", "kiln render: render the current frame"), Hint: "pelican.scene.yaml", Run: func() { l.Navigate(ViewKiln) }},
-		CommandItem{Group: modeling, Label: l.tr("kiln views 多视角", "kiln views: multiple angles"), Hint: "pelican.scene.yaml", Run: func() { l.Navigate(ViewKiln) }},
-		CommandItem{Group: docs, Label: l.tr("快速开始", "Quick Start"), Hint: l.tr("入门", "Getting started"), Run: func() { l.SelectDoc("快速开始") }},
-		CommandItem{Group: docs, Label: l.tr("从 Unity 迁移", "Migrating from Unity"), Hint: l.tr("迁移指南", "Migration guide"), Run: func() { l.SelectDoc("从 Unity 迁移") }},
-		CommandItem{Group: "API", Label: "pathfind.AStar", Hint: "pkg/pathfind", Run: func() { l.SelectDoc("寻路") }},
-		CommandItem{Group: "API", Label: "sprite.Batch", Hint: "pkg/sprite", Run: func() { l.SelectDoc("精灵与图集") }},
-		CommandItem{Group: "API", Label: "particles.Emitter", Hint: "pkg/particles", Run: func() { l.SelectDoc("粒子") }},
-		CommandItem{Group: l.tr("游戏", "Games"), Label: l.tr("星环学院 网页版", "Orbit Academy (Web)"), Hint: "orbit-academy.nsgo.games", Run: func() { l.OpenGameDetail("星环学院") }},
-	)
+	if mode == ModeApp {
+		all = append(all,
+			CommandItem{Group: "模板", Label: "nsgo-go 原生跨平台应用", Hint: "新建", Run: func() { l.OpenNewApp("nsgo-go") }},
+			CommandItem{Group: "模板", Label: "nsgo-desktop 桌面应用", Hint: "新建", Run: func() { l.OpenNewApp("nsgo-desktop") }},
+			CommandItem{Group: "模板", Label: "nsgo-notes 笔记应用", Hint: "新建", Run: func() { l.OpenNewApp("nsgo-notes") }},
+		)
+		for _, d := range appDocs {
+			doc := d
+			all = append(all, CommandItem{Group: "文档", Label: doc.Title, Hint: doc.Group, Run: func() { l.SelectModeDoc(doc.ID) }})
+		}
+	} else {
+		all = append(all,
+			CommandItem{Group: "Demo", Label: "CryptQuest", Hint: "A* 寻路", Run: func() { l.OpenDemo("cryptquest", 0) }},
+			CommandItem{Group: "Demo", Label: "Starburst", Hint: "sprite.Batch", Run: func() { l.OpenDemo("starburst", 0) }},
+			CommandItem{Group: "模板", Label: "platformer2d 平台跳跃", Hint: "新建", Run: func() { l.OpenNewProject("platformer2d") }},
+			CommandItem{Group: "模板", Label: "survivors2d 类幸存者", Hint: "新建", Run: func() { l.OpenNewProject("survivors2d") }},
+			CommandItem{Group: "建模", Label: "kiln render 渲染当前帧", Hint: "pelican.scene.yaml", Run: func() { l.Navigate(ViewKiln) }},
+			CommandItem{Group: "建模", Label: "kiln views 多视角", Hint: "pelican.scene.yaml", Run: func() { l.Navigate(ViewKiln) }},
+			CommandItem{Group: "文档", Label: "快速开始", Hint: "入门", Run: func() { l.SelectDoc("快速开始") }},
+			CommandItem{Group: "文档", Label: "从 Unity 迁移", Hint: "迁移指南", Run: func() { l.SelectDoc("从 Unity 迁移") }},
+			CommandItem{Group: "API", Label: "pathfind.AStar", Hint: "pkg/pathfind", Run: func() { l.SelectDoc("寻路") }},
+			CommandItem{Group: "API", Label: "sprite.Batch", Hint: "pkg/sprite", Run: func() { l.SelectDoc("精灵与图集") }},
+			CommandItem{Group: "API", Label: "particles.Emitter", Hint: "pkg/particles", Run: func() { l.SelectDoc("粒子") }},
+			CommandItem{Group: "游戏", Label: "星环学院 网页版", Hint: "orbit-academy.nsgo.games", Run: func() { l.OpenGameDetail("星环学院") }},
+		)
+	}
 	if q == "" {
 		return all
 	}

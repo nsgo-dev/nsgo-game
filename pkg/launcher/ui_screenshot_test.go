@@ -56,15 +56,21 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	}))
 	app.Settle()
 
-	// 1. Home (Workspace: All + NSGo App filter + NSGo App Detail)
+	// 1. Home (Game mode default -> switch to pure NSGo App mode -> inspect App detail -> switch back to Game mode)
 	if !app.Exists("id:view-home") || !app.Exists("id:launcher-sidebar") || !app.Exists("id:launcher-status-bar") {
 		t.Fatal("expected home workspace, sidebar, and status bar on initial launch")
 	}
+	if !app.Exists("id:home-project-row-orbit") || app.Exists("id:home-project-row-nsgo-notes") {
+		t.Fatal("expected Game mode workspace to isolate Game rows from NSGo Apps")
+	}
 	saveShot(t, app, "01-home")
-	app.Press("id:home-filter-app")
+	app.Press("id:mode-switch-app")
 	app.Settle()
 	if !app.Exists("id:home-project-row-nsgo-notes") || app.Exists("id:home-project-row-orbit") {
-		t.Fatal("expected NSGo App filter to isolate NSGo App rows")
+		t.Fatal("expected App mode workspace to isolate NSGo App rows")
+	}
+	if app.Exists("id:nav-kiln") || app.Exists("id:nav-demos") || app.Exists("id:nav-library") || app.Exists("id:status-dl-btn") {
+		t.Fatal("expected App mode to hide game-only navigation and downloads status")
 	}
 	app.Press("id:home-project-detail-nsgo-notes")
 	app.Settle()
@@ -74,8 +80,11 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	saveShot(t, app, "19-nsgo-app-detail")
 	app.Press("id:proj-back-home")
 	app.Settle()
-	app.Press("id:home-filter-all")
+	app.Press("id:mode-switch-game")
 	app.Settle()
+	if !app.Exists("id:nav-kiln") || !app.Exists("id:nav-library") {
+		t.Fatal("expected Game mode to restore game studio navigation")
+	}
 
 	// 2. Project Detail via pinned sidebar project
 	app.Press("id:nav-pin-orbit")

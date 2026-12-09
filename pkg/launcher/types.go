@@ -106,6 +106,30 @@ func (m ThemeMode) Effective() ThemeMode {
 	return ThemeDark
 }
 
+// WorkspaceMode isolates the unified NSGo Launcher between standalone NSGo App
+// development and NSGo Game studio workflows.
+type WorkspaceMode string
+
+const (
+	// ModeApp focuses the launcher exclusively on standalone NSGo Apps and the NSGo SDK.
+	ModeApp WorkspaceMode = "app"
+	// ModeGame enables the full NSGo Game studio (game projects, Kiln, demos, templates, library, marketplace).
+	ModeGame WorkspaceMode = "game"
+)
+
+// Valid reports whether m is a supported workspace mode.
+func (m WorkspaceMode) Valid() bool {
+	return m == ModeApp || m == ModeGame
+}
+
+// Effective returns m when valid, or ModeGame when unset.
+func (m WorkspaceMode) Effective() WorkspaceMode {
+	if m.Valid() {
+		return m
+	}
+	return ModeGame
+}
+
 // ReleaseChannel identifies an NSGo release channel.
 type ReleaseChannel string
 

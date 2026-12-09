@@ -11,19 +11,35 @@ import (
 )
 
 func settingsView(l *Launcher) core.Node {
+	isAppMode := l.Mode() == ModeApp
 	sec := l.SettingsSection()
+	if isAppMode && (sec == "kiln" || sec == "download") {
+		sec = "general"
+	}
 	cfg := l.Config()
 	engines := l.Engines()
 
-	sections := [][2]string{
-		{"general", l.tr("通用", "General")},
-		{"engine", l.tr("引擎与 SDK", "Engine & SDK")},
-		{"build", l.tr("构建", "Build")},
-		{"kiln", l.tr("建模", "Modeling")},
-		{"plugins", l.tr("插件", "Plugins")},
-		{"download", l.tr("下载与存储", "Downloads & Storage")},
-		{"account", l.tr("账户", "Account")},
-		{"about", l.tr("关于", "About")},
+	var sections [][2]string
+	if isAppMode {
+		sections = [][2]string{
+			{"general", l.tr("通用", "General")},
+			{"engine", "NSGo SDK"},
+			{"build", l.tr("构建", "Build")},
+			{"plugins", l.tr("插件", "Plugins")},
+			{"account", l.tr("账户", "Account")},
+			{"about", l.tr("关于", "About")},
+		}
+	} else {
+		sections = [][2]string{
+			{"general", l.tr("通用", "General")},
+			{"engine", l.tr("引擎与 SDK", "Engine & SDK")},
+			{"build", l.tr("构建", "Build")},
+			{"kiln", l.tr("建模", "Modeling")},
+			{"plugins", l.tr("插件", "Plugins")},
+			{"download", l.tr("下载与存储", "Downloads & Storage")},
+			{"account", l.tr("账户", "Account")},
+			{"about", l.tr("关于", "About")},
+		}
 	}
 	navItems := []core.Node{
 		studioBtn("settings-back", l.tr("返回", "Back to ")+l.viewTitle(l.PrevView()), lucide.ChevronLeft, colClear, colSecondary, colClear, 32, 6, 13, 500, func() {
@@ -70,7 +86,11 @@ func settingsView(l *Launcher) core.Node {
 			{Value: ChannelBeta, Label: l.tr("Beta · 测试版", "Beta")},
 			{Value: ChannelNightly, Label: l.tr("Nightly · 每日构建", "Nightly")},
 		}
-		pane = settingsSectionCard(l.tr("引擎与 SDK", "Engine & SDK"),
+		engCardTitle := l.tr("引擎与 SDK", "Engine & SDK")
+		if isAppMode {
+			engCardTitle = "NSGo SDK"
+		}
+		pane = settingsSectionCard(engCardTitle,
 			settingsRow(l.tr("新项目默认引擎", "Default engine for new projects"), l.tr("已有项目继续使用各自 go.mod 里锁定的版本", "Existing projects keep their go.mod version"),
 				ui.Select[string]{
 					TestID:   "settings-default-engine",
@@ -209,7 +229,7 @@ func settingsView(l *Launcher) core.Node {
 		if l.IsSeeded() {
 			wizDesc = l.tr("wiz.games · 连接后可以在发布时直接上架", "wiz.games · Publish directly when connected")
 		}
-		pane = settingsSectionCard(l.tr("账户", "Account"),
+		accountRows := []core.Node{
 			core.View{
 				Style: core.Style{
 					Direction:      core.Row,
@@ -243,20 +263,23 @@ func settingsView(l *Launcher) core.Node {
 			},
 			settingsRow("GitHub", ghDesc,
 				core.Text{Content: ghBadge, Style: core.Style{FontSize: 13, Color: ghBadgeCol}}),
-			settingsRow("Wiz Games", wizDesc, func() core.Node {
+		}
+		if !isAppMode {
+			accountRows = append(accountRows, settingsRow("Wiz Games", wizDesc, func() core.Node {
 				if !l.IsSeeded() {
 					return badgePill(l.tr("即将推出", "Coming Soon"), colField, colMuted, false)
 				}
 				return secondaryBtn("settings-wiz-btn", wizBtn, nil, 32, func() { l.ToggleWizConnect() })
-			}()),
-		)
+			}()))
+		}
+		pane = settingsSectionCard(l.tr("账户", "Account"), accountRows...)
 
 	case "plugins":
 		dir := cfg.PluginsDir
 		if dir == "" {
 			dir = "~/sdk/nsgo/plugins"
 		}
-		pane = settingsSectionCard(l.tr("插件", "Plugins"),
+		pluginRows := []core.Node{
 			settingsRow(l.tr("本地插件目录", "Local plugins directory"), l.tr("启动时扫描包含 launcher-plugin.yaml 或 plugin.yaml 的子目录", "Scanned on startup for launcher-plugin.yaml or plugin.yaml subdirectories"),
 				core.View{
 					Style: core.Style{Width: core.Pt(260)},
@@ -266,17 +289,20 @@ func settingsView(l *Launcher) core.Node {
 						}),
 					},
 				}),
-			settingsRow(l.tr("插件市场索引源", "Marketplace index sources"), fmt.Sprintf("%s %d %s", l.tr("官方共享库 +", "Official library +"), len(cfg.LibrarySources), l.tr("个自定义索引源", "custom sources")),
+		}
+		if !isAppMode {
+			pluginRows = append(pluginRows, settingsRow(l.tr("插件市场索引源", "Marketplace index sources"), fmt.Sprintf("%s %d %s", l.tr("官方共享库 +", "Official library +"), len(cfg.LibrarySources), l.tr("个自定义索引源", "custom sources")),
 				secondaryBtn("settings-open-marketplace", l.tr("管理索引源", "Manage Sources"), nil, 32, func() {
 					l.SetPluginsTab("marketplace")
 					if !l.Marketplace().SourcesOpen {
 						l.ToggleMarketplaceSources()
 					}
 					l.Navigate(ViewPlugins)
-				})),
-			settingsRow(l.tr("插件管理与扩展", "Manage plugins & extensions"), fmt.Sprintf("%s %d %s", l.tr("当前已注册", "Currently registered"), len(l.Plugins()), l.tr("个插件", "plugins")),
-				secondaryBtn("settings-open-plugins", l.tr("打开插件中心", "Open Plugins"), nil, 32, func() { l.Navigate(ViewPlugins) })),
-		)
+				})))
+		}
+		pluginRows = append(pluginRows, settingsRow(l.tr("插件管理与扩展", "Manage plugins & extensions"), fmt.Sprintf("%s %d %s", l.tr("当前已注册", "Currently registered"), len(l.Plugins()), l.tr("个插件", "plugins")),
+			secondaryBtn("settings-open-plugins", l.tr("打开插件中心", "Open Plugins"), nil, 32, func() { l.Navigate(ViewPlugins) })))
+		pane = settingsSectionCard(l.tr("插件", "Plugins"), pluginRows...)
 
 	case "about":
 		updBtn := l.tr("检查更新", "Check for Updates")
@@ -342,11 +368,19 @@ func settingsView(l *Launcher) core.Node {
 				ui.Select[string]{
 					TestID: "settings-start-page",
 					Value:  func() string { return cfg.StartPage },
-					Options: []ui.Option[string]{
-						{Value: "home", Label: l.tr("工作台", "Workspace")},
-						{Value: "last", Label: l.tr("上次关闭时的页面", "Last visited page")},
-						{Value: "library", Label: l.tr("游戏库", "Library")},
-					},
+					Options: func() []ui.Option[string] {
+						if isAppMode {
+							return []ui.Option[string]{
+								{Value: "home", Label: l.tr("应用工作台", "Apps Workspace")},
+								{Value: "last", Label: l.tr("上次关闭时的页面", "Last visited page")},
+							}
+						}
+						return []ui.Option[string]{
+							{Value: "home", Label: l.tr("工作台", "Workspace")},
+							{Value: "last", Label: l.tr("上次关闭时的页面", "Last visited page")},
+							{Value: "library", Label: l.tr("游戏库", "Library")},
+						}
+					}(),
 					OnChange: func(v string) { l.SetSettingOption("startPage", v) },
 					Style:    core.Style{Width: core.Pt(180), Height: core.Pt(32), Background: colField, BorderColor: colFieldRim, CornerRadius: 6},
 				}),

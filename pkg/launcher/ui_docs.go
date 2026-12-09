@@ -6,8 +6,9 @@ import (
 )
 
 func docsView(l *Launcher) core.Node {
-	articles := l.DocArticles()
-	curDoc, docVer, tocSec := l.CurrentDoc()
+	isAppMode := l.Mode() == ModeApp
+	articles := l.ModeDocArticles()
+	curDoc, docVer, tocSec := l.CurrentModeDoc()
 
 	// Group articles in declaration order
 	var groupOrder []string
@@ -31,7 +32,7 @@ func docsView(l *Launcher) core.Node {
 			art := it
 			active := art.ID == curDoc.ID
 			itemNodes = append(itemNodes, navItemBtn("doc-nav-"+art.File, art.Title, nil, active, 32, func() {
-				l.SelectDoc(art.ID)
+				l.SelectModeDoc(art.ID)
 			}))
 		}
 		treeGroups = append(treeGroups, core.View{Style: core.Style{Gap: 2}, Children: itemNodes})
@@ -39,7 +40,7 @@ func docsView(l *Launcher) core.Node {
 
 	// Center article
 	var article core.Node
-	if curDoc.ID == "快速开始" {
+	if !isAppMode && curDoc.ID == "快速开始" {
 		copied := l.CopiedTarget()
 		c1Lbl := l.tr("复制", "Copy")
 		if copied == "c1" {
@@ -120,7 +121,11 @@ func docsView(l *Launcher) core.Node {
 			code := curDoc.Code
 			body = append(body, docCodeBlock("doc-copy-other", curDoc.CodeLabel, code, l.tr("复制", "Copy"), func() { l.CopySnippet("other", code) }))
 		}
-		body = append(body, core.Text{Content: "nsgo-game/docs/en/" + curDoc.File, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}})
+		if !isAppMode {
+			body = append(body, core.Text{Content: "nsgo-game/docs/en/" + curDoc.File, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}})
+		} else {
+			body = append(body, core.Text{Content: "nsgo/docs/" + curDoc.File, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}})
+		}
 		article = core.View{
 			TestID:   "doc-article-other",
 			Style:    core.Style{FlexGrow: 4, FlexBasis: core.Pt(480), MinWidth: core.Pt(0), Padding: core.Edges{Top: 8, Right: 24, Bottom: 32, Left: 24}, Gap: 18},
@@ -132,7 +137,7 @@ func docsView(l *Launcher) core.Node {
 		core.View{Style: core.Style{Width: core.Pt(210), FlexShrink: core.Shrink(0), Gap: 18}, Children: treeGroups},
 		article,
 	}
-	if curDoc.ID == "快速开始" {
+	if !isAppMode && curDoc.ID == "快速开始" {
 		tocItems := [][2]string{{"s1", "环境要求"}, {"s2", "创建项目"}, {"s3", "在浏览器里运行"}}
 		tocNodes := []core.Node{
 			core.Text{Content: l.tr("本页内容", "On This Page"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted}},
@@ -180,7 +185,15 @@ func docsView(l *Launcher) core.Node {
 					BorderColor: colBorder,
 				},
 				Children: []core.Node{
-					core.Text{Content: l.tr("文档", "Docs"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
+					core.Text{
+						Content: func() string {
+							if isAppMode {
+								return l.tr("NSGo 文档", "NSGo Docs")
+							}
+							return l.tr("文档", "Docs")
+						}(),
+						Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText},
+					},
 					ui.Select[string]{
 						TestID: "doc-version-select",
 						Value:  func() string { return docVer },

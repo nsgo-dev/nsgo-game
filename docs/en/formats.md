@@ -6012,7 +6012,7 @@ groups:
 
 | File | Version | Read and written by | Fields |
 | --- | --- | --- | --- |
-| `launcher.yaml` | `version: 1` | `launcher.ParseConfig`, `launcher.MarshalConfig` | Per-user NSGo Game Launcher preferences (`language`, `theme`), default engine and build targets, Kiln preview settings, pinned projects, favorite games, custom `librarySources` marketplace indexes, and workspace project entries |
+| `launcher.yaml` | `version: 1` | `launcher.ParseConfig`, `launcher.MarshalConfig` | Per-user NSGo Launcher preferences (`language`, `theme`, `mode`), default engine and build targets, Kiln preview settings, pinned projects, favorite games, custom `librarySources` marketplace indexes, and workspace project entries |
 
 ```yaml
 version: 1

@@ -10,7 +10,11 @@ import (
 )
 
 func pluginsView(l *Launcher) core.Node {
+	isAppMode := l.Mode() == ModeApp
 	tab := l.PluginsTab()
+	if isAppMode && (tab == "marketplace" || tab == "project") {
+		tab = "installed"
+	}
 	q := strings.ToLower(strings.TrimSpace(l.PluginsQuery()))
 	allPlugins := l.Plugins()
 	problems := l.PluginProblems()
@@ -23,11 +27,19 @@ func pluginsView(l *Launcher) core.Node {
 	}
 
 	// Tabs
-	tabSpecs := [][2]string{
-		{"installed", l.tr("已安装", "Installed")},
-		{"marketplace", l.tr("插件市场", "Marketplace")},
-		{"catalog", l.tr("官方扩展", "Official Extensions")},
-		{"project", l.tr("项目插件与资产包", "Project Plugins & Packs")},
+	var tabSpecs [][2]string
+	if isAppMode {
+		tabSpecs = [][2]string{
+			{"installed", l.tr("已安装", "Installed")},
+			{"catalog", l.tr("官方扩展", "Official Extensions")},
+		}
+	} else {
+		tabSpecs = [][2]string{
+			{"installed", l.tr("已安装", "Installed")},
+			{"marketplace", l.tr("插件市场", "Marketplace")},
+			{"catalog", l.tr("官方扩展", "Official Extensions")},
+			{"project", l.tr("项目插件与资产包", "Project Plugins & Packs")},
+		}
 	}
 	tabNodes := make([]core.Node, 0, len(tabSpecs))
 	for _, ts := range tabSpecs {
