@@ -22,6 +22,7 @@ Add `HUD3D`, `HUDSlot`, and `HUDAnchor` in `packages/game/scene/hud3d.go` using 
    - Open HUD regions and anchor alignment wrappers set `core.PointerEventsBoxNone` so mouse presses, drags, hovers, and touches fall through unobstructed to the 3D view underneath.
    - Decorative slots marked `PassThrough: true` (`AddPassThrough`) set `core.PointerEventsNone` so clicks and touches pass straight through crosshairs and status readouts.
    - Interactive anchored slots (`Anchor != HUDFull && !PassThrough`) wrap their child in a shrink-wrapped `core.View` with no-op `OnMouseDown`/`OnMouseUp` handlers (which do not add keyboard Tab stops and run only if the child does not register its own mouse button handler), preventing clicks on `ui.Button` controls from leaking into an underlying 3D viewport's `OnMouseDown` camera orbit handler.
+   - The same wrapper carries an `OnTouch` handler (`newTouchAbsorber`) that stops a touch event from bubbling further only when every finger the event changes went down inside the slot (#3679). Without it, a viewport that holds the HUD layer (`HUD3D.View` puts the layer inside `gpu.View`, and games wrap that in an `OnTouch` view) hears every tap on a HUD button, because `OnTouch` bubbles to every ancestor on the finger's path. The core runs a whole multi-finger event along the path of its first changed finger and iOS marks every finger that moved in a frame as changed, so the handler keeps a per-slot set of finger IDs that went down in it (the first changed finger of a `TouchStart` it hears) and lets an event through when it also changes any other finger; a held HUD button never hides another finger's orbit drag.
 3. **Flexible 3D composition (`View`, `Wrap`, `Layer`)**:
    - `HUD3D.View(cx, props)` appends `HUD3D.Layer(cx)` to `gpu.ViewProps.Children`, preserving `gpu.View` as a single node (including `NoGPU` fallback) and placing native HUD controls above any preceding children (such as a 2D overlay canvas).
    - `HUD3D.Wrap(cx, view3D)` Z-stacks `view3D` and `HUD3D.Layer(cx)` as siblings inside a relative `core.View` so games wrapping `gpu.View` in an input-handling `core.View` (`OnMouseDown`, `OnMouseMove`, `OnTouch`) never receive bubbled touches or hovers from HUD controls.
@@ -33,7 +34,7 @@ Add `HUD3D`, `HUDSlot`, and `HUDAnchor` in `packages/game/scene/hud3d.go` using 
 | Region / State | Effective `PointerEvents` / `Display` | Mouse (`Press`, `MouseDown`, `Hover`) | Touch (`Touch`, `Move`, `Lift`) |
 | --- | --- | --- | --- |
 | Open HUD area (visible) | `PointerEventsBoxNone` | Passes through to 3D view | Passes through to 3D view |
-| `AddAt` interactive slot (visible) | Anchor `BoxNone` + tight mouse-button absorber | Handled by HUD control; does not leak to 3D view | Handled by HUD control; does not bubble to sibling 3D view |
+| `AddAt` interactive slot (visible) | Anchor `BoxNone` + tight mouse-button absorber | Handled by HUD control; does not leak to 3D view | Handled by HUD control; does not bubble to sibling 3D view (`Wrap`) or, when the event changes only fingers that went down in the slot, to an enclosing viewport's `OnTouch` |
 | `AddPassThrough` slot (visible) | `PointerEventsNone` | Passes through to 3D view | Passes through to 3D view |
 | Entire HUD (`Hidden == true`) | `DisplayNone` + `PointerEventsNone` | Passes through to 3D view everywhere | Passes through to 3D view everywhere |
 
@@ -57,18 +58,33 @@ Strongest argument: a single `View(cx, props)` entry point keeps the API smaller
 
 Rejected because `gpu.ViewProps` exposes `OnPress` and `OnLayout` but not `OnMouseDown`, `OnMouseUp`, `OnMouseMove`, or `OnTouch`. Games implementing 3D camera orbit or touch gestures wrap `gpu.View` in an input-handling `core.View`; if the HUD sat inside that wrapper, touches on HUD buttons would bubble to the wrapper's `OnTouch`. Providing `Wrap(cx, view3D)` stacks the HUD as a sibling above the 3D input wrapper so HUD touches never bubble into 3D gesture handlers while open regions still pass through cleanly.
 
+### Stopping every touch event that reaches an anchored slot
+
+Strongest argument: one stateless `ev.StopPropagation()` is the smallest fix for #3679 and covers every single-finger tap and drag on a HUD control.
+
+Rejected because the slot hears every event whose first changed finger is a HUD finger, and on iOS that event can also carry the viewport's own finger moving in the same frame. Stopping it would make camera orbit stutter while a HUD button is held, which is worse than the original leak.
+
+### Changing the core's single "about finger" routing
+
+Strongest argument: routing each changed finger along its own path in `core/touch.go` would let a plain `StopPropagation` stop only the HUD finger's part of the event.
+
+Not done here because the routing belongs to NSGo, matches React Native's model that other views rely on, and the slot can stay correct on the current core by counting fingers itself.
+
 ## Consequences
 
 - **Benefit**: Any native NSGo `ui` view works out of the box over a 3D `gpu.View` with both mouse and touch, automatic safe-area insets, reactive visibility toggling, and `NoGPU` fallback support.
 - **Benefit**: `game/scene` stays a clean Stable package importing only `nsgo/core` and `nsgo/gpu` in `hud3d.go` and does not touch `overlay3d.go` or other `scene` files.
 - **Cost**: `HUD3D.Add` / `AddAt` / `AddSlot` configure the mounted HUD layout before `Layer`/`View`/`Wrap` runs; dynamic list changes inside a HUD should use NSGo reactive regions (`core.Show`, `core.Each`, or reactive `TextFunc`/`StyleFunc`) inside a slot or child.
-- **Cost**: Anchored interactive slots (`Anchor != HUDFull && !PassThrough`) absorb `MouseDown`/`MouseUp` within the slot's tight bounding box; callers building a wide full-width container with transparent interactive gaps should place separate anchored slots or use `HUDFull` / `Children` with `core.PointerEventsBoxNone`.
+- **Cost**: A touch event that changes both a HUD finger and another finger still reaches the enclosing viewport, which then sees the HUD finger among the changed touches; a viewport that orbits from `OnTouch` reads its own fingers from `ev.Touches` by ID.
+- **Cost**: Anchored interactive slots (`Anchor != HUDFull && !PassThrough`) absorb `MouseDown`/`MouseUp` and touch events that change only fingers that went down within the slot's tight bounding box; callers building a wide full-width container with transparent interactive gaps should place separate anchored slots or use `HUDFull` / `Children` with `core.PointerEventsBoxNone`.
 
 ## Verification
 
 - `packages/game/scene/hud3d_test.go`:
   - `TestHUD3DMouseAndTouchOverGPUView` verifies mouse and touch clicks on `ui.Button` controls, pass-through on open 3D regions, and `PassThrough` decorative slots over a live `gpu.View`.
   - `TestHUD3DWrapMouseDownMoveAndTouchPassThrough` verifies `HUD3D.Wrap` with an interactive 3D viewport (`OnPress`, `OnMouseDown`, `OnMouseUp`, `OnMouseMove`, `OnTouch`), confirming HUD `ui.Button` and `ui.Switch` interactions do not leak into 3D handlers while open-region mouse drags, hovers, and touch drags reach the 3D viewport.
+  - `TestHUD3DAnchoredSlotAbsorbsTouch` verifies a touch on an anchored `ui.Button` never reaches an enclosing viewport's `OnTouch` while the button still takes the tap, and pass-through slots and open space still reach it.
+  - `TestHUD3DAnchoredSlotKeepsOtherFingers` holds one finger on an anchored button and reports a move of both fingers in one event, as iOS does, and verifies the viewport still hears it while events that change only the held finger do not.
   - `TestHUD3DReactiveUpdates` verifies reactive `core.Signal` updates to HUD text, `ui.Progress`, and `ui.Button` labels without remounting `gpu.View`.
   - `TestHUD3DVisibilityToggle` verifies `SetHidden`, `SetVisible`, `Visible`, and `Toggle` hide HUD controls and pass both mouse and touch input at former button positions straight through to `gpu.View`.
   - `TestHUD3DSafeAreaInsetsAndAnchors` verifies all 9 anchors under initial safe-area insets, dynamic `SetEnvironment` rotation updates, and reactive `SetSafeArea(false/true)` toggling.

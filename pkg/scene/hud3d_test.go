@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/nsgo/core"
@@ -668,5 +669,88 @@ func TestHUD3DAnchoredSlotAbsorbsTouch(t *testing.T) {
 	of.Lift()
 	if len(sceneTouches) < n+2 {
 		t.Fatalf("touch on open space did not reach the viewport: %v", sceneTouches[n:])
+	}
+}
+
+// TestHUD3DAnchoredSlotKeepsOtherFingers is the multi-finger half of #3679: the core runs a whole touch event along the path of its first changed finger, and iOS marks every finger that moved in a frame as changed. With the left thumb held on an anchored HUD button and the right thumb orbiting on open space, a move of both thumbs in one event must still reach the viewport, while events that only change the held thumb must not.
+func TestHUD3DAnchoredSlotKeepsOtherFingers(t *testing.T) {
+	type heard struct {
+		phase   core.TouchPhase
+		changed []int
+	}
+	var (
+		fireClicks int
+		scene3D    []heard
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hud := scene.NewHUD3D(cx)
+		hud.AddAt(scene.HUDBottomLeft, ui.Button{
+			TestID:  "fire-btn",
+			Text:    "Fire",
+			OnPress: func() { fireClicks++ },
+		})
+		return core.View{
+			TestID: "orbit",
+			Style:  core.Style{Width: core.Pt(400), Height: core.Pt(300)},
+			OnTouch: func(ev core.TouchEvent) {
+				h := heard{phase: ev.Phase}
+				for _, p := range ev.Touches {
+					if p.Changed {
+						h.changed = append(h.changed, p.ID)
+					}
+				}
+				scene3D = append(scene3D, h)
+			},
+			Children: []core.Node{hud.View(cx, gpu.ViewProps{
+				TestID:      "gpu3d",
+				DepthFormat: gpu.FormatDepth24Plus,
+				Style:       core.Style{Width: core.Pt(400), Height: core.Pt(300)},
+			})},
+		}
+	}, nsgotest.Size(400, 300))
+
+	firePos := viewCenter(app.Find("id:fire-btn"))
+	fire := app.Touch("id:orbit", firePos)
+	if len(scene3D) != 0 {
+		t.Fatalf("the Fire thumb going down reached the viewport: %+v", scene3D)
+	}
+	orbitPos := core.Point{X: 300, Y: 80}
+	orbit := app.Touch("id:orbit", orbitPos)
+	if len(scene3D) != 1 || scene3D[0].phase != core.TouchStart {
+		t.Fatalf("the orbit thumb going down did not reach the viewport: %+v", scene3D)
+	}
+
+	// Both thumbs move in one frame; the Fire thumb comes first, so the event runs along its path through the HUD slot.
+	n := len(scene3D)
+	firePos2 := core.Point{X: firePos.X + 1, Y: firePos.Y}
+	orbitPos2 := core.Point{X: orbitPos.X - 20, Y: orbitPos.Y + 5}
+	app.Report(nsgotest.Event{Kind: nsgotest.EventTouch, Phase: core.GestureChanged, Time: 50 * time.Millisecond,
+		Touches: []core.Touch{
+			{ID: fire.ID(), PagePosition: firePos2, Changed: true},
+			{ID: orbit.ID(), PagePosition: orbitPos2, Changed: true},
+		}})
+	if len(scene3D) != n+1 || scene3D[n].phase != core.TouchMove || len(scene3D[n].changed) != 2 {
+		t.Fatalf("a move of both thumbs did not reach the viewport: %+v", scene3D[n:])
+	}
+
+	// A move of the Fire thumb alone is still the HUD's.
+	n = len(scene3D)
+	app.Report(nsgotest.Event{Kind: nsgotest.EventTouch, Phase: core.GestureChanged, Time: 66 * time.Millisecond,
+		Touches: []core.Touch{
+			{ID: fire.ID(), PagePosition: firePos, Changed: true},
+			{ID: orbit.ID(), PagePosition: orbitPos2, Changed: false},
+		}})
+	if len(scene3D) != n {
+		t.Fatalf("a move of the Fire thumb alone reached the viewport: %+v", scene3D[n:])
+	}
+
+	orbit.Lift()
+	n = len(scene3D)
+	fire.Lift()
+	if len(scene3D) != n {
+		t.Fatalf("the Fire thumb lifting reached the viewport: %+v", scene3D[n:])
+	}
+	if fireClicks != 1 {
+		t.Fatalf("fireClicks = %d, want 1", fireClicks)
 	}
 }

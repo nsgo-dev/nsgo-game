@@ -1,6 +1,8 @@
 package scene
 
 import (
+	"slices"
+
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
@@ -162,10 +164,7 @@ func (h *HUD3D) Add(nodes ...core.Node) {
 	}
 }
 
-// AddAt appends node anchored at anchor inside the safe-area HUD frame. The
-// slot takes the mouse buttons and touches that land on node: they do not
-// reach a viewport's OnMouseDown, OnMouseUp or OnTouch beneath or around the
-// HUD layer, while node's own controls still handle them.
+// AddAt appends node anchored at anchor inside the safe-area HUD frame. The slot takes the mouse buttons and touches that land on node: they do not reach a viewport's OnMouseDown, OnMouseUp or OnTouch beneath or around the HUD layer, while node's own controls still handle them. A touch event that also moves, lifts or puts down a finger outside the slot still reaches the viewport, so a finger held on a HUD control never hides another finger's input.
 func (h *HUD3D) AddAt(anchor HUDAnchor, node core.Node) {
 	if h == nil || node == nil {
 		return
@@ -178,9 +177,9 @@ func (h *HUD3D) AddAt(anchor HUDAnchor, node core.Node) {
 
 // AddPassThrough appends a non-interactive decorative node anchored at anchor
 // with core.PointerEventsNone so all mouse and touch input passes straight
-// through it to the 3D view underneath. core.PointerEventsNone also removes
-// every view inside node from hit testing, so a button or switch placed here
-// never receives a click or tap: add interactive HUD controls with AddAt.
+// through it to the 3D view underneath.
+//
+// core.PointerEventsNone also removes every view inside node from hit testing, so a button or switch placed here never receives a click or tap: add interactive HUD controls with AddAt.
 func (h *HUD3D) AddPassThrough(anchor HUDAnchor, node core.Node) {
 	if h == nil || node == nil {
 		return
@@ -409,8 +408,46 @@ func (h *HUD3D) Wrap(cx *core.Scope, view3D core.Node) core.Node {
 
 func absorbMouseButton(core.MouseButtonEvent) {}
 
-// absorbTouch ends a touch's OnTouch round at an anchored HUD slot, so the views that hold the HUD layer do not hear it.
-func absorbTouch(ev core.TouchEvent) { ev.StopPropagation() }
+// newTouchAbsorber returns the OnTouch handler of one anchored HUD slot. It stops an event from bubbling to the views that hold the HUD layer only when every finger the event changes went down inside the slot (#3679).
+//
+// The core runs a whole multi-finger event along the path of a single finger, the first one marked Changed, so the slot hears every event that finger is about, including ones that also move a finger the viewport owns (iOS batches the fingers that moved in a frame). Stopping those would drop the viewport's own input while a HUD control is held. The core only walks a path through the slot for a finger that went down in it, so the first changed finger of a TouchStart the slot hears is one of its own; any other finger going down in the same event may be elsewhere and is not counted.
+func newTouchAbsorber() func(core.TouchEvent) {
+	own := map[int]bool{}
+	return func(ev core.TouchEvent) {
+		about := slices.IndexFunc(ev.Touches, func(t core.Touch) bool { return t.Changed })
+		if about < 0 {
+			return
+		}
+		// Forget fingers that lifted while the slot was not on the event's path.
+		for id := range own {
+			if !slices.ContainsFunc(ev.Touches, func(t core.Touch) bool { return t.ID == id }) {
+				delete(own, id)
+			}
+		}
+		if ev.Phase == core.TouchStart {
+			for i, t := range ev.Touches {
+				if !t.Changed {
+					continue
+				}
+				if i == about {
+					own[t.ID] = true
+				} else {
+					delete(own, t.ID)
+				}
+			}
+		}
+		if !slices.ContainsFunc(ev.Touches, func(t core.Touch) bool { return t.Changed && !own[t.ID] }) {
+			ev.StopPropagation()
+		}
+		if ev.Phase == core.TouchEnd || ev.Phase == core.TouchCancel {
+			for _, t := range ev.Touches {
+				if t.Changed {
+					delete(own, t.ID)
+				}
+			}
+		}
+	}
+}
 
 func buildHUDSlot(slot HUDSlot) core.Node {
 	pe := core.PointerEventsBoxNone
@@ -427,14 +464,11 @@ func buildHUDSlot(slot HUDSlot) core.Node {
 		// separately from OnPress) so clicking a HUD button never starts a 3D
 		// camera drag on an underlying viewport's OnMouseDown handler.
 		// OnMouseDown does not add a keyboard Tab focus stop.
-		// Touches bubble through OnTouch to every ancestor on the finger's
-		// path, so the box also stops them there: a viewport holding the
-		// HUD layer that orbits or picks from OnTouch never hears a touch on
-		// a HUD control (#3679). The controls inside still take the tap.
+		// Touches bubble through OnTouch to every ancestor on the finger's path, so the box also stops the ones that only change fingers down on it: a viewport holding the HUD layer that orbits or picks from OnTouch never hears a touch on a HUD control alone (#3679). The controls inside still take the tap.
 		content = core.View{
 			OnMouseDown: absorbMouseButton,
 			OnMouseUp:   absorbMouseButton,
-			OnTouch:     absorbTouch,
+			OnTouch:     newTouchAbsorber(),
 			Children:    []core.Node{slot.Node},
 		}
 	}

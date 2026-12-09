@@ -200,7 +200,7 @@ return hud.View(cx, gpu.ViewProps{
 })
 ```
 
-- **鼠标与触摸穿透**：HUD 叠层容器使用 `core.PointerEventsBoxNone`，交互式 HUD 控件直接响应点击与触摸，空白区域则将鼠标与触摸事件无阻挡地穿透给下方的 3D 视图。使用 `AddPassThrough`（或 `HUDSlot{PassThrough: true}`）可为装饰性元素（如准星、分数面板）设置 `core.PointerEventsNone`。这也会把槽位内的所有视图排除在命中测试之外，因此用 `AddPassThrough` 放置的按钮永远收不到点击或轻触：交互式控件请用 `AddAt` 添加。`AddAt` 槽位（`HUDFull` 除外）会吸收落在其上的鼠标按键与触摸，并阻止 `OnTouch` 继续冒泡，因此包含 HUD 层、通过 `OnMouseDown` 或 `OnTouch` 旋转相机的视口不会收到本应给 HUD 控件的输入。
+- **鼠标与触摸穿透**：HUD 叠层容器使用 `core.PointerEventsBoxNone`，交互式 HUD 控件直接响应点击与触摸，空白区域则将鼠标与触摸事件无阻挡地穿透给下方的 3D 视图。使用 `AddPassThrough`（或 `HUDSlot{PassThrough: true}`）可为装饰性元素（如准星、分数面板）设置 `core.PointerEventsNone`。这也会把槽位内的所有视图排除在命中测试之外，因此用 `AddPassThrough` 放置的按钮永远收不到点击或轻触：交互式控件请用 `AddAt` 添加。`AddAt` 槽位（`HUDFull` 除外）会吸收落在其上的鼠标按键与触摸，并阻止 `OnTouch` 继续冒泡，因此包含 HUD 层、通过 `OnMouseDown` 或 `OnTouch` 旋转相机的视口不会收到只属于 HUD 控件的输入。若同一触摸事件还移动、抬起或按下了槽位之外的手指（iOS 会把同一帧内移动的所有手指放在一个事件里上报），该事件仍会传给视口，因此按住 HUD 按钮不会吞掉另一根手指的旋转拖动；请按 ID 从 `ev.Touches` 中读取视口自己的手指。
 - **锚点与自定义布局**：通过 `AddAt`、`AddPassThrough`、`AddSlot` 将控件定位到 9 个安全区锚点（`HUDTopLeft`、`HUDTopCenter`、`HUDTopRight`、`HUDCenterLeft`、`HUDCenter`、`HUDCenterRight`、`HUDBottomLeft`、`HUDBottomCenter`、`HUDBottomRight`）或 `HUDFull`，也可以通过 `Add` / `Children` 直接添加自定义穿透容器。
 - **安全区缩进**：默认自动启用 `core.EnvSafeArea` 内边距（并与 `HUD3D.Padding` 叠加），让 HUD 避开刘海、状态栏与底部指示条，并在屏幕旋转时响应式更新；需要关闭时可设置 `IgnoreSafeArea: true` 或调用 `hud.SetSafeArea(false)`。
 - **显隐切换**：调用 `hud.SetHidden(true)`、`hud.SetVisible(false)` 或 `hud.Toggle()` 即可隐藏 HUD（应用 `core.DisplayNone` 与 `core.PointerEventsNone`）而无需重新挂载子树；隐藏期间所有点击和触摸都会直接传递给 3D 视图。
