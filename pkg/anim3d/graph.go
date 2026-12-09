@@ -135,7 +135,7 @@ func LoadGraph(lib *resource.Library, path string, doc *gltf.Document) (*Graph, 
 		return nil, loaderr.WithFile(err, path)
 	}
 	raw, _ := lib.Source(path)
-	g, err := buildGraph(ag, doc)
+	g, err := buildGraph(ag, doc, nil)
 	if err != nil {
 		return nil, loaderr.Locate(err, path, raw, fixAnimGraph)
 	}
@@ -153,7 +153,7 @@ func ParseGraph(data []byte, doc *gltf.Document) (*Graph, error) {
 	if err != nil {
 		return nil, err
 	}
-	g, err := buildGraph(ag, doc)
+	g, err := buildGraph(ag, doc, nil)
 	if err != nil {
 		return nil, loaderr.Locate(err, "", data, fixAnimGraph)
 	}
@@ -172,10 +172,24 @@ func BuildGraph(ag *resource.AnimGraph, doc *gltf.Document) (*Graph, error) {
 	if err := ag.Validate(); err != nil {
 		return nil, err
 	}
-	return buildGraph(ag, doc)
+	return buildGraph(ag, doc, nil)
 }
 
-func buildGraph(ag *resource.AnimGraph, doc *gltf.Document) (*Graph, error) {
+// BuildGraphWithLibrary is BuildGraph with clips from lib as well as doc's own animations: a clip name doc has no animation for resolves in lib, so a graph can play clips from animation-only files, retargeted onto doc's skeleton with Library.Retarget when they were authored on another rig. A lib clip whose joints do not fit doc's nodes is an error naming the field that uses it.
+func BuildGraphWithLibrary(ag *resource.AnimGraph, doc *gltf.Document, lib *Library) (*Graph, error) {
+	if ag == nil {
+		return nil, loaderr.Errorf("", "provide a non-nil *resource.AnimGraph", "anim3d: nil animgraph")
+	}
+	if doc == nil {
+		return nil, ErrNilDocument
+	}
+	if err := ag.Validate(); err != nil {
+		return nil, err
+	}
+	return buildGraph(ag, doc, lib)
+}
+
+func buildGraph(ag *resource.AnimGraph, doc *gltf.Document, lib *Library) (*Graph, error) {
 	parents, _, err := buildNodeOrder(doc.Nodes)
 	if err != nil {
 		return nil, err
@@ -221,6 +235,11 @@ func buildGraph(ag *resource.AnimGraph, doc *gltf.Document) (*Graph, error) {
 
 	resolveClip := func(name, fieldPath string, loop bool) (*Clip, error) {
 		base, ok := clipsByName[name]
+		if !ok {
+			if base, ok = lib.Clip(name); ok && base.jointCount() > len(doc.Nodes) {
+				return nil, loaderr.Errorf(fieldPath, "retarget the library onto this model's rig with Library.Retarget", "anim3d: animgraph library clip %q animates %d joints, but the model has %d nodes", name, base.jointCount(), len(doc.Nodes))
+			}
+		}
 		if !ok {
 			return nil, loaderr.Errorf(fieldPath, "set clip to the name of an animation in the model", "anim3d: animgraph references unknown clip %q", name)
 		}

@@ -131,6 +131,22 @@ A step that crosses the end of a looping clip, whether passed as wrapped times (
 
 `anim3d.BoneMap` stores a versioned humanoid mapping beside a model. `GuessBoneMap` proposes mappings from common names, such as Mixamo's `mixamorig:LeftHand` or side-suffixed `hand_l` and `Hand.R`, never maps a role to a bone on the other side, prefers a bone named exactly as the role, and reports the roles it could not map for review. Maps round-trip through strict YAML.
 
+`anim3d.Retarget(clip, srcRig, dstRig, srcMap, dstMap, opts)` plays a clip authored on one rig on another through their two humanoid bone maps, so one clip pack (a Mixamo download, an animation-only GLB) drives characters whose bone names, order, rest pose and proportions differ. Each mapped bone turns from its rest orientation by the same model-space rotation as its source bone, after its rest is turned to point where the source bone points at rest, so a T-pose clip plays as a T-pose on an A-pose rig; the hips translation is scaled by the ratio of the rigs' leg lengths. Only roles both maps name are transferred, bones without a role keep their rest transform, and a map naming a bone its rig lacks fails with `ErrRetarget` and `ErrSourceBoneMap` or `ErrTargetBoneMap`. `RetargetOptions.FrameRate` resamples at a fixed rate instead of the source keyframe times.
+
+`anim3d.Library` gathers named clips from any number of glTF files (`AddGLTF`, `Add`) and resolves them by name (`Clip`), for a `StateMachine` state or `BuildGraphWithLibrary`, where an animgraph clip name the model has no animation for resolves in the library. `Library.Retarget` converts a whole pack for another rig:
+
+```go
+var pack anim3d.Library
+if err := pack.AddGLTF(locomotionDoc); err != nil {
+	return err
+}
+clips, err := pack.Retarget(packRig, heroRig, &packMap, &heroMap, anim3d.RetargetOptions{})
+if err != nil {
+	return err
+}
+graph, err := anim3d.BuildGraphWithLibrary(ag, heroDoc, clips)
+```
+
 ### Spring bones
 
 Simulate secondary motion for hair, tails, ears, capes, and soft accessories after animation and IK using deterministic, zero-allocation fixed-step Verlet integration (`anim3d.NewSpringBones`) or directly from a glTF/VRM model's `VRMC_springBone` 1.0 extension (`anim3d.SpringBonesFromGLTF`):

@@ -1,0 +1,21 @@
+type: boneMap
+version: 1
+profile: humanoid
+bones:
+  Chest: mixamorig:Spine1
+  Head: mixamorig:Head
+  Hips: mixamorig:Hips
+  LeftFoot: mixamorig:LeftFoot
+  LeftHand: mixamorig:LeftHand
+  LeftLowerArm: mixamorig:LeftForeArm
+  LeftLowerLeg: mixamorig:LeftLeg
+  LeftUpperArm: mixamorig:LeftArm
+  LeftUpperLeg: mixamorig:LeftUpLeg
+  Neck: mixamorig:Neck
+  RightFoot: mixamorig:RightFoot
+  RightHand: mixamorig:RightHand
+  RightLowerArm: mixamorig:RightForeArm
+  RightLowerLeg: mixamorig:RightLeg
+  RightUpperArm: mixamorig:RightArm
+  RightUpperLeg: mixamorig:RightUpLeg
+  Spine: mixamorig:Spine

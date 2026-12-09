@@ -1,0 +1,21 @@
+type: boneMap
+version: 1
+profile: humanoid
+bones:
+  Chest: spine_02
+  Head: head
+  Hips: pelvis
+  LeftFoot: foot_l
+  LeftHand: hand_l
+  LeftLowerArm: lowerarm_l
+  LeftLowerLeg: calf_l
+  LeftUpperArm: upperarm_l
+  LeftUpperLeg: thigh_l
+  Neck: neck_01
+  RightFoot: foot_r
+  RightHand: hand_r
+  RightLowerArm: lowerarm_r
+  RightLowerLeg: calf_r
+  RightUpperArm: upperarm_r
+  RightUpperLeg: thigh_r
+  Spine: spine_01

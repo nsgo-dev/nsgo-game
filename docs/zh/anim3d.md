@@ -131,6 +131,22 @@ characterTransform = anim3d.ApplyRootMotion(characterTransform, rm)
 
 `anim3d.BoneMap` 在模型旁保存版本化的人形骨骼映射。`GuessBoneMap` 根据常见名称提出映射，例如 Mixamo 的 `mixamorig:LeftHand` 或带侧别后缀的 `hand_l`、`Hand.R`；它不会把角色映射到另一侧的骨骼，优先选择与角色同名的骨骼，并报告无法映射、需要复核的角色。映射通过严格 YAML 往返。
 
+`anim3d.Retarget(clip, srcRig, dstRig, srcMap, dstMap, opts)` 借助两份人形骨骼映射，把在一套骨架上制作的片段放到另一套骨架上播放，于是一个片段包（Mixamo 下载的动画、只含动画的 GLB）可以驱动骨骼名称、顺序、静止姿态和比例都不同的角色。每根已映射的骨骼先把自己的静止朝向转到源骨骼静止时所指的方向，再以与源骨骼相同的模型空间旋转离开静止朝向，因此 T 姿态的片段在 A 姿态骨架上仍是 T 姿态；髋部位移按两套骨架腿长之比缩放。只传递两份映射都包含的角色，没有角色的骨骼保持静止变换；映射到骨架中不存在的骨骼时返回同时包装 `ErrRetarget` 与 `ErrSourceBoneMap` 或 `ErrTargetBoneMap` 的错误。`RetargetOptions.FrameRate` 以固定帧率重新采样，而不是沿用源关键帧时间。
+
+`anim3d.Library` 从任意多个 glTF 文件收集命名片段（`AddGLTF`、`Add`），并按名称解析（`Clip`），供 `StateMachine` 的状态或 `BuildGraphWithLibrary` 使用：动画图中引用的片段名若模型自身没有该动画，就在库中查找。`Library.Retarget` 把整个片段包转换到另一套骨架：
+
+```go
+var pack anim3d.Library
+if err := pack.AddGLTF(locomotionDoc); err != nil {
+	return err
+}
+clips, err := pack.Retarget(packRig, heroRig, &packMap, &heroMap, anim3d.RetargetOptions{})
+if err != nil {
+	return err
+}
+graph, err := anim3d.BuildGraphWithLibrary(ag, heroDoc, clips)
+```
+
 ### 弹簧骨骼
 
 使用确定性、每帧零分配的固定步长 Verlet 积分（`anim3d.NewSpringBones`），或直接从 glTF/VRM 模型的 `VRMC_springBone` 1.0 扩展加载（`anim3d.SpringBonesFromGLTF`），在动画与 IK 之后模拟头发、尾巴、耳朵、披风与软性饰品的次级运动：
