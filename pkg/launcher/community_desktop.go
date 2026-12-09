@@ -277,66 +277,97 @@ func fetchGitHubRelease(ctx context.Context, apiBase, repo, goos, goarch string)
 		return body, resp.StatusCode, rerr
 	}
 
-	var parsed githubReleaseJSON
+	buildRelease := func(parsed githubReleaseJSON) CommunityRelease {
+		assets := make([]CommunityReleaseAsset, 0, len(parsed.Assets))
+		for _, a := range parsed.Assets {
+			if isIgnorableReleaseAsset(a.Name) || strings.TrimSpace(a.BrowserDownloadURL) == "" {
+				continue
+			}
+			plat, arch := classifyReleaseAsset(a.Name)
+			assets = append(assets, CommunityReleaseAsset{
+				Name:        a.Name,
+				Size:        a.Size,
+				DownloadURL: a.BrowserDownloadURL,
+				ContentType: a.ContentType,
+				Platform:    plat,
+				Arch:        arch,
+			})
+		}
+		rel := CommunityRelease{
+			Repo:        repo,
+			Tag:         parsed.TagName,
+			HTMLURL:     parsed.HTMLURL,
+			PublishedAt: parsed.PublishedAt,
+			Assets:      assets,
+			CheckedAt:   time.Now().UTC(),
+		}
+		if host, ok := selectPCReleaseAsset(assets, goos, goarch); ok {
+			rel.HostAsset = &host
+		}
+		return rel
+	}
+
+	var latestRel CommunityRelease
+	hasLatest := false
 	raw, code, err := doGet(base + "/repos/" + repo + "/releases/latest")
 	if err != nil {
 		return CommunityRelease{}, err
 	}
-	if code == http.StatusNotFound {
-		// Fall back to newest release (e.g. prerelease) before declaring no releases.
-		listRaw, listCode, listErr := doGet(base + "/repos/" + repo + "/releases?per_page=1")
-		if listErr != nil {
-			return CommunityRelease{}, listErr
-		}
-		if listCode == http.StatusNotFound {
-			return CommunityRelease{Repo: repo, NotFound: true, CheckedAt: time.Now().UTC()}, nil
-		}
-		if listCode != http.StatusOK {
-			return CommunityRelease{}, fmt.Errorf("GitHub releases HTTP %d for %s", listCode, repo)
-		}
-		var list []githubReleaseJSON
-		if err := json.Unmarshal(listRaw, &list); err != nil {
-			return CommunityRelease{}, err
-		}
-		if len(list) == 0 {
-			return CommunityRelease{Repo: repo, NotFound: true, CheckedAt: time.Now().UTC()}, nil
-		}
-		parsed = list[0]
-	} else if code != http.StatusOK {
-		return CommunityRelease{}, fmt.Errorf("GitHub releases HTTP %d for %s", code, repo)
-	} else {
+	if code == http.StatusOK {
+		var parsed githubReleaseJSON
 		if err := json.Unmarshal(raw, &parsed); err != nil {
 			return CommunityRelease{}, err
 		}
+		latestRel = buildRelease(parsed)
+		hasLatest = true
+		if latestRel.HostAsset != nil {
+			return latestRel, nil
+		}
+	} else if code != http.StatusNotFound {
+		return CommunityRelease{}, fmt.Errorf("GitHub releases HTTP %d for %s", code, repo)
 	}
 
-	assets := make([]CommunityReleaseAsset, 0, len(parsed.Assets))
-	for _, a := range parsed.Assets {
-		if isIgnorableReleaseAsset(a.Name) || strings.TrimSpace(a.BrowserDownloadURL) == "" {
-			continue
+	// Fall back to recent releases when /releases/latest is 404 (prerelease-only) or has no
+	// desktop asset for this OS/arch (e.g. a tag-only or mobile-only release like Kando's v0.78.x).
+	listRaw, listCode, listErr := doGet(base + "/repos/" + repo + "/releases?per_page=15")
+	if listErr != nil {
+		if hasLatest {
+			return latestRel, nil
 		}
-		plat, arch := classifyReleaseAsset(a.Name)
-		assets = append(assets, CommunityReleaseAsset{
-			Name:        a.Name,
-			Size:        a.Size,
-			DownloadURL: a.BrowserDownloadURL,
-			ContentType: a.ContentType,
-			Platform:    plat,
-			Arch:        arch,
-		})
+		return CommunityRelease{}, listErr
 	}
-	rel := CommunityRelease{
-		Repo:        repo,
-		Tag:         parsed.TagName,
-		HTMLURL:     parsed.HTMLURL,
-		PublishedAt: parsed.PublishedAt,
-		Assets:      assets,
-		CheckedAt:   time.Now().UTC(),
+	if listCode == http.StatusNotFound {
+		return CommunityRelease{Repo: repo, NotFound: true, CheckedAt: time.Now().UTC()}, nil
 	}
-	if host, ok := selectPCReleaseAsset(assets, goos, goarch); ok {
-		rel.HostAsset = &host
+	if listCode != http.StatusOK {
+		if hasLatest {
+			return latestRel, nil
+		}
+		return CommunityRelease{}, fmt.Errorf("GitHub releases HTTP %d for %s", listCode, repo)
 	}
-	return rel, nil
+	var list []githubReleaseJSON
+	if err := json.Unmarshal(listRaw, &list); err != nil {
+		if hasLatest {
+			return latestRel, nil
+		}
+		return CommunityRelease{}, err
+	}
+	if len(list) == 0 {
+		if hasLatest {
+			return latestRel, nil
+		}
+		return CommunityRelease{Repo: repo, NotFound: true, CheckedAt: time.Now().UTC()}, nil
+	}
+	for _, cand := range list {
+		rel := buildRelease(cand)
+		if rel.HostAsset != nil {
+			return rel, nil
+		}
+	}
+	if hasLatest {
+		return latestRel, nil
+	}
+	return buildRelease(list[0]), nil
 }
 
 func writeInstalledLibraryManifest(gamesDir string, m installedLibraryManifest) error {

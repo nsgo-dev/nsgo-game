@@ -563,6 +563,33 @@ func TestInstallDownloadedTarGzArtifactAndMonorepoGuard(t *testing.T) {
 	if filepath.Base(installedBin) != "mytool" {
 		t.Fatalf("expected extracted native binary mytool, got %q", installedBin)
 	}
+
+	// 4. When /releases/latest has no PC assets (e.g. Kando v0.78.x tag-only release),
+	// fetchGitHubRelease falls back to /releases?per_page=15 and selects the newest release with a desktop asset.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/yldm-tech/Kando/releases/latest":
+			_, _ = w.Write([]byte(`{"tag_name":"v0.78.6","assets":[]}`))
+		case "/repos/yldm-tech/Kando/releases":
+			_, _ = w.Write([]byte(`[
+				{"tag_name":"v0.78.6","assets":[]},
+				{"tag_name":"v1.11.4","assets":[
+					{"name":"kando-1.11.4-macos-arm64.dmg","size":24000000,"browser_download_url":"https://example.invalid/kando.dmg"}
+				]}
+			]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	rel, err := fetchGitHubRelease(context.Background(), srv.URL, "yldm-tech/Kando", "darwin", "arm64")
+	if err != nil {
+		t.Fatalf("fetchGitHubRelease fallback failed: %v", err)
+	}
+	if rel.Tag != "v1.11.4" || rel.HostAsset == nil || rel.HostAsset.Name != "kando-1.11.4-macos-arm64.dmg" {
+		t.Fatalf("expected fallback to v1.11.4 macOS dmg, got %+v", rel)
+	}
 }
 
 func writeTestTarGz(t *testing.T, dst string, files map[string]struct {
