@@ -22,7 +22,7 @@ func translatedMesh(m render3d.Mesh, off math3d.Vec3) render3d.Mesh {
 	return out
 }
 
-// TestPipelinesDrawIntoMSAAHDRTarget is #3687's first gap: the lit PBR, material, extended material, toon and toon outline pipelines built with SampleCount 4 draw into a 4x MSAA HDRTarget, which the software device refuses for a single-sampled pipeline.
+// TestPipelinesDrawIntoMSAAHDRTarget is #3687's first gap: the lit PBR, material, shadowed material, extended material, toon and toon outline pipelines built with SampleCount 4 draw into a 4x MSAA HDRTarget, which the software device refuses for a single-sampled pipeline.
 func TestPipelinesDrawIntoMSAAHDRTarget(t *testing.T) {
 	const w, h = 48, 48
 	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
@@ -76,6 +76,15 @@ func TestPipelinesDrawIntoMSAAHDRTarget(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = extDefaults.Close() })
 
+	sm, err := render3d.NewDirectionalShadowMap(nil, dev, render3d.DefaultShadowMapOptions())
+	if err != nil {
+		t.Fatalf("NewDirectionalShadowMap: %v", err)
+	}
+	t.Cleanup(func() { _ = sm.Close() })
+	if _, err := sm.UpdateBounds(dev, render3d.DefaultDirectionalShadowConfig(), math3d.AABB{Min: math3d.Vec3{X: -3, Y: -1, Z: -3}, Max: math3d.Vec3{X: 3, Y: 1, Z: 3}}); err != nil {
+		t.Fatalf("UpdateBounds: %v", err)
+	}
+
 	toonMat, err := render3d.ToonMaterialBindingLayout(nil, dev)
 	if err != nil {
 		t.Fatalf("ToonMaterialBindingLayout: %v", err)
@@ -97,6 +106,11 @@ func TestPipelinesDrawIntoMSAAHDRTarget(t *testing.T) {
 		"material": func(n int) (*gpu.Pipeline, error) {
 			return render3d.NewMaterialPipeline(nil, dev, camBuf.Layout(), defaults.Layout(), render3d.MaterialPipelineOptions{
 				ColorFormat: hdr.Format(), DepthFormat: gpu.FormatDepth24Plus, LinearOutput: true, SampleCount: n,
+			})
+		},
+		"material shadow": func(n int) (*gpu.Pipeline, error) {
+			return render3d.NewMaterialPipeline(nil, dev, camBuf.Layout(), defaults.Layout(), render3d.MaterialPipelineOptions{
+				ColorFormat: hdr.Format(), DepthFormat: gpu.FormatDepth24Plus, LinearOutput: true, SampleCount: n, ShadowLayout: sm.Layout(),
 			})
 		},
 		"extended material": func(n int) (*gpu.Pipeline, error) {
@@ -131,6 +145,10 @@ func TestPipelinesDrawIntoMSAAHDRTarget(t *testing.T) {
 		case "material":
 			gmat.Bind(pass)
 			floor.Draw(pass)
+		case "material shadow":
+			gmat.Bind(pass)
+			pass.SetBindGroup(render3d.MaterialShadowGroup, sm.BindGroup())
+			floor.Draw(pass)
 		}
 		pass.End()
 		dev.Submit(enc.Finish())
@@ -138,7 +156,7 @@ func TestPipelinesDrawIntoMSAAHDRTarget(t *testing.T) {
 		return sr.LastError()
 	}
 	// The software renderer keeps its first error, so every 4x pipeline draws before the single-sampled ones.
-	for _, name := range []string{"lit pbr", "material", "extended material", "toon", "toon outline"} {
+	for _, name := range []string{"lit pbr", "material", "material shadow", "extended material", "toon", "toon outline"} {
 		msaa, err := builds[name](4)
 		if err != nil {
 			t.Fatalf("%s: SampleCount 4 pipeline: %v", name, err)
@@ -237,13 +255,13 @@ func newMaterialShadowHarness(t *testing.T) *materialShadowHarness {
 	return h
 }
 
-// render draws the floor and the cube with pipe; when strength >= 0 it first renders the shadow map along the material's built-in key light with that strength and binds it at MaterialShadowGroup.
-func (h *materialShadowHarness) render(t *testing.T, pipe *gpu.Pipeline, strength float32) *image.RGBA {
+// render draws the floor and the cube with pipe; when strength >= 0 it first renders the shadow map with that strength for a light travelling along dir and binds it at MaterialShadowGroup.
+func (h *materialShadowHarness) render(t *testing.T, pipe *gpu.Pipeline, strength float32, dir math3d.Vec3) *image.RGBA {
 	t.Helper()
 	enc := h.dev.BeginEncoder()
 	if strength >= 0 {
 		cfg := render3d.DefaultDirectionalShadowConfig()
-		cfg.Direction = render3d.DefaultMaterialLight().Direction.Scale(-1)
+		cfg.Direction = dir
 		cfg.Resolution = 256
 		cfg.PCFKernel = render3d.ShadowFilterHard
 		cfg.Strength = strength
@@ -288,17 +306,25 @@ func materialLuma(img *image.RGBA, p math3d.Vec2) float64 {
 // TestMaterialPipelineReceivesDirectionalShadow is #3687's second gap: a NewMaterialPipeline built with ShadowLayout darkens the floor where the cube's shadow falls along the key light, leaves the far floor as lit as the plain material pipeline, and at shadow strength 0 matches the plain pipeline.
 func TestMaterialPipelineReceivesDirectionalShadow(t *testing.T) {
 	h := newMaterialShadowHarness(t)
-	plain := h.render(t, h.plain, -1)
-	unshadowed := h.render(t, h.shadowed, 0)
-	shadowed := h.render(t, h.shadowed, 1)
+	dir := render3d.DefaultMaterialLight().Direction.Scale(-1) // the way the light travels
+	plain := h.render(t, h.plain, -1, dir)
+	unshadowed := h.render(t, h.shadowed, 0, dir)
+	shadowed := h.render(t, h.shadowed, 1, dir)
 
 	if d := countDifferingPixels(unshadowed, plain, 2); d > materialShadowW*materialShadowH/200 {
 		t.Fatalf("shadow strength 0 differs from the plain material pipeline in %d pixels", d)
 	}
+	h.checkCastShadow(t, unshadowed, shadowed, dir, 40)
+}
 
-	dir := render3d.DefaultMaterialLight().Direction.Scale(-1) // the way the light travels
+// checkCastShadow checks that shadowed is at least minDarker darker than unshadowed where the cube's shadow falls along dir, and equal on the floor away from it.
+func (h *materialShadowHarness) checkCastShadow(t *testing.T, unshadowed, shadowed *image.RGBA, dir math3d.Vec3, minDarker float64) {
+	t.Helper()
 	shadowCenter := h.boxCenter.Add(dir.Scale(-h.boxCenter.Y / dir.Y))
 	far := math3d.Vec3{X: -3.2, Y: 0, Z: 3.2}
+	if dir.X > 0 {
+		far.X = -far.X
+	}
 	for _, p := range []math3d.Vec3{shadowCenter, far} {
 		if _, _, visible := h.cam.WorldToScreen(p, materialShadowW, materialShadowH); !visible {
 			t.Fatalf("floor point %v is off screen", p)
@@ -309,8 +335,8 @@ func TestMaterialPipelineReceivesDirectionalShadow(t *testing.T) {
 		return math3d.Vec2{X: s.X, Y: s.Y}
 	}
 	lit, dark := materialLuma(unshadowed, at(shadowCenter)), materialLuma(shadowed, at(shadowCenter))
-	if lit-dark < 40 {
-		t.Fatalf("shadow center luma %.1f lit vs %.1f shadowed; want the shadow at least 40 darker", lit, dark)
+	if lit-dark < minDarker {
+		t.Fatalf("shadow center luma %.1f lit vs %.1f shadowed; want the shadow at least %.0f darker", lit, dark, minDarker)
 	}
 	if a, b := materialLuma(unshadowed, at(far)), materialLuma(shadowed, at(far)); math.Abs(a-b) > 2 {
 		t.Fatalf("far floor luma %.1f unshadowed vs %.1f shadowed; want equal", a, b)
@@ -326,6 +352,53 @@ func TestMaterialPipelineReceivesDirectionalShadow(t *testing.T) {
 	}
 	if darker < 40 {
 		t.Fatalf("only %d pixels are darker with the shadow; want a cast shadow of at least 40", darker)
+	}
+}
+
+// TestMaterialShadowFollowsShadowDirection checks that the shadowed material's key light comes from the shadow map's direction rather than its built-in one: with the light mirrored in X and Z and lowered, the cube's shadow moves to the new projected point, and at strength 0 the floor is lit differently from the plain pipeline, whose key light stays fixed.
+func TestMaterialShadowFollowsShadowDirection(t *testing.T) {
+	h := newMaterialShadowHarness(t)
+	dir := math3d.Vec3{X: 0.45, Y: -0.45, Z: 0.53}.Norm() // the built-in key light travels along (-0.45, -0.72, -0.53)
+	plain := h.render(t, h.plain, -1, dir)
+	unshadowed := h.render(t, h.shadowed, 0, dir)
+	shadowed := h.render(t, h.shadowed, 1, dir)
+
+	far := math3d.Vec3{X: -3.2, Y: 0, Z: -3.2}
+	s, _, visible := h.cam.WorldToScreen(far, materialShadowW, materialShadowH)
+	if !visible {
+		t.Fatalf("floor point %v is off screen", far)
+	}
+	if a, b := materialLuma(plain, math3d.Vec2{X: s.X, Y: s.Y}), materialLuma(unshadowed, math3d.Vec2{X: s.X, Y: s.Y}); a-b < 3 {
+		t.Fatalf("floor luma %.1f with the built-in key light vs %.1f at shadow strength 0 with a lower light; want the key light to follow the shadow direction and the floor at least 3 darker", a, b)
+	}
+	h.checkCastShadow(t, unshadowed, shadowed, dir, 25) // the lower light leaves less direct light for the shadow to take away
+}
+
+// TestMaterialShadowVariantsCompile builds the shadowed material pipeline for every shader source NewMaterialPipeline can pick, which all have to carry the lines the shadow rewrites, and with 4x MSAA.
+func TestMaterialShadowVariantsCompile(t *testing.T) {
+	h := newMaterialShadowHarness(t)
+	defaults, err := render3d.NewMaterialDefaults(nil, h.dev, render3d.MaterialDefaultsOptions{})
+	if err != nil {
+		t.Fatalf("NewMaterialDefaults: %v", err)
+	}
+	t.Cleanup(func() { _ = defaults.Close() })
+	for name, opts := range map[string]render3d.MaterialPipelineOptions{
+		"linear":                    {LinearOutput: true},
+		"vertex colors":             {VertexColors: true},
+		"vertex colors linear":      {VertexColors: true, LinearOutput: true},
+		"vertex colors linear msaa": {VertexColors: true, LinearOutput: true, SampleCount: 4, ColorFormat: gpu.FormatRGBA16Float},
+	} {
+		opts.ShadowLayout = h.sm.Layout()
+		if opts.ColorFormat == gpu.FormatUndefined {
+			opts.ColorFormat = gpu.FormatRGBA8Unorm
+		}
+		opts.DepthFormat = gpu.FormatDepth24Plus
+		p, err := render3d.NewMaterialPipeline(nil, h.dev, h.camBuf.Layout(), defaults.Layout(), opts)
+		if err != nil {
+			t.Errorf("%s: NewMaterialPipeline(ShadowLayout): %v", name, err)
+			continue
+		}
+		_ = p.Close()
 	}
 }
 

@@ -919,7 +919,11 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 		vertexLayout = ColoredVertexLayout()
 	}
 	if opts.ShadowLayout != nil {
-		src = materialWithShadow(src)
+		shadowed, err := materialWithShadow(src)
+		if err != nil {
+			return nil, err
+		}
+		src = shadowed
 	}
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
@@ -1300,15 +1304,20 @@ const (
 	materialDirectWGSL   = "\tlet direct = pbr_metallic_roughness_direct(n, v, l, light_color, base_color.rgb, metallic, roughness);\n"
 )
 
-// materialWithShadow returns src, a material shader built on [materialFragmentShadeWGSL], with the directional shadow bindings at [MaterialShadowGroup], the key light taken from the shadow's light direction, and the direct light multiplied by sample_directional_shadow at the surface's geometric normal.
-func materialWithShadow(src string) string {
+// materialWithShadow returns src, a material shader built on [materialFragmentShadeWGSL], with the directional shadow bindings at [MaterialShadowGroup], the key light taken from the shadow's light direction, and the direct light multiplied by sample_directional_shadow at the surface's geometric normal. It fails when src lacks one of the lines it rewrites, so a shader change that moves them cannot silently drop the shadow or leave the key light disagreeing with it.
+func materialWithShadow(src string) (string, error) {
+	for _, anchor := range []string{MaterialBindingsWGSL, materialKeyLightWGSL, materialDirectWGSL} {
+		if !strings.Contains(src, anchor) {
+			return "", gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: material shader has no anchor for the directional shadow: " + strings.TrimSpace(strings.SplitN(anchor, "\n", 2)[0])}
+		}
+	}
 	src = strings.Replace(src, MaterialBindingsWGSL, MaterialBindingsWGSL+ShadowWGSLForGroup(MaterialShadowGroup), 1)
 	src = strings.Replace(src, materialKeyLightWGSL, `	var l = normalize(vec3<f32>(0.45, 0.72, 0.53));
 	if (dot(shadow.to_light.xyz, shadow.to_light.xyz) > 1e-12) {
 		l = normalize(shadow.to_light.xyz);
 	}
 `, 1)
-	return strings.Replace(src, materialDirectWGSL, "\tlet direct = pbr_metallic_roughness_direct(n, v, l, light_color, base_color.rgb, metallic, roughness) * sample_directional_shadow(in.world_pos, geom_n);\n", 1)
+	return strings.Replace(src, materialDirectWGSL, "\tlet direct = pbr_metallic_roughness_direct(n, v, l, light_color, base_color.rgb, metallic, roughness) * sample_directional_shadow(in.world_pos, geom_n);\n", 1), nil
 }
 
 // materialStagesTailWGSL closes the fs_main that [materialStagesHeadWGSL] opens, writing srgb_rgb with the material's alpha.
