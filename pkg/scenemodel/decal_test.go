@@ -5,9 +5,11 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"math"
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -213,4 +215,110 @@ func TestBuildSceneDecalRequiresImageResolver(t *testing.T) {
 func approxVec3(a, b math3d.Vec3, eps float32) bool {
 	d := a.Sub(b)
 	return d.X < eps && d.X > -eps && d.Y < eps && d.Y > -eps && d.Z < eps && d.Z > -eps
+}
+
+// decalDentPath is the normal map decalNormalResolver returns a dome for.
+const decalDentPath = "fx/dent.png"
+
+// decalNormalResolver resolves decalDentPath to a 32x32 normal map of a round dome filling the middle of the decal, flat around it, and every other path as decalImageResolver does.
+type decalNormalResolver struct{ decalImageResolver }
+
+func (r decalNormalResolver) Image(path string) (image.Image, error) {
+	if path != decalDentPath {
+		return r.decalImageResolver.Image(path)
+	}
+	const dim = 32
+	img := image.NewNRGBA(image.Rect(0, 0, dim, dim))
+	for y := range dim {
+		for x := range dim {
+			// u grows right and v grows up in the image, as the normal map's X and Y do.
+			u := (float64(x)+0.5)/dim*2 - 1
+			v := 1 - (float64(y)+0.5)/dim*2
+			nx, ny, nz := 0.0, 0.0, 1.0
+			if u*u+v*v < 0.64 {
+				nx, ny = u, v
+				l := math.Sqrt(nx*nx + ny*ny + nz*nz)
+				nx, ny, nz = nx/l, ny/l, nz/l
+			}
+			enc := func(c float64) uint8 { return uint8(math.Round((c*0.5 + 0.5) * 255)) }
+			img.SetNRGBA(x, y, color.NRGBA{R: enc(nx), G: enc(ny), B: enc(nz), A: 255})
+		}
+	}
+	return img, nil
+}
+
+// normalDecalScene is decalScene's ground under a low sun with a 3x3 decal, with the dome normal map when normal is true.
+func normalDecalScene(t *testing.T, normal bool) *sceneformat.SceneDoc {
+	t.Helper()
+	extra := ""
+	if normal {
+		extra = ", normal: " + decalDentPath
+	}
+	src := strings.ReplaceAll(decalSceneYAML, "%RECEIVER%", "mesh: plane")
+	src = strings.ReplaceAll(src, "size: [1, 1, 2]%DECAL%", "size: [3, 3, 2]"+extra)
+	// A low sun, 30 degrees above the ground, leaves the flat decal room to brighten where the dome faces it.
+	src = strings.ReplaceAll(src, "rotX: -1.2", "rotX: -0.52")
+	doc, err := sceneformat.Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	return doc
+}
+
+func renderNormalDecalScene(t *testing.T, normal bool, opts scenemodel.RenderImageOptions) *image.RGBA {
+	t.Helper()
+	opts.Width, opts.Height = 64, 64
+	img, err := scenemodel.RenderImage(normalDecalScene(t, normal), decalNormalResolver{}, opts)
+	if err != nil {
+		t.Fatalf("RenderImage: %v", err)
+	}
+	return img
+}
+
+func decalPixelSum(c color.RGBA) int { return int(c.R) + int(c.G) + int(c.B) }
+
+// TestRendererShadesSceneDecalNormalMap draws a decal whose normal map is a dome under the scene's sun, which shines from the +Z side, the bottom of the downward view (#3702). The dome's slope facing the sun is brighter and the slope facing away darker than the same decal without the normal map, in the display and the linear HDR path; the unlit view ignores the normal map.
+func TestRendererShadesSceneDecalNormalMap(t *testing.T) {
+	// The 3x3 box covers about 42 of the 64 pixels across; the dome fills its middle 80%, about 16 pixels either side of the center.
+	const cx, near, far = 32, 32 + 9, 32 - 9
+	for _, tc := range []struct {
+		name string
+		opts scenemodel.RenderImageOptions
+	}{
+		{"display", scenemodel.RenderImageOptions{Shading: scenemodel.ShadingLit}},
+		{"hdr", scenemodel.RenderImageOptions{Shading: scenemodel.ShadingLit, HDR: true}},
+	} {
+		flat := renderNormalDecalScene(t, false, tc.opts)
+		bumpy := renderNormalDecalScene(t, true, tc.opts)
+		if tc.name == "display" {
+			assertReference(t, gametest.GoldenPath("", "decal_normal_map"), bumpy)
+		}
+		if f, b := decalPixelSum(flat.RGBAAt(cx, near)), decalPixelSum(bumpy.RGBAAt(cx, near)); b <= f+15 {
+			t.Errorf("%s: slope facing the sun sums to %d, %d without the normal map; want it clearly brighter", tc.name, b, f)
+		}
+		if f, b := decalPixelSum(flat.RGBAAt(cx, far)), decalPixelSum(bumpy.RGBAAt(cx, far)); b >= f-15 {
+			t.Errorf("%s: slope facing away sums to %d, %d without the normal map; want it clearly darker", tc.name, b, f)
+		}
+		// Outside the dome the normal map is flat, and outside the decal the ground is untouched.
+		for _, p := range [][2]int{{cx, 32 + 19}, {4, 4}} {
+			fc, bc := flat.RGBAAt(p[0], p[1]), bumpy.RGBAAt(p[0], p[1])
+			if d := decalPixelSum(bc) - decalPixelSum(fc); d > 6 || d < -6 {
+				t.Errorf("%s: pixel %v is %v with the normal map, %v without; want them equal", tc.name, p, bc, fc)
+			}
+		}
+	}
+	unlit := scenemodel.RenderImageOptions{Shading: scenemodel.ShadingUnlit}
+	if got, want := renderNormalDecalScene(t, true, unlit), renderNormalDecalScene(t, false, unlit); !bytes.Equal(got.Pix, want.Pix) {
+		t.Error("unlit: the normal map changes the image")
+	}
+}
+
+func TestBuildResolvesSceneDecalNormalMap(t *testing.T) {
+	built, err := scenemodel.Build(normalDecalScene(t, true), scene3d.NewScene().Root(), decalNormalResolver{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if n := built.Decals[0].Normal; n == nil || n.Bounds().Dx() != 32 {
+		t.Fatalf("Normal = %v, want the 32x32 dome", n)
+	}
 }

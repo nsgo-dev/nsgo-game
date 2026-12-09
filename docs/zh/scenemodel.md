@@ -293,9 +293,11 @@ pass.End()
 
 ### 场景贴花
 
-对象的 `decal` 记录会成为 `Built.Decals` 中的 `scenemodel.Decal`：`Build` 通过 `ImageResolver` 解析 `decal.texture` 与 `decal.normal`（找不到图像时返回指明 `decal.texture` 或 `decal.normal` 的字段错误），并构建一个 `scene3d.Decal`，其投影盒为按对象缩放的 `decal.size`（分量为零时视为 1），以对象为中心，沿其局部 `-Z` 投射。`near` 与 `far` 从投影盒前表面起算，裁剪其深度（`far: 0` 保留完整深度，`near` 使深度不剩任何部分时报错）；`layers` 成为 `LayerMask`，0 表示所有图层。法线贴图会被解析，但目前尚不采样。
+对象的 `decal` 记录会成为 `Built.Decals` 中的 `scenemodel.Decal`：`Build` 通过 `ImageResolver` 解析 `decal.texture` 与 `decal.normal`（找不到图像时返回指明 `decal.texture` 或 `decal.normal` 的字段错误），并构建一个 `scene3d.Decal`，其投影盒为按对象缩放的 `decal.size`（分量为零时视为 1），以对象为中心，沿其局部 `-Z` 投射。`near` 与 `far` 从投影盒前表面起算，裁剪其深度（`far: 0` 保留完整深度，`near` 使深度不剩任何部分时报错）；`layers` 成为 `LayerMask`，0 表示所有图层。
 
 `Renderer` 对每张贴花贴图只上传一次，并在 `DrawOpaque` 末尾绘制贴花，因此所有绘制不透明几何体的路径（`Draw`、带或不带 GPU 计时器或帧捕获的 `RecordScene`、雾体积、`CaptureFrame`）都会绘制贴花，并使用渲染器的颜色格式、采样数与 `LinearOutput`。`PrepareScene` 与 `Prepare` 会把每个贴花投射到所有已注册 `Built`（基础 `Built` 及通过 `Add` 添加的）中满足以下条件的部件上：节点可见且启用，图层同时匹配贴花的 `LayerMask` 与 `SetLayerMask`，且世界包围盒与投影盒重叠；贴花跟随其节点的世界变换，游戏代码可通过 `Value.Opacity` 或 `Value.Albedo` 使其淡出。仅当贴花、接收者的变换、图层或可见性，或图层掩码发生变化时才重新投射，并复用几何体容量。只有基础 `Built` 的贴花会被绘制：通过 `Add` 传入的 `Built` 中的贴花以及地形块不会参与投射。
+
+带 `normal` 法线贴图的贴花在 `ShadingLit` 下还会加上凹凸。`Renderer` 以贴花的纹理 ID 上传该贴图，并在绘制完贴花纹理后立即通过 `scene3d.GPUDecalRenderer` 的凹凸管线再绘制一次：在贴花的投影切线空间中（贴图的 +X 沿投影盒局部 +X，+Y 沿其局部 +Y，即 glTF 约定），比较本帧环境光、平行光、点光源与聚光灯照在贴图法线与接收者法线上的漫反射光，并按贴花的 alpha（纹理 alpha 乘以不透明度和各种淡出）将两者之比混合进已绘制的颜色。该估算不考虑阴影、光照掩码、聚光灯锥角、高光与基于图像的光照，最多使用 `scene3d.MaxDecalLights` 盏灯。`ShadingUnlit` 忽略法线贴图，没有法线贴图的贴花与以前完全一样。
 
 ### 布料模拟（`cloth3d`）
 

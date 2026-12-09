@@ -43,7 +43,7 @@ type Decal struct {
 	Value scene3d.Decal
 	// Texture is the resolved DecalDoc.Texture image.
 	Texture image.Image
-	// Normal is the resolved DecalDoc.Normal image, nil when the record names none. Renderer does not sample it yet.
+	// Normal is the resolved DecalDoc.Normal image, nil when the record names none. Renderer uploads it as a tangent-space normal map and, in ShadingLit, shades the receiver with its relief, weighted by the decal's alpha.
 	Normal image.Image
 
 	// depthOffset is the box center's offset from Node along local Z, in Node's unscaled units, that Near and Far move it by.

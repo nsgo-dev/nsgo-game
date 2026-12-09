@@ -151,6 +151,8 @@ decalRenderer.DrawWithCamera(pass, camBuf.BindGroup())
 
 `GPUDecalOptions.ColorFormat` 与 `SampleCount` 使管线与其绘制的通道一致（零值为表面格式与单重采样），`LinearOutput` 则将 sRGB 贴图与着色解码为线性颜色，用于之后再做色调映射的浮点 HDR 目标。场景文件中的 `decal` 对象由 `scenemodel.Renderer` 绘制（[场景贴花](scenemodel.md#场景贴花)）。
 
+`UploadNormalMapRGBA` 将切线空间法线贴图（glTF 约定，不做 sRGB 解码）绑定到某个 `TextureID`，使用它的贴花随即带有凹凸：每个批次绘制完反照率后，凹凸管线在 `DecalVertex.Tangent`（贴花局部 +X）与顶点法线构成的切线空间中，比较 `WriteLights` 给出的光源（一个环境光辐射度与最多 `MaxDecalLights` 个平行光或局部 `DecalLight`）照在贴图法线与接收者法线上的漫反射光，并按贴花的 alpha 将两者之比乘到目标中已有的颜色上。请在 `Upload` 之前绑定法线贴图：只有存在已绑定的法线贴图时，`Upload` 才会上传切线。没有法线贴图时一切照旧，未写入任何光源时凹凸不改变目标。
+
 ## 各目标平台场景光源上限
 
 通过 [`scenemodel.Renderer`](scenemodel.md#各目标平台光源上限) 构建并渲染 3D 场景文件时，可见方向光（最多 4 个）与首个投射阴影的点光和聚光保留在 `render3d.LightRig` uniform 块中，其余所有可见点光与聚光均经由 `render3d.ClusteredLightSystem` 着色：

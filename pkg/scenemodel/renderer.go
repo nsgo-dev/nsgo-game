@@ -1197,7 +1197,10 @@ type Renderer struct {
 	decalRecvKeys  []decalReceiverKey
 	decalQueueMask uint32
 	decalProjected bool
-	ssr            ssrState
+	// decalRelief is true when a decal has a normal map, so prepare writes the frame's lights for its relief; decalLights is their scratch.
+	decalRelief bool
+	decalLights []scene3d.DecalLight
+	ssr         ssrState
 
 	ssrCamProj    math3d.Mat4
 	ssrCamInvProj math3d.Mat4
@@ -1472,7 +1475,7 @@ type decalReceiverKey struct {
 	active bool
 }
 
-// setupDecals creates the decal pipeline for the renderer's attachments and uploads each Built.Decals texture once, as a straight-alpha RGBA8 texture whose ID is the decal's index plus one.
+// setupDecals creates the decal pipeline for the renderer's attachments and uploads each Built.Decals texture once, as a straight-alpha RGBA8 texture whose ID is the decal's index plus one, and each decal's normal map under the same ID.
 func (r *Renderer) setupDecals(opts RendererOptions) error {
 	depth := opts.DepthFormat
 	if depth == gpu.FormatUndefined {
@@ -1502,8 +1505,47 @@ func (r *Renderer) setupDecals(opts RendererOptions) error {
 			return fmt.Errorf("scenemodel: decal texture %q: %w", d.Doc.Texture, err)
 		}
 		d.Value.TextureID = id
+		if d.Normal == nil {
+			continue
+		}
+		nb := d.Normal.Bounds()
+		if nb.Dx() <= 0 || nb.Dy() <= 0 {
+			continue
+		}
+		normal := image.NewNRGBA(nb)
+		draw.Draw(normal, nb, d.Normal, nb.Min, draw.Src)
+		if err := decals.UploadNormalMapRGBA(id, uint32(nb.Dx()), uint32(nb.Dy()), normal.Pix); err != nil {
+			return fmt.Errorf("scenemodel: decal normal map %q: %w", d.Doc.Normal, err)
+		}
+		r.decalRelief = true
 	}
 	return nil
+}
+
+// writeDecalLights gives the decal renderer the lights that shade normal-mapped decals' relief: the ambient light and the directional, point, spot and clustered local lights of lights and local, in that order, up to scene3d.MaxDecalLights. Outside ShadingLit it writes no light, so the relief leaves the receivers' color unchanged.
+func (r *Renderer) writeDecalLights(lights render3d.LightRig, local []render3d.ClusterLight) {
+	if !r.decalRelief || r.decalRenderer == nil {
+		return
+	}
+	dl := r.decalLights[:0]
+	var ambient math3d.Vec3
+	if r.shading == ShadingLit {
+		ambient = lights.Ambient.Color.Scale(lights.Ambient.Intensity)
+		for _, l := range lights.Directional {
+			dl = append(dl, scene3d.DecalLight{Direction: l.Direction, Radiance: l.Color.Scale(l.Intensity)})
+		}
+		for _, l := range lights.Point {
+			dl = append(dl, scene3d.DecalLight{Local: true, Position: l.Position, Range: l.Range, Radiance: l.Color.Scale(l.Intensity)})
+		}
+		for _, l := range lights.Spot {
+			dl = append(dl, scene3d.DecalLight{Local: true, Position: l.Position, Range: l.Range, Radiance: l.Color.Scale(l.Intensity)})
+		}
+		for _, l := range local {
+			dl = append(dl, scene3d.DecalLight{Local: true, Position: l.Position, Range: l.Range, Radiance: l.Color.Scale(l.Intensity)})
+		}
+	}
+	r.decalLights = dl
+	r.decalRenderer.WriteLights(ambient, dl)
 }
 
 // prepareDecals projects the base Built's decals onto the parts of every registered Built and uploads the geometry, but only when a decal, a receiver's world matrix, layer or visibility, or the renderer's layer mask changed since the last upload. A receiver takes a decal when it is visible and enabled, its layer matches both the decal's LayerMask and the renderer's layer mask, and its world bounds overlap the decal's box.
@@ -4055,6 +4097,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		}
 		r.cam.WriteCamera(cam)
 		r.writeSkyUniform(cam)
+		r.writeDecalLights(lights, localLights)
 	}
 
 	r.dirShadowActive, r.ptShadowActive, r.spotShadowActive = false, false, false

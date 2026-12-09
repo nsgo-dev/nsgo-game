@@ -151,6 +151,8 @@ Create `GPUDecalRenderer` once in `gpu.View`'s `OnReady` with `NewGPUDecalRender
 
 `GPUDecalOptions.ColorFormat` and `SampleCount` match the pipeline to the pass it draws in (zero is the surface format and single sampling), and `LinearOutput` decodes the sRGB texture and tint to linear color for a floating-point HDR target that is tone mapped later. A scene file's `decal` objects are drawn by `scenemodel.Renderer` ([Scene decals](scenemodel.md#scene-decals)).
 
+`UploadNormalMapRGBA` binds a tangent-space normal map (glTF convention, decoded without sRGB) to a `TextureID`, and its decals then add relief: after a batch's albedo, a relief pipeline compares the diffuse light of the lights given to `WriteLights` (an ambient radiance and up to `MaxDecalLights` `DecalLight`s, directional or local) on the map's normal with that on the receiver's normal, in the tangent frame of `DecalVertex.Tangent` (the decal's local +X) and the vertex normal, and multiplies the color already in the target by the ratio, weighted by the decal's alpha. Bind normal maps before `Upload`, which uploads the tangents only while one is bound. Without a normal map nothing changes, and with no light written the relief leaves the target as it was.
+
 ## Scene lighting limits per target
 
 When a 3D scene file is built and rendered through [`scenemodel.Renderer`](scenemodel.md#light-limits-per-target), its visible directional lights (up to 4) and first shadow-casting point and spot lights stay in the `render3d.LightRig` uniform block, while every other visible point and spot light is shaded through `render3d.ClusteredLightSystem`:

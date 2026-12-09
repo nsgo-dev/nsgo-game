@@ -1002,7 +1002,7 @@
           "minLength": 1
         },
         "normal": {
-          "description": "Normal is the slash-separated path from the project root to an optional normal map. Build resolves it, but the renderer does not sample it yet.",
+          "description": "Normal is the slash-separated path from the project root to an optional tangent-space normal map in glTF's convention (+X right, +Y up in the image), projected like the texture. The renderer shades lit receivers with its relief, weighted by the decal's alpha.",
           "type": "string"
         },
         "size": {
