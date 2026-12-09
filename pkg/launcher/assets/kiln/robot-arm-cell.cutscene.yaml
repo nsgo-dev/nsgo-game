@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
+version: 2
+kind: timeline
+scene: robot-arm-cell.scene.yaml
+length: 2s
+tracks:
+  - id: camera
+    name: Workcell Orbit Camera
+    kind: camera
+    clips:
+      - id: orbit_cell
+        label: Industrial Cell Showcase
+        start: 0s
+        duration: 2s
+        easing: linear
+        action: orbit
+        target: robot_turret
+        offset: [0.25, 0.95, 0]
+        fov: 40
+        radius: 4.85
+        height: 2.35
+        startAngle: 35
+        endAngle: 395
+  - id: turret_sweep
+    name: Arm Turret Sweep
+    kind: transform
+    target: robot_arm_mesh
+    clips:
+      - id: sweep_right
+        label: Sweep To Pallet
+        start: 0s
+        duration: 1s
+        easing: easeInOut
+        from: {rotY: 0.45}
+        to: {rotY: 1.35}
+      - id: sweep_back
+        label: Return Home
+        start: 1s
+        duration: 1s
+        easing: easeInOut
+        from: {rotY: 1.35}
+        to: {rotY: 0.45}

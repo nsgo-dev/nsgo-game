@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
+version: 2
+kind: timeline
+scene: star-fighter.scene.yaml
+length: 2s
+tracks:
+  - id: camera
+    name: Hangar Orbit Camera
+    kind: camera
+    clips:
+      - id: orbit_fighter
+        label: Hangar Flyaround
+        start: 0s
+        duration: 2s
+        easing: linear
+        action: orbit
+        target: starfighter_root
+        offset: [0, 0.10, 0]
+        fov: 40
+        radius: 5.2
+        height: 2.20
+        startAngle: 40
+        endAngle: 400
+  - id: fighter_hover
+    name: Interceptor Hover Bank
+    kind: transform
+    target: starfighter_root
+    clips:
+      - id: rise
+        label: Hover Rise
+        start: 0s
+        duration: 1s
+        easing: easeInOut
+        from: {y: 1.10, rotZ: -0.08}
+        to: {y: 1.24, rotZ: 0.06}
+      - id: settle
+        label: Hover Settle
+        start: 1s
+        duration: 1s
+        easing: easeInOut
+        from: {y: 1.24, rotZ: 0.06}
+        to: {y: 1.10, rotZ: -0.08}

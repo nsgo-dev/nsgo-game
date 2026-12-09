@@ -14,12 +14,20 @@ import (
 
 func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 	examples := DefaultKilnExamples()
-	if len(examples) != 4 {
-		t.Fatalf("expected 4 built-in Kiln examples, got %d", len(examples))
+	if len(examples) != 9 {
+		t.Fatalf("expected 9 built-in Kiln examples, got %d", len(examples))
 	}
 
-	if os.Getenv("UPDATE_KILN_THUMBS") == "1" {
+	if mode := os.Getenv("UPDATE_KILN_THUMBS"); mode != "" {
 		for _, ex := range examples {
+			dst := filepath.Join("assets", "kiln", ex.ID+".jpg")
+			if mode == "missing" {
+				if _, err := os.Stat(dst); err == nil {
+					continue
+				}
+			} else if mode != "1" && mode != ex.ID {
+				continue
+			}
 			img, err := renderKilnExampleImage(ex.ID, 640, 360)
 			if err != nil {
 				t.Fatalf("renderKilnExampleImage(%q) failed: %v", ex.ID, err)
@@ -28,7 +36,6 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 			if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
 				t.Fatalf("encode %s jpeg: %v", ex.ID, err)
 			}
-			dst := filepath.Join("assets", "kiln", ex.ID+".jpg")
 			if err := os.WriteFile(dst, buf.Bytes(), 0o644); err != nil {
 				t.Fatalf("write %s: %v", dst, err)
 			}

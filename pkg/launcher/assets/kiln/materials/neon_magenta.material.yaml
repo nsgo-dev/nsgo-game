@@ -1,0 +1,7 @@
+type: material
+version: 1
+name: Neon Magenta
+baseColor: '#661248'
+metallic: 0.08
+roughness: 0.22
+emissive: '#ff38b8'

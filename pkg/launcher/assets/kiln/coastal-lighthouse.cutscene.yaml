@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
+version: 2
+kind: timeline
+scene: coastal-lighthouse.scene.yaml
+length: 2s
+tracks:
+  - id: camera
+    name: Island Orbit Camera
+    kind: camera
+    clips:
+      - id: orbit_island
+        label: Lighthouse Dusk Orbit
+        start: 0s
+        duration: 2s
+        easing: linear
+        action: orbit
+        target: lighthouse_tower
+        offset: [0.25, 1.45, 0.15]
+        fov: 40
+        radius: 6.8
+        height: 3.35
+        startAngle: 35
+        endAngle: 395
+  - id: buoy_bob
+    name: Marker Buoy Bobbing
+    kind: transform
+    target: sea_buoy_base
+    clips:
+      - id: up
+        label: Wave Crest
+        start: 0s
+        duration: 1s
+        easing: easeInOut
+        from: {y: 0.10}
+        to: {y: 0.20}
+      - id: down
+        label: Wave Trough
+        start: 1s
+        duration: 1s
+        easing: easeInOut
+        from: {y: 0.20}
+        to: {y: 0.10}

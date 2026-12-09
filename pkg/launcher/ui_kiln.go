@@ -969,30 +969,57 @@ func kilnTopChrome(l *Launcher, showPathLoader bool, togglePathLoader func()) co
 		}
 
 		if ks.HasScene || ks.Loading {
-			exampleChips := make([]core.Node, 0, len(kilnExamples))
+			exOpts := make([]ui.Option[string], 0, len(kilnExamples))
 			for _, ex := range kilnExamples {
-				example := ex
-				active := ks.ExampleID == example.ID
-				bg, fg, rim := colClear, colSecondary, colClear
-				if active {
-					bg, fg, rim = colTabActive, colActiveText, core.RGBA(0x2563EB, 0.35)
+				exOpts = append(exOpts, ui.Option[string]{
+					Value: ex.ID,
+					Label: l.tr(ex.NameZH, ex.NameEN),
+				})
+			}
+			activeExID := ks.ExampleID
+			if activeExID == "" && len(kilnExamples) > 0 {
+				activeExID = kilnExamples[0].ID
+			}
+			switcherKids := []core.Node{
+				studioBtn("kiln-back-gallery-btn", l.tr("示例画廊", "Gallery"), lucide.ArrowLeft, colField, colBody, colFieldRim, 28, 10, 12, 500, func() {
+					l.CloseKilnScene()
+				}),
+				core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(16), Background: colBorder, Margin: core.Symmetric(0, 4)}},
+				core.Text{Content: l.tr("示例场景", "Example"), Style: core.Style{FontSize: 12, Color: colMuted, FlexShrink: core.Shrink(0)}},
+				ui.Select[string]{
+					TestID:  "kiln-example-select",
+					Value:   func() string { return activeExID },
+					Options: exOpts,
+					OnChange: func(id string) {
+						if id != "" {
+							l.OpenKilnExampleAsync(id)
+						}
+					},
+					Style: core.Style{
+						Width:        core.Pt(196),
+						Height:       core.Pt(28),
+						Background:   colField,
+						BorderWidth:  1,
+						BorderColor:  colFieldRim,
+						CornerRadius: 6,
+						Color:        colText,
+						FontSize:     12,
+						FlexShrink:   core.Shrink(0),
+					},
+				},
+			}
+			if ks.ExampleID != "" {
+				if ex, ok := findKilnExample(ks.ExampleID); ok {
+					switcherKids = append(switcherKids, badgePill(l.tr(ex.TagZH, ex.TagEN), colField, colSecondary, false))
 				}
-				exampleChips = append(exampleChips, studioBtn("kiln-example-chip-"+example.ID, l.tr(example.NameZH, example.NameEN), nil, bg, fg, rim, 28, 10, 12, 500, func() {
-					l.OpenKilnExampleAsync(example.ID)
-				}))
 			}
 			barKids := []core.Node{
 				core.View{
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 10},
 					Children: []core.Node{
 						core.View{
-							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 6, FlexGrow: 1, MinWidth: core.Pt(0)},
-							Children: append([]core.Node{
-								studioBtn("kiln-back-gallery-btn", l.tr("示例画廊", "Gallery"), lucide.ArrowLeft, colField, colBody, colFieldRim, 28, 10, 12, 500, func() {
-									l.CloseKilnScene()
-								}),
-								core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(16), Background: colBorder, Margin: core.Symmetric(0, 4)}},
-							}, exampleChips...),
+							Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8, FlexGrow: 1, MinWidth: core.Pt(0)},
+							Children: switcherKids,
 						},
 						func() core.Node {
 							bg, fg, rim := colField, colSecondary, colFieldRim
@@ -1174,11 +1201,11 @@ func kilnExampleGallery(l *Launcher) core.Node {
 			previewNode = core.Image{
 				Source:     core.ImageSource{Data: img},
 				ResizeMode: core.Cover,
-				Style:      core.Style{Width: core.Pct(100), Height: core.Pt(210)},
+				Style:      core.Style{Width: core.Pct(100), Height: core.Pt(176)},
 			}
 		} else {
 			previewNode = core.View{
-				Style: core.Style{Width: core.Pct(100), Height: core.Pt(210), Background: colSidebar},
+				Style: core.Style{Width: core.Pct(100), Height: core.Pt(176), Background: colSidebar},
 			}
 		}
 		card := core.View{
@@ -1199,7 +1226,15 @@ func kilnExampleGallery(l *Launcher) core.Node {
 			},
 			Children: []core.Node{
 				core.View{
-					Style: core.Style{Position: core.Relative, Width: core.Pct(100), Height: core.Pt(210), Background: colSidebar, Overflow: core.Hidden},
+					Style: core.Style{
+						Position:    core.Relative,
+						Width:       core.Pct(100),
+						Height:      core.Pt(176),
+						Background:  colSidebar,
+						Borders:     core.Edges{Bottom: 1},
+						BorderColor: colCardBorder,
+						Overflow:    core.Hidden,
+					},
 					Children: []core.Node{
 						previewNode,
 						core.View{
@@ -1281,7 +1316,7 @@ func kilnExampleGallery(l *Launcher) core.Node {
 				Style: core.Style{
 					Display:             core.DisplayGrid,
 					Width:               core.Pct(100),
-					GridTemplateColumns: "repeat(2, 1fr)",
+					GridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))",
 					Gap:                 16,
 				},
 				Children: exampleCards,

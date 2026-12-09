@@ -1,0 +1,8 @@
+type: material
+version: 1
+name: Hazard Yellow
+baseColor: '#f5b818'
+metallic: 0.12
+roughness: 0.30
+clearcoat: 0.55
+clearcoatRoughness: 0.18

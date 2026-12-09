@@ -14,7 +14,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
-//go:embed assets/kiln/*.scene.yaml assets/kiln/*.cutscene.yaml assets/kiln/*.jpg assets/kiln/materials/*.material.yaml assets/kiln/models/*.glb assets/kiln/models/helmet/*
+//go:embed assets/kiln/*.scene.yaml assets/kiln/*.cutscene.yaml assets/kiln/*.jpg assets/kiln/materials/*.material.yaml assets/kiln/models/*.glb assets/kiln/models/*.gltf assets/kiln/models/helmet/*
 var kilnExamplesFS embed.FS
 
 // KilnExample describes one built-in real `.scene.yaml` 3D example embedded for the Kiln modeling workspace.
@@ -82,6 +82,66 @@ func DefaultKilnExamples() []KilnExample {
 			MetaEN:   "3 layers · CSG meshes · 8 materials",
 			FileName: "knight-keep.scene.yaml",
 		},
+		{
+			ID:       "adventurer-camp",
+			NameZH:   "冒险者营地",
+			NameEN:   "Adventurer Camp",
+			TagZH:    "glTF 骨骼角色 · 营火光影",
+			TagEN:    "Rigged glTF · Campfire Lighting",
+			DescZH:   "骑士与法师两位骨骼角色围坐林间石环营火旁，结合 CSG 营地道具、奥术符文石碑与冷暖双点光源。",
+			DescEN:   "Rigged CC0 knight and mage gathered around a stone-ring campfire with CSG props, arcane waystone, and warm/cool point lights.",
+			MetaZH:   "2 骨骼角色 · 营地场景 · 3 灯光",
+			MetaEN:   "2 rigged chars · camp diorama · 3 lights",
+			FileName: "adventurer-camp.scene.yaml",
+		},
+		{
+			ID:       "robot-arm-cell",
+			NameZH:   "工业机械臂工位",
+			NameEN:   "Industrial Robot Arm Cell",
+			TagZH:    "硬表面 CSG · 工业机械臂",
+			TagEN:    "Hard-Surface · Robotics Cell",
+			DescZH:   "六轴工业机械臂搭载转台底座、液压杆与夹爪能源核心，配合警示黄防撞柱、HMI 控制台与合金货箱工作台。",
+			DescEN:   "Six-axis articulated industrial robot arm with hydraulic boom, parallel gripper, safety bollards, HMI console, and alloy cargo workbench.",
+			MetaZH:   "六轴机械臂 · 3 图层 · 8 材质",
+			MetaEN:   "6-axis arm · 3 layers · 8 materials",
+			FileName: "robot-arm-cell.scene.yaml",
+		},
+		{
+			ID:       "arcade-cabinet",
+			NameZH:   "复古街机机台",
+			NameEN:   "Retro Arcade Cabinet",
+			TagZH:    "CSG 布尔 · 霓虹自发光",
+			TagEN:    "CSG Boolean · Synthwave Neon",
+			DescZH:   "纯 YAML 建模的 80 年代立式街机，含布尔凹槽 CRT 显示屏、双摇杆按键台、投币门与洋红/青色霓虹灯环。",
+			DescEN:   "Pure-YAML 1980s stand-up arcade cabinet with boolean-recessed CRT screen, dual joysticks, lit marquee, and synthwave rim lights.",
+			MetaZH:   "布尔凹槽 · 自发光 PBR · 9 材质",
+			MetaEN:   "boolean recess · emissive PBR · 9 mats",
+			FileName: "arcade-cabinet.scene.yaml",
+		},
+		{
+			ID:       "coastal-lighthouse",
+			NameZH:   "海角灯塔岛屿",
+			NameEN:   "Coastal Lighthouse Island",
+			TagZH:    "微缩景观 · 海洋与灯束",
+			TagEN:    "Diorama · Ocean & Beacon",
+			DescZH:   "黄昏海面环绕的礁石小岛，由红白条纹锥形灯塔、玻璃灯室暖光核心、守塔人石屋、木栈桥与浮标构成。",
+			DescEN:   "Twilight ocean cliff diorama featuring a striped lighthouse tower, glowing Fresnel beacon, stone keeper cottage, pier, and buoy.",
+			MetaZH:   "微缩海岛 · 11 材质 · 黄昏布光",
+			MetaEN:   "coastal diorama · 11 mats · dusk sky",
+			FileName: "coastal-lighthouse.scene.yaml",
+		},
+		{
+			ID:       "star-fighter",
+			NameZH:   "星际截击战机",
+			NameEN:   "Star Interceptor Fighter",
+			TagZH:    "载具建模 · 硬表面空气动力",
+			TagEN:    "Vehicle · Hard-Surface Aero",
+			DescZH:   "停泊于八角形机库发射台的科幻战机，包含倒角陶瓷机身、后掠三角翼激光炮、深色清漆座舱盖与双尾喷口。",
+			DescEN:   "Sleek sci-fi interceptor on an octagonal launch deck with ceramic hull, swept wings, tinted canopy, laser cannons, and afterburners.",
+			MetaZH:   "硬表面载具 · 清漆座舱 · 8 材质",
+			MetaEN:   "hard-surface craft · clearcoat · 8 mats",
+			FileName: "star-fighter.scene.yaml",
+		},
 	}
 }
 
@@ -92,8 +152,9 @@ var (
 
 func kilnExampleImage(id string) ([]byte, bool) {
 	kilnImgOnce.Do(func() {
-		kilnImgMap = make(map[string][]byte, 4)
-		for _, ex := range DefaultKilnExamples() {
+		examples := DefaultKilnExamples()
+		kilnImgMap = make(map[string][]byte, len(examples))
+		for _, ex := range examples {
 			data, err := kilnExamplesFS.ReadFile("assets/kiln/" + ex.ID + ".jpg")
 			if err == nil && len(data) > 0 {
 				kilnImgMap[ex.ID] = data

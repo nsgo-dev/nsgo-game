@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
+version: 2
+kind: timeline
+scene: arcade-cabinet.scene.yaml
+length: 2s
+tracks:
+  - id: camera
+    name: Arcade Orbit Camera
+    kind: camera
+    clips:
+      - id: orbit_arcade
+        label: Neon Arcade Turntable
+        start: 0s
+        duration: 2s
+        easing: linear
+        action: orbit
+        target: arcade_machine
+        offset: [0, 1.25, 0]
+        fov: 40
+        radius: 3.75
+        height: 1.90
+        startAngle: 30
+        endAngle: 390
+  - id: laser_fire
+    name: CRT Laser Animation
+    kind: transform
+    target: crt_pixel_laser
+    clips:
+      - id: shoot_up
+        label: Laser Bolt
+        start: 0s
+        duration: 1s
+        easing: linear
+        from: {y: 1.54}
+        to: {y: 1.76}
+      - id: reset
+        label: Laser Reset
+        start: 1s
+        duration: 1s
+        easing: linear
+        from: {y: 1.54}
+        to: {y: 1.76}
