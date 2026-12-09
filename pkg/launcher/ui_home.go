@@ -88,7 +88,7 @@ func homeView(l *Launcher) core.Node {
 	for _, p := range projects {
 		proj := p
 		isApp := proj.Kind.Effective() == ProjectKindApp
-		upText, upCol := projectUpgradeDisplay(proj)
+		upText, upCol := projectUpgradeDisplay(l, proj)
 		dotCol := buildStatusColor(proj.BuildStatus)
 		openLabel := l.tr("打开", "Open")
 		if proj.EditorOpened {
@@ -452,7 +452,7 @@ func projectDetailView(l *Launcher) core.Node {
 	for _, e := range engines {
 		eng := e
 		compat := l.ProjectCompat(proj.ID, eng.Version)
-		cLabel, cBg, cFg := compatBadgeSpec(compat)
+		cLabel, cBg, cFg := compatBadgeSpec(l, compat)
 		rowKids := []core.Node{
 			core.View{
 				Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
@@ -673,17 +673,17 @@ func kvRow(k, v string, mono bool) core.Node {
 	}
 }
 
-func projectUpgradeDisplay(p Project) (string, core.Color) {
+func projectUpgradeDisplay(l *Launcher, p Project) (string, core.Color) {
 	if p.UpgradeNote != "" {
 		return p.UpgradeNote, colSecondary
 	}
 	switch p.UpgradeKind {
 	case "ok":
-		return "可升级到 v0.5.0", colAccentText
+		return l.tr("可升级到 v0.5.0", "Upgrade to v0.5.0 available"), colAccentText
 	case "risk":
-		return "升级到 v0.5.0 需改 4 处", colWarn
+		return l.tr("升级到 v0.5.0 需改 4 处", "Upgrading to v0.5.0 needs 4 changes"), colWarn
 	case "nightly":
-		return "有新夜间构建 20261207", colSecondary
+		return l.tr("有新夜间构建 20261207", "New nightly build 20261207"), colSecondary
 	default:
 		return "", colSecondary
 	}
@@ -702,17 +702,17 @@ func buildStatusColor(s BuildStatus) core.Color {
 	}
 }
 
-func compatBadgeSpec(c CompatLevel) (string, core.Color, core.Color) {
+func compatBadgeSpec(l *Launcher, c CompatLevel) (string, core.Color, core.Color) {
 	switch c {
 	case CompatCurrent:
-		return "当前锁定", core.RGBA(0x2563EB, 0.18), colAccentText
+		return l.tr("当前锁定", "Pinned"), core.RGBA(0x2563EB, 0.18), colAccentText
 	case CompatOK:
-		return "可直接切换", core.RGBA(0x3DDC84, 0.12), colLive
+		return l.tr("可直接切换", "Ready to switch"), core.RGBA(0x3DDC84, 0.12), colLive
 	case CompatRisk2:
-		return "需改 2 处", core.RGBA(0xFFC14D, 0.14), colWarn
+		return l.tr("需改 2 处", "2 changes needed"), core.RGBA(0xFFC14D, 0.14), colWarn
 	case CompatRisk4:
-		return "需改 4 处", core.RGBA(0xFFC14D, 0.14), colWarn
+		return l.tr("需改 4 处", "4 changes needed"), core.RGBA(0xFFC14D, 0.14), colWarn
 	default:
-		return "版本过低", colField, colMuted
+		return l.tr("版本过低", "Too old"), colField, colMuted
 	}
 }

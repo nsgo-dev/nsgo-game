@@ -102,7 +102,7 @@ func engineView(l *Launcher) core.Node {
 		}
 		for _, col := range matrixCols {
 			compat := l.ProjectCompat(p.ID, col.ver)
-			lbl, bg, fg := compatBadgeSpec(compat)
+			lbl, bg, fg := compatBadgeSpec(l, compat)
 			cells = append(cells, core.View{
 				Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), AlignItems: core.AlignStart},
 				Children: []core.Node{

@@ -293,6 +293,7 @@ type Template struct {
 	Name         string
 	TitleEN      string
 	Tags         string
+	TagsEN       string
 	Category     string // "starter", "2d", "3d", "net", "mobile", "app"
 	Description  string
 	SummaryEN    string

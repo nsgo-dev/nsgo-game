@@ -787,7 +787,7 @@ func newProjectModal(l *Launcher) core.Node {
 				core.View{
 					Style: core.Style{Gap: 2},
 					Children: []core.Node{
-						core.Text{Content: cur.Name, Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
+						core.Text{Content: l.templateTitle(cur), Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
 						core.Text{Content: cur.ID, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
 					},
 				},
@@ -810,7 +810,7 @@ func newProjectModal(l *Launcher) core.Node {
 		}
 		lbl := eng.Version
 		if eng.ID == defID {
-			lbl += " · 默认"
+			lbl += l.tr(" · 默认", " · Default")
 		}
 		engOpts = append(engOpts, studioBtn("np-eng-"+eng.ID, lbl, nil, bg, fg, rim, 34, 12, 12, 500, func() {
 			l.SetNewProjectEngine(eng.Version)
@@ -895,7 +895,7 @@ func newProjectModal(l *Launcher) core.Node {
 								textInputField("np-path-input", func() string { return npPath }, "~/code", true, func(v string) { l.SetNewProjectPath(v) }),
 							},
 						},
-						secondaryBtn("np-browse-btn", l.tr("浏览", "Browse"), nil, 36, func() { l.Flash("选择保存位置…") }),
+						secondaryBtn("np-browse-btn", l.tr("浏览", "Browse"), nil, 36, func() { l.Flash(l.tr("选择保存位置…", "Choose a save location…")) }),
 					},
 				},
 			},

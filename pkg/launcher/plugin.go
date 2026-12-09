@@ -1364,7 +1364,7 @@ func pluginFromInspection(insp *PluginInspection) Plugin {
 			Subtitle: gm.Module,
 			Run: func(l *Launcher) {
 				l.AppendLog(LogInfo, fmt.Sprintf("[gameplugin:%s] module=%s engine=%s", gm.Name, gm.Module, gm.Engine))
-				l.Flash(fmt.Sprintf("Go 插件 %s (%s)", gm.Name, gm.Module))
+				l.Flash(fmt.Sprintf(l.tr("Go 插件 %s (%s)", "Go plugin %s (%s)"), gm.Name, gm.Module))
 			},
 		})
 	}
@@ -1567,6 +1567,7 @@ func defaultCatalogPlugins() []CatalogPlugin {
 							TitleEN:     "Pinball 2D",
 							Category:    "2d",
 							Tags:        "2D · 插件",
+							TagsEN:      "2D · Plugin",
 							Reference:   "Neon Flipper",
 							Description: "带左右挡板、弹射器、计分倍率与碰撞音效的 2D 刚体弹珠台模板。",
 							SummaryEN:   "2D rigid-body pinball table with flippers, bumpers, combo multipliers, and audio.",
@@ -1577,6 +1578,7 @@ func defaultCatalogPlugins() []CatalogPlugin {
 							TitleEN:     "Breakout 2D",
 							Category:    "2d",
 							Tags:        "2D · 插件",
+							TagsEN:      "2D · Plugin",
 							Reference:   "Prism Wall",
 							Description: "多关卡砖块矩阵、道具掉落与粒子击碎效果的经典街机模板。",
 							SummaryEN:   "Classic brick-breaker starter with YAML brick layouts, power-ups, and particle bursts.",

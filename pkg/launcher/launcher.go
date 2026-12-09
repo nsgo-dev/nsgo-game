@@ -519,10 +519,10 @@ func New(opts Options) *Launcher {
 			}
 			tgts := make([]TargetBuildState, 0, len(sp.Targets))
 			for _, t := range sp.Targets {
-				tgts = append(tgts, TargetBuildState{Target: t, Status: BuildNone, Detail: "还没有构建过"})
+				tgts = append(tgts, TargetBuildState{Target: t, Status: BuildNone, Detail: l.trLocked("还没有构建过", "Not built yet")})
 			}
 			if len(tgts) == 0 {
-				tgts = []TargetBuildState{{Target: TargetMacOS, Status: BuildNone, Detail: "还没有构建过"}, {Target: TargetWeb, Status: BuildNone, Detail: "还没有构建过"}}
+				tgts = []TargetBuildState{{Target: TargetMacOS, Status: BuildNone, Detail: l.trLocked("还没有构建过", "Not built yet")}, {Target: TargetWeb, Status: BuildNone, Detail: l.trLocked("还没有构建过", "Not built yet")}}
 			}
 			l.projects = append(l.projects, Project{
 				ID:          sp.ID,
@@ -538,8 +538,8 @@ func New(opts Options) *Launcher {
 				Pinned:      pinnedSet[sp.ID],
 				UpgradeKind: "none",
 				BuildStatus: BuildNone,
-				BuildText:   "尚未构建",
-				BuildWhen:   "已保存",
+				BuildText:   l.trLocked("尚未构建", "Not built"),
+				BuildWhen:   l.trLocked("已保存", "Saved"),
 				AccentColor: 0x3B82F6,
 				Targets:     tgts,
 			})
@@ -560,7 +560,7 @@ func New(opts Options) *Launcher {
 			if !exists {
 				tgts := make([]TargetBuildState, 0, len(insp.Targets))
 				for _, t := range insp.Targets {
-					tgts = append(tgts, TargetBuildState{Target: t, Status: BuildNone, Detail: "还没有构建过"})
+					tgts = append(tgts, TargetBuildState{Target: t, Status: BuildNone, Detail: l.trLocked("还没有构建过", "Not built yet")})
 				}
 				id := strings.ToLower(strings.ReplaceAll(insp.Name, " ", "-"))
 				if id == "" {
@@ -579,8 +579,8 @@ func New(opts Options) *Launcher {
 					DevTarget:   insp.DevTarget,
 					UpgradeKind: "none",
 					BuildStatus: BuildNone,
-					BuildText:   "尚未构建",
-					BuildWhen:   "当前目录",
+					BuildText:   l.trLocked("尚未构建", "Not built"),
+					BuildWhen:   l.trLocked("当前目录", "Current directory"),
 					AccentColor: 0x3B82F6,
 					Targets:     tgts,
 				})
@@ -1097,7 +1097,7 @@ func (l *Launcher) OpenProjectInEditor(id string) {
 				Text:  fmt.Sprintf("%s  [editor] failed to launch %s: %v", l.nowHM(), name, err),
 				Level: LogError,
 			})
-			l.toast = fmt.Sprintf("%s %s：%v", l.trLocked("打开编辑器失败", "Failed to open editor"), name, err)
+			l.toast = fmt.Sprintf(l.trLocked("打开编辑器失败 %s：%v", "Failed to open editor %s: %v"), name, err)
 			s := l.bumpLocked()
 			l.mu.Unlock()
 			l.notify(s)
@@ -1239,7 +1239,7 @@ func (l *Launcher) ToggleAppDev(id string) {
 				Text:  fmt.Sprintf("%s  [nsgo dev] failed to start %s: %v", l.nowHM(), name, err),
 				Level: LogError,
 			})
-			l.toast = fmt.Sprintf("%s %s：%v", l.trLocked("启动失败", "Failed to start"), name, err)
+			l.toast = fmt.Sprintf(l.trLocked("启动失败 %s：%v", "Failed to start %s: %v"), name, err)
 			s := l.bumpLocked()
 			l.mu.Unlock()
 			l.notify(s)
@@ -1320,7 +1320,7 @@ func (l *Launcher) SwitchProjectEngine(projectID, engineVersion string) {
 	}
 	compat := l.projectCompatLocked(p, engineVersion)
 	if compat == CompatTooOld {
-		l.toast = fmt.Sprintf("%s 用到了 %s，不能降到 %s", p.Name, p.SDK, engineVersion)
+		l.toast = fmt.Sprintf(l.trLocked("%s 用到了 %s，不能降到 %s", "%s uses %s and can't move down to %s"), p.Name, p.SDK, engineVersion)
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
@@ -1354,10 +1354,10 @@ func (l *Launcher) SwitchProjectEngine(projectID, engineVersion string) {
 				l.mu.Lock()
 				l.showLog = true
 				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s  %s 切换引擎失败：%v", l.nowHM(), name, err),
+					Text:  fmt.Sprintf(l.trLocked("%s  %s 切换引擎失败：%v", "%s  %s: engine switch failed: %v"), l.nowHM(), name, err),
 					Level: LogError,
 				})
-				l.toast = fmt.Sprintf("%s 切换 NSGo %s 失败：%v", name, targetEng.Version, err)
+				l.toast = fmt.Sprintf(l.trLocked("%s 切换 NSGo %s 失败：%v", "Failed to switch %s to NSGo %s: %v"), name, targetEng.Version, err)
 				s := l.bumpLocked()
 				l.mu.Unlock()
 				l.notify(s)
@@ -1370,21 +1370,21 @@ func (l *Launcher) SwitchProjectEngine(projectID, engineVersion string) {
 		if pr != nil {
 			pr.Engine = targetEng.Version
 			pr.UpgradeKind = "switched"
-			pr.UpgradeNote = "刚从 " + oldVer + " 切换"
+			pr.UpgradeNote = fmt.Sprintf(l.trLocked("刚从 %s 切换", "Just switched from %s"), oldVer)
 			if compat == CompatRisk2 || compat == CompatRisk4 {
 				n := "4"
 				if compat == CompatRisk2 {
 					n = "2"
 				}
-				l.toast = fmt.Sprintf("%s 已锁定 NSGo %s，有 %s 处 API 需要改，已写进构建日志", pr.Name, targetEng.Version, n)
+				l.toast = fmt.Sprintf(l.trLocked("%s 已锁定 NSGo %s，有 %s 处 API 需要改，已写进构建日志", "%s is locked to NSGo %s; %s API changes needed, listed in the build log"), pr.Name, targetEng.Version, n)
 				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s     %s 切换到 NSGo %s：检测到 %s 处需要迁移的 API", l.nowHM(), pr.Name, targetEng.Version, n),
+					Text:  fmt.Sprintf(l.trLocked("%s     %s 切换到 NSGo %s：检测到 %s 处需要迁移的 API", "%s     %s switched to NSGo %s: %s APIs need migrating"), l.nowHM(), pr.Name, targetEng.Version, n),
 					Level: LogAccent,
 				})
 			} else {
-				l.toast = fmt.Sprintf("%s 已锁定 NSGo %s", pr.Name, targetEng.Version)
+				l.toast = fmt.Sprintf(l.trLocked("%s 已锁定 NSGo %s", "%s is locked to NSGo %s"), pr.Name, targetEng.Version)
 				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s     %s 已切换到 NSGo %s", l.nowHM(), pr.Name, targetEng.Version),
+					Text:  fmt.Sprintf(l.trLocked("%s     %s 已切换到 NSGo %s", "%s     %s switched to NSGo %s"), l.nowHM(), pr.Name, targetEng.Version),
 					Level: LogSuccess,
 				})
 			}
@@ -1429,7 +1429,7 @@ func (l *Launcher) StartBuild(projectID string, target TargetPlatform) {
 		if cur != nil {
 			name = cur.Name
 		}
-		l.toast = "正在构建 " + name + "，完成后再试"
+		l.toast = fmt.Sprintf(l.trLocked("正在构建 %s，完成后再试", "Building %s; try again when it finishes"), name)
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
@@ -1492,36 +1492,36 @@ func (l *Launcher) StartBuild(projectID string, target TargetPlatform) {
 				Repo:      pr.Repo,
 				Target:    target,
 				OK:        ok,
-				At:        "今天 " + finishAt,
+				At:        l.trLocked("今天 ", "Today ") + finishAt,
 				Message:   errMsg,
 			}
 			pr.History = append([]BuildRecord{rec}, pr.History...)
 			l.buildHistory = append([]BuildRecord{rec}, l.buildHistory...)
 			if ok {
 				pr.BuildStatus = BuildOK
-				pr.BuildText = PlatformName(target) + " · 构建成功"
-				pr.BuildWhen = "刚刚 · " + finishAt
+				pr.BuildText = PlatformName(target) + l.trLocked(" · 构建成功", " · Build succeeded")
+				pr.BuildWhen = l.trLocked("刚刚 · ", "Just now · ") + finishAt
 				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s     %s › %s 构建成功", finishAt, pr.Name, PlatformName(target)),
+					Text:  fmt.Sprintf(l.trLocked("%s     %s › %s 构建成功", "%s     %s › %s build succeeded"), finishAt, pr.Name, PlatformName(target)),
 					Level: LogSuccess,
 				})
-				l.toast = pr.Name + " › " + PlatformName(target) + " 构建成功"
-				l.recordActivityLocked(pr.ID, pr.Name+" "+PlatformName(target)+" 构建成功", PlatformCode(target))
-				l.pushNotificationLocked("build-ok-"+pr.ID+"-"+finishAt, pr.Name+" "+PlatformName(target)+" 构建成功", finishAt, "ok", func() {
+				l.toast = pr.Name + " › " + PlatformName(target) + l.trLocked(" 构建成功", " build succeeded")
+				l.recordActivityLocked(pr.ID, pr.Name+" "+PlatformName(target)+l.trLocked(" 构建成功", " build succeeded"), PlatformCode(target))
+				l.pushNotificationLocked("build-ok-"+pr.ID+"-"+finishAt, pr.Name+" "+PlatformName(target)+l.trLocked(" 构建成功", " build succeeded"), finishAt, "ok", func() {
 					l.MarkAllNotificationsRead()
 					l.OpenProjectDetail(pr.ID)
 				})
 			} else {
 				pr.BuildStatus = BuildFailed
-				pr.BuildText = PlatformName(target) + " · 构建失败"
-				pr.BuildWhen = "刚刚 · 查看日志"
+				pr.BuildText = PlatformName(target) + l.trLocked(" · 构建失败", " · Build failed")
+				pr.BuildWhen = l.trLocked("刚刚 · 查看日志", "Just now · See the log")
 				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s     %s › %s 构建失败：%s", finishAt, pr.Name, PlatformName(target), errMsg),
+					Text:  fmt.Sprintf(l.trLocked("%s     %s › %s 构建失败：%s", "%s     %s › %s build failed: %s"), finishAt, pr.Name, PlatformName(target), errMsg),
 					Level: LogError,
 				})
-				l.toast = pr.Name + " › " + PlatformName(target) + " 构建失败"
-				l.recordActivityLocked(pr.ID, pr.Name+" "+PlatformName(target)+" 构建失败", errMsg)
-				l.pushNotificationLocked("build-fail-"+pr.ID+"-"+finishAt, pr.Name+" "+PlatformName(target)+" 构建失败", finishAt+" · 查看日志", "fail", func() {
+				l.toast = pr.Name + " › " + PlatformName(target) + l.trLocked(" 构建失败", " build failed")
+				l.recordActivityLocked(pr.ID, pr.Name+" "+PlatformName(target)+l.trLocked(" 构建失败", " build failed"), errMsg)
+				l.pushNotificationLocked("build-fail-"+pr.ID+"-"+finishAt, pr.Name+" "+PlatformName(target)+l.trLocked(" 构建失败", " build failed"), finishAt+l.trLocked(" · 查看日志", " · See the log"), "fail", func() {
 					l.mu.Lock()
 					l.notifRead = true
 					l.showNotif = false
@@ -1536,10 +1536,10 @@ func (l *Launcher) StartBuild(projectID string, target TargetPlatform) {
 				if pr.Targets[i].Target == target {
 					if ok {
 						pr.Targets[i].Status = BuildOK
-						pr.Targets[i].Detail = "今天 " + finishAt
+						pr.Targets[i].Detail = l.trLocked("今天 ", "Today ") + finishAt
 					} else {
 						pr.Targets[i].Status = BuildFailed
-						pr.Targets[i].Detail = "今天 " + finishAt + " · " + errMsg
+						pr.Targets[i].Detail = l.trLocked("今天 ", "Today ") + finishAt + " · " + errMsg
 					}
 					foundTgt = true
 					break
@@ -1550,7 +1550,7 @@ func (l *Launcher) StartBuild(projectID string, target TargetPlatform) {
 				if !ok {
 					st = BuildFailed
 				}
-				pr.Targets = append(pr.Targets, TargetBuildState{Target: target, Status: st, Detail: "今天 " + finishAt})
+				pr.Targets = append(pr.Targets, TargetBuildState{Target: target, Status: st, Detail: l.trLocked("今天 ", "Today ") + finishAt})
 			}
 		}
 		s := l.bumpLocked()
@@ -1602,17 +1602,17 @@ func (l *Launcher) LastBuildSummary() (string, LogLevel) {
 		if p := l.findProjectLocked(l.buildingProj); p != nil {
 			name = p.Name
 		}
-		return fmt.Sprintf("构建中 · %s › %s %d%%", name, PlatformName(l.buildingTgt), l.buildPct), LogAccent
+		return fmt.Sprintf(l.trLocked("构建中 · %s › %s %d%%", "Building · %s › %s %d%%"), name, PlatformName(l.buildingTgt), l.buildPct), LogAccent
 	}
 	if len(l.buildHistory) > 0 {
 		h := l.buildHistory[0]
 		if h.OK {
-			return fmt.Sprintf("上次构建：%s · %s 成功 · %s", h.Project, PlatformName(h.Target), h.At), LogInfo
+			return fmt.Sprintf(l.trLocked("上次构建：%s · %s 成功 · %s", "Last build: %s · %s succeeded · %s"), h.Project, PlatformName(h.Target), h.At), LogInfo
 		}
-		return fmt.Sprintf("上次构建：%s · %s 失败 · %s", h.Project, PlatformName(h.Target), h.At), LogError
+		return fmt.Sprintf(l.trLocked("上次构建：%s · %s 失败 · %s", "Last build: %s · %s failed · %s"), h.Project, PlatformName(h.Target), h.At), LogError
 	}
 	if l.seeded {
-		return "上次构建：沙晷 · Windows 成功", LogInfo
+		return l.trLocked("上次构建：沙晷 · Windows 成功", "Last build: 沙晷 · Windows succeeded"), LogInfo
 	}
 	return l.trLocked("暂无构建记录", "No builds yet"), LogInfo
 }
@@ -1633,7 +1633,7 @@ func (l *Launcher) RunDoctor() {
 			if err := docFn(l.AppendLog); err != nil {
 				l.AppendLog(LogError, "doctor: "+err.Error())
 			} else {
-				l.AppendLog(LogSuccess, "nsgo doctor 检查完成")
+				l.AppendLog(LogSuccess, l.tr("nsgo doctor 检查完成", "nsgo doctor finished"))
 			}
 		}
 	})
@@ -1856,14 +1856,14 @@ func (l *Launcher) CreateProject() error {
 	l.mu.Lock()
 	name := strings.TrimSpace(l.npName)
 	if name == "" {
-		l.toast = "先填项目名称"
+		l.toast = l.trLocked("先填项目名称", "Enter a project name first")
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
 		return fmt.Errorf("project name is required")
 	}
 	if !reProjectName.MatchString(name) {
-		l.toast = "项目名称只能用字母、数字、中文、- 和 _"
+		l.toast = l.trLocked("项目名称只能用字母、数字、中文、- 和 _", "Project names may only use letters, digits, Chinese characters, - and _")
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
@@ -1871,7 +1871,7 @@ func (l *Launcher) CreateProject() error {
 	}
 	for _, p := range l.projects {
 		if p.Name == name {
-			l.toast = "已经有叫 " + name + " 的项目了"
+			l.toast = fmt.Sprintf(l.trLocked("已经有叫 %s 的项目了", "A project named %s already exists"), name)
 			subs := l.bumpLocked()
 			l.mu.Unlock()
 			l.notify(subs)
@@ -1901,12 +1901,12 @@ func (l *Launcher) CreateProject() error {
 	var reqTargets []TargetPlatform
 	for _, p := range AllPlatforms {
 		if l.npTargets[p.ID] {
-			tgts = append(tgts, TargetBuildState{Target: p.ID, Status: BuildNone, Detail: "还没有构建过"})
+			tgts = append(tgts, TargetBuildState{Target: p.ID, Status: BuildNone, Detail: l.trLocked("还没有构建过", "Not built yet")})
 			reqTargets = append(reqTargets, p.ID)
 		}
 	}
 	if len(tgts) == 0 {
-		tgts = []TargetBuildState{{Target: TargetWeb, Status: BuildNone, Detail: "还没有构建过"}}
+		tgts = []TargetBuildState{{Target: TargetWeb, Status: BuildNone, Detail: l.trLocked("还没有构建过", "Not built yet")}}
 		reqTargets = []TargetPlatform{TargetWeb}
 	}
 	eng := l.npEngine
@@ -1939,7 +1939,7 @@ func (l *Launcher) CreateProject() error {
 	if createFn != nil {
 		createdDir, err := createFn(req)
 		if err != nil {
-			l.Flash("创建项目失败：" + err.Error())
+			l.Flash(l.tr("创建项目失败：", "Failed to create project: ") + err.Error())
 			return err
 		}
 		if createdDir != "" {
@@ -1972,11 +1972,11 @@ func (l *Launcher) CreateProject() error {
 		SDK:          sdkLabel,
 		Version:      "0.1.0",
 		DevTarget:    devTarget,
-		TemplateName: tpl.Name,
+		TemplateName: l.templateTitleLocked(tpl),
 		UpgradeKind:  "none",
 		BuildStatus:  BuildNone,
-		BuildText:    "尚未构建",
-		BuildWhen:    "刚刚创建 · " + tpl.Name + " 模板",
+		BuildText:    l.trLocked("尚未构建", "Not built"),
+		BuildWhen:    fmt.Sprintf(l.trLocked("刚刚创建 · %s 模板", "Just created · %s template"), l.templateTitleLocked(tpl)),
 		AccentColor:  accent,
 		Targets:      tgts,
 	}
@@ -1984,7 +1984,7 @@ func (l *Launcher) CreateProject() error {
 	if !l.seeded {
 		l.games, l.gamesUsedBytes = DiscoverLocalGames(l.cfg.GamesDir, l.projects)
 	}
-	l.recordActivityLocked(id, "创建了项目 "+name, projPath)
+	l.recordActivityLocked(id, l.trLocked("创建了项目 ", "Created project ")+name, projPath)
 	l.showNew = false
 	l.view = ViewProject
 	l.openProjID = id
@@ -1995,9 +1995,9 @@ func (l *Launcher) CreateProject() error {
 	}
 	l.npEngine = ""
 	if req.InitGit {
-		l.toast = "已创建 " + name + "，并初始化了 Git 仓库"
+		l.toast = fmt.Sprintf(l.trLocked("已创建 %s，并初始化了 Git 仓库", "Created %s and initialized a Git repository"), name)
 	} else {
-		l.toast = "已创建 " + name
+		l.toast = l.trLocked("已创建 ", "Created ") + name
 	}
 	l.persistLocked()
 	subs := l.bumpLocked()
@@ -2079,7 +2079,7 @@ func (l *Launcher) ConfirmImport() {
 	l.mu.Lock()
 	insp := l.importInspection
 	if insp == nil {
-		l.toast = "请选择有效的项目文件夹"
+		l.toast = l.trLocked("请选择有效的项目文件夹", "Choose a valid project folder")
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
@@ -2091,7 +2091,7 @@ func (l *Launcher) ConfirmImport() {
 	}
 	if l.findProjectLocked(id) != nil {
 		l.showImport = false
-		l.toast = insp.Name + " 已在工作台中"
+		l.toast = insp.Name + l.trLocked(" 已在工作台中", " is already in the workspace")
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
@@ -2099,7 +2099,7 @@ func (l *Launcher) ConfirmImport() {
 	}
 	tgts := make([]TargetBuildState, 0, len(insp.Targets))
 	for _, t := range insp.Targets {
-		tgts = append(tgts, TargetBuildState{Target: t, Status: BuildNone, Detail: "还没有构建过"})
+		tgts = append(tgts, TargetBuildState{Target: t, Status: BuildNone, Detail: l.trLocked("还没有构建过", "Not built yet")})
 	}
 	accent := uint32(0xE67E22)
 	if insp.Kind == ProjectKindApp {
@@ -2118,17 +2118,17 @@ func (l *Launcher) ConfirmImport() {
 		DevTarget:   insp.DevTarget,
 		UpgradeKind: "none",
 		BuildStatus: BuildNone,
-		BuildText:   "尚未构建",
-		BuildWhen:   "刚刚导入",
+		BuildText:   l.trLocked("尚未构建", "Not built"),
+		BuildWhen:   l.trLocked("刚刚导入", "Just imported"),
 		AccentColor: accent,
 		Targets:     tgts,
 	})
 	if !l.seeded {
 		l.games, l.gamesUsedBytes = DiscoverLocalGames(l.cfg.GamesDir, l.projects)
 	}
-	l.recordActivityLocked(id, "导入了项目 "+insp.Name, shortenHome(insp.Dir))
+	l.recordActivityLocked(id, l.trLocked("导入了项目 ", "Imported project ")+insp.Name, shortenHome(insp.Dir))
 	l.showImport = false
-	l.toast = "已导入 " + insp.Name
+	l.toast = l.trLocked("已导入 ", "Imported ") + insp.Name
 	l.persistLocked()
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -2248,10 +2248,10 @@ func (l *Launcher) ConfirmPublish() {
 				l.mu.Lock()
 				l.showLog = true
 				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s  %s 发布构建失败：%v", l.nowHM(), req.ProjectName, err),
+					Text:  fmt.Sprintf(l.trLocked("%s  %s 发布构建失败：%v", "%s  %s: publish build failed: %v"), l.nowHM(), req.ProjectName, err),
 					Level: LogError,
 				})
-				l.toast = fmt.Sprintf("%s 发布失败：%v", req.ProjectName, err)
+				l.toast = fmt.Sprintf(l.trLocked("%s 发布失败：%v", "Failed to publish %s: %v"), req.ProjectName, err)
 				s := l.bumpLocked()
 				l.mu.Unlock()
 				l.notify(s)
@@ -2297,12 +2297,12 @@ func (l *Launcher) ConfirmPublish() {
 		l.openGameTitle = ""
 		l.justPublished = pr.Name
 		l.logs = append(l.logs, LogEntry{
-			Text:  fmt.Sprintf("%s  %s v%s 发布完成", l.nowHM(), pr.Name, pr.Version),
+			Text:  fmt.Sprintf(l.trLocked("%s  %s v%s 发布完成", "%s  %s v%s published"), l.nowHM(), pr.Name, pr.Version),
 			Level: LogSuccess,
 		})
-		l.toast = pr.Name + " 已发布到本地游戏库"
-		l.recordActivityLocked(pr.ID, "发布了 "+pr.Name+" v"+pr.Version, pr.Path)
-		l.pushNotificationLocked("pub-"+pr.ID, pr.Name+" v"+pr.Version+" 发布完成", l.nowHM(), "ok", func() {
+		l.toast = pr.Name + l.trLocked(" 已发布到本地游戏库", " published to the local library")
+		l.recordActivityLocked(pr.ID, l.trLocked("发布了 ", "Published ")+pr.Name+" v"+pr.Version, pr.Path)
+		l.pushNotificationLocked("pub-"+pr.ID, pr.Name+" v"+pr.Version+l.trLocked(" 发布完成", " published"), l.nowHM(), "ok", func() {
 			l.MarkAllNotificationsRead()
 			l.OpenGameDetail(pr.Name)
 		})
@@ -2356,7 +2356,7 @@ func (l *Launcher) SetDefaultEngine(engineID string) {
 	for _, e := range l.engines {
 		if e.ID == engineID {
 			l.cfg.DefaultEngine = e.ID
-			l.toast = "新项目默认引擎已改为 NSGo " + e.Version
+			l.toast = l.trLocked("新项目默认引擎已改为 NSGo ", "New projects now default to NSGo ") + e.Version
 			l.persistLocked()
 			subs := l.bumpLocked()
 			l.mu.Unlock()
@@ -2408,7 +2408,7 @@ func (l *Launcher) RemoveEngine(engineID string) {
 			}
 		}
 		if len(users) > 0 {
-			l.toast = strings.Join(users, "、") + " 锁定了这个版本，卸载后打开时需要重新下载"
+			l.toast = strings.Join(users, l.trLocked("、", ", ")) + l.trLocked(" 锁定了这个版本，卸载后打开时需要重新下载", " pin this version; opening them after removal downloads it again")
 		}
 		subs := l.bumpLocked()
 		l.mu.Unlock()
@@ -2424,10 +2424,10 @@ func (l *Launcher) RemoveEngine(engineID string) {
 			l.mu.Lock()
 			l.showLog = true
 			l.logs = append(l.logs, LogEntry{
-				Text:  fmt.Sprintf("%s  卸载 NSGo %s 失败：%v", l.nowHM(), eng.Version, err),
+				Text:  fmt.Sprintf(l.trLocked("%s  卸载 NSGo %s 失败：%v", "%s  Failed to remove NSGo %s: %v"), l.nowHM(), eng.Version, err),
 				Level: LogError,
 			})
-			l.toast = fmt.Sprintf("卸载 NSGo %s 失败：%v", eng.Version, err)
+			l.toast = fmt.Sprintf(l.trLocked("卸载 NSGo %s 失败：%v", "Failed to remove NSGo %s: %v"), eng.Version, err)
 			subs := l.bumpLocked()
 			l.mu.Unlock()
 			l.notify(subs)
@@ -2454,10 +2454,10 @@ func (l *Launcher) RemoveEngine(engineID string) {
 			}
 		}
 		l.localAdded = hasLocal
-		l.toast = "已移除本地源码引擎 " + eng.Version
+		l.toast = l.trLocked("已移除本地源码引擎 ", "Removed local source engine ") + eng.Version
 		l.persistLocked()
 	} else {
-		l.toast = "已卸载 NSGo " + eng.Version
+		l.toast = l.trLocked("已卸载 NSGo ", "Removed NSGo ") + eng.Version
 	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -2667,7 +2667,7 @@ func (l *Launcher) ConfirmAddLocalEngine() error {
 		l.cfg.LocalEngines = append(l.cfg.LocalEngines, eng.Path)
 	}
 	l.showAddLocalEngine = false
-	l.toast = fmt.Sprintf("已添加本地构建 %s（%s）", eng.Path, eng.Version)
+	l.toast = fmt.Sprintf(l.trLocked("已添加本地构建 %s（%s）", "Added local build %s (%s)"), eng.Path, eng.Version)
 	l.persistLocked()
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -2687,7 +2687,7 @@ func (l *Launcher) AddLocalEngine() {
 	seeded := l.seeded
 	if seeded {
 		if l.localAdded {
-			l.toast = "本地构建已经添加"
+			l.toast = l.trLocked("本地构建已经添加", "Local build already added")
 			subs := l.bumpLocked()
 			l.mu.Unlock()
 			l.notify(subs)
@@ -2701,7 +2701,7 @@ func (l *Launcher) AddLocalEngine() {
 			Path:    "~/code/nsgo",
 			IsLocal: true,
 		})
-		l.toast = "已添加本地构建 ~/code/nsgo（main@93838ce）"
+		l.toast = l.trLocked("已添加本地构建 ~/code/nsgo（main@93838ce）", "Added local build ~/code/nsgo (main@93838ce)")
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
@@ -2765,7 +2765,7 @@ func (l *Launcher) InstallRelease(r AvailableRelease) {
 	key := r.Component + " " + r.Version
 	for _, e := range l.engines {
 		if e.Version == r.Version {
-			l.toast = key + " 已经安装"
+			l.toast = key + l.trLocked(" 已经安装", " is already installed")
 			subs := l.bumpLocked()
 			l.mu.Unlock()
 			l.notify(subs)
@@ -2809,10 +2809,10 @@ func (l *Launcher) InstallRelease(r AvailableRelease) {
 				delete(l.engInstalling, r.Version)
 				l.showLog = true
 				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s  安装 %s 失败：%v", l.nowHM(), key, err),
+					Text:  fmt.Sprintf(l.trLocked("%s  安装 %s 失败：%v", "%s  Failed to install %s: %v"), l.nowHM(), key, err),
 					Level: LogError,
 				})
-				l.toast = fmt.Sprintf("安装 %s 失败：%v", key, err)
+				l.toast = fmt.Sprintf(l.trLocked("安装 %s 失败：%v", "Failed to install %s: %v"), key, err)
 				s := l.bumpLocked()
 				l.mu.Unlock()
 				l.notify(s)
@@ -2834,7 +2834,7 @@ func (l *Launcher) InstallRelease(r AvailableRelease) {
 			l.engines = append(l.engines, installed)
 		}
 		l.dlDone = append([]DownloadRecord{{Name: key, At: l.nowHM()}}, l.dlDone...)
-		l.toast = key + " 安装完成"
+		l.toast = key + l.trLocked(" 安装完成", " installed")
 		s := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(s)
@@ -2900,9 +2900,9 @@ func (l *Launcher) RecheckCompatibility() {
 			}
 		}
 		if errCount > 0 {
-			l.toast = fmt.Sprintf("兼容性已检查：%d 个项目，发现 %d 处问题（见日志）", len(l.projects), errCount)
+			l.toast = fmt.Sprintf(l.trLocked("兼容性已检查：%d 个项目，发现 %d 处问题（见日志）", "Compatibility checked: %d projects, %d problems (see the log)"), len(l.projects), errCount)
 		} else {
-			l.toast = fmt.Sprintf("兼容性已重新检查：%d 个项目", len(l.projects))
+			l.toast = fmt.Sprintf(l.trLocked("兼容性已重新检查：%d 个项目", "Compatibility rechecked: %d projects"), len(l.projects))
 		}
 		s := l.bumpLocked()
 		l.mu.Unlock()
@@ -3218,10 +3218,10 @@ func (l *Launcher) FixKilnShadowIssue() {
 				l.mu.Lock()
 				l.kilnFixing = false
 				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s     kiln render 失败：%v", l.nowHM(), err),
+					Text:  fmt.Sprintf(l.trLocked("%s     kiln render 失败：%v", "%s     kiln render failed: %v"), l.nowHM(), err),
 					Level: LogError,
 				})
-				l.toast = "Kiln 阴影重渲失败：" + err.Error()
+				l.toast = l.trLocked("Kiln 阴影重渲失败：", "Kiln shadow re-render failed: ") + err.Error()
 				s := l.bumpLocked()
 				l.mu.Unlock()
 				l.notify(s)
@@ -3232,10 +3232,10 @@ func (l *Launcher) FixKilnShadowIssue() {
 		l.kilnFixed = true
 		l.kilnFixing = false
 		l.logs = append(l.logs, LogEntry{
-			Text:  l.nowHM() + "     $ kiln render -shadow-res 4096 → 检查通过（0 个问题）",
+			Text:  l.nowHM() + l.trLocked("     $ kiln render -shadow-res 4096 → 检查通过（0 个问题）", "     $ kiln render -shadow-res 4096 → check passed (0 problems)"),
 			Level: LogSuccess,
 		})
-		l.toast = "已改用 4096 阴影贴图，重新检查没有问题"
+		l.toast = l.trLocked("已改用 4096 阴影贴图，重新检查没有问题", "Switched to a 4096 shadow map; the recheck found no problems")
 		s := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(s)
@@ -3270,10 +3270,10 @@ func (l *Launcher) RunKilnInit(kind string) {
 			if err := kilnFn([]string{"init", kind}, l.AppendLog); err != nil {
 				l.mu.Lock()
 				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s     kiln init %s 失败：%v", l.nowHM(), kind, err),
+					Text:  fmt.Sprintf(l.trLocked("%s     kiln init %s 失败：%v", "%s     kiln init %s failed: %v"), l.nowHM(), kind, err),
 					Level: LogError,
 				})
-				l.toast = fmt.Sprintf("kiln init %s 失败：%v", kind, err)
+				l.toast = fmt.Sprintf(l.trLocked("kiln init %s 失败：%v", "kiln init %s failed: %v"), kind, err)
 				s := l.bumpLocked()
 				l.mu.Unlock()
 				l.notify(s)
@@ -3285,7 +3285,7 @@ func (l *Launcher) RunKilnInit(kind string) {
 			Text:  fmt.Sprintf("%s     $ kiln init %s → assets/%s/", l.nowHM(), kind, kind),
 			Level: LogSuccess,
 		})
-		l.toast = fmt.Sprintf("kiln init %s：已创建 assets/%s/", kind, kind)
+		l.toast = fmt.Sprintf(l.trLocked("kiln init %s：已创建 assets/%s/", "kiln init %s: created assets/%s/"), kind, kind)
 		s := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(s)
@@ -3345,10 +3345,10 @@ func (l *Launcher) RunKilnOutput(id string) {
 					}
 				}
 				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s     %s 失败：%v", l.nowHM(), label, err),
+					Text:  fmt.Sprintf(l.trLocked("%s     %s 失败：%v", "%s     %s failed: %v"), l.nowHM(), label, err),
 					Level: LogError,
 				})
-				l.toast = fmt.Sprintf("%s 失败：%v", label, err)
+				l.toast = fmt.Sprintf(l.trLocked("%s 失败：%v", "%s failed: %v"), label, err)
 				s := l.bumpLocked()
 				l.mu.Unlock()
 				l.notify(s)
@@ -3369,7 +3369,7 @@ func (l *Launcher) RunKilnOutput(id string) {
 			Text:  fmt.Sprintf("%s     $ %s → %s", l.nowHM(), cmdStr, doneNote),
 			Level: LogSuccess,
 		})
-		l.toast = label + " 完成：" + doneNote
+		l.toast = label + l.trLocked(" 完成：", " finished: ") + doneNote
 		s := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(s)
@@ -3484,7 +3484,7 @@ func (l *Launcher) RestartDemo() {
 			break
 		}
 	}
-	l.toast = "已从头开始运行 " + title
+	l.toast = l.trLocked("已从头开始运行 ", "Restarted ") + title
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
@@ -3560,7 +3560,7 @@ func (l *Launcher) ToggleDemoProcess(id string) {
 				Text:  fmt.Sprintf("%s  [demo] failed to run %s: %v", l.nowHM(), id, err),
 				Level: LogError,
 			})
-			l.toast = fmt.Sprintf("%s %s：%v", l.trLocked("运行示例失败", "Failed to run example"), id, err)
+			l.toast = fmt.Sprintf(l.trLocked("运行示例失败 %s：%v", "Failed to run example %s: %v"), id, err)
 			s := l.bumpLocked()
 			l.mu.Unlock()
 			l.notify(s)
@@ -3747,7 +3747,7 @@ func (l *Launcher) SetDocTOC(sec string) {
 func (l *Launcher) CopySnippet(key, text string) {
 	l.mu.Lock()
 	l.copiedTarget = key
-	l.toast = "已复制到剪贴板"
+	l.toast = l.trLocked("已复制到剪贴板", "Copied to clipboard")
 	copyFn := l.hooks.CopyClipboard
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -3911,7 +3911,7 @@ func (l *Launcher) TriggerGameAction(title string) {
 					Text:  fmt.Sprintf("%s  [game] failed to launch %s: %v", l.nowHM(), gameTitle, err),
 					Level: LogError,
 				})
-				l.toast = fmt.Sprintf("%s %s：%v", l.trLocked("启动失败", "Failed to launch"), gameTitle, err)
+				l.toast = fmt.Sprintf(l.trLocked("启动失败 %s：%v", "Failed to launch %s: %v"), gameTitle, err)
 				s := l.bumpLocked()
 				l.mu.Unlock()
 				l.notify(s)
@@ -3925,14 +3925,14 @@ func (l *Launcher) TriggerGameAction(title string) {
 				break
 			}
 		}
-		l.toast = gameTitle + " 已启动"
+		l.toast = gameTitle + l.trLocked(" 已启动", " started")
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
 		return
 	case GameRunning:
 		g.State = GameInstalled
-		l.toast = g.Title + " 已停止"
+		l.toast = g.Title + l.trLocked(" 已停止", " stopped")
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		if stopFn != nil {
@@ -3942,10 +3942,10 @@ func (l *Launcher) TriggerGameAction(title string) {
 		return
 	case GameDownloading:
 		g.State = GamePaused
-		l.toast = "已暂停下载 " + g.Title
+		l.toast = l.trLocked("已暂停下载 ", "Paused downloading ") + g.Title
 	case GamePaused:
 		g.State = GameDownloading
-		l.toast = "继续下载 " + g.Title
+		l.toast = l.trLocked("继续下载 ", "Resumed downloading ") + g.Title
 	case GameNotInstalled:
 		if !seeded {
 			l.toast = l.trLocked("未配置远端游戏分发服务，请从本地项目构建并发布", "No remote game store backend configured; publish a local project instead")
@@ -3958,7 +3958,7 @@ func (l *Launcher) TriggerGameAction(title string) {
 		if g.Progress == 0 {
 			g.Progress = 12
 		}
-		l.toast = "开始下载 " + g.Title
+		l.toast = l.trLocked("开始下载 ", "Downloading ") + g.Title
 	case GameUpdate:
 		if !seeded {
 			l.toast = l.trLocked("请重新构建本地项目以更新版本", "Rebuild your local project to update")
@@ -3968,7 +3968,7 @@ func (l *Launcher) TriggerGameAction(title string) {
 			return
 		}
 		g.State = GameInstalled
-		l.toast = g.Title + " 已更新到最新版本"
+		l.toast = g.Title + l.trLocked(" 已更新到最新版本", " is up to date")
 	case GameWeb:
 		url := g.WebURL
 		if url == "" {
@@ -3985,7 +3985,7 @@ func (l *Launcher) TriggerGameAction(title string) {
 				return
 			}
 		}
-		l.Flash("已在浏览器中打开 " + url)
+		l.Flash(l.tr("已在浏览器中打开 ", "Opened in the browser: ") + url)
 		return
 	}
 	subs := l.bumpLocked()
@@ -4015,7 +4015,7 @@ func (l *Launcher) StepDownloads(delta int) {
 		}
 	}
 	if len(done) > 0 {
-		l.toast = strings.Join(done, "、") + " 下载完成"
+		l.toast = strings.Join(done, l.trLocked("、", ", ")) + l.trLocked(" 下载完成", " downloaded")
 	}
 	if !changed {
 		l.mu.Unlock()
@@ -4033,9 +4033,9 @@ func (l *Launcher) ToggleFavorite(title string) {
 		if l.games[i].Title == title {
 			l.games[i].Favorite = !l.games[i].Favorite
 			if l.games[i].Favorite {
-				l.toast = "已收藏 " + title
+				l.toast = l.trLocked("已收藏 ", "Added to favorites: ") + title
 			} else {
-				l.toast = "已取消收藏 " + title
+				l.toast = l.trLocked("已取消收藏 ", "Removed from favorites: ") + title
 			}
 			l.persistLocked()
 			subs := l.bumpLocked()
@@ -4093,7 +4093,7 @@ func (l *Launcher) SaveProfile() {
 	}
 	l.cfg.ProfileName = name
 	l.profileEditing = false
-	l.toast = "资料已保存"
+	l.toast = l.trLocked("资料已保存", "Profile saved")
 	l.persistLocked()
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -4228,7 +4228,7 @@ func (l *Launcher) SetSettingOption(key, value string) {
 func (l *Launcher) ClearCache() {
 	l.mu.Lock()
 	if !l.cachePresent && l.cacheBytes == 0 {
-		l.toast = "缓存已经是空的"
+		l.toast = l.trLocked("缓存已经是空的", "The cache is already empty")
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
@@ -4245,10 +4245,10 @@ func (l *Launcher) ClearCache() {
 			l.mu.Lock()
 			l.showLog = true
 			l.logs = append(l.logs, LogEntry{
-				Text:  fmt.Sprintf("%s  清理缓存失败：%v", l.nowHM(), err),
+				Text:  fmt.Sprintf(l.trLocked("%s  清理缓存失败：%v", "%s  Failed to clear the cache: %v"), l.nowHM(), err),
 				Level: LogError,
 			})
-			l.toast = "清理缓存失败：" + err.Error()
+			l.toast = l.trLocked("清理缓存失败：", "Failed to clear the cache: ") + err.Error()
 			subs := l.bumpLocked()
 			l.mu.Unlock()
 			l.notify(subs)
@@ -4261,9 +4261,9 @@ func (l *Launcher) ClearCache() {
 	l.cachePresent = false
 	l.cacheBytes = 0
 	if freed > 0 {
-		l.toast = "已清理下载缓存，释放 " + formatByteSize(freed)
+		l.toast = l.trLocked("已清理下载缓存，释放 ", "Cleared the download cache, freed ") + formatByteSize(freed)
 	} else {
-		l.toast = "已清理下载缓存"
+		l.toast = l.trLocked("已清理下载缓存", "Cleared the download cache")
 	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -4296,9 +4296,9 @@ func (l *Launcher) ToggleWizConnect() {
 	}
 	l.cfg.WizConnected = !l.cfg.WizConnected
 	if l.cfg.WizConnected {
-		l.toast = "已连接 Wiz Games，发布时可以直接上架"
+		l.toast = l.trLocked("已连接 Wiz Games，发布时可以直接上架", "Connected Wiz Games; publishing can list games there directly")
 	} else {
-		l.toast = "已断开 Wiz Games"
+		l.toast = l.trLocked("已断开 Wiz Games", "Disconnected Wiz Games")
 	}
 	l.persistLocked()
 	subs := l.bumpLocked()
@@ -4483,11 +4483,11 @@ func (l *Launcher) ImportKilnAsset(path string) {
 		}
 		if err := kilnFn([]string{"import", path}, l.AppendLog); err != nil {
 			l.AppendLog(LogError, "kiln import failed: "+err.Error())
-			l.Flash("kiln import 失败：" + err.Error())
+			l.Flash(l.tr("kiln import 失败：", "kiln import failed: ") + err.Error())
 			return
 		}
 		l.AppendLog(LogSuccess, "kiln import ok: "+path)
-		l.Flash("kiln import 完成：" + filepath.Base(path))
+		l.Flash(l.tr("kiln import 完成：", "kiln import finished: ") + filepath.Base(path))
 	})
 }
 
@@ -4512,7 +4512,7 @@ func (l *Launcher) RunPluginCommand(pluginID, dir, name string, args []string, l
 		}
 		if err := runFn(dir, name, args, l.AppendLog); err != nil {
 			l.AppendLog(LogError, fmt.Sprintf("[%s] %s failed: %v", pluginID, name, err))
-			l.Flash(fmt.Sprintf("%s 失败：%v", label, err))
+			l.Flash(fmt.Sprintf(l.tr("%s 失败：%v", "%s failed: %v"), label, err))
 			return
 		}
 		l.AppendLog(LogSuccess, fmt.Sprintf("[%s] %s ok", pluginID, label))
@@ -4541,7 +4541,7 @@ func (l *Launcher) RunPluginGameTool(pluginID, dir string, args []string, label 
 		}
 		if err := runFn(dir, args, l.AppendLog); err != nil {
 			l.AppendLog(LogError, fmt.Sprintf("[%s] game %s failed: %v", pluginID, strings.Join(args, " "), err))
-			l.Flash(fmt.Sprintf("%s 失败：%v", label, err))
+			l.Flash(fmt.Sprintf(l.tr("%s 失败：%v", "%s failed: %v"), label, err))
 			return
 		}
 		l.AppendLog(LogSuccess, fmt.Sprintf("[%s] %s ok", pluginID, label))
@@ -4651,11 +4651,11 @@ func (l *Launcher) RunGitFetchAll(remote string) {
 		}
 		l.RefreshGitStatuses()
 		if failCount > 0 {
-			l.Flash(fmt.Sprintf("Git fetch 完成：成功 %d，失败 %d，跳过 %d", okCount, failCount, skipped))
+			l.Flash(fmt.Sprintf(l.tr("Git fetch 完成：成功 %d，失败 %d，跳过 %d", "Git fetch finished: %d succeeded, %d failed, %d skipped"), okCount, failCount, skipped))
 		} else if okCount == 0 {
 			l.Flash(l.tr("工作台没有可拉取的本地 Git 仓库", "No local Git repositories to fetch"))
 		} else {
-			l.Flash(fmt.Sprintf("已拉取 %d 个 Git 仓库的远端分支", okCount))
+			l.Flash(fmt.Sprintf(l.tr("已拉取 %d 个 Git 仓库的远端分支", "Fetched remote branches for %d Git repositories"), okCount))
 		}
 	})
 }
@@ -4720,9 +4720,9 @@ func (l *Launcher) ToggleSignIn() {
 	l.showUserMenu = false
 	l.signStep = ""
 	if !was {
-		l.toast = "已登录为 " + l.cfg.ProfileName
+		l.toast = l.trLocked("已登录为 ", "Signed in as ") + l.cfg.ProfileName
 	} else {
-		l.toast = "已退出登录"
+		l.toast = l.trLocked("已退出登录", "Signed out")
 	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -4766,7 +4766,7 @@ func (l *Launcher) SignInWithGitHub() {
 	l.mu.Lock()
 	l.signedIn = true
 	l.signStep = ""
-	l.toast = "已用 GitHub 账号 haduki 登录"
+	l.toast = l.trLocked("已用 GitHub 账号 haduki 登录", "Signed in with GitHub account haduki")
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
@@ -4777,7 +4777,7 @@ func (l *Launcher) SignInWithEmail() error {
 	l.mu.Lock()
 	m := strings.TrimSpace(l.signEmail)
 	if !reEmail.MatchString(m) {
-		l.toast = "请输入有效的邮箱地址"
+		l.toast = l.trLocked("请输入有效的邮箱地址", "Enter a valid email address")
 		subs := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(subs)
@@ -4786,7 +4786,7 @@ func (l *Launcher) SignInWithEmail() error {
 	l.signedIn = true
 	l.signStep = ""
 	l.cfg.ProfileEmail = m
-	l.toast = "已登录为 " + m
+	l.toast = l.trLocked("已登录为 ", "Signed in as ") + m
 	l.persistLocked()
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -5039,7 +5039,7 @@ func (l *Launcher) ActiveDownloads() ([]LibraryGame, []DownloadRecord, string) {
 	if len(done) > 4 {
 		done = done[:4]
 	}
-	status := "没有进行中的下载"
+	status := l.trLocked("没有进行中的下载", "No downloads in progress")
 	if len(active) > 0 {
 		first := active[0]
 		for _, a := range active {
@@ -5050,11 +5050,15 @@ func (l *Launcher) ActiveDownloads() ([]LibraryGame, []DownloadRecord, string) {
 		}
 		prefix := ""
 		if first.State == GamePaused {
-			prefix = "已暂停 · "
+			prefix = l.trLocked("已暂停 · ", "Paused · ")
 		}
-		status = fmt.Sprintf("下载 %s %s%d%%", first.Title, prefix, first.Progress)
+		status = fmt.Sprintf(l.trLocked("下载 %s %s%d%%", "Downloading %s %s%d%%"), first.Title, prefix, first.Progress)
 		if len(active) > 1 {
-			status += fmt.Sprintf(" 等 %d 项", len(active))
+			if l.cfg.Language == LanguageEN {
+				status += fmt.Sprintf(" and %d more", len(active)-1)
+			} else {
+				status += fmt.Sprintf(" 等 %d 项", len(active))
+			}
 		}
 	}
 	return active, done, status
@@ -5068,7 +5072,7 @@ func (l *Launcher) RevealPath(path string) {
 			return
 		}
 	}
-	l.Flash("已在访达中打开 " + path)
+	l.Flash(l.tr("已在访达中打开 ", "Revealed in the file manager: ") + path)
 }
 
 // OpenURL opens url in the system browser and shows a status toast.
@@ -5079,5 +5083,5 @@ func (l *Launcher) OpenURL(u string) {
 			return
 		}
 	}
-	l.Flash("已在浏览器中打开 " + u)
+	l.Flash(l.tr("已在浏览器中打开 ", "Opened in the browser: ") + u)
 }

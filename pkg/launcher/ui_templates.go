@@ -35,16 +35,7 @@ func templatesView(l *Launcher) core.Node {
 	cards := make([]core.Node, 0, len(cardsData))
 	for _, t := range cardsData {
 		tpl := t
-		title := tpl.Name
-		desc := tpl.Description
-		if l.Language() == LanguageEN {
-			if tpl.TitleEN != "" {
-				title = tpl.TitleEN
-			}
-			if tpl.SummaryEN != "" {
-				desc = tpl.SummaryEN
-			}
-		}
+		title, desc, tags := localizedTemplate(tpl, l.Language() == LanguageEN)
 		refTxt := ""
 		if tpl.Reference != "" {
 			refTxt = l.tr("示例游戏：", "Reference: ") + tpl.Reference
@@ -76,7 +67,7 @@ func templatesView(l *Launcher) core.Node {
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, JustifyContent: core.JustifySpaceBetween, Gap: 12},
 					Children: []core.Node{
 						core.Text{Content: title, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-						core.Text{Content: tpl.Tags, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+						core.Text{Content: tags, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
 					},
 				},
 				core.Text{Content: tpl.ID, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: func() core.Color {

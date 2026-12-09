@@ -149,6 +149,7 @@ func launcherTemplatesFromRegistry() []launcher.Template {
 				entry.Description = def.Description
 			}
 			entry.Tags = def.Tags
+			entry.TagsEN = def.TagsEN
 			entry.Category = def.Category
 			entry.Reference = def.Reference
 			entry.DemoID = def.DemoID

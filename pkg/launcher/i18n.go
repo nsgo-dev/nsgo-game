@@ -51,3 +51,33 @@ func (l *Launcher) viewTitle(v View) string {
 		return l.tr("工作台", "Workspace")
 	}
 }
+
+// localizedTemplate returns the title, summary and tags of t in English when en is set, falling back to the Chinese fields when an English one is empty.
+func localizedTemplate(t Template, en bool) (title, summary, tags string) {
+	title, summary, tags = t.Name, t.Description, t.Tags
+	if !en {
+		return title, summary, tags
+	}
+	if t.TitleEN != "" {
+		title = t.TitleEN
+	}
+	if t.SummaryEN != "" {
+		summary = t.SummaryEN
+	}
+	if t.TagsEN != "" {
+		tags = t.TagsEN
+	}
+	return title, summary, tags
+}
+
+// templateTitle returns the title of t in the launcher's active language, the label every view shows for a template.
+func (l *Launcher) templateTitle(t Template) string {
+	title, _, _ := localizedTemplate(t, l.Language() == LanguageEN)
+	return title
+}
+
+// templateTitleLocked is templateTitle for callers that already hold l.mu.
+func (l *Launcher) templateTitleLocked(t Template) string {
+	title, _, _ := localizedTemplate(t, l.cfg != nil && l.cfg.Language == LanguageEN)
+	return title
+}
