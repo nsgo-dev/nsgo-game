@@ -13,16 +13,12 @@ import (
 // so orbiting, zooming, shading switches, timeline scrubbing, and outliner selection update
 // live at 60fps without tearing down or recreating the underlying Metal/WebGPU surface.
 func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
-	hasSceneSig := core.NewSignal(cx, false)
 	showPathLoaderSig := core.NewSignal(cx, false)
-	syncHasScene := func() {
+	hasScene := func() bool {
+		_ = rev.Get()
 		ks := l.Kiln()
-		v := ks.HasScene || ks.Loading || l.IsSeeded()
-		if hasSceneSig.Get() != v {
-			hasSceneSig.Set(v)
-		}
+		return ks.HasScene || ks.Loading || l.IsSeeded()
 	}
-	syncHasScene()
 
 	return core.View{
 		TestID: "view-kiln",
@@ -33,25 +29,13 @@ func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.N
 				_ = rev.Get()
 				showPath := showPathLoaderSig.Get()
 				applyPalette(cx.Env().Dark())
-				syncHasScene()
 				return kilnTopChrome(l, showPath, func() {
 					showPathLoaderSig.Set(!showPathLoaderSig.Get())
 				})
 			}),
-			// Gallery when no scene is loaded (real mode)
+			// Active 3D Workspace + Outputs when a scene is open; clean Example Gallery otherwise.
 			core.Show{
-				When: func() bool { return !hasSceneSig.Get() },
-				Then: func(cx *core.Scope) core.Node {
-					return core.Dynamic(func(cx *core.Scope) core.Node {
-						_ = rev.Get()
-						applyPalette(cx.Env().Dark())
-						return kilnExampleGallery(l)
-					})
-				},
-			},
-			// Active 3D Workspace (flush 508pt 3-column dock: Outliner | Persistent GPU Viewport | Inspector)
-			core.Show{
-				When: hasSceneSig.Get,
+				When: hasScene,
 				Then: func(cx *core.Scope) core.Node {
 					var viewportBody core.Node
 					if l.IsSeeded() {
@@ -64,63 +48,75 @@ func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.N
 						viewportBody = kilnGPUViewport(cx, rev, l)
 					}
 					return core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignStretch, Height: core.Pt(508), Gap: 12},
+						Style: core.Style{Gap: 14},
 						Children: []core.Node{
 							core.View{
-								Style: core.Style{Width: core.Pt(236), Height: core.Pt(508), FlexShrink: core.Shrink(0)},
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignStretch, Height: core.Pt(508), Gap: 12},
 								Children: []core.Node{
-									core.Dynamic(func(cx *core.Scope) core.Node {
-										_ = rev.Get()
-										applyPalette(cx.Env().Dark())
-										return kilnOutlinerCard(l)
-									}),
+									core.View{
+										Style: core.Style{Width: core.Pt(236), Height: core.Pt(508), FlexShrink: core.Shrink(0)},
+										Children: []core.Node{
+											core.Dynamic(func(cx *core.Scope) core.Node {
+												_ = rev.Get()
+												applyPalette(cx.Env().Dark())
+												return kilnOutlinerCard(l)
+											}),
+										},
+									},
+									core.View{
+										Style: core.Style{
+											FlexGrow:     1,
+											MinWidth:     core.Pt(0),
+											Height:       core.Pt(508),
+											Background:   colSurface,
+											BorderWidth:  1,
+											BorderColor:  colCardBorder,
+											CornerRadius: 8,
+											Overflow:     core.Hidden,
+										},
+										Children: []core.Node{
+											core.Dynamic(func(cx *core.Scope) core.Node {
+												_ = rev.Get()
+												applyPalette(cx.Env().Dark())
+												return kilnViewportToolbar(l)
+											}),
+											viewportBody,
+											core.Dynamic(func(cx *core.Scope) core.Node {
+												_ = rev.Get()
+												applyPalette(cx.Env().Dark())
+												return kilnTimelineBar(l)
+											}),
+										},
+									},
+									core.View{
+										Style: core.Style{Width: core.Pt(276), Height: core.Pt(508), FlexShrink: core.Shrink(0)},
+										Children: []core.Node{
+											core.Dynamic(func(cx *core.Scope) core.Node {
+												_ = rev.Get()
+												applyPalette(cx.Env().Dark())
+												return kilnInspectorColumn(l)
+											}),
+										},
+									},
 								},
 							},
-							core.View{
-								Style: core.Style{
-									FlexGrow:     1,
-									MinWidth:     core.Pt(0),
-									Height:       core.Pt(508),
-									Background:   colSurface,
-									BorderWidth:  1,
-									BorderColor:  colCardBorder,
-									CornerRadius: 8,
-									Overflow:     core.Hidden,
-								},
-								Children: []core.Node{
-									core.Dynamic(func(cx *core.Scope) core.Node {
-										_ = rev.Get()
-										applyPalette(cx.Env().Dark())
-										return kilnViewportToolbar(l)
-									}),
-									viewportBody,
-									core.Dynamic(func(cx *core.Scope) core.Node {
-										_ = rev.Get()
-										applyPalette(cx.Env().Dark())
-										return kilnTimelineBar(l)
-									}),
-								},
-							},
-							core.View{
-								Style: core.Style{Width: core.Pt(276), Height: core.Pt(508), FlexShrink: core.Shrink(0)},
-								Children: []core.Node{
-									core.Dynamic(func(cx *core.Scope) core.Node {
-										_ = rev.Get()
-										applyPalette(cx.Env().Dark())
-										return kilnInspectorColumn(l)
-									}),
-								},
-							},
+							// Outputs grid (only relevant when a 3D scene is active)
+							core.Dynamic(func(cx *core.Scope) core.Node {
+								_ = rev.Get()
+								applyPalette(cx.Env().Dark())
+								return kilnOutputsSection(l)
+							}),
 						},
 					}
 				},
+				Else: func(cx *core.Scope) core.Node {
+					return core.Dynamic(func(cx *core.Scope) core.Node {
+						_ = rev.Get()
+						applyPalette(cx.Env().Dark())
+						return kilnExampleGallery(l)
+					})
+				},
 			},
-			// Outputs grid
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				_ = rev.Get()
-				applyPalette(cx.Env().Dark())
-				return kilnOutputsSection(l)
-			}),
 		},
 	}
 }
@@ -154,9 +150,8 @@ func kilnView(l *Launcher) core.Node {
 				},
 				core.View{Style: core.Style{Width: core.Pt(276), Height: core.Pt(508), FlexShrink: core.Shrink(0)}, Children: []core.Node{kilnInspectorColumn(l)}},
 			},
-		})
+		}, kilnOutputsSection(l))
 	}
-	pageKids = append(pageKids, kilnOutputsSection(l))
 	return core.View{
 		TestID:   "view-kiln",
 		Style:    core.Style{Position: core.Relative, Gap: 14},
@@ -1274,8 +1269,9 @@ func kilnExampleGallery(l *Launcher) core.Node {
 							},
 						},
 						core.Text{
-							Content: l.tr(example.DescZH, example.DescEN),
-							Style:   core.Style{FontSize: 12, Color: colSecondary, LineHeight: 1.45},
+							Content:  l.tr(example.DescZH, example.DescEN),
+							MaxLines: 2,
+							Style:    core.Style{FontSize: 12, Color: colSecondary, LineHeight: 18, Height: core.Pt(36), TextOverflow: core.EllipsizeTail},
 						},
 						core.View{
 							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Padding: core.Edges{Top: 4}},
