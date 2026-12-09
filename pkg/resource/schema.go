@@ -34,7 +34,7 @@ var schemaKinds = []struct {
 
 // Schema returns the draft-07 JSON Schema of version 1 resource files, for an editor or AI tool to validate and complete them while they are written.
 //
-// A resource file is one of the built-in kinds, so the schema is a oneOf over one schema per kind: each names its `type` and `version` as the only allowed values, and refuses keys its kind does not define, as Parse does. A plugin kind registered with RegisterKind has fields this schema cannot know, so no arm covers it.
+// A resource file is one of the built-in kinds, so the schema is a oneOf over one schema per kind, each the one KindSchema returns for it: each names its `type` and `version` as the only allowed values, and refuses keys its kind does not define, as Parse does. A plugin kind registered with RegisterKind has fields this schema cannot know, so no arm covers it.
 func Schema(opts jsonschema.Options) (*jsonschema.Schema, error) {
 	root := &jsonschema.Schema{
 		Schema:      jsonschema.Draft07,
@@ -45,29 +45,10 @@ func Schema(opts jsonschema.Options) (*jsonschema.Schema, error) {
 	}
 	definitions := map[string]*jsonschema.Schema{}
 	for _, sk := range schemaKinds {
-		// Each arm is the kind's own root schema, so it must not repeat the root's $schema or $id.
-		subOpts := opts
-		subOpts.ID, subOpts.Title = "", ""
-		sub, err := jsonschema.Reflect(sk.typ, subOpts)
+		sub, err := kindArm(sk.kind, sk.typ, opts)
 		if err != nil {
-			return nil, fmt.Errorf("resource: %s schema: %w", sk.kind, err)
+			return nil, err
 		}
-		sub.Schema, sub.ID = "", ""
-		sub.Description = fmt.Sprintf("A %s resource file.", sk.kind)
-		if p := sub.Property("type"); p != nil {
-			p.Const = string(sk.kind)
-			p.Types = []jsonschema.Type{jsonschema.TypeString}
-			p.Minimum, p.Maximum = nil, nil
-		} else {
-			return nil, fmt.Errorf("resource: %s schema has no type property", sk.kind)
-		}
-		if p := sub.Property("version"); p != nil {
-			p.Const = int64(CurrentVersion)
-			p.Minimum, p.Maximum = nil, nil
-		} else {
-			return nil, fmt.Errorf("resource: %s schema has no version property", sk.kind)
-		}
-		sub.Required = appendRequired(sub.Required, "type", "version")
 		for name, def := range sub.Definitions {
 			if prev, ok := definitions[name]; ok {
 				prevData, err := prev.MarshalJSON()
@@ -91,6 +72,54 @@ func Schema(opts jsonschema.Options) (*jsonschema.Schema, error) {
 		root.Definitions = definitions
 	}
 	return root, nil
+}
+
+// KindSchema returns the draft-07 JSON Schema of version 1 resource files of the built-in kind kind, as a root schema with its own definitions, for a tool that knows a file's kind and wants errors about that kind's fields instead of a mismatch against every arm of Schema's oneOf. It is the arm Schema has for kind, with opts' ID and Title, and opts' Description when it is set.
+//
+// It returns an error for a kind that is not built in, including a plugin kind registered with RegisterKind, whose fields belong to the plugin.
+func KindSchema(kind Kind, opts jsonschema.Options) (*jsonschema.Schema, error) {
+	for _, sk := range schemaKinds {
+		if sk.kind != kind {
+			continue
+		}
+		s, err := kindArm(sk.kind, sk.typ, opts)
+		if err != nil {
+			return nil, err
+		}
+		s.Schema, s.ID, s.Title = jsonschema.Draft07, opts.ID, opts.Title
+		if opts.Description != "" {
+			s.Description = opts.Description
+		}
+		return s, nil
+	}
+	return nil, fmt.Errorf("resource: no schema for kind %q: KindSchema covers the built-in kinds only", kind)
+}
+
+// kindArm returns the schema of kind, whose files Parse decodes into typ, without the root keywords $schema, $id and title, and with the definitions its $refs point at.
+func kindArm(kind Kind, typ reflect.Type, opts jsonschema.Options) (*jsonschema.Schema, error) {
+	subOpts := opts
+	subOpts.ID, subOpts.Title = "", ""
+	sub, err := jsonschema.Reflect(typ, subOpts)
+	if err != nil {
+		return nil, fmt.Errorf("resource: %s schema: %w", kind, err)
+	}
+	sub.Schema, sub.ID = "", ""
+	sub.Description = fmt.Sprintf("A %s resource file.", kind)
+	if p := sub.Property("type"); p != nil {
+		p.Const = string(kind)
+		p.Types = []jsonschema.Type{jsonschema.TypeString}
+		p.Minimum, p.Maximum = nil, nil
+	} else {
+		return nil, fmt.Errorf("resource: %s schema has no type property", kind)
+	}
+	if p := sub.Property("version"); p != nil {
+		p.Const = int64(CurrentVersion)
+		p.Minimum, p.Maximum = nil, nil
+	} else {
+		return nil, fmt.Errorf("resource: %s schema has no version property", kind)
+	}
+	sub.Required = appendRequired(sub.Required, "type", "version")
+	return sub, nil
 }
 
 // appendRequired returns required with each name that is not already in it.
