@@ -103,6 +103,19 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 		if _, err := os.Stat(expandHome(ks.ScenePath)); err != nil {
 			t.Fatalf("materialized scene file %q missing on disk: %v", ks.ScenePath, err)
 		}
+		if cs := findKilnCutsceneForScene(expandHome(ks.ScenePath)); cs == "" {
+			t.Fatalf("example %q missing companion .cutscene.yaml beside %s", ex.ID, ks.ScenePath)
+		}
+		var framesCmd string
+		for _, out := range ks.Outputs {
+			if out.ID == "frames" {
+				framesCmd = out.Command
+				break
+			}
+		}
+		if !bytes.Contains([]byte(framesCmd), []byte("-anim "+ex.ID+".cutscene.yaml")) {
+			t.Fatalf("example %q frames command %q missing -anim %s.cutscene.yaml", ex.ID, framesCmd, ex.ID)
+		}
 
 		// Re-opening must hit the in-memory scene cache and reuse the same gen.
 		warmStart := time.Now()

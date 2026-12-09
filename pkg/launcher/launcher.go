@@ -4043,17 +4043,75 @@ func (l *Launcher) RunKilnOutput(id string) {
 		return
 	}
 	out := &l.kilnOutputs[idx]
-	out.Running = true
-	out.Done = false
-	out.Progress = 25
 	cmdStr := out.Command
 	label := out.Label
 	doneNote := out.DoneNote
 	scenePath := l.kilnScenePath
+	absScene := expandHome(scenePath)
+	fields := strings.Fields(cmdStr)
+	args := fields
+	if len(args) > 0 && args[0] == "kiln" {
+		args = args[1:]
+	}
+	if !l.seeded && id == "frames" {
+		hasAnim := false
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "-anim" {
+				cand := args[i+1]
+				if !filepath.IsAbs(cand) && absScene != "" {
+					cand = filepath.Join(filepath.Dir(absScene), cand)
+				}
+				if _, err := os.Stat(expandHome(cand)); err == nil {
+					hasAnim = true
+				}
+				break
+			}
+		}
+		if !hasAnim {
+			if cs := findKilnCutsceneForScene(absScene); cs != "" {
+				csRel := filepath.Base(cs)
+				// Insert -anim <file> right after "frames".
+				if len(args) >= 1 && args[0] == "frames" {
+					args = append([]string{"frames", "-anim", csRel}, args[1:]...)
+				} else {
+					args = append([]string{"-anim", csRel}, args...)
+				}
+				cmdStr = "kiln " + strings.Join(args, " ")
+				hasAnim = true
+			}
+		}
+		if !hasAnim {
+			base := kilnSceneBaseName(absScene)
+			msg := l.trLocked(
+				fmt.Sprintf("未找到 %s.cutscene.yaml 动画文件；可改用「转台」生成 360° GIF", base),
+				fmt.Sprintf("Missing %s.cutscene.yaml animation file; use Turntable for a 360° GIF", base),
+			)
+			l.showLog = true
+			l.logs = append(l.logs, LogEntry{
+				Text:  fmt.Sprintf("%s     %s 失败：%s", l.nowHM(), label, msg),
+				Level: LogError,
+			})
+			l.toast = msg
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return
+		}
+	}
+	if absScene != "" && !slices.Contains(args, absScene) && !slices.Contains(args, scenePath) {
+		args = append(args, absScene)
+	}
+	out.Running = true
+	out.Done = false
+	out.Progress = 25
 	kilnFn := l.hooks.RunKiln
 	l.showLog = true
+	logCmd := cmdStr
+	if absScene != "" && !strings.Contains(logCmd, filepath.Base(absScene)) {
+		logCmd += " " + filepath.Base(absScene)
+	}
 	l.logs = append(l.logs, LogEntry{
-		Text:  fmt.Sprintf("%s     $ %s", l.nowHM(), cmdStr),
+		Text:  fmt.Sprintf("%s     $ %s", l.nowHM(), logCmd),
 		Level: LogInfo,
 	})
 	subs := l.bumpLocked()
@@ -4062,14 +4120,6 @@ func (l *Launcher) RunKilnOutput(id string) {
 
 	l.runAsync(func() {
 		if kilnFn != nil {
-			fields := strings.Fields(cmdStr)
-			args := fields
-			if len(args) > 0 && args[0] == "kiln" {
-				args = args[1:]
-			}
-			if scenePath != "" && !slices.Contains(args, scenePath) {
-				args = append(args, scenePath)
-			}
 			if err := kilnFn(args, l.AppendLog); err != nil {
 				l.mu.Lock()
 				for i := range l.kilnOutputs {
@@ -5369,6 +5419,52 @@ func (l *Launcher) PickGamesDir() {
 	})
 }
 
+func kilnSceneBaseName(scenePath string) string {
+	base := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(scenePath), ".scene.yaml"), ".scene.yml"), ".yaml")
+	base = strings.TrimSuffix(base, ".yml")
+	if base == "" {
+		return "scene"
+	}
+	return base
+}
+
+// findKilnCutsceneForScene returns the absolute path to a companion `.cutscene.yaml` file beside
+// `absScenePath` (matching `<base>.cutscene.yaml` first, or any sibling cutscene whose `scene:`
+// references the scene filename). Returns empty string when none is found.
+func findKilnCutsceneForScene(absScenePath string) string {
+	if absScenePath == "" {
+		return ""
+	}
+	dir := filepath.Dir(absScenePath)
+	base := kilnSceneBaseName(absScenePath)
+	for _, ext := range []string{".cutscene.yaml", ".cutscene.yml"} {
+		cand := filepath.Join(dir, base+ext)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	sceneFile := filepath.Base(absScenePath)
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(name, ".cutscene.yaml") && !strings.HasSuffix(name, ".cutscene.yml") {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		raw, rerr := os.ReadFile(full)
+		if rerr == nil && strings.Contains(string(raw), sceneFile) {
+			return full
+		}
+	}
+	return ""
+}
+
 func (l *Launcher) applyKilnSceneBundleLocked(path, exampleID string, b *kilnSceneBundle) {
 	l.kilnLoading = false
 	l.kilnLoadingLabel = ""
@@ -5395,12 +5491,35 @@ func (l *Launcher) applyKilnSceneBundleLocked(path, exampleID string, b *kilnSce
 	l.kilnCheckIssues = b.issues
 	l.kilnFixed = len(b.issues) == 0
 	if !l.seeded {
-		base := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), ".scene.yaml"), ".yaml")
-		if base == "" {
-			base = "scene"
-		}
+		absPath := expandHome(path)
+		base := kilnSceneBaseName(absPath)
+		cutscene := findKilnCutsceneForScene(absPath)
 		for i := range l.kilnOutputs {
-			if l.kilnOutputs[i].ID == "export" {
+			l.kilnOutputs[i].Done = false
+			l.kilnOutputs[i].Running = false
+			l.kilnOutputs[i].Progress = 0
+			switch l.kilnOutputs[i].ID {
+			case "frames":
+				if cutscene != "" {
+					l.kilnOutputs[i].Command = fmt.Sprintf("kiln frames -anim %s -gif -size 640x360 -o out/%s-frames", filepath.Base(cutscene), base)
+					l.kilnOutputs[i].DoneNote = fmt.Sprintf("out/%s-frames/anim.gif", base)
+				} else {
+					l.kilnOutputs[i].Command = fmt.Sprintf("kiln frames -anim %s.cutscene.yaml -gif -size 640x360", base)
+					l.kilnOutputs[i].DoneNote = fmt.Sprintf("out/%s-frames/anim.gif", base)
+				}
+			case "views":
+				l.kilnOutputs[i].Command = fmt.Sprintf("kiln views -o out/%s-views.png", base)
+				l.kilnOutputs[i].DoneNote = fmt.Sprintf("out/%s-views.png", base)
+			case "turntable":
+				l.kilnOutputs[i].Command = fmt.Sprintf("kiln turntable -gif -size 640x360 -o out/%s-turntable", base)
+				l.kilnOutputs[i].DoneNote = fmt.Sprintf("out/%s-turntable/anim.gif", base)
+			case "sprite":
+				l.kilnOutputs[i].Command = fmt.Sprintf("kiln sprite -dirs 8 -size 128x128 -o out/%s-sprite.png", base)
+				l.kilnOutputs[i].DoneNote = fmt.Sprintf("out/%s-sprite.png", base)
+			case "bake":
+				l.kilnOutputs[i].Command = "kiln bake"
+				l.kilnOutputs[i].DoneNote = base + ".scene.lightmaps.yaml"
+			case "export":
 				l.kilnOutputs[i].Command = "kiln export -o " + base + ".glb"
 				l.kilnOutputs[i].DoneNote = base + ".glb"
 			}

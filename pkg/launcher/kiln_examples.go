@@ -14,7 +14,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
-//go:embed assets/kiln/*.scene.yaml assets/kiln/*.jpg assets/kiln/materials/*.material.yaml assets/kiln/models/*.glb assets/kiln/models/helmet/*
+//go:embed assets/kiln/*.scene.yaml assets/kiln/*.cutscene.yaml assets/kiln/*.jpg assets/kiln/materials/*.material.yaml assets/kiln/models/*.glb assets/kiln/models/helmet/*
 var kilnExamplesFS embed.FS
 
 // KilnExample describes one built-in real `.scene.yaml` 3D example embedded for the Kiln modeling workspace.

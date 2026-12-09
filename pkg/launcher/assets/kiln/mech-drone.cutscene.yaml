@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
+version: 2
+kind: timeline
+scene: mech-drone.scene.yaml
+length: 2s
+tracks:
+  - id: camera
+    name: Drone Orbit Camera
+    kind: camera
+    clips:
+      - id: orbit_drone
+        label: Patrol Drone Orbit
+        start: 0s
+        duration: 2s
+        easing: linear
+        action: orbit
+        target: drone_hull
+        offset: [0, 0, 0]
+        fov: 40
+        radius: 5.10
+        height: 2.45
+        startAngle: 35
+        endAngle: 395
+  - id: hull_hover
+    name: Drone Hover
+    kind: actor
+    target: drone_hull
+    clips:
+      - id: hover_up
+        start: 0s
+        duration: 1s
+        easing: easeInOut
+        action: move3d
+        fromPos: [0, 1.50, 0]
+        toPos: [0, 1.66, 0]
+      - id: hover_down
+        start: 1s
+        duration: 1s
+        easing: easeInOut
+        action: move3d
+        fromPos: [0, 1.66, 0]
+        toPos: [0, 1.50, 0]
