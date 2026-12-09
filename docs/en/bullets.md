@@ -111,7 +111,7 @@ field.Draw(d)
 
 ## Determinism
 
-An emitter draws its jitter from its own `random.Stream`. Two emitters with the same pattern and seed, moved and stepped with the same `dt`s and targets, spawn the same bullets in the same places: on one build target the results are bit-for-bit equal, which `random.AssertDeterministic` checks in the package's tests. Floating-point results can differ across CPU architectures, so a lockstep game across platforms should compare inputs, not bullet positions.
+An emitter draws its jitter from its own `random.Stream`. Two emitters with the same pattern and seed, moved and stepped with the same `dt`s and targets, spawn the same bullets in the same places: on one build target the results are bit-for-bit equal, which `randomtest.AssertDeterministic` checks in the package's tests. Floating-point results can differ across CPU architectures, so a lockstep game across platforms should compare inputs, not bullet positions.
 
 ## Performance
 

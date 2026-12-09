@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/loot"
 	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/game/pkg/random/randomtest"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -655,7 +656,7 @@ options:
 			t.Fatalf("saving and restoring at step %d changed offers:\ngot:  %+v\nwant: %+v", step, got, whole)
 		}
 	}
-	random.AssertDeterministic(t, 4, func() []loot.Offer { return run(-1) })
+	randomtest.AssertDeterministic(t, 4, func() []loot.Offer { return run(-1) })
 }
 
 func TestDrafterSetStateValidationAndForwardCompat(t *testing.T) {

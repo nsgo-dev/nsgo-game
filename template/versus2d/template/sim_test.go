@@ -183,14 +183,16 @@ func TestSpecialMotionThrowAndBlock(t *testing.T) {
 
 // TestSimulationIsDeterministic runs the match twice from the same input script and requires identical state on every tick.
 func TestSimulationIsDeterministic(t *testing.T) {
-	random.AssertDeterministicSteps(t, 2000, func() func(step int) string {
+	if at, runA, runB, ok := random.CheckSteps(2000, func() func(step int) string {
 		m := NewMatch(Rules)
 		return func(step int) string {
 			t := uint32(step)
 			m.Step([]netplay.InputFrame{{Tick: t, Peer: 1, Bits: randomInput(11, 0, t)}, {Tick: t, Peer: 2, Bits: randomInput(11, 1, t)}})
 			return fmt.Sprintf("%x", m.Save())
 		}
-	}, func(a, b string) bool { return a == b })
+	}, func(a, b string) bool { return a == b }); !ok {
+		t.Fatalf("simulation diverged at step %d:\nrun A: %#v\nrun B: %#v", at, runA, runB)
+	}
 }
 
 // checksumGolden is the checksum every 60 ticks of a match played from randomInput's seed 7. Every architecture the game ships to, amd64, arm64 and wasm alike, must produce it, or players on different machines would desync.

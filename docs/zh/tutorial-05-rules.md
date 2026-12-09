@@ -150,11 +150,11 @@ func TestCatchingARockCostsALife(t *testing.T) {
 }
 ```
 
-`random.AssertDeterministic` 从头运行一整分钟的游戏三次，只要有一次结果和第一次不同就让测试失败：
+`randomtest.AssertDeterministic` 从头运行一整分钟的游戏三次，只要有一次结果和第一次不同就让测试失败：
 
 ```go
 func TestSameSeedPlaysTheSameGame(t *testing.T) {
-	random.AssertDeterministic(t, 3, func() snapshot { return play(42, 3600) })
+	randomtest.AssertDeterministic(t, 3, func() snapshot { return play(42, 3600) })
 }
 ```
 

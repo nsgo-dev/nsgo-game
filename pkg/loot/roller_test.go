@@ -10,6 +10,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/loot"
 	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/game/pkg/random/randomtest"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -414,7 +415,7 @@ func TestStateResumesTheSameDrops(t *testing.T) {
 			t.Fatalf("saving and restoring at roll %d changed the drops", split)
 		}
 	}
-	random.AssertDeterministic(t, 3, func() []loot.Drop { return run(-1) })
+	randomtest.AssertDeterministic(t, 3, func() []loot.Drop { return run(-1) })
 }
 
 func TestStateContents(t *testing.T) {

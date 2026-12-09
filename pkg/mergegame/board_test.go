@@ -12,6 +12,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/idle"
 	"github.com/nsgo-dev/game/pkg/mergegame"
 	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/game/pkg/random/randomtest"
 )
 
 var (
@@ -395,7 +396,7 @@ func TestTapIsDeterministic(t *testing.T) {
 		}
 		return out
 	}
-	random.AssertDeterministic(t, 3, run)
+	randomtest.AssertDeterministic(t, 3, run)
 	if got := len(run()); got != gen.Charges {
 		t.Fatalf("taps = %d, want %d, the generator's charges", got, gen.Charges)
 	}

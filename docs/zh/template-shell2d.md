@@ -14,7 +14,7 @@ go run github.com/nsgo-dev/game/cmd/game@latest new -template shell2d mygame
 - 只有一个设置存储 `save.DefaultSettingsStore`：由 NSGo 的 `ui.Tabs`、`ui.Slider` 和 `ui.Switch` 写入，并通过 `save.SettingsTargets` 应用到游戏的 `sound.Mixer`、`input.Actions`、语言和 `a11y.Assist`。
 - 在“操作”标签页为键盘和手柄重新绑定游戏的动作。
 - 统计（最高分、已玩局数、总游玩时间）保存在带版本的 `save.Store` 中。
-- 以固定步长从种子确定性地运行，由 `random.AssertDeterministicSteps` 检查。
+- 以固定步长从种子确定性地运行，由 `random.CheckSteps` 检查。
 - 用 `nsgotest` 通过触屏、键盘和手柄完整游玩。
 
 街机游戏的参数在 `data/tuning.yaml`，制作人员页面在 `data/credits.yaml`，默认按键是 `game.yaml` 的输入映射，各页面的文字在 `strings/en.yaml` 和 `strings/zh.yaml`。美术和音效来自[占位素材包](placeholder.md)。

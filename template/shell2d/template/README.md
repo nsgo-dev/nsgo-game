@@ -12,7 +12,7 @@ It demonstrates:
 - Settings on NSGo's controls: `ui.Tabs` for Audio, Language, Controls and Accessibility, with `ui.Slider`s and `ui.Switch`es, written to `save.DefaultSettingsStore` and applied through `save.SettingsTargets` to the game's mixer, input actions, language and `a11y.Assist`, so a change made while the game is paused under Settings holds when it resumes and after a relaunch.
 - Rebinding the game's actions for the keyboard and a controller, and controller navigation of the pages with `gamepad.EnableFocusNavigation`, which the game takes over with `gamepad.CaptureInput` while a run is on.
 - Stats (best score, runs played and total play time) in a versioned `save.Store`.
-- Deterministic runs from a seed on a fixed step, checked by `random.AssertDeterministicSteps`.
+- Deterministic runs from a seed on a fixed step, checked by `random.CheckSteps`.
 - Headless tests that play through the app by touch, the keyboard and a controller with `nsgotest`.
 
 ## Controls

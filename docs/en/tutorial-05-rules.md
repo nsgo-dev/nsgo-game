@@ -150,11 +150,11 @@ func TestCatchingARockCostsALife(t *testing.T) {
 }
 ```
 
-`random.AssertDeterministic` runs a whole minute of play three times from scratch and fails if any run ends differently from the first:
+`randomtest.AssertDeterministic` runs a whole minute of play three times from scratch and fails if any run ends differently from the first:
 
 ```go
 func TestSameSeedPlaysTheSameGame(t *testing.T) {
-	random.AssertDeterministic(t, 3, func() snapshot { return play(42, 3600) })
+	randomtest.AssertDeterministic(t, 3, func() snapshot { return play(42, 3600) })
 }
 ```
 

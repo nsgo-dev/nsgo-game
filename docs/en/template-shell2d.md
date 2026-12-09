@@ -14,7 +14,7 @@ go run github.com/nsgo-dev/game/cmd/game@latest new -template shell2d mygame
 - One settings store, `save.DefaultSettingsStore`, written by NSGo's `ui.Tabs`, `ui.Slider` and `ui.Switch` and applied through `save.SettingsTargets` to the game's `sound.Mixer`, `input.Actions`, language and `a11y.Assist`.
 - Rebinding the game's actions for the keyboard and a controller on the Controls tab.
 - Stats (best score, runs played, total play time) in a versioned `save.Store`.
-- Deterministic runs from a seed on a fixed step, checked by `random.AssertDeterministicSteps`.
+- Deterministic runs from a seed on a fixed step, checked by `random.CheckSteps`.
 - `nsgotest` playthroughs by touch, the keyboard and a controller.
 
 The arcade game's tuning is `data/tuning.yaml`, the Credits page is `data/credits.yaml`, the default bindings are `game.yaml`'s input map, and every page's text is in `strings/en.yaml` and `strings/zh.yaml`. The art is the [placeholder pack](placeholder.md)'s sprites and sounds.

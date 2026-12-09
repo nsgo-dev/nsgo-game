@@ -273,6 +273,7 @@
 | `game/pkg/quality` | 实验性 | [quality](quality.md) |
 | `game/pkg/quest` | 实验性 | [quest](quest.md) |
 | `game/pkg/random` | 稳定 | [Determinism](determinism.md) |
+| `game/pkg/random/randomtest` | 实验性 | [Determinism](determinism.md) |
 | `game/pkg/render3d` | 实验性 | [render3d](render3d.md) |
 | `game/pkg/render3d/lightbake` | 实验性 | [render3d](render3d.md) |
 | `game/pkg/replay` | 实验性 | [replay](replay.md) |

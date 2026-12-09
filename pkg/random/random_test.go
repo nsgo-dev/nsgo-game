@@ -6,13 +6,13 @@ import (
 	"math"
 	mathrand "math/rand/v2"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/game/pkg/random/randomtest"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -818,7 +818,7 @@ func TestDeterministicGameLoopSimulationPasses(t *testing.T) {
 		return st
 	}
 
-	random.AssertDeterministic(t, 4, runLoop)
+	randomtest.AssertDeterministic(t, 4, runLoop)
 
 	// Step-by-step deterministic simulation check.
 	makeSim := func() func(step int) simState {
@@ -839,7 +839,7 @@ func TestDeterministicGameLoopSimulationPasses(t *testing.T) {
 		}
 	}
 
-	random.AssertDeterministicSteps(t, 120, makeSim, nil)
+	randomtest.AssertDeterministicSteps(t, 120, makeSim, nil)
 	if step, _, _, ok := random.CheckSteps(120, makeSim, nil); !ok || step != -1 {
 		t.Fatalf("CheckSteps on deterministic sim = (%d, %v), want (-1, true)", step, ok)
 	}
@@ -953,46 +953,6 @@ func TestDeterminismChecksCatchNonDeterminism(t *testing.T) {
 			t.Fatal("CompareRuns failed to catch goroutine scheduling nondeterminism")
 		}
 	})
-}
-
-// spyTB captures Fatalf messages without failing the enclosing test.
-type spyTB struct {
-	testing.TB
-	failed string
-}
-
-func (s *spyTB) Helper() {}
-
-func (s *spyTB) Fatalf(format string, args ...any) {
-	s.failed = fmt.Sprintf(format, args...)
-}
-
-func TestAssertHelpersFormatDivergingStates(t *testing.T) {
-	spy := &spyTB{TB: t}
-	n := 0
-	random.AssertDeterministic(spy, 3, func() int {
-		n++
-		return n
-	})
-	if !strings.Contains(spy.failed, "run 1") || !strings.Contains(spy.failed, "1") || !strings.Contains(spy.failed, "2") {
-		t.Fatalf("AssertDeterministic failure message = %q, want run index and both states", spy.failed)
-	}
-
-	spy2 := &spyTB{TB: t}
-	runIdx := 0
-	random.AssertDeterministicSteps(spy2, 10, func() func(step int) string {
-		id := runIdx
-		runIdx++
-		return func(step int) string {
-			if step == 3 {
-				return fmt.Sprintf("diverged-%d", id)
-			}
-			return "same"
-		}
-	}, nil)
-	if !strings.Contains(spy2.failed, "step 3") || !strings.Contains(spy2.failed, "diverged-0") || !strings.Contains(spy2.failed, "diverged-1") {
-		t.Fatalf("AssertDeterministicSteps failure message = %q, want step 3 and both states", spy2.failed)
-	}
 }
 
 func TestSetSeedRewindsAndReseedsStreams(t *testing.T) {

@@ -106,14 +106,16 @@ func insideBy(r *round, margin float64) bool {
 
 func TestRoundIsDeterministicFromItsSeed(t *testing.T) {
 	cfg := mustRoundConfig()
-	random.AssertDeterministicSteps(t, int(cfg.Length/frame)+60, func() func(int) roundState {
+	if at, runA, runB, ok := random.CheckSteps(int(cfg.Length/frame)+60, func() func(int) roundState {
 		r := newRound(cfg, 42)
 		r.Press()
 		return func(int) roundState {
 			stepRound(r)
 			return r.roundState
 		}
-	}, func(a, b roundState) bool { return a == b })
+	}, func(a, b roundState) bool { return a == b }); !ok {
+		t.Fatalf("simulation diverged at step %d:\nrun A: %#v\nrun B: %#v", at, runA, runB)
+	}
 
 	a, b := newRound(cfg, 1), newRound(cfg, 2)
 	if a.ZoneCenter == b.ZoneCenter {

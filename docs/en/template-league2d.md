@@ -32,7 +32,7 @@ The game reaches `http://127.0.0.1:8443` unless `-server` names another server; 
 
 ## Validation
 
-The template's headless tests cover the round's rules, its determinism from a seed with `random.AssertDeterministicSteps`, the YAML and both server configurations, which must be canonical. The rest start the real server on a loopback port: rounds played by touch, keyboard and controller posting to both boards, the player's own rank shown below a top ten of eleven accounts and no own row without a score, an offline round keeping its best and posting it on the next start, a best from an earlier week staying off the weekly board, and a server restart keeping sessions and ranks. A screenshot test takes a round in play and its results under `go tool nsgo test -target`, with standings the test makes up, as a browser cannot run the server. CI runs the tests and builds the generated project for Linux desktop and WebAssembly.
+The template's headless tests cover the round's rules, its determinism from a seed with `random.CheckSteps`, the YAML and both server configurations, which must be canonical. The rest start the real server on a loopback port: rounds played by touch, keyboard and controller posting to both boards, the player's own rank shown below a top ten of eleven accounts and no own row without a score, an offline round keeping its best and posting it on the next start, a best from an earlier week staying off the weekly board, and a server restart keeping sessions and ranks. A screenshot test takes a round in play and its results under `go tool nsgo test -target`, with standings the test makes up, as a browser cannot run the server. CI runs the tests and builds the generated project for Linux desktop and WebAssembly.
 
 ## Before a public launch
 

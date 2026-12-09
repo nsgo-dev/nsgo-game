@@ -136,15 +136,15 @@ func (s *MatchSim) Checksum() uint64 { return s.world.Checksum() }
 
 ## 7. 在 `nsgotest` 测试中验证确定性
 
-`random` 包内置了确定性校验辅助函数，会从头多次运行模拟，并在任意一次运行出现分叉时报错。
+`random/randomtest` 包提供确定性校验的测试辅助函数，会从头多次运行模拟，并在任意一次运行出现分叉时报错。它们基于 `random.CompareRuns` 和 `random.CheckSteps`，用来取代已弃用的 `random.AssertDeterministic` 和 `random.AssertDeterministicSteps`。这两个函数会在下一个次版本中从 `random` 移除，届时导入 `random` 的游戏不再链接 `testing` 包。
 
-用 `AssertDeterministic` 检查完整运行，包括在 `nsgotest` 下驱动真实的 `gameloop.Loop`：
+用 `randomtest.AssertDeterministic` 检查完整运行，包括在 `nsgotest` 下驱动真实的 `gameloop.Loop`：
 
 ```go
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func TestSimulationIsDeterministic(t *testing.T) {
-	random.AssertDeterministic(t, 4, func() WorldSnapshot {
+	randomtest.AssertDeterministic(t, 4, func() WorldSnapshot {
 		streams := random.NewStreams(42)
 		world := NewWorld(streams)
 		loop := &gameloop.Loop{
@@ -161,11 +161,11 @@ func TestSimulationIsDeterministic(t *testing.T) {
 }
 ```
 
-当多步模拟出现分叉时，用 `CheckSteps` 或 `AssertDeterministicSteps` 精确定位第一次发生分叉的步骤编号并输出两份状态：
+当多步模拟出现分叉时，用 `random.CheckSteps` 或 `randomtest.AssertDeterministicSteps` 精确定位第一次发生分叉的步骤编号并输出两份状态：
 
 ```go
 func TestStepByStepDeterminism(t *testing.T) {
-	random.AssertDeterministicSteps(t, 300, func() func(step int) WorldSnapshot {
+	randomtest.AssertDeterministicSteps(t, 300, func() func(step int) WorldSnapshot {
 		world := NewWorld(random.NewStreams(42))
 		dt := time.Second / 60
 		return func(step int) WorldSnapshot {
@@ -182,4 +182,4 @@ func TestStepByStepDeterminism(t *testing.T) {
 go tool nsgo test ./...
 ```
 
-如果 `AssertDeterministicSteps` 失败，它会报告第一个分叉的步数以及 `run A`、`run B` 各自的状态，方便直接定位引入非确定性的那一帧逻辑。
+如果 `randomtest.AssertDeterministicSteps` 失败，它会报告第一个分叉的步数以及 `run A`、`run B` 各自的状态，方便直接定位引入非确定性的那一帧逻辑。

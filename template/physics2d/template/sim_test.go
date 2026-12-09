@@ -61,7 +61,7 @@ func TestLaunchDirsMatchTheAngles(t *testing.T) {
 func TestALaunchReplaysToTheSameWorld(t *testing.T) {
 	i := levelIndex(t, "hanging-gardens")
 	aims := solveLevel(t, i)
-	random.AssertDeterministicSteps(t, 2*Physics.World.SettleSteps, func() func(int) uint64 {
+	if at, runA, runB, ok := random.CheckSteps(2*Physics.World.SettleSteps, func() func(int) uint64 {
 		s := NewSim(&Levels.Levels[i], Physics)
 		next := 0
 		return func(int) uint64 {
@@ -72,7 +72,9 @@ func TestALaunchReplaysToTheSameWorld(t *testing.T) {
 			s.Step()
 			return s.Checksum()
 		}
-	}, func(a, b uint64) bool { return a == b })
+	}, func(a, b uint64) bool { return a == b }); !ok {
+		t.Fatalf("simulation diverged at step %d:\nrun A: %#v\nrun B: %#v", at, runA, runB)
+	}
 }
 
 // TestAShotSnapsAJoint plays the joint level's shortest win and checks that a rope snaps on the way, with a burst for it.

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/game/pkg/random/randomtest"
 )
 
 const step = time.Second / 60
@@ -172,7 +172,7 @@ func play(seed uint64, steps int) snapshot {
 }
 
 func TestSameSeedPlaysTheSameGame(t *testing.T) {
-	random.AssertDeterministic(t, 3, func() snapshot { return play(42, 3600) })
+	randomtest.AssertDeterministic(t, 3, func() snapshot { return play(42, 3600) })
 	if a, b := play(1, 600), play(2, 600); slices.Equal(a.items, b.items) {
 		t.Fatal("seeds 1 and 2 dropped the same items")
 	}

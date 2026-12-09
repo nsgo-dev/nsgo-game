@@ -8,7 +8,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/bullets"
 	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/game/pkg/random/randomtest"
 	"github.com/nsgo-dev/game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -354,7 +354,7 @@ func TestSameSeedSameBullets(t *testing.T) {
 	}
 	for _, p := range file.Patterns {
 		t.Run(p.Name, func(t *testing.T) {
-			random.AssertDeterministic(t, 3, func() snapshot { return runPattern(t, p, 42, 120) })
+			randomtest.AssertDeterministic(t, 3, func() snapshot { return runPattern(t, p, 42, 120) })
 			if len(runPattern(t, p, 42, 120).X) == 0 {
 				t.Fatal("the pattern spawned nothing")
 			}

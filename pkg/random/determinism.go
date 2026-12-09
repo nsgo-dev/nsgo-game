@@ -43,6 +43,8 @@ func CompareRuns[S any](runs int, run func() S, equal func(a, b S) bool) (Mismat
 
 // AssertDeterministic runs run runs times from scratch and fails t with both
 // diverging states if any run produces a different result from the first.
+//
+// Deprecated: Use randomtest.AssertDeterministic, which does the same check from package randomtest; it will be removed from random in the next minor release so that random no longer imports testing (#3666).
 func AssertDeterministic[S any](t testing.TB, runs int, run func() S) {
 	t.Helper()
 	if m, ok := CompareRuns(runs, run, nil); !ok {
@@ -110,6 +112,8 @@ func CheckStepsRuns[S any](runs, steps int, makeSim func() func(step int) S, equ
 
 // AssertDeterministicSteps fails t if independent runs of makeSim diverge on
 // any of the first steps steps, reporting the first divergent step and both states.
+//
+// Deprecated: Use randomtest.AssertDeterministicSteps, which does the same check from package randomtest; it will be removed from random in the next minor release so that random no longer imports testing (#3666).
 func AssertDeterministicSteps[S any](t testing.TB, steps int, makeSim func() func(step int) S, equal func(a, b S) bool) {
 	t.Helper()
 	if step, a, b, ok := CheckSteps(steps, makeSim, equal); !ok {

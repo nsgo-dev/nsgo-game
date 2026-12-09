@@ -9,6 +9,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/gameloop` | Stable | Fixed-step `Loop` (`Rate`, `Update`, `Draw`, `Paused`, `TimeScale`, `Step`, `StepNow`, `Steps`, `ElapsedSeconds`) |
 | `game/pkg/math2d` | Stable | Shared 2D `Vec2`, `Rect`, `Circle`, `Affine` types with lossless `core` conversions |
 | `game/pkg/random` | Stable | Seeded deterministic `Stream` and named `Streams` with `SetSeed` |
+| `game/pkg/random/randomtest` | Experimental | Test helpers that fail when independent runs of a simulation diverge (`AssertDeterministic`, `AssertDeterministicSteps`) |
 | `game/pkg/mempool` | Experimental | Zero-alloc object pools: `Pool`, `Arena` with generational `Handle`s and `SlicePool` |
 | `game/pkg/spatial` | Stable | 2D broad phase with `Hash` and `Quadtree`, and viewport culling with `Cull` and `CullBatch` |
 | `game/pkg/spatial/index` | Experimental | Core-free float64 spatial indexes with deterministic `Hash` and `Quadtree` queries |

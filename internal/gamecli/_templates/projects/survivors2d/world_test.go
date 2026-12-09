@@ -127,7 +127,7 @@ func TestRunIsDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	random.AssertDeterministicSteps(t, 3*60*60, func() func(int) snapshot {
+	if at, runA, runB, ok := random.CheckSteps(3*60*60, func() func(int) snapshot {
 		w, err := newWorld(d)
 		if err != nil {
 			t.Fatal(err)
@@ -142,7 +142,9 @@ func TestRunIsDeterministic(t *testing.T) {
 			w.step(step, b.decide(w))
 			return snap(w)
 		}
-	}, func(a, b snapshot) bool { return a == b })
+	}, func(a, b snapshot) bool { return a == b }); !ok {
+		t.Fatalf("simulation diverged at step %d:\nrun A: %#v\nrun B: %#v", at, runA, runB)
+	}
 }
 
 // grant gives w's hero enough experience for one level-up and steps once, which opens the offer.

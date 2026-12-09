@@ -20,7 +20,7 @@ go tool nsgo dev
 - Gates with the ability they `requires`, cracked walls a dash breaks, and save points that restore health and save.
 - A [`save.Game`](save.md) in one slot, with a part each for the player's room and save point, the abilities, the items and the map state.
 - One input map in `game.yaml` for the keyboard and controllers, paired with `input.TouchControls` from `controls.touch.yaml`.
-- Tests that play the whole route with the keyboard, a controller and touch, die on spikes and come back at the save point, save, relaunch and load, check that each ability opens what it should and that the same input plays the same run with `random.AssertDeterministicSteps`, and check that `data/rooms.yaml` and `data/worldmap.yaml` describe the same rooms.
+- Tests that play the whole route with the keyboard, a controller and touch, die on spikes and come back at the save point, save, relaunch and load, check that each ability opens what it should and that the same input plays the same run with `random.CheckSteps`, and check that `data/rooms.yaml` and `data/worldmap.yaml` describe the same rooms.
 
 ## Controls
 

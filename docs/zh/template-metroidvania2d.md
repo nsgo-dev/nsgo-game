@@ -20,7 +20,7 @@ go tool nsgo dev
 - 带 `requires` 能力要求的门、冲刺可以撞碎的裂墙，以及恢复生命值并存档的存档点。
 - 一个存档槽里的 [`save.Game`](save.md)，玩家所在房间与存档点、能力、物品和地图状态各占一个部分。
 - `game.yaml` 里的一份输入映射覆盖键盘和手柄，并配合来自 `controls.touch.yaml` 的 `input.TouchControls`。
-- 测试分别用键盘、手柄和触屏走完整条路线，撞上尖刺死亡后回到存档点，存档、重新启动并读档，检查每种能力打开该打开的东西，用 `random.AssertDeterministicSteps` 检查相同输入得到相同的过程，并检查 `data/rooms.yaml` 和 `data/worldmap.yaml` 描述的是同一组房间。
+- 测试分别用键盘、手柄和触屏走完整条路线，撞上尖刺死亡后回到存档点，存档、重新启动并读档，检查每种能力打开该打开的东西，用 `random.CheckSteps` 检查相同输入得到相同的过程，并检查 `data/rooms.yaml` 和 `data/worldmap.yaml` 描述的是同一组房间。
 
 ## 操作
 

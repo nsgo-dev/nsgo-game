@@ -38,13 +38,15 @@ func steering(i int) float64 {
 
 // TestRunsAreDeterministic checks that two runs from one seed and one input pattern stay the same at every step.
 func TestRunsAreDeterministic(t *testing.T) {
-	random.AssertDeterministicSteps(t, 3600, func() func(int) snapshot {
+	if at, runA, runB, ok := random.CheckSteps(3600, func() func(int) snapshot {
 		r := newRun(gameTuning, 42)
 		return func(i int) snapshot {
 			r.step(step, steering(i))
 			return snap(r)
 		}
-	}, func(a, b snapshot) bool { return reflect.DeepEqual(a, b) })
+	}, func(a, b snapshot) bool { return reflect.DeepEqual(a, b) }); !ok {
+		t.Fatalf("simulation diverged at step %d:\nrun A: %#v\nrun B: %#v", at, runA, runB)
+	}
 }
 
 // TestAKeptRunPlaysOnAsIfNeverLeft saves a run halfway through as the play page keeps it, reads it back and checks that it plays on step for step as the run that was never saved.

@@ -156,7 +156,9 @@ func TestDealIsTheSameEveryTime(t *testing.T) {
 		}
 		return out
 	}
-	random.AssertDeterministic(t, 3, func() string { return strings.Join(ids(7), ",") })
+	if m, ok := random.CompareRuns(3, func() string { return strings.Join(ids(7), ",") }, nil); !ok {
+		t.Fatalf("non-deterministic result on run %d:\nrun 0: %#v\nrun %d: %#v", m.Run, m.First, m.Run, m.Other)
+	}
 	if a, b := ids(7), ids(8); slices.Equal(a, b) {
 		t.Fatal("deals 7 and 8 shuffled the same way")
 	}

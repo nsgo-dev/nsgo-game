@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/game/pkg/random/randomtest"
 )
 
 func TestNoiseGoldenVectors(t *testing.T) {
@@ -369,7 +370,7 @@ func TestNoiseSeedReproducibilityIndependenceAndConcurrency(t *testing.T) {
 	}
 
 	// Verify AssertDeterministic compatibility.
-	random.AssertDeterministic(t, 4, func() [4]uint64 {
+	randomtest.AssertDeterministic(t, 4, func() [4]uint64 {
 		n := random.NewNoise(42)
 		return [4]uint64{
 			math.Float64bits(n.Value2D(1.2, 3.4)),

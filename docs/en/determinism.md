@@ -136,15 +136,15 @@ func (s *MatchSim) Checksum() uint64 { return s.world.Checksum() }
 
 ## 7. Verify determinism in tests under `nsgotest`
 
-The `random` package includes test helpers that execute a simulation multiple times from scratch and fail if any run diverges.
+The `random/randomtest` package has test helpers that run a simulation several times from scratch and fail if any run diverges. They are built on `random.CompareRuns` and `random.CheckSteps`, and replace `random.AssertDeterministic` and `random.AssertDeterministicSteps`, which are deprecated and leave `random` in the next minor release so that a game importing `random` no longer links package `testing`.
 
-Use `AssertDeterministic` to check a full run, including a real `gameloop.Loop` driven by `nsgotest`:
+Use `randomtest.AssertDeterministic` to check a full run, including a real `gameloop.Loop` driven by `nsgotest`:
 
 ```go
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func TestSimulationIsDeterministic(t *testing.T) {
-	random.AssertDeterministic(t, 4, func() WorldSnapshot {
+	randomtest.AssertDeterministic(t, 4, func() WorldSnapshot {
 		streams := random.NewStreams(42)
 		world := NewWorld(streams)
 		loop := &gameloop.Loop{
@@ -161,11 +161,11 @@ func TestSimulationIsDeterministic(t *testing.T) {
 }
 ```
 
-When a multi-step simulation diverges, use `CheckSteps` or `AssertDeterministicSteps` to pinpoint the exact first step where two runs differ and inspect both states:
+When a multi-step simulation diverges, use `random.CheckSteps` or `randomtest.AssertDeterministicSteps` to pinpoint the exact first step where two runs differ and inspect both states:
 
 ```go
 func TestStepByStepDeterminism(t *testing.T) {
-	random.AssertDeterministicSteps(t, 300, func() func(step int) WorldSnapshot {
+	randomtest.AssertDeterministicSteps(t, 300, func() func(step int) WorldSnapshot {
 		world := NewWorld(random.NewStreams(42))
 		dt := time.Second / 60
 		return func(step int) WorldSnapshot {
@@ -182,4 +182,4 @@ Run the suite with:
 go tool nsgo test ./...
 ```
 
-If `AssertDeterministicSteps` fails, it reports the first divergent step index along with both states (`run A` and `run B`), letting you narrow the cause directly to the tick that introduced nondeterminism.
+If `randomtest.AssertDeterministicSteps` fails, it reports the first divergent step index along with both states (`run A` and `run B`), letting you narrow the cause directly to the tick that introduced nondeterminism.

@@ -371,7 +371,7 @@ func TestDeterministicSteps(t *testing.T) {
 	// made counts each run's air jumps and dashes, so the test fails if the runs it compares never made them.
 	type made struct{ airJumps, dashes int }
 	var runs []*made
-	random.AssertDeterministicSteps(t, len(inputs), func() func(int) snapshot {
+	if at, runA, runB, ok := random.CheckSteps(len(inputs), func() func(int) snapshot {
 		w := newTestWorld(t)
 		count := &made{}
 		runs = append(runs, count)
@@ -389,7 +389,9 @@ func TestDeterministicSteps(t *testing.T) {
 			b := w.body.Bounds()
 			return snapshot{X: b.X, Y: b.Y, VX: w.body.VX, VY: w.body.VY, Mover: w.mover.state(), Room: w.room(), Health: w.health}
 		}
-	}, nil)
+	}, nil); !ok {
+		t.Fatalf("simulation diverged at step %d:\nrun A: %#v\nrun B: %#v", at, runA, runB)
+	}
 	for i, c := range runs {
 		if c.airJumps == 0 || c.dashes == 0 {
 			t.Errorf("run %d made %d air jumps and %d dashes, want both", i, c.airJumps, c.dashes)
