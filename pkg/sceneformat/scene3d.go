@@ -84,7 +84,7 @@ type LightDoc struct {
 	LightMask uint32 `yaml:"lightMask,omitempty"`
 	// ShadowMask is the 32-bit bitmask of 3D render layers that cast shadows for this light; 0 includes all layers.
 	ShadowMask uint32 `yaml:"shadowMask,omitempty"`
-	// Bake selects how lightmap baking treats this light: "static" bakes it, "dynamic" leaves it real-time, "off" excludes it from bakes; empty leaves the renderer default. "static" is refused on area lights until area baking is supported.
+	// Bake selects how lightmap baking treats this light: "static" bakes it, "dynamic" leaves it real-time, "off" excludes it from bakes; empty leaves the renderer default.
 	Bake string `yaml:"bake,omitempty" schema:"enum=static|dynamic|off"`
 
 	// Shadow contains optional bias, opacity, softness, cascade and distance settings (ShadowSettings says which ones the renderer reads).
@@ -1472,9 +1472,6 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 	}
 	if l.Bake != "" && !slices.Contains([]string{"static", "dynamic", "off"}, l.Bake) {
 		return fieldErr(at(lp, "bake"), "sceneformat: light bake mode %q is unknown", l.Bake)
-	}
-	if l.Kind == LightArea && l.Bake == "static" {
-		return fieldErr(at(lp, "bake"), "sceneformat: %s area light static baking is not supported yet", where)
 	}
 	return nil
 }

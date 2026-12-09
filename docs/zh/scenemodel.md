@@ -521,7 +521,7 @@ world.Root().RemoveChild(projNode)
 
 - **`size: [width, height]`**：必填、有限且为正，分别表示沿局部 X 的宽度和沿局部 Y 的高度（世界单位），运行时会乘以对象世界缩放 X、Y 的绝对值。`directional`、`point` 与 `spot` 光源禁止设置该字段。
 - **强度约定**：`intensity` 采用与 `point` 光源相同的总光量约定并均匀分布在整个矩形上（`radiance = intensity / area`），因此小面积面光源在远处沿法线观察时与同 `intensity` 的点光源乘以发射面余弦一致。`color`、`temperature`、`range` 和 `lightMask` 的行为与点光源相同。
-- **路由与当前限制**：`Built.SceneLights()` 与 `Renderer` 将面光源统一送入集群 `[]render3d.ClusterLight` 切片（不会进入 `LightRig` 或阴影槽位），在存储缓冲集群路径与 16 光源 uniform 回退路径上均可着色。当前仅支持矩形形状；在后续支持落地前，面光源拒绝 `innerCone`、`outerCone`、`projector`、`shadows: true` 和 `bake: static`。`lightbake.RenderCamera` 路径追踪面光源时带柔和阴影（[路径追踪摄像机渲染](render3d.md#路径追踪摄像机渲染)）。
+- **路由与当前限制**：`Built.SceneLights()` 与 `Renderer` 将面光源统一送入集群 `[]render3d.ClusterLight` 切片（不会进入 `LightRig` 或阴影槽位），在存储缓冲集群路径与 16 光源 uniform 回退路径上均可着色。当前仅支持矩形形状；在后续支持落地前，面光源拒绝 `innerCone`、`outerCone`、`projector` 和 `shadows: true`。`bake: static` 会像其他静态光源一样把面光源烘焙进光照贴图并移出实时光照，`lightbake.RenderCamera` 也会路径追踪面光源；两者都带柔和阴影（[路径追踪摄像机渲染](render3d.md#路径追踪摄像机渲染)）。
 
 ### 各目标平台光源上限
 

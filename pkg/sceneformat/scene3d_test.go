@@ -1357,6 +1357,11 @@ func TestAreaLightValidationAndRoundTrip(t *testing.T) {
 			lightYAML: "          kind: area\n          size: [1, 1]\n          bake: off\n",
 			wantSize:  [2]float32{1, 1},
 		},
+		{
+			name:      "area_bake_static",
+			lightYAML: "          kind: area\n          size: [1, 1]\n          bake: static\n",
+			wantSize:  [2]float32{1, 1},
+		},
 	}
 	schema, err := sceneformat.SceneSchema(nil)
 	if err != nil {
@@ -1481,12 +1486,6 @@ func TestAreaLightValidationAndRoundTrip(t *testing.T) {
 			name:      "shadows_on_area",
 			lightYAML: "          kind: area\n          size: [2, 1]\n          shadows: true\n",
 			wantPath:  "layers.0.objects.0.light.shadows",
-			wantSub:   "not supported yet",
-		},
-		{
-			name:      "bake_static_on_area",
-			lightYAML: "          kind: area\n          size: [2, 1]\n          bake: static\n",
-			wantPath:  "layers.0.objects.0.light.bake",
 			wantSub:   "not supported yet",
 		},
 	}
