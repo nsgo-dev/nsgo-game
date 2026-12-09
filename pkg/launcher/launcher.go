@@ -162,21 +162,23 @@ type Launcher struct {
 	copiedTarget string
 
 	// Community Showcase (awesome-nsgo)
-	communityProjects []CommunityProject
-	communityGroup    string // "all" or awesome-nsgo group (App mode)
-	communityPlatform string // "all" or platform code (Game mode)
-	communityKind     string // "all", "go", "tsx"
-	communitySort     string // "stars", "newest", "name"
-	communityQuery    string
-	communitySel      string
-	communityLoading  bool
-	communityLoaded   bool
-	communityErr      string
-	communityAsOf     string
-	communitySource   string
-	communityFetched  time.Time
-	communityCloning  string
-	communityReleases map[string]CommunityRelease
+	communityProjects   []CommunityProject
+	communityGroup      string // "all" or awesome-nsgo group (App mode)
+	communityPlatform   string // "all" or platform code (App & Game mode)
+	communityNativeOnly bool   // true to show only apps/games with native desktop support on this OS
+	communityKind       string // "all", "go", "tsx"
+	communitySort       string // "stars", "newest", "name"
+	communityQuery      string
+	communitySel        string
+	communityLoading    bool
+	communityLoaded     bool
+	communityErr        string
+	communityAsOf       string
+	communitySource     string
+	communityFetched    time.Time
+	communityCloning    string
+	communityReleases   map[string]CommunityRelease
+	communitySystemApps map[string]string // slug -> OS-installed app path (e.g. /Applications/Kando.app)
 	communityProbing  map[string]bool
 	communityDlSlug   string
 	communityDlPct    int
@@ -374,6 +376,9 @@ func New(opts Options) *Launcher {
 	}
 	if opts.Hooks.DownloadCommunityProject != nil {
 		hooks.DownloadCommunityProject = opts.Hooks.DownloadCommunityProject
+	}
+	if opts.Hooks.DiscoverInstalledApps != nil {
+		hooks.DiscoverInstalledApps = opts.Hooks.DiscoverInstalledApps
 	}
 	if opts.Hooks.FetchNSGoComponents != nil {
 		hooks.FetchNSGoComponents = opts.Hooks.FetchNSGoComponents
@@ -1295,6 +1300,7 @@ func (l *Launcher) SetMode(m WorkspaceMode) {
 	l.tplCat = "all"
 	l.communityGroup = "all"
 	l.communityPlatform = "all"
+	l.communityNativeOnly = false
 	l.communitySel = ""
 	l.componentSelID = ""
 	l.showUserMenu = false

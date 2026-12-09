@@ -71,6 +71,7 @@ func defaultHooks(pm *processManager, gameBin string) Hooks {
 		FetchCommunityProjects:   fetchCommunityProjectsDesktop,
 		FetchCommunityRelease:    fetchCommunityReleaseDesktop,
 		DownloadCommunityProject: downloadCommunityProjectDesktop,
+		DiscoverInstalledApps:    discoverInstalledCommunityAppsDesktop,
 		FetchNSGoComponents:      fetchNSGoComponentsDesktop,
 		InspectProjectComponents: inspectProjectComponentsDesktop,
 		RunNSGoComponentOp:       runNSGoComponentOpDesktop,

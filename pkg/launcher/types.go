@@ -688,6 +688,9 @@ type Hooks struct {
 	FetchCommunityRelease func(repo string) (CommunityRelease, error)
 	// DownloadCommunityProject downloads and installs the matched PC release of a community project into gamesDir.
 	DownloadCommunityProject func(project CommunityProject, release CommunityRelease, gamesDir string, onProgress func(CommunityDownloadProgress), logf func(LogLevel, string)) (CommunityInstallResult, error)
+	// DiscoverInstalledApps scans standard OS application directories (e.g. /Applications on macOS)
+	// and returns a map of community project slug -> installed app bundle path.
+	DiscoverInstalledApps func(projects []CommunityProject) map[string]string
 	// FetchNSGoComponents fetches official `nsgo add` components, UI/icon kits, and ecosystem modules.
 	// When cachedOnly is true, returns cached entries on disk if present without network I/O.
 	FetchNSGoComponents func(cachedOnly bool) (ComponentsCatalog, error)

@@ -97,7 +97,8 @@ type CommunityState struct {
 	GroupCounts     map[string]int
 	PlatformCounts  map[string]int
 	Group           string // "all" or awesome-nsgo group (App mode)
-	Platform        string // "all" or platform code (Game mode)
+	Platform        string // "all" or platform code (App & Game mode)
+	NativeOnly      bool   // true to show only native desktop apps/games for host OS
 	Kind            string // "all", "go", "tsx"
 	Sort            string // "stars", "newest", "name"
 	Query           string
@@ -118,6 +119,7 @@ type CommunityState struct {
 	DownloadBytes   int64
 	DownloadTotal   int64
 	InstalledBySlug map[string]LibraryGame
+	SystemApps      map[string]string // slug -> OS-installed app path (e.g. /Applications/Kando.app)
 }
 
 type awesomeScoresFile struct {
@@ -533,6 +535,28 @@ func (l *Launcher) Community() CommunityState {
 	}
 	q := strings.ToLower(strings.TrimSpace(l.communityQuery))
 
+	rels := make(map[string]CommunityRelease, len(l.communityReleases))
+	for k, v := range l.communityReleases {
+		rels[k] = v
+	}
+	installedBySlug := make(map[string]LibraryGame, len(l.games))
+	for _, g := range l.games {
+		if g.State == GameInstalled || g.State == GameRunning {
+			if g.ID != "" {
+				installedBySlug[g.ID] = g
+			}
+			for _, p := range l.communityProjects {
+				if g.ID == p.Slug || (p.Repo != "" && strings.EqualFold(g.Repo, p.Repo)) || strings.EqualFold(g.Title, p.Name) {
+					installedBySlug[p.Slug] = g
+				}
+			}
+		}
+	}
+	sysApps := make(map[string]string, len(l.communitySystemApps))
+	for k, v := range l.communitySystemApps {
+		sysApps[k] = v
+	}
+
 	groupCounts := make(map[string]int, 12)
 	platCounts := make(map[string]int, 8)
 	var filtered []CommunityProject
@@ -562,18 +586,27 @@ func (l *Launcher) Community() CommunityState {
 				continue
 			}
 		}
-		groupCounts[p.Group]++
+		if l.communityNativeOnly {
+			_, isInst := installedBySlug[p.Slug]
+			_, isSys := sysApps[p.Slug]
+			if !isInst && !isSys {
+				if !p.supportsHostPC() {
+					continue
+				}
+				if rel, probed := rels[p.Repo]; probed && rel.Error == "" && rel.HostAsset == nil {
+					continue
+				}
+			}
+		}
 		for _, pl := range p.Platforms {
 			platCounts[pl]++
 		}
-		if isGameMode {
-			if plat != "all" && !slices.Contains(p.Platforms, plat) {
-				continue
-			}
-		} else {
-			if grp != "all" && p.Group != grp {
-				continue
-			}
+		if plat != "all" && !slices.Contains(p.Platforms, plat) {
+			continue
+		}
+		groupCounts[p.Group]++
+		if !isGameMode && grp != "all" && p.Group != grp {
+			continue
 		}
 		filtered = append(filtered, p)
 	}
@@ -614,24 +647,6 @@ func (l *Launcher) Community() CommunityState {
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
 
-	rels := make(map[string]CommunityRelease, len(l.communityReleases))
-	for k, v := range l.communityReleases {
-		rels[k] = v
-	}
-	installedBySlug := make(map[string]LibraryGame, len(l.games))
-	for _, g := range l.games {
-		if g.State == GameInstalled || g.State == GameRunning {
-			if g.ID != "" {
-				installedBySlug[g.ID] = g
-			}
-			for _, p := range l.communityProjects {
-				if g.ID == p.Slug || (p.Repo != "" && strings.EqualFold(g.Repo, p.Repo)) || strings.EqualFold(g.Title, p.Name) {
-					installedBySlug[p.Slug] = g
-				}
-			}
-		}
-	}
-
 	return CommunityState{
 		Projects:        filtered,
 		AllCount:        modeTotal,
@@ -639,6 +654,7 @@ func (l *Launcher) Community() CommunityState {
 		PlatformCounts:  platCounts,
 		Group:           grp,
 		Platform:        plat,
+		NativeOnly:      l.communityNativeOnly,
 		Kind:            kind,
 		Sort:            sortMode,
 		Query:           l.communityQuery,
@@ -659,6 +675,7 @@ func (l *Launcher) Community() CommunityState {
 		DownloadBytes:   l.communityDlBytes,
 		DownloadTotal:   l.communityDlTotal,
 		InstalledBySlug: installedBySlug,
+		SystemApps:      sysApps,
 	}
 }
 
@@ -677,7 +694,10 @@ func (l *Launcher) RefreshCommunityProjects(force bool) {
 		return
 	}
 	if !force && l.communityLoaded && len(l.communityProjects) > 0 && time.Since(l.communityFetched) < 15*time.Minute {
+		l.refreshInstalledSystemAppsLocked()
+		subs := l.bumpLocked()
 		l.mu.Unlock()
+		l.notify(subs)
 		return
 	}
 	// Try instant hydration from on-disk cache before hitting the network.
@@ -692,6 +712,7 @@ func (l *Launcher) RefreshCommunityProjects(force bool) {
 				l.communityFetched = cached.FetchedAt
 				l.communityLoaded = true
 				l.communityErr = ""
+				l.refreshInstalledSystemAppsLocked()
 				subs := l.bumpLocked()
 				l.mu.Unlock()
 				l.notify(subs)
@@ -729,6 +750,7 @@ func (l *Launcher) RefreshCommunityProjects(force bool) {
 			l.communityFetched = cat.FetchedAt
 			l.communityLoaded = true
 			l.communityErr = ""
+			l.refreshInstalledSystemAppsLocked()
 			if force {
 				l.toast = fmt.Sprintf(l.trLocked("已从 awesome-nsgo 同步 %d 个社区项目", "Synced %d community projects from awesome-nsgo"), len(cat.Projects))
 			}
@@ -740,6 +762,49 @@ func (l *Launcher) RefreshCommunityProjects(force bool) {
 			l.ProbeVisibleCommunityGames()
 		}
 	})
+}
+
+func (l *Launcher) refreshInstalledSystemAppsLocked() {
+	if l.hooks.DiscoverInstalledApps == nil || len(l.communityProjects) == 0 {
+		return
+	}
+	l.communitySystemApps = l.hooks.DiscoverInstalledApps(l.communityProjects)
+}
+
+// SetCommunityNativeOnly toggles filtering community projects to native desktop apps for this OS.
+func (l *Launcher) SetCommunityNativeOnly(on bool) {
+	l.mu.Lock()
+	if l.communityNativeOnly == on {
+		l.mu.Unlock()
+		return
+	}
+	l.communityNativeOnly = on
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// ToggleCommunityNativeOnly flips the native desktop filter toggle in ViewCommunity.
+func (l *Launcher) ToggleCommunityNativeOnly() {
+	l.mu.Lock()
+	l.communityNativeOnly = !l.communityNativeOnly
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// OpenSystemCommunityApp launches an already-installed native desktop app (e.g. from /Applications).
+func (l *Launcher) OpenSystemCommunityApp(slug string) {
+	l.mu.Lock()
+	appPath := l.communitySystemApps[slug]
+	reveal := l.hooks.RevealPath
+	l.mu.Unlock()
+	if appPath == "" || reveal == nil {
+		return
+	}
+	if err := reveal(appPath); err != nil {
+		l.Flash(l.tr("打开应用失败：", "Failed to open app: ") + err.Error())
+	}
 }
 
 // SetCommunityGroup selects the active category filter in ViewCommunity (App mode).

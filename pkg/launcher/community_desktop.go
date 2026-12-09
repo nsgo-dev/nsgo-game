@@ -208,6 +208,69 @@ func fetchAwesomeNSGoCatalog(ctx context.Context, rawBase, apiBase, siteBase str
 	}, nil
 }
 
+func normalizeAppLookupKey(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// discoverInstalledCommunityAppsDesktop scans standard macOS application directories
+// (/Applications and ~/Applications) to recognize community apps already installed on disk.
+func discoverInstalledCommunityAppsDesktop(projects []CommunityProject) map[string]string {
+	if runtime.GOOS != "darwin" || len(projects) == 0 {
+		return nil
+	}
+	dirs := []string{"/Applications"}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs, filepath.Join(home, "Applications"))
+	}
+	return discoverInstalledAppsInDirs(projects, dirs)
+}
+
+func discoverInstalledAppsInDirs(projects []CommunityProject, dirs []string) map[string]string {
+	byNorm := make(map[string]string, 64)
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !strings.HasSuffix(strings.ToLower(name), ".app") {
+				continue
+			}
+			base := name[:len(name)-4]
+			if norm := normalizeAppLookupKey(base); norm != "" {
+				if _, exists := byNorm[norm]; !exists {
+					byNorm[norm] = filepath.Join(dir, name)
+				}
+			}
+		}
+	}
+	if len(byNorm) == 0 {
+		return nil
+	}
+	found := make(map[string]string)
+	for _, p := range projects {
+		if !slices.Contains(p.Platforms, "mac") {
+			continue
+		}
+		for _, cand := range []string{p.Name, p.Slug} {
+			if norm := normalizeAppLookupKey(cand); norm != "" {
+				if appPath, ok := byNorm[norm]; ok {
+					found[p.Slug] = appPath
+					break
+				}
+			}
+		}
+	}
+	return found
+}
+
 type githubReleaseJSON struct {
 	TagName     string `json:"tag_name"`
 	HTMLURL     string `json:"html_url"`

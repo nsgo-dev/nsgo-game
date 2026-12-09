@@ -592,6 +592,84 @@ func TestInstallDownloadedTarGzArtifactAndMonorepoGuard(t *testing.T) {
 	}
 }
 
+func TestCommunityPlatformFilterNativeToggleAndSystemApps(t *testing.T) {
+	appsDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(appsDir, "Kando.app", "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projects := []CommunityProject{
+		{Slug: "nsgo-gallery", Name: "Gallery", Group: "dev", Repo: "nsgo-dev/nsgo", Platforms: []string{"mac", "ios", "web"}, Stars: 995},
+		{Slug: "kando", Name: "Kando", Group: "media", Repo: "yldm-tech/Kando", Platforms: []string{"mac", "win", "linux"}, Stars: 128},
+		{Slug: "bowerbird", Name: "Bowerbird", Group: "media", Repo: "bowerbird-lab/bowerbird", Platforms: []string{"android"}, Stars: 30},
+		{Slug: "freeview", Name: "FreeView", Group: "media", Repo: "OUBIGFA/FreeView", Platforms: []string{"win"}, Stars: 20},
+	}
+
+	sysFound := discoverInstalledAppsInDirs(projects, []string{appsDir})
+	if sysFound["kando"] != filepath.Join(appsDir, "Kando.app") {
+		t.Fatalf("expected Kando.app discovered, got %+v", sysFound)
+	}
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "launcher.yaml")
+	cfg := DefaultConfig()
+	cfg.GamesDir = filepath.Join(tmp, "games")
+	_ = SaveConfig(cfgPath, cfg)
+
+	var openedPath string
+	l := New(Options{
+		ConfigPath:   cfgPath,
+		SeedDefaults: false,
+		Hooks: Hooks{
+			FetchCommunityProjects: func(cachedOnly bool) (CommunityCatalog, error) {
+				if cachedOnly {
+					return CommunityCatalog{}, os.ErrNotExist
+				}
+				return CommunityCatalog{Source: "test", Projects: projects}, nil
+			},
+			DiscoverInstalledApps: func(ps []CommunityProject) map[string]string {
+				return discoverInstalledAppsInDirs(ps, []string{appsDir})
+			},
+			RevealPath: func(path string) error {
+				openedPath = path
+				return nil
+			},
+		},
+	})
+	defer l.Close()
+	l.SetMode(ModeApp)
+	l.Navigate(ViewCommunity)
+
+	if got := len(l.Community().Projects); got != 4 {
+		t.Fatalf("expected all 4 apps initially, got %d", got)
+	}
+	if l.Community().SystemApps["kando"] == "" {
+		t.Fatalf("expected Kando recognized in Community().SystemApps")
+	}
+	l.OpenSystemCommunityApp("kando")
+	if openedPath != filepath.Join(appsDir, "Kando.app") {
+		t.Fatalf("expected OpenSystemCommunityApp to open Kando.app, got %q", openedPath)
+	}
+
+	// Platform filter works in App mode too.
+	l.SetCommunityPlatform("android")
+	if ps := l.Community().Projects; len(ps) != 1 || ps[0].Slug != "bowerbird" {
+		t.Fatalf("expected android platform filter to return bowerbird, got %+v", ps)
+	}
+	l.SetCommunityPlatform("all")
+
+	// Native toggle filters to host OS native apps only (excludes Gallery CLI-only & Android-only).
+	l.SetCommunityNativeOnly(true)
+	ps := l.Community().Projects
+	for _, p := range ps {
+		if p.Slug == "nsgo-gallery" || p.Slug == "bowerbird" {
+			t.Fatalf("native toggle should exclude %s, got %+v", p.Slug, ps)
+		}
+	}
+	if runtime.GOOS == "darwin" && (len(ps) != 1 || ps[0].Slug != "kando") {
+		t.Fatalf("on macOS, native toggle should keep only Kando, got %+v", ps)
+	}
+}
+
 func writeTestTarGz(t *testing.T, dst string, files map[string]struct {
 	mode int64
 	body []byte

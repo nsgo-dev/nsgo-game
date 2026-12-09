@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 
@@ -21,10 +22,10 @@ func communityPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) c
 	chromeKey := core.NewMemo(cx, func() string {
 		_ = rev.Get()
 		cs := l.Community()
-		return fmt.Sprintf("%v|%s|%s|%s|%v|%s|%d|%s|%s|%s|%s",
+		return fmt.Sprintf("%v|%s|%s|%s|%v|%s|%d|%s|%s|%s|%v|%s",
 			cx.Env().Dark(), l.Theme(), l.Language(), l.Mode(),
 			cs.Loading, cs.AsOf, cs.AllCount,
-			cs.Kind, cs.Group, cs.Platform, cs.Sort,
+			cs.Kind, cs.Group, cs.Platform, cs.NativeOnly, cs.Sort,
 		)
 	})
 
@@ -133,43 +134,113 @@ func communityChromeView(l *Launcher, cs CommunityState) core.Node {
 		}))
 	}
 
-	filterRow := core.View{
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
-		Children: []core.Node{
-			core.View{
-				Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)},
-				Children: []core.Node{
-					textInputField("community-search-input", func() string { return l.Community().Query }, searchPlaceholder, false, func(v string) {
-						l.SetCommunityQuery(v)
-					}),
-				},
-			},
-			core.View{
-				Style:    core.Style{Direction: core.Row, Gap: 2, Padding: core.All(3), Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 7, FlexShrink: core.Shrink(0)},
-				Children: kindBtns,
-			},
-			ui.Select[string]{
-				TestID: "community-sort-select",
-				Value:  func() string { return l.Community().Sort },
-				Options: []ui.Option[string]{
-					{Value: "stars", Label: l.tr("按热度排序", "Sort: Popular")},
-					{Value: "newest", Label: l.tr("按最新加入", "Sort: Newest")},
-					{Value: "name", Label: l.tr("按名称排序", "Sort: Name")},
-				},
-				OnChange: func(v string) { l.SetCommunitySort(v) },
-				Style: core.Style{
-					Width:        core.Pt(148),
-					Height:       core.Pt(34),
-					Background:   colSurface,
-					BorderWidth:  1,
-					BorderColor:  colCardBorder,
-					CornerRadius: 7,
-					Color:        colText,
-					FontSize:     12,
-					FlexShrink:   core.Shrink(0),
-				},
+	filterKids := []core.Node{
+		core.View{
+			Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(180)},
+			Children: []core.Node{
+				textInputField("community-search-input", func() string { return l.Community().Query }, searchPlaceholder, false, func(v string) {
+					l.SetCommunityQuery(v)
+				}),
 			},
 		},
+	}
+
+	if !isGameMode {
+		platOpts := []ui.Option[string]{
+			{Value: "all", Label: l.tr("全部平台", "All Platforms")},
+		}
+		for _, pl := range []string{"mac", "win", "linux", "ios", "android", "web", "miniprogram"} {
+			cnt := cs.PlatformCounts[pl]
+			if cnt == 0 && cs.Platform != pl {
+				continue
+			}
+			lbl := communityPlatformLabel(pl)
+			if cnt > 0 {
+				lbl = fmt.Sprintf("%s (%d)", lbl, cnt)
+			}
+			platOpts = append(platOpts, ui.Option[string]{Value: pl, Label: lbl})
+		}
+		filterKids = append(filterKids, ui.Select[string]{
+			TestID:   "community-platform-select",
+			Value:    func() string { return l.Community().Platform },
+			Options:  platOpts,
+			OnChange: func(v string) { l.SetCommunityPlatform(v) },
+			Style: core.Style{
+				Width:        core.Pt(138),
+				Height:       core.Pt(34),
+				Background:   colSurface,
+				BorderWidth:  1,
+				BorderColor:  colCardBorder,
+				CornerRadius: 7,
+				Color:        colText,
+				FontSize:     12,
+				FlexShrink:   core.Shrink(0),
+			},
+		})
+	}
+
+	if hostCommunityPlatform() != "" {
+		nativeLbl := fmt.Sprintf(l.tr("仅 %s 原生", "%s Native"), hostPlatformDisplayName())
+		filterKids = append(filterKids, core.View{
+			TestID: "community-native-toggle",
+			Style: core.Style{
+				Direction:    core.Row,
+				AlignItems:   core.AlignCenter,
+				Gap:          8,
+				Height:       core.Pt(34),
+				Padding:      core.Symmetric(0, 10),
+				Background:   colSurface,
+				BorderWidth:  1,
+				BorderColor:  func() core.Color { if cs.NativeOnly { return core.RGBA(0x2563EB, 0.45) }; return colCardBorder }(),
+				CornerRadius: 7,
+				FlexShrink:   core.Shrink(0),
+			},
+			Children: []core.Node{
+				core.Text{
+					Content: nativeLbl,
+					Style:   core.Style{FontSize: 12, FontWeight: 500, Color: func() core.Color { if cs.NativeOnly { return colActiveText }; return colSecondary }()},
+				},
+				ui.Switch{
+					TestID:   "community-native-switch",
+					Checked:  func() bool { return l.Community().NativeOnly },
+					Label:    nativeLbl,
+					OnChange: func(on bool) { l.SetCommunityNativeOnly(on) },
+				},
+			},
+		})
+	}
+
+	filterKids = append(filterKids,
+		core.View{
+			Style:    core.Style{Direction: core.Row, Gap: 2, Padding: core.All(3), Background: colSurface, BorderWidth: 1, BorderColor: colCardBorder, CornerRadius: 7, FlexShrink: core.Shrink(0)},
+			Children: kindBtns,
+		},
+		ui.Select[string]{
+			TestID: "community-sort-select",
+			Value:  func() string { return l.Community().Sort },
+			Options: []ui.Option[string]{
+				{Value: "stars", Label: l.tr("按热度排序", "Sort: Popular")},
+				{Value: "newest", Label: l.tr("按最新加入", "Sort: Newest")},
+				{Value: "name", Label: l.tr("按名称排序", "Sort: Name")},
+			},
+			OnChange: func(v string) { l.SetCommunitySort(v) },
+			Style: core.Style{
+				Width:        core.Pt(136),
+				Height:       core.Pt(34),
+				Background:   colSurface,
+				BorderWidth:  1,
+				BorderColor:  colCardBorder,
+				CornerRadius: 7,
+				Color:        colText,
+				FontSize:     12,
+				FlexShrink:   core.Shrink(0),
+			},
+		},
+	)
+
+	filterRow := core.View{
+		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8},
+		Children: filterKids,
 	}
 
 	totalInKind := 0
@@ -303,6 +374,7 @@ func communityGridBody(cx *core.Scope, rev *core.Signal[uint64], l *Launcher, cs
 				outlineBtn("community-reset-filter-btn", l.tr("重置筛选", "Reset Filters"), colBody, colFieldRim, 30, func() {
 					l.SetCommunityGroup("all")
 					l.SetCommunityPlatform("all")
+					l.SetCommunityNativeOnly(false)
 					l.SetCommunityKind("all")
 					l.SetCommunityQuery("")
 				}),
@@ -345,6 +417,9 @@ func communityCardActionKey(l *Launcher, proj CommunityProject, dark bool) strin
 	cs := l.Community()
 	if inst, ok := cs.InstalledBySlug[proj.Slug]; ok {
 		return fmt.Sprintf("inst:%v:%s:%v", dark, l.Language(), inst.State)
+	}
+	if appPath, ok := cs.SystemApps[proj.Slug]; ok && appPath != "" {
+		return fmt.Sprintf("sysapp:%v:%s:%s", dark, l.Language(), appPath)
 	}
 	if cs.DownloadingSlug == proj.Slug {
 		return fmt.Sprintf("dl:%v:%s:%s:%d", dark, l.Language(), cs.DownloadStage, cs.DownloadPercent)
@@ -400,9 +475,9 @@ func communityDetailShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher)
 			dlBytes = cs.DownloadBytes
 			dlTotal = cs.DownloadTotal
 		}
-		return fmt.Sprintf("%v|%s|%s|%s|%v|%s|%s|%d|%v|%s|%d|%d|%d|%s|%s",
+		return fmt.Sprintf("%v|%s|%s|%s|%s|%v|%s|%s|%d|%v|%s|%d|%d|%d|%s|%s",
 			cx.Env().Dark(), l.Theme(), l.Language(),
-			instState, probed, rel.Tag, rel.Error, assetSize,
+			instState, cs.SystemApps[p.Slug], probed, rel.Tag, rel.Error, assetSize,
 			dlMatch, dlStage, dlPct, dlBytes, dlTotal,
 			cs.CloningSlug, l.CopiedTarget(),
 		)
@@ -646,7 +721,10 @@ func communityProjectCardWithAction(l *Launcher, p CommunityProject, lang Langua
 
 func communityCardAction(l *Launcher, cs CommunityState, proj CommunityProject) core.Node {
 	if inst, ok := cs.InstalledBySlug[proj.Slug]; ok {
-		lbl := l.tr("启动", "Play")
+		lbl := l.tr("打开", "Open")
+		if l.Mode() == ModeGame {
+			lbl = l.tr("启动", "Play")
+		}
 		bg, fg := core.RGBA(0x10B981, 0.14), colLive
 		if inst.State == GameRunning {
 			lbl = l.tr("停止", "Stop")
@@ -654,6 +732,11 @@ func communityCardAction(l *Launcher, cs CommunityState, proj CommunityProject) 
 		}
 		return studioBtn("community-play-"+proj.Slug, lbl, lucide.Play, bg, fg, core.RGBA(0x10B981, 0.35), 26, 9, 11, 600, func() {
 			l.TriggerGameAction(inst.Title)
+		})
+	}
+	if appPath, ok := cs.SystemApps[proj.Slug]; ok && appPath != "" {
+		return studioBtn("community-open-app-"+proj.Slug, l.tr("打开", "Open"), lucide.Play, core.RGBA(0x10B981, 0.14), colLive, core.RGBA(0x10B981, 0.35), 26, 9, 11, 600, func() {
+			l.OpenSystemCommunityApp(proj.Slug)
 		})
 	}
 	if cs.DownloadingSlug == proj.Slug {
@@ -692,7 +775,7 @@ func communityDetailActionsAndProgress(l *Launcher, cs CommunityState, p Communi
 	actions := make([]core.Node, 0, 5)
 	hasPrimary := false
 	if isInstalled {
-		playLbl := l.tr("启动应用", "Launch App")
+		playLbl := l.tr("打开应用", "Open App")
 		if l.Mode() == ModeGame {
 			playLbl = l.tr("启动游戏", "Play Now")
 		}
@@ -709,9 +792,17 @@ func communityDetailActionsAndProgress(l *Launcher, cs CommunityState, p Communi
 		} else if inst.Path != "" {
 			instPath := inst.Path
 			actions = append(actions, outlineBtn("community-detail-reveal", l.tr("在访达中显示", "Reveal in Finder"), colText, colFieldRim, 34, func() {
-				l.RevealPath(instPath)
+				l.RevealPath(filepath.Dir(instPath))
 			}))
 		}
+		hasPrimary = true
+	} else if appPath, ok := cs.SystemApps[p.Slug]; ok && appPath != "" {
+		actions = append(actions, primaryBtn("community-detail-open-sysapp", l.tr("打开应用", "Open App"), lucide.Play, 34, func() {
+			l.OpenSystemCommunityApp(p.Slug)
+		}))
+		actions = append(actions, outlineBtn("community-detail-reveal-sysapp", l.tr("在访达中显示", "Reveal in Finder"), colText, colFieldRim, 34, func() {
+			l.RevealPath(filepath.Dir(appPath))
+		}))
 		hasPrimary = true
 	} else if p.supportsHostPC() && (!probed || rel.HostAsset != nil || rel.Error != "") {
 		dlLbl := fmt.Sprintf(l.tr("直接下载 %s 版", "Download for %s"), hostPlatformDisplayName())
@@ -804,7 +895,7 @@ func communityDetailActionsAndProgress(l *Launcher, cs CommunityState, p Communi
 				},
 			},
 		})
-	} else if !isInstalled && p.supportsHostPC() && probed && rel.Error == "" && rel.HostAsset == nil {
+	} else if !isInstalled && cs.SystemApps[p.Slug] == "" && p.supportsHostPC() && probed && rel.Error == "" && rel.HostAsset == nil {
 		hint := fmt.Sprintf(l.tr("该仓库暂未发布 %s 预编译 PC 安装包，可点击「克隆并导入工作台」直接本地运行。", "No prebuilt %s package published yet; use Clone & Import to run locally."), hostPlatformDisplayName())
 		kids = append(kids, core.View{
 			Style: core.Style{
