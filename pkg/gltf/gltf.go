@@ -1270,25 +1270,39 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 					return fmt.Errorf("gltf: mesh %d primitive %d COLOR_0 must be VEC3 or VEC4, got %s", mi, pi, acc.Type)
 				}
 			}
-			if accIdx, ok := rp.Attributes["JOINTS_0"]; ok {
-				if err := d.chargeDecodedBytes(decodedBytes, uint64(d.Accessors[accIdx].Count)*8); err != nil {
-					return err
+			// Skinning sets are numbered from 0 without gaps (glTF 2.0 §3.7.2.1), so decoding stops at the first n with neither JOINTS_n nor WEIGHTS_n.
+			for set := 0; ; set++ {
+				jointsName, weightsName := fmt.Sprintf("JOINTS_%d", set), fmt.Sprintf("WEIGHTS_%d", set)
+				jointsAcc, hasJoints := rp.Attributes[jointsName]
+				weightsAcc, hasWeights := rp.Attributes[weightsName]
+				if !hasJoints && !hasWeights {
+					break
 				}
-				joints, err := d.ReadJoints(accIdx)
-				if err != nil {
-					return fmt.Errorf("gltf: mesh %d primitive %d JOINTS_0: %w", mi, pi, err)
+				var joints [][4]uint16
+				var weights []math3d.Vec4
+				if hasJoints {
+					if err := d.chargeDecodedBytes(decodedBytes, uint64(d.Accessors[jointsAcc].Count)*8); err != nil {
+						return err
+					}
+					var err error
+					if joints, err = d.ReadJoints(jointsAcc); err != nil {
+						return fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, jointsName, err)
+					}
 				}
-				prim.Joints0 = joints
+				if hasWeights {
+					if err := d.chargeDecodedBytes(decodedBytes, uint64(d.Accessors[weightsAcc].Count)*16); err != nil {
+						return err
+					}
+					var err error
+					if weights, err = d.ReadWeights(weightsAcc); err != nil {
+						return fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, weightsName, err)
+					}
+				}
+				prim.Joints = append(prim.Joints, joints)
+				prim.Weights = append(prim.Weights, weights)
 			}
-			if accIdx, ok := rp.Attributes["WEIGHTS_0"]; ok {
-				if err := d.chargeDecodedBytes(decodedBytes, uint64(d.Accessors[accIdx].Count)*16); err != nil {
-					return err
-				}
-				weights, err := d.ReadWeights(accIdx)
-				if err != nil {
-					return fmt.Errorf("gltf: mesh %d primitive %d WEIGHTS_0: %w", mi, pi, err)
-				}
-				prim.Weights0 = weights
+			if len(prim.Joints) > 0 {
+				prim.Joints0, prim.Weights0 = prim.Joints[0], prim.Weights[0]
 			}
 
 			if rp.Indices != nil {
@@ -1465,8 +1479,10 @@ func (d *Document) validatePrimitive(rp rawPrimitive, prim *Primitive) error {
 	if err := finite4("TANGENT", prim.Tangents); err != nil {
 		return err
 	}
-	if err := finite4("WEIGHTS_0", prim.Weights0); err != nil {
-		return err
+	for set, weights := range prim.Weights {
+		if err := finite4(fmt.Sprintf("WEIGHTS_%d", set), weights); err != nil {
+			return err
+		}
 	}
 	if err := finite4("COLOR_0", prim.Colors0); err != nil {
 		return err
@@ -1492,7 +1508,7 @@ func finite32(f float32) bool {
 	return !math.IsNaN(float64(f)) && !math.IsInf(float64(f), 0)
 }
 
-// validateSkinnedJoints checks that every JOINTS_0 value of a mesh drawn with a skin indexes that skin's joint list, so skinning never reads past it (#546).
+// validateSkinnedJoints checks that every JOINTS_n value of a mesh drawn with a skin indexes that skin's joint list, so skinning never reads past it (#546).
 func (d *Document) validateSkinnedJoints() error {
 	for ni, n := range d.Nodes {
 		if n.Mesh < 0 || n.Skin < 0 || n.Mesh >= len(d.Meshes) || n.Skin >= len(d.Skins) {
@@ -1500,10 +1516,12 @@ func (d *Document) validateSkinnedJoints() error {
 		}
 		joints := len(d.Skins[n.Skin].Joints)
 		for pi, prim := range d.Meshes[n.Mesh].Primitives {
-			for vi, j := range prim.Joints0 {
-				for _, idx := range j {
-					if int(idx) >= joints {
-						return fmt.Errorf("gltf: node %d mesh %d primitive %d vertex %d joint %d is past skin %d's %d joints", ni, n.Mesh, pi, vi, idx, n.Skin, joints)
+			for set, setJoints := range prim.Joints {
+				for vi, j := range setJoints {
+					for _, idx := range j {
+						if int(idx) >= joints {
+							return fmt.Errorf("gltf: node %d mesh %d primitive %d JOINTS_%d vertex %d joint %d is past skin %d's %d joints", ni, n.Mesh, pi, set, vi, idx, n.Skin, joints)
+						}
 					}
 				}
 			}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -225,7 +226,119 @@ func NormalizeSkinWeights(w math3d.Vec4) math3d.Vec4 {
 	return math3d.Vec4{X: x * inv, Y: y * inv, Z: z * inv, W: ww * inv}
 }
 
-// SkinnedMeshFromGLTF extracts and validates a [SkinnedMesh] from a glTF 2.0 triangle primitive and its associated skin, normalizing vertex weights so their four components sum to 1. COLOR_0 becomes LinearColors. Geometry errors wrap [ErrInvalidMesh] and skinning errors wrap [ErrInvalidSkin].
+// MaxSkinInfluences is the number of joint influences a skinned vertex keeps: one glTF JOINTS_n / WEIGHTS_n set.
+const MaxSkinInfluences = 4
+
+// SkinInfluenceLoss summarizes the weight dropped when skinned vertices with more than [MaxSkinInfluences] non-zero joint influences keep only their largest ones.
+type SkinInfluenceLoss struct {
+	// Vertices counts the vertices that had more than MaxSkinInfluences non-zero influences.
+	Vertices int
+	// MaxDropped is the largest share of one vertex's total weight that was dropped, in [0, 1).
+	MaxDropped float32
+}
+
+// Add counts one vertex that dropped share dropped of its weight, as [GLTFSkinInfluences] returns it; a dropped share of 0 counts nothing.
+func (l *SkinInfluenceLoss) Add(dropped float32) {
+	if dropped <= 0 {
+		return
+	}
+	l.Vertices++
+	l.MaxDropped = max(l.MaxDropped, dropped)
+}
+
+// Merge adds the vertices of o to l.
+func (l *SkinInfluenceLoss) Merge(o SkinInfluenceLoss) {
+	l.Vertices += o.Vertices
+	l.MaxDropped = max(l.MaxDropped, o.MaxDropped)
+}
+
+// GLTFSkinInfluences returns the joint influences of vertex v of prim, which must index prim.Joints0 and prim.Weights0, with the weights normalized as [NormalizeSkinWeights] does, and the share of the vertex's total weight it dropped.
+//
+// When no other complete skinning set (prim.Joints[n] and prim.Weights[n], n >= 1, each with one entry per position) gives v a positive weight, the result is JOINTS_0 and the normalized WEIGHTS_0 unchanged and nothing is dropped. Otherwise the positive influences of every complete set are merged, weights of the same joint added, and the [MaxSkinInfluences] largest are kept (ties keep set and slot order) and renormalized; dropped is the weight of the rest divided by the vertex's total weight, so it is positive exactly when the vertex had more than MaxSkinInfluences influences.
+func GLTFSkinInfluences(prim *gltf.Primitive, v int) (joints [4]uint16, weights math3d.Vec4, dropped float32) {
+	n := len(prim.Positions)
+	extra := false
+	for set := 1; set < len(prim.Joints) && set < len(prim.Weights); set++ {
+		if len(prim.Joints[set]) == n && len(prim.Weights[set]) == n {
+			w := prim.Weights[set][v]
+			if w.X > 0 || w.Y > 0 || w.Z > 0 || w.W > 0 {
+				extra = true
+				break
+			}
+		}
+	}
+	if !extra {
+		return prim.Joints0[v], NormalizeSkinWeights(prim.Weights0[v]), 0
+	}
+	type influence struct {
+		joint  uint16
+		weight float64
+	}
+	var buf [16]influence
+	list := buf[:0]
+	add := func(js [4]uint16, w math3d.Vec4) {
+		ws := [4]float32{w.X, w.Y, w.Z, w.W}
+		for k, wk := range ws {
+			// A negative or non-finite weight is invalid glTF; it carries no influence here.
+			if !(wk > 0) || !finite(wk) {
+				continue
+			}
+			found := false
+			for i := range list {
+				if list[i].joint == js[k] {
+					list[i].weight += float64(wk)
+					found = true
+					break
+				}
+			}
+			if !found {
+				list = append(list, influence{joint: js[k], weight: float64(wk)})
+			}
+		}
+	}
+	add(prim.Joints0[v], prim.Weights0[v])
+	for set := 1; set < len(prim.Joints) && set < len(prim.Weights); set++ {
+		if len(prim.Joints[set]) == n && len(prim.Weights[set]) == n {
+			add(prim.Joints[set][v], prim.Weights[set][v])
+		}
+	}
+	// A stable insertion sort by descending weight keeps equal weights in set and slot order.
+	for i := 1; i < len(list); i++ {
+		for k := i; k > 0 && list[k].weight > list[k-1].weight; k-- {
+			list[k], list[k-1] = list[k-1], list[k]
+		}
+	}
+	var total, kept float64
+	var ws [4]float32
+	for i, in := range list {
+		total += in.weight
+		if i < MaxSkinInfluences {
+			kept += in.weight
+			joints[i] = in.joint
+			ws[i] = float32(in.weight)
+		}
+	}
+	if total > 0 {
+		dropped = float32((total - kept) / total)
+	}
+	return joints, NormalizeSkinWeights(math3d.Vec4{X: ws[0], Y: ws[1], Z: ws[2], W: ws[3]}), dropped
+}
+
+// GLTFSkinInfluenceLoss returns the weight [GLTFSkinInfluences] drops over every vertex of prim, or none when prim has no JOINTS_0 and WEIGHTS_0 entry per position.
+func GLTFSkinInfluenceLoss(prim *gltf.Primitive) SkinInfluenceLoss {
+	var loss SkinInfluenceLoss
+	n := len(prim.Positions)
+	if len(prim.Joints0) != n || len(prim.Weights0) != n {
+		return loss
+	}
+	for v := range n {
+		_, _, dropped := GLTFSkinInfluences(prim, v)
+		loss.Add(dropped)
+	}
+	return loss
+}
+
+// SkinnedMeshFromGLTF extracts and validates a [SkinnedMesh] from a glTF 2.0 triangle primitive and its associated skin, normalizing vertex weights so their four components sum to 1. A vertex with more than four influences across the primitive's JOINTS_n / WEIGHTS_n sets keeps its four largest, as [GLTFSkinInfluences] selects them. COLOR_0 becomes LinearColors. Geometry errors wrap [ErrInvalidMesh] and skinning errors wrap [ErrInvalidSkin].
 func SkinnedMeshFromGLTF(prim gltf.Primitive, skin gltf.Skin) (SkinnedMesh, error) {
 	if prim.Mode != gltf.ModeTriangles {
 		return SkinnedMesh{}, fmt.Errorf("%w: glTF primitive mode %d is not triangles", ErrInvalidMesh, prim.Mode)
@@ -240,18 +353,36 @@ func SkinnedMeshFromGLTF(prim gltf.Primitive, skin gltf.Skin) (SkinnedMesh, erro
 	if len(prim.Weights0) != n {
 		return SkinnedMesh{}, fmt.Errorf("%w: %d WEIGHTS_0 entries for %d positions", ErrInvalidSkin, len(prim.Weights0), n)
 	}
+	for set := 1; set < len(prim.Weights); set++ {
+		for i, w := range prim.Weights[set] {
+			if err := validateWeights(i, w); err != nil {
+				return SkinnedMesh{}, fmt.Errorf("WEIGHTS_%d: %w", set, err)
+			}
+		}
+	}
 	normWeights := make([]math3d.Vec4, n)
+	joints, copied := prim.Joints0, false
 	for i, w := range prim.Weights0 {
 		if err := validateWeights(i, w); err != nil {
 			return SkinnedMesh{}, err
 		}
-		normWeights[i] = NormalizeSkinWeights(w)
+		if len(prim.Joints0) != n {
+			// Validate reports the joint count mismatch.
+			normWeights[i] = NormalizeSkinWeights(w)
+			continue
+		}
+		j, nw, _ := GLTFSkinInfluences(&prim, i)
+		if j != prim.Joints0[i] && !copied {
+			// Merging moved an influence, so the primitive's own JOINTS_0 is copied before it is changed.
+			joints, copied = slices.Clone(prim.Joints0), true
+		}
+		joints[i], normWeights[i] = j, nw
 	}
 	sm := SkinnedMesh{
 		Positions:    prim.Positions,
 		Normals:      prim.Normals,
 		UVs:          prim.TexCoords0,
-		Joints:       prim.Joints0,
+		Joints:       joints,
 		Weights:      normWeights,
 		Indices:      prim.Indices,
 		JointCount:   len(skin.Joints),

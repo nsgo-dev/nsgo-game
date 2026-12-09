@@ -385,6 +385,8 @@ type Model struct {
 	Doc *gltf.Document
 	// Nodes maps each glTF node index in Doc.Nodes to the scene3d.Node built for it, or nil for nodes Build did not create (such as consumed LOD siblings, nodes outside a ModelNode selection, or nodes outside the active glTF scene) and for a ModelNode selection drawn on the object's own node.
 	Nodes []*scene3d.Node
+	// SkinInfluenceLoss reports the weight Build dropped from skinned vertices with more than four non-zero joint influences across their JOINTS_n / WEIGHTS_n sets, each of which keeps its four largest influences (render3d.GLTFSkinInfluences). It counts every vertex of each skinned primitive Build drew once, however many nodes draw it, and is zero when no vertex lost an influence.
+	SkinInfluenceLoss render3d.SkinInfluenceLoss
 }
 
 // Built is a scene's 3D node tree with the geometry, lights, cameras and environment each scene declares, from Build.
@@ -1677,6 +1679,9 @@ type gltfObject struct {
 	// modelLights reports whether the object adds the KHR_lights_punctual lights of the nodes it builds (ObjectDoc.ModelLights), each with its intensity multiplied by modelLightIntensity.
 	modelLights         bool
 	modelLightIntensity float32
+	// skinLoss sums render3d.GLTFSkinInfluenceLoss over the skinned primitives built so far, each mesh and primitive index pair in skinLossSeen counted once, for Model.SkinInfluenceLoss.
+	skinLoss     render3d.SkinInfluenceLoss
+	skinLossSeen map[[2]int]bool
 }
 
 // recordModel stores the object's glTF document and its glTF node-index-to-node slice in Built.Models. A glTF node built on the object's own node objNode (a ModelNode selection that is not a joint) maps to nil, so an animation player never overwrites the object's scene placement with the glTF node's local transform.
@@ -1690,7 +1695,20 @@ func (g *gltfObject) recordModel(objNode *scene3d.Node) {
 	if g.built.Models == nil {
 		g.built.Models = make(map[string]*Model)
 	}
-	g.built.Models[g.object] = &Model{Doc: g.doc, Nodes: nodes}
+	g.built.Models[g.object] = &Model{Doc: g.doc, Nodes: nodes, SkinInfluenceLoss: g.skinLoss}
+}
+
+// noteSkinLoss adds the influence loss of primitive pi of mesh mi to g.skinLoss the first time that primitive is skinned.
+func (g *gltfObject) noteSkinLoss(mi, pi int, prim *gltf.Primitive) {
+	key := [2]int{mi, pi}
+	if g.skinLossSeen[key] {
+		return
+	}
+	if g.skinLossSeen == nil {
+		g.skinLossSeen = make(map[[2]int]bool)
+	}
+	g.skinLossSeen[key] = true
+	g.skinLoss.Merge(render3d.GLTFSkinInfluenceLoss(prim))
 }
 
 // modelCameraID returns the object ID of the camera on glTF node ni: "<object>/<name>" when ni's trimmed name is not empty, does not start with '#', contains no '/' and is unique among the model's camera nodes, and "<object>/#<ni>" otherwise. A kept name never has the index form and two camera nodes never share a name, so no two camera nodes of one model share an ID, and no ID reads as a child path.
@@ -1838,7 +1856,7 @@ func (g *gltfObject) meshParts(mi int, weights []float32) ([]Part, error) {
 	return g.meshPartsSkinned(mi, weights, nil)
 }
 
-// meshPartsSkinned is meshParts giving each primitive with JOINTS_0 and WEIGHTS_0 a PartSkin against skin, when skin is not nil.
+// meshPartsSkinned is meshParts giving each primitive with JOINTS_0 and WEIGHTS_0 a PartSkin against skin, when skin is not nil, and adding its dropped influences to g.skinLoss.
 func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin) ([]Part, error) {
 	gm := &g.doc.Meshes[mi]
 	if len(weights) == 0 {
@@ -1925,6 +1943,9 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 				if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
 					return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
 				}
+				if part.Skin != nil {
+					g.noteSkinLoss(mi, pi, prim)
+				}
 			}
 			parts = append(parts, part)
 			continue
@@ -1946,6 +1967,9 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		if skin != nil {
 			if part.Skin, err = primitiveSkin(prim, skin, len(mesh.Positions)); err != nil {
 				return nil, fmt.Errorf("mesh %d (%q) primitive %d: %w", mi, gm.Name, pi, err)
+			}
+			if part.Skin != nil {
+				g.noteSkinLoss(mi, pi, prim)
 			}
 		}
 		parts = append(parts, part)

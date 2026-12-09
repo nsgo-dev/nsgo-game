@@ -1,0 +1,27 @@
+# Agent Note: Skinned vertices keep their four largest influences across every JOINTS_n / WEIGHTS_n set
+
+Status: implemented
+
+## Problem
+
+`pkg/gltf` decoded only `JOINTS_0` and `WEIGHTS_0` into `Primitive.Joints0` / `Weights0`, and `scenemodel.primitiveSkin` (`pkg/scenemodel/skin.go`) built each vertex's `PartSkin` influences from that set alone, renormalized with `render3d.NormalizeSkinWeights`. glTF 2.0 lets a client support only one set of four influences, but set 0 is not required to hold the largest weights: a vertex whose dominant joint lived in `WEIGHTS_1` lost it and was pulled to the set-0 joints at full strength, the renormalization hid the loss, and nothing in `Build`, `game check` or the returned `Model` said so (#3676). `render3d.SkinnedMeshFromGLTF` and the editor's import preview (`pkg/editor/asset_import_model.go`) had the same set-0-only reading.
+
+## Decision
+
+- `gltf.Load` decodes every skinning set into `Primitive.Joints [][][4]uint16` and `Primitive.Weights [][]math3d.Vec4`, index n holding `JOINTS_n` / `WEIGHTS_n`, from set 0 up to the first n with neither attribute (sets are numbered without gaps by the spec, and the bound keeps a file from allocating for `JOINTS_1000000`). A set with only one of the two attributes keeps a nil entry for the other. `Joints0` / `Weights0` stay, aliasing set 0, so existing readers compile and behave as before. Every set is charged against the decode budget like set 0, and gets set 0's checks: the attribute count (`validatePrimitive`), finite weights, and joint indices within the node's skin (`validateSkinnedJoints`, which checks every slot regardless of weight, as it did for set 0).
+- `render3d.GLTFSkinInfluences(prim, v)` is the one selection rule, used by `scenemodel.primitiveSkin`, `render3d.SkinnedMeshFromGLTF` and the editor preview. When no complete later set (joints and weights both one entry per position) gives the vertex a positive weight, it returns `Joints0[v]` and `NormalizeSkinWeights(Weights0[v])` unchanged, so every existing single-set model keeps its exact `PartSkin` data, exported GLB bytes and goldens. Otherwise it merges the positive influences of every complete set, adds the weights of a joint that appears in more than one slot, keeps the `MaxSkinInfluences` (4) largest by a stable sort (ties keep set and slot order, so the result is deterministic), and renormalizes. It returns the dropped share, the weight of the rest over the vertex's total, computed in float64; it is positive exactly when the vertex had more than four distinct influences.
+- The loss is reported, not refused: `render3d.SkinInfluenceLoss` holds the affected vertex count and the largest dropped share. `scenemodel.Model.SkinInfluenceLoss` sums it over the skinned primitives Build drew for the object, each (mesh, primitive) pair once however many nodes draw it, and `game check` (`assetcheck`'s `checker.checkSkinInfluences`, run once per loaded model) prints a warning naming both numbers, over every mesh a skinned node draws.
+
+## Alternatives considered
+
+- Keep set 0 and only add a warning: the smallest change, but the issue's repro still deforms wrongly, and the spec's one-set allowance does not say set 0 holds the strongest four.
+- Skin with all influences (eight per vertex) in `render3d`: exact, but it changes the 64-byte skinned vertex layout, the WGSL and every skinned pipeline; the issue leaves that as a later option, and the merged `Joints` / `Weights` sets are what it would read.
+- Report the loss as a `Build` error or a returned warning list: `Build` has no warning channel, and failing would refuse models that load in every other engine. A field on `Model` costs nothing for callers that ignore it.
+- Always merge and sort, even for single-set vertices: one code path, but it reorders set-0 slots (changing exported `JOINTS_0` bytes and floating-point sums in goldens) for no visual gain.
+
+## Consequences
+
+- A model exported with more than four influences per vertex now deforms closer to its authoring tool, and `Model.SkinInfluenceLoss` and `game check` say how much weight was dropped. Models with one set are unaffected.
+- `Joints0` / `Weights0` are still the only fields some readers use (`assetcheck`'s "already has a glTF skin" test, `envelope_skin.go`'s refusal), which only ask whether a primitive is skinned; a primitive built in code that sets only `Joints0` / `Weights0` still skins from set 0.
+- Testing: `pkg/gltf/skin_sets_test.go` decodes sets 1 and 2 with `UNSIGNED_BYTE` / `UNSIGNED_SHORT` joints and float / normalized weights, stops at a gap, and refuses an out-of-range `JOINTS_1`, a NaN `WEIGHTS_1` and a short `WEIGHTS_1`. `pkg/render3d/skin_influences_test.go` covers the selection rule (dominant joint in set 1, six influences, a joint repeated across sets, an all-zero set 1, an incomplete set) and `SkinnedMeshFromGLTF` merging without changing the primitive's `JOINTS_0`. `pkg/scenemodel/skin_influences_test.go` runs the issue's repro through `gltf.Load` and `Build`, moving joint 1 to check it carries 70% of the vertex, and checks `Model.SkinInfluenceLoss` for six influences (a mesh drawn by two nodes counted once) and for four split over two sets. `pkg/tooling/assetcheck/skin_influences_test.go` checks the warning and its absence.
+- Related: [scenemodel skinning](../feature/2026-12-05-scenemodel-skinning-3192.md), [render3d GPU skinning](../feature/2026-11-24-render3d-gpu-skinning.md).

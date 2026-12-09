@@ -17,7 +17,7 @@ NSGo adopts the standard glTF 2.0 coordinate system and physical units across ev
 | Texture UVs | Origin `(0, 0)` at top-left | Standard glTF 2.0 UV layout; Blender's glTF exporter flips V automatically |
 | PBR workflow | Metallic-Roughness | `Principled BSDF` base color, metallic, roughness, normal, occlusion, emissive |
 | Runtime format | Binary glTF 2.0 (`.glb`) | Single self-contained file with aligned binary buffers; use `.gltf` for JSON inspection |
-| Skinning limit | 4 bone influences per vertex | One `JOINTS_0` / `WEIGHTS_0` `VEC4` attribute per vertex, normalized to sum to `1.0` |
+| Skinning limit | 4 bone influences per vertex | One `JOINTS_0` / `WEIGHTS_0` `VEC4` attribute per vertex, normalized to sum to `1.0`. `gltf.Load` also decodes `JOINTS_1` / `WEIGHTS_1` and later sets (`Primitive.Joints` / `Primitive.Weights`, with the same joint range and finiteness checks); a vertex with more influences keeps its four largest across all sets, renormalized, and `scenemodel` and `game check` report the weight dropped |
 
 ### Project layout for 3D assets
 
@@ -73,7 +73,7 @@ Rigged characters and props need a few extra checks so GPU skinning and animatio
 2. **Enforce the 4-bone influence limit**:
    - Select the mesh, switch to *Weight Paint* mode, and run `Weights → Limit Total` with **Limit = `4`**.
    - Immediately run `Weights → Normalize All` (with *Lock Active* unchecked) so every vertex's weights sum strictly to `1.0`.
-   - In the glTF exporter under *Data → Skinning*, check `Skinning` and leave **`Include All Bone Influences` unchecked** so only `JOINTS_0` and `WEIGHTS_0` (4 joints per vertex) are emitted.
+   - In the glTF exporter under *Data → Skinning*, check `Skinning` and leave **`Include All Bone Influences` unchecked** so only `JOINTS_0` and `WEIGHTS_0` (4 joints per vertex) are emitted. A file exported with more influences still loads, but each vertex keeps only its four largest, so it deforms differently from Blender.
 3. **Export multiple clips via Actions / NLA**:
    - Give each clip a clean Action name (`Idle`, `Walk`, `Jump`, `Wave`).
    - Push each Action down to an NLA strip in the *Non-Linear Animation* editor so Blender preserves every clip in the file.
@@ -370,7 +370,7 @@ go tool nsgo test ./pkg/placeholder/internal/samplegltf -update
 | Material looks flat white, black, or loses textures | Blender-only procedural nodes or unpacked external image paths | Bake procedural nodes into PBR maps wired to `Principled BSDF` and export as `.glb` |
 | Character snaps back to origin when a walk cycle loops | Root motion baked into a clip meant to loop in place | Zero horizontal translation on `Root`/`Hips` for in-place loops, or consume root deltas in gameplay code |
 | `extras.events` missing from exported glTF | Custom properties omitted or stored on the Object instead of the Action | Write `action["events"]` on each Blender Action and enable `Include → Custom Properties` on export |
-| `gltf.Load` refuses the file | The exporter wrote data the spec forbids: an index past the vertex count, attributes or morph targets with different counts, NaN/Inf vertex data, a `JOINTS_0` value past the skin's joint list, unordered sparse indices, a second GLB JSON chunk, or an `asset.minVersion` above 2.0 | Fix the source mesh (or re-export) and check it with the Khronos `gltf_validator`; the error names the mesh, primitive and element |
+| `gltf.Load` refuses the file | The exporter wrote data the spec forbids: an index past the vertex count, attributes or morph targets with different counts, NaN/Inf vertex data, a `JOINTS_n` value past the skin's joint list, unordered sparse indices, a second GLB JSON chunk, or an `asset.minVersion` above 2.0 | Fix the source mesh (or re-export) and check it with the Khronos `gltf_validator`; the error names the mesh, primitive and element |
 | A node's `Translation`/`Rotation`/`Scale` do not match its `LocalMatrix` | The node's authored `matrix` has shear, which TRS cannot express; `Node.MatrixNotTRS` is set | Use `LocalMatrix`, or apply the transform in Blender so the node exports as plain TRS |
 
 ### Basis Universal textures

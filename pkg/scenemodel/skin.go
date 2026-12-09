@@ -514,16 +514,20 @@ func resizeVec3(s []math3d.Vec3, n int) []math3d.Vec3 {
 	return s[:n]
 }
 
-// primitiveSkin returns the joint influences of a triangle primitive's vertices for a mesh of count vertices built from it: one per primitive vertex, or one per triangle corner when primitiveMesh flat-shaded a primitive without normals. It returns nil when the primitive has no JOINTS_0 and WEIGHTS_0, which leaves the part rigid.
+// primitiveSkin returns the joint influences of a triangle primitive's vertices for a mesh of count vertices built from it: one per primitive vertex, or one per triangle corner when primitiveMesh flat-shaded a primitive without normals. Each vertex keeps the four largest influences across the primitive's JOINTS_n / WEIGHTS_n sets, as render3d.GLTFSkinInfluences selects them. It returns nil when the primitive has no JOINTS_0 and WEIGHTS_0, which leaves the part rigid.
 func primitiveSkin(prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin, error) {
 	n := len(prim.Positions)
 	if len(prim.Joints0) != n || len(prim.Weights0) != n || n == 0 {
 		return nil, nil
 	}
-	for vi, js := range prim.Joints0 {
-		for _, j := range js {
-			if int(j) >= len(skin.Joints) {
-				return nil, fmt.Errorf("vertex %d joint %d is past skin %q's %d joints", vi, j, skin.Name, len(skin.Joints))
+	if err := checkSkinJoints(prim.Joints0, 0, skin); err != nil {
+		return nil, err
+	}
+	for set := 1; set < len(prim.Joints) && set < len(prim.Weights); set++ {
+		// GLTFSkinInfluences reads only complete sets.
+		if len(prim.Joints[set]) == n && len(prim.Weights[set]) == n {
+			if err := checkSkinJoints(prim.Joints[set], set, skin); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -550,10 +554,24 @@ func primitiveSkin(prim *gltf.Primitive, skin *gltf.Skin, count int) (*PartSkin,
 	ps := &PartSkin{Joints: make([][4]uint16, count), Weights: make([]math3d.Vec4, count)}
 	for v := range count {
 		s := src(v)
-		ps.Joints[v] = prim.Joints0[s]
-		ps.Weights[v] = render3d.NormalizeSkinWeights(prim.Weights0[s])
+		ps.Joints[v], ps.Weights[v], _ = render3d.GLTFSkinInfluences(prim, s)
 	}
 	return ps, nil
+}
+
+// checkSkinJoints reports the first joint index of skinning set set that is past skin's joints.
+func checkSkinJoints(joints [][4]uint16, set int, skin *gltf.Skin) error {
+	for vi, js := range joints {
+		for _, j := range js {
+			if int(j) >= len(skin.Joints) {
+				if set == 0 {
+					return fmt.Errorf("vertex %d joint %d is past skin %q's %d joints", vi, j, skin.Name, len(skin.Joints))
+				}
+				return fmt.Errorf("JOINTS_%d vertex %d joint %d is past skin %q's %d joints", set, vi, j, skin.Name, len(skin.Joints))
+			}
+		}
+	}
+	return nil
 }
 
 // isJoint reports whether glTF node ni is a joint of one of doc's skins. Build makes a ModelNode that is a joint a child of the object's node, so posing it moves the skeleton and leaves the object's node where the scene file puts it.

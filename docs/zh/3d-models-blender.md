@@ -17,7 +17,7 @@ NSGo 在所有 3D 模块中统一采用标准 glTF 2.0 坐标系与物理单位�
 | 纹理 UV | 左上角为原点 `(0, 0)` | 标准 glTF 2.0 UV 布局；Blender 的 glTF 导出器会自动翻转 V 轴 |
 | PBR 材质 | Metallic-Roughness | 使用 `Principled BSDF` 的基础色、金属度、粗糙度、法线、AO 与自发光 |
 | 运行时格式 | 二进制 glTF 2.0（`.glb`） | 单文件自包含且缓冲区按 4 字节对齐；排查 JSON 结构时可使用 `.gltf` |
-| 蒙皮权重上限 | 每顶点最多 4 根骨骼影响 | 每个顶点一组 `JOINTS_0` / `WEIGHTS_0` `VEC4` 属性，权重之和归一化为 `1.0` |
+| 蒙皮权重上限 | 每顶点最多 4 根骨骼影响 | 每个顶点一组 `JOINTS_0` / `WEIGHTS_0` `VEC4` 属性，权重之和归一化为 `1.0`。`gltf.Load` 也会解码 `JOINTS_1` / `WEIGHTS_1` 及之后的各组（`Primitive.Joints` / `Primitive.Weights`，关节范围与有限值检查与第 0 组相同）；影响更多的顶点在所有组中保留最大的四个并重新归一化，`scenemodel` 和 `game check` 会报告被丢弃的权重 |
 
 ### 3D 资产的目录组织
 
@@ -73,7 +73,7 @@ Blender 默认使用右手 **Z-up** 视口（`+X` 向右、`+Y` 朝屏幕内、`
 2. **限制为每顶点 4 根骨骼影响**：
    - 选中蒙皮网格，进入 *Weight Paint* 模式，执行 `Weights → Limit Total` 并将 **Limit 设为 `4`**。
    - 紧接着执行 `Weights → Normalize All`（取消勾选 *Lock Active*），保证每个顶点的权重之和严格等于 `1.0`。
-   - 在 glTF 导出器的 *Data → Skinning* 下勾选 `Skinning`，并**取消勾选 `Include All Bone Influences`**，确保只输出一组 `JOINTS_0` 和 `WEIGHTS_0`（4 骨骼上限）。
+   - 在 glTF 导出器的 *Data → Skinning* 下勾选 `Skinning`，并**取消勾选 `Include All Bone Influences`**，确保只输出一组 `JOINTS_0` 和 `WEIGHTS_0`（4 骨骼上限）。带有更多影响导出的文件仍能加载，但每个顶点只保留最大的四个影响，变形会与 Blender 中不同。
 3. **通过 Actions / NLA 导出多段动画**：
    - 为每段动画赋予清晰的 Action 名称（如 `Idle`、`Walk`、`Jump`、`Wave`）。
    - 在 *Non-Linear Animation*（NLA）编辑器中把每个 Action 推入 NLA 轨道，避免未激活的 Action 被 Blender 丢弃。
@@ -370,7 +370,7 @@ go tool nsgo test ./pkg/placeholder/internal/samplegltf -update
 | 材质发黑、纯白或丢失贴图 | 使用了 Blender 专属程序化节点，或贴图未打包 | 将程序化材质烘焙为 PBR 贴图接入 `Principled BSDF`，并导出为 `.glb` |
 | 走路循环播完后角色瞬移回原点 | 原地循环动画里残留了根运动位移 | 原地循环清零 `Root`/`Hips` 水平位移；若使用根运动则在游戏逻辑中消费根骨骼增量 |
 | 导出的 glTF 中没有 `extras.events` | 导出时未勾选自定义属性，或属性挂在了 Object 而非 Action 上 | 将事件写入每个 Action 的 `action["events"]`，并在导出时勾选 `Include → Custom Properties` |
-| `gltf.Load` 拒绝加载文件 | 导出器写出了规范禁止的数据：索引超出顶点数、属性或变形目标的元素数不一致、顶点数据含 NaN/Inf、`JOINTS_0` 超出蒙皮关节列表、稀疏索引未递增、GLB 含第二个 JSON 块，或 `asset.minVersion` 高于 2.0 | 修正源网格（或重新导出），并用 Khronos `gltf_validator` 检查；错误信息会指出网格、图元和元素 |
+| `gltf.Load` 拒绝加载文件 | 导出器写出了规范禁止的数据：索引超出顶点数、属性或变形目标的元素数不一致、顶点数据含 NaN/Inf、`JOINTS_n` 超出蒙皮关节列表、稀疏索引未递增、GLB 含第二个 JSON 块，或 `asset.minVersion` 高于 2.0 | 修正源网格（或重新导出），并用 Khronos `gltf_validator` 检查；错误信息会指出网格、图元和元素 |
 | 节点的 `Translation`/`Rotation`/`Scale` 与 `LocalMatrix` 不一致 | 节点的 `matrix` 带有切变，TRS 无法表达，此时 `Node.MatrixNotTRS` 为 true | 使用 `LocalMatrix`，或在 Blender 中应用变换，让节点以普通 TRS 导出 |
 
 ### Basis Universal 纹理

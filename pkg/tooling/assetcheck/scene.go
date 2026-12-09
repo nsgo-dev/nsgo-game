@@ -1536,8 +1536,30 @@ func (c *checker) loadModel(p string) *gltf.Document {
 		c.problem(p, line, "%v", err)
 		doc = nil
 	}
+	if doc != nil {
+		c.checkSkinInfluences(p, doc)
+	}
 	c.models[p] = doc
 	return doc
+}
+
+// checkSkinInfluences warns when skinned vertices of the glTF model at p have more than four non-zero joint influences across their JOINTS_n / WEIGHTS_n sets, which scenemodel reduces to the four largest (render3d.GLTFSkinInfluences), so the model deforms differently from its authoring tool. Each mesh drawn by a skinned node counts once.
+func (c *checker) checkSkinInfluences(p string, doc *gltf.Document) {
+	var loss render3d.SkinInfluenceLoss
+	seen := make(map[int]bool)
+	for i := range doc.Nodes {
+		gn := &doc.Nodes[i]
+		if gn.Skin < 0 || gn.Skin >= len(doc.Skins) || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) || seen[gn.Mesh] {
+			continue
+		}
+		seen[gn.Mesh] = true
+		for pi := range doc.Meshes[gn.Mesh].Primitives {
+			loss.Merge(render3d.GLTFSkinInfluenceLoss(&doc.Meshes[gn.Mesh].Primitives[pi]))
+		}
+	}
+	if loss.Vertices > 0 {
+		c.warning(p, 0, "%d skinned vertices have more than four joint influences; each keeps its four largest, dropping up to %.1f%% of a vertex's weight", loss.Vertices, 100*loss.MaxDropped)
+	}
 }
 
 // modelFileUnusable reports whether a buffer or image file the glTF model at p names (refs.FieldModelBuffer, refs.FieldModelImage) cannot be used: it cannot be read, or it is a Git LFS pointer whose content was not fetched.

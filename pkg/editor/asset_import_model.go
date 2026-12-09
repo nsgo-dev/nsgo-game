@@ -1567,7 +1567,8 @@ func buildPreviewPrimitiveMesh(
 			if hasNorm {
 				n = norm[i]
 			}
-			pOut, nOut := render3d.SkinVertex(pos[i], n, prim.Joints0[i], prim.Weights0[i], jointMats)
+			joints, weights, _ := render3d.GLTFSkinInfluences(prim, i)
+			pOut, nOut := render3d.SkinVertex(pos[i], n, joints, weights, jointMats)
 			sp[i] = pOut
 			if hasNorm {
 				sn[i] = nOut
