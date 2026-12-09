@@ -1173,7 +1173,9 @@ type Renderer struct {
 	viewportW        float32
 	viewportH        float32
 
-	fogScratch             []byte
+	fogScratch []byte
+	// fogUploaded is the Built.Environment.Fog last written to fogBuf, so Prepare rewrites the buffer only after a game changes the fog.
+	fogUploaded            render3d.Fog
 	envScratch             [sceneEnvUniformSize]byte
 	drawScratch            [render3d.PBRDrawUniformSize]byte
 	transDrawScratch       [sceneTransDrawUniformSize]byte
@@ -2539,6 +2541,7 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	// Upload initial fog & env uniforms.
 	r.fogScratch = render3d.AppendFogUniforms(r.fogScratch[:0], r.built.Environment.Fog.Uniforms())
 	dev.WriteBuffer(r.fogBuf, 0, r.fogScratch)
+	r.fogUploaded = r.built.Environment.Fog
 	vpW, vpH := r.effectiveViewport()
 	r.writeEnvUniform(false, false, false, 0.1, 1000, vpW, vpH)
 	return nil
@@ -4227,6 +4230,11 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		}
 	}
 	if writeGPU {
+		if fog := r.built.Environment.Fog; fog != r.fogUploaded && r.fogBuf != nil {
+			r.fogScratch = render3d.AppendFogUniforms(r.fogScratch[:0], fog.Uniforms())
+			r.dev.WriteBuffer(r.fogBuf, 0, r.fogScratch)
+			r.fogUploaded = fog
+		}
 		near, far := r.depthRange(cam)
 		r.writeEnvUniform(r.dirShadowActive, r.ptShadowActive, r.spotShadowActive, near, far, vpW, vpH)
 		r.writeOutlineViewport()
