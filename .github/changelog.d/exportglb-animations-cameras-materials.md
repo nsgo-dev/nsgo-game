@@ -1,4 +1,0 @@
-### Added
-
-- `game/pkg/scenemodel`: `ExportOptions.Animations` writes sampled clips (such as `cutscene.SampleGLTFAnimation`'s) into `ExportGLB`'s output as LINEAR translation, rotation and scale channels on the exported nodes, skin joints included, so one call exports an animated, skinned, mapped asset; a clip's `CameraNode` is written as a root camera node, and a channel on a hidden node is left out and reported as `animation_channel`. `ExportOptions.Cameras` writes the scene's cameras as glTF cameras on their nodes instead of skipping them. `ExportReport` counts `Cameras` and `Animations`. `ExportOptions` is no longer comparable with `==` (#3693).
-- `game/pkg/scenemodel`: `ExportGLB` writes `KHR_materials_unlit` for unlit materials and `KHR_materials_transmission` (factor and texture) for transmissive ones, and composes a `RoughnessTexture` without a `MetallicRoughnessTexture` into a metallic-roughness PNG instead of reporting it as `roughness_texture` (#3693).

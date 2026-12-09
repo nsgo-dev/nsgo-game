@@ -1,3 +1,0 @@
-### Fixed
-
-- `game/pkg/scenemodel`: `ExportGLB` writes the skinned mesh node of a glTF model (`model:`) as a scene root with no transform under its source name, instead of below the placing object's transform, so viewers that apply a skinned mesh node's transform place an imported character where the engine draws it and the Khronos validator no longer reports `NODE_SKINNED_MESH_NON_ROOT` or `NODE_SKINNED_MESH_LOCAL_TRANSFORMS` for it. A source mesh node with exported children or animation channels keeps them on a transform-only node named `<node>_transform`, which channels naming the source node target. Scenes without skinned glTF models export as before (#3733).

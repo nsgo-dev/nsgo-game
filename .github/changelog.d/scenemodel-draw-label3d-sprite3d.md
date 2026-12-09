@@ -1,3 +1,0 @@
-### Added
-
-- `game/pkg/scenemodel`: `Build` builds an object's `label3d` and `sprite3d` records into `Built.Labels3D` and `Built.Sprites3D`, and `Renderer` (including `RenderImage`) draws them with `render3d.Label3D` and `render3d.Sprite3D`: camera-facing, axial or fixed as the record asks, depth-tested against the scene, alpha-blended back to front with the transparent parts, in the object's modulate, tint and alpha, and following the node's transform, visibility and layer, so cutscenes animate them as other objects. Label fonts are `.ttf` / `.otf` files rasterized into a distance field (Go Regular by default) or prebuilt `.json` / `.fnt` SDF fonts; sprite sheets step through their `frames` grid at `fps` with `Built.SeekTime` (#3703).

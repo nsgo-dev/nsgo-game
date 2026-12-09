@@ -1,3 +1,0 @@
-### Added
-
-- `game/scenemodel`: `RenderImageOptions.TransparentBackground` clears to transparent black and skips the sky, keeping premultiplied alpha through the tone map, FXAA and screen effects; `RenderImageOptions.Antialiasing` overrides the scene's `environment.antialiasing`, which `RenderImage` and `ImageRenderer` now apply (`fxaa` through `render3d.ApplyFXAA`, MSAA modes as the sample count when `MSAA` is 0); `ImageRenderer.RenderLinear` and `RenderSceneCameraLinear` return the HDR path's linear frame before the tone map as a `LinearImage`; and `ImageRenderer.LastStats` returns the last frame's `render3d.RenderStats` (#3673).
