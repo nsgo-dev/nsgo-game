@@ -60,3 +60,27 @@ func TestCSGMeshKeyWithoutAttributesIsUnchanged(t *testing.T) {
 		t.Fatalf("cache key = %s, want %s", got, want)
 	}
 }
+
+// TestCSGMeshKeyRecordsUVs checks that the key of a csg.mesh operand with TEXCOORD_0 is the one it had before missing UVs were box-projected (#3725), and that all-zero UVs, which now draw differently from missing ones, get a key of their own.
+func TestCSGMeshKeyRecordsUVs(t *testing.T) {
+	box, err := csg.Box(math3d.Vec3{X: 1, Y: 1, Z: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := func(uvs []math3d.Vec2) []byte {
+		res := box.ToMesh()
+		res.Mesh.UVs = uvs
+		glb, err := csg.EncodeGLB(res, csg.GLBOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return glb
+	}
+	if got, want := csgMeshKey(t, encode(box.ToMesh().Mesh.UVs)), "2f51b80a54b030367bef98bc18ce0a7eab1c9f4269474a154fd35386bcb37f52"; got != want {
+		t.Fatalf("key with TEXCOORD_0 = %s, want %s", got, want)
+	}
+	zero := csgMeshKey(t, encode(make([]math3d.Vec2, len(box.ToMesh().Mesh.Positions))))
+	if missing := csgMeshKey(t, encode(nil)); zero == missing {
+		t.Fatalf("all-zero UVs and missing UVs share key %s", zero)
+	}
+}

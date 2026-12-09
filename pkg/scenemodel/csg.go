@@ -546,7 +546,7 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 				writeFloat32Hash(h, c.W)
 			}
 		}
-		// NORMAL and TEXCOORD_0 travel through the booleans too, so editing them must rebuild. loadCSGMesh fills a missing attribute with zeros, so all-zero data writes nothing: it gives the same result as a missing attribute, and a mesh without normals or UVs keeps the key it had before they were hashed.
+		// NORMAL and TEXCOORD_0 travel through the booleans too, so editing them must rebuild. loadCSGMesh fills a missing NORMAL with zeros, which csg.FromMesh replaces with the face normal as it would a missing one, so all-zero normals write nothing and a mesh without normals keeps the key it had before they were hashed.
 		if slices.ContainsFunc(m.Normals, func(n math3d.Vec3) bool { return n != math3d.Vec3{} }) {
 			writeStringHash(h, "normals")
 			writeUint32Hash(h, uint32(len(m.Normals)))
@@ -556,7 +556,8 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 				writeFloat32Hash(h, n.Z)
 			}
 		}
-		if slices.ContainsFunc(m.UVs, func(uv math3d.Vec2) bool { return uv != math3d.Vec2{} }) {
+		// loadCSGMesh keeps UVs only when the file has TEXCOORD_0 and otherwise leaves them empty for csg.FromMesh to box-project, so a mesh without UVs writes nothing and keeps its key, while all-zero UVs, which no longer give the same result, write theirs.
+		if len(m.UVs) > 0 {
 			writeStringHash(h, "uvs")
 			writeUint32Hash(h, uint32(len(m.UVs)))
 			for _, uv := range m.UVs {
@@ -785,6 +786,7 @@ func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {
 	}
 	var out render3d.Mesh
 	colored := false
+	textured := true
 	visiting := make([]bool, len(doc.Nodes))
 	var visitNode func(idx int, parentMat math3d.Mat4)
 	visitNode = func(idx int, parentMat math3d.Mat4) {
@@ -807,6 +809,9 @@ func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {
 					continue
 				}
 				base := uint32(len(out.Positions))
+				if len(prim.TexCoords0) == 0 {
+					textured = false
+				}
 				for i, p := range prim.Positions {
 					out.Positions = append(out.Positions, world.TransformPoint(p))
 					var nrm math3d.Vec3
@@ -860,6 +865,10 @@ func (b *builder) loadCSGMesh(path string) (render3d.Mesh, error) {
 	}
 	if !colored {
 		out.LinearColors = nil
+	}
+	// A file without TEXCOORD_0 on every primitive gets no UVs, so csg.FromMesh box-projects the whole mesh as it does other operands instead of sampling UV (0, 0); keeping some primitives' UVs would leave the rest at zero.
+	if !textured {
+		out.UVs = nil
 	}
 	return out, nil
 }
