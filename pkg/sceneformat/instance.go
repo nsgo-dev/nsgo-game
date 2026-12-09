@@ -234,7 +234,13 @@ func (s *BuiltScene) Instantiate(doc *SceneDoc, resolver AssetResolver, opts Ins
 
 	rootBO, err := buildSubtreeObject(s.visTable, bl, parent, &rootDoc, resolver, getters, localObjs, &drawables, &emitters, &materialed)
 	if err != nil {
-		return nil, err
+		return nil, locateObjectField(err, func(id string) []string {
+			orig, ok := strings.CutPrefix(id, prefix+"/")
+			if !ok {
+				return nil
+			}
+			return docObjectPath(resolved, -1, orig)
+		})
 	}
 
 	// Validate and pre-extract 2D lights & occluders (visible world-space layers only).
@@ -1511,11 +1517,11 @@ func buildSubtreeObject(
 	if od.Sprite != nil {
 		atlas, err := g.getAtlas(od.Sprite.Atlas)
 		if err != nil {
-			return nil, objectErr(bl.Name, od.ID, err)
+			return nil, objectFieldErr(bl.Name, od.ID, err, "sprite", "atlas")
 		}
 		frame, ok := atlas.Frames[od.Sprite.Frame]
 		if !ok {
-			return nil, objectErr(bl.Name, od.ID, fmt.Errorf("atlas %q has no frame %q", od.Sprite.Atlas, od.Sprite.Frame))
+			return nil, objectFieldErr(bl.Name, od.ID, &missingFrameError{atlas: od.Sprite.Atlas, frame: od.Sprite.Frame}, "sprite", "frame")
 		}
 		sp := sprite.NewSprite(frame)
 		if parent == nil {
@@ -2052,11 +2058,11 @@ func (s *BuiltScene) NewInstancePool(doc *SceneDoc, resolver AssetResolver, opts
 		if od.Sprite != nil {
 			atlas, err := getters.getAtlas(od.Sprite.Atlas)
 			if err != nil {
-				return objectErr(bl.Name, od.ID, err)
+				return objectFieldErr(bl.Name, od.ID, err, "sprite", "atlas")
 			}
 			frame, ok := atlas.Frames[od.Sprite.Frame]
 			if !ok {
-				return objectErr(bl.Name, od.ID, fmt.Errorf("atlas %q has no frame %q", od.Sprite.Atlas, od.Sprite.Frame))
+				return objectFieldErr(bl.Name, od.ID, &missingFrameError{atlas: od.Sprite.Atlas, frame: od.Sprite.Frame}, "sprite", "frame")
 			}
 			node.atlas = atlas
 			node.frame = frame
@@ -2138,7 +2144,7 @@ func (s *BuiltScene) NewInstancePool(doc *SceneDoc, resolver AssetResolver, opts
 	for li := range resolved.Layers {
 		for j := range resolved.Layers[li].Objects {
 			if err := compileNode(&resolved.Layers[li].Objects[j], 0); err != nil {
-				return nil, err
+				return nil, locateObjectField(err, func(id string) []string { return docObjectPath(resolved, li, id) })
 			}
 		}
 	}

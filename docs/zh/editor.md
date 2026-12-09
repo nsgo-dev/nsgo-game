@@ -366,6 +366,8 @@ built.Draw(d)
 
 `Build`、实例化场景或 `Spawn` 在图层中某个对象上失败时，错误是 `*sceneformat.ObjectError`，其 `Layer` 和 `Object` 分别是图层名和对象 ID，工具可以用 `errors.As` 找到出错的对象，无需匹配错误消息。它包装了原始原因，因此 `errors.Is` 仍能识别原始错误（例如文件不存在或 `entities.ErrWorldDisposed`），`errors.As` 仍能找到 `*sceneformat.FieldError`；消息格式与之前相同，为 `sceneformat: layer "<layer>" object "<id>": <cause>`。组件 `Spawn` 失败时保留 `sceneformat: layer "<layer>" object "<id>" component "<name>": <cause>` 消息，不是 `ObjectError`。
 
+精灵所引用的图集中没有对象给出的帧名，或图集无法加载时，`Build`、`Instantiate` 或 `NewInstancePool` 返回的 `ObjectError` 包装一个 `*sceneformat.FieldError`，其 `Path` 止于该对象的 `sprite.frame` 或 `sprite.atlas`，例如 `layers`、`1`、`objects`、`0`、`sprite`、`frame`，按场景列出的对象计数（实例化或继承其他场景文件的场景按解析后的场景计数）。缺少帧时可用 `errors.Is` 匹配 `sceneformat.ErrMissingFrame`；图集无法加载时仍包装解析器返回的错误。错误消息保持不变。
+
 ### Schema
 
 场景格式的 JSON Schema 发布在 `https://nsgo.games/schemas/scene.v1.json`（`sceneformat.SchemaURL`）、`https://nsgo.games/schemas/scene.v2.json`（`sceneformat.SchemaURLV2`，用于实例化或继承其他场景文件、引用 glTF 模型、含分层网格或 LDtk 关卡的场景）、`https://nsgo.games/schemas/scene.v3.json`（`sceneformat.SchemaURLV3`，用于支持视差和重复图层的版本 3 场景），以及支持 3D 光源、场景环境、3D 相机、局部雾体积与 `smokeDomain` 气体域的版本 4 Schema `https://nsgo.games/schemas/scene.v4.json`（`sceneformat.SchemaURLV4`）。`Encode` 在每个文件开头写入与其版本对应的 `# yaml-language-server: $schema=…` 这一行（`sceneformat.SchemaCommentFor`），VS Code 的 YAML 扩展以及其他带 YAML 语言服务器的编辑器可借此在编写场景时校验和补全。参见 [YAML 文件的 Schema](schemas.md)。

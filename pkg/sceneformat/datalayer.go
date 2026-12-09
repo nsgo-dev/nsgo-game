@@ -757,7 +757,8 @@ func (s *BuiltScene) stageUnprefixedObject(
 
 	rootBO, err := buildSubtreeObject(s.visTable, bl, parent, &od, resolver, *getters, localObjs, &drawables, &emitters, &materialed)
 	if err != nil {
-		return nil, err
+		// A data-layer object is built from its blueprint, after Build, with no document path to report.
+		return nil, locateObjectField(err, func(string) []string { return nil })
 	}
 	// Apply effective data-layer active/inactive flags to every object in the subtree.
 	var markActive func(bo *BuiltObject, parentState DataLayerState)

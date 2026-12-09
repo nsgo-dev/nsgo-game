@@ -443,6 +443,8 @@ func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
 		built.Modulate = c
 	}
 	built.initDataLayers(doc, resolver)
+	// pathDoc keeps every object a data layer leaves unloaded, so a FieldError path counts the objects as the scene lists them.
+	pathDoc := doc
 	if len(doc.DataLayers) > 0 {
 		// Clone doc so unloaded data-layer objects can be kept in blueprints without mutating the caller's SceneDoc.
 		doc = doc.Clone()
@@ -660,7 +662,7 @@ func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
 		for j := range ld.Objects {
 			bo, err := buildObject(built, bl, nil, &ld.Objects[j], &objAlloc, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, &drawables)
 			if err != nil {
-				return nil, err
+				return nil, locateObjectField(err, func(id string) []string { return docObjectPath(pathDoc, idx, id) })
 			}
 			bl.Objects = append(bl.Objects, bo)
 		}
@@ -830,11 +832,11 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	if od.Sprite != nil {
 		atlas, err := getAtlas(od.Sprite.Atlas)
 		if err != nil {
-			return nil, objectErr(bl.Name, od.ID, err)
+			return nil, objectFieldErr(bl.Name, od.ID, err, "sprite", "atlas")
 		}
 		frame, ok := atlas.Frames[od.Sprite.Frame]
 		if !ok {
-			return nil, objectErr(bl.Name, od.ID, fmt.Errorf("atlas %q has no frame %q", od.Sprite.Atlas, od.Sprite.Frame))
+			return nil, objectFieldErr(bl.Name, od.ID, &missingFrameError{atlas: od.Sprite.Atlas, frame: od.Sprite.Frame}, "sprite", "frame")
 		}
 		sp := slab.allocSprite()
 		*sp = sprite.NewSprite(frame)
