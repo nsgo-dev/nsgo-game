@@ -4,8 +4,8 @@ import "testing"
 
 func TestAllOfficialTemplatesHaveEmbeddedArtwork(t *testing.T) {
 	all := append(DefaultTemplates(), DefaultAppTemplates()...)
-	if len(all) != 34 {
-		t.Fatalf("official template count = %d, want 34", len(all))
+	if len(all) != 38 {
+		t.Fatalf("official template count = %d, want 38", len(all))
 	}
 	for _, tpl := range all {
 		data, ok := loadTemplateArtwork(tpl.ID)

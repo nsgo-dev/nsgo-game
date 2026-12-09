@@ -602,9 +602,14 @@ func TestWorkspaceModeIsolationAndPersistence(t *testing.T) {
 			t.Fatalf("App mode leaked non-app project: %+v", p)
 		}
 	}
-	if got := len(l.ModeTemplates()); got != 7 {
-		t.Fatalf("App mode templates = %d, want 7", got)
+	if got := len(l.ModeTemplates()); got != 11 {
+		t.Fatalf("App mode templates = %d, want 11", got)
 	}
+	l.SetTemplateCategory("tsx")
+	if got := len(l.FilteredModeTemplates()); got != 5 {
+		t.Fatalf("App mode TSX templates = %d, want 5", got)
+	}
+	l.SetTemplateCategory("all")
 	if got := len(l.ModeDocArticles()); got == 0 {
 		t.Fatal("expected built-in NSGo App docs in App mode")
 	}

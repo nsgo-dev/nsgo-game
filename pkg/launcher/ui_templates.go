@@ -17,8 +17,9 @@ func templatesView(l *Launcher) core.Node {
 		tabs = [][2]string{
 			{"all", l.tr("全部", "All")},
 			{"go", l.tr("Go 原生", "Go Native")},
+			{"tsx", "TSX"},
 			{"desktop", l.tr("桌面", "Desktop")},
-			{"fullstack", l.tr("全栈 / TSX", "Full-stack / TSX")},
+			{"fullstack", l.tr("全栈", "Full-Stack")},
 		}
 	} else {
 		tabs = [][2]string{

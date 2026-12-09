@@ -4780,15 +4780,19 @@ func (l *Launcher) FilteredModeTemplates() []Template {
 		if mode == ModeApp {
 			switch cat {
 			case "go":
-				if t.ID == "nsgo-go" || t.ID == "nsgo-tabs" || t.ID == "nsgo-fetch" {
+				if strings.HasPrefix(t.Tags, "Go") || t.Category == "go" {
 					out = append(out, t)
 				}
 			case "desktop":
-				if t.ID == "nsgo-desktop" || t.ID == "nsgo-notes" {
+				if t.Category == "desktop" || strings.Contains(t.Tags, "桌面") {
+					out = append(out, t)
+				}
+			case "tsx":
+				if strings.HasPrefix(t.Tags, "TSX") || t.Category == "tsx" {
 					out = append(out, t)
 				}
 			case "fullstack":
-				if t.ID == "nsgo-server-todolist" || t.ID == "nsgo-tsx" {
+				if t.Category == "fullstack" || strings.Contains(t.Tags, "全栈") {
 					out = append(out, t)
 				}
 			}
