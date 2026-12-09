@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"image/png"
+	"math"
 	"path"
 	"strings"
 
@@ -336,15 +337,18 @@ func staticLightFromScene(l *scenemodel.Light) (StaticLight, bool) {
 		kind = LightPoint
 	case sceneformat.LightSpot:
 		kind = LightSpot
+	case sceneformat.LightArea:
+		kind = LightArea
 	default:
 		return StaticLight{}, false
 	}
 	wt := l.Node.WorldTransform()
-	dir := wt.Rot.Norm().RotateVec3(math3d.Vec3Forward())
+	rot := wt.Rot.Norm()
+	dir := rot.RotateVec3(math3d.Vec3Forward())
 	if dir.LenSq() <= 1e-12 {
 		dir = math3d.Vec3Forward()
 	}
-	return StaticLight{
+	sl := StaticLight{
 		Kind:           kind,
 		Position:       wt.Pos,
 		Direction:      dir,
@@ -353,7 +357,14 @@ func staticLightFromScene(l *scenemodel.Light) (StaticLight, bool) {
 		Range:          l.Doc.Range,
 		InnerConeAngle: math3d.DegToRad(l.Doc.InnerCone),
 		OuterConeAngle: math3d.DegToRad(l.Doc.EffectiveOuterCone()),
-	}, true
+	}
+	if kind == LightArea {
+		// The rectangle spans the node's local X and Y, scaled by its world scale, as scenemodel.Built.SceneLights builds render3d.AreaLight.
+		sl.Right = rot.RotateVec3(math3d.Vec3Right())
+		sl.Width = l.Doc.Size[0] * float32(math.Abs(float64(wt.Scale.X)))
+		sl.Height = l.Doc.Size[1] * float32(math.Abs(float64(wt.Scale.Y)))
+	}
+	return sl, true
 }
 
 func insetProbeBounds(b math3d.AABB) math3d.AABB {

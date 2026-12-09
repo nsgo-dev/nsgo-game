@@ -106,7 +106,7 @@ func TestRenderCameraDirectLightMatchesLambert(t *testing.T) {
 	}
 }
 
-// cornerScene is a floor, a red wall and an emissive panel under a gradient sky, so every lighting path contributes noise.
+// cornerScene is a floor, a red wall, an emissive panel and an area light under a gradient sky, so every lighting path contributes noise.
 func cornerScene() *Scene {
 	floor := cameraQuad(2)
 	rotX := math3d.RotateX(-math.Pi / 2)
@@ -117,8 +117,11 @@ func cornerScene() *Scene {
 			{Object: "wall", Mesh: floor, World: math3d.Translate(math3d.Vec3{X: -1}).Mul(rotY), Material: Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.1, Z: 0.1}}},
 			{Object: "lamp", Mesh: cameraQuad(0.3), World: math3d.Translate(math3d.Vec3{Y: 1.5}).Mul(math3d.RotateX(math.Pi / 2)), Material: Material{Emissive: math3d.Vec3{X: 4, Y: 4, Z: 3}, DoubleSided: true}},
 		},
-		Lights: []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{X: 1, Y: 1, Z: 1}, Color: math3d.Vec3One(), Intensity: 4}},
-		Sky:    Sky{Enabled: true, Gradient: true, Zenith: math3d.Vec3{X: 0.3, Y: 0.5, Z: 0.9}, Horizon: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}, Ground: math3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2}},
+		Lights: []StaticLight{
+			{Kind: LightPoint, Position: math3d.Vec3{X: 1, Y: 1, Z: 1}, Color: math3d.Vec3One(), Intensity: 4},
+			{Kind: LightArea, Position: math3d.Vec3{X: 0.5, Y: 2, Z: 0.5}, Direction: math3d.Vec3{Y: -1}, Right: math3d.Vec3{X: 1}, Width: 0.8, Height: 0.5, Color: math3d.Vec3One(), Intensity: 6},
+		},
+		Sky: Sky{Enabled: true, Gradient: true, Zenith: math3d.Vec3{X: 0.3, Y: 0.5, Z: 0.9}, Horizon: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}, Ground: math3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2}},
 	}
 }
 

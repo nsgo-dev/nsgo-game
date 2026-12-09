@@ -1287,7 +1287,7 @@ cam, _ := built.ActiveCamera(16.0 / 9.0)
 img, err := lightbake.RenderCameraImage(built, cam, lightbake.CameraRenderOptions{Width: 640, Height: 360, Samples: 64, Seed: 1})
 ```
 
-摄像机可以是任意 `*scene3d.Camera`，例如 `scenemodel.Camera.SceneCamera` 或 `Built.ActiveCamera` 返回的摄像机；透视和正交投影都支持。与 `BakeScene` 不同，渲染不需要 `lightmap` 块或 UV2：它采用所有可见且启用的可绘制对象，以及所有可见、启用且 `bake` 不是 `off` 的光源，再加上环境的天空和自发光表面。天空只像光栅化器的基于图像的光照那样照亮画面，按 `iblIntensity` 缩放，所以没有设置它的 `color`、`gradient` 或 `procedural` 天空不增加光照，但仍显示在场景背后；`BakeScene` 则始终用整个天空照明，因为运行时光照贴图会取代环境光和基于图像的光照。
+摄像机可以是任意 `*scene3d.Camera`，例如 `scenemodel.Camera.SceneCamera` 或 `Built.ActiveCamera` 返回的摄像机；透视和正交投影都支持。与 `BakeScene` 不同，渲染不需要 `lightmap` 块或 UV2：它采用所有可见且启用的可绘制对象，以及所有可见、启用且 `bake` 不是 `off` 的光源，再加上环境的天空和自发光表面。面光源每个采样在矩形上随机取一点并发射一条阴影光线，因此会投下柔和阴影（光栅化器的面光源没有阴影），强度约定与光栅化器相同（`radiance = intensity / area`）；与光栅化器一样，摄像机光线看不到发光面本身。追踪器无法计算的光源类型会使渲染失败，而不是被忽略。天空只像光栅化器的基于图像的光照那样照亮画面，按 `iblIntensity` 缩放，所以没有设置它的 `color`、`gradient` 或 `procedural` 天空不增加光照，但仍显示在场景背后；`BakeScene` 则始终用整个天空照明，因为运行时光照贴图会取代环境光和基于图像的光照。
 
 - **着色**：表面按 Lambert 漫反射处理。像素的线性辐射度等于表面自发光，加上漫反射反照率乘以从光源、自发光表面和 `Bounces` 次余弦加权漫反射弹射（默认 `3`；`DirectOnly` 不追踪弹射）收集到的辐照度 / π，这正是光栅化器 PBR 着色中的漫反射项。没有击中任何几何体的主光线返回天空，不含环境的环境光项。
 - **输出**：`RenderCamera` 以 `CameraImage` 返回每个像素平均后的线性辐射度；`RenderCameraImage` 通过 `render3d.ApplyToneMap` 应用 `built.Environment.ToneMap`（曝光、色调映射算子和颜色调整）。

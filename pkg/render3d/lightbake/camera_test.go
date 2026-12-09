@@ -2,6 +2,7 @@ package lightbake_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -304,5 +305,118 @@ func TestRenderCameraSkyLightingMatchesRasterizer(t *testing.T) {
 				t.Fatalf("pathtrace shadow/lit ratio %.3f, raster %.3f: want within 0.05", tracedRatio, rasterRatio)
 			}
 		})
+	}
+}
+
+// areaShadowSceneYAML is a unit cube on a floor under a square area light 4 m up and 1.5 m toward -X, facing down, so the cube's shadow falls toward +X (issue #3760). The %g verbs are the light's width, height and intensity.
+const areaShadowSceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+        "y": -0.1
+        scaleX: 20
+        scaleY: 0.2
+        scaleZ: 20
+      - id: cube
+        mesh: box
+        "y": 0.5
+      - id: panel
+        x: -1.5
+        "y": 4
+        rotX: -1.5707963
+        light:
+          kind: area
+          size: [%g, %g]
+          intensity: %g
+`
+
+// TestRenderCameraAreaLightShadowAndIntensity checks that RenderCamera lights a scene with an area light, that the cube's shadow on the floor has a penumbra that widens with the light's size, and that the unshadowed floor matches the rasterizer's area light shading.
+func TestRenderCameraAreaLightShadowAndIntensity(t *testing.T) {
+	const w, h = 160, 160
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 10}, 8, 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Z: -1})
+	luminance := func(c math3d.Vec3) float32 { return 0.2126*c.X + 0.7152*c.Y + 0.0722*c.Z }
+	at := func(img *lightbake.CameraImage, p math3d.Vec3) float32 {
+		s, _, ok := cam.WorldToScreen(p, w, h)
+		if !ok {
+			t.Fatalf("%v is off screen", p)
+		}
+		return luminance(img.At(int(s.X), int(s.Y)))
+	}
+	// render path-traces the scene, and the floor alone when withCube is false.
+	render := func(size, intensity float32, withCube bool) *lightbake.CameraImage {
+		t.Helper()
+		built := buildCornerScene(t, fmt.Sprintf(areaShadowSceneYAML, size, size, intensity))
+		built.Objects["cube"].SetVisible(withCube)
+		img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 128, DirectOnly: true, Seed: 11})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	if dark := render(1, 0, true); at(dark, math3d.Vec3{X: 3}) != 0 {
+		t.Fatal("an area light of intensity 0 lit the floor")
+	}
+	// penumbra counts the floor samples along +X past the cube's edge where the cube passes between 10% and 90% of the light the bare floor gets.
+	penumbra := func(size float32) int {
+		shadowed, bare := render(size, 60, true), render(size, 60, false)
+		n := 0
+		for x := float32(0.55); x <= 3.5; x += 0.025 {
+			p := math3d.Vec3{X: x}
+			if v := at(shadowed, p) / at(bare, p); v > 0.1 && v < 0.9 {
+				n++
+			}
+		}
+		// The cube's top edge at x = 0.5 throws the small light's umbra to about x = 1.17.
+		if v := at(shadowed, math3d.Vec3{X: 0.8}) / at(bare, math3d.Vec3{X: 0.8}); size < 1 && !(v < 0.1) {
+			t.Fatalf("size %g: floor at x = 0.8 gets %.3f of the bare floor's light, want the cube's umbra", size, v)
+		}
+		return n
+	}
+	ps, pl := penumbra(0.4), penumbra(2.4)
+	t.Logf("penumbra samples (2.5 cm apart): size 0.4 -> %d, size 2.4 -> %d", ps, pl)
+	if !(pl > 3*ps && ps > 0) {
+		t.Fatalf("penumbra samples %d (size 0.4) and %d (size 2.4): want the larger light's penumbra over three times as wide", ps, pl)
+	}
+
+	// The rasterizer shades area lights without shadows, so compare where the cube does not shadow the floor, averaging 3x3 pixels. Its diffuse term is weighted by 1 - F (F0 = 0.04) and it adds GGX specular, which the Lambertian tracer lacks; those account for up to about 5% here.
+	traced := render(2.4, 60, true)
+	built := buildCornerScene(t, fmt.Sprintf(areaShadowSceneYAML, 2.4, 2.4, 60.0))
+	ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: w, Height: h, HDR: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ir.Close()
+	raster, err := ir.RenderLinear(cam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []math3d.Vec3{{X: -1.5}, {X: -3, Z: 2.5}, {Z: -3.5}} {
+		s, _, _ := cam.WorldToScreen(p, w, h)
+		var r, tr float32
+		for y := int(s.Y) - 1; y <= int(s.Y)+1; y++ {
+			for x := int(s.X) - 1; x <= int(s.X)+1; x++ {
+				c := raster.At(x, y)
+				r += luminance(math3d.Vec3{X: c[0], Y: c[1], Z: c[2]})
+				tr += luminance(traced.At(x, y))
+			}
+		}
+		t.Logf("floor at %v: pathtrace %.4f, raster %.4f", p, tr/9, r/9)
+		if d := tr/r - 1; d > 0.07 || d < -0.07 {
+			t.Errorf("floor at %v: pathtrace %.4f, raster %.4f: want within 7%%", p, tr/9, r/9)
+		}
+	}
+}
+
+// TestRenderCameraReportsUnsupportedLightKinds checks that RenderCamera refuses a light it cannot evaluate instead of rendering without it.
+func TestRenderCameraReportsUnsupportedLightKinds(t *testing.T) {
+	built := buildCornerScene(t, fmt.Sprintf(areaShadowSceneYAML, 1.0, 1.0, 10.0))
+	built.Lights[0].Doc.Kind = "laser"
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 5}, 1, 1, 0.1, 50)
+	_, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: 1, Height: 1})
+	if err == nil || !strings.Contains(err.Error(), `"panel"`) || !strings.Contains(err.Error(), `"laser"`) {
+		t.Fatalf("err = %v, want an error naming the light and its kind", err)
 	}
 }

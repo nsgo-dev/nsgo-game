@@ -199,6 +199,8 @@ const (
 	LightDirectional LightKind = iota
 	LightPoint
 	LightSpot
+	// LightArea is a one-sided rectangle centered on Position, emitting along Direction, with Width along Right and Height along Right x Direction, as [render3d.AreaLight]. Intensity is spread over the rectangle (radiance = Intensity / (Width * Height)), and the tracer samples a point on it with a shadow ray per sample, so its shadows are soft.
+	LightArea
 )
 
 // StaticLight is a light marked `bake: static` evaluated during lightmap and probe baking.
@@ -211,6 +213,10 @@ type StaticLight struct {
 	Range          float32 // 0 = unbounded inverse square
 	InnerConeAngle float32 // radians (spot only)
 	OuterConeAngle float32 // radians (spot only)
+	// Right is an area light's width axis; the tracer makes it orthogonal to Direction (area only).
+	Right math3d.Vec3
+	// Width and Height are an area light's full extents along Right and Right x Direction in world units (area only); a light with either at or below zero emits nothing.
+	Width, Height float32
 }
 
 // Sky evaluates directional background sky radiance for rays that escape static scene geometry.
@@ -1008,11 +1014,17 @@ func (rt *rayTracer) integrateTexel(ts *texelSample, rng *texelRNG) (irr math3d.
 			}
 		}
 
+		// 2. Area light NEE: one point on each rectangle per sample.
+		ac, aDir, aLum := rt.sampleAreaLights(p, n, fn, rng)
+		emissiveAccum = emissiveAccum.Add(ac)
+		indDirSum = indDirSum.Add(aDir)
+		indLumSum += aLum
+
 		if bounces == 0 {
 			continue
 		}
 
-		// 2. Multi-bounce indirect path starting with cosine-weighted hemisphere ray.
+		// 3. Multi-bounce indirect path starting with cosine-weighted hemisphere ray.
 		var u1, u2 float32
 		if useSquareGrid {
 			gx := s % gridN
@@ -1094,6 +1106,8 @@ func (rt *rayTracer) traceIndirectPath(orig, dir math3d.Vec3, bounces int, rng *
 			ec, _ := rt.sampleDirectEmissive(hit.Pos, hit.Normal, hit.FaceNormal, rng)
 			dl = dl.Add(ec)
 		}
+		ac, _, _ := rt.sampleAreaLights(hit.Pos, hit.Normal, hit.FaceNormal, rng)
+		dl = dl.Add(ac)
 		total = total.Add(mulVec3(throughput, dl))
 
 		if b == bounces {
@@ -1164,6 +1178,9 @@ func (rt *rayTracer) evalDirectLights(pos, n, fn math3d.Vec3) (rad math3d.Vec3, 
 				continue
 			}
 			maxT = max(dist-rayNormalBias, shadowTMin)
+		default:
+			// Area lights are sampled per path by sampleAreaLights.
+			continue
 		}
 
 		ndotl := n.Dot(toLight)
@@ -1183,6 +1200,90 @@ func (rt *rayTracer) evalDirectLights(pos, n, fn math3d.Vec3) (rad math3d.Vec3, 
 		}
 	}
 	return rad, dirSum, lumSum
+}
+
+// sampleAreaLights estimates the irradiance / pi that every LightArea light gives pos with normal n, from one uniformly chosen point on each rectangle and a shadow ray to it, and returns it with the luminance-weighted direction sum and luminance sum Directional bakes use. It draws two random numbers per area light and none when the scene has no area light, so renders without one keep their random sequence.
+//
+// With the point chosen at density 1 / area and the rectangle's radiance Intensity / area, the estimate is Color * Intensity * cos(surface) * cos(emitter) / d^2 / pi, the inverse-square law of a point light of the same intensity at that point, times the emitter's cosine; like the rasterizer's area light, the smooth Range window is evaluated at the rectangle's closest point.
+func (rt *rayTracer) sampleAreaLights(pos, n, fn math3d.Vec3, rng *texelRNG) (rad, dirSum math3d.Vec3, lumSum float32) {
+	for i := range rt.lights {
+		l := &rt.lights[i]
+		if l.Kind != LightArea {
+			continue
+		}
+		u := 2*rng.float32() - 1
+		v := 2*rng.float32() - 1
+		if l.Intensity <= 0 || !(l.Width > 0) || !(l.Height > 0) {
+			continue
+		}
+		dir, right := areaLightAxes(l.Direction, l.Right)
+		up := right.Cross(dir)
+		halfW, halfH := 0.5*l.Width, 0.5*l.Height
+		rel := pos.Sub(l.Position)
+		// One-sided: only points in front of the emitting face are lit.
+		if rel.Dot(dir) <= 0 {
+			continue
+		}
+		window := float32(1)
+		if l.Range > 0 {
+			cu := math3d.Clamp(rel.Dot(right), -halfW, halfW)
+			cv := math3d.Clamp(rel.Dot(up), -halfH, halfH)
+			closest := l.Position.Add(right.Scale(cu)).Add(up.Scale(cv))
+			ratio := closest.Sub(pos).Len() / l.Range
+			ratio2 := ratio * ratio
+			w := math3d.Clamp(1-ratio2*ratio2, 0, 1)
+			window = w * w
+			if window <= 0 {
+				continue
+			}
+		}
+		q := l.Position.Add(right.Scale(u * halfW)).Add(up.Scale(v * halfH))
+		delta := q.Sub(pos)
+		distSq := delta.LenSq()
+		if distSq <= 1e-12 {
+			continue
+		}
+		dist := float32(math.Sqrt(float64(distSq)))
+		toLight := delta.Scale(1 / dist)
+		cosSurf := n.Dot(toLight)
+		cosEmit := -dir.Dot(toLight)
+		if cosSurf <= 0 || cosEmit <= 0 {
+			continue
+		}
+		if rt.bvh.Occluded(Ray{Origin: pos.Add(fn.Scale(rayNormalBias)), Dir: toLight}, shadowTMin, max(dist-rayNormalBias, shadowTMin)) {
+			continue
+		}
+		c := l.Color.Scale(l.Intensity * window * cosSurf * cosEmit / max(distSq, 1e-4) * invPi)
+		rad = rad.Add(c)
+		if rt.opts.Directional {
+			cl := luminance(c)
+			dirSum = dirSum.Add(toLight.Scale(cl))
+			lumSum += cl
+		}
+	}
+	return rad, dirSum, lumSum
+}
+
+// areaLightAxes returns an area light's unit emitting direction and its unit width axis made orthogonal to it, falling back to a fixed perpendicular axis when right is zero or parallel to dir, as render3d's area lights do.
+func areaLightAxes(dir, right math3d.Vec3) (unitDir, unitRight math3d.Vec3) {
+	if dir.LenSq() <= 1e-12 {
+		unitDir = math3d.Vec3{Y: -1}
+	} else {
+		unitDir = dir.Norm()
+	}
+	var perp math3d.Vec3
+	if right.LenSq() > 1e-12 {
+		r := right.Norm()
+		perp = r.Sub(unitDir.Scale(r.Dot(unitDir)))
+	}
+	if perp.LenSq() <= 1e-12 {
+		ref := math3d.Vec3{Y: 1}
+		if math.Abs(float64(unitDir.Y)) > 0.9 {
+			ref = math3d.Vec3{Z: -1}
+		}
+		perp = ref.Cross(unitDir)
+	}
+	return unitDir, perp.Norm()
 }
 
 func (rt *rayTracer) sampleDirectEmissive(pos, n, fn math3d.Vec3, rng *texelRNG) (math3d.Vec3, math3d.Vec3) {

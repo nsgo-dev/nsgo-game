@@ -180,6 +180,8 @@ func (rt *rayTracer) traceProbeRay(orig, dir math3d.Vec3, rng *texelRNG) math3d.
 			ec, _ := rt.sampleDirectEmissive(hit.Pos, hit.Normal, hit.FaceNormal, rng)
 			dl = dl.Add(ec)
 		}
+		ac, _, _ := rt.sampleAreaLights(hit.Pos, hit.Normal, hit.FaceNormal, rng)
+		dl = dl.Add(ac)
 		rad = rad.Add(mulVec3(albedo, dl))
 		if rt.opts.Bounces > 1 {
 			nextDir := sampleCosineHemisphere(hit.Normal, rng.float32(), rng.float32())
